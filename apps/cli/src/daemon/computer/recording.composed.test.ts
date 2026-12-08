@@ -1,0 +1,326 @@
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Writable } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecutor, type ActionId } from '@happier-dev/protocol';
+import { createComputerRoutes } from './routes';
+import { createComputerCaptureSource } from './source';
+import { createComputerRecording } from './recording';
+import { native, target, captureResult } from './driver/nativeComputerBoundary.testkit';
+import { createMachineLiveStreamCaptureRegistry } from '../peer/mediation/stream/captureRegistry';
+import { createDaemonRuntimeActionExecutor } from '../runtimeActionExecutor';
+import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
+import { combineRecordingStorageOwners } from '../recording/service';
+
+import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
+
+vi.mock('node:child_process', async importOriginal => {
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available') {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-computer-recording-'));
+  const binary = encoder === 'unavailable' ? null : await writeH264EncoderProbeFixture(directory);
+  const registry = createMachineLiveStreamCaptureRegistry();
+  const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
+  registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
+    capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
+      inputMode: 'shared', sidebands: [], health: { status: 'available' } } });
+  native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? captureResult()
+    : name === 'list_windows' ? { structuredContent: { windows: [{ pid: target.pid, window_id: target.windowId, title: 'Editor' }] } }
+    : { structuredContent: { x11: true, xsend_event: true } });
+  const commits: Record<string, unknown>[] = [];
+  let encodedFrames = 0;
+  // Only the encoder process is replaced; real stream capture, lifecycle, file persistence and Action dispatch run.
+  const encoderFactory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: directory,
+    resolveFfmpegBinaryPath: async () => binary,
+    spawnFfmpeg: (_binary, args) => {
+      expect(args).toContain('image2pipe');
+      const child = new EventEmitter();
+      const stdin = new Writable({ write(_chunk, _encoding, callback) { encodedFrames++; callback(); },
+        final(callback) { void writeFile(args.at(-1)!, mp4HeaderFixture)
+          .then(() => { callback(); child.emit('close', encoder === 'stop-failed' ? 1 : 0, null); }, callback); } });
+      queueMicrotask(() => {
+        if (encoder === 'failed') { child.emit('error', new Error('synthetic launch failure')); child.emit('close', -2, null); }
+        else child.emit('spawn');
+      });
+      return Object.assign(child, { stdin, kill: () => { child.emit('close', null, 'SIGKILL'); return true; } });
+    } });
+  const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: target.displayId,
+    recording: { workingDirectory: directory, encoderFactory,
+      commitAttachment: async ({ meta }) => { commits.push(JSON.parse(JSON.stringify(meta))); } } });
+  const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
+    resolveRouteOwners: () => ({ computer: routes }), resolveServerFeaturesSnapshot: () => undefined });
+  const executor = createActionExecutor({ runtimeActionExecute });
+  const context = { authority: 'present_user' as const, surface: 'ui' as const, defaultSessionId: 'session',
+    defaultSessionMachineId: 'machine', serverId: 'home', actionRequestId: 'computer-recording-invocation' };
+  const invoke = (id: string, input: Record<string, unknown>, agent = false) => executor.execute(id as ActionId,
+    { machineId: 'machine', sourceId: source.sourceId, ...input }, agent
+      ? { ...context, authority: 'account_automation', surface: 'agent', bypassApprovals: true } : context);
+  return { routes, source, registry, encoderFactory, commits, directory, invoke, executor, runtimeActionExecute, frames: () => encodedFrames,
+    async close() { await routes.dispose(); await rm(directory, { recursive: true, force: true }); } };
+}
+
+describe('Computer recording through the real Action entry', () => {
+  it('carries a failed Stop through Computer Action output validation with its invocation identity', async () => {
+    const fixture = await setup('stop-failed');
+    try {
+      const started = await fixture.invoke('computer.recording.start', { mediaTarget: { sessionId: 'session', messageLocalId: 'failed-stop' } });
+      if (!started.ok) throw new Error('Start failed');
+      const { recording } = started.result as { recording: { recordingId: string } };
+      const stopped = await fixture.invoke('computer.recording.stop', { recordingId: recording.recordingId });
+      expect(stopped).toMatchObject({ ok: true, result: { status: 'failed', reason: 'capture_failed',
+        requestId: 'computer-recording-invocation', failureCause: { phase: 'recording.capture_stop', nativeErrorCode: 'exit_1' } } });
+    } finally { await fixture.close(); }
+  });
+
+  it('reports MP4 on Agent Start and persists the produced MP4 type on Stop', async () => {
+    const fixture = await setup();
+    try {
+      const started = await fixture.invoke('computer.recording.start', {
+        mediaTarget: { sessionId: 'session', messageLocalId: 'h264' },
+      });
+      expect(started).toMatchObject({ ok: true, result: { status: 'started', recording: { mimeType: 'video/mp4' } } });
+      if (!started.ok) throw new Error('Start failed');
+      const result = started.result as { recording: { recordingId: string } };
+      expect(await fixture.invoke('computer.recording.stop', { recordingId: result.recording.recordingId }))
+        .toMatchObject({ ok: true, result: { status: 'finalized', recording: {
+          mimeType: 'video/mp4', mediaRef: { mimeType: 'video/mp4', mediaKind: 'video' },
+        } } });
+    } finally { await fixture.close(); }
+  });
+
+  it.each(['unavailable', 'failed'] as const)('preserves the encoder %s cause through Computer start', async encoder => {
+    const fixture = await setup(encoder);
+    try {
+      expect(await fixture.invoke('computer.recording.start', {
+        mediaTarget: { sessionId: 'session', messageLocalId: 'encoder-refusal' },
+      })).toMatchObject({ ok: true, result: { status: 'unavailable', reason: {
+        code: `encoder_${encoder}`,
+      } } });
+      expect(fixture.commits).toEqual([]);
+    } finally { await fixture.close(); }
+  });
+
+  it.each(['attached', 'missing'] as const)('discards retained storage when an earlier owner has the same recording ID with %s storage', async firstStorage => {
+    const fixture = await setup();
+    const owners = [0, 1].map(index => createComputerRecording({ machineId: 'machine', registry: fixture.registry,
+      options: { workingDirectory: join(fixture.directory, String(index)), encoderFactory: fixture.encoderFactory,
+        ...(index === 0 && firstStorage === 'attached' ? { commitAttachment: async () => {} } : {}) } }));
+    const recordingId = 'shared-explicit-recording-id';
+    try {
+      for (const [index, owner] of owners.entries()) {
+        const started = await owner.service.startRecording({ recordingId, machineId: 'machine', sourceId: fixture.source.sourceId,
+          sourceIdentity: fixture.source.sourceIdentity, target: fixture.source.target,
+          mediaTarget: { sessionId: 'session', messageLocalId: `storage-${index}` },
+          captureKind: 'streamFrameCapture', captureSource: { kind: 'machineLiveStream', streamFamily: 'screen', sourceId: fixture.source.sourceId },
+          recordingCapabilities: { maxFps: 12 }, mimeType: 'video/mp4', retentionClass: 'preSend' });
+        expect(started).toMatchObject({ status: 'started', recording: { recordingId } });
+        if (index === 0 && firstStorage === 'missing') {
+          expect(await owner.service.cancelRecording({ recordingId, reason: 'user_canceled' })).toMatchObject({ status: 'canceled' });
+        } else {
+          expect(await owner.service.stopRecording({ recordingId })).toMatchObject({ status: 'finalized' });
+          if (index === 0) expect(await owner.dispatch('computer.recording.attachToComposer', {
+            machineId: 'machine', sourceId: fixture.source.sourceId, recordingId, sessionId: 'session',
+          }, fixture.source.sourceIdentity)).toMatchObject({ ok: true });
+        }
+      }
+      const firstStatus = owners[0]!.service.getRecordingStatus(recordingId);
+      expect(firstStatus).not.toBeNull();
+      expect(owners[0]!.service.listStorageRecordings()).toEqual([]);
+      expect(owners[0]!.service.getStorageRecording(recordingId)).toBeNull();
+      const retained = owners[1]!.service.listStorageRecordings()[0]!;
+      expect(owners[1]!.service.getStorageRecording(recordingId)).toEqual(retained);
+      const inventories = owners.map(({ service }) => vi.spyOn(service, 'listStorageRecordings'));
+      const storage = combineRecordingStorageOwners(() => owners.map(({ service }) => service));
+      expect(storage.getStorageRecording(recordingId)).toEqual(retained);
+      await storage.discardStorageRecording({ recordingId });
+      for (const inventory of inventories) expect(inventory).not.toHaveBeenCalled();
+      expect(owners[0]!.service.getRecordingStatus(recordingId)).toEqual(firstStatus);
+      expect(owners[1]!.service.getRecordingStatus(recordingId)).toMatchObject({ status: 'discarded' });
+      expect(storage.getStorageRecording(recordingId)).toBeNull();
+      expect(storage.getStorageRecording('missing')).toBeNull();
+      await expect(stat(retained.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      for (const owner of owners) await owner.closeSource(fixture.source.sourceId);
+      await fixture.close();
+    }
+  });
+
+  it('discards through the exact storage owner without enumerating either owner inventory', async () => {
+    const fixture = await setup();
+    const owners = [0, 1].map(() => createComputerRecording({ machineId: 'machine', registry: fixture.registry,
+      options: { workingDirectory: fixture.directory, encoderFactory: fixture.encoderFactory } }));
+    try {
+      const recordings = [];
+      for (const [index, owner] of owners.entries()) {
+        const started = await owner.start({ machineId: 'machine', sourceId: fixture.source.sourceId,
+          mediaTarget: { sessionId: 'session', messageLocalId: `storage-${index}` }, retentionClass: 'preSend' }, fixture.source);
+        if (!('recording' in started)) throw new Error('Start refused');
+        expect(await owner.service.stopRecording({ recordingId: started.recording.recordingId }))
+          .toMatchObject({ status: 'finalized' });
+        recordings.push(started.recording);
+      }
+      const retainedPath = owners[0]!.service.listStorageRecordings()[0]!.path;
+      const discardedPath = owners[1]!.service.listStorageRecordings()[0]!.path;
+      let inventoryReads = 0;
+      const storage = combineRecordingStorageOwners(() => owners.map(({ service }) => ({ ...service,
+        listStorageRecordings: () => { inventoryReads++; return service.listStorageRecordings(); } })));
+      await storage.discardStorageRecording({ recordingId: recordings[1]!.recordingId });
+      expect(inventoryReads).toBe(0);
+      expect(owners[0]!.service.getRecordingStatus(recordings[0]!.recordingId)).toMatchObject({ status: 'finalized' });
+      expect(owners[1]!.service.getRecordingStatus(recordings[1]!.recordingId)).toMatchObject({ status: 'discarded' });
+      await expect(stat(retainedPath)).resolves.toMatchObject({ size: expect.any(Number) });
+      await expect(stat(discardedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(storage.discardStorageRecording({ recordingId: 'missing' })).rejects.toMatchObject({ code: 'browser_recording_missing' });
+      expect(inventoryReads).toBe(0);
+    } finally {
+      for (const owner of owners) await owner.closeSource(fixture.source.sourceId);
+      await fixture.close();
+    }
+  });
+
+  it.each([1, 30])('resolves only the exact source and records at its declared %s FPS', async fps => {
+    const fixture = await setup();
+    const registered = fixture.registry.resolve({ sourceId: fixture.source.sourceId });
+    if (!registered.ok) throw new Error('source missing');
+    fixture.registry.register({ sourceId: fixture.source.sourceId, streamFamily: 'screen',
+      computer: fixture.source, adapter: fixture.source.adapter,
+      capabilities: { ...registered.source.capabilities, maxFramesPerSecond: fps } });
+    let inventoryReads = 0;
+    const recording = createComputerRecording({ machineId: 'machine',
+      registry: { ...fixture.registry, list: () => { inventoryReads++; return fixture.registry.list(); } },
+      options: { workingDirectory: fixture.directory, encoderFactory: fixture.encoderFactory } });
+    try {
+      const started = await recording.start({ machineId: 'machine', sourceId: fixture.source.sourceId,
+        mediaTarget: { sessionId: 'session', messageLocalId: 'exact-clip' }, retentionClass: 'preSend' }, fixture.source);
+      expect(inventoryReads).toBe(0);
+      expect(started).toMatchObject({ status: 'started', recording: { fps } });
+      if (!('recording' in started)) throw new Error('Start refused');
+      const listing = vi.spyOn(recording.service, 'listRecordingsForView');
+      const request = { machineId: 'machine', sourceId: fixture.source.sourceId, recordingId: started.recording.recordingId };
+      expect(await recording.dispatch('computer.recording.status', request, fixture.source.sourceIdentity))
+        .toMatchObject({ recordingId: started.recording.recordingId });
+      expect(listing).not.toHaveBeenCalled();
+      expect(await recording.dispatch('computer.recording.listForTarget', request, fixture.source.sourceIdentity))
+        .toMatchObject([{ recordingId: started.recording.recordingId }]);
+      expect(listing).toHaveBeenCalledTimes(1);
+      expect(await recording.service.stopRecording({ recordingId: started.recording.recordingId }))
+        .toMatchObject({ status: 'finalized', recording: { status: 'finalized' } });
+      expect(fixture.frames()).toBeGreaterThan(0);
+    } finally { await recording.closeSource(fixture.source.sourceId); await fixture.close(); }
+  });
+
+  it.each([false, true])('starts, finalizes, lists and attaches the selected screen using the shared recorder (agent=%s)', async agent => {
+    const fixture = await setup();
+    try {
+      const started = await fixture.invoke('computer.recording.start', { mediaTarget: { sessionId: 'session', messageLocalId: 'recording' } }, agent);
+      expect(started).toMatchObject({ ok: true, result: { status: 'started', recording: { target, sourceId: fixture.source.sourceId, status: 'recording' } } });
+      if (!started.ok) throw new Error('Start refused');
+      const recordingId = (started.result as { recording: { recordingId: string } }).recording.recordingId;
+      const stopped = await fixture.invoke('computer.recording.stop', { recordingId }, agent);
+      expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized', recording: { status: 'finalized', frameCount: expect.any(Number), mediaRef: { mediaKind: 'video' } } } });
+      expect(fixture.frames()).toBeGreaterThan(0);
+      expect(await fixture.invoke('computer.recording.listForTarget', {})).toMatchObject({ ok: true, result: [{ recordingId, target }] });
+      expect(await fixture.invoke('computer.recording.status', { recordingId })).toMatchObject({ ok: true, result: { recordingId, status: 'finalized' } });
+      expect(await fixture.invoke('computer.recording.attachToComposer', { recordingId, sessionId: 'session' })).toMatchObject({ ok: true, result: { ok: true, attachmentId: expect.any(String) } });
+      expect(fixture.commits).toHaveLength(1);
+      const files = await import('node:fs/promises').then(fs => fs.readdir(fixture.directory, { recursive: true }));
+      expect(files.some(file => String(file).endsWith('.mp4'))).toBe(true);
+    } finally { await fixture.close(); }
+  });
+
+  it('reports lifecycle retirement before an agent Stop instead of claiming its capture adapter is missing', async () => {
+    const fixture = await setup();
+    try {
+      const started = await fixture.invoke('computer.recording.start', { mediaTarget: { sessionId: 'session', messageLocalId: 'closed' } }, true);
+      expect(started).toMatchObject({ ok: true, result: { status: 'started' } });
+      if (!started.ok) throw new Error('Start refused');
+      const recordingId = (started.result as { recording: { recordingId: string } }).recording.recordingId;
+      await fixture.routes.closeSession('session');
+      expect(await fixture.invoke('computer.recording.status', { recordingId }, true))
+        .toMatchObject({ ok: true, result: { status: 'discarded', outcomeReason: 'session_closed' } });
+      expect(await fixture.invoke('computer.recording.stop', { recordingId }, true))
+        .toMatchObject({ ok: true, result: { status: 'unavailable', reason: { code: 'browser_recording_not_active' } } });
+    } finally { await fixture.close(); }
+  });
+
+  it('refuses unconsented agent capture and another Session’s source before starting the stream', async () => {
+    const fixture = await setup();
+    try {
+      const input = { machineId: 'machine', sourceId: fixture.source.sourceId, mediaTarget: { sessionId: 'session', messageLocalId: 'clip' } };
+      const context = { authority: 'account_automation' as const, surface: 'agent' as const, defaultSessionId: 'session', defaultSessionMachineId: 'machine' };
+      expect(await fixture.executor.execute('computer.recording.start', input, context))
+        .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+      expect(await fixture.runtimeActionExecute({ actionId: 'computer.recording.start', input, context })).toMatchObject({ ok: false, errorCode: 'computer_consent_required' });
+      expect(await fixture.runtimeActionExecute({ actionId: 'computer.recording.start', input,
+        context: { ...context, authority: 'present_user', surface: 'ui', defaultSessionId: 'other' } }))
+        .toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
+      expect(fixture.frames()).toBe(0);
+      expect(native.tools.filter(call => call.name === 'get_window_state')).toHaveLength(0);
+    } finally { await fixture.close(); }
+  });
+
+  it.each(['person', 'approved-agent'] as const)('refuses a recording without a selected window for %s with its real cause', async caller => {
+    const fixture = await setup();
+    try {
+      await fixture.routes.closeSession('session');
+      expect(await fixture.runtimeActionExecute({ actionId: 'computer.recording.start', input: {
+        machineId: 'machine', mediaTarget: { sessionId: 'session', messageLocalId: 'unselected-recording' },
+      }, context: {
+        authority: caller === 'person' ? 'present_user' : 'account_automation',
+        surface: caller === 'person' ? 'ui' : 'agent',
+        defaultSessionId: 'session', defaultSessionMachineId: 'machine',
+        ...(caller === 'approved-agent' ? { bypassApprovals: true } : {}),
+      } })).toMatchObject({ ok: false, errorCode: 'computer_target_not_open' });
+      expect(fixture.frames()).toBe(0);
+    } finally { await fixture.close(); }
+  });
+
+  it('creates no idle timers or polls and returns to zero work after cancellation', async () => {
+    const fixture = await setup();
+    try {
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(native.tools).toHaveLength(0);
+      expect(fixture.frames()).toBe(0);
+      vi.useRealTimers();
+      const started = await fixture.invoke('computer.recording.start', { mediaTarget: { sessionId: 'session', messageLocalId: 'cancel' } });
+      expect(started).toMatchObject({ ok: true, result: { status: 'started' } });
+      if (!started.ok) throw new Error('Start refused');
+      const recordingId = (started.result as { recording: { recordingId: string } }).recording.recordingId;
+      expect(await fixture.invoke('computer.recording.cancel', { recordingId })).toMatchObject({ ok: true, result: { status: 'canceled' } });
+      const captureCount = native.tools.length;
+      vi.useFakeTimers();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(native.tools).toHaveLength(captureCount);
+    } finally { vi.useRealTimers(); await fixture.close(); }
+  });
+
+  it('keeps retained recordings private to the admitted desktop within a shared Session', async () => {
+    const fixture = await setup();
+    const recording = createComputerRecording({ machineId: 'machine', registry: fixture.registry,
+      options: { workingDirectory: fixture.directory, encoderFactory: fixture.encoderFactory } });
+    try {
+      const started = await recording.start({ machineId: 'machine', sourceId: fixture.source.sourceId,
+        mediaTarget: { sessionId: 'session', messageLocalId: 'private-clip' }, retentionClass: 'preSend' },
+      { ...fixture.source, desktopKey: 'private-desktop' });
+      expect(started).toMatchObject({ status: 'started' });
+      if (!('recording' in started)) throw new Error('Start refused');
+      const request = { machineId: 'machine', sourceId: fixture.source.sourceId, recordingId: started.recording.recordingId };
+      expect(await recording.dispatch('computer.recording.status', request, fixture.source.sourceIdentity, 'other-desktop')).toBeNull();
+      expect(await recording.dispatch('computer.recording.listForTarget', request, fixture.source.sourceIdentity, 'other-desktop')).toEqual([]);
+      expect(await recording.dispatch('computer.recording.attachToComposer', request, fixture.source.sourceIdentity, 'other-desktop'))
+        .toMatchObject({ ok: false, errorCode: 'computer_recording_missing' });
+      expect(await recording.dispatch('computer.recording.status', request, fixture.source.sourceIdentity, 'private-desktop'))
+        .toMatchObject({ recordingId: request.recordingId });
+    } finally { await recording.closeSource(fixture.source.sourceId); await fixture.close(); }
+  });
+});

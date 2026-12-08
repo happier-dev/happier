@@ -41,6 +41,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import type { HomeIrohEndpointState } from "@/app/iroh/homeIrohEndpoint";
+import { projectHomeReachability } from "@/app/home/reachability/homeReachability";
+import { logger } from "@/utils/logging/log";
 
 import {
     composeHomeConnectionDescriptor,
@@ -306,30 +308,63 @@ describe("home connection descriptor publication owner", () => {
         expect(JSON.stringify(descriptor)).not.toContain("192.168.1.10:4242");
     });
 
-    it("never retires a published Iroh endpoint because the endpoint lifecycle failed closed", () => {
+    it("withdraws a failed Iroh carrier while keeping the Home reachable and its native identity recoverable", () => {
         const published = composeHomeConnectionDescriptor(facts({
             publicServerUrl: "https://ingress.example.test",
             iroh: activeIroh(),
         }));
         expect(published?.revision).toBe(1);
 
-        // A fail-closed Iroh startup is a transient carrier failure, not the
-        // operator retiring the endpoint. Publishing the remaining HTTPS-only
-        // set at a greater revision would make every client adopt a descriptor
-        // that permanently drops the Iroh endpoint.
+        // A settled optional-carrier failure withdraws that carrier, while
+        // the explicitly configured ingress keeps ordinary Home access ready.
         expect(composeHomeConnectionDescriptor(facts({
             publicServerUrl: "https://ingress.example.test",
             iroh: { status: "failed", snapshot: null, failureReason: "acceptor_not_running" },
-        }))).toBeUndefined();
+        }))).toMatchObject({ revision: 2, endpoints: [{ kind: "https" }] });
 
-        // The failure must not have moved the revision either.
+        // Recovery is a real endpoint-set change, with the same native identity.
         expect(composeHomeConnectionDescriptor(facts({
             publicServerUrl: "https://ingress.example.test",
             iroh: activeIroh(),
-        }))?.revision).toBe(1);
+        }))?.revision).toBe(3);
     });
 
-    it("does not treat a fail-closed lifecycle as retirement across a restart", () => {
+    it.each(["unavailable", "failed"] as const)("keeps ordinary Home readiness available when the retained Iroh carrier is %s", (status) => {
+        const publicServerUrl = "http://127.0.0.1:15728";
+        const previous = {
+            homeServerIdentityId: "srv_home",
+            canonicalServerUrl: publicServerUrl,
+            endpoints: [{ kind: "https" as const, url: publicServerUrl }, {
+                kind: "iroh" as const, endpointId: irohSnapshot.endpoint.endpointId,
+            }],
+        };
+        const irohState: HomeIrohEndpointState = { status, snapshot: null, failureReason: "endpoint_identity_drift" };
+        const descriptor = composeHomeConnectionDescriptor(facts({
+            publicServerUrl,
+            canonicalServerUrl: publicServerUrl,
+            persistedOuterRevisionOwner: { revision: 6,
+                contentKey: createHomeConnectionDescriptorContentKey(previous),
+                irohEndpointId: irohSnapshot.endpoint.endpointId },
+            iroh: irohState,
+        }));
+        expect(descriptor).toMatchObject({
+            homeServerIdentityId: "srv_home", revision: 7,
+            endpoints: [{ kind: "https", url: publicServerUrl }],
+        });
+        expect(projectHomeReachability({ env: { HAPPIER_PUBLIC_SERVER_URL: publicServerUrl },
+            access: null, iroh: irohState, irohAvailable: true,
+        }).iroh).toMatchObject({ state: status, failureReason: "endpoint_identity_drift", endpointId: null });
+        // Temporary carrier unavailability does not retire or replace its pinned
+        // identity. Only the original endpoint can rejoin this Home afterwards.
+        expect(composeHomeConnectionDescriptor(facts({ publicServerUrl, canonicalServerUrl: publicServerUrl,
+            iroh: { status: "active", snapshot: { endpoint: { endpointId: "b".repeat(64) } }, failureReason: null },
+        }))).toBeUndefined();
+        expect(composeHomeConnectionDescriptor(facts({ publicServerUrl, canonicalServerUrl: publicServerUrl,
+            iroh: activeIroh(),
+        }))?.revision).toBe(8);
+    });
+
+    it("keeps explicit ingress reachable across a restart with a failed optional carrier", () => {
         const irohContentKey = createHomeConnectionDescriptorContentKey({
             homeServerIdentityId: "srv_home",
             canonicalServerUrl: "https://home.example.test",
@@ -344,7 +379,7 @@ describe("home connection descriptor publication owner", () => {
             publicServerUrl: "https://ingress.example.test",
             persistedOuterRevisionOwner: { revision: 7, contentKey: irohContentKey },
             iroh: { status: "failed", snapshot: null, failureReason: "native_error" },
-        }))).toBeUndefined();
+        }))).toMatchObject({ revision: 8, endpoints: [{ kind: "https" }] });
     });
 
     it("does not treat an uncomposed startup transition as an explicit Iroh retirement", () => {
@@ -722,7 +757,7 @@ describe("home connection descriptor production read path", () => {
         })).resolves.toMatchObject({ homeServerIdentityId: "srv_home" });
         if (restartBeforeFailure) resetHomeConnectionDescriptorRevisionOwnerForTests();
         await expect(readRequiredAuthenticatedHomeConnectionDescriptor({
-            env,
+            env: { ...env, HAPPIER_PUBLIC_SERVER_URL: undefined },
             continuityStore: store,
             resolveIrohEndpointState: async () => ({
                 status: "failed",
@@ -732,6 +767,32 @@ describe("home connection descriptor production read path", () => {
         })).rejects.toMatchObject({
             code: "home_connection_descriptor_publication_unavailable",
         });
+    });
+
+    it("durably publishes ordinary ingress after optional Iroh failure without retiring its pinned identity", async () => {
+        const ingressEnv = { ...env, HAPPIER_CANONICAL_SERVER_URL: "http://127.0.0.1:15728",
+            HAPPIER_PUBLIC_SERVER_URL: "http://127.0.0.1:15728" };
+        const continuityStore = createFileHomeConnectionDescriptorContinuityStore(continuityPath());
+        const initial = await readRequiredAuthenticatedHomeConnectionDescriptor({ env: ingressEnv,
+            continuityStore, resolveIrohEndpointState: activeIroh });
+        expect(initial?.endpoints.map(endpoint => endpoint.kind)).toEqual(["https", "iroh"]);
+        restart();
+        const unavailable = (): HomeIrohEndpointState => ({ status: "failed", snapshot: null,
+            failureReason: "endpoint_identity_drift" });
+        const fallback = await readRequiredAuthenticatedHomeConnectionDescriptor({ env: ingressEnv,
+            continuityStore, resolveIrohEndpointState: unavailable });
+        expect(fallback).toMatchObject({ homeServerIdentityId: "srv_home", revision: initial!.revision + 1,
+            endpoints: [{ kind: "https", url: ingressEnv.HAPPIER_PUBLIC_SERVER_URL }] });
+        expect(await continuityStore.read()).toMatchObject({ revision: fallback!.revision,
+            irohEndpointId: irohSnapshot.endpoint.endpointId });
+        expect(await readRequiredAuthenticatedHomeConnectionDescriptor({ env: ingressEnv,
+            continuityStore, resolveIrohEndpointState: unavailable })).toEqual(fallback);
+        expect(await readCommittedHomeConnectionDescriptor({ env: ingressEnv,
+            continuityStore, resolveIrohEndpointState: unavailable })).toEqual(fallback);
+        const recovered = await readRequiredAuthenticatedHomeConnectionDescriptor({ env: ingressEnv,
+            continuityStore, resolveIrohEndpointState: activeIroh });
+        expect(recovered?.revision).toBe(fallback!.revision + 1);
+        expect(recovered?.endpoints.map(endpoint => endpoint.kind)).toEqual(["https", "iroh"]);
     });
 
     it("retries publication after a transient continuity write failure", async () => {
@@ -1015,5 +1076,253 @@ describe("home connection descriptor production read path", () => {
         });
         expect(recovered?.revision).toBe(1);
         expect(recovered?.endpoints[0]).toMatchObject({ endpointId: "a".repeat(64) });
+    });
+
+    it("keeps committedDescriptor coherent across readRequiredAuthenticatedHomeConnectionDescriptor when directAddresses later change", async () => {
+        const continuityStore = createFileHomeConnectionDescriptorContinuityStore(continuityPath());
+        let directAddresses = ["192.168.1.10:4242"];
+        const liveIroh = (): HomeIrohEndpointState => ({
+            status: "active",
+            snapshot: {
+                endpoint: {
+                    endpointId: "a".repeat(64),
+                    relayUrls: ["https://relay.example.test"],
+                    directAddresses: [...directAddresses],
+                },
+            },
+            failureReason: null,
+        });
+
+        const initial = await readHomeConnectionDescriptor({
+            env,
+            continuityStore,
+            visibility: "authenticated",
+            resolveIrohEndpointState: liveIroh,
+        });
+        expect(initial?.revision).toBe(1);
+
+        // Required authenticated read observes a directAddresses update and commits rev 2.
+        directAddresses = ["198.51.100.10:4242"];
+        const requiredCommit = await readRequiredAuthenticatedHomeConnectionDescriptor({
+            env,
+            continuityStore,
+            resolveIrohEndpointState: liveIroh,
+        });
+        expect(requiredCommit?.revision).toBe(2);
+
+        // Active endpoint directAddresses mutate again before the next public read.
+        directAddresses = ["203.0.113.20:4242"];
+        const publicProjection = await readCommittedHomeConnectionDescriptor({
+            env,
+            continuityStore,
+            resolveIrohEndpointState: liveIroh,
+        });
+        expect(publicProjection).toEqual({
+            v: 1,
+            homeServerIdentityId: "srv_home",
+            canonicalServerUrl: "https://home.example.test",
+            revision: 2,
+            endpoints: [{
+                kind: "iroh",
+                endpointId: "a".repeat(64),
+                relayUrls: ["https://relay.example.test"],
+            }],
+        });
+    });
+
+    it("logs a non-secret warning when public committed read omits a descriptor due to continuity contentKey mismatch", async () => {
+        const continuityStore = createFileHomeConnectionDescriptorContinuityStore(continuityPath());
+        const write = vi.spyOn(continuityStore, "write");
+        const initial = await readHomeConnectionDescriptor({
+            env,
+            continuityStore,
+            visibility: "authenticated",
+            resolveIrohEndpointState: activeIroh,
+        });
+        expect(initial?.revision).toBe(1);
+        write.mockClear();
+
+        // Simulate unprimed process where live facts diverge from committed continuity with no publisher running.
+        restart();
+        const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+        try {
+            const omitted = await readCommittedHomeConnectionDescriptor({
+                env,
+                continuityStore,
+                resolveIrohEndpointState: () => ({
+                    status: "active",
+                    snapshot: {
+                        endpoint: {
+                            endpointId: "a".repeat(64),
+                            relayUrls: ["https://relay.example.test"],
+                            directAddresses: ["203.0.113.99:9999"],
+                        },
+                    },
+                    failureReason: null,
+                }),
+            });
+            expect(omitted).toBeUndefined();
+            expect(write).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    module: "iroh",
+                    diagnostic: "home_connection_descriptor_continuity_mismatch",
+                    continuityRevision: 1,
+                }),
+                expect.any(String),
+            );
+            const serializedWarn = JSON.stringify(warn.mock.calls);
+            expect(serializedWarn).not.toContain("203.0.113.99:9999");
+            expect(serializedWarn).not.toContain("192.168.1.10:4242");
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("publishes sorted machineRelayUrls on an HTTPS-only Home, advances revision on change/removal, and projects through public reads", async () => {
+        let stored: { revision: number; contentKey: string; irohEndpointId?: string } | null = null;
+        const write = vi.fn(async (continuity: { revision: number; contentKey: string; irohEndpointId?: string }) => {
+            stored = continuity;
+            return { status: "committed" as const, continuity };
+        });
+        const continuityStore = {
+            read: async () => stored,
+            write,
+        } satisfies HomeConnectionDescriptorContinuityStore;
+        const baseEnv = {
+            HAPPIER_SERVER_IDENTITY_ID: "srv_home",
+            HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: "https://ingress.example.test",
+        };
+
+        const initial = await readHomeConnectionDescriptor({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_URLS: "https://relay-b.example.test, https://relay-a.example.test",
+            },
+            continuityStore,
+            visibility: "authenticated",
+            resolveIrohEndpointState: inactiveIroh,
+        });
+        expect(initial).toEqual({
+            v: 1,
+            homeServerIdentityId: "srv_home",
+            canonicalServerUrl: "https://home.example.test",
+            revision: 1,
+            endpoints: [{ kind: "https", url: "https://ingress.example.test" }],
+            machineRelayUrls: ["https://relay-a.example.test", "https://relay-b.example.test"],
+        });
+
+        // Public projection preserves machineRelayUrls both from cache and after a cold restart.
+        write.mockClear();
+        const cachedPublic = await readCommittedHomeConnectionDescriptor({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_URLS: "https://relay-b.example.test, https://relay-a.example.test",
+            },
+            continuityStore,
+            resolveIrohEndpointState: inactiveIroh,
+        });
+        expect(cachedPublic?.machineRelayUrls).toEqual(["https://relay-a.example.test", "https://relay-b.example.test"]);
+        expect(write).not.toHaveBeenCalled();
+
+        // Prepared credential destination keeps machineRelayUrls consistent.
+        expect(readPreparedHomeCredentialDestination({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_URLS: "https://relay-a.example.test,https://relay-b.example.test",
+            },
+            prepared: initial!,
+        })).toEqual(initial);
+
+        // Cold restart reconstruction matches committed continuity when env matches, and fails closed on mismatch.
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        const coldPublic = await readCommittedHomeConnectionDescriptor({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_URLS: "https://relay-a.example.test,https://relay-b.example.test",
+            },
+            continuityStore,
+            resolveIrohEndpointState: inactiveIroh,
+        });
+        expect(coldPublic?.machineRelayUrls).toEqual(["https://relay-a.example.test", "https://relay-b.example.test"]);
+
+        const mismatchedCold = await readCommittedHomeConnectionDescriptor({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_URLS: "https://relay-other.example.test",
+            },
+            continuityStore,
+            resolveIrohEndpointState: inactiveIroh,
+        });
+        expect(mismatchedCold).toBeUndefined();
+        expect(write).not.toHaveBeenCalled();
+
+        // Changing and removing machineRelayUrls advance revision monotonically.
+        const updated = await readHomeConnectionDescriptor({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_URLS: "https://relay-c.example.test",
+            },
+            continuityStore,
+            visibility: "authenticated",
+            resolveIrohEndpointState: inactiveIroh,
+        });
+        expect(updated?.revision).toBe(2);
+        expect(updated?.machineRelayUrls).toEqual(["https://relay-c.example.test"]);
+
+        const removed = await readHomeConnectionDescriptor({
+            env: {
+                ...baseEnv,
+                HAPPIER_IROH_RELAY_POLICY: "disabled",
+            },
+            continuityStore,
+            visibility: "authenticated",
+            resolveIrohEndpointState: inactiveIroh,
+        });
+        expect(removed?.revision).toBe(3);
+        expect(removed?.machineRelayUrls).toBeUndefined();
+    });
+
+    it("fails closed on invalid relay env without breaking ordinary HTTPS Home descriptor publication", async () => {
+        const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+        let stored: { revision: number; contentKey: string; irohEndpointId?: string } | null = null;
+        const continuityStore = {
+            read: async () => stored,
+            write: async (continuity: { revision: number; contentKey: string; irohEndpointId?: string }) => {
+                stored = continuity;
+                return { status: "committed" as const, continuity };
+            },
+        } satisfies HomeConnectionDescriptorContinuityStore;
+        try {
+            const descriptor = await readHomeConnectionDescriptor({
+                env: {
+                    HAPPIER_SERVER_IDENTITY_ID: "srv_home",
+                    HAPPIER_CANONICAL_SERVER_URL: "https://home.example.test",
+                    HAPPIER_PUBLIC_SERVER_URL: "https://ingress.example.test",
+                    HAPPIER_IROH_RELAY_POLICY: "disabled",
+                    HAPPIER_IROH_RELAY_URLS: "https://relay.example.test",
+                },
+                continuityStore,
+                visibility: "authenticated",
+                resolveIrohEndpointState: inactiveIroh,
+            });
+            expect(descriptor).toEqual({
+                v: 1,
+                homeServerIdentityId: "srv_home",
+                canonicalServerUrl: "https://home.example.test",
+                revision: 1,
+                endpoints: [{ kind: "https", url: "https://ingress.example.test" }],
+            });
+            expect(warn).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    module: "iroh",
+                    diagnostic: "home_machine_relay_urls_invalid",
+                }),
+                expect.any(String),
+            );
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

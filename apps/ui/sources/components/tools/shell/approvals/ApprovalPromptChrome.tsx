@@ -12,6 +12,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { projectWorkColors } from '@/components/work/status/workStatusTreatment';
+import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 
 const renderText: HappierApprovalPromptTextRender = (input) => (
   <Text style={input.style as StyleProp<TextStyle>} numberOfLines={input.numberOfLines}>{input.text}</Text>
@@ -32,13 +33,19 @@ export const ApprovalPromptRoomContext = React.createContext<ApprovalPromptRoom 
 /**
  * Shares `available` height between measured cards. Every card first gets its minimum (head and decision);
  * the room left goes to the cards with the fewest hidden facts first, so a short request shows whole and the
- * long one scrolls its facts. What no card can use stays unspent.
+ * long one scrolls its facts. What no card can use stays unspent. When even the minimums do not fit, the
+ * decisions cannot all be in view, so cutting facts would buy nothing: each card takes what the tray can show
+ * and the tray scrolls between them.
  */
 export function shareApprovalPromptRoom(available: number,
   heights: ReadonlyMap<string, ApprovalPromptCardHeights>): Map<string, number> {
   const bounds = new Map<string, number>();
   let spare = available;
-  for (const [cardId, card] of heights) { bounds.set(cardId, card.minimum); spare -= card.minimum; }
+  for (const [, card] of heights) spare -= card.minimum;
+  for (const [cardId, card] of heights) {
+    bounds.set(cardId, spare <= 0 ? Math.max(card.minimum, Math.min(card.natural, available)) : card.minimum);
+  }
+  if (spare <= 0) return bounds;
   const byExtra = [...heights].sort(([, a], [, b]) => (a.natural - a.minimum) - (b.natural - b.minimum));
   byExtra.forEach(([cardId, card], index) => {
     const fair = Math.max(0, spare) / (byExtra.length - index);
@@ -47,6 +54,20 @@ export function shareApprovalPromptRoom(available: number,
     spare -= give;
   });
   return bounds;
+}
+
+/**
+ * How tall the tray of shared approval cards may be. It keeps its usual share of the composer, but grows to hold
+ * every shown card's head and decision whole (`decisionsPx`, their measured minimums), so no action of the
+ * decision sits under the input (R144-A: a 70 px command rule put Stop under the composer at 390). It never
+ * grows past the room the rest of the composer leaves (`ceilingPx`); past that the tray scrolls. Until the cards
+ * and the composer are measured it keeps its share.
+ */
+export function resolveApprovalPromptTrayMaxHeight(input: Readonly<{
+  preferredPx: number; decisionsPx: number | null; ceilingPx: number | null;
+}>): number {
+  if (input.decisionsPx === null || input.ceilingPx === null) return input.preferredPx;
+  return Math.max(input.preferredPx, Math.min(input.decisionsPx, input.ceilingPx));
 }
 
 /**
@@ -88,11 +109,18 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
   const report = room?.report;
   const onMeasure = React.useCallback((heights: ApprovalPromptCardHeights) => report?.(cardId, heights), [cardId, report]);
   React.useEffect(() => () => report?.(cardId, null), [cardId, report]);
+  // Facts hidden by the card's bound fade into the card's own fill, or, for an inline prompt (only the composer's
+  // attention tray bounds one), into the tray it sits on; never a hard cut, as deep as the shared chrome says.
+  const traySurface = theme.colors.surface.tray;
+  const renderFactsEdgeFade = React.useCallback((edges: Readonly<{ top: boolean; bottom: boolean }>, fill: string | null, depth: number) => (
+    <ScrollEdgeFades color={fill ?? traySurface} size={depth} edges={edges} />
+  ), [traySurface]);
   return (
     <HappierApprovalPromptChrome
       {...props}
       maxHeight={room ? room.boundFor(cardId) : undefined}
       onMeasure={room ? onMeasure : undefined}
+      renderFactsEdgeFade={renderFactsEdgeFade}
       cardRadius={theme.parts.approvalCard.radius}
       spacing={{ small: theme.space.s8, medium: theme.space.s12 }}
       typography={readPluginUiHostTypography()}

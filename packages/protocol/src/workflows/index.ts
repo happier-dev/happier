@@ -7,7 +7,9 @@ export * from './workflowInvocationMembersV1.js';
 export * from './workflowDefinitionRefV1.js';
 export * from './workflowDefinitionResolverV1.js';
 export * from './workflowPluginSourceV1.js';
+export * from './workflowPluginSourceContractV1.js';
 export * from './builtins/catalog.js';
+export * from './builtins/machineUpdatesV1.js';
 export * from './triggers/triggerTargetV1.js';
 export * from './workflowWorkspaceV1.js';
 export * from './workflowV1.js';
@@ -18,8 +20,10 @@ export * from './workflowStepSelectionV1.js';
 export * from './materializeWorkflowAcceptedSnapshotV1.js';
 export * from './workflowValidationV1.js';
 export * from './workflowProgressV1.js';
+export * from './invocationRecovery.js';
 export * from './workflowDefinitionV1.js';
 export * from './workflowDefinitionEditV1.js';
+export * from './workflowAuthoringEqualityV1.js';
 export * from './workflowResultFieldsV1.js';
 export * from './workflowDocumentV1.js';
 export * from './workflowStoredContentV1.js';
@@ -43,3 +47,4 @@ export {
 } from '../runtime/input/composerAttachmentV1.js';
 // Re-export the Automation owner rather than copying the real materialized-input boundary.
 export { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
+export * from './workflowMetricSeriesV1.js';

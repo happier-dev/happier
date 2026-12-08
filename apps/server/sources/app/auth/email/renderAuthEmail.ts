@@ -110,6 +110,22 @@ function renderDocument(params: Readonly<{
 
 export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<RenderedAuthEmailV1> {
     switch (message.kind) {
+        case "backup_vault_lapse_notice": {
+            const heading = message.phase === "read_only"
+                ? "Your Backup Vault is now read-only"
+                : "Your Backup Vault backups are scheduled for deletion";
+            const document = renderDocument({
+                heading,
+                paragraphs: [
+                    message.phase === "read_only"
+                        ? "Your Vault subscription has lapsed. Existing backups remain available to read, but new backups are paused."
+                        : "Your Vault subscription is still inactive. Restore it before the deletion date to keep your backups.",
+                    `Your Vault backups are scheduled for deletion on ${formatAuthEmailUtcTimestampV1(message.deletionAt)}.`,
+                ],
+                closing: ["Open Happier to review your Vault subscription and backups."],
+            });
+            return { subject: heading, ...document };
+        }
         case "native_email_verification": {
             const document = renderDocument({
                 heading: "Verify your email address",

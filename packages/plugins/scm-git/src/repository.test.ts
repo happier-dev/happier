@@ -15,6 +15,8 @@ import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, run
 
 import { gitDiffFile } from './operations/readOperations.js';
 import { runScmCommand as runHostScmCommand } from '../../../../apps/cli/src/scm/runtime';
+import { createScmBackendRegistry } from '../../../../apps/cli/src/scm/registry';
+import { runScmRoute } from '../../../../apps/cli/src/scm/rpc/dispatch';
 
 const readSnapshot = (input: Parameters<typeof getGitSnapshot>[0]) => runWithRealGitScmRuntime(() => getGitSnapshot(input));
 const readFileDiff = (input: Parameters<typeof gitDiffFile>[0]) => runWithRealGitScmRuntime(() => gitDiffFile(input));
@@ -88,7 +90,83 @@ describe('Git repository worktree status enrichment', () => {
             branch: { head: linked ? 'linked' : 'main' } } });
         expect(response.snapshot?.repo.worktrees.find(worktree => worktree.branch === 'main')?.isMain).toBe(true);
         // Real plugin → SDK → CLI process execution, including repository detection.
-        expect(observedCommands).toHaveLength(9);
+        expect(observedCommands).toHaveLength(linked ? 8 : 7);
+    });
+
+    it.each([false, true])('reads repository facts without scanning the working copy (linked worktree: %s)', async (linked) => {
+        const repoRoot = await initRepoWithCommit('git-snapshot-facts-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
+        const worktreeRoot = linked ? await makeTempDir('git-snapshot-facts-linked-') : repoRoot;
+        if (linked) {
+            cleanups.push(() => rm(worktreeRoot, { recursive: true, force: true }));
+            await runGit(repoRoot, ['worktree', 'add', '-b', 'linked', worktreeRoot]);
+        }
+        await writeFile(join(worktreeRoot, 'README.md'), 'changed\n');
+        await writeFile(join(worktreeRoot, 'untracked.txt'), 'new\n');
+        const observedCommands: string[][] = [];
+        const read = (detail?: 'facts') => runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async (input) => {
+            observedCommands.push([...input.args]);
+            return runHostScmCommand({ ...input, bin: input.command, args: [...input.args] });
+        }, async () => {
+            const detection = await detectGitRepo({ cwd: worktreeRoot });
+            return getGitSnapshot({ context: { cwd: worktreeRoot, detection, projectKey: `test:${worktreeRoot}` },
+                request: { operationStateVersion: 1, ...(detail ? { detail } : {}) } });
+        }));
+        const full = await read();
+        observedCommands.length = 0;
+        const facts = await read('facts');
+        expect(facts).toMatchObject({ success: true, snapshot: { detail: 'facts', entries: [],
+            repo: { rootPath: full.snapshot?.repo.rootPath, worktrees: full.snapshot?.repo.worktrees },
+            branch: { head: full.snapshot?.branch.head, headOid: full.snapshot?.branch.headOid, ahead: 0, behind: 0 } } });
+        // No working-copy scan: no status walk, no numstat, no untracked reads.
+        expect(observedCommands.filter(args => args[0] === 'status' || args[0] === 'diff' || args.includes('--numstat'))).toEqual([]);
+    });
+
+    it.each(['HEAD', 'symbolic-ref', 'upstream', 'ahead-behind'] as const)('reports interrupted %s facts instead of inventing branch state', async (probe) => {
+        const repoRoot = await initRepoWithCommit('git-snapshot-facts-interrupted-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
+        await runGit(repoRoot, ['branch', 'upstream']);
+        await runGit(repoRoot, ['branch', '--set-upstream-to=upstream', 'main']);
+        const originalCommand = createRealGitScmBackendRuntimeServices().runCommand;
+        for (const interruption of [
+            { exitCode: 1, timedOut: true, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT },
+            { exitCode: 1, outputLimitExceeded: true, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_OUTPUT_LIMIT_EXCEEDED },
+            { exitCode: -1, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_OUTCOME_UNKNOWN },
+        ]) {
+            const response = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async (input) => {
+                const interrupted = probe === 'HEAD' ? input.args.includes('HEAD^{commit}')
+                    : probe === 'symbolic-ref' ? input.args[0] === 'symbolic-ref'
+                        : probe === 'upstream' ? input.args[0] === 'rev-parse' && input.args.includes('@{upstream}')
+                            : input.args[0] === 'rev-list';
+                return interrupted ? { success: false, stdout: '', stderr: 'probe interrupted', ...interruption }
+                    : originalCommand(input);
+            }, () => getGitSnapshot({ context: buildContext(repoRoot), request: { detail: 'facts' } })));
+            expect(response).toEqual({ success: false, errorCode: interruption.errorCode, error: 'probe interrupted' });
+        }
+    });
+
+    it.each(['unborn', 'detached', 'no-upstream', 'upstream'] as const)('preserves genuine %s repository facts', async (state) => {
+        const repoRoot = state === 'unborn' ? await makeTempDir('git-snapshot-facts-unborn-')
+            : await initRepoWithCommit('git-snapshot-facts-state-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
+        if (state === 'unborn') {
+            await runGit(repoRoot, ['init']);
+            await runGit(repoRoot, ['branch', '-M', 'main']);
+        } else if (state === 'detached') await runGit(repoRoot, ['checkout', '--detach']);
+        else if (state === 'upstream') {
+            await runGit(repoRoot, ['branch', 'upstream']);
+            await runGit(repoRoot, ['branch', '--set-upstream-to=upstream', 'main']);
+            await writeFile(join(repoRoot, 'README.md'), 'ahead\n');
+            await runGit(repoRoot, ['commit', '-am', 'ahead']);
+        }
+        const response = await readSnapshot({ context: buildContext(repoRoot), request: { detail: 'facts' } });
+        expect(response).toMatchObject({ success: true, snapshot: { detail: 'facts', entries: [], branch: {
+            head: state === 'detached' ? null : 'main',
+            ...(state === 'unborn' ? {} : { headOid: await runGit(repoRoot, ['rev-parse', 'HEAD']) }),
+            upstream: state === 'upstream' ? 'upstream' : null,
+            ahead: state === 'upstream' ? 1 : 0, behind: 0,
+        } } });
+        if (state === 'unborn') expect(response.snapshot?.branch.headOid).toBeUndefined();
     });
 
     it.each(([['merge', false], ['rebase', false], ['merge', true]] as const).filter(([, newlineCheckout]) => !newlineCheckout || process.platform !== 'win32'))('keeps in-progress %s facts when reading snapshot metadata in batches (newline checkout: %s)', async (operation, newlineCheckout) => {
@@ -334,10 +412,17 @@ describe('Git repository detection', () => {
                     args: ['-c', 'safe.directory=', ...input.args],
                     env: { ...input.env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' },
                 }),
-                () => detectGitRepo({ cwd: repoRoot }),
+                () => runScmRoute({
+                    request: { cwd: repoRoot }, workingDirectory: repoRoot,
+                    registry: createScmBackendRegistry([createGitBackend()]),
+                    onNonRepository: () => ({ success: true }),
+                    runWithBackend: async () => ({ success: true }),
+                }),
             );
-            await expect(detection).rejects.toMatchObject({
+            await expect(detection).resolves.toMatchObject({
+                success: false,
                 errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE,
+                error: 'git_dubious_ownership',
             });
             expect(await runWithRealGitScmRuntime(() => detectGitRepo({ cwd: repoRoot }))).toMatchObject({
                 isRepo: true,

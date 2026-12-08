@@ -1,5 +1,7 @@
-import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
-import { antigravityConnectedAccountRuntime } from './connectedAccounts/antigravityConnectedAccountRuntime.js';
+import { createAntigravityAgentRuntime } from './agent/runtime/factory.js';
+import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { antigravityConnectedAccountRuntime } from './connectedAccounts/antigravityNativeRuntime.js';
+import { antigravityAccountAuthentication } from './connectedAccounts/account.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
@@ -7,16 +9,18 @@ import { antigravityExternalSessionsContribution } from './agent/cliPrint/extern
 import { antigravityExternalSessionObservationContribution } from './agent/cliPrint/observation.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { antigravityConnectedAccountLaunch } from './agent/connectedServices/continuity.js';
-import { ANTIGRAVITY_ACP_SERVER_INSTALL_ID, ANTIGRAVITY_BACKEND_ID } from './agent/install/cliRuntime.js';
+import { ANTIGRAVITY_BACKEND_ID, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV } from './agent/install/cliRuntime.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from './agent/systemTool.js';
-import { createAntigravityNativeTerminalSurface } from './agent/terminal/nativeSurface.js';
+import {
+  GEMINI_API_KEY_ENV,
+  GEMINI_CONNECTED_ACCOUNT_SERVICE,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 
 export const ANTIGRAVITY_PLUGIN = definePlugin({
   id: 'happier.agent.antigravity',
   version: '0.0.0',
   displayName: 'Antigravity',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'antigravity-oauth', capability: 'network', reason: 'Authorize and refresh the selected Google Antigravity account.',
@@ -33,21 +37,17 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
         access: ['read'],
       },
     }, {
-      id: 'antigravity-acp-process',
-      capability: 'process',
-      reason: 'Launch the pinned official Antigravity ACP server through host-mediated execution.',
-      scope: { executables: [{ kind: 'managedDependency', id: 'agy-acp-server' }], envKeys: ['GEMINI_HOME', 'AGY_ACP_FORCE_FILE_STORAGE'] },
-    }, {
       id: 'antigravity-cli-process',
       capability: 'process',
       reason: 'Launch the user-installed Antigravity CLI through host-mediated execution.',
-      scope: { executables: [{ kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID }] },
+      scope: { executables: [{ kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID }],
+        envKeys: ['GEMINI_HOME', GEMINI_API_KEY_ENV, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV] },
     }, {
-      id: 'antigravity-quota', capability: 'network', reason: 'Read quota for the selected Antigravity Connected Account.',
+      id: 'antigravity-quota', capability: 'network', reason: 'Set up the selected Antigravity project and read its quota.',
       scope: { targets: [
         { kind: 'fixedOrigin', origin: 'https://cloudcode-pa.googleapis.com' },
         { kind: 'fixedOrigin', origin: 'https://daily-cloudcode-pa.googleapis.com' },
-      ], methods: ['POST'] },
+      ], methods: ['GET', 'POST'] },
     }],
     optional: [],
   },
@@ -55,7 +55,17 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
     'antigravity-account': {
       declaration: {
         title: 'Google Antigravity',
+        capabilities: ['usage'],
+        ui: { iconResourceId: 'agent-mark' },
+        // Usage and verification lookups read Google's account service; they run only after the
+        // person turns on account status for the agent or adds the account to a pool.
+        accountStatusConsent: {
+          notice: { key: 'connectedServices.accountStatusConsent.googleAccountServiceNotice',
+            fallback: "Reads usage from Google's account service. Google doesn't officially support third-party access to these services; enabling this is at your discretion." },
+          learnMoreUrl: 'https://antigravity.google/docs/faq',
+        },
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'oauth-personal',
           modes: [{
             id: 'oauth-personal', kind: 'oauthAuthorizationCode', title: 'Sign in with Google',
@@ -64,44 +74,34 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             allowRawAuthorizationCode: ANTIGRAVITY_OAUTH_PROFILE.allowRawAuthorizationCode,
           }, {
             id: 'native-import', kind: 'manual', title: 'Import native login', outcomeReconciliation: 'none',
+            setup: {
+              url: 'https://antigravity.google/docs/cli/install/',
+              checklist: ['Sign in to Antigravity on the computer you will import from.', 'Choose the matching native login source and that computer in Happier.'],
+              createKeyTitle: 'Read Antigravity sign-in instructions',
+            },
+            credentialOrigin: 'native_import',
             fields: [{ id: 'source', title: 'Native login source', secret: false,
-              description: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it. On macOS, ACP import reads the Keychain without testing write availability.',
-              schema: { type: 'string', enum: ['acp', 'cli', 'cli-file'] }, default: 'acp',
+              description: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it. On macOS, importing an earlier Happier sign-in reads the Keychain without testing write availability.',
+              schema: { type: 'string', enum: ['acp', 'cli', 'cli-file'] }, default: 'cli',
               presentation: { control: 'select', options: [
-                { value: 'acp', title: 'Antigravity ACP' },
                 { value: 'cli', title: 'Antigravity CLI (macOS and Linux)' },
                 { value: 'cli-file', title: 'Antigravity CLI credential file' },
+                // Store of the retired Antigravity ACP server that earlier Happier releases ran.
+                { value: 'acp', title: 'Earlier Happier Antigravity sign-in' },
               ] },
             }],
           }],
         },
       },
       runtime: antigravityConnectedAccountRuntime,
+      accountRuntime: antigravityAccountAuthentication,
     },
   },
   agents: {
     [ANTIGRAVITY_BACKEND_ID]: {
       declaration: {
         title: 'Antigravity',
-        runtime: {
-          kind: 'acp',
-          transport: {
-            kind: 'stdio',
-            executable: { kind: 'managedDependency', id: 'agy-acp-server' },
-          },
-          definition: {
-            auth: { methodId: 'oauth-personal',
-              // ACP 1.3.0 marks failed refresh/onboarding separately from generic missing authentication.
-              setupFailure: { requestErrorCode: -32000, dataReason: 'onboarding_failed' },
-            },
-            mcp: { policy: 'pass_through' },
-            // Rendered diagnostic in the pinned ACP 1.3.0 quota_errors.py; advisory reset prose never creates a reset instant.
-            usageLimitDiagnostic: {
-              pattern: String.raw`^Usage Limit Reached\n\nYou have reached your current quota for this period\.(?: Your limit will reset (?:in \d+ (?:days?|hours?|minutes?|seconds?)(?:, \d+ (?:days?|hours?|minutes?|seconds?))?|on [A-Z][a-z]{2} \d{1,2}, \d{4} \d{2}:\d{2} UTC)\.)?$`,
-              connectedAccountService: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' },
-            },
-          },
-        },
+        runtime: { kind: 'custom' },
         cli: {
           displayName: 'Antigravity CLI',
           executable: {
@@ -134,11 +134,13 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           auth: {
             support: 'login_terminal',
             machineLoginKey: 'antigravity-cli',
-            loginLaunches: [{ kind: 'primary', target: 'agent_acp', args: [] }],
+            loginLaunches: [{ kind: 'primary', target: 'provider_cli', args: ['acp', '--login'] }],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         catalog: {
+          agentCliSystemTool: { toolId: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID },
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
@@ -148,6 +150,12 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           required: false,
           materializationKinds: ['files', 'environment'],
           credentialKinds: ['oauth'],
+        }, {
+          purpose: 'gemini-api-key',
+          service: GEMINI_CONNECTED_ACCOUNT_SERVICE,
+          required: false,
+          materializationKinds: ['environment'],
+          credentialKinds: ['token'],
         }],
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
@@ -185,74 +193,14 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
           },
         },
       },
+      factory: createAntigravityAgentRuntime,
+      sessionRunnerFactory: {
+        module: './agent/runtime/factory', export: 'createAntigravityAgentRuntime',
+        runtimeApiVersion: 1, externalSessionsExport: 'antigravityExternalSessionsContribution',
+      },
       connectedAccountLaunch: antigravityConnectedAccountLaunch,
       externalSessions: antigravityExternalSessionsContribution,
       externalSessionObservation: antigravityExternalSessionObservationContribution,
-      terminal: createAntigravityNativeTerminalSurface(),
-    },
-  },
-  managedDependencies: {
-    'agy-acp-server': {
-      title: 'Antigravity ACP server',
-      description: 'Official pinned Antigravity ACP server.',
-      sources: [{
-        kind: 'pinnedArchive',
-        installId: ANTIGRAVITY_ACP_SERVER_INSTALL_ID,
-        version: '1.3.0',
-        // All six official 1.3.0 archives were downloaded and SHA-256 reviewed
-        // on 2026-10-08. Largest archive: 333,727,150 bytes; largest file:
-        // 930,848,992 bytes; largest expanded payload: 1,056,922,005 bytes.
-        // Retain the existing release-owned extraction allowance and deadline.
-        archiveExtractionLimits: {
-          maxArchiveBytes: 1024 * 1024 * 1024,
-          maxFileBytes: 2 * 1024 * 1024 * 1024,
-          maxExpandedBytes: 2 * 1024 * 1024 * 1024,
-          timeoutMs: 10 * 60_000,
-        },
-        assetsByPlatform: {
-          'darwin-arm64': {
-            archiveUrl: 'https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.3.0-darwin-arm64.zip',
-            sha256: '7cd97045f7b4fe81175a107cdf16f9c51484e3c78a5162cae415338bb6aa5b88',
-            sizeBytes: 111456962,
-            executableSubpath: 'agy_acp_server.par',
-          },
-          'darwin-x64': {
-            archiveUrl: 'https://dl.google.com/agy-extensions/releases/macos/agy-acp-server-1.3.0-darwin-x86_64.zip',
-            sha256: 'bb23956b89984bf5d354af2c3725e6c57f0cc1b7228e77a0e91c9c2bc1d47646',
-            sizeBytes: 117245544,
-            executableSubpath: 'agy_acp_server.par',
-          },
-          'linux-x64': {
-            archiveUrl: 'https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.3.0-linux-x86_64.zip',
-            sha256: '9fb60956af0a9d76220a4db91ca9ac88e2a2372ad68f985ab5fceace6b825b96',
-            sizeBytes: 333727150,
-            executableSubpath: 'agy_acp_server.par',
-            args: ['--uid='],
-          },
-          'linux-arm64': {
-            archiveUrl: 'https://dl.google.com/agy-extensions/releases/linux/agy-acp-server-1.3.0-linux-arm64.zip',
-            sha256: '500b0bc0fb858e88f4df404d4cedf80bf9298c178291e39e383d6c50b111cbdf',
-            sizeBytes: 321690363,
-            executableSubpath: 'agy_acp_server.par',
-            args: ['--uid='],
-          },
-          'win32-x64': {
-            archiveUrl: 'https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.3.0-windows-x86_64.zip',
-            sha256: '65215e0688681fa3116e048a9eab27ef53af1bbd6f3da3f1c52bd4911d8b17f9',
-            sizeBytes: 124509787,
-            executableSubpath: 'agy_acp_server.exe',
-          },
-          'win32-arm64': {
-            archiveUrl: 'https://dl.google.com/agy-extensions/releases/windows/agy-acp-server-1.3.0-windows-arm64.zip',
-            sha256: '4a0f469720e9beb9438a979f543fdbfad5022ebe0992c052c590bd78b3144ca3',
-            sizeBytes: 124654803,
-            executableSubpath: 'agy_acp_server.exe',
-          },
-        },
-      }],
-      platforms: ['macos', 'linux', 'windows'],
-      architectures: ['arm64', 'x64'],
-      executable: 'agy_acp_server',
     },
   },
   systemTools: {
@@ -260,6 +208,38 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
       title: 'Antigravity CLI',
       executableNames: ['agy'],
     },
+  },
+  // Plugin-owned copy for the declared account-status consent notice.
+  ui: {
+    translations: [
+      { locale: 'en', resourceId: 'i18n-en' },
+      { locale: 'ca', resourceId: 'i18n-ca' },
+      { locale: 'de', resourceId: 'i18n-de' },
+      { locale: 'es', resourceId: 'i18n-es' },
+      { locale: 'fr', resourceId: 'i18n-fr' },
+      { locale: 'it', resourceId: 'i18n-it' },
+      { locale: 'ja', resourceId: 'i18n-ja' },
+      { locale: 'pl', resourceId: 'i18n-pl' },
+      { locale: 'pt', resourceId: 'i18n-pt' },
+      { locale: 'ru', resourceId: 'i18n-ru' },
+      { locale: 'zh-Hans', resourceId: 'i18n-zh-hans' },
+      { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
+    ],
+  },
+  resources: {
+    'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
+    'i18n-en': { kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' },
+    'i18n-ca': { kind: 'asset', path: 'assets/i18n/ca.json', contentType: 'application/json' },
+    'i18n-de': { kind: 'asset', path: 'assets/i18n/de.json', contentType: 'application/json' },
+    'i18n-es': { kind: 'asset', path: 'assets/i18n/es.json', contentType: 'application/json' },
+    'i18n-fr': { kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' },
+    'i18n-it': { kind: 'asset', path: 'assets/i18n/it.json', contentType: 'application/json' },
+    'i18n-ja': { kind: 'asset', path: 'assets/i18n/ja.json', contentType: 'application/json' },
+    'i18n-pl': { kind: 'asset', path: 'assets/i18n/pl.json', contentType: 'application/json' },
+    'i18n-pt': { kind: 'asset', path: 'assets/i18n/pt.json', contentType: 'application/json' },
+    'i18n-ru': { kind: 'asset', path: 'assets/i18n/ru.json', contentType: 'application/json' },
+    'i18n-zh-hans': { kind: 'asset', path: 'assets/i18n/zh-Hans.json', contentType: 'application/json' },
+    'i18n-zh-hant': { kind: 'asset', path: 'assets/i18n/zh-Hant.json', contentType: 'application/json' },
   },
 });
 

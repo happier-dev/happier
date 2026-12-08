@@ -13,17 +13,17 @@ function resolveTargetState(state: ReviewCommentStateV1, decision: ReviewTriageS
       return reviewCommentTransitionAllowedV1(state, 'dismissed') ? 'dismissed' : state;
     case 'defer':
     case 'needs_refinement':
-      return state;
+      return state === 'dismissed' ? 'open' : state;
   }
 }
 
 /**
- * The one mapping from a finding decision (Implement fix · Ignore · Decide later) to a
+ * The one mapping from a finding decision (Implement fix · Ignore · Decide later · Pending) to a
  * `reviews.comments.transition` request. The review card and the `review.triage` Action both write
  * a finding's decision through it, so `ReviewComment` stays the only place a decision lives.
  */
 export function buildReviewTriageTransitionRequestV1(params: Readonly<{
-  comment: Pick<ReviewCommentV1, 'id' | 'state' | 'serverRevision' | 'projectId' | 'workspace'>;
+  comment: Pick<ReviewCommentV1, 'id' | 'state' | 'serverRevision' | 'reviewId' | 'projectId' | 'workspace'>;
   decision: ReviewTriageStatus;
   note?: string;
   clientMutationId: string;
@@ -34,6 +34,7 @@ export function buildReviewTriageTransitionRequestV1(params: Readonly<{
   const reason = note || (toState === 'dismissed' && comment.state !== 'dismissed' ? IGNORED_REASON : undefined);
   return {
     commentId: comment.id,
+    ...(comment.reviewId ? { reviewId: comment.reviewId } : {}),
     ...(comment.projectId ? { projectId: comment.projectId } : {}),
     ...(comment.workspace ? { workspace: comment.workspace } : {}),
     toState,

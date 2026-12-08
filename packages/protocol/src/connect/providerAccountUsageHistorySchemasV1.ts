@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProviderAccountUsageRecordIdSchema, ProviderAccountUsageSnapshotV1Schema, ProviderAccountUsageHistoryCursorV1Schema, ProviderAccountUsageHistoryWitnessV1Schema } from './providerAccountUsagePrimitives.js';
 import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
@@ -7,6 +7,7 @@ import { UsagePacingTargetsV1Schema } from '../account/settings/usagePacingPrefe
 import { PendingResetStartReadinessV1Schema } from '../sessions/pending/pendingResetStartReadinessV1.js';
 import { PendingResetStartsReadResultV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
 import { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionCoverageV1Schema, PackedProviderAccountUsagePageProjectionV1Schema } from './providerAccountUsagePageProjection.js';
+import { ProviderAccountUsageDaySummaryV1Schema } from './providerAccountUsageDaySummaryModel.js';
 
 // New operation envelopes and their nested range/cursor identities are closed.
 // pageSize is caller-selected paging, with no retention horizon or invented cap.
@@ -25,8 +26,25 @@ export const QualifiedProviderAccountUsageHistoryRequestV4Schema = lazyZodSchema
   z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, projection: ProviderAccountUsagePageProjectionDemandV1Schema,
     heldProjection: z.optional(ProviderAccountUsagePageProjectionCoverageV1Schema) }),
 ]));
+/**
+ * JSON returns one page. For exact-history queries, Accept: application/x-ndjson
+ * requests a finite sequence of these same pages; pageSize bounds each frame.
+ * Only a frame with nextCursor:null completes the read. EOF before that frame
+ * is incomplete, including when an error interrupts an already-started response.
+ * Witness and projection queries retain their JSON representations. A Home
+ * returning JSON instead of NDJSON still requires ordinary cursor paging.
+ */
 export const QualifiedProviderAccountUsageHistoryResponseV4Schema = lazyZodSchema(() => z.strictObject({
-  entries: z.array(z.strictObject({ id: z.string().check(z.minLength(1)), observedAtMs: z.number().check(z.int(), z.nonnegative()), record: QualifiedProviderAccountUsageRecordResponseV4Schema })),
+  entries: z.array(z.strictObject({
+    id: z.string().check(z.minLength(1)), observedAtMs: z.number().check(z.int(), z.nonnegative()),
+    record: z.object({
+      content: QualifiedProviderAccountUsageRecordResponseV4Schema.shape.content,
+      metadata: z.object({
+        fetchedAt: QualifiedProviderAccountUsageRecordResponseV4Schema.shape.metadata.shape.fetchedAt,
+        staleAfterMs: QualifiedProviderAccountUsageRecordResponseV4Schema.shape.metadata.shape.staleAfterMs,
+      }),
+    }),
+  })),
   nextCursor: z.nullable(ProviderAccountUsageHistoryCursorV1Schema),
 }));
 export const OpenedProviderAccountUsageHistoryPageV1Schema = lazyZodSchema(() => z.strictObject({
@@ -49,7 +67,10 @@ export const ConnectedServiceQuotaGetResultV1Schema = lazyZodSchema(() => z.stri
   pageProjection: z.optional(PackedProviderAccountUsagePageProjectionV1Schema),
   /** Page facts, derived at B before crossing the Resource boundary. Exact history stays at B. */
   pageFacts: z.optional(z.strictObject({
+    dayQuotaHistory: z.optional(z.array(ProviderAccountUsageDaySummaryV1Schema)),
     historyStatus: z.enum(['complete', 'partial']),
+    /** A requested daily summary is missing, independent of quota head freshness. */
+    historyCoverageCause: z.optional(z.literal('provider_account_usage_day_summary_pending')),
     earlierCurves: z.array(z.strictObject({ meterId: z.string().check(z.minLength(1)), value: ProviderAccountUsageEarlierWindowCurvesV1Schema })),
     resetWitness: z.nullable(OpenedProviderAccountUsageHistoryPageV1Schema.shape.entries._zod.def.element),
     witnessedResets: z.array(ProviderAccountUsagePaceWindowV1Schema),

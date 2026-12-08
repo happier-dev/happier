@@ -1,26 +1,45 @@
+import { projectExternalActionWorkflowSessionLeafContextV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
+import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { listActionSpecRpcRegistrations } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { isActionSpecRpcSpecInScopes, MACHINE_SESSION_LIFECYCLE_RPC_SCOPES,
+    SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES } from './actionSpecRpcRegistration';
 import type { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import type { RpcLocalActionContext, RpcHandlerContext } from '@/api/rpc/types';
 import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncSourceContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
-import { readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionSections';
+import type { VerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import type { ActionOperationCancellation } from '@/daemon/actionOperations/actionOperationTypes';
+import type { ExternalSessionOperationAccountAdmission } from '@/session/actions/externalSessions/operationRecordStore';
+import type { readDeploymentArchiveRpcAdmission } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
+import { admitExternalActionRequesterInvocationAttributionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutor>[0];
 
-type HostRequesterContext = Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'
+type HostRequesterContext = Pick<RpcHandlerContext, 'authorization' | 'machineAdmission' | 'verifyMachineAdmissionCurrent'
+    | 'admittedHostWorkflowRequester'
     | 'requesterApprovalDecision'
     | 'requesterSessionBootstrap' | 'sessionActionOrigin' | 'callerInputAuthorization' | 'callerInputConstraints'
     | 'workspaceSyncSourceRouting' | 'workspaceSyncTargetRouting' | 'workspaceSyncSourceWriterTargetRouting' | 'workspaceSyncSeedRouting'
-    | 'originalActionEnvelope' | 'workspaceSyncSourceExecution' | 'deadlineAtMs' | 'requestStartedAtMs'>;
+    | 'originalActionEnvelope' | 'workspaceSyncSourceExecution' | 'deadlineAtMs' | 'requestStartedAtMs' | 'reviewedChildActionContext'>;
 
 export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterContext & Readonly<{
+    verifiedExternalActionRequester?: VerifiedExternalActionRequester;
     signal?: AbortSignal;
     operationProgress?: NonNullable<RpcLocalActionContext['operationProgress']>;
     operationOwnerUpdate?: NonNullable<RpcLocalActionContext['operationOwnerUpdate']>;
+    operationCancellation?: ActionOperationCancellation;
     requesterWorkAttributionV1?: RpcLocalActionContext['requesterWorkAttributionV1'];
     operationReview?: RpcLocalActionContext['operationReview'];
+    /** In-process external-operation authority; not accepted from RPC input. */
+    externalSessionOperationAdmission?: ExternalSessionOperationAccountAdmission;
+    /** Finite archive admission attached by the receiving RPC registrar. */
+    deploymentArchiveAdmission?: NonNullable<Awaited<ReturnType<typeof readDeploymentArchiveRpcAdmission>>>;
+    executionRunWorkflowOriginSessionId?: RpcLocalActionContext['executionRunWorkflowOriginSessionId'];
 }>;
 
 /** Transport projection of an already admitted Action context; it creates no authority. */
@@ -54,6 +73,8 @@ export type RpcActionDispatchRequest<TActionId extends ActionId = ActionId> = Ho
     signal?: AbortSignal;
     localActionContext?: RpcLocalActionContext;
     callerAuthority?: ActionExecutorContext['authority'];
+    /** Validated targeted-Session envelope after Home Account-owner admission. */
+    transportPluginCaller?: Extract<NonNullable<ActionExecutorContext['actionCaller']>, { kind: 'plugin' }>;
     sessionActionOrigin?: SessionActionRpcOriginV1;
     rpcSessionAuthorization?: ActionExecutorContext['rpcSessionAuthorization'];
     runtimeAccountId?: ActionExecutorContext['runtimeAccountId'];
@@ -71,7 +92,7 @@ function normalizeOptionalString(value: string | null | undefined): string | und
 }
 
 export function buildActionExecutorContextForRpc(
-    params: Pick<RpcActionDispatchRequest, 'defaultSessionId' | 'serverId' | 'externalActionTarget' | 'signal' | 'localActionContext' | 'callerAuthority' | 'sessionActionOrigin' | 'rpcSessionAuthorization' | 'runtimeAccountId' | 'externalActionExecutionAuthorization' | keyof HostRequesterContext>
+    params: Pick<RpcActionDispatchRequest, 'defaultSessionId' | 'serverId' | 'externalActionTarget' | 'signal' | 'localActionContext' | 'callerAuthority' | 'transportPluginCaller' | 'sessionActionOrigin' | 'rpcSessionAuthorization' | 'runtimeAccountId' | 'externalActionExecutionAuthorization' | keyof HostRequesterContext>
         & Partial<Pick<RpcActionDispatchRequest, 'actionId'>>,
 ): RpcActionExecutorContext {
     const defaultSessionId = normalizeOptionalString(params.defaultSessionId);
@@ -88,9 +109,19 @@ export function buildActionExecutorContextForRpc(
     );
     const requesterAuthorization = params.callerInputAuthorization?.requesterAccountProjection
         ? params.callerInputAuthorization : undefined;
+    const externalActionExecutionAuthorization = params.externalActionExecutionAuthorization
+        ?? localActionContext?.externalActionExecutionAuthorization ?? requesterAuthorization;
+    const runtimeAccountId = params.runtimeAccountId ?? externalActionExecutionAuthorization?.binding.accountId
+        ?? localActionContext?.runtimeAccountId;
     const requesterInvocation = requesterAuthorization && !params.sessionActionOrigin
         && !requesterAuthorization.binding.workflowActionOrigin
         ? readRequesterAccountActionContext(requesterAuthorization)?.invocation : undefined;
+    const privateInvocation = readRequesterAccountActionContext(requesterAuthorization)?.invocation;
+    const invocationAttribution = admitExternalActionRequesterInvocationAttributionV1(
+        privateInvocation, requesterAuthorization?.binding, params.transportPluginCaller ?? privateInvocation?.caller);
+    if (!invocationAttribution.ok) {
+        throw new RpcError('forbidden', RPC_ERROR_CODES.FORBIDDEN);
+    }
     const workflowAuthorization = params.callerInputAuthorization;
     const workflowBinding = workflowAuthorization?.binding;
     const workflowOrigin = workflowBinding?.workflowActionOrigin;
@@ -112,23 +143,39 @@ export function buildActionExecutorContextForRpc(
             || defaultSessionId && defaultSessionId !== handoff.sessionId) return undefined;
         return authorization;
     })();
+    const effectiveAuthorization = (workflowOrigin ? workflowAuthorization : originalHandoffAuthorization)
+        ?? externalActionExecutionAuthorization;
+    // The registrar can forward the same verified requester object as the explicit authorization too.
+    const externalActionContinuation = effectiveAuthorization !== undefined
+        && (effectiveAuthorization === requesterAuthorization
+            || effectiveAuthorization === localActionContext?.externalActionExecutionAuthorization);
     const workspaceSourceContext = params.workspaceSyncSourceWriterTargetRouting?.source.sourceContext
         ?? params.workspaceSyncSeedRouting?.sourceWriterTarget.source.sourceContext;
     const movePacket = params.workspaceSyncSourceExecution;
-    const admittedMoveChild = (requesterAuthorization?.binding.actionId === 'projects.service.relocate'
-      || requesterAuthorization?.binding.actionId === 'discussion.second_opinion.start'
+    const admittedStopChild = requesterAuthorization && movePacket && params.actionId === 'session.stop'
+        && params.verifyMachineAdmissionCurrent && params.machineAdmission
+        && params.machineAdmission.actorAccountId === requesterAuthorization.binding.accountId
+        && movePacket.method === `${params.machineAdmission.machineId}:${RPC_METHODS.STOP_SESSION}`
+        && movePacket.externalActionExecution.authorization.token === requesterAuthorization.token
+        && isSessionStopChildV1({ rootActionId: requesterAuthorization.binding.actionId,
+            effectActionId: movePacket.externalActionExecution.effectActionId, method: RPC_METHODS.STOP_SESSION,
+            target: movePacket.externalActionExecution.target, params: movePacket.params });
+    const admittedSecondOpinionChild = (requesterAuthorization?.binding.actionId === 'discussion.second_opinion.start'
         && movePacket?.method === `${params.machineAdmission?.machineId}:${RPC_METHODS.SESSION_SPAWN_NEW}`)
         && movePacket?.originalActionEnvelope && params.verifyMachineAdmissionCurrent && params.machineAdmission
         && params.machineAdmission.actorAccountId === requesterAuthorization.binding.accountId
         && movePacket.externalActionExecution.authorization.token === requesterAuthorization.token
-        && params.actionId === (requesterAuthorization.binding.actionId === 'discussion.second_opinion.start' ? 'session.spawn_new'
-            : readProjectServiceMoveChildEffectV1(movePacket.method.slice(movePacket.method.indexOf(':') + 1)));
+        && params.actionId === 'session.spawn_new';
 
     return {
+        ...(params.reviewedChildActionContext ?? localActionContext?.reviewedChildActionContext),
+        ...(params.authorization ? { authorization: params.authorization } : {}),
         ...(params.requesterApprovalDecision ? { requesterApprovalDecision: params.requesterApprovalDecision } : {}),
         ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
         ...(params.requestStartedAtMs === undefined ? {} : { requestStartedAtMs: params.requestStartedAtMs }),
         ...(params.machineAdmission ? { machineAdmission: params.machineAdmission } : {}),
+        ...(params.admittedHostWorkflowRequester || localActionContext?.admittedHostWorkflowRequester
+            ? { admittedHostWorkflowRequester: params.admittedHostWorkflowRequester ?? localActionContext?.admittedHostWorkflowRequester } : {}),
         ...(params.verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: params.verifyMachineAdmissionCurrent } : {}),
         ...(params.requesterSessionBootstrap ? { requesterSessionBootstrap: params.requesterSessionBootstrap } : {}),
         ...(params.sessionActionOrigin ? { sessionActionOrigin: params.sessionActionOrigin } : {}),
@@ -144,11 +191,20 @@ export function buildActionExecutorContextForRpc(
         ...(serverId ? { serverId } : {}),
         ...(params.externalActionTarget ? { externalActionTarget: params.externalActionTarget } : {}),
         ...(params.rpcSessionAuthorization ? { rpcSessionAuthorization: params.rpcSessionAuthorization } : {}),
-        ...(params.runtimeAccountId ? { runtimeAccountId: params.runtimeAccountId } : {}),
-        ...(params.externalActionExecutionAuthorization
-            ? { externalActionExecutionAuthorization: params.externalActionExecutionAuthorization } : {}),
+        ...(runtimeAccountId ? { runtimeAccountId } : {}),
+        ...(externalActionExecutionAuthorization
+            ? { externalActionExecutionAuthorization,
+                serverIdentityId: externalActionExecutionAuthorization.binding.serverIdentityId,
+                ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
+                    && localActionContext.signExternalActionApprovalInput
+                    ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}) } : {}),
+        ...(localActionContext?.presentUserConfirmation
+            ? { presentUserConfirmation: localActionContext.presentUserConfirmation } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
+        ...(localActionContext?.authenticatedLocalRootCustody
+            ? { authenticatedLocalRootCustody: localActionContext.authenticatedLocalRootCustody } : {}),
         ...(localActionContext?.agentStartContext ? { agentStartContext: localActionContext.agentStartContext } : {}),
+        ...(localActionContext?.actionAutomationPort ? { actionAutomationPort: localActionContext.actionAutomationPort } : {}),
         ...(localActionContext?.agentStartWorkDepth !== undefined ? { agentStartWorkDepth: localActionContext.agentStartWorkDepth } : {}),
         ...(localActionContext?.agentStartWorkspaceWrites !== undefined ? { agentStartWorkspaceWrites: localActionContext.agentStartWorkspaceWrites } : {}),
         ...(localActionContext?.sessionAgentSpawnPolicyV1 !== undefined ? { sessionAgentSpawnPolicyV1: localActionContext.sessionAgentSpawnPolicyV1 } : {}),
@@ -185,11 +241,14 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.executionRunWorkflowScope
             ? { executionRunWorkflowScope: localActionContext.executionRunWorkflowScope }
             : {}),
+        ...(localActionContext?.executionRunWorkflowOriginSessionId
+            ? { executionRunWorkflowOriginSessionId: localActionContext.executionRunWorkflowOriginSessionId }
+            : {}),
         ...(localActionContext?.executionRunTargetMachineId
             ? { executionRunTargetMachineId: localActionContext.executionRunTargetMachineId }
             : {}),
         surface,
-        ...(admittedMoveChild && params.actionId ? { bypassApprovals: true,
+        ...(admittedSecondOpinionChild && params.actionId ? { bypassApprovals: true,
             presentUserConfirmation: { actionId: params.actionId } } : {}),
         authority: params.callerAuthority ?? localActionContext?.authority ?? 'account_automation',
         // The installed TARGET hop retains the Home-admitted SOURCE ceilings.
@@ -209,11 +268,18 @@ export function buildActionExecutorContextForRpc(
         ...(localActionContext?.actionCaller
             ? { actionCaller: localActionContext.actionCaller }
             : {}),
+        ...(params.transportPluginCaller ? {
+            actionCaller: params.transportPluginCaller,
+            authority: 'account_automation' as const,
+        } : {}),
         ...(hasLocalCallerPermissionMode
             ? { callerPermissionMode: localActionContext?.callerPermissionMode ?? null }
             : {}),
         ...(hasLocalCausalPermissionAuthority
             ? { causalPermissionAuthority: localActionContext?.causalPermissionAuthority ?? null }
+            : {}),
+        ...(localActionContext?.workspaceWrites
+            ? { workspaceWrites: localActionContext.workspaceWrites }
             : {}),
         ...(originalHandoffAuthorization ? {
             actionRequestId: originalHandoffAuthorization.binding.requestId,
@@ -224,7 +290,8 @@ export function buildActionExecutorContextForRpc(
             actionRequestId: requesterAuthorization.binding.requestId,
             serverId: requesterAuthorization.requesterAccountProjection!.serverId,
             serverIdentityId: requesterAuthorization.binding.serverIdentityId,
-            externalActionTarget: requesterAuthorization.binding.target,
+            externalActionTarget: admittedStopChild && movePacket
+                ? movePacket.externalActionExecution.target : requesterAuthorization.binding.target,
         } : {}),
         ...(requesterAuthorization && !params.sessionActionOrigin ? {
             surface: 'authentication' in requesterAuthorization.binding ? 'ui' as const : 'api' as const,
@@ -239,10 +306,13 @@ export function buildActionExecutorContextForRpc(
             } } : {}),
         } : {}),
         ...(requesterInvocation ? {
+            ...(invocationAttribution.actionRequestAttributionV1 ? { actionRequestAttributionV1: invocationAttribution.actionRequestAttributionV1 } : {}),
             surface: requesterInvocation.surface,
             authority: requesterInvocation.authority === 'account_automation' ? 'account_automation' as const
                 : params.callerAuthority ?? 'account_automation',
             actionCaller: requesterInvocation.caller,
+            ...(requesterInvocation.presentUserConfirmation
+                ? { presentUserConfirmation: requesterInvocation.presentUserConfirmation } : {}),
             ...(requesterInvocation.callerPermissionMode !== undefined
                 ? { callerPermissionMode: requesterInvocation.callerPermissionMode } : {}),
             ...(requesterInvocation.workspaceWrites ? { workspaceWrites: requesterInvocation.workspaceWrites } : {}),
@@ -259,26 +329,40 @@ export function buildActionExecutorContextForRpc(
             actionRequestId: params.sessionActionOrigin.requestId,
             callerPermissionMode: params.sessionActionOrigin.callerPermissionMode,
             causalPermissionAuthority: params.sessionActionOrigin.causalPermissionAuthority ?? null,
+            ...(params.sessionActionOrigin.actionRequestAttributionV1
+                ? { actionRequestAttributionV1: params.sessionActionOrigin.actionRequestAttributionV1 } : {}),
             sessionInputSource: { sourceSessionId: params.sessionActionOrigin.caller.sessionId,
-                sourceTurnId: params.sessionActionOrigin.sourceTurnId, via: 'action' as const },
+                sourceTurnId: params.sessionActionOrigin.sourceTurnId,
+                ...(params.sessionActionOrigin.sourceInputId ? { sourceInputId: params.sessionActionOrigin.sourceInputId } : {}),
+                via: 'action' as const },
             ...(params.sessionActionOrigin.workspaceWrites ? { workspaceWrites: params.sessionActionOrigin.workspaceWrites } : {}),
         } : {}),
-        ...(workflowAuthorization && workflowBinding && workflowOrigin && workflowWitness ? {
+        ...(workflowAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(workflowAuthorization) : {}),
+        // Machine-only leaves retain their verified Run identity without a
+        // Session witness; Session authority remains in the witness branch.
+        ...(workflowAuthorization && workflowBinding && workflowOrigin ? {
             surface: 'agent' as const,
             authority: 'account_automation' as const,
-            actionCaller: { kind: 'workflowRun' as const, runId: workflowOrigin.runId,
-                authorization: workflowWitness.authorization },
             actionRequestId: workflowOrigin.requestId,
             executionRunWorkflowRunId: workflowOrigin.runId,
             executionRunTargetMachineId: workflowBinding.machineId,
-            callerPermissionMode: workflowWitness.authorization.admittedPermissionCeiling,
-            workspaceWrites: workflowWitness.workspaceWrites,
             externalActionExecutionAuthorization: workflowAuthorization,
             externalActionTarget: workflowBinding.target,
             serverIdentityId: workflowBinding.serverIdentityId,
             runtimeAccountId: workflowBinding.accountId,
+        } : {}),
+        ...(workflowWitness && workflowOrigin ? {
+            actionCaller: { kind: 'workflowRun' as const, runId: workflowOrigin.runId,
+                authorization: workflowWitness.authorization },
+            callerPermissionMode: workflowWitness.authorization.admittedPermissionCeiling,
+            workspaceWrites: workflowWitness.workspaceWrites,
             defaultSessionId: workflowWitness.runOriginSessionId ?? null,
         } : {}),
+        ...(params.reviewedChildActionContext ? {
+            // Preserve the issuer's exact credential object across adapter projection.
+            externalActionCredential: params.reviewedChildActionContext.externalActionCredential,
+        } : {}),
+        ...(externalActionContinuation ? { externalActionContinuation: true as const } : {}),
     };
 }
 
@@ -301,11 +385,21 @@ async function resolveRpcActionExecutor<TActionId extends ActionId>(params: RpcA
     return module.createCliActionExecutor(buildActionExecutorDepsForRpc({ executorParams: params.executorParams }));
 }
 
-/** A requester confirms a Bot's effect; its Account executor never replaces the Bot's custody. */
+/** Native Session lifecycle owners (handoff coordinator, Fork and Continue) run these effects;
+ * their registration admits the requester's own Session custody before any effect. */
+const INSTALLED_SESSION_LIFECYCLE_RPC_SCOPES = [...SESSION_HANDOFF_LIFECYCLE_RPC_SCOPES, ...MACHINE_SESSION_LIFECYCLE_RPC_SCOPES];
+function isInstalledSessionLifecycleEffect(actionId: ActionId): boolean {
+    return listActionSpecRpcRegistrations().some(spec => spec.id === actionId
+        && isActionSpecRpcSpecInScopes(spec, INSTALLED_SESSION_LIFECYCLE_RPC_SCOPES));
+}
+
+/** Runtime-owned effects retain requester custody without re-entering its transport executor. */
 export function readRequesterAccountRpcActionExecutor(
     params: Pick<RpcActionDispatchRequest, 'actionId' | 'requesterApprovalDecision' | 'callerInputAuthorization'>,
 ) {
-    return params.actionId === 'approval.request.decide' && params.requesterApprovalDecision
+    return ACTION_ID_FAMILIES_V1.execution_run_control.some(actionId => actionId === params.actionId)
+        || isInstalledSessionLifecycleEffect(params.actionId)
+        || params.actionId === 'approval.request.decide' && params.requesterApprovalDecision
         ? undefined : params.callerInputAuthorization?.requesterAccountExecutor;
 }
 

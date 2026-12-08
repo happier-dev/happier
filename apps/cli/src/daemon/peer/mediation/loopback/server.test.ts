@@ -7,8 +7,9 @@ import { connect, createServer } from 'node:net';
 import {
   DIRECT_ROUTE_GRANT_AUDIENCE_V1,
   createDirectRouteGrantSigningInputV2,
+  createTcpTunnelServiceExportCommitmentV1,
   createEphemeralPeerRouteProofHandleV2,
-  createPeerMachineRpcRequestHashV1,
+  IrohMachineHandshakeV1Schema,
   PEER_MEDIATION_RECEIPTS,
   PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
   PeerMachineRpcDirectResponseV2Schema,
@@ -69,7 +70,6 @@ function createSignedMachineRpcGrant(input: Readonly<{
       kind: 'machine_rpc',
       rpcScopeId: 'rpc_scope_1',
       allowedMethods: [...input.allowedMethods],
-      maxCalls: 2,
       maxIdleMs: 30_000,
     },
     iat: 1_000,
@@ -168,6 +168,8 @@ const IROH_OPERATION_ID = 'operation_iroh_1';
 
 function createIrohMachineHandshake(input: Readonly<{
   flow?: 'finite_transfer' | 'workspace_sync' | 'tcp_tunnel';
+  accountId?: string;
+  initiatorKind?: 'machine' | 'account_client';
   targetMachineId?: string;
   grantOverrides?: Partial<DirectRouteGrantPayloadV2>;
   breakProof?: boolean;
@@ -175,7 +177,9 @@ function createIrohMachineHandshake(input: Readonly<{
   const flow = input.flow ?? 'finite_transfer';
   const sourceMachineId = 'machine_source';
   const targetMachineId = input.targetMachineId ?? 'machine_1';
-  const initiator = {
+  const initiator = input.initiatorKind === 'account_client' ? {
+    kind: 'account_client' as const, endpointId: IROH_SOURCE_ENDPOINT_ID,
+  } : {
     kind: 'machine' as const,
     machineId: sourceMachineId,
     endpointId: IROH_SOURCE_ENDPOINT_ID,
@@ -187,7 +191,7 @@ function createIrohMachineHandshake(input: Readonly<{
   const payload: DirectRouteGrantPayloadV2 = {
     v: 2,
     grantId: 'grant_iroh_1',
-    accountId: 'account_1',
+    accountId: input.accountId ?? 'account_1',
     machineId: targetMachineId,
     flowKind: flow === 'tcp_tunnel' ? 'tcp_tunnel' : 'bounded_transfer',
     routeKind: 'iroh_peer',
@@ -225,15 +229,15 @@ function createIrohMachineHandshake(input: Readonly<{
   const proof = handle.sign(grant);
   const sharedHandshake = {
     v: 1 as const,
-    accountId: 'account_1',
+    accountId: input.accountId ?? 'account_1',
     initiator,
     target,
     grant,
     proof: input.breakProof ? { ...proof, nonceBase64Url: toBase64Url(new Uint8Array(16).fill(7)) } : proof,
   };
-  return flow === 'workspace_sync'
+  return IrohMachineHandshakeV1Schema.parse(flow === 'workspace_sync'
     ? { ...sharedHandshake, flow, operationId: IROH_OPERATION_ID }
-    : { ...sharedHandshake, flow };
+    : { ...sharedHandshake, flow });
 }
 
 /**
@@ -597,6 +601,62 @@ describe('peer mediation loopback server', () => {
     }
   });
 
+  it.each(['owner', 'no resolver', 'commitment mismatch', 'changed occurrence', 'wrong machine', 'wrong destination', 'missing opening'] as const)(
+    'checks the private export opening against B applied state: %s', async mode => {
+    const binding = {
+      exportKey: 'web', service: { kind: 'deployment' as const, machineId: mode === 'wrong machine' ? 'another-machine' : 'machine_1', environmentId: 'environment',
+        environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' },
+      installationId: 'installation', deploymentId: 'deployment', generation: 'generation',
+      destination: { host: '127.0.0.1' as const, port: 3000 },
+    };
+    const nonce = 'ab'.repeat(32);
+    const handshake = createIrohMachineHandshake({ flow: 'tcp_tunnel', grantOverrides: {
+      scope: { kind: 'tcp_tunnel', tunnelId: 'native-tunnel-1', allowedPorts: [3000], serviceExport: {
+        commitment: mode === 'commitment mismatch' ? `sha256:${'0'.repeat(64)}` : createTcpTunnelServiceExportCommitmentV1(binding, nonce),
+      } },
+    } });
+    const app = createPeerMediationLoopbackApp({ nowMs: () => 2000,
+      expected: { accountId: 'account_1', machineId: 'machine_1', flowKind: 'tcp_tunnel', routeKind: 'loopback_direct', endpointFingerprint: 'local' },
+      trustRoots: IROH_TRUST_ROOTS, tunnel: mode === 'no resolver' ? {} : { resolveServiceExport: async () => ({
+        binding: mode === 'changed occurrence' ? { ...binding, generation: 'replacement' } : binding,
+        retirementSignal: new AbortController().signal,
+      }) },
+      irohMachineAdmission: { localEndpointId: IROH_TARGET_ENDPOINT_ID, role: 'acceptor', allowedFlows: ['tcp_tunnel'], resolveApplicationTarget: () => null },
+    });
+    try {
+      const response = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open', payload: {
+        v: 2, kind: 'open', tunnelId: 'native-tunnel-1', targetMachineId: 'machine_1', routeKind: 'iroh_peer',
+        destination: { host: mode === 'wrong destination' ? '::1' : '127.0.0.1', port: 3000 }, grant: handshake.grant, proof: handshake.proof,
+        ...(mode === 'missing opening' ? {} : { serviceExport: { binding, nonce } }),
+      } });
+      if (mode === 'owner') expect(response.statusCode).toBe(200);
+      else expect(response.json()).toMatchObject({ ok: false,
+        reasonCode: mode === 'wrong machine' || mode === 'wrong destination' ? 'grant_scope_mismatch' : 'service_export_unavailable' });
+    } finally { await app.close(); }
+  });
+
+  it.each(['acceptor', 'initiator'] as const)('carries the signed export requester through the %s endpoint without granting generic shared TCP', async (role) => {
+    const serviceExport = { commitment: `sha256:${'a'.repeat(64)}` };
+    const handshake = createIrohMachineHandshake({ flow: 'tcp_tunnel', accountId: 'requester',
+      grantOverrides: { scope: { kind: 'tcp_tunnel', tunnelId: 'native-tunnel-1', allowedPorts: [3000], serviceExport } } });
+    const app = createPeerMediationLoopbackApp({
+      nowMs: () => 2000,
+      expected: { accountId: 'custodian', machineId: role === 'acceptor' ? 'machine_1' : 'machine_source',
+        flowKind: 'tcp_tunnel', routeKind: 'loopback_direct', endpointFingerprint: 'local-loopback' },
+      trustRoots: IROH_TRUST_ROOTS,
+      irohMachineAdmission: { localEndpointId: role === 'acceptor' ? IROH_TARGET_ENDPOINT_ID : IROH_SOURCE_ENDPOINT_ID,
+        role, allowedFlows: ['tcp_tunnel'], resolveApplicationTarget: () => ({ port: 46001 }) },
+    });
+    const headers = { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: role === 'acceptor' ? IROH_SOURCE_ENDPOINT_ID : IROH_TARGET_ENDPOINT_ID };
+    try {
+      expect((await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, headers, payload: handshake })).statusCode).toBe(204);
+      const generic = createIrohMachineHandshake({ flow: 'tcp_tunnel', accountId: 'requester' });
+      expect((await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, headers, payload: generic })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+        headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: 'f'.repeat(64) }, payload: handshake })).statusCode).toBe(403);
+    } finally { await app.close(); }
+  });
+
   it('rejects non-loopback bind hosts before startup', () => {
     const anyAddress = ['0', '0', '0', '0'].join('.');
     expect(assertPeerMediationLoopbackBindHost('127.0.0.1')).toBe('127.0.0.1');
@@ -781,7 +841,6 @@ describe('peer mediation loopback server', () => {
       },
     });
     const requestId = 'request_voice_upload_1';
-    const replayKey = requestId;
     const payload = {
       v: 2 as const,
       requestId,
@@ -792,19 +851,6 @@ describe('peer mediation loopback server', () => {
       routeKind: 'loopback_direct' as const,
       flowKind: 'machine_rpc' as const,
       endpointFingerprint: 'loopback_endpoint_1',
-      commandReceipt: {
-        v: 1 as const,
-        issuer: 'ui' as const,
-        issuedAtMs: 2_000,
-        requestHash: createPeerMachineRpcRequestHashV1({
-          method,
-          params,
-          grantId: grant.payload.grantId,
-          endpointFingerprint: 'loopback_endpoint_1',
-          replayKey,
-        }),
-        replayKey,
-      },
     };
     expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeGreaterThan(64 * 1024);
 
@@ -978,14 +1024,8 @@ describe('peer mediation loopback server', () => {
     await app.close();
   });
 
-  /**
-   * Grant revocation is withdrawn — direct route grants are TTL-only (see lanes/D2.md §4) — so the
-   * internal grant-revocation notification hook this test used to spy on no longer exists. The
-   * quarantine itself is live, and is asserted where it is actually observable: the wire response.
-   * That is a stronger contract than the old callback spy, which pinned an internal call that
-   * nothing in production ever supplied.
-   */
-  it('quarantines a direct machine RPC grant on the wire after repeated proof failures', async () => {
+  // SIMPLIFY-RPC-1109: each request verifies its proof without latching endpoint policy.
+  it('refuses repeated invalid proofs and still admits a valid direct machine RPC request', async () => {
     const grantKeyPair = tweetnacl.sign.keyPair();
     const grant = createSignedMachineRpcGrant({
       signingSecretKey: grantKeyPair.secretKey,
@@ -1037,11 +1077,15 @@ describe('peer mediation loopback server', () => {
       reasonCodes.push((response.json() as { reasonCode?: string }).reasonCode ?? '');
     }
 
-    // Proof failures share grant admission's quarantine: the next request after
-    // the threshold is latched reports the established quarantine.
-    expect(reasonCodes).toContain('quarantined');
-    expect(reasonCodes[reasonCodes.length - 1]).toBe('quarantined');
-    expect(reasonCodes.every((code) => code.length > 0)).toBe(true);
+    expect(reasonCodes).toEqual(Array(6).fill('nonce_bad_signature'));
+    const response = await app.inject({
+      method: 'POST', url: '/peer-mediation/v2/rpc', payload: {
+        v: 2, requestId: 'valid_after_failures', method: RPC_METHODS.DAEMON_MEMORY_STATUS,
+        params: {}, grant, proof: createCurrentProof(grant), routeKind: 'loopback_direct',
+        flowKind: 'machine_rpc', endpointFingerprint: 'loopback_endpoint_1',
+      },
+    });
+    expect(response.json()).toMatchObject({ ok: true, result: { ok: true } });
 
     await app.close();
   });
@@ -1147,7 +1191,56 @@ describe('machine/1 Iroh admission route', () => {
     await app.close();
   });
 
-  it('routes an admitted finite-transfer stream directly to the existing transfer listener without another capability proxy', async () => {
+  it('admits a signed foreign workspace Sync actor only with the authenticated source endpoint and proof', async () => {
+    const app = createPeerMediationLoopbackApp({
+      nowMs: () => 2_000,
+      expected: {
+        accountId: 'account_1', machineId: 'machine_1', flowKind: 'bounded_transfer',
+        routeKind: 'loopback_direct', endpointFingerprint: 'loopback_endpoint_1',
+      },
+      trustRoots: IROH_TRUST_ROOTS,
+      irohMachineAdmission: {
+        localEndpointId: IROH_TARGET_ENDPOINT_ID,
+        role: 'acceptor',
+        allowedFlows: ['workspace_sync'],
+        // The application port/capability is the native OS boundary. The real
+        // signed-handshake owner above it must preserve the admitted actor.
+        resolveApplicationTarget: ({ handshake }) => handshake.accountId === 'requester-a'
+          ? { port: 46001, localCapability: 'a'.repeat(64) } : null,
+      },
+    });
+    const payload = createIrohMachineHandshake({
+      flow: 'workspace_sync', accountId: 'requester-a',
+      grantOverrides: { flowKind: 'machine_rpc', scope: {
+        kind: 'machine_rpc', rpcScopeId: IROH_OPERATION_ID, allowedMethods: ['workspace.sync'],
+        maxIdleMs: 60_000, highRiskSingleUseMethods: ['workspace.sync'],
+      } },
+    });
+    try {
+      const accepted = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+        headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: IROH_SOURCE_ENDPOINT_ID }, payload });
+      expect(accepted.statusCode).toBe(204);
+      expect(Number(accepted.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()])).toBe(46001);
+      for (const request of [
+        { payload, endpoint: 'c'.repeat(64) },
+        { payload: { ...payload, accountId: 'substituted-actor' }, endpoint: IROH_SOURCE_ENDPOINT_ID },
+        { payload: { ...payload, proof: { ...payload.proof, nonceBase64Url: toBase64Url(new Uint8Array(16).fill(7)) } },
+          endpoint: IROH_SOURCE_ENDPOINT_ID },
+      ]) {
+        const refused = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+          headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: request.endpoint }, payload: request.payload });
+        expect(refused.statusCode).toBe(403);
+        expect(refused.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]).toBeUndefined();
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it.each([
+    { accountId: 'account_1', initiatorKind: 'machine' as const },
+    { accountId: 'receiver-ann', initiatorKind: 'account_client' as const },
+  ])('routes an admitted $initiatorKind finite-transfer stream directly to the existing transfer listener without another capability proxy', async actor => {
     const applicationBytes: Buffer[] = [];
     const applicationServer = createServer({ allowHalfOpen: true }, (socket) => {
       socket.on('data', (chunk: Buffer) => applicationBytes.push(chunk));
@@ -1178,11 +1271,23 @@ describe('machine/1 Iroh admission route', () => {
     });
 
     try {
+      if (actor.initiatorKind === 'account_client') {
+        const signed = createIrohMachineHandshake(actor);
+        for (const payload of [
+          { ...signed, accountId: 'substituted-actor' },
+          createIrohMachineHandshake({ ...actor, grantOverrides: { exp: 2_000 } }),
+        ]) {
+          const refused = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH,
+            headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: IROH_SOURCE_ENDPOINT_ID }, payload });
+          expect(refused.statusCode).toBe(403);
+          expect(refused.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]).toBeUndefined();
+        }
+      }
       const admission = await app.inject({
         method: 'POST',
         url: IROH_MACHINE_ADMISSION_PATH,
         headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: IROH_SOURCE_ENDPOINT_ID },
-        payload: createIrohMachineHandshake(),
+        payload: createIrohMachineHandshake(actor),
       });
       expect(admission.statusCode).toBe(204);
       expect(admission.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]).toBeUndefined();

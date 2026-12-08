@@ -1,31 +1,40 @@
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
+import { logger } from '@/ui/logger';
+import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { parsePermissionIntentAlias, resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
+import { ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { REVIEW_CURRENT_FINDINGS_GUIDANCE } from '@/agent/reviews/prompt/buildStandardReviewPrompt';
 import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
+import { EXISTING_SESSION_FIELD_APPLICATIONS } from '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
-import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
-import { createSpawnedSession, type CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
+import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { createSessionCreationSpawnNonce } from '@/session/shared/spawnNonce';
-import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
+import {
+  createWorkflowStepAccountSettingsScope,
+  deriveWorkflowSessionCreationTag,
+  resolveScopedWorkflowOriginSessionRoles,
+  resolveScopedWorkflowTeamSummary,
+  type WorkflowRunSessionStartupScope,
+  type WorkflowStepAccountSettingsScope,
+} from './workflowSessionStartup';
+import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { isDefiniteSpawnPreAdmissionRejection } from '@/session/services/spawnPreAdmissionRejection';
-import { SPAWN_SESSION_ERROR_CODES, SessionLaunchRetiredV1Schema } from '@happier-dev/protocol/spawnSession';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import { rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import {
-  mergeSessionTeamCredentialBindingIntents,
-  resolveSessionSpawnConnectedServicesDefaultsPayload,
-  type ResolveSpawnConnectedServicesTeamResourceCatalog,
-} from '@/session/services/spawnConnectedServicesDefaults';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import type {
   WorkflowAuthoredProducerRef,
@@ -33,9 +42,13 @@ import type {
   WorkflowSessionAuthoringSelection,
   WorkflowStepExecutionSelection,
   WorkflowWorkspaceDescriptorV1,
+  WorkflowSessionLaunchFieldId,
 } from '@happier-dev/protocol/workflows';
+import { WORKFLOW_SESSION_LAUNCH_FIELD_IDS } from '@happier-dev/protocol/workflows';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { ResolvedRoleV1, SessionAwarenessOriginV1, SessionInitialAccessDraftV1, SessionOwnerModeCatalogV2, SessionRolesV1 } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
   classifyWorkflowAbort,
   assertWorkflowAdmissionSignal,
@@ -45,12 +58,13 @@ import {
   type WorkflowStepPreparer,
   type WorkflowActionExecutor,
 } from './coordinator';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import {
   classifyWorkflowSessionInputResult,
   enqueueWorkflowSessionInput,
   observeWorkflowSessionInputResult,
+  workflowRuntimeFailureKind,
 } from './stepExecution';
 import { resolveWorkflowConversationSelection, WorkflowSessionCompositionError, type WorkflowConversationBinding } from './workflowConversation';
 export { WorkflowSessionCompositionError } from './workflowConversation';
@@ -58,33 +72,38 @@ import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { consumeVerifiedWorkflowSessionAuthorization, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/modeFromMetadata';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { projectWorkflowSessionReviewResult, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
-import { readSessionRolesV1, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import {
+  SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2,
+  type SessionSpawnNewActionInputV2,
+} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
-function workflowSessionResumeOptions(selection: WorkflowStepExecutionSelection): NonNullable<Parameters<typeof requestInactiveSessionResume>[0]['incomingOptions']> {
-  const terminal = selection.terminal ? {
-    ...(selection.terminal.mode && selection.terminal.mode !== 'integrated' ? { mode: selection.terminal.mode } : {}),
-    ...(selection.terminal.tmux ? { tmux: selection.terminal.tmux } : {}),
-  } : undefined;
+function workflowSessionResumeOptions(
+  selection: WorkflowStepExecutionSelection,
+  modelSelection = readAuthoredSessionModelSelection(selection),
+): NonNullable<Parameters<typeof requestInactiveSessionResume>[0]['incomingOptions']> {
+  const terminal = projectSessionAuthoringTerminalForSpawn(selection.terminal);
   return {
-    ...(selection.launchEnvironment ? { environmentVariables: selection.launchEnvironment.values } : {}),
+    ...(selection.environmentVariables ? { environmentVariables: selection.environmentVariables } : {}),
     ...(selection.providerSessionResume ? { resume: selection.providerSessionResume.providerSessionId } : {}),
     ...(selection.permissionMode ? { permissionMode: parsePermissionIntentAlias(selection.permissionMode) ?? undefined } : {}),
     ...(selection.permissionModeUpdatedAt === undefined ? {} : { permissionModeUpdatedAt: selection.permissionModeUpdatedAt }),
-    ...(selection.modelSelection ? { modelSelection: selection.modelSelection } : {}),
+    ...(modelSelection ? { modelSelection } : {}),
     ...(selection.profileId ? { profileId: selection.profileId } : {}),
     ...(terminal ? { terminal } : {}),
     ...(selection.windowsRemoteSessionLaunchMode ? { windowsRemoteSessionLaunchMode: selection.windowsRemoteSessionLaunchMode } : {}),
@@ -115,7 +134,7 @@ export type WorkflowSessionConversation = Readonly<{
   sessionModes?: SessionOwnerModeCatalogV2;
   /** Authenticated Session role configuration used by scoped trigger admission. */
   sessionRoles?: SessionRolesV1;
-  runtimeSnapshot?: Pick<SessionRuntimeSnapshot, 'permissionMode' | 'modelSelection'>;
+  runtimeSnapshot?: Pick<SessionRuntimeSnapshot, 'permissionMode' | 'modelSelection' | 'teamModelSelection'>;
   /** Session-owned creation facts, retained across shared inputs and recovery. */
   origin?: SessionAwarenessOriginV1;
   workDepth?: number;
@@ -147,6 +166,17 @@ export type WorkflowSessionStartup = (input: Readonly<{
   retainedOperation?: ActionCompletionOperation;
   retainedOperationSnapshot?: unknown;
   authorization?: Parameters<WorkflowStepExecutor>[0]['authorization'];
+  /** Private original Action admission; retained startup observes its existing decision. */
+  actionAdmission?: Readonly<{ input: SessionSpawnNewActionInputV2; context: ActionExecutorContext;
+    /** Portable definitions retain explicit native authentication as null. */
+    connectedServices?: null;
+    sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
+    projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+  }>;
+  /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
+  runStartupScope?: WorkflowRunSessionStartupScope;
+  /** Per-child-step-admission Account settings reuse (shared within one child step only). */
+  stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   onObservation?: (operation: ActionOperationSnapshotV1) => Promise<void>;
 }>) => Promise<Readonly<{ sessionId: string }>>;
 
@@ -162,6 +192,10 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** Accepted Run depth, shared by every retry and recovery. */
   workDepth: number;
   originRunId: string;
+  /** Saved host selection frozen into the accepted Run, separate from its portable definition. */
+  sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
+  /** Effective private default frozen in the accepted Run, separate from authored placement. */
+  projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   /** Accepted Session origin, when the Workflow was started under a lead. */
   originSessionId?: string;
   /** Only selected model participants acquire C3 slot ownership. */
@@ -169,8 +203,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** Frozen Run visibility, not the Workflow's mutable access document. */
   visibleTeamId?: string | null;
   machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;
-  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
   sessionStartup?: WorkflowSessionStartup;
+  /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
+  runStartupScope?: WorkflowRunSessionStartupScope;
   /** The Run's canonical Action policy and approval/replay owner. */
   action?: WorkflowActionExecutor;
 }>): CreateFreshWorkflowSessionConversation {
@@ -184,15 +219,21 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         || await isServerProfileHomeIdentity(deps.serverId, launch.executionTarget.serverId);
       if (!sameHome || launch.executionTarget.machineId !== deps.machineId
         || launch.directory.kind !== 'path'
-        || !canonicalAbsolutePathsEqual(launch.directory.path, workspace.directory)
         || launch.checkoutCreationDraft != null) {
         throw new WorkflowSessionCompositionError('target_unavailable');
       }
+      // Participant selection freezes the model recipe. The resolved step workspace
+      // owns placement, including generated worktrees; never mutate the frozen input.
+      launch = resolveWorkflowSessionLaunch({ launch, selection: authoredSelection, workspace });
     }
     if (launch?.roleId && frozenRole?.roleId !== launch.roleId) {
       throw new WorkflowSessionCompositionError('role_target_unavailable');
     }
-    if (launch?.primaryTeamId !== undefined && deps.visibleTeamId && launch.primaryTeamId !== deps.visibleTeamId) {
+    // A participant's frozen launch wins; the authored step (or its defaults) fills each New Session
+    // choice it leaves open. Both carry the Session spawn selection's own field names.
+    const sessionChoices = Object.fromEntries(WORKFLOW_SESSION_LAUNCH_FIELD_IDS.map(field => [field,
+      launch?.[field] !== undefined ? launch[field] : authoredSelection[field]])) as Pick<SessionSpawnNewSelectionV2, WorkflowSessionLaunchFieldId>;
+    if (sessionChoices.primaryTeamId !== undefined && deps.visibleTeamId && sessionChoices.primaryTeamId !== deps.visibleTeamId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
     const launchConfiguration = launch?.configuration;
@@ -202,9 +243,12 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           modelId: launchConfiguration.model.value } }) : undefined;
     const selection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'> = launch ? {
       agentTarget: launch.agentTarget,
+      ...(launch.projectContext ? { projectContext: launch.projectContext } : {}),
       ...(launch.modelSelection ?? configuredModelSelection
         ? { modelSelection: launch.modelSelection ?? configuredModelSelection } : {}),
       ...(launch.profileId ? { profileId: launch.profileId } : {}),
+      ...(authoredSelection.approvalProfileId !== undefined ? { approvalProfileId: authoredSelection.approvalProfileId }
+        : launch.approvalProfileId === undefined ? {} : { approvalProfileId: launch.approvalProfileId }),
       ...(launch.permissionMode ?? launchConfiguration?.permissionIntent.value
         ? { permissionMode: launch.permissionMode ?? launchConfiguration?.permissionIntent.value ?? undefined }
         : {}),
@@ -241,10 +285,14 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         || await isServerProfileHomeIdentity(deps.serverId, deps.discussionOrigin.discussion.serverId);
       if (!sameHome) throw new WorkflowSessionCompositionError('target_unavailable');
     }
+    if (!retainedStartupOperation && (!deps.action || !startupAuthorization || !deps.sessionStartup)) {
+      throw new WorkflowSessionCompositionError('approval_context_unavailable');
+    }
+    let discussionStartupContext: ActionExecutorContext | undefined;
     if (discussionParticipant && launch && !retainedStartupOperation) {
-      if (!deps.action || !startupAuthorization) throw new WorkflowSessionCompositionError('approval_context_unavailable');
-      const context = await deps.action.buildContext({ runId: deps.originRunId, authorization: startupAuthorization,
+      const context = await deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
         workDepth: deps.workDepth, workspace, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
+        ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
         ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}), ...(signal ? { signal } : {}) });
       const actionRequestId = `${creationKey}:discussion.invite`;
       const policy = acceptedOrigin?.actionPolicy;
@@ -254,9 +302,13 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         // confirmed Second opinion path already supplies invited Sessions.
         authority: 'account_automation' as const,
         actionRequestId, actionCaller: { kind: 'workflowRun' as const,
-        runId: deps.originRunId, authorization: startupAuthorization, discussionModelReservation: {
+        runId: deps.originRunId, authorization: startupAuthorization!,
+        ...(context.actionCaller?.kind === 'workflowRun' && context.actionCaller.authenticatedStarterV1
+          ? { authenticatedStarterV1: context.actionCaller.authenticatedStarterV1 } : {}),
+        discussionModelReservation: {
           ...discussionParticipant, ...(policy?.surface ? { policySurface: policy.surface } : {}),
         } } };
+      discussionStartupContext = actionContext;
       const input = { discussionId: discussionParticipant.discussionId,
         participant: { kind: 'model', participantSlotId: creationKey, launch: projectNativeJsonValueForTransport(launch) } };
       const execute = async (actionId: 'discussion.invite' | 'approval.request.get', input: unknown) => {
@@ -264,14 +316,14 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
       };
       const settleApproval = async (execution: NonNullable<typeof retainedInvitationApproval>) => {
-        const settled = await readWorkflowActionApprovalSettlement({ execution,
+        const settled = await readWorkflowActionApprovalSettlement({ runId: deps.originRunId, execution,
           read: async artifactId => { const observed = await execute('approval.request.get', { artifactId });
             return observed.ok ? observed.result : null; } });
         if (settled?.kind === 'completed') return settled.result;
         if (settled?.kind === 'unresolved' && settled.code === 'approval_required' && deps.action?.observeApproval) {
           const approval = ActionApprovalRequestCreatedResultSchema.parse(execution.output);
           const observed = await deps.action.observeApproval({ artifactId: approval.artifactId, actionRequestId,
-            authorization: startupAuthorization, signal: signal ?? new AbortController().signal });
+            ...(startupAuthorization ? { authorization: startupAuthorization } : {}), signal: signal ?? new AbortController().signal });
           if (!observed.ok) throw new WorkflowSessionCompositionError(observed.errorCode);
           return observed.result;
         }
@@ -293,7 +345,14 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           const execution = { kind: 'action' as const, actionId: 'discussion.invite', actionRequestId,
             localInputId: creationKey, input, output: approval.data };
           await onInvitationApproval?.(execution);
-          result = await settleApproval(execution);
+          if (deps.action?.observeApproval) {
+            const observed = await deps.action.observeApproval({ artifactId: approval.data.artifactId, actionRequestId,
+              ...(startupAuthorization ? { authorization: startupAuthorization } : {}), signal: signal ?? new AbortController().signal });
+            if (!observed.ok) throw new WorkflowSessionCompositionError(observed.errorCode);
+            result = observed.result;
+          } else {
+            result = await settleApproval(execution);
+          }
         } else result = invoked.result;
       }
       const reserved = DiscussionInviteResultV1Schema.safeParse(result);
@@ -326,112 +385,90 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       if (participant.answerPolicy !== 'when_addressed') throw new WorkflowSessionCompositionError('discussion_answer_policy_denied');
       signal?.throwIfAborted();
     };
+    const resolvedAgent = selection.agentTarget
+      ? resolveSessionCreationAgentTarget(selection.agentTarget)
+      : null;
+    if (!resolvedAgent) throw new WorkflowSessionCompositionError('target_unavailable', 'target_unavailable',
+      undefined, undefined, undefined,
+      readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }));
     if (retainedStartupOperation) {
       if (!deps.sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
       const created = await deps.sessionStartup({ creationKey, retainedOperation: retainedStartupOperation,
         retainedOperationSnapshot: retainedStartupOperationSnapshot,
         ...(startupAuthorization ? { authorization: startupAuthorization } : {}),
         request: { credentials: deps.credentials, serverId: deps.serverId, machineId: deps.machineId,
-          directory: workspace.directory, spawnNonce: creationKey, ...(signal ? { signal } : {}) },
+          directory: workspace.directory, spawnNonce: creationKey,
+          agentTarget: selection.agentTarget ?? undefined, backendTarget: resolvedAgent.backendTarget,
+          ...(signal ? { signal } : {}) },
         ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) });
       await confirmDiscussionBinding(created.sessionId);
       return { sessionId: created.sessionId, machineId: deps.machineId, directory: workspace.directory,
         origin, workDepth: deps.workDepth + 1 };
     }
-    const resolvedAgent = selection.agentTarget
-      ? resolveSessionCreationAgentTarget(selection.agentTarget)
-      : null;
-    if (!resolvedAgent) throw new WorkflowSessionCompositionError('target_unavailable');
-
-    const target = await prepareSessionCreationTarget({
-      request: {
-        directory: { kind: 'path', path: workspace.directory },
-      },
-      ...(signal ? { signal } : {}),
-    });
-    signal?.throwIfAborted();
-    if (!target.ok
-      || target.directoryCreationRequired
-      || !canonicalAbsolutePathsEqual(target.directory, workspace.directory)) {
-      throw new WorkflowSessionCompositionError(
-        target.ok ? 'conversation_workspace_mismatch' : target.code,
-      );
-    }
-
-    const connectedServicesDefault = selection.connectedServices === undefined
-      ? await resolveSessionSpawnConnectedServicesDefaultsPayload({
-          agentId: resolvedAgent.agentId,
-          credentials: deps.credentials,
-          signal,
-          ...(deps.resolveTeamCredentialResourceCatalog
-            ? { resolveTeamCredentialResourceCatalog: deps.resolveTeamCredentialResourceCatalog }
-            : {}),
-        })
-      : null;
-    signal?.throwIfAborted();
-    const connectedServices = selection.connectedServices ?? connectedServicesDefault?.connectedServices;
-    const terminal = selection.terminal
-      ? {
-          ...(selection.terminal.mode && selection.terminal.mode !== 'integrated'
-            ? { mode: selection.terminal.mode }
-            : {}),
-          ...(selection.terminal.tmux ? { tmux: selection.terminal.tmux } : {}),
-        }
-      : undefined;
+    // The Workflow workspace owner has already realized the checkout. Session
+    // target preparation and unset defaults belong to the admitted spawn below.
+    const connectedServices = selection.connectedServices;
+    const terminal = projectSessionAuthoringTerminalForSpawn(selection.terminal);
     const permissionMode = selection.permissionMode
       ? parsePermissionIntentAlias(selection.permissionMode)
       : null;
     if (selection.permissionMode && !permissionMode) {
       throw new WorkflowSessionCompositionError('target_unavailable');
     }
-    let team: ReturnType<typeof TeamSummaryV1Schema.parse> | null = null;
-    if (deps.visibleTeamId) {
-      const parsed = TeamSummaryV1Schema.safeParse(await createAccountServerActionDeps({
-        token: deps.credentials.token,
-        serverId: deps.serverId,
-        serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-      }).homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId: deps.visibleTeamId }, context: {}, ...(signal ? { signal } : {}) }));
-      if (!parsed.success) throw new WorkflowSessionCompositionError('target_unavailable');
-      team = parsed.data;
-    }
-    if (team && (team.id !== deps.visibleTeamId || team.archivedAt !== null)) {
-      throw new WorkflowSessionCompositionError('target_unavailable');
-    }
+    const authoredModel = readAuthoredSessionModelSelection({
+      agentTarget: selection.agentTarget, modelSelection: selection.modelSelection,
+      teamCredentialBindings: sessionChoices.teamCredentialBindings,
+    });
+    const stepAccountSettingsScope = createWorkflowStepAccountSettingsScope();
+    const [team, resolvedOriginSessionRoles, startupContext] = await Promise.all([
+      deps.visibleTeamId
+        ? resolveScopedWorkflowTeamSummary({
+            credentials: deps.credentials,
+            serverId: deps.serverId,
+            teamId: deps.visibleTeamId,
+            runStartupScope: deps.runStartupScope,
+            ...(signal ? { signal } : {}),
+          })
+        : null,
+      deps.originSessionId
+        ? resolveScopedWorkflowOriginSessionRoles({
+            credentials: deps.credentials,
+            serverId: deps.serverId,
+            originSessionId: deps.originSessionId,
+            resolvedAgentBackendTarget: resolvedAgent.backendTarget,
+            ...(authoredModel ? { authoredModelId: authoredModel.ref.modelId } : {}),
+            permissionMode,
+            ...(frozenRole ? { frozenRole } : {}),
+            runStartupScope: deps.runStartupScope,
+            stepAccountSettingsScope,
+            ...(signal ? { signal } : {}),
+          })
+        : undefined,
+      discussionStartupContext
+        ?? deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
+          workDepth: deps.workDepth, workspace, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
+          ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
+          ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
+          ...(frozenRole ? { role: frozenRole } : {}), ...(signal ? { signal } : {}) }),
+    ]);
     const initialAccess: SessionInitialAccessDraftV1 | undefined = team
       ? { grants: [{ subject: { kind: 'team', teamId: team.id }, accessLevel: 'view', canApprovePermissions: false }] }
       : undefined;
-    let initialSessionRolesV1: SessionRolesV1 | undefined;
-    if (deps.originSessionId) {
-      const lead = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId: deps.originSessionId,
-        ...(signal ? { signal } : {}) });
-      if (!lead) throw new WorkflowSessionCompositionError('role_target_unavailable');
-      await bootstrapAccountSettingsContext({ credentials: deps.credentials, mode: 'blocking' });
-      const leadTarget = resolveAgentExecutionTargetFromSessionMetadata(lead.metadata);
-      const leadAgent = leadTarget ? resolveSessionCreationAgentTarget(leadTarget) : null;
-      // Use ordinary child admission's complete Role observation, including
-      // Account/plugin sources and the lead's per-field Session overrides.
-      const startContext = await createCliActionDeps({ token: deps.credentials.token, credentials: deps.credentials,
-        sessionId: deps.originSessionId, serverId: deps.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
-        rawSession: lead.target.rawSession,
-        ...(lead.target.mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: lead.target.ctx }),
-        getCurrentSessionMetadata: () => lead.metadata,
-        getCurrentSessionBackendTarget: () => leadAgent?.backendTarget,
-      }).resolveAgentStartContext!({ surface: 'agent', defaultSessionId: deps.originSessionId,
-        callerPermissionMode: permissionMode ?? 'default', ...(signal ? { signal } : {}) });
-      if (!startContext) throw new WorkflowSessionCompositionError('role_target_unavailable');
-      initialSessionRolesV1 = snapshotSessionRolesAtSpawnV1({ leadSessionId: deps.originSessionId,
-        roles: { ...startContext.roles, ...(frozenRole ? { [frozenRole.roleId]: frozenRole } : {}) },
-        notes: readSessionRolesV1(lead.metadata)?.notes });
-    }
+    let initialSessionRolesV1: SessionRolesV1 | undefined = resolvedOriginSessionRoles;
     if (frozenRole) initialSessionRolesV1 = { ...(initialSessionRolesV1 ?? {
       overrides: {}, sessionRoles: { [frozenRole.roleId]: frozenRole }, notes: '',
     }), roleId: frozenRole.roleId };
+    const approvalProfileId = startupContext?.approvalProfileId !== undefined
+      ? startupContext.approvalProfileId
+      : selection.approvalProfileId !== undefined || acceptedOrigin?.actionPolicy?.approvalProfileId !== undefined
+        ? resolveInheritedApprovalProfileIdV1(selection.approvalProfileId, acceptedOrigin?.actionPolicy?.approvalProfileId)
+        : undefined;
     signal?.throwIfAborted();
     const request: CreateSpawnedSessionParams = {
       credentials: deps.credentials,
       serverId: deps.serverId,
       machineId: deps.machineId,
-      directory: target.directory,
+      directory: workspace.directory,
       approvedNewDirectoryCreation: false,
       spawnNonce: creationKey,
       ...(observationOnly ? { resumeOnly: true } : {}),
@@ -445,19 +482,20 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         // Required Teams use the existing server policy writer and edit floor.
         ...(team.policy.sessionCreationPolicy === 'team_required' ? { primaryTeamId: team.id } : {}),
       } : {}),
-      ...(launch?.primaryTeamId !== undefined ? { primaryTeamId: launch.primaryTeamId } : {}),
-      ...(launch?.organizationPlacement ? { organizationPlacement: launch.organizationPlacement } : {}),
+      ...(sessionChoices.primaryTeamId !== undefined ? { primaryTeamId: sessionChoices.primaryTeamId } : {}),
+      ...(sessionChoices.organizationPlacement ? { organizationPlacement: sessionChoices.organizationPlacement } : {}),
       ...(launch?.placementOrigin ? { placementOrigin: launch.placementOrigin } : {}),
-      ...(launch?.secretReferenceOverlay ? { secretReferenceOverlay: launch.secretReferenceOverlay } : {}),
-      ...(launch?.memoryEnabled !== undefined ? { memoryEnabled: launch.memoryEnabled } : {}),
+      ...(sessionChoices.secretReferenceOverlay ? { secretReferenceOverlay: sessionChoices.secretReferenceOverlay } : {}),
+      ...(sessionChoices.memoryEnabled !== undefined ? { memoryEnabled: sessionChoices.memoryEnabled } : {}),
       workDepth: deps.workDepth + 1,
       ...(initialSessionRolesV1 ? { initialSessionRolesV1 } : {}),
-      ...(launch?.title ? { initialTitle: launch.title } : initialTitle ? { initialTitle } : {}),
+      ...(sessionChoices.title ? { initialTitle: sessionChoices.title } : initialTitle ? { initialTitle } : {}),
       backendTarget: resolvedAgent.backendTarget,
       agentTarget: selection.agentTarget ?? undefined,
       ...(selection.modelSelection ? { modelSelection: selection.modelSelection } : {}),
       ...(selection.profileId ? { profileId: selection.profileId } : {}),
-      ...(selection.launchEnvironment ? { environmentVariables: selection.launchEnvironment.values } : {}),
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+      ...(selection.environmentVariables ? { environmentVariables: selection.environmentVariables } : {}),
       ...(selection.providerSessionResume ? { resume: selection.providerSessionResume.providerSessionId } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       ...(launchConfiguration?.workspaceWrites !== undefined ? { workspaceWrites: launchConfiguration.workspaceWrites } : {}),
@@ -471,21 +509,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         : {}),
       ...(selection.connectedServices
         ? { connectedServices: selection.connectedServices }
-        : connectedServicesDefault
-          ? {
-              connectedServices: connectedServicesDefault.connectedServices,
-              connectedServicesUpdatedAt: connectedServicesDefault.connectedServicesUpdatedAt,
-              // Defaulted Team targets are admitted only through the Session's
-              // own Team slot bindings, created with it.
-              ...(connectedServicesDefault.teamCredentialBindings
-                ? { teamCredentialBindings: connectedServicesDefault.teamCredentialBindings }
-                : {}),
-            }
-          : {}),
-      ...(launch?.teamCredentialBindings !== undefined
-        ? { teamCredentialBindings: mergeSessionTeamCredentialBindingIntents({
-          explicit: launch.teamCredentialBindings, admitted: connectedServicesDefault?.teamCredentialBindings ?? null,
-        }) } : {}),
+        : {}),
+      ...(sessionChoices.teamCredentialBindings !== undefined
+        ? { teamCredentialBindings: sessionChoices.teamCredentialBindings } : {}),
       ...(selection.capabilitySelection ? { capabilitySelection: selection.capabilitySelection } : {}),
       ...(selection.transcriptStorage ? { transcriptStorage: selection.transcriptStorage } : {}),
       ...(terminal && Object.keys(terminal).length > 0 ? { terminal } : {}),
@@ -510,7 +536,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     };
     const configuration = launchConfiguration ?? (selection.sessionConfigOptionOverrides || selection.providerSessionResume ? {
       mode: { value: request.agentModeId ?? null, updatedAtMs: request.agentModeUpdatedAt ?? 0 },
-      model: { value: request.modelSelection?.ref.modelId ?? null, updatedAtMs: request.modelSelection?.updatedAt ?? 0 },
+      model: { value: authoredModel?.ref.modelId ?? null, updatedAtMs: authoredModel?.updatedAt ?? 0 },
       permissionIntent: { value: permissionMode ?? null, updatedAtMs: request.permissionModeUpdatedAt ?? 0 },
       options: Object.fromEntries(Object.entries(selection.sessionConfigOptionOverrides?.overrides ?? {})
         .map(([key, option]) => [key, { value: option.value, updatedAtMs: option.updatedAt }])),
@@ -518,9 +544,11 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     } : null);
     const correspondence = buildSessionCreationCorrespondence({
       identity: { sessionCreationTag: deriveWorkflowSessionCreationTag(deps.serverId, deps.originRunId, creationKey) },
-      recipe: { execution: { machineId: deps.machineId, directory: { kind: 'path', path: target.directory } },
+      recipe: { execution: { machineId: deps.machineId, directory: { kind: 'path', path: workspace.directory } },
         organization: request.organizationPlacement ?? { folderId: null, tagIds: [] }, agentTarget: selection.agentTarget!,
         modelSelection: request.modelSelection ?? null, profileId: request.profileId ?? null,
+        ...(request.approvalProfileId === undefined ? {} : { approvalProfileId: request.approvalProfileId }),
+        ...(request.memoryEnabled !== undefined ? { memoryEnabled: request.memoryEnabled } : {}),
         requestedPermissionMode: permissionMode ?? null, agentModeId: request.agentModeId ?? null, configuration,
         connectedServices: connectedServices ?? null, capabilitySelection: request.capabilitySelection ?? null,
         transcriptStorage: request.transcriptStorage ?? null, terminal: selection.terminal ?? null,
@@ -535,43 +563,45 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     });
     const creationRequest = { ...request, sessionCreationTag: correspondence.sessionCreationTag,
       sessionCreationCorrespondence: correspondence };
-    const created = await (deps.sessionStartup
-      ? deps.sessionStartup({ creationKey, request: creationRequest, ...(startupAuthorization ? { authorization: startupAuthorization } : {}),
-          ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })
-      : createSpawnedSession(creationRequest)).catch((error: unknown) => {
-      if (error instanceof Error && 'code' in error && error.code === SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED
-        && 'details' in error && error.details && typeof error.details === 'object') {
-        // Direct rejection carries the daemon response; nonce settlement
-        // carries its final errorDetail alongside the original pending response.
-        const details = error.details;
-        const response = 'spawnResponse' in details ? details.spawnResponse : undefined;
-        const retired = SessionLaunchRetiredV1Schema.safeParse('errorDetail' in details ? details.errorDetail
-          : response && typeof response === 'object' && 'errorDetail' in response ? response.errorDetail : undefined);
-        if (retired?.success && retired.data.spawnNonce === createSessionCreationSpawnNonce(correspondence.sessionCreationTag)) {
-          throw new WorkflowSessionCompositionError(error.code, error.message, undefined, retired.data);
-        }
-      }
-      // Only the exact creator's typed private response proves no runner was
-      // admitted. Transport loss and nonce observation remain unresolved.
-      if (error instanceof Error && 'code' in error && 'details' in error
-        && typeof error.code === 'string' && isDefiniteSpawnPreAdmissionRejection(error.code)) {
-        const response = error.details;
-        if (response && typeof response === 'object' && 'type' in response && response.type === 'error'
-          && 'errorCode' in response && response.errorCode === error.code) {
-          // The daemon judges the materialized child environment, not its
-          // native inventory probe. A proven no-auth refusal belongs to the
-          // Workflow's existing target failure contract, not a spawn-only code.
-          throw new WorkflowSessionCompositionError(
-            error.code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT ? 'target_unavailable' : error.code,
-            error.message,
-          );
-        }
-      }
-      throw error;
-    });
+    const actionAdmission = { context: startupContext,
+      ...(selection.connectedServices === null ? { connectedServices: null } : {}),
+      ...(deps.sessionPlacement ? { sessionPlacement: deps.sessionPlacement } : {}),
+      ...(deps.projectFiles ? { projectFiles: deps.projectFiles } : {}),
+      input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+        // Project shared authoring fields from their canonical owner. Workflow-only
+        // selection keys and unset nullable Workflow defaults are not Action input.
+        ...Object.fromEntries(Object.entries(selection).filter(([key, value]) =>
+          key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
+          && (value !== null || key === 'approvalProfileId'))),
+        ...launch,
+        ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
+        executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
+        directory: { kind: 'path', path: workspace.directory }, creationKey, agentTarget: selection.agentTarget,
+        ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
+        ...(request.agentModeId ? { agentModeId: request.agentModeId } : {}),
+        ...(configuration ? { configuration } : {}),
+        ...(request.connectedServices ? { connectedServices: request.connectedServices } : {}),
+        ...(request.teamCredentialBindings ? { teamCredentialBindings: request.teamCredentialBindings } : {}),
+        ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
+        ...(request.initialTitle ? { title: request.initialTitle } : {}),
+        ...(request.initialAccess ? { initialAccess: request.initialAccess } : {}),
+        ...(request.manager ? { manager: request.manager } : {}),
+        ...(discussionParticipant ? { discussionParticipant } : {}),
+        ...(request.organizationPlacement ? { organizationPlacement: request.organizationPlacement } : {}),
+      })) };
+    logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: deps.originRunId,
+      phase: 'session_spawn_start', timestamp: new Date().toISOString() });
+    const created = await deps.sessionStartup!({ creationKey, request: creationRequest,
+      authorization: startupAuthorization!, actionAdmission,
+      ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
+      stepAccountSettingsScope,
+      ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })
+      .catch((error: unknown) => rethrowWorkflowSessionStartupFailure(
+        error, createSessionCreationSpawnNonce(correspondence.sessionCreationTag),
+      ));
     signal?.throwIfAborted();
     await confirmDiscussionBinding(created.sessionId);
-    return { sessionId: created.sessionId, machineId: deps.machineId, directory: target.directory,
+    return { sessionId: created.sessionId, machineId: deps.machineId, directory: workspace.directory,
       origin, workDepth: deps.workDepth + 1 };
   };
 }
@@ -596,14 +626,28 @@ export function withWorkflowRoleInstructions(text: string, roleInstructions?: st
   return roleInstructions ? `${roleInstructions}\n\n${text}` : text;
 }
 
+let cachedReviewModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
+function getReviewModelOutputJsonSchema() {
+  cachedReviewModelOutputJsonSchema ??= zodSchemaToJsonSchemaObject(ReviewModelOutputV1Schema);
+  return cachedReviewModelOutputJsonSchema;
+}
+
 export function renderWorkflowSessionStepInput(params: Readonly<{
-  input: Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'text'>;
+  input: Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'text' | 'renderedText'> &
+    Partial<Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'values'>>;
   result: Parameters<WorkflowStepExecutor>[0]['step']['result'];
   roleInstructions?: string;
 }>): string {
-  const instruction = buildExecutionRunResultContractPrompt(params.result);
+  if (params.input.renderedText !== undefined) return params.input.renderedText;
+  const isReview = params.input.values?.some(value => ReviewSessionInputV1Schema.safeParse(value).success);
+  const instruction = buildExecutionRunResultContractPrompt(isReview
+    ? { kind: 'json', schema: getReviewModelOutputJsonSchema() }
+    : params.result);
   const text = withWorkflowRoleInstructions(params.input.text, params.roleInstructions);
-  return instruction ? `${text}\n\n${instruction}` : text;
+  const reviewGuidance = isReview
+    ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
+    : '';
+  return instruction ? `${text}${reviewGuidance}\n\n${instruction}` : text;
 }
 
 /** Session-first leaf adapter. Conversation selection/creation stays in its injected Session owner. */
@@ -612,6 +656,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
   /** Frozen role block rendered by ORC's canonical role renderer. */
   resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined;
   workDepth?: number;
+  /** The host publishes correlated structured Review output before storing the step result. */
+  materializeReview?: (input: WorkflowSessionReviewInput) => Promise<WorkflowStepExecutionResult>;
   prepareConversation: (params: Parameters<WorkflowStepExecutor>[0]) => Promise<PreparedWorkflowSessionConversation>;
   materializeConversation: (
     prepared: PreparedWorkflowSessionConversation,
@@ -637,10 +683,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     ...deps.sessionInput,
   };
   return async (params) => {
+    const observeAttention = (sessionId: string, localInputId: string) => (sessionInputAttention: SessionInputAttention) =>
+      params.onExecutionObservation?.({ execution: { kind: 'session', sessionId, localInputId }, sessionInputAttention }) ?? Promise.resolve();
     const originInput = params.conversationBinding?.kind === 'origin_session'
       || params.execution.conversation?.kind === 'origin_session'
       || (isPreparedWorkflowSessionConversation(params.preparedStep) && params.preparedStep.inputPath === 'origin_session');
-    const requestedPermissionCeiling = params.execution.permissionMode === undefined ? 'default' : params.execution.permissionMode;
+    const requestedPermissionCeiling = params.execution.permissionMode;
     let originStopRequested = false;
     const observeOriginInput = async (sessionId: string, localId: string, signal: AbortSignal | undefined) => {
       const withdrawal = new AbortController();
@@ -651,6 +699,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
           : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
         signal: observerSignal,
+        onAttentionRequired: observeAttention(sessionId, localId),
         beforeInputObservation: async () => {
           const control = await params.readOriginInputControl?.() ?? 'running';
           if (control === 'running' || !deps.originSessionInput) return;
@@ -689,9 +738,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           if (!settled.ok) return { kind: 'needs_attention' as const, code: 'workflow_origin_input_stop_pending' };
           const classified = classifyWorkflowSessionInputResult(settled.result);
           if (classified.kind === 'pending') return { kind: 'needs_attention' as const, code: 'workflow_origin_input_stop_pending' };
-          return classified.kind === 'cancelled'
-            ? { kind: 'cancelled' as const, code: 'session_input_cancelled', ...(classified.usage ? { usage: classified.usage } : {}) }
-            : classified;
+          return await settleObservedInput(sessionId, localId, settled.result, settled.replyOutcome);
         } catch (error) {
           return { kind: 'needs_attention' as const, code: error instanceof WorkflowSessionCompositionError
             ? error.code : 'workflow_origin_input_withdrawal_unavailable' };
@@ -699,10 +746,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       }
       // The exact Session can outlive this coordinator, but its retained
       // Machine must still match before any Pending or turn mutation.
+      let authorizedTarget: NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>['target'] | undefined;
       try {
         const authorized = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials,
           sessionId, machineId: params.workspace.machineId });
         if (!authorized) return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
+        authorizedTarget = authorized.target;
       } catch {
         return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
       }
@@ -716,11 +765,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           try {
             const settled = await sessionInput.observe({
               credentials: deps.credentials, sessionId, localId,
+              ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
               ...(params.invocation.observationDeadline?.kind === 'at'
                 ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
                 : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
             });
-            return settled.ok ? settleObservedInput(settled.result, settled.replyOutcome)
+            return settled.ok ? settleObservedInput(sessionId, localId, settled.result, settled.replyOutcome)
               : { kind: 'needs_attention' as const, code: settled.code };
           } catch {
             return { kind: 'needs_attention' as const, code: 'session_input_result_read_failed' };
@@ -740,15 +790,25 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
       return { kind: 'cancelled', code: 'session_input_cancelled' };
     };
-    const settleObservedInput = (
+    const settleObservedInput = async (
+      sessionId: string,
+      localInputId: string,
       result: Parameters<typeof classifyWorkflowSessionInputResult>[0],
       replyOutcome?: Parameters<typeof classifyWorkflowSessionInputResult>[1],
-    ): WorkflowStepExecutionResult => {
+    ): Promise<WorkflowStepExecutionResult> => {
       const observed = classifyWorkflowSessionInputResult(result, replyOutcome);
       switch (observed.kind) {
-        case 'completed':
-        case 'needs_attention':
-        case 'failed': return observed;
+        case 'completed': {
+          if (!params.input.values.some(value => ReviewSessionInputV1Schema.safeParse(value).success)) return observed;
+          if (!deps.materializeReview) return projectWorkflowSessionReviewResult(params, { kind: 'failed', code: 'review_comment_persistence_unavailable',
+            ...(observed.usage ? { usage: observed.usage } : {}), ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) });
+          const materialized = await deps.materializeReview({ params, sessionId, localInputId,
+            rawText: typeof observed.result === 'string' ? observed.result : '' });
+          return projectWorkflowSessionReviewResult(params, { ...materialized, ...(observed.usage ? { usage: observed.usage } : {}),
+            ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) });
+        }
+        case 'needs_attention': return observed;
+        case 'failed': return projectWorkflowSessionReviewResult(params, observed);
         case 'pending': return { kind: 'needs_attention', code: 'workflow_step_timeout' };
         case 'cancelled': return { ...observed, code: 'session_input_cancelled' };
       }
@@ -767,6 +827,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         credentials: deps.credentials,
         sessionId: params.invocation.execution.sessionId,
         localId: params.invocation.execution.localInputId,
+        onAttentionRequired: observeAttention(params.invocation.execution.sessionId, params.invocation.execution.localInputId),
         ...(params.invocation.observationDeadline?.kind === 'at'
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
           : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
@@ -785,7 +846,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (!observed.ok) return observed.code === 'cancelled'
         ? await settleAcceptedInputAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
         : { kind: 'needs_attention', code: observed.code };
-      return settleObservedInput(observed.result, 'replyOutcome' in observed ? observed.replyOutcome : undefined);
+      return settleObservedInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId,
+        observed.result, 'replyOutcome' in observed ? observed.replyOutcome : undefined);
     }
     if (!assertNonEscalatingPermissionMode({
       requestedMode: requestedPermissionCeiling ?? 'default',
@@ -803,7 +865,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (error instanceof WorkflowSessionCompositionError && (error.code === 'approval_required' || error.code === 'approval_unavailable')) {
         return { kind: 'needs_attention', code: error.code };
       }
-      if (error instanceof WorkflowSessionCompositionError) return { kind: 'failed', code: error.code,
+      if (error instanceof WorkflowSessionCompositionError && isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        return { kind: 'outcome_uncertain', code: error.code };
+      }
+      if (error instanceof WorkflowSessionCompositionError) return { kind: workflowRuntimeFailureKind(error.runtimeIssueV1), code: error.code,
+        ...(error.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}),
         ...(error.details ? { reasonDetails: error.details } : {}),
         ...(error.message === error.code ? {} : { message: error.message }) };
       throw error;
@@ -851,10 +918,18 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         return { kind: 'failed', code: error.code, message: error.message };
       }
       if (params.signal?.aborted) return settleBeforeAdmissionAfterAbort();
+      if (error instanceof WorkflowSessionCompositionError && error.code === 'held_by_person' && prepared.inputPath === 'origin_session') {
+        return { kind: 'needs_attention', code: error.code, message: error.message };
+      }
       if (error instanceof WorkflowSessionCompositionError && (error.code === 'approval_required' || error.code === 'approval_unavailable')) {
         return { kind: 'needs_attention', code: error.code };
       }
-      if (error instanceof WorkflowSessionCompositionError) return { kind: 'failed', code: error.code,
+      if (error instanceof WorkflowSessionCompositionError && isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        return { kind: 'outcome_uncertain', code: error.code };
+      }
+      if (error instanceof WorkflowSessionCompositionError) return { kind: workflowRuntimeFailureKind(error.runtimeIssueV1), code: error.code,
+        ...(error.runtimeIssueV1 ? { runtimeIssueV1: error.runtimeIssueV1 } : {}),
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}),
         ...(error.details ? { reasonDetails: error.details } : {}),
         ...(error.message === error.code ? {} : { message: error.message }) };
       throw error;
@@ -892,20 +967,26 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (!observed.ok) return observed.code === 'cancelled'
         ? await settleAcceptedInputAfterAbort(prepared.existing.sessionId, localId)
         : { kind: 'needs_attention', code: observed.code };
-      return settleObservedInput(observed.result);
+      return settleObservedInput(prepared.existing.sessionId, localId, observed.result, observed.replyOutcome);
     }
     if (params.step.inputMode === 'none') {
       await params.onSessionReady!({ kind: 'session_ready', sessionId: conversation.sessionId });
       return { kind: 'completed', result: '' };
     }
     const runtime = prepared.existing?.runtimeSnapshot;
+    const modelSelection = readAuthoredSessionModelSelection(params.execution);
+    const trackedTeamModelSelection = runtime?.teamModelSelection;
     const selectedControls = runtime ? resolveSessionRuntimeSnapshot({
-      incomingOptions: { directory: params.workspace.directory, permissionMode: parsePermissionIntentAlias(requestedPermissionCeiling ?? 'default') ?? undefined,
-        permissionModeUpdatedAt: params.execution.permissionModeUpdatedAt, modelSelection: params.execution.modelSelection ?? undefined },
+      incomingOptions: { directory: params.workspace.directory,
+        permissionMode: requestedPermissionCeiling ? parsePermissionIntentAlias(requestedPermissionCeiling) ?? undefined : undefined,
+        permissionModeUpdatedAt: params.execution.permissionModeUpdatedAt, modelSelection: modelSelection ?? undefined },
       trackedSpawnOptions: { directory: params.workspace.directory,
         ...(runtime.permissionMode ? { permissionMode: runtime.permissionMode.value, permissionModeUpdatedAt: runtime.permissionMode.updatedAt } : {}),
+        ...(trackedTeamModelSelection
+          ? { modelSelection: trackedTeamModelSelection }
+          : {}),
       },
-      trackedModelSelection: runtime.modelSelection,
+      ...(trackedTeamModelSelection ? {} : { trackedModelSelection: runtime.modelSelection }),
     }).snapshot : null;
     const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
       roleInstructions: deps.resolveRoleInstructions?.(params) });
@@ -917,6 +998,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       let materialized = false;
       const observe = (snapshot: boolean) => sessionInput.observe({
         credentials: deps.credentials, sessionId: conversation.sessionId, localId,
+        onAttentionRequired: observeAttention(conversation.sessionId, localId),
         ...(snapshot ? { deadlineMs: Date.now() } : params.invocation.observationDeadline?.kind === 'at'
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
           : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
@@ -937,11 +1019,16 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (!observed.ok) return observed.code === 'cancelled'
         ? await settleAcceptedInputAfterAbort(conversation.sessionId, localId)
         : { kind: 'needs_attention', code: observed.code };
-      return settleObservedInput(observed.result, observed.replyOutcome);
+      return settleObservedInput(conversation.sessionId, localId, observed.result, observed.replyOutcome);
     }
-    await params.beforeInputAdmission();
+    await params.beforeInputAdmission(text);
     assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
+    const starter = params.origin?.authenticatedStarterV1;
+    const attribution = params.origin?.actionRequestAttributionV1 ?? (starter
+      ? materializeActionRequestAttributionV1({ ...starter,
+        persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null })
+      : undefined);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
@@ -957,12 +1044,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       attachments: params.input.attachments,
       machineAdmissionTransport: conversation.machineAdmissionTransport,
       permissionMode: params.execution.permissionMode === null ? null : selectedControls?.permissionMode?.value ?? requestedPermissionCeiling,
-      incomingResumeOptions: workflowSessionResumeOptions(params.execution),
+      incomingResumeOptions: workflowSessionResumeOptions(params.execution, modelSelection),
       ...(params.authorization.sourceAuthority
         ? { sourceAuthority: params.authorization.sourceAuthority }
         : {}),
-      ...(params.origin?.actionRequestAttributionV1
-        ? { actionRequestAttributionV1: params.origin.actionRequestAttributionV1 }
+      ...(attribution
+        ? { actionRequestAttributionV1: attribution }
         : {}),
       ...(discussionDestination ? { discussionAddressing: {
         discussionId: discussionDestination.discussion.discussionId,
@@ -970,13 +1057,15 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         throughSeq: discussionDestination.throughSeq,
         participantSessionId: conversation.sessionId,
       } } : {}),
-      ...(params.execution.modelSelection === undefined
+      ...(modelSelection === undefined
         ? {}
-        : { modelSelectionInput: params.execution.modelSelection === null ? { modelId: null }
-            : selectedControls?.modelSelection
-              ? selectedControls.modelSelection.value ?? { modelId: null }
-              : params.execution.modelSelection.ref ?? { modelId: null },
-          ...(params.execution.modelSelection === null ? {} : { modelSelectionUpdatedAt: selectedControls?.modelSelection?.updatedAt ?? params.execution.modelSelection.updatedAt }) }),
+        : { modelSelectionInput: modelSelection === null ? { modelId: null }
+            : selectedControls?.teamModelSelection?.ref
+              ?? (selectedControls?.modelSelection
+                ? selectedControls.modelSelection.value ?? { modelId: null }
+                : undefined)
+              ?? modelSelection.ref,
+          ...(modelSelection === null ? {} : { modelSelectionUpdatedAt: selectedControls?.modelSelection?.updatedAt ?? modelSelection.updatedAt }) }),
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (admission.status === 'rejected') return { kind: 'failed', code: admission.code };
@@ -992,6 +1081,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       throw error;
     }
     if (params.signal?.aborted) return await settleAcceptedInputAfterAbort(conversation.sessionId, admission.localId);
+    if (admission.status === 'held') {
+      return { kind: 'needs_attention', code: admission.failureCause?.errorCode ?? admission.code };
+    }
     const deadlineMs = params.invocation.observationDeadline?.kind === 'at'
       ? Date.parse(params.invocation.observationDeadline.expiresAt)
       : undefined;
@@ -999,6 +1091,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
       localId: admission.localId,
+      onAttentionRequired: observeAttention(conversation.sessionId, admission.localId),
       ...(deadlineMs === undefined ? params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs } : { deadlineMs }),
       onInputMaterialized: async (acceptedAtMs) => {
         await params.onInputAccepted({ kind: 'session', sessionId: conversation.sessionId, localInputId: admission.localId }, acceptedAtMs);
@@ -1008,7 +1101,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     if (!observed.ok) return observed.code === 'cancelled'
       ? await settleAcceptedInputAfterAbort(conversation.sessionId, admission.localId)
       : { kind: 'needs_attention', code: observed.code };
-    return settleObservedInput(observed.result, observed.replyOutcome);
+    return settleObservedInput(conversation.sessionId, admission.localId, observed.result, observed.replyOutcome);
   };
 }
 
@@ -1069,16 +1162,19 @@ function assertWorkflowSessionReuseCompatible(
   // Explicit existing targets keep their Agent; the canonical resume snapshot
   // decides which authored launch controls can apply when the runner is offline.
   for (const field of WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS) {
-    if (keepSessionAgent && field !== 'allowedTools' && field !== 'unlistedTools') continue;
-    // These two supported next-input choices are applied by Session Pending.
-    if (field === 'modelSelection' || field === 'permissionMode'
-      || requested[field] === undefined) continue;
+    if (keepSessionAgent && field !== 'allowedTools' && field !== 'unlistedTools' && field !== 'approvalProfileId') continue;
+    // Session Pending applies message fields. Other application capabilities do not
+    // change Workflow reuse policy: no settings Actions run on retained Sessions.
+    if (EXISTING_SESSION_FIELD_APPLICATIONS[field].via === 'message' || requested[field] === undefined) continue;
     const retained = field === 'agentTarget' ? actual.agentTarget : actual.runtimeSelection?.[field];
     const retainedSelection = field === 'agentTarget' ? { agentTarget: actual.agentTarget } : actual.runtimeSelection ?? {};
     if (field === 'capabilitySelection' && requested.capabilitySelection && actual.runtimeSelection?.capabilitySelection
       && areSessionCapabilitySelectionsEquivalentV1(requested.capabilitySelection, actual.runtimeSelection.capabilitySelection)) continue;
     let requestedValue: unknown = requested[field];
     let retainedValue: unknown = retained;
+    if (field === 'approvalProfileId') retainedValue = retained ?? null;
+    // Native and pre-profile Session metadata omit the authored no-profile choice.
+    if (field === 'profileId') retainedValue = retained ?? null;
     if (field === 'unlistedTools') retainedValue = retained ?? 'ask';
     if (field === 'acpSessionModeId') {
       requestedValue = resolveSessionModeOverrideValue(requested.acpSessionModeId, actual.sessionModes);
@@ -1257,13 +1353,33 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ))) {
           const credentials = deps.credentials;
           if (!credentials) throw workflowConversationUnavailable('account_scope_unavailable');
+          params.signal?.throwIfAborted();
+          const requestedSessionId = prepared.inputPath === 'origin_session'
+            ? params.originSessionId
+            : params.conversationBinding?.kind === 'existing_session'
+              ? params.conversationBinding.sessionId
+              : params.execution.conversation?.kind === 'existing_session'
+                ? params.execution.conversation.sessionId
+                : prepared.existing.sessionId;
+          const requestedMachineId = prepared.inputPath === 'origin_session'
+            ? deps.machineId
+            : params.conversationBinding?.kind === 'existing_session'
+              ? params.conversationBinding.machineId
+              : params.execution.conversation?.kind === 'existing_session'
+                ? (params.execution.conversation.machineId ?? params.workspace.machineId)
+                : params.workspace.machineId;
+          if (!requestedSessionId) throw workflowConversationUnavailable('origin_session_missing');
           let refusal: WorkflowConversationUnavailableDetailsV1 | undefined;
-          const authorized = await resolveWorkflowAuthorizedSession({ credentials,
-            sessionId: prepared.existing.sessionId, machineId: prepared.existing.machineId,
+          const authorized = consumeVerifiedWorkflowSessionAuthorization(prepared.existing, {
+            credentials,
+            sessionId: requestedSessionId,
+            machineId: requestedMachineId,
+          }) ?? await resolveWorkflowAuthorizedSession({ credentials,
+            sessionId: requestedSessionId, machineId: requestedMachineId,
             onUnavailable: (details) => { refusal = details; },
             ...(params.signal ? { signal: params.signal } : {}) });
           if (!authorized) throw refusal ? new WorkflowSessionCompositionError(refusal.code, refusal.code, refusal)
-            : workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [prepared.existing.sessionId] });
+            : workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [requestedSessionId] });
           // A live origin receives context through its existing host input queue.
           // It needs neither native resume support nor another launch/configuration request.
           if (prepared.inputPath === 'origin_session' && authorized.target.rawSession.active === true) {
@@ -1279,7 +1395,23 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
               authorityCeiling: 'account_automation', method, request, ...options,
             }),
             ...(params.signal ? { signal: params.signal } : {}) });
-          if (!resumed.ok) throw new WorkflowSessionCompositionError(resumed.code);
+          if (!resumed.ok) {
+            // An authored Pending input can be accepted even while the readiness check reports a Stop hold.
+            if (resumed.code === 'held_by_person' && params.step.inputMode !== 'none' && prepared.inputPath !== 'origin_session') {
+              return prepared.existing;
+            }
+            if (resumed.code === 'held_by_person') throw new WorkflowSessionCompositionError(resumed.code, resumed.message);
+            const reason = resumed.spawnRefusalReason;
+            const launchDetail = resumed.errorDetail?.kind === 'launch_error' ? resumed.errorDetail : undefined;
+            const custodyRefusal = readRequesterSessionCustodyRefusalCode(reason);
+            const code = custodyRefusal && launchDetail?.failureCause?.code === custodyRefusal ? launchDetail.code : reason;
+            const cause = launchDetail?.failureCause?.code === reason ? launchDetail?.failureCause : undefined;
+            const runtimeIssue = reason && code ? projectSessionRuntimeIssueMetadataV1({
+              v: 1, scope: 'primary_session', status: 'failed', code, source: 'unknown', occurredAt: Date.now(),
+              failureCause: { phase: cause?.phase ?? 'client_start', failureReason: cause?.failureReason ?? 'unknown', code: reason },
+            }) : undefined;
+            throw new WorkflowSessionCompositionError(resumed.code, resumed.code, undefined, undefined, runtimeIssue);
+          }
         }
         return prepared.existing;
       }
@@ -1365,6 +1497,7 @@ export function createProductionWorkflowSessionStepExecutor(deps: Readonly<{
   resolveExistingSessionConversation: Parameters<typeof createProductionWorkflowConversationOwner>[0]['resolveExistingSessionConversation'];
   sessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['sessionInput'];
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
+  materializeReview?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['materializeReview'];
 }>): WorkflowStepExecutor {
   const conversations = createProductionWorkflowConversationOwner(deps);
   return createWorkflowSessionStepExecutor({
@@ -1373,6 +1506,7 @@ export function createProductionWorkflowSessionStepExecutor(deps: Readonly<{
     ...(deps.resolveRoleInstructions ? { resolveRoleInstructions: deps.resolveRoleInstructions } : {}),
     ...(deps.sessionInput ? { sessionInput: deps.sessionInput } : {}),
     ...(deps.originSessionInput ? { originSessionInput: deps.originSessionInput } : {}),
+    ...(deps.materializeReview ? { materializeReview: deps.materializeReview } : {}),
     prepareConversation: async (params) => await conversations.prepare(params),
     materializeConversation: async (prepared, params) => {
       const conversation = await conversations.materialize(prepared, params);

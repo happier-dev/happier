@@ -12,7 +12,7 @@ import {
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
-import { AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerFailRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationRunFailureDetailStoredContent";
 
 import { db } from "@/storage/db";
@@ -21,6 +21,7 @@ import {
     deriveAutomationAccountCurrentnessWitness,
 } from "@/app/automations/automationAccountCurrentness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import {
     createSignedPluginInstallationPublisherHeader,
     createTrustedMachineInstallation,
@@ -95,47 +96,6 @@ function buildStrictV3RunRecipe(templateVersion: number, machineId: string): str
     });
     if (recipe.kind !== "available") {
         throw new Error("Expected frozen strict V3 Run recipe to serialize");
-    }
-    return recipe.serialized;
-}
-
-function strictV3ExecutionRunRecipeShape(templateVersion: number) {
-    return {
-        v: 1,
-        templateVersion,
-        template: { t: "plain", v: { v: 1, prompt: "strict V3 detached execution" } },
-        triggerEvidence: null,
-        target: {
-            kind: "executionRun" as const,
-            request: {
-                intent: "task" as const,
-                backendTarget: { kind: "builtInAgent" as const, agentId: "codex" },
-                permissionMode: "read_only" as const,
-                retentionPolicy: "ephemeral" as const,
-                runClass: "bounded" as const,
-                ioMode: "request_response" as const,
-            },
-        },
-    };
-}
-
-function buildStrictV3ExecutionRunDefinition(templateVersion: number): string {
-    const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1(
-        strictV3ExecutionRunRecipeShape(templateVersion),
-    );
-    if (recipe.kind !== "available") {
-        throw new Error("Expected strict V3 detached definition to serialize");
-    }
-    return recipe.serialized;
-}
-
-function buildStrictV3ExecutionRunRecipe(templateVersion: number, machineId: string): string {
-    const recipe = serializeAutomationRunExecutionRecipeV1({
-        ...strictV3ExecutionRunRecipeShape(templateVersion),
-        assignmentMachineIds: [machineId],
-    });
-    if (recipe.kind !== "available") {
-        throw new Error("Expected strict V3 detached Run recipe to serialize");
     }
     return recipe.serialized;
 }
@@ -446,7 +406,10 @@ describe("automation daemon routes (integration)", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-automation-daemon-routes-" });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-automation-daemon-routes-",
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
+        });
     }, 120_000);
 
     afterAll(async () => {
@@ -469,12 +432,12 @@ describe("automation daemon routes (integration)", () => {
     });
 
 
-    it("projects a pinned 0.2 template in its retained frozen input through the real V3 worker claim route", async () => {
+    async function claimPinnedV2Template(candidateCount: number) {
         const account = await db.account.create({
             data: { encryptionMode: "plain" },
             select: { id: true },
         });
-        const machineId = "machine-v2-frozen-via-v3";
+        const machineId = `machine-v2-frozen-via-v3-${account.id}`;
         const installationId = "installation-v2-frozen-via-v3";
         const keyPair = tweetnacl.sign.keyPair();
         await createTrustedMachineInstallation({
@@ -484,11 +447,11 @@ describe("automation daemon routes (integration)", () => {
             keyPair,
         });
         const scheduledFor = new Date(Date.now() - 10_000);
-        const triggerId = "trigger-v2-frozen-via-v3";
+        const triggerId = `trigger-v2-frozen-via-v3-${account.id}`;
         const frozenTemplateCiphertext = AUTOMATION_TEMPLATE_V02_PLAIN;
-        const frozenInput = buildFrozenV2RunInput({
+        const frozenInputFor = (dueAt: Date) => buildFrozenV2RunInput({
             templateCiphertext: frozenTemplateCiphertext,
-            origin: { kind: "scheduled", scheduledFor: scheduledFor.getTime() },
+            origin: { kind: "scheduled", scheduledFor: dueAt.getTime() },
         });
         const automation = await db.automation.create({
             data: {
@@ -503,19 +466,22 @@ describe("automation daemon routes (integration)", () => {
             },
             select: { id: true },
         });
-        const run = await db.automationRun.create({
+        const enqueue = (dueAt: Date) => db.automationRun.create({
             data: {
                 automationId: automation.id,
                 accountId: account.id,
                 state: "queued",
-                ...scheduleRunCause({ triggerId, scheduledFor }),
-                scheduledAt: scheduledFor,
-                dueAt: scheduledFor,
-                executionInputEnvelope: frozenInput,
+                ...scheduleRunCause({ triggerId, scheduledFor: dueAt }),
+                scheduledAt: dueAt,
+                dueAt,
+                executionInputEnvelope: frozenInputFor(dueAt),
                 assignments: { create: { machineId, priority: 0 } },
             },
             select: { id: true },
         });
+        const run = await enqueue(scheduledFor);
+        await Promise.all(Array.from({ length: candidateCount - 1 }, (_, index) =>
+            enqueue(new Date(scheduledFor.getTime() + index + 1))));
         await db.automation.update({
             where: { id: automation.id },
             data: {
@@ -525,10 +491,11 @@ describe("automation daemon routes (integration)", () => {
         });
         const body = { machineId, leaseDurationMs: 30_000 };
 
+        let sqlCount: number | undefined;
         await withAuthenticatedTestApp(
             (app) => automationRoutes(app as any),
             async (app) => {
-                const response = await app.inject({
+                const { result: response, summary } = await captureSqlTelemetry(() => app.inject({
                     method: "POST",
                     url: "/v3/automations/runs/claim",
                     headers: {
@@ -544,10 +511,10 @@ describe("automation daemon routes (integration)", () => {
                             }),
                     },
                     payload: body,
-                });
+                }));
 
                 expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toEqual(expect.objectContaining({
+                expect(AutomationV3WorkerClaimResponseSchema.parse(response.json())).toEqual(expect.objectContaining({
                     run: expect.objectContaining({
                         id: run.id,
                         automationId: automation.id,
@@ -557,7 +524,7 @@ describe("automation daemon routes (integration)", () => {
                             triggerKind: "schedule",
                             evidence: { scheduledFor: scheduledFor.getTime() },
                         }),
-                        executionInputEnvelope: frozenInput,
+                        executionInputEnvelope: frozenInputFor(scheduledFor),
                     }),
                     automation: {
                         id: automation.id,
@@ -568,12 +535,24 @@ describe("automation daemon routes (integration)", () => {
                     },
                     accountCurrentness: expect.objectContaining({ mode: "plain" }),
                 }));
+                sqlCount = summary?.sqlCount;
             },
         );
+        return sqlCount;
+    }
+
+    it("claims the first pinned 0.2 Run through V3 with a single Home policy snapshot at 1 and 50 candidates", async () => {
+        const cold = await claimPinnedV2Template(1);
+        const warmOne = await claimPinnedV2Template(1);
+        const warmFifty = await claimPinnedV2Template(50);
+        expect({ cold, warmOne, warmFifty }).toEqual({ cold: 28, warmOne: 27, warmFifty: 27 });
     });
 
 
-    it("settles a signed pre-admission refusal despite unrelated Account publications", async () => {
+    it.each([
+        { terminalState: "failed", errorCode: "invalid_input" },
+        { terminalState: "skipped", errorCode: "deployment_access_denied" },
+    ] as const)("settles a signed pre-admission $terminalState result despite unrelated Account publications", async ({ terminalState, errorCode }) => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = "machine-refused-workflow";
         const installationId = "installation-refused-workflow";
@@ -595,6 +574,7 @@ describe("automation daemon routes (integration)", () => {
             leaseExpiresAt: new Date(Date.now() + 60_000),
             executionInputEnvelope: buildStrictV3RunRecipe(1, machineId),
             workflowCustodyState: "pending",
+            assignments: { create: { machineId, priority: 0, admittedMachineInstallationId: installationId } },
         } });
         const accountCurrentness = deriveAutomationAccountCurrentnessWitness(
             await db.account.findUniqueOrThrow({ where: { id: account.id }, select: automationAccountCurrentnessSelect }),
@@ -602,23 +582,23 @@ describe("automation daemon routes (integration)", () => {
         if (!accountCurrentness) throw new Error("Expected current Account witness");
         const errorDetailEnvelope = JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
             mode: "plain", correspondence: { automationId: automation.id, runId: run.id },
-            detail: "Workflow trigger admission refused: invalid_input",
+            detail: `Workflow trigger admission refused: ${errorCode}`,
         }));
         const body = AutomationV3WorkerFailRequestSchema.parse({ machineId, attempt: 1,
-            accountCurrentness, errorCode: "invalid_input", errorDetailEnvelope });
+            accountCurrentness, ...(terminalState === "skipped" ? { terminalState } : {}), errorCode, errorDetailEnvelope });
         const path = `/v3/automations/runs/${run.id}/fail`;
         // An ordinary publication can race the worker's witness read and HTTP
         // send. It changes sequence, not encryption identity or claim authority.
         await db.account.update({ where: { id: account.id }, data: { seq: { increment: 1 } } });
         await withAuthenticatedTestApp(automationRoutes, async (app) => {
-            for (const refusedBody of [
+            for (const [index, refusedBody] of [
                 { ...body, attempt: 2 },
                 { ...body, accountCurrentness: { ...accountCurrentness, mode: "e2ee", contentKeyFingerprint: "other-key" } },
-            ]) {
+            ].entries()) {
                 const response = await app.inject({ method: "POST", url: path,
                     headers: { "x-test-user-id": account.id,
                         [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
-                            keyPair, machineId, installationId, path, body: refusedBody,
+                            keyPair, machineId, installationId, path, body: refusedBody, nonce: `refusal-${index}`,
                         }) }, payload: refusedBody });
                 expect(response.statusCode, response.body).toBe(404);
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
@@ -630,10 +610,10 @@ describe("automation daemon routes (integration)", () => {
                         keyPair, machineId, installationId, path, body,
                     }) }, payload: body });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toMatchObject({ run: { id: run.id, state: "failed", errorCode: "invalid_input" } });
+            expect(response.json()).toMatchObject({ run: { id: run.id, state: terminalState, errorCode } });
         });
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
-            .toMatchObject({ state: "failed", workflowCustodyState: "settled", errorCode: "invalid_input",
+            .toMatchObject({ state: terminalState, workflowCustodyState: "settled", errorCode,
                 errorMessage: errorDetailEnvelope, finishedAt: expect.any(Date), attempt: 1 });
     });
 

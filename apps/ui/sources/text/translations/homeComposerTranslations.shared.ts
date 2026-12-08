@@ -4,6 +4,7 @@ export type HomeComposerTranslation = Readonly<{
     starter: Readonly<{ explain: string; fixTest: string; automation: string }>;
     goodFirstSession: string;
     suggestionsLabel: string;
+    draftOpenBelow: string;
     summarizeProjectSince: (params: Readonly<{ project: string; day: string }>) => string;
     summarizeProjectToday: (params: Readonly<{ project: string }>) => string;
     sessionsSince: (params: Readonly<{ count: number; day: string }>) => string;
@@ -16,7 +17,7 @@ export const starterPrompts = {
     starter: {
         explain: 'Explain how Happier is organized',
         fixTest: 'Find a failing test and fix it',
-        automation: 'Create an automation that runs every morning',
+        automation: 'Create a workflow that runs every morning',
     },
     goodFirstSession: 'A good first session',
 };
@@ -25,6 +26,7 @@ export const starterPrompts = {
 export const homeComposerTranslationsEnglish = { en: {
         ...starterPrompts,
         suggestionsLabel: 'Suggestions',
+        draftOpenBelow: 'Your draft is open below',
         summarizeProjectSince: ({ project, day }) => `Summarize what changed in ${project} since ${day}`,
         summarizeProjectToday: ({ project }) => `Summarize what changed in ${project} today`,
         sessionsSince: ({ count, day }) => (count === 1 ? `1 session since ${day}` : `${count} sessions since ${day}`),

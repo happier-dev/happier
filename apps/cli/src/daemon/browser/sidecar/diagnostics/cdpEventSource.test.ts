@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { BrowserSidecarCdpEventSubscriber } from '../controlAdapter';
 import type { SidecarDiagnosticsEventSourceSubscriber } from './eventSource';
+import { mapSidecarCdpDiagnosticEvent } from './mapEvents';
 import {
     createSidecarCdpDiagnosticsEventSource,
     translateSidecarCdpNotification,
@@ -103,9 +104,76 @@ describe('translateSidecarCdpNotification', () => {
             params: { frame: { id: 'sub', parentId: 'frame_1', url: 'https://ads.test/x' } },
         })).toBeNull();
     });
+    it('reports the attempted page URL rather than Chromium\'s internal error document', () => {
+        expect(translateSidecarCdpNotification({ method: 'Page.frameNavigated', params: { frame: {
+            id: 'frame_1', url: 'chrome-error://chromewebdata/', unreachableUrl: 'http://q94-unavailable.invalid/',
+        } } })).toMatchObject({ kind: 'page.info', url: 'http://q94-unavailable.invalid/' });
+    });
 });
 
 describe('createSidecarCdpDiagnosticsEventSource', () => {
+    it('publishes storage key inventories through the mapper and refreshes them on page storage changes', async () => {
+        const transport = fakeEventTransport();
+        let keys = ['owned-marker'];
+        transport.dispatchPageCommand.mockImplementation(async input => {
+            if (input.method !== 'Runtime.evaluate') return {};
+            return input.params?.expression === 'document.title'
+                ? { result: { value: 'Owned fixture' } }
+                : { result: { value: [
+                    { storageType: 'localStorage', keys },
+                    { storageType: 'sessionStorage', keys: [] },
+                ] } };
+        });
+        const mapped: ReturnType<typeof mapSidecarCdpDiagnosticEvent>[] = [];
+        const subscription = createSidecarCdpDiagnosticsEventSource({ sourceId: 'storage', pageHandle, transport }).start({
+            onCdpEvent: input => mapped.push(mapSidecarCdpDiagnosticEvent({ ...input,
+                browserSessionId: 'owned-session', viewId: 'owned-view', navigationGeneration: 0,
+                capturedAtMs: input.capturedAtMs ?? 1, eventOrdinal: mapped.length,
+            })),
+            onUnavailable: vi.fn(),
+        });
+        await vi.waitFor(() => expect(mapped).toContainEqual(expect.objectContaining({ family: 'storage', kind: 'storage.keyInventory',
+            data: { storageType: 'localStorage', keyCount: 1, keys: ['owned-marker'], keysTruncated: false } })));
+        expect(mapped).toContainEqual(expect.objectContaining({ family: 'storage', data: {
+            storageType: 'sessionStorage', keyCount: 0, keys: [], keysTruncated: false,
+        } }));
+        keys = [];
+        transport.emit({ method: 'DOMStorage.domStorageItemRemoved', sessionId: pageHandle.sessionId, params: {} });
+        await vi.waitFor(() => expect(mapped).toContainEqual(expect.objectContaining({ family: 'storage', data: {
+            storageType: 'localStorage', keyCount: 0, keys: [], keysTruncated: false,
+        } })));
+        subscription.stop();
+        const settled = mapped.length;
+        transport.emit({ method: 'DOMStorage.domStorageItemsCleared', sessionId: pageHandle.sessionId, params: {} });
+        expect(mapped).toHaveLength(settled);
+    });
+
+    it('pushes actual domain readiness and failure even when the console has no messages, and supplies the title', async () => {
+        const transport = fakeEventTransport();
+        transport.dispatchPageCommand.mockImplementation(async input => {
+            if (input.method === 'Network.enable') throw new Error('unsupported domain');
+            if (input.method === 'Runtime.evaluate') return { result: { value: 'Example title' } };
+            return {};
+        });
+        const { events, subscriber } = captureSubscriber();
+        const unavailable = vi.spyOn(subscriber, 'onUnavailable');
+        const subscription = createSidecarCdpDiagnosticsEventSource({ sourceId: 'quiet', pageHandle, transport }).start(subscriber);
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ event: { kind: 'page.info', title: 'Example title' } })));
+        expect(events).toContainEqual(expect.objectContaining({ event: { kind: 'diagnostics.available', family: 'console' } }));
+        expect(unavailable).toHaveBeenCalledWith(expect.objectContaining({ family: 'network', reason: 'collector_unavailable' }));
+        subscription.stop();
+    });
+    it('preserves primitive console arguments and exception source frames', () => {
+        expect(translateSidecarCdpNotification({ method: 'Runtime.consoleAPICalled', params: { type: 'log',
+            args: [{ type: 'string', value: '' }, { type: 'number', value: 0 }, { type: 'boolean', value: false },
+                { type: 'object', subtype: 'null', value: null }, { type: 'undefined' }] } }))
+            .toMatchObject({ text: ' 0 false null undefined', args: ['', 0, false, null, 'undefined'] });
+        expect(translateSidecarCdpNotification({ method: 'Runtime.exceptionThrown', params: { exceptionDetails: {
+            text: 'Uncaught', exception: { description: 'TypeError: broken' }, url: 'https://example.test/app.js', lineNumber: 3, columnNumber: 1,
+            stackTrace: { callFrames: [{ functionName: 'run', url: 'https://example.test/app.js', lineNumber: 3, columnNumber: 1, scriptId: '42' }] },
+        } } })).toMatchObject({ message: 'TypeError: broken', source: { url: 'https://example.test/app.js', lineNumber: 3, columnNumber: 1 },
+            stackFrames: [{ functionName: 'run', url: 'https://example.test/app.js', lineNumber: 3, columnNumber: 1 }] });
+    });
     const pageHandle = { targetId: 'target_1', sessionId: 'cdp_session_1' } as const;
 
     it('enables CDP diagnostics domains on the bound page session when started', async () => {
@@ -195,5 +263,56 @@ describe('createSidecarCdpDiagnosticsEventSource', () => {
             params: { requestId: 'r2', request: { url: 'https://example.test/b', method: 'GET' } },
         });
         expect(events).toHaveLength(1);
+    });
+
+    it('coalesces concurrent DOMStorage bursts into single-flight Runtime.evaluate reads instead of N concurrent commands', async () => {
+        const transport = fakeEventTransport();
+        let storageEvalCount = 0;
+        let pendingResolvers: Array<() => void> = [];
+        let currentKeys = ['k0'];
+        transport.dispatchPageCommand.mockImplementation(async (input) => {
+            if (input.method !== 'Runtime.evaluate') return {};
+            if (input.params?.expression === 'document.title') return { result: { value: 'Burst' } };
+            storageEvalCount += 1;
+            const snapshot = [...currentKeys];
+            await new Promise<void>((resolve) => { pendingResolvers.push(resolve); });
+            return {
+                result: {
+                    value: [
+                        { storageType: 'localStorage', keys: snapshot },
+                        { storageType: 'sessionStorage', keys: [] },
+                    ],
+                },
+            };
+        });
+        const { events, subscriber } = captureSubscriber();
+        const subscription = createSidecarCdpDiagnosticsEventSource({ sourceId: 'burst', pageHandle, transport }).start(subscriber);
+
+        // Wait for initial startup storage Runtime.evaluate to start and settle it.
+        await vi.waitFor(() => expect(storageEvalCount).toBe(1));
+        pendingResolvers.shift()?.();
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            event: { kind: 'storage.keyInventory', storageType: 'localStorage', keys: ['k0'] },
+        })));
+
+        // Emit a burst of 20 DOMStorage notifications while the first burst read is in flight.
+        storageEvalCount = 0;
+        currentKeys = ['k0', 'k1'];
+        for (let i = 1; i <= 20; i++) {
+            currentKeys = ['k0', `k${i}`];
+            transport.emit({ method: 'DOMStorage.domStorageItemUpdated', sessionId: pageHandle.sessionId, params: {} });
+        }
+
+        // Only 1 Runtime.evaluate should be in flight during the burst (not 20).
+        expect(storageEvalCount).toBe(1);
+        // Settle the in-flight read -> triggers at most 1 trailing read with the latest keys ['k0', 'k20'].
+        pendingResolvers.shift()?.();
+        await vi.waitFor(() => expect(storageEvalCount).toBe(2));
+        pendingResolvers.shift()?.();
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            event: { kind: 'storage.keyInventory', storageType: 'localStorage', keys: ['k0', 'k20'] },
+        })));
+        expect(storageEvalCount).toBe(2);
+        subscription.stop();
     });
 });

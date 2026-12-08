@@ -6,46 +6,73 @@ import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/cat
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
 import type { ProviderConnectionsCatalogSnapshotV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import type { PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 
 import type { ConnectedAccountCatalogKeyV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+
+import { accountSettingsKeysChanged, type ActiveAccountSettingsKeys, type ActiveAccountSettingsSnapshotListener } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { runConnectedAccountBindingStage } from '@/daemon/connectedServices/purposeBindings/bindingDiagnostics';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { replaceSavedSecretCatalogInSnapshot, withdrawSavedSecretCatalogInSnapshot, type ActiveAccountSettingsSnapshot, replaceSavedSecretLegacyImportInSnapshot, replaceProfileCatalogInSnapshot, replaceProviderConnectionsCatalogInSnapshot, preserveAccountCatalogsInSnapshot, preserveConnectedAccountCatalogCleanup, replaceNotificationChannelCatalogInSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
+import { replaceSavedSecretCatalogInSnapshot, withdrawSavedSecretCatalogInSnapshot, type ActiveAccountSettingsSnapshot, replaceSavedSecretLegacyImportInSnapshot, replaceProfileCatalogInSnapshot, replaceProviderConnectionsCatalogInSnapshot, preserveAccountCatalogsInSnapshot, preserveConnectedAccountCatalogCleanup, replaceNotificationChannelCatalogInSnapshot, resolveAcpCatalogRevisionAdmission } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import type { SavedSecretCatalogResourceInputV1, SavedSecretCatalogState, SavedSecretLegacyImportResultV1 } from './savedSecretCatalog';
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+
+type LaunchCatalogRead = () => boolean;
+type LaunchCatalogCapture = (key: import('@/api/client/accountEncryptionCurrentnessObservation').RequesterLaunchCatalog) => LaunchCatalogRead | undefined;
+export type RequesterLaunchCatalogRevisions = Readonly<{ mcp?: number; skillRules?: number }>;
 
 /** Invocation-owned Account custody; it never publishes to the daemon Account. */
 export type SavedSecretOperationContextV1 = Readonly<{
   /** Existing authenticated Machine ingress, retained only in host-private invocation custody. */
-  machineAdmission?: Readonly<Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'actorAccountId' | 'custodianAccountId'>>;
+  machineAdmission?: Readonly<Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'actorAccountId' | 'custodianAccountId'>
+    & Partial<Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'role'>>>;
+  /** The executing runtime's already held contribution projection. */
+  secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
+  subscribeAccountSettings(listener: () => void, keys: ActiveAccountSettingsKeys): () => void;
   isCurrent(signal?: AbortSignal): Promise<boolean>;
-  replaceAccountSettings(snapshot: ActiveAccountSettingsSnapshot): Promise<boolean>;
+  replaceAccountSettings(snapshot: ActiveAccountSettingsSnapshot, signal?: AbortSignal): Promise<boolean>;
   commitLegacyImportResult(input: Readonly<{ expectedSettingsVersion: number; result: SavedSecretLegacyImportResultV1 }>): Promise<boolean>;
   commitProfileCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: ProfileCatalogSnapshotV1 }>): Promise<boolean>;
-  commitNotificationChannelCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: NotificationChannelCatalogSnapshotV1 }>): Promise<boolean>;
-  commitAcpCatalog(input: Readonly<{ catalog: AcpCatalogSnapshotV1 }>): Promise<boolean>;
-  commitMcpCatalog(catalog: McpServerCatalogSnapshotV1): Promise<boolean>;
+  commitApprovalProfileCatalog(catalog: NonNullable<ActiveAccountSettingsSnapshot['approvalProfileCatalog']>): Promise<boolean>;
+  commitNotificationChannelCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: NotificationChannelCatalogSnapshotV1; signal?: AbortSignal }>): Promise<boolean>;
+  commitAcpCatalog(input: Readonly<{ catalog: AcpCatalogSnapshotV1 }>): Promise<AcpCatalogSnapshotV1 | null>;
+  captureLaunchCatalogRead?: LaunchCatalogCapture;
+  readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
+  commitMcpCatalog(catalog: McpServerCatalogSnapshotV1, launchRead?: LaunchCatalogRead): Promise<boolean>;
   subscribeMcpCatalog(listener: () => void): () => void;
   commitProviderConnectionsCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: ProviderConnectionsCatalogSnapshotV1 }>): Promise<boolean>;
   commitConnectedAccountCatalog(input: Readonly<{ key: ConnectedAccountCatalogKeyV1; catalog: ConnectedAccountCatalogSnapshotV1 }>): Promise<boolean>;
-  commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1 }>): Promise<boolean>;
-  beginRefresh(): boolean;
+  commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1; launchRead?: LaunchCatalogRead }>): Promise<boolean>;
+  beginRefresh(resourceIds?: readonly string[]): boolean;
   commitCatalog(input: Readonly<{ resources: readonly SavedSecretCatalogResourceInputV1[]; state: SavedSecretCatalogState }>): boolean;
   withdrawCatalog(): void;
 }>;
 
+/** Each holder retires its own keys; borrowed catalogs must not share mutable buffers. */
+function captureInvocationSecretMaterial(
+  snapshot: ActiveAccountSettingsSnapshot,
+  retainedResources?: ActiveAccountSettingsSnapshot['savedSecretResources'],
+): ActiveAccountSettingsSnapshot {
+  const resources = snapshot.savedSecretResources;
+  if (resources === retainedResources || !resources?.some(resource => resource.resourceDataKey)) return snapshot;
+  return { ...snapshot, savedSecretResources: resources.map(resource => resource.resourceDataKey
+    ? { ...resource, resourceDataKey: new Uint8Array(resource.resourceDataKey) } : resource) };
+}
+
 export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
-  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'] | null;
+  secretSources?: TargetSecretSourcesV1;
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot;
+  captureLaunchCatalogRead?: LaunchCatalogCapture;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
   readSourceSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   serverHttpBaseUrl: string;
@@ -55,23 +82,51 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   if (!scopeKey || scopeKey !== resolveAccountSettingsScopeKeyForToken(input.credentials.token)) {
     throw new Error('saved_secret_account_snapshot_unavailable');
   }
-  let snapshot: ActiveAccountSettingsSnapshot | null = input.snapshot;
+  let snapshot: ActiveAccountSettingsSnapshot | null = captureInvocationSecretMaterial(input.snapshot);
+  let mcpLaunchRead: LaunchCatalogRead | undefined;
+  let skillRulesLaunchRead: LaunchCatalogRead | undefined;
+  const settingsListeners = new Set<ActiveAccountSettingsSnapshotListener>();
+  const replaceSnapshot = (next: ActiveAccountSettingsSnapshot | null) => {
+    const previous = snapshot;
+    snapshot = next;
+    if (previous?.mcpServerCatalog !== next?.mcpServerCatalog) mcpLaunchRead = undefined;
+    if (previous?.promptLibraryCatalog !== next?.promptLibraryCatalog) skillRulesLaunchRead = undefined;
+    if (previous === next) return;
+    for (const listener of settingsListeners) {
+      try { listener(previous, next); } catch { logger.debug('[Settings] Captured subscriber failed'); }
+    }
+  };
   let sourceSnapshot = input.snapshot;
-  let acpRevision = snapshot.acpCatalog?.status === 'ready' && typeof snapshot.acpCatalog.revision === 'number'
+  let acpRevision = snapshot.acpCatalog && 'revision' in snapshot.acpCatalog && typeof snapshot.acpCatalog.revision === 'number'
     ? snapshot.acpCatalog.revision : undefined;
   let mcpRevision = snapshot.mcpServerCatalog?.status === 'ready' && typeof snapshot.mcpServerCatalog.revision === 'number'
     ? snapshot.mcpServerCatalog.revision : undefined;
-  const mcpListeners = new Set<() => void>();
-  const notifyMcpCatalog = () => {
-    for (const listener of mcpListeners) {
-      try { listener(); } catch { logger.debug('[MCP] Captured catalog subscriber failed'); }
-    }
+  const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
+    const current = readSnapshot();
+    if (!current) return {};
+    const mcp = current.mcpServerCatalog;
+    const library = current.promptLibraryCatalog;
+    const skillRules = library && skillRulesLaunchRead?.()
+      ? readPromptLibraryCatalogRecordV1({ catalog: library, key: 'skill-rules' }) : undefined;
+    return {
+      ...(mcp?.status === 'ready' && mcp.authority === 'active' && typeof mcp.revision === 'number'
+        && mcpLaunchRead?.() ? { mcp: mcp.revision } : {}),
+      ...(skillRules?.status === 'ready' && skillRules.authority === 'active' && typeof skillRules.revision === 'number'
+        ? { skillRules: skillRules.revision } : {}),
+    };
+  };
+  const subscribeAccountSettings = (listener: () => void, keys: ActiveAccountSettingsKeys) => {
+    if (!snapshot) return () => undefined;
+    const changed: ActiveAccountSettingsSnapshotListener = (previous, next) => {
+      if (accountSettingsKeysChanged(previous, next, keys)) listener();
+    };
+    settingsListeners.add(changed);
+    return () => { settingsListeners.delete(changed); };
   };
   const retire = () => {
     if (snapshot) withdrawSavedSecretCatalogInSnapshot(snapshot);
-    snapshot = null;
-    notifyMcpCatalog();
-    mcpListeners.clear();
+    replaceSnapshot(null);
+    settingsListeners.clear();
   };
   const readSnapshot = () => {
     if (!snapshot || !input.readSourceSnapshot) return snapshot;
@@ -81,16 +136,17 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       return null;
     }
     if (next !== sourceSnapshot) {
-      const previousMcpCatalog = snapshot.mcpServerCatalog;
-      snapshot = preserveAccountCatalogsInSnapshot(snapshot, next, sourceSnapshot);
+      const refreshed = captureInvocationSecretMaterial(
+        preserveAccountCatalogsInSnapshot(snapshot, next, sourceSnapshot), snapshot.savedSecretResources);
+      const admission = refreshed.acpCatalog ? resolveAcpCatalogRevisionAdmission({ catalog: refreshed.acpCatalog,
+        retainedRevision: acpRevision, settingsVersion: refreshed.settingsVersion }) : null;
       sourceSnapshot = next;
-      if (snapshot.acpCatalog?.status === 'ready' && typeof snapshot.acpCatalog.revision === 'number') {
-        acpRevision = Math.max(acpRevision ?? 0, snapshot.acpCatalog.revision);
-      }
+      replaceSavedSecretCatalogInSnapshot(snapshot, { resources: refreshed.savedSecretResources ?? [], state: refreshed.savedSecretCatalogState ?? 'temporarily_unavailable' });
+      replaceSnapshot(admission?.status === 'stale' ? { ...refreshed, acpCatalog: snapshot.acpCatalog } : refreshed);
+      if (admission?.status === 'admitted') acpRevision = admission.revision;
       if (snapshot.mcpServerCatalog?.status === 'ready' && typeof snapshot.mcpServerCatalog.revision === 'number') {
         mcpRevision = Math.max(mcpRevision ?? 0, snapshot.mcpServerCatalog.revision);
       }
-      if (snapshot.mcpServerCatalog !== previousMcpCatalog) notifyMcpCatalog();
     }
     return snapshot;
   };
@@ -106,52 +162,73 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     return current && readSnapshot() !== null;
   };
   const withdrawCatalog = () => {
-    if (snapshot) snapshot = withdrawSavedSecretCatalogInSnapshot(snapshot);
+    if (snapshot) replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot));
   };
+  // A requester Session runner holds the daemon's admission in its private credential custody.
+  const requester = input.credentials.requesterSessionCredentialScope?.requesterSession;
+  const machineAdmission = input.machineAdmission === undefined && requester?.machineAdmission
+    ? { actorAccountId: requester.attribution.accountId, ...requester.machineAdmission } : input.machineAdmission;
   return Object.freeze({
-    ...(input.machineAdmission ? { machineAdmission: Object.freeze({
-      actorAccountId: input.machineAdmission.actorAccountId,
-      custodianAccountId: input.machineAdmission.custodianAccountId,
+    ...(machineAdmission ? { machineAdmission: Object.freeze({
+      actorAccountId: machineAdmission.actorAccountId,
+      custodianAccountId: machineAdmission.custodianAccountId,
+      ...(machineAdmission.role ? { role: machineAdmission.role } : {}),
     }) } : {}),
+    ...(input.secretSources ? { secretSources: input.secretSources } : {}),
     credentials: input.credentials,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     readSnapshot,
+    ...(input.captureLaunchCatalogRead ? { captureLaunchCatalogRead: input.captureLaunchCatalogRead, readLaunchCatalogRevisions } : {}),
+    subscribeAccountSettings,
     isCurrent,
-    replaceAccountSettings: async (next: ActiveAccountSettingsSnapshot) => {
-      if (next.scopeKey !== scopeKey || !await isCurrent() || !snapshot) return false;
-      if (next.settingsVersion < snapshot.settingsVersion) return false;
-      if (next.settingsVersion === snapshot.settingsVersion) return true;
-      const resources = next.savedSecretResources ?? snapshot.savedSecretResources ?? [];
+    replaceAccountSettings: async (next: ActiveAccountSettingsSnapshot, signal?: AbortSignal) => {
+      signal?.throwIfAborted();
+      if (next.scopeKey !== scopeKey || !readSnapshot() || !snapshot) return false;
+      if (next.settingsVersion <= snapshot.settingsVersion) return true;
+      const captured = captureInvocationSecretMaterial(next, snapshot.savedSecretResources);
+      const resources = captured.savedSecretResources ?? snapshot.savedSecretResources ?? [];
       const catalog = replaceSavedSecretCatalogInSnapshot(snapshot, {
         resources, state: next.savedSecretCatalogState ?? snapshot.savedSecretCatalogState ?? 'temporarily_unavailable',
       });
-      snapshot = preserveAccountCatalogsInSnapshot(snapshot, { ...next,
+      const refreshed = preserveAccountCatalogsInSnapshot(snapshot, { ...next,
         savedSecretResources: catalog.savedSecretResources, savedSecretCatalogState: catalog.savedSecretCatalogState });
+      const admission = refreshed.acpCatalog ? resolveAcpCatalogRevisionAdmission({ catalog: refreshed.acpCatalog,
+        retainedRevision: acpRevision, settingsVersion: refreshed.settingsVersion }) : null;
+      replaceSnapshot(admission?.status === 'stale' ? { ...refreshed, acpCatalog: snapshot.acpCatalog } : refreshed);
+      if (admission?.status === 'admitted') acpRevision = admission.revision;
       return true;
     },
-    beginRefresh: () => { if (!snapshot) return false; withdrawCatalog(); return true; },
+    beginRefresh: (resourceIds?: readonly string[]) => {
+      if (!snapshot) return false;
+      replaceSnapshot(withdrawSavedSecretCatalogInSnapshot(snapshot, resourceIds));
+      return true;
+    },
     commitLegacyImportResult: async (result: Parameters<SavedSecretOperationContextV1['commitLegacyImportResult']>[0]) => {
       if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== result.expectedSettingsVersion) return false;
-      snapshot = replaceSavedSecretLegacyImportInSnapshot(snapshot, result.result);
+      replaceSnapshot(replaceSavedSecretLegacyImportInSnapshot(snapshot, result.result));
       return true;
     },
     commitProfileCatalog: async (profile: Parameters<SavedSecretOperationContextV1['commitProfileCatalog']>[0]) => {
-      if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== profile.expectedSettingsVersion) return false;
-      snapshot = replaceProfileCatalogInSnapshot(snapshot, profile.catalog);
-      return await isCurrent() && snapshot !== null && snapshot.settingsVersion === profile.expectedSettingsVersion;
-    },
-    commitAcpCatalog: async ({ catalog }: Parameters<SavedSecretOperationContextV1['commitAcpCatalog']>[0]) => {
-      if (!await isCurrent() || !snapshot) return false;
-      if (catalog.status === 'ready' && catalog.revision === 'absent'
-        && (acpRevision !== undefined || catalog.sourceSettingsVersion !== snapshot.settingsVersion)) return false;
-      if (catalog.status === 'ready' && typeof catalog.revision === 'number') {
-        if (acpRevision !== undefined && catalog.revision < acpRevision) return false;
-        acpRevision = catalog.revision;
-      }
-      if (!isDeepStrictEqual(snapshot.acpCatalog, catalog)) snapshot = { ...snapshot, acpCatalog: catalog };
+      if (!readSnapshot() || !snapshot || snapshot.settingsVersion !== profile.expectedSettingsVersion) return false;
+      replaceSnapshot(replaceProfileCatalogInSnapshot(snapshot, profile.catalog));
       return true;
     },
-    commitMcpCatalog: async (catalog: McpServerCatalogSnapshotV1) => {
+    commitApprovalProfileCatalog: async catalog => {
+      if (!await isCurrent() || !snapshot) return false;
+      if (!isDeepStrictEqual(snapshot.approvalProfileCatalog, catalog)) replaceSnapshot({ ...snapshot, approvalProfileCatalog: catalog });
+      return true;
+    },
+    commitAcpCatalog: async ({ catalog }: Parameters<SavedSecretOperationContextV1['commitAcpCatalog']>[0]) => {
+      if (!await isCurrent() || !snapshot) return null;
+      const admission = resolveAcpCatalogRevisionAdmission({ catalog, retainedRevision: acpRevision,
+        settingsVersion: snapshot.settingsVersion });
+      if (admission.status === 'stale') return null;
+      acpRevision = admission.revision;
+      if (snapshot.acpCatalog && isDeepStrictEqual(snapshot.acpCatalog, catalog)) return snapshot.acpCatalog;
+      replaceSnapshot({ ...snapshot, acpCatalog: catalog });
+      return catalog;
+    },
+    commitMcpCatalog: async (catalog, launchRead) => {
       if (!await isCurrent() || !snapshot) return false;
       // An inactive source observation is not confirmed destination authority.
       if (catalog.status === 'ready' && catalog.revision === 'absent') return false;
@@ -160,43 +237,40 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
         mcpRevision = catalog.revision;
       }
       if (!isDeepStrictEqual(snapshot.mcpServerCatalog, catalog)) {
-        snapshot = { ...snapshot, mcpServerCatalog: catalog };
-        notifyMcpCatalog();
+        replaceSnapshot({ ...snapshot, mcpServerCatalog: catalog });
       }
+      if (launchRead?.()) mcpLaunchRead = launchRead;
       return true;
     },
-    subscribeMcpCatalog: (listener: () => void) => {
-      if (!snapshot) return () => undefined;
-      mcpListeners.add(listener);
-      return () => { mcpListeners.delete(listener); };
-    },
+    subscribeMcpCatalog: (listener: () => void) => subscribeAccountSettings(listener, { facets: ['mcpServerCatalog'] }),
     commitProviderConnectionsCatalog: async ({ catalog, expectedSettingsVersion }: Parameters<SavedSecretOperationContextV1['commitProviderConnectionsCatalog']>[0]) => {
       if (!await isCurrent() || !snapshot) return false;
       if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.revision === 'absent'
         && snapshot.settingsVersion !== expectedSettingsVersion) return false;
-      if (!isDeepStrictEqual(snapshot.providerConnectionsCatalog, catalog)) snapshot = replaceProviderConnectionsCatalogInSnapshot(snapshot, catalog);
+      if (!isDeepStrictEqual(snapshot.providerConnectionsCatalog, catalog)) replaceSnapshot(replaceProviderConnectionsCatalogInSnapshot(snapshot, catalog));
       return true;
     },
     commitConnectedAccountCatalog: async ({ key, catalog }: Parameters<SavedSecretOperationContextV1['commitConnectedAccountCatalog']>[0]) => {
-      if (!await isCurrent() || !snapshot || catalog.status === 'ready' && catalog.record.key !== key) return false;
+      if (!readSnapshot() || !snapshot || catalog.status === 'ready' && catalog.record.key !== key) return false;
       const facet = key === 'configurations' ? 'connectedConfigurationCatalog' : 'connectedPurposeCatalog';
       const observed = preserveConnectedAccountCatalogCleanup(snapshot[facet], catalog);
-      if (!isDeepStrictEqual(snapshot[facet], observed)) snapshot = { ...snapshot, [facet]: observed };
+      if (!isDeepStrictEqual(snapshot[facet], observed)) replaceSnapshot({ ...snapshot, [facet]: observed });
       return true;
     },
     commitNotificationChannelCatalog: async (notification: Parameters<SavedSecretOperationContextV1['commitNotificationChannelCatalog']>[0]) => {
-      if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== notification.expectedSettingsVersion) return false;
-      snapshot = replaceNotificationChannelCatalogInSnapshot(snapshot, notification.catalog);
-      return await isCurrent() && snapshot !== null && snapshot.settingsVersion === notification.expectedSettingsVersion;
+      if (!await isCurrent(notification.signal) || !snapshot || snapshot.settingsVersion !== notification.expectedSettingsVersion) return false;
+      replaceSnapshot(replaceNotificationChannelCatalogInSnapshot(snapshot, notification.catalog));
+      return await isCurrent(notification.signal) && snapshot !== null && snapshot.settingsVersion === notification.expectedSettingsVersion;
     },
-    commitPromptLibraryCatalog: async ({ catalog, expectedSettingsVersion }: Parameters<SavedSecretOperationContextV1['commitPromptLibraryCatalog']>[0]) => {
+    commitPromptLibraryCatalog: async ({ catalog, expectedSettingsVersion, launchRead }: Parameters<SavedSecretOperationContextV1['commitPromptLibraryCatalog']>[0]) => {
       if (!await isCurrent() || !snapshot || snapshot.settingsVersion !== expectedSettingsVersion) return false;
-      if (!isDeepStrictEqual(snapshot.promptLibraryCatalog, catalog)) snapshot = { ...snapshot, promptLibraryCatalog: catalog };
+      if (!isDeepStrictEqual(snapshot.promptLibraryCatalog, catalog)) replaceSnapshot({ ...snapshot, promptLibraryCatalog: catalog });
+      if (launchRead?.()) skillRulesLaunchRead = launchRead;
       return true;
     },
     commitCatalog: (catalog: Parameters<SavedSecretOperationContextV1['commitCatalog']>[0]) => {
       if (!snapshot) return false;
-      snapshot = replaceSavedSecretCatalogInSnapshot(snapshot, catalog);
+      replaceSnapshot(replaceSavedSecretCatalogInSnapshot(snapshot, catalog));
       return true;
     },
     withdrawCatalog,

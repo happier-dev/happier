@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { z as mini } from 'zod/mini';
 import {
     SessionModelSelectionV1Schema,
-    SessionInitialTriggerV1Schema,
-    SessionServerStartSpawnDraftV1Schema,
     type SessionModelSelectionV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/providers/selection/v1';
+import {
+    SessionInitialTriggerV1Schema} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import {
+    SessionServerStartSpawnDraftV1Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import {
@@ -21,6 +24,7 @@ import {
     buildSessionServerStartSpawnDraftV1FromAuthoringDraft,
     applySessionServerStartSpawnDraftEdits,
     buildPersistedNewSessionDraftFromAuthoringDraft,
+    applyWorkflowSelectionToServerStartSpawnDraftV1,
     buildSessionSpawnNewInputV2FromAuthoringDraft,
     buildExecutableModelParticipantSelectionFromAuthoringDraft,
     buildManagedAcquireAgentStartV1FromAuthoringDraft,
@@ -30,6 +34,8 @@ import {
 import { decodeAutomationTemplate } from '@/sync/domains/automations/automationTemplateCodec';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import { PluginUiJsonObjectV1Schema } from '@happier-dev/protocol/plugins/ui';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 function modelSelection(
     agentTargetKey: string,
@@ -90,9 +96,61 @@ function intervalAutomationDraft(params: Readonly<{
 }
 
 describe('sessionAuthoringDraftAdapters', () => {
-    it('previews an executable model choice through ordinary authoring without prompt or creation identity', () => {
+    it.each(['resolved', 'temp', 'persisted'] as const)('reconciles Claude to OpenCode before %s draft materialization and reload', source => {
+        const claude: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const opencode: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } };
+        const native = modelSelection('agent:happier.agent.claude/claude', 'sonnet');
+        const team: SessionModelSelection = { v: 2, updatedAt: 1, ref: {
+            source: 'team_resource', teamId: 'team-a', resourceId: 'muse-share-r1117c', expectedResourceRevision: 0,
+            deliveryMode: 'brokered', agentTargetKey: native.ref.agentTargetKey, modelId: 'muse-spark-1.3-contributor',
+        } };
+        const build = (agentTarget: AgentExecutionTargetV1, selection: SessionModelSelection) => {
+            if (source === 'resolved') return buildNewSessionAuthoringDraftFromResolvedInputs({
+                agentTarget, modelSelection: selection, directory: '/repo', prompt: 'Review', connectedServices: null,
+            });
+            if (source === 'temp') return buildNewSessionAuthoringDraftFromTempData({ agentTarget, modelSelection: selection, directory: '/repo' });
+            return buildNewSessionAuthoringDraftFromPersistedDraft({ agentTarget, modelSelection: selection,
+                input: 'Review', selectedMachineId: 'machine', selectedPath: '/repo', selectedProfileId: null,
+                selectedSecretId: null, agentType: 'claude', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1 });
+        };
+        // A native control and the valid Team choice survive before the actual Agent switch.
+        expect(build(claude, native).modelSelection).toEqual(native);
+        expect(build(claude, team).modelSelection).toEqual(team);
+        const switched = build(opencode, team);
+        expect(switched.agentTarget).toEqual(opencode);
+        expect(switched.modelSelection).toBeNull();
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft: switched, machineId: 'machine',
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: null,
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: null, backendNewSessionOptionStateByTargetKey: null, updatedAt: 2 });
+        expect(buildNewSessionAuthoringDraftFromPersistedDraft(persisted).modelSelection).toBeNull();
+        const valid: SessionModelSelection = { ...team, ref: { ...team.ref, agentTargetKey: 'agent:happier.agent.opencode/opencode' } };
+        expect(build(opencode, valid).modelSelection).toEqual(valid);
+    });
+    it('reconciles an automation template model with its current Agent before draft hydration', () => {
+        const claude: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const opencode: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } };
+        const selection = modelSelection('agent:happier.agent.claude/claude', 'sonnet');
+        const hydrate = (agentTarget: AgentExecutionTargetV1) => hydrateSessionAuthoringDraftFromAutomationTemplate({
+            targetType: 'new_session', template: { directory: '/repo', agentTarget, modelSelection: selection },
+        });
+        expect(hydrate(claude).modelSelection).toEqual(selection);
+        expect(hydrate(opencode).modelSelection).toBeNull();
+    });
+    it.each([undefined, '', '/', '/Users/coder/project', 'C:\\Users\\coder\\project'])('preserves directory intent %s without inventing a root during hydration', directory => {
+        const temporary = buildNewSessionAuthoringDraftFromTempData({ directory });
+        const persisted = buildNewSessionAuthoringDraftFromPersistedDraft({
+            input: '', selectedMachineId: 'guest', selectedPath: directory ?? null,
+            selectedProfileId: null, selectedSecretId: null, agentType: DEFAULT_AGENT_ID,
+            permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        });
+        expect(temporary.directory).toBe(directory ?? '');
+        expect(persisted.directory).toBe(directory ?? '');
+    });
+
+    it.each(['mirrored', 'binding-only'] as const)('previews an executable %s Team model without prompt or creation identity', (form) => {
         const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' },
             resourceId: 'review-team-credential', expectedResourceRevision: 7, deliveryMode: 'brokered', teamId: 'team-a',
+            providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'review-model' },
         }] satisfies NonNullable<SessionAuthoringDraft['teamCredentialBindings']>;
         const draft = { ...buildNewSessionAuthoringDraftFromTempData({
             prompt: 'This stays an unsent authoring draft', directory: '/workspace',
@@ -100,14 +158,16 @@ describe('sessionAuthoringDraftAdapters', () => {
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             permissionMode: 'read-only',
             primaryTeamId: 'team-a',
-        }), teamCredentialBindings, modelSelection: modelSelection('agent:happier.agent.codex/codex', 'review-model', 456) };
+        }), teamCredentialBindings, modelSelection: form === 'mirrored'
+            ? modelSelection('agent:happier.agent.codex/codex', 'review-model', 456) : null };
         const params = { draft, permissionMode: 'read-only', configurationUpdatedAtMs: 123 } as const;
         const choice = buildExecutableModelParticipantSelectionFromAuthoringDraft(params);
         expect(choice).toMatchObject({ kind: 'model', launch: {
             executionTarget: { serverId: 'home-a', machineId: 'machine-a' },
             directory: { kind: 'path', path: '/workspace' }, agentTarget: draft.agentTarget,
-            permissionMode: 'read-only', configuration: { permissionIntent: { value: 'read-only', updatedAtMs: 123 } },
-            modelSelection: draft.modelSelection,
+            permissionMode: 'read-only', configuration: { permissionIntent: { value: 'read-only', updatedAtMs: 123 },
+                model: { value: 'review-model' } },
+            ...(draft.modelSelection ? { modelSelection: draft.modelSelection } : {}),
             primaryTeamId: 'team-a', teamCredentialBindings,
         } });
         expect(choice).not.toHaveProperty('launch.initialInput');
@@ -265,6 +325,103 @@ describe('sessionAuthoringDraftAdapters', () => {
             draft: { ...draft, executionTarget: { kind: 'machine', target: { serverId: 'home', machineId: 'enrolled' } } } });
         expect(executionTarget.machineId).toBe('enrolled');
         expect(continuation).toEqual(spawnAuthoring);
+    });
+    it('retains qualified Project context through reopen and both Session admission paths', () => {
+        const projectContext = { projectRef: { serverId: 'server-1', projectKey: 'project-key' }, sourceRef: { serverId: 'server-1', sourceId: 'source-id' } };
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, projectContext });
+        expect(buildNewSessionAuthoringDraftFromTempData(buildNewSessionTempDataFromAuthoringDraft({ draft, machineId: 'machine-1' }))).toMatchObject({ projectContext });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        expect(reopened).toMatchObject({ projectContext });
+        const params = { draft: reopened, creationKey: 'project-context-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 };
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft(params)).toMatchObject({ projectContext });
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params)).toMatchObject({ projectContext });
+        const nativeSpawn = buildSessionServerStartSpawnDraftV1FromAuthoringDraft(params);
+        expect(applyWorkflowSelectionToServerStartSpawnDraftV1({ spawn: nativeSpawn, selection: {},
+            configurationUpdatedAtMs: 2 })).toMatchObject({ kind: 'available', spawn: { projectContext } });
+    });
+    it('preserves a qualified Team model through draft storage and both launch carriers', () => {
+        const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const,
+            teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
+            deliveryMode: 'brokered' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } };
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            agentType: 'codex', executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } }, modelSelection });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        expect(reopened.modelSelection).toEqual(modelSelection);
+        expect(buildNewSessionTempDataFromAuthoringDraft({ draft: reopened, machineId: 'machine-1' }).modelSelection).toEqual(modelSelection);
+        const params = { draft: reopened, creationKey: 'team-model-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 };
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft(params).modelSelection).toEqual(modelSelection);
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params).modelSelection).toEqual(modelSelection);
+    });
+    it.each(['work-pool', null])('preserves pool choice %j through draft reopen and start', (multiProviderPoolId) => {
+        const selection = { multiProviderPoolId };
+        const draft = buildNewSessionAuthoringDraftFromTempData({
+            ...selection, prompt: 'Start here', directory: '/workspace/project', agentType: 'codex',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+        });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        const spawn = buildSessionServerStartSpawnDraftV1FromAuthoringDraft({ draft: reopened,
+            permissionMode: 'default', configurationUpdatedAtMs: 1 });
+        expect(spawn).toMatchObject(selection);
+    });
+    it('keeps an inherited Agent omitted at Action admission and through draft hydration', () => {
+        const projectContext = { projectRef: { serverId: 'server-1', projectKey: 'project-key' } };
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: null, projectContext });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        expect(buildNewSessionAuthoringDraftFromPersistedDraft(persisted).agentTarget).toBeNull();
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft({ draft, creationKey: 'inherited-agent-creation',
+            permissionMode: 'default', configurationUpdatedAtMs: 1 })).not.toHaveProperty('agentTarget');
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft({ draft, creationKey: 'inherited-agent-creation',
+            permissionMode: 'default', configurationUpdatedAtMs: 1 })).not.toHaveProperty('agentTarget');
+        expect(() => buildSessionServerStartSpawnDraftV1FromAuthoringDraft({ draft,
+            permissionMode: 'default', configurationUpdatedAtMs: 1 })).toThrow();
+    });
+    it('retains Project files with its placement through reopen and both Session admission paths', () => {
+        const sessionPlacement = { kind: 'machine' as const,
+            target: { serverId: 'server-1', machineId: 'machine-1' },
+            projectFiles: { kind: 'sync' as const, mode: 'keep_both_in_sync' as const } };
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: sessionPlacement.target },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            ...{ sessionPlacement } });
+        const temp = buildNewSessionTempDataFromAuthoringDraft({ draft, machineId: 'machine-1' });
+        expect(buildNewSessionAuthoringDraftFromTempData(temp)).toMatchObject({ sessionPlacement });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        const params = { draft: reopened, creationKey: 'project-files-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 };
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft(params)).toMatchObject({ sessionPlacement });
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params)).toMatchObject({ sessionPlacement });
+    });
+    it('retains a one-Session Directly override through draft reopen and submits it only to ordinary Session admission', () => {
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            ...{ isolationOverride: 'directly' as const } });
+        const temp = buildNewSessionTempDataFromAuthoringDraft({ draft, machineId: 'machine-1' });
+        expect(buildNewSessionAuthoringDraftFromTempData(temp)).toMatchObject({ isolationOverride: 'directly' });
+        const persisted = buildPersistedNewSessionDraftFromAuthoringDraft({ draft, machineId: 'machine-1', updatedAt: 1,
+            selectedSecretId: null, selectedSecretIdByProfileIdByEnvVarName: {},
+            sessionOnlySecretValueEncByProfileIdByEnvVarName: {}, backendNewSessionOptionStateByTargetKey: {} });
+        const reopened = buildNewSessionAuthoringDraftFromPersistedDraft(persisted);
+        const params = { draft: reopened, creationKey: 'directly-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 };
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft(params)).toMatchObject({ isolationOverride: 'directly' });
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params)).not.toHaveProperty('isolationOverride');
     });
     it('round-trips initial triggers with the draft and includes them in the atomic spawn input', () => {
         const initialTriggers = mini.array(SessionInitialTriggerV1Schema).parse([{
@@ -1258,6 +1415,7 @@ describe('sessionAuthoringDraftAdapters', () => {
     });
 
     it('hydrates an existing-session authoring draft from a live session snapshot', () => {
+        const configuredAgent = buildConfiguredAcpAgentSelectionV1('review-bot');
         const draft = buildExistingSessionAuthoringDraftFromSessionSnapshot({
             session: {
                 id: 'session-1',
@@ -1267,13 +1425,8 @@ describe('sessionAuthoringDraftAdapters', () => {
                     host: 'qa-host',
                     homeDir: '/tmp',
                     profileId: 'profile-1',
-                    flavor: 'codex',
-                    codexSessionId: 'codex-session-1',
-                    runtimeDescriptorV1: {
-                        v: 1,
-                        agentId: 'codex',
-                        agent: { backendMode: 'acp' },
-                    },
+                    flavor: configuredAgent.agentId,
+                    runtimeDescriptorV1: configuredAgent.runtimeDescriptorV1,
                     permissionMode: 'read-only',
                     permissionModeUpdatedAt: 10,
                     acpConfiguredBackendV1: {
@@ -1303,17 +1456,13 @@ describe('sessionAuthoringDraftAdapters', () => {
             directory: '/tmp/project',
             prompt: 'Send the daily summary',
             displayText: 'Send the daily summary',
-            agentTarget: null,
+            agentTarget: configuredAgent.agentTarget,
             profileId: 'profile-1',
             permissionMode: 'safe-yolo',
             permissionModeUpdatedAt: 123,
             modelSelection: modelSelection('agent:happier.agent.custom-acp/custom-acp:definition:review-bot'),
             terminal: { mode: 'tmux', tmux: { sessionName: 'happy-dev' } },
-            runtimeDescriptorV1: {
-                v: 1,
-                agentId: 'codex',
-                agent: { backendMode: 'acp' },
-            },
+            runtimeDescriptorV1: configuredAgent.runtimeDescriptorV1,
             existingSessionId: 'session-1',
             sessionEncryptionMode: 'e2ee',
             sessionEncryptionKeyBase64: 'dek-base64',

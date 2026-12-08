@@ -1,8 +1,9 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
+import { z } from '../zodRuntimePolicy.js';
+import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { PluginConnectedAccountAuthenticationV2Schema, PluginConnectedAccountDescriptorContributionV2Schema, ConnectedAccountBillingUrlSchema,
+  ConnectedAccountStatusConsentSchema,
   type PluginConnectedAccountDescriptorContributionV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { ConnectedServiceIdSchema } from './connectedServiceSchemas.js';
@@ -30,8 +31,14 @@ export const ConnectedAccountUiProjectionEntryV1Schema = lazyZodSchema(() => z.s
   usageIdentity: PluginConnectedAccountDescriptorContributionV2Schema.shape.usageIdentity,
   recoveryCredits: z.optional(z.strictObject({ supported: z.literal(true) })),
   billingUrl: zMini.optional(ConnectedAccountBillingUrlSchema),
+  accountStatusConsent: zMini.optional(ConnectedAccountStatusConsentSchema),
   availability: z.strictObject({ state: z.enum(['available', 'disabled', 'blocked']), reason: z.string().check(z.trim(), z.minLength(1)) }),
   diagnostics: z.array(z.string()),
+  /** Derived from Agent declarations, never an independently authored sharing policy. */
+  nativeLoginRequiredBy: z.optional(z.readonly(z.array(z.strictObject({
+    identity: asProtocolZod(PluginContributionIdentityV1Schema),
+    title: z.string().check(z.trim(), z.minLength(1)),
+  })))),
 }).check(z.superRefine((entry, context) => {
   if (!entry.pluginId && !ConnectedServiceIdSchema.safeParse(entry.serviceId).success) {
     context.addIssue({
@@ -53,14 +60,17 @@ export function projectConnectedAccountDescriptorV1(input: Readonly<{
   sourceKind: string;
   availability: ConnectedAccountUiProjectionEntryV1['availability'];
   diagnostics: readonly string[];
+  nativeLoginRequiredBy?: ConnectedAccountUiProjectionEntryV1['nativeLoginRequiredBy'];
 }>): ConnectedAccountUiProjectionEntryV1 {
-  const { descriptor, ...facts } = input;
+  const { descriptor, nativeLoginRequiredBy, ...facts } = input;
   return { ...facts, id: descriptor.id, title: descriptor.title,
+    ...(nativeLoginRequiredBy?.length ? { nativeLoginRequiredBy } : {}),
     ...(descriptor.description ? { description: descriptor.description } : {}),
     ...(descriptor.ui ? { ui: descriptor.ui } : {}),
     authentication: descriptor.authentication, capabilities: descriptor.capabilities ?? [],
     ...(descriptor.usageIdentity ? { usageIdentity: descriptor.usageIdentity } : {}),
     ...(descriptor.recoveryCredits ? { recoveryCredits: descriptor.recoveryCredits } : {}),
-    ...(descriptor.billingUrl ? { billingUrl: descriptor.billingUrl } : {}), diagnostics: [...input.diagnostics],
+    ...(descriptor.billingUrl ? { billingUrl: descriptor.billingUrl } : {}),
+    ...(descriptor.accountStatusConsent ? { accountStatusConsent: descriptor.accountStatusConsent } : {}), diagnostics: [...input.diagnostics],
   };
 }

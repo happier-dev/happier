@@ -1,37 +1,41 @@
+import { brokerFailureForBindingRejection } from './brokerBindingFailure';
+export { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
 import { z } from 'zod/mini';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type SignedProviderBrokerRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type ProviderBrokerSourceOpenFailureReasonV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
-import { type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { TeamCredentialRequestPolicyV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { canDiscloseBrokerInferenceQuota } from './brokerInferenceQuotaVisibility';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { type TeamCredentialUsageLimitDenialV1 } from '@happier-dev/protocol/teams';
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
 
 import { auth } from '@/app/auth/auth';
-import { logger } from '@/utils/logging/log';
-import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
+import { db } from '@/storage/db';
+import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
+import { readActiveBrokerJobRowsInTx } from './activeBrokerJobRead';
+import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
+import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import { projectAvailableMachineIrohEndpointAuthority } from '@/app/machines/machineStateGuards';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { resolveTeamCredentialBrokerMachineForOpenInTx } from './brokerMachineEligibility';
-import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, resolveTeamCredentialBrokerPlacementFingerprint, type TeamCredentialBrokerPlacementResolution } from './brokerPlacementResolver';
+import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, resolveTeamCredentialBrokerPlacementFingerprint, resolveTeamCredentialBrokerJobFingerprint, type TeamCredentialBrokerPlacementResolution } from './brokerPlacementResolver';
 import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
-import { resolveTeamCredentialSourceMemberCurrentnessInTx } from './resourceSourceResolver';
-import { admitTeamCredentialOperationBindingInTx, type TeamCredentialOperationConsumer } from './sessionBinding';
+import { admitTeamCredentialOperationBindingInTx, type ExecutionRunCredentialContext, type TeamCredentialOperationConsumer } from './sessionBinding';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
+import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import { signProviderBrokerRouteGrantV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
-import { projectTeamCredentialProviderModels } from './providerModelProjection';
+import { isTeamCredentialModelAllowed, projectTeamCredentialProviderModels } from './providerModelProjection';
 import type { MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
 import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runnerBrokerOpenSelection';
-import { readRunnerActivationAuthentication } from '@/app/ephemeralRunner/activationAuthentication';
-import { readRunnerCreatorCurrentnessInTx } from '@/app/ephemeralRunner/activationCurrentness';
-import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
+import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, classifyProviderBrokerSessionPresence, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
 
 type ProviderProjectionReader = (input: Readonly<{
     custodianAccountId: string;
@@ -50,7 +54,7 @@ type PoolSourceEligibilityReader = (input: Readonly<{
     source: TeamCredentialSourceBindingV1;
     application: ProviderBrokerOpenRequestV1['application'];
     modelId: string;
-    sourceRevision: string;
+    sourceRevision?: string;
     signal: AbortSignal;
 }>) => Promise<Readonly<{
     eligibleMachineIds: ReadonlySet<string>;
@@ -67,6 +71,16 @@ type BrokerOpenPresenceReader = (input: Readonly<{
     brokerPresence: MachineDaemonPresenceInventory;
 }>>;
 
+export function createTeamCredentialBrokerPresenceReader(io: MachineDaemonPresenceSocketServer): BrokerOpenPresenceReader {
+    return async presence => {
+        const [initiatorPresence, brokerPresence] = await Promise.all([
+            getMachineDaemonPresenceInventory({ io, accountId: presence.initiatorAccountId, machineIds: [presence.initiatorMachineId] }),
+            getMachineDaemonPresenceInventory({ io, accountId: presence.brokerAccountId, machineIds: presence.brokerMachineIds }),
+        ]);
+        return { initiatorPresence, brokerPresence };
+    };
+}
+
 /**
  * Provider broker streams use the existing native machine/1 HTTP tunnel, so
  * their signed open authority uses that carrier's admission/capture window.
@@ -77,23 +91,39 @@ export const PROVIDER_BROKER_ROUTE_GRANT_TTL_MS =
     DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel;
 
 type BrokerRefusalReason = Extract<TeamCredentialBrokerPlacementResolution, { error: 'broker_unavailable' }>['refusalReason']
+    | ProviderBrokerSourceOpenFailureReasonV1 | ProviderErrorCodeV1
     | 'binding_broker_unavailable' | 'broker_endpoint_changed' | 'preparation_endpoint_changed'
     | 'initiator_endpoint_missing' | 'initiator_offline' | 'initiator_presence_unknown'
-    | 'placement_endpoint_missing' | 'presence_read_failed' | 'eligibility_read_failed' | 'eligibility_aborted';
+    | 'placement_endpoint_missing' | 'presence_read_failed' | 'eligibility_read_failed' | 'eligibility_aborted'
+    | 'broker_custodian_mismatch' | 'binding_resource_mismatch' | 'binding_delivery_mismatch'
+    | 'binding_broker_entitlement_missing' | 'runner_selection_missing' | 'resource_lookup_missing'
+    | 'execution_run_resource_entitlement_unavailable' | 'execution_run_broker_entitlement_missing'
+    | 'consumer_machine_access_missing' | 'session_missing_or_inactive' | 'session_presence_unavailable' | 'session_turn_not_in_progress'
+    | 'session_turn_binding_mismatch' | 'execution_run_occurrence_mismatch' | 'execution_run_turn_not_active'
+    | 'broker_job_resource_moved'
+    | 'binding_resource_revision_mismatch' | 'resource_revision_mismatch' | 'execution_run_entitlement_revision_mismatch'
+    | 'request_catalog_resource_revision_mismatch'
+    | 'prepared_resource_revision_changed' | 'prepared_resource_pool_eligibility_changed'
+    | 'runner_selection_resource_mismatch' | 'runner_selection_revision_mismatch'
+    | 'runner_selection_application_mismatch' | 'runner_selection_source_revision_mismatch';
 
 type Failure = Readonly<{
     ok: false;
     reasonCode: ProviderBrokerAdmissionFailureCodeV1 | 'token_limit_unavailable';
     usageLimit?: TeamCredentialUsageLimitDenialV1;
-    refusalReason?: BrokerRefusalReason;
+    failureCause?: Extract<ProviderBrokerOpenResponseV1, { ok: false }>['failureCause'];
+    refusalReason?: BrokerRefusalReason
+        | Exclude<SessionTeamCredentialBindingRejectionV1, 'broker_unavailable'>
+        | 'binding_missing';
+    revisionComparison?: Readonly<{ expectedRevision: number; observedRevision: number }>;
 }>;
 
-type PublicFailure = Omit<Failure, 'refusalReason'>;
+type PublicFailure = Omit<Failure, 'refusalReason' | 'revisionComparison'>;
 
 export type TeamCredentialProviderBrokerOpenResult =
     | Readonly<{
         ok: true;
-        authority: SignedProviderBrokerRouteGrantV1;
+        authority: SignedProviderBrokerModelRouteGrantV1;
         target: Extract<ProviderBrokerOpenResponseV1, { ok: true }>['target'];
     }>
     | PublicFailure;
@@ -109,7 +139,7 @@ export type TeamCredentialProviderBrokerOpenInput = Readonly<{
     readProviderProjection: ProviderProjectionReader;
     readPoolSourceEligibility?: PoolSourceEligibilityReader;
     resolveExecutionRunCurrentness?: TeamCredentialExecutionRunCurrentnessResolver;
-    verifyRefreshAuthority?: (authority: SignedProviderBrokerRouteGrantV1) => boolean;
+    verifyRefreshAuthority?: (authority: SignedProviderBrokerModelRouteGrantV1) => boolean;
     signal?: AbortSignal;
 }>;
 
@@ -137,6 +167,7 @@ type TeamCredentialProviderBrokerRequestAdmissionSuccess<
     source: TeamCredentialSourceBindingV1;
     operation: TOperation;
     usageEventId: string | null;
+    quotaVisible: boolean;
 }>;
 
 export type TeamCredentialProviderBrokerRequestAdmissionResult =
@@ -149,11 +180,13 @@ export type TeamCredentialExecutionRunCurrentnessResolver = (input: Readonly<{
     workerMachineId: string;
     expectedIntent?: import('@happier-dev/protocol').ExecutionRunIntent;
     expectedOccurrenceId: string | null;
+    resolveCredentialContext?: true;
     expectedDirectMaterialUse?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialUseV1;
 }>) => Promise<
     | Readonly<{
         ok: true;
         parentSessionId: string | null;
+        credentialContext?: ExecutionRunCredentialContext;
         occurrenceId: string;
         intent: import('@happier-dev/protocol').ExecutionRunIntent;
         runtimeState: 'active_turn' | 'idle';
@@ -171,22 +204,6 @@ export type TeamCredentialExecutionRunCurrentnessResolver = (input: Readonly<{
     | Failure
 >;
 
-type AuthorizedBrokerOperation = Readonly<{
-    ok: true;
-    sessionId: string | null;
-    session: Readonly<{
-        accountId: string;
-        active: boolean;
-        primaryTeamId: string | null;
-        latestTurnId: string | null;
-        latestTurnStatus: string | null;
-    }> | null;
-    storageAccountId: string;
-    resourceId: string;
-    brokerMachineId: string;
-    source: TeamCredentialSourceBindingV1;
-}>;
-
 function failure(reasonCode: Failure['reasonCode'], usageLimit?: TeamCredentialUsageLimitDenialV1): Failure {
     return {
         ok: false, reasonCode, ...(usageLimit ? { usageLimit } : {}),
@@ -198,18 +215,42 @@ function brokerUnavailable(refusalReason: BrokerRefusalReason): Failure {
     return { ok: false, reasonCode: 'broker_unavailable', refusalReason };
 }
 
-/** Emit only the settled refusal, outside replayable transactions, and keep diagnostics off the wire. */
-function reportBrokerAdmissionFailure(operation: 'open' | 'catalog' | 'request', result: Failure): PublicFailure {
-    const { refusalReason, ...response } = result;
-    try {
-        logger.warn({
-            module: 'provider-broker-admission', operation,
-            reasonCode: result.reasonCode, refusalReason: refusalReason ?? result.reasonCode,
-        });
-    } catch {
-        // A diagnostic sink failure cannot replace the admission decision.
-    }
-    return response;
+function closedFailure(reasonCode: Failure['reasonCode'], refusalReason: BrokerRefusalReason): Failure {
+    return { ok: false, reasonCode, refusalReason };
+}
+
+/** Preserve the deciding prerequisite for an already entitled broker-open caller. */
+function unavailableBrokerOpen(
+    refusalReason: 'resource_corrupt' | ProviderBrokerSourceOpenFailureReasonV1 | ProviderErrorCodeV1,
+): Failure {
+    return { ok: false, reasonCode: 'resource_unavailable', refusalReason, failureCause: {
+        phase: 'providers.team_credential.broker_admission',
+        errorClass: 'Error', errorCode: refusalReason, httpStatus: null,
+    } };
+}
+
+function resourceChanged(refusalReason: BrokerRefusalReason,
+    revisionComparison?: Failure['revisionComparison']): Failure {
+    return { ok: false, reasonCode: 'resource_changed', refusalReason,
+        ...(revisionComparison ? { revisionComparison } : {}) };
+}
+
+function consumerAdmissionFailure(reasonCode: ProviderBrokerAdmissionFailureCodeV1): Failure {
+    if (reasonCode === 'broker_unavailable') return brokerUnavailable('session_presence_unavailable');
+    return reasonCode === 'resource_forbidden'
+        ? closedFailure(reasonCode, 'consumer_machine_access_missing')
+        : failure(reasonCode);
+}
+
+function bindingFailure(
+    reasonCode: Failure['reasonCode'],
+    refusalReason: SessionTeamCredentialBindingRejectionV1 | 'binding_missing',
+): Failure {
+    return {
+        ok: false,
+        reasonCode,
+        refusalReason: refusalReason === 'broker_unavailable' ? 'binding_broker_unavailable' : refusalReason,
+    };
 }
 
 /**
@@ -223,7 +264,7 @@ function reportBrokerAdmissionFailure(operation: 'open' | 'catalog' | 'request',
  */
 function brokerOperationConsumer(
     consumer: ProviderBrokerOpenRequestV1['consumer'],
-    executionRun: Pick<CurrentExecutionRun, 'parentSessionId' | 'teamCredentialProviderModel'> | null,
+    executionRun: Pick<CurrentExecutionRun, 'parentSessionId' | 'teamCredentialProviderModel' | 'credentialContext'> | null,
     resourceId: string,
 ): TeamCredentialOperationConsumer | Failure {
     if (consumer.kind === 'session') return { kind: 'session', sessionId: consumer.sessionId };
@@ -237,193 +278,24 @@ function brokerOperationConsumer(
             : { kind: 'session', sessionId: executionRun.parentSessionId };
     }
     if (own.resourceId !== resourceId || own.deliveryMode !== 'brokered') return failure('operation_not_current');
-    return { kind: 'execution_run', parentSessionId: executionRun.parentSessionId, resourceId: own.resourceId };
+    return { kind: 'execution_run', parentSessionId: executionRun.parentSessionId, resourceId: own.resourceId,
+        ...executionRun.credentialContext };
 }
 
-/**
- * The one translation of the Session-binding owner's rejection into this
- * route's denial code, so the broker never re-derives a decision in order to
- * name it. Anything the caller could repair by re-opening is `resource_changed`
- * or a broker/update code; everything else is a refusal of this operation.
- */
-function brokerFailureForBindingRejection(
-    reason: SessionTeamCredentialBindingRejectionV1 | 'binding_missing',
-): Failure['reasonCode'] {
-    switch (reason) {
-        case 'resource_changed':
-            return 'resource_changed';
-        case 'broker_unavailable':
-            return 'broker_unavailable';
-        case 'update_required':
-            return 'update_required';
-        case 'resource_missing':
-        case 'resource_corrupt':
-        case 'source_owner_required':
-        case 'source_replaced_or_missing':
-            return 'resource_unavailable';
-        default:
-            return 'resource_forbidden';
-    }
-}
 
-async function authorizeCurrentBrokerOperationInTx(
-    tx: Tx,
-    input: Readonly<{
-        authenticatedBrokerAccountId: string;
-        grant: SignedProviderBrokerRouteGrantV1['payload'];
-        expectedResourceRevision: number;
-        brokerPresence: MachineDaemonPresenceInventory;
-        /** The current Run, attested by its owner, when the grant names one. */
-        executionRun?: CurrentExecutionRun;
-    }>,
-): Promise<AuthorizedBrokerOperation | Failure> {
-    const { grant } = input;
-    if (grant.consumer.kind === 'execution_run' && input.executionRun === undefined) {
-        return failure('operation_not_current');
-    }
-    const sessionId = grant.consumer.kind === 'session'
-        ? grant.consumer.sessionId
-        : input.executionRun?.parentSessionId ?? null;
-    const consumer = brokerOperationConsumer(grant.consumer, input.executionRun ?? null, grant.resourceId);
-    if ('ok' in consumer) return consumer;
-    if (grant.target.custodianAccountId !== input.authenticatedBrokerAccountId) return failure('resource_forbidden');
-    const initiatorEndpoint = await readProviderBrokerInitiatorEndpointInTx(tx, {
-        accountId: grant.initiator.accountId,
-        machineId: grant.initiator.machineId,
-        sessionId,
-    });
-    if (!initiatorEndpoint || initiatorEndpoint.endpointId !== grant.initiator.endpointId) {
-        return failure('operation_not_current');
-    }
-    const consumerAdmission = await admitProviderBrokerConsumerInTx(tx, {
-        accountId: grant.initiator.accountId, initiatorMachineId: grant.initiator.machineId,
-        consumer: grant.consumer, executionRun: input.executionRun ?? null,
-    });
-    if (!consumerAdmission.ok) {
-        return failure(consumerAdmission.reasonCode);
-    }
-    const session = consumerAdmission.session;
-    // The Team qualification of this request is always re-evaluated now, for
-    // the exact credential this operation rests on. A Runner presents its
-    // activation's persisted credential evidence. Every other initiator reaches
-    // this leg through the custodian's broker Machine, so it presents the
-    // provenance of the credential that opened the operation — the evidence
-    // the Home verified and carried in the signed authority. That provenance is
-    // an immutable fact, not a signed decision: the canonical qualifier checks
-    // it against the Team's current policy and the evidence's current
-    // identity/connection state, so a restriction or revocation ends the next
-    // request on an existing stream (`04-private-iroh-broker-transport.md` §5.6).
-    let authenticationEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined =
-        grant.verifiedCredentialEvidence?.evidence;
-    if (initiatorEndpoint.machineKind === 'ephemeral_session_runner') {
-        if (sessionId === null) return failure('operation_not_current');
-        const activation = await tx.ephemeralRunnerActivation.findFirst({
-            where: {
-                creatorAccountId: grant.initiator.accountId,
-                sessionId,
-                machineId: grant.initiator.machineId,
-                state: 'materialized',
-            },
-        });
-        if (!activation) return failure('operation_not_current');
-        const creatorCurrentness = await readRunnerCreatorCurrentnessInTx(tx, activation.creatorAccountId);
-        if (
-            creatorCurrentness.status !== 'ready'
-            || creatorCurrentness.creatorTokenEpoch !== activation.creatorTokenEpoch
-        ) return failure('operation_not_current');
-        authenticationEvidence = readRunnerActivationAuthentication(activation, process.env).authenticationEvidence;
-    }
-    // One admission, at the Session-binding owner, for every consumer. It
-    // decides the resource, entitlement, Team qualification, the session-use
-    // policy, the source binding's currentness and this operation's exact
-    // broker Machine; only grant-shaped facts stay here. A Session is admitted
-    // through its accepted witness; an Execution Run through the selection its
-    // own Run owner attests, in its parent Session's context when attached.
-    //
-    // The target Machine is the one this operation already froze, so it is
-    // presented as an `established` selection: a Pool resolves a member once,
-    // when its signed open is created, and later membership or tier edits
-    // affect future opens only. Revoking that Machine still ends the operation.
-    const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
-        consumer,
-        accountId: grant.initiator.accountId,
-        slot: PROVIDER_MODEL_SESSION_SLOT,
-        deliveryMode: 'brokered',
-        expectedBrokerMachineId: grant.target.machineId,
-        brokerSelection: 'established',
-        authentication: {
-            env: process.env,
-            authority: 'account_automation',
-            authenticationEvidence,
-        },
-    });
-    if (!admitted.ok) return failure(brokerFailureForBindingRejection(admitted.reason));
-    if (!await auth.isSignedCredentialCurrent(tx, grant.initiator.accountId, grant.initiatorTokenEpoch)) {
-        return failure('operation_not_current');
-    }
-    if (admitted.binding.resourceId !== grant.resourceId
-        || admitted.binding.deliveryMode !== 'brokered') return failure('resource_forbidden');
-    if (admitted.brokerPlacementFingerprint !== grant.brokerPlacementFingerprint) {
-        return failure('resource_changed');
-    }
-    if (admitted.binding.teamId !== grant.teamId
-        || admitted.custodianAccountId !== grant.target.custodianAccountId) {
-        return failure('resource_unavailable');
-    }
-    // The resource revision is a mutable policy fact, so it is decided here
-    // once, online: the revision this request presents must be the resource as
-    // it is now. It is deliberately not compared against the signed grant —
-    // signing it would stale an otherwise active Session-open or Run claim
-    // after a harmless policy edit without improving revocation
-    // (`04-private-iroh-broker-transport.md:272`). The model is a request
-    // fact the broker's one request-policy owner evaluates against this same
-    // revision (`:270`, `PLAN.md:438`). Everything that is this claim's
-    // identity — resource, source revision, application, initiator, consumer
-    // and target Machine — is still signed and checked.
-    if (admitted.binding.resourceRevision !== input.expectedResourceRevision) {
-        return failure('resource_changed');
-    }
-    if (!admitted.entitlement.mayBroker) return failure('resource_forbidden');
-    // Presence and the Machine's own endpoint authority are this route's own
-    // requirement — the private tunnel cannot be dialled without them — so they
-    // stay here rather than in the durable admission owner.
-    const broker = await resolveTeamCredentialBrokerMachineForOpenInTx(tx, {
-        custodianAccountId: admitted.custodianAccountId,
-        brokerMachineId: grant.target.machineId,
-        presence: input.brokerPresence,
-    });
-    if (!broker.ok) return broker.error === 'broker_unavailable'
-        ? brokerUnavailable(broker.refusalReason)
-        : failure(broker.error);
-    if (broker.machineId !== grant.target.machineId || broker.endpointAuthority.endpointId !== grant.target.endpointId) {
-        return brokerUnavailable('broker_endpoint_changed');
-    }
-    return {
-        ok: true,
-        sessionId,
-        session: session ? {
-            accountId: session.accountId,
-            active: session.active,
-            primaryTeamId: session.primaryTeamId,
-            latestTurnId: session.latestTurnId,
-            latestTurnStatus: session.latestTurnStatus,
-        } : null,
-        storageAccountId: session?.accountId ?? grant.initiator.accountId,
-        resourceId: grant.resourceId,
-        brokerMachineId: grant.target.machineId,
-        source: admitted.sourceBinding,
-    };
-}
+type ModelCatalogAuthorization = Readonly<{
+    ok: true;
+    requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1;
+}>;
 
 /**
  * Metadata-only authorization for the current source-owned model projection.
- * It intentionally returns no source binding or operation handle: callers can
- * prove current authority, but cannot use this leaf to acquire credentials or
- * commit request usage.
+ * For private endpoint resolution the authenticated custodian can request the
+ * source and policy at the signed job revision in this same read.
  */
 export async function authorizeTeamCredentialProviderModelCatalog(
     input: Parameters<typeof authorizeTeamCredentialProviderModelCatalogUnreported>[0],
-): Promise<Readonly<{ ok: true }> | PublicFailure> {
+): Promise<ModelCatalogAuthorization | PublicFailure> {
     const result = await authorizeTeamCredentialProviderModelCatalogUnreported(input);
     return result.ok ? result : reportBrokerAdmissionFailure('catalog', result);
 }
@@ -431,47 +303,30 @@ export async function authorizeTeamCredentialProviderModelCatalog(
 async function authorizeTeamCredentialProviderModelCatalogUnreported(
     input: Readonly<{
         authenticatedBrokerAccountId: string;
-        authority: SignedProviderBrokerRouteGrantV1;
-        expectedResourceRevision: number;
-        readCurrentBrokerPresence: () => Promise<MachineDaemonPresenceInventory>;
-        verifyAuthority: (authority: SignedProviderBrokerRouteGrantV1) => boolean;
-        resolveExecutionRunCurrentness?: TeamCredentialExecutionRunCurrentnessResolver;
-    }>,
-): Promise<Readonly<{ ok: true }> | Failure> {
-    const authority = SignedProviderBrokerRouteGrantV1Schema.safeParse(input.authority);
+        authority: SignedProviderBrokerModelRouteGrantV1;
+        verifyAuthority: (authority: SignedProviderBrokerModelRouteGrantV1) => boolean;
+    }> & (Readonly<{ expectedResourceRevision: number }> | Readonly<{ includeRequestPolicy: true }>),
+): Promise<ModelCatalogAuthorization | Failure> {
+    const authority = SignedProviderBrokerModelRouteGrantV1Schema.safeParse(input.authority);
     if (!authority.success || !input.verifyAuthority(authority.data)) return failure('invalid_request');
-    let executionRun: CurrentExecutionRun | undefined;
-    if (authority.data.payload.consumer.kind === 'execution_run') {
-        if (!input.resolveExecutionRunCurrentness) return failure('execution_run_authority_unavailable');
-        const current = await input.resolveExecutionRunCurrentness({
-            executionRunId: authority.data.payload.consumer.executionRunId,
-            requestingAccountId: authority.data.payload.initiator.accountId,
-            workerMachineId: authority.data.payload.initiator.machineId,
-            expectedOccurrenceId: authority.data.payload.executionRunOccurrenceId ?? null,
-        });
-        if (!current.ok) return current;
-        if (!authority.data.payload.executionRunOccurrenceId
-            || current.occurrenceId !== authority.data.payload.executionRunOccurrenceId) {
-            return failure('operation_not_current');
+    // A catalog read is metadata for an admitted job. The signed open already
+    // bound the Run occurrence; the Run owner is not asked again here.
+    return await inReadSnapshot(async tx => {
+        const grant = authority.data.payload;
+        if (grant.target.custodianAccountId !== input.authenticatedBrokerAccountId) {
+            return closedFailure('resource_forbidden', 'broker_custodian_mismatch');
         }
-        executionRun = current;
-    }
-    let brokerPresence: MachineDaemonPresenceInventory;
-    try {
-        brokerPresence = await input.readCurrentBrokerPresence();
-    } catch {
-        return brokerUnavailable('presence_read_failed');
-    }
-    return await inTx(async tx => {
-        const authorized = await authorizeCurrentBrokerOperationInTx(tx, {
-            authenticatedBrokerAccountId: input.authenticatedBrokerAccountId,
-            grant: authority.data.payload,
-            expectedResourceRevision: input.expectedResourceRevision,
-            brokerPresence,
-            ...(executionRun ? { executionRun } : {}),
+        const job = await readActiveBrokerJobInTx(tx, {
+            grant,
+            ...('expectedResourceRevision' in input
+                ? { expectedResourceRevision: input.expectedResourceRevision }
+                : { includeRequestPolicy: input.includeRequestPolicy }),
+            generation: false,
+            executionRun: null,
         });
-        return authorized.ok ? { ok: true } : authorized;
-    }, { isolationLevel: "Serializable" /* Broker model disclosure composes entitlement, resource revision and current signing authority. */ });
+        return job.ok ? { ok: true, ...(job.requestPolicySnapshot
+            ? { requestPolicySnapshot: job.requestPolicySnapshot } : {}) } : job;
+    });
 }
 
 type CurrentExecutionRun = Extract<
@@ -481,6 +336,7 @@ type CurrentExecutionRun = Extract<
 
 type BrokerOpenPreparation = Readonly<{
     request: ProviderBrokerOpenRequestV1;
+    poolRequest?: PoolRequest;
     sessionId: string | null;
     executionRunOccurrenceId: string | null;
     resource: Readonly<{
@@ -489,8 +345,6 @@ type BrokerOpenPreparation = Readonly<{
         brokerMachineId: string | null;
         brokerPoolId: string | null;
         revision: number;
-        sourceBindingJson: string;
-        requestPolicyJson: string | null;
     }>;
     source: TeamCredentialSourceBindingV1;
     allowedModelIds: readonly string[] | null;
@@ -503,8 +357,11 @@ type BrokerOpenPreparation = Readonly<{
     }> | null;
 }>;
 
+type PoolRequest = NonNullable<SignedProviderBrokerModelRouteGrantV1['payload']['poolRequest']>;
+
 type BrokerOpenDurableAuthorization = Readonly<{
     request: ProviderBrokerOpenRequestV1;
+    poolRequest?: PoolRequest;
     sessionId: string | null;
     executionRunOccurrenceId: string | null;
     resource: BrokerOpenPreparation['resource'];
@@ -547,22 +404,7 @@ function preparationChangeFailure(
     left: BrokerOpenPreparation,
     right: BrokerOpenPreparation,
 ): Failure | null {
-    if (left.sessionId !== right.sessionId
-        || left.executionRunOccurrenceId !== right.executionRunOccurrenceId) {
-        return failure('operation_not_current');
-    }
-    if (left.resource.teamId !== right.resource.teamId
-        || left.resource.custodianAccountId !== right.resource.custodianAccountId
-        || left.resource.brokerMachineId !== right.resource.brokerMachineId
-        || left.resource.brokerPoolId !== right.resource.brokerPoolId
-        || left.resource.revision !== right.resource.revision
-        || left.resource.sourceBindingJson !== right.resource.sourceBindingJson
-        || left.resource.requestPolicyJson !== right.resource.requestPolicyJson
-        || !pluginJsonValuesEqual(left.source, right.source)
-        || !pluginJsonValuesEqual(left.allowedModelIds, right.allowedModelIds)
-        || !poolSnapshotsEqual(left.poolSnapshot, right.poolSnapshot)) {
-        return failure('resource_changed');
-    }
+    if (!poolSnapshotsEqual(left.poolSnapshot, right.poolSnapshot)) return resourceChanged('prepared_resource_pool_eligibility_changed');
     const exactBrokerChanged = left.broker !== null && (
         right.broker === null
         || left.broker.machineId !== right.broker.machineId
@@ -581,23 +423,22 @@ function preparationChangeFailure(
 async function resolveOpenExecutionRunCurrentness(
     input: TeamCredentialProviderBrokerOpenInput,
     request: ProviderBrokerOpenRequestV1,
+    options?: Readonly<{ resolveCredentialContext?: true; expectedOccurrenceId?: string }>,
 ): Promise<CurrentExecutionRun | Failure | null> {
     if (request.consumer.kind !== 'execution_run') return null;
     if (!input.resolveExecutionRunCurrentness) return failure('execution_run_authority_unavailable');
+    const previousGrant = (request.refreshAuthority ?? request.poolMember?.authority)?.payload;
+    const expectedOccurrenceId = options?.expectedOccurrenceId ?? previousGrant?.executionRunOccurrenceId ?? null;
     const current = await input.resolveExecutionRunCurrentness({
         executionRunId: request.consumer.executionRunId,
         requestingAccountId: input.actorAccountId,
         workerMachineId: request.initiatorMachineId,
-        expectedOccurrenceId: request.refreshAuthority?.payload.consumer.kind === 'execution_run'
-            ? request.refreshAuthority.payload.executionRunOccurrenceId ?? null
-            : null,
+        expectedOccurrenceId,
+        ...(options?.resolveCredentialContext ? { resolveCredentialContext: true } : {}),
     });
     if (!current.ok) return current;
-    const expectedOccurrenceId = request.refreshAuthority?.payload.consumer.kind === 'execution_run'
-        ? request.refreshAuthority.payload.executionRunOccurrenceId ?? null
-        : null;
     if (expectedOccurrenceId !== null && current.occurrenceId !== expectedOccurrenceId) {
-        return failure('operation_not_current');
+        return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
     }
     return current;
 }
@@ -612,47 +453,36 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     input: TeamCredentialProviderBrokerOpenInput & Readonly<{
         runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     }>,
-    request: ProviderBrokerOpenRequestV1,
+    outerRequest: ProviderBrokerOpenRequestV1,
     executionRun: CurrentExecutionRun | null,
-    finalInitiatorCustodianAccountId?: string,
+    revalidateSession: boolean,
 ): Promise<BrokerOpenDurableAuthorization | Failure> {
+    // A restricted Runner consumes the exact placement its reviewed activation
+    // froze. Ordinary fresh opens let the placement owner select a Pool member.
+    const runnerSelection = input.runnerPrincipal
+        ? await verifyRunnerBrokerOpenSelectionInTx(tx, {
+            principal: input.runnerPrincipal,
+            request: outerRequest,
+        })
+        : null;
+    if (input.runnerPrincipal && !runnerSelection) {
+        return closedFailure('resource_forbidden', 'runner_selection_missing');
+    }
+    const borrowed = outerRequest.poolMember
+        ? await resolveBorrowedPoolRequestInTx(tx, outerRequest, executionRun)
+        : null;
+    if (borrowed && isFailure(borrowed)) return borrowed;
+    const request = borrowed?.request ?? outerRequest;
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
         where: { id: request.resourceId }, select: { custodianAccountId: true },
     });
     const admissionSessionId = request.consumer.kind === 'session' ? request.consumer.sessionId : executionRun?.parentSessionId;
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionId ? [admissionSessionId] : [],
         [input.actorAccountId, ...(resourceIdentity ? [resourceIdentity.custodianAccountId] : [])]);
-    if (finalInitiatorCustodianAccountId !== undefined) {
-        // Preparation supplies custody only as a cohort hint. The final
-        // endpoint/consumer reads and preparation comparison recheck it;
-        // acquire the whole cohort together, never extend a held requester lock.
-        await acquireProviderBrokerConsumerAdmissionInTx(tx, {
-            accountIds: admissionAudience.accountIds,
-            custodianAccountIds: [finalInitiatorCustodianAccountId],
-        });
-    } else {
-        await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
-    }
-    if (!await auth.isSignedCredentialCurrent(tx, input.actorAccountId, input.authentication.tokenEpoch)) {
+    await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
+    if (!await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: input.authentication.tokenEpoch })) {
         return failure('operation_not_current');
     }
-    const refreshAuthority = request.refreshAuthority ?? null;
-    const refreshConsumerMatches = refreshAuthority === null
-        || (refreshAuthority.payload.consumer.kind === request.consumer.kind
-            && (request.consumer.kind === 'session'
-                ? refreshAuthority.payload.consumer.kind === 'session'
-                    && refreshAuthority.payload.consumer.sessionId === request.consumer.sessionId
-                : refreshAuthority.payload.consumer.kind === 'execution_run'
-                    && refreshAuthority.payload.consumer.executionRunId === request.consumer.executionRunId));
-    if (refreshAuthority !== null && (
-        refreshAuthority.payload.resourceId !== request.resourceId
-        || refreshAuthority.payload.sourceRevision !== request.sourceRevision
-        || refreshAuthority.payload.initiator.accountId !== input.actorAccountId
-        || refreshAuthority.payload.initiator.machineId !== request.initiatorMachineId
-        || !refreshConsumerMatches
-        || !pluginJsonValuesEqual(refreshAuthority.payload.application, request.application)
-    )) return failure('invalid_request');
-
     let sessionId: string | null;
     let executionRunOccurrenceId: string | null = null;
     if (request.consumer.kind === 'execution_run') {
@@ -666,161 +496,140 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         accountId: input.actorAccountId, initiatorMachineId: request.initiatorMachineId,
         consumer: request.consumer, executionRun,
     });
-    if (!consumerAdmission.ok) return consumerAdmission;
-    // This operation's broker Machine, when it already has one: a refresh
-    // renews the target its original open selected, and a Runner renews the
-    // one its reviewed activation froze. Both are resolved before admission so
-    // the one exact-Machine admission owner decides them, exactly as the
-    // per-request leg does — otherwise a Pool whose members have since been
-    // disabled or removed refuses to renew a claim it can no longer select,
-    // even though the pinned Machine is still that resource's valid broker.
-    // Membership and tier edits are selection input for future opens; the
-    // Machine's own revocation still ends this one. Only a genuinely fresh
-    // open asks the placement owner to choose a Pool member.
-    const runnerSelection = input.runnerPrincipal
-        ? await verifyRunnerBrokerOpenSelectionInTx(tx, {
-            principal: input.runnerPrincipal,
-            request,
-        })
-        : null;
-    if (input.runnerPrincipal && !runnerSelection) return failure('resource_forbidden');
-    const pinnedRefreshMachineId = refreshAuthority?.payload.target.machineId ?? null;
-    if (runnerSelection !== null && pinnedRefreshMachineId !== null
-        && pinnedRefreshMachineId !== runnerSelection.brokerMachineId) return failure('invalid_request');
-    const establishedBrokerMachineId = runnerSelection?.brokerMachineId ?? pinnedRefreshMachineId;
+    if (!consumerAdmission.ok) return consumerAdmissionFailure(consumerAdmission.reasonCode);
+    const establishedBrokerMachineId = borrowed ? null : runnerSelection?.brokerMachineId ?? null;
     const establishedPlacement = establishedBrokerMachineId === null
         ? {}
         : {
             expectedBrokerMachineId: establishedBrokerMachineId,
             brokerSelection: 'established' as const,
         };
-    // A genuinely fresh open pins the exact revision its owner accepted: that
-    // is the selection CAS. An established claim renews against the resource as
-    // it is now, so a harmless policy edit can neither strand it nor force the
-    // renewal to replay a policy the Home has already replaced. Its identity is
-    // still replayed and rechecked above.
-    const pinsRequestedRevision = refreshAuthority === null;
-    const consumer = brokerOperationConsumer(request.consumer, executionRun, request.resourceId);
+    const consumer = brokerOperationConsumer(request.consumer, executionRun, outerRequest.resourceId);
     if ('ok' in consumer) return consumer;
     const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
         consumer,
+        ...(borrowed ? { poolMemberResourceId: request.resourceId } : {}),
         accountId: input.actorAccountId,
         slot: PROVIDER_MODEL_SESSION_SLOT,
-        ...(pinsRequestedRevision
-            ? { expectedResourceRevision: request.expectedResourceRevision }
-            : {}),
+        ...(revalidateSession ? {} : { expectedResourceRevision: request.expectedResourceRevision }),
         ...establishedPlacement,
         deliveryMode: 'brokered',
         authentication: input.authentication,
-    });
+    }, admissionSessionId && consumerAdmission.session
+        ? { id: admissionSessionId, ...consumerAdmission.session } : undefined);
     if (!admitted.ok) {
-        // A fresh open answers every resource-authority refusal with one code
+        if (admitted.reason === 'resource_changed') {
+            return resourceChanged('binding_resource_revision_mismatch',
+                'revisionComparison' in admitted ? admitted.revisionComparison : undefined);
+        }
+        // Home has verified that this grant previously admitted the same
+        // requester, resource, and consumer. A fresh Open has no such proof.
+        if (request.refreshAuthority && admitted.reason === 'access_removed') {
+            return bindingFailure(admitted.reason, admitted.reason);
+        }
+        if (borrowed && admitted.reason === 'disabled') return bindingFailure('disabled', admitted.reason);
+        if (borrowed && admitted.reason === 'access_removed') {
+            return bindingFailure('access_removed', admitted.reason);
+        }
+        if (consumer.kind === 'execution_run' && consumer.parentSessionId === null) {
+            const policy = ProviderBrokerTeamPolicyRefusalV1Schema.safeParse(admitted.reason);
+            if (policy.success) {
+                return {
+                    ...bindingFailure('resource_forbidden', policy.data),
+                    failureCause: {
+                        phase: PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, errorClass: 'Error',
+                        errorCode: policy.data, httpStatus: null,
+                    },
+                };
+            }
+        }
+        // An open answers resource-authority refusals with one code
         // so that a resource which exists but is not this caller's cannot be
         // told apart from one that does not exist — the enumeration contract
-        // `providerBrokerRoutes.spec.ts` pins. A refresh already presents a
-        // Home-signed authority naming that exact resource and Machine, so it
-        // discloses nothing new and reports the precise reason the rest of this
-        // route reports, through the one mapping owner.
-        return failure(refreshAuthority !== null
-            ? brokerFailureForBindingRejection(admitted.reason)
-            : admitted.reason === 'resource_changed' ? 'resource_changed' : 'resource_forbidden');
+        // `providerBrokerRoutes.spec.ts` pins. Authentication failure
+        // is also precise: the binding owner observes it only after entitlement
+        // and Team qualification have admitted this caller's exact source.
+        return bindingFailure(
+            admitted.reason === 'connected_service_credential_reconnect_required'
+                ? brokerFailureForBindingRejection(admitted.reason)
+                : admitted.reason === 'team_seat_required' ? admitted.reason
+                : 'resource_forbidden',
+            admitted.reason,
+        );
     }
-    if (admitted.binding.resourceId !== request.resourceId
-        || admitted.binding.deliveryMode !== 'brokered') return failure('resource_forbidden');
-    if (refreshAuthority !== null
-        && admitted.brokerPlacementFingerprint !== refreshAuthority.payload.brokerPlacementFingerprint) {
-        return failure('resource_changed');
+    if (admitted.binding.resourceId !== request.resourceId) {
+        return closedFailure('resource_forbidden', 'binding_resource_mismatch');
     }
-    if (pinsRequestedRevision && admitted.binding.resourceRevision !== request.expectedResourceRevision) {
-        return failure('resource_changed');
+    if (admitted.binding.deliveryMode !== 'brokered') {
+        return closedFailure('resource_forbidden', 'binding_delivery_mismatch');
     }
-    if (!admitted.entitlement.mayBroker) return failure('resource_forbidden');
+    if (!admitted.entitlement.mayBroker) {
+        return closedFailure('resource_forbidden', 'binding_broker_entitlement_missing');
+    }
 
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: request.resourceId },
-        select: {
-            teamId: true,
-            custodianAccountId: true,
-            brokerMachineId: true,
-            brokerPoolId: true,
-            revision: true,
-            sourceBindingJson: true,
-            requestPolicyJson: true,
-        },
-    });
-    if (!resource) return failure('resource_forbidden');
+    const resource = admitted.resource;
     if (resource.custodianAccountId !== resourceIdentity?.custodianAccountId) {
         throw new TransactionReplayRequiredError('transaction-account-audience-changed');
     }
-    if (pinsRequestedRevision && resource.revision !== request.expectedResourceRevision) return failure('resource_changed');
-    if (refreshAuthority !== null && (
-        refreshAuthority.payload.teamId !== resource.teamId
-        || refreshAuthority.payload.target.custodianAccountId !== resource.custodianAccountId
-    )) return failure('invalid_request');
+    if (resource.revision !== admitted.binding.resourceRevision) {
+        return resourceChanged('resource_revision_mismatch',
+            { expectedRevision: admitted.binding.resourceRevision, observedRevision: resource.revision });
+    }
     // Team brokerage serves a different Account. Refuse self-custody before
     // presence/projection work or strict route signing; co-hosted daemons with
     // distinct Account/Machine/endpoint identities still use the normal path.
     if (resource.custodianAccountId === input.actorAccountId) return failure('resource_unavailable');
-    let rawPolicy: unknown = null;
-    try {
-        rawPolicy = resource.requestPolicyJson === null ? null : JSON.parse(resource.requestPolicyJson);
-    } catch {
+    const policy = readBrokerRequestPolicy(resource.requestPolicyJson);
+    if (!policy) return unavailableBrokerOpen('resource_corrupt');
+    const sourceData = admitted.sourceBinding;
+    if (borrowed && (sourceData.kind !== 'connected_account'
+        || !pluginJsonValuesEqual(sourceData.target.account.service, borrowed.poolService))) {
         return failure('resource_unavailable');
     }
-    const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
-    const policy = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(rawPolicy);
-    if (!source.success || !policy.success) return failure('resource_unavailable');
-    // The Runner's reviewed selection remains bound to its original request.
-    // Established refreshes recheck current policy above without advancing
-    // that activation identity; fresh opens still pin the resource revision.
-    if (runnerSelection !== null && (
-        runnerSelection.resourceId !== request.resourceId
-        || runnerSelection.revision !== request.expectedResourceRevision
-        || !pluginJsonValuesEqual(runnerSelection.application, request.application)
-        || runnerSelection.sourceRevision !== request.sourceRevision
-    )) return failure('resource_changed');
+    // A fresh Runner open remains bound to its reviewed selection and revision.
+    if (runnerSelection !== null) {
+        if (runnerSelection.resourceId !== outerRequest.resourceId) return resourceChanged('runner_selection_resource_mismatch');
+        if (runnerSelection.revision !== outerRequest.expectedResourceRevision) {
+            return resourceChanged('runner_selection_revision_mismatch',
+                { expectedRevision: outerRequest.expectedResourceRevision, observedRevision: runnerSelection.revision });
+        }
+        if (!pluginJsonValuesEqual(runnerSelection.application, outerRequest.application)) return resourceChanged('runner_selection_application_mismatch');
+        if (runnerSelection.sourceRevision !== outerRequest.sourceRevision) return resourceChanged('runner_selection_source_revision_mismatch');
+    }
     const initiatorEndpoint = await readProviderBrokerInitiatorEndpointInTx(tx, {
         accountId: input.actorAccountId,
         machineId: request.initiatorMachineId,
         sessionId,
     });
-    if (!initiatorEndpoint) return brokerUnavailable('initiator_endpoint_missing');
+    if (!initiatorEndpoint) {
+        const refusalReason = 'initiator_endpoint_missing';
+        return { ...brokerUnavailable(refusalReason), failureCause: {
+            phase: 'providers.team_credential.broker_admission',
+            errorClass: 'Error',
+            errorCode: refusalReason,
+            httpStatus: null,
+        } };
+    }
     return {
         request,
+        ...(borrowed ? { poolRequest: borrowed.poolRequest } : {}),
         sessionId,
         executionRunOccurrenceId,
         resource,
-        source: source.data,
+        source: sourceData,
         allowedModelIds: policy.data?.allowedModelIds ?? null,
         initiatorEndpoint,
         pinnedMachineId: establishedBrokerMachineId,
     };
 }
 
-/**
- * Reads and validates durable broker-open authority only. Presence is a
- * caller-captured snapshot for this stage; orchestration refreshes it before
- * the final signing stage. No daemon or other external RPC is permitted here.
- */
-async function prepareTeamCredentialProviderBrokerOpenInTx(
+/** Resolves transport placement for an already-authorized broker open. */
+async function prepareBrokerOpenPlacement(
     tx: Tx,
-    input: TeamCredentialProviderBrokerPreparedInput & Readonly<{
-        runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
-    }>,
-    request: ProviderBrokerOpenRequestV1,
-    executionRun: CurrentExecutionRun | null,
-    selectedPoolMachineId: string | null,
+    input: Pick<TeamCredentialProviderBrokerPreparedInput, 'initiatorPresence' | 'brokerPresence'>,
+    authorized: BrokerOpenDurableAuthorization,
     poolEligibleMachineIds: ReadonlySet<string> | null,
-    finalInitiatorCustodianAccountId?: string,
 ): Promise<BrokerOpenPreparationResult> {
-    const authorized = await authorizeTeamCredentialProviderBrokerOpenDurableInTx(
-        tx,
-        input,
-        request,
-        executionRun,
-        finalInitiatorCustodianAccountId,
-    );
-    if (isFailure(authorized)) return authorized;
     const { request: parsedRequest, resource, pinnedMachineId } = authorized;
     const initiatorEndpoint = authorized.initiatorEndpoint;
     const initiatorPresence = classifyMachineDaemonPresence(input.initiatorPresence, parsedRequest.initiatorMachineId);
@@ -843,7 +652,6 @@ async function prepareTeamCredentialProviderBrokerOpenInTx(
         pinnedMachineId,
         poolInitiator: { machineId: parsedRequest.initiatorMachineId, endpointId: initiatorEndpoint.endpointId },
         ...(poolEligibleMachineIds === null ? {} : { poolEligibleMachineIds }),
-        ...(selectedPoolMachineId === null ? {} : { expectedPoolMachineId: selectedPoolMachineId }),
     });
     if (!placement.ok) {
         return placement.error === 'broker_unavailable'
@@ -865,10 +673,11 @@ async function prepareTeamCredentialProviderBrokerOpenInTx(
             { machineId: parsedRequest.initiatorMachineId, endpointId: initiatorEndpoint.endpointId },
             { machineId: broker.machineId, endpointId: broker.endpointAuthority.endpointId },
         );
-        if (!topology.ok) return topology;
+        if (!topology.ok) return unavailableBrokerOpen('broker_machine_mismatch');
     }
     return {
         request: authorized.request,
+        ...(authorized.poolRequest ? { poolRequest: authorized.poolRequest } : {}),
         sessionId: authorized.sessionId,
         executionRunOccurrenceId: authorized.executionRunOccurrenceId,
         resource: authorized.resource,
@@ -887,7 +696,7 @@ function finalizePreparedBrokerOpen(
     projectionResponse: unknown,
 ): TeamCredentialProviderBrokerOpenResult {
     if (prepared.broker === null) return brokerUnavailable('broker_selection_missing');
-    const selection = projectTeamCredentialProviderModels({
+    const projection = projectTeamCredentialProviderModels({
         response: projectionResponse,
         resourceId: prepared.request.resourceId,
         teamId: prepared.resource.teamId,
@@ -897,16 +706,28 @@ function finalizePreparedBrokerOpen(
         allowedModelIds: prepared.allowedModelIds,
         source: prepared.source,
         deliveryMode: 'brokered',
-    }).models.find(candidate => (
+    });
+    const selection = projection.models.find(candidate => (
         candidate.selection.modelId === prepared.request.modelId
-        && candidate.sourceRevision === prepared.request.sourceRevision
+        && (prepared.poolRequest !== undefined || candidate.sourceRevision === prepared.request.sourceRevision)
         && pluginJsonValuesEqual(candidate.application, prepared.request.application)
     ));
-    if (!selection) return failure('resource_unavailable');
-    const brokerPlacementFingerprint = resolveTeamCredentialBrokerPlacementFingerprint({
-        ...prepared.resource,
-        id: prepared.request.resourceId,
-    });
+    if (!selection) {
+        if (prepared.request.refreshAuthority
+            && prepared.request.consumer.kind === 'session'
+            && !isTeamCredentialModelAllowed(prepared.allowedModelIds, prepared.request.modelId)) {
+            return failure('model_not_allowed');
+        }
+        if (projection.status === 'unavailable') {
+            return unavailableBrokerOpen(projection.error?.code
+                ?? (projection.reason === 'incompatible' ? 'application_unavailable' : 'provider_catalog_unavailable'));
+        }
+        return unavailableBrokerOpen('projection_not_current');
+    }
+    const brokerPlacementFingerprint = resolveTeamCredentialBrokerJobFingerprint(
+        resolveTeamCredentialBrokerPlacementFingerprint({ ...prepared.resource, id: prepared.request.resourceId }),
+        prepared.resource.revision,
+    );
     if (brokerPlacementFingerprint === null) return failure('resource_unavailable');
     const authority = signProviderBrokerRouteGrantV1({
         payload: {
@@ -920,6 +741,8 @@ function finalizePreparedBrokerOpen(
             expiresAt: input.nowMs + PROVIDER_BROKER_ROUTE_GRANT_TTL_MS,
             teamId: prepared.resource.teamId,
             resourceId: prepared.request.resourceId,
+            ...(prepared.source.kind === 'connected_pool' ? { connectedPool: true as const } : {}),
+            ...(prepared.poolRequest ? { poolRequest: prepared.poolRequest } : {}),
             sourceRevision: selection.sourceRevision,
             brokerPlacementFingerprint,
             initiatorTokenEpoch: input.authentication.tokenEpoch!,
@@ -938,8 +761,10 @@ function finalizePreparedBrokerOpen(
                 ? { executionRunOccurrenceId: prepared.executionRunOccurrenceId! }
                 : {}),
             application: selection.application,
-            // Provenance of the exact credential that opened this operation,
-            // re-qualified against current policy on every later request.
+            // Provenance of the exact credential that opened this operation.
+            // It is qualified here, at admission; the retained check and model
+            // requests do not re-qualify it (sign-in policy changes apply to
+            // new opens and turns).
             ...(input.authentication.authenticationEvidence
                 && input.authentication.authenticationEvidence.length > 0
                 ? {
@@ -974,6 +799,7 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
         runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
     }>,
     request: ProviderBrokerOpenRequestV1,
+    revalidateSession: boolean,
 ): Promise<Readonly<{
     authorization: BrokerOpenDurableAuthorization;
     executionRun: CurrentExecutionRun | null;
@@ -981,26 +807,32 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
     // Execution Run currentness is process-owned and can require daemon RPC.
     // Gate that call behind current resource entitlement so a missing or
     // foreign resource cannot be used to trigger or observe external work.
-    if (request.consumer.kind === 'execution_run') {
-        const entitlement = await inTx(tx => resolveTeamCredentialEntitlementInTx(tx, {
+    if (request.consumer.kind === 'execution_run' && !request.poolMember) {
+        if (input.runnerPrincipal) return closedFailure('resource_forbidden', 'runner_selection_missing');
+        const entitlement = await inReadSnapshot(tx => resolveTeamCredentialEntitlementInTx(tx, {
             resourceId: request.resourceId,
             accountId: input.actorAccountId,
         }));
-        if (!entitlement.ok || !entitlement.mayBroker) return failure('resource_forbidden');
-        // A renewal adopts the current resource; only a fresh open pins the
-        // revision its owner accepted.
-        if (request.refreshAuthority === undefined
-            && entitlement.resourceRevision !== request.expectedResourceRevision) {
-            return failure('resource_changed');
+        if (!entitlement.ok) {
+            return closedFailure(entitlement.reason === 'team_seat_required' ? entitlement.reason : 'resource_forbidden',
+                'execution_run_resource_entitlement_unavailable');
+        }
+        if (!entitlement.mayBroker) {
+            return closedFailure('resource_forbidden', 'execution_run_broker_entitlement_missing');
+        }
+        if (entitlement.resourceRevision !== request.expectedResourceRevision) {
+            return resourceChanged('execution_run_entitlement_revision_mismatch',
+                { expectedRevision: request.expectedResourceRevision, observedRevision: entitlement.resourceRevision });
         }
     }
-    const executionRun = await resolveOpenExecutionRunCurrentness(input, request);
+    const executionRun = await resolveOpenExecutionRunCurrentness(input, request, { resolveCredentialContext: true });
     if (executionRun !== null && !executionRun.ok) return executionRun;
     const authorization = await inTx(tx => authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         tx,
         input,
         request,
         executionRun,
+        revalidateSession,
     ));
     if (isFailure(authorization)) return authorization;
     return { authorization, executionRun };
@@ -1013,11 +845,96 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
 ): Promise<TeamCredentialProviderBrokerOpenResult> {
     const parsed = ProviderBrokerOpenRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return failure('invalid_request');
+    const revalidateSession = parsed.data.refreshAuthority !== undefined
+        && parsed.data.consumer.kind === 'session' && input.runnerPrincipal === undefined;
+    if (parsed.data.poolMember) {
+        const { authority } = parsed.data.poolMember;
+        const grant = authority.payload;
+        if (!input.verifyRefreshAuthority?.(authority)
+            || grant.connectedPool !== true || grant.poolRequest !== undefined
+            || grant.resourceId !== parsed.data.resourceId
+            || grant.sourceRevision !== parsed.data.sourceRevision
+            || grant.initiatorTokenEpoch !== input.authentication.tokenEpoch
+            || grant.initiator.accountId !== input.actorAccountId
+            || grant.initiator.machineId !== parsed.data.initiatorMachineId
+            || !pluginJsonValuesEqual(grant.consumer, parsed.data.consumer)
+            || !pluginJsonValuesEqual(grant.application, parsed.data.application)) return failure('invalid_request');
+    }
     if (parsed.data.refreshAuthority !== undefined
         && !input.verifyRefreshAuthority?.(parsed.data.refreshAuthority)) {
         return failure('invalid_request');
     }
-    const preauthorized = await preauthorizeTeamCredentialProviderBrokerOpen(input, parsed.data);
+    if (parsed.data.refreshAuthority !== undefined) {
+        const grant = parsed.data.refreshAuthority.payload;
+        if (grant.resourceId !== parsed.data.resourceId
+            || grant.sourceRevision !== parsed.data.sourceRevision
+            || grant.poolRequest !== undefined
+            || grant.initiator.accountId !== input.actorAccountId
+            || grant.initiator.machineId !== parsed.data.initiatorMachineId
+            || !pluginJsonValuesEqual(grant.consumer, parsed.data.consumer)
+            || !pluginJsonValuesEqual(grant.application, parsed.data.application)
+            || (input.runnerPrincipal !== undefined && (
+                input.runnerPrincipal.accountId !== grant.initiator.accountId
+                || input.runnerPrincipal.machineId !== grant.initiator.machineId
+                || grant.consumer.kind !== 'session'
+                || input.runnerPrincipal.sessionId !== grant.consumer.sessionId
+            ))) return failure('invalid_request');
+        const executionRun = await resolveOpenExecutionRunCurrentness(input, parsed.data);
+        if (executionRun !== null && !executionRun.ok) return executionRun;
+        // Renewal replaces only the carrier proof's lifetime. The signed job
+        // already owns source, application and placement admission.
+        const job = await inReadSnapshot(async tx => {
+            const active = await readActiveBrokerJobInTx(tx, {
+                grant,
+                ...(revalidateSession ? {} : { expectedResourceRevision: parsed.data.expectedResourceRevision }),
+                generation: false,
+                executionRun,
+                includeBrokerEndpoint: true,
+            });
+            if ((active.ok || active.refusalReason === 'broker_job_resource_moved')
+                && input.runnerPrincipal && !await verifyRunnerBrokerOpenSelectionInTx(tx, {
+                    principal: input.runnerPrincipal, request: parsed.data,
+                })) return closedFailure('resource_forbidden', 'runner_selection_missing');
+            return active;
+        }, { ...(input.runnerPrincipal === undefined ? { singleStatementRead: true } : {}) });
+        // A job the resource revision moved past (withdrawal, restoration,
+        // policy or placement edit) is over and is never renewed. After using
+        // the open grant for the first stream, each Session refresh is its
+        // next admission boundary: ordinary Sessions recheck their selected
+        // model and their requester's entitlement against the current grant.
+        if (!job.ok && job.refusalReason !== 'broker_job_resource_moved') return job;
+        if (job.ok) {
+            // The payload carries endpoint identity, not its dial hints. Consume
+            // the transport owner's projection for that exact signed target.
+            const endpoint = job.brokerEndpoint ?? null;
+            if (endpoint === null) return brokerUnavailable('placement_endpoint_missing');
+            if (endpoint.endpointId !== grant.target.endpointId) return brokerUnavailable('broker_endpoint_changed');
+            return {
+                ok: true,
+                authority: signProviderBrokerRouteGrantV1({
+                    payload: {
+                        ...grant,
+                        grantId: input.grantId,
+                        issuedAt: input.nowMs,
+                        expiresAt: input.nowMs + PROVIDER_BROKER_ROUTE_GRANT_TTL_MS,
+                    },
+                    signingKey: input.signingKey,
+                }),
+                target: {
+                    custodianAccountId: grant.target.custodianAccountId,
+                    brokerMachineId: grant.target.machineId,
+                    endpointId: grant.target.endpointId,
+                    endpointRevision: endpoint.revision,
+                    endpoint: IrohEndpointDescriptorV1Schema.parse({
+                        endpointId: endpoint.endpointId,
+                        relayUrls: endpoint.relayUrls,
+                        directAddresses: endpoint.directAddresses,
+                    }),
+                },
+            };
+        }
+    }
+    const preauthorized = await preauthorizeTeamCredentialProviderBrokerOpen(input, parsed.data, revalidateSession);
     if (isFailure(preauthorized)) return preauthorized;
     let initialPresence: Awaited<ReturnType<BrokerOpenPresenceReader>>;
     try {
@@ -1033,21 +950,7 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
     } catch {
         return brokerUnavailable('presence_read_failed');
     }
-    const preparedInput: TeamCredentialProviderBrokerPreparedInput & Readonly<{
-        runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
-    }> = {
-        ...input,
-        initiatorPresence: initialPresence.initiatorPresence,
-        brokerPresence: initialPresence.brokerPresence,
-    };
-    const initial = await inTx(tx => prepareTeamCredentialProviderBrokerOpenInTx(
-        tx,
-        preparedInput,
-        parsed.data,
-        preauthorized.executionRun,
-        null,
-        null,
-    ));
+    const initial = await prepareBrokerOpenPlacement(db, initialPresence, preauthorized.authorization, null);
     if (isFailure(initial)) return initial;
 
     let selectedPoolMachineId: string | null = initial.broker?.machineId ?? null;
@@ -1067,20 +970,17 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
             source: initial.source,
             application: initial.request.application,
             modelId: initial.request.modelId,
-            sourceRevision: initial.request.sourceRevision,
+            // A borrowed open has the pool's revision. The chosen R1
+            // candidate supplies its own exact revision during projection.
+            ...(initial.poolRequest ? {} : { sourceRevision: initial.request.sourceRevision }),
             signal,
         }).catch(() => null);
         if (signal.aborted) return brokerUnavailable('eligibility_aborted');
         if (!eligibility) return brokerUnavailable('eligibility_read_failed');
         poolEligibleMachineIds = eligibility.eligibleMachineIds;
-        const selected = await inTx(tx => prepareTeamCredentialProviderBrokerOpenInTx(
-            tx,
-            preparedInput,
-            parsed.data,
-            preauthorized.executionRun,
-            null,
-            poolEligibleMachineIds,
-        ));
+        const selected = await prepareBrokerOpenPlacement(
+            db, initialPresence, preauthorized.authorization, poolEligibleMachineIds,
+        );
         if (isFailure(selected)) return selected;
         const changed = preparationChangeFailure(initial, selected);
         if (changed) return changed;
@@ -1100,42 +1000,41 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
             application: preProjection.request.application,
         });
     } catch {
-        return failure('resource_unavailable');
+        return unavailableBrokerOpen('provider_catalog_unavailable');
     }
 
-    const finalRun = await resolveOpenExecutionRunCurrentness(input, parsed.data);
-    if (finalRun !== null && !finalRun.ok) return finalRun;
-    let currentPresence: Awaited<ReturnType<BrokerOpenPresenceReader>>;
-    try {
-        currentPresence = await input.readCurrentPresence({
-            initiatorAccountId: preProjection.initiatorEndpoint.custodianAccountId,
-            initiatorMachineId: parsed.data.initiatorMachineId,
-            brokerAccountId: preProjection.resource.custodianAccountId,
-            brokerMachineIds: selectedPoolMachineId ? [selectedPoolMachineId] : [],
-        });
-    } catch {
-        return brokerUnavailable('presence_read_failed');
-    }
+    // The open was admitted once (preauthorization, including the Run owner's
+    // answer) and placed once above; placement is not decided again here.
     return await inTx(async tx => {
-        const current = await prepareTeamCredentialProviderBrokerOpenInTx(
-            tx,
-            {
-                ...input,
-                initiatorPresence: currentPresence.initiatorPresence,
-                brokerPresence: currentPresence.brokerPresence,
-            },
-            parsed.data,
-            finalRun,
-            selectedPoolMachineId,
-            poolEligibleMachineIds,
-            preProjection.initiatorEndpoint.custodianAccountId,
+        // A foreign custodian's withdrawal or erasure cannot interleave with
+        // the final reads (d3be34a6746).
+        const audience = await readSessionAccountCursorAudienceInTx(tx,
+            preProjection.sessionId ? [preProjection.sessionId] : [],
+            [input.actorAccountId, preProjection.resource.custodianAccountId],
         );
-        if (isFailure(current)) return current;
-        const changed = preparationChangeFailure(preProjection, current);
-        if (changed) return changed;
-        // Full serializing Account admission precedes deciding reads; after a
-        // lock wait ReadCommitted observes the winning withdrawal before signing.
-        return finalizePreparedBrokerOpen(input, current, projectionResponse);
+        await acquireProviderBrokerConsumerAdmissionInTx(tx, {
+            accountIds: audience.accountIds,
+            custodianAccountIds: [preProjection.initiatorEndpoint.custodianAccountId],
+        });
+        if (preProjection.sessionId !== null && !await hasCurrentSessionScopedMachineAccessInTx({
+            tx, accountId: input.actorAccountId, machineId: parsed.data.initiatorMachineId, sessionId: preProjection.sessionId,
+        })) return consumerAdmissionFailure('resource_forbidden');
+        const initiatorEndpoint = await readProviderBrokerInitiatorEndpointInTx(tx, {
+            accountId: input.actorAccountId, machineId: parsed.data.initiatorMachineId, sessionId: preProjection.sessionId,
+        });
+        if (!initiatorEndpoint) return brokerUnavailable('initiator_endpoint_missing');
+        const opened = finalizePreparedBrokerOpen(input, preProjection, projectionResponse);
+        if (!opened.ok) return opened;
+        // The signed candidate is returned only if its admitted job survived
+        // projection. This read checks liveness without traversing authority,
+        // entitlement, binding, and qualification again.
+        const job = await readActiveBrokerJobInTx(tx, {
+            grant: opened.authority.payload, expectedResourceRevision: preProjection.resource.revision,
+            generation: false, executionRun: preauthorized.executionRun,
+        });
+        if (!job.ok) return job.refusalReason === 'broker_job_resource_moved'
+            ? resourceChanged('prepared_resource_revision_changed') : job;
+        return opened;
     }, { isolationLevel: 'ReadCommitted' });
 }
 
@@ -1161,17 +1060,17 @@ export async function openRunnerTeamCredentialProviderBroker(
 }
 
 /**
- * The one Home-side per-request admission owner. The target daemon account is
- * authenticated out of band; the signed requester identity is then rechecked
- * against current Session, resource, source and exact-Machine facts in this
- * transaction before the immutable request-count event is written.
+ * The one Home-side per-request admission owner. The broker job was admitted
+ * once, by its signed open. Session turn publication supplies attribution,
+ * not another admission prerequisite. Each model request therefore
+ * reads only whether that admitted job is still active, then writes the
+ * immutable request-count event (usage accounting and limits stay per request).
  */
 type TeamCredentialProviderBrokerRequestAdmissionInput = Readonly<{
     authenticatedBrokerAccountId: string;
     request: ProviderBrokerRequestAdmissionV1;
     observedAt: Date;
-    readCurrentBrokerPresence: () => Promise<MachineDaemonPresenceInventory>;
-    verifyAuthority: (authority: SignedProviderBrokerRouteGrantV1) => boolean;
+    verifyAuthority: (authority: SignedProviderBrokerModelRouteGrantV1) => boolean;
     resolveExecutionRunCurrentness?: TeamCredentialExecutionRunCurrentnessResolver;
 }>;
 
@@ -1200,35 +1099,238 @@ async function admitTeamCredentialProviderBrokerRequestUnreported(
         if (!current.ok) return current;
         executionRun = current;
     }
-    let brokerPresence: MachineDaemonPresenceInventory;
-    try {
-        brokerPresence = await input.readCurrentBrokerPresence();
-    } catch {
-        return brokerUnavailable('presence_read_failed');
-    }
     return await inTx(tx => admitTeamCredentialProviderBrokerRequestInTx(
         tx,
-        { ...input, brokerPresence },
+        input,
         parsed.data,
         executionRun,
-    ), { isolationLevel: "Serializable" /* Usage limits are summed before a distinct request fact is admitted. */ });
+    ), { isolationLevel: "ReadCommitted" /* Recorded period spend is read from the accounting counter; in-flight overshoot is accepted. */ });
+}
+
+const brokerRequestPolicySchema = z.nullable(TeamCredentialRequestPolicyV1Schema);
+
+function readBrokerRequestPolicy(value: string | null) {
+    try {
+        const parsed = brokerRequestPolicySchema.safeParse(value === null ? null : JSON.parse(value));
+        return parsed.success ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+type ActiveBrokerJob = Readonly<{
+    ok: true;
+    sessionId: string | null;
+    storageAccountId: string;
+    turnId: string | null;
+    source: TeamCredentialSourceBindingV1;
+    quotaVisible: boolean;
+    requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1;
+    brokerEndpoint?: MachineIrohEndpointAuthorityV1 | null;
+}>;
+
+function parseJoinedBrokerCapabilities(raw: unknown): unknown {
+    if (typeof raw !== 'string') return raw;
+    try { return JSON.parse(raw); } catch { return null; }
+}
+
+/**
+ * "This admitted broker job is still active" (owner rulings 10-29/10-30).
+ * Requester permission is decided once at open. Each request checks only the
+ * signed job fingerprint against the current resource revision and placement,
+ * the signed credential, and the Session/turn or Run occurrence. Withdrawal
+ * writers advance the resource revision in their own transaction. The broker
+ * source owner pins the member it forwards under, preserving usage attribution.
+ */
+async function readActiveBrokerJobInTx(
+    tx: Tx,
+    input: Readonly<{
+        grant: SignedProviderBrokerModelRouteGrantV1['payload'];
+        generation: boolean;
+        executionRun: CurrentExecutionRun | null;
+        includeBrokerEndpoint?: true;
+    }> & (Readonly<{ expectedResourceRevision?: number; includeRequestPolicy?: never }> | Readonly<{ includeRequestPolicy: true; expectedResourceRevision?: never }>),
+): Promise<ActiveBrokerJob | Failure> {
+    const { grant } = input;
+    let sessionId: string | null;
+    const run = input.executionRun;
+    if (grant.consumer.kind === 'execution_run' && run === null) {
+        // Metadata reads consume the signed occurrence; only model requests
+        // carry the Run owner's live turn witness.
+        if (input.generation) return failure('execution_run_authority_unavailable');
+        sessionId = null;
+    } else if (grant.consumer.kind === 'execution_run' && run !== null) {
+        // The Run owner's own currentness, resolved before this transaction.
+        if (!grant.executionRunOccurrenceId || run.occurrenceId !== grant.executionRunOccurrenceId) {
+            return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
+        }
+        // Generation needs an active turn; admitted non-generation work
+        // (token counting) is still accounted against the Run below.
+        if (input.generation && run.runtimeState !== 'active_turn') {
+            return closedFailure('operation_not_current', 'execution_run_turn_not_active');
+        }
+        const consumer = brokerOperationConsumer(grant.consumer, run, grant.poolRequest?.resourceId ?? grant.resourceId);
+        if ('ok' in consumer) return consumer;
+        sessionId = run.parentSessionId;
+    } else {
+        sessionId = grant.consumer.sessionId;
+    }
+    const row = await readActiveBrokerJobRowsInTx(tx, {
+        accountId: grant.initiator.accountId, resourceId: grant.resourceId, sessionId,
+        ...(input.includeRequestPolicy ? { includeRequestPolicy: true } : {}),
+        ...(input.includeBrokerEndpoint ? { brokerMachineId: grant.target.machineId } : {}),
+    });
+    if (!auth.isSignedCredentialAccountCurrent(row && { tokenEpoch: Number(row.tokenEpoch), status: row.status }, grant.initiatorTokenEpoch)) {
+        return failure('operation_not_current');
+    }
+    const resource = row?.resourceId ? {
+        id: row.resourceId, teamId: row.teamId, custodianAccountId: row.custodianAccountId,
+        enabled: Number(row.enabled) === 1, revision: Number(row.revision), quotaVisible: Number(row.quotaVisible) === 1,
+        sourceBindingJson: row.sourceBindingJson, brokerMachineId: row.brokerMachineId, brokerPoolId: row.brokerPoolId,
+    } : null;
+    if (!resource) return bindingFailure('access_removed', 'resource_missing');
+    if (!resource.enabled) return bindingFailure(grant.poolRequest ? 'disabled' : 'resource_forbidden', 'disabled');
+    if (resource.teamId !== grant.teamId || resource.custodianAccountId !== grant.target.custodianAccountId) {
+        return failure('resource_unavailable');
+    }
+    // A resource that names no broker any more (its Machine or Pool was
+    // removed) has no route for this job, whatever revision is presented.
+    const placementFingerprint = resolveTeamCredentialBrokerPlacementFingerprint(resource);
+    if (placementFingerprint === null) return bindingFailure('broker_unavailable', 'broker_unavailable');
+    if (resolveTeamCredentialBrokerJobFingerprint(placementFingerprint, resource.revision)
+        !== grant.brokerPlacementFingerprint) return closedFailure('operation_not_current', 'broker_job_resource_moved');
+    // The broker evaluates this request's model against the revision it sends;
+    // Home checks that the policy read still names this current resource.
+    if (input.expectedResourceRevision !== undefined && resource.revision !== input.expectedResourceRevision) {
+        return resourceChanged('request_catalog_resource_revision_mismatch',
+            { expectedRevision: input.expectedResourceRevision, observedRevision: resource.revision });
+    }
+    const sourceBinding = readTeamCredentialSourceBinding(resource.sourceBindingJson);
+    if (!sourceBinding.success) return bindingFailure('resource_unavailable', 'resource_corrupt');
+    const session = row?.sessionAccountId ? {
+        accountId: row.sessionAccountId, active: Number(row.sessionActive) === 1,
+        archivedAt: Number(row.sessionArchived) === 1 ? true : null,
+        publisherFenceCurrent: Number(row.sessionPublisherFenceCurrent) === 1,
+        latestTurnId: row.latestTurnId, latestTurnStatus: row.latestTurnStatus,
+    } : null;
+    if (sessionId !== null) {
+        if (!session || session.accountId !== grant.initiator.accountId || session.archivedAt !== null) {
+            return closedFailure('session_not_active', 'session_missing_or_inactive');
+        }
+        const refusal = classifyProviderBrokerSessionPresence(session);
+        if (refusal === 'broker_unavailable') return brokerUnavailable('session_presence_unavailable');
+        if (refusal) return closedFailure(refusal, 'session_missing_or_inactive');
+    }
+    let turnId: string | null = null;
+    if (grant.consumer.kind === 'execution_run') {
+        turnId = input.generation ? input.executionRun?.activeTurnId ?? null : null;
+    } else if (input.generation && session?.latestTurnId && session.latestTurnStatus === 'in_progress') {
+        // The signed open already admitted this job. A model request can reach
+        // Home before its first (or next) turn-begin publication. An available
+        // in-progress witness supplies attribution; publication is not job activity.
+        const turn = row?.turnId === session.latestTurnId ? row : null;
+        if (!turn) return closedFailure('operation_not_current', 'session_turn_not_in_progress');
+        if (turn.usageActorAccountId !== grant.initiator.accountId
+            || turn.teamCredentialResourceId !== (grant.poolRequest?.resourceId ?? grant.resourceId)
+            || turn.credentialDeliveryMode !== 'brokered') return closedFailure('operation_not_current', 'session_turn_binding_mismatch');
+        turnId = session.latestTurnId;
+    }
+    const brokerEndpoint = input.includeBrokerEndpoint
+        ? projectAvailableMachineIrohEndpointAuthority(row?.brokerMachineFoundId
+            ? {
+                revokedAt: row.brokerRevokedAt ? new Date(row.brokerRevokedAt) : null,
+                replacedByMachineId: row.brokerReplacedByMachineId ?? null,
+                operationProtocolCapabilities: parseJoinedBrokerCapabilities(row.brokerCapabilities),
+                operationProtocolCapabilitiesRevision: row.brokerCapabilitiesRevision === null || row.brokerCapabilitiesRevision === undefined
+                    ? null : Number(row.brokerCapabilitiesRevision),
+            }
+            : null)
+        : undefined;
+    const activeJob: ActiveBrokerJob = {
+        ok: true as const,
+        sessionId,
+        storageAccountId: session?.accountId ?? grant.initiator.accountId,
+        turnId,
+        source: sourceBinding.data,
+        quotaVisible: canDiscloseBrokerInferenceQuota(resource.quotaVisible, sourceBinding.data, grant.poolRequest !== undefined),
+        ...(brokerEndpoint !== undefined ? { brokerEndpoint } : {}),
+    };
+    if (!input.includeRequestPolicy) return activeJob;
+    const policy = row?.requestPolicyJson === undefined ? null : readBrokerRequestPolicy(row.requestPolicyJson);
+    if (!policy) return bindingFailure('resource_unavailable', 'resource_corrupt');
+    return { ...activeJob, requestPolicySnapshot: {
+        resourceRevision: resource.revision, source: sourceBinding.data, policy: policy.data,
+    } };
+}
+
+/**
+ * The pool's already-accounted request selects a member; it does not confer
+ * any entitlement to that source. The upstream open below admits the exact
+ * requester against the independently shared Resource.
+ */
+async function resolveBorrowedPoolRequestInTx(
+    tx: Tx,
+    request: ProviderBrokerOpenRequestV1,
+    executionRun: CurrentExecutionRun | null,
+): Promise<Readonly<{
+    request: ProviderBrokerOpenRequestV1;
+    poolRequest: PoolRequest;
+    poolService: Extract<TeamCredentialSourceBindingV1, { kind: 'connected_pool' }>['target']['service'];
+}> | Failure> {
+    if (!request.poolMember) return failure('invalid_request');
+    const { authority: { payload: grant }, usageEventId } = request.poolMember;
+    const job = await readActiveBrokerJobInTx(tx, {
+        grant, generation: false, executionRun, expectedResourceRevision: request.expectedResourceRevision,
+    });
+    if (!job.ok) return job;
+    if (job.source.kind !== 'connected_pool') return failure('invalid_request');
+    const admitted = await tx.usageEvent.findFirst({
+        where: {
+            id: usageEventId,
+            source: TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
+            accountId: job.storageAccountId,
+            sessionId: job.sessionId,
+            executionRunId: grant.consumer.kind === 'execution_run' ? grant.consumer.executionRunId : null,
+            teamCredentialResourceId: grant.resourceId,
+            teamCredentialActorAccountId: grant.initiator.accountId,
+            brokerMachineId: grant.target.machineId,
+            machineId: grant.initiator.machineId,
+            credentialDeliveryMode: 'brokered',
+        },
+        select: { modelId: true, turnId: true, teamCredentialSourceCredentialId: true },
+    });
+    if (!admitted?.modelId || !admitted.teamCredentialSourceCredentialId) return failure('invalid_request');
+    const memberKey = admitted.teamCredentialSourceCredentialId;
+    const member = await tx.connectedServiceAuthGroupMember.findFirst({
+        where: {
+            id: memberKey,
+            accountId: grant.target.custodianAccountId,
+            groupDbId: job.source.poolIncarnation,
+            enabled: true,
+            group: { activeTeamCredentialMemberKey: memberKey },
+        },
+        select: { teamCredentialResource: { select: { id: true, revision: true } } },
+    });
+    const upstream = member?.teamCredentialResource;
+    if (!upstream) return failure('access_removed');
+    return {
+        poolService: job.source.target.service,
+        request: { ...request, resourceId: upstream.id, expectedResourceRevision: upstream.revision, modelId: admitted.modelId },
+        poolRequest: { resourceId: grant.resourceId, usageEventId, modelId: admitted.modelId, turnId: admitted.turnId },
+    };
 }
 
 async function admitTeamCredentialProviderBrokerRequestInTx(
     tx: Tx,
-    input: TeamCredentialProviderBrokerRequestAdmissionInput & Readonly<{
-        brokerPresence: MachineDaemonPresenceInventory;
-    }>,
+    input: TeamCredentialProviderBrokerRequestAdmissionInput,
     request: ProviderBrokerRequestAdmissionV1,
     executionRun: CurrentExecutionRun | null,
 ): Promise<TeamCredentialProviderBrokerRequestAdmissionResult> {
     const { authority, expectedResourceRevision, requestFacts } = request;
     const grant = authority.payload;
-    const admissionSessionId = grant.consumer.kind === 'session' ? grant.consumer.sessionId : executionRun?.parentSessionId;
-    const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionId ? [admissionSessionId] : [],
-        [grant.initiator.accountId, grant.target.custodianAccountId]);
-    await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
-    if (grant.target.custodianAccountId !== input.authenticatedBrokerAccountId) return failure('resource_forbidden');
+    if (grant.target.custodianAccountId !== input.authenticatedBrokerAccountId) {
+        return closedFailure('resource_forbidden', 'broker_custodian_mismatch');
+    }
     const routeMatchesApplication = (
         requestFacts.routeKind === 'openai_responses' && grant.application.protocol === 'openai-responses'
     ) || (
@@ -1239,113 +1341,32 @@ async function admitTeamCredentialProviderBrokerRequestInTx(
     // The model is a current request fact, not signed identity: one open serves
     // every model the resource allows now. The broker's one request-policy
     // owner evaluated it against the policy at `expectedResourceRevision`,
-    // which this admission requires to be the current revision
+    // which the active-job lookup requires to be the current revision
     // (`04-private-iroh-broker-transport.md:270`; `PLAN.md:438` "Home does not
     // become another model/effort/cap evaluator").
-    if (!routeMatchesApplication) return failure('invalid_request');
-    if (grant.consumer.kind === 'execution_run') {
-        if (executionRun === null) return failure('execution_run_authority_unavailable');
-        if (!grant.executionRunOccurrenceId || executionRun.occurrenceId !== grant.executionRunOccurrenceId) return failure('operation_not_current');
-        // Generation needs an active turn; admitted non-generation work
-        // (token counting) is still accounted against the Run below.
-        if (requestFacts.generation && executionRun.runtimeState !== 'active_turn') return failure('operation_not_current');
-        const authorized = await authorizeCurrentBrokerOperationInTx(tx, {
-            authenticatedBrokerAccountId: input.authenticatedBrokerAccountId,
-            grant,
-            expectedResourceRevision,
-            brokerPresence: input.brokerPresence,
-            executionRun,
-        });
-        if (!authorized.ok) return authorized;
-        const sourceMemberCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-            deliveryMode: 'brokered',
-            custodianAccountId: grant.target.custodianAccountId,
-            source: authorized.source,
-            sourceMemberKey: request.sourceMemberKey,
-        });
-        if (sourceMemberCurrentness.status !== 'current') return failure('resource_changed');
-        const usage = await admitTeamCredentialUsageInTx(tx, {
-            storageAccountId: authorized.storageAccountId,
-            sessionId: executionRun.parentSessionId,
-            turnId: requestFacts.generation ? executionRun.activeTurnId ?? null : null,
-            observedAt: input.observedAt,
-            requestId: request.requestId,
-            modelId: requestFacts.modelId,
-            usageRoute: executionRun.parentSessionId === null
-                ? 'agent_runtime_detached_execution_run'
-                : 'agent_runtime_attached_execution_run',
-            authority: {
-                kind: 'teamCredentialAdmission',
-                requestingAccountId: grant.initiator.accountId,
-                resourceId: grant.resourceId,
-                externalApiKeyId: null,
-                sourceCredentialId: request.sourceMemberKey,
-                workerMachineId: grant.initiator.machineId,
-                brokerMachineId: grant.target.machineId,
-                deliveryMode: 'brokered',
-                executionRunId: grant.consumer.executionRunId,
-            },
-        });
-        if (!usage.ok) return failure(
-            usage.reasonCode,
-            usage.reasonCode === 'team_credential_usage_limit' ? usage.usageLimit : undefined,
-        );
-        if (!usage.created) return failure('duplicate_request');
-        return {
-            ok: true,
-            resourceId: grant.resourceId,
-            brokerMachineId: grant.target.machineId,
-            source: authorized.source,
-            operation: { kind: 'execution_run', executionRunId: grant.consumer.executionRunId },
-            usageEventId: usage.usageEventId,
-        };
+    if (!routeMatchesApplication || (grant.poolRequest && requestFacts.modelId !== grant.poolRequest.modelId)) {
+        return failure('invalid_request');
     }
-    const authorized = await authorizeCurrentBrokerOperationInTx(tx, {
-        authenticatedBrokerAccountId: input.authenticatedBrokerAccountId,
+    const job = await readActiveBrokerJobInTx(tx, {
         grant,
         expectedResourceRevision,
-        brokerPresence: input.brokerPresence,
+        generation: requestFacts.generation,
+        executionRun,
     });
-    if (!authorized.ok) return authorized;
-    const sourceMemberCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-        deliveryMode: 'brokered',
-        custodianAccountId: grant.target.custodianAccountId,
-        source: authorized.source,
-        sourceMemberKey: request.sourceMemberKey,
-    });
-    if (sourceMemberCurrentness.status !== 'current') return failure('resource_changed');
-    const { sessionId, session, source } = authorized;
-    if (sessionId === null || session === null) return failure('operation_not_current');
-
-    // Generation is admitted only inside the Session's in-progress turn whose
-    // witness names this requester and resource. Admitted non-generation work
-    // (token counting) needs no turn but is accounted the same way.
-    let turnId: string | null = null;
-    if (requestFacts.generation) {
-        if (!session.latestTurnId || session.latestTurnStatus !== 'in_progress') return failure('session_not_active');
-        const turn = await tx.sessionTurn.findUnique({
-            where: { sessionId_turnId: { sessionId, turnId: session.latestTurnId } },
-            select: {
-                status: true,
-                usageActorAccountId: true,
-                teamCredentialResourceId: true,
-                credentialDeliveryMode: true,
-            },
-        });
-        if (!turn || turn.status !== 'in_progress'
-            || turn.usageActorAccountId !== grant.initiator.accountId
-            || turn.teamCredentialResourceId !== grant.resourceId
-            || turn.credentialDeliveryMode !== 'brokered') return failure('operation_not_current');
-        turnId = session.latestTurnId;
-    }
+    if (!job.ok) return job;
+    const executionRunId = grant.consumer.kind === 'execution_run' ? grant.consumer.executionRunId : null;
     const usage = await admitTeamCredentialUsageInTx(tx, {
-        storageAccountId: session.accountId,
-        sessionId,
-        turnId,
+        storageAccountId: job.storageAccountId,
+        sessionId: job.sessionId,
+        turnId: grant.poolRequest ? grant.poolRequest.turnId : job.turnId,
         observedAt: input.observedAt,
-        requestId: request.requestId,
+        requestId: grant.poolRequest?.usageEventId ?? request.requestId,
         modelId: requestFacts.modelId,
-        usageRoute: 'agent_runtime_session_turn',
+        usageRoute: executionRunId === null
+            ? 'agent_runtime_session_turn'
+            : job.sessionId === null
+                ? 'agent_runtime_detached_execution_run'
+                : 'agent_runtime_attached_execution_run',
         authority: {
             kind: 'teamCredentialAdmission',
             requestingAccountId: grant.initiator.accountId,
@@ -1355,7 +1376,7 @@ async function admitTeamCredentialProviderBrokerRequestInTx(
             workerMachineId: grant.initiator.machineId,
             brokerMachineId: grant.target.machineId,
             deliveryMode: 'brokered',
-            executionRunId: null,
+            executionRunId,
         },
     });
     if (!usage.ok) return failure(
@@ -1363,13 +1384,15 @@ async function admitTeamCredentialProviderBrokerRequestInTx(
         usage.reasonCode === 'team_credential_usage_limit' ? usage.usageLimit : undefined,
     );
     if (!usage.created) return failure('duplicate_request');
-
     return {
         ok: true,
         resourceId: grant.resourceId,
         brokerMachineId: grant.target.machineId,
-        source,
-        operation: { kind: 'session', sessionId },
+        source: job.source,
+        operation: grant.consumer.kind === 'session'
+            ? { kind: 'session', sessionId: grant.consumer.sessionId }
+            : { kind: 'execution_run', executionRunId: grant.consumer.executionRunId },
         usageEventId: usage.usageEventId,
+        quotaVisible: job.quotaVisible,
     };
 }

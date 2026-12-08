@@ -1,68 +1,323 @@
+import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../reports/reportDigestActionV1.js';
+import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
+import { PROJECT_STARTER_ACTION_IDS_V1 } from './specs/projectStartersActionIdsV1.js';
+import { ORGANIZATION_POLICY_ACTION_IDS } from './specs/organizationPolicyActionIdsV1.js';
+export * from './specs/organizationPolicyActionIdsV1.js';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1 } from './actionIdsSimulatorV1.js';
+export * from './actionIdsSimulatorV1.js';
+import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
+export { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1, isComputerRecordingActionIdV1, type ComputerRecordingActionIdV1 } from './recordingActionIds.js';
+import { REGISTRY_ACTION_IDS_V1 } from '../registries/registryActionIdsV1.js';
+export { REGISTRY_SOURCE_DELETE_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
+import { BOT_TEMPLATE_ACTION_IDS_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
+import { INTERNAL_TASK_ACTION_IDS } from './internalTaskActionIdsV1.js';
+import { RPC_METHODS } from '../rpc/methods.js';
+import { PET_ACTION_IDS_V1 } from './actionIdsPetsV1.js';
+import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
+export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
+export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
+export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
+export const PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 = 'plugins.sessionHooks.install' as const;
+export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
+export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
+export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
+export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
+export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
+export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
+export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
+export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
+  publish: 'store.publish',
+  publishVersion: 'store.listing.publish_version',
+  updateMetadata: 'store.listing.update_metadata',
+  withdraw: 'store.withdraw',
+  use: 'store.use',
+  like: 'store.listing.like',
+  follow: 'store.creator.follow',
+  following: 'community.following.list',
+  report: 'store.listing.report',
+  appeal: 'store.listing.appeal',
+  reports: 'operator.community_index.reports.list',
+  restrict: 'operator.community_index.listing.restrict',
+  restore: 'operator.community_index.listing.restore',
+  dismiss: 'operator.community_index.report.dismiss',
+} as const;
+export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
+export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
+export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;
+export const MCP_APP_RESOURCE_READ_ACTION_ID_V1 = 'mcp.apps.resource.read' as const;
+export const MCP_APP_TOOL_CALL_ACTION_ID_V1 = 'mcp.apps.tool.call' as const;
+export const MCP_APP_ACTION_IDS_V1 = [MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1] as const;
+export const SESSION_TOOLS_ACTION_IDS_V1 = [
+  SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1,
+] as const;
+export const ACTION_INVOKE_ACTION_ID_V1 = 'action.invoke' as const;
+export const WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 = 'workflow.anomaly.backtest' as const;
+export const WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 = { pluginId: 'happier.analytics-views', localId: 'read-series' } as const;
+/** Both public invocation spellings retain the contributed Action's signed root. */
+export function isContributedActionRoot(actionId: string): boolean {
+  return actionId === ACTION_INVOKE_ACTION_ID_V1 || parseQualifiedPluginActionId(actionId) !== null;
+}
+export const PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 = 'projects.service.relocate' as const;
+export const LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 = 'localServices.publicPreview.revoke' as const;
+export const SESSION_SUBAGENTS_LIST_ACTION_ID = 'sessions.subagents.list' as const;
+export const PLANS_RESET_REDEEM_ACTION_ID = 'plans.reset.redeem' as const;
+export const SIDE_QUESTION_PROMOTE_ACTION_ID = 'side_question.promote' as const;
+export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as const;
+export const SESSION_SUBAGENTS_GET_ACTION_ID = 'sessions.subagents.get' as const;
+export const REVIEW_START_ACTION_ID_V1 = 'review.start' as const;
+export const REVIEW_PREPARE_ROUND_ACTION_ID_V1 = 'review.prepare_round' as const;
+export const REVIEW_SETTLE_ROUND_ACTION_ID_V1 = 'review.settle_round' as const;
+/** Public generic Run calls for this effect enter the canonical Review Action. */
+export function isReviewNewRoundRunActionV1(actionId: string, runActionId: unknown): boolean {
+  return actionId === 'execution.run.action' && runActionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+}
+/** Generic Run triage moves named Review comments through the hosting Account's comment port. */
+export function isReviewTriageRunActionV1(actionId: string, runActionId: unknown): boolean {
+  return actionId === 'execution.run.action' && runActionId === 'review.triage';
+}
+export const REVIEW_NEW_ROUND_ACTION_ID_V1 = 'review.new_round' as const;
+/** Review comparison preparation spends only its native capture and source-facts children. */
+export function isReviewScmPreparationEffectV1(rootActionId: string, effectActionId: string): boolean {
+  return effectActionId === 'scm.diffSummary.capture'
+      && (rootActionId === REVIEW_START_ACTION_ID_V1 || rootActionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1
+        || rootActionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
+    || (rootActionId === REVIEW_START_ACTION_ID_V1 || rootActionId === REVIEW_NEW_ROUND_ACTION_ID_V1)
+      && effectActionId === 'scm.status.snapshot';
+}
+/** These roots persist Review round records through the existing Artifact writer. */
+export function isReviewRecordWriteActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
+    || actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 || actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
+}
+/** Both actions admit a child reviewer Run from a retained occurrence. */
+export function isReviewRunStartActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === 'review.follow_up';
+}
+/** Review roots that admit or continue an Agent Run using the requester's preparation reads. */
+export function isReviewAgentRunActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_START_ACTION_ID_V1 || isReviewRunStartActionIdV1(actionId)
+    || actionId === 'review.walkthrough' || actionId === 'review.explain_findings';
+}
+/** Inventory roots that observe the selected Machine's Agent prerequisites. */
+export function isMachineAgentInventoryReadActionIdV1(actionId: string): boolean {
+  return actionId === 'machines.agents.list' || actionId === 'review.engines.list';
+}
+export const MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 = 'machines.agents.install.list' as const;
+const LIVE_AGENT_INVENTORY_ACTION_IDS_V1 = ['agents.models.list', 'agents.config_options.list'] as const;
+export function isLiveAgentInventoryActionIdV1(actionId: string): boolean {
+  return LIVE_AGENT_INVENTORY_ACTION_IDS_V1.some(id => id === actionId);
+}
+/** These start surfaces only offer read-only execution. */
+export function isReadOnlyExecutionRunStartActionIdV1(actionId: string): boolean {
+  return actionId === 'review.start' || actionId === 'subagents.plan.start';
+}
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
+export { REVIEW_HUMAN_ACTION_IDS_V1, isReviewHumanActionIdV1, type ReviewHumanActionIdV1 } from './actionIdsReviewHumanV1.js';
+
+export const PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 = 'projects.sessionDefaults.get' as const;
+/** Public defaults layers read while preparing one admitted creation selection. */
+export function isProjectSessionDefaultsPreparationReadActionIdV1(actionId: string): boolean {
+  return actionId === 'projects.sources.read' || actionId === 'teams.get' || actionId === 'home.governance.get';
+}
+/** The Account spawn preparation may read only Home's public defaults projection. */
+export function isSessionSpawnHomeDefaultsReadEffectV1(rootActionId: string, effectActionId: string): boolean {
+  return rootActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && effectActionId === 'home.governance.get';
+}
+export const SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 = 'session.permission_mode.set' as const;
+export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const;
+export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
+export const SESSION_TASKS_SET_ACTION_ID_V1 = 'session.tasks.set' as const;
+export const EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1 = 'sessions.external.candidates.list' as const;
+export const EXTERNAL_SESSION_CANDIDATE_DELETE_ACTION_ID_V1 = 'sessions.external.candidate.delete' as const;
+export const SCM_REMOTE_PUSH_ACTION_ID_V1 = 'scm.remote.push' as const;
+export const SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 = 'scm.pullRequest.openOrReuse' as const;
+/** Native publication results whose reported facts can be read by Prepare. */
+export function isScmPublicationActionIdV1(actionId: string): actionId is
+  typeof SCM_REMOTE_PUSH_ACTION_ID_V1 | typeof SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 {
+  return actionId === SCM_REMOTE_PUSH_ACTION_ID_V1 || actionId === SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1;
+}
+export const APPROVAL_REQUEST_LIST_ACTION_ID_V1 = 'approval.request.list' as const;
+export const APPROVAL_REQUEST_GET_ACTION_ID_V1 = 'approval.request.get' as const;
+export const APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 = 'approval.request.decide' as const;
+export function isApprovalRequestObservationActionIdV1(actionId: string): actionId is
+  typeof APPROVAL_REQUEST_LIST_ACTION_ID_V1 | typeof APPROVAL_REQUEST_GET_ACTION_ID_V1 {
+  return actionId === APPROVAL_REQUEST_LIST_ACTION_ID_V1 || actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1;
+}
+export { INBOX_GET_ACTION_ID_V1 } from './appShellActionIdsV1.js';
+
+export const SESSION_RUNTIME_REFRESH_ACTION_ID_V1 = 'session.runtime.refresh' as const;
+export const SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 = 'session.connected_services_auth.set' as const;
+export const SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 = 'session.config_option.set' as const;
+export const SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 = 'session.target.primary.set' as const;
+export const ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 = 'action.options.resolve' as const;
+
+/** Workspace preparation must finish before its containing finite Action can transform its result. */
+export function isScmReviewWorkspaceMaterializationActionIdV1(actionId: string): actionId is 'scm.reviewWorkspace.materializePrepared' {
+  return actionId === 'scm.reviewWorkspace.materializePrepared';
+}
+
+/** Native Actions whose input stays with the plugin invocation through approval and settlement. */
+export function isPluginRetainedInputActionIdV1(actionId: string): boolean {
+  return actionId === 'automation.event.source.status.report'
+    || actionId === 'discussion.post' || actionId === 'discussion.reply'
+    || actionId === 'automation.event.admit';
+}
+
+export const MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 = 'machines.add.local.cancel' as const;
+export const MACHINE_LIST_ACTION_ID_V1 = 'machines.list' as const;
+export const MACHINE_DETAIL_ACTION_ID_V1 = 'machines.detail' as const;
+export const SESSION_SPAWN_NEW_ACTION_ID_V1 = 'session.spawn_new' as const;
+/** A verified new-Session invocation is accepted input before the Session exists. */
+export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeof SESSION_SPAWN_NEW_ACTION_ID_V1 {
+  return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+}
+export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
+export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
+export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
+export const SESSION_INPUT_HANDOFF_ACTION_ID_V1 = 'session.input.handoff' as const;
+export const SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 = 'session.access.context.set' as const;
+export const SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1 = 'session.public_link.create' as const;
+/** Apply delivers the selected findings through the ordinary Session message owner. */
+export function isReviewApplySessionMessageEffectV1(rootActionId: string, effectActionId: string): boolean {
+  return rootActionId === 'review.apply' && effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
+}
+export const SESSION_COMPACT_ACTION_ID_V1 = 'session.compact' as const;
+export const SESSION_TURN_CANCEL_ACTION_ID_V1 = 'session.turn.cancel' as const;
+import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from './sessionWorkspaceReturnActionIdsV1.js';
+export { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, isSessionWorkspaceReturnActionIdV1 } from './sessionWorkspaceReturnActionIdsV1.js';
+
+/** Native Service Stop consumes only its exact handle; Ask stays with the original Account. */
+export function isLocalServiceStopActionIdV1(actionId: unknown): actionId is 'localServices.actions.stopManaged' {
+  return actionId === 'localServices.actions.stopManaged';
+}
+
+/** Preserve private host invocation facts on same-Account delivery. */
+export function requiresOriginalAccountInvocationMachineProofV1(actionId: string): boolean {
+  return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+    || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1;
+}
+
+/** Exact controller lifecycle effects that retain their original requester through Ask. */
+export const WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS = {
+  'workspace.sync.relationship.disable': RPC_METHODS.DAEMON_WORKSPACE_SYNC_PAUSE,
+  'workspace.sync.relationship.enable': RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME,
+  'workspace.sync.relationship.flush': RPC_METHODS.DAEMON_WORKSPACE_SYNC_FLUSH,
+  'workspace.sync.relationship.terminate': RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE,
+  'projects.worker.copy.retire': 'projects.worker.copy.retire',
+} as const;
+export function isWorkspaceSyncRelationshipControlActionId(actionId: string): actionId is keyof typeof WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS {
+  return Object.hasOwn(WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, actionId);
+}
+
+
+/** Actions that exercise the separately granted approval-decision authority. */
+/**
+ * Project Actions that run at the Account over its private Project rows (list, read, mutate). One list for every
+ * consumer that binds such an Action to the Project row transport (the server's external-execution admission).
+ */
+export const PROJECT_ACCOUNT_ROW_ACTION_IDS_V1 = ['projects.list', 'projects.workspace.update', 'projects.workspace.forget',
+    'projects.context.update', 'projects.organization.update', PROJECT_SETUP_SET_ACTION_ID_V1, 'projects.visibility.set', 'projects.services.pin', PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1] as const;
+export function isProjectAccountRowActionIdV1(actionId: string): actionId is (typeof PROJECT_ACCOUNT_ROW_ACTION_IDS_V1)[number] {
+    return (PROJECT_ACCOUNT_ROW_ACTION_IDS_V1 as readonly string[]).includes(actionId);
+}
+export const DECISION_ACTION_IDS = ['approval.request.decide', 'session.permission.respond'] as const;
+import { BROWSER_EXTENSION_ACTION_IDS, BROWSER_PROFILE_ACTION_IDS, BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS } from './actionIdsBrowser.js';
+export {
+  BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS,
+  isBrowserExtensionActionIdV1, isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1,
+  BROWSER_PROFILE_ACTION_IDS, BROWSER_PROFILE_MUTATION_ACTION_IDS, isBrowserProfileActionIdV1,
+  BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS, isBrowserDiagnosticsInteractionActionIdV1,
+} from './actionIdsBrowser.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { CODE_INTELLIGENCE_ACTION_IDS } from './codeIntelligenceActionFamily.js';
-import { z } from 'zod/mini';
-import { MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS } from './specs/machineConnectionActionIdsV1.js';
+import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_SUGGESTION_ACTION_IDS_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { CODE_INTELLIGENCE_ACTION_IDS } from './codeIntelligenceActionIdsV1.js';
+import { z } from '../zodRuntimePolicy.js';
+import { isProjectWorkspaceSyncOpenActionV1 } from './projectActionIdsV1.js';
+import { HOME_CLIENT_SELECTION_ACTION_IDS, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_MANAGED_INSTALLATION_ACTION_IDS, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS } from './specs/localDaemonServiceActionIdsV1.js';
-import { USAGE_ACTION_IDS, USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
-import { MACHINE_ACCESS_ACTION_IDS, MACHINE_WORK_SUMMARY_ACTION_IDS } from './specs/machine/accessActionIdsV1.js';
+import { USAGE_ACTION_IDS, USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
+import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_WORK_SUMMARY_ACTION_IDS } from './specs/machine/accessActionIdsV1.js';
 import { MACHINE_VITALS_ACTION_IDS } from './specs/machineVitalsActionIdsV1.js';
+import { MACHINE_SCHEDULED_ACTION_IDS } from '../machines/scheduled/actionIdsV1.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
 import { MACHINE_STORAGE_ACTION_IDS } from './specs/storageActionIdsV1.js';
 import { MACHINE_RESOURCES_ACTION_IDS } from './specs/machineResourcesActionIdsV1.js';
+import { MACHINE_ROLES_ACTION_IDS } from './specs/machineRolesActionIdsV1.js';
+import { MACHINE_ISOLATION_ACTION_IDS } from './specs/machineIsolationActionIdsV1.js';
+import { MACHINE_SERVICE_ACTION_IDS } from '../local/services/actionIdsV1.js';
+import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
+import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from './specs/machine/agentIsolationActionIdsV1.js';
+import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '../machines/adminAccessActionIdsV1.js';
+import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '../machines/reachability/actionIdsV1.js';
 import { MACHINE_GUARD_ACTION_IDS } from '../machines/guard/actionIdsV1.js';
 import { MACHINE_TERMINAL_ACTION_IDS } from './specs/machineTerminalActionIdsV1.js';
-import { SCOPE_ACTION_IDS } from './scopeActionFamily.js';
-import { DIAGNOSTICS_ACTION_IDS } from './diagnosticsActionFamily.js';
+import { SCOPE_ACTION_IDS } from './scopeActionIdsV1.js';
+import { DIAGNOSTICS_ACTION_IDS } from './diagnosticsActionIdsV1.js';
 import { ROLE_ACTION_IDS_V1 } from '../prompts/roles/roleActionIdsV1.js';
 import { WORK_BOARD_ACTION_IDS_V1 } from '../boards/actionIdsV1.js';
-import { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionFamily.js';
+import { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 import { PROJECT_SOURCE_ACTION_IDS_V1 } from './specs/projectSourcesActionIdsV1.js';
+export { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 
-import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
+import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionIdsV1.js';
 import { HOME_IDENTITY_ACTION_IDS_V1 } from '../teams/identity/actionIds.js';
-import { PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1 } from '../plugins/settingsAdministration.js';
-import { PLUGIN_WEBHOOK_ACTION_IDS_V1 } from '../plugins/webhooks/endpointV1.js';
-import { PLUGIN_EXECUTION_ORIGIN_ACTION_IDS } from './pluginExecutionOriginActionFamily.js';
-import { NPM_REGISTRY_PROFILE_ACTION_IDS_V1 } from './npmRegistryProfileActionIds.js';
+import { PLUGIN_SETTINGS_ADMINISTRATION_ACTION_IDS_V1 } from '../plugins/settingsAdministrationActionIdsV1.js';
+import { PLUGIN_WEBHOOK_ACTION_IDS_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
+import { PLUGIN_EXECUTION_ORIGIN_ACTION_IDS } from './pluginExecutionOriginActionIdsV1.js';
+import { NPM_REGISTRY_PROFILE_ACTION_IDS_V1 } from './npmRegistryProfileIdsV1.js';
 import { PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS } from './pluginAccountAdministrationActionIds.js';
-import { SESSION_BOARD_ACTION_IDS_V1 } from '../sessions/board/actionIds.js';
-import { DISCUSSION_ACTION_IDS_V1 } from '../discussions/actionIds.js';
-import { SESSION_READ_STATE_ACTION_IDS_V1 } from '../sessions/readState/actionIds.js';
-import { SESSION_ATTENTION_SET_ACTION_ID } from '../sessions/organization/attentionAction.js';
-import { MACHINE_POOL_ACTION_IDS_V1 } from '../machines/pools/actionsV1.js';
-import { MANAGED_MACHINE_ACTION_IDS_V1 } from '../machines/managed/actionIdsV1.js';
+import { SESSION_BOARD_ACTION_IDS_V1 } from '../sessions/board/idsV1.js';
+import { DISCUSSION_ACTION_IDS_V1 } from '../discussions/idsV1.js';
+import { SESSION_READ_STATE_ACTION_IDS_V1 } from '../sessions/readState/idsV1.js';
+import { SESSION_ATTENTION_SET_ACTION_ID } from '../sessions/organization/attentionActionIdsV1.js';
+import { MACHINE_POOL_ACTION_IDS_V1 } from '../machines/pools/actionIdsV1.js';
+import { MANAGED_MACHINE_ACTION_IDS_V1, MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1 } from '../machines/managed/actionIdsV1.js';
+
+/** Cross-domain Setup continuation; the managed leaf never imports the Action catalog. */
+export function getManagedBoundSetupReportActionIdsV1() {
+  return [...MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1, SESSION_SPAWN_NEW_ACTION_ID_V1] as const;
+}
 import { MACHINE_PRESET_ACTION_IDS_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { PROJECT_WORKER_ACTION_IDS_V1 } from './specs/projectWorkersActionIdsV1.js';
 import { ACTION_OPERATION_ACTION_IDS_V1 } from './operations/actionIdsV1.js';
-import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
-import { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from '../identity/githubApps.js';
-import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from '../identity/providers.js';
-import { EPHEMERAL_RUNNER_ACTION_IDS_V1 } from '../ephemeralRunner/actionIdsV1.js';
-import { AUTOMATION_OCCURRENCE_ACTION_IDS } from '../automations/occurrenceActionIds.js';
+import { TEAM_ACTION_IDS_V1 } from '../teams/actionIdsV1.js';
+import { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from '../identity/githubAppsActionIdsV1.js';
+import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from '../identity/providersActionIdsV1.js';
+import { EPHEMERAL_RUNNER_ACTION_IDS_V1 } from '../ephemeralRunner/idsV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
-import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from '../account/settings/personalSavedSecretActionsV1.js';
-import { ARTIFACT_ACCESS_ACTION_IDS_V1 } from '../artifacts/artifactAccessV1.js';
+import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
+import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from '../account/settings/personalSavedSecretActionIdsV1.js';
+import { ARTIFACT_ACCESS_ACTION_IDS_V1 } from '../artifacts/artifactAccessActionIdsV1.js';
 import { ARTIFACT_ACTION_IDS_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1 } from '../growth/actionIdsSocialPostsV1.js';
+export { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1, isSocialScheduledPostActionIdV1 } from '../growth/actionIdsSocialPostsV1.js';
 import { DOC_COLLABORATION_ACTION_IDS_V1 } from '../artifacts/artifactCollaborationActionIdsV1.js';
-import { WORKSPACE_ACTION_IDS } from './workspaceActionFamily.js';
+import { WORKSPACE_ACTION_IDS } from './workspaceActionIdsV1.js';
 import { PROJECT_ACTION_IDS_V1 } from './projectActionIdsV1.js';
-import { PROJECT_DEFINITION_ACTION_IDS } from './projectDefinitionActionFamily.js';
+import { PROJECT_READINESS_ACTION_IDS_V1 } from './projectReadinessActionIdsV1.js';
+import { PROJECT_DEFINITION_ACTION_IDS } from './projectDefinitionActionIdsV1.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 } from '../connect/configurationActionIdsV1.js';
-import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from './settingsDeclarationActionFamily.js';
+import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from './settingsDeclarationActionIdsV1.js';
 import { ACTION_POLICY_ACTION_IDS } from './actionPolicyActionIds.js';
-import { APP_SHELL_ACTION_IDS } from './appShellActionFamily.js';
-import { SESSION_TERMINAL_ACTION_IDS } from './sessionTerminalActionFamily.js';
-import { SESSION_AGENT_TRANSITION_ACTION_IDS } from './sessionAgentTransitionActionFamily.js';
-import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
-import { APP_UPDATE_ACTION_IDS } from './appUpdateActionFamily.js';
+import { APP_SHELL_ACTION_IDS } from './appShellActionIdsV1.js';
+import { SESSION_TERMINAL_ACTION_IDS } from './sessionTerminalActionIdsV1.js';
+import { SESSION_AGENT_TRANSITION_ACTION_IDS } from './sessionAgentTransitionActionIdsV1.js';
+import { NOTIFICATION_CONFIGURATION_ACTION_IDS, NOTIFICATION_NOTIFY_ME_ACTION_ID } from './notificationConfigurationActionIds.js';
+import { APP_UPDATE_ACTION_IDS } from './appUpdateActionIdsV1.js';
 import { BUG_REPORT_SUBMISSION_ACTION_IDS } from './specs/bugReportActionIdsV1.js';
-import { UPDATES_ACTION_IDS } from './updatesActionFamily.js';
-import { CLIPBOARD_ACTION_IDS } from './clipboardActionFamily.js';
-import { WIDGET_INSTANCE_ACTION_IDS_V1 } from '../widgets/actionIdsV1.js';
-import { WIDGET_DEFINITION_ACTION_IDS_V1 } from '../widgets/definitionActionIdsV1.js';
-import { WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1 } from '../widgets/fragmentActionIdsV1.js';
+import { UPDATES_ACTION_IDS } from './updatesActionIdsV1.js';
+import { THEME_ACTION_ID_LIST } from './themeActionIdsV1.js';
+import { CLIPBOARD_ACTION_IDS } from './clipboardActionIdsV1.js';
+import { SCREEN_CAPTURE_ACTION_IDS } from './screenCaptureActionIds.js';
+import { EXTERNAL_LINK_ACTION_IDS } from './externalLinkActionIdsV1.js';
+import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_INSTANCE_ACTION_IDS_V1, WIDGET_ITEM_LIST_ACTION_ID_V1 } from '../widgets/instanceIdsV1.js';
+import { WIDGET_DEFINITION_ACTION_IDS_V1 } from '../widgets/definitionIdsV1.js';
+import { WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1 } from '../widgets/fragmentIdsV1.js';
 import { WORKFLOW_EFFECT_ACTION_IDS_V1 } from '../workflows/workflowEffectActionIdsV1.js';
-import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
+import { FILESYSTEM_ACTION_IDS } from './filesystemActionIdsV1.js';
 import { PROFILE_ACTION_IDS_V1 } from '../profiles/profileActionIdsV1.js';
 import { MCP_SERVER_ACTION_IDS_V1 } from '../mcp/servers/serverActionIdsV1.js';
 import { CAPABILITY_RULES_ACTION_IDS_V1 } from './capabilityRulesActionIdsV1.js';
@@ -71,26 +326,72 @@ import { SKILL_ACTION_IDS_V1 } from '../prompts/library/skills/skillActionIdsV1.
 import { PROVIDER_ACTION_IDS_V1 } from '../providers/providerActionIdsV1.js';
 import { REMOTE_HOST_ACTION_IDS_V1 } from '../remoteHosts/remoteHostActionIdsV1.js';
 import { HOME_RUNTIME_ACTION_IDS_V1 } from '../home/runtime/actionIdsV1.js';
-import { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionFamily.js';
+import { ACCOUNT_LIFECYCLE_ACTION_IDS } from './accountLifecycleActionIdsV1.js';
+export { ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { ARTIFACT_FOLDER_ACTION_IDS_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
-import { USAGE_SOURCE_ACTION_IDS } from '../usage/usageSources.js';
+import { USAGE_SOURCE_ACTION_IDS } from '../usage/usageSourcesActionIdsV1.js';
 import { WORKFLOW_AUTHORING_ACTION_IDS } from './workflowAuthoringActionIds.js';
 import { PROMPT_INVOCATION_ACTION_IDS } from './promptInvocationActionIds.js';
 import { PUBLIC_PROFILE_ACTION_IDS_V1 } from '../account/publicProfileActionIds.js';
+import { AUTOMATION_OCCURRENCE_ACTION_IDS } from '../automations/occurrenceActionIds.js';
 
+export const WORKFLOW_RUN_START_ACTION_ID_V1 = 'workflow.run.start';
+export const WORKFLOW_RUN_GET_ACTION_ID_V1 = 'workflow.run.get';
+export const WORKFLOW_RUN_RESUME_ACTION_ID_V1 = 'workflow.run.resume';
+export const WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 = 'workflow.run.invocations.retry';
+export const EXTERNAL_SESSION_STATUS_GET_ACTION_ID = 'sessions.external.status.get';
+export const EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID = 'sessions.external.takeover.start';
+export const EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID = 'sessions.external.backgroundFollow.set';
+export const EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID = 'sessions.external.transcript.page';
+export const EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID = 'sessions.external.transcript.readAfter';
+
+export const WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 = 'workflow.activity.list';
+
+export const WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 = 'workflow.subjects.list';
+export const WORKFLOW_VALIDATE_ACTION_ID_V1 = 'workflow.validate' as const;
+export const WORKFLOW_RUN_CANCEL_ACTION_ID_V1 = 'workflow.run.cancel' as const;
+export const WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 = 'workflow.definition.list' as const;
+export const WORKFLOW_DEFINITION_GET_ACTION_ID_V1 = 'workflow.definition.get' as const;
+export const WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 = 'workflow.definition.update' as const;
 export const WORKFLOW_ACTION_IDS_V1 = [
-  'workflow.validate', 'workflow.run.start', 'workflow.run.list', 'workflow.run.summaries', 'workflow.run.get', 'workflow.run.wait',
-  'workflow.run.pause', 'workflow.run.resume', 'workflow.run.cancel', 'workflow.run.invocations.list',
-  'workflow.run.invocations.get', 'workflow.run.invocations.retry', 'workflow.run.delete',
+  WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1,
+  WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', 'workflow.run.summaries', WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
+  'workflow.run.read_state.set',
+  'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
+  'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
-  'workflow.definition.list', 'workflow.definition.get', 'workflow.definition.create',
-  'workflow.definition.update', 'workflow.definition.edit', 'workflow.definition.delete',
+  WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, 'workflow.definition.create',
+  WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, 'workflow.definition.edit', 'workflow.definition.delete',
   'workflow.definition.import', 'workflow.definition.export', 'workflow.definition.capture',
   'workflow.trigger.list', 'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',
   'workflow.trigger.run_now',
-  'session.trigger.list', 'session.trigger.add', 'session.trigger.update', 'session.trigger.remove',
 ] as const;
 export type WorkflowActionIdV1 = typeof WORKFLOW_ACTION_IDS_V1[number];
+/** Effect classifications shared by Workflow specs and catalog consumers. */
+export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
+  'workflow.run.delete', 'workflow.definition.delete', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1,
+  'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',
+  'workflow.trigger.run_now',
+]);
+export const WORKFLOW_READ_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
+  'workflow.validate', WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', 'workflow.run.summaries', WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
+  'workflow.run.invocations.list', 'workflow.run.invocations.get',
+  WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, 'workflow.definition.import', 'workflow.definition.export', 'workflow.definition.capture',
+  WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1, 'workflow.trigger.list',
+]);
+export function isWorkflowProjectTrustReadActionIdV1(actionId: string): boolean {
+  return actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || actionId === WORKFLOW_VALIDATE_ACTION_ID_V1
+    || actionId === WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 || actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1
+    || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1;
+}
+/** Run-family classification; the Action catalog separately owns availability. */
+export function isWorkflowRunActionIdV1(actionId: string): boolean {
+  return actionId.startsWith('workflow.run.');
+}
+/** This read does not compose or control a Run and is safe in an ordinary Action leaf. */
+export function isWorkflowRunSummaryActionIdV1(actionId: string): actionId is 'workflow.run.summaries' {
+  return actionId === 'workflow.run.summaries';
+}
 export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTION_IDS_V1));
 
 /**
@@ -101,6 +402,7 @@ export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTI
 export const PLUGIN_DEV_LOOP_ACTION_IDS_V1 = [
   'plugins.scaffold',
   'plugins.install',
+  'plugins.git.preview',
   'plugins.uninstall',
   'plugins.enable',
   'plugins.disable',
@@ -113,11 +415,16 @@ export const PLUGIN_DEV_LOOP_ACTION_IDS_V1 = [
   'plugins.dev.typecheck',
   'plugins.dev.build',
   'plugins.dev.test',
+  'plugins.dev.publication.inspect',
+  'plugins.dev.publication.prepare',
+  'plugins.dev.publish',
+  'plugins.dev.publication.status',
   'plugins.doctor',
   'plugins.pack',
   'plugins.reload',
   'plugins.list',
   'plugins.change.status',
+  'plugins.logs.read',
 ] as const;
 export type PluginDevLoopActionIdV1 = typeof PLUGIN_DEV_LOOP_ACTION_IDS_V1[number];
 
@@ -128,15 +435,75 @@ export function isPluginDevLoopActionIdV1(value: string): value is PluginDevLoop
 // B8 closure note:
 // Action ids remain protocol-owned and closed in this wave.
 // Plugin/runtime unification must not imply plugin-defined action-id authoring parity yet.
+export const SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1 = 'session.organization.pin.set' as const;
+export const SESSION_ORGANIZATION_APPEARANCE_ACTION_IDS = ['session.organization.appearance.set', 'projects.organization.color.set'] as const;
+export type SessionOrganizationAppearanceActionId = typeof SESSION_ORGANIZATION_APPEARANCE_ACTION_IDS[number];
+export function isSessionOrganizationAppearanceActionId(value: string): value is SessionOrganizationAppearanceActionId {
+  return (SESSION_ORGANIZATION_APPEARANCE_ACTION_IDS as readonly string[]).includes(value);
+}
+export const ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 = 'account.devices.approve' as const;
+export const ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 = 'account.terminals.approve' as const;
+export const ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 = 'account.apiTokens.create' as const;
+export const ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1 = 'account.apiTokens.update' as const;
+export function isAccountApiTokenLabelActionIdV1(actionId: string): boolean {
+  return actionId === ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 || actionId === ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1;
+}
+export const ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 = 'account.signIns.list' as const;
+export const ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 = 'account.signIns.revoke' as const;
+export const ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 = 'account.signIns.revokeLegacy' as const;
+export const ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1 = 'account.apiTokens.list' as const;
+
+/** Explicit Session controls use the Account App, without a mounted Session view. */
+export function isSessionClientControlActionId(value: string): boolean {
+  return value === SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 || value === 'session.target.tracked.set';
+}
+
+/** Ordered host Actions promoted in the Workflow step picker. */
+export const WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1: readonly string[] = [NOTIFICATION_NOTIFY_ME_ACTION_ID, 'review.start'];
+
+/** Comment mutations that persist a Review comment event. */
+export const REVIEW_COMMENT_CREATE_ACTION_ID_V1 = 'reviews.comments.create' as const;
+export const REVIEW_COMMENT_MUTATION_ACTION_IDS_V1 = Object.freeze([
+  REVIEW_COMMENT_CREATE_ACTION_ID_V1,
+  'reviews.comments.transition',
+  'reviews.comments.edit',
+  'reviews.comments.reply',
+  'reviews.comments.redact',
+  'reviews.comments.setDisposition',
+  'reviews.comments.attachEvidence',
+  'reviews.comments.bulkTransition',
+] as const);
+const otherReviewCommentMutationActionIds = REVIEW_COMMENT_MUTATION_ACTION_IDS_V1.filter(id => id !== REVIEW_COMMENT_CREATE_ACTION_ID_V1);
+
+export const CURRENT_UI_CONTEXT_READ_ACTION_ID = 'ui.current_context.read' as const;
+export const CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID = 'ui.current_context.command.invoke' as const;
+
+export function isCurrentUiContextActionId(actionId: string): actionId is
+  typeof CURRENT_UI_CONTEXT_READ_ACTION_ID | typeof CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID {
+  return actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID;
+}
+
+export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
+  waitResumeEnable: 'session.usageLimit.waitResume.enable',
+  waitResumeCancel: 'session.usageLimit.waitResume.cancel',
+  checkNow: 'session.usageLimit.checkNow',
+  consumeResetCredit: 'session.usageLimit.consumeResetCredit',
+} as const);
+
 export const ACTION_ID_FAMILIES_V1 = Object.freeze({
+  plugin_collection_sharing: PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1,
+  deployments: DEPLOYMENT_ACTION_IDS_V1,
+  deployment_suggestions: DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
   registries: REGISTRY_ACTION_IDS_V1,
   personal_saved_secrets: PERSONAL_SAVED_SECRET_ACTION_IDS_V1,
+  secret_requests: [SECRET_REQUEST_ACTION_ID_V1],
   plugin_execution_origin: PLUGIN_EXECUTION_ORIGIN_ACTION_IDS,
   npm_registry_profiles: NPM_REGISTRY_PROFILE_ACTION_IDS_V1,
   plugin_account_administration: PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS,
-  usage: [...USAGE_ACTION_IDS, ...USAGE_COACH_ACTION_IDS],
-  project_sources: PROJECT_SOURCE_ACTION_IDS_V1,
+  usage: [...USAGE_ACTION_IDS, ...USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1],
+  project_sources: [...PROJECT_SOURCE_ACTION_IDS_V1, ...PROJECT_STARTER_ACTION_IDS_V1],
   project_execution: PROJECT_ACTION_IDS_V1,
+  project_readiness: PROJECT_READINESS_ACTION_IDS_V1,
   project_definitions: PROJECT_DEFINITION_ACTION_IDS,
   observation: ['wait'],
   account_profile: ['account.profile.get', 'account.name.set', 'account.username.set', 'account.username.check', 'account.username.release', ...PUBLIC_PROFILE_ACTION_IDS_V1],
@@ -147,11 +514,38 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   session_terminals: SESSION_TERMINAL_ACTION_IDS,
   session_agent_transition: SESSION_AGENT_TRANSITION_ACTION_IDS,
   workspace_layout: WORKSPACE_ACTION_IDS,
-  session_organization_move: ['session.organization.move', 'session.organization.pin.set'],
+  plans: [
+    'account.plan.get',
+    PLANS_RESET_REDEEM_ACTION_ID,
+    ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
+    ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+    HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+    'billing.checkout.open',
+    'billing.manage.open',
+    'billing.restore',
+    'billing.refresh',
+    'supporter.code.apply',
+    'supporter.profile.get',
+    'supporter.profile.update',
+    'supporter.credits.list',
+    'supporter.ring.set',
+    'supporter.github.link',
+    'supporter.ask.close',
+    'github.star.status',
+    'github.star',
+    'app.icon.list',
+    'app.icon.set',
+    'session.retention.leaving.list',
+    'session.retention.leaving.dismiss',
+    'session.retention.summary.get',
+    'session.export',
+  ],
+  session_organization_move: ['session.organization.move', SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1, ...SESSION_ORGANIZATION_APPEARANCE_ACTION_IDS],
   composer_ingress: ['composer.transaction.apply', 'composer.attachments.pick', 'repository.upload.pick'],
+  media_annotation: ['media.annotation.read', 'media.annotation.apply'],
   list_reorder: ['session.pending.reorder', 'tasks.internal.reorder'],
   todo_session_link: ['tasks.internal.session.link'],
-  internal_tasks: ['tasks.internal.list', 'tasks.internal.create', 'tasks.internal.edit', 'tasks.internal.transition'],
+  internal_tasks: INTERNAL_TASK_ACTION_IDS,
   workspace_file_search: ['workspace.files.search', 'workspace.files.replace.preview', 'workspace.files.replace'],
   code_intelligence: CODE_INTELLIGENCE_ACTION_IDS,
   workflow_event_catalog: ['workflow.events.list'],
@@ -165,8 +559,10 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   roles: ROLE_ACTION_IDS_V1,
   launch_profiles: ['launch_profiles.publish', ...PROFILE_ACTION_IDS_V1],
   mcp_servers: MCP_SERVER_ACTION_IDS_V1,
+  mcp_apps: MCP_APP_ACTION_IDS_V1,
   capability_rules: CAPABILITY_RULES_ACTION_IDS_V1,
   session_capabilities: SESSION_CAPABILITIES_ACTION_IDS_V1,
+  session_tools: SESSION_TOOLS_ACTION_IDS_V1,
   skills: SKILL_ACTION_IDS_V1,
   providers: PROVIDER_ACTION_IDS_V1,
   model_preferences: ['models.favorite.set'],
@@ -178,40 +574,58 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'action.spec.search',
     'action.spec.get',
     'action.options.resolve',
-    'action.invoke',
+    ACTION_INVOKE_ACTION_ID_V1,
   ],
   workflows: WORKFLOW_ACTION_IDS_V1,
   workflow_effects: WORKFLOW_EFFECT_ACTION_IDS_V1,
   workflow_authoring: WORKFLOW_AUTHORING_ACTION_IDS,
-  workflow_diagnostics: ['workflow.trigger.test', 'workflow.starters.list', 'workflow.starters.resolve'],
-  session_authoring: ['session.authoring.open'],
+  workflow_diagnostics: ['workflow.trigger.test', 'workflow.starters.list', 'workflow.starters.resolve', WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1],
+  session_authoring: ['session.authoring.open', SESSION_INPUT_HANDOFF_ACTION_ID_V1],
   artifact_access: ARTIFACT_ACCESS_ACTION_IDS_V1,
   artifacts: ARTIFACT_ACTION_IDS_V1,
+  growth_social_posts: SOCIAL_SCHEDULED_POST_ACTION_IDS_V1,
+  bot_templates: BOT_TEMPLATE_ACTION_IDS_V1,
   doc_collaboration: DOC_COLLABORATION_ACTION_IDS_V1,
   settings_declarations: [...SETTINGS_DECLARATION_ACTION_IDS_V1, ...ACTION_POLICY_ACTION_IDS],
   app_shell: APP_SHELL_ACTION_IDS,
-  notifications: ['notifications.notify_me'],
+  notifications: [NOTIFICATION_NOTIFY_ME_ACTION_ID],
+  reports: [REPORTS_BOARD_DIGEST_ACTION_ID_V1],
   notification_configuration: NOTIFICATION_CONFIGURATION_ACTION_IDS,
   app_updates: APP_UPDATE_ACTION_IDS,
   updates: UPDATES_ACTION_IDS,
+  themes: THEME_ACTION_ID_LIST,
   clipboard: CLIPBOARD_ACTION_IDS,
+  client_files: ['files.save'],
+  desktop_windows: ['desktop.windows.open'],
+  desktop_shell: ['desktop.displays.list', 'desktop.notch.set'],
+  screen_capture_delivery: SCREEN_CAPTURE_ACTION_IDS,
+  external_links: EXTERNAL_LINK_ACTION_IDS,
   home_hub_layout: ['home.hub.layout.get', 'home.hub.layout.update', 'home.reachNudge.dismiss'],
   machine_agent_install: [
     'machines.agents.install',
     'machines.agents.uninstall',
     'machines.agents.install.status',
+    MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1,
     'machines.agents.install.cancel',
   ],
   machine_agent_sign_in: ['machines.agents.signIn.start', 'machines.agents.signIn.status', 'machines.agents.signIn.cancel', 'machines.agents.signIn.restart'],
-  machine_connection: ['homes.connect', 'homes.reconnect', 'machines.add.command', 'machines.pairing.create', ...MACHINE_PAGE_ACTION_IDS, ...MACHINE_TERMINAL_ACTION_IDS, ...MACHINE_ADD_SSH_ACTION_IDS],
-  local_daemon_services: LOCAL_DAEMON_SERVICE_ACTION_IDS,
+  machine_connection: ['homes.connect', 'homes.reconnect', ...HOME_CLIENT_SELECTION_ACTION_IDS, PERSONAL_HOME_CREATE_ACTION_ID_V1, 'machines.add.command', 'machines.add.local.start', MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1, 'machines.pairing.create', MACHINE_PAIRING_CANCEL_ACTION_ID_V1, ...MACHINE_PAGE_ACTION_IDS, MACHINE_ACTIVITY_LIST_ACTION_ID, ...MACHINE_TERMINAL_ACTION_IDS, ...MACHINE_ADD_SSH_ACTION_IDS, ...MACHINE_MANAGED_INSTALLATION_ACTION_IDS],
+  local_daemon_services: [...LOCAL_DAEMON_SERVICE_ACTION_IDS, ...MACHINE_SERVICE_ACTION_IDS],
   machine_access: MACHINE_ACCESS_ACTION_IDS,
   machine_work_summary: MACHINE_WORK_SUMMARY_ACTION_IDS,
   machine_vitals: MACHINE_VITALS_ACTION_IDS,
   machine_processes: MACHINE_PROCESSES_ACTION_IDS,
   machine_storage: MACHINE_STORAGE_ACTION_IDS,
   machine_resources: MACHINE_RESOURCES_ACTION_IDS,
+  machine_roles: MACHINE_ROLES_ACTION_IDS,
+  machine_isolation: MACHINE_ISOLATION_ACTION_IDS,
+  machine_agent_isolation: MACHINE_AGENT_ISOLATION_ACTION_IDS,
+  machine_admin_access: MACHINE_ADMIN_ACCESS_ACTION_IDS,
+  machine_reachability: MACHINE_REACHABILITY_ACTION_IDS_V1,
+  machine_scheduled: MACHINE_SCHEDULED_ACTION_IDS,
+  machine_reboot: MACHINE_REBOOT_ACTION_IDS,
   machine_guard: MACHINE_GUARD_ACTION_IDS,
+  organization_policy: ORGANIZATION_POLICY_ACTION_IDS,
   session_access: [
     'session.access.candidates.inspect',
     'session.access.principals.resolve',
@@ -219,18 +633,19 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.access.grants.list',
     'session.access.grant.set',
     'session.access.grant.remove',
-    'session.access.context.set',
+    SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1,
     'session.access.encryption.prepare',
     'session.access.encryption.reprepare',
     'session.access.layout.update',
     'session.responsibility.set',
     'session.responsibility.candidates.list',
     'session.public_link.get',
-    'session.public_link.create',
+    SESSION_PUBLIC_LINK_CREATE_ACTION_ID_V1,
     'session.public_link.remove',
   ],
   session_lifecycle: [
-    'session.open',
+    ...SESSION_WORKSPACE_RETURN_ACTION_IDS_V1,
+    SESSION_OPEN_ACTION_ID_V1,
     'session.fork',
     'session.continue_with_replay',
     'session.rollback',
@@ -238,7 +653,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.checkpoint',
     'session.restore',
     'session.handoff',
-    'session.handoff.prepare_target',
+    SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
     'session.handoff.prepare_target.resume',
     'session.handoff.prepare_target_result.get',
     'session.handoff.commit',
@@ -246,6 +661,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.handoff.status.get',
     'workspace.sync.conflict.resolve',
     'workspace.sync.relationship.create',
+    'workspace.sync.relationship.replace',
     'workspace.sync.relationship.disable',
     'workspace.sync.relationship.enable',
     'workspace.sync.relationship.flush',
@@ -253,7 +669,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'workspace.sync.relationships.list',
     'workspace.sync.conflicts.list',
     'workspace.sync.conflict.inspect',
-    'session.spawn_new',
+    SESSION_SPAWN_NEW_ACTION_ID_V1,
   ],
   inventory: [
     'machines.agents.list',
@@ -261,28 +677,37 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'projects.list',
     'projects.open',
     'projects.context.update',
+    'projects.organization.update',
+    PROJECT_SETUP_SET_ACTION_ID_V1,
+    PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1,
     'projects.visibility.set',
     'projects.workspace.update',
     'projects.workspace.forget',
+    'projects.services.pin',
     'prompts.invocations.list',
     'prompts.invocation.resolve',
-    'machines.list',
+    MACHINE_LIST_ACTION_ID_V1,
+    MACHINE_DETAIL_ACTION_ID_V1,
+  'machines.presence.read',
     'servers.list',
     'review.engines.list',
     'agents.backends.list',
-    'agents.models.list',
-    'agents.config_options.list',
+    ...LIVE_AGENT_INVENTORY_ACTION_IDS_V1,
     'agents.session_modes.list',
     'sessions.spawn.profiles.list',
-    'sessions.spawn.connected_services.list',
+    SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
     'sessions.spawn.mcp_servers.preview',
   ],
   messaging: [
-    'session.message.send',
+    SESSION_MESSAGE_SEND_ACTION_ID_V1,
     'session.message.reply',
     'session.update.post',
   ],
   session_control: [
+    'session.pending.edit',
+    'session.pending.retry',
+    SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+    'session.pending.requeue',
     'session.pending.action.set',
     'session.pending.resetStart.set',
     'session.pending.resetStart.cancel',
@@ -291,18 +716,24 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.pending.markHandled',
     'session.pending.dismiss',
     'session.pending.sendAsNew',
-    'session.turn.cancel',
+    SESSION_TURN_CANCEL_ACTION_ID_V1,
+    'session.compact',
     'session.stop',
     'session.exchange.control',
     'session.runtime.refresh',
     'session.delete',
     'session.section.set',
     'session.tags.set',
+    'session.space_membership.set',
     'session.title.set',
     'session.status.set_reason',
+    SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1,
+    SESSION_STATUS_CLEAR_ACTION_ID_V1,
     'session.coordinator.enable',
     'session.bot.set',
+  'session.bot.face.set',
     'session.memory.set',
+    'session.approval_profile.set',
     'session.voice.preference.set',
     'session.context.update',
     'session.instructions.set',
@@ -310,9 +741,9 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.manager.set',
     'session.model.set',
     'session.model.unarm',
-    'session.config_option.set',
+    SESSION_CONFIG_OPTION_SET_ACTION_ID_V1,
     'session.connected_services_auth.set',
-    'session.permission_mode.set',
+    SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
     'session.archive',
     'session.unarchive',
     'session.status.get',
@@ -320,10 +751,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.goal.get',
     'session.goal.set',
     'session.goal.clear',
-    'session.usageLimit.waitResume.enable',
-    'session.usageLimit.waitResume.cancel',
-    'session.usageLimit.checkNow',
-    'session.usageLimit.consumeResetCredit',
+    SESSION_TASKS_SET_ACTION_ID_V1,
+    ...Object.values(SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1),
     'session.terminalComposer.clear',
     'session.pendingInput.interruptAndRun',
     'session.vendor_plugin_catalog.list',
@@ -336,30 +765,32 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.sections.list', 'session.sections.create', 'session.sections.update', 'session.sections.reorder', 'session.sections.delete', 'session.sections.archive',
     'session.tags.list', 'session.tags.create', 'session.tags.rename', 'session.tags.delete',
   ],
+  collection_space_membership: ['collection.space.membership.set'],
   intent_start: [
     'review.start',
+    REVIEW_PREPARE_ROUND_ACTION_ID_V1,
+    REVIEW_SETTLE_ROUND_ACTION_ID_V1,
+    REVIEW_NEW_ROUND_ACTION_ID_V1,
+    ...Object.values(REVIEW_HUMAN_ACTION_IDS_V1),
+    'review.apply',
     'review.walkthrough',
     'review.explain_findings',
     'subagents.plan.start',
     'subagents.delegate.start',
+    SIDE_QUESTION_START_ACTION_ID,
     'voice_agent.start',
   ],
+  review_reads: ['reviews.list', 'review.get', 'review.history.list'],
   review_comments: [
-    'reviews.comments.create',
+    REVIEW_COMMENT_CREATE_ACTION_ID_V1,
     'reviews.comments.list',
     'reviews.comments.get',
-    'reviews.comments.transition',
-    'reviews.comments.edit',
-    'reviews.comments.reply',
-    'reviews.comments.redact',
-    'reviews.comments.setDisposition',
-    'reviews.comments.attachEvidence',
-    'reviews.comments.bulkTransition',
+    ...otherReviewCommentMutationActionIds,
     'reviews.comments.claimPublicationDispatch',
   ],
   subagent_registry: [
-    'sessions.subagents.list',
-    'sessions.subagents.get',
+    SESSION_SUBAGENTS_LIST_ACTION_ID,
+    SESSION_SUBAGENTS_GET_ACTION_ID,
     'sessions.subagents.watch',
     'sessions.subagents.upsert',
     'sessions.subagents.updateStatus',
@@ -371,7 +802,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'execution.run.get',
     'execution.run.send',
     'execution.run.ensure',
-    'execution.run.ensure_or_start',
+    EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1,
     'execution.run.stream.start',
     'execution.run.stream.read',
     'execution.run.stream.cancel',
@@ -387,7 +818,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.target.tracked.set',
     'session.list',
     'session.activity.get',
-    'session.messages.recent.get',
+    SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
   ],
   /**
    * Durable Session-to-Session Follow authoring. `set` and `remove` create or
@@ -452,18 +883,18 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.mode.set',
   ],
   external_sessions: [
-    'sessions.external.candidates.list',
-    'sessions.external.candidate.delete',
+    EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1,
+    EXTERNAL_SESSION_CANDIDATE_DELETE_ACTION_ID_V1,
     'sessions.external.link.ensure',
     'sessions.external.follow',
     'sessions.external.unfollow',
-    'sessions.external.backgroundFollow.set',
-    'sessions.external.status.get',
-    'sessions.external.transcript.page',
-    'sessions.external.transcript.readAfter',
+    EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID,
+    EXTERNAL_SESSION_STATUS_GET_ACTION_ID,
+    EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID,
+    EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID,
     'sessions.external.takeover',
     'sessions.external.materialize.start',
-    'sessions.external.takeover.start',
+    EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID,
     'sessions.external.operation.status.get',
     'sessions.external.operation.cancel',
     'sessions.external.operation.resume',
@@ -476,15 +907,17 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'ui.voice_agent.teleport',
   ],
   current_ui_context: [
-    'ui.current_context.read',
-    'ui.current_context.command.invoke',
+    CURRENT_UI_CONTEXT_READ_ACTION_ID,
+    CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
   ],
   account_home_continuation: ['account.home_continuation.invoke'],
   command_palette: ['ui.command_palette.list', 'ui.command_palette.invoke'],
   find: ['ui.find'],
-  prompt_picker: ['ui.prompts.picker.open'],
+  prompt_picker: ['ui.prompts.picker.open', 'ui.prompts.picker.select', 'ui.prompts.picker.apply', 'ui.prompts.history'],
+  session_message_pins: ['session.messages.pins'],
   companion_controls: [
     'ui.pet.choose',
+    ...PET_ACTION_IDS_V1,
   ],
   memory: [
     'memory.remember', 'memory.decision.save', 'memory.update', 'memory.forget', 'memory.read', 'memory.list',
@@ -516,21 +949,25 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   bug_report_submission: BUG_REPORT_SUBMISSION_ACTION_IDS,
   daemon_admin: [
-    'daemon.filesystem.listRoots',
-    'daemon.filesystem.browseDirectory',
     'bugreport.collectDiagnostics',
     'bugreport.getLogTail',
     'bugreport.uploadArtifact',
   ],
   browser_control: [
+    ...BROWSER_PROFILE_ACTION_IDS,
+    ...BROWSER_EXTENSION_ACTION_IDS,
+    'browser.profile.logins.import',
+    'browser.view.list',
     'browser.workspace.open',
     'browser.sandbox.install',
     'browser.control.takeControl',
     'browser.control.handBack',
     'browser.view.open',
     'browser.view.openExternal',
+    'browser.view.openDevtools',
     'browser.view.close',
     'browser.view.focus',
+    'browser.view.setViewport',
     'browser.target.set',
     'browser.navigate',
     'browser.reload',
@@ -541,13 +978,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   browser_diagnostics: [
     'browser.diagnostics.snapshot',
     'browser.diagnostics.clear',
-    'browser.diagnostics.pause',
-    'browser.diagnostics.resume',
-    'browser.diagnostics.eval',
-    'browser.diagnostics.getProperties',
-    'browser.diagnostics.releaseObjectGroup',
-    'browser.diagnostics.elementPicker.start',
-    'browser.diagnostics.elementPicker.cancel',
+    ...BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS,
   ],
   browser_context: [
     'browser.context.capturePage',
@@ -557,12 +988,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.context.captureConsoleSummary',
     'browser.context.annotation.start',
     'browser.context.annotation.cancel',
-    'browser.context.annotation.captureRegion',
-    'browser.context.annotation.captureElement',
-    'browser.context.annotation.attachComment',
-    'browser.context.annotation.attachStroke',
-    'browser.context.annotation.attachStyleIntent',
     'browser.context.annotation.attachDraft',
+    'browser.context.annotation.setDraftComment',
     'browser.context.attachToComposer',
     'browser.context.attachToAgentTurn',
     'browser.context.clear',
@@ -590,6 +1017,11 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'browser.automation.setValue',
     'browser.automation.secret.fill',
     'browser.automation.upload',
+    'browser.automation.clipboardRead',
+    'browser.automation.clipboardWrite',
+    'browser.automation.answerDialog',
+    'browser.automation.download',
+    'browser.automation.getInteractionState',
     'browser.automation.drag',
   ],
   computer: [
@@ -600,22 +1032,16 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'computer.capture',
     'computer.query',
     'computer.input',
+    'computer.clipboard.read',
+    'computer.clipboard.write',
     'computer.secret.fill',
     'computer.control.status',
     'computer.control.interrupt',
     'computer.control.handBack',
     'computer.target.close',
+    ...Object.values(COMPUTER_RECORDING_ACTION_IDS_V1),
   ],
-  browser_recording: [
-    'browser.recording.start',
-    'browser.recording.stop',
-    'browser.recording.cancel',
-    'browser.recording.status',
-    'browser.recording.listForView',
-    'browser.recording.discard',
-    'browser.recording.cleanupExpired',
-    'browser.recording.attachToComposer',
-  ],
+  browser_recording: Object.values(BROWSER_RECORDING_ACTION_IDS_V1),
   local_services_inventory: [
     'localServices.inventory.list',
     'localServices.inventory.refresh',
@@ -635,11 +1061,11 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   local_services_public_preview: [
     'localServices.publicPreview.create',
     'localServices.publicPreview.status',
-    'localServices.publicPreview.revoke',
+    LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1,
     'localServices.publicPreview.copyUrl',
   ],
   local_services_actions: [
-    'projects.service.relocate',
+    PROJECT_SERVICE_RELOCATE_ACTION_ID_V1,
     'localServices.actions.copyUrl',
     'localServices.actions.openPreview',
     'localServices.actions.forget',
@@ -653,6 +1079,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'peerMediation.observability.unsubscribe',
   ],
   devices_simulator: [
+    ...Object.values(SIMULATOR_DEVICE_OPERATION_ACTION_IDS_V1),
     'devices.simulator.list',
     'devices.simulator.stream.keyframe',
     'devices.simulator.stream.snapshot',
@@ -673,15 +1100,15 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'devices.simulator.sideband.request',
   ],
   approvals: [
-    'approval.request.list',
-    'approval.request.get',
+    APPROVAL_REQUEST_LIST_ACTION_ID_V1,
+    APPROVAL_REQUEST_GET_ACTION_ID_V1,
     'approval.request.create',
-    'approval.request.decide',
+    APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
   ],
   plugin_dev_loop: [
     ...PLUGIN_DEV_LOOP_ACTION_IDS_V1,
     'plugins.sessionHooks.status.get',
-    'plugins.sessionHooks.install',
+    PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1,
     'plugins.sessionHooks.disable',
     'plugins.sessionHooks.enable',
     'plugins.sessionHooks.uninstall',
@@ -700,21 +1127,25 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   account_sessions: [
     'account.sessions.signOutEverywhere',
+    ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+    ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
+    ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
   ],
   account_security: [
+    ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,
+    ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1,
     'account.encryption.historicalKey.forget',
     'account.encryption.automationTemplates.recover',
     'account.security.get',
-    'account.security.terminalPresentUser.set',
     'account.password.enroll',
     'account.password.change',
     'account.password.remove',
     'account.email.change.request',
   ],
   account_api_tokens: [
-    'account.apiTokens.create',
-    'account.apiTokens.list',
-    'account.apiTokens.update',
+    ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1,
+    ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1,
+    ACCOUNT_API_TOKENS_UPDATE_ACTION_ID_V1,
     'account.apiTokens.revoke',
     'account.apiTokens.revokeAll',
   ],
@@ -746,6 +1177,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'scm.change.include',
     'scm.change.exclude',
     'scm.change.discard',
+    'scm.suggestion.apply',
     'scm.commit.create',
     'scm.commit.backout',
     'scm.commit.undoLast',
@@ -761,15 +1193,15 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'scm.branch.operation.abort',
     'scm.conflict.acceptSide',
     'scm.conflict.markResolved',
-    'scm.worktree.create',
-    'scm.worktree.remove',
+    SCM_WORKTREE_CREATE_ACTION_ID_V1,
+    SCM_WORKTREE_REMOVE_ACTION_ID_V1,
     'scm.worktree.prune',
     'scm.remote.add',
     'scm.remote.setUrl',
     'scm.remote.remove',
     'scm.remote.fetch',
     'scm.remote.pull',
-    'scm.remote.push',
+    SCM_REMOTE_PUSH_ACTION_ID_V1,
     'scm.remote.publish',
     'scm.stash.list',
     'scm.stash.show',
@@ -781,7 +1213,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   scm_pull_request: [
     'scm.pullRequest.list',
     'scm.pullRequest.get',
-    'scm.pullRequest.openOrReuse',
+    SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
     'scm.pullRequest.openCompose',
     'scm.pullRequest.checkout',
     'scm.pullRequest.prepareWorktree',
@@ -789,6 +1221,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'scm.pullRequest.runStacked',
   ],
   scm_repository: [
+    'scm.repository.discover',
     'scm.repository.clone',
     'scm.repository.init',
     'scm.repository.removeIndexLock',
@@ -825,14 +1258,35 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
    * becomes the other's registry.
    */
   home_governance: HOME_GOVERNANCE_ACTION_IDS_V1,
+  community_index: Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
   home_identity: HOME_IDENTITY_ACTION_IDS_V1,
   teams: TEAM_ACTION_IDS_V1,
   saved_secret_sharing: SHARED_SAVED_SECRET_ACTION_IDS_V1,
+  hosted_data_views: HOSTED_DATA_VIEW_ACTION_IDS_V1,
 } as const);
 
 type ActionFamilyId = (typeof ACTION_ID_FAMILIES_V1)[keyof typeof ACTION_ID_FAMILIES_V1][number];
 
 export const ACTION_IDS: readonly ActionFamilyId[] = Object.freeze(Object.values(ACTION_ID_FAMILIES_V1).flat());
+
+/** Only these Machine roots prepare their existing deployment Environment access. */
+const MACHINE_DEPLOYMENT_ENVIRONMENT_ACCESS_ACTION_IDS_V1: readonly string[] = [
+  'machines.services.list', 'machines.services.detail', 'machines.services.logs.read', 'machines.services.control',
+  'machines.services.exec', 'machines.reboot', 'machines.processes.list', 'machines.processes.get', 'machines.processes.check',
+] as const satisfies readonly ActionFamilyId[];
+
+export function isMachineDeploymentEnvironmentAccessActionIdV1(value: string): boolean {
+  return MACHINE_DEPLOYMENT_ENVIRONMENT_ACCESS_ACTION_IDS_V1.includes(value);
+}
+
+/** Roots that prepare Session facts without declaring a selector operand. */
+const SESSION_PREPARATION_ROOT_ACTION_IDS_V1: readonly string[] = [
+  'session.targets.resolve', 'action.invoke', 'execution.run.start', 'execution.run.ensure',
+] as const satisfies readonly ActionFamilyId[];
+
+export function isSessionPreparationRootActionIdV1(value: string): boolean {
+  return SESSION_PREPARATION_ROOT_ACTION_IDS_V1.includes(value);
+}
 
 export const RUNTIME_ACTION_IDS_V1 = [
   ...ACTION_ID_FAMILIES_V1.computer,
@@ -851,7 +1305,17 @@ export const RUNTIME_ACTION_IDS_V1 = [
 ] as const;
 
 export type ActionId = typeof ACTION_IDS[number];
-export const ActionIdSchema: z.ZodMiniEnum<{ [Id in ActionId]: Id }> = lazyZodSchema(() => z.enum(ACTION_IDS));
+export const ActionIdSchema: z.ZodMiniEnum<{ [Id in ActionId]: Id }> = lazyZodSchema(() => {
+  const schema = z.enum(ACTION_IDS);
+  // Declarations carry an id-shaped reference, not a snapshot of host membership.
+  // Keep the enum parser as the admission authority for executable host ids.
+  const projection = z.string().check(z.regex(/^[a-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$/u));
+  schema._zod.processJSONSchema = (context, _json, params) => {
+    z.core.process(projection, context, params);
+    context.seen.get(schema)!.ref = projection;
+  };
+  return schema;
+});
 export type ActionIdFamilyV1 = keyof typeof ACTION_ID_FAMILIES_V1;
 export const ActionIdFamilyV1Schema = lazyZodSchema(() => z.enum(
   Object.keys(ACTION_ID_FAMILIES_V1) as [ActionIdFamilyV1, ...ActionIdFamilyV1[]],
@@ -861,6 +1325,17 @@ export const RuntimeActionIdV1Schema = lazyZodSchema(() => z.enum(RUNTIME_ACTION
 export type RuntimeActionIdV1 = z.infer<typeof RuntimeActionIdV1Schema>;
 
 const RUNTIME_ACTION_ID_V1_SET: ReadonlySet<string> = new Set(RUNTIME_ACTION_IDS_V1);
+
+/** Run creation/recovery Actions that perform passive protocol preflight. */
+export function isExecutionRunStartActionIdV1(value: string): boolean {
+  return value === 'execution.run.start' || value === 'execution.run.ensure' || value === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
+}
+
+/** Native sign-in lifecycle roots retain only their declared terminal phases. */
+export function readMachineAgentSignInOperationV1(value: string): 'start' | 'cancel' | 'restart' | null {
+  const [start, , cancel, restart] = ACTION_ID_FAMILIES_V1.machine_agent_sign_in;
+  return value === start ? 'start' : value === cancel ? 'cancel' : value === restart ? 'restart' : null;
+}
 
 export function isRuntimeActionIdV1(value: string): value is RuntimeActionIdV1 {
   return RUNTIME_ACTION_ID_V1_SET.has(value);
@@ -879,4 +1354,48 @@ export type SessionAccessActionId = typeof ACTION_ID_FAMILIES_V1.session_access[
 export function isSessionAccessActionId(value: string): value is SessionAccessActionId {
   return (ACTION_ID_FAMILIES_V1.session_access as readonly string[]).includes(value);
 }
-import { REGISTRY_ACTION_IDS_V1 } from '../registries/registryActionsV1.js';
+
+export function isSessionListActionId(value: unknown): value is 'session.list' {
+  return value === 'session.list';
+}
+
+/** Session-surface read roots that may read non-transcript Session metadata/widget routes. */
+export function isSessionSurfaceReadRootActionIdV1(
+  value: unknown,
+): value is 'session.list' | typeof WIDGET_CATALOG_LIST_ACTION_ID_V1 | typeof WIDGET_ITEM_LIST_ACTION_ID_V1 {
+  return isSessionListActionId(value)
+    || value === WIDGET_CATALOG_LIST_ACTION_ID_V1
+    || value === WIDGET_ITEM_LIST_ACTION_ID_V1;
+}
+
+/** The closed Action family sharing relationship creation and destination approval. */
+export function isWorkspaceSyncRelationshipWriteActionId(value: unknown): value is 'workspace.sync.relationship.create' | 'workspace.sync.relationship.replace' {
+  return value === 'workspace.sync.relationship.create' || value === 'workspace.sync.relationship.replace';
+}
+
+/** Seed proof shape only. The Home and SOURCE still verify the admitted operands. */
+export function readWorkspaceSyncSeedProofKindV1(actionId: string | undefined): 'writer_target' | 'project_source' | undefined {
+  if (actionId === SESSION_HANDOFF_ACTION_ID_V1 || isWorkspaceSyncRelationshipWriteActionId(actionId)) return 'writer_target';
+  if (isProjectWorkspaceSyncOpenActionV1(actionId)) return 'project_source';
+  return undefined;
+}
+
+/**
+ * Actions whose carried interactive review binds a proof to the invocation's request id (a Session draft's
+ * sandbox acquire, a Sync destination proof's operationId, or Return's staging directory). Confirm
+ * replays the reviewed request so the proof the person saw is the one that runs.
+ */
+export function keepsReviewedRequestOnConfirmV1(actionId: string): boolean {
+  return isSessionSpawnNewActionIdV1(actionId)
+    || isWorkspaceSyncRelationshipWriteActionId(actionId)
+    || actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1;
+}
+
+/** Inspection and retirement use the retained source even after provider removal. */
+export const COMPUTER_RECOVERY_ACTION_IDS_V1 = [
+  'computer.target.get', 'computer.control.status', 'computer.control.interrupt',
+  'computer.control.handBack', 'computer.target.close',
+] as const;
+export function isComputerRecoveryActionIdV1(actionId: string): actionId is typeof COMPUTER_RECOVERY_ACTION_IDS_V1[number] {
+  return (COMPUTER_RECOVERY_ACTION_IDS_V1 as readonly string[]).includes(actionId);
+}

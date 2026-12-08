@@ -1,6 +1,7 @@
-import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDaemonPluginChangeService as createBaseDaemonPluginChangeService } from './changeService';
@@ -11,6 +12,8 @@ import type {
 } from './changeContract';
 import { createDaemonPathPluginChangePreparer as createBaseDaemonPathPluginChangePreparer } from './pathChangePreparer';
 import { derivePluginInstallReviewPrincipal } from './installReviewPrincipal';
+import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
+import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import {
   createPluginRegistryStateStore,
   type PluginDevelopmentRuntimeCandidate,
@@ -30,12 +33,15 @@ import {
   type PluginDevelopmentSourceObservationDelivery,
 } from '@/plugins/authoring/sourceObserver';
 import { successfulManagedPluginPnpmBoundary as successfulManagedPnpmBoundary } from '@/plugins/testkit/managedPnpmBoundary';
-import { requestUserPluginChange } from './changeClient';
+import { describeUserPluginChangeFailure, requestUserPluginChange } from './changeClient';
 import { updateSelectedPluginOptionalAccess } from './optionalAccessSelections';
 import { preserveValidPluginOptionalSelections } from './updateReviewPolicy';
 import { bindProcessLogger, Logger } from '@/ui/logger';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { runPluginUiArtifactBuild } from '@/plugins/authoring/toolchain';
+import { createSpawnHappyCliEnvScope, withTempHappyCliEntrypoint } from '@/testkit/process/spawnHappyCliHarness';
+import { materializeSourceCliBundledPrepublicationPackages, runManagedPluginPnpm, runPluginUiArtifactBuild } from '@/plugins/authoring/toolchain';
+import { syncSharedDepsForSourceDev } from '../../../scripts/buildSharedDeps.mjs';
+import { ensureWorkspacePackagesBuiltByName } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
 import { loadInstalledPlugins, loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { projectPluginCatalogEntrySnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
@@ -44,6 +50,9 @@ import * as persistence from '@/persistence';
 import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { presentMachineAuthorityV1, type MachineDaemonRightsV1 } from '@happier-dev/protocol';
+import { createExternalStoreKind } from '../../../../../packages/plugin-sdk/examples/public-authoring/storeKinds';
+import { evaluatePortableCommonJs } from '../../../../../packages/plugin-sdk/src/test-support/evaluatePortableCommonJs';
 
 const BUNDLED_PLUGIN_ROOT = resolve(import.meta.dirname, '../../../../../packages/plugins/codex');
 
@@ -73,8 +82,13 @@ async function buildUiWithManagedProcessBoundary(
       }
       const { runPluginBuildUiCli } = await import('../../../../../packages/plugin-sdk/src/ui/build/bin');
       const errors: string[] = [];
-      const exitCode = await runPluginBuildUiCli({ argv: spawnInput.args.slice(1), cwd: spawnInput.cwd, onError: (message) => errors.push(message) });
-      return { exitCode, signal: null, stdout: '', stderr: errors.join('\n') };
+      vi.stubEnv('HAPPIER_PLUGIN_UI_BUILD_FROM_SOURCE', spawnInput.env.HAPPIER_PLUGIN_UI_BUILD_FROM_SOURCE);
+      try {
+        const exitCode = await runPluginBuildUiCli({ argv: spawnInput.args.slice(1), cwd: spawnInput.cwd, onError: (message) => errors.push(message) });
+        return { exitCode, signal: null, stdout: '', stderr: errors.join('\n') };
+      } finally {
+        vi.unstubAllEnvs();
+      }
     },
   });
 }
@@ -208,7 +222,7 @@ async function createDescriptorPlugin(params?: Readonly<{
     id: params?.pluginId ?? 'acme.descriptor',
     version: '1.0.0',
     displayName: 'Descriptor',
-    engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+    engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
     hostAccess: {
       required: params?.requiredNetworkOrigins ? [{
         id: 'api',
@@ -297,6 +311,287 @@ async function loadCurrentDevelopmentSentinel(input: Readonly<{
 }
 
 describe('createDaemonPathPluginChangePreparer', () => {
+  it.each([false, true])('preserves the bundled plugin uninstall refusal (deleteData: %s)', async (deleteData) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-uninstall-'));
+    roots.push(happyHomeDir);
+    const pluginId = 'happier.triage';
+    const bundledRoot = await createDescriptorPlugin({ pluginId });
+    const store = createPluginStateStore({ happyHomeDir });
+    await store.write({
+      t: 'happier_plugin_state_v1',
+      schemaVersion: 1,
+      plugins: {
+        [pluginId]: {
+          source: {
+            kind: 'bundled', locator: '@happier-dev/plugins-bundled', trustPolicy: 'local_trusted', installPolicy: 'link',
+            resolvedPath: bundledRoot, manifestPath: join(bundledRoot, '.happier-plugin', 'plugin.json'),
+          },
+          compatibility: { status: 'compatible', diagnostics: [] },
+          install: { mode: 'link', manifestVersion: '1.0.0', installedPath: null },
+          state: { enabled: true },
+        },
+      },
+    });
+    const service = createBaseDaemonPluginChangeService({ prepare: createBaseDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => { throw new Error('Bundled plugin removal must not publish'); } },
+    }) });
+    try {
+      const result = await executePluginDevLoopAction({
+        actionId: 'plugins.uninstall',
+        input: { machineId: 'home', pluginId, deleteData },
+      }, {
+        requestUserPluginChange: ({ request, signal }) => service.requestPluginChange(request, { signal }),
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        change: {
+          kind: 'failed',
+          code: 'plugin_not_uninstallable',
+          details: { failureCause: { phase: 'plugins.change.prepare', errorCode: 'plugin_not_uninstallable' } },
+        },
+        diagnostics: [{ code: 'plugin_not_uninstallable', message: expect.stringContaining('Disable') }],
+      });
+      expect((await store.read()).plugins[pluginId]?.state.enabled).toBe(true);
+    } finally { await service.shutdown(); }
+  });
+
+  it('installs the maintained public Store kind through ordinary path review and registry commit', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-store-example-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-store-example-source-'));
+    roots.push(happyHomeDir, pluginRoot);
+    const example = createExternalStoreKind({ read: async () => null, write: async () => {}, remove: async () => {} });
+    await mkdir(join(pluginRoot, '.happier-plugin'));
+    // Match R5's supported CLI-surface adaptation without rewriting the authored Action metadata.
+    const manifest = { ...example.manifest, entrypoints: { daemon: './daemon.mjs' }, contributes: { ...example.manifest.contributes,
+      actions: (example.manifest.contributes.actions ?? []).map(action => ({ ...action, surfaces: [...action.surfaces, 'cli'] })),
+    } };
+    await writeFile(join(pluginRoot, '.happier-plugin/plugin.json'), JSON.stringify(manifest));
+    await writeFile(join(pluginRoot, 'daemon.mjs'), 'export function activate() {}\n');
+    const service = createDaemonPluginChangeService({ prepare: createDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+    }) });
+    try {
+      const review = await service.requestPluginChange({ kind: 'installPath', locator: pluginRoot });
+      expect(review, JSON.stringify(review)).toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation', review: { pluginId: example.manifest.id } });
+      if (review.kind !== 'reviewRequired') throw new Error('Expected installation review');
+      await expect(service.decidePluginChange({ pendingChangeId: review.pendingChangeId, decision: 'installAndTrust' }))
+        .resolves.toMatchObject({ kind: 'committed', pluginId: example.manifest.id });
+      const [installed] = await readInstalledPluginCatalog({ happyHomeDir });
+      expect(installed?.diagnostics).toEqual([]);
+      expect(installed?.manifest?.contributes.storeKinds).toMatchObject([{ id: 'theme', operations: { acquire: 'acquire', manage: 'manage' } }]);
+    } finally { await service.shutdown(); }
+  });
+
+  it('preserves the missing manifest cause for a managed path install of the SDK Account Actions source', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-actions-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-actions-source-'));
+    roots.push(happyHomeDir, pluginRoot);
+    await cp(resolve(import.meta.dirname, '../../../../../packages/plugin-sdk/fixtures/account-actions'), pluginRoot, { recursive: true });
+    const service = createDaemonPluginChangeService({
+      prepare: createDaemonPathPluginChangePreparer({
+        happyHomeDir,
+        runtimeLifecycle: {
+          prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }),
+        },
+      }),
+    });
+    try {
+      await expect(service.requestPluginChange({ kind: 'installPath', locator: pluginRoot })).resolves.toMatchObject({
+        kind: 'failed',
+        code: 'plugin_manifest_missing',
+        details: { failureCause: { phase: 'plugins.change.prepare', errorCode: 'plugin_manifest_missing' } },
+      });
+    } finally {
+      await service.shutdown();
+    }
+  });
+
+  it.each(['development', 'developmentModule', 'installPath'] as const)('preserves strict authored Settings refusal and tolerant host admission through %s without publishing', async (kind) => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-path-settings-home-'));
+    roots.push(happyHomeDir);
+    const pluginRoot = await createDescriptorPlugin();
+    const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    manifest.contributes.settings = [{ id: 'preferences', title: 'Preferences', scope: 'daemon', target: { kind: 'plugin' },
+      fields: [{ id: 'enabled', title: 'Enabled', schema: { type: 'boolean' }, default: 'private-settings-value' }] }];
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    if (kind === 'developmentModule') {
+      await writeFile(join(pluginRoot, 'index.ts'), `export const manifest = ${JSON.stringify(manifest)};\nexport function activate() {}\n`);
+    }
+    const service = createBaseDaemonPluginChangeService({ prepare: createBaseDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => { throw new Error('Invalid candidate must not publish'); } },
+      runManagedPluginPnpm: successfulManagedPnpmBoundary,
+    }) });
+    try {
+      const result = await service.requestPluginChange(kind === 'installPath'
+        ? { kind, locator: pluginRoot }
+        : { kind: 'development', sourceRootPath: pluginRoot });
+      if (kind === 'installPath') {
+        expect(result).toMatchObject({ kind: 'reviewRequired', reviewKind: 'installation',
+          review: { pluginId: 'acme.descriptor', contributions: [] } });
+      } else {
+        expect(result).toMatchObject({ kind: 'failed', code: 'PLUGIN_SETTINGS_DEFAULT_INVALID',
+          message: expect.stringContaining("Plugin 'acme.descriptor' Settings 'preferences' field 'enabled'") });
+        if (result.kind !== 'failed') throw new Error('Invalid authored Settings must refuse preparation');
+        const publicFailure = describeUserPluginChangeFailure(result);
+        expect(publicFailure).toMatchObject({ code: 'PLUGIN_SETTINGS_DEFAULT_INVALID',
+          details: { causeCode: 'PLUGIN_SETTINGS_DEFAULT_INVALID' },
+          message: expect.stringContaining("Plugin 'acme.descriptor' Settings 'preferences' field 'enabled'") });
+        expect(JSON.stringify(publicFailure)).not.toContain('private-settings-value');
+      }
+      expect(JSON.stringify(result)).not.toContain('private-settings-value');
+      expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins).toEqual({});
+    } finally { await service.shutdown(); }
+  });
+
+  it('registers a cold author from prepublished workspace outputs with zero CLI republishes', async () => {
+    const repoRoot = await mkdtemp(join(tmpdir(), 'happier-author-prepublished-'));
+    roots.push(repoRoot);
+    const cliDir = join(repoRoot, 'apps/cli');
+    const sdkDir = join(repoRoot, 'packages/plugin-sdk');
+    const installedSdk = join(cliDir, 'node_modules/@happier-dev/plugin-sdk');
+    const sdkName = '@happier-dev/plugin-sdk';
+    const sdkSource = 'export const fromPublishedSdk = true;\n';
+    await mkdir(join(cliDir, 'scripts'), { recursive: true });
+    await mkdir(join(sdkDir, 'src'), { recursive: true });
+    for (const app of ['ui', 'server']) {
+      await mkdir(join(repoRoot, 'apps', app), { recursive: true });
+      await writeFile(join(repoRoot, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
+    }
+    await writeFile(join(repoRoot, 'package.json'), '{"private":true}');
+    await writeFile(join(repoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
+    await writeFile(join(repoRoot, 'pnpm-lock.yaml'), '# fixture\n');
+    await writeFile(join(cliDir, 'package.json'), JSON.stringify({
+      name: '@happier-dev/cli', dependencies: { [sdkName]: 'workspace:*' }, bundledDependencies: [sdkName],
+    }));
+    const publisher = pathToFileURL(resolve(import.meta.dirname, '../../../scripts/buildSharedDeps.mjs')).href;
+    const republishLog = join(repoRoot, 'cli-republish.log');
+    await writeFile(republishLog, '');
+    await writeFile(join(cliDir, 'scripts/buildSharedDeps.mjs'), `
+      import { appendFile } from 'node:fs/promises';
+      import { syncSharedDepsForSourceDev as publish } from ${JSON.stringify(publisher)};
+      export { prepareSourceDevAuthorPackages } from ${JSON.stringify(publisher)};
+      export async function syncSharedDepsForSourceDev(options) {
+        await appendFile(${JSON.stringify(republishLog)}, 'publish\\n');
+        return await publish(options);
+      }
+    `);
+    await writeFile(join(sdkDir, 'package.json'), JSON.stringify({
+      name: sdkName, version: '0.0.0', type: 'module', main: './dist/index.js', types: './dist/index.d.ts',
+      files: ['dist'], scripts: { build: 'fixture-compiler' },
+      happier: { publicSdkRelease: { posture: 'developer_preview' } },
+    }));
+    await writeFile(join(sdkDir, 'src/index.ts'), sdkSource);
+    await writeFile(join(sdkDir, 'tsconfig.json'), '{}');
+    let compiles = 0;
+    const publication = await syncSharedDepsForSourceDev({
+      repoRoot, workspaceNames: ['plugin-sdk'], includeRuntimeDependencies: false,
+      prepareBundledPluginCompilerInputs: false, publishBundledPluginArtifacts: false,
+      ensureWorkspacePackagesBuiltByNameImpl: (root: string, names: string[], options: object) =>
+        ensureWorkspacePackagesBuiltByName(root, names, {
+          ...options,
+          workspaceBuildBoundary: {
+            prepareEnv: async (_dir: string, env: NodeJS.ProcessEnv) => env,
+            async runPackageBuild(_dir: string, params: { env: NodeJS.ProcessEnv }) {
+              compiles += 1;
+              const output = params.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
+              if (!output) throw new Error('Workspace compiler capture is missing');
+              await mkdir(output, { recursive: true });
+              await writeFile(join(output, 'index.js'), sdkSource);
+              await writeFile(join(output, 'index.d.ts'), 'export declare const fromPublishedSdk: true;\n');
+            },
+          },
+        }),
+    });
+    expect(publication).toMatchObject({ synced: true, stamped: true });
+    expect(compiles).toBe(1);
+    expect(await readFile(join(installedSdk, 'dist/index.js'), 'utf8')).toBe(sdkSource);
+    // Author materialization consumes the canonical workspace package, even
+    // when a separate CLI host copy is missing.
+    await rm(installedSdk, { recursive: true });
+
+    const pluginRoot = await createDescriptorPlugin({ development: true });
+    await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({
+      name: 'prepublished-author-fixture', type: 'module', dependencies: { [sdkName]: '0.0.0' },
+    }));
+    let installs = 0;
+    const prepare = createDaemonPathPluginChangePreparer({
+      happyHomeDir: join(repoRoot, 'daemon-home'),
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+      runManagedPluginPnpm: (input) => runManagedPluginPnpm(input, {
+        processEnv: {},
+        ensureManagedPnpmCommand: async () => '/managed/pnpm',
+        managedPnpmBinPath: () => '/managed/pnpm',
+        buildManagedPnpmEnvironment: () => ({}),
+        materializeBundledPrepublicationPackages: (names) =>
+          materializeSourceCliBundledPrepublicationPackages(cliDir, names, pluginRoot),
+        spawn: async () => {
+          installs += 1;
+          const config = await readFile(join(pluginRoot, 'pnpm-workspace.yaml'), 'utf8');
+          const prefix = `  "${sdkName}": `;
+          const line = config.split('\n').find((entry) => entry.startsWith(prefix));
+          if (!line) throw new Error('Managed install is missing the source SDK override');
+          const override: unknown = JSON.parse(line.slice(prefix.length));
+          if (typeof override !== 'string') throw new Error('Expected a file URL for the SDK override');
+          expect(await readFile(new URL('dist/index.js', `${override}/`), 'utf8')).toBe(sdkSource);
+          return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+        },
+      }),
+    });
+    const worker = pathToFileURL(resolve(import.meta.dirname, '../authoring/materializationProcess.ts')).href;
+    const envScope = createSpawnHappyCliEnvScope();
+    try {
+      await withTempHappyCliEntrypoint(async (entrypoint) => {
+        await writeFile(entrypoint, `import { runPluginAuthorMaterializationChild } from ${JSON.stringify(worker)};
+await runPluginAuthorMaterializationChild();
+`);
+        envScope.patch({
+          HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
+          HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: entrypoint,
+          HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: undefined,
+          HAPPIER_MANAGED_NODE_BIN: process.execPath,
+        });
+        const candidate = await prepare({ kind: 'development', sourceRootPath: pluginRoot });
+        await candidate.cleanup();
+        expect(candidate).toMatchObject({ kind: 'preparedDevelopmentCandidate', pluginId: 'acme.descriptor' });
+      });
+    } finally {
+      envScope.restore();
+    }
+    expect(installs).toBe(1);
+    expect((await readFile(republishLog, 'utf8')).split('\n').filter(Boolean)).toHaveLength(0);
+    expect(await readdir(join(cliDir, 'node_modules/@happier-dev'))).toEqual([]);
+  });
+
+  it('preserves the source SDK publisher refusal in the author registration result', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-development-busy-'));
+    const pluginRoot = await createDescriptorPlugin({ development: true });
+    roots.push(happyHomeDir);
+    await writeFile(join(pluginRoot, 'package.json'), '{"name":"busy-author-fixture","type":"module"}');
+    const service = createBaseDaemonPluginChangeService({
+      prepare: createDaemonPathPluginChangePreparer({
+        happyHomeDir,
+        runtimeLifecycle: { prepare: async () => { throw new Error('Refused registration must not activate'); } },
+        runManagedPluginPnpm: async () => {
+          throw Object.assign(new Error('Host admission refused the task'), { code: 'HSTACK_MEMORY_BUSY' });
+        },
+      }),
+    });
+    try {
+      const result = await service.requestPluginChange({ kind: 'development', sourceRootPath: pluginRoot });
+      expect(result).toMatchObject({ kind: 'failed', code: 'HSTACK_MEMORY_BUSY' });
+      if (result.kind !== 'failed') throw new Error('Expected a failed author registration');
+      expect(describeUserPluginChangeFailure(result)).toMatchObject({
+        code: 'HSTACK_MEMORY_BUSY', details: { causeCode: 'HSTACK_MEMORY_BUSY' },
+      });
+    } finally {
+      await service.shutdown();
+    }
+  });
+
   it.each(['dependencies', 'ui', 'compile', 'admission', 'runtime', 'runtimeUnavailable'] as const)('logs the original local %s failure before publishing a redacted diagnostic', async (phase) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-development-log-'));
     const pluginRoot = await createDescriptorPlugin({ development: true });
@@ -458,6 +753,56 @@ describe('createDaemonPathPluginChangePreparer', () => {
     }
   });
 
+  it.each([
+    { exportKey: '.', importSuffix: '' },
+    { exportKey: './ui', importSuffix: '/ui' },
+  ])('prepares executable development UI from linked workspace export $exportKey before it emits dist', async ({ exportKey, importSuffix }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-cold-ui-'));
+    roots.push(root);
+    const pluginRoot = join(root, 'plugin');
+    const dependencyRoot = join(root, 'workspace-dependency');
+    const dependencyName = '@happier-dev/cold-ui-dependency';
+    await mkdir(join(pluginRoot, 'node_modules/@happier-dev'), { recursive: true });
+    await mkdir(join(dependencyRoot, 'src'), { recursive: true });
+    await symlink(dependencyRoot, join(pluginRoot, 'node_modules', dependencyName), 'junction');
+    await writeFile(join(dependencyRoot, 'package.json'), JSON.stringify({
+      name: dependencyName, version: '0.0.0', type: 'module',
+      exports: { [exportKey]: { 'happier-source': './src/surface.ts', default: './dist/surface.js' } },
+    }));
+    await writeFile(join(dependencyRoot, 'src/surface.ts'), 'export const value: string = "workspace-source";');
+    await writeFile(join(pluginRoot, 'package.json'), JSON.stringify({
+      name: 'cold-ui-plugin', type: 'module', dependencies: { [dependencyName]: '0.0.0' },
+      exports: { './happier-plugin-ui/panel': './panel.ts' },
+    }));
+    const manifest = createPluginManifestV2Fixture({
+      id: 'acme.cold-ui',
+      entrypoints: { development: './index.ts' },
+      contributes: { ui: { renderers: [{ id: 'panel', kind: 'reactNative', artifact: 'panel' }] } },
+    });
+    await writeFile(join(pluginRoot, 'index.ts'), `export const manifest = ${JSON.stringify(manifest)};\nexport function activate() {}\n`);
+    await writeFile(join(pluginRoot, 'panel.ts'), `import { value } from '${dependencyName}${importSuffix}';\nexport function renderSurface() { return value; }\n`);
+
+    const prepare = createBaseDaemonPathPluginChangePreparer({
+      happyHomeDir: join(root, 'home'),
+      runtimeLifecycle: { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) },
+      runManagedPluginPnpm: successfulManagedPnpmBoundary,
+      runPluginUiArtifactBuild: buildUiWithManagedProcessBoundary,
+    });
+    const candidate = await prepare({ kind: 'development', sourceRootPath: pluginRoot });
+    try {
+      expect(candidate.review?.uiArtifacts).toEqual({ status: 'verified', contributionIds: ['panel'] });
+      const bytes = await readFile(join(pluginRoot, 'dist/happier-plugin-ui/react-native/panel/entry.cjs.bundle'), 'utf8');
+      const module = { exports: {} as Record<string, unknown> };
+      evaluatePortableCommonJs(bytes, module);
+      const renderSurface = module.exports.renderSurface;
+      if (typeof renderSurface !== 'function') throw new Error('Expected the compiled UI export');
+      expect(renderSurface()).toBe('workspace-source');
+      await expect(lstat(join(dependencyRoot, 'dist'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await candidate.cleanup();
+    }
+  });
+
   it.each(['packageRoot', 'singleFile'] as const)('discovers the accepted code-defined development workflow without evaluating source again (%s)', async (sourceKind) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-workflow-discovery-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-workflow-discovery-root-'));
@@ -537,7 +882,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
     const sourcePath = join(sourceRoot, 'plugin.ts');
     await writeFile(sourcePath, [
       "export const manifest = { schemaVersion: 2, id: 'acme.source-in-place', version: '1.0.0',",
-      "displayName: 'Source in place', engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },",
+      "displayName: 'Source in place', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },",
       'hostAccess: { required: [], optional: [] }, contributes: {} };',
       'export function activate() {}',
     ].join('\n'), 'utf8');
@@ -586,12 +931,19 @@ describe('createDaemonPathPluginChangePreparer', () => {
     const sourcePath = join(sourceRoot, 'plugin.ts');
     await writeFile(sourcePath, [
       "export const manifest = { schemaVersion: 2, id: 'acme.registered-root', version: '1.0.0',",
-      "displayName: 'Registered root', engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },",
+      "displayName: 'Registered root', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },",
       'hostAccess: { required: [], optional: [] }, contributes: {} };',
       'export function activate() {}',
     ].join('\n'), 'utf8');
+    const daemonRights = { freshness: 'current', observation: {
+      version: 1, observedAt: 1, daemonUid: 1000, daemonUsername: 'happier', daemonIdentity: 'nonRoot',
+      rootEquivalentGroups: [], groupMembership: { state: 'current' },
+      passwordlessSudoToRoot: 'denied', managedDropIn: 'absent',
+      tailscaledOperator: { authorization: 'allowed' },
+    } } satisfies MachineDaemonRightsV1;
     const prepare = createDaemonPathPluginChangePreparer({
       happyHomeDir,
+      readDaemonRights: () => daemonRights,
       runtimeLifecycle: {
         prepare: async () => {
           throw new Error('development preparation must not enter the managed lifecycle');
@@ -614,10 +966,13 @@ describe('createDaemonPathPluginChangePreparer', () => {
       reviewReason: 'firstInstall',
       review: { pluginId: 'acme.registered-root', requiredHostAccess: [], optionalHostAccess: [] },
     });
+    if (!('kind' in candidate) || candidate.kind !== 'preparedDevelopmentCandidate' || !candidate.review) throw new Error('Expected prepared development review');
+    expect(presentMachineAuthorityV1(candidate.review.daemonRights ?? {})).toMatchObject({ hostAuthority: 'ordinary',
+      tailscaledOperator: { currentAuthorization: 'allowed' } });
     await candidate.cleanup();
   });
 
-  it('keeps watcher changes review-free while retaining disclosure for an enclosing install approval after restart', async () => {
+  it('keeps equal watcher changes review-free and reviews wider grants after restart while retaining enclosing Action approval', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-development-authority-restart-'));
     roots.push(happyHomeDir);
     const pluginRoot = await createDescriptorPlugin({ development: true, developmentEntryPath: 'src/activate.ts' });
@@ -711,11 +1066,11 @@ describe('createDaemonPathPluginChangePreparer', () => {
       observedRevision: 3,
       changedPaths: ['.happier-plugin/plugin.json'],
     });
-    // Development plugins never prompt on change (PPS §9 ruling (a), refined).
     expect(widenedAfterRestart).toMatchObject({
       kind: 'preparedDevelopmentCandidate',
-      requiresReview: false,
-      authorityExpansion: [],
+      requiresReview: true,
+      reviewReason: 'authorityExpansion',
+      authorityExpansion: ['requiredHostAccess'],
     });
     await widenedAfterRestart.cleanup();
   });
@@ -953,7 +1308,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
       {
         cause: 'disable',
         mutationKind: 'state',
-        runningSessionDisposition: 'revokeRunningSessions',
+        runningSessionDisposition: 'retainRunningSessions',
       },
       {
         cause: 're-enable',
@@ -979,10 +1334,8 @@ describe('createDaemonPathPluginChangePreparer', () => {
     const hardRevocationRevisions = observed.map(
       (entry) => entry.hardRevocationRevision,
     );
-    expect(hardRevocationRevisions.slice(0, 4)).toEqual([0, 0, 0, 0]);
-    expect(hardRevocationRevisions[4]).toEqual(expect.any(Number));
-    expect(hardRevocationRevisions[4]).toBeGreaterThan(0);
-    expect(hardRevocationRevisions[5]).toBe(hardRevocationRevisions[4]);
+    // Disable and re-enable keep running Sessions: no hard-revocation fence.
+    expect(hardRevocationRevisions.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0]);
     expect(hardRevocationRevisions[6]).toEqual(expect.any(Number));
     expect(hardRevocationRevisions[6]).toBeGreaterThan(
       hardRevocationRevisions[5] as number,
@@ -1007,7 +1360,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
       id: 'acme.dev-closure',
       version: '1.0.0',
       displayName: 'Development closure',
-      engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+      engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
       entrypoints: { daemon: './dist/index.js', development: './src/index.ts' },
       hostAccess: { required: [], optional: [] },
       contributes: {},
@@ -1023,7 +1376,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
     await writeFile(join(pluginRoot, 'src', 'index.ts'), [
       "import { value } from 'runtime-dependency';",
       "import { value as developmentValue } from 'development-only-dependency';",
-      "export const manifest = { schemaVersion: 2, id: 'acme.dev-closure', version: '1.0.0', displayName: 'Development closure', engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js', development: './src/index.ts' }, hostAccess: { required: [], optional: [] }, contributes: {} };",
+      "export const manifest = { schemaVersion: 2, id: 'acme.dev-closure', version: '1.0.0', displayName: 'Development closure', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js', development: './src/index.ts' }, hostAccess: { required: [], optional: [] }, contributes: {} };",
       'export const activatedValue: string = `${value}:${developmentValue}`;',
       'export function activate(): void {}',
       '',
@@ -1143,7 +1496,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
     await mkdir(join(pluginRoot, 'src'), { recursive: true });
     const entryPath = join(pluginRoot, 'src', 'index.ts');
     const sourceForSentinel = (sentinel: string) => [
-      "export const manifest = { schemaVersion: 2, id: 'acme.repeated-development', version: '1.0.0', displayName: 'Descriptor', engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { development: './src/index.ts' }, hostAccess: { required: [], optional: [] }, contributes: {} };",
+      "export const manifest = { schemaVersion: 2, id: 'acme.repeated-development', version: '1.0.0', displayName: 'Descriptor', engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { development: './src/index.ts' }, hostAccess: { required: [], optional: [] }, contributes: {} };",
       `export const sentinel = '${sentinel}';`,
       'export function activate(): void {}',
       '',
@@ -2047,9 +2400,8 @@ describe('createDaemonPathPluginChangePreparer', () => {
       'utf8',
     )).resolves.toContain('fixture-retry-dependency');
 
-    // A current ordinary generation is not a known complete development
-    // closure. After installation approval, even a source-only batch must make
-    // one fresh daemon dependency preparation instead of cloning that owner.
+    // Restoring development custody does not expand the installed grant.
+    // A source-only batch still prepares its executable/UI closure normally.
     await createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle }).update(async (state) => ({
       ...state,
       plugins: {
@@ -2064,17 +2416,11 @@ describe('createDaemonPathPluginChangePreparer', () => {
       },
     }));
     runManagedPluginPnpm.mockClear();
-    const ordinaryGenerationSourceReview = await service.requestPluginChange({
+    await expect(service.requestPluginChange({
       kind: 'development',
       pluginId: 'acme.development-closure',
       sourceRootPath: sourceRoot,
       changedPaths: ['src/ui-byte.txt'],
-    });
-    expect(ordinaryGenerationSourceReview.kind).toBe('reviewRequired');
-    if (ordinaryGenerationSourceReview.kind !== 'reviewRequired' || ordinaryGenerationSourceReview.reviewKind !== 'installation') throw new Error('Expected installation review');
-    await expect(service.decidePluginChange({
-      pendingChangeId: ordinaryGenerationSourceReview.pendingChangeId,
-      decision: 'installAndTrust', optionalSelections: [],
     })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.development-closure' });
     expect(runManagedPluginPnpm).not.toHaveBeenCalled();
     await expect(service.requestPluginChange({
@@ -2421,7 +2767,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
         executableRealms: ['reactNative'],
         contributions: [{ family: 'ui.renderers', count: 1 }],
         uiArtifacts: { status: 'unavailable', contributionIds: ['main-native'] },
-        compatibility: { happier: '^0.2.0', runtimeApiVersion: 1 },
+        compatibility: { happier: '^0.3.0', runtimeApiVersion: 1 },
         updatePolicy: 'allowed',
       },
     });
@@ -2649,6 +2995,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
     const service = createDaemonPluginChangeService({
       prepare: async (request) => await preparePath(
         request,
+        undefined,
         installed ? { installedUpdate: { pluginId: 'acme.descriptor' } } : undefined,
       ),
     });
@@ -2746,7 +3093,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
       .plugins['acme.descriptor']?.state.enabled).toBe(false);
   });
 
-  it('reuses source trust for trusted development replacements that narrow or widen required access', async () => {
+  it('reviews changed development grants and reuses an equivalent approved scope', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-home-'));
     roots.push(happyHomeDir);
     const pluginRoot = await createDescriptorPlugin({
@@ -2780,8 +3127,6 @@ describe('createDaemonPathPluginChangePreparer', () => {
       }>;
       optional: unknown[];
     };
-    // Dropping an origin reaches nowhere the approved grant could not, so the
-    // reviewed source trust carries the replacement without a new decision.
     hostAccess.required[0]!.scope.targets = [{
       kind: 'fixedOrigin',
       origin: 'https://api.example.test',
@@ -2793,13 +3138,31 @@ describe('createDaemonPathPluginChangePreparer', () => {
       '',
     ].join('\n'), 'utf8');
 
+    const narrowed = await service.requestPluginChange({
+      kind: 'development',
+      sourceRootPath: pluginRoot,
+    });
+    expect(narrowed).toMatchObject({
+      kind: 'reviewRequired', reviewKind: 'installation',
+      reason: 'authorityExpansion', authorityExpansion: ['requiredHostAccess'],
+    });
+    if (narrowed.kind !== 'reviewRequired') throw new Error('Expected scope review');
+    await expect(service.decidePluginChange({
+      pendingChangeId: narrowed.pendingChangeId,
+      decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.descriptor' });
+
+    await writeFile(join(pluginRoot, 'src', 'index.ts'), [
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      'export async function activate(): Promise<void> {}',
+      '',
+    ].join('\n'), 'utf8');
     await expect(service.requestPluginChange({
       kind: 'development',
       sourceRootPath: pluginRoot,
     })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.descriptor' });
 
-    // Re-adding the dropped origin widens reach, but a development change never
-    // prompts (PPS §9 ruling (a), refined).
+    // Re-adding the dropped origin changes the approved scope.
     hostAccess.required[0]!.scope.targets = [
       { kind: 'fixedOrigin', origin: 'https://api.example.test' },
       { kind: 'fixedOrigin', origin: 'https://secondary.example.test' },
@@ -2814,7 +3177,9 @@ describe('createDaemonPathPluginChangePreparer', () => {
     await expect(service.requestPluginChange({
       kind: 'development',
       sourceRootPath: pluginRoot,
-    })).resolves.toMatchObject({ kind: 'committed', pluginId: 'acme.descriptor' });
+    })).resolves.toMatchObject({ kind: 'reviewRequired', review: { pluginId: 'acme.descriptor' },
+      reason: 'authorityExpansion', authorityExpansion: ['requiredHostAccess'] });
+    await service.shutdown();
   });
 
   it('rejects a development source whose manifest identity changed after observation', async () => {
@@ -3385,6 +3750,7 @@ describe('createDaemonPathPluginChangePreparer', () => {
       kind: 'outcomeUnknown',
       pluginId: 'acme.descriptor',
       expectedCandidate: expect.any(String),
+      failureCause: expect.objectContaining({ phase: 'plugins.change.adoption', errorClass: 'Error' }),
     });
   });
 

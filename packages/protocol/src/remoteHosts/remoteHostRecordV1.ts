@@ -2,7 +2,7 @@ import { StoredRemoteHostRecordV1Schema, StoredLegacyRemoteHostRecordV1Schema, L
 import type { RemoteHostRecordV1, LegacyRemoteHostRecordV1, RemoteHostCatalogRecordV1, RemoteHostCatalogContentV1, RemoteHostStoredCatalogContentV1, RemoteHostCatalogDiagnosticV1, RemoteHostCatalogRowReadResponseV1, RemoteHostCatalogSnapshotV1 } from "./remoteHostSchemasV1.js";
 export { RemoteHostAuthModeV1Schema, RemoteHostSshProfileV1Schema, RemoteHostRecordV1Schema, StoredRemoteHostRecordV1Schema, LegacyRemoteHostRecordV1Schema, StoredLegacyRemoteHostRecordV1Schema, RemoteHostCatalogRecordV1Schema, StoredRemoteHostCatalogRecordV1Schema, RemoteHostCatalogContentV1Schema, StoredRemoteHostCatalogContentV1Schema, RemoteHostCatalogRowFailureV1Schema, RemoteHostCatalogRowReadResponseV1Schema, RemoteHostCatalogRowMutationV1Schema, RemoteHostCatalogRowMutationResponseV1Schema, AccountEncryptionMigrateRemoteHostsDirectiveV1Schema, AccountEncryptionMigrateRemoteHostsResultV1Schema } from "./remoteHostSchemasV1.js";
 export type { RemoteHostAuthModeV1, RemoteHostRecordV1, LegacyRemoteHostRecordV1, RemoteHostCatalogRecordV1, RemoteHostCatalogContentV1, RemoteHostStoredCatalogContentV1, StoredRemoteHostCatalogContentV1, RemoteHostCatalogDiagnosticV1, RemoteHostCatalogRowReadResponseV1, RemoteHostCatalogRowMutationV1, RemoteHostCatalogRowMutationResponseV1, AccountEncryptionMigrateRemoteHostsDirectiveV1, AccountEncryptionMigrateRemoteHostsResultV1, RemoteHostCatalogSnapshotV1 } from "./remoteHostSchemasV1.js";
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import tweetnacl from 'tweetnacl';
 
 
@@ -89,7 +89,7 @@ export function sealRemoteHostCatalogContentV1(input: Readonly<{ record: RemoteH
         return { t: 'plain', v: record };
     }
     if (!input.material) throw new Error('encryption-material-unavailable');
-    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
+    return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: REMOTE_HOST_ACCOUNT_CIPHER_KIND_V1,
         material: input.material, payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 /** This reader has no migration side effect; the admitted Account loader owns the bounded cutover. */

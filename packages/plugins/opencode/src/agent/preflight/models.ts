@@ -1,4 +1,4 @@
-import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentPreflightSessionControlsContributionV1, AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { probeOpenCodePreflightCatalogs, resolveOpenCodePreflightProbeVariant, withOpenCodePreflightServer } from './catalogs.js';
 import { buildOpenCodeModesFromAgents } from './modes.js';
@@ -65,21 +65,40 @@ export function buildOpenCodePreflightModels(
 }
 
 /** Both preflight and bound Sessions consume the native server's provider inventory. */
-export function buildOpenCodeModelsFromProviders(
+export function buildOpenCodeModelCatalogFromProviders(
   providers: Awaited<ReturnType<OpenCodeServerClient['providersList']>>,
   observedAt: number,
-): readonly OpenCodePreflightModel[] | null {
-  const blocks = providers.flatMap((provider) => Object.entries(provider.models ?? {}).flatMap(([id, raw]) => {
-    const record = asRecord(raw);
-    return record ? [{ fullId: `${provider.id}/${normalizeString(record.id) || id}`, record }] : [];
-  }));
-  return buildOpenCodePreflightModels(blocks, observedAt);
+): Readonly<{ models: readonly OpenCodePreflightModel[] | null; unavailableReason?: string; catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'] }> {
+  // Native inventory is a model registry, not this ChatGPT Account's entitlement.
+  // Keep its models for explicit runtime selections but do not advertise them.
+  let unavailable = false;
+  const blocks = providers.flatMap(provider => {
+    if (provider.usesChatGptAccount) {
+      unavailable = true;
+      return [];
+    }
+    return Object.entries(provider.models ?? {}).flatMap(([id, raw]) => {
+      const record = asRecord(raw);
+      return record ? [{ fullId: `${provider.id}/${normalizeString(record.id) || id}`, record }] : [];
+    });
+  });
+  const models = buildOpenCodePreflightModels(blocks, observedAt);
+  return {
+    models: unavailable && models?.length === 0 ? null : models,
+    ...(unavailable && models?.length === 0 ? { catalogConfidence: 'account_unverified' as const } : {}),
+    ...(unavailable && models?.length === 0 ? { unavailableReason: 'ChatGPT account model entitlement is unavailable from the native OpenCode inventory.' } : {}),
+  };
 }
 
 export const OPENCODE_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
-  prepareLaunchEnvironment: async ({ environment, connectedAccounts, signal }) => {
-    const prepared = await prepareOpenCodeQualifiedConnectedAccounts({ launchEnvironment: { values: environment, unset: [] } }, {
-      signal, services: { connectedAccounts },
+  prepareLaunchEnvironment: async ({ environment, connectedAccounts, signal, modelId }) => {
+    const prepared = await prepareOpenCodeQualifiedConnectedAccounts({ launchEnvironment: { values: environment, unset: [] },
+      ...(modelId === undefined ? {} : { configuration: {
+        model: { value: modelId, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+      } }),
+    }, {
+      signal, catalogObservation: true, services: { connectedAccounts },
     });
     return { environment: prepared.request.launchEnvironment?.values ?? environment,
       unset: prepared.request.launchEnvironment?.unset, dispose: prepared.dispose };
@@ -100,10 +119,30 @@ export const OPENCODE_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       configuredBackendMode: context.runtimeKindOverride, accountSettings: context.accountSettings });
     if (backendMode === 'acp') {
       const toolId = resolveOpenCodeSystemToolId(context.accountSettings?.opencodeCliGeneration);
-      return (await context.probeDeclaredAcpSessionControls?.({ toolId, args: ['acp'] }))?.models ?? null;
+      const controls = await context.probeDeclaredAcpSessionControls?.({ toolId, args: ['acp'] });
+      return controls?.refreshError
+        ? { availableModels: controls.models ?? [], refreshError: true, source: controls.models === null ? 'unavailable' : 'dynamic',
+          ...(controls.observedAt === undefined ? {} : { observedAt: controls.observedAt }),
+          ...(controls.refreshErrorMessage === undefined ? {} : { refreshErrorMessage: controls.refreshErrorMessage }),
+          ...(controls.failureCause ? { failureCause: controls.failureCause } : {}) }
+        : controls?.models ?? null;
     }
-    return await withOpenCodePreflightServer(context, async client =>
-      buildOpenCodeModelsFromProviders(await client.providersList(), Date.now()));
+    return await withOpenCodePreflightServer(context, async client => {
+      const providers = await client.providersList();
+      const observedAt = Date.now();
+      const catalog = buildOpenCodeModelCatalogFromProviders(providers, observedAt);
+      return catalog.unavailableReason
+        ? { availableModels: catalog.models ?? [], source: catalog.models?.length ? 'dynamic' as const : 'unavailable' as const,
+          catalogObserved: true as const, observedAt, refreshError: true, refreshErrorMessage: catalog.unavailableReason }
+        : catalog.models;
+    });
+  },
+  probeConfigOptions: async context => {
+    const backendMode = resolveOpenCodeBackendMode({ runtimeDescriptorV1: context.runtimeDescriptorV1,
+      configuredBackendMode: context.runtimeKindOverride, accountSettings: context.accountSettings });
+    if (backendMode !== 'acp') return { configOptions: [], source: 'static' };
+    const toolId = resolveOpenCodeSystemToolId(context.accountSettings?.opencodeCliGeneration);
+    return await context.probeDeclaredAcpSessionControls?.({ toolId, args: ['acp'] }) ?? null;
   },
   managedServiceCommands: Object.freeze([OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_STABLE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID].map((toolId) => Object.freeze({
     toolId, args: Object.freeze(['serve', '--hostname', '127.0.0.1']),

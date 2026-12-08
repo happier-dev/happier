@@ -1,10 +1,16 @@
+import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
+import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
+import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { restoreAcceptedSessionTeamCredentialModelIntent } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import { configuration } from '@/configuration';
 import { buildToolIdleTimeoutEnvironmentOverlay, type MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
+import type { MaterializedManagedPurposeLaunch, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
 import type {
     ProviderSpawnAuthorizationAttempt,
 } from '@/providers/spawn/authorize';
@@ -21,8 +27,8 @@ import { logger } from '@/ui/logger';
 import type { resolveConnectedServiceAuthForSpawn } from '../connectedServices/resolveConnectedServiceAuthForSpawn';
 import { withConnectedServiceMaterializationIdentityEnv } from '../connectedServices/materialization/identity';
 import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
-import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
+import { resolveSpawnChildEnvironment, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
+import { projectChildEnvironmentFailure } from './projectChildEnvironmentFailure';
 import {
     HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
     serializePendingFirstInputForEnv,
@@ -35,9 +41,18 @@ import {
     HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY,
     serializePersistedTakeoverAdmissionForEnv,
 } from './persistedTakeoverAdmission';
+import { SESSION_TARGET_PLACEMENT_ENV_KEY } from '@/subprocess/supervision/sessionTargetRelay';
+import type { ManagedSessionTarget } from '@/machines/managed/acquire';
+import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
+import { projectMemberProviderNativeHome } from '@/daemon/connectedServices/materialize/materializeConnectedServicesForSpawn';
+import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
+import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
 
 type ConnectedServiceAuth = Awaited<ReturnType<typeof resolveConnectedServiceAuthForSpawn>>;
 export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
+    admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
+    providerToolPrerequisitesAdmitted?: import('./resolveSpawnChildEnvironment').AdmittedProviderToolPrerequisites;
+    memberAgentCliLaunch?: import('@/plugins/runtime/exec/system/tools/agentCliBinding').MemberAgentCliLaunchContext;
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
     readMachineResourcesPolicy?: MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
@@ -54,6 +69,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     connectedServiceAuth: ConnectedServiceAuth;
     connectedServiceMaterializationIdentity: ConnectedServiceMaterializationIdentityV1 | null;
     providerBindingAttempt: ProviderSpawnAuthorizationAttempt | null;
+    managedPurpose?: PreparedManagedPurposeLaunch;
+    managedTarget?: Pick<ManagedSessionTarget, 'home' | 'holderPath' | 'openChannel' | 'lifetime'>;
     providerAgentTargetKey: string | null;
     providerDiagnosticRedactionLease: ProviderRedactionLease;
     launchResourceScope: ProviderLaunchResourceScope;
@@ -63,10 +80,12 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
 }> | Readonly<{
     ok: true;
     spawnEnvironment: Extract<Awaited<ReturnType<typeof resolveSpawnChildEnvironment>>, { ok: true }>;
+    agentLaunchMaterials?: AgentLaunchMaterialization;
     extraEnv: Record<string, string>;
     extraEnvForChild: Record<string, string>;
     trackedSpawnOptions: SpawnSessionOptions;
     terminalRequest: ReturnType<typeof resolveTerminalRequestFromSpawnOptions>;
+    revalidateManagedProviderBeforeCommit?: MaterializedManagedPurposeLaunch['revalidateBeforeCommit'];
     sanitizeDiagnosticText: (value: string) => string;
     createStreamingSanitizer?: () => ProviderStreamingSanitizer;
 }>> {
@@ -85,12 +104,25 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         && 'materializeAfterHooks' in providerBindingLaunchInput.attempt
             ? providerBindingLaunchInput.attempt.materializeAfterHooks
             : null;
+    const retainedModel = readSessionModelSelectionV2FromMetadata(input.existingSessionMetadata);
+    const acceptedModel = restoreAcceptedSessionTeamCredentialModelIntent(
+        retainedModel, input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding);
+    const existingSessionMetadata = acceptedModel !== retainedModel && input.existingSessionMetadata
+        ? { ...input.existingSessionMetadata, modelSelectionIntentV2: acceptedModel }
+        : input.existingSessionMetadata;
+    let revalidateManagedProviderBeforeCommit: MaterializedManagedPurposeLaunch['revalidateBeforeCommit'] | undefined;
+    let memberNativeConfig: readonly AgentLaunchSelectedMaterial[] | undefined;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
+        memberAgentCliLaunch: input.memberAgentCliLaunch,
+        // A member's executable is admitted in its own native scope.
+        admittedAgentCliLaunch: input.memberAgentCliLaunch ? undefined : input.admittedAgentCliLaunch,
+        providerToolPrerequisitesAdmitted: input.providerToolPrerequisitesAdmitted,
         savedSecretOperationContext: input.savedSecretOperationContext,
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
         options: input.options,
-        ...(input.existingSessionMetadata ? { existingSessionMetadata: input.existingSessionMetadata } : {}),
+        retainedConnectedServices: input.managedPurpose?.connectedServices,
+        ...(existingSessionMetadata ? { existingSessionMetadata } : {}),
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
         profileEnvironmentVariables: input.profileEnvironmentVariables,
@@ -102,7 +134,31 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         connectedServiceAuth: input.connectedServiceAuth,
         ...(input.options.requesterSessionBootstrap
             ? { allowNativeAccountCredentials: input.options.requesterSessionBootstrap.allowNativeAccountCredentials === true } : {}),
-        ...(providerBindingLaunchInput
+        ...(input.managedPurpose
+            ? {
+                providerBindingContext: { v: 1 as const, agentTargetKey: input.managedPurpose.agentTargetKey,
+                    modelId: input.managedPurpose.model.id },
+                materializeProviderBindingAfterHooks: async () => {
+                    const sessionId = input.options.existingSessionId;
+                    if (!sessionId) throw new Error('Managed purpose launch requires a committed Session');
+                    const target = input.managedTarget;
+                    const materialized = await input.managedPurpose!.materialize({ kind: 'session', sessionId }, target
+                        ? endpoint => exposeManagedTargetProviderConsumer({ target, ...endpoint }) : undefined);
+                    if (!materialized.ok) return { ok: false as const,
+                        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                        errorMessage: materialized.error.code, providerError: materialized.error };
+                    input.launchResourceScope.register(materialized.cleanup);
+                    memberNativeConfig = materialized.memberNativeConfig;
+                    input.providerDiagnosticRedactionLease.add(materialized.additionalRedactionValues);
+                    revalidateManagedProviderBeforeCommit = signal => materialized.revalidateBeforeCommit(
+                        target && signal ? AbortSignal.any([target.lifetime, signal]) : target?.lifetime ?? signal,
+                    );
+                    return { ok: true as const, providerEnvironmentOverlay: materialized.environmentOverlay,
+                        providerBindingLaunchHandoff: { v: 1 as const, materialization: materialized.providerBinding.materialization,
+                            providerBinding: materialized.providerBinding, selection: input.managedPurpose!.selection } };
+                },
+            }
+            : providerBindingLaunchInput
             ? {
                 providerBindingContext: {
                     v: 1 as const,
@@ -117,7 +173,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                         materializeProviderBindingAfterHooks:
                             async () => {
                                 const materialized =
-                                    await materializeProviderBindingAfterHooks();
+                                    await materializeProviderBindingAfterHooks(input.options.existingSessionId);
                                 if (!materialized.ok) {
                                     return {
                                         ok: false as const,
@@ -133,6 +189,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
                                 input.providerDiagnosticRedactionLease.add(
                                     materialized.redactionLease.values(),
                                 );
+                                memberNativeConfig = materialized.materialization.memberNativeConfig;
                                 return {
                                     ok: true as const,
                                     providerEnvironmentOverlay:
@@ -164,15 +221,18 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     if (!spawnEnvironment.ok) {
         return {
             ok: false,
-            result: spawnEnvironment.providerError
-                ? buildProviderSpawnErrorResult(spawnEnvironment.providerError)
-                : {
-                    type: 'error',
-                    errorCode: spawnEnvironment.errorCode,
-                    errorMessage: spawnEnvironment.errorMessage,
-                    ...(spawnEnvironment.agentId !== undefined ? { agentId: spawnEnvironment.agentId } : {}),
-                },
+            result: projectChildEnvironmentFailure(spawnEnvironment),
         };
+    }
+
+    const memberMaterial = input.connectedServiceAuth?.agentLaunchMaterials;
+    let agentLaunchMaterials = memberMaterial;
+    if (memberMaterial?.memberIdentity && input.resolvedAgentId && memberNativeConfig) {
+        agentLaunchMaterials = projectMemberProviderNativeHome({
+            descriptor: readLeasedAgentProviderNativeHome({ lease: { registry: input.pluginRuntimeRegistry }, agentId: input.resolvedAgentId })?.descriptor,
+            material: memberMaterial,
+            memberNativeConfig,
+        });
     }
 
     const extraEnv = spawnEnvironment.expandedEnvironmentVariables;
@@ -199,6 +259,12 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         extraEnvForChild.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE = input.options.requesterSessionCredentialFile;
         extraEnvForChild.HAPPIER_SESSION_REQUESTER_SESSION_ID = input.options.existingSessionId;
     }
+    delete extraEnvForChild[SESSION_HOLDER_ADOPT_ENV_KEY];
+    if (input.options.adoptSessionHolder) {
+        extraEnvForChild[SESSION_HOLDER_ADOPT_ENV_KEY] = JSON.stringify(input.options.adoptSessionHolder);
+    }
+    // Inherited placement is never this spawn's: only the spawn's own launch step sets it (executeSpawnSessionRequest).
+    delete extraEnvForChild[SESSION_TARGET_PLACEMENT_ENV_KEY];
     delete extraEnvForChild[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY];
     if (input.options.pendingFirstInput) {
         extraEnvForChild[HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY] =
@@ -228,32 +294,21 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
             'HAPPIER_SESSION_REQUESTER_SESSION_ID',
         ],
     });
+    // Model selection and provider binding are re-derived for this launch just below.
     const {
-        initialTranscriptAfterSeq: _initialTranscriptAfterSeq,
-        pendingFirstInput: _pendingFirstInput,
-        initialGoal: _initialGoal,
-        initialAccess: _initialAccess,
-        manager: _manager,
-        initialSessionRolesV1: _initialSessionRolesV1,
-        authoringOrigin: _authoringOrigin,
-        freshSessionCreation: _freshSessionCreation,
-        managedDirectorySeed: _managedDirectorySeed,
-        primaryTeamId: _primaryTeamId,
-        persistedTakeoverAdmission: _persistedTakeoverAdmission,
-        verifyRequesterMachineAdmissionCurrent: _verifyRequesterMachineAdmissionCurrent,
-        beforeSessionRunnerLaunch: _beforeSessionRunnerLaunch,
-        resumeActionContext: _resumeActionContext,
-        projectSetupOperation: _projectSetupOperation,
-        requesterSessionCredentialFile: _requesterSessionCredentialFile,
-        requesterSessionBootstrap: _requesterSessionBootstrap,
-        requesterSessionRuntimeContext: _requesterSessionRuntimeContext,
         modelSelection: _requestedModelSelection,
         providerBindingMetadataV1: _priorProviderBindingMetadataV1,
-        providerBindingSecurityChangeConfirmationV1: _transientProviderBindingSecurityChangeConfirmationV1,
         ...trackedSpawnOptionsBase
-    } = input.options;
+    } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
         ...trackedSpawnOptionsBase,
+        // The protected attach is the accepted source, not the caller's old
+        // pre-create intent. Keep all other purpose slots at their own owner.
+        ...(input.sessionAttachPayload?.snapshot ? { teamCredentialBindings: [
+            ...(trackedSpawnOptionsBase.teamCredentialBindings ?? []).filter(binding => binding.slot.kind !== 'provider_model'),
+            ...(input.sessionAttachPayload.snapshot.acceptedTeamCredentialBinding?.slot.kind === 'provider_model'
+                ? [input.sessionAttachPayload.snapshot.acceptedTeamCredentialBinding] : []),
+        ] } : {}),
         ...(input.effectiveModelSelection
             ? { modelSelection: input.effectiveModelSelection }
             : {}),
@@ -271,9 +326,11 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     return {
         ok: true,
         spawnEnvironment,
+        ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
         extraEnv,
         extraEnvForChild,
         trackedSpawnOptions,
+        revalidateManagedProviderBeforeCommit,
         terminalRequest: input.admittedTerminalRequest ?? resolveTerminalRequestFromSpawnOptions({
             happyHomeDir: configuration.happyHomeDir,
             terminal: input.terminal,

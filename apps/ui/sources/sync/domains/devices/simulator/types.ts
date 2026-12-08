@@ -1,25 +1,44 @@
 import type {
-    MachineLiveStreamCodecIdV1,
+    MachineLiveStreamCodecIdV1} from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+import type {
     MachineLiveStreamControlLeaseV1,
-    MachineLiveStreamControlSidebandV1,
-    SimulatorDeviceResourceV1,
+    MachineLiveStreamControlSidebandV1} from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
+import type {
+    SimulatorDeviceResourceV1} from '@happier-dev/protocol/devices/simulator/v1';
+import type {
+    SimulatorDeviceHardwareButtonV1,
+    SimulatorDeviceOperationKindV1,
+    SimulatorDeviceOperationV1,
+} from '@happier-dev/protocol/devices/simulator/operationsV1';
+import type {
     SimulatorSidebandKindV1,
     SimulatorSidebandMessageV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/devices/simulator/sidebandV1';
 
 import type { LiveStreamPlayerState } from '@/sync/domains/machines/peer/mediation/stream';
+import type { LiveStreamPlayerDiagnostic } from '@/sync/domains/machines/peer/mediation/stream/diagnostics';
 
 import type { SimulatorPreviewState } from './store';
+import type { SimulatorPreviewDaemonState } from './runtimeState';
 
 export type SimulatorPreviewAvailability = Readonly<{
     state: 'available' | 'degraded' | 'unavailable';
     reasonCode?: string;
 }>;
 
+/** A device operation addressed by kind and its own fields; the target device supplies platform and id. */
+export type SimulatorDeviceOperationRequest = SimulatorDeviceOperationV1 extends infer Operation
+    ? Operation extends unknown ? Omit<Operation, 'platform' | 'deviceId'> : never
+    : never;
+
 export type SimulatorPreviewDeviceOption = Readonly<{
     simulatorId: string;
     label: string;
     platformLabel: string;
+    providerLabel?: string;
+    /** The producer's lifecycle state; a stopped device is offered for boot, not for preview. */
+    state: 'running' | 'stopped' | 'unavailable';
+    canBoot: boolean;
     selected: boolean;
     availability: SimulatorPreviewAvailability;
 }>;
@@ -35,11 +54,14 @@ export type SimulatorPreviewControls = Readonly<{
     canWatch: boolean;
     canControl: boolean;
     canRequestKeyframe: boolean;
-    canRequestSnapshot: boolean;
     canSetQuality: boolean;
     canSetFps: boolean;
     canSetScale: boolean;
     supportedInputKinds: readonly MachineLiveStreamControlSidebandV1['kind'][];
+    /** The hardware buttons the producer advertises, when the device takes the hardware operation. */
+    hardwareButtons: readonly SimulatorDeviceHardwareButtonV1[];
+    /** Device operations (Actions) the selected device advertises. */
+    deviceOperations: readonly SimulatorDeviceOperationKindV1[];
 }>;
 
 export type SimulatorPreviewDiagnostic = Readonly<{
@@ -60,13 +82,18 @@ export type SimulatorPreviewStreamState = Pick<
     | 'bufferedBytes'
     | 'diagnostic'
 > & Readonly<{
+    sidebands?: Partial<Record<SimulatorSidebandKindV1, SimulatorSidebandMessageV1>>;
     streamId?: string;
     avccChunks?: readonly Uint8Array[];
     onFrameDecoded?: () => void;
+    onDecoderRecoveryRequired?: () => void;
+    onDecoderFailure?: (diagnostic: LiveStreamPlayerDiagnostic) => void;
 }>;
 
 export type SimulatorPreviewViewModel = Readonly<{
-    kind: 'empty' | 'selected';
+    kind: 'loading' | 'unavailable' | 'empty' | 'selected';
+    snapshotRefreshState?: SimulatorPreviewDaemonState['refreshState'];
+    snapshotFailure?: SimulatorPreviewDaemonState['snapshotFailure'];
     viewerId: string;
     devices: readonly SimulatorPreviewDeviceOption[];
     selectedSimulatorId: string | null;
@@ -82,7 +109,11 @@ export type SimulatorPreviewViewModel = Readonly<{
 }>;
 
 export type SimulatorPreviewSelectionInput = Readonly<{
+    /** The selected daemon's existing snapshot lifecycle, when discovery owns the inventory. */
+    snapshotState?: Pick<SimulatorPreviewDaemonState, 'resources' | 'refreshState' | 'snapshotFailure'>;
     resources: readonly SimulatorDeviceResourceV1[];
+    /** The selected relay can still be active after its provider leaves discovery. */
+    attachedResource?: SimulatorDeviceResourceV1;
     selectedSimulatorId?: string | null;
     viewerId: string;
     previewStatesBySimulatorId?: Readonly<Record<string, SimulatorPreviewState | undefined>>;
@@ -99,13 +130,3 @@ export type SimulatorPreviewSelectionInput = Readonly<{
 export type SimulatorPreviewSelectionHookInput = Omit<SimulatorPreviewSelectionInput, 'nowMs'> & Readonly<{
     nowMs?: () => number;
 }>;
-
-export const simulatorPreviewInputControlKinds: readonly MachineLiveStreamControlSidebandV1['kind'][] = [
-    'tap',
-    'long_press',
-    'swipe',
-    'drag',
-    'keyboard_text',
-    'keyboard_key',
-    'hardware_button',
-];

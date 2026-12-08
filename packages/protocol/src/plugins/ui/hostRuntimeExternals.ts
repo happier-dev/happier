@@ -1,8 +1,8 @@
 /**
  * Canonical specifier list for modules supplied by the app while evaluating a
- * universal plugin UI CommonJS artifact. The SDK
- * compiler externalizes exactly this list and the app evaluator resolves each
- * `require()` from its same-realm host module map.
+ * universal plugin UI CommonJS artifact. The SDK compiler externalizes this
+ * list plus the generated Protocol subpaths (`hostModuleAdmission.ts`),
+ * and the app evaluator resolves each `require()` from its same-realm host module map.
  */
 
 export const PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS = Object.freeze([
@@ -21,7 +21,33 @@ export const PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS = Object.freeze([
     '@happier-dev/plugin-ui/declarative',
     '@happier-dev/plugin-ui/environment',
     '@happier-dev/plugin-ui/advanced',
+    '@happier-dev/plugin-ui/ansi',
+    '@happier-dev/plugin-sdk/machine-provisioners',
     '@happier-dev/plugin-sdk/ui/client',
+    '@happier-dev/plugin-sdk',
+    '@happier-dev/plugin-sdk/actions',
+    '@happier-dev/plugin-sdk/agents',
+    '@happier-dev/plugin-sdk/async',
+    '@happier-dev/plugin-sdk/automations',
+    '@happier-dev/plugin-sdk/collections',
+    '@happier-dev/plugin-sdk/connected-accounts',
+    '@happier-dev/plugin-sdk/contributions',
+    '@happier-dev/plugin-sdk/errors',
+    '@happier-dev/plugin-sdk/events',
+    '@happier-dev/plugin-sdk/manifest',
+    '@happier-dev/plugin-sdk/protocol',
+    '@happier-dev/plugin-sdk/reviews',
+    '@happier-dev/plugin-sdk/scm',
+    '@happier-dev/plugin-sdk/scm/hosting',
+    '@happier-dev/plugin-sdk/sessions',
+    '@happier-dev/plugin-sdk/storage',
+    '@happier-dev/plugin-sdk/ui',
+    '@happier-dev/plugin-sdk/webhooks',
+    '@happier-dev/protocol',
+    'zod',
+    'zod/mini',
+    'zod/v4/core',
+    'zod/v4/locales/en.js',
 ] as const);
 
 export type PluginUiHostRuntimeExternalSpecifierV1 =

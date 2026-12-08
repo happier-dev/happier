@@ -24,11 +24,11 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 vi.mock('@legendapp/list/react-native', async () => {
-    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
-    return createCapturingLegendListMock({ renderItems: true }).module;
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
 });
 
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
 import { createDeferred, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -44,7 +44,11 @@ import { resetTeamsDirectoryEngineForTests } from '@/sync/engine/teams/teamsDire
 import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient';
 import { applyTeamGroupsPage, invalidateTeamGroupsForTeam, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 
-import { SessionListFilterEditor } from './SessionListFilterEditor';
+import {
+    buildCollectionConditionEditorLabels,
+    buildCollectionConditionMenu,
+} from '@happier-dev/plugin-ui/components';
+import { useSessionListFilter, type SessionListFilterEditorProps } from './SessionListFilterEditor';
 import {
     buildSessionListFilterQueryHomes,
     createSessionListViewFilterDefaults,
@@ -67,26 +71,28 @@ const labels = {
     inactiveSessions: 'Inactive sessions', showInactive: 'Show', hideInactive: 'Hide', homes: 'Homes',
     sharedWith: 'Shared with', outsideTeams: 'Personal & direct', tags: 'Tags', source: 'Source',
     allSources: 'All', persistedSource: 'Saved in Happier', directSource: 'External', noOptions: 'No options',
-    clear: 'Reset', done: 'Done', title: 'Session filters',
+    done: 'Done',
     needsMeOnly: 'Needs me only', needsMeOnlyDescription: 'Sessions waiting on you',
     moreTags: (count: number) => `+ ${count} more`,
-    resultCount: (count: number) => `${count} sessions`,
     conditions: buildSessionListConditionLabels(),
 } as const;
 
-/** Shared with is not a condition yet: Add filter opens its values in the editor's one value list. */
-async function openSharedWith(screen: Awaited<ReturnType<typeof renderScreen>>): Promise<void> {
-    // A retained selection is already a condition: its value opens the same list.
-    if (screen.findByTestId('collection-filter-condition:audiences:is:value')) {
-        await screen.pressByTestIdAsync('collection-filter-condition:audiences:is:value');
-        return;
-    }
-    await screen.pressByTestIdAsync('collection-filter-add');
-    await vi.waitFor(() => {
-        expect(screen.findByTestId('collection-filter-field:audiences')).not.toBeNull();
-    });
-    await screen.pressByTestIdAsync('collection-filter-field:audiences');
+const MENU_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+const SHARED_WITH = `collection-filter:${JSON.stringify(['field', 'audiences'])}`;
+
+/**
+ * The filter menu's Shared with submenu, presented: the list's own audience picker as the submenu draws it, over the
+ * Sessions filter with its menu open.
+ */
+function SharedWithPicker(props: SessionListFilterEditorProps) {
+    const filter = useSessionListFilter(props, true).build(MENU_LABELS);
+    const menu = buildCollectionConditionMenu(filter, { query: '' });
+    const property = [...menu.items, ...menu.groups.flatMap((group) => group.items)].find((item) => item.id === SHARED_WITH);
+    return <>{property?.submenu?.content?.({ close: () => undefined, maxHeight: 480 }) ?? null}</>;
 }
+
+/** The Shared with submenu is drawn as soon as the picker mounts; a value list waits for its first rows. */
+async function openSharedWith(_screen: Awaited<ReturnType<typeof renderScreen>>): Promise<void> {}
 
 function tokenForSub(sub: string): string {
     const payload = globalThis.btoa(JSON.stringify({ sub }))
@@ -129,7 +135,10 @@ function group(): TeamGroupV1 {
         v: 1,
         id: 'group-1',
         teamId: 'team-1',
-        name: 'Developers',
+        name: {
+            kind: 'available',
+            label: { content: { t: 'plain', v: 'Developers' }, recipientEnvelope: null },
+        },
         description: null,
         archivedAt: null,
         memberCount: 2,
@@ -199,11 +208,11 @@ describe('SessionListFilterEditor Team audiences', () => {
         const removeAuthoritativelyDeletedSelections = vi.fn();
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: [serverId],
-            audiences: [{ serverId, kind: 'team', teamId: 'deleted-team' }],
+            audiences: { include: [{ serverId, kind: 'team', teamId: 'deleted-team' }], exclude: [] },
         });
 
         await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={filters}
                 includeInactive
                 queryEnabled
@@ -254,7 +263,7 @@ describe('SessionListFilterEditor Team audiences', () => {
         const viewContext = { kind: 'team' as const, team: address };
         const context = resolveSessionListViewContextDefaults(viewContext, [serverId], 'all');
         const selectedGroup = { serverId, kind: 'group' as const, teamId: 'team-1', groupId: 'group-1' };
-        let currentFilters: SessionListViewFilters = { ...context.defaults, audiences: [selectedGroup] };
+        let currentFilters: SessionListViewFilters = { ...context.defaults, audiences: { include: [selectedGroup], exclude: [] } };
         const defaults = currentFilters;
         function Harness() {
             const retained = useSessionListViewFilters({
@@ -264,7 +273,7 @@ describe('SessionListFilterEditor Team audiences', () => {
                 accountScopeResolutions: new Map([[serverId, { kind: 'bound', scope }]]),
             });
             currentFilters = retained.filters;
-            return <SessionListFilterEditor
+            return <SharedWithPicker
                 filters={retained.filters}
                 includeInactive
                 queryEnabled
@@ -291,7 +300,7 @@ describe('SessionListFilterEditor Team audiences', () => {
         });
         const groupOptionId = `audience:${JSON.stringify([serverId, 'group', 'team-1', 'group-1'])}`;
         expect(screen.findByTestId(`session-list-filter-editor:session-list-filters:option:${groupOptionId}`)).not.toBeNull();
-        expect(currentFilters.audiences).toEqual([selectedGroup]);
+        expect(currentFilters.audiences).toEqual({ include: [selectedGroup], exclude: [] });
 
         await act(async () => {
             pendingGroups.resolve(new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }));
@@ -299,11 +308,11 @@ describe('SessionListFilterEditor Team audiences', () => {
         await vi.waitFor(() => {
             expect(buildSessionListFilterQueryHomes(currentFilters, {
                 storage: 'active', includeInactive: true, mountedHomeServerIds: [serverId],
-            })[0].query.audiences).toEqual([{ kind: 'team', teamId: 'team-1' }]);
+            })[0].query.audiences).toEqual({ include: [{ kind: 'team', teamId: 'team-1' }], exclude: [] });
         });
     });
 
-    it('reads canonical Teams, then lazily reads and selects a qualified Group through its Team step', async () => {
+    it('reads canonical Teams, then lazily reads and excludes a qualified Group through its Team step', async () => {
         const serverId = await addTeamsHome();
         runtimeFetchMock.mockImplementation(async (request: Readonly<{ url?: string }>) => {
             if (request.url?.endsWith('/v1/teams/list')) {
@@ -315,9 +324,13 @@ describe('SessionListFilterEditor Team audiences', () => {
             throw new Error(`Unexpected request: ${request.url ?? 'unknown'}`);
         });
         const updateFilters = vi.fn();
-        const filters = createSessionListViewFilterDefaults({ homeServerIds: [serverId] });
+        // Shared with already excludes Personal & direct: its values edit that is-not condition.
+        const filters = createSessionListViewFilterDefaults({
+            homeServerIds: [serverId],
+            audiences: { include: [], exclude: [{ serverId, kind: 'outside_teams' }] },
+        });
         const screen = await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={filters}
                 includeInactive
                 queryEnabled
@@ -353,18 +366,22 @@ describe('SessionListFilterEditor Team audiences', () => {
         await vi.waitFor(() => {
             expect(screen.findByTestId(`session-list-filter-editor:${teamStepId}:option:${groupOptionId}`))
                 .not.toBeNull();
+            expect(screen.getTextContent()).toContain('Developers');
         });
 
         screen.pressByTestId(`session-list-filter-editor:${teamStepId}:option:${groupOptionId}`);
         expect(updateFilters).toHaveBeenCalledWith(expect.objectContaining({
-            audiences: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'group-1' }],
+            audiences: { include: [], exclude: [
+                { serverId, kind: 'outside_teams' },
+                { serverId, kind: 'group', teamId: 'team-1', groupId: 'group-1' },
+            ] },
         }));
     });
 
     it('does not activate either producer when filtered listing is unsupported', async () => {
         const serverId = await addTeamsHome();
         await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={createSessionListViewFilterDefaults({ homeServerIds: [serverId] })}
                 includeInactive
                 queryEnabled={false}
@@ -394,10 +411,10 @@ describe('SessionListFilterEditor Team audiences', () => {
         const removeAuthoritativelyDeletedSelections = vi.fn();
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: [serverId],
-            audiences: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'group-1' }],
+            audiences: { include: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'group-1' }], exclude: [] },
         });
         const screen = await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={filters}
                 includeInactive
                 queryEnabled
@@ -450,10 +467,10 @@ describe('SessionListFilterEditor Team audiences', () => {
         const removeAuthoritativelyDeletedSelections = vi.fn();
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: [serverId],
-            audiences: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'deleted-group' }],
+            audiences: { include: [{ serverId, kind: 'group', teamId: 'team-1', groupId: 'deleted-group' }], exclude: [] },
         });
         await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={filters}
                 includeInactive
                 queryEnabled
@@ -508,14 +525,14 @@ describe('SessionListFilterEditor Team audiences', () => {
         const removeAuthoritativelyDeletedSelections = vi.fn();
         const filters = createSessionListViewFilterDefaults({
             homeServerIds: [serverId],
-            audiences: [
+            audiences: { include: [
                 { serverId, kind: 'group', teamId: 'team-1', groupId: 'removed-a' },
                 { serverId, kind: 'group', teamId: 'team-2', groupId: 'removed-b' },
-            ],
+            ], exclude: [] },
         });
 
         await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={filters}
                 includeInactive
                 queryEnabled
@@ -562,7 +579,7 @@ describe('SessionListFilterEditor Team audiences', () => {
             }), { status: 200 });
         });
         const screen = await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={createSessionListViewFilterDefaults({ homeServerIds: [serverId] })}
                 includeInactive
                 queryEnabled
@@ -619,7 +636,7 @@ describe('SessionListFilterEditor Team audiences', () => {
             throw new Error(`Unexpected request: ${request.url ?? 'unknown'}`);
         });
         const screen = await renderScreen(
-            <SessionListFilterEditor
+            <SharedWithPicker
                 filters={createSessionListViewFilterDefaults({ homeServerIds: [serverId] })}
                 includeInactive
                 queryEnabled

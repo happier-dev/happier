@@ -1,13 +1,6 @@
-import {
-  parseWorkflowDocumentJsonIngressV1,
-  serializeWorkflowDocumentJsonV1,
-  type WorkflowDocumentV1,
-  type WorkflowDocumentParseResultV1,
-} from '@happier-dev/protocol/workflows/workflowDocumentV1';
-import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import type { WorkflowDocumentParseResultV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import type {
   WorkflowDefinitionV1,
-  WorkflowIngressContextV1,
   WorkflowValidationIssue,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -15,22 +8,22 @@ import type { TranslationKeyNoParams } from '@/text';
 
 import {
   buildWorkflowEditorDraftFromDefinition,
-  firstBlockingWorkflowIssue,
-  validateWorkflowEditorDraft,
+  buildWorkflowDefinitionCandidate,
 } from './workflowAuthoring';
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
-import { WorkflowDefinitionImportResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionExportResultV1Schema, WorkflowDefinitionImportResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { callWorkflowAction } from './callWorkflowAction';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
- * JSON interchange for authored workflows.
+ * YAML and JSON interchange for authored workflows (Plan D `UD3`: copy and paste either, losslessly).
  *
  * This is an adapter, not a parser: Protocol's ingress-aware document parser
  * owns the envelope and delegates definition normalization to the canonical
- * workflow validator, exactly as save and run admission do. Mounted import
- * delegates through the shared Action front door; local draft tools retain
- * the pure codec and draft projection. The platform file, share and download
- * boundary stays with the caller.
+ * workflow validator, exactly as save and run admission do. Mounted import and
+ * export delegate through the shared Action front door; this module projects
+ * the parsed document into a review draft. The platform file, share and
+ * download boundary stays with the caller.
  *
  * Import opens an unsaved review draft. It never runs, schedules, saves or
  * creates an Artifact, and a failed import returns the caller's draft
@@ -39,6 +32,7 @@ import { callWorkflowAction } from './callWorkflowAction';
 
 export type WorkflowImportFailureCode =
   | 'invalid_json'
+  | 'invalid_yaml'
   | 'unsupported_version'
   | 'invalid_document'
   | 'invalid_definition';
@@ -70,32 +64,9 @@ export type WorkflowImportResult =
     repairDraft?: WorkflowEditorDraft;
   }>;
 
-export type WorkflowExportResult =
-  | Readonly<{ ok: true; json: string; document: WorkflowDocumentV1 }>
-  | Readonly<{
-    ok: false;
-    issues: readonly WorkflowValidationIssue[];
-    blockingIssue: WorkflowValidationIssue | null;
-  }>;
-
-function serializeValidatedWorkflowDefinition(
-  definition: WorkflowDefinitionV1,
-): Extract<WorkflowExportResult, Readonly<{ ok: true }>> {
-  const document: WorkflowDocumentV1 = { kind: 'happier.workflow', version: 1, definition };
-  return { ok: true, document, json: serializeWorkflowDocumentJsonV1(document) };
-}
-
-/**
- * The authored note the caller shows before sharing an exported file. The
- * definition schema already excludes credentials, staged media and every
- * runtime-only field, so this previews a consequence rather than describing a
- * filter.
- */
-export const WORKFLOW_EXPORT_PRIVACY_NOTE_KEY: TranslationKeyNoParams =
-  'workflows.interchange.exportPrivacyNote';
-
 const IMPORT_FAILURE_MESSAGE_KEYS = {
   invalid_json: 'workflows.interchange.importFailedInvalidJson',
+  invalid_yaml: 'workflows.interchange.importFailedInvalidYaml',
   unsupported_version: 'workflows.interchange.importFailedUnsupportedVersion',
   invalid_document: 'workflows.interchange.importFailedInvalidDocument',
 } as const satisfies Readonly<Record<
@@ -110,20 +81,32 @@ type WorkflowImportParams = Readonly<{
   draftId: string;
   /** The document carries no title, so the review draft is unnamed by default. */
   name?: string;
-  /** The same trusted host context the validator receives at save and start. */
-  context?: WorkflowIngressContextV1;
 }>;
 
-/** Pure draft projection remains available to local draft tools; document admission has one codec. */
-export function importWorkflowDocument(params: WorkflowImportParams): WorkflowImportResult {
-  return projectImportedWorkflowDocument(params, parseWorkflowDocumentJsonIngressV1(params.source, params.context));
-}
-
 /** The mounted file-import flow consumes the same Action as CLI and agents. Picking stays local. */
-export async function importWorkflowDocumentViaAction(params: Omit<WorkflowImportParams, 'context'>): Promise<WorkflowImportResult> {
-  const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: { json: params.source },
+export async function importWorkflowDocumentViaAction(params: WorkflowImportParams): Promise<WorkflowImportResult> {
+  const parsed = await callWorkflowAction({ actionId: 'workflow.definition.import', input: readWorkflowDocumentSource(params.source),
     parseResult: (value) => WorkflowDefinitionImportResultV1Schema.parse(value) });
   return projectImportedWorkflowDocument(params, parsed);
+}
+
+/** Export open authored content through the same validated Action as saved definitions. */
+export async function exportWorkflowDocumentViaAction(params: Readonly<(
+  { draft: WorkflowEditorDraft } | { definition: WorkflowDefinitionV1 }
+) & { accountLifetime?: ServerAccountScopeLifetime | null; format?: 'yaml' }>) {
+  return callWorkflowAction({ actionId: 'workflow.definition.export',
+    input: { draft: 'draft' in params ? buildWorkflowDefinitionCandidate(params.draft) : params.definition,
+      ...(params.format === undefined ? {} : { format: params.format }) },
+    ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
+    parseResult: value => WorkflowDefinitionExportResultV1Schema.parse(value) });
+}
+
+/**
+ * A pasted or picked document is JSON when it opens as a JSON object, and YAML otherwise; both reach the same
+ * Protocol document codec, so neither format loses a field and a broken one is named in its own terms.
+ */
+function readWorkflowDocumentSource(source: string): Readonly<{ json: string } | { yaml: string }> {
+  return source.trimStart().startsWith('{') ? { json: source } : { yaml: source };
 }
 
 function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: WorkflowDocumentParseResultV1): WorkflowImportResult {
@@ -142,6 +125,7 @@ function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: W
 
   if (!parsed.ok) {
     if (parsed.code === 'workflow_document_invalid_json') return failure('invalid_json');
+    if (parsed.code === 'workflow_document_invalid_yaml') return failure('invalid_yaml');
     if (parsed.code === 'workflow_document_unsupported_version') return failure('unsupported_version');
     if (parsed.code === 'workflow_document_invalid') return failure('invalid_document');
     const definition = parsed.normalizedDefinition;
@@ -168,53 +152,4 @@ function projectImportedWorkflowDocument(params: WorkflowImportParams, parsed: W
       definition,
     }),
   };
-}
-
-/**
- * Serializes the reviewed draft through the canonical codec. An invalid draft
- * is refused with the same issues the editor already shows, so export cannot
- * publish a document the app itself would reject on import.
- */
-export function exportWorkflowDocument(params: Readonly<{
-  draft: WorkflowEditorDraft;
-  context?: WorkflowIngressContextV1;
-}>): WorkflowExportResult {
-  const validation = validateWorkflowEditorDraft(
-    params.draft,
-    params.context === undefined ? {} : { context: params.context },
-  );
-  const definition = validation.normalizedDefinition;
-  if (!validation.valid || definition === undefined) {
-    return {
-      ok: false,
-      issues: validation.issues,
-      blockingIssue: firstBlockingWorkflowIssue(validation),
-    };
-  }
-
-  return serializeValidatedWorkflowDefinition(definition);
-}
-
-/**
- * Serializes an already-opened saved or frozen Run definition through the same
- * validator and file codec as the editor. Callers never reconstruct authored
- * content from progress, results, transcripts, or list projections.
- */
-export function exportWorkflowDefinition(params: Readonly<{
-  definition: WorkflowDefinitionV1;
-  context?: WorkflowIngressContextV1;
-}>): WorkflowExportResult {
-  const validation = validateWorkflowDefinition(
-    params.definition,
-    params.context === undefined ? {} : { context: params.context },
-  );
-  const definition = validation.normalizedDefinition;
-  if (!validation.valid || definition === undefined) {
-    return {
-      ok: false,
-      issues: validation.issues,
-      blockingIssue: firstBlockingWorkflowIssue(validation),
-    };
-  }
-  return serializeValidatedWorkflowDefinition(definition);
 }

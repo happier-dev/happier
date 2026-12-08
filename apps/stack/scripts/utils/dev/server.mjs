@@ -44,6 +44,8 @@ import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
+import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
+import { assertSharedDatabaseMigrationsApplied } from '../server/shared_database_migration_gate.mjs';
 import {
   readDevReloadWatchChangeSignature as readDevServerWatchChangeSignature,
   readDevReloadWatchChangeSignatureAsync as readDevServerWatchChangeSignatureAsync,
@@ -333,7 +335,9 @@ export async function createDevServerReloadDescriptors({ serverDir, existsSyncIm
 
   return [
     makeDescriptor('server:app', 'server', serverAppPaths),
-    makeDescriptor('server:prisma', 'server', serverPrismaPaths),
+    // The app-only migration plan was admitted before capture. Unlike ordinary
+    // source edits, Prisma drift can invalidate its permission to skip migration.
+    { ...makeDescriptor('server:prisma', 'server', serverPrismaPaths), invalidatesGeneration: true },
     ...(!graph ? [makeDescriptor('shared:workspace-observation', 'shared', [join(repoRoot, 'packages')])] : []),
     ...[...(graph?.closure ?? [])].map((packageName) => makeDescriptor(
       `shared:${packageName.split('/')[1] ?? packageName}`,
@@ -642,18 +646,43 @@ export async function stopStackOwnedServerForRestart(
   return { stopped: Boolean(stopPid), pid: recordedPid };
 }
 
-async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false }) {
+export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, serverComponentName, serverDir, env, pending }) {
+  const serverEnv = { ...env, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1' };
+  const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
+  applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: stackBaseDir, serverDir, serverEnv, dbProvider });
+  const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
+  return await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
+    serverComponent: serverComponentName, dbProvider, env: serverEnv, devStartup: true });
+}
+
+function applyDevServerLightDatabaseEnv({ serverComponentName, baseDir, serverDir, serverEnv, dbProvider }) {
+  if (serverComponentName !== 'happier-server-light') return;
+  applyServerLightEnvDefaults({ baseEnv: serverEnv, serverEnv, baseDir });
+  if (dbProvider === 'postgres') applyRuntimeServerDatabaseEnv({ env: serverEnv, serverDir });
+}
+
+async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false,
+  currentServerDir, preparedIdentity }) {
   const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   const logger = sourceRuntimeOptions.logger ?? console;
-  logger.log(`[local] server: preparing ${reuseSelected ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
+  const selection = preparedIdentity ? true : reuseSelected;
+  if (!preparedIdentity) logger.log(`[local] server: preparing ${selection ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
   const built = await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server',
     serverComponent: serverComponentName, dbProvider,
-    env: serverEnv, devStartup: true, reuseSelected,
-    waitForSourceChanges: reuseSelected === 'if-available' });
+    env: serverEnv, devStartup: !preparedIdentity, reuseSelected: selection,
+    waitForSourceChanges: selection === 'if-available' });
+  if (preparedIdentity && built.identity !== preparedIdentity) {
+    throw Object.assign(new Error('[local] selected server source changed after restart preparation'),
+      { code: 'source_bundle_unavailable' });
+  }
   logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
-  return { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
-    migrationsEnabled: resolveServerMigrationsEnabled(serverEnv) }), source: 'runtime' };
+  const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
+    migrationsEnabled: resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
+    stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
+  await preflightSourceRuntimeMigrations({ server: built, env: serverEnv,
+    stackBaseDir: sourceRuntimeOptions.stackBaseDir, signal: sourceRuntimeOptions.signal, currentServerDir });
+  return launchSpec;
 }
 
 export async function preflightDevServerRestart(
@@ -669,7 +698,7 @@ export async function preflightDevServerRestart(
   delete serverEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
   if (sourceRuntimeOptions) {
     return { ran: true, reason: 'captured-source', sourceRuntimeLaunchSpec: await prepareCapturedDevServer({
-      sourceRuntimeOptions, serverComponentName, serverEnv,
+      sourceRuntimeOptions, serverComponentName, serverEnv, currentServerDir: serverDir,
     }) };
   }
   const enabled = String(serverEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT ?? '').trim() !== '0';
@@ -744,6 +773,7 @@ export async function startDevServer({
   serverDir,
   autostart,
   baseEnv,
+  cliHomeDir,
   serverPort,
   serverBindPort = serverPort,
   internalServerUrl,
@@ -757,6 +787,7 @@ export async function startDevServer({
   admitPriorBuildsImmediately = false,
   priorRuntimeServerLaunchSpec = null,
   sourceRuntimeOptions = null,
+  preparedSourceIdentity,
   children,
   spawnOptions = {},
   quiet = false,
@@ -776,7 +807,7 @@ export async function startDevServer({
   killProcessGroupOwnedByStackImpl = killProcessGroupOwnedByStack,
   killSpawnedChildImpl = killProcessTree,
   spawnPriorRuntimeServerImpl = async ({ launchSpec, env, options }) => {
-    await runServerRuntimeMigration({ serverLaunchSpec: launchSpec, env, children,
+    await runServerRuntimeMigration({ serverLaunchSpec: launchSpec, sourceServerDir: serverDir, env, children,
       isCancellationRequested: () => sourceRuntimeOptions?.signal?.aborted === true });
     return spawnProc('server', launchSpec.command, Array.isArray(launchSpec.args) ? launchSpec.args : [],
       env, { ...options, cwd: launchSpec.serverDir });
@@ -793,6 +824,7 @@ export async function startDevServer({
     serverPort: bindPort,
     canonicalServerUrl,
     publicServerUrl,
+    development: true,
   });
   delete baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
@@ -801,12 +833,10 @@ export async function startDevServer({
     throw new Error('[local] mysql requires an explicit DATABASE_URL before managed infra startup');
   }
 
-  if (serverComponentName === 'happier-server-light') {
-    applyServerLightEnvDefaults({ baseEnv: serverEnv, serverEnv, baseDir: autostart.baseDir });
-    if (dbProvider === 'postgres') applyRuntimeServerDatabaseEnv({ env: serverEnv, serverDir });
-  }
+  applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: autostart.baseDir, serverDir, serverEnv, dbProvider });
   let usePriorRuntime = Boolean(
-    priorRuntimeServerLaunchSpec?.source === 'runtime'
+    !preparedSourceIdentity && priorRuntimeServerLaunchSpec?.source === 'runtime'
+    && serverEnv.HAPPIER_STACK_SERVER_CPU_PROF !== '1'
     && String(priorRuntimeServerLaunchSpec?.command ?? '').trim(),
   );
   let sourceRuntimeLaunchSpec = null;
@@ -854,7 +884,8 @@ export async function startDevServer({
   const ensureWorkspacePackagesBuiltBeforeSpawn = async () => {
     if (sourceRuntimeOptions) {
       sourceRuntimeLaunchSpec = await prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv,
-        reuseSelected: admitPriorBuildsImmediately ? 'if-available' : false });
+        reuseSelected: admitPriorBuildsImmediately ? 'if-available' : false, currentServerDir: restart ? serverDir : undefined,
+        preparedIdentity: preparedSourceIdentity });
       return;
     }
     try {
@@ -911,6 +942,11 @@ export async function startDevServer({
   }
 
   if (serverAlreadyRunning && !restart) {
+    await waitForServerReadyImpl(internalServerUrl, {
+      timeoutMs: resolveServerReadyTimeoutMs({ serverComponentName, env: serverEnv }),
+      env: baseEnv,
+      cliHomeDir,
+    });
     return { serverEnv, serverScript, serverProc: null };
   }
 
@@ -950,6 +986,9 @@ export async function startDevServer({
         existingOnLine?.(lineEvent);
       },
     };
+    if (!usePriorRuntime && !sourceRuntimeLaunchSpec) {
+      await assertSharedDatabaseMigrationsApplied({ serverDir, env: launchEnv });
+    }
     const server = usePriorRuntime || sourceRuntimeLaunchSpec
       ? await spawnPriorRuntimeServerImpl({
           launchSpec: usePriorRuntime ? priorRuntimeServerLaunchSpec : sourceRuntimeLaunchSpec,
@@ -978,11 +1017,15 @@ export async function startDevServer({
         timeoutMs: readinessTimeoutMs,
         childProcess: server,
         startupDeadline,
+        env: baseEnv,
+        cliHomeDir,
       });
       if (backendInternalServerUrl !== internalServerUrl) {
         await waitForServerReadyImpl(internalServerUrl, {
           timeoutMs: readinessTimeoutMs,
           childProcess: server,
+          env: baseEnv,
+          cliHomeDir,
         });
       }
       listenerPid = await assertServerPortOwnedBySpawnedProcessGroupImpl({
@@ -1118,6 +1161,7 @@ export function createDevServerReloadExecutor({
   internalServerUrl,
   serverScript,
   serverEnv,
+  cliHomeDir,
   runtimeStatePath,
   stackName,
   envPath,
@@ -1137,7 +1181,7 @@ export function createDevServerReloadExecutor({
   pickNextFreeTcpPortImpl = pickNextFreeTcpPort,
   pmSpawnScriptImpl = pmSpawnScript,
   spawnPriorRuntimeServerImpl = async ({ launchSpec, env, options }) => {
-    await runServerRuntimeMigration({ serverLaunchSpec: launchSpec, env, children, isCancellationRequested: isShuttingDown });
+    await runServerRuntimeMigration({ serverLaunchSpec: launchSpec, sourceServerDir: serverDir, env, children, isCancellationRequested: isShuttingDown });
     return spawnProc('server', launchSpec.command, Array.isArray(launchSpec.args) ? launchSpec.args : [],
       env, { ...options, cwd: launchSpec.serverDir });
   },
@@ -1332,6 +1376,7 @@ export function createDevServerReloadExecutor({
     } else if (capturedLaunch) {
       applyRuntimeServerDatabaseEnv({ env: nextEnv, serverDir: capturedLaunch.serverDir });
     }
+    if (!capturedLaunch) await assertSharedDatabaseMigrationsApplied({ serverDir, env: nextEnv });
     let next = null;
     const transition = {
       generation: reloadPlan?.generation,
@@ -1382,6 +1427,8 @@ export function createDevServerReloadExecutor({
         timeoutMs: resolveServerReadyTimeoutMs({ serverComponentName, env: nextEnv }),
         childProcess: next,
         startupDeadline,
+        env: nextEnv,
+        cliHomeDir,
       });
       const listenerPid = await assertServerPortOwnedBySpawnedProcessGroup({
         serverPort: port,

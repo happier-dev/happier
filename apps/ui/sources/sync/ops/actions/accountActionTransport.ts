@@ -1,8 +1,10 @@
+import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ExternalActionRequesterInvocationV1Schema, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
+import type { LazyActionAccountContext } from './actionAccountContext';
 
 export type AccountActionTransport = (input: Readonly<{
     serverId: string;
@@ -29,11 +31,14 @@ export type UiAccountActionExecute = (args: Readonly<{
 
 /** Shared Account-to-daemon relay; reachability does not create a resource target. */
 export function createUiAccountActionTransport(params: Readonly<{
-    account: Readonly<{ serverId: string; accountId: string; assertCurrent: () => void }>;
-    resolveFallbackMachineId: () => string | null;
+    account: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'assertCurrent' | 'assertResultCurrent'>
+        & Partial<Pick<LazyActionAccountContext, 'serverIdentityId'>>;
+    resolveFallbackMachineId: (args: Parameters<UiAccountActionExecute>[0]) => string | null | ActionExecuteFailure | Promise<string | null | ActionExecuteFailure>;
     transport: AccountActionTransport;
 }>): UiAccountActionExecute {
     return async (args) => {
+        const reviewRun = projectReviewNewRoundRunInvocationV1(args.actionId, args.input, args.context);
+        if (reviewRun) args = { ...args, ...reviewRun };
         try {
             params.account.assertCurrent();
         } catch {
@@ -47,34 +52,27 @@ export function createUiAccountActionTransport(params: Readonly<{
         const target = args.context.externalActionTarget;
         const machineId = target?.kind === 'machine' && target.machineId.trim()
             ? target.machineId.trim()
-            : params.resolveFallbackMachineId();
-        if (!machineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        const workspaceWrites = args.context.workspaceWrites === 'deny' || args.context.agentStartWorkspaceWrites === 'deny'
-            ? 'deny' : args.context.workspaceWrites ?? args.context.agentStartWorkspaceWrites;
-        const provenance = !args.context.externalActionCredential
-            ? ExternalActionRequesterInvocationV1Schema.safeParse({ caller: args.context.actionCaller,
-                surface: args.context.surface, authority: args.context.authority,
-                ...(args.context.callerPermissionMode !== undefined ? { callerPermissionMode: typeof args.context.callerPermissionMode === 'string'
-                    ? parseAgentPermissionIntentV1Alias(args.context.callerPermissionMode) ?? args.context.callerPermissionMode : args.context.callerPermissionMode } : {}),
-                ...(args.context.callerInputConstraints !== undefined ? { callerInputConstraints: args.context.callerInputConstraints } : {}),
-                ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
-                ...(args.context.defaultSessionId !== undefined ? { defaultSessionId: args.context.defaultSessionId } : {}),
-            }) : null;
-        if (!provenance?.success) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+            : await params.resolveFallbackMachineId(args);
+        if (typeof machineId === 'object' && machineId !== null) return machineId;
+        if (!machineId) return actionTargetUnavailable('own_reachable_machine_absent');
+        const relayTarget = target?.kind === 'machine' ? { ...target, machineId } : { kind: 'machine' as const, machineId };
+        const provenance = projectExternalActionRequesterInvocationV1({ ...args, account: params.account, target: relayTarget });
+        if (!provenance) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         if (target && target.kind !== 'machine') return { ok: false, errorCode: 'target_not_local', error: 'target_not_local' };
         if (args.actionId === 'session.agent.transition' && (target?.kind !== 'machine' || !target.machineId.trim())) {
-            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            return actionTargetUnavailable('explicit_machine_target_absent');
         }
-        const method = getActionSpec(args.actionId).bindings?.rpcMethod;
+        const spec = getActionSpec(args.actionId);
+        const method = spec.bindings?.rpcMethod;
         const signal = args.signal ?? args.context.signal;
         const result = await params.transport({
             serverId: params.account.serverId,
             accountId: params.account.accountId,
             machineId,
-            target: target?.kind === 'machine' ? { ...target, machineId } : { kind: 'machine', machineId },
+            target: relayTarget,
             method: method ?? '',
             payload: args.input,
-            actionId: args.actionId, requestId: args.context.actionRequestId ?? randomUUID(), invocation: provenance.data,
+            actionId: args.actionId, requestId: args.context.actionRequestId ?? randomUUID(), invocation: provenance,
             ...(args.context.onTransportIssued ? { onTransportIssued: args.context.onTransportIssued } : {}),
             ...(signal ? { signal } : {}),
             // Admission may finish after connection/key hydration consumed the
@@ -83,7 +81,9 @@ export function createUiAccountActionTransport(params: Readonly<{
             ...(args.actionId === 'workflow.run.start' ? { operationTimeoutMs: null } : {}),
         });
         try {
-            params.account.assertCurrent();
+            // The Account owner distinguishes read disclosure from an issued
+            // effect's receipt; presentation cancellation cannot rewrite it.
+            params.account.assertResultCurrent(spec.sideEffectClass, signal);
         } catch {
             return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
         }

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import {
     View,
     StyleProp,
@@ -34,13 +35,17 @@ import {
     ITEM_GROUP_HEADER_HORIZONTAL_PADDING_PX,
     ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX,
 } from './itemGroupSpacing';
+import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { Text } from '@/components/ui/text/Text';
-import { useListPresentation, usePageListInsets } from './listPresentation';
+import { BareSectionRowsContext, MenuSectionRowsContext, PageFrameWidthsContext, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { MENU_ROW_METRICS } from './itemDensityMetrics';
+import { SelectionListSectionHeader } from '@/components/ui/selectionList/SelectionListSectionHeader';
+import { SelectionListOptionPresentationContext } from '@/components/ui/selectionList/SelectionListOptionPresentationContext';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
-import { SectionItemDensityProvider, useResolvedItemDensity, type ResolvedItemDensity } from './useResolvedItemDensity';
+import { SectionItemDensityProvider, SectionRowRoleProvider, usePageRowDensityOverride, useResolvedItemDensity, type ResolvedItemDensity } from './useResolvedItemDensity';
 import { ITEM_ROW_PADDING_HORIZONTAL } from './itemDensityMetrics';
-import { SectionLeadingColumnProvider } from './sectionLeadingColumn';
-import { BareRowBleedContext } from './bareRowBleed';
+import { SectionLeadingColumnProvider, useIsInsideItemSection } from './sectionLeadingColumn';
+import { BareRowBleedContext, SectionRowBleedContext } from './bareRowBleed';
 import {
     HappierItemGroupBehavior,
     HappierItemGroupSelectionContext,
@@ -52,6 +57,8 @@ import {
     resolveHappierItemGroupConstraints,
 } from '@happier-dev/plugin-ui/presentation';
 
+/** A side pane's text edge measured inside the group container, which keeps its own small padding. */
+const SIDE_PANE_TEXT_INSET_IN_GROUP_PX = PANE_TEXT_INSET_PX - (Platform.select(ITEM_GROUP_CONTAINER_HORIZONTAL_PADDING_PX) ?? 4);
 
 export { withItemGroupDividers } from './ItemGroup.dividers';
 
@@ -60,7 +67,11 @@ export { HappierItemGroupSelectionContext as ItemGroupSelectionContext } from '@
 export interface ItemGroupProps {
     /** Identifies the whole section (header and rows) for tests and automation. */
     testID?: string;
-    /** A containing sheet may already own this section's header and spacing. */
+    /**
+     * `none` gives this section's header and its leading space to whatever contains or precedes it (a sheet, a card,
+     * the page header's tabs, the caller's own gap). A section that only has no title omits `title` instead: on a page
+     * it still starts one section gap below what precedes it, a banner included.
+     */
     header?: 'section' | 'none';
     title?: string | React.ReactNode;
     /**
@@ -79,6 +90,11 @@ export interface ItemGroupProps {
      */
     titleAccessory?: React.ReactNode;
     /**
+     * Where a page section's description sits: under the title (default), or `inline`, read after the title and its
+     * accessory as the title row's quiet meta ("Agents 3  what sessions here can run"). Inline takes a short phrase.
+     */
+    descriptionPlacement?: 'below' | 'inline';
+    /**
      * An identity mark set before a page section title (a lead Session's agent mark, a run's glyph),
      * for sections that are about one thing. Page sections only.
      */
@@ -90,6 +106,11 @@ export interface ItemGroupProps {
     style?: StyleProp<ViewStyle>;
     headerStyle?: StyleProp<ViewStyle>;
     titleStyle?: StyleProp<TextStyle>;
+    /**
+     * `label`: the quiet label over a group of choices in a dialog (lab f1src "Your code", "Start something new"):
+     * secondary ink at the meta role, not a section heading. Page sections keep the heading.
+     */
+    titleRole?: 'heading' | 'label';
     containerStyle?: StyleProp<ViewStyle>;
     constrainToContentWidth?: boolean;
     /** Clips edge-to-edge child surfaces to the rounded inner card boundary. */
@@ -122,6 +143,11 @@ export interface ItemGroupProps {
      */
     density?: ResolvedItemDensity;
     /**
+     * `facts`: the rows are facts about one thing (Includes, Licence), not settings. On a page their labels take the
+     * regular face in secondary ink and each value leads in primary ink, at the user's density.
+     */
+    rows?: 'rows' | 'facts';
+    /**
      * Performance: when you already know how many selectable rows are inside the group,
      * pass this to avoid walking the full React children tree on every render.
      */
@@ -149,7 +175,13 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         container: {
             width: '100%',
+            // A group its parent stretches (cards of one row sharing a height) carries that height to its sheet; a group at
+            // its content height is unchanged.
+            flexGrow: 1,
             paddingHorizontal: Platform.select(ITEM_GROUP_CONTAINER_HORIZONTAL_PADDING_PX),
+        },
+        sheetBodyFill: {
+            flexGrow: 1,
         },
         containedContainer: {
             paddingHorizontal: 0,
@@ -173,6 +205,15 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         // U8.5 craft S2: grouped section titles (menus, pickers, sheets) are sentence case in the
         // secondary colour, medium weight — never an uppercase eyebrow.
+        groupedHeaderRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            columnGap: theme.space.s6,
+        },
+        groupedHeaderTitle: {
+            flex: 1,
+            minWidth: 0,
+        },
         headerText: {
 
             color: theme.colors.text.secondary,
@@ -187,6 +228,10 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         contentContainerBare: {
             marginHorizontal: Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX),
+        },
+        // A bare page section in a side pane stands its content on the pane's text edge, as its flat sections do.
+        contentContainerBareSidePane: {
+            marginHorizontal: SIDE_PANE_TEXT_INSET_IN_GROUP_PX,
         },
         contentContainerInner: {
             borderRadius: GROUPED_SURFACE_RADIUS_PX,
@@ -214,7 +259,8 @@ const stylesheet = StyleSheet.create((theme) => {
         columnCell: {
             minWidth: 0,
         },
-        columnCardOuter: cardChrome,
+        // Cards of one grid row share its height (as SelectionTiles' cards do), so a row of cards reads as one band.
+        columnCardOuter: { ...cardChrome, flexGrow: 1 },
         virtualizedSurfaceSegment: {
             boxShadow: 'none',
             shadowOpacity: 0,
@@ -229,6 +275,10 @@ const stylesheet = StyleSheet.create((theme) => {
             borderBottomLeftRadius: 0,
             borderBottomRightRadius: 0,
             borderBottomWidth: 0,
+        },
+        pageTitleLabel: {
+            ...Typography.variant('meta'),
+            color: theme.colors.text.secondary,
         },
         pageTitle: {
             ...Typography.default('bold'),
@@ -259,14 +309,37 @@ const stylesheet = StyleSheet.create((theme) => {
             color: theme.colors.text.secondary,
             marginTop: theme.space.s2,
         },
+        // The same description words read as the title row's meta (`descriptionPlacement="inline"`).
+        pageDescriptionInline: {
+            ...Typography.default('regular'),
+            ...happierPageTextMetrics('sectionDescription'),
+            color: theme.colors.text.secondary,
+            flexShrink: 1,
+            minWidth: 0,
+        },
+        // An inspector pane's section description reads at the meta step, under a body-sized row list.
+        pageDescriptionInspector: {
+            ...Typography.variant('meta'),
+        },
+        // An inspector's untitled section keeps the column heading's air above it (the heading itself takes the
+        // column rhythm from `HappierPageSectionHeader`).
+        pageHeaderNoTitleInspector: {
+            paddingTop: PAGE_LIST_METRICS.sectionHeadingGapAbovePx,
+        },
         // A page section's sheet sits on the same content margin as the grouped card; its look is the
         // shared page sheet's (`HappierPageSheet`).
+        // A flat sheet's rows are full-bleed: they reach into the margin by their own padding on both sides, so
+        // their glyphs and text start, and their values and chevrons end, on the content's edges; the
+        // hairlines run from the text to that trailing edge (`happierPageRowDividerInset`, unframed).
         pageSheetFlat: {
-            marginLeft: (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12)
+            marginHorizontal: (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12)
                 + PAGE_LIST_METRICS.headingOpticalInsetPx - PAGE_LIST_METRICS.rowPaddingHorizontalPx,
-            // The hairlines end on the content's trailing edge, where the section's controls end.
-            marginRight: (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12)
-                + PAGE_LIST_METRICS.headingOpticalInsetPx,
+        },
+        // In a side pane there is no sheet edge to sit inside: the rows' glyphs and the heading start on the
+        // pane's text edge, the line its header title starts on, and their trailing ends on the line its
+        // header's close ends on.
+        pageSheetFlatSidePane: {
+            marginHorizontal: SIDE_PANE_TEXT_INSET_IN_GROUP_PX - PAGE_LIST_METRICS.rowPaddingHorizontalPx,
         },
         pageSheet: {
             marginHorizontal: Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX),
@@ -282,8 +355,32 @@ const stylesheet = StyleSheet.create((theme) => {
             ...Typography.variant('body'),
             color: theme.colors.text.secondary,
         },
+        // A section on a floating surface is a menu section (the anatomy `ActionListSection` draws): no
+        // card inside the floating card, the label and rows on the menu's text edge, the menu's rhythm.
+        menuSection: {
+            width: '100%',
+            paddingVertical: MENU_ROW_METRICS.sectionPaddingVerticalPx,
+        },
+        menuSectionRows: {},
+        menuSectionDescription: {
+            paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+            paddingBottom: MENU_ROW_METRICS.paddingVerticalPx - MENU_ROW_METRICS.sectionPaddingVerticalPx,
+        },
+        menuSectionDescriptionText: {
+            ...Typography.variant('meta'),
+            color: theme.colors.text.secondary,
+        },
     };
 });
+
+/**
+ * The role a section's body takes on the web: its own (a radio group), else a named group, as a plugin page section
+ * is (`ItemGroupPageSheet`). A name on a role-less box is never read (axe aria-prohibited-attr).
+ */
+function itemGroupWebRole(role: 'radiogroup' | undefined, label: string | undefined): 'radiogroup' | 'group' | undefined {
+    if (Platform.OS !== 'web') return undefined;
+    return role ?? (label ? 'group' : undefined);
+}
 
 /**
  * The default layout: every row inside one shared card, separated by dividers.
@@ -298,6 +395,8 @@ const ItemGroupSharedCardBody = React.memo(function ItemGroupSharedCardBody(prop
     containerStyle?: StyleProp<ViewStyle>;
     clipContent?: boolean;
     bare?: boolean;
+    /** A bare page section in a side pane: its content stands on the pane's text edge. */
+    sidePane?: boolean;
 }>) {
     const styles = stylesheet;
     const { virtualizedSegment } = props;
@@ -306,9 +405,11 @@ const ItemGroupSharedCardBody = React.memo(function ItemGroupSharedCardBody(prop
             <View
                 accessibilityLabel={props.accessibilityLabel}
                 aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
-                style={[styles.contentContainerBare, props.containerStyle]}
+                role={itemGroupWebRole(props.accessibilityRole, props.accessibilityLabel)}
+                style={[props.sidePane ? styles.contentContainerBareSidePane : styles.contentContainerBare, props.containerStyle]}
             >
-                {props.children}
+                {/* Without the card the rows still have positions: the last one draws no hairline. */}
+                {withItemGroupDividers(props.children, virtualizedSegment)}
             </View>
         );
     }
@@ -317,7 +418,7 @@ const ItemGroupSharedCardBody = React.memo(function ItemGroupSharedCardBody(prop
             accessibilityRole={Platform.OS === 'web' ? undefined : props.accessibilityRole}
             accessibilityLabel={props.accessibilityLabel}
             aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
-            role={Platform.OS === 'web' ? props.accessibilityRole : undefined}
+            role={itemGroupWebRole(props.accessibilityRole, props.accessibilityLabel)}
             style={[
                 styles.contentContainerOuter,
                 virtualizedSegment ? styles.virtualizedSurfaceSegment : undefined,
@@ -352,15 +453,17 @@ const ItemGroupSharedCardBody = React.memo(function ItemGroupSharedCardBody(prop
  * anatomy (row inset, divider colour) and lays out `HappierPageSheetGroup`s; this adds the group's
  * accessible container, each row's position, and the joins of a virtualized section's chunks.
  */
-const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody(props: Readonly<{
+export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody(props: Readonly<{
     children: React.ReactNode;
     accessibilityRole?: 'radiogroup';
     accessibilityLabel?: string;
     virtualizedSegment?: ItemGroupVirtualizedSegment;
     containerStyle?: StyleProp<ViewStyle>;
     clipContent?: boolean;
-    /** `flat`: the same rows and hairlines laid on the pane, without the card. */
+    /** `flat`: the same rows laid on the pane, without the card (and, in a side pane, without hairlines). */
     flat?: boolean;
+    /** Flat in a side pane: the rows start on the pane's text edge. */
+    sidePane?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -372,11 +475,15 @@ const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody(props:
             accessibilityRole={Platform.OS === 'web' ? undefined : props.accessibilityRole}
             accessibilityLabel={props.accessibilityLabel}
             aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
-            role={Platform.OS === 'web' ? props.accessibilityRole : undefined}
+            role={itemGroupWebRole(props.accessibilityRole, props.accessibilityLabel)}
+            style={styles.sheetBodyFill}
         >
             <HappierPageSheet
                 colors={colors}
                 surface={props.flat ? 'none' : undefined}
+                // The Happier sidebar anatomy (lab session-orchestration-1126 Info, Automations, Connections):
+                // open rows with no hairlines between them; space and section headings carry the structure.
+                rowDividers={props.flat && props.sidePane ? false : undefined}
                 gradient={resolveThemeSurfaceFinish(theme, 'card')}
                 renderMaterialSurface={renderThemeMaterialSurface}
                 // App callers pass React Native layout styles; the shared sheet keeps its own look under them.
@@ -384,7 +491,7 @@ const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody(props:
                     styles.pageSheet,
                     // Without a card, the rows' glyphs and text start on the section heading's edge; the
                     // press fill and hairlines take the row padding into the margin.
-                    props.flat ? styles.pageSheetFlat : undefined,
+                    props.flat ? (props.sidePane ? styles.pageSheetFlatSidePane : styles.pageSheetFlat) : undefined,
                     props.clipContent ? styles.contentContainerInnerClipped : undefined,
                     // A virtualized section's chunks read as one sheet: no grounding between them.
                     virtualizedSegment ? styles.virtualizedSurfaceSegment : undefined,
@@ -510,6 +617,7 @@ const ItemGroupColumnedBody = React.memo(function ItemGroupColumnedBody(props: R
             onLayout={handleMeasureLayout}
             accessibilityLabel={props.accessibilityLabel}
             aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
+            role={itemGroupWebRole(undefined, props.accessibilityLabel)}
         >
             <GlassSurface surfaceGroup="card" nested enabled={!isGrid} solidColor={isGrid ? 'transparent' : undefined} finishRole={isGrid ? null : 'card'}
                 style={[
@@ -563,8 +671,8 @@ const ItemGroupColumnedBody = React.memo(function ItemGroupColumnedBody(props: R
 
 /**
  * The surface a section takes when it does not choose one. A page hosted in a side pane (Session Info
- * beside its conversation, lab csinfo I2) lays its sections flat on the pane — rows and hairlines, no
- * card — so it reads as the pane's own content rather than a page of cards squeezed beside a page.
+ * beside its conversation, lab csinfo I2) lays its sections flat on the pane — open rows, no card (and in a
+ * side pane no hairlines) — so it reads as the pane's own content rather than a page of cards squeezed beside a page.
  */
 const ItemGroupDefaultSurfaceContext = React.createContext<'sheet' | 'flat'>('sheet');
 
@@ -579,14 +687,23 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
 
     const presentation = useListPresentation();
     const isPage = presentation === 'page';
+    const pageFrameWidthPx = isPage ? React.use(PageFrameWidthsContext)?.column : undefined;
     // A contained scope (a column or widget body that owns its padding) adds no second inset, page or grouped.
     const contained = usePageListInsets() === 'contained';
+    // A page section inside another section (a capture view's banner) stands where that section placed it: it adds no
+    // second inset, and an untitled one no second gap. A titled one keeps its heading's own top spacing, because an
+    // ItemGroup's children stack flush (Variables' disclosed value under its table).
+    const nested = useIsInsideItemSection() && isPage;
+    // A grouped contained scope is a widget body (WidgetFrame): its rows reach the card's edges at any card width,
+    // never the reading column centred inside a wide card.
+    const widgetBody = contained && !isPage;
     const {
         title,
         description,
         action,
         actionLayout,
         titleAccessory,
+        descriptionPlacement,
         titleLeading,
         children,
         accessibilityRole,
@@ -594,6 +711,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
         style,
         headerStyle,
         titleStyle,
+        titleRole,
         containerStyle,
         constrainToContentWidth = true,
         selectableItemCountOverride,
@@ -602,25 +720,54 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
         clipContent = false,
         surface: surfaceProp,
         density,
+        rows = 'rows',
         testID,
     } = props;
     const defaultSurface = React.useContext(ItemGroupDefaultSurfaceContext);
+    const floatingSurface = useFloatingListSurface();
+    const sidePaneTextEdge = useSidePaneTextEdge();
+    const inspector = usePageRowDensityOverride() === 'inspector';
+    // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one.
+    const inlineDescription = descriptionPlacement === 'inline' && isPage && typeof title === 'string' && Boolean(description);
+    const renderPageDescription = (content: React.ReactNode) => (
+        <Text style={[styles.pageDescription, inspector ? styles.pageDescriptionInspector : null]}>{content}</Text>
+    );
     // Only page sections that choose no surface take it: menus and pickers opened from the pane reset to
     // grouped rows, and a section laid out as its own surface (`none`) stays as it is.
     const surface = surfaceProp ?? 'sheet';
+    const hasRows = React.Children.toArray(children).length > 0;
     const flatSheet = surfaceProp === undefined && isPage && defaultSurface === 'flat';
+    // A flat page section in a side pane (Session Info) keeps the pane's text edge, not a page's optical inset.
+    const sidePaneFlat = sidePaneTextEdge && flatSheet;
     const resolvedAccessibilityLabel = accessibilityLabel ?? (typeof title === 'string' ? title : undefined);
     // Bare rows in a contained scope (a widget body or flow, grouped or page) bleed by their own padding: their
     // marks and titles keep the column's edge (the frame header's mark, a flow's Name and section titles), while
-    // the press fill and dividers reach into the column's padding.
+    // the press fill and dividers reach into the column's padding. Only the rows bleed (each row reads the
+    // amount through `useSectionRowBleedStyle`); the section itself stays in the column, so its tiles and notes are never cut at a clipping edge.
     const groupedRowPaddingPx = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity(density)];
     const rowPaddingPx = isPage ? PAGE_LIST_METRICS.rowPaddingHorizontalPx : groupedRowPaddingPx;
-    const bleedRows = contained && surface === 'none';
-    const resolvedContainerStyle = contained
-        ? [styles.containedContent, bleedRows ? { marginHorizontal: -rowPaddingPx } : null, containerStyle]
-        : containerStyle;
-
     const wantsColumns = (columns ?? 1) > 1;
+    // A column grid's cells are cards of their own: their rows stay in their cells. A widget body's rows already
+    // stand on the body edge with no inset of their own (`useWidgetBodyRowEdge`), so there is nothing to bleed by:
+    // bleeding them put their marks a row inset outside the body (the Machines widget, LABPARITY-ACCEPT-B fix 12).
+    const bodyEdgeRows = useWidgetBodyRowEdge();
+    const bleedRows = contained && surface === 'none' && !wantsColumns && !bodyEdgeRows;
+    // A bare page section's rows stand on the section's content edge, where its tiles and collections stand and
+    // (by the heading's optical inset) its title: glyphs and chevrons on those edges, fills reaching into the margin,
+    // as a flat sheet's rows do. The margin is wider than the bleed, so nothing reaches a clipping edge.
+    // In a side pane the section's content edge is the pane's text edge itself (no heading optical inset), so its rows
+    // bleed by their whole padding and their glyphs stand on that edge.
+    const sidePaneBare = sidePaneTextEdge && isPage && surface === 'none' && !wantsColumns && !contained && !nested;
+    const rowBleedPx = bleedRows ? rowPaddingPx
+        : sidePaneBare ? rowPaddingPx
+        : isPage && surface === 'none' && !wantsColumns ? rowPaddingPx - PAGE_LIST_METRICS.headingOpticalInsetPx : 0;
+    const resolvedContainerStyle = contained || nested ? [styles.containedContent, containerStyle] : containerStyle;
+    // A section on a popover, menu or its phone sheet, carded or not: a floating surface draws no card, so
+    // both take the menu anatomy and every row there shares the menu's text edge (a flat group kept the
+    // grouped margin and sat 12 px in from the carded rows beside it). A column grid, a virtualized chunk
+    // or a contained scope keeps its own composition.
+    const floatingMenuSection = floatingSurface && !isPage && !contained && (surface === 'sheet' || surface === 'none')
+        && !wantsColumns && !virtualizedSegment;
     if (wantsColumns && clipContent) {
         throw new Error('ItemGroup clipContent cannot be combined with columns');
     }
@@ -638,43 +785,100 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
         return countSelectableItems(children);
     }, [children, selectableItemCountOverride]);
 
+    if (floatingMenuSection) {
+        return (
+            <View testID={testID} style={[styles.menuSection, style]}>
+                {/* The title stands on the menu's one text edge, with its rows (HAPPIER_MENU_ROW_METRICS). */}
+                {props.header === 'none' ? null : typeof title === 'string'
+                    ? <SelectionListOptionPresentationContext.Provider value="menu"><SelectionListSectionHeader title={title} /></SelectionListOptionPresentationContext.Provider>
+                    : title ?? null}
+                <MenuSectionRowsContext.Provider value={true}>
+                <BareSectionRowsContext.Provider value={false}>
+                <SectionRowBleedContext.Provider value={0}>
+                    {/* Free content (a button row, a details head) stands on the menu rows' text edge, as rows bring
+                        their own padding: `BareSectionContent` takes this inset back. */}
+                    <BareRowBleedContext.Provider value={MENU_ROW_METRICS.paddingHorizontalPx}>
+                    <SectionItemDensityProvider value={density}>
+                        <HappierItemGroupBehavior
+                            accessibilityRole={accessibilityRole}
+                            accessibilityLabel={resolvedAccessibilityLabel}
+                            selectableItemCount={selectableItemCount}
+                            renderContent={(projectedChildren) => (
+                                <View
+                                    accessibilityRole={Platform.OS === 'web' ? undefined : accessibilityRole}
+                                    accessibilityLabel={resolvedAccessibilityLabel}
+                                    aria-label={Platform.OS === 'web' ? resolvedAccessibilityLabel : undefined}
+                                    role={itemGroupWebRole(accessibilityRole, resolvedAccessibilityLabel)}
+                                    style={[styles.menuSectionRows, containerStyle]}
+                                >
+                                    {projectedChildren}
+                                </View>
+                            )}
+                        >
+                            {children}
+                        </HappierItemGroupBehavior>
+                    </SectionItemDensityProvider>
+                    </BareRowBleedContext.Provider>
+                </SectionRowBleedContext.Provider>
+                </BareSectionRowsContext.Provider>
+                </MenuSectionRowsContext.Provider>
+                {description ? (
+                    <View style={styles.menuSectionDescription}>
+                        <Text style={styles.menuSectionDescriptionText}>{description}</Text>
+                    </View>
+                ) : null}
+            </View>
+        );
+    }
+
     return (
-        <View testID={testID} style={[styles.wrapper, style]}>
-            <View style={[styles.container, contained ? styles.containedContainer : null, constrainToContentWidth ? { maxWidth } : undefined]}>
+        <View testID={testID} {...{ dataSet: isPage ? themeSurfaceDataSet('settings-section', 'root', 'default') : undefined }} style={[styles.wrapper, style]}>
+            <View style={[styles.container, contained || nested ? styles.containedContainer : null, constrainToContentWidth && !widgetBody ? { maxWidth } : undefined]}>
                 {/* Header */}
                 {props.header === 'none' ? null : isPage && (title || description || action) ? (
                     <HappierPageSectionHeader
-                        title={(titleAccessory || titleLeading) && typeof title === 'string' ? (
+                        title={(titleAccessory || titleLeading || inlineDescription) && typeof title === 'string' ? (
                             <View style={styles.pageTitleRow}>
                                 {/* The mark stays beside the first line of its name; only the accessory wraps below. */}
                                 <View style={styles.pageTitleName}>
                                     {titleLeading}
-                                    <Text accessibilityRole="header" style={[styles.pageTitle, styles.pageTitleText, titleStyle]}>{title}</Text>
+                                    <Text accessibilityRole="header" aria-level={2} style={[styles.pageTitle, styles.pageTitleText, titleStyle]}>{title}</Text>
                                 </View>
                                 {titleAccessory}
+                                {inlineDescription ? <Text style={styles.pageDescriptionInline}>{description}</Text> : null}
                             </View>
                         ) : title}
-                        description={description}
+                        description={inlineDescription ? undefined : typeof description === 'string' ? description : description ? renderPageDescription(description) : undefined}
                         action={action ?? undefined}
                         actionLayout={actionLayout}
-                        insetPx={contained ? 0 : (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12) + PAGE_LIST_METRICS.headingOpticalInsetPx}
+                        columnWidthPx={pageFrameWidthPx}
+                        insetPx={contained ? 0
+                            : nested ? 0
+                            : sidePaneFlat ? SIDE_PANE_TEXT_INSET_IN_GROUP_PX
+                            : (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12) + PAGE_LIST_METRICS.headingOpticalInsetPx}
                         renderText={(input) => input.role === 'sectionTitle'
-                            ? <Text accessibilityRole="header" style={[styles.pageTitle, titleStyle]}>{input.text}</Text>
-                            : <Text style={styles.pageDescription}>{input.text}</Text>}
+                            ? <Text accessibilityRole="header" aria-level={2} style={[titleRole === 'label' ? styles.pageTitleLabel : styles.pageTitle, titleStyle]}>{input.text}</Text>
+                            : renderPageDescription(input.text)}
                         // App callers pass React Native layout styles; the shared header keeps its own anatomy under them.
+                        // An inspector (a side pane's sections) is a column: its headings stand close to their rows.
+                        rhythm={inspector ? 'column' : 'page'}
                         style={headerStyle as HappierPageSectionHeaderProps['style']}
                     />
                 ) : isPage ? (
-                    virtualizedSegment?.first !== false ? <View style={[styles.pageHeaderNoTitle, headerStyle]} /> : null
+                    virtualizedSegment?.first !== false && !nested ? <View style={[styles.pageHeaderNoTitle, inspector ? styles.pageHeaderNoTitleInspector : null, headerStyle]} /> : null
                 ) : title ? (
-                    <View style={[styles.header, headerStyle]}>
+                    // A grouped list (a picker, a dialog's list) draws the same mark and trailing action a page section
+                    // does, on the eyebrow's quieter line (lab session-orchestration N1: "✓ From Happier · 10").
+                    <View style={[styles.header, titleLeading || action ? styles.groupedHeaderRow : null, headerStyle]}>
+                        {titleLeading ?? null}
                         {typeof title === 'string' ? (
-                            <Eyebrow style={[styles.headerText, titleStyle]}>
+                            <Eyebrow style={[styles.headerText, titleLeading || action ? styles.groupedHeaderTitle : null, titleStyle]}>
                                 {title}
                             </Eyebrow>
                         ) : (
                             title
                         )}
+                        {action ?? null}
                     </View>
                 ) : virtualizedSegment?.first !== false ? (
                     // Add top margin when there's no title
@@ -683,9 +887,14 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
 
                 {/* Content Container. A page section decides its rows' leading column once; only page
                     rows register with it (see `sectionLeadingColumn.tsx`). */}
-                <SectionLeadingColumnProvider>
+                {/* A section with no rows (its only row is conditional and absent) keeps its heading but draws no
+                    empty sheet: an empty card reads as a stray rule (QA-RERUN-1113 F7). */}
+                {hasRows ? <SectionLeadingColumnProvider>
                 <SectionItemDensityProvider value={density}>
-                <BareRowBleedContext.Provider value={bleedRows ? rowPaddingPx : 0}>
+                <SectionRowRoleProvider value={rows}>
+                <BareSectionRowsContext.Provider value={surface === 'none' && !bleedRows}>
+                <BareRowBleedContext.Provider value={0}>
+                <SectionRowBleedContext.Provider value={rowBleedPx}>
                     <HappierItemGroupBehavior
                         accessibilityRole={accessibilityRole}
                         accessibilityLabel={resolvedAccessibilityLabel}
@@ -707,6 +916,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                                 containerStyle={resolvedContainerStyle}
                                 clipContent={clipContent}
                                 flat={flatSheet}
+                                sidePane={sidePaneFlat}
                             >
                                 {projectedChildren}
                             </ItemGroupPageSheetBody>
@@ -718,6 +928,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                                 containerStyle={resolvedContainerStyle}
                                 clipContent={clipContent}
                                 bare={surface === 'none'}
+                                sidePane={sidePaneBare}
                             >
                                 {projectedChildren}
                             </ItemGroupSharedCardBody>
@@ -725,9 +936,12 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                     >
                         {children}
                     </HappierItemGroupBehavior>
+                </SectionRowBleedContext.Provider>
                 </BareRowBleedContext.Provider>
+                </BareSectionRowsContext.Provider>
+                </SectionRowRoleProvider>
                 </SectionItemDensityProvider>
-                </SectionLeadingColumnProvider>
+                </SectionLeadingColumnProvider> : null}
 
                 {/* Footer (grouped presentation only; a page reads it as the section description) */}
                 {!isPage && description && (

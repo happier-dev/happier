@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 
 import { createCodexAppServerRpcError } from './compatibility.js';
+import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import {
   buildCodexAppServerLegacyPermissionParams,
   buildCodexAppServerPermissionParams,
@@ -8,6 +9,13 @@ import {
 } from './permissionProfile.js';
 
 describe('Codex app-server permission profile params', () => {
+  test.each(['thread', 'turn'] as const)('retains default approval prompts when sandbox is disabled for %s', target => {
+    expect(buildCodexAppServerPermissionParams({
+      policy: resolveCodexTerminalPermissionPolicy('default', undefined, undefined, 'off'),
+      support: 'supported', target,
+    })).toEqual({ approvalPolicy: 'untrusted', ...(target === 'thread'
+      ? { sandbox: 'danger-full-access' } : { sandboxPolicy: { type: 'dangerFullAccess' } }) });
+  });
   test('preserves a granular MCP-only approval policy instead of replacing it with a never-approval profile', () => {
     const approvalPolicy = { granular: { sandbox_approval: false, rules: false,
       mcp_elicitations: true, request_permissions: false, skill_approval: false } };
@@ -34,6 +42,7 @@ describe('Codex app-server permission profile params', () => {
       target: 'thread',
     })).toEqual({
       permissions: ':read-only',
+      approvalPolicy: 'never',
     });
 
     expect(buildCodexAppServerPermissionParams({
@@ -46,6 +55,7 @@ describe('Codex app-server permission profile params', () => {
       target: 'thread',
     })).toEqual({
       permissions: ':workspace',
+      approvalPolicy: 'never',
     });
 
     const dangerPolicy = {
@@ -58,19 +68,13 @@ describe('Codex app-server permission profile params', () => {
       policy: dangerPolicy,
       support: 'unknown',
       target: 'thread',
-    })).toEqual(buildCodexAppServerLegacyPermissionParams({
-      policy: dangerPolicy,
-      target: 'thread',
-    }));
+    })).toEqual({ approvalPolicy: 'never', sandbox: 'danger-full-access' });
 
     expect(buildCodexAppServerPermissionParams({
       policy: dangerPolicy,
       support: 'unknown',
       target: 'turn',
-    })).toEqual(buildCodexAppServerLegacyPermissionParams({
-      policy: dangerPolicy,
-      target: 'turn',
-    }));
+    })).toEqual({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } });
   });
 
   test('falls back to legacy thread and turn fields after permission profiles are unsupported', () => {
@@ -85,10 +89,17 @@ describe('Codex app-server permission profile params', () => {
       policy,
       support: 'legacy',
       target: 'thread',
-    })).toEqual(buildCodexAppServerLegacyPermissionParams({
+    })).toEqual({ approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'workspace-write' });
+
+    expect(buildCodexAppServerPermissionParams({
       policy,
-      target: 'thread',
-    }));
+      support: 'legacy',
+      target: 'turn',
+    })).toEqual({
+      approvalPolicy: 'never',
+      approvalsReviewer: 'user',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/repo'] },
+    });
 
     expect(buildCodexAppServerLegacyPermissionParams({
       policy,
@@ -141,7 +152,7 @@ describe('Codex app-server permission profile params', () => {
   test('retries only targeted unsupported permissions errors', () => {
     const requestParams = {
       threadId: 'thread_1',
-      permissions: { type: 'profile', id: ':workspace' },
+      permissions: ':workspace',
     };
 
     expect(shouldRetryWithoutCodexAppServerPermissionProfile(
@@ -152,6 +163,15 @@ describe('Codex app-server permission profile params', () => {
       }),
       requestParams,
     )).toBe(true);
+
+    expect(shouldRetryWithoutCodexAppServerPermissionProfile(
+      createCodexAppServerRpcError({
+        method: 'thread/resume',
+        code: -32600,
+        message: 'Invalid request: invalid type: map, expected a string',
+      }),
+      requestParams,
+    )).toBe(false);
 
     expect(shouldRetryWithoutCodexAppServerPermissionProfile(
       createCodexAppServerRpcError({

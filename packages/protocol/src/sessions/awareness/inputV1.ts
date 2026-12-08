@@ -1,14 +1,15 @@
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
 import type { SessionUsageLimitRecoveryPresentationV1 } from '../state/valueSchemas/usageLimitRecovery.js';
 import type { SessionManagerV1, SessionManagedSessionsV1 } from '../follow/sessionManagerV1.js';
-import type { SessionRuntimeActivityState } from '../runtime/activity/sessionRuntimeActivity.js';
+import type { SessionRuntimeActivityState, SessionRuntimeScheduledWake } from '../runtime/activity/sessionRuntimeActivity.js';
 import type { SessionWorkStateV1 } from '../work/state/sessionWorkStateV1.js';
-import type { SessionWorkDisplayV1 } from '../work/state/sessionWorkStatePrimary.js';
+import type { SessionStatusProgressV1, SessionWorkDisplayV1 } from '../work/state/sessionWorkStatePrimary.js';
 import type { SessionWorkflowActivityHeadlineV1 } from '../work/workflow/sessionWorkflowActivityHeadlineV1.js';
 import type {
   SessionAwarenessLineageV1,
   SessionAwarenessOriginV1,
   SessionAwarenessWorkspaceV1,
+  SessionRuntimeWorkStatusV1,
 } from './projectionV1.js';
 
 /**
@@ -55,6 +56,7 @@ export type SessionLifecycleAwarenessInputV1 = Readonly<{
  * presence channel reports `unknown` instead of asserting `offline`.
  */
 export type SessionRuntimeAwarenessInputV1 = Readonly<{
+  workStatus?: SessionRuntimeWorkStatusV1 | null;
   presence: 'online' | 'offline' | 'unknown';
   active?: boolean | null;
   /** Last instant the runtime was observed at all (the death fact behind stale/offline). */
@@ -66,6 +68,7 @@ export type SessionRuntimeAwarenessInputV1 = Readonly<{
   resumingAtMs?: number | null;
   activityState?: SessionRuntimeActivityState | null;
   activityActiveCount?: number | null;
+  scheduledWake?: SessionRuntimeScheduledWake;
   controlServiceability?: 'servable' | 'recoverable_unservable' | null;
 }>;
 
@@ -102,6 +105,11 @@ export type ProjectSessionAwarenessV1Input = Readonly<{
   title?: string | null;
   /** Authored explanation only; never evidence for lifecycle or operational state. */
   statusReason?: string | null;
+  statusReasonSetAt?: number | null;
+  turnRetry?: unknown;
+  statusProgress?: SessionStatusProgressV1 | null;
+  /** Already decided by the viewer's personal attention owner. */
+  viewerUnread?: boolean;
   runtimeIssue?: SessionRuntimeIssueV1 | null;
   usageLimitRecovery?: SessionUsageLimitRecoveryPresentationV1 | null;
   lifecycle: SessionLifecycleAwarenessInputV1;

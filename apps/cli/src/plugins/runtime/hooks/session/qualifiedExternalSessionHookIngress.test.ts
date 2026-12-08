@@ -481,6 +481,31 @@ describe('qualified External Session hook ingress', () => {
         expect(harness.admitFacts).not.toHaveBeenCalled();
     });
 
+    it('admits a Hook identity with source-owned media roots without passing them into the link', async () => {
+        const runtime = createRuntimeLease();
+        const linkData = { projectId: 'project-1' };
+        runtime.resolveLinkIdentity.mockResolvedValueOnce({
+            ok: true,
+            value: {
+                source,
+                remoteSessionId: 'native-session-1',
+                linkData,
+                transcriptMediaReadRoots: [tmpdir()],
+            },
+        });
+        const harness = createHarness({ runtime });
+
+        await expect(harness.ingress.handleAuthenticatedEvent(
+            delivery(harness.principal.token),
+        )).resolves.toEqual({ state: 'admitted', facts: 1 });
+        expect(harness.resolveCurrentLink.mock.calls[0]?.[0].identity).toEqual({
+            source,
+            remoteSessionId: 'native-session-1',
+            linkData,
+            qualifiedIdentity: expect.any(Object),
+        });
+    });
+
     it('rejects a link identity that rewrites the already resolved source', async () => {
         const runtime = createRuntimeLease();
         runtime.resolveLinkIdentity.mockResolvedValue({
@@ -511,13 +536,25 @@ describe('qualified External Session hook ingress', () => {
         { accountingSource: { rootPath: '/unvalidated' } },
         { transcriptMediaReadRoots: ['relative-path'] },
     ])('rejects invalid source resolution evidence before link lookup (%j)', async (fields) => {
-        const runtime = createRuntimeLease();
-        const response = { ok: true as const, value: { source, ...fields } };
-        runtime.resolveSource.mockResolvedValue(response);
-        const harness = createHarness({ runtime });
+        const resolveSource = vi.fn(async () => ({ ok: true as const, value: { source, ...fields } }));
+        const runtime = createRuntimeLease({
+            externalSessions: bindFixtureExternalSessions({
+                resolveSource,
+                resolveLinkIdentity: vi.fn(),
+                resolveLinkedIdentity: vi.fn(),
+                listCandidates: vi.fn(),
+                pageTranscript: vi.fn(),
+                readAfterTranscript: vi.fn(),
+            }),
+        });
+        const now = Date.now();
+        const harness = createHarness({ runtime, now: () => now });
 
-        await expect(harness.ingress.handleAuthenticatedEvent(delivery(harness.principal.token)))
-            .resolves.toEqual({ state: 'rejected' });
+        await expect(harness.ingress.handleAuthenticatedEvent(delivery(harness.principal.token, {
+            observedAtMs: now,
+            forwardingStartedAtMs: now,
+        }))).resolves.toEqual({ state: 'rejected' });
+        expect(resolveSource).toHaveBeenCalledOnce();
         expect(harness.resolveCurrentLink).not.toHaveBeenCalled();
         expect(harness.admitFacts).not.toHaveBeenCalled();
     });
@@ -1230,40 +1267,6 @@ describe('qualified External Session hook ingress', () => {
         // leaf-resolved identity disagreed and the host fell closed on the
         // Agent's own session.
         const providerMinted = '  provider\nses/AB+cd==  ';
-        const harness = createHarness();
-        harness.runtime.mapHookEvent.mockResolvedValueOnce({
-            ok: true,
-            value: {
-                kind: 'mapped',
-                sourceInput: source,
-                remoteSessionId: providerMinted,
-                linkData: { projectId: 'project-1' },
-                facts: [mappedFact],
-            },
-        });
-        harness.runtime.resolveLinkIdentity.mockResolvedValueOnce({
-            ok: true,
-            value: {
-                source,
-                remoteSessionId: providerMinted,
-                linkData: { projectId: 'project-1' },
-            },
-        });
-
-        await expect(harness.ingress.handleAuthenticatedEvent(
-            delivery(harness.principal.token),
-        )).resolves.toEqual({ state: 'admitted', facts: 1 });
-        expect(harness.resolveCurrentLink).toHaveBeenCalledWith(
-            expect.objectContaining({
-                identity: expect.objectContaining({
-                    remoteSessionId: providerMinted,
-                }),
-            }),
-        );
-    });
-
-    it('carries the leaf-resolved provider bytes into link resolution unchanged', async () => {
-        const providerMinted = 'provider\nses/AB+cd==';
         const harness = createHarness();
         harness.runtime.mapHookEvent.mockResolvedValueOnce({
             ok: true,

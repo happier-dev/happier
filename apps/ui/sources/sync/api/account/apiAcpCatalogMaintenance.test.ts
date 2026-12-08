@@ -8,15 +8,12 @@ const { refreshAcpCatalog, resetAcpCatalogEngineForTests } = await import('@/syn
 const { getAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings/acpCatalogSnapshot');
 const { readAcpCatalog, writeAcpCatalogRecordInContext } = await import('./apiAcpCatalog');
 
-it.each(['same-row', 'newer-ack'] as const)('resumes pending ACP activation cleanup on demand without holding foreground reads (%s)', async state => {
+it('keeps Settings History maintenance on ACP activation and serves later reads without retrying it', async () => {
     let active = false;
     let revision = 0;
     let historyReads = 0;
-    let holdHistory = false;
-    let releaseHistory!: () => void;
-    const held = new Promise<void>(resolve => { releaseHistory = resolve; });
     const record = { v: 1 as const, definitions: [] };
-    const account = await restoreServerAccountForTest({ serverUrl: `https://acp-maintenance-${state}.example.test`, accountId: `acp-maintenance-${state}`,
+    const account = await restoreServerAccountForTest({ serverUrl: 'https://acp-maintenance.example.test', accountId: 'acp-maintenance',
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/health') return Response.json({});
@@ -33,42 +30,25 @@ it.each(['same-row', 'newer-ack'] as const)('resumes pending ACP activation clea
             }
             if (path === '/v2/account/settings/history') {
                 historyReads += 1;
-                if (holdHistory) { await held; return Response.json({ snapshots: [] }); }
                 return Response.json({ error: 'unreachable' }, { status: 503 });
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         } });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(account.home.id);
-    let foreground: Promise<void> | undefined;
     try {
         expect(await writeAcpCatalogRecordInContext(context, { record: { v: 1, definitions: [] }, expectedRevision: 'absent',
             sourceSettingsVersion: 7 })).toMatchObject({ status: 'updated', cleanup: { status: 'cleanup-pending' } });
         const activationReads = historyReads;
         expect(activationReads).toBeGreaterThan(0);
-        holdHistory = true;
-        let settled = false;
-        foreground = refreshAcpCatalog(context.accountLifetime.scope).then(() => { settled = true; });
-        await expect.poll(() => historyReads).toBe(activationReads + 1);
-        expect(settled).toBe(true);
-        expect(getAcpCatalogSnapshot(context.accountLifetime.scope)).toMatchObject({ stale: false, catalog: { status: 'ready', revision: 0 } });
+        expect(await readAcpCatalog(context.accountLifetime.scope, undefined, { onReady: () => {} }))
+            .toMatchObject({ catalog: { status: 'ready', revision: 0 } });
         await refreshAcpCatalog(context.accountLifetime.scope);
-        expect(historyReads).toBe(activationReads + 1);
-        if (state === 'newer-ack') {
-            expect(await writeAcpCatalogRecordInContext(context, { record, expectedRevision: 0 })).toMatchObject({ status: 'updated', revision: 1 });
-            // Await the public maintenance completion path, not a timer or internal loader state.
-            const completed = readAcpCatalog(context.accountLifetime.scope, undefined, { onReady: () => {}, hasPendingCleanup: () => false });
-            releaseHistory();
-            await completed;
-            expect(getAcpCatalogSnapshot(context.accountLifetime.scope)).toMatchObject({ revision: 1, stale: true, catalog: { status: 'loading' } });
-            expect(getAcpCatalogSnapshot(context.accountLifetime.scope)?.cleanup).toBeUndefined();
-            return;
-        }
-        releaseHistory();
-        await expect.poll(() => getAcpCatalogSnapshot(context.accountLifetime.scope)?.cleanup?.status).toBe('complete');
+        expect(getAcpCatalogSnapshot(context.accountLifetime.scope)).toMatchObject({ stale: false, catalog: { status: 'ready', revision: 0 } });
+        expect(historyReads).toBe(activationReads);
+        expect(await writeAcpCatalogRecordInContext(context, { record, expectedRevision: 0 })).toMatchObject({ status: 'updated', revision: 1 });
+        expect(historyReads).toBe(activationReads);
     } finally {
-        releaseHistory();
-        await foreground;
         context.dispose();
         resetAcpCatalogEngineForTests();
         resetAcpCatalogSnapshotsForTests();

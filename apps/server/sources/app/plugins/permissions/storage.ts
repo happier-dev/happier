@@ -22,6 +22,9 @@ export type PluginPermissionGrantListParams = Readonly<{
     limit: number;
 }>;
 
+type PluginPermissionActiveIdentity = Pick<PluginPermissionGrantRequestV1,
+    "accountId" | "pluginId" | "capability" | "targetScope" | "subject" | "authoritySource">;
+
 export type PluginPermissionGrantRequestLookupParams = Readonly<{
     accountId: string;
     requestId: string;
@@ -39,6 +42,8 @@ export type PluginPermissionGrantListResult = Readonly<{
 
 export interface PluginPermissionGrantStore {
     list(params: PluginPermissionGrantListParams): Promise<PluginPermissionGrantListResult>;
+    findActiveGrant(identity: PluginPermissionActiveIdentity): Promise<PluginPermissionGrantV1 | null>;
+    findPendingRequest(identity: PluginPermissionActiveIdentity): Promise<PluginPermissionGrantRequestV1 | null>;
     getRequest(params: PluginPermissionGrantRequestLookupParams): Promise<PluginPermissionGrantRequestV1 | null>;
     getGrant(params: PluginPermissionGrantLookupParams): Promise<PluginPermissionGrantV1 | null>;
     createPendingRequest(params: Readonly<{
@@ -405,6 +410,24 @@ export function createSqlPluginPermissionGrantStore(): PluginPermissionGrantStor
                 grants: grants.map(rowToGrant),
                 pendingRequests: pendingRequests.map(rowToRequest),
             };
+        },
+        async findActiveGrant(identity) {
+            const [row] = await db.$queryRaw<GrantRow[]>(Prisma.sql`
+                SELECT ${Prisma.raw(GRANT_COLUMNS)}
+                FROM plugin_permission_grants
+                WHERE account_id = ${identity.accountId} AND active_identity_key = ${pluginPermissionGrantActiveIdentityKey(identity)}
+                    AND status = 'active'
+            `);
+            return row ? rowToGrant(row) : null;
+        },
+        async findPendingRequest(identity) {
+            const [row] = await db.$queryRaw<RequestRow[]>(Prisma.sql`
+                SELECT ${Prisma.raw(REQUEST_COLUMNS)}
+                FROM plugin_permission_grant_requests
+                WHERE account_id = ${identity.accountId} AND active_identity_key = ${pluginPermissionGrantActiveIdentityKey(identity)}
+                    AND status = 'pending'
+            `);
+            return row ? rowToRequest(row) : null;
         },
         async getRequest(params) {
             const rows = await db.$queryRaw<RequestRow[]>(Prisma.sql`

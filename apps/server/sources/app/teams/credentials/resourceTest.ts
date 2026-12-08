@@ -1,5 +1,6 @@
 import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { resolveTeamCredentialResourceSourceInTx } from './resourceSourceResolver';
 
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import type { Tx } from "@/storage/inTx";
@@ -7,6 +8,7 @@ import type { TeamOperationAuthenticationContext } from "../actorContext";
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementInTx } from "./brokerPlacementResolver";
+import { authorizeTeamCredentialCustodianConsentInTx } from "./resourceUpdate";
 
 type TeamCredentialResourceTestAuthorization = Readonly<{
     teamId: string;
@@ -40,13 +42,19 @@ export async function authorizeTeamCredentialResourceTestActorInTx(
         error: "not_found_or_not_visible" | "team_authentication_required" | "team_authentication_policy_unavailable";
     }>
 > {
-    if (input.custodianAccountId === input.actorAccountId) {
-        return { ok: true, authority: "source_owner", verifiedCredentialEvidence: undefined };
-    }
     const actor = await resolveTeamActorContextInTx(tx, {
         teamId: input.teamId,
         actorAccountId: input.actorAccountId,
     });
+    if (input.custodianAccountId === input.actorAccountId) {
+        // Testing exercises the custodian's source for this Team, so it needs
+        // the same current custodian consent as retargeting it.
+        const consent = await authorizeTeamCredentialCustodianConsentInTx(tx, { ...input, actor });
+        if (!consent.ok) {
+            return { ok: false, error: consent.error === "resource_forbidden" ? "not_found_or_not_visible" : consent.error };
+        }
+        return { ok: true, authority: "source_owner", verifiedCredentialEvidence: input.authentication.authenticationEvidence };
+    }
     if (!actor || !resolveTeamCredentialCapabilities({
         ...actor,
         teamArchivedAt: actor.team.archivedAt,
@@ -111,12 +119,17 @@ export async function authorizeTeamCredentialResourceTestInTx(
     }
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success) return { ok: false as const, error: "resource_corrupt" as const };
+    const currentSource = await resolveTeamCredentialResourceSourceInTx(tx, {
+        custodianAccountId: resource.custodianAccountId, source: source.data,
+    });
+    const authenticationFailure = currentSource.status === 'current' ? currentSource.authenticationFailure : undefined;
     const placement = readTeamCredentialBrokerPlacement(resource);
     if (!placement.ok || placement.placement === null) {
         return { ok: false as const, error: "resource_corrupt" as const };
     }
     return {
         ok: true as const,
+        authenticationFailure,
         authorization: {
             teamId: resource.teamId,
             resourceId: resource.id,

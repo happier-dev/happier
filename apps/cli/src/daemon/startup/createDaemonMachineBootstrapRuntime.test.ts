@@ -1,19 +1,32 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createServer } from 'node:http';
 import axios from 'axios';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApiClient } from '@/api/api';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createProjectNativeEnvironmentIoForHost } from '@/plugins/runtime/invocation/services/exec';
+import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
-import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { reloadConfiguration } from '@/configuration';
-import { updateSettings } from '@/persistence';
+import { createDeferred } from '@/testkit/async/deferred';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { updateSettings, writeStoredCredentialsForServerId } from '@/persistence';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivation';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
+import { writeExecutionRunMarker, removeExecutionRunMarker } from '../executionRunRegistry';
+import * as processCensus from '@/processes/census/processCensus';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAuthority, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -32,7 +45,7 @@ import {
   type WorkspaceSyncStatusV1,
 } from '@happier-dev/protocol';
 import type { DaemonState } from '@/api/types';
-import type { ApiMachineClient } from '@/api/apiMachine';
+import { ApiMachineClient } from '@/api/apiMachine';
 import { decryptLegacy, encryptLegacy } from '@/api/encryption';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { createLocalServicesDaemonRuntime } from '../local/services/runtime';
@@ -53,14 +66,60 @@ import type { WorkflowCoordinatorResult } from '../workflows/coordinator';
 import { createDaemonMachineBootstrapRuntime, createProjectFiniteSourceManifestInspector } from './createDaemonMachineBootstrapRuntime';
 import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrain';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
-import { retireMachineSyncRuntimeAttempt } from '../machine/bootstrapMachineSyncRuntime';
+import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../machine/bootstrapMachineSyncRuntime';
+import { createPurposeTargetResolver } from '../connectedServices/purposeBindings/resolveTarget';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { MUSE_ACCOUNT_SERVICE, museAccountDescriptor } from '../../../../../packages/plugins/muse/src/connectedAccounts/declarations';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { getMachineFinitePolicyV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { DaemonVoiceInferenceStatusResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { createWorkflowAccountRunActionOwner, materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
+  sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
+import { DiscussionMachinePublicationV2Schema, DISCUSSION_AGENT_POST_EVENT_V1 } from '@happier-dev/protocol/discussions/api';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionMessageReplyAccountMutationV1Schema, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from '../workflows/workflowRunStorage.testkit';
+import { createWorkflowRunRecoveryReader } from '../workflows/recovery';
+import { createWorkflowDiscussionResultPublisher } from '../workflows/workflowDiscussionPublication';
+import { buildWorkflowActionContext } from '../workflows/workflowActionContext';
+import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
+import { createApprovedDiscussionAgentPublisher } from '@/discussions/approvedDiscussionAgentPublisher';
+import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { WorkflowInvocationGetRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } from '@happier-dev/protocol';
+import { createProductionWorkflowRunCoordinator } from '../workflows/production';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
+
+const custodyRenameBarrier = vi.hoisted(() => ({
+  beforeRename: undefined as ((source: string, target: string) => Promise<void>) | undefined,
+}));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, rename: async (...args: Parameters<typeof fs.rename>) => {
+    if (typeof args[0] === 'string' && typeof args[1] === 'string')
+      await custodyRenameBarrier.beforeRename?.(args[0], args[1]);
+    return await fs.rename(...args);
+  } };
+});
 
 const automationWorkerMocks = vi.hoisted(() => ({
   startAutomationWorker: vi.fn(),
@@ -69,6 +128,39 @@ const automationWorkerMocks = vi.hoisted(() => ({
 vi.mock('../automation/automationWorker', () => ({
   startAutomationWorker: automationWorkerMocks.startAutomationWorker,
 }));
+
+// Home boundary: requester admission reads the Home server and opens its sealed Settings.
+// A test sets `admitted` to stand in for an answered Home; otherwise the real adapter runs.
+const homeAdmission = vi.hoisted(() => ({
+  admitted: null as null | Readonly<Record<string, unknown>>,
+  cleanupOnFailure: vi.fn(async () => {}),
+}));
+vi.mock('../sessionEncryption/requesterSessionCredentials', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sessionEncryption/requesterSessionCredentials')>();
+  return {
+    ...actual,
+    readRequesterMachineAdmissionCurrent: async (input: Parameters<typeof actual.readRequesterMachineAdmissionCurrent>[0]) => (
+      homeAdmission.admitted
+        ? { actorAccountId: input.attribution.accountId, custodianAccountId: input.attribution.accountId } as never
+        : await actual.readRequesterMachineAdmissionCurrent(input)),
+    prepareRequesterSessionBootstrap: async (input: Parameters<typeof actual.prepareRequesterSessionBootstrap>[0]) => (
+      homeAdmission.admitted
+        ? { admitted: homeAdmission.admitted, cleanupOnFailure: homeAdmission.cleanupOnFailure } as never
+        : await actual.prepareRequesterSessionBootstrap(input)),
+  };
+});
+
+/** An admitted Run's requester and the saved Settings operation its Home answers with. */
+function admitWorkflowRequester() {
+  const savedSecretOperationContext = { serverHttpBaseUrl: 'https://home.test' };
+  homeAdmission.admitted = { savedSecretOperationContext, isCurrent: async () => true };
+  homeAdmission.cleanupOnFailure.mockClear();
+  const requester = {
+    credentials: { token: 'requester-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } },
+    attribution: { serverId: configuration.activeServerId, accountId: 'account_1', machineId: 'machine_1', installationId: 'installation_1' },
+  } as const;
+  return { savedSecretOperationContext, requester };
+}
 
 const deviceLocalSecretStorage = {
   sealJson: vi.fn(() => 'sealed'),
@@ -122,6 +214,96 @@ function createBaseRuntimeParams(overrides: Partial<Parameters<typeof createDaem
 }
 
 describe('createDaemonMachineBootstrapRuntime', () => {
+  it('reads recovered Team source eligibility after the serving daemon restarts', async () => {
+    const credentials = { token: 'source-custodian', encryption: null };
+    const home = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'source-custodian' } });
+    const connect = vi.spyOn(ApiMachineClient.prototype, 'connect').mockImplementation(() => {});
+    onTestFinished(() => { home.mockRestore(); connect.mockRestore(); });
+    const account = { service: MUSE_ACCOUNT_SERVICE, accountId: 'saved-muse' };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: account, status: 'connected',
+      authenticationModeId: 'native-import', revisionSemantics: 'revisioned', configurationReady: false,
+      configurationRevision: null, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', kind: 'oauth', scopes: [] });
+    let accounts: readonly (typeof profile)[] = [];
+    // Supply the Home metadata at its IO boundary. Keep the purpose predicate,
+    // both daemon bootstrap stages, and the serialized Machine RPC real.
+    const resolveTarget = createPurposeTargetResolver({ available: true,
+      resolveService: async () => ({ service: MUSE_ACCOUNT_SERVICE, authentication: museAccountDescriptor.authentication }),
+      listAccounts: async () => accounts });
+    const machine = { id: 'source-broker', encryptionMode: 'plain' as const,
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+    const readReadinessFromStartedDaemon = async () => {
+      const params = { ...createBaseRuntimeParams({ api: await ApiClient.create(credentials), credentials,
+        workspaceSyncHandoffAdapter: undefined, getServerFeaturesSnapshot: () => ({ status: 'ready',
+          features: FeaturesResponseSchema.parse({ features: { providers: { enabled: true } } }) }) }),
+        observeConnectedAccountTargetAvailability: async (target: Parameters<typeof resolveTarget>[0], signal: AbortSignal) =>
+          (await resolveTarget(target, signal, true)) !== null };
+      const bootstrap = createDaemonMachineBootstrapRuntime(params);
+      const runtime = await bootstrapMachineSyncRuntime({ ...bootstrap, machine, machineId: machine.id,
+        preferredHost: 'test-host', happyHomeDir: configuration.happyHomeDir, happyLibDir: configuration.happyHomeDir,
+        filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false,
+        connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null });
+      try {
+        if (!runtime.apiMachine) throw new Error('Missing Machine RPC runtime');
+        return DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema.parse(await runtime.apiMachine.invokeLocalMachineAction(
+          RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_BROKER_ELIGIBILITY, { machineId: machine.id,
+            teamId: 'team', resourceId: 'share', expectedResourceRevision: 2, scope: 'source_credential',
+            source: { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: 'saved-source' } },
+        ));
+      } finally {
+        await retireMachineSyncRuntimeAttempt(runtime);
+        await bootstrap.beforeShutdown();
+      }
+    };
+    await expect(readReadinessFromStartedDaemon()).resolves.toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+    accounts = [profile];
+    await expect(readReadinessFromStartedDaemon()).resolves.toEqual({ status: 'eligible' });
+  });
+
+  it('uses current machine CPU capacity for execution-run statistics after bootstrap', async () => {
+    const credentials = { token: 'cpu-capacity-account', encryption: null };
+    const runId = 'fin-type-1109b-capacity';
+    let effectiveCores = 0.5;
+    let sample = 0;
+    // HTTP and native process census are system boundaries; bootstrap, API,
+    // handler registration and CPU sampling remain real.
+    const home = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'cpu-capacity-account' } });
+    const census = vi.spyOn(processCensus, 'readProcessCensus').mockImplementation(async () => ({
+      status: 'ok', capturedAtMs: ++sample * 1_000, logicalCpus: 8,
+      rows: [{ pid: process.pid, ppid: null, start: { startTimeMs: 1 }, principal: null,
+        name: 'execution-run', memory: null, cpuTimeUs: sample * 250_000 }],
+    }));
+    const registrations = vi.spyOn(RpcHandlerManager.prototype, 'registerHandler');
+    const params = { ...createBaseRuntimeParams({ api: await ApiClient.create(credentials), credentials,
+      workspaceSyncHandoffAdapter: undefined }), readMachineEffectiveCores: () => effectiveCores };
+    const bootstrap = createDaemonMachineBootstrapRuntime(params);
+    const machine = await bootstrap.createConnectedApiMachine({ id: 'cpu-capacity-machine', encryptionMode: 'plain',
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    try {
+      if (!machine) throw new Error('Missing actual Machine client');
+      machine.setRPCHandlers({ spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+        stopSession: async () => true, requestShutdown() {} });
+      const handler = registrations.mock.calls.find(([method]) => method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)?.[1];
+      if (!handler) throw new Error('Missing execution-run handler');
+      await writeExecutionRunMarker({ pid: process.pid, happySessionId: 'capacity-session', runId, callId: 'capacity-call',
+        sidechainId: 'capacity-side', intent: 'review', backendTarget: { kind: 'backend', backendId: 'claude' },
+        status: 'running', startedAtMs: 1, updatedAtMs: 1 });
+      const readCpu = async () => DaemonExecutionRunListResponseSchema.parse(await handler({})).runs
+        .find(run => run.runId === runId)?.process?.cpu;
+      expect(await readCpu()).toBeUndefined();
+      expect(await readCpu()).toBe(50);
+      effectiveCores = 0.25;
+      expect(await readCpu()).toBeUndefined();
+      expect(await readCpu()).toBe(100);
+    } finally {
+      await removeExecutionRunMarker(runId);
+      await machine?.shutdown();
+      await bootstrap.beforeShutdown();
+      registrations.mockRestore();
+      census.mockRestore();
+      home.mockRestore();
+    }
+  });
+
   it('retains failed-attachment finite custody before plugin disposal while attempt cleanup is still waiting', async () => {
     const credentials = { token: 'failed-attachment-token', encryption: null };
     const admissionDrain = createDaemonAdmissionDrain();
@@ -148,7 +330,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       serverId: 'home', machineId: 'attachment-worker', accountId: 'attachment-account', credentials,
       serverHttpBaseUrl: 'https://attachment-home.invalid', workerAdmission: admission,
       nativeIo: { resolveTool: async () => null }, resolveWorkspaceExecutionConfig: async () => null,
-      environmentIo: createProjectNativeEnvironmentIoForHost({ resolveTool: async () => null }),
+      environmentIo: createProjectNativeToolchainIoForHost({ resolveTool: async () => null }),
     }) });
     const events: string[] = [];
     let settleProcess!: () => void;
@@ -188,12 +370,12 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       // The failed handoff cleared the routing projection. Existing attempt
       // cleanup has not reached Api.shutdown because its peer stop is pending.
       attemptCleanup = retireMachineSyncRuntimeAttempt({ apiMachine, automationWorker: null,
-        memoryWorker: null, voiceInferenceWorker: null, machineConnectionStateCleanup: null,
+        roleActivations: null, machineConnectionStateCleanup: null,
         disposeInactiveSessionUsageLimitRecovery: null, stopMachineIrohAcceptor: async () => await peerStopped,
         stopPeerMediationLoopbackServer: async () => {},
       });
       const beforeShutdown = createBeforeShutdownDrain({ admissionDrain,
-        pidToAwaiter: new Map(), pidToSpawnResultResolver: new Map(), pidToSpawnWebhookTimeout: new Map(),
+        spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
         shutdownSpawnDrainGraceMs: 0, shutdownSpawnDrainPollMs: 10, getApiMachineForSessions: () => null,
         // Final shutdown consumes the same retained bootstrap owner, not the
         // cleared session-routing projection.
@@ -216,10 +398,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       vi.restoreAllMocks();
     }
   });
-  it('reads the personal SOURCE manifest through portable Home admission and refuses lost binding or credential custody', async () => {
+  it('reads the personal SOURCE manifest through portable Home admission and refuses lost binding or cancellation', async () => {
     const root = await mkdtemp(join(tmpdir(), 'finite-source-inspection-'));
     const home = await mkdtemp(join(tmpdir(), 'finite-source-home-'));
-    const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+    const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
     const serverId = 'source-local-profile';
     const homeId = 'srv_sourceHome';
     const serverHttpBaseUrl = 'https://source-home.invalid';
@@ -228,27 +410,38 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const source = { id: 'source-ref', serverId: homeId, machineId: 'source-machine', rootPath: root, projectKey: 'project', createdAtMs: 1 };
-    let current = true;
     let custodian: string | undefined = accountId;
-    let retireDuringMachineRead = false;
-    let retireDuringReply = false;
     let malformedReply = false;
     let issued = 0;
-    const machinePublication = () => ExternalActionMachineBootstrapV1Schema.parse({
-      id: source.machineId, kind: 'persistent', active: true, installationId: 'source-installation',
-      revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-      ...(custodian === undefined ? {} : { access: {
-        custodian: { accountId: custodian, displayName: 'Source owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
-      } }),
-    });
+    let sourcePublicationReads = 0;
+    const sourcePublicationProjections: unknown[] = [];
+    let publicationState: 'current' | 'missing' | 'revoked' | 'replaced' = 'current';
+    let publicationStatus = 200;
+    let accountModeReply: 'plain' | 'invalid' | 'throw' = 'plain';
+    const accountModeError = new Error('Fixture Account mode read failed');
+    const inspectionInputs: unknown[] = [];
+    let currentnessChannel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
     try {
-      scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: serverId });
+      scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverHttpBaseUrl });
       reloadConfiguration();
       const profile = { id: serverId, name: 'Source', serverUrl: serverHttpBaseUrl, webappUrl: serverHttpBaseUrl,
         createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact' as const,
         homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId,
           canonicalServerUrl: serverHttpBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] }) };
       await updateSettings(settings => ({ ...settings, activeServerId: serverId, servers: { [serverId]: profile } }));
+      await writeStoredCredentialsForServerId(serverId, credentials);
+      reloadConfiguration();
+      currentnessChannel = await createRequesterCurrentnessSocketHarness();
+      const installation = await readOrCreateInstallationIdentity();
+      const machinePublication = () => ({ ...ExternalActionMachineBootstrapV1Schema.parse({
+        id: source.machineId, kind: 'persistent', active: true, installationId: installation.installationId,
+        revokedAt: publicationState === 'revoked' ? 1 : null,
+        replacedByMachineId: publicationState === 'replaced' ? 'replacement-machine' : null,
+        dataEncryptionKey: null, runnerContentKeyBinding: null,
+        ...(custodian === undefined ? {} : { access: {
+          custodian: { accountId: custodian, displayName: 'Source owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
+        } }),
+      }), installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64') });
       await mkdir(join(root, '.happier'));
       await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1,
         scripts: { check: { source: { kind: 'command', command: 'must-not-run' }, execution: 'portable',
@@ -261,29 +454,51 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         if (url.endsWith('/v2/account/settings')) {
           return { status: 200, data: { content: { t: 'plain', v: {} }, version: 0 } };
         }
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
+        if (url.endsWith('/v1/account/encryption')) {
+          if (accountModeReply === 'throw') throw accountModeError;
+          return { status: 200, data: accountModeReply === 'invalid' ? {} : { mode: 'plain', updatedAt: 0 } };
+        }
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+          mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+        } };
         if (url.endsWith('/v1/machines')) return { status: 200, data: [machinePublication()] };
         if (url.endsWith(`/v1/machines/${source.machineId}`)) {
-          if (retireDuringMachineRead) current = false;
+          sourcePublicationReads++;
+          sourcePublicationProjections.push(options?.headers?.Accept);
+          if (publicationState === 'missing') return { status: 404, data: { error: 'not_found' } };
+          if (publicationStatus !== 200) {
+            // Mirror Axios' genuine response-status boundary for each requested projection.
+            if (options?.validateStatus && !options.validateStatus(publicationStatus))
+              throw createHttpStatusError(publicationStatus, 'Fixture Machine publication refused');
+            return { status: publicationStatus, data: { error: 'access_denied' } };
+          }
           return { status: 200, data: { machine: {
             ...machinePublication(), storageMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
           } } };
         }
         return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       });
-      const handlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
+      const sourceRpc = new RpcHandlerManager({ scopePrefix: source.machineId, localMachineId: source.machineId, encryptionMode: 'plain' });
+      const projectDefinitionAction = createProjectDefinitionAction({ serverId, machineId: source.machineId, workingDirectory: root,
+        accessPolicy: { kind: 'restrictedRoots', roots: [root] } });
+      const sourceParams = { token, credentials, sessionId: '', mode: 'plain' as const, ctx: null,
+        serverId, serverIdentityId: homeId, serverHttpBaseUrl, projectDefinitionAction,
+        externalActionMachineInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
+        machineActionDirectTargetTransport: { machineId: source.machineId,
+          invoke: (method: string, input: unknown, options: Parameters<RpcHandlerManager['invokeLocal']>[2]) => sourceRpc.invokeLocal(method, input, options) } };
+      const sourceExecutor = createActionExecutor(createCliActionDeps(sourceParams));
       registerProjectDefinitionHandlers({ machineId: source.machineId,
-        rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
-        actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(), projectDefinitionAction: createProjectDefinitionAction({
-          serverId, machineId: source.machineId, workingDirectory: root,
-          accessPolicy: { kind: 'restrictedRoots', roots: [root] },
-        }) }),
+        rpcHandlerManager: sourceRpc, actionExecutor: sourceExecutor,
       });
       vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
         expect(resolveServerHttpBaseUrl()).toBe(serverHttpBaseUrl);
+        if (url.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
         expect(request.machineId).toBe(source.machineId);
+        inspectionInputs.push(envelope.input);
         expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: source.machineId },
           input: { workspace: { serverId: expect.stringMatching(new RegExp(`^(${homeId}|${serverId})$`)),
             workspaceId: source.id, machineId: source.machineId, rootPath: root } } });
@@ -291,7 +506,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
             token: 'source-home-authorization', binding: { accountId, custodianAccountId: accountId,
               authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-              serverIdentityId: homeId, machineId: source.machineId, installationId: 'source-installation',
+              serverIdentityId: homeId, machineId: source.machineId, installationId: installation.installationId,
               actionId: 'projects.inspect', requestId: envelope.requestId, target: envelope.target,
               requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             } }) };
@@ -299,29 +514,49 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         expect(url).toBe(`${serverHttpBaseUrl}/v1/actions/projects.inspect`);
         expect(options?.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
         expect(request.executionAuthorization?.binding).toMatchObject({ serverIdentityId: homeId,
-          accountId, machineId: source.machineId, installationId: 'source-installation' });
+          accountId, machineId: source.machineId, installationId: installation.installationId });
         issued++;
-        const handler = handlers.get('daemon.projects.inspect.v1');
-        if (!handler) throw new Error('Wrong source Action transport');
-        const result = await handler(envelope.input, { signal });
-        if (retireDuringReply) current = false;
-        return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect',
-          requestId: envelope.requestId, execution: { ok: true,
-            result: malformedReply ? { definition: result, detection: {}, extraAuthority: true } : result,
-          } }) };
+        const authorization = request.executionAuthorization;
+        if (!authorization || !('authentication' in authorization.binding)) throw new Error('Missing SOURCE Account admission');
+        const result = await executeExternalAction({ actionId: 'projects.inspect', envelope,
+          principal: { accountId, authority: resolveExternalActionRootInvocationAuthority(authorization), authentication: authorization.binding.authentication },
+          currentMachineId: source.machineId, currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+          currentInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
+          executionAuthorization: authorization, resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor: sourceExecutor,
+          verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
+            privateKey: installation.privateKey, installationId: installation.installationId, serverHttpBaseUrl }),
+          prepareRequesterAccountContext: input => prepareInstalledRequesterAccountActionContext({ ...input,
+            purpose: input.purpose ?? { kind: 'external_action' }, machineId: source.machineId, serverId, serverHttpBaseUrl,
+            ownCredentials: credentials,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: source.machineId }),
+            createExecutor: context => createActionExecutor(createCliActionDeps({ ...sourceParams,
+              token: context.credentials.token, credentials: context.credentials })) }),
+        });
+        if (result.kind !== 'response') throw new Error(`SOURCE inspection ingress refused: ${result.errorCode}`);
+        if (result.response.v !== 1) throw new Error(`Unexpected SOURCE response version: ${result.response.v}`);
+        return { status: 200, data: malformedReply ? ExternalActionResponseEnvelopeV1Schema.parse({ ...result.response,
+          execution: { ok: true, result: { definition: result.response.execution, detection: {}, extraAuthority: true } } }) : result.response };
       });
       vi.spyOn(machineTransport, 'callExactMachineRpc').mockRejectedValue(new Error('Source inspection must use Home admission'));
       vi.spyOn(machineTransport, 'callMachineRpc').mockRejectedValue(new Error('Source inspection must not retarget'));
-      const inspect = createProjectFiniteSourceManifestInspector({ api: await ApiClient.create(credentials),
-        credentials, serverId, serverHttpBaseUrl, accountId,
-        ingress: { signal: new AbortController().signal }, isCurrent: async () => current });
+      const inspect = createProjectFiniteSourceManifestInspector({ credentials, serverId, serverHttpBaseUrl, accountId,
+        ingress: { signal: new AbortController().signal } });
       const signal = new AbortController().signal;
-      expect(await inspect({ source, signal })).toMatchObject({ document: { status: 'valid', manifest: {
+      const inspected = await inspect({ source, signal, command: { usage: 'script', name: 'check' } });
+      expect(inspectionInputs[0]).toMatchObject({ read: { kind: 'execution', command: { usage: 'script', name: 'check' } } });
+      expect(inspected).toMatchObject({ document: { status: 'valid', manifest: {
         scripts: { check: { execution: 'portable', memoryDemand: { bytes: 123 } } },
       } } });
+      expect(inspected.document).not.toHaveProperty('bytes');
+      expect(inspected.document).not.toHaveProperty('original');
       expect(issued).toBe(1);
+      // The original-Account dispatcher reads one publication for admission;
+      // Inspect must not surround that decision with extra custody reads.
+      expect(sourcePublicationReads - issued).toBe(0);
+      expect(sourcePublicationProjections).not.toContain('application/json;happier-machine-projection=host-facts');
       expect(await inspect({ source: { ...source, serverId }, signal })).toMatchObject({ document: { status: 'valid' } });
       expect(issued).toBe(2);
+      expect(sourcePublicationReads - issued).toBe(0);
       for (const scenario of ['ambiguous', 'retired'] as const) {
         await updateSettings(settings => {
           const servers: Record<string, typeof profile> = scenario === 'ambiguous'
@@ -331,27 +566,49 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'target_mismatch' });
       }
       await updateSettings(settings => ({ ...settings, servers: { [serverId]: profile } }));
-      for (const unproved of ['foreign-account', undefined]) {
+      for (const [unproved, errorCode] of [
+        ['foreign-account', 'requester_account_material_unavailable'],
+        [undefined, 'admission_unavailable'],
+      ] as const) {
         custodian = unproved;
-        await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
+        const readsBeforeRefusal = sourcePublicationReads;
+        await expect(inspect({ source, signal })).rejects.toMatchObject({ code: errorCode });
+        expect(sourcePublicationReads - readsBeforeRefusal).toBe(1);
+        expect(issued).toBe(2);
       }
       custodian = accountId;
+      for (const unavailable of ['missing', 'revoked', 'replaced'] as const) {
+        publicationState = unavailable;
+        const readsBeforeRefusal = sourcePublicationReads;
+        await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'admission_unavailable' });
+        expect(sourcePublicationReads - readsBeforeRefusal).toBe(1);
+        expect(issued).toBe(2);
+      }
+      publicationState = 'current';
+      const dispatchAtHome = () => dispatchOriginalAccountAction({ actionId: 'projects.inspect',
+        input: { workspace: { serverId: source.serverId, workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath },
+          read: { kind: 'execution', command: { usage: 'script', name: 'check' } } },
+        requestId: 'source-publication-refusal', target: { kind: 'machine', machineId: source.machineId }, credentials,
+        serverHttpBaseUrl, serverIdentityId: homeId, authority: 'account_automation', signal,
+      });
+      publicationStatus = 403;
+      await expect(dispatchAtHome()).rejects.toMatchObject({ code: 'machine_inventory_unavailable', cause: { response: { status: 403 } } });
+      accountModeReply = 'invalid';
+      await expect(dispatchAtHome()).resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+      accountModeReply = 'throw';
+      await expect(dispatchAtHome()).rejects.toBe(accountModeError);
+      expect(issued).toBe(2);
+      accountModeReply = 'plain';
+      publicationStatus = 200;
       await expect(inspect({ source: { ...source, serverId: 'wrong-home' }, signal })).rejects.toMatchObject({ code: 'target_mismatch' });
-      current = false;
-      await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
+      const cancellation = new AbortController(); cancellation.abort();
+      await expect(inspect({ source, signal: cancellation.signal })).rejects.toMatchObject({ code: 'cancelled' });
       expect(issued).toBe(2);
-      current = true;
-      retireDuringMachineRead = true;
-      await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
-      expect(issued).toBe(2);
-      retireDuringMachineRead = false;
-      current = true;
       malformedReply = true;
       await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'invalid_action_output' });
       malformedReply = false;
-      retireDuringReply = true;
-      await expect(inspect({ source, signal })).rejects.toMatchObject({ code: 'project_requester_credentials_unavailable' });
     } finally {
+      await currentnessChannel?.close();
       vi.restoreAllMocks();
       scope.restore(); reloadConfiguration();
       await rm(root, { recursive: true, force: true });
@@ -523,7 +780,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
   it('installs the broker application for the registered machine, advertises it only while live, and shuts it down', async () => {
     const resolveProviderBrokerApplicationTarget = vi.fn(async () => ({ port: 47_001, localCapability: 'local-capability' }));
     const resolveExternalProviderBrokerApplicationTarget = vi.fn(async () => ({ port: 47_002, localCapability: 'external-capability' }));
-    const checkRunnerCredentialSelectionCurrentness = vi.fn(async () => 'available' as const);
+    const checkRunnerCredentialSelectionCurrentness = vi.fn(async () => ({ kind: 'available' as const }));
     const close = vi.fn(async () => undefined);
     const setProviderBrokerIngressLive = vi.fn(async () => undefined);
     const startProviderBrokerApplication = vi.fn(async () => ({
@@ -585,10 +842,11 @@ describe('createDaemonMachineBootstrapRuntime', () => {
   });
 
   it.each([
-    { override: undefined, forwardWorker: true },
-    { override: 'false', forwardWorker: true },
-    { override: undefined, forwardWorker: false },
-  ])('wires bootstrap inference into Machine RPC with local override $override and forwarding $forwardWorker without loading models', async ({ override, forwardWorker }) => {
+    { override: undefined, voiceRole: true, useModels: true },
+    { override: undefined, voiceRole: true, useModels: false },
+    { override: 'false', voiceRole: true, useModels: false },
+    { override: undefined, voiceRole: false, useModels: false },
+  ])('defers pack recovery with local override $override, Voice role $voiceRole and model use $useModels', async ({ override, voiceRole, useModels }) => {
     const home = await mkdtemp(join(tmpdir(), 'daemon-inference-default-'));
     const envScope = createEnvKeyScope([
       'HAPPIER_HOME_DIR', 'HAPPIER_FEATURE_POLICY_ENV', 'HAPPIER_BUILD_FEATURES_ALLOW',
@@ -604,6 +862,10 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       HAPPIER_FEATURE_VOICE_DAEMON_INFERENCE__ENABLED: override,
     });
     reloadConfiguration();
+    const packsRoot = join(configuration.activeServerDir, 'voiceInference', 'packs');
+    const interruptedBackup = join(packsRoot, '.previous-pack.backup');
+    await mkdir(interruptedBackup, { recursive: true });
+    await mkdir(join(packsRoot, 'previous-pack'));
     const credentials = { token: 'inference-default-token', encryption: null };
     // Only Home HTTP is controlled; bootstrap, worker, RPC registration and schemas stay real.
     const homeRead = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'inference-account' } });
@@ -614,9 +876,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       workspaceSyncHandoffAdapter: undefined,
     }));
     let apiMachine: ApiMachineClient | null = null;
-    let worker: Awaited<ReturnType<typeof runtime.startVoiceInferenceWorkerForMachine>> = null;
+    let roles: ReturnType<typeof createMachineRoleActivationRuntime> | undefined;
     try {
-      worker = await runtime.startVoiceInferenceWorkerForMachine('inference-machine', 'inference-account');
       apiMachine = await runtime.createConnectedApiMachine({
         id: 'inference-machine',
         encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
@@ -625,10 +886,20 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       apiMachine.setRPCHandlers({
         spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
         stopSession: async () => true, requestShutdown() {},
-        ...(worker && forwardWorker ? { voiceInference: worker } : {}),
       }, { getServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
-      expect(worker === null).toBe(override === 'false');
-      if (override === undefined && forwardWorker) {
+      roles = createMachineRoleActivationRuntime({
+        rpcHandlerManager: apiMachine.getMachineRoleRpcHandlerManager(),
+        contexts: voiceRole ? { voice: {
+          machineId: 'inference-machine', accountId: 'inference-account',
+          startVoiceInferenceWorkerForMachine: runtime.startVoiceInferenceWorkerForMachine,
+        } } : {},
+      });
+      await roles.start();
+      const worker = roles.get('voice')?.worker;
+      expect(Boolean(worker)).toBe(voiceRole && override !== 'false');
+      expect(worker?.readProcessRoots() ?? []).toEqual([]);
+      expect((await stat(interruptedBackup)).isDirectory()).toBe(true);
+      if (useModels) {
         const response = DaemonVoiceInferenceStatusResponseSchema.parse(
           await apiMachine.invokeLocalMachineAction(RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS, {}),
         );
@@ -636,13 +907,16 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         if (!response.ok) throw new Error(response.errorCode);
         expect(response.models.every(model => model.installState === 'not_installed')).toBe(true);
         expect(worker!.readProcessRoots()).toEqual([]);
-      } else {
+        await expect(stat(interruptedBackup)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else if (!worker) {
         await expect(apiMachine.invokeLocalMachineAction(RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS, {}))
           .resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
       }
+      await roles.stop();
+      if (!useModels) expect((await stat(interruptedBackup)).isDirectory()).toBe(true);
     } finally {
+      await roles?.stop();
       await apiMachine?.shutdown();
-      await worker?.stop();
       await runtime.beforeShutdown();
       homeRead.mockRestore();
       envScope.restore();
@@ -651,7 +925,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
   });
 
-  it('keeps daemon quiescence out of ownership metadata and forwards the daemon feature refresh owner as a lifecycle dependency', async () => {
+  it('keeps daemon quiescence out of ownership metadata and reuses the daemon feature observation for Machine capability publication', async () => {
     const machineSyncClient = vi.fn((
       _machine: unknown,
       _metadata: unknown,
@@ -672,15 +946,17 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       readFileAtTarget: vi.fn(),
     } as never;
     const serverFeaturesSnapshot = { status: 'ready', features: { capabilities: {} } } as const;
-    const refreshServerFeaturesSnapshot = vi.fn(async () => serverFeaturesSnapshot as never);
+    const fetchSnapshot = vi.fn(async () => serverFeaturesSnapshot as never)
+      .mockResolvedValueOnce({ status: 'error', reason: 'network' } as never);
+    const featureStore = createServerFeaturesSnapshotStore({ fetchSnapshot });
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       // Test fixture boundary: only machineSyncClient call arguments are observed.
       api: { machineSyncClient } as never,
       isShuttingDown,
       workspaceSyncHandoffAdapter,
       workspaceSync,
-      getServerFeaturesSnapshot: () => serverFeaturesSnapshot as never,
-      refreshServerFeaturesSnapshot,
+      getServerFeaturesSnapshot: featureStore.getSnapshot,
+      refreshServerFeaturesSnapshot: featureStore.refresh,
     }));
     expect(runtime.deviceLocalSecretStorage).toBe(
       deviceLocalSecretStorage,
@@ -709,8 +985,16 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       }),
     );
     const lifecycleDependencies = machineSyncClient.mock.calls[0]?.[2];
+    await expect(lifecycleDependencies?.resolveServerFeaturesSnapshot?.()).resolves.toEqual({ status: 'error', reason: 'network' });
     await expect(lifecycleDependencies?.resolveServerFeaturesSnapshot?.()).resolves.toBe(serverFeaturesSnapshot);
-    expect(refreshServerFeaturesSnapshot).toHaveBeenCalledOnce();
+    await expect(lifecycleDependencies?.resolveServerFeaturesSnapshot?.()).resolves.toBe(serverFeaturesSnapshot);
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('hands the peer service-export tunnel owner to the daemon so requester revocation can close its tunnels', () => {
+    const onServiceExportTunnelsReady = vi.fn();
+    const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({ onServiceExportTunnelsReady }));
+    expect(runtime.onServiceExportTunnelsReady).toBe(onServiceExportTunnelsReady);
   });
 
   it('constructs workspace sync from the registered machine identity before publishing the machine client', async () => {
@@ -825,6 +1109,73 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     expect(runtime.reconcileConnectedServicesProjection).toBe(reconcileConnectedServicesProjection);
   });
 
+  it('keeps disabled Workflow recovery cold and uses the existing lifecycle boundary after enabling', async () => {
+    let enabled = false;
+    let constructions = 0;
+    let assignmentReads = 0;
+    const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+      api: { machineSyncClient: vi.fn(() => ({})) } as never,
+      isWorkflowFeatureEnabled: () => enabled,
+      createWorkflowRecoveryForMachine: async ({ machineId }) => {
+        constructions++;
+        return createWorkflowRunRecoveryReader({ accountId: 'account', machineId,
+          // The persisted Run transport is the boundary; recovery logic remains real.
+          storage: { execute: async operation => {
+            if (operation.operation !== 'recovery.list') throw new Error('Unexpected storage operation');
+            assignmentReads++;
+            return { candidates: [] };
+          } },
+          resolveAccountEncryption: async () => ({ kind: 'available',
+            witness: { mode: 'plain', version: 0, contentKeyFingerprint: null } }),
+          reconcileInvocation: async () => { throw new Error('Empty assignments cannot reconcile'); },
+        });
+      },
+    }));
+    await runtime.createConnectedApiMachine({ id: 'machine_1', encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    await runtime.recoverWorkflowRuns?.('startup');
+    expect({ constructions, assignmentReads }).toEqual({ constructions: 0, assignmentReads: 0 });
+    enabled = true;
+    await runtime.recoverWorkflowRuns?.('control');
+    expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 1 });
+    await runtime.recoverWorkflowRuns?.('reconnect');
+    expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 2 });
+    enabled = false;
+    await runtime.recoverWorkflowRuns?.('resume');
+    expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 2 });
+  });
+
+  it('cancels a pending recovery storage request when the daemon shuts down', async () => {
+    let entered!: () => void;
+    const sending = new Promise<void>(resolve => { entered = resolve; });
+    let release!: () => void;
+    let receivedSignal: AbortSignal | undefined;
+    const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+      api: { machineSyncClient: () => ({ enqueueSessionPendingByMachine: async () => {} }) } as never,
+      isWorkflowFeatureEnabled: () => true,
+      createWorkflowRecoveryForMachine: ({ machineId }) => createWorkflowRunRecoveryReader({ accountId: 'account', machineId,
+        resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        reconcileInvocation: async () => { throw new Error('No invocation was loaded'); },
+        storage: { execute: async (_operation, options) => await new Promise((_resolve, reject) => {
+          receivedSignal = options?.signal;
+          release = () => reject(Object.assign(new Error('cancelled'), { code: 'ERR_CANCELED' }));
+          receivedSignal?.addEventListener('abort', release, { once: true });
+          entered();
+        }) },
+      }),
+    }));
+    await runtime.createConnectedApiMachine({ id: 'machine_1', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    const recovery = runtime.recoverWorkflowRuns!('startup');
+    recovery.catch(() => {});
+    await sending;
+    try {
+      expect.soft(receivedSignal).toBeInstanceOf(AbortSignal);
+      await runtime.beforeShutdown();
+      expect.soft(receivedSignal?.aborted).toBe(true);
+    } finally { release(); await recovery.catch(() => {}); }
+  });
+
   it('constructs one workflow recovery reader for the connected machine and forwards lifecycle triggers', async () => {
     const recover = vi.fn(async () => {});
     const createWorkflowRecoveryForMachine = vi.fn(() => recover);
@@ -853,7 +1204,249 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       machineId: machine.id,
       machineAdmissionTransport: expect.any(Function),
     }));
-    expect(recover).toHaveBeenCalledWith('startup');
+    expect(recover).toHaveBeenCalledWith('startup', expect.any(AbortSignal), undefined);
+  });
+
+  it('retires cancelled publication custody after the last approved original returns without reconnecting', async () => {
+    const accountId = 'account';
+    const machineId = 'publication-worker';
+    const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const serverId = 'srv_home';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
+    const origin = { discussion: { serverId, discussionId: 'discussion' }, messageId: 'question', throughSeq: 1 };
+    const sessionId = 'c123456789012345678901234';
+    // Stop leaves already completed children eligible for their approved returns.
+    const invocationIds = ['one', 'two'];
+    const originalLocalId = (invocationRecordId: string) => deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId });
+    const originals = new Map<string, SessionMessageReplyProgressV1>(invocationIds.map(invocationRecordId => [originalLocalId(invocationRecordId), {
+      v: 1, mode: 'wait', workflow: { purpose: 'invocation', runId, invocationRecordId },
+      discussion: { discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: sessionId },
+      acceptedTurnId: `turn-${invocationRecordId}`, disposition: 'observing', outcome: { kind: 'terminal_no_result' },
+    }]));
+    const sessionMetadata = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+      storedContentMode: 'plain', metadata: createTestMetadata({ machineId, path: '/repo' }), agentState: null });
+    const returned = new Set<string>();
+    const artifacts = new Map<string, Record<string, unknown>>();
+    const httpCalls: string[] = [];
+    const returnMutations: unknown[] = [];
+    const home = createServer(async (request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.setHeader('connection', 'close');
+      const path = request.url?.split('?')[0] ?? '';
+      httpCalls.push(`${request.method} ${path}`);
+      const reply = (value: unknown, status = 200) => { response.statusCode = status; response.end(JSON.stringify(value)); };
+      if (path === '/v1/features') return reply({ features: { sessions: { enabled: true, conversations: { enabled: true } },
+        sharing: { enabled: true, session: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: serverId } } });
+      if (path === '/v1/account/profile') return reply({ id: accountId });
+      if (path === '/v1/account/encryption') return reply({ mode: 'plain', updatedAt: 1 });
+      if (path === '/v1/account/encryption/currentness') return reply({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+      if (path === '/v2/account/settings') return reply({ version: 1, content: { t: 'plain', v: {} } });
+      if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return reply(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
+      if (path === `/v2/sessions/${sessionId}`) return reply({ session: { ...createSessionRecordFixture({ id: sessionId,
+        active: false, encryptionMode: 'plain' }), metadataLayoutVersion: sessionMetadata.metadataLayoutVersion,
+        metadata: sessionMetadata.sharedMetadata.ciphertext, ownerMetadata: sessionMetadata.ownerMetadata } });
+      const originalPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
+      if (path.startsWith(originalPrefix) && path.endsWith('/reply')) {
+        const localId = decodeURIComponent(path.slice(originalPrefix.length, -'/reply'.length));
+        const progress = originals.get(localId);
+        if (!progress) return reply({ v: 1, status: 'none' });
+        if (request.method === 'GET') return reply({ v: 1, status: 'available', progress });
+        let bytes = ''; for await (const chunk of request) bytes += chunk.toString();
+        const mutation = SessionMessageReplyAccountMutationV1Schema.safeParse(JSON.parse(bytes));
+        if (mutation.success && mutation.data.kind === 'discussion_publication') returnMutations.push(mutation.data.publication);
+        if (!mutation.success || mutation.data.kind !== 'discussion_publication'
+          || mutation.data.discussionId !== progress.discussion?.discussionId || mutation.data.messageId !== progress.discussion?.messageId
+          || mutation.data.acceptedTurnId !== progress.acceptedTurnId || mutation.data.publication.kind !== 'approval_pending') {
+          return reply({ v: 1, ok: false, error: 'invalid_request' });
+        }
+        const updated = { ...progress, returnPublication: mutation.data.publication };
+        originals.set(localId, updated);
+        return reply({ v: 1, ok: true, progress: updated });
+      }
+      if (path === '/v1/discussions/discussion/participants') return reply({ discussionId: 'discussion', ownerAccountId: accountId,
+        access: 'owner', grants: [], participants: [{ participant: { kind: 'session', sessionId }, answerPolicy: 'drafts_for_approval', createdAt: 1 }] });
+      if (path === '/v1/discussions/discussion') return reply({ discussion: { id: 'discussion', ownerAccountId: accountId,
+        encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: 'create',
+        titleContent: { t: 'plain', v: { v: 1, title: 'Question' } }, latestMessage: { id: 'question', localId: 'question', seq: 1,
+          authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: null, createdAt: 1 },
+        messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } } });
+      if (path.startsWith('/v1/artifacts')) {
+        const id = decodeURIComponent(path.split('/')[3] ?? '');
+        if (path.endsWith('/access/recipients')) return reply({ artifactId: id, ownerAccountId: accountId, encryptionMode: 'plain',
+          access: 'owner', dataEncryptionKey: artifacts.get(id)?.dataEncryptionKey, callerDataEncryptionKey: artifacts.get(id)?.dataEncryptionKey, recipients: [] });
+        if (request.method === 'GET') return reply(artifacts.get(id) ?? { error: 'not_found' }, artifacts.has(id) ? 200 : 404);
+        let bytes = ''; for await (const chunk of request) bytes += chunk.toString();
+        const body: Record<string, unknown> = JSON.parse(bytes);
+        if (path === '/v1/artifacts' && typeof body.id === 'string') {
+          if (artifacts.has(body.id)) return reply({ error: 'conflict' }, 409);
+          artifacts.set(body.id, { ...body, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+          return reply(artifacts.get(body.id));
+        }
+        const row = artifacts.get(id);
+        if (!row) return reply({ error: 'not_found' }, 404);
+        if (row.headerVersion !== body.expectedHeaderVersion || row.bodyVersion !== body.expectedBodyVersion) return reply({ success: false, error: 'version-mismatch' });
+        Object.assign(row, { header: body.header, body: body.body, headerVersion: Number(row.headerVersion) + 1,
+          bodyVersion: Number(row.bodyVersion) + 1, seq: Number(row.seq) + 1, updatedAt: Number(row.updatedAt) + 1 });
+        return reply({ success: true, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion });
+      }
+      return reply({ error: 'not_found' }, 404);
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve())));
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const serverUrl = `http://127.0.0.1:${address.port}`;
+    await runWithServerHttpBaseUrl(serverUrl, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
+      const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition: { version: 1, inputs: [], defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'test' } },
+      }, blocks: ['one', 'two'].map(id => ({ kind: 'step' as const, id,
+        document: { text: 'Answer', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } })) },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+          origin: { kind: 'direct', discussion: origin, authenticatedStarterV1: { requestRef: runId, requester: { serverId, accountId } } },
+          resultDelivery: { kind: 'originating_discussion', ...origin },
+          authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
+        effects: { resolveTargetAvailability: async () => true } });
+      if (!admitted.ok) throw new Error('Workflow admission failed');
+      const storage = createWorkflowRunStorageTestkit({ accountId, machineId, runId, origin: { kind: 'direct' },
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: admitted.snapshot })) });
+      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: { kind: 'happier.workflow-checkpoint.v1',
+          rootRecordId: 'root', nextSequence: '3', frontier: { nextBlockOrdinal: 2, paused: false } } }));
+      const seal = (id: string, sequence: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id, sequence,
+          parentRecordId: id === 'root' ? null : 'root', memberOrdinal: id === 'two' ? '1' : '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: id === 'root' ? '$root' : id, scope: [] },
+          blockKind: id === 'root' ? 'root' : 'step', attempt: '0', logicalInvocationRecordId: id,
+          ...(id === 'root' ? {} : { execution: { kind: 'session' as const, sessionId, localInputId: originalLocalId(id) } }) } }));
+      await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope,
+        rootInvocation: { id: 'root', contentEnvelope: seal('root', '0') } });
+      await storage.execute({ operation: 'invocations.admit', runId, expectedRevision: 1, checkpointEnvelope,
+        invocations: invocationIds.map((id, index) => ({ id, sequence: String(index + 1), parentRecordId: 'root',
+          memberOrdinal: String(index), lifecycle: 'completed', contentEnvelope: seal(id, String(index + 1)) })) });
+      storage.requestControl('cancelled');
+      const runOwner = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
+        definitions: { get: async () => { throw new Error('No mutable definition read'); } },
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('No plain Account keys'); } });
+      const recoverySelections: unknown[] = [];
+      // HTTP and Machine Socket.IO are the only substituted boundaries. The
+      // bootstrap, strict packets, stored readers, publisher and settlement stay real.
+      const get = axios.get.bind(axios);
+      vi.spyOn(axios, 'get').mockImplementation(async (url, config) => get(new URL(url, serverUrl).pathname.startsWith('/v1/artifacts')
+        ? url : serverUrl + new URL(url).pathname, config));
+      const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId, serverHttpBaseUrl: serverUrl,
+        workflowActionContext: buildWorkflowActionContext({ ...admitted.snapshot, runId }),
+        signal: new AbortController().signal, isCurrent: async () => true,
+        actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse({}), getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+          actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } }) },
+        postWorkflowMessage: async (publication, options) => {
+          if (!client) throw new Error('Missing actual Machine client');
+          return await client.postAgentDiscussionMessage(publication, options);
+        } });
+      const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+        api: await ApiClient.create(credentials), credentials, workspaceSyncHandoffAdapter: undefined,
+        isWorkflowFeatureEnabled: () => true,
+        createWorkflowRecoveryForMachine: () => createWorkflowRunRecoveryReader({ accountId, machineId,
+          storage: { execute: async (operation, options) => {
+            if (operation.operation === 'recovery.list') {
+              recoverySelections.push(operation.runId);
+              return { candidates: storage.run().workflowCustodyState === 'pending' ? [{ run: storage.run(), parentAttempt: 0 }] : [] };
+            }
+            return await storage.execute(operation as WorkflowRunStorageTestkitOperation, options);
+          } },
+          resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+          reconcileInvocation: async () => { throw new Error('A terminal child must not execute again'); },
+          onInvocationSettled: async ({ invocation }) => await createWorkflowDiscussionResultPublisher({ credentials, origin,
+            isCurrent: async () => true, publish,
+          })({ runId, invocation }),
+        }),
+      }));
+      const client = await runtime.createConnectedApiMachine({ id: machineId, encryptionMode: 'plain',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+      if (!client) throw new Error('Missing actual Machine client');
+      try {
+        const publications: unknown[] = [];
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAck: (event, raw) => {
+          if (event !== DISCUSSION_AGENT_POST_EVENT_V1) throw new Error('Unexpected native work');
+          const packet = DiscussionMachinePublicationV2Schema.parse(raw);
+          if (packet.operation !== 'approved_replay' || !packet.publication.replyReturn?.workflow) throw new Error('Expected Workflow approval replay');
+          const publication = packet.publication;
+          const localId = publication.replyReturn!.requestLocalId;
+          const progress = originals.get(localId);
+          if (!progress || progress.acceptedTurnId !== publication.replyReturn!.acceptedTurnId
+            || progress.returnPublication?.kind !== 'approval_pending'
+            || progress.returnPublication.artifactId !== publication.draftReview.artifactId) throw new Error('Expected retained original approval');
+          const { returnPublication: _publication, ...original } = progress;
+          originals.set(localId, { ...original, disposition: 'returned', returnedInputLocalId: publication.request.localId });
+          returned.add(localId);
+          publications.push(packet);
+          return { v: 1, ok: true, value: { messageSeq: publications.length + 1, message: { id: `reply-${publications.length}`,
+            discussionId: 'discussion', localId: publication.request.localId, seq: publications.length + 1, authorAccountId: accountId,
+            accountActor: { v: 1, accountId, profile: null }, producerV1: { v: 1, kind: 'agent', sessionId },
+            content: publication.request.content, mentionedAccountIds: [], createdAt: 1 } } };
+        } });
+        Reflect.set(client, 'socket', socket);
+        await runtime.recoverWorkflowRuns?.('startup');
+        expect(storage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'pending' });
+        expect(publications).toHaveLength(0);
+        const store = createCliApprovalsArtifactStore({ credentials, serverId, serverHttpBaseUrl: serverUrl });
+        const currentness = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials, machineId, serverId,
+          serverApiUrl: serverUrl });
+        if (!currentness) throw new Error('Missing approval currentness');
+        const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+          serverId, serverIdentityId: serverId, serverHttpBaseUrl: serverUrl,
+          postAgentDiscussionMessage: async (request, options) => {
+            if (!options?.approvedActionReplay) throw new Error('Expected recorded approval execution');
+            return await createApprovedDiscussionAgentPublisher({ credentials, machineId, serverId, serverUrl,
+              isApprovalExecutionOriginCurrent: currentness, publish: (publication, options) => client.postAgentDiscussionMessage(publication, options),
+              executeSourceAction: async (actionId, input, context) => actionId === 'workflow.run.invocations.get'
+                ? { ok: true, result: await runOwner.execute({ actionId, input: WorkflowInvocationGetRequestV1Schema.parse(input), context }) }
+                : { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' },
+            })(request, { ...options, approvedActionReplay: options.approvedActionReplay, callerAuthority: 'present_user' });
+          },
+        }, { isApprovalExecutionOriginCurrent: currentness });
+        for (const id of invocationIds) {
+          // Startup owns the first Ask; the first committed return wakes the
+          // same reader to reach the second. The test never requests a retry.
+          const { artifactId, captured } = await vi.waitFor(async () => {
+            const candidates = await Promise.all([...artifacts.keys()].map(async artifactId => ({ artifactId,
+              request: await store.approvalsGet({ artifactId }) })));
+            const pending = candidates.find(({ request }) => request?.v === 2 && request.status === 'open'
+              && request.executionOriginV1.discussionReplyReturn && 'requestLocalId' in request.executionOriginV1.discussionReplyReturn
+              && request.executionOriginV1.discussionReplyReturn.requestLocalId === originalLocalId(id));
+            if (pending?.request?.v !== 2) throw new Error(`Missing ${id} publication approval ${JSON.stringify({ httpCalls, returnMutations })}`);
+            expect(originals.get(originalLocalId(id))?.returnPublication).toEqual({ kind: 'approval_pending', artifactId: pending.artifactId });
+            return { artifactId: pending.artifactId, captured: pending.request };
+          });
+          const updatedAtMs = captured.updatedAtMs + 1;
+          const decision = { kind: 'approve' as const, authority: 'present_user' as const, decidedAtMs: updatedAtMs };
+          const checks = captured.automaticChecks;
+          if (checks) expect(checks).toMatchObject({ phase: 'consent', selectionStatus: 'ready', humanApprovalRequired: true, selected: [], consents: [] });
+          const approved = ApprovalRequestV2Schema.parse({ ...captured, status: 'approved', updatedAtMs, decision,
+            ...(checks ? { automaticChecks: { ...checks, phase: 'passed', humanDecision: decision } } : {}) });
+          expect(await store.approvalsUpdate({ artifactId, request: approved })).toEqual({ ok: true });
+          const replayed = await runWithServerHttpBaseUrl(serverUrl, () => executor.replayApprovedApprovalRequest({ artifactId,
+            callerAuthority: 'present_user', currentAccount: { accountId, serverId, serverIdentityId: serverId } }));
+          expect(replayed, JSON.stringify({ replayed, httpCalls })).toMatchObject({ ok: true, result: { status: 'executed' } });
+          if (id === 'one') {
+            await vi.waitFor(() => expect(recoverySelections).toEqual([undefined, runId]));
+            expect(storage.run().workflowCustodyState).toBe('pending');
+            expect(publications).toHaveLength(1);
+          }
+        }
+        await vi.waitFor(() => expect(storage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' }));
+        expect([...returned]).toEqual(invocationIds.map(originalLocalId));
+        expect(publications).toHaveLength(2);
+        expect(recoverySelections).toEqual([undefined, runId, runId]);
+      } finally { await client.shutdown(); vi.restoreAllMocks(); }
+    });
   });
 
   it('forwards the daemon runtime-open attestation reader into machine bootstrap', () => {
@@ -882,6 +1475,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       liveWorkProducer: { read: () => ({ coverage: 'complete', items: [] }), subscribe: () => () => {} },
       stop: vi.fn(),
       refreshAssignments: vi.fn(async () => {}),
+      catchUp: vi.fn(async () => {}),
       pause: vi.fn(),
       resume: vi.fn(),
       handleServerUpdate: vi.fn(),
@@ -932,13 +1526,161 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
   });
 
-  it('injects the production workflow coordinator into the existing Automation worker after Machine sync exists', async () => {
+  it('publishes active direct Run custody retirement before daemon exit', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-shutdown-custody-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL']);
+    envScope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: 'http://workflow-shutdown.test' });
+    reloadConfiguration();
+    const machineId = 'machine_1';
+    const accountId = 'account_1';
+    const runId = 'b0132f42-6ca5-4acd-84c8-2c5a92c43606';
+    const homeId = 'srv_workflow_shutdown';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
+    const currentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const resumeReview = createDeferred();
+    const finishRename = createDeferred();
+    let reviewing = false;
+    let scratch: string | undefined;
+    let shutdown: Promise<void> | undefined;
+    let worker: AutomationWorkerHandle | null = null;
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      const installation = await readOrCreateInstallationIdentity();
+      const attribution = { serverId: configuration.activeServerId, accountId, machineId, installationId: installation.installationId };
+      const path = requesterSessionCredentialPath({ happyHomeDir: home, sessionId: runId, scope: 'workflow_trigger', attribution });
+      const snapshot = await materializeWorkflowAcceptedSnapshotV1({
+        definition: { version: 1, defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }, blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory: home, checkoutRootPath: home } },
+          authorization: { principal: { kind: 'host' } } },
+        admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+      });
+      if (!snapshot.ok) throw new Error(snapshot.error.code);
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot.snapshot,
+      }));
+      const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
+        origin: { kind: 'direct' }, acceptedEnvelope });
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { ...currentness, updatedAt: 1, signingKeyFingerprint: null } };
+        if (url.endsWith('/v3/automations/worker/run-lifecycle')) return { data: { sources: [] } };
+        return { data: { assignments: [], settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } } };
+      });
+      let claimed = false;
+      vi.spyOn(axios, 'post').mockImplementation(async url => {
+        if (url.endsWith('/workflow-storage')) return { data: { runs: [storage.run()] } };
+        if (claimed || !url.endsWith('/runs/claim')) return { data: { run: null, automation: null, accountCurrentness: null } };
+        claimed = true;
+        return { data: { automation: null, accountCurrentness: currentness, run: { id: runId, automationId: null,
+          attempt: 1, leaseExpiresAt: Date.now() + 120_000, revision: 0, recipeKind: 'workflow-v2', triggerRetired: false,
+          origin: { kind: 'direct' }, triggerId: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope } } };
+      });
+      const { startAutomationWorker: startRealWorker } = await vi.importActual<typeof import('../automation/automationWorker')>('../automation/automationWorker');
+      automationWorkerMocks.startAutomationWorker.mockImplementationOnce(startRealWorker);
+      admitWorkflowRequester();
+      const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+        api: { machineSyncClient: () => ({}) } as never, credentials,
+        resolveCurrentServerIdentityId: () => homeId,
+        isWorkflowFeatureEnabled: () => true,
+        createWorkflowRunCoordinatorForMachine: () => {
+          const coordinate = createProductionWorkflowRunCoordinator({
+            token: credentials.token, accountId, machineId, storage,
+            resolveAccountEncryption: async () => ({ kind: 'available', witness: currentness }),
+            isAcceptedAuthorizationCurrent: async () => true,
+            resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+            onReviewEntered: async () => { reviewing = true; await resumeReview.promise; },
+            workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected_worktree'); },
+              inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+            execution: { credentials, serverId: attribution.serverId,
+              machineAdmissionTransport: async () => { throw new Error('unexpected_session_input'); },
+              resolveExistingSessionConversation: async () => null,
+              detachedRun: { actionExecutor: { execute: async () => { throw new Error('unexpected_action'); } },
+                buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) } },
+          });
+          return async claim => {
+            claim.signal?.addEventListener('abort', () => resumeReview.resolve(), { once: true });
+            return await coordinate(claim);
+          };
+        },
+      }));
+      await runtime.createConnectedApiMachine({ id: machineId, encryptionMode: 'plain',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+      worker = await runtime.startAutomationWorkerForMachine(machineId);
+      if (!worker) throw new Error('worker was unavailable');
+      worker.handleServerUpdate({ id: 'queued-direct-run', seq: 1, createdAt: 1, body: {
+        t: 'automation-run-updated', runId, automationId: null, state: 'queued', scheduledAt: 1,
+        startedAt: null, finishedAt: null, updatedAt: 1, machineId: null, targetMachineId: machineId,
+      } });
+      await expect.poll(() => reviewing).toBe(true);
+      const { readFile, access } = await import('node:fs/promises');
+      expect(JSON.parse(await readFile(path, 'utf8')).retireWhenIdle).toBeUndefined();
+      // The only wake was queued. The production bootstrap's coordinator finally
+      // owns this retirement write when the stopped claim unwinds.
+      custodyRenameBarrier.beforeRename = async (source, target) => {
+        if (target !== path) return;
+        scratch = source;
+        await finishRename.promise;
+      };
+      shutdown = cleanupAndShutdown({
+        source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
+        restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null,
+        connectedServiceQuotasLoopHandle: null, apiMachine: null, machineConnectionStateCleanup: null,
+        automationWorker: worker, trackedSessionCount: 0,
+        ...{ roleActivations: null, memoryWorker: null, voiceInferenceWorker: null },
+        stopDirectPeerServer: async () => {}, stopTailscaleTransferServeLifecycle: async () => {},
+        stopControlServer: async () => {}, stopKeepAwake: async () => {},
+        daemonLockHandle: null, releaseDaemonLock: async () => {},
+      });
+      await expect.poll(() => scratch).toBeDefined();
+      expect(JSON.parse(await readFile(scratch!, 'utf8')).retireWhenIdle).toBe(true);
+      expect(exit).not.toHaveBeenCalled();
+      finishRename.resolve();
+      await shutdown;
+      expect(exit).toHaveBeenCalledOnce();
+      expect(JSON.parse(await readFile(path, 'utf8')).retireWhenIdle).toBe(true);
+      await expect(access(scratch!)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      resumeReview.resolve();
+      finishRename.resolve();
+      await shutdown;
+      await worker?.stop();
+      if (scratch) {
+        const { access } = await import('node:fs/promises');
+        await expect.poll(() => access(scratch!).then(() => true, () => false)).toBe(false);
+      }
+      custodyRenameBarrier.beforeRename = undefined;
+      homeAdmission.admitted = null;
+      vi.restoreAllMocks();
+      envScope.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('holds the admitted requester transport until coordination and optional summary finish (%s)', async (postsSummary) => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-summary-requester-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    onTestFinished(async () => {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    });
+    const { installationId } = await readOrCreateInstallationIdentity();
     const enqueueSessionPendingByMachine = vi.fn();
     const apiMachine = { enqueueSessionPendingByMachine, dispatchSessionServerStart: vi.fn() } as never;
-    const coordinateWorkflowRun = vi.fn();
+    const summary = createDeferred();
+    const coordinateWorkflowRun = vi.fn(async (claim: { onSummaryDelivery?: (delivery: Promise<void>) => void }) => {
+      if (postsSummary) claim.onSummaryDelivery?.(summary.promise);
+      return { state: 'succeeded' as const };
+    });
     const createWorkflowRunCoordinatorForMachine = vi.fn(() => coordinateWorkflowRun);
     automationWorkerMocks.startAutomationWorker.mockReturnValueOnce({
-      stop: vi.fn(), refreshAssignments: vi.fn(), pause: vi.fn(), resume: vi.fn(), handleServerUpdate: vi.fn(),
+      stop: vi.fn(), catchUp: async () => {}, refreshAssignments: vi.fn(), pause: vi.fn(), resume: vi.fn(), handleServerUpdate: vi.fn(),
     });
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       api: { machineSyncClient: vi.fn(() => apiMachine) } as never,
@@ -952,19 +1694,53 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     const workerParams = automationWorkerMocks.startAutomationWorker.mock.calls.at(-1)?.[0] as
       | Parameters<typeof startAutomationWorker>[0]
       | undefined;
-    await expect(workerParams?.coordinateWorkflowRun?.({} as never)).resolves.toBeUndefined();
+    // Without the admitted Run's Home evidence the worker parks the claim (74de158cc9a).
+    await expect(workerParams?.coordinateWorkflowRun?.({} as never)).rejects.toMatchObject({ code: 'source_unavailable' });
+    expect(createWorkflowRunCoordinatorForMachine).not.toHaveBeenCalled();
+
+    const { savedSecretOperationContext, requester: fixture } = admitWorkflowRequester();
+    const requester = { ...fixture, attribution: { ...fixture.attribution, installationId } };
+    try {
+      await expect(workerParams?.coordinateWorkflowRun?.({ runId: 'run_1' } as never, requester as never))
+        .resolves.toEqual({ state: 'succeeded' });
+      expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledTimes(postsSummary ? 0 : 1);
+    } finally {
+      summary.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      homeAdmission.admitted = null;
+    }
     expect(createWorkflowRunCoordinatorForMachine).toHaveBeenCalledWith({
       machineId: 'machine_1',
+      requesterCredentials: requester.credentials,
+      savedSecretOperationContext,
+      requesterWorkAttributionV1: requester.attribution,
+      onCommittedTransition: expect.any(Function),
       machineAdmissionTransport: expect.any(Function),
-      machineActionDirectTargetTransport: {
+      machineActionDirectTargetTransport: expect.objectContaining({
         machineId: 'machine_1',
         invoke: expect.any(Function),
-      },
+      }),
+      runActionOperation: expect.any(Function),
+      resolveActionRequesterContext: expect.any(Function),
     });
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
+    // Summary delivery releases the same admitted requester transport.
+    expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledOnce();
   });
 
-  it('uses the live server feature decision for the existing Workflow coordinator without restarting Automation', async () => {
+  it('coordinates an admitted Workflow after the server disables new Workflow claims', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-admitted-feature-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    onTestFinished(async () => {
+      homeAdmission.admitted = null;
+      envScope.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    });
+    await readOrCreateInstallationIdentity();
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account_1' })).toString('base64url')}.fixture`;
     const enabledFeatures = {
       status: 'ready' as const,
       provenance: 'authenticated' as const,
@@ -986,15 +1762,14 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         },
       },
     };
-    const fetchSnapshot = vi.fn()
-      .mockRejectedValueOnce(new Error('Home unavailable'))
-      .mockResolvedValueOnce(enabledFeatures)
-      .mockResolvedValueOnce(disabledFeatures);
+    const fetchSnapshot = vi.fn().mockResolvedValueOnce(enabledFeatures).mockResolvedValueOnce(disabledFeatures);
     const featureStore = createServerFeaturesSnapshotStore({ fetchSnapshot });
+    await featureStore.refresh();
     const coordinatedOutcome: WorkflowCoordinatorResult = { state: 'succeeded' };
     const coordinateWorkflowRun = vi.fn(async () => coordinatedOutcome);
     const recoverWorkflowRuns = vi.fn(async () => {});
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+      credentials: { token, encryption: null },
       api: {
         machineSyncClient: vi.fn(() => ({
           enqueueSessionPendingByMachine: vi.fn(),
@@ -1006,7 +1781,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       createWorkflowRecoveryForMachine: vi.fn(() => recoverWorkflowRuns),
     }));
     automationWorkerMocks.startAutomationWorker.mockReturnValueOnce({
-      stop: vi.fn(), refreshAssignments: vi.fn(), pause: vi.fn(), resume: vi.fn(), handleServerUpdate: vi.fn(),
+      stop: vi.fn(), catchUp: async () => {}, refreshAssignments: vi.fn(), pause: vi.fn(), resume: vi.fn(), handleServerUpdate: vi.fn(),
     });
 
     await runtime.createConnectedApiMachine({ id: 'machine_1' } as never);
@@ -1016,19 +1791,12 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       | undefined;
     const coordinate = workerParams?.coordinateWorkflowRun;
     expect(coordinate).toBeDefined();
-
-    await expect(coordinate?.({} as never)).rejects.toThrow('Workflow Run coordinator is unavailable');
-    await runtime.recoverWorkflowRuns?.('startup');
-    expect(recoverWorkflowRuns).not.toHaveBeenCalled();
-    await featureStore.refresh();
-    await expect(coordinate?.({} as never)).rejects.toThrow('Workflow Run coordinator is unavailable');
-    await featureStore.refresh();
-    await expect(coordinate?.({} as never)).resolves.toEqual(coordinatedOutcome);
+    admitWorkflowRequester();
     await runtime.recoverWorkflowRuns?.('reconnect');
-    expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
     expect(recoverWorkflowRuns).toHaveBeenCalledOnce();
     await featureStore.refresh();
-    await expect(coordinate?.({} as never)).rejects.toThrow('Workflow Run coordinator is unavailable');
+    expect(isWorkflowRuntimeEnabled({}, featureStore.getSnapshot())).toBe(false);
+    await expect(coordinate?.({ runId: 'run_1' } as never)).resolves.toEqual(coordinatedOutcome);
     await runtime.recoverWorkflowRuns?.('reconnect');
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
     expect(recoverWorkflowRuns).toHaveBeenCalledOnce();

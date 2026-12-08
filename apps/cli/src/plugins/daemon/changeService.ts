@@ -1,4 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { FirstPartyVersionRootIdentityError } from '@happier-dev/cli-common/firstPartyRuntime';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { RegistryFetchErrorV1 } from '@happier-dev/protocol/registries';
 import { realpath } from 'node:fs/promises';
 import { runPluginAuthorPhase } from '@/plugins/authoring/phaseLog';
 
@@ -18,8 +23,12 @@ import type {
   PreparedPluginDevelopmentCandidate,
 } from './changeContract';
 import { PluginRegistryProfileRequiredError } from './changeContract';
-import { projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { mapDaemonModuleLoadErrorToDiagnostic, projectPluginFailureText } from '@/plugins/runtime/lifecycle/utils';
+import { findPluginFailureDiagnostic, findPluginModuleLoadError } from '@/plugins/runtime/moduleFailure';
 import { logger } from '@/ui/logger';
+import type { readCurrentDaemonPluginList } from './currentCatalog';
+import type { PluginListDisplay } from '@/plugins/projection/introspection/catalogSnapshot';
+import { developmentSourceAuthorityEqual, type PluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
 import type {
   DaemonPluginDevelopmentControlRequest,
   DaemonPluginDevelopmentControlResult,
@@ -32,6 +41,21 @@ type PendingPluginChange = {
   state: 'awaitingDecision' | 'applying';
   applyPromise: Promise<PluginChangeDecisionResult> | null;
 };
+
+type PluginInstallReview = Extract<PluginPendingChangeEntry, { reviewKind: 'installation' }>;
+type PluginInstallIntent = Omit<PluginInstallReview, 'pendingChangeId'>;
+
+function projectInstallationIntent(prepared: PreparedDaemonPluginChange): PluginInstallIntent | null {
+  if (!prepared.review) return null;
+  return {
+    kind: 'reviewRequired',
+    reviewKind: 'installation',
+    reason: prepared.reviewReason ?? 'firstInstall',
+    currentVersion: prepared.currentVersion ?? null,
+    authorityExpansion: [...(prepared.authorityExpansion ?? [])],
+    review: prepared.review,
+  };
+}
 
 function isDevelopmentCandidate(
   prepared: PreparedDaemonPluginChange,
@@ -51,18 +75,23 @@ type PluginChangeApplyOrBusyResult =
   | PluginChangeApplyResult
   | Readonly<{ kind: 'busy'; pluginId: string }>;
 
+export type DaemonPluginChangePreparationOptions = Readonly<{ waitForWorkspaceBuildAdmission?: boolean }>;
+
 export type DaemonPluginChangeService = Readonly<{
   requestPluginChange: (
     request: PluginChangeRequest,
-    options?: Readonly<{ retainReview?: boolean; signal?: AbortSignal }>,
+    options?: Readonly<{ retainReview?: boolean; signal?: AbortSignal }> & DaemonPluginChangePreparationOptions,
   ) => Promise<PluginChangeRequestResult>;
-  decidePluginChange: (decision: PluginChangeDecision) => Promise<PluginChangeDecisionResult>;
+  decidePluginChange: (decision: PluginChangeDecision, signal?: AbortSignal) => Promise<PluginChangeDecisionResult>;
   statusPluginChange: (request: PluginChangeStatusRequest) => Promise<PluginChangeStatusResult>;
+  /** The admitted runtime owner supplies the display projection for in-daemon Actions. */
+  readPluginList?: (display: PluginListDisplay) => ReturnType<typeof readCurrentDaemonPluginList>;
   /** Every change still awaiting or executing a present-user decision. */
   listPendingPluginChanges: () => Promise<PluginChangeListResult>;
   /** Thin daemon-owned development-root registration/reload/status seam. */
   controlPluginDevelopment?: (
     request: DaemonPluginDevelopmentControlRequest,
+    signal?: AbortSignal,
   ) => Promise<DaemonPluginDevelopmentControlResult>;
   shutdown: () => Promise<void>;
 }>;
@@ -93,20 +122,55 @@ function describePluginChangeFailureCause(error: unknown): string | undefined {
   return projected === 'Plugin operation failed' ? undefined : projected;
 }
 
+export function projectPluginChangeFailure(
+  fallbackCode: string,
+  error: unknown,
+  phase = 'plugins.change.apply',
+  logLocalFailure?: (code: string) => void,
+): Extract<PluginChangeApplyResult, { kind: 'failed' }> {
+  const ownerRefusal = error instanceof RegistryFetchErrorV1
+    || error instanceof DaemonPluginChangePreparationError
+    || error instanceof FirstPartyVersionRootIdentityError
+    || isPluginError(error);
+  const code = ownerRefusal ? error.code : fallbackCode;
+  logLocalFailure?.(code);
+  const moduleError = findPluginModuleLoadError(error);
+  const diagnostic = findPluginFailureDiagnostic(error)
+    ?? (moduleError ? mapDaemonModuleLoadErrorToDiagnostic(moduleError) : undefined);
+  const message = diagnostic?.message ?? describePluginChangeFailureCause(error);
+  const failureCause = projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: ownerRefusal });
+  const details = diagnostic?.details;
+  return {
+    kind: 'failed', code: diagnostic?.code ?? code, ...(message ? { message } : {}),
+    details: {
+      ...(details === undefined ? {} : details !== null && typeof details === 'object' && !Array.isArray(details)
+        ? details : { diagnosticDetails: details }),
+      failureCause: { ...failureCause },
+    },
+  };
+}
+
 function failedPluginChange(
-  code: string,
+  fallbackCode: string,
   error: unknown,
   sourceRootPath?: string,
-): Readonly<{ kind: 'failed'; code: string; message?: string }> {
-  logger.warnLocalFile(`[plugins] ${code}`, { code, ...(sourceRootPath ? { sourceRootPath } : {}), error });
-  const message = describePluginChangeFailureCause(error);
-  return { kind: 'failed', code, ...(message ? { message } : {}) };
+  phase?: string,
+): Extract<PluginChangeApplyResult, { kind: 'failed' }> {
+  return projectPluginChangeFailure(fallbackCode, error, phase, (code) => {
+    logger.warnLocalFile(`[plugins] ${code}`, { code, ...(sourceRootPath ? { sourceRootPath } : {}), error });
+  });
 }
 
 export function createDaemonPluginChangeService(params: Readonly<{
-  prepare: (request: PluginChangeRequest) => Promise<PreparedDaemonPluginChange>;
+  prepare: (request: PluginChangeRequest, signal?: AbortSignal, options?: DaemonPluginChangePreparationOptions) => Promise<PreparedDaemonPluginChange>;
+  readApprovalRetirement?: (review: Extract<PluginPendingChangeEntry, { kind: 'reviewRequired' }>) => Promise<boolean>;
+  findOpenDevelopmentApproval?: (intent: PluginInstallIntent) => Promise<string | null>;
   createPendingChangeId?: () => string;
   onCleanupFailure?: (pluginId: string, error: unknown) => void;
+  resolveDevelopmentSourceAuthority?: (input: Readonly<{
+    pluginId: string;
+    rootPath: string;
+  }>) => Extract<PluginRuntimeSourceAuthority, { kind: 'development' }> | null;
   applyDevelopment?: (
     prepared: PreparedPluginDevelopmentCandidate,
     decision?: Parameters<PreparedDaemonPluginChangeCandidate['apply']>[0],
@@ -245,6 +309,33 @@ export function createDaemonPluginChangeService(params: Readonly<{
     terminalById.set(pending.id, result);
   }
 
+  async function cancelPending(pending: PendingPluginChange): Promise<PluginChangeDecisionResult> {
+    removePending(pending);
+    const result = { kind: 'cancelled' } as const;
+    recordTerminal(pending, result);
+    await cleanupPrepared(pending.prepared);
+    return result;
+  }
+
+  /** Consume another client's recorded terminal decision at the next natural boundary. */
+  async function reconcileApprovalRetirement(pending: PendingPluginChange): Promise<void> {
+    if (pending.state !== 'awaitingDecision' || !params.readApprovalRetirement) return;
+    const review = projectOutstandingPendingChange(pending);
+    if (review?.kind !== 'reviewRequired') return;
+    let retired: boolean;
+    try {
+      retired = await params.readApprovalRetirement(review);
+    } catch {
+      logger.warnLocalFile('[plugins] Approval retirement read unavailable', { pendingChangeId: pending.id });
+      return;
+    }
+    // The read may overlap an already-admitted apply; finite work owns its
+    // existing completion rather than a mid-operation cancellation.
+    if (retired && pending.state === 'awaitingDecision' && pendingById.get(pending.id) === pending) {
+      await cancelPending(pending);
+    }
+  }
+
   /**
    * The one projection of a change that a present user still owes a decision
    * on. Both the by-id rejoin and the enumeration read it, so a listed change
@@ -260,18 +351,8 @@ export function createDaemonPluginChangeService(params: Readonly<{
     if (pending.state === 'applying') {
       return { kind: 'applying', pendingChangeId: pending.id };
     }
-    if (pending.prepared.review) {
-      return {
-        kind: 'reviewRequired',
-        reviewKind: 'installation',
-        pendingChangeId: pending.id,
-        reason: pending.prepared.reviewReason ?? 'firstInstall',
-        currentVersion: pending.prepared.currentVersion ?? null,
-        authorityExpansion: [...(pending.prepared.authorityExpansion ?? [])],
-        review: pending.prepared.review,
-      };
-    }
-    return null;
+    const intent = projectInstallationIntent(pending.prepared);
+    return intent && { ...intent, pendingChangeId: pending.id };
   }
 
   async function tryApply(
@@ -295,18 +376,14 @@ export function createDaemonPluginChangeService(params: Readonly<{
         }, async () => applyDevelopment(prepared, decision ? {
           optionalSelections: decision.optionalSelections ?? [],
         } : undefined), (result) => result.kind === 'committed');
-        return result.kind === 'failed'
-          ? failedPluginChange(result.code, result.message, prepared.sourceAuthority.canonicalRoot)
-          : result;
+        return result;
       }
       return await prepared.apply(decision ? {
         optionalSelections: decision.optionalSelections ?? [],
       } : undefined, { onApplied: lease.release });
     } catch (error) {
       return failedPluginChange(
-        error instanceof DaemonPluginChangePreparationError
-          ? error.code
-          : 'plugin_change_failed',
+        'plugin_change_failed',
         error,
         isDevelopmentCandidate(prepared) ? prepared.sourceAuthority.canonicalRoot : undefined,
       );
@@ -330,6 +407,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
       if (!acceptsChanges()) return admissionRefusal();
       const finishActiveRequest = beginActiveRequest();
       try {
+        let preparationRequest = request;
         // An author/Action rejoins the observer's exact retained candidate.
         // New observations still carry their revision and use normal admission.
         if (request.kind === 'development' && request.observedRevision === undefined) {
@@ -337,27 +415,63 @@ export function createDaemonPluginChangeService(params: Readonly<{
           if (options?.signal?.aborted) return { kind: 'cancelled' };
           const retained = root === null ? undefined : findPendingDevelopmentSourceChange(root);
           if (retained) {
-            const outstanding = projectOutstandingPendingChange(retained);
-            if (outstanding?.kind === 'reviewRequired') return outstanding;
-            return { kind: 'busy', pluginId: retained.prepared.pluginId };
+            await reconcileApprovalRetirement(retained);
+            const prepared = retained.prepared;
+            const sourceAuthority = isDevelopmentCandidate(prepared) ? prepared.sourceAuthority : null;
+            const current = sourceAuthority ? params.resolveDevelopmentSourceAuthority?.({
+              pluginId: prepared.pluginId, rootPath: sourceAuthority.registeredRootId,
+            }) : null;
+            if (pendingById.get(retained.id) === retained) {
+              if (retained.state === 'applying' || !params.resolveDevelopmentSourceAuthority
+                || !sourceAuthority
+                || developmentSourceAuthorityEqual(sourceAuthority, current)) {
+                const outstanding = projectOutstandingPendingChange(retained);
+                if (outstanding?.kind === 'reviewRequired') return outstanding;
+                return { kind: 'busy', pluginId: prepared.pluginId };
+              }
+              // A new request must not re-present facts already known to be stale.
+              // Direct approval still validates the exact retained observation.
+              removePending(retained);
+              await cleanupPrepared(prepared);
+              if (options?.signal?.aborted) return { kind: 'cancelled' };
+              if (!acceptsChanges()) return admissionRefusal();
+            }
+            // Retirement releases review custody, not the registered observation.
+            if (current) preparationRequest = {
+              ...request, sourceRootPath: current.registeredRootId, observedRevision: current.observedRevision,
+            };
           }
         }
         let prepared: PreparedDaemonPluginChange;
         try {
-          prepared = await params.prepare(request);
+          prepared = await params.prepare(preparationRequest, options?.signal, options);
         } catch (error) {
+          if (options?.signal?.aborted) return { kind: 'cancelled' };
           if (error instanceof PluginRegistryProfileRequiredError) {
             return { kind: 'registryProfileRequired', ...error.requirement };
           }
           return failedPluginChange(
-            error instanceof DaemonPluginChangePreparationError
-              ? error.code
-              : 'plugin_change_preparation_failed',
+            'plugin_change_preparation_failed',
             error,
             request.kind === 'development' ? request.sourceRootPath : undefined,
+            'plugins.change.prepare',
           );
         }
 
+        const key = preparedChangeKey(prepared);
+        const intent = projectInstallationIntent(prepared);
+        let restoredId: string | null = null;
+        if (intent && isDevelopmentCandidate(prepared) && (prepared.requiresReview !== false || options?.retainReview === true)
+          && !pendingIdByPluginId.has(key) && params.findOpenDevelopmentApproval) {
+          try {
+            restoredId = await params.findOpenDevelopmentApproval(intent);
+          } catch (error) {
+            await cleanupPrepared(prepared);
+            if (options?.signal?.aborted) return { kind: 'cancelled' };
+            return failedPluginChange('plugin_change_preparation_failed', error, preparationRequest.kind === 'development'
+              ? preparationRequest.sourceRootPath : undefined, 'plugins.change.prepare');
+          }
+        }
         if (options?.signal?.aborted) {
           await cleanupPrepared(prepared);
           return { kind: 'cancelled' };
@@ -366,7 +480,35 @@ export function createDaemonPluginChangeService(params: Readonly<{
           await cleanupPrepared(prepared);
           return admissionRefusal();
         }
-        const key = preparedChangeKey(prepared);
+        const pendingId = pendingIdByPluginId.get(key);
+        let incumbent = pendingId ? pendingById.get(pendingId) : undefined;
+        if (incumbent) {
+          await reconcileApprovalRetirement(incumbent);
+          incumbent = pendingById.get(incumbent.id);
+        }
+        if (options?.retainReview === true && incumbent?.state === 'awaitingDecision'
+          && !isDevelopmentCandidate(incumbent.prepared) && !isDevelopmentCandidate(prepared)) {
+          const outstanding = projectOutstandingPendingChange(incumbent);
+          const requested = projectOutstandingPendingChange({ ...incumbent, prepared });
+          if (outstanding?.kind === 'reviewRequired' && sameStrictJsonValue(outstanding, requested)) {
+            // Native confirmation can end before an approval Artifact exists.
+            // Re-present the same retained decision instead of stranding it busy.
+            await cleanupPrepared(prepared);
+            return outstanding;
+          }
+        }
+        if (incumbent?.state === 'awaitingDecision'
+          && isDevelopmentCandidate(incumbent.prepared)
+          && incumbent.prepared.requiresReview !== false
+          && isDevelopmentCandidate(prepared)
+          && prepared.requiresReview === false
+          && incumbent.prepared.sourceAuthority.registeredRootId === prepared.sourceAuthority.registeredRootId) {
+          // The current source needs no new grant. Retire its obsolete review
+          // through the ordinary terminal lifecycle before adopting this edit.
+          removePending(incumbent);
+          recordTerminal(incumbent, { kind: 'cancelled' });
+          await cleanupPrepared(incumbent.prepared);
+        }
         if (
           pendingIdByPluginId.has(key)
           || applyingByPluginId.has(prepared.pluginId)
@@ -379,12 +521,12 @@ export function createDaemonPluginChangeService(params: Readonly<{
           return await cleanupAfterApply(prepared, result);
         }
 
-        if (!prepared.review) {
+        if (!intent) {
           await cleanupPrepared(prepared);
           return { kind: 'failed', code: 'plugin_change_review_missing' };
         }
 
-        const id = createPendingChangeId();
+        const id = restoredId && !terminalById.has(restoredId) ? restoredId : createPendingChangeId();
         const pending: PendingPluginChange = {
           id,
           prepared,
@@ -393,15 +535,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
           applyPromise: null,
         };
         retainPending(pending);
-        return {
-          kind: 'reviewRequired',
-          reviewKind: 'installation',
-          pendingChangeId: id,
-          reason: prepared.reviewReason ?? 'firstInstall',
-          currentVersion: prepared.currentVersion ?? null,
-          authorityExpansion: [...(prepared.authorityExpansion ?? [])],
-          review: prepared.review,
-        };
+        return { ...intent, pendingChangeId: id };
       } finally {
         finishActiveRequest();
       }
@@ -412,15 +546,9 @@ export function createDaemonPluginChangeService(params: Readonly<{
       try {
         const pending = pendingById.get(decision.pendingChangeId);
         if (!pending) return { kind: 'expired' };
-        if (pending.state === 'applying') {
-          return await pending.applyPromise!;
-        }
+        if (pending.state === 'applying') return await pending.applyPromise!;
         if (decision.decision === 'cancel') {
-          removePending(pending);
-          const result = { kind: 'cancelled' } as const;
-          recordTerminal(pending, result);
-          await cleanupPrepared(pending.prepared);
-          return result;
+          return await cancelPending(pending);
         }
 
         const prepared = pending.prepared;
@@ -444,6 +572,9 @@ export function createDaemonPluginChangeService(params: Readonly<{
       if (!acceptsChanges()) return { kind: 'daemonUnavailable' };
       const pending = pendingById.get(request.pendingChangeId);
       if (pending) {
+        await reconcileApprovalRetirement(pending);
+      }
+      if (pending && pendingById.get(pending.id) === pending) {
         const outstanding = projectOutstandingPendingChange(pending);
         if (outstanding) return outstanding;
       }
@@ -467,6 +598,7 @@ export function createDaemonPluginChangeService(params: Readonly<{
      */
     async listPendingPluginChanges() {
       if (!acceptsChanges()) return { changes: [] };
+      await Promise.all([...pendingById.values()].map(reconcileApprovalRetirement));
       return {
         changes: [...pendingById.values()].flatMap((pending) => {
           const outstanding = projectOutstandingPendingChange(pending);

@@ -1,5 +1,8 @@
-import type { SessionInitialAccessDraftV1, SessionAuthoringExecutionTargetV2, TemporaryComputerActivationRefV1 } from '@happier-dev/protocol';
+import type { SessionInitialAccessDraftV1} from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
+import type { SessionAuthoringExecutionTargetV2, TemporaryComputerActivationRefV1 } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 import { z } from 'zod/mini';
+import { SessionAuthoringValueV1Schema, type SessionAuthoringValueV1 } from '@happier-dev/protocol/sessions/authoring/index';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { array, nullable, optional } from 'zod/mini';
 import type { Settings } from '../settings/settings';
@@ -10,11 +13,12 @@ import {
 import { readLegacyVoiceSettingsMigrationSource } from '@/voice/settings/migrations/legacyAdapters';
 import { type LocalSettings, localSettingsParse } from '../settings/localSettings';
 import {
-    migrateThemeProfileLocalStateTokenIds,
-    parseThemeProfilesLocalState,
+    DEFAULT_THEME_PROFILES_LOCAL_STATE,
+    readThemeProfileReferenceSelection,
+    resolveThemeProfilesState,
 } from '@/theme/profiles/themeProfilePersistence';
 import type { ThemeProfilesLocalStateV1 } from '@/theme/profiles/themeProfileTypes';
-import { Purchases, purchasesDefaults, purchasesParse } from '../purchases/purchases';
+import { loadSettings } from './settingsPersistence';
 import { ACCOUNT_SETTING_ARTIFACTS } from '../settings/registry/account/accountSettingArtifacts';
 import { LOCAL_ACCOUNT_SETTING_ARTIFACTS } from '../settings/registry/local/localAccountSettingDefinitions';
 import { isModelMode, isPermissionMode, type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
@@ -38,7 +42,6 @@ import {
     type NewSessionAutomationDraft,
 } from '@/sync/domains/automations/automationDraft';
 import { ReviewCommentDraftSchema } from '@/sync/domains/input/reviewComments/reviewCommentMeta';
-import { SessionActionDraftSchema } from '@/sync/domains/sessionActions/sessionActionDraftMeta';
 import {
     normalizeBackendNewSessionOptionStateByTargetKey,
     type BackendNewSessionOptionStateByTargetKey,
@@ -54,7 +57,7 @@ import { readSessionInstructionsAuthoringDraft, type SessionInstructionsAuthorin
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { ComposerAttachmentDraftV1Schema, type ComposerAttachmentAuthorValueV1, MAX_COMPOSER_ATTACHMENT_INSTANCES_V1, type ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { ExternalSessionRefreshCursorV1Schema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
-import { SessionModelSelectionV1Schema, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { readCapabilitySelectionCarrierV1, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { SessionAuthoringExecutionTargetV2Schema, TemporaryComputerActivationRefV1Schema } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
@@ -65,18 +68,17 @@ import { WindowsRemoteSessionLaunchModeSchema, type WindowsRemoteSessionLaunchMo
 import { readBackendTargetRefV2, writePersistedBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readPersistedAgentContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRuntimeDescriptorV1, type RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
-import { PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1, type PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiNewSessionActionDefaultV1Schema, type PluginUiNewSessionActionDefaultV1, PluginUiNewSessionSeedOriginV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema, type PluginUiNewSessionSeedOriginV1, type PluginUiSessionPlacementCandidateV1, type PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import { getPersistenceStorage } from './persistenceStorage';
 import { loadLocalSettingsSnapshot } from './settingsPersistence';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { log } from '@/log';
-import { prepareSessionPersistenceScopeForActivation } from './sessionPersistence';
-import { scopedSessionLocalStateKey, sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
+import { hasRetainedSessionDraftBuckets, prepareSessionPersistenceScopeForActivation } from './sessionPersistence';
+import { legacySessionDraftMigrationCompleteKey, scopedSessionLocalStateKey, sessionDraftValuesStorageKey } from './sessionLocalStateKeys';
 export { loadProfile, saveProfile } from './profilePersistence';
 export { clearPersistence } from './persistenceLifecycle';
 export {
-    loadSessionActionDrafts,
     loadSessionDrafts,
     loadSessionLastViewed,
     loadSessionModelModeUpdatedAts,
@@ -86,7 +88,6 @@ export {
     loadSessionReviewCommentsDrafts,
     loadWorkspaceReviewCommentsDrafts,
     prepareSessionPersistenceScopeForActivation,
-    saveSessionActionDrafts,
     saveSessionDrafts,
     saveSessionLastViewed,
     saveSessionModelModeUpdatedAts,
@@ -95,16 +96,13 @@ export {
     saveSessionPermissionModes,
     saveSessionReviewCommentsDrafts,
     saveWorkspaceReviewCommentsDrafts,
-    type SessionActionDraftsByAddressKey,
     type SessionReviewCommentDraftsBySessionId,
     type WorkspaceReviewCommentDraftsByWorkspaceCacheKey,
 } from './sessionPersistence';
 export {
     loadLocalSettings,
-    loadPurchases,
     loadSettings,
     saveLocalSettings,
-    savePurchases,
     saveSettings,
 } from './settingsPersistence';
 export {
@@ -172,9 +170,19 @@ const NewSessionDraftExecutionTargetSchema = z.strictObject({
 });
 
 export interface NewSessionDraft {
+    intro?: import('@/components/sessions/new/newSessionDraftSeed').NewSessionDraftIntroV1;
+    actionDefault?: PluginUiNewSessionActionDefaultV1;
+    creationReview?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedV1['creationReview'];
+    postCreateAction?: Readonly<{
+        intent: NonNullable<import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedV1['postCreateAction']>;
+        pluginId: string;
+        contributionLocalId?: string;
+        authoringScope: ServerAccountScope;
+    }>;
     input: string;
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
+    sessionPlacement?: SessionAuthoringValueV1['sessionPlacement'];
     memoryEnabled?: boolean;
     promptStack?: SessionPromptStackV1;
     instructionsDraft?: SessionInstructionsAuthoringDraft | null;
@@ -200,6 +208,11 @@ export interface NewSessionDraft {
     targetServerId?: string | null;
     /** Unresolved placement choices seeded by a host, owned by this draft. */
     placementCandidates?: readonly PluginUiSessionPlacementCandidateV1[];
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
+    /** A placement chosen in this draft, rather than carried over from authoring memory. */
+    placementExplicit?: boolean;
+    /** Explicit permission intent, including a deliberate Default selection. */
+    permissionModeExplicit?: boolean;
     executionTarget?: SessionAuthoringExecutionTargetV2 | null;
     temporaryComputerActivationRef?: TemporaryComputerActivationRefV1 | null;
     /** Device-local reviewed creation choice; resource admission remains with the managed owner. */
@@ -207,8 +220,11 @@ export interface NewSessionDraft {
     /** Local replay identity and admitted resource reference, never another allocation owner. */
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
     organizationPlacement?: SessionOrganizationPlacementV1;
+    /** Deliberately captured, editable Space context; device-local draft custody. */
+    spaceMembership?: SessionSpaceMembershipTargetV1 | null;
     access?: SessionInitialAccessDraftV1 | null;
     primaryTeamId?: string | null;
+    projectContext?: SessionAuthoringValueV1['projectContext'];
     /** Device-local complete slot list of exact resource revision intents; never cached credentials. */
     teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
     windowsRemoteSessionLaunchModeOverride?: Readonly<{
@@ -218,6 +234,8 @@ export interface NewSessionDraft {
     entryIntent?: 'session' | 'automation' | null;
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
+    approvalProfileId?: SessionAuthoringValueV1['approvalProfileId'];
+    multiProviderPoolId?: SessionAuthoringValueV1['multiProviderPoolId'];
     selectedSecretId: string | null;
     /**
      * Per-profile per-env-var secret selection (saved secret id or '' for "use machine env").
@@ -235,7 +253,7 @@ export interface NewSessionDraft {
     backendTarget?: BackendTargetRefV2 | null;
     transcriptStorage?: 'persisted' | 'direct';
     permissionMode: PermissionMode;
-    modelSelection?: SessionModelSelectionV1 | null;
+    modelSelection?: SessionModelSelection | null;
     /** Read-only compatibility input. New writes persist `modelSelection` only. */
     modelMode?: ModelMode;
     /**
@@ -606,23 +624,10 @@ export type ThemeRuntimeLocalState = Readonly<{
     uiSurfaceFinishOverrides: LocalSettings['uiSurfaceFinishOverrides'];
 }>;
 
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export function loadThemeRuntimeLocalState(): ThemeRuntimeLocalState {
-    const { settings, storedValue: parsed } = loadLocalSettingsSnapshot();
-    const parsedProfiles = parseThemeProfilesLocalState(isRecord(parsed) ? parsed.themeProfiles : undefined);
-    const migratedProfiles = migrateThemeProfileLocalStateTokenIds(parsedProfiles.state);
-    const themeProfiles = migratedProfiles.state;
-
-    if (parsedProfiles.changed || migratedProfiles.changed) {
-        const healedSettings = localSettingsParse({
-            ...(isRecord(parsed) ? parsed : {}),
-            themeProfiles,
-        });
-        getPersistenceStorage().set('local-settings', JSON.stringify(healedSettings));
-    }
+    const { settings } = loadLocalSettingsSnapshot();
+    const themeProfiles = resolveThemeProfilesState([], DEFAULT_THEME_PROFILES_LOCAL_STATE,
+        readThemeProfileReferenceSelection(settings.themeProfileSelection));
 
     return {
         themePreference: settings.themePreference,
@@ -692,6 +697,10 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
         const entryIntent = parseDraftEntryIntent((parsed as any).entryIntent);
         const checkoutDraft = readPersistedNewSessionCheckoutDraft(parsed);
         const selectedProfileId = typeof parsed.selectedProfileId === 'string' ? parsed.selectedProfileId : null;
+        const approvalProfile = SessionAuthoringValueV1Schema.shape.approvalProfileId.safeParse(parsed.approvalProfileId);
+        const multiProviderPoolId = SessionAuthoringValueV1Schema.shape.multiProviderPoolId.safeParse(parsed.multiProviderPoolId);
+        const projectContext = SessionAuthoringValueV1Schema.shape.projectContext.safeParse(parsed.projectContext);
+        const sessionPlacement = SessionAuthoringValueV1Schema.shape.sessionPlacement.safeParse(parsed.sessionPlacement);
         const selectedSecretId = typeof parsed.selectedSecretId === 'string' ? parsed.selectedSecretId : null;
         const selectedSecretIdByProfileIdByEnvVarName = parseDraftNestedRecord(
             parsed.selectedSecretIdByProfileIdByEnvVarName,
@@ -703,6 +712,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
         );
         const backendTarget = (() => {
             try {
+                if (parsed.agentTarget === null) return undefined;
                 if (explicitAgentTarget) {
                     return readBackendTargetRefV2(explicitAgentTarget);
                 }
@@ -723,7 +733,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
                 return undefined;
             }
         })();
-        const agentTarget = explicitAgentTarget ?? (() => {
+        const agentTarget = parsed.agentTarget === null ? null : explicitAgentTarget ?? (() => {
             if (!backendTarget) return null;
             const persistedTarget = writePersistedBackendTargetRefV2(backendTarget);
             return persistedTarget.kind === 'agent' ? persistedTarget : null;
@@ -743,7 +753,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             );
             const rawCanonicalSelection = (parsed as any).modelSelection;
             if (rawCanonicalSelection === null) return null;
-            const canonical = createStoredReadSchema(SessionModelSelectionV1Schema).safeParse(rawCanonicalSelection);
+            const canonical = createStoredReadSchema(SessionModelSelectionSchema).safeParse(rawCanonicalSelection);
             if (canonical.success) {
                 const canonicalSelectionTargetKey = (() => {
                     if (canonical.data.ref.agentTargetKey === targetKey) return targetKey;
@@ -762,13 +772,9 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
                     log.log(`[new-session-draft] dropped a stored model selection for ${canonical.data.ref.agentTargetKey}; the draft targets ${targetKey}`);
                     return null;
                 }
-                return {
-                    ...canonical.data,
-                    ref: {
-                        ...canonical.data.ref,
-                        agentTargetKey: targetKey,
-                    },
-                };
+                const selection = { ...canonical.data };
+                selection.ref = { ...selection.ref, agentTargetKey: targetKey };
+                return selection;
             }
             if (rawCanonicalSelection !== undefined) {
                 throw new Error('Invalid persisted new-session model selection');
@@ -777,7 +783,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
                 ? String(parsed.modelMode).trim()
                 : 'default';
             if (legacyModelMode === 'default') return null;
-            return SessionModelSelectionV1Schema.parse({
+            return SessionModelSelectionSchema.parse({
                 v: 1,
                 updatedAt: typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt)
                     ? Math.max(0, parsed.updatedAt)
@@ -818,6 +824,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
         const promptStack = SessionPromptStackV1StoredSchema.safeParse(parsed.promptStack);
         const instructionsDraft = readSessionInstructionsAuthoringDraft(parsed.instructionsDraft);
         const authoringOrigin = StoredPluginUiNewSessionSeedOriginV1Schema.safeParse(parsed.authoringOrigin);
+        const actionDefault = createStoredReadSchema(PluginUiNewSessionActionDefaultV1Schema).safeParse(parsed.actionDefault);
         // Released remote-dev local `new-session-draft-v1` records stored Codex
         // selection at top level. Normalize it once at this named persistence
         // ingress; current writers carry only the Agent-owned descriptor. Remove
@@ -840,12 +847,14 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
 
         return {
             input,
+            ...(sessionPlacement.success && sessionPlacement.data !== undefined ? { sessionPlacement: sessionPlacement.data } : {}),
             ...(typeof parsed.sessionName === 'string' ? { sessionName: parsed.sessionName } : {}),
             ...(initialSessionFacts.success ? { initialSessionFacts: initialSessionFacts.data } : {}),
             ...(typeof parsed.memoryEnabled === 'boolean' ? { memoryEnabled: parsed.memoryEnabled } : {}),
             ...(promptStack.success ? { promptStack: promptStack.data } : {}),
             ...(instructionsDraft === undefined ? {} : { instructionsDraft }),
             ...(authoringOrigin.success ? { authoringOrigin: authoringOrigin.data } : {}),
+            ...(actionDefault.success ? { actionDefault: actionDefault.data } : {}),
             ...(composerAttachments !== undefined ? { composerAttachments } : {}),
             ...(launchUserAttemptId ? { launchUserAttemptId } : {}),
             selectedMachineId,
@@ -853,6 +862,8 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(directoryKind ? { directoryKind } : {}),
             ...(targetServerId ? { targetServerId } : {}),
             executionTarget,
+            ...(parsed.placementExplicit === true ? { placementExplicit: true } : {}),
+            ...(parsed.permissionModeExplicit === true ? { permissionModeExplicit: true } : {}),
             ...(parsedActivationRef.success ? { temporaryComputerActivationRef: parsedActivationRef.data } : {}),
             ...(managedMachineSelection.success ? { managedMachineSelection: managedMachineSelection.data } : {}),
             ...(managedMachineAcquisition.success ? { managedMachineAcquisition: managedMachineAcquisition.data } : {}),
@@ -861,11 +872,14 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             ...(entryIntent ? { entryIntent } : {}),
             ...(checkoutDraft.checkoutCreationDraft ? { checkoutCreationDraft: checkoutDraft.checkoutCreationDraft } : {}),
             selectedProfileId,
+            ...(approvalProfile.success && approvalProfile.data !== undefined ? { approvalProfileId: approvalProfile.data } : {}),
+            ...(multiProviderPoolId.success && multiProviderPoolId.data !== undefined ? { multiProviderPoolId: multiProviderPoolId.data } : {}),
+            ...(projectContext.success && projectContext.data !== undefined ? { projectContext: projectContext.data } : {}),
             selectedSecretId,
             selectedSecretIdByProfileIdByEnvVarName,
             sessionOnlySecretValueEncByProfileIdByEnvVarName,
             agentType,
-            ...(agentTarget ? { agentTarget } : {}),
+            ...(parsed.agentTarget === null || agentTarget ? { agentTarget } : {}),
             ...(backendTarget ? { backendTarget } : {}),
             ...(transcriptStorage ? { transcriptStorage } : {}),
             permissionMode,
@@ -886,6 +900,14 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
     }
 }
 
+export function hasRetainedLegacySessionDraftSources(scope: ServerAccountScope): boolean {
+    const mmkv = getPersistenceStorage();
+    const rawValues = mmkv.getString(sessionDraftValuesStorageKey(scope));
+    return mmkv.getString(newSessionDraftKey(scope)) !== undefined
+        || (rawValues !== undefined && rawValues !== '{}')
+        || hasRetainedSessionDraftBuckets(scope);
+}
+
 export function saveNewSessionDraft(draft: NewSessionDraft, scope?: ServerAccountScope | null) {
     const mmkv = getPersistenceStorage();
     const { modelMode: _legacyModelMode, ...canonicalDraft } = draft;
@@ -903,6 +925,7 @@ export function saveNewSessionDraft(draft: NewSessionDraft, scope?: ServerAccoun
             },
         }
         : canonicalDraft.modelSelection ?? null;
+    if (scope) mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
     mmkv.set(newSessionDraftKey(scope), JSON.stringify({
         ...persistedDraft,
         ...(canonicalDraft.managedMachineSelection === undefined ? {} : {
@@ -911,11 +934,14 @@ export function saveNewSessionDraft(draft: NewSessionDraft, scope?: ServerAccoun
         ...(canonicalDraft.managedMachineAcquisition === undefined ? {} : {
             managedMachineAcquisition: nullable(ManagedMachineAcquisitionDraftSchema).parse(canonicalDraft.managedMachineAcquisition),
         }),
+        ...(canonicalDraft.actionDefault === undefined ? {} : {
+            actionDefault: PluginUiNewSessionActionDefaultV1Schema.parse(canonicalDraft.actionDefault),
+        }),
         ...(canonicalDraft.authoringOrigin === undefined ? {} : {
             authoringOrigin: PluginUiNewSessionSeedOriginV1Schema.parse(canonicalDraft.authoringOrigin),
         }),
         ...(canonicalDraft.agentTarget ? { agentTarget: canonicalDraft.agentTarget } : {}),
-        ...(!canonicalDraft.agentTarget ? { agentType: canonicalDraft.agentType } : {}),
+        ...(canonicalDraft.agentTarget === undefined ? { agentType: canonicalDraft.agentType } : {}),
         modelSelection,
     }));
 }
@@ -978,7 +1004,10 @@ export function prepareSessionLocalStateScopeForActivation(scope: ServerAccountS
     const legacyDraftValuesKey = sessionDraftValuesStorageKey();
     if (typeof mmkv.getString(scopedDraftValuesKey) !== 'string') {
         const legacyDraftValues = mmkv.getString(legacyDraftValuesKey);
-        if (typeof legacyDraftValues === 'string') mmkv.set(scopedDraftValuesKey, legacyDraftValues);
+        if (typeof legacyDraftValues === 'string') {
+            mmkv.delete(legacySessionDraftMigrationCompleteKey(scope));
+            mmkv.set(scopedDraftValuesKey, legacyDraftValues);
+        }
     }
     mmkv.delete(legacyDraftValuesKey);
 

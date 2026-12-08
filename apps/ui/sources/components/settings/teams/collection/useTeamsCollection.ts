@@ -4,6 +4,7 @@ import { useHomeGovernanceEligibilitySnapshots } from '@/hooks/home/useHomeGover
 import { useTeamsDirectory, type TeamsDirectoryBinding } from '@/hooks/teams/useTeamsDirectory';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { resolveTeamsCollectionRows } from './teamsCollection';
@@ -26,10 +27,7 @@ export type TeamsCollection = Readonly<{
     visibleActiveRows: readonly TeamsDirectoryRow[];
     visibleArchivedRows: readonly TeamsDirectoryRow[];
     showArchived: boolean;
-    /**
-     * Whether "Show archived" has anything behind it: archived Teams, or an archive a Home could not
-     * read (not known to be empty). A control over an empty set is not offered.
-     */
+    /** Archive browsing is available without first reading the archive. */
     offerArchived: boolean;
     toggleArchived: () => void;
     /** Still being read, as opposed to read and refused. */
@@ -43,9 +41,13 @@ export type TeamsCollection = Readonly<{
      * answers; and, for an administrator of managed creation, the Home whose policy could open it up.
      */
     createGuidance: TeamsCreateGuidance;
+    createEligibilityFailure: ScopedSnapshotError | null;
+    refreshCreateEligibility: () => void;
     normalizedQuery: string;
     /** Paging or an unavailable/stale Home prevents claiming a complete collection. */
     activeIncomplete: boolean;
+    /** Last-known count of an answered, fully paged collection, retained while refreshing. */
+    activeCount: number | null;
     /**
      * Whether a search field belongs over the list: it no longer fits at a glance (or more pages
      * exist), or a search is already in progress. Never over an empty or short list.
@@ -78,11 +80,12 @@ export function useTeamsCollection(options: Readonly<{
         ...(sourceHint ? { serverIds: [sourceHint.serverId] } : {}),
     });
     const createEligibility = useHomeGovernanceEligibilitySnapshots(active.scopes);
-    // The archived query is a separate page sequence with its own ordering. Its first page is read
-    // with the active one, so "Show archived" is only offered when there is something behind it.
-    const archived = useTeamsDirectory({ archived: 'archived', enabled: sourceHint === null });
+    const archived = useTeamsDirectory({ archived: 'archived', enabled: sourceHint === null && showArchived });
     const selected = useTeamBinding(options.selectedAddress?.serverId ?? '', options.selectedAddress?.teamId ?? '');
-    const selectedRow = selected.kind === 'bound' && selected.state.kind === 'ready'
+    // The routed Team joins the list only once the directory has answered: alone, before that, it would read as
+    // the whole set, and the rest would be inserted around it when the list arrives.
+    const directoryUnknown = active.kind === 'loading' && active.rows.length === 0;
+    const selectedRow = !directoryUnknown && selected.kind === 'bound' && selected.state.kind === 'ready'
         ? { address: selected.address, team: selected.state.team, homeName: selected.homeName }
         : null;
     const selectedTeam = selectedRow?.team;
@@ -138,8 +141,9 @@ export function useTeamsCollection(options: Readonly<{
         const snapshot = createEligibility.snapshotsByServerId.get(scope.serverId);
         return snapshot?.data?.teamsEnabled === true && snapshot.data.createTeam;
     });
-    const offerArchived = archivedRows.length > 0
-        || archived.unavailableHomes.some((home) => home.reason !== 'loading');
+    // The archive is offered once the directory has answered: not over a list still being read (the
+    // routed Team alone is not the set), and not under a directory that could not be read at all.
+    const offerArchived = sourceHint === null && active.scopes.length > 0 && active.answered;
 
     // Only a current answer from a Home that offers Teams can explain creation.
     const createGuidance = React.useMemo(() => resolveTeamsCreateGuidance({
@@ -162,6 +166,13 @@ export function useTeamsCollection(options: Readonly<{
             && snapshot.data?.teamsEnabled === true
             && snapshot.data.createTeam;
     });
+    const eligibilityErrors = !canCreateTeam && !createGuidance.refusal
+        ? active.scopes.flatMap((scope) => {
+            const snapshot = createEligibility.snapshotsByServerId.get(scope.serverId);
+            return snapshot?.status === 'error' && snapshot.error ? [snapshot.error] : [];
+        })
+        : [];
+    const createEligibilityFailure = eligibilityErrors.find((failure) => failure.retryable) ?? eligibilityErrors[0] ?? null;
 
     return {
         active,
@@ -177,7 +188,11 @@ export function useTeamsCollection(options: Readonly<{
         showCreateTeam,
         canCreateTeam,
         createGuidance,
+        createEligibilityFailure,
+        refreshCreateEligibility: createEligibility.refresh,
         normalizedQuery,
+        activeCount: supplemented || active.kind === 'loading' || active.hasMore || active.unavailableHomes.length > 0
+            ? null : activeRows.length,
         activeIncomplete: supplemented || active.kind === 'loading' || active.hasMore || active.partial,
         searchable: activeRows.length > TEAMS_SEARCH_THRESHOLD || active.hasMore || normalizedQuery.length > 0,
     };

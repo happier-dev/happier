@@ -2,10 +2,13 @@ import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     TEAM_NAME_MAX_LENGTH_V1,
+    TeamExternalSharingPolicyV1Schema,
+    TeamResourceCreationPolicyV1Schema,
     validateTeamDescriptionV1,
     validateTeamNameV1,
     type TeamAdmissionModeV1,
     type TeamExternalSharingPolicyV1,
+    type TeamReviewCreationPolicyV1,
     type TeamSessionCreationPolicyV1,
     type SessionHistoryAccessV1,
 } from '@happier-dev/protocol/teams';
@@ -28,54 +31,59 @@ import {
     updateTeam,
 } from '@/sync/ops/teams/teamOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { t } from '@/text';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 
 import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
+import { MemberDefaultsSummaryRow } from './defaults/MemberDefaultsSummaryRow';
+import { readMemberDefaults } from './defaults/memberDefaults';
+import { teamNewMembersPath } from './teamsRoutes';
 import { TeamSection } from './TeamSection';
 import { TeamLogoPicker } from './TeamLogoPicker';
 import type { TeamSectionContext } from './teamSectionContext';
 import { teamMutationFailureLabel } from './teamMutationPresentation';
 import { useEditedMetadataDraft } from './useEditedMetadataDraft';
+import { teamSignInFailureAction } from './useTeamReadFailureAction';
 import {
     externalSharingConsequence,
     externalSharingLabel,
     historyConsequence,
     historyLabel,
+    reviewCreationConsequence,
     sessionCreationConsequence,
     sessionCreationLabel,
+    sessionHistoryChoiceOptions,
     type TeamPolicyField,
 } from './teamPolicyPresentation';
+
+const TEAM_DEFAULTS_SCOPE = Object.freeze({ kind: 'team' as const });
 
 /** The size of the Team mark on a read-only logo row. */
 const READ_ONLY_LOGO_SIZE = 32;
 
-const SESSION_CREATION_OPTIONS: readonly TeamSessionCreationPolicyV1[] = Object.freeze([
-    'private_default',
-    'team_default',
-    'team_required',
-]);
+const RESOURCE_CREATION_OPTIONS = TeamResourceCreationPolicyV1Schema.options;
+const EXTERNAL_SHARING_OPTIONS = TeamExternalSharingPolicyV1Schema.options;
 
-const EXTERNAL_SHARING_OPTIONS: readonly TeamExternalSharingPolicyV1[] = Object.freeze([
-    'allowed',
-    'team_admins_only',
-    'disabled',
-]);
-
-const HISTORY_OPTIONS: readonly SessionHistoryAccessV1[] = Object.freeze([
-    'from_membership',
-    'all_existing',
-]);
+function logoUploadFailure(failure: HomeDomainFailure<string>) {
+    return {
+        kind: 'failed' as const,
+        message: failure.code === 'invalid_team_input' ? t('teams.logo.failed') : teamMutationFailureLabel(failure),
+        retryable: failure.retryable && failure.code !== 'team_authentication_unavailable',
+    };
+}
 
 const TeamIdentitySection = React.memo(function TeamIdentitySection(props: Readonly<{
     context: TeamSectionContext;
 }>) {
     const { context } = props;
     const navigation = useNavigation();
+    const router = useRouter();
     const [saving, setSaving] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<HomeDomainFailure<string> | null>(null);
     const [saved, setSaved] = React.useState(false);
     const nameInputRef = React.useRef<React.ComponentRef<typeof FieldTextInput> | null>(null);
     const saveInFlightRef = React.useRef(false);
@@ -129,10 +137,10 @@ const TeamIdentitySection = React.memo(function TeamIdentitySection(props: Reado
                 setSaved(true);
                 return;
             }
-            setError(teamMutationFailureLabel(outcome.failure));
+            setError(outcome.failure);
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
-            else setError(t('teams.errors.generic'));
+            else setError({ kind: 'unknown', code: null, retryable: false });
         } finally {
             saveInFlightRef.current = false;
             setSaving(false);
@@ -152,6 +160,10 @@ const TeamIdentitySection = React.memo(function TeamIdentitySection(props: Reado
 
     const editable = context.team.capabilities.manageSettings && !context.archived;
     const draftOpen = draft.isDirty || conflict;
+    const errorMessage = error ? teamMutationFailureLabel(error, 'details') : null;
+    const recovery = error && errorMessage
+        ? teamSignInFailureAction(error, context.address, (href) => router.push(href), 'team-settings-identity-error')
+        : undefined;
     return (
         <>
             {/* Somebody else changed the Team while this draft was open: the Home's answer is
@@ -234,15 +246,20 @@ const TeamIdentitySection = React.memo(function TeamIdentitySection(props: Reado
                 />
                 <TeamLogoSection context={context} />
             </ItemGroup>
-            {error || (saved && !changed) ? <ItemGroup surface="none">
+            {errorMessage || (saved && !changed) ? (
+                <ItemGroup surface="none">
                     <SectionButtonRow
-                        footnote={error ?? t('teams.settings.saved')}
-                        footnoteTone={error ? 'danger' : 'secondary'}
-                        footnoteTestID={error ? 'team-settings-identity-error' : 'team-settings-saved'}
+                        footnote={errorMessage ?? t('teams.settings.saved')}
+                        footnoteTone={errorMessage ? 'danger' : 'secondary'}
+                        footnoteTestID={errorMessage ? 'team-settings-identity-error' : 'team-settings-saved'}
+                        trailing={recovery ? (
+                            <RoundButton testID={recovery.testID} size="small" title={recovery.label} onPress={recovery.onPress} />
+                        ) : null}
                     >
                         {null}
                     </SectionButtonRow>
-            </ItemGroup> : null}
+                </ItemGroup>
+            ) : null}
         </>
     );
 });
@@ -279,6 +296,7 @@ const TeamIdentityFacts = React.memo(function TeamIdentityFacts(props: Readonly<
                         size={READ_ONLY_LOGO_SIZE}
                         imageUrl={team.logo?.url ?? null}
                         thumbhash={team.logo?.thumbhash ?? null}
+                        monogram={team.name}
                     />
                 )}
             />
@@ -305,20 +323,18 @@ const TeamLogoSection = React.memo(function TeamLogoSection(props: Readonly<{
                 address: context.address,
                 image,
                 onApprovalSucceeded: () => onSettled({ kind: 'succeeded' }),
-                onApprovalFailed: (code) => onSettled({
-                    kind: 'failed',
-                    message: code === 'approval_rejected' ? t('teams.errors.forbidden') : t('teams.logo.failed'),
-                }),
+                onApprovalFailed: (code, failure) => onSettled(logoUploadFailure(failure
+                    ? homeDomainFailureFromActionFailure(failure, 'teams.logo.set') : { kind: 'unknown', code, retryable: false })),
             });
             return outcome.kind === 'succeeded'
                 ? { kind: 'succeeded' as const }
-                : { kind: 'failed' as const, message: teamMutationFailureLabel(outcome.failure) };
+                : logoUploadFailure(outcome.failure);
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) {
                 context.requestApproval(cause.registration);
                 return { kind: 'pending' as const };
             }
-            return { kind: 'failed' as const, message: t('teams.logo.failed') };
+            return { kind: 'failed' as const, message: t('teams.errors.outcomeUnknown'), retryable: false };
         }
     }, [context]);
 
@@ -345,6 +361,7 @@ const TeamLogoSection = React.memo(function TeamLogoSection(props: Readonly<{
     return (
         <TeamLogoPicker
             identityId={context.address.teamId}
+            monogram={context.team.name}
             testIDPrefix="team-settings"
             currentLogo={context.team.logo}
             disabled={!context.team.capabilities.manageSettings || !context.canMutate || removing}
@@ -375,7 +392,6 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
     const canEdit = context.team.capabilities.managePolicy && context.canMutate && !busy;
     // Nobody changes an archived Team, and a viewer without the capability never could.
     const readOnly = !context.team.capabilities.managePolicy || context.archived;
-    const teamName = context.team.name;
 
     const patch = React.useCallback(async (
         next: Parameters<typeof setTeamPolicy>[0] extends infer P
@@ -398,11 +414,11 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
         }
         operationInFlightRef.current = false;
         setBusy(false);
-        if (outcome.kind === 'failed') setError(teamMutationFailureLabel(outcome.failure));
+        if (outcome.kind === 'failed') setError(teamMutationFailureLabel(outcome.failure, 'policy'));
     }, [context]);
 
     // A segmented control reports its current option too; only a different choice is a change.
-    const choose = <K extends 'sessionCreationPolicy' | 'externalSharingPolicy' | 'defaultSessionHistoryAccess'>(
+    const choose = <K extends keyof TeamPolicyField>(
         field: K,
         value: TeamPolicyField[K],
     ) => {
@@ -434,16 +450,27 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
                         <Item
                             testID="team-settings-session-creation"
                             title={t('teams.settings.sessionDefaultsSection')}
-                            subtitle={sessionCreationConsequence(policy.sessionCreationPolicy, teamName)}
+                            subtitle={sessionCreationConsequence(policy.sessionCreationPolicy)}
                             subtitleLines={0}
                             detail={sessionCreationLabel(policy.sessionCreationPolicy)}
                             mode="info"
                             showChevron={false}
                         />
                         <Item
+                            testID="team-settings-review-creation"
+                            title={t('teams.settings.reviewDefaultsSection')}
+                            subtitle={reviewCreationConsequence(policy.reviewCreationPolicy)}
+                            subtitleLines={0}
+                            detail={policy.reviewCreationPolicy === undefined
+                                ? t('common.unknown')
+                                : sessionCreationLabel(policy.reviewCreationPolicy)}
+                            mode="info"
+                            showChevron={false}
+                        />
+                        <Item
                             testID="team-settings-external-sharing"
-                            title={t('teams.settings.sharingOutsideTeam', { team: teamName })}
-                            subtitle={externalSharingConsequence(policy.externalSharingPolicy, teamName)}
+                            title={t('teams.settings.sharingOutsideTeam')}
+                            subtitle={externalSharingConsequence(policy.externalSharingPolicy)}
                             subtitleLines={0}
                             detail={externalSharingLabel(policy.externalSharingPolicy)}
                             mode="info"
@@ -452,7 +479,7 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
                         <Item
                             testID="team-settings-history-default"
                             title={t('teams.settings.historyDefaultSection')}
-                            subtitle={historyConsequence(policy.defaultSessionHistoryAccess, teamName)}
+                            subtitle={historyConsequence(policy.defaultSessionHistoryAccess)}
                             subtitleLines={0}
                             detail={historyLabel(policy.defaultSessionHistoryAccess)}
                             mode="info"
@@ -465,24 +492,39 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
                             testID="team-settings-session-creation"
                             title={t('teams.settings.sessionDefaultsSection')}
                             subtitleLines={0}
-                            options={SESSION_CREATION_OPTIONS.map((option) => ({
+                            options={RESOURCE_CREATION_OPTIONS.map((option) => ({
                                 id: option,
                                 label: sessionCreationLabel(option),
-                                description: sessionCreationConsequence(option, teamName),
+                                description: sessionCreationConsequence(option),
                             }))}
                             value={policy.sessionCreationPolicy}
                             onChange={(option) => choose('sessionCreationPolicy', option)}
                             disabled={!canEdit}
                             testIDPrefix="team-settings-session-creation"
                         />
+                        <SegmentedChoiceItem<TeamReviewCreationPolicyV1>
+                            testID="team-settings-review-creation"
+                            title={t('teams.settings.reviewDefaultsSection')}
+                            subtitle={policy.reviewCreationPolicy === undefined ? t('common.unknown') : undefined}
+                            subtitleLines={0}
+                            options={RESOURCE_CREATION_OPTIONS.map((option) => ({
+                                id: option,
+                                label: sessionCreationLabel(option),
+                                description: reviewCreationConsequence(option),
+                            }))}
+                            value={policy.reviewCreationPolicy ?? null}
+                            onChange={(option) => choose('reviewCreationPolicy', option)}
+                            disabled={!canEdit}
+                            testIDPrefix="team-settings-review-creation"
+                        />
                         <SegmentedChoiceItem<TeamExternalSharingPolicyV1>
                             testID="team-settings-external-sharing"
-                            title={t('teams.settings.sharingOutsideTeam', { team: teamName })}
+                            title={t('teams.settings.sharingOutsideTeam')}
                             subtitleLines={0}
                             options={EXTERNAL_SHARING_OPTIONS.map((option) => ({
                                 id: option,
                                 label: externalSharingLabel(option),
-                                description: externalSharingConsequence(option, teamName),
+                                description: externalSharingConsequence(option),
                             }))}
                             value={policy.externalSharingPolicy}
                             onChange={(option) => choose('externalSharingPolicy', option)}
@@ -493,11 +535,7 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
                             testID="team-settings-history-default"
                             title={t('teams.settings.historyDefaultSection')}
                             subtitleLines={0}
-                            options={HISTORY_OPTIONS.map((option) => ({
-                                id: option,
-                                label: historyLabel(option),
-                                description: historyConsequence(option, teamName),
-                            }))}
+                            options={sessionHistoryChoiceOptions()}
                             value={policy.defaultSessionHistoryAccess}
                             onChange={(option) => choose('defaultSessionHistoryAccess', option)}
                             disabled={!canEdit}
@@ -516,7 +554,7 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
     const router = useRouter();
     const { context } = props;
     const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
     const lifecycleInFlightRef = React.useRef(false);
     const name = context.team.name;
 
@@ -528,7 +566,7 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
         if (lifecycleInFlightRef.current) return;
         lifecycleInFlightRef.current = true;
         setBusy(true);
-        setError(null);
+        setFailure(null);
         let outcome: Awaited<ReturnType<typeof archiveTeam>>;
         try {
             outcome = await archiveTeam({
@@ -537,14 +575,14 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
             });
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
-            else setError(t('teams.errors.generic'));
+            else setFailure({ kind: 'unknown', code: null, retryable: false });
             setBusy(false);
             lifecycleInFlightRef.current = false;
             return;
         }
         setBusy(false);
         lifecycleInFlightRef.current = false;
-        if (outcome.kind === 'failed') { setError(teamMutationFailureLabel(outcome.failure)); return; }
+        if (outcome.kind === 'failed') { setFailure(outcome.failure); return; }
         router.back();
     }, [context, router]);
 
@@ -552,7 +590,7 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
         if (lifecycleInFlightRef.current) return;
         lifecycleInFlightRef.current = true;
         setBusy(true);
-        setError(null);
+        setFailure(null);
         let outcome: Awaited<ReturnType<typeof restoreTeam>>;
         try {
             outcome = await restoreTeam({
@@ -561,19 +599,23 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
             });
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
-            else setError(t('teams.errors.generic'));
+            else setFailure({ kind: 'unknown', code: null, retryable: false });
             setBusy(false);
             lifecycleInFlightRef.current = false;
             return;
         }
         setBusy(false);
         lifecycleInFlightRef.current = false;
-        if (outcome.kind === 'failed') setError(teamMutationFailureLabel(outcome.failure));
+        if (outcome.kind === 'failed') setFailure(outcome.failure);
     }, [context]);
 
     // Restore stays reachable from the archived Team; archive does not.
     const showArchive = context.team.capabilities.archiveTeam && !context.archived;
     const showRestore = context.team.capabilities.restoreTeam && context.archived;
+    const error = failure ? teamMutationFailureLabel(failure) : null;
+    const recovery = failure && error
+        ? teamSignInFailureAction(failure, context.address, (href) => router.push(href), 'team-settings-lifecycle')
+        : undefined;
 
     // Archived (lab `tsSettings-R`): one banner says the Team's condition and carries Restore, the
     // page's one action. It leads the page, so it is this section's whole output.
@@ -585,14 +627,14 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
                 title={t('teams.archive.archivedTitle', { name })}
                 description={error ?? t('teams.archive.archivedBody')}
                 accessibilityLiveRegion={error ? 'assertive' : undefined}
-                action={showRestore ? {
+                action={recovery ?? (showRestore ? {
                     label: t('common.restore'),
                     onPress: () => void restore(),
                     testID: 'team-settings-restore',
                     display: 'default',
                     loading: busy,
                     disabled: busy || !context.mutationsAvailable || context.approvalPending,
-                } : null}
+                } : null)}
             />
         );
     }
@@ -603,15 +645,17 @@ const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Rea
     return (
         <ItemGroup surface="none">
             <SectionButtonRow
-                footnote={error ?? t('teams.settings.archiveDescription')}
+                footnote={error ?? t('teams.archive.archivedBody')}
                 footnoteTone={error ? 'danger' : 'secondary'}
                 footnoteTestID={error ? 'team-settings-lifecycle-error' : undefined}
-                trailing={(
+                trailing={recovery ? (
+                    <RoundButton size="small" title={recovery.label} testID={recovery.testID} onPress={recovery.onPress} />
+                ) : (
                     <RoundButton
                         testID="team-settings-archive"
                         size="small"
                         display="destructive"
-                        title={t('teams.archive.action', { name })}
+                        title={t('teams.archive.action')}
                         titleNumberOfLines="complete"
                         loading={busy}
                         disabled={busy || !context.canMutate}
@@ -639,7 +683,7 @@ const TeamSettingsReadOnlyBanner = React.memo(function TeamSettingsReadOnlyBanne
             testID="team-settings-read-only"
             tone="neutral"
             icon={<Icon name="lock" />}
-            title={t('teams.denied.settings', { team: props.context.team.name })}
+            title={t('teams.denied.settings')}
             description={askTeamManagersText(names)}
         />
     );
@@ -649,6 +693,7 @@ export const TeamSettingsScreen = React.memo(function TeamSettingsScreen(props: 
     serverId: string;
     teamId: string;
 }>) {
+    const router = useRouter();
     return (
         <TeamSection
             serverId={props.serverId}
@@ -657,24 +702,37 @@ export const TeamSettingsScreen = React.memo(function TeamSettingsScreen(props: 
             description={t('teams.pages.settings')}
             restoresHere
         >
-            {(context) => (
-                <>
-                    {/* A viewer who can change none of this still sees what the Team is set to and who
-                        changes it, rather than an empty page (lab `tsSettings-D`). */}
-                    {context.archived ? (
-                        <TeamLifecycleSection context={context} />
-                    ) : !context.team.capabilities.manageSettings && !context.team.capabilities.managePolicy ? (
-                        <TeamSettingsReadOnlyBanner context={context} />
-                    ) : null}
-                    {/* The Team section carries the logo row with the name and description. An
-                        archived Team shows them as text, like every other value on the page. */}
-                    {context.team.capabilities.manageSettings && !context.archived
-                        ? <TeamIdentitySection context={context} />
-                        : <TeamIdentityFacts context={context} />}
-                    <TeamPolicySections context={context} />
-                    {context.archived ? null : <TeamLifecycleSection context={context} />}
-                </>
-            )}
+            {(context) => {
+                // One owner for "this viewer changes nothing here": the banner says it, the sections do not.
+                const settingsLocked = !context.team.capabilities.manageSettings && !context.team.capabilities.managePolicy;
+                return (
+                    <>
+                        {/* A viewer who can change none of this still sees what the Team is set to and who
+                            changes it, rather than an empty page (lab `tsSettings-D`). */}
+                        {context.archived ? (
+                            <TeamLifecycleSection context={context} />
+                        ) : settingsLocked ? (
+                            <TeamSettingsReadOnlyBanner context={context} />
+                        ) : null}
+                        {/* The Team section carries the logo row with the name and description. An
+                            archived Team shows them as text, like every other value on the page. */}
+                        {context.team.capabilities.manageSettings && !context.archived
+                            ? <TeamIdentitySection context={context} />
+                            : <TeamIdentityFacts context={context} />}
+                        <TeamPolicySections context={context} />
+                        {/* What members' new sessions start with; an archived Team starts none. The editor
+                            lives on What new members get, so this page says what is set and links there. */}
+                        {context.archived ? null : (
+                            <MemberDefaultsSummaryRow
+                                testID="team-settings-member-defaults"
+                                defaults={readMemberDefaults(context.team.policy.managedDefaults, TEAM_DEFAULTS_SCOPE)}
+                                onPress={() => router.push(teamNewMembersPath(context.address) as never)}
+                            />
+                        )}
+                        {context.archived ? null : <TeamLifecycleSection context={context} />}
+                    </>
+                );
+            }}
         </TeamSection>
     );
 });

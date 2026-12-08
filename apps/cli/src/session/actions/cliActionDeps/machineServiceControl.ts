@@ -1,27 +1,28 @@
 import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import type { CliMachineActionCall } from './machineTransport';
-import { withMachineServiceControlTarget } from '@/daemon/local/services/launch/machineServiceTarget';
-import { isProjectNativeProcessUncertain } from '@/plugins/runtime/exec/errors';
+import { controlNativeServiceForHost } from '@/daemon/local/services/launch/nativeServiceControl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 
 /** The Action consumes the mounted service authority; native effects stay on its handle. */
 export function createMachineServiceControlAction(input: Readonly<{
   directMachineId?: string;
   serverId: string;
   callMachineAction: CliMachineActionCall;
-  admit(serverId: string, context: ActionExecutorContext): Promise<ActionExecuteFailure | null>;
+  admit(serverId: string, context: ActionExecutorContext, machineId: string, method: string): Promise<ActionExecuteFailure | null>;
   assertCurrent(context: ActionExecutorContext): Promise<void>;
   canControlEnvironment(serverId: string, environmentId: string, context: ActionExecutorContext): Promise<true | ActionExecuteFailure>;
 }>): NonNullable<ActionExecutorDeps['machineServiceControl']> {
   return async ({ input: request, context, signal, approvalScope }) => {
-    const denied = await input.admit(request.serverId, context);
+    const denied = await input.admit(request.serverId, context, request.machineId, RPC_METHODS.MACHINES_SERVICE_CONTROL);
     if (denied) return denied;
     if (input.directMachineId !== request.machineId) return input.callMachineAction({
       machineId: request.machineId, serverId: request.serverId, method: RPC_METHODS.MACHINES_SERVICE_CONTROL,
-      request, authority: context.authority, context, effectActionId: 'machines.services.control', exactMachine: true,
+      request, authority: context.authority, context, effectActionId: MACHINE_SERVICE_CONTROL_ACTION_ID, exactMachine: true,
       timeoutMs: null, ...(signal ? { signal } : {}),
     });
     if (!approvalScope) return { ok: false, errorCode: 'service_admission_unavailable', error: 'service_admission_unavailable' };
+    const { withMachineServiceControlTarget } = await import('@/daemon/local/services/launch/machineServiceTarget');
     return withMachineServiceControlTarget({ request, machineId: input.directMachineId, serverId: input.serverId,
       approvalScope, ...(signal ? { signal } : {}), assertCurrent: () => input.assertCurrent(context) }, async handle => {
       if (handle.kind === 'environment') {
@@ -32,31 +33,15 @@ export function createMachineServiceControlAction(input: Readonly<{
         return { kind: 'unsupported', reason: 'unsupported' };
       }
       const acceptance = context.operationAcceptance;
-      if (!acceptance || acceptance.actionId !== 'machines.services.control') {
-        return { ok: false, errorCode: 'service_operation_unavailable', error: 'service_operation_unavailable' };
+      if (!acceptance || acceptance.actionId !== MACHINE_SERVICE_CONTROL_ACTION_ID) {
+        return { ok: false, errorCode: 'service_operation_unavailable', error: 'service_operation_unavailable',
+          details: { reason: 'service_operation_admission_unavailable', remedy: 'reconnect_machine', retryable: true },
+          failureCause: { phase: 'service.control.admission', errorClass: 'Error',
+            errorCode: 'service_operation_admission_unavailable', httpStatus: null } };
       }
-      const operation = { operationId: acceptance.operationId };
-      const lifetime = AbortSignal.any([handle.retirementSignal, ...(signal ? [signal] : [])]);
-      const uncertain = () => {
-        context.operationOwnerUpdate?.update({ cancellation: 'unsupported', outcome: {
-          ok: false, errorCode: 'action_outcome_unknown', error: 'Native service control settlement is unknown',
-        } });
-        return { kind: 'outcome_unknown' as const, operation };
-      };
       await input.assertCurrent(context);
-      try {
-        const settlement = await handle.controlNative(request.operation, {
-          operation: { ...operation, kind: 'serviceControl', signal: lifetime }, signal: lifetime,
-        });
-        if (settlement.kind === 'outcome_unknown') return uncertain();
-        if (settlement.kind === 'unsupported') return settlement;
-        if (settlement.kind === 'accepted') return { kind: 'accepted', operation };
-        return { kind: 'observed', serviceId: handle.serviceId, generation: handle.instanceId,
-          state: settlement.state, operation };
-      } catch (error) {
-        if (isProjectNativeProcessUncertain(error)) return uncertain();
-        throw error;
-      }
+      return controlNativeServiceForHost({ handle, operation: request.operation, operationId: acceptance.operationId,
+        context, ...(signal ? { signal } : {}) });
     });
   };
 }

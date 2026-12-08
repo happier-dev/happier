@@ -8,6 +8,7 @@ import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { killDetachedProcessGroup } from './testkit/core/spawn_daemon_like_process.mjs';
 import { isPidAlive } from './utils/proc/pids.mjs';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 const stackRoot = fileURLToPath(new URL('../', import.meta.url));
 const fixtureOwner = new URL('./testkit/runtime_snapshot_start_testkit.mjs', import.meta.url).href;
@@ -31,9 +32,7 @@ test('fixture delegates shutdown to native teardown', async t => {
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
     stackName: 'fixture-cleanup-proof', listenerDiscoveryMode: 'delayed-group-proof',
   });
-  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: fixture.storageDir,
-    HAPPIER_STACK_CLI_ROOT_DISABLE: '1', HAPPIER_STACK_STACK: fixture.stackName,
-    HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'), ...fixture.listenerDiscoveryEnv };
+  const env = { ...fixture.env, ...fixture.listenerDiscoveryEnv };
   await writeFile(${JSON.stringify(reportPath)}, JSON.stringify({ root: fixture.root,
     serverPidCapturePath: fixture.serverPidCapturePath, pids: [] }));
   const started = await runNode([${JSON.stringify(join(stackRoot, 'bin', 'hstack.mjs'))},
@@ -54,7 +53,8 @@ test('fixture delegates shutdown to native teardown', async t => {
   try {
     const result = await runNodeCapture(['--test', testPath], {
       cwd: stackRoot,
-      env: { ...process.env, NODE_TEST_CONTEXT: undefined,
+      env: { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: evidence.root }),
+        TMPDIR: evidence.root, TMP: evidence.root, TEMP: evidence.root, NODE_TEST_CONTEXT: undefined,
         HAPPIER_TEST_PRESERVE_RUNTIME_FIXTURE: '0', HAPPIER_FIXTURE_FAIL_CALLER: failedCaller ? '1' : '0' },
     });
     recorded = await readFile(reportPath, 'utf8').then(JSON.parse, () => null);

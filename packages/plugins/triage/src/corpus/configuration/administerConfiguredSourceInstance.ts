@@ -1,7 +1,11 @@
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { AccountDataSourceReadOptionsV1 } from './accountDataSources.js';
+import { sameConfiguredSourceAuthority } from './configuredSourceAuthority.js';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type {
     TriageConfiguredSourceInstanceV1,
+    TriageSourceFailureV1,
     TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -16,6 +20,7 @@ import { fromCorpusStoredRow, toCorpusStoredValue, type CorpusRowV1 } from '../c
 import type { CorpusSourceInstanceRowV1 } from '../collections/rows.js';
 import { renderSourceQualifiedId } from '../identity/components.js';
 import { deriveConfiguredSourceInstanceTag } from '../identity/tags.js';
+import { readInternalTaskSourceRecordV1, projectInternalTaskSourceRecordV1 } from '../../internalTasks/configuration.js';
 
 /**
  * The one canonical `source-instances` lifecycle writer.
@@ -60,7 +65,7 @@ export type CorpusSourceInstanceAdministrationResultV1 =
         kind: 'active' | 'reused' | 'reconfigured' | 'reactivated' | 'removed';
         sourceInstanceId: string;
     }>
-    | Readonly<{ kind: 'invalidCaller' }>
+    | Readonly<{ kind: 'invalidCaller'; failure: TriageSourceFailureV1 }>
     | Readonly<{ kind: 'conflict' }>;
 
 export type CorpusAdministerConfiguredSourceInstanceInputV1 = Readonly<{
@@ -74,10 +79,20 @@ export type CorpusAdministerConfiguredSourceInstanceInputV1 = Readonly<{
     nowMs: number;
     /** Mints one stable private UUID. Called only when a row is genuinely absent. */
     mintSourceInstanceId: () => string;
+    accountDataSources?: AccountDataSourceReadOptionsV1['accountDataSources'];
+    /** Already-read row for non-create requests (`null` when already verified absent). */
+    currentRow?: CorpusRowV1<CorpusSourceInstanceRowV1> | null;
     signal?: AbortSignal;
 }>;
 
-const INVALID_CALLER: CorpusSourceInstanceAdministrationResultV1 = Object.freeze({ kind: 'invalidCaller' });
+const INVALID_CALLER = Object.freeze({
+    kind: 'invalidCaller',
+    failure: {
+        class: 'permission',
+        code: 'sourceAdministrationInstanceNotOwned',
+        detail: 'This source does not own the configured instance.',
+    },
+} satisfies CorpusSourceInstanceAdministrationResultV1);
 const CONFLICT: CorpusSourceInstanceAdministrationResultV1 = Object.freeze({ kind: 'conflict' });
 
 function configuredFrom(
@@ -158,13 +173,34 @@ export function advanceConfiguredSourceCollectionCursor(
     return nextCursor;
 }
 
-async function readRow(
-    sourceInstances: CorpusCollectionHandleV1,
+export async function readConfiguredSourceInstanceRow(
+    sourceInstances: Pick<CorpusCollectionHandleV1, 'get'>,
     instanceTag: string,
-    options?: PluginCancellationOptions,
+    options?: AccountDataSourceReadOptionsV1,
 ): Promise<CorpusRowV1<CorpusSourceInstanceRowV1> | null> {
     const row = await sourceInstances.get(instanceTag, options);
     return row ? fromCorpusStoredRow<CorpusSourceInstanceRowV1>(row) : null;
+}
+
+/** Resolve a private tuple witness or catalog row address to its canonical stored row. */
+export async function readExactConfiguredSourceInstanceRow(
+    sourceInstances: Pick<CorpusCollectionHandleV1, 'get' | 'identityTag'>,
+    exact: TriageConfiguredSourceInstanceV1 | Readonly<{ sourceInstanceId: string; configurationRowId: string }>,
+    options?: AccountDataSourceReadOptionsV1,
+): Promise<CorpusRowV1<CorpusSourceInstanceRowV1> | null> {
+    const sourceInstanceId = 'instance' in exact ? exact.instance.sourceInstanceId : exact.sourceInstanceId;
+    const builtin = options?.accountDataSources?.find(row => row.value.configured.instance.sourceInstanceId === sourceInstanceId)
+        ?? readInternalTaskSourceRecordV1(sourceInstanceId);
+    if (builtin !== null && ('instance' in exact ? sameConfiguredSourceAuthority({ ...builtin.value, configured: exact }, builtin.value)
+        : exact.configurationRowId === builtin.rowId)) return builtin;
+    const tag = 'instance' in exact
+        ? await deriveConfiguredSourceInstanceTag(sourceInstances, {
+            source: exact.instance.source, binding: exact.binding, localInstanceKey: exact.localInstanceKey,
+        }, options)
+        : exact.configurationRowId;
+    const stored = await readConfiguredSourceInstanceRow(sourceInstances, tag, options);
+    return stored !== null && stored.value.configured.instance.sourceInstanceId === sourceInstanceId
+        ? projectInternalTaskSourceRecordV1(stored) : null;
 }
 
 /**
@@ -188,8 +224,11 @@ export async function findConfiguredSourceInstanceRow(
     // a query-only handle without casting one back to the writer's.
     sourceInstances: Pick<CorpusCollectionHandleV1, 'query'>,
     sourceInstanceId: string,
-    options?: PluginCancellationOptions,
+    options?: AccountDataSourceReadOptionsV1,
 ): Promise<CorpusRowV1<CorpusSourceInstanceRowV1> | null> {
+    const builtin = options?.accountDataSources?.find(row => row.value.configured.instance.sourceInstanceId === sourceInstanceId)
+        ?? readInternalTaskSourceRecordV1(sourceInstanceId);
+    if (builtin !== null) return builtin;
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     do {
@@ -200,7 +239,9 @@ export async function findConfiguredSourceInstanceRow(
         }, options);
         for (const row of page.rows) {
             const decoded = fromCorpusStoredRow<CorpusSourceInstanceRowV1>(row);
-            if (decoded.value.configured.instance.sourceInstanceId === sourceInstanceId) return decoded;
+            if (decoded.value.configured.instance.sourceInstanceId === sourceInstanceId) {
+                return projectInternalTaskSourceRecordV1(decoded);
+            }
         }
         cursor = advanceConfiguredSourceCollectionCursor(seenCursors, page.nextCursor);
     } while (cursor !== undefined);
@@ -236,7 +277,7 @@ async function createInstance(
     options?: PluginCancellationOptions,
 ): Promise<CorpusSourceInstanceAdministrationResultV1> {
     const { sourceInstances } = input.collections;
-    const existing = await readRow(sourceInstances, instanceTag, options);
+    const existing = await readConfiguredSourceInstanceRow(sourceInstances, instanceTag, options);
     if (existing) {
         if (!configuredSourceInstanceIsOwnedBy(existing.value, input.source)) return INVALID_CALLER;
         return existing.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active
@@ -244,22 +285,18 @@ async function createInstance(
             : CONFLICT;
     }
 
+    const sourceInstanceId = input.mintSourceInstanceId();
     const written = await putRow(sourceInstances, activeRow({
         instanceTag,
         source: input.source,
-        configured: configuredFrom(input.source, draft, input.mintSourceInstanceId()),
+        configured: configuredFrom(input.source, draft, sourceInstanceId),
         configuredAtMs: input.nowMs,
     }), 'absent', options);
-    if (written) {
-        const committed = await readRow(sourceInstances, instanceTag, options);
-        return committed
-            ? { kind: 'active', sourceInstanceId: committed.value.configured.instance.sourceInstanceId }
-            : CONFLICT;
-    }
+    if (written) return { kind: 'active', sourceInstanceId };
 
     // Another writer won the same tuple-addressed row. Re-read it and adopt the
     // winner's stable ref; the id this call minted is simply discarded.
-    const winner = await readRow(sourceInstances, instanceTag, options);
+    const winner = await readConfiguredSourceInstanceRow(sourceInstances, instanceTag, options);
     if (!winner || !configuredSourceInstanceIsOwnedBy(winner.value, input.source)) return CONFLICT;
     return winner.value.lifecycle === CORPUS_SOURCE_INSTANCE_LIFECYCLE.active
         ? { kind: 'reused', sourceInstanceId: winner.value.configured.instance.sourceInstanceId }
@@ -296,7 +333,7 @@ async function reconfigureInstance(
         return written ? { kind: 'reconfigured', sourceInstanceId } : CONFLICT;
     }
 
-    const successor = await readRow(sourceInstances, nextInstanceTag, options);
+    const successor = await readConfiguredSourceInstanceRow(sourceInstances, nextInstanceTag, options);
     if (successor && !configuredSourceInstanceIsOwnedBy(successor.value, input.source)) return INVALID_CALLER;
     if (successor && successor.value.lifecycle !== CORPUS_SOURCE_INSTANCE_LIFECYCLE.active) return CONFLICT;
 
@@ -402,14 +439,26 @@ export async function removeConfiguredSourceInstance(input: Readonly<{
 export async function administerConfiguredSourceInstance(
     input: CorpusAdministerConfiguredSourceInstanceInputV1,
 ): Promise<CorpusSourceInstanceAdministrationResultV1> {
-    const options = input.signal ? { signal: input.signal } : undefined;
+    const options = { ...(input.signal ? { signal: input.signal } : {}), accountDataSources: input.accountDataSources };
     const { request } = input;
 
     // The account binding a draft carries must be the purpose the caller's
     // admitted descriptor declares. Anything else would let one source persist
     // a configuration reaching another purpose's Connected Accounts.
     if (request.kind !== 'remove' && request.draft.binding.purpose !== input.declaredPurpose) {
-        return INVALID_CALLER;
+        return { kind: 'invalidCaller', failure: { class: 'permission', code: 'sourceAdministrationPurposeMismatch', detail: 'The draft purpose does not match the admitted source.' } };
+    }
+
+    const automatic = input.accountDataSources?.find(record => configuredSourceInstanceIsOwnedBy(record.value, input.source));
+    if (automatic) {
+        const configured = automatic.value.configured;
+        if (request.kind !== 'create' && request.sourceInstanceId !== configured.instance.sourceInstanceId) return INVALID_CALLER;
+        if (request.kind === 'remove') return CONFLICT;
+        const { draft } = request;
+        if (!pluginJsonValuesEqual(draft.binding, configured.binding)
+            || draft.localInstanceKey !== configured.localInstanceKey
+            || !pluginJsonValuesEqual(draft.configuration, configured.configuration)) return CONFLICT;
+        return { kind: request.kind === 'create' ? 'reused' : 'active', sourceInstanceId: configured.instance.sourceInstanceId };
     }
 
     if (request.kind === 'create') {
@@ -421,11 +470,14 @@ export async function administerConfiguredSourceInstance(
         return await createInstance(input, request.draft, instanceTag, options);
     }
 
-    const current = await findConfiguredSourceInstanceRow(
-        input.collections.sourceInstances,
-        request.sourceInstanceId,
-        options,
-    );
+    const current = input.currentRow !== undefined
+        && (input.currentRow === null || input.currentRow.value.configured.instance.sourceInstanceId === request.sourceInstanceId)
+        ? input.currentRow
+        : await findConfiguredSourceInstanceRow(
+            input.collections.sourceInstances,
+            request.sourceInstanceId,
+            options,
+        );
     // An unknown or another source's instance is a caller failure, not a
     // storage conflict: the caller named something it does not own.
     if (!current || !configuredSourceInstanceIsOwnedBy(current.value, input.source)) return INVALID_CALLER;

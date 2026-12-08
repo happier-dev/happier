@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { act } from 'react-test-renderer';
-import { FeaturesResponseSchema, PluginProjectionV2Schema, QualifiedConnectedAccountProfileV4Schema, type MachineAgentInventoryItem } from '@happier-dev/protocol';
+import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { QualifiedConnectedAccountProfileV4Schema} from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { type MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { advanceConnectedAccountDescriptorProjectionState, createConnectedAccountDescriptorProjectionLoadingState } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
@@ -27,7 +30,9 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import * as sessionListQueryRuntime from '@/sync/domains/session/listing/sessionListQueryRuntime';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
+import * as targetState from '@/sync/domains/machines/administration/targetState';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -58,7 +63,8 @@ const SERVICE_DESCRIPTOR = ConnectedAccountUiProjectionEntryV1Schema.parse({
 });
 
 // Collect the real UI closure before a case starts its observable interaction deadline.
-const { HubAttentionSection } = await import('./HubAttentionSection');
+const { HubAttentionSection, HubAttentionList, SettingsAttentionSection } = await import('./HubAttentionSection');
+const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -74,6 +80,8 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -125,8 +133,9 @@ afterEach(async () => {
     clearMachineRequestReachabilityForTest();
     await connection?.dispose();
     connection = undefined;
-    await setActiveServerId(initialServerId);
+    if (initialServerId) await setActiveServerId(initialServerId);
     if (state.serverId) await removeServerProfile(state.serverId);
+    state.serverId = '';
     if (studioId) await removeServerProfile(studioId);
     studioId = undefined;
     clearDaemonMergedProjectionCacheForTests();
@@ -138,13 +147,13 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-function account(accountId: string, status: 'connected' | 'needs_reauth') {
+function account(accountId: string, status: 'connected' | 'needs_reauth' | 'refresh_failed_retryable' | 'refreshing') {
     return QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service: SERVICE, accountId }, status,
         authenticationModeId: 'oauth', revisionSemantics: 'legacy_unfenced', credentialRevision: null,
         configurationRevision: null, configurationReady: true, scopes: [] });
 }
 
-async function renderSection() {
+async function renderSection(Section: React.ComponentType = HubAttentionSection, options: { presenceAnswered?: boolean } = {}) {
     await upsertServerProfile({ serverUrl: state.homeUrl });
     const declaredHome = await setServerProfileIdentityForUrl(state.homeUrl, `srv_attention_${caseNumber}`);
     if (!declaredHome) throw new Error('The attention fixture Home must exist');
@@ -160,13 +169,16 @@ async function renderSection() {
     const home = connection.home;
     state.serverId = home.id;
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(home.id), accountId: 'attention-account' };
-    const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(), daemonStateVersion: 3,
+    const machine = createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(), presenceProtocolVersion: 1, daemonStateVersion: 3,
         metadata: { ...createMachineFixture().metadata!, displayName: 'MacBook Pro' } });
+    const presenceAnswered = options.presenceAnswered !== false;
+    if (presenceAnswered) publishMachineActivity(machine, machine, []);
     const target = { serverIdentityId: home.serverIdentityId!, machineId: machine.id };
     const seedAttentionState = () => storage.setState({ isDataReady: true, profile, profileScope: scope, settingsScope: scope,
         settings: { ...initialStorageState.settings, machineAdministrationTargetsLocalV1: {
             [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents]: target, [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins]: target } },
-        machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
+        machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] },
+        machineRecordsByServerId: { [home.id]: { [machine.id]: machine } }, machineListStatusByServerId: { [home.id]: 'idle' } });
     seedAttentionState();
     if (state.unavailableServerIds.length > 0) {
         storage.setState({ machineListStatusByServerId: {
@@ -187,7 +199,7 @@ async function renderSection() {
         createConnectedAccountDescriptorProjectionLoadingState(JSON.stringify([scope.serverId, scope.accountId])),
         { kind: 'ready', descriptors: [SERVICE_DESCRIPTOR], conflicts: [] },
     ), lifetime);
-    await loadDaemonMergedProjectionInputs({ machineId: machine.id, serverId: home.id, accountLifetime: lifetime });
+    await loadDaemonMergedProjectionInputs({ sections: 'complete', machineId: machine.id, serverId: home.id, accountLifetime: lifetime });
     const revision = getMachineContributionRegistryProjectionRevision({ machineId: machine.id, serverId: home.id });
     // These are the prior Agents/Plugins page observations beneath their real codec/cache owners.
     await prefetchMachineCapabilities({ machineId: machine.id, serverId: lifetime.scope.serverId, accountLifetime: lifetime,
@@ -204,12 +216,14 @@ async function renderSection() {
         ...Object.fromEntries(state.unavailableServerIds.map(serverId => [serverId, 'error' as const])),
     } });
     expect(lifetime.scope).toEqual(scope);
-    expect(resolveFreshMachineAdministrationExecutionTarget(target, { accountScope: lifetime.scope }))
-        .toMatchObject({ machine: { id: machine.id }, serverId: home.id });
+    const executionTarget = resolveFreshMachineAdministrationExecutionTarget(target, { accountScope: lifetime.scope });
+    if (presenceAnswered) expect(executionTarget).toMatchObject({ machine: { id: machine.id }, serverId: home.id });
+    else expect(executionTarget).toBeNull();
     rpc.mockClear();
-    const screen = await renderScreen(<HubAttentionSection />);
+    // Home reads the app shell's one Inbox summary, as the routed page does under the navigator.
+    const screen = await renderScreen(<InboxSummaryProvider><Section /></InboxSummaryProvider>);
     await flushHookEffects({ cycles: 3 });
-    if (state.loginState === 'logged_out') await vi.waitFor(() =>
+    if (presenceAnswered && state.loginState === 'logged_out') await vi.waitFor(() =>
         expect(screen.findByTestId('settings-overview-attention.agent:claude.action')).not.toBeNull());
     // Reading Home's attention is cache-only: neither the catalog nor the inventory may probe.
     expect(rpc).not.toHaveBeenCalled();
@@ -220,29 +234,81 @@ async function renderSection() {
 }
 
 describe('HubAttentionSection', () => {
-    it('keeps Home attention usable when its selected Agents machine has unknown presence', async () => {
+    it('keeps the selected Agent sign-in row without walking other Machine choices', async () => {
+        state.loginState = 'logged_out';
+        state.profile = { connectedServicesV2: [], connectedAccountsV4: [] };
+        const { screen } = await renderSection();
+        const seed = storage.getState();
+        const selected = seed.machines['machine-1']!;
+        const build = vi.spyOn(targetState, 'buildMachineAdministrationCandidateInventoryRowsFromSnapshots');
+        try {
+            for (let index = 0; index < 5; index++) {
+                const other = createMachineFixture({ id: 'unrelated-attention-machine', active: false,
+                    updatedAt: index + 1, metadataVersion: index + 1,
+                    metadata: { ...selected.metadata!, displayName: `Other ${index}` } });
+                await act(async () => storage.setState({
+                    machines: { ...seed.machines, [other.id]: other },
+                    machineListByServerId: { ...seed.machineListByServerId, [state.serverId]: [selected, other] },
+                    machineRecordsByServerId: { ...seed.machineRecordsByServerId,
+                        [state.serverId]: { [selected.id]: selected, [other.id]: other } },
+                }));
+            }
+            expect(screen.findByTestId('settings-overview-attention.agent:claude.action')).not.toBeNull();
+            const fleetDerivations = build.mock.calls.filter(([{ snapshots }]) => snapshots.some(snapshot =>
+                snapshot.kind === 'resolved' && snapshot.machines.some(machine => machine.id === 'unrelated-attention-machine')));
+            expect(fleetDerivations).toHaveLength(0);
+        } finally { build.mockRestore(); await screen.unmount(); }
+    });
+
+    it('does not serialize sign-in facts on health arrivals and still shows a new sign-in need', async () => {
+        state.loginState = 'logged_in';
+        state.profile = { connectedServicesV2: [], connectedAccountsV4: [account('acct-ok', 'connected')] };
+        const { screen } = await renderSection();
+        const stringify = vi.spyOn(JSON, 'stringify');
+        try {
+            for (const status of ['refresh_failed_retryable', 'connected', 'refreshing'] as const) {
+                await act(async () => { storage.getState().applyProfile({ ...storage.getState().profile,
+                    connectedAccountsV4: [account('acct-ok', status)] }); });
+            }
+            const signInSerializations = stringify.mock.calls.filter(([value]) => value && typeof value === 'object'
+                && Object.keys(value).length === 2 && 'connectedAccountsV4' in value && 'connectedServicesV2' in value);
+            expect(signInSerializations).toHaveLength(0);
+            expect(screen.getTextContent()).toBe('');
+            await act(async () => { storage.getState().applyProfile({ ...storage.getState().profile,
+                connectedAccountsV4: [account('acct-ok', 'needs_reauth')] }); });
+            expect(screen.findByTestId('settings-overview-attention.service:happier.example/subscription/acct-ok.action')).not.toBeNull();
+        } finally { stringify.mockRestore(); await screen.unmount(); }
+    });
+    it.each([['Home', HubAttentionSection], ['Settings', SettingsAttentionSection]] as const)('keeps %s reconnect in place when its selected Agents machine has unknown presence', async (_name, Section) => {
         state.loginState = 'logged_out';
         state.profile = { connectedServicesV2: [], connectedAccountsV4: [account('acct-1', 'needs_reauth')] };
-        const { screen, push } = await renderSection();
-        const scope = storage.getState().settingsScope;
-        if (!scope) throw new Error('The attention fixture Account must be restored');
-
-        await act(async () => { withdrawMachinePresenceForScope(scope); });
-        await flushHookEffects({ cycles: 2 });
+        const { screen, push } = await renderSection(Section, { presenceAnswered: false });
         expect(screen.findAll(node => node.props?.testID === 'settings-overview-attention.agent:claude.action'))
             .toHaveLength(0);
         const serviceAction = screen.findByTestId('settings-overview-attention.service:happier.example/subscription/acct-1.action');
         expect(serviceAction).not.toBeNull();
-        serviceAction!.props.onPress();
-        expect(push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ accountId: 'acct-1' }) }));
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        const trigger = { getBoundingClientRect: () => ({ x: 10, y: 20, width: 120, height: 40 }) };
+        await act(async () => { serviceAction!.props.onPress({ currentTarget: trigger }); });
+        expect(Modal.show).toHaveBeenCalledTimes(1);
+        expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'connect-sheet' }),
+            props: expect.objectContaining({ request: expect.objectContaining({
+                intent: 'reconnect', service: SERVICE, account: { service: SERVICE, accountId: 'acct-1' },
+            }) }),
+        }));
+        expect(push).not.toHaveBeenCalled();
 
-        await act(async () => { captureMachinePresenceObservation(scope)(['machine-1']); });
+        await act(async () => storage.getState().applyMachineActivityUpdates(
+            [{ id: 'machine-1', active: true, activeAt: Date.now() + 1 }], { sourceServerId: state.serverId },
+        ));
         await flushHookEffects({ cycles: 2 });
         expect(screen.findByTestId('settings-overview-attention.agent:claude.action')).not.toBeNull();
         expect(rpc).not.toHaveBeenCalled();
     });
 
-    it('offers the same pending Sessions as the Home count and opens their Inbox', async () => {
+    it("offers what waits in the Inbox with the Inbox's own count and opens it", async () => {
         state.loginState = 'logged_in';
         state.profile = {};
         const { screen, push } = await renderSection();
@@ -257,13 +323,16 @@ describe('HubAttentionSection', () => {
                 ordinarySessionListMembershipByServerId: { [state.serverId]: [session.id] } });
         });
         await flushHookEffects({ cycles: 2 });
-        const action = screen.findAll((node) => node.props?.testID === 'settings-overview-attention.sessions.action'
+        await vi.waitFor(() => expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.inbox.action'
+            && typeof node.props.onPress === 'function')).not.toHaveLength(0));
+        const action = screen.findAll((node) => node.props?.testID === 'settings-overview-attention.inbox.action'
             && typeof node.props.onPress === 'function')[0];
-        expect(action).toBeDefined();
+        // The row carries the Inbox's own count (the text module is the testkit's key echo here).
+        expect(screen.getTextContent()).toContain('homeIndex.inboxWaiting(count=1)');
         action!.props.onPress();
         expect(push).toHaveBeenCalledWith('/inbox');
         await act(async () => { storage.setState({ sessions: {}, sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {} }); });
-        expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.sessions.action')).toHaveLength(0);
+        expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.inbox.action')).toHaveLength(0);
     });
     it('lists a signed-out agent and an expired account, each with the action that fixes it', async () => {
         state.loginState = 'logged_out';
@@ -280,10 +349,38 @@ describe('HubAttentionSection', () => {
 
         actions.find((node) => node.props.testID === testIDs[0])!.props.onPress();
         actions.find((node) => node.props.testID === testIDs[1])!.props.onPress();
-        expect(push).toHaveBeenNthCalledWith(1, '/(app)/settings/agents/claude');
-        expect(push).toHaveBeenNthCalledWith(2, expect.objectContaining({
-            params: expect.objectContaining({ pluginId: SERVICE.pluginId, localId: SERVICE.localId, accountId: 'acct-1' }),
-        }));
+        expect(push).toHaveBeenCalledExactlyOnceWith('/(app)/settings/agents/claude');
+    });
+
+    it('names the expired account a row is about', async () => {
+        state.loginState = 'logged_in';
+        state.profile = { connectedServicesV2: [], connectedAccountsV4: [
+            { ...account('acct-1', 'needs_reauth'), displayName: 'Work' },
+            { ...account('acct-2', 'needs_reauth'), displayName: 'Side project' },
+        ] };
+        const { screen } = await renderSection();
+        expect(screen.getTextContent()).toContain('Work');
+        expect(screen.getTextContent()).toContain('Side project');
+    });
+
+    it('in Settings keeps what Settings repairs and leaves Sessions to Home and the Inbox', async () => {
+        state.loginState = 'logged_in';
+        state.profile = { connectedServicesV2: [], connectedAccountsV4: [account('acct-1', 'needs_reauth')] };
+        const { screen } = await renderSection(SettingsAttentionSection);
+        const now = Date.now();
+        const session = createSessionFixture({ id: 'pending-session', serverId: state.serverId,
+            viewer: undefined, active: true, presence: 'online', activeAt: now, updatedAt: now,
+            agentState: { requests: { approval: { tool: 'Bash', arguments: {}, createdAt: now } }, completedRequests: {} },
+        });
+        await act(async () => {
+            storage.setState({ sessions: { [session.id]: session },
+                sessionListRowsByServerId: { [state.serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } },
+                ordinarySessionListMembershipByServerId: { [state.serverId]: [session.id] } });
+        });
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.inbox.action')).toHaveLength(0);
+        expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.machines.action')).toHaveLength(0);
+        expect(screen.findAll((node) => node.props?.testID === 'settings-overview-attention.service:happier.example/subscription/acct-1.action').length).toBeGreaterThan(0);
     });
 
     it('is absent when nothing needs the person', async () => {
@@ -323,5 +420,25 @@ describe('HubAttentionSection', () => {
         expect(retry).toBeTruthy();
         await retry!.props.onPress();
         expect(refreshed).toHaveBeenCalledWith(studio.id);
+    });
+});
+
+// The drawn list alone: no Home, Account or Machine fixture.
+describe('HubAttentionList folded', () => {
+    it('folded, keeps one need as its own row and folds several into one counted row that opens them', async () => {
+        const item = (key: string, title: string) => ({ key, mark: null, title, actionLabel: 'Fix', onAction: vi.fn() });
+        const single = await renderScreen(<HubAttentionList folded items={[item('updates', '2 updates available')]} />);
+        expect(single.findByTestId('settings-overview-attention.updates.action')).not.toBeNull();
+        expect(single.findByTestId('settings-overview-attention.folded')).toBeNull();
+        const screen = await renderScreen(<HubAttentionList folded items={[item('updates', '2 updates available'), item('home:studio', 'Studio is not answering')]} />);
+        const folded = screen.findByTestId('settings-overview-attention.folded');
+        expect(folded).not.toBeNull();
+        expect(screen.getTextContent()).toContain('2');
+        expect(screen.findByTestId('settings-overview-attention.updates.action')).toBeNull();
+        const header = () => screen.findAllByTestId('settings-overview-attention.folded.header').find((node) => typeof node.type === 'string' && typeof node.props.onPress === 'function')!;
+        await act(async () => { header().props.onPress(); });
+        await flushHookEffects({ cycles: 2 });
+        expect(screen.findByTestId('settings-overview-attention.updates.action')).not.toBeNull();
+        expect(screen.findByTestId('settings-overview-attention.home:studio.action')).not.toBeNull();
     });
 });

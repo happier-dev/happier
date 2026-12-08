@@ -16,6 +16,12 @@ export function resolveAgentInputHostPanelMaxHeight(params: {
     platform: string;
     maxPanelHeight?: number | null;
     mode?: AgentInputPanelMaxHeightMode;
+    /**
+     * The composer's measured height outside its card (status row, container padding). The host's room holds the
+     * whole composer, so the card gets what that leaves: a card capped at the whole room grew past it, over the
+     * page above (an expanded Session composer under the page tabs, 2026-11-10).
+     */
+    outsidePanelHeight?: number | null;
 }): number | undefined {
     if (typeof params.maxPanelHeight !== 'number' || !Number.isFinite(params.maxPanelHeight)) {
         return undefined;
@@ -23,7 +29,10 @@ export function resolveAgentInputHostPanelMaxHeight(params: {
     if (params.platform === 'web' && params.mode !== 'host-constrained') {
         return undefined;
     }
-    return Math.max(0, params.maxPanelHeight);
+    const outside = typeof params.outsidePanelHeight === 'number' && Number.isFinite(params.outsidePanelHeight)
+        ? Math.max(0, params.outsidePanelHeight)
+        : 0;
+    return Math.max(0, params.maxPanelHeight - outside);
 }
 
 export function computeMeasuredPanelInputMaxHeight(params: {
@@ -70,21 +79,31 @@ const EXISTING_SESSION_COMPOSER_INPUT_COLLAPSED_VIEWPORT_RATIO = 0.25;
 const EXISTING_SESSION_COMPOSER_INPUT_COLLAPSED_KEYBOARD_VIEWPORT_RATIO = 0.15;
 const EXISTING_SESSION_COMPOSER_INPUT_EXPANDED_VIEWPORT_RATIO = 0.65;
 
+/** The measured column above the input (notices, a draft conflict) shares the composer's room with the panel. */
+function resolveExistingSessionPanelRoom(availablePanelHeight: number, reservedHeight: number | undefined): number {
+    const reserved = Number.isFinite(reservedHeight) ? Math.max(0, Math.round(reservedHeight ?? 0)) : 0;
+    return Math.max(0, Math.round(availablePanelHeight) - reserved);
+}
+
 export function computeExistingSessionComposerPanelMaxHeight(params: {
     availablePanelHeight?: number | null;
+    /** Measured height of everything stacked above the input in the composer column. */
+    reservedHeight?: number;
     viewportHeight?: number | null;
 }): number | undefined {
     if (typeof params.availablePanelHeight !== 'number' || !Number.isFinite(params.availablePanelHeight) || params.availablePanelHeight <= 0) {
         return undefined;
     }
 
-    const available = Math.max(0, Math.round(params.availablePanelHeight));
+    const available = resolveExistingSessionPanelRoom(params.availablePanelHeight, params.reservedHeight);
     if (available <= 0) return undefined;
     return available;
 }
 
 export function computeExistingSessionComposerInputMaxHeight(params: {
     availablePanelHeight?: number | null;
+    /** Measured height of everything stacked above the input in the composer column. */
+    reservedHeight?: number;
     expanded?: boolean;
     keyboardHeight?: number | null;
     viewportHeight?: number | null;
@@ -107,7 +126,7 @@ export function computeExistingSessionComposerInputMaxHeight(params: {
         return viewportCap && viewportCap > 0 ? viewportCap : undefined;
     }
 
-    const available = Math.max(0, Math.round(params.availablePanelHeight));
+    const available = resolveExistingSessionPanelRoom(params.availablePanelHeight, params.reservedHeight);
     if (available <= 0) return viewportCap && viewportCap > 0 ? viewportCap : undefined;
     return Math.min(available, viewportCap ?? available);
 }

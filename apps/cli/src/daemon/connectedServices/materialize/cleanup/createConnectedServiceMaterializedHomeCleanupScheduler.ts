@@ -3,15 +3,21 @@ import type { ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/pro
 import type { TrackedSession } from '../../../types';
 import { isExecutionRunHomeRetained, readRetainedExecutionRunHomeKeys } from '../../../executionRunRegistry';
 import { hasLocalConnectedServiceResumeState } from '../../stateSharing/connectedServiceStateSharingManifest';
+import { sanitizeConnectedServiceRetainedMaterializedHome } from '../../catalogHooks';
+import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import type { CatalogAgentId } from '@/agent/catalog/types';
+import { logger } from '@/utils/logger';
 import {
   readConnectedServiceMaterializationIdentityFromEnvironment,
   readConnectedServiceMaterializationIdentityFromSpawnOptions,
 } from '../../materialization/identity';
 import {
   ConnectedServiceMaterializedHomeCleanupScheduler,
+  isContainedMaterializedHomeDirectory,
   type ConnectedServiceRetainedMaterializationKeysResult,
   type ConnectedServiceRetainedMaterializedHomeSanitizer,
 } from './ConnectedServiceMaterializedHomeCleanupScheduler';
+import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 
 function readIdentityId(identity: ConnectedServiceMaterializationIdentityV1 | null): string | null {
   const id = typeof identity?.id === 'string' ? identity.id.trim() : '';
@@ -33,16 +39,45 @@ export async function isConnectedServiceMaterializedHomeRetainedOnExit(input: Re
     || await hasLocalConnectedServiceResumeState(input.homeRoot);
 }
 
+/** Startup finds stopped home directories whose retained references carry no Agent id. */
+export async function sanitizeStoppedConnectedServiceMaterializedHome(identityRoot: string): Promise<void> {
+  const { catalogEntriesById } = readAgentCatalogSnapshot();
+  for (const entry of Object.values(catalogEntriesById)) {
+    if (!entry?.sanitizeRetainedConnectedServiceMaterializedHome) continue;
+    try { await sanitizeConnectedServiceRetainedMaterializedHome(entry.id, identityRoot); }
+    catch (error) { logger.debug('[CONNECTED SERVICES] Retained-home hygiene failed (non-fatal)', { identityRoot, error }); }
+  }
+}
+
+/** Runner exit: an unretained home is removed; a retained one is sanitized once, now that it stopped. */
+export async function settleStoppedConnectedServiceMaterializedHome(input: Readonly<{
+  agentId: CatalogAgentId;
+  materializationKey: string;
+  homeRoot: string;
+  identityRoot: string;
+  /** The materialized store root the identity root must sit physically inside. */
+  containmentRoot: string;
+  probe: boolean;
+  remove(): Promise<void>;
+}>): Promise<void> {
+  if (input.probe || !await isConnectedServiceMaterializedHomeRetainedOnExit(input)) {
+    await input.remove();
+    return;
+  }
+  if (!await isContainedMaterializedHomeDirectory(input.identityRoot, input.containmentRoot).catch(() => false)) return;
+  try { await sanitizeConnectedServiceRetainedMaterializedHome(input.agentId, input.identityRoot); }
+  catch (error) { logger.debug('[CONNECTED SERVICES] Retained-home hygiene failed (non-fatal)', { identityRoot: input.identityRoot, error }); }
+}
+
 export function createConnectedServiceMaterializedHomeCleanupScheduler(params: Readonly<{
   baseDir: string;
   isolationBaseDir?: string;
-  pidToTrackedSession: ReadonlyMap<number, TrackedSession>;
+  trackedSessionsByKey: ReadonlyTrackedSessionMap;
   nowMs?: () => number;
   getRetainedMaterializationKeys?: () => Promise<ConnectedServiceRetainedMaterializationKeysResult> | ConnectedServiceRetainedMaterializationKeysResult;
   sanitizeRetainedMaterializedHome?: ConnectedServiceRetainedMaterializedHomeSanitizer;
   orphanTtlMs?: number;
   attemptTtlMs?: number;
-  maxCleanupRetries?: number;
 }>): ConnectedServiceMaterializedHomeCleanupScheduler {
   return new ConnectedServiceMaterializedHomeCleanupScheduler({
     baseDir: params.baseDir,
@@ -53,7 +88,7 @@ export function createConnectedServiceMaterializedHomeCleanupScheduler(params: R
       : {}),
     getLiveMaterializationKeys: () => {
       const keys: string[] = [];
-      for (const tracked of params.pidToTrackedSession.values()) {
+      for (const tracked of params.trackedSessionsByKey.values()) {
         const key = readTrackedMaterializationKey(tracked);
         if (key) keys.push(key);
       }
@@ -72,6 +107,5 @@ export function createConnectedServiceMaterializedHomeCleanupScheduler(params: R
     },
     ...(params.orphanTtlMs === undefined ? {} : { orphanTtlMs: params.orphanTtlMs }),
     ...(params.attemptTtlMs === undefined ? {} : { attemptTtlMs: params.attemptTtlMs }),
-    ...(params.maxCleanupRetries === undefined ? {} : { maxCleanupRetries: params.maxCleanupRetries }),
   });
 }

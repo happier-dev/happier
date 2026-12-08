@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { STACK_TEST_ISOLATED_ROOT_MARKER } from '../stack/test_lifecycle_scope.mjs';
 import { applyTestHomeEnvironment } from '../../../../../scripts/testing/testHomeEnvironment.mjs';
 
 export function readBooleanEnvFlag(env, name, fallback = false) {
@@ -21,13 +22,19 @@ export function sanitizeDefinedEnv(env = {}) {
 
 const STACK_TEST_RUNNER_ENV_DENY_LIST = new Set([
   'HAPPIER_ACTIVE_SERVER_ID',
+  'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
+  'HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR',
   'HAPPIER_DAEMON_SERVICE_LABEL',
+  'HAPPIER_DAEMON_SERVICE_USER_HOME_DIR',
   'HAPPIER_DAEMON_STARTUP_SOURCE',
   'HAPPIER_EXEC_CONFIG_PATH',
   'HAPPIER_HOME_DIR',
   'HAPPIER_HSTACK_DISPATCH_CONTROL',
   'HAPPIER_HSTACK_EXECUTION',
   'HAPPIER_PREFERRED_EXECUTION',
+  'HAPPIER_LOCAL_SERVER_URL',
+  'HAPPIER_PUBLIC_SERVER_URL',
+  'HAPPIER_SERVER_ID',
   'HAPPIER_SERVER_URL',
   'HAPPIER_WEBAPP_URL',
   'NPM_CONFIG_CACHE',
@@ -38,7 +45,6 @@ const STACK_TEST_RUNNER_ENV_DENY_LIST = new Set([
   'npm_execpath',
   'npm_node_execpath',
 ]);
-const STACK_TEST_ISOLATED_ROOT_MARKER = 'HAPPIER_STACK_TEST_ISOLATED_ROOT';
 const STACK_TEST_REPO_DIR_MARKER = 'HAPPIER_STACK_TEST_REPO_DIR';
 
 export function sanitizeStackTestRunnerEnv(env = {}, { isolatedStackRoot = '', repoDir = '' } = {}) {
@@ -59,6 +65,7 @@ export function sanitizeStackTestRunnerEnv(env = {}, { isolatedStackRoot = '', r
   // Test subprocesses must stay on the checkout that owns the test lane. Without this,
   // hstack can follow the user's persisted CLI-root pointer and execute another checkout.
   cleanEnv.HAPPIER_STACK_CLI_ROOT_DISABLE = '1';
+  cleanEnv.HAPPIER_IROH_RELAY_POLICY = 'disabled';
 
   const root = String(isolatedStackRoot ?? '').trim() || inheritedIsolatedStackRoot;
   if (root) {

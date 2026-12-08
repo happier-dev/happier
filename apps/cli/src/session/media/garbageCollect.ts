@@ -1,4 +1,4 @@
-import { lstat, unlink } from 'node:fs/promises';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { join } from 'node:path';
 
 import {
@@ -6,11 +6,14 @@ import {
   normalizeSessionMediaWorkspaceRelativeDir,
   type SessionMediaTransferConfig,
 } from '@/transfers/targets/resolveSessionMediaTransferTarget';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 import {
   type GarbageCollectSessionMediaResult,
 } from './budget';
 import { normalizeWorkspaceRelativeMediaPath } from './paths';
+
+const UNCOMMITTED_GC_CONCURRENCY = 16;
 
 type LoggerLike = Readonly<{
   debug: (message: string, details?: unknown) => void;
@@ -47,7 +50,7 @@ async function deleteCandidateFile(input: Readonly<{
   workspaceRelativePath: string;
 }>): Promise<GarbageCollectSessionMediaResult> {
   const absolutePath = join(input.workingDirectory, input.workspaceRelativePath);
-  const entryStat = await lstat(absolutePath).catch((error: unknown) => {
+  const entryStat = await currentWorkspaceSource().lstat(absolutePath).catch((error: unknown) => {
     if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT') {
       return null;
     }
@@ -57,7 +60,7 @@ async function deleteCandidateFile(input: Readonly<{
     return { deletedFiles: 0, deletedBytes: 0 };
   }
 
-  await unlink(absolutePath).catch((error: unknown) => {
+  await currentWorkspaceSource().rm(absolutePath).catch((error: unknown) => {
     if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT') {
       return;
     }
@@ -97,13 +100,18 @@ export async function garbageCollectUncommittedSessionMedia(params: Readonly<{
   }
 
   try {
+    const results = await mapWithConcurrency(
+      Array.from(candidates),
+      UNCOMMITTED_GC_CONCURRENCY,
+      (workspaceRelativePath) =>
+        deleteCandidateFile({
+          workingDirectory: params.workingDirectory,
+          workspaceRelativePath,
+        }),
+    );
     let deletedFiles = 0;
     let deletedBytes = 0;
-    for (const workspaceRelativePath of candidates) {
-      const result = await deleteCandidateFile({
-        workingDirectory: params.workingDirectory,
-        workspaceRelativePath,
-      });
+    for (const result of results) {
       deletedFiles += result.deletedFiles;
       deletedBytes += result.deletedBytes;
     }

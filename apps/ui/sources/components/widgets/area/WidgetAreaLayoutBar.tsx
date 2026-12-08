@@ -1,10 +1,13 @@
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_FOCUS_RING_DELEGATED_STYLE,
   happierFocusRingStyle,
   HappierTabMarker,
+  HappierPressable,
   HappierTabs,
   isHappierFocusVisible,
   type HappierTabDescriptor,
@@ -14,6 +17,7 @@ import {
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Avatar } from '@/components/ui/avatar/Avatar';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import {
   DropdownMenu,
@@ -23,8 +27,10 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { pageTitleTypography } from '@/components/ui/layout/pageTitleTypography';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 /** One named layout of an area: a host preset, one of the viewer's own, or one shared with them. */
 export type WidgetAreaLayoutOption = Readonly<{
@@ -48,7 +54,8 @@ export type WidgetAreaLayoutOption = Readonly<{
 
 /** The `⋯` actions on the exact selected layout; each is absent when it cannot apply to this viewer. */
 export type WidgetAreaLayoutActions = Readonly<{
-  share?: () => void;
+  /** `anchor`: the `⋯` the share sheet hangs from. */
+  share?: (anchor?: PopoverAnchor) => void;
   /** Attach this document to a Team Source the viewer manages. */
   attach?: Readonly<{
     header: string;
@@ -117,10 +124,12 @@ export const WidgetAreaLayoutBar = React.memo(function WidgetAreaLayoutBar(
     onSelect: (layoutId: string) => void;
     onCreate: (() => void) | null;
     actions: WidgetAreaLayoutActions | null;
+    /** The inventory owner retains known choices and owns their recovery. */
+    readFailure?: Readonly<{ reasonCode: string; retry: () => Promise<unknown> }>;
     labels: WidgetAreaLayoutLabels;
     /**
-     * What the bar heads: a whole page or pane (a Project's dashboards, Usage's views) speaks at the
-     * page-title step; an area that is one section of a page (a plugin page's widget area, lab
+     * What the bar heads: a whole page or pane (a Project's dashboards) speaks at the page-title step; an
+     * area under a page that already names itself (Usage's views, a plugin page's widget area, lab
      * `dplugin` PG) speaks at the section-title step, under the page's own title.
      */
     heading?: 'page' | 'section';
@@ -130,6 +139,18 @@ export const WidgetAreaLayoutBar = React.memo(function WidgetAreaLayoutBar(
   const { theme } = useUnistyles();
   const tabsTheme = usePluginUiTheme(theme);
   const { testID, labels } = props;
+  const readFailureNotice = props.readFailure ? (
+    <SurfaceStateCard
+      testID={`${testID}.readFailed`}
+      kind="unavailable"
+      size="line"
+      layout="inline"
+      title={labels.list}
+      reason={t('common.unavailable')}
+      diagnosticCode={props.readFailure.reasonCode}
+      action={{ label: t('common.retry'), onPress: async () => { await props.readFailure?.retry(); }, testID: `${testID}.retry` }}
+    />
+  ) : null;
   const selected =
     props.layouts.find((layout) => layout.id === props.selectedId) ??
     props.layouts[0] ??
@@ -179,6 +200,7 @@ export const WidgetAreaLayoutBar = React.memo(function WidgetAreaLayoutBar(
   // list (Create), rather than a strip of one tab (lab p-overview HOMEp/FIT).
   if (fit.narrow || props.layouts.length < 2) {
     return (
+      <>
       <View testID={testID} style={styles.narrow} onLayout={fit.onBarLayout}>
         <LayoutCurrentNameMenu
           layouts={props.layouts}
@@ -196,11 +218,14 @@ export const WidgetAreaLayoutBar = React.memo(function WidgetAreaLayoutBar(
         {props.heading === 'section' && props.layouts.length < 2 ? null : create}
         {actionSlot}
       </View>
+      {readFailureNotice}
+      </>
     );
   }
+  // Until the first fit is known the strip is measured but not painted (its space is held), so the
+  // first frame the viewer sees is already the final form: never icons that then drop away.
   return (
-    // Until the first fit is known the strip is measured but not painted (its space is held), so the
-    // first frame the viewer sees is already the final form: never icons that then drop away.
+    <>
     <View
       testID={testID}
       style={[styles.bar, fit.ready ? null : styles.unfit]}
@@ -256,6 +281,8 @@ export const WidgetAreaLayoutBar = React.memo(function WidgetAreaLayoutBar(
         </HappierTabs>
       </CoreCollectionScope>
     </View>
+    {readFailureNotice}
+    </>
   );
 });
 
@@ -425,23 +452,30 @@ function LayoutCurrentNameMenu(
       theme.colors.text.tertiary,
     ],
   );
-  const name = props.selected?.name ?? '';
+  // Under a page that already names itself (a Project's Overview tab), a lone default layout's name would
+  // say the page's name a second time; the menu names what it holds instead.
+  const namesList = props.heading === 'section' && layouts.length < 2 && props.selected?.isDefault === true;
+  const name = namesList ? labels.list : (props.selected?.name ?? '');
   const marker = props.selected ? editedMarker(props.selected) : undefined;
+  const commands = useCurrentUiContextLocalCommands([{ key: testID, title: namesList ? labels.list : labels.current(name),
+    invoke: next => setOpen(typeof next === 'boolean' ? next : !open) }], { unbound: 'local' });
   return (
     <DropdownMenu
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={next => { void commands.invoke(testID, next); }}
       items={items}
       selectedId={selectedId ?? null}
       onSelect={(id) => {
-        setOpen(false);
+        void commands.invoke(testID, false);
         if (id === CREATE) onCreate?.();
         else props.onSelect(id);
       }}
       placement="bottom"
       matchTriggerWidth={false}
       trigger={({ toggle }) => (
-        <Pressable
+        <HappierPressable
+          hitTarget={HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE}
+          hitReach={{ left: 0, right: 0 }}
           testID={testID}
           onPress={toggle}
           onFocus={(event) =>
@@ -449,7 +483,7 @@ function LayoutCurrentNameMenu(
           }
           onBlur={() => setFocusVisible(false)}
           accessibilityRole="button"
-          accessibilityLabel={[labels.current(name), marker]
+          accessibilityLabel={[namesList ? labels.list : labels.current(name), marker]
             .filter(Boolean)
             .join(' ')}
           accessibilityState={{ expanded: open }}
@@ -486,7 +520,7 @@ function LayoutCurrentNameMenu(
             size={ICON_SIZE.xs}
             color={theme.colors.text.tertiary}
           />
-        </Pressable>
+        </HappierPressable>
       )}
     />
   );
@@ -582,18 +616,21 @@ function WidgetAreaLayoutActionsMenu(
     }
     return list;
   }, [actions, color, labels, testID]);
+  const commands = useCurrentUiContextLocalCommands(items.length === 0 ? [] : [{ key: testID, title: labels.actions(props.name),
+    invoke: value => {
+      const next = typeof value === 'boolean' ? value : !open;
+      if (next) actions.attach?.onDemand?.();
+      setOpen(next);
+    } }], { unbound: 'local' });
   if (items.length === 0) return null;
   return (
     <DropdownMenu
       open={open}
-      onOpenChange={(next: boolean) => {
-        if (next) actions.attach?.onDemand?.();
-        setOpen(next);
-      }}
+      onOpenChange={next => { void commands.invoke(testID, next); }}
       items={items}
-      onSelect={(id) => {
-        setOpen(false);
-        if (id === 'share') actions.share?.();
+      onSelect={(id, selection) => {
+        void commands.invoke(testID, false);
+        if (id === 'share') actions.share?.(selection?.anchor);
         else if (id === 'rename') actions.rename?.();
         else if (id === 'moveBefore') actions.moveBefore?.onPress();
         else if (id === 'moveAfter') actions.moveAfter?.onPress();
@@ -641,6 +678,8 @@ const styles = StyleSheet.create(() => ({
     flexShrink: 1,
     minWidth: 0,
   },
-  currentName: { ...pageTitleTypography(), flexShrink: 1 },
+  // The page's name stands on the page text edge with the page title above and the section titles below it (phone P1:
+  // the trigger sat at 16 under a title at 18): the sheet edge it stands on plus the heading's optical inset.
+  currentName: { ...pageTitleTypography(), flexShrink: 1, marginLeft: PAGE_LIST_METRICS.headingOpticalInsetPx },
   currentSectionName: { ...Typography.default('semiBold'), ...happierPageTextMetrics('sectionTitle'), flexShrink: 1 },
 }));

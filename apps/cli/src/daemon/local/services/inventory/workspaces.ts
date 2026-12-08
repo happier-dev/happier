@@ -1,9 +1,10 @@
 import path from 'node:path';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import type { LocalServiceRunTargetDiscoveryOptions } from '../launch/runTargets';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
 import type { LocalServiceWorkspaceFact } from './provenance';
@@ -16,7 +17,7 @@ export type LocalServiceAcceptedWorkspaceReadDiagnostic = Readonly<{
 
 export type LocalServiceWorkspaceFactsSnapshot = Readonly<{
     facts: readonly LocalServiceWorkspaceFact[];
-    acceptedWorkspaceRefs: readonly WorkspaceRefV1[];
+    acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[];
     diagnostics: readonly LocalServiceAcceptedWorkspaceReadDiagnostic[];
 }>;
 
@@ -108,22 +109,26 @@ export async function readLocalServiceWorkspaceFacts(input: Readonly<{
     machineId: string;
     markers: readonly LocalServiceWorkspaceSessionMarker[];
     signal?: AbortSignal;
+    /** A requester's own Session read qualifies declarations by that requester's Account rows. */
+    account?: LocalServiceRunTargetDiscoveryOptions['projectDefinitionAccount'];
 }>): Promise<LocalServiceWorkspaceFactsSnapshot> {
     input.signal?.throwIfAborted();
-    let acceptedWorkspaceRefs: readonly WorkspaceRefV1[] = [];
+    let acceptedWorkspaceRefs: readonly MachineWorkspaceRefV1[] = [];
     const diagnostics: LocalServiceAcceptedWorkspaceReadDiagnostic[] = [];
     try {
         const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
-        const snapshot = await runWithServerHttpBaseUrl(input.serverBaseUrl, () => readProjectAccountRows({
-            credentials: input.credentials,
-            publication: 'installed',
+        const selectedHomeServerId = await resolveServerProfileHomeIdentityId(input.serverId) ?? input.serverId;
+        input.signal?.throwIfAborted();
+        const snapshot = await runWithServerHttpBaseUrl(input.account?.serverHttpBaseUrl ?? input.serverBaseUrl, () => readProjectAccountRows({
+            ...(input.account?.account ?? { credentials: input.credentials }),
             serverId: input.serverId,
+            selection: { kinds: ['workspace-ref'], serverId: selectedHomeServerId },
             ...(input.signal ? { signal: input.signal } : {}),
         }));
         input.signal?.throwIfAborted();
         const homeServerId = await resolveServerProfileHomeIdentityId(input.serverId) ?? input.serverId;
         input.signal?.throwIfAborted();
-        acceptedWorkspaceRefs = snapshot.workspaceRefs.filter(ref => (
+        acceptedWorkspaceRefs = snapshot.workspaceRefs.filter((ref): ref is MachineWorkspaceRefV1 => (
             ref.serverId === homeServerId && ref.machineId === input.machineId
         ));
     } catch (error) {

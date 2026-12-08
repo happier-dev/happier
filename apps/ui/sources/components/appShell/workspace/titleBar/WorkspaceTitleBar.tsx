@@ -5,9 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { SPLIT_CANVAS_DIVIDER_SIZE_PX } from '@/components/appShell/splitCanvas/components/SplitCanvasDivider';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { DOCUMENT_TAB_BAR_METRICS as B } from '@/components/ui/navigation/DocumentTabStrip';
-import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
 import { executeWorkspaceUiAction } from '../workspaceActionRuntime';
@@ -18,8 +18,8 @@ import {
     useWorkspaceBarFrames, WorkspaceBarGeometryContext, type WorkspaceBarGeometry,
 } from './workspaceBarGeometry';
 
-/** With the column hidden, the first pane's tabs start this far after the strip's own controls (lab T). */
-const SEGMENT_END_PADDING_PX = 6;
+/** A pane's segment ends one group break before the strip's next group (Voice). */
+const SEGMENT_END_PADDING_PX = B.groupBreakPx;
 const SPLIT_EDGES_PX = { leading: B.stripGapPx / 2, trailing: SEGMENT_END_PADDING_PX } as const;
 
 /**
@@ -37,7 +37,8 @@ export function WorkspaceTitleBar(props: Readonly<{
 }>) {
     const workspace = useOptionalWorkspaceNavigation();
     const geometry = React.useContext(WorkspaceBarGeometryContext);
-    if (!workspace?.active || !geometry) return null;
+    // A phone presents its tabs in its own rail; a window narrowed from desktop must not keep the wide strip mounted hidden.
+    if (!workspace?.active || workspace.phone || !geometry) return null;
     return <WorkspaceTitleBarSegments workspace={workspace} geometry={geometry} {...props} />;
 }
 
@@ -102,8 +103,6 @@ function WorkspaceTitleBarSegments(props: Readonly<{
 /** Split right for the focused pane, admitted by its measured width like every other split. */
 function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationContextValue }>) {
     const { workspace } = props;
-    const shortcut = useKeyboardShortcutLabel('workspace.splitRight');
-    const label = shortcut ? `${t('workspaceBar.splitRight')} (${shortcut})` : t('workspaceBar.splitRight');
     const split = React.useCallback(() => {
         const groupId = workspace.state.focusedGroupId;
         fireAndForget(executeWorkspaceUiAction({ actionId: 'workspace.split', input: { groupId, direction: 'right' } }, href => {
@@ -116,12 +115,13 @@ function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationCo
             testID="workspace-split-right"
             variant="plain"
             size={28}
-            iconSize={M.actionGlyphPx}
-            iconName="square-split-horizontal"
+            // The strip's glyph ink, as the tabs' + and caret beside it.
+            icon={<ChromeGlyph name="square-split-horizontal" size={M.actionGlyphPx} />}
             // Half the strip's gap to All tabs before it; the segment's end padding after it.
             interactiveTargetEdgesPx={SPLIT_EDGES_PX}
             accessibilityLabel={t('workspaceBar.splitRight')}
-            tooltip={label}
+            tooltip={t('workspaceBar.splitRight')}
+            shortcutCommandId="workspace.splitRight"
             tooltipPlacement="bottom"
             onPress={split}
         />

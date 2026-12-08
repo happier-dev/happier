@@ -15,6 +15,7 @@ export async function setSessionTitle(params: Readonly<{
   }>) => Readonly<Record<string, string>> | null;
   idOrPrefix: string;
   title: string | null;
+  backgroundTask?: Readonly<{ startedAt: number; expectedTitle: string | null }>;
   currentness?: SessionMetadataMutationCurrentness;
 }>): Promise<Awaited<ReturnType<typeof updateSessionStateFieldForTarget>>> {
   assertSessionMetadataMutationCurrentness(params.currentness);
@@ -36,7 +37,14 @@ export async function setSessionTitle(params: Readonly<{
       : {}),
     idOrPrefix: params.idOrPrefix,
     fieldId: 'display.title',
-    value: params.title,
+    value: params.backgroundTask ? {
+      title: params.title,
+      updatedAt: params.backgroundTask.startedAt,
+      preserveExistingValue: params.backgroundTask.expectedTitle === null,
+      staleBehavior: 'drop',
+      source: 'background_task',
+    } : params.title,
+    ...(params.backgroundTask ? { expectedValue: params.backgroundTask.expectedTitle } : {}),
     metadataReason: 'cli-session-title-set',
     currentness: params.currentness,
   });

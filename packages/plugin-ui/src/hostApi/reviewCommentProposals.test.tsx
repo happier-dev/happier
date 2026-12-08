@@ -1,10 +1,11 @@
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import renderer from 'react-test-renderer';
+import * as React from 'react';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { PluginHostApiProvider } from '../advanced/index.js';
+import { PluginHostApiProvider } from './context.js';
 import {
   useReviewCommentProposalsForEntry,
   type ReviewCommentProposalReadV1,
@@ -12,6 +13,7 @@ import {
 
 const PROPOSAL = {
   id: 'comment-1',
+  state: 'proposed',
   body: 'Use the canonical proposal reader.',
   snapshot: {
     kind: 'text',
@@ -39,13 +41,52 @@ const ISSUE_ID = createReviewCommentLinkedIssueIdV1({
 });
 
 describe('useReviewCommentProposalsForEntry', () => {
-  it('pages every linked Session, filters the exact provider entry, and deduplicates canonical ids', async () => {
+  it('reads only publishable entry proposals from the selected Review Resource without scanning linked Sessions', async () => {
+    const requests: unknown[] = [];
+    const hostApi = {
+      executeAction: async (_action: unknown, input: unknown) => {
+        requests.push(input);
+        const request = input as Readonly<{ reviewId?: string }>;
+        return { items: [{ ...PROPOSAL, id: request.reviewId === 'selected-review' ? 'selected-finding' : 'unselected-finding' }], cursor: null };
+      },
+      readResource: async (resource: unknown) => {
+        requests.push(resource);
+        return { contentType: 'application/json', digest: 'review-window',
+          bytes: new TextEncoder().encode(JSON.stringify({ status: 'loaded', cursor: null, comments: [
+            { ...PROPOSAL, id: 'selected-finding' },
+            { ...PROPOSAL, id: 'already-open', state: 'open' },
+            { ...PROPOSAL, id: 'empty-body', body: '  ' },
+            { ...PROPOSAL, id: 'missing-snapshot', snapshot: null },
+            { ...PROPOSAL, id: 'another-entry', linkedRefs: [{ kind: 'pullRequest', url: 'https://example.com/other' }] },
+          ] })) };
+      },
+    } as unknown as PluginUiHostApi; // Host Action transport is the plugin boundary.
+    const reads: ReviewCommentProposalReadV1[] = [];
+    const query = { reviewId: 'selected-review', linkedSessionIds: ['session-1', 'session-2'],
+      entry: { kind: 'pullRequest' as const, url: 'https://gitlab.com/group/project/-/merge_requests/42' } };
+    function Probe() {
+      reads.push(useReviewCommentProposalsForEntry(query));
+      return null;
+    }
+    let tree: renderer.ReactTestRenderer | undefined;
+    await act(async () => {
+      tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe /></PluginHostApiProvider>);
+    });
+    try {
+      await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({ status: 'ready' }));
+      expect(reads.at(-1)?.proposals.map(proposal => proposal.id)).toEqual(['selected-finding']);
+      expect(requests).toEqual([{ hostRead: 'reviews.comments.list', input: { reviewId: 'selected-review' } }]);
+    } finally {
+      act(() => tree?.unmount());
+    }
+  });
+
+  it('reads one candidate page per linked Session and continues only on explicit demand', async () => {
     const executeAction = vi.fn(async (_action: unknown, input: unknown) => {
       const request = input as Readonly<{ sessionId: string; cursor?: string }>;
       if (request.cursor === undefined) {
         return {
           items: [
-            PROPOSAL,
             { ...PROPOSAL, id: `wrong-${request.sessionId}`, linkedRefs: [{ kind: 'issue', id: ISSUE_ID, url: 'https://gitlab.com/group/project/-/issues/42' }] },
           ],
           cursor: 'next-page',
@@ -76,9 +117,14 @@ describe('useReviewCommentProposalsForEntry', () => {
       );
     });
     await vi.waitFor(() => {
-      expect(reads.at(-1)).toMatchObject({ status: 'ready', proposals: [{ id: 'comment-1' }] });
+      expect(reads.at(-1)).toMatchObject({ status: 'ready', proposals: [] });
     });
-    expect(executeAction).toHaveBeenCalledTimes(4);
+    expect(executeAction).toHaveBeenCalledTimes(2);
+    expect(reads.at(-1)?.loadMore).toEqual(expect.any(Function));
+    await act(async () => { reads.at(-1)?.loadMore?.(); });
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(4));
+    await vi.waitFor(() => expect(reads.at(-1)?.loadMore).toBeUndefined());
+    expect(reads.at(-1)?.proposals.map(proposal => proposal.id)).toEqual(['comment-1']);
     expect(executeAction).toHaveBeenCalledWith(
       'reviews.comments.list',
       expect.objectContaining({ sessionId: 'session-1', limit: 200 }),
@@ -87,9 +133,10 @@ describe('useReviewCommentProposalsForEntry', () => {
     act(() => tree?.unmount());
   });
 
-  it('publishes a failed state instead of retaining stale proposals after a failed replacement read', async () => {
+  it('exposes a failed read and recovers only after an explicit retry', async () => {
     const hostApi = {
-      executeAction: vi.fn(async () => { throw new Error('reviews unavailable'); }),
+      executeAction: vi.fn().mockRejectedValueOnce(new Error('reviews unavailable'))
+        .mockResolvedValue({ items: [PROPOSAL], cursor: null }),
       readResource: vi.fn(async () => { throw new Error('not used'); }),
     } as unknown as PluginUiHostApi;
     const reads: ReviewCommentProposalReadV1[] = [];
@@ -104,7 +151,10 @@ describe('useReviewCommentProposalsForEntry', () => {
     await act(async () => {
       tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe /></PluginHostApiProvider>);
     });
-    await vi.waitFor(() => expect(reads.at(-1)).toEqual({ status: 'failed', proposals: [] }));
+    await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({ status: 'failed', proposals: [], loadMore: expect.any(Function) }));
+    expect(hostApi.executeAction).toHaveBeenCalledTimes(1);
+    await act(async () => { reads.at(-1)?.loadMore?.(); });
+    await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({ status: 'ready', proposals: [{ id: 'comment-1' }] }));
     act(() => tree?.unmount());
   });
 
@@ -199,6 +249,54 @@ describe('useReviewCommentProposalsForEntry', () => {
     });
     await vi.waitFor(() => expect(reads.at(-1)).toEqual({ status: 'ready', proposals: [] }));
     expect(executeAction).not.toHaveBeenCalled();
+    act(() => tree?.unmount());
+  });
+
+  it('keeps proposals, loadMore, and result referentially stable across re-renders for the same Review window', async () => {
+    const payload = new TextEncoder().encode(JSON.stringify({
+      status: 'ready',
+      comments: [PROPOSAL],
+      cursor: 'next-page',
+    }));
+    const hostApi = {
+      executeAction: vi.fn(async () => { throw new Error('not used'); }),
+      readResource: vi.fn(async () => ({
+        bytes: payload,
+        mediaType: 'application/json',
+        version: 'v1',
+      })),
+    } as unknown as PluginUiHostApi;
+    const reads: ReviewCommentProposalReadV1[] = [];
+    let effectRuns = 0;
+    function Probe({ tick }: Readonly<{ tick: number }>) {
+      const read = useReviewCommentProposalsForEntry({
+        reviewId: 'review-1',
+        linkedSessionIds: ['session-1'],
+        entry: { kind: 'pullRequest', url: 'https://gitlab.com/group/project/-/merge_requests/42' },
+      });
+      React.useEffect(() => {
+        effectRuns += 1;
+      }, [read.proposals, read.loadMore]);
+      reads.push(read);
+      return tick >= 0 ? null : null;
+    }
+    let tree: renderer.ReactTestRenderer | undefined;
+    await act(async () => {
+      tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe tick={0} /></PluginHostApiProvider>);
+    });
+    await vi.waitFor(() => {
+      expect(reads.at(-1)).toMatchObject({ status: 'ready', proposals: [{ id: 'comment-1' }] });
+    });
+    const settled = reads.at(-1)!;
+    const effectsAfterSettle = effectRuns;
+    await act(async () => {
+      tree!.update(<PluginHostApiProvider hostApi={hostApi}><Probe tick={1} /></PluginHostApiProvider>);
+    });
+    const afterUpdate = reads.at(-1)!;
+    expect(afterUpdate).toBe(settled);
+    expect(afterUpdate.proposals).toBe(settled.proposals);
+    expect(afterUpdate.loadMore).toBe(settled.loadMore);
+    expect(effectRuns).toBe(effectsAfterSettle);
     act(() => tree?.unmount());
   });
 });

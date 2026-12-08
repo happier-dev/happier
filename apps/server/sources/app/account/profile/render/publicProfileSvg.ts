@@ -1,9 +1,10 @@
 import type { PublicProfileReadResultV1 } from '@happier-dev/protocol/account/publicProfilePublication';
-import { createPlanetScene, createPlanetStatusCell } from '@happier-dev/brand/planet';
-import { homePlanetGeometry, homePlanetSceneOptions } from '@happier-dev/brand/planet-placement';
+import { createPlanetStatusCell } from '@happier-dev/brand/planet';
+import { glyphFrame, planetGlyphLayer, type GlyphFrame, glyphLatticeRadius, glyphLatticeTile, glyphRampChars, glyphRampFirstTile, glyphSmallDigitHeight } from '@happier-dev/brand/glyph-scene';
+import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import * as privacyKit from 'privacy-kit';
 import { loadSharp } from '@/storage/blob/sharpRuntime';
-import { readPublicProfileFont } from './publicProfileFonts';
+import { readPublicProfileFont, readPublicProfilePlanetFont } from './publicProfileFonts';
 import { renderPublicProfileBackdrop } from './publicProfileBackdrop';
 import { PUBLIC_PROFILE_FONT_COVERAGE, PUBLIC_PROFILE_FONT_FAMILIES } from './publicProfileFontCoverage.generated';
 
@@ -14,6 +15,7 @@ export interface PublicProfileAssetLabels {
     paused: string;
     unavailable: string;
     empty: string;
+    supporter(identity: NonNullable<Extract<PublicProfileReadResultV1, { kind: 'published' }>['view']['identity']['supporter']>): string;
     period(period: Extract<PublicProfileReadResultV1, { kind: 'published' }>['view']['snapshot']['period']): string;
     synced(computedAtMs: number): string;
     metricLabel(metric: PublicProfileAssetMetric): string;
@@ -58,18 +60,23 @@ export async function renderPublicProfileSvg(result: PublicProfileReadResultV1, 
     return root(width, height, title, `${autoThemeStyle(themes.length > 1)}<defs><clipPath id="frame"><rect width="${width}" height="${height}" rx="${options.kind === 'card' ? 14 : 0}"/></clipPath></defs><g clip-path="url(#frame)">${layers.join('')}</g>`);
 }
 
-function metrics(result: PublicProfileReadResultV1): ReadonlyArray<Readonly<{ metric: PublicProfileAssetMetric; value: number }>> {
+function metrics(result: PublicProfileReadResultV1): ReadonlyArray<Readonly<{ metric: PublicProfileAssetMetric; value: number; tokensFromParts: boolean }>> {
     if (result.kind !== 'published') return [];
     const facts = result.view.snapshot.facts;
-    return metricFields.flatMap(([metric, field]) => facts[field] === undefined ? [] : [{ metric, value: facts[field] }]);
+    return metricFields.flatMap(([metric, field]) => facts[field] === undefined ? [] : [{ metric, value: facts[field], tokensFromParts: metric === 'tokens' && facts.tokensFromParts === true }]);
+}
+
+function formatMetric(item: Readonly<{ metric: PublicProfileAssetMetric; value: number; tokensFromParts: boolean }>, labels: PublicProfileAssetLabels): string {
+    return `${item.tokensFromParts ? '≥ ' : ''}${labels.formatMetric(item.metric, item.value)}`;
 }
 
 function describe(result: PublicProfileReadResultV1, labels: PublicProfileAssetLabels): string {
     if (result.kind === 'unavailable') return `${labels.brand} · ${labels.unavailable}`;
     if (result.kind === 'paused') return `${result.identity.name ?? `@${result.handle}`} · ${labels.paused}`;
     const view = result.view;
-    const figures = metrics(result).slice(0, 3).map(item => `${labels.formatMetric(item.metric, item.value)} ${labels.metricLabel(item.metric)}`);
+    const figures = metrics(result).slice(0, 3).map(item => `${formatMetric(item, labels)} ${labels.metricLabel(item.metric)}`);
     return [view.identity.name ?? `@${view.handle}`, `@${view.handle} · ${view.service.displayName}`,
+        ...(view.identity.supporter ? [labels.supporter(view.identity.supporter)] : []),
         ...figures, labels.period(view.snapshot.period), labels.synced(view.snapshot.computedAtMs)].join(' · ');
 }
 
@@ -91,11 +98,17 @@ async function renderSummary(result: PublicProfileReadResultV1, options: PublicP
                 maxWidth: width - 48, color: palette.secondary, center: !card }));
         return parts.join('');
     }
+    if (result.view.identity.supporter) {
+        parts.push(await glyph(labels.supporter(result.view.identity.supporter), {
+            x: card ? 24 : width / 2, y: card ? 67 : 253, size: card ? 11 : 21,
+            maxWidth: width - (card ? 48 : 96), color: palette.foreground, center: !card,
+        }));
+    }
     const figures = metrics(result).slice(0, 3);
     if (card) {
         const column = (width - 48) / 3;
         for (const [index, item] of figures.entries()) {
-            parts.push(await glyph(labels.formatMetric(item.metric, item.value), { x: 24 + index * column, y: 94,
+            parts.push(await glyph(formatMetric(item, labels), { x: 24 + index * column, y: 94,
                 size: 20, maxWidth: column - 16, color: palette.foreground, face: 'semiBold' }));
             parts.push(await glyph(labels.metricLabel(item.metric), { x: 24 + index * column, y: 119,
                 size: 11, maxWidth: column - 16, color: palette.secondary }));
@@ -103,7 +116,7 @@ async function renderSummary(result: PublicProfileReadResultV1, options: PublicP
         parts.push(await glyph([labels.period(result.view.snapshot.period), labels.synced(result.view.snapshot.computedAtMs)].join(' · '),
             { x: 24, y: height - 30, size: 10, maxWidth: width - 48, color: palette.secondary }));
     } else {
-        const line = figures.length ? figures.map(item => `${labels.formatMetric(item.metric, item.value)} ${labels.metricLabel(item.metric)}`).join(' · ') : labels.empty;
+        const line = figures.length ? figures.map(item => `${formatMetric(item, labels)} ${labels.metricLabel(item.metric)}`).join(' · ') : labels.empty;
         parts.push(await glyph(line, { x: width / 2, y: 292, size: 30, maxWidth: width - 96, color: palette.foreground, face: 'semiBold', center: true }));
         parts.push(await glyph(labels.period(result.view.snapshot.period), { x: width / 2, y: 342, size: 20, maxWidth: width - 96, color: palette.secondary, center: true }));
         parts.push(await glyph(labels.brand, { x: 48, y: height - 50, size: 20, maxWidth: width - 96, color: palette.foreground, face: 'semiBold' }));
@@ -123,26 +136,72 @@ async function renderAtmosphere(view: Extract<PublicProfileReadResultV1, { kind:
         return image(backdrop.bytes, 0, 0, width, height);
     }
     const pane = { width, height };
-    const geometry = homePlanetGeometry(atmosphere.planet.placement, pane, { limb });
-    const scene = createPlanetScene(homePlanetSceneOptions(geometry, pane, { theme, style: atmosphere.planet.style, digits: atmosphere.planet.digits }));
-    return renderPublicProfilePlanetSceneSvg(scene, pane);
+    const geometry = horizonPlanetGeometry(pane, { limb });
+    const frame = glyphFrame({ view: { w: width, h: height }, dpr: 1, theme, layers: [planetGlyphLayer({ geometry, ...atmosphere.planet })] });
+    return renderPublicProfilePlanetSceneSvg(frame, pane);
 }
 
-/** Physical Brand scene paint shared by fixed assets and the cold hero. */
-export async function renderPublicProfilePlanetSceneSvg(scene: ReturnType<typeof createPlanetScene>,
+/** Rasterizes one sampled Brand frame for fixed assets and the cold hero. */
+export async function renderPublicProfilePlanetSceneSvg(frame: GlyphFrame,
     pane: Readonly<{ width: number; height: number }>, pixelRatio: 1 | 2 = 1): Promise<string> {
     const { width, height } = pane;
-    const dots = [...scene.body, ...scene.haze].map(dot => `<circle cx="${dot.x}" cy="${dot.y}" r="${dot.r}" fill="rgb(${dot.rgb.join(',')})" fill-opacity="${dot.opacity}"/>`).join('');
-    if (scene.cells.length === 0) return dots;
-    // Brand owns the resting digits. Register the exact shipped face before the
-    // fixed-size physical layer; the returned asset contains only local PNG pixels.
     const sharp = await loadSharp();
-    const font = await readPublicProfileFont('regular');
-    await sharp({ text: { text: '0', font: 'Inter 12', fontfile: font.path, rgba: true } }).png().toBuffer();
-    const cells = scene.cells.map(cell => `<text x="${cell.x}" y="${cell.y}" text-anchor="middle" font-family="Inter" font-size="${cell.fs}" fill="rgb(${cell.rgb.join(',')})" fill-opacity="${cell.a}">${xml(cell.ch)}</text>`).join('');
-    const raster = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${cells}</svg>`),
-        { density: 72 * pixelRatio }).png().toBuffer();
-    return dots + image(raster, 0, 0, width, height);
+    const { body, grid, sprites } = frame;
+    let disc = '';
+    if (body) {
+        const texture = await sharp(Buffer.from(body.rgba), { raw: { width: body.cols, height: body.rows, channels: 4 } }).png().toBuffer();
+        const { cx, cy, R } = body.disc;
+        // A fixed asset can include both theme editions, with a different clip for each edition.
+        const clip = `planet-${width}-${height}-${cx}-${cy}-${R}`;
+        disc = `<defs><clipPath id="${clip}"><circle cx="${cx / pixelRatio}" cy="${cy / pixelRatio}" r="${R / pixelRatio}"/></clipPath></defs><g clip-path="url(#${clip})">`
+            + image(texture, 0, 0, body.cols * grid.cell[0] / pixelRatio, body.rows * grid.cell[1] / pixelRatio) + '</g>';
+    }
+    if (!sprites.glyph.length) return disc;
+    const font = await readPublicProfilePlanetFont();
+    const fontSize = Math.round(grid.cell[1] * 0.94);
+    const digits = '0123456789';
+    const planetFontSize = Math.round(grid.cell[1] * 0.72);
+    const rasterize = (characters: string, size: number) => Promise.all(Array.from(characters, text => sharp({ text: {
+        text, font: `IBM Plex Mono ${size}`, fontfile: font.path, rgba: true,
+    } }).raw().toBuffer({ resolveWithObject: true })));
+    const [regular, ramp] = await Promise.all([
+        rasterize(digits, fontSize),
+        rasterize(glyphRampChars + digits, planetFontSize),
+    ]);
+    let small: Awaited<ReturnType<typeof rasterize>> | undefined;
+    const smallFontSize = Math.round(grid.cell[1] * 0.94 * glyphSmallDigitHeight);
+    // The planet's lattice dot, drawn as coverage at its radius.
+    const radius = glyphLatticeRadius * frame.width / pane.width, side = Math.ceil(radius * 2 + 2);
+    const dot = { data: Buffer.alloc(side * side), info: { width: side, height: side, channels: 1 } };
+    for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+        dot.data[y * side + x] = Math.round(255 * Math.min(1, Math.max(0, radius + 0.5 - Math.hypot(x + 0.5 - side / 2, y + 0.5 - side / 2))));
+    }
+    const rgba = Buffer.alloc(frame.width * frame.height * 4);
+    for (let index = 0; index < sprites.glyph.length; index++) {
+        const tile = sprites.glyph[index];
+        const { data, info } = tile === glyphLatticeTile ? dot
+            : tile >= glyphRampFirstTile ? ramp[tile - glyphRampFirstTile]
+            : tile >= 10 && tile < 20 ? (small ??= await rasterize(digits, smallFontSize))[tile - 10]
+            : regular[tile % 10];
+        const left = sprites.at[index * 2] - Math.round(info.width / 2);
+        const top = sprites.at[index * 2 + 1] - Math.round(info.height / 2);
+        const ink = index * 4;
+        for (let y = Math.max(0, -top); y < Math.min(info.height, frame.height - top); y++) {
+            for (let x = Math.max(0, -left); x < Math.min(info.width, frame.width - left); x++) {
+                const at = ((top + y) * frame.width + left + x) * 4;
+                // Source-over: a glyph's empty box never erases the lattice dots under it.
+                const alpha = data[(y * info.width + x) * info.channels + info.channels - 1] * sprites.rgba[ink + 3] / 65025;
+                if (alpha <= 0) continue;
+                const under = rgba[at + 3] / 255 * (1 - alpha), total = alpha + under;
+                for (let channel = 0; channel < 3; channel++) {
+                    rgba[at + channel] = Math.round((sprites.rgba[ink + channel] * alpha + rgba[at + channel] * under) / total);
+                }
+                rgba[at + 3] = Math.round(total * 255);
+            }
+        }
+    }
+    const raster = await sharp(rgba, { raw: { width: frame.width, height: frame.height, channels: 4 } }).png().toBuffer();
+    return disc + image(raster, 0, 0, width, height);
 }
 
 /** SVG and shields JSON describe the identical currently admitted metric. */
@@ -150,7 +209,7 @@ export function publicProfileBadgeMessage(result: PublicProfileReadResultV1, met
     if (!metricFields.some(([kind]) => kind !== 'active-days' && kind === metric)) return { message: labels.unavailable, isError: true };
     const item = metrics(result).find(item => item.metric !== 'active-days' && item.metric === metric);
     if (result.kind === 'paused') return { message: labels.paused, isError: false };
-    return item ? { message: `${labels.formatMetric(item.metric, item.value)} ${labels.metricLabel(item.metric)}`, isError: false }
+    return item ? { message: `${formatMetric(item, labels)} ${labels.metricLabel(item.metric)}`, isError: false }
         : { message: labels.unavailable, isError: true };
 }
 

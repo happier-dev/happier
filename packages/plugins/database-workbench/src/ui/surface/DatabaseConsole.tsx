@@ -1,0 +1,483 @@
+import * as React from 'react';
+import { UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
+import {
+  ContentInset,
+  Action,
+  Button,
+  ErrorState,
+  Item,
+  ItemGroup,
+  PageHeader,
+  Popover,
+  Row,
+  Select,
+  Stack,
+  Text,
+  usePluginTranslation,
+  useSurfaceContext,
+  type PluginTranslate,
+} from '@happier-dev/plugin-ui';
+import {
+  CodeEditor,
+  Collection,
+  useHappierCollection,
+  useHappierCollectionLayout,
+  type CodeEditorHandle,
+} from '@happier-dev/plugin-ui/components';
+import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
+import { SaveQueryFlow, SavedQueryMenu, ShareSavedQuery, savedQueryBadgeWord } from './SavedQueries.js';
+import type { ConsoleExecution } from '../console.js';
+import type { ConsoleHistoryEntry } from '../consoleState.js';
+import { formatCount } from './sizes.js';
+import { projectColumn } from '../projections.js';
+import { CellText } from './cells.js';
+import { ConsoleParameters } from './ConsoleParameters.js';
+import { ExplainResult } from './ExplainResult.js';
+import { gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
+import { databaseWriteAccessReason } from './databaseAccessCopy.js';
+import { renderWorkbenchWriteSetup } from './writeSetup.js';
+import { useWorkbenchReadRecovery } from './readRecovery.js';
+
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const NO_PARAMETERS: readonly never[] = Object.freeze([]);
+
+const ResultRows = React.memo(function ResultRows(
+  props: Readonly<{
+    result: DatabaseStatementResultV1;
+    translate: PluginTranslate;
+  }>,
+) {
+  const columns = React.useMemo(
+    () => props.result.columns.map((column) => projectColumn(column)),
+    [props.result.columns],
+  );
+  const rows = React.useMemo<readonly GridRow[]>(
+    () =>
+      props.result.rows.map((row, index) => ({
+        rowKey: String(index),
+        cells: row.cells,
+      })),
+    [props.result.rows],
+  );
+  const renderCell = React.useCallback(
+    (row: GridRow, column: GridColumn, index: number) => (
+      <CellText cell={row.cells[index]} translate={props.translate} identifier={isIdentifierColumn(column)} />
+    ),
+    [props.translate],
+  );
+  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, { rows }, 'database-result-row');
+  const model = useHappierCollection({
+    items: rows,
+    keyOf: gridRowKey,
+    openKey: null,
+    onOpenChange: () => {},
+  });
+  return (
+    <Collection
+      testID="database-result"
+      accessibilityLabel={props.translate(
+        'plugins.database.console.result',
+        'Result',
+      )}
+      model={model}
+      anatomy={anatomy}
+      presentation="table"
+      detail="none"
+      collapsedGroups={EMPTY_SET}
+      minListWidth={320}
+      minDetailWidth={320}
+      preferredListRatio={1}
+      empty={
+        <ContentInset>
+          <Text
+            tone="secondary"
+            value={props.translate('plugins.database.console.noRows', 'No rows')}
+          />
+        </ContentInset>
+      }
+      footer={
+        // The run's outcome in one quiet line on the page's text edge: how many rows came back, or that only the first
+        // ones did.
+        <ContentInset><Text
+          tone="secondary"
+          variant="meta"
+          value={props.result.completeness.complete
+            ? rows.length === 1
+              ? props.translate('plugins.database.console.oneRow', '1 row')
+              : props.translate('plugins.database.console.rowCount', '{count} rows', { count: String(rows.length) })
+            : props.translate(
+              'plugins.database.console.partial',
+              'Showing the first {count} rows',
+              { count: String(rows.length) },
+            )}
+        /></ContentInset>
+      }
+    />
+  );
+});
+
+function ConsoleResult(
+  props: Readonly<{
+    result: DatabaseOperationResultV1 | undefined;
+    translate: PluginTranslate;
+  }>,
+) {
+  const result = props.result;
+  if (!result || !result.ok) return null;
+  if (result.operation === 'statement.explain') return <ExplainResult result={result} translate={props.translate} />;
+  if (result.operation !== 'statement.run') return null;
+  const last = result.results[result.results.length - 1];
+  if (!last)
+    return (
+      <ContentInset>
+        <Text
+          tone="secondary"
+          value={props.translate('plugins.database.console.done', 'Done')}
+        />
+      </ContentInset>
+    );
+  if (last.columns.length === 0) {
+    return (
+      <ContentInset>
+        <Text
+          tone="secondary"
+          value={
+            last.affectedRows === '1'
+              ? props.translate('plugins.database.console.affectedOne', '1 row changed')
+              : last.affectedRows !== undefined
+              ? props.translate(
+                  'plugins.database.console.affected',
+                  '{count} rows changed',
+                  { count: last.affectedRows },
+                )
+              : props.translate('plugins.database.console.done', 'Done')
+          }
+        />
+      </ContentInset>
+    );
+  }
+  return <ResultRows result={last} translate={props.translate} />;
+}
+
+function HistoryMenu(
+  props: Readonly<{
+    history: readonly ConsoleHistoryEntry[];
+    onPick: (sql: string) => void;
+  }>,
+) {
+  const translate = usePluginTranslation();
+  const { mountId } = useSurfaceContext();
+  const [open, setOpen] = React.useState(false);
+  const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
+  if (props.history.length === 0) return null;
+  const label = translate('plugins.database.console.history', 'History');
+  const describe = ({ finishedAt, rowCount, failed }: ConsoleHistoryEntry) => [
+    finishedAt === undefined ? undefined : new Date(finishedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+    failed ? translate('plugins.database.console.historyFailed', 'Failed') : undefined,
+    rowCount === undefined ? undefined : rowCount === '1'
+      ? translate('plugins.database.console.historyOneRow', '1 row')
+      : translate('plugins.database.console.historyRows', '{count} rows', { count: formatCount(rowCount, { full: true }) ?? rowCount }),
+  ].filter(Boolean).join(' · ') || undefined;
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setExecution({ status: 'idle' });
+      }}
+      trigger={label}
+      triggerAccessibilityLabel={label}
+      triggerAppearance="text"
+      triggerSize="small"
+      triggerDisclosure
+    >
+      <ItemGroup surface="none">
+        {props.history.map((entry, index) => (
+          // A statement is code: the row's title in the code face, two lines at most (lab dbConsole/history).
+          <Item
+            key={`${index}:${entry.sql}`}
+            title={entry.sql}
+            subtitle={describe(entry)}
+            titleNumberOfLines={2}
+            identifier
+            onPress={() => {
+              props.onPick(entry.sql);
+              setOpen(false);
+            }}
+          />
+        ))}
+      </ItemGroup>
+      {mountId ? (
+        <Action.Control
+          action={databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1)}
+          variant="plain"
+          title={translate('plugins.database.console.clearHistory', 'Clear history')}
+          controller={{
+            prepare: () => ({ input: { address: { mountId } } }),
+            onSettled(result) {
+              const settled = projectPluginActionControlExecutionV1(result, translate);
+              if (isPluginActionConfirmationDeclined(settled)) return;
+              if (settled.status === 'success' && settled.result && typeof settled.result === 'object'
+                && 'status' in settled.result && settled.result.status === 'cleared') {
+                setOpen(false);
+                return;
+              }
+              setExecution(settled);
+            },
+          }}
+        />
+      ) : null}
+      {execution.status === 'success' ? <Text tone="secondary" value={translate(
+        'plugins.database.console.clearHistoryUnavailable', 'History could not be cleared.',
+      )} /> : null}
+      <Action.Failure execution={execution} />
+    </Popover>
+  );
+}
+
+function editorPosition(document: string, offset: number) {
+  const lines = document.slice(0, offset).split(/\r\n|\r|\n/);
+  return { line: lines.length, character: lines[lines.length - 1]!.length };
+}
+
+function DatabaseConsoleEditor(props: Readonly<{
+  targetKey: string;
+  error: ConsoleExecution['error'];
+}>) {
+  const sql = useDatabaseConsoleEditor(props.targetKey);
+  const [editor, setEditor] = React.useState<CodeEditorHandle | null>(null);
+  const positionedError = props.error?.positionedIn === sql.text ? props.error : undefined;
+  React.useEffect(() => {
+    if (!editor) return;
+    if (!positionedError?.range || positionedError.positionedIn === undefined) {
+      editor.setDecorations('diagnostic', []);
+      return;
+    }
+    const start = editorPosition(positionedError.positionedIn, positionedError.range.start);
+    const end = editorPosition(positionedError.positionedIn, positionedError.range.end);
+    editor.setDecorations('diagnostic', [{ id: 'database-console-error', severity: 'error',
+      startLine: start.line, startCharacter: start.character, endLine: end.line, endCharacter: end.character,
+      message: positionedError.message }]);
+  }, [editor, positionedError]);
+  return (
+    <CodeEditor
+      {...sql.editorProps}
+      onCommit={sql.flushDraft}
+      ref={setEditor}
+      presentation="framed"
+      showLineNumbers
+    />
+  );
+}
+
+function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mode: ConsoleExecution['mode'] }>) {
+  const sql = useDatabaseConsoleParameters(props.targetKey, props.mode);
+  return (
+    <>
+      {sql.parameterSlots.map((slots, statement) => (
+        <ConsoleParameters
+          key={statement}
+          slots={slots}
+          inputs={sql.parameterInputs[statement] ?? NO_PARAMETERS}
+          onChange={(inputs) =>
+            sql.setParameterInputs(
+              sql.parameterSlots.map((_slots, at) => (at === statement ? inputs : sql.parameterInputs[at] ?? NO_PARAMETERS)),
+            )
+          }
+        />
+      ))}
+    </>
+  );
+}
+
+/** SQL against this database: read by default, write only by choice, Explain beside Run. */
+export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
+  const [flow, setFlow] = React.useState<'save' | 'share' | null>(null);
+  const close = React.useCallback(() => setFlow(null), []);
+  const { saved } = useDatabaseSavedQuery(props.targetKey);
+  // Save and Share are flows over the Console's own pane; Cancel returns to the statement where it was.
+  if (flow === 'save') return <SaveQueryFlow targetKey={props.targetKey} onClose={close} />;
+  if (flow === 'share' && saved) return <ShareSavedQuery query={saved} onDone={close} onCancel={close} />;
+  return <DatabaseConsoleBody targetKey={props.targetKey} onFlow={setFlow} />;
+}
+
+function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: 'save' | 'share'): void }>) {
+  const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const sql = useDatabaseConsole(props.targetKey);
+  const host = useHostDatabaseWorkbench();
+  const error = sql.error;
+  const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
+  const descriptor = instance.target(props.targetKey);
+  const savedQuery = useDatabaseSavedQuery(props.targetKey);
+  const readRecovery = useWorkbenchReadRecovery(descriptor.target, error?.code, () => {
+    if (error) sql.dismissError(error);
+  });
+  const access = useDatabaseAccess(props.targetKey, false);
+  const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
+  const writeUnavailableReason = access.canWrite ? undefined
+    : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null)
+      ?? translate('plugins.database.access.readOnly', 'Read only');
+  const writeSetup = error
+    ? renderWorkbenchWriteSetup(host, access.environmentTarget, error.code, () => sql.dismissError(error))
+    : null;
+  const run = sql.run();
+  const explain = sql.explain();
+  const modes = React.useMemo(
+    () => [
+      {
+        value: 'read',
+        label: translate('plugins.database.console.read', 'Read'),
+      },
+      {
+        value: 'write',
+        label: translate('plugins.database.console.write', 'Write'),
+        ...(writeUnavailableReason ? { unavailableReason: writeUnavailableReason } : {}),
+      },
+    ],
+    [writeUnavailableReason, translate],
+  );
+  // A phone (the split pushed) recomposes as lab dbConsole/consolep: the mode under the title, the statement and its
+  // answer in the middle, and Explain and Run at the pane's end, where a thumb reaches them.
+  const stacked = useHappierCollectionLayout()?.mode === 'stacked';
+  const modeControl = (
+    <Select
+      label={translate('plugins.database.console.mode', 'Mode')}
+      presentation="segmented"
+      options={modes}
+      value={sql.mode}
+      onChange={(value) => sql.setMode(value === 'write' ? 'write' : 'read')}
+    />
+  );
+  // Keep the preparing control mounted until the host settles the run.
+  const runControl = (
+    <Action.Control
+      key="run"
+      {...run}
+      title={translate('plugins.database.console.run', 'Run')}
+      variant={writeSetup != null ? 'secondary' : 'primary'}
+      disabled={sql.running || (sql.mode === 'write' && !access.canWrite)}
+    />
+  );
+  const stopControl = sql.running ? (
+    <Button key="stop" variant="secondary" title={translate('plugins.database.console.stop', 'Stop')} onPress={() => void sql.cancel()} />
+  ) : null;
+  const explainControl = (
+    <Action.Control
+      key="explain"
+      {...explain}
+      title={translate('plugins.database.console.explain', 'Explain')}
+      variant="secondary"
+      disabled={sql.running}
+    />
+  );
+  const engineIsMysql = descriptor.engine === 'mysql';
+  // Wide, the run bar sits between what is sent and what comes back: statement, its parameters, then Run (lab p7AddNow/params).
+  // The editor and the result share the pane's height: the editor needs a bounded box to draw in at all.
+  return (
+    <Stack gap="medium" grow>
+      <PageHeader
+        // A saved query names the page and says its trust (lab data-views v1); otherwise it is the Console.
+        title={savedQuery.saved?.label ?? translate('plugins.database.console.title', 'Console')}
+        // Which database and where it runs: the statement runs on that Machine (lab dbConsole), from the workbench's
+        // projected target facts.
+        meta={[
+          { key: 'database', text: descriptor.label },
+          ...(machineLabel ? [{ key: 'machine', text: translate('plugins.database.console.runsOn', 'runs on {machine}', { machine: machineLabel }) }] : []),
+          ...(savedQuery.saved && savedQuery.badge ? [{ key: 'trust', text: savedQuery.badge === 'edited'
+            ? savedQueryBadgeWord(translate, 'edited')
+            : translate('plugins.database.savedQuery.trustLine', '{status} · revision {revision}', {
+              status: savedQueryBadgeWord(translate, savedQuery.badge), revision: String(savedQuery.saved.revision) }),
+            ...(savedQuery.badge === 'verified' ? { icon: 'shield' as const } : {}) }] : []),
+        ]}
+        actions={
+          <Row gap="small" align="center">
+            <HistoryMenu
+              history={sql.history}
+              onPick={sql.setText}
+            />
+            {/* A query is saved against a saved connection; a Dev servers database has none to name. */}
+            {descriptor.target.kind === 'connection' && (!savedQuery.saved || savedQuery.badge === 'edited') ? (
+              <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
+                onPress={() => props.onFlow('save')} />
+            ) : null}
+            <SavedQueryMenu targetKey={props.targetKey} onShare={() => props.onFlow('share')} onNew={() => sql.setText('')} />
+          </Row>
+        }
+      />
+      {sql.mode === 'write' && engineIsMysql ? (
+        // D22: MySQL commits schema statements as it goes, so a failed batch can leave earlier changes in place.
+        <ContentInset>
+          <Text
+            tone="attention"
+            variant="meta"
+            value={translate(
+              'plugins.database.console.mysqlNote',
+              'MySQL applies schema changes immediately. If a later statement fails, earlier ones stay.',
+            )}
+          />
+        </ContentInset>
+      ) : null}
+      {stacked ? <ContentInset>{modeControl}</ContentInset> : null}
+      {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
+      <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
+        <Stack grow><DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} /></Stack>
+        <DatabaseConsoleParameterFields targetKey={props.targetKey} mode={sql.mode} />
+      </Stack>
+      {stacked ? null : (
+        // Wraps so Run and Explain stay on screen when large text widens the mode control.
+        <ContentInset>
+          <Row gap="small" align="center" wrap>
+            {modeControl}
+            {runControl}
+            {stopControl}
+            {explainControl}
+          </Row>
+        </ContentInset>
+      )}
+      {/* The answer is what the person came for: it takes two thirds of the pane under the run bar, at rest too, so
+          Run never moves when one arrives (lab dbConsole/run and explain show the statement short and the answer long). */}
+      <Stack grow style={RESULT_PANE_STYLE}>
+        {sql.error?.code === 'database_cancelled' ? (
+          // Stopping is the person's own choice, not a failure: one quiet line.
+          <ContentInset>
+            <Text
+              tone="secondary"
+              value={translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
+            />
+          </ContentInset>
+        ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error ? (
+          <ErrorState
+            layout="line"
+            kind="error"
+            // A positioned engine error leads with the line it points at, as the editor marks it (lab dbConsole/error).
+            title={sql.error.range && sql.error.positionedIn !== undefined
+              ? translate('plugins.database.console.errorAtLine', 'Line {line}: {message}', {
+                line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: sql.error.message })
+              : sql.error.message}
+            details={[nativeErrorCode ?? sql.error.code, sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
+            {...(sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? {} : {
+              description: translate('plugins.database.console.nothingChanged', 'Nothing was changed.'),
+            })}
+          />
+        ) : (
+          <ConsoleResult result={sql.result} translate={translate} />
+        ))}
+      </Stack>
+      {stacked ? (
+        <ContentInset>
+          <Row gap="small" align="center" justify="flex-end" wrap>
+            {explainControl}
+            {stopControl}
+            {runControl}
+          </Row>
+        </ContentInset>
+      ) : null}
+    </Stack>
+  );
+}
+
+const EDITOR_PANE_STYLE = { minHeight: 0 } as const;
+const RESULT_PANE_STYLE = { flexGrow: 2 } as const;

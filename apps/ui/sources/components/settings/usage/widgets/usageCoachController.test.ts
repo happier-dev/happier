@@ -1,22 +1,24 @@
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { ActionsSettingsV1Schema, isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+
 import {
   getUsageQueryKey,
   normalizeUsageQuery,
 } from '@happier-dev/protocol/inputs/usageQuery';
 import { evaluateUsageCoach, applyUsageCoachPreferences } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
-import { UsageCoachPreferencesV1Schema } from '@happier-dev/protocol/account/settings/usageCoachPreferencesV1';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createUsageCoachController } from './usageCoachController';
-import { projectUsageCoachFindings } from './usageCoachPresentation';
+import { projectUsageCoachFindings, restoreUsageCoachFinding } from './usageCoachPresentation';
+import { createUsageCoachSuppressionPort, UsageCoachSuppressionStateV1Schema } from '@happier-dev/protocol/usage/coach/coachActions';
 
 const ANCHOR = 'usage.exampleCoachSetting';
 const PREFERENCES = 'usage.coachPreferences';
+const COACH_STATE = 'usage-coach:suppressions';
 const query = normalizeUsageQuery({
   period: { startMs: 0, endMs: 1000 },
   granularity: 'day',
@@ -40,7 +42,7 @@ const evaluation = evaluateUsageCoach({
       remedy: { kind: 'setting', anchor: ANCHOR, value: true },
     },
   ],
-});
+}, bundledUsageModelPriceCatalog);
 const finding = evaluation.findings[0]!;
 
 function lifetimeHarness() {
@@ -71,15 +73,17 @@ function lifetimeHarness() {
  * The Home's usage read and the Account settings store are the substituted boundaries; the Action
  * front door, Coach orchestration and approval policy below the controller are the real owners.
  */
-function harness(options: Readonly<{ approve?: boolean }> = {}) {
+function harness(options: Readonly<{ approve?: boolean; agentDigestDisabled?: boolean; onSettled?: () => void }> = {}) {
   const scope = lifetimeHarness();
   const store = new Map<string, unknown>([
     [ANCHOR, false],
-    [PREFERENCES, { v: 1, suppressions: [] }],
+    [PREFERENCES, { v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' }],
+    [COACH_STATE, { v: 1, suppressions: [] }],
   ]);
   let version = 5;
   const settings = ActionsSettingsV1Schema.parse({
     v: 1,
+    ...(options.agentDigestDisabled ? { actions: { 'workflow.trigger.add': { disabledSurfaces: ['agent'] } } } : {}),
     ...(options.approve === false ? { actions: {
       'usage.coach.apply': { approvalRequiredSurfaces: ['ui'] },
       'usage.coach.undo': { approvalRequiredSurfaces: ['ui'] },
@@ -89,6 +93,14 @@ function harness(options: Readonly<{ approve?: boolean }> = {}) {
   });
   const deps = {
     usageActions: {
+      coachSuppressions: () => createUsageCoachSuppressionPort({ transport: {
+        read: async () => ({ value: store.get(COACH_STATE), version }),
+        compareAndSet: async (value, expected) => {
+          if (expected !== version) return { success: false as const, value: store.get(COACH_STATE), version };
+          store.set(COACH_STATE, value);
+          return { success: true as const, version: ++version };
+        },
+      } }),
       query: async () => ({
         v: 1 as const,
         results: [
@@ -159,16 +171,17 @@ function harness(options: Readonly<{ approve?: boolean }> = {}) {
           : {}),
       };
     },
-    isActionApprovalRequired: (id, context) =>
-      isApprovalRequiredByActionsSettings(id, settings, context),
+    isActionEnabled: (id, context) => isActionEnabledByActionsSettings(id, settings, context),
+    readActionsSettings: () => settings,
   } satisfies Partial<ActionExecutorDeps>;
   const executor = createActionExecutor(createActionExecutorBoundaryFixture(deps));
   const controller = createUsageCoachController({
     lifetime: scope.lifetime,
+    onSettled: options.onSettled,
     // The substituted host ingress supplies the authenticated human identity;
     // production gets this from the front door, never from the Coach caller.
     executor: { execute: (id, input, context) => executor.execute(id, input,
-      { ...context, authority: 'present_user', actionCaller: { kind: 'host' } }) },
+      { ...context, authority: 'present_user', actionCaller: { kind: 'host' }, actionsSettings: settings }) },
   });
   return {
     ...scope,
@@ -181,26 +194,43 @@ function harness(options: Readonly<{ approve?: boolean }> = {}) {
 }
 
 describe('Usage Coach widget controller', () => {
-  it('shows refreshed canonical findings after snooze expiry or an external restore in the same mount', async () => {
+  it('shows expiry and restores the exact projected snooze through the Coach Action', async () => {
     const { controller, store } = harness();
+    const untilMs = Date.now() + 60_000;
     const rows = (nowMs: number) => projectUsageCoachFindings(applyUsageCoachPreferences(evaluation,
-      UsageCoachPreferencesV1Schema.parse(store.get(PREFERENCES)), nowMs).findings, controller.getSnapshot(), nowMs);
+      UsageCoachSuppressionStateV1Schema.parse(store.get(COACH_STATE)), nowMs).findings, controller.getSnapshot(), nowMs);
     try {
-      expect((await controller.snooze(query, finding.evidenceKey, 5000)).ok).toBe(true);
-      expect(rows(4999).visible).toEqual([]);
-      expect(rows(5000).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
-      await controller.snooze(query, finding.evidenceKey, 9000);
-      store.set(PREFERENCES, { v: 1, suppressions: [] });
-      expect(rows(5001).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
+      expect((await controller.snooze(query, finding.evidenceKey, untilMs)).ok).toBe(true);
+      const beforeExpiry = rows(untilMs - 1);
+      expect(beforeExpiry.visible).toEqual([]);
+      expect(rows(untilMs).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
+      expect(rows(untilMs).suppressed).toEqual([]);
+      expect(await restoreUsageCoachFinding(controller, query, beforeExpiry.suppressed[0]!))
+        .toMatchObject({ ok: true, result: { kind: 'preference_updated', untilMs: null } });
+      expect(rows(untilMs - 1).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
+      await controller.snooze(query, finding.evidenceKey, untilMs + 4000);
+      store.set(COACH_STATE, { v: 1, suppressions: [] });
+      expect(rows(untilMs + 1).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
       await controller.dismiss(query, finding.evidenceKey);
-      expect(rows(10000).visible).toEqual([]);
-      store.set(PREFERENCES, { v: 1, suppressions: [] });
-      expect(rows(10001).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
+      expect(rows(untilMs + 5000).visible).toEqual([]);
+      store.set(COACH_STATE, { v: 1, suppressions: [] });
+      expect(rows(untilMs + 5001).visible.map(row => row.evidenceKey)).toEqual([finding.evidenceKey]);
+    } finally { controller.dispose(); }
+  });
+  it('retains the agent surface when creating a suggested digest', async () => {
+    const { controller } = harness({ agentDigestDisabled: true });
+    const suggestion = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!.coach!.digestSuggestion!;
+    const schedule = { kind: 'schedule' as const, enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null } };
+    try {
+      expect(await controller.createDigest(suggestion, { machineId: 'machine', directory: '/repo' }, schedule,
+        { surface: 'agent' })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      expect(controller.getSnapshot().digest).toBeNull();
     } finally { controller.dispose(); }
   });
   it('keeps digest opt-in within the captured Account and refuses an invalid Automation destination', async () => {
     const { controller, retire } = harness();
-    const suggestion = resolveUsagePageAggregation({ queries: [query] }).results[0]!.coach!.digestSuggestion!;
+    const suggestion = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!.coach!.digestSuggestion!;
     const schedule = { kind: 'schedule' as const, enabled: true,
       schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null } };
     try {
@@ -249,35 +279,38 @@ describe('Usage Coach widget controller', () => {
     });
   });
 
-  it('refuses an Apply the approval policy has not admitted, without claiming it happened', async () => {
+  it('refuses an Apply that still needs native UI review, without claiming it happened', async () => {
     const { controller, store } = harness({ approve: false });
     const result = await controller.apply(query, finding);
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     expect(store.get(ANCHOR)).toBe(false);
     expect(controller.getSnapshot()).toMatchObject({ applied: [], error: { evidenceKey: finding.evidenceKey }, pending: [] });
   });
 
-  it('dismisses and snoozes the exact evidence through Account preferences', async () => {
-    const { controller, store } = harness();
+  it('dismisses and snoozes exact evidence through Account KV without changing settings', async () => {
+    let refreshes = 0;
+    const { controller, store } = harness({ onSettled: () => { refreshes += 1; } });
+    const state = () => applyUsageCoachPreferences(evaluation,
+      UsageCoachSuppressionStateV1Schema.parse(store.get(COACH_STATE)), Date.now()).findings[0]!.state;
     expect((await controller.dismiss(query, finding.evidenceKey)).ok).toBe(
       true,
     );
-    expect(store.get(PREFERENCES)).toMatchObject({
-      suppressions: [{ kind: 'dismissed', evidenceKey: finding.evidenceKey }],
-    });
-    expect((await controller.snooze(query, finding.evidenceKey, 5000)).ok).toBe(
+    expect(UsageCoachSuppressionStateV1Schema.parse(store.get(COACH_STATE)).suppressions).toHaveLength(1);
+    expect(state().dismissed).toBe(true);
+    const untilMs = Date.now() + 60_000;
+    expect((await controller.snooze(query, finding.evidenceKey, untilMs)).ok).toBe(
       true,
     );
-    expect(store.get(PREFERENCES)).toMatchObject({
-      suppressions: [
-        { kind: 'snoozed', evidenceKey: finding.evidenceKey, untilMs: 5000 },
-      ],
-    });
+    expect(UsageCoachSuppressionStateV1Schema.parse(store.get(COACH_STATE)).suppressions).toHaveLength(1);
+    expect(state()).toMatchObject({ dismissed: false, snoozedUntilMs: untilMs });
     expect((await controller.snooze(query, finding.evidenceKey, null)).ok).toBe(true);
-    expect(store.get(PREFERENCES)).toMatchObject({ suppressions: [] });
+    expect(store.get(COACH_STATE)).toMatchObject({ suppressions: [] });
+    expect(store.get(PREFERENCES)).toEqual({ v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' });
     await controller.dismiss(query, finding.evidenceKey);
     expect((await controller.dismiss(query, finding.evidenceKey, false)).ok).toBe(true);
-    expect(store.get(PREFERENCES)).toMatchObject({ suppressions: [] });
+    expect(store.get(COACH_STATE)).toMatchObject({ suppressions: [] });
+    expect(store.get(PREFERENCES)).toEqual({ v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' });
+    expect(refreshes, 'the suppression write owner publishes its value; the controller does not refetch').toBe(0);
   });
 
   it('drops a late result once the captured Account retires', async () => {

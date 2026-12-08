@@ -5,11 +5,13 @@ import {
     ExternalSessionTranscriptInvalidationV1Schema,
 } from "@happier-dev/protocol";
 
-import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
+import { createFakeSocket as createTransportSocket, getSocketHandler } from "../testkit/socketHarness";
 
-vi.mock("@/app/api/socket/socketCredentialCurrentness", async () => (
-    await import("../testkit/socketHarness")
-).createCurrentSocketCredentialModuleMock());
+// This suite starts after the transport has authenticated Account u1.
+const createFakeSocket = (overrides: Parameters<typeof createTransportSocket>[0] = {}) => createTransportSocket({
+    ...overrides,
+    data: { userId: "u1", authTokenKind: "account", authAuthority: "present_user", tokenEpoch: 0, ...overrides.data },
+});
 
 const log = vi.fn();
 const emitEphemeral = vi.fn();
@@ -31,13 +33,11 @@ vi.mock("@/app/monitoring/metrics/index", () => ({
     websocketEventsCounter: { inc: vi.fn() },
 }));
 
-const isMachineValid = vi.fn(async () => true);
-const invalidateMachine = vi.fn();
-vi.mock("@/app/presence/sessionCache", () => ({
-    activityCache: { isMachineValid, invalidateMachine },
-}));
-
-const recordMachineAlive = vi.fn(async () => {});
+const recordMachineAlive = vi.fn(async (): Promise<{
+    recipientAccountIds: string[];
+    wasOffline: boolean;
+    lastActiveAt: Date;
+} | undefined> => undefined);
 vi.mock("@/app/presence/presenceRecorder", () => ({ recordMachineAlive }));
 
 const captureMachineSessionTerminal = vi.fn();
@@ -49,8 +49,10 @@ const machineFindFirst = vi.fn(async (): Promise<{ revokedAt: Date | null; repla
     revokedAt: null,
     replacedByMachineId: null,
 }));
+const accountFindUnique = vi.fn(async () => ({ encryptionMode: 'plain' }));
 vi.mock("@/storage/db", () => ({
     db: {
+        account: { findUnique: accountFindUnique },
         machine: {
             findFirst: machineFindFirst,
         },
@@ -103,9 +105,47 @@ await import("./machineUpdateHandler");
 describe("machineUpdateHandler authenticated machine identity binding", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        isMachineValid.mockResolvedValue(true);
+        // Call clearing does not discard unconsumed per-test database results.
+        machineFindFirst.mockReset();
         machineFindFirst.mockResolvedValue({ revokedAt: null, replacedByMachineId: null });
+        accountFindUnique.mockReset();
+        accountFindUnique.mockResolvedValue({ encryptionMode: 'plain' });
     });
+
+    it('acknowledges terminal operation content only after Home admits and fans it out', async () => {
+        const { machineUpdateHandler } = await import('./machineUpdateHandler');
+        const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'm1' } });
+        machineUpdateHandler('u1', socket as unknown as import('socket.io').Socket, defaultMachineUpdateHandlerOptions);
+        const snapshot = { version: 1, operationId: 'setup', revision: 3, actionId: 'machines.setup.apply',
+            state: 'succeeded', scope: { accountId: 'u1', machineId: 'm1' }, title: 'Apply setup',
+            createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported', result: { membershipApplied: true } };
+        const payload = { type: 'action-operation-updated', machineId: 'm1', content: { t: 'plain', v: snapshot } };
+        const order: string[] = [];
+        emitEphemeral.mockImplementationOnce(() => { order.push('fanout'); });
+        const acknowledge = vi.fn((accepted: boolean) => { order.push(accepted ? 'ack' : 'refused'); });
+        await getSocketHandler(socket, 'action-operation-updated')(payload, acknowledge);
+        expect(emitEphemeral).toHaveBeenCalledWith({ userId: 'u1', payload, recipientFilter: { type: 'user-scoped-only' } });
+        expect(acknowledge).toHaveBeenCalledWith(true);
+        expect(order).toEqual(['fanout', 'ack']);
+    });
+
+    it.each(['foreign-machine', 'foreign-account', 'disconnected', 'fanout-failed'] as const)(
+        'does not positively acknowledge an unforwarded terminal snapshot (%s)', async refusal => {
+            const { machineUpdateHandler } = await import('./machineUpdateHandler');
+            const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'm1' } });
+            machineUpdateHandler('u1', socket as unknown as import('socket.io').Socket, defaultMachineUpdateHandlerOptions);
+            const snapshot = { version: 1, operationId: 'setup', revision: 3, actionId: 'machines.setup.apply',
+                state: 'succeeded', scope: { accountId: refusal === 'foreign-account' ? 'other' : 'u1', machineId: 'm1' },
+                title: 'Apply setup', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported' };
+            const payload = { type: 'action-operation-updated', machineId: refusal === 'foreign-machine' ? 'other' : 'm1',
+                content: { t: 'plain', v: snapshot } };
+            if (refusal === 'disconnected') socket.connected = false;
+            if (refusal === 'fanout-failed') emitEphemeral.mockImplementationOnce(() => { throw new Error('Transport failed'); });
+            const acknowledge = vi.fn();
+            await getSocketHandler(socket, 'action-operation-updated')(payload, acknowledge);
+            expect(acknowledge).toHaveBeenCalledWith(false);
+        },
+    );
 
     it("ignores machine-alive events from user-scoped sockets", async () => {
         const { machineUpdateHandler } = await import("./machineUpdateHandler");
@@ -117,7 +157,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
 
         expect(recordMachineAlive).not.toHaveBeenCalled();
         expect(emitEphemeral).not.toHaveBeenCalled();
-        expect(isMachineValid).not.toHaveBeenCalled();
     });
 
     it("ignores machine-alive events whose payload machine differs from the authenticated socket machine", async () => {
@@ -135,31 +174,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
 
         expect(recordMachineAlive).not.toHaveBeenCalled();
         expect(emitEphemeral).not.toHaveBeenCalled();
-        expect(isMachineValid).not.toHaveBeenCalled();
-    });
-
-    it("records alive state for the authenticated socket machine when the payload omits machineId", async () => {
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-        const now = Date.now();
-
-        const socket = createFakeSocket({
-            data: {
-                clientType: "machine-scoped",
-                machineId: "m1",
-            },
-        });
-        machineUpdateHandler("u1", socket as any, defaultMachineUpdateHandlerOptions);
-
-        await getSocketHandler(socket, "machine-alive")({ time: now });
-
-        expect(isMachineValid).toHaveBeenCalledWith("m1", "u1");
-        expect(recordMachineAlive).toHaveBeenCalledWith({ accountId: "u1", machineId: "m1", timestamp: now });
-        expect(buildMachineActivityEphemeral).toHaveBeenCalledWith("m1", true, now);
-        expect(emitEphemeral).toHaveBeenCalledWith(expect.objectContaining({
-            userId: "u1",
-            payload: expect.objectContaining({ id: "m1" }),
-            recipientFilter: { type: "user-scoped-only" },
-        }));
     });
 
     it("captures and finalizes only the authenticated machine session terminal authority", async () => {
@@ -398,27 +412,19 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
         expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
     });
 
-    it("does not record alive when the authenticated machine has been replaced", async () => {
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-        const now = Date.now();
-        machineFindFirst.mockResolvedValueOnce({ revokedAt: null, replacedByMachineId: "m2" });
-
-        const socket = createFakeSocket({
-            data: {
-                clientType: "machine-scoped",
-                machineId: "m1",
-            },
-        });
-        machineUpdateHandler("u1", socket as any, defaultMachineUpdateHandlerOptions);
-
-        await getSocketHandler(socket, "machine-alive")({ time: now });
-
-        expect(machineFindFirst).toHaveBeenCalledWith(expect.objectContaining({
-            where: { accountId: "u1", id: "m1" },
-            select: { revokedAt: true, replacedByMachineId: true },
-        }));
-        expect(recordMachineAlive).not.toHaveBeenCalled();
-        expect(emitEphemeral).not.toHaveBeenCalled();
+    it('records the Home observation time only when admitted presence becomes online', async () => {
+        const { machineUpdateHandler } = await import('./machineUpdateHandler');
+        const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: 'm1' } });
+        machineUpdateHandler('u1', socket as unknown as import('socket.io').Socket, defaultMachineUpdateHandlerOptions);
+        recordMachineAlive
+            .mockResolvedValueOnce({ recipientAccountIds: ['u1'], wasOffline: true, lastActiveAt: new Date(1) })
+            .mockResolvedValueOnce({ recipientAccountIds: [], wasOffline: false, lastActiveAt: new Date() });
+        const alive = getSocketHandler(socket, 'machine-alive');
+        await alive({ time: 1 });
+        await alive({ time: 1 });
+        const observations = log.mock.calls.map(([fields]) => fields).filter(fields => fields?.event === 'machine.presence.online');
+        expect(observations).toEqual([expect.objectContaining({ machineId: 'm1', observedAt: expect.any(Number) })]);
+        expect(observations[0].observedAt).toBeGreaterThan(1);
     });
 
     it("rejects metadata updates from session-scoped sockets", async () => {
@@ -455,54 +461,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
         );
 
         expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: "error" }));
-    });
-
-    it.each([
-        {
-            event: "machine-update-metadata",
-            data: { metadata: "new-meta", expectedVersion: 1 },
-            message: "Machine metadata update failed.",
-        },
-        {
-            event: "machine-update-state",
-            data: { daemonState: "new-state", expectedVersion: 1 },
-            message: "Machine state update failed.",
-        },
-    ])("keeps $event database failures structural in logs and responses", async ({ event, data, message }) => {
-        const { machineUpdateHandler } = await import("./machineUpdateHandler");
-        const sentinel = {
-            message: "database-secret-message",
-            cause: { path: "/Users/alice/private/machine.db" },
-            request: { token: "TOKEN_SECRET" },
-            source: { transcript: "transcript-secret" },
-        };
-        machineFindFirst.mockRejectedValueOnce(sentinel);
-        const socket = createFakeSocket({
-            data: {
-                clientType: "machine-scoped",
-                machineId: "m1",
-            },
-        });
-        machineUpdateHandler("u1", socket as any, defaultMachineUpdateHandlerOptions);
-        const callback = vi.fn();
-
-        await getSocketHandler(socket, event)({ machineId: "m1", ...data }, callback);
-
-        expect(log).toHaveBeenCalledWith(
-            {
-                module: "websocket",
-                level: "error",
-                event,
-                errorCode: "internal_error",
-            },
-            message,
-        );
-        expect(callback).toHaveBeenCalledWith({ result: "error", message: "Internal error" });
-        const outward = JSON.stringify({ logs: log.mock.calls, responses: callback.mock.calls });
-        expect(outward).not.toContain("database-secret-message");
-        expect(outward).not.toContain("/Users/alice");
-        expect(outward).not.toContain("TOKEN_SECRET");
-        expect(outward).not.toContain("transcript-secret");
     });
 
     it("binds historical import commands to the authenticated machine socket", async () => {

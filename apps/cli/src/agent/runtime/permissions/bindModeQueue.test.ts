@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
+import { buildHappierReplayPromptFromDialog } from '@happier-dev/agents';
+import { configuration } from '@/configuration';
 
 import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import type {
   PermissionModeQueuedPrompt,
   PermissionModeQueuedPromptMode,
 } from '@/agent/runtime/permissions/queuedPrompt';
 import { appendNextTurnContextToQueuedPrompt, combinePermissionModeQueuedPrompts, isNextTurnContextQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
-import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, SessionInputRequestV2Schema, settleSessionInputRequestV1, settleSessionInputRequestV2,
+import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestV1Schema, SessionInputRequestV2Schema, settleSessionInputRequestV1, settleSessionInputRequestV2,
   withSessionInputAuthorityV1, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
@@ -26,6 +29,49 @@ source_kind="legacyUnknown"
 </happier_input_context>`;
 
 describe('registerPermissionModeMessageQueueBinding', () => {
+  describe.each([
+    { kind: 'structured', meta: { happierStructuredInputV1: { v: 1,
+      skillMentions: [{ name: 'review', path: '/skills/review/SKILL.md' }] } } },
+    { kind: 'attachment', meta: { happier: { kind: 'attachments.v1', payload: { attachments: [
+      { id: 'report', name: 'report.txt', path: '.happier/uploads/messages/input/report.txt', sizeBytes: 42 },
+    ] } } } },
+  ])('manual compaction with $kind input', ({ meta }) => {
+    it.each(['queued', 'running', 'unsupported'] as const)('enforces %s admission and retains ordinary input separately', async state => {
+      const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+        batcher: combinePermissionModeQueuedPrompts,
+      });
+      const manualCompaction = createManualCompactionQueue({ queue,
+        readText: (message: PermissionModeQueuedPrompt) => message.text,
+        isAvailable: () => state !== 'unsupported',
+      });
+      manualCompaction.setRunning(state === 'running');
+      const harness = createSessionHarness();
+      registerPermissionModeMessageQueueBinding({ session: harness.session, queue, manualCompaction,
+        getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+      harness.emit({ role: 'user', localId: 'before', content: { type: 'text', text: 'Before' }, meta: {} });
+      if (state === 'queued') {
+        harness.emit({ role: 'user', localId: 'compact', content: { type: 'text', text: '/compact retain decisions' }, meta });
+      }
+      harness.emit({ role: 'user', localId: 'rejected-compact', content: { type: 'text', text: '/compact retain decisions' }, meta });
+      harness.emit({ role: 'user', localId: 'after', content: { type: 'text', text: 'After' }, meta: {} });
+
+      expect(queue.queue.map(item => item.message.localId)).toEqual(state === 'queued'
+        ? ['before', 'compact', 'after'] : ['before', 'after']);
+      if (state === 'queued') {
+        expect((await queue.waitForMessagesAndGetAsString())?.message.text).toBe('Before');
+        expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({
+          localId: 'compact', text: '/compact retain decisions',
+          ...('happierStructuredInputV1' in meta ? { structuredInput: meta.happierStructuredInputV1 }
+            : { attachments: meta.happier.payload.attachments }),
+        });
+        expect((await queue.waitForMessagesAndGetAsString())?.message.text).toBe('After');
+      } else {
+        expect((await queue.waitForMessagesAndGetAsString())?.message.localIds).toEqual(['before', 'after']);
+      }
+      expect(queue.size()).toBe(0);
+    });
+  });
+
   it('keeps non-image upload metadata isolated through queue admission and final projection', async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,
@@ -79,7 +125,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     const prepared = await prepareSessionInputForProviderDispatch({ prompt: batch!.message, transformedUserText: batch!.message.text,
       providerNativeCommand: false, signal: new AbortController().signal, localId: 'actual-input' });
     for (const action of ['discard', 'restore', 'undo'] as const) {
-      expect(prepared.renderPrompt().split(formatFileReviewNoteV1({ action, paths: ['src/app.ts'] }))).toHaveLength(2);
+      expect(prepared.renderPrompt().split(JSON.stringify({ text: formatFileReviewNoteV1({ action, paths: ['src/app.ts'] }, 'agent') }))).toHaveLength(2);
     }
     expect(prepared.renderPrompt()).not.toContain('File review discard');
   });
@@ -249,7 +295,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(steerText).not.toHaveBeenCalled();
   });
 
-  it('rejects a restricted mode before metadata mutation and preserves unrestricted input', async () => {
+  it('rejects bypass mode under a shared editor receipt and preserves unrestricted input', async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
     const harness = createSessionHarness();
     let current: PermissionMode | undefined = 'default';
@@ -262,9 +308,14 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
         steerText: async () => {}, registerProviderAcceptedEffect: () => {}, rejectPromptBeforeProvider: rejected },
     });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'editor', sessionRelationship: 'sharedEditor',
+      callerInputConstraints: { models: null, permissionModes: ['default'] },
+    });
     harness.emit({ role: 'user', content: { type: 'text', text: 'restricted' }, localId: 'restricted',
       meta: { permissionMode: 'bypassPermissions' },
-      callerInputConstraints: { models: null, permissionModes: ['default'] },
+      inputAdmissionReceipt,
+      callerInputConstraints: inputAdmissionReceipt.callerInputConstraints,
     });
     expect(current).toBe('default');
     expect(harness.getMetadata().permissionMode).toBe('default');
@@ -1181,6 +1232,45 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         localId: 'local-steer-1',
       },
     ]);
+  });
+
+  it('fits an in-flight replay against the actual typed Forge evidence frame', async () => {
+    const seedText = buildHappierReplayPromptFromDialog({ previousSessionId: 'parent', strategy: 'recent_messages',
+      recentMessagesCount: null, maxPromptChars: configuration.replaySeedMaxChars,
+      dialog: Array.from({ length: 180 }, (_unused, index) => ({ role: index % 2 ? 'User' as const : 'Assistant' as const,
+        createdAt: index, text: 'T'.repeat(2000) })) });
+    const harness = createSessionHarness({ permissionMode: 'default', permissionModeUpdatedAt: 0,
+      replaySeedV1: { v: 1, seedText, sourceSessionId: 'parent', sourceCutoffSeqInclusive: 3, createdAtMs: 1 },
+    } as unknown as Metadata);
+    const session = Object.assign(harness.session, { getMetadataSnapshot: harness.getMetadata,
+      readDurableProviderInputAcceptanceV1: async () => 'not_accepted' as const });
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const steerText = vi.fn(async (_text: string) => undefined);
+    registerPermissionModeMessageQueueBinding({ session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+      inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
+        registerProviderAcceptedEffect() {},
+        readStructuredInputDispatchServices: () => ({ sessionId: 'receiver',
+          resolveComposerAttachmentForDispatch: async () => ({ attachments: [{ instanceId: 'entry-1', status: 'ready',
+            forgeEvidence: { v: 1, items: [{ source: { kind: 'entry', label: 'Selected entry' },
+              author: { kind: 'person' }, text: '<selected-evidence>🚀'.repeat(400) }] } }] }),
+        }),
+      },
+    });
+    const userText = 'continue this turn';
+    harness.emit({ role: 'user', localId: 'local-steer-evidence', content: { type: 'text', text: userText },
+      meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{ v: 1, instanceId: 'entry-1',
+        attachment: { pluginId: 'acme.entries', localId: 'entry' }, key: 'entry-1', value: { entryId: 'entry-1' },
+        presentation: { label: 'Selected entry', typeLabel: 'Entry' } }] } },
+    } as UserMessage);
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledOnce());
+    const prompt = steerText.mock.calls[0]?.[0] ?? '';
+    expect(prompt).toContain('<happier_forge_evidence v="1">');
+    expect(prompt).toContain('<recent_transcript>');
+    expect(prompt.length - userText.length - 2).toBeLessThanOrEqual(configuration.replaySeedMaxChars);
+    expect(queue.size()).toBe(0);
   });
 
   it('releases a replay-seed association when steerability is lost before provider dispatch', async () => {

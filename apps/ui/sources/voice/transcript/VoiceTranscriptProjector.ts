@@ -1,7 +1,9 @@
-import { REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1, type ConversationTurnOriginV1 } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
+import { REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1, type ConversationTurnOriginV1, type ConversationTurnV1 } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { deriveVoiceAgentTurnLocalId, deriveVoiceAgentTurnProvisionalLocalId, readVoiceAgentTurnPayloadFromMeta, readVoiceAgentTurnProvisionalLocalId } from '@happier-dev/protocol/messages/structured/voiceAgentTurnLocalId';
 import type { VoiceAgentTurnV1 } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 import type { VoiceTranscriptCanonicalEventV1 } from '@happier-dev/protocol/voice/realtime/events';
+import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import { resolveVoiceAgentRunBackendId } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
 
 import {
     readStoredSessionMessages,
@@ -9,17 +11,18 @@ import {
 } from "@happier-dev/session-core/messages";
 import type { PersistSessionTranscriptMessageInput } from "@happier-dev/session-core/messages";
 import { storage } from '@/sync/domains/state/storage';
+import Constants from 'expo-constants';
+import { Platform } from 'react-native';
+import { resolveLocalDeviceLabel } from '@/utils/platform/resolveLocalDeviceLabel';
 import type { NormalizedMessage, RawRecord } from "@happier-dev/session-core/raw";
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     readSafeVoiceRuntimeFailureCode,
+    readSafeVoiceRuntimeFailureFacts,
     recordVoiceRuntimeFailure,
+    type VoiceRuntimeFailureCause,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
-import {
-    VOICE_TRANSCRIPT_SELECTOR_CACHE_MAX,
-    VOICE_TRANSCRIPT_UNRECONCILED_EVENT_RING_MAX,
-} from './voiceTranscriptBounds';
 import type { VoiceTranscriptTurn } from './voiceTranscriptEvents';
 import { readVoiceTranscriptMessageText } from './voiceTranscriptMessageText';
 import { buildVoiceTranscriptNoteMeta, readVoiceContinuationProvenance, type VoiceContinuationProvenance } from './voiceTranscriptNoteMeta';
@@ -45,7 +48,6 @@ type VoiceTranscriptProjectorDeps = Readonly<{
     getState: () => VoiceTranscriptStateLike;
     persistFinal?: (input: PersistSessionTranscriptMessageInput) => void | Promise<unknown>;
     nowMs?: () => number;
-    maxCanonicalConversations?: number;
 }>;
 
 export type RealtimeConversationTurnSource =
@@ -69,11 +71,12 @@ function normalizeText(value: unknown): string | null {
     return normalizeNonEmptyString(typeof value === 'string' ? value : String(value ?? ''));
 }
 
-function buildVoiceTurnMeta(turn: VoiceTranscriptTurn | null): NormalizedMessage['meta'] | undefined {
-    if (!turn) return undefined;
+function buildVoiceTurnMeta(turn: VoiceTranscriptTurn | null): NormalizedMessage['meta'] {
+    if (!turn) return buildRealtimeConversationTurnMeta();
     const runId = normalizeNonEmptyString(turn.runId);
     const streamId = normalizeNonEmptyString(turn.streamId);
     const requestId = normalizeNonEmptyString(turn.requestId);
+    const deviceDisplayName = resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS });
     return {
         happier: {
             kind: 'voice_agent_turn.v1',
@@ -86,6 +89,7 @@ function buildVoiceTurnMeta(turn: VoiceTranscriptTurn | null): NormalizedMessage
                 ...(runId ? { runId } : {}),
                 ...(streamId ? { streamId } : {}),
                 ...(requestId ? { requestId } : {}),
+                ...(deviceDisplayName ? { deviceDisplayName } : {}),
             } satisfies VoiceAgentTurnV1,
         },
     };
@@ -94,10 +98,11 @@ function buildVoiceTurnMeta(turn: VoiceTranscriptTurn | null): NormalizedMessage
 export function buildRealtimeConversationTurnMeta(
     source?: RealtimeConversationTurnSource,
 ): NormalizedMessage['meta'] {
+    const deviceDisplayName = resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS });
     return {
         happier: {
             kind: 'conversation_turn.v1',
-            payload: { v: 1 },
+            payload: { v: 1, ...(deviceDisplayName ? { deviceDisplayName } : {}) } satisfies ConversationTurnV1,
             conversationTurnOriginV1: {
                 ...REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1,
                 ...(source ? { source } : {}),
@@ -111,6 +116,7 @@ export function buildRealtimeConversationRawRecord(params: Readonly<{
     role: 'user' | 'assistant';
     text: string;
     source?: RealtimeConversationTurnSource;
+    backendTarget?: BackendTargetRefV1;
 }>): RawRecord {
     const meta = buildRealtimeConversationTurnMeta(params.source);
     return params.role === 'user'
@@ -119,7 +125,12 @@ export function buildRealtimeConversationRawRecord(params: Readonly<{
             content: { type: 'text', text: params.text },
             meta,
         }
-        : {
+        : params.backendTarget ? {
+            role: 'agent',
+            content: { type: 'acp', agentId: resolveVoiceAgentRunBackendId(params.backendTarget),
+                data: { type: 'message', message: params.text } },
+            meta,
+        } : {
             role: 'agent',
             content: {
                 type: 'output',
@@ -217,19 +228,6 @@ function promoteProvisionalMessage(existing: unknown, message: NormalizedMessage
     }
 }
 
-type UpsertProjectedMessageResult = Readonly<{
-    message: NormalizedMessage;
-    appliedNew: boolean;
-    reconciledProvisionalId: string | null;
-}>;
-
-function readProvisionalRecordId(record: Readonly<Record<string, unknown>> | null): string | null {
-    if (!record) return null;
-    if (typeof record.localId === 'string' && record.localId.trim()) return record.localId;
-    if (typeof record.id === 'string' && record.id.trim()) return record.id;
-    return null;
-}
-
 function upsertProjectedMessage(
     state: VoiceTranscriptStateLike,
     conversationSessionId: string,
@@ -237,7 +235,7 @@ function upsertProjectedMessage(
     text: string,
     turn: VoiceTranscriptTurn | null,
     replaceExisting: boolean,
-): UpsertProjectedMessageResult {
+): NormalizedMessage {
     const existingMessages = readStoredSessionMessages(state, conversationSessionId);
     const existing = existingMessages.find((candidate: unknown) => {
         const candidateRecord = readRecord(candidate);
@@ -252,31 +250,24 @@ function upsertProjectedMessage(
         const existingRecord = readRecord(existing);
         if (messageMatchesProvisionalTurn(existing, conversationSessionId, text, turn)) {
             promoteProvisionalMessage(existing, message);
-            return {
-                message,
-                appliedNew: false,
-                reconciledProvisionalId: readProvisionalRecordId(readRecord(existing)),
-            };
+            return message;
         }
         if (replaceExisting && readVoiceTranscriptMessageText(existingRecord) !== text) {
             const replacement = typeof existingRecord?.createdAt === 'number' && Number.isFinite(existingRecord.createdAt)
                 ? { ...message, createdAt: existingRecord.createdAt } as NormalizedMessage
                 : message;
             state.applyMessages?.(conversationSessionId, [replacement]);
-            return { message: replacement, appliedNew: false, reconciledProvisionalId: null };
+            return replacement;
         }
-        return { message, appliedNew: false, reconciledProvisionalId: null };
+        return message;
     }
     state.applyMessagesLoaded?.(conversationSessionId);
     state.applyMessages?.(conversationSessionId, [message]);
-    return { message, appliedNew: true, reconciledProvisionalId: null };
+    return message;
 }
 
 export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDeps) {
     const nowMs = deps.nowMs ?? (() => Date.now());
-    const maxCanonicalConversations = Number.isFinite(deps.maxCanonicalConversations)
-        ? Math.max(1, Math.floor(deps.maxCanonicalConversations ?? VOICE_TRANSCRIPT_SELECTOR_CACHE_MAX))
-        : VOICE_TRANSCRIPT_SELECTOR_CACHE_MAX;
     let localProjectionSequence = 0;
     let lastLocalProjectionCreatedAt = Number.NEGATIVE_INFINITY;
     // The server assigns transcript sequence in request-arrival order, so one
@@ -330,6 +321,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 'transcript_persist_failed',
                 readSafeVoiceRuntimeFailureCode(error) ?? 'voice_transcript_persist_failed',
                 source,
+                readSafeVoiceRuntimeFailureFacts(error).failureCause,
             ),
         });
     };
@@ -371,29 +363,6 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         await Promise.allSettled([admittedTail]);
     };
 
-    /**
-     * In-memory ring of still-unreconciled (provisional/ephemeral) projection ids.
-     * Reconciled ephemerals are retired immediately when their canonical turn lands
-     * (see {@link upsertProjectedMessage}'s `reconciledProvisionalId`); this ring only
-     * bounds the still-pending set, retiring the oldest once it exceeds the cap so a
-     * long call cannot grow the unreconciled set without bound.
-     */
-    const unreconciledProjectionIds: string[] = [];
-
-    const retireUnreconciledProjection = (provisionalId: string | null): void => {
-        if (!provisionalId) return;
-        const index = unreconciledProjectionIds.indexOf(provisionalId);
-        if (index >= 0) unreconciledProjectionIds.splice(index, 1);
-    };
-
-    const trackUnreconciledProjection = (provisionalId: string | null): void => {
-        if (!provisionalId) return;
-        unreconciledProjectionIds.push(provisionalId);
-        while (unreconciledProjectionIds.length > VOICE_TRANSCRIPT_UNRECONCILED_EVENT_RING_MAX) {
-            unreconciledProjectionIds.shift();
-        }
-    };
-
     const projectTextMessage = (params: Readonly<{
         conversationSessionId: string;
         text: string;
@@ -407,6 +376,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         continuation?: VoiceContinuationProvenance;
         localId?: string;
         createdAt?: number;
+        persistBeforeProjection?: boolean;
     }>): NormalizedMessage | null => {
         const conversationSessionId = normalizeNonEmptyString(params.conversationSessionId);
         // The ordinary transcript format requires a text body. Its non-relative
@@ -432,7 +402,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         if (!turn) lastLocalProjectionCreatedAt = createdAt;
         const localSequence = turn ? null : ++localProjectionSequence;
         const canonicalItem = params.canonicalItem ?? null;
-        const id = params.continuation ? params.localId ?? `voice-note:${randomUUID()}` : canonicalItem && params.role !== 'note'
+        const id = params.localId ?? (params.continuation ? `voice-note:${randomUUID()}` : canonicalItem && params.role !== 'note'
             ? deriveCanonicalVoiceTranscriptEntryId({
                 attemptIdentity: canonicalItem.attemptIdentity,
                 itemId: canonicalItem.itemId,
@@ -444,7 +414,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 text,
                 turn,
                 localSequence,
-            });
+            }));
         const message: NormalizedMessage = params.role === 'user'
             ? {
                 id,
@@ -453,13 +423,9 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 isSidechain: false,
                 role: 'user',
                 content: { type: 'text', text },
-                ...(
-                    canonicalItem
-                        ? { meta: buildRealtimeConversationTurnMeta(params.source ?? undefined) }
-                        : buildVoiceTurnMeta(turn)
-                            ? { meta: buildVoiceTurnMeta(turn) }
-                            : {}
-                ),
+                meta: canonicalItem
+                    ? buildRealtimeConversationTurnMeta(params.source ?? undefined)
+                    : buildVoiceTurnMeta(turn),
             }
             : {
                 id,
@@ -468,18 +434,14 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 isSidechain: false,
                 role: 'agent',
                 content: [{ type: 'text', text, uuid: id, parentUUID: null }],
-                ...(
-                    canonicalItem
-                        ? { meta: buildRealtimeConversationTurnMeta(params.source ?? undefined) }
-                        : params.role === 'note'
-                        ? { meta: buildVoiceTranscriptNoteMeta(params.continuation ? { continuation: params.continuation } : undefined) }
-                        : buildVoiceTurnMeta(turn)
-                            ? { meta: buildVoiceTurnMeta(turn) }
-                            : {}
-                ),
+                meta: canonicalItem
+                    ? buildRealtimeConversationTurnMeta(params.source ?? undefined)
+                    : params.role === 'note'
+                        ? buildVoiceTranscriptNoteMeta(params.continuation ? { continuation: params.continuation } : undefined)
+                        : buildVoiceTurnMeta(turn),
         };
-        if (params.continuation) {
-            // No optimistic control note: the other device reacts only to its ordinary
+        if (params.continuation || params.persistBeforeProjection) {
+            // Durable host text enters the timeline only through its ordinary
             // acknowledged, Account-encrypted transcript row from the sync owner.
             return message;
         }
@@ -498,7 +460,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             }, canonicalItem.attemptIdentity, params.source);
             return message;
         }
-        const result = upsertProjectedMessage(
+        return upsertProjectedMessage(
             deps.getState(),
             conversationSessionId,
             message,
@@ -507,18 +469,14 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             canonicalItem !== null,
         );
 
-        // Retire any provisional projection that this canonical turn reconciled, and
-        // track a freshly applied unreconciled (no-turn) projection in the bounded ring.
-        retireUnreconciledProjection(result.reconciledProvisionalId);
-        if (result.appliedNew && !turn) {
-            trackUnreconciledProjection(message.localId ?? message.id ?? null);
-        }
-        return result.message;
     };
 
     const EMPTY_CANONICAL_ITEMS: readonly CanonicalVoiceTranscriptItem[] = Object.freeze([]);
     const canonicalProjectors = new Map<string, ReturnType<typeof createCanonicalVoiceTranscriptProjector>>();
     const canonicalSnapshots = new Map<string, readonly CanonicalVoiceTranscriptItem[]>();
+    // The local runtime has one admitted microphone. Its draft overlays the
+    // same transcript snapshot and never passes through durable finalization.
+    let localCapture: Readonly<{ sessionId: string; item: CanonicalVoiceTranscriptItem }> | null = null;
     const canonicalListeners = new Map<string, Set<() => void>>();
     const canonicalSourceByConversation = new Map<string, RealtimeConversationTurnSource>();
     const canonicalAttemptByConversation = new Map<string, CanonicalVoiceTranscriptAttempt>();
@@ -571,6 +529,7 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         kind: string,
         reason: string,
         sourceOverride?: RealtimeConversationTurnSource | null,
+        failureCause?: VoiceRuntimeFailureCause,
     ): void => {
         let named = namedCanonicalDropsByConversation.get(conversationSessionId);
         if (!named) {
@@ -587,6 +546,9 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             'transcript_dropped',
             kind,
             reason,
+            undefined,
+            undefined,
+            failureCause,
         );
     };
 
@@ -602,30 +564,18 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
 
     const publishCanonicalSnapshot = (conversationSessionId: string): void => {
         const projector = canonicalProjectors.get(conversationSessionId);
-        const next = projector?.snapshot() ?? EMPTY_CANONICAL_ITEMS;
-        canonicalSnapshots.set(conversationSessionId, next);
+        const canonical = projector?.snapshot() ?? EMPTY_CANONICAL_ITEMS;
+        const next = localCapture?.sessionId === conversationSessionId
+            ? Object.freeze([...canonical, localCapture.item])
+            : canonical;
+        if (next === EMPTY_CANONICAL_ITEMS) canonicalSnapshots.delete(conversationSessionId);
+        else canonicalSnapshots.set(conversationSessionId, next);
         for (const listener of canonicalListeners.get(conversationSessionId) ?? []) listener();
     };
 
-    const evictInactiveCanonicalProjector = (): boolean => {
-        for (const conversationSessionId of canonicalProjectors.keys()) {
-            if ((canonicalListeners.get(conversationSessionId)?.size ?? 0) > 0) continue;
-            canonicalProjectors.delete(conversationSessionId);
-            canonicalSnapshots.delete(conversationSessionId);
-            canonicalSourceByConversation.delete(conversationSessionId);
-            canonicalAttemptByConversation.delete(conversationSessionId);
-            namedCanonicalDropsByConversation.delete(conversationSessionId);
-            return true;
-        }
-        return false;
-    };
     const getCanonicalProjector = (conversationSessionId: string) => {
         const existing = canonicalProjectors.get(conversationSessionId);
-        if (existing) {
-            canonicalProjectors.delete(conversationSessionId);
-            canonicalProjectors.set(conversationSessionId, existing);
-            return existing;
-        }
+        if (existing) return existing;
         const created = createCanonicalVoiceTranscriptProjector({
             persistFinal: (item) => {
                 projectTextMessage({
@@ -646,13 +596,11 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         });
         canonicalProjectors.set(conversationSessionId, created);
         canonicalSnapshots.set(conversationSessionId, EMPTY_CANONICAL_ITEMS);
-        while (canonicalProjectors.size > maxCanonicalConversations) {
-            if (!evictInactiveCanonicalProjector()) break;
-        }
         return created;
     };
 
-    type NoteTextInput = Readonly<{ conversationSessionId: string; text: string; continuation?: VoiceContinuationProvenance; localId?: string; createdAt?: number }>;
+    type NoteTextInput = Readonly<{ conversationSessionId: string; text: string; continuation?: VoiceContinuationProvenance;
+        backendTarget?: BackendTargetRefV1; localId?: string; createdAt?: number }>;
     function projectNoteText(params: NoteTextInput & { continuation: VoiceContinuationProvenance }): Promise<NormalizedMessage>;
     function projectNoteText(params: NoteTextInput & { continuation?: undefined }): NormalizedMessage | null;
     function projectNoteText(params: NoteTextInput): NormalizedMessage | null | Promise<NormalizedMessage>;
@@ -664,17 +612,43 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
                 const localId = message?.localId;
                 if (!message || !localId || !deps.persistFinal) throw new Error('voice_continuation_persist_unavailable');
                 await deps.persistFinal({ sessionId: params.conversationSessionId, localId, createdAt: message.createdAt,
-                    messageRole: 'agent', rawRecord: { ...buildRealtimeConversationRawRecord({ id: localId, role: 'assistant', text: 'Voice continued.' }), meta: message.meta } });
+                    messageRole: 'agent', rawRecord: { ...buildRealtimeConversationRawRecord({ id: localId, role: 'assistant', text: 'Voice continued.',
+                        backendTarget: params.backendTarget }), meta: message.meta } });
                 return message;
             } catch (error) {
                 recordVoiceRuntimeFailure('voice.transcript', 'transcript_dropped', 'continuation_persist_failed',
-                    readSafeVoiceRuntimeFailureCode(error) ?? 'voice_continuation_persist_failed');
+                    readSafeVoiceRuntimeFailureCode(error) ?? 'voice_continuation_persist_failed',
+                    undefined, undefined, readSafeVoiceRuntimeFailureFacts(error).failureCause);
                 throw error;
             }
         })();
     }
 
     return {
+        persistSpokenAssistantText: async (params: Readonly<{ conversationSessionId: string; text: string }>): Promise<NormalizedMessage | null> => {
+            const conversationSessionId = normalizeNonEmptyString(params.conversationSessionId);
+            if (!conversationSessionId) return null;
+            const text = params.text.trim();
+            const message = projectTextMessage({ conversationSessionId, text, role: 'assistant',
+                localId: `voice-spoken:${randomUUID()}`, persistBeforeProjection: true });
+            if (!message) return null;
+            try {
+                if (!deps.persistFinal || !message.localId) throw new Error('voice_transcript_persist_failed');
+                await deps.persistFinal({
+                    sessionId: conversationSessionId,
+                    localId: message.localId,
+                    createdAt: message.createdAt,
+                    messageRole: 'agent',
+                    rawRecord: buildRealtimeConversationRawRecord({ id: message.id, role: 'assistant', text }),
+                });
+                return message;
+            } catch (error) {
+                nameCanonicalTranscriptDrop(conversationSessionId, 'transcript_persist_failed',
+                    readSafeVoiceRuntimeFailureCode(error) ?? 'voice_transcript_persist_failed',
+                    undefined, readSafeVoiceRuntimeFailureFacts(error).failureCause);
+                throw error;
+            }
+        },
         projectUserText: (params: Readonly<{ conversationSessionId: string; text: string; turn?: VoiceTranscriptTurn | null }>) =>
             projectTextMessage({ ...params, role: 'user' }),
         projectAssistantText: (params: Readonly<{ conversationSessionId: string; text: string; turn?: VoiceTranscriptTurn | null }>) =>
@@ -787,6 +761,23 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             admittedCanonicalPersistenceEvents.delete(admission);
             return admitted.projector.releaseAdmittedPersistenceEvent(admitted.canonicalAdmission);
         },
+        setLocalCapturePartial: (sessionId: string, text: string): void => {
+            const previousSessionId = localCapture?.sessionId;
+            if (previousSessionId === sessionId && localCapture?.item.text === text) return;
+            localCapture = { sessionId, item: {
+                epoch: 0, attemptIdentity: 'local-capture', itemId: 'input', role: 'user',
+                text, final: false, corrected: false, revision: 1,
+                firstSequence: 0, lastSequence: 0, provenance: 'live', announce: 'none',
+            } };
+            if (previousSessionId && previousSessionId !== sessionId) publishCanonicalSnapshot(previousSessionId);
+            publishCanonicalSnapshot(sessionId);
+        },
+        clearLocalCapturePartial: (): void => {
+            const previousSessionId = localCapture?.sessionId;
+            if (!previousSessionId) return;
+            localCapture = null;
+            publishCanonicalSnapshot(previousSessionId);
+        },
         beginCanonicalAttempt: (conversationSessionId: string): CanonicalVoiceTranscriptAttempt => {
             const attempt = getCanonicalProjector(conversationSessionId).beginAttempt();
             namedCanonicalDropsByConversation.delete(conversationSessionId);
@@ -827,10 +818,6 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
         },
         settleAdmittedCanonicalPersistence,
         canonicalSnapshot: (conversationSessionId: string): readonly CanonicalVoiceTranscriptItem[] => {
-            const existing = canonicalProjectors.get(conversationSessionId);
-            if (!existing) return EMPTY_CANONICAL_ITEMS;
-            canonicalProjectors.delete(conversationSessionId);
-            canonicalProjectors.set(conversationSessionId, existing);
             return canonicalSnapshots.get(conversationSessionId) ?? EMPTY_CANONICAL_ITEMS;
         },
         subscribeCanonical: (conversationSessionId: string, listener: () => void): (() => void) => {
@@ -847,12 +834,6 @@ export function createVoiceTranscriptProjector(deps: VoiceTranscriptProjectorDep
             };
         },
         canonicalProjectorCount: (): number => canonicalProjectors.size,
-        /**
-         * Count of still-unreconciled in-memory projections (bounded by
-         * {@link VOICE_TRANSCRIPT_UNRECONCILED_EVENT_RING_MAX}). Exposed for the
-         * perf-bound regression test and ring observability.
-         */
-        unreconciledProjectionCount: (): number => unreconciledProjectionIds.length,
     };
 }
 
@@ -871,6 +852,12 @@ export const voiceTranscriptProjector = createVoiceTranscriptProjector({
         return import('@/sync/sync').then(({ sync }) => {
             assertContinuationHome();
             return sync.persistSessionTranscriptMessage(input);
-        }).then(() => undefined);
+        }).then(() => {
+            if (input.rawRecord.role === 'user' && input.rawRecord.content.type === 'text') {
+                const text = input.rawRecord.content.text;
+                fireAndForget(import('@/voice/persistence/voiceConversationTitle').then(({ publishVoiceConversationFirstHumanTitle }) =>
+                    publishVoiceConversationFirstHumanTitle(input.sessionId, text)), { tag: 'voice.firstHumanTitle' });
+            }
+        });
     },
 });

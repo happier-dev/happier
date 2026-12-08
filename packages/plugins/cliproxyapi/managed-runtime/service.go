@@ -7,13 +7,15 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	sdkapi "github.com/router-for-me/CLIProxyAPI/v7/sdk/api"
-	cliproxy "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	sdkconfig "github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
+	sdkapi "github.com/router-for-me/CLIProxyAPI/v8/sdk/api"
+	cliproxy "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
 
 type CatalogModel struct {
@@ -28,6 +30,7 @@ type Gateway struct {
 	config      Config
 	service     *cliproxy.Service
 	coreManager *coreauth.Manager
+	consumers   *consumerAccessOwner
 	runMu       sync.Mutex
 	running     bool
 }
@@ -61,9 +64,6 @@ func newGateway(
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	if err := runtimeIdentity.validate(); err != nil {
-		return nil, err
-	}
 	routes, err := servingRoutesForProtocols(
 		config.Protocols,
 		config.ModelListEnabled,
@@ -74,15 +74,11 @@ func newGateway(
 	if config.ConsumerAccessPath != "" {
 		routes[Route{Method: http.MethodPost, Path: ConsumerAccessSettlementPath}] = struct{}{}
 	}
-	var leaseProvider coreauth.RoundTripperProvider
-	if config.ProviderConnection == nil {
-		provider, providerErr := newLeaseRoundTripperProvider(config.AuthEntries, broker, upstream)
-		leaseProvider, err = provider, providerErr
-		if err != nil {
-			return nil, err
-		}
-		provider.consumerAccessRequired = config.ConsumerAccessPath != ""
+	leaseProvider, err := newLeaseRoundTripperProvider(config.AuthEntries, broker, upstream)
+	if err != nil {
+		return nil, err
 	}
+	leaseProvider.consumerAccessRequired = config.ConsumerAccessPath != ""
 
 	var selector coreauth.Selector = &coreauth.RoundRobinSelector{}
 	if config.ConsumerAccessPath != "" {
@@ -107,22 +103,40 @@ func newGateway(
 
 	upstreamConfig := managedSDKConfig(config)
 	downstreamAuth := StrictDownstreamBearerMiddleware(config.DownstreamBearer)
+	var consumers *consumerAccessOwner
 	if config.ConsumerAccessPath != "" {
-		downstreamAuth = newConsumerAccessOwner(config).middleware()
+		consumers = newConsumerAccessOwner(config, manager)
+		downstreamAuth = consumers.middleware()
 	}
+	var modelsRegisteredLatch atomic.Bool
 	middleware := []gin.HandlerFunc{
 		StrictServingMiddleware(routes),
 		downstreamAuth,
 		ManagedHealthIdentityMiddleware(
 			managedHealthIdentity(config, runtimeIdentity),
-			func() bool { return managedModelsRegistered(config) },
+			func() bool {
+				if modelsRegisteredLatch.Load() {
+					return true
+				}
+				if managedModelsRegistered(config) {
+					modelsRegisteredLatch.Store(true)
+					return true
+				}
+				return false
+			},
 		),
 	}
-	if config.ProviderConnection != nil {
-		middleware = append(middleware, ProviderConnectionPassThroughMiddleware(*config.ProviderConnection, upstream))
-	}
+	middleware = append(middleware, managedWireMiddleware(config.RuntimeDir, config.WireProjection))
 	service, err := cliproxy.NewBuilder().
 		WithConfig(upstreamConfig).
+		WithHooks(cliproxy.Hooks{OnBeforeStart: func(*sdkconfig.Config) {
+			// SDK startup has started auto-refresh. Managed entries are sentinels
+			// and the broker owns credential refresh for every request lease.
+			manager.StopAutoRefresh()
+			// The SDK installs its empty dynamic-plugin host during startup. The
+			// managed service owns codecs and has no dynamic plugins/config watcher.
+			sdktranslator.SetPluginHooks(mcpNamespaceTranslation{})
+		}}).
 		WithConfigPath(filepath.Join(config.RuntimeDir, "managed-config-not-persisted.yaml")).
 		WithCoreAuthManager(manager).
 		WithTokenClientProvider(emptyTokenClientProvider{}).
@@ -139,9 +153,7 @@ func newGateway(
 	// Builder.Build installs its default provider unconditionally. The Happier
 	// provider must therefore be installed after Build so it is the final
 	// effective transport used after executor request shaping.
-	if leaseProvider != nil {
-		manager.SetRoundTripperProvider(leaseProvider)
-	}
+	manager.SetRoundTripperProvider(leaseProvider)
 	manager.SetCooldownStateStore(nil)
 	manager.SetRetryConfig(0, 0, 1)
 
@@ -149,15 +161,18 @@ func newGateway(
 		config:      config,
 		service:     service,
 		coreManager: manager,
+		consumers:   consumers,
 	}, nil
 }
 
 func managedModelsRegistered(config Config) bool {
-	if config.ProviderConnection != nil {
-		return true
-	}
 	for _, entry := range config.AuthEntries {
-		if len(cliproxy.GlobalModelRegistry().GetAvailableModelsByProvider(string(entry.Provider))) == 0 {
+		models := cliproxy.GlobalModelRegistry().GetAvailableModelsByProvider(string(entry.Provider))
+		family, _ := managedFamilyForProvider(entry.Provider)
+		if config.ConsumerAccessPath != "" && family.StaticCatalog {
+			models = managedCompatibilityModels(entry)
+		}
+		if len(models) == 0 {
 			return false
 		}
 	}
@@ -176,6 +191,11 @@ func (g *Gateway) Run(ctx context.Context) error {
 	g.running = true
 	g.runMu.Unlock()
 	defer func() {
+		if g.consumers != nil {
+			g.consumers.mu.Lock()
+			g.consumers.models.close()
+			g.consumers.mu.Unlock()
+		}
 		for _, entry := range g.config.AuthEntries {
 			cliproxy.GlobalModelRegistry().UnregisterClient(entry.ID)
 		}
@@ -192,7 +212,7 @@ func (g *Gateway) Catalog() []CatalogModel {
 	}
 	models := make([]CatalogModel, 0)
 	for _, entry := range g.config.AuthEntries {
-		for _, model := range cliproxy.GlobalModelRegistry().GetAvailableModelsByProvider(string(entry.Provider)) {
+		for _, model := range managedCompatibilityModels(entry) {
 			if model == nil || model.ID == "" {
 				continue
 			}
@@ -239,9 +259,11 @@ func managedSDKConfig(config Config) *sdkconfig.Config {
 			DisableAutoUpdatePanel: true,
 		},
 	}
+	// The daemon owns persistent identity and credentials; the SDK is an in-memory executor.
+	cfg.KVStore.Disabled = true
 	cfg.Routing.Strategy = "round-robin"
 	cfg.Routing.SessionAffinity = false
-	cfg.Codex.IdentityConfuse = false
+	cfg.Codex.DisableCodexCloaking = true
 	return cfg
 }
 
@@ -254,27 +276,39 @@ func managedRuntimeAuth(entry AuthEntry) *coreauth.Auth {
 		coreauth.AttributeAuthKind:      coreauth.AuthKindOAuth,
 		coreauth.AttributeRuntimeOnly:   "true",
 		coreauth.AttributeSourceBackend: coreauth.AuthSourceMemory,
-		"websockets":                    "false",
 	}
-	if entry.Provider == ProviderCodex {
-		// This describes the SDK's widest static compatibility surface. Catalog
-		// rows remain explicitly account-unverified and do not claim entitlement.
-		attributes["plan_type"] = "pro"
+	family, _ := managedFamilyForProvider(entry.Provider)
+	for key, value := range family.SeedAttributes {
+		attributes[key] = value
 	}
-	registrationSentinel := "happier-registration-sentinel"
-	if entry.Provider == ProviderClaude {
-		// Keep the pinned executor on its subscription/OAuth translation path.
-		registrationSentinel = "sk-ant-oat01-happier-registration-sentinel"
+	metadata := map[string]any{
+		// A rejected lease must not poison the unrelated registration sentinel.
+		// The broker owns refresh and the next request borrows the current lease.
+		"request_scoped_errors": []any{map[string]any{
+			"status": http.StatusUnauthorized, "match-regexr": []string{"(?s).*"},
+			"action": coreauth.RequestScopedActionStop,
+		}},
+	}
+	for key, value := range family.SeedMetadata {
+		metadata[key] = value
+	}
+	for fact, name := range family.FactAttributes {
+		if value, exists := entry.Facts[fact]; exists {
+			attributes[name] = fmt.Sprint(value)
+		}
+	}
+	for fact, name := range family.FactMetadata {
+		if value, exists := entry.Facts[fact]; exists {
+			metadata[name] = value
+		}
 	}
 	return &coreauth.Auth{
 		ID:         entry.ID,
 		Provider:   string(entry.Provider),
 		Status:     coreauth.StatusActive,
 		Attributes: attributes,
-		Metadata: map[string]any{
-			"access_token": registrationSentinel,
-		},
-		Runtime: neverRefreshRuntime{},
+		Metadata:   metadata,
+		Runtime:    neverRefreshRuntime{},
 	}
 }
 

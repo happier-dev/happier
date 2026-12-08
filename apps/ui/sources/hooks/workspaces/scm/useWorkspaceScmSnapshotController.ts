@@ -1,17 +1,23 @@
 import * as React from 'react';
 
-import { scmRepositoryService, snapshotToScmStatus } from '@/scm/scmRepositoryService';
-import { storage, useWorkspaceScmSnapshot, useWorkspaceScmSnapshotError } from '@/sync/domains/state/storage';
+import { scmStatusSync } from '@/scm/scmStatusSync';
+import { useSetting, useWorkspaceScmSnapshot, useWorkspaceScmSnapshotError, useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useWorkspaceScmRecoveryInFlight, useWorkspaceScmSlotLacksList } from '@/sync/store/scmHooks';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import type { ProjectScmSnapshotError } from '@/sync/runtime/orchestration/projectManager';
 import { t } from '@/text';
 import {
     normalizeWorkspaceScopeBase,
+    tryBuildWorkspaceCacheKey,
     type WorkspaceScopeBase,
 } from '@/sync/domains/workspaces/workspaceScope';
 
 export type WorkspaceScmSnapshotControllerError = Readonly<{
     message: string;
     errorCode: string | null;
+    failure?: ProjectScmSnapshotError['failure'];
+    nextAction?: ProjectScmSnapshotError['nextAction'];
 }>;
 
 export type UseWorkspaceScmSnapshotControllerResult = Readonly<{
@@ -19,108 +25,128 @@ export type UseWorkspaceScmSnapshotControllerResult = Readonly<{
     loading: boolean;
     error: WorkspaceScmSnapshotControllerError | null;
     refresh: () => Promise<void>;
+    loadMore: () => Promise<void>;
+    loadFile: (path: string) => Promise<void>;
+    loadingMore: boolean;
 }>;
 
-function normalizeScope(input: WorkspaceScopeBase | null): WorkspaceScopeBase | null {
-    if (!input) return null;
-    return normalizeWorkspaceScopeBase({
-        serverId: input.serverId,
-        machineId: input.machineId,
-        rootPath: input.rootPath,
-    });
-}
-
+/**
+ * `detail: 'summary'`: the caller reads counts, branch and worktrees only (headers, Checkouts); it
+ * is answered with the shared counts unless a list consumer of the same workspace is presented.
+ * Without it the caller is a list consumer: the workspace refreshes with its changed-file list.
+ */
 export function useWorkspaceScmSnapshotController(scope: WorkspaceScopeBase | null,
-    options?: Readonly<{ refreshOnMount?: boolean }>): UseWorkspaceScmSnapshotControllerResult {
+    options?: Readonly<{ refreshOnMount?: boolean; detail?: 'summary'; entriesPageSize?: number | null }>): UseWorkspaceScmSnapshotControllerResult {
     const refreshOnMount = options?.refreshOnMount !== false;
-    const normalizedScope = React.useMemo(() => normalizeScope(scope), [scope?.machineId, scope?.rootPath, scope?.serverId]);
-    const snapshot = useWorkspaceScmSnapshot(normalizedScope);
+    const summaryOnly = options?.detail === 'summary';
+    const entriesPageSize = options?.entriesPageSize;
+    const waitingForLayout = !summaryOnly && entriesPageSize === null;
+    const normalizedScope = React.useMemo(() => scope ? normalizeWorkspaceScopeBase(scope) : null,
+        [scope?.machineId, scope?.rootPath, scope?.serverId, scope?.workspace]);
+    const listSnapshot = useWorkspaceScmSnapshot(summaryOnly || waitingForLayout ? null : normalizedScope, entriesPageSize ?? undefined);
+    const summarySnapshot = useWorkspaceScmSummarySnapshot(summaryOnly ? normalizedScope : null);
+    const slotLacksList = useWorkspaceScmSlotLacksList(summaryOnly || waitingForLayout ? null : normalizedScope, entriesPageSize ?? undefined);
+    const presented = useLayoutPresentationActive();
+    const intervalMs = useSetting('scmSessionAutoRefreshIntervalMs');
+    const snapshot = summaryOnly ? summarySnapshot : listSnapshot;
     const snapshotError = useWorkspaceScmSnapshotError(normalizedScope);
+    const recovering = useWorkspaceScmRecoveryInFlight(presented && normalizedScope?.workspace ? normalizedScope : null);
     const presence = useMachinePresenceSummary(normalizedScope?.serverId, normalizedScope?.machineId);
     const unreachable = presence.reachability === 'unreachable';
 
     const [loading, setLoading] = React.useState(false);
+    const [loadingMore, setLoadingMore] = React.useState(false);
     const error = React.useMemo<WorkspaceScmSnapshotControllerError | null>(() => {
         if (unreachable) return { message: t('errors.daemonUnavailableBody'), errorCode: 'machine_offline' };
-        if (!snapshotError) return null;
-        const code =
-            typeof snapshotError === 'object'
-            && snapshotError !== null
-            && 'errorCode' in snapshotError
-            && typeof (snapshotError as { errorCode?: unknown }).errorCode === 'string'
-                ? ((snapshotError as { errorCode: string }).errorCode)
-                : null;
+        if (!snapshotError || recovering) return null;
         return {
             message: snapshotError.message,
-            errorCode: code,
+            errorCode: snapshotError.errorCode ?? null,
+            ...(snapshotError.failure ? { failure: snapshotError.failure } : {}),
+            ...(snapshotError.nextAction ? { nextAction: snapshotError.nextAction } : {}),
         };
-    }, [unreachable, snapshotError?.message, (snapshotError as { errorCode?: unknown } | null | undefined)?.errorCode]);
+    }, [unreachable, snapshotError, recovering]);
 
     const refresh = React.useCallback(async () => {
-        if (!normalizedScope || unreachable) return;
+        if (!normalizedScope || unreachable || waitingForLayout) return;
         setLoading(true);
         try {
-            const next = await scmRepositoryService.fetchSnapshotForMachinePath({
-                serverId: normalizedScope.serverId,
-                machineId: normalizedScope.machineId,
-                path: normalizedScope.rootPath,
-            });
-
-            const state = storage.getState();
-            state.updateWorkspaceScmSnapshot(normalizedScope, next);
-            state.updateWorkspaceScmSnapshotError(normalizedScope, null);
-            state.updateWorkspaceScmStatus(
-                normalizedScope,
-                next ? snapshotToScmStatus(next) : null,
-            );
-
-            const activePaths = new Set<string>(
-                next?.entries?.map((entry) => String(entry?.path ?? '')).filter(Boolean) ?? [],
-            );
-            state.pruneWorkspaceScmTouchedPaths(normalizedScope, activePaths);
-            state.pruneWorkspaceScmCommitSelectionPaths(normalizedScope, activePaths);
-            state.pruneWorkspaceScmCommitSelectionPatches(normalizedScope, activePaths);
-        } catch (err) {
-            const message = err instanceof Error ? err.message : 'Failed to fetch source-control snapshot';
-            const scmErrorCode =
-                typeof err === 'object'
-                && err !== null
-                && 'scmErrorCode' in err
-                && typeof (err as { scmErrorCode?: unknown }).scmErrorCode === 'string'
-                    ? (err as { scmErrorCode: string }).scmErrorCode
-                    : undefined;
-
-            const state = storage.getState();
-            state.updateWorkspaceScmSnapshotError(normalizedScope, {
-                message,
-                at: Date.now(),
-                ...(scmErrorCode ? { errorCode: scmErrorCode } : {}),
-            });
+            await scmStatusSync.invalidateFromUserAndAwait(normalizedScope);
         } finally {
             setLoading(false);
         }
-    }, [normalizedScope, unreachable]);
+    }, [normalizedScope, unreachable, waitingForLayout]);
 
-    const initKey = normalizedScope
-        ? `${normalizedScope.serverId}:${normalizedScope.machineId}:${normalizedScope.rootPath}`
-        : '';
+    const ensureFreshForMount = React.useCallback(async () => {
+        if (!normalizedScope || unreachable || waitingForLayout) return;
+        const mountOptions = {
+            ...(summaryOnly ? { detail: 'summary' as const } : {}),
+            ...(typeof entriesPageSize === 'number' ? { entriesPageSize } : {}),
+        };
+        if (scmStatusSync.isWorkspaceSnapshotFreshForMount(normalizedScope, mountOptions)) return;
+        setLoading(true);
+        try {
+            await scmStatusSync.ensureWorkspaceFreshForMountAndAwait(normalizedScope, mountOptions);
+        } finally {
+            setLoading(false);
+        }
+    }, [entriesPageSize, normalizedScope, summaryOnly, unreachable, waitingForLayout]);
+
+    const loadEntries = React.useCallback(async (path?: string) => {
+        if (!normalizedScope || unreachable || !presented || typeof entriesPageSize !== 'number') return;
+        setLoadingMore(true);
+        try {
+            await scmStatusSync.loadWorkspaceEntries(normalizedScope, entriesPageSize, path);
+        } finally {
+            setLoadingMore(false);
+        }
+    }, [normalizedScope, unreachable, presented, entriesPageSize]);
+    const loadMore = React.useCallback(() => loadEntries(), [loadEntries]);
+    const loadFile = React.useCallback((path: string) => loadEntries(path), [loadEntries]);
+
+    const retainedScope = normalizedScope?.workspace || !unreachable ? normalizedScope : null;
+    const watchOnRetain = React.useRef(!unreachable);
+    watchOnRetain.current = !unreachable;
+    React.useEffect(() => {
+        if (!retainedScope || !presented || waitingForLayout) return;
+        return scmStatusSync.retainAutoRefresh({ scope: retainedScope, intervalMs, refreshOnRetain: false,
+            watchOnRetain: watchOnRetain.current });
+    }, [retainedScope, presented, intervalMs, waitingForLayout]);
+
+    // Counts cannot reveal a rename or an edit with unchanged totals. Returning is the natural
+    // revalidation boundary even when no push replaced the slot; held rows stay on screen meanwhile.
+    // A failed read does not retry here; the slot and presentation edge are unchanged.
+    const readsList = !summaryOnly && !waitingForLayout && presented && !unreachable && slotLacksList;
+    const wasPresented = React.useRef(presented);
+    const initKey = normalizedScope ? tryBuildWorkspaceCacheKey(normalizedScope) ?? '' : '';
     const didInitKeyRef = React.useRef<string>('');
     React.useEffect(() => {
-        if (!refreshOnMount) return;
+        const returned = presented && !wasPresented.current;
+        wasPresented.current = presented;
+        if (!presented || waitingForLayout) return;
         if (unreachable) {
-            didInitKeyRef.current = '';
+            if (!normalizedScope?.workspace) didInitKeyRef.current = '';
             return;
         }
         if (!normalizedScope) return;
-        if (didInitKeyRef.current === initKey) return;
+        const initialRead = refreshOnMount && didInitKeyRef.current !== initKey;
+        const returnedListRead = returned && !summaryOnly;
+        if (!initialRead && !readsList && !returnedListRead) return;
         didInitKeyRef.current = initKey;
-        void refresh();
-    }, [initKey, normalizedScope, refresh, refreshOnMount, unreachable]);
+        if (returnedListRead) {
+            void refresh();
+        } else {
+            void ensureFreshForMount();
+        }
+    }, [ensureFreshForMount, initKey, normalizedScope, presented, refresh, refreshOnMount, unreachable, waitingForLayout, readsList, summaryOnly]);
 
     return {
         snapshot,
-        loading: loading && !unreachable,
+        loading: (loading || recovering) && !unreachable,
         error,
         refresh,
+        loadMore,
+        loadFile,
+        loadingMore,
     };
 }

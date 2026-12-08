@@ -5,6 +5,7 @@ import { scmDiffSummarySettingBinding, SCM_DIFF_SUMMARY_SETTING_KEYS, type ScmDi
 import { createVoiceSettingBindingsV1, type VoiceSettingsMutationServicesV1 } from '../../voice/settings/voiceSettingBindings.js';
 import type { VoiceSettingsOwner, VoiceSettings } from '../../voice/settings/voiceSettings.js';
 import type { VoiceSettingsRegistry } from '../../voice/settings/providerRegistry.js';
+import { createVoiceProviderFieldBinding } from '../../voice/settings/providerFieldBinding.js';
 
 export const PORTABLE_SETTING_VALUE_UNAVAILABLE = Symbol('setting_value_unavailable');
 export type CatalogAccountSettingsV1 = ScmDiffSummarySettingsV1 & Readonly<{ voice: unknown }>;
@@ -34,12 +35,25 @@ export function readPortableCatalogAccountSettingBindingV1<T extends CatalogAcco
     if (storage?.scope !== 'account' || storage.kind !== 'owner') return null;
     const argument = storage.options?.[0];
     if (storage.owner === 'scmDiffSummarySettingBinding') {
-        return argument === SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch || argument === SCM_DIFF_SUMMARY_SETTING_KEYS.modelProfileOverride
+        return argument === SCM_DIFF_SUMMARY_SETTING_KEYS.prefetch || argument === SCM_DIFF_SUMMARY_SETTING_KEYS.runner
             || argument === SCM_DIFF_SUMMARY_SETTING_KEYS.outputLanguage
             || argument === SCM_DIFF_SUMMARY_SETTING_KEYS.investigateSurroundingFiles
             ? { ...scmDiffSummarySettingBinding<T>(argument), access: storage.access } : null;
     }
     if (!voiceContext) return null;
+    if (storage.owner === 'voiceProviderFieldBinding') {
+        const path = storage.options?.[1];
+        const entry = typeof argument === 'string' ? voiceContext.registry.get(argument) : null;
+        if (!entry || typeof path !== 'string') return null;
+        const binding = createVoiceProviderFieldBinding<T & { voice: VoiceSettings }>({
+            entry, path, ...voiceContext,
+            unavailableValue: voiceContext.unavailableValue ?? PORTABLE_SETTING_VALUE_UNAVAILABLE,
+        });
+        if (!binding) return null;
+        const normalize = (settings: T) => ({ ...settings, voice: voiceContext.owner.voiceSettingsParse(settings.voice) });
+        return { ...binding, read: settings => binding.read(normalize(settings)),
+            mutate: (settings, value) => binding.mutate(normalize(settings), value) as Partial<T> | null };
+    }
     const bindings = createVoiceSettingBindingsV1<T & { voice: VoiceSettings }>({ ...voiceContext,
         unavailableValue: voiceContext.unavailableValue ?? PORTABLE_SETTING_VALUE_UNAVAILABLE });
     let binding: ReturnType<typeof bindings.voiceSettingBinding> | undefined;
@@ -51,9 +65,12 @@ export function readPortableCatalogAccountSettingBindingV1<T extends CatalogAcco
             case 'voiceLocalConversationBinding':
                 if (typeof argument === 'string') binding = bindings.voiceLocalConversationBinding(argument as Parameters<typeof bindings.voiceLocalConversationBinding>[0]);
                 break;
+            case 'voiceConversationsModeBinding': binding = bindings.voiceConversationsModeBinding; break;
+            case 'voiceAgentEffortBinding': binding = bindings.voiceAgentEffortBinding; break;
             case 'voiceGreetingBinding': binding = bindings.voiceGreetingBinding; break;
             case 'voiceExecutionMachineBinding': binding = bindings.voiceExecutionMachineBinding; break;
             case 'voiceAgentSelectionBinding': binding = bindings.voiceAgentSelectionBinding; break;
+            case 'voiceAgentConnectedServicesBinding': binding = bindings.voiceAgentConnectedServicesBinding; break;
             case 'voiceCustomAgentBinding': binding = bindings.voiceCustomAgentBinding; break;
             case 'voiceMemoryRestoreBinding': binding = bindings.voiceMemoryRestoreBinding; break;
             case 'voiceDiagnosticsCaptureBinding':

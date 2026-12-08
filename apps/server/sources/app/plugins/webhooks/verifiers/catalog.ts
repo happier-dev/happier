@@ -1,0 +1,364 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { readTelegramWebhookRouting } from '@happier-dev/plugins-channel-telegram/hosted';
+import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookSignedVerifierKindV1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { z } from 'zod';
+import { slackProviderInstallationIdV1 } from "../routingKind";
+
+export type { PluginWebhookSignedVerifierKindV1 };
+
+export type PluginWebhookStreamingSignatureVerifierV1 = Readonly<{
+    update(chunk: Uint8Array): void;
+    verify(signatureHeader: unknown): boolean;
+}>;
+
+type SignatureRequest = Readonly<{ headers: Readonly<Record<string, unknown>>; now: Date }>;
+
+export type VerifiedPluginWebhookSenderV1 =
+    | (Readonly<{ kind: 'telegramSenderAllowListV1' }> & NonNullable<ReturnType<typeof readTelegramWebhookRouting>>['sender'])
+    | Readonly<{ kind: 'slackSenderAllowListV1' | 'discordSenderAllowListV1' | 'emailSenderAllowListV1' | 'linearActorAllowListV1'; senderId: string }>;
+export type VerifiedWebhookBody =
+    | Readonly<{
+        providerDeliveryId: string;
+        installation?: VerifiedBodyInstallationV1;
+        sender?: VerifiedPluginWebhookSenderV1;
+        telegramStatusNoticeChatId?: string;
+    }>
+    | Readonly<{ challenge: string }>;
+
+export type VerifiedBodyInstallationV1 = Readonly<{
+    installationId: string;
+    uninstallOccurredAt?: Date;
+}>;
+
+/**
+ * One signed verifier kind: the provider headers the ingress owner reads and
+ * the streaming raw-body signature check. Header names are lowercase, as
+ * Fastify presents them.
+ */
+export type PluginWebhookSignedVerifierV1 = Readonly<{
+    kind: PluginWebhookSignedVerifierKindV1;
+    signatureHeader: string;
+    eventHeader?: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key" | "linear-event";
+    createVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1;
+}> & Readonly<{
+    deliveryIdHeader?: string;
+    readVerifiedBody?(rawBody: Uint8Array, now: Date): VerifiedWebhookBody | null;
+}>;
+
+/**
+ * HMAC-SHA256 over the exact raw body, compared in constant time against the
+ * hex digest captured by `signaturePattern`. A missing or malformed header is
+ * compared against zero bytes so every refusal does the same work.
+ */
+export function createHmacSha256HexSignatureVerifierV1(
+    secret: string,
+    signaturePattern: RegExp,
+): PluginWebhookStreamingSignatureVerifierV1 {
+    const hmac = createHmac("sha256", secret);
+    let finalized = false;
+    return {
+        update(chunk) {
+            if (finalized) throw new Error("Webhook signature verifier has already been finalized");
+            hmac.update(chunk);
+        },
+        verify(signatureHeader) {
+            if (finalized) return false;
+            finalized = true;
+            const expected = hmac.digest();
+            const match = typeof signatureHeader === "string" ? signaturePattern.exec(signatureHeader) : null;
+            const supplied = match ? Buffer.from(match[1]!, "hex") : Buffer.alloc(expected.byteLength);
+            return timingSafeEqual(expected, supplied) && match !== null;
+        },
+    };
+}
+
+const PREFIXED_SHA256_SIGNATURE_PATTERN = /^sha256=([0-9a-f]{64})$/u;
+// Sentry-Hook-Signature is the bare lowercase hex digest keyed by the
+// integration Client Secret (docs.sentry.io integration-platform webhooks).
+const SENTRY_SHA256_SIGNATURE_PATTERN = /^([0-9a-f]{64})$/u;
+
+/** Fixed-size digests avoid a length-dependent token comparison. */
+function createStaticTokenVerifierV1(secret: string): PluginWebhookStreamingSignatureVerifierV1 {
+    const expected = createHash('sha256').update(secret, 'utf8').digest();
+    let finalized = false;
+    return {
+        update() {
+            if (finalized) throw new Error('Webhook signature verifier has already been finalized');
+        },
+        verify(header) {
+            if (finalized) return false;
+            finalized = true;
+            const valid = typeof header === 'string' && header.length > 0 && !/[\r\n\0]/u.test(header);
+            const supplied = createHash('sha256').update(valid ? header : '', 'utf8').digest();
+            return timingSafeEqual(expected, supplied) && valid && secret.length > 0;
+        },
+    };
+}
+
+function parseVerifiedJson(rawBody: Uint8Array): unknown {
+    try {
+        return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBody));
+    } catch {
+        return null;
+    }
+}
+
+const SLACK_VERIFIED_BODY = z.discriminatedUnion('type', [
+    z.object({ type: z.literal('url_verification'), challenge: z.string().min(1) }),
+    z.object({
+        type: z.literal('event_callback'),
+        event_id: z.string().min(1),
+        team_id: z.string().regex(/^T[A-Z0-9]+$/u),
+        api_app_id: z.string().regex(/^A[A-Z0-9]+$/u),
+        event_time: z.number().optional(),
+        event: z.object({
+            type: z.enum(['message', 'app_mention', 'app_uninstalled']),
+            user: z.string().optional(),
+            bot_id: z.string().optional(),
+            subtype: z.string().optional(),
+        }),
+    }),
+]);
+
+const INBOUND_EMAIL_BODY = z.object({
+    type: z.literal('email.received'),
+    data: z.object({
+        message_id: z.string().min(1),
+        from: z.string().trim().min(1).optional(),
+        authentication: z.object({ spf: z.string().optional(), dkim: z.string().optional() }).nullish(),
+    }),
+});
+
+export const STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1 = 300;
+
+function readSignedTimestamp(
+    request: SignatureRequest | undefined,
+    header: string,
+    maxClockSkewSeconds = STANDARD_WEBHOOKS_TIMESTAMP_WINDOW_SECONDS_V1,
+): string | null {
+    const timestamp = request?.headers[header];
+    // Slack, Resend/Svix, and Standard Webhooks specify a five-minute replay window.
+    return request && typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp)
+        && Math.abs(Math.floor(request.now.getTime() / 1_000) - Number(timestamp)) <= maxClockSkewSeconds
+        ? timestamp : null;
+}
+
+function readUnboundedIntegerTimestamp(request: SignatureRequest | undefined, header: string): string | null {
+    const timestamp = request?.headers[header];
+    return typeof timestamp === 'string' && /^[0-9]+$/u.test(timestamp) ? timestamp : null;
+}
+
+function createSlackVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
+    const timestamp = readSignedTimestamp(request, 'x-slack-request-timestamp');
+    const verifier = createHmacSha256HexSignatureVerifierV1(secret, /^v0=([0-9a-f]{64})$/u);
+    verifier.update(Buffer.from(`v0:${timestamp}:`));
+    return { update: verifier.update, verify: (signature) => timestamp !== null && verifier.verify(signature) };
+}
+
+/**
+ * Canonical `whsec_` base64 key decoder shared by Standard Webhooks (`standard_webhooks_v1`),
+ * Resend/Svix (`inbound_email_webhook_v1`), and Polar billing webhooks.
+ */
+export function decodeStandardWebhookSigningKeyV1(
+    secret: string,
+    options?: Readonly<{ requirePrefix?: boolean }>,
+): Buffer | null {
+    const requirePrefix = options?.requirePrefix ?? true;
+    const encodedKey = requirePrefix
+        ? /^whsec_([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1]
+        : /^(?:whsec_)?([A-Za-z0-9+/]+={0,2})$/u.exec(secret)?.[1];
+    if (!encodedKey) return null;
+    const key = Buffer.from(encodedKey, 'base64');
+    return key.length > 0 && key.toString('base64').replace(/=+$/u, '') === encodedKey.replace(/=+$/u, '') ? key : null;
+}
+
+/**
+ * Canonical Standard Webhooks HMAC-SHA256 streaming verifier over
+ * `{id}.{timestamp}.{rawBody}` keyed by a `whsec_` base64 secret, matching any
+ * space-separated `v1,<base64>` signature in constant time.
+ */
+export function createStandardWebhooksHmacVerifierV1(params: Readonly<{
+    secret: string;
+    request?: SignatureRequest;
+    idHeader: string;
+    timestampHeader: string;
+    requirePrefix?: boolean;
+    enforceTimestampWindow?: boolean;
+    maxClockSkewSeconds?: number;
+}>): PluginWebhookStreamingSignatureVerifierV1 {
+    const timestamp = params.enforceTimestampWindow === false
+        ? readUnboundedIntegerTimestamp(params.request, params.timestampHeader)
+        : readSignedTimestamp(params.request, params.timestampHeader, params.maxClockSkewSeconds);
+    const id = params.request?.headers[params.idHeader];
+    const key = decodeStandardWebhookSigningKeyV1(params.secret, { requirePrefix: params.requirePrefix ?? true });
+    if (!timestamp || typeof id !== 'string' || id.length === 0 || !key) {
+        return { update() {}, verify: () => false };
+    }
+    const hmac = createHmac('sha256', key).update(`${id}.${timestamp}.`);
+    let finalized = false;
+    return {
+        update(chunk) {
+            if (finalized) throw new Error('Webhook signature verifier has already been finalized');
+            hmac.update(chunk);
+        },
+        verify(signatureHeader) {
+            if (finalized) return false;
+            finalized = true;
+            const expected = hmac.digest();
+            if (typeof signatureHeader !== 'string') return false;
+            return signatureHeader.split(' ').some((part) => {
+                const signature = /^v1,([A-Za-z0-9+/]{43}=)$/u.exec(part);
+                return signature !== null && timingSafeEqual(expected, Buffer.from(signature[1]!, 'base64'));
+            });
+        },
+    };
+}
+
+/** Resend signs the Svix message id, timestamp, and exact raw request bytes. */
+function createInboundEmailVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1 {
+    return createStandardWebhooksHmacVerifierV1({
+        secret,
+        request,
+        idHeader: 'svix-id',
+        timestampHeader: 'svix-timestamp',
+    });
+}
+
+export function readInboundEmailWebhookSigningKeyV1(secret: string): Buffer | null {
+    return decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true });
+}
+
+export function usesProviderWebhookSigningSecretV1(verifierKind: string): boolean {
+    return verifierKind === 'inbound_email_webhook_v1';
+}
+
+const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, PluginWebhookSignedVerifierV1>> = {
+    github_hmac_sha256_v1: {
+        kind: "github_hmac_sha256_v1",
+        signatureHeader: "x-hub-signature-256",
+        deliveryIdHeader: "x-github-delivery",
+        eventHeader: "x-github-event",
+        createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, PREFIXED_SHA256_SIGNATURE_PATTERN),
+    },
+    sentry_hmac_sha256_v1: {
+        kind: "sentry_hmac_sha256_v1",
+        signatureHeader: "sentry-hook-signature",
+        deliveryIdHeader: "request-id",
+        eventHeader: "sentry-hook-resource",
+        createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
+    },
+    linear_hmac_sha256_v1: {
+        kind: 'linear_hmac_sha256_v1',
+        signatureHeader: 'linear-signature',
+        deliveryIdHeader: 'linear-delivery',
+        eventHeader: 'linear-event',
+        createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
+        readVerifiedBody(rawBody, now) {
+            const parsed = z.object({
+                type: z.enum(['Issue', 'Comment']),
+                actor: z.object({ type: z.literal('user'), id: z.uuid() }),
+                webhookTimestamp: z.number(),
+            }).safeParse(parseVerifiedJson(rawBody));
+            if (!parsed.success || !Number.isSafeInteger(parsed.data.webhookTimestamp)
+                || Math.abs(now.getTime() - parsed.data.webhookTimestamp) > 60_000) return null;
+            return { providerDeliveryId: createHash('sha256').update(rawBody).digest('hex'),
+                sender: { kind: 'linearActorAllowListV1', senderId: parsed.data.actor.id } };
+        },
+    },
+    gitlab_token_v1: {
+        kind: 'gitlab_token_v1',
+        signatureHeader: 'x-gitlab-token',
+        deliveryIdHeader: 'x-gitlab-webhook-uuid',
+        eventHeader: 'x-gitlab-event',
+        createVerifier: createStaticTokenVerifierV1,
+    },
+    telegram_secret_token_v1: {
+        kind: 'telegram_secret_token_v1',
+        signatureHeader: 'x-telegram-bot-api-secret-token',
+        readVerifiedBody(rawBody) {
+            const update = parseVerifiedJson(rawBody);
+            if (typeof update !== 'object' || update === null || !('update_id' in update)) return null;
+            const id = update.update_id;
+            if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) return null;
+            const routing = readTelegramWebhookRouting(update);
+            return {
+                providerDeliveryId: String(id),
+                ...(routing ? { sender: { kind: 'telegramSenderAllowListV1', ...routing.sender } } : {}),
+                ...(routing?.statusNoticeChatId ? { telegramStatusNoticeChatId: routing.statusNoticeChatId } : {}),
+            };
+        },
+        createVerifier: createStaticTokenVerifierV1,
+    },
+    slack_events_hmac_v1: {
+        kind: 'slack_events_hmac_v1',
+        signatureHeader: 'x-slack-signature',
+        createVerifier: createSlackVerifier,
+        readVerifiedBody(rawBody) {
+            const parsed = SLACK_VERIFIED_BODY.safeParse(parseVerifiedJson(rawBody));
+            if (!parsed.success) return null;
+            const body = parsed.data;
+            if (body.type === 'url_verification') return { challenge: body.challenge };
+            const providerDeliveryId = body.event_id;
+            const installationId = slackProviderInstallationIdV1(body.team_id, body.api_app_id);
+            const event = body.event;
+            if (event.type !== 'app_uninstalled') {
+                const senderId = event.bot_id === undefined && event.subtype !== 'bot_message' ? event.user : undefined;
+                return { providerDeliveryId, installation: { installationId },
+                    ...(senderId ? { sender: { kind: 'slackSenderAllowListV1', senderId } } : {}) };
+            }
+            if (body.event_time === undefined || !Number.isSafeInteger(body.event_time)) return null;
+            const uninstallOccurredAt = new Date(body.event_time * 1000);
+            if (!Number.isFinite(uninstallOccurredAt.getTime())) return null;
+            return { providerDeliveryId, installation: { installationId, uninstallOccurredAt } };
+        },
+    },
+    inbound_email_webhook_v1: {
+        kind: 'inbound_email_webhook_v1',
+        signatureHeader: 'svix-signature',
+        createVerifier: createInboundEmailVerifier,
+        readVerifiedBody(rawBody) {
+            const parsed = INBOUND_EMAIL_BODY.safeParse(parseVerifiedJson(rawBody));
+            if (!parsed.success) return null;
+            const { message_id, from, authentication } = parsed.data.data;
+            if (authentication?.spf === 'fail' || authentication?.dkim === 'fail') return null;
+            // Resend attests receipt. The daemon still checks mailbox and sender authentication before starting an Automation.
+            // Hash Message-ID so address syntax does not escape into delivery metadata.
+            return {
+                providerDeliveryId: createHash('sha256').update(message_id).digest('hex'),
+                ...(from ? { sender: { kind: 'emailSenderAllowListV1', senderId: from } } : {}),
+            };
+        },
+    },
+    bitbucket_hmac_sha256_v1: {
+        kind: 'bitbucket_hmac_sha256_v1',
+        signatureHeader: 'x-hub-signature',
+        deliveryIdHeader: 'x-request-uuid',
+        eventHeader: 'x-event-key',
+        createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, PREFIXED_SHA256_SIGNATURE_PATTERN),
+    },
+    standard_webhooks_v1: {
+        kind: 'standard_webhooks_v1',
+        signatureHeader: 'webhook-signature',
+        deliveryIdHeader: 'webhook-id',
+        createVerifier: (secret, request) => createStandardWebhooksHmacVerifierV1({
+            secret,
+            request,
+            idHeader: 'webhook-id',
+            timestampHeader: 'webhook-timestamp',
+        }),
+    },
+};
+
+export function isPluginWebhookSignedVerifierKindV1(kind: string): kind is PluginWebhookSignedVerifierKindV1 {
+    return Object.hasOwn(SIGNED_VERIFIERS_V1, kind);
+}
+
+export function isPluginWebhookRouteVerifierKindV1(kind: string): kind is PluginWebhookVerifierV1['kind'] {
+    return kind === 'capabilityUrl_v1' || kind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1
+        || isPluginWebhookSignedVerifierKindV1(kind);
+}
+
+/** Sole lookup for signed verifier kinds; capability URLs and unknown kinds have none. */
+export function readPluginWebhookSignedVerifierV1(kind: string): PluginWebhookSignedVerifierV1 | null {
+    return isPluginWebhookSignedVerifierKindV1(kind) ? SIGNED_VERIFIERS_V1[kind] : null;
+}

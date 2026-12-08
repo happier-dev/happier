@@ -1,22 +1,33 @@
 ---
 title: CodeRabbit (experimental)
-description: Configure the CodeRabbit review CLI in Happier, including install and API-key authentication.
+description: Run scoped CodeRabbit reviews and understand completion, findings, and recovery.
 ---
 
-**CodeRabbit** is a review CLI rather than a general coding agent. Happier runs
-it the same way it runs any local CLI-backed Agent, but it offers no model
-choice and no session resume, because the tool has neither.
+Use **CodeRabbit** to review changes in a Git worktree and receive findings in
+Happier. Each round is a single run; use **New round** to check updated changes
+with the same reviewers.
+
+The structured agent-mode integration described here is part of Happier 0.3
+development. It requires a CodeRabbit CLI with the current
+[agent output contract](https://docs.coderabbit.ai/cli/agent-mode).
 
 ## Requirements
 
 - CodeRabbit CLI installed locally
 - `coderabbit` available on `PATH`, or `HAPPIER_CODERABBIT_PATH` set to its absolute path
-- `CODERABBIT_API_KEY` in the environment the agent runs in
+- A CodeRabbit account connected to Happier, or an explicitly selected native login on the machine running the review
 
 ## Install CodeRabbit
 
-Happier does not bundle an install recipe for CodeRabbit. Install it with
-whatever method the vendor documents, then confirm Happier can see it:
+Happier can run CodeRabbit's vendor install recipe on Linux, macOS and Windows:
+
+```bash
+happier agents install coderabbit
+```
+
+The install leaves login to the authentication step below. To install manually,
+follow [CodeRabbit's instructions](https://docs.coderabbit.ai/cli), then confirm
+Happier can see it:
 
 ```bash
 coderabbit --version
@@ -24,10 +35,31 @@ coderabbit --version
 
 ## Authentication
 
-CodeRabbit has no login flow for Happier to launch. Happier reports it as
-signed in when `CODERABBIT_API_KEY` is present in the environment the agent
-runs in — nothing else is checked, and Happier cannot verify the key is valid,
-only that it is set.
+In 0.3 development, connect a CodeRabbit account with **Browser sign-in on this
+Machine**. CodeRabbit opens its own browser login on the selected machine.
+Complete that login there; Happier keeps its authentication file in a private
+managed home and uses that home for reviews with the selected account.
+
+This flow uses CodeRabbit's native browser authorization. A remote machine needs
+a usable browser login there. If login expires, reconnect the account before
+starting another review. Happier does not substitute the machine's login when
+a selected account fails.
+
+CodeRabbit also documents Agentic API keys, but Happier's connected-account
+integration currently supports browser login only. Setting
+`CODERABBIT_API_KEY` has not been established as a supported review transport.
+
+For an explicitly selected machine login, follow the vendor's
+[authentication instructions](https://docs.coderabbit.ai/cli/reference#auth)
+and check its status directly when troubleshooting:
+
+```bash
+coderabbit auth status
+```
+
+Account details printed by that command are private; avoid copying them into
+shared review comments or logs. An expired login can still cause a run to fail
+after the machine was shown as ready. Sign in again, then start another review.
 
 ## What Happier can drive
 
@@ -35,17 +67,40 @@ only that it is set.
 - **Resume**, **handoff**, **listing** and **forking** are not supported.
 - **Session modes** are not exposed to Happier.
 
-This is expected for a review CLI: a run reviews what you point it at and ends.
+Happier invokes CodeRabbit's structured agent mode and retains finding locations,
+severity, comments, and fix instructions. A successful review with zero findings
+is complete. Findings from an incomplete review remain visible with incomplete
+coverage; receiving findings alone does not establish that the review finished.
+
+If a selected severity gate blocks, the findings still come from a completed
+analysis. A reused result is identified as reused rather than a new analysis.
 
 CodeRabbit reviews the selected Git worktree change scope. Its current
 [CLI review options](https://docs.coderabbit.ai/cli/reference) do not include an
 exact-file selector. For a path-scoped review, Happier omits CodeRabbit from the
 available choices; choose another review Agent or use a worktree scope instead.
+In 0.3 development, a captured comparison can run when it describes the live
+checkout: a whole working-tree review at the same HEAD, or a committed review
+whose head is the current HEAD and whose captured base is passed to CodeRabbit.
+Happier checks this before launching the native review. Other comparisons,
+including partial working-tree scopes, return an unsupported-scope reason;
+choose another review Agent for those scopes.
 
 ## Troubleshooting
 
-### Status shows signed out with a key set
+### CodeRabbit reports a rate limit
 
-Happier reads the environment of the process the agent runs in. If the key is
-exported in your shell but the daemon was started at login, the daemon does not
-see it. Set it where the service runs, then use **Check now**.
+Wait for the time CodeRabbit reports, then retry the review. Happier does not
+automatically retry or split the selected scope. If CodeRabbit rejects a scope
+with too many files, choose a narrower scope using its reported guidance.
+
+### Browser login cannot open on the selected machine
+
+Complete sign-in with a browser available on that machine, then reconnect the
+CodeRabbit account. A browser signed in on a different device does not complete
+the native machine's callback automatically.
+
+## Related
+
+- [Agents](/agents)
+- [CodeRabbit command reference](https://docs.coderabbit.ai/cli/reference)

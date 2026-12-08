@@ -13,6 +13,7 @@ import type {
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
+import type { SessionActionOperationResult } from '@/components/sessions/actions/sessionActionTypes';
 import { isAcceptedPendingSessionStop } from '@/components/sessions/sessionStopArchiveFlow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -22,12 +23,18 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type {
   MachineStorageApplyItem,
+  MachineStorageFailure,
   MachineStorageResult,
 } from '@/sync/domains/machines/storage/machineRpc';
 import { t } from '@/text';
@@ -53,6 +60,7 @@ import {
 } from './storageReviewModel';
 import { StorageVolumeRow } from './StorageVolumes';
 import {
+  describeStorageFailure,
   selectStorageHeadlineVolume,
   storageVolumeName,
   type StorageSummary,
@@ -91,11 +99,11 @@ type ReviewProps = CustomModalInjectedProps & StorageReviewSheetInput;
 async function stopStorageHolders(
   serverId: string,
   sessionIds: readonly string[],
-): Promise<'stopped' | 'failed' | 'approval'> {
+): Promise<'stopped' | 'approval' | SessionActionOperationResult> {
   for (const sessionId of sessionIds) {
     const result = await executeSessionLifecycleAction('session.stop', sessionId, { serverId, stopIntent: 'lifecycle_control' });
     if (result.success || isAcceptedPendingSessionStop(result) || result.code === 'session_stop_not_found') continue;
-    return ActionApprovalRequestCreatedResultSchema.safeParse(result.details).success ? 'approval' : 'failed';
+    return ActionApprovalRequestCreatedResultSchema.safeParse(result.details).success ? 'approval' : result;
   }
   return 'stopped';
 }
@@ -123,13 +131,13 @@ function StorageReviewBody(props: ReviewProps) {
   const phone = useDeviceType() === 'phone';
   const { check, onChecking, refs, onClose } = props;
   const [review, setReview] = React.useState<StorageReview | null>(null);
-  const [failed, setFailed] = React.useState(false);
+  const [failure, setFailure] = React.useState<MachineStorageFailure | null>(null);
   const [selected, setSelected] = React.useState<ReadonlySet<string>>(
     new Set(),
   );
   const [mode, setMode] = React.useState<StorageReviewMode>('trash');
   const [applying, setApplying] = React.useState(false);
-  const [applyFailed, setApplyFailed] = React.useState<null | 'failed' | 'approval' | 'stopFailed'>(null);
+  const [applyFailed, setApplyFailed] = React.useState<MachineStorageFailure | SessionActionOperationResult | 'approval' | null>(null);
   // The sheet hugs its content, then keeps the tallest height it reached while open (a re-check never shrinks it).
   const [heldHeight, setHeldHeight] = React.useState(0);
   const holdHeight = React.useCallback((event: LayoutChangeEvent) => {
@@ -137,7 +145,7 @@ function StorageReviewBody(props: ReviewProps) {
     setHeldHeight((held) => (height > held ? height : held));
   }, []);
   const load = React.useCallback(() => {
-    setFailed(false);
+    setFailure(null);
     onChecking({
       count: refs.length,
       freesBytes: props.summary.pile.freesBytes,
@@ -145,7 +153,7 @@ function StorageReviewBody(props: ReviewProps) {
     void check([...refs]).then((result) => {
       onChecking(null);
       if (!result.ok) {
-        setFailed(true);
+        setFailure(result);
         return;
       }
       const model = buildStorageReview(result.value, props.summary.volumes);
@@ -190,7 +198,7 @@ function StorageReviewBody(props: ReviewProps) {
       const stopped = await stopStorageHolders(props.serverId, plan.holders);
       if (stopped !== 'stopped') {
         setApplying(false);
-        setApplyFailed(stopped === 'approval' ? 'approval' : 'stopFailed');
+        setApplyFailed(stopped);
         return;
       }
       // Stopping changes the reviewed holder facts. Show the fresh review for
@@ -198,7 +206,7 @@ function StorageReviewBody(props: ReviewProps) {
       const refreshed = await check([...refs]);
       setApplying(false);
       if (!refreshed.ok) {
-        setApplyFailed('failed');
+        setApplyFailed(refreshed);
         return;
       }
       const nextReview = buildStorageReview(refreshed.value, props.summary.volumes);
@@ -209,7 +217,7 @@ function StorageReviewBody(props: ReviewProps) {
     const result = await props.apply(mode, plan.items);
     setApplying(false);
     if (result.ok) onClose();
-    else if (result.reason !== 'declined') setApplyFailed(result.reason === 'approval_requested' ? 'approval' : 'failed');
+    else if (result.reason !== 'declined') setApplyFailed(result);
   };
   const amount = (bytes: number) => formatMachineBytes(bytes, 'storage');
   const days = props.trashEmptyAfterDays;
@@ -217,13 +225,28 @@ function StorageReviewBody(props: ReviewProps) {
   const allRebuild =
     !!review && review.going.every((row) => row.verdict === 'safe');
 
+  const onRun = useEventCallback(() => {
+    void run();
+  });
+  const hasReview = review !== null;
+  const freesBytes = plan?.freesBytes ?? 0;
+  const planCount = plan?.count ?? 0;
+  const holdersCount = plan?.holders.length ?? 0;
+  const confirmDisabled = !plan || planCount === 0 || applying;
+  const confirmTitle = applying
+    ? t('machineStorage.review.applying', { count: planCount })
+    : holdersCount > 0
+      ? t('machineStorage.review.stopAndRemove', { count: holdersCount })
+      : mode === 'trash'
+        ? t('machineStorage.review.moveToTrash', { count: planCount })
+        : t('machineStorage.review.deleteForGood', { count: planCount });
   // The total and the apply stay pinned in the card's footer while the list scrolls (lab `rs` R).
-  const footer = review ? (
+  const footer = React.useMemo(() => hasReview ? (
     <View style={styles.footer}>
       {phone ? null : (
         <Text style={[styles.sum, styles.grow]}>
           {`${t('machineStorage.review.frees')} `}
-          <Text style={styles.sumStrong}>{amount(plan?.freesBytes ?? 0)}</Text>
+          <Text style={styles.sumStrong}>{amount(freesBytes)}</Text>
         </Text>
       )}
       <RoundButton
@@ -240,35 +263,20 @@ function StorageReviewBody(props: ReviewProps) {
         display={mode === 'delete' ? 'destructive' : 'default'}
         titleNumberOfLines="complete"
         loading={applying}
-        disabled={!plan || plan.count === 0 || applying}
-        title={
-          applying
-            ? t('machineStorage.review.applying', { count: plan?.count ?? 0 })
-            : plan && plan.holders.length > 0
-              ? t('machineStorage.review.stopAndRemove', { count: plan.holders.length })
-              : mode === 'trash'
-              ? t('machineStorage.review.moveToTrash', {
-                  count: plan?.count ?? 0,
-                })
-              : t('machineStorage.review.deleteForGood', {
-                  count: plan?.count ?? 0,
-                })
-        }
-        onPress={() => {
-          void run();
-        }}
+        disabled={confirmDisabled}
+        title={confirmTitle}
+        onPress={onRun}
       />
     </View>
-  ) : null;
+  ) : null, [hasReview, styles.footer, styles.sum, styles.grow, styles.sumStrong, phone, freesBytes, onClose, mode, applying, confirmDisabled, confirmTitle, onRun]);
   const { setChrome } = props;
   // One count story: once the check keeps some where they are, the title counts what goes out of what was
   // checked, as the Going and Staying sections and the action do.
   const title = review && review.staying.length > 0
     ? t('machineStorage.review.titleGoing', { going: review.going.length, checked: review.going.length + review.staying.length })
     : undefined;
-  React.useEffect(() => {
-    setChrome?.({ kind: 'card', footer, ...(title ? { title } : {}) });
-  });
+  const chrome = React.useMemo(() => ({ kind: 'card' as const, footer, ...(title ? { title } : {}) }), [footer, title]);
+  useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   if (!review) {
@@ -277,18 +285,14 @@ function StorageReviewBody(props: ReviewProps) {
         <Text style={styles.paragraph}>
           {t('machineStorage.review.subtitle', { machine: props.machineName })}
         </Text>
-        {failed ? (
-          <View style={styles.footer}>
-            <Text style={[styles.note, styles.grow]}>
-              {t('machineStorage.review.checkFailed')}
-            </Text>
-            <RoundButton
-              size="normal"
-              display="secondary"
-              title={t('machineStorage.tryAgain')}
-              onPress={load}
-            />
-          </View>
+        {failure ? (
+          <SurfaceStateCard
+            kind="error"
+            size="line"
+            title={t('machineStorage.review.checkFailed')}
+            {...describeStorageFailure(failure, { closedCopyOnly: true })}
+            action={{ label: t('machineStorage.tryAgain'), onPress: load }}
+          />
         ) : (
           <View
             style={styles.checking}
@@ -445,11 +449,25 @@ function StorageReviewBody(props: ReviewProps) {
           }
         />
       </ItemGroup>
-      {applyFailed ? (
+      {applyFailed && typeof applyFailed !== 'string' && 'success' in applyFailed ? (
+        <SurfaceStateCard
+          kind="error"
+          size="line"
+          title={resolveMachineAvailabilityReasonCopy(applyFailed.code)
+            ?? resolveActionExecutionErrorMessage(applyFailed,
+              t('machineStorage.review.stopFailed', { count: plan?.holders.length ?? 1 }), { closedCodesOnly: true })}
+          diagnosticCode={applyFailed.code}
+        />
+      ) : applyFailed && typeof applyFailed !== 'string' && applyFailed.reason !== 'approval_requested' ? (
+        <SurfaceStateCard
+          kind="error"
+          size="line"
+          title={t('machineStorage.review.applyFailed')}
+          {...describeStorageFailure(applyFailed, { closedCopyOnly: true })}
+        />
+      ) : applyFailed ? (
         <Text style={styles.warning}>
-          {applyFailed === 'stopFailed'
-            ? t('machineStorage.review.stopFailed', { count: plan?.holders.length ?? 1 })
-            : t(applyFailed === 'approval' ? 'machineStorage.review.approvalRequested' : 'machineStorage.review.applyFailed')}
+          {t('machineStorage.review.approvalRequested')}
         </Text>
       ) : null}
       {/* Without card chrome (an embedding host), the footer ends the body. */}

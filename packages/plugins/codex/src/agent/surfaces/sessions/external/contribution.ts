@@ -13,10 +13,16 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { canonicalizePath } from '@happier-dev/plugin-sdk/fs';
-import { getAgentExternalSessionsInvocationFailure } from '@happier-dev/plugin-sdk/sessions/external';
+import {
+  createExternalSessionCandidateArrayByteCounter,
+  getAgentExternalSessionsInvocationFailure,
+} from '@happier-dev/plugin-sdk/sessions/external';
 import { CODEX_NATIVE_ACCOUNTING_SOURCE, readCodexNativeAccounting } from '../../../usage/nativeAccounting.js';
-import { CodexNativeProxyUnavailableError } from './nativeProxy.js';
 import { hydrateCodexCandidateMetadata } from './candidateMetadata.js';
+import { readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
+import { findCodexRolloutFileById } from '../../../rollout/discovery/sessionFileSearch.js';
+import { classifyCodexSessionThread } from '../../../rollout/discovery/sessionThread.js';
+import { resolveCodexMaterializedSessionsRoot } from '../../../auth/services/home/sync/sessionFiles.js';
 
 import {
   canonicalizeCodexHomePath,
@@ -40,10 +46,15 @@ import {
   validateCodexExternalSessionsSourcePolicy,
 } from './sourceValidation.js';
 import {
+  describeCodexLocalHistoryLogs,
+  findCodexLocalHistoryCandidates,
+  listCodexLocalHistoryCandidates,
+  resolveCodexLocalHistoryRoots,
+} from './localHistory.js';
+import {
   pageCodexExternalSessionTranscript,
   readAfterCodexExternalSessionTranscript,
   CodexExternalTranscriptSourceUnavailableError,
-  CodexExternalTranscriptReadError,
 } from './transcriptSource.js';
 import {
   isCodexExternalSessionLinkDataValue,
@@ -78,13 +89,11 @@ function logTranscriptReadFailure(request: AgentExternalSessionsInvocation & Rea
   const record = error && typeof error === 'object' ? error as Record<string, unknown> : null;
   const code = typeof record?.code === 'string' && /^[A-Z][A-Z0-9_]+$/.test(record.code) ? record.code : undefined;
   const errno = typeof record?.errno === 'number' && Number.isSafeInteger(record.errno) ? record.errno : undefined;
-  const location = error instanceof CodexExternalTranscriptReadError ? error : null;
   request.logger?.debug('[codex] Native transcript read failed', {
     exceptionClass: error instanceof TypeError ? 'TypeError' : error instanceof RangeError ? 'RangeError'
       : error instanceof SyntaxError ? 'SyntaxError' : error instanceof Error ? 'Error' : 'Unknown',
     ...(code ? { code } : {}), ...(errno === undefined ? {} : { errno }),
-    phase: location?.phase ?? phase, sourceItemId: request.remoteSessionId,
-    byteOffset: location?.byteOffset ?? null, ...(location ? { fileBasename: location.fileBasename } : {}),
+    phase, sourceItemId: request.remoteSessionId,
   });
 }
 
@@ -256,6 +265,7 @@ function buildIdentityLinkData(params: Readonly<{
   source: AgentExternalSessionSource;
   runtimeDescriptor?: CodexExternalSessionLinkIdentity['runtimeDescriptor'];
   codexBackendMode?: string | null;
+  nativeAgentNickname?: string | null;
 }>): AgentExternalSessionLinkData {
   return {
     source: params.source,
@@ -263,6 +273,7 @@ function buildIdentityLinkData(params: Readonly<{
       ? { runtimeDescriptorV1: params.runtimeDescriptor }
       : {}),
     ...(params.codexBackendMode ? { codexBackendMode: params.codexBackendMode } : {}),
+    ...(params.nativeAgentNickname ? { nativeAgentNickname: params.nativeAgentNickname } : {}),
   };
 }
 
@@ -311,6 +322,22 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
       invocation: request,
     });
     if (!mediaReadRoots.ok) return mediaReadRoots;
+    let nativeAgentNickname: string | null = null;
+    const codexHome = mediaReadRoots.value[0];
+    if (codexHome) {
+      for (const sessionsRoot of [resolveCodexMaterializedSessionsRoot(codexHome), join(codexHome, 'archived_sessions')]) {
+        const path = await findCodexRolloutFileById({ sessionsRoot, vendorResumeId: identity.remoteSessionId, includeCompressed: false });
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        if (!path) continue;
+        const metadata = await readCodexSessionMetaFromRollout(path, request);
+        if (readExactCodexProviderSessionId(metadata?.id ?? metadata?.session_id) !== identity.remoteSessionId) continue;
+        if (classifyCodexSessionThread(metadata)?.kind === 'subagent' && typeof metadata?.agent_nickname === 'string') {
+          nativeAgentNickname = metadata.agent_nickname.trim() || null;
+        }
+        break;
+      }
+    }
     return bounded({
       source,
       remoteSessionId: identity.remoteSessionId,
@@ -319,11 +346,61 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
         source,
         runtimeDescriptor: identity.runtimeDescriptor,
         codexBackendMode: identityBackendMode,
+        nativeAgentNickname,
       }),
     }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
   };
 
   return Object.freeze({
+    localHistory: {
+      storage: 'files' as const,
+      async resolveRoots(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        try {
+          const roots = await resolveCodexLocalHistoryRoots({ ...request, env, source: validation.value.codexSource });
+          return bounded({ roots }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          throw error;
+        }
+      },
+      async findCandidates(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        try {
+          const candidates = await findCodexLocalHistoryCandidates({ ...request, env, source: validation.value.codexSource });
+          return bounded({ candidates }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          throw error;
+        }
+      },
+      async describeLogs(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        try {
+          const logs = await describeCodexLocalHistoryLogs({ ...request, env, source: validation.value.codexSource });
+          if (!logs) return failed('invalid_request', 'Codex local history paths do not match the requested session.');
+          return bounded({ logs }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          throw error;
+        }
+      },
+    },
     readAccounting(request) {
       const stopped = getAgentExternalSessionsInvocationFailure(request);
       if (stopped) return stopped;
@@ -399,6 +476,16 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
       const validation = validateSource({ source: request.source, env });
       if (!validation.ok) return validation;
       try {
+        if (request.logFacts) {
+          const page = await listCodexLocalHistoryCandidates({
+            ...request, source: validation.value.codexSource, env, limit: request.maxItems,
+          });
+          return bounded(page, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        }
+        const countCandidateBytes = createExternalSessionCandidateArrayByteCounter(
+          (candidate: Parameters<typeof projectCodexExternalSessionCandidateToAgent>[0]) =>
+            serializedByteLength(projectCodexExternalSessionCandidateToAgent(candidate)),
+        );
         const listed = await listCodexSessionCandidates({
           logger: request.logger,
           source: validation.value.codexSource,
@@ -412,17 +499,22 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
           includeThreads: request.includeThreads,
           updatedAfterMs: request.updatedAfterMs,
           includeTitles: request.includeTitles,
+          readCandidateIndexState: request.readCandidateIndexState,
           signal: request.signal,
           deadlineAtMs: request.deadlineAtMs,
           scanDeadlineAtMs: request.scanDeadlineAtMs,
           exec: request.exec,
           resultBudget: {
+            fitsAppend(candidates, proposed, nextCursor) {
+              if (request.maxSerializedBytes === undefined) return true;
+              const envelopeBytes = serializedByteLength(ok({ candidates: [], nextCursor }));
+              return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+            },
             fits(page) {
               return fitsResult(ok({
                 candidates: page.candidates.map(projectCodexExternalSessionCandidateToAgent),
                 nextCursor: page.nextCursor,
                 ...(page.searchIncomplete !== undefined ? { searchIncomplete: page.searchIncomplete } : {}),
-                ...(page.preparation !== undefined ? { preparation: page.preparation } : {}),
                 ...(page.contentCoverage !== undefined ? { contentCoverage: page.contentCoverage } : {}),
               }), request.maxSerializedBytes);
             },
@@ -434,13 +526,12 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
           candidates: listed.candidates.map(projectCodexExternalSessionCandidateToAgent),
           nextCursor: listed.nextCursor,
           ...(listed.searchIncomplete !== undefined ? { searchIncomplete: listed.searchIncomplete } : {}),
-          ...(listed.preparation !== undefined ? { preparation: listed.preparation } : {}),
           ...(listed.contentCoverage !== undefined ? { contentCoverage: listed.contentCoverage } : {}),
         }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
       } catch (error) {
         const after = getAgentExternalSessionsInvocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof CodexExternalSessionCandidateSourceChangedError) {
           return failed('source_invalid', error.message);
         }
@@ -487,6 +578,7 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
           source: validation.value.codexSource,
           env,
           remoteSessionId: request.remoteSessionId,
+          ...(request.sourceItemId === undefined ? {} : { sourceItemId: request.sourceItemId }),
           direction: request.direction,
           cursor: request.cursor,
           maxBytes,
@@ -497,9 +589,8 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = getAgentExternalSessionsInvocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof CodexExternalTranscriptSourceUnavailableError) return failed('candidate_not_found', 'Codex transcript source is no longer available.', false);
-        if (error instanceof CodexNativeProxyUnavailableError) return failed('agent_unavailable', error.message, true);
         logTranscriptReadFailure(request, error, 'pageTranscript');
         return failed(
           'agent_error',
@@ -535,8 +626,7 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = getAgentExternalSessionsInvocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
-        if (error instanceof CodexNativeProxyUnavailableError) return failed('agent_unavailable', error.message, true);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         logTranscriptReadFailure(request, error, 'readAfterTranscript');
         return ok({ outcome: 'read_failed' });
       }

@@ -3,6 +3,43 @@ import { describe, expect, it, vi } from 'vitest';
 import { createProviderRedactionLease } from './redaction';
 
 describe('provider redaction lease', () => {
+  it('reports original byte spans for masking before stream projections change their length', () => {
+    const lease = createProviderRedactionLease({ values: ['sëcret', 'sëcret-value'] });
+    const spans: { byteLength: number; redacted: boolean }[] = [];
+    const stream = lease.createStreamingSanitizer((byteLength: number, redacted: boolean) => {
+      spans.push({ byteLength, redacted });
+    });
+    const safe = Buffer.from('ok 猫 ');
+    expect(Buffer.from(stream.pushBytes(Buffer.concat([safe, Buffer.from('së')])))).toEqual(safe);
+    expect(spans).toEqual([{ byteLength: safe.byteLength, redacted: false }]);
+    expect(stream.push('cret')).toBe('');
+    expect(stream.flush()).toBe('[REDACTED]');
+    expect(spans).toEqual([{ byteLength: safe.byteLength, redacted: false },
+      { byteLength: Buffer.byteLength('sëcret'), redacted: true }]);
+    lease.close();
+  });
+
+  it('delivers safe bytes immediately while retaining only a possible split secret', () => {
+    const lease = createProviderRedactionLease({ values: ['selected-vercel-token'] });
+    const stream = lease.createStreamingSanitizer();
+    const frame = new TextEncoder().encode('{"message":"ready"}\n');
+
+    expect(stream.pushBytes(frame)).toEqual(frame);
+    expect(lease.isActive()).toBe(true);
+    expect(stream.push('selected-vercel-')).toBe('');
+    expect(stream.push('token\n')).toBe('[REDACTED]\n');
+    expect(stream.flush()).toBe('');
+    lease.close();
+  });
+
+  it('retains an ambiguous shorter secret until a longer overlapping secret is decided', () => {
+    const stream = createProviderRedactionLease({ values: ['sëcret', 'sëcret-value'] }).createStreamingSanitizer();
+
+    expect(stream.push('before sëcret')).toBe('before ');
+    expect(stream.push('-value after')).toBe('[REDACTED] after');
+    expect(stream.flush()).toBe('');
+  });
+
   it('redacts every exact registered value and drops them on idempotent cleanup', () => {
     const onClose = vi.fn();
     const lease = createProviderRedactionLease({
@@ -10,11 +47,13 @@ describe('provider redaction lease', () => {
       onClose,
     });
 
+    expect(lease.isActive()).toBe(true);
     expect(lease.redact('failed with Bearer raw-secret and supplement')).toBe('failed with [REDACTED] and [REDACTED]');
     lease.add(['late-value']);
     expect(lease.redact('late-value')).toBe('[REDACTED]');
     lease.close();
     lease.close();
+    expect(lease.isActive()).toBe(false);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(lease.redact('raw-secret')).toBe('raw-secret');
   });

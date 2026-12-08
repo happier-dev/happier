@@ -5,7 +5,6 @@ import type {
     TeamInvitationRowV1,
     TeamInvitationEmailDeliveryAvailabilityV1,
 } from '@happier-dev/protocol/teams';
-import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -16,9 +15,9 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
-import { VirtualizedList } from '@/components/ui/lists/virtualized';
-import { usePageListBottomPadding } from '@/components/ui/lists/pageListBottomPadding';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
@@ -34,7 +33,7 @@ import { TeamSection } from '../TeamSection';
 import { teamPageHeaderMeta, type TeamSectionContext } from '../teamSectionContext';
 import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
-import { presentHomeInvitePeople } from '@/components/settings/home/governance/HomeInvitePeopleDialog';
+import { presentHomeInvitePeople, teamInvitePeopleAction } from '@/components/settings/home/governance/HomeInvitePeopleDialog';
 import { TeamLinkDelivery } from '../TeamLinkDelivery';
 import { partitionTeamInvitations, resolveTeamInvitationPresentation } from './teamInvitationPresentation';
 
@@ -94,6 +93,7 @@ const InvitationRow = React.memo(function InvitationRow(props: Readonly<{
         detail={presentation.finishedAt === null ? undefined : date(presentation.finishedAt)}
         subtitleLeading={waiting && presentation.emailUndelivered ? <StatusDot size={6} color={theme.colors.state.warning.foreground} /> : undefined}
         accessoryLayout={sendAgain ? 'adaptive' : undefined}
+        rightElementOutsidePressable={sendAgain}
         rightElement={sendAgain ? <RoundButton
             testID={`team-invitations-send-again:${row.id}`}
             size="small"
@@ -113,10 +113,8 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
     context: TeamSectionContext;
     header?: React.ReactNode;
 }>) {
-    const { theme } = useUnistyles();
-    const readFailureAction = useTeamReadFailureAction();
-    const bottomPadding = usePageListBottomPadding();
     const { context } = props;
+    const readFailureAction = useTeamReadFailureAction(context.address);
     const [busy, setBusy] = React.useState(false);
     const [notice, setNotice] = React.useState<string | null>(null);
     /**
@@ -148,9 +146,9 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         void invitations.reload();
     }, [invitations.reload]));
 
-    const publishNotice = React.useCallback((message: string) => {
+    const publishNotice = React.useCallback((message: string | null) => {
         setNotice(message);
-        announceAccessibilityMessage(message);
+        if (message !== null) announceAccessibilityMessage(message);
     }, []);
 
     /**
@@ -173,17 +171,18 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
     /** Presents the replacement this exact live invocation answered with. */
     const settleReissue = React.useCallback((value: TeamInvitationReissueResultV1) => {
         reissueRequestIdentity.current = null;
-        // `null` means the bearer went only to the mail boundary — not a failure.
         setFreshJoinUrl(value.joinUrl);
-        if (value.joinUrl === null) {
+        if (value.joinUrl !== null) {
+            announceAccessibilityMessage(t('teams.invitations.reissueNotice'));
+        } else if (value.replacement.recipientEmailMask === null) {
+            publishNotice(t('teams.invitations.linkUnavailableRow'));
+        } else {
             const delivery = value.replacement.lastEmailDelivery;
             publishNotice(delivery?.status === 'sent'
                 ? t('teams.invitations.deliverySent')
                 : delivery?.status === 'failed'
                     ? t('teams.invitations.deliveryFailed')
                     : t('teams.invitations.deliveryUnknown'));
-        } else {
-            announceAccessibilityMessage(t('teams.invitations.reissueNotice'));
         }
         void invitations.reload();
     }, [invitations.reload, publishNotice]);
@@ -228,6 +227,11 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         addGroup('finished', finished);
         return segments;
     }, [invitations.rows, now]);
+
+    const settleRevoke = React.useCallback((row: TeamInvitationRowV1) => {
+        announceAccessibilityMessage(resolveTeamInvitationPresentation(row, Date.now()).stateLabel);
+        void invitations.reload();
+    }, [invitations.reload]);
 
     /** Runs one row's action: the chooser a press opens, or the retry "Send again" asks for directly. */
     const act = React.useCallback<InvitationRowAction>(async (target, preset) => {
@@ -276,16 +280,9 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                         scope: context.scope,
                         address: context.address,
                         invitationId: target.id,
-                        // An approved revocation is the
-                        // same revocation, so it is
-                        // announced and re-read here
-                        // rather than left unmentioned.
-                        onApprovalSucceeded: () => {
-                            announceAccessibilityMessage(t('teams.invitations.stateRevoked'));
-                            void invitations.reload();
-                        },
-                        onApprovalFailed: () =>
-                            publishNotice(t('teams.errors.generic')),
+                        onApprovalSucceeded: settleRevoke,
+                        onApprovalFailed: (code) =>
+                            publishNotice(teamMutationFailureLabel({ kind: 'unknown', code, retryable: false })),
                     });
                 } catch (cause) {
                     setBusy(false);
@@ -303,13 +300,10 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                     // vocabulary says so; the reload
                     // below shows what the Home holds.
                     publishNotice(teamMutationFailureLabel(outcome.failure));
+                    void invitations.reload();
                 } else {
-                    // The row leaving Waiting for Finished is the visible confirmation; a
-                    // notice would sit in the Waiting description long after it stopped
-                    // being news. Only assistive technology needs the outcome said.
-                    announceAccessibilityMessage(t('teams.invitations.stateRevoked'));
+                    settleRevoke(outcome.value);
                 }
-                void invitations.reload();
                 return;
             }
 
@@ -378,13 +372,13 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         } finally {
             rowActionInFlightRef.current = false;
         }
-    }, [context.scope, context.address, context.requestApproval, invitations.reload, publishNotice, settleReissue]);
+    }, [context.scope, context.address, context.requestApproval, invitations.reload, publishNotice, settleReissue, settleRevoke]);
 
     const language = getPreferredLanguage();
     const firstSegmentKey = invitationSegments[0]?.key ?? null;
 
     return (
-        <VirtualizedList
+        <VirtualizedItemList
             testID="team-invitations-virtualized-list"
             data={canManage ? invitationSegments : []}
             keyExtractor={(segment) => segment.key}
@@ -398,12 +392,12 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                             teamName: context.team.name,
                             homeName: context.homeName,
                         })}
-                        primaryAction={canManage && !context.archived && !(invitations.status === 'ready' && invitations.rows.length === 0) ? {
-                            title: t('homeGovernance.invite.action'),
+                        primaryAction={canManage && !context.archived && !(invitations.status === 'ready' && invitations.rows.length === 0) ? teamInvitePeopleAction({
+                            serverId: context.address.serverId,
+                            teamId: context.address.teamId,
                             testID: 'team-invitations-create',
                             disabled: !context.canMutate,
-                            onPress: () => { presentHomeInvitePeople({ serverId: context.address.serverId, teamId: context.address.teamId }); },
-                        } : undefined}
+                        }) : undefined}
                     />
                     {props.header}
                     {!canManage ? (
@@ -466,6 +460,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
             )}
             renderItem={({ item: segment }) => (
                 <ItemGroup
+                    surface="none"
                     title={segment.first
                         ? t(segment.group === 'waiting' ? 'teams.invitations.waitingSection' : 'teams.invitations.finishedSection')
                         : undefined}
@@ -474,6 +469,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                         : segment.key === firstSegmentKey ? notice ?? undefined : undefined}
                     virtualizedSegment={{ first: segment.first, last: segment.last }}
                 >
+                    <CollectionRows continued={!segment.last}>
                     {segment.items.map((row) => (
                         <InvitationRow
                             key={row.id}
@@ -488,6 +484,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                             onAction={act}
                         />
                     ))}
+                    </CollectionRows>
                 </ItemGroup>
             )}
             ListFooterComponent={canManage ? (
@@ -496,7 +493,11 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                         <AttentionBanner
                             testID="team-invitations-unavailable"
                             title={teamReadFailureLabel(invitations.error)}
-                            action={readFailureAction(invitations.error, { onPress: () => void invitations.reload(), testIDPrefix: 'team-invitations' })}
+                            action={readFailureAction(invitations.error, {
+                                onPress: () => void invitations.reload(),
+                                testIDPrefix: 'team-invitations',
+                                reloadsFirstPage: true,
+                            })}
                         />
                     ) : invitations.hasMore && invitations.rows.length > 0 ? (
                         <ItemGroup>
@@ -512,12 +513,6 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                     ) : null}
                 </>
             ) : null}
-            style={{
-                flex: 1,
-                backgroundColor: theme.colors.surface.base,
-                ...(Platform.OS === 'web' ? { minHeight: 0 } : {}),
-            }}
-            contentContainerStyle={{ paddingBottom: bottomPadding }}
             initialNumToRender={6}
             maxToRenderPerBatch={4}
             windowSize={7}

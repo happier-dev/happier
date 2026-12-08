@@ -47,7 +47,8 @@ export function createAcpClientConnection(
   void connection.closed.then(settleClosed, settleClosed);
 
   return {
-    peer: new AcpAgentPeer(connection.agent, connection.signal, options.isAuthenticationSetupFailure),
+    peer: new AcpAgentPeer(connection.agent, connection.signal, options.isAuthenticationSetupFailure,
+      options.projectTerminalEvidence),
     signal: connection.signal,
     closed,
     close: (error?: unknown, closeOptions?: AcpClientConnectionCloseOptions) => {

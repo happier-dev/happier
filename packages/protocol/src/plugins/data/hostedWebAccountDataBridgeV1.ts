@@ -1,9 +1,8 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
-  PluginCollectionOpaqueCursorV1Schema,
   PluginCollectionRowIdV1Schema,
   PluginCollectionUiQueryErrorV1Schema,
   PluginCollectionUiQueryRequestV1Schema,
@@ -11,22 +10,20 @@ import {
 } from './collectionUiQueryWireV1.js';
 import {
   PluginAccountCollectionContributionV1Schema,
-  PluginCollectionFiniteNumberV1Schema,
   PluginCollectionMemberNameV1Schema,
 } from './collectionContributionV1.js';
 import {
   PluginAccountStorageJsonValueV1Schema,
   PluginAccountStorageLogicalKeyV1Schema,
 } from './accountKvValueV1.js';
+import { TaskResourceAddressV1Schema } from '../../todos/taskResourceV1.js';
+import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
-import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
-
-/**
- * The one Data-owned operation arm carried through an authenticated hosted-web
- * bridge. This name is intentionally about the complete mounted Account Data
- * client, not just the static Collection query subset.
- */
-export const PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 = 'accountData' as const;
+import { AccountDataCollectionValueV1Schema } from './collectionLogicalValueV1.js';
+import { PluginCollectionLogicalQueryV1Schema } from './collectionQueryWireV1.js';
+import { PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeGrantRequestV1Schema,
+  PluginCollectionSharingAddressV1Schema, PluginCollectionSharingListRequestV1Schema } from './collectionSharingV1.js';
+export { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from './hostedWebAccountDataBridgeKindV1.js';
 
 export const OpaqueHostedWebAccountDataQueryIdV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128), z.regex(/^[A-Za-z0-9_-]+$/u)));
 
@@ -34,29 +31,6 @@ const PluginHostedWebAccountDataDefinitionV1Schema = PluginAccountCollectionCont
 
 const AccountDataExpectedRevisionV1Schema = lazyZodSchema(() => z.union([z.number().check(z.int(), z.nonnegative()), z.literal('absent')]));
 const AccountDataExpectedVersionV1Schema = lazyZodSchema(() => z.union([z.number().check(z.int(), z.nonnegative()), z.literal('absent')]));
-const AccountDataCollectionValueV1Schema = lazyZodSchema(() => z.record(
-  PluginCollectionMemberNameV1Schema,
-  PluginUiJsonValueV1Schema,
-).check(z.superRefine((value, context) => {
-  if (Object.keys(value).length === 0) context.addIssue({ code: 'custom', message: 'Collection values must contain at least one field.' });
-})));
-const AccountDataCollectionScalarV1Schema = lazyZodSchema(() => z.union([
-  z.null(),
-  z.boolean(),
-  z.string(),
-  PluginCollectionFiniteNumberV1Schema,
-]));
-const AccountDataCollectionQueryV1Schema = lazyZodSchema(() => z.strictObject({
-  index: PluginCollectionMemberNameV1Schema,
-  prefix: z._default(z.array(AccountDataCollectionScalarV1Schema).check(z.maxLength(4)), []),
-  range: z.optional(z.strictObject({
-    lower: z.optional(AccountDataCollectionScalarV1Schema),
-    upper: z.optional(AccountDataCollectionScalarV1Schema),
-  })),
-  order: z.enum(['asc', 'desc']),
-  cursor: zMini.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
-  limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(200)), 50),
-}));
 const AccountDataCollectionMutationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('put'),
@@ -82,6 +56,25 @@ const AccountDataListOptionsV1Schema = lazyZodSchema(() => z.strictObject({ curs
 const AccountDataIdentityTagV1Schema = lazyZodSchema(() => z.strictObject({ field: PluginCollectionMemberNameV1Schema, components: z.array(z.string()).check(z.minLength(1), z.maxLength(16)) }));
 
 const PluginHostedWebAccountDataCollectionOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.setGrant'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema,
+    arguments: z.tuple([PluginCollectionRowIdV1Schema, z.pick(PluginCollectionSharingSetGrantRequestV1Schema,
+      { principal: true, accessLevel: true, expectedRevision: true })]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.listGrants'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema, arguments: z.tuple([PluginCollectionRowIdV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.revokeGrant'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema,
+    arguments: z.tuple([PluginCollectionRowIdV1Schema, z.pick(PluginCollectionSharingRevokeGrantRequestV1Schema, { principal: true })]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.sharedWithMe'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema,
+    arguments: z.tuple([z.pick(PluginCollectionSharingListRequestV1Schema, { cursor: true, limit: true, sharedWithTeamId: true, query: true })]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.get'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema,
+    arguments: z.tuple([z.pick(PluginCollectionSharingAddressV1Schema, { ownerAccountId: true, rowId: true })]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.put'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema,
+    arguments: z.tuple([z.strictObject({ ownerAccountId: PluginCollectionSharingAddressV1Schema.shape.ownerAccountId,
+      value: AccountDataCollectionValueV1Schema, expectedRevision: PluginCollectionSharingSetGrantRequestV1Schema.shape.expectedRevision })]) }),
   z.strictObject({
     kind: z.literal('data'),
     operation: z.literal('collection.identityTag'),
@@ -116,7 +109,7 @@ const PluginHostedWebAccountDataCollectionOperationV1Schema = lazyZodSchema(() =
     kind: z.literal('data'),
     operation: z.literal('collection.query'),
     definition: PluginHostedWebAccountDataDefinitionV1Schema,
-    arguments: z.tuple([AccountDataCollectionQueryV1Schema]),
+    arguments: z.tuple([PluginCollectionLogicalQueryV1Schema]),
   }),
   z.strictObject({
     kind: z.literal('data'),
@@ -138,11 +131,27 @@ const PluginHostedWebAccountDataCollectionOperationV1Schema = lazyZodSchema(() =
   }),
 ]));
 
+/** Content-free observations over the incumbent AccountChange dispatcher. */
+export const PluginAccountDataObservationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('kv'), key: PluginAccountStorageLogicalKeyV1Schema }),
+  z.strictObject({ kind: z.literal('collection'), collectionId: PluginCollectionMemberNameV1Schema }),
+  z.strictObject({ kind: z.literal('internalTasks') }),
+]));
+export type PluginAccountDataObservationV1 = z.infer<typeof PluginAccountDataObservationV1Schema>;
+
+/** Qualified changed identities, never Task content. Undefined notifications mean structural recovery. */
+export const PluginAccountDataChangeV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('internalTasks'), accountId: z.string().check(z.minLength(1)), tasks: z.array(TaskResourceAddressV1Schema),
+}));
+export type PluginAccountDataChangeV1 = z.infer<typeof PluginAccountDataChangeV1Schema>;
+
 const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
-  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.get'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountData.watch'), arguments: z.tuple([PluginAccountDataObservationV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountData.unwatch'), arguments: z.tuple([OpaqueHostedWebAccountDataQueryIdV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.get'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema]), fresh: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.set'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema, PluginAccountStorageJsonValueV1Schema, AccountDataExpectedVersionOptionsV1Schema]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.delete'), arguments: z.tuple([PluginAccountStorageLogicalKeyV1Schema, AccountDataExpectedDeleteVersionOptionsV1Schema]) }),
-  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.list'), arguments: z.tuple([AccountDataListOptionsV1Schema]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.list'), arguments: z.tuple([AccountDataListOptionsV1Schema]), fresh: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.begin'), arguments: z.tuple([]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.get'), arguments: z.tuple([z.string().check(z.minLength(1)), PluginAccountStorageLogicalKeyV1Schema]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.set'), arguments: z.tuple([z.string().check(z.minLength(1)), PluginAccountStorageLogicalKeyV1Schema, z.strictObject({ value: PluginAccountStorageJsonValueV1Schema, expectedVersion: AccountDataExpectedVersionV1Schema })]) }),
@@ -150,6 +159,33 @@ const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.commit'), arguments: z.tuple([z.string().check(z.minLength(1))]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('accountKv.transaction.rollback'), arguments: z.tuple([z.string().check(z.minLength(1))]) }),
 ]));
+
+const ArtifactBinaryReadAddressV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: z.string().check(z.minLength(1)),
+  revision: ArtifactRevisionV1Schema,
+}));
+
+export const PluginHostedWebArtifactBinaryOperationV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.blob.read'),
+    arguments: z.tuple([ArtifactBinaryReadAddressV1Schema]),
+  }),
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.blob.stage'),
+    arguments: z.tuple([z.strictObject({
+      artifactId: z.string().check(z.minLength(1)),
+      expectedRevision: ArtifactRevisionV1Schema,
+      uploadHandle: z.uuid(),
+      mime: z.string().check(z.minLength(1)),
+      base64: z.base64(),
+    })]),
+  }),
+  z.strictObject({
+    kind: z.literal('data'), operation: z.literal('artifact.blob.release'),
+    arguments: z.tuple([z.union([z.uuid(), ArtifactBinaryReadAddressV1Schema])]),
+  }),
+]));
+export type PluginHostedWebArtifactBinaryOperationV1 = z.infer<typeof PluginHostedWebArtifactBinaryOperationV1Schema>;
 
 /**
  * The complete Account Data operation grammar. Each method has one named,
@@ -161,6 +197,7 @@ const PluginHostedWebAccountDataStorageOperationV1Schema = lazyZodSchema(() => z
 const PluginHostedWebAccountDataOperationV1Schema = lazyZodSchema(() => z.union([
   PluginHostedWebAccountDataCollectionOperationV1Schema,
   PluginHostedWebAccountDataStorageOperationV1Schema,
+  PluginHostedWebArtifactBinaryOperationV1Schema,
 ]));
 
 export const PluginHostedWebAccountDataBridgeOperationV1Schema = lazyZodSchema(() => z.union([
@@ -279,6 +316,7 @@ export type PluginHostedWebAccountDataBridgeResponseV1 = z.infer<
 export const PluginHostedWebAccountDataBridgeChangeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('change'),
   queryId: OpaqueHostedWebAccountDataQueryIdV1Schema,
+  accountDataChange: z.optional(PluginAccountDataChangeV1Schema),
 }));
 export type PluginHostedWebAccountDataBridgeChangeV1 = z.infer<
   typeof PluginHostedWebAccountDataBridgeChangeV1Schema

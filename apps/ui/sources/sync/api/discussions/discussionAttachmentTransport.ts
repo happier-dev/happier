@@ -8,7 +8,7 @@ import { BinaryBlobAccountEncryptionStageV1Schema, type BinaryBlobReferenceV1,
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, DISCUSSION_UPLOAD_PATH_V1, iterateDiscussionUploadFrameV1,
     type BinaryUploadSegmentV1 } from '@happier-dev/transfers';
 import { decodeBase64 } from '@/encryption/base64';
-import { hashBinaryContent, sealBinaryContent, type BinaryContentEncryption } from '@/sync/encryption/binaryContent';
+import { hashBinaryContent, sealBinaryBytes, type BinaryContentEncryption } from '@/sync/encryption/binaryContent';
 import { readAttachmentFileBytes, type PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { createBinaryUploadBody } from '@/sync/runtime/files/binaryUploadBody';
 import { requestDiscussionHttp, type DiscussionHttpTransport } from './discussionHttp';
@@ -69,9 +69,9 @@ export function prepareDiscussionAttachmentUpload(input: Readonly<{
                 || selected.reference.mime !== reference.mime) throw refuse('attachment_source_changed');
             const bytes = await readAttachmentFileBytes(selected.source, { maxFileBytes: reference.sizeBytes, assertCurrent: input.assertCurrent });
             if (bytes.length !== reference.sizeBytes || hashBinaryContent(bytes) !== reference.sha256) throw refuse('attachment_source_changed');
-            const content = await sealBinaryContent(bytes, input.mode, input.encryption);
+            const sealed = await sealBinaryBytes(bytes, input.mode, input.encryption);
             input.assertCurrent();
-            yield decodeBase64(content.t === 'plain' ? content.v : content.c);
+            yield sealed;
         })(),
     }));
     return { metadata, segments };

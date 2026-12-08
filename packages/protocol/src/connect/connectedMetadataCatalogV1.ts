@@ -1,15 +1,26 @@
 import type { ConnectedMetadataCleanupV1 } from "./connectedAccountPresentationSchemasV1.js";
 export { ConnectedMetadataCleanupV1Schema } from "./connectedAccountPresentationSchemasV1.js";
 export type { ConnectedMetadataCleanupV1 } from "./connectedAccountPresentationSchemasV1.js";
-import * as z from 'zod/mini';
+import * as z from '../zodRuntimePolicy.js';
 import type { AccountScopedCryptoMaterial } from '../crypto/accountScopedCipher.js';
-import { type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1, type ConnectedPresentationCatalogSnapshotV1, type ConnectedAcknowledgementsCatalogSnapshotV1, type ConnectedDisclosureEntryV1, type LegacyConnectedMetadataInventoryV1, type ConnectedPresentationRowReadResponseV1Schema, type ConnectedAcknowledgementsRowReadResponseV1Schema, type ConnectedMetadataRowMutationResponseV1Schema, openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1, readLegacyConnectedMetadataV1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1, CONNECTED_DISCLOSURE_SOURCE_ROOT_V1, type ConnectedMetadataDiagnosticV1 } from './connectedAccountPresentationRowsV1.js';
+import { resolveCatalogRowInitializationV1 } from '../account/settings/catalogRowInitialization.js';
+import { transferredAccountSettingsSourceNeedsCleanupV1 } from '../account/settings/accountSettingsLegacyCleanup.js';
+import { type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1, type ConnectedPresentationCatalogSnapshotV1, type ConnectedAcknowledgementsCatalogSnapshotV1, type LegacyConnectedMetadataInventoryV1, type ConnectedPresentationRowReadResponseV1Schema, type ConnectedAcknowledgementsRowReadResponseV1Schema, type ConnectedMetadataRowMutationResponseV1Schema, openConnectedPresentationContentV1, openConnectedAcknowledgementsContentV1, readLegacyConnectedMetadataV1, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1, type ConnectedMetadataDiagnosticV1 } from './connectedAccountPresentationRowsV1.js';
 
 export type ConnectedMetadataCatalogV1 = Readonly<{
     presentation: ConnectedPresentationCatalogSnapshotV1; acknowledgements: ConnectedAcknowledgementsCatalogSnapshotV1;
-    disclosure: readonly ConnectedDisclosureEntryV1[]; cleanup?: ConnectedMetadataCleanupV1;
+    cleanup?: ConnectedMetadataCleanupV1;
 }>;
+const CONNECTED_METADATA_SOURCE_ROOTS_V1 = [...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1] as const;
+/** Every host decides published rows' remaining source pass from its admitted raw Settings document. */
+export function connectedMetadataSourceNeedsCleanupV1(input: Readonly<{
+    rawSettings: Readonly<Record<string, unknown>> | null | undefined; cleanupPending: boolean;
+}>): boolean {
+    return transferredAccountSettingsSourceNeedsCleanupV1({ ...input, sourceRoots: CONNECTED_METADATA_SOURCE_ROOTS_V1 });
+}
 export type ConnectedMetadataSourceTransferV1 = Readonly<{
+    /** A current source owner can prove cleanup unnecessary; absent rows still initialize. */
+    needsSourceCleanup?(): boolean;
     readSourceSnapshot(): Promise<Readonly<{ raw: Readonly<Record<string, unknown>>; version: number }>>;
     readInventory(): Promise<LegacyConnectedMetadataInventoryV1>;
     initializePresentation(input: Readonly<{ record: ConnectedPresentationRecordV1; expectedRevision: 'absent'; sourceSettingsVersion: number }>): Promise<z.infer<typeof ConnectedMetadataRowMutationResponseV1Schema>>;
@@ -18,7 +29,6 @@ export type ConnectedMetadataSourceTransferV1 = Readonly<{
         Readonly<{ status: 'applied'; settingsVersion: number }> | Readonly<{ status: 'conflict'; currentSettingsVersion: number }>
         | Readonly<{ status: 'outcomeUnknown'; lastKnownSettingsVersion: number }> | Readonly<{ status: 'rejected' }>>;
     normalizeHistory?(input: Readonly<{ activeTransferredRoots: readonly string[] }>): Promise<Readonly<{ status: 'complete' }> | Readonly<{ status: 'cleanup-pending'; versions: readonly number[] }>>;
-    persistDisclosure?(entries: readonly ConnectedDisclosureEntryV1[]): Promise<void>;
 }>;
 export type ConnectedMetadataLoadInputV1 = Readonly<{
     mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
@@ -26,17 +36,26 @@ export type ConnectedMetadataLoadInputV1 = Readonly<{
     readAcknowledgementsRow(): Promise<z.infer<typeof ConnectedAcknowledgementsRowReadResponseV1Schema>>;
     transfer?: ConnectedMetadataSourceTransferV1;
     onReadyBeforeCleanup?: (catalog: ConnectedMetadataCatalogV1) => Promise<void>;
+    /** Allow an observing host to publish retained rows and wait before activation or cleanup. */
+    beforeMaintenance?: (retainedProjection?: ConnectedMetadataCatalogV1) => Promise<boolean>;
     hasPendingCleanup?: () => boolean;
 }>;
 type PresentationRead = z.infer<typeof ConnectedPresentationRowReadResponseV1Schema>;
 type AcknowledgementsRead = z.infer<typeof ConnectedAcknowledgementsRowReadResponseV1Schema>;
 type RowTransportFailure = Readonly<{ status: 'transport-unavailable'; reason: string }>;
+type MetadataRows = Readonly<{
+    presentation: PresentationRead | RowTransportFailure;
+    acknowledgements: AcknowledgementsRead | RowTransportFailure;
+}>;
 function transportFailureReason(error: unknown): string {
     return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.length > 0
         ? error.code : 'unreachable';
 }
-async function readRows(input: ConnectedMetadataLoadInputV1) {
-    const [presentation, acknowledgements] = await Promise.allSettled([input.readPresentationRow(), input.readAcknowledgementsRow()]);
+async function readRows(input: ConnectedMetadataLoadInputV1, observed: Partial<MetadataRows> = {}): Promise<MetadataRows> {
+    const [presentation, acknowledgements] = await Promise.allSettled([
+        observed.presentation ?? input.readPresentationRow(),
+        observed.acknowledgements ?? input.readAcknowledgementsRow(),
+    ]);
     return { presentation: presentation.status === 'fulfilled' ? presentation.value : { status: 'transport-unavailable' as const, reason: transportFailureReason(presentation.reason) },
         acknowledgements: acknowledgements.status === 'fulfilled' ? acknowledgements.value : { status: 'transport-unavailable' as const, reason: transportFailureReason(acknowledgements.reason) } };
 }
@@ -61,9 +80,9 @@ function acknowledgementSnapshot(input: ConnectedMetadataLoadInputV1, row: Ackno
     return { status: 'ready', entries: opened.record.entries, revision: row.revision, diagnostics: [] };
 }
 function unavailable(reason: string): ConnectedMetadataCatalogV1 {
-    return { presentation: { status: 'unavailable', reason }, acknowledgements: { status: 'unavailable', reason }, disclosure: [] };
+    return { presentation: { status: 'unavailable', reason }, acknowledgements: { status: 'unavailable', reason } };
 }
-function diagnosticsForRoots(diagnostics: readonly ConnectedMetadataDiagnosticV1[], roots: readonly string[]) {
+export function connectedMetadataDiagnosticsForRootsV1(diagnostics: readonly ConnectedMetadataDiagnosticV1[], roots: readonly string[]) {
     return diagnostics.filter(diagnostic => roots.includes(diagnostic.root) || diagnostic.root === 'inventory' || diagnostic.root === 'accountSettings');
 }
 /** Present or versioned-deleted rows stay authoritative; each absent catalog initializes in its own CAS. */
@@ -74,7 +93,7 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     let rows = await readRows(input);
     if (input.signal?.aborted) return unavailable('cancelled');
     let catalog: ConnectedMetadataCatalogV1 = { presentation: presentationSnapshot(input, rows.presentation),
-        acknowledgements: acknowledgementSnapshot(input, rows.acknowledgements), disclosure: [] };
+        acknowledgements: acknowledgementSnapshot(input, rows.acknowledgements) };
     if (!input.transfer) return catalog;
     const transfer = input.transfer;
     const missingPresentation = rows.presentation?.status === 'absent';
@@ -82,7 +101,9 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     const published = !missingPresentation && !missingAcknowledgements;
     if (published) {
         await input.onReadyBeforeCleanup?.(catalog);
-        if (input.hasPendingCleanup?.()) return catalog;
+        if (input.hasPendingCleanup?.() || transfer.needsSourceCleanup?.() === false) return catalog;
+        if (input.beforeMaintenance && !await input.beforeMaintenance()) return catalog;
+        if (input.signal?.aborted) return unavailable('cancelled');
     }
     let source: Awaited<ReturnType<ConnectedMetadataSourceTransferV1['readSourceSnapshot']>>;
     try { source = await transfer.readSourceSnapshot(); }
@@ -95,48 +116,85 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     if (input.signal?.aborted) return unavailable('cancelled');
     let inventory: LegacyConnectedMetadataInventoryV1 = { entities: [], agents: [] };
     let inventoryUnavailable = false;
-    const hasRetainedMetadata = [...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1,
-        CONNECTED_DISCLOSURE_SOURCE_ROOT_V1].some(root => Object.hasOwn(source.raw, root));
+    const hasRetainedMetadata = [...CONNECTED_PRESENTATION_SOURCE_ROOTS_V1, ...CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1].some(root => Object.hasOwn(source.raw, root));
     if (hasRetainedMetadata) {
         try { inventory = await transfer.readInventory(); } catch { inventoryUnavailable = true; }
     }
     if (input.signal?.aborted) return unavailable('cancelled');
     const retained = readLegacyConnectedMetadataV1(source.raw, inventory);
-    const presentationDiagnostics = diagnosticsForRoots(retained.diagnostics, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1);
-    const acknowledgementDiagnostics = diagnosticsForRoots(retained.diagnostics, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1);
+    const presentationDiagnostics = connectedMetadataDiagnosticsForRootsV1(retained.diagnostics, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1);
+    const acknowledgementDiagnostics = connectedMetadataDiagnosticsForRootsV1(retained.diagnostics, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1);
     if (inventoryUnavailable) {
         if (Object.hasOwn(source.raw, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0])) presentationDiagnostics.push({ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
         if (Object.hasOwn(source.raw, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0])) acknowledgementDiagnostics.push({ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: 'inventory-unavailable' });
     }
+    const withRetainedRows = (projection: ConnectedMetadataCatalogV1, presentationFailure?: string,
+        acknowledgementFailure?: string): ConnectedMetadataCatalogV1 => ({
+        ...projection,
+        ...(rows.presentation.status === 'absent' && projection.presentation.status !== 'ready' ? { presentation: {
+            status: 'partial' as const, entries: retained.presentation.entries, revision: 'absent' as const,
+            diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }],
+        } } : {}),
+        ...(rows.acknowledgements.status === 'absent' && projection.acknowledgements.status !== 'ready' ? { acknowledgements: {
+            status: 'partial' as const, entries: retained.acknowledgements.entries, revision: 'absent' as const,
+            diagnostics: acknowledgementDiagnostics.length ? acknowledgementDiagnostics : [{ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: acknowledgementFailure ?? 'authority-not-confirmed' }],
+        } } : {}),
+    });
+    if (!published && input.beforeMaintenance) {
+        const projection = withRetainedRows(catalog);
+        if (!await input.beforeMaintenance(projection)) return projection;
+        if (input.signal?.aborted) return unavailable('cancelled');
+    }
     let presentationFailure: string | undefined;
     let acknowledgementFailure: string | undefined;
-    let attempted = false;
-    if (missingPresentation && presentationDiagnostics.length === 0) {
-        attempted = true;
-        try {
-            const receipt = await transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version });
-            if (receipt.status !== 'updated' && receipt.status !== 'conflict') presentationFailure = receipt.status === 'settings-conflict' ? 'source-version-conflict' : receipt.status;
-        } catch { presentationFailure = 'unreachable'; }
-    }
+    const initializePresentation = missingPresentation && presentationDiagnostics.length === 0;
+    const initializeAcknowledgements = missingAcknowledgements && acknowledgementDiagnostics.length === 0;
+    const [presentationOutcome, acknowledgementOutcome] = await Promise.all([
+        initializePresentation
+            ? resolveCatalogRowInitializationV1({
+                initialize: () => transfer.initializePresentation({ record: retained.presentation, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+                onUpdated: revision => ({ status: 'ready' as const, entries: retained.presentation.entries, revision, diagnostics: [] as const }),
+                reread: async () => (await readRows(input, { acknowledgements: rows.acknowledgements })).presentation,
+                isAborted: () => Boolean(input.signal?.aborted),
+                onAborted: () => ({ status: 'transport-unavailable' as const, reason: 'cancelled' }),
+            })
+            : Promise.resolve(null),
+        initializeAcknowledgements
+            ? resolveCatalogRowInitializationV1({
+                initialize: () => transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+                onUpdated: revision => ({ status: 'ready' as const, entries: retained.acknowledgements.entries, revision, diagnostics: [] as const }),
+                reread: async () => (await readRows(input, { presentation: rows.presentation })).acknowledgements,
+                isAborted: () => Boolean(input.signal?.aborted),
+                onAborted: () => ({ status: 'transport-unavailable' as const, reason: 'cancelled' }),
+            })
+            : Promise.resolve(null),
+    ]);
     if (input.signal?.aborted) return unavailable('cancelled');
-    if (missingAcknowledgements && acknowledgementDiagnostics.length === 0) {
-        attempted = true;
-        try {
-            const receipt = await transfer.initializeAcknowledgements({ record: retained.acknowledgements, expectedRevision: 'absent', sourceSettingsVersion: source.version });
-            if (receipt.status !== 'updated' && receipt.status !== 'conflict') acknowledgementFailure = receipt.status === 'settings-conflict' ? 'source-version-conflict' : receipt.status;
-        } catch { acknowledgementFailure = 'unreachable'; }
+    if (presentationOutcome) {
+        if (presentationOutcome.status === 'initialized') {
+            catalog = { ...catalog, presentation: presentationOutcome.value };
+        } else {
+            if (presentationOutcome.threw) presentationFailure = 'unreachable';
+            else if (presentationOutcome.receipt && presentationOutcome.receipt.status !== 'conflict') {
+                presentationFailure = presentationOutcome.receipt.status === 'settings-conflict' ? 'source-version-conflict' : presentationOutcome.receipt.status;
+            }
+            rows = { ...rows, presentation: presentationOutcome.value };
+            catalog = { ...catalog, presentation: presentationSnapshot(input, presentationOutcome.value) };
+        }
     }
-    if (input.signal?.aborted) return unavailable('cancelled');
-    if (attempted) {
-        rows = await readRows(input);
-        if (input.signal?.aborted) return unavailable('cancelled');
-        catalog = { presentation: presentationSnapshot(input, rows.presentation), acknowledgements: acknowledgementSnapshot(input, rows.acknowledgements), disclosure: [] };
+    if (acknowledgementOutcome) {
+        if (acknowledgementOutcome.status === 'initialized') {
+            catalog = { ...catalog, acknowledgements: acknowledgementOutcome.value };
+        } else {
+            if (acknowledgementOutcome.threw) acknowledgementFailure = 'unreachable';
+            else if (acknowledgementOutcome.receipt && acknowledgementOutcome.receipt.status !== 'conflict') {
+                acknowledgementFailure = acknowledgementOutcome.receipt.status === 'settings-conflict' ? 'source-version-conflict' : acknowledgementOutcome.receipt.status;
+            }
+            rows = { ...rows, acknowledgements: acknowledgementOutcome.value };
+            catalog = { ...catalog, acknowledgements: acknowledgementSnapshot(input, acknowledgementOutcome.value) };
+        }
     }
-    if (missingPresentation && rows.presentation?.status === 'absent') catalog = { ...catalog, presentation: { status: 'partial', entries: retained.presentation.entries, revision: 'absent',
-        diagnostics: presentationDiagnostics.length ? presentationDiagnostics : [{ root: CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0], reason: presentationFailure ?? 'authority-not-confirmed' }] } };
-    if (missingAcknowledgements && rows.acknowledgements?.status === 'absent') catalog = { ...catalog, acknowledgements: { status: 'partial', entries: retained.acknowledgements.entries, revision: 'absent',
-        diagnostics: acknowledgementDiagnostics.length ? acknowledgementDiagnostics : [{ root: CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[0], reason: acknowledgementFailure ?? 'authority-not-confirmed' }] } };
-    catalog = { ...catalog, disclosure: retained.disclosure };
+    catalog = withRetainedRows(catalog, presentationFailure, acknowledgementFailure);
     if (!published) await input.onReadyBeforeCleanup?.(catalog);
     if (input.hasPendingCleanup?.()) return catalog;
     const raw = { ...source.raw };
@@ -145,20 +203,10 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
     for (const [snapshot, roots] of [[catalog.presentation, CONNECTED_PRESENTATION_SOURCE_ROOTS_V1], [catalog.acknowledgements, CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1]] as const) {
         if (snapshot.status !== 'ready') { pending = { status: 'cleanup-pending', reason: 'incomplete-catalog' }; continue; }
         for (const root of roots) {
-            if (diagnosticsForRoots(retained.diagnostics, [root]).length || (inventoryUnavailable && root !== CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[1] && Object.hasOwn(raw, root))) {
+            if (connectedMetadataDiagnosticsForRootsV1(retained.diagnostics, [root]).length || (inventoryUnavailable && root !== CONNECTED_ACKNOWLEDGEMENTS_SOURCE_ROOTS_V1[1] && Object.hasOwn(raw, root))) {
                 pending = { status: 'cleanup-pending', reason: 'source-unavailable' }; continue;
             }
             delete raw[root]; activeRoots.push(root);
-        }
-    }
-    if (Object.hasOwn(raw, CONNECTED_DISCLOSURE_SOURCE_ROOT_V1)) {
-        if (diagnosticsForRoots(retained.diagnostics, [CONNECTED_DISCLOSURE_SOURCE_ROOT_V1]).length || !transfer.persistDisclosure) pending = { status: 'cleanup-pending', reason: 'disclosure-unavailable' };
-        else {
-            try {
-                await transfer.persistDisclosure(retained.disclosure);
-                if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'cancelled' } };
-                delete raw[CONNECTED_DISCLOSURE_SOURCE_ROOT_V1];
-            } catch { pending = { status: 'cleanup-pending', reason: 'disclosure-unavailable' }; }
         }
     }
     if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'cancelled' } };
@@ -169,7 +217,8 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
             if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: receipt.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
         } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } }; }
     }
-    if (activeRoots.length) {
+    const hasAnyActiveSourceRoot = activeRoots.some((root) => Object.hasOwn(source.raw, root));
+    if (hasAnyActiveSourceRoot) {
         if (!transfer.normalizeHistory) pending = { status: 'cleanup-pending', reason: 'history-incomplete' };
         else try {
             const history = await transfer.normalizeHistory({ activeTransferredRoots: activeRoots });

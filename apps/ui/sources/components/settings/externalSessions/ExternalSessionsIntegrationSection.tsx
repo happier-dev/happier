@@ -1,3 +1,5 @@
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
 import * as React from 'react';
 import { AccessibilityInfo, Platform, Pressable, View } from 'react-native';
 import type { ViewToken } from 'react-native';
@@ -14,10 +16,12 @@ import { PluginDiagnosticsSection } from '@/components/settings/plugins/diagnost
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
-import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol';
-import type { PluginSessionHookInstallPreviewV1 } from '@happier-dev/protocol';
+import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import { formatSessionHookInstallPreview as formatInstallPreview } from './formatSessionHookInstallPreview';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { HappyError } from '@/utils/errors/errors';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import {
     filterExternalSessionsAutoLinkSources,
@@ -114,36 +118,10 @@ function resolveStatusTitle(state: ExternalSessionsIntegrationDescriptor['state'
     }
 }
 
-function resolveDiagnosticRemediation(diagnostic: PluginDiagnosticDataV1): string | null {
-    const remediation = diagnostic.remediation;
-    if (!remediation) return null;
-
-    switch (remediation.kind) {
-        case 'retry':
-            return t('externalSessions.settingsIntegrationRemediationRetry');
-        case 'openSettings':
-            return t('externalSessions.settingsIntegrationRemediationOpenSettings', {
-                path: remediation.path,
-            });
-        case 'selectAccount':
-            return t('externalSessions.settingsIntegrationRemediationSelectAccount', {
-                service: `${remediation.service.pluginId}/${remediation.service.localId}`,
-            });
-        case 'installDependency':
-            return t('externalSessions.settingsIntegrationRemediationInstallDependency', {
-                dependency: remediation.dependencyId,
-            });
-        case 'openUrl':
-            return t('externalSessions.settingsIntegrationRemediationOpenUrl', {
-                url: remediation.url,
-            });
-    }
-}
-
 function resolveDiagnosticMessage(diagnostic: PluginDiagnosticDataV1): string {
     const message = diagnostic.message
         ?? t('externalSessions.settingsIntegrationDiagnosticMessageUnavailable');
-    const remediation = resolveDiagnosticRemediation(diagnostic);
+    const remediation = resolvePluginDiagnosticRemediationMessage(diagnostic.remediation);
     return remediation ? `${message} ${remediation}` : message;
 }
 
@@ -176,17 +154,6 @@ function resolveActionOperation(
         case 'check_again':
             return operations.checkAgain;
     }
-}
-
-function formatInstallPreview(preview: PluginSessionHookInstallPreviewV1): string {
-    return preview.targets.map((target) => [
-        target.absolutePath,
-        ...target.changes.map((change) => [
-            `${change.nativeEventName} · ${change.collectionId}`,
-            change.entry.matcher ?? t('externalSessions.settingsIntegrationPreviewNoMatcher'),
-            change.entry.hooks[0].command,
-        ].join('\n')),
-    ].join('\n')).join('\n\n');
 }
 
 export const ExternalSessionsIntegrationSection = React.memo(function ExternalSessionsIntegrationSection(
@@ -337,8 +304,20 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
             await resolveActionOperation(action, operations)(integration);
         } catch (error) {
             discardPendingFocusReturn(pendingKey);
-            if (error instanceof HappyError && (error.code === 'approval_rejected' || error.code === 'approval_canceled'
-                || error.code === 'approval_request_created' || error.code === 'cancelled')) return;
+            if (error instanceof HappyError) {
+                if (isActionApprovalDeclinedErrorCode(error.code)
+                    || error.code === 'approval_request_created' || error.code === 'cancelled') return;
+                alertActionFailure({
+                    reason: resolveActionExecutionErrorMessage(error, t('externalSessions.settingsIntegrationActionFailed'), {
+                        closedCodesOnly: true,
+                    }),
+                    code: error.code ?? null,
+                    requestId: error.requestId,
+                    failureCause: error.failureCause,
+                    context: { ...readSafeFailureDetails(error.details), retryable: error.canTryAgain },
+                });
+                return;
+            }
             await Modal.alertAsync(
                 t('common.error'),
                 t('externalSessions.settingsIntegrationActionFailed'),

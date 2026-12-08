@@ -10,7 +10,7 @@ import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { resolveMtlsIdentityFromForwardedHeaders } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { isMtlsLoginEnabled, resolveMtlsIdentityFromForwardedHeaders } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import {
     isTrulyKeylessPlainAccountRow,
@@ -37,17 +37,9 @@ import {
     MtlsFinalizationAbort,
 } from "./finalizeMtlsAuthentication";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx';
 
 type ForwardedMtlsIdentity = NonNullable<ReturnType<typeof resolveMtlsIdentityFromForwardedHeaders>>;
-
-function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
-    const mtlsEnv = readAuthMtlsFeatureEnv(env);
-    if (!mtlsEnv.enabled) return false;
-    if (mtlsEnv.mode !== "forwarded") return false;
-    if (!mtlsEnv.trustForwardedHeaders) return false;
-    if (!resolveKeylessAccountsEnabled(env)) return false;
-    return true;
-}
 
 function effectivePort(url: URL): string {
     if (url.port) return url.port;
@@ -309,7 +301,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 mtlsEnv.mode === "forwarded"
                     ? resolveMtlsIdentityFromForwardedHeaders({
                           env: requestHomeEnv,
-                          headers: request.headers as any,
+                          headers: request.headers,
+                          request: request.raw,
                       })
                     : null;
             if (!identity) {
@@ -384,7 +377,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                             code: z.optional(z.string()),
                         }),
                     ]),
-                    403: z.object({ error: z.union([z.literal("e2ee-required"), z.literal("not-eligible"), z.literal("account-disabled")]) }),
+                    403: z.object({ error: z.union([z.literal("e2ee-required"), z.literal("not-eligible"), z.literal("account-disabled"), z.literal("terms_acceptance_required")]) }),
                     409: z.object({ error: z.literal("restore-required") }),
                 },
             },
@@ -396,7 +389,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 mtlsEnv.mode === "forwarded"
                     ? resolveMtlsIdentityFromForwardedHeaders({
                           env: requestHomeEnv,
-                          headers: request.headers as any,
+                          headers: request.headers,
+                          request: request.raw,
                       })
                     : null;
             if (!identity) {
@@ -521,6 +515,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     token: finalized.token,
                 });
             } catch (error) {
+                if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
+                    return reply.code(403).send({ error: 'terms_acceptance_required' });
+                }
                 if (error instanceof TeamInvitationFreshAccountAdmissionAbort) {
                     return reply.code(403).send({ error: "not-eligible" });
                 }
@@ -547,7 +544,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                     }),
                     401: z.object({ error: z.literal("invalid-code") }),
-                    403: z.object({ error: z.union([z.literal("account-disabled"), z.literal("e2ee-required")]) }),
+                    403: z.object({ error: z.union([z.literal("account-disabled"), z.literal("e2ee-required"), z.literal("terms_acceptance_required")]) }),
                     409: z.object({ error: z.literal("restore-required") }),
                 },
             },
@@ -584,6 +581,9 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         : {}),
                 });
             } catch (error) {
+                if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
+                    return reply.code(403).send({ error: 'terms_acceptance_required' });
+                }
                 if (error instanceof TeamInvitationFreshAccountAdmissionAbort) {
                     return reply.code(401).send({ error: "invalid-code" });
                 }

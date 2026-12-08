@@ -8,7 +8,8 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, encodeP
     API_TOKEN_FULL_GRANT_V1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
-    ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1,
+    type ReviewedActionChildHttpProofV1, type ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
     signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -18,6 +19,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { auth } from '@/app/auth/auth';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { db } from '@/storage/db';
@@ -28,12 +30,34 @@ import { userRoutes } from '../user/userRoutes';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { inviteDiscussionParticipant } from '@/app/discussions/accessService';
 import { registerDiscussionRoutes } from '../discussions/registerDiscussionRoutes';
+import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
+import { registerAutomationActionIndexRoutes } from '../automations/registerAutomationActionIndexRoutes';
 import { featuresRoutes } from '../features/featuresRoutes';
+import { accessKeysRoutes } from '../accessKeys/accessKeysRoutes';
+import { sessionPendingRoutes } from '../session/pendingRoutes';
+import { registerSessionLookupByTagsRoute } from '../session/registerSessionLookupByTagsRoute';
+import { registerSessionOrganizationRoutes } from '../session/registerSessionOrganizationRoutes';
+import { registerSessionPatchRoute } from '../session/registerSessionPatchRoute';
+import { registerArtifactSignedInLinkRoutes } from '../share/registerArtifactSignedInLinkRoutes';
+import { registerStoredContentPublicShareRoutes } from '../share/registerStoredContentPublicShareRoutes';
+import { registerSessionDataKeyEnvelopeRoutes } from '../session/registerSessionDataKeyEnvelopeRoutes';
+import { registerSessionReadBatchRoute } from '../session/registerSessionReadBatchRoute';
+import { artifactsRoutes } from '../artifacts/artifactsRoutes';
+import { registerMcpServerCatalogRoutes } from '@/app/account/mcp/registerMcpServerCatalogRoutes';
+import { registerPromptLibraryRoutes } from '@/app/account/prompts/registerPromptLibraryRoutes';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { inTx } from '@/storage/inTx';
-import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { machinesRoutes } from '../machines/machinesRoutes';
+import type { Fastify as HomeTestApp } from '@/app/api/types';
+import { taskRoutes } from '../todos/taskRoutes';
 
-export async function createSignedDiscussionHttpFixture(allowedActionId?: ActionId, allowedSessionIds: readonly string[] = [], candidateDirectories = false, machineCustodianAccountId?: string) {
+export async function createSignedDiscussionHttpFixture(allowedActionId?: ActionId, allowedSessionIds: readonly string[] = [], candidateDirectories = false, machineCustodianAccountId?: string,
+    options?: Readonly<{ allowedActionIds?: readonly ActionId[]; pending?: true; dataKeyEnvelopes?: true; sessionReads?: true; artifactReads?: true; templateCatalogs?: true; machineReads?: true;
+        sessionLookup?: true; sessionOrganization?: true; sessionDetail?: true; signedInLinks?: true; publicShares?: true;
+        actionAutomationIndex?: true; taskResources?: true;
+        configureApp?: (app: HomeTestApp) => void;
+        dispatch?: NonNullable<Parameters<typeof registerExternalActionRoutes>[1]>['dispatch'] }>) {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const credential: AccountPasswordCredentialV1 = { v: 1, kind: 'plain_password_hash', hash: {
         v: 1, algorithm: 'scrypt', parameters: { n: 16_384, r: 8, p: 5, keyLength: 32 },
@@ -52,14 +76,15 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
         daemonState: null, daemonStateVersion: 0,
         installationId: randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey),
     } });
-    if (machine.accountId !== account.id) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+    if (machine.accountId !== account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: machine.accountId, machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'admin',
     }))).toMatchObject({ kind: 'saved' });
-    const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: 'Discussion test',
-        ...(allowedActionId ? { grant: { ...API_TOKEN_FULL_GRANT_V1,
-            actions: { families: [], ids: [allowedActionId] }, targets: { sessions: [...allowedSessionIds], machines: [machine.id] } } } : {}),
+    const grantedActionIds = options?.allowedActionIds ?? (allowedActionId ? [allowedActionId] : undefined);
+    const pat = await auth.createApiToken({ accountId: account.id, tokenId: randomUUID(), label: plainPrivateLabel('Discussion test'),
+        ...(grantedActionIds ? { grant: { ...API_TOKEN_FULL_GRANT_V1,
+            actions: { families: [], ids: [...grantedActionIds] }, targets: { sessions: [...allowedSessionIds], machines: [machine.id] } } } : {}),
         authenticationEvidence: [{ kind: 'home_method', methodId: 'email_password' }] });
-    const presentUserToken = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' });
+    const presentUserToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     expect(await auth.verifyToken(presentUserToken)).toMatchObject({ userId: account.id, authority: 'present_user' });
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
@@ -67,15 +92,39 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
     enableAuthentication(app);
     app.decorate('resolveCurrentSessionMachine', async () => machine.id);
     registerSessionCreateOrLoadRoute(app);
-    if (candidateDirectories) {
+    if (candidateDirectories || options?.sessionDetail) {
         registerSessionListingRoutes(app);
-        await userRoutes(app);
+        if (candidateDirectories) await userRoutes(app);
     }
+    if (options?.sessionDetail) registerSessionPatchRoute(app);
     registerDiscussionRoutes(app);
+    if (options?.taskResources) taskRoutes(app);
+    registerAccountEncryptionRoutes(app);
+    if (options?.actionAutomationIndex) registerAutomationActionIndexRoutes(app);
     featuresRoutes(app);
+    accessKeysRoutes(app);
+    if (options?.pending) sessionPendingRoutes(app);
+    if (options?.sessionLookup) registerSessionLookupByTagsRoute(app);
+    if (options?.sessionOrganization) registerSessionOrganizationRoutes(app);
+    if (options?.signedInLinks) registerArtifactSignedInLinkRoutes(app);
+    if (options?.publicShares) registerStoredContentPublicShareRoutes(app);
+    if (options?.dataKeyEnvelopes) registerSessionDataKeyEnvelopeRoutes(app);
+    if (options?.sessionReads) registerSessionReadBatchRoute(app);
+    if (options?.machineReads) machinesRoutes(app);
+    if (options?.artifactReads) await artifactsRoutes(app);
+    if (options?.templateCatalogs) {
+        registerMcpServerCatalogRoutes(app);
+        registerPromptLibraryRoutes(app);
+    }
+    options?.configureApp?.(app);
+    const dispatchPrincipals: ExternalActionServerPrincipalV1[] = [];
     registerExternalActionRoutes(app, {
         // The daemon network is the only replaced boundary; issuance, signatures and DB admission are real.
-        dispatch: async () => ({ kind: 'placement_error', code: 'target_unavailable' }),
+        dispatch: async (request, dispatchOptions) => {
+            dispatchPrincipals.push(request.principal);
+            if (options?.dispatch) return options.dispatch(request, dispatchOptions);
+            return { kind: 'placement_error', code: 'target_unavailable' };
+        },
     });
     await app.ready();
 
@@ -92,18 +141,20 @@ export async function createSignedDiscussionHttpFixture(allowedActionId?: Action
 
     async function verify(authorization: ExternalActionExecutionAuthorizationV1,
         request: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown;
+            reviewedChild?: ReviewedActionChildHttpProofV1;
             sessionRouteTarget?: { kind: 'session'; sessionId: string; actionId?: ActionId } }>,
         effectActionId = authorization.binding.actionId) {
         const signed = { authorizationToken: authorization.token, installationId: machine.installationId!,
             requestId: authorization.binding.requestId, target: authorization.binding.target,
-            effectActionId, method: request.method, path: request.path, body: request.body };
+            effectActionId, method: request.method, path: request.path, body: request.body,
+            ...(request.reviewedChild ? { reviewedChild: request.reviewedChild } : {}) };
         return verifyExternalActionDomainExecutionRequest({ ...request,
             body: request.body,
             authorizationToken: authorization.token, effectActionId,
             encodedTarget: encodeExternalActionResolvedTargetV1(authorization.binding.target),
             machineSignature: signExternalActionMachineRequestV1({ ...signed, privateKey: keyPair.secretKey }) });
     }
-    return { app, mint, verify, account, pat, machine, keyPair, presentUserToken };
+    return { app, mint, verify, account, pat, machine, keyPair, presentUserToken, dispatchPrincipals };
 }
 
 
@@ -112,7 +163,7 @@ export async function createSignedDiscussionModelBirthFixture(f: Awaited<ReturnT
     const targetKeys = tweetnacl.sign.keyPair();
     const target = await db.machine.create({ data: { ...f.machine, id: randomUUID(),
         installationId: randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey) } });
-    if (target.accountId !== f.account.id) expect(await inTx(tx => setMachineAccessGrantInTx(tx, {
+    if (target.accountId !== f.account.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: target.accountId, machineId: target.id, principal: { kind: 'account', accountId: f.account.id }, level: 'admin',
     }))).toMatchObject({ kind: 'saved' });
     const launch = { executionTarget: { serverId: 'home-1', machineId: target.id },

@@ -11,13 +11,14 @@ import {
   ReviewScmScopeV1Schema,
   type ReviewScmScopeV1,
   ReviewStartInputSchema,
+  readReviewEngineOptionsV1,
   type ReviewFindingsV2,
 } from '@happier-dev/plugin-sdk/reviews';
 
 import { parseDeepSecCommentOutMarkdown } from './commentOut.js';
-import type { DeepSecReviewMode } from './command.js';
+import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
+import { DEEPSEC_AGENT_CLIS } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
-import type { DeepSecCostWarningInput } from './costWarning.js';
 import { normalizeDeepSecFindings } from './findings.js';
 import {
   runDeepSecReview,
@@ -25,6 +26,10 @@ import {
   type DeepSecScopedPathListDiagnostic,
 } from './run.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
+import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { preflightDeepSecReviewScope } from './scopePreflight.js';
+import { buildDeepSecCostWarning, type DeepSecCostWarningResult } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
   mode: DeepSecReviewMode;
@@ -32,12 +37,13 @@ type NormalizedDeepSecStart = Readonly<{
   confirmedCostWarning: boolean;
   preferredExecutablePath?: string | null;
   agentCli?: DeepSecAgentCli | null;
-  cost?: Omit<DeepSecCostWarningInput, 'mode'>;
+  thinkingLevel?: DeepSecThinkingLevel;
   projectId?: string;
   workspaceId?: string;
 }>;
 
-type DeepSecAgentCli = 'claude' | 'codex' | 'both';
+type DeepSecAgentCli = typeof DEEPSEC_AGENT_CLIS[number];
+
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -53,17 +59,8 @@ function readBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-function readNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
 function readAgentCli(value: unknown): DeepSecAgentCli | null {
-  return value === 'claude' || value === 'codex' || value === 'both' ? value : null;
-}
-
-function readDeepSecEngineConfig(intentRecord: Record<string, unknown>): Record<string, unknown> {
-  const engines = readRecord(intentRecord.engines);
-  return readRecord(engines?.deepsec) ?? {};
+  return DEEPSEC_AGENT_CLIS.find(agentCli => agentCli === value) ?? null;
 }
 
 function readScmReviewScope(intentRecord: Record<string, unknown>): ReviewScmScopeV1 | null {
@@ -77,35 +74,12 @@ function readMode(
   profileId: string,
 ): DeepSecReviewMode {
   const mode = readString(engineConfig.mode) ?? readString(intentRecord.mode);
-  if (
-    mode === 'repository_security_audit'
-    || mode === 'current_diff'
-    || mode === 'staged'
-    || mode === 'working_tree'
-    || mode === 'selected_files'
-  ) {
-    return mode;
-  }
+  if (isDeepSecReviewMode(mode)) return mode;
   return resolveDeepSecProfileMode(
     readString(engineConfig.profileId)
     ?? readString(intentRecord.profileId)
     ?? profileId,
   );
-}
-
-function readCost(
-  engineConfig: Record<string, unknown>,
-  intentRecord: Record<string, unknown>,
-): Omit<DeepSecCostWarningInput, 'mode'> | undefined {
-  const costRecord = readRecord(engineConfig.cost) ?? readRecord(intentRecord.cost);
-  if (!costRecord) return undefined;
-  return {
-    changedFileCount: readNumber(costRecord.changedFileCount),
-    diffBytes: readNumber(costRecord.diffBytes),
-    selectedFileCount: readNumber(costRecord.selectedFileCount),
-    selectedBytes: readNumber(costRecord.selectedBytes),
-    largestSelectedFileBytes: readNumber(costRecord.largestSelectedFileBytes),
-  };
 }
 
 function normalizeReviewStartInput(params: Readonly<{
@@ -119,7 +93,9 @@ function normalizeReviewStartInput(params: Readonly<{
   const instructions = (readString(rawIntent.instructions) ?? params.fallbackInstructions.trim()) || 'Run DeepSec review.';
   return ReviewStartInputSchema.parse({
     ...rawIntent,
-    engineIds: ['deepsec'],
+    ...((rawIntent.reviewers === undefined || Array.isArray(rawIntent.reviewers) && rawIntent.reviewers.length === 0)
+      && rawIntent.engineIds === undefined
+      ? { reviewers: [{ kind: 'engine', engineId: 'deepsec' }] } : {}),
     instructions,
   }) as Record<string, unknown>;
 }
@@ -128,12 +104,16 @@ function normalizeDeepSecStart(params: Readonly<{
   intentInput: unknown;
   fallbackInstructions: string;
   profileId: string;
+  agentId: string;
 }>): NormalizedDeepSecStart {
   const reviewInput = normalizeReviewStartInput(params);
   const scmScope = readScmReviewScope(reviewInput);
-  const engineConfig = readDeepSecEngineConfig(reviewInput);
+  const engineConfig = readRecord(readReviewEngineOptionsV1(reviewInput, params.agentId)) ?? {};
   const mode = readMode(engineConfig, reviewInput, params.profileId);
-  const cost = readCost(engineConfig, reviewInput);
+  const thinkingLevel = engineConfig.thinkingLevel;
+  if (thinkingLevel !== undefined && !isDeepSecThinkingLevel(thinkingLevel)) {
+    throw new Error('The selected DeepSec thinking level is unsupported.');
+  }
 
   return {
     mode,
@@ -147,7 +127,7 @@ function normalizeDeepSecStart(params: Readonly<{
       ?? readString(engineConfig.executablePath)
       ?? null,
     agentCli: readAgentCli(engineConfig.agentCli) ?? readAgentCli(reviewInput.agentCli) ?? null,
-    ...(cost ? { cost } : {}),
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(readString(reviewInput.projectId) ? { projectId: readString(reviewInput.projectId) } : {}),
     ...(readString(reviewInput.workspaceId) ? { workspaceId: readString(reviewInput.workspaceId) } : {}),
   };
@@ -169,38 +149,11 @@ function selectedScopeUnavailable(path?: string): SelectedScopeResolution {
   };
 }
 
-function selectedScopePathEscape(path: string): SelectedScopeResolution {
-  return {
-    status: 'failed',
-    diagnostics: [{
-      code: 'path_escape',
-      severity: 'error',
-      messageKey: 'plugins.fs.scopedPathList.pathEscape',
-      path,
-    }],
-  };
-}
-
-function isSafeScopeRelativePath(path: string): boolean {
-  const normalized = path.trim().replace(/\\/g, '/');
-  if (!normalized || isAbsolute(path) || normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)) {
-    return false;
-  }
-  return !normalized.split('/').some((segment) => segment === '..');
-}
-
-function isOutsideWorkspaceRelativePath(path: string): boolean {
-  return !path
-    || isAbsolute(path)
-    || path === '..'
-    || path.startsWith(`..${sep}`);
-}
-
 /**
  * SCM owns selected paths relative to its worktree; the plugin runtime owns
  * the admitted execution cwd. Bridge those two coordinate systems once, then
- * ask the host filesystem boundary to prove each resolved path remains inside
- * that cwd (including after symlink resolution).
+ * let the host filesystem boundary, the one containment decider, prove each
+ * resolved path stays inside that cwd (traversal, absolute and symlink escapes).
  */
 async function resolveSelectedScopePaths(params: Readonly<{
   context: AgentRuntimeContext;
@@ -219,17 +172,13 @@ async function resolveSelectedScopePaths(params: Readonly<{
   }
   if (scope.selectedPaths.length === 0) return selectedScopeUnavailable();
 
-  const paths: string[] = [];
-  for (const selectedPath of scope.selectedPaths) {
+  const selected = await Promise.all(scope.selectedPaths.map(async (selectedPath): Promise<SelectedScopeResolution> => {
     if (params.signal.aborted) throw params.signal.reason;
-    if (!isSafeScopeRelativePath(selectedPath)) return selectedScopePathEscape(selectedPath);
-
-    const absolutePath = resolve(worktreeRoot, selectedPath);
-    const workspaceRelativePath = relative(cwd, absolutePath);
-    if (isOutsideWorkspaceRelativePath(workspaceRelativePath)) {
-      return selectedScopePathEscape(selectedPath);
-    }
-    const normalizedPath = workspaceRelativePath.replace(/\\/g, '/');
+    const relativePath = relative(cwd, resolve(worktreeRoot, selectedPath));
+    // DeepSec treats every backslash as a separator. On POSIX it can instead
+    // belong to the filename, so refuse that identity before portable fs access.
+    if (sep !== '\\' && relativePath.includes('\\')) return selectedScopeUnavailable(selectedPath);
+    const normalizedPath = relativePath.split(sep).join('/');
     try {
       const stat = await params.context.services.fs.stat({
         root: 'workspace',
@@ -244,22 +193,11 @@ async function resolveSelectedScopePaths(params: Readonly<{
       // plugin-owned filesystem policy.
       return selectedScopeUnavailable(selectedPath);
     }
-    paths.push(normalizedPath);
-  }
-
-  return { status: 'ready', paths: Object.freeze(paths) };
-}
-
-function assertSupportedScmReviewScope(start: NormalizedDeepSecStart): void {
-  if (start.mode === 'repository_security_audit') return;
-  const scope = start.scmScope ?? null;
-  if (!scope) throw new Error('DeepSec review requires host-resolved SCM scope facts.');
-  if (scope.status !== 'supported') {
-    throw new Error(scope.diagnostics[0]?.message || 'DeepSec review requires a source-control repository in the current session scope.');
-  }
-  if (scope.scmMode !== '.git') {
-    throw new Error('DeepSec review requires a git worktree in the current session scope.');
-  }
+    return { status: 'ready', paths: [normalizedPath] };
+  }));
+  const failed = selected.find(result => result.status === 'failed');
+  if (failed) return failed;
+  return { status: 'ready', paths: Object.freeze(selected.flatMap(result => result.status === 'ready' ? result.paths : [])) };
 }
 
 function createOutput(params: Readonly<{
@@ -278,17 +216,7 @@ function createOutput(params: Readonly<{
     ? params.runResult.diagnostics
     : undefined;
   const failureDiagnostics = params.runResult.status === 'failed'
-    ? [{
-        code: 'deepsec_process_failed',
-        severity: 'error' as const,
-        messageKey: 'plugins.deepsec.runtime.failed',
-        detail: (() => {
-          const observed = params.runResult.result.termination.observed;
-          if (observed.kind === 'exit') return { exitCode: observed.exitCode, signal: null };
-          if (observed.kind === 'signal') return { exitCode: null, signal: observed.signal };
-          return { exitCode: null, signal: null };
-        })(),
-      }]
+    ? [params.runResult.diagnostic]
     : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
@@ -348,7 +276,7 @@ function createOutput(params: Readonly<{
       : selectedScopeDiagnostics
         ? { status: 'failed', error: { code: 'deepsec_scope_failed' } }
         : failureDiagnostics
-          ? { status: 'failed', error: { code: 'deepsec_process_failed' } }
+          ? { status: 'failed', error: { code: failureDiagnostics[0].code } }
           : {}),
     ...(readiness ? { readiness } : {}),
     ...(selectedScopeDiagnostics
@@ -400,21 +328,6 @@ async function resolveAgentCliReadiness(params: Readonly<{
   return readReadyAgentCli(readiness);
 }
 
-function readGatewayEnvironment(request: AgentExecutionRunOpenRequest): Readonly<{
-  environment: Readonly<Record<string, string>> | undefined;
-  hasGatewayKey: boolean;
-}> {
-  const launchEnvironment = request.launchEnvironment;
-  if (!launchEnvironment) return { environment: undefined, hasGatewayKey: false };
-  const unset = new Set(launchEnvironment.unset.map((key) => key.toUpperCase()));
-  if (unset.has('AI_GATEWAY_API_KEY')) return { environment: undefined, hasGatewayKey: false };
-  const gatewayEntry = Object.entries(launchEnvironment.values)
-    .find(([key]) => key.toUpperCase() === 'AI_GATEWAY_API_KEY');
-  const value = gatewayEntry?.[1]?.trim();
-  return value
-    ? { environment: Object.freeze({ AI_GATEWAY_API_KEY: gatewayEntry?.[1] ?? value }), hasGatewayKey: true }
-    : { environment: undefined, hasGatewayKey: false };
-}
 
 function createRuntime(
   request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>,
@@ -430,7 +343,8 @@ function createRuntime(
     },
     mapFailure(error) {
       return {
-        code: 'deepsec_execution_failed',
+        code: isPluginError(error) ? error.code : error instanceof DeepSecProviderHarnessMismatchError
+          ? 'deepsec_provider_harness_mismatch' : 'deepsec_execution_failed',
         severity: 'error',
         message: error instanceof Error ? error.message : 'DeepSec execution failed',
       };
@@ -443,58 +357,9 @@ function createRuntime(
         intentInput: request.input.structuredInput ?? {},
         fallbackInstructions: request.input.text,
         profileId: `${request.profile.pluginId}/${request.profile.localId}`,
+        agentId: context.agent.id,
       });
-      assertSupportedScmReviewScope(startInput);
-      const selectedScope = startInput.mode === 'selected_files'
-        ? await resolveSelectedScopePaths({
-          context,
-          cwd: request.cwd,
-          scope: startInput.scmScope,
-          signal,
-        })
-        : null;
-      if (selectedScope?.status === 'failed') {
-        const runResult: DeepSecReviewRunResult = {
-          status: 'selected_scope_failed',
-          diagnostics: selectedScope.diagnostics,
-          commentOutMarkdown: '',
-        };
-        emit({
-          kind: 'output-delta',
-          channel: 'assistant',
-          text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
-        });
-        return { status: 'complete' };
-      }
-      const agentCli = await resolveAgentCliReadiness({
-        context,
-        configuredAgentCli: startInput.agentCli ?? null,
-        cwd: request.cwd,
-        projectId: startInput.projectId,
-        workspaceId: startInput.workspaceId,
-        signal,
-      });
-      const gateway = readGatewayEnvironment(request);
-      const runResult = await runDeepSecReview({
-        cwd: request.cwd,
-        mode: startInput.mode,
-        selectedFiles: selectedScope?.paths,
-        confirmedCostWarning: startInput.confirmedCostWarning,
-        cost: startInput.cost,
-        preferredExecutablePath: startInput.preferredExecutablePath,
-        exec: context.services.exec,
-        tempFiles: await createDeepSecTempFiles(),
-        environment: gateway.environment,
-        readiness: {
-          agentCli,
-          hasGatewayKey: gateway.hasGatewayKey,
-        },
-        signal,
-      });
-      if (signal.aborted) {
-        return { status: 'cancelled' };
-      }
-      if (runResult.status === 'requires_confirmation') {
+      const requireConfirmation = (warning: DeepSecCostWarningResult) => {
         emit({
           kind: 'output-delta',
           channel: 'assistant',
@@ -508,15 +373,88 @@ function createRuntime(
             questions: [],
             assumptions: [],
             generatedAtMs: Date.now(),
-            warning: runResult.warning,
+            warning,
           }),
         });
-        return { status: 'complete' };
+        return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const } };
+      };
+      const warning = buildDeepSecCostWarning({ mode: startInput.mode, confirmedCostWarning: startInput.confirmedCostWarning });
+      if (warning.status === 'requires_confirmation') return requireConfirmation(warning);
+      const [mode, selectedScope] = await Promise.all([
+        preflightDeepSecReviewScope({ cwd: request.cwd, mode: startInput.mode,
+          scope: startInput.scmScope, actions: context.services.actions, signal }),
+        startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
+          || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
+        ? resolveSelectedScopePaths({
+          context,
+          cwd: request.cwd,
+          scope: startInput.scmScope,
+          signal,
+        })
+        : null,
+      ]);
+      if (selectedScope?.status === 'failed') {
+        const runResult: DeepSecReviewRunResult = {
+          status: 'selected_scope_failed',
+          diagnostics: selectedScope.diagnostics,
+          commentOutMarkdown: '',
+        };
+        emit({
+          kind: 'output-delta',
+          channel: 'assistant',
+          text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
+        });
+        return { status: 'failed', diagnostic: { code: 'deepsec_scope_failed', severity: 'error' } };
       }
+      const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
+      const agentCli = await resolveAgentCliReadiness({
+        context,
+        configuredAgentCli: modelAccess.agentCli,
+        cwd: request.cwd,
+        projectId: startInput.projectId,
+        workspaceId: startInput.workspaceId,
+        signal,
+      });
+      const runResult = await runDeepSecReview({
+        cwd: request.cwd,
+        mode,
+        selectedFiles: selectedScope?.paths,
+        confirmedCostWarning: startInput.confirmedCostWarning,
+        preferredExecutablePath: startInput.preferredExecutablePath,
+        thinkingLevel: startInput.thinkingLevel,
+        agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
+        exec: context.services.exec,
+        tempFiles: await createDeepSecTempFiles(),
+        environment: modelAccess.environment,
+        provider: modelAccess.provider,
+        claudeSubscription: modelAccess.claudeSubscription,
+        gateway: modelAccess.gateway,
+        nativeLogin: modelAccess.nativeLogin,
+        model: request.providerBinding?.model.id ?? request.modelSelection?.modelId,
+        readiness: {
+          agentCli,
+        },
+        signal,
+        onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
+          text: 'DeepSec temporary-file cleanup failed. The original review result is preserved.\n' }),
+      });
+      if (signal.aborted) {
+        return { status: 'cancelled' };
+      }
+      if (runResult.status === 'requires_confirmation') return requireConfirmation(runResult.warning);
 
-      const findings = normalizeDeepSecFindings(parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));
+      const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
+        ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));
       emit({ kind: 'output-delta', channel: 'assistant', text: createOutput({ runId: request.runId, findings, runResult }) });
-      return { status: 'complete' };
+      if (runResult.status === 'failed') {
+        return { status: 'failed', diagnostic: runResult.diagnostic };
+      }
+      return runResult.status === 'completed' || runResult.status === 'partial'
+        ? { status: 'complete' }
+        : { status: 'failed', diagnostic: {
+          code: runResult.status === 'readiness_failed' ? 'deepsec_readiness_failed' : 'deepsec_process_failed',
+          severity: 'error',
+        } };
     },
   });
 }

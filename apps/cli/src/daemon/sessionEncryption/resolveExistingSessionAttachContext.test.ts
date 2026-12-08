@@ -656,6 +656,8 @@ describe('resolveExistingSessionAttachContext', () => {
     const dataKey = new Uint8Array(32).fill(4);
 
     const envelope = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey,
       recipientPublicKey,
       randomBytes: deterministicRandomBytesFactory(),

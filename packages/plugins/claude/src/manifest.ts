@@ -1,15 +1,20 @@
+import { CLAUDE_SESSION_RETENTION_SETTING_ID } from './protocol/sessionRetention.js';
+import { applyClaudeAccountSettings } from './agent/settings/applyAccountSettings.js';
 import { CLAUDE_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
+import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
+  CLAUDE_SUBSCRIPTION_ACCESS_TOKEN_ENVIRONMENT_REQUEST_V1,
+  CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1,
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV,
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/first-party/connected-accounts';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './connectedAccounts/claudeSubscriptionProfile.js';
+import { claudeSubscriptionAccountAuthentication } from './connectedAccounts/account.js';
 
 import { CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES } from './agent/auth/services/native/scopes.js';
 import {
@@ -17,6 +22,7 @@ import {
   createClaudeConnectedServiceRuntimeAuthAdapter,
 } from './agent/auth/services/runtime/failure.js';
 import { verifyResumeReachableClaude } from './agent/auth/services/runtime/verifyResumeReachable.js';
+import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from './agent/auth/services/runtime/env.js';
 import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
 import {
   claudeCliSessionCommandConfig,
@@ -38,6 +44,7 @@ import {
   CLAUDE_PROVIDER_HELPER_ENV_KEYS,
 } from './agent/providerBinding/adapter.js';
 import { CLAUDE_PREFLIGHT_CATALOGS } from './agent/preflight/catalogs.js';
+import { CLAUDE_PROVIDER_MODEL_ROLES } from './agent/providerBinding/modelRoles.js';
 import { resolveClaudeNativePluginSkillRoots } from './agent/preflight/pluginSkillRoots.js';
 import { createClaudeAgentRuntime } from './agent/runtime/factory.js';
 import { createClaudePromptSubmitVerificationPolicy } from './agent/runtime/terminal/unified/promptSubmitVerification.js';
@@ -45,14 +52,18 @@ import { claudeExternalSessionsContribution } from './agent/surfaces/sessions/ex
 import { claudeExternalSessionHooksContribution } from './agent/surfaces/sessions/external/hooks.js';
 import { claudeExternalSessionObservationContribution } from './agent/surfaces/sessions/external/observation.js';
 import { claudeExternalSessionTakeoverContribution } from './agent/surfaces/sessions/external/takeover.js';
-import { CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
+import { readClaudeSettingSourcesV2 } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
+import { CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { anthropicConnectedAccountRuntime, ANTHROPIC_API_KEY_INPUT_SCHEMA } from './connectedAccounts/anthropicRuntime.js';
 import {
   claudeSubscriptionConnectedAccountRuntime,
   CLAUDE_NATIVE_IMPORT_MODE_ID,
-} from './connectedAccounts/claudeSubscriptionRuntime.js';
-import { CLAUDE_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+} from './connectedAccounts/claudeSubscriptionNativeRuntime.js';
+
 import { ANTHROPIC_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
+import { ANTHROPIC_EFFORT_LEVELS, parseClaudeModelCatalog } from './provider/catalog.js';
+import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
+import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
 
 const resolveClaudeDaemonSpawnPrerequisitesHook: HookHandler = (event, context) =>
   resolveClaudeDaemonSpawnPrerequisites(event, context);
@@ -113,12 +124,11 @@ const {
 } = CLAUDE_AGENT_SETTINGS_CONTRIBUTION;
 
 export const CLAUDE_PLUGIN = definePlugin({
-  id: 'happier.agent.claude',
+  id: CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Claude',
   description: 'Claude Code coding agent.',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [
       {
@@ -139,6 +149,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         ], envKeys: [
           ...CLAUDE_PROVIDER_OWNED_ENV_KEYS,
           ...CLAUDE_PROVIDER_HELPER_ENV_KEYS,
+          ...CLAUDE_KIMI_ENVIRONMENT_USES.map(use => use.environmentKey),
           'CLAUDE_CONFIG_DIR',
           'CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS',
           'CLAUDE_CODE_ENTRYPOINT',
@@ -209,23 +220,33 @@ export const CLAUDE_PLUGIN = definePlugin({
   providers: {
     [ANTHROPIC_PROVIDER_CONTRIBUTION_ID]: {
       declaration: ANTHROPIC_PROVIDER_DECLARATION,
+      catalogParsers: { 'claude-models': parseClaudeModelCatalog },
     },
   },
   connectedAccountDescriptors: {
-    'claude-subscription': {
+    [CLAUDE_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'Claude',
+        ui: { iconResourceId: 'agent-mark', setup: { order: 0, firstRun: true, catalogDescription: { key: 'connectedServicesSettings.catalogClaude', fallback: 'Pro or Max plan. Sign in with a browser, or paste a setup token.' } } },
         // Claude Pro/Max web billing, not the separate Anthropic API account.
         billingUrl: 'https://claude.ai/settings/billing',
         recoveryCredits: { supported: true },
+        capabilities: ['usage'],
         usageIdentity: { providerId: CLAUDE_ACCOUNT_USAGE_PROVIDER_ID, requiredContext: 'organization' },
+        metadata: CLAUDE_ACCOUNT_USAGE_PLAN_METADATA,
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1
             .setupToken.authenticationModeId,
           modes: [{
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId,
             kind: 'manual',
             title: 'Setup token',
+            setup: {
+              url: 'https://code.claude.com/docs/en/cli-reference',
+              checklist: ['Run claude setup-token in a terminal and complete the Claude subscription sign-in.', 'Paste the generated token here.'],
+              createKeyTitle: 'Read Claude setup-token instructions',
+            },
             outcomeReconciliation: 'none',
             fields: [{
               id: 'token',
@@ -236,6 +257,8 @@ export const CLAUDE_PLUGIN = definePlugin({
           }, {
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.oauth.authenticationModeId,
             kind: 'oauthAuthorizationCode',
+            browserReachability: 'unreachable',
+            title: 'Sign in with Claude',
             callbackUrl: CLAUDE_SUBSCRIPTION_OAUTH_PROFILE.callbackUrl,
             scopes: [...CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES],
             pkce: 'required',
@@ -243,6 +266,13 @@ export const CLAUDE_PLUGIN = definePlugin({
           }, {
             id: CLAUDE_NATIVE_IMPORT_MODE_ID,
             kind: 'manual',
+            setup: {
+              url: 'https://code.claude.com/docs/en/cli-reference',
+              checklist: ['On the computer you will import from, run claude auth login and sign in with your Claude subscription.', 'Choose that computer in Happier to import its saved Claude Code login.'],
+              command: { label: 'Run this once on that computer', value: 'claude auth login' },
+              createKeyTitle: 'Read Claude Code login instructions',
+            },
+            credentialOrigin: 'native_import',
             title: 'Import native login',
             outcomeReconciliation: 'none',
             fields: [{
@@ -255,17 +285,29 @@ export const CLAUDE_PLUGIN = definePlugin({
         },
       },
       runtime: claudeSubscriptionConnectedAccountRuntime,
+      accountRuntime: claudeSubscriptionAccountAuthentication,
     },
-    anthropic: {
+    [ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'Anthropic API key',
+        ui: { iconResourceId: 'anthropic-mark', setup: { order: 3, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogAnthropic', fallback: 'Pay per use, billed to your Anthropic organization.' } } },
         billingUrl: 'https://platform.claude.com/settings/billing',
         authentication: {
           defaultModeId: 'api-key',
           modes: [{
             id: 'api-key',
             kind: 'manual',
+            apiKey: true,
+            setup: {
+              url: 'https://platform.claude.com/settings/keys',
+              checklist: [{ key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create an API key in the [Anthropic Console], then paste it here.' }],
+              createKeyTitle: { key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create an API key in the Anthropic Console, then paste it here.' },
+              billingNote: { key: 'connectedServicesSettings.keyBillingAnthropic', fallback: 'API usage is billed separately from a Claude subscription.' },
+              shapeHint: { key: 'connectedServicesSettings.keyShapeAnthropic', fallback: 'This looks like an Anthropic API key.' },
+            },
+            credentialOrigin: 'authentication',
             outcomeReconciliation: 'none',
+            accountDirectSave: true,
             fields: [{
               id: 'token',
               title: 'Anthropic API key',
@@ -280,8 +322,10 @@ export const CLAUDE_PLUGIN = definePlugin({
   },
   agents: {
     claude: {
+      accountSettings: { settingLocalIds: [CLAUDE_SESSION_RETENTION_SETTING_ID], apply: applyClaudeAccountSettings },
       declaration: {
         title: 'Claude',
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         runtime: { kind: 'custom' },
         cli: {
           displayName: 'Claude Code CLI',
@@ -333,6 +377,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           },
         },
         primary: 'sessions',
+        requestCoverage: AGENT_DEFINITION.requestCoverage,
         catalog: {
           acpRegistryIds: [...AGENT_DEFINITION.acpRegistryIds],
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
@@ -355,19 +400,12 @@ export const CLAUDE_PLUGIN = definePlugin({
             }],
           },
         },
-        connectedAccounts: [{
-          purpose: 'model_upstream',
-          service: 'claude-subscription',
-          required: false,
-          materializationKinds: ['environment', 'files', 'httpHeaders'],
-          credentialKinds: ['oauth', 'token'],
-        }, {
-          purpose: 'model_upstream_api_key',
-          service: 'anthropic',
-          required: false,
-          materializationKinds: ['environment'],
-          credentialKinds: ['token'],
-        }],
+        connectedAccounts: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
+          ...row,
+          service: service.pluginId === CLAUDE_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
+          materializationKinds: [...row.materializationKinds],
+          credentialKinds: [...row.credentialKinds],
+        })),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',
             nativeRoots: { user: [['.claude', 'skills']], project: [['.claude', 'skills']] } },
@@ -394,7 +432,7 @@ export const CLAUDE_PLUGIN = definePlugin({
               source: 'goals',
             },
             runtimeActivitySnapshots: true,
-            workStateSources: [{ id: 'goals', itemKinds: ['goal'] }],
+            workStateSources: [{ id: 'goals', itemKinds: ['goal'] }, { id: 'todos', itemKinds: ['todo'] }],
           },
         }),
         providerRequirements: {
@@ -402,26 +440,29 @@ export const CLAUDE_PLUGIN = definePlugin({
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: true,
+            supportsAdditionalCredentials: true,
+            requiredApiKeyTransports: [
+              { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+              { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
+            ],
             apiKeyTransports: [
               {
                 protocol: 'anthropic',
-                destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
-              },
-              {
-                protocol: 'anthropic',
-                destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] },
+                destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] },
               },
             ],
           },
           authIsolation: {
-            suppressConnectedServiceIds: ['claude-subscription', 'anthropic'],
+            suppressConnectedServiceIds: CLAUDE_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
             ownedEnvKeys: [...CLAUDE_PROVIDER_OWNED_ENV_KEYS],
             optionalOwnedEnvKeys: [...CLAUDE_PROVIDER_HELPER_ENV_KEYS],
           },
           materialization: 'spawnEnv',
           applyPolicy: 'live',
+          modelRoles: CLAUDE_PROVIDER_MODEL_ROLES,
           supportsFreeformModelIds: true,
           supportsReasoningEffort: true,
+          reasoningEffortValues: [...ANTHROPIC_EFFORT_LEVELS],
         },
         surfaces: { externalSession: {
           externalLinkedTakeover: { writerSafety: 'unsupported' },
@@ -445,6 +486,10 @@ export const CLAUDE_PLUGIN = definePlugin({
       },
       factory: createClaudeAgentRuntime,
       preflightSessionControls: {
+        prepareLaunchEnvironment: prepareClaudeConnectedAccountKeyPreflight,
+        resolveNativeCatalogSettingSources: ({ pluginSettings }) => readClaudeSettingSourcesV2(
+          CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS, pluginSettings.account ?? {},
+        ),
         catalogs: CLAUDE_PREFLIGHT_CATALOGS,
         resolveNativePluginSkillRoots: resolveClaudeNativePluginSkillRoots,
         async resolveNativeSkillDirectories({ pluginSettings, runtimeDescriptorV1 }: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativeSkillDirectories']>>[0]) {
@@ -458,6 +503,16 @@ export const CLAUDE_PLUGIN = definePlugin({
         },
       },
       cliAuth: {
+        // Claude Code docs, "Credential management" (code.claude.com/docs/en/iam, read 2026-11-16):
+        // Linux keeps the login in ~/.claude/.credentials.json and Windows in
+        // %USERPROFILE%\.claude\.credentials.json (both under CLAUDE_CONFIG_DIR when set); a keyless
+        // Console sign-in writes an Anthropic profile in ~/.config/anthropic (%APPDATA%\Anthropic on
+        // Windows). macOS keeps the login in the Keychain and writes the file only when the Keychain
+        // refuses, so darwin is not declared: the host checks there on every read.
+        signInState: {
+          paths: ['~/.claude/.credentials.json', '~/.config/anthropic', '~/AppData/Roaming/Anthropic'],
+          platforms: ['linux', 'win32'],
+        },
         async detectAuthStatus({ runDeclaredSystemToolCommand }) {
           // Claude Code 2.1.292 observes CLAUDE_CONFIG_DIR and native credential
           // custody through this noninteractive command. Use the host probe budget.
@@ -486,6 +541,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         },
       },
       connectedAccountLaunch: {
+        prepareEnvironment: prepareClaudeConnectedAccountLaunchEnvironment,
         switchContinuity: {
           continuityMode: 'restart_same_home',
           supportedTransitions: ['same_connected_group'],
@@ -502,10 +558,15 @@ export const CLAUDE_PLUGIN = definePlugin({
             headerNames: ['authorization'],
           },
         }],
-        environmentUses: [{
-          purpose: 'model_upstream_api_key',
-          environmentKey: 'ANTHROPIC_API_KEY',
-        }],
+        environmentUses: [
+          ...CLAUDE_KIMI_ENVIRONMENT_USES,
+          ...CLAUDE_SUBSCRIPTION_ACCESS_TOKEN_ENVIRONMENT_REQUEST_V1.keys.map(environmentKey => ({
+            purpose: 'model_upstream', environmentKey,
+          })),
+          { purpose: 'model_upstream_api_key', environmentKey: ANTHROPIC_API_KEY_ENV },
+        ],
+        environmentUnsetUses: ['model_upstream', 'model_upstream_api_key', CLAUDE_KIMI_PURPOSE].flatMap(purpose =>
+          CLAUDE_AUTH_ISOLATION_ENV_KEYS.map(environmentKey => ({ purpose, environmentKey }))),
         stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR,
         continuity: {
           generationApplicationScope: 'shared_group_auth_surface',
@@ -552,22 +613,14 @@ export const CLAUDE_PLUGIN = definePlugin({
     'resolve-prerequisites': {
       declaration: {
         on: 'agent.resolvePrerequisites',
-        hookApiVersion: 1,
-        category: 'decision',
-        scope: 'agent',
         filters: { agentId: 'claude' },
-        executionKind: 'decide',
       },
       handler: resolveClaudeDaemonSpawnPrerequisitesHook,
     },
     'augment-spawn-env': {
       declaration: {
         on: 'agent.spawnEnv.augment',
-        hookApiVersion: 1,
-        category: 'augmentation',
-        scope: 'daemon',
         filters: { agentId: 'claude' },
-        executionKind: 'augment',
       },
       handler: augmentClaudeDaemonSpawnEnvHook,
     },
@@ -581,8 +634,9 @@ export const CLAUDE_PLUGIN = definePlugin({
           loadedInHappierSessions: true,
           metadata: { agentId: 'claude' },
         },
-        discover: async (input) => {
+        discover: async (input, context) => {
           const detected = await readClaudeMcpConfigServers({
+            exec: context.services.exec,
             directory: input?.directory ?? null,
           });
           return {
@@ -599,7 +653,7 @@ export const CLAUDE_PLUGIN = definePlugin({
       title: 'Create agent team',
       description: 'Creates one Claude agent team in the current Session.',
       scopes: ['session'],
-      surfaces: ['ui', 'agent', 'cli', 'mcp'],
+      surfaces: ['ui', 'agent', 'cli', 'mcp', 'plugin'],
       hostAccess: ['claude-session-runtime-control'],
       placementBindings: ['primary'],
       inputSchema: {
@@ -626,7 +680,7 @@ export const CLAUDE_PLUGIN = definePlugin({
       title: 'Launch teammate',
       description: 'Launches one Claude teammate in the current Session.',
       scopes: ['session'],
-      surfaces: ['ui', 'agent', 'cli', 'mcp'],
+      surfaces: ['ui', 'agent', 'cli', 'mcp', 'plugin'],
       hostAccess: ['claude-session-runtime-control'],
       placementBindings: ['primary'],
       inputSchema: {
@@ -655,7 +709,31 @@ export const CLAUDE_PLUGIN = definePlugin({
     },
   },
   ui: {
-    translations: CLAUDE_UI_TRANSLATION_BUNDLES,
+    translations: [
+      { locale: "en", resourceId: "i18n-en" },
+      { locale: "de", resourceId: "i18n-de" },
+      { locale: "ru", resourceId: "i18n-ru" },
+      { locale: "pl", resourceId: "i18n-pl" },
+      { locale: "es", resourceId: "i18n-es" },
+      { locale: "fr", resourceId: "i18n-fr" },
+      { locale: "it", resourceId: "i18n-it" },
+      { locale: "pt", resourceId: "i18n-pt" },
+      { locale: "ca", resourceId: "i18n-ca" },
+      { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+      { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+      { locale: "ja", resourceId: "i18n-ja" },
+    ],
+    views: [{
+      id: 'agent-settings-view',
+      container: 'agentSettings',
+      target: { kind: 'app' },
+      renderer: 'agent-settings-renderer',
+    }],
+    renderers: [{
+      id: 'agent-settings-renderer',
+      kind: 'reactNative', artifact: 'claude-agent-settings-native',
+      requiredHostMethods: ['executeAction', 'confirm'],
+    }],
     surfaces: [{
       id: 'subagent-launch',
       placement: 'sessionSubagentLaunch',
@@ -705,6 +783,22 @@ export const CLAUDE_PLUGIN = definePlugin({
         },
       },
     }],
+  },
+  resources: {
+    'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
+    'anthropic-mark': { kind: 'asset', path: 'assets/anthropic-mark.svg', contentType: 'image/svg+xml' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
   settings: {
     [CLAUDE_AGENT_SETTINGS_CONTRIBUTION_ID]: CLAUDE_AGENT_SETTINGS_DECLARATION,

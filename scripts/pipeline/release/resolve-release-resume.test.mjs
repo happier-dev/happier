@@ -105,6 +105,93 @@ function standardInput(surfaces = [], extra = {}) {
   };
 }
 
+test('resume reuses successful source gates only from the admitted exact origin and source', () => {
+  const gateJob = (name, step) => ({ id: 123, run_id: RUN_ID, head_sha: SOURCE_SHA,
+    status: 'completed', conclusion: 'success', name: `Validate shared exact source once / ${name}`,
+    steps: [{ name: step, status: 'completed', conclusion: 'success' }] });
+  const jobs = [gateJob('Project exact source-validation evidence', 'Verify and project source-validation results'),
+    gateJob('Platform service validation / CI result summary (all lanes)', 'Collect every lane conclusion'),
+    gateJob('Installer and updater trust-root validation', 'Validate installer and updater trust roots')];
+  const input = standardInput([], { jobs });
+  assert.deepEqual(resolveReleaseResume(input).sourceValidationGates, { platform: true, mysql: false, trustRoots: true });
+  for (const drift of [{ run_id: RUN_ID + 1 }, { head_sha: 'f'.repeat(40) }, { conclusion: 'failure' },
+    { steps: [] }]) {
+    const changed = jobs.map((job, index) => index === 1 ? { ...job, ...drift } : job);
+    assert.equal(resolveReleaseResume({ ...input, jobs: changed }).sourceValidationGates.platform, false);
+  }
+  assert.equal(resolveReleaseResume({ ...input, jobs: [...jobs, jobs[1]] }).sourceValidationGates.platform, false);
+  assert.equal(resolveReleaseResume({ ...input, jobs: jobs.slice(1) }).sourceValidationGates.platform, false);
+  assert.deepEqual(resolveReleaseResume({ ...input, jobs: undefined }).sourceValidationGates,
+    { platform: false, mysql: false, trustRoots: false });
+});
+
+test('resume distinguishes verified immutable proof from published candidates still needing verification', () => {
+  const input = standardInput([{ id: 'server-immutable-candidate', requested: true, state: 'partial', result: 'success',
+    identity: { verified: false, product: 'server', sourceSha: SOURCE_SHA, version: '0.3.0-preview.74' } }]);
+  const policy = { profileId: 'integrated', includeSuiteIds: [], waiveSuiteIds: [] };
+  input.expected.verificationPolicy = policy;
+  input.status = projectReleaseStatus('standard', {
+    HMAINT_OPERATION_ID: input.expected.operationId, SOURCE_SHA, RELEASE_CHANNEL: 'preview',
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: input.originRun.html_url, RELEASE_RUN_NAME: input.status.run.name,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '0.3.0-preview.73', CLI_RESUME_VERIFIED: 'true',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'success', SERVER_VERSION: '0.3.0-preview.74',
+    VERIFICATION_PROFILE: 'integrated', INCLUDE_VALIDATION_SUITES: '', WAIVE_VALIDATION_SUITES: '',
+  });
+  const resolved = resolveReleaseResume(input);
+  assert.deepEqual(resolved.verifiedVersions, { cli: '0.3.0-preview.73', stack: '', server: '', runner: '', 'ui-web': '' });
+  assert.equal(resolved.versions.server, '0.3.0-preview.74');
+  for (const verificationPolicy of [undefined, { ...policy, profileId: 'stable' },
+    { ...policy, includeSuiteIds: ['session-continuity'] }, { ...policy, waiveSuiteIds: ['session-continuity'] }]) {
+    assert.equal(resolveReleaseResume({ ...input, expected: { ...input.expected, verificationPolicy } }).verifiedVersions.cli, '');
+  }
+});
+
+test('a later resume consumes source gate proof carried by the real status producer', () => {
+  const input = standardInput();
+  const produced = projectReleaseStatus('standard', {
+    HMAINT_OPERATION_ID: input.expected.operationId, SOURCE_SHA, RELEASE_CHANNEL: 'preview',
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: input.originRun.html_url, RELEASE_RUN_NAME: input.status.run.name,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '0.3.0-preview.73', CLI_RESUME_VERIFIED: 'true',
+    SOURCE_PLATFORM_RESULT: 'success', SOURCE_MYSQL_RESULT: 'skipped', SOURCE_TRUST_ROOTS_RESULT: 'success',
+  });
+  assert.deepEqual(resolveReleaseResume({ ...input, status: produced }).sourceValidationGates,
+    { platform: true, mysql: false, trustRoots: true });
+});
+
+test('resume without built candidates starts fresh for the same prepared operation', (t) => {
+  const operationId = 'rel_resumeports37';
+  const input = standardInput([{ id: 'deploy_ui', requested: true, state: 'failed', result: 'failed',
+    identity: { sourceSha: SOURCE_SHA, verified: false, deployWeb: true, expoAction: 'none', desktopMode: 'none' } }]);
+  assert.equal(resolveReleaseResume(input).versions.cli, '0.3.0-preview.73');
+  input.status.surfaces[0] = { id: 'cli-immutable-candidate', requested: true, state: 'failed', result: 'failed' };
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-fresh-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const args = ['--mode', 'resolve'];
+  for (const [option, value] of Object.entries({ 'origin-run-json': input.originRun,
+    'artifacts-json': input.artifacts, 'status-json': input.status })) {
+    const file = path.join(root, `${option}.json`);
+    fs.writeFileSync(file, JSON.stringify(value));
+    args.push(`--${option}`, file);
+  }
+  const output = path.join(root, 'outputs');
+  args.push('--downloaded-digest', DIGEST, '--expected-repository', REPOSITORY,
+    '--expected-workflow', input.expected.workflowPath, '--expected-channel', 'preview',
+    '--expected-source-sha', SOURCE_SHA, '--expected-operation-id', operationId, '--github-output', output);
+  const child = spawnSync(process.execPath, [new URL('./resolve-release-resume.mjs', import.meta.url).pathname, ...args], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const outputs = Object.fromEntries(fs.readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
+  assert.equal(outputs.source_sha, SOURCE_SHA);
+  for (const key of ['cli_version', 'stack_version', 'server_version', 'runner_version', 'ui_web_version']) assert.equal(outputs[key], '');
+  assert.equal(outputs.deploy_ui_requested, 'true');
+  assert.equal(outputs.deploy_ui_web_requested, 'true');
+  assert.equal(outputs.deploy_ui_complete, 'false');
+  assert.equal(outputs.npm_complete, 'false');
+  assert.equal(child.stderr.trim().split('\n').length, 1);
+  assert.match(child.stderr, /no.*candidates.*fresh run/i);
+});
+
 test('resume retains exact downstream completion, UI intent, Runner rolling state, and SDK integrity obligations', () => {
   const accepted = ['deploy_ui', 'deploy_server', 'deploy_website', 'deploy_docs', 'docker', 'npm'].map((id) => ({
     id, requested: true, state: 'published', result: 'accepted',
@@ -123,7 +210,7 @@ test('resume retains exact downstream completion, UI intent, Runner rolling stat
   assert.equal(resolved.requestedDeployUi, true);
   assert.equal(resolved.uiIntentRecorded, true);
   assert.deepEqual(resolved.resumeInputs.deployUi, { deployWeb: true, expoAction: 'full', desktopMode: 'build_and_publish' });
-  for (const id of ['npm_plugin_sdk', 'npm_plugin_ui', 'npm_sdk']) {
+  for (const id of ['npm_plugin_sdk', 'npm_plugin_ui', 'npm_sdk', 'npm_plugin:asciinema']) {
     assert.equal(resolveReleaseResume(standardInput([...accepted, { id, requested: true }])).completed.npm, false);
   }
   for (const bad of [
@@ -179,6 +266,9 @@ test('combined resume selects one channel artifact and exact matching UI job nam
     expected: { ...input.expected, statusArtifactName: 'happier-release-status-preview' },
     jobs: [job(`Release preview channel / ${suffix}`), job(`Release production channel / ${suffix}`)] };
   assert.equal(resolveReleaseResume(scoped).uiCompleted.nativeIos, true);
+  const parallel = job('Release preview channel / Publish native store builds / Build (ios)');
+  assert.equal(resolveReleaseResume({...scoped, jobs: [parallel]}).uiCompleted.nativeIos, true);
+  assert.equal(resolveReleaseResume({...scoped, jobs: [job('Release single channel / Publish native store builds / Build (ios)')]}).uiCompleted.nativeIos, false);
   const apk = { ...job('Release preview channel / deploy_ui / Mobile APK release (local runner) / Sign and publish Android APK'),
     id: 78, steps: [{ name: 'Sign and publish APK with trusted control', status: 'completed', conclusion: 'success' }] };
   assert.equal(resolveReleaseResume({ ...scoped, jobs: [...scoped.jobs, apk] }).uiCompleted.apk, true);
@@ -412,9 +502,14 @@ test('resume resolution reuses only successful verified immutable candidates', (
     expected,
   }), {
     sourceSha: SOURCE_SHA,
+    verificationRisks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true },
+    verifiedVersions: { cli: '', stack: '', server: '', runner: '', 'ui-web': '' },
+    sourceValidationGates: { platform: false, mysql: false, trustRoots: false },
     uiExpoAction: '',
     uiCompleted: { ota: false, nativeIos: false, nativeAndroid: false, apk: false },
-    desktop: { runNumber: 337, artifacts: {} },
+    // No reusable desktop bytes: no inherited run number, so rebuilt candidates carry the new run's own number
+    // and a later resume from that run binds the number they actually contain (0.2 67ffab8a7f3).
+    desktop: { artifacts: {} },
     versions: {
       cli: '0.2.10-dev.73',
       stack: '',
@@ -557,4 +652,53 @@ test('release resume binds the conductor operation and authorized source when su
     status: { ...releaseStatus, operationId: 'rel_other_20260810' },
     expected: releaseExpected,
   }), /operation/);
+});
+
+
+test('resume accepts the named v0.3 control branch without changing source identity', () => {
+  assert.deepEqual(inspectReleaseResumeOrigin({
+    originRun: originRun({ path: '.github/workflows/release.yml', head_branch: 'v0.3' }),
+    artifacts: [statusArtifact()],
+    expected: { ...expected, workflowPath: '.github/workflows/release.yml' },
+  }), {
+    artifactDigest: DIGEST, artifactId: 1234, workflowSha: SOURCE_SHA,
+    statusArtifactName: 'happier-release-status',
+  });
+});
+
+test('published partial candidates bind their version without completing rolling verification', () => {
+  for (const product of ['cli', 'stack', 'server', 'runner', 'ui-web']) {
+    const candidate = {
+      id: `${product === 'stack' ? 'hstack' : product}-immutable-candidate`, requested: true,
+      state: 'partial', result: 'success',
+      identity: { product, version: '0.2.21-dev.1', sourceSha: SOURCE_SHA, verified: false },
+    };
+    const input = { originRun: originRun(), artifacts: [statusArtifact()], downloadedDigest: DIGEST,
+      status: status({ surfaces: [candidate] }), expected };
+    assert.equal(resolveReleaseResume(input).versions[product], '0.2.21-dev.1');
+    assert.equal(Object.values(resolveReleaseResume(input).completed).some(Boolean), false);
+    assert.throws(() => resolveReleaseResume({ ...input, status: status({ surfaces: [
+      { ...candidate, identity: { ...candidate.identity, sourceSha: 'c'.repeat(40) } },
+    ] }) }), /source SHA/);
+    assert.throws(() => resolveReleaseResume({ ...input, status: status({ surfaces: [
+      { ...candidate, identity: { ...candidate.identity, product: product === 'cli' ? 'server' : 'cli' } },
+    ] }) }), /does not match its surface/);
+  }
+});
+
+for (const mode of ['standard', 'nightly']) test(`${mode} resume carries admitted verification risks through the real status producer and retains legacy recovery`, () => {
+  const risks = { cliUpgrade: false, sessionContinuity: true, relayUpgrade: false };
+  const projected = projectReleaseStatus(mode, {
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: originRun().html_url,
+    RELEASE_RUN_NAME: 'RELEASE', RELEASE_CHANNEL: 'preview', SOURCE_SHA,
+    VERIFICATION_RISKS_JSON: JSON.stringify(risks),
+  });
+  const admission = projected.surfaces.find(surface => surface.id === 'immutable_candidate_verification');
+  const input = standardInput([admission]);
+  assert.deepEqual(resolveReleaseResume(input).verificationRisks, risks);
+  admission.identity.verificationRisks = { ...risks, cliUpgrade: 'false' };
+  assert.throws(() => resolveReleaseResume(input), /verification risk cliUpgrade must be boolean/);
+  delete admission.identity.verificationRisks;
+  assert.deepEqual(resolveReleaseResume(input).verificationRisks,
+    { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true });
 });

@@ -2,10 +2,8 @@ import * as React from 'react';
 
 import { resolveLocalPreviewIframeSandbox } from '@/sync/domains/browser/adapters/targets/localPreview';
 
-import {
-    WEBVIEW_LOAD_FAILED_ERROR_CODE,
-    type BrowserViewLifecycleEmitter,
-} from '@/sync/domains/browser/control';
+import { WEBVIEW_LOAD_FAILED_ERROR_CODE } from '@/sync/domains/browser/control/lifecycle';
+import type { BrowserViewLifecycleEmitter } from '@/sync/domains/browser/control';
 
 import { BrowserViewFrame } from '../frame/BrowserViewFrame.web';
 import { DesktopWebViewEngine, type DesktopWebViewEngineBridge } from '../frame/engines/DesktopWebViewEngine';
@@ -14,7 +12,7 @@ import type { BrowserSurfaceLifecycleState } from '../surfaces/browserSurfaceLif
 import type {
     BrowserAutomationEngineBridgeConfig,
     BrowserDiagnosticsEngineBridgeConfig,
-    BrowserEndedPreviewRecovery,
+    BrowserFrameRecovery,
     BrowserFrameNavigationCommand,
 } from '../frame/types';
 
@@ -25,23 +23,35 @@ export function LocalPreviewTarget(props: Readonly<{
     view?: BrowserControlViewState;
     profileId?: string | null;
     bridge?: DesktopWebViewEngineBridge;
+    occlusionProbe?: () => boolean;
     lifecycleState?: BrowserSurfaceLifecycleState;
     navigationKey?: string;
     navigationCommand?: BrowserFrameNavigationCommand;
     onLoad?: () => void;
     onError?: () => void;
     /** What the ended-preview state offers (last page, Open again, Close tab). */
-    endedPreview?: BrowserEndedPreviewRecovery;
+    recovery?: BrowserFrameRecovery;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
     /**
      * B-2 cause-2: the iframe's `onLoad`/`onError` are mapped to page-load lifecycle signals so the
-     * control reducer transitions `loading → ready/failed`. The loaded URL is the iframe `src`
-     * (`props.url`), so `loadFinished` commits it (an in-place navigate's pending URL becomes current).
+     * control reducer transitions `loading → ready/failed`. The document's navigation reporter
+     * owns the address; a cross-origin load notification cannot read its current location.
      */
     onLifecycle?: BrowserViewLifecycleEmitter;
 }>): React.ReactElement {
-    const onLifecycle = props.onLifecycle;
+    const onLifecycle = React.useCallback<BrowserViewLifecycleEmitter>((signal) => {
+        if (signal.kind === 'loadFailed') {
+            // A failed preview document is a transport refusal; retain more specific native and proxy reasons.
+            props.onLifecycle?.({
+                ...signal,
+                errorCode: signal.errorCode === WEBVIEW_LOAD_FAILED_ERROR_CODE
+                    ? 'preview_transport_unavailable' : signal.errorCode,
+            });
+        } else {
+            props.onLifecycle?.(signal);
+        }
+    }, [props.onLifecycle]);
     if (props.view?.engineKind === 'desktopWebView') {
         if (!props.profileId) {
             return <BrowserViewFrame engine={{ kind: 'unavailable', reasonCode: 'browser_profile_missing', testID: props.testID }} />;
@@ -52,6 +62,7 @@ export function LocalPreviewTarget(props: Readonly<{
             profileId={props.profileId}
             testID={props.testID}
             bridge={props.bridge}
+            occlusionProbe={props.occlusionProbe}
             lifecycleState={props.lifecycleState}
             diagnostics={props.diagnostics}
             automation={props.automation}
@@ -72,7 +83,7 @@ export function LocalPreviewTarget(props: Readonly<{
                 navigationCommand: props.navigationCommand,
                 onLoad: () => {
                     props.onLoad?.();
-                    onLifecycle?.({ kind: 'loadFinished', url: props.url });
+                    onLifecycle?.({ kind: 'loadFinished' });
                 },
                 onError: () => {
                     props.onError?.();
@@ -88,7 +99,7 @@ export function LocalPreviewTarget(props: Readonly<{
                     props.onError?.();
                     onLifecycle?.({ kind: 'loadFailed', errorCode: reasonCode, url: props.url });
                 },
-                endedPreview: props.endedPreview,
+                recovery: props.recovery,
                 diagnostics: props.diagnostics,
                 automation: props.automation,
             }}

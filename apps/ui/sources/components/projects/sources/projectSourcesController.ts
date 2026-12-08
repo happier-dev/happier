@@ -1,9 +1,9 @@
 import { z } from 'zod/mini';
 import {
-    ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesCreateInputV1Schema,
-    ProjectSourcesCreateOutputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourcesDeleteOutputV1Schema,
-    type ProjectSourceV1, type ProjectSourcesCreateInputV1, type ProjectSourcesUpdateInputV1,
-    type ProjectSourcesListInputV1,
+    ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesCreateActionInputV1Schema,
+    ProjectSourcesCreateActionOutputV1Schema, ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourcesDeleteOutputV1Schema,
+    type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourcesCreateInputV1, type ProjectSourcesUpdateInputV1,
+    type ProjectSourcesListInputV1, type ProjectSourcesCreateActionInputV1, type ProjectSourceCheckoutLinkV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -11,7 +11,8 @@ import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionEx
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
 import { formatProjectSourceAddress } from './projectSourceAddress';
-import { resolveProjectSourceAddress, type ProjectSourceAddressMachines, type ProjectSourceAddressResolution } from './resolveProjectSourceAddress';
+import { resolveProjectSourceAddress, type ProjectSourceAddressMachines, type ProjectSourceAddressResolution, type ProjectSourceSaveDisabledReason } from './resolveProjectSourceAddress';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 export type { ProjectSourceAddressMachines, ProjectSourceAddressResolution } from './resolveProjectSourceAddress';
 
@@ -26,7 +27,9 @@ export type ProjectSourceCreationDraft = Readonly<{
 }>;
 type CreationFields = Pick<ProjectSourceCreationDraft, 'name' | 'address' | 'defaultRef' | 'subdir' | 'audience'>;
 export type ProjectSourcesState = Readonly<{
-    rows: readonly ProjectSourceV1[];
+    rows: readonly ProjectSourceListItemV1[];
+    /** A successful catalog read, including an empty one, retained until access is withdrawn. */
+    hasLoaded: boolean;
     query: string;
     audience: ProjectSourcesListInputV1['audience'];
     catalogQuery: string;
@@ -36,6 +39,8 @@ export type ProjectSourcesState = Readonly<{
     selectedId: string | null;
     current: ProjectSourceV1 | null;
     canManage: boolean;
+    /** The selected Source's setup link as its Home renders it, from the last detail read. */
+    setupLink: string | null;
     detailStatus: 'initial' | 'loading' | 'ready' | 'offline' | 'refused';
     draft: ProjectSourceDraft | null;
     creationDraft: ProjectSourceCreationDraft | null;
@@ -44,21 +49,28 @@ export type ProjectSourcesState = Readonly<{
     issue: string | null;
     uncertainCreate: boolean;
     addressResolution: ProjectSourceAddressResolution;
-    addressSaveDisabledReason: 'projects.sources.saveNeedsAddress' | 'projects.sources.addressNoMachine' | 'projects.sources.backendUnavailable' | 'projects.sources.addressUnknown' | 'projects.sources.addressUnsupported' | 'projects.sources.addressInvalid' | 'projects.sources.loading' | null;
+    addressSaveDisabledReason: ProjectSourceSaveDisabledReason | null;
 }>;
+
+/** Only the admitted management read exposes the complete recipient intent. */
+export function getProjectSourceSharingAudience(state: Pick<ProjectSourcesState, 'current' | 'canManage' | 'detailStatus'>): readonly PrincipalRefV1[] | undefined {
+    const source = state.current;
+    return source?.owner && state.canManage && state.detailStatus === 'ready'
+        ? [source.owner, ...source.audience.map(grant => grant.principal)] : undefined;
+}
 type Execute = (actionId: ActionId, input: unknown, context?: UiActionExecutorContext) => Promise<ActionExecuteResult>;
 export type ProjectSourcesCatalog = Readonly<{
     getSnapshot(): ProjectSourcesState;
     subscribe(listener: () => void): () => void;
-    load(query?: string, cursor?: string, audience?: ProjectSourcesListInputV1['audience']): Promise<void>;
+    load(query?: string, cursor?: string, audience?: ProjectSourcesListInputV1['audience'], readMode?: 'reuse-retained'): Promise<void>;
     acknowledgeCatalog(source: ProjectSourceV1, created?: boolean): void;
     removeCatalogSource(sourceId: string, issue: string): void;
 }>;
-export type ReadProjectSourcesCatalog = (query: string, audience: ProjectSourcesListInputV1['audience']) => ProjectSourcesCatalog;
+export type ReadProjectSourcesCatalog = (query: string, audience: ProjectSourcesListInputV1['audience'], sharedWithTeamId?: string) => ProjectSourcesCatalog;
 
 function catalogFields(state: ProjectSourcesState) {
     return { rows: state.rows, coverage: state.coverage, catalogQuery: state.catalogQuery,
-        catalogAudience: state.catalogAudience, status: state.status };
+        catalogAudience: state.catalogAudience, status: state.status, hasLoaded: state.hasLoaded };
 }
 
 function draftOf(source: ProjectSourceV1): ProjectSourceDraft {
@@ -85,7 +97,7 @@ function createIdentity(draft: ProjectSourceDraft) {
 function editedFields(draft: ProjectSourceDraft, basis: ProjectSourceDraft): ProjectSourcesUpdateInputV1['patch'] {
     return {
         ...(draft.name !== basis.name ? { name: draft.name } : {}),
-        ...(JSON.stringify(draft.repository) !== JSON.stringify(basis.repository) ? { repository: draft.repository } : {}),
+        ...(JSON.stringify(draft.repository) !== JSON.stringify(basis.repository) ? { repository: draft.repository ?? null } : {}),
         ...(draft.defaultRef !== basis.defaultRef ? { defaultRef: draft.defaultRef || null } : {}),
         ...(draft.subdir !== basis.subdir ? { subdir: draft.subdir || null } : {}),
         ...(JSON.stringify(draft.audience) !== JSON.stringify(basis.audience) ? { audience: draft.audience ?? [] } : {}),
@@ -96,7 +108,7 @@ function carryDraft(draft: ProjectSourceDraft, basis: ProjectSourceDraft, source
     const edits = editedFields(draft, basis);
     return { ...draftOf(source),
         ...(edits.name !== undefined ? { name: edits.name } : {}),
-        ...(edits.repository !== undefined ? { repository: edits.repository } : {}),
+        ...(edits.repository !== undefined ? { repository: edits.repository ?? undefined } : {}),
         ...(edits.audience !== undefined ? { audience: edits.audience } : {}),
         ...('defaultRef' in edits ? { defaultRef: edits.defaultRef ?? undefined } : {}),
         ...('subdir' in edits ? { subdir: edits.subdir ?? undefined } : {}),
@@ -106,11 +118,11 @@ function carryDraft(draft: ProjectSourceDraft, basis: ProjectSourceDraft, source
 /** One demanded catalog/editor, captured under one authenticated Home/Account. */
 export function createProjectSourcesController(scope: ServerAccountScope, execute: Execute,
     readAddressMachines: () => ProjectSourceAddressMachines = () => ({ machines: [], inventoryStatus: 'loading' }),
-    readCatalog?: ReadProjectSourcesCatalog) {
-    let state: ProjectSourcesState = { rows: [], query: '', audience: undefined, catalogQuery: '', catalogAudience: undefined, coverage: { complete: false, nextCursor: null }, status: 'initial',
-        selectedId: null, current: null, canManage: false, detailStatus: 'initial', draft: null, creationDraft: null, conflict: null,
+    readCatalog?: ReadProjectSourcesCatalog, sharedWithTeamId?: string) {
+    let state: ProjectSourcesState = { rows: [], hasLoaded: false, query: '', audience: undefined, catalogQuery: '', catalogAudience: undefined, coverage: { complete: false, nextCursor: null }, status: 'initial',
+        selectedId: null, current: null, canManage: false, setupLink: null, detailStatus: 'initial', draft: null, creationDraft: null, conflict: null,
         mutation: 'idle', issue: null, uncertainCreate: false, addressResolution: { kind: 'idle' }, addressSaveDisabledReason: null };
-    let catalog = readCatalog?.('', undefined);
+    let catalog = readCatalog?.('', undefined, sharedWithTeamId);
     if (catalog) state = { ...state, ...catalogFields(catalog.getSnapshot()) };
     let stopCatalog: (() => void) | null = null;
     const listeners = new Set<() => void>();
@@ -122,19 +134,29 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     let uncertainDraft: ProjectSourceDraft | null = null;
     // One interactive create intent uses the incumbent server RetryKey. A lost
     // acknowledgement retains both key and payload; newer typing stays a draft.
-    let createIntent: Readonly<{ input: ProjectSourcesCreateInputV1; draft: ProjectSourceDraft }> | null = null;
+    let createIntent: Readonly<{ input: ProjectSourcesCreateActionInputV1; draft: ProjectSourceDraft }> | null = null;
     let inspectedCreateAbsence = false;
     let createRetryConfirmed = false;
     let listRequest: AbortController | null = null;
     let listSettlement: Promise<void> | null = null;
     let detailRequest: AbortController | null = null;
     let addressRequest: AbortController | null = null;
+    let creationCheckoutMachineId: string | null = null;
+    let creationCheckout: ProjectSourcesCreateActionInputV1['checkout'];
+    let createdCheckout: ProjectSourceCheckoutLinkV1 | undefined;
     let disposed = false;
+    // A save or delete already admitted settles for whoever awaits it (the Save as a source sheet outlives the page that
+    // opened it, R21-D5); the owner's disposal completes when that write returns to idle.
+    let disposeAfterMutation = false;
+    const finishDispose = () => {
+        disposed = true; disposeAfterMutation = false; stopCatalog?.(); stopCatalog = null; listeners.clear();
+    };
     const publish = (patch: Partial<ProjectSourcesState>) => {
         if (disposed) return;
         if (Object.entries(patch).every(([key, value]) => Object.is(state[key as keyof ProjectSourcesState], value))) return;
         state = { ...state, ...patch };
         listeners.forEach((listener) => listener());
+        if (disposeAfterMutation && state.mutation === 'idle') finishDispose();
     };
     async function invoke(actionId: ActionId, input: unknown, signal?: AbortSignal, actionRequestId?: string) {
         const outcome = await execute(actionId, input, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
@@ -148,14 +170,19 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     function errorCode(error: unknown) {
         return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'source_save_failed';
     }
-    function unavailable(code: string) {
-        return code === 'source_unavailable' || code === 'source_access_denied'
-            || code === 'action_home_signed_out' || code === 'action_forbidden';
+    function unavailable(code: string, detailRead = true) {
+        // A denied mutation does not withdraw an already authorized read.
+        return code === 'source_unavailable' || code === 'action_home_signed_out'
+            || detailRead && (code === 'source_access_denied' || code === 'action_forbidden');
     }
-    function reconcileRows(incoming: readonly ProjectSourceV1[], append = false) {
+    function reconcileRows(incoming: readonly ProjectSourceListItemV1[], append = false) {
         const previous = new Map(state.rows.map((row) => [row.id, row]));
-        const merged = append ? new Map(previous) : new Map<string, ProjectSourceV1>();
-        for (const row of incoming) merged.set(row.id, (previous.get(row.id)?.revision ?? 0) >= row.revision ? previous.get(row.id)! : row);
+        const merged = append ? new Map(previous) : new Map<string, ProjectSourceListItemV1>();
+        for (const row of incoming) {
+            const retained = previous.get(row.id);
+            merged.set(row.id, retained && (retained.revision > row.revision || retained.revision === row.revision
+                && retained.sharedWithTeamScope === row.sharedWithTeamScope) ? retained : row);
+        }
         const rows = [...merged.values()];
         return rows.length === state.rows.length && rows.every((row, index) => row === state.rows[index]) ? state.rows : rows;
     }
@@ -175,7 +202,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         resetAddress();
         details.clear(); drafts.clear(); draftBases.clear(); conflicts.clear(); uncertainSources.clear();
         createIntent = null; uncertainDraft = null; createRetryConfirmed = false; inspectedCreateAbsence = false;
-        return { rows: [], current: null, canManage: false, draft: null, creationDraft: null, conflict: null, uncertainCreate: false,
+        return { rows: [], hasLoaded: false, current: null, canManage: false, draft: null, creationDraft: null, conflict: null, uncertainCreate: false,
             detailStatus: 'refused' as const };
     }
     function resetAddress() {
@@ -183,7 +210,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         publish({ addressResolution: { kind: 'idle' }, addressSaveDisabledReason: null });
     }
     function domainFailure(result: Readonly<{ error: string; current?: ProjectSourceV1 }>, sourceId?: string, detailRead = false) {
-        if (sourceId && unavailable(result.error)) {
+        if (sourceId && unavailable(result.error, detailRead)) {
             forgetUnavailable(sourceId, result.error);
         } else {
             if (sourceId && result.current) conflicts.set(sourceId, result.current);
@@ -206,8 +233,11 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         conflicts.delete(source.id);
         uncertainSources.delete(source.id);
         const listed = state.rows.some((row) => row.id === source.id);
-        if (listed || (created && state.catalogQuery === '' && state.catalogAudience === undefined)) {
-            publish({ rows: listed ? reconcileRows(state.rows.map((row) => row.id === source.id ? source : row))
+        if (listed || (created && sharedWithTeamId === undefined && state.catalogQuery === '' && state.catalogAudience === undefined)) {
+            // Detail and mutation DTOs carry content metadata, not this list's
+            // grant projection. Its next scoped page remains the scope authority.
+            publish({ rows: listed ? reconcileRows(state.rows.map((row) => row.id === source.id
+                ? { ...source, sharedWithTeamScope: row.sharedWithTeamScope } : row))
                 : [...state.rows, source] });
         }
         if (state.selectedId === source.id) publish({ current: source, canManage, detailStatus: 'ready', conflict: null, issue: null });
@@ -221,13 +251,14 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             if (!uncertainDraft) createIntent = null;
             createRetryConfirmed = false;
         }
-        if (sourceId && unavailable(code)) forgetUnavailable(sourceId, code);
+        if (sourceId && unavailable(code, false)) forgetUnavailable(sourceId, code);
         publish({ mutation: 'idle', uncertainCreate: uncertainDraft !== null,
             ...(state.selectedId === sourceId ? { issue: code,
                 ...(code === 'home_unreachable' || code === 'source_save_failed' ? { detailStatus: 'offline' as const } : {}) } : {}) });
     }
     const controller = {
         scope: Object.freeze({ ...scope }),
+        sharedWithTeamId,
         getSnapshot: () => state,
         subscribe(listener: () => void) {
             listeners.add(listener); connectCatalog();
@@ -236,8 +267,12 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 if (listeners.size === 0) { stopCatalog?.(); stopCatalog = null; }
             };
         },
-        dispose() { disposed = true; stopCatalog?.(); stopCatalog = null; listRequest?.abort(); detailRequest?.abort(); addressRequest?.abort(); listeners.clear(); },
-        resume() { disposed = false; connectCatalog(); },
+        dispose() {
+            listRequest?.abort(); detailRequest?.abort(); addressRequest?.abort();
+            if (state.mutation !== 'idle' && !disposed) disposeAfterMutation = true;
+            else finishDispose();
+        },
+        resume() { disposed = false; disposeAfterMutation = false; connectCatalog(); },
         acknowledgeCatalog(source: ProjectSourceV1, created = false) { acknowledge(source, false, created); },
         removeCatalogSource(sourceId: string, issue: string) {
             const refresh = Boolean(listRequest);
@@ -264,7 +299,9 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             }
             const request = new AbortController(); addressRequest = request;
             try {
-                const outcome = await resolveProjectSourceAddress({ text: address, scope, execute, machines: options, signal: request.signal,
+                const machines = !state.selectedId && state.creationDraft && creationCheckoutMachineId
+                    ? { ...options, preferredMachineId: creationCheckoutMachineId } : options;
+                const outcome = await resolveProjectSourceAddress({ text: address, scope, execute, machines, signal: request.signal,
                     onResolving: resolution => publish({ addressResolution: resolution, addressSaveDisabledReason: 'projects.sources.loading' }) });
                 if (!outcome || disposed || addressRequest !== request || request.signal.aborted) return;
                 publish({ addressResolution: outcome.resolution, addressSaveDisabledReason: outcome.refusal });
@@ -274,15 +311,15 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 }
             } finally { if (addressRequest === request) addressRequest = null; }
         },
-        async load(query = state.query, cursor?: string, audience?: ProjectSourcesListInputV1['audience']) {
+        async load(query = state.query, cursor?: string, audience?: ProjectSourcesListInputV1['audience'], readMode?: 'reuse-retained') {
             if (disposed) return;
             if (uncertainDraft) { createRetryConfirmed = false; inspectedCreateAbsence = false; publish({ uncertainCreate: true }); }
             if (readCatalog) {
                 publish({ query, audience });
-                const next = readCatalog(query, audience);
+                const next = readCatalog(query, audience, sharedWithTeamId);
                 if (next !== catalog) { stopCatalog?.(); stopCatalog = null; catalog = next; }
                 connectCatalog();
-                await catalog.load(query, cursor, audience);
+                await catalog.load(query, cursor, audience, uncertainDraft ? undefined : readMode);
                 return;
             }
             if (uncertainDraft) createRetryConfirmed = false;
@@ -298,21 +335,21 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             publish({ status: 'loading', query, audience, ...(uncertainDraft ? { uncertainCreate: true } : {}),
                 ...(!append && changedFilter ? { coverage: { complete: false, nextCursor: null } } : {}) });
             listSettlement = (async () => { try {
-                const result = ProjectSourcesListOutputV1Schema.parse(await invoke('projects.sources.list', { serverId: scope.serverId, query, ...(cursor ? { cursor } : {}), ...(audience ? { audience } : {}) }, request.signal));
+                const result = ProjectSourcesListOutputV1Schema.parse(await invoke('projects.sources.list', { serverId: scope.serverId, query, ...(cursor ? { cursor } : {}), ...(audience ? { audience } : {}), ...(sharedWithTeamId ? { sharedWithTeamId } : {}) }, request.signal));
                 if (disposed || listRequest !== request || request.signal.aborted) return;
                 if (result.ok) {
                     const rows = reconcileRows(result.sources, append);
-                    if (!cursor && query === '' && audience === undefined && result.coverage.complete) {
+                    if (sharedWithTeamId === undefined && !cursor && query === '' && audience === undefined && result.coverage.complete) {
                         // This server result contains every Source admitted by the
                         // same current read predicate. Filtered/paged absence is not revocation.
                         const visible = new Set(rows.map(row => row.id));
                         for (const sourceId of details.keys()) if (!visible.has(sourceId)) forgetUnavailable(sourceId, 'source_unavailable');
                     }
-                    if (uncertainDraft && query === '' && audience === undefined && result.coverage.complete) {
+                    if (sharedWithTeamId === undefined && uncertainDraft && query === '' && audience === undefined && result.coverage.complete) {
                         const expected = createIdentity(uncertainDraft);
                         inspectedCreateAbsence = !rows.some((row) => createIdentity(draftOf(row)) === expected);
                     }
-                    publish({ rows, coverage: result.coverage, catalogQuery: query, catalogAudience: audience,
+                    publish({ rows, hasLoaded: true, coverage: result.coverage, catalogQuery: query, catalogAudience: audience,
                         status: 'ready', issue: uncertainDraft ? 'outcome_unknown' : null });
                 } else {
                     const revoked = unavailable(result.error);
@@ -338,7 +375,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             detailRequest = request;
             const cached = details.get(sourceId);
             publish({ selectedId: sourceId, current: cached?.source ?? null, canManage: cached?.canManage ?? false,
-                detailStatus: 'loading', draft: drafts.get(sourceId) ?? null, conflict: conflicts.get(sourceId) ?? null, issue: null });
+                setupLink: state.selectedId === sourceId ? state.setupLink : null, detailStatus: 'loading', draft: drafts.get(sourceId) ?? null, conflict: conflicts.get(sourceId) ?? null, issue: null });
             try {
                 const result = ProjectSourcesReadOutputV1Schema.parse(await invoke('projects.sources.read', { serverId: scope.serverId, sourceId }, request.signal));
                 if (disposed || detailRequest !== request || request.signal.aborted) return;
@@ -347,6 +384,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         domainFailure({ error: 'source_invalid' }, sourceId, true);
                         return;
                     }
+                    publish({ setupLink: result.setupLink ?? null });
                     if (state.draft && cached && cached.source.revision !== result.source.revision) {
                         conflicts.set(sourceId, result.source);
                         publish({ detailStatus: 'ready', canManage: result.canManage, conflict: result.source, issue: 'source_conflict' });
@@ -361,8 +399,14 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 }
             } finally { if (detailRequest === request) detailRequest = null; }
         },
-        beginCreate(draft: Partial<ProjectSourceDraft> & Readonly<{ address?: string }> = {}) {
+        getCreatedCheckout() { return createdCheckout; },
+        beginCreate(draft: Partial<ProjectSourceDraft> & Readonly<{ address?: string; checkoutMachineId?: string }> = {},
+            checkout?: ProjectSourcesCreateActionInputV1['checkout']) {
             detailRequest?.abort(); detailRequest = null;
+            // Saving a checkout as a Source reads its address where that checkout lives.
+            creationCheckoutMachineId = draft.checkoutMachineId ?? null;
+            creationCheckout = checkout;
+            createdCheckout = undefined;
             resetAddress();
             const repository = draft.repository ?? null;
             publish({ selectedId: null, current: null, canManage: true, detailStatus: 'ready', draft: null,
@@ -406,7 +450,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             if (state.conflict) acknowledge(state.conflict, state.canManage);
         },
         confirmCreateRetryAfterInspection() {
-            if (!uncertainDraft || !inspectedCreateAbsence || state.status !== 'ready' || !state.coverage.complete || state.catalogQuery !== '' || state.catalogAudience !== undefined) return false;
+            if (sharedWithTeamId !== undefined || !uncertainDraft || !inspectedCreateAbsence || state.status !== 'ready' || !state.coverage.complete || state.catalogQuery !== '' || state.catalogAudience !== undefined) return false;
             createRetryConfirmed = true;
             publish({ uncertainCreate: false, issue: null });
             return true;
@@ -419,13 +463,15 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             if (target && (!current || !state.canManage)) return;
             publish({ mutation: 'saving', issue: null });
             try {
-                if (!current && !createIntent) createIntent = { draft, input: ProjectSourcesCreateInputV1Schema.parse({ serverId: scope.serverId, ...draft, requestKey: randomUUID() }) };
+                if (!current && !createIntent) createIntent = { draft, input: ProjectSourcesCreateActionInputV1Schema.parse({
+                    serverId: scope.serverId, ...draft, requestKey: randomUUID(), ...(creationCheckout ? { checkout: creationCheckout } : {}),
+                }) };
                 const submittedDraft = current ? draft : createIntent!.draft;
                 const basis = current ? draftBases.get(current.id) ?? draftOf(current) : submittedDraft;
                 const result = current
                     ? ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', { serverId: scope.serverId, sourceId: current.id, expectedRevision: current.revision,
                         patch: editedFields(draft, basis) }))
-                    : ProjectSourcesCreateOutputV1Schema.parse(await invoke('projects.sources.create', createIntent!.input, undefined, createIntent!.input.requestKey));
+                    : ProjectSourcesCreateActionOutputV1Schema.parse(await invoke('projects.sources.create', createIntent!.input, undefined, createIntent!.input.requestKey));
                 if (disposed) return;
                 if (result.ok) {
                     const latest = target ? drafts.get(target) : materializeCreationDraft(state.creationDraft);
@@ -437,7 +483,11 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     if (target) draftBases.delete(target);
                     if (retained) { drafts.set(result.source.id, retained); draftBases.set(result.source.id, draftOf(result.source)); }
                     if (state.selectedId === target) publish({ selectedId: result.source.id, draft: retained });
-                    if (!current) { createIntent = null; uncertainDraft = null; inspectedCreateAbsence = false; createRetryConfirmed = false; publish({ uncertainCreate: false, creationDraft: null }); }
+                    if (!current) {
+                        createdCheckout = 'checkout' in result ? result.checkout : undefined;
+                        createIntent = null; uncertainDraft = null; inspectedCreateAbsence = false; createRetryConfirmed = false;
+                        publish({ uncertainCreate: false, creationDraft: null });
+                    }
                     acknowledge(result.source, result.canManage, !current);
                     publish({ mutation: 'idle' });
                     return result.source;
@@ -498,12 +548,12 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 publish({ ...forgetCatalog(), ...catalogFields(next), issue: next.issue });
                 return;
             }
-            if (uncertainDraft && next.status === 'ready' && next.catalogQuery === '' && next.catalogAudience === undefined && next.coverage.complete) {
+            if (sharedWithTeamId === undefined && uncertainDraft && next.status === 'ready' && next.catalogQuery === '' && next.catalogAudience === undefined && next.coverage.complete) {
                 const expected = createIdentity(uncertainDraft);
                 inspectedCreateAbsence = !next.rows.some(row => createIdentity(draftOf(row)) === expected);
             }
             // Complete unfiltered absence is authoritative; paging/filtering is not revocation.
-            if (next.status === 'refused' || (next.status === 'ready' && next.coverage.complete && next.catalogQuery === '' && !next.catalogAudience)) {
+            if (next.status === 'refused' || (sharedWithTeamId === undefined && next.status === 'ready' && next.coverage.complete && next.catalogQuery === '' && !next.catalogAudience)) {
                 const visible = new Set(next.rows.map(row => row.id));
                 for (const id of details.keys()) if (!visible.has(id)) {
                     // Do not publish a removal back to the catalog while observing it.

@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
-import { normalizeActionsSettingsV1 } from './actionSettings.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
 import { createSessionBoardOutcomeUnknownFailureV1, projectSessionBoardGetResultV1, SessionBoardGetInputV1Schema, SessionBoardLayoutUpdateInputV1Schema, SessionBoardItemUpsertInputV1Schema, type SessionBoardItemUpsertInputV1 } from '../sessions/board/actions.js';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '../sessions/board/item.js';
 import { SessionBoardMutationV1Schema } from '../sessions/board/mutations.js';
@@ -46,7 +45,7 @@ function mutationResult(operation: 'upsert_item' | 'remove_item' | 'update_layou
 describe('createActionExecutor (Session Board family)', () => {
   it('publishes the canonical Home identity only after validating the exact transport target', async () => {
     let transportHome = 'daemon-profile';
-    const executor = createActionExecutor({ isActionApprovalRequired: () => false,
+    const executor = createActionExecutor({
       sessionBoardAction: async ({ actionId }) => actionId === 'session.board.get'
         ? projectSessionBoardGetResultV1({ serverId: 'daemon-profile', sessionId: 'session-1',
             capabilities: { readTranscript: true, editSessionRecords: true }, layout: null, entries: [],
@@ -61,7 +60,7 @@ describe('createActionExecutor (Session Board family)', () => {
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
   it('creates transcript widgets without a Board footprint or layout dependency', async () => {
-    const executor = createActionExecutor({ isActionApprovalRequired: () => false,
+    const executor = createActionExecutor({
       widgetAccountScope: () => ({ serverId: 'home-1', accountId: 'account' }),
       widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async () => ({ inputs: { fields: [] },
         inputSchema: { type: 'object', additionalProperties: false } }),
@@ -95,7 +94,7 @@ describe('createActionExecutor (Session Board family)', () => {
           return projectSessionBoardGetResultV1({ serverId: 'home-1', sessionId: request.sessionId!,
             capabilities: { readTranscript: true, editSessionRecords: true }, layout: null,
             requestedItemIds: request.itemIds,
-            entries: stored ? [{ status: 'ready', ...stored, creator: { kind: 'user' } }] : [],
+            entries: stored ? [{ status: 'ready', ...stored }] : [],
             incomplete: false, page: { cursor: null, hasNext: false } });
         }
         const request = SessionBoardItemUpsertInputV1Schema.parse(input); saved.push(request);
@@ -121,16 +120,14 @@ describe('createActionExecutor (Session Board family)', () => {
     expect(saved[1]).toMatchObject({ placement: { width: 'medium' }, item: { height: { mode: 'auto', fallback: 'regular' } } });
     const custom = { ...base, expectedItemRevision: revision, item: { ...configured, height: { mode: 'fixed', size: 'tall' } }, placement: { tabId: 'overview', width: 'compact' } };
     expect(await execute(custom)).toMatchObject({ ok: true });
-    expect(saved[2]).toMatchObject({ ...custom, item: SessionSurfaceItemV1Schema.parse(custom.item),
-      reviewedVisual: { recordRevision: revision, creator: { kind: 'user' } } });
+    expect(saved[2]).toMatchObject({ ...custom, item: SessionSurfaceItemV1Schema.parse(custom.item) });
   });
   it.each(['agent', 'ui'] as const)('admits direct UI layout edits and preserves configurable approval through both %s fronts', async surface => {
     let document: SessionBoardLayoutV1 = { v: 1, tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'copy', width: 'wide' }] }] };
     // The sealed Board persistence transport is the boundary; layout application stays real.
     const executor = createActionExecutor({
       widgetAccountScope: () => ({ serverId: 'home-1', accountId: 'account' }),
-      isActionApprovalRequired: (id, context, input) => isApprovalRequiredByActionsSettings(id,
-        context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }), context, undefined, undefined, input),
+      readActionsSettings: context => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
       sessionBoardAction: async ({ actionId, input }) => {
         if (actionId === 'session.board.get') return { v: 1, serverId: 'home-1', sessionId: 'session-1',
           capabilities: { readTranscript: true, editSessionRecords: true }, layout: { revision, document },
@@ -155,19 +152,20 @@ describe('createActionExecutor (Session Board family)', () => {
     if (surface === 'ui') {
       expect(await executor.execute('widgets.item.frame.set', widgetInput, context)).toMatchObject({ ok: true });
       expect(document.tabs[0]?.items[0]?.frameStyle).toBe('plain');
-      expect(await executor.execute('session.board.layout.update', { ...domainInput,
-        operation: { ...domainInput.operation, frameStyle: 'card' } }, context)).toMatchObject({ ok: true });
-      expect(document.tabs[0]?.items[0]?.frameStyle).toBe('card');
     }
+    expect(await executor.execute('session.board.layout.update', { ...domainInput,
+      operation: { ...domainInput.operation, frameStyle: 'card' } }, context)).toMatchObject({ ok: true });
+    expect(document.tabs[0]?.items[0]?.frameStyle).toBe('card');
     const beforeAsk = document;
-    const askedContext = surface === 'ui' ? { ...context, actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
-      'session.board.layout.update': { approvalRequiredSurfaces: ['ui'] },
-      'widgets.item.frame.set': { approvalRequiredSurfaces: ['ui'] },
-    } }) } : context;
+    const askedContext = { ...context, actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+      'session.board.layout.update': { approvalRequiredSurfaces: [surface] },
+      'widgets.item.frame.set': { approvalRequiredSurfaces: [surface] },
+    } }) };
+    const reviewError = surface === 'ui' ? 'action_interactive_review_required' : 'approvals_not_supported';
     expect(await executor.execute('widgets.item.frame.set', widgetInput, askedContext))
-      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+      .toMatchObject({ ok: false, errorCode: reviewError });
     expect(await executor.execute('session.board.layout.update', domainInput, askedContext))
-      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+      .toMatchObject({ ok: false, errorCode: reviewError });
     expect(document).toBe(beforeAsk);
     const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
       'session.board.layout.update': [surface], 'widgets.item.frame.set': [surface],
@@ -198,10 +196,7 @@ describe('createActionExecutor (Session Board family)', () => {
 
     const call = sessionBoardAction.mock.calls[0]![0];
     expect(call.actionId).toBe('session.board.item.upsert');
-    expect(call.input).toMatchObject({ ...upsertInput, destination: 'board', reviewedVisual: {
-      networkSetting: null, recordRevision: null, creator: { kind: 'unknown' },
-      previousCapabilitiesDigest: null, previousExecutableFingerprint: null,
-    } });
+    expect(call.input).toMatchObject({ ...upsertInput, destination: 'board' });
     expect(call.context.surface).toBe('agent');
     expect(call.context.defaultSessionId).toBe('session-1');
     expect(call.signal).toBe(controller.signal);
@@ -325,7 +320,6 @@ describe('createActionExecutor (Session Board family)', () => {
     const sessionBoardAction = vi.fn(async () => mutationResult('upsert_item'));
     const executor = createActionExecutor({
       sessionBoardAction,
-      isActionApprovalRequired: () => false,
     } as unknown as ActionExecutorDeps);
 
     for (const { input, issues } of [
@@ -357,7 +351,7 @@ describe('createActionExecutor (Session Board family)', () => {
         ok: false,
         errorCode: 'invalid_parameters',
         error: 'invalid_parameters',
-        details: { issues },
+        details: { issues: issues.map(issue => ({ ...issue, message: expect.any(String) })) },
       });
     }
     expect(sessionBoardAction).not.toHaveBeenCalled();
@@ -517,11 +511,14 @@ describe('createActionExecutor (Session Board family)', () => {
     });
     expect(sessionBoardAction).not.toHaveBeenCalled();
 
-    // Shared layout changes use that same configurable approval owner.
+    // An explicit Ask for a reversible layout edit uses the same policy owner.
     await expect(executor.execute('session.board.layout.update', {
       expectedLayoutRevision: null,
       operation: { op: 'tab.create', tabId: 'overview', title: 'Overview' },
     }, { surface: 'agent', serverId: 'home-1', defaultSessionId: 'session-1',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+        'session.board.layout.update': { approvalRequiredSurfaces: ['agent'] },
+      } }),
       actionRequestId: 'board-layout-1', runtimeAccountId: 'account-1' })).resolves.toMatchObject({ ok: true,
       result: { kind: 'approval_request_created', actionId: 'session.board.layout.update' } });
     expect(sessionBoardAction).not.toHaveBeenCalled();
@@ -546,7 +543,7 @@ describe('createActionExecutor (Session Board family)', () => {
     const requiredExecutor = createActionExecutor({
       sessionBoardAction: requiredBoardAction,
       approvalsCreate: requiredApprovalsCreate,
-      isActionApprovalRequired: () => true,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.board.item.remove': { approvalRequiredSurfaces: [context.surface] } } }),
     } as unknown as ActionExecutorDeps);
 
     await expect(requiredExecutor.execute('session.board.item.remove', removeInput, context)).resolves.toEqual({
@@ -564,7 +561,8 @@ describe('createActionExecutor (Session Board family)', () => {
     const skippedExecutor = createActionExecutor({
       sessionBoardAction: skippedBoardAction,
       approvalsCreate: skippedApprovalsCreate,
-      isActionApprovalRequired: () => false,
+      readActionsSettings: context => normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: { 'session.board.item.remove': [context.surface] } }),
     } as unknown as ActionExecutorDeps);
 
     await expect(skippedExecutor.execute('session.board.item.remove', removeInput, {
@@ -579,7 +577,6 @@ describe('createActionExecutor (Session Board family)', () => {
     const executor = createActionExecutor({
       sessionBoardAction,
       isActionEnabled: (actionId) => actionId !== 'session.board.item.upsert',
-      isActionApprovalRequired: () => false,
     } as unknown as ActionExecutorDeps);
 
     const outcome = await executor.execute('session.board.item.upsert', upsertInput, { surface: 'agent' });

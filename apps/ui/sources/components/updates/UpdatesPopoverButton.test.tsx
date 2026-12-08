@@ -37,11 +37,10 @@ vi.mock('expo-router', async () => {
 
 // The real Updates owner and content render beneath; only the portal host and the overlay
 // surface (platform presentation boundaries) are replaced.
-vi.mock('@/components/ui/popover', () => ({
-    Popover: (props: Record<string, unknown> & { children: (layout: { maxHeight: number; maxWidth: number }) => React.ReactNode }) => (
-        React.createElement('Popover', props, props.children({ maxHeight: 600, maxWidth: 500 }))
-    ),
-}));
+vi.mock('@/components/ui/popover', async importOriginal => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(importOriginal);
+});
 
 vi.mock('@/components/ui/overlays/FloatingOverlay', () => ({
     FloatingOverlay: (props: Record<string, unknown>) => React.createElement('FloatingOverlay', props, props.children as React.ReactNode),
@@ -111,10 +110,9 @@ async function activateAccount() {
 
 function seedMachines(machines: Machine[]) {
     const serverId = getActiveServerSnapshot().serverId;
-    storage.setState({
-        machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
-        machineListByServerId: { [serverId]: machines },
-        machineListStatusByServerId: { [serverId]: 'idle' },
+    storage.getState().applyMachines(machines, true, {
+        sourceServerId: serverId,
+        sourceAccountId: 'account-a',
     });
 }
 
@@ -126,6 +124,9 @@ function updatableStudio() {
     } });
 }
 
+// Source collection owns the cold dependency graph; cases measure Updates interactions.
+const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
+
 describe('UpdatesPopoverButton', () => {
     afterEach(async () => {
         standardCleanup();
@@ -134,16 +135,16 @@ describe('UpdatesPopoverButton', () => {
         await act(async () => { storage.setState(initialStorageState, true); });
     });
     it('opens the same Updates content from a menu row trigger', async () => {
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="footer"
             renderTrigger={({ onPress, open }) => <Pressable testID="updates-menu-row" onPress={onPress}
                 accessibilityState={{ expanded: open }} />} />);
         expect(screen.findByTestId('updates-menu-row')).not.toBeNull();
         await screen.pressByTestIdAsync('updates-menu-row');
-        expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        }, { timeout: 5000 });
     });
     it('is absent at zero, and a closed pill renders no detail content', async () => {
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={NONE} variant="pill" testID="pill" />);
         expect(screen.findAllHostsByTestId('pill')).toHaveLength(0);
 
@@ -155,14 +156,15 @@ describe('UpdatesPopoverButton', () => {
 
     it('opens the real content in the popover density, and removes it again on close', async () => {
         routerMock.spies.push.mockClear();
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
 
         await act(async () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
         expect(screen.findByTestId('pill')?.props.accessibilityState).toMatchObject({ expanded: true });
-        expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
+        });
 
         await screen.pressByTestIdAsync('updates.open_full');
         expect(routerMock.spies.push).toHaveBeenCalledWith('/settings/updates');
@@ -172,7 +174,6 @@ describe('UpdatesPopoverButton', () => {
 
     it('on the phone header, goes to Settings › Updates instead of opening a popover', async () => {
         routerMock.spies.push.mockClear();
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="header" testID="header" />);
         await act(async () => {
             await screen.findByTestId('header')?.props.onPress({});
@@ -184,18 +185,18 @@ describe('UpdatesPopoverButton', () => {
     it('the open header says "not checked" when an online machine was never asked, like the pill', async () => {
         await activateAccount();
         seedMachines([createMachineFixture({ id: 'studio', activeAt: Date.now() })]);
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
         await act(async () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
-        const title = screen.findByTestId('updates.summary.title')?.props.children ?? screen.findByTestId('updates.empty')?.props.title;
-        expect(title).toBe('updates.summary.unchecked');
+        await vi.waitFor(() => {
+            const title = screen.findByTestId('updates.summary.title')?.props.children ?? screen.findByTestId('updates.empty')?.props.title;
+            expect(title).toBe('updates.summary.unchecked');
+        });
     });
 
     it('the sidebar entry is a compact mark with a count; its sentence is the accessible name and the tooltip', async () => {
         const FAILED: UpdatesSummary = { actionableCount: 0, manualCount: 0, failedCount: 3, runningCount: 0, phase: 'failed', status: 'failed', visible: true };
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={FAILED} variant="pill" testID="pill" />);
         const pill = screen.findByTestId('pill');
         expect(pill?.props.accessibilityLabel).toBe('updates.a11y.pillFailed');
@@ -213,13 +214,14 @@ describe('UpdatesPopoverButton', () => {
         modal.confirm.mockClear();
         rpc.invoke.mockClear();
         seedMachines([updatableStudio()]);
-        const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
         const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
         await act(async () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
         // One row per machine, whose one action runs that machine's update.
-        expect(screen.findAllByTestId('updates.machine.machine:studio').length).toBeGreaterThan(0);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('updates.machine.machine:studio').length).toBeGreaterThan(0);
+        });
         expect(screen.findAllByTestId('updates.row.studio:happier-cli').length).toBe(0);
         await screen.pressByTestIdAsync('updates.machine.machine:studio.action');
         // The Action's default (no explicit Ask-first preference) is one present-user confirmation (a559acc1ca),
@@ -231,6 +233,23 @@ describe('UpdatesPopoverButton', () => {
         // "Open Updates" stays the footer link to the full list.
         expect(screen.findAllByTestId('updates.open_full').length).toBeGreaterThan(0);
     });
+    it('keeps the check and batch indicators visible for their full model lifetimes', async () => {
+        const { UpdatesContent } = await import('./UpdatesContent');
+        const model: UpdatesContentModel = {
+            summary: TWO, groups: [], checkedAt: null, uncheckedMachineCount: 0, sessionsRunningOn: new Set(),
+            runItem: async () => {}, updateGroup: async () => {}, updateAll: async () => {}, stopAfterCurrent: () => {},
+            batch: null, checking: true, checkNow: () => {}, skipAppVersion: null, openWhatsNew: () => {}, whatsNewUnread: false, storeRows: (await import('@/components/store/updates/StoreUpdateRow')).NO_STORE_UPDATE_ROWS,
+        };
+        const screen = await renderScreen(<UpdatesContent model={model} presentation="screen" />);
+        expect(screen.findAllByTestId('updates.checkNow.spinner').length).toBeGreaterThan(0);
+        expect(screen.findByTestId('updates.checkNow')?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+        await screen.update(<UpdatesContent model={{ ...model, checking: false, batch: { done: 0, total: 2, stopping: false } }} presentation="screen" />);
+        expect(screen.findAllByTestId('updates.updateAll.spinner').length).toBeGreaterThan(0);
+        await screen.update(<UpdatesContent model={{ ...model, checking: false }} presentation="screen" />);
+        expect(screen.findAllByTestId('updates.checkNow.spinner')).toHaveLength(0);
+        expect(screen.findAllByTestId('updates.updateAll.spinner')).toHaveLength(0);
+    });
+
     it('the row\'s session-impact note is part of its accessible name', async () => {
         const { UpdateRow } = await import('./UpdateRow');
         const item = {
@@ -257,7 +276,7 @@ describe('UpdatesPopoverButton', () => {
             groups: [{ id: 'this-computer', kind: 'thisComputer', machineName: 'local', machineId: 'unrelated-group-id', online: true, lastSeenAt: null, items: [item] }],
             checkedAt: null, uncheckedMachineCount: 0, sessionsRunningOn: new Set(['local']),
             runItem: async () => {}, updateGroup: async () => {}, updateAll: async () => {}, stopAfterCurrent: () => {}, batch: null,
-            checkNow: () => {}, skipAppVersion: null, openWhatsNew: () => {}, whatsNewUnread: false,
+            checking: false, checkNow: () => {}, skipAppVersion: null, openWhatsNew: () => {}, whatsNewUnread: false, storeRows: (await import('@/components/store/updates/StoreUpdateRow')).NO_STORE_UPDATE_ROWS,
         };
         const screen = await renderScreen(<UpdatesContent model={model} presentation={presentation} />);
         const hasNote = () => screen.findAll((node) => typeof node.props?.accessibilityLabel === 'string')

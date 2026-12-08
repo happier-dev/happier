@@ -1,13 +1,16 @@
 import type { Prisma } from "@prisma/client";
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolErrorV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import type { MachinePoolCreateInputV1, MachinePoolDeleteInputV1, MachinePoolDeleteOutputV1, MachinePoolDeleteReviewV1, MachinePoolErrorV1, MachinePoolPrivateLabelStoredV1, MachinePoolPrivateViewV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
-import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
 import {
     getMachineDaemonPresenceInventory,
     classifyMachineDaemonPresence,
@@ -15,8 +18,13 @@ import {
     type MachineDaemonPresenceSocketServer,
 } from "../machineDaemonPresence";
 import { selectMachinePoolCandidate } from "@happier-dev/protocol/machines/pools";
-import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
+import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx, readTeamCredentialBrokerPoolReferenceSummaryInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
+import { validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
+import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
+    readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor, type MachinePoolIdentity } from './machinePoolAccess';
+import type { MachinePoolAccessV1, MachinePoolAudienceV1, MachinePoolListOutputV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { prepareMachinePoolPrivateLabelsForWriteInTx, projectMachinePoolPrivateLabelForRecipient } from './privateLabels';
 
 const poolAggregate = {
     include: {
@@ -63,6 +71,7 @@ export type MachinePoolCandidateSnapshot = Readonly<{
     members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[];
     availableMachineIds: ReadonlySet<string>;
     machineEndpointIds: ReadonlyMap<string, string | null>;
+    machineOperationProtocolCapabilities?: ReadonlyMap<string, unknown>;
     presenceState: "known" | "partial" | "unavailable";
 }>;
 
@@ -71,11 +80,6 @@ type MachinePoolCandidateSnapshotInput = Readonly<{
     poolId: string;
     presence: MachineDaemonPresenceInventory;
 }>;
-
-function normalizeDescription(description: string | null | undefined): string | null {
-    const normalized = description?.trim() ?? "";
-    return normalized.length > 0 ? normalized : null;
-}
 
 function normalizedMembers(members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[]) {
     return [...members]
@@ -89,10 +93,13 @@ function normalizedMembers(members: readonly Readonly<{ machineId: string; prior
 
 function sameDefinition(
     stored: StoredPool,
-    input: Readonly<{ name: string; description?: string | null; members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[] }>,
+    input: Readonly<{ name: MachinePoolPrivateLabelStoredV1; description?: MachinePoolPrivateLabelStoredV1 | null; audience?: MachinePoolAudienceV1; members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[] }>,
 ): boolean {
-    return stored.name === input.name.trim()
-        && stored.description === normalizeDescription(input.description)
+    return stored.name === serializePrivateLabelStoredV1(input.name)
+        && stored.description === (input.description === undefined || input.description === null
+            ? null
+            : serializePrivateLabelStoredV1(input.description))
+        && (input.audience === undefined || stored.teamId === (input.audience.kind === 'team' ? input.audience.teamId : null))
         && JSON.stringify(normalizedMembers(stored.members)) === JSON.stringify(normalizedMembers(input.members));
 }
 
@@ -105,7 +112,8 @@ function classifyPoolMemberState(member: StoredPoolMember, inventory: MachineDae
     return presence === 'disconnected' ? 'offline' as const : presence;
 }
 
-function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInventory): MachinePoolViewV1 {
+function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInventory,
+    access: MachinePoolAccessV1 = CUSTODIAN_POOL_ACCESS, recipientAccountId = stored.accountId): MachinePoolPrivateViewV1 {
     const members = [...stored.members]
         .sort((left, right) => left.priorityTier - right.priorityTier || left.machineId.localeCompare(right.machineId))
         .map((member) => ({
@@ -124,14 +132,22 @@ function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInvento
     return {
         pool: {
             id: stored.id,
-            name: stored.name,
-            description: stored.description,
+            name: projectMachinePoolPrivateLabelForRecipient({
+                serialized: stored.name,
+                recipientAccountId,
+            }),
+            description: stored.description === null ? null : projectMachinePoolPrivateLabelForRecipient({
+                serialized: stored.description,
+                recipientAccountId,
+            }),
             revision: stored.revision,
             createdAt: stored.createdAt.getTime(),
             updatedAt: stored.updatedAt.getTime(),
-            members,
+            audience: machinePoolAudience(stored),
+            members: access.canViewMembers ? members : [],
         },
         availability,
+        access,
     };
 }
 
@@ -142,58 +158,107 @@ async function readOwnedPool(client: Tx | typeof db, accountId: string, poolId: 
     });
 }
 
-async function validateMembersInTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[];
-    current?: StoredPool;
-}>): Promise<readonly string[]> {
-    if (params.members.length === 0) return [];
-    const machines = await params.tx.machine.findMany({
-        where: { accountId: params.accountId, id: { in: params.members.map((member) => member.machineId) } },
-        select: { id: true, kind: true, revokedAt: true, replacedByMachineId: true },
-    });
-    const machineById = new Map(machines.map((machine) => [machine.id, machine]));
-    const currentById = new Map(params.current?.members.map((member) => [member.machineId, member]));
-    return params.members.flatMap((member) => {
-        const machine = machineById.get(member.machineId);
-        if (!machine) return [member.machineId];
-        if (isPersistentMachine(machine) && classifyMachineAvailabilityState(machine) === "available") return [];
-        const existing = currentById.get(member.machineId);
-        // Tier edits and disabling a saved reference do not admit a Machine.
-        // A new reference or re-enable still requires current eligibility.
-        return existing && (existing.enabled || !member.enabled)
-            ? []
-            : [member.machineId];
-    });
-}
-
 async function inventoryFor(accountId: string, io: MachineDaemonPresenceSocketServer, pools: readonly StoredPool[]) {
     return await getMachineDaemonPresenceInventory({ accountId, io,
         machineIds: pools.flatMap(pool => pool.members.map(member => member.machineId)) });
 }
 
+async function publishMachinePoolChangedInTx(
+    tx: Tx,
+    pool: StoredPool,
+    previous?: StoredPool,
+): Promise<void> {
+    const accountIds = [...new Set([
+        ...await readMachinePoolPublicationAudienceInTx(tx, pool),
+        ...(previous && (previous.teamId !== pool.teamId || previous.accountId !== pool.accountId)
+            ? await readMachinePoolPublicationAudienceInTx(tx, previous)
+            : []),
+    ])];
+    await markAccountsChanged(tx, { accountIds, kind: 'machinePool', entityId: pool.id });
+}
+
 export async function listMachinePools(params: Readonly<{
     accountId: string;
+    sharedWithTeamId?: string;
+    authentication?: MachinePoolActor['authentication'];
     io: MachineDaemonPresenceSocketServer;
-}>): Promise<readonly MachinePoolViewV1[]> {
-    const stored = await db.machinePool.findMany({
-            where: { accountId: params.accountId },
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+}>): Promise<MachinePoolListOutputV1> {
+    const { stored, teamUnavailable } = await inReadSnapshot(async tx => {
+        if (params.sharedWithTeamId) {
+            const scope = await readScopedMachinePoolRelationInTx(tx, params, params.sharedWithTeamId);
+            const stored = await tx.machinePool.findMany({
+                where: scope.where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], ...poolAggregate,
+            });
+            return { stored, teamUnavailable: scope.teamUnavailable };
+        }
+        const teamIds = await readableMachinePoolTeamsInTx(tx, params);
+        const [firstTeamIds, ...remainingTeamChunks] = portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 2 });
+        const ownedScope = { accountId: params.accountId };
+        const firstRows = await tx.machinePool.findMany({
+            where: firstTeamIds ? { OR: [ownedScope, { teamId: { in: [...firstTeamIds] } }] } : ownedScope,
             ...poolAggregate,
         });
-    const inventory = await inventoryFor(params.accountId, params.io, stored);
-    return stored.map((pool) => projectPool(pool, inventory));
+        const owned: StoredPool[] = [];
+        const shared: StoredPool[] = [];
+        for (const pool of firstRows) {
+            (pool.accountId === params.accountId ? owned : shared).push(pool);
+        }
+        for (const ids of remainingTeamChunks) {
+            const rows = await tx.machinePool.findMany({ where: { teamId: { in: [...ids] }, accountId: { not: params.accountId } }, ...poolAggregate });
+            shared.push(...rows);
+        }
+        const activeCustodians = await readActiveTeamMembershipsInTx(tx, { memberships: shared.flatMap(pool => pool.teamId
+            ? [{ teamId: pool.teamId, accountId: pool.accountId }] : []) });
+        const available = shared.filter(pool => pool.teamId && activeCustodians.get(pool.teamId)?.has(pool.accountId));
+        return { stored: [...owned, ...available].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id)) };
+    });
+    // Presence belongs to each custodian, even when the viewer may see only aggregate availability.
+    const poolsByCustodian = new Map<string, StoredPool[]>();
+    for (const pool of stored) {
+        const pools = poolsByCustodian.get(pool.accountId);
+        if (pools) pools.push(pool);
+        else poolsByCustodian.set(pool.accountId, [pool]);
+    }
+    const inventories = new Map(await Promise.all([...poolsByCustodian].map(async ([accountId, pools]) =>
+        [accountId, await inventoryFor(accountId, params.io, pools)] as const)));
+    const pools = stored.map(pool => ({ ...projectPool(pool, inventories.get(pool.accountId)!, pool.accountId === params.accountId
+        ? CUSTODIAN_POOL_ACCESS : TEAM_POOL_ACCESS, params.accountId),
+        ...(params.sharedWithTeamId ? { sharedWithTeamScope: 'team' as const } : {}),
+    }));
+    return { pools, ...(teamUnavailable ? { teamUnavailable } : {}) };
+}
+
+/** Team overview reads the same pool relation without members, labels or presence. */
+export async function countScopedTeamMachinePoolsInTx(tx: Tx, params: Readonly<{
+    actorAccountId: string; sharedWithTeamId: string;
+    authentication?: MachinePoolActor['authentication'];
+    admittedTeamActor?: MachinePoolActor['admittedTeamActor'];
+}>): Promise<Readonly<{ ok: true; count: number }> | Readonly<{ ok: false; error: 'not_found' }>> {
+    if (!await isServerFeatureEnabledForHome('machines.pools', { tx, env: params.authentication?.env })) {
+        return { ok: false, error: 'not_found' };
+    }
+    const { where } = await readScopedMachinePoolRelationInTx(tx, { accountId: params.actorAccountId,
+        authentication: params.authentication, admittedTeamActor: params.admittedTeamActor }, params.sharedWithTeamId);
+    return { ok: true, count: await tx.machinePool.count({ where }) };
 }
 
 export async function getMachinePool(params: Readonly<{
     accountId: string;
+    authentication?: MachinePoolActor['authentication'];
     poolId: string;
     io: MachineDaemonPresenceSocketServer;
-}>): Promise<PoolResult<MachinePoolViewV1>> {
-    const stored = await readOwnedPool(db, params.accountId, params.poolId);
-    return stored
-        ? { ok: true, value: projectPool(stored, await inventoryFor(params.accountId, params.io, [stored])) }
+}>): Promise<PoolResult<MachinePoolPrivateViewV1>> {
+    const result = await inReadSnapshot(async tx => {
+        const stored = await tx.machinePool.findUnique({ where: { id: params.poolId }, ...poolAggregate });
+        if (!stored) return null;
+        const access = await resolveMachinePoolAccessInTx(tx, params, stored);
+        if (access && 'error' in access) return { error: access.error };
+        return access ? { stored, access } : null;
+    });
+    if (result && 'error' in result) return { ok: false, error: { code: result.error } };
+    return result
+        ? { ok: true, value: projectPool(result.stored,
+            await inventoryFor(result.stored.accountId, params.io, [result.stored]), result.access, params.accountId) }
         : { ok: false, error: { code: "pool_not_found" } };
 }
 
@@ -201,10 +266,10 @@ async function settleCreateCollision(params: Readonly<{
     accountId: string;
     input: MachinePoolCreateInputV1;
     io: MachineDaemonPresenceSocketServer;
-}>): Promise<PoolResult<MachinePoolViewV1>> {
+}>): Promise<PoolResult<MachinePoolPrivateViewV1>> {
     const owned = await readOwnedPool(db, params.accountId, params.input.poolId);
     if (!owned) return { ok: false, error: { code: "pool_changed" } };
-    const current = projectPool(owned, await inventoryFor(params.accountId, params.io, [owned]));
+    const current = projectPool(owned, await inventoryFor(params.accountId, params.io, [owned]), CUSTODIAN_POOL_ACCESS, params.accountId);
     return sameDefinition(owned, params.input)
         ? { ok: true, value: current }
         : { ok: false, error: { code: "pool_changed", current } };
@@ -212,23 +277,37 @@ async function settleCreateCollision(params: Readonly<{
 
 export async function createMachinePool(params: Readonly<{
     accountId: string;
+    authentication?: MachinePoolActor['authentication'];
     input: MachinePoolCreateInputV1;
     io: MachineDaemonPresenceSocketServer;
-}>): Promise<PoolResult<MachinePoolViewV1>> {
+}>): Promise<PoolResult<MachinePoolPrivateViewV1>> {
     let stored: StoredPool;
     try {
         const result = await inTx(async (tx) => {
-            await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], { includeSingleAccount: true });
+            const lockAudience = await readMachinePoolPublicationAudienceInTx(tx, {
+                accountId: params.accountId, teamId: params.input.audience?.kind === 'team' ? params.input.audience.teamId : null,
+            });
+            await acquireAccountChangePublicationLocksInTx(tx, lockAudience, { includeSingleAccount: true });
             const existing = await tx.machinePool.findUnique({ where: { id: params.input.poolId }, ...poolAggregate });
             if (existing) return { kind: "collision" as const };
-            const invalid = await validateMembersInTx({ tx, accountId: params.accountId, members: params.input.members });
+            if (!await canSetMachinePoolAudienceInTx(tx, params, params.input.audience)) return { kind: 'not_found' as const };
+            const labels = await prepareMachinePoolPrivateLabelsForWriteInTx({
+                tx,
+                authorAccountId: params.accountId,
+                teamId: params.input.audience?.kind === 'team' ? params.input.audience.teamId : null,
+                name: params.input.name,
+                description: params.input.description,
+            });
+            if (labels.kind !== 'ready') return { kind: 'invalid_labels' as const, labels };
+            const invalid = await validateMachinePoolMembersInTx({ tx, accountId: params.accountId, members: params.input.members });
             if (invalid.length > 0) return { kind: "invalid" as const, machineIds: invalid };
             await tx.machinePool.create({
                 data: {
                     id: params.input.poolId,
                     accountId: params.accountId,
-                    name: params.input.name.trim(),
-                    description: normalizeDescription(params.input.description),
+                    teamId: params.input.audience?.kind === 'team' ? params.input.audience.teamId : null,
+                    name: labels.name,
+                    description: labels.description,
                 },
             });
             if (params.input.members.length > 0) {
@@ -244,10 +323,16 @@ export async function createMachinePool(params: Readonly<{
             }
             const created = await readOwnedPool(tx, params.accountId, params.input.poolId);
             if (!created) throw new Error("machine_pool_create_missing");
-            await markAccountChanged(tx, { accountId: params.accountId, kind: "machinePool", entityId: created.id });
+            await publishMachinePoolChangedInTx(tx, created);
             return { kind: "created" as const, stored: created };
         });
         if (result.kind === "collision") return await settleCreateCollision(params);
+        if (result.kind === 'not_found') return { ok: false, error: { code: 'pool_not_found' } };
+        if (result.kind === 'invalid_labels') {
+            return { ok: false, error: { code: 'invalid_request', message: result.labels.kind === 'invalid_mode'
+                ? 'Machine Pool labels do not match the Account encryption mode.'
+                : 'Machine Pool label recipients are not current.' } };
+        }
         if (result.kind === "invalid") {
             return { ok: false, error: { code: "member_machine_not_eligible", machineIds: [...result.machineIds] } };
         }
@@ -256,21 +341,43 @@ export async function createMachinePool(params: Readonly<{
         if (!isPrismaUniqueConstraintError(error)) throw error;
         return await settleCreateCollision(params);
     }
-    return { ok: true, value: projectPool(stored, await inventoryFor(params.accountId, params.io, [stored])) };
+    return { ok: true, value: projectPool(stored, await inventoryFor(params.accountId, params.io, [stored]), CUSTODIAN_POOL_ACCESS, params.accountId) };
 }
 
 export async function updateMachinePool(params: Readonly<{
     accountId: string;
+    authentication?: MachinePoolActor['authentication'];
     input: MachinePoolUpdateInputV1;
     io: MachineDaemonPresenceSocketServer;
-}>): Promise<PoolResult<MachinePoolViewV1>> {
+}>): Promise<PoolResult<MachinePoolPrivateViewV1>> {
     const result = await inTx(async (tx) => {
-        await acquireAccountChangePublicationLocksInTx(tx, [params.accountId], { includeSingleAccount: true });
         const current = await readOwnedPool(tx, params.accountId, params.input.poolId);
         if (!current) return { kind: "not_found" as const };
+        const nextTeamId = params.input.audience === undefined
+            ? current.teamId
+            : params.input.audience.kind === 'team' ? params.input.audience.teamId : null;
+        const lockAudience = [...new Set([
+            ...await readMachinePoolPublicationAudienceInTx(tx, current),
+            ...(nextTeamId && nextTeamId !== current.teamId
+                ? await readMachinePoolPublicationAudienceInTx(tx, { accountId: params.accountId, teamId: nextTeamId })
+                : []),
+        ])];
+        await acquireAccountChangePublicationLocksInTx(tx, lockAudience, { includeSingleAccount: true });
+        if (params.input.audience?.kind === 'team' && params.input.audience.teamId !== current.teamId
+            && !await canSetMachinePoolAudienceInTx(tx, params, params.input.audience)) return { kind: 'not_found' as const };
+        const labels = await prepareMachinePoolPrivateLabelsForWriteInTx({
+            tx,
+                authorAccountId: params.accountId,
+            teamId: params.input.audience === undefined
+                ? current.teamId
+                : params.input.audience.kind === 'team' ? params.input.audience.teamId : null,
+            name: params.input.name,
+            description: params.input.description,
+        });
+        if (labels.kind !== 'ready') return { kind: 'invalid_labels' as const, labels };
         if (sameDefinition(current, params.input)) return { kind: "settled" as const, stored: current };
         if (current.revision !== params.input.expectedRevision) return { kind: "conflict" as const, stored: current };
-        const invalid = await validateMembersInTx({
+        const invalid = await validateMachinePoolMembersInTx({
             tx,
             accountId: params.accountId,
             members: params.input.members,
@@ -280,8 +387,9 @@ export async function updateMachinePool(params: Readonly<{
         const updated = await tx.machinePool.updateMany({
             where: { id: current.id, accountId: params.accountId, revision: params.input.expectedRevision },
             data: {
-                name: params.input.name.trim(),
-                description: normalizeDescription(params.input.description),
+                name: labels.name,
+                description: labels.description,
+                ...(params.input.audience === undefined ? {} : { teamId: params.input.audience.kind === 'team' ? params.input.audience.teamId : null }),
                 revision: { increment: 1 },
             },
         });
@@ -294,10 +402,15 @@ export async function updateMachinePool(params: Readonly<{
         }
         const stored = await readOwnedPool(tx, params.accountId, current.id);
         if (!stored) throw new Error("machine_pool_update_missing");
-        await markAccountChanged(tx, { accountId: params.accountId, kind: "machinePool", entityId: current.id });
+        await publishMachinePoolChangedInTx(tx, stored, current);
         return { kind: "updated" as const, stored };
     });
     if (result.kind === "not_found") return { ok: false, error: { code: "pool_not_found" } };
+    if (result.kind === 'invalid_labels') {
+        return { ok: false, error: { code: 'invalid_request', message: result.labels.kind === 'invalid_mode'
+            ? 'Machine Pool labels do not match the Account encryption mode.'
+            : 'Machine Pool label recipients are not current.' } };
+    }
     if (result.kind === "invalid") return { ok: false, error: { code: "member_machine_not_eligible", machineIds: [...result.machineIds] } };
     if (result.kind === "cas_lost") {
         const current = await getMachinePool({ accountId: params.accountId, poolId: params.input.poolId, io: params.io });
@@ -305,10 +418,28 @@ export async function updateMachinePool(params: Readonly<{
             ? { ok: false, error: { code: "pool_changed", current: current.value } }
             : current;
     }
-    const current = projectPool(result.stored, await inventoryFor(params.accountId, params.io, [result.stored]));
+    const current = projectPool(result.stored, await inventoryFor(params.accountId, params.io, [result.stored]), CUSTODIAN_POOL_ACCESS, params.accountId);
     return result.kind === "conflict"
         ? { ok: false, error: { code: "pool_changed", current } }
         : { ok: true, value: current };
+}
+
+export async function prepareMachinePoolDelete(params: Readonly<{
+    accountId: string;
+    poolId: string;
+}>): Promise<PoolResult<MachinePoolDeleteReviewV1>> {
+    return await inReadSnapshot(async tx => {
+        if (!await readOwnedPool(tx, params.accountId, params.poolId)) {
+            return { ok: false, error: { code: "pool_not_found" } };
+        }
+        const { witness, assignmentCount, visibleTeamNames } = await readTeamCredentialBrokerPoolReferenceSummaryInTx(tx, {
+            custodianAccountId: params.accountId, poolId: params.poolId,
+        });
+        return { ok: true, value: {
+            witness,
+            ...(assignmentCount > 0 ? { teamCredentialBrokerAssignments: { assignmentCount, visibleTeamNames: [...visibleTeamNames] } } : {}),
+        } };
+    });
 }
 
 export async function deleteMachinePool(params: Readonly<{
@@ -317,10 +448,11 @@ export async function deleteMachinePool(params: Readonly<{
     io: MachineDaemonPresenceSocketServer;
 }>): Promise<PoolResult<MachinePoolDeleteOutputV1>> {
     const result = await inTx(async (tx) => {
+        const current = await readOwnedPool(tx, params.accountId, params.input.poolId);
+        if (!current) return { kind: 'not_found' as const };
+        await acquireAccountChangePublicationLocksInTx(tx, await readMachinePoolPublicationAudienceInTx(tx, current), { includeSingleAccount: true });
         const resourceScope = { custodianAccountId: params.accountId, poolId: params.input.poolId };
         const recheckAdmission = await acquireTeamCredentialBrokerPoolAdmissionInTx(tx, resourceScope);
-        const current = await readOwnedPool(tx, params.accountId, params.input.poolId);
-        if (!current) return { kind: "not_found" as const };
         if (current.revision !== params.input.expectedRevision) return { kind: "conflict" as const, stored: current };
         if (!await acquireMachinePoolMutationFenceInTx({
             tx,
@@ -328,6 +460,11 @@ export async function deleteMachinePool(params: Readonly<{
             poolId: current.id,
         })) return { kind: "not_found" as const };
         await recheckAdmission();
+        const expectedBrokerReferencesWitness = params.input.expectedBrokerReferencesWitness;
+        if (expectedBrokerReferencesWitness !== undefined) {
+            const { witness } = await readTeamCredentialBrokerPoolReferenceSummaryInTx(tx, resourceScope);
+            if (witness !== expectedBrokerReferencesWitness) return { kind: "conflict" as const, stored: current };
+        }
         await clearTeamCredentialBrokerPoolReferencesInTx(tx, {
             custodianAccountId: params.accountId,
             poolId: current.id,
@@ -339,33 +476,24 @@ export async function deleteMachinePool(params: Readonly<{
         // the transaction boundary's rollback signal; map it back to the
         // established optimistic-concurrency result outside the transaction.
         if (deleted.count !== 1) throw new MachinePoolDeleteCasLost();
-        await markAccountChanged(tx, { accountId: params.accountId, kind: "machinePool", entityId: current.id });
+        await publishMachinePoolChangedInTx(tx, current);
         return { kind: "deleted" as const };
     }).catch((error: unknown) => {
         if (error instanceof MachinePoolDeleteCasLost) return { kind: "cas_lost" as const };
         throw error;
     });
-    const settled = { ok: true as const, value: { poolId: params.input.poolId, deleted: true as const } };
-    if (result.kind === "not_found") return settled;
-    if (result.kind === "cas_lost") {
-        const current = await readOwnedPool(db, params.accountId, params.input.poolId);
-        return current
-            ? {
-                ok: false,
-                error: {
-                    code: "pool_changed",
-                    current: projectPool(current, await inventoryFor(params.accountId, params.io, [current])),
-                },
-            }
-            : settled;
+    if (result.kind === "deleted") {
+        return { ok: true, value: { poolId: params.input.poolId, deleted: true } };
     }
-    if (result.kind === "conflict") {
-        return {
-            ok: false,
-            error: { code: "pool_changed", current: projectPool(result.stored, await inventoryFor(params.accountId, params.io, [result.stored])) },
-        };
-    }
-    return settled;
+    if (result.kind === "not_found") return { ok: false, error: { code: "pool_not_found" } };
+    const current = result.kind === "cas_lost"
+        ? await readOwnedPool(db, params.accountId, params.input.poolId)
+        : result.stored;
+    if (!current) return { ok: false, error: { code: "pool_not_found" } };
+    return {
+        ok: false,
+        error: { code: "pool_changed", current: projectPool(current, await inventoryFor(params.accountId, params.io, [current]), CUSTODIAN_POOL_ACCESS, params.accountId) },
+    };
 }
 
 async function readMachinePoolCandidateSnapshot(
@@ -398,6 +526,7 @@ function projectMachinePoolCandidateSnapshot(
             enabled: member.enabled,
         }))),
         availableMachineIds,
+        machineOperationProtocolCapabilities: new Map(stored.members.map(member => [member.machineId, member.machine.operationProtocolCapabilities])),
         machineEndpointIds: new Map(stored.members.map(member => [member.machineId, readMachineIrohEndpointAuthorityV1({
             capabilities: member.machine.operationProtocolCapabilities,
             revision: member.machine.operationProtocolCapabilitiesRevision,
@@ -406,6 +535,67 @@ function projectMachinePoolCandidateSnapshot(
             && stored.members.some(member => member.enabled && !queriedMachineIds.has(member.machineId))
             ? 'partial' : presence.state,
     });
+}
+
+type ManagedPresetPoolScope = Readonly<{ actorAccountId: string; teamId?: string }>;
+
+/** A Team preset's Pool must belong to its exact Team, including when its custodian is the caller. */
+export function readManagedPresetPoolCustodian(pool: MachinePoolIdentity | undefined,
+    scope: ManagedPresetPoolScope): string | undefined {
+    if (!pool || (scope.teamId ? pool.teamId !== scope.teamId : pool.accountId !== scope.actorAccountId)) return undefined;
+    return pool.accountId;
+}
+
+/** Envelope custody needs only the Pool identity. Candidate hydration belongs to acquire. */
+export async function readMachinePoolCustodyInTx(tx: Tx, poolIds: readonly string[]): Promise<ReadonlyMap<string, MachinePoolIdentity>> {
+    const custody = new Map<string, MachinePoolIdentity>();
+    for (const ids of portableQueryChunks({ values: [...new Set(poolIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const pools = await tx.machinePool.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, accountId: true, teamId: true },
+        });
+        for (const pool of pools) custody.set(pool.id, pool);
+    }
+    return custody;
+}
+
+async function qualifyManagedPresetPoolCustodyInTx(tx: Tx, pool: MachinePoolIdentity | undefined,
+    scope: ManagedPresetPoolScope & Readonly<{ authentication?: MachinePoolActor['authentication'] }>): Promise<string | undefined> {
+    const custodian = readManagedPresetPoolCustodian(pool, scope);
+    if (custodian === undefined) return undefined;
+    if (scope.teamId && !await canReadMachinePoolTeamInTx(tx, {
+        accountId: scope.actorAccountId, authentication: scope.authentication,
+    }, scope.teamId)) return undefined;
+    return custodian;
+}
+
+export async function readManagedPresetPoolCustodianInTx(tx: Tx, params: ManagedPresetPoolScope & Readonly<{
+    poolId: string;
+    authentication?: MachinePoolActor['authentication'];
+}>): Promise<string | undefined> {
+    const pools = await readMachinePoolCustodyInTx(tx, [params.poolId]);
+    return await qualifyManagedPresetPoolCustodyInTx(tx, pools.get(params.poolId), params);
+}
+
+/** Internal preset admission reads candidates without granting the requester controller access. */
+export async function resolveMachinePoolForManagedPresetInTx(tx: Tx, params: Readonly<{
+    actorAccountId: string;
+    teamId?: string;
+    poolId: string;
+    authentication?: MachinePoolActor['authentication'];
+}>): Promise<PoolResult<Readonly<{
+    custodianAccountId: string;
+    enabledMachineIds: readonly string[];
+    projectSnapshot: (presence: MachineDaemonPresenceInventory) => MachinePoolCandidateSnapshot;
+}>>> {
+    const stored = await tx.machinePool.findUnique({ where: { id: params.poolId }, ...poolCandidateAggregate });
+    const custodianAccountId = await qualifyManagedPresetPoolCustodyInTx(tx, stored ?? undefined, params);
+    if (!stored || custodianAccountId === undefined) return { ok: false, error: { code: 'pool_not_found' } };
+    return { ok: true, value: {
+        custodianAccountId,
+        enabledMachineIds: stored.members.filter(member => member.enabled).map(member => member.machineId),
+        projectSnapshot: presence => projectMachinePoolCandidateSnapshot(stored, presence),
+    } };
 }
 
 async function readOwnedPools(accountId: string, poolIds: readonly string[]): Promise<StoredCandidatePool[]> {
@@ -430,7 +620,7 @@ export async function getMachinePoolCandidateSnapshots(params: Readonly<{
 )>): Promise<ReadonlyMap<string, MachinePoolCandidateSnapshot>> {
     const poolIds = [...new Set(params.poolIds)];
     if (poolIds.length === 0) return new Map();
-    let stored = await readOwnedPools(params.accountId, poolIds);
+    const stored = await readOwnedPools(params.accountId, poolIds);
     if (params.presence) {
         const inventory = params.presence;
         return new Map(stored.map(pool => [pool.id, projectMachinePoolCandidateSnapshot(pool, inventory)]));
@@ -438,19 +628,7 @@ export async function getMachinePoolCandidateSnapshots(params: Readonly<{
     const machineIds = [...new Set(stored.flatMap(pool => pool.members.flatMap(member => (
         member.enabled ? [member.machineId] : []
     ))))];
-    const initialDemand = new Set(machineIds);
-    let presence = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
-    stored = await readOwnedPools(params.accountId, poolIds);
-    const currentMachineIds = [...new Set(stored.flatMap(pool => pool.members.flatMap(member => (
-        member.enabled ? [member.machineId] : []
-    ))))];
-    if (currentMachineIds.some(machineId => !initialDemand.has(machineId))) {
-        presence = await getMachineDaemonPresenceInventory({
-            accountId: params.accountId, io: params.io, machineIds: currentMachineIds,
-        });
-        stored = await readOwnedPools(params.accountId, poolIds);
-    }
-    const inventory = presence;
+    const inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
     return new Map(stored.map(pool => [pool.id, projectMachinePoolCandidateSnapshot(pool, inventory)]));
 }
 
@@ -477,25 +655,12 @@ export async function getMachinePoolCandidateSnapshot(params: Readonly<{
             value: projectMachinePoolCandidateSnapshot(initial, { state: 'known', machineIds: new Set() }),
         };
     }
-    if (params.presence) return await readMachinePoolCandidateSnapshot(db, {
-        accountId: params.accountId, poolId: params.poolId, presence: params.presence,
-    });
-    const machineIds = initial.members.filter(member => member.enabled).map(member => member.machineId);
-    const initialDemand = new Set(machineIds);
-    let inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
-    let current = await readOwnedCandidatePool(db, params.accountId, params.poolId);
-    if (!current) return { ok: false, error: { code: 'pool_not_found' } };
-    const currentMachineIds = current.members.filter(member => member.enabled).map(member => member.machineId);
-    if (currentMachineIds.some(machineId => !initialDemand.has(machineId))) {
-        // Membership can change while transport discovery is pending. The existing
-        // current-definition read remains authoritative; observe its new candidates
-        // through the same exact census instead of treating them as disconnected.
-        inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
-            machineIds: currentMachineIds });
-        current = await readOwnedCandidatePool(db, params.accountId, params.poolId);
-        if (!current) return { ok: false, error: { code: 'pool_not_found' } };
+    if (params.presence) {
+        return { ok: true, value: projectMachinePoolCandidateSnapshot(initial, params.presence) };
     }
-    return { ok: true, value: projectMachinePoolCandidateSnapshot(current, inventory) };
+    const machineIds = initial.members.filter(member => member.enabled).map(member => member.machineId);
+    const inventory = await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io, machineIds });
+    return { ok: true, value: projectMachinePoolCandidateSnapshot(initial, inventory) };
 }
 
 export async function resolveMachinePool(params: Readonly<{
@@ -504,7 +669,7 @@ export async function resolveMachinePool(params: Readonly<{
     io: MachineDaemonPresenceSocketServer;
 }>): Promise<PoolResult<MachinePoolResolveResultV1>> {
     // Worker selection needs exact target status at the Action caller, not server presence alone.
-    if (params.input.purpose === "finite" || params.input.purpose === "service-start") {
+    if (params.input.purpose === "finite" || params.input.purpose === "service-start" || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "invalid_request", message: "Worker placement requires the Action resolver." } };
     }
     const snapshot = await getMachinePoolCandidateSnapshot({
@@ -529,7 +694,8 @@ export async function resolveMachinePool(params: Readonly<{
         availableMachineIds: stored.availableMachineIds,
         requestKey: params.input.requestKey,
     });
-    if (selected) return { ok: true, value: { kind: "resolved", poolId: stored.poolId, ...selected } };
+    if (selected) return { ok: true, value: { kind: "resolved", poolId: stored.poolId, ...selected,
+        ...(params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) } };
     return {
         ok: true,
         value: {

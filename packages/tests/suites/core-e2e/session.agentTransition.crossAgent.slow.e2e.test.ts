@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
     RPC_METHODS,
     SessionAgentTransitionResultV1Schema,
+    SessionSpawnNewActionResultV1Schema,
     buildSessionAgentTransitionDividerLocalId,
     isSessionAgentTransitionDividerLocalId,
     readSessionAgentTransitionDividerFromStoredRecordV1,
@@ -28,8 +29,11 @@ import {
 import { callEncryptedMachineRpc } from '../../src/testkit/memoryRpc';
 import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { resolveAcpSdkTestRuntime } from '../../src/testkit/providers/acpSdkTestRuntime';
-import { resolveMachineIdsFromSettings } from '../../src/testkit/providers/scenarios/runtimeHelpers';
+import { waitForDaemonMachineIds } from '../../src/testkit/providers/scenarios/runtimeHelpers';
 import {
     enqueueSessionPromptForScenario,
     waitForAssistantMessageContaining,
@@ -37,6 +41,7 @@ import {
 } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { fetchAllMessages, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
@@ -46,8 +51,8 @@ import { waitFor } from '../../src/testkit/timing';
  * end to end through a real server + daemon + CLI loop with FAKE Agents. No
  * stack, no Agent credentials, no paid traffic.
  *
- * The Agent pair is fake-Claude -> fake-Gemini(ACP) because both already run
- * under one daemon from one spawn environment. The deciding property is
+ * The targets are fake-Gemini(ACP) and a qualified fake-Pi native runtime,
+ * each replacing fake-Claude under the same daemon. The deciding property is
  * Agent-agnostic: the same Session row keeps its identity while its runtime
  * Agent is replaced, exactly one divider is appended, and the submitted localId
  * is admitted exactly once.
@@ -197,6 +202,42 @@ await connection.closed;
     await chmod(params.fakeGeminiPath, 0o755);
 }
 
+/** Pi's native JSON-stream process is the provider boundary; the host runtime stays real. */
+async function writeFakePiCli(path: string, logPath: string): Promise<void> {
+    const source = `
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+if (process.argv.includes('--version')) { console.log('0.82.1'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('fake Pi --mode rpc'); process.exit(0); }
+const logPath = ${JSON.stringify(logPath)};
+const send = record => process.stdout.write(JSON.stringify(record) + '\\n');
+const state = { sessionId: 'qualified-pi-session', isStreaming: false, isCompacting: false,
+  model: { id: 'fake-model', provider: 'openai', name: 'Fake Pi model' } };
+createInterface({ input: process.stdin }).on('line', line => {
+  if (!line.trim()) return;
+  const request = JSON.parse(line);
+  const data = request.type === 'get_state' ? state : request.type === 'get_commands' ? { commands: [] } : {};
+  send({ type: 'response', id: request.id, command: request.type, success: true, data });
+  if (request.type !== 'prompt') return;
+  appendFileSync(logPath, JSON.stringify({ ts: Date.now(), kind: 'prompt', text: request.message }) + '\\n');
+  const message = { role: 'assistant', content: [{ type: 'text', text: 'FAKE_PI_OK_' + Date.now() }],
+    api: 'openai-responses', provider: 'openai', model: 'fake-model', stopReason: 'stop', timestamp: Date.now() };
+  send({ type: 'agent_start' });
+  send({ type: 'message_start', message });
+  send({ type: 'message_end', message });
+  send({ type: 'agent_end', messages: [message] });
+});
+`;
+    if (process.platform === 'win32') {
+        const scriptPath = `${path}.cjs`;
+        await writeFile(scriptPath, source, 'utf8');
+        await writeFile(`${path}.cmd`, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8');
+    } else {
+        await writeFile(path, `#!${process.execPath}\n${source}`, 'utf8');
+        await chmod(path, 0o755);
+    }
+}
+
 function decodeRow(row: SessionMessageRow, secret: Uint8Array): unknown {
     const ciphertext = (row as unknown as { content?: { c?: unknown } }).content?.c;
     if (typeof ciphertext !== 'string') return null;
@@ -267,7 +308,10 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         server = null;
     });
 
-    it('keeps the Session, appends exactly one divider, and admits the exact localId once', async () => {
+    it.each([
+        { selectedAgentId: 'gemini', runtimeAgentId: 'gemini', reply: 'FAKE_GEMINI_OK_' },
+        { selectedAgentId: 'happier.agent.pi/pi', runtimeAgentId: 'pi', reply: 'FAKE_PI_OK_' },
+    ])('keeps the Session, appends exactly one divider, and admits the exact localId once ($selectedAgentId)', async target => {
         const testDir = run.testDir(`agent-transition-${randomUUID()}`);
         server = await startServerLight({ testDir, dbProvider: 'sqlite' });
         const auth = await createTestAuth(server.baseUrl);
@@ -291,6 +335,9 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const fakeGeminiPath = resolve(join(fakeBinDir, 'gemini'));
         const fakeGeminiLogPath = resolve(join(testDir, 'fake-gemini.jsonl'));
         await writeFakeGeminiAcpCli({ fakeGeminiPath, fakeGeminiLogPath });
+        const fakePiLogPath = resolve(join(testDir, 'fake-pi.jsonl'));
+        await writeFakePiCli(resolve(join(fakeBinDir, 'pi')), fakePiLogPath);
+        const targetLogPath = target.runtimeAgentId === 'pi' ? fakePiLogPath : fakeGeminiLogPath;
 
         const providerEnv = createProviderEnv({
             daemonHomeDir,
@@ -301,6 +348,11 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             fakeGeminiLogPath,
             serverBaseUrl: server.baseUrl,
         });
+        if (target.runtimeAgentId === 'pi') {
+            providerEnv.PI_CODING_AGENT_DIR = resolve(join(testDir, 'pi-agent'));
+            providerEnv.OPENAI_API_KEY = 'e2e-fake-pi-api-key';
+            await mkdir(providerEnv.PI_CODING_AGENT_DIR, { recursive: true });
+        }
         daemon = await startTestDaemon({
             testDir,
             happyHomeDir: daemonHomeDir,
@@ -366,7 +418,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const beforeTransition = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
         const messagesBefore = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
 
-        const machineIds = await resolveMachineIdsFromSettings({
+        const machineIds = await waitForDaemonMachineIds({
             settingsPath: resolve(join(daemonHomeDir, 'settings.json')),
             timeoutMs: 60_000,
         });
@@ -378,22 +430,22 @@ describe('core e2e: same-Session cross-Agent transition', () => {
 
         const submittedLocalId = `transition-${randomUUID()}`;
         const transitionText = `AGENT_TRANSITION_TARGET_${randomUUID()}`;
-        const result = await callEncryptedMachineRpc({
-            ui,
-            machineId,
-            method: RPC_METHODS.SESSION_AGENT_TRANSITION,
-            req: {
-                v: 1,
+        const transitioned = await runCliJson({
+            testDir, cliHomeDir: daemonHomeDir, serverUrl: server.baseUrl, webappUrl: server.baseUrl,
+            env: { ...process.env, ...providerEnv }, label: 'transition',
+            launchOptions: { preferSourceEntrypoint: true },
+            args: ['actions', 'invoke', 'session.agent.transition', '--machine-id', machineId, '--yes', '--json',
+                '--input-json', JSON.stringify({
                 sessionId,
                 expectedCurrentAgentId: 'claude',
-                selection: { v: 1, agentId: 'gemini' },
+                selection: { v: 1, agentId: target.selectedAgentId,
+                    ...(target.runtimeAgentId === 'pi' ? { modelId: 'openai/fake-model' } : {}) },
                 input: { text: transitionText, localId: submittedLocalId, meta: {} },
-            },
-            secret,
-            schema: SessionAgentTransitionResultV1Schema,
+            })],
             timeoutMs: 300_000,
         });
-
+        expect(transitioned.ok).toBe(true);
+        const result = SessionAgentTransitionResultV1Schema.parse(transitioned.data);
         expect(result).toEqual({ type: 'accepted', localId: submittedLocalId });
 
         // REQ-PRODUCT-01: the Session row itself is untouched.
@@ -411,7 +463,12 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         // while the Session still declares `claude` — checked against the real
         // projector, which is why this asserts the key the transition owns.
         const metadataAfter = decryptLegacyBase64(afterTransition.metadata, secret) as Record<string, unknown>;
-        expect(metadataAfter.flavor).toBe('gemini');
+        expect(metadataAfter.flavor).toBe(target.runtimeAgentId);
+        if (target.runtimeAgentId === 'pi') {
+            expect(metadataAfter.modelSelectionIntentV1).toMatchObject({
+                selection: { agentTargetKey: 'agent:happier.agent.pi/pi', modelId: 'openai/fake-model' },
+            });
+        }
 
         // Exactly one divider, at the deterministic reserved local ID, carrying the sidecar.
         const messagesAfter = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
@@ -431,7 +488,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         expect(dividerSidecar).toEqual({
             v: 1,
             fromAgentId: 'claude',
-            toAgentId: 'gemini',
+            toAgentId: target.runtimeAgentId,
             // The departure seq is part of the sidecar, not an optional extra: it is the
             // ONE input that survives the transition, and the bounded away-delta a
             // returning Agent is seeded with is derived from it. Asserting the payload
@@ -464,7 +521,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             token: auth.token,
             sessionId,
             secret,
-            requiredSubstring: 'FAKE_GEMINI_OK_',
+            requiredSubstring: target.reply,
             afterSeqStart: divider.seq,
             timeoutMs: 180_000,
         });
@@ -476,7 +533,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         // reply proves only that something ran. These assertions read the target Agent's
         // own recorded prompts and the two logs' timestamps.
 
-        const targetEvents = await readJsonlEvents(fakeGeminiLogPath);
+        const targetEvents = await readJsonlEvents(targetLogPath);
         const targetPrompts = targetEvents.filter((event) => event.kind === 'prompt');
         expect(targetPrompts.length).toBeGreaterThan(0);
         const targetPromptText = targetPrompts
@@ -525,7 +582,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         // divider precedes the target's first output.
         const messagesFinal = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
         const targetReplyRow = messagesFinal.find(
-            (row) => JSON.stringify(decodeRow(row, secret) ?? '').includes('FAKE_GEMINI_OK_'),
+            (row) => JSON.stringify(decodeRow(row, secret) ?? '').includes(target.reply),
         );
         expect(targetReplyRow).toBeDefined();
         expect(targetReplyRow!.seq).toBeGreaterThan(divider.seq);
@@ -558,6 +615,122 @@ describe('core e2e: same-Session cross-Agent transition', () => {
             const children = list.data.children ?? [];
             return children.filter((child) => child.happySessionId === sessionId).length <= 1;
         }, { timeoutMs: 60_000, context: 'exactly one tracked runtime for the transitioned Session' });
+    }, 600_000);
+
+    // MATRIX-1110 row 74: continuation after a real alternate-Agent cutover and Stop.
+    it('wakes the current qualified Pi Agent in the same Session after Stop', async () => {
+        const testDir = run.testDir(`current-agent-recovery-${randomUUID()}`);
+        const fakeBinDir = join(testDir, 'fake-bin');
+        await mkdir(fakeBinDir, { recursive: true });
+        const piLog = join(testDir, 'pi.jsonl');
+        const claudeLog = join(testDir, 'claude.jsonl');
+        await writeFakePiCli(join(fakeBinDir, 'pi'), piLog);
+        const database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+        let fixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
+        let person: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
+        let journeyFailure: unknown;
+        try {
+            fixture = await startProjectDaemonFixture({ testDir, serverEnv: { ...process.env, DATABASE_URL: database.homeDatabaseUrl } });
+            const account = await fixture.createAccount('continuation-owner');
+            const providerEnvironment = {
+                ...process.env,
+                HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(), HAPPIER_E2E_FAKE_CLAUDE_LOG: claudeLog,
+                HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
+                PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ''}`,
+                PI_CODING_AGENT_DIR: join(testDir, 'pi-agent'), OPENAI_API_KEY: 'synthetic-pi-key',
+                ANTHROPIC_API_KEY: 'synthetic-claude-key',
+            };
+            const machine = await fixture.enrollDaemon(account, { env: providerEnvironment });
+            person = await connectUiPersonActionClient({ serverUrl: fixture.server.baseUrl,
+                accountSecret: account.auth.accountSigningSeed });
+            await waitFor(() => person!.isAccountReady() && person!.isMachineActive(machine.target.machineId),
+                { timeoutMs: 60_000 });
+            const updatedAtMs = Date.now();
+            const capabilitySelection = { mcp: { managedServersEnabled: false, happierToolsEnabled: false,
+                forceIncludeServerIds: [], forceExcludeServerIds: [] } };
+            const spawned = await account.execute('session.spawn_new', {
+                executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                permissionMode: 'read-only', approvalProfileId: null,
+                configuration: { mode: { value: null, updatedAtMs },
+                    model: { value: null, updatedAtMs, selectionSource: 'explicit' },
+                    permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
+                connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' }, capabilitySelection,
+                environmentVariables: providerEnvironment,
+            });
+            expect(spawned, JSON.stringify(spawned)).toMatchObject({ ok: true });
+            if (!spawned.ok) throw new Error('Initial Session creation refused');
+            const created = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
+            if (created.type !== 'success') throw new Error(JSON.stringify(created));
+            const { sessionId } = created;
+            const before = await fetchSessionV2(fixture.server.baseUrl, account.auth.token, sessionId);
+            const context = { surface: 'ui' as const, authority: 'present_user' as const,
+                serverId: person.serverId, actionCaller: { kind: 'host' as const }, defaultSessionId: sessionId };
+            const sourceText = `SOURCE_HISTORY_${randomUUID()}`;
+            expect(await person.execute('session.message.send', { sessionId, message: sourceText }, context))
+                .toMatchObject({ ok: true });
+            await waitForFakeClaudeUserText(claudeLog, text => text.includes(sourceText), { timeoutMs: 120_000 });
+            await waitFor(async () => (await fetchSessionV2(fixture!.server.baseUrl, account.auth.token, sessionId)).latestTurnStatus === 'completed',
+                { timeoutMs: 120_000, context: 'source Claude turn settles before Agent transition' });
+            const targetText = `ALTERNATE_AGENT_${randomUUID()}`;
+            const transitioned = await person.executeConfirmed('session.agent.transition', {
+                sessionId, expectedCurrentAgentId: 'claude',
+                selection: { v: 1, agentId: 'happier.agent.pi/pi', modelId: 'openai/fake-model' },
+                input: { text: targetText, localId: `transition-${randomUUID()}`, meta: {} },
+            }, context);
+            expect(transitioned, JSON.stringify(transitioned)).toMatchObject({ ok: true });
+            await waitFor(async () => (await readJsonlEvents(piLog)).some(row => typeof row.text === 'string'
+                && row.text.includes(targetText) && row.text.includes(sourceText)), { timeoutMs: 120_000 });
+            expect(await account.readSessionMetadata(sessionId)).toMatchObject({ flavor: 'pi',
+                mcpSelectionV1: { v: 1, ...capabilitySelection.mcp } });
+            expect(await person.executeConfirmed('session.stop', { sessionId }, context)).toMatchObject({ ok: true });
+            await waitFor(async () => !(await fetchSessionV2(fixture!.server.baseUrl, account.auth.token, sessionId)).active,
+                { timeoutMs: 60_000 });
+            const recoveryText = `CURRENT_AGENT_RECOVERY_${randomUUID()}`;
+            const sent = await person.execute('session.message.send', { sessionId, message: recoveryText,
+                requestedAction: { v: 1, kind: 'send_now' } }, context);
+            expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+            await waitFor(async () => (await readJsonlEvents(piLog)).some(row => typeof row.text === 'string'
+                && row.text.includes(recoveryText)), { timeoutMs: 120_000 });
+            const after = await fetchSessionV2(fixture.server.baseUrl, account.auth.token, sessionId);
+            expect(after).toMatchObject({ id: sessionId, createdAt: before.createdAt, active: true });
+            expect(await account.readSessionMetadata(sessionId)).toMatchObject({ flavor: 'pi',
+                mcpSelectionV1: { v: 1, ...capabilitySelection.mcp } });
+
+            // Explicit Resume followed by ordinary Composer input is a distinct
+            // lifecycle path from sending directly to the stopped Session above.
+            expect(await person.executeConfirmed('session.stop', { sessionId }, context)).toMatchObject({ ok: true });
+            await waitFor(async () => !(await fetchSessionV2(fixture!.server.baseUrl, account.auth.token, sessionId)).active,
+                { timeoutMs: 60_000 });
+            const resumed = await person.execute('session.open', { sessionId, intent: 'resume' }, context);
+            expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
+            await waitFor(async () => (await fetchSessionV2(fixture!.server.baseUrl, account.auth.token, sessionId)).active,
+                { timeoutMs: 60_000 });
+            const composerText = `POST_RESUME_COMPOSER_${randomUUID()}`;
+            const composerSend = await person.execute('session.message.send', {
+                sessionId, message: composerText, messageMeta: { permissionMode: 'read-only' },
+            }, context);
+            expect(composerSend, JSON.stringify(composerSend)).toMatchObject({ ok: true });
+            await waitFor(async () => (await readJsonlEvents(piLog)).some(row => typeof row.text === 'string'
+                && row.text.includes(composerText)), { timeoutMs: 120_000 });
+            expect(await fetchSessionV2(fixture.server.baseUrl, account.auth.token, sessionId))
+                .toMatchObject({ id: sessionId, createdAt: before.createdAt, active: true });
+            expect(await account.readSessionMetadata(sessionId)).toMatchObject({ flavor: 'pi' });
+        } catch (error) {
+            journeyFailure = error;
+            throw error;
+        } finally {
+            const failures: unknown[] = [];
+            for (const cleanup of [() => person?.close(), () => fixture?.stop(), () => database.stop()]) {
+                try { await cleanup(); } catch (error) { failures.push(error); }
+            }
+            if (failures.length) {
+                const errors = [...(journeyFailure ? [journeyFailure] : []), ...failures];
+                const messages = errors.flatMap(error => error instanceof AggregateError ? error.errors : [error])
+                    .map(error => error instanceof Error ? error.message : String(error));
+                throw new AggregateError(errors, `Continuation journey/cleanup failed: ${messages.join('; ')}`);
+            }
+        }
     }, 600_000);
 
     it('returns through the exact Codex app-server thread without duplicating a retried Claude-to-Codex input', async () => {
@@ -663,7 +836,7 @@ describe('core e2e: same-Session cross-Agent transition', () => {
         const beforeFirstCutover = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
         const messagesBeforeFirstCutover = await fetchAllMessages(server.baseUrl, auth.token, sessionId);
 
-        const machineIds = await resolveMachineIdsFromSettings({
+        const machineIds = await waitForDaemonMachineIds({
             settingsPath: resolve(join(daemonHomeDir, 'settings.json')),
             timeoutMs: 60_000,
         });

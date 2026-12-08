@@ -1,20 +1,23 @@
+import { resolve } from 'node:path';
+
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AgentDispatchStructuredInputV1Schema, readStructuredInputMentionSourcesV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildComposerAttachmentDedupeKeyV1, ComposerAttachmentInputV1Schema, ResolvedComposerAttachmentDispatchV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { COMPOSER_REFERENCE_MENTION_KIND_V1, readComposerReferenceMentionV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
-import { MENTION_BOUNDS, MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { resolveSkillCatalogItemIdentityV1 } from '@happier-dev/protocol/runtime/catalog/skills';
 import type { ComposerAttachmentResolveRequestV1, ComposerAttachmentResolveRequestV2, ComposerAttachmentContextBlockEntryV1, ComposerAttachmentInputV1, ComposerAttachmentResolveResultV1, ComposerAttachmentValueV1, ComposerReferenceContextBlockEntryV1, ComposerReferenceResolutionV1, HappierStructuredInputV1, BrowserScreenshotMediaReferenceV1, MentionRefV1, PluginContributionIdentityV1, PluginExecutionScopeV1, ResolvedComposerAttachmentDispatchV1, SessionMediaItemV1, StructuredInputDispatchContextV1 } from '@happier-dev/protocol';
 import { ComposerAttachmentResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/composerAttachmentRuntimeV1';
 import { SessionSkillCatalogListResponseV1Schema, SessionVendorPluginCatalogListResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND } from '@happier-dev/protocol/runtime/input/imageInputV1';
-import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import type { SessionAttachmentDescriptorV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { WorkflowDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isSameWidgetDefinitionV1, parseWidgetInstanceRefKeyV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets';
 import type { SessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { browserMediaToStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { logger } from '@/ui/logger';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, type RunnerDaemonPluginServicesPreparationCauseV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 /**
  * The send-time provider resolver (D-3, INV-9, R-10).
@@ -64,7 +67,7 @@ export type StructuredInputProviderDispatchContext = StructuredInputDispatchCont
 export class StructuredInputComposerReferenceUnavailableError extends Error {
   readonly code = 'composer_reference_unavailable';
 
-  constructor() {
+  constructor(readonly retryable = true, readonly preparationCause?: RunnerDaemonPluginServicesPreparationCauseV1) {
     super('Composer reference resolution is unavailable');
     this.name = 'StructuredInputComposerReferenceUnavailableError';
   }
@@ -93,14 +96,25 @@ type StructuredInputComposerAttachmentResolutionErrorCode =
  * this owner never retires or mutates the already-admitted Message.
  */
 export class StructuredInputComposerAttachmentResolutionError extends Error {
+  readonly failureCause?: SessionRuntimeIssueV1['failureCause'];
+  readonly #transcriptPreview?: string;
+
   constructor(
     readonly code: StructuredInputComposerAttachmentResolutionErrorCode,
     readonly retryable: boolean,
     message: string,
+    readonly preparationCause?: RunnerDaemonPluginServicesPreparationCauseV1,
+    transcriptPreview?: string,
   ) {
     super(message);
     this.name = 'StructuredInputComposerAttachmentResolutionError';
+    if (transcriptPreview !== undefined) {
+      this.#transcriptPreview = transcriptPreview;
+      this.failureCause = { phase: 'turn_start', failureReason: 'unknown', code, retryable };
+    }
   }
+
+  get transcriptPreview(): string | undefined { return this.#transcriptPreview; }
 }
 
 export class StructuredInputComposerAttachmentUnavailableError
@@ -117,7 +131,6 @@ export class StructuredInputComposerAttachmentUnavailableError
 
 type StructuredInputSessionMediaProjectionErrorCode =
   | 'session_media_reference_invalid'
-  | 'session_media_video_unsupported'
   | 'session_media_scope_unavailable';
 
 /**
@@ -150,26 +163,6 @@ export class StructuredInputMentionResolutionError extends Error {
     super(`Unresolved composer reference(s): ${unresolvedRefs.join(', ')}`);
     this.name = 'StructuredInputMentionResolutionError';
     this.unresolvedRefs = unresolvedRefs;
-  }
-}
-
-/**
- * The resolved provider context consists of the Session tool hint, public composer-reference
- * block, and the exact skill/vendor records a provider consumes. The dispatch owner sees all
- * of those projections together, so it is the only place that can enforce one message budget.
- */
-export class ResolvedMentionContextTooLargeError extends Error {
-  readonly code = 'mention_resolved_context_too_large' as const;
-
-  constructor(
-    readonly totalChars: number,
-    readonly maxChars: number,
-  ) {
-    super(
-      `Resolved composer reference context is ${totalChars} characters, over the ${maxChars} `
-      + 'character limit for one message. Remove some references and send again.',
-    );
-    this.name = 'ResolvedMentionContextTooLargeError';
   }
 }
 
@@ -588,16 +581,18 @@ function correlateComposerAttachmentResolution(params: Readonly<{
 }
 
 function nonReadyComposerAttachmentResolutionError(
+  attachment: ComposerAttachmentInputV1,
   outcome: Exclude<ComposerAttachmentResolveResultV1['attachments'][number], Readonly<{ status: 'ready' }>>,
 ): StructuredInputComposerAttachmentResolutionError {
   const code = outcome.status === 'notFound'
     ? 'composer_attachment_resolution_not_found'
     : `composer_attachment_resolution_${outcome.status}` as const;
-  return composerAttachmentResolutionError({
-    code,
-    retryable: outcome.retryable,
-    message: outcome.message ?? `Composer attachment resolution is ${outcome.status}`,
-  });
+  const { description, label } = attachment.presentation;
+  const name = [description, label].filter(Boolean).join(' · ');
+  const message = `Composer attachment resolution is ${outcome.status}`;
+  const preview = redactBugReportSensitiveText(`${name}: ${outcome.message ?? message}`)
+    .slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
+  return new StructuredInputComposerAttachmentResolutionError(code, outcome.retryable, message, undefined, preview);
 }
 
 async function resolveComposerAttachments(params: Readonly<{
@@ -642,12 +637,13 @@ async function resolveComposerAttachments(params: Readonly<{
     outcomes.forEach((outcome, index) => {
       const attachment = group.attachments[index]!;
       if (outcome.status !== 'ready') {
-        throw nonReadyComposerAttachmentResolutionError(outcome);
+        throw nonReadyComposerAttachmentResolutionError(attachment, outcome);
       }
       const { content: _content, ...contentlessAttachment } = attachment;
       const resolved = ResolvedComposerAttachmentDispatchV1Schema.parse({
           ...contentlessAttachment,
           ...(outcome.data === undefined ? {} : { data: outcome.data }),
+          ...(outcome.forgeEvidence === undefined ? {} : { forgeEvidence: outcome.forgeEvidence }),
         });
       resolvedByInstanceId.set(attachment.instanceId, resolved);
       contextByInstanceId.set(attachment.instanceId, Object.freeze({
@@ -690,15 +686,15 @@ function sessionMediaProjectionError(
  * admitted Composer refs. This dispatch owner re-checks that relationship so
  * direct callers cannot promote arbitrary workspace paths into Agent input.
  */
-function projectSessionMediaImageInputs(params: Readonly<{
+function projectSessionMediaInputs(params: Readonly<{
   attachments: readonly ComposerAttachmentInputV1[];
   sessionMedia: readonly SessionMediaItemV1[];
   scope?: PluginExecutionScopeV1;
-}>): readonly Record<string, unknown>[] {
-  const referencedMediaIds = params.attachments.flatMap((attachment) => (
-    attachment.content?.kind === 'sessionMedia' ? [attachment.content.mediaId] : []
+}>): Readonly<{ images: readonly Record<string, unknown>[]; files: readonly SessionAttachmentDescriptorV1[] }> {
+  const references = params.attachments.flatMap((attachment) => (
+    attachment.content?.kind === 'sessionMedia' ? [{ mediaId: attachment.content.mediaId, instanceId: attachment.instanceId }] : []
   ));
-  if (referencedMediaIds.length === 0) return Object.freeze([]);
+  if (references.length === 0) return { images: [], files: [] };
   if (params.scope?.kind !== 'session') {
     throw sessionMediaProjectionError(
       'session_media_scope_unavailable',
@@ -707,7 +703,7 @@ function projectSessionMediaImageInputs(params: Readonly<{
   }
 
   const referencedIds = new Set<string>();
-  for (const mediaId of referencedMediaIds) {
+  for (const { mediaId } of references) {
     if (referencedIds.has(mediaId)) {
       throw sessionMediaProjectionError(
         'session_media_reference_invalid',
@@ -741,7 +737,8 @@ function projectSessionMediaImageInputs(params: Readonly<{
   }
 
   const images: Record<string, unknown>[] = [];
-  for (const mediaId of referencedMediaIds) {
+  const files: SessionAttachmentDescriptorV1[] = [];
+  for (const { mediaId, instanceId } of references) {
     const media = mediaById.get(mediaId);
     if (!media) {
       throw sessionMediaProjectionError(
@@ -750,10 +747,10 @@ function projectSessionMediaImageInputs(params: Readonly<{
       );
     }
     if (media.mediaKind === 'video') {
-      throw sessionMediaProjectionError(
-        'session_media_video_unsupported',
-        'The current Agent runtime does not declare video input support',
-      );
+      // The movie is an ordinary readable Session file, not native model-video input.
+      files.push({ id: instanceId,
+        path: media.path, name: media.name, mimeType: media.mimeType, sizeBytes: media.sizeBytes, sha256: media.sha256 });
+      continue;
     }
     if (media.mediaKind !== 'image' || !media.mimeType.startsWith('image/')) {
       throw sessionMediaProjectionError(
@@ -772,7 +769,16 @@ function projectSessionMediaImageInputs(params: Readonly<{
       provenance: { kind: SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND },
     }));
   }
-  return Object.freeze(images);
+  return { images: Object.freeze(images), files: Object.freeze(files) };
+}
+
+function projectUploadReferences(uploads: readonly SessionAttachmentDescriptorV1[], workspace?: string) {
+  return {
+    uploads,
+    ...(workspace && uploads.length ? {
+      absoluteUploadPaths: new Map(uploads.map(upload => [upload.path, resolve(workspace, upload.path)])),
+    } : {}),
+  };
 }
 
 /**
@@ -791,6 +797,7 @@ function projectSessionMediaImageInputs(params: Readonly<{
 export async function resolveStructuredInputProviderDispatchContext(params: Readonly<{
   structuredInput: HappierStructuredInputV1 | null | undefined;
   attachments?: readonly SessionAttachmentDescriptorV1[];
+  uploadWorkspace?: string;
   /** Exact durable items read from the canonical SessionMedia message envelope. */
   sessionMedia?: readonly SessionMediaItemV1[];
   catalogs?: StructuredInputCatalogReaders;
@@ -808,17 +815,18 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   onDiagnostic?: (diagnostic: StructuredInputResolutionDiagnostic) => void;
 }>): Promise<StructuredInputProviderDispatchContext> {
   const envelope = params.structuredInput;
+  const uploadedAttachments = params.attachments ?? [];
   if (!envelope) {
     return Object.freeze({
       structuredInput: envelope,
       promptContext: Object.freeze({
-        references: Object.freeze({ uploads: params.attachments ?? [] }),
+        references: Object.freeze(projectUploadReferences(uploadedAttachments, params.uploadWorkspace)),
       }),
     });
   }
 
   const attachments = readComposerAttachmentsForDispatch(envelope);
-  const sessionMediaImageInputs = projectSessionMediaImageInputs({
+  const sessionMediaInputs = projectSessionMediaInputs({
     attachments,
     sessionMedia: params.sessionMedia ?? [],
     ...(params.composerAttachments ? { scope: params.composerAttachments.scope } : {}),
@@ -904,10 +912,10 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   }
   const browserMedia = new Map<string, BrowserScreenshotMediaReferenceV1>();
   for (const item of envelope.browserContext?.contexts ?? []) {
-    if (item.kind === 'browserScreenshot' || item.kind === 'browserAnnotation') browserMedia.set(item.media.mediaId, item.media);
+    if (item.kind === 'browserScreenshot') browserMedia.set(item.media.mediaId, item.media);
   }
   const browserImageInputs = [...browserMedia.values()].map(browserMediaToStructuredImageInput);
-  const projectedImages = [...sessionMediaImageInputs, ...browserImageInputs];
+  const projectedImages = [...sessionMediaInputs.images, ...browserImageInputs];
   if (projectedImages.length > 0) {
     const existingImageIds = new Set((envelope.imageInputs ?? []).map((image) => image.id));
     if (projectedImages.some((image) => existingImageIds.has(image.id as string))) {
@@ -925,15 +933,11 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
     composerReferences: composerContextEntries,
     composerAttachments: attachmentProjection.contextEntries,
     composerAttachmentInputs: attachments,
-    uploads: params.attachments ?? [],
+    ...projectUploadReferences([...uploadedAttachments, ...sessionMediaInputs.files], params.uploadWorkspace),
     imageInputs: structuredInput.imageInputs ?? [],
     skillMentions: structuredInput.skillMentions ?? [],
     vendorPluginMentions: structuredInput.vendorPluginMentions ?? [],
   });
-  const resolvedContextChars = projectSessionInputReferencesV1({ text: '', references }).resolvedContextChars;
-  if (resolvedContextChars > MENTION_BOUNDS.maxResolvedContextChars) {
-    throw new ResolvedMentionContextTooLargeError(resolvedContextChars, MENTION_BOUNDS.maxResolvedContextChars);
-  }
   const promptContext = Object.freeze({
     references,
     ...(envelope.browserContext ? { browserContext: envelope.browserContext } : {}),

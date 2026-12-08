@@ -117,7 +117,7 @@ export const USAGE_LIMITS_SWITCHING: ReadonlyArray<string> = [
  */
 export const USAGE_LIMITS_POOL_SCOPE: ReadonlyArray<string> = [
     'A pool belongs to a connected service, not to an agent. A connected service is a kind of credential — a Claude subscription, a Codex subscription, an Anthropic or OpenAI key, a Gemini login — and a pool is a set of your own accounts on one of them. Which agent you run is a separate choice, made when you start a session.',
-    'So the same pool serves more than one agent. Claude subscriptions and Anthropic keys are consumed by Claude Code, OpenCode and Pi; Codex subscriptions and OpenAI keys by Codex, OpenCode and Pi; Gemini logins by Gemini. Build a pool of your two Claude accounts and it is there whether you open Claude Code, OpenCode or Pi that afternoon.',
+    'So the same pool serves more than one agent. Claude subscriptions and Anthropic keys are consumed by Claude Code, OpenCode and Pi; Codex subscriptions and OpenAI keys by Codex, OpenCode and Pi. Build a pool of your two Claude accounts and it is there whether you open Claude Code, OpenCode or Pi that afternoon.',
 ];
 
 export type PoolDefault = {
@@ -242,7 +242,7 @@ export const SERVICE_SUPPORT: ReadonlyArray<ServiceSupportRow> = [
     {
         id: 'gemini',
         service: 'Gemini',
-        agents: 'Gemini',
+        agents: '—',
         autoSwitch: 'None',
         meter: 'Yes',
     },
@@ -251,14 +251,14 @@ export const SERVICE_SUPPORT: ReadonlyArray<ServiceSupportRow> = [
 /**
  * The two things the table cannot say in a cell.
  *
- * The first is the distinction the third column is making: OpenCode, Pi and
- * Gemini can hold and use a pool, they just cannot change account inside a
+ * The first is the distinction the third column is making: OpenCode and Pi
+ * can hold and use a pool, they just cannot change account inside a
  * running turn. The second answers the question the table provokes — GitHub is
  * in the connected-services enum and is not in the table, and a reader who
  * knows that will want to know why.
  */
 export const USAGE_LIMITS_SUPPORT_NOTES: ReadonlyArray<string> = [
-    'OpenCode, Pi and Gemini can all be pointed at a pooled account and can move between its members, but not without the session restarting — so for those you are choosing the account before the session starts rather than during it. Every other agent Happier runs signs in through its own CLI and is not part of this at all.',
+    'OpenCode and Pi can all be pointed at a pooled account and can move between its members, but not without the session restarting — so for those you are choosing the account before the session starts rather than during it. The Gemini service supplies account quota snapshots.',
     'GitHub is a connected account too, and it is the one that is not here: no agent runs on a GitHub token. Happier uses it to publish a repository or open a pull request, so it has neither a pool nor a quota meter.',
 ];
 

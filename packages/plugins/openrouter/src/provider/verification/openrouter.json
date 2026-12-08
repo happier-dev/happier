@@ -1,11 +1,16 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.openrouter/openrouter",
-  "reviewedAt": "2026-07-12",
+  "reviewedAt": "2026-12-06",
   "sources": [
     { "id": "api-overview", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/reference/overview", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "responses", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/reference/responses/overview", "accessedAt": "2026-07-12", "revision": "beta-current-2026-07-12" },
-    { "id": "models", "kind": "official-doc", "url": "https://openrouter.ai/docs/guides/overview/models", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" }
+    { "id": "models", "kind": "official-doc", "url": "https://openrouter.ai/docs/guides/overview/models", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
+    { "id": "key-limits", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/reference/limits", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
+    { "id": "credits-api", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/credits/get-credits", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
+    { "id": "usage-accounting", "kind": "official-doc", "url": "https://openrouter.ai/docs/use-cases/usage-accounting", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
+    { "id": "claude-code", "kind": "official-doc", "url": "https://openrouter.ai/docs/guides/coding-agents/claude-code-integration", "accessedAt": "2026-12-06", "revision": "current-2026-12-06" },
+    { "id": "anthropic-messages", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages", "accessedAt": "2026-12-06", "revision": "current-2026-12-06" }
   ],
   "facts": [
     { "path": "catalog.probes.openrouter-openai-responses.openai-models", "sourceIds": ["models"], "status": "verified" },
@@ -13,7 +18,12 @@
     { "path": "credential.keyUrl", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "credential.required", "sourceIds": ["api-overview"], "status": "verified" },
-    { "path": "credential.transports.openrouter-http-bearer", "sourceIds": ["api-overview"], "status": "verified" },
+    { "path": "credential.transports.openrouter-http-bearer", "sourceIds": ["api-overview", "claude-code"], "status": "verified" },
+    { "path": "endpointTemplates.openrouter-anthropic.baseUrl", "sourceIds": ["claude-code"], "status": "verified" },
+    { "path": "endpointTemplates.openrouter-anthropic.capabilities.statefulResponses", "sourceIds": ["anthropic-messages"], "status": "verified" },
+    { "path": "endpointTemplates.openrouter-anthropic.capabilities.streaming", "sourceIds": ["anthropic-messages"], "status": "verified" },
+    { "path": "endpointTemplates.openrouter-anthropic.capabilities.toolRoundTrips", "sourceIds": ["anthropic-messages"], "status": "verified" },
+    { "path": "endpointTemplates.openrouter-anthropic.protocol", "sourceIds": ["anthropic-messages"], "status": "verified" },
     { "path": "endpointTemplates.openrouter-openai-chat.baseUrl", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "endpointTemplates.openrouter-openai-chat.capabilities.reasoningControls", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "endpointTemplates.openrouter-openai-chat.capabilities.statefulResponses", "sourceIds": ["api-overview"], "status": "verified" },
@@ -27,6 +37,9 @@
     { "path": "endpointTemplates.openrouter-openai-responses.capabilities.toolRoundTrips", "sourceIds": ["responses"], "status": "verified" },
     { "path": "endpointTemplates.openrouter-openai-responses.protocol", "sourceIds": ["responses"], "status": "verified" },
     { "path": "kind", "sourceIds": ["api-overview"], "status": "verified" },
-    { "path": "websiteUrl", "sourceIds": ["api-overview"], "status": "verified" }
+    { "path": "websiteUrl", "sourceIds": ["api-overview"], "status": "verified" },
+    { "path": "usageSources.key-usage", "sourceIds": ["key-limits", "api-overview"], "status": "verified" },
+    { "path": "usageSources.account-credits", "sourceIds": ["credits-api"], "status": "verified" },
+    { "path": "requestCost.openrouter-openai-chat", "sourceIds": ["usage-accounting"], "status": "experimental" }
   ]
 }

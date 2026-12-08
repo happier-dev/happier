@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ManagedRefusalCodeV1Schema } from '../machines/managed/managedRefusalCodeV1.js';
 
 export const AutomationEventRefreshDefinitionStatusV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('refreshDefinition'),
@@ -8,7 +9,8 @@ export const AutomationEventRefreshDefinitionStatusV1Schema = lazyZodSchema(() =
 
 export const AutomationEventBlockedStatusV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('blocked'),
-  reason: z.enum(['capacity', 'temporarilyUnavailable', 'occurrenceConflict', 'noEnabledAssignment']),
+  reason: z.union([z.enum(['capacity', 'temporarilyUnavailable', 'occurrenceConflict', 'noEnabledAssignment']),
+    ManagedRefusalCodeV1Schema]),
 }));
 
 /**

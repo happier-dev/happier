@@ -239,4 +239,37 @@ describe('refreshAccountSettingsForMinimumVersion', () => {
     expect(result.settingsVersion).toBe(6);
     expect(bootstrapAccountSettingsContext).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores an active snapshot with source none and forwards honorAccountSettingsModeEnv: false without coalescing', async () => {
+    const resolveRefreshes: Array<(ctx: AccountSettingsContext) => void> = [];
+    const bootstrapAccountSettingsContext = vi.fn(() => new Promise<AccountSettingsContext>((resolve) => {
+      resolveRefreshes.push(resolve);
+    }));
+    const noneSnapshot = { ...createContext(1), source: 'none' as const };
+
+    const envHonoring = refreshAccountSettingsForMinimumVersion({
+      credentials: createCredentialsStub(),
+      deps: {
+        getActiveSnapshot: () => noneSnapshot,
+        bootstrapAccountSettingsContext,
+        resolveScopeKey: () => 'scope:token',
+      },
+    });
+    const envBypassing = refreshAccountSettingsForMinimumVersion({
+      credentials: createCredentialsStub(),
+      honorAccountSettingsModeEnv: false,
+      deps: {
+        getActiveSnapshot: () => noneSnapshot,
+        bootstrapAccountSettingsContext,
+        resolveScopeKey: () => 'scope:token',
+      },
+    });
+
+    expect(bootstrapAccountSettingsContext).toHaveBeenCalledTimes(2);
+    expect(bootstrapAccountSettingsContext).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      honorAccountSettingsModeEnv: false,
+    }));
+    resolveRefreshes.forEach((resolve, index) => resolve(createContext(index + 2)));
+    await expect(Promise.all([envHonoring, envBypassing])).resolves.toHaveLength(2);
+  });
 });

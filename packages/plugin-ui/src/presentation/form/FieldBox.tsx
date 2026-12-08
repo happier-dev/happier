@@ -1,4 +1,6 @@
-import { useCallback, useContext, type ReactNode, type Ref } from 'react';
+import type { SurfaceAddress } from '../themeSurface.js';
+import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
+import { createContext, useCallback, useContext, type ReactNode, type Ref } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
@@ -12,6 +14,7 @@ import { happierRaisedEdgeStyle, type HappierRaisedEdge } from '../layout/raised
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 import { resolveHappierTypeScale } from '../text/typeScale.js';
+import { HAPPIER_FIELD_BOX_GEOMETRY } from './fieldBoxMetrics.js';
 
 const SEARCH_FIELD_HIT_REACH: HappierHitReach = Object.freeze({ left: 0, right: 0 });
 const SEARCH_FIELD_SURFACE_FRAME: HappierPortableStyle = Object.freeze({ maxWidth: '100%', minWidth: 0 });
@@ -21,6 +24,8 @@ const SEARCH_FIELD_SURFACE_FRAME: HappierPortableStyle = Object.freeze({ maxWidt
  * above or below it still focuses the field, through the shared hit area (never a taller well).
  */
 export const HAPPIER_SEARCH_FIELD_METRICS = Object.freeze({ heightPx: HAPPIER_PAGE_METRICS.controlHeightPx, iconInsetPx: 10, iconSizePx: 14, iconGapPx: 8, trailingInsetPx: 8 });
+
+export const HappierCompactSearchFieldContext = createContext(false);
 
 export function HappierSearchFieldBox(props: Readonly<{
   testID?: string;
@@ -33,17 +38,20 @@ export function HappierSearchFieldBox(props: Readonly<{
    * beside a search field own their own hit areas.
    */
   hitReach?: HappierHitReach;
+  themeSurface?: SurfaceAddress;
   onFocusInput: () => void;
   leading?: ReactNode;
   trailing?: ReactNode;
   children: ReactNode;
   style?: HappierStyleProp;
   /** A floating capsule can bind its material body without replacing this field's focus/hit owner. */
-  renderSurface?: (input: Readonly<{ style: HappierStyleProp; children: ReactNode }>) => ReactNode;
+  renderSurface?: (input: Readonly<{ style: HappierStyleProp; children: ReactNode; themeSurface: SurfaceAddress }>) => ReactNode;
 }>) {
+  const surfaceBinding = useThemeSurfaceBinding(props.themeSurface ?? { surface: 'input', part: 'root' });
   const metrics = HAPPIER_SEARCH_FIELD_METRICS;
+  const compact = useContext(HappierCompactSearchFieldContext);
   const paintColor = useHappierMaterialColorResolver();
-  const style = [{ flexDirection: 'row' as const, alignItems: 'center' as const, borderRadius: props.radius, paddingLeft: metrics.iconInsetPx, paddingRight: metrics.trailingInsetPx, paddingVertical: 0, minHeight: metrics.heightPx, backgroundColor: paintColor(props.colors.backgroundColor), borderColor: props.colors.borderColor, borderWidth: StyleSheet.hairlineWidth }, happierRaisedEdgeStyle(props.colors.edge), props.style];
+  const style = [{ flexDirection: 'row' as const, alignItems: 'center' as const, borderRadius: props.radius, paddingLeft: metrics.iconInsetPx, paddingRight: metrics.trailingInsetPx, paddingVertical: 0, minHeight: compact ? HAPPIER_PAGE_METRICS.smallControlHeightPx : metrics.heightPx, backgroundColor: paintColor(props.colors.backgroundColor), borderColor: props.colors.borderColor, borderWidth: StyleSheet.hairlineWidth }, happierRaisedEdgeStyle(props.colors.edge), props.style, surfaceBinding.style];
   const children = <>
     {props.leading ? <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ marginRight: metrics.iconGapPx }}>{props.leading}</View> : null}
     {props.children}
@@ -55,10 +63,10 @@ export function HappierSearchFieldBox(props: Readonly<{
     hitTarget: props.minimumTargetSize,
     hitReach: props.hitReach ?? SEARCH_FIELD_HIT_REACH,
   });
-  return <Pressable testID={props.testID ? `${props.testID}.field` : undefined} onPress={props.onFocusInput} accessible={false} focusable={false} tabIndex={-1}
+  return <Pressable {...{ dataSet: props.renderSurface ? undefined : surfaceBinding.dataSet }} testID={props.testID ? `${props.testID}.field` : undefined} onPress={props.onFocusInput} accessible={false} focusable={false} tabIndex={-1}
     hitSlop={hitArea.hitSlop} onLayout={hitArea.onLayout} style={pressableStyle}>
     {hitArea.frame}
-    {props.renderSurface ? props.renderSurface({ style, children }) : children}
+    {props.renderSurface ? props.renderSurface({ style, children, themeSurface: props.themeSurface ?? { surface: 'input', part: 'root' } }) : children}
   </Pressable>;
 }
 
@@ -76,26 +84,9 @@ export function HappierSearchFieldBox(props: Readonly<{
 const FIELD_TEXT_ROLE = resolveHappierTypeScale('label', Platform.OS);
 
 export const HAPPIER_FIELD_BOX_METRICS = Object.freeze({
-  minHeightPx: HAPPIER_PAGE_METRICS.controlHeightPx,
-  /** A control: the `md` step of the one radius base. */
-  radiusPx: HAPPIER_RADIUS_V1.md,
-  borderWidthPx: 1,
-  paddingLeftPx: 12,
-  paddingRightPx: 8,
+  ...HAPPIER_FIELD_BOX_GEOMETRY,
   fontSizePx: FIELD_TEXT_ROLE.fontSize,
   lineHeightPx: FIELD_TEXT_ROLE.lineHeight,
-  /** Narrowest width beside a label; stacked under the label a field spans the row instead. */
-  inlineMinWidthPx: HAPPIER_PAGE_METRICS.fieldInlineMinWidthPx,
-  /** A select trigger's box: wide enough for a short choice, never wider than a long one needs. */
-  triggerMinWidthPx: 132,
-  triggerMaxWidthPx: 280,
-  /** Between the leading mark, the value and the trailing chevron. */
-  triggerGapPx: 8,
-  /** The chip density: a select that sits among a row's quiet facts (a role's engine) as a soft pill. */
-  chipHeightPx: 28,
-  chipPaddingLeftPx: 10,
-  chipPaddingRightPx: 8,
-  chipGapPx: 6,
 });
 
 /** The chip density's own shape: a pill with no border; the caller supplies a soft fill. */
@@ -133,7 +124,7 @@ export type HappierFieldBoxLabel = Readonly<{
    * The value grows to fill its box and shrinks (cut with an ellipsis) when the box is full; its basis is
    * its own text, so a box sized to its content (`column`, `content`) is as wide as the value needs.
    */
-  style: Readonly<{ flexGrow: 1; flexShrink: 1; flexBasis: 'auto'; color: string; fontSize: number; lineHeight: number }>;
+  style: Readonly<{ flexGrow: 1; flexShrink: 1; flexBasis: 'auto'; color: string; fontSize: number; lineHeight: number; fontFamily?: string }>;
 }>;
 
 /**
@@ -145,6 +136,11 @@ export function resolveHappierFieldBoxLabel(input: Readonly<{
   value: string | null | undefined;
   placeholder: string;
   colors: Pick<HappierFieldBoxColors, 'valueColor' | 'placeholderColor'>;
+  /**
+   * The host's regular face, as a text field's value takes it: a plugin-ui adapter whose text host sets no face of
+   * its own passes it, so a select's value and a text field's value read in one face (the box sets the size).
+   */
+  face?: string;
 }>): HappierFieldBoxLabel {
   const chosen = typeof input.value === 'string' && input.value.length > 0 ? input.value : null;
   return {
@@ -157,8 +153,25 @@ export function resolveHappierFieldBoxLabel(input: Readonly<{
       color: chosen === null ? input.colors.placeholderColor : input.colors.valueColor,
       fontSize: HAPPIER_FIELD_BOX_METRICS.fontSizePx,
       lineHeight: HAPPIER_FIELD_BOX_METRICS.lineHeightPx,
+      ...(input.face === undefined ? {} : { fontFamily: input.face }),
     },
   };
+}
+
+/**
+ * The drawn height of every field box below it, text fields and select triggers alike, where a host's surface sets its
+ * controls at one height of its own (a signed-out step stands its fields at its call to action's height). Outside a
+ * scope a field box is the page control height. Host-only: plugin surfaces keep the page control height.
+ */
+const HappierFieldBoxHeightContext = createContext<number | null>(null);
+
+export function HappierFieldBoxHeightScope(props: Readonly<{ heightPx: number; children: ReactNode }>) {
+  return <HappierFieldBoxHeightContext.Provider value={props.heightPx}>{props.children}</HappierFieldBoxHeightContext.Provider>;
+}
+
+/** The scope's field height, or `null` outside a scope (the page control height). */
+export function useHappierFieldBoxScopeHeight(): number | null {
+  return useContext(HappierFieldBoxHeightContext);
 }
 
 /** The field box's own shape; colours come from the caller. */
@@ -191,7 +204,7 @@ export type HappierFieldBoxTriggerProps = Readonly<{
    */
   density?: 'field' | 'chip';
   /** The drawn box itself: what the field's choices hang from and match in width (the press target may be wider). */
-  boxRef?: Ref<View>;
+  boxRef?: Ref<unknown>;
 }>;
 
 /**
@@ -203,6 +216,7 @@ export type HappierFieldBoxTriggerProps = Readonly<{
 export function HappierFieldBoxTrigger({ colors, leading, children, trailing, span, density, boxRef }: HappierFieldBoxTriggerProps) {
   const paintColor = useHappierMaterialColorResolver();
   const rowLayout = useContext(HappierPageRowFieldLayoutContext);
+  const scopeHeightPx = useHappierFieldBoxScopeHeight();
   const chip = density === 'chip';
   const resolvedSpan = chip ? 'intrinsic' : span === 'column' && rowLayout
     ? rowLayout.stacked ? 'row' : rowLayout.maxWidthPx === null ? 'column' : 'content'
@@ -221,18 +235,21 @@ export function HappierFieldBoxTrigger({ colors, leading, children, trailing, sp
   }, [maxWidthPx, onFieldSaturated, reportsSaturation]);
   return (
     <View
-      ref={boxRef}
+      ref={boxRef as Ref<View>}
       collapsable={false}
       {...(observesSaturation ? { onLayout: handleLayout } : {})}
       style={[chip ? HAPPIER_FIELD_BOX_CHIP_SHAPE : HAPPIER_FIELD_BOX_SHAPE, {
         flexDirection: 'row',
         alignItems: 'center',
         gap: chip ? HAPPIER_FIELD_BOX_METRICS.chipGapPx : HAPPIER_FIELD_BOX_METRICS.triggerGapPx,
-        minWidth: resolvedSpan === 'intrinsic' ? 0 : HAPPIER_FIELD_BOX_METRICS.triggerMinWidthPx,
+        // A spanning field takes its row's width, whatever it is; a floor above that row would draw past it.
+        minWidth: resolvedSpan === 'intrinsic' || resolvedSpan === 'row' ? 0 : HAPPIER_FIELD_BOX_METRICS.triggerMinWidthPx,
         ...(resolvedSpan === 'column' ? { minWidth: HAPPIER_FIELD_BOX_METRICS.inlineMinWidthPx } : {}),
         ...(resolvedSpan === 'row' ? { alignSelf: 'stretch' as const } : { maxWidth: maxWidthPx ?? HAPPIER_FIELD_BOX_METRICS.triggerMaxWidthPx }),
         borderColor: colors.borderColor,
-        backgroundColor: paintColor(colors.backgroundColor),
+        // A field is a control: it keeps its own fill on every plane, a popover's glass included (WF-ACCEPT-1119B 6).
+        backgroundColor: paintColor(colors.backgroundColor, undefined, 'solidControl'),
+        ...(scopeHeightPx !== null && !chip ? { minHeight: scopeHeightPx } : {}),
       }, happierRaisedEdgeStyle(colors.edge), colors.focusRing ? happierFocusRingStyle({ visible: true, color: colors.focusRing }) : null]}
     >
       {leading ?? null}
@@ -297,6 +314,8 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
   /** @deprecated A finger's target never grows the drawn field; the input fills the box instead. Ignored. */
   nativeMinimumTargetSize?: number;
   presentation?: HappierFieldTextPresentation;
+  /** The field box's drawn height ({@link useHappierFieldBoxScopeHeight}); the page control height by default. */
+  heightPx?: number;
 }>): Readonly<{
   fontSize: number;
   lineHeight: number;
@@ -332,13 +351,16 @@ export function resolveHappierFieldTextInputMetrics(input: Readonly<{
     lineHeight: line,
     padding: 0,
     margin: 0,
-    minHeight: HAPPIER_FIELD_BOX_METRICS.minHeightPx - 2 * HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
+    minHeight: (input.heightPx ?? HAPPIER_FIELD_BOX_METRICS.minHeightPx) - 2 * HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
   };
 }
 
 export type HappierFieldTextBoxProps = Readonly<{
+  themeSurface?: SurfaceAddress;
   colors: Pick<HappierFieldBoxColors, 'borderColor' | 'backgroundColor' | 'edge'>;
   multiline?: boolean;
+  /** An empty document drop target draws a dashed edge. */
+  acceptsDrop?: boolean;
   /** The adapter's text input, styled with {@link resolveHappierFieldTextInputMetrics}. */
   children: ReactNode;
   /** The field's refusal, drawn by the adapter's text host (an alert), beneath the box. */
@@ -346,7 +368,17 @@ export type HappierFieldTextBoxProps = Readonly<{
   style?: HappierStyleProp;
   /** `document`: a soft filled card (the adapter supplies the fill and no border), card radius and roomy insets. */
   presentation?: HappierFieldTextPresentation;
+  /**
+   * A fixed mark the value continues (the `/` of a shortcut), drawn in the box before the text with no gap, so
+   * `/` + `release-notes` reads as one `/release-notes`. The adapter decides whether assistive technology reads it.
+   */
+  leading?: ReactNode;
+  /** Inline field actions or a mark at the end of the box (paste, reveal, a key hint), after the text. */
+  trailing?: ReactNode;
 }>;
+
+/** The trailing slot's own breath inside the box's right padding, so an inline action never touches the edge. */
+const HAPPIER_FIELD_TRAILING_INSET_PX = 4;
 
 /** The document card's shape: the card step of the radius base and the field's own inset on both sides. */
 const HAPPIER_FIELD_DOCUMENT_SHAPE: HappierPortableStyle = Object.freeze({
@@ -361,7 +393,9 @@ const HAPPIER_FIELD_DOCUMENT_SHAPE: HappierPortableStyle = Object.freeze({
  * `FieldTextInput` and the public `TextField presentation="field"` render it.
  */
 export function HappierFieldTextBox(props: HappierFieldTextBoxProps) {
+  const surfaceBinding = useThemeSurfaceBinding(props.themeSurface ?? { surface: 'input', part: 'root' });
   const paintColor = useHappierMaterialColorResolver();
+  const scopeHeightPx = useHappierFieldBoxScopeHeight();
   return (
     <View
       style={[
@@ -384,15 +418,29 @@ export function HappierFieldTextBox(props: HappierFieldTextBoxProps) {
         }}
       >
         <View
+          {...{ dataSet: surfaceBinding.dataSet }}
           style={[
             HAPPIER_FIELD_BOX_SHAPE,
-            { justifyContent: 'center', borderColor: props.colors.borderColor, backgroundColor: paintColor(props.colors.backgroundColor) },
+            props.acceptsDrop ? { borderStyle: 'dashed' } : null,
+            scopeHeightPx !== null ? { minHeight: scopeHeightPx } : null,
+            // A field is a control: it keeps its own fill on every plane, a popover's glass included (WF-ACCEPT-1119B 6).
+            { justifyContent: 'center', borderColor: props.colors.borderColor, backgroundColor: paintColor(props.colors.backgroundColor, undefined, 'solidControl') },
             happierRaisedEdgeStyle(props.colors.edge),
             props.multiline ? { paddingVertical: HAPPIER_FIELD_TEXT_METRICS.multilinePaddingVerticalPx } : null,
             props.presentation === 'document' ? HAPPIER_FIELD_DOCUMENT_SHAPE : null,
+            surfaceBinding.style,
           ]}
         >
-          {props.children}
+          {props.leading == null && props.trailing == null ? props.children : (
+            // One row: the mark, the value taking the room left, then the trailing actions.
+            <View style={{ flexDirection: 'row', alignItems: 'center', minWidth: 0 }}>
+              {props.leading == null ? null : <View style={{ flexShrink: 0 }}>{props.leading}</View>}
+              <View style={{ flex: 1, minWidth: 0 }}>{props.children}</View>
+              {props.trailing == null ? null : (
+                <View style={{ flexShrink: 0, paddingRight: HAPPIER_FIELD_TRAILING_INSET_PX }}>{props.trailing}</View>
+              )}
+            </View>
+          )}
         </View>
         {props.error ?? null}
       </View>

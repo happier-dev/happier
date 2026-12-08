@@ -1,7 +1,12 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
+import { Modal } from '@/modal';
+import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { storage } from '@/sync/domains/state/storageStore';
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
 import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
@@ -36,8 +41,8 @@ const listing: PluginMarketplaceCatalogEntry = {
 };
 
 /**
- * The page's data and actions come from the plugins screen-state owner (whose query filters and
- * install path have their own tests); this boundary stands in for the daemon behind it.
+ * Legacy view-only coverage. Account/source acquisition and native locator/pin
+ * contracts run through real owners in PluginRegistryDiscovery.composed.test.tsx.
  */
 const state = vi.hoisted(() => ({
     value: null as null | Record<string, unknown>,
@@ -52,18 +57,27 @@ function screenState(overrides: Record<string, unknown> = {}) {
         daemonOperationsAvailable: true,
         canRunDiscoverActions: true,
         loadingDiscover: false,
+        unresolvedListing: false,
         discoverEntries: [listing],
         installedPluginById: new Map(),
         pluginProjectionById: {},
         isPluginActionInFlight: () => false,
-        openDiscoverListing: vi.fn(),
+        // No Install has created an approval yet; the listing presents none.
+        pluginActionApproval: { approvalId: null, approvalPending: false, serverId: null, approvalSummary: null },
+        routineOperationSettlement: null,
+        refreshDiscover: vi.fn(),
         runCatalogAction: vi.fn(),
         ...overrides,
     };
 }
 
+// The screen's module graph (setup rows, Project scope, Connect sheet) is imported once, outside each case's budget.
+let PluginListingScreen: typeof import('./PluginListingScreen').PluginListingScreen;
+beforeAll(async () => {
+    ({ PluginListingScreen } = await import('./PluginListingScreen'));
+}, 600_000);
+
 async function renderListing() {
-    const { PluginListingScreen } = await import('./PluginListingScreen');
     return renderSettingsView(<PluginListingScreen sourceId="marketplace:curated" pluginId="acme.tools" />);
 }
 
@@ -71,10 +85,9 @@ describe('PluginListingScreen', () => {
     beforeEach(() => { routerPush.mockReset(); });
     afterEach(standardCleanup);
 
-    it('re-reads the exact listing on arrival and installs it on the machine named in the header', async () => {
+    it('shows the selected listing and installs it on the machine named in the header', async () => {
         state.value = screenState();
         const screen = await renderListing();
-        expect(state.value.openDiscoverListing).toHaveBeenCalledWith({ sourceId: 'marketplace:curated', pluginId: 'acme.tools' });
         const text = screen.getTextContent();
         expect(text).toContain('Acme tools');
         expect(text).toContain('Inspect before installing.');
@@ -93,6 +106,84 @@ describe('PluginListingScreen', () => {
         expect(state.value.runCatalogAction).not.toHaveBeenCalled();
     });
 
+    it('manages the installed identity for a Git catalog listing', async () => {
+        state.value = screenState({
+            discoverEntries: [{ ...listing, gitCatalogItemId: 'tools' }],
+            installedPluginById: new Map([['imported.vendor-tools', {
+                pluginId: 'imported.vendor-tools',
+                install: { trust: { distribution: {
+                    kind: 'git', catalog: { sourceId: listing.sourceId, itemId: 'tools' },
+                } } },
+            }]]),
+        });
+        const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.install')).toBeNull();
+        await act(async () => { screen.pressByTestId('settings.plugins.listing.manage'); });
+        expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ params: { pluginId: 'imported.vendor-tools' } }));
+    });
+
+    it('offers a declared setup recipe on the installed listing before any Machine has run it', async () => {
+        state.value = screenState({
+            installedPluginById: new Map([[listing.id, {}]]),
+            pluginProjectionV2: PluginProjectionV2Schema.parse({
+                v: 2, generation: 1, agentsById: {}, familiesById: {
+                    machineRecipes: { family: 'machineRecipes', entriesById: {
+                        'acme.tools/setup-tools': {
+                            id: 'acme.tools/setup-tools', pluginId: listing.id, pluginVersion: listing.version,
+                            definition: { id: 'setup-tools', revision: 'rev-3', title: 'Set up build tools',
+                                inputSchema: { type: 'object', properties: {}, additionalProperties: false }, steps: [] },
+                        },
+                    } },
+                },
+            }),
+        });
+        const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.manage')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.listing.setup.progress')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Set up build tools');
+        // One "Use on a machine" control carries the recipe's two outcomes (lab round 4), not a second button.
+        expect(screen.getTextContent()).toContain('Use on a machine');
+        expect(screen.getTextContent()).not.toContain('Add to a preset…');
+    });
+
+    it('reconnects the existing signed-out account from the installed plugin setup row', async () => {
+        const scope = { serverId: 'server-a', accountId: 'setup-owner' };
+        const service = { pluginId: listing.id, localId: 'service' };
+        const account = { service, accountId: 'work' };
+        const { profile, profileScope } = storage.getState();
+        storage.setState({ profileScope: scope, profile: {
+            ...profile, id: scope.accountId, connectedAccountGroupsV4: [],
+            connectedAccountsV4: [{
+                ref: account, status: 'needs_reauth', authenticationModeId: 'oauth',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_cccccccccccccccccccccc',
+                configurationReady: true, configurationRevision: null, scopes: [],
+            }],
+        } });
+        publishAppliedActiveServerSnapshot({ serverId: scope.serverId, serverUrl: 'https://setup.invalid', generation: 1 });
+        state.value = screenState({
+            installedPluginById: new Map([[listing.id, {}]]),
+            pluginProjectionV2: PluginProjectionV2Schema.parse({
+                v: 2, generation: 1, familiesById: {},
+                agentsById: { agent: {
+                    id: 'agent', identity: { pluginId: listing.id, localId: 'agent' },
+                    connectedAccounts: [{ purpose: 'primary', service, required: true }],
+                } },
+            }),
+        });
+        const screen = await renderListing();
+        try {
+            const stepId = JSON.stringify(['connectedAccount', buildQualifiedPluginContributionKey(service)]);
+            await act(async () => { screen.pressByTestId(`settings.plugins.listing.setup.${stepId}.action`); });
+            expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ request: { scope, service, intent: 'reconnect', account } }),
+            }));
+        } finally {
+            await screen.unmount();
+            publishAppliedActiveServerRuntimeAvailability(false);
+            storage.setState({ profile, profileScope });
+        }
+    });
+
     it('says the listing is gone, with a retry, once the source answered without it', async () => {
         state.value = screenState({ discoverEntries: [] });
         const screen = await renderListing();
@@ -100,11 +191,10 @@ describe('PluginListingScreen', () => {
         expect(screen.findByTestId('settings.plugins.listing.install')).toBeNull();
     });
 
-    it('acquires its Account listing even when no install machine is chosen', async () => {
+    it('keeps missing Account listings distinct from missing install machines', async () => {
         state.value = screenState({ discoverEntries: [], daemonOperationsAvailable: false, administrationTargetSelection: { state: { kind: 'unselected' }, candidates: [] } });
         const screen = await renderListing();
-        expect(state.value.openDiscoverListing).toHaveBeenCalledWith({ sourceId: 'marketplace:curated', pluginId: 'acme.tools' });
-        expect(screen.findByTestId('settings.plugins.listing.noTarget')).not.toBeNull();
+        expect(screen.findByTestId('settings.plugins.listing.missing')).not.toBeNull();
     });
     it('explains an offline machine with a retry instead of loading forever', async () => {
         const refreshPluginTruth = vi.fn();
@@ -116,7 +206,6 @@ describe('PluginListingScreen', () => {
             refreshPluginTruth,
         });
         const screen = await renderListing();
-        expect(state.value.openDiscoverListing).toHaveBeenCalledWith({ sourceId: 'marketplace:curated', pluginId: 'acme.tools' });
         expect(screen.findByTestId('settings.plugins.listing.loading')).toBeNull();
         expect(screen.findByTestId('settings.plugins.listing.readOnlySnapshot')).not.toBeNull();
     });
@@ -126,5 +215,21 @@ describe('PluginListingScreen', () => {
         await act(async () => { screen.pressByTestId('settings.plugins.listing.crumb.browse'); });
         expect(routerDismissTo).toHaveBeenCalledWith('/settings/plugins?view=browse');
         expect(routerPush).not.toHaveBeenCalled();
+    });
+    it('says the install is under way while the press is in flight', async () => {
+        state.value = screenState({ isPluginActionInFlight: () => true });
+        const screen = await renderListing();
+        const install = screen.findAll(node => node.props.testID === 'settings.plugins.listing.install' && typeof node.props.title === 'string')[0];
+        expect(install?.props.title).toContain('Build Mac');
+        expect(install?.props.title).not.toBe('Install & Trust');
+    });
+
+    it('says a failed install on its install line, in place, instead of a row that pushes the page', async () => {
+        state.value = screenState({ routineOperationSettlement: { scope: 'discover', message: 'page words', outcome: 'failed',
+            pluginId: listing.id, sourceId: listing.sourceId, detail: 'The machine has no room left.' } });
+        const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.installOutcome')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('The machine has no room left.');
+        expect(screen.findByTestId('settings.plugins.discover.operationSettlement')).toBeNull();
     });
 });

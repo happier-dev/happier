@@ -23,6 +23,20 @@ describe('custom provider authoring state', () => {
         });
     });
 
+    it('keeps the default models path relative to the base URL across authoring modes', () => {
+        const simple = {
+            ...createCustomProviderDraft('openai-chat'),
+            name: 'Gateway',
+            baseUrl: 'https://gateway.example.test/v1beta/openai/',
+        };
+        const advanced = updateCustomProviderDraftAdvanced(simple, true);
+        for (const draft of [simple, advanced, updateCustomProviderDraftAdvanced(advanced, false)]) {
+            expect(buildCustomProviderTemplate(draft).catalog).toMatchObject({
+                source: 'probe', probes: [{ path: '/v1beta/openai/models' }],
+            });
+        }
+    });
+
     it('probes Anthropic-compatible providers with x-api-key by default', () => {
         const draft = createCustomProviderDraft('anthropic');
         const template = buildCustomProviderTemplate({
@@ -32,7 +46,6 @@ describe('custom provider authoring state', () => {
         });
 
         expect(draft.endpoints.find((endpoint) => endpoint.protocol === 'anthropic')).toMatchObject({
-            probePathsText: '/v1/models?limit=1000',
             probeParser: 'anthropic-models',
             publicHeadersText: 'anthropic-version: 2023-06-01',
         });
@@ -68,14 +81,18 @@ describe('custom provider authoring state', () => {
             ...createCustomProviderDraft('openai-chat'),
             name: 'Keep me',
             baseUrl: 'https://gateway.example.test',
+            modelsPath: '/custom-models',
         };
-        expect(updateCustomProviderDraftPreset(original, 'anthropic')).toMatchObject({
+        const draft = updateCustomProviderDraftPreset(original, 'anthropic');
+        expect(draft).toMatchObject({
             name: 'Keep me',
             baseUrl: 'https://gateway.example.test',
             protocol: 'anthropic',
             catalog: 'probe',
-            modelsPath: '/v1/models?limit=1000',
             credentialStyle: 'x-api-key',
+        });
+        expect(buildCustomProviderTemplate(draft).catalog).toMatchObject({
+            source: 'probe', probes: [{ path: '/v1/models?limit=1000' }],
         });
     });
 

@@ -1,4 +1,3 @@
-import { PrismaClient, type Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ManagedIdentityProvidersListResultV1Schema } from '@happier-dev/protocol/identity/providers';
 
@@ -9,6 +8,8 @@ import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/st
 import { initEncrypt } from '@/modules/encrypt';
 import { encryptIdentityProviderSecrets } from './managed/identityProviderSecretCipher';
 import { listTeamIdentityConnectionsForActor } from '@/app/teams/identity/teamIdentityConnectionAdministration';
+import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
+import { recordDriverStatements, type DriverStatementEvent } from '@/testkit/driverStatements';
 
 const config = {
     v: 1, kind: 'oidc', issuer: 'https://identity-cost.example.test', clientId: 'happier',
@@ -19,8 +20,8 @@ const config = {
 } as const;
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Identity administration acquisition cost (PostgreSQL)', () => {
-    const statements: Prisma.QueryEvent[] = [];
-    let client: PrismaClient<Prisma.PrismaClientOptions, 'query'>;
+    const statements: DriverStatementEvent[] = [];
+    let client: PrismaClientType;
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
@@ -28,8 +29,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
         }
         initDbPostgres();
         await db.$connect();
-        client = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] });
-        client.$on('query', event => statements.push(event));
+        client = await createDbMaintenanceClient('postgres', undefined, { onDriverStatement: recordDriverStatements(event => statements.push(event)) });
         await client.$connect();
         vi.stubEnv('HANDY_MASTER_SECRET', 'identity-cost-disposable-contract');
         vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', 'https://home-cost.example.test');
@@ -71,6 +71,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
                     statements.length = 0;
                     const response = await app.inject(request);
                     expect(response.statusCode, response.body).toBe(200);
+                    expect(statements.filter(({ query }) => /^SET TRANSACTION READ ONLY\b/i.test(query))).toHaveLength(1);
                     const body = ManagedIdentityProvidersListResultV1Schema.parse(response.json());
                     expect(body.items).toHaveLength(providers);
                     expect(body.items.every(item => item.kind === 'oidc' && item.secret.health === 'configured')).toBe(true);
@@ -88,6 +89,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
                     method: 'POST', url: homeDomainActionPathForMethod('identity.providers.list', 'POST'),
                     headers: { 'x-test-user-id': nonAdmin.id }, payload: { owner: { kind: 'home' } },
                 })).statusCode).toBe(403);
+                console.info('IDENTITY_ADMINISTRATION_SQL_COST', JSON.stringify(measurements));
                 expect(measurements.map(row => row.secretReads)).toEqual([1, 1]);
                 expect(measurements[1]!.selects).toBe(measurements[0]!.selects);
                 expect(measurements.map(row => row.transactions)).toEqual([1, 1]);
@@ -142,6 +144,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
                 const result = await list();
                 expect(result).toMatchObject({ ok: true });
                 if (!result.ok) throw new Error(result.error);
+                expect(statements.filter(({ query }) => /^SET TRANSACTION READ ONLY\b/i.test(query))).toHaveLength(1);
                 expect(result.value.items).toHaveLength(connections);
                 expect(result.value.admissionModeApplicability.modes.jit).toEqual({ status: 'available' });
                 measurements.push({ connections,
@@ -161,6 +164,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
             expect(repaired.value.eligibleProviders.some(provider => provider.providerId === repairProviderId)).toBe(false);
             expect(statements.filter(({ query }) => /^SELECT\b/.test(query)
                 && query.includes('"IdentityProviderInstance"') && query.includes('"encryptedSecrets"'))).toHaveLength(1);
+            console.info('IDENTITY_CONNECTION_SQL_COST', JSON.stringify(measurements));
             expect(measurements.map(row => row.secretReads)).toEqual([1, 1]);
             expect(measurements[1]!.selects).toBe(measurements[0]!.selects);
             expect(measurements[1]!.transactions).toBe(measurements[0]!.transactions);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
@@ -90,3 +90,110 @@ setTimeout(() => process.exit(0), 5000);
     await closed;
   }
 });
+
+test('a Node foreground child observes its launcher being killed as a hangup', { skip: process.platform === 'win32' ? 'SIGKILL of a POSIX launcher' : false, timeout: 20_000 }, async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-foreground-lifeline-' });
+  const launcher = fixture.path('launcher.mjs');
+  const payload = fixture.path('payload.mjs');
+  // The payload stands in for a retained foreground command (a QA browser
+  // holder): it runs until its owner hangs up, then reports that it saw it.
+  const pidFile = fixture.path('payload.pid');
+  await writeFile(payload, `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
+process.on('SIGHUP', () => { process.stdout.write('HANGUP\\n'); process.exit(129); });
+require('node:fs').writeFileSync(process.env.PAYLOAD_PID_FILE, String(process.pid));
+process.stdout.write('PAYLOAD_READY\\n');
+setInterval(() => {}, 1 << 30);
+`);
+  await writeFile(launcher, `
+import { runForegroundChild } from ${JSON.stringify(new URL('./foreground_child.mjs', import.meta.url).href)};
+await runForegroundChild({ command: process.execPath, args: [${JSON.stringify(payload)}],
+  options: { stdio: 'inherit', detached: true } });
+`);
+  const child = spawn(process.execPath, [launcher], { stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, PAYLOAD_PID_FILE: pidFile } });
+  let payloadPid;
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch {}
+    // Stop only the payload this test recorded, so a RED run leaves nothing behind.
+    if (payloadPid) try { process.kill(payloadPid, 'SIGKILL'); } catch {}
+  });
+  let output = '';
+  const seen = text => new Promise(resolve => {
+    const check = () => { if (output.includes(text)) { child.stdout.off('data', onData); resolve(); } };
+    const onData = chunk => { output += chunk; check(); };
+    child.stdout.on('data', onData);
+    check();
+  });
+  await seen('PAYLOAD_READY');
+  payloadPid = Number(await readFile(pidFile, 'utf8'));
+  // An agent tool that cancels with SIGKILL gives the launcher no chance to
+  // forward a signal; the detached payload is in its own process group.
+  process.kill(child.pid, 'SIGKILL');
+  await Promise.race([seen('HANGUP'), new Promise((_, reject) => setTimeout(
+    () => reject(new Error('payload outlived its killed launcher without a hangup')), 10_000).unref())]);
+});
+
+for (const { scenario, release, remote = false } of [
+  { scenario: 'stops when its starter dies before handoff', release: false },
+  { scenario: 'survives handoff', release: true },
+  { scenario: 'on a remote worker survives observer loss', release: false, remote: true },
+]) {
+  test(`a background Stack runner ${scenario}`, {
+    skip: process.platform === 'win32', timeout: 15_000,
+  }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-background-handoff-' });
+    const runner = fixture.path('runner.mjs');
+    const launcher = fixture.path('launcher.mjs');
+    const pidFile = fixture.path('runner.pid');
+    const logPath = fixture.path('runner.log');
+    await writeFile(runner, `import fs from 'node:fs';
+process.on('SIGHUP', () => { console.log('HANGUP'); process.exit(129); });
+process.on('SIGUSR2', () => { console.log('ALIVE'); });
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+console.log('READY');
+setInterval(() => {}, 1000);
+`);
+    await writeFile(launcher, `
+import { openSync } from 'node:fs';
+import { spawnBackgroundStackRunner } from ${JSON.stringify(new URL('../../stack/background_runner.mjs', import.meta.url).href)};
+const { release } = spawnBackgroundStackRunner(${JSON.stringify(runner)}, [], {
+  rootDir: process.cwd(),
+  env: { ...process.env, HAPPIER_DEV_TARGET_EXECUTION: ${JSON.stringify(remote ? '1' : '0')} },
+  logFd: openSync(${JSON.stringify(logPath)}, 'a'),
+});
+${release ? 'release();' : ''}
+`);
+    const parent = spawn(process.execPath, [launcher], { stdio: 'ignore' });
+    const exited = new Promise((resolve, reject) => {
+      parent.once('error', reject);
+      parent.once('exit', resolve);
+    });
+    let pid;
+    t.after(() => {
+      parent.kill('SIGKILL');
+      if (pid) try { process.kill(pid, 'SIGKILL'); } catch {}
+    });
+    const waitFor = async (predicate, detail) => {
+      for (let attempt = 0; attempt < 80; attempt += 1) {
+        if (predicate()) return;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail(detail);
+    };
+    const logged = text => existsSync(logPath) && readFileSync(logPath, 'utf8').includes(text);
+    await waitFor(() => logged('READY'), 'fixture runner did not start');
+    pid = Number(await readFile(pidFile, 'utf8'));
+    if (release) assert.equal(await exited, 0);
+    else {
+      parent.kill('SIGKILL');
+      await exited;
+    }
+    if (release || remote) {
+      // Prove the runner can do more work after the starter has left.
+      process.kill(pid, 'SIGUSR2');
+      await waitFor(() => logged('ALIVE'), 'runner did not survive release of starter custody');
+    } else {
+      await waitFor(() => logged('HANGUP'), 'unreleased runner survived its killed starter');
+    }
+  });
+}

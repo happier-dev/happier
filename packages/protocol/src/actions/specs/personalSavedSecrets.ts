@@ -1,12 +1,15 @@
-import { z } from 'zod/mini';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { isPersonalSavedSecretReadActionIdV1, VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '../../account/settings/personalSavedSecretActionIdsV1.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { SavedSecretExternalSourceV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 as inputs, PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 as outputs,
-  type PersonalSavedSecretActionIdV1 } from '../../account/settings/personalSavedSecretActionsV1.js';
+  SavedSecretVaultTargetV1Schema, type PersonalSavedSecretActionIdV1 } from '../../account/settings/personalSavedSecretActionsV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: string): PreNormalizedActionSpec & Readonly<{
   id: TId; inputSchema: typeof inputs[TId]; outputSchema: typeof outputs[TId];
 }> {
-  const read = id === 'secrets.list';
+  const read = isPersonalSavedSecretReadActionIdV1(id);
   const observe = (raw: unknown) => { const value = readRecord(raw); return {
     ...(typeof value.secretId === 'string' ? { secretId: value.secretId } : {}),
     ...(typeof value.name === 'string' ? { name: value.name } : {}),
@@ -23,9 +26,14 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
       { path: 'kind', title: 'Kind', widget: 'select', options: [
         { value: 'apiKey', label: 'API key' }, { value: 'token', label: 'Token' }, { value: 'password', label: 'Password' }, { value: 'other', label: 'Other' },
       ] },
+      ...(id === 'secrets.create' || id === 'secrets.update' ? [{ path: 'value', title: 'Secret value', widget: 'secret' as const,
+        ...(id === 'secrets.create' ? { required: true,
+          visibleWhen: { op: 'not' as const, predicate: { op: 'truthy' as const, path: 'source' } },
+        } : {}),
+      }] : []),
     ] },
     ...(id === 'secrets.create' || id === 'secrets.update' ? { approvalInputCustody: 'live_only' as const } : {}),
-    ...(id === 'secrets.delete' ? { approvalPresentation: { summary: () => null,
+    ...(id === 'secrets.delete' ? { approvalPresentation: { summary: () => null, retainInputOnSettlement: true,
       inputSchema: inputs['secrets.delete'], projectInput: (input: unknown) => inputs['secrets.delete'].parse(input),
     } } : {}),
     projectObservationInput: observe, projectObservationOutput: observe,
@@ -33,15 +41,37 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
   };
 }
 // Values are admitted only by the stdin/hidden-prompt adapter after argv parsing.
-const secretCli = z.strictObject({ secretId: z.string().check(z.minLength(1)), rename: inputs['secrets.update'].shape.name });
-export const PERSONAL_SAVED_SECRET_ACTION_SPECS_V1 = [
+const secretCli = z.strictObject({ secretId: z.string().check(z.minLength(1)), rename: inputs['secrets.update'].shape.name,
+  source: z.optional(SavedSecretExternalSourceV1Schema) });
+function createPersonalSavedSecretActionSpecsV1() {
+  return [
   secretSpec('secrets.list', 'List Saved Secrets'),
+  { ...secretSpec('secrets.usedBy', 'Read Saved Secret Used-by'),
+    description: 'List value-free references to a managed Saved Secret in the caller Account. Null means census coverage is unavailable.',
+    inputHints: { fields: [{ path: 'ref', title: 'Saved Secret reference', widget: 'text' }] },
+    cli: { acceptsServerId: true, commands: [{ path: ['secrets', 'used-by'], visibility: 'canonical' as const }] } },
+  { ...secretSpec(VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1, 'Test Saved Secret source connection'),
+    description: 'Check the configured account or vault from the selected Machine without fetching any secret value.',
+    executionPlacement: 'machine' as const,
+    requesterAccountContentDemandForInput: () => true,
+    inputHints: { fields: [{ path: 'machineId', title: 'Reading Machine', widget: 'text' },
+      { path: 'subject', title: 'Saved Secret or source', widget: 'json' }] },
+    projectObservationOutput: raw => outputs[VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1].safeParse(raw).data ?? {},
+  },
   { ...secretSpec('secrets.create', 'Create private Saved Secret'), cli: { acceptsServerId: true,
-    inputSchema: z.strictObject({ name: inputs['secrets.create'].shape.name, kind: inputs['secrets.create'].shape.kind }),
+    inputSchema: z.strictObject({ name: inputs['secrets.create'].shape.name, kind: inputs['secrets.create'].shape.kind,
+      source: z.optional(SavedSecretExternalSourceV1Schema), storeIn: z.optional(SavedSecretVaultTargetV1Schema), passkeyFormat: z.optional(z.enum(['chromium-cdp'])) }),
     commands: [{ path: ['secrets', 'create'], positionals: ['name'], visibility: 'canonical' as const }] } },
   { ...secretSpec('secrets.update', 'Update private Saved Secret'), cli: { acceptsServerId: true, inputSchema: secretCli,
     commands: [{ path: ['secrets', 'update'], positionals: ['secretId'], visibility: 'canonical' as const }] } },
   { ...secretSpec('secrets.delete', 'Delete private Saved Secret'), cli: { acceptsServerId: true,
-    inputSchema: z.omit(secretCli, { rename: true }),
+    inputSchema: z.extend(z.omit(secretCli, { rename: true, source: true }), {
+      confirmedUnreadableReferences: inputs['secrets.delete'].shape.confirmedUnreadableReferences,
+    }),
     commands: [{ path: ['secrets', 'delete'], positionals: ['secretId'], visibility: 'canonical' as const }] } },
+  secretSpec('secrets.link', 'Link vault fields as Saved Secrets'),
+  secretSpec('secrets.export', 'Export Saved Secrets to vault'),
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const PERSONAL_SAVED_SECRET_ACTION_SPECS_V1: ReturnType<typeof createPersonalSavedSecretActionSpecsV1> = lazyActionSpecArray(createPersonalSavedSecretActionSpecsV1);

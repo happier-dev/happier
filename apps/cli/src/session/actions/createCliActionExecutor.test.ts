@@ -1,7 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1, type ActionAutomationNoticeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
+import { buildAgentsById } from '@/plugins/projection/registry/projection/v2';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { SessionPermissionRespondRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -12,15 +24,23 @@ const { mockAxiosGet, mockAxiosPost } = vi.hoisted(() => ({
   mockAxiosPost: vi.fn(),
 }));
 
-vi.mock('axios', () => ({
-  default: {
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { default: {
+    // Keep Axios configuration and error classification real beneath the HTTP boundary.
+    defaults: actual.default.defaults,
     get: mockAxiosGet,
     post: mockAxiosPost,
-    isAxiosError: (value: unknown) => Boolean(
-      value && typeof value === 'object' && (value as { isAxiosError?: unknown }).isAxiosError === true,
-    ),
-  },
-}));
+    request: (config: import('axios').AxiosRequestConfig) => {
+      const method = (config.method ?? 'GET').toUpperCase();
+      if (method === 'GET') return mockAxiosGet(config.url, config);
+      if (method === 'POST') return mockAxiosPost(config.url, config.data, config);
+      throw new Error(`Unexpected fixture HTTP method: ${method}`);
+    },
+    isAxiosError: actual.default.isAxiosError,
+    isCancel: actual.default.isCancel,
+  } };
+});
 
 const {
   fetchSessionById,
@@ -66,12 +86,10 @@ const {
   callMachineRpc,
   spawnMachineSession,
   resolveMachineSpawnSessionByNonce,
-  readMachineOperationProtocolCapabilitiesV1,
 } = vi.hoisted(() => ({
   callMachineRpc: vi.fn(),
   spawnMachineSession: vi.fn(),
   resolveMachineSpawnSessionByNonce: vi.fn(),
-  readMachineOperationProtocolCapabilitiesV1: vi.fn(),
 }));
 
 vi.mock('@/daemon/controlClient', async (importOriginal) => ({
@@ -142,10 +160,6 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => ({
   dispatchRequesterSessionSpawnNewRpc: async () => null,
 }));
 
-vi.mock('@/api/machine/machineOperationProtocolCapabilities', () => ({
-  readMachineOperationProtocolCapabilitiesV1,
-}));
-
 import { createCliActionExecutor } from './createCliActionExecutor';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
@@ -176,6 +190,8 @@ import {
   computeExternalActionRequestEnvelopeDigestV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { createPluginStateStore, writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -187,8 +203,14 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedPurposeCatalogV1Schema, emptyConnectedAccountCatalogRecordV1, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { configuration } from '@/configuration';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -204,6 +226,20 @@ import { ActionDiscoveryDefinitionV1Schema } from '@happier-dev/protocol/actions
 const env = process.env;
 const PLUGIN_ACTION_ID = 'acme.cli-action-exec.plugin/actions/review-start';
 const ACTIVATED_PLUGIN_ACTION_ID = 'acme.cli-activated-action.plugin/actions/review-start';
+const storedArtifacts = new Map<string, ReturnType<typeof ArtifactHttpReadV1Schema.parse>>();
+let machineCapabilitiesRevision = 1;
+
+function acknowledgeArtifactCreate(body: unknown) {
+  const input = ArtifactJsonCreateHttpInputV1Schema.parse(body);
+  const artifact = ArtifactHttpReadV1Schema.parse({
+    id: input.id, header: input.header, body: input.body, dataEncryptionKey: input.dataEncryptionKey,
+    provenance: input.provenance, provenanceDataEncryptionKey: input.provenanceDataEncryptionKey,
+    ownerAccountId: 'account-1', access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
+    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+  });
+  storedArtifacts.set(artifact.id, artifact);
+  return { status: 200, data: artifact };
+}
 
 function setAccountSettingsBoundary(input: Readonly<{ settings: Readonly<Record<string, unknown>>; purposes?: ConnectedPurposeCatalogV1; profileIds?: readonly string[];
   token?: string; settingsVersion: number; source: string; loadedAtMs: number; settingsSecretsReadKeys: readonly Uint8Array[]; whenRefreshed: null }>) {
@@ -224,10 +260,27 @@ function setAccountSettingsBoundary(input: Readonly<{ settings: Readonly<Record<
     const path = new URL(url).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (path === '/v1/account/encryption') return { status: 200,
+      data: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) };
     if (path === '/v2/account/settings') return { status: 200,
       data: { version: settingsVersion, content: { t: 'plain', v: rawSettings } } };
     if (path === '/v1/account/profile') return { status: 200, data: { id: input.token
       ? JSON.parse(Buffer.from(input.token.split('.')[1]!, 'base64url').toString()).sub : 'account-1' } };
+    if (path === '/v1/machines' || path === '/v1/machines/machine-1') {
+      const machine = MachinePublishedRowV1Schema.parse({ ...ExternalActionMachineBootstrapV1Schema.parse({ id: 'machine-1', active: true,
+        kind: 'persistent', installationId: 'installation-1', managedMachineRef: null,
+        revokedAt: null, replacedByMachineId: null }), activeAt: Date.now(),
+        metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
+          host: hostname(), platform: process.platform, happyCliVersion: configuration.currentCliVersion,
+          homeDir: homedir(), happyHomeDir: configuration.happyHomeDir,
+        })),
+        metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ sessionSpawn: { protocolVersions: [1] } }),
+        operationProtocolCapabilitiesRevision: machineCapabilitiesRevision,
+      });
+      return { status: 200, data: path === '/v1/machines' ? [machine] : { machine } };
+    }
     if (path === ACP_CATALOG_ROWS_ROUTE_V1) return { status: 200,
       data: { status: 'present', revision: 1, content: { t: 'plain', v: record } } };
     if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed',
@@ -241,6 +294,15 @@ function setAccountSettingsBoundary(input: Readonly<{ settings: Readonly<Record<
           : emptyConnectedAccountCatalogRecordV1(key) } } };
     }
     if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
+    if (/^\/v1\/artifacts\/[^/]+$/.test(path)) {
+      const artifact = storedArtifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
+      return artifact ? { status: 200, data: artifact } : { status: 404, data: { error: 'Artifact not found' } };
+    }
+    if (path === '/v2/sessions' || path === '/v2/sessions/archived') return { status: 200, data: {
+      sessions: path.endsWith('/archived') ? [] : ['sess-1', 'sess-2'].map(id => createCompactSessionListRowFixture(
+        createSessionRecordFixture(createSpawnedSessionRecord(id)))),
+      nextCursor: null, hasNext: false,
+    } };
     if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: ProfileRowsListResponseV1Schema.parse({ status: 'listed',
       rows: (input.profileIds ?? []).map(id => ({ id, revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
         v: 1, id, enabled: true, promptStack: [], secretBindings: {},
@@ -445,10 +507,15 @@ async function writeActivatedPluginActionFixture(rootDir: string): Promise<void>
   );
 }
 
-type CliActionExecutorTestOverrides = Pick<
+type CliActionExecutorTestOverrides = Partial<Pick<
   Parameters<typeof createCliActionExecutor>[0],
   'happyHomeDir' | 'listContributedActionDefinitions' | 'pluginActionExecutionOwner' | 'rawSession'
->;
+  | 'serverIdentityId' | 'externalActionMachineRequestPrivateKey' | 'externalActionMachineInstallationId'
+  | 'token' | 'credentials'
+>>;
+
+const unavailableAutomationNotices = [{ code: 'action_automations_not_checked',
+  reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] satisfies ActionAutomationNoticeV1[];
 
 function createPlainExecutor(extra: CliActionExecutorTestOverrides = {}) {
   return createCliActionExecutor({
@@ -459,6 +526,7 @@ function createPlainExecutor(extra: CliActionExecutorTestOverrides = {}) {
       encryption: null,
     },
     sessionId: 'sess-1',
+    rawSession: { metadata: createTestMetadata({ machineId: 'machine-1', path: '/repo/current' }) },
     ...extra,
     mode: 'plain',
     ctx: null,
@@ -490,13 +558,13 @@ describe('Account custody transport compatibility', () => {
   });
 });
 
-function createDataKeyExecutor(extra: CliActionExecutorTestOverrides = {}) {
+function createDataKeyExecutor(extra: CliActionExecutorTestOverrides = {}, token = 'token') {
   const machineKey = new Uint8Array(32).fill(7);
   const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
   return createCliActionExecutor({
-    token: 'token',
+    token,
     credentials: {
-      token: 'token',
+      token,
       credentialProvenance: 'stored_session',
       encryption: {
         type: 'dataKey',
@@ -505,6 +573,7 @@ function createDataKeyExecutor(extra: CliActionExecutorTestOverrides = {}) {
       },
     },
     sessionId: 'sess-1',
+    rawSession: { metadata: createTestMetadata({ machineId: 'machine-1', path: '/repo/current' }) },
     ...extra,
     mode: 'plain',
     ctx: null,
@@ -522,8 +591,8 @@ function serveLiveAccountEncryptionMode(mode: 'e2ee' | 'plain'): void {
   ));
 }
 
-function publishActionsSettings(actionsSettingsV1: unknown, settingsVersion = 1): void {
-  setAccountSettingsBoundary({ settings: { actionsSettingsV1 }, source: 'network', settingsVersion,
+function publishActionsSettings(actionsSettingsV1: unknown, settingsVersion = 1, token?: string): void {
+  setAccountSettingsBoundary({ settings: { actionsSettingsV1 }, token, source: 'network', settingsVersion,
     loadedAtMs: Date.now(), settingsSecretsReadKeys: [], whenRefreshed: null });
 }
 
@@ -591,10 +660,8 @@ function createSessionSpawnInput(
 
 function createSpawnedSessionRecord(sessionId: string) {
   const spawnRequest = latestSessionSpawnRequest;
-  if (!spawnRequest) {
-    throw new Error('Expected a Session creation request before reading the spawned Session.');
-  }
-  const directory = typeof spawnRequest.directory === 'string'
+  // Policy reads may inspect the existing caller before a new Session is spawned.
+  const directory = typeof spawnRequest?.directory === 'string'
     ? spawnRequest.directory
     : '/repo/current';
   return {
@@ -613,7 +680,7 @@ function createSpawnedSessionRecord(sessionId: string) {
         v: 1,
         workspace: { path: directory, host: 'leeroy-mbp' },
         system: {
-          sessionCreationCorrespondenceV1: spawnRequest.sessionCreationCorrespondence,
+          ...(spawnRequest ? { sessionCreationCorrespondenceV1: spawnRequest.sessionCreationCorrespondence } : {}),
         },
       }),
     ),
@@ -637,11 +704,11 @@ function mockMachineSpawnSuccess(
 describe('createCliActionExecutor', () => {
   beforeEach(() => {
     resetActiveAccountSettingsSnapshotForTests();
+    storedArtifacts.clear();
     latestSessionSpawnRequest = null;
     callMachineRpc.mockReset();
     spawnMachineSession.mockReset();
     resolveMachineSpawnSessionByNonce.mockReset();
-    readMachineOperationProtocolCapabilitiesV1.mockReset();
     fetchSessionById.mockReset();
     fetchSessionsPage.mockReset();
     lookupSessionsByTags.mockReset();
@@ -713,13 +780,28 @@ describe('createCliActionExecutor', () => {
       contentKeyFingerprint: null,
       updatedAt: 1,
     });
-    readMachineOperationProtocolCapabilitiesV1.mockResolvedValue({
-      capabilities: { sessionSpawn: { protocolVersions: [1] } },
-      revision: 1,
-    });
+    machineCapabilitiesRevision = 1;
     mockMachineSpawnSuccess('sess-new');
     resolveMachineSpawnSessionByNonce.mockResolvedValue({ status: 'unsupported' });
     callMachineRpc.mockImplementation(async (call: MachineRpcCall) => {
+      if (call.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+        return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+          projection: { v: 2, generation: 1, familiesById: {},
+            agentsById: buildAgentsById(readCurrentContributionRegistry(), 1) } });
+      }
+      if (call.method === RPC_METHODS.CAPABILITIES_DETECT) {
+        if (!Array.isArray(call.request.requests)) throw new Error('Expected capability detection requests');
+        return { protocolVersion: 1, results: Object.fromEntries(call.request.requests.map((request: unknown) => {
+          if (!request || typeof request !== 'object' || !('id' in request) || typeof request.id !== 'string') {
+            throw new Error('Expected a capability request id');
+          }
+          return [request.id, { ok: true, checkedAt: 1, data: {
+            installed: true, version: '1.0', latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+            install: { available: false, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+          } }];
+        })) };
+      }
       if (
         call.method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE
         || call.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT
@@ -772,6 +854,12 @@ describe('createCliActionExecutor', () => {
     callSessionRpc.mockReset();
     mockAxiosGet.mockReset();
     mockAxiosPost.mockReset();
+    mockAxiosPost.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/home/governance/get') return { status: 200,
+        data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+      throw new Error(`Unexpected Account fixture request: POST ${path}`);
+    });
     process.env = { ...env };
     delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     setAccountSettingsBoundary({ settings: {}, source: 'network', settingsVersion: 1,
@@ -849,7 +937,7 @@ describe('createCliActionExecutor', () => {
       { surface: 'mcp', defaultSessionId: 'sess-1' },
     );
 
-    expect(result).toMatchObject({
+    expect(result, JSON.stringify(result)).toMatchObject({
       ok: true,
       result: {
         actionId: 'subagents.plan.start',
@@ -857,18 +945,12 @@ describe('createCliActionExecutor', () => {
         optionsSourceId: 'execution.backends.enabled',
       },
     });
-    expect((result as any).result.options).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          value: 'agent:happier.agent.claude/claude',
-          label: expect.any(String),
-        }),
+    expect(result).toMatchObject({ ok: true, result: { options: [
         expect.objectContaining({
           value: 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot',
           label: 'Review Bot',
         }),
-      ]),
-    );
+      ] } });
     expect((result as any).result.options).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -949,6 +1031,50 @@ describe('createCliActionExecutor', () => {
 
     expect(result.ok).toBe(true);
     expect(requestDaemonPluginActionExecution).not.toHaveBeenCalled();
+  });
+
+  it('retains a signed Account Voice host confirmation at its exact installed receiver', async () => {
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    const accountId = 'recipient-account';
+    const input = { homeId: 'home-identity', machineId: target.machineId,
+      targets: [{ homeId: 'home-identity', machineId: target.machineId,
+        sources: [{ kind: 'direct' as const, setup: {} }], desiredRevision: 1, recipePlans: [] }] };
+    const requestId = 'voice-review';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-account-root', binding: {
+      serverIdentityId: 'home-identity', accountId, custodianAccountId: accountId,
+      authentication: { kind: 'account', tokenEpoch: 1 }, machineId: target.machineId,
+      installationId: 'installation-1', actionId: 'machines.setup.apply', requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input }),
+      target, accountEncryptionMode: 'plain',
+    } });
+    mockAxiosPost.mockResolvedValue({ status: 200, data: { ok: true } });
+    callMachineRpc.mockImplementation(async (call: MachineRpcCall) => {
+      if (call.method !== RPC_METHODS.MACHINE_SETUP_PLAN) throw new Error(`Unexpected machine RPC: ${call.method}`);
+      return { desiredRevision: 1, sources: [{ kind: 'direct', setup: {} }], exclusions: [], support: [] };
+    });
+    const readAccount = mockAxiosGet.getMockImplementation();
+    mockAxiosGet.mockImplementation(async (url: string, config: unknown) => new URL(url).pathname === '/v1/machines/machine-1'
+      ? { status: 200, data: { machine: { id: target.machineId, active: true, revokedAt: null,
+        replacedByMachineId: null, kind: 'persistent', installationId: 'installation-1' } } }
+      : readAccount?.(url, config));
+    const executor = createCliActionExecutor({ token, credentials: { token, credentialProvenance: 'stored_session', encryption: null },
+      sessionId: 'sess-1', mode: 'plain', ctx: null, pluginActionExecutionOwner: 'current_process',
+      serverId: 'profile', serverHttpBaseUrl: 'https://home-policy.test',
+      serverIdentityId: 'home-identity', externalActionMachineRequestPrivateKey: privateKey,
+      externalActionMachineInstallationId: 'installation-1' });
+    const context = {
+      surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'profile', serverIdentityId: 'home-identity', runtimeAccountId: accountId,
+      actionRequestId: requestId, defaultSessionMachineId: target.machineId,
+      externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+      presentUserConfirmation: { actionId: 'machines.setup.apply', requestId, accountId,
+        serverId: 'home-identity', target, inputDigest: computeActionInputApprovalDigestV1('machines.setup.apply', input) },
+    } as const;
+    const prepared = await executor.prepare('machines.setup.apply', input, context);
+    expect(prepared, JSON.stringify(prepared)).toMatchObject({ kind: 'ready' });
   });
 
   it('includes plugin-contributed ACP backends in execution backend options', async () => {
@@ -1281,12 +1407,7 @@ describe('createCliActionExecutor', () => {
     expect(result).toMatchObject({
       ok: true,
       result: {
-        items: expect.arrayContaining([
-          expect.objectContaining({
-            targetKey: 'agent:happier.agent.pi/pi',
-            agentId: 'pi',
-            enabled: true,
-          }),
+        items: [
           expect.objectContaining({
             targetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot',
             label: 'Review Bot',
@@ -1298,7 +1419,7 @@ describe('createCliActionExecutor', () => {
             description: 'Disabled review backend',
             enabled: false,
           }),
-        ]),
+        ],
       },
     });
   });
@@ -1369,7 +1490,7 @@ describe('createCliActionExecutor', () => {
       'action.options.resolve',
       {
         actionId: 'review.start',
-        fieldPath: 'engineIds',
+        fieldPath: 'reviewers',
         sessionId: 'sess-1',
       },
       { surface: 'mcp', defaultSessionId: 'sess-1' },
@@ -1379,16 +1500,11 @@ describe('createCliActionExecutor', () => {
       ok: true,
       result: {
         actionId: 'review.start',
-        fieldPath: 'engineIds',
+        fieldPath: 'reviewers',
         optionsSourceId: 'review.engines.available',
-        options: expect.arrayContaining([
-          expect.objectContaining({ value: 'claude' }),
-          expect.objectContaining({ value: 'codex' }),
-          expect.objectContaining({ value: 'opencode' }),
-          expect.objectContaining({ value: 'coderabbit' }),
-          expect.objectContaining({ value: 'deepsec' }),
+        options: [
           expect.objectContaining({ value: 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot', label: 'Review Bot' }),
-        ]),
+        ],
       },
     });
   });
@@ -1473,18 +1589,19 @@ describe('createCliActionExecutor', () => {
         ],
       },
     });
-    expect(fetchSessionById).toHaveBeenCalledWith({ token: 'token', sessionId: 'sess-2-aaaaaaaaaaaa' });
+    expect(fetchSessionById).toHaveBeenCalledWith({ reason: 'session-action', token: 'token', sessionId: 'sess-2-aaaaaaaaaaaa' });
   });
 
   it('rejects actions disabled on the CLI surface by action settings', async () => {
+    // Review record writes are admitted for this executor's own Account before settings apply.
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     publishActionsSettings({
       v: 1,
       actions: {
         'review.start': { enabled: true, disabledSurfaces: ['cli'], disabledPlacements: [] },
       },
-    });
-
-    const executor = createPlainExecutor();
+    }, 1, token);
+    const executor = createPlainExecutor({ token, credentials: { token, credentialProvenance: 'stored_session', encryption: null } });
 
     const result = await executor.execute(
       'review.start',
@@ -1513,7 +1630,10 @@ describe('createCliActionExecutor', () => {
   });
 
   it('enforces persisted API action policy through external Action admission', async () => {
-    const executor = createDataKeyExecutor();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+    const executor = createDataKeyExecutor({ serverIdentityId: 'home-identity',
+      externalActionMachineRequestPrivateKey: privateKey, externalActionMachineInstallationId: 'installation-1' }, token);
     const target = { kind: 'machine', machineId: 'machine-1' } as const;
     const envelope = { v: 1, requestId: 'request-api-policy', target, input: { query: 'session' } } as const;
     const principal = {
@@ -1527,9 +1647,8 @@ describe('createCliActionExecutor', () => {
       custodianAccountId: principal.accountId, installationId: 'installation-1',
       credentialId: principal.credentialId, machineId: target.machineId, actionId: 'action.spec.search',
       requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-      target, grant: principal.grant,
+      target, grant: principal.grant, accountEncryptionMode: 'e2ee',
     } } as const;
-    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
     mockAxiosPost.mockImplementation(async (url: string) => {
       expect(url).toBe(`https://home-policy.test${bindExternalActionExecutionAuthorizationVerifyHttpPathV1('action.spec.search')}`);
       return { status: 200, data: { ok: true } };
@@ -1557,7 +1676,7 @@ describe('createCliActionExecutor', () => {
       actions: {
         'action.spec.search': { disabledSurfaces: ['api'] },
       },
-    }, 1);
+    }, 1, token);
     await expect(execute()).resolves.toMatchObject({
       kind: 'response',
       response: {
@@ -1574,12 +1693,12 @@ describe('createCliActionExecutor', () => {
       actions: {
         'action.spec.search': { approvalRequiredSurfaces: ['api'] },
       },
-    }, 2);
-    mockAxiosPost.mockImplementation(async (url: string, body: { id: string }) => ({
-      status: 200, data: url.endsWith('/verify') ? { ok: true } : { id: body.id, headerVersion: 1, bodyVersion: 1 },
-    }));
+    }, 2, token);
+    mockAxiosPost.mockImplementation(async (url: string, body: unknown) => url.endsWith('/verify')
+      ? { status: 200, data: { ok: true } } : acknowledgeArtifactCreate(body));
     serveLiveAccountEncryptionMode('e2ee');
-    await expect(execute()).resolves.toMatchObject({
+    const approvalResult = await execute();
+    expect(approvalResult, JSON.stringify(approvalResult)).toMatchObject({
       kind: 'response',
       response: {
         actionId: 'action.spec.search',
@@ -1594,7 +1713,7 @@ describe('createCliActionExecutor', () => {
       },
     });
 
-    publishActionsSettings({ v: 1, actions: {} }, 3);
+    publishActionsSettings({ v: 1, actions: {} }, 3, token);
     await expect(execute()).resolves.toMatchObject({
       kind: 'response',
       response: {
@@ -1634,6 +1753,7 @@ describe('createCliActionExecutor', () => {
       ok: false,
       errorCode: 'approval_origin_unavailable',
       error: 'approval_origin_unavailable',
+      automationNotices: unavailableAutomationNotices,
     });
     expect(callSessionRpc).not.toHaveBeenCalled();
   });
@@ -1672,7 +1792,7 @@ describe('createCliActionExecutor', () => {
       { surface: 'rpc', authority: 'present_user', defaultSessionId: 'sess-1' },
     );
 
-    expect(result).toEqual({ ok: true, result: { ok: true } });
+    expect(result).toEqual({ ok: true, result: { ok: true }, automationNotices: unavailableAutomationNotices });
     expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
       method: 'sess-1:session.permission.respond',
       request: {
@@ -1722,7 +1842,7 @@ describe('createCliActionExecutor', () => {
       { surface: 'rpc', authority: 'present_user', defaultSessionId: 'sess-1' },
     );
 
-    expect(result).toEqual({ ok: true, result: { ok: true } });
+    expect(result).toEqual({ ok: true, result: { ok: true }, automationNotices: unavailableAutomationNotices });
     // Parse the real Action producer's wire payload with the runtime's strict consumer.
     expect(SessionPermissionRespondRpcParamsV1Schema.parse(callSessionRpc.mock.calls.at(-1)?.[0].request)).toMatchObject({
       approved: true,
@@ -1930,13 +2050,72 @@ describe('createCliActionExecutor', () => {
     });
   });
 
+  it.each([true, false])('starts a background plugin\'s Session on this daemon through authenticated Machine ingress, never the unadmitted local hop (granted: %s)', async granted => {
+    // This daemon's own sign-in: the runtime Account whose collection holds the wake's binding.
+    const daemonToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.sig`;
+    // The Account's Action policy for plugin callers is the plugin's grant.
+    publishActionsSettings(granted ? { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['plugin'] } }
+      : { v: 1, actions: { 'session.spawn_new': { enabled: true, disabledSurfaces: ['plugin'], disabledPlacements: [] } } }, 1, daemonToken);
+    mockMachineSpawnSuccess('sess-background');
+    // This daemon's own receiver: the same receiver model as remote Machine
+    // ingress, behind the real local admission, which refuses unadmitted
+    // local automation of a requester-isolation method by design.
+    const receiver = callMachineRpc.getMockImplementation()!;
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: () => { throw new Error('An unadmitted local hop must not reach receiver admission'); } });
+    const localEffects: string[] = [];
+    const registered = new Set<string>();
+    const executor = createPlainExecutor({ token: daemonToken,
+      credentials: { token: daemonToken, credentialProvenance: 'stored_session', encryption: null },
+      machineActionDirectTargetTransport: { machineId: 'machine-1',
+      invoke: (method, request, options) => {
+        if (!registered.has(method)) {
+          registered.add(method);
+          rpc.registerHandler(method, async (params: unknown) => {
+            localEffects.push(method);
+            return await receiver({ machineId: 'machine-1', method, request: params } as MachineRpcCall);
+          });
+        }
+        return rpc.invokeLocal(method, request, options);
+      } } });
+    const callerMaterialization = createPluginActionCallerMaterializationFixture('acme.channel-wake', { machineId: 'machine-1' });
+    const service = createPluginInvocationActionsService({
+      seed: { plugin: { id: 'acme.channel-wake', version: '1.0.0' },
+        contribution: { id: 'ingress', qualifiedId: 'acme.channel-wake/backgroundServices/ingress' },
+        occurrenceId: 'background-wake-occurrence', sourceCustody: { kind: 'development', registeredRootId: 'background-wake-root' },
+        correlationId: 'background-wake', surface: 'background',
+        resolveCurrentPluginMaterializationRef: callerMaterialization.resolveCurrentPluginMaterializationRef,
+        signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+      actionExecutor: executor,
+      invokeContributedAction: async () => { throw new Error('Native Session start must use its built-in Action owner'); },
+    });
+
+    const result = await service.execute('session.spawn_new', createSessionSpawnInput({
+      agentTarget: SESSION_SPAWN_AGENT_TARGETS.claude,
+    })).catch((error: unknown) => error);
+
+    expect(localEffects.filter(method => resolveMachineRpcRoutePolicy(method).requesterExecutionIsolationRequired)).toEqual([]);
+    if (!granted) {
+      // Without the plugin's grant the Action stops at its own approval gate:
+      // the transport change makes nothing new reachable.
+      expect(result).toMatchObject({ code: 'action_disabled' });
+      expect(spawnMachineSession).not.toHaveBeenCalled();
+      expect(callMachineRpc).not.toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION }));
+      return;
+    }
+    expect(result).toMatchObject({ type: 'success', disposition: 'created', sessionId: 'sess-background' });
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'machine-1', method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+    }));
+  });
+
   it('refuses an unavailable initial-trigger target before Session birth', async () => {
     const executor = createPlainExecutor();
     const result = await executor.execute('session.spawn_new', createSessionSpawnInput({
       initialTriggers: [{ target: { kind: 'workflow', ref: 'builtin:missing-workflow' },
         trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } }],
     }), { surface: 'cli', defaultSessionId: 'sess-1' });
-    expect(result).toEqual({ ok: true, result: { type: 'error', code: 'target_unavailable', retryable: false } });
+    expect(result).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: { type: 'error', code: 'target_unavailable', retryable: false }, automationNotices: unavailableAutomationNotices });
     expect(spawnMachineSession).not.toHaveBeenCalled();
   });
 
@@ -1985,7 +2164,9 @@ describe('createCliActionExecutor', () => {
       surface: 'cli', defaultSessionId: 'sess-1', signal: controller.signal,
     });
 
-    expect(result).toEqual({ ok: true, result: { type: 'error', code: 'target_unavailable', retryable: false } });
+    expect(result).toEqual(abort
+      ? { ok: false, errorCode: 'cancelled', error: expect.any(String), details: { outcome: 'unknown' } }
+      : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: { type: 'error', code: 'target_unavailable', retryable: false }, automationNotices: unavailableAutomationNotices });
     expect(latestSessionSpawnRequest).toMatchObject({ directory: '/repo/.dev/worktree/initial-trigger' });
     const compensations = callMachineRpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.SCM_WORKTREE_REMOVE);
     expect(compensations).toEqual([]);
@@ -2002,7 +2183,7 @@ describe('createCliActionExecutor', () => {
       directoryCreationRequired: false,
       checkout: {
         kind: 'git_worktree', finalDirectory: '/repo/.dev/worktree/uncertain',
-        baseRef: null, branchMode: 'new', created: true,
+        baseRef: 'main', branchMode: 'new', created: true, branchName: 'feature/actual',
       },
     });
     spawnMachineSession.mockImplementation(async () => {
@@ -2012,12 +2193,18 @@ describe('createCliActionExecutor', () => {
 
     await expect(createPlainExecutor().execute('session.spawn_new', createSessionSpawnInput({
       checkoutCreationDraft: {
-        kind: 'git_worktree', displayName: 'uncertain', baseRef: null, branchMode: 'new',
+        kind: 'git_worktree', displayName: 'uncertain', baseRef: 'main', branchMode: 'new',
       },
     }), {
       surface: 'cli', defaultSessionId: 'sess-1', signal: controller.signal,
-    })).resolves.toEqual({ ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } });
-    expect(latestSessionSpawnRequest).toMatchObject({ directory: '/repo/.dev/worktree/uncertain' });
+    })).resolves.toEqual(abort
+      ? { ok: false, errorCode: 'cancelled',
+        error: 'Action wait was cancelled; the Action may still be running and its outcome is unknown.',
+        details: { outcome: 'unknown' } }
+      : { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }, automationNotices: unavailableAutomationNotices });
+    expect(latestSessionSpawnRequest).toMatchObject({ directory: '/repo/.dev/worktree/uncertain',
+      sessionCreationCorrespondence: { recipe: { checkout: { baseRef: 'main', branchName: 'feature/actual' } } },
+    });
     expect(callMachineRpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.SCM_WORKTREE_REMOVE)).toEqual([]);
   });
 
@@ -2119,7 +2306,7 @@ describe('createCliActionExecutor', () => {
     });
   });
 
-  it('keeps a public RPC accepted-pending spawn retryable without an action request id', async () => {
+  it('settles a cancelled public RPC wait without stopping its accepted spawn', async () => {
     const executor = createPlainExecutor();
     const controller = new AbortController();
     const handlers = new Map<string, RpcHandler>();
@@ -2164,9 +2351,9 @@ describe('createCliActionExecutor', () => {
     controller.abort(new Error('public caller retired after accepted submission'));
 
     await expect(pending).resolves.toEqual({
-      type: 'pending',
-      retryWithSameCreationKey: true,
-      outcome: 'unknown',
+      ok: false,
+      errorCode: 'cancelled',
+      error: 'Action wait was cancelled; the Action may still be running and its outcome is unknown.',
     });
     const spawnCall = callMachineRpc.mock.calls.find(
       ([call]) => call.method === RPC_METHODS.SPAWN_HAPPY_SESSION,
@@ -2366,8 +2553,9 @@ describe('createCliActionExecutor', () => {
     );
 
     expect(result).toMatchObject({
-      ok: true,
-      result: { type: 'error', code: 'permission_denied', retryable: false },
+      ok: false,
+      errorCode: 'permission_denied',
+      details: { type: 'error', code: 'permission_denied', retryable: false },
     });
     expect(validateStoredAuthTokenAgainstActiveServer).toHaveBeenCalledWith('token');
     expect(spawnMachineSession).not.toHaveBeenCalled();
@@ -2444,31 +2632,32 @@ describe('createCliActionExecutor', () => {
       },
       spawnNonce: expect.any(String),
       // The current purpose row belongs to the target Account, not the parent Session.
-      connectedServices: {
+      connectedServices: expect.objectContaining({
         v: 2,
-        bindingsByServiceId: {
+        bindingsByServiceId: expect.objectContaining({
           'happier.agent.claude/claude-subscription': {
             source: 'connected',
             selection: 'group',
             groupId: 'claude',
           },
           'happier.agent.claude/anthropic': { source: 'native' },
-        },
-      },
+        }),
+      }),
     }));
+    expect(spawnMachineSession.mock.calls[0]?.[0]?.connectedServices?.bindingsByServiceId)
+      .not.toHaveProperty(['happier.agent.codex/openai-codex']);
     });
   });
 
   it('resolves a fresh Team resource default through the bound Home catalog before Session dispatch', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'executor-team-default-' }, async () => {
-    const serverId = configuration.activeServerId;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'recipient-account', tokenEpoch: 4,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     await writeCredentialsTokenOnly({ token });
     expect((await readStoredCredentials())?.token).toBe(token);
-    const homeDomainAction = vi.fn(async () => ({
+    const entitledCatalog = {
       resources: [{
-        id: 'resource-a', teamId: 'team-a', displayName: 'Shared Codex account',
+        id: 'resource-a', teamId: 'team-a', displayName: { content: { t: 'plain', v: 'Shared Codex account' }, recipientEnvelope: null },
         resourceRevision: 7, readiness: { kind: 'available' }, recoveryAction: null,
         mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
         sessionUsePolicy: 'personal_allowed', providerModels: [],
@@ -2480,12 +2669,17 @@ describe('createCliActionExecutor', () => {
           service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
         },
       }],
-    }));
+    };
+    const postAccount = mockAxiosPost.getMockImplementation();
+    mockAxiosPost.mockImplementation(async (url: string, body: unknown, config: unknown) =>
+      new URL(url).pathname === '/v1/teams/credential-resources/entitled/list'
+        ? { status: 200, data: TeamCredentialResourceEntitledPageV1Schema.parse(entitledCatalog) }
+        : postAccount?.(url, body, config));
     const executor = createCliActionExecutor({
       token,
       credentials: { token, credentialProvenance: 'stored_session', encryption: null },
-      sessionId: 'sess-1',
-      accountServerActionDeps: { homeDomainAction }, mode: 'plain', ctx: null,
+      sessionId: 'sess-1', mode: 'plain', ctx: null,
+      rawSession: { metadata: createTestMetadata({ machineId: 'machine-1', path: '/repo/current' }) },
     });
     setAccountSettingsBoundary({
       source: 'network',
@@ -2497,9 +2691,7 @@ describe('createCliActionExecutor', () => {
       }] },
       settingsVersion: 8, loadedAtMs: 1234, settingsSecretsReadKeys: [], whenRefreshed: null,
     });
-    readMachineOperationProtocolCapabilitiesV1.mockResolvedValue({
-      capabilities: { sessionSpawn: { protocolVersions: [1] } }, revision: 2,
-    });
+    machineCapabilitiesRevision = 2;
     lookupSessionsByTags.mockResolvedValue({ state: 'available', sessions: [] });
     mockMachineSpawnSuccess('sess-team-default');
 
@@ -2512,16 +2704,15 @@ describe('createCliActionExecutor', () => {
     expect(result, JSON.stringify(result)).toMatchObject({
       ok: true, result: { type: 'success', sessionId: 'sess-team-default' },
     });
-    expect(homeDomainAction).toHaveBeenCalledWith({
-      actionId: 'teams.credentials.entitled.list', input: { teamId: 'team-a' },
-      context: { surface: 'cli', serverId },
-    });
+    expect(mockAxiosPost).toHaveBeenCalledWith(
+      expect.stringContaining('/v1/teams/credential-resources/entitled/list'), expect.objectContaining({ teamId: 'team-a' }), expect.anything(),
+    );
     expect(spawnMachineSession).toHaveBeenCalledWith(expect.objectContaining({
-      connectedServices: { v: 2, bindingsByServiceId: {
+      connectedServices: expect.objectContaining({ v: 2, bindingsByServiceId: expect.objectContaining({
         'happier.agent.codex/openai-codex': {
           source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered',
         },
-      } },
+      }) }),
       // The Home admits the defaulted Team target only through the Session's
       // own Team slot binding, created with the Session (lane 10 child 01).
       teamCredentialBindings: [{
@@ -2541,12 +2732,11 @@ describe('createCliActionExecutor', () => {
 
   it('keeps an explicit Team slot choice over the defaulted Team slot binding', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'executor-team-explicit-' }, async () => {
-    const serverId = configuration.activeServerId;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'recipient-account', tokenEpoch: 4,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     await writeCredentialsTokenOnly({ token });
     expect((await readStoredCredentials())?.token).toBe(token);
-    const homeDomainAction = vi.fn(async () => ({
+    const entitledCatalog = {
       resources: [{
         id: 'resource-a', teamId: 'team-a', displayName: 'Shared Codex account',
         resourceRevision: 7, readiness: { kind: 'available' }, recoveryAction: null,
@@ -2560,12 +2750,17 @@ describe('createCliActionExecutor', () => {
           service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
         },
       }],
-    }));
+    };
+    const postAccount = mockAxiosPost.getMockImplementation();
+    mockAxiosPost.mockImplementation(async (url: string, body: unknown, config: unknown) =>
+      new URL(url).pathname === '/v1/teams/credential-resources/entitled/list'
+        ? { status: 200, data: TeamCredentialResourceEntitledPageV1Schema.parse(entitledCatalog) }
+        : postAccount?.(url, body, config));
     const executor = createCliActionExecutor({
       token,
       credentials: { token, credentialProvenance: 'stored_session', encryption: null },
-      sessionId: 'sess-1',
-      accountServerActionDeps: { homeDomainAction }, mode: 'plain', ctx: null,
+      sessionId: 'sess-1', mode: 'plain', ctx: null,
+      rawSession: { metadata: createTestMetadata({ machineId: 'machine-1', path: '/repo/current' }) },
     });
     setAccountSettingsBoundary({
       source: 'network',
@@ -2577,9 +2772,7 @@ describe('createCliActionExecutor', () => {
       }] },
       settingsVersion: 8, loadedAtMs: 1234, settingsSecretsReadKeys: [], whenRefreshed: null,
     });
-    readMachineOperationProtocolCapabilitiesV1.mockResolvedValue({
-      capabilities: { sessionSpawn: { protocolVersions: [1] } }, revision: 2,
-    });
+    machineCapabilitiesRevision = 2;
     lookupSessionsByTags.mockResolvedValue({ state: 'available', sessions: [] });
     mockMachineSpawnSuccess('sess-team-explicit');
     const explicitSlot = {
@@ -2609,7 +2802,7 @@ describe('createCliActionExecutor', () => {
   it('fails closed for a strict V2 session.spawn_new when nonce recovery is unsupported', async () => {
     const executor = createPlainExecutor();
     spawnMachineSession.mockResolvedValue({
-      error: 'Request failed: /spawn-session, The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()',
+      type: 'success', sessionIdStatus: 'pending',
     });
     resolveMachineSpawnSessionByNonce.mockResolvedValue({ status: 'unsupported' });
     const result = await executor.execute(
@@ -2619,8 +2812,9 @@ describe('createCliActionExecutor', () => {
     );
 
     expect(result).toMatchObject({
-      ok: true,
-      result: { type: 'error', code: 'spawn_failed', retryable: true },
+      ok: false,
+      errorCode: 'spawn_failed',
+      details: { type: 'error', code: 'spawn_failed', retryable: true },
     });
     expect(resolveMachineSpawnSessionByNonce).toHaveBeenCalledTimes(1);
     expect(resolveMachineSpawnSessionByNonce).toHaveBeenCalledWith(expect.any(String));
@@ -2630,7 +2824,7 @@ describe('createCliActionExecutor', () => {
   it('resumes an ambiguous V2 action request by stable identity without submitting a second spawn', async () => {
     const executor = createPlainExecutor();
     spawnMachineSession.mockResolvedValue({
-      error: 'Request failed: /spawn-session, The socket connection was closed unexpectedly',
+      type: 'success', sessionIdStatus: 'pending',
     });
     resolveMachineSpawnSessionByNonce
       .mockResolvedValueOnce({ status: 'unsupported' })
@@ -2650,8 +2844,9 @@ describe('createCliActionExecutor', () => {
     };
 
     await expect(executor.execute('session.spawn_new', input, context)).resolves.toMatchObject({
-      ok: true,
-      result: { type: 'error', code: 'spawn_failed' },
+      ok: false,
+      errorCode: 'spawn_failed',
+      details: { type: 'error', code: 'spawn_failed' },
     });
     await expect(executor.execute('session.spawn_new', input, {
       ...context,
@@ -2668,7 +2863,7 @@ describe('createCliActionExecutor', () => {
   it('recovers a strict V2 session.spawn_new via nonce resolution before fallback row scans', async () => {
     const executor = createPlainExecutor();
     spawnMachineSession.mockResolvedValue({
-      error: 'Request failed: /spawn-session, The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()',
+      type: 'success', sessionIdStatus: 'pending',
     });
     resolveMachineSpawnSessionByNonce.mockResolvedValue({
       status: 'success',
@@ -2734,7 +2929,8 @@ describe('createCliActionExecutor', () => {
   it('preserves a strict V2 session.spawn_new child-exit failure instead of attempting nonce recovery', async () => {
     const executor = createPlainExecutor();
     spawnMachineSession.mockResolvedValue({
-      error: 'Failed to spawn session: Child process exited before session webhook (pid=1234, code=null, signal=SIGKILL)',
+      type: 'error',
+      errorMessage: 'Failed to spawn session: Child process exited before session webhook (pid=1234, code=null, signal=SIGKILL)',
       errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
     });
     const result = await executor.execute(
@@ -2744,8 +2940,9 @@ describe('createCliActionExecutor', () => {
     );
 
     expect(result).toMatchObject({
-      ok: true,
-      result: { type: 'error', code: 'spawn_failed', retryable: true,
+      ok: false,
+      errorCode: 'spawn_failed',
+      details: { type: 'error', code: 'spawn_failed', retryable: true,
         launchError: { code: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
           message: 'Failed to spawn session: Child process exited before session webhook (pid=1234, code=null, signal=SIGKILL)' } },
     });
@@ -2758,7 +2955,8 @@ describe('createCliActionExecutor', () => {
   it('does not reclassify strict V2 spawn validation failures as target incompatibility', async () => {
     const executor = createPlainExecutor();
     spawnMachineSession.mockResolvedValue({
-      error: 'OhMyPi has no available models. Set provider API keys before starting a session.',
+      type: 'error',
+      errorMessage: 'OhMyPi has no available models. Set provider API keys before starting a session.',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
     });
 
@@ -2769,8 +2967,9 @@ describe('createCliActionExecutor', () => {
     );
 
     expect(result).toMatchObject({
-      ok: true,
-      result: { type: 'error', code: 'spawn_failed', retryable: true,
+      ok: false,
+      errorCode: 'spawn_failed',
+      details: { type: 'error', code: 'spawn_failed', retryable: true,
         launchError: { code: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
           message: 'OhMyPi has no available models. Set provider API keys before starting a session.' } },
     });
@@ -2792,7 +2991,7 @@ describe('createCliActionExecutor', () => {
     const result = await executor.execute('session.spawn_new',
       createSessionSpawnInput({ agentTarget: SESSION_SPAWN_AGENT_TARGETS.codex }),
       { surface: 'cli', defaultSessionId: 'sess-1' });
-    expect(result).toMatchObject({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: false,
+    expect(result).toMatchObject({ ok: false, errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: false,
       launchError: { code: 'connected_service_credential_reconnect_required', message: expect.stringMatching(/reconnect/i) } } });
   });
 
@@ -2802,7 +3001,7 @@ describe('createCliActionExecutor', () => {
   ])('classifies direct exact-machine unavailability for %s', async (spawnError) => {
     const executor = createPlainExecutor();
     spawnMachineSession.mockResolvedValue({
-      error: spawnError,
+      type: 'error', errorMessage: spawnError,
       errorCode: 'DAEMON_RPC_UNAVAILABLE',
     });
 
@@ -2813,8 +3012,9 @@ describe('createCliActionExecutor', () => {
     );
 
     expect(result).toMatchObject({
-      ok: true,
-      result: { type: 'error', code: 'incompatible_target', retryable: false },
+      ok: false,
+      errorCode: 'incompatible_target',
+      details: { type: 'error', code: 'incompatible_target', retryable: false },
     });
     expect(JSON.stringify(result)).not.toContain('spawn_recovery_');
     expect(resolveMachineSpawnSessionByNonce).not.toHaveBeenCalled();
@@ -2836,8 +3036,9 @@ describe('createCliActionExecutor', () => {
     );
 
     expect(result, JSON.stringify(result)).toMatchObject({
-      ok: true,
-      result: {
+      ok: false,
+      errorCode: 'incompatible_target',
+      details: {
         type: 'error',
         code: 'incompatible_target',
         retryable: false,
@@ -2864,7 +3065,7 @@ describe('createCliActionExecutor', () => {
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
-      details: { issues: [{ code: 'unrecognized_keys', path: [] }] },
+      details: { issues: [expect.objectContaining({ code: 'unrecognized_keys', path: [] })] },
     });
     expect(spawnMachineSession).not.toHaveBeenCalled();
   });
@@ -2880,7 +3081,6 @@ describe('createCliActionExecutor', () => {
         message: 'Hello',
         modelOverride: 'default',
         providerConnectionId: 'pc_work',
-        wait: false,
         timeoutSeconds: 10,
       },
       { surface: 'cli', defaultSessionId: 'sess-1' },
@@ -2889,6 +3089,7 @@ describe('createCliActionExecutor', () => {
     expect(result).toEqual({
       ok: true,
       result: { status: 'accepted', localId: 'local-1' },
+      automationNotices: unavailableAutomationNotices,
     });
     expect(sendSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
       credentials: expect.objectContaining({ token: 'token' }),
@@ -3242,9 +3443,7 @@ describe('createCliActionExecutor', () => {
       },
     });
 
-    mockAxiosPost.mockImplementationOnce(async (_url: string, body: { id: string }) => ({
-      status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 },
-    }));
+    mockAxiosPost.mockImplementationOnce(async (_url: string, body: unknown) => acknowledgeArtifactCreate(body));
     serveLiveAccountEncryptionMode('e2ee');
 
     const executor = createDataKeyExecutor();
@@ -3272,9 +3471,7 @@ describe('createCliActionExecutor', () => {
       },
     });
 
-    mockAxiosPost.mockImplementationOnce(async (_url: string, body: { id: string }) => ({
-      status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 },
-    }));
+    mockAxiosPost.mockImplementationOnce(async (_url: string, body: unknown) => acknowledgeArtifactCreate(body));
     serveLiveAccountEncryptionMode('e2ee');
 
     const executor = createDataKeyExecutor();
@@ -3299,6 +3496,8 @@ describe('createCliActionExecutor', () => {
     const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
     const sessionDek = new Uint8Array(32).fill(9);
     const encryptedDek = sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDek,
       recipientPublicKey: publicKey,
       randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -3327,6 +3526,7 @@ describe('createCliActionExecutor', () => {
       sessionId: 'sess-1',
       mode: 'plain',
       ctx: null,
+      rawSession: { metadata: createTestMetadata({ machineId: 'machine-1', path: '/repo/current' }) },
     });
 
     await executor.execute(

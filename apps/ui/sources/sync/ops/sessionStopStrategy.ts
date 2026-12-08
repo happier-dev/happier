@@ -1,3 +1,4 @@
+import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import {
     isRpcMethodNotAvailableError,
     isRpcMethodNotFoundError,
@@ -21,8 +22,11 @@ import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/
 import { createRpcCallError, isRpcSessionMachineControlUnavailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readMachineControlTargetForSession, shouldFallbackFromMachineRpc } from './sessionMachineTarget';
 import { log } from '@/log';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 type SessionKillRequest = Record<string, never>;
+type SessionStopFailureDiagnostics = Pick<Extract<StopSessionResult, { status: 'incomplete' }>,
+    'failureCause' | 'effectAttempted' | 'processFailure'>;
 
 type LegacySessionKillResponse = Readonly<{
     success: boolean;
@@ -33,13 +37,13 @@ type LegacySessionKillResponse = Readonly<{
 export type DaemonMachineSessionStopAttempt =
     | Readonly<{ type: 'stopped' }>
     | Readonly<{ type: 'requested' }>
-    | Readonly<{
+    | Readonly<SessionStopFailureDiagnostics & {
         type: 'fallback';
         reason: 'not_found' | 'control_unavailable' | 'tracked_runner_absent';
         message: string;
         errorCode?: string;
     }>
-    | Readonly<{ type: 'failed'; message: string; errorCode?: string }>;
+    | Readonly<SessionStopFailureDiagnostics & { type: 'failed'; message: string; errorCode?: string }>;
 
 export type SessionStopStrategyOutcome =
     | Readonly<{ success: true; effect: 'process_stopped'; method: 'daemon_machine_rpc' | 'session_rpc';
@@ -65,7 +69,7 @@ export type SessionStopStrategyOutcome =
         message: string;
         errorCode?: string;
     }>
-    | Readonly<{
+    | Readonly<SessionStopFailureDiagnostics & {
         success: false;
         failedAt: 'daemon_machine_rpc' | 'session_rpc';
         reason: 'failed';
@@ -255,9 +259,14 @@ async function requestDaemonMachineSessionStop(params: Readonly<{
                     type: 'fallback',
                     reason: 'tracked_runner_absent',
                     message: 'Session stop incomplete: tracked_runner_absent',
+                    failureCause: strictResult.failureCause,
+                    effectAttempted: strictResult.effectAttempted,
+                    processFailure: strictResult.processFailure,
                 };
             }
-            return { type: 'failed', message: `Session stop incomplete: ${strictResult.reason}` };
+            return { type: 'failed', message: `Session stop incomplete: ${strictResult.reason}`,
+                failureCause: strictResult.failureCause, effectAttempted: strictResult.effectAttempted,
+                processFailure: strictResult.processFailure };
         }
         if (isReleasedMachineStopAcknowledgement(response)) return { type: 'requested' };
 
@@ -307,10 +316,13 @@ async function requestDaemonMachineSessionStop(params: Readonly<{
                 ...(errorCode ? { errorCode } : {}),
             };
         }
+        const failure = readActionFailureEnvelope({ ...(typeof error === 'object' && error !== null ? error : {}),
+            ok: false, errorCode: errorCode ?? 'session_stop_failed', error: message });
         return {
             type: 'failed',
             message,
             ...(errorCode ? { errorCode } : {}),
+            failureCause: failure?.failureCause, effectAttempted: failure?.effectAttempted,
         };
     }
 }
@@ -392,13 +404,13 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
         }, async authority => {
             assertCurrent();
             return await readSessionSnapshotForAuthority({
-                authority: { ...authority, request: async (path, init, options) => {
+                authority: { ...authority, request: lendAccountEncryptionObservation(async (path: string, init?: RequestInit, options?: Parameters<typeof authority.request>[2]) => {
                     const cancellation = mergeAbortSignals([params.signal, init?.signal ?? undefined]);
                     try {
                         assertCurrent();
                         return await authority.request(path, { ...init, signal: cancellation.signal }, options);
                     } finally { cancellation.dispose(); }
-                } },
+                }, authority.request) },
                 sessionId: params.sessionId,
                 isCurrent: () => !params.signal?.aborted && (params.isCurrent?.() ?? true),
             });
@@ -455,6 +467,9 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
                 reason: 'failed',
                 message: daemonStop.message,
                 ...(daemonStop.errorCode ? { errorCode: daemonStop.errorCode } : {}),
+                failureCause: daemonStop.failureCause,
+                effectAttempted: daemonStop.effectAttempted,
+                processFailure: daemonStop.processFailure,
             };
         }
         if (daemonStop.reason === 'not_found') {
@@ -515,6 +530,9 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
             failedAt: 'session_rpc',
             reason: 'failed',
             message: `Session stop incomplete: ${strictKillResult.reason}`,
+            failureCause: strictKillResult.failureCause,
+            effectAttempted: strictKillResult.effectAttempted,
+            processFailure: strictKillResult.processFailure,
         };
     }
     const releasedAcknowledgement = readReleasedRunnerStopAcknowledgement(killResult);
@@ -558,6 +576,9 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
                 failedAt: 'daemon_machine_rpc',
                 reason: 'failed',
                 message: daemonFallback.message,
+                failureCause: daemonFallback.failureCause,
+                effectAttempted: daemonFallback.effectAttempted,
+                processFailure: daemonFallback.processFailure,
             };
         }
         return {

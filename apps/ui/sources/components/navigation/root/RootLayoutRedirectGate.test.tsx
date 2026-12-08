@@ -65,6 +65,10 @@ const runtimeFetchSpy = vi.hoisted(() => vi.fn(async () => new Response('', { st
 vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/system/runtimeFetch')>(),
     runtimeFetch: runtimeFetchSpy,
+    runtimeFetchManualResponse: (input: unknown, init: unknown, onIssued?: () => void) => {
+        onIssued?.();
+        return runtimeFetchSpy(input, init);
+    },
 }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -95,6 +99,25 @@ function NavProbe({ counter }: { counter: Counter }): null {
 }
 
 describe('RootLayoutRedirectGate', () => {
+    it('mounts the exact Source setup landing on a signed-out device', async () => {
+        authState.isAuthenticated = false;
+        setNav('/projects/setup', ['(app)', 'projects', 'setup']);
+        const screen = await renderGateScreen(<RootLayoutRedirectGate><div data-testid="source-setup" /></RootLayoutRedirectGate>);
+        try {
+            expect(screen.findAll(node => node.props['data-testid'] === 'source-setup')).toHaveLength(1);
+            expect(screen.findAllByType('Redirect' as never)).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('mounts the signed-in Artifact landing while signed out so the route can retain its transient fragment', async () => {
+        authState.isAuthenticated = false;
+        setNav('/share/artifact/invite', ['(app)', 'share', 'artifact', '[lookupId]']);
+        const screen = await renderGateScreen(<RootLayoutRedirectGate><div data-testid="signed-artifact-landing" /></RootLayoutRedirectGate>);
+        try {
+            expect(screen.findAll(node => node.props['data-testid'] === 'signed-artifact-landing')).toHaveLength(1);
+            expect(screen.findAllByType('Redirect' as never)).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
     let locks: ReturnType<typeof installWebLockManagerMock>;
     beforeEach(() => {
         dispatchRedirects = false;
@@ -109,6 +132,30 @@ describe('RootLayoutRedirectGate', () => {
     });
 
     afterEach(() => { locks.restore(); });
+
+    it('lets the signed-out desktop opening presenter mount without redirecting to welcome', async () => {
+        authState.isAuthenticated = false;
+        setNav('/desktop/opening', ['(app)', 'desktop', 'opening']);
+        const screen = await renderGateScreen(<RootLayoutRedirectGate><div data-testid="opening-presenter" /></RootLayoutRedirectGate>);
+        try {
+            expect(screen.findAll(node => node.props['data-testid'] === 'opening-presenter')).toHaveLength(1);
+            expect(screen.findAllByType('Redirect' as never)).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
+    it('preserves the explicit Home when redirecting a protected route to sign-in', async () => {
+        authState.isAuthenticated = false;
+        setNav('/settings', ['settings']);
+        const serverUrl = 'https://selected-entry.example.test';
+        vi.stubGlobal('window', { location: { href: `https://app.example.test/settings?server=${encodeURIComponent(serverUrl)}` } });
+        const screen = await renderGateScreen(<RootLayoutRedirectGate><></></RootLayoutRedirectGate>);
+        try {
+            const redirect = new URL(screen.findByType('Redirect').props.href, 'https://app.example.test');
+            expect(redirect.pathname).toBe('/');
+            expect(redirect.searchParams.get('server')).toBe(serverUrl);
+        }
+        finally { await screen.unmount(); }
+    });
 
     it('settles a signed-out first machine deep link through the registered Home navigator without mounting protected content', async () => {
         authState.isAuthenticated = false;
@@ -212,16 +259,73 @@ describe('RootLayoutRedirectGate', () => {
 
         try {
             expect(screen.findAllByType('Redirect' as never).length).toBe(1);
-            expect(screen.findAllByType('Redirect' as never)[0]?.props.href).toBe('/');
+            expect(new URL(screen.findByType('Redirect').props.href, 'https://app.example.test').pathname).toBe('/');
             expect(shell.n).toBe(0);
         } finally {
             await screen.unmount();
         }
     });
 
-    it('renders its children when unauthenticated on a public route', async () => {
+    it('keeps the redirected Home chooser and connection draft mounted after sign-out', async () => {
         authState.isAuthenticated = false;
-        setNav('/', ['index']);
+        setNav('/server', ['(app)', 'server']);
+        const screen = await renderGateScreen(
+            <RootLayoutRedirectGate><div data-testid="home-connection-screen" /></RootLayoutRedirectGate>,
+        );
+        try {
+            for (const [pathname, segments] of [
+                ['/settings/server', ['(app)', 'settings', 'server']],
+                ['/settings/server/add', ['(app)', 'settings', 'server', 'add']],
+                ['/settings/server/saved-home', ['(app)', 'settings', 'server', '[homeId]']],
+            ] as const) {
+                await act(async () => setNav(pathname, [...segments]));
+                expect(screen.findByTestId('home-connection-screen')).not.toBeNull();
+                expect(screen.findAllByType('Redirect' as never)).toHaveLength(0);
+            }
+            await act(async () => setNav('/settings/account', ['(app)', 'settings', 'account']));
+            expect(screen.findByTestId('home-connection-screen')).toBeNull();
+            expect(screen.findAllByType('Redirect' as never)).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        ['index'],
+        ['setup'],
+        ['setup', 'index'],
+        ['setup', 'wizard'],
+        ['server'],
+        ['settings', 'server'],
+        ['settings', 'server', 'add'],
+        ['settings', 'server', '[homeId]'],
+        ['settings', 'server', 'device'],
+        ['settings', 'server', 'groups', 'new'],
+        ['settings', 'server', 'groups', '[groupId]'],
+        ['terminal'],
+        ['terminal', 'connect'],
+        ['account'],
+        ['restore'],
+        ['restore', 'lost-access'],
+        ['restore', 'manual'],
+        ['restore', 'show-qr'],
+        ['oauth', '[provider]'],
+        ['oauth', 'connected-account', 'callback'],
+        ['oauth', 'mcp', 'callback'],
+        ['homes', 'sign-in'],
+        ['join', '[token]'],
+        ['teams', '[teamId]', 'sign-in'],
+        ['auth', 'email', 'verify', '[token]'],
+        ['auth', 'password', 'reset', '[token]'],
+        ['auth', 'password', 'recover'],
+        ['share', '[token]'],
+        ['preview-link', '[exposureId]'],
+        ['desktop', 'activity-overlay'],
+        ['desktop', 'capture'],
+        ['desktop', 'capture-selection'],
+    ].map(segments => ({ segments, pathname: segments[0] === 'index' ? '/' : `/${segments.join('/')}` })))('mounts a signed-out public route ($pathname)', async ({ pathname, segments }) => {
+        authState.isAuthenticated = false;
+        setNav(pathname, ['(app)', ...segments]);
 
         const shell: Counter = { n: 0 };
         const screen = await renderGateScreen(

@@ -57,7 +57,6 @@ export function usePublicProfileUsageContext(period: UsagePeriod): Readonly<{
     return {
       context: usageWidgetSurfaceContext(
         readUsageWidgetPageContext(readUsageWidgetPageScope(query)),
-        period,
       ),
       clauses: readUsageWidgetQueryOverrides(query),
     };
@@ -106,6 +105,7 @@ export function PublicProfileWidgetArea(
           onSelect={bar.onSelect}
           onCreate={bar.onCreate}
           actions={bar.actions}
+          readFailure={bar.readFailure}
           labels={LAYOUT_LABELS}
           heading="section"
           testID="public-profile-area-layouts"

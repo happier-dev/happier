@@ -1,13 +1,7 @@
-import { getPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
+import { createContext } from 'react';
 
-export function setOnboardingWizardPreAuthResumeIntent(relayUrl: string | null): void {
-    if (getPendingSetupIntent()?.branch === 'askHappier') return;
-    setPendingSetupIntent({
-        branch: 'thisComputer',
-        phase: 'pre_auth',
-        relayUrl,
-    });
-}
+import { resolveWebServerEntrySignInRoute } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
+import { getPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 
 export function setOnboardingWizardAwaitingAuthResumeIntent(relayUrl: string | null): void {
     if (getPendingSetupIntent()?.branch === 'askHappier') return;
@@ -18,6 +12,15 @@ export function setOnboardingWizardAwaitingAuthResumeIntent(relayUrl: string | n
     });
 }
 
-export function resolveWizardAuthReturnToRoute(): '/' {
-    return '/';
+// The root redirect owns the admitted entry. The wizard forwards that same
+// navigation through its existing auth handoffs, including external methods.
+export const WizardAuthReturnRouteContext = createContext<Readonly<{
+    returnTo: string;
+    abandon: () => void;
+}> | null>(null);
+
+export function resolveWizardAuthReturnToRoute(entry?: null): ReturnType<typeof resolveWebServerEntrySignInRoute>;
+export function resolveWizardAuthReturnToRoute(entry: string | null | undefined): string;
+export function resolveWizardAuthReturnToRoute(entry?: string | null): string {
+    return entry ?? resolveWebServerEntrySignInRoute();
 }

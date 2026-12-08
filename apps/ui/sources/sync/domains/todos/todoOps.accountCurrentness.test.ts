@@ -24,6 +24,7 @@ describe('Todo reads through Account currentness', () => {
             configureSocket: socket => { configureConnectedServerSocketBoundary(socket); connectedSocket = socket; },
             request: async input => {
                 const path = new URL(String(input)).pathname;
+                if (path === '/v1/tasks' || path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
                 if (path === '/v1/account/encryption/currentness') {
                     currentnessReads += 1;
                     return refuseCurrentness ? Response.json({ error: 'forbidden' }, { status: 403 })
@@ -39,7 +40,7 @@ describe('Todo reads through Account currentness', () => {
                 if (path === '/v1/machines' || path === '/v1/artifacts') return Response.json([]);
                 if (path === '/v1/friends') return Response.json({ friends: [] });
                 if (path === '/v1/kv') { todoReads += 1; return Response.json({ items: [] }); }
-                if (path.startsWith('/v1/kv/')) { todoReads += 1; return new Response(null, { status: 404 }); }
+                if (path === '/v1/kv/bulk') { todoReads += 1; return Response.json({ values: [] }); }
                 if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
                 if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
                 return null;
@@ -112,6 +113,7 @@ describe('Todo reads through Account currentness', () => {
             accountId: 'todo-account',
             request: async (input, init) => {
                 const path = new URL(String(input)).pathname;
+                if (path === '/v1/tasks' || path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
                 if (path === '/v1/account/encryption/currentness') {
                     if (currentnessUnavailable) {
                         todoRequests.push({ path, method: init?.method ?? 'GET' });

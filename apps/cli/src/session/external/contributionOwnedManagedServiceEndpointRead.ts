@@ -11,7 +11,7 @@ import type {
 
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
 
-import type { AgentExternalSessionsManagedEndpointReadHost } from './agentExternalSessionsInvocation';
+import type { AgentExternalSessionsManagedEndpointReadHost, AgentLocalHistoryManagedEndpointDeleteHost } from './agentExternalSessionsInvocation';
 
 /**
  * Serves an Agent External Sessions managed endpoint from a managed service the
@@ -50,10 +50,48 @@ export type ContributionOwnedManagedServiceEndpointReadIdentity = Readonly<{
  */
 export type ContributionOwnedManagedServiceEndpointReadHosts = Readonly<{
     demand: AgentExternalSessionsManagedEndpointReadHost;
+    deleteSession: AgentLocalHistoryManagedEndpointDeleteHost;
     attachedOnly: (
         input: Parameters<AgentExternalSessionsManagedEndpointReadHost>[0],
     ) => Promise<AgentExternalSessionsManagedEndpointRead | null>;
 }>;
+
+/**
+ * Registry-lifetime memo of the endpoint hosts above, keyed by the exact
+ * contribution object and its Agent/occurrence identity.
+ *
+ * An Agent runtime registry rebuilds every Agent lease whenever lazy activation
+ * changes its facts. The host's acquisition identity decides the managed
+ * server's lifetime, so a host per lease build spawned a fresh server for an
+ * unchanged occurrence on every rebuild and left the earlier one running. The
+ * contribution object is produced once per occurrence activation, so it is
+ * stable across rebuilds and collectable once its occurrence is gone.
+ */
+export type ContributionOwnedManagedServiceEndpointReadHostCache = WeakMap<
+    AgentExternalSessionsContribution,
+    Map<string, ContributionOwnedManagedServiceEndpointReadHosts | null>
+>;
+
+export function createContributionOwnedManagedServiceEndpointReadHostCache(): ContributionOwnedManagedServiceEndpointReadHostCache {
+    return new WeakMap();
+}
+
+export function resolveContributionOwnedManagedServiceEndpointReadHost(
+    cache: ContributionOwnedManagedServiceEndpointReadHostCache | undefined,
+    params: Parameters<typeof createContributionOwnedManagedServiceEndpointReadHost>[0],
+): ContributionOwnedManagedServiceEndpointReadHosts | null {
+    if (!cache) return createContributionOwnedManagedServiceEndpointReadHost(params);
+    const key = [params.identity.pluginId, params.identity.agentId, params.identity.occurrenceId].join('\u0000');
+    let byIdentity = cache.get(params.contribution);
+    if (!byIdentity) {
+        byIdentity = new Map();
+        cache.set(params.contribution, byIdentity);
+    }
+    if (byIdentity.has(key)) return byIdentity.get(key)!;
+    const hosts = createContributionOwnedManagedServiceEndpointReadHost(params);
+    byIdentity.set(key, hosts);
+    return hosts;
+}
 
 /**
  * Returns `null` when the contribution declares no managed endpoint service, so
@@ -141,9 +179,10 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
         });
     };
 
-    const read = async (
+    const bind = async (
         input: Parameters<AgentExternalSessionsManagedEndpointReadHost>[0],
         admit: 'ownedOrAttached' | 'attachedOnly',
+        method: 'GET' | 'DELETE',
     ): Promise<AgentExternalSessionsManagedEndpointRead | null> => {
         if (!params.isOccurrenceActive() || params.retirementSignal.aborted) {
             throw new Error(
@@ -156,9 +195,9 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
         return Object.freeze(async (request) => {
             const response = await handle.request({
                 pathAndQuery: request.pathAndQuery,
-                method: 'GET',
+                method,
                 ...(request.headers ? { headers: request.headers } : {}),
-                timeoutMs: MANAGED_ENDPOINT_READ_TIMEOUT_MS,
+                ...(method === 'GET' && { timeoutMs: MANAGED_ENDPOINT_READ_TIMEOUT_MS }),
                 signal: input.signal,
             });
             return Object.freeze({
@@ -171,16 +210,14 @@ export function createContributionOwnedManagedServiceEndpointReadHost(params: Re
         });
     };
 
+    const demand = async (input: Parameters<AgentExternalSessionsManagedEndpointReadHost>[0], method: 'GET' | 'DELETE') => {
+        const callback = await bind(input, 'ownedOrAttached', method);
+        if (!callback) throw new Error('Agent External Sessions contribution declares no managed endpoint service for this source');
+        return callback;
+    };
     return Object.freeze({
-        async demand(input) {
-            const reader = await read(input, 'ownedOrAttached');
-            if (!reader) {
-                throw new Error(
-                    'Agent External Sessions contribution declares no managed endpoint service for this source',
-                );
-            }
-            return reader;
-        },
-        attachedOnly: (input) => read(input, 'attachedOnly'),
+        demand: (input) => demand(input, 'GET'),
+        deleteSession: (input) => demand(input, 'DELETE'),
+        attachedOnly: (input) => bind(input, 'attachedOnly', 'GET'),
     });
 }

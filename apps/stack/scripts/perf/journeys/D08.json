@@ -1,0 +1,10 @@
+{
+  "id": "D08",
+  "intent": "Open the selected Deployment-linked notice after fault injection. Bind the exact Inbox detail route and the English accessible name of the configured Investigate action. Verify that the investigation draft is seeded for that notice.",
+  "steps": [
+    { "op": "open", "path": "REPLACE_WITH_OWNED_NOTICE_PATH" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"inbox.notice.health.environment\"]"] },
+    { "op": "browser", "args": ["find", "role", "button", "click", "--name", "REPLACE_WITH_INVESTIGATION_ACTION", "--exact"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"new-session-composer-band\"]"] }
+  ]
+}

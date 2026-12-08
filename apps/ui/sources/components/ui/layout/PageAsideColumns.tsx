@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { HAPPIER_COLUMN_MIN_WIDTH_PX, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import type { PageAsideColumnsProps } from '@happier-dev/plugin-ui/components';
 
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
+import { usePageListInsets } from '@/components/ui/lists/listPresentation';
 
 /**
  * The aside's sheet (lab `m-config` receipt, lab A2 live preview): one width for every page aside.
@@ -24,14 +26,11 @@ const PAGE_ASIDE_COLUMN_WIDTH_PX = PAGE_ASIDE_SHEET_WIDTH_PX + 2 * HAPPIER_PAGE_
  * only mirrors what the sections can show themselves: pass `children` as a function to learn which
  * layout is in effect.
  */
-export const PageAsideColumns = React.memo(function PageAsideColumns(props: Readonly<{
-    children: React.ReactNode | ((layout: Readonly<{ sideBySide: boolean }>) => React.ReactNode);
-    aside: React.ReactNode | null;
-    compact: boolean;
-    closing?: React.ReactNode;
-    compactAside?: 'first' | 'last' | 'none';
-}>) {
+export const PageAsideColumns = React.memo(function PageAsideColumns(props: Omit<PageAsideColumnsProps, 'fallback'>) {
     const columnWidth = useLayoutMaxWidthStyle();
+    // On a page each column's sheets carry their own inset, which is the gutter between them. A contained
+    // surface (a card modal's body) drops that inset, so the columns keep the same gutter here instead.
+    const contained = usePageListInsets() === 'contained';
     // Split panes are wide enough by construction, so the first paint is already final there.
     const [wide, setWide] = React.useState(!props.compact);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -41,28 +40,25 @@ export const PageAsideColumns = React.memo(function PageAsideColumns(props: Read
         setWide((current) => (current === next ? current : next));
     }, []);
     const oneColumnAside = props.compactAside === 'none' ? null : props.aside;
-    const sideBySide = wide && !props.compact && props.aside !== null;
+    const measureColumns = !props.compact && Boolean(props.aside);
+    const sideBySide = measureColumns && wide;
     const children = typeof props.children === 'function' ? props.children({ sideBySide }) : props.children;
-    if (props.compact || !props.aside) {
-        return (
-            <>
-                {props.compactAside === 'first' ? oneColumnAside : null}
-                {children}
-                {props.compactAside === 'first' ? null : oneColumnAside}
-                {props.closing}
-            </>
-        );
-    }
+    const asideFirst = !measureColumns && props.compactAside === 'first';
+    const aside = sideBySide || oneColumnAside ? (
+        <View key="aside" style={sideBySide ? styles.aside : undefined}>{props.aside}</View>
+    ) : null;
+    // Keep the same parents through responsive changes and receipt arrival. Keyed sibling slots can
+    // change their reading order without resetting a field or an open control in either column. The
+    // closing row keeps its own last slot too: side by side, the row wraps it onto a line of its own
+    // that leaves the aside's column free, so it stays under the sections without changing parent.
     return (
-        <View onLayout={onLayout} style={wide ? [styles.row, columnWidth] : undefined}>
-            <View style={wide ? styles.main : undefined}>
+        <View onLayout={measureColumns ? onLayout : undefined} style={sideBySide ? [styles.row, columnWidth, contained ? styles.containedGutter : null] : undefined}>
+            {asideFirst ? aside : null}
+            <View key="main" style={sideBySide ? styles.main : undefined}>
                 {children}
-                {wide ? props.closing : null}
             </View>
-            {wide || oneColumnAside ? (
-                <View style={wide ? styles.aside : undefined}>{props.aside}</View>
-            ) : null}
-            {wide ? null : props.closing}
+            {asideFirst ? null : aside}
+            {props.closing ? <View key="closing" style={sideBySide ? styles.closing : undefined}>{props.closing}</View> : null}
         </View>
     );
 });
@@ -76,6 +72,7 @@ const stickyAside: ViewStyle = Platform.OS === 'web'
 const styles = {
     row: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'flex-start',
         width: '100%',
         alignSelf: 'center',
@@ -83,6 +80,15 @@ const styles = {
     main: {
         flex: 1,
         minWidth: 0,
+    },
+    // A line of its own under the sections: the full row, less the aside's column.
+    closing: {
+        width: '100%',
+        paddingRight: PAGE_ASIDE_COLUMN_WIDTH_PX,
+    },
+    // Both sheets' insets, the gutter a page shows between its columns.
+    containedGutter: {
+        columnGap: 2 * HAPPIER_PAGE_METRICS.sheetInsetPx,
     },
     aside: {
         width: PAGE_ASIDE_COLUMN_WIDTH_PX,

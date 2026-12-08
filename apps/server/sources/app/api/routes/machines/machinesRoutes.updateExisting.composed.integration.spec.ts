@@ -33,7 +33,7 @@ describe("machinesRoutes canonical repeated registration (SQLite)", () => {
         const account = await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } });
         const winningKey = randomBytes(32);
         const proposedKey = randomBytes(32);
-        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: recipient.publicKey, randomBytes });
+        const seal = (key: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: recipient.publicKey, randomBytes });
         const encode = (value: unknown, key: Uint8Array) => Buffer.from(encryptWithDataKey(value, key)).toString("base64");
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id,
@@ -66,7 +66,7 @@ describe("machinesRoutes canonical repeated registration (SQLite)", () => {
     it("projects the persistent Machine envelope and custodian mode to authenticated SDK bootstrap", async () => {
         const binding = createSignedAccountContentBinding();
         const account = await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } });
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes });
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: randomBytes(32), recipientPublicKey: binding.contentPublicKey, randomBytes });
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, metadata: "opaque", dataEncryptionKey: envelope,
         } });
@@ -91,7 +91,7 @@ describe("machinesRoutes canonical repeated registration (SQLite)", () => {
                 id,
                 metadata: Buffer.from(encryptWithDataKey({ host: label }, key)).toString("base64"),
                 daemonState: Buffer.from(encryptWithDataKey({ status: label }, key)).toString("base64"),
-                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: recipient.publicKey, randomBytes })).toString("base64"),
+                dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: recipient.publicKey, randomBytes })).toString("base64"),
                 contentPublicKey: Buffer.from(recipient.publicKey).toString("base64"),
             };
         });

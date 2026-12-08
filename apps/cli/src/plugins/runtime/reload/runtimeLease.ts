@@ -27,6 +27,7 @@ export function createEphemeralPluginRuntimeRegistryLease(
 type AuthoritativeControllerParams = Readonly<{
     happyHomeDir?: string;
     controller?: PluginReloadController;
+    signal?: AbortSignal;
 }>;
 
 function resolveAuthoritativeController(params?: AuthoritativeControllerParams): PluginReloadController | null {
@@ -50,19 +51,33 @@ export function readAuthoritativePluginSlotOccurrence(
     return resolveAuthoritativeController(params)?.readPluginSlot?.(pluginId)?.current ?? null;
 }
 
+export class PluginDaemonRuntimeUnavailableError extends Error {
+    readonly code = 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE';
+
+    constructor() {
+        super('The daemon-applied plugin runtime is unavailable. Check the Machine daemon log for the cause.');
+        this.name = 'PluginDaemonRuntimeUnavailableError';
+    }
+}
+
 export async function acquireAuthoritativePluginRuntimeRegistryLease(
     params?: AuthoritativeControllerParams,
 ): Promise<PluginRuntimeRegistryLease> {
-    const lease = resolveAuthoritativeController(params)?.tryAcquireRuntimeRegistry() ?? null;
-    if (lease) {
-        return lease;
-    }
+    const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease(params);
+    if (lease) return lease;
 
-    const error = new Error(
-        'The canonical daemon-applied plugin runtime is unavailable in this process',
-    ) as Error & { code: string };
-    error.code = 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE';
-    throw error;
+    throw new PluginDaemonRuntimeUnavailableError();
+}
+
+/** Executable demand joins daemon restoration; advisory reads never wait on it. */
+export async function acquireExecutableAuthoritativePluginRuntimeRegistryLease(
+    params?: AuthoritativeControllerParams,
+): Promise<PluginRuntimeRegistryLease> {
+    const lease = await resolveAuthoritativeController(params)?.acquireExecutableRuntimeRegistry(
+        params?.signal, { recoverAccountCensus: true },
+    );
+    if (lease) return lease;
+    throw new PluginDaemonRuntimeUnavailableError();
 }
 
 export function tryAcquireAuthoritativePluginRuntimeRegistryLease(

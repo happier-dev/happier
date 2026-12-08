@@ -1,14 +1,33 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
-import { ConnectedAccountServiceConfigurationCatalogV1Schema } from '../account/settings/connectedAccountServiceConfigurationsV1.js';
+import { CONNECTED_ACCOUNT_SERVICE_CONFIGURATIONS_SETTINGS_KEY, ConnectedAccountServiceConfigurationCatalogV1Schema } from '../account/settings/connectedAccountServiceConfigurationsV1.js';
 import { QualifiedConnectedAccountPurposeBindingsV1RecordSchema } from './connectedAccountPurposeBindings.js';
 import { AccountSettingsStoredContentEnvelopeWriteSchema } from '../account/settings/accountSettingsStoredContentEnvelope.js';
 import { AccountRemoteAlertPolicyV1Schema } from '../account/settings/accountRemoteAlertPolicySchema.js';
 
+export const ConnectedAccountCatalogUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
+  'account-not-found', 'account-inconsistent', 'account-mode-mismatch',
+  'encryption-material-unavailable', 'invalid-stored-content', 'invalid-reference', 'unauthorized', 'forbidden', 'unsupported',
+  'unreachable', 'database_transaction_conflict_exhausted', 'scope-retired', 'cancelled', 'source-version-conflict', 'authority-not-confirmed',
+]));
+export type ConnectedAccountCatalogUnavailableReasonV1 = z.infer<typeof ConnectedAccountCatalogUnavailableReasonV1Schema>;
+
 export const ConnectedAccountCatalogKeyV1Schema = lazyZodSchema(() => z.enum(['configurations', 'purposes']));
 export type ConnectedAccountCatalogKeyV1 = z.infer<typeof ConnectedAccountCatalogKeyV1Schema>;
+export const CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1 = {
+  configurations: CONNECTED_ACCOUNT_SERVICE_CONFIGURATIONS_SETTINGS_KEY,
+  purposes: 'connectedAccountPurposeBindingsV1',
+} as const;
+export const CONNECTED_ACCOUNT_CATALOG_TRANSFERRED_ROOTS_V1 = {
+  configurations: [CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1.configurations],
+  purposes: [
+    CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1.purposes,
+    'connectedServicesDefaultAuthByAgentIdV1',
+    'connectedServicesAdditionalDefaultAuthByAgentIdV1',
+  ],
+} as const;
 export const ConnectedConfigurationCatalogV1Schema = ConnectedAccountServiceConfigurationCatalogV1Schema;
 export const ConnectedPurposeCatalogV1Schema = QualifiedConnectedAccountPurposeBindingsV1RecordSchema;
 export type ConnectedConfigurationCatalogV1 = z.infer<typeof ConnectedConfigurationCatalogV1Schema>;

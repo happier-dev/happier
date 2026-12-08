@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -36,6 +37,22 @@ const styles = StyleSheet.create((theme) => ({
     edgeStatusText: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+    },
+    // A windowed list's count and its more link, one bar under the rows (deploy-flow-final f-b3 `.more5`).
+    countBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: theme.space.s12,
+        paddingVertical: theme.space.s10,
+        paddingHorizontal: theme.space.s14,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.border.divider,
+    },
+    countText: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
     },
     error: {
         paddingTop: theme.space.s8,
@@ -127,13 +144,29 @@ export function SelectionListPaginationFooter(props: Readonly<{
                         <Text style={styles.edgeStatusText}>{props.pagination.moreNotice}</Text>
                     </View>
                 ) : null}
-                <Item
-                    testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'pagination', 'more')}
-                    title={props.pagination.moreLabel}
-                    onPress={props.pagination.onEndReached}
-                    accessibilityLabel={props.pagination.moreLabel}
-                    {...(identityProps ?? {})}
-                />
+                {props.pagination.countLabel ? (
+                    <View
+                        testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'pagination', 'bar')}
+                        style={styles.countBar}
+                        {...(identityProps ?? {})}
+                    >
+                        <Text style={styles.countText} numberOfLines={1}>{props.pagination.countLabel}</Text>
+                        <TextLinkButton
+                            testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'pagination', 'more-link')}
+                            tone="strong"
+                            label={props.pagination.moreLabel}
+                            onPress={props.pagination.onEndReached}
+                        />
+                    </View>
+                ) : (
+                    <Item
+                        testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'pagination', 'more')}
+                        title={props.pagination.moreLabel}
+                        onPress={props.pagination.onEndReached}
+                        accessibilityLabel={props.pagination.moreLabel}
+                        {...(identityProps ?? {})}
+                    />
+                )}
             </>,
         );
     }

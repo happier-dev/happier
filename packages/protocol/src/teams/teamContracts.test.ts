@@ -109,6 +109,12 @@ describe('Team policy contract', () => {
     }).success).toBe(false);
   });
 
+  it('admits Review creation policy independently of Session policy', () => {
+    const patch = { v: 1, teamId: 't1', reviewCreationPolicy: 'team_required' };
+    expect(TeamPolicySetInputV1Schema.parse(patch)).toEqual(patch);
+    expect(TeamPolicySetInputV1Schema.safeParse({ ...patch, reviewCreationPolicy: 'anything' }).success).toBe(false);
+  });
+
   it('treats an omitted policy field as unchanged and rejects an empty patch', () => {
     expect(TeamPolicySetInputV1Schema.parse({ v: 1, teamId: 't1', externalSharingPolicy: 'disabled' })).toEqual({
       v: 1,
@@ -117,6 +123,17 @@ describe('Team policy contract', () => {
     });
     // A patch that changes nothing is a client bug, not a silent no-op write.
     expect(TeamPolicySetInputV1Schema.safeParse({ v: 1, teamId: 't1' }).success).toBe(false);
+  });
+
+  it('admits managed defaults through the policy patch and keeps a Group patch scoped to one identity', () => {
+    const managedDefaults = { team: {}, groups: { g1: {} } };
+    expect(TeamPolicySetInputV1Schema.parse({ v: 1, teamId: 't1', managedDefaults }))
+      .toEqual({ v: 1, teamId: 't1', managedDefaults });
+    const managedGroupDefaults = { teamGroupId: 'g1', defaults: null };
+    expect(TeamPolicySetInputV1Schema.parse({ v: 1, teamId: 't1', managedGroupDefaults }))
+      .toEqual({ v: 1, teamId: 't1', managedGroupDefaults });
+    expect(TeamPolicySetInputV1Schema.safeParse({ v: 1, teamId: 't1', managedDefaults, managedGroupDefaults }).success).toBe(false);
+    expect(TeamPolicySetInputV1Schema.safeParse({ v: 1, teamId: 't1', managedGroupDefaults: { defaults: {} } }).success).toBe(false);
   });
 
   it('accepts the canonical nullable Team authentication policy and rejects invalid narrowing', () => {
@@ -202,6 +219,23 @@ describe('Team summary projection', () => {
 
   it('round-trips and rejects undeclared fields', () => {
     expect(TeamSummaryV1Schema.parse(summary)).toEqual(summary);
+    for (const authenticationQualification of [
+      { ok: true },
+      { ok: false, error: 'team_authentication_required' },
+      { ok: false, error: 'team_authentication_unavailable' },
+    ]) {
+      expect(TeamSummaryV1Schema.parse({ ...summary, authenticationQualification }).authenticationQualification)
+        .toEqual(authenticationQualification);
+    }
+    expect(TeamSummaryV1Schema.safeParse({
+      ...summary, authenticationQualification: { ok: false, error: 'team_not_found' },
+    }).success).toBe(false);
+    expect(TeamSummaryV1Schema.parse({ ...summary, viewerJoinedAt: 1700000000000 }))
+      .toMatchObject({ viewerJoinedAt: 1700000000000 });
+    expect(TeamSummaryV1Schema.parse({ ...summary, viewerJoinedAt: null }))
+      .toMatchObject({ viewerJoinedAt: null });
+    const setupHints = { viewerJoinedAt: 1700000000000, hasSetup: true };
+    expect(TeamSummaryV1Schema.parse({ ...summary, ...setupHints })).toEqual({ ...summary, ...setupHints });
     expect(TeamSummaryV1Schema.safeParse({ ...summary, memberCount: 12 }).success).toBe(false);
     const directoryMembership = { providerDisplayName: 'Okta via WorkOS', state: 'healthy' };
     expect(TeamSummaryV1Schema.parse({ ...summary, directoryMembership }).directoryMembership).toEqual(directoryMembership);
@@ -416,11 +450,15 @@ describe('Team error contract', () => {
     expect(teamErrorHttpStatusV1('invalid_team_cursor')).toBe(400);
     expect(teamErrorHttpStatusV1('invalid_team_authentication_policy')).toBe(400);
     expect(teamErrorHttpStatusV1('team_forbidden')).toBe(403);
+    expect(teamErrorHttpStatusV1('team_seat_required')).toBe(403);
     expect(teamErrorHttpStatusV1('team_authentication_required')).toBe(403);
     expect(teamErrorHttpStatusV1('team_authentication_unavailable')).toBe(503);
     expect(teamErrorHttpStatusV1('team_not_found')).toBe(404);
     expect(teamErrorHttpStatusV1('teams_unavailable')).toBe(404);
     expect(teamErrorHttpStatusV1('team_archived')).toBe(409);
+    expect(teamErrorHttpStatusV1('team_seats_required')).toBe(409);
+    expect(teamErrorHttpStatusV1('team_seat_request_conflict')).toBe(409);
+    expect(teamErrorHttpStatusV1('team_seat_admission_unavailable')).toBe(409);
     expect(teamErrorHttpStatusV1('team_authentication_policy_conflict')).toBe(409);
     expect(TeamErrorCodeV1Schema.safeParse('provider_test_required').success).toBe(false);
     expect(teamErrorHttpStatusV1('team_authentication_policy_unavailable')).toBe(409);
@@ -441,6 +479,11 @@ describe('Team error contract', () => {
   });
 
   it('rejects an unknown code in the shared error body', () => {
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_required' }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_request_conflict' }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_admission_unavailable' }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seats_required', details: { current: 3, free: 3 } }).success).toBe(true);
+    expect(TeamErrorV1Schema.safeParse({ error: 'team_seat_required', details: { current: 3, free: 3 } }).success).toBe(false);
     expect(TeamErrorV1Schema.safeParse({ error: 'team_forbidden' }).success).toBe(true);
     expect(TeamErrorV1Schema.safeParse({
       error: 'team_authentication_policy_unavailable',

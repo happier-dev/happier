@@ -1,8 +1,7 @@
-import { copyFile, lstat, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { copyFile, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { openSqliteDatabaseSync, type SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, openSqliteDatabaseSync, type SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { DevinSourceError } from './source.js';
 
 // Characterized native ledger, Devin 3000.6.7 / schema 16. Provenance is
@@ -31,7 +30,7 @@ function validateSchema(db: SqliteDatabaseSync) {
  * No immutable URI or existence-selected vendor open is permitted. */
 export async function withDevinDatabase<T>(path: string, signal: AbortSignal, read: (db: SqliteDatabaseSync, walPresent: boolean) => T | Promise<T>): Promise<T> {
   signal.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), 'happier-devin-read-'));
+  const directory = await createHappierTempDir({ purpose: 'happier-devin-read' });
   let db: SqliteDatabaseSync | undefined;
   try {
     const info = await lstat(path);
@@ -62,6 +61,6 @@ export async function withDevinDatabase<T>(path: string, signal: AbortSignal, re
     if (error instanceof DevinSourceError) throw error;
     throw new DevinSourceError('unavailable', 'Devin native database is unavailable or its byte copy could not be read.');
   } finally {
-    try { db?.close(); } finally { await rm(directory, { recursive: true, force: true }); }
+    try { db?.close(); } finally { await removeHappierTempDirAsync(directory); }
   }
 }

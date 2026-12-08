@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 
 import * as ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
@@ -38,30 +38,34 @@ type PositiveConsumerKind = 'plugin-surface' | 'external-author-reference';
  * self-consistent sources at the same time.
  */
 const APPROVED_CATALOG_VOCABULARY = [
-  'Screen', 'Stack', 'Row', 'ScrollArea',
+  'Screen', 'Stack', 'Row', 'ScrollArea', 'ContentInset',
   'Surface', 'Card',
   'Text', 'Heading', 'Label',
   'Icon', 'Image', 'StoredImage', 'BrandMark', 'QRCode',
-  'Divider', 'Badge', 'Metadata', 'Link',
-  'Markdown', 'CodeBlock', 'SceneArt',
-  'Spinner', 'Status', 'ReviewSeverity',
-  'ApprovalPrompt', 'ApprovalPendingNotice', 'Timeline',
+  'Divider', 'Badge', 'Metadata', 'Link', 'FactStrip',
+  'Markdown', 'CodeBlock', 'ContentPreview', 'SceneArt', 'CodeEditor',
+  'ShareConnectedPeoplePrompt', 'ShareGrantRow', 'ShareHelp', 'ShareLevelControl',
+  'SharePrincipalVisual', 'ShareRowAction', 'ShareSheet',
+  'Spinner', 'Status', 'ReviewSeverity', 'HappierReviewFinding', 'HappierReviewFindingBody', 'HappierReviewSummaryHost', 'ReviewPublicationSummaryPreview', 'ReviewPublicationSheet', 'ReviewPublicationEntry', 'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser',
+  'ApprovalPrompt', 'ApprovalFields', 'ApprovalPendingNotice', 'Timeline', 'LogLine',
   'State', 'LoadingState', 'EmptyState', 'ErrorState',
   'Button', 'IconButton',
-  'Action.Execute', 'Action.Copy', 'Action.OpenExternal', 'Action.OpenSurface', 'Action.Refresh',
+  // Owner ruling 2026-11-07 "Agent actions: one shared flow": one split for every agent action.
+  'AgentActionButton',
+  'Action.Control', 'Action.Execute', 'Action.Copy', 'Action.Failure', 'Action.OpenExternal', 'Action.OpenSurface', 'Action.Refresh',
   'ActionPanel', 'ActionPanel.Section',
   'List', 'List.Section', 'List.Item', 'Item', 'ItemGroup', 'ItemAddRow',
-  'CountedDisclosureItem', 'TechnicalDetailsDisclosure',
+  'CountedDisclosureItem', 'TechnicalDetailsDisclosure', 'WorkflowRunFoldHeader',
   'List.SelectionActionBar', 'ListSelectionActionBar',
   'ListMultiSelectionProvider', 'createListMultiSelectionStore',
-  'Form', 'Field', 'TextField', 'Toggle', 'Select', 'ValidationMessage',
+  'Form', 'Field', 'TextField', 'Toggle', 'Checkbox', 'Select', 'ValidationMessage', 'PropertyList', 'RelationList',
   'Form.Field', 'Form.TextField', 'Form.Toggle', 'Form.Select', 'Form.ValidationMessage', 'Form.Actions',
   'Popover', 'Dropdown', 'Menu', 'SheetMenu', 'ContextMenu',
   'Tabs', 'Tabs.Item',
   'TargetedSurface',
   'Progress', 'Banner',
   'PluginNavigation', 'Tooltip', 'Dialog', 'Sheet', 'Drawer',
-  'Grid', 'Tree', 'Skeleton', 'DiffViewer', 'KeyHint',
+  'Grid', 'Tree', 'Skeleton', 'DiffViewer', 'ChangedFilesReview', 'MarkdownEditor', 'MarkdownEditorModeToggle', 'KeyHint',
   // Plan 70s2: the one widget frame with controlled viewer-local disclosure.
   'WidgetFrame',
   'WidgetPresentationProvider',
@@ -73,6 +77,8 @@ const APPROVED_CATALOG_VOCABULARY = [
   'Step',
   // configuration-surfaces r1 U9 (03b amendment r0.14): visual tiles, one presentation owner.
   'SelectionTiles',
+  // Themes G11: the same static palette drawing in host and plugin pickers.
+  'ThemePalettePreview',
   // configuration-surfaces r1 U9 (03b amendment r0.14): the page header, one presentation owner.
   'PageHeader',
   // RU2 §9.5 (UI-6): the phone-aware dialog title band, one presentation owner.
@@ -80,13 +86,19 @@ const APPROVED_CATALOG_VOCABULARY = [
   // configuration-surfaces pilot (consumed by that plan): measured list+detail and column layouts.
   'ListDetailLayout', 'Columns', 'Column',
   // r0.41 (Triage plan): the generic Collection (table, list, board, grid and their detail containers).
-  'Collection', 'CollectionLoadingRows', 'CollectionToolbar',
+  'Collection', 'CollectionAddMenu', 'CollectionFilterMenu', 'CollectionLoadingRows', 'CollectionToolbar',
   // Embeddable Happier plan 05: a host-mediated live Session (one controller, composable parts).
   'SessionProvider', 'SessionTranscript', 'SessionComposer', 'SessionChat',
   // Pane states and shell columns: existing public adapters over shared presentation owners.
   'FreshnessLine', 'NavigationList', 'NavigationList.Group', 'NavigationList.Row',
-  'DetailsPane', 'DetailsPaneFooter', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
-  'TaskStatusGlyph',
+  'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'DetailsPaneOpenAsPageButton', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
+  'TaskStatusGlyph', 'ProgressRing', 'CheckStatusGlyph', 'AnsiText',
+  'HappierPublicProfile', 'HappierPublicProfileWidget', 'HappierPublicProfileDataProvider',
+  'UsageDailyChart', 'UsageRhythmChart', 'UsagePeriodSummaryBody', 'UsageFootprintBody', 'UsageSourceCoverageBody',
+  'UsageMeterRow', 'OfferedChoices', 'OfferedChoiceFeedbackInput',
+  'UsageBreakdownsBody', 'UsageOutcomesBody', 'UsageRecapBody',
+  'UsageNinetyPlanets', 'UsageStreakThread', 'UsageWeeksSkyline', 'UsageAroundThePeriod', 'UsageDaysOnSurface', 'UsageRingedByStreaks',
+  'UsageAgentMoons', 'UsageMachines', 'UsageProjects', 'UsageAtmosphere',
   'UsageSkyOfDays', 'UsageWeekTide', 'UsageDaylight', 'UsageDayInAgents', 'UsageScore', 'UsageOrbit', 'UsageCrew',
   'UsageAgentRiver', 'UsageShipped', 'UsageConstellation', 'UsagePlanetPortrait', 'UsagePersonalRecords', 'UsageSteeringTide', 'UsageRunLength',
   // Entity drag-and-drop r1: declared sources/targets join the mounted host lifecycle.
@@ -96,19 +108,39 @@ const APPROVED_CATALOG_VOCABULARY = [
   // Widgets platform: declared areas delegate to the incumbent mounted host.
   'WidgetSurface',
   // Public setup and Voice author adapters documented by docs/plugin-platform.md.
-  'SetupSteps', 'SetupBlockTile', 'SetupBlockGrid', 'VoiceMarkArt', 'VoicePresence', 'VoiceMark', 'VoiceStatusLine', 'VoiceTransport', 'StatusCell', 'DictationButton',
+  'SetupSteps', 'SetupBlockTile', 'SetupBlockGrid', 'VoiceMarkArt', 'StatusCell', 'DictationButton',
+  'VoicePresence', 'VoiceMark', 'VoiceStatusLine', 'VoiceTransport', 'VoiceCompactTranscript',
   // Lane 12 Machines: the typed-or-picked local date and time (a provisioner's lease or expiry input).
   'LocalDateTimeField',
   // Lane 12 Projects: the widget-body glance row and the lines-added/removed readout, one owner each.
   'WidgetGlanceRow', 'DiffStat',
+  // Lane 12 Scripts/Session guidance: the inline command chip set inside a localized sentence.
+  'InlineCode',
+  // BADGEPUBLIC (Forge L05A / D-23): the composer instrument strip's status item, one owner for core and authors.
+  'ComposerStatusBadge',
   // C3 DISC-13: the existing Discussion frame shared with external author threads.
   'ThreadMessage',
   'ReplyQuote',
+  // INT-PLUGINREACH: who sent a message, from the host-classified Account label.
+  'AccountByline',
+  // Census reconciliation: exports already public in the author barrel.
+  'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
+  // OB-FIX-PLUGINUI: the spaces strip and needs-you highlight Happier's own lists draw.
+  'CollectionSavedViewsStrip',
+  'CollectionRowNeedsYouHighlight',
   // C2 U4: the answer another session returned to an Ask, shared by core and external authors.
   'ReturnedAnswerQuote',
   'FollowPolicyEditor',
+  // Cloudflare integrations A08 (plan §5.1): one endpoint's public request headers at one layer.
+  'EndpointHeadersEditor',
   // C3/C4 R7: one host-mediated, controlled participant choice/search presentation.
   'ExecutableParticipantPicker',
+  // Providers parity S3 (1115): a secret value's masked/revealed text and its reveal/copy controls, host-rendered.
+  'SecretValueText', 'SecretValueControls',
+  // Providers parity S3a (owner 2026-11-15): the host's saved-secret choice list; the host loads the catalog.
+  'SavedSecretChoiceList',
+  // Automations everywhere D13: public requests to the one resource controller and subject picker.
+  'AutomationsSection', 'AutomationSubjectPicker',
   // C6/C5 (N3 FR1-10): the controlled Memory duplicate choice and the Doc suggested-edit card.
   'MemoryDuplicateChoice', 'DocEditProposal',
   // Capabilities A7 (owner-approved 2026-10-22): the capability row anatomy Happier's Skills/MCP/Agents pages use.
@@ -116,7 +148,28 @@ const APPROVED_CATALOG_VOCABULARY = [
   // Capabilities A7 ruling 2: Where it's on, engine-agnostic (computed state in, the person's choice out as an intent).
   'WhereItsOnControl',
   // Capabilities A7 ruling 1: the Add dialog's body (tabs, catalog list, footer, registry selector); the frame stays the host's.
-  'CapabilityAddBody',
+  'CapabilityAddBody', 'CapabilityAddDetailAction',
+  'CapabilityListingSections',
+  // Public shared adapters already consumed by core, plugins or the maintained author reference.
+  'AvatarStack', 'CollectionConditionTokens', 'CollectionSpaceIcon', 'CollectionTitleButton',
+  'EntityFlatReorderList', 'HorizontalScrollEdgeMask', 'ModalCardFooterActions', 'PageLoadingRows',
+  'PlanChecklistCard', 'RegistryShelf', 'RegistryShelfAddControl', 'RegistrySourcesUnavailable',
+] as const;
+
+// These author-barrel values build or describe presentation models without mounting UI.
+const APPROVED_PRESENTATION_SUPPORT_EXPORTS = [
+  // The one filter's words in the host's locale (polish lab filters:menu): no UI is mounted.
+  'buildCollectionConditionEditorLabels',
+  'SELECTION_LIST_STATUS_VARIANTS',
+  'SHARE_ACCESS_LEVEL_ORDER',
+  'SHARE_DIRECTORY_KINDS',
+  'buildDirectorySelectionSection',
+  'buildShareSheetSelectionStep',
+  'formatHappierReviewFindingLocation',
+  'orderShareAccessLevels',
+  'reviewPublicationFindingTitle',
+  'reviewPublicationPublish',
+  'shareSheetStepId',
 ] as const;
 
 type DeclarativeDisposition = Readonly<{
@@ -230,6 +283,24 @@ type GraduatedFamily = Readonly<{
  */
 const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
   {
+    publicName: 'ContentInset',
+    propTypeName: 'ContentInsetProps',
+    family: 'Layout content inset',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // DetailsPaneBody shares this owner inside the package; a direct app adapter
+    // and deterministic dev mount are not yet present, so do not claim graduation.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/layout/ContentInset.tsx',
+    sharedSymbol: 'HappierContentInset',
+    pluginOwner: { module: 'components/Layout.tsx', symbol: 'ContentInset' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/database-workbench/src/ui/surface/OverviewFacts.tsx' },
+    declarative: { kind: 'not-applicable', reason: 'V2 has no content-inset node; mounted content consumes the enclosing column edge.' },
+  },
+  {
     publicName: 'Screen',
     propTypeName: 'ScreenProps',
     family: 'Layout screen',
@@ -337,6 +408,22 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'node', node: 'status', rendererSymbol: 'HappierStatus' },
   },
   {
+    publicName: 'FactStrip',
+    propTypeName: 'FactStripProps',
+    family: 'Fact strip',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'graduated',
+    publiclyExported: true,
+    sharedModule: 'presentation/data/FactStrip.tsx',
+    sharedSymbol: 'HappierFactStrip',
+    pluginOwner: { module: 'components/FactStrip.tsx', symbol: 'FactStrip' },
+    coreConsumers: ['components/ui/lists/FactStrip.tsx'],
+    devMountSymbols: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/headerFacts.tsx' },
+    declarative: { kind: 'not-applicable', reason: 'Core and plugin detail screens project their own domain facts into the shared strip.' },
+  },
+  {
     publicName: 'ReviewSeverity',
     propTypeName: 'ReviewSeverityProps',
     family: 'Review severity',
@@ -353,6 +440,98 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     deletedCoreDuplicates: [
       { path: 'components/sessions/reviews/findings/reviewFindingPresentation.ts', symbol: 'reviewSeverityTone' },
     ],
+  },
+  {
+    publicName: 'HappierReviewFinding',
+    propTypeName: 'HappierReviewFindingProps',
+    family: 'Review finding disclosure',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ReviewFinding.tsx',
+    sharedSymbol: 'HappierReviewFinding',
+    pluginOwner: { module: 'components/ReviewFinding.tsx', symbol: 'HappierReviewFinding' },
+    coreConsumers: ['components/sessions/reviews/findings/ReviewFindingRow.tsx'],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Findings consume admitted Review data and controlled decisions in mounted product hosts.' },
+  },
+  {
+    publicName: 'HappierReviewFindingBody',
+    propTypeName: 'HappierReviewFindingBodyProps',
+    family: 'Review finding content',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ReviewFinding.tsx',
+    sharedSymbol: 'HappierReviewFindingBody',
+    pluginOwner: { module: 'components/ReviewFinding.tsx', symbol: 'HappierReviewFindingBody' },
+    coreConsumers: ['components/reviews/finding/ReviewFindingBody.tsx'],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Finding evidence, history and conversation are supplied by the admitted mounted Review host.' },
+  },
+  {
+    publicName: 'HappierReviewSummaryHost',
+    propTypeName: 'HappierReviewSummaryHostProps',
+    family: 'Admitted Review summary',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ReviewSummaryHost.tsx',
+    sharedSymbol: 'HappierReviewSummaryHost',
+    pluginOwner: { module: 'components/ReviewSummaryHost.tsx', symbol: 'HappierReviewSummaryHost' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Mounted GitHub and GitLab surfaces consume the admitted native Review finding Resource.' },
+  },
+  {
+    publicName: 'ReviewPublicationSummaryPreview',
+    propTypeName: 'ComponentProps<typeof ReviewPublicationSummaryPreview>',
+    family: 'Review publication preview',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ReviewPublicationSummaryPreview.tsx',
+    sharedSymbol: 'ReviewPublicationSummaryPreview',
+    pluginOwner: { module: 'components/ReviewPublicationSummaryPreview.tsx', symbol: 'ReviewPublicationSummaryPreview' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The public sheet renders this preview internally; no maintained direct public consumer is recorded yet.' },
+  },
+  {
+    publicName: 'ReviewPublicationSheet',
+    propTypeName: 'ReviewPublicationSheetProps',
+    family: 'Review publication sheet',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ReviewPublicationSheet.tsx',
+    sharedSymbol: 'ReviewPublicationSheet',
+    pluginOwner: { module: 'components/ReviewPublicationSheet.tsx', symbol: 'ReviewPublicationSheet' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/detail/reviewPublicationControls.tsx' },
+    declarative: { kind: 'not-applicable', reason: 'The forge publication controls own the selection and the plan the sheet draws.' },
+  },
+  {
+    publicName: 'ReviewPublicationEntry',
+    propTypeName: 'ComponentProps<typeof ReviewPublicationEntry>',
+    family: 'Review publication entry',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ReviewPublicationSheet.tsx',
+    sharedSymbol: 'ReviewPublicationEntry',
+    pluginOwner: { module: 'components/ReviewPublicationSheet.tsx', symbol: 'ReviewPublicationEntry' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/detail/reviewPublicationControls.tsx' },
+    declarative: { kind: 'not-applicable', reason: 'The forge publication controls open their mounted Publish step from this entry.' },
   },
   {
     publicName: 'State',
@@ -466,6 +645,26 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'Declarative actions carry semantic labels; arbitrary icon-only controls are not nodes.' },
   },
   {
+    publicName: 'Action.Control',
+    propTypeName: 'ActionControlProps',
+    family: 'Hosted Action control',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    // This adapter registers with the host-owned Action slot; it draws no parallel button in the author tree.
+    sharedModule: 'components/ActionControl.tsx',
+    sharedSymbol: 'ActionControl',
+    pluginOwner: { module: 'components/ActionControl.tsx', symbol: 'ActionControl' },
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/actions/local/LocalActRunFormView.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The mounted host owns preparation, approval and execution; V2 has no Action control node.' },
+  },
+  {
     publicName: 'Action.Execute',
     propTypeName: 'ActionExecuteProps',
     family: 'Action',
@@ -502,6 +701,21 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     },
     devMountSymbols: ['Action as PluginAction'],
     declarative: { kind: 'node', node: 'action', rendererSymbol: 'renderActionAffordance' },
+  },
+  {
+    publicName: 'Action.Failure',
+    propTypeName: 'ComponentProps<typeof ActionFailure>',
+    family: 'Action failure',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ActionFailure.tsx',
+    sharedSymbol: 'ActionFailure',
+    pluginOwner: { module: 'components/ActionFailure.tsx', symbol: 'ActionFailure' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Mounted authors present a settled Action execution through the host; V2 has no Action failure node.' },
   },
   {
     publicName: 'Action.OpenExternal',
@@ -734,6 +948,26 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'The add action owns a caller-controlled inline form; declarative sections retain their Action nodes.' },
   },
   {
+    publicName: 'AgentActionButton',
+    propTypeName: 'AgentActionButtonProps',
+    family: 'Agent action split button',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // A plugin-ui composition of Button and Menu (owner ruling 2026-11-07); core feature pages adopt it next.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/AgentActionButton.tsx',
+    sharedSymbol: 'AgentActionButton',
+    pluginOwner: { module: 'components/AgentActionButton.tsx', symbol: 'AgentActionButton' },
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/triage/src/ui/header/entryActionControls.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The launch modes call back into the caller\'s launch owner; there is no declarative launch node.' },
+  },
+  {
     publicName: 'CountedDisclosureItem',
     propTypeName: 'CountedDisclosureItemProps',
     family: 'Counted disclosure',
@@ -751,6 +985,63 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     },
     devMountSymbols: ['CountedDisclosureItem as PluginCountedDisclosureItem'],
     declarative: { kind: 'not-applicable', reason: 'The fold carries executable React details; declarative documents retain their list/item composition.' },
+  },
+  {
+    publicName: 'WorkflowRunFoldHeader',
+    propTypeName: 'WorkflowRunFoldHeaderProps',
+    family: 'Workflow Run fold header',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/work/WorkflowRunFoldHeader.tsx',
+    sharedSymbol: 'HappierWorkflowRunFoldHeader',
+    pluginOwner: { module: 'components/WorkflowRunFoldHeader.tsx', symbol: 'WorkflowRunFoldHeader' },
+    coreConsumers: ['components/workflows/presentation/WorkflowRunFoldHeader.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/workflowPatternSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Run state, eligibility and navigation remain caller-owned; V2 has no workflow fold-header node.' },
+  },
+  {
+    publicName: 'PropertyList',
+    propTypeName: 'PropertyListProps',
+    family: 'Task properties',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/PropertyList.tsx',
+    sharedSymbol: 'PropertyList',
+    pluginOwner: { module: 'components/PropertyList.tsx', symbol: 'PropertyList' },
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/taskFields.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Triage supplies controlled task properties and commit intents; V2 has no property editor node.' },
+  },
+  {
+    publicName: 'RelationList',
+    propTypeName: 'RelationListProps',
+    family: 'Task relations',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/RelationList.tsx',
+    sharedSymbol: 'RelationList',
+    pluginOwner: { module: 'components/RelationList.tsx', symbol: 'RelationList' },
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/taskFields.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Triage owns relation reads, completeness and mutation intents; V2 has no task relation node.' },
   },
   {
     publicName: 'TechnicalDetailsDisclosure',
@@ -1117,7 +1408,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
       ? []
       : [
           'components/plugins/permissions/PluginPermissionGrantSheet.tsx',
-          'components/plugins/shared/InstalledPluginBrandMark.tsx',
+          'components/ui/media/HappierBrandMark.tsx',
         ],
     positiveConsumer: {
       kind: 'plugin-surface',
@@ -1183,6 +1474,24 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'Preview V2 has Markdown but no standalone code-block node.' },
   },
   {
+    publicName: 'ContentPreview',
+    propTypeName: 'ContentPreviewProps',
+    family: 'Content preview',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/CollapsibleBody.tsx',
+    sharedSymbol: 'HappierCollapsibleBody',
+    pluginOwner: { module: 'components/ContentPreview.tsx', symbol: 'ContentPreview' },
+    coreConsumers: [],
+    // Actual author consumer: packages/triage-sources/src/ui/textPreview.tsx, reached by the installed
+    // scm-github/scm-gitlab/sentry/posthog/jira detailStory/activityTimeline consumers. This shared
+    // author module is not an exact direct plugin-surface render, so it does not claim graduation.
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The author supplies reading content and disclosure labels; V2 has no clipped-preview node.' },
+  },
+  {
     publicName: 'DiffViewer',
     propTypeName: 'DiffViewerProps',
     family: 'Read-only unified diff',
@@ -1196,11 +1505,156 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
     positiveConsumer: {
       kind: 'plugin-surface',
-      pathFromRepoRoot: 'packages/plugins/scm-bitbucket/src/ui/renderSurface.tsx',
+      pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/detail/filesList.tsx',
     },
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'Diff bodies are live provider content, not declarative document nodes.' },
   },
+  {
+    publicName: 'ChangedFilesReview',
+    propTypeName: 'ChangedFilesReviewProps',
+    family: 'Read-only changed-files review',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/ChangedFilesReview.ts',
+    sharedSymbol: 'resolveHappierChangedFilesReviewRequest',
+    pluginOwner: { module: 'components/ChangedFilesReview.tsx', symbol: 'ChangedFilesReview' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    // GitHub and the shared Triage file list now compose public List and DiffViewer.
+    // This retained adapter has no maintained exact public consumer, so it stays in progress.
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Changed files and their diffs are live source content, not declarative document nodes.' },
+  },
+  {
+    publicName: 'MarkdownEditor',
+    propTypeName: 'MarkdownEditorProps',
+    family: 'Markdown editor',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/MarkdownEditor.ts',
+    sharedSymbol: 'resolveHappierMarkdownEditorRequest',
+    pluginOwner: { module: 'components/MarkdownEditor.tsx', symbol: 'MarkdownEditor' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/taskFields.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Editable Markdown is live author state, not a declarative document node.' },
+  },
+  {
+    publicName: 'MarkdownEditorModeToggle',
+    propTypeName: 'MarkdownEditorModeToggleProps',
+    family: 'Markdown editor',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/MarkdownEditor.ts',
+    sharedSymbol: 'HappierMarkdownEditorModeControl',
+    pluginOwner: { module: 'components/MarkdownEditor.tsx', symbol: 'MarkdownEditorModeToggle' },
+    // The editor publishes its one mode state through the control; the host's toggle reads it there.
+    coreConsumers: ['components/ui/markdown/editor/markdownEditModeControl.ts'],
+    // The New task footer (Triage) is its first product consumer; until it lands the toggle stays in progress.
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The Rich / Raw choice belongs to a live editor, not a declarative document node.' },
+  },
+  {
+    publicName: 'CodeEditor',
+    propTypeName: 'CodeEditorProps',
+    family: 'Code editor',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/CodeEditor.ts',
+    sharedSymbol: 'CodeEditorProps',
+    pluginOwner: { module: 'components/CodeEditor.tsx', symbol: 'CodeEditor' },
+    coreConsumers: [],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderCodeEditor' },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationRenderers' },
+      physicalHost: { module: 'components/ui/code/editor/CodeEditor.tsx', symbol: 'CodeEditor', callbackSymbol: 'renderCodeEditor' },
+    },
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/database-workbench/src/ui/surface/DatabaseConsole.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The editor binds a live document and platform editor commands.' },
+  },
+  ...[
+    {
+      publicName: 'ShareConnectedPeoplePrompt',
+      module: 'components/ShareConnectedPeoplePrompt.tsx',
+      sharedModule: 'components/useShareSheetHost.ts',
+      sharedSymbol: 'useShareSheetHost',
+      coreConsumers: [],
+    },
+    {
+      publicName: 'ShareGrantRow',
+      module: 'components/ShareGrantRow.tsx',
+      sharedModule: 'presentation/sharing/ShareGrantRow.tsx',
+      sharedSymbol: 'HappierShareGrantRow',
+      coreConsumers: ['components/sharing/machines/machineShareAdapter.tsx'],
+    },
+    {
+      publicName: 'ShareHelp',
+      module: 'components/buildShareSheetSelectionStep.tsx',
+      sharedModule: 'presentation/sharing/ShareSheet.tsx',
+      sharedSymbol: 'HappierShareHelp',
+      coreConsumers: [],
+    },
+    {
+      publicName: 'ShareLevelControl',
+      module: 'components/ShareGrantRow.tsx',
+      sharedModule: 'presentation/sharing/ShareGrantRow.tsx',
+      sharedSymbol: 'HappierShareLevelControl',
+      coreConsumers: ['components/sharing/machines/machineShareAdapter.tsx'],
+    },
+    {
+      publicName: 'SharePrincipalVisual',
+      module: 'components/buildShareSheetSelectionStep.tsx',
+      sharedModule: 'components/useShareSheetHost.ts',
+      sharedSymbol: 'useShareSheetHost',
+      coreConsumers: ['components/sharing/machines/machineShareAdapter.tsx'],
+    },
+    {
+      publicName: 'ShareRowAction',
+      module: 'components/ShareGrantRow.tsx',
+      sharedModule: 'presentation/sharing/ShareGrantRow.tsx',
+      sharedSymbol: 'HappierShareRowAction',
+      coreConsumers: ['components/sharing/machines/machineShareAdapter.tsx'],
+    },
+    {
+      publicName: 'ShareSheet',
+      module: 'components/ShareSheet.tsx',
+      sharedModule: 'presentation/sharing/ShareSheet.tsx',
+      sharedSymbol: 'HappierShareSheet',
+      coreConsumers: ['components/sharing/secrets/SavedSecretShareSheet.tsx'],
+    },
+  ].map((entry): GraduatedFamily => ({
+    publicName: entry.publicName,
+    propTypeName: entry.publicName === 'ShareSheet' ? 'ShareSheetProps' : `ComponentProps<typeof ${entry.publicName}>`,
+    family: 'Sharing',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: entry.sharedModule,
+    sharedSymbol: entry.sharedSymbol,
+    pluginOwner: { module: entry.module, symbol: entry.publicName },
+    coreConsumers: entry.coreConsumers,
+    ...(entry.coreConsumers.length === 0 ? {} : {
+      coreAdapter: { module: entry.module, symbol: entry.publicName },
+    }),
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Mounted sharing controls consume the caller’s live grant and directory state.' },
+  })),
   ...(['Popover', 'Menu', 'Dropdown', 'ContextMenu'] as const).map((publicName) => ({
     publicName,
     propTypeName: publicName === 'Popover' ? 'PopoverProps' : 'MenuProps',
@@ -1238,6 +1692,23 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     coreConsumers: [],
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'The hosted drag chooser anchors a native dialog; MenuRows delegates choices to the existing Menu interaction owner.' },
+  },
+  {
+    publicName: 'Checkbox',
+    propTypeName: 'CheckboxProps',
+    family: 'Checkbox',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/interaction/Pressable.tsx',
+    sharedSymbol: 'HappierPressable',
+    pluginOwner: { module: 'components/Checkbox.tsx', symbol: 'Checkbox' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    // The real host lends SelectionCheckGlyph through renderCheckboxMark;
+    // a public external-author vertical has not yet qualified graduation.
+    declarative: { kind: 'not-applicable', reason: 'Checkbox is an author-controlled selection control; declarative field booleans use Toggle.' },
   },
   {
     publicName: 'Form',
@@ -1473,6 +1944,25 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'Approval decisions require the host approval owner; V2 has no approval-prompt node.' },
   },
   {
+    publicName: 'ApprovalFields',
+    propTypeName: 'ApprovalFieldsProps',
+    family: 'Approval fields',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/interaction/ApprovalFields.tsx',
+    sharedSymbol: 'HappierApprovalFields',
+    pluginOwner: { module: 'components/ApprovalFields.tsx', symbol: 'ApprovalFields' },
+    coreConsumers: ['components/approvals/ActionApprovalFieldsCard.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/approvalFieldsSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Reviewed arguments and decision authority remain caller-owned; V2 has no approval-fields node.' },
+  },
+  {
     publicName: 'Timeline',
     propTypeName: 'TimelineProps',
     family: 'Timeline',
@@ -1486,6 +1976,22 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     coreConsumers: [],
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no timeline node; authors supply ordered executable row content.' },
+  },
+  {
+    publicName: 'LogLine',
+    propTypeName: 'LogLineProps',
+    family: 'Log line',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/LogLine.tsx',
+    sharedSymbol: 'LogLine',
+    pluginOwner: { module: 'components/LogLine.tsx', symbol: 'LogLine' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/telemetry/src/ui/capture/CapturedRequest.tsx' },
+    declarative: { kind: 'not-applicable', reason: 'V2 has no log node; native and captured log sources own their lines and pass them as rows.' },
   },
   {
     publicName: 'WidgetPresentationProvider',
@@ -1543,6 +2049,25 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     coreConsumers: ['components/ui/forms/SelectionTiles.tsx'],
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no choice-tile node; a visual preview is an executable React element a declarative document cannot carry.' },
+  },
+  {
+    publicName: 'ThemePalettePreview',
+    propTypeName: 'ThemePalettePreviewProps',
+    family: 'Theme preview',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/form/ThemePalettePreview.tsx',
+    sharedSymbol: 'ThemePalettePreview',
+    pluginOwner: { module: 'components/ThemePalettePreview.ts', symbol: 'ThemePalettePreview' },
+    coreConsumers: ['components/settings/appearance/ThemeModePreview.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/themeSelectionTilesSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Theme palettes are supplied to executable React pickers, not a V2 node.' },
   },
   {
     publicName: 'Tree',
@@ -1773,6 +2298,43 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'V2 has no collection node; a declarative surface uses List.' },
   },
   {
+    publicName: 'CollectionAddMenu',
+    propTypeName: 'CollectionAddMenuProps',
+    family: 'Collection add menu',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // Core/author source mounts share one composition; loaded-platform and API gates remain separate.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionAddMenu.tsx',
+    sharedSymbol: 'HappierCollectionAddMenu',
+    pluginOwner: { module: 'components/CollectionAddMenu.tsx', symbol: 'CollectionAddMenu' },
+    coreConsumers: ['components/ui/lists/collection/CollectionAddMenu.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/collectionAddMenuSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no collection-add-menu node; native and RNW authors supply held choices to the incumbent dropdown presenter.' },
+  },
+  {
+    publicName: 'CollectionFilterMenu',
+    propTypeName: 'CollectionFilterMenuProps',
+    family: 'Collection filter menu',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // Core and plugin lists open the one filter menu; a maintained public product consumer is not yet recorded.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionConditionEditor.tsx',
+    sharedSymbol: 'buildCollectionConditionMenu',
+    pluginOwner: { module: 'components/CollectionConditionEditor.tsx', symbol: 'CollectionFilterMenu' },
+    // Core lists open it through the same public adapter (`useCollectionConditionHeader`), not a core copy.
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no filter-menu node; controlled native surfaces consume the shared Collection condition model.' },
+  },
+  {
     publicName: 'CollectionLoadingRows',
     propTypeName: 'CollectionLoadingRowsProps',
     family: 'Collection loading rows',
@@ -1823,6 +2385,28 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'Follow policy composition uses the public form and row owners.' },
   },
   {
+    publicName: 'EndpointHeadersEditor',
+    propTypeName: 'EndpointHeadersEditorProps',
+    family: 'Endpoint headers editor',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/EndpointHeadersEditor.tsx',
+    sharedSymbol: 'EndpointHeadersEditor',
+    pluginOwner: { module: 'components/EndpointHeadersEditor.tsx', symbol: 'EndpointHeadersEditor' },
+    coreConsumers: [
+      'components/settings/providers/detail/ProviderConnectionDetailSections.tsx',
+      'components/settings/providers/authoring/BuiltInProviderAuthoringView.tsx',
+    ],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/endpointHeadersEditorSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Endpoint header layers compose the public row, field and disclosure owners.' },
+  },
+  {
     publicName: 'SheetMenu',
     propTypeName: 'SheetMenuProps',
     family: 'Sheet menu',
@@ -1857,9 +2441,126 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no task-status glyph node; Triage renders the public adapter.' },
   },
+  {
+    publicName: 'ProgressRing',
+    propTypeName: 'ProgressRingProps',
+    family: 'Progress ring',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/ProgressRing.tsx',
+    sharedSymbol: 'ProgressRing',
+    pluginOwner: { module: 'components/ProgressRing.tsx', symbol: 'ProgressRing' },
+    coreConsumers: [],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/triage/src/ui/list/taskColumns.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no progress-ring node; Triage renders the public adapter.' },
+  },
+  {
+    publicName: 'CheckStatusGlyph',
+    propTypeName: 'CheckStatusGlyphProps',
+    family: 'Check status glyph',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/status/StatusDot.tsx',
+    sharedSymbol: 'HappierStatusDot',
+    pluginOwner: { module: 'components/CheckStatusGlyph.tsx', symbol: 'CheckStatusGlyph' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no check-status node; forge CI surfaces render the public adapter.' },
+  },
+  {
+    publicName: 'AnsiText',
+    propTypeName: 'AnsiTextProps',
+    family: 'ANSI text',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/ansiTokens.ts',
+    sharedSymbol: 'tokenizeAnsiText',
+    pluginOwner: { module: 'components/AnsiText.tsx', symbol: 'AnsiText' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no terminal-text node; the CI log viewer renders the public adapter.' },
+  },
+  ...[
+    { name: 'HappierPublicProfile', consumer: 'PublicProfileEditor.tsx' },
+    { name: 'HappierPublicProfileWidget', consumer: 'PublicProfileWidgetSurface.tsx' },
+  ].map((entry): GraduatedFamily => ({
+    publicName: entry.name,
+    propTypeName: `ComponentProps<typeof ${entry.name}>`,
+    family: entry.name,
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/account/PublicProfile.tsx',
+    sharedSymbol: entry.name,
+    pluginOwner: { module: 'components/PublicProfile.tsx', symbol: entry.name },
+    coreConsumers: [`components/settings/account/publicProfile/${entry.consumer}`],
+    coreAdapter: { module: 'components/PublicProfile.tsx', symbol: entry.name },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The public profile renderer consumes an admitted view, not a declarative page node.' },
+  })),
+  {
+    publicName: 'HappierPublicProfileDataProvider',
+    propTypeName: 'ComponentProps<typeof HappierPublicProfileDataProvider>',
+    family: 'Public profile data projection',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/PublicProfile.tsx',
+    sharedSymbol: 'HappierPublicProfileDataProvider',
+    pluginOwner: { module: 'components/PublicProfile.tsx', symbol: 'HappierPublicProfileDataProvider' },
+    coreConsumers: ['components/settings/account/publicProfile/PublicProfileWidgetSurface.tsx'],
+    coreAdapter: { module: 'components/PublicProfile.tsx', symbol: 'HappierPublicProfileDataProvider' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The provider shares one admitted profile projection among mounted page/widget children; it has no declarative node or maintained exact public author consumer yet.' },
+  },
+  ...[
+    { name: 'UsageMeterRow', module: 'data/UsageMeterRow.tsx', consumer: 'components/settings/connectedServices/usage/UsageMeterRow.tsx',
+      publicConsumer: 'usageMeterSurface.tsx' },
+    { name: 'OfferedChoices', module: 'interaction/OfferedChoices.tsx', consumer: 'components/tools/shell/permissions/PermissionFooterOfferedChoices.tsx',
+      publicConsumer: 'offeredChoicesSurface.tsx' },
+    { name: 'OfferedChoiceFeedbackInput', module: 'interaction/OfferedChoices.tsx', consumer: 'components/tools/shell/permissions/PermissionFeedbackInput.tsx' },
+  ].map((entry): GraduatedFamily => ({
+    publicName: entry.name,
+    propTypeName: `${entry.name}Props`,
+    family: entry.name,
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: `presentation/${entry.module}`,
+    sharedSymbol: entry.name,
+    pluginOwner: { module: `components/${entry.name === 'UsageMeterRow' ? 'UsageMeterRow' : 'OfferedChoices'}.tsx`, symbol: entry.name },
+    coreConsumers: [entry.consumer],
+    ...('publicConsumer' in entry ? { positiveConsumer: {
+      kind: 'external-author-reference' as const,
+      pathFromRepoRoot: `packages/plugin-ui/fixtures/external-authoring/src/${entry.publicConsumer}`,
+    } } : {}),
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Callers supply admitted usage or permission-decision facts; these live controls are not declarative document nodes.' },
+  })),
   // Theme adapters over the chart owners already consumed by core Usage. No
   // maintained plugin renders these exact public adapters yet, so they do not graduate.
   ...[
+    { name: 'UsageDailyChart', module: 'UsageDailyChart.tsx', consumer: 'UsageDailyWidget.tsx' },
+    { name: 'UsageRhythmChart', module: 'UsageRhythmChart.tsx', consumer: 'UsageRhythmWidget.tsx' },
+    ...['UsagePeriodSummaryBody', 'UsageFootprintBody', 'UsageSourceCoverageBody'].map((name, index) => ({ name,
+      module: 'UsageSummaryPanels.tsx', consumer: ['UsagePeriodSummaryWidget.tsx', 'UsageFootprintWidget.tsx', 'UsageSourcePanels.tsx'][index]! })),
+    { name: 'UsageBreakdownsBody', module: 'UsageBreakdownsBody.tsx', consumer: 'UsageBreakdownsWidget.tsx' },
+    { name: 'UsageOutcomesBody', module: 'UsageOutcomesBody.tsx', consumer: 'UsageOutcomesWidget.tsx' },
+    { name: 'UsageRecapBody', module: 'UsageRecapBody.tsx', consumer: 'UsageRecapWidget.tsx' },
+    ...['UsageNinetyPlanets', 'UsageStreakThread', 'UsageWeeksSkyline', 'UsageAroundThePeriod', 'UsageDaysOnSurface', 'UsageRingedByStreaks']
+      .map(name => ({ name, module: 'UsageCalendarForms.tsx', consumer: 'UsagePlanetFamilyBodies.tsx' })),
+    ...['UsageAgentMoons', 'UsageMachines', 'UsageProjects', 'UsageAtmosphere']
+      .map(name => ({ name, module: 'UsagePlanetFamily.tsx', consumer: 'UsagePlanetFamilyBodies.tsx' })),
     { name: 'UsageSkyOfDays', module: 'UsageSkyOfDays.tsx' },
     { name: 'UsageWeekTide', module: 'UsageRhythmEncodings.tsx' },
     { name: 'UsageDaylight', module: 'UsageRhythmEncodings.tsx' },
@@ -1879,7 +2580,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     sharedModule: `presentation/usage/charts/${entry.module}`,
     sharedSymbol: entry.name,
     pluginOwner: { module: 'components/UsageCharts.tsx', symbol: entry.name },
-    coreConsumers: ['components/settings/usage/widgets/UsageChartStyleBodies.tsx'],
+    coreConsumers: [`components/settings/usage/widgets/${'consumer' in entry ? entry.consumer : 'UsageChartStyleBodies.tsx'}`],
     coreAdapter: { module: 'components/UsageCharts.tsx', symbol: entry.name },
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no Usage chart node; callers supply finite chart models and labels.' },
@@ -1997,6 +2698,9 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
   })),
   // Named exports are catalogued too. These record source ownership, not loaded-platform graduation.
   ...[
+    { publicName: 'ReviewRunnerPicker', module: 'components/ReviewRunnerPicker.tsx', sharedModule: 'components/ReviewRunnerPicker.tsx', sharedSymbol: 'ReviewRunnerPicker' },
+    { publicName: 'ConnectedAccountPurposeTargetChooser', module: 'components/ConnectedAccountPurposeTargetChooser.tsx', sharedModule: 'components/ConnectedAccountPurposeTargetChooser.tsx', sharedSymbol: 'ConnectedAccountPurposeTargetChooser' },
+    { publicName: 'DetailPage', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailPage' },
     { publicName: 'DetailsPane', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailsPane' },
     { publicName: 'DetailsPaneFooter', module: 'components/DetailsPane.tsx', sharedModule: 'components/DetailsPane.tsx', sharedSymbol: 'DetailsPaneFooter' },
     { publicName: 'PaneHeaderContent', module: 'components/PaneHeaderContent.tsx', sharedModule: 'components/PaneHeaderContent.tsx', sharedSymbol: 'PaneHeaderContent' },
@@ -2020,6 +2724,34 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'This mounted presentation uses the host binding; V2 has no corresponding node.' },
   })),
+  {
+    publicName: 'DetailsPaneOpenAsPageButton',
+    propTypeName: 'DetailsPaneOpenAsPageButtonProps',
+    family: 'Host-mediated details page action',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // The SDK author reference consumes this action; loaded Project and package gates remain pending.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/DetailsPaneOpenAsPageButton.tsx', symbol: 'DetailsPaneOpenAsPageButton' },
+    coreConsumers: [
+      'components/settings/plugins/PluginSettingsHomeScreen.tsx',
+      'components/artifacts/ArtifactsBrowserScreen.tsx',
+    ],
+    coreAdapter: { module: 'components/DetailsPaneOpenAsPageButton.tsx', symbol: 'DetailsPaneOpenAsPageButton' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no page-expansion node; authored DetailsPane actions retain navigation through replacePageLocation.' },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationHost' },
+      physicalHost: {
+        module: 'components/ui/buttons/IconButton.tsx',
+        symbol: 'IconButton',
+        callbackSymbol: 'renderDetailsPaneOpenAsPageButton',
+      },
+    },
+  },
   {
     publicName: 'SetupSteps',
     propTypeName: 'SetupStepsProps',
@@ -2081,6 +2813,36 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'V2 has no diff-stat node.' },
   },
   {
+    publicName: 'InlineCode',
+    propTypeName: 'InlineCodeProps',
+    family: 'Inline code',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/text/InlineCode.tsx',
+    sharedSymbol: 'HappierInlineCode',
+    pluginOwner: { module: 'components/InlineCode.tsx', symbol: 'InlineCode' },
+    coreConsumers: ['components/ui/text/InlineCode.tsx'],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 text nodes carry plain strings; inline code is composed by executable surfaces.' },
+  },
+  {
+    publicName: 'ComposerStatusBadge',
+    propTypeName: 'ComposerStatusBadgeProps',
+    family: 'Composer status item',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/status/ComposerStatusBadge.tsx',
+    sharedSymbol: 'HappierComposerStatusBadge',
+    pluginOwner: { module: 'components/ComposerStatusBadge.tsx', symbol: 'ComposerStatusBadge' },
+    coreConsumers: ['components/sessions/agentInput/status/AgentInputStatusBadge.tsx'],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no composer status-item node.' },
+  },
+  {
     publicName: 'ThreadMessage',
     propTypeName: 'ThreadMessageProps',
     family: 'Authored thread message',
@@ -2117,6 +2879,231 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     },
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'V2 has no reply-quote node; source admission is caller-owned.' },
+  },
+  {
+    publicName: 'RowStatusLine',
+    propTypeName: 'RowStatusLineProps',
+    family: 'Row status line',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/status/RowStatusLine.tsx',
+    sharedSymbol: 'HappierRowStatusLine',
+    pluginOwner: { module: 'components/RowStatusLine.tsx', symbol: 'RowStatusLine' },
+    coreConsumers: ['components/ui/status/RowStatusLine.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/rowStatusLineSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no row status node; the caller holds the operation state.' },
+  },
+  {
+    publicName: 'HappierRequesterDisclosureContent',
+    propTypeName: 'HappierRequesterDisclosureContentProps',
+    family: 'Requester disclosure',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/RequesterDisclosureContent.tsx',
+    sharedSymbol: 'HappierRequesterDisclosureContent',
+    pluginOwner: { module: 'components/RequesterDisclosureContent.tsx', symbol: 'HappierRequesterDisclosureContent' },
+    coreConsumers: ['components/machines/managed/RequesterDisclosure.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/requesterDisclosureSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no requester disclosure node; the caller supplies the model.' },
+  },
+  {
+    publicName: 'SessionCard',
+    propTypeName: 'SessionCardProps',
+    family: 'Session card',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/SessionCard.tsx',
+    sharedSymbol: 'SessionCard',
+    pluginOwner: { module: 'components/SessionCard.tsx', symbol: 'SessionCard' },
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'plugin-surface',
+      pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/linkedSessions.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no Session card node; it reads a live Session through the mounted host.' },
+  },
+  {
+    publicName: 'WorkerUpdateCard',
+    propTypeName: 'WorkerUpdateCardProps',
+    family: 'Run report card',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/WorkerUpdateCard.tsx', symbol: 'WorkerUpdateCard' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderWorkerUpdateCard' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no Run report node; the host reads the retained report and draws its one card.' },
+  },
+  {
+    publicName: 'AnchoredDiscussionThread',
+    propTypeName: 'AnchoredDiscussionThreadProps',
+    family: 'Anchored Discussion thread',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/AnchoredDiscussionThread.tsx', symbol: 'AnchoredDiscussionThread' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderAnchoredDiscussionThread' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no Discussion node; keys, decryption and admission stay with the host Discussions owner.' },
+  },
+  {
+    publicName: 'BotFace',
+    propTypeName: 'BotFaceProps',
+    family: 'Bot face',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/BotFace.tsx', symbol: 'BotFace' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderBotFace' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no Bot face node; the host draws the face and its motion.' },
+  },
+  {
+    publicName: 'PageAsideColumns',
+    propTypeName: 'PageAsideColumnsProps',
+    family: 'Page layout',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/PageLayout.tsx', symbol: 'PageAsideColumns' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderPageAsideColumns' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no page column node; the host owns page geometry.' },
+  },
+  {
+    publicName: 'PagePinnedBar',
+    propTypeName: 'PagePinnedBarProps',
+    family: 'Page layout',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/PageLayout.tsx', symbol: 'PagePinnedBar' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderPagePinnedBar' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no pinned bar node; the host owns page geometry.' },
+  },
+  {
+    publicName: 'KeyboardStickyFooter',
+    propTypeName: 'KeyboardStickyFooterProps',
+    family: 'Page layout',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/PageLayout.tsx', symbol: 'KeyboardStickyFooter' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderKeyboardStickyFooter' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no keyboard footer node; the host owns keyboard avoidance.' },
+  },
+  {
+    publicName: 'widgetFootprintBodyRows',
+    propTypeName: 'ComponentProps<typeof widgetFootprintBodyRows>',
+    family: 'Widget presentation',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'components/WidgetPresentation.tsx',
+    sharedSymbol: 'widgetFootprintBodyRows',
+    pluginOwner: { module: 'components/WidgetPresentation.tsx', symbol: 'widgetFootprintBodyRows' },
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'A pure size helper, not a node: it has no declarative form.' },
+  },
+  {
+    publicName: 'CollectionSavedViewsStrip',
+    propTypeName: 'CollectionSavedViewsStripProps',
+    family: 'Collection spaces strip',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionSpacesStrip.tsx',
+    sharedSymbol: 'HappierCollectionSpacesStrip',
+    pluginOwner: { module: 'components/CollectionSavedViewsStrip.tsx', symbol: 'CollectionSavedViewsStrip' },
+    coreConsumers: ['components/ui/lists/collection/CollectionSpacesStrip.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no saved-view node; selection, catalog and persistence stay with the caller.' },
+  },
+  {
+    publicName: 'CollectionRowNeedsYouHighlight',
+    propTypeName: 'CollectionRowNeedsYouHighlightProps',
+    family: 'Collection row needs-you highlight',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionRowNeedsYouLayer.tsx',
+    sharedSymbol: 'HappierCollectionRowNeedsYouLayer',
+    pluginOwner: { module: 'components/CollectionRowNeedsYouHighlight.tsx', symbol: 'CollectionRowNeedsYouHighlight' },
+    coreConsumers: ['components/ui/lists/collection/CollectionRowNeedsYouHighlight.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no row highlight node; the preference and motion facts stay with the host.' },
+  },
+  {
+    publicName: 'AccountByline',
+    propTypeName: 'AccountBylineProps',
+    family: 'Account byline',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/account/AccountByline.tsx',
+    sharedSymbol: 'HappierAccountByline',
+    pluginOwner: { module: 'components/AccountByline.tsx', symbol: 'AccountByline' },
+    coreConsumers: ['components/sessions/transcript/SessionMessageAccountByline.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/accountBylineSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no byline node; Account classification and access stay with Protocol and the host.' },
   },
   {
     publicName: 'ReturnedAnswerQuote',
@@ -2275,6 +3262,44 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'The body carries the author\'s install handlers and detail renderers; it is a mounted composition.' },
   },
   {
+    publicName: 'CapabilityAddDetailAction',
+    propTypeName: 'ComponentProps<typeof CapabilityAddDetailAction>',
+    family: 'Capability Add detail action',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/capabilities/CapabilityAddBody.tsx',
+    sharedSymbol: 'HappierCapabilityAddDetailAction',
+    pluginOwner: { module: 'components/CapabilityAddBody.tsx', symbol: 'CapabilityAddDetailAction' },
+    coreConsumers: ['components/capabilities/add/CapabilityAddModal.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/capabilityKitSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'The mounted Add detail places its context-owned primary operation after the item identity.' },
+  },
+  {
+    publicName: 'CapabilityListingSections',
+    propTypeName: 'CapabilityListingSectionsProps',
+    family: 'Capability listing sections',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/capabilities/CapabilityListingSections.tsx',
+    sharedSymbol: 'HappierCapabilityListingSections',
+    pluginOwner: { module: 'components/CapabilityListingSections.tsx', symbol: 'CapabilityListingSections' },
+    coreConsumers: ['components/capabilities/add/CapabilityListingSections.tsx'],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/capabilityKitSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'Held listing facts rendered through a mounted composition, not a new document node.' },
+  },
+  {
     publicName: 'capabilityCollectionAnatomy',
     propTypeName: 'CapabilityCollectionAnatomyInput',
     family: 'Capability collection row anatomy',
@@ -2323,7 +3348,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     sharedModule: 'presentationHost/context.ts',
     sharedSymbol: 'useOptionalPluginUiPresentationHost',
     pluginOwner: { module: 'components/ExecutableParticipantPicker.tsx', symbol: 'ExecutableParticipantPicker' },
-    coreConsumers: ['components/sessions/authoring/ExecutableParticipantPickerModal.tsx'],
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
     coreAdapter: { module: 'components/ExecutableParticipantPicker.tsx', symbol: 'ExecutableParticipantPicker' },
     positiveConsumer: {
       kind: 'external-author-reference',
@@ -2343,7 +3368,347 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
       },
     },
   },
-  // These five public adapters request the existing physical host. They do not duplicate its
+  {
+    publicName: 'SecretValueText',
+    propTypeName: 'SecretValueTextProps',
+    family: 'Host-mediated secret value disclosure',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // The author passes its own value and callbacks; the host's one secret value presenter draws it.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/SecretValueDisclosure.tsx', symbol: 'SecretValueText' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    coreAdapter: { module: 'components/SecretValueDisclosure.tsx', symbol: 'SecretValueText' },
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/secretValueDisclosureSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: {
+      kind: 'not-applicable',
+      reason: 'V2 has no secret value node; no Happier-held secret crosses this seam, only the author\'s own value and callbacks.',
+    },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationRenderers' },
+      physicalHost: {
+        module: 'components/ui/copy/SecretValueDisclosure.tsx',
+        symbol: 'SecretValueText',
+        callbackSymbol: 'renderSecretValueText',
+      },
+    },
+  },
+  {
+    publicName: 'SecretValueControls',
+    propTypeName: 'SecretValueControlsProps',
+    family: 'Host-mediated secret value disclosure',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // The author passes its own value and callbacks; the host's one secret value presenter draws it.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/SecretValueDisclosure.tsx', symbol: 'SecretValueControls' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    coreAdapter: { module: 'components/SecretValueDisclosure.tsx', symbol: 'SecretValueControls' },
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/secretValueDisclosureSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: {
+      kind: 'not-applicable',
+      reason: 'V2 has no secret value node; no Happier-held secret crosses this seam, only the author\'s own value and callbacks.',
+    },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationRenderers' },
+      physicalHost: {
+        module: 'components/ui/copy/SecretValueDisclosure.tsx',
+        symbol: 'SecretValueControls',
+        callbackSymbol: 'renderSecretValueControls',
+      },
+    },
+  },
+  {
+    publicName: 'SavedSecretChoiceList',
+    propTypeName: 'SavedSecretChoiceListProps',
+    family: 'Host-mediated saved secret choice',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    // The host loads its saved-secret catalog and draws its one choice list; the author gets the chosen reference.
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/SavedSecretChoiceList.tsx', symbol: 'SavedSecretChoiceList' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    coreAdapter: { module: 'components/SavedSecretChoiceList.tsx', symbol: 'SavedSecretChoiceList' },
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/savedSecretChoiceSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: {
+      kind: 'not-applicable',
+      reason: 'V2 has no saved-secret choice node; the host reads its own catalog and returns a reference, never the value.',
+    },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationRenderers' },
+      physicalHost: {
+        module: 'components/ui/forms/valueRefs/SavedSecretPickerModal.tsx',
+        symbol: 'SavedSecretReferenceChoice',
+        callbackSymbol: 'renderSavedSecretChoiceList',
+      },
+    },
+  },
+  {
+    publicName: 'AutomationsSection',
+    propTypeName: 'AutomationsSectionProps',
+    family: 'Resource automations',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/Automations.tsx', symbol: 'AutomationsSection' },
+    // The bound core controller is live; shared-presentation graduation remains separate.
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'external-author-reference',
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/ticketAutomationsSection.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable',
+      reason: 'The mounted resource controller owns subject reads and trigger authoring; V2 has no resource automation node.' },
+  },
+  ...(['AutomationSubjectPicker'] as const).map((publicName) => ({
+    publicName,
+    propTypeName: `${publicName}Props`,
+    family: 'Resource automations',
+    disposition: 'required' as const,
+    proofTier: 'behavior-owning' as const,
+    phase: 'in-progress' as const,
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/Automations.tsx', symbol: publicName },
+    // The public contract is available; the one core resource controller supplies the host binding.
+    coreConsumers: [],
+    positiveConsumer: {
+      kind: 'external-author-reference' as const,
+      pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/ticketAutomationSurface.tsx',
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable' as const,
+      reason: 'The mounted resource controller owns subject reads and trigger authoring; V2 has no resource automation node.' },
+  })),
+  // Source ownership evidence only: none of these rows asserts loaded-platform graduation.
+  {
+    publicName: 'AvatarStack',
+    propTypeName: 'AvatarStackProps',
+    family: 'Avatar stack',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/content/AvatarStack.tsx',
+    sharedSymbol: 'HappierAvatarStack',
+    pluginOwner: { module: 'components/AvatarStack.tsx', symbol: 'AvatarStack' },
+    coreConsumers: ['components/ui/avatar/AvatarStack.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no avatar-stack node; executable surfaces supply the identity marks.' },
+  },
+  {
+    publicName: 'CollectionConditionTokens',
+    propTypeName: 'CollectionConditionTokensProps',
+    family: 'Collection condition tokens',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionConditionTokens.tsx',
+    sharedSymbol: 'HappierCollectionConditionTokens',
+    pluginOwner: { module: 'components/CollectionConditionTokens.tsx', symbol: 'CollectionConditionTokens' },
+    // Core lists draw it through the same public adapter (`useCollectionConditionHeader`), not a core copy.
+    coreConsumers: [],
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no condition-token node; each token edits its condition through the shared filter. No maintained exact public consumer is recorded yet.' },
+  },
+  {
+    publicName: 'CollectionSpaceIcon',
+    propTypeName: 'CollectionSpaceIconProps',
+    family: 'Collection space icon',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionSpaceIcon.tsx',
+    sharedSymbol: 'HappierCollectionSpaceIcon',
+    pluginOwner: { module: 'components/CollectionSpaceIcon.tsx', symbol: 'CollectionSpaceIcon' },
+    coreConsumers: ['components/ui/lists/collection/CollectionSpaceIcon.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no Space-mark node; callers supply already-held icon and favicon facts.' },
+  },
+  {
+    publicName: 'CollectionTitleButton',
+    propTypeName: 'CollectionTitleButtonProps',
+    family: 'Collection title trigger',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/collection/CollectionTitleButton.tsx',
+    sharedSymbol: 'HappierCollectionTitleButton',
+    pluginOwner: { module: 'components/CollectionTitleButton.tsx', symbol: 'CollectionTitleButton' },
+    coreConsumers: ['components/ui/lists/collection/CollectionTitleButton.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no collection-title trigger node; the caller owns the scope menu and selection.' },
+  },
+  {
+    publicName: 'EntityFlatReorderList',
+    propTypeName: 'EntityFlatReorderListProps',
+    family: 'Entity flat reorder list',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/EntityFlatReorderList.tsx', symbol: 'EntityFlatReorderList' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderEntityFlatReorderList' },
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/detail/subIssueOrder.tsx' },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationRenderers' },
+      physicalHost: { module: 'components/ui/lists/collection/collectionSpacesStripHost.tsx', symbol: 'PluginEntityFlatReorderList', callbackSymbol: 'renderEntityFlatReorderList' },
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no flat-reorder node; the existing Entity reorder host presents moves and the caller Action settles them.' },
+  },
+  {
+    publicName: 'HorizontalScrollEdgeMask',
+    propTypeName: 'HorizontalScrollEdgeMaskProps',
+    family: 'Horizontal scroll edge mask',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/layout/HorizontalScrollEdgeMask.tsx',
+    sharedSymbol: 'HappierHorizontalScrollEdgeMask',
+    pluginOwner: { module: 'components/HorizontalScrollEdgeMask.tsx', symbol: 'HorizontalScrollEdgeMask' },
+    coreConsumers: ['components/ui/scroll/HorizontalScrollEdgeMask.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no scroll-mask node; the host supplies native alpha-mask leaves while the shared owner supplies geometry.' },
+  },
+  {
+    publicName: 'ModalCardFooterActions',
+    propTypeName: 'ModalCardFooterActionsProps',
+    family: 'Modal card footer actions',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/interaction/ModalCardFooterActions.tsx',
+    sharedSymbol: 'HappierModalCardFooterActions',
+    pluginOwner: { module: 'components/ModalCardFooterActions.tsx', symbol: 'ModalCardFooterActions' },
+    coreConsumers: ['modal/components/card/ModalCardFooterActions.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no short-card footer node; the containing host owns sheet dismissal and callers own effects.' },
+  },
+  {
+    publicName: 'PageLoadingRows',
+    propTypeName: 'PageLoadingRowsProps',
+    family: 'Page loading rows',
+    disposition: 'required',
+    proofTier: 'simple',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/layout/PageLoadingRows.tsx',
+    sharedSymbol: 'HappierPageLoadingRows',
+    pluginOwner: { module: 'components/PageLoadingRows.tsx', symbol: 'PageLoadingRows' },
+    coreConsumers: ['components/ui/layout/PageLoadingRows.tsx'],
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/triage/src/ui/comparisonPicker.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no page-loading node; the mounted page and host supply header and column geometry.' },
+  },
+  {
+    publicName: 'PlanChecklistCard',
+    propTypeName: 'PlanChecklistCardProps',
+    family: 'Plan checklist card',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/PlanChecklistCard.tsx', symbol: 'PlanChecklistCard' },
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderPlanChecklistCard' },
+    hostComposition: {
+      adapter: { module: 'components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx', symbol: 'createPluginUiPrivatePresentationRenderers' },
+      physicalHost: { module: 'components/systemTasks/planChecklist/PlanChecklistCard.tsx', symbol: 'PlanChecklistCard', callbackSymbol: 'renderPlanChecklistCard' },
+    },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no plan-checklist node; the existing deployment/onboarding host renders caller-held execution and selection. No maintained exact public consumer is recorded yet.' },
+  },
+  {
+    publicName: 'RegistryShelf',
+    propTypeName: 'RegistryShelfProps',
+    family: 'Registry shelf',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/capabilities/RegistryShelf.tsx',
+    sharedSymbol: 'HappierRegistryShelf',
+    pluginOwner: { module: 'components/RegistryShelf.tsx', symbol: 'RegistryShelf' },
+    coreConsumers: ['components/capabilities/add/RegistryShelf.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no registry-shelf node; callers own acquisition, projection and registry Actions.' },
+  },
+  {
+    publicName: 'RegistryShelfAddControl',
+    propTypeName: 'RegistryShelfAddControlProps',
+    family: 'Registry shelf add control',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/capabilities/RegistryShelfAddControl.tsx',
+    sharedSymbol: 'HappierRegistryShelfAddControl',
+    pluginOwner: { module: 'components/RegistryShelf.tsx', symbol: 'RegistryShelfAddControl' },
+    coreConsumers: ['components/capabilities/add/RegistryShelf.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no registry-add control node; callers publish operation state and execute the add Action.' },
+  },
+  {
+    publicName: 'RegistrySourcesUnavailable',
+    propTypeName: 'RegistrySourcesUnavailableProps',
+    family: 'Registry sources unavailable',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentation/capabilities/RegistrySourcesUnavailable.tsx',
+    sharedSymbol: 'HappierRegistrySourcesUnavailable',
+    pluginOwner: { module: 'components/RegistryShelf.tsx', symbol: 'RegistrySourcesUnavailable' },
+    coreConsumers: ['components/capabilities/add/RegistrySourcesUnavailable.tsx'],
+    positiveConsumer: { kind: 'external-author-reference', pathFromRepoRoot: 'packages/plugin-ui/fixtures/external-authoring/src/builtInParitySurface.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'V2 has no registry-outage node; callers provide classified read failures and their retry operation.' },
+  },
+  // These public adapters request the existing physical host. They do not duplicate its
   // presentation or lifecycle and are source-present, not loaded-platform graduated.
   ...[
     { publicName: 'SetupBlockTile', module: 'components/Setup.tsx', callback: 'renderSetupBlockTile',
@@ -2360,6 +3725,8 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
       hostModule: 'components/plugins/surfaces/PluginVoicePresence.tsx', hostSymbol: 'PluginVoiceStatusLine' },
     { publicName: 'VoiceTransport', module: 'components/Voice.tsx', callback: 'renderVoiceTransport',
       hostModule: 'components/plugins/surfaces/PluginVoicePresence.tsx', hostSymbol: 'PluginVoiceTransport' },
+    { publicName: 'VoiceCompactTranscript', module: 'components/Voice.tsx', callback: 'renderVoiceCompactTranscript',
+      hostModule: 'components/plugins/surfaces/PluginVoicePresence.tsx', hostSymbol: 'PluginVoiceCompactTranscript' },
     { publicName: 'StatusCell', module: 'components/Voice.tsx', callback: 'renderStatusCell',
       hostModule: 'components/voice/presence/VoiceStatusCell.tsx', hostSymbol: 'VoiceStatusCell' },
     { publicName: 'DictationButton', module: 'components/Voice.tsx', callback: 'renderDictationButton',
@@ -2515,16 +3882,59 @@ function sourceDeclaresSymbol(source: string, symbol: string): boolean {
   return new RegExp(`(?:export\\s+)?(?:const|function)\\s+${symbol}\\b`, 'u').test(source);
 }
 
-function sourceDeclaresExportedType(source: string, typeName: string): boolean {
+function sourceDeclaresExportedType(
+  source: string,
+  typeName: string,
+  sharedOwner?: Readonly<{ importPath: string; symbol: string; source: string }>,
+): boolean {
   const component = /^ComponentProps<typeof (\w+)>$/u.exec(typeName)?.[1];
   if (component) {
     const file = ts.createSourceFile('public-owner.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    return file.statements.some(statement => ts.isFunctionDeclaration(statement)
+    if (file.statements.some(statement => ts.isFunctionDeclaration(statement)
       && statement.name?.text === component
       && statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
-      && statement.parameters.length === 1 && statement.parameters[0]?.type !== undefined);
+      && statement.parameters.length === 1 && statement.parameters[0]?.type !== undefined)) return true;
+    if (!sharedOwner) return false;
+    // A prop-free public alias has no local props declaration: verify the exact
+    // import and its zero-argument shared function instead of accepting any alias.
+    const alias = file.statements.flatMap(statement => ts.isVariableStatement(statement)
+      && statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      ? [...statement.declarationList.declarations] : [])
+      .find(declaration => ts.isIdentifier(declaration.name) && declaration.name.text === component);
+    const target = alias?.initializer;
+    // Recognize the exact typed component inside the public React.memo adapter.
+    if (target && ts.isCallExpression(target) && ts.isPropertyAccessExpression(target.expression)
+      && ts.isIdentifier(target.expression.expression) && target.expression.expression.text === 'React'
+      && target.expression.name.text === 'memo') {
+      const memoized = target.arguments[0];
+      return memoized !== undefined && ts.isFunctionExpression(memoized)
+        && memoized.name?.text === component && memoized.parameters.length === 1
+        && memoized.parameters[0]?.type !== undefined;
+    }
+    if (!target || !ts.isIdentifier(target)) return false;
+    const imported = file.statements.some(statement => {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)
+        || statement.moduleSpecifier.text !== sharedOwner.importPath || statement.importClause?.isTypeOnly) return false;
+      const bindings = statement.importClause?.namedBindings;
+      return bindings && ts.isNamedImports(bindings) && bindings.elements.some(element => !element.isTypeOnly
+        && element.name.text === target.text && (element.propertyName?.text ?? element.name.text) === sharedOwner.symbol);
+    });
+    const shared = ts.createSourceFile('shared-owner.tsx', sharedOwner.source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    return imported && shared.statements.some(statement => ts.isFunctionDeclaration(statement)
+      && statement.name?.text === sharedOwner.symbol
+      && statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)
+      && statement.parameters.length === 0 && statement.type !== undefined);
   }
-  return new RegExp(`export\\s+(?:type|interface)\\s+${typeName}\\b`, 'u').test(source);
+  if (new RegExp(`export\\s+(?:type|interface)\\s+${typeName}\\b`, 'u').test(source)) return true;
+  if (!sharedOwner) return false;
+  const file = ts.createSourceFile('public-owner.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  return file.statements.some(statement => {
+    if (!ts.isExportDeclaration(statement) || !statement.moduleSpecifier
+      || !ts.isStringLiteral(statement.moduleSpecifier) || statement.moduleSpecifier.text !== sharedOwner.importPath
+      || !statement.exportClause || !ts.isNamedExports(statement.exportClause)) return false;
+    return statement.exportClause.elements.some(entry => entry.name.text === typeName
+      && sourceDeclaresExportedType(sharedOwner.source, entry.propertyName?.text ?? entry.name.text));
+  });
 }
 
 function coreConsumerReachabilitySource(consumer: string, source: string): string {
@@ -2654,7 +4064,12 @@ function catalogProblems(
       if (!sourceDeclaresSymbol(ownerSource, entry.pluginOwner.symbol)) {
         problems.push(`${entry.publicName} does not resolve its declared plugin owner`);
       }
-      if (!sourceDeclaresExportedType(ownerSource, entry.propTypeName)) {
+      const relativeSharedModule = posix.relative(posix.dirname(entry.pluginOwner.module), entry.sharedModule).replace(/\.tsx?$/u, '.js');
+      if (!sourceDeclaresExportedType(ownerSource, entry.propTypeName, {
+        importPath: relativeSharedModule.startsWith('.') ? relativeSharedModule : `./${relativeSharedModule}`,
+        symbol: entry.sharedSymbol,
+        source: sourceFor(entry.sharedModule),
+      })) {
         problems.push(`${entry.publicName} does not resolve its declared prop type ${entry.propTypeName}`);
       }
       if (/createElement\(\s*['"][^'"]+['"]/u.test(withoutCommentProse(ownerSource))) {
@@ -2785,12 +4200,10 @@ function collectPackageSources(directory: string): string[] {
 }
 
 /**
- * The barrel is the author-visible component boundary. Deriving this small
- * inventory from it prevents a real component being exported without a row in
- * the one presentation catalog above; public hooks are environment/resource
- * API, not component families.
+ * Compare the author barrel's runtime presentation exports with the component
+ * catalog and the explicit vocabulary for supporting values.
  */
-function publicComponentPaths(): readonly string[] {
+function publicPresentationExportPaths(): readonly string[] {
   const componentIndex = read(join(packageSourceRoot, 'components/index.public.ts'));
   const barrel = ts.createSourceFile('index.public.ts', componentIndex, ts.ScriptTarget.Latest, true);
   const exports = barrel.statements.flatMap((statement) => {
@@ -2814,6 +4227,20 @@ function publicComponentPaths(): readonly string[] {
     const source = read(modulePath);
     const roots = [...source.matchAll(/^export\s+(?:const|function)\s+([A-Za-z][A-Za-z0-9_]*)\b/gmu)]
       .map((match) => match[1]);
+    const sourceFile = ts.createSourceFile(modulePath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const namedReexports = sourceFile.statements.flatMap((statement) => {
+      if (!ts.isExportDeclaration(statement) || statement.isTypeOnly
+        || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)
+        || !statement.moduleSpecifier.text.startsWith('./')
+        || !statement.exportClause || !ts.isNamedExports(statement.exportClause)) return [];
+      const targetBase = join(dirname(modulePath), statement.moduleSpecifier.text.replace(/\.js$/u, ''));
+      const targetPath = [`${targetBase}.tsx`, `${targetBase}.ts`].find((candidate) => existsSync(candidate));
+      if (!targetPath) throw new Error(`Expected public re-export module ${statement.moduleSpecifier.text} to exist`);
+      const targetSource = read(targetPath);
+      return statement.exportClause.elements.filter((entry) => !entry.isTypeOnly
+        && new RegExp(`export\\s+(?:const|function)\\s+${entry.propertyName?.text ?? entry.name.text}\\b`, 'u').test(targetSource))
+        .map((entry) => entry.name.text);
+    });
     const namespaceRoots = new Set(
       [...source.matchAll(/export\s+const\s+([A-Za-z][A-Za-z0-9_]*)\s*=\s*Object\.freeze\(/gu)]
         .map((match) => match[1]),
@@ -2826,7 +4253,7 @@ function publicComponentPaths(): readonly string[] {
     ));
 
     return [
-      ...roots.filter((root) => !namespaceRoots.has(root) && !root.startsWith('use') && (names === null || names.has(root))),
+      ...[...roots, ...namedReexports].filter((root) => !namespaceRoots.has(root) && !root.startsWith('use') && (names === null || names.has(root))),
       ...compoundMembers.filter((member) => names === null || names.has(member.split('.')[0]!)),
     ];
   });
@@ -3004,7 +4431,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       phase: 'in-progress',
       coreConsumers: [
         'components/plugins/permissions/PluginPermissionGrantSheet.tsx',
-        'components/plugins/shared/InstalledPluginBrandMark.tsx',
+        'components/ui/media/HappierBrandMark.tsx',
       ],
       positiveConsumer: {
         kind: 'plugin-surface',
@@ -3075,7 +4502,20 @@ describe('graduated shared presentation families (§8.2)', () => {
       .map((entry) => entry.publicName);
 
     expect(unfinished).toEqual([
+      'ContentInset',
+      'HappierReviewFinding',
+      'HappierReviewFindingBody',
+      'HappierReviewSummaryHost',
+      'ReviewPublicationSummaryPreview',
+      'ReviewPublicationSheet',
+      'ReviewPublicationEntry',
+      'Action.Control',
+      'Action.Failure',
       'ItemAddRow',
+      'AgentActionButton',
+      'WorkflowRunFoldHeader',
+      'PropertyList',
+      'RelationList',
       'createListMultiSelectionStore',
       'ListMultiSelectionProvider',
       'ListSelectionActionBar',
@@ -3085,8 +4525,21 @@ describe('graduated shared presentation families (§8.2)', () => {
       'Image',
       'BrandMark',
       'StoredImage',
+      'ContentPreview',
       'DiffViewer',
+      'ChangedFilesReview',
+      'MarkdownEditor',
+      'MarkdownEditorModeToggle',
+      'CodeEditor',
+      'ShareConnectedPeoplePrompt',
+      'ShareGrantRow',
+      'ShareHelp',
+      'ShareLevelControl',
+      'SharePrincipalVisual',
+      'ShareRowAction',
+      'ShareSheet',
       'HostedAnchoredMenu',
+      'Checkbox',
       'WidgetSurface',
       'TargetedSurface',
       'SessionProvider',
@@ -3095,10 +4548,13 @@ describe('graduated shared presentation families (§8.2)', () => {
       'SessionChat',
       'ApprovalPendingNotice',
       'ApprovalPrompt',
+      'ApprovalFields',
       'Timeline',
+      'LogLine',
       'WidgetPresentationProvider',
       'Step',
       'SelectionTiles',
+      'ThemePalettePreview',
       'Tree',
       'WidgetFrame',
       'SurfaceState',
@@ -3113,11 +4569,23 @@ describe('graduated shared presentation families (§8.2)', () => {
       'ListDetailLayout',
       'Columns',
       'Column',
+      'CollectionAddMenu',
+      'CollectionFilterMenu',
       'CollectionLoadingRows',
       'CollectionToolbar',
       'FollowPolicyEditor',
+      'EndpointHeadersEditor',
       'SheetMenu',
       'TaskStatusGlyph',
+      'ProgressRing',
+      'CheckStatusGlyph',
+      'AnsiText',
+      'HappierPublicProfile', 'HappierPublicProfileWidget', 'HappierPublicProfileDataProvider',
+      'UsageMeterRow', 'OfferedChoices', 'OfferedChoiceFeedbackInput',
+      'UsageDailyChart', 'UsageRhythmChart', 'UsagePeriodSummaryBody', 'UsageFootprintBody', 'UsageSourceCoverageBody',
+      'UsageBreakdownsBody', 'UsageOutcomesBody', 'UsageRecapBody',
+      'UsageNinetyPlanets', 'UsageStreakThread', 'UsageWeeksSkyline', 'UsageAroundThePeriod', 'UsageDaysOnSurface', 'UsageRingedByStreaks',
+      'UsageAgentMoons', 'UsageMachines', 'UsageProjects', 'UsageAtmosphere',
       'UsageSkyOfDays', 'UsageWeekTide', 'UsageDaylight', 'UsageDayInAgents', 'UsageScore', 'UsageOrbit', 'UsageCrew',
       'UsageAgentRiver', 'UsageShipped', 'UsageConstellation', 'UsagePlanetPortrait', 'UsagePersonalRecords', 'UsageSteeringTide', 'UsageRunLength',
       'SceneArt',
@@ -3126,8 +4594,18 @@ describe('graduated shared presentation families (§8.2)', () => {
       'NavigationList.Group',
       'NavigationList.Row',
       'DragSource', 'DropTarget',
-      'DetailsPane', 'DetailsPaneFooter', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
-      'SetupSteps', 'LocalDateTimeField', 'WidgetGlanceRow', 'DiffStat', 'ThreadMessage', 'ReplyQuote', 'ReturnedAnswerQuote', 'MemoryDuplicateChoice', 'capabilityCollectionAnatomy', 'DocEditProposal', 'ExecutableParticipantPicker', 'SetupBlockTile', 'SetupBlockGrid', 'VoiceMarkArt', 'VoicePresence', 'VoiceMark', 'VoiceStatusLine', 'VoiceTransport', 'StatusCell', 'DictationButton',
+      'ReviewRunnerPicker', 'ConnectedAccountPurposeTargetChooser',
+      'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
+      'DetailsPaneOpenAsPageButton',
+      'SetupSteps', 'LocalDateTimeField', 'WidgetGlanceRow', 'DiffStat', 'InlineCode', 'ComposerStatusBadge', 'ThreadMessage', 'ReplyQuote',
+      'RowStatusLine', 'HappierRequesterDisclosureContent', 'SessionCard', 'WorkerUpdateCard', 'AnchoredDiscussionThread', 'BotFace', 'PageAsideColumns', 'PagePinnedBar', 'KeyboardStickyFooter', 'widgetFootprintBodyRows',
+      'CollectionSavedViewsStrip', 'CollectionRowNeedsYouHighlight', 'AccountByline', 'ReturnedAnswerQuote', 'MemoryDuplicateChoice', 'CapabilityAddDetailAction', 'CapabilityListingSections', 'capabilityCollectionAnatomy', 'DocEditProposal', 'ExecutableParticipantPicker',
+      'SecretValueText', 'SecretValueControls', 'SavedSecretChoiceList', 'AutomationsSection', 'AutomationSubjectPicker',
+      'AvatarStack', 'CollectionConditionTokens', 'CollectionSpaceIcon', 'CollectionTitleButton',
+      'EntityFlatReorderList', 'HorizontalScrollEdgeMask', 'ModalCardFooterActions', 'PageLoadingRows',
+      'PlanChecklistCard', 'RegistryShelf', 'RegistryShelfAddControl', 'RegistrySourcesUnavailable',
+      'SetupBlockTile', 'SetupBlockGrid', 'VoiceMarkArt',
+      'VoicePresence', 'VoiceMark', 'VoiceStatusLine', 'VoiceTransport', 'VoiceCompactTranscript', 'StatusCell', 'DictationButton',
     ]);
   });
 
@@ -3250,14 +4728,15 @@ describe('graduated shared presentation families (§8.2)', () => {
     expect(source).not.toContain('renderPopover');
   });
 
-  it('catalogs every public component and compound member from the author barrel', () => {
+  it('classifies every public presentation export from the author barrel', () => {
     const catalogedComponents = new Set(
       GRADUATED_FAMILIES
         .filter((entry) => entry.publiclyExported)
         .map((entry) => entry.publicName),
     );
 
-    expect([...catalogedComponents].sort()).toEqual([...publicComponentPaths()].sort());
+    expect([...catalogedComponents, ...APPROVED_PRESENTATION_SUPPORT_EXPORTS].sort())
+      .toEqual([...publicPresentationExportPaths()].sort());
   });
 
   it('matches the approved §6 vocabulary rather than deriving expected families from the barrel', () => {
@@ -3333,6 +4812,8 @@ describe('graduated shared presentation families (§8.2)', () => {
       { app: 'components/ui/forms/fieldBox.ts', symbol: 'HAPPIER_FIELD_BOX_METRICS' },
       { app: 'components/ui/forms/dropdown/renderDropdownItemTriggerRightElement.tsx', symbol: 'HappierFieldBoxTrigger' },
       { app: 'components/ui/navigation/SegmentedTabBar.tsx', symbol: 'HAPPIER_SEGMENTED_METRICS' },
+      // The slider's geometry: core's Slider and the hosted HTML kit's slider draw the same numbers.
+      { app: 'components/ui/forms/Slider.tsx', symbol: 'HAPPIER_SLIDER_METRICS' },
       { app: 'components/ui/motion/motionTokens.ts', symbol: 'HAPPIER_MOTION_V1' },
     ] as const;
     for (const consumer of consumers) {
@@ -3474,6 +4955,28 @@ describe('graduated shared presentation families (§8.2)', () => {
     const problems = catalogProblems([fixture], () => 'export type SurfaceProps = {}; export function Surface() {}');
 
     expect(problems).toContain('Surface does not resolve its declared prop type MissingSurfaceProps');
+  });
+
+  it('validates prop-free aliases only against their exact shared import and function', () => {
+    const source = "import { Shared } from './shared.js'; export const Public = Shared;";
+    const typeName = 'ComponentProps<typeof Public>';
+    const owner = { importPath: './shared.js', symbol: 'Shared',
+      source: 'export function Shared(): React.ReactElement | null { return null; }' };
+    expect(sourceDeclaresExportedType(source, typeName, owner)).toBe(true);
+    expect(sourceDeclaresExportedType(source.replace('= Shared;', '= Other;'), typeName, owner)).toBe(false);
+    expect(sourceDeclaresExportedType(source.replace('./shared.js', './other.js'), typeName, owner)).toBe(false);
+    expect(sourceDeclaresExportedType(source, typeName, {
+      ...owner, source: 'export function Shared(props: { label: string }): React.ReactElement | null { return null; }',
+    })).toBe(false);
+  });
+
+  it('validates public prop re-exports against their exact declared shared owner', () => {
+    const source = "export type { SharedProps as PublicProps } from './shared.js';";
+    const owner = { importPath: './shared.js', symbol: 'Shared', source: 'export type SharedProps = { label: string };' };
+    expect(sourceDeclaresExportedType(source, 'PublicProps', owner)).toBe(true);
+    expect(sourceDeclaresExportedType(source.replace('./shared.js', './other.js'), 'PublicProps', owner)).toBe(false);
+    expect(sourceDeclaresExportedType(source, 'MissingProps', owner)).toBe(false);
+    expect(sourceDeclaresExportedType(source, 'PublicProps', { ...owner, source: 'export type OtherProps = {};' })).toBe(false);
   });
 
   it('would reject a duplicate shared implementation owner in a fixture', () => {

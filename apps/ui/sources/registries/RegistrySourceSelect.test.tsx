@@ -15,22 +15,34 @@ await Promise.all([import('@/auth/storage/tokenStorage'), import('@/sync/domains
     import('@/sync/domains/state/storage'), import('@/utils/system/runtimeFetch'),
     import('@/sync/runtime/orchestration/appliedActiveServerRuntime')]);
 const { RegistrySourceSelect } = await import('./RegistrySourceSelect');
-const { ToolbarSelect } = await import('@/components/ui/forms/ToolbarSelect');
-const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { SelectionListFilterChip } = await import('@/components/ui/selectionList');
+const registryChooser = (screen: { findByType: (type: never) => { props: { filter: { renderPopoverContent: (context: { close: () => void; maxHeight: number }) => { props: { rootStep: { sections: ReadonlyArray<{ options: ReadonlyArray<{ id: string; label: string }> }> }; selectedOptionId: string; onSelect: (id: string) => void } } } } } }) =>
+    screen.findByType(SelectionListFilterChip as never).props.filter.renderPopoverContent({ close() {}, maxHeight: 400 }).props;
+const { useRegistrySources } = await import('./useRegistrySources');
+const { registryFormatIcon, registryFormatLabel } = await import('./registrySourcePresentation');
 
 describe('RegistrySourceSelect through the Account source owner', () => {
+    it('presents the Open VSX theme registry with a mark and its format name', () => {
+        expect(registryFormatIcon({ id: 'builtin:open-vsx', format: 'open-vsx' })).toBe('palette');
+        expect(registryFormatLabel('open-vsx')).toBe('Open VSX');
+    });
+
     it('leads with available picks and opens Add and Manage with distinct intent without changing selection', async () => {
         const { sourceId } = await createRegistrySourcesUiHome('select-picks', { picks: true });
         const onChange = vi.fn();
         const onOpenRegistries = vi.fn();
-        const screen = await renderScreen(<RegistrySourceSelect kind="skill" value="all" onChange={onChange}
-            onOpenRegistries={onOpenRegistries} testID="registry" />);
-        await waitForHomeGovernance(() => expect(screen.findByType(ToolbarSelect).props.items.map((item: { id: string }) => item.id))
+        function Select() {
+            const { sources } = useRegistrySources('skill');
+            return <RegistrySourceSelect sources={sources} value="all" onChange={onChange}
+                onOpenRegistries={onOpenRegistries} testID="registry" />;
+        }
+        const screen = await renderScreen(<Select />);
+        await waitForHomeGovernance(() => expect(registryChooser(screen).rootStep.sections[0]!.options.map((item) => item.id))
             .toContain(HAPPIER_PICKS_SOURCE_ID));
-        const select = screen.findByType(ToolbarSelect);
-        expect(select.props.items.map((item: { id: string }) => item.id)).toEqual(['all', HAPPIER_PICKS_SOURCE_ID, 'builtin:skills-sh', sourceId]);
-        await React.act(async () => { screen.findByType(DropdownMenu).props.onSelect('action:add'); });
-        await React.act(async () => { screen.findByType(DropdownMenu).props.onSelect('action:manage'); });
+        const chooser = registryChooser(screen);
+        expect(chooser.rootStep.sections[0]!.options.map((item) => item.id)).toEqual(['all', HAPPIER_PICKS_SOURCE_ID, 'builtin:skills-sh', sourceId]);
+        await React.act(async () => { chooser.onSelect('action:add'); });
+        await React.act(async () => { chooser.onSelect('action:manage'); });
         expect(onOpenRegistries.mock.calls).toEqual([['add'], ['manage']]);
         expect(onChange).not.toHaveBeenCalled();
     });

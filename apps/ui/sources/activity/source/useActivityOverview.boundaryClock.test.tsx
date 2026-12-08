@@ -7,7 +7,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useSessionsHaveAttention } from '@/hooks/session/useSessionsHaveAttention';
 import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
-import { useActivityOverview } from './useActivityOverview';
+import { useActivityOverview, useActivityOverviewSummary, useHomeCompletedBots } from './useActivityOverview';
 import { buildPendingNavigationFromSource } from './buildPendingNavigationFromSource';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 
@@ -110,6 +110,47 @@ describe('mounted Activity overview boundary clock', () => {
         expect(dot.read()).toBe(true);
     });
 
+    it('keeps the overview identity when a transcript update moves no Activity fact', async () => {
+        // Streaming: each delta republishes the viewed Session's transcript. The Live Activity / widget
+        // reconciler must not re-render when the re-classified candidate is equal (iOS: 73 of 88 per turn).
+        seedLegacySession('message_user_action');
+        let latest: ActivityOverviewSnapshot | null = null;
+        let renders = 0;
+        function Probe() {
+            latest = useActivityOverview().overview;
+            renders += 1;
+            return null;
+        }
+        await renderScreen(<Probe />);
+        const first = latest;
+        const rendersBefore = renders;
+        for (let delta = 0; delta < 3; delta += 1) {
+            await act(async () => {
+                const state = storage.getState();
+                const transcript = state.sessionMessages['legacy-session']!;
+                storage.setState({ sessionMessages: { ...state.sessionMessages, 'legacy-session': { ...transcript } } });
+            });
+        }
+        expect(latest).toBe(first);
+        // The overview is projected inside the store subscription, so an unchanged overview renders nothing.
+        expect(renders - rendersBefore).toBe(0);
+        // A transcript update that does move a fact (the request is answered) renders once.
+        await act(async () => {
+            const state = storage.getState();
+            const transcript = state.sessionMessages['legacy-session']!;
+            const message = transcript.messagesById['message-ask-1']!;
+            if (message.kind !== 'tool-call') throw new Error('fixture message is not a tool call');
+            const answered = { ...message, tool: { ...message.tool, state: 'completed' as const, completedAt: NOW_MS,
+                permission: { ...message.tool.permission!, status: 'approved' as const } } };
+            storage.setState({ sessionMessages: { ...state.sessionMessages, 'legacy-session': {
+                ...transcript, messagesById: { ...transcript.messagesById, [answered.id]: answered },
+                messagesVersion: transcript.messagesVersion + 1,
+            } } });
+        });
+        expect(renders - rendersBefore).toBe(1);
+        expect(latest?.candidates.some((candidate) => candidate.hasAttention)).toBe(false);
+    });
+
     it('keeps the same request in the full Inbox attention projection while its runtime is live', async () => {
         const overview = await renderOverview();
         expect(overview.hasAttention()).toBe(true);
@@ -170,5 +211,109 @@ describe('mounted Activity overview boundary clock', () => {
         await crossTheFreshnessBoundary();
         expect(overview.hasAttention()).toBe(false);
         expect(dot.read()).toBe(false);
+    });
+
+    it('renders a summary consumer only when the summary changes, not for every Session row write', async () => {
+        let renders = 0;
+        // Written by the probe's render; a mutable holder keeps TypeScript from narrowing it to its initial null.
+        const probe: { latest: ReturnType<typeof useActivityOverviewSummary> | null } = { latest: null };
+        function SummaryProbe() {
+            renders += 1;
+            probe.latest = useActivityOverviewSummary();
+            return null;
+        }
+        await renderScreen(<SummaryProbe />);
+        const baseline = probe.latest;
+        expect(baseline?.totalAttentionCount).toBe(1);
+        const rowWrite = (patch: Partial<ReturnType<typeof createSessionFixture>>) => {
+            const state = storage.getState();
+            const session = { ...state.sessions['legacy-session']!, ...patch };
+            storage.setState({
+                sessions: { ...state.sessions, [session.id]: session },
+                sessionListRowsByServerId: { 'server-a': {
+                    [session.id]: buildSessionListRenderableFromSession(session, state.sessionListRowsByServerId['server-a']?.[session.id]),
+                } },
+            });
+        };
+        const before = renders;
+        // A row write that moves no summary fact (the Session list churns like this constantly).
+        await act(async () => { rowWrite({ metadata: { ...storage.getState().sessions['legacy-session']!.metadata!, name: 'Unrelated rename 1' } }); });
+        await act(async () => { rowWrite({ metadata: { ...storage.getState().sessions['legacy-session']!.metadata!, name: 'Unrelated rename 2' } }); });
+        expect(renders).toBe(before);
+        expect(probe.latest).toBe(baseline);
+        // A write that does move a fact renders it once.
+        await act(async () => { rowWrite({ agentState: { requests: {}, completedRequests: {} } }); });
+        expect(renders).toBe(before + 1);
+        expect(probe.latest?.totalAttentionCount).toBe(0);
+    });
+
+    it('does not publish unrelated ordinary Session freshness boundaries to completed Bots', async () => {
+        const session = { ...storage.getState().sessions['legacy-session']!,
+            seq: 4, latestReadyEventSeq: 4, agentState: { requests: {}, completedRequests: {} },
+            metadata: { ...storage.getState().sessions['legacy-session']!.metadata!, bot: { kind: 'bot' as const } } };
+        const unrelated = { ...session, id: 'ordinary', seq: 1, latestReadyEventSeq: undefined,
+            metadata: { ...session.metadata, bot: undefined }, thinking: true, thinkingAt: NOW_MS - 1_000 };
+        storage.setState({ sessions: { [session.id]: session, [unrelated.id]: unrelated },
+            sessionListRowsByServerId: { 'server-a': {
+                [session.id]: buildSessionListRenderableFromSession(session),
+                [unrelated.id]: buildSessionListRenderableFromSession(unrelated),
+            } }, ordinarySessionListMembershipByServerId: { 'server-a': [session.id, unrelated.id] } });
+        let renders = 0;
+        let completed = 0;
+        function CompletedProbe() {
+            completed = useHomeCompletedBots().readySessions.length;
+            renders += 1;
+            return null;
+        }
+        await renderScreen(<CompletedProbe />);
+        expect(completed).toBe(1);
+        const baseline = renders;
+        await crossTheFreshnessBoundary();
+        expect(renders).toBe(baseline);
+        expect(completed).toBe(1);
+    });
+
+    it('publishes a completed legacy Bot when transient thinking expires without a store write', async () => {
+        const state = storage.getState();
+        const session = { ...state.sessions['legacy-session']!, thinking: true, thinkingAt: NOW_MS - 1_000,
+            seq: 4, latestReadyEventSeq: 4, agentState: { requests: {}, completedRequests: {} },
+            metadata: { ...state.sessions['legacy-session']!.metadata!, bot: { kind: 'bot' as const } } };
+        storage.setState({ sessions: { [session.id]: session }, sessionListRowsByServerId: { 'server-a': {
+            [session.id]: buildSessionListRenderableFromSession(session),
+        } } });
+        let completed = 0;
+        function CompletedProbe() {
+            completed = useHomeCompletedBots().readySessions.length;
+            return null;
+        }
+        await renderScreen(<CompletedProbe />);
+        expect(completed).toBe(0);
+        await crossTheFreshnessBoundary();
+        expect(completed).toBe(1);
+    });
+
+    it.each(['full overview', 'summary', 'completed Bots'] as const)(
+        'expires unchanged %s facts on an arrival before a delayed boundary timer runs', async reader => {
+        const base = storage.getState().sessions['legacy-session']!;
+        const expiring = { ...base, thinking: true, thinkingAt: NOW_MS - 1_000,
+            seq: 4, latestReadyEventSeq: 4,
+            metadata: { ...base.metadata!, bot: { kind: 'bot' as const } },
+            agentState: { requests: {}, completedRequests: {} } };
+        const unrelated = createSessionFixture({ id: 'unrelated', serverId: 'server-a',
+            viewer: undefined, active: false, lastViewedSessionSeq: 100 });
+        storage.getState().applySessions([expiring, unrelated]);
+        let value = 0;
+        function FullProbe() { value = useActivityOverview().overview.counts.thinking; return null; }
+        function SummaryProbe() { value = useActivityOverviewSummary().workingCount; return null; }
+        function BotsProbe() { value = 1 - useHomeCompletedBots().readySessions.length; return null; }
+        await renderScreen(reader === 'full overview' ? <FullProbe /> : reader === 'summary' ? <SummaryProbe /> : <BotsProbe />);
+        expect(value).toBe(1);
+        // A long task can cross the deadline before the scheduled callback gets a turn.
+        vi.setSystemTime(NOW_MS + STALE_SIGNAL_MS + 1_000);
+        await act(async () => {
+            const session = storage.getState().sessions[unrelated.id]!;
+            storage.getState().applySessions([{ ...session, seq: session.seq + 1 }]);
+        });
+        expect(value).toBe(0);
     });
 });

@@ -40,27 +40,63 @@ function classifyRedisFailureReason(error: unknown): RedisFailureReason {
     return "unknown";
 }
 
+export type RedisCommandObserver = Readonly<{
+    ok: (durationMs: number) => void;
+    error: (durationMs: number, error?: unknown) => void;
+}>;
+
+const COMMAND_OBSERVER_CACHE_MAX_ENTRIES = 256;
+const commandObserverCache = new Map<string, RedisCommandObserver>();
+
+/**
+ * Pre-binds `prom-client` counter and histogram label handles once per Redis command name so
+ * high-frequency commands avoid per-call label-object allocations and `Histogram.observe`
+ * closure creation. Safe across `register.resetMetrics()` because `prom-client`'s bound label
+ * closures look up `this.hashMap` dynamically on each observation.
+ */
+export function createRedisCommandObserver(command: string): RedisCommandObserver {
+    const cached = commandObserverCache.get(command);
+    if (cached !== undefined) return cached;
+
+    const okCounter = redisCommandsCounter.labels(command, "ok");
+    const errorCounter = redisCommandsCounter.labels(command, "error");
+    const okDuration = redisCommandDurationHistogram.labels(command, "ok");
+    const errorDuration = redisCommandDurationHistogram.labels(command, "error");
+    const connectionFailureCounter = redisCommandFailuresCounter.labels(command, "connection");
+    const timeoutFailureCounter = redisCommandFailuresCounter.labels(command, "timeout");
+    const unknownFailureCounter = redisCommandFailuresCounter.labels(command, "unknown");
+
+    const observer: RedisCommandObserver = {
+        ok(durationMs: number): void {
+            okCounter.inc();
+            okDuration.observe(durationMs > 0 ? durationMs / 1000 : 0);
+        },
+        error(durationMs: number, error?: unknown): void {
+            errorCounter.inc();
+            errorDuration.observe(durationMs > 0 ? durationMs / 1000 : 0);
+            const reason = classifyRedisFailureReason(error);
+            if (reason === "connection") connectionFailureCounter.inc();
+            else if (reason === "timeout") timeoutFailureCounter.inc();
+            else unknownFailureCounter.inc();
+        },
+    };
+
+    if (commandObserverCache.size < COMMAND_OBSERVER_CACHE_MAX_ENTRIES) {
+        commandObserverCache.set(command, observer);
+    }
+    return observer;
+}
+
 export function observeRedisCommand(params: Readonly<{
     command: string;
     durationMs: number;
     result: "ok" | "error";
     error?: unknown;
 }>): void {
-    redisCommandsCounter.inc({
-        command: params.command,
-        result: params.result,
-    });
-    redisCommandDurationHistogram.observe(
-        {
-            command: params.command,
-            result: params.result,
-        },
-        Math.max(0, params.durationMs) / 1000,
-    );
-    if (params.result === "error") {
-        redisCommandFailuresCounter.inc({
-            command: params.command,
-            reason: classifyRedisFailureReason(params.error),
-        });
+    const observer = createRedisCommandObserver(params.command);
+    if (params.result === "ok") {
+        observer.ok(params.durationMs);
+    } else {
+        observer.error(params.durationMs, params.error);
     }
 }

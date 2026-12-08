@@ -52,15 +52,8 @@ function strictConversationRunRecipe(): string {
         },
         triggerEvidence: null,
         target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
+            kind: "existingSession",
+            sessionId: "session-postgres-conversation",
         },
     });
     if (serialized.kind !== "available") {
@@ -176,7 +169,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                     accountId: account.id,
                     name: "PostgreSQL Conversation admission contract",
                     enabled: true,
-                    targetType: "execution_run",
+                    targetType: "existing_session",
                     templateCiphertext: strictConversationRunRecipe(),
                     templateVersion: 1,
                 },

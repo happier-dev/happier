@@ -1,27 +1,51 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActionsSettingsV1Schema, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, type MachinePoolViewV1 } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import type { MachinePoolMemberEligibilityV1, MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import { createMachineFixture, renderScreen } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { SelectionListStep } from '@/components/ui/selectionList';
-import { Modal } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import '@/sync/syncEngine';
 import { sync } from '@/sync/sync';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 import { resetMachinePoolSyncRuntimeForTests } from '@/sync/engine/machines/machinePoolSyncRuntime';
 import { FocusReturnProvider } from '@/keyboard/focusReturn';
 import { machinePoolSettingsRowTestId } from '../sections/MachinePoolsSection';
 import { t } from '@/text';
+import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+
+function ApprovalCommandPublication() {
+    const commands = useCurrentUiContextComposedCommands();
+    const enrichment = React.useMemo(() => ({ commands }), [commands]);
+    usePublishCurrentUiContext(enrichment);
+    return null;
+}
+function ApprovalCommandPage({ children }: React.PropsWithChildren) {
+    return <CurrentUiContextCommandsProvider authority={captureActiveServerAccountScopeLifetime()}>
+        <ApprovalCommandPublication />{children}
+    </CurrentUiContextCommandsProvider>;
+}
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,9 +53,11 @@ const boundaries = vi.hoisted(() => ({
     serverId: '',
     pools: null as MachinePoolViewV1[] | null,
     machines: [] as Machine[],
+    memberEligibility: null as null | readonly MachinePoolMemberEligibilityV1[],
+    memberEligibilityUnavailable: false,
     machineStatus: 'idle' as 'idle' | 'loading' | 'signedOut' | 'error',
-    create: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<unknown>>(),
-    update: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<unknown>>(),
+    create: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<MachinePoolViewV1>>(),
+    update: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<MachinePoolViewV1>>(),
     remove: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<void>>(),
     back: vi.fn(),
     // The native stack header the page hands its phone actions to (a platform navigation boundary).
@@ -49,6 +75,9 @@ const boundaries = vi.hoisted(() => ({
 }));
 
 const artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+let accountSettingsBoundary: ReturnType<typeof createAccountSettingsHttpBoundary> | null = null;
+let accountSettings = settingsParse({});
+let accountSettingsVersion = 0;
 
 vi.mock('react-native', async () => {
     const {
@@ -122,7 +151,7 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock().module;
+    return createModalModuleMock({ renderCustomModals: true, settleTransientConfirmations: false }).module;
 });
 vi.mock('@/platform/randomUUID', () => ({ randomUUID: () => boundaries.randomUUID() }));
 vi.mock('@react-navigation/native', async () => {
@@ -158,6 +187,25 @@ const twoTierPool = (revision: number) => ({
     },
     availability: { state: 'known' as const, connectedCount: 2, enabledCount: 2 },
 }) satisfies MachinePoolViewV1;
+
+function poolWire(view: MachinePoolViewV1): MachinePoolPrivateViewV1 {
+    return {
+        ...view,
+        pool: {
+            ...view.pool,
+            name: {
+                kind: 'available',
+                label: { content: { t: 'plain', v: view.pool.name }, recipientEnvelope: null },
+            },
+            description: view.pool.description === null
+                ? null
+                : {
+                    kind: 'available',
+                    label: { content: { t: 'plain', v: view.pool.description }, recipientEnvelope: null },
+                },
+        },
+    };
+}
 
 const sameTierPool = (revision: number) => ({
     pool: {
@@ -197,20 +245,50 @@ async function readInput(init?: RequestInit): Promise<Record<string, unknown>> {
     return JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
 }
 
+function requireUiApproval(actionIds: readonly ('machines.pools.create' | 'machines.pools.update' | 'machines.pools.delete')[]): void {
+    let actionsSettingsV1 = accountSettings.actionsSettingsV1;
+    for (const actionId of actionIds) {
+        actionsSettingsV1 = setActionApprovalOverride({
+            settings: actionsSettingsV1, actionId, surface: 'ui', approvalRequired: true,
+        });
+    }
+    accountSettings = settingsParse({ ...accountSettings, actionsSettingsV1 });
+    getStorage().getState().applySettingsLocal({ actionsSettingsV1: accountSettings.actionsSettingsV1 });
+    if (!accountSettingsBoundary) throw new Error('Expected Account Settings boundary');
+    accountSettingsBoundary.replaceAccountSettings('account-a', {
+        content: { t: 'plain', v: accountSettings },
+        version: ++accountSettingsVersion,
+    });
+}
+
 async function actionResponse(url: string, init?: RequestInit): Promise<Response> {
     const input = await readInput(init);
     const pathname = new URL(url).pathname;
     if (pathname === '/v1/auth/ping' || pathname === '/health') return Response.json({ ok: true });
     if (pathname === '/v1/features') return Response.json(featureResponse);
     if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+    const settingsResponse = accountSettingsBoundary?.handle(url, init);
+    if (settingsResponse) return settingsResponse;
     const artifactResponse = artifactStore.handle(pathname, init);
     if (artifactResponse) return artifactResponse;
+    if (pathname === '/v1/account/private-labels/recipient-census') {
+        return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
+    }
     const action = pathname.split('/').at(-1) ?? '';
     try {
-        if (action === 'list') return Response.json({ pools: boundaries.pools ?? [] });
-        if (action === 'create') return Response.json(await boundaries.create(boundaries.serverId, input));
-        if (action === 'update') return Response.json(await boundaries.update(boundaries.serverId, input));
+        if (action === 'list') return Response.json({ pools: (boundaries.pools ?? []).map(poolWire),
+            ...(Array.isArray(input.memberMachineIds) && !boundaries.memberEligibilityUnavailable ? { memberEligibility: boundaries.memberEligibility
+                ?? input.memberMachineIds.map((machineId) => ({ machineId, eligible: true })) } : {}),
+        });
+        if (action === 'create') return Response.json(poolWire(await boundaries.create(boundaries.serverId, input)));
+        if (action === 'update') return Response.json(poolWire(await boundaries.update(boundaries.serverId, input)));
         if (action === 'delete') {
+            if (input.prepareDelete === true) {
+                if (!boundaries.pools?.some(view => view.pool.id === input.poolId)) {
+                    return Response.json({ code: 'pool_not_found' }, { status: 404 });
+                }
+                return Response.json({ witness: 'broker-assignment-witness' });
+            }
             await boundaries.remove(boundaries.serverId, input);
             boundaries.pools = boundaries.pools?.filter(view => view.pool.id !== input.poolId) ?? null;
             return Response.json({ poolId: input.poolId, deleted: true });
@@ -218,7 +296,12 @@ async function actionResponse(url: string, init?: RequestInit): Promise<Response
         return Response.json({ code: 'invalid_request', message: `Unexpected action ${action}` }, { status: 400 });
     } catch (cause) {
         const { MachinePoolActionError } = await import('@/sync/api/machines/machinePoolActions');
-        if (cause instanceof MachinePoolActionError) return Response.json(cause.detail, { status: cause.status });
+        if (cause instanceof MachinePoolActionError) {
+            const detail = cause.detail?.code === 'pool_changed' && cause.currentView
+                ? { ...cause.detail, current: poolWire(cause.currentView) }
+                : cause.detail;
+            return Response.json(detail, { status: cause.status });
+        }
         throw cause;
     }
 }
@@ -250,13 +333,23 @@ describe('MachinePoolEditorScreen', () => {
         invalidateAccountEncryptionModeCache();
         getStorage().setState(initialStorageState, true);
         boundaries.serverId = (await upsertAndActivateServer({ serverUrl: 'https://machine-pools-editor.test', name: 'Machine Pools Test' })).id;
-        boundaries.pools = null;
+        accountSettings = settingsParse({});
+        accountSettingsVersion = 1;
+        accountSettingsBoundary = createAccountSettingsHttpBoundary({
+            serverUrl: 'https://machine-pools-editor.test',
+            initialAccounts: [{ accountId: 'account-a', snapshot: {
+                content: { t: 'plain', v: accountSettings }, version: accountSettingsVersion,
+            } }],
+        });
+        boundaries.pools = [];
         boundaries.machines = [];
+        boundaries.memberEligibility = null;
+        boundaries.memberEligibilityUnavailable = false;
         boundaries.machineStatus = 'idle';
         boundaries.create.mockReset();
         boundaries.update.mockReset();
         boundaries.remove.mockReset();
-        vi.mocked(Modal.show).mockReset().mockReturnValue('machine-pool-member-picker');
+        vi.mocked(Modal.show).mockClear();
         vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
         boundaries.back.mockReset();
         boundaries.push.mockReset();
@@ -272,10 +365,46 @@ describe('MachinePoolEditorScreen', () => {
         Reflect.set(sync, 'credentials', { token: createAccountTokenForTests('account-a') });
         boundaries.request.mockReset().mockImplementation((url: string, init?: RequestInit) => actionResponse(url, init));
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: createAccountTokenForTests('account-a') });
-        vi.stubGlobal('fetch', vi.fn(async () => Response.json(featureResponse)));
-        await getServerFeaturesSnapshot({ serverId: boundaries.serverId, force: true });
         setRuntimeFetch((url, init) => boundaries.request(String(url), init));
+        await getServerFeaturesSnapshot({ serverId: boundaries.serverId, force: true });
         await act(async () => publishBoundaryState());
+    });
+
+    it('opens the same pending pool approval by press and opaque command and retires the hidden address', async () => {
+        // Terminal provenance has Account automation authority in UI; Ask creates the ordinary durable request.
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'account-a', session: 'terminal-test' })).toString('base64url')}.test` };
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
+        Reflect.set(sync, 'credentials', credentials);
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        requireUiApproval(['machines.pools.create']);
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderMountedCurrentUiContext(<ApprovalCommandPage><MachinePoolEditorScreen serverId={boundaries.serverId} /></ApprovalCommandPage>);
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Build farm'));
+        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.approval')).not.toBeNull());
+        expect(boundaries.create).not.toHaveBeenCalled();
+        const executor = createDefaultActionExecutor();
+        const readCommands = async () => {
+            const read = await executor.execute('ui.current_context.read', {}, { surface: 'agent' });
+            if (!read.ok) throw new Error('Expected pool approval context');
+            return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
+        };
+        const inventory = await readCommands();
+        expect(inventory.map(command => command.title)).toEqual([t('approvals.details')]);
+        await screen.pressByTestIdAsync('settings.machinePools.editor.approval');
+        const expectedRoute = boundaries.push.mock.lastCall?.[0];
+        expect(expectedRoute).toContain('/inbox/approvals/');
+        expect(expectedRoute).toContain(`serverId=${encodeURIComponent(boundaries.serverId)}&completionHref=${encodeURIComponent('/settings/machines')}`);
+        await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
+            { commandId: inventory[0]!.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
+        expect(boundaries.push.mock.lastCall?.[0]).toBe(expectedRoute);
+        await screen.update(<ApprovalCommandPage />);
+        expect(await readCommands()).toEqual([]);
+        expect(await executor.execute('ui.current_context.command.invoke', { commandId: inventory[0]!.id }, { surface: 'agent' }))
+            .toMatchObject({ ok: false });
+        await screen.unmount();
     });
 
     it('honors the pool Delete waiver without a second UI confirmation', async () => {
@@ -307,6 +436,61 @@ describe('MachinePoolEditorScreen', () => {
         expect(boundaries.create).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { state: 'known', connectedCount: 1, enabledCount: 1 },
+        { state: 'unknown' },
+    ] as const)('keeps a Team member pool read-only with the owner availability $state', async availability => {
+        const view = poolView(1);
+        boundaries.pools = [{ ...view, pool: { ...view.pool, description: 'Linux hosts for container builds.', audience: { kind: 'team', teamId: 'team-build' }, members: [] },
+            availability, access: { canManage: false, canResolve: false, canViewMembers: false } }];
+        await act(async () => publishBoundaryState());
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={view.pool.id} />);
+        // A member reads the pool: what it is for and that its machines are private, with no form it cannot save.
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.membersPrivate')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Linux hosts for container builds.');
+        expect(screen.getTextContent()).toContain(availability.state === 'known'
+            ? t('machinePools.availabilityKnown', { connected: 1, enabled: 1 })
+            : t('machinePools.availabilityUnknown'));
+        expect(screen.getTextContent()).toContain(t('machinePools.membersPrivateHelp', { pool: 'Development' }));
+        expect(screen.findByTestId('settings.machinePools.editor.name')).toBeNull();
+        expect(screen.findByTestId('settings.machinePools.editor.save')).toBeNull();
+        expect(screen.findByTestId('settings.machinePools.editor.delete')).toBeNull();
+        expect(screen.findByTestId('settings.machinePools.editor.addMachines')).toBeNull();
+        expect(boundaries.update).not.toHaveBeenCalled();
+    });
+
+    it('preserves the Team audience when the custodian saves pool details', async () => {
+        const view = poolView(1);
+        boundaries.pools = [{ ...view, pool: { ...view.pool, audience: { kind: 'team', teamId: 'team-build' } },
+            access: { canManage: true, canResolve: true, canViewMembers: true } }];
+        await act(async () => publishBoundaryState());
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={view.pool.id} />);
+        expect(screen.getTextContent()).toContain(t('machinePools.availabilityKnown', { connected: 1, enabled: 1 }));
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Team build farm'));
+        await act(async () => screen.pressByTestId('settings.machinePools.editor.save'));
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+        expect(boundaries.update.mock.calls[0]?.[1]).toMatchObject({ audience: { kind: 'team', teamId: 'team-build' } });
+    });
+
+    it('withdraws the Team audience through the existing audience field', async () => {
+        const view = poolView(1);
+        boundaries.pools = [{ ...view, pool: { ...view.pool, audience: { kind: 'team', teamId: 'team-build' } },
+            access: { canManage: true, canResolve: true, canViewMembers: true } }];
+        await act(async () => publishBoundaryState());
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={view.pool.id} />);
+        const field = screen.root.findAll(node => node.props.testID === 'settings.machinePools.editor.audience'
+            && typeof node.props.row?.onChange === 'function')[0];
+        if (!field) throw new Error('Expected the pool audience field');
+        await act(async () => field.props.row.onChange(''));
+        await act(async () => screen.pressByTestId('settings.machinePools.editor.save'));
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+        expect(boundaries.update.mock.calls[0]?.[1]).toMatchObject({ audience: { kind: 'private' } });
+    });
+
     it('hands Create and Cancel to the native header on a phone instead of stacking them under the title', async () => {
         const [{ MachinePoolEditorScreen }, { NavigationTitleChromeProvider }] = await Promise.all([
             import('./MachinePoolEditorScreen'),
@@ -320,7 +504,7 @@ describe('MachinePoolEditorScreen', () => {
 
         const headingTexts = () => screen.root.findAll((node) =>
             typeof node.type === 'string' && node.props.accessibilityRole === 'header',
-        ).map((node) => node.props.children);
+        ).flatMap((node) => React.Children.toArray(node.props.children));
         expect(headingTexts()).not.toContain(t('machinePools.newPoolTitle'));
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Build farm'));
         expect(headingTexts()).toContain('Build farm');
@@ -409,7 +593,7 @@ describe('MachinePoolEditorScreen', () => {
         { action: 'create' as const, actionId: 'machines.pools.create' as const },
         { action: 'update' as const, actionId: 'machines.pools.update' as const },
         { action: 'delete' as const, actionId: 'machines.pools.delete' as const },
-    ])('completes an approved $action through the pushed approval route at Machines Settings', async ({ action, actionId }) => {
+    ])('completes a policy-confirmed $action through inline UI review at Machines Settings', async ({ action, actionId }) => {
         const current = poolView(1);
         const next = {
             ...poolView(1),
@@ -421,14 +605,11 @@ describe('MachinePoolEditorScreen', () => {
         boundaries.update.mockResolvedValue(poolView(2));
         boundaries.remove.mockResolvedValue(undefined);
         await act(async () => publishBoundaryState());
-        getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-            [actionId]: { approvalRequiredSurfaces: ['ui'] },
-        } }) });
+        requireUiApproval([actionId]);
         const [{ MachinePoolsSection }, { MachinePoolEditorScreen }] = await Promise.all([
             import('../sections/MachinePoolsSection'),
             import('./MachinePoolEditorScreen'),
         ]);
-        const ApprovalDetailPage = (await import('@/app/(app)/inbox/approvals/[id]')).default;
         const group = {
             serverId: boundaries.serverId,
             serverName: 'Machine Pools Test',
@@ -438,13 +619,13 @@ describe('MachinePoolEditorScreen', () => {
         const originTestId = machinePoolSettingsRowTestId(boundaries.serverId, current.pool.id);
         const nextTestId = machinePoolSettingsRowTestId(boundaries.serverId, next.pool.id);
         const screen = action === 'delete'
-            ? await renderScreen(<FocusReturnProvider><MachinePoolsSection groups={[group]} /></FocusReturnProvider>)
-            : await renderScreen(<FocusReturnProvider><MachinePoolEditorScreen serverId={boundaries.serverId} poolId={action === 'update' ? current.pool.id : undefined} /></FocusReturnProvider>);
+            ? await renderScreen(<ModalProvider><FocusReturnProvider><MachinePoolsSection groups={[group]} /></FocusReturnProvider></ModalProvider>)
+            : await renderScreen(<ModalProvider><FocusReturnProvider><MachinePoolEditorScreen serverId={boundaries.serverId} poolId={action === 'update' ? current.pool.id : undefined} /></FocusReturnProvider></ModalProvider>);
 
         if (action === 'delete') {
             await screen.pressByTestIdAsync(originTestId);
             await screen.update(
-                <FocusReturnProvider><MachinePoolEditorScreen serverId={boundaries.serverId} poolId={current.pool.id} /></FocusReturnProvider>,
+                <ModalProvider><FocusReturnProvider><MachinePoolEditorScreen serverId={boundaries.serverId} poolId={current.pool.id} /></FocusReturnProvider></ModalProvider>,
             );
         }
         if (action !== 'delete') {
@@ -458,24 +639,19 @@ describe('MachinePoolEditorScreen', () => {
         }
         if (action === 'delete') await chooseDelete(screen);
         else await screen.pressByTestIdAsync('settings.machinePools.editor.save');
-        await vi.waitFor(() => expect(artifactStore.list()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(artifactStore.list()).toEqual([]);
         expect(boundaries[action === 'create' ? 'create' : action === 'update' ? 'update' : 'remove']).not.toHaveBeenCalled();
-
-        await screen.pressByTestIdAsync('settings.machinePools.editor.approval');
-        expect(boundaries.routeStack).toHaveLength(3);
-        await screen.update(<FocusReturnProvider><ApprovalDetailPage /></FocusReturnProvider>);
-        await vi.waitFor(() => expect(screen.findByTestId('approvals.approve')).not.toBeNull());
-        await screen.pressByTestIdAsync('approvals.approve');
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
 
         const actionBoundary = boundaries[action === 'create' ? 'create' : action === 'update' ? 'update' : 'remove'];
         await vi.waitFor(() => expect(actionBoundary).toHaveBeenCalledOnce());
         await vi.waitFor(() => expect(boundaries.routeStack).toEqual(['/settings/machines']));
-        expect(boundaries.dismissTo).toHaveBeenCalledWith('/settings/machines');
         expect(actionBoundary).toHaveBeenCalledTimes(1);
 
         if (action === 'delete') {
             await screen.update(
-                <FocusReturnProvider><MachinePoolsSection groups={[group]} /></FocusReturnProvider>,
+                <ModalProvider><FocusReturnProvider><MachinePoolsSection groups={[group]} /></FocusReturnProvider></ModalProvider>,
             );
             await vi.waitFor(() => expect(boundaries.pressableFocus).toHaveBeenCalledWith(nextTestId));
             expect(boundaries.pressableFocus).not.toHaveBeenCalledWith(originTestId);
@@ -492,67 +668,43 @@ describe('MachinePoolEditorScreen', () => {
         vi.unstubAllGlobals();
     });
 
-    it('preserves a proposed create and opens its pending approval without submitting another request', async () => {
-        getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-            'machines.pools.create': { approvalRequiredSurfaces: ['ui'] },
-        } }) });
+    it('preserves a proposed create while its inline review is unresolved', async () => {
+        requireUiApproval(['machines.pools.create']);
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
-        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        const screen = await renderScreen(<ModalProvider><MachinePoolEditorScreen serverId={boundaries.serverId} /></ModalProvider>);
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Development'));
 
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
-        await vi.waitFor(() => expect(Object.keys(getStorage().getState().artifacts)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).not.toBeNull());
+        expect(Object.keys(getStorage().getState().artifacts)).toEqual([]);
         expect(boundaries.create).not.toHaveBeenCalled();
         expect(boundaries.back).not.toHaveBeenCalled();
         expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development');
         expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(true);
-        await screen.pressByTestIdAsync('settings.machinePools.editor.approval');
-        expect(boundaries.push).toHaveBeenCalledWith(
-            `/inbox/approvals/00000000-0000-4000-8000-000000000001?serverId=${encodeURIComponent(boundaries.serverId)}&completionHref=${encodeURIComponent('/settings/machines')}`,
-        );
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(false));
+        expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development');
+        expect(boundaries.create).not.toHaveBeenCalled();
     });
 
-    it('restores the form after its policy-required Delete approval is rejected', async () => {
-        // Request identities and artifact identities both use the OS randomness
-        // boundary. Mint distinct values without assuming their consumption order.
-        let nextUuid = 0;
-        boundaries.randomUUID.mockImplementation(() => `00000000-0000-4000-8000-${String(++nextUuid).padStart(12, '0')}`);
+    it('restores the form after its policy-required Delete inline review is rejected', async () => {
         boundaries.pools = [poolView(1)];
         await act(async () => publishBoundaryState());
-        getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-            'machines.pools.delete': { approvalRequiredSurfaces: ['ui'] },
-            'machines.pools.update': { approvalRequiredSurfaces: ['ui'] },
-        } }) });
+        requireUiApproval(['machines.pools.delete']);
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
-        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} />);
+        const screen = await renderScreen(<ModalProvider><MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} /></ModalProvider>);
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Unsaved change'));
         await chooseDelete(screen);
-        await vi.waitFor(() => expect(artifactStore.list()).toHaveLength(1));
-        const rejectedApprovalId = artifactStore.list()[0]!.id;
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).not.toBeNull());
+        expect(artifactStore.list()).toEqual([]);
         expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(true);
         expect(boundaries.remove).not.toHaveBeenCalled();
         expect(boundaries.back).not.toHaveBeenCalled();
-        await act(async () => {
-            const rejected = await createDefaultActionExecutor().execute('approval.request.decide', {
-                artifactId: rejectedApprovalId, decision: 'reject',
-            }, { serverId: boundaries.serverId, surface: 'ui' });
-            expect(rejected).toMatchObject({ ok: true, result: { status: 'rejected' } });
-        });
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
         await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(false));
         expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Unsaved change');
         expect(boundaries.remove).not.toHaveBeenCalled();
         expect(boundaries.back).not.toHaveBeenCalled();
-
-        // A rejected delete keeps the Pool. A later Save therefore returns focus to that Pool,
-        // not to the stale next-row target computed for the abandoned delete proposal.
-        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
-        await vi.waitFor(() => expect(artifactStore.list()).toHaveLength(2));
-        const nextApprovalId = artifactStore.list().map((artifact) => artifact.id).find((id) => id !== rejectedApprovalId);
-        expect(nextApprovalId).toBeDefined();
-        await screen.pressByTestIdAsync('settings.machinePools.editor.approval');
-        expect(boundaries.push).toHaveBeenLastCalledWith(
-            `/inbox/approvals/${nextApprovalId}?serverId=${encodeURIComponent(boundaries.serverId)}&completionHref=${encodeURIComponent('/settings/machines')}`,
-        );
     });
 
     it('reuses the author-minted pool ID when a create response is lost and the user retries', async () => {
@@ -680,18 +832,17 @@ describe('MachinePoolEditorScreen', () => {
         );
     });
 
-    it('retires the editor with a pending Delete approval when the Home credential changes', async () => {
+    it('refuses a pending Delete inline review after the Home credential changes', async () => {
         boundaries.pools = [poolView(1)];
         await act(async () => publishBoundaryState());
-        getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-            actions: { 'machines.pools.delete': { approvalRequiredSurfaces: ['ui'] } },
-        }) });
+        requireUiApproval(['machines.pools.delete']);
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(
-            <MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} />,
+            <ModalProvider><MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} /></ModalProvider>,
         );
         await chooseDelete(screen);
-        await vi.waitFor(() => expect(artifactStore.list()).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(artifactStore.list()).toEqual([]);
         expect(boundaries.remove).not.toHaveBeenCalled();
 
         const accountBCredentials = { token: createAccountTokenForTests('account-b') };
@@ -703,9 +854,14 @@ describe('MachinePoolEditorScreen', () => {
                 accountBCredentials,
             );
         });
-        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe(''));
-        await chooseDelete(screen);
+        // The visible review remains the person's pending decision. Confirming it after the
+        // captured Home Account retires cancels the stale invocation rather than dispatching it.
+        expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development');
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await vi.waitFor(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull());
+        expect(screen.findByTestId('settings.machinePools.editor.error')).toBeNull();
         expect(boundaries.remove).not.toHaveBeenCalled();
+        expect(boundaries.routeStack).toEqual(['/settings/machines']);
         await TokenStorage.removeCredentialsForServerUrl(
             'https://machine-pools-editor.test',
             { serverId: boundaries.serverId },
@@ -744,7 +900,7 @@ describe('MachinePoolEditorScreen', () => {
             import('@/sync/api/machines/machinePoolActions'),
         ]);
         const current = { ...poolView(4), pool: { ...poolView(4).pool, name: 'Remote' } };
-        boundaries.update.mockRejectedValue(new MachinePoolActionError(409, { code: 'pool_changed', current }));
+        boundaries.update.mockRejectedValue(new MachinePoolActionError(409, { code: 'pool_changed', current: undefined }, current));
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} />);
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Local'));
 
@@ -754,6 +910,32 @@ describe('MachinePoolEditorScreen', () => {
 
         await act(async () => screen.findByTestId('settings.machinePools.editor.reload')?.props.onPress());
         await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Remote'));
+    });
+
+    it.each(['save', 'delete'] as const)('keeps the unavailable Pool refusal after %s', async operation => {
+        getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            approvalWaivedSurfaces: { 'machines.pools.delete': ['ui'] },
+        }) });
+        const pool = poolView(1);
+        boundaries.pools = [pool];
+        await publishBoundaryState();
+        const [{ MachinePoolEditorScreen }, { MachinePoolActionError }] = await Promise.all([
+            import('./MachinePoolEditorScreen'),
+            import('@/sync/api/machines/machinePoolActions'),
+        ]);
+        const missing = new MachinePoolActionError(404, { code: 'pool_not_found' });
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={pool.pool.id} />);
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development'));
+        if (operation === 'save') {
+            boundaries.update.mockRejectedValue(missing);
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Local'));
+            await screen.pressByTestIdAsync('settings.machinePools.editor.save');
+        } else {
+            boundaries.remove.mockRejectedValue(missing);
+            await chooseDelete(screen);
+        }
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machinePools.poolNotFound')));
+        expect(screen.findByTestId('settings.machinePools.editor.retry')).toBeNull();
     });
 
     it('renders the server-observed offline member state even when the local Machine snapshot is active', async () => {
@@ -816,6 +998,73 @@ describe('MachinePoolEditorScreen', () => {
         expect(screen.findByTestId('settings.machinePools.editor.description')?.props.accessibilityLabel).toBe('Description (optional)');
     });
 
+    it('uses server eligibility rather than local Machine facts and explains disabled shared Machines', async () => {
+        boundaries.machines = [createMachineFixture({ id: 'shared', metadata: machineMetadata('Shared workstation') }),
+            createMachineFixture({ id: 'owned', active: false, metadata: machineMetadata('Owned workstation') })];
+        boundaries.memberEligibility = [
+            { machineId: 'shared', eligible: false, reason: 'not_owned_or_missing' },
+            { machineId: 'owned', eligible: true },
+        ];
+        await publishBoundaryState();
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
+        const config = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+        const step = config?.props?.rootStep as SelectionListStep;
+        const options = step.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+        expect(options.find(option => option.id === 'shared')).toMatchObject({ disabled: true });
+        expect(options.find(option => option.id === 'shared')?.subtitle).toBe(t('machinePools.memberNotOwned'));
+        expect(options.find(option => option.id === 'owned')).toMatchObject({ disabled: false });
+    });
+
+    it('keeps save and structural edits busy while the eligibility request can still open a picker', async () => {
+        boundaries.machines = [createMachineFixture({ id: 'owned' })];
+        await publishBoundaryState();
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'My pool'));
+        let finishEligibility: (response: Response) => void = () => { throw new Error('Missing network resolver'); };
+        const response = new Promise<Response>(resolve => { finishEligibility = resolve; });
+        let requested = false;
+        boundaries.request.mockImplementation(async (url, init) => {
+            const input = await readInput(init);
+            if (new URL(url).pathname === '/v1/machines/pools/list' && Array.isArray(input.memberMachineIds)) {
+                requested = true;
+                return response;
+            }
+            return actionResponse(url, init);
+        });
+        let opening: Promise<void> | undefined;
+        try {
+            await act(async () => { opening = screen.findByTestId('settings.machinePools.editor.addMachines')?.props.onPress(); });
+            await vi.waitFor(() => expect(requested).toBe(true));
+            expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(true);
+            expect(screen.findByTestId('settings.machinePools.editor.addFallback')?.props.disabled).toBe(true);
+            expect(screen.findByTestId('settings.machinePools.editor.name')?.props.editable).toBe(false);
+            expect(boundaries.create).not.toHaveBeenCalled();
+        } finally {
+            finishEligibility(Response.json({ pools: [], memberEligibility: [{ machineId: 'owned', eligible: true }] }));
+            await act(async () => { await opening; });
+        }
+    });
+
+    it('keeps the draft when eligibility is unavailable and permits retry without guessing locally', async () => {
+        boundaries.machines = [createMachineFixture({ id: 'owned' })];
+        boundaries.memberEligibilityUnavailable = true;
+        await publishBoundaryState();
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'My draft'));
+        await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
+        expect(Modal.show).not.toHaveBeenCalled();
+        expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('My draft');
+        boundaries.memberEligibilityUnavailable = false;
+        await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
+        const rootStep = vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props?.rootStep as SelectionListStep | undefined;
+        const options = rootStep?.sections.flatMap(section => section.kind === 'static' ? section.options : []) ?? [];
+        expect(options.find(option => option.id === 'owned')).toMatchObject({ disabled: false });
+    });
+
     it('opens the shared searchable selection list and permits an offline persistent machine', async () => {
         boundaries.machines = [createMachineFixture({ id: 'machine-offline', active: false, metadata: machineMetadata('Offline machine') })];
         await publishBoundaryState();
@@ -835,10 +1084,44 @@ describe('MachinePoolEditorScreen', () => {
         expect(option).toMatchObject({ id: 'machine-offline', disabled: false });
     });
 
-    it('uses unknown for withdrawn member candidates and preserves fresh offline candidates', async () => {
+    it('updates a newly added draft member from pushed activity without replacing its record', async () => {
+        const machine = createMachineFixture({ id: 'draft-member', active: true, activeAt: Date.now(), presenceProtocolVersion: 1, metadata: machineMetadata('Draft machine') });
+        boundaries.machines = [machine];
+        await publishBoundaryState();
+        await publishMachineInventoryForTest({ serverId: boundaries.serverId, accountId: 'account-a' }, [machine]);
+        const projection = getStorage().getState().machineRecordsByServerId[boundaries.serverId]?.[machine.id];
+        if (!projection) throw new Error('Expected published Machine projection');
+        await act(async () => publishMachineActivities([{ machine,
+            activity: { active: machine.active, activeAt: machine.activeAt }, projections: [projection] } ]));
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
+        const config = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+        await act(async () => config?.props?.onSelect(machine.id));
+        const status = () => screen.findByTestId(`settings.machinePools.editor.member.${machine.id}.status`)?.props.accessibilityLabel;
+        await vi.waitFor(() => expect(status()).toBe(t('status.online')));
+        await act(async () => publishMachineActivities([{ machine, activity: { active: false, activeAt: Date.now() }, projections: [
+            projection,
+        ] }]));
+        expect(machine.active).toBe(true);
+        expect(status()).toBe(t('status.offline'));
+        await act(async () => publishMachineActivities([{ machine, activity: { active: true, activeAt: Date.now() }, projections: [
+            projection,
+        ] }]));
+        expect(status()).toBe(t('status.online'));
+    });
+
+    it('preserves the last observed candidate presence when the Home socket disconnects', async () => {
         boundaries.machines = [createMachineFixture({ id: 'unknown', activeAt: Date.now(), metadata: machineMetadata('Unknown machine') }),
             createMachineFixture({ id: 'offline', active: false, activeAt: 0, metadata: machineMetadata('Offline machine') })];
         await publishBoundaryState();
+        await publishMachineInventoryForTest({ serverId: boundaries.serverId, accountId: 'account-a' }, boundaries.machines);
+        const projections = boundaries.machines.map(machine => {
+            const projection = getStorage().getState().machineRecordsByServerId[boundaries.serverId]?.[machine.id];
+            if (!projection) throw new Error(`Expected published Machine projection for ${machine.id}`);
+            return { machine, activity: { active: machine.active, activeAt: machine.activeAt }, projections: [projection] };
+        });
+        await act(async () => publishMachineActivities(projections));
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
         const { withdrawMachinePresenceForScope, captureMachinePresenceObservation, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
@@ -847,13 +1130,15 @@ describe('MachinePoolEditorScreen', () => {
             await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
             vi.mocked(Modal.update).mockClear();
             await act(async () => { withdrawMachinePresenceForScope(scope); captureMachinePresenceObservation(scope)(['offline']); });
-            const updatedProps = vi.mocked(Modal.update).mock.calls.at(-1)?.[1];
-            const step = updatedProps && 'rootStep' in updatedProps ? updatedProps.rootStep as SelectionListStep : undefined;
-            expect(step).toBeDefined();
-            if (!step) throw new Error('The mounted picker must receive current presence');
-            const options = step.sections.flatMap(section => section.kind === 'static' ? section.options : []);
-            expect(options.find(option => option.id === 'unknown')?.subtitle).toBe(t('common.unknown'));
-            expect(options.find(option => option.id === 'offline')?.subtitle).toBe(t('status.offline'));
+            await vi.waitFor(() => {
+                const updatedProps = vi.mocked(Modal.update).mock.calls.at(-1)?.[1];
+                const step = (updatedProps && 'rootStep' in updatedProps
+                    ? updatedProps.rootStep : vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.props?.rootStep) as SelectionListStep | undefined;
+                if (!step) throw new Error('The mounted picker must show current presence');
+                const options = step.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+                expect(options.find(option => option.id === 'unknown')?.subtitle).toBe(t('status.online'));
+                expect(options.find(option => option.id === 'offline')?.subtitle).toBe(t('status.offline'));
+            });
         } finally { clearMachineRequestReachabilityForTest(); }
     });
 
@@ -877,10 +1162,14 @@ describe('MachinePoolEditorScreen', () => {
         expect(screen.findAllByTestId('settings.machinePools.editor.noMachines')).toHaveLength(0);
     });
 
-    it('excludes temporary session runners from pool membership', async () => {
+    it('keeps temporary session runners outside the visible Machine inventory', async () => {
         boundaries.machines = [
             createMachineFixture({ id: 'persistent', kind: 'persistent' }),
             createMachineFixture({ id: 'temporary', kind: 'ephemeral_session_runner' }),
+        ];
+        boundaries.memberEligibility = [
+            { machineId: 'persistent', eligible: true },
+            { machineId: 'temporary', eligible: false, reason: 'temporary' },
         ];
         await publishBoundaryState();
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
@@ -893,7 +1182,7 @@ describe('MachinePoolEditorScreen', () => {
         const rootStep = config?.props?.rootStep as SelectionListStep | undefined;
         const section = rootStep?.sections[0];
         if (!section || section.kind !== 'static') throw new Error('Expected static Machine picker section');
-        expect(section.options.map((option) => option.id)).toEqual(['persistent']);
+        expect(section.options.map(option => option.id)).toEqual(['persistent']);
     });
 
     it('keeps the draft and marks every ineligible member row returned by the aggregate owner', async () => {
@@ -1108,14 +1397,26 @@ describe('MachinePoolEditorScreen', () => {
         const editScreen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} />);
         expect(editScreen.findByTestId('settings.machinePools.editor.featureUnavailable')).not.toBeNull();
         expect(editScreen.findByTestId('settings.machinePools.editor.name')?.props.editable).toBe(false);
-        expect(editScreen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(true);
+        expect(editScreen.findByTestId('settings.machinePools.editor.save')).toBeNull();
         // Nothing can be deleted where the Home offers no pools: the page has no `⋯` menu.
         expect(editScreen.findByTestId('settings.machinePools.editor.menu.trigger')).toBeNull();
         expect(boundaries.remove).not.toHaveBeenCalled();
     });
 
     it('asks for an exact Home when the searchable create route has no Home parameter', async () => {
+        const serverUrl = 'https://machine-pools-chooser.test';
+        const homeId = 'srv_pools_editor_chooser';
+        await upsertAndActivateServer({ serverUrl, name: 'Machine Pools Chooser' });
+        await setServerProfileIdentityForUrl(serverUrl, homeId);
+        boundaries.serverId = homeId;
+        accountSettingsBoundary = createAccountSettingsHttpBoundary({
+            serverUrl,
+            initialAccounts: [{ accountId: 'account-a', snapshot: {
+                content: { t: 'plain', v: accountSettings }, version: accountSettingsVersion,
+            } }],
+        });
         boundaries.pools = [];
+        await getServerFeaturesSnapshot({ serverId: homeId, force: true });
         await act(async () => publishBoundaryState());
         const [{ MachinePoolEditorRoute }, { NavigationTitleChromeProvider }] = await Promise.all([
             import('./MachinePoolEditorScreen'),
@@ -1141,6 +1442,8 @@ describe('MachinePoolEditorScreen', () => {
 
         expect(boundaries.setParams).toHaveBeenCalledWith({ serverId: boundaries.serverId });
         expect(boundaries.create).not.toHaveBeenCalled();
+        expect(boundaries.request.mock.calls.map(([url]) => new URL(url).pathname)
+            .filter(path => path.startsWith('/v1/machines/managed/') || path.startsWith('/v1/machines/presets/'))).toEqual([]);
     });
 
     it('retries exact-Home feature discovery from the chooser without navigating or mutating', async () => {

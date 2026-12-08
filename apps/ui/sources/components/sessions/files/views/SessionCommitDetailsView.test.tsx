@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { flushHookEffects, standardCleanup } from '@/dev/testkit';
@@ -38,7 +38,8 @@ function commitDiff(count = 1): string {
     }).join('\n');
 }
 
-beforeAll(prepareSessionFilesViewTestkit);
+// Collect the real store and executor before interaction deadlines begin.
+await prepareSessionFilesViewTestkit();
 beforeEach(async () => {
     browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
     diffResponse.mockReset().mockResolvedValue({ success: true, diff: commitDiff() });
@@ -146,6 +147,26 @@ describe('SessionCommitDetailsView', () => {
         await screen.update(fixture.wrap(<SessionCommitDetailsView serverId={fixture.scope.serverId} sessionId={fixture.session.id} sha={commitSha} />));
         expect(diffRequests()).toHaveLength(1);
         expect((await diffListProps()).files).toHaveLength(1);
+    });
+
+    it('does not re-render the open commit view when another Session is published', async () => {
+        const { SessionCommitDetailsView } = await import('./SessionCommitDetailsView');
+        let commits = 0;
+        screen = await fixture.render(
+            <React.Profiler id="commit-view" onRender={() => { commits += 1; }}>
+                <SessionCommitDetailsView serverId={fixture.scope.serverId} sessionId={fixture.session.id} sha={commitSha} />
+            </React.Profiler>,
+        );
+        await vi.waitFor(() => expect(screen.findHostByTestId('scm-commit-details-loading')).toBeNull());
+        await flushHookEffects({ cycles: 2 });
+        const settled = commits;
+        for (let index = 0; index < 5; index += 1) {
+            await act(async () => fixture.storage.getState().applySessions([{
+                ...fixture.session, id: `other-session-${index}`, updatedAt: fixture.session.updatedAt + index + 1,
+            }]));
+        }
+        await flushHookEffects({ cycles: 2 });
+        expect(commits - settled).toBe(0);
     });
 
     it('keeps rendering the loaded diff if session metadata temporarily becomes unavailable', async () => {

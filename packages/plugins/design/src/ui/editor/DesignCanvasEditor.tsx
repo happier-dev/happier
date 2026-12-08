@@ -1,0 +1,4246 @@
+/**
+ * The Design canvas editor: one component for the Studio page and the Session Details pane (plan U3, Labs 1 & 2).
+ *
+ * Studio (`chrome: 'studio'`, the ★ default): header band, a fixed resizable left rail (Layers | Comments, Pages over
+ * Layers), the canvas with the floating tool pill, and a strictly contextual right rail (Tokens | Style | Code). Either
+ * rail unpins into one floating panel and pins back; ⌘. hides every piece of chrome but the canvas and the pill.
+ * Details (`chrome: 'details'`): the same editor with its rails collapsed behind quiet Layers / Inspector toggles and a
+ * compact header with Expand to Studio. Nothing reloads between the two: the document, selection and zoom are one.
+ *
+ * The canvas runs outside React. Frames draw through `attachDesignFrameRenderer` (one shadow root each), gestures write
+ * the canvas store, and the selection box, AgentCursor and readouts paint from that store, so a pointer move costs no
+ * React commit and no server call. Edits reach the Work once per gesture as `DesignLayerEditV1` batches; a token control
+ * paints its in-gesture value on the frames' roots the same way and writes `tokens/set` once, when the gesture ends.
+ * Play turns the Studio canvas into a read-only flow preview: a press on an element with `data-design-target="<frameId>"`
+ * opens that frame, Back returns to the previous one, and Stop or Escape hands back Select.
+ */
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import { writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { resolveFloatingWindowRect, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
+import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
+import type {
+  DesignLayerEditV1,
+  DesignLayerTreeV1,
+  DesignWorkV1,
+} from '../../artifacts/designWorkV1.js';
+import { serializeDesignMarkup } from '../../artifacts/designCode.js';
+import {
+  DESIGN_LAYER_CLIPBOARD_TYPE, canUseDesignLayerAsMask, designInsertionParent, designLayerMask, designLayerNeighbour, designShapeLayer,
+  duplicateDesignLayers, isDesignEditableEvent, moveDesignLayer, readDesignLayerClipboard, releaseDesignLayerMask, selectedDesignSubtrees,
+  useDesignLayerAsMask, type DesignLayerInsertTarget,
+  type DesignLayerMove, type DesignShapeKind,
+  designArrangeEdits, designHiddenEdits, designLayerOrderEdits, designLockEdits, designNudgeEdits, groupDesignLayers,
+  ungroupDesignLayers, type DesignMeasuredLayer,
+} from './designLayerCommands.js';
+import { DesignAutoLayoutPad, type DesignArrange } from './designArrangeControls.js';
+import {
+  DesignLayerBrandLock, DesignLayerFramingSections, DesignLayerLockPill, DesignMultiSelectionArrange, DesignMultiSelectionStyle, designInspectorLock,
+} from './designInspectorLayout.js';
+import { DESIGN_LAYOUT_CSS } from './designLayoutCss.js';
+import {
+  attachDesignCanvasGestures,
+  type DesignCanvasCommit,
+} from '../../render/designCanvasGestures.js';
+import { DESIGN_FILL_GRADIENT_PROPERTIES, DESIGN_GRADIENT_PROPERTIES, designMaskGradientCss, paintDesignGradientHandles,
+  parseDesignGradient, type DesignGradientTarget } from '../../render/designGradients.js';
+import {
+  bindWorldTransform,
+  createDesignCanvasStore,
+  designZoomText,
+  DESIGN_ZOOM_STEP,
+  type DesignCanvasStore,
+  type DesignCanvasTool,
+} from '../../render/designCanvasStore.js';
+import {
+  attachDesignFrameRenderer,
+  DESIGN_LAYER_ATTRIBUTE,
+  type DesignFontFace,
+  type DesignFrameRenderer,
+} from '../../render/renderDesignFrame.js';
+import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import { DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS } from '../../artifacts/designExport.js';
+import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
+import { rasterizeMountedDesignFrame } from '../../render/mountedDesignRender.js';
+import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
+import { resolveDesignRenderScene, resolveDesignSceneTokens } from '../../render/resolveDesignRenderScene.js';
+import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistory.js';
+import { DesignMenu } from './DesignMenu.js';
+import { DESIGN_LIBRARY_CSS, DesignLibraryUpdates, DesignSaveToLibrary, type DesignLibraryControls } from './DesignLibrary.js';
+import { DesignColorWell, DesignTokenPicker, swatchOf, tokenOf } from './designColorControls.js';
+import { Field } from './designField.js';
+import { paintDesignLayerPreview, restoreDesignLayerPreview, type DesignLayerPreviewOriginals } from '../../render/designLayerPreview.js';
+import { DesignEffectsSection, DESIGN_EFFECTS_CSS } from './designEffectsSection.js';
+import { designEffectStyleProperties, designProgressiveBlurOf } from './designEffects.js';
+import { DesignFillRow } from './designFillEditor.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
+import { DESIGN_EDITOR_CSS } from './designEditorCss.js';
+import { DesignWorkTitle, type DesignWorkPlacement } from './DesignWorkTitle.js';
+import { DesignFontControlsProvider, DesignFontFamilyField } from './DesignFontPicker.js';
+import { useDesignRowWindow } from './designRowWindow.js';
+import { DesignFill, type DesignFillControls } from './DesignFill.js';
+import { Segmented } from './designEffectControls.js';
+import {
+  DESIGN_EDITOR_PARTS_CSS,
+  DesignLevelBar,
+  DesignMarkupBar,
+  DesignMarkupLayer,
+  DesignMixBar,
+  DesignPencilPill,
+  DEFAULT_DESIGN_MARKUP_STYLE,
+  DesignOtherStylesSection,
+  DesignSelectionColorsSection,
+  DesignSheet,
+  DesignTokensBody,
+  DesignTouchPill,
+  DesignTouchQuickBar,
+  DesignTouchTopBar,
+  isColor,
+  type DesignMarkupStroke,
+  type DesignMarkupStrokeStyle,
+  type DesignTouchSheet,
+} from './designEditorParts.js';
+import {
+  DESIGN_COLLABORATION_CSS,
+  DesignCommentPopover,
+  DesignCommentsList,
+  DesignPresenceStack,
+  DesignProposalBanner,
+  DesignProposalReview,
+  type DesignCommentThread,
+  type DesignPresenceViewer,
+  type DesignProposalReviewItem,
+} from './designCollaboration.js';
+import {
+  designFrameForLevel,
+  designLevelNav,
+  designMixPart,
+  designStepScreen,
+  toggleDesignMixPart,
+  type DesignMixPart,
+} from './designNavigation.js';
+import { DesignIcon, type DesignIconName } from './designIcons.js';
+import { useDesignPointerDrag } from './useDesignPointerDrag.js';
+import {
+  designFramePlacements,
+  designViewports,
+  designLayerName,
+  designLayerPath,
+  designLayerRows,
+  designOtherStyles,
+  designPages,
+  designSelectionColors,
+  designAddViewportSlots,
+  designColorLabel,
+  designDefaultModeId,
+  designNextViewports,
+  type DesignStylesOf,
+  designTokenLabel,
+  type DesignFramePlacement,
+  type DesignLayerGlyph,
+} from './designWorkProjection.js';
+import { designClearCamera, designFitCamera, designPinPoint, designPlayCamera, isPhoneDesignViewport, preferDesignViewport, type DesignCanvasInsets } from './designCanvasFit.js';
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+
+const editorExportFormats = [...DESIGN_CODE_EXPORT_FORMATS, ...DESIGN_TOKEN_EXPORT_FORMATS];
+type DesignEditorExportFormat = typeof editorExportFormats[number];
+
+type DesignExportTarget = Readonly<{ frameId: string; frameRevision: number; viewportId: string; modeId?: string }>;
+type DesignRenderExports = Readonly<{
+  pdf(target: DesignExportTarget): Promise<Blob>;
+  preflight(target: DesignExportTarget): Promise<readonly string[]>;
+  saveImage?(target: DesignExportTarget): Promise<void>;
+  sendToSocial?(target: DesignExportTarget): Promise<void>;
+}>;
+
+export type DesignEditorChrome = 'studio' | 'details' | 'touch';
+export type DesignEditorPerson = Readonly<{
+  id: string;
+  initials: string;
+  color: string;
+}>;
+/** Where the agent is acting (a layer of a frame), and the name on its plate. */
+export type DesignEditorAgent = Readonly<{
+  frameId: string;
+  layerId: string;
+  name: string;
+  activity: string;
+}>;
+
+export type DesignCanvasEditorProps = Readonly<{
+  work: DesignWorkV1;
+  repoTokenModes?: readonly DesignTokenModeV1[];
+  title: string;
+  /** Rename the Work and link it to a Project from the Studio title; absent when the viewer cannot edit. */
+  place?: DesignWorkPlacement;
+  chrome: DesignEditorChrome;
+  currentUiContext?: Readonly<{
+    hostApi: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
+    recordId: string;
+    workRef: JsonValue;
+    editBasis?: Readonly<Record<string, JsonValue>>;
+  }>;
+  onEditWithAgent?: () => void;
+  linkedSession?: Readonly<{ title: string; activity?: string }> | null;
+  people?: readonly DesignEditorPerson[];
+  agent?: DesignEditorAgent | null;
+  /** Device-local preferences (rail widths, pin state, focus); absent in tests and previews. */
+  preferences?: Storage | null;
+  resolveAsset?: (assetId: string) => string | null;
+  fonts?: readonly DesignFontFace[];
+  initialPageId?: string;
+  initialSelection?: Readonly<{ frameId: string; layerId: string }> | null;
+  initialCamera?: Readonly<{ x: number; y: number; zoom: number }>;
+  /** The scene node whose frames the canvas shows (a page, a screen, a variant); defaults to the first page. */
+  focusNodeId?: string;
+  /** Details on a generated result: draw the level bar from the result's structure. */
+  showLevels?: boolean;
+  initialTool?: DesignCanvasTool;
+  initialSheet?: 'layers' | 'tokens' | 'style' | null;
+  initialTokenView?: 'list' | 'grid';
+  initialToken?: string | null;
+  initialMix?: Readonly<{ parts: readonly DesignMixPart[]; prompt: string }> | null;
+  /** The result's Implement for the variant in view (Details footer); absent outside a Session result. */
+  onImplement?: (frameId: string) => void;
+  onRegenerate?: () => void;
+  /** Targeted Mix: picked parts (or none, for whole variants) and the optional prompt. */
+  onMix?: (parts: readonly DesignMixPart[], prompt: string) => void;
+  /** Markup drawn on the design, in design pixels, with the person's note. */
+  onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string) => void;
+  history?: DesignHistoryActions;
+  /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
+  onSetTokens?: (modeId: string, tokens: Readonly<Record<string, string>>) => void;
+  /** The app's appearance: the work opens in its matching mode when it has one. */
+  appearance?: 'light' | 'dark';
+  /**
+   * Make a frame on a page; `null` when the work has no page yet (the owner makes the page first). `layerTree` seeds
+   * the new frame's layers (a Text press on an empty page). Resolves with the new frame once the Work shows it.
+   */
+  onCreateFrame?: (pageId: string | null, layerTree?: DesignLayerTreeV1) => void | Promise<string | undefined>;
+  /** Draw a linked frame at one more viewport. */
+  onAddViewport?: (frameId: string) => void;
+  /** Add a page; resolves with the new page once the Work shows it, so the editor opens it. */
+  onCreatePage?: () => void | Promise<string | undefined>;
+  /** Resolve a comment thread (its Discussion closes). */
+  onResolveThread?: (threadId: string) => void;
+  onBack?: () => void;
+  /** People in the room, from the pushed presence snapshot (`watchPresence`); never polled. */
+  presence?: readonly DesignPresenceViewer[];
+  /** Open comment threads on this work, each anchored to a layer of a frame. */
+  comments?: readonly DesignCommentThread[];
+  /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
+  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void;
+  /** Hand the thread (or a new note on the layer) to an agent Session. */
+  onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, text: string, parent: unknown) => void | Promise<string | undefined>;
+  /** Agent edit proposals waiting for a person. */
+  proposals?: readonly DesignProposalReviewItem[];
+  onDecideProposal?: (proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') => void;
+  /** The viewer can edit this work (accepts proposals); viewers comment and ask agents only. */
+  canEdit?: boolean;
+  /** A frozen public preview: read-only, outside the live room (no presence, no comments). */
+  frozenPreview?: Readonly<{ revision: number }> | null;
+  /** Repository Works use Git review and do not have a live Work room. */
+  collaboration?: false;
+  notice?: ReactNode;
+  /** One gesture's edits to one frame, as a single batch for `design.layers.edit`. */
+  onEdit: (frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void | Promise<void>;
+  onRedo?: () => void | Promise<void>;
+  onEditError?: (message: string) => void;
+  onInsertImage?: (file: File, target?: DesignLayerInsertTarget) => Promise<readonly string[] | undefined>;
+  onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
+  onExpandToStudio?: () => void;
+  /** How this Work can be shared: one choice shares at once; several open the Share menu. */
+  share?: readonly DesignShareChoice[];
+  onCommitCheckout?: () => void;
+  checkoutRefresh?: Readonly<{ pending: boolean; onRefresh(): void }>;
+  onImportFigma?: (file: File) => void;
+  /** Library updates for placed blocks and Save to library; absent where blocks cannot be written (a checkout, a viewer). */
+  library?: DesignLibraryControls;
+  /** The selection's code and Work tokens are read through the Design Export Actions. */
+  readCode: (frameId: string, format: DesignEditorExportFormat, modeId?: string, viewportId?: string, nodeId?: string) => Promise<string>;
+  rasterMedia?: Pick<Parameters<typeof rasterizeMountedDesignFrame>[1], 'assets' | 'fontFaces'>;
+  exportRevision?: number | DesignRepoSaveBasis;
+  renderExports?: DesignRenderExports;
+  /** Fill a parameterised Work (Fill | Design): its media and Create through `template/apply`; absent where it cannot create. */
+  fill?: DesignFillControls;
+}>;
+
+/** `allowLocked`: the person confirmed changing a Brand lock (the Action asks before it writes). */
+export type DesignEditOptions = Readonly<{ allowLocked?: boolean }>;
+
+/** One way to share the Work (the live Work, a frozen preview), chosen from the Share menu. */
+export type DesignShareChoice = Readonly<{
+  id: string;
+  label: string;
+  description: string;
+  icon: DesignIconName;
+  onSelect: () => void;
+}>;
+
+/** What the canvas offers the editor's commands (keyboard zoom, the level bar's Fit, a Text press's inline edit). */
+type CanvasCommands = {
+  zoomBy: (factor: number) => void;
+  fit: () => void;
+  actualSize: () => void;
+  editText: (frameId: string, layerId: string) => void;
+  focusGradient: (frameId: string, layerId: string, kind: 'mask' | 'progressive') => void;
+  /** The active frame's layers as drawn: their boxes in design pixels and the position styles a move rewrites. */
+  measure: (layerIds: readonly string[]) => readonly DesignMeasuredLayer[];
+};
+const NO_COMMANDS: CanvasCommands = {
+  zoomBy: () => undefined, fit: () => undefined, actualSize: () => undefined, editText: () => undefined,
+  focusGradient: () => undefined, measure: () => [],
+};
+
+/** 100%: exactly one design pixel per screen pixel, about the canvas centre (a factor of the current zoom drifts). */
+function zoomToActualSize(store: DesignCanvasStore, box: Readonly<{ width: number; height: number }> | undefined) {
+  const { x, y, zoom } = store.camera();
+  const cx = (box?.width ?? 0) / 2;
+  const cy = (box?.height ?? 0) / 2;
+  store.setCamera({ x: Math.round(cx - (cx - x) / zoom), y: Math.round(cy - (cy - y) / zoom), zoom: 1 });
+}
+
+/** The Insert menu's rows: the shape each makes, its glyph and its key. */
+const INSERT_SHAPES: ReadonlyArray<readonly [DesignShapeKind, DesignIconName, string, string | null]> = [
+  ['rectangle', 'box', 'Rectangle', 'R'],
+  ['ellipse', 'circle', 'Circle', 'O'],
+  ['button', 'button', 'Button', null],
+  ['stack', 'autoV', 'Vertical stack', null],
+  ['line', 'line', 'Line', null],
+  ['arrow', 'arrowShape', 'Arrow', null],
+  ['star', 'star', 'Star', null],
+  ['badge', 'badge', 'Badge', null],
+];
+const INSERT_IMAGE_TYPES = DESIGN_IMAGE_MIME_TYPES.join(',');
+/** What the tool pill's Insert offers; absent when the viewer cannot edit. */
+type CanvasInsert = Readonly<{ shape: (kind: DesignShapeKind) => void; image?: () => void }>;
+/** A selection command from the keyboard or the align bar; each writes one `layers/edit` batch. */
+type DesignLayerCommand = Readonly<
+  | { kind: 'arrange'; arrange: DesignArrange }
+  | { kind: 'group' | 'ungroup' | 'lock' | 'hide' }
+  | { kind: 'order'; direction: -1 | 1 }
+  | { kind: 'nudge'; dx: number; dy: number }
+>;
+/** Arrow keys nudge by one design pixel, or ten with Shift. */
+const NUDGES: Readonly<Record<string, readonly [number, number]>> = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] };
+/** A press on the canvas with a tool it does not own; `hit` is the frame under it, in that frame's design pixels. */
+type CanvasPress = Readonly<{
+  tool: string;
+  frameId: string | null;
+  layerId: string | null;
+  at?: { x: number; y: number };
+  hit?: Readonly<{ frameId: string; x: number; y: number }> | null;
+}>;
+
+/** A new text layer at a point of its frame (design pixels): one paragraph, absolutely placed, ready to type into. */
+function designTextLayer(at: Readonly<{ x: number; y: number }>): { layerId: string; layerTree: DesignLayerTreeV1 } {
+  const layerId = globalThis.crypto.randomUUID();
+  const textId = globalThis.crypto.randomUUID();
+  return {
+    layerId,
+    layerTree: {
+      roots: [layerId],
+      nodes: {
+        [layerId]: {
+          kind: 'element', namespace: 'html', tag: 'p', children: [textId], attributes: {},
+          styles: {
+            position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px`, margin: '0',
+            'font-size': '24px', 'line-height': '32px', 'font-weight': '500', color: '#1C1C1E', 'white-space': 'pre',
+          },
+        },
+        [textId]: { kind: 'text', text: 'Text' },
+      },
+    },
+  };
+}
+/** Where a Text press lands when it misses every frame. */
+const TEXT_INSET = { x: 40, y: 40 } as const;
+
+const RAIL = { left: 248, right: 284, min: 200, max: 400 } as const;
+const TOOLS: ReadonlyArray<
+  readonly [DesignCanvasTool, DesignIconName, string, string]
+> = [
+  ['select', 'select', 'Select', 'V'],
+  ['hand', 'hand', 'Hand', 'H'],
+  ['frame', 'frame', 'Frame', 'F'],
+  ['text', 'text', 'Text', 'T'],
+  ['draw', 'draw', 'Draw', 'P'],
+  ['comment', 'comment', 'Comment', 'C'],
+];
+const DETAILS_TOOLS = new Set<DesignCanvasTool>([
+  'select',
+  'frame',
+  'text',
+  'comment',
+  'draw',
+]);
+/** A frozen preview is looked at, never changed: select to inspect, hand to move around. */
+const VIEWER_TOOLS = new Set<DesignCanvasTool>(['select', 'hand', 'comment']);
+const FROZEN_TOOLS = new Set<DesignCanvasTool>(['select', 'hand']);
+const FROZEN_PILL: ReadonlySet<string> = new Set(['select', 'tokens', 'layers']);
+const REPO_TOOLS = new Set<DesignCanvasTool>(TOOLS.map(([tool]) => tool).filter(tool => tool !== 'comment' && tool !== 'draw'));
+const NO_EDIT = () => undefined;
+const SURFACES: ReadonlyArray<readonly ['fill' | 'design', string]> = [['fill', 'Fill'], ['design', 'Design']];
+const NO_COMMENTS: readonly DesignCommentThread[] = [];
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const GLYPH_ICON: Readonly<Record<DesignLayerGlyph, DesignIconName>> = {
+  frame: 'frame',
+  text: 'text',
+  autoV: 'autoV',
+  autoH: 'autoH',
+  component: 'component',
+  image: 'image',
+  vector: 'vector',
+  box: 'box',
+};
+const ROW_HEIGHT = 28;
+
+type Prefs = {
+  left: number;
+  right: number;
+  leftPinned: boolean;
+  rightPinned: boolean;
+  focus: boolean;
+  leftFloat: Rect;
+  rightFloat: Rect;
+};
+type Rect = { x: number; y: number; width: number; height: number };
+const DEFAULT_PREFS: Prefs = {
+  left: RAIL.left,
+  right: RAIL.right,
+  leftPinned: true,
+  rightPinned: true,
+  focus: false,
+  leftFloat: { x: 12, y: 12, width: 236, height: 404 },
+  rightFloat: { x: -296, y: 12, width: 268, height: 468 },
+};
+
+function readPrefs(storage: Storage | null | undefined): Prefs {
+  try {
+    const raw = storage?.getItem('happier.design.editor.v1');
+    return raw
+      ? { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<Prefs>) }
+      : DEFAULT_PREFS;
+  } catch {
+    return DEFAULT_PREFS;
+  }
+}
+
+function writePrefs(storage: Storage | null | undefined, prefs: Prefs) {
+  try {
+    storage?.setItem('happier.design.editor.v1', JSON.stringify(prefs));
+  } catch {
+    // Device preferences are a convenience: a blocked store keeps today's layout.
+  }
+}
+
+function useStoreValue<T>(
+  store: DesignCanvasStore,
+  channel: Parameters<DesignCanvasStore['subscribe']>[0],
+  read: () => T,
+): T {
+  return useSyncExternalStore(
+    useCallback(
+      (listener) => store.subscribe(channel, listener),
+      [store, channel],
+    ),
+    read,
+  );
+}
+
+export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
+  const { work, chrome } = props;
+  // A frozen public preview is outside the live room and read-only: decided once here, consumed by every piece below.
+  const live = !props.frozenPreview;
+  const editable = live && props.canEdit !== false;
+  const collaboration = live && props.collaboration !== false;
+  const editorScope = useRef<HTMLDivElement>(null);
+  const agent = live ? (props.agent ?? null) : null;
+  const linkedSession = live ? (props.linkedSession ?? null) : null;
+  const tools = editable ? collaboration ? null : REPO_TOOLS : collaboration ? VIEWER_TOOLS : FROZEN_TOOLS;
+  const store = useMemo(() => {
+    const created = createDesignCanvasStore({
+      camera: props.initialCamera ?? { x: 48, y: 120, zoom: 0.28 },
+      tool: props.initialTool,
+    });
+    // The first fit already sees the selection, so a phone can bring it into view.
+    if (props.initialSelection) created.setSelection([props.initialSelection.layerId]);
+    return created;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const tool = useStoreValue(store, 'tool', store.tool);
+  const selection = useStoreValue(store, 'selection', store.selection);
+  const [chosenPageId, setPageId] = useState(
+    props.initialPageId ?? work.roots[0] ?? '',
+  );
+  // A page that is gone (or a fresh work's first page) falls back to the work's first page.
+  const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
+  // The owner resolves with the page it added once the Work shows it: the editor opens that page.
+  const createPage = props.onCreatePage && editable ? () => {
+    void Promise.resolve(props.onCreatePage?.()).then((added) => {
+      if (added) setPageId(added);
+    });
+  } : undefined;
+  const canvasCommands = useRef<CanvasCommands>(NO_COMMANDS);
+  // Frame and Text presses: assigned once `select` exists below, read when a press arrives.
+  const createFrame = useRef<() => void>(() => undefined);
+  const addText = useRef<(hit: CanvasPress['hit']) => void>(() => undefined);
+  const [strokeStyle, setStrokeStyle] = useState<DesignMarkupStrokeStyle>(DEFAULT_DESIGN_MARKUP_STYLE);
+  const [modeId, setModeId] = useState(() => designDefaultModeId(work, props.appearance));
+  const [prefs, setPrefsState] = useState(() => readPrefs(props.preferences));
+  const setPrefs = useCallback(
+    (update: (prefs: Prefs) => Prefs) => {
+      setPrefsState((current) => {
+        const next = update(current);
+        writePrefs(props.preferences, next);
+        return next;
+      });
+    },
+    [props.preferences],
+  );
+  const [leftTab, setLeftTab] = useState<'layers' | 'comments'>('layers');
+  // Fill | Design: only on a Work that declares parameters, where the page can create from it (Studio and phone).
+  const fillable = Boolean(props.fill && work.parameters?.length) && (chrome === 'studio' || chrome === 'touch');
+  const [surface, setSurface] = useState<'fill' | 'design'>('design');
+  const filling = fillable && surface === 'fill';
+  const pickSurface = (next: 'fill' | 'design') => {
+    // Fill has no canvas selection: nothing selected can be moved or deleted from behind the form.
+    if (next === 'fill') store.setSelection([]);
+    setSurface(next);
+  };
+  const surfaceSwitch = fillable ? <Segmented name="Fill or Design" value={surface} options={SURFACES} onPick={pickSurface} /> : null;
+  const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
+    props.initialSheet === 'tokens' ? 'tokens' : props.initialSheet === 'style' ? 'style' : 'auto',
+  );
+  const [drawer, setDrawer] = useState<{ layers: boolean; inspector: boolean }>(
+    { layers: false, inspector: Boolean(props.initialSelection) },
+  );
+  const [frameMenu, setFrameMenu] = useState(false);
+  const viewportRef = useRef<{ frameId: string; id: string }>(undefined);
+  const [selectedViewport, setSelectedViewport] = useState<{ frameId: string; id: string }>();
+  const canvasPaintRef = useRef<() => void>(() => undefined);
+  const requestCanvasPaint = useCallback(() => canvasPaintRef.current(), []);
+  const measureLayers = useCallback((layerIds: readonly string[]) => canvasCommands.current.measure(layerIds), []);
+  const activeFrameRef = useRef<string | null>(
+    props.initialSelection?.frameId ?? null,
+  );
+  const [activeFrameId, setActiveFrameId] = useState<string | null>(
+    props.initialSelection?.frameId ?? null,
+  );
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [nodeId, setNodeId] = useState<string | null>(props.focusNodeId ?? null);
+  const [mix, setMix] = useState<{ parts: readonly DesignMixPart[]; prompt: string } | null>(props.initialMix ?? null);
+  const [sheet, setSheet] = useState<DesignTouchSheet>(props.initialSheet === 'layers' ? 'layers' : props.initialSheet ? 'inspector' : null);
+  // The layer being saved to a library while the Save to library sheet is open.
+  const [librarySource, setLibrarySource] = useState<Readonly<{ frameId: string; nodeId: string; name: string }> | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const studioMenu = useRef<HTMLDivElement>(null);
+  const studioMenuId = useId();
+  const [tokenView, setTokenView] = useState<'list' | 'grid'>(props.initialTokenView ?? 'list');
+  const [selectedToken, setSelectedToken] = useState<string | null>(props.initialToken ?? null);
+  const [strokes, setStrokes] = useState<readonly DesignMarkupStroke[]>([]);
+  const [markNote, setMarkNote] = useState('');
+  const [thread, setThread] = useState<{ threadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
+  const [review, setReview] = useState<{ proposalId: string; mode: 'side' | 'slider' } | null>(null);
+  const reviewing = review ? props.proposals?.find((proposal) => proposal.id === review.proposalId) ?? null : null;
+  // Play: the frames visited in the flow preview, the last one in view; empty when the canvas is not playing.
+  const [playTrail, setPlayTrail] = useState<readonly string[]>([]);
+  const playFrameId = playTrail.at(-1) ?? null;
+  const playing = playFrameId !== null && work.frames[playFrameId] !== undefined;
+  const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number }) => {
+    setThread({ threadId, frameId, nodeId, x: at.x, y: at.y });
+  }, []);
+  const addStroke = useCallback((stroke: DesignMarkupStroke) => setStrokes((current) => [...current, stroke]), []);
+
+  const placements = useMemo(
+    () => playing && playFrameId
+      ? designFramePlacements(work, playFrameId).filter((placement) => placement.primary)
+      : designFramePlacements(work, nodeId ?? pageId),
+    [work, pageId, nodeId, playing, playFrameId],
+  );
+  const { onPresentedFrames, exportRevision } = props;
+  useLayoutEffect(() => {
+    onPresentedFrames?.(placements, modeId);
+  }, [onPresentedFrames, placements, modeId, exportRevision]);
+  const tokens = useMemo(
+    () => resolveDesignSceneTokens(work.themeModes.find((mode) => mode.id === modeId), props.repoTokenModes) ?? {},
+    [work.themeModes, modeId, props.repoTokenModes],
+  );
+  // Effective styles (class rules + inline) per frame, through the cascade owner; recomputed when the Work changes.
+  const stylesOf = useMemo(() => {
+    const cascades = new Map<string, ReadonlyMap<string, Readonly<Record<string, string>>>>();
+    return (frameId: string): DesignStylesOf => {
+      let cascade = cascades.get(frameId);
+      if (!cascade) {
+        const frame = work.frames[frameId];
+        cascade = frame ? inlineDesignCascade(frame) : new Map();
+        cascades.set(frameId, cascade);
+      }
+      const resolved = cascade;
+      return (layerId, layer) => resolved.get(layerId) ?? layer.styles;
+    };
+  }, [work]);
+  const selectedId = selection[0] ?? null;
+  const activeInspectorTab = inspectorTab === 'auto' ? (selectedId ? 'style' : 'tokens') : inspectorTab;
+  // The result's level bar reads the frame in view; "All" shows every variant of the screen.
+  const navFrameId = activeFrameId ?? placements[0]?.frameId ?? null;
+  const { currentUiContext } = props;
+  const contextRecordId = currentUiContext?.recordId;
+  const contextWorkRef = currentUiContext?.workRef;
+  const editBasis = currentUiContext?.editBasis;
+  const frameRevision = navFrameId ? work.frames[navFrameId]?.frameRevision : undefined;
+  const contextViewport = selectedViewport?.id ?? (navFrameId ? work.frames[navFrameId]?.viewportId : null) ?? null;
+  const enrichment = useMemo(() => contextRecordId && contextWorkRef ? {
+    recordRef: { kind: 'design-work', id: contextRecordId },
+    entity: { kind: 'design-work', label: props.title.trim() || 'Design', reference: contextWorkRef },
+    detail: { pageId, frameId: navFrameId, viewportId: contextViewport, modeId, tool, selection: [...selection] },
+    ...(editBasis && navFrameId && frameRevision !== undefined ? { commands: [{
+      title: 'Edit frame layers',
+      description: 'Apply Design layer operations to this frame. Provide operations and a mutationId.',
+      actionInputKeys: ['operations', 'mutationId'],
+      command: { kind: 'executeAction' as const, action: DESIGN_ACTION_IDS.edit,
+        input: { ...editBasis, frameId: navFrameId, expectedFrameRevision: frameRevision } },
+    }] } : {}),
+  } : null, [contextRecordId, contextWorkRef, contextViewport, editBasis, frameRevision, modeId, navFrameId, pageId, props.title, selection, tool]);
+  usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
+  const nav = useMemo(() => (props.showLevels && navFrameId ? designLevelNav(work, navFrameId) : null), [props.showLevels, navFrameId, work]);
+  const showAll = Boolean(nav && nodeId !== null && nodeId !== nav.variantId && work.nodes[nodeId]?.kind !== 'variant' && nav.variants.length > 1);
+  const viewFrame = useCallback((frameId: string | null, all: boolean) => {
+    if (!frameId) return;
+    const parent = Object.entries(work.nodes).find(([, node]) => node.children.includes(frameId))?.[0] ?? null;
+    const screen = parent ? Object.entries(work.nodes).find(([, node]) => node.children.includes(parent))?.[0] ?? null : null;
+    if (frameId !== activeFrameRef.current) {
+      activeFrameRef.current = frameId;
+      setActiveFrameId(frameId);
+      viewportRef.current = undefined;
+      setSelectedViewport(undefined);
+      store.setSelection([]);
+    }
+    setNodeId(all && screen ? screen : parent);
+  }, [work, store]);
+  const variantIndexOf = useCallback((frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index
+    ?? Math.max(1, placements.findIndex((placement) => placement.frameId === frameId) + 1), [nav, placements]);
+  const onPress = useCallback((press: CanvasPress) => {
+    if (press.tool === 'comment' && press.frameId && press.layerId && press.at && live) {
+      openThread(null, press.frameId, press.layerId, press.at);
+      return;
+    }
+    if (press.tool === 'frame') {
+      createFrame.current();
+      return;
+    }
+    if (press.tool === 'text') {
+      addText.current(press.hit);
+      return;
+    }
+    if (press.tool === 'mix' && press.frameId && press.layerId) {
+      const part = designMixPart(work, press.frameId, press.layerId, variantIndexOf(press.frameId));
+      setMix((current) => ({ prompt: current?.prompt ?? '', parts: toggleDesignMixPart(current?.parts ?? [], part) }));
+    }
+  }, [work, variantIndexOf, live]);
+  // Your edits: every batch this editor sends, so Details can say what you changed before Implement.
+  const [editCount, setEditCount] = useState(0);
+  const sendEdit = useRef(props.onEdit);
+  sendEdit.current = props.onEdit;
+  const countedEdit = useCallback((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => {
+    setEditCount((count) => count + 1);
+    if (options) sendEdit.current(frameId, operations, options);
+    else sendEdit.current(frameId, operations);
+  }, []);
+  const onEdit = editable ? countedEdit : NO_EDIT;
+  const makeToken = useCallback((frameId: string, layerId: string, value: string, name: string) => {
+    if (modeId === null) return;
+    onEdit(frameId, [{ op: 'make_token', nodeId: layerId, modeId, token: `--sc-${name}`, value }]);
+  }, [modeId, onEdit]);
+  const selectedFrame = activeFrameId
+    ? (work.frames[activeFrameId] ?? null)
+    : null;
+  // A token control's in-gesture value, painted on every drawn frame's root (where the renderer sets mode tokens), so a
+  // drag costs no React commit and no write. A frame that sets the token itself keeps its own value, as it renders.
+  const previewToken = useCallback((token: string, value: string) => {
+    for (const host of editorScope.current?.querySelectorAll<HTMLElement>('[data-dce-placement]') ?? []) {
+      const key = host.dataset.dcePlacement ?? '';
+      if (work.frames[key.slice(0, key.lastIndexOf(':'))]?.styles[token] !== undefined) continue;
+      host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]')?.style.setProperty(token, value);
+    }
+  }, [work]);
+
+  // An Inspector drag's in-gesture styles for one layer, painted in place on each drawn copy of it (every viewport of
+  // its frame) through the gesture owner's layer preview, so the canvas follows with no React commit and no write;
+  // `null` puts the authored styles back before the one write.
+  const layerPreview = useRef<Array<Readonly<{ node: HTMLElement; original: DesignLayerPreviewOriginals }>>>([]);
+  const previewLayer = useCallback((frameId: string, layerId: string, styles: Readonly<Record<string, string>> | null) => {
+    for (const { node, original } of layerPreview.current) restoreDesignLayerPreview(node, original);
+    layerPreview.current = [];
+    if (!styles) return;
+    for (const host of editorScope.current?.querySelectorAll<HTMLElement>('[data-dce-placement]') ?? []) {
+      const key = host.dataset.dcePlacement ?? '';
+      if (key.slice(0, key.lastIndexOf(':')) !== frameId) continue;
+      const node = host.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`);
+      if (!node) continue;
+      const original: DesignLayerPreviewOriginals = new Map();
+      paintDesignLayerPreview(node, styles, original);
+      layerPreview.current.push({ node, original });
+    }
+  }, []);
+
+  // All selected layers stay visible in the shared Layers tree.
+  useEffect(() => {
+    if (!selectedFrame || !selection.length) return;
+    const ancestors = selection.flatMap(id => designLayerPath(selectedFrame, id).slice(0, -1));
+    setExpanded(current => ancestors.every(id => current.has(id)) ? current : new Set([...current, ...ancestors]));
+  }, [selectedFrame, selection]);
+
+  useEffect(() => {
+    if (props.initialSelection)
+      store.setSelection([props.initialSelection.layerId]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const select = useCallback((
+    frameId: string | null, layerIds: readonly string[], viewportId?: string, intent: 'replace' | 'toggle' | 'add' = 'replace',
+  ) => {
+    const current = frameId === activeFrameRef.current ? store.selection() : [];
+    if (!layerIds.length && intent === 'add') return;
+    if (frameId) {
+      activeFrameRef.current = frameId;
+      setActiveFrameId(frameId);
+      viewportRef.current = viewportId ? { frameId, id: viewportId } : undefined;
+      setSelectedViewport(viewportRef.current);
+    }
+    const ids = intent === 'replace' ? layerIds : intent === 'toggle'
+      ? [...current.filter(id => !layerIds.includes(id)), ...layerIds.filter(id => !current.includes(id))]
+      : [...new Set([...current, ...layerIds])];
+    store.setSelection(ids);
+    if (ids.length && chrome === 'details') setDrawer(current => ({ ...current, inspector: true }));
+  }, [store, chrome]);
+
+  useLayoutEffect(() => {
+    const frameId = activeFrameRef.current;
+    const tree = frameId && placements.some(placement => placement.frameId === frameId) ? work.frames[frameId]?.layerTree : undefined;
+    if (frameId && !tree) {
+      activeFrameRef.current = null;
+      setActiveFrameId(null);
+      viewportRef.current = undefined;
+      setSelectedViewport(undefined);
+    }
+    store.setSelection(store.selection().filter(id => tree && Object.hasOwn(tree.nodes, id)));
+  }, [work, placements, store]);
+
+  function commandFrame() {
+    const frameId = activeFrameRef.current;
+    return (frameId && placements.some(placement => placement.frameId === frameId) ? frameId : placements[0]?.frameId) ?? null;
+  }
+
+  function currentInsertionTarget(): DesignLayerInsertTarget | undefined {
+    const frameId = commandFrame();
+    const frame = frameId ? work.frames[frameId] : undefined;
+    if (!frameId || !frame) return;
+    return { frameId, parentId: designInsertionParent(frame.layerTree,
+      frameId === activeFrameRef.current ? store.selection()[0] : undefined) };
+  }
+
+  const onDuplicateLayers = () => {
+    const frameId = activeFrameRef.current;
+    const frame = frameId ? work.frames[frameId] : undefined;
+    if (!editable || !frameId || !frame) return;
+    const { operations, ids } = duplicateDesignLayers(frame.layerTree, store.selection());
+    if (!operations.length) return;
+    onEdit(frameId, operations);
+    select(frameId, ids, viewportRef.current?.id);
+    return true;
+  };
+
+  const onDeleteLayers = () => {
+    const frameId = activeFrameRef.current;
+    const frame = frameId ? work.frames[frameId] : undefined;
+    if (!editable || !frameId || !frame) return;
+    const { roots } = selectedDesignSubtrees(frame.layerTree, store.selection());
+    if (!roots.length) return;
+    onEdit(frameId, roots.map(nodeId => ({ op: 'delete', nodeId })));
+    select(frameId, [], viewportRef.current?.id);
+    return true;
+  };
+
+  /** Use as mask / Release mask: one atomic `layers/edit` batch either way, so one Undo reverses it. */
+  const onMaskLayer = (frameId: string, layerId: string, use: boolean) => {
+    const tree = work.frames[frameId]?.layerTree;
+    if (!editable || !tree) return;
+    const operations = use ? useDesignLayerAsMask(tree, layerId, 'alpha', undefined, ids => canvasCommands.current.measure(ids))
+      : releaseDesignLayerMask(tree, layerId);
+    if (operations) onEdit(frameId, operations);
+  };
+
+  const onToggleLayerHidden = (frameId: string, layerId: string, hidden: boolean) => {
+    if (!editable) return;
+    onEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: { visibility: hidden ? null : 'hidden' } }]);
+  };
+
+  const onMoveLayer = (move: DesignLayerMove) => {
+    const frame = work.frames[move.frameId];
+    if (!editable || !frame) return;
+    const operation = moveDesignLayer(frame.layerTree, move);
+    if (operation) onEdit(move.frameId, [operation]);
+  };
+
+  const onInsertImage = async (file: File, target = currentInsertionTarget()): Promise<void> => {
+    if (!editable || !props.onInsertImage) return;
+    if (!target) {
+      props.onEditError?.('Open a frame to insert an image.');
+      return;
+    }
+    const viewport = viewportRef.current;
+    const ids = await props.onInsertImage(file, target);
+    if (ids?.length) select(target.frameId, ids, viewport?.frameId === target.frameId ? viewport.id : undefined);
+  };
+
+  /**
+   * Arrange, group, order, lock, hide and nudge the selection: each is one `layers/edit` batch on the active frame
+   * (one Undo). Geometry comes from the canvas's measurement of the drawn layers. Returns whether it applied.
+   */
+  const onLayerCommand = (command: DesignLayerCommand): boolean => {
+    const frameId = activeFrameRef.current;
+    const frame = frameId ? work.frames[frameId] : undefined;
+    const selected = store.selection();
+    if (!editable || !frameId || !frame || !selected.length) return false;
+    const tree = frame.layerTree;
+    const measure = () => canvasCommands.current.measure(selectedDesignSubtrees(tree, selected).roots);
+    if (command.kind === 'group') {
+      const grouped = groupDesignLayers(tree, selected, measure());
+      if (!grouped) return false;
+      onEdit(frameId, grouped.operations);
+      select(frameId, [grouped.groupId], viewportRef.current?.id);
+      return true;
+    }
+    if (command.kind === 'ungroup') {
+      const [groupId] = selected;
+      const group = groupId ? tree.nodes[groupId] : undefined;
+      const children = group?.kind === 'element' ? group.children : [];
+      const drawn = new Map(canvasCommands.current.measure([groupId!, ...children]).map(layer => [layer.layerId, layer.styles]));
+      const operations = selected.length === 1 ? ungroupDesignLayers(tree, groupId!, id => drawn.get(id) ?? {}) : undefined;
+      if (!operations) return false;
+      onEdit(frameId, operations);
+      select(frameId, children.filter(id => tree.nodes[id]?.kind === 'element'), viewportRef.current?.id);
+      return true;
+    }
+    if (command.kind === 'lock') {
+      // A lock owner decision: the selection locks unless every layer is locked; then it unlocks, once confirmed.
+      if (selected.every(id => designInspectorLock(frame, id).own)) onEdit(frameId, designLockEdits(selected, null), { allowLocked: true });
+      else onEdit(frameId, designLockEdits(selected, 'full'));
+      return true;
+    }
+    const operations = command.kind === 'arrange' ? designArrangeEdits(measure(), command.arrange)
+      : command.kind === 'order' ? designLayerOrderEdits(tree, selected, command.direction)
+        : command.kind === 'hide' ? designHiddenEdits(tree, selected)
+          : command.kind === 'nudge' ? designNudgeEdits(measure(), command.dx, command.dy) : [];
+    if (operations.length) onEdit(frameId, operations);
+    return true;
+  };
+
+  const editorCommands = useRef<{
+    duplicate: typeof onDuplicateLayers;
+    deleteSelection: typeof onDeleteLayers;
+    layer: typeof onLayerCommand;
+    undo?: () => void | Promise<void>;
+    redo?: () => void | Promise<void>;
+    insert?: CanvasInsert;
+    copy(event: ClipboardEvent): void;
+    paste(event: ClipboardEvent): void;
+  }>(null);
+  // Frame and Text make what they name, select it, and hand the canvas back to Select.
+  const putToolDown = () => {
+    store.setTool('select');
+    setFrameMenu(false);
+  };
+  const framePage = work.nodes[pageId] ? pageId : null;
+  /** An empty page: its first frame arrives with the new layer already in it, then `then` runs on that frame. */
+  const seedFrame = (layerTree: DesignLayerTreeV1 | undefined, then: (frameId: string) => void) => {
+    if (!props.onCreateFrame) return;
+    void Promise.resolve(layerTree ? props.onCreateFrame(framePage, layerTree) : props.onCreateFrame(framePage)).then((frameId) => {
+      if (frameId) then(frameId);
+    });
+  };
+  const insertShape = (kind: DesignShapeKind) => {
+    putToolDown();
+    if (!editable) return;
+    const target = currentInsertionTarget();
+    // A frame-root shape lands where a Text press without a point would, so it is in view; a container keeps its flow.
+    const { layerId, layerTree } = designShapeLayer(kind, target?.parentId ? undefined : TEXT_INSET);
+    if (!target) {
+      seedFrame(layerTree, (frameId) => select(frameId, [layerId]));
+      return;
+    }
+    const viewport = viewportRef.current;
+    onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
+    select(target.frameId, [layerId], viewport?.frameId === target.frameId ? viewport.id : undefined);
+  };
+  const insertChosenImage = (file: File) => {
+    if (currentInsertionTarget()) void onInsertImage(file);
+    else seedFrame(undefined, (frameId) => void onInsertImage(file, { frameId, parentId: null }));
+  };
+  const canvasInsert: CanvasInsert | undefined = editable ? {
+    shape: insertShape,
+    ...(props.onInsertImage ? { image: () => imageInput.current?.click() } : {}),
+  } : undefined;
+  const imageChooser = canvasInsert?.image ? (
+    <input ref={imageInput} type="file" aria-label="Insert image" hidden accept={INSERT_IMAGE_TYPES} onChange={(event) => {
+      const file = event.currentTarget.files?.[0];
+      event.currentTarget.value = '';
+      if (file) insertChosenImage(file);
+    }} />
+  ) : null;
+  editorCommands.current = {
+    duplicate: onDuplicateLayers, deleteSelection: onDeleteLayers, layer: onLayerCommand,
+    undo: editable && props.canUndo ? props.onUndo : undefined,
+    redo: editable && props.canRedo ? props.onRedo : undefined,
+    insert: canvasInsert,
+    copy(event) {
+      const frameId = activeFrameRef.current;
+      const frame = frameId ? work.frames[frameId] : undefined;
+      if (!frame || !event.clipboardData) return;
+      const tree = selectedDesignSubtrees(frame.layerTree, store.selection());
+      if (!tree.roots.length) return;
+      try {
+        const html = serializeDesignMarkup(tree);
+        event.clipboardData.setData('text/html', html);
+        event.clipboardData.setData('text/plain', html);
+        event.clipboardData.setData(DESIGN_LAYER_CLIPBOARD_TYPE, JSON.stringify(tree));
+        event.preventDefault();
+      } catch {
+        props.onEditError?.('The selected layers could not be copied.');
+      }
+    },
+    paste(event) {
+      if (!editable || !event.clipboardData) return;
+      const image = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
+      if (image && props.onInsertImage) {
+        event.preventDefault();
+        void onInsertImage(image);
+        return;
+      }
+      const target = currentInsertionTarget();
+      if (!target) return;
+      try {
+        const layerTree = readDesignLayerClipboard(event.clipboardData, work.assets);
+        if (!layerTree) return;
+        event.preventDefault();
+        onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
+        select(target.frameId, layerTree.roots, viewportRef.current?.id);
+      } catch (error) {
+        event.preventDefault();
+        props.onEditError?.(error instanceof Error ? error.message : 'These layers could not be pasted.');
+      }
+    },
+  };
+
+  createFrame.current = () => {
+    putToolDown();
+    if (!editable || !props.onCreateFrame) return;
+    void Promise.resolve(props.onCreateFrame(framePage)).then((frameId) => {
+      if (frameId) select(frameId, []);
+    });
+  };
+  addText.current = (hit) => {
+    putToolDown();
+    if (!editable) return;
+    const inView = activeFrameRef.current !== null && placements.some((placement) => placement.frameId === activeFrameRef.current)
+      ? activeFrameRef.current
+      : (placements[0]?.frameId ?? null);
+    const target = hit ?? (inView ? { frameId: inView, ...TEXT_INSET } : null);
+    if (target) {
+      const { layerId, layerTree } = designTextLayer(target);
+      onEdit(target.frameId, [{ op: 'insert_layers', parentId: null, layerTree }]);
+      select(target.frameId, [layerId]);
+      canvasCommands.current.editText(target.frameId, layerId);
+      return;
+    }
+    const { layerId, layerTree } = designTextLayer(TEXT_INSET);
+    seedFrame(layerTree, (frameId) => {
+      select(frameId, [layerId]);
+      canvasCommands.current.editText(frameId, layerId);
+    });
+  };
+
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  // ⌘. focus, ⌘+ / ⌘− / ⌘0 zoom, tool keys, Escape and space-to-pan.
+  useEffect(() => {
+    let spaceTool: DesignCanvasTool | null = null;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isDesignEditableEvent(event)) return;
+      // Play is read-only: Escape stops it, and no tool or edit key reaches the canvas meanwhile.
+      if (playingRef.current) {
+        if (event.key === 'Escape') setPlayTrail([]);
+        return;
+      }
+      const command = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      const commands = editorCommands.current;
+      if (commands && inEditor(event) && !event.altKey) {
+        const replay = command && key === 'z' ? (event.shiftKey ? commands.redo : commands.undo)
+          : event.ctrlKey && !event.metaKey && key === 'y' ? commands.redo : undefined;
+        if (replay) {
+          event.preventDefault();
+          void replay();
+          return;
+        }
+        if (command && key === 'd' && !event.shiftKey && commands.duplicate()) {
+          event.preventDefault();
+          return;
+        }
+        if (!command && (key === 'delete' || key === 'backspace') && commands.deleteSelection()) {
+          event.preventDefault();
+          return;
+        }
+        // ⌘G group, ⇧⌘G ungroup, ⇧⌘L lock, ⇧⌘H hide, [ / ] send backward / bring forward, arrows nudge (⇧ = 10).
+        const nudge = NUDGES[key];
+        const layerCommand: DesignLayerCommand | undefined = command
+          ? key === 'g' ? { kind: event.shiftKey ? 'ungroup' : 'group' }
+            : event.shiftKey && key === 'l' ? { kind: 'lock' }
+              : event.shiftKey && key === 'h' ? { kind: 'hide' } : undefined
+          : key === '[' || key === ']' ? { kind: 'order', direction: key === ']' ? 1 : -1 }
+            : nudge ? { kind: 'nudge', dx: nudge[0] * (event.shiftKey ? 10 : 1), dy: nudge[1] * (event.shiftKey ? 10 : 1) } : undefined;
+        if (layerCommand && commands.layer(layerCommand)) {
+          event.preventDefault();
+          return;
+        }
+        const insert = commands.insert;
+        if (insert && !command && !event.shiftKey && (key === 'r' || key === 'o' || (key === 'i' && insert.image))) {
+          event.preventDefault();
+          if (key === 'i') insert.image?.();
+          else insert.shape(key === 'r' ? 'rectangle' : 'ellipse');
+          return;
+        }
+      }
+      if (event.key === '.' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        setPrefs((current) => ({ ...current, focus: !current.focus }));
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+        const zoom = event.key === '=' || event.key === '+' ? DESIGN_ZOOM_STEP
+          : event.key === '-' || event.key === '_' ? 1 / DESIGN_ZOOM_STEP : null;
+        if (zoom !== null) {
+          event.preventDefault();
+          canvasCommands.current.zoomBy(zoom);
+        } else if (event.key === '0') {
+          event.preventDefault();
+          canvasCommands.current.fit();
+        } else if (event.key === '1') {
+          event.preventDefault();
+          canvasCommands.current.actualSize();
+        }
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === ' ' && spaceTool === null && store.tool() !== 'hand') {
+        spaceTool = store.tool();
+        store.setTool('hand');
+        event.preventDefault();
+        return;
+      }
+      if (event.key === 'Escape') {
+        setFrameMenu(false);
+        // Escape puts the tool down first (Mix keeps its own Cancel), then clears the selection.
+        const current = store.tool();
+        if (current !== 'select' && current !== 'mix') store.setTool('select');
+        else store.setSelection([]);
+        return;
+      }
+      const match = TOOLS.find(
+        ([, , , key]) => key.toLowerCase() === event.key.toLowerCase(),
+      );
+      if (match && (!tools || tools.has(match[0]))) {
+        store.setTool(match[0]);
+        setFrameMenu(false);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === ' ' && spaceTool !== null) {
+        store.setTool(spaceTool);
+        spaceTool = null;
+      }
+    };
+    const inEditor = (event: Event) => {
+      const scope = editorScope.current;
+      return Boolean(scope && (event.composedPath().includes(scope)
+        || (event.target === scope.ownerDocument.body && scope.contains(scope.ownerDocument.activeElement))));
+    };
+    const copy = (event: ClipboardEvent) => { if (!event.defaultPrevented && inEditor(event) && !isDesignEditableEvent(event)) editorCommands.current?.copy(event); };
+    const paste = (event: ClipboardEvent) => { if (!event.defaultPrevented && inEditor(event) && !isDesignEditableEvent(event)) editorCommands.current?.paste(event); };
+    window.addEventListener('copy', copy);
+    window.addEventListener('paste', paste);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('copy', copy);
+      window.removeEventListener('paste', paste);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [store, setPrefs, tools]);
+
+  const startPlay = () => {
+    const first = commandFrame();
+    if (!first) return;
+    store.setTool('select');
+    store.setSelection([]);
+    setThread(null);
+    setFrameMenu(false);
+    setPlayTrail([first]);
+  };
+  // While playing, a press on a frame never starts a canvas gesture (no selection, no move), and a click on an element
+  // with `data-design-target` opens that frame. The target is checked against the Work; an unknown frame id does nothing.
+  useEffect(() => {
+    const scope = editorScope.current;
+    if (!playing || !scope) return;
+    const onFrame = (event: Event) => event.composedPath().some((node) => node instanceof HTMLElement && node.classList.contains('dce-frb'));
+    const hold = (event: Event) => {
+      if (onFrame(event)) event.stopPropagation();
+    };
+    const follow = (event: Event) => {
+      if (!onFrame(event)) return;
+      const link = event.composedPath().find((node): node is Element => node instanceof Element && node.hasAttribute('data-design-target'));
+      const target = link?.getAttribute('data-design-target');
+      if (!target || work.frames[target] === undefined) return;
+      event.preventDefault();
+      setPlayTrail((trail) => (trail.at(-1) === target ? trail : [...trail, target]));
+    };
+    scope.addEventListener('pointerdown', hold, true);
+    scope.addEventListener('click', follow, true);
+    return () => {
+      scope.removeEventListener('pointerdown', hold, true);
+      scope.removeEventListener('click', follow, true);
+    };
+  }, [playing, work]);
+
+  const studio = chrome === 'studio';
+  const focus = studio && prefs.focus;
+  // A proposal review takes the whole page (before, after and the change list), like a focused view.
+  const showLeftRail = studio ? !focus && !reviewing && !playing && prefs.leftPinned : false;
+  const showRightRail = studio && !reviewing && !playing && (inspectorTab === 'export' || (!focus && prefs.rightPinned));
+  // Export targets the viewport the canvas shows: on a phone that is the centered phone-width one.
+  const activeFramePlacements = placements.filter(placement => placement.frameId === activeFrameId);
+  const exportPlacement = preferDesignViewport(activeFramePlacements.length ? activeFramePlacements : placements,
+    placement => placement.viewport, selectedViewport?.frameId === activeFrameId ? selectedViewport.id : undefined,
+    chrome === 'touch');
+
+  const comments = collaboration ? (props.comments ?? []) : [];
+  const proposalThread = reviewing && comments.find(candidate => candidate.id === reviewing.ref.discussion.discussionId);
+  const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => openThread(id, frameId, nodeId, { x: -1, y: -1 });
+  const layersBody = (
+    <LayersBody
+      comments={comments}
+      commentsTab={collaboration}
+      onCreatePage={createPage}
+      onOpenThread={(threadId) => {
+        const found = comments.find((candidate) => candidate.id === threadId);
+        if (found) openCommentThread(found);
+      }}
+      variant={chrome === 'touch' ? 'sheet' : 'rail'}
+      work={work}
+      pageId={pageId}
+      onPage={setPageId}
+      tab={collaboration ? leftTab : 'layers'}
+      onTab={setLeftTab}
+      frameId={activeFrameId ?? placements[0]?.frameId ?? null}
+      expanded={expanded}
+      onToggle={(id, open) =>
+        setExpanded((current) => {
+          const next = new Set(current);
+          if (id.startsWith('frame:')) {
+            const closed = `closed:${id.slice('frame:'.length)}`;
+            if (open) {
+              next.delete(id);
+              next.add(closed);
+            } else {
+              next.add(id);
+              next.delete(closed);
+            }
+          } else if (open) next.delete(id);
+          else next.add(id);
+          return next;
+        })
+      }
+      stylesOf={stylesOf}
+      store={store}
+      agentLayerId={agent?.layerId ?? null}
+      onMoveLayer={editable ? onMoveLayer : undefined}
+      onToggleHidden={editable ? onToggleLayerHidden : undefined}
+      layerActions={editable ? {
+        // The row's menu acts on the selection, so a row outside it becomes the selection first (as a press would).
+        open: (frameId, layerId, viewportId) => {
+          if (frameId !== activeFrameRef.current || !store.selection().includes(layerId)) select(frameId, [layerId], viewportId);
+        },
+        duplicate: onDuplicateLayers,
+        remove: onDeleteLayers,
+        mask: onMaskLayer,
+        ...(props.library?.save ? { saveToLibrary: (frameId: string, nodeId: string, name: string) => setLibrarySource({ frameId, nodeId, name }) } : {}),
+      } : undefined}
+      onSelect={(frameId, id, viewportId, additive) => {
+        select(frameId, [id], viewportId, additive ? 'toggle' : 'replace');
+        if (chrome === 'touch') {
+          setInspectorTab('style');
+          setSheet('inspector');
+        }
+      }}
+      headerAction={
+        studio ? (
+          <button
+            type="button"
+            className="dce-ib"
+            aria-label={prefs.leftPinned ? 'Unpin panel' : 'Pin to left rail'}
+            title={prefs.leftPinned ? 'Unpin panel' : 'Pin to left rail'}
+            onClick={() =>
+              setPrefs((current) => ({
+                ...current,
+                leftPinned: !current.leftPinned,
+              }))
+            }
+          >
+            <DesignIcon name={prefs.leftPinned ? 'unpin' : 'pin'} />
+          </button>
+        ) : null
+      }
+    />
+  );
+  const inspectorBody = (
+    <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.place?.addFont : undefined}>
+    <InspectorBody
+      requestPaint={requestCanvasPaint}
+      previewLayer={previewLayer}
+      onMaskLayer={onMaskLayer}
+      onFocusGradient={(frameId, layerId, kind) => canvasCommands.current.focusGradient(frameId, layerId, kind)}
+      phone={chrome === 'touch'}
+      tokenView={tokenView}
+      onTokenView={setTokenView}
+      selectedToken={selectedToken}
+      onSelectToken={setSelectedToken}
+      onMakeToken={modeId === null || !editable ? null : makeToken}
+      onSetTokens={live && props.onSetTokens && modeId !== null ? (tokens) => props.onSetTokens?.(modeId, tokens) : undefined}
+      onPreviewToken={previewToken}
+      work={work}
+      frameId={inspectorTab === 'export' ? exportPlacement?.frameId ?? null : activeFrameId}
+      layerId={selectedId}
+      selection={selection}
+      onArrange={editable ? (arrange) => { onLayerCommand({ kind: 'arrange', arrange }); } : undefined}
+      measure={measureLayers}
+      onInsertImage={editable && props.onInsertImage ? onInsertImage : undefined}
+      tab={activeInspectorTab === 'export' ? 'code' : activeInspectorTab}
+      exportFrame={inspectorTab === 'export'}
+      onTab={setInspectorTab}
+      modeId={modeId}
+      onMode={setModeId}
+      onEdit={editable ? countedEdit : null}
+      readCode={live ? props.readCode : undefined}
+      rasterMedia={props.rasterMedia}
+      repoTokenModes={props.repoTokenModes}
+      resolveAsset={props.resolveAsset}
+      renderExports={props.renderExports}
+      exportRevision={props.exportRevision}
+      viewportId={exportPlacement?.viewport.id}
+      tokens={tokens}
+      stylesOf={stylesOf}
+      headerAction={
+        studio ? (
+          <button
+            type="button"
+            className="dce-ib"
+            aria-label={prefs.rightPinned ? 'Unpin panel' : 'Pin to right rail'}
+            title={prefs.rightPinned ? 'Unpin panel' : 'Pin to right rail'}
+            onClick={() =>
+              setPrefs((current) => ({
+                ...current,
+                rightPinned: !current.rightPinned,
+              }))
+            }
+          >
+            <DesignIcon name={prefs.rightPinned ? 'unpinR' : 'pinR'} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="dce-ib"
+            aria-label="Close inspector"
+            onClick={() =>
+              setDrawer((current) => ({ ...current, inspector: false }))
+            }
+          >
+            <DesignIcon name="x" />
+          </button>
+        )
+      }
+    />
+    </DesignFontControlsProvider>
+  );
+
+  const openedThread = thread?.threadId ? comments.find((candidate) => candidate.id === thread.threadId) ?? null : null;
+  const threadWhere = (() => {
+    if (!thread) return '';
+    const frame = work.frames[thread.frameId];
+    return `${work.nodes[thread.frameId]?.title ?? 'Frame'} › ${frame ? designLayerName(frame, thread.nodeId) : 'Layer'}`;
+  })();
+  const threadPopover = thread ? (
+    <DesignCommentPopover
+      key={`${thread.threadId ?? 'new'}:${thread.nodeId}`}
+      thread={openedThread}
+      where={openedThread?.where ?? threadWhere}
+      // Anchored beside its pin, kept inside the canvas; on a phone it is the bottom sheet's body.
+      placement={chrome === 'touch' ? 'sheet' : 'anchored'}
+      style={chrome === 'touch' ? {} : thread.x < 0 ? { right: 16, top: 16 } : { left: `max(8px, min(${thread.x + 12}px, calc(100% - 388px)))`, top: `max(8px, min(${thread.y}px, calc(100% - 440px)))` }}
+      canAskAgent={Boolean(props.onAskAgent && (openedThread || (chrome === 'touch' && thread.threadId === null)))}
+      onReply={(text) => props.onComment?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null)}
+      onAskAgent={async (text) => {
+        const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, text, openedThread?.parent ?? null);
+        if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
+      }}
+      {...(props.onResolveThread && openedThread ? { onResolve: () => { props.onResolveThread?.(openedThread.id); setThread(null); } } : {})}
+      onClose={() => setThread(null)}
+    />
+  ) : null;
+  const markupLayer = (
+    <>
+      <DesignMarkupLayer store={store} active={tool === 'draw'} strokes={strokes} strokeStyle={strokeStyle} onStroke={addStroke} />
+      {tool === 'draw' ? <DesignPencilPill style={strokeStyle} onStyle={setStrokeStyle} onDone={() => store.setTool('select')} /> : null}
+    </>
+  );
+  const sendMarkup = props.onSendMarkup;
+  const markupBar = strokes.length ? (
+    <DesignMarkupBar
+      count={strokes.length}
+      target={linkedSession ? linkedSession.title : 'session'}
+      note={markNote}
+      onNote={setMarkNote}
+      onClear={() => { setStrokes([]); setMarkNote(''); }}
+      onSend={sendMarkup && (() => { sendMarkup(strokes, markNote); setStrokes([]); setMarkNote(''); store.setTool('select'); })}
+    />
+  ) : null;
+  const variantInView = nav?.variants.find((variant) => variant.frameId === navFrameId) ?? null;
+  const detailsFoot = mix ? (
+    <DesignMixBar
+      parts={mix.parts}
+      prompt={mix.prompt}
+      onPrompt={(prompt) => setMix((current) => (current ? { ...current, prompt } : current))}
+      onRemove={(part) => setMix((current) => (current ? { ...current, parts: toggleDesignMixPart(current.parts, part) } : current))}
+      onCancel={() => { setMix(null); store.setTool('select'); }}
+      onMix={() => { props.onMix?.(mix.parts, mix.prompt); setMix(null); store.setTool('select'); }}
+    />
+  ) : props.onImplement && navFrameId ? (
+    <div className="dce-dfoot">
+      <button type="button" className="dce-btn ghost" onClick={() => { setMix({ parts: [], prompt: '' }); store.setTool('mix'); }}><DesignIcon name="mix" />Select to Mix</button>
+      {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={props.onRegenerate}><DesignIcon name="regenerate" />Regenerate</button> : null}
+      <span className="sp" />
+      <button type="button" className="dce-btn primary" onClick={() => props.onImplement?.(navFrameId)}><DesignIcon name="implement" />Implement{variantInView ? ` #${variantInView.index}` : ''}</button>
+    </div>
+  ) : null;
+
+  const addViewport = live && props.onAddViewport ? props.onAddViewport : undefined;
+  const newFrame = live && props.onCreateFrame ? () => createFrame.current() : undefined;
+  const share = props.share?.length ? props.share : undefined;
+  const shareNow = share?.length === 1 ? share[0]!.onSelect : share ? () => setSheet('share') : undefined;
+  const { checkoutRefresh } = props;
+  const studioMenuAvailable = Boolean(props.onImportFigma || props.history || props.onCommitCheckout || checkoutRefresh);
+  const checkoutRefreshButton = (close?: () => void, className = 'dce-btn ghost') => checkoutRefresh ? (
+    <button type="button" className={className} disabled={checkoutRefresh.pending} onClick={() => {
+      close?.();
+      checkoutRefresh.onRefresh();
+    }}>{checkoutRefresh.pending ? 'Refreshing checkout…' : 'Refresh checkout'}</button>
+  ) : null;
+  const variantNumber = (frameId: string) => nav?.variants.find((variant) => variant.frameId === frameId)?.index ?? null;
+  // What floats over the canvas (Details drawers, unpinned panels): frames fit, and the selection pans, clear of it.
+  const floating = studio && !focus;
+  const canvasInsets: DesignCanvasInsets = {
+    left: chrome === 'details' && drawer.layers ? 264 : floating && !prefs.leftPinned && prefs.leftFloat.x >= 0 ? prefs.leftFloat.x + prefs.leftFloat.width + 8 : 0,
+    right: floating && !prefs.rightPinned && prefs.rightFloat.x < 0 ? -prefs.rightFloat.x + 8 : 0,
+    top: 0,
+    bottom: 0,
+  };
+  const figmaInput = props.onImportFigma ? <input ref={importInput} type="file" aria-label="Import Figma" hidden accept=".fig,.json" onChange={event => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (file) props.onImportFigma?.(file);
+  }} /> : null;
+  const closeLibrarySave = () => setLibrarySource(null);
+  const librarySave = librarySource && props.library?.save ? (
+    <DesignSaveToLibrary save={props.library.save} work={work} source={librarySource} onClose={closeLibrarySave}
+      sheet={body => chrome === 'touch'
+        ? <DesignSheet label="Save to library" detent="large" onClose={closeLibrarySave}>{body}</DesignSheet>
+        : (
+          <div className="dce-libmodal" role="dialog" aria-modal="true" aria-label="Save to library"
+            onKeyDown={event => { if (event.key === 'Escape') closeLibrarySave(); }}
+            onClick={event => { if (event.target === event.currentTarget) closeLibrarySave(); }}>
+            {body}
+          </div>
+        )} />
+  ) : null;
+  const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
+
+  if (chrome === 'touch' && filling) {
+    return (
+      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_EFFECTS_CSS} />
+        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="touch" modeId={modeId}
+          {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
+          modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
+      </div>
+    );
+  }
+  if (chrome === 'touch') {
+    const pillActive = sheet === 'layers' ? 'layers' : sheet === 'inspector' && inspectorTab === 'tokens' ? 'tokens' : tool;
+    const threadOpen = Boolean(thread) && !sheet;
+    const quickBar = selectedId && !sheet && !threadOpen && !strokes.length && live;
+    const canExport = Boolean(live && exportPlacement);
+    const openMore = canExport || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
+      ? () => setSheet('more') : undefined;
+    function askAboutSelection(frameId: string, nodeId: string) {
+      const existing = comments.find(comment => comment.frameId === frameId && comment.nodeId === nodeId);
+      openThread(existing?.id ?? null, frameId, nodeId, { x: -1, y: -1 });
+    }
+    return (
+      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance}>
+        <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_LAYOUT_CSS} />
+        {figmaInput}
+        {imageChooser}
+        <Canvas
+          store={store}
+          work={work}
+          placements={placements}
+          tokens={tokens}
+          tool={tool}
+          tools={tools}
+          compact
+          agent={agent}
+          resolveAsset={props.resolveAsset}
+          fonts={props.fonts}
+          activeFrameRef={activeFrameRef}
+          selectedViewportRef={viewportRef}
+          stylesOf={stylesOf}
+          paintRequestRef={canvasPaintRef}
+          commandsRef={canvasCommands}
+          frameMenu={false}
+          onFrameMenu={setFrameMenu}
+          onSelect={select}
+          onEdit={onEdit}
+          readOnly={!editable}
+          mixParts={mix?.parts ?? []}
+          onPress={onPress}
+          comments={comments}
+          openThreadId={thread?.threadId ?? null}
+          onOpenThread={openThread}
+          hideTools
+          variantIndexOf={variantNumber}
+          fit="phone"
+          // Top bar above; quick bar and pill below, or a sheet over the lower part of the screen.
+          insets={{ left: 0, right: 0, top: 150, bottom: 170 }}
+          sheetCover={sheet || threadOpen ? 0.74 : 0}
+          selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
+        >
+          {markupLayer}
+          {strokes.length && !sheet ? markupBar : null}
+        </Canvas>
+        <DesignTouchTopBar title={props.title} subtitle={linkedSession ? `Linked · ${linkedSession.title}` : undefined} onBack={props.onBack} onShare={shareNow} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
+          {...(surfaceSwitch ? { center: surfaceSwitch } : {})} />
+        {props.notice}
+        {quickBar ? (
+          <DesignTouchQuickBar
+            agentName={agent?.name ?? 'agent'}
+            onAsk={props.onAskAgent && activeFrameId && selectedId ? () => askAboutSelection(activeFrameId, selectedId) : undefined}
+            onMore={openMore}
+            onStyle={() => { setInspectorTab('style'); setSheet('inspector'); }}
+            {...(collaboration ? { onComment: () => store.setTool('comment') } : {})}
+          />
+        ) : null}
+        {sheet || threadOpen ? null : (
+          <DesignTouchPill
+            active={pillActive}
+            {...(collaboration ? {} : { only: FROZEN_PILL })}
+            onPress={(id) => {
+              if (id === 'layers') setSheet('layers');
+              else if (id === 'tokens') { setInspectorTab('tokens'); setSheet('inspector'); }
+              else store.setTool(id as DesignCanvasTool);
+            }}
+          />
+        )}
+        {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
+          {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onEditWithAgent?.(); }}>Edit with an agent</button> : null}
+          {canExport ? <button type="button" className="dce-btn ghost" onClick={() => { setInspectorTab('export'); setSheet('inspector'); }}>Export / Code</button> : null}
+          {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onCommitCheckout?.(); }}>Commit…</button> : null}
+          {checkoutRefreshButton(() => setSheet(null))}
+          {shareNow ? <button type="button" className="dce-btn ghost" onClick={() => { if (share?.length === 1) setSheet(null); shareNow(); }}>Share</button> : null}
+          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); importInput.current?.click(); }}>Import Figma</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('history')}>History</button> : null}
+          {props.onRegenerate ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); props.onRegenerate?.(); }}>Regenerate</button> : null}
+          {libraryBehind && props.library ? (
+            <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); void props.library?.onUpdate(libraryBehind); }}>
+              Update {libraryBehind.length === 1 ? '1 library block' : `${libraryBehind.length} library blocks`}
+            </button>
+          ) : null}
+        </DesignSheet> : null}
+        {sheet === 'share' && share ? <DesignSheet label="Share" detent="fit" onClose={() => setSheet(null)}>
+          <DesignShareChoices choices={share} onChosen={() => setSheet(null)} />
+        </DesignSheet> : null}
+        {sheet === 'history' && props.history ? <DesignSheet label="History" detent="fit" onClose={() => setSheet(null)}>
+          <DesignWorkHistory actions={props.history} onRestored={() => setSheet(null)} />
+        </DesignSheet> : null}
+        {threadOpen ? <DesignSheet label="Comment thread" detent="fit" onClose={() => setThread(null)}>{threadPopover}</DesignSheet> : null}
+        {sheet === 'layers' ? <DesignSheet label="Layers" detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
+        {sheet === 'inspector' ? <DesignSheet label="Inspector" detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
+        {librarySave}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus ? 'on' : undefined} data-appearance={props.appearance}>
+      <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_LIBRARY_CSS + DESIGN_LAYOUT_CSS} />
+      {figmaInput}
+      {imageChooser}
+      {studio && !focus ? (
+        <header className="dce-band">
+          <button
+            type="button"
+            className="dce-ib on"
+            aria-label="Hide panels  ⌘."
+            title="Hide panels  ⌘."
+            onClick={() => setPrefs((current) => ({ ...current, focus: true }))}
+          >
+            <DesignIcon name="sidebar" />
+          </button>
+          <DesignWorkTitle title={props.title} {...(props.place ? { place: props.place } : {})} />
+          {editable && !filling && (props.onUndo || props.onRedo) ? (
+            <span className="dce-hist" role="group" aria-label="Undo and redo">
+              <button type="button" className="dce-ib" aria-label="Undo" title="Undo  ⌘Z" aria-keyshortcuts="Meta+Z Control+Z"
+                disabled={!props.canUndo || !props.onUndo} onClick={() => void props.onUndo?.()}>
+                <DesignIcon name="undo" />
+              </button>
+              <button type="button" className="dce-ib" aria-label="Redo" title="Redo  ⇧⌘Z" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z"
+                disabled={!props.canRedo || !props.onRedo} onClick={() => void props.onRedo?.()}>
+                <DesignIcon name="redo" />
+              </button>
+            </span>
+          ) : null}
+          {linkedSession ? (
+            <>
+              <i className="dce-dv" />
+              <span
+                className="dce-sess"
+                role="button"
+                aria-label={`Open linked session: ${linkedSession.title}`}
+              >
+                <span className="t">
+                  <b>{linkedSession.title}</b>
+                  {linkedSession.activity ? (
+                    <span>
+                      <i className="dce-spin" />
+                      {linkedSession.activity}
+                    </span>
+                  ) : null}
+                </span>
+                <DesignIcon name="chevR" />
+              </span>
+            </>
+          ) : null}
+          {surfaceSwitch}
+          <span className="sp" />
+          {props.proposals?.length && !reviewing ? (
+            <button type="button" className="dce-propchip" onClick={() => setReview({ proposalId: props.proposals![0]!.id, mode: 'side' })}>
+              <i />{props.proposals[0]!.proposer} proposed a change · Review
+            </button>
+          ) : null}
+          {props.frozenPreview ? (
+            <span className="dce-frozen"><DesignIcon name="link" size={12} />Public preview · revision {props.frozenPreview.revision}</span>
+          ) : collaboration ? (
+            <DesignPresenceStack viewers={props.presence ?? []} agentName={agent?.name ?? null} />
+          ) : null}
+          {props.library ? <DesignLibraryUpdates library={props.library} work={work} /> : null}
+          {props.onEditWithAgent ? <button type="button" className="dce-btn ghost" onClick={props.onEditWithAgent}><DesignIcon name="sparkle" />Edit with an agent</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={() => setHistoryOpen(open => !open)}>History</button> : null}
+          {share && share.length > 1 ? (
+            <DesignMenu
+              label="Share"
+              trigger={<><DesignIcon name="share" />Share</>}
+              triggerClassName="dce-btn ghost"
+              menuClassName="dce-sharemenu"
+              align="end"
+            >
+              {(close) => <DesignShareChoices choices={share} onChosen={close} />}
+            </DesignMenu>
+          ) : shareNow ? (
+            <button type="button" className="dce-btn ghost" onClick={shareNow}>
+              <DesignIcon name="share" />
+              Share
+            </button>
+          ) : null}
+          {figmaInput ? <button type="button" className="dce-btn secondary dce-band-secondary"
+            onClick={() => importInput.current?.click()}>Import Figma</button> : null}
+          {props.onCommitCheckout ? <button type="button" className="dce-btn ghost dce-band-secondary" onClick={props.onCommitCheckout}>Commit…</button> : null}
+          {checkoutRefreshButton(undefined, 'dce-btn ghost dce-band-secondary')}
+          {studioMenuAvailable ? <button type="button" className="dce-ib dce-band-more"
+            aria-label="More" popoverTarget={studioMenuId}><DesignIcon name="more" /></button> : null}
+          {(placements.length || playing) && !filling ? (
+            <button
+              type="button"
+              className={`dce-btn ${playing ? 'secondary' : 'ghost'}`}
+              aria-pressed={playing}
+              title={playing ? 'Stop  Esc' : 'Play the flow'}
+              onClick={() => (playing ? setPlayTrail([]) : startPlay())}
+            >
+              {playing ? 'Stop' : 'Play'}
+            </button>
+          ) : null}
+          {live && !playing && !filling ? <button
+            type="button"
+            className="dce-btn primary"
+            disabled={!exportPlacement}
+            onClick={() => setInspectorTab('export')}
+          >
+            <DesignIcon name="code" />
+            Export / Code
+          </button> : null}
+        </header>
+      ) : null}
+      {props.notice}
+      {studio && !focus && studioMenuAvailable ? (
+        <div ref={studioMenu} id={studioMenuId} popover="auto" className="dce-flt dce-studio-more">
+          {checkoutRefreshButton(() => studioMenu.current?.hidePopover())}
+          {props.onCommitCheckout ? <button type="button" className="dce-btn ghost" onClick={() => {
+            studioMenu.current?.hidePopover();
+            props.onCommitCheckout?.();
+          }}>Commit…</button> : null}
+          {figmaInput ? <button type="button" className="dce-btn ghost" onClick={() => {
+            studioMenu.current?.hidePopover();
+            importInput.current?.click();
+          }}>Import Figma</button> : null}
+          {props.history ? <button type="button" className="dce-btn ghost" onClick={() => {
+            studioMenu.current?.hidePopover();
+            setHistoryOpen(true);
+          }}>History</button> : null}
+        </div>
+      ) : null}
+      {chrome === 'details' ? (
+        <header className="dce-dhead">
+          <button
+            type="button"
+            className={`dce-ib${drawer.layers ? ' on' : ''}`}
+            aria-label="Layers"
+            title="Layers"
+            aria-pressed={drawer.layers}
+            onClick={() =>
+              setDrawer((current) => ({ ...current, layers: !current.layers }))
+            }
+          >
+            <DesignIcon name="sidebar" />
+          </button>
+          <span className="facts">
+            <b>{props.title}</b>
+            <span>
+              {nav && nav.shape !== 'none'
+                ? [nav.levels.length > 2 ? count(nav.levels[1]?.options.length ?? 0, 'step', 'steps') : null, count(nav.position.total, 'screen', 'screens'), nav.variants.length > 1 ? `${nav.variants.length} variants` : null].filter(Boolean).join(' · ')
+                : count(placements.length, 'frame', 'frames')}
+            </span>
+          </span>
+          {editCount ? (
+            <span className="dce-edits"><DesignIcon name="pen" size={13} />Your edits · {count(editCount, 'change', 'changes')}</span>
+          ) : null}
+          <ModeSwitch work={work} modeId={modeId} onMode={setModeId} />
+          <button
+            type="button"
+            className={`dce-ib${drawer.inspector ? ' on' : ''}`}
+            aria-label="Inspector"
+            title="Inspector"
+            aria-pressed={drawer.inspector}
+            onClick={() =>
+              setDrawer((current) => ({
+                ...current,
+                inspector: !current.inspector,
+              }))
+            }
+          >
+            <DesignIcon name="inspector" />
+          </button>
+          {props.onExpandToStudio ? (
+            <button
+              type="button"
+              className="dce-btn ghost"
+              onClick={props.onExpandToStudio}
+            >
+              <DesignIcon name="expand" />
+              Expand to Studio
+            </button>
+          ) : null}
+        </header>
+      ) : null}
+      {chrome === 'details' && nav ? (
+        <DesignLevelBar
+          nav={nav}
+          compact={false}
+          showAll={showAll}
+          mixParts={mix?.parts ?? []}
+          onLevel={(id) => viewFrame(designFrameForLevel(work, id, nav), showAll)}
+          onVariant={(id) => viewFrame(id === 'all' ? navFrameId : nav.variants.find((variant) => variant.id === id)?.frameId ?? null, id === 'all')}
+          onStep={(delta) => viewFrame(designStepScreen(work, nav, delta), showAll)}
+          trailing={
+            <>
+              {newFrame || addViewport ? (
+                <button type="button" className="dce-btn ghost sm" aria-expanded={frameMenu} onClick={() => setFrameMenu((open) => !open)}>
+                  <DesignIcon name="plus" />Add frame
+                </button>
+              ) : null}
+              <DesignZoomControl store={store} onFit={() => canvasCommands.current.fit()} onActualSize={() => canvasCommands.current.actualSize()} />
+            </>
+          }
+        />
+      ) : null}
+      {reviewing ? (
+        <DesignProposalBanner proposal={reviewing} mode={review!.mode} onMode={(mode) => setReview((current) => (current ? { ...current, mode } : current))} onClose={() => setReview(null)} />
+      ) : null}
+      {filling ? (
+        <DesignFill work={work} title={props.title} controls={props.fill!} chrome="studio" modeId={modeId}
+          {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})} {...(props.fonts ? { fonts: props.fonts } : {})}
+          modeSwitch={surfaceSwitch} onBack={() => pickSurface('design')} />
+      ) : (
+      <div className="dce-main">
+        {showLeftRail ? (
+          <Rail
+            side="l"
+            width={prefs.left}
+            onWidth={(left) => setPrefs((current) => ({ ...current, left }))}
+          >
+            {layersBody}
+          </Rail>
+        ) : null}
+        {reviewing ? (
+          <DesignProposalReview
+            work={work}
+            proposal={reviewing}
+            mode={review!.mode}
+            modeId={modeId}
+            canDecide={Boolean(props.canEdit && props.onDecideProposal)}
+            onDecide={(decision) => { props.onDecideProposal?.(reviewing, decision); setReview(null); }}
+            {...(proposalThread && props.onComment ? { onRequestTweak: () => {
+              setReview(null);
+              openCommentThread(proposalThread);
+            } } : {})}
+          />
+        ) : (
+        <Canvas
+          store={store}
+          work={work}
+          placements={placements}
+          tokens={tokens}
+          tool={tool}
+          tools={tools}
+          compact={chrome === 'details'}
+          agent={agent}
+          resolveAsset={props.resolveAsset}
+          fonts={props.fonts}
+          activeFrameRef={activeFrameRef}
+          selectedViewportRef={viewportRef}
+          stylesOf={stylesOf}
+          paintRequestRef={canvasPaintRef}
+          commandsRef={canvasCommands}
+          frameMenu={frameMenu}
+          onFrameMenu={setFrameMenu}
+          onSelect={select}
+          onEdit={onEdit}
+          readOnly={!editable || playing}
+          mixParts={mix?.parts ?? []}
+          onPress={onPress}
+          comments={playing ? NO_COMMENTS : comments}
+          openThreadId={thread?.threadId ?? null}
+          onOpenThread={openThread}
+          hideTools={playing}
+          variantIndexOf={variantNumber}
+          fit={playing ? 'play' : 'page'}
+          insets={canvasInsets}
+          selectionKey={JSON.stringify([activeFrameId, selectedViewport?.id, selection])}
+          {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
+          {...(addViewport && !playing ? { onAddViewport: addViewport } : {})}
+          {...(canvasInsert && !playing ? { insert: canvasInsert } : {})}
+        >
+          {playing && playFrameId ? (
+            <div className="dce-flt dce-playbar" role="status">
+              {playTrail.length > 1 ? (
+                <button type="button" className="dce-ib" aria-label="Previous frame" title="Previous frame"
+                  onClick={() => setPlayTrail((trail) => trail.slice(0, -1))}>
+                  <DesignIcon name="back" />
+                </button>
+              ) : null}
+              <b>{work.nodes[playFrameId]?.title ?? 'Frame'}</b>
+              <span className="dce-kbd">Esc</span>
+            </div>
+          ) : null}
+          {markupLayer}
+          {markupBar}
+          {threadPopover}
+          {historyOpen && props.history ? <div className="dce-flt dce-thread dce-history-popover" role="dialog" aria-label="History">
+            <button type="button" className="dce-ib" aria-label="Close History" onClick={() => setHistoryOpen(false)}><DesignIcon name="x" /></button>
+            <DesignWorkHistory actions={props.history} onRestored={() => setHistoryOpen(false)} />
+          </div> : null}
+          {focus ? (
+            <button
+              type="button"
+              className="dce-flt dce-focus"
+              onClick={() =>
+                setPrefs((current) => ({ ...current, focus: false }))
+              }
+            >
+              <span className="dce-kbd">⌘</span>
+              <span className="dce-kbd">.</span>Show interface
+            </button>
+          ) : null}
+          {studio && !focus && !prefs.leftPinned ? (
+            <FloatingPanel
+              title="Pages & layers"
+              rect={prefs.leftFloat}
+              onRect={(leftFloat) =>
+                setPrefs((current) => ({ ...current, leftFloat }))
+              }
+              pinIcon="pin"
+              pinLabel="Pin to left rail"
+              onPin={() =>
+                setPrefs((current) => ({ ...current, leftPinned: true }))
+              }
+            >
+              {layersBody}
+            </FloatingPanel>
+          ) : null}
+          {studio && !focus && !prefs.rightPinned ? (
+            <FloatingPanel
+              title="Inspector"
+              rect={prefs.rightFloat}
+              onRect={(rightFloat) =>
+                setPrefs((current) => ({ ...current, rightFloat }))
+              }
+              pinIcon="pinR"
+              pinLabel="Pin to right rail"
+              onPin={() =>
+                setPrefs((current) => ({ ...current, rightPinned: true }))
+              }
+            >
+              {inspectorBody}
+            </FloatingPanel>
+          ) : null}
+          {chrome === 'details' && drawer.layers ? (
+            <div className="dce-flt dce-drawer l">{layersBody}</div>
+          ) : null}
+        </Canvas>
+        )}
+        {chrome === 'details' && drawer.inspector && selectedId ? (
+          <div className="dce-dcol">{inspectorBody}</div>
+        ) : null}
+        {showRightRail ? (
+          <Rail
+            side="r"
+            width={prefs.right}
+            onWidth={(right) => setPrefs((current) => ({ ...current, right }))}
+          >
+            {inspectorBody}
+          </Rail>
+        ) : null}
+      </div>
+      )}
+      {chrome === 'details' ? detailsFoot : null}
+      {librarySave}
+    </div>
+  );
+}
+
+/** A rail in flow, resized from its inner edge (200–400; double-click resets). */
+function Rail({
+  side,
+  width,
+  onWidth,
+  children,
+}: {
+  side: 'l' | 'r';
+  width: number;
+  onWidth: (width: number) => void;
+  children: ReactNode;
+}) {
+  const railRef = useRef<HTMLElement>(null);
+  const { start: startDrag } = useDesignPointerDrag();
+  const [dragging, setDragging] = useState(false);
+  const onPointerDown = (event: React.PointerEvent) => {
+    const rail = railRef.current;
+    if (!rail) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const start = rail.getBoundingClientRect().width;
+    setDragging(true);
+    // The rail follows the pointer on its own style; the width commits once, on release.
+    const move = (moveEvent: PointerEvent) => {
+      const delta = (moveEvent.clientX - startX) * (side === 'l' ? 1 : -1);
+      rail.style.width = `${Math.min(RAIL.max, Math.max(RAIL.min, start + delta))}px`;
+    };
+    startDrag(event.pointerId, move, () => {
+      setDragging(false);
+      onWidth(Math.round(rail.getBoundingClientRect().width));
+    });
+  };
+  return (
+    <aside ref={railRef} className={`dce-rail ${side}`} style={{ width }}>
+      {children}
+      <span
+        className={`dce-grab ${side === 'l' ? 'l' : 'r'}${dragging ? ' on' : ''}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize panel"
+        onPointerDown={onPointerDown}
+        onDoubleClick={() => onWidth(side === 'l' ? RAIL.left : RAIL.right)}
+      >
+        <i />
+      </span>
+    </aside>
+  );
+}
+
+/** An unpinned rail: one compact floating panel (move by its bar, resize from the corner, Pin snaps it back). */
+function FloatingPanel(props: {
+  title: string;
+  rect: Rect;
+  onRect: (rect: Rect) => void;
+  pinIcon: DesignIconName;
+  pinLabel: string;
+  onPin: () => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+  const { start: startDrag } = useDesignPointerDrag();
+  const drag = (kind: 'move' | 'resize') => (event: React.PointerEvent) => {
+    const panel = ref.current;
+    const parent = panel?.parentElement;
+    if (!panel || !parent) return;
+    event.preventDefault();
+    const box = panel.getBoundingClientRect();
+    const bounds = parent.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const rect = { x: box.left - bounds.left, y: box.top - bounds.top, width: box.width, height: box.height };
+    const availableRect = { x: 0, y: 0, width: bounds.width, height: bounds.height };
+    const headerHeight = header.current?.getBoundingClientRect().height ?? 0;
+    let next = rect;
+    const move = (moveEvent: PointerEvent) => {
+      next = resolveFloatingWindowRect({ rect, availableRect, headerHeight, minWidth: 200, minHeight: 180,
+        gesture: { kind, deltaX: moveEvent.clientX - startX, deltaY: moveEvent.clientY - startY } });
+      panel.style.left = `${next.x}px`;
+      panel.style.right = '';
+      panel.style.top = `${next.y}px`;
+      panel.style.width = `${next.width}px`;
+      panel.style.height = `${next.height}px`;
+    };
+    startDrag(event.pointerId, move, () => {
+      if (next !== rect) props.onRect({ ...next, x: next.x < 0 ? next.x - bounds.width : next.x });
+    });
+  };
+  const { x, y, width, height } = props.rect;
+  return (
+    <div
+      ref={ref}
+      className="dce-flt dce-panel"
+      role="dialog"
+      aria-label={props.title}
+      style={{
+        left: x < 0 ? undefined : x,
+        right: x < 0 ? -x - width : undefined,
+        top: y,
+        width,
+        height,
+      }}
+    >
+      <div ref={header} className="bar" onPointerDown={drag('move')}>
+        <span className="gr">
+          <DesignIcon name="grip" size={14} />
+        </span>
+        <b>{props.title}</b>
+        <button
+          type="button"
+          className="dce-ib"
+          aria-label={props.pinLabel}
+          title={props.pinLabel}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={props.onPin}
+        >
+          <DesignIcon name={props.pinIcon} />
+        </button>
+      </div>
+      <div className="body">{props.children}</div>
+      <span
+        className="rsz"
+        role="separator"
+        aria-label="Resize panel"
+        onPointerDown={drag('resize')}
+      >
+        <DesignIcon name="resize" size={14} />
+      </span>
+    </div>
+  );
+}
+
+/** The Share menu's rows (Studio popover, phone sheet): each names what it shares and how. */
+function DesignShareChoices({ choices, onChosen }: { choices: readonly DesignShareChoice[]; onChosen: () => void }) {
+  return (
+    <>
+      {choices.map((choice) => (
+        <button
+          key={choice.id}
+          type="button"
+          className="dce-mi"
+          role="menuitem"
+          onClick={() => {
+            onChosen();
+            choice.onSelect();
+          }}
+        >
+          <span className="g"><DesignIcon name={choice.icon} /></span>
+          <span className="t">
+            <b>{choice.label}</b>
+            <em>{choice.description}</em>
+          </span>
+        </button>
+      ))}
+    </>
+  );
+}
+
+/**
+ * − Z% ▾ + (Studio pill and Details): one readout that follows the camera outside React, so a pinch or wheel commits
+ * nothing; it opens the zoom menu (100%, Fit).
+ */
+function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
+  store: DesignCanvasStore; onFit: () => void; onActualSize: () => void; side?: 'below' | 'above';
+}) {
+  const label = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const paint = () => {
+      const text = designZoomText(store.camera().zoom);
+      if (!label.current || label.current.textContent === text) return;
+      label.current.textContent = text;
+      // The readout is the trigger's name too, so the level is announced with the button.
+      label.current.closest('button')?.setAttribute('aria-label', `Zoom level ${text}`);
+    };
+    paint();
+    return store.subscribe('camera', paint);
+  }, [store]);
+  const zoom = (factor: number) => (event: React.MouseEvent<HTMLButtonElement>) => {
+    const box = event.currentTarget.closest('.dce')?.querySelector('.dce-canvas')?.getBoundingClientRect();
+    store.zoomAt((box?.width ?? 0) / 2, (box?.height ?? 0) / 2, factor);
+  };
+  return (
+    <div className="dce-zoomctl" role="group" aria-label="Zoom">
+      <button type="button" className="dce-ib" aria-label="Zoom out" onClick={zoom(1 / DESIGN_ZOOM_STEP)}><DesignIcon name="minus" /></button>
+      <DesignMenu label="Zoom" triggerLabel="Zoom level" triggerClassName="fit" menuClassName="dce-zoommenu" side={side} align="end"
+        trigger={<><span ref={label} className="v" /><DesignIcon name="chevD" size={12} /></>}>
+        {(close) => (
+          <>
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onActualSize(); }}>
+              <span className="t">100%</span><span className="dce-kbd">⌘1</span>
+            </button>
+            <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onFit(); }}>
+              <span className="t">Fit</span><span className="dce-kbd">⌘0</span>
+            </button>
+          </>
+        )}
+      </DesignMenu>
+      <button type="button" className="dce-ib" aria-label="Zoom in" onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
+    </div>
+  );
+}
+
+/** The pill's `+` Insert: shapes made through `insert_layers`, and Image through the hidden image chooser. */
+function DesignInsertMenu({ insert, onOpen }: { insert: CanvasInsert; onOpen: () => void }) {
+  return (
+    <DesignMenu label="Insert" trigger={<DesignIcon name="plus" />} triggerClassName="tb" menuClassName="dce-insmenu" side="above" onOpen={onOpen}>
+      {(close) => (
+        <>
+          {INSERT_SHAPES.map(([kind, icon, label, key]) => (
+            <button key={kind} type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.shape(kind); }}>
+              <DesignIcon name={icon} />
+              <span className="t">{label}</span>
+              {key ? <span className="dce-kbd">{key}</span> : null}
+            </button>
+          ))}
+          {insert.image ? (
+            <>
+              <i className="dce-hr" />
+              <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); insert.image?.(); }}>
+                <DesignIcon name="image" />
+                <span className="t">Image…</span>
+                <span className="dce-kbd">I</span>
+              </button>
+            </>
+          ) : null}
+        </>
+      )}
+    </DesignMenu>
+  );
+}
+
+function ModeSwitch({
+  work,
+  modeId,
+  onMode,
+}: {
+  work: DesignWorkV1;
+  modeId: string | null;
+  onMode: (id: string) => void;
+}) {
+  if (work.themeModes.length < 2) return null;
+  return (
+    <div className="dce-dir" role="radiogroup" aria-label="Mode">
+      {work.themeModes.map((mode) => (
+        <button
+          key={mode.id}
+          type="button"
+          role="radio"
+          aria-checked={mode.id === modeId}
+          aria-label={mode.name}
+          title={mode.name}
+          className={mode.id === modeId ? 'on' : ''}
+          onClick={() => onMode(mode.id)}
+        >
+          {mode.kind === 'dark' ? (
+            <DesignIcon name="moon" />
+          ) : mode.kind === 'light' ? (
+            <DesignIcon name="sun" />
+          ) : (
+            mode.name.slice(0, 1)
+          )}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+type CanvasProps = {
+  store: DesignCanvasStore;
+  work: DesignWorkV1;
+  placements: readonly DesignFramePlacement[];
+  tokens: Readonly<Record<string, string>>;
+  tool: DesignCanvasTool;
+  compact: boolean;
+  agent: DesignEditorAgent | null;
+  resolveAsset?: (assetId: string) => string | null;
+  fonts?: readonly DesignFontFace[];
+  activeFrameRef: React.MutableRefObject<string | null>;
+  /** Set to the canvas paint while it runs, so the Inspector can ask for the resolved size once it mounts. */
+  paintRequestRef: React.MutableRefObject<() => void>;
+  frameMenu: boolean;
+  onFrameMenu: (open: boolean) => void;
+  selectedViewportRef: React.MutableRefObject<{ frameId: string; id: string } | undefined>;
+  stylesOf: (frameId: string) => DesignStylesOf;
+  onSelect: (frameId: string | null, layerIds: readonly string[], viewportId?: string, intent?: 'replace' | 'toggle' | 'add') => void;
+  onEdit: (frameId: string, operations: DesignLayerEditV1[]) => void;
+  mixParts: readonly DesignMixPart[];
+  onPress: (press: CanvasPress) => void;
+  /** Set to the canvas's own commands while it runs (keyboard zoom, Fit, a Text press's inline edit). */
+  commandsRef: React.MutableRefObject<CanvasCommands>;
+  comments: readonly DesignCommentThread[];
+  openThreadId: string | null;
+  onOpenThread: (threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number }) => void;
+  hideTools: boolean;
+  /** A frame's variant number when the canvas shows a generated result (its label reads `#2 Split`). */
+  variantIndexOf: (frameId: string) => number | null;
+  /**
+   * page: fit every frame of the page; phone: fit the first phone-width frame to the screen width; play: the played
+   * frame alone, centred at its own size, with no canvas grid or frame label.
+   */
+  fit: 'page' | 'phone' | 'play';
+  /** The tools offered (all when null). */
+  tools: ReadonlySet<DesignCanvasTool> | null;
+  /** Nothing on the canvas changes the work: no handles, no inline text editing. */
+  readOnly: boolean;
+  /** Chrome floating over the canvas, in viewport pixels; frames fit and the selection pans clear of it. */
+  insets: DesignCanvasInsets;
+  /** The share of the canvas height a phone sheet covers (0 when none is open). */
+  sheetCover?: number;
+  /** Changes when the selection does, so a selection under chrome is brought clear. */
+  selectionKey: string;
+  onNewFrame?: () => void;
+  onAddViewport?: (frameId: string) => void;
+  /** The pill's Insert (Studio, editable): shapes into the frame in view, or an image from the hidden chooser. */
+  insert?: CanvasInsert;
+  children?: ReactNode;
+};
+
+function Canvas(props: CanvasProps) {
+  const { store, work, placements, tokens } = props;
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const worldRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const renderers = useRef(
+    new Map<
+      string,
+      { renderer: DesignFrameRenderer; placement: DesignFramePlacement }
+    >(),
+  );
+  const editing = useRef<{ placementKey: string; layerId: string } | null>(
+    null,
+  );
+  const latest = useRef(props);
+  latest.current = props;
+  const paintRef = useRef<() => void>(() => undefined);
+  const fitRef = useRef<() => void>(() => undefined);
+  const pendingEdit = useRef<{ frameId: string; layerId: string } | null>(null);
+  const beginPendingEdit = useRef<() => void>(() => undefined);
+
+  // Frames: one renderer per placement, created once per key and redrawn when the Work or the mode changes.
+  // A stable ref callback per placement key, so React re-renders never detach a frame.
+  const refCallbacks = useRef(new Map<string, (host: HTMLDivElement | null) => void>());
+  const placementsByKey = useRef(new Map<string, DesignFramePlacement>());
+  placementsByKey.current = new Map(placements.map((placement) => [placement.key, placement]));
+  const hostRef = useCallback(
+    (placement: DesignFramePlacement) => {
+      const known = refCallbacks.current.get(placement.key);
+      if (known) return known;
+      const callback = (host: HTMLDivElement | null) => {
+        const map = renderers.current;
+        const existing = map.get(placement.key);
+        if (!host) {
+          existing?.renderer.dispose();
+          map.delete(placement.key);
+          refCallbacks.current.delete(placement.key);
+          return;
+        }
+        if (existing) return;
+        map.set(placement.key, {
+          renderer: attachDesignFrameRenderer(host, {
+            resolveAsset: latest.current.resolveAsset,
+          }),
+          placement: placementsByKey.current.get(placement.key) ?? placement,
+        });
+      };
+      refCallbacks.current.set(placement.key, callback);
+      return callback;
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    for (const { renderer, placement } of renderers.current.values()) {
+      const frame = work.frames[placement.frameId];
+      if (!frame) continue;
+      const skip =
+        editing.current?.placementKey === placement.key
+          ? editing.current.layerId
+          : null;
+      renderer.render(
+        {
+          frame,
+          width: placement.viewport.width,
+          height: placement.viewport.height,
+          tokens,
+          fonts: props.fonts,
+        },
+        { skipLayerId: skip },
+      );
+    }
+    paintRef.current();
+    beginPendingEdit.current();
+  }, [work, tokens, placements, props.fonts]);
+
+  // The canvas: gestures, world transform, overlays and the zoom readout, all outside React.
+  useEffect(() => {
+    const viewport = viewportRef.current!;
+    const world = worldRef.current!;
+    const overlay = overlayRef.current!;
+    const selBoxes = [
+      document.createElement('div'),
+      document.createElement('div'),
+    ];
+    selBoxes[0]!.className = 'dce-selbox';
+    selBoxes[0]!.innerHTML =
+      '<i class="h nw" data-design-handle="nw"></i><i class="h ne" data-design-handle="ne"></i><i class="h sw" data-design-handle="sw"></i><i class="h se" data-design-handle="se"></i><em></em>';
+    selBoxes[1]!.className = 'dce-selbox twin';
+    const extraSelections = document.createElement('div');
+    const guideNodes = [document.createElement('div'), document.createElement('div')];
+    for (const guide of guideNodes) guide.className = 'dce-snap-guide';
+    const marquee = document.createElement('div');
+    marquee.className = 'dce-marq';
+    const ring = document.createElement('div');
+    ring.className = 'dce-ring';
+    const hand = document.createElement('div');
+    hand.className = 'dce-hand';
+    hand.innerHTML =
+      '<svg viewBox="0 0 20 20" width="18" height="18"><path d="M3.5 2.5 16 9.6l-5.6 1.5-2.6 5.3L3.5 2.5Z" fill="var(--dce-text)" stroke="var(--dce-base)" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="plate"></span>';
+    const mixLayer = document.createElement('div');
+    const pinLayer = document.createElement('div');
+    const gradientLayer = document.createElement('div');
+    gradientLayer.className = 'dce-gv';
+    let gradientFocus: { frameId: string; layerId: string; kind: 'mask' | 'progressive' } | undefined;
+    let pins: { comment: DesignCommentThread; button: HTMLButtonElement; point?: { x: number; y: number } }[] = [];
+    let badges: { part: DesignMixPart; outline: HTMLElement; badge: HTMLElement }[] = [];
+    let comments: readonly DesignCommentThread[] | undefined;
+    let mixParts: readonly DesignMixPart[] | undefined;
+    overlay.append(pinLayer);
+    overlay.append(selBoxes[0]!, selBoxes[1]!, extraSelections, ...guideNodes, marquee, ring, hand, mixLayer, gradientLayer);
+
+    const stopPinGesture = (event: Event) => event.stopPropagation();
+    const openPin = (event: MouseEvent) => {
+      const button = event.target instanceof Element ? event.target.closest('button') : null;
+      const pin = pins.find(pin => pin.button === button);
+      if (pin?.point) {
+        const { id, frameId, nodeId } = pin.comment;
+        latest.current.onOpenThread(id, frameId, nodeId, pin.point);
+      }
+    };
+    pinLayer.addEventListener('pointerdown', stopPinGesture);
+    pinLayer.addEventListener('click', openPin);
+
+    function syncOverlays() {
+      if (comments !== latest.current.comments) {
+        comments = latest.current.comments;
+        pins = comments.filter(comment => !comment.resolved).map(comment => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'dce-pin';
+          const author = comment.messages[0]?.author;
+          button.setAttribute('aria-label', `Comment by ${author?.name ?? 'someone'} on ${comment.where}`);
+          const face = document.createElement('span');
+          face.style.background = author?.color ?? 'var(--dce-text)';
+          face.textContent = author?.initials ?? '';
+          button.append(face);
+          return { comment, button };
+        });
+        pinLayer.replaceChildren(...pins.map(({ button }) => button));
+      }
+      if (mixParts !== latest.current.mixParts) {
+        mixParts = latest.current.mixParts;
+        badges = mixParts.map(part => {
+          const outline = document.createElement('div');
+          outline.className = 'dce-mixring';
+          const badge = document.createElement('div');
+          badge.className = 'dce-mixbadge';
+          badge.textContent = `✓ ${part.label}`;
+          return { part, outline, badge };
+        });
+        mixLayer.replaceChildren(...badges.flatMap(({ outline, badge }) => [outline, badge]));
+      }
+    }
+
+    const placementOf = (event: Event): string | null => {
+      for (const target of event.composedPath()) {
+        if (target instanceof HTMLElement && target.dataset.dcePlacement)
+          return target.dataset.dcePlacement;
+      }
+      return null;
+    };
+    const entry = (key: string | null) =>
+      key ? (renderers.current.get(key) ?? null) : null;
+    type RenderEntry = NonNullable<ReturnType<typeof entry>>;
+    let pressed: RenderEntry | null = null;
+    // The layer the latest press hit, decided before the gesture captured the pointer (see onDoubleClick).
+    let pressHit: { key: string; layerId: string } | null = null;
+    let gestureEntry: RenderEntry | null = null;
+    let hitMatchesSelection = false;
+    const preferredEntry = (frameId: string | null) => {
+      const candidates = [...renderers.current.values()].filter(({ placement }) => placement.frameId === frameId);
+      const selectedViewport = latest.current.selectedViewportRef.current;
+      return preferDesignViewport(candidates, ({ placement }) => placement.viewport,
+        selectedViewport?.frameId === frameId ? selectedViewport.id : undefined, latest.current.fit === 'phone');
+    };
+    const activeEntry = () => preferredEntry(latest.current.activeFrameRef.current) ?? null;
+    const viewportBox = () => viewport.getBoundingClientRect();
+    const boxOf = (element: Element, v = viewportBox()) => {
+      const r = element.getBoundingClientRect();
+      return {
+        x: r.left - v.left,
+        y: r.top - v.top,
+        width: r.width,
+        height: r.height,
+      };
+    };
+    const place = (
+      element: HTMLElement,
+      box: { x: number; y: number; width: number; height: number },
+      inset = 0,
+    ) => {
+      element.style.display = element === hand ? 'flex' : 'block';
+      element.style.left = `${box.x - inset}px`;
+      element.style.top = `${box.y - inset}px`;
+      if (element !== hand) {
+        element.style.width = `${box.width + inset * 2}px`;
+        element.style.height = `${box.height + inset * 2}px`;
+      }
+    };
+
+    // The Inspector's sizing fields show the size the selection resolves to, written here beside the readout.
+    const editorRoot = viewport.closest('.dce') ?? viewport.ownerDocument;
+    const paintResolved = (width: number | null, height: number | null) => {
+      for (const target of editorRoot.querySelectorAll<HTMLElement>('[data-dce-resolved]')) {
+        const size = target.dataset.dceResolved === 'width' ? width : height;
+        const text = size === null ? '' : String(Math.round(size));
+        if (target.textContent !== text) target.textContent = text;
+      }
+    };
+    const paint = () => {
+      let viewportRect: DOMRect | undefined;
+      const measure = (element: Element) => boxOf(element, viewportRect ??= viewportBox());
+      const [layerId, ...additional] = store.selection();
+      const current = activeEntry();
+      const node =
+        layerId && current ? current.renderer.layerElement(layerId) : null;
+      if (node && current) {
+        const box = measure(node);
+        place(selBoxes[0]!, box, 3);
+        const geometry = store.geometry();
+        const zoom = store.camera().zoom;
+        const em = selBoxes[0]!.querySelector('em')!;
+        const width =
+          geometry?.layerId === layerId ? geometry.width : box.width / zoom;
+        const height =
+          geometry?.layerId === layerId ? geometry.height : box.height / zoom;
+        em.textContent = `${Math.round(width)} × ${Math.round(height)}`;
+        paintResolved(width, height);
+        const twin = [...renderers.current.values()].find(
+          ({ placement }) =>
+            placement.frameId === current.placement.frameId &&
+            placement.key !== current.placement.key,
+        );
+        const twinNode = twin?.renderer.layerElement(layerId);
+        const twinHost = twinNode ? (twinNode.getRootNode() as ShadowRoot).host : null;
+        const twinBox = twinNode && twinHost ? measure(twinNode) : null;
+        const frameBox = twinHost ? measure(twinHost) : null;
+        // A twin scrolled past its frame's edge is not drawn outside the frame.
+        if (twinBox && frameBox && twinBox.y < frameBox.y + frameBox.height && twinBox.y + twinBox.height > frameBox.y)
+          place(selBoxes[1]!, twinBox, 3);
+        else selBoxes[1]!.style.display = 'none';
+      } else {
+        selBoxes[0]!.style.display = 'none';
+        selBoxes[1]!.style.display = 'none';
+        paintResolved(null, null);
+      }
+      for (const handle of selBoxes[0]!.querySelectorAll<HTMLElement>('[data-design-handle]')) {
+        handle.hidden = additional.length > 0;
+      }
+      // The Inspector can focus a fade even when a Fill occupies the same layer.
+      let gradient: ReturnType<typeof parseDesignGradient> = undefined;
+      let target: DesignGradientTarget | undefined;
+      let gradientBox: ReturnType<typeof measure> | undefined;
+      const frameId = current?.placement.frameId;
+      if (gradientFocus && (gradientFocus.frameId !== frameId || gradientFocus.layerId !== layerId)) gradientFocus = undefined;
+      const tree = frameId ? latest.current.work.frames[frameId]?.layerTree : undefined;
+      const selectedLayer = tree && layerId ? tree.nodes[layerId] : undefined;
+      const zoomNow = store.camera().zoom;
+      if (tree && node && selectedLayer?.kind === 'element' && current && layerId && !additional.length && !latest.current.readOnly) {
+        const stylesOf = latest.current.stylesOf(current.placement.frameId);
+        const parse = (css: string | undefined, box: ReturnType<typeof measure>) => parseDesignGradient(css?.replace(/\s*!important\s*$/iu, ''),
+          { width: box.width / zoomNow, height: box.height / zoomNow });
+        const bandId = gradientFocus?.kind === 'progressive' ? designProgressiveBlurOf(tree, layerId)?.bandId : undefined;
+        const band = bandId ? tree.nodes[bandId] : undefined;
+        const bandNode = bandId ? current.renderer.layerElement(bandId) : undefined;
+        if (bandId && band?.kind === 'element' && bandNode) {
+          gradientBox = measure(bandNode);
+          gradient = parse(designMaskGradientCss(stylesOf(bandId, band)), gradientBox);
+          target = { layerId: bandId, kind: 'progressive' };
+        } else {
+          gradientBox = measure(node);
+          const authored = stylesOf(layerId, selectedLayer);
+          if (gradientFocus?.kind !== 'mask') {
+            for (const property of DESIGN_FILL_GRADIENT_PROPERTIES) {
+              gradient = parse(authored[property], gradientBox);
+              if (gradient) { target = { layerId, kind: 'fill', property }; break; }
+            }
+          }
+          if (!gradient) {
+            gradient = parse(designMaskGradientCss(authored), gradientBox);
+            target = { layerId, kind: 'mask' };
+          }
+        }
+      }
+      paintDesignGradientHandles(gradientLayer, gradient, target, gradientBox ?? { x: 0, y: 0, width: 0, height: 0 },
+        { width: (gradientBox?.width ?? 0) / zoomNow, height: (gradientBox?.height ?? 0) / zoomNow });
+      const extraNodes = current ? additional.flatMap(id => {
+        const node = current.renderer.layerElement(id);
+        const twins = [...renderers.current.values()].filter(({ placement }) =>
+          placement.frameId === current.placement.frameId && placement.key !== current.placement.key);
+        return node ? [{ node, twin: false }, ...twins.flatMap(({ renderer }) => {
+          const twin = renderer.layerElement(id);
+          if (!twin) return [];
+          const host = (twin.getRootNode() as ShadowRoot).host;
+          const clip = measure(host);
+          const box = measure(twin);
+          return box.y < clip.y + clip.height && box.y + box.height > clip.y ? [{ node: twin, twin: true }] : [];
+        })] : [];
+      }) : [];
+      while (extraSelections.children.length > extraNodes.length) extraSelections.lastElementChild?.remove();
+      for (const [index, { node, twin }] of extraNodes.entries()) {
+        const outline = extraSelections.children[index] as HTMLElement | undefined ?? document.createElement('div');
+        outline.className = twin ? 'dce-selbox twin' : 'dce-selbox';
+        if (!outline.parentElement) extraSelections.append(outline);
+        place(outline, measure(node), 3);
+      }
+      const rect = store.marquee();
+      if (rect) place(marquee, rect);
+      else marquee.style.display = 'none';
+      syncOverlays();
+      for (const pin of pins) {
+        const { comment, button } = pin;
+        const host = preferredEntry(comment.frameId);
+        const pinned = host?.renderer.layerElement(comment.nodeId);
+        pin.point = pinned ? designPinPoint(measure(pinned), measure((pinned.getRootNode() as ShadowRoot).host)) : undefined;
+        button.style.display = pin.point ? '' : 'none';
+        if (!pin.point) continue;
+        button.classList.toggle('on', latest.current.openThreadId === comment.id);
+        button.style.left = `${pin.point.x}px`;
+        button.style.top = `${pin.point.y}px`;
+      }
+      for (const { part, outline, badge } of badges) {
+        const host = [...renderers.current.values()].find(({ placement }) => placement.frameId === part.frameId && placement.primary);
+        const partNode = host?.renderer.layerElement(part.layerId);
+        outline.style.display = partNode ? '' : 'none';
+        badge.style.display = partNode ? '' : 'none';
+        if (!partNode) continue;
+        const box = measure(partNode);
+        place(outline, box, 3);
+        badge.style.left = `${box.x + box.width - 6}px`;
+        badge.style.top = `${box.y}px`;
+      }
+      const agent = latest.current.agent;
+      const agentEntry = agent
+        ? [...renderers.current.values()].find(
+            ({ placement }) =>
+              placement.frameId === agent.frameId && placement.primary,
+          )
+        : null;
+      const agentNode =
+        agent && agentEntry
+          ? agentEntry.renderer.layerElement(agent.layerId)
+          : null;
+      if (agent && agentNode) {
+        const box = measure(agentNode);
+        place(ring, box, 5);
+        place(hand, {
+          x: box.x + box.width - 12,
+          y: box.y + box.height - 8,
+          width: 0,
+          height: 0,
+        });
+        hand.querySelector('.plate')!.textContent = agent.name.slice(0, 1);
+        hand.setAttribute('aria-label', `${agent.name}: ${agent.activity}`);
+      } else {
+        ring.style.display = 'none';
+        hand.style.display = 'none';
+      }
+    };
+    paintRef.current = paint;
+    latest.current.paintRequestRef.current = paint;
+
+    const paintGuides = () => {
+      const { x, y, zoom } = store.camera();
+      const guides = store.guides();
+      for (const [index, node] of guideNodes.entries()) {
+        const guide = guides[index];
+        if (!guide) {
+          node.style.display = 'none';
+          continue;
+        }
+        const vertical = guide.axis === 'x';
+        // Whole viewport pixels and a 1px stroke, so a guide stays one crisp line at any zoom or camera offset.
+        const length = Math.max(1, Math.round((guide.to - guide.from) * zoom));
+        place(node, {
+          x: Math.round(x + (vertical ? guide.at : guide.from) * zoom),
+          y: Math.round(y + (vertical ? guide.from : guide.at) * zoom),
+          width: vertical ? 1 : length, height: vertical ? length : 1,
+        });
+      }
+    };
+    const unbindWorld = bindWorldTransform(world, store);
+    const unsubscribers = [
+      ...(['camera', 'selection', 'geometry', 'marquee'] as const).map(channel => store.subscribe(channel, paint)),
+      store.subscribe('guides', paintGuides), store.subscribe('camera', paintGuides),
+    ];
+
+    function selectPlacement(current: RenderEntry | null, ids: readonly string[], intent: 'replace' | 'toggle' | 'add') {
+      latest.current.onSelect(current?.placement.frameId ?? null, ids, current?.placement.viewport.id, intent);
+    }
+
+    /** A drawn layer's authored styles and the position styles a move rewrites (computed first, as the layer draws). */
+    function drawnStyles(current: RenderEntry, layerId: string) {
+      const frameId = current.placement.frameId;
+      const layer = latest.current.work.frames[frameId]?.layerTree.nodes[layerId];
+      const node = current.renderer.layerElement(layerId);
+      if (!node || layer?.kind !== 'element') return undefined;
+      const authored = latest.current.stylesOf(frameId)(layerId, layer);
+      const computed = node.ownerDocument.defaultView?.getComputedStyle(node);
+      const position = Object.fromEntries(['position', 'left', 'top', 'right', 'bottom', 'translate'].map(property => [
+        property, computed?.getPropertyValue(property) || authored[property]?.replace(/\s*!important\s*$/iu, '') || '',
+      ]));
+      return { node, authored, position };
+    }
+
+    const detachGestures = attachDesignCanvasGestures({
+      viewport,
+      store,
+      isChrome: event => isDesignEditableEvent(event) || event.composedPath().some(target =>
+        target instanceof Element && target.matches('.dce-flt, .dce-canvas-empty')),
+      hitTest: event => {
+        const hit = entry(placementOf(event));
+        const found = hit?.renderer.layerIdAt(event) ?? null;
+        if (event.type === 'pointerdown') {
+          pressed = hit;
+          pressHit = hit && found ? { key: hit.placement.key, layerId: found } : null;
+          gestureEntry = hit;
+          const current = activeEntry();
+          hitMatchesSelection = Boolean(found && hit && current?.placement.frameId === hit.placement.frameId);
+          if (found && hit && hitMatchesSelection && current !== hit && store.selection().includes(found)) {
+            selectPlacement(hit, store.selection(), 'replace');
+            paint();
+          }
+        }
+        return found;
+      },
+      beginResize: () => { gestureEntry = activeEntry(); },
+      selectionMatchesHit: () => hitMatchesSelection,
+      canWrite: () => !latest.current.readOnly,
+      layerElement: layerId => (gestureEntry ??= activeEntry())?.renderer.layerElement(layerId) ?? null,
+      layerStyles: layerId => {
+        const current = gestureEntry;
+        const drawn = current ? drawnStyles(current, layerId) : undefined;
+        if (!drawn) return {};
+        return Object.fromEntries([
+          ...Object.entries(drawn.position),
+          // Gradient handles edit the authored gradient (computed values resolve tokens and lose the authored form).
+          ...DESIGN_GRADIENT_PROPERTIES.flatMap(property => drawn.authored[property] === undefined ? []
+            : [[property, drawn.authored[property]!.replace(/\s*!important\s*$/iu, '')]]),
+        ]);
+      },
+      snapSiblings: nodes => {
+        const parents = new Set(nodes.map(node => node.parentElement));
+        const selected = new Set(nodes);
+        return Array.from(parents).flatMap(parent => [...(parent?.children ?? [])].filter(node =>
+          node.hasAttribute(DESIGN_LAYER_ATTRIBUTE) && !selected.has(node) && !nodes.some(other => other.contains(node))));
+      },
+      layersInRect: rect => {
+        const viewportRect = viewportBox();
+        const candidates = pressed ? [pressed] : [...renderers.current.values()];
+        for (const current of candidates) {
+          const picked: Element[] = [];
+          for (const child of current.renderer.frameRoot().querySelectorAll(`[${DESIGN_LAYER_ATTRIBUTE}]`)) {
+            const box = boxOf(child, viewportRect);
+            if (box.width > 0 && box.height > 0 && box.x >= rect.x && box.y >= rect.y
+                && box.x + box.width <= rect.x + rect.width && box.y + box.height <= rect.y + rect.height
+                && !picked.some(parent => parent.contains(child))) picked.push(child);
+          }
+          if (picked.length) {
+            pressed = current;
+            return picked.map(node => node.getAttribute(DESIGN_LAYER_ATTRIBUTE)!);
+          }
+        }
+        return [];
+      },
+      onSelect: (ids, intent) => {
+        selectPlacement(pressed, ids, intent);
+        paint();
+      },
+      onCommit: (change: DesignCanvasCommit) => {
+        const current = gestureEntry;
+        gestureEntry = null;
+        if (!current || latest.current.readOnly) return;
+        latest.current.onEdit(current.placement.frameId, change.changes.map(({ layerId, styles }) => ({
+          op: 'set_styles', nodeId: layerId, styles,
+        })));
+      },
+      onToolPress: ({ tool, layerId, x, y }) => {
+        const node = layerId ? pressed?.renderer.layerElement(layerId) : null;
+        const box = node ? boxOf(node) : null;
+        if (tool === 'comment' && layerId && box) {
+          latest.current.onPress({ tool, frameId: pressed?.placement.frameId ?? null, layerId, at: { x: box.x + box.width, y: box.y } });
+          return;
+        }
+        const under = pressed?.placement ?? latest.current.placements.find(placement =>
+          x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
+        latest.current.onPress({
+          tool, frameId: pressed?.placement.frameId ?? null, layerId,
+          hit: under ? { frameId: under.frameId, x: x - under.x, y: y - under.y } : null,
+        });
+      },
+    });
+
+    // Double-click a text layer (or place one with Text) to type into it; the renderer leaves it alone until it ends.
+    let inlineEdit: { finish: () => void; detach: () => void } | undefined;
+    // The gesture captures each press's pointer, so a browser dispatches the dblclick at the canvas and the layer is
+    // not in its event path; the second press already resolved that layer, so the double-click consumes it.
+    const onDoubleClick = (event: MouseEvent) => {
+      const key = placementOf(event);
+      const layerId = entry(key)?.renderer.layerIdAt(event);
+      if (key && layerId) beginTextEdit(key, layerId, false);
+      else if (pressHit) beginTextEdit(pressHit.key, pressHit.layerId, false);
+    };
+    const beginTextEdit = (key: string, layerId: string, selectAll: boolean) => {
+      const current = entry(key);
+      if (latest.current.readOnly || !current) return false;
+      const frame = latest.current.work.frames[current.placement.frameId];
+      const layer = frame?.layerTree.nodes[layerId];
+      if (
+        layer?.kind !== 'element' ||
+        layer.children.length !== 1 ||
+        frame?.layerTree.nodes[layer.children[0]!]?.kind !== 'text'
+      )
+        return false;
+      const node = current.renderer.layerElement(layerId) as HTMLElement | null;
+      if (!node) return false;
+      if (editing.current?.placementKey === key && editing.current.layerId === layerId) return true;
+      inlineEdit?.finish();
+      const before = node.textContent ?? '';
+      editing.current = { placementKey: key, layerId };
+      node.setAttribute('contenteditable', 'plaintext-only');
+      node.focus();
+      if (selectAll) node.ownerDocument.getSelection()?.selectAllChildren(node);
+      const detach = () => {
+        node.removeEventListener('blur', finish);
+        node.removeAttribute('contenteditable');
+        editing.current = null;
+        inlineEdit = undefined;
+      };
+      const finish = () => {
+        const text = node.textContent ?? '';
+        detach();
+        if (text === before) return;
+        latest.current.onEdit(current.placement.frameId, [
+          { op: 'set_text', nodeId: layer.children[0]!, text },
+        ]);
+      };
+      inlineEdit = { detach, finish };
+      node.addEventListener('blur', finish);
+      return true;
+    };
+    // A Text press asks for an edit before its layer is drawn: it starts on the first paint that has the layer.
+    beginPendingEdit.current = () => {
+      const pending = pendingEdit.current;
+      if (!pending) return;
+      const host = preferredEntry(pending.frameId);
+      if (host && beginTextEdit(host.placement.key, pending.layerId, true)) pendingEdit.current = null;
+    };
+    const commands: CanvasCommands = {
+      zoomBy: (factor) => {
+        const box = viewportBox();
+        store.zoomAt(box.width / 2, box.height / 2, factor);
+      },
+      fit: () => fitRef.current(),
+      actualSize: () => zoomToActualSize(store, viewportBox()),
+      editText: (frameId, layerId) => {
+        pendingEdit.current = { frameId, layerId };
+        beginPendingEdit.current();
+      },
+      focusGradient: (frameId, layerId, kind) => {
+        gradientFocus = gradientFocus?.frameId === frameId && gradientFocus.layerId === layerId && gradientFocus.kind === kind
+          ? undefined : { frameId, layerId, kind };
+        paint();
+      },
+      measure: (layerIds) => {
+        const current = activeEntry();
+        if (!current) return [];
+        const viewportRect = viewportBox();
+        const { zoom } = store.camera();
+        return layerIds.flatMap(layerId => {
+          const drawn = drawnStyles(current, layerId);
+          if (!drawn) return [];
+          const box = boxOf(drawn.node, viewportRect);
+          return [{ layerId, styles: drawn.position,
+            box: { x: box.x / zoom, y: box.y / zoom, width: box.width / zoom, height: box.height / zoom } }];
+        });
+      },
+    };
+    latest.current.commandsRef.current = commands;
+    // A press on the bare canvas takes keyboard focus, so V / F / T / P / C / Esc and ⌘± reach the editor in the frame.
+    const takeFocus = (event: PointerEvent) => {
+      if (isDesignEditableEvent(event)) return;
+      if (event.composedPath().some((target) => target instanceof Element && target.matches('.dce-flt, input, textarea, [contenteditable]'))) return;
+      const active = viewport.ownerDocument.activeElement;
+      if (!active || !viewport.contains(active)) viewport.focus({ preventScroll: true });
+    };
+    viewport.addEventListener('pointerdown', takeFocus);
+    viewport.addEventListener('dblclick', onDoubleClick);
+    paint();
+    return () => {
+      inlineEdit?.detach();
+      pinLayer.removeEventListener('pointerdown', stopPinGesture);
+      pinLayer.removeEventListener('click', openPin);
+      viewport.removeEventListener('dblclick', onDoubleClick);
+      viewport.removeEventListener('pointerdown', takeFocus);
+      beginPendingEdit.current = () => undefined;
+      if (latest.current.commandsRef.current === commands) latest.current.commandsRef.current = NO_COMMANDS;
+      detachGestures();
+      unbindWorld();
+      for (const unsubscribe of unsubscribers) unsubscribe();
+      overlay.replaceChildren();
+      paintRef.current = () => undefined;
+      if (latest.current.paintRequestRef.current === paint) latest.current.paintRequestRef.current = () => undefined;
+    };
+  }, [store]);
+
+  useLayoutEffect(() => paintRef.current(), [props.selectionKey]);
+
+  /**
+   * The selection in design pixels, cut to the part its frame shows. Measured against the frame's host, so it holds
+   * whatever transform the world carries right now (a first fit runs before the world transform is bound).
+   */
+  const selectionInDesign = () => {
+    const [selected] = store.selection();
+    if (!selected) return null;
+    const frameId = props.activeFrameRef.current;
+    const entries = [...renderers.current.values()].filter(({ placement }) => placement.frameId === frameId);
+    const chosen = props.selectedViewportRef.current;
+    const entry = preferDesignViewport(entries, ({ placement }) => placement.viewport,
+      chosen?.frameId === frameId ? chosen.id : undefined, props.fit === 'phone');
+    const node = entry?.renderer.layerElement(selected);
+    const host = node ? (node.getRootNode() as ShadowRoot).host : null;
+    if (!entry || !node || !host) return null;
+    const { placement } = entry;
+    const hostBox = host.getBoundingClientRect();
+    const nodeBox = node.getBoundingClientRect();
+    const scale = hostBox.width / placement.viewport.width || 1;
+    const clip = (value: number, size: number) => Math.max(0, Math.min(size, value / scale));
+    const left = clip(nodeBox.left - hostBox.left, placement.viewport.width);
+    const right = clip(nodeBox.right - hostBox.left, placement.viewport.width);
+    const top = clip(nodeBox.top - hostBox.top, placement.viewport.height);
+    const bottom = clip(nodeBox.bottom - hostBox.top, placement.viewport.height);
+    return { x: placement.x + left, y: placement.y + top, width: right - left, height: bottom - top };
+  };
+  /** The one place a selection is brought clear of floating chrome: after a fit, and whenever chrome opens over it. */
+  const revealSelection = () => {
+    const viewport = viewportRef.current;
+    const box = viewport?.getBoundingClientRect();
+    const design = selectionInDesign();
+    if (!box || box.width === 0 || !design || design.width === 0) return;
+    const camera = store.camera();
+    const { insets } = props;
+    const next = designClearCamera(
+      camera,
+      { x: camera.x + design.x * camera.zoom, y: camera.y + design.y * camera.zoom, width: design.width * camera.zoom, height: design.height * camera.zoom },
+      { left: insets.left, top: insets.top, right: box.width - insets.right, bottom: box.height - Math.max(insets.bottom, box.height * (props.sheetCover ?? 0)) },
+    );
+    if (next) store.setCamera(next);
+  };
+
+  /**
+   * Fit the page's frames into the visible rect. A page fits when it is first drawn; after that the camera is the
+   * person's, except that while it is still the camera a fit placed, a change to the visible area (a panel unpinned or
+   * pinned, ⌘. focus, the window resized) fits again. One pan or zoom ends that.
+   */
+  const pageKey = placements.map((placement) => placement.key).join('|');
+  const fitted = useRef<Readonly<{ pageKey: string; width: number; height: number; camera: ReturnType<typeof store.camera> }> | null>(null);
+  const fit = () => {
+    const box = viewportRef.current?.getBoundingClientRect();
+    if (!box || box.width === 0 || box.height === 0 || placements.length === 0) return;
+    const phoneFrame = props.fit === 'phone' ? placements.find((placement) => isPhoneDesignViewport(placement.viewport)) : undefined;
+    const playFrame = props.fit === 'play' ? placements[0] : undefined;
+    if (playFrame) {
+      store.setCamera(designPlayCamera({ box, insets: props.insets, frame: playFrame }));
+    } else if (phoneFrame) {
+      // The phone shows one phone-width frame, its neighbours peeking at the edges.
+      const phoneZoom = Math.min(1, (box.width - 150) / phoneFrame.viewport.width);
+      store.setCamera({ x: (box.width - phoneFrame.viewport.width * phoneZoom) / 2 - phoneFrame.x * phoneZoom, y: 130, zoom: phoneZoom });
+    } else {
+      store.setCamera(designFitCamera({ box, insets: props.insets, frames: placements }));
+    }
+    revealSelection();
+    fitted.current = { pageKey, width: box.width, height: box.height, camera: store.camera() };
+  };
+  fitRef.current = fit;
+  const untouched = () => {
+    const camera = store.camera();
+    const last = fitted.current?.camera;
+    return last !== undefined && last.x === camera.x && last.y === camera.y && last.zoom === camera.zoom;
+  };
+  useLayoutEffect(() => {
+    if (fitted.current?.pageKey !== pageKey) fit();
+  }, [pageKey, store, props.fit]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Chrome opening over the canvas (a drawer, a panel, a phone sheet) or a new selection under it: fit again while the
+  // camera is untouched, otherwise bring the selection clear.
+  const { left: insetLeft, right: insetRight, top: insetTop, bottom: insetBottom } = props.insets;
+  const covered = insetLeft + insetRight + insetTop + insetBottom > 0 || (props.sheetCover ?? 0) > 0;
+  const insetsKey = `${insetLeft}|${insetRight}|${insetTop}|${insetBottom}`;
+  const lastInsets = useRef(insetsKey);
+  useLayoutEffect(() => {
+    const insetsChanged = lastInsets.current !== insetsKey;
+    lastInsets.current = insetsKey;
+    if (insetsChanged && props.fit !== 'phone' && untouched()) fit();
+    else if (covered) revealSelection();
+  }, [insetsKey, props.sheetCover, props.selectionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const resizeFit = useRef<(box: DOMRectReadOnly) => void>(() => undefined);
+  resizeFit.current = ({ width, height }) => {
+    const last = fitted.current;
+    if (last?.pageKey !== pageKey
+        || (props.fit !== 'phone' && (width !== last.width || height !== last.height) && untouched())) fit();
+  };
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport || typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) resizeFit.current(entry.contentRect);
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => paintRef.current(), [props.mixParts, props.comments, props.openThreadId]);
+  const twins = placements.filter((placement) => placement.linked && !placement.primary);
+  const slots = designAddViewportSlots(placements);
+  const { onAddViewport, insert } = props;
+  const nextViewport = designNextViewports(work).at(-1)!;
+  // Add viewport links the frame in view (or the page's first frame) to one more width.
+  const viewportTarget = placements.find((placement) => placement.frameId === props.activeFrameRef.current && !work.frames[placement.frameId]?.viewportId)
+    ?? placements.find((placement) => !work.frames[placement.frameId]?.viewportId)
+    ?? null;
+  return (
+    <div
+      ref={viewportRef}
+      className={props.fit === 'play' ? 'dce-canvas play' : 'dce-canvas'}
+      data-tool={props.tool}
+      data-readonly={props.readOnly ? '' : undefined}
+      tabIndex={-1}
+      aria-label="Design canvas"
+    >
+      <div ref={worldRef} className="dce-world">
+        {placements.map((placement) => (
+          <div
+            key={placement.key}
+            className={`dce-fr${props.agent?.frameId === placement.frameId && placement.primary ? ' pulse' : ''}`}
+            style={{
+              left: placement.x,
+              top: placement.y,
+              width: placement.viewport.width,
+              height: placement.viewport.height,
+              // The label never runs past its frame: it is as wide as the frame is on screen.
+              ['--fw' as string]: placement.viewport.width,
+            }}
+          >
+            {props.fit === 'play' ? null : <div className="dce-frl">
+              {props.variantIndexOf(placement.frameId) ? null : <DesignIcon name={placement.linked ? 'link' : 'frame'} />}
+              <b>
+                {props.variantIndexOf(placement.frameId)
+                  ? `#${props.variantIndexOf(placement.frameId)} ${placement.title}`
+                  : placement.linked
+                  ? placement.primary
+                    ? `${placement.title} · ${placement.viewport.name}`
+                    : props.fit === 'phone' ? `${placement.title} · ${placement.viewport.name}` : placement.viewport.name
+                  : placement.title}
+              </b>
+              <span>{placement.viewport.width}</span>
+              {props.agent?.frameId === placement.frameId &&
+              placement.primary ? (
+                <span className="ed" title={`${props.agent.name} is editing`}>
+                  <i />
+                  <em>{props.agent.name} is editing</em>
+                </span>
+              ) : null}
+            </div>}
+            <div
+              className="dce-frb"
+              ref={hostRef(placement)}
+              data-dce-placement={placement.key}
+            />
+          </div>
+        ))}
+        {twins.map((placement) => (
+          <span
+            key={`link-${placement.key}`}
+            className="dce-link"
+            style={{
+              left: placement.x - 20,
+              top: Math.min(placement.viewport.height, 900) / 2,
+            }}
+          >
+            <DesignIcon name="link" />
+          </span>
+        ))}
+        {onAddViewport ? slots.map((slot) => (
+          <button
+            key={`slot-${slot.frameId}`}
+            type="button"
+            className="dce-addvp"
+            aria-label="Add viewport"
+            style={{ left: slot.x, top: slot.y, width: slot.width, height: slot.height, ['--sw' as string]: slot.width }}
+            onClick={() => onAddViewport(slot.frameId)}
+          >
+            <div>
+              <span className="pl">
+                <DesignIcon name="plus" />
+              </span>
+              <b>Add viewport</b>
+              <span>{nextViewport.name} · {nextViewport.width}</span>
+            </div>
+          </button>
+        )) : null}
+      </div>
+      <div ref={overlayRef} className="dce-ov" />
+      {placements.length === 0 ? (
+        <div className="dce-canvas-empty">
+          <b>Nothing on this page yet</b>
+          {props.onNewFrame ? (
+            <>
+              <span>Start with a frame, then ask the agent to fill it.</span>
+              <button type="button" className="dce-btn secondary" onClick={props.onNewFrame}>
+                <DesignIcon name="frame" />
+                New frame
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      <div
+        className={`dce-flt dce-tools${props.compact ? ' compact' : ''}`}
+        hidden={props.hideTools}
+        role="toolbar"
+        aria-label="Canvas tools"
+        // Centred in the part of the canvas left visible by floating chrome.
+        style={{ left: `calc(50% + ${(props.insets.left - props.insets.right) / 2}px)` }}
+      >
+        {TOOLS.filter(([id]) => (!props.compact || DETAILS_TOOLS.has(id)) && (!props.tools || props.tools.has(id))).map(
+          ([id, icon, label, key]) => [
+            <button
+              key={id}
+              type="button"
+              className={`tb${props.tool === id ? ' on' : ''}`}
+              aria-label={label}
+              aria-pressed={props.tool === id}
+              title={`${label}  ${key}`}
+              onClick={() => {
+                // Pressing the tool in hand again puts it down (Frame closes its menu with it).
+                const next = props.tool === id && id !== 'select' ? 'select' : id;
+                store.setTool(next);
+                props.onFrameMenu(next === 'frame' ? !props.frameMenu : false);
+              }}
+            >
+              <DesignIcon name={icon} />
+            </button>,
+            id === 'text' && insert && !props.compact ? <DesignInsertMenu key="insert" insert={insert} onOpen={() => props.onFrameMenu(false)} /> : null,
+          ],
+        )}
+        {props.compact ? null : (
+          <>
+            <i className="dce-dv" />
+            <DesignZoomControl store={store} side="above" onFit={fit} onActualSize={() => zoomToActualSize(store, viewportRef.current?.getBoundingClientRect())} />
+          </>
+        )}
+        {props.frameMenu && (props.onNewFrame || (onAddViewport && viewportTarget)) ? (
+          <div className="dce-flt dce-menu" role="menu" aria-label="Frame">
+            {props.onNewFrame ? (
+              <button
+                type="button"
+                className="dce-mi on"
+                role="menuitem"
+                onClick={() => {
+                  props.onFrameMenu(false);
+                  props.onNewFrame?.();
+                }}
+              >
+                <span className="g">
+                  <DesignIcon name="frame" />
+                </span>
+                <span className="t">
+                  <b>New frame</b>
+                  <em>An independent scene on this page</em>
+                </span>
+                <span className="dce-kbd">F</span>
+              </button>
+            ) : null}
+            {onAddViewport && viewportTarget ? (
+              <button
+                type="button"
+                className="dce-mi"
+                role="menuitem"
+                onClick={() => {
+                  props.onFrameMenu(false);
+                  onAddViewport(viewportTarget.frameId);
+                }}
+              >
+                <span className="g">
+                  <DesignIcon name="viewport" />
+                </span>
+                <span className="t">
+                  <b>Add viewport</b>
+                  <em>Linked to {viewportTarget.title} · {nextViewport.name} {nextViewport.width}</em>
+                </span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+type LayersBodyProps = {
+  comments: readonly DesignCommentThread[];
+  /** False on a frozen preview: comments belong to the live Work, so the rail is Layers alone. */
+  commentsTab: boolean;
+  onOpenThread: (threadId: string) => void;
+  onCreatePage: (() => void) | undefined;
+  /** rail: Pages over Layers (rail, floating panel, drawer); sheet: the phone sheet's head and 30 pt rows. */
+  variant: 'rail' | 'sheet';
+  work: DesignWorkV1;
+  pageId: string;
+  onPage: (id: string) => void;
+  tab: 'layers' | 'comments';
+  onTab: (tab: 'layers' | 'comments') => void;
+  frameId: string | null;
+  expanded: ReadonlySet<string>;
+  onToggle: (id: string, open: boolean) => void;
+  stylesOf: (frameId: string) => DesignStylesOf;
+  store: DesignCanvasStore;
+  agentLayerId: string | null;
+  onSelect: (frameId: string, layerId: string, viewportId: string, additive: boolean) => void;
+  onMoveLayer?: (move: DesignLayerMove) => void;
+  /** A layer row's eye: `hidden` is the layer's current state; absent when the viewer cannot edit. */
+  onToggleHidden?: (frameId: string, layerId: string, hidden: boolean) => void;
+  /** The row menu's Duplicate and Delete (Move up / down go through `onMoveLayer`); absent when the viewer cannot edit. */
+  layerActions?: Readonly<{
+    open: (frameId: string, layerId: string, viewportId: string) => void;
+    duplicate: () => void;
+    remove: () => void;
+    mask: (frameId: string, layerId: string, use: boolean) => void;
+    saveToLibrary?: (frameId: string, layerId: string, name: string) => void;
+  }>;
+  headerAction: ReactNode;
+};
+
+/** Pages over Layers (or Comments): one body, placed as a rail, a floating panel or a drawer. */
+function LayersBody(props: LayersBodyProps) {
+  const { work } = props;
+  // Find: `null` while closed; otherwise pages, frames and layers narrow to the names that contain it.
+  const [query, setQuery] = useState<string | null>(null);
+  const needle = query?.trim().toLowerCase() ?? '';
+  const pages = designPages(work).filter((page) => !needle || page.title.toLowerCase().includes(needle));
+  const findToggle = (
+    <button
+      type="button"
+      className={`dce-ib${query !== null ? ' on' : ''}`}
+      aria-label="Find a layer"
+      title="Find a layer"
+      aria-pressed={query !== null}
+      onClick={() => setQuery((current) => (current === null ? '' : null))}
+    >
+      <DesignIcon name="search" />
+    </button>
+  );
+  const findField = query !== null ? (
+    <div className="dce-find" role="search">
+      <DesignIcon name="search" size={14} />
+      <input
+        autoFocus
+        value={query}
+        aria-label="Find pages, frames and layers"
+        placeholder="Find pages, frames and layers"
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          setQuery(null);
+        }}
+      />
+      {query ? <button type="button" className="dce-ib" aria-label="Clear search" onClick={() => setQuery('')}><DesignIcon name="x" size={12} /></button> : null}
+    </div>
+  ) : null;
+  if (props.variant === 'sheet') {
+    const page = designPages(work).find((candidate) => candidate.id === props.pageId);
+    return (
+      <>
+        <div className="dce-sheethead">
+          <b>Layers</b>
+          <button type="button" className="dce-pagepick" aria-label="Page"><DesignIcon name="pages" size={14} />{page?.title ?? 'Page'}<DesignIcon name="chevD" size={12} /></button>
+          {findToggle}
+        </div>
+        {findField}
+        <LayerRows {...props} query={needle} />
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="dce-railhead">
+        {props.commentsTab ? (
+          <div className="dce-seg" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.tab === 'layers'}
+              className={props.tab === 'layers' ? 'on' : ''}
+              onClick={() => props.onTab('layers')}
+            >
+              Layers
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.tab === 'comments'}
+              className={props.tab === 'comments' ? 'on' : ''}
+              onClick={() => props.onTab('comments')}
+            >
+              Comments{props.comments.length ? <em> {props.comments.filter((candidate) => !candidate.resolved).length}</em> : null}
+            </button>
+          </div>
+        ) : (
+          <b className="dce-railtitle">Layers</b>
+        )}
+        {props.headerAction}
+      </div>
+      {props.tab === 'comments' ? (
+        <DesignCommentsList threads={props.comments} onOpen={props.onOpenThread} />
+      ) : (
+        <>
+          {findField}
+          <div className="dce-sh">
+            <span>Pages</span>
+            {props.onCreatePage ? (
+              <button type="button" className="dce-ib" aria-label="New page" title="New page" onClick={props.onCreatePage}>
+                <DesignIcon name="plus" />
+              </button>
+            ) : null}
+          </div>
+          {pages.map((page) => (
+            <button
+              key={page.id}
+              type="button"
+              className={`dce-pg${page.id === props.pageId ? ' on' : ''}`}
+              onClick={() => props.onPage(page.id)}
+            >
+              <span className="g">
+                <DesignIcon name="pages" />
+              </span>
+              <span className="t">{page.title}</span>
+              <span className="m">
+                {page.frameCount === 1
+                  ? '1 frame'
+                  : `${page.frameCount} frames`}
+              </span>
+            </button>
+          ))}
+          {needle && !pages.length ? <div className="dce-empty">No pages match</div> : null}
+          <div className="dce-hr" />
+          <div className="dce-sh">
+            <span>Layers</span>
+            {findToggle}
+          </div>
+          <LayerRows {...props} query={needle} />
+        </>
+      )}
+    </>
+  );
+}
+
+/** Frames of the page and the open frame's layers, virtualized at fixed row height. */
+function LayerRows(props: LayersBodyProps & { query: string }) {
+  const rowHeight = props.variant === 'sheet' ? 30 : ROW_HEIGHT;
+  const { work, store } = props;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const dragged = useRef<{ frameId: string; nodeId: string } | null>(null);
+  const { range: windowRange, onScroll } = useDesignRowWindow(scrollRef, rowHeight);
+  const selection = useSyncExternalStore(
+    useCallback((listener) => store.subscribe('selection', listener), [store]),
+    store.selection,
+  );
+  const rows = useMemo(() => {
+    const out: Array<{
+      key: string;
+      frameId: string;
+      viewportId: string;
+      id: string | null;
+      depth: number;
+      name: string;
+      icon: DesignIconName;
+      expandable: boolean;
+      expanded: boolean;
+      hidden: boolean;
+    }> = [];
+    const opened = new Set<string>();
+    const { query } = props;
+    const matches = (name: string) => name.toLowerCase().includes(query);
+    for (const placement of designFramePlacements(work, props.pageId)) {
+      const { frameId } = placement;
+      const frame = work.frames[frameId];
+      if (!frame) continue;
+      const rowKey = `frame:${placement.key}`;
+      const stylesOf = props.stylesOf(frameId);
+      const hidden = (id: string) => {
+        const layer = frame.layerTree.nodes[id];
+        return layer?.kind === 'element' && stylesOf(id, layer).visibility === 'hidden';
+      };
+      if (query) {
+        // Searching: every layer of every frame is a candidate, folded or not; a frame shows when it or a layer matches.
+        const everyLayer = new Set(Object.keys(frame.layerTree.nodes));
+        const found = designLayerRows(frame, everyLayer, stylesOf).filter((row) => matches(row.name));
+        const name = `${placement.title} · ${placement.viewport.name}`;
+        if (!found.length && !matches(name)) continue;
+        out.push({ key: rowKey, frameId, viewportId: placement.viewport.id, id: null, depth: 0, name, icon: 'frame',
+          expandable: found.length > 0, expanded: found.length > 0, hidden: false });
+        for (const row of found) {
+          out.push({ key: `${placement.key}:${row.id}`, frameId, viewportId: placement.viewport.id, id: row.id, depth: 1,
+            name: row.name, icon: GLYPH_ICON[row.glyph], expandable: false, expanded: false, hidden: hidden(row.id) });
+        }
+        continue;
+      }
+      // The selected frame opens once, at its first viewport; its twins stay folded unless opened.
+      const open = props.expanded.has(rowKey) || (frameId === props.frameId && !opened.has(frameId) && !props.expanded.has(`closed:${placement.key}`));
+      if (open) opened.add(frameId);
+      out.push({
+        key: rowKey,
+        frameId,
+        viewportId: placement.viewport.id,
+        id: null,
+        depth: 0,
+        name: `${placement.title} · ${placement.viewport.name}`,
+        icon: 'frame',
+        expandable: true,
+        expanded: open,
+        hidden: false,
+      });
+      if (!open) continue;
+      for (const row of designLayerRows(frame, props.expanded, stylesOf)) {
+        out.push({
+          key: `${placement.key}:${row.id}`,
+          frameId,
+          viewportId: placement.viewport.id,
+          id: row.id,
+          depth: row.depth + 1,
+          name: row.name,
+          icon: GLYPH_ICON[row.glyph],
+          expandable: row.expandable,
+          expanded: row.expanded,
+          hidden: hidden(row.id),
+        });
+      }
+    }
+    return out;
+  }, [work, props.pageId, props.expanded, props.frameId, props.query]);
+
+  const visible = rows.slice(
+    windowRange.start,
+    windowRange.start + windowRange.count,
+  );
+  return (
+    <div
+      ref={scrollRef}
+      className="dce-layers"
+      onScroll={onScroll}
+      role="tree"
+      aria-label="Layers"
+    >
+      <div className="win" style={{ height: rows.length * rowHeight }}>
+        {visible.map((row, index) => (
+          <LayerRow
+            key={row.key}
+            row={row}
+            top={(windowRange.start + index) * rowHeight}
+            store={store}
+            selected={
+              row.id !== null &&
+              selection.includes(row.id) &&
+              row.frameId === props.frameId
+            }
+            agent={row.id !== null && row.id === props.agentLayerId}
+            onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
+            onToggleHidden={props.onToggleHidden && row.id ? () => props.onToggleHidden!(row.frameId, row.id!, row.hidden) : undefined}
+            actions={props.layerActions && props.onMoveLayer && row.id ? (() => {
+              const { layerActions, onMoveLayer } = props;
+              const layerId = row.id;
+              const tree = work.frames[row.frameId]?.layerTree;
+              const step = (direction: -1 | 1) => {
+                const targetId = tree ? designLayerNeighbour(tree, layerId, direction) : undefined;
+                return targetId ? () => onMoveLayer({ frameId: row.frameId, nodeId: layerId, targetId, placement: direction < 0 ? 'before' : 'after' }) : undefined;
+              };
+              const masking = tree ? designLayerMask(tree, layerId) !== undefined : false;
+              return {
+                open: () => layerActions.open(row.frameId, layerId, row.viewportId),
+                duplicate: layerActions.duplicate, remove: layerActions.remove, up: step(-1), down: step(1),
+                masking,
+                // Use as mask is checked on a mask; choosing it again releases it, as Release mask does.
+                useAsMask: masking ? () => layerActions.mask(row.frameId, layerId, false)
+                  : tree && canUseDesignLayerAsMask(tree, layerId) ? () => layerActions.mask(row.frameId, layerId, true) : undefined,
+                releaseMask: masking ? () => layerActions.mask(row.frameId, layerId, false) : undefined,
+                saveToLibrary: layerActions.saveToLibrary ? () => layerActions.saveToLibrary!(row.frameId, layerId, row.name) : undefined,
+              };
+            })() : undefined}
+            move={props.onMoveLayer && row.id ? {
+              start: event => {
+                dragged.current = { frameId: row.frameId, nodeId: row.id! };
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData('text/plain', row.name);
+              },
+              end: () => { dragged.current = null; },
+              over: event => {
+                if (dragged.current?.frameId === row.frameId && dragged.current.nodeId !== row.id) {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                }
+              },
+              drop: event => {
+                const source = dragged.current;
+                dragged.current = null;
+                if (source?.frameId !== row.frameId || !row.id || source.nodeId === row.id) return;
+                event.preventDefault();
+                const box = event.currentTarget.getBoundingClientRect();
+                const fraction = (event.clientY - box.top) / (box.height || rowHeight);
+                props.onMoveLayer?.({ ...source, targetId: row.id,
+                  placement: fraction < 1 / 3 ? 'before' : fraction > 2 / 3 ? 'after' : 'inside' });
+              },
+            } : undefined}
+            onSelect={(additive) => {
+              const layerId = row.id ?? work.frames[row.frameId]?.layerTree.roots[0];
+              if (!row.id && !row.expanded) props.onToggle(row.key, false);
+              if (layerId) props.onSelect(row.frameId, layerId, row.viewportId, additive);
+            }}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LayerRow(props: {
+  row: {
+    id: string | null;
+    depth: number;
+    name: string;
+    icon: DesignIconName;
+    expandable: boolean;
+    expanded: boolean;
+    hidden: boolean;
+  };
+  top: number;
+  store: DesignCanvasStore;
+  selected: boolean;
+  agent: boolean;
+  onToggle: () => void;
+  onSelect: (additive: boolean) => void;
+  /** Hides or shows the row's layer; absent on frame rows and when the viewer cannot edit. */
+  onToggleHidden?: () => void;
+  actions?: {
+    open: () => void;
+    duplicate: () => void;
+    remove: () => void;
+    up?: () => void;
+    down?: () => void;
+    /** This layer is a mask's content (drawn with the mask glyph). */
+    masking?: boolean;
+    useAsMask?: () => void;
+    releaseMask?: () => void;
+    saveToLibrary?: () => void;
+  };
+  move?: {
+    start: React.DragEventHandler<HTMLDivElement>;
+    end: React.DragEventHandler<HTMLDivElement>;
+    over: React.DragEventHandler<HTMLDivElement>;
+    drop: React.DragEventHandler<HTMLDivElement>;
+  };
+}) {
+  const { row, store } = props;
+  // Per-row hover: only the rows whose hovered state flips re-render.
+  const hovered = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        row.id ? store.subscribeHover(row.id, listener) : () => undefined,
+      [store, row.id],
+    ),
+    () => row.id !== null && store.hover() === row.id,
+  );
+  return (
+    <div
+      role="treeitem"
+      tabIndex={props.selected ? 0 : -1}
+      aria-selected={props.selected}
+      aria-expanded={row.expandable ? row.expanded : undefined}
+      className={`dce-lr${props.selected ? ' on' : ''}${hovered ? ' hov' : ''}${row.hidden ? ' hid' : ''}`}
+      style={{
+        position: 'absolute',
+        top: props.top,
+        left: 0,
+        right: 0,
+        ['--d' as string]: row.depth,
+      }}
+      onClick={event => props.onSelect(event.shiftKey)}
+      draggable={Boolean(props.move)}
+      onDragStart={props.move?.start}
+      onDragEnd={props.move?.end}
+      onDragOver={props.move?.over}
+      onDrop={props.move?.drop}
+      onPointerEnter={() => row.id && store.setHover(row.id)}
+      onPointerLeave={() =>
+        row.id && store.hover() === row.id && store.setHover(null)
+      }
+    >
+      <span
+        className={`car${row.expanded ? ' open' : ''}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (row.expandable) props.onToggle();
+          else props.onSelect(event.shiftKey);
+        }}
+      >
+        {row.expandable ? <DesignIcon name="chevR" /> : null}
+      </span>
+      <span className="g">
+        <DesignIcon name={row.icon} />
+      </span>
+      <span className="t">{row.name}</span>
+      {props.actions?.masking ? <span className="mk" role="img" aria-label="Mask" title="Mask"><DesignIcon name="mask" size={14} /></span> : null}
+      {props.agent ? (
+        <span className="ag" title="Agent is editing">
+          <i />
+        </span>
+      ) : null}
+      {props.actions ? <LayerRowActions name={row.name} actions={props.actions} /> : null}
+      {props.onToggleHidden ? (
+        // The eye is its own press: it does not select the row.
+        <button type="button" className="eye" aria-label={row.hidden ? 'Show layer' : 'Hide layer'} aria-pressed={row.hidden}
+          onClick={(event) => { event.stopPropagation(); props.onToggleHidden!(); }}>
+          <DesignIcon name="eye" size={14} />
+        </button>
+      ) : (
+        <span className="eye" aria-hidden="true"><DesignIcon name="eye" size={14} /></span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A row's quiet ⋯ (shown on hover and selection): Use as mask / Release mask, Save to library (where blocks can be
+ * written), then Duplicate, Move up, Move down and Delete.
+ */
+function LayerRowActions({ name, actions }: { name: string; actions: NonNullable<Parameters<typeof LayerRow>[0]['actions']> }) {
+  const choices: ReadonlyArray<readonly [string, DesignIconName, (() => void) | undefined, string | null]> = [
+    ['Use as mask', 'mask', actions.useAsMask, '⌃⌘M'],
+    ['Release mask', 'unmask', actions.releaseMask, null],
+    ...(actions.saveToLibrary ? [['Save to library…', 'books', actions.saveToLibrary, null] as const] : []),
+    ['Duplicate', 'copy', actions.duplicate, '⌘D'],
+    ['Move up', 'arrowUp', actions.up, null],
+    ['Move down', 'arrowDown', actions.down, null],
+    ['Delete', 'trash', actions.remove, '⌫'],
+  ];
+  return (
+    // The row selects on a press; a press in its menu belongs to the menu.
+    <span className="act" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+      <DesignMenu label={`${name} actions`} triggerLabel={`Actions for ${name}`} trigger={<DesignIcon name="more" size={14} />}
+        triggerClassName="dce-ib" menuClassName="dce-rowmenu" align="end" onOpen={actions.open}>
+        {(close) => choices.map(([label, icon, run, key]) => (
+          <button key={label} type="button" role={label === 'Use as mask' ? 'menuitemcheckbox' : 'menuitem'}
+            aria-checked={label === 'Use as mask' ? Boolean(actions.masking) : undefined}
+            className={`dce-mi2${label === 'Delete' ? ' danger' : ''}`} disabled={!run}
+            onClick={() => { close(); run?.(); }}>
+            <DesignIcon name={icon} />
+            <span className="t">{label}</span>
+            {key ? <span className="c">{key}</span> : null}
+          </button>
+        ))}
+      </DesignMenu>
+    </span>
+  );
+}
+
+type InspectorProps = {
+  exportFrame: boolean;
+  work: DesignWorkV1;
+  frameId: string | null;
+  layerId: string | null;
+  tab: 'tokens' | 'style' | 'code';
+  onTab: (tab: 'tokens' | 'style' | 'code') => void;
+  modeId: string | null;
+  onMode: (id: string) => void;
+  /** The whole selection; more than one layer shows the Align & Distribute bar and Mixed sizes. */
+  selection: readonly string[];
+  onArrange: ((arrange: DesignArrange) => void) | undefined;
+  /** The canvas's measurement of drawn layers, in design pixels. */
+  measure: (layerIds: readonly string[]) => readonly DesignMeasuredLayer[];
+  onInsertImage: ((file: File, target: DesignLayerInsertTarget) => unknown) | undefined;
+  /** Null on a read-only canvas: every value reads, nothing commits. */
+  onEdit: ((frameId: string, operations: DesignLayerEditV1[], options?: DesignEditOptions) => void) | null;
+  onSetTokens: ((tokens: Readonly<Record<string, string>>) => void) | undefined;
+  onPreviewToken: (token: string, value: string) => void;
+  readCode: DesignCanvasEditorProps['readCode'] | undefined;
+  rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
+  repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
+  exportRevision?: DesignCanvasEditorProps['exportRevision'];
+  renderExports?: DesignRenderExports;
+  viewportId: string | undefined;
+  /** The active mode's tokens, to paint swatches outside the frames' shadow roots. */
+  tokens: Readonly<Record<string, string>>;
+  stylesOf: (frameId: string) => DesignStylesOf;
+  phone: boolean;
+  tokenView: 'list' | 'grid';
+  onTokenView: (view: 'list' | 'grid') => void;
+  selectedToken: string | null;
+  onSelectToken: (token: string) => void;
+  onMakeToken: ((frameId: string, layerId: string, value: string, name: string) => void) | null;
+  headerAction: ReactNode;
+  /** Asks the canvas for one paint, which writes the selection's resolved size into the sizing fields. */
+  requestPaint: () => void;
+  onMaskLayer: (frameId: string, layerId: string, use: boolean) => void;
+  onFocusGradient: CanvasCommands['focusGradient'];
+  /** Paints an Inspector drag's styles on the layer's drawn nodes in place (no commit, no write); `null` ends it. */
+  previewLayer: (frameId: string, layerId: string, styles: Readonly<Record<string, string>> | null) => void;
+  /** The canvas renderer's asset URLs, for the Levels histogram of a selected image layer. */
+  resolveAsset?: ((assetId: string) => string | null) | undefined;
+};
+
+/** The contextual Inspector keeps the Work's Tokens and the selected layer's Style and Code available. */
+function InspectorBody(props: InspectorProps) {
+  const { work, frameId, layerId } = props;
+  const frame = frameId ? (work.frames[frameId] ?? null) : null;
+  const layer =
+    frame && layerId ? (frame.layerTree.nodes[layerId] ?? null) : null;
+  const element = layer?.kind === 'element' ? layer : null;
+  const effective = element && frameId && layerId ? props.stylesOf(frameId)(layerId, element) : {};
+  // A selection of several layers in this frame arranges and sizes them together.
+  const selected = frame ? props.selection.filter((id) => frame.layerTree.nodes[id]?.kind === 'element') : [];
+  const multi = selected.length > 1 && props.tab !== 'tokens' && !props.exportFrame;
+  const name = multi ? `${selected.length} layers` : frame && layerId ? designLayerName(frame, layerId) : 'Tokens';
+  const facts = multi
+    ? 'Selection'
+    : element
+      ? `${element.tag === 'section' || element.tag === 'div' || element.tag === 'article' ? 'Frame' : element.namespace === 'svg' ? 'Vector' : element.tag === 'img' ? 'Image' : element.tag} · ${effective.display === 'flex' ? `${effective['flex-direction']?.startsWith('column') ? 'vertical' : 'horizontal'} auto layout` : 'layer'} · ${element.children.length} children`
+      : `${work.themeModes.length ? `${work.themeModes.length} modes · ` : ''}${Object.keys(props.tokens).length} tokens`;
+  const tabs: InspectorProps['tab'][] = props.readCode ? ['tokens', 'style', 'code'] : ['tokens', 'style'];
+  return (
+    <div className="dce-ins">
+      <div className="dce-ih" hidden={props.phone}>
+        <span className="g">
+          <DesignIcon
+            name={
+              multi
+                ? 'layers'
+                : element
+                ? effective.display === 'flex'
+                  ? effective['flex-direction']?.startsWith('column')
+                    ? 'autoV'
+                    : 'autoH'
+                  : 'box'
+                : 'pages'
+            }
+          />
+        </span>
+        <div className="x">
+          <b>{name}</b>
+          <span>{facts}</span>
+        </div>
+        {props.headerAction}
+      </div>
+      {multi ? (
+        <DesignMultiSelectionArrange count={selected.length} onArrange={props.onArrange} />
+      ) : frame && element && layerId && props.tab !== 'tokens' ? (
+        <DesignLayerLockPill frame={frame} layerId={layerId} onEdit={props.onEdit} />
+      ) : null}
+      <div className="dce-seg dce-itabs" role="tablist">
+        {tabs.map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={props.tab === tab}
+            className={props.tab === tab ? 'on' : ''}
+            onClick={() => props.onTab(tab)}
+          >
+            {tab === 'tokens' ? 'Tokens' : tab === 'style' ? 'Style' : 'Code'}
+          </button>
+        ))}
+      </div>
+      <div className="dce-ibody">
+        {props.tab === 'code' && props.readCode && frameId && frame && (props.exportFrame || layer) ? (
+          <CodeSection frameId={frameId} nodeId={layer ? layerId ?? undefined : undefined}
+            downloads={props.exportFrame}
+            modeId={props.modeId ?? undefined} viewportId={props.viewportId}
+            revision={props.exportRevision} readCode={props.readCode} work={work} rasterMedia={props.rasterMedia}
+            repoTokenModes={props.repoTokenModes}
+            renderExports={props.renderExports}
+            />
+        ) : props.tab === 'tokens' ? (
+          <DesignTokensBody
+            work={work}
+            tokens={props.tokens}
+            modeId={props.modeId}
+            onMode={props.onMode}
+            view={props.tokenView}
+            onView={props.onTokenView}
+            selected={props.selectedToken}
+            onSelect={props.onSelectToken}
+            phone={props.phone}
+            {...(props.onSetTokens ? { onSetTokens: props.onSetTokens, onPreviewToken: props.onPreviewToken } : {})}
+          />
+        ) : !frameId || !layerId || !layer ? (
+          <p className="dce-empty">Select a layer</p>
+        ) : multi && frame ? (
+          <DesignMultiSelectionStyle
+            frame={frame}
+            layerIds={selected}
+            stylesOf={(id) => {
+              const node = frame.layerTree.nodes[id];
+              return node?.kind === 'element' ? props.stylesOf(frameId)(id, node) : {};
+            }}
+            onEdit={props.onEdit}
+          />
+        ) : !element ? (
+          <p className="dce-empty">This layer has no styles.</p>
+        ) : (
+          <StyleSections
+            key={`${frameId}:${layerId}`}
+            frameId={frameId}
+            layerId={layerId}
+            work={work}
+            tokens={props.tokens}
+            stylesOf={props.stylesOf(frameId)}
+            onMakeToken={props.onMakeToken ? (value, name) => props.onMakeToken?.(frameId, layerId, value, name) : null}
+            onEdit={props.onEdit}
+            requestPaint={props.requestPaint}
+            onMaskLayer={props.onMaskLayer}
+            onFocusGradient={props.onFocusGradient}
+            previewLayer={props.previewLayer}
+            resolveAsset={props.resolveAsset}
+            measure={props.measure}
+            onInsertImage={props.onInsertImage}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+const px = (value: string | undefined) =>
+  value === undefined ? '' : value.replace(/px$/u, '');
+const asPx = (value: string) =>
+  /^-?\d+(?:\.\d+)?$/u.test(value.trim()) ? `${value.trim()}px` : value.trim();
+/** A colour-bearing value leads with its swatch; anything else keeps its property name. */
+function colorLead(name: string, value: string | undefined, tokens: Readonly<Record<string, string>>): ReactNode {
+  const colour = swatchOf(value, tokens);
+  return colour ? <span className="sw" style={{ background: colour }} /> : name;
+}
+
+type DesignSizing = 'fixed' | 'fill' | 'hug';
+const SIZINGS: ReadonlyArray<readonly [DesignSizing, string]> = [['fixed', 'Fixed'], ['fill', 'Fill'], ['hug', 'Hug']];
+const HUG_SIZES = new Set(['auto', 'fit-content', 'max-content', 'min-content']);
+const FILL_SIZES = new Set(['100%', 'stretch', '-webkit-fill-available']);
+
+/** How a dimension is decided: written as a length (Fixed), taken from the parent (Fill), or from the content (Hug). */
+function designSizingOf(value: string | undefined, grows: boolean): DesignSizing {
+  const written = value?.trim();
+  if (written && FILL_SIZES.has(written)) return 'fill';
+  if (!written || HUG_SIZES.has(written)) return grows && written !== 'fit-content' ? 'fill' : 'hug';
+  return 'fixed';
+}
+
+/** Whether a flex parent grows this layer along the axis: its main axis and a positive grow factor. */
+function designGrowsAlong(axis: 'width' | 'height', styles: Readonly<Record<string, string>>, parent: Readonly<Record<string, string>> | null): boolean {
+  if (!parent || (parent.display !== 'flex' && parent.display !== 'inline-flex')) return false;
+  const column = parent['flex-direction']?.startsWith('column') ?? false;
+  if ((axis === 'height') !== column) return false;
+  const shorthand = styles.flex?.trim();
+  const grow = styles['flex-grow'] ?? (shorthand === 'auto' ? '1' : shorthand === 'none' ? '0' : /^\d*\.?\d+/u.exec(shorthand ?? '')?.[0]);
+  return Number(grow ?? 0) > 0;
+}
+
+/**
+ * W and H as a sizing mode with the size it resolves to. The resolved size is painted by the canvas outside React
+ * (`data-dce-resolved`), the same paint as the selection readout, so a drag commits nothing here.
+ */
+function SizeField({ axis, value, grows, onPatch, requestPaint }: {
+  axis: 'width' | 'height';
+  value: string | undefined;
+  grows: boolean;
+  onPatch: ((styles: Record<string, string | null>) => void) | undefined;
+  requestPaint: () => void;
+}) {
+  const name = axis === 'width' ? 'Width' : 'Height';
+  const mode = designSizingOf(value, grows);
+  const resolved = useRef<HTMLElement>(null);
+  // Fixed with no measured size yet waits for a typed length instead of inventing one.
+  const [typing, setTyping] = useState(false);
+  useEffect(() => setTyping(false), [value, mode]);
+  useLayoutEffect(() => requestPaint(), [requestPaint, mode, typing]);
+  const shown = typing ? 'fixed' : mode;
+  const stopGrowing: Record<string, string> = grows ? { 'flex-grow': '0' } : {};
+  const choose = (next: DesignSizing) => {
+    if (!onPatch || next === mode) return;
+    if (next === 'fill') onPatch({ [axis]: '100%' });
+    else if (next === 'hug') onPatch({ [axis]: 'fit-content', ...stopGrowing });
+    else {
+      const size = Number.parseFloat(resolved.current?.textContent ?? '');
+      if (Number.isFinite(size)) onPatch({ [axis]: `${Math.round(size)}px`, ...stopGrowing });
+      else setTyping(true);
+    }
+  };
+  return (
+    <div className={`dce-f dce-size ${shown}`}>
+      <i>{axis === 'width' ? 'W' : 'H'}</i>
+      {shown === 'fixed' ? (
+        <SizeInput name={name} value={mode === 'fixed' ? px(value) : ''} onCommit={onPatch ? (typed) => {
+          if (typed.trim()) onPatch({ [axis]: asPx(typed), ...stopGrowing });
+          else setTyping(false);
+        } : undefined} />
+      ) : (
+        <span className="v">{shown === 'fill' ? 'Fill' : 'Hug'}</span>
+      )}
+      <em ref={resolved} data-dce-resolved={axis} aria-hidden="true" />
+      <DesignMenu label={`${name} sizing options`} triggerLabel={`${name} sizing`} trigger={<DesignIcon name="chevD" size={12} />}
+        triggerClassName="dce-sizepick" menuClassName="dce-sizemenu" align="end" disabled={!onPatch}>
+        {(close) => SIZINGS.map(([value, label]) => (
+          <button key={value} type="button" role="menuitemradio" aria-checked={shown === value} className={`dce-mi2${shown === value ? ' on' : ''}`}
+            onClick={() => { close(); choose(value); }}>{label}</button>
+        ))}
+      </DesignMenu>
+    </div>
+  );
+}
+
+function SizeInput({ name, value, onCommit }: { name: string; value: string; onCommit: ((value: string) => void) | undefined }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <input
+      value={draft}
+      aria-label={name}
+      readOnly={!onCommit}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => { if (draft !== value) onCommit?.(draft); }}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
+        if (event.key === 'Escape') setDraft(value);
+      }}
+    />
+  );
+}
+
+type StyleSectionId = 'layout' | 'fill' | 'border' | 'effects' | 'type';
+
+/** A section title with its + that shows every property the section can still take. */
+function StyleSectionHead({ title, name, open, onOpen, canAdd }: {
+  title: string; name: string; open: boolean; onOpen: () => void; canAdd: boolean;
+}) {
+  return (
+    <div className="dce-sh">
+      <span>{title}</span>
+      {canAdd ? (
+        <button type="button" className="dce-ib" aria-label={open ? `Hide unset ${name} properties` : `Add ${name} property`} aria-expanded={open} onClick={onOpen}>
+          <DesignIcon name={open ? 'minus' : 'plus'} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The Style tab: each section shows the properties the layer sets or binds, as compact rows, and its + reveals the rest
+ * of the section, so the full Inspector (F7) stays one press away without a wall of empty fields.
+ */
+function StyleSections({
+  work,
+  frameId,
+  layerId,
+  tokens,
+  stylesOf,
+  onMakeToken,
+  onEdit,
+  requestPaint,
+  onMaskLayer,
+  onFocusGradient,
+  previewLayer,
+  resolveAsset,
+  measure,
+  onInsertImage,
+}: {
+  work: DesignWorkV1;
+  frameId: string;
+  layerId: string;
+  tokens: Readonly<Record<string, string>>;
+  stylesOf: DesignStylesOf;
+  onMakeToken: ((value: string, name: string) => void) | null;
+  onEdit: InspectorProps['onEdit'];
+  requestPaint: () => void;
+  onMaskLayer: InspectorProps['onMaskLayer'];
+  onFocusGradient: InspectorProps['onFocusGradient'];
+  previewLayer: InspectorProps['previewLayer'];
+  resolveAsset?: InspectorProps['resolveAsset'];
+  measure: InspectorProps['measure'];
+  onInsertImage: InspectorProps['onInsertImage'];
+}) {
+  // Keyed by layer at its call site, so another layer starts calm again.
+  const [open, setOpen] = useState<ReadonlySet<StyleSectionId>>(new Set());
+  const frame = work.frames[frameId]!;
+  const layer = frame.layerTree.nodes[layerId];
+  if (layer?.kind !== 'element') return null;
+  const styles = stylesOf(layerId, layer);
+  const parentEntry = Object.entries(frame.layerTree.nodes)
+    .find(([, node]) => node.kind === 'element' && node.children.includes(layerId));
+  const parent = parentEntry && parentEntry[1].kind === 'element' ? stylesOf(parentEntry[0], parentEntry[1]) : null;
+  // A lock that covers the layer's style (decided by the lock owner) leaves every style row reading only.
+  const styleLocked = designInspectorLock(frame, layerId).styleLocked;
+  const styleEdit = styleLocked ? null : onEdit;
+  const patch = styleEdit ? (styles: Record<string, string | null>) => styleEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles }]) : undefined;
+  const vector = layer.namespace === 'svg';
+  const framing = (
+    <DesignLayerFramingSections frame={frame} layerId={layerId} styles={styles} tokens={tokens} onEdit={onEdit}
+      resolveAsset={resolveAsset} measure={measure} onInsertImage={onInsertImage} />
+  );
+  // Read-only: a field without a commit renders as a read-only input.
+  const set = (property: string, normalize = (value: string) => value) => patch ? (value: string) =>
+    patch({ [property]: value.trim() ? normalize(value.trim()) : null }) : undefined;
+  const column = styles['flex-direction']?.startsWith('column') ?? false;
+  const flex = styles.display === 'flex' || styles.display === 'inline-flex';
+  const colors = designSelectionColors(frame, layerId, stylesOf);
+  const other = designOtherStyles(frame, layerId, stylesOf, designEffectStyleProperties);
+  const borderProperty = styles.border ? 'border' : styles['border-color'] ? 'border-color' : 'border';
+  const toggle = (section: StyleSectionId) => setOpen((current) => {
+    const next = new Set(current);
+    if (!next.delete(section)) next.add(section);
+    return next;
+  });
+  /** One property row: shown when the layer sets it, or when its section is open. */
+  type Row = Readonly<{ property: string; node: (value: string) => ReactNode; always?: boolean }>;
+  const rows = (section: StyleSectionId, list: readonly Row[]) => {
+    const shown = list.filter((row) => row.always || styles[row.property] !== undefined || open.has(section));
+    return { shown, canAdd: list.some((row) => styles[row.property] === undefined) };
+  };
+  const colorTokens = Object.entries(tokens).filter(([, value]) => isColor(value));
+  const field = (property: string, lead: ReactNode, options: { normalize?: (value: string) => string; num?: boolean; label?: string; colorTokens?: boolean } = {}): Row => ({
+    property,
+    node: (value) => {
+      const input = (
+        <Field key={property} lead={lead} value={options.normalize === asPx ? px(value) : value} tokens={tokens} num={options.num}
+          {...(options.label ? { label: options.label } : {})} onCommit={set(property, options.normalize)} />
+      );
+      if (!options.colorTokens || !patch) return input;
+      // A colour field always offers a raw colour well, and beside it a picker of the mode's colour tokens when the
+      // Work has any; both write through the same set_styles patch.
+      return (
+        <div key={property} className="dce-fpick">
+          {input}
+          <DesignColorWell name={options.label ?? property} colour={swatchOf(value, tokens)}
+            onPick={(colour) => patch({ [property]: colour })} />
+          {colorTokens.length ? (
+            <DesignTokenPicker name={options.label ?? property} value={value} tokens={colorTokens}
+              onPick={(token) => patch({ [property]: `var(${token})` })} />
+          ) : null}
+        </div>
+      );
+    },
+  });
+  const pairs = (nodes: readonly ReactNode[]) => nodes.length ? <div className="dce-grid2">{nodes}</div> : null;
+  const render = (list: readonly Row[]) => list.map((row) => row.node(styles[row.property] ?? ''));
+
+  const layout = rows('layout', [
+    field('gap', <DesignIcon name="gap" />, { normalize: asPx, label: 'Gap' }),
+    field('padding', <DesignIcon name="padding" />, { normalize: asPx, label: 'Padding' }),
+    ...(flex ? [field('flex-wrap', 'Wrap')] : []),
+    ...(styles.display === 'grid' ? [field('grid-template-columns', 'Columns'), field('grid-template-rows', 'Rows')] : []),
+    field('align-items', 'Align'),
+    field('justify-content', 'Justify'),
+  ]);
+  // Every layer offers its Fill, set or not, as one row opening the Fill editor (DesignFillRow).
+  const fill = rows('fill', [
+    field('opacity', 'Opacity', { num: true }),
+  ]);
+  // An SVG layer's stroke belongs to its Stroke section; the Border section keeps the box border.
+  const border = rows('border', [
+    field(borderProperty, colorLead('Border', styles[borderProperty], tokens), { label: 'Border' }),
+  ]);
+  const radius = styles['border-radius'];
+  const effects = rows('effects', [
+    {
+      property: 'border-radius',
+      node: () => (
+        <div key="border-radius" className="dce-grid2">
+          <Field lead={<DesignIcon name="corner" />} label="Radius" value={px(resolveToken(radius, tokens))} onCommit={set('border-radius', asPx)} />
+          {tokenOf(radius) ? <TokenChip value={radius!} tokens={tokens} /> : <span />}
+        </div>
+      ),
+    },
+  ]);
+  const type = rows('type', [
+    { property: 'font-family', node: (value) => <DesignFontFamilyField key="font-family" value={value} {...(patch ? { onPick: (family: string) => patch({ 'font-family': family }) } : {})} /> },
+    field('color', colorLead('Text', styles.color, tokens), { label: 'Text', colorTokens: true }),
+    field('font-size', 'Size', { normalize: asPx }),
+    field('font-weight', 'Weight'),
+    field('line-height', 'Leading'),
+    field('letter-spacing', 'Spacing', { normalize: asPx }),
+    field('font-variation-settings', 'Variation'),
+    field('font-feature-settings', 'Features'),
+  ]);
+  const [layoutGrid, layoutRest] = [layout.shown.filter((row) => row.property === 'gap' || row.property === 'padding'), layout.shown.filter((row) => row.property !== 'gap' && row.property !== 'padding')];
+  const fillPairs = fill.shown.filter((row) => row.property === 'opacity');
+  const typePairs = type.shown.filter((row) => ['font-size', 'font-weight', 'line-height', 'letter-spacing'].includes(row.property));
+  return (
+    <div className={styleLocked ? 'dce-locked' : undefined}>
+      {layer.namespace === 'html' && layer.tag === 'img' ? framing : null}
+      <section className="dce-sec">
+        <StyleSectionHead title="Layout" name="layout" open={open.has('layout')} onOpen={() => toggle('layout')} canAdd={layout.canAdd} />
+        <div className="dce-row2">
+          <div className="dce-dir" role="radiogroup" aria-label="Direction">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={flex && !column}
+              aria-label="Horizontal"
+              disabled={!patch}
+              className={flex && !column ? 'on' : ''}
+              onClick={() => patch?.({ display: 'flex', 'flex-direction': 'row' })}
+            >
+              <DesignIcon name="autoH" />
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={flex && column}
+              aria-label="Vertical"
+              disabled={!patch}
+              className={flex && column ? 'on' : ''}
+              onClick={() => patch?.({ display: 'flex', 'flex-direction': 'column' })}
+            >
+              <DesignIcon name="autoV" />
+            </button>
+            <button type="button" role="radio" aria-checked={styles.display === 'grid'} aria-label="Grid" disabled={!patch}
+              className={styles.display === 'grid' ? 'on' : ''} onClick={() => patch?.({ display: 'grid' })}>
+              <DesignIcon name="grid" />
+            </button>
+          </div>
+          {flex || styles.display === 'grid' ? <DesignAutoLayoutPad styles={styles} {...(patch ? { onPatch: patch } : {})} /> : null}
+        </div>
+        {pairs(render(layoutGrid))}
+        <div className="dce-grid2">
+          <SizeField axis="width" value={styles.width} grows={designGrowsAlong('width', styles, parent)} onPatch={patch} requestPaint={requestPaint} />
+          <SizeField axis="height" value={styles.height} grows={designGrowsAlong('height', styles, parent)} onPatch={patch} requestPaint={requestPaint} />
+        </div>
+        {pairs(render(layoutRest))}
+      </section>
+      {vector ? framing : (
+        <>
+          <section className="dce-sec">
+            <StyleSectionHead title="Fill" name="fill" open={open.has('fill')} onOpen={() => toggle('fill')} canAdd={fill.canAdd} />
+            <DesignFillRow styles={styles} tokens={tokens}
+              {...(patch ? { onPatch: patch, onPreview: (preview: Readonly<Record<string, string>> | null) => previewLayer(frameId, layerId, preview) } : {})} />
+            {pairs(render(fillPairs))}
+            {patch && !colorTokens.length ? <p className="dce-none">Link a design system to fill from its colour tokens.</p> : null}
+          </section>
+          <section className="dce-sec">
+            <StyleSectionHead title="Border" name="border" open={open.has('border')} onOpen={() => toggle('border')} canAdd={border.canAdd} />
+            {render(border.shown)}
+          </section>
+        </>
+      )}
+      <section className="dce-sec">
+        <StyleSectionHead title="Corner radius" name="radius" open={open.has('effects')} onOpen={() => toggle('effects')} canAdd={effects.canAdd} />
+        {render(effects.shown)}
+      </section>
+      <DesignEffectsSection work={work} frameId={frameId} layerId={layerId} styles={styles} tokens={tokens} onEdit={styleEdit} resolveAsset={resolveAsset}
+        onMaskLayer={styleEdit ? use => onMaskLayer(frameId, layerId, use) : undefined}
+        onFocusGradient={styleEdit ? kind => onFocusGradient(frameId, layerId, kind) : undefined} />
+      {type.shown.length || type.canAdd ? (
+        <section className="dce-sec">
+          <StyleSectionHead title="Typography" name="typography" open={open.has('type')} onOpen={() => toggle('type')} canAdd={type.canAdd} />
+          {render(type.shown.filter((row) => row.property === 'font-family' || row.property === 'color'))}
+          {pairs(render(typePairs))}
+          {render(type.shown.filter((row) => row.property === 'font-variation-settings' || row.property === 'font-feature-settings'))}
+        </section>
+      ) : null}
+      <DesignSelectionColorsSection colors={colors} tokens={tokens} canMakeToken={onMakeToken !== null} onMakeToken={(value, name) => onMakeToken?.(value, name)} />
+      <DesignOtherStylesSection styles={other} inline={layer.styles} {...(styleEdit ? { onCommit: (patch: Record<string, string | null>) => styleEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: patch }]) } : {})} />
+      <DesignLayerBrandLock frame={frame} layerId={layerId} onEdit={onEdit} />
+    </div>
+  );
+}
+
+const DESIGN_DOWNLOADS: ReadonlyArray<Readonly<{ name: string; hint: string } & (
+  { format: DesignEditorExportFormat; type: string } | { type: 'image/png' | 'image/jpeg'; transparent?: boolean }
+  | { type: 'application/zip' } | { type: 'application/pdf' }
+)>> = [
+  { name: 'design.html', format: 'html-css', type: 'text/html', hint: 'Standalone page' },
+  { name: 'design.svg', format: 'svg', type: 'image/svg+xml', hint: 'Vector image' },
+  { name: 'tokens.css', format: 'css-tokens', type: 'text/css', hint: 'CSS custom properties' },
+  { name: 'DESIGN.md', format: 'design-md', type: 'text/markdown', hint: 'Design notes and tokens' },
+  { name: 'frame.png', type: 'image/png', hint: 'PNG at 2×' },
+  { name: 'frame.jpg', type: 'image/jpeg', hint: 'JPEG at 2×' },
+  { name: 'frame-transparent.png', type: 'image/png', hint: 'PNG without the frame background', transparent: true },
+  { name: 'frame.zip', type: 'application/zip', hint: 'PNG at each available viewport' },
+  { name: 'frame.pdf', type: 'application/pdf', hint: 'PDF from a connected Machine' },
+];
+
+function saveDesignFile(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The download has its own reference to the bytes once it starts; the URL is released after this task.
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function CodeSection({ frameId, modeId, viewportId, nodeId, revision, readCode, downloads, work, rasterMedia, repoTokenModes, renderExports }: {
+  frameId: string; modeId?: string; viewportId?: string; nodeId?: string; revision?: DesignCanvasEditorProps['exportRevision']; readCode: DesignCanvasEditorProps['readCode'];
+  work: DesignWorkV1; rasterMedia?: DesignCanvasEditorProps['rasterMedia'];
+  repoTokenModes?: DesignCanvasEditorProps['repoTokenModes'];
+  renderExports?: DesignRenderExports;
+  /** The frame-level Export / Code surface: offer the Download menu. */
+  downloads?: boolean;
+}) {
+  const [downloadFailed, setDownloadFailed] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
+  const [exportStatus, setExportStatus] = useState<{ key: string; revision: typeof revision; message: string; issues?: readonly string[]; failed?: true }>();
+  const renderKey = JSON.stringify([frameId, viewportId, modeId]);
+  const frame = work.frames[frameId];
+  const target = viewportId && frame ? { frameId, frameRevision: frame.frameRevision, viewportId, modeId } : undefined;
+  const currentStatus = exportStatus?.key === renderKey && exportStatus.revision === revision ? exportStatus : undefined;
+  const run = async (label: string, operation: () => Promise<readonly string[] | void>, success: string) => {
+    setPending(true);
+    setExportStatus({ key: renderKey, revision, message: label });
+    try {
+      const issues = await operation();
+      setExportStatus({ key: renderKey, revision, message: success, ...(issues?.length ? { issues } : {}) });
+    } catch (error) {
+      setExportStatus({ key: renderKey, revision, failed: true,
+        message: error instanceof Error ? error.message : 'The Design action could not be completed.' });
+    } finally {
+      setPending(false);
+    }
+  };
+  const raster = (viewportId: string | undefined, mime: 'image/png' | 'image/jpeg', transparent?: boolean) => {
+    if (!frame) throw new Error('The selected frame is unavailable.');
+    const scene = resolveDesignRenderScene(work, { frameId, viewportId, modeId, frameRevision: frame.frameRevision }, undefined, repoTokenModes);
+    if (!scene.ok) throw new Error('The selected frame is unavailable.');
+    return rasterizeMountedDesignFrame(document, {
+      frame: scene.frame, viewport: scene.viewport, tokens: scene.tokens ?? {}, ...rasterMedia,
+    }, { scale: 2, mime, transparent });
+  };
+  const download = async (file: typeof DESIGN_DOWNLOADS[number]) => {
+    setDownloadFailed(null);
+    try {
+      if ('format' in file) {
+        const code = await readCode(frameId, file.format, modeId, viewportId);
+        saveDesignFile(file.name, new Blob([code], { type: file.type }));
+        return;
+      }
+      if (file.type === 'application/pdf') {
+        if (!target || !renderExports) throw new Error('Choose a connected Machine with managed Chromium to export PDF.');
+        saveDesignFile(file.name, await renderExports.pdf(target));
+        return;
+      }
+      if (file.type === 'application/zip') {
+        const fixed = work.frames[frameId]!.viewportId;
+        const viewports = designViewports(work).filter(viewport => !fixed || viewport.id === fixed);
+        async function* images() {
+          for (const viewport of viewports) {
+            const image = await raster(viewport.id, 'image/png');
+            yield { path: `${viewport.id}.png`, bytes: new Uint8Array(await image.arrayBuffer()) };
+          }
+        }
+        saveDesignFile(file.name, new Blob([Uint8Array.from(await writeZipEntriesV1(images()))], { type: file.type }));
+        return;
+      }
+      saveDesignFile(file.name, await raster(viewportId, file.type, file.transparent));
+    } catch (error) {
+      setDownloadFailed(error instanceof Error && error.message ? `${file.name}: ${error.message}` : `${file.name} could not be prepared.`);
+    }
+  };
+  const [format, setFormat] = useState<DesignEditorExportFormat>('react-tailwind');
+  const [state, setState] = useState<{ key: string; revision: typeof revision; code: string | null; failed: boolean }>(
+    { key: '', revision, code: null, failed: false },
+  );
+  const [copyFailed, setCopyFailed] = useState(false);
+  const key = JSON.stringify([frameId, format, modeId, viewportId, nodeId]);
+  useEffect(() => {
+    let live = true;
+    readCode(frameId, format, modeId, viewportId, nodeId).then(
+      (code) => live && setState({ key, revision, code, failed: false }),
+      () => live && setState({ key, revision, code: null, failed: true }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [frameId, format, modeId, viewportId, nodeId, key, readCode, revision]);
+  const current = state.key === key && state.revision === revision;
+  const code = current ? state.code : null;
+  const copy = async () => {
+    if (code === null) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopyFailed(false);
+    } catch {
+      setCopyFailed(true);
+    }
+  };
+  return (
+    <section className="dce-sec">
+      <div className="dce-row2">
+        <DesignMenu label="Export formats" triggerLabel="Export format" triggerClassName="dce-f dce-fmtpick" menuClassName="dce-fmtmenu"
+          trigger={<><span className="v">{format}</span><DesignIcon name="chevD" size={12} /></>}>
+          {(close) => ([['Frame', DESIGN_CODE_EXPORT_FORMATS], ['Tokens', DESIGN_TOKEN_EXPORT_FORMATS]] as const).map(([group, formats]) => (
+            <div key={group} role="group" aria-label={group}>
+              <div className="h" aria-hidden="true">{group}</div>
+              {formats.map((value) => (
+                <button key={value} type="button" role="menuitemradio" aria-checked={format === value} className={`dce-mi2${format === value ? ' on' : ''}`}
+                  onClick={() => { close(); setCopyFailed(false); setFormat(value); }}>{value}</button>
+              ))}
+            </div>
+          ))}
+        </DesignMenu>
+        <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>Copy</button>
+        {downloads ? (
+          <DesignMenu label="Download files" triggerLabel="Download" triggerClassName="dce-btn secondary sm" menuClassName="dce-dlmenu" align="end"
+            trigger={<><DesignIcon name="drop" size={14} />Download</>}>
+            {(close) => DESIGN_DOWNLOADS.filter(file => file.type !== 'application/pdf' || (target && renderExports)).map((file) => (
+              <button key={file.name} type="button" role="menuitem" className="dce-mi2"
+                onClick={() => { close(); void download(file); }}>
+                <span className="t mono">{file.name}</span>
+                <span className="c">{file.hint}</span>
+              </button>
+            ))}
+          </DesignMenu>
+        ) : null}
+      </div>
+      {downloads && target && renderExports ? <div className="dce-row2" aria-busy={pending}>
+        {renderExports.saveImage ? <button type="button" className="dce-btn secondary sm" disabled={pending}
+          onClick={() => { void run('Saving image…', () => renderExports.saveImage!(target), 'Image saved to Artifacts.'); }}>Save as image</button> : null}
+        {renderExports.sendToSocial ? <button type="button" className="dce-btn secondary sm" disabled={pending}
+          onClick={() => { void run('Preparing Social attachment…', () => renderExports.sendToSocial!(target), 'Image ready in Social.'); }}>Send to Social</button> : null}
+        <button type="button" className="dce-btn secondary sm" disabled={pending}
+          onClick={() => { void run('Checking frame…', () => renderExports.preflight(target), 'Preflight complete.'); }}>Preflight</button>
+      </div> : null}
+      {currentStatus ? <div role={currentStatus.failed ? 'alert' : 'status'}>
+        {currentStatus.issues?.length ? <ul>{currentStatus.issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul> : currentStatus.message}
+      </div> : null}
+      {copyFailed && <p role="status">Clipboard access failed. Select and copy the code below.</p>}
+      {downloadFailed && <p role="alert">{downloadFailed}</p>}
+      {current && state.failed
+        ? <p role="alert">The export could not be generated.</p>
+        : <pre className="dce-code" aria-busy={state.key !== key}>{code ?? ''}</pre>}
+    </section>
+  );
+}
+
+/** A bound value reads as the token's current value; the chip beside it names the token. */
+function resolveToken(value: string | undefined, tokens: Readonly<Record<string, string>>): string | undefined {
+  const token = tokenOf(value);
+  return token ? (tokens[token] ?? value) : value;
+}
+
+function TokenChip({ value, tokens }: { value: string; tokens: Readonly<Record<string, string>> }) {
+  const token = /var\(\s*(--sc-[a-zA-Z0-9_-]+)/u.exec(value)?.[1] ?? null;
+  const paint = token ? tokens[token] : value;
+  return (
+    <span className="dce-tok">
+      {/* A length or shadow token names itself; only a colour draws a swatch. */}
+      {paint && isColor(paint) ? <i style={{ background: paint }} /> : null}
+      <span className="mono" title={value}>{token ? designTokenLabel(token) : designColorLabel(value)}</span>
+    </span>
+  );
+}

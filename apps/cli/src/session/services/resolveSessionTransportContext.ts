@@ -1,8 +1,16 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
+import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
+import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type {
     SessionEncryptionContext,
     SessionStoredContentEncryptionMode,
@@ -42,6 +50,7 @@ export type ResolveSessionTransportContextResult =
       };
 
 async function fetchSessionTransportRecord(params: Readonly<{
+    reason: SessionSnapshotRefreshReason;
     credentials: StoredCredentials;
     sessionId: string;
     resolveAuthorizationHeaders?: (request: Readonly<{
@@ -52,6 +61,7 @@ async function fetchSessionTransportRecord(params: Readonly<{
 }>): Promise<RawSessionRecord | null> {
     params.signal?.throwIfAborted();
     return await fetchSessionById({
+        reason: params.reason,
         token: params.credentials.token,
         sessionId: params.sessionId,
         ...(params.resolveAuthorizationHeaders
@@ -62,15 +72,71 @@ async function fetchSessionTransportRecord(params: Readonly<{
     });
 }
 
+type ScopedSessionTransportSeed = {
+    readonly sessionId: string;
+    readonly token: string;
+    readonly serverHttpBaseUrl: string;
+    readonly rawSession: RawSessionRecord;
+    readonly accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+    consumed: boolean;
+};
+
+const scopedSessionTransportSeedStorage = new AsyncLocalStorage<ScopedSessionTransportSeed>();
+
+/**
+ * Supplies a just-fetched exact Session record (and optional host-admitted
+ * Account encryption currentness) to the single immediate downstream
+ * `resolveSessionTransportContext` call on the same Home and token.
+ * Strictly one-shot and ignored for signed Action requests.
+ */
+export function runWithScopedSessionTransportSeed<T>(
+    seed: Readonly<{
+        sessionId: string;
+        token: string;
+        rawSession: RawSessionRecord;
+        accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+    }>,
+    run: () => T,
+): T {
+    return scopedSessionTransportSeedStorage.run({
+        sessionId: seed.sessionId,
+        token: seed.token,
+        serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+        rawSession: seed.rawSession,
+        ...(seed.accountEncryptionCurrentness
+            ? { accountEncryptionCurrentness: seed.accountEncryptionCurrentness }
+            : {}),
+        consumed: false,
+    }, run);
+}
+
 export async function resolveSessionTransportContext(params: Readonly<{
+    reason: SessionSnapshotRefreshReason;
     credentials: StoredCredentials;
     idOrPrefix: string;
+    actionRequestId?: string;
+    /** The daemon already owns this exact effect target; never search for a substitute. */
+    exact?: true;
+    /** Host-only exact routing fact retained from Action admission, never authored input. */
+    expectedSessionAddress?: ActionSessionAddressV1;
     resolveAuthorizationHeaders?: (request: Readonly<{
         method: 'GET' | 'POST'; path: string; body?: unknown;
     }>) => Readonly<Record<string, string>> | null;
     signal?: AbortSignal;
     /** Snapshot already bound to this exact Home; this owner never probes for one. */
     serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
+    /**
+     * `read`: the caller only opens this Session's content to read it, so it borrows the held,
+     * push-updated Account observation (fresh only when none is held). Callers that seal or
+     * write with the result omit it and keep a fresh witness. Signed Action requests always
+     * keep their own fresh authenticated read.
+     */
+    usage?: 'read';
+    /**
+     * This exact Session's record, read fresh by the same caller operation moments ago (for example a
+     * watch wake's summary read). It replaces the selector's own record read; signed requests ignore it.
+     */
+    session?: RawSessionRecord;
 }>): Promise<ResolveSessionTransportContextResult> {
     const resolutionStartedAt = performance.now();
     let phaseStartedAt = resolutionStartedAt;
@@ -85,47 +151,94 @@ export async function resolveSessionTransportContext(params: Readonly<{
         method: 'GET', path: '/v1/account/encryption/currentness',
     });
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
-        throw new Error('External Action authorization unavailable');
+        throw createExternalActionHeaderRefusalError();
     }
-    const accountEncryptionCurrentnessRead = fetchAccountEncryptionCurrentness({
-        token: params.credentials.token,
-        ...(currentnessAuthorizationHeaders
-            ? { authorizationHeaders: currentnessAuthorizationHeaders }
-            : {}),
-        ...(params.signal ? { signal: params.signal } : {}),
-    }).catch(error => {
+    const scopedSeedCandidate = !params.resolveAuthorizationHeaders
+        ? scopedSessionTransportSeedStorage.getStore()
+        : undefined;
+    const scopedSeed = scopedSeedCandidate
+        && !scopedSeedCandidate.consumed
+        && scopedSeedCandidate.sessionId === params.idOrPrefix
+        && scopedSeedCandidate.token === params.credentials.token
+        && scopedSeedCandidate.serverHttpBaseUrl === resolveServerHttpBaseUrl()
+        ? scopedSeedCandidate
+        : null;
+    if (scopedSeed) {
+        scopedSeed.consumed = true;
+    }
+    const accountEncryptionCurrentnessRead = scopedSeed?.accountEncryptionCurrentness
+        ? Promise.resolve(scopedSeed.accountEncryptionCurrentness).then(currentness => {
+            phase('account_currentness', resolutionStartedAt);
+            return currentness;
+        })
+        : (params.usage === 'read' && !currentnessAuthorizationHeaders
+        ? readAccountEncryptionCurrentnessForRead({
+            credentials: params.credentials, token: params.credentials.token,
+            ...(params.signal ? { signal: params.signal } : {}),
+        })
+        : fetchAccountEncryptionCurrentness({
+            credentials: params.credentials, token: params.credentials.token,
+            ...(currentnessAuthorizationHeaders
+                ? { authorizationHeaders: currentnessAuthorizationHeaders }
+                : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
+        })).catch(error => {
         if (params.signal?.aborted) throw error;
+        // Home's typed refusal of this signed request is its own result; only
+        // the admitted request id is added so the caller can correlate it.
+        if (error instanceof SignedHomeAuthorizationHttpError) {
+            throw params.actionRequestId ? Object.assign(error, { requestId: params.actionRequestId }) : error;
+        }
         // The reader retains the transport cause. Translate it once at this
         // shared adapter so CLI, signed Actions and direct Session operations
         // expose the established control codes before generic normalization.
-        const { kind } = classifyServerEndpointError(error);
-        if (kind === 'auth_failed') {
-            throw Object.assign(new Error('Account encryption currentness authentication failed', { cause: error }), {
-                code: 'not_authenticated',
-            });
-        }
-        if (kind === 'network' || kind === 'timeout' || kind === 'server_error'
+        const { kind, statusCode } = classifyServerEndpointError(error);
+        const authenticationFailed = kind === 'auth_failed';
+        if (authenticationFailed || kind === 'network' || kind === 'timeout' || kind === 'server_error'
             || kind === 'dependency_unavailable' || kind === 'rate_limited') {
-            throw Object.assign(new Error('Account encryption currentness Home is unavailable', { cause: error }), {
-                code: 'server_unreachable',
-            });
+            const code = authenticationFailed ? 'not_authenticated' : 'server_unreachable';
+            const message = authenticationFailed
+                ? 'Account encryption currentness authentication failed'
+                : 'Account encryption currentness Home is unavailable';
+            const refusal = Object.assign(new Error(message, { cause: error }), { code });
+            if (!params.actionRequestId) throw refusal;
+            const phase = 'session_transport.account_currentness';
+            const failure = {
+                ok: false,
+                errorCode: code,
+                error: message,
+                requestId: params.actionRequestId,
+                failureCause: projectActionFailureCauseV1(error, phase),
+            } satisfies ActionExecuteFailure;
+            logger.warnLocalFile('[SessionTransport] Action refused', JSON.stringify({
+                requestId: failure.requestId, code, stage: phase, kind, httpStatus: statusCode,
+            }));
+            throw Object.assign(refusal, failure);
         }
         // Invalid successful responses and domain refusals retain their own
         // evidence; they do not establish Home unreachability or missing keys.
         throw error;
     }).then(currentness => { phase('account_currentness', resolutionStartedAt); return currentness; });
     const lookupStartedAt = performance.now();
-    const sessionLookup = resolveSessionIdOrPrefix({
+    const knownSession = !params.resolveAuthorizationHeaders
+        ? (params.session && params.session.id === params.idOrPrefix
+            ? params.session
+            : scopedSeed?.rawSession ?? null)
+        : null;
+    const sessionLookup = knownSession
+        ? Promise.resolve<ResolveSessionIdResult>({ ok: true, sessionId: knownSession.id, rawSession: knownSession })
+        : resolveSessionIdOrPrefix({
+        reason: params.reason,
         credentials: params.credentials,
         idOrPrefix: params.idOrPrefix,
+        ...(params.exact || params.expectedSessionAddress ? { exact: true as const } : {}),
         ...(params.resolveAuthorizationHeaders
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
             : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
-        accountEncryptionMode: async () => (await accountEncryptionCurrentnessRead).mode,
     }).then(resolved => { phase('session_lookup', lookupStartedAt); return resolved; });
-    // Both reads stay fresh. No transport or encryption material is published
+    // The Session read stays fresh. No transport or encryption material is published
     // until the Account witness and the canonical selector have both settled.
     const [accountEncryptionCurrentness, resolved] = await Promise.all([accountEncryptionCurrentnessRead, sessionLookup]);
     params.signal?.throwIfAborted();
@@ -136,10 +249,17 @@ export async function resolveSessionTransportContext(params: Readonly<{
             ...(resolved.candidates ? { candidates: resolved.candidates } : {}),
         };
     }
+    // A fresh lookup may fall back from a disappeared exact id to another
+    // Session's tag. That reference behavior is retained only when no exact
+    // routing address was admitted. Never publish a different effect target.
+    if (params.expectedSessionAddress && resolved.sessionId !== params.expectedSessionAddress.sessionId) {
+        return { ok: false, code: 'session_not_found', sessionId: params.expectedSessionAddress.sessionId };
+    }
 
     const rawSessionPromise = resolved.rawSession
         ? Promise.resolve(resolved.rawSession)
         : fetchSessionTransportRecord({
+            reason: params.reason,
             credentials: params.credentials,
             sessionId: resolved.sessionId,
             ...(params.resolveAuthorizationHeaders
@@ -190,5 +310,33 @@ export async function resolveSessionTransportContext(params: Readonly<{
         accountEncryptionCurrentness,
         ctx,
         mode,
+    };
+}
+
+/**
+ * Session RPC content material, read from the Session record only if `callSessionRpc` takes the
+ * server path. The same-machine local channel needs no record read. One read serves the caller's
+ * scope (a failed read is retried by the next call, never cached).
+ */
+/** The Session record could not supply RPC content material (nothing was sent to the Session). */
+export class SessionRpcTransportUnavailableError extends Error {
+    constructor(readonly code: Extract<ResolveSessionTransportContextResult, { ok: false }>['code'] | 'session_mismatch') {
+        super('Session RPC transport is unavailable');
+    }
+}
+
+export function deferSessionRpcEncryption(params: Parameters<typeof resolveSessionTransportContext>[0] & Readonly<{
+    unavailable?: (result: Extract<ResolveSessionTransportContextResult, { ok: false }> | null) => Error;
+}>): import('@/session/transport/rpc/sessionRpc').DeferredSessionRpcEncryption {
+    const { unavailable = result => new SessionRpcTransportUnavailableError(result?.code ?? 'session_mismatch'), ...request } = params;
+    let pending: Promise<Readonly<{ mode: 'plain' } | { mode: 'e2ee'; ctx: SessionEncryptionContext }>> | null = null;
+    return {
+        mode: 'deferred',
+        resolveEncryption: () => pending ??= (async () => {
+            const transport = await resolveSessionTransportContext(request);
+            if (!transport.ok) throw unavailable(transport);
+            if (transport.sessionId !== request.idOrPrefix) throw unavailable(null);
+            return transport.mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, ctx: transport.ctx };
+        })().catch((error: unknown) => { pending = null; throw error; }),
     };
 }

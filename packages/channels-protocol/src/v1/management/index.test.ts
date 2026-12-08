@@ -75,9 +75,10 @@ describe('Channels V1 public management barrel', () => {
             connectionRetest: management.ConversationConnectionRetestManagementActionDeclarationV1,
             connectionUpdate: management.ConversationConnectionUpdateManagementActionDeclarationV1,
             connectionDelete: management.ConversationConnectionDeleteManagementActionDeclarationV1,
-            connectionAbandon: management.ConversationConnectionAbandonManagementActionDeclarationV1,
-            streamBaselineAccept: management.ConversationStreamBaselineAcceptManagementActionDeclarationV1,
+            streamNoticeDismiss: management.ConversationStreamNoticeDismissManagementActionDeclarationV1,
             connectionPairingCreate: management.ConversationPairingCreateManagementActionDeclarationV1,
+            connectionPairingRead: { inputSchema: management.ConversationPairingReadInputV1JsonSchema,
+                resultSchema: management.ConversationPairingReadResultV1JsonSchema },
             connectionPairingFinalize: management.ConversationPairingFinalizeManagementActionDeclarationV1,
             connectionPairingCancel: management.ConversationPairingCancelManagementActionDeclarationV1,
             bindingResolve: management.ConversationBindingResolveManagementActionDeclarationV1,
@@ -86,7 +87,7 @@ describe('Channels V1 public management barrel', () => {
             bindingUpdate: management.ConversationBindingUpdateManagementActionDeclarationV1,
             bindingSetEnabled: management.ConversationBindingSetEnabledManagementActionDeclarationV1,
             bindingDelete: management.ConversationBindingDeleteManagementActionDeclarationV1,
-            sessionProjectionBaselineAccept: management.ConversationSessionProjectionBaselineAcceptManagementActionDeclarationV1,
+            sessionProjectionNoticeDismiss: management.ConversationSessionProjectionNoticeDismissManagementActionDeclarationV1,
             ingressRetry: management.ConversationIngressRetryManagementActionDeclarationV1,
             deliveryResolve: management.ConversationDeliveryResolveManagementActionDeclarationV1,
             connectionPollRetry: management.ConversationConnectionPollRetryManagementActionDeclarationV1,
@@ -152,8 +153,10 @@ describe('Channels V1 management currentness witnesses', () => {
 
     it('caps every published Collection row revision witness at the Collection column ceiling', () => {
         const found = boundsByProperty();
+        // Automation triggers and embedded SDK Resources own their revision ranges.
         const revisionProperties = [...found.keys()]
-            .filter((name) => name !== 'triggerRevision' && (name === 'revision' || name.endsWith('Revision')));
+            .filter((name) => name !== 'triggerRevision' && name !== 'resourceRevision'
+                && (name === 'revision' || name.endsWith('Revision')));
         // The published management surface must actually carry these witnesses;
         // an empty sweep would make the assertion below vacuously true.
         expect(revisionProperties).toEqual(expect.arrayContaining([
@@ -169,8 +172,8 @@ describe('Channels V1 management currentness witnesses', () => {
             expect({ [name]: [...(found.get(name) ?? [])] })
                 .toEqual({ [name]: [PLUGIN_COLLECTION_REVISION_MAX] });
         }
-        // The scoped trigger belongs to Automation, not a Channels Collection row.
         expect([...(found.get('triggerRevision') ?? [])]).toEqual([Number.MAX_SAFE_INTEGER]);
+        expect([...(found.get('resourceRevision') ?? [])]).toEqual([Number.MAX_SAFE_INTEGER]);
     });
 
     it('keeps Channels-owned authority epochs on the wider safe-integer bound', () => {
@@ -178,7 +181,6 @@ describe('Channels V1 management currentness witnesses', () => {
         const epochProperties = [...found.keys()].filter((name) => name.endsWith('uthorityEpoch'));
         expect(epochProperties).toEqual(expect.arrayContaining([
             'authorityEpoch',
-            'expectedAuthorityEpoch',
         ]));
         for (const name of epochProperties) {
             expect({ [name]: [...(found.get(name) ?? [])] })

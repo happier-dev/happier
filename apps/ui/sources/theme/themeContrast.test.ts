@@ -32,11 +32,11 @@ import { darkTheme, lightTheme } from '.';
  * their measured ratios and owning lane, not silently allowlisted here. They
  * split into two groups: call-site misuse inside `components/browser/**` and
  * `components/sessions/localServices/**` (owned by lanes A3 and F0), and
- * properties of the global palette — `text.tertiary`, `input.placeholder`,
- * `border.default` and the `#34C759` / `#FF9500` / `#FF3B30` status colours —
+ * properties of the global palette — `input.placeholder` and `border.default` —
  * whose correction repaints the whole product and is a design decision above
  * this change. Adding them here as passing entries would assert a clean bill of
- * health the corridors do not have.
+ * health the corridors do not have. (The light status marker inks were deepened
+ * to clear 3:1 on their own tints; that check lives in its own block below.)
  *
  * Every pairing here is platform-invariant. `accent.indigo`, `accent.purple`,
  * `state.info.foreground`, `border.default` and `border.strong` resolve through
@@ -137,6 +137,17 @@ const CORRIDOR_PAIRINGS: readonly CorridorPairing[] = [
     { foreground: 'text.primary', background: 'background.canvas', minRatio: 4.5, renderedBy: 'the pane ancestor of both surfaces' },
     { foreground: 'text.secondary', background: 'surface.base', minRatio: 4.5, renderedBy: 'browser/frame/styles.ts statusText' },
     { foreground: 'text.secondary', background: 'surface.inset', minRatio: 4.5, renderedBy: 'browser/BrowserStatusBar.tsx' },
+
+    // Informational meta (D8): card kickers, job facts lines, widget subtitles and section counts paint
+    // `text.tertiary` on the page and on its sheets, and they are read, so they take the text floor.
+    { foreground: 'text.tertiary', background: 'background.canvas', minRatio: 4.5, renderedBy: 'capabilities/add/RegistryShelf.tsx facts line' },
+    { foreground: 'text.tertiary', background: 'surface.base', minRatio: 4.5, renderedBy: 'ui/lists/ItemGroup section counts' },
+    // "Needs you" words (D8) take the attention text role; the dot beside them keeps the attention amber.
+    { foreground: 'state.attention.textForeground', background: 'background.canvas', minRatio: 4.5, renderedBy: 'appShell/panes/PaneHeader.tsx attention fact' },
+    { foreground: 'state.attention.textForeground', background: 'surface.base', minRatio: 4.5, renderedBy: 'widgets/glance/WidgetGlanceRow.tsx attention' },
+    { foreground: 'state.active.textForeground', background: 'background.canvas', minRatio: 4.5, renderedBy: 'ui/linkBubble/LinkBubbleEditInput.tsx label' },
+    { foreground: 'state.active.textForeground', background: 'surface.base', minRatio: 4.5, renderedBy: 'workspaces/scm/review/ChangedFilesReviewIndex.tsx count' },
+    { foreground: 'state.active.textForeground', background: 'state.active.background', minRatio: 4.5, renderedBy: 'workflows/editor/WorkflowValuePicker.tsx token label' },
 
     // The canonical filled-button pair. `RoundButton` and `SurfaceStateCard.action`
     // paint this, and it is the pairing the corridor's two hand-rolled indigo CTAs
@@ -278,6 +289,50 @@ describe('browser and local-services corridor contrast', () => {
     });
 });
 
+/**
+ * Informational meta (D8) is read, so `text.tertiary` keeps the 4.5:1 text floor on the page, its
+ * sheets, inset surfaces and the elevated chip fill, in the base themes and every built-in profile. In
+ * the base themes it also holds on floating surfaces (menus, popovers: the machine popover's facts),
+ * the segmented track (a tab's quiet count) and a selected row on the page (a session row's meta).
+ */
+const TERTIARY_BACKGROUNDS = ['background.canvas', 'surface.base', 'surface.inset', 'surface.elevated'] as const;
+const BASE_THEME_TERTIARY_BACKGROUNDS = [...TERTIARY_BACKGROUNDS, 'edge.floatingFill', 'segmentedControl.trackBackground'] as const;
+
+function tertiaryFailures(colors: unknown, label: string, backgrounds: ReadonlyArray<string> = TERTIARY_BACKGROUNDS): string[] {
+    const canvas = readTokenPath(colors, 'background.canvas');
+    const ink = readTokenPath(colors, 'text.tertiary');
+    return backgrounds.flatMap((background) => {
+        const ratio = contrastRatio(ink, readTokenPath(colors, background), canvas);
+        return ratio >= 4.5 ? [] : [`${label}: text.tertiary (${ink}) on ${background} (${readTokenPath(colors, background)}) = ${ratio.toFixed(2)}:1`];
+    });
+}
+
+/** The selection is a translucent ink tint laid over the page, so the meta on it is measured as painted there. */
+function selectedRowTertiaryFailures(colors: unknown, label: string): string[] {
+    const ink = readTokenPath(colors, 'text.tertiary');
+    const row = compositeOver(parseColor(readTokenPath(colors, 'surface.selected')), parseColor(readTokenPath(colors, 'surface.base')));
+    const ratio = contrastRatio(ink, `rgba(${row.red}, ${row.green}, ${row.blue}, 1)`, readTokenPath(colors, 'background.canvas'));
+    return ratio >= 4.5 ? [] : [`${label}: text.tertiary (${ink}) on surface.selected over surface.base = ${ratio.toFixed(2)}:1`];
+}
+
+describe('tertiary meta contrast', () => {
+    it('keeps text.tertiary readable on the page, its sheets, floating surfaces, the segmented track and a selected row', () => {
+        expect((['light', 'dark'] as const).flatMap((name) => {
+            const colors = (name === 'light' ? lightTheme : darkTheme).colors;
+            return [...tertiaryFailures(colors, name, BASE_THEME_TERTIARY_BACKGROUNDS), ...selectedRowTertiaryFailures(colors, name)];
+        })).toEqual([]);
+    });
+
+    // Built-in profiles author their own ink, and most of their floating and selection fills do not yet reach
+    // the floor (measured in UISYS-PALETTE-CONTRAST-1206); they keep the page-and-sheets floor here.
+    for (const definition of BUILT_IN_THEME_PROFILES) {
+        it(`keeps text.tertiary readable on every surface in ${definition.presetId}`, () => {
+            expect((['light', 'dark'] as const).flatMap((mode) =>
+                tertiaryFailures(resolveThemeProfile({ mode, profile: definition.profile }).colors, `${definition.presetId}/${mode}`))).toEqual([]);
+        });
+    }
+});
+
 describe('default tinted status text contrast', () => {
     for (const [name, theme] of [['light', lightTheme], ['dark', darkTheme]] as const) {
         it(`keeps small status labels readable in ${name} without darkening their markers`, () => {
@@ -301,6 +356,44 @@ describe('default tinted status text contrast', () => {
             expect(failures).toEqual([]);
         });
     }
+});
+
+/**
+ * The pairings the Themes editor checks for the Default palette (`themeProfileTokens.ts` contrastPairs):
+ * link and destructive copy are read on the page, its sheets, cards, popovers and control fills (4.5:1),
+ * and each state marker ink (a dot, icon or border) is a non-text indicator (3:1, WCAG 1.4.11) on its
+ * own tint over the page, a sheet and a control fill, and bare on a control fill (menus, chips).
+ */
+const READ_INK_TOKENS = ['text.link', 'text.destructive'] as const;
+const READ_INK_BACKGROUNDS = ['background.canvas', 'surface.base', 'surface.elevated', 'edge.cardFill', 'edge.floatingFill'] as const;
+const MARKER_BACKDROPS = ['background.canvas', 'surface.base', 'surface.elevated'] as const;
+const STATE_MARKER_VARIANTS = ['success', 'warning', 'danger', 'info', 'neutral', 'active'] as const;
+
+function defaultPaletteRoleFailures(colors: unknown, label: string): string[] {
+    const canvas = readTokenPath(colors, 'background.canvas');
+    const read = READ_INK_TOKENS.flatMap((token) => READ_INK_BACKGROUNDS.flatMap((background) => {
+        const ratio = contrastRatio(readTokenPath(colors, token), readTokenPath(colors, background), canvas);
+        return ratio >= 4.5 ? [] : [`${label}: ${token} on ${background} = ${ratio.toFixed(2)}:1 (needs 4.5:1)`];
+    }));
+    const markers = STATE_MARKER_VARIANTS.flatMap((variant) => {
+        const ink = readTokenPath(colors, `state.${variant}.foreground`);
+        const onTint = MARKER_BACKDROPS.flatMap((backdrop) => {
+            const ratio = contrastRatio(ink, readTokenPath(colors, `state.${variant}.background`), readTokenPath(colors, backdrop));
+            return ratio >= 3 ? [] : [`${label}: state.${variant}.foreground on its tint over ${backdrop} = ${ratio.toFixed(2)}:1 (needs 3:1)`];
+        });
+        const bare = contrastRatio(ink, readTokenPath(colors, 'surface.elevated'), canvas);
+        return bare >= 3 ? onTint : [...onTint, `${label}: state.${variant}.foreground on surface.elevated = ${bare.toFixed(2)}:1 (needs 3:1)`];
+    });
+    return [...read, ...markers];
+}
+
+describe('default palette link, destructive and state marker contrast', () => {
+    it('keeps link and destructive copy readable and every state marker visible on its tint in both base themes', () => {
+        expect([
+            ...defaultPaletteRoleFailures(lightTheme.colors, 'light'),
+            ...defaultPaletteRoleFailures(darkTheme.colors, 'dark'),
+        ]).toEqual([]);
+    });
 });
 
 describe('default secondary text contrast on raised surfaces', () => {
@@ -332,11 +425,20 @@ describe('default secondary text contrast on raised surfaces', () => {
     }
 });
 
-describe('default switch on-state contrast', () => {
-    for (const [name, theme] of [['light', lightTheme], ['dark', darkTheme]] as const) {
-        it(`keeps the thumb distinct from the active track in ${name}`, () => {
-            const ratio = contrastRatio(theme.colors.switch.thumb.active, theme.colors.switch.track.active, theme.colors.surface.base);
-            expect(ratio).toBeGreaterThanOrEqual(3);
+// Owner decision 2026-12-03: on-state is primary ink; its thumb/centre is surface.base.
+describe('control on-state ink and contrast', () => {
+    const themes = [
+        ['light', lightTheme], ['dark', darkTheme],
+        ...BUILT_IN_THEME_PROFILES.flatMap(definition => (['light', 'dark'] as const).map(mode =>
+            [`${definition.presetId}/${mode}`, resolveThemeProfile({ mode, profile: definition.profile })] as const)),
+    ] as const;
+    for (const [name, theme] of themes) {
+        it(`keeps the on-state in primary ink and its inverse visible in ${name}`, () => {
+            expect(theme.colors.switch.track.active).toBe(theme.colors.text.primary);
+            expect(theme.colors.switch.thumb.active).toBe(theme.colors.surface.base);
+            expect(theme.colors.radio.active).toBe(theme.colors.text.primary);
+            expect(theme.colors.radio.dot).toBe(theme.colors.surface.base);
+            expect(contrastRatio(theme.colors.switch.thumb.active, theme.colors.switch.track.active, theme.colors.surface.base)).toBeGreaterThanOrEqual(3);
         });
     }
 });
@@ -408,38 +510,30 @@ describe('switch off track', () => {
     });
 });
 
-/**
- * The selected radio dot (the question card's options, the composer's pickers). Every consumer draws
- * the dot inside an unfilled ring, on whatever surface the row stands on, so the dot is a non-text
- * indicator against that surface (WCAG 1.4.11, 3:1). The old dark dot was a background-like ink
- * (1.03:1 on `surface.inset`), which drew every selected radio as a hollow ring.
- */
-// The resting surfaces a radio row stands on: the page, a sheet, the selected question option's
-// inset fill, and the composer's picker popover. No radio row paints `surface.selected`.
+/** Selected rings are ink on the row; their inverse centre is measured against the filled ring. */
 const RADIO_DOT_BACKGROUNDS = ['background.canvas', 'surface.base', 'surface.inset', 'surface.elevated'] as const;
 
 function radioDotFailures(colors: unknown, label: string): string[] {
     const canvas = readTokenPath(colors, 'background.canvas');
-    const dot = readTokenPath(colors, 'radio.dot');
-    return RADIO_DOT_BACKGROUNDS.flatMap((background) => {
-        const ratio = contrastRatio(dot, readTokenPath(colors, background), canvas);
-        return ratio >= 3 ? [] : [`${label}: radio.dot (${dot}) on ${background} = ${ratio.toFixed(2)}:1`];
-    });
+    const active = readTokenPath(colors, 'radio.active');
+    const centreRatio = contrastRatio(readTokenPath(colors, 'radio.dot'), active, canvas);
+    return [
+        ...(centreRatio >= 3 ? [] : [`${label}: radio centre on active ring = ${centreRatio.toFixed(2)}:1`]),
+        ...RADIO_DOT_BACKGROUNDS.flatMap(background => {
+            const ratio = contrastRatio(active, readTokenPath(colors, background), canvas);
+            return ratio >= 3 ? [] : [`${label}: radio.active on ${background} = ${ratio.toFixed(2)}:1`];
+        }),
+    ];
 }
 
-describe('selected radio dot contrast', () => {
-    it('keeps the selected dot visible on every surface in both base themes and every built-in profile', () => {
+describe('selected radio contrast', () => {
+    it('keeps the selected ring and its centre visible in both base themes and every built-in profile', () => {
         const failures = [
             ...radioDotFailures(lightTheme.colors, 'light'),
             ...radioDotFailures(darkTheme.colors, 'dark'),
-            ...BUILT_IN_THEME_PROFILES.flatMap((definition) => (
-                (['light', 'dark'] as const).flatMap((mode) => radioDotFailures(
-                    resolveThemeProfile({ mode, profile: definition.profile }).colors,
-                    `${definition.presetId}/${mode}`,
-                ))
-            )),
+            ...BUILT_IN_THEME_PROFILES.flatMap(definition => (['light', 'dark'] as const).flatMap(mode =>
+                radioDotFailures(resolveThemeProfile({ mode, profile: definition.profile }).colors, `${definition.presetId}/${mode}`))),
         ];
-
         expect(failures).toEqual([]);
     });
 });

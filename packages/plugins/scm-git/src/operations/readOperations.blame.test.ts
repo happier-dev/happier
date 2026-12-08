@@ -100,4 +100,17 @@ describe('Git working-tree blame', () => {
         }, () => reads.gitBlameFile({ context: context(), request: { cwd: root, path: 'file', expectedHash: hash } }));
         expect(raced).toMatchObject({ success: false, errorCode: 'stale_file' });
     });
+    it('spawns only git blame on the tracked-file happy path without a pre-flight ls-files spawn', async () => {
+        await writeFile(join(root, 'file'), 'one\ntwo\n');
+        await commit('Alice', 'initial');
+        const services = createRealGitScmBackendRuntimeServices();
+        const spawned: string[][] = [];
+        const result = await runWithGitScmCommandRunner(input => {
+            spawned.push([...input.args]);
+            return 'stdoutConsumer' in input ? services.runCommandStreaming!(input) : services.runCommand(input);
+        }, () => reads.gitBlameFile({ context: context(), request: { cwd: root, path: 'file' } }));
+        expect(result.success).toBe(true);
+        expect(spawned).toHaveLength(1);
+        expect(spawned[0]?.[0]).toBe('blame');
+    });
 });

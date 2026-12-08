@@ -4,6 +4,7 @@ import { createProcessesAnswer, processRow } from './testkit/processesAnswerFixt
 import {
   buildMachineProcessesView,
   isProcessRowEmphasized,
+  listMachineProcessesKinds,
   mergeStableProcessOrder,
   selectMachineProcessesTotals,
   type ProcessesItem,
@@ -16,6 +17,34 @@ const byKey = (items: readonly ProcessesItem[], key: string) =>
   items.find((item) => item.key === key);
 
 describe('buildMachineProcessesView', () => {
+  it('keeps unknown CPU in app and search aggregates, while measured zero stays zero', () => {
+    const answer = createProcessesAnswer({ owners: [], leftBehind: [], notHappier: [{ appGroup: 'Editor', members: [
+      { name: 'Editor', appGroup: 'Editor', pid: 900, ref: 'editor', memoryBytes: 640 },
+    ] }] });
+    const input = { answer, scope: 'all' as const, sort: { key: 'memory' as const, direction: 'descending' as const } };
+    const unknown = buildMachineProcessesView({ ...input, query: 'Editor' });
+    expect(byKey(unknown.items, 'a:Editor')).toMatchObject({ cpuPercent: null });
+    expect(unknown.match?.cpuPercent).toBeNull();
+    answer.notHappier![0]!.members[0]!.cpuPercent = 0;
+    const measured = buildMachineProcessesView({ ...input, query: 'Editor' });
+    expect(byKey(measured.items, 'a:Editor')).toMatchObject({ cpuPercent: 0 });
+    expect(measured.match?.cpuPercent).toBe(0);
+  });
+
+  it('keeps unknown CPU in a left-behind search total', () => {
+    const answer = createProcessesAnswer({ owners: [] });
+    delete answer.leftBehind[0]!.cpuPercent;
+    const view = buildMachineProcessesView({ answer, scope: 'happier', sort: { key: 'memory', direction: 'descending' }, query: 'next' });
+    expect(view.match?.cpuPercent).toBeNull();
+  });
+
+  it('does not fold unknown CPU rows into an idle group', () => {
+    const answer = createProcessesAnswer();
+    for (const row of answer.owners[0]!.members) row.cpuPercent = undefined;
+    const view = buildMachineProcessesView({ answer, scope: 'happier', sort: { key: 'cpu', direction: 'descending' } });
+    expect(view.items.some((item) => item.kind === 'fold' && item.parentKey === 'o:session:refactor')).toBe(false);
+  });
+
   it('shows browser group figures while retaining helper refs and unchanged owner totals', () => {
     const browser = processRow('browser', 'driver', { role: 'browser', browserEngine: 'chromium', browserHelper: false,
       driverLabel: 'node playwright test', memoryBytes: 10, cpuPercent: 1,
@@ -284,6 +313,24 @@ describe('the Left behind filter (widgets\u2019 Clean up)', () => {
   });
 });
 
+describe('the Kind select', () => {
+  const sort = { key: 'memory', direction: 'descending' } as const;
+  it('offers the owner kinds the answer holds, in the owner union order', () => {
+    expect(listMachineProcessesKinds(createProcessesAnswer())).toEqual(['session', 'service', 'happier']);
+  });
+  it('keeps only owners of the chosen kind, and the Left behind rows they left', () => {
+    const answer = createProcessesAnswer();
+    const services = buildMachineProcessesView({ answer, scope: 'happier', sort, kind: 'service' });
+    const owners = services.items.filter((item) => item.kind === 'owner');
+    expect(owners.length).toBeGreaterThan(0);
+    expect(owners.every((item) => item.kind === 'owner' && item.owner.owner.kind === 'service')).toBe(true);
+    expect(services.items.some((item) => item.kind === 'leftBehind')).toBe(false);
+    expect(services.leftBehind.count).toBe(0);
+    const sessions = buildMachineProcessesView({ answer, scope: 'happier', sort, kind: 'session' });
+    expect(sessions.leftBehind).toEqual(buildMachineProcessesView({ answer, scope: 'happier', sort }).leftBehind);
+  });
+});
+
 describe('totals, labels, emphasis and stable order', () => {
   it('splits the machine into Happier and everything else from the same answer and vitals', () => {
     const totals = selectMachineProcessesTotals(createProcessesAnswer(), {
@@ -318,7 +365,7 @@ describe('totals, labels, emphasis and stable order', () => {
   });
 
   it('takes emphasis at one full core or when left behind', () => {
-    const capacity = resolveMachineCpuCapacityCores({ logicalCores: 18, effectiveCores: 1.26, memoryTotalBytes: 100, bootedAt: 0 });
+    const capacity = resolveMachineCpuCapacityCores({ logicalCores: 18, effectiveCores: 1.26 });
     expect(isProcessRowEmphasized({ cpuPercent: 77.5, level: 'proven' }, capacity)).toBe(false);
     expect(isProcessRowEmphasized({ cpuPercent: 80, level: 'proven' }, capacity)).toBe(true);
     expect(isProcessRowEmphasized({ cpuPercent: 100, level: 'proven' }, 0.5)).toBe(false);

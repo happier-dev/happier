@@ -13,12 +13,14 @@ import type { ModelOption, PreflightModelList } from '@/sync/domains/models/mode
 import { settingsParse } from '@/sync/domains/settings/settings';
 import {
     buildBackendTargetKeyV2,
-    DEFAULT_PROVIDER_SETTINGS_V1,
-    serializeModelVisibilityRefV1,
     type BackendTargetRefV2,
-} from '@happier-dev/protocol';
-import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteModelSelections';
-import { createProviderErrorV1 } from '@happier-dev/protocol';
+} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import {
+    DEFAULT_PROVIDER_SETTINGS_V1} from '@happier-dev/protocol/providers/settings/v1';
+import {
+    serializeModelVisibilityRefV1} from '@happier-dev/protocol/providers/selection/v1';
+import { FavoriteModelSelectionV1Schema, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderSettingsHarness, createProviderSettingsAccountHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -85,7 +87,7 @@ async function prepareFavoriteMachine() {
             } },
         } }));
     const { loadDaemonMergedProjectionInputs } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-    const load = () => loadDaemonMergedProjectionInputs({ machineId: 'machine-1', serverId });
+    const load = () => loadDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'machine-1', serverId });
     return { serverId, load };
 }
 
@@ -115,7 +117,7 @@ function createBuiltInEntry(agentId: AgentId, title: string): ResolvedBackendCat
     return {
         agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId }),
         backendTarget,
-        backendTargetKey: `agent:${agentId}`,
+        backendTargetKey: buildBackendTargetKeyV2(backendTarget),
         kind: 'builtInAgent',
         backendId: agentId,
         agentId: agentId,
@@ -160,6 +162,7 @@ const preflightModelsByTargetKey: Record<string, {
     modelOptions: ModelOption[];
     preflightModels: PreflightModelList | null;
     probePhase?: 'idle' | 'loading' | 'refreshing';
+    retainedModelName?: (id: string) => string | null;
 }> = {};
 const providerGroupsByTargetKey: Record<string, any[]> = {};
 const providerFailuresByTargetKey: Record<string, any[]> = {};
@@ -171,33 +174,46 @@ const providerProjectionInputs: Array<Readonly<{
     agentTargetKey: string;
 }>> = [];
 
+const EMPTY_PROVIDER_FAILURES: any[] = [];
+const EMPTY_PROVIDER_GROUPS: any[] = [];
+const stableProviderRefreshByTargetKey = new Map<string, ReturnType<typeof vi.fn>>();
+function getStableProviderRefresh(targetKey: string) {
+    let fn = stableProviderRefreshByTargetKey.get(targetKey);
+    if (!fn) {
+        fn = vi.fn();
+        stableProviderRefreshByTargetKey.set(targetKey, fn);
+    }
+    return fn;
+}
+
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => providersFeatureEnabled }));
 vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
     useProviderModelProjection: (input: { enabled: boolean; agentTargetKey: string }) => {
         providerProjectionInputs.push(input);
         return {
             data: input.enabled || retainStaleProviderProjectionDataWhenDisabled
-                ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? [] }
+                ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_GROUPS }
                 : null,
             error: providerErrorsByTargetKey[input.agentTargetKey] ?? null,
-            refreshFailures: input.enabled ? (providerFailuresByTargetKey[input.agentTargetKey] ?? []) : [],
+            refreshFailures: input.enabled ? (providerFailuresByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_FAILURES) : EMPTY_PROVIDER_FAILURES,
             loading: false,
             status: input.enabled ? 'success' : 'disabled',
-            refresh: vi.fn(),
+            refresh: getStableProviderRefresh(input.agentTargetKey),
         };
     },
 }));
 
 vi.mock('@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState', () => ({
     useNewSessionPreflightModelsState: ({ backendTarget }: { backendTarget: BackendTargetRefV2 }) => {
-        const targetKey = `agent:${backendTarget.backendId}`;
+        const targetKey = buildBackendTargetKeyV2(backendTarget);
         return {
             modelOptions: preflightModelsByTargetKey[targetKey]?.modelOptions ?? [],
             preflightModels: preflightModelsByTargetKey[targetKey]?.preflightModels ?? {
                 availableModels: [],
                 supportsFreeform: false,
             },
-            probe: { phase: preflightModelsByTargetKey[targetKey]?.probePhase ?? 'idle' },
+            probe: { phase: preflightModelsByTargetKey[targetKey]?.probePhase ?? 'idle',
+                retainedModelName: preflightModelsByTargetKey[targetKey]?.retainedModelName },
         };
     },
 }));
@@ -228,13 +244,13 @@ describe('NewSessionFavoriteModelsDetail', () => {
     it('renders all available favorite models in one shared favorites group', async () => {
         const refreshSharedCatalogs = vi.fn();
         agentCoreById.claude = { dynamicProbe: 'static-only' };
-        preflightModelsByTargetKey['agent:claude'] = {
+        preflightModelsByTargetKey['agent:happier.agent.claude/claude'] = {
             modelOptions: [
                 { value: 'claude-opus-4-6', label: 'Opus 4.6', description: 'Claude model.' },
             ],
             preflightModels: null,
         };
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [],
             preflightModels: {
                 availableModels: [{ id: 'gpt-5.5', name: 'GPT 5.5', description: 'Codex model.' }],
@@ -245,13 +261,13 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[
-                favoriteModel('agent:claude', 'claude-opus-4-6', {
+                favoriteModel('agent:happier.agent.claude/claude', 'claude-opus-4-6', {
                     catalogAgentId: 'claude',
                     builtInAgentId: 'claude',
                     backendLabel: 'Claude',
                     modelLabel: 'Opus 4.6',
                 }),
-                favoriteModel('agent:codex', 'gpt-5.5', {
+                favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
                     catalogAgentId: 'codex',
                     builtInAgentId: 'codex',
                     backendLabel: 'Codex',
@@ -262,7 +278,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 createBuiltInEntry('claude', 'Claude'),
                 createBuiltInEntry('codex', 'Codex'),
             ]}
-            selectedBackendTargetKey="agent:claude"
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
             selectedModelId="claude-opus-4-6"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -309,17 +325,66 @@ describe('NewSessionFavoriteModelsDetail', () => {
         ]);
     });
 
+    // The pane names a favourite the way the Agent pane does: its saved Thinking after its name (PICKER-ACCEPT-1120).
+    it('titles each favourite with its saved Thinking, as the Agent pane does', async () => {
+        agentCoreById.claude = { dynamicProbe: 'static-only' };
+        preflightModelsByTargetKey['agent:happier.agent.claude/claude'] = {
+            modelOptions: [
+                { value: 'claude-opus-4-6', label: 'Opus 4.6', description: 'Claude model.' },
+                { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6', description: 'Claude model.' },
+            ],
+            preflightModels: null,
+        };
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+        await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={[
+                favoriteModel('agent:happier.agent.claude/claude', 'claude-opus-4-6', { catalogAgentId: 'claude', builtInAgentId: 'claude',
+                    backendLabel: 'Claude', modelLabel: 'Opus 4.6', reasoningEffort: 'high' }),
+                favoriteModel('agent:happier.agent.claude/claude', 'claude-sonnet-4-6', { catalogAgentId: 'claude', builtInAgentId: 'claude',
+                    backendLabel: 'Claude', modelLabel: 'Sonnet 4.6' }),
+            ]}
+            resolvedBackendEntries={[createBuiltInEntry('claude', 'Claude')]}
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
+            selectedModelId="claude-sonnet-4-6"
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            cwd="/repo"
+            settings={settings}
+            refreshProbe={{ phase: 'idle', onRefresh: vi.fn() }}
+            onSelectFavoriteModel={vi.fn()}
+            onToggleFavoriteModel={vi.fn()}
+            onRemoveFavoriteModelSelection={vi.fn()}
+        />);
+        expect(optionPickerOverlayProps.at(-1)?.options.map((option) => ({
+            label: option.label,
+            labelSuffix: option.labelSuffix,
+        }))).toEqual([
+            { label: 'Opus 4.6', labelSuffix: 'High' },
+            { label: 'Sonnet 4.6', labelSuffix: undefined },
+        ]);
+    });
+
     it('surfaces projection-wide Provider errors alongside per-connection failures', async () => {
-        providerErrorsByTargetKey['agent:codex'] = createProviderErrorV1('provider_machine_unavailable', {
+        providerErrorsByTargetKey['agent:happier.agent.codex/codex'] = createProviderErrorV1('provider_machine_unavailable', {
             machineId: 'machine-1',
         });
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
         await renderScreen(<NewSessionFavoriteModelsDetail
-            favoriteModelSelections={[favoriteModel('agent:codex', 'gpt-5.5', {
+            favoriteModelSelections={[FavoriteModelSelectionV1Schema.parse({
+                selection: {
+                    v: 1,
+                    updatedAt: 1,
+                    ref: {
+                        agentTargetKey: 'agent:happier.agent.codex/codex',
+                        providerConnectionId: 'pc_secret',
+                        modelId: 'gpt-5.5',
+                    },
+                },
                 catalogAgentId: 'codex', builtInAgentId: 'codex', backendLabel: 'Codex', modelLabel: 'GPT 5.5',
             })]}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="gpt-5.5"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -336,7 +401,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
     });
 
     it('surfaces every Provider projection failure for favorite backends', async () => {
-        providerFailuresByTargetKey['agent:codex'] = [
+        providerFailuresByTargetKey['agent:happier.agent.codex/codex'] = [
             {
                 connectionId: 'pc_secret',
                 error: createProviderErrorV1('provider_secret_missing', {
@@ -352,11 +417,20 @@ describe('NewSessionFavoriteModelsDetail', () => {
         ];
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
         await renderScreen(<NewSessionFavoriteModelsDetail
-            favoriteModelSelections={[favoriteModel('agent:codex', 'gpt-5.5', {
+            favoriteModelSelections={[FavoriteModelSelectionV1Schema.parse({
+                selection: {
+                    v: 1,
+                    updatedAt: 1,
+                    ref: {
+                        agentTargetKey: 'agent:happier.agent.codex/codex',
+                        providerConnectionId: 'pc_secret',
+                        modelId: 'gpt-5.5',
+                    },
+                },
                 catalogAgentId: 'codex', builtInAgentId: 'codex', backendLabel: 'Codex', modelLabel: 'GPT 5.5',
             })]}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="gpt-5.5"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -374,14 +448,14 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
     it('keeps the real favorite picker root scope stable across non-structural parent rerenders', async () => {
         renderActualOptionPickerOverlay = true;
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [],
             preflightModels: {
                 availableModels: [{ id: 'gpt-5.5', name: 'GPT 5.5' }],
                 supportsFreeform: false,
             },
         };
-        const favorite = favoriteModel('agent:codex', 'gpt-5.5', {
+        const favorite = favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
             catalogAgentId: 'codex',
             builtInAgentId: 'codex',
             backendLabel: 'Codex',
@@ -397,7 +471,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             <NewSessionFavoriteModelsDetail
                 favoriteModelSelections={favoriteModelSelections}
                 resolvedBackendEntries={resolvedBackendEntries}
-                selectedBackendTargetKey="agent:codex"
+                selectedBackendTargetKey="agent:happier.agent.codex/codex"
                 selectedModelId="gpt-5.5"
                 selectedMachineId="machine-1"
                 capabilityServerId="server-1"
@@ -417,7 +491,11 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect(screen.findByType(SelectionList).props.rootStep).toBe(rootStepBefore);
     });
 
-    it('keeps an eligible Provider favorite selectable by its exact connection-bound ref', async () => {
+    it.each([
+        [undefined, {}],
+        ['high', { reasoning_effort: 'high' }],
+        ['unsupported', {}],
+    ] as const)('selects an exact Provider favorite with saved effort %s when supported', async (reasoningEffort, expectedOverrides) => {
         const machine = await prepareFavoriteMachine();
         await machine.load();
         const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' });
@@ -427,6 +505,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 ref: { agentTargetKey, providerConnectionId: 'pc_work', modelId: 'shared-model' },
             },
             modelLabel: 'Provider shared model', backendLabel: 'Codex', catalogAgentId: 'codex', builtInAgentId: 'codex',
+            reasoningEffort,
         });
         providerGroupsByTargetKey[agentTargetKey] = [{
             connectionId: providerFavorite.selection.ref.providerConnectionId,
@@ -435,7 +514,10 @@ describe('NewSessionFavoriteModelsDetail', () => {
             suppressedConnectedServiceIds: [], modelLoadAction: 'descriptor_absent',
             rows: [{
                 ref: providerFavorite.selection.ref,
-                descriptor: { id: 'shared-model', name: 'Provider shared model', description: 'From Work' },
+                descriptor: { id: 'shared-model', name: 'Provider shared model', description: 'From Work', modelOptions: [{
+                    id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'low',
+                    options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+                }] },
                 sources: { manual: false, static: true, probe: false }, confidence: 'verified_static',
                 compatibility: { result: { status: 'verified' }, compatibilityFingerprint: 'compatibility:v1:work', confirmed: true },
                 endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
@@ -468,7 +550,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect(onSelectFavoriteModel).toHaveBeenCalledWith(
             codexEntry,
             expect.objectContaining({ ref: providerFavorite.selection.ref }),
-            {},
+            expectedOverrides,
         );
     });
 
@@ -549,8 +631,8 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 builtInAgentId: 'codex',
             })
         ));
-        providerGroupsByTargetKey[agentTargetKey] = favorites.map((favorite, index) => ({
-            connectionId: favorite.selection.ref.providerConnectionId,
+        providerGroupsByTargetKey[agentTargetKey] = getV1FavoriteModelRefs(favorites).map((ref, index) => ({
+            connectionId: ref.providerConnectionId,
             providerName: `Gateway ${index === 0 ? 'A' : 'B'}`,
             connectionName: 'Work',
             connectionRole: 'named',
@@ -562,7 +644,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             suppressedConnectedServiceIds: [],
             modelLoadAction: 'descriptor_absent',
             rows: [{
-                ref: favorite.selection.ref,
+                ref,
                 descriptor: { id: 'shared-model', name: 'Shared model' },
                 sources: { manual: false, static: true, probe: false },
                 confidence: 'verified_static',
@@ -605,7 +687,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                     v: 1,
                     updatedAt: 1,
                     ref: {
-                        agentTargetKey: 'agent:codex',
+                        agentTargetKey: 'agent:happier.agent.codex/codex',
                         providerConnectionId: `pc_deleted_${index}`,
                         modelId: 'shared-model',
                     },
@@ -627,7 +709,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={favorites}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="default"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -658,15 +740,15 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
     it('applies hidden native model policy when Providers are enabled', async () => {
         providersFeatureEnabled = true;
-        const favorite = favoriteModel('agent:codex', 'hidden-native', {
+        const favorite = favoriteModel('agent:happier.agent.codex/codex', 'hidden-native', {
             modelLabel: 'Hidden native', backendLabel: 'Codex', catalogAgentId: 'codex', builtInAgentId: 'codex',
         });
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [{ value: 'hidden-native', label: 'Hidden native', description: '' }],
             preflightModels: { availableModels: [{ id: 'hidden-native', name: 'Hidden native' }], supportsFreeform: false },
         };
         const visibilityKey = serializeModelVisibilityRefV1({
-            scope: 'agent', agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'hidden-native',
+            scope: 'agent', agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'hidden-native',
         });
         const scope = await account.restore({
             machines: [],
@@ -683,7 +765,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[favorite]}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="default"
             selectedMachineId="machine-1"
             capabilityServerId={scope.serverId}
@@ -695,7 +777,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         />);
 
         const picker = optionPickerOverlayProps.at(-1);
-        const value = favoriteOptionValue('agent:codex', 'hidden-native');
+        const value = favoriteOptionValue('agent:happier.agent.codex/codex', 'hidden-native');
         expect(picker?.options).toEqual(expect.arrayContaining([expect.objectContaining({ value })]));
         picker?.onSelect?.(value);
         expect(onSelectFavoriteModel).not.toHaveBeenCalled();
@@ -704,7 +786,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
     it('keeps native favorites available and disables Provider projection when Providers are unavailable', async () => {
         providersFeatureEnabled = false;
         retainStaleProviderProjectionDataWhenDisabled = true;
-        const favorite = favoriteModel('agent:codex', 'hidden-native', {
+        const favorite = favoriteModel('agent:happier.agent.codex/codex', 'hidden-native', {
             modelLabel: 'Hidden native', backendLabel: 'Codex', catalogAgentId: 'codex', builtInAgentId: 'codex',
         });
         const providerFavorite = FavoriteModelSelectionV1Schema.parse({
@@ -712,7 +794,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 v: 1,
                 updatedAt: 1,
                 ref: {
-                    agentTargetKey: 'agent:codex',
+                    agentTargetKey: 'agent:happier.agent.codex/codex',
                     providerConnectionId: 'pc_stale',
                     modelId: 'stale-provider-model',
                 },
@@ -722,7 +804,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             catalogAgentId: 'codex',
             builtInAgentId: 'codex',
         });
-        providerGroupsByTargetKey['agent:codex'] = [{
+        providerGroupsByTargetKey['agent:happier.agent.codex/codex'] = [{
             connectionId: providerFavorite.selection.ref.providerConnectionId,
             providerName: 'Gateway',
             connectionName: 'Stale cache',
@@ -750,12 +832,12 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 visibility: 'visible',
             }],
         }];
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [{ value: 'hidden-native', label: 'Hidden native', description: '' }],
             preflightModels: { availableModels: [{ id: 'hidden-native', name: 'Hidden native' }], supportsFreeform: false },
         };
         const visibilityKey = serializeModelVisibilityRefV1({
-            scope: 'agent', agentTargetKey: 'agent:codex', providerConnectionId: null, modelId: 'hidden-native',
+            scope: 'agent', agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'hidden-native',
         });
         const hiddenSettings = settingsParse({
             providerSettingsV1: {
@@ -769,7 +851,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[favorite, providerFavorite]}
             resolvedBackendEntries={[createBuiltInEntry('codex', 'Codex')]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="default"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -782,24 +864,24 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         expect(providerProjectionInputs.length).toBeGreaterThan(0);
         expect(providerProjectionInputs.every((input) => (
-            input.enabled === false && input.agentTargetKey === 'agent:codex'
+            input.enabled === false && input.agentTargetKey === 'agent:happier.agent.codex/codex'
         ))).toBe(true);
         const picker = optionPickerOverlayProps.at(-1);
-        const value = favoriteOptionValue('agent:codex', 'hidden-native');
+        const value = favoriteOptionValue('agent:happier.agent.codex/codex', 'hidden-native');
         picker?.onSelect?.(value);
         expect(onSelectFavoriteModel).toHaveBeenCalledWith(
-            expect.objectContaining({ backendTargetKey: 'agent:codex' }),
-            expectedNativeSelection('agent:codex', 'hidden-native'),
+            expect.objectContaining({ backendTargetKey: 'agent:happier.agent.codex/codex' }),
+            expectedNativeSelection('agent:happier.agent.codex/codex', 'hidden-native'),
             {},
         );
         onSelectFavoriteModel.mockClear();
-        picker?.onSelect?.(favoriteOptionValue('agent:codex', 'stale-provider-model', 'pc_stale'));
+        picker?.onSelect?.(favoriteOptionValue('agent:happier.agent.codex/codex', 'stale-provider-model', 'pc_stale'));
         expect(onSelectFavoriteModel).not.toHaveBeenCalled();
     });
 
     it('updates favorite selectability when availability changes without changing rendered option text', async () => {
         const onSelectFavoriteModel = vi.fn();
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [],
             preflightModels: {
                 availableModels: [],
@@ -807,7 +889,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             },
         };
         const codexEntry = createBuiltInEntry('codex', 'Codex');
-        const favorite = favoriteModel('agent:codex', 'gpt-5.5', {
+        const favorite = favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
             catalogAgentId: 'codex',
             builtInAgentId: 'codex',
             backendLabel: 'Codex',
@@ -818,7 +900,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         const screen = await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[favorite]}
             resolvedBackendEntries={[codexEntry]}
-            selectedBackendTargetKey="agent:claude"
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
             selectedModelId="claude-opus-4-7"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -831,10 +913,10 @@ describe('NewSessionFavoriteModelsDetail', () => {
         />);
 
         const stalePickerProps = optionPickerOverlayProps.at(-1);
-        stalePickerProps?.onSelect?.(favoriteOptionValue('agent:codex', 'gpt-5.5'));
+        stalePickerProps?.onSelect?.(favoriteOptionValue('agent:happier.agent.codex/codex', 'gpt-5.5'));
         expect(onSelectFavoriteModel).not.toHaveBeenCalled();
 
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [
                 { value: 'gpt-5.5', label: 'GPT 5.5', description: 'Catalog model.' },
             ],
@@ -847,7 +929,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         await screen.update(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[favorite]}
             resolvedBackendEntries={[codexEntry]}
-            selectedBackendTargetKey="agent:claude"
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
             selectedModelId="claude-opus-4-7"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -860,14 +942,14 @@ describe('NewSessionFavoriteModelsDetail', () => {
         />);
 
         const availablePickerProps = optionPickerOverlayProps.at(-1);
-        availablePickerProps?.onSelect?.(favoriteOptionValue('agent:codex', 'gpt-5.5'));
+        availablePickerProps?.onSelect?.(favoriteOptionValue('agent:happier.agent.codex/codex', 'gpt-5.5'));
 
-        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:codex', 'gpt-5.5'), {});
+        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:happier.agent.codex/codex', 'gpt-5.5'), {});
     });
 
     it('selects favorite from merged model options when preflight omits it', async () => {
         const onSelectFavoriteModel = vi.fn();
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [
                 { value: 'gpt-5.4', label: 'GPT 5.4', description: 'Preflight model.' },
                 { value: 'gpt-5.5', label: 'GPT 5.5', description: 'Merged catalog model.' },
@@ -882,7 +964,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[
-                favoriteModel('agent:codex', 'gpt-5.5', {
+                favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
                     catalogAgentId: 'codex',
                     builtInAgentId: 'codex',
                     backendLabel: 'Codex',
@@ -890,7 +972,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 }),
             ]}
             resolvedBackendEntries={[codexEntry]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="default"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -903,35 +985,36 @@ describe('NewSessionFavoriteModelsDetail', () => {
         />);
 
         const latestPickerProps = optionPickerOverlayProps.at(-1);
-        latestPickerProps?.onSelect?.(favoriteOptionValue('agent:codex', 'gpt-5.5'));
+        latestPickerProps?.onSelect?.(favoriteOptionValue('agent:happier.agent.codex/codex', 'gpt-5.5'));
 
-        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:codex', 'gpt-5.5'), {});
+        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:happier.agent.codex/codex', 'gpt-5.5'), {});
     });
 
     it('selects dynamic favorite while model availability is loading', async () => {
         const onSelectFavoriteModel = vi.fn();
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [],
             preflightModels: {
                 availableModels: [],
                 supportsFreeform: false,
             },
             probePhase: 'loading',
+            retainedModelName: (id) => id === 'gpt-6.2-sol' ? 'GPT-6.2-Sol' : null,
         };
         const codexEntry = createBuiltInEntry('codex', 'Codex');
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
 
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[
-                favoriteModel('agent:codex', 'gpt-5.5', {
+                favoriteModel('agent:happier.agent.codex/codex', 'gpt-6.2-sol', {
                     catalogAgentId: 'codex',
                     builtInAgentId: 'codex',
                     backendLabel: 'Codex',
-                    modelLabel: 'GPT 5.5',
+                    modelLabel: 'gpt-6.2-sol',
                 }),
             ]}
             resolvedBackendEntries={[codexEntry]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="default"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -944,14 +1027,19 @@ describe('NewSessionFavoriteModelsDetail', () => {
         />);
 
         const latestPickerProps = optionPickerOverlayProps.at(-1);
-        latestPickerProps?.onSelect?.(favoriteOptionValue('agent:codex', 'gpt-5.5'));
+        expect(latestPickerProps?.options).toMatchObject([{ label: 'GPT-6.2-Sol' }]);
+        expect(latestPickerProps?.probe?.phase).toBe('idle');
+        expect(latestPickerProps?.favoriteOptions?.shortcutSlotByKey?.get(favoriteOptionValue('agent:happier.agent.codex/codex', 'gpt-6.2-sol'))).toBe(1);
+        const shortcut = latestPickerProps?.quickActionShortcuts?.find(({ shortcut }) => shortcut === 'cmd+1');
+        expect(shortcut?.shortcut).toBe('cmd+1');
+        if (shortcut?.shortcut === 'cmd+1') shortcut.onActivate();
 
-        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:codex', 'gpt-5.5'), {});
+        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:happier.agent.codex/codex', 'gpt-6.2-sol'), {});
     });
 
     it('renders selected favorite model controls and routes control changes through the selected favorite backend', async () => {
         const onSelectFavoriteModelOptionValue = vi.fn();
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [
                 {
                     value: 'gpt-5.5',
@@ -997,7 +1085,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[
-                favoriteModel('agent:codex', 'gpt-5.5', {
+                favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
                     catalogAgentId: 'codex',
                     builtInAgentId: 'codex',
                     backendLabel: 'Codex',
@@ -1005,7 +1093,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 }),
             ]}
             resolvedBackendEntries={[codexEntry]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="gpt-5.5"
             selectedConfigOverrides={{ reasoning_effort: 'high' }}
             selectedMachineId="machine-1"
@@ -1032,7 +1120,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         expect(onSelectFavoriteModelOptionValue).toHaveBeenCalledWith(
             codexEntry,
-            expectedNativeSelection('agent:codex', 'gpt-5.5'),
+            expectedNativeSelection('agent:happier.agent.codex/codex', 'gpt-5.5'),
             'reasoning_effort',
             'medium',
         );
@@ -1040,7 +1128,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
     it('drops incompatible model option overrides when selecting a favorite model', async () => {
         const onSelectFavoriteModel = vi.fn();
-        preflightModelsByTargetKey['agent:codex'] = {
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
             modelOptions: [
                 {
                     value: 'gpt-5.4',
@@ -1086,7 +1174,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         await renderScreen(<NewSessionFavoriteModelsDetail
             favoriteModelSelections={[
-                favoriteModel('agent:codex', 'gpt-5.5', {
+                favoriteModel('agent:happier.agent.codex/codex', 'gpt-5.5', {
                     catalogAgentId: 'codex',
                     builtInAgentId: 'codex',
                     backendLabel: 'Codex',
@@ -1094,7 +1182,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
                 }),
             ]}
             resolvedBackendEntries={[codexEntry]}
-            selectedBackendTargetKey="agent:codex"
+            selectedBackendTargetKey="agent:happier.agent.codex/codex"
             selectedModelId="gpt-5.4"
             selectedConfigOverrides={{
                 reasoning_effort: 'xhigh',
@@ -1111,16 +1199,16 @@ describe('NewSessionFavoriteModelsDetail', () => {
         />);
 
         const latestPickerProps = optionPickerOverlayProps.at(-1);
-        latestPickerProps?.onSelect?.(favoriteOptionValue('agent:codex', 'gpt-5.5'));
+        latestPickerProps?.onSelect?.(favoriteOptionValue('agent:happier.agent.codex/codex', 'gpt-5.5'));
 
-        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:codex', 'gpt-5.5'), {
+        expect(onSelectFavoriteModel).toHaveBeenCalledWith(codexEntry, expectedNativeSelection('agent:happier.agent.codex/codex', 'gpt-5.5'), {
             service_tier: 'fast',
         });
     });
 
     it('renders stale favorite models with a remove affordance instead of dropping the pane', async () => {
         const onRemoveFavoriteModelSelection = vi.fn();
-        const favorite = favoriteModel('agent:claude', 'retired-model', {
+        const favorite = favoriteModel('agent:happier.agent.claude/claude', 'retired-model', {
             catalogAgentId: 'claude',
             builtInAgentId: 'claude',
             backendLabel: 'Claude',
@@ -1133,7 +1221,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             resolvedBackendEntries={[
                 createBuiltInEntry('claude', 'Claude'),
             ]}
-            selectedBackendTargetKey="agent:claude"
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
             selectedModelId="default"
             selectedMachineId="machine-1"
             capabilityServerId="server-1"
@@ -1154,14 +1242,14 @@ describe('NewSessionFavoriteModelsDetail', () => {
             iconSize: getOptionIconSize(option.icon),
         }))).toEqual([
             {
-                value: favoriteOptionValue('agent:claude', 'retired-model'),
+                value: favoriteOptionValue('agent:happier.agent.claude/claude', 'retired-model'),
                 label: 'Retired model',
                 description: 'Claude',
                 identityAgentId: 'claude',
                 iconSize: 20,
             },
         ]);
-        expect(latestPickerProps?.favoriteOptions?.values.has(favoriteOptionValue('agent:claude', 'retired-model'))).toBe(true);
+        expect(latestPickerProps?.favoriteOptions?.values.has(favoriteOptionValue('agent:happier.agent.claude/claude', 'retired-model'))).toBe(true);
 
         latestPickerProps?.favoriteOptions?.onToggle(latestPickerProps.options[0]);
 
@@ -1171,7 +1259,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
     it('routes an extended-context favorite control through model selection instead of config overrides', async () => {
         const onSelectFavoriteModel = vi.fn();
         const onSelectFavoriteModelOptionValue = vi.fn();
-        preflightModelsByTargetKey['agent:claude'] = {
+        preflightModelsByTargetKey['agent:happier.agent.claude/claude'] = {
             modelOptions: [{
                 value: 'claude-sonnet-4-6',
                 label: 'Sonnet 4.6',
@@ -1184,9 +1272,9 @@ describe('NewSessionFavoriteModelsDetail', () => {
         const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
 
         await renderScreen(<NewSessionFavoriteModelsDetail
-            favoriteModelSelections={[favoriteModel('agent:claude', 'claude-sonnet-4-6')]}
+            favoriteModelSelections={[favoriteModel('agent:happier.agent.claude/claude', 'claude-sonnet-4-6')]}
             resolvedBackendEntries={[claudeEntry]}
-            selectedBackendTargetKey="agent:claude"
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
             selectedModelId="claude-sonnet-4-6"
             selectedConfigOverrides={{ reasoning_effort: 'high' }}
             selectedMachineId="machine-1"
@@ -1206,9 +1294,85 @@ describe('NewSessionFavoriteModelsDetail', () => {
 
         expect(onSelectFavoriteModel).toHaveBeenCalledWith(
             claudeEntry,
-            expectedNativeSelection('agent:claude', 'claude-sonnet-4-6[1m]'),
+            expectedNativeSelection('agent:happier.agent.claude/claude', 'claude-sonnet-4-6[1m]'),
             { reasoning_effort: 'high' },
         );
         expect(onSelectFavoriteModelOptionValue).not.toHaveBeenCalled();
+    });
+
+    it('disables useProviderModelProjection when a backend has no provider favorites and avoids snapshot churn across sibling updates (L9)', async () => {
+        preflightModelsByTargetKey['agent:happier.agent.claude/claude'] = {
+            modelOptions: [{ value: 'claude-sonnet-4-6', label: 'Sonnet 4.6', description: 'Balanced' }],
+            preflightModels: null,
+        };
+        preflightModelsByTargetKey['agent:happier.agent.codex/codex'] = {
+            modelOptions: [{ value: 'gpt-5-codex', label: 'GPT-5 Codex', description: 'Coding' }],
+            preflightModels: null,
+        };
+        const claudeEntry = createBuiltInEntry('claude', 'Claude');
+        const codexEntry = createBuiltInEntry('codex', 'Codex');
+        const codexTargetKey = 'agent:happier.agent.codex/codex';
+        const favoriteSelections = [
+            favoriteModel('agent:happier.agent.claude/claude', 'claude-sonnet-4-6'),
+            FavoriteModelSelectionV1Schema.parse({
+                selection: {
+                    v: 1,
+                    updatedAt: 1,
+                    ref: { agentTargetKey: codexTargetKey, providerConnectionId: 'conn-openai', modelId: 'gpt-5-codex' },
+                },
+                modelLabel: 'GPT-5 Codex',
+                backendLabel: 'Codex',
+                catalogAgentId: 'codex',
+                builtInAgentId: 'codex',
+            }),
+        ];
+        const backendEntries = [claudeEntry, codexEntry];
+        const onSelect = vi.fn();
+        const onToggle = vi.fn();
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+
+        const screen = await renderScreen(<NewSessionFavoriteModelsDetail
+            favoriteModelSelections={favoriteSelections}
+            resolvedBackendEntries={backendEntries}
+            selectedBackendTargetKey="agent:happier.agent.claude/claude"
+            selectedModelId="claude-sonnet-4-6"
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            settings={settings}
+            onSelectFavoriteModel={onSelect}
+            onToggleFavoriteModel={onToggle}
+        />);
+
+        // Native-only backend (claude) must NOT enable useProviderModelProjection; provider-favorite backend (codex) MUST enable it.
+        const claudeCalls = providerProjectionInputs.filter((input) => input.agentTargetKey === 'agent:happier.agent.claude/claude');
+        const codexCalls = providerProjectionInputs.filter((input) => input.agentTargetKey === 'agent:happier.agent.codex/codex');
+        expect(claudeCalls.length).toBeGreaterThan(0);
+        expect(claudeCalls.every((input) => input.enabled === false)).toBe(true);
+        expect(codexCalls.length).toBeGreaterThan(0);
+        expect(codexCalls.some((input) => input.enabled === true)).toBe(true);
+
+        // Re-rendering with unchanged backend inputs (e.g. from sibling state updates) must not re-fire collector snapshot effects.
+        const overlayPropsBefore = optionPickerOverlayProps.length;
+        try {
+            await act(async () => {
+                screen.update(<NewSessionFavoriteModelsDetail
+                    favoriteModelSelections={favoriteSelections}
+                    resolvedBackendEntries={backendEntries}
+                    selectedBackendTargetKey="agent:happier.agent.claude/claude"
+                    selectedModelId="claude-sonnet-4-6"
+                    selectedMachineId="machine-1"
+                    capabilityServerId="server-1"
+                    projectionCurrent
+                    settings={settings}
+                    onSelectFavoriteModel={onSelect}
+                    onToggleFavoriteModel={onToggle}
+                />);
+            });
+            // Only the parent rerender itself renders OptionPickerOverlay (1); collectors emit 0 redundant snapshots.
+            expect(optionPickerOverlayProps.length - overlayPropsBefore).toBe(1);
+        } finally {
+            await screen.unmount();
+        }
     });
 });

@@ -2,16 +2,18 @@ import { ArtifactKindCoverageV1Schema } from '@happier-dev/protocol/artifacts/ar
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 
 /** Kind-filtered Artifact lists answer one envelope; this is the Home wire shape the CLI list reader accepts. */
-export function artifactKindListResponse<T>(items: readonly T[]): Readonly<{
-  items: readonly T[]; hasUnclassified: false; coverage: ReturnType<typeof ArtifactKindCoverageV1Schema.parse>;
+export function artifactKindListResponse<T>(items: readonly T[],
+  coverage = ArtifactKindCoverageV1Schema.parse({ status: 'complete', unclassifiedCount: 0 })): Readonly<{
+  items: readonly T[]; hasUnclassified: boolean; coverage: ReturnType<typeof ArtifactKindCoverageV1Schema.parse>;
 }> {
-  return { items, hasUnclassified: false, coverage: ArtifactKindCoverageV1Schema.parse({ status: 'complete', unclassifiedCount: 0 }) };
+  return { items, hasUnclassified: coverage.status === 'partial', coverage };
 }
 
-/** GET /v1/artifacts answers a bare array unless the request selects kinds, which answers the envelope. */
+/** GET /v1/artifacts answers a bare array unless the request selects membership, which answers the envelope. */
 export function artifactListResponse<T>(url: string, items: readonly T[]): readonly T[] | ReturnType<typeof artifactKindListResponse<T>> {
   const { searchParams } = new URL(url, 'http://home.test');
-  return ['kind', 'kinds', 'unclassified'].some(name => searchParams.has(name)) ? artifactKindListResponse(items) : items;
+  return ['kind', 'kinds', 'browserListed', 'approvalStates', 'approvalSessionIds', 'unclassified']
+    .some(name => searchParams.has(name)) ? artifactKindListResponse(items) : items;
 }
 
 type ArtifactRow = Readonly<{ id: string }> & Readonly<Record<string, unknown>>;

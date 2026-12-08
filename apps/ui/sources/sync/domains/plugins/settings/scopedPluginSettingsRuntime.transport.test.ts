@@ -1,11 +1,111 @@
-import { describe, expect, it } from 'vitest';
-import { createDeferred } from '@/dev/testkit';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { SettingsChange } from '@happier-dev/plugin-sdk/settings';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
+import { createDeferred, flushHookEffects } from '@/dev/testkit';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 installDisconnectedServerSocketBoundary();
+// Load the real Sync/Settings graph after its network boundary is installed,
+// before the test's observable-operation deadline begins.
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+const { createUiAccountActionSettingsService } = await import('./accountActionSettings');
+const { publishActiveScopedPluginSettingsChanges } = await import('./scopedPluginSettingsChangeWatch');
 
 describe('Account plugin Settings HTTP issue admission', () => {
+    it('observes only changed portable Account setting ids through the real scoped record and retires its watch', async () => {
+        const bridge = await loadSyncSingletonForTests();
+        let revision = 1;
+        let values = { limit: 5, other: 'before' };
+        let reads = 0;
+        let modeReads = 0;
+        let currentnessReads = 0;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://portable-settings.test', serverIdentityId: 'srv_portable_settings', accountId: 'account-a',
+            configureSocket: configureConnectedServerSocketBoundary,
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') {
+                    modeReads += 1;
+                    return Response.json({ mode: 'plain', updatedAt: 1 });
+                }
+                if (path === '/v1/account/encryption/currentness') {
+                    currentnessReads += 1;
+                    return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                }
+                if (path === '/v1/account/plugin-settings/acme.settings') {
+                    reads += 1;
+                    return Response.json({ status: 'present', revision, content: { t: 'plain', v: { v: 1, values } } });
+                }
+                return null;
+            },
+        });
+        onTestFinished(async () => { clearPluginAccountAvailabilityProjection(); await connection.dispose(); bridge.dispose(); });
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the real active Account lifetime');
+        const declaration = ingestPluginManifestV2({ schemaVersion: 2, id: 'acme.settings', version: '1.0.0',
+            displayName: 'Settings reader', runtime: { apiVersion: 1 }, contributes: { settings: [{
+                id: 'preferences', version: 1, title: 'Preferences', target: { kind: 'plugin' }, scope: 'account',
+                fields: [{ id: 'limit', title: 'Limit', schema: { type: 'integer' }, default: 3 },
+                    { id: 'other', title: 'Other', schema: { type: 'string' }, default: 'default' }],
+                presentation: { sections: [], subagentSections: [] },
+            }] } });
+        if (!declaration.ok) throw new Error(JSON.stringify(declaration.diagnostics));
+        replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { availabilityCursor: 1,
+            materializations: [], snapshots: [], intentReads: [{ pluginId: declaration.manifest.id, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
+                intent: { pluginId: declaration.manifest.id, desiredVersion: '1.0.0', enabled: true,
+                    offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
+                release: { ref: { pluginId: declaration.manifest.id, version: '1.0.0' }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+                    normalizedManifest: declaration.manifest, collectionContracts: [], uiSlots: [],
+                    packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
+            } }] } });
+        const { sync } = await import('@/sync/sync');
+        const binding = sync.getAccountEncryptionObservationBinding(connection.credentials);
+        expect(binding).not.toBeNull();
+        await binding!.read();
+        const beforeSettings = modeReads + currentnessReads;
+        const controller = new AbortController();
+        const settings = createUiAccountActionSettingsService({ pluginId: declaration.manifest.id,
+            accountLifetime: lifetime, signal: controller.signal, isCurrent: () => lifetime.isCurrent(),
+        }).forScope({ kind: 'account' });
+        const changes: SettingsChange[] = [];
+        let onChange = createDeferred<SettingsChange>();
+        const watch = settings.watch(change => { changes.push(change); onChange.resolve(change); });
+        const publish = () => publishActiveScopedPluginSettingsChanges([{ cursor: revision, kind: 'pluginDomain',
+            entityId: 'pluginDomain/acme.settings/settings', changedAt: revision,
+            hint: { pluginDomain: 'settings', pluginId: 'acme.settings', scope: 'account', revision } }]);
+        try {
+            await expect(settings.snapshot()).resolves.toMatchObject({ revision: '1', values });
+            await flushHookEffects();
+            revision = 2;
+            values = { ...values, other: 'after' };
+            publish();
+            await expect(onChange.promise).resolves.toMatchObject({ changedIds: ['other'], values });
+            onChange = createDeferred<SettingsChange>();
+            // Repeated level-triggered hints do not invent a field change.
+            publish();
+            await flushHookEffects();
+            expect(changes.map(change => change.changedIds)).toEqual([['other']]);
+            revision = 3;
+            values = { ...values, limit: 9 };
+            publish();
+            await expect(onChange.promise).resolves.toMatchObject({ changedIds: ['limit'], values });
+            await flushHookEffects();
+            expect(changes.map(change => change.changedIds)).toEqual([['other'], ['limit']]);
+            controller.abort();
+            expect(modeReads + currentnessReads - beforeSettings).toBe(0);
+            const beforeRetirement = reads;
+            revision = 4;
+            publish();
+            expect(reads).toBe(beforeRetirement);
+        } finally {
+            controller.abort(); watch.dispose();
+        }
+    });
+
     it.each(['field-retired', 'account-retired', 'current'] as const)(
         'checks the existing intent after encryption preparation: %s', async disposition => {
             const bridge = await loadSyncSingletonForTests();
@@ -62,4 +162,44 @@ describe('Account plugin Settings HTTP issue admission', () => {
             } finally { mode.resolve(Response.json({ mode: 'plain', updatedAt: 1 })); await connection.dispose(); bridge.dispose(); }
         },
     );
+
+    it('never writes plaintext plugin Account settings on a Home-reported plain while this device holds active keys', async () => {
+        const bridge = await loadSyncSingletonForTests();
+        const posts: unknown[] = [];
+        const secret = new Uint8Array(32).fill(7);
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`;
+        // The device starts healthy on its E2EE Account; the Home then reports plain.
+        let hostile = false;
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://plugin-settings-downgrade.test', serverIdentityId: 'srv_settings_downgrade', accountId: 'account-a',
+            credentials: { token, secret: Buffer.from(secret).toString('base64url') },
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: hostile ? 'plain' : 'e2ee', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(hostile
+                    ? createPlainAccountEncryptionCurrentnessFixture() : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+                if (path === '/v1/account/plugin-settings/acme.settings') {
+                    if (init?.method === 'POST') {
+                        posts.push(JSON.parse(String(init.body)));
+                        return Response.json({ status: 'updated', revision: 1 });
+                    }
+                    return Response.json({ status: 'absent' });
+                }
+                return null;
+            },
+        });
+        try {
+            const { scopedPluginSettingsStorageAdapterForTests: scopedPluginSettingsAdapter } = await import('./scopedPluginSettingsRuntime');
+            hostile = true;
+            const result = await scopedPluginSettingsAdapter.write({
+                pluginId: 'acme.settings', scope: { kind: 'account' },
+                target: { kind: 'account', serverIdentityId: 'srv_settings_downgrade' },
+                fields: [{ key: 'endpoint', redacted: false }], fieldId: 'endpoint',
+                mutation: { kind: 'set', value: 'https://endpoint.test' },
+                expectedRevision: { kind: 'account', value: 'absent' }, isCurrent: () => true,
+            });
+            expect(posts).toEqual([]);
+            expect(result.status).toBe('unavailable');
+        } finally { await connection.dispose(); bridge.dispose(); }
+    });
 });

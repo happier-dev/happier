@@ -3,6 +3,7 @@ import { accountSettingsParse } from '../../account/settings/accountSettings.js'
 import { readPortableAccountSettingBindingV1, scmBackendDefaultDiffStorage, scmGitRoutingStorage } from './accountSettingBindings.js';
 import { prepareDefaultProviderStateSharingChangeV1, readProviderStateSharingRiskAgentIdsV1 } from './providerStateSharingMutations.js';
 import { resolveUiFeatureToggleEnabled } from './featurePreferenceMutations.js';
+import { readBuiltInSettingDeclarationV1, buildBuiltInAccountSettingMutationV1, parseBuiltInAccountSettingValueV1 } from './settingsDeclarations.js';
 
 function binding(owner: string, ...options: string[]) {
     const result = readPortableAccountSettingBindingV1({ storage: { owner, options } });
@@ -11,6 +12,182 @@ function binding(owner: string, ...options: string[]) {
 }
 
 describe('portable coupled Account setting mutations', () => {
+    it('resets a migrated commit-message choice through the runner preference alone', () => {
+        const owner = binding('sourceControl.commitMessageAgent');
+        const legacy = { favoriteMachines: ['neighbor'], scmCommitMessageGeneratorBackendId: 'codex' };
+        expect(owner.read(accountSettingsParse(legacy))).toMatchObject({ modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex' } });
+        const reset = owner.parse(owner.read(accountSettingsParse({})));
+        if (!reset.success) throw new Error('reset value refused');
+        expect(owner.mutate(accountSettingsParse(legacy), reset.value)).toEqual({
+            scmCommitMessageGeneratorRunnerV1: null,
+        });
+        expect(accountSettingsParse(legacy)).not.toHaveProperty('scmCommitMessageGeneratorBackendId');
+    });
+    it('enables and updates one exact external auto-link source without replacing sibling policies or settings', () => {
+        const declaration = readBuiltInSettingDeclarationV1('externalSessions.autoLinkSources');
+        if (!declaration) throw new Error('Missing exact auto-link source declaration');
+        const identity = { machineId: 'machine-1', qualifiedIdentity: { v: 1 as const,
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, source: { kind: 'codexHome', contractVersion: 1 } },
+            sourcePolicyId: `es-source-policy:v1:${'a'.repeat(64)}` };
+        const sibling = { ...identity, machineId: 'machine-2', enabledAtMs: 2 };
+        const settings = accountSettingsParse({ externalSessionsSettingsV1: { v: 1, keepPassivelyFollowingAfterRestart: true,
+            autoLinkSourcePolicies: [sibling], futureNested: { revision: 2 } } });
+        const policy = { ...identity, enabledAtMs: 10 };
+        expect(parseBuiltInAccountSettingValueV1(declaration, policy)).toEqual({ success: true, value: policy });
+        const enabled = buildBuiltInAccountSettingMutationV1(declaration, settings, policy);
+        expect(enabled).toEqual({ externalSessionsSettingsV1: {
+            ...settings.externalSessionsSettingsV1, autoLinkSourcePolicies: [sibling, policy],
+        } });
+        const latest = accountSettingsParse({ ...settings, ...enabled });
+        const updated = { ...policy, enabledAtMs: 20 };
+        expect(buildBuiltInAccountSettingMutationV1(declaration, latest, updated)).toEqual({ externalSessionsSettingsV1: {
+            ...settings.externalSessionsSettingsV1, autoLinkSourcePolicies: [sibling, updated],
+        } });
+        expect(buildBuiltInAccountSettingMutationV1(declaration, latest, identity)).toEqual({ externalSessionsSettingsV1: {
+            ...settings.externalSessionsSettingsV1, autoLinkSourcePolicies: [sibling],
+        } });
+        for (const invalid of [{ ...policy, enabledAtMs: -1 }, { ...policy, enabledAtMs: 1.5 },
+            { ...policy, enabledAtMs: 'now' }, { ...policy, extra: true }]) {
+            expect(parseBuiltInAccountSettingValueV1(declaration, invalid)).toEqual({ success: false });
+            expect(buildBuiltInAccountSettingMutationV1(declaration, settings, invalid)).toBeNull();
+        }
+    });
+
+    it('removes only the exact external auto-link source through its declared owner', () => {
+        const declaration = readBuiltInSettingDeclarationV1('externalSessions.autoLinkSources');
+        expect(declaration).not.toBeNull();
+        if (!declaration) throw new Error('Missing exact auto-link source declaration');
+        const owner = readPortableAccountSettingBindingV1(declaration);
+        expect(owner).not.toBeNull();
+        if (!owner) throw new Error('Missing source-policy owner');
+        const identity = { machineId: 'machine-1', qualifiedIdentity: { v: 1 as const,
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, source: { kind: 'codexHome', contractVersion: 1 } },
+            sourcePolicyId: `es-source-policy:v1:${'a'.repeat(64)}` };
+        const sibling = { ...identity, machineId: 'machine-2' };
+        const settings = accountSettingsParse({ externalSessionsSettingsV1: { v: 1, keepPassivelyFollowingAfterRestart: true,
+            autoLinkSourcePolicies: [{ ...identity, enabledAtMs: 1 }, { ...sibling, enabledAtMs: 2 }] } });
+        expect(owner.parse(identity)).toEqual({ success: true, value: identity });
+        expect(owner.mutate(settings, identity)).toEqual({ externalSessionsSettingsV1: {
+            ...settings.externalSessionsSettingsV1, autoLinkSourcePolicies: [{ ...sibling, enabledAtMs: 2 }],
+        } });
+        const retained = {
+            ...settings.externalSessionsSettingsV1,
+            futureNested: { revision: 2 },
+        };
+        expect(buildBuiltInAccountSettingMutationV1(declaration, { externalSessionsSettingsV1: retained }, identity))
+            .toEqual({ externalSessionsSettingsV1: {
+                ...retained,
+                autoLinkSourcePolicies: [{ ...sibling, enabledAtMs: 2 }],
+            } });
+        expect(owner.parse({ ...identity, sourcePolicyId: 'not-a-policy' }).success).toBe(false);
+        expect(owner.parse({ ...identity, enabled: true }).success).toBe(false);
+    });
+
+    it('sets and clears one qualified pool pace target while preserving other existing targets', () => {
+        const declaration = readBuiltInSettingDeclarationV1('session.providerLimits.poolPaceTarget');
+        if (!declaration) throw new Error('Missing pool pace target declaration');
+        const pool = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'work' };
+        const scope = { kind: 'pool' as const, group: pool };
+        const initial = accountSettingsParse({ usagePacingTargetsV1: [
+            { id: 'personal', scope: { kind: 'personal' }, utilizationFraction: 0.9 },
+            { id: 'work-daily', scope, meterId: 'daily', utilizationFraction: 0.5 },
+            { id: 'other-provider', scope: { ...scope, group: {
+                ...pool, service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' },
+            } }, utilizationFraction: 0.4 },
+        ] });
+        const accountOwner = readPortableAccountSettingBindingV1(declaration);
+        if (!accountOwner) throw new Error('Missing pool pace target owner');
+
+        const intent = { group: pool, utilizationFraction: 0.75 };
+        expect(parseBuiltInAccountSettingValueV1(declaration, intent)).toEqual({ success: true, value: intent });
+        const delta = buildBuiltInAccountSettingMutationV1(declaration, initial, intent);
+        const updated = accountSettingsParse({ ...initial, ...delta });
+        expect(updated.usagePacingTargetsV1.slice(0, 3)).toEqual(initial.usagePacingTargetsV1);
+        expect(accountOwner.read(updated)).toEqual([
+            { group: { ...pool, service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' } }, utilizationFraction: 0.4 },
+            intent,
+        ]);
+        const replaced = buildBuiltInAccountSettingMutationV1(declaration, updated, { ...intent, utilizationFraction: 1.2 });
+        const latest = accountSettingsParse({ ...updated, ...replaced });
+        expect(latest.usagePacingTargetsV1).toHaveLength(4);
+        expect(latest.usagePacingTargetsV1.at(-1)).toMatchObject({ id: updated.usagePacingTargetsV1.at(-1)?.id, utilizationFraction: 1.2 });
+        expect(buildBuiltInAccountSettingMutationV1(declaration, latest, { ...intent, utilizationFraction: null }))
+            .toEqual({ usagePacingTargetsV1: initial.usagePacingTargetsV1 });
+        expect(parseBuiltInAccountSettingValueV1(declaration, { ...intent, utilizationFraction: -0.1 })).toEqual({ success: false });
+    });
+
+    it('reads one effective target from repeated unmetered records at the same qualified pool', () => {
+        const declaration = readBuiltInSettingDeclarationV1('session.providerLimits.poolPaceTarget')!;
+        const owner = readPortableAccountSettingBindingV1(declaration)!;
+        const group = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, groupId: 'team' };
+        const scope = { kind: 'pool' as const, group };
+        const initial = accountSettingsParse({ usagePacingTargetsV1: [
+            { id: 'earlier', scope, utilizationFraction: 0.5 },
+            { id: 'later', scope, utilizationFraction: 0.75 },
+            { id: 'daily', scope, meterId: 'daily', utilizationFraction: 0.9 },
+        ] });
+        expect(initial.usagePacingTargetsV1).toHaveLength(3);
+        expect(owner.read(initial)).toEqual([{ group, utilizationFraction: 0.75 }]);
+
+        const value = { group, utilizationFraction: 0.6 };
+        const updated = accountSettingsParse({ ...initial, ...owner.mutate(initial, value) });
+        expect(updated.usagePacingTargetsV1).toHaveLength(2);
+        expect(owner.read(updated)).toEqual([value]);
+        expect(owner.mutate(initial, { group, utilizationFraction: null })).toEqual({
+            usagePacingTargetsV1: [initial.usagePacingTargetsV1[2]],
+        });
+    });
+
+    it('admits a custom notification quiet-hours schedule through the existing Account setting authority', () => {
+        const owner = binding('accountNotificationStorageBinding', 'quietHours');
+        const before = accountSettingsParse({ attentionDeliveryPolicyV1: { quietHours: { enabled: true, timezone: 'UTC',
+            windows: [{ startLocalTime: '12:00', endLocalTime: '13:00' }] }, foregroundBehavior: 'off' } });
+        const value = { enabled: true, timezone: 'Europe/Amsterdam', windows: [
+            { startLocalTime: '21:30', endLocalTime: '06:45', days: ['mon', 'fri'] },
+            { startLocalTime: '12:00', endLocalTime: '13:00', days: ['sun'] },
+        ] };
+        const parsed = owner.parse(value);
+        expect(parsed.success).toBe(true);
+        if (!parsed.success) throw new Error('Custom quiet hours must be admitted');
+        expect(owner.mutate(before, parsed.value)?.attentionDeliveryPolicyV1).toEqual({
+            ...before.attentionDeliveryPolicyV1, quietHours: value,
+        });
+        for (const bad of [
+            { ...value, timezone: '' },
+            { ...value, windows: [{ startLocalTime: '24:00', endLocalTime: '07:00' }] },
+            { ...value, windows: [{ startLocalTime: '22:00', endLocalTime: '07:00', days: ['funday'] }] },
+            { ...value, unexpected: true },
+        ]) expect(owner.parse(bad).success).toBe(false);
+        expect(owner.parse('nightly').success).toBe(true);
+        expect(owner.parse('off').success).toBe(true);
+    });
+
+    it('rejects an unevaluable quiet-hours timezone at the declarative Account write boundary without changing historical reads', () => {
+        const value = { enabled: true, timezone: 'Not/A_Timezone', windows: [
+            { startLocalTime: '22:00', endLocalTime: '07:00', days: ['mon'] },
+        ] };
+        const historical = accountSettingsParse({ attentionDeliveryPolicyV1: { quietHours: value } });
+        expect(historical.attentionDeliveryPolicyV1.quietHours).toEqual(value);
+        const declaration = readBuiltInSettingDeclarationV1('notifications.quietHoursAccount');
+        expect(declaration).toBeDefined();
+        if (!declaration) throw new Error('The canonical quiet-hours declaration must be present');
+        expect(buildBuiltInAccountSettingMutationV1(declaration, historical, value)).toBeNull();
+    });
+
+    it('writes one scalar layout and rejects the retired third layout', () => {
+        const settings = accountSettingsParse({ sessionListLayoutV1: 'projects' });
+        const declaration = readBuiltInSettingDeclarationV1('session.list.layout');
+        expect(declaration).toBeDefined();
+        if (!declaration) throw new Error('The canonical layout Action declaration must be present');
+        expect(parseBuiltInAccountSettingValueV1(declaration, 'active_inactive')).toEqual({ success: false });
+        expect(buildBuiltInAccountSettingMutationV1(declaration, settings, 'active_inactive')).toBeNull();
+        const delta = buildBuiltInAccountSettingMutationV1(declaration, settings, 'recent_activity');
+        expect(delta).toEqual({ sessionListLayoutV1: 'recent_activity' });
+        expect(accountSettingsParse({ ...settings, ...delta }).sessionListLayoutV1).toBe('recent_activity');
+        for (const anchor of ['session.layout', 'session.ordering', 'session.folderView', 'session.activeGrouping', 'session.attentionPromotion']) {
+            expect(readBuiltInSettingDeclarationV1(anchor)).toBeNull();
+        }
+    });
     it.each(['collapsed', 'expanded'] as const)('rebases one %s tool detail choice and clears only its named override', kind => {
         const owner = binding('toolDetailOverrideStorage', kind);
         const key = kind === 'collapsed' ? 'toolViewDetailLevelByToolName' : 'toolViewExpandedDetailLevelByToolName';
@@ -153,11 +330,14 @@ describe('portable coupled Account setting mutations', () => {
         expect(delta?.glassSurfaceMaterials?.sidebar).toEqual({ blur: 'off', opacity: 1 });
         expect(glass.parse('opaque').success).toBe(false);
     });
-    it('updates the command palette pair and preserves another command override', () => {
-        const settings = accountSettingsParse({ keyboardShortcutOverridesV1: { 'composer.focus': [{ binding: 'Alt+J' }] } });
+    it('changes the palette command preference without rewriting retired gates or another override', () => {
+        const settings = accountSettingsParse({ commandPaletteEnabled: false,
+            keyboardShortcutOverridesV1: { 'composer.focus': [{ binding: 'Alt+J' }] } });
         const command = binding('commandStorage', 'commandPalette.open');
+        expect(command.read(settings)).toEqual({ enabled: true, binding: null });
         const delta = command.mutate(settings, { enabled: false, binding: 'Mod+P' });
-        expect(delta?.commandPaletteEnabled).toBe(false);
+        expect(delta).not.toHaveProperty('commandPaletteEnabled');
+        expect(delta?.keyboardShortcutDisabledCommandIdsV1).toEqual(['commandPalette.open']);
         expect(delta?.keyboardShortcutOverridesV1).toEqual({ 'composer.focus': [{ binding: 'Alt+J' }], 'commandPalette.open': [{ binding: 'Mod+P' }] });
         expect(command.parse({ enabled: true, binding: 'Mod+', unknown: true }).success).toBe(false);
         expect(command.parse({ enabled: true, binding: 'Mod+' }).success).toBe(false);
@@ -173,7 +353,7 @@ describe('portable coupled Account setting mutations', () => {
         expect(intent.success).toBe(true);
         if (!intent.success) throw new Error('Command toggles must not require a binding change');
         const delta = command.mutate(settings, intent.value);
-        expect(accountSettingsParse({ ...settings, ...delta })).toMatchObject({ commandPaletteEnabled: false,
+        expect(accountSettingsParse({ ...settings, ...delta })).toMatchObject({
             keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'],
             keyboardShortcutOverridesV1: settings.keyboardShortcutOverridesV1,
         });
@@ -189,7 +369,7 @@ describe('portable coupled Account setting mutations', () => {
         } });
         const retention = binding('categoryBinding', 'local');
         expect(retention.mutate(settings, null)?.machineRetentionDefaultsV1).toEqual({ v: 1, unknown: settings.machineRetentionDefaultsV1.unknown });
-        expect(retention.parse({ retention: { kind: 'deadline', at: 100, effect: 'stop', interrupts: true }, wakeOnAcceptedMessage: false }).success).toBe(false);
+        expect(retention.parse({ retention: { kind: 'deadline', at: 100, effect: 'stop' }, wakeOnAcceptedMessage: false }).success).toBe(false);
     });
     it('retains shared-state choices when editing config and never bypasses consent', () => {
         const initial = accountSettingsParse({});
@@ -235,11 +415,14 @@ describe('portable coupled Account setting mutations', () => {
         expect(binding('presentationStorage', 'models').mutate(settings, 'auto')).toEqual({ newSessionWizardSectionPresentationV1: { machines: 'dropdown' } });
         expect(binding('thinkingDisplayStorageBinding').parse('inline').success).toBe(false);
     });
-    it('preserves the inactive grouping and rejects a mixed folder sort in date ordering', () => {
+    it('replaces predecessor grouping intent and retires its mutation bindings', () => {
         const settings = accountSettingsParse({ sessionListOrderingModeV1: 'updated', sessionListInactiveGroupingV1: 'date' });
-        expect(binding('sessionListLayoutStorageBinding').mutate(settings, 'projects')).toEqual({ sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'project' });
-        expect(binding('listChoiceStorage', 'sessionListFolderSortModeV1', 'folderSort').mutate(settings, 'mixed')).toBeNull();
-        expect(binding('listChoiceStorage', 'sessionListOrderingModeV1', 'ordering').parse('unknown').success).toBe(false);
+        const declaration = readBuiltInSettingDeclarationV1('session.list.layout');
+        expect(declaration).not.toBeNull();
+        if (!declaration) throw new Error('Missing canonical layout declaration');
+        expect(buildBuiltInAccountSettingMutationV1(declaration, settings, 'projects')).toEqual({ sessionListLayoutV1: 'projects' });
+        expect(readPortableAccountSettingBindingV1({ storage: { owner: 'sessionListLayoutStorageBinding' } })).toBeNull();
+        expect(readPortableAccountSettingBindingV1({ storage: { owner: 'listChoiceStorage', options: ['sessionListFolderSortModeV1', 'folderSort'] } })).toBeNull();
     });
     it('normalizes gauge choice without rewriting the predecessor field', () => {
         const settings = accountSettingsParse({ sessionProviderUsageGaugeWindowMode: 'weekly' });

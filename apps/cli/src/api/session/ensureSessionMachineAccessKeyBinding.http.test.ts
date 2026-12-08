@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ensureSessionMachineAccessKeyBinding } from './ensureSessionMachineAccessKeyBinding';
@@ -9,9 +10,31 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { logger } from '@/ui/logger';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 describe('access-key bootstrap Home failure seam', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('retains each concurrent Session timeout while reusing an established machine binding', async () => {
+    let releaseResponse!: () => void;
+    const responseGate = new Promise<void>((resolve) => { releaseResponse = resolve; });
+    const responsePromise = responseGate.then(() => ({ status: 200, data: { accessKey: { data: 'existing' } } }));
+    // Axios is the network boundary; exercise the actual binding caches and request policy.
+    const getSpy = vi.spyOn(axios, 'get').mockReturnValue(responsePromise as ReturnType<typeof axios.get>);
+    const bindWithTimeout = (timeout: string) => runInHostedSessionScope({
+      environment: { NODE_ENV: 'test', HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS: timeout },
+    }, () => ensureSessionMachineAccessKeyBinding({ serverUrl: 'http://binding-policy.example.test',
+      token: 'token', sessionId: 'shared-target-session', machineId: 'shared-machine' }));
+    const bindings = [bindWithTimeout('1100'), bindWithTimeout('2200'), bindWithTimeout('1100')];
+    try {
+      expect(getSpy.mock.calls.map(([, options]) => options?.timeout)).toEqual([1100, 2200]);
+    } finally {
+      releaseResponse();
+    }
+    await expect(Promise.all(bindings)).resolves.toEqual([undefined, undefined, undefined]);
+    await bindWithTimeout('3300');
+    expect(getSpy).toHaveBeenCalledTimes(2);
+  });
 
   it('classifies a lost committed binding receipt without fatal reporting and rejoins its exact tuple', async () => {
     let bound = false;
@@ -116,6 +139,28 @@ describe('access-key bootstrap Home failure seam', () => {
       expect(new Set(requests.map(request => request.split(' ')[1]))).toEqual(new Set([
         `/v1/access-keys/${input.sessionId}/${input.machineId}`,
       ]));
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('binds a Session its caller just created with one write and no lookup round trip', async () => {
+    const requests: string[] = [];
+    const server = createServer((request, response) => {
+      request.resume();
+      requests.push(`${request.method} ${request.url}`);
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(request.method === 'POST' ? { success: true } : { accessKey: null }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected test Home listener');
+    try {
+      await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, async () => {
+        await ensureSessionMachineAccessKeyBinding({ token: 'PRIVATE_TOKEN', sessionId: 'fresh-session',
+          machineId: 'fresh-machine', sessionCreatedByCaller: true });
+        expect(requests).toEqual(['POST /v1/access-keys/fresh-session/fresh-machine']);
+      });
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

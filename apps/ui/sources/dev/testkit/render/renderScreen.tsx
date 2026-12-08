@@ -132,6 +132,21 @@ export async function pressTestInstanceAsync(target: ReactTestInstance | null | 
     await invokePressAsync(resolveRequiredInstance(target, label), label);
 }
 
+/**
+ * Opens the shared Details disclosure found under one testID, whichever density it took from its container:
+ * a section's expandable row (`onExpandedChange`) or the inline toggle inside a card or row (its press).
+ */
+export async function expandDisclosureAsync(nodes: readonly ReactTestInstance[], label = 'disclosure'): Promise<void> {
+    const row = nodes.find((node) => typeof node.props?.onExpandedChange === 'function');
+    if (row) {
+        await act(async () => { row.props.onExpandedChange(true); });
+        return;
+    }
+    const toggle = nodes.find((node) => typeof node.props?.onPress === 'function');
+    if (!toggle) throw new Error(`Disclosure "${label}" was not found`);
+    if (toggle.props.expanded !== true && toggle.props.accessibilityState?.expanded !== true) await invokePressAsync(toggle, label);
+}
+
 export function invokeTestInstanceHandler(
     target: ReactTestInstance | null | undefined,
     handlerName: string,
@@ -164,7 +179,7 @@ function invokeChangeText(target: ReactTestInstance, testID: string, value: stri
     // travels on it — legitimately wires only `onChange`, so drive that shape the
     // way the host does instead of forcing every such control to keep a second
     // handler alive for tests.
-    const change = target.props?.onChange;
+    const change = target.props?.onComposerChange ?? target.props?.onChange;
     if (typeof change === 'function') {
         // The Composer editor's event also carries the caret, the edit count and its inline references.
         change({ nativeEvent: { text: value, selection: { start: value.length, end: value.length }, eventCount: 1, references: [] } });
@@ -173,12 +188,24 @@ function invokeChangeText(target: ReactTestInstance, testID: string, value: stri
     throw new Error(`Node "${testID}" does not expose onChangeText or onChange`);
 }
 
+/** A `<wbr>` only offers a line break: the text on both sides reads as one word, as it does in the DOM. */
+const WORD_BREAK_OPPORTUNITY = '\u0000wbr';
+
 function collectTextContent(value: unknown, parts: string[]): void {
     if (typeof value === 'string' || typeof value === 'number') {
+        if (parts.at(-1) === WORD_BREAK_OPPORTUNITY) {
+            parts.pop();
+            parts.push(`${parts.pop() ?? ''}${String(value).trimEnd()}`);
+            return;
+        }
         const text = String(value).trim();
         if (text.length > 0) {
             parts.push(text);
         }
+        return;
+    }
+    if (value && typeof value === 'object' && (value as { type?: unknown }).type === 'wbr') {
+        if (parts.length > 0) parts.push(WORD_BREAK_OPPORTUNITY);
         return;
     }
     if (Array.isArray(value)) {

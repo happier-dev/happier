@@ -17,7 +17,9 @@ import {
 } from '@/voice/session/voiceSessionStore';
 
 import { VoiceGlance } from './VoiceGlance';
-import { registerVoiceCompanionSection } from './voiceCompanionSectionReveal';
+import { useVoiceReadAloud } from './VoiceReadAloud';
+import { useVoiceTargetOnScreen } from './VoiceTargetIdentity';
+import { registerVoiceCompanionSection, reportVoiceCompanionSectionOnScreen } from './voiceCompanionSectionReveal';
 
 const SURFACE_PROPS = Object.freeze({ variant: 'sidebar' as const });
 
@@ -54,6 +56,7 @@ function VoiceCompanionSectionPresentation(props: Readonly<{ tracker: NearViewpo
         const { y, height } = event.nativeEvent.layout;
         setSpan((current) => current?.top === y && current.height === height ? current : { top: y, height });
     }, []);
+    React.useEffect(() => presented ? reportVoiceCompanionSectionOnScreen() : undefined, [presented]);
     // Keep the model, turns and semantic pose mounted; only presentation demand changes on scroll.
     return <View onLayout={onLayout} testID={`${props.testID}-presentation`}>
         <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
@@ -65,10 +68,14 @@ function VoiceCompanionSectionPresentation(props: Readonly<{ tracker: NearViewpo
 function VoiceCompanionSectionRuntime(props: Readonly<{ testID: string; onReveal?: () => boolean }>): React.ReactElement | null {
     const router = useRouter();
     const model = useVoiceSurfaceModel(SURFACE_PROPS);
+    const readAloud = useVoiceReadAloud();
     const voice = model?.attemptControl ?? null;
-    const canOpenConversation = voice?.canOpenConversation === true;
+    const conversationOnScreen = useVoiceTargetOnScreen(voice?.openConversationSessionAddress);
+    const canOpenConversation = voice?.canOpenConversation === true && !conversationOnScreen;
     const onOpenConversation = voice?.onOpenConversation;
-    const onDismissEnded = voice?.ended ? voice.onDismissEnded : undefined;
+    // A clean end and a failed start are both acknowledged from the section's menu, beside its remedies.
+    const onDismissEnded = voice?.ended ? voice.onDismissEnded
+        : voice?.canDismissFailedAttempt === true && voice.recoveryAvailable ? voice.onDismissFailedAttempt : undefined;
     const actions = React.useMemo<readonly ItemAction[]>(() => [
         ...(canOpenConversation && onOpenConversation
             ? [{ id: 'open-conversation', title: t('voicePresence.openConversation'), icon: 'arrow-square-out' as const, onPress: onOpenConversation }]
@@ -88,11 +95,12 @@ function VoiceCompanionSectionRuntime(props: Readonly<{ testID: string; onReveal
 
     if (!model) return null;
     return (
-        <SessionCompanionItemFrame label={t('voicePresence.title')} actions={actions} flush="plain" testID={props.testID}>
+        <SessionCompanionItemFrame label={t('voicePresence.title')} actions={actions} testID={props.testID}>
             {(accessory) => (
                 <VoiceGlance
                     model={model}
                     presentation="companion"
+                    readAloud={readAloud}
                     menu={accessory}
                     fresh={revealCount}
                     testID={`${props.testID}-glance`}

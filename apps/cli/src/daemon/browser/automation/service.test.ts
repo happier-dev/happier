@@ -51,6 +51,116 @@ function request(
 }
 
 describe('browser automation daemon service', () => {
+  it('leaves input admission to the input owner without a service preflight', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    try {
+      expect(await service.execute(request())).toMatchObject({ status: 'succeeded' });
+      const preflight = vi.spyOn(service.getInputControl(view), 'getAdmissionFailure');
+      expect(await service.execute(request({ actionKind: 'click', payload: { locator: { kind: 'css', value: '#submit' } } })))
+        .toMatchObject({ status: 'succeeded' });
+      expect(preflight).not.toHaveBeenCalled();
+    } finally { service.dispose(); }
+  });
+  it.each(['disconnect', 'handBack', 'close', 'dispose'] as const)('releases the held physical pointer on viewer %s', async boundary => {
+    let pointerHeld = true;
+    const service = createBrowserAutomationDaemonService({ adapter: {
+      ...readOnlyAdapter(),
+      // Physical input is an external CDP boundary; custody and lifecycle stay real.
+      releaseInput: async () => { pointerHeld = false; },
+    } });
+    try {
+      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      expect(service.claimViewerInput({ ...view, viewerId: 'viewer' })).toEqual({ ok: true });
+      if (boundary === 'disconnect') service.releaseViewerInput({ ...view, viewerId: 'viewer' });
+      else if (boundary === 'handBack') await service.handBack({ ...view, authority: 'present_user' });
+      else if (boundary === 'close') service.closeView(view);
+      else service.dispose();
+      await Promise.resolve();
+      expect(pointerHeld).toBe(false);
+    } finally { service.dispose(); }
+  });
+
+  it('keeps human control until the physical pointer release settles before hand back', async () => {
+    let finishRelease: () => void = () => undefined;
+    const release = new Promise<void>(resolve => { finishRelease = resolve; });
+    const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: () => release } });
+    try {
+      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      expect(service.claimViewerInput({ ...view, viewerId: 'viewer' })).toEqual({ ok: true });
+      const yielding = service.handBack({ ...view, authority: 'present_user' });
+      expect(service.getStatus(view).controller).toBe('human');
+      expect(service.isViewerControlling({ ...view, viewerId: 'viewer' })).toBe(false);
+      finishRelease();
+      expect(await yielding).toEqual({ ok: true });
+      expect(service.getStatus(view).controller).toBe('none');
+    } finally { finishRelease(); service.dispose(); }
+  });
+
+  it('yields disconnected viewer control after physical release without releasing a newer viewer', async () => {
+    let finishRelease: () => void = () => undefined;
+    const release = new Promise<void>(resolve => { finishRelease = resolve; });
+    const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: () => release } });
+    try {
+      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      service.claimViewerInput({ ...view, viewerId: 'old' });
+      const disconnecting = service.releaseViewerInput({ ...view, viewerId: 'old' });
+      expect(service.getStatus(view).controller).toBe('human');
+      expect(service.claimViewerInput({ ...view, viewerId: 'new' })).toEqual({ ok: true });
+      finishRelease();
+      await disconnecting;
+      expect(service.isViewerControlling({ ...view, viewerId: 'new' })).toBe(true);
+      await service.releaseViewerInput({ ...view, viewerId: 'new' });
+      await vi.waitFor(() => expect(service.getStatus(view).controller).toBe('none'));
+    } finally { finishRelease(); service.dispose(); }
+  });
+
+  it.each([false, true])('keeps the sole presentation in control after the second closes (opened before takeover: %s)', async secondBeforeTakeover => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    const first = { ...view, viewerId: 'first-presentation' };
+    const second = { ...view, viewerId: 'second-presentation' };
+    try {
+      service.registerViewer(first);
+      if (secondBeforeTakeover) service.registerViewer(second);
+      // Navigation takes human control before either presentation sends stream input.
+      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      if (!secondBeforeTakeover) service.registerViewer(second);
+      await service.releaseViewerInput(second);
+      expect(service.isViewerControlling(first)).toBe(true);
+      expect(service.claimViewerInput(first)).toEqual({ ok: true });
+      await service.releaseViewerInput(first);
+      expect(service.isViewerControlling(first)).toBe(false);
+      expect(service.getStatus(view).controller).toBe('none');
+    } finally { service.dispose(); }
+  });
+
+  it('retains human control when the physical pointer release is unknown so hand back can be retried', async () => {
+    let releaseFails = true;
+    const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: async () => {
+      if (releaseFails) throw new Error('CDP acknowledgement lost');
+    } } });
+    try {
+      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: false });
+      expect(service.getStatus(view).controller).toBe('human');
+      releaseFails = false;
+      expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: true });
+    } finally { service.dispose(); }
+  });
+
+  it('owns recent activity retention and retires the closed view', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    for (let index = 0; index < 501; index++) {
+      expect((await service.execute(request({ automationRequestId: `recent_${index}` }))).status).toBe('succeeded');
+    }
+    const timeline = service.getTimeline(view);
+    expect(timeline.entries).toHaveLength(500);
+    expect(timeline.entries[0]?.automationRequestId).toBe('recent_1');
+    expect(timeline.entries.at(-1)?.automationRequestId).toBe('recent_500');
+    service.closeView(view);
+    expect(service.getRuntimeStats().runtimeCount).toBe(0);
+    expect(service.getTimeline(view).entries).toEqual([]);
+    service.dispose();
+  });
   it('publishes uncertainty recovery only after a successful fresh observation without replaying the interrupted input', async () => {
     let finishClick: () => void = () => undefined;
     const click = new Promise<void>(resolve => { finishClick = resolve; });
@@ -90,7 +200,7 @@ describe('browser automation daemon service', () => {
       dispatchPageQuery: async () => ({ ok: true }),
       // This is the physical CDP transport boundary; the service and shared input owner remain real.
       prepareConfidentialFill: async () => ({ nativeObservation: 'not_observable',
-        recheck: async () => true, fill: async () => ({ status: 'filled', code: 'filled' }),
+        fill: async () => ({ status: 'filled', code: 'filled' }),
         finish: async () => undefined,
       }),
     } }) });
@@ -118,7 +228,7 @@ describe('browser automation daemon service', () => {
         physicalPreparation.push('prepare');
         resolveStarted();
         await preparing;
-        return { recheck: async () => true, fill: async () => ({ status: 'filled', code: 'filled' }),
+        return { fill: async () => ({ status: 'filled', code: 'filled' }),
           finish: async () => undefined };
       },
     } }) });
@@ -153,7 +263,7 @@ describe('browser automation daemon service', () => {
       dispatchPageQuery: async () => ({ ok: true }),
       prepareConfidentialFill: async () => {
         const ordinal = ++preparation;
-        return { recheck: async () => true,
+        return {
           isSafe: async () => ordinal === 3,
           fill: async () => { physicalFills += 1; return ordinal === 3 ? { status: 'refused', code: 'target_changed' }
             : ordinal === 1 && firstStatus === 'unknown' ? { status: 'unknown', code: 'delivery_unknown' }

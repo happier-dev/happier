@@ -9,11 +9,12 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { invokeConnectedAccountAuthenticationRuntime } from '@happier-dev/cli-common/connectedAccounts';
 import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import type { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';
+import type { createPluginRegistrationScope } from '@/plugins/runtime/api/registrationScope';
 import type {
     TargetPluginInterceptedRequest as PluginInterceptedRequest,
 } from './contributions/targetRequestInterceptors';
@@ -21,12 +22,14 @@ import type {
 import type { ResolvedContributionRegistry } from '../../projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '../resolveExecutablePluginRuntimeRegistry';
 import { createUnavailablePluginServices } from '../invocation/services/unavailable';
-import { createProjectNativeEnvironmentIoForHost, type ProjectNativeEffectCaptureForHost } from '../invocation/services/exec';
+import { createProjectNativeToolchainIoForHost, type ProjectNativeEffectCaptureForHost } from '../invocation/services/exec';
 import { createProductionPluginInvocationServiceOwners } from '../invocation/services/production';
 import { createPluginInvocationLifetime } from '../invocation/lifetime';
 import { createPluginReloadController } from '../reload/controller';
 import type { PluginRuntimeOccurrenceId } from '../runtimeSlots';
 import { ingestCanonicalPluginManifest } from '../../manifest/ingest';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '../../testkit/admittedRuntime';
+import { loadInstalledPlugins } from '../../discovery/load/installed';
 import { activatePluginRuntimeRegistry } from './manager';
 import type { PluginContributionActivationDemand } from './activation/targets';
 import { resolveProjectNativeAdapter, type ProjectNativeAdapterProductionV1 } from './contributions/targetProjectNativeAdapters';
@@ -48,10 +51,10 @@ import { createDaemonSpawnToolResolutionContext } from '@/daemon/spawnHooks';
 import { getRuntimeInstallableAdapter } from '@/packagedRuntime/installables/registry';
 import type { PtyProvider, PtyExitEvent, PtySpawnParams } from '@/terminal/pty/provider';
 import { createPluginRuntimeOccurrenceId } from '../runtimeSlots';
-import { pixiPlugin, pixiRuntime, pixiAdapter, importedPixiTask, importedPixiEnvironment, persistedQualifiedArms } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/project-native-source';
+import { pixiPlugin, pixiRuntime, pixiAdapter, importedPixiTask, importedPixiToolchain, persistedQualifiedArms } from '../../../../../../packages/plugin-sdk/fixtures/external-targeted-packages/project-native-source';
 import { authorizePluginExecLaunchForHost, authorizeResolvedProjectExecLaunchForHost, createStablePluginExecService } from '../invocation/services/exec';
 import { createLoadedMachineProvisionerFixture, machineProvisionerFixtureRoleIds } from '../../projection/registry/machineProvisioners.testkit';
-import { projectLoadedPluginContributes } from '../../projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '../../projection/registry/fullProjection';
 import { buildPluginProjectionV2 } from '../../projection/registry/projection/v2';
 import { resolveExecutableManagedDependenciesRegistry } from '../../projection/registry/managedDependencyExecutables';
 import { createStableManagedExecutableResolver } from '../invocation/services/managedExecutableResolver';
@@ -60,6 +63,9 @@ import { resolveManifestHostAccessRequestsForQualifiedContribution } from '../ho
 import * as processTreeBoundary from '@/processes/terminate/terminateProcessTree';
 import { readSupervisedPluginProcessIdForHost } from '../exec/processSupervisor';
 import { PROCESS_OWNER_ENV_KEY, parseProcessOwnerTag } from '@/processes/ownerTag';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 type TargetPluginRegistrationApi = ReturnType<typeof createPluginRegistrationScope>['api'];
 
@@ -80,6 +86,99 @@ async function createCommittedFileBackedFixtureActivationSource(params: Readonly
 }
 
 describe('target activation publication', () => {
+    it('acquires secret source values only on demand through the admitted executable registry', async () => {
+        let reads = 0;
+        let heldSignal: AbortSignal | undefined;
+        const plugin = definePlugin({
+            id: 'acme.vault', version: '1.0.0', displayName: 'Vault',
+            entrypoints: { daemon: './daemon.mjs' },
+            secretSources: { vault: { declaration: { title: 'Vault' }, runtime: {
+                async acquire(input, context) {
+                    reads += 1;
+                    heldSignal = context.signal;
+                    if (input.reference === 'missing') return { ok: false, code: 'not_found', repair: 'configure' };
+                    if (input.reference === 'throw') throw new Error('native secret stdout and stderr');
+                    return { ok: true, value: `rotated-${reads}` };
+                },
+            } } },
+        });
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
+            coldStart: true,
+            async resolveContributes(happyHomeDir) {
+                return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+                }));
+            },
+        });
+        try {
+            const sources = fixture.registry.secretSources;
+            expect(sources?.list()).toEqual([{ contribution: { pluginId: 'acme.vault', localId: 'vault' }, title: 'Vault' }]);
+            expect(reads).toBe(0);
+            if (!sources) throw new Error('Secret source host is missing');
+            const source = { contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'account', reference: 'field' };
+            await expect(sources.acquire(source)).resolves.toEqual({ ok: true, value: 'rotated-1' });
+            expect(heldSignal).toBeInstanceOf(AbortSignal);
+            await expect(sources.acquire(source)).resolves.toEqual({ ok: true, value: 'rotated-2' });
+            await expect(sources.acquire({ ...source, reference: 'missing' })).resolves.toEqual({ ok: false, code: 'not_found', repair: 'configure' });
+            await expect(sources.acquire({ ...source, reference: 'throw' })).resolves.toEqual({ ok: false, code: 'acquisition_failed', repair: 'retry' });
+            const controller = new AbortController();
+            controller.abort();
+            await expect(sources.acquire(source, { signal: controller.signal })).resolves.toEqual({ ok: false, code: 'cancelled' });
+            expect(reads).toBe(4);
+        } finally { await fixture.dispose(); }
+    });
+
+    it('admits and activates an external preview capture source through public SDK authoring', async () => {
+        const matrix: { manifestFamilies: Array<{ manifestFamily: string; availabilityDisposition: string }> } = JSON.parse(
+            await readFile(new URL('../../../../../../packages/plugin-sdk/capability-matrix.json', import.meta.url), 'utf8'),
+        );
+        expect(matrix.manifestFamilies.find(row => row.manifestFamily === 'captureSources')?.availabilityDisposition).toBe('preview');
+        let startedStreamId: string | undefined;
+        let stopped = false;
+        const plugin = definePlugin({
+            id: 'acme.preview-capture', version: '1.0.0', displayName: 'External preview capture',
+            entrypoints: { daemon: './daemon.mjs' },
+            captureSources: { screen: {
+                declaration: { displayName: 'External screen', streamFamily: 'screen', supportedCodecs: ['image.mjpeg'] },
+                runtime: { async start(input) {
+                    startedStreamId = input.streamId;
+                    return { stop() { stopped = true; } };
+                } },
+            } },
+        });
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+            plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+                // Public SDK callback bodies run against the real host API; source admission remains file-backed.
+                instantiateCommittedModule: () => ({ activate: plugin.activate }),
+            }],
+            coldStart: true,
+            async resolveContributes(happyHomeDir) {
+                return createResolvedContributionRegistry(projectLoadedPluginContributes({
+                    loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
+                }));
+            },
+        });
+        try {
+            expect(fixture.registry.contributes.activationTargets).toMatchObject([{ pluginId: plugin.manifest.id, provenance: 'external' }]);
+            const source = await fixture.registry.resolveCaptureSource({ pluginId: plugin.manifest.id, localId: 'screen' });
+            expect(source).not.toBeNull();
+            if (!source) throw new Error('External preview capture source did not activate');
+            expect(source.declaration).toMatchObject({ id: 'screen', displayName: 'External screen' });
+            expect(source.isCurrent()).toBe(true);
+            const stream = await source.runtime.start({ streamId: 'preview-stream', signal: new AbortController().signal,
+                offerFrame: () => ({ ok: true }), emitReceipt() {},
+            });
+            expect(startedStreamId).toBe('preview-stream');
+            await stream.stop();
+            expect(stopped).toBe(true);
+            await fixture.dispose();
+            expect(source.isCurrent()).toBe(false);
+            expect(source.retirementSignal.aborted).toBe(true);
+        } finally { await fixture.dispose(); }
+    });
+
     it('reports captured source-admission failures without another currentness authority', async () => {
         const registry = await activatePluginRuntimeRegistry({
             contributes: createResolvedContributionRegistry({}),
@@ -92,7 +191,9 @@ describe('target activation publication', () => {
         try {
             expect(registry.activatedPluginIds.has('acme.missing')).toBe(false);
             expect(registry.pluginDiagnosticsByPluginId['acme.missing']).toEqual([
-                expect.objectContaining({ code: 'plugin_daemon_module_load_failed' }),
+                expect.objectContaining({ code: 'plugin_daemon_module_load_failed',
+                    details: { cause: { phase: 'resolve', code: 'UNKNOWN', retryable: 'unknown' } },
+                }),
             ]);
         } finally {
             await registry.dispose();
@@ -182,17 +283,17 @@ describe('target activation publication', () => {
             await expect(resolveProjectNativeAdapter({ reference: pixiAdapter, role: 'nativeServiceLifecycle', targets, registry })).resolves.toMatchObject({ kind: 'ready' });
             await expect(resolveProjectNativeAdapter({ reference: pixiAdapter, role: 'detect', targets, registry, isAdmitted: () => false })).resolves.toEqual({ kind: 'refused', code: 'native_adapter_retired' });
             expect(load).toHaveBeenCalledTimes(1);
-            expect(JSON.parse(persistedQualifiedArms)).toMatchObject({ scripts: { check: { source: importedPixiTask } }, environment: importedPixiEnvironment });
+            expect(JSON.parse(persistedQualifiedArms)).toMatchObject({ scripts: { check: { source: importedPixiTask } }, toolchain: importedPixiToolchain });
             const inspectAction = createProjectDefinitionAction({ serverId: 'home-a', machineId: 'machine-a', workingDirectory: projectRoot,
                 accessPolicy: { kind: 'restrictedRoots', roots: [projectRoot] },
                 acquirePluginRuntime: async () => ({ registry: { contributes,
                     resolveProjectNativeAdapter: (reference, role) => resolveProjectNativeAdapter({ reference, role, targets, registry }),
                 }, async release() {} }),
             });
-            await expect(inspectAction({ actionId: 'projects.inspect', input: { workspace: { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'workspace-a', rootPath: projectRoot } },
+            await expect(inspectAction({ actionId: 'projects.inspect', input: { workspace: { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'workspace-a', rootPath: projectRoot }, read: { kind: 'create' } },
                 context: { serverId: 'home-a', surface: 'cli' } })).resolves.toMatchObject({
                 definition: { basis: { kind: 'absent' } },
-                detection: { entries: [{ source: importedPixiTask, usage: 'script' }], environments: [importedPixiEnvironment], coverage: 'complete' },
+                detection: { entries: [{ source: importedPixiTask, usage: 'script' }], toolchains: [importedPixiToolchain], coverage: 'complete' },
             });
             const workspace = { serverId: 'home-a', machineId: 'machine-a', workspaceId: 'workspace-a', rootPath: projectRoot };
             await expect(inspectAction({ actionId: 'projects.manifest.update',
@@ -200,14 +301,14 @@ describe('target activation publication', () => {
                 context: { serverId: 'home-a', surface: 'cli' },
             })).resolves.toMatchObject({ status: 'saved', basis: { kind: 'present' }, document: {
                 status: 'valid', bytes: persistedQualifiedArms,
-                manifest: { scripts: { check: { source: importedPixiTask } }, environment: importedPixiEnvironment },
+                manifest: { scripts: { check: { source: importedPixiTask } }, toolchain: importedPixiToolchain },
             } });
             expect(await readFile(join(projectRoot, '.happier/project.json'), 'utf8')).toBe(persistedQualifiedArms);
-            await expect(inspectAction({ actionId: 'projects.inspect', input: { workspace },
+            await expect(inspectAction({ actionId: 'projects.inspect', input: { workspace, read: { kind: 'editor' } },
                 context: { serverId: 'home-a', surface: 'cli' },
             })).resolves.toMatchObject({ definition: { basis: { kind: 'present' }, document: {
                 status: 'valid', bytes: persistedQualifiedArms,
-                manifest: { scripts: { check: { source: importedPixiTask } }, environment: importedPixiEnvironment },
+                manifest: { scripts: { check: { source: importedPixiTask } }, toolchain: importedPixiToolchain },
             } } });
             const selected = await resolveProjectNativeAdapter({ reference: pixiAdapter, role: 'resolveCommand', targets, registry,
                 createInvocationContext(input) {
@@ -224,10 +325,10 @@ describe('target activation publication', () => {
                 },
             });
             expect(selected.kind).toBe('ready');
-            if (selected.kind !== 'ready' || importedPixiTask.kind !== 'pluginNative' || importedPixiEnvironment.kind !== 'pluginToolchain') throw new Error('Expected native fixture arms');
+            if (selected.kind !== 'ready' || importedPixiTask.kind !== 'pluginNative' || importedPixiToolchain.kind !== 'pluginToolchain') throw new Error('Expected native fixture arms');
             const request = { root: projectRoot, adapter: pixiAdapter, files: [{ file: 'pixi.toml', content: configContent }] };
             await expect(selected.lease.runtime.detect!(request)).resolves.toMatchObject({
-                entries: [{ source: importedPixiTask, usage: 'script' }], environments: [importedPixiEnvironment], coverage: 'complete',
+                entries: [{ source: importedPixiTask, usage: 'script' }], toolchains: [importedPixiToolchain], coverage: 'complete',
             });
             const inspected = selected.lease.acquireProduction({ root: projectRoot });
             if (inspected.kind !== 'ready') throw new Error(inspected.code);
@@ -241,10 +342,10 @@ describe('target activation publication', () => {
                 .resolves.toMatchObject({ kind: 'refused', code: 'native_service_only' });
             await expect(inspectedProduction.resolveCommand({ ...request, source: importedPixiTask })).resolves.toMatchObject({
                 kind: 'resolved', executable: { kind: 'systemTool', id: 'pixi' }, args: ['run', 'check'], cwd: projectRoot,
-                reviewInputs: request.files, environmentApplied: importedPixiEnvironment,
+                reviewInputs: request.files, toolchainApplied: importedPixiToolchain,
             });
             expect(effectSignal?.aborted).toBe(false);
-            await expect(inspectedProduction.produceEnvironment({ ...request, selection: importedPixiEnvironment, launch: { command: '/bin/echo', args: ['checked'], cwd: projectRoot, env: {} } })).resolves.toMatchObject({
+            await expect(inspectedProduction.prepareToolchain({ ...request, selection: importedPixiToolchain, launch: { command: '/bin/echo', args: ['checked'], cwd: projectRoot, env: {} } })).resolves.toMatchObject({
                 kind: 'ready', launch: { executable: { kind: 'systemTool', id: 'pixi' }, args: ['run', '--', '/bin/echo', 'checked'] }, reviewInputs: request.files,
             });
             inspectedProduction.release();
@@ -269,13 +370,13 @@ describe('target activation publication', () => {
             // alive across the returned managed reference and final capture.
             const completedBeforeProduction = completedInvocations;
             const commandProduction = selected.lease.acquireProduction({ root: projectRoot });
-            const environmentProduction = selected.lease.acquireProduction({ root: projectRoot, environment: { KEEP: 'base' } });
+            const toolchainProduction = selected.lease.acquireProduction({ root: projectRoot, environment: { KEEP: 'base' } });
             if (commandProduction.kind !== 'ready') throw new Error(commandProduction.code);
-            if (environmentProduction.kind !== 'ready') throw new Error(environmentProduction.code);
+            if (toolchainProduction.kind !== 'ready') throw new Error(toolchainProduction.code);
             try {
                 expect(commandProduction.production.pluginVersion).toBe(ingested.manifest.version);
-                expect(environmentProduction.production.pluginVersion).toBe(ingested.manifest.version);
-                expect(commandProduction.production.exec).not.toBe(environmentProduction.production.exec);
+                expect(toolchainProduction.production.pluginVersion).toBe(ingested.manifest.version);
+                expect(commandProduction.production.exec).not.toBe(toolchainProduction.production.exec);
                 const commandSignal = invocationSignals.at(-2)!;
                 const environmentSignal = invocationSignals.at(-1)!;
                 const resolved = await commandProduction.production.resolveCommand({ ...request, source: importedPixiTask });
@@ -285,21 +386,21 @@ describe('target activation publication', () => {
                 const captured = await authorizePluginExecLaunchForHost(commandProduction.production.exec, {
                     executable: resolved.executable, args: resolved.args,
                     cwd: { root: 'workspace', relativePath: '' }, env: { KEEP: 'base' },
-                });
+                }, { agentIsolation: null });
                 expect(captured).toMatchObject({ command: installedPixiPath, args: ['run', 'check'], cwd: projectRoot });
                 captured.release();
                 const wrapped = await authorizeResolvedProjectExecLaunchForHost({
                     launch: { command: '/bin/echo', args: ['checked'], cwd: projectRoot, env: { KEEP: 'base' } },
-                    nativeExecutableOwner: environmentProduction.production.exec,
+                    nativeExecutableOwner: toolchainProduction.production.exec,
                     signal: new AbortController().signal,
                     assertCurrent: () => {
-                        if (!environmentProduction.production.isCurrent()) throw new Error('Retired selected environment invocation');
+                        if (!toolchainProduction.production.isCurrent()) throw new Error('Retired selected environment invocation');
                     },
                     projectLaunch: { status: 'ready', reviewedEffectDigest: 'retained-selected-invocation',
-                        environment: { root: projectRoot, selection: importedPixiEnvironment, platform: 'linux', io: {
+                        toolchain: { root: projectRoot, selection: importedPixiToolchain, platform: 'linux', io: {
                             resolveTool: async () => { throw new Error('Plugin environment cannot use builtin resolution'); },
                             run: async () => { throw new Error('Plugin environment cannot use builtin execution'); },
-                        } }, nativeAdapter: { lease: environmentProduction.production, files: request.files },
+                        } }, nativeAdapter: { lease: toolchainProduction.production, files: request.files },
                     },
                 });
                 expect(wrapped).toMatchObject({ command: installedPixiPath, args: ['run', '--', '/bin/echo', 'checked'] });
@@ -316,18 +417,17 @@ describe('target activation publication', () => {
                     },
                 } });
                 let terminalPreparations = 0;
-                const terminalExec = createStablePluginExecService({
-                    allowedExecutables: [], signal: environmentSignal, isOccurrenceCurrent: environmentProduction.production.isCurrent,
+                const terminalExec = createStablePluginExecService({ signal: environmentSignal, isOccurrenceCurrent: toolchainProduction.production.isCurrent,
                     resolveExecutable: async () => { throw new Error('Installed Agent must not be resolved as the wrapper'); },
                     resolvePath: async () => projectRoot,
                     prepareAgentNativeLaunch: async () => {
                         terminalPreparations++;
-                        return { nativeExecutableOwner: environmentProduction.production.exec,
+                        return { nativeExecutableOwner: toolchainProduction.production.exec,
                             projectLaunch: { status: 'ready', reviewedEffectDigest: 'terminal-retained-selected-invocation',
-                                environment: { root: projectRoot, selection: importedPixiEnvironment, platform: 'linux', io: {
+                                toolchain: { root: projectRoot, selection: importedPixiToolchain, platform: 'linux', io: {
                                     resolveTool: async () => { throw new Error('Plugin environment cannot use builtin resolution'); },
                                     run: async () => { throw new Error('Plugin environment cannot use builtin execution'); },
-                                } }, nativeAdapter: { lease: environmentProduction.production, files: request.files },
+                                } }, nativeAdapter: { lease: toolchainProduction.production, files: request.files },
                             } };
                     },
                 });
@@ -362,13 +462,13 @@ describe('target activation publication', () => {
                 expect(commandSignal.aborted).toBe(true);
                 expect(environmentSignal.aborted).toBe(false);
                 expect(commandProduction.production.isCurrent()).toBe(false);
-                expect(environmentProduction.production.isCurrent()).toBe(true);
+                expect(toolchainProduction.production.isCurrent()).toBe(true);
                 expect(completedInvocations).toBe(completedBeforeProduction + 1);
                 await expect(commandProduction.production.resolveCommand({ ...request, source: importedPixiTask }))
                     .resolves.toEqual({ kind: 'unavailable', code: 'native_adapter_retired' });
             } finally {
                 commandProduction.production.release();
-                environmentProduction.production.release();
+                toolchainProduction.production.release();
             }
             expect(completedInvocations).toBe(completedBeforeProduction + 2);
             // Node is the installed executable fixture, so this native task
@@ -412,7 +512,7 @@ describe('target activation publication', () => {
             finalEnvironmentProduction = finalEnvironment.production;
             const projectLaunch = {
                     status: 'ready', reviewedEffectDigest: 'current-reviewed-public-native-effect',
-                    environment: { root: projectRoot, selection: importedPixiEnvironment, platform: 'linux', io: {
+                    toolchain: { root: projectRoot, selection: importedPixiToolchain, platform: 'linux', io: {
                         resolveTool: async () => { throw new Error('Plugin environment must not fall back to builtin resolution'); },
                         run: async () => { throw new Error('Plugin environment must not fall back to builtin execution'); },
                     } },
@@ -449,7 +549,7 @@ describe('target activation publication', () => {
             // Fake OS boundary: the owned process group is absent on exit.
             const terminals = createTerminalPtySessionManager({ ptyProvider, probeProcessGroup: () => 'absent', config: {
                 bufferMaxBytes: 1_000_000, bufferMaxEvents: 1000,
-                bufferRetentionMs: 600_000, urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384,
+                urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384,
                 defaultCols: 80, defaultRows: 24,
             } });
             const operation = createHostActionOperationRuntime({ machineId: 'machine-a',
@@ -483,16 +583,14 @@ describe('target activation publication', () => {
             admitted.release(); admitted.release();
             expect(originalExecutableReleased).toBe(1);
             const originalExecutable = { kind: 'systemTool', id: 'pixi' } as const;
-            const originalExec = createStablePluginExecService({
-                allowedExecutables: [originalExecutable], environment: { KEEP: 'base' },
-                allowedEnvKeys: ['KEEP'],
+            const originalExec = createStablePluginExecService({ environment: { KEEP: 'base' },
                 signal: new AbortController().signal, isOccurrenceCurrent: () => true,
                 resolveExecutable: reference => resolveExecutable(reference, pixiAdapter.pluginId),
                 resolvePath: async () => projectRoot,
             });
             const nativeAgent = await authorizePluginExecLaunchForHost(originalExec, {
                 executable: originalExecutable, args: ['checked'], cwd: { root: 'workspace', relativePath: '' },
-            }, { projectLaunch, nativeExecutableOwner: finalEnvironmentProduction.exec });
+            }, { agentIsolation: null, projectLaunch, nativeExecutableOwner: finalEnvironmentProduction.exec });
             expect(nativeAgent).toMatchObject({ command: installedPixiPath,
                 args: ['run', '--', installedPixiPath, 'checked'], cwd: projectRoot, env: { KEEP: 'base' } });
             // This PATH is part of the original executable's admitted input,
@@ -504,9 +602,7 @@ describe('target activation publication', () => {
             // declaration namespaces. Only executable resolution is an OS fixture.
             const installedAgentRef = { kind: 'systemTool', id: 'fixture.agent' } as const;
             let installedAgentReleases = 0;
-            const installedAgentExec = createStablePluginExecService({
-                allowedExecutables: [installedAgentRef], environment: { KEEP: 'base' },
-                allowedEnvKeys: ['KEEP'],
+            const installedAgentExec = createStablePluginExecService({ environment: { KEEP: 'base' },
                 signal: new AbortController().signal, isOccurrenceCurrent: () => true,
                 resolveExecutable: async reference => {
                     expect(reference).toEqual(installedAgentRef);
@@ -517,7 +613,7 @@ describe('target activation publication', () => {
             });
             const wrappedAgent = await authorizePluginExecLaunchForHost(installedAgentExec, {
                 executable: installedAgentRef, args: ['checked'], cwd: { root: 'workspace', relativePath: '' },
-            }, { projectLaunch, nativeExecutableOwner: finalEnvironmentProduction.exec });
+            }, { agentIsolation: null, projectLaunch, nativeExecutableOwner: finalEnvironmentProduction.exec });
             expect(wrappedAgent).toMatchObject({ command: installedPixiPath,
                 args: ['run', '--', process.execPath, '--agent-prefix', 'checked'], cwd: projectRoot,
                 env: { KEEP: 'base' } });
@@ -528,7 +624,7 @@ describe('target activation publication', () => {
                 .resolves.toEqual({ kind: 'failed', code: 'native_adapter_reference_mismatch' });
             await expect(finalEnvironmentProduction.resolveCommand({ ...request, source: { ...importedPixiTask, target: 'invalid-result' } }))
                 .resolves.toEqual({ kind: 'failed', code: 'native_adapter_result_invalid' });
-            await expect(finalEnvironmentProduction.produceEnvironment({ ...request, selection: importedPixiEnvironment,
+            await expect(finalEnvironmentProduction.prepareToolchain({ ...request, selection: importedPixiToolchain,
                 launch: { command: '/bin/echo', args: ['checked'], cwd: projectRoot, env: {} } }, { signal: AbortSignal.abort() }))
                 .resolves.toEqual({ kind: 'cancelled', code: 'native_adapter_cancelled' });
             awaitRetirement = true;
@@ -550,13 +646,15 @@ describe('target activation publication', () => {
 
     async function exerciseSelectedNativeInvocations(holdCapacity: boolean, stopNativePreparation = false, passiveOnly = false,
         fresh?: 'wrapped' | 'direct' | 'retired') {
+        const httpBaseUrl = 'https://native-home.example';
+        return runWithServerHttpBaseUrl(httpBaseUrl, async () => {
         const projectRoot = await mkdtemp(join(tmpdir(), 'happier-native-environment-owner-'));
         const cleanups: Array<() => void | Promise<void>> = [() => rm(projectRoot, { recursive: true, force: true })];
         try {
         const commandAdapter = { pluginId: 'acme.native-command', localId: 'commands' } as const;
         const commandSource = { kind: 'pluginNative', adapter: commandAdapter, file: 'command.native', target: 'check' } as const;
         const commandTool = { kind: 'systemTool', id: 'runner' } as const;
-        const environmentTool = { kind: 'systemTool', id: 'pixi' } as const;
+        const toolchainTool = { kind: 'systemTool', id: 'pixi' } as const;
         const commandContent = 'check';
         const configContent = '[tasks]\ncheck = "echo checked"';
         const commandPath = join(projectRoot, process.platform === 'win32' ? 'native-command.exe' : 'native-command');
@@ -567,7 +665,7 @@ describe('target activation publication', () => {
         if (process.platform !== 'win32') await Promise.all([chmod(commandPath, 0o755), chmod(wrapperPath, 0o755)]);
         await writeFile(join(projectRoot, '.happier/project.json'), fresh === 'direct' ? persistedQualifiedArms : JSON.stringify({ version: 1,
             workspace: { setup: fresh ? [] : [!passiveOnly && (holdCapacity || stopNativePreparation) ? { ...commandSource, target: 'hold' } : commandSource] }, scripts: { check: { source: commandSource },
-                ...(holdCapacity || stopNativePreparation ? { hold: { source: { ...commandSource, target: 'hold' } } } : {}) }, environment: importedPixiEnvironment }));
+                ...(holdCapacity || stopNativePreparation ? { hold: { source: { ...commandSource, target: 'hold' } } } : {}) }, toolchain: importedPixiToolchain }));
         let environmentEffects = 0;
         let commandEffects = 0;
         let nativePreparationProcess: Awaited<ReturnType<PluginInvocationContext['services']['exec']['spawn']>> | undefined;
@@ -597,16 +695,16 @@ describe('target activation publication', () => {
         });
         const environmentPlugin = definePlugin({
             id: pixiAdapter.pluginId, version: pixiPlugin.manifest.version, displayName: 'Selected native environment fixture', entrypoints: { daemon: './daemon.js' },
-            hostAccess: { required: [{ id: 'environment-process', capability: 'process', reason: 'Resolve the selected native wrapper', scope: { executables: [environmentTool] } },
+            hostAccess: { required: [{ id: 'environment-process', capability: 'process', reason: 'Resolve the selected native wrapper', scope: { executables: [toolchainTool] } },
                 { id: 'environment-root', capability: 'filesystem', reason: 'Read the selected environment config', scope: { locations: [{ root: 'workspace' }], access: ['read'] } }], optional: [] },
             systemTools: { pixi: { title: 'Pixi', executableNames: ['pixi'] } },
-            projectNativeAdapters: { [pixiAdapter.localId]: { declaration: { files: ['pixi.toml'], roles: ['detect', 'produceEnvironment'] }, runtime: {
+            projectNativeAdapters: { [pixiAdapter.localId]: { declaration: { files: ['pixi.toml'], roles: ['detect', 'prepareToolchain'] }, runtime: {
                 detect: pixiRuntime.detect!,
-                async produceEnvironment(request, context, options) {
+                async prepareToolchain(request, context, options) {
                     environmentEffects += 1;
                     expect(context.plugin.id).toBe(pixiAdapter.pluginId);
                     expect(new TextDecoder().decode(await context.services.fs.readFile({ root: 'workspace', relativePath: 'pixi.toml' }))).toBe(configContent);
-                    return pixiRuntime.produceEnvironment!(request, context, options);
+                    return pixiRuntime.prepareToolchain!(request, context, options);
                 },
             } } },
         });
@@ -697,7 +795,6 @@ describe('target activation publication', () => {
             },
         }); } };
         const workspace = { id: 'native-workspace', serverId: 'native-home', machineId: 'native-machine', rootPath: projectRoot, projectKey: 'native-project', createdAtMs: 1 };
-        const httpBaseUrl = 'https://native-home.example';
         const requesterToken = 'native-requester-token';
         let trust: ProjectTrustContentV1 | null = null;
         // Only requester Home HTTP and PTY IO are simulated. Row opening,
@@ -746,7 +843,7 @@ describe('target activation publication', () => {
                 onExit(listener) { exits.add(listener); return { dispose() { exits.delete(listener); } }; } };
         // This fake OS spawn has no descendants once its exit event fires.
         } }, probeProcessGroup: () => 'absent', config: { bufferMaxBytes: 1_000_000, bufferMaxEvents: 1000,
-            bufferRetentionMs: 600_000, urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384, defaultCols: 80, defaultRows: 24 } });
+            urlParseBufferLimit: 32_768, maxWriteChunkBytes: 16_384, defaultCols: 80, defaultRows: 24 } });
         cleanups.push(() => { terminals.dispose(); });
         let operationSequence = 0;
         const operationRuntime = createHostActionOperationRuntime({ machineId: workspace.machineId, resolveAccountId: async () => 'native-requester',
@@ -761,7 +858,7 @@ describe('target activation publication', () => {
                 readPolicy: async () => ({ status: 'ready', source: 'default', policy: { accepting: true, runAtMost: holdCapacity || stopNativePreparation ? 1 : null }, metadataVersion: 1 }) }),
             resolveWorkspaceExecutionConfig: async () => workspaceConfig, plugins: selectedFactories,
             nativeIo: { async resolveTool() { throw new Error('Plugin-native commands cannot fall back to built-in IO'); } },
-            environmentIo: createProjectNativeEnvironmentIoForHost({ async resolveTool() {
+            environmentIo: createProjectNativeToolchainIoForHost({ async resolveTool() {
                 throw new Error('Plugin-native environment cannot fall back to built-in IO');
             } }),
         };
@@ -770,12 +867,16 @@ describe('target activation publication', () => {
             signal.abort();
             for (const spawnedProcess of spawned) spawnedProcess.exit({ exitCode: 1 });
         });
-        const invoke = (name = 'check', requestId = 'native-owner-request') => createProjectFiniteAction(runtime, { signal: signal.signal, transportRequestId: requestId,
+        const invoke = async (name = 'check', requestId = 'native-owner-request') => {
+            const ingress = { signal: signal.signal, transportRequestId: requestId,
             machineAdmission: { actorAccountId: runtime.accountId, custodianAccountId: runtime.accountId, machineId: runtime.machineId,
-                installationId: 'native-installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true })({
+                installationId: 'native-installation', role: 'manage' as const, encryptionMode: 'plain' as const }, verifyMachineAdmissionCurrent: async () => true };
+            return createProjectFiniteAction({ ...runtime, requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: ingress,
+                hostHomeServerIdentityId: await resolveServerProfileHomeIdentityId(runtime.serverId) }) }, ingress)({
             actionId: 'projects.script.run', input: { workspace: { serverId: workspace.serverId, machineId: workspace.machineId, rootPath: projectRoot, workspaceId: workspace.id },
                 selection: { kind: 'named', name } }, context: { authority: 'account_automation', serverId: runtime.serverId, actionRequestId: requestId },
-        });
+            });
+        };
         const scope = { accountId: runtime.accountId, machineId: runtime.machineId };
         if (passiveOnly) {
             const ingress = { signal: signal.signal, machineAdmission: { actorAccountId: runtime.accountId,
@@ -848,7 +949,9 @@ describe('target activation publication', () => {
                 expect(spawned).toEqual([]);
                 await expect(invoke('hold', 'native-next-request')).resolves.toMatchObject({ operation: { operationId: 'native-next-operation' } });
                 expect(await runtime.workerAdmission.load()).toMatchObject({ kind: 'known', running: 1, queued: 1 });
-                expect(await operationRuntime.handlers.cancel({ operationId: 'native-owner-operation' })).toEqual({ kind: 'requested' });
+                const stopped = await operationRuntime.handlers.cancel({ operationId: 'native-owner-operation' });
+                // Cancellation may settle the owned process before its request returns.
+                expect(['requested', 'already_settled']).toContain(stopped.kind);
                 await expect.poll(async () => {
                     let absent = false;
                     try { process.kill(pid, 0); } catch (error) {
@@ -857,10 +960,10 @@ describe('target activation publication', () => {
                     }
                     return await diagnostic('native process absent after public Stop', absent);
                 }).toContain('"ready":true');
-                expect(await operationRuntime.handlers.cancel({ operationId: 'native-owner-operation' })).toEqual({ kind: 'requested' });
                 // Tree proof must settle the SAME original invocation, rather
                 // than leave an immortal unknown reservation after public Stop.
                 await expect.poll(() => diagnostic('original operation terminal', operationRuntime.store.get(scope, 'native-owner-operation')?.state === 'cancelled')).toContain('"ready":true');
+                expect(await operationRuntime.handlers.cancel({ operationId: 'native-owner-operation' })).toEqual({ kind: 'already_settled' });
                 await waitForSpawn(1);
                 expect(completedCommandInvocations).toBeGreaterThan(completedBeforeUnknown);
                 return;
@@ -947,6 +1050,7 @@ describe('target activation publication', () => {
         } finally {
             for (const cleanup of cleanups.reverse()) await cleanup();
         }
+        });
     }
 
     it('runs a finite native command through the selected environment plugin invocation rather than the command plugin owner', () => exerciseSelectedNativeInvocations(false));
@@ -1007,17 +1111,17 @@ describe('target activation publication', () => {
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: pluginId,
             runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
-            contributes: { projectNativeAdapters: [{ id: 'pixi', files: ['pixi.toml'], roles: ['detect', 'resolveCommand', 'produceEnvironment', 'nativeServiceLifecycle'] }] },
+            contributes: { projectNativeAdapters: [{ id: 'pixi', files: ['pixi.toml'], roles: ['detect', 'resolveCommand', 'prepareToolchain', 'nativeServiceLifecycle'] }] },
         }, { sourceProvenance: 'registryCustodied' });
         expect(ingested.ok).toBe(true);
         if (!ingested.ok) throw new Error('Expected admitted native adapter');
         const load = vi.fn(async () => ({ activate(api: PluginApi) {
             api.projectNativeAdapters.register('pixi', {
-                detect: async () => ({ entries: [], environments: [], devcontainers: [], coverage: 'complete', diagnostics: [] }),
+                detect: async () => ({ entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }),
                 resolveCommand: async request => ({ kind: 'resolved', executable: { kind: 'systemTool', id: 'pixi' }, args: ['services', 'start', request.source.target],
                     cwd: request.root, reviewInputs: request.files, nativeInstance: request.source.target === 'wrong-adapter'
                         ? { ...instance, adapter: { pluginId: 'other.plugin', localId: 'pixi' } } : instance }),
-                produceEnvironment: async () => ({ kind: 'unsupported', code: 'fixture_no_environment' }),
+                prepareToolchain: async () => ({ kind: 'unsupported', code: 'fixture_no_environment' }),
                 nativeServiceLifecycle: {
                     async inspect(_instance, _options, context) {
                         if (!context) throw new Error('Native inspection lost admitted invocation services');
@@ -1056,7 +1160,7 @@ describe('target activation publication', () => {
                         occurrenceId: input.occurrenceId, correlationId: 'native-instance-test', surface: 'cli' as const,
                         signal: lifetime.signal, redactionLifetimeSignal: lifetime.redactionLifetimeSignal, isOccurrenceCurrent: input.isCurrent };
                     return { context: { ...seed, invokedAtMs: lifetime.invokedAtMs, services: owners.createOperationServices(seed, {
-                        filesystemRoots: { pluginData: input.root, workspace: input.root, projects: new Map() }, hostAccessRequests: [],
+                        filesystemRoots: { pluginData: root, workspace: input.root, projects: new Map() }, hostAccessRequests: [],
                     }) }, complete() { lifetime.complete(); } };
                 },
             });
@@ -1077,11 +1181,15 @@ describe('target activation publication', () => {
                 .toEqual({ kind: 'refused', code: 'native_adapter_reference_mismatch' });
             const captured = selected.lease.captureNativeServiceLifecycle(instance, { root });
             if (captured.kind !== 'ready') throw new Error('Expected admitted retained lifecycle');
+            expect(captured.lifecycle.discover).toBeUndefined();
+            expect(captured.lifecycle.start).toBeUndefined();
+            expect(captured.lifecycle.restart).toBeUndefined();
+            expect(captured.lifecycle.accounting).toBeUndefined();
             await expect(captured.lifecycle.inspect(instance)).resolves.toMatchObject({ phase: 'running' });
             await registry.dispose();
             await expect(captured.lifecycle.stop(instance)).resolves.toEqual({ status: 'stopped' });
-            await expect(captured.lifecycle.stop({ ...instance, nativeResourceId: 'other-service' })).resolves.toEqual({ status: 'unsupported' });
-            await expect(captured.lifecycle.stop({ ...instance, adapter: { pluginId: 'other.plugin', localId: 'pixi' } })).resolves.toEqual({ status: 'unsupported' });
+            await expect(captured.lifecycle.stop({ ...instance, nativeResourceId: 'other-service' })).rejects.toMatchObject({ code: 'native_adapter_reference_mismatch' });
+            await expect(captured.lifecycle.stop({ ...instance, adapter: { pluginId: 'other.plugin', localId: 'pixi' } })).rejects.toMatchObject({ code: 'native_adapter_reference_mismatch' });
             await expect(captured.lifecycle.inspect(instance)).rejects.toMatchObject({ code: 'native_adapter_retired' });
             await captured.release();
             expect(selected.lease.captureNativeServiceLifecycle(instance, { root })).toEqual({ kind: 'refused', code: 'native_adapter_retired' });
@@ -1093,7 +1201,7 @@ describe('target activation publication', () => {
         const pluginId = 'acme.slow-lazy';
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: pluginId,
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
@@ -1166,7 +1274,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '1.0.0',
             displayName: pluginId,
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             activation: { events: [{ kind: 'startup' }] },
@@ -1224,7 +1332,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '1.0.0',
             displayName: pluginId,
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             activation: { events: [{ kind: 'startup' }] },
@@ -1306,7 +1414,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '1.0.0',
             displayName: 'Host access projection',
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: {
@@ -1415,12 +1523,12 @@ describe('target activation publication', () => {
     });
 
     it.each([
-        ['admits', 'manual', 'active'],
-        ['rejects before publication', 'oauthDeviceCode', 'unavailable'],
+        ['matching', 'manual'],
+        ['mismatched', 'oauthDeviceCode'],
     ] as const)(
-        '%s an external Connected Account runtime only when it matches its declared authentication mode',
-        async (_expectation, runtimeKind, expectedStatus) => {
-            const pluginId = expectedStatus === 'active'
+        'captures an external Connected Account %s mode and checks it at authentication dispatch',
+        async (_expectation, runtimeKind) => {
+            const pluginId = runtimeKind === 'manual'
                 ? 'acme.external.accounts.matched'
                 : 'acme.external.accounts.mismatch';
             const ingested = ingestCanonicalPluginManifest({
@@ -1428,7 +1536,7 @@ describe('target activation publication', () => {
                 id: pluginId,
                 version: '1.0.0',
                 displayName: 'External account fixture',
-                engines: { happier: '^0.2.0' },
+                engines: { happier: '^0.3.0' },
                 runtime: { apiVersion: 1 },
                 entrypoints: { daemon: './daemon.mjs' },
                 contributes: {
@@ -1453,6 +1561,8 @@ describe('target activation publication', () => {
                 },
             }, { sourceProvenance: 'registryCustodied' });
             if (!ingested.ok) throw new Error(ingested.diagnostics.map((item) => item.message).join('\n'));
+            const authenticate = vi.fn(async () => ({ status: 'rejected' as const,
+                diagnostic: { code: 'fixture_manual_rejected', severity: 'error' as const } }));
             const activate = vi.fn((api: PluginApi) => {
                 api.connectedAccounts.register('forge', {
                     authentication: {
@@ -1460,12 +1570,12 @@ describe('target activation publication', () => {
                             manual: runtimeKind === 'manual'
                                 ? {
                                     kind: 'manual',
-                                    async complete() { return { status: 'rejected' as const }; },
+                                    complete: authenticate,
                                 }
                                 : {
                                     kind: 'oauthDeviceCode',
-                                    async begin() { return { status: 'failed' as const }; },
-                                    async poll() { return { status: 'failed' as const }; },
+                                    begin: authenticate,
+                                    poll: authenticate,
                                     async cancel() {},
                                 },
                         },
@@ -1503,22 +1613,29 @@ describe('target activation publication', () => {
             try {
                 await activated.activatePluginsForValidation([pluginId]);
                 expect(activated.targetActivationFacts).toEqual([
-                    expect.objectContaining({ pluginId, status: expectedStatus }),
+                    expect.objectContaining({ pluginId, status: 'active' }),
                 ]);
-                if (expectedStatus === 'active') {
-                    expect(activated.targetRegistrations).toEqual([
-                        expect.objectContaining({
-                            pluginId,
-                            registration: expect.objectContaining({
-                                family: 'connectedAccountDescriptors',
-                                localId: 'forge',
-                            }),
-                        }),
-                    ]);
-                } else {
-                    expect(activated.targetRegistrations).toEqual([]);
-                    expect(activated.activatedPluginIds.has(pluginId)).toBe(false);
-                }
+                expect(activated.targetRegistrations).toEqual([
+                    expect.objectContaining({ pluginId, registration: expect.objectContaining({
+                        family: 'connectedAccountDescriptors', localId: 'forge',
+                    }) }),
+                ]);
+                const registration = activated.targetRegistrations[0]?.registration;
+                if (registration?.family !== 'connectedAccountDescriptors') throw new Error('Expected captured Connected Account runtime');
+                const descriptor = ingested.manifest.contributes.connectedAccountDescriptors[0]?.authentication.modes[0];
+                if (!descriptor) throw new Error('Expected the authored authentication mode');
+                // Activation captures trusted callbacks; the shared authentication
+                // dispatcher decides whether the selected mode can serve this request.
+                const result = await invokeConnectedAccountAuthenticationRuntime<object>({
+                    mode: registration.value.authentication.modes.manual, descriptor,
+                    operation: { kind: 'submitManual', fields: { token: 'fixture-token' } },
+                    context: {}, registerRawForRedaction() {},
+                    async invokeCallback(work) { return await work(); },
+                });
+                expect(result).toMatchObject(runtimeKind === 'manual'
+                    ? { status: 'rejected', diagnostic: { code: 'fixture_manual_rejected' } }
+                    : { status: 'unavailable', diagnostic: { code: 'connected_account_authentication_mode_unavailable' } });
+                expect(authenticate).toHaveBeenCalledTimes(runtimeKind === 'manual' ? 1 : 0);
             } finally {
                 await activated.dispose();
             }
@@ -1540,7 +1657,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '1.0.0',
             displayName: 'Direct activation',
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: {},
@@ -1599,7 +1716,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '2.0.0',
             displayName: 'Failed startup validation',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             activation: { events: [{ kind: 'startup' }] },
             contributes: {
@@ -1647,14 +1764,14 @@ describe('target activation publication', () => {
         await activated.dispose();
     });
 
-    it('retries startup source preparation once so package-local preflight can isolate an aggregate failure', async () => {
+    it('settles startup source admission failure without an immediate preparation retry', async () => {
         const pluginId = 'acme.validation.startup-preparation-isolation';
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2,
             id: pluginId,
             version: '2.0.0',
             displayName: 'Startup source preparation isolation',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             activation: { events: [{ kind: 'startup' }] },
             contributes: {
@@ -1692,24 +1809,24 @@ describe('target activation publication', () => {
             }),
         });
 
-        expect(prepare).toHaveBeenCalledTimes(2);
-        expect(load).toHaveBeenCalledTimes(1);
-        expect(activate).toHaveBeenCalledTimes(1);
-        expect(activated.activatedPluginIds.has(pluginId)).toBe(true);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(load).not.toHaveBeenCalled();
+        expect(activate).not.toHaveBeenCalled();
+        expect(activated.activatedPluginIds.has(pluginId)).toBe(false);
         expect(activated.targetActivationFacts).toEqual([
-            expect.objectContaining({ pluginId, status: 'active' }),
+            expect.objectContaining({ pluginId, status: 'unavailable' }),
         ]);
         await activated.dispose();
     });
 
-    it('retries lazy activation on later demand only after bounded package isolation also fails', async () => {
+    it('retries unavailable source admission on later demand without repeating it within one demand', async () => {
         const pluginId = 'acme.validation.retryable-preparation';
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2,
             id: pluginId,
             version: '2.0.0',
             displayName: 'Retryable source preparation',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
@@ -1729,8 +1846,7 @@ describe('target activation publication', () => {
             agentDefinitionsById: new Map(),             pluginDiagnosticsByPluginId: Object.freeze({}),
         } as unknown as ResolvedContributionRegistry;
         const prepare = vi.fn()
-            .mockRejectedValueOnce(new Error('aggregate source-dev preparation selected package isolation'))
-            .mockRejectedValueOnce(new Error('package-local source preparation is still unavailable'))
+            .mockRejectedValueOnce(new Error('source admission is unavailable'))
             .mockResolvedValueOnce(undefined);
         const activate = vi.fn((api: PluginApi) => {
             api.actions.register('run', async () => ({ ok: true }));
@@ -1754,17 +1870,17 @@ describe('target activation publication', () => {
             pluginId,
             diagnostics: [expect.objectContaining({
                 code: 'plugin_daemon_module_load_failed',
-                message: expect.stringContaining('package-local source preparation is still unavailable'),
+                message: expect.stringContaining('source admission is unavailable'),
             })],
         })]);
-        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(prepare).toHaveBeenCalledTimes(1);
         expect(load).not.toHaveBeenCalled();
         expect(activate).not.toHaveBeenCalled();
         expect(activated.targetActivationFacts).toEqual([]);
 
         await activated.activateContributionsOnDemand(demand);
 
-        expect(prepare).toHaveBeenCalledTimes(3);
+        expect(prepare).toHaveBeenCalledTimes(2);
         expect(load).toHaveBeenCalledTimes(1);
         expect(activate).toHaveBeenCalledTimes(1);
         expect(activated.activatedPluginIds.has(pluginId)).toBe(true);
@@ -1781,7 +1897,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '2.0.0',
             displayName: 'Disposed source preparation',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['global'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
@@ -1848,7 +1964,7 @@ describe('target activation publication', () => {
     it('uses the contribution registration API for bundled targets', async () => {
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target.bundled', version: '1.0.0', displayName: 'Bundled target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './missing.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './missing.mjs' },
             hostAccess: {
                 required: [
                     {
@@ -2031,7 +2147,7 @@ describe('target activation publication', () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-target-load-failure-'));
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target.load-failure', version: '2.0.0', displayName: 'Target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './missing.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './missing.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
             },
@@ -2091,7 +2207,7 @@ describe('target activation publication', () => {
     it('does not load a lazy target before demand and single-flights concurrent activation', async () => {
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target.lazy', version: '1.0.0', displayName: 'Lazy target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], execution: { target: 'daemon' }, surfaces: ['cli'], placementBindings: ['primary'], dangerLevel: 'safe' }],
             },
@@ -2146,7 +2262,7 @@ describe('target activation publication', () => {
             id: 'acme.target.request-policy',
             version: '1.0.0',
             displayName: 'Request policy',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
             contributes: {
@@ -2230,7 +2346,7 @@ describe('target activation publication', () => {
             id: pluginId,
             version: '1.0.0',
             displayName: pluginId,
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
@@ -2302,7 +2418,7 @@ describe('target activation publication', () => {
         ].join('\n'));
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target', version: '1.0.0', displayName: 'Target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
             },
@@ -2385,7 +2501,7 @@ describe('target activation publication', () => {
         ].join('\n'));
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target.disposal', version: '1.0.0', displayName: 'Target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
             },
@@ -2443,7 +2559,7 @@ describe('target activation publication', () => {
         ].join('\n'));
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target.cleanup-failure', version: '1.0.0', displayName: 'Target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
             },
@@ -2504,7 +2620,7 @@ describe('target activation publication', () => {
         ].join('\n'));
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: 'acme.target.cleanup-timeout', version: '1.0.0', displayName: 'Target',
-            engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+            engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
             contributes: {
                 actions: [{ id: 'run', title: 'Run', scopes: ['session'], surfaces: ['cli'], execution: { target: 'daemon' }, placementBindings: ['primary'], dangerLevel: 'safe' }],
             },

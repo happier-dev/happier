@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { readLocalDirectVoiceSettings, writeLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
+import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, voiceSettingsParse, writeLocalDirectVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { SETTING_VALUE_UNAVAILABLE } from '@/components/settings/catalog/settingDeclarations';
-import { voiceAgentSelectionBinding, voiceLocalConversationBinding, voiceSettingBinding } from './voiceSettingBinding';
+import { voiceAgentSelectionBinding, voiceCustomAgentBinding, voiceLocalConversationBinding, voiceSettingBinding } from './voiceSettingBinding';
 import { voiceMemoryRestoreBinding } from './memoryRestore';
 
 describe('Voice nested declaration mutations', () => {
+    it.each(['custom', 'chat', 'commit'] as const)('preserves the retained Chat source when a %s edit cannot admit its imported models', field => {
+        const settings = settingsParse({ voice: { providerId: 'local_conversation', adapters: { local_conversation: {
+            conversationMode: 'agent', agent: { backend: 'openai_compat', agentSource: 'agent', agentId: 'opencode',
+                openaiCompat: { chatBaseUrl: 'https://legacy-chat.test/v1', chatApiKey: null,
+                    chatModel: 'legacy-chat', commitModel: 'legacy-commit' } },
+        } } } });
+        const binding = field === 'custom' ? voiceCustomAgentBinding : voiceLocalConversationBinding(`agent.${field}ModelId`);
+        if (!('kind' in binding) || binding.kind !== 'owner') throw new Error('Expected the Voice field owner');
+        expect(binding.mutate(settings, 'claude')).toBeNull();
+    });
     it('rejects compound JSON at scalar declaration mutation boundaries', () => {
         for (const binding of [voiceSettingBinding('privacy.shareRecentMessages'), voiceLocalConversationBinding('tts.localNeural.speed')]) {
             if (!('kind' in binding) || binding.kind !== 'owner') throw new Error('Expected a scalar preference owner');
@@ -29,11 +39,11 @@ describe('Voice nested declaration mutations', () => {
     });
     it('edits the selected direct-session speech settings rather than another adapter', () => {
         const directVoice = { ...settingsDefaults.voice, providerId: 'local_direct' as const };
-        const voice = writeLocalDirectVoiceSettings(directVoice, { ...readLocalDirectVoiceSettings(directVoice),
+        const voice = voiceSettingsParse(writeLocalDirectVoiceSettings(directVoice, { ...readLocalDirectVoiceSettings(directVoice),
             tts: { ...readLocalDirectVoiceSettings(directVoice).tts, localNeural: {
                 ...readLocalDirectVoiceSettings(directVoice).tts.localNeural, speed: 1,
             } },
-        });
+        }));
         const binding = voiceLocalConversationBinding('tts.localNeural.speed');
         if (!('kind' in binding) || binding.kind !== 'owner') throw new Error('Expected the domain owner binding');
         const settings = { ...settingsDefaults, voice };
@@ -42,8 +52,8 @@ describe('Voice nested declaration mutations', () => {
         expect(parsed.success).toBe(true);
         if (!parsed.success) return;
         const next = binding.mutate(settings, parsed.value);
-        expect(next?.voice && readLocalDirectVoiceSettings(next.voice).tts.localNeural.speed).toBe(0.8);
-        expect(next?.voice?.providers.local_conversation).toEqual(voice.providers.local_conversation);
+        expect(next?.voice && readLocalConversationVoiceSettings(next.voice).tts.localNeural.speed).toBe(0.8);
+        expect(next?.voice?.providers.local_direct).toEqual(voice.providers.local_direct);
         expect(binding.parse(3).success).toBe(false);
     });
     it('applies the Dictation engine and binding mode together without changing Conversations', () => {
@@ -57,6 +67,12 @@ describe('Voice nested declaration mutations', () => {
         const linked = binding.parse('same_as_local');
         expect(linked.success).toBe(true);
         if (linked.success) expect(binding.mutate(initial, linked.value)).toMatchObject({ voice: { dictation: { sttBinding: 'same_as_local' } } });
+        expect(binding.mutate(initial, 'hosted')).toMatchObject({ voice: { dictation: { sttBinding: 'hosted' } } });
+        const model = voiceSettingBinding('dictation.stt.localNeural.execution');
+        expect(model.mutate(initial, 'daemon')).toBeNull();
+        const source = voiceSettingBinding('dictation.sttBinding');
+        expect(source.mutate(initial, 'hosted')?.voice.dictation).toMatchObject({ sttBinding: 'hosted' });
+        expect(source.mutate(initial, 'explicit')?.voice.providers).toEqual(initial.voice.providers);
     });
     it('selects the published service and billing option as one explicit choice', () => {
         const binding = voiceSettingBinding('providerId');

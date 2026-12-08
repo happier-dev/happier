@@ -38,12 +38,13 @@ export function applyAcknowledgedConnectedAccountCatalog(scope: ServerAccountSco
     const old = getConnectedAccountCatalogValue(scope, record.key);
     if (!canPublishCatalogReceipt({ current, revision, retainedRevision: old.revision })) return;
     record = admitCatalogRecord(record);
+    const retainedValue = old.value && sameStrictJsonValue(old.value, record.value) ? old.value : record.value;
     const value: ConnectedAccountCatalogValueSnapshot<ConnectedAccountCatalogKeyV1> = {
-        status: 'loading', value: record.value, revision, stale: true, reason: 'loading',
+        status: 'ready', value: retainedValue, revision, stale: false,
     };
-    if (sameStrictJsonValue(old, value)) return;
-    snapshots.set(snapshotKey(scope, record.key), { scope, key: record.key, catalog: { status: 'loading' },
-        value });
+    const catalog: ConnectedAccountCatalogSnapshotV1 = { status: 'ready', record, revision };
+    if (sameStrictJsonValue(old, value) && getConnectedAccountCatalogSnapshot(scope, record.key)?.status === 'ready') return;
+    snapshots.set(snapshotKey(scope, record.key), { scope, key: record.key, catalog, value });
     for (const listener of [...listeners]) listener();
 }
 export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
@@ -73,10 +74,9 @@ export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, 
     if (next === old) return;
     for (const listener of [...listeners]) listener();
 }
-export function beginConnectedAccountCatalogLoad(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1): void {
+/** Refresh is transport work; only explicit invalidation withdraws retained admission. */
+export function beginConnectedAccountCatalogLoad(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1, invalidate = false): void {
+    if (!invalidate && getConnectedAccountCatalogSnapshot(scope, key)) return;
     applyConnectedAccountCatalogSnapshot(scope, key, { status: 'loading' }, true);
-}
-export function invalidateConnectedAccountCatalogsForServer(serverId: string): void {
-    for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginConnectedAccountCatalogLoad(snapshot.scope, snapshot.key);
 }
 export function resetConnectedAccountCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); }

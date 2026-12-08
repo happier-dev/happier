@@ -26,6 +26,13 @@ export type HomeSetupTranslation = Readonly<{
     pairingComputerStepInstall: string;
     pairingComputerStepOpen: string;
     pairingComputerStepJoin: string;
+    pairingComputerStepInstallTitle: string;
+    pairingComputerStepInstallDetail: string;
+    pairingComputerStepOpenTitle: string;
+    pairingComputerStepJoinTitle: string;
+    pairingScanTitle: string;
+    pairingScanBody: string;
+    shareLink: string;
     appStore: string;
     googlePlay: string;
     getDesktopApp: string;
@@ -53,6 +60,10 @@ export type HomeSetupTranslation = Readonly<{
     addNameSubtitle: string;
     addNameAction: string;
     notNow: string;
+    teamSetupTitle: (params: Readonly<{ team: string }>) => string;
+    teamSetupSubtitle: string;
+    teamSetupAction: string;
+    teamSetupHint: (params: Readonly<{ team: string }>) => string;
 }>;
 
 
@@ -62,14 +73,14 @@ export const homeSetupTranslationsEnglish = { en: {
         close: 'Close',
         addPhoneSubtitle: 'Follow sessions and answer approvals from anywhere.',
         addPhoneAction: 'Show QR code',
-        addMachineSubtitle: 'A server or dev box that runs agents, set up over SSH or with one command.',
-        installComputerTitle: 'Install on another computer',
+        addMachineSubtitle: 'A machine or dev box that runs agents, set up over SSH or with one command.',
+        installComputerTitle: 'Install on another machine',
         installComputerSubtitle: 'Get the desktop app there and join this Home with a link.',
         installComputerAction: 'Get the link',
-        connectComputerTitle: 'Connect a computer',
-        connectComputerSubtitle: 'Scan the code Happier shows in your computer’s terminal.',
-        connectComputerHint: 'Point the camera at the code Happier shows in your computer’s terminal.',
-        phoneAddMachineSubtitle: 'Set up a server or dev box to run your agents.',
+        connectComputerTitle: 'Connect a machine',
+        connectComputerSubtitle: 'Scan the code Happier shows in your machine’s terminal.',
+        connectComputerHint: 'Point the camera at the code Happier shows in your machine’s terminal.',
+        phoneAddMachineSubtitle: 'Set up a machine or dev box to run your agents.',
         phoneAddMachineAction: 'Add',
         thisHome: 'this Home',
         pairingPhoneTitle: 'Scan with your phone',
@@ -77,17 +88,24 @@ export const homeSetupTranslationsEnglish = { en: {
         pairingPhoneStepInstall: 'Install Happier on your phone.',
         pairingPhoneStepScan: 'Open the camera and scan the code.',
         pairingPhoneStepJoin: 'Keep this open: your phone joins as soon as it scans.',
-        pairingComputerTitle: 'Join from another computer',
-        pairingComputerBody: ({ home }) => `Send this link to your other computer. Opening it in Happier joins ${home}.`,
-        pairingComputerStepInstall: 'Get the desktop app on the other computer.',
+        pairingComputerTitle: 'Join from another machine',
+        pairingComputerBody: ({ home }) => `Send this link to your other machine. Opening it in Happier joins ${home}.`,
+        pairingComputerStepInstall: 'Get the desktop app on the other machine.',
         pairingComputerStepOpen: 'Open the link there, or paste it into Happier when it asks how to connect.',
-        pairingComputerStepJoin: 'Keep this open: the computer joins as soon as it opens the link.',
+        pairingComputerStepJoin: 'Keep this open: the machine joins as soon as it opens the link.',
+        pairingComputerStepInstallTitle: 'Install Happier there',
+        pairingComputerStepInstallDetail: 'On the Mac, Windows or Linux computer you want to add.',
+        pairingComputerStepOpenTitle: 'Open this link on it',
+        pairingComputerStepJoinTitle: 'It shows up in Machines',
+        pairingScanTitle: 'Or scan it',
+        pairingScanBody: 'From a phone or tablet with a camera.',
+        shareLink: 'Share',
         appStore: 'App Store',
         googlePlay: 'Google Play',
         getDesktopApp: 'Get the desktop app',
         copyLink: 'Copy link',
         waitingForPhone: 'Waiting for your phone…',
-        waitingForComputer: 'Waiting for your computer…',
+        waitingForComputer: 'Waiting for your machine…',
         newCodeIn: ({ time }) => `New code in ${time}`,
         makingCode: 'Making a code…',
         addingDevice: ({ device }) => `Adding ${device}…`,
@@ -109,4 +127,8 @@ export const homeSetupTranslationsEnglish = { en: {
         addNameSubtitle: 'So people you work with see your name.',
         addNameAction: 'Add name',
         notNow: 'Not now',
+        teamSetupTitle: ({ team }) => `Set up for ${team}`,
+        teamSetupSubtitle: "The Team’s tools, repositories and agents, on a machine you choose. You see each step first.",
+        teamSetupAction: 'Set up',
+        teamSetupHint: ({ team }) => `${team} shares a setup for this repository`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "en">;

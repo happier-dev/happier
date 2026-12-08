@@ -1,4 +1,4 @@
-import { jwtVerify, SignJWT } from 'jose';
+import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import type { Bytes } from '../../types';
 import {
     deriveTokenKeyMaterial,
@@ -9,7 +9,8 @@ import {
 
 export async function createPersistentTokenGenerator(opts: {
     service: string,
-    seed: string
+    seed: string,
+    keyId?: string
 }) {
 
     const keyMaterial = await deriveTokenKeyMaterial({
@@ -23,15 +24,17 @@ export async function createPersistentTokenGenerator(opts: {
     return {
         new: async (d: {
             user?: string,
-            extras?: Record<string, unknown>
+            extras?: Record<string, unknown>,
+            expiresInSeconds?: number
         }) => {
-            const signed = await new SignJWT({ sub: d.user, ...d.extras })
-                .setProtectedHeader({ alg: 'EdDSA' })
+            let jwt = new SignJWT({ sub: d.user, ...d.extras })
+                .setProtectedHeader({ alg: 'EdDSA', ...(opts.keyId === undefined ? {} : { kid: opts.keyId }) })
                 .setIssuedAt()
                 .setNotBefore('0s')
                 .setIssuer(opts.service)
-                .setJti(crypto.randomUUID())
-                .sign(key);
+                .setJti(crypto.randomUUID());
+            if (d.expiresInSeconds !== undefined) jwt = jwt.setExpirationTime(`${d.expiresInSeconds}s`);
+            const signed = await jwt.sign(key);
             return signed;
         },
         publicKey: keyMaterial.publicKey
@@ -73,9 +76,16 @@ export async function createPersistentTokenVerifier(opts: {
     const key = await importEd25519PublicJwk(opts.publicKey);
 
     return {
-        verify: async (token: string) => {
+        verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
             try {
-                const { payload } = await jwtVerify(token, key);
+                // Renewal may verify an expired signature, but normal requests use
+                // the real clock. The signed expiry still bounds the verification
+                // clock and issuer/signature checks remain with jose.
+                const expiration = options?.allowExpired ? decodeJwt(token).exp : undefined;
+                const currentDate = expiration !== undefined && Number.isSafeInteger(expiration) && expiration > 0
+                    ? new Date(Math.min(Date.now(), (expiration - 1) * 1000))
+                    : undefined;
+                const { payload, protectedHeader } = await jwtVerify(token, key, currentDate ? { currentDate } : undefined);
                 if (payload.iss !== opts.service) {
                     return null;
                 }
@@ -83,7 +93,10 @@ export async function createPersistentTokenVerifier(opts: {
                 return {
                     user: sub ?? null,
                     uuid: jti ?? null,
-                    extras: extras ?? {}
+                    extras: extras ?? {},
+                    ...(iat === undefined ? {} : { issuedAt: iat }),
+                    ...(exp === undefined ? {} : { expiresAt: exp }),
+                    ...(protectedHeader.kid === undefined ? {} : { keyId: protectedHeader.kid }),
                 }
             } catch (e) {
                 return null;

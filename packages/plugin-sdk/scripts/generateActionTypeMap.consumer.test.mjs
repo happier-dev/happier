@@ -30,6 +30,16 @@ function writeCanonicalSdkTypeFixtures(root) {
       | { kind: 'commit'; commit: string; parent?: string }
       | { kind: 'pullRequest'; locator: { providerId: string; repository: string; number: number; baseOid?: string; headOid?: string; sourceAction?: { action: { pluginId: string; localId: string }; input?: JsonValue } } };
   `);
+  // This isolated compiler boundary proves generated import identity and
+  // neutral syntax, not the real Machine item/StoredApp domain shape. Public
+  // API materialization and author builds check the actual canonical types.
+  put('packages/plugin-sdk/src/machineSetup.ts', `
+    import type { JsonValue } from './identity.js';
+    export type MachinePresetItemV1 = Readonly<{
+      kind: 'softwareRecipe';
+      selection: { ref: { pluginId: string; recipeId: string; revision: string }; inputs: JsonValue };
+    }>;
+  `);
 }
 
 test('Action DTO declaration consumers retain literal keys and result fields without a validator dependency', (t) => {
@@ -52,9 +62,11 @@ test('Action DTO declaration consumers retain literal keys and result fields wit
     export type PluginActionResultById = InventoryActionResultById;
     export type PluginInvocableActionId = keyof PluginActionInputById;
   `);
+  const details = `{ readonly kind: 'exact'; readonly source: string }
+    | { readonly kind: 'estimate'; readonly confidence: number }`;
   put('packages/protocol/src/actions/inventoryActionDtos.ts', `
-    export type InventoryActionInputById = { readonly 'inventory.list': { query?: string } };
-    export type InventoryActionResultById = { readonly 'inventory.list': { count: number } };
+    export type InventoryActionInputById = { readonly 'inventory.list': { query?: string; details?: ${details} } };
+    export type InventoryActionResultById = { readonly 'inventory.list': { count: number; details: ${details} } };
   `);
   assert.equal(typeof generator.projectActionDtoDeclarations, 'function',
     'the declaration consumer must receive the named Protocol DTO closure');
@@ -93,6 +105,24 @@ test('Action DTO declaration consumers retain literal keys and result fields wit
   `);
   const consumer = compile(['--noEmit', 'consumer.ts']);
   assert.equal(consumer.status, 0, consumer.stdout + consumer.stderr);
+  // An external package must be able to infer a declaration from a shared DTO
+  // member through the public entry point, where the shape shard is private.
+  put('declarations/package.json', JSON.stringify({
+    name: 'fixture-sdk', exports: { './actions': './actionTypeMap.generated.d.ts' },
+  }));
+  mkdirSync(resolve(root, 'node_modules'), { recursive: true });
+  symlinkSync(resolve(root, 'declarations'), resolve(root, 'node_modules/fixture-sdk'), 'junction');
+  put('external.ts', `
+    import type { PluginActionResultById } from 'fixture-sdk/actions';
+    declare const result: PluginActionResultById['inventory.list'];
+    export const details = result.details;
+  `);
+  const external = compile(['--declaration', '--emitDeclarationOnly', 'external.ts']);
+  assert.equal(external.status, 0, external.stdout + external.stderr);
+  const externalDeclaration = readFileSync(resolve(root, 'external.d.ts'), 'utf8');
+  assert.doesNotMatch(externalDeclaration, /node_modules|pluginActionDtoShapes/u);
+  assert.match(externalDeclaration, /confidence: number/u);
+
   // A changed canonical result must fail against the stale emitted declaration,
   // then reach the real consumer after explicit projection. Unknown/any or a
   // string-indexed map would conceal this RED.
@@ -134,20 +164,28 @@ test('syntax projection retains concrete family rows beyond the retired compiler
     export type PluginInvocableActionId = keyof Inputs;
   `);
   writeFileSync(resolve(actions, 'family.ts'), `export type Inputs = { ${keys.map(key=>`${JSON.stringify(key)}: Record<string, never>;`).join('\n')} };\nexport type Results = { ${keys.map(key=>`${JSON.stringify(key)}: { payload: ${JSON.stringify(payload)} };`).join('\n')} };`);
-  const projection = generator.projectActionDtoDeclarations({ repoRoot: root, declarations: new Map(
-    ['pluginActionDtos.ts', 'family.ts'].map(name => {
-      const path = resolve(actions, name);
-      return [path, readFileSync(path, 'utf8')];
-    }),
-  ) });
+  const declarations = new Map(['pluginActionDtos.ts', 'family.ts'].map(name => {
+    const path = resolve(actions, name);
+    return [path, readFileSync(path, 'utf8')];
+  }));
+  assert.ok(Buffer.byteLength(declarations.get(resolve(actions, 'family.ts'))) > 1_000_000,
+    'exercise the previous aggregate print truncation region');
+  const projection = generator.projectActionDtoDeclarations({ repoRoot: root, declarations });
   assert.deepEqual(projection.inputKeys, [...keys].sort());
   assert.deepEqual(projection.resultKeys, [...keys].sort());
   const text = projection.outputs.get('packages/plugin-sdk/src/actions/dtos/family.generated.ts');
-  assert.ok(Buffer.byteLength(text) > 1_000_000, 'exercise the previous aggregate print truncation region');
   const file = ts.createSourceFile('family.ts', text, ts.ScriptTarget.ES2022, true);
-  const result = file.statements.find(node=>ts.isTypeAliasDeclaration(node)&&node.name.text === 'Results');
-  assert.deepEqual(result.type.members.map(node=>node.name.text), keys);
-  for (const member of result.type.members) assert.equal(member.type.members[0].type.literal.text, payload);
+  const result = file.statements.find(node => ts.isTypeAliasDeclaration(node) && node.name.text === 'Results');
+  const shared = projection.outputs.get('packages/plugin-sdk/src/actions/dtos/pluginActionDtoShapes.generated.ts');
+  const sharedFile = ts.createSourceFile('shared.ts', shared, ts.ScriptTarget.ES2022, true);
+  const shapes = new Map(sharedFile.statements.filter(ts.isTypeAliasDeclaration).map(node => [
+    node.name.text, node.type.objectType.elements[0],
+  ]));
+  assert.deepEqual(result.type.members.map(node => node.name.text), keys);
+  for (const member of result.type.members) {
+    const row = ts.isTypeReferenceNode(member.type) ? shapes.get(member.type.typeName.text) : member.type;
+    assert.equal(row.members[0].type.literal.text, payload);
+  }
 });
 
 test('current published Action DTO closure emits portable declarations and recursive author contracts', (t) => {
@@ -239,6 +277,37 @@ test('current published Action DTO closure emits portable declarations and recur
   const consumer = compile(['--declaration', '--emitDeclarationOnly', '--outDir', 'consumer-declarations', 'consumer.ts']);
   assert.equal(consumer.status, 0, consumer.stdout + consumer.stderr);
   assert.equal(projection.inputKeys.length, projection.resultKeys.length);
+});
+
+test('plugins can emit an inferred schema combining Project execution and Action approval', (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), 'happier-project-execution-consumer-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const packageScope = resolve(root, 'node_modules/@happier-dev');
+  mkdirSync(packageScope, { recursive: true });
+  symlinkSync(fileURLToPath(new URL('..', import.meta.url)), resolve(packageScope, 'plugin-sdk'), 'junction');
+  writeFileSync(resolve(root, 'consumer.ts'), `
+    export type { PluginJsonValueV2 } from '@happier-dev/plugin-sdk';
+    export type { ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
+    import {
+      defineProtocolUnion,
+      ProtocolActionApprovalRequestCreatedResultSchema,
+      ProtocolProjectComputeExecResultV1Schema,
+    } from '@happier-dev/plugin-sdk/protocol';
+    export const result = defineProtocolUnion([
+      ProtocolProjectComputeExecResultV1Schema,
+      ProtocolActionApprovalRequestCreatedResultSchema,
+    ]);
+  `);
+  const invocation = resolveTypeScriptCliInvocation({ repoRoot: process.cwd(), workspaceDir: process.cwd(), invocationKind: 'build' });
+  const emitted = spawnSync(invocation.command, [...invocation.argsPrefix,
+    '--ignoreConfig', '--strict', '--skipLibCheck', '--target', 'ES2022',
+    '--module', 'ESNext', '--moduleResolution', 'Bundler',
+    '--declaration', '--emitDeclarationOnly', '--outDir', 'declarations', 'consumer.ts',
+  ], { cwd: root, encoding: 'utf8' });
+  assert.equal(emitted.status, 0, emitted.error?.message ?? emitted.stdout + emitted.stderr);
+  const declaration = readFileSync(resolve(root, 'declarations/consumer.d.ts'), 'utf8');
+  assert.match(declaration, /\bProjectComputeExecAcceptedResultV1\b/u);
+  assert.doesNotMatch(declaration, /node_modules|plugin-sdk\/dist|@happier-dev\/protocol/u);
 });
 
 test('SDK declarative aliases and neutral DTOs remain equivalent in a declaration consumer', (t) => {

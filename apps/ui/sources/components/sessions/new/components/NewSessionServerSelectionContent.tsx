@@ -1,4 +1,5 @@
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
@@ -25,6 +26,7 @@ import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwit
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { buildNewSessionPickerFallbackHref, pickNewSessionRouteParams, setNewSessionPickerReturnParams } from '@/components/sessions/new/navigation/setNewSessionPickerReturnParams';
+import { useNewSessionPickerReturnHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { buildNewSessionAuthContinuationRootHref } from '@/components/sessions/new/navigation/newSessionAuthContinuation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
@@ -82,6 +84,7 @@ function normalizeServerIds(serverIds: readonly string[]): string[] {
 export function NewSessionServerSelectionContent(props: NewSessionServerSelectionContentProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
+    const homePolicy = readOrganizationPolicyFieldState('home');
     const {
         maxHeight,
         onClose,
@@ -89,6 +92,7 @@ export function NewSessionServerSelectionContent(props: NewSessionServerSelectio
         ownsScrollViewport = false,
     } = props;
     const router = useRouter();
+    const returnToHost = useNewSessionPickerReturnHost();
     const navigation = useNavigation();
     const authContext = useAuth();
     const params = useLocalSearchParams<ServerSelectionParams>();
@@ -161,6 +165,7 @@ export function NewSessionServerSelectionContent(props: NewSessionServerSelectio
                 spawnServerId: serverId,
             },
             currentParams: currentRouteParams,
+            returnToHost,
             replaceParams: {
                 ...(dataId ? { dataId } : {}),
                 spawnServerId: serverId,
@@ -172,7 +177,7 @@ export function NewSessionServerSelectionContent(props: NewSessionServerSelectio
         if (dismissOnSelection) {
             onClose();
         }
-    }, [currentRouteParams, dismissOnSelection, navigation, onClose, params.dataId, pickerFallbackHref, router]);
+    }, [returnToHost, currentRouteParams, dismissOnSelection, navigation, onClose, params.dataId, pickerFallbackHref, router]);
 
     const handleServerPress = React.useCallback((serverId: string) => {
         fireAndForget((async () => {
@@ -213,10 +218,14 @@ export function NewSessionServerSelectionContent(props: NewSessionServerSelectio
                 style={styles.list}
                 containerStyle={styles.listContent}
             >
+                <OrganizationPolicyFieldNotice field="home" />
+                {/* The Homes are the whole picker: rows on its surface, no card inside the card or popover. */}
                 <ItemGroup
                     accessibilityRole="radiogroup"
                     accessibilityLabel={t('server.switchToServer')}
                     selectableItemCountOverride={filteredServers.length}
+                    surface="none"
+                    header="none"
                 >
                     {filteredServers.map(({ profile, serverId }) => {
                         const isSelected = serverId === selectedServerId;
@@ -239,6 +248,8 @@ export function NewSessionServerSelectionContent(props: NewSessionServerSelectio
                                     />
                                 )}
                                 selected={isSelected}
+                                disabled={homePolicy.disabled}
+                                accessibilityHint={homePolicy.accessibilityHint}
                                 accessibilityRole="radio"
                                 onPress={() => handleServerPress(serverId)}
                                 showChevron={false}

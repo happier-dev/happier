@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit';
-import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
-import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -14,14 +15,16 @@ import { router } from 'expo-router';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
-import type { AuthEntryProjectionV1 } from '@happier-dev/protocol';
+import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 
 installTokenStorageWebPlatformMocks();
+installTokenStorageTestIsolation('auth-home-return', { preserveGenerations: true });
 const boundary = vi.hoisted(() => ({ request: vi.fn(), params: {
-    provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', code: 'mtls-code', error: '',
-    teamId: '', target: '',
+    provider: 'github', flow: 'auth', pending: 'provider-handle', purpose: '', admissionReference: '', accountMode: 'plain', code: 'mtls-code', error: '', error_description: '',
+    teamId: '', target: '', mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '',
 } }));
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
     .createSocketIoClientBoundary(original));
@@ -39,6 +42,7 @@ const { default: MtlsCallbackScreen } = await import('../mtls');
 const { default: TeamSignInRoute } = await import('../teams/[teamId]/sign-in');
 
 beforeEach(() => {
+    restore = installLocalStorageMock().restore;
     // Observe the physical HTTP destination below the real scoped client and carrier policy.
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
@@ -57,6 +61,7 @@ afterEach(async () => {
         createdCredentialTarget = undefined;
     }
     restore?.();
+    restore = undefined;
     boundary.params.provider = 'github';
     boundary.params.flow = 'auth';
     boundary.params.pending = 'provider-handle';
@@ -65,14 +70,57 @@ afterEach(async () => {
     boundary.params.accountMode = 'plain';
     boundary.params.code = 'mtls-code';
     boundary.params.error = '';
+    boundary.params.error_description = '';
     boundary.params.teamId = '';
     boundary.params.target = '';
+    Object.assign(boundary.params, { mode: '', credentialTarget: '', endpointUrl: '', endpointServerIdentityId: '', canonicalServerUrl: '' });
     vi.unstubAllGlobals();
     vi.clearAllMocks();
 });
 
+it('waits for the OS browser again when an Account Service return requires keyed authentication', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+    const target = { endpoint: endpointUrl, serverIdentityId };
+    const entryIntent = { kind: 'enter', target: { kind: 'automatic' } } as const;
+    const returnTo = '/setup/wizard';
+    const providerId = 'corp-oidc';
+    const invoke = vi.fn(createDesktopSecureStorageBoundary().invoke);
+    onTestFinished(installWebLockManagerMock().restore);
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+    Object.assign(boundary.params, {
+        provider: providerId, mode: 'keyless', purpose: 'account_directory', credentialTarget: 'account_directory',
+        endpointUrl, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+    });
+    expect(await TokenStorage.setPendingAccountDirectoryAuth({
+        ...target, canonicalServerUrl, provider: providerId, mode: 'keyless', proof: 'test-proof',
+        credentialTarget: 'account_directory', purpose: 'account_directory', entryIntent, returnTo,
+        createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+    })).toBe(true);
+    const url = 'https://idp.example.test/authorize';
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path.endsWith(`/external/${providerId}/finalize-keyless`)) {
+            return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+        }
+        if (path.startsWith(`/v1/auth/external/${providerId}/params?`)) {
+            return Response.json({ url, purpose: 'account_directory', credentialTarget: 'account_directory',
+                endpointUrl, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+                expiresAt: new Date(Date.now() + 60_000).toISOString(), desktopAttemptId: 'keyed-attempt',
+            });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-browser-wait-title'), screen?.getTextContent()).toBeTruthy());
+    expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', { url });
+    expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toMatchObject({ desktopAttemptId: 'keyed-attempt', mode: 'keyed' });
+    await screen.pressByTestIdAsync('oauth-browser-wait-back');
+    expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+    expect(router.replace).toHaveBeenCalledWith(returnTo);
+});
+
 async function mountTeamEntry() {
-    restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
         source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
@@ -159,7 +207,6 @@ it('keeps the exact Team return when handing authentication to the Home-selected
 });
 
 it.each(['access_denied', 'oauth_not_configured'])('returns a failed Team connect to its bound Team after %s', async (error) => {
-    restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
         source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
@@ -168,15 +215,17 @@ it.each(['access_denied', 'oauth_not_configured'])('returns a failed Team connec
         serverId: home.id, serverUrl: home.serverUrl });
     boundary.params.flow = 'connect';
     boundary.params.error = error;
+    boundary.params.error_description = 'provider details must stay out of the page';
     boundary.request.mockRejectedValue(new Error('A canceled connect must not finalize'));
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(returnTo));
+    if (error === 'access_denied') expect(Modal.alert).not.toHaveBeenCalled();
+    else expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), expect.not.stringContaining(boundary.params.error_description));
     expect(await TokenStorage.getPendingExternalConnect()).toBeNull();
     expect(boundary.request).not.toHaveBeenCalled();
 });
 
 it('returns canceled fresh Team authentication to its stored Team continuation', async () => {
-    restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
         source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
@@ -204,7 +253,6 @@ it.each([
     ['a missing', undefined],
     ['an empty', ''],
 ])('rejects a Team callback with %s admission reference for its pending continuation', async (_label, returnedReference) => {
-    restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({
         descriptor: fixture.home.connectionDescriptor,
@@ -250,31 +298,40 @@ it.each([
 
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
 
-    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
-        t('common.error'),
-        t('errors.oauthStateMismatch'),
-    ));
+    await vi.waitFor(() => expect(screen!.findByTestId('oauth-external-failure')).toBeTruthy());
+    expect(Modal.alert).not.toHaveBeenCalled();
     expect(boundary.request).not.toHaveBeenCalled();
     expect(await TokenStorage.getPendingExternalAuth()).toBeNull();
+    expect(router.replace).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('oauth-external-start-again');
     expect(router.replace).toHaveBeenCalledWith(
         `/teams/team-1/sign-in?target=${encodeURIComponent(fixture.home.connectionDescriptor.homeServerIdentityId)}`,
     );
 });
 
-it('names a dynamic provider on its OAuth return by the presentation its Home projected at start', async () => {
-    restore = installLocalStorageMock().restore;
+it('starts a fresh OAuth request on the same Home only after Start again', async () => {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({
         descriptor: fixture.home.connectionDescriptor,
         source: 'account-directory',
         descriptorAuthority: 'current_connection_observation',
     });
-    await setActiveServerId(home.id, { scope: 'device' });
-    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => (
-        path.startsWith('/v1/auth/external/oidc-northwind/params?')
-            ? new Response(JSON.stringify({ url: 'https://idp.northwind.example/authorize?state=northwind' }))
-            : fixture.request(endpoint, path, init)
-    ));
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path.startsWith('/v1/auth/external/oidc-northwind/params?')) {
+            return Response.json({ url: 'https://idp.northwind.example/authorize?state=northwind' });
+        }
+        if (path === '/v1/auth/entry') {
+            return Response.json({
+                v: 1, state: 'ready', scope: { kind: 'home' },
+                autoRedirect: null,
+                actions: [{ kind: 'authenticate', methodId: 'oidc-northwind', action: 'login', mode: 'keyless',
+                    origin: 'home', presentation: { displayName: 'Northwind Workforce', providerKind: 'oidc' } }],
+            } satisfies AuthEntryProjectionV1);
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    // Give the focused descriptor-backed Home the normal runtime transport publication.
+    await expect(setActiveServerAndSwitch({ serverId: home.id, scope: 'device' })).resolves.toBe('switched');
     // The browser is the one boundary the start hands off to.
     const assign = vi.fn();
     const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -297,27 +354,61 @@ it('names a dynamic provider on its OAuth return by the presentation its Home pr
             returnTo: '/setup/wizard',
         });
         expect(assign).toHaveBeenCalledWith('https://idp.northwind.example/authorize?state=northwind');
+        assign.mockClear();
+        boundary.request.mockClear();
+        boundary.params.provider = 'oidc-northwind';
+        boundary.params.flow = 'auth';
+        boundary.params.pending = '';
+        boundary.params.error = 'oauth_not_configured';
+        boundary.params.error_description = 'private provider diagnostics';
+        screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+        await vi.waitFor(() => expect(screen?.findByTestId('oauth-external-failure')).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain(boundary.params.error_description);
+        expect(assign).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('oauth-external-start-again');
+        await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('https://idp.northwind.example/authorize?state=northwind'));
+        expect(boundary.request.mock.calls.filter(([, path]) => String(path).startsWith('/v1/auth/external/oidc-northwind/params?'))
+            .map(([endpoint]) => endpoint)).toEqual([home.serverUrl]);
     } finally {
         if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
         else delete (globalThis as { window?: unknown }).window;
     }
+});
 
-    // A fresh load of the return route holds no Home projection: only the start's
-    // custody can name this provider the way its Home does.
-    boundary.params.provider = 'oidc-northwind';
-    boundary.params.flow = 'auth';
-    boundary.params.pending = '';
-    boundary.params.error = 'oauth_not_configured';
-    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+it('opens the proven Home after a Home-owned certificate return while another Home is focused', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
+        homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
+        endpoints: [{ kind: 'https', url: 'https://home-a.test' }] }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const homeB = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await setActiveServerId(homeA.id, { scope: 'device' });
+    expect(getActiveServerId()).toBe(homeA.serverIdentityId);
+    const target = { serverId: fixture.home.homeServerIdentityId, serverUrl: homeB.serverUrl };
+    createdCredentialTarget = target;
+    await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/' }, target);
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/mtls/claim' && endpoint === homeB.serverUrl) return Response.json({ token: fixture.token });
+        return fixture.request(endpoint, path, init);
+    });
 
-    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
-        t('common.error'),
-        t('friends.providerGate.notConfigured', { provider: 'Northwind Workforce' }),
-    ));
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><MtlsCallbackScreen /></AuthProvider>);
+
+    await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, target))
+        .toEqual({ token: fixture.token }));
+    // A cold Home's real Sync bootstrap can spend 2.5 seconds waiting for its initial queues.
+    await vi.waitFor(() => {
+        expect(getActiveServerId()).toBe(target.serverId);
+        expect(getCurrentAuth()?.credentials).toEqual({ token: fixture.token });
+        expect(router.replace).toHaveBeenCalledWith('/');
+    }, { timeout: 5_000 });
+    expect(boundary.request.mock.calls.filter(([, path]) => path === '/v1/auth/mtls/claim')).toHaveLength(1);
+    expect(router.replace).toHaveBeenCalledTimes(1);
+    expect(Modal.alert).not.toHaveBeenCalled();
+    expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id })).toBeNull();
 });
 
 it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents a disabled Account on its captured Home after %s proof without committing credentials', async (flow) => {
-    restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
     const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
         homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
@@ -343,7 +434,7 @@ it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents
         : provider === 'mtls' ? <MtlsCallbackScreen /> : <OAuthProviderReturn />}</AuthProvider>);
     if (flow === 'mtls-web') {
         const target = { kind: 'descriptor', authority: 'current_connection', descriptor: fixture.home.connectionDescriptor } as const;
-        await executeHomeAuthentication({
+        const outcome = await executeHomeAuthentication({
             request: {
                 method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
                 action: { id: 'login', mode: 'keyless' }, execution: { kind: 'mtls' },
@@ -352,11 +443,47 @@ it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents
             loginWithCredentials: async () => { throw new Error('Failed proof cannot commit credentials'); },
             returnTo: '/setup/wizard',
         });
+        expect(outcome).toEqual({
+            kind: 'certificate_failed', reason: 'request_failed',
+            message: t('errors.accountDisabled', { home: homeB.serverUrl }),
+        });
+    } else {
+        const reason = t('errors.accountDisabled', { home: homeB.serverUrl });
+        await vi.waitFor(() => expect(screen?.getTextContent()).toContain(reason));
     }
-    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.accountDisabled', { home: homeB.serverUrl })));
+    if (provider === 'mtls') expect(Modal.alert).not.toHaveBeenCalled();
     expect(getActiveServerId()).toBe(activeHomeA);
     expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toBeNull();
     expect(getCurrentAuth()?.credentials).toBeNull();
+});
+
+it('asks for a deliberate Terms click after hosted OAuth identifies a new Account, then retries the same pending signup', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    boundary.params.accountMode = 'plain';
+    await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'proof-b', serverUrl: home.serverUrl,
+        serverId: home.id, returnTo: '/setup/wizard' }, { serverUrl: home.serverUrl, serverId: home.id });
+    const requests: unknown[] = [];
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/external/github/finalize-keyless') {
+            expect(endpoint).toBe(home.serverUrl);
+            const body: unknown = JSON.parse(String(init?.body));
+            requests.push(body);
+            if (requests.length === 1) return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+            return Response.json({ success: true, token: fixture.token, accountCreated: true });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-terms-accept')).not.toBeNull());
+    expect(requests).toHaveLength(1);
+    await screen.pressByTestIdAsync('oauth-terms-continue');
+    expect(requests).toHaveLength(1);
+    await screen.pressByTestIdAsync('oauth-terms-accept');
+    await screen.pressByTestIdAsync('oauth-terms-continue');
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ termsAcceptance: { version: '2026-12-06' } });
 });
 
 it.each([
@@ -374,7 +501,6 @@ it.each([
     boundary.params.code = 'mtls-code';
     boundary.params.accountMode = restoreRequired ? 'e2ee' : 'plain';
     boundary.params.error = provider === 'mtls' && restoreRequired ? 'restore_required' : '';
-    restore = installLocalStorageMock().restore;
     const fixture = createDirectoryHttpFixture();
     fixture.state.homes = [];
     fixture.state.preferredHomeServerIdentityId = null;

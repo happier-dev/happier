@@ -1,23 +1,29 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { ApprovalProfileSelect } from '@/components/approvals/ApprovalProfileSelect';
+import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
+import { View } from 'react-native';
+
+import { usePopoverBoundaryRef } from '@/components/ui/popover/PopoverBoundary';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import type { WorkflowEngineSelectionV1, WorkflowSessionAuthoringSelection, WorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRoleV1 } from '@happier-dev/protocol';
+import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
+import type { WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
-import { DEFAULT_AGENT_ID, hasAgentIconMark } from '@/agents/catalog/catalog';
-import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
+import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Item } from '@/components/ui/lists/Item';
-import { SelectionListFilterChip } from '@/components/ui/selectionList';
-import { resolveRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { Typography } from '@/constants/Typography';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -40,8 +46,11 @@ import {
 import { SessionAuthoringConnectedServicesField } from './SessionAuthoringConnectedServicesField';
 import { SessionAuthoringCapabilitiesField } from './SessionAuthoringCapabilitiesField';
 import { useSessionAuthoringControls } from './useSessionAuthoringControls';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useSessionAuthoringEnginePicker } from './useSessionAuthoringEnginePicker';
+import { SessionAuthoringFieldSelectTrigger } from './SessionAuthoringFieldSelectTrigger';
+import { SESSION_AUTHORING_CHIP_HIT_REACH, SessionAuthoringChipTrigger, sessionAuthoringChipStyles } from './SessionAuthoringChipTrigger';
+import { PERMISSION_CONTROL_ICON } from '@/components/sessions/agentInput/definitions/createPermissionActionChip';
+import { Icon } from '@/components/ui/icons/Icon';
 
 /**
  * The standalone, controlled Session-authoring controls.
@@ -63,8 +72,6 @@ import { useSessionAuthoringEnginePicker } from './useSessionAuthoringEnginePick
  * A finger reaches the chips through the shared pressable's hit area; a wrapping chip row meets at its
  * gap rather than overlapping because the reach of each side is bounded by the free space.
  */
-/** Half the chip row's 8 px gap on every side: wrapped chips' hit areas meet, never overlap. */
-const AUTHORING_CHIP_HIT_REACH = 4;
 
 const styles = StyleSheet.create((theme) => ({
     root: {
@@ -72,37 +79,19 @@ const styles = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s8,
+        // Never wider than its column, also inside a host's row (a step card's header): the chip anchors cap at
+        // this width, so a long value truncates inside its chip instead of running past the card edge (C24).
+        maxWidth: '100%',
+    },
+    /** A set of chips wraps as one flow: its lines sit closer than the chips sit apart (lab 1116b A, FIN-DESIGN-ACCEPT-4 E). */
+    chipsFlow: {
+        rowGap: theme.space.s4,
     },
     fields: {
         alignSelf: 'stretch',
     },
-    // The composer bar keeps its own denser variant; this is the same chip in
-    // the roomier authoring context, from the same theme tokens.
-    chip: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        borderRadius: Platform.select({ default: 16, android: 20 }),
-        paddingHorizontal: theme.space.s10,
-        paddingVertical: theme.space.s6,
-        justifyContent: 'center',
-        gap: theme.space.s6,
-        // Reserved, so the changed state and the focus ring never move a neighbour.
-        borderWidth: 1,
-        borderColor: 'transparent',
-    },
-    /** A value set for this subject (not inherited): the chip carries its border. */
-    chipChanged: {
-        borderColor: theme.colors.border.strong,
-    },
     fieldTrigger: {
         alignSelf: 'stretch',
-    },
-    chipPressed: {
-        opacity: motionTokens.press.opacity,
-    },
-    chipText: {
-        ...Typography.variant('body', 'semiBold'),
-        color: theme.colors.composer.chipTint,
     },
     unavailableText: {
         ...Typography.variant('body'),
@@ -124,6 +113,12 @@ const styles = StyleSheet.create((theme) => ({
         minHeight: HAPPIER_PAGE_METRICS.controlHeightPx,
         minWidth: 160,
     },
+    /** The input already carries its own text inset inside the chip. */
+    toolListChip: {
+        paddingVertical: 0,
+        paddingRight: 0,
+        gap: 0,
+    },
 }));
 
 /** The incumbent Connected Services chip presentation, shared by non-composer authoring hosts. */
@@ -132,16 +127,25 @@ export function useSessionAuthoringChipRenderContext(
 ): AgentInputExtraActionChipRenderContext {
     const { theme } = useUnistyles();
     return React.useMemo(() => ({
-        chipStyle: (pressed: boolean) => [styles.chip, pressed ? styles.chipPressed : null],
+        chipStyle: (pressed: boolean) => [sessionAuthoringChipStyles.chip, pressed ? sessionAuthoringChipStyles.chipPressed : null],
         showLabel: true,
         iconColor: theme.colors.composer.chipTint,
-        textStyle: styles.chipText,
-        countTextStyle: styles.chipText,
+        textStyle: sessionAuthoringChipStyles.chipText,
+        countTextStyle: sessionAuthoringChipStyles.chipText,
         popoverAnchorRef,
     }), [popoverAnchorRef, theme.colors.composer.chipTint]);
 }
 
 /** One selectable value: a chip that names the current choice and its picker. */
+/** A field the Agent or the target can never offer here, or that another owner supplies: a set leaves it out. */
+function isNeverOfferedHere(control: SessionAuthoringFieldControlModel): boolean {
+    return control.kind === 'unavailable' && (control.reason === 'not_supported_on_target'
+        || control.reason === 'agent_has_no_options' || control.reason === 'owned_by_host');
+}
+
+/** The picker row that returns a changed value to the one it inherits; never a field's own option id. */
+const RESET_OPTION_ID = '$inherit';
+
 function SessionAuthoringOptionChip(props: Readonly<{
     controlId: string;
     title: string;
@@ -156,18 +160,35 @@ function SessionAuthoringOptionChip(props: Readonly<{
     /** Set for this subject rather than inherited: the chip is bordered and says so. */
     changed?: boolean;
     changedAccessibilityHint?: string;
+    /** A changed value's way back: the picker leads with it ("Use workflow's"), choosing it clears the value. */
+    reset?: Readonly<{ label: string; onReset: () => void }>;
     onSelect: (optionId: string) => void;
     /** The value's identity mark (the Agent's), leading a bordered chip. */
     leading?: React.ReactNode;
     /** Fields only: `row` when its row stacks the field under the label. */
     fieldSpan?: 'content' | 'row';
+    /** Mounted only while the picker is open (the engine picker's readiness read). */
+    openDemand?: React.ReactNode;
     testID: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
+    // A labelled select sits in a host's panel (Step options): its choices open within that panel. A chip keeps
+    // the composer's rule of opening over the whole window (agent-input popovers ignore a modal's boundary).
+    const panelBoundaryRef = usePopoverBoundaryRef();
     const currentLabel = props.valueLabel ?? resolveSessionAuthoringOptionLabel(props.options, props.selectedOptionId, props.unselectedLabel);
-    const pickerOptions = props.pickerOptions ?? props.options;
+    const offered = props.pickerOptions ?? props.options;
+    const reset = props.changed === true ? props.reset : undefined;
+    const pickerOptions = React.useMemo(() => reset === undefined ? offered
+        // Its own group: the rail groups by first appearance, so an ungrouped way back would pull the Agents ahead of
+        // a grouped Roles row (lab round 1116b: Roles first, then the Agents).
+        : [{ id: RESET_OPTION_ID, sectionId: RESET_OPTION_ID, label: reset.label, onSelectImmediate: reset.onReset }, ...offered], [offered, reset]);
+    const onSelect = props.onSelect;
+    const select = React.useCallback((optionId: string) => {
+        if (optionId === RESET_OPTION_ID) reset?.onReset();
+        else onSelect(optionId);
+    }, [onSelect, reset]);
 
     const picker = (
         <AgentInputChipPickerPopover
@@ -176,35 +197,58 @@ function SessionAuthoringOptionChip(props: Readonly<{
             title={props.title}
             options={pickerOptions}
             selectedOptionId={props.selectedOptionId}
-            onSelect={props.onSelect}
+            onSelect={select}
             onRequestClose={() => setOpen(false)}
             maxHeightCap={460}
+            {...(props.presentation === 'selects' && panelBoundaryRef !== null ? { boundaryRef: panelBoundaryRef } : {})}
         />
     );
-    if (props.presentation === 'chips' && props.changed === true) {
-        // A value this subject sets is the canonical bordered chip, the one the header's Where and
-        // Triggers chips are, so the header line reads as one set (lab E1). Its chooser stays this
-        // field's own picker, anchored to the chip.
+    const openDemand = open ? props.openDemand : null;
+    if (props.presentation === 'selects') {
+        // The bordered field select, unlabelled: the host's group names the set (WF-REDESIGN-1116 change b).
         return (
             <>
-                <View ref={anchorRef} collapsable={false} style={{ alignSelf: 'flex-start' }}>
-                    <SelectionListFilterChip
-                        filter={{
-                            id: props.controlId,
-                            testID: props.testID,
-                            label: props.title,
-                            valueLabel: currentLabel,
-                            ...(props.leading === undefined ? {} : { icon: props.leading }),
-                            ...(props.changedAccessibilityHint === undefined ? {} : { accessibilityHint: props.changedAccessibilityHint }),
-                            disabled: props.disabled === true,
-                            // The chip only asks to open; this field's own picker below is the chooser.
-                            open: false,
-                            onOpenChange: (next) => { if (next) setOpen(true); },
-                            renderPopoverContent: () => null,
-                        }}
-                    />
-                </View>
+                <SessionAuthoringFieldSelectTrigger
+                    anchorRef={anchorRef}
+                    title={props.title}
+                    label={currentLabel}
+                    leading={props.leading}
+                    open={open}
+                    {...(props.disabled === true ? { disabled: true } : {})}
+                    {...(props.changed === true && props.changedAccessibilityHint !== undefined
+                        ? { accessibilityHint: props.changedAccessibilityHint } : {})}
+                    onPress={() => setOpen((current) => !current)}
+                    testID={props.testID}
+                />
                 {picker}
+                {openDemand}
+            </>
+        );
+    }
+    if (props.presentation === 'chips') {
+        // Quiet while inherited, the canonical bordered "Field: Value" chip once this subject sets it, so the row
+        // (a step card's foot, the header's Where and Triggers chips) reads as one set (lab E1). The chooser stays this
+        // field's own picker, anchored to the chip. Quiet, a value that alone would not name its field says which
+        // field it is ("Default terminal"), from its option (FIN-DESIGN-ACCEPT-4 F); changed, the chip names it itself.
+        const chipLabel = props.changed === true || props.valueLabel !== undefined ? undefined
+            : props.options.find((option) => option.id === props.selectedOptionId)?.chipLabel;
+        return (
+            <>
+                <SessionAuthoringChipTrigger
+                    anchorRef={anchorRef}
+                    title={props.title}
+                    label={chipLabel ?? currentLabel}
+                    {...(props.leading === undefined ? {} : { leading: props.leading })}
+                    changed={props.changed === true}
+                    {...(props.changed === true && props.changedAccessibilityHint !== undefined
+                        ? { accessibilityHint: props.changedAccessibilityHint } : {})}
+                    open={open}
+                    disabled={props.disabled === true}
+                    onPress={() => setOpen((current) => !current)}
+                    testID={props.testID}
+                />
+                {picker}
+                {openDemand}
             </>
         );
     }
@@ -214,7 +258,7 @@ function SessionAuthoringOptionChip(props: Readonly<{
             <View
                 ref={anchorRef}
                 collapsable={false}
-                style={props.presentation === 'fields' ? styles.fieldAnchor : { alignSelf: 'flex-start' }}
+                style={styles.fieldAnchor}
             >
                 <HappierPressable
                     testID={props.testID}
@@ -226,20 +270,13 @@ function SessionAuthoringOptionChip(props: Readonly<{
                     disabled={props.disabled === true}
                     expanded={open}
                     hasPopup="menu"
-                    hitReach={AUTHORING_CHIP_HIT_REACH}
+                    hitReach={SESSION_AUTHORING_CHIP_HIT_REACH}
                     onPress={() => setOpen((current) => !current)}
-                    style={(state) => props.presentation === 'fields'
-                        // The field box inside draws the ring.
-                        ? [styles.fieldTrigger, HAPPIER_FOCUS_RING_DELEGATED_STYLE]
-                        : [
-                            styles.chip,
-                            props.changed === true ? styles.chipChanged : null,
-                            state.pressed ? styles.chipPressed : null,
-                            focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
-                        ]}
+                    // The field box inside draws the ring.
+                    style={[styles.fieldTrigger, HAPPIER_FOCUS_RING_DELEGATED_STYLE]}
                 >
-                    {(state) => props.presentation === 'fields'
-                        ? renderDropdownItemTriggerRightElement({
+                    {(state) => renderDropdownItemTriggerRightElement({
+                            leading: props.leading,
                             detail: currentLabel,
                             open,
                             detailColor: theme.colors.text.primary,
@@ -248,15 +285,11 @@ function SessionAuthoringOptionChip(props: Readonly<{
                             ...(props.fieldSpan === undefined ? {} : { fieldSpan: props.fieldSpan }),
                             // The field box carries the keyboard focus ring.
                             field: resolveFieldBoxColors(theme, state.focused ? 'focused' : 'idle'),
-                        })
-                        : (
-                            <Text numberOfLines={1} style={styles.chipText}>
-                                {currentLabel}
-                            </Text>
-                        )}
+                        })}
                 </HappierPressable>
             </View>
             {picker}
+            {openDemand}
         </>
     );
 }
@@ -274,6 +307,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
     presentation: SessionAuthoringControlsPresentation;
     changed: boolean;
     changedAccessibilityHint?: string;
+    reset?: Readonly<{ label: string; onReset: () => void }>;
     testIDPrefix: string;
 }>): React.ReactElement {
     const { control, facts, onChangeField, values } = props;
@@ -281,8 +315,10 @@ function SessionAuthoringFieldControl(props: Readonly<{
         presentation: props.presentation,
         changed: props.changed,
         ...(props.changedAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.changedAccessibilityHint }),
+        ...(props.reset === undefined ? {} : { reset: props.reset }),
     };
     const testID = `${props.testIDPrefix}-${control.field}`;
+    const chipMark = sessionAuthoringChipMark(control.field);
 
     const apply = React.useCallback((optionId: string, groupId?: string) => {
         onChangeField(control.field, resolveSessionAuthoringFieldValue({
@@ -315,6 +351,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
                     value={values.connectedServices}
                     onChange={(bindings) => onChangeField('connectedServices', bindings)}
                     chipRenderContext={props.chipRenderContext}
+                    trigger={props.presentation === 'selects' ? 'select' : 'chip'}
                     testID={`${testID}-connected-services`}
                 />
             );
@@ -327,6 +364,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
                     value={values.capabilitySelection}
                     onChange={(selection) => onChangeField('capabilitySelection', selection)}
                     chipRenderContext={props.chipRenderContext}
+                    trigger={props.presentation === 'selects' ? 'select' : 'chip'}
                     testID={`${testID}-mcp`}
                 />
             );
@@ -347,10 +385,14 @@ function SessionAuthoringFieldControl(props: Readonly<{
         case 'toolList':
             return (
                 <SessionAuthoringToolListInput
+                    boxed={props.presentation === 'selects'}
                     testID={`${testID}-input`}
                     title={control.title}
                     value={control.value}
-                    placeholder={control.placeholder}
+                    // In a set of chips nothing beside the input names it, so an empty list reads as its field, led by
+                    // its mark like every chip; wire-syntax examples belong to a labelled form row (FIN-DESIGN-ACCEPT-3 R2).
+                    placeholder={props.presentation === 'chips' ? control.title : control.placeholder}
+                    {...(props.presentation === 'chips' && chipMark !== undefined ? { leading: chipMark } : {})}
                     disabled={props.disabled === true}
                     onChange={(tools) => onChangeField('allowedTools', tools)}
                 />
@@ -361,6 +403,9 @@ function SessionAuthoringFieldControl(props: Readonly<{
                 <SessionAuthoringOptionChip
                     controlId={control.field}
                     fieldSpan="row"
+                    {...(props.presentation === 'selects' && control.field === 'permissionMode'
+                        ? { leading: <SessionAuthoringFieldMark name={PERMISSION_CONTROL_ICON} /> }
+                        : props.presentation === 'chips' && chipMark !== undefined ? { leading: chipMark } : {})}
                     title={control.title}
                     options={control.options}
                     selectedOptionId={control.selectedOptionId}
@@ -394,6 +439,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
                             title={group.title}
                             options={group.options}
                             selectedOptionId={group.selectedOptionId}
+                            {...(props.presentation === 'chips' && chipMark !== undefined ? { leading: chipMark } : {})}
                             {...(props.disabled === true ? { disabled: true } : {})}
                             {...chipState}
                             onSelect={(optionId) => apply(optionId, group.id)}
@@ -408,14 +454,20 @@ function SessionAuthoringFieldControl(props: Readonly<{
 /**
  * `chips` (default): the composer's chips, as the header and a step's composer
  * show them. `fields`: one labelled row per field whose trigger is a bordered
- * field select, as a settings pane shows them. Both present the same field
- * models and open the same pickers.
+ * field select, as a settings pane shows them. `selects`: a wrapping row of
+ * those bordered field selects with no rows or per-field labels, for a page
+ * outside the composer that names the set in its own group ("Who runs it").
+ * All present the same field models and open the same pickers.
  */
-export type SessionAuthoringControlsPresentation = 'chips' | 'fields';
+export type SessionAuthoringControlsPresentation = 'chips' | 'fields' | 'selects';
 
 export type SessionAuthoringControlsProps = Readonly<{
     metadata?: Metadata | null;
     presentation?: SessionAuthoringControlsPresentation;
+    /** A titled host section can omit the engine row's repeated title with null. */
+    engineFieldTitle?: string | null;
+    /** The engine row's description in `fields`: the consequence of the current choice. */
+    engineFieldDescription?: string;
     /**
      * Fields this subject sets itself rather than inherits (own-property
      * presence, never equality). Their chips are bordered; `'all'` borders every
@@ -424,14 +476,28 @@ export type SessionAuthoringControlsProps = Readonly<{
     overriddenFields?: ReadonlySet<SessionAuthoringFieldId> | 'all';
     /** Announced on a changed chip ("Changed for this step"). */
     overriddenAccessibilityHint?: string;
+    /**
+     * A subject that inherits its values (a workflow step): a changed chip's picker leads with
+     * `label` ("Use workflow's"), which returns the field to the inherited value. The engine resets as
+     * one field, `agentTarget`.
+     */
+    resetOverride?: Readonly<{ label: string; onResetField: (field: SessionAuthoringFieldId) => void }>;
+    /**
+     * An unset field inherits its parent's value when it runs (a workflow's own fields inherit the Machine's), so an
+     * unset Approval names the default it inherits rather than its field. A subject with `resetOverride` inherits too.
+     */
+    inheritsUnsetValues?: boolean;
+    approvalProfileMode?: 'session' | 'draft';
+    /** The host draws the engine chip beside these chips (a step card's header), so it alone says "Choose an agent". */
+    engineChipBeside?: boolean;
     /** Which fields to render, in the caller's order. */
     fields: readonly SessionAuthoringFieldId[];
-    values: WorkflowSessionAuthoringSelection;
+    values: WorkflowStepExecutionSelection;
     /** Atomic engine selection (Agent, model, mode and effort/config). */
-    onChangeFields?: (fields: Partial<WorkflowSessionAuthoringSelection>) => void;
-    engine?: WorkflowEngineSelectionV1;
+    onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
+    engine?: WorkflowEngineChoiceV1;
     workflowRoles?: readonly WorkflowRoleV1[];
-    onChangeEngine?: (engine: WorkflowEngineSelectionV1) => void;
+    onChangeEngine?: (engine: WorkflowEngineChoiceV1) => void;
     onChangeField: (
         field: SessionAuthoringFieldId,
         value: WorkflowSessionAuthoringSelection[SessionAuthoringFieldId],
@@ -442,9 +508,20 @@ export type SessionAuthoringControlsProps = Readonly<{
      * (a step's "Workflow defaults" and reset), so the row names the field once.
      */
     fieldMeta?: Readonly<Partial<Record<SessionAuthoringFieldId, React.ReactNode>>>;
+    /**
+     * `selects` in a host with its own label track (a workflow's More settings): each field on a row
+     * the host draws from the field's canonical title and its field select, as Machine and Folder are.
+     */
+    renderFieldRow?: (field: SessionAuthoringFieldId, title: string, control: React.ReactNode) => React.ReactNode;
     /** Renders the current values without allowing a change. */
     disabled?: boolean;
     testIDPrefix?: string;
+    /**
+     * A host choice that leads the engine picker (a background task's Auto). While `selected`, the
+     * engine row reads `valueLabel` and the option is the picker's selection.
+     */
+    engineOpenDemand?: React.ReactNode;
+    engineLeadingOption?: Readonly<{ option: AgentInputChipPickerOption; selected: boolean; valueLabel: string }>;
 }>;
 
 /**
@@ -474,7 +551,7 @@ function useResolvedSessionAuthoringControls(
         agentId: agentId ?? DEFAULT_AGENT_ID,
         metadata: metadata ?? null,
         permissionMode: isPermissionMode(values.permissionMode) ? values.permissionMode : null,
-        modelMode: values.modelSelection?.ref.modelId ?? null,
+        modelMode: readAuthoredSessionModelRef(values)?.modelId ?? null,
         // Authoring a definition can always change these; whether the *target*
         // supports a field is answered by that field's own capability facts.
         canChangeModel: true,
@@ -492,6 +569,10 @@ function useResolvedSessionAuthoringControls(
  * value and the text never fight while typing.
  */
 function SessionAuthoringToolListInput(props: Readonly<{
+    /** `selects`: the bordered page field beside its row label. */
+    boxed?: boolean;
+    /** A set of chips: the field's mark before the input. */
+    leading?: React.ReactNode;
     testID: string;
     title: string;
     value: readonly string[];
@@ -506,7 +587,23 @@ function SessionAuthoringToolListInput(props: Readonly<{
             ? current
             : formatSessionAuthoringToolList(props.value));
     }, [valueKey]);
-    return (
+    const change = (next: string) => {
+        setText(next);
+        props.onChange(parseSessionAuthoringToolList(next));
+    };
+    if (props.boxed === true) return (
+        <FieldTextInput
+            testID={props.testID}
+            value={text}
+            monospace
+            placeholder={props.placeholder}
+            accessibilityLabel={props.title}
+            editable={!props.disabled}
+            autoCapitalize="none"
+            onChangeText={change}
+        />
+    );
+    const input = (
         <TextInput
             testID={props.testID}
             style={styles.textInput}
@@ -522,6 +619,9 @@ function SessionAuthoringToolListInput(props: Readonly<{
             }}
         />
     );
+    if (props.leading === undefined) return input;
+    // The chip's own inset and gap, so the mark and the words sit as a chip's do.
+    return <View style={[sessionAuthoringChipStyles.chip, styles.toolListChip]}>{props.leading}{input}</View>;
 }
 
 /** What an option chip says for its current selection: the one reading every presentation shares. */
@@ -557,41 +657,33 @@ export function useSessionAuthoringFieldSummary(params: Readonly<{
 const EMPTY_FACTS: SessionAuthoringControlFacts = {};
 
 /** What a step's engine chip reads: its own engine, or the participant a Run supplies for it. */
-type SessionAuthoringEngine = WorkflowEngineSelectionV1 | NonNullable<WorkflowStepSelectionV1['participant']>;
+type SessionAuthoringEngine = WorkflowEngineChoiceV1 | NonNullable<WorkflowStepSelectionV1['participant']>;
 
 /**
  * What the Agent & model control says: a role by its name, or the Agent and its model ("Claude ·
  * Opus 5.5"). The chip and a phone's value row read it here, so they never word it two ways.
  */
-function formatSessionAuthoringEngineLabel(params: Readonly<{
+export function formatSessionAuthoringEngineLabel(params: Readonly<{
     engine: SessionAuthoringEngine | undefined;
     workflowRoles: readonly WorkflowRoleV1[] | undefined;
+    /** The engine's Role by name (`useRoleDisplayName`), never its id. */
+    roleName: string | null;
     agentLabel: string;
     values: WorkflowSessionAuthoringSelection;
-    controls: ReturnType<typeof useResolvedSessionAuthoringControls>['controls'];
-    facts: SessionAuthoringControlFacts;
-    agentId: ReturnType<typeof resolveSessionAuthoringAgentId>;
+    modelLabel?: string;
 }>): string {
-    if (params.engine && 'role' in params.engine) return resolveRoleDisplayName(params.engine.role, params.workflowRoles);
+    if (params.engine && 'roleId' in params.engine) return params.roleName ?? t('common.loading');
     // An identity the Run supplies from a named input is that input's, not an unchosen Agent.
     if (params.engine && 'kind' in params.engine && params.engine.kind === 'input') {
         return t('workflows.page.blocks.fromInput', { name: params.engine.name });
     }
     if (!params.values.agentTarget) return t('agentInput.agent.unselected');
-    const modelControl = resolveSessionAuthoringFieldControl({ field: 'modelSelection', values: params.values,
-        controls: params.controls, facts: params.facts, agentId: params.agentId });
-    // The CLI's own model is no choice to name: the summary is the agent alone ("Claude"), and
-    // names a model only when one is chosen ("Claude · Opus 5.5").
-    const modelLabel = modelControl.kind === 'options'
-        ? modelControl.selectedOptionId === 'default' ? undefined
-            : resolveSessionAuthoringOptionLabel(modelControl.options, modelControl.selectedOptionId, modelControl.unselectedLabel)
-        : params.values.modelSelection?.ref.modelId;
-    return [params.agentLabel, modelLabel].filter(Boolean).join(' · ');
+    return [params.agentLabel, params.modelLabel].filter(Boolean).join(' · ');
 }
 
 /** The Agent & model summary for a host that shows it as a value row rather than the chip. */
 export function useSessionAuthoringEngineSummary(params: Readonly<{
-    values: WorkflowSessionAuthoringSelection;
+    values: WorkflowStepExecutionSelection;
     engine?: SessionAuthoringEngine;
     workflowRoles?: readonly WorkflowRoleV1[];
     facts?: SessionAuthoringControlFacts;
@@ -599,26 +691,41 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
 }>): string {
     const facts = params.facts ?? EMPTY_FACTS;
     const { agentId, controls } = useResolvedSessionAuthoringControls(params.values, facts, params.metadata);
+    const roleName = useRoleDisplayName(params.engine && 'roleId' in params.engine ? params.engine.roleId : null,
+        params.workflowRoles, facts.agentPickerContext?.serverId ?? undefined);
     const enginePicker = useSessionAuthoringEnginePicker({ values: params.values, facts, disabled: true });
-    return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles,
-        agentLabel: enginePicker.label, values: params.values, controls, facts, agentId });
+    const modelControl = resolveSessionAuthoringFieldControl({ field: 'modelSelection', values: params.values,
+        controls, facts, agentId });
+    // The CLI's own model is no choice to name: the summary is the Agent alone.
+    const modelLabel = params.values.modelSelection == null
+        ? readAuthoredSessionModelRef(params.values)?.modelId
+        : modelControl.kind === 'options'
+            ? modelControl.selectedOptionId === 'default' ? undefined
+                : resolveSessionAuthoringOptionLabel(modelControl.options, modelControl.selectedOptionId, modelControl.unselectedLabel)
+            : params.values.modelSelection.ref.modelId;
+    return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
+        agentLabel: enginePicker.label, values: params.values, modelLabel });
 }
 
 export function SessionAuthoringControls(props: SessionAuthoringControlsProps): React.ReactElement {
+    const { theme } = useUnistyles();
     const testIDPrefix = props.testIDPrefix ?? 'session-authoring-control';
     const facts = props.facts ?? EMPTY_FACTS;
     const overlayAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
-    const { theme } = useUnistyles();
 
     const { agentId, controls } = useResolvedSessionAuthoringControls(props.values, facts, props.metadata);
     const engineSummary = useSessionAuthoringEngineSummary(props);
+    const selectedRoleId = props.engine && 'roleId' in props.engine ? props.engine.roleId : null;
     const roleSelection = React.useMemo(() => props.onChangeEngine === undefined ? undefined : {
-        value: props.engine && 'role' in props.engine ? props.engine.role : null,
+        value: selectedRoleId,
         workflowRoles: props.workflowRoles,
-        onChange: (role: string) => { if (!props.disabled) props.onChangeEngine?.({ role }); },
-    }, [props.disabled, props.engine, props.onChangeEngine, props.workflowRoles]);
+        onChange: (roleId: string) => { if (!props.disabled) props.onChangeEngine?.({ roleId }); },
+    }, [props.disabled, selectedRoleId, props.onChangeEngine, props.workflowRoles]);
+    const leadingOption = props.engineLeadingOption;
+    const leadingOptions = React.useMemo(() => leadingOption ? [leadingOption.option] : undefined, [leadingOption?.option]);
     const enginePicker = useSessionAuthoringEnginePicker({ values: props.values, facts,
-        disabled: props.disabled, onChangeFields: props.onChangeFields, roleSelection });
+        disabled: props.disabled, onChangeFields: props.onChangeFields, roleSelection, leadingOptions });
+    const leadingSelection = leadingOption?.selected === true ? leadingOption : null;
     const engineField = props.onChangeFields === undefined ? undefined
         : props.fields.find(field => field === 'agentTarget' || field === 'modelSelection');
 
@@ -627,40 +734,97 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
     const presentation = props.presentation ?? 'chips';
     const isChanged = (field: SessionAuthoringFieldId) => props.overriddenFields === 'all'
         || (props.overriddenFields?.has(field) ?? false);
+    // Controls without an option picker still need the same way back to inheritance.
+    const withReset = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => {
+        const reset = props.resetOverride;
+        if (reset === undefined || !isChanged(field)) return control;
+        const title = resolveSessionAuthoringFieldTitle(field,
+            findSessionAuthoringAgentTargetOption(facts.agentTargets, props.values.agentTarget)) ?? field;
+        return <View key={field} style={styles.root}>
+            {control}
+            <HappierPressable testID={`${testIDPrefix}-${field}-reset`} accessibilityRole="button"
+                accessibilityLabel={`${title}: ${reset.label}`} disabled={props.disabled}
+                onPress={() => reset.onResetField(field)}
+                style={(state) => [sessionAuthoringChipStyles.chip, state.pressed ? sessionAuthoringChipStyles.chipPressed : null,
+                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
+                <Text style={sessionAuthoringChipStyles.chipText}>{reset.label}</Text>
+            </HappierPressable>
+        </View>;
+    };
+    const controlFor = (field: SessionAuthoringFieldId) => resolveSessionAuthoringFieldControl({
+        field,
+        values: props.values,
+        controls,
+        facts,
+        agentId,
+    });
+    // A settings form with no Agent chosen yet says so once, where its Agent-owned fields would be,
+    // instead of a row of "Unavailable" each (owner 2026-11-06). A one-field form (a host listing its
+    // fields one by one, as Step options do) only hides the row; that host says it once.
+    const waitsOnAgent = presentation === 'fields' && props.fields.length > 1 && props.fields.some((field) => {
+        if (engineField !== undefined && (field === 'agentTarget' || field === 'modelSelection'
+            || field === 'acpSessionModeId' || field === 'sessionConfigOptionOverrides')) return false;
+        const control = controlFor(field);
+        return control.kind === 'unavailable' && control.reason === 'requires_agent_target';
+    });
+    let agentLineShown = false;
+    const { renderFieldRow } = props;
+    // `selects` on a host's label track: the row names the field with its canonical title.
+    const inRow = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => presentation !== 'selects' || renderFieldRow === undefined
+        ? control
+        : <React.Fragment key={field}>{renderFieldRow(field, resolveSessionAuthoringFieldTitle(field,
+            findSessionAuthoringAgentTargetOption(facts.agentTargets, props.values.agentTarget)) ?? field, control)}</React.Fragment>;
 
     return (
         <View
             ref={overlayAnchorRef}
             testID={testIDPrefix}
-            style={presentation === 'fields' ? styles.fields : styles.root}
+            style={presentation === 'fields' || props.renderFieldRow !== undefined ? styles.fields
+                : presentation === 'chips' ? [styles.root, styles.chipsFlow] : styles.root}
         >
             {props.fields.map((field) => {
+                if (field === 'approvalProfileId') return inRow(field, withReset(field, <SessionAuthoringApprovalProfileField key={field}
+                    value={props.values.approvalProfileId} serverId={facts.agentPickerContext?.serverId}
+                    mode={props.approvalProfileMode}
+                    machineId={facts.agentPickerContext?.machineId ?? null} presentation={presentation}
+                    // A host whose unset values inherit (a workflow, or a step with a way back to its workflow's) names the
+                    // inherited default (WF-ACCEPT-1118B item 5).
+                    {...(props.inheritsUnsetValues === true || props.resetOverride !== undefined ? { inherited: true } : {})}
+                    // Quiet while inherited and bordered once changed, as every chip in its row (WF-ACCEPT-1119 item 7).
+                    changed={isChanged('approvalProfileId')}
+                    {...(props.overriddenAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.overriddenAccessibilityHint })}
+                    {...(presentation === 'chips' ? { icon: sessionAuthoringChipMark('approvalProfileId') } : {})}
+                    onChange={value => props.onChangeField('approvalProfileId', value)} disabled={props.disabled}
+                    titleMeta={props.fieldMeta?.approvalProfileId} testID={`${testIDPrefix}-approvalProfileId`} />));
+                if (presentation !== 'chips' && field === 'profileId' && !props.values.profileId) return null;
                 if (engineField !== undefined && (field === 'acpSessionModeId' || field === 'sessionConfigOptionOverrides')) return null;
                 if (engineField !== undefined && (field === 'agentTarget' || field === 'modelSelection')) {
                     if (field !== engineField) return null;
                     const rendered = <SessionAuthoringOptionChip
                         controlId="engine" title={t('workflows.page.sections.agentTitle')}
                         options={[]} pickerOptions={enginePicker.options}
-                        selectedOptionId={enginePicker.selectedOptionId ?? ''}
-                        valueLabel={engineSummary}
-                        {...(agentId !== null && hasAgentIconMark(agentId, theme) ? { leading: <AgentIcon agentId={agentId} size={14} /> } : {})}
+                        selectedOptionId={leadingSelection?.option.id ?? enginePicker.selectedOptionId ?? ''}
+                        valueLabel={leadingSelection?.valueLabel ?? engineSummary}
+                        // The Session list's own agent mark, read on the picker's Machine (it knows Machine-contributed Agents).
+                        {...(leadingSelection === null && agentId !== null ? { leading: <SessionAgentCatalogIdentityIcon agentId={agentId}
+                            machineId={facts.agentPickerContext?.machineId ?? null} serverId={facts.agentPickerContext?.serverId ?? null} size={14} /> } : {})}
                         disabled={props.disabled} presentation={presentation} fieldSpan="row"
                         changed={isChanged('agentTarget') || isChanged('modelSelection')}
+                        {...(props.overriddenAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.overriddenAccessibilityHint })}
+                        {...(props.resetOverride === undefined ? {} : { reset: { label: props.resetOverride.label,
+                            onReset: () => props.resetOverride?.onResetField('agentTarget') } })}
                         onSelect={enginePicker.onSelect} testID={`${testIDPrefix}-${engineField}`}
+                        openDemand={<>{enginePicker.readinessDemand}{props.engineOpenDemand}</>}
                     />;
-                    return presentation === 'chips' ? <React.Fragment key={field}>{rendered}</React.Fragment>
+                    return presentation !== 'fields' || props.engineFieldTitle === null ? <React.Fragment key={field}>{rendered}</React.Fragment>
                         : <Item key={field} testID={`${testIDPrefix}-${engineField}-row`}
-                            title={t('workflows.page.sections.agentTitle')} mode="info" accessoryLayout="stacked" rightElement={rendered}
+                            title={props.engineFieldTitle === undefined ? t('workflows.page.sections.agentTitle') : props.engineFieldTitle} mode="info" accessoryLayout="stacked" rightElement={rendered}
+                            {...(props.engineFieldDescription === undefined ? {} : { subtitle: props.engineFieldDescription,
+                                subtitleTestID: `${testIDPrefix}-${engineField}-description` })}
                             titleMeta={props.fieldMeta?.[engineField]} />;
                 }
-                const control = resolveSessionAuthoringFieldControl({
-                    field,
-                    values: props.values,
-                    controls,
-                    facts,
-                    agentId,
-                });
-                const rendered = (
+                const control = controlFor(field);
+                const fieldControl = (
                     <SessionAuthoringFieldControl
                         key={field}
                         control={control}
@@ -674,15 +838,41 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         {...(props.overriddenAccessibilityHint === undefined
                             ? {}
                             : { changedAccessibilityHint: props.overriddenAccessibilityHint })}
+                        {...(props.resetOverride === undefined ? {} : { reset: { label: props.resetOverride.label,
+                            onReset: () => props.resetOverride?.onResetField(field) } })}
                         testIDPrefix={testIDPrefix}
                     />
                 );
-                if (presentation === 'chips') return rendered;
+                const rendered = control.kind === 'options' || control.kind === 'optionGroups'
+                    ? fieldControl : withReset(field, fieldControl);
+                // A chip row beside its engine chip (in this row, or the host's: a step card's header) says "Choose an
+                // agent" once, there; the fields that wait on it add nothing. A lone field still says why.
+                if (presentation === 'chips') {
+                    if ((engineField !== undefined || props.engineChipBeside === true)
+                        && control.kind === 'unavailable' && control.reason === 'requires_agent_target') return null;
+                    // A host listing a subject's whole set (a step's options) leaves out what it can never offer, as a form does,
+                    // and a feature turned off: its help belongs to Settings, not inside the set (FIN-DESIGN-ACCEPT-3 R2).
+                    return props.engineChipBeside === true && (isNeverOfferedHere(control)
+                        || (control.kind === 'unavailable' && control.reason === 'feature_disabled')) ? null : rendered;
+                }
+                // A row of field selects, like a form, holds only the decisions this subject has (see below).
+                if (presentation === 'selects') return control.kind === 'unavailable' && (control.reason === 'not_supported_on_target'
+                    || control.reason === 'agent_has_no_options' || control.reason === 'owned_by_host'
+                    // The engine in this row or beside it (a step card header's chip) asks for the Agent once.
+                    || (control.reason === 'requires_agent_target' && (engineField !== undefined || props.engineChipBeside === true))) ? null : inRow(field, rendered);
                 // A settings form holds only the decisions this step has: a field the Agent or the target can
                 // never offer (a Windows-only field on Linux, an Agent with no such options) is left out rather
                 // than listed as "Unavailable". Fields that wait on something or say what to do stay.
-                if (control.kind === 'unavailable'
-                    && (control.reason === 'not_supported_on_target' || control.reason === 'agent_has_no_options')) return null;
+                // A control this host never supplies (`owned_by_host`) is not this form's decision either
+                // (owner 2026-11-06). Agent-owned fields with no Agent yet give way to one line, said where
+                // the first of them would be.
+                if (control.kind === 'unavailable' && control.reason === 'requires_agent_target' && waitsOnAgent && !agentLineShown) {
+                    agentLineShown = true;
+                    // A form row like its siblings, so the line keeps the rows' text edge.
+                    return <Item key={field} testID={`${testIDPrefix}-requires-agent`} title={t('newSession.chooseAgentFirst')}
+                        titleStyle={styles.unavailableText} mode="info" showChevron={false} />;
+                }
+                if (control.kind === 'unavailable' && (control.reason === 'requires_agent_target' || isNeverOfferedHere(control))) return null;
                 return (
                     <Item
                         key={field}
@@ -706,6 +896,29 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
  * Why a field cannot be chosen here, and what to do about it, where the reader can act. A field with
  * no remedy of its own stays plainly unavailable.
  */
+export function SessionAuthoringApprovalProfileField(props: Readonly<{
+    value: string | null | undefined; serverId?: string | null; machineId?: string | null; testID: string; disabled?: boolean;
+    presentation?: SessionAuthoringControlsPresentation; titleMeta?: React.ReactNode; onChange: (value: string | null | undefined) => void;
+    mode?: 'session' | 'draft';
+    /** An unset value inherits its host's parent (a workflow step): the chip names the inherited Machine default. */
+    inherited?: boolean;
+    /** Set for this subject rather than inherited (the `chips` presentation borders it). */
+    changed?: boolean;
+    changedAccessibilityHint?: string;
+    /** The chip's field mark, in a set of chips. */
+    icon?: React.ReactNode;
+}>) {
+    const source = useApprovalProfiles(props.value, props.serverId ?? undefined, { demand: false, machineId: props.machineId });
+    const machineDefault = React.useMemo(() => resolveApprovalProfileMachineDefault(source, props.machineId),
+        [source.displayProfiles, source.machineApprovalProfiles, props.machineId]); // eslint-disable-line react-hooks/exhaustive-deps
+    return <ApprovalProfileSelect mode={props.mode ?? 'session'} value={props.value} source={source} machineDefault={machineDefault}
+        testID={props.testID} disabled={props.disabled} titleMeta={props.titleMeta} presentation={props.presentation}
+        {...(props.inherited === true ? { inherited: true } : {})} onChange={props.onChange}
+        {...(props.icon === undefined ? {} : { icon: props.icon })}
+        {...(props.changed === true ? { changed: true } : {})}
+        {...(props.changedAccessibilityHint === undefined ? {} : { changedAccessibilityHint: props.changedAccessibilityHint })} />;
+}
+
 function sessionAuthoringUnavailableText(field: SessionAuthoringFieldId, reason: SessionAuthoringFieldUnavailableReason): string {
     if (reason === 'loading') return t('common.loading');
     if (reason === 'profile_catalog_unavailable') return t('common.unavailable');
@@ -715,4 +928,35 @@ function sessionAuthoringUnavailableText(field: SessionAuthoringFieldId, reason:
             : t('newSession.profileUnavailableNoneYet');
     }
     return t('common.unavailable');
+}
+
+/** A field select's leading mark, at the size and tone the placement fields' marks use; a chip's in its tint. */
+function SessionAuthoringFieldMark(props: Readonly<{ name: React.ComponentProps<typeof Icon>['name']; tone?: 'chip' }>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return <Icon name={props.name} size={14} color={props.tone === 'chip' ? theme.colors.composer.chipTint : theme.colors.text.secondary} />;
+}
+
+/**
+ * The mark that names a field in a set of chips, where a chip shows only its value: "Default" or "Happier" reads as
+ * the field it belongs to (lab round 1116b A). The engine draws its Agent's mark; MCP and Connected Services their own.
+ */
+const SESSION_AUTHORING_FIELD_MARKS: Readonly<Partial<Record<SessionAuthoringFieldId, React.ComponentProps<typeof Icon>['name']>>> = {
+    allowedTools: 'list-checks',
+    unlistedTools: 'question',
+    permissionMode: PERMISSION_CONTROL_ICON,
+    approvalProfileId: 'hand',
+    acpSessionModeId: 'sparkle',
+    profileId: 'user-circle',
+    sessionConfigOptionOverrides: 'sliders-horizontal',
+    transcriptStorage: 'archive',
+    terminal: 'terminal',
+    runtimeDescriptorV1: 'cpu',
+    windowsRemoteSessionLaunchMode: 'windows-logo',
+    windowsRemoteSessionConsole: 'windows-logo',
+    windowsTerminalWindowName: 'windows-logo',
+};
+
+function sessionAuthoringChipMark(field: SessionAuthoringFieldId): React.ReactElement | undefined {
+    const name = SESSION_AUTHORING_FIELD_MARKS[field];
+    return name === undefined ? undefined : <SessionAuthoringFieldMark name={name} tone="chip" />;
 }

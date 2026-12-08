@@ -1,4 +1,7 @@
+import { readComputerInstallHint } from '../targets';
+import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { COMPUTER_PRESENT_USER_ACTION_IDS } from '@happier-dev/protocol/computer/v1';
+import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 
 import { executeComputerActionViaMachineRpc } from './machineRpc';
@@ -10,7 +13,9 @@ export type ComputerMachineRpc = (input: Readonly<{
     /** Existing front-door Account admission, pinned by the scoped transport. */
     accountId?: string;
     machineId: string;
-    sessionId: string;
+    /** The verified daemon owner confines this route to the invoking person's desktop. */
+    ownDesktopOnly?: boolean;
+    sessionId?: string;
     actionId: string;
     input: unknown;
     signal?: AbortSignal;
@@ -29,39 +34,55 @@ function readMachineId(input: unknown): string | null {
 }
 
 /**
- * The person's computer controls as runtime Actions: the front door has already applied Actions
- * settings and the present-user floor; this leaf carries them to the machine the request names, for
- * the Session the person is in. Only the person's Actions travel here (choose, look, stop, hand back,
- * permission pane), and only with present-user authority, because the daemon route stamps that
- * authority itself. Agent computer Actions run in their Session's own dispatch, never from this client.
+ * The front door has applied Actions settings. Person controls (choose, look, stop, hand back,
+ * permission pane) use the named Machine's direct RPC, which stamps present-user authority.
+ * Agent proposals use the Account Action transport, retaining their caller, Session context
+ * and automation authority, including target reads while preparing an approval.
  */
 export function createComputerRuntimeActionExecutor(input: Readonly<{
     executeOnMachine?: ComputerMachineRpc;
+    executeAgentAction?: RuntimeActionExecute;
+    resolveOwnDesktopOnly?: (target: Readonly<{ machineId: string; serverId?: string }>) => boolean;
     fallback: RuntimeActionExecute;
     /** The invoking Account owns publication, never the effect's returned acknowledgement. */
     accountLifetime?: ServerAccountScopeLifetime;
 }>): RuntimeActionExecute {
     const executeOnMachine = input.executeOnMachine ?? executeComputerActionViaMachineRpc;
     return async (args) => {
-        if (!args.actionId.startsWith('computer.')) return await input.fallback(args);
-        if (!PRESENT_USER_ACTION_IDS.has(args.actionId) || args.context.authority !== 'present_user') {
+        if (!isComputerRuntimeActionId(args.actionId)) return await input.fallback(args);
+        if (args.context.authority !== 'present_user') {
+            if (!input.executeAgentAction) return refuse('present_user_required');
+            const machineId = readMachineId(args.input);
+            if (!machineId) return refuse('invalid_parameters');
+            return await input.executeAgentAction({ ...args, context: { ...args.context,
+                externalActionTarget: { kind: 'machine', machineId } } });
+        }
+        if (!PRESENT_USER_ACTION_IDS.has(args.actionId)) {
             return refuse('present_user_required');
         }
         const sessionId = typeof args.context.defaultSessionId === 'string' ? args.context.defaultSessionId.trim() : '';
-        if (!sessionId) return refuse('computer_session_required');
+        const personId = args.context.runtimeAccountId ?? input.accountLifetime?.scope.accountId;
+        if (!sessionId && !personId) return refuse('computer_session_required');
         const machineId = readMachineId(args.input);
         if (!machineId) return refuse('invalid_parameters');
-        const result = await executeOnMachine({
+        const machineResult = await executeOnMachine({
             ...(args.context.serverId ? { serverId: args.context.serverId } : {}),
-            ...(args.context.runtimeAccountId ? { accountId: args.context.runtimeAccountId } : {}),
+            ...(personId ? { accountId: personId } : {}),
             machineId,
-            sessionId,
+            ...(input.resolveOwnDesktopOnly?.({ machineId, serverId: args.context.serverId ?? undefined })
+                ? { ownDesktopOnly: true } : {}),
+            ...(sessionId ? { sessionId } : {}),
             actionId: args.actionId,
             input: args.input,
             ...(args.context.signal ? { signal: args.context.signal } : {}),
         });
+        const failure = projectMachineActionRpcFailure(machineResult);
+        const installHint = readComputerInstallHint(machineResult);
+        const result = failure
+            ? { ...failure, ...(installHint ? { details: { installHint } } : {}) } : machineResult;
         if (!input.accountLifetime || input.accountLifetime.isCurrent()) {
-            publishComputerActionAnswer({ sessionId, machineId, serverId: args.context.serverId ?? null }, args.actionId, result);
+            const sourceScope = sessionId ? { sessionId } : { source: { kind: 'machine-person' as const, personId: personId! } };
+            publishComputerActionAnswer({ ...sourceScope, machineId, serverId: args.context.serverId ?? null }, args.actionId, result);
         }
         return result;
     };

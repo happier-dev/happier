@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { getModelOverrideForSpawn } from './modelOverride';
 import type { Session } from '../state/storageTypes';
-import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol';
+import { SessionModelSelectionIntentV1Schema } from '@happier-dev/protocol/providers/selection/v1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 function buildSession(overrides: Partial<Session> = {}): Session {
     return {
@@ -31,6 +32,27 @@ function buildSession(overrides: Partial<Session> = {}): Session {
 }
 
 describe('getModelOverrideForSpawn', () => {
+    it.each([
+        { source: 'account_provider_connection', providerConnectionId: 'pc_work', modelId: 'current-model' },
+        { source: 'team_resource', teamId: 'team-design', resourceId: 'resource-model',
+            expectedResourceRevision: 3, deliveryMode: 'vendor-native', modelId: 'current-model' },
+    ])('keeps the current $source instead of synthesizing a local native override', ref => {
+        const modelSelection = { v: 2, updatedAt: 12,
+            ref: { ...ref, agentTargetKey: 'agent:happier.agent.codex/codex' } };
+        expect(getModelOverrideForSpawn(buildSession({ modelMode: 'local-model', modelModeUpdatedAt: 20,
+            metadata: { path: '/repo', host: 'localhost', modelSelectionIntentV2: modelSelection },
+        }), modelSelection.ref.agentTargetKey)).toEqual({ modelSelection });
+    });
+    it.each([null, ProviderConnectionIdSchema.parse('pc_work')])('omits persisted native default without losing a Provider model named default (connection=%s)', providerConnectionId => {
+        const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId, modelId: 'default' };
+        const result = getModelOverrideForSpawn(buildSession({
+            modelMode: 'default', modelModeUpdatedAt: 20,
+            composerOptionsInput: { modelSelectionIntentV1: { v: 1, updatedAt: 20, selection } },
+        }), selection.agentTargetKey);
+        expect(result).toEqual(providerConnectionId === null ? null : {
+            modelSelection: { v: 1, updatedAt: 20, ref: selection },
+        });
+    });
     it('preserves sealed composer selection when complete owner metadata is unavailable', () => {
         const intent = SessionModelSelectionIntentV1Schema.parse({ v: 1, updatedAt: 20,
             selection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'sealed-model' } });

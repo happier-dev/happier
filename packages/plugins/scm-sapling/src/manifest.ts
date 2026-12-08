@@ -23,8 +23,7 @@ export const SAPLING_PLUGIN = definePlugin({
     resources: {
       'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
     },
-    engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-    entrypoints: { daemon: './.happier-plugin/daemon.js' },
+    entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
     hostAccess: {
         required: [{
             id: 'sapling-process',

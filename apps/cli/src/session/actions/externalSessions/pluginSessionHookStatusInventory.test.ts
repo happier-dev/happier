@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
 
-import { projectPluginSessionHookStatusInventory } from './pluginSessionHookStatusInventory';
+import {
+    projectPluginSessionHookStatusInventory,
+    type PluginSessionHookStatusInventoryDependencies,
+} from './pluginSessionHookStatusInventory';
 
 function agent(localId: string): PluginContributionIdentityV1 {
     return {
@@ -16,7 +19,7 @@ describe('projectPluginSessionHookStatusInventory', () => {
         const currentAgents = [agent('b'), agent('b-c')];
         const dependencies = {
             listCurrentAgents: () => currentAgents,
-            readCustodyPage: vi.fn(async () => ({
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
                 records: [],
                 diagnostics: [],
@@ -46,7 +49,7 @@ describe('projectPluginSessionHookStatusInventory', () => {
         let currentAgents = [agent('bravo'), agent('charlie')];
         const dependencies = {
             listCurrentAgents: () => currentAgents,
-            readCustodyPage: vi.fn(async () => ({
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
                 records: [],
                 diagnostics: [],
@@ -96,7 +99,7 @@ describe('projectPluginSessionHookStatusInventory', () => {
         ];
         const dependencies = {
             listCurrentAgents: () => currentAgents,
-            readCustodyPage: vi.fn(async () => ({
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
                 records: [],
                 diagnostics: [],
@@ -134,21 +137,19 @@ describe('projectPluginSessionHookStatusInventory', () => {
         const exactAgent = agent('alpha');
         const dependencies = {
             listCurrentAgents: () => [exactAgent],
-            readCustodyPage: vi.fn(async ({ cursor }: { cursor?: string }) => ({
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
-                records: cursor
-                    ? []
-                    : [{
-                        machineId: 'machine-1',
-                        qualifiedAgent: exactAgent,
-                        installationId: 'installation-1',
-                        variantId: 'variant-1',
-                        state: 'disabled' as const,
-                        updatedAtMs: 1,
-                        revision: 1,
-                    }],
+                records: ['installation-1', 'installation-2'].map((installationId) => ({
+                    recordRef: installationId,
+                    machineId: 'machine-1',
+                    qualifiedAgent: exactAgent,
+                    installationId,
+                    variantId: 'variant-1',
+                    state: 'disabled' as const,
+                    updatedAtMs: 1,
+                    revision: 1,
+                })),
                 diagnostics: [],
-                ...(cursor ? {} : { nextCursor: 'custody-page-2' }),
             })),
             resolveCurrentStatus: vi.fn(async () => ({
                 state: 'installed_disabled' as const,
@@ -187,12 +188,12 @@ describe('projectPluginSessionHookStatusInventory', () => {
                 diagnostic: { code: 'operation_failed' },
             });
         }
-        expect(dependencies.readCustodyPage).toHaveBeenCalledOnce();
+        expect(dependencies.readCustody).toHaveBeenCalledOnce();
     });
 
     it('rejects superseded cursor orders before custody reads', async () => {
-        const readCustodyPage = vi.fn();
-        for (const version of [3, 4]) {
+        const readCustody = vi.fn();
+        for (const version of [3, 4, 5]) {
             const cursor = Buffer.from(JSON.stringify({
                 v: version,
                 scope: {
@@ -214,19 +215,20 @@ describe('projectPluginSessionHookStatusInventory', () => {
                 cursor,
             }, {
                 listCurrentAgents: () => [],
-                readCustodyPage,
+                readCustody,
                 resolveCurrentStatus: vi.fn(),
             })).resolves.toMatchObject({
                 ok: false,
                 diagnostic: { code: 'operation_failed' },
             });
         }
-        expect(readCustodyPage).not.toHaveBeenCalled();
+        expect(readCustody).not.toHaveBeenCalled();
     });
 
     it('projects current durable custody once through the current status owner', async () => {
         const currentAgent = agent('alpha');
         const record = {
+            recordRef: 'installation-1',
             machineId: 'machine-1',
             qualifiedAgent: currentAgent,
             installationId: 'installation-1',
@@ -235,7 +237,7 @@ describe('projectPluginSessionHookStatusInventory', () => {
             updatedAtMs: 1,
             revision: 1,
         };
-        const readCustodyPage = vi.fn(async () => ({
+        const readCustody = vi.fn(async () => ({
             ok: true as const,
             records: [record],
             diagnostics: [],
@@ -250,7 +252,7 @@ describe('projectPluginSessionHookStatusInventory', () => {
             intent: 'passive_inventory',
         }, {
             listCurrentAgents: () => [currentAgent],
-            readCustodyPage,
+            readCustody,
             resolveCurrentStatus,
         });
 
@@ -284,13 +286,14 @@ describe('projectPluginSessionHookStatusInventory', () => {
         ];
         const dependencies = {
             listCurrentAgents: () => [currentAgent],
-            readCustodyPage: vi.fn(async (
+            readCustody: vi.fn(async (
                 input: { qualifiedAgent?: PluginContributionIdentityV1 },
             ) => ({
                 ok: true as const,
                 records: input.qualifiedAgent
                     ? []
                     : [{
+                        recordRef: 'c'.repeat(64),
                         machineId: 'machine-1',
                         qualifiedAgent: unavailableAgent,
                         installationId: 'installation-1',
@@ -358,14 +361,14 @@ describe('projectPluginSessionHookStatusInventory', () => {
                 },
             ],
         });
-        expect(dependencies.readCustodyPage).toHaveBeenCalledTimes(3);
+        expect(dependencies.readCustody).toHaveBeenCalledTimes(2);
     });
 
     it('reports current-Agent custody failures on a full limit-one page', async () => {
         const currentAgent = agent('alpha');
         const dependencies = {
             listCurrentAgents: () => [currentAgent],
-            readCustodyPage: vi.fn(async () => ({
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
                 records: [],
                 diagnostics: [{
@@ -395,27 +398,11 @@ describe('projectPluginSessionHookStatusInventory', () => {
                 retryable: false,
             }],
         });
-        if (!result.ok || result.nextCursor === null) {
-            throw new Error('Expected the terminal current-Agent cursor');
-        }
-        const terminal = await projectPluginSessionHookStatusInventory({
-            machineId: 'machine-1',
-            intent: 'passive_inventory',
-            limit: 1,
-            cursor: result.nextCursor,
-        }, dependencies);
-        expect(terminal).toEqual({
-            ok: true,
-            rows: [],
-            nextCursor: null,
-            diagnostics: [],
-        });
-        if (!terminal.ok) throw new Error('Expected terminal inventory page');
-        expect([...result.rows, ...terminal.rows]).toHaveLength(1);
-        expect(dependencies.readCustodyPage).toHaveBeenCalledTimes(2);
+        expect(result).toHaveProperty('nextCursor', null);
+        expect(dependencies.readCustody).toHaveBeenCalledOnce();
     });
 
-    it('bounds diagnostics from more than thirty-two failed custody records', async () => {
+    it('preserves diagnostics beyond one transport response', async () => {
         const failedDiagnostics = Array.from({ length: 40 }, (_, index) => ({
             code: index % 2 === 0
                 ? 'invalid_record' as const
@@ -423,112 +410,75 @@ describe('projectPluginSessionHookStatusInventory', () => {
             recordRef: index.toString(16).padStart(64, '0'),
         }));
 
-        const result = await projectPluginSessionHookStatusInventory({
-            machineId: 'machine-1',
-            intent: 'passive_inventory',
-        }, {
+        const input = { machineId: 'machine-1', intent: 'passive_inventory' as const };
+        const dependencies = {
             listCurrentAgents: () => [],
-            readCustodyPage: vi.fn(async () => ({
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
                 records: [],
                 diagnostics: failedDiagnostics,
             })),
             resolveCurrentStatus: vi.fn(),
-        });
-
-        expect(result).toMatchObject({
-            ok: true,
-            rows: [],
-            nextCursor: null,
-        });
-        if (!result.ok) throw new Error('Expected partial inventory');
+        };
+        const result = await projectPluginSessionHookStatusInventory(input, dependencies);
+        if (!result.ok || !result.nextCursor) throw new Error('Expected partial inventory');
         expect(result.diagnostics).toHaveLength(32);
-        expect(result.diagnostics.filter(
-            (diagnostic) => diagnostic.code === 'installation_record_invalid',
-        )).toHaveLength(16);
-        expect(result.diagnostics.filter(
-            (diagnostic) =>
-                diagnostic.code === 'installation_record_read_failed',
-        )).toHaveLength(16);
+        const second = await projectPluginSessionHookStatusInventory({
+            ...input,
+            cursor: result.nextCursor,
+        }, dependencies);
+        expect(second).toMatchObject({ ok: true, rows: [], nextCursor: null });
+        if (!second.ok) throw new Error('Expected remaining diagnostics');
+        expect(second.diagnostics).toHaveLength(8);
+        expect(dependencies.readCustody).toHaveBeenCalledTimes(2);
     });
 
-    it('returns a continuation after at most one hundred custody pages', async () => {
-        let page = 0;
-        const readCustodyPage = vi.fn(async () => ({
-            ok: true as const,
-            records: [],
-            diagnostics: [],
-            nextCursor: `custody-${page += 1}`,
+    it('reads custody once per transport page and resolves only rows it sends', async () => {
+        const exactAgent = agent('alpha');
+        const otherAgent = agent('bravo');
+        const ids = Array.from({ length: 51 }, (_, index) => `installation-${index}`);
+        const installed = ids.map((installationId) => ({
+            recordRef: installationId,
+            machineId: 'machine-1',
+            qualifiedAgent: exactAgent,
+            installationId,
+            variantId: 'variant-1',
+            state: 'active' as const,
+            updatedAtMs: 1,
+            revision: 1,
         }));
-
-        const result = await projectPluginSessionHookStatusInventory({
-            machineId: 'machine-1',
-            intent: 'passive_inventory',
-            limit: 1,
-        }, {
-            listCurrentAgents: () => [],
-            readCustodyPage,
-            resolveCurrentStatus: vi.fn(),
-        });
-
-        expect(result).toMatchObject({
-            ok: true,
-            rows: [],
-            nextCursor: expect.any(String),
-            diagnostics: [],
-        });
-        expect(readCustodyPage).toHaveBeenCalledTimes(100);
-    });
-
-    it('shares the one-hundred-page budget across custody and current phases', async () => {
-        const currentAgent = agent('alpha');
-        let globalPages = 0;
-        let filteredPages = 0;
-        const readCustodyPage = vi.fn(async (
-            input: {
-                qualifiedAgent?: PluginContributionIdentityV1;
-                cursor?: string;
-            },
-        ) => {
-            if (input.qualifiedAgent) {
-                filteredPages += 1;
-                return {
-                    ok: true as const,
-                    records: [],
-                    diagnostics: [],
-                    nextCursor: `filtered-${filteredPages}`,
-                };
-            }
-            globalPages += 1;
-            return {
+        const dependencies = {
+            listCurrentAgents: () => [exactAgent, otherAgent],
+            readCustody: vi.fn(async () => ({
                 ok: true as const,
-                records: [],
+                records: [
+                    ...installed,
+                    { ...installed[0]!, machineId: 'machine-2', qualifiedAgent: otherAgent },
+                ],
                 diagnostics: [],
-                ...(globalPages < 99
-                    ? { nextCursor: `global-${globalPages}` }
-                    : {}),
-            };
-        });
+            })),
+            resolveCurrentStatus: vi.fn<
+                PluginSessionHookStatusInventoryDependencies['resolveCurrentStatus']
+            >(async ({ custody }) => custody
+                ? { state: 'installed_enabled', installationId: custody.installationId }
+                : { state: 'not_installed' }),
+        };
+        const input = { machineId: 'machine-1', intent: 'passive_inventory' as const, limit: 50 };
+        const first = await projectPluginSessionHookStatusInventory(input, dependencies);
+        if (!first.ok || !first.nextCursor) throw new Error('Expected a transport continuation');
+        expect(first.rows).toHaveLength(50);
+        expect(dependencies.readCustody).toHaveBeenCalledOnce();
+        expect(dependencies.resolveCurrentStatus).toHaveBeenCalledTimes(50);
 
-        const result = await projectPluginSessionHookStatusInventory({
-            machineId: 'machine-1',
-            intent: 'passive_inventory',
-            limit: 1,
-        }, {
-            listCurrentAgents: () => [currentAgent],
-            readCustodyPage,
-            resolveCurrentStatus: vi.fn(),
-        });
-
-        expect(result).toMatchObject({
-            ok: true,
-            rows: [],
-            nextCursor: expect.any(String),
-            diagnostics: [],
-        });
-        expect(globalPages).toBe(99);
-        expect(filteredPages).toBe(1);
-        expect(readCustodyPage).toHaveBeenCalledTimes(100);
+        const second = await projectPluginSessionHookStatusInventory({ ...input, cursor: first.nextCursor }, dependencies);
+        if (!second.ok) throw new Error('Expected the remaining inventory');
+        expect(second.nextCursor).toBeNull();
+        expect(second.rows).toHaveLength(2);
+        expect(second.rows[1]).toEqual({ agent: otherAgent, status: { state: 'not_installed' } });
+        const observedIds = [...first.rows, ...second.rows]
+            .flatMap(({ status }) => status.state === 'installed_enabled' ? [status.installationId] : []);
+        expect(observedIds.sort()).toEqual(ids.sort());
+        expect(dependencies.readCustody).toHaveBeenCalledTimes(2);
+        expect(dependencies.resolveCurrentStatus).toHaveBeenCalledTimes(52);
     });
-
 });

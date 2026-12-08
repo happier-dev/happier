@@ -6,9 +6,14 @@ import {
     ManagedMachineSelectionDraftSchema,
     managedMachineSelectionOptionId,
     buildManagedMachineSelectionOffers,
+    resolveManagedMachineArchiveChoiceAvailability,
+    managedOneOffEditContinuation,
 } from './managedMachineSelection';
 import { buildMachineDestinationModel } from './buildMachineDestinationModel';
 import { createMachineFixture } from '@/dev/testkit';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
 
 const selection = { kind: 'preset', homeId: 'home-a', id: 'preset-a', revision: 3 } as const;
 const receipt = {
@@ -22,24 +27,76 @@ const receipt = {
 };
 
 describe('managed machine selection draft', () => {
-    it('offers only current-Home unarchived recipes alongside one-off configuration without acquiring', () => {
+    it('keeps deferred author preset archive choices at Keep until reviewed facts are available', () => {
+        const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection,
+            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Guest' } } },
+            presetOrigin: { id: selection.id, homeId: selection.homeId, revision: selection.revision, controller: receipt.controller } });
+        expect(resolveManagedMachineArchiveChoiceAvailability({ draft, controllerOwnership: 'shared', custodianAccountId: 'alice' }))
+            .toMatchObject({ supportedEffects: ['keep'], nativeUnsupportedEffects: ['stop', 'delete'] });
+    });
+    it('offers retained archive Delete for an admitted shared controller', () => {
+        const draft = createManagedMachineSelectionDraft({ selection, receipt, archiveEffect: 'delete' });
+        expect(resolveManagedMachineArchiveChoiceAvailability({ draft, controllerOwnership: 'shared', custodianAccountId: 'alice' }))
+            .toMatchObject({ supportedEffects: ['keep', 'stop', 'delete'] });
+    });
+
+    it('retains Account creation offers without a controller and does not invent a native archive executor', () => {
+        const cloudReceipt = { ...receipt, controller: undefined, billing: { location: 'cloud' as const, stoppedBilling: 'billed' as const } };
+        const preset = createPlainManagedMachinePresetFixture({ id: 'account-cloud', homeId: 'home-a', revision: 1, name: 'Cloud',
+            owner: { kind: 'account', accountId: 'owner' }, launch: cloudReceipt.launch }).opened;
+        expect(buildManagedMachineSelectionOffers({ homeId: 'home-a', presets: [preset], oneOffTitle: 'One-off', onConfigure() {} })
+            .map(offer => offer.id)).toEqual(['managed-machine:home-a:preset:account-cloud:1', 'managed-machine:home-a:one-off']);
+        const draft = createManagedMachineSelectionDraft({ selection, receipt: cloudReceipt });
+        const archive = resolveManagedMachineArchiveChoiceAvailability({ draft,
+            controller: createMachineFixture({ id: 'unrelated', installationId: undefined }), controllerOwnership: 'owned' });
+        expect(archive.controllerMachineId).toBeUndefined();
+        expect(archive.supportedEffects).toEqual(['keep']);
+    });
+    it('offers only current-Home unarchived creation parts before resolving their presentation', () => {
         const onConfigure = vi.fn();
-        const preset = { id: 'preset-a', homeId: 'home-a', revision: 3, name: 'Guest',
-            owner: { kind: 'account' as const, accountId: 'owner' }, recipe: receipt.launch, controller: receipt.controller };
+        const describeOffer = vi.fn((_preset: { id: string }) => 'Controller');
+        const markFor = vi.fn((_preset: { id: string }) => null);
+        const preset = createPlainManagedMachinePresetFixture({ id: 'preset-a', homeId: 'home-a', revision: 3, name: 'Guest',
+            owner: { kind: 'account', accountId: 'owner' }, launch: receipt.launch, controller: receipt.controller }).opened;
+        const combined = { ...preset, id: 'combined', setup: { scripts: [{ body: 'prepare-tools' }] } };
+        const setupOnly = createPlainManagedMachinePresetFixture({ id: 'setup-only', homeId: preset.homeId, revision: 2, name: 'Tools',
+            owner: preset.owner, setup: { scripts: [{ body: 'prepare-tools' }] } }).opened;
         const offers = buildManagedMachineSelectionOffers({ homeId: 'home-a', oneOffTitle: 'One-off',
-            presets: [preset, { ...preset, id: 'archived', archivedAt: 1 }, { ...preset, id: 'foreign', homeId: 'home-b' }],
-            onConfigure });
-        expect(offers.map(offer => offer.id)).toEqual(['managed-machine:home-a:preset:preset-a:3', 'managed-machine:home-a:one-off']);
+            presets: [preset, setupOnly, combined, { ...preset, id: 'archived', archivedAt: 1 }, { ...preset, id: 'foreign', homeId: 'home-b' }],
+            describeOffer, markFor, onConfigure });
+        expect(offers.map(offer => offer.id)).toEqual(['managed-machine:home-a:preset:preset-a:3',
+            'managed-machine:home-a:preset:combined:3', 'managed-machine:home-a:one-off']);
+        expect(describeOffer.mock.calls.map(([row]) => row.id)).toEqual(['preset-a', 'combined']);
+        expect(markFor.mock.calls.map(([row]) => row.id)).toEqual(['preset-a', 'combined']);
         expect(onConfigure).not.toHaveBeenCalled();
         offers[0]?.onSelect?.();
         expect(onConfigure).toHaveBeenLastCalledWith(preset);
         offers[1]?.onSelect?.();
+        expect(onConfigure).toHaveBeenLastCalledWith(combined);
+        offers[2]?.onSelect?.();
         expect(onConfigure).toHaveBeenLastCalledWith(null);
         expect(offers[0]).not.toHaveProperty('draft');
         expect(offers[0]).not.toHaveProperty('price');
     });
+    it('keeps a shared preset that cannot be opened yet in its place, as an unavailable offer with its reason', () => {
+        const onConfigure = vi.fn();
+        const opened = createPlainManagedMachinePresetFixture({ id: 'preset-a', homeId: 'home-a', revision: 3, name: 'Guest',
+            owner: { kind: 'account', accountId: 'owner' }, launch: receipt.launch, controller: receipt.controller }).opened;
+        const { content: _content, recipients: _recipients, ...metadata } = createPlainManagedMachinePresetFixture({ id: 'shared',
+            homeId: 'home-a', revision: 1, name: 'Unread', owner: { kind: 'team', teamId: 'team-a' }, launch: receipt.launch });
+        const waiting = { ...metadata, kind: 'private_content_unavailable' as const, reason: MACHINE_PRESET_TEAM_KEY_PENDING };
+        const unreadable = { ...metadata, id: 'unreadable', kind: 'private_content_unavailable' as const };
+        const offers = buildManagedMachineSelectionOffers({ homeId: 'home-a', oneOffTitle: 'One-off', onConfigure,
+            presets: [waiting, opened, unreadable, { ...waiting, id: 'archived-shared', archivedAt: 1 }],
+            describeUnopened: entry => entry.reason === MACHINE_PRESET_TEAM_KEY_PENDING ? { title: 'Shared', reason: 'Later' } : null });
+        expect(offers.map(offer => offer.id)).toEqual(['managed-machine:home-a:preset:shared:1',
+            'managed-machine:home-a:preset:preset-a:3', 'managed-machine:home-a:one-off']);
+        expect(offers[0]).toMatchObject({ kind: 'preset', presetId: 'shared', title: 'Shared', disabled: true, unavailableText: 'Later' });
+        expect(offers[0]).not.toHaveProperty('onSelect');
+    });
     it('counts new-machine offers and waits for their projection before taking a sole-machine shortcut', () => {
         const machine = { ...createMachineFixture({ id: 'host' }), active: true, activeAt: Date.now() };
+        publishMachineActivityForTest([machine]);
         const params = {
             groups: [{ serverId: 'home-a', machines: [machine], loading: false, signedOut: false }],
             scopesByServerId: new Map([['home-a', { serverId: 'home-a', accountId: 'account-a' }]]),
@@ -59,6 +116,21 @@ describe('managed machine selection draft', () => {
         expect(unrelated.soleSelectableDestination?.machine.id).toBe('host');
     });
 
+    it('hands a one-off\'s Edit settings its reviewed provider, controller, choices, name, accounts and Keep it', () => {
+        const credentials = [{ purpose: { consumer: receipt.launch.provider, purpose: 'cloud-api' },
+            account: { service: { pluginId: 'happier.machine.lima', localId: 'account' }, accountId: 'acct-7' } }];
+        const oneOff = createManagedMachineSelectionDraft({
+            selection: { kind: 'one-off', homeId: 'home-a', launch: { ...receipt.launch, name: 'gpu-box', credentials },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            receipt: { ...receipt, preset: undefined, launch: { ...receipt.launch, name: 'gpu-box', credentials } },
+            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, archiveEffect: 'delete' });
+        expect(managedOneOffEditContinuation(oneOff, 'server-a')).toEqual({ serverId: 'server-a',
+            provisioner: 'happier.machine.lima/lima', controller: receipt.controller, optionsSelectors: { cores: 2 },
+            name: 'gpu-box', credentials, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, archiveEffect: 'delete' });
+        // A preset is reviewed in its own editor; a draft with no Home has nothing to reopen.
+        expect(managedOneOffEditContinuation(createManagedMachineSelectionDraft({ selection, receipt }), 'server-a')).toBeUndefined();
+        expect(managedOneOffEditContinuation(oneOff, null)).toBeUndefined();
+    });
     it('keeps the executable reviewed revision separate from the receipt and defaults archive to Keep', () => {
         const draft = createManagedMachineSelectionDraft({ selection, receipt });
         expect(draft).toEqual({ selection, receipt, archiveEffect: 'keep' });

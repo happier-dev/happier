@@ -18,6 +18,8 @@ const configurationFields = {
   ]).optional(),
   stripSignatures: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
   bodyFormat: defineProtocolUnion([defineProtocolLiteral('markdown'), defineProtocolLiteral('text')]).optional(),
+  resendInbound: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
+  resendReceivingAddress: text.optional(),
 };
 
 export const EMAIL_SETUP_INPUT_SCHEMA = defineProtocolObject({

@@ -1,7 +1,9 @@
+import { createProviderContinuationContexts } from './providerContinuations';
 import { isSessionScopedRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
-import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { parseAgentSessionRuntimeEventFast } from '../events/agentSessionRuntimeEventStream';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { carryHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
 
 type AgentSessionTurnInvariantDiagnosticCode =
     | 'agent_runtime_event_invalid'
@@ -9,6 +11,7 @@ type AgentSessionTurnInvariantDiagnosticCode =
     | 'agent_runtime_event_sequence_stale'
     | 'agent_runtime_event_after_runtime_end'
     | 'agent_runtime_provider_session_conflict'
+    | 'agent_runtime_provider_continuation_invalid'
     | 'agent_runtime_turn_reused'
     | 'agent_runtime_turn_start_without_acceptance'
     | 'agent_runtime_turn_already_active'
@@ -18,9 +21,7 @@ type AgentSessionTurnInvariantDiagnosticCode =
     | 'agent_runtime_successor_predecessor_not_terminal'
     | 'agent_runtime_duplicate_terminal'
     | 'agent_runtime_rollback_boundary_terminal_conflict'
-    | 'agent_runtime_delivery_turn_conflict'
-    | 'agent_runtime_ended_with_active_turn'
-    | 'agent_runtime_ended_with_pending_delivery';
+    | 'agent_runtime_delivery_turn_conflict';
 
 export type AgentSessionTurnInvariantDiagnostic = PluginDiagnosticData & Readonly<{
     code: AgentSessionTurnInvariantDiagnosticCode;
@@ -32,8 +33,8 @@ export type AgentSessionTurnInvariantDiagnostic = PluginDiagnosticData & Readonl
     }>;
 }>;
 
-export type AgentSessionTurnInvariantObservation =
-    | Readonly<{ status: 'accepted'; event: AgentSessionRuntimeEvent }>
+export type AgentSessionTurnInvariantObservation<TProviderContext extends object = object> =
+    | Readonly<{ status: 'accepted'; event: AgentSessionRuntimeEvent; providerContinuationContext?: TProviderContext }>
     | Readonly<{ status: 'ignored'; event: AgentSessionRuntimeEvent }>
     | Readonly<{ status: 'rejected'; diagnostic: AgentSessionTurnInvariantDiagnostic }>;
 
@@ -46,8 +47,8 @@ export type AgentSessionTurnInvariantSnapshot = Readonly<{
     lastAcceptedSequence: number | null;
 }>;
 
-export type AgentSessionTurnInvariant = Readonly<{
-    observe(event: unknown): AgentSessionTurnInvariantObservation;
+export type AgentSessionTurnInvariant<TProviderContext extends object = object> = Readonly<{
+    observe(event: unknown): AgentSessionTurnInvariantObservation<TProviderContext>;
     fence(): void;
     read(): AgentSessionTurnInvariantSnapshot;
 }>;
@@ -55,6 +56,7 @@ export type AgentSessionTurnInvariant = Readonly<{
 type KnownTurn = {
     agentTurnId: string | null;
     rollbackBoundaryObserved: boolean;
+    pendingToolCallIds: Set<string>;
 };
 
 function diagnostic(
@@ -72,14 +74,15 @@ function diagnostic(
     });
 }
 
-/** The native identity admission rule is shared with runtime replacement. */
+/** Check explicit resume on the first native identity; later rekeys belong to the provider. */
 export function readAgentSessionProviderIdentityConflict(input: Readonly<{
     expectedProviderSessionId?: string;
     providerSessionId: string | null;
     event: Extract<AgentSessionRuntimeEvent, { kind: 'provider-session-id' }>;
 }>): AgentSessionTurnInvariantDiagnostic | null {
-    return (input.expectedProviderSessionId && input.event.providerSessionId !== input.expectedProviderSessionId)
-        || (input.providerSessionId && input.event.providerSessionId !== input.providerSessionId)
+    return !input.providerSessionId
+        && input.expectedProviderSessionId
+        && input.event.providerSessionId !== input.expectedProviderSessionId
         ? diagnostic('agent_runtime_provider_session_conflict', input.event)
         : null;
 }
@@ -104,8 +107,9 @@ function readAgentTurnId(event: AgentSessionRuntimeEvent): string | null {
 
 function isTurnScopedEvent(event: AgentSessionRuntimeEvent): boolean {
     if (isSessionScopedRuntimeTranscriptEvent(event)) return false;
+    // Accounting may arrive after completion; its turn id attributes usage,
+    // rather than asserting that the turn is still active.
     if (event.kind === 'transcript-message-committed'
-        || event.kind === 'usage-observed'
         || event.kind === 'skill-usage'
         || event.kind === 'context-compaction') {
         return readTurnId(event) !== null;
@@ -120,11 +124,30 @@ function isTurnScopedEvent(event: AgentSessionRuntimeEvent): boolean {
         || event.kind === 'turn-rollback-boundary';
 }
 
-export function createAgentSessionTurnInvariant(params: Readonly<{
+export function createAgentSessionTurnInvariant<TProviderContext extends object = object>(params: Readonly<{
     sessionId: string;
     expectedProviderSessionId?: string;
-}>): AgentSessionTurnInvariant {
+    providerContinuations?: Readonly<{
+        captureToolContext(turnId: string): TProviderContext | null;
+    }>;
+    /**
+     * Runner respawn after a crash: the Session turn a previous runner admitted
+     * and the adopted Agent is still answering (single use; null otherwise).
+     * Every backend surfaces that answer as a provider-started turn, because
+     * the new runtime never started it; this one owner maps that turn to the
+     * admitted Session turn, so its completion settles the right turn.
+     */
+    takeAdoptedTurnId?: () => string | null;
+}>): AgentSessionTurnInvariant<TProviderContext> {
+    const providerContinuations = params.providerContinuations
+        ? createProviderContinuationContexts(params.providerContinuations.captureToolContext)
+        : null;
     const turns = new Map<string, KnownTurn>();
+    // Retain only unresolved calls from terminal turns. This keeps late-result
+    // admission O(1) per event and bounds retained state to genuinely pending
+    // tool executions for the lifetime of this runtime; no timer or shorter
+    // subordinate lifecycle budget is introduced.
+    const terminalTurnsWithPendingToolCalls = new Map<string, KnownTurn>();
     const pendingAcceptedTurns = new Set<string>();
     let activeTurnId: string | null = null;
     let lastTerminalTurn: Readonly<{
@@ -143,18 +166,31 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
     let providerSessionNativeLogPath: string | null = null;
     let lastAcceptedSequence: number | null = null;
     let runtimeEnded = false;
+    let adoptedTurnAlias: Readonly<{ from: string; to: string }> | null = null;
+    const aliasAdoptedTurn = (event: AgentSessionRuntimeEvent): AgentSessionRuntimeEvent => {
+        if (!adoptedTurnAlias && event.kind === 'turn-start' && event.startedBy === 'provider'
+            && event.continuationId === undefined && event.causedByTurnId === undefined) {
+            const to = params.takeAdoptedTurnId?.() ?? null;
+            if (to) adoptedTurnAlias = { from: event.turnId, to };
+        }
+        if (!adoptedTurnAlias || !('turnId' in event) || event.turnId !== adoptedTurnAlias.from) return event;
+        return { ...event, turnId: adoptedTurnAlias.to } as AgentSessionRuntimeEvent;
+    };
 
     const reject = (
         code: AgentSessionTurnInvariantDiagnosticCode,
         event: AgentSessionRuntimeEvent,
-    ): AgentSessionTurnInvariantObservation => ({ status: 'rejected', diagnostic: diagnostic(code, event) });
+    ): AgentSessionTurnInvariantObservation<TProviderContext> => ({ status: 'rejected', diagnostic: diagnostic(code, event) });
 
-    const accept = (event: AgentSessionRuntimeEvent): AgentSessionTurnInvariantObservation => {
+    const accept = (
+        event: AgentSessionRuntimeEvent,
+        providerContinuationContext?: TProviderContext,
+    ): AgentSessionTurnInvariantObservation<TProviderContext> => {
         lastAcceptedSequence = event.sequence;
-        return { status: 'accepted', event };
+        return { status: 'accepted', event, ...(providerContinuationContext ? { providerContinuationContext } : {}) };
     };
 
-    const ignore = (event: AgentSessionRuntimeEvent): AgentSessionTurnInvariantObservation => {
+    const ignore = (event: AgentSessionRuntimeEvent): AgentSessionTurnInvariantObservation<TProviderContext> => {
         lastAcceptedSequence = event.sequence;
         return { status: 'ignored', event };
     };
@@ -162,7 +198,7 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
     const validateAgentTurnId = (
         turn: KnownTurn,
         event: AgentSessionRuntimeEvent,
-    ): AgentSessionTurnInvariantObservation | null => {
+    ): AgentSessionTurnInvariantObservation<TProviderContext> | null => {
         const observed = readAgentTurnId(event);
         if (!observed) return null;
         if (turn.agentTurnId && turn.agentTurnId !== observed) {
@@ -172,15 +208,15 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
     };
 
     return Object.freeze({
-        observe(input): AgentSessionTurnInvariantObservation {
-            const parsed = AgentSessionRuntimeEventSchema.safeParse(input);
+        observe(input): AgentSessionTurnInvariantObservation<TProviderContext> {
+            const parsed = parseAgentSessionRuntimeEventFast(input);
             if (!parsed.success) {
                 const candidate = input && typeof input === 'object'
                     ? input as Readonly<{ kind?: unknown; sequence?: unknown; turnId?: unknown }>
                     : null;
                 return { status: 'rejected', diagnostic: diagnostic('agent_runtime_event_invalid', candidate) };
             }
-            const event = parsed.data as AgentSessionRuntimeEvent;
+            const event = carryHolderReplayRange(input as object, aliasAdoptedTurn(parsed.data));
             if (event.sessionId !== params.sessionId) {
                 return reject('agent_runtime_event_session_mismatch', event);
             }
@@ -213,6 +249,23 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
                 return accept(event);
             }
 
+            if (event.kind === 'provider-continuation-registered') {
+                if (!providerContinuations?.register(event.continuationId, event.parentTurnId, event.parentToolCallId)) {
+                    return reject('agent_runtime_provider_continuation_invalid', event);
+                }
+                return accept(event);
+            }
+            if (event.kind === 'provider-continuation-released') {
+                if (!providerContinuations) return reject('agent_runtime_provider_continuation_invalid', event);
+                providerContinuations.release(event.continuationId);
+                return accept(event);
+            }
+            if (event.kind === 'provider-tool-contexts-released') {
+                if (!providerContinuations) return reject('agent_runtime_provider_continuation_invalid', event);
+                providerContinuations.releaseTools(event.parentTurnId, event.toolCallIds);
+                return accept(event);
+            }
+
             if (event.kind === 'input-accepted') {
                 const turnId = event.delivery.turnId;
                 if (event.delivery.kind === 'steer') {
@@ -225,6 +278,7 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
                     turns.has(turnId)
                     || pendingAcceptedTurns.has(turnId)
                     || lastTerminalTurn?.turnId === turnId
+                    || terminalTurnsWithPendingToolCalls.has(turnId)
                 ) {
                     return reject('agent_runtime_turn_reused', event);
                 }
@@ -242,7 +296,11 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
                 if (activeTurnId !== null) {
                     return reject('agent_runtime_turn_already_active', event);
                 }
-                if (turns.has(event.turnId) || lastTerminalTurn?.turnId === event.turnId) {
+                if (
+                    turns.has(event.turnId)
+                    || lastTerminalTurn?.turnId === event.turnId
+                    || terminalTurnsWithPendingToolCalls.has(event.turnId)
+                ) {
                     return reject('agent_runtime_turn_reused', event);
                 }
                 if (event.startedBy === 'host' && !pendingAcceptedTurns.has(event.turnId)) {
@@ -251,18 +309,22 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
                 if (event.startedBy === 'provider' && pendingAcceptedTurns.has(event.turnId)) {
                     return reject('agent_runtime_delivery_turn_conflict', event);
                 }
-                if (event.causedByTurnId) {
-                    if (event.causedByTurnId !== lastTerminalTurn?.turnId) {
-                        return reject('agent_runtime_successor_predecessor_not_terminal', event);
-                    }
+                let providerContinuationContext: TProviderContext | undefined;
+                if (event.continuationId !== undefined) {
+                    const context = providerContinuations?.consume(event.continuationId, event.causedByTurnId);
+                    if (!context) return reject('agent_runtime_provider_continuation_invalid', event);
+                    providerContinuationContext = context;
+                } else if (event.causedByTurnId && event.causedByTurnId !== lastTerminalTurn?.turnId) {
+                    return reject('agent_runtime_successor_predecessor_not_terminal', event);
                 }
                 pendingAcceptedTurns.delete(event.turnId);
                 turns.set(event.turnId, {
                     agentTurnId: readAgentTurnId(event),
                     rollbackBoundaryObserved: false,
+                    pendingToolCallIds: new Set(),
                 });
                 activeTurnId = event.turnId;
-                return accept(event);
+                return accept(event, providerContinuationContext);
             }
 
             if (isTerminalEvent(event)) {
@@ -284,6 +346,9 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
                 const observedAgentTurnId = readAgentTurnId(event);
                 if (!turn.agentTurnId && observedAgentTurnId) turn.agentTurnId = observedAgentTurnId;
                 turns.delete(event.turnId);
+                if (turn.pendingToolCallIds.size > 0) {
+                    terminalTurnsWithPendingToolCalls.set(event.turnId, turn);
+                }
                 lastTerminalTurn = Object.freeze({
                     turnId: event.turnId,
                     state: turn,
@@ -294,19 +359,37 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
             }
 
             if (event.kind === 'runtime-ended') {
-                if (activeTurnId !== null) {
-                    return reject('agent_runtime_ended_with_active_turn', event);
-                }
-                if (pendingAcceptedTurns.size > 0) {
-                    return reject('agent_runtime_ended_with_pending_delivery', event);
-                }
+                // Runtime loss is terminal evidence, even without a native turn
+                // terminal. The turn lifecycle consumes it to publish exact failure.
+                activeTurnId = null;
+                turns.clear();
+                pendingAcceptedTurns.clear();
+                terminalTurnsWithPendingToolCalls.clear();
                 runtimeEnded = true;
+                providerContinuations?.clear();
                 return accept(event);
             }
 
             if (isTurnScopedEvent(event)) {
                 const turnId = readTurnId(event);
                 if (!turnId) return reject('agent_runtime_turn_unknown', event);
+                const terminalTurn = terminalTurnsWithPendingToolCalls.get(turnId);
+                if (
+                    event.kind === 'tool-result'
+                    && terminalTurn?.pendingToolCallIds.has(event.toolCallId)
+                ) {
+                    const identityFailure = validateAgentTurnId(terminalTurn, event);
+                    if (identityFailure) return identityFailure;
+                    const observedAgentTurnId = readAgentTurnId(event);
+                    if (!terminalTurn.agentTurnId && observedAgentTurnId) {
+                        terminalTurn.agentTurnId = observedAgentTurnId;
+                    }
+                    terminalTurn.pendingToolCallIds.delete(event.toolCallId);
+                    if (terminalTurn.pendingToolCallIds.size === 0) {
+                        terminalTurnsWithPendingToolCalls.delete(turnId);
+                    }
+                    return accept(event);
+                }
                 if (lastTerminalTurn?.turnId === turnId) {
                     if (event.kind !== 'turn-rollback-boundary') {
                         return reject('agent_runtime_turn_not_active', event);
@@ -333,12 +416,18 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
                 if (identityFailure) return identityFailure;
                 const observedAgentTurnId = readAgentTurnId(event);
                 if (!turn.agentTurnId && observedAgentTurnId) turn.agentTurnId = observedAgentTurnId;
+                if (event.kind === 'tool-call') {
+                    turn.pendingToolCallIds.add(event.toolCallId);
+                } else if (event.kind === 'tool-result') {
+                    turn.pendingToolCallIds.delete(event.toolCallId);
+                }
                 if (event.kind === 'turn-rollback-boundary') {
                     if (turn.rollbackBoundaryObserved) {
                         return reject('agent_runtime_turn_reused', event);
                     }
                     turn.rollbackBoundaryObserved = true;
                 }
+                if (event.kind === 'tool-call') providerContinuations?.captureTool(turnId, event.toolCallId);
                 return accept(event);
             }
 
@@ -350,6 +439,8 @@ export function createAgentSessionTurnInvariant(params: Readonly<{
             activeTurnId = null;
             turns.clear();
             pendingAcceptedTurns.clear();
+            terminalTurnsWithPendingToolCalls.clear();
+            providerContinuations?.clear();
         },
 
         read() {

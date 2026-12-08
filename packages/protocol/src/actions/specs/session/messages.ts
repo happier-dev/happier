@@ -1,9 +1,12 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
+import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionIdSchema } from '../../../sessions/idsV1.js';
 import { RawIngressStructuredInputV1Schema } from '../../../runtime/input/structuredInputV1.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 } from '../../../discussions/actions.js';
 import { SubagentLaunchV1Schema } from '../../../messages/structured/subagentLaunchV1.js';
 import { SubagentCommandV1Schema } from '../../../messages/structured/subagentCommandV1.js';
@@ -18,6 +21,8 @@ import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
 import { resolveActionBackendTargetSelection } from '../../resolveActionBackendTargetSelection.js';
 import { SESSION_SEND_CLI_PROJECTION } from './sendCli.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
+import { SessionUserMessageSendMetaSchema } from '../../../sessions/userMessageRpc.js';
+import { SessionMessageModelSelectionV1Schema } from '../../../providers/selection/v1.js';
 
 
 export function validateAgentIdAndBackendTargetKeySelection(
@@ -65,6 +70,8 @@ export const SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => z.strict
   message: z.string(),
   /** Raw Composer context; the target's existing input owner admits it before commit. */
   structuredInput: z.optional(RawIngressStructuredInputV1Schema),
+  /** Authored per-message configuration; trusted input provenance is stamped by the receiver. */
+  messageMeta: z.optional(SessionUserMessageSendMetaSchema),
   requestedAction: z.optional(PendingRequestedActionV1Schema),
   /**
    * The caller-retained stable identity for this durable input. Resubmitting
@@ -81,7 +88,7 @@ export const SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => z.strict
   permissionModeOverride: z.optional(z.string().check(z.trim(), z.minLength(1))),
   modelOverride: z.optional(z.union([z.string().check(z.trim(), z.minLength(1)), z.null()])),
   providerConnectionId: z.optional(z.nullable(ProviderConnectionIdSchema)),
-  wait: z.optional(z.boolean()),
+  modelSelection: z.optional(SessionMessageModelSelectionV1Schema),
   reply: z.optional(z.enum(['none', 'wait', 'return'])),
   /** Exact destination for a person's Ask; never an Agent causal-turn assertion. */
   returnToSessionId: z.optional(asProtocolZod(SessionIdSchema)),
@@ -92,11 +99,11 @@ export function validateSessionSendProviderSelection(
   value: z.infer<typeof SessionSendUserTextInputFieldsSchema>,
   ctx: z.core.$RefinementCtx,
 ): void {
+  if (value.modelSelection !== undefined && (value.modelOverride !== undefined || value.providerConnectionId !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['modelSelection'], message: 'Full model selection and flat model aliases cannot be combined' });
+  }
   if (value.requestedAction?.kind === 'recover_execution_run' && value.recipient?.kind !== 'execution_run') {
     ctx.addIssue({ code: 'custom', path: ['recipient'], message: 'Execution Run recovery requires an exact Run recipient' });
-  }
-  if (value.reply !== undefined && value.wait !== undefined) {
-    ctx.addIssue({ code: 'custom', path: ['reply'], message: 'reply and legacy wait cannot be combined' });
   }
   if (value.returnToSessionId !== undefined && value.reply !== 'return') {
     ctx.addIssue({ code: 'custom', path: ['returnToSessionId'], message: 'A human return destination requires return reply mode' });
@@ -123,7 +130,7 @@ export function validateSessionSendProviderSelection(
   }
 }
 
-export const SessionSendUserTextInputSchema = lazyZodSchema(() => SessionSendUserTextInputFieldsSchema.check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
+export const SessionSendUserTextInputSchema: typeof SessionSendUserTextInputFieldsSchema = lazyZodSchema(() => SessionSendUserTextInputFieldsSchema.check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
 
 // Public callers author text and routing intent, never plugin source or attachment authority.
 export const SessionSendUserTextPublicInputSchema = lazyZodSchema(() => z.omit(SessionSendUserTextInputFieldsSchema, { idempotencyKey: true, source: true, attachments: true, toolAnswerDelivery: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)));
@@ -137,12 +144,8 @@ export const SessionSendUserTextPluginInputV1Schema = lazyZodSchema(() => z.stri
   // surface refuse an attachment-only input the seam beneath it admits.
   message: z.string(),
   ...PluginSessionUserTextAuthoredFieldSchemasV1,
-  ...z.pick(SessionSendUserTextInputFieldsSchema, { reply: true, wait: true, timeoutSeconds: true }).shape,
-}).check(z.superRefine(requireSessionInputContent), z.superRefine((value, ctx) => {
-  if (value.reply !== undefined && value.wait !== undefined) {
-    ctx.addIssue({ code: 'custom', path: ['reply'], message: 'reply and legacy wait cannot be combined' });
-  }
-})));
+  ...z.pick(SessionSendUserTextInputFieldsSchema, { reply: true, timeoutSeconds: true }).shape,
+}).check(z.superRefine(requireSessionInputContent)));
 
 export const SessionSendSubagentLaunchPluginInputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTargetV1Schema,
@@ -177,6 +180,11 @@ export const SessionSendMessageInputSchema = lazyZodSchema(() => z.union([
   SessionSendSubagentLaunchPluginInputV1Schema,
   SessionSendSubagentCommandInputSchema,
 ]));
+const sessionSendMessageToolInputSchema = lazyZodSchema(() => z.union([
+  z.omit(SessionSendUserTextInputFieldsSchema, { messageMeta: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
+  SessionSendSubagentLaunchPluginInputV1Schema,
+  SessionSendSubagentCommandInputSchema,
+]));
 export type SessionMessageSendAuthoredInput = z.infer<typeof SessionSendMessageInputSchema>;
 
 export const SessionMessageReplyInputSchema = lazyZodSchema(() => z.strictObject({
@@ -199,19 +207,54 @@ export const SessionExchangeControlInputSchema = lazyZodSchema(() => sessionExch
 }));
 export const SessionExchangeControlPublicInputSchema = lazyZodSchema(() => sessionExchangeControlInputArms({}));
 
-export const SESSION_MESSAGE_ACTION_SPECS = Object.freeze([
+function createSessionMessageActionSpecs(): readonly [
+  PreNormalizedActionSpec & {
+    readonly id: 'session.message.send';
+    readonly inputSchema: typeof SessionSendMessageInputSchema;
+    readonly outputSchema: typeof SessionMessageSendActionResultV1Schema;
+    readonly surfaceBindings: {
+      readonly agent: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
+      readonly mcp: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
+      readonly api: { readonly inputSchema: typeof SessionSendMessagePublicInputSchema; readonly outputSchema: typeof SessionMessageSendActionResultV1Schema };
+      readonly plugin: { readonly inputSchema: typeof SessionSendMessagePluginInputV1Schema; readonly outputSchema: typeof SessionMessageSendActionResultV1Schema };
+    };
+  },
+  PreNormalizedActionSpec & { readonly id: 'session.message.reply'; readonly inputSchema: typeof SessionMessageReplyInputSchema; readonly outputSchema: typeof SessionMessageReplyMutationResultV1Schema },
+  PreNormalizedActionSpec & { readonly id: 'discussion.pass'; readonly inputSchema: typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.pass']; readonly outputSchema: typeof DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.pass'] },
+  PreNormalizedActionSpec & {
+    readonly id: 'session.exchange.control';
+    readonly inputSchema: typeof SessionExchangeControlInputSchema;
+    readonly outputSchema: typeof AutonomousExchangeStatusV1Schema;
+    readonly surfaceBindings: {
+      readonly api: { readonly inputSchema: typeof SessionExchangeControlPublicInputSchema; readonly outputSchema: typeof AutonomousExchangeStatusV1Schema };
+      readonly plugin: { readonly inputSchema: typeof SessionExchangeControlPublicInputSchema; readonly outputSchema: typeof AutonomousExchangeStatusV1Schema };
+    };
+  },
+] {
+  return Object.freeze([
   {
-    id: 'session.message.send', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.message.send', toolExposure: { agent: 'direct', mcp: 'direct' }, executionPlacement: 'session', originalExecution: { machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
+    machineRuntimeDemandForInput: (input, context) => {
+      // The existing selector owner expands groups into exact leaves; a selector is not a Session id.
+      const requested = readRecord(input).sessionId;
+      if (requested !== undefined && typeof requested !== 'string') return null;
+      const sessionId = resolveSessionIdFromInput(input, context);
+      return sessionId ? { target: { kind: 'session', sessionId },
+        // Send-now demands execution before publisher delivery, including an asleep guest.
+        ...(readRecord(readRecord(input).requestedAction).kind === 'send_now' ? {} : { activation: 'accepted-input' as const }),
+        ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
+    },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Send a message to a session',
     sideEffectClass: 'external',
-    description: 'Send information or ask an agent Session for one answer. reply none creates no answer obligation; wait observes the exact answer inline; return retains a later answer to the admitted source Session. A timeout stops observation without cancelling accepted work. Session selectors grant no access.',
+    description: 'Send information or ask an Agent Session for one answer. In Voice, omit sessionId for a follow-up to the bound coding Session. For a Voice preference use the settings Actions directly. reply none creates no answer obligation; wait observes the exact answer, failure or typed Pending Send tool outcome inline; return retains a later answer to the admitted source Session. Read status and outcome to report the result. Acceptance alone means input was queued or sent. A timeout stops observation without cancelling accepted work. Session selectors grant no access.',
     safety: 'safe',
     placements: ['voice_panel'],
-    // Its full routing schema is discovered on demand, then used by action_execute.
+    prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'sendSessionMessage', mcpToolName: 'session_message_send' },
     examples: {
-      voice: { argsExample: '{"sessionId":"{{sessionId}}","message":"Please inspect the latest changes.","reply":"wait"}' },
+      voice: { argsExample: '{"message":"Please inspect the latest changes.","reply":"wait"}' },
     },
     surfaces: {
       ui: true,
@@ -234,7 +277,6 @@ export const SESSION_MESSAGE_ACTION_SPECS = Object.freeze([
         { path: 'reply', title: 'Reply mode (optional)', description: 'none sends information; wait observes the exact answer; return hands off its answer to the original Session.', widget: 'select', options: [
           { value: 'none', label: 'No reply' }, { value: 'wait', label: 'Wait' }, { value: 'return', label: 'Return later' },
         ] },
-        { path: 'wait', title: 'Wait for message completion (optional)', widget: 'boolean' },
         { path: 'timeoutSeconds', title: 'Timeout seconds (optional)', widget: 'text' },
       ],
     },
@@ -242,6 +284,8 @@ export const SESSION_MESSAGE_ACTION_SPECS = Object.freeze([
     inputSchema: SessionSendMessageInputSchema,
     cli: { ...SESSION_SEND_CLI_PROJECTION, wholeInputSchema: SessionSendMessagePublicInputSchema },
     surfaceBindings: {
+      agent: { inputSchema: sessionSendMessageToolInputSchema },
+      mcp: { inputSchema: sessionSendMessageToolInputSchema },
       api: {
         inputSchema: SessionSendMessagePublicInputSchema,
         outputSchema: SessionMessageSendActionResultV1Schema,
@@ -254,6 +298,7 @@ export const SESSION_MESSAGE_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.message.reply', approval: { result: 'optional', flow: 'deferred' },
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacement: 'session',
     title: 'Reply to a Session request',
@@ -318,4 +363,7 @@ export const SESSION_MESSAGE_ACTION_SPECS = Object.freeze([
     ] },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SESSION_MESSAGE_ACTION_SPECS: ReturnType<typeof createSessionMessageActionSpecs> = lazyActionSpecArray(createSessionMessageActionSpecs);
 

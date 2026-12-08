@@ -45,7 +45,8 @@ import {
 import { materializeEphemeralRunner } from './materializeEphemeralRunner';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
 import { declineEphemeralRunnerActivationByEndpoint } from './endpointDecline';
-import { readPublishedRunnerArtifacts, runnerArtifactPublicationSnapshots } from './runnerArtifactAvailability';
+import { readPublishedRunnerArtifacts, readRunnerArtifactPublicationFailure, runnerArtifactPublicationSnapshots } from './runnerArtifactAvailability';
+import { resolveGitHubReleaseToken } from '@happier-dev/release-runtime/github';
 import { readRunnerCreatorRecipient } from './activationCurrentness';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
@@ -57,14 +58,16 @@ import { log } from '@/utils/logging/log';
 // this family, so a new literal here is a compile error until it is added there.
 const ErrorSchema = RunnerServerErrorV1Schema;
 
-/** Creator operations share one feature gate and the activation transaction owner. */
+/** Feature policy admits new activations; existing activations retain their authenticated lifecycle. */
 export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.ProcessEnv = process.env): void {
-    const app = createServerFeatureGatedRouteApp(rawApp, 'sessions.ephemeralRunner', env);
+    const app = rawApp;
+    const creationApp = createServerFeatureGatedRouteApp(rawApp, 'sessions.ephemeralRunner', env);
     // The Home's existing public release channel is the only Runner publication
     // ring decision. Resolve it once at composition so listing and the exact
     // activation admission cannot silently read different release rings.
     const runnerReleaseRing = normalizePublicReleaseRingId(env.HAPPIER_PUBLIC_RELEASE_CHANNEL) || 'stable';
     const runnerArtifactSource = {
+        githubToken: resolveGitHubReleaseToken(env),
         channel: runnerReleaseRing,
         publicationSnapshots: runnerArtifactPublicationSnapshots,
     } as const;
@@ -85,10 +88,12 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
                     version: request.query.version,
                 }),
             });
-        } catch {
-            log({ module: 'ephemeral-runner', level: 'error', errorCode: 'runner_artifact_publication_unavailable' },
+        } catch (error) {
+            const publicationFailure = readRunnerArtifactPublicationFailure(error);
+            log({ module: 'ephemeral-runner', level: 'error', errorCode: 'runner_artifact_publication_unavailable', publicationFailure },
                 'Runner artifact publication is unavailable');
-            return reply.code(503).send({ error: 'runner_artifact_publication_unavailable' });
+            return reply.code(503).send({ error: 'runner_artifact_publication_unavailable',
+                publicationFailure });
         }
     });
     app.get(EPHEMERAL_RUNNER_CREATOR_RECIPIENT_PATH_V1, {
@@ -100,7 +105,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
         const recipient = await readRunnerCreatorRecipient(request.userId);
         return recipient ? reply.send(recipient) : reply.code(503).send({ error: 'runner_creator_currentness_unavailable' });
     });
-    app.post('/v1/ephemeral-runners/activations', {
+    creationApp.post('/v1/ephemeral-runners/activations', {
         preHandler: [app.authenticate, requirePresentUser],
         // Reuse the catalog's interactive proof-creation budget; no route-local limiter.
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, 'auth.pairing.start') },
@@ -126,9 +131,10 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
         if (result.status === 'created') return reply.send(result);
         if (result.status === 'artifact_unavailable') {
             if (result.reason === 'publication_unavailable') {
-                log({ module: 'ephemeral-runner', level: 'error', errorCode: 'runner_artifact_publication_unavailable' },
+                log({ module: 'ephemeral-runner', level: 'error', errorCode: 'runner_artifact_publication_unavailable', publicationFailure: result.publicationFailure },
                     'Runner artifact publication is unavailable');
-                return reply.code(503).send({ error: 'runner_artifact_publication_unavailable' });
+                return reply.code(503).send({ error: 'runner_artifact_publication_unavailable',
+                    publicationFailure: result.publicationFailure });
             }
             if (result.reason === 'artifact_identity_mismatch') {
                 return reply.code(409).send({ error: 'runner_artifact_identity_mismatch' });
@@ -407,6 +413,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
             request: request.body,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             env,
+            poolTransport: { io: rawApp.machineDaemonPresence, forwardRpcForUser: rawApp.forwardRpcForUser },
         });
         if (result.status === 'materialized') return reply.send(result);
         if (result.status === 'conflict') return reply.code(409).send({ error: 'materialization_conflict' });

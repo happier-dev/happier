@@ -3,10 +3,12 @@ import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { setImmediate } from 'node:timers/promises';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -27,12 +29,18 @@ import { createAcceptedSessionWorkspaceRegistration } from './registerAcceptedSe
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 
 const execFileAsync = promisify(execFile);
 afterEach(() => vi.restoreAllMocks());
 
 describe('accepted Session workspace registration', () => {
-  it('registers true SCM roots and joins only a unique proven hosting anchor without resurrecting Hide', async () => {
+  it.each([
+    { name: 'settles accepted-workspace status reads after in-flight registration', checkStatus: true },
+    { name: 'registers true SCM roots and joins only a unique proven hosting anchor without resurrecting Hide', checkStatus: false },
+    { name: 'links an accepted managed Git clone to its Project', checkStatus: false, managedCase: true },
+  ])('$name', async ({ checkStatus, managedCase }) => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
     const root = await realpath(scratch);
     const directory = join(root, 'packages', 'app');
@@ -69,9 +77,12 @@ describe('accepted Session workspace registration', () => {
       getBoundSessionId: () => requesterSessionId, isCurrent: async () => requesterCurrent, release: async () => {} };
     let ownerProjection: 'owner' | 'recipient' | 'missing' = 'owner';
     let publishedProjectKey: string | null = null;
+    let publishedProjectKeyNone = false;
     let currentSessionMetadata = createTestMetadata({ path: directory, machineId: 'machine-a' });
     let currentSessionVersion = 0;
     let conflictOnNextMetadataPatch: (() => void) | null = null;
+    let atNextRowWrite: (() => Promise<'conflict' | 'refused'>) | undefined;
+    let registrationConflicts = 0;
     const metadataPatches: ReturnType<typeof SessionMetadataOwnerPatchV1Schema.parse>[] = [];
     vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
       const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
@@ -84,7 +95,10 @@ describe('accepted Session workspace registration', () => {
         return { status: 409, data: { code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
           sharedMetadata: { version: currentSessionVersion }, agentState: { version: currentSessionVersion } } };
       }
-      if (patch.projectKey !== undefined) publishedProjectKey = patch.projectKey;
+      if (patch.projectKey !== undefined) {
+        publishedProjectKey = patch.projectKey;
+        publishedProjectKeyNone = patch.projectKey === null;
+      }
       return { status: 200, data: { success: true, metadataLayoutVersion: 1,
         sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 },
         agentState: { version: patch.agentState.expectedVersion + 1 } } };
@@ -99,9 +113,14 @@ describe('accepted Session workspace registration', () => {
         accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: currentSessionMetadata, agentState: null });
       const session = createSessionRecordFixture({ id: 'accepted-session', encryptionMode: 'plain',
         metadataVersion: currentSessionVersion, agentStateVersion: currentSessionVersion,
-        ...(requesterRead || ownerProjection === 'owner' ? { metadataLayoutVersion: 1,
-          metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata } : {}),
+        ...(requesterRead || ownerProjection === 'owner' ? {
+          metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
+          ...(checkStatus && fields.displayProjectionV1 ? {
+            displayProjectionV1: { ...fields.displayProjectionV1, sourceMetadataVersion: currentSessionVersion },
+          } : {}),
+        } : {}),
         projectKey: publishedProjectKey,
+        ...(publishedProjectKeyNone ? { projectKeyNone: true as const } : {}),
         ...(requesterRead || ownerProjection === 'owner' ? { share: null } : ownerProjection === 'recipient' ? {
           share: { accessLevel: 'edit', canApprovePermissions: false },
         } : {}),
@@ -121,6 +140,17 @@ describe('accepted Session workspace registration', () => {
         return { status: 200, data: row ? { status: 'present', row } : { status: 'absent' } };
       }
       const request = ProjectAccountRowMutationRequestV1Schema.parse(body);
+      if (atNextRowWrite) {
+        const settleWrite = atNextRowWrite;
+        atNextRowWrite = undefined;
+        const outcome = await settleWrite();
+        if (outcome === 'refused') return { status: 400, data: { status: 'invalid-request' } };
+        registrationConflicts = 3;
+      }
+      if (registrationConflicts > 0) {
+        registrationConflicts--;
+        return { status: 409, data: { status: 'conflict', key: request.mutations[0]!.key, revision: -1 } };
+      }
       requests.push(request);
       const acknowledged: ProjectAccountRowV1[] = [];
       for (const mutation of request.mutations) {
@@ -157,14 +187,97 @@ describe('accepted Session workspace registration', () => {
     };
     const metadata = createTestMetadata({ path: directory });
     try {
+      if (managedCase) {
+        const managedCheckout = materializeWorkspaceRefForMachineRoot([], {
+          serverId: 'srv_rf10_home', machineId: 'machine-a', rootPath: '/managed/repository',
+          repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repository' },
+          nowMs: 3, createId: () => 'managed-git-checkout',
+        }).workspaceRef;
+        const managedKey = { kind: 'workspace-ref' as const, serverId: managedCheckout.serverId, id: managedCheckout.id };
+        rows.push({ key: managedKey, revision: 0, content: { t: 'plain', v: { key: managedKey, value: managedCheckout } } });
+        const correspondence = buildSessionCreationCorrespondence({
+          identity: { callerCreationNamespace: 'owner', creationKey: 'managed-git' },
+          recipe: { execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/managed/repository' } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            managedGitCheckout: { repository: managedCheckout.repositoryIdentity!,
+              targetWorkspace: workspaceAddressFromRefV2(managedCheckout), checkoutPath: '/managed/repository' } },
+        });
+        await register(createTestMetadata({ path: '/managed/repository', sessionDirectoryV1: { v: 1, kind: 'managed' },
+          sessionCreationCorrespondenceV1: correspondence }), 'accepted-session');
+        expect(metadataPatches.at(-1)).toMatchObject({ projectKey: managedCheckout.projectKey,
+          ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: managedCheckout.id,
+            projectId: managedCheckout.projectKey } } } });
+        return;
+      }
+      if (checkStatus) {
+        const statusMetadata = { ...metadata, path: root, machineId: 'machine-a' };
+        currentSessionMetadata = statusMetadata;
+        const credentials = {
+          token: `header.${Buffer.from(JSON.stringify({ sub: 'project-owner' })).toString('base64url')}.signature`,
+          encryption: null,
+        };
+        const statusExecutor = createActionExecutor(createCliActionDeps({
+          credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain', ctx: null,
+          serverId: profile.id, serverHttpBaseUrl: profile.serverUrl,
+        }));
+        const readStatus = (signal?: AbortSignal) => statusExecutor.execute(
+          'session.status.get', { sessionId: 'accepted-session', includeAcceptedWorkspace: true },
+          { surface: 'ui', authority: 'present_user', ...(signal ? { signal } : {}) },
+        );
+        const startPendingRegistration = async () => {
+          const writing = Promise.withResolvers<void>();
+          const settledWrite = Promise.withResolvers<'conflict' | 'refused'>();
+          atNextRowWrite = () => {
+            writing.resolve();
+            return settledWrite.promise;
+          };
+          const registration = register(statusMetadata, 'accepted-session');
+          void registration.catch(() => {});
+          await Promise.race([writing.promise, registration]);
+          return { registration, settleWrite: settledWrite.resolve };
+        };
+        const beforeRegistration = await readStatus();
+        expect(beforeRegistration).toMatchObject({ ok: true, result: { session: { id: 'accepted-session' } } });
+        expect(beforeRegistration).not.toHaveProperty('result.acceptedWorkspace');
+
+        const refused = await startPendingRegistration();
+        const refusedRead = readStatus();
+        const statusBeforeRefusedWrite = await Promise.race([refusedRead, setImmediate('waiting' as const)]);
+        refused.settleWrite('refused');
+        await expect(refused.registration).rejects.toMatchObject({ code: 'project_account_rows_invalid-request' });
+        expect(statusBeforeRefusedWrite).toBe('waiting');
+        expect(await refusedRead).toEqual(beforeRegistration);
+
+        const pending = await startPendingRegistration();
+        const checkoutRead = readStatus();
+        const reader = new AbortController();
+        const cancelledRead = readStatus(reader.signal);
+        await setImmediate();
+        reader.abort();
+        const cancelled = await cancelledRead;
+        pending.settleWrite('conflict');
+        await pending.registration;
+        expect(cancelled).toMatchObject({ ok: false, errorCode: 'cancelled' });
+        expect(await checkoutRead).toMatchObject({ ok: true, result: { acceptedWorkspace: {
+          checkout: { rootPath: root, serverId: 'srv_rf10_home', machineId: 'machine-a' },
+          repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repository' },
+        } } });
+        return;
+      }
       ownerProjection = 'recipient';
       await expect(register(metadata, 'accepted-session')).rejects.toMatchObject({ code: 'workspace_registration_requester_channel_unavailable' });
       ownerProjection = 'missing';
       await expect(register(metadata, 'accepted-session')).rejects.toMatchObject({ code: 'workspace_registration_owner_unavailable' });
       expect(requests).toHaveLength(0);
       ownerProjection = 'owner';
+      // A Session-private managed folder is classified once as in no Project, never as a Project row.
       await register({ ...metadata, sessionDirectoryV1: { v: 1, kind: 'managed' } }, 'accepted-session');
       expect(requests).toHaveLength(0);
+      expect(metadataPatches).toEqual([expect.objectContaining({ mode: 'owner', projectKey: null })]);
+      await register({ ...metadata, sessionDirectoryV1: { v: 1, kind: 'managed' } }, 'accepted-session');
+      expect(metadataPatches).toHaveLength(1);
+      metadataPatches.length = 0;
       await register(metadata, 'accepted-session');
       const accepted = rows.flatMap(row => row.content?.t === 'plain' && row.content.v.key.kind === 'workspace-ref'
         && 'id' in row.content.v.value && row.content.v.value.serverId === 'srv_rf10_home' ? [row.content.v.value] : []);
@@ -199,7 +312,8 @@ describe('accepted Session workspace registration', () => {
       await register({ ...metadata, workspaceId: accepted[0]!.id, projectId: project.projectKey }, 'accepted-session');
       expect(requests).toHaveLength(2);
       expect(metadataPatches).toHaveLength(1);
-      expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption/currentness'))).toHaveLength(1);
+      // One currentness read per owner write: the managed "no Project" publication and the Project key.
+      expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption/currentness'))).toHaveLength(2);
       // A retained accepted checkout remains authoritative in a sandbox whose
       // execution directory cannot itself be inspected as a repository.
       publishedProjectKey = null;
@@ -216,6 +330,38 @@ describe('accepted Session workspace registration', () => {
         .toEqual({ t: 'plain', v: { key: otherKey, value: other } });
       await register(createTestMetadata({ path: tmpdir() }), 'accepted-session');
       expect(requests).toHaveLength(2);
+
+      // Open can accept an ordinary directory without SCM or an existing metadata workspaceId.
+      const plainRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-accepted-plain-workspace-')));
+      try {
+        // Before any Project accepts it, an unclassified plain folder publishes "no Project" once.
+        publishedProjectKey = null;
+        const beforeNone = metadataPatches.length;
+        await register(createTestMetadata({ path: plainRoot, machineId: 'machine-a' }), 'accepted-session');
+        expect(metadataPatches).toHaveLength(beforeNone + 1);
+        expect(metadataPatches.at(-1)?.projectKey).toBeNull();
+        expect(publishedProjectKeyNone).toBe(true);
+        await register(createTestMetadata({ path: plainRoot, machineId: 'machine-a' }), 'accepted-session');
+        expect(metadataPatches).toHaveLength(beforeNone + 1);
+        const plainRef = materializeWorkspaceRefForMachineRoot([], { serverId: 'srv_rf10_home', machineId: 'machine-a',
+          rootPath: plainRoot, nowMs: 1, createId: () => 'accepted-plain-checkout' }).workspaceRef;
+        const key = { kind: 'workspace-ref' as const, serverId: plainRef.serverId, id: plainRef.id };
+        rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: plainRef } } });
+        // New Sessions lack a key; Handoff can retain the previous accepted
+        // anchor until this same target-acceptance callback publishes its ref.
+        for (const previousKey of [null, project.projectKey]) {
+          publishedProjectKey = previousKey;
+          const before = metadataPatches.length;
+          await register(createTestMetadata({ path: plainRoot, machineId: 'machine-a' }), 'accepted-session');
+          expect(metadataPatches).toHaveLength(before + 1);
+          expect(metadataPatches.at(-1)).toMatchObject({ projectKey: plainRef.projectKey,
+            ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: plainRef.id, projectId: plainRef.projectKey } } } });
+          expect(requests).toHaveLength(2);
+          // Gaining a Project later replaces the published "no Project".
+          expect(publishedProjectKeyNone).toBe(false);
+        }
+      } finally { await rm(plainRoot, { recursive: true, force: true }); }
+      publishedProjectKey = project.projectKey;
 
       const registrationElsewhere = createAcceptedSessionWorkspaceRegistration({
         credentials: { token: 'project-token', encryption: null }, serverId: profile.id, machineId: 'machine-b', inspectLocation,
@@ -270,6 +416,31 @@ describe('accepted Session workspace registration', () => {
         && row.key.serverId === project.serverId && row.key.projectKey === project.projectKey)).toEqual(acceptedOrganization);
       expect(rows.find(row => row.key.kind === 'project-organization' && row.key.projectKey === 'hidden-project')).toEqual(organization);
       expect(requests).toHaveLength(beforeAmbiguous + 1);
+
+      // A linked checkout observed first has the main checkout's one local anchor.
+      const mainRoot = await checkout('z-local-main');
+      await execFileAsync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'initial'], { cwd: mainRoot });
+      const linkedRoot = join(root, 'a-local-linked');
+      await execFileAsync('git', ['worktree', 'add', '-b', 'local-feature', linkedRoot], { cwd: mainRoot });
+      await registerElsewhere(createTestMetadata({ path: linkedRoot }), 'accepted-session');
+      expect(refAt(mainRoot)).toBeDefined();
+      expect(refAt(linkedRoot)?.projectKey).toBe(refAt(mainRoot)?.projectKey);
+      const familyAnchor = refAt(linkedRoot)!.projectKey;
+      await registerElsewhere(createTestMetadata({ path: mainRoot }), 'accepted-session');
+      expect(refAt(mainRoot)?.projectKey).toBe(familyAnchor);
+      const localClone = join(root, 'independent-local-clone');
+      await execFileAsync('git', ['clone', mainRoot, localClone], { cwd: root });
+      await registerElsewhere(createTestMetadata({ path: localClone }), 'accepted-session');
+      expect(refAt(localClone)?.projectKey).not.toBe(familyAnchor);
+      // Existing accepted anchors win before discovering an absent main ref.
+      const mainIndex = rows.findIndex(row => row.key.kind === 'workspace-ref' && row.key.id === refAt(mainRoot)!.id);
+      rows.splice(mainIndex, 1);
+      const hiddenLinked = refAt(linkedRoot)!;
+      const beforeAccepted = requests.length;
+      await registerElsewhere(createTestMetadata({ path: linkedRoot, workspaceId: hiddenLinked.id, projectId: hiddenLinked.projectKey }), 'accepted-session');
+      expect(refAt(mainRoot)).toBeUndefined();
+      expect(refAt(linkedRoot)?.projectKey).toBe(familyAnchor);
+      expect(requests).toHaveLength(beforeAccepted);
 
       const custodianRows = structuredClone(rows);
       const daemonSnapshot = getActiveProjectAccountRowsSnapshot();
@@ -366,6 +537,7 @@ describe('accepted Session workspace registration', () => {
       };
       await expect(register(metadata, 'accepted-session')).rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
       expect(publishedProjectKey).toBeNull();
+
     } finally {
       env.restore();
       reloadConfiguration();

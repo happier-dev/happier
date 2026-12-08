@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -58,7 +59,7 @@ test('stopStackWithEnv kills only legacy ephemeral runtime pids with an infra/se
   // Simulate older stackless infra: stack name set, but no env/home markers.
   child = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_HOME_DIR: undefined,
       HAPPIER_STACK_CLI_HOME_DIR: undefined,
       HAPPIER_STACK_ENV_FILE: undefined,
@@ -68,7 +69,7 @@ test('stopStackWithEnv kills only legacy ephemeral runtime pids with an infra/se
   });
   markerLightChild = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_HOME_DIR: undefined,
       HAPPIER_STACK_CLI_HOME_DIR: undefined,
       HAPPIER_STACK_ENV_FILE: undefined,
@@ -107,7 +108,7 @@ test('stopStackWithEnv kills only legacy ephemeral runtime pids with an infra/se
     stackName,
     baseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STORAGE_DIR: storageDir,
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: envPath,

@@ -1,21 +1,55 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 
+type TakeoverSourceRefusalCode = 'source_unavailable' | 'source_changed' | 'read_failed' | 'required_items_failed';
 
+export const TAKEOVER_LAUNCH_REFUSAL_MESSAGE = 'The Agent refused to prepare the takeover launch.';
+
+export function projectTakeoverLaunchRefusal(code: AgentExternalSessionsFailureCode): ActionFailureCauseV1 {
+  return {
+    phase: 'external_session.takeover_launch',
+    errorClass: 'Error',
+    errorCode: null,
+    nativeErrorCode: code,
+    httpStatus: null,
+  };
+}
+
+export class ExternalSessionTakeoverLaunchRefusal extends Error {
+  readonly failureCause: ActionFailureCauseV1;
+
+  constructor(code: AgentExternalSessionsFailureCode) {
+    super(TAKEOVER_LAUNCH_REFUSAL_MESSAGE);
+    this.name = 'ExternalSessionTakeoverLaunchRefusal';
+    this.failureCause = projectTakeoverLaunchRefusal(code);
+  }
+}
 
 export class ExternalSessionPersistedTakeoverPreflightError extends Error {
-  readonly actionCode:
-    | 'source_unavailable'
-    | 'not_allowed'
-    | 'reconciliation_required';
-
   constructor(
-    actionCode:
-      | 'source_unavailable'
+    readonly actionCode:
+      | TakeoverSourceRefusalCode
       | 'not_allowed'
       | 'reconciliation_required',
     message: string,
   ) {
     super(message);
     this.name = 'ExternalSessionPersistedTakeoverPreflightError';
-    this.actionCode = actionCode;
   }
+}
+
+export class ExternalSessionPersistedTakeoverSourceAdvancedError extends ExternalSessionPersistedTakeoverPreflightError {
+  constructor() {
+    super('source_changed', 'Takeover source advanced after final catch-up.');
+  }
+}
+
+export function readTakeoverSourceRefusal(error: unknown): Readonly<{
+  code: TakeoverSourceRefusalCode;
+  message: string;
+}> | undefined {
+  if (!(error instanceof ExternalSessionPersistedTakeoverPreflightError)) return undefined;
+  const { actionCode: code, message } = error;
+  if (code === 'not_allowed' || code === 'reconciliation_required') return undefined;
+  return { code, message };
 }

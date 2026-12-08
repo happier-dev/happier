@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("@/storage/inTx", () => ({
     inTx: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
+    inReadSnapshot: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
 }));
 vi.mock("@/storage/prisma", () => ({
     getActivePrismaRuntime: () => ({ DbNull: null }),
@@ -48,7 +49,7 @@ vi.mock("@/storage/prisma", () => ({
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({
     acquireAccountEncryptionTransitionFenceInTx: mocks.acquireFence,
 }));
-vi.mock("@/app/plugins/availability/operations", () => ({
+vi.mock("@/app/plugins/availability/claimableMaterializations", () => ({
     resolveCurrentClaimablePluginMachineMaterializationTx: mocks.resolveTarget,
 }));
 vi.mock("@/app/serverIdentity/serverIdentity", () => ({
@@ -153,7 +154,7 @@ describe("plugin webhook discard Account encryption fence", () => {
         });
         await Promise.resolve();
 
-        expect(mocks.acquireFence).toHaveBeenCalledWith(mocks.tx, "account-1");
+        expect(mocks.acquireFence).toHaveBeenCalledWith(mocks.tx, "account-1", "content");
         expect(mocks.findUnique).not.toHaveBeenCalled();
         expect(mocks.updateMany).not.toHaveBeenCalled();
 
@@ -192,7 +193,7 @@ describe("plugin webhook discard Account encryption fence", () => {
             now: new Date("2026-08-10T00:00:00.000Z"),
             batchSize: 100,
         })).resolves.toEqual({ payloadsPurged: 0, metadataDeleted: 0, tombstonesDeleted: 0 });
-        expect(mocks.acquireFence).toHaveBeenCalledWith(mocks.tx, "account-1");
+        expect(mocks.acquireFence).toHaveBeenCalledWith(mocks.tx, "account-1", "content");
         expect(mocks.updateMany).not.toHaveBeenCalled();
         expect(mocks.deleteMany).not.toHaveBeenCalled();
     });

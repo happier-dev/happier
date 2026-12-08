@@ -9,7 +9,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import type { ActivityAttentionDeliveryChannel, ActivityAttentionDeliveryEventKind } from '../delivery/activityAttentionDeliveryPlanTypes';
 import { readExactHomeAccountSettings } from '../delivery/useExactHomeAccountSettings';
-import { readAccountSessionDeliveryMutedScopes } from '@/sync/api/session/sessionFollowApi';
+import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { resolveActivityAttentionDeliveryPlan } from '../delivery/resolveActivityAttentionDeliveryPlan';
 import { consumeOtherLegActivityAlertPresentation, noteActivityAlertPresented } from './remoteAlerts/activityAlertPresentationNotes';
@@ -18,6 +18,8 @@ import { resolveRemoteAlertForegroundPresentation } from './remoteAlerts/resolve
 import { resolveNotificationSavedHome } from './resolveNotificationSavedHome';
 import { resolveIncomingMachineRemoteAlert } from './remoteAlerts/machineRemoteAlertRouting';
 import { readMachineOfflineAlertSetting } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { playNotificationCue, resolveNotificationCue } from './sounds/notificationCue';
 
 export type ForegroundNotificationBehavior = 'full' | 'silent' | 'off';
 
@@ -150,11 +152,12 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
         : null;
     if (!accountSettings || resolution.kind !== 'bound') return 'off';
     if (arrival.sessionId) {
-        const scopes = await readAccountSessionDeliveryMutedScopes(resolution.scope);
+        // Read once per Home Account; refreshed only by their own change push.
+        const scopes = await readAccountDeliveryMutedScopes(resolution.scope);
         if (scopes === null || isFollowDeliveryMutedV1(scopes, {
             senderSessionId: arrival.sessionId, source: { kind: 'session', sessionId: arrival.sessionId },
         })) return 'off';
-        // The HTTP read may overlap a privacy/settings edit. Use its current
+        // The read may overlap a privacy/settings edit. Use its current
         // exact-Home policy rather than the pre-read snapshot for presentation.
         accountSettings = readExactHomeAccountSettings(resolution.scope);
         if (!accountSettings) return 'off';
@@ -173,7 +176,7 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
     // Quiet hours weaken, never strengthen, the configured foreground behavior.
     const behavior: ForegroundNotificationBehavior = plan.delivery === 'suppress'
         ? 'off'
-        : plan.delivery === 'silent' && plan.foregroundBehavior === 'full'
+        : (plan.delivery === 'silent' || plan.sound.kind === 'none') && plan.foregroundBehavior === 'full'
             ? 'silent'
             : plan.foregroundBehavior;
     if (arrival.sessionId && arrival.eventIdentity && behavior !== 'off') {
@@ -190,6 +193,12 @@ export async function resolveForegroundNotificationBehavior(params: Readonly<{
         // local and remote arrivals cannot both win foreground presentation.
         if (consumeOtherLegActivityAlertPresentation(presentation)) return 'off';
         noteActivityAlertPresented(presentation);
+    }
+    if (behavior === 'full' && plan.sound.kind === 'custom') {
+        const preferences = params.localSettings?.attentionDeviceOverridesV1?.sounds ?? {};
+        const cue = resolveNotificationCue(plan, 'native', preferences);
+        if (cue) fireAndForget(playNotificationCue(cue), { tag: 'foregroundNotificationSound' });
+        return 'silent';
     }
     return behavior;
 }

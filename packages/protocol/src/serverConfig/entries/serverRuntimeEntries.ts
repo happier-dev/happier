@@ -4,10 +4,13 @@ import {
 } from '../../actions/externalActionApi.js';
 import { defineServerConfigRegistry } from '../serverConfigEntry.js';
 import { resolveEmbeddedFeaturePolicyEnv } from '../../features/embeddedFeaturePolicy.js';
+import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from '../../machines/machineReachabilityV1.js';
 
 const PER_PROCESS_IDENTITY = 'Identifies one server process; a single stored value cannot describe several replicas.';
 const BUILD_POLICY_CEILING = 'Build policy is the ceiling a Home feature switch must never lift.';
 const SET_BY_RUNTIME = 'Set by the Happier runtime that launches the server, not by an operator.';
+const INSTANCE_HEARTBEAT_OPT_OUT = 'Whoever runs the server process decides whether it sends the anonymous heartbeat, so it is set where the server runs.';
+const HOME_MONITOR_PROCESS_SETTING = 'Controls the Home monitor worker in this server process, so it is set where that process runs.';
 
 const DEFAULT_METRICS_PORT_VALUE = 9090;
 /** Socket.IO must carry the largest external Action relay request and response. */
@@ -17,9 +20,9 @@ const SOCKET_MIN_BUFFER_BYTES = Math.max(
 );
 
 /**
- * Process, networking, logging, monitoring, UI serving, sockets, presence and RPC. All are
- * Home-editable except the managed-runtime marker; `apply: 'restart'` keys are read at startup and
- * take effect at the next start (an explicitly set env value always wins, plan D-14).
+ * Process, networking, logging, monitoring, UI serving, sockets, presence and RPC. Entries are
+ * Home-editable except bootstrap constraints and producer-owned runtime facts. Restart keys are
+ * read at startup and take effect at the next start (explicit env always wins, plan D-14).
  */
 export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
     PORT: {
@@ -51,7 +54,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         bounds: { values: ['light', 'full'] },
         sensitivity: 'plain',
         apply: 'restart',
-        editable: 'home',
+        editable: 'internal',
         section: 'server',
         group: 'process',
         aliases: ['HAPPY_SERVER_FLAVOR'],
@@ -80,6 +83,47 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         docs: 'self-hosting/env#core-runtime',
         readOnlyReason: 'per_process_identity',
         reason: PER_PROCESS_IDENTITY,
+    },
+    HAPPIER_WORKER_ROLES: {
+        type: 'list',
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'process',
+        description: 'Logical workers to start in this `all` or `worker` process. When unset, starts the default worker set.',
+        docs: 'self-hosting/env#core-runtime',
+        readOnlyReason: 'per_process_identity',
+        reason: PER_PROCESS_IDENTITY,
+    },
+    HAPPIER_SOCKET_ADAPTER_SCOPE: {
+        type: 'string',
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'home',
+        section: 'server',
+        group: 'sockets',
+        description: 'Optional trimmed suffix for Redis socket stream and channel names. All replicas in one socket cluster must use the same scope; blank uses the unscoped names.',
+    },
+    HAPPIER_SOCKET_HEARTBEAT_DIAGNOSTICS: {
+        type: 'boolean',
+        default: false,
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'home',
+        section: 'server',
+        group: 'sockets',
+        description: 'Records Engine.IO heartbeat and transport timing without application packets. Only the value `1` enables registration at socket-server startup.',
+    },
+    HAPPIER_WEB_LATENCY_TRACE: {
+        type: 'boolean',
+        default: false,
+        sensitivity: 'plain',
+        apply: 'live',
+        editable: 'home',
+        section: 'server',
+        group: 'logging',
+        description: 'Only the value `1` enables web latency producer tracing during socket packet dispatch. Home changes apply live on the saving instance and at restart on other instances.',
     },
     UV_THREADPOOL_SIZE: {
         type: 'int',
@@ -129,7 +173,9 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
     },
     HAPPIER_API_CORS_MAX_AGE_SECONDS: {
         type: 'int',
-        default: 600,
+        // Chromium honours at most 2 h. Every distinct API URL a cross-origin web app reads is
+        // preflighted, so a short cache charges a reopened app one extra round trip per URL.
+        default: 7200,
         bounds: { min: 0 },
         sensitivity: 'plain',
         apply: 'restart',
@@ -172,7 +218,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         type: 'string',
         sensitivity: 'plain',
         apply: 'restart',
-        editable: 'home',
+        editable: 'internal',
         section: 'server',
         group: 'process',
         description: 'Relocation operation a restarting Personal Home completes. Set by the relocation runtime.',
@@ -181,7 +227,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         type: 'string',
         sensitivity: 'plain',
         apply: 'restart',
-        editable: 'home',
+        editable: 'internal',
         section: 'server',
         group: 'process',
         description: 'File the server writes its startup receipt to. Set by the process supervisor.',
@@ -190,7 +236,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         type: 'string',
         sensitivity: 'plain',
         apply: 'restart',
-        editable: 'home',
+        editable: 'internal',
         section: 'server',
         group: 'process',
         description: 'Nonce echoed in the startup receipt. Set by the process supervisor.',
@@ -199,7 +245,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         type: 'string',
         sensitivity: 'plain',
         apply: 'restart',
-        editable: 'home',
+        editable: 'internal',
         section: 'server',
         group: 'process',
         description: 'Declares that the updater can recover forward from an irreversible migration. Set by the updater.',
@@ -208,7 +254,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         type: 'string',
         sensitivity: 'plain',
         apply: 'restart',
-        editable: 'home',
+        editable: 'internal',
         section: 'server',
         group: 'process',
         description: 'Source commit of this build, reported by the version route.',
@@ -263,14 +309,13 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
     },
     HAPPIER_SERVER_LOG_FORMAT: {
         type: 'enum',
-        default: 'pretty',
         bounds: { values: ['pretty', 'json'] },
         sensitivity: 'plain',
         apply: 'restart',
         editable: 'home',
         section: 'server',
         group: 'logging',
-        description: 'Node stdout log format. JSON writes one object per line for log collectors; Bun always uses JSON. Unrecognized env values use pretty.',
+        description: 'Node stdout log format. When unset or unrecognized: `json` under `NODE_ENV=production` (the Docker images), `pretty` otherwise (source and stack runs). JSON writes one object per line on the main thread; pretty adds a formatting worker thread. Bun always uses JSON.',
     },
     DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: {
         type: 'boolean',
@@ -302,7 +347,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         section: 'server',
         group: 'logging',
         aliases: ['HAPPY_AUTH_DECORATOR_DIAGNOSTIC_LOGS'],
-        description: 'Logs authentication decorator diagnostics. Only the value `1` turns it on.',
+        description: 'Logs authentication decorator diagnostics. Only the value `1` turns it on. A Home settings change applies live on the server instance that saves it and at restart on other instances.',
         docs: 'self-hosting/env#advanced--debug-controls',
     },
     HAPPIER_SOCKET_MESSAGE_DIAGNOSTIC_LOGS: {
@@ -314,8 +359,43 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         section: 'server',
         group: 'sockets',
         aliases: ['HAPPY_SOCKET_MESSAGE_DIAGNOSTIC_LOGS'],
-        description: 'Logs socket message diagnostics. Only the value `1` turns it on.',
+        description: 'Logs socket message diagnostics. Only the value `1` turns it on. A Home settings change applies live on the server instance that saves it and at restart on other instances.',
         docs: 'self-hosting/env#advanced--debug-controls',
+    },
+    HAPPIER_HOME_MONITOR_WORKER_ENABLED: {
+        type: 'boolean',
+        default: true,
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Set to `false` or `0` to disable Home monitoring in this process. Other workers continue to run.',
+        readOnlyReason: 'invariant',
+        reason: HOME_MONITOR_PROCESS_SETTING,
+    },
+    HAPPIER_HOME_MONITOR_CONCURRENCY: {
+        type: 'int',
+        default: 8,
+        bounds: { min: 1, max: 32 },
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Maximum concurrent Home monitor checks per worker process. Each network probe has a deadline of at most 30 seconds, including connection setup.',
+        readOnlyReason: 'invariant',
+        reason: HOME_MONITOR_PROCESS_SETTING,
+    },
+    HAPPIER_HOSTED_SQL_CONCURRENCY: {
+        type: 'int',
+        bounds: { min: 1 },
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'home',
+        section: 'server',
+        group: 'database',
+        description: 'Maximum active hosted database queries across this Home. Set this before enabling hosted SQL Data Views.',
     },
     METRICS_ENABLED: {
         type: 'boolean',
@@ -339,6 +419,42 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         group: 'monitoring',
         description: 'Port of the metrics server.',
         docs: 'self-hosting/env#metrics-and-observability',
+    },
+    HAPPIER_INSTANCE_PING: {
+        type: 'boolean',
+        default: false,
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Opt-in anonymous daily instance heartbeat (random instance id, version, flavor, database provider, OS and architecture) to PostHog EU. Off by default; set `HAPPIER_INSTANCE_PING=1` to enable. `DO_NOT_TRACK=1` always turns it off.',
+        docs: 'self-hosting/env#what-your-server-sends',
+        readOnlyReason: 'invariant',
+        reason: INSTANCE_HEARTBEAT_OPT_OUT,
+    },
+    DO_NOT_TRACK: {
+        type: 'boolean',
+        default: false,
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'bootstrap',
+        section: 'server',
+        group: 'monitoring',
+        description: 'Turns off the anonymous instance heartbeat, whatever `HAPPIER_INSTANCE_PING` says.',
+        docs: 'self-hosting/env#what-your-server-sends',
+        readOnlyReason: 'invariant',
+        reason: INSTANCE_HEARTBEAT_OPT_OUT,
+    },
+    HAPPIER_INSTANCE_PING_POSTHOG_KEY: {
+        type: 'string',
+        sensitivity: 'plain',
+        apply: 'restart',
+        editable: 'internal',
+        section: 'server',
+        group: 'monitoring',
+        description: 'PostHog project key the instance heartbeat sends with. A test override for the built-in public key; operators do not set it.',
+        docs: 'self-hosting/env#what-your-server-sends',
     },
     SENTRY_DSN: {
         type: 'string',
@@ -663,44 +779,6 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Longest Redis presence stream; 0 removes the cap.',
         docs: 'self-hosting/env#core-runtime',
     },
-    HAPPIER_PRESENCE_WORKER_DB_WRITE_CONCURRENCY: {
-        type: 'int',
-        default: 1,
-        bounds: { min: 1 },
-        sensitivity: 'plain',
-        apply: 'restart',
-        editable: 'home',
-        section: 'server',
-        group: 'presence',
-        aliases: ['HAPPY_PRESENCE_WORKER_DB_WRITE_CONCURRENCY'],
-        description: 'Concurrent database writes of the presence worker.',
-    },
-    HAPPIER_PRESENCE_WORKER_FLUSH_INTERVAL_MS: {
-        type: 'int',
-        default: 5000,
-        bounds: { min: 1 },
-        sensitivity: 'plain',
-        apply: 'restart',
-        editable: 'home',
-        section: 'server',
-        group: 'presence',
-        aliases: ['HAPPY_PRESENCE_WORKER_FLUSH_INTERVAL_MS'],
-        description: 'Time between presence worker flushes, in milliseconds.',
-        docs: 'self-hosting/env#core-runtime',
-    },
-    HAPPIER_PRESENCE_WORKER_READ_BLOCK_MS: {
-        type: 'int',
-        default: 5000,
-        bounds: { min: 1 },
-        sensitivity: 'plain',
-        apply: 'restart',
-        editable: 'home',
-        section: 'server',
-        group: 'presence',
-        aliases: ['HAPPY_PRESENCE_WORKER_READ_BLOCK_MS'],
-        description: 'How long a presence stream read blocks, in milliseconds.',
-        docs: 'self-hosting/env#core-runtime',
-    },
     HAPPIER_PRESENCE_WORKER_READ_COUNT: {
         type: 'int',
         default: 200,
@@ -714,22 +792,9 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Entries read per presence stream read.',
         docs: 'self-hosting/env#core-runtime',
     },
-    HAPPIER_PRESENCE_WORKER_RECLAIM_IDLE_MS: {
-        type: 'int',
-        default: 60_000,
-        bounds: { min: 1 },
-        sensitivity: 'plain',
-        apply: 'restart',
-        editable: 'home',
-        section: 'server',
-        group: 'presence',
-        aliases: ['HAPPY_PRESENCE_WORKER_RECLAIM_IDLE_MS'],
-        description: 'Idle time after which unacknowledged presence entries are reclaimed, in milliseconds.',
-        docs: 'self-hosting/env#core-runtime',
-    },
     HAPPIER_PRESENCE_SESSION_TIMEOUT_MS: {
         type: 'int',
-        default: 600_000,
+        default: 120_000,
         bounds: { min: 1 },
         sensitivity: 'plain',
         apply: 'restart',
@@ -740,7 +805,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
     },
     HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS: {
         type: 'int',
-        default: 600_000,
+        default: DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS,
         bounds: { min: 1 },
         sensitivity: 'plain',
         apply: 'restart',
@@ -758,18 +823,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'presence',
-        description: 'Time between presence timeout checks, in milliseconds.',
-    },
-    HAPPIER_PRESENCE_SHUTDOWN_FLUSH_TIMEOUT_MS: {
-        type: 'float',
-        default: 5000,
-        bounds: { min: 0 },
-        sensitivity: 'plain',
-        apply: 'restart',
-        editable: 'home',
-        section: 'server',
-        group: 'presence',
-        description: 'How long shutdown waits for the presence cache to flush, in milliseconds.',
+        description: 'Retry delay after a presence deadline database failure, in milliseconds.',
     },
     HAPPIER_RPC_FORWARD_TIMEOUT_MS: {
         type: 'int',
@@ -804,7 +858,7 @@ export const SERVER_RUNTIME_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'home',
         section: 'server',
         group: 'rpc',
-        description: 'Poll interval while waiting for an RPC method to register, in milliseconds.',
+        description: 'Caller-currentness check interval during an admitted managed RPC wake, in milliseconds. Method availability uses room-join notifications.',
         docs: 'self-hosting/env#core-runtime',
     },
     HAPPIER_RPC_CLUSTER_FETCH_TIMEOUT_MS: {

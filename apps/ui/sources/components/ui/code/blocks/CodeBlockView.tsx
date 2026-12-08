@@ -4,8 +4,13 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useCodeSyntaxHighlighting } from '@/components/ui/code/highlighting/useCodeSyntaxHighlighting';
 import { evaluateCodeHighlightingBudget } from '@/components/ui/code/highlighting/evaluateCodeHighlightingBudget';
-import { CodeBlockViewFrame } from './CodeBlockViewFrame';
-import { SimpleSyntaxHighlighter } from '@/components/ui/media/SimpleSyntaxHighlighter';
+import { CODE_BLOCK_LINE_HEIGHT, CodeBlockViewFrame } from './CodeBlockViewFrame';
+import {
+    buildSimpleSyntaxTokenStyles,
+    SimpleSyntaxHighlighterWithStyles,
+} from '@/components/ui/media/SimpleSyntaxHighlighter';
+import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
+import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 import { resolveCodeMonoFontFamily } from '../codeTypography';
@@ -14,6 +19,10 @@ import { normalizeHappierCodeLanguage } from '@happier-dev/plugin-ui/presentatio
 import type { CodeBlockViewProps } from './codeBlockViewTypes';
 
 export type { CodeBlockViewProps } from './codeBlockViewTypes';
+
+const LINE_ROW_STYLE = { minHeight: CODE_BLOCK_LINE_HEIGHT } as const;
+const CONTAINER_NOWRAP_STYLE = { flexShrink: 0 } as const;
+const CONTAINER_WRAP_STYLE = {} as const;
 
 export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     code,
@@ -27,8 +36,10 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     scrollTestID,
     containerStyle,
     findRanges,
+    markedLines,
 }) => {
     const { theme } = useUnistyles();
+    const ink = useGlassBackedInk();
     const normalizedLanguage = normalizeHappierCodeLanguage(language) ?? null;
     const syntax = useCodeSyntaxHighlighting({ language: normalizedLanguage });
 
@@ -48,39 +59,73 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
         () => budget.lines ?? budget.normalizedCode.split('\n'),
         [budget],
     );
+
+    const monoFontFamily = Typography.mono().fontFamily;
+    const keywordColor = theme.colors.syntax.keyword;
+    const stringColor = theme.colors.syntax.string;
+    const numberColor = theme.colors.syntax.number;
+    const commentColor = theme.colors.syntax.comment;
+    const defaultColor = theme.colors.syntax.default;
+    const primaryColor = theme.colors.text.primary;
+
+    const tokenStyles = React.useMemo(
+        () => (shouldHighlight
+            ? buildSimpleSyntaxTokenStyles(
+                {
+                    colors: {
+                        text: { primary: primaryColor },
+                        syntax: {
+                            keyword: keywordColor,
+                            string: stringColor,
+                            number: numberColor,
+                            comment: commentColor,
+                            default: defaultColor,
+                        },
+                    },
+                },
+                ink,
+            )
+            : null),
+        [commentColor, defaultColor, ink, keywordColor, numberColor, primaryColor, shouldHighlight, stringColor],
+    );
+
+    const plainLineTextStyle = React.useMemo(
+        () => ({
+            fontFamily: resolveCodeMonoFontFamily(),
+            fontSize: 14,
+            lineHeight: CODE_BLOCK_LINE_HEIGHT,
+            color: primaryColor,
+            flexShrink: wrap ? undefined : 0,
+        }),
+        [primaryColor, wrap],
+    );
+
     let lineOffset = 0;
 
     // A single native Text spanning a wide, long block can measure correctly but
     // paint completely blank on iOS. Keep each line on its own text surface;
     // the frame still owns scrolling and copying the complete original code.
     const content = (
-        <View style={{ flexShrink: wrap ? undefined : 0 }}>
+        <View style={wrap ? CONTAINER_WRAP_STYLE : CONTAINER_NOWRAP_STYLE}>
             {lines.map((line, index) => {
                 const ranges = sliceFindRanges(findRanges, lineOffset, line.length);
                 // Find uses offsets in the original code, including CRLF separators.
                 const newline = code.indexOf('\n', lineOffset);
                 lineOffset = newline < 0 ? code.length : newline + 1;
                 return (
-                    <View key={index} style={{ minHeight: 20 }}>
-                        {shouldHighlight ? (
-                            <SimpleSyntaxHighlighter
+                    <View key={index} style={LINE_ROW_STYLE}>
+                        {shouldHighlight && tokenStyles ? (
+                            <SimpleSyntaxHighlighterWithStyles
                                 code={line}
                                 language={syntax.language}
                                 selectable={selectable}
                                 wrap={wrap}
                                 findRanges={ranges}
+                                tokenStyles={tokenStyles}
+                                monoFontFamily={monoFontFamily}
                             />
                         ) : (
-                            <Text
-                                selectable={selectable}
-                                style={{
-                                    fontFamily: resolveCodeMonoFontFamily(),
-                                    fontSize: 14,
-                                    lineHeight: 20,
-                                    color: theme.colors.text.primary,
-                                    flexShrink: wrap ? undefined : 0,
-                                }}
-                            >
+                            <Text selectable={selectable} style={plainLineTextStyle}>
                                 {ranges?.length ? <FindHighlightedText text={line} ranges={ranges} selectable={selectable} /> : line}
                             </Text>
                         )}
@@ -102,6 +147,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
             headerRight={headerRight}
             scrollTestID={scrollTestID}
             containerStyle={containerStyle}
+            markedLines={markedLines}
         >
             {content}
         </CodeBlockViewFrame>

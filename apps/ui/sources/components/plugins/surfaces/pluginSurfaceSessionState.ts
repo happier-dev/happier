@@ -13,12 +13,25 @@ import {
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
+import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { shouldRetryError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HappyError } from '@/utils/errors/errors';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
+import { readAgentSessionCompactionAvailability, readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { loadDaemonMergedProjectionCacheEntry, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { readSessionAcceptedWorkspace } from '@/sync/domains/session/sessionAcceptedWorkspace';
+import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
+import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { subscribeMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjection';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
@@ -30,6 +43,11 @@ import {
     type SessionPermissionAnswerPolicy,
 } from '@/sync/ops/sessionPermissionAnswers';
 import { listSessionPendingPermissions } from '@/sync/ops/sessionPendingPermissions';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { NativePermissionChoiceV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { sessionWorkStatusFactsFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
@@ -39,6 +57,8 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { deriveSessionListRenderableHasUnreadMessagesFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionLatestExternalShareableActivity } from '@/sync/api/session/sessionLatestExternalShareableActivity';
+import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
 import {
     createPluginSurfaceHostApiError,
@@ -67,6 +87,8 @@ type ProjectedPendingPermission = Readonly<{
     toolName: string;
     turnId?: string;
     source?: string;
+    nativeChoices?: NativePermissionChoicesV1;
+    canApprove: boolean;
     policy: SessionPermissionAnswerPolicy;
     answers: readonly PluginUiSessionPermissionAnswerV1[];
 }>;
@@ -76,11 +98,19 @@ type ProjectedSession = Readonly<{
     requests: ReadonlyMap<string, ProjectedPendingPermission>;
 }>;
 
-function projectSession(session: Session, accountScope: ServerAccountScope | null): ProjectedSession {
-    const status = getSessionStatus(session, Date.now(), { workingTextMode: 'static', vibingIndex: 0 });
+function projectSession(session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
+    terminalRunIds?: ReadonlySet<string>): ProjectedSession {
+    const status = getSessionStatus(session, Date.now(), { vibingIndex: 0 });
     const { awareness } = status;
     const agentId = readSessionPresentationAgentId(session);
+    const ownerMetadata = readSessionOwnerMetadataView(session);
+    const explicitStop = readSessionExplicitStopV1FromMetadata(ownerMetadata);
+    const capabilityAgentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
+    const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata ?? session.metadata, agentId,
+        readExternalSessionLink(ownerMetadata ?? session.metadata));
+    const acceptedWorkspace = readSessionAcceptedWorkspace(session, accountScope, storage.getState());
     const cached = readCachedDaemonMergedProjectionCacheEntry({
+        sections: ['agentsById'],
         machineId: awareness.workspace?.machineId,
         serverId: accountScope?.serverId,
     });
@@ -97,6 +127,8 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
         kind: 'session',
         facts: sessionWorkStatusFactsFromStatus(session, status),
     }) satisfies PluginUiSessionStateV1['workStatus'];
+    const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
+    const questionPending = derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests;
     const requests = new Map<string, ProjectedPendingPermission>();
     const pendingPermissions: PluginUiSessionStateV1['pendingPermissions'][number][] = [];
     for (const pending of listSessionPendingPermissions(session, accountScope)) {
@@ -104,6 +136,8 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
             toolName: pending.toolName,
             ...(pending.turnId ? { turnId: pending.turnId } : {}),
             ...(pending.source ? { source: pending.source } : {}),
+            ...(pending.nativeChoices !== undefined ? { nativeChoices: pending.nativeChoices } : {}),
+            canApprove: pending.canApprove,
             policy: pending.policy,
             answers: pending.answers,
         });
@@ -114,11 +148,20 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
             ...(pending.command ? { command: pending.command } : {}),
             ...(pending.createdAtMs !== undefined ? { createdAtMs: pending.createdAtMs } : {}),
             answers: [...pending.answers],
+            ...(pending.nativeChoices !== undefined ? { nativeChoices: { ...pending.nativeChoices, choices: [...pending.nativeChoices.choices] } } : {}),
+            ...(pending.nativeChoiceAvailability ? { nativeChoiceAvailability: [...pending.nativeChoiceAvailability] } : {}),
+            ...(pending.permissionOwnerLabel ? { permissionOwnerLabel: pending.permissionOwnerLabel } : {}),
         });
     }
     const state = PluginUiSessionStateV1Schema.parse({
         sessionId: session.id,
+        compaction: readAgentSessionCompactionAvailability({ agentId: capabilityAgentId, metadata: ownerMetadata,
+            currentAgentCapabilities: cached?.kind === 'ready' ? readCurrentProjectedAgentCapabilities({
+                projection: inputs?.pluginProjectionV2, agentId: capabilityAgentId,
+            }) : null }),
         ...(accountScope ? { serverId: accountScope.serverId } : {}),
+        ...(agentTarget ? { agentTarget } : {}),
+        ...(acceptedWorkspace ? { acceptedWorkspace } : {}),
         title: getSessionName(session, accountScope?.serverId),
         ...(catalog ? { agent: {
             agentId: catalog.agentId,
@@ -127,22 +170,30 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
         } } : {}),
         lifecycle: awareness.lifecycle,
         runtime: awareness.runtime,
+        ...(hostLostAt === undefined && !questionPending && !terminalRunIds?.size ? {} : { taskClaimFacts: {
+            ...(hostLostAt === undefined ? {} : { hostLostAt }),
+            ...(questionPending ? { questionPending: true } : {}),
+            ...(terminalRunIds?.size ? { terminalRunIds: [...terminalRunIds] } : {}),
+        } }),
+        ...(explicitStop && !('status' in explicitStop) ? { hasExplicitStopHold: true } : {}),
         operational: awareness.operational.primary,
         workStatus,
         ...(awareness.workspace ? { workspace: awareness.workspace } : {}),
         pendingPermissions,
         hasUnreadMessages: deriveSessionListRenderableHasUnreadMessagesFromSession(session),
-        latestActivity: { kind: session.access?.capabilities.readTranscript === true ? 'unavailable' : 'hidden' },
+        ...(includeActivity ? { latestActivity: { kind: session.access?.capabilities.readTranscript === true ? 'unavailable' : 'hidden' } } : {}),
     });
     return { state, requests };
 }
 
-function readProjectedSession(
+function readScopedSession(
     sessionId: string,
     accountScope: ServerAccountScope | null,
-): ProjectedSession | null {
-    const session = storage.getState().sessions[sessionId];
-    return session ? projectSession(session, accountScope) : null;
+    state = storage.getState(),
+): Session | undefined {
+    const session = state.sessions[sessionId];
+    return session && (!accountScope || !session.serverId
+        || areServerProfileIdentifiersEquivalent(session.serverId, accountScope.serverId)) ? session : undefined;
 }
 
 function digestSessionState(state: PluginUiSessionStateV1): `sha256:${string}` {
@@ -158,6 +209,8 @@ function readPayloadRecord(payload: PluginUiJsonValueV1 | undefined): Readonly<R
 type ActiveSessionWatch = Readonly<{ release: () => void }>;
 
 export type PluginSurfaceSessionHandlers = Readonly<{
+    /** The same exact-Account read without requiring a mounted transport envelope. */
+    readSession: (sessionId: string, options?: PluginSurfaceHostApiRequestOptions & Readonly<{ includeActivity?: boolean }>) => Promise<PluginUiJsonValueV1>;
     handlers: Required<Pick<
         PluginSurfaceHostApiHandlers,
         'readSession' | 'watchSession' | 'respondToSessionPermission' | 'disposeHostResource'
@@ -173,6 +226,13 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
     deliver: (event: PluginUiResourceSubscriptionEventV1) => void;
 }>): PluginSurfaceSessionHandlers {
     const watches = new Map<string, ActiveSessionWatch>();
+    // Retain only validated terminal events received by this Account mount's
+    // watches. Rebinding a window should not forget evidence it already read.
+    const terminalRunsBySession = new Map<string, Set<string>>();
+    const readProjectedSession = (sessionId: string, includeActivity = true): ProjectedSession | null => {
+        const session = readScopedSession(sessionId, input.accountScope);
+        return session ? projectSession(session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId)) : null;
+    };
     let disposed = false;
     const lifetime = new AbortController();
 
@@ -189,33 +249,51 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         watch.release();
     };
 
-    const hydrateSession = async (sessionId: string, options?: PluginSurfaceHostApiRequestOptions): Promise<void> => {
+    // False is a positively classified terminal absence. Failures never establish absence.
+    const hydrateSession = async (sessionId: string, options?: PluginSurfaceHostApiRequestOptions): Promise<boolean> => {
         const scope = input.accountScope;
-        if (storage.getState().sessions[sessionId] || !scope) return;
+        if (readScopedSession(sessionId, scope)) return true;
+        if (!scope) throw new PluginError({ code: 'unavailable', retryable: false });
         // A linked Session may be outside the client's loaded list window. Use the ordinary exact-Account
         // hydration owner, including its in-flight sharing and currentness checks, before claiming absence.
-        await runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch }, async (authority) => {
-            await sync.ensureSessionVisibleForMessageRoute(sessionId, {
-                serverId: scope.serverId,
-                authority,
-                scopeCurrentness: () => refusal(options) === null,
-                hydrateMessages: false,
-            });
-        });
+        const cancellation = mergeAbortSignals([lifetime.signal, options?.signal]);
+        let result: EnsureSessionVisibleForRouteResult;
+        try {
+            result = await runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch,
+                signal: cancellation.signal }, authority => sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId: scope.serverId,
+                    authority,
+                    scopeCurrentness: () => refusal(options) === null,
+                    hydrateMessages: false,
+                }));
+        } catch (error) {
+            // The caller settles retirement/cancellation through the existing refusal owner below.
+            if (refusal(options)) return true;
+            const code = isPluginError(error) ? error.code
+                : error instanceof HappyError || error instanceof AccountEncryptionMaterialUnavailableError
+                    ? error.code ?? 'unavailable' : 'unavailable';
+            throw new PluginError({ code, retryable: shouldRetryError(error) });
+        } finally { cancellation.dispose(); }
+        if (refusal(options)) return true;
+        if (result.kind === 'available') return true;
+        if (result.kind === 'missing' && result.cause !== 'auth_unavailable') return false;
+        throw new PluginError({ code: result.errorCode ?? result.cause,
+            retryable: true });
     };
 
     const readSession = async (
-        request: PluginUiHostApiRequestEnvelopeV1,
+        request: Pick<PluginUiHostApiRequestEnvelopeV1, 'payload'>,
         options?: PluginSurfaceHostApiRequestOptions,
     ): Promise<PluginUiJsonValueV1> => {
         const refused = refusal(options);
         if (refused) return refused;
         const parsed = PluginUiReadSessionRequestV1Schema.safeParse(request.payload);
         if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload', ['session_read_payload_invalid']);
-        await hydrateSession(parsed.data.sessionId, options);
+        const available = await hydrateSession(parsed.data.sessionId, options);
         const retiredAfterHydration = refusal(options);
         if (retiredAfterHydration) return retiredAfterHydration;
-        const session = storage.getState().sessions[parsed.data.sessionId];
+        if (!available) return null;
+        const session = readScopedSession(parsed.data.sessionId, input.accountScope);
         const agentId = session ? readSessionPresentationAgentId(session) : null;
         const machineId = session ? getSessionStatus(session).awareness.workspace?.machineId : null;
         // Built-ins have a local catalog. Installed Agents need the same cold,
@@ -227,6 +305,8 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                     machineId,
                     serverId: input.accountScope?.serverId,
                     accountLifetime: input.accountLifetime,
+                    // The session projection reads only the Agent catalog (`projectSession`).
+                    sections: DAEMON_AGENT_CATALOG_SECTIONS,
                     reuseFreshReady: true,
                     signal: cancellation.signal,
                 });
@@ -234,9 +314,10 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             const retired = refusal(options);
             if (retired) return retired;
         }
-        const projected = readProjectedSession(parsed.data.sessionId, input.accountScope);
-        if (!projected) return null;
-        if (!input.accountScope || projected.state.latestActivity?.kind === 'hidden') return projected.state;
+        const includeActivity = parsed.data.includeActivity !== false;
+        const projected = readProjectedSession(parsed.data.sessionId, includeActivity);
+        if (!projected) return createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
+        if (!includeActivity || !input.accountScope || projected.state.latestActivity?.kind === 'hidden') return projected.state;
         const cancellation = mergeAbortSignals([lifetime.signal, options?.signal]);
         try {
             const latestActivity = await readSessionLatestExternalShareableActivity({
@@ -246,10 +327,10 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             const retired = refusal(options);
             if (retired) return retired;
             // Reproject after the read so concurrent Work/read-state changes are current too.
-            const current = readProjectedSession(parsed.data.sessionId, input.accountScope);
+            const current = readProjectedSession(parsed.data.sessionId);
             return current ? PluginUiSessionStateV1Schema.parse({ ...current.state,
                 latestActivity: current.state.latestActivity?.kind === 'hidden' ? { kind: 'hidden' } : latestActivity,
-            }) : null;
+            }) : createPluginSurfaceHostApiError('unavailable', ['session_projection_unavailable'], undefined, { retryable: true });
         } finally { cancellation.dispose(); }
     };
 
@@ -262,19 +343,22 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const record = readPayloadRecord(request.payload);
         const subscriptionId = typeof record?.subscriptionId === 'string' ? record.subscriptionId.trim() : '';
         const parsed = PluginUiWatchSessionRequestV1Schema.safeParse(
-            record ? { sessionId: record.sessionId } : undefined,
+            record ? { sessionId: record.sessionId,
+                ...(record.includeActivity !== undefined ? { includeActivity: record.includeActivity } : {}),
+            } : undefined,
         );
         if (!subscriptionId || !parsed.success) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_payload_invalid']);
         }
         const { sessionId } = parsed.data;
+        const includeActivity = parsed.data.includeActivity !== false;
         await hydrateSession(sessionId, options);
         const retiredAfterHydration = refusal(options);
         if (retiredAfterHydration) return retiredAfterHydration;
         if (watches.has(subscriptionId)) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_subscription_reused']);
         }
-        const initial = readProjectedSession(sessionId, input.accountScope);
+        const initial = readProjectedSession(sessionId, includeActivity);
         if (!initial) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
 
         let lastDigest = digestSessionState(initial.state);
@@ -289,7 +373,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 machineId, serverId: input.accountScope?.serverId ?? null,
             }, () => {
                 if (!input.isCurrent()) return;
-                const current = readProjectedSession(sessionId, input.accountScope);
+                const current = readProjectedSession(sessionId, includeActivity);
                 if (current) input.deliver({
                     version: 1, subscriptionId, kind: 'invalidated', digest: digestSessionState(current.state),
                 });
@@ -297,28 +381,46 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         };
         bindCatalog(initial.state);
         const readInputs = (state: ReturnType<typeof storage.getState>) => ({
-            session: state.sessions[sessionId],
-            messages: state.sessionMessages?.[sessionId],
+            session: readScopedSession(sessionId, input.accountScope, state),
+            messages: includeActivity ? state.sessionMessages?.[sessionId] : undefined,
             displayRow: input.accountScope
                 ? readSessionListRowForServerId(state.sessionListRowsByServerId, input.accountScope.serverId, sessionId)
                 : undefined,
             locale: state.settings.preferredLanguage,
+            workspaceRefs: readProjectAccountWorkspaceRefs(state),
         });
+        const publishProjected = (projected: PluginUiSessionStateV1, transcriptChanged = false) => {
+            const digest = digestSessionState(projected);
+            if (digest === lastDigest && !transcriptChanged) return;
+            lastDigest = digest;
+            input.deliver({ version: 1, subscriptionId, kind: 'invalidated', digest });
+        };
+        const unsubscribeRuns = input.accountScope ? subscribeExecutionRunActivity({ serverId: input.accountScope.serverId, sessionId },
+            ({ runId, terminal }) => {
+                if (!terminal || runId === null || !input.isCurrent()) return;
+                const known = terminalRunsBySession.get(sessionId) ?? new Set<string>();
+                known.add(runId);
+                terminalRunsBySession.set(sessionId, known);
+                const current = readProjectedSession(sessionId, includeActivity);
+                if (current) publishProjected(current.state);
+            }) : () => {};
         let lastInputs = readInputs(storage.getState());
         const unsubscribe = storage.subscribe((state) => {
             const nextInputs = readInputs(state);
-            const transcriptChanged = nextInputs.messages !== lastInputs.messages
+            const transcriptChanged = includeActivity && (nextInputs.messages !== lastInputs.messages
                 || nextInputs.session?.seq !== lastInputs.session?.seq
                 || nextInputs.session?.sessionTurns !== lastInputs.session?.sessionTurns
                 || nextInputs.session?.latestTurnStatusObservedAt !== lastInputs.session?.latestTurnStatusObservedAt
                 || nextInputs.session?.publishedThroughServerSeq !== lastInputs.session?.publishedThroughServerSeq
-                || nextInputs.session?.currentStorageState !== lastInputs.session?.currentStorageState;
+                || nextInputs.session?.currentStorageState !== lastInputs.session?.currentStorageState);
             if (nextInputs.session === lastInputs.session && nextInputs.messages === lastInputs.messages
                 && nextInputs.displayRow === lastInputs.displayRow
+                && nextInputs.workspaceRefs === lastInputs.workspaceRefs
                 && nextInputs.locale === lastInputs.locale) return;
             lastInputs = nextInputs;
             if (!input.isCurrent()) return;
             if (!nextInputs.session) {
+                terminalRunsBySession.delete(sessionId);
                 releaseWatch(subscriptionId);
                 input.deliver({
                     version: 1,
@@ -329,14 +431,14 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 });
                 return;
             }
-            const projected = projectSession(nextInputs.session, input.accountScope).state;
+            const projected = projectSession(nextInputs.session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId)).state;
             bindCatalog(projected);
-            const digest = digestSessionState(projected);
-            if (digest === lastDigest && !transcriptChanged) return;
-            lastDigest = digest;
-            input.deliver({ version: 1, subscriptionId, kind: 'invalidated', digest });
-        });
-        watches.set(subscriptionId, { release: () => { unsubscribe(); unsubscribeCatalog(); } });
+            publishProjected(projected, transcriptChanged);
+        }, { sessions: [sessionId], ...(includeActivity ? { sessionMessages: [sessionId] } : {}), sessionListRowsByServerId: true,
+            settings: ['preferredLanguage'], projectAccountRows: true, profileScope: true });
+        watches.set(subscriptionId, { release: () => {
+            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns();
+        } });
         return null;
     };
 
@@ -350,23 +452,36 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         if (!parsed.success) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_permission_payload_invalid']);
         }
-        const { sessionId, requestId, answer } = parsed.data;
-        const projected = readProjectedSession(sessionId, input.accountScope);
+        const { sessionId, requestId } = parsed.data;
+        const projected = readProjectedSession(sessionId);
         if (!projected) return { status: 'refused', reason: 'sessionUnavailable' };
         const pending = projected.requests.get(requestId);
         if (!pending) return { status: 'refused', reason: 'requestNotPending' };
-        if (!pending.answers.includes(answer)) return { status: 'refused', reason: 'answerUnavailable' };
+        if (!pending.canApprove) return { status: 'refused', reason: 'answerUnavailable' };
+        const nativeChoice = parsed.data.nativeChoice;
+        const answer = parsed.data.answer;
+        if (pending.nativeChoices !== undefined ? !nativeChoice : !answer || !pending.answers.includes(answer)) {
+            return { status: 'refused', reason: 'answerUnavailable' };
+        }
         try {
             await answerSessionPermission({
                 requestId,
                 ...(pending.turnId ? { turnId: pending.turnId } : {}),
-                ...(pending.source ? { source: pending.source } : {}),
-                toolName: pending.toolName,
-                answer,
-                policy: pending.policy,
+                ...(nativeChoice ? { nativeChoice } : {
+                    ...(pending.source ? { source: pending.source } : {}),
+                    toolName: pending.toolName,
+                    answer: answer!,
+                    policy: pending.policy,
+                }),
                 respondToPermission: createAppSessionTranscriptActions(sessionId, input.accountScope?.serverId ?? null).respondToPermission,
             });
-        } catch {
+        } catch (error) {
+            const details = error instanceof HappyError ? readRecord(error.details) : {};
+            const followUp = NativePermissionChoiceV1Schema.shape.followUp.safeParse(details.followUp);
+            if (details.answered === true && followUp.success && followUp.data) {
+                return { status: 'answered', followUp: followUp.data,
+                    ...(error instanceof HappyError && error.code ? { errorCode: error.code } : {}) };
+            }
             return createPluginSurfaceHostApiError('unavailable', ['session_permission_delivery_failed']);
         }
         return { status: 'answered' };
@@ -380,12 +495,16 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
     };
 
     return Object.freeze({
+        readSession: (sessionId, options) => readSession({ payload: { sessionId,
+            ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
+        } }, options),
         handlers: Object.freeze({ readSession, watchSession, respondToSessionPermission, disposeHostResource }),
         dispose: () => {
             if (disposed) return;
             disposed = true;
             lifetime.abort();
             for (const subscriptionId of [...watches.keys()]) releaseWatch(subscriptionId);
+            terminalRunsBySession.clear();
         },
     });
 }

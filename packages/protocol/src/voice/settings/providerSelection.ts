@@ -1,6 +1,7 @@
 import type { VoiceSettings } from './voiceSettings.js';
 import { VoiceProviderSettingsJsonValueV1Schema, type VoiceProviderSettingsJsonValueV1 } from '../realtime/providerSettings.js';
 import type { VoiceReadinessRole } from '../realtime/capabilities.js';
+import { getDefaultModelPackId } from '../../modelPacks/catalog.js';
 
 import {
   isVoiceProviderSettingsProjectionCurrent,
@@ -92,9 +93,10 @@ export function applyVoiceDictationEngineChoice(
   settings: VoiceSettings,
   registry: VoiceSettingsRegistry,
   choice: string,
+  neuralExecution: 'device' | 'daemon' = settings.dictation.stt.localNeural.execution === 'device' ? 'device' : 'daemon',
 ): VoiceSettings | null {
-  if (choice === 'same_as_local') return {
-    ...settings, dictation: { ...settings.dictation, sttBinding: 'same_as_local' },
+  if (choice === 'same_as_local' || choice === 'hosted') return {
+    ...settings, dictation: { ...settings.dictation, sttBinding: choice },
   };
   const selected = selectVoiceSpeechProvider(settings, registry, choice, 'dictation_stt');
   if (!selected) return null;
@@ -102,9 +104,43 @@ export function applyVoiceDictationEngineChoice(
     ...selected,
     dictation: {
       ...settings.dictation, sttBinding: 'explicit',
-      stt: { ...settings.dictation.stt, provider: choice },
+      stt: {
+        ...settings.dictation.stt, provider: choice,
+        localNeural: choice === 'local_neural' && settings.dictation.stt.localNeural.assetId === null
+          ? { ...settings.dictation.stt.localNeural, assetId: getDefaultModelPackId('stt_sherpa', neuralExecution === 'daemon' ? 'batch' : 'streaming') }
+          : settings.dictation.stt.localNeural,
+      },
     },
   };
+}
+
+export const voiceConversationsModes = ['hosted', 'local', 'external'] as const;
+export type VoiceConversationsMode = typeof voiceConversationsModes[number];
+
+function classifyVoiceConversationMode(providerId: string, readModeId: () => string | null): VoiceConversationsMode {
+  if (providerId === 'local_conversation' || providerId === 'local_direct') return 'local';
+  return readModeId() === 'happier' ? 'hosted' : 'external';
+}
+
+export function resolveVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry): VoiceConversationsMode | null {
+  const { providerId } = settings;
+  if (!providerId) return null;
+  return classifyVoiceConversationMode(providerId, () => {
+    const entry = registry.get(providerId);
+    return entry ? projectVoiceProviderSettings(entry, settings.providers[providerId] ?? null)?.modeId ?? null : null;
+  });
+}
+
+export function applyVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry, mode: VoiceConversationsMode): VoiceSettings | null {
+  if (resolveVoiceConversationsMode(settings, registry) === mode) return settings;
+  const choice = projectVoiceProviderSelectionRows(settings, registry).find(row =>
+    classifyVoiceConversationMode(row.providerId, () => row.modeId) === mode);
+  return choice ? selectVoiceProviderOption(settings, registry, choice.providerId, choice.optionId) : null;
+}
+
+export function resolveVoiceDictationSttSource(settings: VoiceSettings, registry: VoiceSettingsRegistry): 'hosted' | 'local' | 'explicit' {
+  if (settings.dictation.sttBinding !== 'same_as_local') return settings.dictation.sttBinding;
+  return resolveVoiceConversationsMode(settings, registry) === 'hosted' ? 'hosted' : 'local';
 }
 
 export function projectVoiceProviderSelectionRows<TEntry extends VoiceSettingsRegistryEntry>(

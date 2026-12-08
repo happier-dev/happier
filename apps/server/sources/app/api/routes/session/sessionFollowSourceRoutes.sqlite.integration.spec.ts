@@ -19,8 +19,9 @@ import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteServ
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import type { ExecutionRunFollowFrontierResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { resolveMachineAdmissionInTx, setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
-import { retainCurrentExecutionRunFollowObservations } from '@/app/session/follow/executionRunFollowSource';
+import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { readCurrentExecutionRunFollowSource, retainCurrentExecutionRunFollowObservations } from '@/app/session/follow/executionRunFollowSource';
 
 import type { FastifyRequest } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -29,6 +30,10 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import {
+    ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID,
+} from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { pushRoutes } from '../push/pushRoutes';
 import { registerSessionFollowSourceRoutes } from './registerSessionFollowSourceRoutes';
 import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -60,6 +65,7 @@ async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwa
     registerSessionFollowSourceRoutes(app);
     registerSessionFollowRoutes(app);
     registerPublicShareReadRoutes(app);
+    pushRoutes(app);
     await app.ready();
     return app;
 }
@@ -84,12 +90,66 @@ describe('Session Follow source routes', () => {
         await db.sessionFollowEdge.deleteMany();
         await db.accessKey.deleteMany();
         await db.machine.deleteMany();
-        await db.sessionShare.deleteMany();
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account' } });
         await db.session.deleteMany();
         await db.account.deleteMany();
     });
 
     afterAll(async () => harness.close());
+
+    it.each(['session', 'machine'] as const)('finishes an admitted %s Run frontier read after a mid-RPC revoke and refuses the next request', async placement => {
+        const owner = await createAccount();
+        const session = await createSession(owner.id, { publisherGeneration: 1n });
+        const machine = await createPublishedMachine(owner.id);
+        await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'opaque' } });
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+            homeId: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', accountId: owner.id, sessionId: session.id,
+            machineId: machine.id, installationId: machine.installationId!,
+        } } });
+        let revoke = false;
+        let rpcReads = 0;
+        const app = await buildApp(owner.id, async () => {
+            rpcReads++;
+            if (revoke) await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
+            return { ok: true, result: { ...(placement === 'session' ? { sessionId: session.id }
+                : { sessionId: null, machineId: machine.id }), runId: 'finite-read', status: 'running', terminalEventId: null } };
+        });
+        const read = () => readCurrentExecutionRunFollowSource({ app, accountId: owner.id, runId: 'finite-read',
+            authentication: createPresentUserSessionAccessAuthentication({ env: {} }),
+            ...(placement === 'session' ? { sessionId: session.id } : { machineId: machine.id }) });
+        try {
+            expect(await read()).toMatchObject({ ok: true, value: { status: 'running' } });
+            revoke = true;
+            expect(await read()).toMatchObject({ ok: true, value: { status: 'running' } });
+            expect(rpcReads).toBe(2);
+            expect(await read()).toMatchObject({ ok: false, code: 'target_unavailable' });
+            expect(rpcReads).toBe(2);
+            revoke = false;
+            await db.machine.update({ where: { id: machine.id }, data: { revokedAt: null } });
+            expect(await read()).toMatchObject({ ok: true });
+            expect(rpcReads).toBe(3);
+            const destination = await createSession(owner.id);
+            const source = { kind: 'execution_run' as const, runId: 'finite-read',
+                ...(placement === 'session' ? { sessionId: session.id } : { machineId: machine.id }) };
+            const path = resolveSessionFollowActionRequest('follow.set', {
+                receiver: { kind: 'session', sessionId: destination.id }, source, policy: { preset: 'important' },
+            }).path;
+            expect((await app.inject({ method: 'PUT', url: path, payload: { policy: { preset: 'important' } } })).statusCode).toBe(200);
+            const beforeListReads = rpcReads;
+            revoke = true;
+            const listUrl = `/v2/sessions/${destination.id}/follows/sessions`;
+            const admittedList = await app.inject({ method: 'GET', url: listUrl });
+            expect(admittedList.statusCode).toBe(200);
+            expect(admittedList.json().sources).toContainEqual(expect.objectContaining({ source,
+                sourceAvailability: 'available', hasPendingUpdates: false }));
+            expect(rpcReads).toBe(beforeListReads + 1);
+            const nextList = await app.inject({ method: 'GET', url: listUrl });
+            expect(nextList.statusCode).toBe(200);
+            expect(nextList.json().sources).toEqual(placement === 'machine' ? [] : [expect.objectContaining({ source,
+                sourceAvailability: 'unavailable', hasPendingUpdates: null })]);
+            expect(rpcReads).toBe(beforeListReads + 1);
+        } finally { await app.close(); }
+    });
 
     it.each([
         { kind: 'terminal', ingress: 'account' }, { kind: 'permission', ingress: 'account' },
@@ -159,11 +219,22 @@ describe('Session Follow source routes', () => {
         const accepted = ingress === 'machine' ? { status: 'accepted' } : { ok: true, didWrite: true };
         const repeated = ingress === 'machine' ? { status: 'alreadyAccepted' } : { ok: true, didWrite: false };
         try {
+            const readPresence = async () => {
+                const response = await app.inject({ method: 'GET', url: ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1 });
+                expect(response.statusCode).toBe(200);
+                return response.json();
+            };
+            if (kind === 'workflow') expect(await readPresence()).toMatchObject({ workflowReceivers: false });
             for (const session of receivers) {
                 const path = resolveSessionFollowActionRequest('follow.set', {
                     receiver: { kind: 'session', sessionId: session.id }, source, policy: { preset: 'important' },
                 }).path;
                 expect((await app.inject({ method: 'PUT', url: path, payload: { policy: { preset: 'important' } } })).statusCode).toBe(200);
+            }
+            if (kind === 'workflow') {
+                expect(await readPresence()).toMatchObject({ workflowReceivers: true });
+                expect(await db.accountChange.findFirst({ where: { accountId: owner.id,
+                    kind: 'account', entityId: ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } })).not.toBeNull();
             }
             expect(await mute('set')).toMatchObject({ ok: true });
             version = 1;
@@ -375,8 +446,12 @@ describe('Session Follow source routes', () => {
                 deliveryResolution: { v: 1, kind: 'provider_accepted', content: { t: 'plain', v: { v: 1,
                     acceptedAtMs: 1, delivery: { kind: 'newTurn', turnId: 'native-accepted-turn' } } } } } });
             await db.sessionPendingMessage.delete({ where: { id: pending.id } });
+            expect(await changeDeliveryMute({ accountId: owner.id, receiver, scope: { kind: 'source', source },
+                operation: 'set', authentication: principal.authentication })).toMatchObject({ ok: true });
             expect(await acknowledge()).toMatchObject({ ok: true });
             expect(await acknowledge()).toMatchObject({ ok: true });
+            expect(await changeDeliveryMute({ accountId: owner.id, receiver, scope: { kind: 'source', source },
+                operation: 'remove', authentication: principal.authentication })).toMatchObject({ ok: true });
             if (kind === 'execution_run') expect((await app.inject({ method: 'GET', url: path })).json()).toMatchObject({
                 source: { sourceAvailability: 'available', hasPendingUpdates: false } });
             expect((await read()).json()).toMatchObject({ ok: true, routes: [] });
@@ -590,7 +665,7 @@ describe('Session Follow source routes', () => {
         const custodian = await createAccount();
         const parent = await createSession(owner.id, { publisherGeneration: 1n });
         const machine = await createPublishedMachine(custodian.id);
-        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: owner.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
         expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: owner.id, machineId: machine.id })))
             .toMatchObject({ kind: 'admitted', custodianAccountId: custodian.id });
@@ -662,7 +737,7 @@ describe('Session Follow source routes', () => {
             const foreignPath = resolveSessionFollowActionRequest('follow.set', {
                 receiver: { kind: 'account' }, source, policy }).path;
             expect((await otherApp.inject({ method: 'PUT', url: foreignPath, payload: { policy } })).statusCode).toBe(404);
-            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
                 principal: { kind: 'account', accountId: foreign.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
             expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: foreign.id, machineId: machine.id })))
                 .toMatchObject({ kind: 'admitted', role: 'use' });
@@ -670,11 +745,11 @@ describe('Session Follow source routes', () => {
             expect((await otherApp.inject({ method: 'PUT', url: foreignPath, payload: { policy } })).statusCode).toBe(404);
             expect(reads).toBe(destination ? 3 : 2);
             if (destination) {
-                await db.sessionShare.create({ data: { sessionId: destination.id, sharedByUserId: owner.id,
-                    sharedWithUserId: foreign.id, accessLevel: 'view' } });
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: destination.id, createdByAccountId: owner.id,
+                    accountId: foreign.id, accessLevel: 'view' } });
                 const shared = await app.inject({ method: 'PUT', url: path, payload: { policy } });
                 expect(shared.statusCode, shared.body).toBe(403);
-                await db.sessionShare.deleteMany({ where: { sessionId: destination.id } });
+                await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: destination.id } });
             }
             const readsBeforeRevoke = reads;
             await db.machine.update({ where: { id: machine.id }, data: { revokedAt: new Date() } });
@@ -845,8 +920,8 @@ describe('Session Follow source routes', () => {
                 url: `/v2/sessions/${destination.id}/follows/sessions/${source.id}`, payload: { policy: { preset: 'quiet' } } })).statusCode).toBe(200);
             expect(await setSessionManager({ accountId: owner.id, sessionId: source.id, managerSessionId: visible.id,
                 expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
-            for (const session of [source, visible]) await db.sessionShare.create({ data: { sessionId: session.id,
-                sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: 'view' } });
+            for (const session of [source, visible]) await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+                createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' } });
             for (const account of [owner, viewer]) expect(await setAccountSessionFollow({ accountId: account.id,
                 sessionId: source.id, preferences: { policy: { preset: 'quiet' } }, authentication })).toMatchObject({ ok: true });
             const input = { direction: 'followers' as const, source: { kind: 'session' as const, sessionId: source.id } };
@@ -891,12 +966,12 @@ describe('Session Follow source routes', () => {
             await db.account.update({ where: { id: viewer.id }, data: { status: 'suspended' } });
             expect((await app.inject({ method: request.method, url: request.path })).json().peopleCount).toBe(1);
             await db.account.update({ where: { id: viewer.id }, data: { status: 'active' } });
-            await db.sessionShare.deleteMany({ where: { sessionId: visible.id, sharedWithUserId: viewer.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: visible.id, accountId: viewer.id } });
             expect(parseSessionFollowActionResponse('follow.list', input,
                 (await viewerApp.inject({ method: request.method, url: request.path })).json()).sources).toEqual([]);
             expect((await viewerApp.inject({ method: nextRequest.method, url: nextRequest.path })).json())
                 .toMatchObject({ sources: [], coverage: 'complete' });
-            await db.sessionShare.deleteMany({ where: { sessionId: source.id, sharedWithUserId: viewer.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: source.id, accountId: viewer.id } });
             expect((await viewerApp.inject({ method: request.method, url: request.path })).json()).toEqual({ error: 'session_not_found' });
             const ownerBody = (await app.inject({ method: request.method, url: request.path })).json();
             expect(ownerBody.peopleCount).toBe(1);
@@ -910,8 +985,8 @@ describe('Session Follow source routes', () => {
         const owner = await createAccount();
         const viewer = await createAccount();
         const source = await createSession(owner.id, { latestTurnId: 'once-turn', latestTurnStatus: 'in_progress' });
-        await db.sessionShare.create({ data: { sessionId: source.id, sharedByUserId: owner.id,
-            sharedWithUserId: viewer.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id,
+            accountId: viewer.id, accessLevel: 'view' } });
         const authentication = createPresentUserSessionAccessAuthentication({ env: {} });
         const personal = { accountId: viewer.id, sessionId: source.id, authentication };
         expect(await setAccountSessionFollow({ ...personal,
@@ -963,10 +1038,10 @@ describe('Session Follow source routes', () => {
                 payload: { policy: { preset: 'everything' } } })).statusCode).toBe(200);
             expect(await setSessionManager({ accountId: owner.id, sessionId: source.id,
                 managerSessionId: destination.id, expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
-            await db.sessionShare.create({ data: { sessionId: source.id, sharedByUserId: owner.id,
-                sharedWithUserId: other.id, accessLevel: 'view' } });
-            await db.sessionShare.create({ data: { sessionId: foreignDestination.id, sharedByUserId: other.id,
-                sharedWithUserId: owner.id, accessLevel: 'edit' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id,
+                accountId: other.id, accessLevel: 'view' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreignDestination.id, createdByAccountId: other.id,
+                accountId: owner.id, accessLevel: 'edit' } });
             expect((await foreignApp.inject({ method: 'PUT', url: `/v2/sessions/${foreignDestination.id}/follows/sessions/${source.id}`,
                 payload: { policy: { preset: 'important' } } })).statusCode).toBe(200);
             expect(await setAccountSessionFollow({ accountId: other.id, sessionId: source.id,
@@ -1036,11 +1111,11 @@ describe('Session Follow source routes', () => {
             expect((await app.inject({ method: 'POST', url, payload })).json()).toEqual({ ok: false, v: 1, error: 'forbidden' });
             await db.session.update({ where: { id: source.id }, data: { active: true } });
             await db.machine.update({ where: { id: machine.id }, data: { revokedAt: null } });
-            await db.sessionShare.deleteMany({ where: { sessionId: source.id, sharedWithUserId: other.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: source.id, accountId: other.id } });
             expect((await foreignApp.inject({ method: 'POST', url, payload: receiverPayload })).json())
                 .toEqual({ ok: false, v: 1, error: 'forbidden' });
-            await db.sessionShare.create({ data: { sessionId: source.id, sharedByUserId: owner.id,
-                sharedWithUserId: other.id, accessLevel: 'view' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id, createdByAccountId: owner.id,
+                accountId: other.id, accessLevel: 'view' } });
             const requests = { v: 1, sourcePublisher: publisher,
                 sourceRequests: { agentStateVersion: 2, requests: [{ requestId: 'question', createdAt: fence.getTime() }] } };
             const requestRoutes = (await app.inject({ method: 'POST', url, payload: requests })).json();
@@ -1070,7 +1145,7 @@ describe('Session Follow source routes', () => {
                 .toEqual({ ok: false, v: 1, error: 'invalid_request' });
             expect((await app.inject({ method: 'POST', url, payload, headers: { 'x-test-auth-token-kind': 'api_token' } })).statusCode).toBe(403);
             // A retained relation never replaces current caller or pairwise disclosure authority.
-            await db.sessionShare.deleteMany({ where: { sessionId: foreignDestination.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: foreignDestination.id } });
             const revoked = (await app.inject({ method: 'POST', url, payload })).json();
             expect(revoked.routes).toHaveLength(2);
             expect(revoked.routes.every((route: { destinationSessionId: string }) => route.destinationSessionId === destination.id)).toBe(true);
@@ -1079,6 +1154,96 @@ describe('Session Follow source routes', () => {
             await db.session.update({ where: { id: source.id }, data: { archivedAt: new Date() } });
             expect((await app.inject({ method: 'POST', url, payload })).json()).toEqual({ ok: false, v: 1, error: 'forbidden' });
         } finally { await app.close(); await foreignApp.close(); }
+    });
+
+    it('limits foreign Session and Account occurrence reads to published source facts', async () => {
+        const owner = await createAccount();
+        const receiver = await createAccount();
+        const source = await createSession(owner.id, { seq: 2, agentStateVersion: 4, metadata: '{"v":1}',
+            metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}' });
+        const destination = await createSession(receiver.id);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+            createdByAccountId: owner.id, accountId: receiver.id, accessLevel: 'view' } });
+        const publishedAt = new Date(1_800_000_000_000);
+        const privateAt = new Date(publishedAt.getTime() + 100);
+        for (const [seq, createdAt] of [[1, publishedAt], [2, privateAt]] as const) {
+            await db.sessionMessage.create({ data: { sessionId: source.id, seq, localId: `original-${seq}`, createdAt,
+                messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Original' } } } } });
+            await db.sessionTurn.create({ data: { sessionId: source.id, turnId: `turn-${seq}`, status: 'failed',
+                startedAt: BigInt(createdAt.getTime()), updatedAt: BigInt(createdAt.getTime()),
+                transcriptAnchorsJson: JSON.stringify({ startSeqInclusive: seq, endSeqInclusive: seq }) } });
+        }
+        await db.session.update({ where: { id: source.id }, data: {
+            currentStorageState: 'snapshot_complete', materializationPublicationId: randomUUID(),
+            materializedThroughSourceAt: BigInt(publishedAt.getTime()), publishedThroughServerSeq: 1,
+        } });
+        const app = await buildApp(receiver.id);
+        const url = `/v2/sessions/${source.id}/follows/occurrence-routes`;
+        const post = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url, payload: { v: 1, ...payload } });
+        const publishedMessage = { sourceMessage: { localId: 'original-1', seq: 1 } };
+        const publishedTurn = { sourceTurn: { id: 'turn-1', status: 'failed' } };
+        const hidden = [
+            { sourceMessage: { localId: 'original-2', seq: 2 } },
+            { sourceTurn: { id: 'turn-2', status: 'failed' } },
+            { sourceRequests: { agentStateVersion: 4, requests: [{ requestId: 'private-question', createdAt: privateAt.getTime() }] } },
+        ];
+        try {
+            for (const occurrence of [publishedMessage, publishedTurn]) {
+                const result = await post({ destinationSessionId: destination.id, ...occurrence });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ ok: true, originalCreatedAt: publishedAt.getTime() });
+            }
+            for (const occurrence of hidden) {
+                const result = await post({ destinationSessionId: destination.id, ...occurrence });
+                expect.soft(result.statusCode, result.body).toBe(403);
+                expect.soft(result.json()).toEqual({ ok: false, v: 1, error: 'forbidden' });
+            }
+            const batch = await post({ receiver: { kind: 'account' }, production: 'source',
+                originals: [publishedMessage, publishedTurn, ...hidden] });
+            expect(batch.statusCode, batch.body).toBe(200);
+            expect.soft(batch.json().originals).toEqual([{ originalCreatedAt: publishedAt.getTime() },
+                { originalCreatedAt: publishedAt.getTime() }]);
+            const privateSource = await createSession(owner.id);
+            const observation = { v: 1, receiver: { kind: 'account' }, production: 'source',
+                originals: [publishedMessage, publishedTurn, ...hidden] };
+            const grouped = await app.inject({ method: 'POST', url: SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.accountOccurrenceRoutes,
+                payload: { sources: [{ sourceSessionId: source.id, observation }, { sourceSessionId: privateSource.id, observation }] } });
+            expect(grouped.statusCode, grouped.body).toBe(200);
+            expect(grouped.json()).toEqual({ results: [
+                { sourceSessionId: source.id, observation: batch.json() },
+                { sourceSessionId: privateSource.id, observation: { ok: false, v: 1, error: 'forbidden' } },
+            ] });
+            for (const occurrence of hidden) {
+                const result = await post({ receiver: { kind: 'account' }, production: 'source', originals: [occurrence] });
+                expect.soft(result.statusCode, result.body).toBe(403);
+            }
+        } finally { await app.close(); }
+    });
+
+    it('admits Follow source metadata through the recipient projection', async () => {
+        const owner = await createAccount();
+        const receiver = await createAccount();
+        const source = await createSession(owner.id, { metadata: '{"path":"/private/workspace"}',
+            agentState: '{"private":true}', agentStateVersion: 2 });
+        const destination = await createSession(receiver.id);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
+            createdByAccountId: owner.id, accountId: receiver.id, accessLevel: 'view' } });
+        const app = await buildApp(receiver.id);
+        const url = `/v2/sessions/${destination.id}/follows/sessions/${source.id}`;
+        const project = () => app.inject({ method: 'POST', url: `/v2/sessions/${destination.id}/follows/source-projection`,
+            payload: { v: 1, sourceSessionId: source.id, relation: 'follower', afterTranscriptSeq: 0, observedTranscriptSeq: 0, limit: 1 } });
+        try {
+            expect((await app.inject({ method: 'PUT', url, payload: { policy: { preset: 'everything' } } })).statusCode).toBe(200);
+            const legacy = await project();
+            expect.soft(legacy.statusCode, legacy.body).toBe(404);
+            expect.soft(legacy.json()).toEqual({ error: 'session_follow_source_unavailable' });
+            await db.session.update({ where: { id: source.id }, data: { metadata: '{"v":1}', metadataLayoutVersion: 1,
+                ownerMetadata: '{"t":"plain","v":{"v":1,"workspace":{"path":"/private/workspace"}}}' } });
+            const shared = await project();
+            expect(shared.statusCode, shared.body).toBe(200);
+            expect(shared.json().source).toMatchObject({ metadata: '{"v":1}', metadataLayoutVersion: 1, agentState: null });
+            expect(shared.body).not.toContain('/private/workspace');
+        } finally { await app.close(); }
     });
 
     it('observes pending follower and manager relations without a publisher only at the exact committed own machine', async () => {
@@ -1103,7 +1268,21 @@ describe('Session Follow source routes', () => {
                 sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: worker.id }),
                 policyJson: JSON.stringify({ preset: 'important' }),
                 relation: 'manager', managerSourceSessionId: worker.id } });
+            const pendingReceiversUrl = '/v2/follows/pending-receivers';
+            const receiverScope = { v: 1, machineId: machine.id, installationId: machine.installationId };
+            // The seeded follower is current; seed the manager as current too.
+            await db.sessionFollowEdge.updateMany({ where: { destinationSessionId: destination.id, relation: 'manager' },
+                data: { deliveredTranscriptSeq: 1 } });
+            expect((await app.inject({ method: 'POST', url: pendingReceiversUrl, payload: receiverScope })).json())
+                .toEqual({ ok: true, v: 1, sessionIds: [] });
             await db.session.updateMany({ where: { id: { in: [source.id, worker.id] } }, data: { seq: 2 } });
+            expect((await app.inject({ method: 'POST', url: pendingReceiversUrl, payload: receiverScope })).json())
+                .toEqual({ ok: true, v: 1, sessionIds: [destination.id] });
+            expect((await app.inject({ method: 'POST', url: pendingReceiversUrl,
+                payload: { ...receiverScope, installationId: randomUUID() } })).json())
+                .toEqual({ ok: true, v: 1, sessionIds: [] });
+            expect((await app.inject({ method: 'POST', url: pendingReceiversUrl, payload: receiverScope,
+                headers: { 'x-test-auth-token-kind': 'api_token' } })).statusCode).toBe(403);
             const url = `/v2/sessions/${destination.id}/follows/inactive-observations`;
             const payload = { v: 1, machineId: machine.id, installationId: machine.installationId };
             const beforeRead = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
@@ -1116,7 +1295,7 @@ describe('Session Follow source routes', () => {
                 JSON.stringify(observation.policy) === JSON.stringify({ preset: 'important' }))).toBe(true);
             expect(SessionFollowObserveInactiveResponseV1Schema.safeParse(result.json()).success).toBe(true);
             expect((await db.sessionFollowEdge.findFirstOrThrow({ where: { sourceSessionId: source.id, relation: 'follower' } })).deliveredTranscriptSeq).toBe(1);
-            expect((await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: worker.id } })).deliveredTranscriptSeq).toBe(0);
+            expect((await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: worker.id } })).deliveredTranscriptSeq).toBe(1);
             expect(await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).toEqual(beforeRead);
             // Host loss can leave this projection true across a daemon restart;
             // the daemon's canonical process census decides whether to spawn.
@@ -1135,15 +1314,19 @@ describe('Session Follow source routes', () => {
             // A destination audience change is re-admitted on each read; the
             // retained edge does not authorize disclosing a private source.
             const viewer = await createAccount();
-            await db.sessionShare.create({ data: { sessionId: destination.id, sharedByUserId: owner.id,
-                sharedWithUserId: viewer.id, accessLevel: 'admin' } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: destination.id, createdByAccountId: owner.id,
+                accountId: viewer.id, accessLevel: 'admin' } });
             const deniedSources = await app.inject({ method: 'POST', url, payload });
             expect(deniedSources.json()).toMatchObject({ ok: true, currentSourceSessionIds: [], observations: [] });
+            expect((await app.inject({ method: 'POST', url: '/v2/follows/pending-receivers', payload })).json())
+                .toEqual({ ok: true, v: 1, sessionIds: [] });
             const sharedAdminApp = await buildApp(viewer.id);
             try {
                 expect((await sharedAdminApp.inject({ method: 'POST', url, payload })).json()).toEqual({ ok: false, v: 1, error: 'forbidden' });
+                expect((await sharedAdminApp.inject({ method: 'POST', url: '/v2/follows/pending-receivers', payload })).json())
+                    .toEqual({ ok: true, v: 1, sessionIds: [] });
             } finally { await sharedAdminApp.close(); }
-            await db.sessionShare.deleteMany({ where: { sessionId: destination.id } });
+            await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: destination.id } });
             // Retained placement cannot borrow an uncommitted key tuple, nor
             // follow the same Machine id onto its replacement installation.
             await db.session.update({ where: { id: destination.id }, data: { runtimeMachineTarget: null } });
@@ -1154,6 +1337,8 @@ describe('Session Follow source routes', () => {
             await db.machine.update({ where: { id: machine.id }, data: { installationId: target.installationId } });
             await db.session.update({ where: { id: destination.id }, data: { archivedAt: new Date() } });
             expect((await app.inject({ method: 'POST', url, payload })).json()).toEqual({ ok: false, v: 1, error: 'forbidden' });
+            expect((await app.inject({ method: 'POST', url: '/v2/follows/pending-receivers', payload })).json())
+                .toEqual({ ok: true, v: 1, sessionIds: [] });
         } finally { await app.close(); }
     });
 
@@ -1242,19 +1427,19 @@ describe('Session Follow source routes', () => {
         const stranger = await createAccount();
         const source = await createSession(owner.id);
         const destination = await createSession(owner.id);
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 session: { connect: { id: destination.id } },
-                sharedByUser: { connect: { id: owner.id } },
-                sharedWithUser: { connect: { id: viewer.id } },
+                createdBy: { connect: { id: owner.id } },
+                account: { connect: { id: viewer.id } },
                 accessLevel: 'view',
             },
         });
-        await db.sessionShare.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'account',
                 session: { connect: { id: source.id } },
-                sharedByUser: { connect: { id: owner.id } },
-                sharedWithUser: { connect: { id: viewer.id } },
+                createdBy: { connect: { id: owner.id } },
+                account: { connect: { id: viewer.id } },
                 accessLevel: 'view',
             },
         });

@@ -1,5 +1,31 @@
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
+import type { UsageWidgetSelectionReadResult } from '@/components/settings/usage/usageWidgetSelectionRead';
+
+export type SessionModelRoutingHintSelection = ConnectedServicePoolSelectionGetResponseV1 | 'loading' | 'failed';
+
+export function observeSessionModelRoutingHintSelections(
+  reads: Iterable<readonly [string, Promise<UsageWidgetSelectionReadResult>]>,
+  isCurrent: () => boolean,
+  publish: (selections: ReadonlyMap<string, SessionModelRoutingHintSelection>) => void,
+): void {
+  const selections = new Map<string, SessionModelRoutingHintSelection>();
+  let publishQueued = false;
+  for (const [key, read] of reads) {
+    void read.then((result) => {
+      if (!isCurrent()) return;
+      selections.set(key, result.ok ? result.result : 'failed');
+      if (publishQueued) return;
+      publishQueued = true;
+      // Coalesce answers already settling together. A slower pool does not hold up the ready ones.
+      queueMicrotask(() => {
+        publishQueued = false;
+        if (isCurrent()) publish(new Map(selections));
+      });
+    });
+  }
+}
+
 type ServiceRef = Readonly<{ pluginId: string; localId: string }>;
 
 /** The selected Agent's default sign-in targets, as the one purpose-default owner resolves them. */
@@ -18,7 +44,7 @@ export type SessionModelRoutingHintCandidate = Readonly<{
 export type SessionModelRoutingHintPool = Readonly<{
   key: string;
   group: Extract<SessionModelRoutingHintTarget, { kind: 'group' }>;
-  state: 'loading' | 'unavailable' | 'ready';
+  state: 'loading' | 'failed' | 'ready';
   /** The account the daemon selector uses now; `sticky` when it stays on it past a preferred one. */
   selected:
     | (SessionModelRoutingHintCandidate & Readonly<{ sticky: boolean }>)
@@ -42,6 +68,16 @@ export function sessionModelRoutingHintPoolKey(
   return `${target.service.pluginId}/${target.service.localId}:${target.groupId}`;
 }
 
+export function collectSessionModelRoutingHintPools(targets: readonly SessionModelRoutingHintTarget[]) {
+  const pools = new Map<string, Extract<SessionModelRoutingHintTarget, { kind: 'group' }>>();
+  for (const target of targets) {
+    if (target.kind !== 'group') continue;
+    const key = sessionModelRoutingHintPoolKey(target);
+    if (!pools.has(key)) pools.set(key, target);
+  }
+  return pools;
+}
+
 /**
  * The picker's routing hint: for the selected Agent's own pools only, which account the selector uses
  * and the order it would move through. It never compares another Agent's headroom, never ranks across
@@ -51,18 +87,12 @@ export function buildSessionModelRoutingHint(
   input: Readonly<{
     enabled: boolean;
     targets: readonly SessionModelRoutingHintTarget[];
-    selections: ReadonlyMap<
-      string,
-      ConnectedServicePoolSelectionGetResponseV1 | 'loading' | 'failed'
-    >;
+    selections: ReadonlyMap<string, SessionModelRoutingHintSelection>;
   }>,
 ): SessionModelRoutingHint | null {
   if (!input.enabled) return null;
   const pools: SessionModelRoutingHintPool[] = [];
-  for (const target of input.targets) {
-    if (target.kind !== 'group') continue;
-    const key = sessionModelRoutingHintPoolKey(target);
-    if (pools.some((pool) => pool.key === key)) continue;
+  for (const [key, target] of collectSessionModelRoutingHintPools(input.targets)) {
     const response = input.selections.get(key) ?? 'loading';
     if (
       response === 'loading' ||
@@ -72,7 +102,7 @@ export function buildSessionModelRoutingHint(
       pools.push({
         key,
         group: target,
-        state: response === 'loading' ? 'loading' : 'unavailable',
+        state: response === 'loading' ? 'loading' : 'failed',
         selected: null,
         next: [],
         excluded: [],

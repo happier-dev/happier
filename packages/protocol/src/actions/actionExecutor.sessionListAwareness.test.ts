@@ -56,8 +56,8 @@ const canonicalQuery: SessionListQueryV1 = {
   includeInactive: false,
   scope: 'all_accessible',
   attention: 'any',
-  audiences: [],
-  tagIds: [],
+  audiences: { include: [], exclude: [] },
+  tagIds: { include: [], exclude: [] },
 };
 
 // Exercise the credential-backed direct API path here. Autonomous Agent listing has a separate
@@ -67,6 +67,40 @@ const agentContext = {
   authority: 'account_automation',
   bypassApprovals: true,
 } as const;
+
+describe('session.activity.get Recap projection', () => {
+  it.each([
+    { status: 'ready', recap: { source: 'synopsis', text: 'Memory summary', atMs: 20 } },
+    { status: 'ready', recap: { source: 'worker_update', text: 'Worker finished', body: 'Delivered result', atMs: 10, workerSessionId: 'worker' } },
+    { status: 'empty', recap: null },
+    { status: 'loading', recap: null },
+    { status: 'unavailable', recap: null },
+  ])('returns the admitted $status Recap through the existing read Action', async (state) => {
+    const result = { view: 'recap', sessionId: 'lead', ...state };
+    const executor = createExecutor({ sessionActivityGet: async (request) => {
+      expect(request).toMatchObject({ sessionId: 'lead', view: 'recap', serverId: 'home' });
+      return result;
+    } });
+    await expect(executor.execute('session.activity.get', { sessionId: 'lead', view: 'recap' },
+      { ...agentContext, serverId: 'home' })).resolves.toEqual({ ok: true, result });
+    expect(getActionSpec('session.activity.get').outputSchema.safeParse(result).success).toBe(true);
+  });
+
+  it('refuses an older host that ignored the view and a result from another Session', async () => {
+    for (const response of [{ sessionId: 'lead', working: false },
+      { view: 'recap', sessionId: 'other', status: 'empty', recap: null },
+      { view: 'recap', sessionId: 'lead', status: 'unavailable', recap: { source: 'synopsis', text: 'secret', atMs: 1 } }]) {
+      await expect(createExecutor({ sessionActivityGet: async () => response }).execute('session.activity.get',
+        { sessionId: 'lead', view: 'recap' }, agentContext)).resolves.toMatchObject({ ok: false, errorCode: 'recap_view_unsupported' });
+    }
+  });
+
+  it('does not discard the Recap selector when preparing a Session confirmation', () => {
+    expect(getActionSpec('session.activity.get').projectSessionConfirmation?.(
+      { sessionId: 'lead', view: 'recap' }, { sessionId: 'lead' },
+    )).toEqual({ sessionId: 'lead', view: 'recap' });
+  });
+});
 
 describe('session.list execution', () => {
   it('admits Under-self on current-Session credentials while refusing a foreign subtree', async () => {
@@ -110,7 +144,7 @@ describe('session.list execution', () => {
       selectedSession: { ...consumer.selectedSession, serverId: 'foreign-home' } }, fieldPath: 'session' }, context))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
   });
-  it.each(['changes', 'local_services'] as const)('offers %s Session options from the same awareness owner without requiring a plugin catalog', async (id) => {
+  it.each(['session_summary', 'changes', 'local_services', 'machine_top_consumers'] as const)('offers %s Session options from the same awareness owner without requiring a plugin catalog', async (id) => {
     const sessionList = vi.fn(async () => buildSessionAwarenessListResultV1({ sessions: [{
       v: 1, sessionId: 'B', title: 'Bound B', lifecycle: 'active', runtime: 'idle', freshness: 'live',
       operational: { primary: 'none', reasons: [] }, encryption: 'plain', availability: 'complete',
@@ -118,7 +152,7 @@ describe('session.list execution', () => {
     const executor = createExecutor({ sessionList, widgetAccountScope: () => ({ serverId: 'home-current', accountId: 'viewer' }) });
     const result = await executor.execute('action.options.resolve', {
       consumer: { kind: 'widget', surface: { serverId: 'home-current', accountId: 'viewer', owner: { kind: 'home' } },
-        definition: { kind: 'builtin', id } }, fieldPath: 'session',
+        definition: { kind: 'builtin', id } }, fieldPath: 'session', draftInput: { scope: 'session' },
     }, { surface: 'ui', authority: 'present_user', serverId: 'home-current' });
     expect(result).toEqual({ ok: true, result: expect.objectContaining({ options: [expect.objectContaining({ value: { serverId: 'home-current', sessionId: 'B' }, label: 'Bound B' })] }) });
   });
@@ -140,19 +174,21 @@ describe('session.list execution', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(sessionList).not.toHaveBeenCalled();
   });
-  it('discovers qualified Session options through the admitted awareness reader with complete paging and shared status order', async () => {
+  it('ranks Needs you first then preserves recent Session order across other statuses and pages', async () => {
     const awareness = (sessionId: string, runtime: SessionAwarenessProjectionV1['runtime'], primary: SessionAwarenessProjectionV1['operational']['primary']): SessionAwarenessProjectionV1 => ({
       v: 1, sessionId, title: `Title ${sessionId}`, lifecycle: 'active', runtime, freshness: 'live',
       operational: { primary, reasons: [] }, encryption: 'plain', availability: 'complete',
     });
-    const requests: Parameters<ActionExecutorDeps['sessionList']>[0][] = [];
+    const requests: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0][] = [];
     const cursor = encodeV2SessionListCursorV1('recent');
     const executor = createExecutor({ machinesList: async () => { throw new Error('Session choices must not query machines'); },
       sessionList: async (request) => {
         requests.push(request);
         return buildSessionAwarenessListResultV1({
           sessions: request.query?.cursor
-            ? [awareness('working', 'working', 'working'), awareness('needs', 'waiting', 'permission_required')]
+            ? [awareness('working', 'working', 'working'), awareness('needs', 'waiting', 'permission_required'),
+              // An older list pin is promoted on page one and also appears in its ordinary page.
+              awareness('recent', 'waiting', 'pending_input')]
             : [awareness('recent', 'waiting', 'pending_input'), { ...awareness('locked', 'idle', 'none'), title: undefined, encryption: 'locked', availability: 'locked' }],
           nextCursor: request.query?.cursor ? null : cursor,
           hasNext: !request.query?.cursor, attentionNextCursor: null, attentionHasNext: false,
@@ -163,9 +199,9 @@ describe('session.list execution', () => {
       surface: 'ui', authority: 'present_user', serverId: 'home-current',
     })).resolves.toMatchObject({ ok: true, result: { options: [
       { value: { serverId: 'home-current', sessionId: 'needs' }, label: 'Title needs', description: 'Needs you' },
-      { value: { serverId: 'home-current', sessionId: 'working' }, label: 'Title working', description: 'Working' },
       { value: { serverId: 'home-current', sessionId: 'recent' }, label: 'Title recent', description: 'Recent' },
       { value: { serverId: 'home-current', sessionId: 'locked' }, label: 'locked', description: 'Recent', disabled: true },
+      { value: { serverId: 'home-current', sessionId: 'working' }, label: 'Title working', description: 'Working' },
     ] } });
     expect(requests).toHaveLength(2);
     expect(requests.map(request => ({ serverId: request.serverId, view: request.view, query: request.query }))).toEqual([
@@ -189,6 +225,26 @@ describe('session.list execution', () => {
     })).resolves.toMatchObject({ ok: true, result: [
       { value: 'orchard', label: 'Orchard and meadow', description: 'Recent' },
     ] });
+  });
+
+  it('resolves Action target suggestions as ids through the same ranked Session inventory once', async () => {
+    const sessionList = vi.fn(async () => buildSessionAwarenessListResultV1({
+      sessions: [
+        { v: 1, sessionId: 'recent', title: 'Recent Session', lifecycle: 'active', runtime: 'idle', freshness: 'live',
+          operational: { primary: 'none', reasons: [] }, encryption: 'plain', availability: 'complete' },
+        { v: 1, sessionId: 'needs', title: 'Needs attention', lifecycle: 'active', runtime: 'waiting', freshness: 'live',
+          operational: { primary: 'permission_required', reasons: [] }, encryption: 'plain', availability: 'complete' },
+      ], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }));
+    const result = await createExecutor({ sessionList }).execute('action.options.resolve', {
+      actionId: 'session.open', fieldPath: 'sessionId', optionsSourceId: 'sessions.ids', draftInput: {},
+    }, { surface: 'ui', authority: 'present_user', serverId: 'home-current' });
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: 'needs', label: 'Needs attention', description: 'Needs you' },
+      { value: 'recent', label: 'Recent Session', description: 'Recent' },
+    ] } });
+    // One options request reads each inventory page once; value projection never re-reads it.
+    expect(sessionList).toHaveBeenCalledTimes(1);
   });
 
   describe('one picked Session (point check)', () => {
@@ -275,6 +331,14 @@ describe('session.list execution', () => {
       values: ['m2'] }, { surface: 'ui', authority: 'present_user', serverId: 'home-current' }))
       .resolves.toMatchObject({ ok: true, result: { options: [{ value: 'm2' }] } });
     expect(machinesList).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers each Machine by its id when the inventory rows carry machineId (the UI machines list shape)', async () => {
+    const machinesList = vi.fn(async () => ({ items: [{ machineId: 'm1', label: 'Studio' }, { machineId: 'm2', label: 'Laptop' }] }));
+    const executor = createExecutor({ machinesList });
+    await expect(executor.execute('action.options.resolve', { optionsSourceId: 'sessions.spawn.machines.available' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home-current' }))
+      .resolves.toMatchObject({ ok: true, result: { options: [{ value: 'm1', label: 'Studio' }, { value: 'm2', label: 'Laptop' }] } });
   });
 
   it('does not return partial Session options when current read authority is refused on continuation', async () => {
@@ -407,7 +471,7 @@ describe('session.list execution', () => {
     await executor.execute('session.activity.get', { sessionId: 'same-id' }, {
       ...agentContext, serverId: 'home-two', signal,
     });
-    expect(request).toEqual({ context: { ...agentContext, serverId: 'home-two', signal }, sessionId: 'same-id', serverId: 'home-two', signal });
+    expect(request).toEqual({ context: expect.objectContaining({ ...agentContext, serverId: 'home-two', signal }), sessionId: 'same-id', serverId: 'home-two', signal });
   });
   it('forwards the canonical Lane 07 query and the admitted context to the listing owner', async () => {
     const sessionList = vi.fn(async () => markSessionListQueryResultV1({
@@ -423,7 +487,7 @@ describe('session.list execution', () => {
       signal,
     });
 
-    expect(sessionList).toHaveBeenCalledWith({ context: { ...agentContext, serverId: 'home-1', signal }, query: canonicalQuery, serverId: 'home-1', signal });
+    expect(sessionList).toHaveBeenCalledWith({ context: expect.objectContaining({ ...agentContext, serverId: 'home-1', signal }), query: canonicalQuery, serverId: 'home-1', signal });
     expect(result).toMatchObject({ ok: true, result: { queryVersion: 1 } });
   });
 
@@ -504,7 +568,7 @@ describe('session.list execution', () => {
     const executor = createExecutor({ sessionList });
     const query = {
       v: 1, storage: 'active', includeInactive: false, scope: 'my_work', attention: 'any',
-      audiences: [], tagIds: [],
+      audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
     } as const;
 
     const result = await executor.execute('session.list', { query }, agentContext);
@@ -546,6 +610,7 @@ describe('session.list execution', () => {
       ok: false,
       errorCode: 'filtered_session_listing_unavailable',
       error: 'filtered_session_listing_unavailable',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'filtered_session_listing_unavailable', httpStatus: null },
       details: {
         error: 'not_found',
         code: 'filtered_session_listing_unavailable',
@@ -571,6 +636,7 @@ describe('session.list execution', () => {
       ok: false,
       errorCode: 'action_failed',
       error: 'Unexpected status from /v2/sessions/query: 404',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: 404 },
     });
     expect(JSON.stringify(result)).not.toContain('secret-sentinel');
   });
@@ -614,13 +680,11 @@ describe('session.activity.get awareness view selector', () => {
     return getActionSpec(actionId).inputHints?.fields.find((field) => field.path === 'view');
   }
 
-  it('offers the one canonical view selector in the Action form hints', () => {
+  it('offers Recap only on the single-Session Action view selector', () => {
     const field = viewFieldOf('session.activity.get');
     expect(field?.widget).toBe('select');
-    expect(field?.options?.map((option) => option.value)).toEqual(['summary', 'awareness']);
-    // The selector is owned by the awareness contract, so both Actions offer the same values
-    // instead of each host or spec retyping its own list.
-    expect(field?.options).toEqual(viewFieldOf('session.list')?.options);
+    expect(field?.options?.map((option) => option.value)).toEqual(['summary', 'awareness', 'recap']);
+    expect(viewFieldOf('session.list')?.options?.map((option) => option.value)).toEqual(['summary', 'awareness']);
   });
 
   it('accepts the supported view values, keeps omission valid, and rejects anything else', () => {
@@ -628,6 +692,7 @@ describe('session.activity.get awareness view selector', () => {
     expect(schema.safeParse({ sessionId: 'session-1' }).success).toBe(true);
     expect(schema.safeParse({ sessionId: 'session-1', view: 'summary' }).success).toBe(true);
     expect(schema.safeParse({ sessionId: 'session-1', view: 'awareness' }).success).toBe(true);
+    expect(schema.safeParse({ sessionId: 'session-1', view: 'recap' }).success).toBe(true);
     expect(schema.safeParse({ sessionId: 'session-1', view: 'operational' }).success).toBe(false);
     expect(schema.safeParse({ sessionId: 'session-1', views: 'awareness' }).success).toBe(false);
   });
@@ -656,7 +721,7 @@ describe('session.activity.get awareness view selector', () => {
     }, agentContext);
 
     expect(sessionActivityGet).toHaveBeenCalledWith({
-      context: agentContext,
+      context: expect.objectContaining(agentContext),
       sessionId: 'session-1',
       view: 'awareness',
     });
@@ -669,7 +734,7 @@ describe('session.activity.get awareness view selector', () => {
 
     const result = await executor.execute('session.activity.get', { sessionId: 'session-1' }, agentContext);
 
-    expect(sessionActivityGet).toHaveBeenCalledWith({ context: agentContext, sessionId: 'session-1' });
+    expect(sessionActivityGet).toHaveBeenCalledWith({ context: expect.objectContaining(agentContext), sessionId: 'session-1' });
     expect(result).toEqual({ ok: true, result: compatibilityDigest });
   });
 

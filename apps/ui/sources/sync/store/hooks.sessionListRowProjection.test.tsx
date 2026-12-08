@@ -217,7 +217,7 @@ describe('useSessionListRenderableWithServerScope row projection', () => {
         } finally { await hook.unmount(); storage.setState(previous); }
     });
 
-    it('does not reacquire the profile resolver per row on unchanged multi-Home store notifications', async () => {
+    it('does not read rows or reacquire profiles on unrelated multi-Home store notifications', async () => {
         const previous = storage.getState();
         const previousProfiles = serverProfiles.listServerProfiles();
         const previousActive = serverProfiles.getActiveServerSnapshot().serverId;
@@ -239,13 +239,15 @@ describe('useSessionListRenderableWithServerScope row projection', () => {
             expect(hook.getCurrent().mounted).toMatchObject({ id: 'same-0', archiving: true });
             const resolve = vi.spyOn(serverProfiles, 'resolveServerProfileScopeIdForIdentifier');
             const capture = vi.spyOn(serverProfiles, 'captureServerProfileScopeResolver');
+            const readRow = vi.spyOn(rowLookup, 'readSessionListRowForServerId');
             try {
                 for (let index = 0; index < 3; index++) await act(async () => {
                     storage.setState(state => ({ isDataReady: !state.isDataReady }));
                 });
                 expect(resolve).not.toHaveBeenCalled();
                 expect(capture).not.toHaveBeenCalled();
-            } finally { resolve.mockRestore(); capture.mockRestore(); }
+                expect(readRow.mock.calls.length).toBe(0);
+            } finally { resolve.mockRestore(); capture.mockRestore(); readRow.mockRestore(); }
             // A real profile publication is seen by the next operation, not
             // hidden behind a resolver retained by a mounted selector.
             await act(async () => { await serverProfiles.setServerProfileIdentityForUrl('https://home-a.example.test', 'srv_home_a'); });
@@ -301,6 +303,59 @@ describe('useSessionListRenderableWithServerScope row projection', () => {
             await hook.unmount();
             storage.setState(previous);
         }
+    });
+
+    it('keeps allocating row selectors stable between real inputs, including pending archive progress', async () => {
+        const previous = storage.getState();
+        const address = { serverId: 'allocating-selector-home', sessionId: 'allocating-selector-row' };
+        const row = buildActiveRenderable({ id: address.sessionId });
+        storage.setState({ sessionArchiveOperations: {}, sessionListRowsByServerId: {
+            [address.serverId]: { [row.id]: row }, 'other-home': { [row.id]: row },
+        } });
+        let selections = 0;
+        let renders = 0;
+        const select = (rows: ReturnType<typeof storage.getState>['sessionListRowsByServerId']) => {
+            selections += 1;
+            return { homes: Object.entries(rows).map(([serverId, bucket]) => ({ serverId, rows: Object.values(bucket) })),
+                byId: new Map(Object.values(rows).flatMap(bucket => Object.values(bucket).map(value => [value.id, value] as const))) };
+        };
+        const alternate = (_rows: ReturnType<typeof storage.getState>['sessionListRowsByServerId']): ReturnType<typeof select> => ({ homes: [], byId: new Map() });
+        const hook = await renderHook((mode: 'rows' | 'empty' | 'alternate') => {
+            renders += 1;
+            return useSessionListRowsByServerId(mode === 'empty' ? [] : [address.serverId], mode === 'alternate' ? alternate : select);
+        }, { initialProps: 'rows' });
+        let operation: ReturnType<ReturnType<typeof storage.getState>['beginSessionArchive']> = null;
+        try {
+            const initial = hook.getCurrent();
+            expect(initial.byId.get(row.id)).toBe(row);
+            const initialSelections = selections;
+            await act(async () => { storage.setState(state => ({ isDataReady: !state.isDataReady })); });
+            await hook.rerender();
+            expect(hook.getCurrent()).toBe(initial);
+            expect(selections).toBe(initialSelections);
+            await act(async () => { operation = storage.getState().beginSessionArchive(address); });
+            const pending = hook.getCurrent();
+            expect(pending).not.toBe(initial);
+            expect(pending.byId.get(row.id)).toMatchObject({ archiving: true, keepVisibleWhenInactive: true });
+            const pendingSelections = selections;
+            const pendingRenders = renders;
+            await act(async () => {
+                const other = storage.getState().beginSessionArchive({ ...address, serverId: 'other-home' });
+                if (other) storage.getState().finishSessionArchive(other);
+            });
+            expect(hook.getCurrent()).toBe(pending);
+            expect(selections).toBe(pendingSelections);
+            expect(renders).toBe(pendingRenders);
+            await act(async () => { if (operation) storage.getState().finishSessionArchive(operation); });
+            expect(hook.getCurrent().byId.get(row.id)).toBe(row);
+            const changed = { ...row, metadata: { ...row.metadata!, summaryText: 'Changed' } };
+            await act(async () => { storage.setState({ sessionListRowsByServerId: { [address.serverId]: { [row.id]: changed } } }); });
+            expect(hook.getCurrent().byId.get(row.id)).toBe(changed);
+            expect((await hook.rerender('alternate')).byId.size).toBe(0);
+            expect((await hook.rerender('rows')).byId.get(row.id)).toBe(changed);
+            expect((await hook.rerender('empty')).homes).toEqual([]);
+            expect((await hook.rerender('rows')).byId.get(row.id)).toBe(changed);
+        } finally { await hook.unmount(); storage.setState(previous); }
     });
 
     it('projects shared archive progress locally without changing unrelated Home rows or attention flags', async () => {
@@ -394,6 +449,53 @@ describe('useSessionListRenderableWithServerScope row projection', () => {
 
             expect(hook.getCurrent()).toBe(firstProjection);
 
+            await hook.unmount();
+        } finally {
+            standardCleanup();
+            storage.setState(previousState);
+        }
+    });
+
+    it('keeps the projected renderable when a turn bumps only document versions alongside fresh progress (P03 Q16)', async () => {
+        // A running Session's agent-state/metadata documents re-version every turn phase while the row's
+        // projected content (versions zeroed) stays the same: the row must not redraw for them.
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-05-30T12:00:00.000Z'));
+        const previousState = storage.getState();
+        const sessionId = 'session-list-row-projection-version-bump';
+        const serverId = 'server-a';
+        const firstRenderable = buildActiveRenderable({ id: sessionId });
+        const publish = (renderable: SessionListRenderableSession) => storage.setState((state) => ({
+            ...state,
+            isDataReady: true,
+            sessionListRowsByServerId: {
+                ...state.sessionListRowsByServerId,
+                [serverId]: { ...(state.sessionListRowsByServerId[serverId] ?? {}), [sessionId]: renderable },
+            },
+            ordinarySessionListMembershipByServerId: { ...state.ordinarySessionListMembershipByServerId, [serverId]: [sessionId] },
+        }));
+        try {
+            publish(firstRenderable);
+            const hook = await renderHook(
+                () => useSessionListRenderableWithServerScope(serverId, sessionId),
+                { flushOptions: { cycles: 1, turns: 4 } },
+            );
+            const projections = new Set([hook.getCurrent()]);
+            let current = firstRenderable;
+            for (let step = 1; step <= 3; step += 1) {
+                current = {
+                    ...current,
+                    seq: current.seq + 1,
+                    updatedAt: current.updatedAt + 1_000,
+                    meaningfulActivityAt: (current.meaningfulActivityAt ?? current.updatedAt) + 1_000,
+                    agentStateVersion: current.agentStateVersion + 1,
+                    metadataVersion: current.metadataVersion + 1,
+                    metadata: { ...current.metadata! },
+                };
+                await act(async () => { publish(current); });
+                projections.add(hook.getCurrent());
+            }
+            expect(projections.size).toBe(1);
             await hook.unmount();
         } finally {
             standardCleanup();
@@ -714,6 +816,7 @@ describe('session list row subscription cost across three Homes', () => {
                 const sessionId = `row-subscription-session-${home}-${index}`;
                 rows[sessionId] = buildActiveRenderable({
                     id: sessionId,
+                    serverId,
                     seq: index,
                     latestTurnStatus: 'in_progress',
                     metadata: { path: '/repo', host: 'localhost', externalSessionV1: {

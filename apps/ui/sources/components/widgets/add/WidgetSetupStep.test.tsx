@@ -1,7 +1,11 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { AccountProfileSchema, PluginProjectionV2Schema, RPC_METHODS, createWorkBoardV1, type PublicActionInputById } from '@happier-dev/protocol';
+import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
+import { createWorkBoardV1} from '@happier-dev/protocol/boards/workBoardV1';
+import { type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { flushHookEffects, renderScreen as renderBaseScreen, standardCleanup } from '@/dev/testkit';
 import { HappierInputField, useHappierInputPickerPort } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
@@ -11,7 +15,8 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -19,6 +24,7 @@ import type { WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { createWorkBoardArtifactBoundary } from '@/dev/testkit/harness/workBoardArtifactBoundary';
 import { createWorkBoardAccountStore } from '@/components/boards/model/workBoardAccountStore';
 import { buildAccountWidgetAddSections } from './accountWidgetAddSections';
+import { resolveSemanticInputTypePickerReference } from '@/components/sessions/actions/inputTypePickerPort';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -29,7 +35,7 @@ vi.mock('socket.io-client', async importOriginal =>
 // Only network transports are replaced: Account admission, the catalog, executor,
 // draft binding and options demand all remain real.
 const discovery = vi.hoisted(() => ({ requests: [] as PublicActionInputById['action.options.resolve'][], wait: null as (() => Promise<void>) | null,
-    unrelatedMachine: false }));
+    unrelatedMachine: false, fail: false }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
     machineRpcWithServerScope: async (args: { method: string; machineId?: string; payload: unknown }) => {
         if (args.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
@@ -76,6 +82,7 @@ beforeEach(async () => {
             const input = (await import('@happier-dev/protocol/actions')).PUBLIC_ACTION_INPUT_SCHEMAS['action.options.resolve'].parse(payload);
             discovery.requests.push(input);
             await discovery.wait?.();
+            if (discovery.fail) throw new Error('options read failed');
             const selected = input.consumer?.kind === 'widget' ? input.consumer.selectedSession?.sessionId : undefined;
             return { actionId: 'widgets.item.add', fieldPath: input.fieldPath ?? null, optionsSourceId: null,
                 options: [{ value: 'choice', label: `${selected ?? 'ambient'}:${input.draftInput?.filter ?? 'none'}` }] };
@@ -128,7 +135,7 @@ beforeEach(async () => {
     releaseLoader = await installRealActionExecutorModuleLoader();
 });
 afterEach(async () => {
-    standardCleanup(); discovery.requests = []; discovery.wait = null; discovery.unrelatedMachine = false; pickerProjections.clear(); releaseLoader?.(); releaseLoader = undefined;
+    standardCleanup(); discovery.requests = []; discovery.wait = null; discovery.unrelatedMachine = false; discovery.fail = false; pickerProjections.clear(); releaseLoader?.(); releaseLoader = undefined;
     clearDaemonMergedProjectionCacheForTests(); await connection?.dispose(); connection = undefined;
 });
 function renderScreen(element: React.ReactElement, union = false) {
@@ -178,7 +185,7 @@ describe('WidgetSetupStep discovery', () => {
                     occurrenceId: 'current', source: { kind: 'local', locator: `/plugins/${pluginId}` }, executionOrigin: origin } },
                 familiesById: { inputTypes: { family: 'inputTypes', entriesById: { [`${pluginId}/choice`]: {
                     id: `${pluginId}/choice`, pluginId, pluginVersion: '1.0.0', occurrenceId: 'current', executionOrigin: origin,
-                    definition: { id: 'choice', title: 'Choice', semantic: 'choice', valueSchema: { type: 'string' }, picker: 'browse' },
+                    definition: { id: 'choice', title: 'Choice', semantic: pluginId, valueSchema: { type: 'string' }, picker: 'browse' },
                     pickerSurface: { contribution: inputType, occurrenceId: 'current', projectionGeneration: 1,
                         rendererChain: [renderer], selectedRenderer: { identity: renderer,
                             renderer: { kind: 'declarative', contributionId: 'browse' },
@@ -215,15 +222,19 @@ describe('WidgetSetupStep discovery', () => {
                             target: { ...entry.pickerSurface!.contributorTargetedContributions.target, occurrenceId: 'session-current' } } },
                 } } } } });
             pickerProjections.set('picker-bound', sessionWire);
-            await loadDaemonMergedProjectionCacheEntry({ machineId: 'picker-bound', serverId: scope.serverId, accountLifetime });
+            await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'picker-bound', serverId: scope.serverId, accountLifetime });
             fieldTargets = { [fields[0]!.path]: { machineId: 'picker-bound', serverId: scope.serverId, sessionId: 'B' } };
         }
-        await Promise.all(members.map(member => loadDaemonMergedProjectionCacheEntry({ machineId: member.machineId,
+        await Promise.all(members.map(member => loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: member.machineId,
             serverId: scope.serverId, accountLifetime })));
         const projection = unionPluginUiProjections(members, new Map(origins.map(origin => [origin.sourceRef.pluginId, origin]))).pluginUiProjection;
         function PickerProbe() {
             const port = useHappierInputPickerPort();
-            return <>{fields.map(field => <View key={field.path} testID={field.path} accessibilityLabel={port?.describe(field)?.label ?? 'missing'} />)}</>;
+            return <>{fields.map(field => {
+                const inputType = resolveSemanticInputTypePickerReference(port, field.inputType.pluginId, field);
+                return <View key={field.path} testID={field.path} accessibilityLabel={port?.describe(field)?.label ?? 'missing'}
+                    accessibilityValue={{ text: inputType ? `${inputType.pluginId}/${inputType.localId}` : 'missing' }} />;
+            })}</>;
         }
         const fieldsWithProducer = <InputTypePickerHostProvider enabled serverId={scope.serverId} accountLifetime={accountLifetime}
             pluginUiProjection={projection} pluginUiMachineId={null} machineId={null} fieldTargets={fieldTargets}><PickerProbe /></InputTypePickerHostProvider>;
@@ -232,13 +243,15 @@ describe('WidgetSetupStep discovery', () => {
                 {fieldsWithProducer}</InputTypePickerHostProvider>
             : fieldsWithProducer);
         await vi.waitFor(() => fields.forEach(field => expect(screen.findByTestId(field.path)?.props.accessibilityLabel).toBe('inputPicker.browse')));
+        fields.forEach(field => expect(screen.findByTestId(field.path)?.props.accessibilityValue.text)
+            .toBe(`${field.inputType.pluginId}/${field.inputType.localId}`));
     });
     it.each([false, true])('reads contributed choices from the widget producer instead of the first reachable machine (union: %s)', async union => {
         discovery.unrelatedMachine = true;
-        storage.setState({ machines: {
-            unrelated: createMachineFixture({ id: 'unrelated', createdAt: 2, active: true, activeAt: Date.now() }),
-            machine_1: createMachineFixture({ id: 'machine_1', active: true, activeAt: Date.now() }),
-        } });
+        await publishMachineInventoryForTest(scope, [
+            createHydratedPlainMachineFixture({ id: 'unrelated', accountId: scope.accountId, machine: { createdAt: 2, activeAt: Date.now() } }),
+            createHydratedPlainMachineFixture({ id: 'machine_1', accountId: scope.accountId, machine: { activeAt: Date.now() } }),
+        ]);
         const { resolveUiAccountActionFallbackMachineId } = await import('@/sync/ops/actions/accountActionDeps');
         expect(resolveUiAccountActionFallbackMachineId(scope)).toBe('unrelated');
         const setup = buildWidgetCandidateSetup({ candidate: { ...candidate, target: 'app', sessionInputPath: undefined,
@@ -319,10 +332,6 @@ describe('WidgetSetupStep discovery', () => {
             scope, audience: 'personal', context: {}, mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }),
             renderPreview: () => <SurfaceStateCard kind="error" replacesContent title="Read failed" /> });
         const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} presentation="pane" onDone={() => {}} testID="read-failed" />);
-        // Sized widget bodies mount after their real viewport has been measured.
-        await act(async () => { screen.findByTestId('read-failed.previewCard.viewport')!.props.onLayout({
-            nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 200 } },
-        }); });
         expect(screen.root.findAllByType(SurfaceStateCard).some(node => node.props.kind === 'error')).toBe(true);
         expect(screen.root.findByType(WidgetPreviewStage).props.live).not.toBe(true);
         expect(screen.findByTestId('read-failed.preview.live')).toBeNull();
@@ -342,12 +351,14 @@ describe('WidgetSetupStep discovery', () => {
         storage.setState({ endpointStatus: 'online', socketStatus: 'connected' });
         const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} serverId={scope.serverId}
             onDone={completed} testID="pending-home" />);
+        const submit = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'pending-home.submit')!;
         try {
-            await act(async () => { screen.findByTestId('pending-home.submit')!.props.onPress(); });
+            await act(async () => { submit().props.onPress(); });
+            expect(finish).toBeTypeOf('function');
             await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
             expect(screen.getTextContent()).not.toContain('settingsPlugins.targetSelection.unreachableThisHome');
-            expect(screen.findByTestId('pending-home.submit')!.props.disabled).toBe(true);
-            expect(screen.findAllByType(RoundButton).find(node => node.props.testID === 'pending-home.submit')!.props.loading).toBe(true);
+            expect(submit().props.disabled).toBe(true);
+            expect(submit().props.loading).toBe(true);
             expect(completed).not.toHaveBeenCalled();
             await act(async () => { finish({ ok: true }); });
             expect(completed).toHaveBeenCalledWith({ ok: true });
@@ -370,6 +381,26 @@ describe('WidgetSetupStep discovery', () => {
             expect(screen.findAllByType(WidgetSetupFieldRow).some(row => row.props.entry.field.path === 'session')).toBe(expected);
             expect(setup.initial.bindings.session).toEqual({ kind: 'value', value: ['retained-pin'] });
         });
+    it('says a failed choices read once for the whole form, and its one Retry reads every input again', async () => {
+        discovery.fail = true;
+        const first: WidgetCandidate = { ...candidate, target: 'app', sessionInputPath: undefined,
+            surface: { pluginId: 'acme.options', localId: 'first' },
+            inputs: { fields: [{ path: 'period', title: 'Period', widget: 'select', inputType: { pluginId: 'acme.options', localId: 'choice' } },
+                { path: 'result', title: 'Owned result', widget: 'select', inputType: { pluginId: 'acme.options', localId: 'choice' } }] } };
+        const setup = buildWidgetCandidateSetup({ candidate: first, scope: { ...scope, owner: { kind: 'home' } }, audience: 'personal', context: {},
+            mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }) });
+        const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} serverId={scope.serverId}
+            onDone={() => {}} testID="choices-failed" />);
+        const rows = () => screen.findAllByType(WidgetSetupFieldRow);
+        const notices = () => screen.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error');
+        await vi.waitFor(() => expect(rows().map(row => row.props.optionsStatus)).toEqual(['failed', 'failed']));
+        expect(notices()).toHaveLength(1);
+        discovery.fail = false;
+        await act(async () => { await notices()[0]!.props.action.onPress(); });
+        await vi.waitFor(() => expect(rows().map(row => row.props.optionsStatus)).toEqual(['ready', 'ready']));
+        expect(notices()).toHaveLength(0);
+        await screen.unmount();
+    });
     it('sends a group field read with its own declaring child identity', async () => {
         const first: WidgetCandidate = { ...candidate, target: 'app', sessionInputPath: undefined,
             surface: { pluginId: 'acme.options', localId: 'first' },
@@ -461,6 +492,25 @@ describe('WidgetSetupStep discovery', () => {
         await screen.pressByTestIdAsync('size-setup.submit');
         expect(previews.at(-1)).toEqual({ size: 'large', bindings: { filter: { kind: 'value', value: 'open' } } });
         expect(submit).toHaveBeenCalledWith({ size: 'large', bindings: { filter: { kind: 'value', value: 'open' } } });
+    });
+
+    it('says a required input with nothing to choose once, on its row: the preview and footer do not repeat it', async () => {
+        const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
+        const check = selectBuiltinWidgetCandidates().find(entry => entry.definition?.kind === 'builtin' && entry.definition.id === 'service_check')!;
+        // The Account has no saved Checks: the Check list's own private Automation read answers empty.
+        homes.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
+        homes.answer(scope.serverId, 'GET /v3/automations', { body: { automations: [], nextCursor: null } });
+        const setup = buildWidgetCandidateSetup({ candidate: check, scope: { ...scope, owner: { kind: 'home' } }, audience: 'personal', context: {},
+            mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }), renderPreview: () => null });
+        const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} presentation="pane" serverId={scope.serverId}
+            onDone={() => {}} testID="no-checks" />);
+        const row = () => screen.findAllByType(WidgetSetupFieldRow)[0]!;
+        await vi.waitFor(() => expect([row().props.optionsStatus, row().props.options]).toEqual(['ready', []]));
+        expect(screen.getTextContent()).toContain('projects.deployments.monitoring.widgetNoChecks');
+        expect(screen.findByTestId('no-checks.previewWaiting')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('widgetAdd.stillNeeded');
+        expect(screen.findByTestId('no-checks.submit')?.props.disabled).toBe(true);
+        await screen.unmount();
     });
 
     it('draws no empty inputs column for a copy that asks for nothing, only its preview and size', async () => {

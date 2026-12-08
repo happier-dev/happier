@@ -46,6 +46,27 @@ describe('commitGuardedFileReplace', () => {
     expect(await readFile(path, 'utf8')).toBe('agent changed this');
   });
 
+  it.each(['bytes', 'staged'] as const)('checks related file hashes at publication for %s writes', async kind => {
+    const { root, path } = await fixture();
+    const operand = join(root, 'operand.css');
+    const stage = join(root, 'upload');
+    await writeFile(path, 'published');
+    await writeFile(operand, 'observed');
+    await writeFile(stage, 'replacement');
+    const result = await commitGuardedFileReplace({
+      destPath: path,
+      expectation: hash('published'),
+      expectedOperandHashes: { [operand]: hash('observed') },
+      source: kind === 'bytes'
+        ? { kind, bytes: Buffer.from('replacement') }
+        : { kind, path: stage, sha256: hash('replacement') },
+      prepareCommit: async () => { await writeFile(operand, 'external edit'); },
+    });
+    expect(result).toMatchObject({ success: false, errorCode: 'hash_mismatch' });
+    expect(await readFile(path, 'utf8')).toBe('published');
+    expect(await readFile(operand, 'utf8')).toBe('external edit');
+  });
+
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('preserves OS refusal to overwrite an existing read-only file', async () => {
     const { root, path } = await fixture();
     await writeFile(path, 'before');

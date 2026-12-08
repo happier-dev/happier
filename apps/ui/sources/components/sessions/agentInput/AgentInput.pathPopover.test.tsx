@@ -1,5 +1,5 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The static storage graph reaches the Socket.IO transport; register its external boundary before any import.
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -17,19 +17,38 @@ installAgentInputCommonModuleMocks({
 });
 const runtime = installSessionPaneRuntimeTestHarness();
 const { storage } = await import('@/sync/domains/state/storageStore');
-let AgentInput: typeof import('./AgentInput')['AgentInput'];
-let Popover: typeof import('@/components/ui/popover')['Popover'];
-let FloatingOverlay: typeof import('@/components/ui/overlays/FloatingOverlay')['FloatingOverlay'];
+const initialPlacements = storage.getState().localSettings.navigationSurfacePlacementsV1;
+const { AgentInput } = await import('./AgentInput');
+const { Popover } = await import('@/components/ui/popover');
+const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
 beforeEach(async () => {
-    ({ AgentInput } = await import('./AgentInput'));
-    ({ Popover } = await import('@/components/ui/popover'));
-    ({ FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay'));
     storage.setState({ settings: { ...storage.getState().settings,
         agentInputEnterToSend: true, agentInputActionBarLayout: 'wrap', agentInputChipDensity: 'labels',
         sessionPermissionModeApplyTiming: 'immediate' } });
+    storage.setState(state => ({ localSettings: { ...state.localSettings,
+        navigationSurfacePlacementsV1: { ...initialPlacements,
+            composer: { orderedIds: [], placements: { resume: 'pinned' } } },
+    } }));
+});
+afterEach(() => {
+    storage.setState(state => ({ localSettings: { ...state.localSettings,
+        navigationSurfacePlacementsV1: initialPlacements,
+    } }));
 });
 
 describe('AgentInput (path popover)', () => {
+    it('opens the machine picker for an external recovery request', async () => {
+        const screen = await renderScreen(<AgentInput value="Queued prompt" placeholder="Type"
+            onChangeText={() => {}} onSend={() => {}} autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []} machineName="Builder" openMachinePickerRequestKey="recovery-draft"
+            machinePopover={{ renderContent: () => React.createElement('View', { testID: 'recovery-machine-picker' }) }}
+        />, { wrapper: runtime.Wrapper, createNodeMock: () => ({
+            measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(20, 20, 140, 44),
+        }) });
+        await flushHookEffects();
+        expect(screen.findByTestId('recovery-machine-picker')).toBeTruthy();
+        await screen.unmount();
+    });
     it.each([
         { kind: 'path' as const, maxHeightCap: 540, maxWidthCap: 520 },
         { kind: 'machine' as const, maxHeightCap: 500, maxWidthCap: 480 },

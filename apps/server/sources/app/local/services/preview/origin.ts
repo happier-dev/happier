@@ -1,3 +1,4 @@
+import { getDomain } from 'tldts';
 import type { LocalServicePreviewInitialPathV1, LocalServicePreviewOriginModeV1 } from '@happier-dev/protocol/local/services/preview/v1';
 
 export function readLocalServiceRequestHostname(headers: Record<string, unknown> | undefined): string | null {
@@ -8,6 +9,26 @@ export function readLocalServiceRequestHostname(headers: Record<string, unknown>
         return new URL(`http://${host.trim()}`).hostname.toLowerCase().replace(/\.$/u, '') || null;
     } catch {
         return null;
+    }
+}
+
+/**
+ * A browser attaches a resource's host-only viewer cookie to a WebSocket opened by any
+ * same-site page, and WebSocket upgrades have no CORS. Another preview or exposure (arbitrary
+ * app code, possibly shared by another person) could otherwise act with this viewer's access,
+ * so a browser upgrade is admitted only from the resource's own origin. Non-browser clients
+ * send no Origin and keep their token admission.
+ */
+export function isLocalServiceUpgradeOriginAdmitted(headers: Record<string, unknown> | undefined): boolean {
+    const raw = headers?.origin;
+    const origin = Array.isArray(raw) ? raw[0] : raw;
+    if (origin === undefined) return true;
+    const hostname = readLocalServiceRequestHostname(headers);
+    if (typeof origin !== 'string' || !hostname) return false;
+    try {
+        return new URL(origin).hostname.toLowerCase().replace(/\.$/u, '') === hostname;
+    } catch {
+        return false;
     }
 }
 
@@ -50,10 +71,14 @@ function isDnsLabel(label: string): boolean {
     return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label);
 }
 
+export function isLocalServicePreviewLocalhostHostname(hostname: string): boolean {
+    const normalized = hostname.toLowerCase().replace(/\.$/u, "");
+    return normalized === "localhost" || normalized.endsWith(".localhost");
+}
+
 function isSecurePreviewUrl(url: URL): boolean {
-    const hostname = url.hostname.toLowerCase().replace(/\.$/u, "");
     return url.protocol === "https:" || (url.protocol === "http:"
-        && (hostname === "localhost" || hostname.endsWith(".localhost")));
+        && isLocalServicePreviewLocalhostHostname(url.hostname));
 }
 
 export function normalizeLocalServiceHostOriginBaseDomain(rawDomain: string): string | null {
@@ -100,13 +125,23 @@ export function resolveLocalServiceHostOriginConfiguration(input: Readonly<{
     if (!baseDomain) {
         return { ok: false, reasonCode: "host_origin_unavailable" };
     }
-    if (!isSecurePreviewUrl(publicBase)) {
+    const homeLoopback = isLocalServicePreviewLocalhostHostname(publicBase.hostname) || publicBase.hostname === "127.0.0.1";
+    if (!isSecurePreviewUrl(publicBase) && !homeLoopback) {
         return { ok: false, reasonCode: "https_required" };
     }
     const previewBase = new URL(publicBase.origin);
     previewBase.hostname = baseDomain;
     if (!isSecurePreviewUrl(previewBase)) {
         return { ok: false, reasonCode: "https_required" };
+    }
+    const previewLoopback = isLocalServicePreviewLocalhostHostname(previewBase.hostname);
+    if (!homeLoopback || !previewLoopback) {
+        const options = { allowPrivateDomains: true };
+        const previewDomain = getDomain(previewBase.hostname, options);
+        const homeDomain = getDomain(publicBase.hostname, options);
+        if (!homeDomain || !previewDomain || previewLoopback || homeDomain === previewDomain) {
+            return { ok: false, reasonCode: "host_origin_unavailable" };
+        }
     }
     return { ok: true, previewBase, publicOrigin: publicBase.origin };
 }

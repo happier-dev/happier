@@ -91,6 +91,7 @@ describe('Remote SSH completion through Home and Account owners', () => {
 
     it('keeps a durable host acknowledgement successful when the device-local override write fails', async () => {
         const scope = await seedSource();
+        const { getRemoteHostCatalogSnapshot } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
         failLocalOverrideWrite = true;
         const result = await owner.persistRemoteHostAfterRemoteSshCompletion(completion(scope));
         expect(result, JSON.stringify(homes.requests.map(({ path }) => ({ path }))))
@@ -104,6 +105,8 @@ describe('Remote SSH completion through Home and Account owners', () => {
         expect(writes[0]?.input).toMatchObject({ mutation: { content: { t: 'plain', v: { hosts: [
             { id: result.ok ? result.hostId : '', linkedMachineId: 'machine-remote', linkedRelayProfileId: relay?.id },
         ] } } } });
+        expect(getRemoteHostCatalogSnapshot(scope)).toMatchObject({ catalog: { status: 'ready', revision: 5 }, stale: false,
+            data: [{ id: result.ok ? result.hostId : '', linkedMachineId: 'machine-remote', linkedRelayProfileId: relay?.id }] });
     });
 
     it('refuses malformed discovered Homes before a catalog mutation', async () => {
@@ -124,6 +127,21 @@ describe('Remote SSH completion through Home and Account owners', () => {
             completion: { machineId: 'machine-remote', relayRuntimeUrl: null } });
         expect(result.ok).toBe(false);
         expect(homes.requestsFor('/v1/account/entity-rows/remote-hosts').filter(request => request.input !== null)).toEqual([]);
+    });
+
+    it('keeps the saved host catalog ready after acknowledging the machine link', async () => {
+        const scope = await seedSource();
+        const { getRemoteHostCatalogSnapshot } = await import('@/sync/store/settings/remoteHostCatalogSnapshot');
+        const host = { id: 'host-1', name: 'Developer', ssh: { target: 'dev@remote.example', authMode: 'agent' as const },
+            createdAt: 1, updatedAt: 1, lastUsedAt: null };
+        homes.answer(scope.serverId, '/v1/account/entity-rows/remote-hosts', { body: { status: 'present', revision: 4,
+            content: { t: 'plain', v: { v: 1, hosts: [host] } } } });
+
+        await expect(owner.persistSavedRemoteHostAfterRemoteSshCompletion({ scope, host, expectedRevision: 4,
+            completion: { machineId: 'machine-remote', relayRuntimeUrl: null } })).resolves.toMatchObject({ ok: true, revision: 5 });
+
+        expect(getRemoteHostCatalogSnapshot(scope)).toMatchObject({ catalog: { status: 'ready', revision: 5 }, stale: false,
+            data: [{ id: host.id, linkedMachineId: 'machine-remote' }] });
     });
 });
 

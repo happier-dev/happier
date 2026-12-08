@@ -1,14 +1,17 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
+import type { Fastify } from "@/app/api/types";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 
 import { registerTeamDirectoryRoutes } from "./registerTeamDirectoryRoutes";
 
 describe("Team directory routes", () => {
     let harness: LightSqliteHarness;
-    let app: ReturnType<typeof createAuthenticatedTestApp>;
+    let app: Fastify;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
@@ -82,11 +85,13 @@ describe("Team directory routes", () => {
         expect(forbidden.statusCode).toBe(403);
         expect(forbidden.json()).toEqual({ error: "team_forbidden" });
 
-        const listed = await app.inject({
-            method: "GET",
-            url: `/v1/teams/${team.id}/directory-sources?limit=25`,
-            headers: auth(owner.id),
-        });
+        const { result: listed, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("TeamDirectorySource", () =>
+            app.inject({
+                method: "GET",
+                url: `/v1/teams/${team.id}/directory-sources?limit=25`,
+                headers: auth(owner.id),
+            }));
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         expect(listed.statusCode).toBe(200);
         expect(listed.json()).toMatchObject({
             items: [{
@@ -182,7 +187,7 @@ describe("Team directory routes", () => {
             },
         });
         const target = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Developers", nameKey: "developers" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Developers")},
         });
         const headers = { "x-test-user-id": owner.id };
 
@@ -292,7 +297,7 @@ describe("Team directory routes", () => {
             },
         });
         const target = await db.teamGroup.create({
-            data: { teamId: team.id, name: "Restricted target", nameKey: "restricted target" },
+            data: { teamId: team.id, name: storedPlainPrivateLabel("Restricted target")},
         });
         const deniedBinding = await app.inject({
             method: "PUT",

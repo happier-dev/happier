@@ -594,6 +594,7 @@ describe('Automation event V1 exact bounds', () => {
     const triggerEvidenceEnvelope = {
       t: 'encrypted',
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_trigger_evidence',
         material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) },
         payload: { v: 1, padding: 'x'.repeat(34 * 1024) },

@@ -1,4 +1,4 @@
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, type ActionExecuteResult, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { LocalServiceManagedServiceActionTargetV1Schema, type LocalServiceActionTargetV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { WorkspaceSyncPrepareBetweenRequestV1, WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -10,40 +10,46 @@ import { isLocalServiceStateRunningV1, type DaemonLocalServiceLauncherStartRespo
 
 import type { ManagedServiceProcessStopResult } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import type { ActionOperationProgressUpdate, ActionOperationOwnerUpdate } from '@/daemon/actionOperations/actionOperationTypes';
-import type { ProjectManagedServiceWitness } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import type { WorkspaceProjectManagedServiceWitness } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
 import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
 
 type ManagedTarget = Extract<LocalServiceActionTargetV1, { kind: 'managed_service' }>;
-type Refusal = Readonly<{ status: 'refused'; reasonCode: string; error?: string }>;
+type Refusal = Readonly<{ status: 'refused'; reasonCode: string; error?: string; failureCause?: ActionFailureCauseV1 }>;
 
 /** Admitted native/Machine IO ports; no service custody or operation store lives here. */
 export interface ProjectServiceRelocationPorts {
   readService(input: ProjectServiceRelocateInputV1, signal?: AbortSignal): Promise<Refusal | Readonly<{
     status: 'resolved'; execution: 'primary' | 'portable';
-    currentTarget: ManagedTarget & Pick<ProjectManagedServiceWitness, 'declaration' | 'cwd'> & Readonly<{ workspaceId: string }>;
-    workspace: ProjectManagedServiceWitness['workspace'];
+    currentTarget: ManagedTarget & Pick<WorkspaceProjectManagedServiceWitness, 'declaration' | 'cwd'> & Readonly<{ workspaceId: string }>;
+    workspace: WorkspaceProjectManagedServiceWitness['workspace'];
     instanceId: string; snapshot: Pick<ManagedServiceSnapshot, 'state'>;
   }>>;
   resolveDestination(input: ProjectServiceRelocateInputV1, signal?: AbortSignal): Promise<Refusal | Readonly<{
     status: 'resolved'; workspace: WorkspaceRefV1;
   }>>;
   saveDesiredPlacement(input: ProjectServiceRelocateInputV1['desiredPlacement'], signal?: AbortSignal): Promise<ProjectServicePlacementMutationResultV1>;
-  stopService(target: ManagedTarget, signal?: AbortSignal): Promise<ManagedServiceProcessStopResult>;
-  revalidateDestination(input: ProjectServiceRelocateInputV1, destination: WorkspaceRefV1, signal?: AbortSignal): Promise<Refusal | Readonly<{ status: 'admitted' }>>;
+  stopService(target: ManagedTarget, signal?: AbortSignal): Promise<ManagedServiceProcessStopResult | ActionExecuteFailure>;
   reviewDestinationSetup(input: ProjectServiceRelocateInputV1, destination: WorkspaceRefV1, signal?: AbortSignal): Promise<Refusal | Readonly<{ status: 'admitted' }>>;
   /** Must be production handoffPrepareBetween: it routes to the real Sync controller. */
   handoffPrepareBetween(request: WorkspaceSyncPrepareBetweenRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncPrepareBetweenResultV1>;
   startService(input: ProjectServiceRelocateInputV1 & Readonly<{
-    currentTarget: ManagedTarget & Pick<ProjectManagedServiceWitness, 'declaration'>;
+    currentTarget: ManagedTarget & Pick<WorkspaceProjectManagedServiceWitness, 'declaration'>;
   }>, destination: WorkspaceRefV1, signal?: AbortSignal): Promise<Readonly<
     Pick<DaemonLocalServiceLauncherStartResponseV1, 'status' | 'currentTarget' | 'reasonCode'>
   >>;
 }
 
-async function failure(errorCode: string, error?: string): Promise<ActionExecuteResult> {
+async function failure(errorCode: string, error?: string, failureCause?: ActionFailureCauseV1): Promise<ActionExecuteResult> {
+  if (failureCause) return { ok: false, errorCode, error: error ?? errorCode, failureCause };
   if (error) return projectActionOperationFailure(Object.assign(new Error(error), { code: errorCode }), errorCode);
   return { ok: false, errorCode, error: errorCode };
+}
+
+/** Establishment after dispatch stays unknown; the Start refusal's code is kept as its cause. */
+function uncertainStart(cause: unknown): ActionExecuteResult {
+  return { ok: false, errorCode: 'outcome_uncertain', error: 'outcome_uncertain',
+    failureCause: projectActionFailureCauseV1(cause, 'dispatch', { allowUnknownErrorCode: true }) };
 }
 
 function isObservedWorkspaceTarget(target: ManagedTarget, workspace: WorkspaceRefV1, serverId: string): boolean {
@@ -65,7 +71,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
     try {
       if (signal?.aborted) return failure('cancelled');
       const current = await ports.readService(input, signal);
-      if (current.status === 'refused') return failure(current.reasonCode, current.error);
+      if (current.status === 'refused') return failure(current.reasonCode, current.error, current.failureCause);
       if (current.execution === 'primary' && input.destination.kind === 'workers') return failure('primary_only');
       if (createCanonicalJsonSigningInput(current.currentTarget) !== createCanonicalJsonSigningInput(input.currentTarget)
         || current.instanceId !== input.currentTarget.managedServiceId
@@ -75,7 +81,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
       if (current.snapshot.state === 'stopped') return failure('service_already_stopped');
       if (!isLocalServiceStateRunningV1(current.snapshot.state)) return failure('service_not_running');
       const destination = await ports.resolveDestination(input, signal);
-      if (destination.status === 'refused') return failure(destination.reasonCode, destination.error);
+      if (destination.status === 'refused') return failure(destination.reasonCode, destination.error, destination.failureCause);
       const selected = destination.workspace;
       if (selected.machineId !== input.selectedTarget.machineId) {
         return failure('selected_target_changed');
@@ -84,18 +90,14 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
       const sameTarget = selected.machineId === current.currentTarget.machineId && selected.id === current.currentTarget.workspaceId;
       const sourceWorkspace = input.workspace;
       const destinationWorkspace = { serverId: selected.serverId, machineId: selected.machineId, workspaceId: selected.id, rootPath: selected.rootPath };
-      context.publishOwnerUpdate?.({ domainRef: { kind: 'projectService', purpose: 'relocation', sourceWorkspace, destinationWorkspace,
+      // The destination's Start claim re-derives this SOURCE-prepared operand, not the caller's intent.
+      context.publishOwnerUpdate?.({ preparedInput: input, domainRef: { kind: 'projectService', purpose: 'relocation', sourceWorkspace, destinationWorkspace,
         workspace: { serverId: current.workspace.serverId, machineId: current.workspace.machineId,
           workspaceId: current.workspace.id, rootPath: current.workspace.rootPath },
         declaration: current.currentTarget.declaration, currentTarget: current.currentTarget } });
       if (!sameTarget) {
-        // Definitive target admission belongs before the irreversible old Stop.
-        // Later checks still detect changes during Stop and clean preparation.
-        const admitted = await ports.revalidateDestination(input, selected, signal);
-        if (admitted.status === 'refused') return failure(admitted.reasonCode, admitted.error);
-        if (signal?.aborted) return failure('cancelled');
         const setup = await ports.reviewDestinationSetup(input, selected, signal);
-        if (setup.status === 'refused') return failure(setup.reasonCode, setup.error);
+        if (setup.status === 'refused') return failure(setup.reasonCode, setup.error, setup.failureCause);
         if (signal?.aborted) return failure('cancelled');
       }
       // This compound producer owns set+Move. The desired placement must settle before
@@ -113,7 +115,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
       if (signal?.aborted) return failure('cancelled');
       // Re-read after destination admission: an await cannot lend stale stop authority.
       const beforeStop = await ports.readService(input, signal);
-      if (beforeStop.status === 'refused') return failure(beforeStop.reasonCode, beforeStop.error);
+      if (beforeStop.status === 'refused') return failure(beforeStop.reasonCode, beforeStop.error, beforeStop.failureCause);
       if (createCanonicalJsonSigningInput(beforeStop.currentTarget) !== createCanonicalJsonSigningInput(input.currentTarget)
         || beforeStop.instanceId !== current.instanceId
         || !isObservedWorkspaceTarget(beforeStop.currentTarget, beforeStop.workspace, input.workspace.serverId)
@@ -131,20 +133,18 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
           workspaceId: beforeStop.workspace.id, rootPath: beforeStop.workspace.rootPath },
         declaration: beforeStop.currentTarget.declaration, currentTarget: beforeStop.currentTarget } });
       progress('stopping', 'Stopping service');
-      let stopped: ManagedServiceProcessStopResult;
+      let stopped: ManagedServiceProcessStopResult | ActionExecuteFailure;
       try {
         stopped = await ports.stopService(input.currentTarget, signal);
-      } catch {
-        return failure('stop_unconfirmed');
+      } catch (error) {
+        return projectActionOperationFailure(error, 'stop_unconfirmed', 'local_service.move.stop');
       }
+      if ('ok' in stopped) return stopped;
       if (stopped.status !== 'stopped') {
         return failure(stopped.status === 'unsupported' ? 'service_control_unsupported' : 'stop_unconfirmed');
       }
-      // Retain the native Stop fact even if cancellation or admission prevents copy.
+      // Retain the native Stop fact even if cancellation or changed operands prevent copy.
       progress('stopped', 'Service stopped');
-      if (signal?.aborted) return failure('cancelled');
-      const currentDestination = await ports.revalidateDestination(input, selected, signal);
-      if (currentDestination.status === 'refused') return failure(currentDestination.reasonCode, currentDestination.error);
       if (signal?.aborted) return failure('cancelled');
       progress('copying', 'Copying current files');
       try {
@@ -154,10 +154,6 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
       } catch (error) {
         return signal?.aborted ? failure('cancelled') : await projectActionOperationFailure(error, 'service_preparation_failed');
       }
-      if (signal?.aborted) return failure('cancelled');
-      // Never re-rank Auto after the approved exact destination has been selected.
-      const admitted = await ports.revalidateDestination(input, selected, signal);
-      if (admitted.status === 'refused') return failure(admitted.reasonCode, admitted.error);
       if (signal?.aborted) return failure('cancelled');
       const selectedDeclaration = { workspaceRefId: selected.id, selection: current.currentTarget.declaration.selection };
       // Retain actual dispatch routing, not an invented native instance or running fact.
@@ -173,6 +169,7 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
           progress('stopped', 'Service stopped');
           return failure(started.reasonCode ?? 'launcher_start_denied');
         }
+        if (started.status !== 'succeeded' && started.reasonCode) return uncertainStart({ code: started.reasonCode });
         if (started.status !== 'succeeded' || !started.currentTarget) return failure('outcome_uncertain');
         const binding = LocalServiceManagedServiceActionTargetV1Schema.safeParse(started.currentTarget);
         if (!binding.success) return failure('outcome_uncertain');
@@ -185,9 +182,9 @@ export function createProjectServiceRelocation(ports: ProjectServiceRelocationPo
           workspace: { serverId: selected.serverId, machineId: selected.machineId, workspaceId: selected.id, rootPath: selected.rootPath },
           declaration: selectedDeclaration, currentTarget: target } });
         return { ok: true, result: { status: 'moved', currentTarget: target } };
-      } catch {
+      } catch (error) {
         // Establishment may have taken effect, including cancellation after dispatch.
-        return failure('outcome_uncertain');
+        return uncertainStart(error);
       }
     } catch (error) {
       return signal?.aborted ? failure('cancelled') : await projectActionOperationFailure(error, 'service_relocation_failed');

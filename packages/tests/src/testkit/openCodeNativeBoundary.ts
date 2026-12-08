@@ -1,0 +1,110 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { writeExecutableShimSync } from '../../../../apps/cli/src/testkit/fs/executableShim';
+
+/** Synthetic OpenCode V1 process for journeys that need the owned serve launch. */
+export async function writeOpenCodeResponsesBoundary(directory: string): Promise<void> {
+  const script = join(directory, 'fake-opencode-native.mjs');
+  await writeFile(script, String.raw`
+import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+
+if (process.argv.includes('--version')) {
+  console.log('1.2.27');
+  process.exit(0);
+}
+const portAt = process.argv.indexOf('--port');
+if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
+const port = Number(process.argv[portAt + 1]);
+const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
+const sessions = new Map();
+const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
+const vendorReply = async (input, requestedModel) => {
+  const slash = config.model?.indexOf('/') ?? -1;
+  const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash);
+  const model = requestedModel?.modelID ?? config.model?.slice(slash + 1);
+  const provider = config.provider?.[providerId];
+  if (!provider?.options?.baseURL || !model) throw new Error('Missing selected native Provider configuration');
+  const chat = provider.npm === '@ai-sdk/openai-compatible';
+  const headers = { 'content-type': 'application/json' };
+  if (provider.options.apiKey) headers.authorization = 'Bearer ' + expandEnvironment(provider.options.apiKey);
+  for (const [name, value] of Object.entries(provider.options.headers ?? {})) {
+    headers[name] = expandEnvironment(value);
+  }
+  const request = await fetch(provider.options.baseURL.replace(/\/$/, '') + (chat ? '/chat/completions' : '/responses'), {
+    method: 'POST', headers,
+    body: JSON.stringify(chat ? { model, messages: [{ role: 'user', content: input }] } : { model, input }),
+  });
+  if (!request.ok) throw new Error('Synthetic upstream refused with status ' + request.status);
+  const reply = await request.json().catch(() => { throw new Error('Synthetic upstream response is not JSON'); });
+  const text = chat ? reply.choices?.[0]?.message?.content : reply.output?.[0]?.content?.[0]?.text;
+  if (typeof text !== 'string') throw new Error('Synthetic upstream response lacks the selected protocol text');
+  return { providerId, model, text };
+};
+createServer(async (request, response) => {
+  const path = new URL(request.url, 'http://localhost').pathname;
+  const reply = (value, status = 200) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+  const payload = async () => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    return JSON.parse(body);
+  };
+  if (path === '/global/health') return reply({ healthy: true, version: '1.2.27' });
+  if (path === '/event' || path === '/global/event') {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write('data: {"type":"server.connected","properties":{}}\n\n');
+    return;
+  }
+  if (request.method === 'POST' && path === '/session') {
+    const now = Date.now();
+    const session = { id: 'ses_' + randomUUID(), projectID: 'fixture', directory: process.cwd(),
+      title: 'Synthetic OpenCode Session', version: '1.2.27', time: { created: now, updated: now } };
+    sessions.set(session.id, { session, messages: [] });
+    return reply(session);
+  }
+  if (path === '/session/status' || path === '/global/config') return reply({});
+  if (path === '/provider') return reply({ all: [], connected: [], default: {} });
+  if (path === '/session') return reply([...sessions.values()].map(item => item.session));
+  if (path === '/mcp' && request.method === 'POST') return reply({ [(await payload()).name]: { status: 'connected' } });
+  if (path.endsWith('/disconnect') || path.endsWith('/abort')) return reply(true);
+  if (['/agent', '/command', '/skill', '/permission', '/question'].includes(path)) return reply([]);
+  const [, sessionId, operation] = /^\/session\/([^/]+)(?:\/([^/]+))?$/.exec(path) ?? [];
+  const active = sessions.get(sessionId);
+  if (!active) return reply({}, 404);
+  if (!operation) return reply(active.session);
+  if (operation === 'todo' || operation === 'children') return reply([]);
+  if (operation === 'message' && request.method === 'GET') return reply(active.messages);
+  if (operation !== 'message') return reply({}, 404);
+  const prompt = await payload();
+  const text = prompt.parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
+  try {
+    const answer = await vendorReply(text, prompt.model);
+    const now = Date.now();
+    const userId = prompt.messageID ?? 'msg_' + randomUUID();
+    const messageId = 'msg_' + randomUUID();
+    active.messages.push({ info: { id: userId, sessionID: sessionId, role: 'user',
+      time: { created: now }, agent: 'build', model: { providerID: answer.providerId, modelID: answer.model } },
+      parts: prompt.parts.map(part => ({ ...part, id: 'prt_' + randomUUID(), messageID: userId, sessionID: sessionId })) });
+    const assistant = { info: { id: messageId, sessionID: sessionId, parentID: userId, role: 'assistant',
+      time: { created: now, completed: now }, modelID: answer.model, providerID: answer.providerId,
+      mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }, finish: 'stop' },
+      parts: [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
+    active.messages.push(assistant);
+    return reply(assistant);
+  } catch (error) {
+    const reason = error.message === 'Missing selected native Provider configuration' ? 'missing_provider'
+      : /^Synthetic upstream (?:refused with status \d{3}|response is not JSON|response lacks the selected protocol text)$/.test(error.message) ? error.message
+      : error.message === 'fetch failed' ? 'fetch_failed' : 'provider_response_unavailable';
+    appendFileSync(new URL('./native-opencode-failures.log', import.meta.url), reason + '\n');
+    return reply({ error: error.message }, 502);
+  }
+}).listen(port, '127.0.0.1');
+`);
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  writeExecutableShimSync({ dir: directory, fileName: process.platform === 'win32' ? 'opencode.cmd' : 'opencode',
+    contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+      : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} "$@"\n` });
+}

@@ -24,6 +24,9 @@ import type {
     PluginUiPageHeaderActionV1,
     PluginUiSemanticCommandV1,
     PluginUiSessionServerStartDraftV1,
+    SessionPendingPermissionV1,
+    SessionPermissionAnswerV1,
+    SessionPermissionResponseRequestV1,
     PluginUiViewV2Input,
 } from './ui/publicContract.js';
 import type { SessionServerStartSpawnDraftV1 } from './services/sessions.js';
@@ -35,10 +38,16 @@ import type {
     PluginUiToneV1 as CanonicalPluginUiToneV1,
 } from '@happier-dev/protocol/plugins/contributions/ui/tokens';
 import type { PluginUiChannelV1 as CanonicalPluginUiChannelV1 } from '@happier-dev/protocol/plugins/ui';
-import type { PluginUiHostMethodV1 as CanonicalPluginUiHostMethodV1 } from '@happier-dev/protocol/plugins/ui/client';
+import type {
+    PluginUiHostMethodV1 as CanonicalPluginUiHostMethodV1,
+    PluginUiSessionPendingPermissionV1 as CanonicalPluginUiSessionPendingPermissionV1,
+    PluginUiSessionPermissionAnswerV1 as CanonicalPluginUiSessionPermissionAnswerV1,
+    PluginUiRespondToSessionPermissionRequestV1 as CanonicalPluginUiSessionPermissionResponseRequestV1,
+} from '@happier-dev/protocol/plugins/ui/client';
 import type {
     PluginUiViewDestinationBindingInputV2 as CanonicalPluginUiViewDestinationBindingInputV2,
     PluginUiViewInlineBindingInputV2 as CanonicalPluginUiViewInlineBindingInputV2,
+    PluginUiViewV2Input as CanonicalPluginUiViewV2Input,
 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type {
     PluginUiViewDestinationBindingInputV2 as SdkPluginUiViewDestinationBindingInputV2,
@@ -227,6 +236,12 @@ void (undefined as unknown as typeof defineHostedWebBridgeMessage);
 void (undefined as unknown as typeof NormalCreatePluginRegistrationScope);
 
 describe('UI/testing public type contract', () => {
+    it('derives native permission choices and answers from the Protocol owner', () => {
+        expectTypeOf<SessionPendingPermissionV1>().toEqualTypeOf<CanonicalPluginUiSessionPendingPermissionV1>();
+        expectTypeOf<SessionPermissionAnswerV1>().toEqualTypeOf<CanonicalPluginUiSessionPermissionAnswerV1>();
+        expectTypeOf<SessionPermissionResponseRequestV1>().toEqualTypeOf<CanonicalPluginUiSessionPermissionResponseRequestV1>();
+    });
+
     it('keeps the concise author host and resource vocabulary identical to the canonical UI types', () => {
         expectTypeOf<UiHost>().toEqualTypeOf<PluginUiHostApi>();
         expectTypeOf<UiResource>().toEqualTypeOf<ResourceContent>();
@@ -367,10 +382,10 @@ describe('UI/testing public type contract', () => {
             .toEqualTypeOf<ViewArmCapabilities<CanonicalPluginUiViewDestinationBindingInputV2>>();
         expectTypeOf<SdkPluginUiViewInlineBindingInputV2>()
             .toEqualTypeOf<CanonicalPluginUiViewInlineBindingInputV2>();
-        // The admitted arm carries the SDK's own projected action row, not the
-        // Protocol declaration site an external author cannot resolve.
+        // Author input retains the canonical optional/defaulted command fields;
+        // the parsed public header row below describes the admitted command.
         expectTypeOf<Extract<PluginUiViewV2Input, { container: 'appPage' }>['headerActions']>()
-            .toEqualTypeOf<PluginUiPageHeaderActionV1[] | undefined>();
+            .toEqualTypeOf<Extract<CanonicalPluginUiViewV2Input, { container: 'appPage' }>['headerActions']>();
         // A header action names the same semantic command grammar the canonical
         // parser admits, not `unknown`.
         expectTypeOf<PluginUiPageHeaderActionV1['command']>()

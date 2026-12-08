@@ -3,9 +3,22 @@ title: Markdown and diagrams
 description: How Happier renders Markdown and Mermaid diagrams in a transcript, and the rich editor for Markdown files.
 ---
 
-Agents write Markdown, so most of what you read in Happier is Markdown that has
-been rendered rather than shown raw. Two parts of that are worth knowing about:
-diagrams, and what happens when you edit a Markdown file yourself.
+Read rendered Markdown in transcripts, copy tables into other apps, and edit
+Markdown files in the rich editor.
+
+## Copy a table
+
+<Callout type="info">
+  The table format menu is available in the 0.3 development source.
+</Callout>
+
+Use the copy button below a table to copy its Markdown source. Open **Copy
+table as** to choose CSV for a spreadsheet, aligned text for a plain-text
+message or log, or HTML for a document that accepts rich content. The same
+controls are available in the expanded table viewer.
+
+With HTML, the receiving app chooses which clipboard representation to paste.
+If the rich copy fails, reopen the menu and choose another format.
 
 ## Code block wrapping
 
@@ -39,16 +52,17 @@ and navigation surfaces.
 
 ## The rich Markdown editor
 
-When you open a Markdown file in Happier's editor, you can edit it as formatted
-text instead of raw syntax — headings, emphasis, inline code, task lists,
+Docs and Markdown files open in the rich editor: you edit formatted text
+instead of raw syntax — headings, emphasis, inline code, task lists,
 blockquotes, code blocks, rules and links, with Notion-style slash commands for
 inserting them. A formatted preview updates as you type.
 
 <Callout type="info">
-  The rich editor is experimental and off by default. Turn on
-  **Settings → Features → Rich markdown editor** — and note that experimental
-  toggles only appear once the experiments switch at the top of that screen is
-  on. See [Feature flags](/extras/feature-flags) for `files.markdownRichEditor`.
+  The editor's **Rich / Raw** menu switches to the Markdown source and back.
+  **Settings → Source control → Markdown opens as** picks which one opens
+  first, and **Settings → Features → Rich markdown editor** turns the rich
+  editor off. See [Feature flags](/extras/feature-flags) for
+  `files.markdownRichEditor`.
 </Callout>
 
 It falls back to raw Markdown rather than risking your file when:

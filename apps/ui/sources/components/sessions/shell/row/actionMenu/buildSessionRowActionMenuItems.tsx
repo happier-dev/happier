@@ -3,19 +3,25 @@ import * as React from 'react';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import {
     SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
+    SESSION_ACTION_CLEAR_STATUS_ID,
     SESSION_ACTION_MARK_READ_ID,
     SESSION_ACTION_MARK_UNREAD_ID,
     SESSION_ACTION_MOVE_TO_FOLDER_ID,
+    SESSION_ACTION_PUT_UNDER_ID,
+    SESSION_ACTION_ARCHIVE_ID,
+    SESSION_ACTION_UNARCHIVE_ID,
     SESSION_ACTION_RAIL_PIN_ID,
     SESSION_ACTION_RAIL_UNPIN_ID,
     SESSION_ACTION_RENAME_ID,
+    SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
 } from '@/components/sessions/actions/sessionActionIds';
+import { buildSessionAppearanceColorMenuItem } from '@/components/sessions/organization/sessionAppearanceColorMenu';
 import { listVisibleSessionActionIds } from '@/components/sessions/actions/sessionActionAvailability';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
 import { t } from '@/text';
 
-import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_SELECT_ID, type SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
+import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID, SESSION_ROW_ACTION_SELECT_ID, type SessionRowMoreMenuBuildParams } from './sessionRowActionMenuTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     SESSION_ATTENTION_REMINDER_CUSTOM_ID,
@@ -83,15 +89,15 @@ export function buildSessionReminderMenuItem(
 
 /**
  * The Bots roster's row menu (lab `b-rail M`): Open, Talk, the rail choice with what it does, Instructions and
- * voice, then Make a regular session. The list's organising rows (rename, read state, reminders, folders) stay
+ * voice, then Make a regular session. The list's organising rows (rename, read state, folders) stay
  * in the Sessions list and the session's own menu.
  */
-function buildBotsRosterRowMenuItems(params: SessionRowMoreMenuBuildParams): DropdownMenuItem[] {
+function buildBotsRosterRowMenuItems(params: SessionRowMoreMenuBuildParams, sideChatItems: DropdownMenuItem[]): DropdownMenuItem[] {
     const items: DropdownMenuItem[] = [{
         id: SESSION_ROW_ACTION_OPEN_ID,
         title: t('common.open'),
         icon: <Icon name="arrow-right" size={16} color={params.iconColor} />,
-    }];
+    }, ...sideChatItems];
     for (const actionId of listVisibleSessionActionIds({ target: params.target, surface: 'botsRoster' })) {
         const item = createSessionActionDropdownItem({ actionId, target: params.target, iconColor: params.iconColor, archivePending: params.archivePending });
         if (!item) continue;
@@ -102,8 +108,26 @@ function buildBotsRosterRowMenuItems(params: SessionRowMoreMenuBuildParams): Dro
     return items;
 }
 
+/** Move to section files the row, so it sits with the other filing items (lab `clsections:menu`): before Put under…, never after Archive. */
+function placeMoveToSection(items: readonly DropdownMenuItem[], move: DropdownMenuItem | null): DropdownMenuItem[] {
+    if (!move) return [...items];
+    const anchor = [SESSION_ACTION_PUT_UNDER_ID, SESSION_ACTION_ARCHIVE_ID, SESSION_ACTION_UNARCHIVE_ID]
+        .map((id) => items.findIndex((item) => item.id === id)).find((index) => index >= 0) ?? items.length;
+    return [...items.slice(0, anchor), move, ...items.slice(anchor)];
+}
+
 export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildParams): DropdownMenuItem[] {
-    if (params.surface === 'botsRoster') return buildBotsRosterRowMenuItems(params);
+    const sideChatItems: DropdownMenuItem[] = params.sideChatAvailable ? [{
+        id: SESSION_ROW_ACTION_OPEN_SIDE_CHAT_ID,
+        title: t('sideChat.openInSideChat'),
+        icon: <Icon name="chats-circle" size={16} color={params.iconColor} />,
+    }] : [];
+    const reminderItems = (params.target.reminderAction.canSchedule
+        || (params.reminder && params.target.reminderAction.canClear)) ? [buildSessionReminderMenuItem(
+            params.iconColor, params.reminderPresets, params.reminder,
+            params.reminderNowMs ?? Date.now(), params.target.reminderAction.canSchedule,
+        )] : [];
+    if (params.surface === 'botsRoster') return [...buildBotsRosterRowMenuItems(params, sideChatItems), ...reminderItems];
     const selectItems = (params.leadingItems ?? []).filter((item) => item.id === SESSION_ROW_ACTION_SELECT_ID);
     const contextualItems = (params.leadingItems ?? []).filter((item) => item.id !== SESSION_ROW_ACTION_SELECT_ID);
     const primaryActionIds = new Set([
@@ -112,12 +136,29 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
         SESSION_ACTION_MARK_UNREAD_ID,
         SESSION_ACTION_SET_ATTENTION_STANDING_ID,
         SESSION_ACTION_CLEAR_ATTENTION_STANDING_ID,
+        // Beside the other per-row state items (lab ideas-1118-shell scene 7), only while a note or count is set.
+        SESSION_ACTION_CLEAR_STATUS_ID,
     ]);
     const primaryItems: DropdownMenuItem[] = [];
     const remainingItems: DropdownMenuItem[] = [];
     let moveToFolderItem: DropdownMenuItem | null = null;
 
-    for (const actionId of listVisibleSessionActionIds({ target: params.target, surface: 'rowMenu' })) {
+    let appearanceItem: DropdownMenuItem | null = null;
+    for (const actionId of listVisibleSessionActionIds({
+        target: params.target,
+        surface: 'rowMenu',
+        sessionAppearancesSupported: params.appearance != null,
+    })) {
+        if (actionId === SESSION_ACTION_SET_APPEARANCE_COLOR_ID) {
+            if (!params.appearance) continue;
+            appearanceItem = buildSessionAppearanceColorMenuItem({
+                ...params.appearance,
+                menuId: SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
+                iconColor: params.iconColor,
+                base: createSessionActionDropdownItem({ actionId, iconColor: params.iconColor }),
+            });
+            continue;
+        }
         if (actionId === SESSION_ACTION_MOVE_TO_FOLDER_ID) {
             if (params.canMoveToFolder === false) continue;
             moveToFolderItem = {
@@ -125,6 +166,11 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
                 title: t('sessionsList.moveToFolder'),
                 icon: <Icon name="folder" size={16} color={params.iconColor} />,
                 disabled: false,
+                ...(params.sectionMoveItems?.length ? { submenu: {
+                    items: params.sectionMoveItems,
+                    showCategoryTitles: true,
+                    separateCategories: true,
+                } } : {}),
             };
             continue;
         }
@@ -151,16 +197,13 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
 
     return [
         ...selectItems,
+        ...sideChatItems,
         ...primaryItems,
-        ...(params.target.reminderAction.canSchedule || (params.reminder && params.target.reminderAction.canClear) ? [buildSessionReminderMenuItem(
-            params.iconColor,
-            params.reminderPresets,
-            params.reminder,
-            params.reminderNowMs ?? Date.now(),
-            params.target.reminderAction.canSchedule,
-        )] : []),
+        ...(appearanceItem ? [appearanceItem] : []),
+        ...reminderItems,
         ...contextualItems,
-        ...remainingItems,
-        ...(moveToFolderItem ? [moveToFolderItem] : []),
+        ...(params.spaceMembershipMenu?.items ?? []),
+        ...placeMoveToSection(remainingItems, moveToFolderItem),
+        ...(params.trailingItems ?? []),
     ];
 }

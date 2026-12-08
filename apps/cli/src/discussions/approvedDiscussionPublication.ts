@@ -1,15 +1,15 @@
-import axios from 'axios';
-import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import axios from '@/api/client/credentialAxios';
+import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { requiresPresentUserDecisionForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { DiscussionAgentPublisherRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionDetailsResponseV1Schema, buildDiscussionAttachmentBindingsV1 } from '@happier-dev/protocol/discussions/api';
-import { DiscussionCreateInputV1Schema, DiscussionPostInputV1Schema, DiscussionDetailsResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionDetailsResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { readCommittedDiscussionMessage } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { DiscussionMessageContentV1Schema, DiscussionTitleV1Schema, isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { bindDiscussionActionHttpRequestV1, matchesDiscussionTaskAnchorV1, projectDiscussionTaskFirstPostV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { SessionInputSourceSessionV1Schema, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageDiscussionReplyReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -18,6 +18,8 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { openResourceDataKey, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openCliDiscussionCreationKey, openCliDiscussionKey } from './taskDiscussionKeys';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -42,14 +44,27 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 export type ApprovedDiscussionSourceActionExecute = (actionId: ActionId, input: unknown,
   context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 
+function publicationRefusal(errorCode: string): import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure {
+  return { ok: false, errorCode, error: errorCode };
+}
+
 async function readExecutingDiscussionApproval(params: Readonly<{
   artifactId: string; credentials: StoredCredentials; serverId: string; serverUrl: string;
 }>) {
   const store = createCliApprovalsArtifactStore({ credentials: params.credentials, serverId: params.serverId, serverHttpBaseUrl: params.serverUrl });
   const parsed = StoredApprovalRequestSchema.safeParse(await store.approvalsGet({ artifactId: params.artifactId, serverId: null }));
-  return parsed.success && parsed.data.v === 2 && parsed.data.status === 'executing'
-    && parsed.data.decision?.kind === 'approve' && parsed.data.execution === undefined ? parsed.data : null;
+  if (!parsed.success) return publicationRefusal('approval_invalid');
+  if (parsed.data.v !== 2) return publicationRefusal('discussion_replay_approval_version_unsupported');
+  if (parsed.data.status !== 'executing') return publicationRefusal('discussion_replay_approval_not_executing');
+  if (parsed.data.decision?.kind !== 'approve') return publicationRefusal('discussion_replay_approval_not_approved');
+  if (parsed.data.execution !== undefined) return publicationRefusal('discussion_replay_approval_already_executed');
+  if (isHistoricalPublishApprovalRequestV2(parsed.data)) return publicationRefusal('discussion_replay_action_mismatch');
+  return { ok: true as const, approval: parsed.data };
 }
+
+export type ApprovedWorkflowDiscussionPublicationResult =
+  | Readonly<{ ok: true; value: DiscussionWorkflowPostPublicationV1 }>
+  | import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure;
 
 /** Same approved Artifact and accepted-result owner, without inventing Session custody. */
 export async function readApprovedWorkflowDiscussionPublication(params: Readonly<{
@@ -60,61 +75,86 @@ export async function readApprovedWorkflowDiscussionPublication(params: Readonly
   callerAuthority?: ActionExecutorContext['authority'];
   executeSourceAction: ApprovedDiscussionSourceActionExecute;
   isApprovalExecutionOriginCurrent: NonNullable<ActionExecutorDeps['isApprovalExecutionOriginCurrent']>;
-}>): Promise<DiscussionWorkflowPostPublicationV1 | null> {
-  if (params.callerAuthority !== 'present_user') return null;
+}>): Promise<ApprovedWorkflowDiscussionPublicationResult> {
+  if (params.callerAuthority !== 'present_user') return publicationRefusal('present_user_required');
   return await runWithServerHttpBaseUrl(params.serverUrl, async () => {
-    const approval = await readExecutingDiscussionApproval(params);
-    if (!approval || approval.actionId !== 'discussion.reply' || approval.decision?.authority !== 'present_user') return null;
+    const executing = await readExecutingDiscussionApproval(params);
+    if (!executing.ok) return executing;
+    const approval = executing.approval;
+    if (approval.actionId !== 'discussion.reply') return publicationRefusal('discussion_replay_action_mismatch');
+    if (approval.decision?.authority !== 'present_user') return publicationRefusal('discussion_replay_decision_authority_mismatch');
     const origin = approval.executionOriginV1;
     const marker = origin.discussionReplyReturn;
-    if (!marker || !('kind' in marker) || origin.caller.kind !== 'workflowRun' || origin.caller.runId !== marker.producer.runId || origin.serverId !== params.serverId
-      || origin.machineId !== params.machineId || marker.serverId !== origin.serverIdentityId
-      || origin.accountId !== readAccountIdFromToken(params.credentials.token)
-      || !await params.isApprovalExecutionOriginCurrent({ origin, request: approval, ...(params.signal ? { signal: params.signal } : {}) })) return null;
+    if (!marker) return publicationRefusal('discussion_replay_return_missing');
+    if (!('kind' in marker)) return publicationRefusal('discussion_replay_return_invalid');
+    if (origin.caller.kind !== 'workflowRun') return publicationRefusal('discussion_replay_caller_mismatch');
+    if (origin.caller.runId !== marker.producer.runId) return publicationRefusal('discussion_replay_run_mismatch');
+    if (!await isServerProfileHomeIdentity(params.serverId, origin.serverId)) return publicationRefusal('discussion_replay_server_mismatch');
+    if (origin.machineId !== params.machineId) return publicationRefusal('discussion_replay_machine_mismatch');
+    if (marker.serverId !== origin.serverIdentityId) return publicationRefusal('discussion_replay_home_mismatch');
+    if (origin.accountId !== readAccountIdFromToken(params.credentials.token)) return publicationRefusal('discussion_replay_account_mismatch');
+    if (!await params.isApprovalExecutionOriginCurrent({ origin, request: approval, ...(params.signal ? { signal: params.signal } : {}) })) {
+      return publicationRefusal('approval_stale');
+    }
     const approved = DiscussionReplyInputV1Schema.safeParse(approval.actionArgs);
     const localId = deriveWorkflowDiscussionReplyLocalIdV1(marker.producer);
-    if (!approved.success || origin.requestId !== localId || approved.data.localId !== localId
-      || params.request.request.localId !== localId || params.request.discussionId !== marker.origin.discussion.discussionId
-      || approved.data.discussionId !== params.request.discussionId
-      || approved.data.replyTarget.kind !== 'message' || approved.data.replyTarget.messageId !== marker.origin.messageId
-      || !sameStrictJsonValue(params.request.request.replyTarget, approved.data.replyTarget)
-      || !sameStrictJsonValue(params.content, approved.data.content)
-      || params.request.request.mentionedAccountIds.length !== 0 || (params.request.request.mentionedSessionIds?.length ?? 0) !== 0) return null;
+    if (!approved.success) return publicationRefusal('discussion_replay_approved_input_invalid');
+    if (origin.requestId !== localId || approved.data.localId !== localId || params.request.request.localId !== localId) {
+      return publicationRefusal('discussion_replay_local_id_mismatch');
+    }
+    if (params.request.discussionId !== marker.origin.discussion.discussionId || approved.data.discussionId !== params.request.discussionId) {
+      return publicationRefusal('discussion_replay_discussion_mismatch');
+    }
+    if (approved.data.replyTarget.kind !== 'message' || approved.data.replyTarget.messageId !== marker.origin.messageId
+      || !sameStrictJsonValue(params.request.request.replyTarget, approved.data.replyTarget)) {
+      return publicationRefusal('discussion_replay_reply_target_mismatch');
+    }
+    if (!sameStrictJsonValue(params.content, approved.data.content)) return publicationRefusal('discussion_replay_content_mismatch');
+    if (params.request.request.mentionedAccountIds.length !== 0 || (params.request.request.mentionedSessionIds?.length ?? 0) !== 0) {
+      return publicationRefusal('discussion_replay_mentions_not_empty');
+    }
     const workflow = marker.producer;
     const result = await params.executeSourceAction('workflow.run.invocations.get', { runId: workflow.runId, invocationId: workflow.invocationRecordId },
       { surface: 'cli', authority: 'account_automation', serverId: params.serverId, ...(params.signal ? { signal: params.signal } : {}) });
-    const opened = result.ok ? WorkflowInvocationGetResultV1Schema.safeParse(result.result) : null;
-    if (!opened?.success) return null;
+    if (!result.ok) return publicationRefusal(result.errorCode);
+    const opened = WorkflowInvocationGetResultV1Schema.safeParse(result.result);
+    if (!opened.success) return publicationRefusal('discussion_replay_source_invalid');
     const { index, progress } = opened.data.invocation;
-    if (index.id !== workflow.invocationRecordId || index.runId !== workflow.runId
-      || index.attempt !== workflow.invocationAttempt || progress.attempt !== workflow.invocationAttempt
-      || progress.review && index.lifecycle !== 'completed' && progress.review.decision?.kind !== 'use_result') return null;
+    if (index.id !== workflow.invocationRecordId || index.runId !== workflow.runId) return publicationRefusal('discussion_replay_invocation_mismatch');
+    if (index.attempt !== workflow.invocationAttempt || progress.attempt !== workflow.invocationAttempt) return publicationRefusal('discussion_replay_attempt_mismatch');
+    if (progress.review && index.lifecycle !== 'completed' && progress.review.decision?.kind !== 'use_result') {
+      return publicationRefusal('discussion_replay_review_pending');
+    }
     const delivery = progress.discussionReplyTo ?? opened.data.discussionResultDelivery;
-    if (!delivery || delivery.discussion.discussionId !== marker.origin.discussion.discussionId
-      || delivery.messageId !== marker.origin.messageId || delivery.throughSeq !== marker.origin.throughSeq
-      || !areServerProfileIdentifiersEquivalent(delivery.discussion.serverId, params.serverId,
-        id => id === params.serverId || id === origin.serverIdentityId ? origin.serverIdentityId : null)) return null;
+    if (!delivery) return publicationRefusal('discussion_replay_delivery_missing');
+    if (delivery.discussion.discussionId !== marker.origin.discussion.discussionId || delivery.messageId !== marker.origin.messageId
+      || delivery.throughSeq !== marker.origin.throughSeq || !areServerProfileIdentifiersEquivalent(delivery.discussion.serverId, params.serverId,
+        id => id === params.serverId || id === origin.serverId || id === origin.serverIdentityId ? origin.serverIdentityId : null)) {
+      return publicationRefusal('discussion_replay_delivery_mismatch');
+    }
     const expectedProducer = projectWorkflowDiscussionProducerV1({ runId: index.runId, invocationRecordId: index.id,
       invocationAttempt: index.attempt, blockKind: progress.blockKind, lifecycle: index.lifecycle,
       ...(progress.execution ? { execution: progress.execution } : {}), ...(progress.result !== undefined ? { result: progress.result } : {}) });
     const expectedContent = projectWorkflowDiscussionResultContentV1({ runId: index.runId, invocationRecordId: index.id,
       invocationAttempt: index.attempt, lifecycle: index.lifecycle, ...(progress.result !== undefined ? { result: progress.result } : {}) });
-    if (!expectedProducer || !sameStrictJsonValue(workflow, expectedProducer) || !sameStrictJsonValue(params.content, expectedContent)) return null;
+    if (!expectedProducer || !sameStrictJsonValue(workflow, expectedProducer) || !sameStrictJsonValue(params.content, expectedContent)) {
+      return publicationRefusal('discussion_replay_result_mismatch');
+    }
     const response = await axios.get(params.serverUrl.replace(/\/+$/, '') + bindDiscussionActionHttpRequestV1('discussion.get', {
       discussionId: params.request.discussionId }).path, { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         Authorization: `Bearer ${params.credentials.token}` }, validateStatus: () => true, ...(params.signal ? { signal: params.signal } : {}) });
-    if (response.status !== 200) return null;
+    if (response.status !== 200) return publicationRefusal('discussion_replay_resource_unavailable');
     const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
-    if (summary.id !== params.request.discussionId || !summary.keyReadiness) return null;
-    const resourceKey = await openResourceDataKey({ credentials: params.credentials, mode: summary.encryptionMode, dataEncryptionKey: summary.dataEncryptionKey });
+    if (summary.id !== params.request.discussionId || !summary.keyReadiness) return publicationRefusal('discussion_replay_resource_not_ready');
+    const resourceKey = await openCliDiscussionKey(params.credentials, summary);
     let openedContent;
     try { openedContent = DiscussionMessageContentV1Schema.safeParse(openSessionStoredContent({ content: params.request.request.content,
       ...(resourceKey.mode === 'plain' ? { mode: 'plain', ctx: null } : { mode: 'e2ee',
         ctx: { encryptionKey: resourceKey.dataKey, encryptionVariant: 'dataKey' } }) })); }
-    catch { return null; }
-    if (!openedContent.success || !sameStrictJsonValue(openedContent.data, expectedContent)) return null;
-    return { ...params.request, producer: expectedProducer, origin: marker.origin,
-      ...(marker.expectedParentRevision !== undefined ? { expectedParentRevision: opened.data.invocation.parentRevision } : {}) };
+    catch { return publicationRefusal('discussion_replay_envelope_invalid'); }
+    if (!openedContent.success || !sameStrictJsonValue(openedContent.data, expectedContent)) return publicationRefusal('discussion_replay_sealed_content_mismatch');
+    return { ok: true as const, value: { ...params.request, producer: expectedProducer, origin: marker.origin,
+      ...(marker.expectedParentRevision !== undefined ? { expectedParentRevision: opened.data.invocation.parentRevision } : {}) } };
   });
 }
 
@@ -136,8 +176,9 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
 }>): Promise<Readonly<{ serverIdentityId?: string; sourceSession?: SessionInputSourceSessionV1; replyReturn?: SessionMessageDiscussionReplyReturnV1;
   draftReview?: DiscussionDraftReviewV1; terminalReturn?: true; runId?: string; toolCallId: string }> | null> {
   return await runWithServerHttpBaseUrl(params.serverUrl, async () => {
-    const approval = await readExecutingDiscussionApproval(params);
-    if (!approval) return null;
+    const executing = await readExecutingDiscussionApproval(params);
+    if (!executing.ok) return null;
+    const approval = executing.approval;
     const docMutation = approval.actionId === 'doc.comment.reply' || approval.actionId === 'doc.edit.propose'
       ? prepareDocDiscussionMutationV1(approval.actionId, approval.actionArgs, params.serverId) : undefined;
     let actionId: string = docMutation?.actionId ?? approval.actionId;
@@ -147,14 +188,14 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     // The Artifact is Account-writable data. The replay owner requires actual
     // present-person ingress for human-mandated Actions; the effect port must
     // retain that same requirement rather than trusting its stored decision.
-    if (requiresPresentUserDecisionForActionInputV1(getActionSpec(approval.actionId), approval.actionArgs)
+    if (requiresPresentUserExecutionAuthorityForActionInputV1(getActionSpec(approval.actionId), approval.actionArgs)
       && params.callerAuthority !== 'present_user') return null;
     const origin = approval.executionOriginV1;
     if (origin.discussionReplyReturn && 'kind' in origin.discussionReplyReturn) return null;
     const terminalReturn = (origin.caller.kind === 'host' || origin.caller.kind === 'workflowRun'
       && origin.caller.runId === origin.discussionReplyReturn?.workflow?.runId) && origin.discussionReplyReturn !== undefined
       && origin.sessionId === params.sessionId && Boolean(origin.machineId);
-    if (origin.serverId !== params.serverId || origin.accountId !== readAccountIdFromToken(params.credentials.token)
+    if (!await isServerProfileHomeIdentity(params.serverId, origin.serverId) || origin.accountId !== readAccountIdFromToken(params.credentials.token)
       || !(origin.caller.kind === 'session' && origin.caller.sessionId === params.sessionId || terminalReturn)
       || origin.sessionId !== undefined && origin.sessionId !== params.sessionId
       || params.request.sessionId !== params.sessionId
@@ -239,16 +280,24 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       }
     }
     if ('operation' in params.request) {
+      if (actionId === 'discussion.post') {
+        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(actionInput);
+        if (!post.success || !('anchorTask' in post.data)) return null;
+        const localId = post.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' });
+        actionInput = projectDiscussionTaskFirstPostV1(post.data, localId);
+        actionId = 'discussion.create';
+      }
       if (actionId !== 'discussion.create') return null;
       const input = DiscussionCreateInputV1Schema.safeParse(actionInput);
       if (!input.success || !sameStrictJsonValue(input.data.attachmentSources ?? [], params.request.attachmentSources ?? [])) return null;
       const body = params.request.request;
-      if ((input.data.creationLocalId ?? deriveApprovedDiscussionMutationLocalId({ artifactId: params.artifactId, purpose: 'creation' })) !== body.creationLocalId
-        || (input.data.firstMessage.localId ?? deriveApprovedDiscussionMutationLocalId({ artifactId: params.artifactId, purpose: 'first_message' })) !== body.firstMessage.localId) return null;
-      const currentness = await fetchAccountEncryptionCurrentness({ token: params.credentials.token,
-        serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal });
-      const key = await openResourceDataKey({ credentials: params.credentials, mode: currentness.mode,
-        dataEncryptionKey: body.dataEncryptionKey ?? null });
+      if ((input.data.creationLocalId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'creation' })) !== body.creationLocalId
+        || (input.data.firstMessage.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'first_message' })) !== body.firstMessage.localId) return null;
+      const key = body.anchor?.kind === 'task' && isInternalTaskReferenceV1(body.anchor.entry)
+        ? await openCliDiscussionCreationKey({ ...params, request: body })
+        : await openResourceDataKey({ credentials: params.credentials, dataEncryptionKey: body.dataEncryptionKey ?? null,
+          mode: (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
+            serverBaseUrl: params.serverUrl, allowCredentialRecovery: false, signal: params.signal })).mode });
       const title = DiscussionTitleV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.titleContent }));
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.firstMessage.content }));
       if ((body.firstMessage.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
@@ -261,18 +310,19 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       if (expected !== actual) return null;
     } else {
       if (actionId !== 'discussion.post' && actionId !== 'discussion.reply') return null;
-      const input = DiscussionPostInputV1Schema.safeParse(actionInput);
-      if (!input.success || input.data.discussionId !== params.request.discussionId
+      const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(actionInput);
+      const discussionId = params.request.discussionId;
+      if (!input.success || 'discussionId' in input.data && input.data.discussionId !== discussionId
         || !sameStrictJsonValue(input.data.attachmentSources ?? [], params.request.attachmentSources ?? [])
-        || (input.data.localId ?? deriveApprovedDiscussionMutationLocalId({ artifactId: params.artifactId, purpose: 'post' })) !== params.request.request.localId) return null;
-      const bound = bindDiscussionActionHttpRequestV1('discussion.get', { discussionId: input.data.discussionId });
+        || (input.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' })) !== params.request.request.localId) return null;
+      const bound = bindDiscussionActionHttpRequestV1('discussion.get', { discussionId });
       const response = await axios.get(params.serverUrl.replace(/\/+$/, '') + bound.path,
         { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` }, validateStatus: () => true, signal: params.signal });
       if (response.status !== 200) return null;
       const summary = DiscussionDetailsResponseV1Schema.parse(response.data).discussion;
-      if (summary.id !== input.data.discussionId || !summary.keyReadiness) return null;
-      const key = await openResourceDataKey({ credentials: params.credentials, mode: summary.encryptionMode,
-        dataEncryptionKey: summary.dataEncryptionKey });
+      if (summary.id !== discussionId || !summary.keyReadiness
+        || 'anchorTask' in input.data && !matchesDiscussionTaskAnchorV1(summary.anchor, input.data.anchorTask, origin.accountId)) return null;
+      const key = await openCliDiscussionKey(params.credentials, summary);
       const body = params.request.request;
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.content }));
       if ((body.docEditProposal === true) !== isDiscussionDocEditProposalContentV1(content)) return null;
@@ -281,15 +331,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     }
     let draftReview: DiscussionDraftReviewV1 | undefined;
     if (!('operation' in params.request)) {
-      const bound = bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId: params.request.discussionId });
-      const response = await axios.get(params.serverUrl.replace(/\/+$/, '') + bound.path,
-        { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.credentials.token}` }, validateStatus: () => true, signal: params.signal });
-      if (response.status !== 200) return null;
-      const roster = DiscussionParticipantsListResponseV1Schema.parse(response.data);
-      const participant = roster.participants.find(row => row.participant.kind === 'session'
-        ? row.participant.sessionId === params.sessionId : 'sessionId' in row && row.sessionId === params.sessionId);
-      if (!participant || participant.answerPolicy === 'reads_only') return null;
-      if (participant.answerPolicy === 'drafts_for_approval' || params.callerAuthority === 'present_user') {
+      if (approval.discussionDraftReview || params.callerAuthority === 'present_user') {
         // The stored decision label alone is editable Account data. The exact
         // original executor must also receive authenticated human ingress.
         // Preserve its actual reviewer even if participant policy changed
@@ -297,6 +339,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
         if (params.callerAuthority !== 'present_user') return null;
         const requesterAdmission = await admitApprovalRequesterDecisionV1({ request: approval,
           context: { authority: params.callerAuthority, runtimeAccountId: origin.accountId,
+            serverId: origin.serverId, serverIdentityId: origin.serverIdentityId,
             ...(params.requesterApprovalDecision ? { requesterApprovalDecision: params.requesterApprovalDecision } : {}),
             ...(params.signal ? { signal: params.signal } : {}) } });
         if (!requesterAdmission.ok) return null;

@@ -1,8 +1,10 @@
-import { VoiceAssistantActionSchema } from '@happier-dev/protocol/voice/actions';
-import { VoiceRealtimeJsonValueSchema, VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
+import { VoiceRealtimeToolCallV1Schema, VoiceRealtimeToolResultV1Schema, type VoiceRealtimeJsonValue, type VoiceRealtimeToolCallV1, type VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
+import { decodeVoiceToolInput } from './voiceActionExecution';
+import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
+import type { SpokenActionTurnOrigin } from './executeSpokenAction';
 
 export class RealtimeToolBarrierError extends Error {
-  readonly code: 'duplicate_call_id' | 'response_conflict' | 'too_many_calls' | 'capacity_exceeded' | 'disposed';
+  readonly code: 'duplicate_call_id' | 'response_conflict' | 'disposed';
 
   constructor(code: RealtimeToolBarrierError['code']) {
     super(code);
@@ -23,67 +25,66 @@ export class RealtimeToolExecutionError extends Error {
   }
 }
 
-export type RealtimeToolAuthorization =
-  | Readonly<{ status: 'allowed' }>
-  | Readonly<{ status: 'denied'; code?: string }>;
-
 export type RealtimeToolValidation =
-  | Readonly<{ status: 'allowed' }>
-  | Readonly<{ status: 'rejected'; code?: string }>;
+  | Readonly<{ status: 'allowed'; call?: VoiceRealtimeToolCallV1 }>
+  | Readonly<{ status: 'rejected'; code?: string; failure?: Extract<ReturnType<typeof decodeVoiceToolInput>, { ok: false }> }>;
 
 export type RealtimeToolEffectClass = 'read_only' | 'mutation' | 'external';
 
 export type RealtimeToolBarrierResult = Readonly<{
-  /**
-   * `detached` is a delivery-only interruption. Completed results stay
-   * attempt-owned so the controller can redeliver them with current redaction
-   * only after the provider has proven that its response/call identity holds.
-   */
-  status: 'submitted' | 'cancelled' | 'detached' | 'failed';
+  status: 'submitted' | 'cancelled' | 'failed';
   results: readonly VoiceRealtimeToolResultV1[];
 }>;
+
+// The wire failure envelope excludes output. Keep its already-redacted owner
+// value with the retained result so later delivery can refresh privacy and
+// derive the same human outcome without reconstructing or retaining raw data.
+type RetainedToolResult = Readonly<{
+  result: VoiceRealtimeToolResultV1;
+  redactedFailure?: unknown;
+  redactionContext?: unknown;
+  fresh?: boolean;
+}>;
+
+type RetainedBarrierResult = Readonly<{
+  status: RealtimeToolBarrierResult['status'];
+  results: readonly RetainedToolResult[];
+}>;
+
+function publicBarrierResult(value: RetainedBarrierResult): RealtimeToolBarrierResult {
+  return Object.freeze({ status: value.status, results: Object.freeze(value.results.map(({ result }) => result)) });
+}
 
 type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
-  authorizeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal) => Promise<RealtimeToolAuthorization>;
-  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal) => Promise<unknown>;
+  executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<unknown>;
+  /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
+  readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
+  summarizeResult?: (redactedValue: unknown, call: VoiceRealtimeToolCallV1) => string | null;
   submitResults: (
     responseId: string,
     results: readonly VoiceRealtimeToolResultV1[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal) => Promise<void>;
-  timeoutMs?: number;
-  maxResponses?: number;
-  maxCallsPerResponse?: number;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<void>;
 }>;
 
 type ResponseRecord = {
-  fingerprint: string;
+  responseId: string;
   calls: readonly VoiceRealtimeToolCallV1[];
-  /** Terminal attempt/call cancellation; never used for a transport detach. */
+  turnOrigin: SpokenActionTurnOrigin;
   controller: AbortController;
-  /** The current provider-delivery leg, independently abortable on detach. */
-  deliveryController: AbortController;
-  detached: boolean;
-  promise: Promise<RealtimeToolBarrierResult>;
-  settled: boolean;
-  result: RealtimeToolBarrierResult | null;
 };
 
 type EffectOutcomeRecord = {
   fingerprint: string;
-  promise: Promise<VoiceRealtimeToolResultV1>;
-  result: VoiceRealtimeToolResultV1 | null;
+  promise: Promise<RetainedToolResult>;
+  result: RetainedToolResult | null;
 };
 
 const SAFE_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
-
-function clampPositiveInteger(value: number | undefined, fallback: number): number {
-  return Number.isFinite(value) && Number(value) > 0 ? Math.max(1, Math.floor(Number(value))) : fallback;
-}
 
 function isJsonArray(value: VoiceRealtimeJsonValue): value is readonly VoiceRealtimeJsonValue[] {
   return Array.isArray(value);
@@ -99,18 +100,6 @@ function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeTool
   return [...calls].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId));
 }
 
-function responseFingerprint(calls: readonly VoiceRealtimeToolCallV1[]): string {
-  const value: readonly VoiceRealtimeJsonValue[] = calls.map((call) => ({
-    v: call.v,
-    responseId: call.responseId,
-    callId: call.callId,
-    toolName: call.toolName,
-    order: call.order,
-    arguments: call.arguments,
-  }));
-  return stableJson(value);
-}
-
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {
   return stableJson({
     toolName: call.toolName,
@@ -119,32 +108,32 @@ function effectFingerprint(call: VoiceRealtimeToolCallV1): string {
 }
 
 function projectResultToCall(
-  result: VoiceRealtimeToolResultV1,
+  retained: RetainedToolResult,
   call: VoiceRealtimeToolCallV1,
-): VoiceRealtimeToolResultV1 {
-  return VoiceRealtimeToolResultV1Schema.parse({
-    ...result,
+): RetainedToolResult {
+  if (retained.result.responseId === call.responseId && retained.result.callId === call.callId
+    && retained.result.toolName === call.toolName && retained.result.order === call.order) return retained;
+  return { ...retained, result: VoiceRealtimeToolResultV1Schema.parse({
+    ...retained.result,
     responseId: call.responseId,
     callId: call.callId,
     toolName: call.toolName,
     order: call.order,
-  });
+  }) };
 }
 
 function terminalResult(
   call: VoiceRealtimeToolCallV1,
-  status: Exclude<VoiceRealtimeToolResultV1['status'], 'success'>,
+  status: 'denied' | 'cancelled' | 'error',
   errorCode: string,
-): VoiceRealtimeToolResultV1 {
+): RetainedToolResult {
   const fallbackCode = status === 'denied'
     ? 'permission_denied'
     : status === 'cancelled'
       ? 'tool_cancelled'
-      : status === 'timeout'
-        ? 'tool_timeout'
-        : 'tool_failed';
+      : 'tool_failed';
   const safeErrorCode = SAFE_ERROR_CODE_PATTERN.test(errorCode) ? errorCode : fallbackCode;
-  return VoiceRealtimeToolResultV1Schema.parse({
+  return { result: VoiceRealtimeToolResultV1Schema.parse({
     v: 1,
     responseId: call.responseId,
     callId: call.callId,
@@ -152,7 +141,7 @@ function terminalResult(
     order: call.order,
     status,
     errorCode: safeErrorCode,
-  });
+  }) };
 }
 
 async function raceWithAbort<T>(startOperation: () => Promise<T>, signal: AbortSignal): Promise<T> {
@@ -172,50 +161,61 @@ async function raceWithAbort<T>(startOperation: () => Promise<T>, signal: AbortS
 }
 
 export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
-  const timeoutMs = clampPositiveInteger(deps.timeoutMs, 30_000);
-  const maxResponses = clampPositiveInteger(deps.maxResponses, 128);
-  const maxCallsPerResponse = clampPositiveInteger(deps.maxCallsPerResponse, 64);
-  const responses = new Map<string, ResponseRecord>();
+  const activeResponses = new Set<ResponseRecord>();
   const effectOutcomes = new Map<string, EffectOutcomeRecord>();
   let disposed = false;
+  const readRedactionContext = () => deps.readRedactionContext
+    ? JSON.stringify(deps.readRedactionContext()) : undefined;
 
-  const evictSettledResponses = (targetSize: number): void => {
-    if (responses.size <= targetSize) return;
-    for (const [responseId, record] of responses) {
-      // A failed delivery still owns a completed result.
-      // Keep that bounded same-call custody until it is redelivered or the
-      // attempt disposes; evicting it would turn a replay into re-execution.
-      if (
-        !record.settled
-        || record.result?.status === 'failed'
-        || record.result?.status === 'detached'
-      ) continue;
-      responses.delete(responseId);
-      if (responses.size <= targetSize) return;
+  const redactFailure = (
+    call: VoiceRealtimeToolCallV1,
+    status: VoiceRealtimeToolResultV1['status'],
+    value: unknown,
+  ): RetainedToolResult => {
+    try {
+      const redactionContext = readRedactionContext();
+      const projected = deps.redactResult(value, call);
+      const failure = projected !== null && typeof projected === 'object' && !Array.isArray(projected)
+        ? projected : null;
+      const projectedErrorCode = failure === null ? undefined : Reflect.get(failure, 'errorCode');
+      const errorDetails = failure === null ? undefined : Reflect.get(failure, 'details');
+      const summary = deps.summarizeResult?.(projected, call);
+      return { redactionContext, fresh: true, redactedFailure: projected, result: VoiceRealtimeToolResultV1Schema.parse({
+        v: 1, responseId: call.responseId, callId: call.callId, toolName: call.toolName,
+        order: call.order, status, errorCode: projectedErrorCode,
+        ...(errorDetails === undefined ? {} : { errorDetails }),
+        ...(summary ? { summary } : {}),
+      }) };
+    } catch {
+      return terminalResult(call, 'error', 'redaction_failed');
     }
   };
 
-  const resetDeliveryController = (record: ResponseRecord): void => {
-    record.deliveryController.abort();
-    const deliveryController = new AbortController();
-    if (record.controller.signal.aborted) deliveryController.abort();
-    else record.controller.signal.addEventListener(
-      'abort',
-      () => deliveryController.abort(),
-      { once: true },
-    );
-    record.deliveryController = deliveryController;
+  const projectSuccess = (call: VoiceRealtimeToolCallV1, value: unknown): RetainedToolResult => {
+    const redactionContext = readRedactionContext();
+    const output = deps.redactResult(value, call);
+    const summary = deps.summarizeResult?.(output, call);
+    return { redactionContext, fresh: true, result: VoiceRealtimeToolResultV1Schema.parse({ v: 1, responseId: call.responseId, callId: call.callId,
+      toolName: call.toolName, order: call.order, status: 'success', output, ...(summary ? { summary } : {}),
+    }) };
   };
 
   const redactCompletedResults = (
-    results: readonly VoiceRealtimeToolResultV1[],
+    results: readonly RetainedToolResult[],
     calls: readonly VoiceRealtimeToolCallV1[],
-  ): readonly VoiceRealtimeToolResultV1[] => Object.freeze(results.map((result, index) => {
-    if (result.status !== 'success') return result;
+  ): readonly RetainedToolResult[] => Object.freeze(results.map((retained, index) => {
     const call = calls[index]!;
+    if (deps.readRedactionContext && retained.fresh
+      && retained.redactionContext === readRedactionContext()) return retained;
+    const result = retained.result;
+    if (result.status !== 'success') {
+      return redactFailure(call, result.status, retained.redactedFailure ?? {
+        ok: false, errorCode: result.errorCode,
+        ...(result.errorDetails === undefined ? {} : { details: result.errorDetails }),
+      });
+    }
     try {
-      const output = VoiceRealtimeJsonValueSchema.parse(deps.redactResult(result.output, call));
-      return VoiceRealtimeToolResultV1Schema.parse({ ...result, output });
+      return projectSuccess(call, result.output);
     } catch {
       return terminalResult(call, 'error', 'redaction_failed');
     }
@@ -223,32 +223,26 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
 
   const submitCompletedResults = async (
     responseId: string,
-    results: readonly VoiceRealtimeToolResultV1[],
+    results: readonly RetainedToolResult[],
     record: ResponseRecord,
-  ): Promise<RealtimeToolBarrierResult> => {
+  ): Promise<RetainedBarrierResult> => {
     const redactedResults = redactCompletedResults(results, record.calls);
-    const executionSignal = record.controller.signal;
-    const deliverySignal = record.deliveryController.signal;
-    const deliveryDetached = (): boolean => record.detached && !executionSignal.aborted;
-    if (executionSignal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
-    if (deliveryDetached()) return Object.freeze({ status: 'detached', results: redactedResults });
+    const signal = record.controller.signal;
+    if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
     try {
       await raceWithAbort(
-        () => deps.submitResults(responseId, redactedResults, deliverySignal),
-        deliverySignal,
+        () => deps.submitResults(responseId, redactedResults.map(({ result }) => result), signal),
+        signal,
       );
-      if (executionSignal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
-      if (deliveryDetached()) return Object.freeze({ status: 'detached', results: redactedResults });
+      if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
       await raceWithAbort(
-        () => deps.continueResponse(responseId, deliverySignal),
-        deliverySignal,
+        () => deps.continueResponse(responseId, signal, record.turnOrigin),
+        signal,
       );
-      if (executionSignal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
-      if (deliveryDetached()) return Object.freeze({ status: 'detached', results: redactedResults });
+      if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
       return Object.freeze({ status: 'submitted', results: redactedResults });
     } catch {
-      if (executionSignal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
-      if (deliveryDetached()) return Object.freeze({ status: 'detached', results: redactedResults });
+      if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
       return Object.freeze({ status: 'failed', results: redactedResults });
     }
   };
@@ -256,65 +250,47 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
   const executeOne = async (
     call: VoiceRealtimeToolCallV1,
     responseSignal: AbortSignal,
-  ): Promise<VoiceRealtimeToolResultV1> => {
-    const validation = deps.validateCall?.(call) ?? (
-      VoiceAssistantActionSchema.safeParse({ t: call.toolName, args: call.arguments }).success
-        ? { status: 'allowed' as const }
-        : { status: 'rejected' as const, code: 'invalid_tool_call' }
-    );
+    turnOrigin: SpokenActionTurnOrigin,
+  ): Promise<RetainedToolResult> => {
+    const validation = deps.validateCall?.(call) ?? (() => {
+      const input = decodeVoiceToolInput(call.toolName, call.arguments);
+      return input.ok ? { status: 'allowed' as const, call: { ...call, toolName: input.toolName, arguments: input.arguments } }
+        : { status: 'rejected' as const, code: 'invalid_tool_call', failure: input };
+    })();
     if (validation.status === 'rejected') {
-      return terminalResult(call, 'error', validation.code ?? 'invalid_tool_call');
+      const errorCode = validation.code ?? 'invalid_tool_call';
+      return validation.failure ? redactFailure(call, 'error', { ...validation.failure, errorCode })
+        : terminalResult(call, 'error', errorCode);
     }
+    const admittedCall = validation.call ?? call;
     const controller = new AbortController();
     const abort = () => controller.abort();
     responseSignal.addEventListener('abort', abort, { once: true });
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
     try {
-      const authorization = await raceWithAbort(
-        () => deps.authorizeCall(call, controller.signal),
-        controller.signal,
-      );
-      if (authorization.status === 'denied') {
-        return terminalResult(call, 'denied', authorization.code ?? 'permission_denied');
-      }
-      const effectClass = deps.classifyCall?.(call) ?? 'read_only';
-      const executeAndRedact = async (): Promise<VoiceRealtimeToolResultV1> => {
+      const effectClass = deps.classifyCall?.(admittedCall) ?? 'read_only';
+      const executeAndRedact = async (): Promise<RetainedToolResult> => {
         try {
-          const rawResult = effectClass !== 'read_only'
-            ? await raceWithAbort(() => deps.executeCall(call, controller.signal), controller.signal)
-            : await deps.executeCall(call, controller.signal);
-          let redacted: VoiceRealtimeJsonValue;
+          const rawResult = await deps.executeCall(admittedCall, controller.signal, turnOrigin);
           try {
-            redacted = VoiceRealtimeJsonValueSchema.parse(deps.redactResult(rawResult, call));
+            if (rawResult !== null && typeof rawResult === 'object' && Reflect.get(rawResult, 'ok') === false) {
+              const errorCode: unknown = Reflect.get(rawResult, 'errorCode');
+              return redactFailure(admittedCall, 'error', { ...rawResult,
+                errorCode: typeof errorCode === 'string' && errorCode ? errorCode : 'tool_failed' });
+            }
+            return projectSuccess(admittedCall, rawResult);
           } catch {
             return terminalResult(call, 'error', 'redaction_failed');
           }
-          return VoiceRealtimeToolResultV1Schema.parse({
-            v: 1,
-            responseId: call.responseId,
-            callId: call.callId,
-            toolName: call.toolName,
-            order: call.order,
-            status: 'success',
-            output: redacted,
-          });
         } catch (error) {
-          if (effectClass !== 'read_only' && (controller.signal.aborted || !(error instanceof RealtimeToolExecutionError))) {
-            return terminalResult(call, 'error', 'outcome_unknown');
-          }
-          if (timedOut) return terminalResult(call, 'timeout', 'tool_timeout');
           if (error instanceof RealtimeToolExecutionError) {
             return terminalResult(call, error.resultStatus, error.safeCode);
           }
-          return terminalResult(call, 'error', 'tool_failed');
+          const failure = resolveVoiceToolExecutionFailure(error, effectClass !== 'read_only');
+          return redactFailure(admittedCall, 'error', failure);
         }
       };
 
-      let execution: Promise<VoiceRealtimeToolResultV1>;
+      let execution: Promise<RetainedToolResult>;
       let effectOutcome: EffectOutcomeRecord | null = null;
       if (effectClass === 'read_only') {
         execution = executeAndRedact();
@@ -326,7 +302,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
             return terminalResult(call, 'error', 'tool_call_identity_conflict');
           }
           effectOutcome = existingOutcome;
-          execution = effectOutcome.promise;
+          execution = effectOutcome.promise.then(result => ({ ...result, fresh: false }));
         } else {
           const initialExecution = executeAndRedact();
           const record: EffectOutcomeRecord = {
@@ -352,22 +328,17 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         return projectResultToCall(result, call);
       } catch (error) {
         if (effectOutcome?.result) {
-          return projectResultToCall(effectOutcome.result, call);
-        }
-        if (effectClass !== 'read_only' && effectOutcome && (responseSignal.aborted || timedOut)) {
-          return projectResultToCall(await effectOutcome.promise, call);
+          return projectResultToCall({ ...effectOutcome.result, fresh: false }, call);
         }
         throw error;
       }
     } catch (error) {
       if (responseSignal.aborted) return terminalResult(call, 'cancelled', 'tool_cancelled');
-      if (timedOut) return terminalResult(call, 'timeout', 'tool_timeout');
       if (error instanceof RealtimeToolExecutionError) {
         return terminalResult(call, error.resultStatus, error.safeCode);
       }
       return terminalResult(call, 'error', 'tool_failed');
     } finally {
-      clearTimeout(timer);
       responseSignal.removeEventListener('abort', abort);
       controller.abort();
     }
@@ -377,9 +348,9 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     responseId: string,
     calls: readonly VoiceRealtimeToolCallV1[],
     record: ResponseRecord,
-  ): Promise<RealtimeToolBarrierResult> => {
+  ): Promise<RetainedBarrierResult> => {
     const controller = record.controller;
-    const retainedEffectResults = (): readonly VoiceRealtimeToolResultV1[] => Object.freeze(
+    const retainedEffectResults = (): readonly RetainedToolResult[] => Object.freeze(
       calls.flatMap((call) => {
         const outcome = effectOutcomes.get(call.callId);
         if (!outcome || outcome.fingerprint !== effectFingerprint(call) || !outcome.result) return [];
@@ -389,7 +360,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     if (controller.signal.aborted) {
       return Object.freeze({ status: 'cancelled', results: Object.freeze([]) });
     }
-    const completedResults = await Promise.all(calls.map(async (call) => await executeOne(call, controller.signal)));
+    const completedResults = await Promise.all(calls.map(async (call) => await executeOne(call, controller.signal, record.turnOrigin)));
     if (controller.signal.aborted) {
       return Object.freeze({ status: 'cancelled', results: retainedEffectResults() });
     }
@@ -404,12 +375,10 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     responseId: string;
     calls: readonly unknown[];
     signal?: AbortSignal | null;
+    turnOrigin?: SpokenActionTurnOrigin;
   }>): Promise<RealtimeToolBarrierResult> => {
     if (disposed) throw new RealtimeToolBarrierError('disposed');
     const responseId = input.responseId;
-    if (input.calls.length > maxCallsPerResponse) {
-      throw new RealtimeToolBarrierError('too_many_calls');
-    }
     const calls = sortCalls(input.calls.map((raw) => VoiceRealtimeToolCallV1Schema.parse(raw)));
     if (!responseId || responseId.trim() !== responseId || calls.some((call) => call.responseId !== responseId)) {
       throw new RealtimeToolBarrierError('response_conflict');
@@ -419,102 +388,38 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       if (callIds.has(call.callId)) throw new RealtimeToolBarrierError('duplicate_call_id');
       callIds.add(call.callId);
     }
-    const fingerprint = responseFingerprint(calls);
-    const existing = responses.get(responseId);
-    if (existing) {
-      if (existing.fingerprint !== fingerprint) throw new RealtimeToolBarrierError('response_conflict');
-      // Each proven duplicate delivery needs its own result (SDK callbacks
-      // can be concurrent). Serialize delivery, not execution, and reapply
-      // current privacy to the canonical retained result every time.
-      const abort = () => existing.controller.abort();
-      if (input.signal?.aborted) abort();
-      else input.signal?.addEventListener('abort', abort, { once: true });
-      existing.settled = false;
-      const replay = existing.promise.then(async (previous) => {
-        if (previous.status === 'cancelled' || existing.controller.signal.aborted) return previous;
-        existing.detached = false;
-        resetDeliveryController(existing);
-        return await submitCompletedResults(responseId, previous.results, existing);
-      }).then((result) => {
-        existing.result = result;
-        if (result.status === 'cancelled' && responses.get(responseId) === existing) {
-          responses.delete(responseId);
-        }
-        return result;
-      }).finally(() => {
-        input.signal?.removeEventListener('abort', abort);
-        if (existing.promise === replay) existing.settled = true;
-        evictSettledResponses(maxResponses);
-      });
-      existing.promise = replay;
-      return await replay;
-    }
-
-    evictSettledResponses(maxResponses - 1);
-    if (responses.size >= maxResponses) {
-      throw new RealtimeToolBarrierError('capacity_exceeded');
-    }
-
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (input.signal?.aborted) abort();
     else input.signal?.addEventListener('abort', abort, { once: true });
     const record: ResponseRecord = {
-      fingerprint,
-      calls,
-      controller,
-      deliveryController: new AbortController(),
-      detached: false,
-      settled: false,
-      result: null,
-      promise: Promise.resolve({ status: 'cancelled', results: [] }),
+      responseId, calls, turnOrigin: input.turnOrigin ?? 'synthetic', controller,
     };
-    resetDeliveryController(record);
-    const response = executeResponse(responseId, calls, record)
-      .then((result) => {
-        if (record.promise === response) record.settled = true;
-        record.result = result;
-        if (result.status === 'cancelled' && responses.get(responseId) === record) {
-          responses.delete(responseId);
-        }
-        return result;
-      })
-      .finally(() => {
-        if (record.promise === response) record.settled = true;
-        input.signal?.removeEventListener('abort', abort);
-        evictSettledResponses(maxResponses);
-      });
-    record.promise = response;
-    responses.set(responseId, record);
-    return await record.promise;
+    activeResponses.add(record);
+    try {
+      return publicBarrierResult(await executeResponse(responseId, calls, record));
+    } finally {
+      activeResponses.delete(record);
+      input.signal?.removeEventListener('abort', abort);
+    }
   };
 
   return Object.freeze({
     run,
-    /**
-     * A reconnect loses only this provider delivery leg. It must not abort
-     * execution: completed results remain in this attempt-local response
-     * record until the controller can prove same-call resumption.
-     */
-    detach: (responseId: string): boolean => {
-      const record = responses.get(responseId);
-      if (!record || record.settled) return false;
-      record.detached = true;
-      record.deliveryController.abort();
-      return true;
-    },
-    /** Terminal response cancellation, distinct from a transport detach. */
     cancel: (responseId: string): boolean => {
-      const record = responses.get(responseId);
-      if (!record || record.settled) return false;
-      record.controller.abort();
-      return true;
+      let cancelled = false;
+      for (const record of activeResponses) {
+        if (record.responseId !== responseId) continue;
+        record.controller.abort();
+        cancelled = true;
+      }
+      return cancelled;
     },
     dispose: (): void => {
       if (disposed) return;
       disposed = true;
-      for (const record of responses.values()) record.controller.abort();
-      responses.clear();
+      for (const record of activeResponses) record.controller.abort();
+      activeResponses.clear();
       effectOutcomes.clear();
     },
   });

@@ -1,3 +1,4 @@
+import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { NotificationChannelCatalogRecordV1Schema, NotificationChannelRecordV1Schema, WebhookNotificationChannelRecordV1Schema,
     type NotificationChannelRecordV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
@@ -15,12 +16,14 @@ import { requireOneShotAccountSettingsMutationApplied, syncSettings } from '@/sy
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
-import { Platform } from 'react-native';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sendExpoLocalNotification } from '@/activity/notifications/channels/sendExpoLocalNotification';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { PUSH_NOTIFICATION_SOUND_IDS, resolveExpoNotificationSoundName } from '@happier-dev/protocol/push/pushNotificationActions';
+import { playBundledSound, resolveNotificationSoundPreviewTarget } from './playBundledSound';
+import { createUiAccountAction } from './accountActionDeps';
+import { ActionExecuteFailureSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 function patchChannel(channel: NotificationChannelRecordV1, patch: NotificationChannelConfigurationPatch): NotificationChannelRecordV1 {
     const topics = { ...channel.topics };
@@ -99,6 +102,19 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
         }
         if (!account) return { ok: false, errorCode: 'action_account_scope_unavailable', error: 'action_account_scope_unavailable' };
         account.assertCurrent();
+        if (actionId === 'notifications.webhooks.test') {
+            const target = NotificationConfigurationActionInputSchemas[actionId].parse(input);
+            try {
+                const result = await createUiAccountAction({ account })({ actionId, input: target, context });
+                const failure = ActionExecuteFailureSchema.safeParse(result);
+                // The common Action output owner preserves pending approval and
+                // validates delivery results; a pending review is not an outage.
+                return failure.success ? { status: 'unreachable', reason: failure.data.errorCode } : result;
+            } catch (error) {
+                context.signal?.throwIfAborted();
+                return { status: 'unreachable', reason: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'transport_error' };
+            }
+        }
         if (actionId === 'notifications.push.permission.request') {
             const { purpose } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
             const { isExpoPushNotificationChannelEnabled } = await import('@happier-dev/protocol/account/settings/accountSettings');
@@ -113,21 +129,41 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
         }
         if (actionId === 'notifications.sounds.preview') {
             NotificationConfigurationActionInputSchemas[actionId].parse(input);
-            if (Platform.OS === 'web' || isDesktopHost()) return {
+            const target = resolveNotificationSoundPreviewTarget();
+            if (target === 'unsupported') return {
                 ok: false, errorCode: 'native_notification_preview_unsupported', error: 'native_notification_preview_unsupported',
             };
             const settings = await account.readSettings();
             account.assertCurrent();
             context.signal?.throwIfAborted();
             const soundId = settings.attentionDeliveryPolicyV1.sounds.defaultSoundId;
-            const sound = storage.getState().localSettings.attentionDeviceOverridesV1.sounds.enabled === false
-                || soundId === PUSH_NOTIFICATION_SOUND_IDS.none ? null : resolveExpoNotificationSoundName(soundId);
+            const enabled = storage.getState().localSettings.attentionDeviceOverridesV1.sounds.enabled !== false
+                && soundId !== PUSH_NOTIFICATION_SOUND_IDS.none;
+            if (target === 'desktop') {
+                // Webviews have no OS-default notification chime; use the calm bundled default.
+                if (enabled) await playBundledSound(soundId === PUSH_NOTIFICATION_SOUND_IDS.urgent
+                    ? PUSH_NOTIFICATION_SOUND_IDS.urgent : PUSH_NOTIFICATION_SOUND_IDS.soft);
+                return { notificationId: 'desktop-sound-preview' };
+            }
+            const sound = enabled ? resolveExpoNotificationSoundName(soundId) : null;
             const notificationId = await sendExpoLocalNotification({
                 title: t('settingsNotifications.sounds.previewNotificationTitle'),
                 body: t('settingsNotifications.sounds.previewNotificationBody'),
                 sound,
             });
             return { notificationId };
+        }
+        if (actionId === 'notifications.push.test') {
+            const { tokenId } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
+            const response = await account.request(`/v1/push-tokens/${encodeURIComponent(tokenId)}/test`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
+                signal: context.signal,
+            });
+            account.assertCurrent();
+            context.signal?.throwIfAborted();
+            if (response.status === 404) return { status: 'unsupported' };
+            if (!response.ok) throw new Error('Remote push test acceptance could not be confirmed');
+            return PushNotificationTestResultSchema.parse(await response.json());
         }
         if (actionId === 'notifications.push.register') {
             NotificationConfigurationActionInputSchemas[actionId].parse(input);
@@ -214,12 +250,12 @@ export function createNotificationConfigurationAction(account: LazyActionAccount
             }
             if (actionId === 'notifications.webhooks.remove') next = channels.filter(row => row !== channel);
             else if (actionId === 'notifications.webhooks.signingSecret.clear') next = channels.map(row => row === channel ? { ...channel, signingSecretRef: null } : row);
-            else {
+            else if (actionId === 'notifications.webhooks.update') {
                 const { patch } = NotificationConfigurationActionInputSchemas[actionId].parse(input);
                 const edited = WebhookNotificationChannelRecordV1Schema.parse({ ...patchChannel(channel, patch),
                     ...(patch.url === undefined ? {} : { url: patch.url }) });
                 next = channels.map(row => row === channel ? edited : row);
-            }
+            } else return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
         }
         const receipt = await writeNotificationChannelCatalogInContext(account, { record: { v: 1, channels: [...next] },
             expectedRevision: catalog.revision }, context.signal);

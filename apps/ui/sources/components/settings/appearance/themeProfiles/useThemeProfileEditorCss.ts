@@ -1,0 +1,86 @@
+import * as React from 'react';
+import type { ThemeSurfacePaintSource } from '@happier-dev/plugin-sdk/ui';
+import type { ThemeProfileMode, ThemeProfileV1 } from '@/theme/profiles/themeProfileTypes';
+import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
+import { usePreparedThemeCss } from '@/theme/css/usePreparedThemeCss';
+import { useThemeColorInspector, type ThemeInspectionTarget } from '@/theme/css/useThemeColorInspector';
+import { THEME_PROFILE_TOKEN_DEFINITIONS_BY_ID } from '@/theme/profiles/themeProfileTokenRegistry';
+import { t } from '@/text';
+import { useThemeCssCoverageFacts } from './useThemeCssCoverageFacts';
+import { useThemeSurfaceReference } from './ThemeSurfaceReference';
+import type { ThemeEditorView, ThemeProfileEditorViewProps } from './themeProfileEditorViewTypes';
+
+const EMPTY_IDS: readonly string[] = [];
+const excludeEditor = (element: Element) => Boolean(element.closest('[data-testid="settings-theme-profile-editor"]'));
+
+function editableTokens(target: ThemeInspectionTarget): readonly string[] {
+    return [...new Set(target.paintRoles.flatMap(role => role.source.kind === 'token' ? [role.source.ref]
+        : role.source.kind === 'derived' ? role.source.from : EMPTY_IDS))]
+        .filter(id => THEME_PROFILE_TOKEN_DEFINITIONS_BY_ID[id] !== undefined);
+}
+function tokenLabel(id: string): string {
+    const token = THEME_PROFILE_TOKEN_DEFINITIONS_BY_ID[id];
+    return token?.labelKey ? t(token.labelKey) : token?.label ?? id;
+}
+function paintSourceLabel(source: ThemeSurfacePaintSource): string {
+    switch (source.kind) {
+        case 'token': return tokenLabel(source.ref);
+        case 'derived': return t('settingsAppearance.themeProfiles.pickDerivedFrom', { roles: source.from.map(tokenLabel).join(' · ') });
+        case 'fixed': return t('settingsAppearance.themeProfiles.pickFixedColor');
+    }
+}
+
+/** Existing editor views consume the CSS and paint owners only while demanded. */
+export function useThemeProfileEditorCss(input: Readonly<{
+    draft: ThemeProfileV1 | null;
+    mode: ThemeProfileMode;
+    view: ThemeEditorView;
+    presented: boolean;
+    readonly: boolean;
+    editorRef: React.RefObject<CodeEditorHandle | null>;
+    onChange: (css: string) => void;
+    onViewChange: (view: ThemeEditorView) => void;
+    onQueryChange: (query: string) => void;
+}>) {
+    const [pickedTokenIds, setPickedTokenIds] = React.useState<readonly string[] | undefined>();
+    const getPaintMap = React.useCallback(() => input.draft
+        ? projectThemeSurfacePaintMap({ profile: input.draft }, input.mode) : [],
+    [input.draft, input.mode]);
+    const onPick = React.useCallback((target: ThemeInspectionTarget) => {
+        const ids = editableTokens(target);
+        setPickedTokenIds(ids.length ? ids : undefined);
+        input.onQueryChange('');
+        input.onViewChange('colors');
+    }, [input.onQueryChange, input.onViewChange]);
+    const inspector = useThemeColorInspector({ paintMap: getPaintMap, onPick,
+        onCancel: () => setPickedTokenIds(undefined), excludeElement: excludeEditor });
+    React.useEffect(() => {
+        if (!input.presented || input.view === 'css') inspector.cancel();
+    }, [input.presented, input.view, inspector.cancel]);
+    const toggle = React.useCallback(() => {
+        if (inspector.active) inspector.cancel();
+        else inspector.activate();
+    }, [inspector.active, inspector.activate, inspector.cancel]);
+    const active = input.presented && (input.view === 'css' || inspector.active);
+    const source = input.draft?.css ?? '';
+    const { prepared, error } = usePreparedThemeCss(active ? source : '', active);
+    const { onReady: decorate, reveal, facts } = useThemeCssCoverageFacts({
+        coverage: active ? prepared?.detailedCoverage ?? null : null, source, editorRef: input.editorRef });
+    const { surfaces, onInsertSelector } = useThemeSurfaceReference({ active, readonly: input.readonly, source,
+        editorRef: input.editorRef, onChange: input.onChange, reveal });
+    const targetIds = inspector.target ? editableTokens(inspector.target) : EMPTY_IDS;
+    const picker: ThemeProfileEditorViewProps['picker'] = inspector.available ? {
+        active: inspector.active, onToggle: toggle,
+        target: inspector.target ? { surface: inspector.target.address.surface,
+            roleLabel: [...new Set(inspector.target.paintRoles.map(role => paintSourceLabel(role.source)))].join(' · '),
+            roleId: targetIds.length ? targetIds.join(', ') : inspector.target.selector } : null,
+    } : undefined;
+    return { picker, pickedTokenIds,
+        highlightedTokenId: pickedTokenIds?.length === 1 ? pickedTokenIds[0] : null,
+        error,
+        css: { value: source, resetKey: input.draft?.id ?? '', onChange: input.onChange,
+            editorRef: input.editorRef, onReady: decorate, surfaces, onInsertSelector,
+            ...facts },
+    };
+}

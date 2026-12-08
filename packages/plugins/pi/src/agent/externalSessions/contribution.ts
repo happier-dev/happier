@@ -1,10 +1,12 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { Dir, Dirent } from 'node:fs';
-import { lstat, opendir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, open, opendir, readdir, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import type {
+  AgentExternalSessionsListCandidatesRequest,
   AgentExternalSessionLinkData,
   AgentExternalSessionLinkDataValue,
   AgentExternalSessionTranscriptItem,
@@ -25,7 +27,13 @@ import type {
 import {
   compareExternalSessionCandidatePrecedence,
   createAgentExternalSessionsProducerOverflowFailure,
+  createExternalSessionCandidateArrayByteCounter,
+  ExternalSessionActivityPageBudgetError,
   getAgentExternalSessionsInvocationFailure,
+  pageExternalSessionCandidatesByActivity,
+  parseExternalSessionActivityPosition,
+  type ExternalSessionActivityPosition,
+  projectExternalSessionCandidateTitle,
   readSessionInputPromptUserTextV1,
   isAgentExternalSessionsResultWithinByteBudget,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -34,12 +42,14 @@ import {
   canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
 import {
   isRecord,
-  parseTimestampMs } from '@happier-dev/plugin-sdk';
+  parseTimestampMs,
+  readString,
+} from '@happier-dev/plugin-sdk';
 import {
   readJsonlFileBackwardPage,
   createExternalSessionUnsupportedTranscriptItem,
+  extractUserMessageText,
   readJsonlFileForward,
-  scanJsonlSessionFile,
   discoverAgentAccountingJsonlSource,
   createExternalSessionContentSearchControl,
   ExternalSessionContentSearchYield,
@@ -60,6 +70,7 @@ import {
 import {
   foldPiV3SessionTree,
   isPiV3SessionFileRecord,
+  readPiV3TreeEntry,
   type PiV3SessionTreeEntry,
   type PiV3SessionTreeFold,
 } from '../transcripts/sessionFormat.js';
@@ -71,13 +82,15 @@ type PiCandidateScanPosition = Readonly<{
   fileEntryOffset: number;
 }>;
 
+type PiCandidateScanTarget = 'metadata' | 'content' | 'logFacts';
+
 type PiCandidateCursor = Readonly<{
   v: 3;
   kind: 'piCandidateIndexScan';
   sourceKey: string;
   sourceGeneration: string;
   searchTerm: string;
-  searchTarget: 'metadata' | 'content';
+  searchTarget: PiCandidateScanTarget;
   position: PiCandidateScanPosition;
   scanned: number;
   contentProgress?: PiContentSearchProgress;
@@ -123,6 +136,7 @@ type ResolvedPiSessionFile = Readonly<{
   filePath: string;
   fileSize: number;
   sourceGeneration: string;
+  statStamp: string;
 }>;
 
 /**
@@ -153,6 +167,31 @@ const PI_CANDIDATE_TITLE_MAX_CHARS = 120;
 // Keep the private inspection ceiling aligned with the established Browse
 // maximum, while each public operation still enforces its own output bound.
 const PI_CANDIDATE_INSPECTION_MAX_BYTES = 1_048_576;
+const PI_INITIAL_HEAD_INSPECTION_BYTES = 64 * 1024;
+const PI_INITIAL_TAIL_INSPECTION_BYTES = 64 * 1024;
+const PI_TAIL_ANCHOR_CHUNK_BYTES = 4096;
+const PI_ACTIVITY_TAIL_CHUNK_BYTES = 8192;
+const PI_IO_CONCURRENCY = 16;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      results[index] = await worker(items[index]!, index);
+    }
+  }));
+  return results;
+}
 
 /**
  * Pi never persists an agent-authored title, so a candidate's only title evidence
@@ -160,7 +199,8 @@ const PI_CANDIDATE_INSPECTION_MAX_BYTES = 1_048_576;
  */
 function formatPiCandidateTitle(value: string | null): string | null {
   if (typeof value !== 'string') return null;
-  const normalized = readSessionInputPromptUserTextV1(value).replace(/\s+/g, ' ').trim();
+  const normalized = projectExternalSessionCandidateTitle(
+    readSessionInputPromptUserTextV1(value), { source: 'prompt' });
   if (!normalized) return null;
   return normalized.length <= PI_CANDIDATE_TITLE_MAX_CHARS
     ? normalized
@@ -211,7 +251,7 @@ function readOptionalString(value: unknown): string | null {
 }
 
 function encodeCursor(
-  value: PiCandidateCursor | PiTranscriptCursorV2,
+  value: PiCandidateCursor | PiTranscriptCursorV2 | PiActivityCandidateCursor,
 ): string {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
@@ -262,7 +302,7 @@ function decodeCandidateCursor(raw: string | undefined): PiCandidateCursor | nul
     || !readOptionalString(record.sourceKey)
     || !readOptionalString(record.sourceGeneration)
     || typeof record.searchTerm !== 'string'
-    || (record.searchTarget !== 'metadata' && record.searchTarget !== 'content')
+    || (record.searchTarget !== 'metadata' && record.searchTarget !== 'content' && record.searchTarget !== 'logFacts')
     || !isNonNegativeInteger(record.scanned)
     || !isRecord(record.position)
   ) {
@@ -392,27 +432,50 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isLinkDataValue(
   value: unknown,
-  ancestors: ReadonlySet<object>,
+  ancestors: Set<object>,
 ): value is AgentExternalSessionLinkDataValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || ancestors.has(value)) return false;
-  const nextAncestors = new Set(ancestors).add(value);
-  if (Array.isArray(value)) {
-    return value.every((entry) => isLinkDataValue(entry, nextAncestors));
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (!isLinkDataValue(value[i], ancestors)) return false;
+      }
+      return true;
+    }
+    if (!isPlainObject(value)) return false;
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (typeof key !== 'string') return false;
+      if (!isLinkDataValue(value[key], ancestors)) return false;
+    }
+    return true;
+  } finally {
+    ancestors.delete(value);
   }
-  if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => typeof key !== 'string')) return false;
-  return Object.values(value).every((entry) => isLinkDataValue(entry, nextAncestors));
 }
 
 function isLinkData(value: unknown): value is AgentExternalSessionLinkData {
-  return isPlainObject(value)
-    && Reflect.ownKeys(value).every((key) => typeof key === 'string')
-    && Object.values(value).every((entry) => isLinkDataValue(entry, new Set([value])));
+  if (!isPlainObject(value)) return false;
+  const keys = Reflect.ownKeys(value);
+  const ancestors = new Set<object>([value]);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (typeof key !== 'string') return false;
+    if (!isLinkDataValue(value[key], ancestors)) return false;
+  }
+  return true;
 }
 
 function sourceKey(source: Pick<ResolvedPiSource, 'agentDir' | 'sessionsRoot'>): string {
   return JSON.stringify([source.agentDir, source.sessionsRoot]);
+}
+
+function usesCustomPiSessionRoot(source: ResolvedPiSource): boolean {
+  return source.sessionsRoot !== join(source.agentDir, 'sessions');
 }
 
 function resolvePiSource(params: Readonly<{
@@ -434,6 +497,7 @@ async function readPiV3Header(params: Readonly<{
     offsetBytes: 0,
     maxBytes: params.maxBytes,
     maxItems: 1,
+    chunkBytes: PI_TAIL_ANCHOR_CHUNK_BYTES,
     maxOversizeLineBytes: params.maxBytes,
   });
   const header = page.items[0]?.value;
@@ -444,6 +508,17 @@ async function readPiV3Header(params: Readonly<{
     sessionId,
     createdAtMs: parseTimestampMs(header.timestamp),
   };
+}
+
+function formatPiStatStamp(metadata: Readonly<{
+  dev: bigint;
+  ino: bigint;
+  birthtimeNs: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}>): string {
+  return `${metadata.dev}:${metadata.ino}:${metadata.birthtimeNs}:${metadata.size}:${metadata.mtimeNs}:${metadata.ctimeNs}`;
 }
 
 async function canonicalizePiSessionFile(params: Readonly<{
@@ -466,13 +541,19 @@ async function canonicalizePiSessionFile(params: Readonly<{
     maxBytes: params.maxBytes ?? fileMetadata.size,
   });
   if (!header || header.sessionId !== params.remoteSessionId) return null;
-  const fileStat = await stat(canonicalFilePath).catch(() => null);
+  const fileStat = await stat(canonicalFilePath, { bigint: true }).catch(() => null);
   if (!fileStat?.isFile()) return null;
-  const sourceGeneration = formatPiExternalSessionFileGeneration(header.sessionId, fileStat);
+  const sourceGeneration = formatPiExternalSessionFileGeneration(header.sessionId, {
+    dev: fileStat.dev,
+    ino: fileStat.ino,
+    birthtimeMs: Number(fileStat.birthtimeNs / 1_000_000n),
+    mtimeMs: Number(fileStat.mtimeNs / 1_000_000n),
+  });
   return {
     filePath: canonicalFilePath,
-    fileSize: Math.max(0, Math.trunc(fileStat.size)),
+    fileSize: Math.max(0, Number(fileStat.size)),
     sourceGeneration,
+    statStamp: formatPiStatStamp(fileStat),
   };
 }
 
@@ -489,8 +570,9 @@ type PiCandidateScanState = {
   readonly sourceKey: string;
   readonly sourceGeneration: string;
   readonly sessionsRoot: string;
+  readonly includesRootFiles: boolean;
   readonly searchTerm: string;
-  searchTarget?: 'metadata' | 'content';
+  searchTarget?: PiCandidateScanTarget;
   readonly rootDirectory: Dir | null;
   rootEntriesRead: number;
   readonly rootGenerations: Map<string, string>;
@@ -521,21 +603,6 @@ function readContentItemText(item: AgentExternalSessionsTranscriptPage['items'][
   if (content.type === 'acp' && 'data' in content && isRecord(content.data) && content.data.type === 'message'
     && typeof content.data.message === 'string') return content.data.message;
   return null;
-}
-
-function candidateScanPreparation(
-  scan: PiCandidateScanState,
-  searchTerm: string,
-): Readonly<{
-  preparation?: Readonly<{
-    kind: 'building_candidate_index';
-    scanned: number;
-  }>;
-}> {
-  if (searchTerm) return {};
-  return {
-    preparation: { kind: 'building_candidate_index', scanned: scan.scanned },
-  };
 }
 
 class PiCandidateSourceChangedError extends Error {
@@ -576,6 +643,7 @@ async function createCandidateScan(
     sourceKey: sourceKey(source),
     sourceGeneration,
     sessionsRoot: source.sessionsRoot,
+    includesRootFiles: usesCustomPiSessionRoot(source),
     searchTerm,
     rootDirectory: await opendir(source.sessionsRoot).catch(() => null),
     rootEntriesRead: 0,
@@ -663,6 +731,10 @@ type PiCandidateChunkBudget = {
   readonly limit: number;
 };
 
+function isPiSessionFileEntry(entry: Dirent): boolean {
+  return entry.isFile() && entry.name.endsWith('.jsonl');
+}
+
 async function nextCandidateFile(
   state: PiCandidateScanState,
   budget: PiCandidateChunkBudget,
@@ -690,7 +762,7 @@ async function nextCandidateFile(
       budget.fileEntries += 1;
       state.currentDirectory = { ...state.currentDirectory, hasEntries: true, entriesRead: state.currentDirectory.entriesRead + 1 };
       state.scanned += 1;
-      if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.jsonl')) continue;
+      if (!isPiSessionFileEntry(entry)) continue;
       state.lastFilePosition = position;
       return join(state.currentDirectory.path, entry.name);
     }
@@ -700,6 +772,7 @@ async function nextCandidateFile(
       break;
     }
     if (budget.rootEntries >= budget.limit) break;
+    const position = candidateScanPosition(state);
     const entry = await state.rootDirectory.read();
     signal.throwIfAborted();
     if (!entry) {
@@ -709,6 +782,12 @@ async function nextCandidateFile(
     }
     budget.rootEntries += 1;
     state.rootEntriesRead += 1;
+    if (state.includesRootFiles && isPiSessionFileEntry(entry)) {
+      budget.fileEntries += 1;
+      state.scanned += 1;
+      state.lastFilePosition = position;
+      return join(state.sessionsRoot, entry.name);
+    }
     if (!entry.isDirectory() || entry.isSymbolicLink()) {
       state.scanned += 1;
       continue;
@@ -744,43 +823,404 @@ async function readLastRecordTimestampMs(params: Readonly<{
     endOffsetBytes: null,
     maxBytes: params.maxBytes,
     maxItems: 1,
+    chunkBytes: PI_ACTIVITY_TAIL_CHUNK_BYTES,
     maxOversizeLineBytes: params.maxBytes,
   });
   const record = tail.items.at(-1)?.value;
   return isRecord(record) ? parseTimestampMs(record.timestamp) : null;
 }
 
+function parseJsonLine(raw: string): unknown | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function decodeUtf8LinesFromBuffer(buffer: Buffer, options: Readonly<{ skipLeadingPartial: boolean; includeTrailingPartial: boolean }>): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  if (options.skipLeadingPartial) {
+    const firstNewline = buffer.indexOf(0x0a);
+    if (firstNewline < 0) {
+      if (!options.includeTrailingPartial) return lines;
+    } else {
+      start = firstNewline + 1;
+    }
+  }
+  while (start < buffer.byteLength) {
+    const nl = buffer.indexOf(0x0a, start);
+    if (nl < 0) {
+      if (options.includeTrailingPartial) {
+        const slice = buffer.subarray(start);
+        if (slice.byteLength > 0 && isUtf8(slice)) {
+          const trimmed = slice.toString('utf8').trim();
+          if (trimmed.length > 0) lines.push(trimmed);
+        }
+      }
+      break;
+    }
+    const slice = buffer.subarray(start, nl);
+    if (slice.byteLength > 0 && isUtf8(slice)) {
+      const trimmed = slice.toString('utf8').trim();
+      if (trimmed.length > 0) lines.push(trimmed);
+    }
+    start = nl + 1;
+  }
+  return lines;
+}
+
+async function readExactRange(
+  handle: Awaited<ReturnType<typeof open>>,
+  position: number,
+  length: number,
+): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
+}
+
 async function inspectPiCandidateFile(params: Readonly<{
   filePath: string;
-  fullScanLineLimit: number;
+  fullScanLineLimit?: number;
   searchTerm: string;
+  /** Activity already read by the Browse ordering pass; skips a second tail read. */
+  updatedAtMs?: number;
 }>): Promise<AgentExternalSessionCandidate | null> {
-  const header = await readPiV3Header({
-    filePath: params.filePath,
-    maxBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES,
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(params.filePath, 'r');
+  } catch (error) {
+    if (isMissingFile(error)) return null;
+    throw error;
+  }
+  try {
+    const fileStat = await handle.stat();
+    const fileSize = Math.max(0, Math.trunc(fileStat.size));
+    if (fileSize === 0) return null;
+
+    const maxInspectionBytes = Math.min(fileSize, PI_CANDIDATE_INSPECTION_MAX_BYTES);
+    const lineLimit = typeof params.fullScanLineLimit === 'number' && Number.isFinite(params.fullScanLineLimit) && params.fullScanLineLimit > 0
+      ? Math.trunc(params.fullScanLineLimit)
+      : 2_000;
+
+    // Progressive head read: start at 64KB and expand up to 1MB only if
+    // the v3 header or first user message is not yet complete.
+    let headBuf: Buffer = Buffer.alloc(0);
+    let headLimit = Math.min(maxInspectionBytes, PI_INITIAL_HEAD_INSPECTION_BYTES);
+    let sessionId: string | null = null;
+    let createdAtMs: number | null = null;
+    let cwd: string | null = null;
+    let headerTitle: string | null = null;
+    let headTitle: string | null = null;
+    let firstUserMessage: string | null = null;
+    let tailTitleFromHead: string | null = null;
+    let lastTimestampFromHead: number | null = null;
+
+    while (true) {
+      const more = await readExactRange(handle, headBuf.byteLength, headLimit - headBuf.byteLength);
+      headBuf = headBuf.byteLength === 0 ? more : Buffer.concat([headBuf, more], headBuf.byteLength + more.byteLength);
+      const reachedEof = headBuf.byteLength >= fileSize;
+      const hasFirstNewline = headBuf.indexOf(0x0a) >= 0;
+
+      if (!hasFirstNewline && !reachedEof && headLimit < maxInspectionBytes) {
+        headLimit = Math.min(maxInspectionBytes, headLimit * 4);
+        continue;
+      }
+
+      const headLines = decodeUtf8LinesFromBuffer(headBuf, {
+        skipLeadingPartial: false,
+        includeTrailingPartial: reachedEof,
+      });
+      if (headLines.length === 0) return null;
+
+      const firstRecord = parseJsonLine(headLines[0]!);
+      if (!isRecord(firstRecord) || firstRecord.type !== 'session' || firstRecord.version !== 3) return null;
+      sessionId = readOptionalString(firstRecord.id);
+      createdAtMs = parseTimestampMs(firstRecord.timestamp);
+      if (!sessionId || createdAtMs === null) return null;
+      cwd = readString(firstRecord.cwd);
+      headerTitle = readString(firstRecord.title);
+
+      headTitle = null;
+      firstUserMessage = null;
+      tailTitleFromHead = null;
+      lastTimestampFromHead = null;
+      let linesChecked = 0;
+
+      for (const rawLine of headLines) {
+        const record = parseJsonLine(rawLine);
+        if (!isRecord(record)) {
+          linesChecked += 1;
+          continue;
+        }
+        if (headTitle === null && record.type === 'title') {
+          const t = readString(record.title);
+          if (t) headTitle = t;
+        }
+        if (firstUserMessage === null && linesChecked < lineLimit) {
+          const text = extractUserMessageText(record);
+          if (text) {
+            const userText = readSessionInputPromptUserTextV1(text);
+            if (userText.trim()) firstUserMessage = userText;
+          }
+        }
+        if (reachedEof) {
+          if (record.type === 'session_info') {
+            const name = readString(record.name);
+            if (name) tailTitleFromHead = name;
+          }
+          const ts = parseTimestampMs(record.timestamp);
+          if (ts !== null) lastTimestampFromHead = ts;
+        }
+        linesChecked += 1;
+      }
+
+      if (
+        !reachedEof
+        && firstUserMessage === null
+        && headLines.length < lineLimit
+        && headLimit < maxInspectionBytes
+      ) {
+        headLimit = Math.min(maxInspectionBytes, headLimit * 4);
+        continue;
+      }
+      break;
+    }
+
+    if (!sessionId || createdAtMs === null) return null;
+
+    let tailTitle: string | null = tailTitleFromHead;
+    let lastRecordTimestampMs: number | null = lastTimestampFromHead;
+    const headReachedEof = headBuf.byteLength >= fileSize;
+
+    if (!headReachedEof) {
+      // Bounded 64KB tail read on the same FileHandle; expand up to 1MB only if
+      // updatedAtMs is unknown and the final record did not fit in 64KB.
+      let tailBytes = Math.min(maxInspectionBytes, PI_INITIAL_TAIL_INSPECTION_BYTES);
+      while (true) {
+        const tailStart = Math.max(0, fileSize - tailBytes);
+        const tailBuf = await readExactRange(handle, tailStart, fileSize - tailStart);
+        const tailLines = decodeUtf8LinesFromBuffer(tailBuf, {
+          skipLeadingPartial: tailStart > 0,
+          includeTrailingPartial: true,
+        });
+        tailTitle = null;
+        lastRecordTimestampMs = null;
+        for (let i = tailLines.length - 1; i >= 0; i -= 1) {
+          const record = parseJsonLine(tailLines[i]!);
+          if (!isRecord(record)) continue;
+          if (lastRecordTimestampMs === null) {
+            const ts = parseTimestampMs(record.timestamp);
+            if (ts !== null) lastRecordTimestampMs = ts;
+          }
+          if (tailTitle === null && record.type === 'session_info') {
+            const name = readString(record.name);
+            if (name) tailTitle = name;
+          }
+          if (lastRecordTimestampMs !== null && (headTitle !== null || tailTitle !== null)) break;
+        }
+        if (
+          params.updatedAtMs === undefined
+          && lastRecordTimestampMs === null
+          && tailBytes < maxInspectionBytes
+        ) {
+          tailBytes = Math.min(maxInspectionBytes, tailBytes * 4);
+          continue;
+        }
+        break;
+      }
+    }
+
+    const persistedTitle = headTitle ?? tailTitle ?? headerTitle;
+    const title = persistedTitle ?? formatPiCandidateTitle(firstUserMessage);
+    const haystack = `${sessionId} ${title ?? ''} ${cwd ?? ''}`.toLowerCase();
+    if (params.searchTerm && !haystack.includes(params.searchTerm)) return null;
+    return {
+      remoteSessionId: sessionId,
+      ...(title ? { title } : {}),
+      updatedAtMs: params.updatedAtMs ?? Math.max(createdAtMs, lastRecordTimestampMs ?? createdAtMs),
+      createdAtMs,
+      linkData: { sessionFile: params.filePath },
+      ...(cwd ? { cwd } : {}),
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+type PiActivityCandidateCursor = Readonly<{
+  v: 4;
+  kind: 'piCandidateActivity';
+  sourceKey: string;
+  after: ExternalSessionActivityPosition;
+}>;
+
+function decodeActivityCandidateCursor(raw: string): PiActivityCandidateCursor | null {
+  const record = decodeCursorRecord(raw);
+  const after = record ? parseExternalSessionActivityPosition(record.after) : null;
+  return record && record.v === 4 && record.kind === 'piCandidateActivity' && typeof record.sourceKey === 'string' && after
+    ? { v: 4, kind: 'piCandidateActivity', sourceKey: record.sourceKey, after }
+    : null;
+}
+
+function isMissingFile(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'));
+}
+
+/** Pi 0.84.3 SessionManager embeds the creation timestamp and ID in native filenames. */
+async function readPiLogFacts(filePath: string) {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z_([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\.jsonl$/.exec(basename(filePath));
+  if (!match) return null;
+  const [, hour, minute, second, millisecond, remoteSessionId] = match;
+  if (!remoteSessionId) return null;
+  const createdAtMs = parseTimestampMs(`${hour}:${minute}:${second}.${millisecond}Z`);
+  if (createdAtMs === null) return null;
+  const metadata = await lstat(filePath).catch((error: unknown) => {
+    if (isMissingFile(error)) return null;
+    throw error;
   });
-  if (header?.createdAtMs == null) return null;
-  const scanned = await scanJsonlSessionFile(params.filePath, {
-    headBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES,
-    tailBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES,
-    fullScanLineLimit: params.fullScanLineLimit,
-  });
-  if (!scanned || scanned.sessionId !== header.sessionId) return null;
-  const title = scanned.title ?? formatPiCandidateTitle(scanned.firstUserMessage);
-  const haystack = `${scanned.sessionId} ${title ?? ''} ${scanned.cwd ?? ''}`.toLowerCase();
-  if (params.searchTerm && !haystack.includes(params.searchTerm)) return null;
-  const lastRecordTimestampMs = await readLastRecordTimestampMs({
-    filePath: params.filePath,
-    maxBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES,
-  });
+  if (!metadata?.isFile()) return null;
+  return { remoteSessionId, createdAtMs, mtimeMs: metadata.mtimeMs, sizeBytes: metadata.size };
+}
+
+function projectPiLogCandidate(filePath: string, facts: NonNullable<Awaited<ReturnType<typeof readPiLogFacts>>>): AgentExternalSessionCandidate {
   return {
-    remoteSessionId: scanned.sessionId,
-    ...(title ? { title } : {}),
-    updatedAtMs: Math.max(header.createdAtMs, lastRecordTimestampMs ?? header.createdAtMs),
-    createdAtMs: header.createdAtMs,
-    linkData: { sessionFile: params.filePath },
-    ...(scanned.cwd ? { cwd: scanned.cwd } : {}),
+    remoteSessionId: facts.remoteSessionId,
+    createdAtMs: facts.createdAtMs,
+    updatedAtMs: facts.mtimeMs,
+    linkData: { sessionFile: filePath },
+    logFacts: { sizeBytes: facts.sizeBytes, primaryPath: filePath },
   };
+}
+
+/**
+ * Pi's activity truth is its records' timestamps, not file mtime: a session's
+ * place in Browse is its last record's time (its header's when the tail has
+ * none). One bounded tail read per session file; titles and identity are read
+ * only for the rows a page serves. The ordering tie-break is the file's path
+ * under the sessions root, which is unique without opening the header.
+ */
+async function listPiSessionActivity(params: Readonly<{
+  source: ResolvedPiSource;
+  signal: AbortSignal;
+}>): Promise<readonly Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string }>[]> {
+  const sessionsRoot = params.source.sessionsRoot;
+  const workspaces = await readdir(sessionsRoot, { withFileTypes: true }).catch((error: unknown) => {
+    if (isMissingFile(error)) return [];
+    throw error;
+  });
+  const pendingFiles: Array<Readonly<{ remoteSessionId: string; filePath: string }>> = [];
+  if (usesCustomPiSessionRoot(params.source)) {
+    for (const file of workspaces) {
+      if (isPiSessionFileEntry(file)) {
+        pendingFiles.push({ remoteSessionId: file.name, filePath: join(sessionsRoot, file.name) });
+      }
+    }
+  }
+  const workspaceDirs = workspaces.filter((workspace) => workspace.isDirectory() && !workspace.isSymbolicLink());
+  const workspaceFileLists = await mapWithConcurrency(workspaceDirs, PI_IO_CONCURRENCY, async (workspace) => {
+    params.signal.throwIfAborted();
+    const workspacePath = join(sessionsRoot, workspace.name);
+    const files = await readdir(workspacePath, { withFileTypes: true }).catch((error: unknown) => {
+      if (isMissingFile(error)) return [];
+      throw error;
+    });
+    const out: Array<Readonly<{ remoteSessionId: string; filePath: string }>> = [];
+    for (const file of files) {
+      if (isPiSessionFileEntry(file)) {
+        out.push({ remoteSessionId: `${workspace.name}/${file.name}`, filePath: join(workspacePath, file.name) });
+      }
+    }
+    return out;
+  });
+  for (const list of workspaceFileLists) {
+    for (const item of list) pendingFiles.push(item);
+  }
+  const resolvedRows = await mapWithConcurrency(pendingFiles, PI_IO_CONCURRENCY, async (item) => {
+    if (params.signal.aborted) return null;
+    try {
+      const updatedAtMs = await readLastRecordTimestampMs({ filePath: item.filePath, maxBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES })
+        ?? (await readPiV3Header({ filePath: item.filePath, maxBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES }))?.createdAtMs;
+      return updatedAtMs == null ? null : { remoteSessionId: item.remoteSessionId, updatedAtMs, filePath: item.filePath };
+    } catch (error) {
+      if (isMissingFile(error)) return null;
+      throw error;
+    }
+  });
+  params.signal.throwIfAborted();
+  return resolvedRows.filter((row): row is Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string }> => row !== null);
+}
+
+/**
+ * Unsearched Browse in activity order (see `listPiSessionActivity`). A cursor
+ * from the retired directory scan is a stale source continuation.
+ */
+async function listPiCandidatesByActivity(params: Readonly<{
+  request: AgentExternalSessionsListCandidatesRequest;
+  source: ResolvedPiSource;
+}>): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
+  const { request } = params;
+  const key = sourceKey(params.source);
+  const cursor = request.cursor ? decodeActivityCandidateCursor(request.cursor) : null;
+  if (request.cursor && !cursor) {
+    // A continuation of the retired directory scan is stale, not malformed.
+    return decodeCandidateCursor(request.cursor)?.sourceKey === key
+      ? failed('source_invalid', 'Pi candidate cursor source generation is stale or unavailable.', true)
+      : failed('invalid_request', 'Pi candidate cursor does not match the resolved source.');
+  }
+  if (cursor && cursor.sourceKey !== key) {
+    return failed('invalid_request', 'Pi candidate cursor does not match the resolved source.');
+  }
+  const updatedAfterMs = request.updatedAfterMs;
+  const entries = (await listPiSessionActivity({ source: params.source, signal: request.signal }))
+    .filter((entry) => updatedAfterMs === undefined || entry.updatedAtMs >= updatedAfterMs);
+  const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
+    (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
+  );
+  let page;
+  try {
+    page = await pageExternalSessionCandidatesByActivity({
+      entries,
+      after: cursor?.after ?? null,
+      limit: request.maxItems,
+      signal: request.signal,
+      readRows: async (rows) => await mapWithConcurrency(rows, PI_IO_CONCURRENCY, async (row) => await inspectPiCandidateFile({
+        filePath: row.filePath,
+        fullScanLineLimit: request.maxItems,
+        searchTerm: '',
+        updatedAtMs: row.updatedAtMs,
+      })),
+      fitsAppend: (candidates, proposed, next) => {
+        if (request.maxSerializedBytes === undefined) return true;
+        const envelopeBytes = Buffer.byteLength(JSON.stringify(ok({
+          candidates: [],
+          nextCursor: next ? encodeCursor({ v: 4, kind: 'piCandidateActivity', sourceKey: key, after: next }) : null,
+        })), 'utf8');
+        return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+      },
+    });
+  } catch (error) {
+    if (error instanceof ExternalSessionActivityPageBudgetError) {
+      return createAgentExternalSessionsProducerOverflowFailure('Pi candidate result byte budget cannot fit one candidate.');
+    }
+    throw error;
+  }
+  const result = ok({
+    candidates: page.candidates,
+    nextCursor: page.next ? encodeCursor({ v: 4, kind: 'piCandidateActivity', sourceKey: key, after: page.next }) : null,
+  });
+  return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
+    ? result
+    : createAgentExternalSessionsProducerOverflowFailure('Pi candidate result byte budget cannot fit the page envelope.');
 }
 
 type PiTranscriptEntryProjection =
@@ -820,10 +1260,6 @@ function agentAcpRaw(data: AgentExternalSessionLinkData): AgentExternalSessionTr
       data,
     },
   });
-}
-
-function agentMessageRaw(message: string): AgentExternalSessionTranscriptRawRecord | null {
-  return agentAcpRaw({ type: 'message', message });
 }
 
 function readPiBlockText(block: Record<string, unknown>, key: string): string | null {
@@ -942,9 +1378,10 @@ function projectPiMessageRows(
 
   if (message.role === 'toolResult') {
     const callId = readOptionalString(message.toolCallId);
+    // `projectEntry` already validated `entry.record` via `isLinkData`; only check presence.
     if (
       !callId
-      || !isLinkDataValue(message.content, new Set())
+      || message.content === undefined
       || (message.isError !== undefined && typeof message.isError !== 'boolean')
     ) return null;
     const id = buildRowId(null);
@@ -952,7 +1389,7 @@ function projectPiMessageRows(
       type: 'tool-result',
       callId,
       id,
-      output: sanitizePiToolResultContent(message.content),
+      output: sanitizePiToolResultContent(message.content as AgentExternalSessionLinkDataValue),
       ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {}),
     });
     return raw ? [{ id, raw }] : null;
@@ -1004,13 +1441,14 @@ function projectPiMessageRows(
     if (blockType === 'toolCall') {
       const callId = readOptionalString(value.id);
       const name = readOptionalString(value.name);
-      if (!callId || !name || !isLinkDataValue(value.arguments, new Set())) return null;
+      // `projectEntry` already validated `entry.record` via `isLinkData`; only check presence.
+      if (!callId || !name || value.arguments === undefined) return null;
       const raw = agentAcpRaw({
         type: 'tool-call',
         callId,
         name,
         id,
-        input: value.arguments,
+        input: value.arguments as AgentExternalSessionLinkDataValue,
       });
       if (!raw) return null;
       rows.push({ id, raw });
@@ -1104,9 +1542,10 @@ function projectEntry(
   if (entry.type === 'branch_summary') {
     const summary = readPiBlockText(record, 'summary');
     const fromId = readOptionalString(record.fromId);
-    const raw = summary && fromId ? agentMessageRaw(summary) : null;
-    return raw
-      ? { kind: 'item', items: [buildItem(baseId, raw)] }
+    // Pi uses this checkpoint to rebuild model context after switching branches;
+    // its prose is not an assistant reply.
+    return summary && fromId
+      ? { kind: 'known_non_transcript' }
       : { kind: 'unsupported' };
   }
   if (entry.type === 'compaction') {
@@ -1202,29 +1641,61 @@ function encodeTranscriptCursor(params: Readonly<{
   });
 }
 
+const FOUND_PI_TREE_ENTRY = Symbol('FOUND_PI_TREE_ENTRY');
+
+async function readLastTreeEntryAtOffset(params: Readonly<{
+  filePath: string;
+  endOffsetBytes: number;
+  maxBytes: number;
+}>): Promise<Readonly<{ entry: PiV3SessionTreeEntry | null; readable: boolean }>> {
+  let foundEntry: PiV3SessionTreeEntry | null = null;
+  try {
+    const page = await readJsonlFileBackwardPage({
+      filePath: params.filePath,
+      endOffsetBytes: params.endOffsetBytes,
+      maxBytes: params.maxBytes,
+      // The byte window bounds this scan; malformed or non-tree rows cannot
+      // displace the last addressable native entry used as the branch anchor.
+      maxItems: params.maxBytes,
+      chunkBytes: PI_TAIL_ANCHOR_CHUNK_BYTES,
+      maxOversizeLineBytes: params.maxBytes,
+      onLine(line) {
+        const entry = readPiV3TreeEntry(line.value);
+        if (entry) {
+          foundEntry = entry;
+          throw FOUND_PI_TREE_ENTRY;
+        }
+      },
+    });
+    if (!page.reachedStart && page.nextEndOffsetBytes >= params.endOffsetBytes) {
+      return { entry: null, readable: false };
+    }
+    return { entry: null, readable: true };
+  } catch (error) {
+    if (error === FOUND_PI_TREE_ENTRY) {
+      return { entry: foundEntry, readable: true };
+    }
+    throw error;
+  }
+}
+
 async function readTranscriptCursorAnchor(params: Readonly<{
   file: ResolvedPiSessionFile;
   cursor: PiTranscriptCursorV2;
   maxBytes: number;
 }>): Promise<Readonly<{
-  records: readonly unknown[];
+  entry: PiV3SessionTreeEntry | null;
   matches: boolean | null;
 }>> {
-  const page = await readJsonlFileBackwardPage({
+  const found = await readLastTreeEntryAtOffset({
     filePath: params.file.filePath,
     endOffsetBytes: params.cursor.endOffsetBytes,
     maxBytes: params.maxBytes,
-    // The byte window bounds this scan; malformed standalone rows cannot
-    // displace the last addressable native entry used as the branch anchor.
-    maxItems: params.maxBytes,
-    maxOversizeLineBytes: params.maxBytes,
   });
-  const records = page.items.map((item) => item.value);
-  if (!page.reachedStart && page.nextEndOffsetBytes >= params.cursor.endOffsetBytes) {
-    return { records, matches: null };
+  if (!found.readable) {
+    return { entry: null, matches: null };
   }
-  const folded = foldPiV3SessionTree(records);
-  const activeLeaf = folded.activeBranch.at(-1) ?? null;
+  const activeLeaf = found.entry;
   const matches = params.cursor.activeLeafId === null
     ? activeLeaf === null && params.cursor.activeLeafFingerprint === null
     : (
@@ -1232,7 +1703,31 @@ async function readTranscriptCursorAnchor(params: Readonly<{
       && params.cursor.activeLeafFingerprint !== null
       && fingerprintTreeEntry(activeLeaf) === params.cursor.activeLeafFingerprint
     );
-  return { records, matches };
+  return { entry: activeLeaf, matches };
+}
+
+function buildCurrentTailFromLeaf(
+  file: ResolvedPiSessionFile,
+  activeLeaf: PiV3SessionTreeEntry | null,
+): Readonly<{
+  cursor: string;
+  activeLeafId: string | null;
+  activeLeafFingerprint: string | null;
+}> {
+  const activeLeafId = activeLeaf?.id ?? null;
+  const activeLeafFingerprint = activeLeaf
+    ? fingerprintTreeEntry(activeLeaf)
+    : null;
+  return {
+    activeLeafId,
+    activeLeafFingerprint,
+    cursor: encodeTranscriptCursor({
+      file,
+      endOffsetBytes: file.fileSize,
+      activeLeafId,
+      activeLeafFingerprint,
+    }),
+  };
 }
 
 async function readCurrentTail(params: Readonly<{
@@ -1243,28 +1738,12 @@ async function readCurrentTail(params: Readonly<{
   activeLeafId: string | null;
   activeLeafFingerprint: string | null;
 }>> {
-  const tail = await readJsonlFileBackwardPage({
+  const found = await readLastTreeEntryAtOffset({
     filePath: params.file.filePath,
     endOffsetBytes: params.file.fileSize,
     maxBytes: params.maxBytes,
-    maxItems: params.maxBytes,
-    maxOversizeLineBytes: params.maxBytes,
   });
-  const folded = foldPiV3SessionTree(tail.items.map((item) => item.value));
-  const activeLeaf = folded.activeBranch.at(-1) ?? null;
-  const activeLeafFingerprint = activeLeaf
-    ? fingerprintTreeEntry(activeLeaf)
-    : null;
-  return {
-    activeLeafId: folded.activeLeafId,
-    activeLeafFingerprint,
-    cursor: encodeTranscriptCursor({
-      file: params.file,
-      endOffsetBytes: params.file.fileSize,
-      activeLeafId: folded.activeLeafId,
-      activeLeafFingerprint,
-    }),
-  };
+  return buildCurrentTailFromLeaf(params.file, found.entry);
 }
 
 function readSessionFileFromIdentity(
@@ -1277,6 +1756,18 @@ function readSessionFileFromIdentity(
     return null;
   }
   return linkFile ?? sourceFile;
+}
+
+async function resolvePiInventoryFile(
+  source: ResolvedPiSource,
+  linkData?: AgentExternalSessionLinkData,
+): Promise<string | null> {
+  const filePath = readSessionFileFromIdentity(source.source, linkData);
+  if (!filePath || !isAbsolute(filePath) || !isPiSessionFileInside(source.sessionsRoot, filePath)) return null;
+  const directory = dirname(filePath);
+  const directCustomRootFile = directory === source.sessionsRoot && usesCustomPiSessionRoot(source);
+  if (!directCustomRootFile && dirname(directory) !== source.sessionsRoot) return null;
+  return await canonicalizePath(filePath) === filePath ? filePath : null;
 }
 
 /**
@@ -1300,18 +1791,25 @@ async function resolvePiUnqualifiedSessionFile(params: Readonly<{
     let winner: AgentExternalSessionCandidate | null = null;
     while (!scan.complete) {
       params.signal.throwIfAborted();
-      const filePath = await nextCandidateFile(scan, budget, params.signal);
-      if (!filePath) break;
-      const candidate = await inspectPiCandidateFile({
+      const batch: string[] = [];
+      while (batch.length < PI_IO_CONCURRENCY && !scan.complete) {
+        const filePath = await nextCandidateFile(scan, budget, params.signal);
+        if (!filePath) break;
+        batch.push(filePath);
+      }
+      if (batch.length === 0) break;
+      const inspected = await Promise.all(batch.map(async (filePath) => await inspectPiCandidateFile({
         filePath,
         fullScanLineLimit: 1,
         searchTerm: '',
-      });
-      if (
-        candidate?.remoteSessionId === params.remoteSessionId
-        && (!winner || compareExternalSessionCandidatePrecedence(candidate, winner) < 0)
-      ) {
-        winner = candidate;
+      })));
+      for (const candidate of inspected) {
+        if (
+          candidate?.remoteSessionId === params.remoteSessionId
+          && (!winner || compareExternalSessionCandidatePrecedence(candidate, winner) < 0)
+        ) {
+          winner = candidate;
+        }
       }
     }
     await validateCandidateScan(scan);
@@ -1336,6 +1834,59 @@ export function createPiExternalSessionsContribution(params: Readonly<{
   const readEnv = () => params.env ?? process.env;
 
   const contribution = Object.freeze({
+    localHistory: {
+      storage: 'files',
+      resolveRoots(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+        return resolved.ok ? ok({ roots: [resolved.value.sessionsRoot] }) : resolved;
+      },
+      async findCandidates(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+        if (!resolved.ok) return resolved;
+        try {
+          const candidates = await Promise.all(request.paths.map(async (path) => {
+            const filePath = await resolvePiInventoryFile(resolved.value, { sessionFile: path });
+            if (!filePath) return null;
+            const facts = await readPiLogFacts(filePath);
+            return facts ? projectPiLogCandidate(filePath, facts) : null;
+          }));
+          return getAgentExternalSessionsInvocationFailure(request) ?? ok({ candidates: candidates.filter(candidate => candidate !== null) });
+        } catch {
+          return getAgentExternalSessionsInvocationFailure(request)
+            ?? failed('agent_error', 'Pi local history metadata could not be read.', true);
+        }
+      },
+      async describeLogs(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+        if (!resolved.ok) return resolved;
+        try {
+          const logs = await Promise.all(request.candidates.map(async (candidate) => {
+            const { remoteSessionId } = candidate;
+            const filePath = await resolvePiInventoryFile(resolved.value, candidate.linkData);
+            const facts = filePath ? await readPiLogFacts(filePath) : null;
+            const exists = facts?.remoteSessionId === remoteSessionId;
+            return {
+              remoteSessionId,
+              exists,
+              sizeBytes: exists ? facts.sizeBytes : null,
+              subagentTranscripts: null,
+              paths: exists && filePath ? [filePath] : null,
+              mtimeMs: exists ? facts.mtimeMs : null,
+            };
+          }));
+          return getAgentExternalSessionsInvocationFailure(request) ?? ok({ logs });
+        } catch {
+          return getAgentExternalSessionsInvocationFailure(request)
+            ?? failed('agent_error', 'Pi local history metadata could not be read.', true);
+        }
+      },
+    },
     readAccounting(request) {
       return readPiNativeAccounting(request, readEnv());
     },
@@ -1364,13 +1915,23 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       }
       const resolved = resolvePiSource({ source: request.source, env: readEnv() });
       if (!resolved.ok) return resolved;
-      const searchTarget = request.searchTarget ?? 'metadata';
+      const searchTarget = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
       const contentSearch = searchTarget === 'content';
       const searchTerm = contentSearch ? request.searchTerm ?? '' : readOptionalString(request.searchTerm)?.toLowerCase() ?? '';
       const control = contentSearch ? createExternalSessionContentSearchControl({
         signal: request.signal,
         deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs,
       }) : null;
+      if (!searchTerm && searchTarget === 'metadata') {
+        try {
+          return await listPiCandidatesByActivity({ request, source: resolved.value });
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
+          return failed('agent_error', error instanceof Error ? error.message : 'Pi external-session listing failed.', true);
+        }
+      }
       let yielded = false;
       let partial = false;
       const decodedCursor = request.cursor ? decodeCandidateCursor(request.cursor) : null;
@@ -1398,6 +1959,88 @@ export function createPiExternalSessionsContribution(params: Readonly<{
           limit,
         };
         const candidates: AgentExternalSessionCandidate[] = [];
+        const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
+          (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
+        );
+        const fitsCandidate = (proposed: AgentExternalSessionCandidate, nextCursor: string): boolean => {
+          if (request.maxSerializedBytes === undefined) return true;
+          const envelopeBytes = Buffer.byteLength(JSON.stringify(ok({
+            candidates: [],
+            nextCursor,
+            ...(searchTerm ? { searchIncomplete: true } : {}),
+            ...(contentSearch ? { contentCoverage: 'partial' as const } : {}),
+          })), 'utf8');
+          return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+        };
+        if (!contentSearch) {
+          while (budget.fileEntries < limit && !scan.complete) {
+            request.signal.throwIfAborted();
+            const batch: Array<Readonly<{
+              filePath: string;
+              positionBefore: PiCandidateScanPosition | null;
+              positionAfter: PiCandidateScanPosition;
+              scannedBefore: number;
+              scannedAfter: number;
+            }>> = [];
+            while (batch.length < PI_IO_CONCURRENCY && budget.fileEntries < limit && !scan.complete) {
+              const filePath = await nextCandidateFile(scan, budget, request.signal);
+              if (!filePath) break;
+              batch.push({
+                filePath,
+                positionBefore: scan.lastFilePosition,
+                positionAfter: candidateScanPosition(scan),
+                scannedBefore: scan.scanned - 1,
+                scannedAfter: scan.scanned,
+              });
+            }
+            if (batch.length === 0) break;
+            const inspected = await Promise.all(batch.map(async (item) => {
+              if (searchTarget === 'logFacts') {
+                const facts = await readPiLogFacts(item.filePath);
+                return facts
+                  && (request.updatedAfterMs === undefined || facts.mtimeMs >= request.updatedAfterMs)
+                  && (!searchTerm || facts.remoteSessionId.toLowerCase().includes(searchTerm))
+                  ? projectPiLogCandidate(item.filePath, facts)
+                  : null;
+              }
+              return await inspectPiCandidateFile({
+                filePath: item.filePath,
+                fullScanLineLimit: request.maxItems,
+                searchTerm,
+              });
+            }));
+            let overflowed = false;
+            for (let i = 0; i < batch.length; i += 1) {
+              const item = batch[i]!;
+              const candidate = inspected[i] ?? null;
+              if (!candidate) continue;
+              const nextCursor = encodeCursor({
+                v: 3,
+                kind: 'piCandidateIndexScan',
+                sourceKey: scan.sourceKey,
+                sourceGeneration: scan.sourceGeneration,
+                searchTerm: scan.searchTerm,
+                searchTarget: scan.searchTarget ?? 'metadata',
+                scanned: item.scannedAfter,
+                position: item.positionAfter,
+              });
+              if (!fitsCandidate(candidate, nextCursor)) {
+                if (candidates.length === 0) {
+                  return createAgentExternalSessionsProducerOverflowFailure(
+                    'Pi candidate result byte budget cannot fit one candidate.',
+                  );
+                }
+                scan.pendingFilePath = item.filePath;
+                scan.lastFilePosition = item.positionBefore;
+                scan.scanned = item.scannedBefore;
+                overflowed = true;
+                break;
+              }
+              candidates.push(candidate);
+            }
+            if (overflowed) break;
+          }
+        } else {
         while (budget.fileEntries < limit) {
           request.signal.throwIfAborted();
           const filePath = await nextCandidateFile(scan, budget, request.signal);
@@ -1410,7 +2053,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             candidate = await inspectPiCandidateFile({
               filePath,
               fullScanLineLimit: request.maxItems,
-              searchTerm: contentSearch ? '' : searchTerm,
+              searchTerm: '',
             });
             if (candidate && control) {
               const remoteSessionId = candidate.remoteSessionId;
@@ -1468,14 +2111,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
           }
           if (!candidate) continue;
           const nextCursor = encodeCandidateScan(scan);
-          const proposed = ok({
-            candidates: [...candidates, candidate],
-            nextCursor,
-            ...(searchTerm ? { searchIncomplete: true } : {}),
-            ...(contentSearch ? { contentCoverage: 'partial' as const } : {}),
-            ...candidateScanPreparation(scan, searchTerm),
-          });
-          if (!isAgentExternalSessionsResultWithinByteBudget(proposed, request.maxSerializedBytes)) {
+          if (!fitsCandidate(candidate, nextCursor)) {
             if (candidates.length === 0) {
               return createAgentExternalSessionsProducerOverflowFailure(
                 'Pi candidate result byte budget cannot fit one candidate.',
@@ -1486,6 +2122,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             break;
           }
           candidates.push(candidate);
+        }
         }
 
         if (!yielded && !scan.complete && !scan.pendingFilePath) {
@@ -1515,7 +2152,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
           nextCursor,
           ...(searchTerm && hasMore ? { searchIncomplete: true } : {}),
           ...(contentSearch ? { contentCoverage: hasMore || partial ? 'partial' as const : 'complete' as const } : {}),
-          ...candidateScanPreparation(scan, searchTerm),
         };
         const result = ok(value);
         if (!isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)) {
@@ -1529,7 +2165,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         if (after) {
           return after;
         }
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof PiCandidateSourceChangedError) {
           return failed('source_invalid', error.message, true);
         }
@@ -1540,6 +2176,45 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         );
       } finally {
         await closeCandidateScan(scan);
+      }
+    },
+
+    async hydrateCandidates(request) {
+      const stopped = getAgentExternalSessionsInvocationFailure(request);
+      if (stopped) return stopped;
+      const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+      if (!resolved.ok) return resolved;
+      try {
+        const candidates = await Promise.all(request.candidates.map(async (candidate) => {
+          const filePath = await resolvePiInventoryFile(resolved.value, candidate.linkData);
+          if (!filePath) return candidate;
+          const metadata = await lstat(filePath).catch((error: unknown) => {
+            if (isMissingFile(error)) return null;
+            throw error;
+          });
+          if (!metadata?.isFile()) return candidate;
+          const inspected = await inspectPiCandidateFile({
+            filePath,
+            searchTerm: '',
+            updatedAtMs: candidate.updatedAtMs,
+          }).catch((error: unknown) => {
+            if (isMissingFile(error)) return null;
+            throw error;
+          });
+          if (inspected?.remoteSessionId !== candidate.remoteSessionId) return candidate;
+          return {
+            ...candidate,
+            ...(inspected.title ? { title: inspected.title } : {}),
+            ...(inspected.cwd ? { cwd: inspected.cwd } : {}),
+          };
+        }));
+        const result = getAgentExternalSessionsInvocationFailure(request) ?? ok({ candidates });
+        return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
+          ? result
+          : createAgentExternalSessionsProducerOverflowFailure('Pi candidate hydration exceeds the host byte bound.');
+      } catch {
+        return getAgentExternalSessionsInvocationFailure(request)
+          ?? failed('agent_error', 'Pi candidate display details could not be read.', true);
       }
     },
 
@@ -1671,9 +2346,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         });
         const afterPage = getAgentExternalSessionsInvocationFailure(request);
         if (afterPage) return afterPage;
-        if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-          return failed('agent_error', 'Pi transcript source contains malformed UTF-8.');
-        }
         if (!page.reachedStart && page.nextEndOffsetBytes >= endOffsetBytes) {
           const result = ok({ items: [], nextCursor: null, hasMore: false, truncated: true });
           return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
@@ -1769,7 +2441,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         // is not the transcript. Reporting ordinary completion here publishes a
         // partial history as authoritative and retires the continuation that
         // would have surfaced the gap.
-        if (!hasMore && page.reachedStart && nextActiveLeafId !== null) {
+        if (!hasMore && page.reachedStart && nextActiveLeafId !== null && !page.diagnostics?.length) {
           return failed(
             'agent_error',
             'Pi transcript branch reaches the start of its source with an unresolved parent entry.',
@@ -1777,20 +2449,27 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         }
         const tail = request.cursor && !sourceReplaced
           ? null
-          : await readCurrentTail({ file, maxBytes: request.maxSerializedBytes });
+          : folded.activeBranch.length > 0
+            ? buildCurrentTailFromLeaf(file, folded.activeBranch.at(-1)!)
+            : page.reachedStart
+              ? buildCurrentTailFromLeaf(file, null)
+              : await readCurrentTail({ file, maxBytes: request.maxSerializedBytes });
         const afterTail = getAgentExternalSessionsInvocationFailure(request);
         if (afterTail) return afterTail;
+        const diagnostics = [
+          ...(page.diagnostics ?? []),
+          ...(projectedBranch.unsupportedPositions.length > 0 ? [{
+            code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
+            count: projectedBranch.unsupportedPositions.length,
+            positions: projectedBranch.unsupportedPositions.slice(0, 200),
+          }] : []),
+        ];
         const result: AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage> = ok({
           items: emittedItems,
           nextCursor,
           ...(tail ? { tailCursor: tail.cursor } : {}),
           hasMore,
-          ...(projectedBranch.unsupportedPositions.length > 0 ? { diagnostics: [{
-            code: 'external_sessions_transcript_unsupported_record',
-            severity: 'benign' as const,
-            count: projectedBranch.unsupportedPositions.length,
-            positions: projectedBranch.unsupportedPositions.slice(0, 200),
-          }] } : {}),
+          ...(diagnostics.length ? { diagnostics } : {}),
           ...(sourceReplaced || page.tailOffsetBytes !== endOffsetBytes ? { truncated: true } : {}),
         });
         return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
@@ -1801,7 +2480,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const stopped = getAgentExternalSessionsInvocationFailure(request);
         if (stopped) return stopped;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         throw error;
       }
     },
@@ -1860,6 +2539,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
           filePath: file.filePath,
           offsetBytes: cursor.endOffsetBytes,
           includeMalformedRecords: true,
+          chunkBytes: PI_ACTIVITY_TAIL_CHUNK_BYTES,
           maxBytes: projection?.nativeMaxSerializedBytes ?? request.maxSerializedBytes,
           maxItems: projection?.nativeMaxItems ?? Math.trunc(request.maxItems),
           maxOversizeLineBytes: projection?.nativeMaxSerializedBytes ?? request.maxSerializedBytes,
@@ -1867,20 +2547,35 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         const afterPage = getAgentExternalSessionsInvocationFailure(request);
         if (afterPage) return afterPage;
         const pageValues = page.items.map((item) => item.value);
-        const anchorAfterPage = await readTranscriptCursorAnchor({
-          file,
-          cursor,
-          maxBytes: request.maxSerializedBytes,
-        });
-        const afterAnchorRecheck = getAgentExternalSessionsInvocationFailure(request);
-        if (afterAnchorRecheck) return afterAnchorRecheck;
-        if (anchorAfterPage.matches === null) return ok({ outcome: 'read_failed' });
-        if (!anchorAfterPage.matches) {
+        const afterStat = await stat(file.filePath, { bigint: true }).catch(() => null);
+        if (!afterStat?.isFile()) {
           return ok({ outcome: 'source_replaced' });
+        }
+        const afterGeneration = formatPiExternalSessionFileGeneration(request.remoteSessionId, {
+          dev: afterStat.dev,
+          ino: afterStat.ino,
+          birthtimeMs: Number(afterStat.birthtimeNs / 1_000_000n),
+          mtimeMs: Number(afterStat.mtimeNs / 1_000_000n),
+        });
+        if (afterGeneration !== file.sourceGeneration || Number(afterStat.size) < cursor.endOffsetBytes) {
+          return ok({ outcome: 'source_replaced' });
+        }
+        if (formatPiStatStamp(afterStat) !== file.statStamp) {
+          const anchorAfterPage = await readTranscriptCursorAnchor({
+            file,
+            cursor,
+            maxBytes: request.maxSerializedBytes,
+          });
+          const afterAnchorRecheck = getAgentExternalSessionsInvocationFailure(request);
+          if (afterAnchorRecheck) return afterAnchorRecheck;
+          if (anchorAfterPage.matches === null) return ok({ outcome: 'read_failed' });
+          if (!anchorAfterPage.matches) {
+            return ok({ outcome: 'source_replaced' });
+          }
         }
 
         const folded = foldPiV3SessionTree([
-          ...anchor.records,
+          ...(anchor.entry ? [anchor.entry.record] : []),
           ...pageValues,
         ]);
         const foldIntegrity = foldIntegrityFailure(folded);
@@ -1911,6 +2606,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         const items = projectedBranch.items;
         const knownNonTranscriptPositions = projectedBranch.knownNonTranscriptPositions;
         const diagnostics = [
+          ...(page.diagnostics ?? []),
           ...(projectedBranch.unsupportedPositions.length > 0 ? [{
             code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
             count: projectedBranch.unsupportedPositions.length,
@@ -1925,7 +2621,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
               }]
             : []),
         ];
-        if (items.length === 0 && newBranch.length === 0) {
+        if (items.length === 0 && newBranch.length === 0 && !page.diagnostics?.length) {
           return ok({ outcome: 'gap_or_cursor_expired' });
         }
         const nextActiveLeaf = folded.activeBranch.at(-1) ?? null;
@@ -2010,7 +2706,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const stopped = getAgentExternalSessionsInvocationFailure(request);
         if (stopped) return stopped;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         throw error;
       }
     },

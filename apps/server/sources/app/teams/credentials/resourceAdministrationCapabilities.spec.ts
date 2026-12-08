@@ -4,7 +4,7 @@ import { projectTeamCredentialResourceAdministrationCapabilities } from "./resou
 
 describe("Team credential resource administration capabilities", () => {
     it("keeps manager and source-custodian authority distinct and unions both roles", () => {
-        const resource = { enabled: true, disclosureCeiling: "direct_allowed" as const };
+        const resource = { enabled: true, deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] as ('brokered' | 'direct')[] } };
 
         expect(projectTeamCredentialResourceAdministrationCapabilities({
             resource,
@@ -16,6 +16,7 @@ describe("Team credential resource administration capabilities", () => {
             managePolicy: false,
             manageLimits: false,
             updateBrokerPlacement: true,
+            updateDeliveryPolicy: true,
             narrowDisclosure: true,
             widenDisclosure: false,
             refreshDirectMaterial: true,
@@ -34,6 +35,7 @@ describe("Team credential resource administration capabilities", () => {
             managePolicy: true,
             manageLimits: true,
             updateBrokerPlacement: false,
+            updateDeliveryPolicy: false,
             narrowDisclosure: false,
             widenDisclosure: false,
             refreshDirectMaterial: false,
@@ -52,6 +54,7 @@ describe("Team credential resource administration capabilities", () => {
             managePolicy: true,
             manageLimits: true,
             updateBrokerPlacement: true,
+            updateDeliveryPolicy: true,
             narrowDisclosure: true,
             widenDisclosure: false,
             refreshDirectMaterial: true,
@@ -62,8 +65,10 @@ describe("Team credential resource administration capabilities", () => {
     });
 
     it("withdraws current-Team-only and state-inapplicable operations", () => {
+        // A custodian outside current, qualified Team participation keeps only
+        // withdrawal: no broker retargeting and no widening of route consent.
         expect(projectTeamCredentialResourceAdministrationCapabilities({
-            resource: { enabled: false, disclosureCeiling: "brokered_only" },
+            resource: { enabled: false, deliveryPolicy: { preferredAllowedModes: ['brokered'] } },
             isSourceCustodian: true,
             isQualifiedTeamManager: false,
             isQualifiedTeamMember: false,
@@ -71,9 +76,10 @@ describe("Team credential resource administration capabilities", () => {
             manageAudience: false,
             managePolicy: false,
             manageLimits: false,
-            updateBrokerPlacement: true,
+            updateBrokerPlacement: false,
+            updateDeliveryPolicy: true,
             narrowDisclosure: false,
-            widenDisclosure: true,
+            widenDisclosure: false,
             refreshDirectMaterial: false,
             disable: false,
             enable: false,
@@ -81,7 +87,7 @@ describe("Team credential resource administration capabilities", () => {
         });
 
         expect(projectTeamCredentialResourceAdministrationCapabilities({
-            resource: { enabled: false, disclosureCeiling: "brokered_only" },
+            resource: { enabled: false, deliveryPolicy: { preferredAllowedModes: ['brokered'] } },
             isSourceCustodian: false,
             isQualifiedTeamManager: true,
             isQualifiedTeamMember: true,

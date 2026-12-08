@@ -3,6 +3,8 @@ import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { createServer } from 'node:http';
 
+import { handoffTargetImportDetailsCases, validHandoffTargetImportDetails } from '@/daemon/actionOperations/testFixtures/handoffTargetImportDetails';
+
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionOperationRpcHandlers, registerActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationStore } from './actionOperationStore';
@@ -11,7 +13,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ActionOperationListV1ResponseSchema as PredecessorListSchema,
   ActionOperationGetV1ResponseSchema as PredecessorGetSchema } from './testFixtures/predecessorActionOperationV1';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -19,11 +21,287 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 describe('action operation observation RPC handlers', () => {
+  const targetCases = handoffTargetImportDetailsCases.map(testCase => ({ ...testCase, errorCode: 'target_identity_conflict' }));
+  const cases: Array<{
+    label: string;
+    details?: Record<string, unknown>;
+    actionId?: 'session.handoff' | 'session.fork';
+    errorCode?: string;
+    handoffRecovery?: { kind: 'session_handoff_source_stopped' };
+    executorRecovery?: boolean;
+    public: boolean;
+  }> = [
+    ...targetCases,
+    { label: 'target diagnostic with wrong code', details: validHandoffTargetImportDetails, errorCode: 'source_export_failed', public: false },
+    { label: 'target diagnostic on wrong Action', details: validHandoffTargetImportDetails, errorCode: 'target_identity_conflict',
+      actionId: 'session.fork' as const, public: false },
+    { label: 'target diagnostic with confirmed source stop', details: validHandoffTargetImportDetails,
+      errorCode: 'target_identity_conflict', handoffRecovery: { kind: 'session_handoff_source_stopped' }, public: true },
+    { label: 'target diagnostic with executor-only source stop', details: validHandoffTargetImportDetails,
+      errorCode: 'target_identity_conflict', executorRecovery: true, public: true },
+    { label: 'executor-only source stop',
+      details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }] },
+      executorRecovery: true, public: true },
+    { label: 'typed diagnostic', details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }] }, public: true },
+    { label: 'typed diagnostic and confirmed source stop',
+      details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }] },
+      handoffRecovery: { kind: 'session_handoff_source_stopped' as const }, public: true },
+    { label: 'extra private field', details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file', credential: 'private' } }] }, public: false },
+    { label: 'unknown path kind', details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: '/private/root' } }] }, public: false },
+    { label: 'unknown lookup code', details: { diagnostics: [{ code: 'ENOENT', details: { pathKind: 'transcript_file' } }] }, public: false },
+    { label: 'wrong error code', details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }] },
+      errorCode: 'handoff_failed', public: false },
+    { label: 'wrong Action', details: { diagnostics: [{ code: 'transcript_missing', details: { pathKind: 'transcript_file' } }] },
+      actionId: 'session.fork' as const, public: false },
+    { label: 'a reviewed private checkout destination', errorCode: 'workspace_private_checkout_review_required', public: true,
+      details: { kind: 'refused', code: 'workspace_private_checkout_review_required', destinationReview: {
+        accountId: 'account', serverId: 'home', machineId: 'destination',
+        destinationParentPath: '/member/workspaces', destinationDirectoryName: 'copy',
+      } } },
+    { label: 'no details on an earlier failure', details: undefined, public: false },
+    { label: 'raw vendor details', details: { vendorCode: 'UNAUTHORED_VENDOR_CODE', credential: 'private' }, public: false },
+  ];
+  it.each(cases)('settles and reads a tracked handoff refusal with $label', async ({ details, actionId = 'session.handoff', errorCode = 'source_export_failed', handoffRecovery, executorRecovery, public: isPublic }) => {
+    const scope = { accountId: 'account', machineId: 'machine' };
+    const store = createActionOperationStore();
+    const spec = getActionSpec(actionId);
+    const operationId = 'handoff-refusal';
+    const runner = createActionOperationRunner({ store, generateOperationId: () => operationId,
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation, operationReentry: spec.operationReentry }) });
+    const rpc = new RpcHandlerManager({ scopePrefix: scope.machineId, encryptionMode: 'plain' });
+    registerActionOperationRpcHandlers(rpc, createActionOperationRpcHandlers({
+      store, runner, machineId: scope.machineId, resolveAccountId: async () => scope.accountId,
+    }));
+    const refusal = { errorCode, error: 'Session handoff refused' };
+    const request = { actionId: spec.id, scope, requestId: 'handoff-request',
+      input: { sessionId: 'session', targetMachineId: 'destination' },
+      execute: async (context: Parameters<Parameters<typeof runner.observe>[0]['execute']>[0]) => {
+        const failure = { ok: false as const, ...refusal, details: executorRecovery
+          ? { ...details, handoffRecovery: { kind: 'session_handoff_source_stopped' } }
+          : details };
+        if (handoffRecovery) context.publishOwnerUpdate({ outcome: { ...failure, details: { handoffRecovery } } });
+        return failure;
+      } };
+    const initial = await runner.observe(request);
+    if (actionId === 'session.handoff') {
+      expect(initial).toMatchObject({ ok: false, ...refusal });
+      if (isPublic) expect(initial).toHaveProperty('details', details);
+      else expect(initial).not.toHaveProperty('details');
+    }
+
+    const expected = { ...refusal, ...(isPublic ? { details } : {}), ...(handoffRecovery ? { handoffRecovery } : {}) };
+    expect(store.get(scope, operationId)?.error).toEqual(expected);
+    const read = await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.get, { operationId });
+    const replay = await runner.observe({ ...request, execute: async () => {
+      throw new Error('A settled handoff cannot execute again');
+    } });
+    expect(read).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
+    expect(read).toHaveProperty('operation.error', expected);
+    expect(replay).toMatchObject({ ok: false, ...refusal });
+    if (isPublic) {
+      expect(replay).toHaveProperty('details', handoffRecovery ? { ...details, handoffRecovery } : details);
+    }
+    const predecessor = await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V1.get, { operationId });
+    expect(PredecessorGetSchema.parse(predecessor)).toHaveProperty('operation.error', refusal);
+    if (!isPublic) expect(replay).not.toHaveProperty('details');
+  });
+
+  it('filters V2 Activity by requester and half-open creation time before its cursor without expanding Account scope', async () => {
+    let now = 9;
+    const store = createActionOperationStore({ now: () => now });
+    const scope = { accountId: 'alice', machineId: 'machine', sessionId: 'session' };
+    for (const [operationId, createdAt, accountId] of [
+      ['before', 9, 'alice'], ['at-from', 10, 'alice'], ['inside', 19, 'alice'], ['at-to', 20, 'alice'], ['foreign', 15, 'bob'],
+    ] as const) {
+      now = createdAt;
+      store.create({ operationId, actionId: 'projects.script.run', title: 'Script', scope: { ...scope, accountId },
+        requestId: operationId, cancellation: 'unsupported', inputIdentity: '{}' });
+    }
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
+    registerActionOperationRpcHandlers(rpc, createActionOperationRpcHandlers({ store,
+      runner: createActionOperationRunner({ store, resolveAction: () => null }), machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId }));
+    const filtered = { actorAccountId: 'alice', createdAtFromMs: 10, createdAtToMs: 20,
+      states: ['accepted'], sessionId: scope.sessionId };
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.list, filtered)).toMatchObject({
+      items: [{ operationId: 'inside' }, { operationId: 'at-from' }], nextCursor: null,
+    });
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.list, { ...filtered, cursor: 'inside' }))
+      .toMatchObject({ items: [{ operationId: 'at-from' }], nextCursor: null });
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.list, { ...filtered, cursor: 'before' }))
+      .toMatchObject({ items: [{ operationId: 'inside' }, { operationId: 'at-from' }], nextCursor: null });
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.list, { actorAccountId: 'bob' }))
+      .toEqual({ items: [], nextCursor: null });
+    const requestIdentity = { actionId: 'projects.script.run', requestId: 'at-from' };
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.list, { requestIdentity, createdAtToMs: 10 }))
+      .toEqual({ items: [], nextCursor: null });
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.list, { requestIdentity, createdAtFromMs: 10 }))
+      .toMatchObject({ items: [{ operationId: 'at-from' }] });
+    expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V1.list, {}))
+      .toMatchObject({ items: [{ operationId: 'at-to' }, { operationId: 'inside' }, { operationId: 'at-from' }, { operationId: 'before' }] });
+  });
+
+  it('performs zero caller permission reads after cancellation admission', async () => {
+    const store = createActionOperationStore();
+    const scope = { accountId: 'requester', machineId: 'machine' };
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'admitted-cancel',
+      resolveAction: actionId => ({ actionId, title: 'Script', operation: { version: 1,
+        visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } } }) });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    let signal: AbortSignal | undefined;
+    const execution = runner.observe({ actionId: 'projects.script.run', scope, cancellation: 'supported', execute: async context => {
+      signal = context.signal;
+      context.publishOwnerUpdate({ state: 'running' });
+      context.signal.addEventListener('abort', finish, { once: true });
+      await gate;
+      return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    // Account identity is supplied by the credential boundary; the runner and store remain real.
+    let admissionComplete = false;
+    let postAdmissionPermissionReads = 0;
+    const handlers = createActionOperationRpcHandlers({ store, runner, machineId: 'machine',
+      resolveAccountId: async () => {
+        if (admissionComplete) postAdmissionPermissionReads += 1;
+        admissionComplete = true;
+        return 'requester';
+      } });
+    try {
+      expect(await handlers.cancel({ operationId: 'admitted-cancel' })).toEqual({ kind: 'requested' });
+      expect(signal?.aborted).toBe(true);
+      await execution;
+      expect(store.get(scope, 'admitted-cancel')?.state).toBe('cancelled');
+      expect(postAdmissionPermissionReads).toBe(0);
+    } finally {
+      finish();
+      await execution;
+    }
+  });
+  it.each(['accepted', 'cleanup_refused', 'withdrawn_during_cleanup', 'settled_during_cleanup'] as const)('awaits admitted cancellation cleanup without reauthorization before aborting retained execution (%s)', async disposition => {
+    const store = createActionOperationStore();
+    const scope = { accountId: 'requester', machineId: 'machine' };
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'fresh-cancel-operation',
+      resolveAction: actionId => ({ actionId, title: 'Script', operation: { version: 1,
+        visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } } }) });
+    let finish!: () => void;
+    const executionGate = new Promise<void>(resolve => { finish = resolve; });
+    let cleanupStarted!: () => void;
+    const cleanupEntered = new Promise<void>(resolve => { cleanupStarted = resolve; });
+    let releaseCleanup!: () => void;
+    const cleanupGate = new Promise<void>(resolve => { releaseCleanup = resolve; });
+    let originalSignal: AbortSignal | undefined;
+    let freshCaller: unknown;
+    let abortedWhenCleanupStarted: boolean | undefined;
+    let exerciseCleanupRefusal = false;
+    const execution = runner.observe({ actionId: 'projects.script.run', scope, cancellation: 'supported', execute: async context => {
+      originalSignal = context.signal;
+      // Finite commands enter running only when their real handler reports native execution.
+      context.publishOwnerUpdate({ state: 'running' });
+      context.onCancellationRequested(async (...args: unknown[]) => {
+        freshCaller = args[0];
+        abortedWhenCleanupStarted = context.signal.aborted;
+        cleanupStarted();
+        await cleanupGate;
+        if (exerciseCleanupRefusal) throw new RpcError('Cancellation cleanup refused', RPC_ERROR_CODES.FORBIDDEN);
+      });
+      context.signal.addEventListener('abort', finish, { once: true });
+      await executionGate;
+      return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const keys = tweetnacl.sign.keyPair();
+    let current = true;
+    // Only Home HTTP is substituted. Transport admission, runner, store and cancellation remain real.
+    const network = vi.spyOn(axios, 'post').mockImplementation(async () => ({ status: current ? 200 : 403,
+      data: current ? { v: 1, ok: true } : { code: 'access_denied' }, statusText: '', headers: {}, config: { headers: new AxiosHeaders() } }));
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain',
+      authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'machine',
+        resolveCustodianAccountId: async () => 'custodian', resolveInstallationId: () => 'installation',
+        verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input,
+          privateKey: keys.secretKey, daemonToken: 'test-daemon', serverHttpBaseUrl: 'https://home.invalid' }) }) });
+    registerActionOperationRpcHandlers(rpc, createActionOperationRpcHandlers({ store, runner, machineId: 'machine',
+      resolveAccountId: async () => 'custodian' }));
+    const machineAdmission = { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'machine',
+      installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const };
+    const cancel = () => rpc.handleRequest({ method: `machine:${ACTION_OPERATION_RPC_METHODS_V1.cancel}`,
+      params: { operationId: 'fresh-cancel-operation' }, machineAdmission });
+    try {
+      current = false;
+      expect(await cancel()).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      expect(freshCaller).toBeUndefined();
+      expect(originalSignal?.aborted).toBe(false);
+      current = true;
+      const cancellation = cancel();
+      await cleanupEntered;
+      expect(freshCaller).toMatchObject({ machineAdmission, signal: expect.any(AbortSignal),
+        verifyMachineAdmissionCurrent: expect.any(Function) });
+      expect(abortedWhenCleanupStarted).toBe(false);
+      expect(originalSignal?.aborted, 'async cleanup must finish before retained execution is aborted').toBe(false);
+      exerciseCleanupRefusal = disposition === 'cleanup_refused';
+      if (disposition === 'withdrawn_during_cleanup') current = false;
+      if (disposition === 'settled_during_cleanup') { finish(); await execution; }
+      releaseCleanup();
+      if (disposition === 'accepted' || disposition === 'withdrawn_during_cleanup') {
+        expect(await cancellation).toEqual({ kind: 'requested' });
+        expect(originalSignal?.aborted).toBe(true);
+        await execution;
+        expect(store.get(scope, 'fresh-cancel-operation')?.state).toBe('cancelled');
+        expect(network).toHaveBeenCalledTimes(2);
+      } else if (disposition === 'settled_during_cleanup') {
+        expect(await cancellation).toEqual({ kind: 'already_settled' });
+        expect(originalSignal?.aborted).toBe(false);
+      } else {
+        expect(await cancellation).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(originalSignal?.aborted).toBe(false);
+        expect(store.get(scope, 'fresh-cancel-operation')?.state).toBe('running');
+      }
+    } finally {
+      releaseCleanup();
+      finish();
+      await execution;
+      network.mockRestore();
+    }
+  });
+  it.each(['machines.managed.acquire', 'machines.managed.delete'] as const)('limits delegated %s discovery and reads to the exact creator resource', async actionId => {
+    const store = createActionOperationStore();
+    const scope = { accountId: 'requester', machineId: 'controller' };
+    for (const [operationId, accountId, managedId] of [
+      ['own-operation', 'requester', 'own-resource'], ['neighbor-operation', 'requester', 'neighbor-resource'],
+      ['other-requester', 'other', 'own-resource'],
+    ] as const) store.create({ operationId, actionId, title: 'Managed operation', scope: { ...scope, accountId },
+      cancellation: 'supported', inputIdentity: '{}', domainRef: { kind: 'managedMachine', id: managedId } });
+    const handlers = createActionOperationRpcHandlers({ store, runner: createActionOperationRunner({ store, resolveAction: () => null }),
+      machineId: 'controller', resolveAccountId: async () => 'custodian' });
+    const context = (actionId: 'action.operations.list' | 'action.operations.get', operationId?: string) => ({
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'controller',
+        installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
+      verifyMachineAdmissionCurrent: async () => true,
+      callerInputAuthorization: { v: 1 as const, token: 'home-issued', binding: { accountId: 'requester',
+        custodianAccountId: 'custodian', machineId: 'controller', installationId: 'installation',
+        serverIdentityId: 'home', authentication: { kind: 'account' as const, tokenEpoch: 0 }, actionId,
+        target: { kind: 'machine' as const, machineId: 'controller' }, requestId: 'read', requestEnvelopeDigest: 'a'.repeat(43),
+        managedAdmission: actionId === 'action.operations.get'
+          ? { actionId, input: { homeId: 'home', managedId: 'own-resource', operationId: operationId! } }
+          : { actionId, input: { homeId: 'home', managedId: 'own-resource' } } } },
+    });
+    expect(await handlers.listV2({}, context('action.operations.list'))).toMatchObject({ items: [{ operationId: 'own-operation' }] });
+    expect((await handlers.listV2({}, context('action.operations.list'))).items).toHaveLength(1);
+    expect(await handlers.getV2({ operationId: 'own-operation' }, context('action.operations.get', 'own-operation')))
+      .toMatchObject({ kind: 'found', operation: { operationId: 'own-operation' } });
+    expect(await handlers.getV2({ operationId: 'neighbor-operation' }, context('action.operations.get', 'neighbor-operation')))
+      .toEqual({ kind: 'not_found' });
+    expect(await handlers.getV2({ operationId: 'other-requester' }, context('action.operations.get', 'other-requester')))
+      .toEqual({ kind: 'not_found' });
+    await expect(handlers.getV2({ operationId: 'neighbor-operation' }, context('action.operations.get', 'own-operation')))
+      .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+  });
   it('claims one exact Move Start only in its live phase and refuses a requested cancellation before settlement', async () => {
     const scope = { accountId: 'requester', machineId: 'source' };
     const workspace = { serverId: 'home', refId: 'workspace' };
     const destination = { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'worker' } };
-    const input = ProjectServiceRelocateInputV1Schema.parse({ workspace, serviceName: 'web', requestId: 'move',
+    const input = ProjectServiceRelocateInputV1Schema.parse({ workspace, sourceMachineId: scope.machineId, serviceName: 'web', requestId: 'move',
+      setupReview: { reviewedEffect: { commands: ['setup'] }, reviewedEffectDigest: 'reviewed-setup' },
       currentTarget: { kind: 'managed_service', machineId: 'source', managedServiceId: 'native-old',
         workspaceId: 'workspace', cwd: '/project', declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'web' } } },
       destination, selectedTarget: { machineId: 'worker' }, desiredPlacement: { workspace, serviceName: 'web',
@@ -51,6 +329,11 @@ describe('action operation observation RPC handlers', () => {
       progress({ phase: 'starting', label: 'Starting service' });
       expect(await handlers.claimServiceMoveStart({ ...request, installationId: 'replaced' }, context)).toEqual(refused);
       expect(await handlers.claimServiceMoveStart({ ...request, input: { ...input, selectedTarget: { machineId: 'other' } } }, context)).toEqual(refused);
+      const unreviewed = { ...input };
+      delete unreviewed.setupReview;
+      expect(await handlers.claimServiceMoveStart({ ...request, input: unreviewed }, context)).toEqual(refused);
+      expect(await handlers.claimServiceMoveStart({ ...request, input: { ...input,
+        setupReview: { ...input.setupReview!, reviewedEffectDigest: 'other-setup' } } }, context)).toEqual(refused);
       expect(await handlers.claimServiceMoveStart(request, { ...context,
         machineAdmission: { ...context.machineAdmission, actorAccountId: 'stranger' } })).toEqual(refused);
       expect(await Promise.all([handlers.claimServiceMoveStart(request, context), handlers.claimServiceMoveStart(request, context)]))
@@ -60,6 +343,42 @@ describe('action operation observation RPC handlers', () => {
       expect(await handlers.claimServiceMoveStart(request, context)).toEqual(refused);
     } finally { finish(); await runner.waitForTerminal(scope, 'move-operation'); }
     expect(await handlers.claimServiceMoveStart(request, context)).toEqual(refused);
+  });
+  it('claims the SOURCE-prepared Move Start when the person\'s confirmed intent carried no setup review', async () => {
+    const scope = { accountId: 'requester', machineId: 'source' };
+    const workspace = { serverId: 'home', refId: 'workspace' };
+    const destination = { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'worker' } };
+    const intent = ProjectServiceRelocateInputV1Schema.parse({ workspace, sourceMachineId: scope.machineId, serviceName: 'web', requestId: 'move',
+      currentTarget: { kind: 'managed_service', machineId: 'source', managedServiceId: 'native-old',
+        workspaceId: 'workspace', cwd: '/project', declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest', name: 'web' } } },
+      destination, selectedTarget: { machineId: 'worker' }, desiredPlacement: { workspace, serviceName: 'web',
+        expectedRevision: 'absent', expected: { kind: 'absent' }, value: { runsOn: destination, unavailable: 'fail' } } });
+    // SOURCE preparation adds the inspected setup review; the destination re-derives this prepared operand.
+    const prepared = { ...intent, setupReview: { reviewedEffect: { commands: [] }, reviewedEffectDigest: 'source-setup' } };
+    const store = createActionOperationStore();
+    const spec = getActionSpec('projects.service.relocate');
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'move-operation',
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
+    let finish!: () => void;
+    const completed = new Promise<void>(resolve => { finish = resolve; });
+    // A carried-review confirm is observed with the person's intent; the SOURCE coordinator publishes what it prepared.
+    const observed = runner.observe({ actionId: spec.id, scope, input: intent, requestId: 'confirm-request',
+      cancellation: 'supported', execute: async context => {
+        context.publishOwnerUpdate?.({ preparedInput: prepared });
+        context.updateProgress({ phase: 'starting', label: 'Starting service' });
+        await completed;
+        return { ok: true, result: { status: 'moved' } };
+      } });
+    const handlers = createActionOperationRpcHandlers({ store, runner, machineId: 'source', resolveAccountId: async () => 'custodian' });
+    const context = { machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'source',
+      installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const }, verifyMachineAdmissionCurrent: async () => true };
+    const request = { requestId: 'confirm-request', installationId: 'source-installation' };
+    await vi.waitFor(() => expect(store.get(scope, 'move-operation')?.progress).toMatchObject({ phase: 'starting' }));
+    try {
+      expect(await handlers.claimServiceMoveStart({ ...request, input: intent }, context))
+        .toEqual({ kind: 'refused', reasonCode: 'service_move_not_starting' });
+      expect(await handlers.claimServiceMoveStart({ ...request, input: prepared }, context)).toEqual({ kind: 'claimed' });
+    } finally { finish(); await observed; }
   });
   it('keeps a guest operation read alive past the former Home phase cutoff within its RPC lifetime', async () => {
     const store = createActionOperationStore();
@@ -105,9 +424,9 @@ describe('action operation observation RPC handlers', () => {
   it('keeps setup terminal output on the exact guest and current operation reader', async () => {
     const store = createActionOperationStore({ now: () => 10 });
     const scope = { accountId: 'account', machineId: 'guest' };
-    const domainRef = { kind: 'machineEnvironment' as const, serverId: 'home', machineId: 'guest',
+    const domainRef = { kind: 'machineSetup' as const, serverId: 'home', machineId: 'guest',
       preset: { id: 'preset', revision: 3 }, managedId: 'paid', terminalId: 'setup-output', exitCode: 0 };
-    store.project({ version: 1, operationId: 'setup', revision: 1, actionId: 'machines.environment.apply',
+    store.project({ version: 1, operationId: 'setup', revision: 1, actionId: 'machines.setup.apply',
       state: 'succeeded', scope, title: 'Set up', createdAt: 1, startedAt: 2, settledAt: 3,
       cancellation: 'supported', domainRef });
     const handlers = createActionOperationRpcHandlers({ store,
@@ -270,7 +589,8 @@ describe('action operation observation RPC handlers', () => {
         const legacy = PredecessorGetSchema.parse(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V1.get,
           { operationId: rich.operationId }));
         const { domainRef: _domain, setupReview: _review, observation: _observation, error, ...known } = rich;
-        const expected = { ...known, ...(error ? { error: { errorCode: error.errorCode, error: error.error } } : {}) };
+        const expected = { ...known, ...(error && rich.state === 'failed'
+          ? { error: { errorCode: error.errorCode, error: error.error } } : {}) };
         expect(legacy).toEqual({ kind: 'found', operation: expected });
         expect(legacyList.items.find(item => item.operationId === rich.operationId)).toEqual(expected);
         expect(await rpc.invokeLocal(ACTION_OPERATION_RPC_METHODS_V2.get, { operationId: rich.operationId }))
@@ -332,7 +652,7 @@ describe('action operation observation RPC handlers', () => {
     const store = createActionOperationStore();
     for (const accountId of ['alice', 'bob', 'carol']) store.create({
       operationId: accountId, actionId: 'projects.script.run', title: accountId,
-      scope: { accountId, machineId: 'machine' }, cancellation: 'unsupported', inputIdentity: '{}',
+      scope: { accountId, machineId: 'machine' }, requestId: 'same-request', cancellation: 'unsupported', inputIdentity: '{}',
     });
     const runner = createActionOperationRunner({ store, resolveAction: () => null });
     const handlers = createActionOperationRpcHandlers({ store, runner, machineId: 'machine', resolveAccountId: async () => 'alice' });
@@ -362,6 +682,12 @@ describe('action operation observation RPC handlers', () => {
           { operationId: 'bob', scope: { accountId: 'bob' } },
         ] });
       }
+      const requestIdentity = { actionId: 'projects.script.run', requestId: 'same-request' };
+      expect(await call(ACTION_OPERATION_RPC_METHODS_V2.list, { requestIdentity })).toMatchObject({ items: [
+        { operationId: 'bob', scope: { accountId: 'bob' } },
+      ] });
+      expect(await call(ACTION_OPERATION_RPC_METHODS_V2.list, { requestIdentity, sessionId: 'another-session' }))
+        .toEqual({ items: [], nextCursor: null });
       expect(await call(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: 'alice' })).toEqual({ kind: 'not_found' });
       let aborted = false;
       const running = createActionOperationRunner({ store, generateOperationId: () => 'bob-running',
@@ -386,7 +712,70 @@ describe('action operation observation RPC handlers', () => {
       current = false;
       expect(await call(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: 'bob-running' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
       expect(await call(ACTION_OPERATION_RPC_METHODS_V1.get, { operationId: 'bob' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+      expect(await call(ACTION_OPERATION_RPC_METHODS_V2.list, { requestIdentity }))
+        .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     } finally { network.mockRestore(); }
+  });
+  it.each(['machines.managed.acquire', 'session.spawn_new', 'machines.presets.prepare'])(
+    'joins the current task question without settling or cancelling its %s producer', async actionId => {
+    const store = createActionOperationStore();
+    const scope = { accountId: 'requester', machineId: 'controller' };
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'managed-question',
+      resolveAction: actionId => ({ actionId, title: 'Create sandbox', operation: { version: 1,
+        visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } } }) });
+    let publish!: Parameters<Parameters<typeof runner.observe>[0]['execute']>[0]['publishOwnerUpdate'];
+    let release!: () => void;
+    await runner.observe({ actionId, scope, response: 'admission', execute: async context => {
+      publish = context.publishOwnerUpdate;
+      context.operationAcceptance?.accept({ managedId: 'exact-resource', operation: { operationId: 'managed-question' } });
+      await new Promise<void>(resolve => { release = resolve; });
+      return { ok: true, result: {} };
+    } });
+    const handlers = createActionOperationRpcHandlers({ store, runner, machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId });
+    const observer = new AbortController();
+    const question = { kind: 'auth.approveRemoteProvisioning' as const, message: 'Review enrollment' };
+    try {
+      const waiting = handlers.getV2({ operationId: 'managed-question', waitForTerminal: true, includeManagedPrompt: true },
+        { signal: observer.signal });
+      const domainRef = actionId === 'machines.presets.prepare' ? { kind: 'systemTask' as const, id: 'installer-task',
+        taskKind: 'remote.ssh.bootstrapMachine.v1' as const, prompt: question }
+        : { kind: 'managedMachine' as const, id: 'exact-resource', bootstrapTask: {
+            id: 'installer-task', taskKind: 'remote.ssh.bootstrapMachine.v1' as const, prompt: question } };
+      publish({ domainRef, state: 'running' });
+      await expect(waiting).resolves.toMatchObject({ kind: 'found', operation: { state: 'running',
+        domainRef } });
+      expect(store.get(scope, 'managed-question')).not.toHaveProperty('settledAt');
+      await expect(handlers.getV2({ operationId: 'managed-question', includeManagedPrompt: true })).rejects.toBeDefined();
+    } finally { observer.abort(); release(); await runner.waitForTerminal(scope, 'managed-question'); }
+  });
+  it('returns a held read at the next revision for a requester on another Account\'s Machine, without settling the operation', async () => {
+    const store = createActionOperationStore();
+    const scope = { accountId: 'requester', machineId: 'shared' };
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'held-run',
+      resolveAction: actionId => ({ actionId, title: 'Hold', operation: { version: 1,
+        visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } } }) });
+    let publish!: Parameters<Parameters<typeof runner.observe>[0]['execute']>[0]['publishOwnerUpdate'];
+    let release!: () => void;
+    await runner.observe({ actionId: 'projects.script.run', scope, response: 'admission', execute: async context => {
+      publish = context.publishOwnerUpdate;
+      context.operationAcceptance?.accept({ operation: { operationId: 'held-run' } });
+      await new Promise<void>(resolve => { release = resolve; });
+      return { ok: true, result: {} };
+    } });
+    const handlers = createActionOperationRpcHandlers({ store, runner, machineId: scope.machineId,
+      resolveAccountId: async () => scope.accountId });
+    const observer = new AbortController();
+    try {
+      const seen = store.get(scope, 'held-run')!.revision;
+      const waiting = handlers.getV2({ operationId: 'held-run', waitForTerminal: true, sinceRevision: seen },
+        { signal: observer.signal });
+      publish({ state: 'running', progress: { kind: 'phase', phase: 'running', label: 'Holding' } });
+      const answer = await waiting;
+      expect(answer).toMatchObject({ kind: 'found', operation: { state: 'running', progress: { label: 'Holding' } } });
+      expect(answer.kind === 'found' && answer.operation.revision).toBeGreaterThan(seen);
+      expect(store.get(scope, 'held-run')).not.toHaveProperty('settledAt');
+    } finally { observer.abort(); release(); await runner.waitForTerminal(scope, 'held-run'); }
   });
   it('joins terminal observation at get without replay or cancellation when the observer leaves', async () => {
     const store = createActionOperationStore();
@@ -406,8 +795,10 @@ describe('action operation observation RPC handlers', () => {
       resolveAccountId: async () => scope.accountId });
     const observer = new AbortController();
     const waiting = handlers.get({ operationId: 'operation-1', waitForTerminal: true }, { signal: observer.signal });
-    observer.abort();
-    await expect(waiting).rejects.toBeDefined();
+    // Let the authorized read enter its wait before the caller disconnects.
+    await handlers.get({ operationId: 'operation-1' });
+    observer.abort(new Error('RPC request cancelled by caller'));
+    await expect(waiting).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE });
     expect(store.get(scope, 'operation-1')?.state).toBe('accepted');
     const joined = handlers.get({ operationId: 'operation-1', waitForTerminal: true });
     release();
@@ -437,7 +828,7 @@ describe('action operation observation RPC handlers', () => {
     });
     const handlers = createActionOperationRpcHandlers({
       store,
-      runner: { cancel: () => ({ kind: 'unsupported' }) },
+      runner: createActionOperationRunner({ store, resolveAction: () => null }),
       machineId: 'machine-1',
       resolveAccountId: async () => 'account-1',
     });

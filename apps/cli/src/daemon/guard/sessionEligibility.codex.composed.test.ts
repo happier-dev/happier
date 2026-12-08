@@ -7,8 +7,10 @@ import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@hap
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createPluginInvocationLogger } from '@/plugins/runtime/invocation/services/logger';
 import { createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
-  createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.testkit';
+  createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { resolveBackendEngineAdapterResolution } from '@/agent/runtime/registry/engineRegistry';
+import { createNativeAgentSessionWorkStateService } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
 import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/identity/metadata/subscription';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
@@ -23,6 +25,7 @@ import { prepareExecuteSpawnSessionRequest } from '../startup/prepareExecuteSpaw
 import { evaluateSessionEligibility } from './sessionEligibility';
 import type { TrackedSession } from '../types';
 import { sessionStop } from './actuators/sessionStop';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => { fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
@@ -101,7 +104,7 @@ it.skipIf(process.platform === 'win32')('persists fresh Codex native identity, a
         const options = buildInactiveSessionResumeSpawnOptions({ sessionId, rawSession, metadata: persisted });
         expect(options).toMatchObject({ existingSessionId: sessionId, runtimeDescriptorV1: metadata.runtimeDescriptorV1 });
         if (!options) throw new Error('Persisted native open is not resumable');
-        const tracked: TrackedSession = { pid: 42, happySessionId: sessionId, startedBy: 'daemon' };
+        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: sessionId, startedBy: 'daemon' };
         const resume = { sessionId, rawSession, metadata: persisted };
         const inventory = { coverage: 'complete' as const, items: (['session', 'input', 'agents', 'attention'] as const).map(category => ({
           category, ownerRef: tracked, attribution: { kind: 'unknown' as const }, state: 'settled' as const, settledAt: 20,
@@ -139,6 +142,11 @@ it.skipIf(process.platform === 'win32')('persists fresh Codex native identity, a
               permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} }, mcpServers: {},
           }, { signal: new AbortController().signal,
             services, session: { id: sessionId, services: {} },
+            workState: createNativeAgentSessionWorkStateService({
+              session, pluginId: lease.pluginId, contributionId: 'codex', agentId: 'codex',
+              occurrenceId: lease.occurrenceId, isCurrent: lease.isCurrent,
+              declarations: readAgentSessionCapabilities(resolution.agent.richDefinition?.definition)?.workStateSources ?? [],
+            }),
             ui: { title: { set: async () => undefined } },
           } as never);
           try {
@@ -161,7 +169,7 @@ it.skipIf(process.platform === 'win32')('persists fresh Codex native identity, a
 });
 
 it('keeps a descriptor-less Codex Session that inactive admission cannot resume', async () => {
-  const tracked: TrackedSession = { pid: 42, happySessionId: 'session-1', startedBy: 'daemon' };
+  const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(42), pid: 42, happySessionId: 'session-1', startedBy: 'daemon' };
   const resume = { sessionId: 'session-1', rawSession: { machineId: 'machine-1', path: '/project' },
     metadata: { machineId: 'machine-1', path: '/project', flavor: 'codex', codexSessionId: 'native-1' } };
   const inventory = { coverage: 'complete' as const, items: (['session', 'input', 'agents', 'attention'] as const).map(category => ({

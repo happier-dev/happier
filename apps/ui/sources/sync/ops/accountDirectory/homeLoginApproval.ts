@@ -7,23 +7,22 @@ import {
 } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import {
     ACCOUNT_DIRECTORY_ERROR_CODES_V1,
-    ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
-    ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES,
-    HomeLoginCredentialPayloadV1Schema,
 } from '@happier-dev/protocol/auth/accountDirectory';
 import {
     continueAccountServiceHomeEnrollment,
+    openDirectoryHomeLoginToken,
     type AccountServiceHomeEnrollmentResult,
 } from '@happier-dev/cli-common/accountService';
-import { decodeBase64 } from '@/encryption/base64';
-import { decryptBox } from '@/encryption/libsodium';
 import {
     resolveHomeEnrollmentTransport,
     type HomeEnrollmentTransportFailureReason,
 } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     adoptHomeProfileWithCredentials,
+    finalizeRetainedHomeProfileAdoption,
+    HomeProfileAdoptionPartialCommitError,
     isHomeProfileAdoptionPartialCommitFailure,
+    type AdoptHomeProfileWithCredentialsInput,
     type HomeProfileAdoptionPartialCommitFailure,
 } from '@/sync/domains/server/adoptHomeProfile';
 import {
@@ -68,39 +67,10 @@ export type HomeLoginContinuationResult =
         homeServerIdentityId: string;
         canonicalServerUrl: string;
         error: HomeProfileAdoptionPartialCommitFailure;
+        resume?: () => Promise<HomeLoginContinuationResult>;
+        cancel?: () => Promise<HomeLoginContinuationResult>;
     }>
     | Readonly<{ kind: 'failed'; reason?: 'account_mismatch'; error?: unknown }>;
-
-/**
- * Decrypts and strictly parses the exact protocol-owned `{ token }` plaintext.
- * Credential wrappers, descriptor envelopes, and every extra field fail closed.
- */
-function decodeHomeCredentialPayload(
-    value: unknown,
-    clientSecretKey: Uint8Array,
-) {
-    if (typeof value !== 'string' || value.length === 0) return null;
-    let sealedBytes: Uint8Array;
-    try {
-        sealedBytes = decodeBase64(value, 'base64url');
-    } catch {
-        return null;
-    }
-    if (sealedBytes.byteLength > ACCOUNT_DIRECTORY_MAX_SEALED_TOKEN_BYTES) return null;
-    const opened = decryptBox(sealedBytes, clientSecretKey);
-    if (
-        !opened
-        || opened.length === 0
-        || opened.length > ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES
-    ) return null;
-    try {
-        const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(opened));
-        const parsed = HomeLoginCredentialPayloadV1Schema.safeParse(payload);
-        return parsed.success ? parsed.data : null;
-    } catch {
-        return null;
-    }
-}
 
 function terminalRedemptionError(error: unknown): HomeLoginContinuationResult | null {
     if (error instanceof AccountDirectoryResponseError) return { kind: 'failed', error };
@@ -148,6 +118,39 @@ function createSingleFlightResume(
     };
 }
 
+function retainPartialCommit(
+    error: HomeProfileAdoptionPartialCommitFailure,
+    adoption: AdoptHomeProfileWithCredentialsInput | undefined,
+    state: HomeLoginCancellationState,
+): Extract<HomeLoginContinuationResult, { kind: 'partial_commit' }> {
+    const result = {
+        kind: 'partial_commit',
+        homeServerIdentityId: error.serverIdentityId,
+        canonicalServerUrl: 'canonicalServerUrl' in error ? error.canonicalServerUrl : error.toCanonicalServerUrl,
+        error,
+    } as const;
+    if (!adoption || isCancelled(state) || !(error instanceof HomeProfileAdoptionPartialCommitError) || !error.canRetry) return result;
+    retainCancellationState(state);
+    const retained: ReturnType<typeof retainPartialCommit> = {
+        ...result,
+        resume: async () => {
+            if (isCancelled(state)) return { kind: 'cancelled' };
+            try {
+                const saved = await finalizeRetainedHomeProfileAdoption(adoption, error);
+                return saved ? { kind: 'enrolled', homeServerIdentityId: error.serverIdentityId } : { kind: 'cancelled' };
+            } catch {
+                // Keep the same credential and exact profile available for another deliberate Retry.
+                return isCancelled(state) ? { kind: 'cancelled' } : retained;
+            }
+        },
+        cancel: async () => {
+            state.cancelled = true;
+            return { kind: 'cancelled' };
+        },
+    };
+    return retained;
+}
+
 function isCancelled(state: HomeLoginCancellationState): boolean {
     return state.cancelled
         || state.credentialCustodyIsCurrent?.() === false
@@ -162,6 +165,7 @@ function createApprovalContinuation(
         cancellationState: HomeLoginCancellationState;
     }>,
     approvalId: string,
+    approvedHomeAccountId: string | undefined,
     expiresAtMs: number,
 ): HomeLoginApprovalContinuation {
     // The initiating screen's cancellation signal owns only its in-flight
@@ -179,6 +183,7 @@ function createApprovalContinuation(
         resume: createSingleFlightResume(async () => await continueHomeLoginEnrollment({
             ...continuationInput,
             approvalId,
+            approvedHomeAccountId,
             approvalExpiresAtMs: expiresAtMs,
         })),
         cancel: async () => {
@@ -191,7 +196,7 @@ function createApprovalContinuation(
 function createExplicitResumeContinuation(
     input: Parameters<typeof createApprovalContinuation>[0],
     reason: HomeEnrollmentTransportFailureReason | 'home_observation_unavailable' | 'request_failed',
-    approval?: Readonly<{ approvalId: string; expiresAtMs: number }>,
+    approval?: Readonly<{ approvalId: string; homeAccountId?: string; expiresAtMs: number }>,
 ): Extract<HomeLoginContinuationResult, { kind: 'transport_unavailable' }> {
     // Retryable initial failures are retained by the Account Service owner, so
     // normal initiating-screen teardown must not destroy the only assertion/key
@@ -205,6 +210,7 @@ function createExplicitResumeContinuation(
             ...continuationInput,
             ...(approval ? {
                 approvalId: approval.approvalId,
+                approvedHomeAccountId: approval.homeAccountId,
                 approvalExpiresAtMs: approval.expiresAtMs,
             } : {}),
         })),
@@ -225,6 +231,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
     clientSecretKey: Uint8Array;
     assertion: HomeLoginAssertionV1;
     approvalId?: string;
+    approvedHomeAccountId?: string;
     approvalExpiresAtMs?: number;
     shouldCancel?: () => boolean;
     credentialCustodyIsCurrent?: () => boolean;
@@ -237,6 +244,9 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
         ...(input.credentialCustodyIsCurrent ? { credentialCustodyIsCurrent: input.credentialCustodyIsCurrent } : {}),
     };
     const continuationInput = { ...input, cancellationState };
+    const retainedApproval = input.approvalId && input.approvalExpiresAtMs !== undefined
+        ? { approvalId: input.approvalId, homeAccountId: input.approvedHomeAccountId, expiresAtMs: input.approvalExpiresAtMs }
+        : undefined;
     if (isCancelled(cancellationState)) return { kind: 'cancelled' };
     if (input.approvalExpiresAtMs !== undefined && Date.now() >= input.approvalExpiresAtMs) {
         return { kind: 'expired' };
@@ -249,7 +259,8 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
             home: input.home,
             assertion: input.assertion,
             requesterSecretKey: input.clientSecretKey,
-            ...(input.approvalId ? { approvalId: input.approvalId } : {}),
+            approvalId: input.approvalId,
+            approvedHomeAccountId: input.approvedHomeAccountId,
             nowMs: Date.now(),
             shouldCancel: () => isCancelled(cancellationState),
             adapters: {
@@ -261,9 +272,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         const retryable = resolved.reason === 'iroh_transport_unavailable';
                         throw new HomeEnrollmentBoundaryError(retryable
                             ? createExplicitResumeContinuation(continuationInput, resolved.reason,
-                                input.approvalId && input.approvalExpiresAtMs !== undefined
-                                    ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-                                    : undefined)
+                                retainedApproval)
                             : { kind: 'transport_unavailable', reason: resolved.reason });
                     }
                     if (!resolved.transport.authenticatedCredentialDestination) {
@@ -291,9 +300,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         throw new HomeEnrollmentBoundaryError(createExplicitResumeContinuation(
                             continuationInput,
                             'home_observation_unavailable',
-                            input.approvalId && input.approvalExpiresAtMs !== undefined
-                                ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-                                : undefined,
+                            retainedApproval,
                         ));
                     }
                     const observedIdentity = observation.serverIdentityId
@@ -303,9 +310,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         throw new HomeEnrollmentBoundaryError(createExplicitResumeContinuation(
                             continuationInput,
                             'home_observation_unavailable',
-                            input.approvalId && input.approvalExpiresAtMs !== undefined
-                                ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-                                : undefined,
+                            retainedApproval,
                         ));
                     }
                     return {
@@ -325,14 +330,11 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         throw new HomeEnrollmentBoundaryError(createExplicitResumeContinuation(
                             continuationInput,
                             'request_failed',
-                            input.approvalId && input.approvalExpiresAtMs !== undefined
-                                ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-                                : undefined,
+                            retainedApproval,
                         ));
                     }
                 },
-                decodeHomeCredential: async ({ redemption, secretKey }) =>
-                    decodeHomeCredentialPayload(redemption.sealedHomeTokenBase64Url, secretKey),
+                decodeHomeCredential: openDirectoryHomeLoginToken,
                 observeAuthenticatedHome: async ({ transport, credential }) => {
                     try {
                         const observation = await observeAuthenticatedServerFeaturesFresh({
@@ -356,9 +358,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         throw new HomeEnrollmentBoundaryError(createExplicitResumeContinuation(
                             continuationInput,
                             'home_observation_unavailable',
-                            input.approvalId && input.approvalExpiresAtMs !== undefined
-                                ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-                                : undefined,
+                            retainedApproval,
                         ));
                     }
                 },
@@ -366,6 +366,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                     if (!authenticatedDescriptor) {
                         throw new HomeEnrollmentBoundaryError({ kind: 'failed' });
                     }
+                    let adoption: AdoptHomeProfileWithCredentialsInput | undefined;
                     try {
                         const existing = await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: targetIdentity });
                         if (existing && existing.token !== credential.token) {
@@ -382,7 +383,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         // Preserve same-Account material, including recoverable inconsistent
                         // bytes. The post-auth owner validates it after authoritative Account
                         // mode lookup; material repair must not discard this fresh bearer.
-                        await adoptHomeProfileWithCredentials({
+                        adoption = {
                             descriptor: authenticatedDescriptor,
                             source: 'account-directory',
                             preserveUserLabel: true,
@@ -390,17 +391,11 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                             descriptorAuthority: 'current_connection_observation',
                             credentials: { ...existing, token: credential.token },
                             shouldCancel: () => isCancelled(cancellationState),
-                        });
+                        };
+                        await adoptHomeProfileWithCredentials(adoption);
                     } catch (error) {
                         if (isHomeProfileAdoptionPartialCommitFailure(error)) {
-                            throw new HomeEnrollmentBoundaryError({
-                                kind: 'partial_commit',
-                                homeServerIdentityId: error.serverIdentityId,
-                                canonicalServerUrl: 'canonicalServerUrl' in error
-                                    ? error.canonicalServerUrl
-                                    : error.toCanonicalServerUrl,
-                                error,
-                            });
+                            throw new HomeEnrollmentBoundaryError(retainPartialCommit(error, adoption, cancellationState));
                         }
                         if (error instanceof HomeEnrollmentBoundaryError) throw error;
                         throw new HomeEnrollmentBoundaryError({ kind: 'failed' });
@@ -437,6 +432,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
         return createApprovalContinuation(
             continuationInput,
             result.approval.approvalId,
+            result.approval.homeAccountId,
             Math.min(input.approvalExpiresAtMs ?? result.approval.expiresAtMs, result.approval.expiresAtMs),
         );
     }
@@ -445,9 +441,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
             return createExplicitResumeContinuation(
                 continuationInput,
                 'home_observation_unavailable',
-                input.approvalId && input.approvalExpiresAtMs !== undefined
-                    ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-                    : undefined,
+                retainedApproval,
             );
         }
         return result.reason === 'redemption_expired' ? { kind: 'expired' } : { kind: 'failed' };
@@ -456,8 +450,6 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
     return createExplicitResumeContinuation(
         continuationInput,
         'request_failed',
-        input.approvalId && input.approvalExpiresAtMs !== undefined
-            ? { approvalId: input.approvalId, expiresAtMs: input.approvalExpiresAtMs }
-            : undefined,
+        retainedApproval,
     );
 }

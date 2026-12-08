@@ -5,9 +5,12 @@ import {
     type HappierPresenceCapsuleProps,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { CORE_CAPSULE_HOST, useCoreCapsuleColors } from '@/components/ui/status/capsuleHost';
+import { useRemoteViewerHandBackOffer } from '@/components/stream/RemoteViewerControlBar';
 import type { BrowserAgentActivity, BrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import { t } from '@/text';
 
@@ -141,5 +144,38 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
             host={CORE_CAPSULE_HOST}
             testID={props.testID}
         />
+    );
+}
+
+const footerStyles = StyleSheet.create((theme) => ({
+    footer: {
+        flexShrink: 0,
+        padding: theme.space.s12,
+        backgroundColor: theme.colors.surface.inset,
+    },
+}));
+
+/**
+ * The capsule in flow below the picture or page it narrates (the Computer viewer and the Browser
+ * pane). It reserves its own height there, so it never sits over the stream's input controls
+ * (Escape, the keyboard toggle) along the picture's bottom edge. Nobody acting draws no band.
+ */
+export function BrowserPresenceFooter(
+    props: Omit<BrowserPresenceCapsuleProps, 'placement'> & Readonly<{ frameTestID: string }>,
+): React.ReactElement | null {
+    const { frameTestID, ...capsule } = props;
+    // While this viewer controls the picture with a finger, its touch bar carries "You have control · Hand back";
+    // the footer then draws no second band under it.
+    const human = capsule.presence.kind === 'human';
+    const { onHandBack, humanTitle } = capsule;
+    const offer = React.useMemo(() => (human && onHandBack ? {
+        title: humanTitle ?? t('browserPresence.youHaveControl'), label: t('browserPresence.handBack'), onPress: onHandBack,
+    } : null), [human, humanTitle, onHandBack]);
+    const barHolds = useRemoteViewerHandBackOffer(offer);
+    if (capsule.presence.kind === 'idle' || barHolds) return null;
+    return (
+        <View style={footerStyles.footer} testID={frameTestID}>
+            <BrowserPresenceCapsule {...capsule} placement="inline" />
+        </View>
     );
 }

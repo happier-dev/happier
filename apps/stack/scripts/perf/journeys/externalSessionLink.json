@@ -1,0 +1,30 @@
+{
+  "id": "externalSessionLink",
+  "intent": "Link an owned Claude candidate and continue through the replay fork offered when the source has no takeover evidence. Use a disposable transcript and an Agent with a known reply. Bind the Machine, candidate, linked transcript marker, prompt and distinct expected reply in a copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "if (['REPLACE_WITH_MACHINE_ID', 'REPLACE_WITH_CANDIDATE_MARKER', 'REPLACE_WITH_IMPORTED_MESSAGE', 'REPLACE_WITH_PROMPT', 'REPLACE_WITH_REPLY'].some(value => value.startsWith('REPLACE_' + 'WITH_')) || 'REPLACE_WITH_PROMPT'.includes('REPLACE_WITH_REPLY')) throw new Error('Bind the owned fixture and a distinct expected reply'); true"] },
+    { "op": "open", "path": "/external/browse?machineId=REPLACE_WITH_MACHINE_ID&agentId=claude&agentPluginId=happier.agent.claude&agentLocalId=claude&happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "--fn", "[...document.querySelectorAll('[role=option]')].some(row => row.getClientRects().length && row.textContent.includes('REPLACE_WITH_CANDIDATE_MARKER'))"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["eval", "(() => { const matches = [...document.querySelectorAll('[role=option]')].filter(row => row.getClientRects().length && row.textContent.includes('REPLACE_WITH_CANDIDATE_MARKER')); if (matches.length !== 1) throw new Error('Expected one owned candidate'); matches[0].focus(); if (document.activeElement !== matches[0]) throw new Error('Owned candidate could not be focused'); return true; })()"] },
+    { "op": "browser", "args": ["press", "Enter"] },
+    { "op": "browser", "args": ["wait", "--fn", "location.pathname.startsWith('/session/') && [...document.querySelectorAll('[data-testid^=\"transcript-item-\"]')].some(row => row.getClientRects().length && row.textContent.includes('REPLACE_WITH_IMPORTED_MESSAGE'))"] },
+    { "op": "browser", "args": ["fill", "[contenteditable][data-testid=\"session-composer-input\"]", "REPLACE_WITH_PROMPT"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-composer-send\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"direct-session-takeover-dialog-cancel\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"direct-session-takeover-dialog-cancel\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "!document.querySelector('[data-testid=\"direct-session-takeover-dialog\"]') && !!document.querySelector('[data-testid=\"session-chatFooter-continueInNewSession\"]:not([aria-disabled=true])')"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-chatFooter-continueInNewSession\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-fork-strategy-replay\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-fork-strategy-replay\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "location.pathname.startsWith('/session/') && !document.querySelector('[data-testid=\"session-fork-strategy-modal\"]') && [...document.querySelectorAll('[data-testid^=\"transcript-fork-divider:\"]')].some(row => row.getClientRects().length)"] },
+    { "op": "browser", "args": ["eval", "if ([...document.querySelectorAll('[data-testid^=\"transcript-item-\"]')].some(row => row.textContent.includes('REPLACE_WITH_REPLY'))) throw new Error('Use an unlinked fixture and unused reply marker'); true"] },
+    { "op": "browser", "args": ["fill", "textarea[data-testid=\"session-composer-input\"], input[data-testid=\"session-composer-input\"], [contenteditable][data-testid=\"session-composer-input\"]", "REPLACE_WITH_PROMPT"] },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { const button = document.querySelector('[data-testid=\"session-composer-send\"]'); return Boolean(button && button.getClientRects().length && !button.disabled && button.getAttribute('aria-disabled') !== 'true'); })()"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-composer-send\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { const rows = [...document.querySelectorAll('[data-testid^=\"transcript-item-\"]')].filter(row => row.getClientRects().length); const prompt = rows.findIndex(row => row.textContent.trim() === 'REPLACE_WITH_PROMPT'); return prompt >= 0 && rows.slice(prompt + 1).some(row => row.textContent.trim() === 'REPLACE_WITH_REPLY'); })()"] }
+  ]
+}

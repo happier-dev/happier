@@ -1,6 +1,6 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 
 import { SidechainIdSchema } from '../idsV1.js';
@@ -8,6 +8,11 @@ import { ExternalSessionUserProjectionSchema } from '../messages/agentExternalSe
 import { SessionMessageRoleSchema } from '../messages/sessionMessageRole.js';
 
 export { SidechainIdSchema };
+
+/** Source and identity results use this same root carrier in the host and runner. */
+export const ExternalSessionTranscriptMediaReadRootsSchema = lazyZodSchema(() => z.optional(z.array(
+  z.string().check(z.minLength(1), maxCodeUnits(4_096)),
+).check(z.maxLength(16))));
 
 /**
  * The one External Session transcript-item identity contract. The id is an
@@ -34,10 +39,18 @@ export const ExternalSessionTranscriptSourceTimestampV1Schema = lazyZodSchema(()
 /** Host-derived presentation text; the containing response owns its byte budget. */
 export const ExternalSessionTranscriptDisplayUserTextV1Schema = lazyZodSchema(() => z.string());
 
+/** Exact producer fact selected for deferred inline tool-media materialization. */
+export const ExternalSessionToolResultMediaReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceMessageId: ExternalSessionTranscriptItemIdV1Schema,
+  toolCallId: ExternalSessionTranscriptItemIdV1Schema,
+}));
+export type ExternalSessionToolResultMediaReferenceV1 = z.infer<typeof ExternalSessionToolResultMediaReferenceV1Schema>;
+
 /**
  * Canonical known-field owner for one Agent-produced External Session source
  * item. Callers select their epoch-specific identifier, raw-record, and
  * unknown-field policies without independently redeclaring the field census.
+ * Unknown producer creation time stays absent; revision time is not creation time.
  */
 export function createExternalSessionTranscriptSourceItemV1Schema<
   IdentifierSchema extends z.ZodMiniType<string>,
@@ -48,11 +61,12 @@ export function createExternalSessionTranscriptSourceItemV1Schema<
 }>) {
   return z.object({
     id: options.identifier,
-    createdAtMs: ExternalSessionTranscriptSourceTimestampV1Schema,
+    createdAtMs: z.optional(ExternalSessionTranscriptSourceTimestampV1Schema),
     localId: z.optional(z.nullable(options.identifier)),
     sidechainId: z.optional(z.nullable(SidechainIdSchema)),
     messageRole: z.optional(z.nullable(SessionMessageRoleSchema)),
     userProjection: z.optional(ExternalSessionUserProjectionSchema),
+    toolResultMedia: z.optional(ExternalSessionToolResultMediaReferenceV1Schema),
     raw: options.raw,
   });
 }

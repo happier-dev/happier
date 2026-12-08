@@ -1,0 +1,10 @@
+{
+  "vercel.environment.configured": "Configurat",
+  "vercel.environment.deployed": "Desplegat",
+  "vercel.environment.loading": "S'està carregant el projecte de Vercel",
+  "vercel.environment.provisioned": "Llest per acabar d'enllaçar",
+  "vercel.environment.status": "Estat del projecte",
+  "vercel.environment.unavailable": "Els detalls del projecte de Vercel no estan disponibles",
+  "vercel.environment.unknown": "Desconegut",
+  "vercel.environment.unlinked": "Cap projecte de Vercel enllaçat"
+}

@@ -22,6 +22,8 @@ import {
   resolveSentryEvidenceReference,
 } from './reference.js';
 import { decodeSentryEvidenceCandidate } from './candidate.js';
+import { readSentryEvent } from '../source/detailOperations.js';
+import { SENTRY_ACTION_IDS } from '../sentryContracts.js';
 
 const ORIGIN = 'https://de.sentry.io';
 const ORGANIZATION_ID = '7701';
@@ -153,23 +155,22 @@ function host(
     kind: 'httpHeaders' as const,
     headers: { authorization: 'Bearer secret' },
   }));
-  const executeAction = vi.fn(async () => ({
+  // The Account Action transport is outside this plugin; execute its real read below.
+  const executeAction = vi.fn(async (ref: { pluginId: string; localId: string }, input: unknown) => ref.localId === SENTRY_ACTION_IDS.readEvent
+    ? await readSentryEvent(input, context) : ({
     kind: 'read' as const,
     instances: [{ v: 1 as const, lifecycle: 'active' as const, configured: currentInstance }],
     status: 'complete' as const,
   }));
+  const context = {
+    signal: new AbortController().signal,
+    services: { actions: { execute: executeAction }, connectedAccounts: { materializeListedAccount }, http: { request } },
+  } as unknown as PluginInvocationContext;
   return {
     request,
     materializeListedAccount,
     executeAction,
-    context: {
-      signal: new AbortController().signal,
-      services: {
-        actions: { execute: executeAction },
-        connectedAccounts: { materializeListedAccount },
-        http: { request },
-      },
-    } as unknown as PluginInvocationContext,
+    context,
   };
 }
 
@@ -303,6 +304,28 @@ describe('the Sentry selected-evidence Composer reference', () => {
     expect(resolved.context).toContain('1 provider-scrubbed field(s)');
   });
 
+  it('dispatches selected custom tag fields while provider-scrubbed credentials stay absent', async () => {
+    const candidate = disclosedCandidate();
+    const resolved = await resolveSentryEvidenceReference(
+      candidate.candidate.id,
+      host({
+        status: 200,
+        body: {
+          ...rawEvent(),
+          tags: [
+            { key: 'checkout.plan', value: 'enterprise' },
+            { key: 'custom.credential', value: 'must-not-survive' },
+          ],
+          _meta: { tags: { '1': { value: { '': { rem: [['@password', 's']] } } } } },
+        },
+      }).context,
+    );
+
+    expect(resolved.context).toContain('Tag checkout.plan: enterprise');
+    expect(resolved.context).not.toContain('must-not-survive');
+    expect(resolved.context).toContain('1 provider-scrubbed field(s)');
+  });
+
   it('preserves a protocol-valid timestamp outside the JavaScript Date range without throwing', async () => {
     const candidate = disclosedCandidate();
     const outsideDateRangeEpochSeconds = 8_640_000_000_001;
@@ -399,6 +422,9 @@ describe('the Sentry selected-evidence Composer reference', () => {
         { key: 'device', value: 'desktop' },
         { key: 'custom-secret', value: 'must-not-survive' },
       ],
+      // Custom keys are no longer withheld. Sentry's own annotation protects this
+      // credential; the neighbouring owner-positive case keeps ordinary custom tags.
+      _meta: { tags: { '8': { value: { '': { rem: [['@password', 's']] } } } } },
       entries: [{
         type: 'exception',
         data: { values: [{ type: hostile, value: hostile, stacktrace: { frames } }] },

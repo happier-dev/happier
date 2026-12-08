@@ -64,6 +64,42 @@ export function useSessionScmDraft(input: Readonly<{ sessionId: string; serverId
     );
 }
 
+/**
+ * Narrow commit-message-only projection of the same session SCM draft owner, so typing in the
+ * Pull Request title/body form does not re-render consumers that only read the commit message.
+ */
+export function useSessionScmCommitMessageDraft(input: Readonly<{ sessionId: string; serverId?: string | null }>): Readonly<{
+    available: boolean;
+    commitMessage: string;
+    setCommitMessage: (value: string) => void;
+}> {
+    const binding = useServerCredentialAccountScopeBinding(input.serverId).binding;
+    const scope = binding?.isCurrent() ? binding.scope : null;
+    const address = React.useMemo(() => ({ kind: 'session' as const, sessionId: input.sessionId }), [input.sessionId]);
+    const subscribe = React.useCallback(
+        (listener: () => void) => (scope ? subscribeSessionDraft(scope, address, listener) : () => undefined),
+        [address, scope],
+    );
+    const lastRef = React.useRef<{ document: unknown; commitMessage: string }>({ document: null, commitMessage: '' });
+    const read = React.useCallback((): string => {
+        if (!scope) return '';
+        const document = getSessionDraftSnapshot(scope, address)?.document ?? null;
+        if (lastRef.current.document === document) return lastRef.current.commitMessage;
+        const commitMessage = readSessionScmDraftFromDraft(document).commitMessage;
+        lastRef.current = { document, commitMessage };
+        return commitMessage;
+    }, [address, scope]);
+    const commitMessage = React.useSyncExternalStore(subscribe, read, read);
+    const setCommitMessage = React.useCallback((value: string) => {
+        if (!scope) return;
+        writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { scmCommitMessageV1: value } });
+    }, [address.sessionId, scope]);
+    return React.useMemo(
+        () => ({ available: scope !== null, commitMessage, setCommitMessage }),
+        [commitMessage, scope, setCommitMessage],
+    );
+}
+
 function samePullRequest(left: SessionScmPullRequestDraftV1 | null, right: SessionScmPullRequestDraftV1 | null): boolean {
     if (left === right) return true;
     if (!left || !right) return false;

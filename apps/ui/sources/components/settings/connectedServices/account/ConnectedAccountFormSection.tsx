@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { usePageListInsets } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -17,14 +18,25 @@ export function ConnectedAccountFormSection(props: Readonly<{
     description?: string;
     children: React.ReactNode;
 }>): React.ReactElement {
-    if (!props.embedded) {
+    // In a contained flow (the Connect sheet) the form is the flow's own bare section: its rows bleed by their
+    // padding, so labels keep the column's edge with the steps above and the footer below.
+    const contained = usePageListInsets() === 'contained';
+    if (contained && !props.title && !props.description) {
+        return <ContainedFormSection>{props.children}</ContainedFormSection>;
+    }
+    if (!props.embedded || contained) {
         return (
-            <ItemGroup title={props.title} description={props.description}>
+            <ItemGroup title={props.title} description={props.description} surface={contained ? 'none' : undefined}>
                 {props.children}
             </ItemGroup>
         );
     }
     return <EmbeddedFormSection {...props} />;
+}
+
+function ContainedFormSection(props: Readonly<{ children: React.ReactNode }>) {
+    const { theme } = useUnistyles();
+    return <View style={{ gap: theme.space.s16 }}>{props.children}</View>;
 }
 
 function EmbeddedFormSection(props: Readonly<{

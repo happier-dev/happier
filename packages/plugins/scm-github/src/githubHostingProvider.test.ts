@@ -28,7 +28,7 @@ describe('bundled GitHub SCM hosting provider plugin', () => {
 
     expect(mod.PLUGIN_MANIFEST).toMatchObject({
       id: 'happier.scm.forge.github',
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
+      entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
       hostAccess: {
         required: expect.arrayContaining([expect.objectContaining({
           id: 'github-api',
@@ -70,11 +70,26 @@ describe('bundled GitHub SCM hosting provider plugin', () => {
             authentication: {
               defaultModeId: 'fine-grained-pat',
               native: { systemTool: 'gh' },
+              // Account-placed reads run in the plugin's account runtime artifact.
+              account: { artifactId: 'github-account-runtime', exportName: 'activate' },
               modes: [expect.objectContaining({
+                id: 'copilot-device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
+                clientConfiguration: { clientIdFieldId: 'clientId', scopesFieldId: 'scopes' },
+              }), expect.objectContaining({
+                id: 'copilot-token', kind: 'manual', outcomeReconciliation: 'none',
+                credentialOrigin: 'authentication',
+                fields: [expect.objectContaining({ id: 'token', secret: true })],
+              }), expect.objectContaining({
                 id: 'fine-grained-pat',
                 kind: 'manual',
                 outcomeReconciliation: 'none',
                 fields: [expect.objectContaining({ id: 'token', secret: true })],
+              }), expect.objectContaining({
+                // Saves this Machine's gh login as a connected account; it carries no secret field.
+                id: 'native-import',
+                kind: 'manual',
+                credentialOrigin: 'native_import',
+                fields: [expect.objectContaining({ id: 'source', secret: false })],
               })],
             },
           }),
@@ -120,6 +135,7 @@ describe('bundled GitHub SCM hosting provider plugin', () => {
     const cleanup = await mod.activate({
       actions: { register() {} },
       backgroundServices: { register() {} },
+      resources: { registerDynamicResource() { return { dispose() {} }; } },
       scm: {
         registerHostingProvider(id: string, runtime: Readonly<Record<string, unknown>>) {
           registered.push({ id, ...runtime });
@@ -186,6 +202,7 @@ describe('bundled GitHub SCM hosting provider plugin', () => {
     const cleanup = await mod.activate({
       actions: { register() {} },
       backgroundServices: { register() {} },
+      resources: { registerDynamicResource() { return { dispose() {} }; } },
       scm: {
         registerHostingProvider(
           id: string,

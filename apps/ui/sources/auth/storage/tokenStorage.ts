@@ -1,3 +1,5 @@
+import type { AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials } from './authCredentials';
+export type { AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
 import { Platform } from 'react-native';
 import tweetnacl from 'tweetnacl';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -8,10 +10,13 @@ import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountS
 import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/entry';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
-import type { AuthEntryProviderPresentationV1, TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol';
+import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
+import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { completeDesktopAccountCredentialReplacement, publishDesktopAccountCredentialMutation, retireDesktopAccountWindowsBeforeCredentialChange } from '@/desktop/window/accountWindowAuthBoundary';
 import {
     areServerProfileIdentifiersEquivalent,
     getActiveServerId,
@@ -23,6 +28,11 @@ import { retireIrohHomeTransportDiagnostics } from '@/sync/runtime/irohHomeTrans
 import { withHomeMutationAuthority, type HomeMutationAuthority } from '@/sync/domains/server/homeMutationLock';
 import { digest } from '@/platform/digest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { Encryption } from '@/sync/encryption/encryption';
+import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
     readDeviceLocalStorageString,
     removeDeviceLocalStorageString,
@@ -105,6 +115,9 @@ export type ServerCredentialReadOptions = ServerCredentialLookupOptions & Readon
 export type HomeCredentialWriteRollback = Readonly<{
     serverUrl: string;
     serverId: string | null;
+    /** Captured by the canonical writer before this replacement. */
+    previousToken?: string;
+    complete?(committedServerUrl: string): Promise<void>;
     rollback(): Promise<boolean>;
 }>;
 
@@ -113,7 +126,30 @@ export type HomeCredentialMutationEvent = Readonly<{
     serverId: string;
     serverUrl: string;
     credentials?: AuthCredentials;
+    /** The credential a `credentials_set` replaced, as read under the writer's scope lock. */
+    previousCredentials?: AuthCredentials | null;
 }>;
+
+/** The existing desktop notice carries routing facts, never credentials or keys. */
+export type HomeCredentialMutationNotice = Pick<HomeCredentialMutationEvent, 'kind' | 'serverId' | 'serverUrl'>;
+
+/** A missing credential permits a full shell's existing Connect recovery, never authenticated content. */
+export type HomeCredentialContext = Readonly<{ serverId: string; accountId: string | null }>;
+
+/** Routing facts only. Bearers and encryption material remain with this credential owner. */
+export function homeAccountCredentialScope(serverId: string | null, token: string | undefined): ServerAccountScope | null {
+    if (!serverId || !token) return null;
+    try { return { serverId, accountId: parseToken(token) }; }
+    catch { return null; } // Malformed stored credentials cannot identify an eligible Account context.
+}
+
+/** Adoption calls this only after its credential write and profile commit have succeeded. */
+export async function completeHomeCredentialReplacement(serverUrl: string, serverId: string | null, previousToken: string | undefined, nextToken: string): Promise<void> {
+    if (desktopHostKind() !== 'tauri') return;
+    const previous = homeAccountCredentialScope(serverId, previousToken);
+    if (!previous || previous.accountId === homeAccountCredentialScope(serverId, nextToken)?.accountId) return;
+    await completeDesktopAccountCredentialReplacement([previous], { kind: 'credentials_set', serverId: previous.serverId, serverUrl: normalizeUrl(serverUrl) });
+}
 
 type HomeCredentialMutationListener = (event: HomeCredentialMutationEvent) => void;
 
@@ -165,6 +201,8 @@ export type AccountDirectoryOAuthReturnCustody = Readonly<{
     entryIntent: AccountContinuationIntent;
     returnTo: string;
     accountEntryReturnTo?: string;
+    /** Display identity of the provider used by this exact Account Service exchange. */
+    signInProviderId?: string;
     /** Non-secret binding to the exact restricted credential committed for this return. */
     credentialTokenDigest: string;
     keyAuthSecret?: Uint8Array;
@@ -396,11 +434,12 @@ function resolveServerIdForUrl(serverUrl: string, preferredServerId?: string | n
  * Profiles that can currently derive the anonymous URL-hash scope for this URL,
  * through either their canonical routing URL or a retained legacy/manual alias.
  */
-function listProfilesClaimingUrl(normalizedUrl: string) {
-    if (!normalizedUrl) return [];
+function listProfilesClaimingUrl(...normalizedUrls: string[]) {
+    const addresses = normalizedUrls.filter(Boolean);
+    if (addresses.length === 0) return [];
     return listServerProfiles().filter((profile) => (
-        normalizeUrl(profile.serverUrl) === normalizedUrl
-        || normalizeUrl(profile.canonicalServerUrl ?? '') === normalizedUrl
+        addresses.includes(normalizeUrl(profile.serverUrl))
+        || addresses.includes(normalizeUrl(profile.canonicalServerUrl ?? ''))
     ));
 }
 
@@ -488,9 +527,10 @@ function emitHomeCredentialMutation(
     serverUrl: string,
     options: ServerCredentialLookupOptions,
     credentials?: AuthCredentials,
-): void {
+    previousCredentials?: AuthCredentials | null,
+): HomeCredentialMutationEvent | null {
     const target = resolveHomeCredentialMutationTarget(serverUrl, options);
-    if (!target) return;
+    if (!target) return null;
     const event = { kind, ...target } as HomeCredentialMutationEvent;
     // Keep the existing observable event shape stable for subscribers that
     // compare the routing tuple, while allowing the captured Account-settings
@@ -500,7 +540,17 @@ function emitHomeCredentialMutation(
             value: credentials,
             enumerable: false,
         });
+        Object.defineProperty(event, 'previousCredentials', {
+            value: previousCredentials ?? null,
+            enumerable: false,
+        });
     }
+    replayHomeCredentialMutation(event);
+    return event;
+}
+
+/** Another app realm consumes the credential owner's already-decided routing facts. */
+export function replayHomeCredentialMutation(event: HomeCredentialMutationNotice): void {
     for (const listener of [...homeCredentialMutationListeners]) {
         try {
             listener(event);
@@ -801,45 +851,55 @@ function getRecoveryKeyReminderDismissedKeySync(): string | null {
 const credentialsCacheByKey = new Map<string, string>();
 const recoveryKeyReminderDismissedCacheByKey = new Map<string, string>();
 
-export type TokenOnlyAuthCredentials = Readonly<{
-    token: string;
+/**
+ * The derived Account content-key pair retained by Account Directory custody.
+ * It is distinct from both the Directory bearer and the Home credential shape:
+ * Directory transport remains token-only and Account mode remains server-owned.
+ */
+export type AccountDirectoryRetainedContentKey = Readonly<{
+    publicKey: string;
+    machineKey: string;
+    /** Explicit predecessor material may follow the canonical historical-mode rule. */
+    custody?: 'historical';
 }>;
 
-export type LegacyAuthCredentials = Readonly<{
-    token: string;
-    secret: string;
+export type AccountDirectoryCredentialRetention = Readonly<{
+    retainedContentKey?: AccountDirectoryRetainedContentKey;
 }>;
-
-export type DataKeyAuthCredentials = Readonly<{
-    token: string;
-    encryption: Readonly<{
-        publicKey: string;
-        machineKey: string;
-    }>;
-}>;
-
-export type AuthCredentials =
-    | TokenOnlyAuthCredentials
-    | LegacyAuthCredentials
-    | DataKeyAuthCredentials;
 
 const CredentialStringSchema = z.string().check(z.minLength(1), z.refine((value) => value.trim() === value));
 const AuthCredentialsSchema = z.pipe(z.strictObject({
     token: CredentialStringSchema,
     secret: z.optional(CredentialStringSchema),
-    encryption: z.optional(z.strictObject({ publicKey: CredentialStringSchema, machineKey: CredentialStringSchema })),
+    recoveryLocator: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/))),
+    legacyContentKey: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/))),
+    encryption: z.optional(z.strictObject({
+        publicKey: CredentialStringSchema,
+        machineKey: CredentialStringSchema,
+        contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
+    })),
+    custody: z.optional(z.literal('historical')),
 }).check(z.superRefine((record, context) => {
     // Known material fields select the credential shape; dropping additive
     // fields must never reinterpret E2EE or conflicting material as keyless.
     if ((Object.hasOwn(record, 'secret') && record.secret === undefined)
         || (Object.hasOwn(record, 'encryption') && record.encryption === undefined)
-        || (Object.hasOwn(record, 'secret') && Object.hasOwn(record, 'encryption'))) {
+        || (Object.hasOwn(record, 'secret') && Object.hasOwn(record, 'encryption'))
+        || (Object.hasOwn(record, 'recoveryLocator') && (!record.secret || record.recoveryLocator === undefined))
+        || (Object.hasOwn(record, 'legacyContentKey') && (!record.recoveryLocator || record.legacyContentKey === undefined))
+        || (Object.hasOwn(record, 'custody') && (record.custody === undefined
+            || (record.secret === undefined && record.encryption === undefined)))) {
         context.addIssue({ code: 'custom', message: 'Invalid credential material shape' });
     }
-})), z.transform((record): AuthCredentials => record.secret !== undefined
-    ? { token: record.token, secret: record.secret }
-    : record.encryption !== undefined ? { token: record.token, encryption: record.encryption }
-        : { token: record.token }));
+})), z.transform((record): AuthCredentials => {
+    const custody = record.custody ? { custody: record.custody } : {};
+    return record.secret !== undefined
+        ? { token: record.token, secret: record.secret, ...custody,
+            ...(record.recoveryLocator ? { recoveryLocator: record.recoveryLocator } : {}),
+            ...(record.legacyContentKey ? { legacyContentKey: record.legacyContentKey } : {}) }
+        : record.encryption !== undefined ? { token: record.token, encryption: record.encryption, ...custody }
+            : { token: record.token };
+}));
 const StoredAuthCredentialsSchema = createStoredReadSchema(AuthCredentialsSchema);
 
 /** Strict credential admission; stored reads derive their projection from this same schema. */
@@ -864,8 +924,11 @@ export type PendingAccountDirectoryAuth = Readonly<{
     canonicalServerUrl: string;
     provider: string;
     purpose: 'account_directory';
+    /** Display fields from the advertised method, retained for a cold browser return. */
+    presentation?: AuthEntryProviderPresentationV1;
     /** Server-generated post-provider handle; absent before the provider redirect completes. */
     pending?: string;
+    desktopAttemptId?: string;
     createdAt: number;
     expiresAt: number;
     mode?: 'keyed' | 'keyless';
@@ -893,7 +956,9 @@ export type PendingAccountDirectoryAuthInput = Readonly<{
     canonicalServerUrl: string;
     provider: string;
     purpose: 'account_directory';
+    presentation?: AuthEntryProviderPresentationV1;
     pending?: string;
+    desktopAttemptId?: string;
     createdAt: number;
     expiresAt: number;
     mode?: 'keyed' | 'keyless';
@@ -915,7 +980,9 @@ type NormalizedPendingAccountDirectoryAuth = Readonly<{
     canonicalServerUrl: string;
     provider: string;
     purpose: 'account_directory';
+    presentation?: AuthEntryProviderPresentationV1;
     pending?: string;
+    desktopAttemptId?: string;
     createdAt: number;
     expiresAt: number;
     mode?: 'keyed' | 'keyless';
@@ -976,8 +1043,44 @@ export function isTokenOnlyAuthCredentials(
     return !isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials);
 }
 
+/** The custody input to the shared Account mode admission decision. */
+export function readAccountE2eeCustody(credentials: AuthCredentials): AccountE2eeCustody {
+    if (!isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials)) return 'absent';
+    return credentials.custody === 'historical' ? 'historical' : 'active';
+}
+
+export function needsPairingContentRelink(credentials: AuthCredentials | null): credentials is DataKeyAuthCredentials {
+    return credentials !== null && isDataKeyAuthCredentials(credentials)
+        && readAccountE2eeCustody(credentials) === 'active' && credentials.encryption.contentRoot === undefined;
+}
+
+/** Same material, reclassified by this device; never changes the key bytes. */
+export function withAccountE2eeCustody(
+    credentials: LegacyAuthCredentials | DataKeyAuthCredentials,
+    custody: 'active' | 'historical',
+): LegacyAuthCredentials | DataKeyAuthCredentials {
+    const { custody: _previous, ...material } = credentials;
+    return custody === 'historical' ? { ...material, custody } : material;
+}
+
+export function deriveRecoveryContentKey(secret: string | Uint8Array): DataKeyAuthCredentials['encryption'] {
+    const recoverySecret = typeof secret === 'string' ? decodeBase64(secret, 'base64url') : secret;
+    let machineKey: Uint8Array | undefined;
+    try {
+        machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+        return {
+            publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey),
+            machineKey: encodeBase64(machineKey),
+        };
+    } finally {
+        if (typeof secret === 'string') recoverySecret.fill(0);
+        machineKey?.fill(0);
+    }
+}
+
 export interface PendingExternalAuth {
     provider: string;
+    desktopAttemptId?: string;
     /**
      * The Home's projected presentation of `provider` at start (teams-lane-03/01
      * §10.2), so the return route names a dynamic provider as its Home does.
@@ -1038,6 +1141,7 @@ export type PendingExternalAuthClearOptions = Readonly<{
 
 function matchesPendingExternalAuthExact(current: PendingExternalAuth, expected: PendingExternalAuth): boolean {
     return current.provider === expected.provider && current.proof === expected.proof
+        && current.desktopAttemptId === expected.desktopAttemptId
         && current.secret === expected.secret && current.intent === expected.intent
         && current.serverId === expected.serverId && current.serverUrl === expected.serverUrl
         && current.returnTo === expected.returnTo
@@ -1091,8 +1195,39 @@ type StoredAccountDirectoryCredentialRecord = Readonly<{
     endpoint: string;
     serverIdentityId: string;
     credentials: TokenOnlyAuthCredentials;
+    retainedContentKey?: AccountDirectoryRetainedContentKey;
     updatedAt: number;
 }>;
+
+function parseAccountDirectoryRetainedContentKey(value: unknown): AccountDirectoryRetainedContentKey | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (!isNonEmptyString(record.publicKey) || !isNonEmptyString(record.machineKey)) return null;
+    if (record.custody !== undefined && record.custody !== 'historical') return null;
+    try {
+        const publicKey = decodeBase64(record.publicKey, 'base64');
+        const machineKey = decodeBase64(record.machineKey, 'base64');
+        if (publicKey.length !== 32 || machineKey.length !== 32) return null;
+        const derivedPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        if (!derivedPublicKey.every((value, index) => value === publicKey[index])) return null;
+        return {
+            publicKey: record.publicKey,
+            machineKey: record.machineKey,
+            ...(record.custody === 'historical' ? { custody: 'historical' as const } : {}),
+        };
+    } catch {
+        return null;
+    }
+}
+
+function parseAccountDirectoryCredentialRetention(value: unknown): AccountDirectoryCredentialRetention | null {
+    if (value === undefined) return {};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    if (!Object.hasOwn(record, 'retainedContentKey')) return {};
+    const retainedContentKey = parseAccountDirectoryRetainedContentKey(record.retainedContentKey);
+    return retainedContentKey ? { retainedContentKey } : null;
+}
 
 function isStoredAccountDirectoryCredentialRecord(
     value: unknown,
@@ -1117,7 +1252,10 @@ function isStoredAccountDirectoryCredentialRecord(
     if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) return false;
     // Unknown stored fields are projected away below. Home material is a known
     // conflicting credential shape, not an additive Account-service field.
-    return !Object.hasOwn(credentials, 'secret') && !Object.hasOwn(credentials, 'encryption');
+    return !Object.hasOwn(credentials, 'secret')
+        && !Object.hasOwn(credentials, 'encryption')
+        && (!Object.hasOwn(row, 'retainedContentKey')
+            || parseAccountDirectoryRetainedContentKey(row.retainedContentKey) !== null);
 }
 
 function parseStoredAccountDirectoryCredentialRecords(value: unknown): StoredAccountDirectoryCredentialRecord[] | null {
@@ -1130,10 +1268,15 @@ function parseStoredAccountDirectoryCredentialRecords(value: unknown): StoredAcc
         const identity = normalizeAccountDirectoryIdentity(row.serverIdentityId);
         const credentials = row.credentials as Record<string, unknown>;
         if (!endpoint || !identity || !isNonEmptyString(credentials.token)) return null;
+        const retainedContentKey = Object.hasOwn(row, 'retainedContentKey')
+            ? parseAccountDirectoryRetainedContentKey(row.retainedContentKey)
+            : undefined;
+        if (Object.hasOwn(row, 'retainedContentKey') && !retainedContentKey) return null;
         records.push({
             endpoint,
             serverIdentityId: identity,
             credentials: { token: credentials.token },
+            ...(retainedContentKey ? { retainedContentKey } : {}),
             updatedAt: Number(row.updatedAt),
         });
     }
@@ -1146,6 +1289,24 @@ function accountDirectoryCredentialRecordMatchesTarget(
 ): boolean {
     return record.endpoint === target.endpoint
         && record.serverIdentityId === target.serverIdentityId;
+}
+
+function areAccountDirectoryCredentialCustodyRecordsEqual(
+    left: StoredAccountDirectoryCredentialRecord | undefined | null,
+    right: StoredAccountDirectoryCredentialRecord | undefined | null,
+): boolean {
+    if (!left || !right) return left === right;
+    return left.credentials.token === right.credentials.token
+        && left.retainedContentKey?.publicKey === right.retainedContentKey?.publicKey
+        && left.retainedContentKey?.machineKey === right.retainedContentKey?.machineKey
+        && left.retainedContentKey?.custody === right.retainedContentKey?.custody;
+}
+
+function readAccountDirectoryE2eeCustody(
+    record: StoredAccountDirectoryCredentialRecord | null,
+): AccountE2eeCustody {
+    if (!record?.retainedContentKey) return 'absent';
+    return record.retainedContentKey.custody === 'historical' ? 'historical' : 'active';
 }
 
 type PendingAccountDirectoryAuthStoredRecord = NormalizedPendingAccountDirectoryAuth;
@@ -1216,6 +1377,8 @@ const PendingAccountDirectoryAuthSchema = z.strictObject({
     endpoint: z.string(), serverIdentityId: z.string(), canonicalServerUrl: z.string(),
     credentialTarget: z.literal('account_directory'), purpose: z.literal('account_directory'),
     entryIntent: AccountContinuationIntentSchema, provider: z.string(), pending: z.optional(z.string()),
+    presentation: z.optional(AuthEntryProviderPresentationV1Schema),
+    desktopAttemptId: z.optional(z.string().check(z.minLength(1))),
     createdAt: z.number(), expiresAt: z.number(), mode: z.optional(z.enum(['keyed', 'keyless'])),
     proof: z.optional(z.string()), secret: z.optional(z.string()), returnTo: z.optional(z.string()),
     accountEntryReturnTo: z.optional(z.string()), linkHomeServerIdentityId: z.optional(z.string()),
@@ -1248,7 +1411,9 @@ function normalizePendingAccountDirectoryAuth(
         canonicalServerUrl,
         provider: value.provider.trim(),
         purpose: 'account_directory',
+        ...(value.presentation ? { presentation: value.presentation } : {}),
         ...(value.pending ? { pending: value.pending.trim() } : {}),
+        ...(value.desktopAttemptId ? { desktopAttemptId: value.desktopAttemptId } : {}),
         createdAt: value.createdAt,
         expiresAt: value.expiresAt,
         ...(value.mode ? { mode: value.mode } : {}),
@@ -1284,6 +1449,7 @@ function pendingAccountDirectoryAuthMatchesExact(
         && current.provider === expected.provider
         && current.purpose === expected.purpose
         && current.pending === expected.pending
+        && current.desktopAttemptId === expected.desktopAttemptId
         && current.createdAt === expected.createdAt
         && current.expiresAt === expected.expiresAt
         && current.mode === expected.mode
@@ -1466,6 +1632,7 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
 
 const PendingExternalAuthSchema = z.strictObject({
     provider: z.string(),
+    desktopAttemptId: z.optional(z.string().check(z.minLength(1))),
     presentation: zMini.optional(AuthEntryProviderPresentationV1Schema),
     proof: z.optional(z.string()),
     secret: z.optional(z.string()),
@@ -1692,26 +1859,8 @@ async function readStoredJson<T>(
     validator: (value: unknown) => value is T,
     storageReadFailure: 'absent' | 'surface' = 'absent',
 ): Promise<T | null> {
-    if (Platform.OS === 'web') {
-        const storage = resolveWebStorageBackend();
-        if (!storage) {
-            if (storageReadFailure === 'surface') throw new Error('Secure storage unavailable');
-            return null;
-        }
-        try {
-            const raw = storage.getItem(key);
-            if (!raw) return null;
-            const parsed = safeParseJson(raw);
-            return parseStoredJsonValue(parsed, validator);
-        } catch (error) {
-            if (storageReadFailure === 'surface') throw error;
-            console.error(`Error getting ${label}:`, error);
-            return null;
-        }
-    }
-
     try {
-        const stored = await readNativeSecureStoreString(key);
+        const stored = await readDeviceLocalStorageString(key);
         if (!stored) return null;
         const parsed = safeParseJson(stored);
         return parseStoredJsonValue(parsed, validator);
@@ -1727,20 +1876,8 @@ async function writeStoredJson(
     label: string,
     value: unknown,
 ): Promise<boolean> {
-    if (Platform.OS === 'web') {
-        const storage = resolveWebStorageBackend();
-        if (!storage) return false;
-        try {
-            storage.setItem(key, JSON.stringify(value));
-            return true;
-        } catch (error) {
-            console.error(`Error setting ${label}:`, error);
-            return false;
-        }
-    }
-
     try {
-        await writeNativeSecureStoreString(key, JSON.stringify(value));
+        await writeDeviceLocalStorageString(key, JSON.stringify(value));
         return true;
     } catch (error) {
         console.error(`Error setting ${label}:`, error);
@@ -1749,19 +1886,8 @@ async function writeStoredJson(
 }
 
 async function removeStoredValue(key: string, label: string): Promise<boolean> {
-    if (Platform.OS === 'web') {
-        const storage = resolveWebStorageBackend();
-        if (!storage) return false;
-        try {
-            storage.removeItem(key);
-            return true;
-        } catch (error) {
-            console.error(`Error removing ${label}:`, error);
-            return false;
-        }
-    }
     try {
-        await removeNativeSecureStoreString(key);
+        await removeDeviceLocalStorageString(key);
         return true;
     } catch (error) {
         console.error(`Error removing ${label}:`, error);
@@ -1808,10 +1934,10 @@ async function writeAccountDirectoryCredentialRecords(
         for (const custody of accountDirectoryCredentialCustodies.values()) {
             if (custody.scope !== scope) continue;
             const before = previous.kind === 'valid'
-                ? previous.value.find((record) => accountDirectoryCredentialRecordMatchesTarget(record, custody.target))?.credentials.token
+                ? previous.value.find((record) => accountDirectoryCredentialRecordMatchesTarget(record, custody.target))
                 : undefined;
-            const after = records.find((record) => accountDirectoryCredentialRecordMatchesTarget(record, custody.target))?.credentials.token;
-            if (before !== after) custody.revision += 1;
+            const after = records.find((record) => accountDirectoryCredentialRecordMatchesTarget(record, custody.target));
+            if (!areAccountDirectoryCredentialCustodyRecordsEqual(before, after)) custody.revision += 1;
         }
         emitAccountDirectoryCredentialMutation();
         return true;
@@ -1878,16 +2004,20 @@ function parseCredentialsRaw(raw: string | null): AuthCredentials | null {
 
 export function areCredentialsEqual(left: AuthCredentials | null, right: AuthCredentials): boolean {
     if (!left || left.token !== right.token) return false;
+    if (readAccountE2eeCustody(left) !== readAccountE2eeCustody(right)) return false;
     if (isLegacyAuthCredentials(left) || isLegacyAuthCredentials(right)) {
         return isLegacyAuthCredentials(left)
             && isLegacyAuthCredentials(right)
-            && left.secret === right.secret;
+            && left.secret === right.secret
+            && left.recoveryLocator === right.recoveryLocator
+            && left.legacyContentKey === right.legacyContentKey;
     }
     if (isDataKeyAuthCredentials(left) || isDataKeyAuthCredentials(right)) {
         return isDataKeyAuthCredentials(left)
             && isDataKeyAuthCredentials(right)
             && left.encryption.publicKey === right.encryption.publicKey
-            && left.encryption.machineKey === right.encryption.machineKey;
+            && left.encryption.machineKey === right.encryption.machineKey
+            && left.encryption.contentRoot === right.encryption.contentRoot;
     }
     return true;
 }
@@ -2109,6 +2239,20 @@ function listKnownServerCleanupTargets(): CredentialCleanupTarget[] {
     return targets;
 }
 
+async function listHomeCredentialContextsUnderMutationAuthority(authority: HomeMutationAuthority): Promise<HomeCredentialContext[]> {
+    // Each Home's credential is its own key, read under the one authority this caller already holds:
+    // issue them together (one host round trip on Desktop) instead of one Home after another.
+    const contexts = await Promise.all(listKnownServerCleanupTargets().map(async (target): Promise<HomeCredentialContext | null> => {
+        const options = { serverId: target.serverId };
+        const identity = resolveHomeCredentialMutationTarget(target.serverUrl, options);
+        if (!identity) return null;
+        const credentials = await getHomeCredentialsUnderMutationAuthority(authority, target.serverUrl, options);
+        const scope = homeAccountCredentialScope(identity.serverId, credentials?.token);
+        return { serverId: identity.serverId, accountId: scope?.accountId ?? null };
+    }));
+    return contexts.filter((context): context is HomeCredentialContext => context !== null);
+}
+
 type WebScopedCredentialSnapshot = Readonly<{
     key: string;
     raw: string;
@@ -2193,9 +2337,9 @@ function parseDirectoryTokenCredentials(value: unknown): TokenOnlyAuthCredential
     return parsed && isTokenOnlyAuthCredentials(parsed) ? parsed : null;
 }
 
-async function getAccountDirectoryCredentialsForTarget(
+async function getAccountDirectoryCredentialRecordForTarget(
     target: AccountDirectoryCredentialTarget,
-): Promise<AccountDirectoryStorageReadResult<TokenOnlyAuthCredentials>> {
+): Promise<AccountDirectoryStorageReadResult<StoredAccountDirectoryCredentialRecord>> {
     const normalized = normalizeAccountDirectoryTarget(target);
     if (!normalized) return { kind: 'absent' };
     const read = await readAccountDirectoryCredentialRecords();
@@ -2205,8 +2349,53 @@ async function getAccountDirectoryCredentialsForTarget(
         .sort((left, right) => right.updatedAt - left.updatedAt);
     const record = matches[0];
     return record
-        ? { kind: 'valid', value: { token: record.credentials.token } }
+        ? { kind: 'valid', value: record }
         : { kind: 'absent' };
+}
+
+async function getAccountDirectoryCredentialsForTarget(
+    target: AccountDirectoryCredentialTarget,
+): Promise<AccountDirectoryStorageReadResult<TokenOnlyAuthCredentials>> {
+    const record = await getAccountDirectoryCredentialRecordForTarget(target);
+    if (record.kind === 'valid') return { kind: 'valid', value: { token: record.value.credentials.token } };
+    return record.kind === 'absent' ? record : { kind: record.kind };
+}
+
+export async function readEmailPasswordSignInCustody(target: Readonly<{
+    endpointUrl: string;
+    canonicalServerUrl: string;
+    serverIdentityId: string;
+    credentialTarget?: 'account_directory';
+}>): Promise<AccountE2eeCustody> {
+    // A contact endpoint can differ from the saved Home's address.
+    const homeProfile = findServerProfileForIdentifier(target.serverIdentityId);
+    const homeUrl = homeProfile?.serverUrl ?? target.endpointUrl;
+    const credentials = await readHomeCredentials(homeUrl, {
+        serverId: target.serverIdentityId,
+        storageReadFailure: 'surface',
+    });
+    const homeCustody = credentials ? readAccountE2eeCustody(credentials) : 'absent';
+    if (homeCustody === 'active') return homeCustody;
+
+    // A descriptor's claimed identity cannot clear an active pin at either address.
+    for (const profile of listProfilesClaimingUrl(normalizeUrl(target.endpointUrl), normalizeUrl(target.canonicalServerUrl))) {
+        if (profile.id === homeProfile?.id) continue;
+        const addressCredentials = await readHomeCredentials(profile.serverUrl, {
+            serverId: profile.id,
+            storageReadFailure: 'surface',
+        });
+        if (addressCredentials && readAccountE2eeCustody(addressCredentials) === 'active') return 'active';
+    }
+    if (target.credentialTarget !== 'account_directory') return homeCustody;
+
+    const directory = await getAccountDirectoryCredentialRecordForTarget({
+        endpoint: target.endpointUrl,
+        serverIdentityId: target.serverIdentityId,
+    });
+    if (directory.kind === 'absent') return homeCustody;
+    if (directory.kind !== 'valid') throw new AccountDirectoryStorageReadError(directory.kind);
+    const directoryCustody = readAccountDirectoryE2eeCustody(directory.value);
+    return directoryCustody === 'absent' ? homeCustody : directoryCustody;
 }
 
 async function commitAccountDirectoryOAuthCredentialValue(input: Readonly<{
@@ -2275,10 +2464,12 @@ async function commitAccountDirectoryOAuthCredentialValue(input: Readonly<{
 async function setAccountDirectoryCredentialsForTarget(
     target: AccountDirectoryCredentialTarget,
     credentials: TokenOnlyAuthCredentials,
+    retention?: AccountDirectoryCredentialRetention,
 ): Promise<boolean> {
     const normalized = normalizeAccountDirectoryTarget(target);
     const parsedCredentials = parseDirectoryTokenCredentials(credentials);
-    if (!normalized || !parsedCredentials) return false;
+    const parsedRetention = parseAccountDirectoryCredentialRetention(retention);
+    if (!normalized || !parsedCredentials || !parsedRetention) return false;
 
     return await serializeAccountDirectoryStorageMutation(async () => {
         const read = await readAccountDirectoryCredentialRecords();
@@ -2291,6 +2482,7 @@ async function setAccountDirectoryCredentialsForTarget(
             endpoint: normalized.endpoint,
             serverIdentityId: normalized.serverIdentityId,
             credentials: parsedCredentials,
+            ...(parsedRetention.retainedContentKey ? { retainedContentKey: parsedRetention.retainedContentKey } : {}),
             updatedAt: Date.now(),
         });
         next.sort((left, right) => right.updatedAt - left.updatedAt);
@@ -2431,7 +2623,7 @@ async function clearPendingAccountDirectoryAuthValue(
 async function logoutAccountDirectoryTarget(
     target: AccountDirectoryCredentialTarget,
     isCurrent?: () => boolean,
-    expectedToken?: string | null,
+    expectedRecord?: StoredAccountDirectoryCredentialRecord | null,
 ): Promise<boolean> {
     const normalized = normalizeAccountDirectoryTarget(target);
     if (!normalized) return false;
@@ -2448,11 +2640,11 @@ async function logoutAccountDirectoryTarget(
             || pendingRead.kind === 'unavailable'
         ) return false;
         const credentials = credentialRead.kind === 'valid' ? credentialRead.value : [];
-        if (expectedToken !== undefined) {
-            const currentToken = credentials.find(
+        if (expectedRecord !== undefined) {
+            const currentRecord = credentials.find(
                 (record) => accountDirectoryCredentialRecordMatchesTarget(record, normalized),
-            )?.credentials.token ?? null;
-            if (currentToken !== expectedToken) return false;
+            ) ?? null;
+            if (!areAccountDirectoryCredentialCustodyRecordsEqual(currentRecord, expectedRecord)) return false;
         }
         const pending = pendingRead.kind === 'valid' ? pendingRead.value : [];
         const nextCredentials = credentials.filter(
@@ -2472,9 +2664,10 @@ async function logoutAccountDirectoryTarget(
     });
 }
 
-// The local revision makes same-runtime invalidation immediate; the persisted-token
+// The local revision makes same-runtime invalidation immediate; the persisted-record
 // comparison below extends the same custody contract across browser tabs. This is not
-// an Account identity source: removing or changing the captured bearer invalidates old work.
+// an Account identity source: removing or changing the captured bearer or content key
+// invalidates old work.
 const accountDirectoryCredentialCustodies = new Map<string, {
     scope: string;
     target: AccountDirectoryCredentialTarget;
@@ -2484,13 +2677,19 @@ const accountDirectoryCredentialCustodies = new Map<string, {
 export type AccountDirectoryCredentialCustody = Readonly<{
     isCurrent: () => boolean;
     read: () => Promise<TokenOnlyAuthCredentials | null>;
+    /** The Directory client supplies its captured authenticated `/me` mode reader. */
+    resolveContentEncryptionMode: (
+        readReportedMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>,
+        signal?: AbortSignal,
+    ) => Promise<'plain' | 'e2ee' | null>;
+    decryptEncryptionKey?: (encryptedDataKey: string, signal?: AbortSignal) => Promise<Uint8Array | null>;
     issue: <T>(request: () => Promise<T>) => Promise<T>;
     logout: () => Promise<boolean>;
 }>;
 
 function createAccountDirectoryCredentialCustody(
     normalized: AccountDirectoryCredentialTarget,
-    credentialRead: Promise<AccountDirectoryStorageReadResult<TokenOnlyAuthCredentials>>,
+    credentialRead: Promise<AccountDirectoryStorageReadResult<StoredAccountDirectoryCredentialRecord>>,
 ): AccountDirectoryCredentialCustody {
     const scope = getAccountDirectoryStorageKey(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY);
     const key = JSON.stringify([scope, normalized.endpoint, normalized.serverIdentityId]);
@@ -2503,11 +2702,51 @@ function createAccountDirectoryCredentialCustody(
     const revision = captured.revision;
     const isCurrent = () => captured.revision === revision
         && scope === getAccountDirectoryStorageKey(ACCOUNT_DIRECTORY_AUTH_CREDENTIALS_STORAGE_KEY);
-    const readCapturedCredentials = async (): Promise<TokenOnlyAuthCredentials | null> => {
+    const readCapturedRecord = async (): Promise<StoredAccountDirectoryCredentialRecord | null> => {
         const result = await credentialRead;
         if (result.kind === 'valid') return result.value;
         if (result.kind === 'absent') return null;
         throw new AccountDirectoryStorageReadError(result.kind);
+    };
+    const readCapturedCredentials = async (): Promise<TokenOnlyAuthCredentials | null> => {
+        const record = await readCapturedRecord();
+        return record ? { token: record.credentials.token } : null;
+    };
+    const decryptEncryptionKey = async (
+        encryptedDataKey: string,
+        signal?: AbortSignal,
+    ): Promise<Uint8Array | null> => {
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        const record = await readCapturedRecord();
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        const retainedContentKey = record?.retainedContentKey;
+        if (!retainedContentKey) return null;
+        const encryption = await Encryption.createFromContentKeyPair({
+            publicKey: decodeBase64(retainedContentKey.publicKey, 'base64'),
+            machineKey: decodeBase64(retainedContentKey.machineKey, 'base64'),
+        });
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        return await encryption.decryptEncryptionKey(encryptedDataKey, {
+            signal,
+            shouldContinue: isCurrent,
+        });
+    };
+    const resolveContentEncryptionMode = async (
+        readReportedMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>,
+        signal?: AbortSignal,
+    ): Promise<'plain' | 'e2ee' | null> => {
+        throwIfAborted(signal);
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        const record = await readCapturedRecord();
+        throwIfAborted(signal);
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        const reported = await readReportedMode(signal);
+        throwIfAborted(signal);
+        if (!isCurrent()) throw new Error('Account Service credential custody superseded');
+        return reported === null ? null : admitReportedAccountMode({
+            reported,
+            custody: readAccountDirectoryE2eeCustody(record),
+        });
     };
     return {
         isCurrent,
@@ -2518,15 +2757,15 @@ function createAccountDirectoryCredentialCustody(
             return credentials;
         },
         async issue<T>(request: () => Promise<T>): Promise<T> {
-            const capturedCredentials = await readCapturedCredentials();
+            const capturedRecord = await readCapturedRecord();
             const admission = await serializeAccountDirectoryStorageMutation(async () => {
                 if (!isCurrent()) throw new Error('Account Service credential custody superseded');
-                const current = await getAccountDirectoryCredentialsForTarget(normalized);
+                const current = await getAccountDirectoryCredentialRecordForTarget(normalized);
                 if (current.kind === 'corrupt' || current.kind === 'unavailable') {
                     throw new AccountDirectoryStorageReadError(current.kind);
                 }
-                const currentToken = current.kind === 'valid' ? current.value.token : null;
-                if (currentToken !== (capturedCredentials?.token ?? null)) {
+                const currentRecord = current.kind === 'valid' ? current.value : null;
+                if (!areAccountDirectoryCredentialCustodyRecordsEqual(currentRecord, capturedRecord)) {
                     throw new Error('Account Service credential custody superseded');
                 }
                 // Start the transport while the storage lock is still held, but
@@ -2535,10 +2774,12 @@ function createAccountDirectoryCredentialCustody(
             });
             return await admission.issued;
         },
+        resolveContentEncryptionMode,
+        decryptEncryptionKey,
         logout: async () => await logoutAccountDirectoryTarget(
             normalized,
             isCurrent,
-            (await readCapturedCredentials())?.token ?? null,
+            await readCapturedRecord(),
         ),
     };
 }
@@ -2553,7 +2794,7 @@ export function captureAccountDirectoryCredentialCustody(
     return createAccountDirectoryCredentialCustody(
         normalized,
         serializeAccountDirectoryStorageMutation(
-            async () => await getAccountDirectoryCredentialsForTarget(normalized),
+            async () => await getAccountDirectoryCredentialRecordForTarget(normalized),
         ),
     );
 }
@@ -2636,7 +2877,7 @@ async function claimAccountDirectoryOAuthReturnValue(
             return null;
         }
         const [credentialRead, pendingRead] = await Promise.all([
-            getAccountDirectoryCredentialsForTarget(target),
+            getAccountDirectoryCredentialRecordForTarget(target),
             readPendingAccountDirectoryAuthRecords(),
         ]);
         const pending = pendingRead.kind === 'valid' ? pendingRead.value : [];
@@ -2644,7 +2885,7 @@ async function claimAccountDirectoryOAuthReturnValue(
             && pendingRead.kind !== 'corrupt'
             && pendingRead.kind !== 'unavailable'
             && !pending.some((record) => pendingAccountDirectoryAuthMatchesTarget(record, target))
-            && await digestAccountDirectoryCredentialToken(credentialRead.value.token) === returnCustody.credentialTokenDigest;
+            && await digestAccountDirectoryCredentialToken(credentialRead.value.credentials.token) === returnCustody.credentialTokenDigest;
         if (!valid || credentialRead.kind !== 'valid') {
             clearAccountDirectoryOAuthReturnCustody();
             return null;
@@ -2661,7 +2902,11 @@ async function claimAccountDirectoryOAuthReturnValue(
 export interface AccountDirectoryAuthCredentialsFacade {
     read(target: AccountDirectoryCredentialTarget): Promise<AccountDirectoryStorageReadResult<TokenOnlyAuthCredentials>>;
     get(target: AccountDirectoryCredentialTarget): Promise<TokenOnlyAuthCredentials | null>;
-    set(target: AccountDirectoryCredentialTarget, credentials: TokenOnlyAuthCredentials): Promise<boolean>;
+    set(
+        target: AccountDirectoryCredentialTarget,
+        credentials: TokenOnlyAuthCredentials,
+        retention?: AccountDirectoryCredentialRetention,
+    ): Promise<boolean>;
     remove(target: AccountDirectoryCredentialTarget): Promise<boolean>;
     clear(): Promise<boolean>;
     logout(target: AccountDirectoryCredentialTarget): Promise<boolean>;
@@ -2686,10 +2931,12 @@ export const accountDirectoryAuthCredentials: AccountDirectoryAuthCredentialsFac
     async set(
         target: AccountDirectoryCredentialTarget,
         credentials: TokenOnlyAuthCredentials,
+        retention?: AccountDirectoryCredentialRetention,
     ): Promise<boolean> {
         return await setAccountDirectoryCredentialsForTarget(
             target,
             credentials,
+            retention,
         );
     },
 
@@ -2713,20 +2960,31 @@ export const accountDirectoryAuthCredentials: AccountDirectoryAuthCredentialsFac
 type HomeCredentialWriteOutcome = Readonly<{
     stored: boolean;
     serverId: string | null;
+    previousToken?: string;
     /** Exact-scope rollback for the attempted write; null when nothing was written. */
     rollback: (() => Promise<boolean>) | null;
+    complete?: HomeCredentialWriteRollback['complete'];
 }>;
 
 /** Select custody during refresh without giving credential shape authority over Account mode. */
 function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, incoming: AuthCredentials): AuthCredentials | null {
-    if (!previous || !isTokenOnlyAuthCredentials(incoming)) return incoming;
+    if (!previous) return incoming;
+    const incomingCustody = readAccountE2eeCustody(incoming);
+    const retainPrevious = incomingCustody === 'absent'
+        || (incomingCustody === 'historical' && readAccountE2eeCustody(previous) === 'active');
+    const retainedRoot = isDataKeyAuthCredentials(previous) && isDataKeyAuthCredentials(incoming)
+        && previous.encryption.publicKey === incoming.encryption.publicKey
+        && previous.encryption.machineKey === incoming.encryption.machineKey
+        && incoming.encryption.contentRoot === undefined
+        ? previous.encryption.contentRoot : undefined;
+    if (!retainedRoot && !retainPrevious) return incoming;
     // Only genuine predecessor material is eligible for historical custody.
     try {
         if (isLegacyAuthCredentials(previous)) {
-            if (decodeBase64(previous.secret).length !== 32) return incoming;
+            if (decodeBase64(previous.secret, 'base64url').length !== 32) return incoming;
         } else if (isDataKeyAuthCredentials(previous)) {
-            const key = decodeBase64(previous.encryption.machineKey);
-            const publicKey = decodeBase64(previous.encryption.publicKey);
+            const key = decodeBase64(previous.encryption.machineKey, 'base64url');
+            const publicKey = decodeBase64(previous.encryption.publicKey, 'base64url');
             if (key.length !== 32 || publicKey.length !== 32) return incoming;
             const derived = tweetnacl.box.keyPair.fromSecretKey(key).publicKey;
             if (!derived.every((value, index) => value === publicKey[index])) return incoming;
@@ -2741,7 +2999,11 @@ function credentialsForAuthenticationRefresh(previous: AuthCredentials | null, i
         // Refuse the write rather than silently discarding unassociated genuine material.
         return null;
     }
-    return previousAccountId === nextAccountId ? { ...previous, token: incoming.token } : incoming;
+    if (previousAccountId !== nextAccountId) return incoming;
+    if (!retainPrevious && retainedRoot && isDataKeyAuthCredentials(incoming)) {
+        return { ...incoming, encryption: { ...incoming.encryption, contentRoot: retainedRoot } };
+    }
+    return { ...previous, token: incoming.token };
 }
 
 /**
@@ -2756,6 +3018,7 @@ async function writeHomeCredentialsForServerScope(
     options: ServerCredentialLookupOptions,
     credentials: AuthCredentials,
     authority?: HomeMutationAuthority,
+    deferPublication?: boolean,
 ): Promise<HomeCredentialWriteOutcome> {
     if (!isNonEmptyString((credentials as Record<string, unknown>).token)) {
         return { stored: false, serverId: null, rollback: null };
@@ -2774,7 +3037,7 @@ async function writeHomeCredentialsForServerScope(
     if (!keys) return { stored: false, serverId: null, rollback: null };
 
     return await serializeCredentialScopeOperations([keys.primary, ...keys.legacy], async () => {
-    const readFailure = options.preserveHistoricalEncryption ? 'surface' : 'absent';
+    const readFailure = options.preserveHistoricalEncryption || desktopHostKind() === 'tauri' ? 'surface' : 'absent';
     const previousPrimaryRaw = await readCredentialRawByKey(keys.primary, readFailure);
     const previousLegacyRaws = await Promise.all(keys.legacy.map((legacyKey) => readCredentialRawByKey(legacyKey, readFailure)));
     const currentCredentials = parseCredentialsRaw(previousPrimaryRaw)
@@ -2786,7 +3049,7 @@ async function writeHomeCredentialsForServerScope(
         }
     }
 
-    const effectiveCredentials = options.preserveHistoricalEncryption
+    const effectiveCredentials = options.preserveHistoricalEncryption && !options.expectedCredentials
         ? credentialsForAuthenticationRefresh(currentCredentials, credentials) : credentials;
     if (!effectiveCredentials) return { stored: false, serverId: identity.serverId, rollback: null };
     const json = JSON.stringify(effectiveCredentials);
@@ -2795,7 +3058,10 @@ async function writeHomeCredentialsForServerScope(
     for (const legacyKey of keys.legacy) {
         await removeCredentialByKey(legacyKey);
     }
-    emitHomeCredentialMutation('credentials_set', serverUrl, options, effectiveCredentials);
+    const publish = (committedServerUrl: string) => emitHomeCredentialMutation(
+        'credentials_set', committedServerUrl, options, effectiveCredentials, currentCredentials,
+    );
+    if (!deferPublication) publish(serverUrl);
 
     let rollbackCompleted = false;
     const rollback = async (): Promise<boolean> => {
@@ -2833,12 +3099,17 @@ async function writeHomeCredentialsForServerScope(
         }
         if (restored && mutated) {
             rollbackCompleted = true;
-            emitHomeCredentialMutation('credentials_removed', serverUrl, options);
+            if (!deferPublication) emitHomeCredentialMutation('credentials_removed', serverUrl, options);
         }
         return restored;
         }, authority);
     };
-    return { stored: true, serverId: identity.serverId, rollback };
+    const previousToken = currentCredentials?.token;
+    const complete: HomeCredentialWriteRollback['complete'] = deferPublication ? async (committedServerUrl) => {
+        publish(committedServerUrl);
+        await completeHomeCredentialReplacement(committedServerUrl, identity.serverId, previousToken, effectiveCredentials.token);
+    } : undefined;
+    return { stored: true, serverId: identity.serverId, rollback, previousToken, complete };
     }, authority);
 }
 
@@ -2859,6 +3130,7 @@ export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
     serverUrl: string,
     options: ServerCredentialLookupOptions,
     credentials: AuthCredentials,
+    publication?: 'after_profile_commit',
 ): Promise<HomeCredentialWriteRollback | null> {
     return await withHomeMutationAuthority(authority, async (owned) => {
         const outcome = await writeHomeCredentialsForServerScope(
@@ -2866,12 +3138,15 @@ export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
             options,
             credentials,
             owned,
+            publication === 'after_profile_commit',
         );
         if (!outcome.stored || !outcome.rollback) return null;
         return {
             serverUrl: normalizeUrl(serverUrl),
             serverId: outcome.serverId,
+            previousToken: outcome.previousToken,
             rollback: outcome.rollback,
+            ...(outcome.complete ? { complete: outcome.complete } : {}),
         };
     });
 }
@@ -2889,24 +3164,28 @@ export async function removeHomeCredentialsUnderMutationAuthority(
         const removed = await serializeCredentialScopeOperations(
             targetKeys,
             async () => {
-                if (options.expectedCredentials) {
+                if (options.expectedCredentials || desktopHostKind() === 'tauri') {
                     let raws: (string | null)[];
                     try { raws = await Promise.all(targetKeys.map(key => readCredentialRawByKey(key, 'surface'))); }
                     catch { return false; }
                     const currentCredentials = raws.map(parseCredentialsRaw).find((value): value is AuthCredentials => value !== null) ?? null;
                     // An absent credential is already removed. Changed or unreadable bytes
                     // are not custody the original caller is authorized to discard.
-                    if (currentCredentials
+                    if (options.expectedCredentials && (currentCredentials
                         ? !areCredentialsEqual(currentCredentials, options.expectedCredentials)
-                        : raws.some(raw => raw !== null)) return false;
+                        : raws.some(raw => raw !== null))) return false;
+                    const scope = homeAccountCredentialScope(
+                        resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? null, currentCredentials?.token);
+                    if (scope) await retireDesktopAccountWindowsBeforeCredentialChange([scope]);
                 }
                 return await removeCredentialKeysAtomically(targetKeys);
             },
             owned,
         );
         if (!removed) return false;
-        emitHomeCredentialMutation('credentials_removed', serverUrl, options);
+        const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options);
         retireIrohHomeTransportDiagnostics(resolveHomeCredentialMutationTarget(serverUrl, options)?.serverId ?? '');
+        if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
         return true;
     });
 }
@@ -2914,6 +3193,11 @@ export async function removeHomeCredentialsUnderMutationAuthority(
 export const TokenStorage = {
     /** Dedicated Account Service credential namespace (never the active Home). */
     accountDirectoryAuthCredentials,
+
+    /** Enumerate routing contexts from the existing Home profiles and qualified credential reader. */
+    async listHomeCredentialContexts(): Promise<readonly HomeCredentialContext[]> {
+        return await withHomeMutationAuthority(undefined, listHomeCredentialContextsUnderMutationAuthority);
+    },
 
     async getAuthAutoRedirectSuppressedUntil(): Promise<number> {
         const key = await getAuthAutoRedirectSuppressedUntilKey();
@@ -3147,27 +3431,14 @@ export const TokenStorage = {
 
     async setCredentials(credentials: AuthCredentials, options: Readonly<{ preserveHistoricalEncryption?: boolean }> = {}): Promise<boolean> {
         return await withHomeMutationAuthority(undefined, async (authority) => {
-        const keys = await getAuthKeys();
-        if (!keys) return false;
-        return await serializeCredentialScopeOperations([keys.primary, ...keys.legacy], async () => {
-        const previousRaws = options.preserveHistoricalEncryption
-            ? await Promise.all([keys.primary, ...keys.legacy].map(key => readCredentialRawByKey(key, 'surface'))) : [];
-        const previous = previousRaws.map(parseCredentialsRaw).find((value): value is AuthCredentials => value !== null) ?? null;
-        const effectiveCredentials = options.preserveHistoricalEncryption
-            ? credentialsForAuthenticationRefresh(previous, credentials) : credentials;
-        if (!effectiveCredentials) return false;
-        const json = JSON.stringify(effectiveCredentials);
-        const written = await writeCredentialRawByKey(keys.primary, json);
-        if (!written) return false;
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
-        for (const legacyKey of keys.legacy) {
-            await removeCredentialByKey(legacyKey);
-        }
-        emitHomeCredentialMutation('credentials_set', getActiveServerUrl(), {
-            serverId: getActiveServerId(),
-        }, effectiveCredentials);
-        return true;
-        }, authority);
+            const serverUrl = getActiveServerUrl();
+            const outcome = await writeHomeCredentialsForServerScope(serverUrl, {
+                serverId: getActiveServerId(), ...options,
+            }, credentials, authority);
+            if (!outcome.stored) return false;
+            await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
+            await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
+            return true;
         });
     },
 
@@ -3177,9 +3448,11 @@ export const TokenStorage = {
         options: ServerCredentialLookupOptions,
         credentials: AuthCredentials,
     ): Promise<boolean> {
-        return await withHomeMutationAuthority(undefined, async (authority) => (
-            await writeHomeCredentialsForServerScope(serverUrl, options, credentials, authority)
-        ).stored);
+        return await withHomeMutationAuthority(undefined, async (authority) => {
+            const outcome = await writeHomeCredentialsForServerScope(serverUrl, options, credentials, authority);
+            if (outcome.stored) await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
+            return outcome.stored;
+        });
     },
 
     /**
@@ -3210,10 +3483,15 @@ export const TokenStorage = {
 
     async removeCredentials(): Promise<boolean> {
         return await withHomeMutationAuthority(undefined, async (authority) => {
+        if (desktopHostKind() === 'tauri') {
+            const contexts = await listHomeCredentialContextsUnderMutationAuthority(authority);
+            await retireDesktopAccountWindowsBeforeCredentialChange(contexts.filter((context): context is ServerAccountScope => context.accountId !== null));
+        }
         // Clearing credentials should not implicitly suppress auth redirects forever.
         // Reset any suppression so subsequent auth flows can run normally.
         await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
         let allRemoved = true;
+        const mutations: HomeCredentialMutationNotice[] = [];
         const emittedMutationTargets = new Set<string>();
         const knownTargetKeys = new Set<string>();
         const knownServerTargets = listKnownServerCleanupTargets();
@@ -3243,7 +3521,8 @@ export const TokenStorage = {
                     const mutationKey = `${mutationTarget.serverId}\u0000${mutationTarget.serverUrl}`;
                     if (!emittedMutationTargets.has(mutationKey)) {
                         emittedMutationTargets.add(mutationKey);
-                        emitHomeCredentialMutation('credentials_removed', target.serverUrl, options);
+                        const mutation = emitHomeCredentialMutation('credentials_removed', target.serverUrl, options);
+                        if (mutation) mutations.push(mutation);
                         retireIrohHomeTransportDiagnostics(mutationTarget.serverId);
                     }
                 }
@@ -3265,6 +3544,7 @@ export const TokenStorage = {
             }
         }
 
+        if (mutations.length) await publishDesktopAccountCredentialMutation(mutations);
         return allRemoved;
         });
     },

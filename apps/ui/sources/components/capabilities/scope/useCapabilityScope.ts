@@ -37,13 +37,14 @@ import {
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
-import { useLocalSetting } from '@/sync/domains/state/storage';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { capabilityDismissalState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
   SCOPE_ROW_LIMIT,
+  listsWaitOnMachine,
   machinesNeedingOfflineNote,
   migratedProjectRuleItems,
   orderScopeRows,
@@ -69,16 +70,24 @@ export type ScopeRowData = Readonly<{
 export type ScopeListData = Readonly<{
   state: 'loading' | 'ready' | 'unavailable';
   total: number;
+  /** How many rows match the host's search (`total` without one). */
+  matched: number;
   rows: readonly ScopeRowData[];
   retry: () => void;
 }>;
+
+/** A host's search over the whole list, before the sheet keeps its first rows. */
+function matchScopeRows(rows: readonly ScopeRowData[], query: string): readonly ScopeRowData[] {
+  const needle = query.trim().toLocaleLowerCase();
+  return needle.length === 0 ? rows : rows.filter((row) => row.name.toLocaleLowerCase().includes(needle));
+}
 
 export type CapabilityScopeData = Readonly<{
   machines: readonly ScopeMachine[];
   /** Covered machines that cannot be reached right now, by name. */
   offlineNames: readonly string[];
-  /** The name of a covered machine that cannot be reached now (its checkout banner may already say so): the lists wait for it. */
-  unreachableMachineName: string | null;
+  /** The covered machine the lists wait for; `announced` when the page above already says it is not answering. */
+  unreachableMachine: Readonly<{ name: string; announced: boolean }> | null;
   names: WhereItsOnNames;
   skills: ScopeListData;
   mcp: ScopeListData;
@@ -144,13 +153,18 @@ function useStableScopeOrder(
  * through their own owners, the machines the place covers, and each row's status from the status owners. It owns
  * no rule logic; the switch reads and writes through `capabilityScopeModel` and the rules owner per row.
  */
-export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
+export function useCapabilityScope(place: ScopePlace, options?: Readonly<{ query?: string }>): CapabilityScopeData {
+  const query = options?.query ?? '';
   const router = useRouter();
   const library = useSkillsLibrary();
   const { settings, snapshot, scope, reload } = useMcpServersSettings();
   const pluginItems = usePluginMcpServerItems();
-  const reach = useReachMachines();
-  const { workspaceRefs } = useReachProjects(reach.scope?.serverId);
+  // Only the place's own Machines: the rest of the fleet opening or changing redraws nothing here.
+  const { workspaceRefs } = useReachProjects();
+  const placeMachineIds = React.useMemo(() => place.t === 'machine' ? [place.machineId]
+    : workspaceRefs.filter((ref) => (ref.projectKey ?? ref.id) === place.projectKey).map((ref) => ref.machineId),
+  [place, workspaceRefs]);
+  const reach = useReachMachines({ machineIds: placeMachineIds });
   const placeKey =
     place.t === 'machine'
       ? `machine:${place.machineId}`
@@ -180,19 +194,7 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
       ),
     [machines, reach.machines],
   );
-  const placeMachines = React.useMemo(
-    () =>
-      reach.machines.map((machine) => ({
-        machineId: machine.machineId,
-        name: machine.name ?? machine.machineId,
-      })),
-    [reach.machines],
-  );
-  const agentIds = React.useMemo(
-    () => [...new Set(reach.machines.flatMap((machine) => machine.agentIds))],
-    [reach.machines],
-  );
-  const { names } = useWhereItsOnNames({ agentIds, machines: placeMachines });
+  const { names } = useWhereItsOnNames({ agentIds: reach.agentIds, machines: reach.placeMachines });
   const announcedMachineId = useAnnouncedCheckoutMachine()?.machineId ?? null;
   const offlineNames = React.useMemo(
     () =>
@@ -202,10 +204,10 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
     [announcedMachineId, coveredMachines, names],
   );
 
-  const unreachableMachineName = React.useMemo(() => {
-    const offline = coveredMachines.find((machine) => machine.offline === true);
-    return offline ? names.machineName(offline.machineId) : null;
-  }, [coveredMachines, names]);
+  const unreachableMachine = React.useMemo(() => {
+    const waiting = listsWaitOnMachine(coveredMachines, announcedMachineId);
+    return waiting ? { name: names.machineName(waiting.machine.machineId), announced: waiting.announced } : null;
+  }, [announcedMachineId, coveredMachines, names]);
 
   const open = React.useCallback(
     (href: string) => {
@@ -273,15 +275,10 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
   const orderedSkills = useStableScopeOrder(placeKey, skillRows);
 
   // MCP servers: the Account's catalog and the plugins' servers, each with the sign-in / key status its owner reads.
-  const grants = getStorage()((state) => state.profile.connectedAccountsV4);
-  const diagnosticMachine =
-    coveredMachines.find((machine) => machine.online)?.machineId ??
-    coveredMachines[0]?.machineId ??
-    null;
+  const grants = useStorage((state) => state.profile.connectedAccountsV4);
   const diagnostics = useMcpSignInGrantDiagnostics(
     grants,
     scope,
-    diagnosticMachine,
   );
   const savedSecretCatalog = useSavedSecretCatalog({ scope });
   const anyOnline = aggregateMcpMachineOnline(coveredMachines);
@@ -344,9 +341,7 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
   ]);
   const orderedMcp = useStableScopeOrder(placeKey, mcpRows);
 
-  const migrationSeenAt = useLocalSetting(
-    'projectSkillsMigrationNoteSeenAt',
-  );
+  const migrationSeenAt = usePersistentUiStateValue(capabilityDismissalState, 'projectSkillsMigrationNoteSeenAt') ?? null;
   const migratedNames = React.useMemo(() => {
     if (place.t !== 'project' || migrationSeenAt !== null)
       return [] as readonly string[];
@@ -356,7 +351,7 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
     ].map((row) => row.name);
   }, [mcpRows, migrationSeenAt, place, skillRows]);
   const dismiss = React.useCallback(
-    () => getStorage().getState().applyLocalSettings({ projectSkillsMigrationNoteSeenAt: Date.now() }, { source: 'ui' }),
+    () => capabilityDismissalState.set('projectSkillsMigrationNoteSeenAt', Date.now()),
     [],
   );
 
@@ -369,7 +364,10 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
             ? 'loading'
             : 'ready',
       total: skillRows.length,
-      rows: orderedSkills.slice(0, SCOPE_ROW_LIMIT),
+      ...(() => {
+        const matches = matchScopeRows(orderedSkills, query);
+        return { matched: matches.length, rows: matches.slice(0, SCOPE_ROW_LIMIT) };
+      })(),
       retry: library.retry,
     }),
     [
@@ -377,6 +375,7 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
       library.retry,
       library.status,
       orderedSkills,
+      query,
       skillRows.length,
     ],
   );
@@ -390,24 +389,27 @@ export function useCapabilityScope(place: ScopePlace): CapabilityScopeData {
             ? 'loading'
             : 'ready',
       total: mcpRows.length,
-      rows: orderedMcp.slice(0, SCOPE_ROW_LIMIT),
+      ...(() => {
+        const matches = matchScopeRows(orderedMcp, query);
+        return { matched: matches.length, rows: matches.slice(0, SCOPE_ROW_LIMIT) };
+      })(),
       retry: () => void reload(),
     }),
-    [mcpRows.length, orderedMcp, reload, snapshot.status],
+    [mcpRows.length, orderedMcp, query, reload, snapshot.status],
   );
 
   return React.useMemo(
     () => ({
       machines,
       offlineNames,
-      unreachableMachineName,
+      unreachableMachine,
       names,
       skills,
       mcp,
       migrated: { names: migratedNames, dismiss },
       open,
     }),
-    [dismiss, machines, mcp, migratedNames, names, offlineNames, open, skills, unreachableMachineName],
+    [dismiss, machines, mcp, migratedNames, names, offlineNames, open, skills, unreachableMachine],
   );
 }
 

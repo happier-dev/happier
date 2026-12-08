@@ -1,4 +1,10 @@
 import { machineStorageStore } from '@/sync/domains/machines/storage/machineStorageStore';
+import {
+    captureServerCredentialAccountScopeLifetime,
+    readCurrentServerCredentialAccountScopeLifetime,
+    resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
+import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { MachinePageTabParams } from './machinePageTabQuery';
@@ -12,6 +18,22 @@ import type { MachinePageTabParams } from './machinePageTabQuery';
  */
 export function beginMachinePageTabIntent(target: Readonly<{ serverId?: string | null; machineId: string }>, tab: MachinePageTabParams | null | undefined): void {
     if (tab?.id !== 'storage' || tab.prepare !== 'lowDisk' || !tab.volumeId) return;
-    fireAndForget(machineStorageStore.prepareLowDisk({ machineId: target.machineId, serverId: target.serverId ?? null, volumeId: tab.volumeId }),
-        { tag: 'machinePageIntent.lowDisk' });
+    fireAndForget(prepareLowDisk(target, tab.volumeId), { tag: 'machinePageIntent.lowDisk' });
+}
+
+async function prepareLowDisk(target: Readonly<{ serverId?: string | null; machineId: string }>, volumeId: string): Promise<void> {
+    const serverId = resolveMachineDaemonReadServerId(target.serverId);
+    let account = readCurrentServerCredentialAccountScopeLifetime(serverId);
+    if (!account) {
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') return;
+        account = captureServerCredentialAccountScopeLifetime(resolution);
+    }
+    if (!account.isCurrent()) return;
+    await machineStorageStore.prepareLowDisk({
+        machineId: target.machineId,
+        serverId: account.scope.serverId,
+        expectedAccountId: account.scope.accountId,
+        volumeId,
+    }, account);
 }

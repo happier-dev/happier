@@ -1,5 +1,31 @@
 import { describe, expect, it } from 'vitest';
 
+describe('Claude native idle compaction notices', () => {
+  it.each([
+    'Compacted while idle, before the prompt cache expired',
+    'Compacted using a summary written while you were away',
+  ])('classifies the characterized native notice before visible prose (%s)', content => {
+    const row = { type: 'system', subtype: 'informational', level: 'notice', uuid: 'idle-notice',
+      content: `${content} · turn off with "idleCompaction": false in settings.json` };
+    expect(classifyClaudeNativeTranscriptRow(row)).toMatchObject({ visibility: 'hidden', content: { kind: 'none' },
+      lifecycle: { kind: 'idle_compaction_notice' } });
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue: row })).toEqual([]);
+  });
+  it('does not classify quoted prose or an ordinary automatic boundary as idle', () => {
+    expect(classifyClaudeNativeTranscriptRow({ type: 'assistant', uuid: 'quoted',
+      message: { content: 'Compacted while idle, before the prompt cache expired' } }).lifecycle.kind).not.toBe('idle_compaction_notice');
+    expect(classifyClaudeNativeTranscriptRow({ type: 'system', subtype: 'compact_boundary', uuid: 'auto',
+      compactMetadata: { trigger: 'auto', preTokens: 200_000 } }).lifecycle.kind).toBe('compact_boundary');
+  });
+  it('keeps compact boundary source custody free of an unsupported visible precursor', () => {
+    const row = { type: 'system', subtype: 'compact_boundary', uuid: 'boundary',
+      compactMetadata: { trigger: 'auto', preTokens: 220_000, postTokens: 35_000 } };
+    expect(projectClaudeJsonlLineToDirectMessages({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue: row })).toEqual([]);
+    expect(classifyClaudeNativeTranscriptRow(row)).toMatchObject({ lifecycle: { kind: 'compact_boundary',
+      tokenCountBefore: 220_000, tokenCountAfter: 35_000, tokenCountSource: 'providerReported' } });
+  });
+});
+
 import {
   classifyClaudeNativeTranscriptRow,
   classifyClaudeNativeHookLifecycle,
@@ -250,7 +276,8 @@ describe('Claude native transcript semantic projection', () => {
     });
   });
 
-  it('preserves sanitized visibility and stop-hook/no-response/compaction lifecycle meanings', () => {
+  it('hides synthetic compact summaries while preserving command and lifecycle meanings', () => {
+    // Synthetic native envelopes; no recorded Claude compaction capture is used.
     const compactSummary = {
       type: 'user',
       uuid: 'compact-summary-row',
@@ -292,8 +319,8 @@ describe('Claude native transcript semantic projection', () => {
     } as const;
 
     expect(classifyClaudeNativeTranscriptRow(compactSummary)).toMatchObject({
-      visibility: 'sanitized',
-      messageRole: 'agent',
+      visibility: 'hidden',
+      messageRole: 'event',
       content: { kind: 'compact_summary', text: 'A compact summary' },
       lifecycle: { kind: 'none' },
     });
@@ -302,23 +329,12 @@ describe('Claude native transcript semantic projection', () => {
       fileRelPath: 'projects/session.jsonl',
       lineStartOffsetBytes: 5,
       lineValue: compactSummary,
-    })[0]).toMatchObject({
-      raw: {
-        content: {
-          type: 'acp',
-          agentId: 'claude',
-          data: { type: 'message', message: 'A compact summary' },
-        },
-      },
-    });
+    })).toEqual([]);
     expect(projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: 'claude-session',
       row: compactSummary,
       suppressPriorEraTurnClosure: false,
-    })).toMatchObject({
-      kind: 'compact_summary',
-      text: 'A compact summary',
-    });
+    })).toBeNull();
     expect(classifyClaudeNativeTranscriptRow(slashCommand)).toMatchObject({
       visibility: 'sanitized',
       messageRole: 'user',
@@ -432,7 +448,7 @@ describe('Claude native transcript semantic projection', () => {
     } as const;
 
     expect(classifyClaudeNativeTranscriptRow(sidechainCompactSummary)).toMatchObject({
-      visibility: 'sanitized',
+      visibility: 'hidden',
       sidechain: true,
       content: { kind: 'compact_summary', text: 'Sidechain compact summary' },
     });
@@ -440,15 +456,7 @@ describe('Claude native transcript semantic projection', () => {
       fileRelPath: 'projects/session.jsonl',
       lineStartOffsetBytes: 71,
       lineValue: sidechainCompactSummary,
-    })[0]).toMatchObject({
-      raw: {
-        content: {
-          type: 'acp',
-          agentId: 'claude',
-          data: { type: 'message', message: 'Sidechain compact summary' },
-        },
-      },
-    });
+    })).toEqual([]);
     expect(projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: 'claude-session',
       row: sidechainCompactSummary,
@@ -549,5 +557,18 @@ describe('Claude native transcript semantic projection', () => {
       kind: 'primary',
       sidechainAgentId: 'subagent-1',
     });
+  });
+});
+
+
+describe('Claude provider organization evidence', () => {
+  it('classifies the native credential_org attachment without a UUID or visible transcript row', () => {
+    const row = {type: 'attachment', attachment: {type: 'credential_org', organizationUuid: 'org-issued'},
+      sessionId: 'native-current', timestamp: '2026-11-02T13:50:20.213Z', isSidechain: false};
+    expect(classifyClaudeNativeTranscriptRow(row)).toMatchObject({
+      visibility: 'hidden', credentialOrganization: {nativeSessionId: 'native-current',
+        providerOrganizationId: 'org-issued', observedAtMs: Date.parse(row.timestamp)},
+    });
+    expect(projectClaudeJsonlLineToDirectMessages({fileRelPath: 'native-current.jsonl', lineStartOffsetBytes: 0, lineValue: row})).toEqual([]);
   });
 });

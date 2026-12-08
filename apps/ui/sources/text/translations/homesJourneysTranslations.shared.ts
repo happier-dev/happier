@@ -26,11 +26,15 @@ export type HomesJourneysTranslation = Readonly<{
     happierAccount: string;
     /** …and on any other sign-in service. */
     serviceAccount: (params: Service) => string;
+    /** An unnamed service's account; the service fallback name already carries the possessive. */
+    signInServiceAccount: string;
 
     // "Already use Happier?" at rest.
     alreadyUseTitle: string;
     alreadyUseDescription: string;
     signIn: string;
+    /** Get set up's "Already use Happier?" action: what signing in there does (Capacity's "Sign in" is for agents). */
+    findHomes: string;
     /** The service beside Sign in; pressing it changes the service. */
     withService: (params: Service) => string;
     changeServiceLabel: (params: Service) => string;
@@ -57,6 +61,7 @@ export type HomesJourneysTranslation = Readonly<{
     serviceAddressLabel: string;
     serviceFound: string;
     useThisService: (params: Service) => string;
+    useThisHome: string;
     addressIsNotAService: string;
     connectAsHome: string;
     backToService: (params: Service) => string;
@@ -127,6 +132,7 @@ export type HomesJourneysTranslation = Readonly<{
     addLinkOrQrSubtitle: string;
     addServerHome: string;
     addServerHomeSubtitle: string;
+    addServerHomeCardSubtitle: string;
     haveHomeAddress: string;
     enterIt: string;
 
@@ -169,15 +175,17 @@ export const en: HomesJourneysTranslation = {
         factAlwaysOnDetail: "Reach your sessions any time.",
         factAgents: "Your computers run the agents",
         factAgentsDetail: "Add one later with a QR code.",
-        fromDeviceHelp: "On it, open Settings → Add your phone, then scan its code with this phone’s camera or paste its Home link.",
+        fromDeviceHelp: "On it, open Settings → Add your phone, then scan its code with this phone’s camera or paste its pairing link. This phone joins the same Home, signed in as you.",
         scan: "Scan",
     },
     happierAccount: 'Happier account',
     serviceAccount: ({ service }) => `${service} account`,
+    signInServiceAccount: 'sign-in service account',
 
     alreadyUseTitle: 'Already use Happier?',
     alreadyUseDescription: 'Find your Homes with your account, or connect straight to a Home you run. Nothing on this computer changes until you choose.',
     signIn: 'Sign in',
+    findHomes: 'Find your Homes',
     withService: ({ service }) => `with ${service}`,
     changeServiceLabel: ({ service }) => `Sign-in service: ${service}. Change`,
     connectToHome: 'Connect to a Home…',
@@ -190,7 +198,7 @@ export const en: HomesJourneysTranslation = {
     pathOtherServiceTitle: 'Sign in with another service',
     pathOtherServiceSubtitle: 'Your own or your company’s sign-in',
     pathDirectTitle: 'Connect to a Home directly',
-    pathDirectSubtitle: 'A link or an address · no account',
+    pathDirectSubtitle: "A pairing link or the Home's address",
 
     serviceLead: 'Your Homes are found after you sign in and show up together. This computer’s Personal Home stays until you decide.',
     defaultServiceFact: 'the default sign-in service',
@@ -200,22 +208,23 @@ export const en: HomesJourneysTranslation = {
     serviceAddressLabel: 'Sign-in service address',
     serviceFound: 'Found',
     useThisService: ({ service }) => `Sign in with ${service}`,
+    useThisHome: 'Sign in with this Home',
     addressIsNotAService: 'This address doesn’t offer account sign-in. If it’s a Home, connect to it directly instead.',
     connectAsHome: 'Connect to it as a Home',
     backToService: ({ service }) => `Back to ${service}`,
 
     directLead: 'For a Home you run yourself, with or without an account service. No Happier account needed.',
-    fromDeviceLabel: 'From a device that’s already connected',
-    fromDeviceHelp: 'On it, open Settings → Add your phone, then scan its code with this computer’s camera or paste its Home link.',
-    homeLinkLabel: 'Home link',
-    homeLinkPlaceholder: 'Paste a Home link',
+    fromDeviceLabel: "From a device you already use",
+    fromDeviceHelp: "On it, open Settings → Add your phone, then scan its code with this computer’s camera or paste its pairing link. This device joins the same Home, signed in as you.",
+    homeLinkLabel: "Pairing link",
+    homeLinkPlaceholder: "Paste a pairing link",
     useCamera: 'Use camera',
     openLink: 'Open',
-    byAddressLabel: 'By address',
+    byAddressLabel: "By the Home's address",
     homeAddressPlaceholder: 'https://home.example.com',
     connect: 'Connect',
     byAddressHelp: 'Happier checks the Home answers, then you sign in with that Home’s own methods.',
-    notAHomeLink: 'That isn’t a Home link. Copy it again from the other device.',
+    notAHomeLink: "That isn’t a pairing link. Copy it again from the other device.",
     homeUnreachable: 'Happier couldn’t reach a Home at that address. Check the address and that the Home is running.',
 
     anotherWay: 'Another way',
@@ -267,6 +276,7 @@ export const en: HomesJourneysTranslation = {
     addLinkOrQrSubtitle: 'No account needed. Get it from a device that’s already connected.',
     addServerHome: 'Set up a Home on a server',
     addServerHomeSubtitle: 'A dev box or VPS you control, set up over SSH.',
+    addServerHomeCardSubtitle: 'Runs on a computer you control.',
     haveHomeAddress: 'Have a Home address?',
     enterIt: 'Enter it',
 

@@ -21,7 +21,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (params && 'count' in params ? `${key}:${String(params.count)}` : key) });
 });
 
-const { WorkSection, WorkFlatSheet, WorkSectionEmptyLine } = await import('./WorkSection');
+const { WorkSection, WorkFlatSheet, WorkSectionEmptyLine, WorkSectionPlacementProvider } = await import('./WorkSection');
 const { Item } = await import('@/components/ui/lists/Item');
 const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
 
@@ -63,7 +63,27 @@ describe('WorkSectionEmptyLine', () => {
 });
 
 describe('WorkSection', () => {
-    it('draws a configuration section flat on the pane: a full-width hairline, title · quiet count · ⓘ · one action, rows on the list inset with no hairlines', async () => {
+    it('keeps an open Setup row\'s own operations beside the row\'s press target, never inside it', async () => {
+        const screen = await renderScreen(
+            <WorkSectionPlacementProvider value="setup">
+                <WorkSection testID="roles" anatomy="page" title="Roles" count="1 changed" action={<View testID="roles-add" />}>
+                    <ProbeRow id="reviewer" />
+                </WorkSection>
+            </WorkSectionPlacementProvider>,
+        );
+        const row = () => screen.findAll((node) => node.props.testID === 'roles:row' && typeof node.props.onPress === 'function')[0]!;
+        await act(async () => { row().props.onPress(); });
+        const add = screen.findByTestId('roles-add')!;
+        expect(add).not.toBeNull();
+        // No press target encloses the operation (the row composite itself only lays it out beside its own).
+        let ancestor: ReactTestInstance | null = add.parent;
+        while (ancestor) {
+            if (!rendersThrough(ancestor, Item)) expect(typeof ancestor.props.onPress).not.toBe('function');
+            ancestor = ancestor.parent;
+        }
+    });
+
+    it('draws a configuration section flat on the pane: title · quiet count · ⓘ · one action, rows on the list inset with no hairlines', async () => {
         const screen = await renderScreen(
             <WorkSection
                 testID="triggers"
@@ -111,7 +131,7 @@ describe('WorkSection', () => {
         // Core draws its Work sections through the one shared owner plugin authors use.
         expect(screen.findAll((node) => rendersThrough(node, HappierWorkSection))).toHaveLength(1);
         expect(screen.findByTestId('working-info')).toBeNull();
-        const section = StyleSheet.flatten(screen.findHostByTestId('working')?.props.style);
+        const section = StyleSheet.flatten(screen.findHostByTestId('working')?.props.style) ?? {};
         expect(section.borderTopColor).toBeUndefined();
         // Not a sheet: its rows keep their own list anatomy.
         expect(screen.getTextContent()).toContain('api|inset:undefined');

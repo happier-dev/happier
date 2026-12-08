@@ -6,6 +6,7 @@ import type {
     SubagentLifecycleDetailV1,
     SubagentStatusV1,
 } from '@happier-dev/protocol';
+import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionStateUpdateV1 } from '@happier-dev/agents';
 import type { SessionHandle } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentSessionConfigurationSnapshot, AgentSessionRuntime, AgentTerminalLaunchPlan } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -60,6 +61,22 @@ export class HostTerminalModelSelectionBlockedError extends Error {
     }
 }
 
+type TerminalTranscriptFollowFailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
+
+export function createTerminalTranscriptFollowFailureCause(
+    followCode: string,
+    phase: 'thread_open' | 'turn',
+    retryable?: boolean,
+): TerminalTranscriptFollowFailureCause {
+    const code = readSessionRuntimeIssueCode(followCode);
+    return {
+        phase,
+        failureReason: 'unknown',
+        ...(code === null ? {} : { code }),
+        ...(retryable === undefined ? {} : { retryable }),
+    };
+}
+
 /**
  * Typed terminal-follow admission failure for an Agent that declares explicit
  * terminal follow.
@@ -76,6 +93,7 @@ export class HostTerminalTranscriptFollowAdmissionError extends Error {
 
     /** The typed follow code that closed admission. */
     readonly followCode: string;
+    readonly failureCause: TerminalTranscriptFollowFailureCause;
 
     /**
      * `bind` failed before launch and created no child. `active` is a ready
@@ -84,13 +102,14 @@ export class HostTerminalTranscriptFollowAdmissionError extends Error {
      */
     readonly phase: 'bind' | 'active';
 
-    constructor(followCode: string, phase: 'bind' | 'active') {
+    constructor(followCode: string, phase: 'bind' | 'active', readonly retryable = true) {
         super(
             `Terminal transcript follow admission failed (${phase}): ${followCode}`,
         );
         this.name = 'HostTerminalTranscriptFollowAdmissionError';
         this.followCode = followCode;
         this.phase = phase;
+        this.failureCause = createTerminalTranscriptFollowFailureCause(followCode, phase === 'bind' ? 'thread_open' : 'turn', retryable);
     }
 }
 
@@ -120,16 +139,8 @@ export type HostTerminalSwitchHandlerService = Readonly<{
     register(handler: HostTerminalSwitchHandler): Readonly<{ unsubscribe(): void }>;
 }>;
 
-export type HostTerminalProcessExecutableGrantKind = 'system-tool' | 'agent-cli';
-
-export type HostTerminalProcessExecutableGrant = Readonly<{
-    kind: HostTerminalProcessExecutableGrantKind;
-    grantId: string;
-}>;
-
 export type HostTerminalProcessExecutable = Readonly<{
     path: string;
-    hostGrant: HostTerminalProcessExecutableGrant;
 }>;
 
 export type HostTerminalProcessStdio = 'inherit' | 'pipe';
@@ -137,6 +148,7 @@ export type HostTerminalProcessStdio = 'inherit' | 'pipe';
 export type HostTerminalProcessLaunchRequest = Readonly<{
     executable: HostTerminalProcessExecutable;
     args?: readonly string[];
+    requiredFiles?: readonly string[];
     cwd: string;
     env?: Readonly<Record<string, string | undefined>>;
     unsetEnvKeys?: readonly string[];
@@ -233,11 +245,14 @@ export type HostTerminalTranscriptFollowBindResult =
     | Readonly<{
         status: 'unavailable';
         code: string;
+        /** The follow owner decides whether unchanged evidence can be retried. */
+        retryable?: boolean;
     }>;
 
 export type HostTerminalTranscriptFollowService = Readonly<{
     bindProviderSession(request: Readonly<{
         replay?: 'historical' | 'fresh';
+        runtimeOwnsLiveToolEvents?: true;
         agentId: string;
         providerSessionId: string;
         admissionDeadlineAtMs?: number;

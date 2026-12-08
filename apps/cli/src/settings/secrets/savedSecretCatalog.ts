@@ -1,20 +1,26 @@
 import { createHash } from 'node:crypto';
+import type { PluginSecretSourceAcquisitionV1 } from '@happier-dev/plugin-sdk';
 
-import { decryptSecretValueWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { readAccountSettingsSecretValue, type AccountSettingsSecretReadCustody } from './settingsSecretsKey';
 import { SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringSchemasV1';
 import type { SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSavedSecretCatalogFingerprintV1, parseSavedSecretCatalogReferenceV1, projectSavedSecretCatalogCollisionStateV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import type { SavedSecretCatalogResourceV1, SavedSecretResourceStoredContentV1, SecretStringV1 } from '@happier-dev/protocol';
+import type { SavedSecretOperationAdmissionFailureReasonV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import type { SavedSecretCatalogResourceV1, SavedSecretResourceContentV1, SavedSecretResourceStoredContentV1, SecretStringV1 } from '@happier-dev/protocol';
 import {
+  accountSettingsKeysChanged,
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
   type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 
 export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV1, 'storedContent' | 'displayName'> & Readonly<{
   relationship?: 'owner' | 'recipient';
   capabilities?: Readonly<{ use: boolean }>;
+  audience?: SavedSecretCatalogEntryV1['audience'];
   /**
    * The Home's projected display name, which is genuinely absent for a retained
    * resource whose stored name is empty. Inventing one here would then disagree
@@ -23,6 +29,7 @@ export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV
   displayName: string | null;
   storedContent: SavedSecretResourceStoredContentV1 | null;
   resourceDataKey?: Uint8Array;
+  deploymentReferenceState?: 'referenced' | 'unreferenced' | 'unavailable';
 }>;
 
 export type SavedSecretCatalogState = 'ready' | 'temporarily_unavailable' | 'disabled';
@@ -55,6 +62,7 @@ export type SavedSecretResolutionV1 =
         | 'deleted'
         | 'mode_incompatible'
         | 'corrupt';
+      sourceFailure?: Omit<Extract<PluginSecretSourceAcquisitionV1, { ok: false }>, 'ok'>;
     }>;
 
 export type SavedSecretResolutionFailureStatusV1 = Exclude<
@@ -62,10 +70,18 @@ export type SavedSecretResolutionFailureStatusV1 = Exclude<
   { status: 'ready' }
 >['status'];
 
-export type SavedSecretOperationAdmissionFailureReason =
-  | 'reference_missing' | 'reference_unavailable' | 'reference_forbidden'
-  | 'reference_deleted' | 'reference_mode_incompatible' | 'reference_repair_required'
-  | 'reference_corrupt' | 'reference_stale' | 'reference_collision_migration_required';
+/** Material captured only for the selected references in one admitted operation. */
+export type SavedSecretExternalAcquisitionV1 =
+  | Readonly<{ status: 'ready'; value: string }>
+  | Exclude<SavedSecretResolutionV1, { status: 'ready' }>;
+export type SavedSecretExternalAcquisitionsV1 = ReadonlyMap<string, SavedSecretExternalAcquisitionV1>;
+
+export type SavedSecretContentResolutionV1 =
+  | Readonly<{ status: 'ready'; content: SavedSecretResourceContentV1; fingerprint: string; source: 'personal' | 'shared_resource' }>
+  | Exclude<SavedSecretResolutionV1, { status: 'ready' }>;
+
+/** The wire vocabulary is Protocol-owned so Provider refusals can carry it unchanged. */
+export type SavedSecretOperationAdmissionFailureReason = SavedSecretOperationAdmissionFailureReasonV1;
 
 /** One status/reason vocabulary for hydration and exact launch materialization. */
 export function savedSecretOperationAdmissionReason(status: SavedSecretResolutionFailureStatusV1): SavedSecretOperationAdmissionFailureReason {
@@ -127,6 +143,8 @@ export type SavedSecretInspectionV1 =
       /** Catalog revision only; the private fingerprint still owns material recheck. */
       catalogFingerprint: string | null;
       source: 'personal' | 'shared_resource';
+      /** Whose secret this is. A resource row without the fact is not the reader's. */
+      relationship: 'owner' | 'recipient';
       kind: 'apiKey' | 'token' | 'password' | 'other' | null;
       storage: 'settings_plain' | 'settings_encrypted' | 'resource_plain' | 'resource_e2ee';
     }>
@@ -141,8 +159,10 @@ export type SavedSecretMaterializerV1 = Readonly<{
   inspect: (ref: string) => SavedSecretInspectionV1;
   describe: (ref: string) => SavedSecretDescriptionV1;
   resolve: (ref: string) => SavedSecretResolutionV1;
+  resolveContent: (ref: string) => SavedSecretContentResolutionV1;
   recheck: (ref: string, fingerprint: string) => SavedSecretResolutionV1;
   matchesSharedResourceRevision: (ref: string, revision: number) => boolean;
+  readSharedResourceRevisionRefusal: (ref: string, revision: number) => 'reference_forbidden' | 'reference_stale' | null;
 }>;
 
 function digest(value: unknown): string {
@@ -192,26 +212,19 @@ function readPersonalSecrets(settingsLike: unknown): ReadonlyMap<string, Persona
  */
 export function createSavedSecretMaterializerV1(input: Readonly<{
   accountSettings: unknown;
-  settingsSecretsReadKeys: readonly Uint8Array[];
-  resources?: readonly SavedSecretCatalogResourceInputV1[];
-  resourceCatalogState?: SavedSecretCatalogState;
+  resources: readonly SavedSecretCatalogResourceInputV1[] | undefined;
+  resourceCatalogState: SavedSecretCatalogState | undefined;
   /** Captured invocation publication; async grant checks happen at its effect owner. */
   isCurrent?: () => boolean;
-}>): SavedSecretMaterializerV1 {
+  /** Host-private, already authenticated installation contents for this exact admitted catalog. */
+  openedInstallationContents?: ReadonlyMap<string, SavedSecretResourceContentV1>;
+  externalAcquisitions?: SavedSecretExternalAcquisitionsV1;
+  /** Enable only for a materializer confined to one credential acquisition. */
+  reuseOpenedContents?: boolean;
+}> & AccountSettingsSecretReadCustody): SavedSecretMaterializerV1 {
   const personal = readPersonalSecrets(input.accountSettings);
-  const activeSnapshot = input.isCurrent ? null : getActiveAccountSettingsSnapshot();
-  const activeSnapshotForSettings = activeSnapshot !== null
-    && activeSnapshot.settings === input.accountSettings
-    ? activeSnapshot
-    : null;
-  const activeLifetimeToken = activeSnapshotForSettings ? getActiveAccountSettingsSnapshotLifetimeToken() : null;
-  const isCapturedActiveSnapshotRetired = () => activeSnapshotForSettings !== null
-    && (getActiveAccountSettingsSnapshot() !== activeSnapshotForSettings
-      || getActiveAccountSettingsSnapshotLifetimeToken() !== activeLifetimeToken);
-  const activeResources = activeSnapshotForSettings?.savedSecretResources;
-  const resources = new Map((input.resources ?? activeResources)?.map((resource) => [resource.resourceId, resource]) ?? []);
-  const resourceCatalogState = input.resourceCatalogState
-    ?? activeSnapshotForSettings?.savedSecretCatalogState;
+  const resources = new Map(input.resources?.map((resource) => [resource.resourceId, resource]) ?? []);
+  const resourceCatalogState = input.resourceCatalogState;
   const collisionState = projectSavedSecretCatalogCollisionStateV1(
     isRecord(input.accountSettings) && Array.isArray(input.accountSettings.secrets)
       ? input.accountSettings.secrets
@@ -223,7 +236,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
     // A process-local materializer cannot retain private material after its
     // admitted Account/catalog snapshot is withdrawn, replaced or retired.
     // The caller reopens the current snapshot through this same owner.
-    if (isCapturedActiveSnapshotRetired() || input.isCurrent?.() === false) return { status: 'temporarily_unavailable' };
+    if (input.isCurrent?.() === false) return { status: 'temporarily_unavailable' };
     const personalMaterial = personal.get(ref);
     if (personalMaterial) {
       return {
@@ -236,6 +249,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
           updatedAt: personalMaterial.updatedAt,
         })}`,
         source: 'personal',
+        relationship: 'owner',
         catalogFingerprint: formatSavedSecretCatalogFingerprintV1({ ref, source: 'personal', revision: personalMaterial.updatedAt }),
         kind: personalMaterial.kind,
         storage: personalMaterial.secret.encryptedValue ? 'settings_encrypted' : 'settings_plain',
@@ -254,6 +268,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
         ? { status: 'forbidden' }
         : { status: 'temporarily_unavailable' };
     }
+    if (resource.capabilities?.use === false) return { status: 'forbidden' };
     if (resource.materialStatus !== 'ready') {
       switch (resource.materialStatus) {
         case 'preparing_encrypted_access':
@@ -269,10 +284,11 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
           return { status: 'repair_required' };
       }
     }
-    if (resource.encryptionMode === 'e2ee' && !resource.resourceDataKey) {
+    const installedContent = input.isCurrent ? input.openedInstallationContents?.get(resource.resourceId) : undefined;
+    if (!installedContent && resource.encryptionMode === 'e2ee' && !resource.resourceDataKey) {
       return { status: 'temporarily_unavailable' };
     }
-    if (!resource.storedContent) return { status: 'corrupt' };
+    if (!installedContent && !resource.storedContent) return { status: 'corrupt' };
     return {
       status: 'ready',
       fingerprint: `saved-secret-record:v1:${digest({
@@ -282,22 +298,24 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
         storedContent: resource.storedContent,
       })}`,
       source: 'shared_resource',
+      relationship: resource.relationship === 'owner' ? 'owner' : 'recipient',
       catalogFingerprint: formatSavedSecretCatalogFingerprintV1({ ref, source: 'shared_resource', revision: resource.revision }),
       kind: resource.kind,
       storage: resource.encryptionMode === 'plain' ? 'resource_plain' : 'resource_e2ee',
     };
   };
 
-  const resolve = (ref: string): SavedSecretResolutionV1 => {
-    const inspected = inspect(ref);
-    if (inspected.status !== 'ready') return inspected;
+  const openedContents = input.reuseOpenedContents
+    ? new Map<string, Extract<SavedSecretContentResolutionV1, { status: 'ready' }>>()
+    : undefined;
+  const openContent = (ref: string, inspected: Extract<SavedSecretInspectionV1, { status: 'ready' }>): SavedSecretContentResolutionV1 => {
     if (inspected.source === 'personal') {
       const material = personal.get(ref)!;
-      const value = decryptSecretValueWithKeysV1(material.secret, input.settingsSecretsReadKeys);
+      const value = readAccountSettingsSecretValue(material.secret, input);
       if (value === null) return { status: 'temporarily_unavailable' };
       return {
         status: 'ready',
-        value,
+        content: { v: 1, name: material.name ?? '', kind: material.kind ?? 'other', value },
         fingerprint: inspected.fingerprint,
         source: 'personal',
       };
@@ -307,21 +325,22 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
     if (parsed.kind !== 'shared_resource') return { status: 'missing' };
     const resource = resources.get(parsed.id);
     if (!resource) return { status: 'missing' };
-    if (!resource.storedContent) return { status: 'corrupt' };
-    const content = resource.encryptionMode === 'plain'
+    const installedContent = input.isCurrent ? input.openedInstallationContents?.get(resource.resourceId) : undefined;
+    if (!installedContent && !resource.storedContent) return { status: 'corrupt' };
+    const content = installedContent ?? (resource.encryptionMode === 'plain'
       ? openSavedSecretResourceStoredContentV1({
         resourceId: resource.resourceId,
         mode: 'plain',
-        storedContent: resource.storedContent,
+        storedContent: resource.storedContent!,
       })
       : resource.resourceDataKey
         ? openSavedSecretResourceStoredContentV1({
           resourceId: resource.resourceId,
           mode: 'e2ee',
-          storedContent: resource.storedContent,
+          storedContent: resource.storedContent!,
           resourceDataKey: resource.resourceDataKey,
         })
-        : null;
+        : null);
     if (!content) return { status: 'corrupt' };
     // The Home projects display metadata separately so an encrypted resource
     // remains identifiable while access is preparing. Once opened, the
@@ -334,19 +353,51 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
     }
     return {
       status: 'ready',
-      value: content.value,
+      content,
       fingerprint: inspected.fingerprint,
       source: 'shared_resource',
     };
   };
 
+  const resolveContent = (ref: string): SavedSecretContentResolutionV1 => {
+    const inspected = inspect(ref);
+    if (inspected.status !== 'ready') return inspected;
+    const opened = openedContents?.get(ref);
+    if (opened) return opened;
+    const resolved = openContent(ref, inspected);
+    if (resolved.status === 'ready') openedContents?.set(ref, resolved);
+    return resolved;
+  };
+
+  const resolve = (ref: string): SavedSecretResolutionV1 => {
+    const resolved = resolveContent(ref);
+    if (resolved.status !== 'ready') return resolved;
+    if (resolved.content.v !== 1) {
+      if (resolved.content.source.kind !== 'external') return { status: 'mode_incompatible' };
+      const acquisition = input.externalAcquisitions?.get(ref);
+      if (!acquisition) return { status: 'temporarily_unavailable' };
+      return acquisition.status === 'ready'
+        ? { status: 'ready', value: acquisition.value, source: resolved.source, fingerprint: resolved.fingerprint }
+        : acquisition;
+    }
+    const { content, ...metadata } = resolved;
+    return { ...metadata, value: content.value };
+  };
+
+  const matchesSharedResourceRevision = (ref: string, revision: number): boolean => {
+    if (input.isCurrent?.() === false || collidingPersonalRefs.has(ref)) return false;
+    const parsed = parseSavedSecretCatalogReferenceV1(ref);
+    return parsed?.kind === 'shared_resource' && resources.get(parsed.id)?.revision === revision;
+  };
+
   return {
     inspect,
     resolve,
+    resolveContent,
     describe: (ref) => {
       // Resolve owns lifetime, mode and authenticated resource-metadata admission.
       // Only its safe display projection escapes this API; material stays transient.
-      const resolved = resolve(ref);
+      const resolved = resolveContent(ref);
       if (resolved.status !== 'ready') return resolved;
       const parsed = parseSavedSecretCatalogReferenceV1(ref);
       const displayName = resolved.source === 'personal'
@@ -354,12 +405,11 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
         : parsed?.kind === 'shared_resource' ? resources.get(parsed.id)?.displayName ?? null : null;
       return { status: 'ready', source: resolved.source, displayName };
     },
-    matchesSharedResourceRevision: (ref, revision) => {
-      if (isCapturedActiveSnapshotRetired() || input.isCurrent?.() === false) return false;
-      if (collidingPersonalRefs.has(ref)) return false;
-      const parsed = parseSavedSecretCatalogReferenceV1(ref);
-      return parsed?.kind === 'shared_resource'
-        && resources.get(parsed.id)?.revision === revision;
+    matchesSharedResourceRevision,
+    readSharedResourceRevisionRefusal: (ref, revision) => {
+      if (matchesSharedResourceRevision(ref, revision)) return null;
+      // The current Home catalog can omit a withdrawn resource entirely.
+      return inspect(ref).status === 'forbidden' ? 'reference_forbidden' : 'reference_stale';
     },
     recheck: (ref, fingerprint) => {
       const resolved = resolve(ref);
@@ -370,16 +420,36 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
   };
 }
 
+const savedSecretSettingsKeys = {
+  settings: ['secrets'],
+  facets: ['savedSecretResources', 'savedSecretCatalogState'],
+} as const;
+
 export function createSavedSecretMaterializerFromSnapshotV1(
   snapshot: ActiveAccountSettingsSnapshot,
-  input?: Readonly<{ isCurrent: () => boolean }>,
+  input?: Readonly<{ isCurrent?: () => boolean; operationContext?: SavedSecretOperationContextV1;
+    externalAcquisitions?: SavedSecretExternalAcquisitionsV1;
+    openedInstallationContents?: ReadonlyMap<string, SavedSecretResourceContentV1>;
+    reuseOpenedContents?: boolean }>,
 ): SavedSecretMaterializerV1 {
+  const capturedActiveSnapshot = getActiveAccountSettingsSnapshot() === snapshot ? snapshot : null;
+  const activeLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+  const operationContext = input?.operationContext;
+  const isCurrent = input?.isCurrent ?? (operationContext
+    ? () => !accountSettingsKeysChanged(snapshot, operationContext.readSnapshot(), savedSecretSettingsKeys)
+    : () => capturedActiveSnapshot === null
+    || (!accountSettingsKeysChanged(capturedActiveSnapshot, getActiveAccountSettingsSnapshot(), savedSecretSettingsKeys)
+      && getActiveAccountSettingsSnapshotLifetimeToken() === activeLifetimeToken));
   return createSavedSecretMaterializerV1({
     accountSettings: snapshot.settings,
     settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
+    settingsCurrentSecretReader: snapshot.settingsCurrentSecretReader,
     resources: snapshot.savedSecretResources ?? [],
     resourceCatalogState: snapshot.savedSecretCatalogState,
-    ...(input ? { isCurrent: input.isCurrent } : {}),
+    isCurrent,
+    ...(input?.externalAcquisitions ? { externalAcquisitions: input.externalAcquisitions } : {}),
+    ...(input?.reuseOpenedContents ? { reuseOpenedContents: true } : {}),
+    ...(input?.openedInstallationContents ? { openedInstallationContents: input.openedInstallationContents } : {}),
   });
 }
 
@@ -391,11 +461,13 @@ export function createSavedSecretMaterializerFromSnapshotV1(
 export function readSavedSecretRevisionsFromSnapshotV1(
   snapshot: ActiveAccountSettingsSnapshot | null,
   refs: readonly string[],
-  input?: Readonly<{ isCurrent: () => boolean }>,
+  input?: Readonly<{ isCurrent?: () => boolean; operationContext?: SavedSecretOperationContextV1 }>,
 ): SavedSecretDestinationRevisionsV1 {
   const resourcesByRef = new Map<string, Readonly<{ resourceId: string; revision: number }>>();
   if (refs.length === 0) return { status: 'ready', resourcesByRef };
-  if (!snapshot || !(input ? input.isCurrent() : getActiveAccountSettingsSnapshot() === snapshot)
+  if (!snapshot || !(input?.isCurrent ? input.isCurrent()
+    : !accountSettingsKeysChanged(snapshot, input?.operationContext
+      ? input.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot(), savedSecretSettingsKeys))
     || snapshot.savedSecretCatalogState !== 'ready' || !snapshot.savedSecretResources) {
     return { status: 'unavailable' };
   }

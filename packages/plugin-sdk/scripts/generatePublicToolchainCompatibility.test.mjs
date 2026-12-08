@@ -29,13 +29,6 @@ const PACKAGE_MANAGER_LOCK_DOCUMENT = stringifyYaml({
   snapshots: {},
 });
 
-test('consumes executable Protocol facts instead of parsing TypeScript source', async () => {
-  const source = await readFile(GENERATOR_PATH, 'utf8');
-  assert.doesNotMatch(source, /readProtocolNumber|readProtocolString|readBundlerDescriptor/u);
-  assert.doesNotMatch(source, /protocol\/src\/(?:plugins|installables)/u);
-  assert.match(source, /dist\/plugins\/publicToolchainFactsV1\.js/u);
-});
-
 async function writeJson(path, value) {
   await mkdir(join(path, '..'), { recursive: true });
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
@@ -405,6 +398,29 @@ test('checks the generated packet against source facts and rejects a stale publi
   assert.match(stale.stderr, /output is stale/i);
 });
 
+test('candidate packet check derives freshness from executable Protocol source without dist', async t => {
+  const root = await createFixtureRoot();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const protocol = join(root, 'packages/protocol');
+  await copyFile(fileURLToPath(new URL('../../protocol/src/plugins/publicToolchainFactsV1.ts', import.meta.url)),
+    join(protocol, 'src/plugins/publicToolchainFactsV1.ts'));
+  await rm(join(protocol, 'dist'), { recursive: true });
+  const outputPath = 'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts';
+  const originalPacket = await readFile(join(root, outputPath), 'utf8');
+  const loader = fileURLToPath(new URL('../../cli-common/registerSourceRuntime.mjs', import.meta.url));
+  const check = () => spawnSync(process.execPath,
+    ['--conditions=happier-source', '--import', loader, GENERATOR_PATH, '--repo-root', root, '--check-source-output'],
+    { encoding: 'utf8' });
+  const current = check();
+  assert.equal(current.status, 0, current.stderr);
+
+  await writeSource(join(protocol, 'src/plugins/manifest/v2.ts'), 'export const PLUGIN_RUNTIME_API_VERSION = 2 as const;\n');
+  const stale = check();
+  assert.equal(stale.status, 1, stale.stderr);
+  assert.ok(stale.stderr.includes(`SdkGeneratedOutputDriftError: ${Buffer.from(outputPath).toString('hex')}`), stale.stderr);
+  assert.equal(await readFile(join(root, outputPath), 'utf8'), originalPacket);
+});
+
 test('public toolchain generation mutates only changed outputs and repairs missing output', async t => {
   const root = await createFixtureRoot();
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -454,7 +470,7 @@ test('public toolchain generation mutates only changed outputs and repairs missi
   run('--check');
 });
 
-test('Plugin UI local typecheck derives a stale toolchain packet before compiling', async t => {
+test('the toolchain writer refreshes its packet while Plugin UI typechecks consume it unchanged', async t => {
   const root = await createFixtureRoot();
   t.after(() => rm(root, { recursive: true, force: true }));
   const sdkPath = join(root, 'packages/plugin-sdk/package.json');
@@ -483,6 +499,10 @@ test('Plugin UI local typecheck derives a stale toolchain packet before compilin
     "import { writeFileSync } from 'node:fs'; writeFileSync('compiled', 'prepared');\n");
   const output = join(root, 'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts');
   await writeSource(output, '// stale output\n');
+  const written = spawnSync(process.execPath, [GENERATOR_PATH, '--repo-root', root, '--write'], { encoding: 'utf8' });
+  assert.equal(written.status, 0, written.stderr);
+  const timestamp = new Date('2000-01-01T00:00:00Z');
+  await utimes(output, timestamp, timestamp);
   const invocation = resolvePnpmCommandInvocation(['--silent', 'run', 'typecheck:local']);
   const result = spawnSync(invocation.command, invocation.args, {
     cwd: join(root, 'packages/plugin-ui'), encoding: 'utf8',
@@ -491,6 +511,7 @@ test('Plugin UI local typecheck derives a stale toolchain packet before compilin
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(await readFile(join(root, 'packages/plugin-ui/compiled'), 'utf8'), 'prepared');
+  assert.equal((await stat(output)).mtimeMs, timestamp.getTime(), 'a consumer typecheck must not republish the packet');
   assert.equal(await readFile(output, 'utf8'), renderPublicToolchainCompatibilityModule(
     await derivePublicToolchainCompatibilityV1({ repoRoot: root })));
   const checked = spawnSync(process.execPath, [GENERATOR_PATH, '--repo-root', root, '--check'], { encoding: 'utf8' });

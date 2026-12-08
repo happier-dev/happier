@@ -14,46 +14,7 @@ import { conversationRetryDelayMs } from './retryBackoff.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './collections.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 
-class MemoryAccountCollection {
-  readonly rows = new Map<string, Readonly<{
-    rowId: string;
-    revision: number;
-    value: Record<string, JsonValue>;
-  }>>();
-
-  async get(rowId: string) {
-    return this.rows.get(rowId) ?? null;
-  }
-
-  async put(value: Record<string, JsonValue>, input: Readonly<{
-    expectedRevision: number | 'absent';
-  }>) {
-    const rowId = value.id;
-    if (typeof rowId !== 'string') throw new Error('row id is required');
-    const current = this.rows.get(rowId);
-    if ((input.expectedRevision === 'absent' && current !== undefined)
-      || (typeof input.expectedRevision === 'number'
-        && (current === undefined || current.revision !== input.expectedRevision))) {
-      throw Object.assign(new Error('conflict'), { code: 'plugin_collection_conflict' });
-    }
-    const row = { rowId, revision: (current?.revision ?? 0) + 1, value };
-    this.rows.set(rowId, row);
-    return row;
-  }
-
-  async query() {
-    return { rows: [...this.rows.values()], changeCursor: 1 };
-  }
-
-  async delete(rowId: string, input: Readonly<{ expectedRevision: number }>) {
-    const current = this.rows.get(rowId);
-    if (current === undefined || current.revision !== input.expectedRevision) {
-      throw Object.assign(new Error('conflict'), { code: 'plugin_collection_conflict' });
-    }
-    this.rows.delete(rowId);
-    return { rowId, revision: current.revision + 1, deleted: true as const };
-  }
-}
+import { MemoryCollection } from './testkit/memoryCollection.js';
 
 type ConversationAutomationRunCause = Extract<
   PluginAutomationRunCause,
@@ -163,8 +124,8 @@ function currentBindingFixture(): Record<string, JsonValue> {
 }
 
 function invocationContext(collections: Readonly<{
-  state: MemoryAccountCollection;
-  deliveries: MemoryAccountCollection;
+  state: MemoryCollection<Record<string, JsonValue>>;
+  deliveries: MemoryCollection<Record<string, JsonValue>>;
 }>): PluginInvocationContext {
   return {
     invokedAtMs: 1_700_000_000_000,
@@ -213,17 +174,20 @@ describe('Conversation Automation result delivery admission', () => {
     })).toEqual({ kind: 'blocked', code: 'invalidCustodyRequest' });
   });
 
-  it('creates real outward custody once and rejoins it after a lost accepted response', async () => {
-    const state = new MemoryAccountCollection();
-    const deliveries = new MemoryAccountCollection();
+  it.each([false, true])('creates outward custody once with the original reply route (parent binding: %s)', async parentBound => {
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
     await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
     await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
 
     const context = invocationContext({ state, deliveries });
 
+    const replyEndpoint = parentBound
+      ? { kind: 'thread', audience: 'direct', id: 'thread-1', parentId: 'chat-1' }
+      : input().opaqueContext.endpoint;
     const currentInput = {
       ...input(),
-      opaqueContext: { ...input().opaqueContext, bindingRevision: 1 },
+      opaqueContext: { ...input().opaqueContext, bindingRevision: 1, endpoint: replyEndpoint },
     };
     const first = await deliverConversationAutomationResultForInvocation(currentInput, context);
     const replay = await deliverConversationAutomationResultForInvocation(currentInput, context);
@@ -242,6 +206,7 @@ describe('Conversation Automation result delivery admission', () => {
           automationRunId: 'run-1',
           resultId: 'handoff-1',
         },
+        endpoint: replyEndpoint, replyContext: { replyToMessageId: 'message-1' },
         content: { text: 'The Automation completed.' },
         state: 'ready',
       },
@@ -264,8 +229,8 @@ describe('Conversation Automation result delivery admission', () => {
   ] as const)(
     'rejoins the exact accepted result custody after a lost response followed by %s',
     async (_description, mutateBindingPayload) => {
-      const state = new MemoryAccountCollection();
-      const deliveries = new MemoryAccountCollection();
+      const state = new MemoryCollection<Record<string, JsonValue>>();
+      const deliveries = new MemoryCollection<Record<string, JsonValue>>();
       await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
       await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
 
@@ -296,9 +261,10 @@ describe('Conversation Automation result delivery admission', () => {
   );
 
   it('rejoins the exact accepted result custody after a lost response followed by connection deletion', async () => {
-    const state = new MemoryAccountCollection();
-    const deliveries = new MemoryAccountCollection();
-    await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
+    const connection = await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
+    deliveries.bindSiblingCollection(CHANNEL_STATE_COLLECTION.id, state);
     await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
 
     const context = invocationContext({ state, deliveries });
@@ -316,14 +282,15 @@ describe('Conversation Automation result delivery admission', () => {
 
     // Connection deletion runs its real custody settlement to terminal
     // `connectionDeleted` — compacting the body to the keyed fingerprint —
-    // and then physically removes the connection row, destroying the routing
-    // identity key that both the deterministic custody id and that
-    // fingerprint were derived from.
+    // and then deletes the connection row, making its routing
+    // identity key unavailable. Both the deterministic custody id and that
+    // fingerprint were derived from the key.
     const signal = new AbortController().signal;
     await expect(settleConversationOutwardDeliveriesForConnectionDeletion({
       stateCollection: state as never,
       deliveriesCollection: deliveries as never,
       connectionId: 'connection-1',
+      connectionRevision: connection.revision,
       signal,
       now: () => 1_700_000_000_000,
     })).resolves.toEqual({ kind: 'pending' });
@@ -332,11 +299,12 @@ describe('Conversation Automation result delivery admission', () => {
       stateCollection: state as never,
       deliveriesCollection: deliveries as never,
       connectionId: 'connection-1',
+      connectionRevision: connection.revision,
       signal,
       now: () => 1_700_000_000_000,
     })).resolves.toEqual({ kind: 'settled' });
     const settledCustody = await deliveries.get(custodyAfterAcceptance!.rowId);
-    expect(settledCustody?.value).toMatchObject({ payload: { state: 'connectionDeleted' } });
+    expect(settledCustody?.value).toMatchObject({ payload: { state: 'notSent', reason: 'connectionDeleted' } });
     const connectionRow = await state.get('connection-1');
     if (connectionRow === null) throw new Error('Expected the live connection fixture.');
     await state.delete('connection-1', { expectedRevision: connectionRow.revision });
@@ -350,8 +318,8 @@ describe('Conversation Automation result delivery admission', () => {
   });
 
   it('still refuses to create an absent result delivery after the connection was deleted', async () => {
-    const state = new MemoryAccountCollection();
-    const deliveries = new MemoryAccountCollection();
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
     await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
     await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
     const connectionRow = await state.get('connection-1');
@@ -373,8 +341,8 @@ describe('Conversation Automation result delivery admission', () => {
   });
 
   it('creates separate custody for an authorized further delivery and preserves the ambiguous one', async () => {
-    const state = new MemoryAccountCollection();
-    const deliveries = new MemoryAccountCollection();
+    const state = new MemoryCollection<Record<string, JsonValue>>();
+    const deliveries = new MemoryCollection<Record<string, JsonValue>>();
     await state.put(currentConnectionFixture(), { expectedRevision: 'absent' });
     await state.put(currentBindingFixture(), { expectedRevision: 'absent' });
 
@@ -459,20 +427,10 @@ describe('Conversation Automation result delivery admission', () => {
       route: {
         connectionId: 'connection-1',
         bindingId: 'binding-1',
-        bindingRevision: 9,
-        connectionAuthorityEpoch: 4,
-        bindingAuthorityEpoch: 7,
         endpoint: { kind: 'direct', audience: 'direct', id: 'chat-1' },
         replyContext: { replyToMessageId: 'message-1' },
         linkPreviewPolicy: 'suppress',
       },
-      source,
-    });
-  });
-
-  it('passes the sealed source through unchanged instead of reconstructing it from route context', () => {
-    expect(prepareConversationAutomationResultDelivery({ input: input(), caller })).toMatchObject({
-      kind: 'prepared',
       source,
     });
   });

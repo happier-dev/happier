@@ -1,17 +1,19 @@
 import {
     ComputerApprovalDisplayV1Schema,
+    ComputerCaptureResponseV1Schema,
     ComputerInputRequestV1Schema,
     ComputerTargetRequestV1Schema,
     ComputerTargetSelectRequestV1Schema,
     ComputerSecretFillRequestV1Schema,
     resolveComputerAccess,
     type ComputerApprovalDisplayV1,
+    type ComputerInputOperationV1,
 } from '@happier-dev/protocol/computer/v1';
 
 /** Frozen owner-provided display facts, kept apart from the person's subsequent choice. */
 export type ComputerActionApproval = Readonly<{
     access: 'see' | 'use';
-    act: 'see' | 'read' | 'click' | 'press' | 'type' | 'share' | 'fill';
+    act: Exclude<ComputerInputOperationV1['kind'], 'element'> | 'see' | 'read' | 'share' | 'fill';
     machineId: string;
     machineName: string;
     appName?: string;
@@ -33,7 +35,35 @@ function readDisplay(preview: unknown): ComputerApprovalDisplayV1 | null {
     return parsed.success ? parsed.data : null;
 }
 
-export function describeComputerActionApproval(input: Readonly<{ actionId: string; actionArgs: unknown; preview: unknown }>): ComputerActionApproval | null {
+/** The picture a finished `computer.capture` stored; a person-only frame claims no Session media and shows nothing here. */
+function readProducedCapture(actionId: string, result: unknown) {
+    if (actionId !== 'computer.capture' || result === undefined) return null;
+    const parsed = ComputerCaptureResponseV1Schema.safeParse(result);
+    return parsed.success && parsed.data.status === 'captured' && 'media' in parsed.data ? parsed.data : null;
+}
+
+export function describeComputerActionApproval(input: Readonly<{
+    actionId: string;
+    actionArgs: unknown;
+    preview: unknown;
+    /** What the Action returned once it ran: an executed capture shows the picture it produced. */
+    result?: unknown;
+    /** The person's picker answer for this approval, applied before what the Action produced. */
+    selection?: ComputerApprovalDisplayV1 | null;
+}>): ComputerActionApproval | null {
+    const described = describeComputerRequest(input);
+    if (!described) return null;
+    // The person's pick says where it ran; what it produced is applied after it, so a pick made before
+    // approving never hides the executed picture.
+    const requested = applyComputerSelection(described, input.selection ?? null);
+    const produced = readProducedCapture(input.actionId, input.result);
+    // It ran, so the choice is made. The request may never have known a window's title; a display needs none.
+    return produced ? { ...requested, requiresTargetSelection: false, captureMedia: produced.media,
+        target: requested.target ?? (produced.target.kind === 'display' ? { kind: 'display' as const, title: '' } : null) } : requested;
+}
+
+/** What the request itself asks for, from the computer owner's display facts frozen at creation. */
+function describeComputerRequest(input: Readonly<{ actionId: string; actionArgs: unknown; preview: unknown }>): ComputerActionApproval | null {
     if (!isComputerApprovalAction(input.actionId)) return null;
     const display = readDisplay(input.preview);
     if (!display) return null;
@@ -59,8 +89,10 @@ export function describeComputerActionApproval(input: Readonly<{ actionId: strin
         const parsed = ComputerInputRequestV1Schema.safeParse(input.actionArgs);
         if (!parsed.success) return null;
         const operation = parsed.data.operation;
-        return { access: 'use', act: operation.kind, machineId: parsed.data.machineId, ...facts,
+        const act = operation.kind === 'element' ? operation.action === 'click' ? 'click' : 'type' : operation.kind;
+        return { access: 'use', act, machineId: parsed.data.machineId, ...facts,
             sent: operation.kind === 'type' ? { kind: 'text', value: operation.text }
+                : operation.kind === 'element' && operation.action === 'set_value' ? { kind: 'text', value: operation.value }
                 : operation.kind === 'press' ? { kind: 'key', value: operation.key } : null };
     }
     const parsed = ComputerTargetRequestV1Schema.safeParse(input.actionArgs);

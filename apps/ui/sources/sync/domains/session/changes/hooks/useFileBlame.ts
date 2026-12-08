@@ -44,6 +44,7 @@ export type UseFileBlameResult = Readonly<{
 
 type BlameSnapshot = Readonly<{ key: string; resourceKey: string; response: ScmBlameFileResponse; observedAtMs: number }>;
 const NO_RUNS: readonly FileBlameRun[] = [];
+const BLAME_CHANGE_SET_OPTIONS = { includeDiffs: false } as const;
 const retainedResultDeliveredByInvocation = () => {};
 
 export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
@@ -67,7 +68,7 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
     const pageActive = input.active !== false;
     const invocation = React.useRef<Readonly<{ key: string; controller: AbortController }> | null>(null);
     const approval = useActionApprovalContinuation({ scopeKey: key ?? 'blame-disabled', serverId: serverId ?? '',
-        onExecuted: retainedResultDeliveredByInvocation, openOnRequest: true });
+        onExecuted: retainedResultDeliveredByInvocation });
     const requestApproval = React.useRef(approval.requestApproval);
     requestApproval.current = approval.requestApproval;
 
@@ -99,7 +100,7 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
 
     // Machine scope and Session evidence must describe the same Home. Project pages read no turns.
     const session = active && pageActive && input.session && input.session.address.serverId === serverId ? input.session : null;
-    const derived = useDerivedSessionChangeSet(session?.address ?? null, rootPath);
+    const derived = useDerivedSessionChangeSet(session?.address ?? null, rootPath, BLAME_CHANGE_SET_OPTIONS);
     const turns = React.useMemo(() => {
         if (!session) return [];
         const filePath = normalizeRepositoryFilePath(path, rootPath);

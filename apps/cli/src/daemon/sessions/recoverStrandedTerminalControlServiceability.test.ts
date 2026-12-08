@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TerminalHostAdapter } from '@happier-dev/agents';
+import axios from 'axios';
+import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
+import { SessionMetadataTuplePatchV1Schema, SessionSystemSessionV1Schema } from '@happier-dev/protocol';
+import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
+import { createStopSession } from './stopSession';
+import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
 import { recoverStrandedTerminalControlServiceability } from './recoverStrandedTerminalControlServiceability';
 
@@ -59,6 +68,86 @@ function params(input: Readonly<{
 describe('recoverStrandedTerminalControlServiceability', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it.each(['retired', 'unproven', 'unproven-plain', 'unproven-replacement', 'replacement', 'replacement observation', 'failed-start', 'archived-failed-start', 'inactive-live-runner'] as const)(
+    'settles Stop from current plain runner evidence (%s)', async state => {
+      await withConfiguredDaemonTestHome({ prefix: 'stop-topology-' }, async ({ homeDir }) => {
+        const failedStart = state === 'failed-start' || state === 'archived-failed-start';
+        const unrecorded = state === 'unproven' || state === 'unproven-plain' || state === 'unproven-replacement';
+        const base = { ...createTestMetadata({ machineId: 'machine-current' }),
+          systemSessionV1: SessionSystemSessionV1Schema.parse({ v: 1, key: 'voice_conversation', hidden: true }),
+          ...(state === 'unproven-plain' ? { terminal: { mode: 'plain' } } : {}),
+        };
+        const metadata = state === 'inactive-live-runner' ? { ...base, hostPid: process.pid }
+          : unrecorded || failedStart ? base : await retireObservedSessionRunnerMetadata({
+          metadata: { ...base, hostPid: 999_123_456, hostProcessStartTimeMs: 1, lifecycleState: 'running' },
+          expectedRunner: { pid: 999_123_456, startTimeMs: 1 },
+          trackedSession: { trackingKey: legacyPidSessionTrackingKey(999_123_456), pid: 999_123_456, startedBy: 'daemon' }, sessionId: 'session-1', happyHomeDir: homeDir,
+        });
+        const input = params({ evaluateLiveness: async () => ({ paneAlive: false, observedAt: 1 }), metadata });
+        const raw = await input.fetchSession();
+        raw.active = unrecorded;
+        raw.archivedAt = state === 'archived-failed-start' ? 200 : null;
+        // The real owner detail retains its explicit recipient role across migration.
+        raw.share = null;
+        // Home HTTP is the boundary. Stop, recovery, owner-envelope opening,
+        // currentness and the fenced retirement writer remain real.
+        vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+          data: String(url).includes('/v2/sessions/') ? { session: state === 'replacement' || state === 'unproven-replacement'
+            ? { ...raw, metadata: JSON.stringify({ machineId: 'machine-current', hostPid: 1234,
+                terminal: { mode: 'plain' } }) }
+            : state === 'replacement observation' ? { ...raw, metadata: JSON.stringify({ machineId: 'machine-current',
+                terminal: { mode: 'plain', controlServiceabilityV1: { v: 1, state: 'unknown', retired: true, observedAt: 101 } } }) }
+            : raw }
+            : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+        }));
+        const patch = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
+          const request = SessionMetadataTuplePatchV1Schema.parse(body);
+          if (request.mode === 'owner_migration') {
+            raw.metadataLayoutVersion = 1;
+            raw.metadata = request.target.sharedMetadata.ciphertext;
+            raw.metadataVersion += 1;
+            raw.ownerMetadata = request.target.ownerMetadata;
+            raw.agentState = request.target.agentState.ciphertext;
+            raw.agentStateVersion += 1;
+            if (request.target.displayProjectionV1 === null) delete raw.displayProjectionV1;
+            else if (request.target.displayProjectionV1 !== undefined) raw.displayProjectionV1 = request.target.displayProjectionV1;
+          } else if (request.mode === 'owner') {
+            raw.ownerMetadata = request.ownerMetadata;
+            raw.agentState = request.agentState.ciphertext;
+            raw.agentStateVersion += 1;
+          } else throw new Error(`Unexpected retirement patch: ${request.mode}`);
+          return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+            sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
+        });
+        let retirementFailure = '';
+        const stop = createStopSession({ trackedSessionsByKey: new Map(),
+          recoverStrandedTerminalControlServiceability: recovery => recoverStrandedTerminalControlServiceability({
+            ...input, ...recovery, fetchSession: async () => raw,
+            retireExactTerminalControlServiceability: retirement => retireExactTerminalControlServiceability({
+              ...input, ...retirement,
+            }).catch(error => {
+              retirementFailure = error instanceof Error ? error.message : String(error);
+              throw error;
+            }),
+          }),
+        });
+        const stopped = await stop('session-1');
+        const settles = state === 'retired' || state === 'unproven' || state === 'unproven-plain' || failedStart;
+        expect(stopped, retirementFailure).toEqual(settles ? { status: 'stopped' }
+          : { status: 'incomplete', reason: state === 'inactive-live-runner' ? 'tracked_runner_absent' : 'attachment_mismatch' });
+        if (settles) {
+          expect(tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,
+            accountEncryptionMode: 'plain', rawSession: raw })).toMatchObject({ lifecycleState: 'stopped' });
+          const writes = patch.mock.calls.length;
+          expect(await stop('session-1'), retirementFailure).toEqual({ status: 'stopped' });
+          expect(patch).toHaveBeenCalledTimes(writes);
+        } else {
+          expect(patch).not.toHaveBeenCalled();
+          if (failedStart) expect(await stop('session-1')).toEqual({ status: 'stopped' });
+        }
+      });
+    });
+
   it.each([
     ['ESRCH', { status: 'stopped' }],
     ['EPERM', { status: 'incomplete', reason: 'tracked_runner_absent' }],
@@ -83,20 +172,69 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     expect(retire).not.toHaveBeenCalled();
   });
 
+  it('settles a repeated Stop of a stopped hosted Session while its shared host keeps running', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'stop-hosted-repeat-' }, async () => {
+      // The session host outlives each hosted Session, so the retained hostPid stays live.
+      const hostPid = process.pid;
+      const input = params({ evaluateLiveness: async () => ({ paneAlive: false, observedAt: 1 }),
+        metadata: { ...createTestMetadata({ machineId: 'machine-current' }), hostPid,
+          hostProcessStartTimeMs: 1, lifecycleState: 'running', terminal: { mode: 'plain' } } });
+      const raw = await input.fetchSession();
+      raw.active = true;
+      raw.share = null;
+      vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+        data: String(url).includes('/v2/sessions/') ? { session: raw }
+          : { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }));
+      const patch = vi.spyOn(axios, 'patch').mockImplementation(async (_url, body) => {
+        const request = SessionMetadataTuplePatchV1Schema.parse(body);
+        if (request.mode === 'owner_migration') {
+          raw.metadataLayoutVersion = 1;
+          raw.metadata = request.target.sharedMetadata.ciphertext;
+          raw.metadataVersion += 1;
+          raw.ownerMetadata = request.target.ownerMetadata;
+          raw.agentState = request.target.agentState.ciphertext;
+          raw.agentStateVersion += 1;
+        } else if (request.mode === 'owner') {
+          raw.ownerMetadata = request.ownerMetadata;
+          raw.agentState = request.agentState.ciphertext;
+          raw.agentStateVersion += 1;
+        } else throw new Error(`Unexpected retirement patch: ${request.mode}`);
+        return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+          sharedMetadata: { version: raw.metadataVersion }, agentState: { version: raw.agentStateVersion } } };
+      });
+      // First Stop: the host's per-Session end report retires this hosted Session.
+      await expect(retireExactTerminalControlServiceability({ ...input, stoppedAt: 50, terminalMode: 'plain',
+        expectedRunner: { pid: hostPid, startTimeMs: 1, sessionEndObserved: Promise.resolve() } })).resolves.toBe('retired');
+      raw.active = false;
+      expect(tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, accountEncryptionMode: 'plain',
+        rawSession: raw })).toMatchObject({ hostPid, lifecycleState: 'stopped' });
+      const writes = patch.mock.calls.length;
+
+      const stop = createStopSession({ trackedSessionsByKey: new Map(),
+        recoverStrandedTerminalControlServiceability: recovery => recoverStrandedTerminalControlServiceability({
+          ...input, ...recovery, fetchSession: async () => raw,
+          retireExactTerminalControlServiceability: retirement => retireExactTerminalControlServiceability({ ...input, ...retirement }),
+        }),
+      });
+      await expect(stop('session-1')).resolves.toEqual({ status: 'stopped' });
+      expect(patch).toHaveBeenCalledTimes(writes);
+    });
+  });
+
   it('does not probe a remote, malformed, or attachment-bound plain runner', async () => {
     const probe = vi.spyOn(process, 'kill');
-    for (const [machineId, pid, expectedAttachmentId, expected] of [
-      ['machine-other', 4321, undefined, null],
-      ['machine-current', undefined, undefined, { status: 'incomplete', reason: 'missing_topology_proof' }],
-      ['machine-current', 0, undefined, { status: 'incomplete', reason: 'missing_topology_proof' }],
-      ['machine-current', '4321', undefined, { status: 'incomplete', reason: 'missing_topology_proof' }],
-      ['machine-current', 4321, 'attachment-old', { status: 'incomplete', reason: 'attachment_mismatch' }],
+    for (const [machineId, pid, active, expectedAttachmentId, expected] of [
+      ['machine-other', 4321, false, undefined, null],
+      ['machine-current', undefined, true, undefined, { status: 'stopped' }],
+      ['machine-current', 0, false, undefined, { status: 'incomplete', reason: 'missing_topology_proof' }],
+      ['machine-current', '4321', false, undefined, { status: 'incomplete', reason: 'missing_topology_proof' }],
+      ['machine-current', 4321, false, 'attachment-old', { status: 'incomplete', reason: 'attachment_mismatch' }],
     ] as const) {
       const sessionMetadata = { machineId, hostPid: pid, terminal: { mode: 'plain' } };
       await expect(recoverStrandedTerminalControlServiceability({
       credentials: { token: 'token', encryption: null },
       resolveAccountEncryptionMode: async () => 'plain' as const,
-      fetchSession: async () => createSessionRecordFixture({ id: 'session-1', encryptionMode: 'plain', metadataLayoutVersion: 0, metadata: JSON.stringify(sessionMetadata) }),
+      fetchSession: async () => createSessionRecordFixture({ id: 'session-1', active, encryptionMode: 'plain', metadataLayoutVersion: 0, metadata: JSON.stringify(sessionMetadata) }),
         currentMachineId: 'machine-current',
         sessionId: 'session-1',
         expectedAttachmentId,

@@ -7,7 +7,10 @@ import { getRightSidebarTabLabel } from './rightSidebarTabRegistry';
 import type { RightSidebarTabDefinition } from './rightSidebarTabRegistry';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
+import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
+import { usePaneRegionFocusBoundary } from '@/components/appShell/panes/paneRegion';
+import { usePaneActionRail } from '@/components/appShell/panes/PaneActionRailContext';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /** The drawn tab square; the platform touch floor grows only its press frame. */
 const RIGHT_SIDEBAR_TAB_SIZE_PX = 32;
@@ -32,6 +35,9 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
 }>): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const hasActionRail = usePaneActionRail();
+    const presented = useLayoutPresentationActive();
+    const focusBoundary = usePaneRegionFocusBoundary('rightTabs', Platform.OS === 'web' && presented && !hasActionRail);
     const testIDPrefix = props.testIDPrefix ?? 'right-sidebar-tab';
     const controls = React.useRef(new Map<string, { focus: () => void }>());
     const keyTabs = React.useMemo(() => props.tabs.map((tab) => ({ ...tab, disabled: Boolean(tab.disabledReason) })), [props.tabs]);
@@ -40,6 +46,9 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
 
     return (
         <ScrollView
+            ref={focusBoundary.ref}
+            onFocus={focusBoundary.onFocus}
+            {...(Platform.OS === 'web' ? { onFocusCapture: focusBoundary.onFocusCapture } : {})}
             horizontal
             accessibilityRole="tablist"
             contentContainerStyle={styles.tabList}
@@ -61,13 +70,13 @@ export function RightSidebarIconTabBar<TTabId extends string>(props: Readonly<{
                         }}
                         variant="plain"
                         size={RIGHT_SIDEBAR_TAB_SIZE_PX}
-                        minimumInteractiveTargetSize={resolveMinimumInteractiveTargetSize(Platform.OS)}
                         interactiveTargetGapPx={theme.space.s6}
                         selected={active}
                         selectedBackground={false}
                         accessibilityRole="tab"
                         accessibilityLabel={label}
                         tooltip={label}
+                        shortcutCommandId={sessionPanelKeyboardCommands.find(command => command.tabId === tab.id)?.id}
                         disabled={disabled}
                         tabIndex={index === focusIndex ? 0 : -1}
                         controlRef={(control) => {

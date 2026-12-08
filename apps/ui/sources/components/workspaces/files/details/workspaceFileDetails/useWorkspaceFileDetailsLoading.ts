@@ -2,6 +2,7 @@ import * as React from 'react';
 import { t } from '@/text';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { subscribeAcknowledgedWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
+import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { refreshWorkspaceFileDetails, type WorkspaceFileDetailsFileContent } from './refreshWorkspaceFileDetails';
 import { publishSavedWorkspaceFileDetails, reconcileWorkspaceFileDetails } from './reconcileWorkspaceFileDetails';
 
@@ -9,7 +10,7 @@ type Input = Omit<Parameters<typeof refreshWorkspaceFileDetails>[0], 'scope' | '
 
 /** Owns retained details state and publication for the currently active request. */
 export function useWorkspaceFileDetailsLoading(input: Input) {
-    const { scope, filePath, diffMode, fileEntryKind, fileHasIncludedDelta, isBinaryContent,
+    const { scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent,
         maxImagePreviewBytes, previewSlice, readAsText, includeDiff, includeFile, snapshotSignature, isActive, refreshFingerprint } = input;
     // Explicit callers own their captured Account; only legacy unscoped callers may capture the matching active Home.
     const accountId = input.accountId === undefined
@@ -20,7 +21,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
     const [diffContent, setDiffContent] = React.useState<string | null>(null);
     const [isDiffLoading, setIsDiffLoading] = React.useState(wantsDiff);
     const [isLoading, setIsLoading] = React.useState(true);
-    const [error, setError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ message: string; code?: string }> | null>(null);
     const [fileWriteSupported, setFileWriteSupported] = React.useState(true);
     const [staleSince, setStaleSince] = React.useState<number | null>(null);
     const [lastOwnWriteHash, setLastOwnWriteHash] = React.useState<string | null>(null);
@@ -31,7 +32,8 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
     const request = React.useRef<object | null>(null);
     const transferAbort = React.useRef<AbortController | null>(null);
     const reusableFile = React.useRef<{ key: string; diffMode: Input['diffMode']; includeDiff: Input['includeDiff']; value: NonNullable<Input['reuseFile']> } | null>(null);
-    const resourceKey = JSON.stringify([scope?.serverId, accountId, scope?.machineId, scope?.rootPath, filePath, readAsText === true]);
+    const workspaceKey = scope ? tryBuildWorkspaceCacheKey(scope) : null;
+    const resourceKey = JSON.stringify([workspaceKey, accountId, filePath, readAsText === true]);
     const activeResource = React.useRef(resourceKey);
     activeResource.current = resourceKey;
     const [contentResource, setContentResource] = React.useState(resourceKey);
@@ -39,7 +41,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         setContentResource(resourceKey);
         setFileContent(null);
         setDiffContent(null);
-        setError(null);
+        setFailure(null);
         setIsLoading(true);
         setFileWriteSupported(true);
         setStaleSince(null);
@@ -73,10 +75,10 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         request.current = current;
         setIsDiffLoading(wantsDiff);
         if (!hydrated.current || (!publication.current.fileContent && !publication.current.diffContent)) setIsLoading(true);
-        setError(null);
+        setFailure(null);
         try {
             const result = await refreshWorkspaceFileDetails({
-                scope, filePath, diffMode, fileEntryKind, fileHasIncludedDelta, isBinaryContent,
+                scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent,
                 maxImagePreviewBytes, previewSlice, readAsText, includeDiff: wantsDiff, includeFile, snapshotSignature,
                 signal: abort.signal,
                 forceRefresh: options?.allowFileReuse !== true,
@@ -104,7 +106,7 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             setFileWriteSupported(next.fileWriteSupported);
             setStaleSince(next.staleSince);
             setTooLarge(result.tooLarge ?? null);
-            setError(result.error);
+            setFailure(result.error === null ? null : { message: result.error, code: result.errorCode });
             setIsDiffLoading(false);
             hydrated.current = true;
             setIsLoading(false);
@@ -113,14 +115,14 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
             reusableFile.current = null;
             setIsDiffLoading(false);
             const message = err instanceof Error ? err.message : t('files.fileReadFailed');
-            setError(message);
+            setFailure({ message });
             const next = reconcileWorkspaceFileDetails(publication.current, { status: 'ready', error: message,
                 fileContent: null, diffContent: null, fileWriteSupported: publication.current.fileWriteSupported }, Date.now());
             publication.current = next;
             setStaleSince(next.staleSince);
             setIsLoading(false);
         }
-    }, [scope, filePath, diffMode, fileEntryKind, fileHasIncludedDelta, isBinaryContent, maxImagePreviewBytes, previewSlice, readAsText, includeDiff, wantsDiff, includeFile, snapshotSignature, isActive, fileKey]);
+    }, [scope, filePath, diffMode, fileEntryKind, filePreviousPath, fileHasIncludedDelta, isBinaryContent, maxImagePreviewBytes, previewSlice, readAsText, includeDiff, wantsDiff, includeFile, snapshotSignature, isActive, fileKey]);
     const readFileForSave = React.useCallback(async () => {
         if (activeResource.current !== resourceKey) return null;
         // Restored drafts have a byte hash, not serialization metadata. Reuse this
@@ -159,10 +161,12 @@ export function useWorkspaceFileDetailsLoading(input: Input) {
         const next = publishSavedWorkspaceFileDetails(publication.current, value);
         publication.current = next;
         hydrated.current = true;
-        setFileContent(next.fileContent); setFileWriteSupported(true); setStaleSince(null); setError(null);
+        setFileContent(next.fileContent); setFileWriteSupported(true); setStaleSince(null); setFailure(null);
         setLastOwnWriteHash(next.lastOwnWriteHash);
         setTooLarge(null);
         setIsLoading(false); setIsDiffLoading(false);
     }, [resourceKey]);
-    return { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile };
+    return { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error: failure?.message ?? null,
+        errorCode: failure?.code ?? null, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge,
+        refreshAll, readFileForSave, publishSavedFile };
 }

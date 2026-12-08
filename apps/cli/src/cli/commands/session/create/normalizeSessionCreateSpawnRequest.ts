@@ -1,5 +1,9 @@
+import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
+import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
+import { assertProfileCompatibleWithBackendTarget, resolveAccountProfileForSessionStart } from '@/settings/profiles/resolveProfileForAgent';
 import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import { BackendTargetKeyV2InputSchema, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -10,14 +14,15 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol';
 import { SessionCapabilitySelectionAuthoringV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 
 import { configuration } from '@/configuration';
-import { resolveMachineIdForServerFromSettings } from '@/daemon/resolveMachineIdForServerFromSettings';
-import { readSettings, readStoredCredentials, type Settings } from '@/persistence';
-import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readStoredCredentials } from '@/persistence';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliMcpServerStore } from '@/settings/mcp/mcpServerStore';
 import { readSkillLibraryItems } from '@/prompts/skills/library/readSkillLibraryItems';
 import { readAccountPluginSkills } from '@/prompts/skills/library/readAccountPluginSkills';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import type { UnavailableAgentPlugin } from '@/plugins/projection/registry/types';
 
 import type { SessionCreateSpawnRequest } from './parseSessionCreateSpawnOptions';
 
@@ -26,16 +31,22 @@ type SpawnAgentDefinition = Readonly<{
   identity?: SessionSpawnNewInputV2['agentTarget']['identity'];
 }>;
 
-type SessionCreateMachineSettings = Pick<
-  Settings,
-  'machineId' | 'machineIdByServerId' | 'machineIdByServerIdByAccountId' | 'lastTokenSubByServerId'
->;
+type SpawnAgentCatalog = Readonly<{
+  definitions: Iterable<SpawnAgentDefinition>;
+  unavailableAgentPluginsByBackendId?: Readonly<Record<string, Pick<UnavailableAgentPlugin, 'pluginId' | 'code' | 'unavailableCode' | 'unavailableCause' | 'unavailableRequestId'>>>;
+}>;
+
+type SpawnAgentDefinitions = Iterable<SpawnAgentDefinition> | SpawnAgentCatalog;
+
+function isSpawnAgentCatalog(value: SpawnAgentDefinitions): value is SpawnAgentCatalog {
+  return typeof value === 'object' && value !== null && 'definitions' in value;
+}
 
 export type SessionCreateSpawnRequestNormalizerDeps = Readonly<{
   activeServerId: string;
   defaultAgentId: string;
-  readSettings: () => Promise<SessionCreateMachineSettings>;
-  readAgentDefinitions: () => Iterable<SpawnAgentDefinition>;
+  readMachineIdForHome: (serverId: string) => Promise<string | null>;
+  readAgentDefinitions: () => SpawnAgentDefinitions | Promise<SpawnAgentDefinitions>;
   now: () => number;
   readCapabilityCatalogs?: (kinds: Readonly<{ mcp: boolean; skills: boolean }>) => Promise<Readonly<{
     mcp: readonly Readonly<{ id: string; name: string }>[];
@@ -44,8 +55,8 @@ export type SessionCreateSpawnRequestNormalizerDeps = Readonly<{
 }>;
 
 export type NormalizedSessionCreateSpawnRequest = Readonly<{
-  input: SessionSpawnNewInputV2;
-  agentId: string;
+  input: SessionSpawnNewActionAuthoringInputV2;
+  agentId?: string;
 }>;
 
 function nonEmptyString(value: unknown): string | null {
@@ -53,16 +64,30 @@ function nonEmptyString(value: unknown): string | null {
   return normalized.length > 0 ? normalized : null;
 }
 
-function invalidSessionCreateArgument(message: string): never {
-  throw new Error(`Invalid session create argument: ${message}`);
+type SessionCreateArgumentDetails =
+  | Readonly<{ field: 'serverId'; allowedValues: readonly string[] }>
+  | Readonly<{ reason: 'agent_target_parse_failed' | 'agent_identity_unavailable' | 'agent_execution_target_unavailable' }>;
+
+function invalidSessionCreateArgument(
+  message: string,
+  details?: SessionCreateArgumentDetails,
+): never {
+  throw Object.assign(new Error(`Invalid session create argument: ${message}`), details ? { details } : {});
 }
 
 function defaultNormalizerDeps(): SessionCreateSpawnRequestNormalizerDeps {
   return {
     activeServerId: configuration.activeServerId,
     defaultAgentId: DEFAULT_AGENT_ID,
-    readSettings,
-    readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values(),
+    readMachineIdForHome: async serverId => resolveRegisteredMachineId(await readMachineRegistration(serverId)),
+    readAgentDefinitions: async () => {
+      const { ensureMergedAgentCommandRegistryLoaded } = await import('@/cli/commandRegistry');
+      const registry = await ensureMergedAgentCommandRegistryLoaded();
+      return {
+        definitions: registry.agentDefinitionsById.values(),
+        unavailableAgentPluginsByBackendId: registry.unavailableAgentPluginsByBackendId,
+      };
+    },
     now: () => Date.now(),
     readCapabilityCatalogs: async (kinds) => {
       const credentials = await readStoredCredentials();
@@ -150,21 +175,21 @@ function resolveConfiguration(
   };
 }
 
-function resolveAgentTarget(
+async function resolveAgentTarget(
   request: SessionCreateSpawnRequest,
   deps: SessionCreateSpawnRequestNormalizerDeps,
-): Readonly<{
-  agentId: string;
+): Promise<Readonly<{
+  agentId?: string;
   agentTarget: SessionSpawnNewInputV2['agentTarget'];
   backendTargetKey: string;
-}> {
+}>> {
   const requestedTarget = request.backendTargetKey
     ? (() => {
         try {
           const parsed = parseBackendTargetKeyV2(BackendTargetKeyV2InputSchema.parse(request.backendTargetKey));
           return parseBackendTargetKeyV2(buildBackendTargetKeyV2(parsed));
         } catch {
-          return invalidSessionCreateArgument('--backend does not identify an executable Agent.');
+          return invalidSessionCreateArgument('--backend does not identify an executable Agent.', { reason: 'agent_target_parse_failed' });
         }
       })()
     : null;
@@ -173,16 +198,41 @@ function resolveAgentTarget(
   if (!requestedTarget && !selectedAgentId) {
     invalidSessionCreateArgument('the default Agent is unavailable.');
   }
-  const agent = [...deps.readAgentDefinitions()].find((candidate) => requestedTarget?.kind === 'agent'
-    ? candidate.identity?.pluginId === requestedTarget.identity.pluginId && candidate.identity.localId === requestedTarget.identity.localId
-    : candidate.id === selectedAgentId);
+  const requestedTargetKey = buildBackendTargetKeyV2(requestedTarget);
+  if (requestedTarget?.kind === 'agent' && request.backendTargetKey === requestedTargetKey) {
+    // An exact identity needs no local alias lookup. The selected Machine
+    // supplies its declaration when the authored request is prepared.
+    return { agentTarget: requestedTarget, backendTargetKey: requestedTargetKey };
+  }
+  const catalog = await deps.readAgentDefinitions();
+  const isCatalog = isSpawnAgentCatalog(catalog);
+  const definitions = [...(isCatalog ? catalog.definitions : catalog)];
+  const resolvedAgentId = requestedTarget?.kind === 'agent'
+    ? readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(definitions), requestedTarget.identity)
+    : selectedAgentId;
+  const agent = definitions.find((candidate) => candidate.id === resolvedAgentId);
   if (!agent?.identity) {
-    invalidSessionCreateArgument('--backend does not identify an executable Agent.');
+    const unavailable = isCatalog
+      ? [
+          resolvedAgentId,
+          requestedTarget?.kind === 'backend' ? requestedTarget.backendId : null,
+          requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : null,
+        ].map((agentId) => agentId ? catalog.unavailableAgentPluginsByBackendId?.[agentId] : undefined)
+        .find((entry) => entry !== undefined
+          && (requestedTarget?.kind !== 'agent' || entry.pluginId === requestedTarget.identity.pluginId))
+      : undefined;
+    if (unavailable) {
+      throw createPluginEnablementUnavailableError(unavailable,
+        unavailable.code === 'plugin_disabled'
+          ? 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'
+          : 'Account plugin execution is unavailable.');
+    }
+    invalidSessionCreateArgument('--backend does not identify an executable Agent.', { reason: 'agent_identity_unavailable' });
   }
   const agentTarget = requestedTarget?.kind === 'agent'
     ? { ...requestedTarget, identity: agent.identity }
     : listAgentExecutionTargetsV1(agent.identity)[0];
-  if (!agentTarget) invalidSessionCreateArgument('--backend does not identify an executable Agent.');
+  if (!agentTarget) invalidSessionCreateArgument('--backend does not identify an executable Agent.', { reason: 'agent_execution_target_unavailable' });
   return {
     agentId: agent.id,
     agentTarget,
@@ -198,24 +248,25 @@ async function resolveExecutionTarget(
   if (!activeServerId) {
     invalidSessionCreateArgument('the active server is unavailable.');
   }
+  const homeServerId = await resolveServerProfileHomeIdentityId(activeServerId) ?? activeServerId;
   const requestedServerId = nonEmptyString(request.serverId);
-  if (requestedServerId && requestedServerId !== activeServerId) {
-    invalidSessionCreateArgument('--server-id must match the active server.');
+  if (requestedServerId && requestedServerId !== activeServerId && requestedServerId !== homeServerId) {
+    invalidSessionCreateArgument('--server-id must match the active server.', {
+      field: 'serverId', allowedValues: [...new Set([activeServerId, homeServerId])],
+    });
   }
-  const settings = await deps.readSettings();
-  const accountId = nonEmptyString(settings.lastTokenSubByServerId?.[activeServerId]);
-  const configuredMachineId = resolveMachineIdForServerFromSettings(settings, activeServerId, accountId)
-    ?? nonEmptyString(settings.machineId);
-  const machineId = nonEmptyString(request.machineId) ?? configuredMachineId;
+  const machineId = nonEmptyString(request.machineId) ?? await deps.readMachineIdForHome(activeServerId);
   if (!machineId) {
     throw new Error('Missing machine id. Start the local daemon or pass --machine-id.');
   }
-  return { serverId: activeServerId, machineId };
+  // The saved profile scopes local settings; the portable Home scopes the
+  // recipe that another daemon receives, retains and replays.
+  return { serverId: homeServerId, machineId };
 }
 
 /**
  * The sole CLI argv-to-Action adapter for ordinary Session creation. It keeps
- * legacy spellings at the CLI boundary and emits the strict canonical V2
+ * legacy spellings at the CLI boundary and emits the strict authored V2
  * payload consumed by `session.spawn_new`. The public API transport projects
  * its host-owned execution target at the Action-surface owner.
  */
@@ -229,11 +280,23 @@ export async function normalizeSessionCreateSpawnRequest(
   if (!directory) {
     invalidSessionCreateArgument('--path is required.');
   }
+  const profileId = nonEmptyString(request.profileId);
+  const selectedProfile = profileId ? await (async () => {
+    const credentials = await readStoredCredentials();
+    if (!credentials) throw new Error('Authentication required to select a launch Profile.');
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    const accountSettingsContext = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'auto' });
+    return (await resolveAccountProfileForSessionStart({ query: profileId, credentials, accountSettingsContext })).profile;
+  })() : null;
+  const preferredTarget = !request.backendTargetKey && selectedProfile ? getProfileDefaultBackendTarget(selectedProfile) : null;
+  const effectiveRequest = preferredTarget
+    ? { ...request, backendTargetKey: buildBackendTargetKeyV2(preferredTarget) } : request;
   const updatedAtMs = deps.now();
   const [executionTarget, resolvedAgent] = await Promise.all([
     resolveExecutionTarget(request, deps),
-    Promise.resolve(resolveAgentTarget(request, deps)),
+    resolveAgentTarget(effectiveRequest, deps),
   ]);
+  if (selectedProfile) assertProfileCompatibleWithBackendTarget(selectedProfile, resolvedAgent.agentTarget);
   const modelId = nonEmptyString(request.modelId);
   const providerConnectionId = nonEmptyString(request.providerConnectionId);
   if (providerConnectionId && !modelId) {
@@ -250,7 +313,6 @@ export async function normalizeSessionCreateSpawnRequest(
     invalidSessionCreateArgument(`permission mode "${permissionModeRaw}" is invalid.`);
   }
   const agentModeId = nonEmptyString(request.agentModeId);
-  const profileId = nonEmptyString(request.profileId);
   const capabilitySelection = await resolveCapabilityNames(request, deps);
   // The `default` reset sentinel is native-only: a Provider connection may serve
   // a model literally named `default`, so the canonical resolver — not this
@@ -286,15 +348,16 @@ export async function normalizeSessionCreateSpawnRequest(
     ...(agentModeId ? { agentModeId } : {}),
     ...(configuration ? { configuration } : {}),
     ...(request.connectedServices ? { connectedServices: request.connectedServices } : {}),
+    ...(request.connectedServicesAuthIntent ? { connectedServicesAuthIntent: request.connectedServicesAuthIntent } : {}),
     ...(capabilitySelection ? { capabilitySelection } : {}),
     ...(request.transcriptStorage ? { transcriptStorage: request.transcriptStorage } : {}),
     ...(request.terminal ? { terminal: request.terminal } : {}),
-    ...(profileId ? { profileId } : {}),
+    ...(profileId ? { profileId: selectedProfile?.id ?? profileId } : {}),
     ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
   };
-  const parsed = SessionSpawnNewInputV2Schema.safeParse(candidate);
+  const parsed = SessionSpawnNewActionInputV2Schema.safeParse(candidate);
   if (!parsed.success) {
     invalidSessionCreateArgument('the requested Session creation fields are invalid.');
   }
-  return { input: parsed.data, agentId: resolvedAgent.agentId };
+  return { input: parsed.data, ...(resolvedAgent.agentId ? { agentId: resolvedAgent.agentId } : {}) };
 }

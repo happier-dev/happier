@@ -3,20 +3,57 @@ import { createPluginWidgetAreaHostPortV1 } from './widgetAreaHost.js';
 import { createWorkBoardArtifactBoundary } from '../../boards/workBoardArtifactV1.testkit.js';
 import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, createWidgetAreaLayoutArtifactPortV1, WidgetAreaPresetResultV1Schema } from '../../widgets/widgetSurfaceArtifactV1.js';
 import { createWidgetActionInputResolverV1 } from '../../widgets/widgetActionInputResolverV1.js';
+import { ActionExecuteResultSchema } from '../../actions/actionExecutionResult.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
-import { buildWidgetAreaActionInputV1, PluginUiWidgetAreaOperationV1Schema } from './widgetArea.js';
+import { buildWidgetAreaActionInputV1, PluginUiWidgetAreaOperationV1Schema, PluginUiWidgetAreaResultV1Schema } from './widgetArea.js';
 import { flattenWidgetLayoutWidgetsV1 } from '../../widgets/widgetLayoutItemV1.js';
 import type { WidgetSurfaceRefV1 } from '../../widgets/widgetInstanceV1.js';
 
 const scope = { serverId: 'home', accountId: 'viewer' };
 const instance = { v: 1 as const, id: 'follow', definition: { kind: 'builtin' as const, id: 'counter' }, bindings: { count: { kind: 'context' as const, slot: 'count' } } };
 const declarations = [{ name: 'pinned', contextSchema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'], additionalProperties: false } }];
+
+describe('Widget Area Action results', () => {
+    const result = {
+        ref: { surface: { ...scope, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } }, instanceId: 'displayed' },
+        instance: { ...instance, id: 'displayed' },
+    };
+    const success = { ok: true, result };
+    const failure = { ok: false, errorCode: 'widget_not_found', error: 'widget_not_found' };
+    const metadata = {
+        automationNotices: [{ code: 'action_automations_not_checked', reason: 'fixture_unavailable' }],
+        operationCredentialUses: [{
+            v: 1, kind: 'connected_account', label: null, owner: null,
+            service: { pluginId: 'acme.github', localId: 'github' },
+            why: { kind: 'purpose_binding', purpose: { consumer: { pluginId: 'acme.alpha', localId: 'run' }, purpose: 'write' }, target: 'account' },
+            currentness: { kind: 'current_at_materialization' },
+        }],
+    };
+
+    it.each([
+        { name: 'success', envelope: success },
+        { name: 'failure', envelope: failure },
+    ])('preserves canonical Action metadata on $name', ({ envelope }) => {
+        const settlement = ActionExecuteResultSchema.parse({ ...envelope, ...metadata });
+        expect(PluginUiWidgetAreaResultV1Schema.parse(settlement)).toEqual(settlement);
+    });
+
+    it('accepts earlier settlements and rejects unknown envelope fields and non-Widget payloads', () => {
+        expect(PluginUiWidgetAreaResultV1Schema.parse(success)).toEqual(success);
+        expect(PluginUiWidgetAreaResultV1Schema.parse(failure)).toEqual(failure);
+        expect(PluginUiWidgetAreaResultV1Schema.safeParse({ ...success, extra: true }).success).toBe(false);
+        expect(PluginUiWidgetAreaResultV1Schema.safeParse({ ...failure, extra: true }).success).toBe(false);
+        expect(PluginUiWidgetAreaResultV1Schema.safeParse({ ...success, result: { ...result, extra: true } }).success).toBe(false);
+        expect(PluginUiWidgetAreaResultV1Schema.safeParse({ ...success, result: { unrelated: true } }).success).toBe(false);
+    });
+});
+
 describe('mounted area operations through the canonical Action/Artifact/binder owners', () => {
     it('places layout selection on the answering client as a presentation effect', () => {
         const spec = getActionSpec('widgets.area.layout.select');
         const surface = { ...scope, owner: { kind: 'pluginArea', pluginId: 'example', pageId: 'overview', area: 'pinned' } };
-        expect(spec.executionPlacementForInput?.({ surface }) ?? spec.executionPlacement).toBe('client');
+        expect(spec.executionPlacementForInput?.({ surface }, undefined, 'ui') ?? spec.executionPlacement).toBe('client');
         expect(spec.sideEffectClass).toBe('write');
         expect(spec.safety).toBe('safe');
     });
@@ -55,6 +92,17 @@ describe('mounted area operations through the canonical Action/Artifact/binder o
         ]) expect(await port.execute({ area: 'pinned', context: { count: 1 }, operation })).toMatchObject({ ok: false, errorCode: 'invalid_widget_area_request' });
         expect(observed).toHaveLength(8);
     });
+    function createCountWidgetInputs() {
+        // The descriptor is an external boundary; size and input admission remain real.
+        return createWidgetActionInputResolverV1({
+            readDescriptor: async () => ({ sizeDeclaration: { sizes: ['small'], defaultSize: 'small' },
+                inputs: { fields: [{ path: 'count', title: 'Count', widget: 'integer', required: true }] },
+                inputSchema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'], additionalProperties: false } }),
+            readContext: async request => request.context.widgetAreaContext?.values ?? {}, readViewerValues: async () => ({ values: {} }),
+            validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
+        });
+    }
+
     it('creates and edits a group through host-captured scope without admitting forged identities', async () => {
         const b = createWorkBoardArtifactBoundary();
         const transport = { ...b.transport, read: async (id: string) => {
@@ -64,7 +112,7 @@ describe('mounted area operations through the canonical Action/Artifact/binder o
         const store = createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true });
         await store.apply({ kind: 'add', instance, size: 'small' });
         const area = createWidgetAreaActionPortV1(ref => createWidgetSurfaceArtifactPortV1(transport, { surface: ref, isCurrent: () => true }));
-        const executor = createActionExecutor({ widgetAccountScope: () => scope, widgetSurfaceActions: { pluginArea: area } });
+        const executor = createActionExecutor({ widgetAccountScope: () => scope, widgetSurfaceActions: { pluginArea: area }, widgetInputs: createCountWidgetInputs() });
         const port = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'example', pageId: 'overview', declarations, isCurrent: () => true,
             execute: (id, input, context) => executor.execute(id, input, { ...context, surface: 'ui', bypassApprovals: true }) });
         for (const operation of [
@@ -73,11 +121,50 @@ describe('mounted area operations through the canonical Action/Artifact/binder o
             { actionId: 'widgets.item.size.set', instanceId: 'g', width: 'half' },
             { actionId: 'widgets.group.set', instanceId: 'g', dividers: 'none' },
             { actionId: 'widgets.group.inputs.set', instanceId: 'g', bindings: { count: { kind: 'value', value: 7 } } },
-        ]) expect(await port.execute({ area: 'pinned', context: { count: 1 }, operation })).toMatchObject({ ok: true });
+        ]) {
+            const result = await port.execute({ area: 'pinned', context: { count: 1 }, operation });
+            expect(result, `${operation.actionId}: ${JSON.stringify(result)}`).toMatchObject({ ok: true });
+        }
         expect((await store.read()).items).toMatchObject([{ kind: 'group', id: 'g', title: 'Together', width: 'half', dividers: 'none', context: { count: { value: 7 } } }]);
         expect(PluginUiWidgetAreaOperationV1Schema.safeParse({ actionId: 'widgets.group.create', groupId: 'forged', instanceIds: ['follow'], surface }).success).toBe(false);
         expect(await port.execute({ area: 'pinned', context: { count: 1 }, operation: { actionId: 'widgets.group.ungroup', instanceId: 'g' } })).toMatchObject({ ok: true });
         expect((await store.read()).items).toMatchObject([{ kind: 'widget', instance: { id: 'follow' } }]);
+    });
+    it('writes guest-network choices through the declared area and retains the committed acknowledgement on retirement', async () => {
+        const boundary = createWorkBoardArtifactBoundary();
+        let current = true;
+        let retireAfterWrite = false;
+        const owned = boundary.forAccount(scope.accountId);
+        const transport = { ...owned, update: async (input: Parameters<typeof owned.update>[0]) => {
+            const result = await owned.update(input);
+            if (retireAfterWrite) current = false;
+            return result;
+        } };
+        const surface = { ...scope, owner: { kind: 'pluginArea' as const, pluginId: 'example', pageId: 'overview', area: 'pinned' } };
+        const store = createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true });
+        await store.apply({ kind: 'add', instance, size: 'small' });
+        const executor = createActionExecutor({ widgetAccountScope: () => scope,
+            widgetSurfaceActions: { pluginArea: createWidgetAreaActionPortV1(ref => createWidgetSurfaceArtifactPortV1(transport, { surface: ref, isCurrent: () => current })) } });
+        const port = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'example', pageId: 'overview', declarations, isCurrent: () => current,
+            execute: (id, input, context) => executor.execute(id, input, { ...context, surface: 'ui', bypassApprovals: true }) });
+        const request = { area: 'pinned', context: { count: 1 }, operation: {
+            actionId: 'widgets.item.network.set', instanceId: instance.id, network: { networkOrigins: ['https://cdn.example.com'] },
+        } };
+        expect(await port.execute(request)).toMatchObject({ ok: true, result: { instance: {
+            ...instance, networkOverride: request.operation.network,
+        } } });
+        expect(flattenWidgetLayoutWidgetsV1((await store.read()).items)[0]?.instance).toEqual({ ...instance, networkOverride: request.operation.network });
+        for (const operation of [
+            { ...request.operation, ref: { surface, instanceId: instance.id } },
+            { ...request.operation, surface: { ...surface, accountId: 'someone-else' } },
+            { ...request.operation, network: { network: 'open', actions: ['session.send'] } },
+        ]) expect(await port.execute({ ...request, operation })).toMatchObject({ ok: false, errorCode: 'invalid_widget_area_request' });
+        expect(flattenWidgetLayoutWidgetsV1((await store.read()).items)[0]?.instance).toEqual({ ...instance, networkOverride: request.operation.network });
+        retireAfterWrite = true;
+        expect(await port.execute({ ...request, operation: { ...request.operation, network: { network: 'none' } } }))
+            .toMatchObject({ ok: true, result: { instance: { ...instance, networkOverride: { network: 'none' } } } });
+        expect(flattenWidgetLayoutWidgetsV1((await store.read()).items)[0]?.instance).toEqual({ ...instance, networkOverride: { network: 'none' } });
+        expect(await port.execute(request)).toMatchObject({ ok: false, errorCode: 'widget_area_scope_retired' });
     });
     it('undo restores its captured named layout even when another layout is currently requested', async () => {
         const b = createWorkBoardArtifactBoundary();
@@ -126,15 +213,7 @@ describe('mounted area operations through the canonical Action/Artifact/binder o
         const store = createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true });
         await store.apply({ kind: 'add', instance, size: 'small' });
         const area = createWidgetAreaActionPortV1(ref => createWidgetSurfaceArtifactPortV1(transport, { surface: ref, isCurrent: () => true }));
-        // The descriptor is an external boundary; size and input admission remain real.
-        const widgetInputs = createWidgetActionInputResolverV1({
-            readDescriptor: async () => ({ sizeDeclaration: { sizes: ['small'], defaultSize: 'small' },
-                inputs: { fields: [{ path: 'count', title: 'Count', widget: 'integer', required: true }] },
-                inputSchema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'], additionalProperties: false } }),
-            readContext: async request => request.context.widgetAreaContext?.values ?? {}, readViewerValues: async () => ({ values: {} }),
-            validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
-        });
-        const executor = createActionExecutor({ widgetAccountScope: () => scope, widgetSurfaceActions: { pluginArea: area }, widgetInputs });
+        const executor = createActionExecutor({ widgetAccountScope: () => scope, widgetSurfaceActions: { pluginArea: area }, widgetInputs: createCountWidgetInputs() });
         const port = createPluginWidgetAreaHostPortV1({ scope, pluginId: 'example', pageId: 'overview', declarations, isCurrent: () => true,
             execute: (id, input, context) => executor.execute(id, input, { ...context, surface: 'ui', bypassApprovals: true }) });
         expect(await port.execute({ area: 'pinned', context: { count: 1 }, operation: { actionId: 'widgets.group.create', groupId: 'g', instanceIds: ['follow'] } })).toMatchObject({ ok: true });

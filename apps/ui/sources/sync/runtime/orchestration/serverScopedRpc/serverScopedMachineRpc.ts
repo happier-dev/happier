@@ -1,3 +1,5 @@
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
+import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
     callSocketRpc,
     isSocketIoAckTimeoutError,
@@ -15,7 +17,9 @@ import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForId
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { resolveServerScopedContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedContext';
-import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
+import { requireMachineTransportRow, resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
+import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { assertMachineNotReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createServerRequestForExplicitServerScope } from './createServerRequestWithServerScope';
@@ -32,7 +36,7 @@ import {
 } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { resolveProductionMachineRpcRelayFallbackForServer } from '@/sync/domains/machines/peer/mediation/rpc/productionRelayFallback';
 import { recordMachineRpcPeerMediationReceipt } from '@/sync/domains/machines/peer/mediation/rpc/receiptLog';
-import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
+import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS, resolveMachineRpcTimeoutMs } from './serverScopedRpcTypes';
 import type { ScopedSocketClient, ServerScopedMachineRpcParams } from './serverScopedRpcTypes';
 import { isGuardedMachineRpcMethod, resolveTransferPolicyAllowsMachineRpcDirect } from './guardedMachineRpcPolicy';
 import {
@@ -46,10 +50,12 @@ import {
     isMachineRequestReachabilityFailure,
     recordMachineRequestFailed,
     recordMachineRequestSucceeded,
+    captureMachinePresenceObservation,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
+import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { runAdmittedMachineRpcRead } from './machineRpcReadAdmission';
@@ -77,6 +83,40 @@ function resolveScopedMachineRpcEncryptRawAttributionEvent(method: string): Mach
 }
 
 type MachineRpcTimeoutScope = 'active' | 'scoped';
+
+type ScopedMachineTransportSelection = Readonly<{
+    mode: 'plain' | 'e2ee';
+    installationId?: string | null;
+    installationPublicKey?: string | null;
+}>;
+
+/** Private Account key material never travels plain: seal it to the selected installation or refuse. */
+async function prepareScopedMachineRequestPayload<A>(
+    params: Pick<ServerScopedMachineRpcParams<A>, 'method' | 'payload' | 'requireEncryptedPayload'>,
+    target: Readonly<{ machineId: string; targetServerId: string }>,
+    transport: ScopedMachineTransportSelection,
+): Promise<unknown> {
+    if (!params.requireEncryptedPayload || transport.mode !== 'plain') return params.payload;
+    const { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootstrapRpcRequestV1 } =
+        await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const request = SessionRequesterBootstrapRpcRequestV1Schema.safeParse(params.payload);
+    const installationId = transport.installationId;
+    const publicKey = readMachineInstallationPublicKey(transport.installationPublicKey);
+    if (params.method !== RPC_METHODS.SESSION_SPAWN_NEW || !request.success || !installationId || !publicKey
+        || request.data.input.executionTarget.machineId !== target.machineId
+        || request.data.input.executionTarget.serverId !== target.targetServerId) {
+        throw createRpcCallError({ error: 'Private Machine payload requires an encrypted transport', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+    }
+    if ('kind' in request.data.requesterBootstrap) {
+        if (request.data.requesterBootstrap.installationId !== installationId) {
+            throw createRpcCallError({ error: 'Private Machine payload has a stale installation', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+        }
+        return request.data;
+    }
+    return sealSessionRequesterBootstrapRpcRequestV1({ request: {
+        ...request.data, requesterBootstrap: request.data.requesterBootstrap,
+    }, installationId, installationPublicKey: publicKey, randomBytes: getRandomBytes });
+}
 
 function createMachineRpcTimeoutError(params: Readonly<{
     scope: MachineRpcTimeoutScope;
@@ -154,10 +194,6 @@ async function withMachineRpcAbort<T>(
             },
         );
     });
-}
-
-function resolveMachineRpcTimeoutMs(timeoutMs: number | undefined): number {
-    return typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS;
 }
 
 async function withMachineRpcTimeout<T>(
@@ -262,6 +298,7 @@ async function machineRpcWithServerTransport<R, A>(
     timeoutBudget: ReturnType<typeof createMachineRpcTimeoutBudget>,
     onNoEffect: () => void,
     observeScope: (scope: MachineReachabilityScope | null) => void,
+    observedMachine?: MachinePublishedRowV1,
 ): Promise<R> {
     const configuredTimeoutMs = resolveMachineRpcTimeoutMs(params.timeoutMs);
     const guarded = isGuardedMachineRpcMethod(params.method);
@@ -270,7 +307,7 @@ async function machineRpcWithServerTransport<R, A>(
             await resolveTransferPolicyAllowsMachineRpcDirect({ serverId: params.serverId ?? undefined, timeoutMs, signal: params.signal }))
         : true;
     const policyPreferScoped = guarded && !allowDirect;
-    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || policyPreferScoped;
+    const initialPreferScoped = params.preferScoped === true || params.requireEncryptedPayload === true || !!params.onContinuation || policyPreferScoped;
     const requestedServerId = normalizeId(params.serverId);
     const requestedAccountId = normalizeId(params.accountId);
     const activeServerId = normalizeId(getActiveServerSnapshot().serverId);
@@ -289,7 +326,13 @@ async function machineRpcWithServerTransport<R, A>(
             params.operationTimeoutMs === null
                 ? await operation(null)
                 : await timeoutBudget.runWithinTimeout(scope, operation);
-        const preferScoped = options?.forceScoped === true || initialPreferScoped || Boolean(requestedAccountId);
+        // An explicit Account pins its own connection only when the applied active socket
+        // serves a different Account or Home; naming the active Account rides that socket.
+        const activeRequestScope = requestedAccountId ? apiSocket.getMachineRequestScope() : null;
+        const accountPinsScoped = Boolean(requestedAccountId) && !(activeRequestScope
+            && activeRequestScope.accountId === requestedAccountId
+            && areServerProfileIdentifiersEquivalent(activeRequestScope.serverId, requestedServerId || activeServerId));
+        const preferScoped = options?.forceScoped === true || initialPreferScoped || accountPinsScoped;
         const requestedScopedContext = preferScoped
             || Boolean(requestedServerId && !areServerProfileIdentifiersEquivalent(requestedServerId, activeServerId));
         const context = await timeoutBudget.runWithinTimeout(
@@ -298,7 +341,7 @@ async function machineRpcWithServerTransport<R, A>(
                 await resolveServerScopedContext({
                     machineId: params.machineId,
                     serverId: params.serverId,
-                    ...(requestedAccountId ? { accountId: requestedAccountId } : {}),
+                    ...(requestedAccountId && preferScoped ? { accountId: requestedAccountId } : {}),
                     forceScoped: preferScoped,
                     timeoutMs,
                 }),
@@ -329,6 +372,7 @@ async function machineRpcWithServerTransport<R, A>(
                         params.preparePayload?.(timeoutBudget.resolveRemainingTimeoutMs()) ?? params.payload,
                         {
                             timeoutMs,
+                            ...(params.requestOrigin ? { requestOrigin: params.requestOrigin } : {}),
                             ...(params.requestId ? { requestId: params.requestId } : {}),
                             ...(params.authorization ? { authorization: params.authorization } : {}),
                             onIssued: activeOnIssued,
@@ -336,6 +380,8 @@ async function machineRpcWithServerTransport<R, A>(
                             ...(params.signal ? { signal: params.signal } : {}),
                             ...(params.readAdmission ? { readAdmission: params.readAdmission } : {}),
                             ...(params.decodeResult ? { decodeResult: params.decodeResult } : {}),
+                            ...(params.onContentMode ? { onContentMode: params.onContentMode } : {}),
+                            ...(requestedAccountId ? { accountId: requestedAccountId } : {}),
                         },
                     ),
                 );
@@ -346,6 +392,11 @@ async function machineRpcWithServerTransport<R, A>(
                 // uncertainty. A later preparation's notSent cannot do so.
                 if (noEffect || socketRpcAbortScope.issued && readRpcRequestDisposition(error) === 'notSent') onNoEffect();
                 if (params.waitForResultOnCancel && params.signal?.aborted && socketRpcAbortScope.issued) throw error;
+                // A bound refusal after active issuance concerns this exact
+                // Machine, not a missing local socket/key. Keep the existing
+                // retry on its admitted route instead of opening a second
+                // connection and re-reading the same Machine for each attempt.
+                if (noEffect && socketRpcAbortScope.issued) throw error;
                 if (exactIssuanceAttempted || (params.method === RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE && socketRpcAbortScope.issued)) {
                     throw error;
                 }
@@ -387,9 +438,29 @@ async function machineRpcWithServerTransport<R, A>(
         };
         let machineRowsPreparation: PreparedMachineRows | undefined;
         try {
+            const credentials = context.credentials;
+            // A row obtained with an older bearer cannot open transport for its replacement.
+            const machineForTransport = observedMachine && requireMachineTransportRow(
+                params.exactHomeMachineAdmission && resolveAuthCredentialsScopeKey(params.exactHomeMachineAdmission.credentials)
+                    === resolveAuthCredentialsScopeKey(credentials ?? { token: context.token })
+                    ? observedMachine : null,
+            );
+            // On Sync's own applied Home, Account and credential, its push-maintained
+            // Machine projection is the authority the same Home would serve: no row read.
+            const projected = await timeoutBudget.runWithinTimeout('scoped', async () =>
+                await apiSocket.captureBoundMachineRpcContent({
+                    serverId: context.targetServerId, accountId: context.targetAccountId,
+                    credentials: credentials ?? { token: context.token },
+                }, context.machineId, setupCancellation.signal));
+            if (projected?.kind === 'locked') {
+                // Sync refused this Machine (lock, downgrade pin, non-ready access). Re-reading
+                // the row from the same Home would re-admit exactly what Sync refused.
+                throw createRpcCallError({ error: `Machine encryption not found for ${context.machineId}`,
+                    errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
+            }
             // The exact captured transport is known now; register before the
             // independent runner-trust preparation can yield to ready peers.
-            machineRowsPreparation = context.readTransport
+            machineRowsPreparation = !machineForTransport && !projected && context.readTransport
                 ? prepareMachineRows({ readTransport: context.readTransport, signal: setupCancellation.signal }) : undefined;
             // Authentication/socket readiness does not depend on opening Machine content.
             // Both preparations consume the same caller deadline; no RPC is emitted until
@@ -417,8 +488,14 @@ async function machineRpcWithServerTransport<R, A>(
                     }
                     return client;
                 }));
-            const credentials = context.credentials;
-            const machinePreparation = (async () => {
+            const machinePreparation = projected ? (async () => {
+                const requestPayload = await prepareScopedMachineRequestPayload(params, context, projected);
+                if (socketLifetime.finished) throw createMachineRpcAbortError(params.method);
+                throwIfMachineRpcAborted(params.method, params.signal);
+                return { machineTransport: projected, isMachineCurrent: projected.isCurrent, isDispatchCurrent: projected.isCurrent,
+                    usePlaintextTransport: projected.mode === 'plain', requestPayload, machineEncryption: projected.cipher,
+                    bindingKey: ['projection', ...projected.bindingKey], readScope: projected.readScope };
+            })() : (async () => {
                 const runnerTrust = credentials
                     ? await timeoutBudget.runWithinTimeout('scoped', async () => await resolveRunnerMachineContentKeyTrustV1({
                         credentials,
@@ -438,16 +515,20 @@ async function machineRpcWithServerTransport<R, A>(
                         token: context.token,
                         machineId: context.machineId,
                         accountId: context.targetAccountId,
+                        accountE2eeCustody: readAccountE2eeCustody(credentials ?? { token: context.token }),
                         signal: setupCancellation.signal,
                         readTransport: context.readTransport,
                         preparedMachineRows: machineRowsPreparation,
+                        observedMachine: machineForTransport,
                         readAccountMode: async () => {
                             const request = createServerRequestForExplicitServerScope({
                                 serverUrl: context.targetServerUrl, token: context.token,
+                                serverId: context.targetServerId, credentials,
+                                accountEncryptionObservation: context.accountEncryptionObservation,
                                 runtimeOrigin: context.runtimeOrigin, homeCarrier: context.homeCarrier, timeoutMs,
                             });
                             return (await fetchAccountEncryptionMode(credentials ?? { token: context.token }, {
-                                request: (path, init) => request(path, { ...init, signal: setupCancellation.signal }),
+                                request, signal: setupCancellation.signal, usage: 'identity',
                             })).mode;
                         },
                         ...(runnerTrust ? { expectedRunnerBinding: runnerTrust.expectedRunnerBinding } : {}),
@@ -459,6 +540,9 @@ async function machineRpcWithServerTransport<R, A>(
                             ? {
                                 decryptEncryptionKey: (value: string) =>
                                     context.encryption!.decryptEncryptionKey(value, {
+                                        serverId: context.targetServerId,
+                                        accountId: context.targetAccountId,
+                                        dataKeyPurpose: 'machine',
                                         signal: setupCancellation.signal,
                                         workClass: 'interactive',
                                         shouldContinue: () => !socketLifetime.finished,
@@ -479,29 +563,7 @@ async function machineRpcWithServerTransport<R, A>(
                     });
                 }
                 const usePlaintextTransport = machineTransport.mode === 'plain';
-                let requestPayload: unknown = params.payload;
-                if (params.requireEncryptedPayload && usePlaintextTransport) {
-                    const { SessionRequesterBootstrapRpcRequestV1Schema, sealSessionRequesterBootstrapRpcRequestV1 } =
-                        await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
-                    const request = SessionRequesterBootstrapRpcRequestV1Schema.safeParse(params.payload);
-                    const installationId = machineTransport.installationId;
-                    const publicKey = readMachineInstallationPublicKey(machineTransport.installationPublicKey);
-                    if (params.method !== RPC_METHODS.SESSION_SPAWN_NEW || !request.success || !installationId || !publicKey
-                        || request.data.input.executionTarget.machineId !== context.machineId
-                        || request.data.input.executionTarget.serverId !== context.targetServerId) {
-                        throw createRpcCallError({ error: 'Private Machine payload requires an encrypted transport', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
-                    }
-                    if ('kind' in request.data.requesterBootstrap) {
-                        if (request.data.requesterBootstrap.installationId !== installationId) {
-                            throw createRpcCallError({ error: 'Private Machine payload has a stale installation', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
-                        }
-                        requestPayload = request.data;
-                    } else {
-                        requestPayload = sealSessionRequesterBootstrapRpcRequestV1({ request: {
-                            kind: request.data.kind, input: request.data.input, requesterBootstrap: request.data.requesterBootstrap,
-                        }, installationId, installationPublicKey: publicKey, randomBytes: getRandomBytes });
-                    }
-                }
+                const requestPayload = await prepareScopedMachineRequestPayload(params, context, machineTransport);
                 if (socketLifetime.finished) throw createMachineRpcAbortError(params.method);
                 const isMachineCurrent = () => machineTransport.context?.isCurrent() !== false;
                 if (usePlaintextTransport) context.encryption?.removeMachineEncryption(context.machineId);
@@ -528,16 +590,21 @@ async function machineRpcWithServerTransport<R, A>(
                     }
                 }
                 throwIfMachineRpcAborted(params.method, params.signal);
-                return { machineTransport, isMachineCurrent, usePlaintextTransport, requestPayload, machineEncryption };
+                const isDispatchCurrent = () => isMachineCurrent()
+                    && (usePlaintextTransport || context.encryption?.getMachineEncryption(context.machineId) === machineEncryption);
+                return { machineTransport, isMachineCurrent, isDispatchCurrent, usePlaintextTransport, requestPayload, machineEncryption,
+                    bindingKey: [] as unknown[], readScope: [machineTransport.readScope ?? machineTransport.context ?? context] };
             })();
             // Both preparations are required, but either can definitively fail.
             // Observe that failure now, not after an unrelated sibling reaches
             // the setup deadline and replaces its real transport cause.
-            const [socket, { machineTransport, isMachineCurrent, usePlaintextTransport, requestPayload, machineEncryption }] =
+            const [socket, { machineTransport, isMachineCurrent, isDispatchCurrent, usePlaintextTransport, requestPayload, machineEncryption,
+                bindingKey, readScope }] =
                 await Promise.race([Promise.all([socketRead, machinePreparation]), socketDisconnected]);
             socketLifetime.detachDisconnect?.();
             socketLifetime.detachDisconnect = undefined;
             throwIfMachineRpcAborted(params.method, params.signal);
+            params.onContentMode?.(usePlaintextTransport ? 'plain' : 'e2ee');
             // From this point the RPC cancellation/ACK owner retains custody.
             // A later caller abort must not release its pooled socket early.
             setupCancellation.dispose();
@@ -550,8 +617,8 @@ async function machineRpcWithServerTransport<R, A>(
                         context.carrier ?? null, context.homeCarrier?.endpointId ?? null,
                         resolveAuthCredentialsScopeKey(credentials ?? { token: context.token }),
                         context.readTransport?.key ?? null, machineTransport.mode,
-                        machineTransport.installationId ?? null, machineTransport.installationPublicKey ?? null]),
-                    scope: [machineTransport.readScope ?? machineTransport.context ?? context],
+                        machineTransport.installationId ?? null, machineTransport.installationPublicKey ?? null, ...bindingKey]),
+                    scope: readScope,
                     assertCurrent: () => {
                         if (!isMachineCurrent()) throw createRpcCallError({
                             error: 'Machine encryption context changed before read admission', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE',
@@ -572,6 +639,7 @@ async function machineRpcWithServerTransport<R, A>(
                 async (timeoutMs) => {
                     try {
                         return await callSocketRpc<R>({
+                            origin: uiRequestOrigin(params.requestOrigin, params.requestId),
                             randomBytes: getRandomBytes,
                             socket,
                             target: { kind: 'machine', id: context.machineId },
@@ -581,6 +649,7 @@ async function machineRpcWithServerTransport<R, A>(
                                 ? { mode: 'plain' }
                                 : {
                                     mode: 'e2ee',
+                                    responseContentVersion: 1,
                                     cipher: {
                                         encryptRaw: async (payload) => await timeoutBudget.runWithinTimeout(
                                             'scoped',
@@ -597,13 +666,14 @@ async function machineRpcWithServerTransport<R, A>(
                                 },
                             timeoutMs,
                             authorization: params.authorization,
+                            onContinuation: params.onContinuation,
                             requestId: params.requestId,
                             onIssued: () => {
                                 if (params.operationTimeoutMs !== null && timeoutBudget.resolveRemainingTimeoutMs() <= 0) {
                                     throw createMachineRpcTimeoutError({ scope: 'scoped', method: params.method,
                                         timeoutMs: configuredTimeoutMs, remainingTimeoutMs: 0 });
                                 }
-                                if (!isMachineCurrent() || (!usePlaintextTransport && context.encryption?.getMachineEncryption(context.machineId) !== machineEncryption)) {
+                                if (!isDispatchCurrent()) {
                                     throw createRpcCallError({ error: 'Machine encryption context changed before dispatch', errorCode: 'MACHINE_ENCRYPTION_UNAVAILABLE' });
                                 }
                                 notifyIssued();
@@ -649,7 +719,7 @@ async function machineRpcWithServerTransport<R, A>(
                 if (params.waitForResultOnCancel && socketRpcAbortScope.issued) throw error;
                 throw createMachineRpcAbortError(params.method, error);
             }
-            if (exactIssuanceAttempted) {
+            if (exactIssuanceAttempted || params.onContinuation && socketRpcAbortScope.issued) {
                 throw error;
             }
             if (rpcErrorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && attempt === 0) {
@@ -663,12 +733,34 @@ async function machineRpcWithServerTransport<R, A>(
 }
 
 export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachineRpcParams<A, R>): Promise<R> {
+    const local = dispatchDemoRpc<R>({ target: { kind: 'machine', id: params.machineId }, method: params.method,
+        payload: params.payload, serverId: params.serverId, signal: params.signal, onIssued: params.onIssued }, params.decodeResult);
+    if (local) return local;
     // One caller budget covers route discovery, setup, fallback and retries.
     // Caller-owned operation lifetimes still bound setup but not the RPC reply.
     const timeoutBudget = createMachineRpcTimeoutBudget({
         method: params.method,
         timeoutMs: resolveMachineRpcTimeoutMs(params.timeoutMs),
     });
+    let observedMachine: MachinePublishedRowV1 | undefined;
+    const admission = params.exactHomeMachineAdmission;
+    if (admission) {
+        const preparation = new AbortController();
+        const cancellation = mergeAbortSignals([params.signal, preparation.signal]);
+        try {
+            const row = await withMachineRpcAbort(params.method, cancellation.signal, () =>
+                timeoutBudget.runWithinTimeout('scoped', () => admission.readRow(cancellation.signal)));
+            observedMachine = requireMachineTransportRow(row);
+            assertMachineNotReportedOfflineV1(observedMachine);
+        } catch (error) {
+            // A rejected admission is not evidence that a Machine request failed.
+            if (!cancellation.signal.aborted) admission.onRejected(error);
+            throw markRpcRequestDisposition(error, 'notSent');
+        } finally {
+            preparation.abort();
+            cancellation.dispose();
+        }
+    }
     // Peer mediation, relay policy, and the server fallback must all use the
     // Home that owns this execution. During a Home handoff, `serverRuntime`
     // may already describe the next staged Home while the applied runtime
@@ -680,7 +772,11 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
         scope: activeScope && areServerProfileIdentifiersEquivalent(activeScope.serverId, effectiveServerId)
             && (!params.accountId || params.accountId === activeScope.accountId) ? activeScope : null,
     };
-    const observeScope = (scope: MachineReachabilityScope | null) => { requestEvidence.scope = scope; };
+    let observePresence = captureMachinePresenceObservation(requestEvidence.scope);
+    const observeScope = (scope: MachineReachabilityScope | null) => {
+        requestEvidence.scope = scope;
+        observePresence = captureMachinePresenceObservation(scope);
+    };
     const onNoEffect = () => { requestMayHaveEffects = false; };
     const effectiveParams: ServerScopedMachineRpcParams<A, R> = {
         ...params,
@@ -697,7 +793,8 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
 
     try {
         const result = effectiveParams.onIssued || effectiveParams.requireEncryptedPayload || effectiveParams.waitForResultOnCancel
-            ? await machineRpcWithServerTransport<R, A>(effectiveParams, socketRpcAbortScope, timeoutBudget, onNoEffect, observeScope)
+            || effectiveParams.onContentMode || effectiveParams.onContinuation
+            ? await machineRpcWithServerTransport<R, A>(effectiveParams, socketRpcAbortScope, timeoutBudget, onNoEffect, observeScope, observedMachine)
             : await withMachineRpcAbort(
                 effectiveParams.method,
                 effectiveParams.signal,
@@ -757,12 +854,15 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                         accountId: fallbackInput.accountId,
                         timeoutMs: fallbackInput.timeoutMs,
                         authorization: fallbackInput.authorization,
-                    }, socketRpcAbortScope, timeoutBudget, onNoEffect, observeScope),
+                    }, socketRpcAbortScope, timeoutBudget, onNoEffect, observeScope, observedMachine),
                 }),
                 socketRpcAbortScope,
                 effectiveParams.waitForResultOnCancel,
             );
         if (requestEvidence.scope) {
+            // An authenticated reply is fresh presence for this exact Machine.
+            // Capture before dispatch so a later withdrawal fences old replies.
+            observePresence([effectiveParams.machineId]);
             recordMachineRequestSucceeded({
                 ...requestEvidence.scope,
                 machineId: effectiveParams.machineId,

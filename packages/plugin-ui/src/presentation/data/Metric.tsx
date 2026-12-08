@@ -1,11 +1,15 @@
+import type { ReactNode } from 'react';
 import { View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTextStepStyle } from '../layout/pageText.js';
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
-import { formatHappierDataValue, type HappierDataValue } from './dataModel.js';
+import { formatHappierDataValue, formatHappierDataValueWithPrecision, type HappierDataValue } from './dataModel.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
+import { ChartDatum, useChartInteractionAvailable } from './ChartDatum.js';
+import { HappierSkeletonTitle } from '../feedback/Skeleton.js';
+import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
 
 /** One comparison under a metric ("+18% vs the week before"), coloured only by what it means. */
 export type HappierDataMetricComparison = Readonly<{
@@ -21,6 +25,11 @@ export type HappierDataMetricProps = Readonly<{
   label: string;
   value: HappierDataValue;
   unit?: string;
+  /**
+   * A word the figure is read with, set before it at the unit's size ("at least" before a total that can only be
+   * low): the number stays the figure, the word qualifies it, and the reading says both.
+   */
+  qualifier?: string;
   comparison?: HappierDataMetricComparison;
   /**
    * `stat` size, while a comparison is still being read: its text, invisible and hidden from assistive
@@ -33,17 +42,45 @@ export type HappierDataMetricProps = Readonly<{
    * labelled facts; `default` keeps the original metric node.
    */
   size?: 'hero' | 'stat' | 'default';
+  /** Hide the rendered metric from assistive technology when its reading is supplied separately. */
+  decorative?: boolean;
   /** Draw the label above the number (several facts in one widget). */
   showLabel?: boolean;
   /** One quiet line under the number ("plans + pay-as-you-go"). */
   caption?: string;
+  /**
+   * The number is a state that needs the person (a check over its limit, a target that cannot answer): drawn in that
+   * state's text ink. Absent, the number stays ink; a figure is never coloured for being high or low on its own.
+   */
+  tone?: 'warning' | 'danger';
   /** Visible ink only ("721M"); assistive technology keeps the exact value. */
   valueFormatter?: (value: number) => string;
+  /**
+   * The figure's first read is still in flight: the metric keeps its own shape, each data line (the value, a given
+   * comparison, a given caption, even an empty one) held by the quiet loading bar in that line's box, while a shown
+   * label stays ink. Nothing moves when the figure lands.
+   */
+  pending?: boolean;
+  /** Custom ink for an inline figure. The metric still owns the accessible reading. */
+  children?: ReactNode;
+  /**
+   * What kind of number this is, as a chip under the figure (a money basis: "API-equivalent"). It is its own control,
+   * read and pressed on its own, never inside the figure's exact-value tooltip.
+   */
+  basis?: ReactNode;
   theme: HappierUiTheme;
   testID?: string;
 }>;
 
+const metricInk = {
+  'aria-hidden': true,
+  accessibilityElementsHidden: true,
+  importantForAccessibility: 'no-hide-descendants',
+} as const;
+
 const NO_BREAK_SPACE = '\u00a0';
+/** The room a figure still being read holds: a four-figure count, the width most glance figures land in. */
+const PENDING_FIGURE = '0,000';
 
 function bindNumbersToUnits(text: string): string {
   return text.replace(/(\d) (?=[^\d\s])/gu, `$1${NO_BREAK_SPACE}`);
@@ -56,6 +93,7 @@ function bindNumbersToUnits(text: string): string {
 export function HappierDataMetric(props: HappierDataMetricProps) {
   const text = useHappierDataTextStyles(props.theme);
   const typography = useOptionalHappierUiTypography();
+  const chartInteractionAvailable = useChartInteractionAvailable();
   const exact = formatHappierDataValue(props.value, text.locale);
   const value =
     typeof props.value === 'number' &&
@@ -63,13 +101,19 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
     props.valueFormatter
       ? props.valueFormatter(props.value)
       : exact;
+  const preciseValue = formatHappierDataValueWithPrecision(exact, value);
+  const spokenValue = [props.qualifier, preciseValue, props.unit].filter(Boolean).join(' ');
+  const accessibilityLabel = props.pending ? props.label : [
+    `${props.label}: ${spokenValue}`,
+    props.comparison ? `${props.comparison.value} ${props.comparison.label}` : null,
+    props.caption,
+  ].filter(Boolean).join(', ');
+  // Only abbreviated or rounded ink needs an exact tooltip. A mounted trigger owns its accessible name.
+  const hasExactTooltip = !props.pending && typeof props.value === 'number' && Number.isFinite(props.value) && !value.includes(exact);
+  const hideVisual = props.decorative || (hasExactTooltip && chartInteractionAvailable);
   const size = props.size ?? 'default';
-  const comparisonColor =
-    props.comparison?.meaning === 'good'
-      ? props.theme.colors.success
-      : props.comparison?.meaning === 'bad'
-        ? props.theme.colors.danger
-        : props.theme.colors.secondaryText;
+  const comparisonColor = props.theme.colors.text;
+  const valueColor = props.tone ? props.theme.statusText?.[props.tone] ?? props.theme.colors[props.tone] : props.theme.colors.text;
   const valueStyle =
     size === 'hero'
       ? {
@@ -77,7 +121,7 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
             HAPPIER_DATA_METRICS.heroValue,
             typography,
           ),
-          color: props.theme.colors.text,
+          color: valueColor,
         }
       : size === 'stat'
         ? {
@@ -85,16 +129,19 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
               HAPPIER_DATA_METRICS.statValue,
               typography,
             ),
-            color: props.theme.colors.text,
+            color: valueColor,
           }
-        : text.metric;
-  const inlineUnit = size !== 'default' && props.unit;
+        : props.tone ? { ...text.metric, color: valueColor } : text.metric;
+  // A figure still arriving holds its whole line, unit included, with one bar: the line's box is the value's.
+  const inlineUnit = size !== 'default' && !props.pending && props.unit;
   // A number is bound to the unit that follows it, so a narrow cell wraps between "3 h" and
   // "22 min" and never leaves "min" alone on a line.
   const shown = bindNumbersToUnits(
     props.unit && !inlineUnit ? `${value} ${props.unit}` : value,
   );
-  const comparison = props.comparison ? (
+  const comparison = props.pending ? (props.comparison || props.comparisonRoom ? (
+    <HappierSkeletonTitle theme={props.theme} lineHeight={text.caption.lineHeight ?? props.theme.typography.caption.lineHeight} line="meta" />
+  ) : null) : props.comparison ? (
     size === 'hero' ? (
       <View
         style={{
@@ -114,6 +161,7 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       </View>
     ) : (
       <View
+        {...metricInk}
         style={{
           flexDirection: 'row',
           flexWrap: 'wrap',
@@ -131,27 +179,24 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
       </View>
     )
   ) : null;
-  return (
+  const visual = (
     <View
       testID={props.testID}
-      accessible
-      style={{ gap: size === 'default' ? 0 : 2, minWidth: 0 }}
-      accessibilityLabel={[
-        `${props.label}: ${props.unit ? `${exact} ${props.unit}` : exact}`,
-        props.comparison
-          ? `${props.comparison.value} ${props.comparison.label}`
-          : null,
-        props.caption ?? null,
-      ]
-        .filter(Boolean)
-        .join(', ')}
+      accessible={!hideVisual}
+      role={hideVisual ? undefined : 'group'}
+      {...(hideVisual ? metricInk : {})}
+      // Never wider than its cell: a value with no space to wrap at (a release name) breaks inside itself instead.
+      style={{ gap: size === 'default' ? 0 : 2, minWidth: 0, maxWidth: '100%' }}
+      accessibilityLabel={accessibilityLabel}
+      {...(props.pending ? { 'aria-busy': true } : {})}
     >
       {props.showLabel ? (
-        <HappierText style={text.caption} numberOfLines={1}>
+        <HappierText {...metricInk} style={text.caption} numberOfLines={1}>
           {props.label}
         </HappierText>
       ) : null}
       <View
+        {...metricInk}
         style={{
           flexDirection: 'row',
           alignItems: 'baseline',
@@ -159,14 +204,27 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
           columnGap: HAPPIER_DATA_METRICS.comparisonGapPx,
         }}
       >
-        <HappierText
-          testID={props.testID ? `${props.testID}-value` : undefined}
-          style={valueStyle}
-          tabularNumbers
-          // A figure is never ellipsized ("1 h 54 …"): a long one wraps at its spaces in a narrow cell.
-        >
-          {shown}
-        </HappierText>
+        {props.qualifier && !props.pending ? (
+          <HappierText style={size === 'hero' ? text.strong : text.caption} numberOfLines={1}>{props.qualifier}</HappierText>
+        ) : null}
+        {props.pending ? (
+          // A metric sizes to its figure, so the bar's room is a representative figure in the value's own type, undrawn.
+          <View style={{ position: 'relative' }}>
+            <HappierText style={{ ...valueStyle, opacity: 0 }} tabularNumbers>{PENDING_FIGURE}</HappierText>
+            <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, flexDirection: 'row' }}>
+              <HappierSkeletonTitle theme={props.theme} lineHeight={valueStyle.lineHeight ?? props.theme.typography.body.lineHeight} line="whole" />
+            </View>
+          </View>
+        ) : props.children ?? (
+          <HappierText
+            testID={props.testID ? `${props.testID}-value` : undefined}
+            style={valueStyle}
+            tabularNumbers
+            // A figure is never ellipsized ("1 h 54 …"): a long one wraps at its spaces in a narrow cell.
+          >
+            {shown}
+          </HappierText>
+        )}
         {inlineUnit ? (
           <HappierText
             style={size === 'hero' ? text.strong : text.caption}
@@ -175,13 +233,14 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
             {props.unit}
           </HappierText>
         ) : null}
-        {size === 'hero' ? comparison : null}
+        {size === 'hero' && !props.pending ? comparison : null}
       </View>
-      {size === 'hero' && props.comparison ? (
-        <HappierText style={text.caption}>{props.comparison.label}</HappierText>
+      {size === 'hero' && props.pending ? comparison : null}
+      {size === 'hero' && props.comparison && !props.pending ? (
+        <HappierText {...metricInk} style={text.caption}>{props.comparison.label}</HappierText>
       ) : null}
       {size !== 'hero' ? comparison : null}
-      {size === 'stat' && !props.comparison && props.comparisonRoom ? (
+      {size === 'stat' && !props.comparison && props.comparisonRoom && !props.pending ? (
         <View
           aria-hidden
           importantForAccessibility="no-hide-descendants"
@@ -200,11 +259,31 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
           <HappierText style={text.caption}>{props.comparisonRoom.label}</HappierText>
         </View>
       ) : null}
-      {props.caption ? (
-        <HappierText style={text.caption} numberOfLines={2}>
+      {props.pending && props.caption !== undefined ? (
+        <HappierSkeletonTitle theme={props.theme} line="meta"
+          lineHeight={(size === 'default' ? text.caption.lineHeight : text.body.lineHeight) ?? props.theme.typography.body.lineHeight} />
+      ) : props.caption ? (
+        // Under a glance figure the line is its context ("was 188 ms before the last deploy"): it reads at the
+        // meta size, a step above the default node's micro caption.
+        // A caption that needs its second line splits evenly, never leaving one word ("bill") alone under it (review 77B D5).
+        <HappierText {...metricInk} style={{ ...(size === 'default' ? text.caption : { ...text.body, color: props.theme.colors.mutedText }),
+          ...HAPPIER_BALANCED_TEXT_WRAP }} numberOfLines={2}>
           {props.caption}
         </HappierText>
       ) : null}
     </View>
   );
+  const figure = hasExactTooltip
+    ? <ChartDatum testID={props.testID ? `${props.testID}-datum` : undefined}
+      datum={{ label: props.label, value: spokenValue, accessibilityLabel,
+        subtitle: [value, props.caption, props.comparison ? `${props.comparison.value} ${props.comparison.label}` : null].filter(Boolean).join(' · ') }}>
+      {visual}
+    </ChartDatum>
+    : visual;
+  if (!props.basis) return figure;
+  // The chip keeps its own width on the figure's start edge, a caption line's step below it.
+  return <View style={{ gap: props.theme.spacing.xsmall, minWidth: 0, maxWidth: '100%', alignItems: 'flex-start' }}>
+    {figure}
+    {props.basis}
+  </View>;
 }

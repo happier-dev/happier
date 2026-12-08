@@ -1,11 +1,41 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { runDocsBuild } from './build.mjs';
 
 const noContentProblems = () => ({ links: [], labels: [], generated: [] });
+
+test('adds a site-wide noindex header to the next export only', async (t) => {
+  for (const next of [false, true]) {
+    const packageRoot = await mkdtemp(join(tmpdir(), 'docs-export-'));
+    t.after(() => rm(packageRoot, { recursive: true }));
+    await mkdir(join(packageRoot, 'public'));
+    await mkdir(join(packageRoot, 'out'));
+    await runDocsBuild({
+      packageRoot,
+      env: {
+        NEXT_PUBLIC_POSTHOG_KEY: '',
+        ...(next ? { HAPPIER_NEXT_DEPLOYMENT: 'true' } : {}),
+      },
+      execPnpmImpl() {},
+      resolveNextCliPathImpl: () => '/next',
+      spawnSyncImpl: () => ({ status: 0 }),
+      runContentChecksImpl: noContentProblems,
+      relocateMdxSourcesImpl() {},
+    });
+    const headers = join(packageRoot, 'out', '_headers');
+    if (next) {
+      assert.match(await readFile(headers, 'utf8'), /\/\*\s+X-Robots-Tag: noindex/);
+    } else {
+      await assert.rejects(readFile(headers), { code: 'ENOENT' });
+    }
+  }
+});
 
 test('makes explicit Fumadocs generation authoritative after Next route type generation', async () => {
   const packageJsonPath = fileURLToPath(new URL('../package.json', import.meta.url));

@@ -14,8 +14,8 @@ import { normalizeMemoryContentPolicy, type MemoryContentPolicy } from './transc
 import { externalMemoryStorageId, extractExternalMemoryTranscriptItems } from './externalTranscriptIndex';
 import type { DeepIndexDbHandle } from './deepIndex/deepIndexDb';
 
-import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import type { FetchEncryptedTranscriptMessagesPageResult } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { configuration } from '@/configuration';
@@ -42,7 +42,6 @@ async function getExternalMemoryWindow(params: ExternalMemoryWindowRequest): Pro
   });
   let indexedStart = params.cursor === undefined && cursor !== undefined;
   let recoverNewerPadding = params.cursor !== undefined;
-  const visited = new Set<string>();
   let newerContext: MemoryExternalSnippetV1[] = [];
   let before: MemoryExternalSnippetV1[] = [];
   let target: MemoryExternalSnippetV1 | undefined;
@@ -91,7 +90,6 @@ async function getExternalMemoryWindow(params: ExternalMemoryWindowRequest): Pro
       cursor = neighbor === cursor ? undefined : neighbor;
       indexedStart = cursor !== undefined;
       newerContext = []; before = []; target = undefined; after = [];
-      visited.clear();
       continue;
     }
     if (target && before.length >= padding) break;
@@ -101,8 +99,6 @@ async function getExternalMemoryWindow(params: ExternalMemoryWindowRequest): Pro
       if (page.hasMore === true || page.truncated === true) throw new Error('memory_external_transcript_cursor_missing');
       break;
     }
-    if (next === cursor || visited.has(next)) throw new Error('memory_external_transcript_cursor_stalled');
-    visited.add(next);
     cursor = next;
   }
   return { v: 1, snippets: [], citations: [], externalSnippets: target
@@ -118,7 +114,7 @@ type SessionMemoryWindowRequest = Readonly<{
   contentPolicy?: MemoryContentPolicy | null;
   signal?: AbortSignal;
   deps?: Readonly<{
-    fetchSessionById: (args: Readonly<{ token: string; sessionId: string; signal?: AbortSignal }>) => Promise<RawSessionRecord | null>;
+    fetchSessionById: typeof fetchSessionById;
     fetchEncryptedTranscriptMessagesPage?: (args: Readonly<{
       token: string;
       sessionId: string;
@@ -149,7 +145,7 @@ export async function getMemoryWindow(params: SessionMemoryWindowRequest | Exter
   const effectiveTo = requestedMessages > maxMessages ? Math.max(effectiveFrom, effectiveFrom + maxMessages - 1) : paddedTo;
 
   params.signal?.throwIfAborted();
-  const rawSession = await fetchSession({ token: params.credentials.token, sessionId, ...(params.signal ? { signal: params.signal } : {}) });
+  const rawSession = await fetchSession({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId, ...(params.signal ? { signal: params.signal } : {}) });
   params.signal?.throwIfAborted();
   if (!rawSession) {
     return {

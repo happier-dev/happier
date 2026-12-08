@@ -1,44 +1,32 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapacityBar } from '@happier-dev/plugin-ui/presentation';
+import { UsageMeterRow as PresentationUsageMeterRow, USAGE_METER_METRICS } from '@happier-dev/plugin-ui/presentation';
+import type { UsageMeterSize } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-
-import { MeterBar, type MeterTone } from '@/components/ui/lists/MeterBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { formatResetCountdown, formatResetCountdownPhrase } from '@/sync/domains/connectedServices/formatResetCountdown';
+
+import type { MeterTone } from '@/components/ui/lists/MeterBar';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { formatResetCountdown, formatResetCountdownPhrase, readResetCountdownWakeAtMs } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 import { ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER } from '../account/accountBlockFormatters';
 
-/**
- * The shared column widths of a usage meter: window name, the bar (flexible), what is left, when it
- * resets. Every usage surface (the Connected services page, account detail, the Usage popover and its
- * peek, Home) renders meters through `UsageMeterRow`, so their columns line up everywhere.
- */
-export const USAGE_METER_METRICS = Object.freeze({
-    /**
-     * The name column every meter starts at ("Weekly · Sonnet" fits); a longer name grows past it while the
-     * bar keeps `minBarWidthPx`. The narrow card column is `cardLabelWidthPx`.
-     */
-    labelWidthPx: 100,
-    cardLabelWidthPx: 70,
-    valueWidthPx: 62,
-    /** The countdown ("in 4d 6h", "next in 3d 2h"); wide surfaces add the clock time. */
-    resetWidthPx: 72,
-    cardResetWidthPx: 66,
-    wideResetWidthPx: 136,
-    minBarWidthPx: 28,
-    gapPx: 8,
-    barHeightPx: 5,
-    rowGapPx: 7,
-});
+export { UsageMeterStack, USAGE_METER_METRICS, type UsageMeterSize } from '@happier-dev/plugin-ui/presentation';
 
-/** Where the meter sits: a page or popover row, a narrow card (Home, the grid), or a wide detail. */
-export type UsageMeterSize = 'default' | 'card' | 'wide';
+export function formatUsagePaceDepletion(depletesAtMs: number, nowMs: number, resetsAtMs: number | null): string {
+    const time = formatMoment(depletesAtMs, nowMs);
+    const lead = resetsAtMs !== null && resetsAtMs > depletesAtMs
+        ? formatResetCountdown(depletesAtMs, resetsAtMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER)
+        : null;
+    return lead === null ? t('usage.board.plans.projectionRunsOut', { time })
+        : t('usage.board.plans.projectionRunsOutBeforeReset', { time, lead });
+}
 
 export type UsageMeterRowProps = Readonly<{
     /** The window's name as the provider reports it ("5-hour", "Weekly"). */
@@ -48,7 +36,8 @@ export type UsageMeterRowProps = Readonly<{
     resetsAt: number | null;
     /** From `resolveQuotaTone`/`resolveQuotaMeterTone`, the one threshold owner. */
     tone: MeterTone;
-    now: number;
+    /** A fixed time for specimens and snapshots. Visible live meters use the shared clock. */
+    now?: number;
     /** The value is still being read: the row keeps its place with a quiet placeholder. */
     loading?: boolean;
     /**
@@ -63,212 +52,117 @@ export type UsageMeterRowProps = Readonly<{
     resetPrefix?: 'next';
     /** A window without a countdown names its period instead ("monthly"). */
     resetText?: string;
+    /**
+     * An amount the provider reported ("$4.20", "$7.00 of $10.00 left"), shown in place of "% left". `null`
+     * means it reported none, which reads as unavailable. An amount without `remainingPct` has no cap, so the
+     * row draws no bar at all rather than an empty one that would read as exhausted.
+     */
+    amount?: string | null;
+    /** The caller presents its own reading while retaining the current percentage as meter geometry. */
+    hideRemaining?: boolean;
     /** The provider estimated the value: it reads "~58% left". */
     estimated?: boolean;
     /**
      * The B pace owner's facts on this meter's own "left" axis: a tick where an even pace would leave
      * the window now, and the share this pace uses before the reset drawn hatched. Absent means none.
      */
-    pace?: Readonly<{ evenPaceRemainingFraction: number; projectedRemainingFraction: number }>;
+    pace?: Readonly<{
+        evenPaceRemainingFraction: number;
+        projectedRemainingFraction: number;
+        freshUntilMs?: number;
+        depletesAtMs?: number | null;
+    }>;
+    /**
+     * Where a run-out at this pace is said. By default a note under the bar ("runs out 4:40 PM · 45m before reset").
+     * `column`: a list whose rows each end in a verdict ("~52% left at reset") says it there, in the warning ink, so
+     * the run-out row keeps its neighbours' anatomy: same bar length, same height, verdict in the same column (D308-3).
+     */
+    depletion?: 'column';
     testID?: string;
 }>;
 
-/**
- * THE quota row: one usage window as its name, a bar filled with what is LEFT (0 when exhausted, no
- * minimum sliver), "42% left" and the reset time. Every readable quota row renders through it — the
- * Connected services page and account disclosure, account detail, the Usage popover, the usage
- * dashboard, the composer's quota popover and Home. Healthy windows stay quiet (neutral fill); only
- * warning and danger carry colour, on both bar and value. `MeterBar` below is geometry only.
- */
+/** Domain adapter: quota facts and localized wording stay with connected services. */
 export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeterRowProps) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const styles = stylesheet;
     const known = props.remainingPct !== null && Number.isFinite(props.remainingPct);
     const remaining = known ? Math.max(0, Math.min(100, Math.round(props.remainingPct!))) : null;
-    // Healthy is quiet: colour is reserved for a window that needs attention.
-    const barTone: MeterTone = props.tone === 'success' ? 'neutral' : props.tone;
-    const [width, setWidth] = React.useState<number | null>(null);
-    const size = props.size === 'wide' && width !== null && width < PAGE_LIST_METRICS.rowStackBelowWidthPx ? 'default' : props.size ?? 'default';
     const left = remaining !== null
         ? ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER.remaining({ percent: `${remaining}%` })
         : null;
-    const value = left === null
+    const amountMode = props.amount !== undefined;
+    const valueKnown = amountMode ? props.amount !== null : left !== null;
+    const reported = amountMode ? props.amount ?? null : left;
+    const value = props.hideRemaining ? '' : reported === null
         ? t('common.unavailable')
-        : props.estimated ? t('connectedServicesCollection.meterEstimated', { value: left }) : left;
-    const countdown = formatResetCountdown(props.now, props.resetsAt, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER);
-    const relative = formatResetCountdownPhrase(props.now, props.resetsAt, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER, (time) =>
+        : props.estimated ? t('connectedServicesCollection.meterEstimated', { value: reported }) : reported;
+    const viewed = useHostActivelyViewed();
+    const presented = useLayoutPresentationActive();
+    const resetDeadline = props.loading || props.resetText !== undefined ? null : props.resetsAt;
+    const paceExpiry = props.loading ? undefined : props.pace?.freshUntilMs;
+    const readNextWake = React.useCallback((nowMs: number) => {
+        const countdownWake = readResetCountdownWakeAtMs(nowMs, resetDeadline);
+        if (paceExpiry === undefined || paceExpiry <= nowMs) return countdownWake;
+        return countdownWake === null ? paceExpiry : Math.min(countdownWake, paceExpiry);
+    }, [paceExpiry, resetDeadline]);
+    const clockNow = useSessionListRuntimeDeadlineNowMs(readNextWake,
+        props.now === undefined && viewed && presented && readNextWake(Date.now()) !== null);
+    const now = props.now ?? clockNow;
+    const pace = props.pace?.freshUntilMs !== undefined && now >= props.pace.freshUntilMs ? undefined : props.pace;
+    const countdown = formatResetCountdown(now, props.resetsAt, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER);
+    const relative = formatResetCountdownPhrase(now, props.resetsAt, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER, (time) =>
         props.resetPrefix === 'next'
             ? t('connectedServicesCollection.meterNextResetIn', { time })
             : t('connectedServicesCollection.meterResetsIn', { time }));
-    const resetAt = props.resetText
-        ?? (relative === null
-            ? ''
-            : size === 'wide' && props.resetsAt !== null
-                ? t('connectedServicesCollection.meterResetsAt', { countdown: relative, time: formatResetAtTime(props.resetsAt, props.now) })
-                : relative);
-    const paceLabel = props.pace && remaining !== null ? t('usage.board.plans.meterPaceAccessibility', {
-        even: `${Math.round(props.pace.evenPaceRemainingFraction * 100)}%`,
-        projected: `${Math.round(props.pace.projectedRemainingFraction * 100)}%`,
+    const runsOut = pace?.depletesAtMs == null || props.remainingPct === 0 ? null : pace.depletesAtMs;
+    const verdict = props.depletion === 'column' && runsOut !== null
+        ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(runsOut, now) }) : null;
+    const resetAt = verdict ?? props.resetText ?? relative ?? '';
+    const wideResetAt = verdict ?? props.resetText ?? (props.size === 'wide' && relative !== null && props.resetsAt !== null
+        ? t('connectedServicesCollection.meterResetsAt', { countdown: relative, time: formatResetAtTime(props.resetsAt, now) })
+        : resetAt);
+    const paceLabel = pace && remaining !== null ? t('usage.board.plans.meterPaceAccessibility', {
+        even: `${Math.round(pace.evenPaceRemainingFraction * 100)}%`,
+        projected: `${Math.round(pace.projectedRemainingFraction * 100)}%`,
     }) : null;
     const baseAccessibilityLabel = props.loading
         ? props.label
-        : remaining !== null && countdown
-        ? `${props.label}, ${ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER.remainingWithReset({ percent: `${remaining}%`, reset: countdown })}`
+        : props.hideRemaining
+        ? [props.label, resetAt].filter(Boolean).join(', ')
+        : !amountMode && remaining !== null && countdown
+        ? [props.label, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER.remainingWithReset({ percent: `${remaining}%`, reset: countdown }), props.resetText].filter(Boolean).join(', ')
         : `${props.label}, ${value}${resetAt ? `, ${resetAt}` : ''}`;
     const accessibilityLabel = paceLabel ? `${baseAccessibilityLabel}; ${paceLabel}` : baseAccessibilityLabel;
-    const valueStyle = [
-        styles.value,
-        remaining === null ? styles.valueUnknown : null,
-        props.tone === 'warning' ? styles.valueWarning : null,
-        props.tone === 'danger' ? styles.valueDanger : null,
-    ];
-    const pace = props.pace && remaining !== null ? props.pace : null;
-    const bar = pace ? (
-        <CapacityBar theme={presentationTheme} label={accessibilityLabel} value={remaining} capacity={100}
-            evenPace={pace.evenPaceRemainingFraction * 100} projected={pace.projectedRemainingFraction * 100}
-            projection="remaining" showCaption={false} height={USAGE_METER_METRICS.barHeightPx}
-            color={theme.colors.state[barTone].foreground} markerColor={theme.colors.text.primary}
-            trackColor={theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default}
-            style={props.layout === 'stacked' ? undefined : styles.bar}
-            testID={props.testID ? `${props.testID}:bar` : undefined} />
-    ) : (
-        <MeterBar
-            testID={props.testID ? `${props.testID}:bar` : undefined}
-            style={props.layout === 'stacked' ? undefined : styles.bar}
-            height={USAGE_METER_METRICS.barHeightPx}
-            tone={barTone}
-            fillFraction={remaining !== null ? remaining / 100 : 0}
-        />
-    );
-    if (props.layout === 'stacked') {
-        return (
-            <View testID={props.testID} style={styles.stacked} accessible accessibilityLabel={accessibilityLabel}>
-                <View style={styles.stackedLine}>
-                    <Text style={[styles.label, styles.stackedLabel]}>{props.label}</Text>
-                    {props.loading
-                        ? <View style={styles.valuePlaceholder} />
-                        : <Text style={[valueStyle, styles.stackedValue]}>{value}</Text>}
-                </View>
-                {bar}
-                {resetAt ? (
-                    <Text style={[styles.reset, styles.stackedReset]} numberOfLines={1}>{resetAt}</Text>
-                ) : null}
-            </View>
-        );
-    }
-    const labelWidth = size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx;
-    const resetWidth = size === 'card'
-        ? USAGE_METER_METRICS.cardResetWidthPx
-        : size === 'wide' ? USAGE_METER_METRICS.wideResetWidthPx : USAGE_METER_METRICS.resetWidthPx;
-    return (
-        <View testID={props.testID} style={styles.row} onLayout={(event) => {
-            const next = event.nativeEvent.layout.width;
-            if (Number.isFinite(next) && next > 0) setWidth(next);
-        }} accessible accessibilityLabel={accessibilityLabel}>
-            {/* The name holds its column and grows past it rather than truncating while the bar has room. */}
-            <Text style={[styles.label, styles.inlineLabel, { minWidth: labelWidth }]}>{props.label}</Text>
-            {bar}
-            {props.loading ? (
-                <View style={[styles.valueSlot, { marginRight: resetWidth + USAGE_METER_METRICS.gapPx }]}>
-                    <View style={styles.valuePlaceholder} />
-                </View>
-            ) : remaining === null ? (
-                // Unknown usage spans both columns so the unavailable label and any reset remain readable.
-                <Text style={[styles.value, styles.valueUnknown, { width: USAGE_METER_METRICS.valueWidthPx + USAGE_METER_METRICS.gapPx + resetWidth, textAlign: 'left' }]}>
-                    {resetAt ? `${value} · ${resetAt}` : value}
-                </Text>
-            ) : (
-                <>
-                    <Text style={valueStyle}>{value}</Text>
-                    <Text style={[styles.reset, { width: resetWidth }]} numberOfLines={1}>{resetAt}</Text>
-                </>
-            )}
-        </View>
-    );
+    const wideAccessibilityLabel = !props.loading && props.hideRemaining
+        ? [props.label, wideResetAt, paceLabel].filter(Boolean).join(', ')
+        : !props.loading && (amountMode || remaining === null || !countdown)
+        ? `${props.label}, ${value}${wideResetAt ? `, ${wideResetAt}` : ''}${paceLabel ? `; ${paceLabel}` : ''}`
+        : accessibilityLabel;
+    const row = <PresentationUsageMeterRow theme={presentationTheme} label={props.label} remainingPct={remaining}
+        value={value} valueKnown={valueKnown} amount={amountMode} resetText={resetAt} wideResetText={wideResetAt}
+        accessibilityLabel={accessibilityLabel} wideAccessibilityLabel={wideAccessibilityLabel}
+        tone={props.tone} loading={props.loading} layout={props.layout} size={props.size} pace={pace}
+        {...(verdict !== null ? { resetTone: 'warning' as const } : {})}
+        neutralFillColor={theme.colors.state.neutral.foreground}
+        trackColor={theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default}
+        placeholderColor={theme.colors.surface.pressedOverlay} testID={props.testID} />;
+    // The over-pace note reads under its own bar (the row's bar column), in the stack's rhythm. The row keeps
+    // its place in the tree whether or not the note shows, so a forecast arriving never remounts the meter.
+    const noteIndent = props.layout === 'stacked' ? 0
+        : (props.size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx) + USAGE_METER_METRICS.gapPx;
+    return <>
+        {row}
+        {runsOut === null || verdict !== null ? null : (
+            <Text testID={props.testID && `${props.testID}:depletion`} style={[styles.depletion, { marginLeft: noteIndent }]}>
+                {formatUsagePaceDepletion(runsOut, now, props.resetsAt)}
+            </Text>
+        )}
+    </>;
 });
 
-/** A stack of meters with the shared row gap. */
-export const UsageMeterStack = React.memo(function UsageMeterStack(props: Readonly<{ children: React.ReactNode; testID?: string }>) {
-    return <View testID={props.testID} style={stylesheet.stack}>{props.children}</View>;
-});
-
-const stylesheet = StyleSheet.create((theme) => ({
-    stack: {
-        gap: USAGE_METER_METRICS.rowGapPx,
-    },
-    row: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: USAGE_METER_METRICS.gapPx,
-    },
-    stacked: {
-        gap: theme.space.s4,
-    },
-    stackedLine: {
-        flexDirection: 'row',
-        alignItems: 'baseline',
-        justifyContent: 'space-between',
-        gap: USAGE_METER_METRICS.gapPx,
-    },
-    stackedLabel: {
-        width: 'auto',
-        flexShrink: 1,
-    },
-    stackedValue: {
-        width: 'auto',
-        flexShrink: 0,
-    },
-    stackedReset: {
-        width: 'auto',
-        textAlign: 'left',
-    },
-    label: {
-        width: USAGE_METER_METRICS.labelWidthPx,
-        ...Typography.variant('meta'),
-        color: theme.colors.text.secondary,
-    },
-    inlineLabel: {
-        width: 'auto',
-        flexShrink: 1,
-    },
-    bar: {
-        flex: 1,
-        minWidth: USAGE_METER_METRICS.minBarWidthPx,
-    },
-    value: {
-        minWidth: USAGE_METER_METRICS.valueWidthPx,
-        flexShrink: 0,
-        textAlign: 'right',
-        ...Typography.variant('meta', 'medium'),
-        color: theme.colors.text.primary,
-        fontVariant: ['tabular-nums'],
-    },
-    valueSlot: {
-        width: USAGE_METER_METRICS.valueWidthPx,
-        alignItems: 'flex-end',
-    },
-    valuePlaceholder: {
-        width: 44,
-        height: 9,
-        borderRadius: 4,
-        backgroundColor: theme.colors.surface.pressedOverlay,
-    },
-    valueUnknown: {
+const styles = StyleSheet.create((theme) => ({
+    depletion: {
         ...Typography.variant('micro'),
-        color: theme.colors.text.tertiary,
-    },
-    valueWarning: {
         color: theme.colors.state.warning.foreground,
-    },
-    valueDanger: {
-        color: theme.colors.state.danger.foreground,
-    },
-    reset: {
-        width: USAGE_METER_METRICS.resetWidthPx,
-        textAlign: 'right',
-        ...Typography.variant('micro'),
-        color: theme.colors.text.tertiary,
-        fontVariant: ['tabular-nums'],
     },
 }));

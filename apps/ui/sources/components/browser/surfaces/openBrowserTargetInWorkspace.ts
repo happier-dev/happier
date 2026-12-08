@@ -1,18 +1,28 @@
+import { rememberOpenedBrowserTarget } from '@/sync/domains/state/browserRecentsUiState';
 import type {
-    BrowserPlatformV1,
-    BrowserProfileV1,
-    BrowserViewTargetV1,
-    FeatureDecision,
-    LocalServiceLaunchTargetV1,
-    ActionExecuteResult,
-    ActionExecutorContext,
+    BrowserPlatformV1} from '@happier-dev/protocol/browser/view/v1';
+import type {
+    BrowserProfileV1} from '@happier-dev/protocol/browser/profile/v1';
+import type {
+    BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
+import type {
+    FeatureDecision} from '@happier-dev/protocol/features/decision';
+import type {
+    LocalServiceLaunchTargetV1} from '@happier-dev/protocol/local/services/launcher/v1';
+import type {
+    ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import type {
+    ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
+import type {
     ActionId,
-} from '@happier-dev/protocol';
-import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
+} from '@happier-dev/protocol/actions/actionIds';
+import { BrowserCommandDispatchResultV1Schema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createBrowserRuntimeActionExecutor, type BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import {
     claimBrowserRuntimeWorkspaceOpenRegion,
+    readRegisteredBrowserRuntimeControlAdapter,
+    readRegisteredBrowserRuntimeAutomationAdapter,
     type BrowserWorkspaceOpenerRegion,
 } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -23,6 +33,7 @@ import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/ad
 import {
     openBrowserExternalTabSelection,
     selectBrowserTargetAdapter,
+    type BrowserOpenEngineOverride,
 } from '@/sync/domains/browser/adapters/selection';
 import { evaluateBrowserTargetPolicy } from '@/sync/domains/browser/policy/evaluate';
 import { resolveLocalBrowserProfile } from '@/sync/domains/browser/profiles/localBrowserProfile';
@@ -30,14 +41,16 @@ import {
     createBrowserViewState,
     openBrowserTarget,
     resolveBrowserViewIdForTarget,
+    resolveBrowserDaemonStreamTarget,
 } from '@/sync/domains/browser/store';
+import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
+import { listBrowserDaemonViewsViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserViewState } from '@/sync/domains/browser/types';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { selectLocalServicePreviewByBrowserTarget } from '@/sync/domains/local/services/preview/store';
-import { openOrCreateLocalServicePreviewViaMachineRpc } from '@/sync/domains/local/services/preview/machineRpc';
-import { normalizeLocalServicePreviewSnapshotPayload } from '@/sync/domains/local/services/preview/api';
-import { publishLocalServicePreviewSnapshot } from '@/sync/domains/local/services/preview/sharedStore';
-import { LocalServicePreviewServiceTargetV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import { getLocalServicePreviewState } from '@/sync/domains/local/services/preview/sharedStore';
+import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
+import type { BrowserAddressFacts } from '@/sync/domains/browser/actions/address';
 
 import {
     createBrowserViewDetailsTab,
@@ -70,7 +83,7 @@ export type ResolveBrowserViewTargetOpenInput = Readonly<{
     browserProfile?: BrowserProfileV1 | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
     allowExternalUrlBrowsing?: boolean;
-}>;
+}> & BrowserAddressFacts;
 
 export type CreateOpenBrowserTargetInWorkspaceDeps = ResolveBrowserViewTargetOpenInput & Readonly<{
     scopeId: string;
@@ -82,14 +95,11 @@ export type CreateOpenBrowserTargetInWorkspaceDeps = ResolveBrowserViewTargetOpe
     isCurrent?: () => boolean;
     actionExecute?: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     openDetailsTab: OpenDetailsTab;
+    /** Session-addressed Agent opens present the existing Browser destination. */
+    openSessionBrowserTab?: OpenDetailsTab;
+    sessionAddress?: BrowserRuntimeWorkspaceOpeningAdapter['sessionAddress'];
     /** The pane column this caller sits in, read at open time; lent to the scope's opener. */
     readOpenerRegion?: () => BrowserWorkspaceOpenerRegion | null;
-    /**
-     * Records the opened target as a recent. Supplied by the caller because the recents store lives
-     * outside this owner (FP-BRW-LAUNCHER-1 wires it to the launchpad's recent section); fold the
-     * target via the canonical `rememberBrowserRecentTarget` reducer in `targets/recents.ts`.
-     */
-    onRememberRecentTarget?: (target: BrowserViewTargetV1) => void;
 }>;
 
 /**
@@ -123,6 +133,7 @@ export type BrowserViewTargetReplacementInput = Readonly<{
     browserSessionId: string;
     viewId: string;
     currentUrl?: string | null;
+    engineOverride?: BrowserOpenEngineOverride;
 }>;
 
 /**
@@ -179,8 +190,10 @@ export function resolveBrowserTargetOpenOptions(params: Readonly<{
     platform: BrowserPlatformV1;
     currentUrl?: string;
     currentUrlExpiresAt?: number;
+    engineOverride?: BrowserOpenEngineOverride;
 }>): Parameters<typeof openBrowserTarget>[2] {
-    if (params.target.kind === 'externalUrl' || params.target.kind === 'streamedBrowser') {
+    const engineOptions = params.engineOverride ? { engineOverride: params.engineOverride } : {};
+    if (params.target.kind === 'externalUrl') {
         const targetPolicyDecision = evaluateBrowserTargetPolicy({
             target: params.target,
             // The in-app browser engines carry no daemon-issued profile; fall back to the host-local
@@ -194,6 +207,7 @@ export function resolveBrowserTargetOpenOptions(params: Readonly<{
             browserSessionId: params.browserSessionId,
             ...(params.viewId ? { viewId: params.viewId } : {}),
             platform: params.platform,
+            ...engineOptions,
             targetPolicyDecision,
             desktopWebViewAvailability: params.desktopWebViewAvailability,
             ...(params.currentUrl ? { currentUrl: params.currentUrl } : {}),
@@ -206,6 +220,8 @@ export function resolveBrowserTargetOpenOptions(params: Readonly<{
             browserSessionId: params.browserSessionId,
             ...(params.viewId ? { viewId: params.viewId } : {}),
             platform: params.platform,
+            ...engineOptions,
+            desktopWebViewAvailability: params.desktopWebViewAvailability,
             ...(params.currentUrl ? { currentUrl: params.currentUrl } : {}),
             ...(params.currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt: params.currentUrlExpiresAt } : {}),
         };
@@ -221,6 +237,8 @@ export function resolveBrowserTargetOpenOptions(params: Readonly<{
         browserSessionId: params.browserSessionId,
         ...(params.viewId ? { viewId: params.viewId } : {}),
         platform: params.platform,
+        ...engineOptions,
+        desktopWebViewAvailability: params.desktopWebViewAvailability,
         ...(currentUrl ? { currentUrl } : {}),
         ...(currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt } : {}),
     };
@@ -268,6 +286,7 @@ function resolveOpenOptions(
             platform,
             targetPolicyDecision: options.targetPolicyDecision,
             desktopWebViewAvailability,
+            ...(options.engineOverride ? { engineOverride: options.engineOverride } : {}),
             ...(options.currentUrl ? { currentUrl: options.currentUrl } : {}),
             ...(options.currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt: options.currentUrlExpiresAt } : {}),
         }
@@ -280,6 +299,7 @@ function resolveOpenOptions(
             desktopWebViewAvailability,
             allowExternalUrlBrowsing: input.allowExternalUrlBrowsing,
             platform,
+            ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}),
             ...(options?.currentUrl ? { currentUrl: options.currentUrl } : {}),
             ...(options?.currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt: options.currentUrlExpiresAt } : {}),
         });
@@ -305,7 +325,8 @@ export function resolveBrowserViewTargetOpenTab(
     // It carries the same `browserSessionId`/`viewId` the renderer derives the content record under,
     // so the tab the host later mounts and the live record agree on identity. The tab seam is
     // URL-free: the live URL/expiry live on the resolver-derived record, not on the resource.
-    const tab = createBrowserViewDetailsTab({ target, browserSessionId, viewId });
+    const tab = createBrowserViewDetailsTab({ target, browserSessionId, viewId,
+        ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}) });
     return {
         tab,
         browserSessionId,
@@ -334,8 +355,8 @@ export function resolveBrowserViewTargetOpen(
 let workspaceOpenSequence = 0;
 
 /**
- * Canonical admitted workspace opener. The runtime leaf selects the target and opens only the
- * deterministic tab resource; the renderer materializes live Browser state when it mounts.
+ * Canonical admitted workspace opener. A new tab materializes at its renderer;
+ * a retained tab consumes navigation through its existing mounted runtime owner.
  */
 export function createOpenBrowserTargetInWorkspace(
     deps: CreateOpenBrowserTargetInWorkspaceDeps,
@@ -345,39 +366,117 @@ export function createOpenBrowserTargetInWorkspace(
     const runtimeAdapter: BrowserRuntimeWorkspaceOpeningAdapter = {
         scopeId: deps.scopeId,
         accountLifetime: deps.accountLifetime,
+        sessionAddress: deps.sessionAddress,
+        readAddressFacts: () => deps.readOpenFacts?.() ?? deps,
         open: async (request, context, presentation) => {
             const current = () => deps.accountLifetime?.isCurrent() === true
                 && deps.isCurrent?.() !== false && !context.signal?.aborted;
             if (!current()) return unavailable();
-            const facts = deps.readOpenFacts?.() ?? deps;
             const target = request.target;
-            const resolved = resolveBrowserViewTargetOpenTab(facts, target);
+            const workspaceFacts = deps.readOpenFacts?.() ?? deps;
+            // Details can own presentation without mounting a preview feed. An
+            // explicit open still reads the registration already published by
+            // the Service action from its canonical Machine/Home store.
+            const facts = target.kind === 'localServicePreview' && !workspaceFacts.localServicePreviewState
+                ? { ...workspaceFacts, localServicePreviewState: getLocalServicePreviewState({
+                    machineId: target.machineId, serverId: deps.accountLifetime?.scope.serverId,
+                    accountId: deps.accountLifetime?.scope.accountId,
+                }) } : workspaceFacts;
+            const resolved = resolveBrowserViewTargetOpenTab(facts, target, { engineOverride: request.engineOverride, platform: facts.platform });
             // Launchpad policy/URL options are presentation hints, not authority. UI and Agent
             // resolve the same current workspace facts after approval, at this one selector.
             const openOptions = resolveOpenOptions(facts, target, undefined, resolved.browserSessionId);
             const selection = selectBrowserTargetAdapter({
                 target,
+                engineOverride: request.engineOverride,
                 platform: openOptions.platform,
                 targetPolicyDecision: openOptions.targetPolicyDecision,
                 desktopWebViewAvailability: openOptions.desktopWebViewAvailability,
+                managedBrowserAvailable: presentation?.managedBrowserAvailable === true
+                    && Boolean(facts.localServiceAddressScope?.machineId && facts.localServiceAddressScope.sessionId),
             });
             if (!selection.ok) return { ok: false, errorCode: 'runtime_action_disabled',
                 error: 'runtime_action_disabled:browser:browser_adapter_unavailable' };
             if (!current()) return unavailable();
+            const openTab = presentation?.sessionAddressed && deps.openSessionBrowserTab
+                ? deps.openSessionBrowserTab : deps.openDetailsTab;
             if (selection.outcome === 'openExternalTab') {
                 if (!await openBrowserExternalTabSelection(selection)) return { ok: false,
                     errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_adapter_unavailable' };
+            } else if (selection.outcome === 'managedBrowser') {
+                const route = facts.localServiceAddressScope;
+                if (!route?.machineId || !route.sessionId || !presentation?.executeControl) return unavailable();
+                const opened = await presentation.executeControl({ actionId: 'browser.view.open', input: {
+                    kind: 'openView', commandId: request.commandId, browserSessionId: route.sessionId,
+                    viewId: resolved.viewId, target, platform: openOptions.platform, currentUrl: selection.url,
+                    ...(request.engineOverride ? { engineOverride: request.engineOverride } : {}), focus: true,
+                }, context: { ...context, defaultSessionId: route.sessionId,
+                    externalActionTarget: { kind: 'machine', machineId: route.machineId } } });
+                const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(opened);
+                if (!dispatched.success || dispatched.data.status !== 'dispatched') return opened;
+                if (!current()) return unavailable();
+                const discovery = await listBrowserDaemonViewsViaMachineRpc({ machineId: route.machineId,
+                    serverId: deps.accountLifetime!.scope.serverId, accountId: deps.accountLifetime!.scope.accountId,
+                    browserSessionId: route.sessionId, signal: context.signal });
+                if (!current()) return unavailable();
+                if (!discovery.ok) return { ok: false, errorCode: 'runtime_action_disabled',
+                    error: `runtime_action_disabled:browser:${discovery.reason}` };
+                const daemonView = discovery.views.find(view => view.viewId === resolved.viewId);
+                const streamTarget = daemonView ? resolveBrowserDaemonStreamTarget(daemonView) : null;
+                if (!streamTarget) return unavailable();
+                const streamTab = createBrowserViewDetailsTab({ target: streamTarget, engineOverride: request.engineOverride });
+                // The pane still owns the same logical page; daemon discovery owns its content identity.
+                openTab({ ...streamTab, key: resolved.tab.key }, { intent: 'default',
+                    ...(presentation.openerRegion ? { origin: presentation.openerRegion } : {}) });
+                rememberOpenedBrowserTarget(deps.accountLifetime!.scope, target);
             } else {
-                deps.openDetailsTab(resolved.tab, { intent: 'default',
+                const control = readRegisteredBrowserRuntimeControlAdapter(resolved.browserSessionId, resolved.viewId, deps.accountLifetime?.scope);
+                const view = control?.readState()?.viewsById[resolved.viewId];
+                // Reopening an existing tab is an explicit navigation intent. Its mounted
+                // engine owns the current document, so updating the tab alone cannot return
+                // a page that has navigated away to the Service's freshly resolved address.
+                const retryPreview = target.kind === 'localServicePreview' && view?.loadingState === 'failed';
+                const switchToEmbedded = request.engineOverride === 'embedded' && isDaemonAuthoritativeBrowserView(view);
+                const returnToTarget = view && (switchToEmbedded || retryPreview || view.target.kind !== target.kind || view.target.targetId !== target.targetId
+                    || (resolved.currentUrl
+                        ? view.currentUrl !== resolved.currentUrl || view.pendingUrl !== null
+                        : target.kind === 'localServicePreview' && (view.currentUrl !== null || view.pendingUrl !== null)));
+                if (control && view && returnToTarget) {
+                    const dispatch = createBrowserRuntimeActionExecutor({ control,
+                        automation: readRegisteredBrowserRuntimeAutomationAdapter(resolved.browserSessionId, resolved.viewId, deps.accountLifetime?.scope) ?? undefined });
+                    const reopen = { actionId: 'browser.view.open', input: {
+                        kind: 'openView', commandId: request.commandId, browserSessionId: resolved.browserSessionId,
+                        viewId: resolved.viewId, target, platform: openOptions.platform,
+                        ...(request.engineOverride ? { engineOverride: request.engineOverride } : {}),
+                        currentUrl: resolved.currentUrl, currentUrlExpiresAt: resolved.currentUrlExpiresAt, focus: true,
+                    } } as const;
+                    // A failed retained preview also owns a latched access refusal. Reuse
+                    // Reload's existing admission reset; healthy opens do not reacquire it.
+                    const reload = { actionId: 'browser.reload', input: { kind: 'reload',
+                        commandId: `${request.commandId}:reload`, browserSessionId: resolved.browserSessionId,
+                        viewId: resolved.viewId } } as const;
+                    for (const command of retryPreview ? [reopen, reload] : [reopen]) {
+                        const result = await dispatch({ ...command, context });
+                        const failure = ActionExecuteFailureSchema.safeParse(result);
+                        if (failure.success) return failure.data;
+                        const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result);
+                        if (!dispatched.success) return unavailable();
+                        if (dispatched.data.status === 'failed') return { ok: false,
+                            errorCode: dispatched.data.error.code, error: dispatched.data.error.message,
+                            details: { retryable: dispatched.data.error.retryable } };
+                        if (!current()) return unavailable();
+                    }
+                }
+                openTab(resolved.tab, { intent: 'default',
                     ...(presentation?.openerRegion ? { origin: presentation.openerRegion } : {}) });
-                deps.onRememberRecentTarget?.(target);
+                rememberOpenedBrowserTarget(deps.accountLifetime!.scope, target);
             }
             return BrowserWorkspaceOpenResultV1Schema.parse({ v: 1, commandId: request.commandId,
                 status: 'dispatched', adapterKind: selection.adapterKind, events: [],
                 outcome: selection.outcome === 'openExternalTab' ? 'externalTab' : 'workspaceTab' });
         },
     };
-    const open = async (target: BrowserViewTargetV1): Promise<ActionExecuteResult> => {
+    const open = async (target: BrowserViewTargetV1, options?: BrowserLaunchpadOpenTargetOptions): Promise<ActionExecuteResult> => {
         if (!deps.accountLifetime?.isCurrent() || deps.isCurrent?.() === false || deps.signal?.aborted) return unavailable();
         const execute = deps.actionExecute ?? (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorActionExecute();
         const commandId = `workspace-open:${Date.now()}:${++workspaceOpenSequence}`;
@@ -386,7 +485,8 @@ export function createOpenBrowserTargetInWorkspace(
         const releaseClaim = region ? claimBrowserRuntimeWorkspaceOpenRegion({ scope: deps.accountLifetime.scope,
             scopeId: runtimeAdapter.scopeId, commandId, region }) : () => {};
         try {
-            return await execute('browser.workspace.open', { scopeId: runtimeAdapter.scopeId, commandId, target },
+            return await execute('browser.workspace.open', { scopeId: runtimeAdapter.scopeId, commandId, target,
+                ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}) },
                 { surface: 'ui', authority: 'present_user', serverId: deps.accountLifetime?.scope.serverId,
                     expectedAccountId: deps.accountLifetime?.scope.accountId, signal: deps.signal });
         } finally {
@@ -397,9 +497,8 @@ export function createOpenBrowserTargetInWorkspace(
 }
 
 /**
- * PR-14 binding helper — the ONE place a Services `LocalServiceLaunchTarget` becomes a
- * `BrowserViewTargetV1`. Preview identity comes from registration. A launch target without
- * a browser target is an intent to register, never a second preview identity.
+ * Read the launcher's existing browser projection without inventing preview identity.
+ * Open and Share resolve registration through `resolveLocalServiceBrowserTarget`.
  */
 export function mapLocalServiceLaunchTargetToBrowserTarget(
     target: LocalServiceLaunchTargetV1,
@@ -421,85 +520,30 @@ export type ServicesOpenInBrowserResult =
 type ServicesOpenInBrowserDeps = Readonly<{
     onOpenTarget: OpenBrowserViewTarget;
     platform: BrowserPlatformV1;
+    actionExecute?: CreateOpenBrowserTargetInWorkspaceDeps['actionExecute'];
 }> & Readonly<{
     serverId?: string | null;
     sessionId?: string | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    credentialKey?: string;
 }>;
 
 export function bindServicesOpenInBrowser(
     deps: ServicesOpenInBrowserDeps,
-): (target: LocalServiceLaunchTargetV1) => Promise<ServicesOpenInBrowserResult> {
+): (target: LocalServiceBrowserOpenTarget) => Promise<ServicesOpenInBrowserResult> {
     const openBrowserViewTarget = deps.onOpenTarget;
-    return async (target: LocalServiceLaunchTargetV1): Promise<ServicesOpenInBrowserResult> => {
-        if (target.state === 'unavailable' || !target.machineId.trim()) {
-            return { status: 'denied', reasonCode: 'browser_target_unavailable' };
-        }
-        const browserTarget = mapLocalServiceLaunchTargetToBrowserTarget(target);
-        const isSourceQualifiedService = target.sourceClass?.kind === 'managed_service' && target.sessionId === undefined
-            && (target.declaration !== undefined || target.cwd !== undefined);
-        const parsedService = isSourceQualifiedService && target.sourceClass?.kind === 'managed_service'
-            ? LocalServicePreviewServiceTargetV1Schema.safeParse({ kind: 'managed_service', machineId: target.machineId,
-                managedServiceId: target.sourceClass.managedServiceId, ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
-                declaration: target.declaration, cwd: target.cwd }) : null;
-        if (isSourceQualifiedService && !parsedService?.success) return { status: 'denied', reasonCode: 'browser_target_unavailable' };
-        const serviceTarget = parsedService?.success ? parsedService.data : undefined;
-        if (serviceTarget || target.actions.includes('register_preview') || browserTarget?.kind === 'localServicePreview') {
-            const inventoryEntryId = target.sourceClass?.kind === 'inventory_entry'
-                ? target.sourceClass.inventoryEntryId
-                : undefined;
-            if (target.source === 'inventory_entry' && !inventoryEntryId) {
-                return { status: 'denied', reasonCode: 'browser_target_unavailable' };
-            }
-            // A new inventory registration belongs to the viewing context. An existing
-            // preview keeps its own resource scope, including an explicitly sessionless one.
-            const sessionId = serviceTarget ? undefined : inventoryEntryId
-                ? deps.sessionId ?? target.sessionId
-                : browserTarget?.kind === 'localServicePreview' ? browserTarget.sessionId : target.sessionId;
-            const targetReference = serviceTarget ? { serviceTarget } : inventoryEntryId
-                ? { inventoryEntryId }
-                : { launchTargetId: browserTarget?.kind === 'localServicePreview' ? browserTarget.targetId : target.id };
-            const result = await openOrCreateLocalServicePreviewViaMachineRpc({
-                serverId: deps.serverId,
-                request: {
-                    machineId: target.machineId,
-                    ...(sessionId ? { sessionId } : {}),
-                    ...targetReference,
-                },
-            });
-            if (!result.ok) {
-                return {
-                    status: 'denied',
-                    reasonCode: result.reason.startsWith('refused:')
-                        ? result.reason.slice('refused:'.length)
-                        : 'preview_registration_failed',
-                };
-            }
-            const snapshot = normalizeLocalServicePreviewSnapshotPayload(result.response.snapshot, target.machineId);
-            if (!snapshot) return { status: 'denied', reasonCode: 'preview_registration_failed' };
-            publishLocalServicePreviewSnapshot({ machineId: target.machineId, serverId: deps.serverId }, snapshot);
-            const preview = result.response.preview;
-            const registeredTarget: BrowserViewTargetV1 = preview.resource.browserTarget ?? {
-                kind: 'localServicePreview',
-                targetId: preview.previewId,
-                machineId: preview.resource.machineId,
-                ...(preview.resource.sessionId ? { sessionId: preview.resource.sessionId } : {}),
-                display: preview.resource.display,
-            };
-            // Admission expires; an admitted viewer remains live with its registration.
-            // A no-private-route row opens the existing runs-elsewhere and Share state.
-            const opened = await openBrowserViewTarget(registeredTarget, {
-                platform: deps.platform,
-                ...(preview.accessUrl ? { currentUrl: preview.accessUrl } : {}),
-            });
-            if (opened && !opened.ok) return opened;
-            const approval = opened && ActionApprovalRequestCreatedResultSchema.safeParse(opened.result);
-            if (approval && approval.success) return approval.data;
-            return { status: 'succeeded' };
-        }
-        if (!browserTarget) {
-            return { status: 'denied', reasonCode: 'browser_target_unavailable' };
-        }
-        const opened = await openBrowserViewTarget(browserTarget);
+    return async (target: LocalServiceBrowserOpenTarget): Promise<ServicesOpenInBrowserResult> => {
+        const resolved = await resolveLocalServiceBrowserTarget(target, {
+            serverId: deps.serverId, sessionId: deps.sessionId, accountLifetime: deps.accountLifetime,
+            ...(deps.actionExecute ? { execute: async (request, context) => {
+                const result = await deps.actionExecute!('localServices.preview.openOrCreate', request, context);
+                return result.ok ? result.result : result;
+            } } : {}),
+        });
+        if (!('status' in resolved) || resolved.status !== 'succeeded') return resolved;
+        const opened = await openBrowserViewTarget(resolved.target, resolved.target.kind === 'localServicePreview'
+            ? { platform: deps.platform, ...(resolved.currentUrl ? { currentUrl: resolved.currentUrl } : {}) }
+            : undefined);
         if (opened && !opened.ok) return opened;
         const approval = opened && ActionApprovalRequestCreatedResultSchema.safeParse(opened.result);
         if (approval && approval.success) return approval.data;

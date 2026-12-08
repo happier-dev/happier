@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { EntityDragItemV1, EntityDragKindV1, EntityDragScopeV1, EntityDropAdmissionV1, EntityDropEffectV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
-import type { EntityDragDropRuntime, EntityDragInput } from '@/components/ui/treeDragDrop';
+import type { EntityDragDropRuntime, EntityDragInput, WindowBounds, WindowPointer } from '@/components/ui/treeDragDrop';
 import { resolveSplitCanvasDropTarget } from '../model/splitCanvasDropTarget';
 import type { SplitCanvasDirection, SplitCanvasDropTarget, SplitCanvasLeafHostRef } from '../model/splitCanvasTypes';
 
@@ -49,7 +49,7 @@ export function useSplitCanvasDnD(input: Readonly<{
     const retirements = React.useRef(new Map<string, () => void>());
     const binding = input.entityDrop;
 
-    const readBounds = React.useCallback((leafId: string): WindowRect | null => {
+    const readBounds = React.useCallback((leafId: string): WindowBounds | null => {
         const current = latest.current;
         if (!current.entityDrop || current.entityDrop.isCurrent?.() === false || !current.isLeafCurrent(leafId)) return null;
         const rect = hosts.current.get(leafId)?.getBoundingClientRect?.() ?? nativeBounds.current.get(leafId);
@@ -57,17 +57,16 @@ export function useSplitCanvasDnD(input: Readonly<{
             || typeof rect.width !== 'number' || typeof rect.height !== 'number'
             || ![rect.left, rect.top, rect.width, rect.height].every(Number.isFinite)
             || rect.width <= 0 || rect.height <= 0) return null;
-        return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
     }, []);
 
     // Pointer geometry picks the zone; an edge the pane cannot split now folds into the centre.
-    const readPlacement = React.useCallback((leafId: string, pointer: Readonly<{ x: number; y: number }>) => {
-        const rect = readBounds(leafId);
-        if (!rect) return null;
+    const readPlacement = React.useCallback((leafId: string, pointer: WindowPointer, bounds: WindowBounds) => {
+        const rect = { left: bounds.x, top: bounds.y, width: bounds.width, height: bounds.height };
         const geometric = resolveSplitCanvasDropTarget({ leafId, rect, clientX: pointer.x, clientY: pointer.y }).placement;
         if (geometric === 'center' || latest.current.isSplitOffered(leafId, geometric)) return { placement: geometric, declined: undefined };
         return { placement: 'center' as const, declined: geometric };
-    }, [readBounds]);
+    }, []);
 
     const register = React.useCallback((leafId: string) => {
         retirements.current.get(leafId)?.();
@@ -87,18 +86,16 @@ export function useSplitCanvasDnD(input: Readonly<{
                 id: splitCanvasEntityTargetId(id, leafId, placement), scope,
                 get acceptedKinds() { return latest.current.entityDrop?.acceptedKinds ?? []; },
                 isCurrent,
-                getBounds: () => {
-                    const rect = readBounds(leafId);
-                    return rect ? { x: rect.left, y: rect.top, width: rect.width, height: rect.height } : null;
-                },
-                containsPointer: pointer => readPlacement(leafId, pointer)?.placement === placement,
+                getBounds: () => readBounds(leafId),
+                containsPointer: (pointer, bounds) => readPlacement(leafId, pointer, bounds).placement === placement,
                 listDestinations: () => {
                     const label = latest.current.entityDrop?.label?.(target);
                     return label ? [{ destination: target, label }] : [];
                 },
                 resolve: context => {
                     const measurement = placement === 'center' ? null : latest.current.readSplitMeasurement(leafId, placement);
-                    const declinedSplit = placement === 'center' && context.pointer ? readPlacement(leafId, context.pointer)?.declined : undefined;
+                    const declinedSplit = placement === 'center' && context.pointer && context.hitBounds
+                        ? readPlacement(leafId, context.pointer, context.hitBounds).declined : undefined;
                     return latest.current.entityDrop!.resolve({
                         item: context.item, target, input: context.input, ...(measurement ?? {}),
                         ...(declinedSplit ? { declinedSplit } : {}),

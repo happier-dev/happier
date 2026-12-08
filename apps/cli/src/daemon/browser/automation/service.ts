@@ -2,7 +2,7 @@ import { BROWSER_AUTOMATION_NOT_IMPLEMENTED_ACTION_KINDS } from '@happier-dev/pr
 import { BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { BrowserActiveTargetV1, BrowserCommandV1, BrowserCommandDispatchResultV1, BrowserEventV1, BrowserAutomationActionKindV1, BrowserAutomationActionRequestV1, BrowserAutomationActionResultV1, BrowserAutomationControllerKindV1, BrowserAutomationControllerStateV1, BrowserAutomationErrorCodeV1, BrowserAutomationRequesterKindV1, BrowserAutomationRequesterRefV1, BrowserAutomationTimelineEntryV1, BrowserAutomationTimelineV1 } from '@happier-dev/protocol';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
-import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionResultV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 
 import { executeBrowserAutomationAction } from './actions';
 import type { BrowserAutomationAdapter, BrowserConfidentialFillPreparation } from './adapters/types';
@@ -12,12 +12,15 @@ import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { SurfaceInputAdmissionFailure, SurfaceInputControl, SurfaceInputExecutionResult } from '../../surfaces/inputControl';
 import { classifyBrowserCommandCompletion } from '../control/types';
+import { logger } from '@/ui/logger';
 import {
   createBrowserAutomationOwnerRegistry,
   type BrowserAutomationOwnerRegistry,
   type BrowserAutomationViewRef,
 } from './owners';
 
+// Recent activity, not an audit log (owner ruling 2026-10-30). This producer
+// owns retention; wire readers and UI control projections do not choose a cap.
 const TIMELINE_MAX_ENTRIES = 500;
 
 // F3/G19: the one owner of "which verbs are declared but not executed" is the protocol
@@ -49,6 +52,7 @@ function browserAdmissionError(errorCode: SurfaceInputAdmissionFailure): Browser
     case 'closed': return 'view_closed';
     case 'human_interrupted': return 'human_interrupted';
     case 'observation_required': return 'stale_navigation';
+    case 'observation_held': return 'policy_denied';
     case 'uncertain': return 'runtime_unavailable';
   }
 }
@@ -62,10 +66,7 @@ export type BrowserAutomationViewLifecycleSubscriber = (
 ) => void;
 
 /** Host policy admission retains the original caller; yielding control is not human input provenance. */
-export type BrowserControllerAuthority = Readonly<
-  | { authority: 'present_user' }
-  | { authority: 'account_automation'; bypassApprovals: true }
->;
+export type BrowserControllerAuthority = Readonly<{ authority: 'present_user' | 'account_automation' }>;
 
 export type BrowserAutomationDaemonService = Readonly<{
   getInputControl(view: BrowserAutomationViewRef): SurfaceInputControl;
@@ -75,9 +76,13 @@ export type BrowserAutomationDaemonService = Readonly<{
     input: BrowserAutomationViewRef & BrowserControllerAuthority,
   ): Promise<BrowserAutomationCancelResult>;
   recordHumanInput(input: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<BrowserAutomationCancelResult>;
+  claimViewerInput(input: BrowserAutomationViewRef & Readonly<{ viewerId: string; controlEpoch?: number }>): Readonly<{ ok: true } | { ok: false; reasonCode: 'stale_control' | 'viewer_not_controlling' }>;
+  registerViewer(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): void;
+  releaseViewerInput(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): Promise<void>;
+  isViewerControlling(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): boolean;
   /** Control commands share the drain; only page-changing commands take input ownership. */
-  executeControlCommand(view: BrowserAutomationViewRef & BrowserCommandV1, authority: 'present_user' | 'account_automation', dispatch: () => Promise<BrowserCommandDispatchResultV1>): Promise<SurfaceInputExecutionResult<BrowserCommandDispatchResultV1>>;
-  handBack(input: BrowserAutomationViewRef & BrowserControllerAuthority): Readonly<{ ok: boolean }>;
+  executeControlCommand(view: BrowserAutomationViewRef & BrowserCommandV1, authority: 'present_user' | 'account_automation', dispatch: (signal?: AbortSignal) => Promise<BrowserCommandDispatchResultV1>): Promise<SurfaceInputExecutionResult<BrowserCommandDispatchResultV1>>;
+  handBack(input: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<Readonly<{ ok: boolean }>>;
   getStatus(view: BrowserAutomationViewRef): BrowserAutomationControllerStateV1;
   getTimeline(view: BrowserAutomationViewRef): BrowserAutomationTimelineV1;
   closeView(view: BrowserAutomationViewRef): void;
@@ -93,6 +98,7 @@ export type BrowserAutomationDaemonService = Readonly<{
 }>;
 
 type ViewRuntime = {
+  view: BrowserAutomationViewRef;
   navigationGeneration: number;
   timeline: BrowserAutomationTimelineEntryV1[];
   inputControl: SurfaceInputControl;
@@ -103,6 +109,8 @@ type ViewRuntime = {
   activeActionKind: BrowserAutomationActionKindV1 | null;
   activeTarget: BrowserActiveTargetV1 | null;
   confidentialPreparationActive: boolean;
+  humanViewerId: string | null;
+  humanViewers: Set<string>;
 };
 
 export function createBrowserAutomationDaemonService(input: Readonly<{
@@ -139,6 +147,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const existing = runtimes.get(key);
     if (existing) return existing;
     const created: ViewRuntime = {
+      view: { browserSessionId: view.browserSessionId, viewId: view.viewId },
       navigationGeneration: 0,
       timeline: [],
       inputControl: owners.getInputControl(view),
@@ -148,6 +157,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       activeActionKind: null,
       activeTarget: null,
       confidentialPreparationActive: false,
+      humanViewerId: null,
+      humanViewers: new Set(),
     };
     runtimes.set(key, created);
     return created;
@@ -160,6 +171,15 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     }
   }
 
+  function adoptSoleHumanViewer(runtime: ViewRuntime): boolean {
+    if (runtime.humanViewerId !== null || runtime.humanViewers.size !== 1
+      || runtime.inputControl.getStatus().controller !== 'human') return false;
+    // Toolbar commands take human control without a stream id. Once there is only
+    // one connected presentation, it is the unambiguous owner of that human hold.
+    runtime.humanViewerId = runtime.humanViewers.values().next().value ?? null;
+    return true;
+  }
+
   function controllerState(view: BrowserAutomationViewRef, runtime: ViewRuntime): BrowserAutomationControllerStateV1 {
     return { ...owners.getControllerState(view, { activeAutomationRequestId: runtime.activeAutomationRequestId,
       ...(runtime.activeController ? { controller: runtime.activeController } : {}) }),
@@ -167,10 +187,26 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       ...(runtime.activeTarget ? { activeTarget: runtime.activeTarget } : {}) };
   }
 
+  async function releasePhysicalInput(view: BrowserAutomationViewRef, runtime: ViewRuntime, drain: Promise<unknown>): Promise<boolean> {
+    await drain;
+    const releaseInput = input.adapter.releaseInput;
+    if (!releaseInput) return true;
+    try {
+      await runtime.inputControl.drainWhile(() => releaseInput(view));
+      return true;
+    } catch {
+      // No page content or native error payload belongs in this lifecycle warning.
+      logger.warn('[browserAutomation] Viewer pointer release was not acknowledged; retry hand back.');
+      return false;
+    }
+  }
+
   function closeView(view: BrowserAutomationViewRef, sourceDestroyed = false): void {
     const key = browserViewKey(view);
     const runtime = runtimes.get(key);
+    const drain = runtime?.inputControl.takeOver('view_closed');
     owners.closeView(view, { sourceDestroyed });
+    if (runtime && drain) void releasePhysicalInput(view, runtime, drain);
     if (!runtime?.activeAutomationRequestId) runtimes.delete(key);
   }
 
@@ -216,22 +252,14 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     });
   }
 
-  async function execute(rawRequest: BrowserAutomationActionRequestV1, context?: Readonly<{ signal?: AbortSignal }>) {
-    const parsed = BrowserAutomationActionRequestV1Schema.safeParse(rawRequest);
-    const runtime = runtimeFor(rawRequest);
-    const engineGeneration = input.adapter.getNavigationGeneration?.(rawRequest) ?? 0;
-    if (runtime.navigationGeneration !== engineGeneration) runtime.inputControl.invalidateObservation();
+  async function execute(request: BrowserAutomationActionRequestV1, context?: Readonly<{ signal?: AbortSignal }>) {
+    const runtime = runtimeFor(request);
+    const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;
+    // The request binds the page generation below. A new page alone is not a
+    // human handback or an uncertain effect requiring recovery observation.
     runtime.navigationGeneration = engineGeneration;
-    const controlEpoch = owners.getControlEpoch(rawRequest);
-    if (!parsed.success) {
-      return failureResult(rawRequest, controlEpoch, runtime.navigationGeneration, 'unsupported_action');
-    }
-    const request = parsed.data;
-
+    const controlEpoch = owners.getControlEpoch(request);
     if (owners.isObservationHeld(request)) await owners.tryReleaseConfidentiality(request);
-    if (owners.isObservationHeld(request) && request.requestedBy !== 'user') {
-      return failureResult(request, controlEpoch, runtime.navigationGeneration, 'policy_denied');
-    }
 
     if (NOT_IMPLEMENTED_ACTIONS.has(request.actionKind)) {
       return failureResult(request, controlEpoch, runtime.navigationGeneration, 'not_implemented');
@@ -245,13 +273,14 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     }
 
     const mutating = isBrowserAutomationMutatingActionKind(request.actionKind);
+    // A page dialog suspends the CDP operation which opened it. Its exact-ID human reply
+    // continues that operation; acquiring input again would deadlock behind the pending click.
+    // The sidecar interaction owner validates the pending dialog before any reply is sent.
+    const humanDialogAnswer = request.requestedBy === 'user' && request.actionKind === 'answerDialog';
+    const ownsInput = mutating && !humanDialogAnswer;
 
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
-    const admissionFailure = mutating ? runtime.inputControl.getAdmissionFailure(requestedBy) : undefined;
-    if (admissionFailure) {
-      return failureResult(request, controlEpoch, runtime.navigationGeneration, browserAdmissionError(admissionFailure));
-    }
-    if (runtime.inputControl.isClosed()) return failureResult(request, controlEpoch, runtime.navigationGeneration, 'view_closed');
+    if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(request, controlEpoch, runtime.navigationGeneration, 'view_closed');
     if (mutating && request.navigationGeneration !== runtime.navigationGeneration) {
       return failureResult(request, controlEpoch, runtime.navigationGeneration, 'stale_navigation');
     }
@@ -261,12 +290,14 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
     const abortController = new AbortController();
     const cancelFromCaller = () => { abortController.abort('user_canceled'); };
-    if (!mutating) {
+    if (!ownsInput) {
       if (context?.signal?.aborted) cancelFromCaller();
       else context?.signal?.addEventListener('abort', cancelFromCaller, { once: true });
     }
+    let inputAdmitted = false;
     const effect = async (signal: AbortSignal) => {
-      if (mutating) {
+      if (ownsInput) {
+        inputAdmitted = true;
         runtime.activeAutomationRequestId = request.automationRequestId;
         runtime.activeRequesterRef = request.requesterRef;
         runtime.activeController = projectAutomationRequesterToController(request.requestedBy);
@@ -283,7 +314,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           getNavigationGenerationAfter: () => input.adapter.getNavigationGeneration?.(request) ?? navigationGenerationBefore,
           now,
           generateTimelineEntryId,
-          executionContext: { signal, deadlineMs: now() + request.timeoutMs,
+          executionContext: { signal, ...(request.timeoutMs === undefined ? {} : { deadlineMs: now() + request.timeoutMs }),
             onActiveTarget: target => {
               if (!mutating || signal.aborted || runtime.activeAutomationRequestId !== request.automationRequestId) return;
               const parsed = BrowserActiveTargetV1Schema.safeParse(target);
@@ -293,7 +324,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
             } },
         });
       } finally {
-        if (mutating) {
+        if (ownsInput) {
           runtime.activeAutomationRequestId = null;
           runtime.activeRequesterRef = null;
           runtime.activeController = null;
@@ -305,10 +336,16 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
     const wasUncertainBeforeRead = runtime.inputControl.getStatus().uncertain;
     try {
-      const readOutcome = !mutating ? await runtime.inputControl.observeWhile(() => effect(abortController.signal),
-        outcome => outcome.interruptionCompletion === 'uncertain' ? 'unknown' : 'known') : undefined;
-      if (!mutating && !readOutcome) return failureResult(request, controlEpoch, runtime.navigationGeneration, 'policy_denied');
-      const execution = mutating ? await runtime.inputControl.execute({
+      // These explicit human reads return to the requesting viewer even during its confidential
+      // hold. Keep them in the existing drain; agent observation still uses observeWhile.
+      const humanInteractionRead = request.requestedBy === 'user'
+        && (request.actionKind === 'clipboardRead' || request.actionKind === 'download' || request.actionKind === 'getInteractionState');
+      const readOutcome = ownsInput ? undefined : humanInteractionRead || humanDialogAnswer
+        ? await runtime.inputControl.drainWhile(() => effect(abortController.signal))
+        : await runtime.inputControl.observeWhile(() => effect(abortController.signal),
+          outcome => outcome.interruptionCompletion === 'uncertain' ? 'unknown' : 'known');
+      if (!ownsInput && !readOutcome) return failureResult(request, controlEpoch, runtime.navigationGeneration, 'policy_denied');
+      const execution = ownsInput ? await runtime.inputControl.execute({
         requestedBy,
         signal: context?.signal,
         effect,
@@ -345,9 +382,9 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       return outcome.result;
     } finally {
       context?.signal?.removeEventListener('abort', cancelFromCaller);
-      if (mutating) {
+      if (ownsInput) {
         if (runtime.inputControl.isClosed()) runtimes.delete(browserViewKey(request));
-        else emitController(request);
+        else if (inputAdmitted) emitController(request);
       } else if (!wasUncertainBeforeRead && runtime.inputControl.getStatus().uncertain) emitController(request);
     }
   }
@@ -356,11 +393,11 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const runtime = runtimeFor(cancelInput);
     const activeRequesterRef = runtime.activeRequesterRef;
     const interruption = runtime.inputControl.takeOver();
+    adoptSoleHumanViewer(runtime);
     runtime.activeTarget = null;
     emitController(cancelInput);
-    // Provenance is stored atomically with admission. The route accepts only host-stamped
-    // present-user authority or policy-admitted automation, never an input-supplied requester
-    // identity. Approval to yield control does not turn an agent into a present user.
+    // Provenance is stored atomically with admission. Routes retain the authenticated
+    // caller; approval to yield control does not turn an agent into a present user.
     if (runtime.activeAutomationRequestId && !activeRequesterRef) {
       return { ok: false, errorCode: 'owner_mismatch' };
     }
@@ -371,7 +408,6 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
   return {
     getInputControl: view => owners.getInputControl(view),
     async prepareConfidentialFill(request, context) {
-      if (context?.authority !== 'present_user') return { status: 'refused', code: 'approval_required' };
       if (!input.adapter.prepareConfidentialFill) return { status: 'refused', code: 'field_verification_unsupported' };
       const runtime = runtimeFor(request);
       if (runtime.inputControl.isClosed()) return { status: 'refused', code: 'target_unavailable' };
@@ -393,7 +429,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         await hold;
       }
       catch { abandonPreparation(); return { status: 'refused', code: 'observation_unavailable' }; }
-      if (context.signal?.aborted || runtime.inputControl.isClosed()) {
+      if (context?.signal?.aborted || runtime.inputControl.isClosed()) {
         abandonPreparation(); return { status: 'refused', code: 'target_changed' };
       }
       let prepared: BrowserConfidentialFillPreparation;
@@ -403,27 +439,22 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       const target = prepared;
       let finished = false;
       owners.setConfidentialitySafetyCheck(request, () => target.isSafe?.() ?? Promise.resolve(false));
-      const current = async () => {
-        if (finished || runtime.inputControl.isClosed() || context.signal?.aborted) return false;
-        const valid = await target.recheck().catch(() => false);
-        return valid && !runtime.inputControl.isClosed() && !context.signal?.aborted;
-      };
+      const current = () => !finished && !runtime.inputControl.isClosed() && !context?.signal?.aborted;
       const submit = target.submit;
       let filled = false;
       let issued = false;
       return {
         ...(target.nativeObservation === 'not_observable' ? { nativeObservation: 'not_observable' as const } : {}),
-        recheck: current,
-        async fill(value, signal, beforeDelivery) {
+        async fill(value, signal) {
           if (issued) return { status: 'refused', code: 'approval_changed' };
-          if (signal?.aborted || context.signal?.aborted) return { status: 'canceled', code: 'canceled' };
-          if (!await current()) return { status: 'refused', code: 'target_changed' };
+          if (signal?.aborted || context?.signal?.aborted) return { status: 'canceled', code: 'canceled' };
+          if (!current()) return { status: 'refused', code: 'target_changed' };
           const result = await runtime.inputControl.execute({ requestedBy: 'human', signal,
             effect: async physicalSignal => {
-              if (physicalSignal.aborted || context.signal?.aborted) return { status: 'canceled', code: 'canceled' } satisfies SecretFillSettlementV1;
-              if (!await current()) return { status: 'refused', code: 'target_changed' } satisfies SecretFillSettlementV1;
+              if (physicalSignal.aborted || context?.signal?.aborted) return { status: 'canceled', code: 'canceled' } satisfies SecretFillSettlementV1;
+              if (!current()) return { status: 'refused', code: 'target_changed' } satisfies SecretFillSettlementV1;
               issued = true;
-              try { return SecretFillSettlementV1Schema.parse(await target.fill(value, physicalSignal, beforeDelivery)); }
+              try { return SecretFillSettlementV1Schema.parse(await target.fill(value, physicalSignal)); }
               catch { return { status: 'unknown', code: 'delivery_unknown' } satisfies SecretFillSettlementV1; }
             },
             classifyCompletion: result => result.status === 'unknown' ? 'unknown' : 'known',
@@ -432,13 +463,13 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           filled = result.value.status === 'filled';
           return result.value;
         },
-        ...(submit && request.submit ? { async submit(signal?: AbortSignal, beforeDelivery?: () => Promise<boolean>) {
-          if (!filled || signal?.aborted || !await current()) return { status: 'refused', code: 'submit_refused' } as const;
+        ...(submit && request.submit ? { async submit(signal?: AbortSignal) {
+          if (!filled || signal?.aborted || !current()) return { status: 'refused', code: 'submit_refused' } as const;
           filled = false;
           const result = await runtime.inputControl.execute({ requestedBy: 'human', signal,
             effect: async physicalSignal => {
-              if (physicalSignal.aborted || !await current()) return { status: 'refused', code: 'submit_refused' } as const;
-              try { return await submit(physicalSignal, beforeDelivery); }
+              if (physicalSignal.aborted || !current()) return { status: 'refused', code: 'submit_refused' } as const;
+              try { return await submit(physicalSignal); }
               catch { return { status: 'unknown', code: 'submit_unknown' } as const; }
             }, classifyCompletion: value => value.status === 'unknown' ? 'unknown' : 'known',
           });
@@ -462,21 +493,25 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     async executeControlCommand(view, authority, dispatch) {
       const runtime = runtimeFor(view);
       if (view.kind === 'focusView') {
+        const errorCode = runtime.inputControl.getObservationFailure(authority === 'present_user' ? 'human' : 'agent');
+        if (errorCode) return { ok: false, errorCode };
         const value = await runtime.inputControl.drainWhile(dispatch);
         return { ok: true, value, interrupted: false, completion: classifyBrowserCommandCompletion(value) };
       }
       if (authority === 'present_user') await recordHumanInput({ ...view, authority });
       const navigationGeneration = input.adapter.getNavigationGeneration?.(view) ?? 0;
-      if (runtime.navigationGeneration !== navigationGeneration) runtime.inputControl.invalidateObservation();
       runtime.navigationGeneration = navigationGeneration;
       try {
         return await runtime.inputControl.execute({
           requestedBy: authority === 'present_user' ? 'human' : 'agent',
-          effect: async () => {
+          // Control commands address the view/history/URL, never coordinates or a DOM
+          // locator from a previous observation. Native page changes must not gate them.
+          requiresObservation: false,
+          effect: async signal => {
             emitController(view);
-            // The broker awaits the actual CDP acknowledgement. Keep admission until it settles;
-            // abort cannot retract a page command already issued to Chromium.
-            return await dispatch();
+            // The engine bridge interrupts pending navigation on cancellation, then drains
+            // its physical acknowledgement before the input owner admits the next command.
+            return await dispatch(signal);
           },
           classifyCompletion: classifyBrowserCommandCompletion,
         });
@@ -484,8 +519,50 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     },
     cancelActive: recordHumanInput,
     recordHumanInput,
-    handBack(view) {
+    claimViewerInput(view) {
       const runtime = runtimeFor(view);
+      if (view.controlEpoch !== undefined && view.controlEpoch !== runtime.inputControl.getStatus().controlEpoch) {
+        return { ok: false, reasonCode: 'stale_control' };
+      }
+      if (runtime.humanViewerId !== null && runtime.humanViewerId !== view.viewerId) {
+        return { ok: false, reasonCode: 'viewer_not_controlling' };
+      }
+      if (runtime.humanViewerId !== view.viewerId) {
+        runtime.humanViewerId = view.viewerId;
+        emitController(view);
+      }
+      return { ok: true };
+    },
+    isViewerControlling(view) {
+      const runtime = runtimes.get(browserViewKey(view));
+      return runtime?.humanViewerId === view.viewerId && controllerState(view, runtime).controller === 'human';
+    },
+    registerViewer(view) {
+      const runtime = runtimeFor(view);
+      runtime.humanViewers.add(view.viewerId);
+      if (adoptSoleHumanViewer(runtime)) emitController(view);
+    },
+    async releaseViewerInput(view) {
+      const runtime = runtimes.get(browserViewKey(view));
+      if (!runtime) return;
+      const wasConnected = runtime.humanViewers.delete(view.viewerId);
+      const wasControlling = runtime.humanViewerId === view.viewerId;
+      if (!wasControlling && wasConnected && adoptSoleHumanViewer(runtime)) emitController(view);
+      // Toolbar commands can hold human control before this viewer sends stream input.
+      // Its last stream disconnect is the same withdrawal boundary as a claimed viewer.
+      if (!wasControlling && !(wasConnected && runtime.humanViewers.size === 0 && runtime.humanViewerId === null)) return;
+      runtime.humanViewerId = null;
+      if (runtime.inputControl.getStatus().controller !== 'human') return;
+      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver('owner_disconnected'))) return;
+      // A different live viewer may claim control while the old pointer is draining.
+      if (runtime.humanViewerId !== null) return;
+      if (runtime.inputControl.handBack()) emitController(view);
+    },
+    async handBack(view) {
+      const runtime = runtimeFor(view);
+      // Retire the viewer before draining, so no new held input can overtake its release.
+      runtime.humanViewerId = null;
+      if (!await releasePhysicalInput(view, runtime, runtime.inputControl.takeOver())) return { ok: false };
       if (!runtime.inputControl.handBack()) return { ok: false };
       emitController(view);
       return { ok: true };
@@ -497,7 +574,9 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     closeView,
     dispose() {
       unsubscribeViewLifecycle?.();
-      for (const runtime of runtimes.values()) { void runtime.inputControl.close('owner_disconnected'); }
+      for (const runtime of runtimes.values()) {
+        void releasePhysicalInput(runtime.view, runtime, runtime.inputControl.close('owner_disconnected'));
+      }
       eventListeners.clear();
     },
     getRuntimeStats: () => ({ runtimeCount: runtimes.size }),

@@ -1,12 +1,13 @@
 import type { CommittedTranscriptAdmission, TranscriptSessionPort } from '../transcriptPort';
+import type { HolderReplayCommit } from '@/subprocess/supervision/sessionHolderReplayPosition';
 import type { StreamedTranscriptSegmentKind } from './segmentKey';
 import type { StreamedTranscriptSegmentState } from './segmentRuntime';
 
 export type StreamedTranscriptWriterSession = TranscriptSessionPort;
 
 export type StreamedTranscriptWriter = Readonly<{
-  appendAssistantDelta: (deltaText: string, opts?: { sidechainId?: string | null }) => void;
-  appendThinkingDelta: (deltaText: string, opts?: { sidechainId?: string | null }) => void;
+  appendAssistantDelta: (deltaText: string, opts?: { sidechainId?: string | null; meta?: Readonly<Record<string, unknown>>; holderReplay?: HolderReplayCommit }) => void;
+  appendThinkingDelta: (deltaText: string, opts?: { sidechainId?: string | null; holderReplay?: HolderReplayCommit }) => void;
   overrideAssistantText: (text: string, opts?: { sidechainId?: string | null }) => boolean;
   overrideThinkingText: (text: string, opts?: { sidechainId?: string | null }) => boolean;
   enableDurableCommits: () => void;
@@ -24,10 +25,13 @@ export type StreamedTranscriptWriter = Readonly<{
   flushAll: (opts: {
     reason: 'tool-call-boundary' | 'turn-end' | 'abort';
     interruptedReason?: string;
+    keepOpen?: boolean;
   }) => Promise<StreamedTranscriptFlushSummary>;
 }>;
 
 export type StreamedTranscriptSegmentFlushSummary = Readonly<{
+  localId: string;
+  meta?: Readonly<Record<string, unknown>>;
   kind: StreamedTranscriptSegmentKind;
   sidechainId: string | null;
   sawText: boolean;

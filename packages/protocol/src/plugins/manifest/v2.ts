@@ -1,14 +1,14 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
-import semver from 'semver';
+import { valid as semverValid } from 'semver';
 import { PluginEnginesV2Schema } from './engines.js';
 export { PluginEnginesV2Schema, type PluginEnginesV2 } from './engines.js';
 
-import { PluginOptionalStringSchema } from '../_shared.js';
+import { PluginHostAccessRequestIdV2Schema, PluginOptionalStringSchema } from '../_shared.js';
 import { CanonicalHttpOriginSchema } from '../../http/canonicalHttpOrigin.js';
 import { CanonicalPluginNetworkHostSuffixSchema } from '../networkHostSuffix.js';
-import { PluginContributesV2Schema } from '../contributions/v2.js';
+import { PluginContributesV2Schema, isDynamicPluginResourceContributionV2 } from '../contributions/v2.js';
 import { PluginDeclaredExecutableRefSchema } from '../contributions/agentAcpTransport.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { PluginIdSchema } from '../pluginId.js';
@@ -36,7 +36,7 @@ const PluginRuntimeAgentFactoryV1Schema = lazyZodSchema(() => z.strictObject({
   loadMode: z.literal('immutable-js'),
 }));
 export const PluginRuntimeV2Schema = lazyZodSchema(() => z.strictObject({
-  apiVersion: z.literal(PLUGIN_RUNTIME_API_VERSION),
+  apiVersion: z._default(z.literal(PLUGIN_RUNTIME_API_VERSION), PLUGIN_RUNTIME_API_VERSION),
   /** Publisher-validated factories in this exact packaged runtime. */
   agentFactories: z.optional(z.array(PluginRuntimeAgentFactoryV1Schema).check(z.superRefine((factories, ctx) => {
     const ids = new Set<string>();
@@ -81,9 +81,11 @@ export type PluginExecutionTargetV2 = z.infer<typeof PluginExecutionTargetV2Sche
 
 export { PluginLocalizedStringV2Schema, type PluginLocalizedStringV2 } from '../contributions/publicTypes.js';
 const HttpMethodSchema = lazyZodSchema(() => z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']));
+/** @deprecated Former manifest limit. The manifest accepts any number of unique environment keys. */
 export const MAX_PLUGIN_ENVIRONMENT_KEYS = 64;
+/** @deprecated Former manifest limit. Environment keys follow the environment name grammar. */
 export const MAX_PLUGIN_ENVIRONMENT_KEY_LENGTH = 128;
-const PluginEnvironmentKeySchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(MAX_PLUGIN_ENVIRONMENT_KEY_LENGTH), z.regex(/^[A-Za-z_][A-Za-z0-9_]*$/)));
+const PluginEnvironmentKeySchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.regex(/^[A-Za-z_][A-Za-z0-9_]*$/)));
 export const PluginNetworkTargetV2Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('fixedOrigin'), origin: CanonicalHttpOriginSchema }),
   /**
@@ -112,10 +114,12 @@ function uniqueArray<T extends z.ZodMiniType>(schema: T): z.ZodMiniArray<T> {
 function uniqueNonEmptyArray<T extends z.ZodMiniType>(schema: T): z.ZodMiniArray<T> {
   return uniqueArray(schema).check(z.minLength(1));
 }
-const PluginHostAccessCommonV2Schema = lazyZodSchema(() => z.object({
-  id: z.string().check(z.trim(), z.minLength(1)),
-  reason: PluginLocalizedStringV2Schema,
-}));
+function pluginHostAccessCommonV2Shape() {
+  return {
+    id: PluginHostAccessRequestIdV2Schema,
+    reason: PluginLocalizedStringV2Schema,
+  };
+}
 const PluginConnectedAccountsHostAccessScopeV2Schema = lazyZodSchema(() => z.strictObject({
   serviceRefs: uniqueNonEmptyArray(asProtocolZod(PluginContributionReferenceV2Schema)),
   accountScopes: z.optional(uniqueNonEmptyArray(z.string().check(z.trim(), z.minLength(1)))),
@@ -140,22 +144,25 @@ const PluginConnectedAccountsHostAccessScopeV2Schema = lazyZodSchema(() => z.str
     });
   }
 })));
-const PluginConnectedAccountsHostAccessRequestV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+const PluginConnectedAccountsHostAccessRequestV2Schema = lazyZodSchema(() => z.strictObject({
+  ...pluginHostAccessCommonV2Shape(),
   capability: z.literal('connectedAccounts'),
   scope: PluginConnectedAccountsHostAccessScopeV2Schema,
-})));
-const PluginSessionsHostAccessRequestV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+}));
+const PluginSessionsHostAccessRequestV2Schema = lazyZodSchema(() => z.strictObject({
+  ...pluginHostAccessCommonV2Shape(),
   capability: z.literal('sessions'),
   scope: z.strictObject({
     access: uniqueNonEmptyArray(z.enum(['read', 'write', 'control'])),
     machineIds: z.optional(uniqueNonEmptyArray(z.string().check(z.trim(), z.minLength(1)))),
     projectIds: z.optional(uniqueNonEmptyArray(z.string().check(z.trim(), z.minLength(1)))),
   }),
-})));
-const PluginAccountStorageHostAccessRequestV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+}));
+const PluginAccountStorageHostAccessRequestV2Schema = lazyZodSchema(() => z.strictObject({
+  ...pluginHostAccessCommonV2Shape(),
   capability: z.literal('storage.account'),
   scope: z.strictObject({ enabled: z.literal(true) }),
-})));
+}));
 const PluginMcpHostAccessScopeV2Schema = lazyZodSchema(() => z.strictObject({
   serverRefs: z._default(uniqueArray(asProtocolZod(PluginContributionReferenceV2Schema)), []),
   discoverySourceRefs: z._default(uniqueArray(asProtocolZod(PluginContributionReferenceV2Schema)), []),
@@ -199,10 +206,11 @@ const PluginMcpHostAccessScopeV2Schema = lazyZodSchema(() => z.strictObject({
     });
   }
 })));
-const PluginMcpHostAccessRequestV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+const PluginMcpHostAccessRequestV2Schema = lazyZodSchema(() => z.strictObject({
+  ...pluginHostAccessCommonV2Shape(),
   capability: z.literal('mcp'),
   scope: PluginMcpHostAccessScopeV2Schema,
-})));
+}));
 const PluginOptionalHostAccessRequestVariantsV2 = [
   PluginConnectedAccountsHostAccessRequestV2Schema,
   PluginSessionsHostAccessRequestV2Schema,
@@ -210,66 +218,77 @@ const PluginOptionalHostAccessRequestVariantsV2 = [
   PluginMcpHostAccessRequestV2Schema,
 ] as const;
 const PluginHostAccessRequestVariantsV2 = [
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('network'),
     scope: z.strictObject({
       targets: uniqueNonEmptyArray(PluginNetworkTargetV2Schema),
       methods: z.optional(uniqueNonEmptyArray(HttpMethodSchema)),
       privateNetwork: z.optional(z.boolean()),
     }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('network.client'),
     scope: z.strictObject({
       targets: uniqueNonEmptyArray(PluginNetworkTargetV2Schema),
       transports: uniqueNonEmptyArray(z.enum(['websocket', 'webrtc'])),
       privateNetwork: z._default(z.boolean(), false),
     }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('filesystem'),
     scope: z.strictObject({
       locations: uniqueNonEmptyArray(z.union([
         z.strictObject({ root: z.enum(['pluginData', 'workspace']), pathPrefix: z.optional(z.string().check(z.minLength(1))) }),
         z.strictObject({ root: z.literal('project'), projectId: z.optional(z.string().check(z.minLength(1))), pathPrefix: z.optional(z.string().check(z.minLength(1))) }),
+        z.strictObject({ root: z.literal('machine'), pathPrefix: z.string().check(z.minLength(1), z.regex(/^(?:\/|[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/])/u)) }),
       ])),
       access: uniqueNonEmptyArray(z.enum(['read', 'write', 'delete'])),
-    }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+    }).check(z.refine(scope => !scope.locations.some(location => location.root === 'machine')
+      || scope.access.every(access => access === 'read'), 'Machine filesystem observation is read-only')),
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('process'),
     scope: z.strictObject({
       executables: uniqueNonEmptyArray(PluginDeclaredExecutableRefSchema),
-      envKeys: z.optional(uniqueNonEmptyArray(PluginEnvironmentKeySchema).check(z.maxLength(MAX_PLUGIN_ENVIRONMENT_KEYS))),
+      envKeys: z.optional(uniqueNonEmptyArray(PluginEnvironmentKeySchema)),
     }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('environment'),
     scope: z.strictObject({
-      keys: uniqueNonEmptyArray(PluginEnvironmentKeySchema).check(z.maxLength(MAX_PLUGIN_ENVIRONMENT_KEYS)),
+      keys: uniqueNonEmptyArray(PluginEnvironmentKeySchema),
     }),
-  }))),
+  })),
   PluginConnectedAccountsHostAccessRequestV2Schema,
   PluginSessionsHostAccessRequestV2Schema,
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('terminal'),
     scope: z.strictObject({ operations: uniqueNonEmptyArray(z.enum(['open', 'send', 'resize', 'close'])) }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('browser'),
     scope: z.strictObject({
       operations: uniqueNonEmptyArray(z.enum(['read', 'navigate', 'interact', 'automate'])),
       origins: z.optional(uniqueNonEmptyArray(CanonicalHttpOriginSchema)),
     }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('clipboard'),
     scope: z.strictObject({ access: uniqueNonEmptyArray(z.enum(['read', 'write'])) }),
-  }))),
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginHostAccessCommonV2Schema, {
+  })),
+  lazyZodSchema(() => z.strictObject({
+    ...pluginHostAccessCommonV2Shape(),
     capability: z.literal('externalLinks'),
     scope: z.strictObject({ origins: uniqueNonEmptyArray(CanonicalHttpOriginSchema) }),
-  }))),
+  })),
   PluginAccountStorageHostAccessRequestV2Schema,
   PluginMcpHostAccessRequestV2Schema,
 ] as const;
@@ -324,6 +343,17 @@ export type PluginManifestHostAccessV2 = z.infer<typeof PluginManifestHostAccess
 
 export const PluginManifestActivationV2Schema = lazyZodSchema(() => z.optional(z.strictObject({
   events: z._default(z.array(z.strictObject({ kind: z.literal('startup') })), []),
+  /** A declaration-only positive demand; plugin domain rules still run after activation. */
+  configuration: z.optional(z.strictObject({
+    accountCollections: z.optional(z.array(z.strictObject({
+      pluginId: asProtocolZod(PluginIdSchema),
+      collectionId: asProtocolZod(PluginContributionLocalIdSchema),
+    })).check(z.minLength(1))),
+    automationEventSources: z.optional(z.literal(true)),
+    /** Existing authenticated Artifact census; no content is opened to establish demand. */
+    artifactKinds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+  }).check(z.refine(value => Boolean(value.accountCollections?.length || value.automationEventSources || value.artifactKinds?.length),
+    'Configuration activation requires a declared demand source.'))),
 })));
 export type PluginManifestActivationV2 = z.infer<typeof PluginManifestActivationV2Schema>;
 
@@ -331,11 +361,11 @@ function createPluginManifestV2Schema() {
   return z.strictObject({
   schemaVersion: z.literal(2),
   id: asProtocolZod(PluginIdSchema),
-  version: z.string().check(z.trim(), z.refine((value) => semver.valid(value) === value, 'Plugin manifest version must be a canonical semver version.')),
+  version: z.string().check(z.trim(), z.refine((value) => semverValid(value) === value, 'Plugin manifest version must be a canonical semver version.')),
   displayName: PluginLocalizedStringV2Schema,
   description: z.optional(PluginLocalizedStringV2Schema),
   engines: PluginEnginesV2Schema,
-  runtime: PluginRuntimeV2Schema,
+  runtime: z._default(PluginRuntimeV2Schema, { apiVersion: PLUGIN_RUNTIME_API_VERSION }),
   entrypoints: z.optional(PluginEntrypointsV2Schema),
   brand: z.optional(PluginBrandV2Schema),
   executionTarget: z.optional(PluginExecutionTargetV2Schema),
@@ -417,9 +447,28 @@ export function resolvePluginActionConnectedAccountUseRequestsV2(
 ): readonly PluginActionConnectedAccountUseRequestV2[] | null {
   const actions = manifest.contributes.actions.filter(action => action.id === actionId);
   if (actions.length !== 1) return null;
+  return resolveConnectedAccountUseRequests(manifest, { family: 'actions', localId: actionId }, actions[0]!.hostAccess);
+}
+
+/** Dynamic Resources consume the same declared HostAccess requests as Actions. */
+export function resolvePluginResourceConnectedAccountUseRequestsV2(
+  manifest: Pick<ParsedPluginManifestV2, 'id' | 'hostAccess' | 'contributes'>,
+  resourceId: string,
+): readonly PluginActionConnectedAccountUseRequestV2[] | null {
+  const resources = manifest.contributes.resources.filter(resource => resource.id === resourceId);
+  const resource = resources.length === 1 ? resources[0] : null;
+  return resource && isDynamicPluginResourceContributionV2(resource)
+    ? resolveConnectedAccountUseRequests(manifest, { family: 'resources', localId: resourceId }, resource.hostAccess) : null;
+}
+
+function resolveConnectedAccountUseRequests(
+  manifest: Pick<ParsedPluginManifestV2, 'id' | 'hostAccess'>,
+  contribution: Readonly<{ family: 'actions' | 'resources'; localId: string }>,
+  requestIds: readonly string[] | undefined,
+): readonly PluginActionConnectedAccountUseRequestV2[] | null {
   try {
     return Object.freeze(resolvePluginContributionHostAccessRequestsV2({ manifest, pluginId: manifest.id,
-      contribution: { family: 'actions', localId: actionId }, requestIds: actions[0]!.hostAccess,
+      contribution, requestIds,
     }).flatMap(entry => entry.request.capability === 'connectedAccounts' && entry.request.scope.operations.includes('use')
       ? [Object.freeze({ request: entry.request, required: entry.required })] : []));
   } catch { return null; }

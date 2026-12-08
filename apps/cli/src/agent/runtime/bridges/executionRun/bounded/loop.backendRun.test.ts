@@ -10,6 +10,7 @@ import {
 } from '@/agent/runtime/bridges/executionRun/testkit';
 
 import { executeBoundedBackendRun } from '@/agent/runtime/bridges/executionRun/bounded/loop';
+import { buildNativeReviewOutputSchema } from '@/agent/reviews/normalize/nativeReviewOutputSchema';
 
 const mockedLogger = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -896,42 +897,18 @@ describe('executeBoundedBackendRun', () => {
           return;
         }
 
-        const hasFullFindingContract =
-          prompt.includes('"id": string')
-          && prompt.includes('"title": string')
-          && prompt.includes('"severity": "blocker"|"high"|"medium"|"low"|"nit"')
-          && prompt.includes('"category": "correctness"|"security"|"performance"|"maintainability"|"testing"|"style"|"docs"');
-
-        ctrl.buffer = hasFullFindingContract
-          ? [
-              '{',
-              '  "summary": "Ok",',
-              '  "findings": [',
-              '    {',
-              '      "id": "f1",',
-              '      "title": "Prompt is ignored",',
-              '      "severity": "medium",',
-              '      "category": "correctness",',
-              '      "summary": "The backend ignores the prompt parameter.",',
-              '      "filePath": "apps/cli/src/agent/reviews/prompt/buildStandardReviewPrompt.ts",',
-              '      "startLine": 137,',
-              '      "endLine": 137',
-              '    }',
-              '  ]',
-              '}',
-            ].join('\n')
-          : [
-              '{',
-              '  "summary": "Ok",',
-              '  "findings": [',
-              '    {',
-              '      "severity": "medium",',
-              '      "category": "correctness",',
-              '      "summary": "Missing id/title because the repair prompt did not specify them."',
-              '    }',
-              '  ]',
-              '}',
-            ].join('\n');
+        ctrl.buffer = JSON.stringify({
+          reviewOutcome: 'complete', quality: null, summary: 'Review complete',
+          overviewMarkdown: 'The backend ignores the prompt parameter.',
+          findings: [{
+            id: 'f1', title: 'Prompt is ignored', severity: 'medium', category: 'correctness',
+            summary: 'The backend ignores the prompt parameter.',
+            filePath: 'apps/cli/src/agent/reviews/prompt/buildStandardReviewPrompt.ts',
+            startLine: 137, endLine: 137, whyItMatters: null, evidence: null,
+            confidence: null, suggestion: null, patch: null,
+          }],
+          questions: [], assumptions: [],
+        });
       },
       { runtimeId, onWaitForTurnCompletion: async () => {} },
     );
@@ -987,6 +964,7 @@ describe('executeBoundedBackendRun', () => {
 
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain('return ONLY valid JSON');
+    expect(prompts[1]).toContain(JSON.stringify(buildNativeReviewOutputSchema(undefined)));
     expect(prompts[1]).not.toContain('Do not run any tools.');
     expect(prompts[1]).toContain('If you have not yet inspected the workspace or gathered enough evidence');
     expect(finishRun).toHaveBeenCalledWith(
@@ -1073,106 +1051,6 @@ describe('executeBoundedBackendRun', () => {
     });
 
     expect(waitTimeouts).toEqual([undefined]);
-    expect(finishRun).toHaveBeenCalledWith(
-      runId,
-      expect.objectContaining({ status: 'succeeded' }),
-      expect.objectContaining({
-        output: expect.objectContaining({ status: 'succeeded' }),
-      }),
-      expect.objectContaining({ kind: 'review_findings.v2' }),
-    );
-  });
-
-  it('keeps waiting past the bounded interval when backend liveness cannot be probed', async () => {
-    const runId = 'run_liveness_probe_failed_continues_1';
-    const callId = 'subagent_run_liveness_probe_failed_continues_1';
-    const sidechainId = callId;
-    const runtimeId = 'child_session_liveness_probe_failed';
-
-    let resolveTurn!: () => void;
-    const turnDone = new Promise<void>((resolve) => {
-      resolveTurn = resolve;
-    });
-
-    let resolveTerminal!: () => void;
-    const terminalPromise = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
-
-    let ctrl!: ExecutionRunBackendController;
-    const cancel = vi.fn(async () => {});
-    const runtime: ExecutionRunHostRuntime = Object.freeze({
-      async readResumeSupport() {
-        return false;
-      },
-      async provisionRuntime() {
-        return { runtimeId };
-      },
-      async deliverInput() {
-        ctrl.buffer = JSON.stringify({ findings: [], summary: 'ok' });
-        setTimeout(resolveTurn, 25);
-        return { status: 'admitted' as const };
-      },
-      getRuntimeLifetimeSignal: () => new AbortController().signal,
-      cancel,
-      async dispose(): Promise<void> {},
-      async waitForTurnCompletion(): Promise<void> {
-        await turnDone;
-      },
-      subscribeMessages() {
-        return () => undefined;
-      },
-    });
-
-    ctrl = {
-      kind: 'backend',
-      controllerOccurrenceId: `${runId}-occurrence`,
-      backend: runtime,
-      backendSupportsResume: false,
-      runtimeId,
-      buffer: '',
-      sidechainStreamBuffer: '',
-      sidechainStreamKey: '',
-      streamWriter: null,
-      cancelled: false,
-      turnCount: 0,
-      turnEpoch: 0,
-      turnInFlight: false,
-      turnCancelReason: null,
-      turnCancelEpoch: null,
-      admittedLiveInterventions: [],
-      admittedLiveInterventionsSignal: null,
-      lastMarkerWriteAtMs: 0,
-      terminalPromise,
-      resolveTerminal,
-    };
-
-    const finishRun = vi.fn<FinishExecutionRun>();
-
-    await executeBoundedBackendRun({
-      runId,
-      callId,
-      sidechainId,
-      startedAtMs: 0,
-      params: {
-        sessionId: 'parent_session_liveness_probe_failed',
-        intent: 'review',
-        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'review it',
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
-      controllers: new Map([[runId, ctrl]]),
-      sendAcp: async () => {},
-      parentProvider: TEST_PRIMARY_BACKEND_ID,
-      getNowMs: () => 1,
-      boundedTimeoutMs: 10,
-      finishRun,
-    });
-
-    expect(cancel).not.toHaveBeenCalled();
     expect(finishRun).toHaveBeenCalledWith(
       runId,
       expect.objectContaining({ status: 'succeeded' }),

@@ -1,14 +1,16 @@
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { projectUsageAnalyticsBatchDelivery, repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
+import { installBrowserClipboardBoundary, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { UsageRecapComposer } from './UsageRecapComposer';
+import { openUsageRecapComposer, UsageRecapComposer } from './UsageRecapComposer';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -18,25 +20,39 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 } from '@happier-dev/protocol/account/publicProfilePublication';
+import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
+import { useOptionalCurrentUiContextReader, type CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 // The platform clipboard and the router are the effect boundaries; Action admission stays real.
-const clipboard = vi.hoisted(() => vi.fn<(text: string) => Promise<boolean>>());
-vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard }));
+const clipboard = vi.hoisted(() => vi.fn<(text: string) => Promise<void>>());
+const captureImage = vi.hoisted(() => vi.fn<(target: { testID?: string }) => Promise<string>>());
+vi.mock('react-native-view-shot/src/RNViewShot.web', () => ({ default: { captureRef: captureImage } }));
+beforeEach(() => { installBrowserClipboardBoundary(clipboard); });
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+// Focus and dismissable-layer listeners belong to the browser; modal ownership stays real.
+vi.mock('@/utils/web/radixCjs', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/utils/web/radixCjs')>();
+  const Inline = (props: React.PropsWithChildren) => props.children;
+  return { ...actual, requireRadixDismissableLayer: () => ({ Root: Inline, Branch: Inline }),
+    requireRadixFocusScope: () => ({ Root: Inline }) };
+});
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
+let commandReader: CurrentUiContextReader | null = null;
 afterEach(async () => { standardCleanup(); clipboard.mockReset(); routerPush.mockReset(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; vi.restoreAllMocks(); });
 const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
   cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } } };
 
 async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], query = normalizeUsageQuery({ agents: ['claude', 'codex'] }), beforeRender?: () => void,
-  options: Readonly<{ publicProfiles?: boolean; onClose?: () => void }> = {}) {
+  options: Readonly<{ publicProfiles?: boolean; onClose?: () => void; initialOutput?: 'badge' | 'profile_link'; modal?: boolean }> = {}) {
   await import('@/sync/ops/actions/defaultActionExecutor');
   const features = createRootLayoutFeaturesResponse();
   if (options.publicProfiles) features.features.account = { ...features.features.account, publicProfiles: { enabled: true } };
@@ -50,24 +66,238 @@ async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], qu
   const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
   await getServerFeaturesSnapshot({ serverId: server.id, force: true });
   let updateQuery!: (next: UsageQuery) => void;
+  let openModal!: () => void;
   function Host() {
+    commandReader = useOptionalCurrentUiContextReader();
     const [shownQuery, setQuery] = React.useState(query);
     updateQuery = setQuery;
-    return <UsageRecapComposer query={shownQuery} serverId={server.id} onClose={options.onClose ?? (() => {})} />;
+    return <UsageRecapComposer query={shownQuery} serverId={server.id} onClose={options.onClose ?? (() => {})}
+      {...(options.initialOutput ? { initialOutput: options.initialOutput } : {})} />;
+  }
+  function ModalHost() {
+    commandReader = useOptionalCurrentUiContextReader();
+    const Bridge = useCurrentUiContextCommandBridge();
+    openModal = () => openUsageRecapComposer({ query, serverId: server.id }, Bridge);
+    return null;
   }
   beforeRender?.();
-  const screen = await renderScreen(<Host />);
+  const screen = await renderMountedCurrentUiContext(options.modal ? <ModalHost /> : <Host />,
+    { withModalProvider: options.modal, createNodeMock: element => {
+      const { testID } = element.props as { testID?: string };
+      return ['usage-recap-composer.card', 'usage-recap-image.card'].includes(testID ?? '') ? { testID } : null;
+    } });
+  if (options.modal) await act(async () => { openModal(); });
   return { screen, updateQuery };
 }
 
 describe('recap composer through authorized query and composition', () => {
-  it('starts with Whole usage independently of page source filters and keeps its admitted preview on source-only updates', async () => {
+  it('retains agent policy when a source choice composes its selected preview', async () => {
+    const reads: unknown[] = [];
+    const { screen } = await mount(request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      reads.push(request.body);
+      return Response.json(accounting);
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    act(() => { storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'usage.recap.private.compose': { disabledSurfaces: ['agent'] } },
+    }) } })); });
+    const before = reads.length;
+    const source = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'usage.board.recap.sourceLabel: usage.board.recap.source_happier_only');
+    expect(source).toBeDefined();
+    await act(async () => { await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: source!.id }, context: { surface: 'agent' } }); });
+    await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).some(node =>
+      String(node.props.diagnosticCode).includes('disabled'))).toBe(true));
+    expect(reads).toHaveLength(before);
+    await act(async () => { choice(screen, 'usage-recap-source').props.onSelectTab('whole_usage'); });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    expect(reads.length).toBeGreaterThan(before);
+  });
+
+  it('returns the mounted delivery refusal without claiming a private image was saved', async () => {
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.save')?.props.accessibilityState.disabled).toBe(false));
+    act(() => { storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'usage.recap.private.deliver': { disabledSurfaces: ['agent'] } },
+    }) } })); });
+    const save = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'usage.board.recap.save');
+    expect(save).toBeDefined();
+    await act(async () => {
+      expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+        input: { commandId: save!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    });
+  });
+
+  it('downloads the export PNG after the mounted Save button becomes busy', async () => {
+    // Keep the admitted preview and delivery inputs on the same observation clock.
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined,
+      undefined, undefined, { modal: true });
+    const button = () => screen.findByTestId('usage-recap-composer.save');
+    await vi.waitFor(() => expect(button()?.props.accessibilityState.disabled).toBe(false));
+    const save = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'usage.board.recap.save')!;
+    const exportPng = 'data:image/png;base64,iVBORw==';
+    const previewPng = 'data:image/png;base64,iVBORwA=';
+    const capture = createDeferred<void>();
+    captureImage.mockImplementationOnce(async target => {
+      await capture.promise;
+      return target.testID === 'usage-recap-image.card' ? exportPng : previewPng;
+    });
+    const download = { click: vi.fn(), style: {} };
+    try {
+      let pending!: ReturnType<typeof executeCurrentUiContextAction>;
+      await act(async () => {
+        pending = executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+          input: { commandId: save.id }, context: { surface: 'ui' } });
+      });
+      const renderStage = () => screen.findByTestId('usage-recap-image.stage');
+      const started = await Promise.race([
+        vi.waitFor(() => expect(renderStage() !== null || captureImage.mock.calls.length > 0).toBe(true)).then(() => null),
+        pending,
+      ]);
+      expect(started).toBeNull();
+      expect(button()?.props.accessibilityState.disabled).toBe(true);
+      const stage = renderStage();
+      if (stage) await act(async () => { stage.props.onLayout(); });
+      await act(async () => {
+        vi.stubGlobal('document', { createElement: () => download });
+        capture.resolve();
+        expect(await pending).toMatchObject({ ok: true, result: { value: { status: 'delivered' } } });
+      });
+      expect(download).toMatchObject({ href: exportPng, download: expect.stringMatching(/\.png$/) });
+      expect(download.click).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      captureImage.mockReset();
+    }
+  });
+
+  it('lets agents and visible controls choose the same mounted image presentation, retiring departed output commands', async () => {
+    const { screen } = await mount(publicHome(true, []), undefined, undefined, { publicProfiles: true });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    const command = (title: string) => commandReader!.readCurrentUiContext()?.commands.find(row => row.title === title);
+    const sourceTitle = 'usage.board.recap.sourceLabel: usage.board.recap.source_happier_only';
+    expect(command(sourceTitle)).toBeDefined();
+    const sourceId = command(sourceTitle)!.id;
+    await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: sourceId }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
+    expect(choice(screen, 'usage-recap-source').props.activeTabId).toBe('happier_only');
+    await act(async () => { choice(screen, 'usage-recap-source').props.onSelectTab('whole_usage'); });
+    expect(choice(screen, 'usage-recap-source').props.activeTabId).toBe('whole_usage');
+    await act(async () => { outputTabs(screen)!.props.onSelectTab('badge'); });
+    expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: sourceId }, context: { surface: 'agent' } })).toMatchObject({ ok: false });
+    const themeTitle = 'publicIdentity.share.theme: publicIdentity.share.theme_dark';
+    await vi.waitFor(() => expect(command(themeTitle)).toBeDefined());
+    await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: command(themeTitle)!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
+    expect(choice(screen, 'usage-recap-share-theme').props.activeTabId).toBe('dark');
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('markdown|badge|tokens|dark'));
+  });
+  it('composes All personal usage without inventing an epoch start', async () => {
+    const reads: ReturnType<typeof UsageAnalyticsQueryRequestSchema.parse>[] = [];
+    const { screen } = await mount(request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      reads.push(UsageAnalyticsQueryRequestSchema.parse(request.body));
+      return Response.json({ ...accounting, contributions: [{ id: 'all-observation', observedAtMs: Date.now() - 1000,
+        eventCount: 1, sessionId: null, turnId: null, agentId: 'codex', modelId: null, machineId: null,
+        projectKey: null, workspaceId: null, source: 'native', tokens: accounting.totals.tokens, cost: accounting.totals.cost }] });
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    await act(async () => {
+      screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-period')!.props.onSelectTab('all');
+    });
+    await vi.waitFor(() => expect(reads.some(query => query.granularity === 'week')).toBe(true));
+    const request = reads.find(query => query.granularity === 'week')!;
+    expect(request.dateRange?.endMs).toEqual(expect.any(Number));
+    expect(request.dateRange).not.toHaveProperty('startMs');
+    await vi.waitFor(() => expect({
+      disabled: screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled,
+      diagnostics: screen.findAllByType(SurfaceStateCard).flatMap(node => node.props.diagnosticCode ? [node.props.diagnosticCode] : []),
+    }).toEqual({ disabled: false, diagnostics: [] }));
+  });
+
+  it('preserves a safe rejected compact-wire field behind the existing Details disclosure', async () => {
+    const paths: string[] = [];
+    const { screen } = await mount(request => {
+      paths.push(request.path);
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const input = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      return Response.json({ v: 1, results: input.queries.map(query => ({ query, value: { ...accounting,
+        totals: { ...accounting.totals, tokens: { ...accounting.totals.tokens, input: 'private-invalid-value' } } } })) });
+    }, undefined, undefined, { modal: true });
+    await vi.waitFor(() => expect({ paths, states: screen.findAllByType(SurfaceStateCard).map(node => ({
+      kind: node.props.kind, title: node.props.title, diagnosticCode: node.props.diagnosticCode,
+    })) }).toMatchObject({ states: expect.arrayContaining([expect.objectContaining({
+      diagnosticCode: expect.stringContaining('results.0.value.totals.tokens.input'),
+    })]) }));
+    const details = screen.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode).join('\n');
+    expect(details).toContain('usage_query_result_invalid');
+    expect(details).toContain('invalid_type');
+    expect(details).not.toContain('private-invalid-value');
+    expect(screen.findAllByType(SurfaceStateCard)[0]!.findAll(node => node.props.children === details)).toHaveLength(0);
+    const disclosure = commandReader!.readCurrentUiContext()?.commands.find(command => command.title.endsWith(': approvals.technicalDetails'));
+    expect(disclosure).toBeDefined();
+    await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: disclosure!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: true }); });
+    expect(screen.findAllByType(SurfaceStateCard)[0]!.findAll(node => node.props.children === details).length).toBeGreaterThan(0);
+  });
+
+  it('composes the Overview compact read with its own selected facts instead of inheriting widget omissions', async () => {
+    const requests: unknown[] = [];
+    const { screen } = await mount(request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      requests.push(request.body);
+      const input = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const contributions = Array.from({ length: 41 }, (_, index) => ({ id: `recap-event-${index}`, observedAtMs: Date.now() - 1000,
+        eventCount: 1,
+        sessionId: null, turnId: null, agentId: 'codex', modelId: 'model', machineId: null, projectKey: null,
+        workspaceId: null, source: 'native', tokens: accounting.totals.tokens, cost: {
+          reportedUsd: [0.10000000000000002, 0.2, 0.3][index] ?? 0, estimatedUsd: 0, currency: 'USD',
+          costSource: index === 2 ? 'provider_reported_api_equivalent' as const : 'provider_reported' as const } }));
+      const value = repriceUsageAnalyticsResponse({ ...accounting, contributions, totals: { ...accounting.totals, eventCount: 41,
+        tokens: { ...accounting.totals.tokens, input: 410, output: 82, total: 492 } } }, bundledUsageModelPriceCatalog);
+      const chunks = [...projectUsageAnalyticsBatchDelivery({ v: 1, results: input.queries.map(query => ({ query, value })) }, input, true)];
+      return new Response(chunks.map(chunk => JSON.stringify(chunk) + '\n').join(''),
+        { headers: { 'Content-Type': 'application/x-ndjson' } });
+    }, normalizeUsageQuery({ includeSeries: false, includeActivity: true, includeInsights: true, includeLeaders: true,
+      includeComparison: false, includeQuotaHistory: false, includeSessionEvidence: false,
+      includeTranscriptEvidence: false, includeWorkEvidence: false }));
+    await vi.waitFor(() => expect({ ready: screen.findByTestId('usage-recap-composer.card') !== null,
+      failures: screen.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode) }).toMatchObject({ ready: true }));
+    expect(screen.findByTestId('usage-recap-composer.card')!.props.accessibilityLabel).toContain('492');
+    expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(false);
+    expect(requests).toHaveLength(1);
+    // Linked-work allocation and private interval evidence explicitly admit detail;
+    // the parent Overview's broad leaders/calendar and comparison are not acquired.
+    expect(requests[0]).toMatchObject({ contributionQueries: [expect.anything()], sessionQueries: [], queries: [expect.objectContaining({
+      includeInsights: true, includeLeaders: false, includeSeries: false, includeActivity: false,
+      breakdowns: ['agent'],
+    })] });
+    await act(async () => {
+      for (const field of ['activeDays', 'streak', 'agentMix', 'parallel', 'work', 'cache']) {
+        screen.findByTestId(`usage-recap-field-${field}.switch`)!.props.onValueChange(false);
+      }
+    });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(false));
+    expect(requests[1]).toMatchObject({ contributionQueries: [], sessionQueries: [], queries: [expect.objectContaining({
+      includeInsights: false, includeLeaders: false, includeSeries: false, includeActivity: false, breakdowns: [],
+    })] });
+    expect(screen.findByTestId('usage-recap-composer.card')!.props.accessibilityLabel).toContain('492');
+  });
+  it('composes private Whole usage independently of public recap policy and page source filters, keeping its admitted preview on source-only updates', async () => {
     const requests: unknown[] = [];
     const { screen, updateQuery } = await mount(request => {
       if (request.path !== '/v2/usage/query') return undefined;
       requests.push(request.body);
       return Response.json(accounting);
-    }, normalizeUsageQuery({ sources: ['native'], execution: 'outside' }));
+    }, normalizeUsageQuery({ sources: ['native'], execution: 'outside' }), () => {
+      storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+        v: 1, actions: { 'usage.recap.compose': { enabled: false } },
+      }) } }));
+    });
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')!.props.accessibilityLabel).toContain('12'));
     const beforePageChange = requests.length;
     await act(async () => { updateQuery(normalizeUsageQuery({ sources: ['runtime'], execution: 'unknown' })); });
@@ -78,11 +308,34 @@ describe('recap composer through authorized query and composition', () => {
       expect(UsageAnalyticsQueryRequestSchema.parse(request).filters).not.toHaveProperty('execution');
     }
   });
+  it('toggles Whole usage and Happier only through the same composition: Happier only asks for Happier execution, Whole drops it again', async () => {
+    const requests: unknown[] = [];
+    const { screen } = await mount(request => {
+      if (request.path !== '/v2/usage/query') return undefined;
+      requests.push(request.body);
+      return Response.json(accounting);
+    });
+    const source = () => screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-source')!;
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    expect(source().props.activeTabId).toBe('whole_usage');
+    expect(source().props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['whole_usage', 'happier_only']);
+    const executionOf = (request: unknown) => (UsageAnalyticsQueryRequestSchema.parse(request).filters as { execution?: string } | undefined)?.execution;
+    expect(requests.map(executionOf)).toEqual(requests.map(() => undefined));
+    const before = requests.length;
+    await act(async () => { source().props.onSelectTab('happier_only'); });
+    await vi.waitFor(() => expect(requests.slice(before).some(request => executionOf(request) === 'happier')).toBe(true));
+    expect(source().props.activeTabId).toBe('happier_only');
+    const during = requests.length;
+    await act(async () => { source().props.onSelectTab('whole_usage'); });
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThan(during));
+    expect(source().props.activeTabId).toBe('whole_usage');
+    expect(requests.slice(during).every(request => executionOf(request) === undefined)).toBe(true);
+  });
   it.each(['style', 'format'] as const)('admits %s changes through the same composition Action instead of altering an authorized preview locally', async choice => {
     const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
     storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-      v: 1, actions: { 'usage.recap.compose': { enabled: false } },
+      v: 1, actions: { 'usage.recap.private.compose': { enabled: false } },
     }) } }));
     await act(async () => {
       if (choice === 'style') screen.findAllByType(SelectionTiles)[0]!.props.onChange('sigil');
@@ -107,10 +360,14 @@ describe('recap composer through authorized query and composition', () => {
     } finally { heldPrivate.resolve(Response.json({ error: 'not_found' }, { status: 404 })); }
   });
 
-  it('withdraws a ready preview when its admitted Account authority retires', async () => {
+  it('retains a ready preview across ambient scope retirement and withdraws it when its Home credential retires', async () => {
     const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
     await act(async () => { retireActiveServerAccountScopeLifetime(); });
+    expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull();
+    const server = home!.homes.a!;
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    await act(async () => { await TokenStorage.removeCredentialsForServerUrl(server.serverUrl, { serverId: server.id }); });
     expect(screen.findByTestId('usage-recap-composer.card')).toBeNull();
     expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(true);
   });
@@ -131,7 +388,8 @@ describe('recap composer through authorized query and composition', () => {
     });
     await act(async () => { admitted.forEach(deferred => deferred.resolve(Response.json(accounting))); });
     await vi.waitFor(() => expect({ ready: screen.findByTestId('usage-recap-composer.card') !== null,
-      failure: screen.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode) }).toMatchObject({ ready: true }));
+      failure: screen.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode),
+      requests: pending.length }).toEqual({ ready: true, failure: [], requests: admitted.length }));
     expect(screen.findByTestId('usage-recap-composer.card')!.props.accessibilityLabel).toContain('12');
     expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(false);
     pending.forEach(deferred => deferred.resolve(Response.json(accounting)));
@@ -150,7 +408,8 @@ describe('recap composer through authorized query and composition', () => {
       screen.findAllByType(SegmentedTabBar).find(node => node.props.testIDPrefix === 'usage-recap-format')!.props.onSelectTab('story');
     });
     // Still composing the story: the square card and every style tile stay on screen.
-    expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull();
+    expect({ ready: screen.findByTestId('usage-recap-composer.card') !== null,
+      failure: screen.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode) }).toEqual({ ready: true, failure: [] });
     expect(screen.findAllByType(SelectionTiles)[0]!.props.options.every((option: { preview?: unknown }) => option.preview !== undefined)).toBe(true);
     expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(true);
     await act(async () => { hold!.resolve(Response.json(accounting)); });
@@ -205,6 +464,77 @@ const choice = (screen: Awaited<ReturnType<typeof mount>>['screen'], prefix: str
 const textOf = (node: { props: { children?: unknown } } | null) => [node?.props.children].flat().join('');
 
 describe('recap composer public outputs', () => {
+  it('makes the Image from the current public profile only through the public Action, saying so, with its prerequisite', async () => {
+    const requests: string[] = [];
+    const { screen } = await mount(publicHome(false, requests), undefined, undefined, { publicProfiles: true });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    const privateReads = () => requests.filter(row => row.includes('/v2/usage/query')).length;
+    const before = privateReads();
+    await act(async () => { choice(screen, 'usage-recap-image-source').props.onSelectTab('public_profile'); });
+    // The public source reads the captured Account's public page, never private Usage, and says what it is.
+    await vi.waitFor(() => expect(screen.findAllByType(SurfaceStateCard).some(node =>
+      node.props.title === 'publicIdentity.share.unpublished_image')).toBe(true));
+    expect(requests.some(row => row.startsWith('GET /v1/account/public-profile'))).toBe(true);
+    expect(privateReads()).toBe(before);
+    expect(textOf(screen.findByTestId('usage-recap-composer.note'))).toBe('publicIdentity.share.imageFromProfileNote');
+    // Controls that only shape a private read leave; private-only fields are not offered.
+    expect(screen.findAllByType(SegmentedTabBar).some(node => node.props.testIDPrefix === 'usage-recap-period')).toBe(false);
+    expect(screen.findByTestId('usage-recap-field-dollars')).toBeNull();
+    expect(screen.findByTestId('usage-recap-composer.save')!.props.accessibilityState.disabled).toBe(true);
+    // An agent reaches the same choice through the mounted command, and the private Image comes back whole.
+    const back = commandReader!.readCurrentUiContext()!.commands.find(command =>
+      command.title === 'publicIdentity.share.imageFrom: publicIdentity.share.imageFrom_usage');
+    expect(back).toBeDefined();
+    await act(async () => { await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: back!.id }, context: { surface: 'agent' } }); });
+    await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
+    expect(choice(screen, 'usage-recap-image-source').props.activeTabId).toBe('usage');
+    expect(screen.findByTestId('usage-recap-field-dollars')).not.toBeNull();
+  });
+  it('retains agent policy when the mounted Copy command reaches the clipboard Action', async () => {
+    const { screen } = await mount(publicHome(true, []), undefined, undefined, { publicProfiles: true, initialOutput: 'badge' });
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('markdown|badge|tokens|auto'));
+    act(() => { storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+      v: 1, actions: { 'clipboard.write': { disabledSurfaces: ['agent'] } },
+    }) } })); });
+    const copy = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'common.copy');
+    expect(copy).toBeDefined();
+    await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: copy!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false, errorCode: 'action_disabled' }); });
+    expect(clipboard).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.note'))).toBe('publicIdentity.share.copyFailed'));
+    clipboard.mockResolvedValueOnce(undefined);
+    await screen.pressByTestIdAsync('usage-recap-share.copy');
+    await vi.waitFor(() => expect(clipboard).toHaveBeenCalledWith('markdown|badge|tokens|auto'));
+  });
+
+  it.each([
+    ['private card', 'usage.recap.private.compose', undefined],
+    ['profile link', 'account.public_profile.get', 'profile_link'],
+    ['badge', 'account.public_profile.embed.get', 'badge'],
+  ] as const)('keeps the read refusal on the mounted %s Retry', async (_name, actionId, initialOutput) => {
+    const now = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now');
+    const read = publicHome(true, []);
+    const { screen } = await mount(request => {
+      const failedPath = initialOutput === 'badge' ? '/v1/account/public-profile/embed' : '/v1/account/public-profile';
+      return initialOutput && request.path === failedPath
+        ? Response.json({ error: 'temporary_unavailable' }, { status: 503 })
+        : read(request);
+    }, undefined, () => {
+      if (!initialOutput) clock.mockImplementation(() => new Error().stack?.includes('featureDecision') ? now() : Number.NaN);
+    }, { publicProfiles: true, initialOutput });
+    clock.mockRestore();
+    const retryCommand = () => commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'common.retry');
+    await vi.waitFor(() => expect(retryCommand()).toBeDefined());
+    act(() => { storage.setState(current => ({ settings: { ...current.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+        v: 1, actions: { [actionId]: { disabledSurfaces: ['agent'] } },
+    }) } })); });
+    await act(async () => { expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+      input: { commandId: retryCommand()!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false, errorCode: 'action_disabled' }); });
+    expect(screen.findAllByType(SurfaceStateCard).some(node => String(node.props.diagnosticCode).includes('action_disabled'))).toBe(true);
+  });
+
   it('offers Image, Profile link, Badge and Card only where public profiles are enabled', async () => {
     const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined);
     await vi.waitFor(() => expect(screen.findByTestId('usage-recap-composer.card')).not.toBeNull());
@@ -214,6 +544,12 @@ describe('recap composer public outputs', () => {
     await vi.waitFor(() => expect(outputTabs(enabled.screen)?.props.tabs.map((tab: { id: string }) => tab.id))
       .toEqual(['image', 'profile_link', 'badge', 'card']));
     expect(outputTabs(enabled.screen)!.props.activeTabId).toBe('image');
+  });
+
+  it('opens on the output its caller asked for, so a just-published page lands on its badge', async () => {
+    const { screen } = await mount(publicHome(true, []), undefined, undefined, { publicProfiles: true, initialOutput: 'badge' });
+    await vi.waitFor(() => expect(outputTabs(screen)?.props.activeTabId).toBe('badge'));
+    expect(screen.findByTestId('usage-recap-composer.card')).toBeNull();
   });
 
   it('mounts only the selected preview, formats the chosen badge through the embed Action and copies exactly that text', async () => {
@@ -232,7 +568,7 @@ describe('recap composer public outputs', () => {
     await act(async () => { choice(screen, 'usage-recap-share-syntax').props.onSelectTab('html'); });
     await act(async () => { choice(screen, 'usage-recap-share-theme').props.onSelectTab('dark'); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.snippet'))).toBe('html|badge|tokens|dark'));
-    clipboard.mockResolvedValueOnce(true);
+    clipboard.mockResolvedValueOnce(undefined);
     await act(async () => { screen.findByTestId('usage-recap-share.copy')!.props.onPress(); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.note'))).toBe('publicIdentity.share.copied'));
     expect(clipboard).toHaveBeenLastCalledWith('html|badge|tokens|dark');
@@ -258,7 +594,7 @@ describe('recap composer public outputs', () => {
     await act(async () => { screen.findByTestId('usage-recap-share.copy')!.props.onPress(); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.note'))).toBe('publicIdentity.share.copyFailed'));
     expect(clipboard).toHaveBeenLastCalledWith(PAGE);
-    clipboard.mockResolvedValueOnce(true);
+    clipboard.mockResolvedValueOnce(undefined);
     await act(async () => { screen.findByTestId('usage-recap-share.copy')!.props.onPress(); });
     await vi.waitFor(() => expect(textOf(screen.findByTestId('usage-recap-share.note'))).toBe('publicIdentity.share.copied'));
   });

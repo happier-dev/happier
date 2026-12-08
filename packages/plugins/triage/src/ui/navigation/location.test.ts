@@ -15,9 +15,11 @@ import {
   type TriageRouteLensV1,
   type TriageRouteWriteQueueV1,
 } from './location.js';
-import { TRIAGE_SURFACE_INITIAL_STATE_V1 } from '../state/surface.js';
+import { reduceTriageSurfaceV1, TRIAGE_SURFACE_INITIAL_STATE_V1 } from '../state/surface.js';
 import { CORPUS_DEFAULT_SMART_POLICY_V1 } from '../../corpus/query/smartPolicy.js';
 import { TRIAGE_LIST_NO_FILTERS_V1 } from '../../projection/listWindow.js';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '../../composer/openEntryDetails.js';
+import { applyTriageSettledSubPathV1 } from '../shell/settledLocation.js';
 
 const SOURCE = { pluginId: 'acme.scm', localId: 'github' } as const;
 
@@ -70,20 +72,57 @@ function hostApiWith(input: Readonly<{
 }
 
 describe('PRs & Issues route owner', () => {
-  it('round trips instance-qualified source filters without collapsing two accounts', () => {
+  it('shares only the selected entry ref and retains the live connection on settlement', () => {
+    const selection = { sectionId: null, entryRef: entryRef(), sourceInstanceId: '22222222-2222-4222-8222-222222222222' };
+    const state = { ...TRIAGE_SURFACE_INITIAL_STATE_V1, selection };
+    const shared = lens({ selection: selection.entryRef });
+    const subPath = buildTriageRouteSubPathV1(readTriageRouteLensV1(state));
+    expect(subPath).toBe(buildTriageRouteSubPathV1(shared));
+    expect(parseTriageRouteSubPathV1(`${subPath}/ei,${selection.sourceInstanceId}`)).toEqual(shared);
+    expect(applyTriageSettledSubPathV1({ candidate: state,
+      previous: TRIAGE_SURFACE_INITIAL_STATE_V1, subPath, rowsByKey: new Map() }).selection).toEqual(selection);
+  });
+  it('shares source and unit facets without configured-instance identities', async () => {
     const value = lens({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, sources: [
       { source: SOURCE, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
       { source: SOURCE, sourceInstanceId: '22222222-2222-4222-8222-222222222222' },
     ], scopes: [
       { source: SOURCE, sourceInstanceId: '11111111-1111-4111-8111-111111111111', unitId: 'team,one/a' },
+      { source: SOURCE, sourceInstanceId: '11111111-1111-4111-8111-111111111111', unitId: 'team-two', collisionScope: 'acme/web' },
       { source: SOURCE, sourceInstanceId: '22222222-2222-4222-8222-222222222222' },
+      { source: SOURCE, sourceInstanceId: '11111111-1111-4111-8111-111111111111', collisionScope: 'acme/web' },
     ] } });
-    expect(parseTriageRouteSubPathV1(buildTriageRouteSubPathV1(value))).toEqual(value);
+    const shared = lens({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1,
+      sources: [{ source: SOURCE }],
+      scopes: [{ source: SOURCE, unitId: 'team,one/a' }, { source: SOURCE, unitId: 'team-two', collisionScope: 'acme/web' }, { source: SOURCE },
+        { source: SOURCE, collisionScope: 'acme/web' }],
+    } });
+    const subPath = buildTriageRouteSubPathV1(value);
+    expect(subPath).not.toContain('11111111-1111-4111-8111-111111111111');
+    expect(subPath).not.toContain('22222222-2222-4222-8222-222222222222');
+    expect(parseTriageRouteSubPathV1(subPath)).toEqual(shared);
+    expect(buildTriageRouteSubPathV1(parseTriageRouteSubPathV1(subPath))).toBe(subPath);
+    const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(async (next) => ({ subPath: next }));
+    await writeTriageRouteLensV1(hostApiWith({ methods: ['replacePageLocation'], replace }),
+      { ...value, selection: entryRef() });
+    expect(replace).toHaveBeenCalledWith(buildTriageRouteSubPathV1({ ...shared, selection: entryRef() }), {
+      backLocation: subPath, view: TRIAGE_APP_PAGE_LOCAL_ID_V1,
+    });
+    const candidate = { ...TRIAGE_SURFACE_INITIAL_STATE_V1, filters: value.filters };
+    const ownSettlement = applyTriageSettledSubPathV1({ candidate, previous: candidate, subPath, rowsByKey: new Map() });
+    expect(ownSettlement.filters).toBe(candidate.filters);
+    const external = applyTriageSettledSubPathV1({ candidate: TRIAGE_SURFACE_INITIAL_STATE_V1,
+      previous: TRIAGE_SURFACE_INITIAL_STATE_V1, subPath, rowsByKey: new Map() });
+    expect(external.filters).toEqual(shared.filters);
   });
   it('round trips the Tasks audience with selection and the ordinary saved-view lens', () => {
     const tasks = lens({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'agents' }, query: 'auth', selectedViewId: 'work', selection: entryRef() });
     expect(parseTriageRouteSubPathV1(buildTriageRouteSubPathV1(tasks))).toEqual(tasks);
     expect(parseTriageRouteSubPathV1('tasks,unknown/q,auth').filters).toEqual(TRIAGE_LIST_NO_FILTERS_V1);
+  });
+  it('round trips exact labels and an explicitly false Ready filter', () => {
+    const tasks = lens({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine', labels: ['client, onboarding', 'backend'], ready: false } });
+    expect(parseTriageRouteSubPathV1(buildTriageRouteSubPathV1(tasks))).toEqual(tasks);
   });
   it('serializes host replacement and keeps only the newest queued intent', async () => {
     let settleFirst!: (value: { subPath: string }) => void;
@@ -127,20 +166,114 @@ describe('PRs & Issues route owner', () => {
     queue.dispose();
   });
 
-  it('round-trips a complete lens through one canonical location', () => {
-    const value = lens({
-      order: 'oldest',
-      query: 'fix, please/now',
-      selection: entryRef({ collisionScope: 'acme,web', entryId: 'a/b' }),
-    });
-    const subPath = buildTriageRouteSubPathV1(value);
+  it('knows a late echo of its own older write after that write finished (QB-82)', async () => {
+    // Live c3e5a241bcda: Tasks, PRs & Issues pressed quickly. The host published the Tasks location after both
+    // writes had settled; read as an outside move, it repainted Tasks over the newer PRs & Issues choice.
+    const queue = createTriageRouteWriteQueueV1(hostApiWith({ methods: ['replacePageLocation'] }));
+    queue.write(lens({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' } }));
+    await queue.whenSettled();
+    queue.write(lens());
+    await queue.whenSettled();
+    expect(queue.adoptHostLocation('tasks,mine')).toBe(true);
+    // The newest write's own echo is current, and a location this mount never wrote is the host's own move.
+    expect(queue.adoptHostLocation('')).toBe(false);
+    expect(queue.adoptHostLocation('q,elsewhere')).toBe(false);
+    queue.dispose();
+  });
 
-    // Every component is percent-encoded, so a comma or slash inside an id can
-    // never be read as a separator. A grammar that let them through would
-    // resolve a copied link to a DIFFERENT entry than the one shared.
-    expect(subPath).not.toContain('acme,web');
-    expect(subPath).not.toContain('a/b');
-    expect(parseTriageRouteSubPathV1(subPath)).toEqual(value);
+  it('follows Back to an earlier view once the host has answered the newest choice (QB-82)', async () => {
+    // Live READY240: the host publishes only where it ends up, so PRs & Issues, Tasks, PRs & Issues pressed quickly
+    // echo once. The newest echo answers every earlier choice; a later Back to Tasks is the reader's own move.
+    const tasks = lens({ filters: { ...TRIAGE_LIST_NO_FILTERS_V1, tasks: 'mine' } });
+    const queue = createTriageRouteWriteQueueV1(hostApiWith({ methods: ['replacePageLocation'] }), 'tasks,mine');
+    for (const choice of [lens(), tasks, lens()]) {
+      queue.write(choice);
+      await queue.whenSettled();
+    }
+    expect(queue.adoptHostLocation('')).toBe(false);
+    expect(queue.adoptHostLocation('tasks,mine')).toBe(false);
+    queue.dispose();
+  });
+
+  it('settles retired route requests without allowing a saved-view continuation to write', async () => {
+    let finish!: (value: { subPath: string }) => void;
+    const hostWrite = new Promise<{ subPath: string }>((resolve) => { finish = resolve; });
+    const queue = createTriageRouteWriteQueueV1(hostApiWith({
+      methods: ['replacePageLocation'],
+      replace: async () => hostWrite,
+    }));
+    const settlements: Array<{ query: string; result: unknown; superseded: boolean }> = [];
+    const request = (query: string) => queue.write(lens({ query }), (settlement) => {
+      settlements.push({ query, result: settlement.result, superseded: settlement.superseded });
+    });
+    request('active');
+    request('pending');
+    queue.dispose();
+    request('retired');
+    finish({ subPath: 'q,active' });
+    await queue.whenSettled();
+    expect(settlements).toEqual([
+      { query: 'pending', result: null, superseded: true },
+      { query: 'retired', result: null, superseded: true },
+      { query: 'active', result: null, superseded: true },
+    ]);
+  });
+
+  it('supersedes the active request and its successor when Back arrives before acknowledgment', async () => {
+    let finish!: (value: { subPath: string }) => void;
+    const hostWrite = new Promise<{ subPath: string }>((resolve) => { finish = resolve; });
+    const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(() => hostWrite);
+    const queue = createTriageRouteWriteQueueV1(hostApiWith({ methods: ['replacePageLocation'], replace }), '');
+    const active = vi.fn();
+    const successor = vi.fn();
+    queue.write(lens({ query: 'first' }), active);
+    queue.write(lens({ query: 'next' }), successor);
+    expect(queue.adoptHostLocation('q,back')).toBe(false);
+    finish({ subPath: 'q,first' });
+    await queue.whenSettled();
+
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(active).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ result: null, superseded: true }));
+    expect(successor).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ result: null, superseded: true }));
+  });
+
+  it('replaces A with the exact direct-open B tuple and the edited saved-view lens', async () => {
+    const viewId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const sourceInstanceId = 'bbbbbbbb-0000-4000-8000-000000000002';
+    const filters = { ...TRIAGE_LIST_NO_FILTERS_V1, types: [{ source: SOURCE, kindId: 'pullRequest' }] };
+    const entryA = entryRef();
+    const entryB = entryRef({ collisionScope: 'acme,web', entryId: 'a/b' });
+    const initial = reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1, {
+      kind: 'rowActivated', sectionId: null, entryRef: entryA, sourceInstanceId,
+    });
+    const selectedView = reduceTriageSurfaceV1(initial, {
+      kind: 'savedViewApplied', viewId, query: 'initial', filters, order: 'newest', smartPolicy: CORPUS_DEFAULT_SMART_POLICY_V1,
+    });
+    const searched = reduceTriageSurfaceV1(selectedView, { kind: 'searchChanged', query: 'fix, please/now' });
+    const filtered = reduceTriageSurfaceV1(searched, { kind: 'filterValueToggled', facet: 'states', value: 'open' });
+    const reordered = reduceTriageSurfaceV1(filtered, { kind: 'orderChanged', order: 'smart' });
+    const smartPolicy = { v: 1, precedence: ['activity', 'attention'] } as const;
+    const beforeOpen = reduceTriageSurfaceV1(reordered, { kind: 'smartPolicyChanged', smartPolicy });
+    const candidate = reduceTriageSurfaceV1(beforeOpen, { kind: 'rowActivated', sectionId: null, entryRef: entryB, sourceInstanceId });
+    let location = buildTriageRouteSubPathV1(readTriageRouteLensV1(beforeOpen));
+    expect(parseTriageRouteSubPathV1(location).selection).toEqual(entryA);
+    const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(async (subPath) => {
+      location = subPath;
+      return { subPath };
+    });
+
+    await expect(writeTriageRouteLensV1(hostApiWith({ methods: ['replacePageLocation'], replace }),
+      readTriageRouteLensV1(candidate))).resolves.toEqual({ kind: 'settled', subPath: expect.any(String) });
+
+    const expected = lens({ order: 'smart', query: 'fix, please/now', smartPolicy,
+      filters: { ...filters, states: ['open'] }, selectedViewId: viewId, selection: entryB });
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(location).not.toContain(sourceInstanceId);
+    expect(location).not.toContain('acme,web');
+    expect(location).not.toContain('a/b');
+    expect(parseTriageRouteSubPathV1(location)).toEqual(expected);
+    const settled = applyTriageSettledSubPathV1({ candidate, previous: beforeOpen, subPath: location, rowsByKey: new Map() });
+    expect(readTriageRouteLensV1(settled)).toEqual(expected);
   });
 
   it('keeps the default lens out of the location entirely', () => {
@@ -216,12 +349,37 @@ describe('PRs & Issues route owner', () => {
     expect(options?.backLocation).toBe(buildTriageRouteSubPathV1(lens({ query: 'bug' })));
   });
 
+  it('names the declared view each lens presents, so the host titles Tasks and PRs & Issues truthfully', async () => {
+    const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(async (subPath) => ({ subPath }));
+    const host = hostApiWith({ methods: ['replacePageLocation'], replace });
+    await writeTriageRouteLensV1(host, lens({ filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' } }));
+    await writeTriageRouteLensV1(host, lens({ query: 'bug' }));
+    expect(replace.mock.calls.map(([, options]) => options?.view)).toEqual(['tasks', 'triage']);
+  });
+
   it('declares no Back step for a lens with no selection', async () => {
     const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(async (subPath) => ({ subPath }));
     await writeTriageRouteLensV1(
       hostApiWith({ methods: ['replacePageLocation'], replace }),
       lens({ query: 'bug' }),
     );
+    const [, options] = replace.mock.calls[0]!;
+    expect(options?.backLocation).toBeUndefined();
+  });
+
+  it('omits backLocation when requested for a Composer-origin View details handoff', async () => {
+    const replace = vi.fn<PluginUiHostApi['replacePageLocation']>(async (subPath) => ({ subPath }));
+    const withSelection = lens({ selection: entryRef() });
+
+    await expect(writeTriageRouteLensV1(
+      hostApiWith({ methods: ['replacePageLocation'], replace }),
+      withSelection,
+      { omitBackLocation: true },
+    )).resolves.toEqual({
+      kind: 'settled',
+      subPath: buildTriageRouteSubPathV1(withSelection),
+    });
+
     const [, options] = replace.mock.calls[0]!;
     expect(options?.backLocation).toBeUndefined();
   });
@@ -298,7 +456,7 @@ describe('PRs & Issues route owner', () => {
     }))).toBe('');
   });
 
-  it('drops only the invalid facet value and never another still-valid one', () => {
+  it('drops an invalid entry and invalid facet values while retaining the valid lens', () => {
     const parsed = parseTriageRouteSubPathV1([
       'fst,open,sideways,unresolved',
       'fa,required,loud',
@@ -306,9 +464,11 @@ describe('PRs & Issues route owner', () => {
       `ft,${encodeURIComponent(SOURCE.pluginId)},${encodeURIComponent(SOURCE.localId)}`,
       `ft,${encodeURIComponent(SOURCE.pluginId)},${encodeURIComponent(SOURCE.localId)},issue`,
       'sp,sideways',
+      'e,acme.scm,github,issue,acme%2Fweb',
       'q,keep%20me',
     ].join('/'));
 
+    expect(parsed.selection).toBeNull();
     expect(parsed.filters.states).toEqual(['open', 'unresolved']);
     expect(parsed.filters.attention).toEqual(['required']);
     expect(parsed.filters.types).toEqual([{ source: SOURCE, kindId: 'issue' }]);
@@ -384,4 +544,14 @@ describe('PRs & Issues route owner', () => {
       lens({ query: 'bug' }),
     )).resolves.toEqual({ kind: 'refused', reason: 'rejected' });
   });
+});
+
+it('round-trips the source-owned field sort through copied and settled routes', () => {
+  const sort = { field: 'created', direction: 'asc' } as const;
+  const route = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, sort, query: 'retain me' });
+  expect(parseTriageRouteSubPathV1(route)).toMatchObject({ sort, query: 'retain me' });
+  expect(parseTriageRouteSubPathV1('s,created,sideways/q,retain%20me')).toMatchObject({ query: 'retain me' });
+  expect(parseTriageRouteSubPathV1('s,created,sideways')).not.toHaveProperty('sort');
+  const sorted = { ...TRIAGE_SURFACE_INITIAL_STATE_V1, sort };
+  expect(applyTriageSettledSubPathV1({ candidate: sorted, previous: sorted, subPath: 'q,retain%20me', rowsByKey: new Map() }).sort).toBeUndefined();
 });

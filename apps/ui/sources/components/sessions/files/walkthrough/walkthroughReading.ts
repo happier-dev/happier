@@ -1,12 +1,13 @@
-import { isScmSelectionReviewed, type ScmReviewedMarksRecord } from '@happier-dev/protocol/scm/reviewedMarks';
+import type { ScmReviewedMarksRecord } from '@happier-dev/protocol/scm/reviewedMarks';
+import { createScmReviewedSelections, type ScmReviewedMarksRecordSource } from '@/sync/domains/scm/diffSummary/reviewedMarks';
 import type { ScmComparison, ScmComparisonFile, ScmChangeOccurrence } from '@happier-dev/protocol/scm/comparison';
 import type { ScmDiffSummaryAnalysisCoverage, ScmDiffSummaryOutputState, ScmDiffSummaryWalkthrough } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryResult } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { parsePatch } from 'diff';
 
-import { isMetadataOccurrence, locateComparisonOccurrences, type LocatedOccurrence } from '@happier-dev/protocol/scm/comparisonOccurrences';
-import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { isMetadataOccurrence, locateComparisonFileOccurrences, type LocatedOccurrence } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { compareScmPaths } from '@/scm/scmStatusFiles';
+import type { WalkthroughReviewedSource } from './walkthroughReviewedProjection';
 
 /**
  * The reading projection of one walkthrough over its exact comparison (Walkthrough lab WT1-A, WT2, WT8-F2).
@@ -19,6 +20,7 @@ export type WalkthroughReadingInput = Readonly<{
     walkthrough: Readonly<{ state: ScmDiffSummaryOutputState; value?: ScmDiffSummaryWalkthrough; reason?: string }> | null;
     analysis: ScmDiffSummaryAnalysisCoverage | null;
     reviewed: ScmReviewedMarksRecord | null;
+    reviewedRecordSource?: ScmReviewedMarksRecordSource;
     provenance?: ScmDiffSummaryResult['walkthroughProvenance'];
 }>;
 
@@ -32,9 +34,27 @@ export type WalkthroughStopFile = Readonly<{
     /** Only this stop's hunks of the file, as a unified diff. Empty when the evidence is unavailable. */
     unifiedDiff: string;
     rangeLabel: string | null;
+    reservedRows?: number;
     added: number;
     removed: number;
     unavailableReason: string | null;
+    deferred?: boolean;
+}>;
+
+export type WalkthroughLineCaption = Readonly<
+    NonNullable<ScmDiffSummaryWalkthrough['stops'][number]['captions']>[number] & { path: string; hunkIndex: number }
+>;
+
+/**
+ * A caption as Files' Explain draws it (lab ideas-1118-reviews scene 3): lettered A, B, C… per file in file
+ * order (hunk, then line), so its marker in the code and its line under the stop note carry one letter.
+ */
+export type WalkthroughLetteredCaption = WalkthroughLineCaption & Readonly<{
+    key: string;
+    letter: string;
+    stopId: string;
+    stopNumber: number;
+    stopTitle: string;
 }>;
 
 export type WalkthroughStop = Readonly<{
@@ -42,6 +62,7 @@ export type WalkthroughStop = Readonly<{
     number: number;
     title: string;
     explanationMarkdown: string;
+    captions: readonly WalkthroughLineCaption[];
     suggestedQuestions?: ScmDiffSummaryWalkthrough['stops'][number]['suggestedQuestions'];
     /** Saved explanation blocks remain distinct from the narrator's prose. */
     reviewExplanations?: ScmDiffSummaryWalkthrough['stops'][number]['reviewExplanations'];
@@ -64,6 +85,8 @@ export type WalkthroughOtherChange = Readonly<{
     generated: boolean;
     binary: boolean | null;
     unavailableReason: string | null;
+    deferred?: boolean;
+    reservedRows?: number;
     /** The file's hunks this walkthrough leaves outside its stops, as a unified diff; empty when unavailable. */
     unifiedDiff: string;
 }>;
@@ -94,6 +117,10 @@ export type WalkthroughExplainNote = Readonly<{
 }>;
 
 export type WalkthroughReading = Readonly<{
+    /** Mounted personal facts have keyed subscriptions independent of captured reading structure. */
+    reviewedSource?: WalkthroughReviewedSource;
+    /** Captured code has an immutable lifetime independent of personal reviewed facts. */
+    code: Readonly<{ stops: readonly Pick<WalkthroughStop, 'id' | 'files'>[]; others: readonly WalkthroughOtherChange[] }>;
     phase: WalkthroughPhase;
     title: string | null;
     titleEdited?: boolean;
@@ -119,6 +146,8 @@ export type WalkthroughReading = Readonly<{
     stopIdsByHunk: ReadonlyMap<string, readonly (readonly string[])[]>;
     /** Files Explain: each stop appears at its first hunk in each file; unassigned hunks retain a note. */
     explainNotesByHunk: ReadonlyMap<string, readonly (readonly WalkthroughExplainNote[])[]>;
+    /** Files Explain: each file's line captions, lettered in file order. A file without captions has no entry. */
+    captionsByPath: ReadonlyMap<string, readonly WalkthroughLetteredCaption[]>;
     /** The overview strip's miniatures; above {@link CODE_MAP_FOLDER_THRESHOLD} files they group by folder. */
     codeMap: readonly WalkthroughCodeMapFile[];
 }>;
@@ -206,45 +235,90 @@ export function buildWalkthroughReadingProgress(input: Readonly<{
     reviewed: WalkthroughReadingInput['reviewed'];
 }>): WalkthroughReadingProgress {
     const value = input.walkthrough?.value ?? null;
-    const stops = (value?.stops ?? []).map((stop) => ({
+    const selections = input.reviewed ? createScmReviewedSelections(input.comparison, value?.stops ?? []) : null;
+    selections?.apply(input.reviewed);
+    const stops = (value?.stops ?? []).map((stop, index) => ({
         id: stop.id,
         title: stop.title,
         changeRefs: stop.changeRefs,
-        reviewed: isScmSelectionReviewed(input.reviewed, input.comparison, stop.changeRefs),
+        reviewed: selections?.isReviewed(index) ?? false,
     }));
     return {
         phase: resolvePhase(input.walkthrough),
         title: value?.title ?? null,
         stops,
-        reviewedCount: stops.filter((stop) => stop.reviewed).length,
+        reviewedCount: selections?.getReviewedCount() ?? 0,
     };
 }
 
-export function buildWalkthroughReading(input: WalkthroughReadingInput): WalkthroughReading {
-    const { comparison } = input;
-    const progress = buildWalkthroughReadingProgress(input);
-    const { located, hunksByPath } = locateComparisonOccurrences(comparison);
+type HunkLineFacts = Readonly<{ added: number; removed: number; reservedRows: number }>;
+
+function sumLineFacts(hunks: readonly HunkLineFacts[]): HunkLineFacts {
+    let added = 0;
+    let removed = 0;
+    let reservedRows = 0;
+    for (const hunk of hunks) {
+        added += hunk.added;
+        removed += hunk.removed;
+        reservedRows += hunk.reservedRows;
+    }
+    return { added, removed, reservedRows };
+}
+
+function buildWalkthroughFileEvidence(file: ScmComparisonFile) {
+    const { occurrences, hunks, parsedHunks } = locateComparisonFileOccurrences(file);
+    const evidence = file.evidence;
+    const state = evidence.state;
+    const unavailableReason = state === 'unavailable' ? evidence.reason : null;
+    const declaredAvailable = unavailableReason === null;
+    const textualCount = file.occurrences.filter(occurrence => !isMetadataOccurrence(occurrence)).length;
+    const fullReason = declaredAvailable && (textualCount > hunks.length
+        || (hunks.length > 0 && completeFilePatch(file, hunks) === null)) ? 'invalid_diff' : unavailableReason;
+    const hunkFacts = parsedHunks.map(hunk => {
+        let added = 0;
+        let removed = 0;
+        for (const line of hunk.lines) {
+            if (line.kind === 'add') added++;
+            if (line.kind === 'remove') removed++;
+        }
+        // Code rows omit EOF markers. A hunk beyond line one draws one separator.
+        const reservedRows = hunk.lines.length + Number(hunk.oldStart > 1 || hunk.newStart > 1);
+        return { added, removed, reservedRows };
+    });
+    const { added, removed } = sumLineFacts(hunkFacts);
+    return { file, occurrences, hunks, declaredAvailable, deferred: state === 'deferred',
+        unavailableReason: fullReason, hunkFacts, added, removed, silhouette: sampleSilhouette(hunks) };
+}
+
+type WalkthroughFileEvidence = ReturnType<typeof buildWalkthroughFileEvidence>;
+
+/** Hydrating a patch preserves the untouched file objects in the captured comparison. */
+export function buildWalkthroughComparisonEvidence(
+    comparison: ScmComparison,
+    previous?: ReadonlyMap<string, WalkthroughFileEvidence>,
+) {
+    const located = new Map<string, LocatedOccurrence>();
+    const evidenceByPath = new Map<string, WalkthroughFileEvidence>();
     let added = 0;
     let removed = 0;
     let unavailableCount = 0;
-    const evidenceByPath = new Map<string, Readonly<{ declaredAvailable: boolean; unavailableReason: string | null }>>();
-    const changeCount = located.size;
     for (const file of comparison.inventory.files) {
-        const hunks = hunksByPath.get(file.path) ?? [];
-        const evidence = file.evidence;
-        const unavailableReason = evidence.state === 'unavailable' ? evidence.reason : null;
-        const declaredAvailable = unavailableReason === null;
-        const textualCount = file.occurrences.filter((occurrence) => !isMetadataOccurrence(occurrence)).length;
-        const fullReason = declaredAvailable && (textualCount > hunks.length
-            || (hunks.length > 0 && completeFilePatch(file, hunks) === null)) ? 'invalid_diff' : unavailableReason;
-        evidenceByPath.set(file.path, { declaredAvailable, unavailableReason: fullReason });
-        for (const hunk of hunks) {
-            const lines = parseUnifiedDiffHunks(hunk).flatMap((entry) => entry.lines);
-            added += lines.filter((line) => line.kind === 'add').length;
-            removed += lines.filter((line) => line.kind === 'remove').length;
-        }
-        if (fullReason !== null) unavailableCount += 1;
+        const prior = previous?.get(file.path);
+        const evidence = prior?.file === file ? prior : buildWalkthroughFileEvidence(file);
+        evidenceByPath.set(file.path, evidence);
+        for (const entry of evidence.occurrences) located.set(entry.occurrence.id, entry);
+        added += evidence.added;
+        removed += evidence.removed;
+        if (evidence.unavailableReason !== null) unavailableCount++;
     }
+    return { located, evidenceByPath, added, removed, unavailableCount };
+}
+
+export function buildWalkthroughReading(input: WalkthroughReadingInput, evidence = buildWalkthroughComparisonEvidence(input.comparison)): WalkthroughReading {
+    const { comparison } = input;
+    const progress = buildWalkthroughReadingProgress(input);
+    const { located, evidenceByPath, added, removed, unavailableCount } = evidence;
+    const changeCount = located.size;
 
     /** A selection's exact hunks as one patch: the same boundary for a stop's code and the hunks left outside stops. */
     const selectedPatch = (file: ScmComparisonFile, entries: readonly LocatedOccurrence[], selected: readonly string[]) => {
@@ -262,17 +336,19 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
         }
         return { unifiedDiff: '', unavailableReason: evidence.unavailableReason };
     };
-    const selectedHunks = (path: string, entries: readonly LocatedOccurrence[]) => {
-        const hunks = hunksByPath.get(path) ?? [];
-        return [...new Set(entries.map((entry) => entry.hunkIndex).filter((hunkIndex): hunkIndex is number => hunkIndex !== null))]
-            .sort((left, right) => left - right)
-            .map((hunkIndex) => hunks[hunkIndex]!);
+    const selectHunks = (file: ScmComparisonFile, entries: readonly LocatedOccurrence[]) => {
+        const indexes = [...new Set(entries.flatMap(entry => entry.hunkIndex === null ? [] : [entry.hunkIndex]))]
+            .sort((left, right) => left - right);
+        const { hunks, hunkFacts } = evidenceByPath.get(file.path)!;
+        const patch = selectedPatch(file, entries, indexes.map(index => hunks[index]!));
+        const facts = sumLineFacts(indexes.map(index => hunkFacts[index]!));
+        return { ...patch, ...facts };
     };
 
     const value = input.walkthrough?.value ?? null;
     const provenanceById = new Map(input.provenance?.stops.map((stop) => [stop.stopId, stop] as const));
     const stopIdsByHunk = new Map<string, string[][]>(
-        comparison.inventory.files.map((file) => [file.path, (hunksByPath.get(file.path) ?? []).map(() => [])]),
+        comparison.inventory.files.map((file) => [file.path, evidenceByPath.get(file.path)!.hunks.map(() => [])]),
     );
     const stopNumbersByPath = new Map<string, number[]>();
     const stops: WalkthroughStop[] = (value?.stops ?? []).map((stop, index) => {
@@ -288,30 +364,32 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
         }
         const files = [...byPath.values()].map((entries): WalkthroughStopFile => {
             const file = entries[0]!.file;
-            const selected = selectedHunks(file.path, entries);
-            const lines = selected.reduce((sum, hunk) => {
-                const body = parseUnifiedDiffHunks(hunk).flatMap((entry) => entry.lines);
-                const next = { added: body.filter((line) => line.kind === 'add').length, removed: body.filter((line) => line.kind === 'remove').length };
-                return { added: sum.added + next.added, removed: sum.removed + next.removed };
-            }, { added: 0, removed: 0 });
             const numbers = stopNumbersByPath.get(file.path) ?? [];
             if (!numbers.includes(number)) stopNumbersByPath.set(file.path, [...numbers, number]);
-            const { unifiedDiff, unavailableReason } = selectedPatch(file, entries, selected);
+            const { unifiedDiff, unavailableReason, added, removed, reservedRows } = selectHunks(file, entries);
             return {
                 path: file.path,
                 previousPath: file.previousPath ?? null,
                 changeKind: file.changeKind,
                 unifiedDiff,
                 rangeLabel: rangeLabel(entries.map((entry) => entry.occurrence)),
-                added: lines.added,
-                removed: lines.removed,
+                added,
+                removed,
+                reservedRows,
                 unavailableReason,
+                ...(evidenceByPath.get(file.path)!.deferred ? { deferred: true } : {}),
             };
+        });
+        const captions = (stop.captions ?? []).flatMap(caption => {
+            const entry = located.get(caption.changeRef);
+            return entry && entry.hunkIndex !== null && byPath.get(entry.file.path)?.includes(entry)
+                ? [{ ...caption, path: entry.file.path, hunkIndex: entry.hunkIndex }] : [];
         });
         return {
             ...progress.stops[index]!,
             number,
             explanationMarkdown: stop.explanationMarkdown,
+            captions,
             suggestedQuestions: stop.suggestedQuestions,
             reviewExplanations: stop.reviewExplanations,
             importance: stop.importance ?? null,
@@ -350,23 +428,21 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
         else otherEntriesByPath.set(entry.file.path, [entry]);
     }
     const otherPaths = [...otherEntriesByPath.keys()];
-    const filesByPath = new Map(comparison.inventory.files.map((file) => [file.path, file]));
-    const fileLines = (file: ScmComparisonFile) => (hunksByPath.get(file.path) ?? []).reduce((sum, hunk) => {
-        const body = parseUnifiedDiffHunks(hunk).flatMap((entry) => entry.lines);
-        const next = { added: body.filter((line) => line.kind === 'add').length, removed: body.filter((line) => line.kind === 'remove').length };
-        return { added: sum.added + next.added, removed: sum.removed + next.removed };
-    }, { added: 0, removed: 0 });
     const others: WalkthroughOtherChange[] = otherPaths.map((path) => {
-        const file = filesByPath.get(path)!;
+        const { file, added, removed, unavailableReason, deferred } = evidenceByPath.get(path)!;
+        const { unifiedDiff, reservedRows } = selectHunks(file, otherEntriesByPath.get(path)!);
         return {
             path,
             changeKind: file.changeKind,
-            ...fileLines(file),
+            added,
+            removed,
+            reservedRows,
             lockfile: file.lockfile,
             generated: file.generated,
             binary: file.binary,
-            unavailableReason: evidenceByPath.get(file.path)!.unavailableReason,
-            unifiedDiff: selectedPatch(file, otherEntriesByPath.get(path)!, selectedHunks(path, otherEntriesByPath.get(path)!)).unifiedDiff,
+            unavailableReason,
+            ...(deferred ? { deferred: true } : {}),
+            unifiedDiff,
         };
     });
 
@@ -374,7 +450,8 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
     const inventory: WalkthroughInventoryRow[] = comparison.inventory.files.map((file) => ({
         path: file.path,
         changeKind: file.changeKind,
-        ...fileLines(file),
+        added: evidenceByPath.get(file.path)!.added,
+        removed: evidenceByPath.get(file.path)!.removed,
         lockfile: file.lockfile,
         generated: file.generated,
         reading: evidenceByPath.get(file.path)!.unavailableReason !== null
@@ -390,7 +467,7 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
         path: file.path,
         label: fileName(file.path),
         generated: file.generated || file.lockfile,
-        lines: sampleSilhouette(hunksByPath.get(file.path) ?? []),
+        lines: evidenceByPath.get(file.path)!.silhouette,
         stopIds: stopIdsByPath.get(file.path) ?? [],
     }));
     const codeMap = perFile.length <= CODE_MAP_FOLDER_THRESHOLD ? perFile : [...perFile.reduce((groups, file) => {
@@ -416,6 +493,7 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
         || compareScmPaths(left.path, right.path));
 
     return {
+        code: { stops, others },
         codeMap,
         phase: progress.phase,
         title: progress.title,
@@ -440,11 +518,38 @@ export function buildWalkthroughReading(input: WalkthroughReadingInput): Walkthr
         stopNumbersByPath,
         stopIdsByHunk,
         explainNotesByHunk,
+        captionsByPath: letterCaptionsByPath(stops),
     };
+}
+
+/** Spreadsheet letters: A…Z, then AA, AB… */
+function captionLetter(index: number): string {
+    let letter = '';
+    for (let rest = index + 1; rest > 0; rest = Math.floor((rest - 1) / 26)) letter = String.fromCharCode(65 + ((rest - 1) % 26)) + letter;
+    return letter;
+}
+
+function letterCaptionsByPath(stops: readonly WalkthroughStop[]): ReadonlyMap<string, readonly WalkthroughLetteredCaption[]> {
+    const byPath = new Map<string, Omit<WalkthroughLetteredCaption, 'letter'>[]>();
+    for (const stop of stops) {
+        stop.captions.forEach((caption, index) => {
+            const entry = { ...caption, key: `${stop.id}:${index}`, stopId: stop.id, stopNumber: stop.number, stopTitle: stop.title };
+            const group = byPath.get(caption.path);
+            if (group) group.push(entry);
+            else byPath.set(caption.path, [entry]);
+        });
+    }
+    const lettered = new Map<string, readonly WalkthroughLetteredCaption[]>();
+    for (const [path, captions] of byPath) {
+        const ordered = [...captions].sort((a, b) => a.hunkIndex - b.hunkIndex || a.startLine - b.startLine || a.stopNumber - b.stopNumber);
+        lettered.set(path, ordered.map((caption, index) => ({ ...caption, letter: captionLetter(index) })));
+    }
+    return lettered;
 }
 
 /** No walkthrough of this comparison exists yet: the view invites one and points at Files. */
 export const EMPTY_WALKTHROUGH_READING: WalkthroughReading = {
+    code: { stops: [], others: [] },
     phase: 'none',
     title: null,
     intro: null,
@@ -458,6 +563,7 @@ export const EMPTY_WALKTHROUGH_READING: WalkthroughReading = {
     stopNumbersByPath: new Map(),
     stopIdsByHunk: new Map(),
     explainNotesByHunk: new Map(),
+    captionsByPath: new Map(),
     codeMap: [],
 };
 

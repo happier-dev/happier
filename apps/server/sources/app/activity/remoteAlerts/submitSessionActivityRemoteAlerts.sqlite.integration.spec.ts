@@ -11,11 +11,13 @@ import { db } from "@/storage/db";
 import { eventRouter } from "@/app/events/eventRouter";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setAccountSessionFollow, removeAccountSessionFollow, acceptAccountSessionFollowOnceDelivery } from '@/app/session/follow/accountFollowService';
+import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { parsePersistedPersonalFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { registerSessionFollowRoutes } from '@/app/api/routes/session/registerSessionFollowRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { listSessionPersonalEventRecipients } from '@/app/session/personal/eventEligibility';
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 const sendPushNotificationsAsyncSpy = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: "ok" }))));
 
@@ -31,6 +33,7 @@ vi.mock("expo-server-sdk", () => {
 
 const { resolveSessionActivityRemoteAlertDisposition, submitSessionActivityRemoteAlerts } = await import("./submitSessionActivityRemoteAlerts");
 const { updateSessionAgentState } = await import("@/app/session/sessionWriteService");
+const { publishSessionReadyProjectionUpdate } = await import("@/app/session/ready/publishSessionReadyProjectionUpdate");
 
 const DEVICE_POLICY: DeviceRemoteAlertPolicyV1 = {
     v: 1,
@@ -110,10 +113,10 @@ describe("Home remote alert submission (SQLite)", () => {
         const follower = await db.account.create({ data: { publicKey: randomUUID() } });
         const reader = await db.account.create({ data: { publicKey: randomUUID() } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}" } });
-        await db.sessionShare.createMany({
-            data: [follower, reader].map((account) => ({
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: account.id, accessLevel: "view" as const,
-            })),
+        await db.sessionGrant.createMany({
+            data: ([follower, reader].map((account) => ({
+                sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "view" as const,
+            }))).map(data => ({ ...data, principalKind: 'account' })),
         });
         // Channel/transport tests select Everything explicitly; Important's
         // deliberately quiet completion is exercised by its own contract below.
@@ -127,8 +130,8 @@ describe("Home remote alert submission (SQLite)", () => {
     it('applies HTTP receiver mute and Undo to personal eligibility and remote alerts without changing Follow', async () => {
         const { owner, follower, session } = await fixture();
         const other = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}' } });
-        await db.sessionShare.create({ data: { sessionId: other.id, sharedByUserId: owner.id,
-            sharedWithUserId: follower.id, accessLevel: 'view' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: other.id, createdByAccountId: owner.id,
+            accountId: follower.id, accessLevel: 'view' } });
         await db.accountSessionFollow.create({ data: { accountId: follower.id, sessionId: other.id,
             following: true, followPolicy: JSON.stringify({ preset: 'everything' }) } });
         const ownerToken = await enrollRemoteAlerts(owner.id, accountSettingsWithRemoteAlerts());
@@ -198,12 +201,89 @@ describe("Home remote alert submission (SQLite)", () => {
         })]);
     });
 
+    it.each([
+        ['top_level', 'important', true],
+        ['top_level', 'none', false],
+        ['live_manager', 'all_messages', false],
+        ['dead_manager', 'important', true],
+        ['unmanaged_child', 'all_messages', false],
+    ] as const)('routes settled Finished for %s with %s', async (kind, notificationLevel, alerts) => {
+        const { owner, session } = await fixture();
+        const token = await enrollRemoteAlerts(owner.id, accountSettingsWithRemoteAlerts());
+        expect(await setAccountSessionFollow({ accountId: owner.id, sessionId: session.id,
+            authentication: createPresentUserSessionAccessAuthentication(), preferences: { notificationLevel, includeInVoice: false } }))
+            .toMatchObject({ ok: true, value: { follow: { notificationLevel } } });
+        if (kind !== 'top_level') {
+            const lead = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}',
+                active: kind === 'live_manager' } });
+            await db.session.update({ where: { id: session.id }, data: { originKind: 'session', originSessionId: lead.id } });
+            if (kind !== 'unmanaged_child') {
+                await db.sessionFollowEdge.create({ data: {
+                    sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: session.id }),
+                    sourceSessionId: session.id, destinationSessionId: lead.id,
+                    managerSourceSessionId: session.id, relation: 'manager', policyJson: '{"preset":"important"}',
+                } });
+            }
+        }
+        const submit = () => submitSessionActivityRemoteAlerts({
+            sessionId: session.id, event: 'ready', settledFinished: true,
+            committedMessage: { domain: 'session_transcript', seq: 1 },
+        });
+        expect(await submit()).toEqual(alerts ? [owner.id] : []);
+        expect(submittedAlertPayloads().map(message => message.to)).toEqual(alerts ? [token] : []);
+        if (alerts) {
+            await db.account.update({ where: { id: owner.id }, data: { deliveryMutes: JSON.stringify([
+                { kind: 'source', source: { kind: 'session', sessionId: session.id } },
+            ]) } });
+            sendPushNotificationsAsyncSpy.mockClear();
+            expect(await submit()).toEqual([]);
+            expect(submittedAlertPayloads()).toEqual([]);
+        }
+    });
+
+    it('pushes the recipient’s exact Finished occurrence after an assigned report settles, without device enrollment', async () => {
+        const { owner, follower, session } = await fixture('important');
+        await db.accountSessionFollow.delete({ where: { accountId_sessionId: { accountId: follower.id, sessionId: session.id } } });
+        const stamp = BigInt(Date.now());
+        const idle = { latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: stamp,
+            runtimeActivityState: 'idle', runtimeActivityRevision: 1n, runtimeActivityObservedAt: stamp,
+            runtimeActivityActiveCount: 0, active: true };
+        const worker = await db.session.create({ data: { ...idle, accountId: owner.id, tag: randomUUID(),
+            metadata: '{}', originKind: 'session', originSessionId: session.id, latestTurnId: 'worker-turn' } });
+        await db.session.update({ where: { id: session.id }, data: { ...idle, latestTurnId: 'manager-turn' } });
+        await db.sessionFollowEdge.create({ data: {
+            sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: worker.id }),
+            sourceSessionId: worker.id, destinationSessionId: session.id,
+            managerSourceSessionId: worker.id, relation: 'manager', policyJson: '{"preset":"important"}',
+        } });
+        const realtime = vi.spyOn(eventRouter, 'emitEphemeral');
+        const ready = (seq: number, localId: string) => publishSessionReadyProjectionUpdate({
+            sessionId: session.id, readyProjection: { latestReadyEventSeq: seq,
+                latestReadyEventAt: Number(stamp), latestReadyEventLocalId: localId },
+        });
+        try {
+            await ready(1, 'unresolved');
+            expect(realtime).not.toHaveBeenCalled();
+            await db.sessionFollowEdge.update({ where: { managerSourceSessionId: worker.id },
+                data: { deliveredTurnId: 'worker-turn', deliveredTurnStatus: 'completed' } });
+            await ready(2, 'settled');
+            const occurrences = () => realtime.mock.calls.map(([event]) => event)
+                .filter(event => event.payload.type === 'session-personal-event' && event.payload.event === 'ready');
+            await vi.waitFor(() => expect(occurrences()).toEqual([expect.objectContaining({
+                userId: owner.id, payload: { type: 'session-personal-event', sessionId: session.id, event: 'ready',
+                    eventId: '2', occurrence: { messageSeq: 2, localId: 'settled' } },
+            })]));
+        } finally {
+            realtime.mockRestore();
+        }
+    });
+
     it('retains the committed request turn from the Agent-state writer through the Home push transport', async () => {
         const { owner, follower, session } = await fixture();
         // The real occurrence writer admits Account encryption currentness.
         await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
         await db.session.update({ where: { id: session.id }, data: { encryptionMode: 'plain' } });
-        await db.sessionShare.update({ where: { sessionId_sharedWithUserId: { sessionId: session.id, sharedWithUserId: follower.id } },
+        await db.sessionGrant.update({ where: { principalKind: 'account', sessionId_accountId: { sessionId: session.id, accountId: follower.id } },
             data: { accessLevel: 'edit', canApprovePermissions: true } });
         const token = await enrollRemoteAlerts(follower.id, accountSettingsWithRemoteAlerts());
         let expectedVersion = session.agentStateVersion;
@@ -269,6 +349,34 @@ describe("Home remote alert submission (SQLite)", () => {
         sendPushNotificationsAsyncSpy.mockClear();
         expect(await submitSessionActivityRemoteAlerts(event)).toEqual([]);
         expect(submittedAlertPayloads()).toEqual([]);
+    });
+
+    it("stops at the device read when no candidate of a transcript message has a push device", async () => {
+        const { owner, follower, session } = await fixture();
+        const requests: string[] = [];
+        const stop = observeSqliteRequests({ before: request => { requests.push(`${request.model ?? "raw"}.${request.action}`); } });
+        try {
+            expect(await submitSessionActivityRemoteAlerts({
+                sessionId: session.id, event: "message",
+                committedMessage: { domain: "session_transcript", seq: 3 },
+            })).toEqual([]);
+        } finally { stop(); }
+        console.info("REMOTE_ALERT_NO_DEVICE_REQUESTS", JSON.stringify(requests));
+        // Recipient policy, mute and access are read only for Accounts that
+        // have a device the alert could reach.
+        expect(requests.filter(request => request.startsWith("Account."))).toEqual([]);
+        expect(requests.filter(request => request.startsWith("AccountPushToken."))).toHaveLength(1);
+        // Every transcript line submits this; with nobody to reach, only the eligibility owner reads the Session.
+        expect(requests.filter(request => request.startsWith("Session."))).toHaveLength(1);
+        expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
+        // A candidate with a device still reaches its device, unchanged.
+        const followerToken = await enrollRemoteAlerts(follower.id, accountSettingsWithRemoteAlerts());
+        await submitSessionActivityRemoteAlerts({
+            sessionId: session.id, event: "message",
+            committedMessage: { domain: "session_transcript", seq: 4 },
+            sourceAccountId: owner.id,
+        });
+        expect(submittedTokens()).toEqual([followerToken]);
     });
 
     it("submits nothing while the sole Session Follow feature is disabled", async () => {
@@ -477,8 +585,8 @@ describe("Home remote alert submission (SQLite)", () => {
         ["soft", "happier_soft.wav", "happier.default.soft.v1"],
         ["urgent", "happier_urgent.wav", "happier.default.urgent.v1"],
         ["none", undefined, "happier.default.silent.v1"],
-        ["custom:private-file", undefined, "happier.default.silent.v1"],
-    ] as const)("preserves %s sound policy at the Expo boundary", async (soundId, sound, channelId) => {
+        ["custom:private-file", "happier_soft.wav", "happier.default.soft.v1"],
+    ] as const)("resolves %s sound policy at the Expo boundary", async (soundId, sound, channelId) => {
         const { follower, session } = await fixture();
         await enrollRemoteAlerts(follower.id, accountSettingsWithRemoteAlerts({
             sounds: { defaultSoundId: soundId, eventSoundIds: {}, volume: 1 },

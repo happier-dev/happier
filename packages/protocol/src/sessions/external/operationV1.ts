@@ -1,5 +1,8 @@
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
+import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
+import { projectSessionRuntimeIssueMetadataV1 } from '../control/runtimeIssueMetadataV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { SessionIdSchema } from '../idsV1.js';
 import { SpawnSessionTerminalSchema } from '../spawnSession.js';
@@ -390,6 +393,8 @@ export type ExternalSessionOperationFenceV1 = z.infer<
 export const ExternalSessionOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'source_unavailable',
   'source_changed',
+  'read_failed',
+  'JSONL_RECORD_TOO_LARGE',
   'staging_capacity_exceeded',
   'required_items_failed',
   'historical_import_failed',
@@ -404,8 +409,31 @@ export type ExternalSessionOperationErrorCodeV1 = z.infer<
   typeof ExternalSessionOperationErrorCodeV1Schema
 >;
 
+export const ExternalSessionOperationSocketResponseErrorCodeV1Schema = lazyZodSchema(() => z.enum([
+  'upgrade_required',
+  'wrong_machine_socket',
+  'wrong_session',
+  'wrong_operation',
+  'wrong_operation_claim',
+  'stale_revision',
+  'invalid_state',
+  'socket_capacity_insufficient',
+  'too_many_items',
+  'serialized_bytes_exceeded',
+  'batch_conflict',
+  'source_changed',
+  'storage_mode_conflict',
+  'internal_error',
+]));
+export type ExternalSessionOperationSocketResponseErrorCodeV1 = z.infer<
+  typeof ExternalSessionOperationSocketResponseErrorCodeV1Schema
+>;
+
 export const ExternalSessionOperationErrorV1Schema = lazyZodSchema(() => z.strictObject({
   code: ExternalSessionOperationErrorCodeV1Schema,
+  failureCause: z.optional(ActionFailureCauseV1Schema),
+  publicationErrorCode: z.optional(ExternalSessionOperationSocketResponseErrorCodeV1Schema),
+  runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   message: z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000)),
   retryable: z.boolean(),
   occurredAtMs: OperationTimestampSchema,
@@ -428,22 +456,19 @@ const ExternalSessionOperationTerminalResultV1Schema = lazyZodSchema(() => z.dis
 const ExternalSessionOperationTimelineV1Schema = lazyZodSchema(() => z.readonly(z
   .array(ExternalSessionOperationPhaseV1Schema).check(z.minLength(1), z.maxLength(9))));
 
+const SOURCE_READ_PHASES = [
+  'validating', 'quiescing', 'staging', 'importing', 'final_catch_up', 'admitting', 'spawning', 'publishing',
+] as const;
+
 const OPERATION_ERROR_PHASES: Readonly<
   Partial<Record<ExternalSessionOperationErrorCodeV1, readonly ExternalSessionOperationPhaseV1[]>>
 > = Object.freeze({
-  source_unavailable: [
-    'validating',
-    'quiescing',
-    'staging',
-    'importing',
-    'final_catch_up',
-    'admitting',
-    'spawning',
-    'publishing',
-  ],
-  source_changed: ['validating', 'staging', 'importing', 'final_catch_up', 'publishing'],
+  source_unavailable: SOURCE_READ_PHASES,
+  source_changed: SOURCE_READ_PHASES,
+  read_failed: SOURCE_READ_PHASES,
+  JSONL_RECORD_TOO_LARGE: SOURCE_READ_PHASES,
   staging_capacity_exceeded: ['staging'],
-  required_items_failed: ['importing', 'final_catch_up', 'publishing'],
+  required_items_failed: ['quiescing', 'importing', 'final_catch_up', 'admitting', 'spawning', 'publishing'],
   historical_import_failed: ['importing', 'final_catch_up', 'publishing'],
   publication_failed: ['publishing'],
   admission_failed: ['admitting'],
@@ -555,7 +580,6 @@ function validateTimelineAndRecovery(
       && value.request.targetStorageMode === 'external-linked'
       && [
         'staging_capacity_exceeded',
-        'required_items_failed',
         'historical_import_failed',
         'publication_failed',
       ].includes(value.error.code)
@@ -732,6 +756,53 @@ function validateOperationOutcome(
     && value.currentStorageState !== 'hosted'
   ) {
     addOperationIssue(context, ['currentStorageState'], 'Persisted takeover completes at hosted storage.');
+  }
+}
+
+type ExternalSessionTakeoverFailureV1 = Readonly<{
+  request: ExternalSessionOperationPlanTargetV1;
+  status: ExternalSessionOperationStatusV1;
+  phase: ExternalSessionOperationPhaseV1;
+  retryTargetPhase?: ExternalSessionOperationPhaseV1;
+  error?: ExternalSessionOperationErrorV1;
+}>;
+
+export function isRetryablePersistedTakeoverAdmissionFailureV1(operation: ExternalSessionTakeoverFailureV1): boolean {
+  return operation.request.plan === 'takeover'
+    && operation.request.targetStorageMode === 'persisted'
+    && operation.status === 'failed'
+    && operation.phase === 'admitting'
+    && operation.retryTargetPhase === 'admitting'
+    && operation.error?.retryable === true
+    && (operation.error.code === 'admission_failed'
+      || operation.error.code === 'source_changed'
+      || operation.error.code === 'source_unavailable'
+      || operation.error.code === 'read_failed'
+      || operation.error.code === 'required_items_failed');
+}
+
+export function isRetryableExternalLinkedTakeoverFailureV1(operation: ExternalSessionTakeoverFailureV1): boolean {
+  if (
+    operation.request.plan !== 'takeover'
+    || operation.request.targetStorageMode !== 'external-linked'
+    || operation.status !== 'failed'
+    || operation.retryTargetPhase !== operation.phase
+    || operation.error?.retryable !== true
+  ) return false;
+  const { phase, error: { code } } = operation;
+  switch (code) {
+    case 'source_changed':
+    case 'source_unavailable':
+    case 'read_failed':
+    case 'required_items_failed':
+    case 'internal_error':
+      return phase === 'quiescing' || phase === 'admitting' || phase === 'spawning';
+    case 'admission_failed':
+      return phase === 'admitting';
+    case 'spawn_failed':
+      return phase === 'spawning';
+    default:
+      return false;
   }
 }
 
@@ -1036,6 +1107,9 @@ const ExternalSessionOperationPublicCheckpointV1Schema = lazyZodSchema(() => z.s
 
 const ExternalSessionOperationPublicErrorV1Schema = lazyZodSchema(() => z.strictObject({
   code: ExternalSessionOperationErrorCodeV1Schema,
+  failureCause: z.optional(ActionFailureCauseV1Schema),
+  publicationErrorCode: z.optional(ExternalSessionOperationSocketResponseErrorCodeV1Schema),
+  runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   retryable: z.boolean(),
   occurredAtMs: OperationTimestampSchema,
 }));
@@ -1160,6 +1234,9 @@ export function projectExternalSessionOperationProgressV1(
       ? {
           error: {
             code: operation.error.code,
+            ...(operation.error.failureCause ? { failureCause: operation.error.failureCause } : {}),
+            ...(operation.error.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(operation.error.runtimeIssueV1) } : {}),
+            ...(operation.error.publicationErrorCode ? { publicationErrorCode: operation.error.publicationErrorCode } : {}),
             retryable:
               operation.error.code === 'reconciliation_required'
                 && operation.request.plan === 'takeover'
@@ -1358,7 +1435,18 @@ export function decideExternalSessionOperationUpdateV1(
   }
 
   const timeline = resolveExternalSessionOperationTimelineV1(previous.request);
-  if (timeline.indexOf(next.phase) < timeline.indexOf(previous.phase)) {
+  const returnsToPersistedCatchUp = previous.request.plan === 'takeover'
+    && previous.request.targetStorageMode === 'persisted'
+    && previous.status === 'running'
+    && previous.phase === 'admitting'
+    && previous.fence.kind === 'none'
+    && previous.publication !== undefined
+    && next.status === 'awaiting_user_resume'
+    && next.phase === 'final_catch_up'
+    && next.retryTargetPhase === 'final_catch_up'
+    && next.fence.kind === 'incomplete_update'
+    && publicationsEqual(previous.publication, next.fence.publication);
+  if (timeline.indexOf(next.phase) < timeline.indexOf(previous.phase) && !returnsToPersistedCatchUp) {
     return Object.freeze({ kind: 'phase_regression' });
   }
   return Object.freeze({ kind: 'accept' });

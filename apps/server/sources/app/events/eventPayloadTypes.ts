@@ -1,14 +1,18 @@
+import type { MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { Socket } from "socket.io";
-import type { EphemeralUpdate, SessionPersonalEventEphemeralV1 } from "@happier-dev/protocol/updates";
+import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import type { EphemeralUpdate, SessionPersonalEventEphemeralV1, UpdateContainer } from "@happier-dev/protocol/updates";
 import type { LinkedProvider } from "@/app/auth/providers/linkedProviders";
 import type { MachineKeyBasisV1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import type { DevcontainerChildProjectionV1 } from "@happier-dev/protocol/machines/managed/devcontainerV1";
 import type { MachineKind } from '@happier-dev/protocol/machines/machineKind';
+import type { ManagedMachineRefV1, ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { AutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import type { ActionAutomationIndexChangeV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { AutomationRunStateChangedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
-import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -23,6 +27,8 @@ import type { PendingActivationRequestedEphemeralV1 } from '@happier-dev/protoco
 import type { SessionMessageReplyPendingHintV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { ExecutionRunMachineActivityEphemeralV1 } from '@happier-dev/protocol/execution/runs/activityV1';
+import type { ScmDiffSummaryResultUpdateEphemeral } from '@happier-dev/protocol/scm/diffSummaryResult';
+import type { PluginWebhookHeartbeatReceiptHintV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 // === CONNECTION TYPES ===
 
@@ -63,10 +69,13 @@ export type RecipientFilter =
     | { type: 'machine-only'; machineId: string }
     // All machine daemons for the user, excluding user/session scoped sockets.
     | { type: 'user-machine-scoped-only' }
+    // User and Machine sockets that depend on the legacy Account profile push.
+    | { type: 'legacy-account-profile' }
     | { type: 'all-user-authenticated-connections' }
     // Content-free AccountChange wake. Only V3 stored-content sockets can consume
     // the pluginDomain arm of the canonical change feed.
-    | { type: 'account-stored-content-v3' };
+    // `exceptMachineSocket`: that Machine's own socket already receives the write as `update-machine`.
+    | { type: 'account-stored-content-v3'; exceptSessionCurrentView?: string; exceptMachineSocket?: string };
 
 // === UPDATE EVENT TYPES (Persistent) ===
 
@@ -142,6 +151,7 @@ export type UpdateEvent = {
     latestTurnId?: string | null | undefined;
     latestTurnStatus?: PrimaryTurnStatusV1 | null | undefined;
     latestTurnStatusObservedAt?: number | null | undefined;
+    lifecycleStateReason?: MachineDeletedSessionLifecycleReason;
     lastRuntimeIssue?: SessionRuntimeIssueV1 | null | undefined;
     rollbackEligibleTurnStarts?: readonly number[] | undefined;
     archivedAt?: number | null | undefined;
@@ -152,11 +162,13 @@ export type UpdateEvent = {
     pendingCount: number;
     pendingBlockedCount?: number;
     recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
+    pendingExecutionRunIds?: string[];
     changedByAccountId?: string;
     meaningfulActivityAt?: number;
     pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null;
 } | {
     type: 'automation-upsert';
+    actionIndex?: ActionAutomationIndexChangeV1;
     automationId: string;
     version: number;
     enabled: boolean;
@@ -198,6 +210,10 @@ export type UpdateEvent = {
 } | {
     /** Content-free invalidation: catch up the canonical AccountChange feed. */
     type: 'account-change';
+    changeKinds?: readonly string[];
+    entityIds?: readonly string[];
+    artifactKinds?: readonly string[];
+    sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
 } | {
     type: 'update-account';
     userId: string;
@@ -211,6 +227,8 @@ export type UpdateEvent = {
     settingsVersion: number;
 } | {
     type: 'new-machine';
+    managedMachineRef: ManagedMachineRefV1 | null;
+    managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     keyBasis?: MachineKeyBasisV1;
     kind?: MachineKind;
@@ -236,6 +254,8 @@ export type UpdateEvent = {
     updatedAt: number;
 } | {
     type: 'update-machine';
+    managedMachineRef?: ManagedMachineRefV1 | null;
+    managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
     devcontainerChild?: DevcontainerChildProjectionV1 | null;
     keyBasis?: MachineKeyBasisV1;
     machineId: string;
@@ -351,7 +371,7 @@ export type UpdateEvent = {
 
 // === EPHEMERAL EVENT TYPES (Transient) ===
 
-export type EphemeralEvent = SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
+export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
     type: 'activity';
     id: string;
     active: boolean;
@@ -366,7 +386,7 @@ export type EphemeralEvent = SessionPersonalEventEphemeralV1 | PendingActivation
 } & SessionDraftSocketUpdateV2) | {
     type: 'execution-run-updated';
     sessionId: string;
-    run: ExecutionRunPublicState;
+    run: ExecutionRunSessionUpdateState;
 } | {
     type: 'transcript-stream-segment';
     sessionId: string;
@@ -398,6 +418,10 @@ export type EphemeralEvent = SessionPersonalEventEphemeralV1 | PendingActivation
     id: string;
     active: boolean;
     activeAt: number;
+    reconnected?: true;
+} | {
+    type: 'machine-work-summary-changed';
+    machineId: string;
 } | Extract<EphemeralUpdate, { type: 'usage' }> | {
     /**
      * Content-free invalidation: a new immutable usage fact was recorded for this
@@ -405,7 +429,8 @@ export type EphemeralEvent = SessionPersonalEventEphemeralV1 | PendingActivation
      */
     type: 'team-credential-usage-changed';
     resourceId: string;
-} | ActionOperationRevisionEphemeralV1 | {
+    teamId?: string;
+} | ActionOperationRevisionEphemeralV1 | (PluginWebhookHeartbeatReceiptHintV1 & { type: 'health-check-heartbeat-received' }) | {
     type: 'machine-status';
     machineId: string;
     online: boolean;
@@ -415,6 +440,12 @@ export type EphemeralEvent = SessionPersonalEventEphemeralV1 | PendingActivation
 // === EVENT PAYLOAD TYPES ===
 
 export interface UpdatePayload {
+    discussionSettingsChangedIds?: UpdateContainer['discussionSettingsChangedIds'];
+    discussionAppend?: UpdateContainer['discussionAppend'];
+    teamSharedResourcesAffect?: UpdateContainer['teamSharedResourcesAffect'];
+    teamIds?: UpdateContainer['teamIds'];
+    deploymentSavedCheckEnvironmentIds?: UpdateContainer['deploymentSavedCheckEnvironmentIds'];
+    managedMachineChanges?: UpdateContainer['managedMachineChanges'];
     id: string;
     seq: number;
     body: {

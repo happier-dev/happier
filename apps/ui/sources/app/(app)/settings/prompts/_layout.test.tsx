@@ -11,6 +11,8 @@ import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactSt
 import { isArtifactInventoryLoaded, PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
+import { getSettingsStackScreenDefinitions } from '@/components/settings/navigation/settingsRouteRegistry';
+import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
 
 const routerState = vi.hoisted(() => ({ pathname: '/settings/prompts', screenOptions: null as null | Record<string, unknown>, Body: null as React.ComponentType | null,
     params: {} as Record<string, string | string[]> }));
@@ -32,7 +34,6 @@ vi.mock('expo-router', async () => {
     };
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
-vi.mock('@/components/ui/feedback/ActivitySpinner', () => ({ ActivitySpinner: 'ActivitySpinner' }));
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary();
@@ -45,10 +46,12 @@ let disconnect: (() => Promise<void>) | undefined;
 let releaseRequest: (() => void) | undefined;
 let disposeScreen: (() => void) | undefined;
 afterEach(async () => {
-    await disposeScreen?.(); disposeScreen = undefined;
-    releaseRequest?.(); releaseRequest = undefined;
-    await disconnect?.(); disconnect = undefined;
-    await home?.dispose(); home = undefined;
+    const [dispose, release, close, served] = [disposeScreen, releaseRequest, disconnect, home];
+    disposeScreen = releaseRequest = disconnect = home = undefined;
+    // A failed release must not leave this Home connected under the next case.
+    try { await dispose?.(); release?.(); } finally {
+        try { await close?.(); } finally { await served?.dispose(); }
+    }
 });
 
 async function unknownPromptInventory(route: NonNullable<Parameters<typeof serveSessionActionHome>[0]>['route']) {
@@ -76,16 +79,18 @@ describe('PromptsLayoutRoute', () => {
     });
 
     it.each([
-        ['/settings/prompts/templates', 'promptLibrary.templates'],
-        ['/settings/prompts/docs/doc-1', 'promptLibrary.editPrompt'],
-        ['/settings/prompts', 'settings.prompts'],
-    ] as const)('titles the phone header for %s from the route registry', async (pathname, titleKey) => {
+        '/settings/prompts/templates',
+        '/settings/prompts/docs/doc-1',
+        '/settings/prompts',
+    ] as const)('leaves the phone header with its parent while the large page title names %s', async pathname => {
         routerState.pathname = pathname;
         const { t } = await import('@/text');
+        routerState.screenOptions = { ...getSettingsStackScreenDefinitions(t).find(screen => screen.name === 'prompts')!.options };
         const { default: PromptsLayoutRoute } = await import('./_layout');
-        await renderScreen(<PromptsLayoutRoute />);
+        await renderScreen(<NavigationLargeTitleProvider largeTitle><PromptsLayoutRoute /></NavigationLargeTitleProvider>);
 
-        expect(routerState.screenOptions?.headerTitle).toBe(t(titleKey));
+        expect(routerState.screenOptions?.headerTitle).toBe('');
+        expect(routerState.screenOptions?.headerLeft).toBeTypeOf('function');
     });
 
     it('keeps every prompt route unmounted until artifact heads are materialized', async () => {
@@ -151,13 +156,20 @@ describe('PromptsLayoutRoute', () => {
             header: encodePlainArtifactStoredContent({ kind: 'prompt_doc.v2', title: 'Fresh membership' }),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
         let query: URL | undefined;
+        let held = false;
         releaseRequest = () => refreshed.resolve(createArtifactListHttpResponse(query!, [row]));
         await unknownPromptInventory(request => {
+            if (!held) return createArtifactListHttpResponse(request.url, []);
             requests.push(request.url.search);
             query = request.url;
             return refreshed.promise;
         });
+        // The held Prompt census missed a whole-inventory refresh (snapshot repair) while no Prompt route
+        // was mounted; that is what makes admission re-read its kinds rather than reuse current rows.
+        await (sync as unknown as { snapshotRefreshOnResume(options: { mode: 'fallback'; reason: string }): Promise<unknown> })
+            .snapshotRefreshOnResume({ mode: 'fallback', reason: 'prompts-layout-missed-refresh' });
         storage.setState({ artifactsLoaded: false, artifactInventoryKindsLoaded: PROMPT_LIBRARY_ARTIFACT_KINDS });
+        held = true;
         const { default: PromptsLayoutRoute } = await import('./_layout');
         const screen = await renderScreen(<PromptsLayoutRoute />);
         disposeScreen = () => screen.unmount();

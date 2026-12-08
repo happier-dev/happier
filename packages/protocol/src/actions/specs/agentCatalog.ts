@@ -1,13 +1,17 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { RPC_METHODS } from '../../rpc/methods.js';
+import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 } from '../actionIds.js';
 import { ScmDiffSummaryModelSelectorSchema } from '../../scm/diffSummary.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { readRegistryAgentCliLocatorV1 } from './registries.js';
 import { AgentsAcpBackendsInstallFromRegistryInputV1Schema, AgentsAcpBackendsInstallFromRegistryOutputV1Schema } from '../../acp/catalog/registry/registryInstallActionV1.js';
 import { AgentsAcpBackendsDeleteInputV1Schema, AgentsAcpBackendsDeleteOutputV1Schema, AgentsAcpBackendsGetInputV1Schema, AgentsAcpBackendsGetOutputV1Schema, AgentsAcpBackendsUpsertInputV1Schema, AgentsAcpBackendsUpsertOutputV1Schema } from '../../acp/catalog/catalogMutationsV1.js';
-import { z } from 'zod/mini';
-import { MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStartOutputSchema, MachinesAgentsSignInStatusInputSchema, AgentSignInStatusResponseSchema, MachinesAgentsSignInCancelInputSchema, MachinesAgentsSignInCancelOutputSchema } from '../../daemon/agentSignIn.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { AGENT_SIGN_IN_STATUS_RPC_METHOD, MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStartOutputSchema, MachinesAgentsSignInStatusInputSchema, AgentSignInStatusResponseSchema, MachinesAgentsSignInCancelInputSchema, MachinesAgentsSignInCancelOutputSchema } from '../../daemon/agentSignIn.js';
 import { MachinesAgentsListInputSchema, MachinesAgentsListOutputSchema } from '../../capabilities/machineAgentInventory.js';
-import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema } from '../../daemon/agentInstallJobs.js';
+import { AgentAcquireJobIntentSchema, MachinesAgentsInstallInputSchema, DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema } from '../../daemon/agentInstallJobs.js';
+import { DaemonAgentInstallListResponseSchema } from '../../daemon/agentInstallJobs.js';
 import { AcpBackendApprovalInputSchema, projectAcpBackendApprovalInput } from './acpBackendApproval.js';
 import { AgentsBackendsListOutputSchema } from '../agentBackendInventory.js';
 import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.js';
@@ -17,6 +21,8 @@ import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSch
 import { ProbedCatalogOptionValueSchema } from '../../capabilities/probedCatalogOption.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ScmDiffSummaryModelCatalogObservationV1Schema } from '../settings/scmDiffSummarySettings.js';
+import { LlmTaskRunnerChoiceV1Schema } from '../../llm/tasks/llmTaskRunnerConfigV1.js';
+import { LLM_TASK_IDS_V1, LlmTaskIdV1Schema, LlmTaskRunnerResolutionWireV1Schema } from '../../llm/tasks/llmTaskRunnerSelection.js';
 import { SessionMcpSelectionV1Schema } from '../../mcp/servers/sessionSelectionV1.js';
 import { RuntimeDescriptorV1Schema } from '../../sessions/metadata/runtimeDescriptorV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -26,7 +32,7 @@ import type { PreNormalizedActionSpec } from './definition.js';
 
 export const MachineAgentInstallCliInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(z.string().check(z.minLength(1))), agentId: z.string().check(z.minLength(1)), definitionId: z.optional(z.string().check(z.minLength(1))),
-  intent: z.optional(z.enum(['install', 'update'])), consent: z.optional(DaemonAgentInstallStartRequestSchema.shape.consent),
+  intent: z.optional(AgentAcquireJobIntentSchema), consent: z.optional(DaemonAgentInstallStartRequestSchema.shape.consent),
   force: z.optional(z.boolean()), yes: z.optional(z.boolean()), allowVendorRecipe: z.optional(z.boolean()), dryRun: z.optional(z.boolean()),
   version: z.optional(z.string().check(z.minLength(1))),
 }));
@@ -40,15 +46,17 @@ export const MachineAgentInstallCliInputSchema = lazyZodSchema(() => z.strictObj
  */
 export const AgentsBackendsListInputSchema = lazyZodSchema(() => z.looseObject({
   includeDisabled: z.optional(z.boolean()),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   machineId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 export const AgentInventoryProbeInputSchema = lazyZodSchema(() => z.strictObject({
   cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  modelId: z.optional(NonBlankOpaqueIdentifierSchema),
   timeoutMs: z.optional(z.number().check(z.positive())),
   transportTimeoutMs: z.optional(z.number().check(z.positive())),
   bypassCache: z.optional(z.boolean()),
+  includeConfiguredDefaultModel: z.optional(z.boolean()),
   profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   connectedServices: z.optional(ConnectedServiceBindingsV2IngressSchema),
@@ -67,8 +75,19 @@ export function inventoryOutputWithProbeObservation(observationSchema: z.ZodMini
   })));
 }
 
+// Refinement requirements are not inferred by JSON Schema conversion. Keep
+// their discovery guidance on the schema consumed by every Action surface.
+const AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE =
+  'Supply agentId or backendTargetKey from agents.backends.list for the selected Agent. machineId alone does not select an Agent.';
+
 export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
-  purpose: z.optional(z.literal('scm_diff_summary')),
+  purpose: z.optional(z.enum(['scm_diff_summary', 'llm_task_runner'])),
+  /** `llm_task_runner`: the background task whose runner to resolve on the machine. */
+  task: z.optional(LlmTaskIdV1Schema),
+  /** `llm_task_runner`: the person's stored choice; omitted means Auto. */
+  choice: z.optional(LlmTaskRunnerChoiceV1Schema),
+  /** `llm_task_runner`: the Session's own Agent, preferred for tasks that read Session text. */
+  sessionAgentTargetKey: z.optional(BackendTargetKeyV2Schema),
   discoveryTargetKey: z.optional(BackendTargetKeyV2Schema),
   modelSelector: z.optional(ScmDiffSummaryModelSelectorSchema),
   agentId: z.optional(z.string().check(z.minLength(1))),
@@ -76,9 +95,17 @@ export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(z.string().check(z.minLength(1))),
   // Home routing is bound by the authenticated host, never authored inventory input.
   serverId: z.optional(z.never()),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),
+  limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   probe: z.optional(AgentInventoryProbeInputSchema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.purpose === 'llm_task_runner') {
+    if (!value.machineId || !value.task || value.agentId || value.backendTargetKey || value.probe || value.limit !== undefined
+      || value.discoveryTargetKey || value.modelSelector) {
+      ctx.addIssue({ code: 'custom', message: 'Task runner resolution requires only a task and an exact machine target', path: ['task'] });
+    }
+    return;
+  }
+  if (value.task || value.choice || value.sessionAgentTargetKey) ctx.addIssue({ code: 'custom', message: 'Task runner purpose is required', path: ['purpose'] });
   if (value.purpose === 'scm_diff_summary') {
     if (!value.machineId || value.agentId || value.backendTargetKey || value.probe || value.limit !== undefined) {
       ctx.addIssue({ code: 'custom', message: 'Summary catalog requires only an exact machine target', path: ['machineId'] });
@@ -94,7 +121,7 @@ export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
     });
   }
   validateAgentIdAndBackendTargetKeySelection(value, ctx);
-})));
+}), z.meta({ description: `For an Agent model catalog, omit purpose. ${AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE} The scm_diff_summary and llm_task_runner purposes instead require machineId and their purpose-specific fields, without an Agent selector.` })));
 
 export const AgentSpawnOptionsListInputBaseSchema = lazyZodSchema(() => z.object({
   agentId: z.optional(z.string().check(z.minLength(1))),
@@ -115,7 +142,7 @@ export const AgentSpawnOptionsListInputSchema = lazyZodSchema(() => (<T extends 
     });
   }
   validateAgentIdAndBackendTargetKeySelection(value, ctx);
-})));
+}), z.meta({ description: AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE })));
 
 /**
  * `sessions.spawn.profiles.list` is the one spawn-option source whose agent
@@ -151,10 +178,11 @@ export const AgentsConfigOptionsListInputSchema = lazyZodSchema(() => (<T extend
     });
   }
   validateAgentIdAndBackendTargetKeySelection(value, ctx);
-})));
+}), z.meta({ description: AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE })));
 
 export const SpawnConnectedServicesListInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(AgentSpawnOptionsListInputBaseSchema, {
   includeUnavailable: z.optional(z.boolean()),
+  includeDefaults: z.optional(z.boolean()),
   serverId: z.optional(z.never()),
 })).check(z.superRefine((value, ctx) => {
   if (!value.agentId && !value.backendTargetKey) {
@@ -165,7 +193,7 @@ export const SpawnConnectedServicesListInputSchema = lazyZodSchema(() => (<T ext
     });
   }
   validateAgentIdAndBackendTargetKeySelection(value, ctx);
-})));
+}), z.meta({ description: AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE })));
 
 export const SpawnMcpServersPreviewInputSchema = lazyZodSchema(() => z.looseObject({
   agentId: z.optional(z.string().check(z.minLength(1))),
@@ -184,9 +212,10 @@ export const SpawnMcpServersPreviewInputSchema = lazyZodSchema(() => z.looseObje
     });
   }
   validateAgentIdAndBackendTargetKeySelection(value, ctx);
-})));
+}), z.meta({ description: AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE })));
 
-export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
+function createAgentCatalogActionSpecs() {
+  return Object.freeze([
   {
     id: 'machines.agents.signIn.start', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
     title: 'Sign in to an agent',
@@ -205,8 +234,9 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.signIn.status', executionPlacement: 'machine', approval: {result: 'none'},
+    originalExecution: { requesterCredentials: 'none' },
     title: 'Check agent sign-in', sideEffectClass: 'read', safety: 'safe', placements: [],
-    bindings: { mcpToolName: 'machines_agents_sign_in_status', voiceClientToolName: 'machines_agents_sign_in_status' },
+    bindings: { rpcMethod: AGENT_SIGN_IN_STATUS_RPC_METHOD, mcpToolName: 'machines_agents_sign_in_status', voiceClientToolName: 'machines_agents_sign_in_status' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: MachinesAgentsSignInStatusInputSchema, outputSchema: AgentSignInStatusResponseSchema,
     inputHints: { description: 'See whether an agent is signed in on a machine, or still waiting for you to finish.', title: 'Check agent sign-in', fields: [
@@ -242,17 +272,26 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
     id: 'machines.agents.install', executionPlacement: 'machine', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' },
     confirmVerb: { key: 'common.install', fallback: 'Install' },
     title: 'Install or update an agent',
+    // The review reads by the Agent it installs and says install or update in words; the raw intent and the vendor
+    // consent the sentence already states stay under Technical details.
+    approvalPresentation: {
+      summary: (input: unknown) => {
+        const record = input && typeof input === 'object' ? input as Readonly<Record<string, unknown>> : {};
+        return record.intent === 'update'
+          ? 'Update this agent on this machine. Runs the agent vendor installer when required.'
+          : 'Install this agent on this machine. Runs the agent vendor installer when required.';
+      },
+      referenceForField: (path: string, value: unknown) => path === 'agentId' && typeof value === 'string' && value.trim()
+        ? { kind: 'agent' as const, id: value.trim() } : undefined,
+      technicalInputPaths: ['intent', 'consent'],
+    },
     sideEffectClass: 'danger',
     description: 'Start a daemon-owned agent install or update job.',
     safety: 'danger',
     placements: [],
-    bindings: { mcpToolName: 'machines_agents_install', sdkMethod: 'machines.agents.install.start' },
+    bindings: { mcpToolName: 'machines_agents_install', sdkMethod: 'machines.agents.install.start', rpcMethod: RPC_METHODS.DAEMON_AGENTS_INSTALL_START },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
-    inputSchema: lazyZodSchema(() => z.extend(z.omit(DaemonAgentInstallStartRequestSchema, { expectedDefinitionVersion: true }), {
-      machineId: z.string().check(z.minLength(1)),
-      intent: z.enum(['install', 'update']),
-      consent: z.optional(DaemonAgentInstallStartRequestSchema.shape.consent),
-    })),
+    inputSchema: MachinesAgentsInstallInputSchema,
     outputSchema: DaemonAgentInstallStartResponseSchema,
     cli: { acceptsServerId: true, inputSchema: MachineAgentInstallCliInputSchema,
       flagAliases: [{ path: 'machineId', aliases: ['--machine'] }],
@@ -273,7 +312,6 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
         { path: 'agentId', title: 'Agent', widget: 'text' },
         { path: 'definitionId', title: 'Custom agent', widget: 'text' },
         { path: 'intent', title: 'Intent', widget: 'text' },
-        { path: 'consent.vendorRecipe', title: 'Allow the vendor install recipe', widget: 'boolean' },
         { path: 'force', title: 'Reinstall an installed agent', widget: 'boolean' },
       ],
     },
@@ -284,7 +322,7 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
     title: 'Remove an agent from a machine',
     sideEffectClass: 'danger', description: 'Remove a Happier-managed agent installation through the daemon job owner.',
     safety: 'danger', executionPlacement: 'machine', placements: [],
-    bindings: { mcpToolName: 'machines_agents_uninstall' },
+    bindings: { mcpToolName: 'machines_agents_uninstall', rpcMethod: RPC_METHODS.DAEMON_AGENTS_INSTALL_START },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: lazyZodSchema(() => z.strictObject({ machineId: z.string().check(z.minLength(1)), agentId: z.string().check(z.minLength(1)),
       definitionId: z.optional(z.string().check(z.minLength(1))) })),
@@ -300,13 +338,27 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
     ] },
   } satisfies PreNormalizedActionSpec,
   {
+    id: MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1,
+    title: 'List agent install jobs',
+    description: 'Find the requesting Account’s agent install jobs on the selected machine, including job IDs, progress, and outcomes.',
+    safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [],
+    approval: { result: 'required' },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'machines_agents_install_list', rpcMethod: RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST },
+    inputSchema: lazyZodSchema(() => z.strictObject({ machineId: NonBlankOpaqueIdentifierSchema })),
+    outputSchema: DaemonAgentInstallListResponseSchema,
+    cli: { acceptsServerId: true, commands: [{ path: ['agents', 'install', 'list'], visibility: 'canonical' }] },
+    inputHints: { fields: [{ path: 'machineId', title: 'Machine id', widget: 'text', required: true }] },
+  } satisfies PreNormalizedActionSpec,
+  {
     id: 'machines.agents.install.status', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { requesterCredentials: 'none', daemonIngressSurfaces: ['ui'] },
     title: 'Read an agent install job',
     description: 'Read the daemon-owned current steps, byte progress, and outcome alongside events after the cursor. Omitting the cursor reads events from the start.',
     sideEffectClass: 'read',
     safety: 'safe',
     placements: [],
-    bindings: { mcpToolName: 'machines_agents_install_status' },
+    bindings: { mcpToolName: 'machines_agents_install_status', rpcMethod: RPC_METHODS.DAEMON_AGENTS_INSTALL_READ },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: lazyZodSchema(() => z.extend(DaemonAgentInstallReadRequestSchema, {
       machineId: z.string().check(z.minLength(1)), cursor: z.optional(DaemonAgentInstallReadRequestSchema.shape.cursor),
@@ -324,11 +376,12 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.install.cancel', executionPlacement: 'machine', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' },
+    originalExecution: { requesterCredentials: 'none', daemonIngressSurfaces: ['ui'] },
     title: 'Cancel agent install',
     sideEffectClass: 'danger',
     safety: 'danger',
     placements: [],
-    bindings: { mcpToolName: 'machines_agents_install_cancel' },
+    bindings: { mcpToolName: 'machines_agents_install_cancel', rpcMethod: RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: lazyZodSchema(() => z.extend(DaemonAgentInstallCancelRequestSchema, { machineId: z.string().check(z.minLength(1)) })),
     outputSchema: DaemonAgentInstallCancelResponseSchema,
@@ -344,7 +397,7 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
     id: 'agents.models.list', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List agent models',
     sideEffectClass: 'read',
-    description: 'List available models for an agent backend. Omit serverId; the authenticated host binds the Home.',
+    description: `List available models for an agent backend. With purpose "llm_task_runner" and a task (${LLM_TASK_IDS_V1.join(', ')}), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.`,
     safety: 'safe',
     placements: ['voice_panel'],
     bindings: { voiceClientToolName: 'listAgentModels', mcpToolName: 'agents_models_list' },
@@ -366,11 +419,18 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
         { path: 'backendTargetKey', title: 'Backend target key', widget: 'text' },
         { path: 'machineId', title: 'Machine id (optional)', widget: 'text' },
         { path: 'limit', title: 'Max results', widget: 'text' },
+        { path: 'purpose', title: 'Purpose (optional)', widget: 'text' },
+        { path: 'task', title: 'Background task (with purpose llm_task_runner)', widget: 'text' },
       ],
     },
     inputSchema: AgentsModelsListInputSchema,
     outputSchema: lazyZodSchema(() => inventoryOutputWithProbeObservation(AgentModelsProbeObservationSchema).check(z.superRefine((value, ctx) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'scmDiffSummaryCatalog')) return;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+      if (Object.hasOwn(value, 'llmTaskRunner')) {
+        const resolution = LlmTaskRunnerResolutionWireV1Schema.safeParse(Reflect.get(value, 'llmTaskRunner'));
+        if (!resolution.success) for (const issue of resolution.error.issues) ctx.addIssue({ ...issue, path: ['llmTaskRunner', ...issue.path] });
+      }
+      if (!Object.hasOwn(value, 'scmDiffSummaryCatalog')) return;
       const catalog = ScmDiffSummaryModelCatalogObservationV1Schema.safeParse(Reflect.get(value, 'scmDiffSummaryCatalog'));
       if (!catalog.success) for (const issue of catalog.error.issues) ctx.addIssue({ ...issue, path: ['scmDiffSummaryCatalog', ...issue.path] });
     }))),
@@ -537,9 +597,13 @@ export const AGENT_CATALOG_ACTION_SPECS = Object.freeze([
     inputSchema: SpawnMcpServersPreviewInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const AGENT_CATALOG_ACTION_SPECS: ReturnType<typeof createAgentCatalogActionSpecs> = lazyActionSpecArray(createAgentCatalogActionSpecs);
 
 
-export const AGENT_INVENTORY_ACTION_SPECS = Object.freeze([
+function createAgentInventoryActionSpecs() {
+  return Object.freeze([
   {
     id: 'agents.backends.list', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List agent backends',
@@ -574,13 +638,14 @@ export const AGENT_INVENTORY_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.list', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { requesterCredentials: 'none' },
     title: 'List agents on a machine',
     sideEffectClass: 'read',
     description: 'Read daemon-owned Agent installation, sign-in, platform and update facts for a machine.',
     safety: 'safe',
     placements: [],
-    bindings: { mcpToolName: 'machines_agents_list' },
-    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { rpcMethod: RPC_METHODS.CAPABILITIES_DETECT, mcpToolName: 'machines_agents_list', voiceClientToolName: 'machines_agents_list' },
+    surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'agents', 'list'], visibility: 'canonical' }] },
     inputHints: {
       title: 'List agents on a machine',
@@ -595,9 +660,13 @@ export const AGENT_INVENTORY_ACTION_SPECS = Object.freeze([
     outputSchema: MachinesAgentsListOutputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const AGENT_INVENTORY_ACTION_SPECS: ReturnType<typeof createAgentInventoryActionSpecs> = lazyActionSpecArray(createAgentInventoryActionSpecs);
 
 
-export const ACP_BACKEND_ACTION_SPECS = Object.freeze([
+function createAcpBackendActionSpecs() {
+  return Object.freeze([
   {
     id: 'agents.acp.backends.installFromRegistry',
     approval: { result: 'required' }, approvalPolicy: { uiConfirmation: 'policy' },
@@ -661,6 +730,7 @@ export const ACP_BACKEND_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.acp.backends.upsert', executionPlacement: 'account', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'direct' },
+    sideEffectClass: 'write',
     title: 'Save custom ACP agent',
     description: 'Add or replace one custom ACP agent (a command that speaks the Agent Client Protocol) in the Account agent catalog. Names must be unique; an existing id is replaced.',
     safety: 'danger',
@@ -705,6 +775,7 @@ export const ACP_BACKEND_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.acp.backends.delete', executionPlacement: 'account', approval: {result: 'required'}, approvalPolicy: { uiConfirmation: 'policy' },
+    sideEffectClass: 'write',
     title: 'Delete custom ACP agent',
     description: 'Remove one custom ACP agent from the Account agent catalog.',
     safety: 'danger',
@@ -730,4 +801,7 @@ export const ACP_BACKEND_ACTION_SPECS = Object.freeze([
     },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const ACP_BACKEND_ACTION_SPECS: ReturnType<typeof createAcpBackendActionSpecs> = lazyActionSpecArray(createAcpBackendActionSpecs);
 

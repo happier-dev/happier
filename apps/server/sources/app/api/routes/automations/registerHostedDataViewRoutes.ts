@@ -1,0 +1,71 @@
+import { z } from 'zod/mini';
+import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema,
+    SavedDatabaseQueryRefV1Schema } from '@happier-dev/plugin-sdk/database';
+import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
+    HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import type { Fastify } from '../../types';
+import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewSource';
+import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
+
+const positiveInt = z.number().check(z.int(), z.positive());
+const nonempty = z.string().check(z.minLength(1));
+const SourceSchema = z.discriminatedUnion('kind', [
+    z.strictObject({
+        kind: z.literal('database_query'),
+        savedQuery: asProtocolZod(SavedDatabaseQueryRefV1Schema),
+        contentDigest: nonempty,
+        engine: z.enum(['postgresql', 'mysql']),
+        credentialResourceId: nonempty,
+        credentialRevision: positiveInt,
+        definition: z.strictObject({ statement: asProtocolZod(DatabaseStatementV1Schema), connectionRef: asProtocolZod(DatabaseConnectionRefV1Schema),
+            parameters: z.array(z.strictObject({ name: nonempty, defaultValue: z.optional(asProtocolZod(DatabaseValueV1Schema)) })) }),
+    }),
+    z.strictObject({ kind: z.literal('analytics_view'), definition: HostedAnalyticsViewSourceSchema }),
+]);
+const ParamsSchema = z.strictObject({ id: nonempty });
+const FailureSchema = HostedDataViewPublishFailureV1Schema;
+const MetadataSchema = z.strictObject({ ok: z.literal(true), view: z.strictObject({
+    id: nonempty, accountId: nonempty, viewArtifactId: nonempty, visibleTeamId: z.nullable(z.string()),
+    sourceKind: z.string(), sourceRef: z.unknown(), sourceContentDigest: z.nullable(z.string()),
+    revision: positiveInt, status: z.enum(['active', 'invalidated']), consentedAt: z.string(),
+}) });
+
+function refusalStatus(code: string): 400 | 403 | 404 | 409 {
+    switch (code) {
+        case 'data_view_invalid_request': return 400;
+        case 'data_view_consent_required':
+        case 'data_view_access_denied': return 403;
+        case 'data_view_not_found': return 404;
+        default: return 409;
+    }
+}
+
+export function registerHostedDataViewRoutes(app: Fastify): void {
+    app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: HostedDataViewPublishInputV1Schema, response: {
+            200: HostedDataViewPublishSuccessV1Schema, 400: FailureSchema, 403: FailureSchema, 404: FailureSchema, 409: FailureSchema,
+        } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        let source: unknown;
+        try { source = JSON.parse(request.body.sourceJson); }
+        catch { return reply.code(400).send({ ok: false, code: 'data_view_invalid_request' }); }
+        const parsed = SourceSchema.safeParse(source);
+        if (!parsed.success) return reply.code(400).send({ ok: false, code: 'data_view_invalid_request' });
+        const { sourceJson: _sourceJson, ...intent } = request.body;
+        const result = await publishHostedDataView({ actorAccountId: request.userId, ...intent, source: parsed.data });
+        return reply.code(result.ok ? 200 : refusalStatus(result.code)).send(result);
+    });
+    app.get('/v3/data-views/hosted/:id', {
+        preHandler: app.authenticate,
+        schema: { params: ParamsSchema, response: {
+            200: MetadataSchema, 403: FailureSchema, 404: FailureSchema,
+        } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const result = await readHostedDataView({ actorAccountId: request.userId, id: request.params.id });
+        return reply.code(result.ok ? 200 : result.code === 'data_view_not_found' ? 404 : 403).send(result);
+    });
+}

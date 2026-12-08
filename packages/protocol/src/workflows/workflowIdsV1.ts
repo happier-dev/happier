@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 
@@ -10,3 +10,15 @@ export const WorkflowDirectRunAdmissionIdV1Schema = lazyZodSchema(() => z.string
 export const WorkflowInvocationRecordIdSchema = preservedBoundedNfcString(191, 'Workflow invocation record ids');
 export const WorkflowDefinitionIdV1Schema = preservedBoundedNfcString(191, 'Workflow definition ids');
 export const WorkflowMachineIdV1Schema = preservedBoundedNfcString(191, 'Workflow Machine ids');
+export const WorkflowVisibleTeamIdV1Schema = preservedBoundedNfcString(191, 'Team ids');
+
+export const WorkflowArtifactRevisionV1Schema = lazyZodSchema(() => z.strictObject({
+  headerVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
+  bodyVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
+}));
+export type WorkflowArtifactRevisionV1 = z.infer<typeof WorkflowArtifactRevisionV1Schema>;
+
+export const WorkflowRunSeedAddressV1Schema = lazyZodSchema(() => z.strictObject({
+  seededFromRunId: WorkflowRunIdV1Schema,
+  sourceAttemptId: WorkflowInvocationRecordIdSchema,
+}));

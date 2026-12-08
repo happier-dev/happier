@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readCommittedDiscussionMessage } from '@happier-dev/protocol/actions/executor/docCollaborationActions';
 import { readWorkflowDiscussionContextV1 } from '@happier-dev/protocol/workflows';
 import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/references';
@@ -60,7 +61,8 @@ export async function resolveWorkflowDiscussionOrigin(params: Readonly<{
     }
   }
   const read = await readCommittedDiscussionMessage(parent, context, params.discussionAction, undefined, sameHome);
-  if (!read.ok || !read.message.content
+  if (!read.ok) throw createActionExecuteFailureError(read);
+  if (!read.message.content
     || read.message.messageRef.discussion.discussionId !== origin.discussion.discussionId) {
     throw new WorkflowInputResolutionError('workflow_discussion_context_unavailable');
   }
@@ -88,23 +90,32 @@ export function createProductionWorkflowDiscussionContextReader(params: Readonly
   const discussionAction = createDiscussionActionDeps({ credentials: params.credentials,
     serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl,
     ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}) }).discussionAction!;
+  // `addressing_message` is an immutable historical prefix bounded by `origin.throughSeq`
+  // for this single claimed Run. Share its in-flight/resolved read across steps of the Run
+  // and evict immediately on error or abort so failures/revocations are never retained.
+  let cachedAddressingMessage: Promise<ReturnType<typeof StrictJsonValueSchema.parse>> | null = null;
+  params.signal?.addEventListener('abort', () => { cachedAddressingMessage = null; }, { once: true });
   return { resolveDiscussionContext: async scope => {
-    try {
-      params.signal?.throwIfAborted();
-      const origin = params.origin;
-      if (!origin) {
-        throw new WorkflowInputResolutionError('invalid_reference_scope');
-      }
+    params.signal?.throwIfAborted();
+    const origin = params.origin;
+    if (!origin) {
+      throw new WorkflowInputResolutionError('invalid_reference_scope');
+    }
+    const readScope = async () => {
       const read = await readWorkflowDiscussionContextV1({ origin, scope, discussionAction,
-        resolveServerProfileScopeId: id => id === params.serverId || id === params.serverIdentityId ? params.serverIdentityId : undefined,
         context: { surface: 'api', authority: 'account_automation', serverId: params.serverId,
           ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
           ...(params.signal ? { signal: params.signal } : {}) } });
       if (!read.ok) throw new WorkflowInputResolutionError(read.code);
-      return StrictJsonValueSchema.parse(read.context);
-    } catch (error) {
-      if (params.signal?.aborted || error instanceof WorkflowInputResolutionError) throw error;
-      throw new WorkflowInputResolutionError('workflow_discussion_context_unavailable');
-    }
+      return read.context as ReturnType<typeof StrictJsonValueSchema.parse>;
+    };
+    if (scope !== 'addressing_message') return await readScope();
+    if (cachedAddressingMessage) return await cachedAddressingMessage;
+    const pending = readScope().catch((error) => {
+      if (cachedAddressingMessage === pending) cachedAddressingMessage = null;
+      throw error;
+    });
+    cachedAddressingMessage = pending;
+    return await pending;
   } };
 }

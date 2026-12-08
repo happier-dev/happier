@@ -1,30 +1,50 @@
+import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { MachineAccessGrantsListResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, findTestInstanceByTypeWithProps, renderScreen } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { ShareSheet } from '../ShareSheet';
+import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { MachineAdminPowerSection } from '@/components/machines/security/MachineAdminPowerSection';
+import { Item } from '@/components/ui/lists/Item';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createMachineShareAdapter } from './machineShareAdapter';
-import { useMachineShareController } from './useMachineShareController';
+import { describeMachineRemovalConsequences, useMachineShareController } from './useMachineShareController';
 import { t } from '@/text';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { AccountProfileSchema } from '@happier-dev/protocol';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { getStorage } from '@/sync/domains/state/storage';
 import { teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
 vi.mock('@legendapp/list/react-native', async () => {
-    const { createCapturingLegendListMock } = await import('@/dev/testkit');
-    return { LegendList: createCapturingLegendListMock({ renderItems: true }).module.LegendList };
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
 });
+const nativeReview = vi.hoisted(() => ({ answer: true }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ renderCustomModals: true, spies: { confirm: vi.fn(async () => true) } }).module;
+    const boundary = createModalModuleMock({ renderCustomModals: true, spies: { confirm: vi.fn(async () => true) } });
+    const show = boundary.spies.show.getMockImplementation()!;
+    boundary.spies.show.mockImplementation(config => {
+        const id = show(config);
+        if (config.chrome?.testID === 'actions.confirmation-review.modal') {
+            const answer = nativeReview.answer;
+            nativeReview.answer = true;
+            queueMicrotask(() => {
+                if (typeof config.props?.onAnswer === 'function') config.props.onAnswer(answer);
+                boundary.module.Modal.hide(id);
+            });
+        }
+        return id;
+    });
+    return boundary.module;
 });
 
 const bob = { kind: 'account' as const, accountId: 'bob' };
@@ -37,7 +57,314 @@ const initial: MachineAccessGrantsListResponseV1 = {
         removal: { losesAccessAccountIds: ['bob'] } }],
 };
 
+describe('Machine removal consequences', () => {
+    const bobGrant = { accountId: 'bob', name: 'Bob' };
+
+    it('names who loses access and the work each of them has running, with the natural boundary', () => {
+        expect(describeMachineRemovalConsequences({ machine: 'Devbox', people: [bobGrant, { accountId: 'cara', name: 'Cara' }],
+            requesters: [{ accountId: 'bob', displayName: 'Bob', sessions: 2, tasks: 1, terminals: 1 },
+                { accountId: 'dana', displayName: 'Dana', sessions: 3, tasks: 0, terminals: 0 }] }))
+            .toEqual([t('machines.sharing.effectiveLoss', { people: 'Bob, Cara', machine: 'Devbox' }),
+                t('machines.sharing.removalWork', { person: 'Bob', work: `${t('machineWork.sessions', { count: 2 })} · ${t('machineWork.tasks', { count: 1 })} · ${t('machineWork.terminals', { count: 1 })}`, machine: 'Devbox' })]);
+    });
+
+    it('claims no running work when it could not be read or there is none', () => {
+        const effect = t('machines.sharing.effectiveLoss', { people: 'Bob', machine: 'Devbox' });
+        expect(describeMachineRemovalConsequences({ machine: 'Devbox', people: [bobGrant], requesters: null })).toEqual([effect]);
+        expect(describeMachineRemovalConsequences({ machine: 'Devbox', people: [bobGrant],
+            requesters: [{ accountId: 'bob', displayName: 'Bob', sessions: 0, tasks: 0, terminals: 0 }] })).toEqual([effect]);
+    });
+
+    it('says they keep access another way when nobody loses their last access', () => {
+        expect(describeMachineRemovalConsequences({ machine: 'Devbox', people: [], requesters: null })).toEqual([t('machines.sharing.overlap')]);
+    });
+});
+
 describe('Machine sharing through the canonical controller and sheet', () => {
+    it('coalesces Home wakes while the Sharing tab is hidden and refreshes once on reveal', async () => {
+        let snapshot = initial;
+        const path = '/v1/machines/machine/access';
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-retained.test', accountId: 'alice' }],
+            route: request => request.path === path && request.method === 'GET' ? Response.json(snapshot) : undefined });
+        const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+        let latest: ReturnType<typeof useMachineShareController> | undefined;
+        function Sharing() {
+            latest = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+            return null;
+        }
+        const tab = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+            <Sharing />
+        </PluginSurfaceFocusEligibilityProvider>;
+        const reads = () => home.requests.filter(request => request.path === path && request.method === 'GET').length;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            screen = await renderScreen(tab(true));
+            await vi.waitFor(() => expect(latest?.model.grants[0]?.level.value).toBe('view'));
+            expect(reads()).toBe(1);
+            await screen.update(tab(false));
+            snapshot = { ...initial, grants: initial.grants.map(grant => ({ ...grant, level: 'admin' })) };
+            await act(async () => { publishHomeAccountChange(scope.serverId, ['machine']); });
+            await act(async () => { publishHomeAccountChange(scope.serverId, ['machine']); });
+            expect(reads()).toBe(1);
+            await screen.update(tab(true));
+            await vi.waitFor(() => expect(latest?.model.grants[0]?.level.value).toBe('admin'));
+            expect(reads()).toBe(2);
+            await screen.update(tab(false));
+            await screen.update(tab(true));
+            expect(reads()).toBe(2);
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
+    it('keeps an inactive resource audience unread and withdraws it when its accepted Account closes', async () => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-audience-demand.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
+        const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+        const mount = () => renderHook(({ active }: { active: boolean }) => useMachineShareController({
+            machineId: 'machine', machineName: 'Devbox', scope: active ? scope : null,
+        }), { initialProps: { active: false } });
+        let hook: Awaited<ReturnType<typeof mount>> | undefined;
+        try {
+            const mounted = await mount();
+            hook = mounted;
+            // Account bootstrap is independent of this exact Machine audience read.
+            const reads = () => home.requests.filter(request => request.path === '/v1/machines/machine/access');
+            expect(reads()).toEqual([]);
+            expect(mounted.getCurrent().audience).toBeUndefined();
+            await mounted.rerender({ active: true });
+            await vi.waitFor(() => expect(mounted.getCurrent().audience).toEqual([{ kind: 'account', accountId: 'alice' }, bob]));
+            await mounted.rerender({ active: false });
+            expect(mounted.getCurrent().audience).toBeUndefined();
+            expect(mounted.getCurrent().response).toBeNull();
+            const beforeRetry = reads().length;
+            await act(async () => { await mounted.getCurrent().retryContent(); });
+            expect(reads()).toHaveLength(beforeRetry);
+        } finally { await hook?.unmount(); await home.dispose(); }
+    });
+    it('publishes no new grant projection for five equal refreshes of 128 grants and retains unchanged rows on a real change', async () => {
+        let snapshot: MachineAccessGrantsListResponseV1 = { ...initial, grants: Array.from({ length: 128 }, (_, index) => ({
+            ...initial.grants[0]!, principal: { kind: 'account', accountId: `person-${index}` },
+            display: { name: `Person ${index}` }, audience: [], removal: { losesAccessAccountIds: [`person-${index}`] },
+        })) };
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-identity.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(snapshot) : undefined });
+        let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useMachineShareController>>>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            let projections = 0;
+            hook = await renderHook(() => {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                React.useEffect(() => { projections += 1; }, [controller.model.grants]);
+                return controller;
+            });
+            await vi.waitFor(() => expect(hook!.getCurrent().response?.grants).toHaveLength(128));
+            const previous = hook.getCurrent();
+            projections = 0;
+            for (let index = 0; index < 5; index += 1) await act(async () => { await hook!.getCurrent().retryContent(); });
+            expect(hook.getCurrent().response).toBe(previous.response);
+            expect(hook.getCurrent().model.grants).toBe(previous.model.grants);
+            expect(projections).toBe(0);
+            snapshot = { ...snapshot, grants: snapshot.grants.map((grant, index) => index === 0 ? { ...grant, level: 'admin' } : grant) };
+            await act(async () => { await hook!.getCurrent().retryContent(); });
+            expect(hook.getCurrent().model.grants[0]?.level.value).toBe('admin');
+            expect(hook.getCurrent().response?.grants[1]).toBe(previous.response?.grants[1]);
+            expect(projections).toBe(1);
+        } finally { await hook?.unmount(); await home.dispose(); }
+    });
+    it.each(['full', 'inline'] as const)('keeps isolation pending until the supported Machine policy arrives without changing grants (%s)', async (presentation) => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://guest-placement.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            let current: ReturnType<typeof useMachineShareController> | undefined;
+            function Surface() {
+                current = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                return <><MachineAdminPowerSection serverId={scope.serverId} machineId="machine" machineName="Devbox"
+                    online={true} metadataVersion={1} metadataReadable={true} canManage={true} shared={true} onOpenApproval={() => {}} />
+                  <ShareSheet host={SHARE_SHEET_HOST} model={current.model} actions={current.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller: current })}
+                    presentation={presentation} testID="machine-share-editor" /></>;
+            }
+            screen = await renderScreen(<Surface />);
+            await vi.waitFor(() => expect(current?.response?.canManage).toBe(true));
+            // The page owns the introduction; the sheet's row (including its
+            // measurement fallback) describes execution trust instead.
+            expect(screen.getTextContent()).not.toContain(t('machines.sharing.description', { machine: 'Devbox' }));
+            expect(current?.guestExecution.placement).toBeNull();
+            // A cold isolation fact says it is pending, never the shared-user fallback.
+            const pendingTrust = createMachineShareAdapter({ machineName: 'Devbox', online: true, controller: current! });
+            expect(pendingTrust.notes).toContain(t('machineDetailPage.security.admin.isolationUnknown'));
+            expect(pendingTrust.notes).not.toContain(t('machines.sharing.recipientTrustDetail', { machine: 'Devbox' }));
+            for (const [platform, agentIsolation, placement, offer] of [
+                ['linux', undefined, 'daemon', true],
+                ['linux', { enabled: true }, 'sharedAgent', true],
+                ['linux', { enabled: true, memberProvisioning: 'linuxUsersV1' }, 'member', false],
+                ['linux', { enabled: false, memberProvisioning: 'linuxUsersV1' }, 'daemon', true],
+                ['darwin', { enabled: false }, 'daemon', false],
+                ['win32', { enabled: false }, 'daemon', false],
+            ] as const) {
+                const base = createMachineFixture({ id: 'machine' });
+                await act(async () => getStorage().getState().applyMachines([
+                    { ...base, metadata: { ...base.metadata!, platform, ...(agentIsolation ? { agentIsolation } : {}) } },
+                ], true, { sourceServerId: scope.serverId }));
+                expect(current?.guestExecution).toMatchObject({ placement, canEnableSeparateUsers: offer });
+                // Isolation off: the share step tells the owner the people they add work as them; otherwise it says nothing of the kind.
+                if (placement === 'daemon') expect.soft(screen.getTextContent()).toContain(t('machines.sharing.fallback.ownerLead', { machine: 'Devbox' }));
+                else expect.soft(screen.getTextContent()).not.toContain(t('machines.sharing.fallback.ownerLead', { machine: 'Devbox' }));
+                if (placement === 'member') {
+                    expect.soft(screen.getTextContent()).toContain(t('machines.sharing.memberUsersLead', { machine: 'Devbox' }));
+                    expect.soft(createMachineShareAdapter({ machineName: 'Devbox', online: true, controller: current! }).notes)
+                        .toContain(t('machines.sharing.memberUsersDetail', { machine: 'Devbox' }));
+                    expect.soft(screen.getTextContent()).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
+                    expect.soft(createMachineShareAdapter({ machineName: 'Devbox', online: true, controller: current! }).notes).not.toContain(t('machines.sharing.trustedOsDetail', { machine: 'Devbox' }));
+                }
+                if (placement === 'sharedAgent') {
+                    expect.soft(screen.getTextContent()).toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
+                    expect.soft(screen.getTextContent()).not.toContain(t('machines.sharing.fallback.lead', { machine: 'Devbox' }));
+                }
+            }
+            const base = createMachineFixture({ id: 'machine' });
+            await act(async () => getStorage().getState().applyMachines([
+                { ...base, metadata: { ...base.metadata!, platform: 'linux', agentIsolation: { enabled: false } },
+                    daemonState: { ...base.daemonState!, agentIsolation: { kind: 'unavailable', code: 'provisioning_unavailable' } } },
+            ], true, { sourceServerId: scope.serverId }));
+            // A successor's unavailable observation does not hide explicit review/repair.
+            expect(current?.guestExecution.canEnableSeparateUsers).toBe(true);
+            expect(screen.findAllByTestId('machine-share-separate-users-turn-on').length).toBeGreaterThan(0);
+            // Security offers the same policy as its one run-as choice.
+            await vi.waitFor(() => expect(screen!.findAllByTestId('machine-security-agents-run-as:member').length).toBeGreaterThan(0));
+            expect(findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-admin-isolation' })?.props.subtitle)
+                .toBe(t('machineDetailPage.security.admin.isolationOff'));
+            expect(home.requests.filter(request => request.path.startsWith('/v1/machines/') && request.method !== 'GET')).toEqual([]);
+        } finally {
+            await screen?.unmount();
+            getStorage().getState().applyMachines([], true, { sourceServerId: home.homes.machine!.id });
+            const { clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+            clearMachineRequestReachabilityForTest();
+            await home.dispose();
+        }
+    });
+
+    it.each([
+        ['content_unpublished', 'machines.sharing.unpublished', 'unavailable'],
+        ['custodian_only', 'machines.sharing.custodianOnly', 'denied'],
+        ['daemon_upgrade_required', 'machines.sharing.upgradeRequired', 'unavailable'],
+    ] as const)(
+        'says what a typed %s refusal means and who can fix it, without offering an ineffective retry', async (code, copy, kind) => {
+            const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-closed-refusal.test', accountId: 'alice' }],
+                route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET'
+                    ? Response.json({ kind: 'refused', code }) : undefined });
+            let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+            let current: ReturnType<typeof useMachineShareController> | undefined;
+            const { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } =
+                await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+            const before = getStorage().getState();
+            try {
+                const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+                publishAppliedActiveServerSnapshot({ ...getActiveServerSnapshot(), serverId: scope.serverId }, true);
+                // HTTP can return a definitive refusal before the Home socket finishes reconnecting.
+                getStorage().setState({ endpointStatus: 'connecting', socketStatus: 'connecting' });
+                function Surface() {
+                    const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                    current = controller;
+                    return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                        adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller, shared: true })}
+                        presentation="full" testID="machine-share-editor" />;
+                }
+                screen = await renderScreen(<Surface />);
+                await vi.waitFor(() => expect(current?.issue?.code).toBe(code));
+                // Sharing cannot happen, so the cause leads and the trust explainer about sharing is not shown.
+                expect(screen.getTextContent()).not.toContain(t('machines.sharing.recipientTrustLead', { machine: 'Devbox' }));
+                expect(screen.getTextContent()).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
+                expect(current?.issue?.retryable).toBe(false);
+                expect(current?.loading).toBe(false);
+                expect(screen.getTextContent()).toContain(t(copy, { machine: 'Devbox' }));
+                // Nothing failed: the sheet's message reads as unavailable until the owner acts, or as reserved to the owner.
+                expect(screen.tree.findAll(node => node.props?.testID === 'machine-share-refused'
+                    && typeof node.props?.kind === 'string')[0]?.props).toMatchObject({ kind, title: t(copy, { machine: 'Devbox' }) });
+                expect(screen.tree.findAll(node => node.props?.testID === 'machine-share-read-error')).toHaveLength(0);
+                expect(screen.getTextContent()).not.toContain(t('machines.sharing.unavailable', { machine: 'Devbox' }));
+                expect(screen.getTextContent()).not.toContain(t('common.retry'));
+                expect(home.requests.filter(request => request.path === '/v1/machines/machine/access')).toHaveLength(1);
+                await act(async () => {
+                    getStorage().setState({ endpointStatus: 'online', socketStatus: 'connected' });
+                });
+                expect(current?.issue?.code).toBe(code);
+                expect(current?.loading).toBe(false);
+                expect(home.requests.filter(request => request.path === '/v1/machines/machine/access')).toHaveLength(1);
+            } finally {
+                await screen?.unmount();
+                publishAppliedActiveServerRuntimeAvailability(false);
+                getStorage().setState({ endpointStatus: before.endpointStatus, socketStatus: before.socketStatus });
+                await home.dispose();
+            }
+        });
+    it('tells the person a machine is shared with whose user their work runs as, even without a readable census', async () => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-recipient-denied.test', accountId: 'bob' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET'
+                ? Response.json({ kind: 'refused', code: 'access_denied' }) : undefined });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        let current: ReturnType<typeof useMachineShareController> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'bob' };
+            function Surface() {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                current = controller;
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller, shared: true })}
+                    presentation="full" testID="machine-share-editor" />;
+            }
+            screen = await renderScreen(<Surface />);
+            await vi.waitFor(() => expect(current?.issue?.code).toBe('access_denied'));
+            expect(screen.getTextContent()).toContain(t('machines.sharing.recipientTrustLead', { machine: 'Devbox' }));
+            expect(screen.getTextContent()).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
+            for (const [agentIsolation, placement, detailKey] of [
+                [{ enabled: false }, 'daemon', 'machines.sharing.fallback.lead'],
+                [{ enabled: true }, 'sharedAgent', 'machines.sharing.trustedOsDetail'],
+                [{ enabled: true, memberProvisioning: 'linuxUsersV1' }, 'member', 'machines.sharing.memberUsersDetail'],
+            ] as const) {
+                const base = createMachineFixture({ id: 'machine', isShared: true });
+                await act(async () => getStorage().getState().applyMachines([
+                    { ...base, metadata: { ...base.metadata!, platform: 'linux', agentIsolation } },
+                ], true, { sourceServerId: scope.serverId }));
+                expect(current?.guestExecution.placement).toBe(placement);
+                expect.soft(createMachineShareAdapter({ machineName: 'Devbox', online: true, controller: current!, shared: true }).notes?.join(' '))
+                    .toContain(t(detailKey, { machine: 'Devbox' }));
+            }
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
+    it.each(['asleep', 'starting'] as const)('keeps the mounted share modal on native %s instead of Offline', async state => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-native.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showMachineShareSheet } = await import('./MachineSharingSection');
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            const machine = createMachineFixture({ id: 'machine', active: false, activeAt: 1,
+                metadata: { ...createMachineFixture().metadata!, displayName: 'Devbox' },
+                managedInputRuntime: { nativeReady: false, wakeState: null, state } });
+            getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId });
+            screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+            await act(async () => showMachineShareSheet({ machineId: machine.id, machineName: 'Devbox', scope, shared: false }));
+            // Asleep says what it means for an access change (saved, applies when it wakes), not the bare word.
+            await vi.waitFor(() => expect(screen!.getTextContent()).toContain(state === 'asleep'
+                ? t('machines.sharing.asleep', { machine: 'Devbox' }) : t('managedWake.starting', { machine: 'Devbox' })));
+            // The machine's state is the sheet's one notice and leads it (lab m-share S), before who has access.
+            const text = screen.getTextContent();
+            const stateLine = text.indexOf(state === 'asleep'
+                ? t('machines.sharing.asleep', { machine: 'Devbox' }) : t('managedWake.starting', { machine: 'Devbox' }));
+            expect(stateLine).toBeLessThan(text.indexOf(t('shareSheet.whoHasAccess')));
+            expect(screen.findByTestId('machine-share-offline')).toBeNull();
+            await act(async () => getStorage().getState().applyMachines([
+                { ...machine, managedInputRuntime: { nativeReady: false, wakeState: null, state: null } },
+            ], true, { sourceServerId: scope.serverId }));
+            await vi.waitFor(() => expect(screen!.findByTestId('machine-share-offline')).not.toBeNull());
+        } finally { await act(async () => Modal.hideAll()); await screen?.unmount(); await home.dispose(); }
+    });
+
     it('keeps the mounted share modal presence bound to its exact Home and Account', async () => {
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-presence.test', accountId: 'alice' }],
             route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
@@ -52,13 +379,14 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const applyMachine = () => getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId });
             applyMachine();
             screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-            await act(async () => showMachineShareSheet({ machineId: machine.id, machineName: 'Devbox', scope, online: false }));
+            await act(async () => showMachineShareSheet({ machineId: machine.id, machineName: 'Devbox', scope, shared: false }));
             const offline = () => screen!.findByTestId('machine-share-offline') !== null;
             await vi.waitFor(() => expect(offline()).toBe(true));
             await act(async () => withdrawMachinePresenceForScope(scope));
-            expect(offline()).toBe(false);
+            // a4df3f74f0: socket withdrawal supplies no new Machine fact; retain known offline presence.
+            expect(offline()).toBe(true);
             await act(async () => captureMachinePresenceObservation({ ...scope, accountId: 'bob' })([machine.id]));
-            expect(offline()).toBe(false);
+            expect(offline()).toBe(true);
             await act(async () => captureMachinePresenceObservation(scope)([machine.id]));
             expect(offline()).toBe(true);
             await act(async () => { await home.switchAccount('machine', 'bob'); applyMachine(); });
@@ -73,14 +401,11 @@ describe('Machine sharing through the canonical controller and sheet', () => {
 
     it.each([
         ['machines.access.grant.remove', false], ['machines.access.grant.remove', true],
-        ['machines.access.leave', false], ['machines.access.leave', true],
-    ] as const)('applies %s directly with waiver=%s without another local confirmation', async (actionId, waived) => {
+    ] as const)('asks in the row before %s with waiver=%s, then applies once on Confirm', async (actionId, waived) => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
-        const leaving = actionId === 'machines.access.leave';
-        let snapshot: MachineAccessGrantsListResponseV1 = leaving ? { ...initial, canManage: false, grants: [], ownDirectGrant: true,
-            access: { ...initial.access, role: 'use' }, ownAccessSources: [{ principal: bob, displayName: 'Bob' }] } : initial;
-        const accountId = leaving ? 'bob' : 'alice';
+        let snapshot: MachineAccessGrantsListResponseV1 = initial;
+        const accountId = 'alice';
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-removal-waiver.test', accountId, settings: {
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: waived ? { [actionId]: ['ui'] } : {} },
         } }], route: request => {
@@ -88,7 +413,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             if (request.method === 'GET') return Response.json(snapshot);
             if (request.method === 'DELETE') {
                 snapshot = { ...snapshot, grants: [], ownDirectGrant: false, ownAccessSources: [] };
-                return Response.json(leaving ? { kind: 'left', effectiveAccess: 'none' } : { kind: 'removed', effectiveAccess: 'manage' });
+                return Response.json({ kind: 'removed', effectiveAccess: 'manage' });
             }
             return undefined;
         } });
@@ -96,21 +421,126 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
             const screen = await renderScreen(<Surface />);
-            const rowId = leaving ? 'machine-share-your-access' : 'machine-share-grant-account:bob';
+            const rowId = 'machine-share-grant-account:bob';
             await vi.waitFor(() => expect(screen.findByTestId(rowId)).not.toBeNull());
             await screen.pressByTestIdAsync(rowId);
-            expect(screen.getTextContent()).toContain(t('machines.sharing.effectiveLoss'));
+            const deletes = () => home.requests.filter(request => request.method === 'DELETE');
+            // At rest the row says nothing about removal; the request opens the review in place and changes nothing.
+            expect(screen.findByTestId('machine-share-remove-consequence:account:bob')).toBeNull();
             await screen.pressByTestIdAsync('machine-share-remove:account:bob');
-            await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'DELETE')).toHaveLength(1));
-            expect(home.requests.find(request => request.method === 'DELETE')?.body).toEqual(leaving ? {} : { principal: bob });
+            expect(deletes()).toHaveLength(0);
+            expect(screen.findByTestId('machine-share-remove-consequence:account:bob')?.props.children)
+                .toBe(t('machines.sharing.effectiveLoss', { people: 'Bob', machine: 'Devbox' }));
+            await screen.pressByTestIdAsync('machine-share-remove-cancel:account:bob');
+            expect(screen.findByTestId('machine-share-remove-consequence:account:bob')).toBeNull();
+            expect(deletes()).toHaveLength(0);
+            await screen.pressByTestIdAsync('machine-share-remove:account:bob');
+            await screen.pressByTestIdAsync('machine-share-remove-confirm:account:bob');
+            await vi.waitFor(() => expect(deletes()).toHaveLength(1));
+            expect(home.requests.find(request => request.method === 'DELETE')?.body).toEqual({ principal: bob });
             expect(Modal.confirm).not.toHaveBeenCalled();
         } finally { await home.dispose(); }
     });
+    it.each([
+        ['principal_not_found', 'session.access.subjectNotFound'],
+        ['principal_ineligible', 'session.access.subjectIneligible'],
+        ['unsupported_operation', 'machines.sharing.unsupportedOperation'],
+    ] as const)('keeps a stale %s recipient refusal out of the same-input retry path', async (code, reasonKey) => {
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-stale-principal.test', accountId: 'alice', settings: {
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
+        } }], route: request => {
+            if (request.path !== '/v1/machines/machine/access') return undefined;
+            if (request.method === 'GET') return Response.json(initial);
+            if (request.method === 'PUT') return Response.json({ kind: 'refused', code }, { status: 409 });
+            return undefined;
+        } });
+        let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useMachineShareController>>>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            hook = await renderHook(() => useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope }));
+            await vi.waitFor(() => expect(hook!.getCurrent().model.grants).toHaveLength(1));
+            await act(async () => { hook!.getCurrent().actions.setAccessLevel(bob, 'admin'); });
+            await vi.waitFor(() => expect(hook!.getCurrent().model.grants[0]?.operation).toMatchObject({
+                kind: 'error', error: { code, retryable: false, message: t(reasonKey) },
+            }));
+            expect(hook.getCurrent().response?.grants[0]?.level).toBe('view');
+            expect(hook.getCurrent().model.grants[0]?.level.value).toBe('admin');
+            await act(async () => { hook!.getCurrent().actions.retryMutation(bob); });
+            expect(home.requests.filter(request => request.method === 'PUT')).toHaveLength(1);
+        } finally { await hook?.unmount(); await home.dispose(); }
+    });
+
+    it.each([true, false])('keeps a stale acknowledgement from replay while offering a manual access check in StrictMode, persisted=%s', async persisted => {
+        let saved = initial;
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-uncertain-sharing.test', accountId: 'alice', settings: {
+            actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } },
+        } }], route: request => {
+            if (request.path !== '/v1/machines/machine/access') return undefined;
+            if (request.method === 'GET') return Response.json(saved);
+            if (request.method === 'PUT') {
+                if (persisted) saved = { ...initial, grants: initial.grants.map(grant => ({ ...grant, level: 'admin' })) };
+                return Response.json({ kind: 'saved' }); // The acknowledgement does not establish whether the effect saved.
+            }
+            return undefined;
+        } });
+        let current: ReturnType<typeof useMachineShareController> | undefined;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            function Surface() {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                current = controller;
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
+                    presentation="full" testID="machine-share-editor" />;
+            }
+            screen = await renderScreen(<React.StrictMode><Surface /></React.StrictMode>);
+            await vi.waitFor(() => expect(current?.response?.grants).toHaveLength(1));
+            await act(async () => { current!.actions.setAccessLevel(bob, 'admin'); });
+            await vi.waitFor(() => expect(current?.model.grants[0]?.operation).toMatchObject({
+                kind: 'error', error: { code: 'outcome_unknown', retryable: false },
+            }));
+            expect(screen.getTextContent()).toContain(t('machines.sharing.outcomeUnknown'));
+            expect(screen.getTextContent()).toContain(t('common.refresh'));
+            const reads = home.requests.filter(request => request.method === 'GET').length;
+            await screen.pressByTestIdAsync('machine-share-notice-action');
+            await act(async () => { current!.actions.retryMutation(bob); });
+            await vi.waitFor(() => expect(current?.response?.grants[0]?.level).toBe(persisted ? 'admin' : 'view'));
+            await vi.waitFor(() => expect(current?.model.grants[0]?.operation.kind).toBe(persisted ? 'idle' : 'error'));
+            if (persisted) expect(current?.notice).toBeUndefined();
+            else {
+                expect(current?.notice?.code).toBe('outcome_unknown');
+                expect(current?.model.grants[0]?.level.value).toBe('admin');
+            }
+            expect(home.requests.filter(request => request.method === 'GET')).toHaveLength(reads + 1);
+            expect(home.requests.filter(request => request.method === 'PUT')).toHaveLength(1);
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
+    it('returns a row to its saved level, with no error, when the person cancels the change', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        nativeReview.answer = false;
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-cancel-upgrade.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
+        let hook: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useMachineShareController>>>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            hook = await renderHook(() => useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope }));
+            await vi.waitFor(() => expect(hook!.getCurrent().model.grants).toHaveLength(1));
+            await act(async () => { hook!.getCurrent().actions.setAccessLevel(bob, 'admin'); });
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(hook!.getCurrent().model.grants[0]?.level.value).toBe('view'));
+            expect(JSON.stringify(hook.getCurrent().model.grants[0])).not.toContain(t('machines.sharing.unavailable', { machine: 'Devbox' }));
+            expect(home.requests.filter(request => request.path === '/v1/machines/machine/access' && request.method !== 'GET')).toHaveLength(0);
+        } finally { await hook?.unmount(); await home.dispose(); }
+    });
+
     it('retains dated census for transport loss, then clears it on denial and discards an older read', async () => {
         let mode: 'ready' | 'transport' | 'unavailable' | 'pending' | 'denied' = 'ready';
         let pending: { signal: AbortSignal | null | undefined; finish: (response: Response) => void } | undefined;
@@ -129,7 +559,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
                 current = controller;
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -179,7 +609,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
                 current = controller;
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -225,7 +655,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
                 current = controller;
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -264,7 +694,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -276,8 +706,30 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                 .map(node => node.props.children).join(' ');
             expect(consequences).toContain('Bob');
             expect(consequences).not.toContain('Cara');
-            expect(consequences).toContain(t('machines.sharing.effectiveLoss'));
+            expect(consequences).toContain(t('machines.sharing.effectiveLoss', { people: 'Bob', machine: 'Devbox' }));
         } finally { await home.dispose(); }
+    });
+
+    it('tells the owner a member waits on published details, not on a key or an unknown failure', async () => {
+        const census: MachineAccessGrantsListResponseV1 = { ...initial, grants: [{ ...initial.grants[0]!, readiness: 'refused',
+            audience: [{ accountId: 'bob', displayName: 'Bob', readiness: 'refused', reason: 'content_unpublished', canPrepareKeys: false }] }] };
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-unpublished-member.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(census) : undefined });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            function Surface() {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
+                    presentation="full" testID="machine-share-editor" />;
+            }
+            screen = await renderScreen(<Surface />);
+            await vi.waitFor(() => expect(screen!.getTextContent()).toContain(t('machines.sharing.unpublishedTag')));
+            const text = screen.getTextContent();
+            expect(text).not.toContain(t('machines.sharing.unavailable', { machine: 'Devbox' }));
+            expect(text).not.toContain(t('machines.destinations.pendingKey'));
+        } finally { await screen?.unmount(); await home.dispose(); }
     });
 
     it('keeps mixed Team levels editable and explains incompatible members without offering futile key preparation', async () => {
@@ -306,7 +758,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -345,7 +797,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
                     const setup = { retired: false }; setups.push(setup);
                     return () => { setup.retired = true; };
                 }, []);
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -384,7 +836,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             getStorage().setState({ profile: AccountProfileSchema.parse({ id: 'alice', firstName: 'Alice' }), profileScope: scope });
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -436,7 +888,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: false, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -460,12 +912,11 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             expect(screen.findByTestId('machine-share-retry:account:bob')).toBeNull();
             expect(screen.findByTestId('machine-share-search')?.props.value).toBe('Bob');
             expect(writes).toEqual([{ principal: bob, level: 'admin' }, { principal: bob, level: 'admin' }]);
-            expect(screen.findByTestId('machine-share-remove-consequence:account:bob')?.props.children).toBe(`Bob: ${t('machines.sharing.effectiveLoss')}`);
+            expect(screen.findByTestId('machine-share-remove-consequence:account:bob')).toBeNull();
             expect(screen.findByTestId('machine-share-trusted-os')).not.toBeNull();
-            expect(screen.getTextContent()).toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
-            expect(screen.findByTestId('machine-share-manage-consequence')).not.toBeNull();
-            // The level label and what it adds are two parts, never one run-on sentence.
-            expect(screen.getTextContent()).toContain(`${t('machines.sharing.manage')} — ${t('machines.sharing.manageHelp', { machine: 'Devbox' })}`);
+            expect(screen.getTextContent()).toContain(t('machines.sharing.recipientTrustLead', { machine: 'Devbox' }));
+            // The trust fact is one line at the point of choice; its explanation waits behind Details.
+            expect(screen.getTextContent()).not.toContain(t('machines.sharing.recipientTrustDetail', { machine: 'Devbox' }));
             expect(screen.findByTestId('machine-share-remove-confirm:account:bob')).toBeNull();
             expect(screen.findByTestId('machine-share-remove:account:bob')).not.toBeNull();
             await vi.waitFor(() => expect(screen.findByTestId('machine-share-browse:team')).not.toBeNull());
@@ -474,12 +925,21 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             await screen.pressByTestIdAsync('machine-share-editor:list:header:leading:back-chip');
             expect(screen.findByTestId('machine-share-search')?.props.value).toBe('Bob');
             expect(screen.findByTestId('machine-share-remove:account:bob')).not.toBeNull();
+            // Details holds the same facts: why to trust them, what Manage adds (label and meaning as two parts,
+            // never one run-on sentence) and the plain machine's readability.
+            await screen.pressByTestIdAsync('machine-share-help');
+            const details = screen.getTextContent();
+            expect(details).toContain(t('machineDetailPage.security.admin.isolationUnknown'));
+            expect(details).not.toContain(t('machines.sharing.recipientTrustDetail', { machine: 'Devbox' }));
+            expect(details).toContain(`${t('machines.sharing.manage')} — ${t('machines.sharing.manageHelp', { machine: 'Devbox' })}`);
+            expect(details).toContain(t('machines.sharing.plain'));
         } finally { await home.dispose(); }
     });
 
     it.each(['reduction', 'widening', 'new'] as const)('confirms named sharing exposure but applies a reduction directly (%s)', async scenario => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.show).mockClear();
         let snapshot: MachineAccessGrantsListResponseV1 = { ...initial, grants: scenario === 'new' ? [{
             ...initial.grants[0]!, principal: { kind: 'account', accountId: 'cara' }, level: 'admin', display: { name: 'Cara' },
             audience: [{ accountId: 'cara', displayName: 'Cara', readiness: 'ready', reason: null, canPrepareKeys: false }],
@@ -505,9 +965,14 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             } });
         try {
             const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            const base = createMachineFixture({ id: 'machine' });
+            getStorage().getState().applyMachines([{ ...base, metadata: { ...base.metadata!, platform: 'linux', displayName: 'Devbox',
+                agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } }], true, {
+                sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
+            });
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -527,14 +992,27 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             if (scenario === 'reduction') {
                 await vi.waitFor(() => expect(screen.findByTestId('machine-share-level:account:bob:view')?.props.disabled).toBe(false));
                 expect(Modal.confirm).not.toHaveBeenCalled();
+                expect(Modal.show).not.toHaveBeenCalled();
                 return;
             }
-            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
-            const [title, message] = vi.mocked(Modal.confirm).mock.calls[0]!;
-            expect(title).toContain('Devbox');
+            await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
+            const review = vi.mocked(Modal.show).mock.calls[0]![0];
+            const title = review.chrome?.title ?? '';
+            const message = review.chrome?.kind === 'card' ? review.chrome.subtitle ?? '' : '';
+            expect(review.props?.confirmLabel).toBe('Share a machine');
+            expect(title).toBe('Share a machine');
+            const reviewScreen = await renderScreen(React.createElement(review.component, { ...review.props, onClose: () => {} }));
+            await vi.waitFor(() => expect(reviewScreen.getTextContent()).toContain('Devbox'));
+            await reviewScreen.unmount();
             expect(message).toContain('Bob');
             expect(message).toContain(t(level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use'));
-        } finally { await home.dispose(); }
+            expect(message).toContain(t('machines.sharing.memberUsersLead', { machine: 'Devbox' }));
+            expect(message).toContain(t('machines.sharing.memberUsersDetail', { machine: 'Devbox' }));
+            expect(message).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
+        } finally {
+            getStorage().getState().applyMachines([], true, { sourceServerId: home.homes.machine!.id });
+            await home.dispose();
+        }
     });
 
     it.each([false, null])('shows an offline recipient notice only for observed offline presence (%s)', async online => {
@@ -546,7 +1024,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId: 'bob' };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -560,7 +1038,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         } finally { await home.dispose(); }
     });
 
-    it('retries waived Leave after failure and discloses overlapping inherited access without exposing a manager roster', async () => {
+    it('leaves directly, retries after failure and retains overlapping inherited access without exposing a manager roster', async () => {
         let failLeave = true;
         let snapshot: MachineAccessGrantsListResponseV1 = { ...initial, canManage: false, grants: [], ownDirectGrant: true,
             access: { ...initial.access, role: 'use' }, ownAccessSources: [
@@ -582,7 +1060,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId: 'bob' };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }
@@ -593,11 +1071,13 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const text = screen.getTextContent();
             expect(text).toContain(t('machines.sharing.recipientTrustLead', { machine: 'Devbox' }));
             expect(text).not.toContain(t('machines.sharing.trustedOsLead', { machine: 'Devbox' }));
-            expect(screen.findByTestId('machine-share-manage-consequence')).toBeNull();
+            await screen.pressByTestIdAsync('machine-share-help');
+            expect(screen.getTextContent()).toContain(t('machineDetailPage.security.admin.isolationUnknown'));
+            expect(screen.getTextContent()).not.toContain(t('machines.sharing.recipientTrustDetail', { machine: 'Devbox' }));
+            expect(screen.getTextContent()).not.toContain(t('machines.sharing.manageHelp', { machine: 'Devbox' }));
             expect(text).toContain(t('machines.sharing.through', { audience: 'Teammates' }));
             await screen.pressByTestIdAsync('machine-share-your-access');
             await screen.pressByTestIdAsync('machine-share-remove:account:bob');
-            expect(screen.findByTestId('machine-share-remove-consequence:account:bob')?.props.children).toBe(t('machines.sharing.overlap'));
             await vi.waitFor(() => expect(screen.findByTestId('machine-share-retry:account:bob')).not.toBeNull());
             expect(screen.findByTestId('machine-share-remove-confirm:account:bob')).toBeNull();
             failLeave = false;
@@ -607,6 +1087,30 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             expect(screen.findByTestId('machine-share-grant-account:bob')).toBeNull();
             expect(home.requests.filter(request => request.method === 'DELETE').map(request => request.body)).toEqual([{}, {}]);
             expect(home.requests.filter(request => request.path.includes('data-key-envelopes'))).toEqual([]);
+        } finally { await home.dispose(); }
+    });
+
+    it('leaves the only direct access on one press without opening a review', async () => {
+        const snapshot: MachineAccessGrantsListResponseV1 = { ...initial, canManage: false, grants: [], ownDirectGrant: true,
+            access: { ...initial.access, role: 'use' }, ownAccessSources: [{ principal: bob, displayName: 'Bob' }] };
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-leave-only.test', accountId: 'bob' }],
+            route: request => request.path === '/v1/machines/machine/access'
+                ? Response.json(request.method === 'GET' ? snapshot : { kind: 'left', effectiveAccess: 'none' }) : undefined });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'bob' };
+            function Surface() {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
+                    presentation="full" testID="machine-share-editor" />;
+            }
+            const screen = await renderScreen(<Surface />);
+            await vi.waitFor(() => expect(screen.findByTestId('machine-share-your-access')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-share-your-access');
+            await screen.pressByTestIdAsync('machine-share-remove:account:bob');
+            await vi.waitFor(() => expect(home.requests.filter(request => request.method === 'DELETE')).toHaveLength(1));
+            expect(screen.findByTestId('machine-share-remove-confirm:account:bob')).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('machine-share-your-access')).toBeNull());
         } finally { await home.dispose(); }
     });
 
@@ -628,7 +1132,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
             function Surface() {
                 const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
-                return <ShareSheet model={controller.model} actions={controller.actions}
+                return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions}
                     adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
                     presentation="full" testID="machine-share-editor" />;
             }

@@ -9,10 +9,13 @@ import {
   describeStorageCollect,
   describeStorageGroupCollect,
   describeStoragePileBar,
+  describeStoragePileReceiptNote,
   resolveStorageCollectAll,
   resolveStorageCollectRange,
   resolveStorageCollectToggle,
+  storagePathContains,
 } from './storagePileModel';
+import { createStorageTrashReceipt, settleStorageTrashReceipt } from '@/sync/domains/machines/storage/trashReceipt';
 
 const size = (bytes: number) => ({
   allocatedBytes: bytes,
@@ -107,6 +110,13 @@ describe('collecting a row into the pile (the pile is the one authority, ruling 
         pile,
       ),
     ).toBe('none');
+  });
+
+  it('gives a box to exactly the rows the owner marks collectable, whatever their verdict', () => {
+    // The owner decides `collectable` once (CLI catalog); the row's box never re-decides it from the verdict.
+    expect(describeStorageCollect(item('checked-later', '/x/c', 'check', { collectable: true }), [])).toBe('available');
+    expect(describeStorageCollect(item('in-use', '/x/u', 'keep', { reason: { code: 'in_use' }, collectable: true, loses: [{ code: 'in_use' }] }), [])).toBe('confirm');
+    expect(describeStorageCollect(item('not-offered', '/x/n', 'check', { collectable: false }), [])).toBe('none');
   });
 
   it('turns a tick into exactly one pile delta: add the row, remove its own entry, or nothing', () => {
@@ -212,6 +222,16 @@ describe('the pile bar states (lab rs PM)', () => {
     ).toEqual({ kind: 'checking', count: 8, freesBytes: 7 });
   });
 
+  it('claims no bytes while the machine is still measuring a changed pile', () => {
+    // The tick is optimistic: the count moves at once, but what it frees is the daemon's measured fact.
+    expect(
+      describeStoragePileBar({ pile: pile(1, 0), receipt: null, checking: null, measuring: true }),
+    ).toEqual({ kind: 'ready', count: 1, freesBytes: null });
+    expect(
+      describeStoragePileBar({ pile: pile(1, 208), receipt: null, checking: null, measuring: false }),
+    ).toEqual({ kind: 'ready', count: 1, freesBytes: 208 });
+  });
+
   it('reads a Trash move as “in Trash” with how many were skipped, and only says freed when space returned', () => {
     const trash = applied([
       { itemId: 'a', status: 'moved' },
@@ -253,6 +273,18 @@ describe('the pile bar states (lab rs PM)', () => {
       }),
     ).toEqual({ kind: 'freed', count: 2, freedBytes: 300 });
   });
+
+  it('after a partial Empty says what is left and why, and never repeats the original Trash total', () => {
+    const moved = { ...applied([{ itemId: 'a', status: 'moved' }, { itemId: 'b', status: 'moved' }]), trashEntryIds: ['ea', 'eb'] };
+    const empty = { outcomes: [{ entryId: 'ea', status: 'deleted' as const }, { entryId: 'eb', status: 'refused' as const, reason: { code: 'in_use' as const } }], freedBytes: 120_000_000 };
+    const trash = settleStorageTrashReceipt(createStorageTrashReceipt(moved), { kind: 'empty', result: empty });
+    const bar = describeStoragePileBar({ pile: pile(0, 0), receipt: { kind: 'applied', result: moved, emptiesAt: null, trash }, checking: null });
+    expect(bar).toMatchObject({ kind: 'held', count: 1, inTrashBytes: null });
+    expect(describeStoragePileReceiptNote(bar)).toBe('1 item couldn’t be emptied: in use. 1 emptied, 120 MB freed.');
+    // Before any Empty, and after a clean move, the caller's own note stands.
+    expect(describeStoragePileReceiptNote(describeStoragePileBar({ pile: null, checking: null,
+      receipt: { kind: 'applied', result: moved, emptiesAt: null, trash: createStorageTrashReceipt(moved) } }))).toBeNull();
+  });
 });
 
 describe('collecting a range (Shift, through the Collection range resolver)', () => {
@@ -267,5 +299,36 @@ describe('collecting a range (Shift, through the Collection range resolver)', ()
     expect(resolveStorageCollectRange({ rows, pile, anchorKey: 'd', targetKey: 'b' })).toEqual({ remove: ['b'] });
     expect(resolveStorageCollectRange({ rows, pile: [], anchorKey: null, targetKey: 'd' })?.add?.map((entry) => entry.itemId)).toEqual(['d']);
     expect(resolveStorageCollectRange({ rows, pile: [], anchorKey: 'a', targetKey: 'k' })).toBeNull();
+  });
+});
+
+describe('reading a row against a large pile', () => {
+  // The reference reading: scan the pile for the row's entry, then for a folder holding it.
+  const trim = (path: string) => (path.length > 1 ? path.replace(/[\\/]+$/u, '') : path);
+  const reference = (row: StorageItemV1, pile: readonly PileItemRefV1[]) => {
+    if (row.verdict === 'forbidden') return 'none';
+    if (pile.some((entry) => entry.itemId === row.itemId || trim(entry.path) === trim(row.path))) return 'collected';
+    if (pile.some((entry) => storagePathContains(entry.path, row.path))) return 'inside';
+    if (!row.collectable || row.verdict === 'check') return 'none';
+    return row.verdict === 'keep' ? 'confirm' : 'available';
+  };
+
+  it('answers exactly as scanning the pile would, across separators, roots, trailing separators and renamed ids', () => {
+    const pile = [
+      ref('root-folder', '/'),
+      ref('cache', '/home/u/.cache/'),
+      ref('win', 'C:\\Users\\u\\AppData'),
+      ref('moved', '/old/place/tool'),
+      ref('plain', '/srv/data/a'),
+    ];
+    const paths = ['/', '/home/u/.cache', '/home/u/.cache/tool/x', '/home/u/.cachefoo', '/home/u', 'C:\\Users\\u\\AppData\\Local', 'C:\\Users\\u2\\AppData', '/old/place/tool', '/new/place/tool', '/srv/data/a/b/c', '/srv/data', 'relative/dir'];
+    for (const [index, path] of paths.entries()) {
+      for (const verdict of ['safe', 'caution', 'keep', 'check', 'forbidden'] as const) {
+        for (const itemId of [`row-${index}`, 'moved']) {
+          const row = item(itemId, path, verdict);
+          expect(describeStorageCollect(row, pile), `${itemId} ${path} ${verdict}`).toBe(reference(row, pile));
+        }
+      }
+    }
   });
 });

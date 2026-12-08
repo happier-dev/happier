@@ -2,10 +2,11 @@ import type {
     QualifiedConnectedAccountGroupV4,
     ConnectedAccountServiceKey,
     ConnectedServiceAuthGroupMemberStateV1,
-    ConnectedServiceAuthGroupPolicyV1,
+    ConnectedServiceAuthGroupPolicyV2,
     ConnectedServiceUsageSourceV1,
     ProviderAccountUsageSnapshotV1,
 } from '@happier-dev/protocol';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import type { ProviderAccountUsageStore } from '../../accountUsage/store';
@@ -14,7 +15,6 @@ import type { ConnectedServiceAuthGroupMemberRuntimeState } from '../selection/s
 import type { ConnectedServiceAuthGroupSwitchState } from './ConnectedServiceAuthGroupSwitchCoordinator';
 import {
     mergePersistedMemberRuntimeState,
-    normalizeConnectedServiceAuthGroupPolicy,
 } from './buildConnectedServiceAuthGroupSwitchState';
 
 export type ConnectedServiceUsageSourceRecordRef = Readonly<{
@@ -45,7 +45,7 @@ export type ConnectedServiceAuthGroupAccountUsageView = Readonly<{
     lastSwitchReason?: string | null;
     lastSwitchAt?: number | null;
     generation: number;
-    policy: ConnectedServiceAuthGroupPolicyV1;
+    policy: ConnectedServiceAuthGroupPolicyV2;
     members: readonly Readonly<{
         profileId: string;
         priority: number;
@@ -66,7 +66,7 @@ export function buildQualifiedConnectedAccountAuthGroupAccountUsageView(
         lastSwitchAt: group.state.lastSwitchAt,
         generation: group.generation,
         policy: group.policy,
-        members: group.members.map((member) => ({
+        members: group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map((member) => ({
             profileId: member.connectedAccountId, priority: member.priority, enabled: member.enabled,
             state: member.state, createdAt: member.createdAt,
         })),
@@ -164,7 +164,7 @@ export function buildConnectedServiceAuthGroupSwitchStateFromAccountUsage(input:
             lastSwitchReason: input.group.lastSwitchReason,
             lastSwitchAt: input.group.lastSwitchAt,
             generation: input.group.generation,
-            policy: normalizeConnectedServiceAuthGroupPolicy(input.group.policy),
+            policy: input.group.policy,
             members: input.group.members.map((member) => ({
                 profileId: member.profileId,
                 priority: member.priority,

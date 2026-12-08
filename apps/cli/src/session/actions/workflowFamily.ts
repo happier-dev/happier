@@ -1,11 +1,19 @@
+import { createActionExecuteFailureError, readActionFailureCauseV1, createActionRefusalDetailsV1, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import type { CliActionDepsParams, ResolvedSessionTransport } from './cliActionDeps/types';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import type { logger } from '@/ui/logger';
-import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
-import type { readProjectAccountRows, ProjectAccountRowsSelection } from '@/workspaces/projectAccountRows';
-import type { SessionPullRequestBindingInputV1 } from '@happier-dev/channels-protocol/v1';
+import type { ResolvedSessionPullRequestBindingInputV1 } from './createCliActionDeps';
 import type { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
@@ -13,18 +21,18 @@ import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protoco
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import type { ActionExecutorDeps, ActionExecutorContext, BackendTargetRefV2 } from '@happier-dev/protocol';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { ActionExecutorDeps, ActionExecutorContext, WorkflowActionExecuteArgs, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
+import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { WorkflowStepExecutionSelectionSchema, WorkflowIngressContextV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveExplicitSessionSpawnMachineTarget } from '@happier-dev/protocol/actions/sessionSpawnMachineTarget';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { resolveActionAgentStartContextV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { createWorkflowHostActionContractReader, type ReadLocalWorkflowActionSpec } from './workflowHostActionContract';
 import type { requestDaemonSignedRootActionExecution } from '@/daemon/controlClient';
 import type { doesWorkflowImmediateEligibleStepTargetSession } from '@/daemon/workflows/coordinator';
 import { configuration } from '@/configuration';
+import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import type { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createWorkflowDefinitionActions } from './workflowDefinitions';
@@ -34,24 +42,32 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import type { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowActionExecutor';
 import type { createWorkflowRunActionOwner } from './workflowRunActions';
-import type { PublishWorkflowStart } from '@/workspaces/publishProject';
+import type { ReadCombinedRunHostV1, WorkflowAccountRunActionDeps, WorkflowCombinedRunStartV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
+import type { CombinedMachineSetupInvocationRead } from '@/machines/setup/composeMachineSetup';
+import { createWorkflowActorConsentPortV1, readWorkflowTriggerSessionCapabilities } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
+import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
+import type { WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
-import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from './workflowMaterializationHost';
-import { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
+import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, projectWorkflowOriginRoleSelection } from './workflowMaterializationHost';
+import type { createWorkflowApprovedOperationReader } from '@/daemon/workflows/workflowApprovedOperation';
+import { createCredentialedWorkflowRunEncryptionResolver, createWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
+import { createWorkflowActionContextResolver, readWorkflowActionPolicyContext } from '@/daemon/workflows/workflowActionContext';
 import type { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence, resolveWorkflowSessionConversation } from '@/daemon/workflows/invocationRecoveryObserver';
 import type { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
 import type { createWorkflowRunPushNotificationClient } from '@/daemon/workflows/production';
 import type { createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import type { getWorkflowRuntimeFeatureDecision } from '@/daemon/automation/workflowFeatureGate';
 import type { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
-import type { prepareWorkflowAcceptedWorkspaceTarget, restoreRecordedWorkflowWorkspace } from '@/daemon/workflows/resolveWorkflowWorkspace';
+import type { admitWorkflowProjectWorkspace, restoreRecordedWorkflowWorkspace } from '@/daemon/workflows/resolveWorkflowWorkspace';
 import { createAutomationAccountEncryptionMaterialSnapshotV1, resolveValidatedAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { fetchChangesAccountId } from '@/api/changes';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import type { resolveWorkflowDiscussionOrigin } from '@/daemon/workflows/workflowDiscussion';
-import { type createCliBoundSessionMetadataReader, type resolveCliActionCallerSession, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
+import { type createCliBoundSessionMetadataReader, type resolveCliActionCallerSession, projectCliSessionWorkflowTarget, resolveCliActionCallerWorkflowTarget } from './resolveCliActionCallerSession';
 import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -64,26 +80,33 @@ import type { CliMachineActionCall } from './cliActionDeps/machineTransport';
 import type { CliWorkflowRunStorage } from './workflowRunStorage';
 import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-protocol/v1';
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
+import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
+import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
 
 export type CliWorkflowFamilyHost = Readonly<{
+  readLocalActionSpec: ReadLocalWorkflowActionSpec;
+  listContributedActionDefinitions?: Parameters<typeof createCliWorkflowTriggerActions>[0]['listContributedActionDefinitions'];
+  nativeAccount?: Parameters<typeof createCliWorkflowTriggerActions>[0]['nativeAccount'];
+  deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>;
+  executeFilesystem: NonNullable<ActionExecutorDeps['filesystemActionExecute']>;
   roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
   readRoleSources: RoleSourceReader;
   projectHomeId: string;
   actionHomeId: string;
   callMachineAction: CliMachineActionCall;
   sessionList: ActionExecutorDeps['sessionList'];
+  sessionRead?: ActionExecutorDeps['sessionRead'];
   approvalsStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
   readCurrentSessionMetadata: ReturnType<typeof createCliBoundSessionMetadataReader>;
   resolveAgentStartContext: NonNullable<ActionExecutorDeps['resolveAgentStartContext']>;
   isSameActionHomeId: (serverId: string) => boolean;
   resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   resolveCurrentSessionValue: (key: 'path' | 'host' | 'machineId', signal?: AbortSignal) => Promise<string | null>;
-  readProjectRows: (selection: ProjectAccountRowsSelection, signal?: AbortSignal, context?: ActionExecutorContext, effectActionId?: string) => ReturnType<typeof readProjectAccountRows>;
   resolveProjectHomeIdentity: () => Promise<string>;
   readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
   resolveActionCallerSession: (context: ActionExecutorContext) => ReturnType<typeof resolveCliActionCallerSession>;
-  resolveSessionAgentIdentity: (metadata: Record<string, unknown> | null | undefined, backendTarget?: BackendTargetRefV2 | null) => Promise<Extract<NonNullable<WorkflowIngressContextV1['agentTarget']>, { kind: 'agent' }>['identity'] | undefined>;
-  invokeSessionPullRequestBinding: (input: SessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => Promise<SessionPullRequestBindingResultV1>;
+  resolveSessionAgentIdentity: (metadata: Record<string, unknown> | null | undefined, backendTarget?: PersistedBackendTargetRefV2 | null) => Promise<Extract<NonNullable<WorkflowIngressContextV1['agentTarget']>, { kind: 'agent' }>['identity'] | undefined>;
+  invokeSessionPullRequestBinding: (input: ResolvedSessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => Promise<SessionPullRequestBindingResultV1>;
   resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<ResolvedSessionTransport | Readonly<{
     ok: false;
     code: string;
@@ -98,24 +121,81 @@ export type CliWorkflowFamilyHost = Readonly<{
   readExecutionRunTransportMachineId: (transport: ResolvedSessionTransport) => string | null;
 }>;
 export type CliWorkflowFamily = Readonly<{
+  actionAutomationChecks: WorkflowActionAutomationChecksV1 | null;
   workflowTriggers: ReturnType<typeof createCliWorkflowTriggerActions> | null;
+  prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
   resolveWorkflowMaterializer: ReturnType<typeof createCredentialedWorkflowMaterializationHostV1> | null;
-  readWorkflowApprovedOperation: ActionExecutorDeps['readWorkflowApprovedOperation'];
+  readWorkflowApprovedOperation: ReturnType<typeof createWorkflowApprovedOperationReader> | undefined;
+  readWorkflowActionStartContext: (context: ActionExecutorContext) => Promise<ActionExecutorContext['agentStartContext'] | null>;
   workflowAction: ActionExecutorDeps['workflowAction'] | null;
   workflowActionPort: NonNullable<ActionExecutorDeps['workflowAction']>;
-  startCombinedWorkflow: (request: PublishWorkflowStart) => Promise<unknown>;
-  waitForCombinedWorkflow: (request: PublishWorkflowStart, runId: string) => Promise<unknown>;
+  prepareWorkflowRunStartApproval: (request: Parameters<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>[0],
+    presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>) => ReturnType<NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>>;
+  startCombinedWorkflow: (request: WorkflowCombinedRunStartV1) => Promise<unknown>;
+  waitForCombinedWorkflow: (request: WorkflowCombinedRunStartV1, runId: string) => Promise<unknown>;
+  readCombinedWorkflowInvocations: (request: WorkflowCombinedRunStartV1, read: CombinedMachineSetupInvocationRead) => Promise<unknown>;
 }>;
+export type CliWorkflowTriggerList = NonNullable<CliWorkflowFamily['workflowTriggers']>['list'];
+type WorkflowActionArgs = Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0] & Readonly<{
+  pluginOrigin?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowSessionConversation>>>;
+}>;
+
 export function createCliWorkflowFamily(
   params: CliActionDepsParams,
   host: CliWorkflowFamilyHost,
   runStorage: CliWorkflowRunStorage,
 ): CliWorkflowFamily {
-  const { roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, readProjectRows, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId } = host;
+  const { roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, sessionRead, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId } = host;
   const { workflowRunServerHttpBaseUrl, createWorkflowRunStorage, workflowRunStorage } = runStorage;
 
+  const resolveWorkflowSessionAgentTarget = async (
+    metadata: Record<string, unknown> | null | undefined,
+    backendTarget: PersistedBackendTargetRefV2 | null | undefined,
+  ): Promise<WorkflowIngressContextV1['agentTarget']> => {
+    const target = backendTarget?.kind === 'backend' && backendTarget.sourceKind === 'configured'
+      ? writePersistedBackendTargetRefV2(backendTarget) : backendTarget;
+    if (target?.kind === 'agent') return target;
+    const identity = await resolveSessionAgentIdentity(metadata, target);
+    return identity ? { kind: 'agent', identity } : undefined;
+  };
+
+  const resolveTriggerSession: NonNullable<Parameters<typeof createCliWorkflowTriggerActions>[0]['resolveSession']> = async (sessionId, caller, options) => {
+    const transport = await resolveTransportForSession(sessionId, caller?.signal);
+    if (!transport.ok) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    const metadata = readTransportSessionOwnerMetadata(transport);
+    const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata?.machineId);
+    const candidatePath = normalizeStringValue(metadata?.path) ?? normalizeStringValue(transport.rawSession.path) ?? '';
+    const directory = machineId ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath : null;
+    if (!machineId || !directory) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    const active = transport.rawSession.active === true;
+    const capabilities = active && options?.checkNativeGoalOwner === true
+      ? await readWorkflowTriggerSessionCapabilities(payload => callSessionRpcForTransport(
+        transport, SESSION_RPC_METHODS.SESSION_GOAL_GET, payload, caller?.signal, null), options.rolePolicy)
+      : { nativeGoalOwner: active ? null : false };
+    const { resolveBackendTargetFromSessionMetadata } = await import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata");
+    const agentTarget = await resolveWorkflowSessionAgentTarget(metadata, resolveBackendTargetFromSessionMetadata(metadata));
+    const selection = agentTarget ? WorkflowStepExecutionSelectionSchema.safeParse({
+      agentTarget, ...(metadata?.permissionMode ? { permissionMode: metadata.permissionMode } : {}),
+    }) : null;
+    return { project: { machineId, directory }, ...capabilities,
+      ...(selection?.success ? { executionSelection: selection.data } : {}) };
+  };
+
+  const actorAccountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
   const workflowDefinitions: ReturnType<typeof createWorkflowDefinitionActions> | null = params.credentials
-    ? createWorkflowDefinitionActions({ artifactStore: roleArtifactStore!,
+    ? createWorkflowDefinitionActions({ artifactStore: {
+      ...roleArtifactStore!,
+      read: (artifactId, options) => roleArtifactStore!.read(artifactId, {
+        ...(options?.signal ? { signal: options.signal } : {}),
+        prepareRecipients: false,
+        includeSharedAudience: false,
+      }),
+      readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
+    },
+      readWorkflowTriggerEvents: (input) => {
+        if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        return workflowTriggers.readWorkflowTriggerEvents(input);
+      },
       readWorkflowTriggerSummaries: (definitionIds) => {
         if (!workflowTriggers) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return workflowTriggers.readWorkflowSummaries(definitionIds);
@@ -124,9 +204,9 @@ export function createCliWorkflowFamily(
         if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return resolveWorkflowMaterializer(target);
       },
-      removeWorkflowTriggers: async (definitionId) => {
+      removeWorkflowTriggers: async (definitionId, caller) => {
         if (!workflowTriggers) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-        await workflowTriggers.removeForWorkflow(definitionId);
+        await workflowTriggers.removeForWorkflow(definitionId, caller);
       } })
     : null;
 
@@ -137,75 +217,65 @@ export function createCliWorkflowFamily(
       savedSecretOperationContext: params.savedSecretOperationContext,
       ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
       callMachineAction,
-      readHostActionContract: async (actionId, target) => {
-        const action = await readCompleteActionSpecV1({ actionId, ...(target.signal ? { signal: target.signal } : {}),
-          read: async input => {
-            const { requestDaemonSignedRootActionExecution } = await import("@/daemon/controlClient");
-            const result = await requestDaemonSignedRootActionExecution({ actionId: 'action.spec.get', input,
-              target: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
-            }, target.signal ? { signal: target.signal } : {});
-            if (!result.ok) throw new Error('action_contract_unavailable');
-            return result.result;
-          },
-        });
-        return freezeWorkflowActionContractV1(action);
-      },
+      readHostActionContract: createWorkflowHostActionContractReader({ ...params, credentials: params.credentials }, host.readLocalActionSpec),
       readWorkflowDefinition: (ref, signal) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
         readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-        readArtifact: (definitionId, readSignal) => workflowDefinitions.get({ definitionId, ...(readSignal ? { signal: readSignal } : {}) }),
+        readArtifact: (definitionId, readSignal) => workflowDefinitions.read({ definitionId, ...(readSignal ? { signal: readSignal } : {}) }),
         ...(signal ? { signal } : {}),
       }),
     }) : null;
   const workflowTriggers: ReturnType<typeof createCliWorkflowTriggerActions> | null = params.credentials && workflowDefinitions
     ? createCliWorkflowTriggerActions({ credentials: params.credentials,
+      ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
+      ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody } : {}),
+      requesterCustody: { serverId: params.serverId ?? projectHomeId, serverIdentityId: params.serverIdentityId,
+        isCredentialCurrent: params.isCredentialCurrent },
+      ...(host.nativeAccount ? { nativeAccount: host.nativeAccount } : {}),
+      deploymentAction: host.deploymentAction,
       sessionList,
+      sessionRead,
+      resolveAgentStartContext,
       pullRequests: {
         listLinks: async (sessionId, caller) => {
           const result = await invokeSessionPullRequestBinding({ kind: 'list', sessionId }, caller);
-          if (result.kind !== 'links') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+          if (result.kind !== 'links') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_operation_mismatch') });
           return [...result.pullRequestLinks];
         },
         attach: async ({ sessionId, pullRequest, ...target }, caller) => {
-          const result = await invokeSessionPullRequestBinding({ kind: 'attach', sessionId, pullRequest, target }, caller);
-          if (result.kind !== 'attached') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+          try {
+            const result = await invokeSessionPullRequestBinding({ kind: 'attach', sessionId, pullRequest,
+              target: { ...target, origin: 'automatic' } }, caller);
+            if (result.kind !== 'attached') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_operation_mismatch') });
+          } catch (error) {
+            try {
+              if (error instanceof Error && !caller?.signal?.aborted && !readActionErrorCodeV1(error)) {
+                const { logger } = await import('@/ui/logger');
+                const topFrame = error.stack?.split('\n').find(line => /^\s+at /u.test(line))?.trim();
+                logger.warnLocalFile('Workflow PR binding attachment exception', {
+                  requestId: caller?.actionRequestId,
+                  message: redactBugReportSensitiveText(error.message),
+                  ...(topFrame ? { topFrame: redactBugReportSensitiveText(topFrame) } : {}),
+                });
+              }
+            } catch { /* Diagnostics cannot replace the committed write's follow-up result. */ }
+            throw error;
+          }
         },
         removeTrigger: async (input, caller) => {
           const result = await invokeSessionPullRequestBinding({ kind: 'removeTrigger', ...input }, caller);
-          if (result.kind !== 'removed') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+          if (result.kind !== 'removed') throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_operation_mismatch') });
         },
       },
       ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
       resolveWorkflow: async (ref) => {
         const resolved = await resolveWorkflowDefinitionRefV1(ref, {
           readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-          readArtifact: (definitionId, signal) => workflowDefinitions.get({ definitionId, ...(signal ? { signal } : {}) }),
+          readArtifact: (definitionId, signal) => workflowDefinitions.read({ definitionId, ...(signal ? { signal } : {}) }),
         });
         if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-        return resolved.definition;
+        return resolved;
       },
-      resolveSession: async (sessionId, caller, options) => {
-        const transport = await resolveTransportForSession(sessionId, caller?.signal);
-        if (!transport.ok) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-        const metadata = readTransportSessionOwnerMetadata(transport);
-        const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata?.machineId);
-        const directory = normalizeStringValue(metadata?.path) ?? normalizeStringValue(transport.rawSession.path);
-        if (!machineId || !directory) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-        let nativeGoalOwner: boolean | null = transport.rawSession.active === true ? null : false;
-        if (options?.checkNativeGoalOwner === true && transport.rawSession.active === true) {
-          const result = await callSessionRpcForTransport(transport, SESSION_RPC_METHODS.SESSION_GOAL_GET,
-            { capabilitiesOnly: true }, caller?.signal, null);
-          if (result !== null && typeof result === 'object' && 'nativeGoalOwner' in result && typeof result.nativeGoalOwner === 'boolean') {
-            nativeGoalOwner = result.nativeGoalOwner;
-          }
-        }
-        const { resolveBackendTargetFromSessionMetadata } = await import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata");
-        const identity = await resolveSessionAgentIdentity(metadata, resolveBackendTargetFromSessionMetadata(metadata));
-        const selection = identity ? WorkflowStepExecutionSelectionSchema.safeParse({
-          agentTarget: { kind: 'agent', identity }, ...(metadata?.permissionMode ? { permissionMode: metadata.permissionMode } : {}),
-        }) : null;
-        return { project: { machineId, directory }, nativeGoalOwner,
-          ...(selection?.success ? { executionSelection: selection.data } : {}) };
-      },
+      resolveSession: resolveTriggerSession,
       resolveMaterializer: async (target, caller) => {
         if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         return resolveWorkflowMaterializer({ ...target, signal: caller.signal });
@@ -215,13 +285,13 @@ export function createCliWorkflowFamily(
         const run = raw !== null && typeof raw === 'object' && 'run' in raw ? WorkflowRunSummaryV1Schema.safeParse(raw.run) : null;
         if (!run?.success || run.data.id !== runId || run.data.origin.kind !== 'automation') return null;
         const origin = run.data.origin;
-        return origin.originSessionId && origin.cause && 'triggerId' in origin.cause && origin.cause.triggerId
-          ? { sessionId: origin.originSessionId, triggerId: origin.cause.triggerId, automationId: origin.automationId } : null;
+        return run.data.automationScopeSessionId && origin.cause && 'triggerId' in origin.cause && origin.cause.triggerId
+          ? { sessionId: run.data.automationScopeSessionId, triggerId: origin.cause.triggerId, automationId: origin.automationId } : null;
       },
       resolveRunSource: async (source, caller) => {
         if (source.kind === 'workflow_run') {
-          const raw = await workflowRunStorage.execute({ operation: 'get', runId: source.runId,
-            ...(caller?.signal ? { signal: caller.signal } : {}) });
+          const raw = await workflowRunStorage.execute({ operation: 'get', runId: source.runId },
+            caller?.signal ? { signal: caller.signal } : undefined);
           const run = raw !== null && typeof raw === 'object' && 'run' in raw ? WorkflowRunSummaryV1Schema.safeParse(raw.run) : null;
           if (!run?.success || run.data.id !== source.runId) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
           return { terminal: isTerminalAutomationRunStateV3(run.data.state) };
@@ -259,73 +329,228 @@ export function createCliWorkflowFamily(
     // The live Session client is the canonical current Agent authority for the
     // hosting Session. The synced Session record is a fallback for a field the
     // live context does not supply, never an unconditional prerequisite.
-    const agentIdentity = await resolveSessionAgentIdentity(session.metadata, session.backendTarget);
+    const agentTarget = await resolveWorkflowSessionAgentTarget(session.metadata, session.backendTarget);
     const { machineId, directory } = session;
     return WorkflowIngressContextV1Schema.parse({
-      ...(agentIdentity ? { agentTarget: { kind: 'agent', identity: agentIdentity } } : {}),
+      ...(agentTarget ? { agentTarget } : {}),
       ...(machineId ? { machineId } : {}),
       ...(directory ? { directory } : {}),
     });
   };
-  const readWorkflowApprovedOperation = params.credentials ? createWorkflowApprovedOperationReader({
+  const resolveWorkflowEncryption = async (context: ActionExecutorContext, signal?: AbortSignal, actionId?: string) => {
+    const authorization = context.externalActionExecutionAuthorization;
+    const requester = readRequesterAccountActionContext(authorization);
+    const requesterHttp = requester ? undefined : authorization?.requesterHttpProjection;
+    const credentials = requester?.credentials ?? params.credentials;
+    // A signed root for another Account that carries neither custody nor an
+    // admitted projection never borrows this executor's Account material.
+    if (!credentials || authorization && !requester && !requesterHttp
+      && authorization.binding.accountId !== readAccountIdFromToken(credentials.token)) {
+      throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+    }
+    return await resolveValidatedAutomationAccountEncryptionV1({
+      signal: signal ?? context.signal ?? new AbortController().signal,
+      resolveAccountEncryptionCurrentness: currentnessSignal => {
+        if (requester) return Promise.resolve(requester.accountEncryptionCurrentness);
+        // Session birth keeps its existing signed requester transport. It has
+        // no finite Account context and cannot borrow Machine custody instead.
+        if (authorization && actionId) {
+          const authorizationHeaders = resolveServerRequestHeaders(context, actionId, {
+            method: 'GET', path: '/v1/account/encryption/currentness',
+          });
+          if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+          // The signed proof selects authority; only its admitted requester
+          // projection may supply content material, never the receiver Account.
+          return fetchAccountEncryptionCurrentness({ token: requesterHttp ? authorization.token : credentials.token,
+            ...(requesterHttp ? {} : { credentials }),
+            serverBaseUrl: requesterHttp?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl, authorizationHeaders, signal: currentnessSignal });
+        }
+        const scope = { token: credentials.token, serverBaseUrl: workflowRunServerHttpBaseUrl,
+          ...(currentnessSignal ? { signal: currentnessSignal } : {}) };
+        return readAccountEncryptionCurrentnessForRead({ ...scope, credentials });
+      },
+      resolveAccountEncryptionMaterial: async () => requesterHttp
+        ? readRequesterAccountEncryptionMaterialSnapshot(authorization)
+        : createAutomationAccountEncryptionMaterialSnapshotV1(credentials),
+    });
+  };
+  const workflowCredentials = params.credentials;
+  let workflowApprovedOperationReader: CliWorkflowFamily['readWorkflowApprovedOperation'];
+  const readWorkflowApprovedOperation: CliWorkflowFamily['readWorkflowApprovedOperation'] = workflowCredentials
+    ? async request => {
+      if (!workflowApprovedOperationReader) {
+        const { createWorkflowApprovedOperationReader } = await import('@/daemon/workflows/workflowApprovedOperation');
+        workflowApprovedOperationReader ??= createWorkflowApprovedOperationReader({
+          nativeAccountId: readAccountIdFromToken(workflowCredentials.token) ?? undefined,
+          storage: workflowRunStorage,
+          readSavedTriggerConsent: input => workflowTriggers?.readSavedConsent(input, input.context) ?? Promise.resolve(null),
+          resolveEncryption: createCredentialedWorkflowRunEncryptionResolver({ credentials: workflowCredentials,
+            serverHttpBaseUrl: workflowRunServerHttpBaseUrl }),
+        });
+      }
+      return workflowApprovedOperationReader(request);
+    }
+    : undefined;
+  const readWorkflowActionAdmission = params.credentials ? createWorkflowActionAdmissionReader({
+    nativeAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
     storage: workflowRunStorage,
-    resolveEncryption: async context => {
-      const resolved = await resolveValidatedAutomationAccountEncryptionV1({
-        signal: context.signal ?? new AbortController().signal,
-        resolveAccountEncryptionCurrentness: signal => fetchAccountEncryptionCurrentness({
-          token: params.token, serverBaseUrl: workflowRunServerHttpBaseUrl, signal,
-        }),
-        resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials!),
-      });
-      return resolved.kind === 'available' ? resolved : null;
-    },
-  }) : undefined;
+    resolveEncryption: createCredentialedWorkflowRunEncryptionResolver({ credentials: params.credentials,
+      serverHttpBaseUrl: workflowRunServerHttpBaseUrl }),
+  }) : null;
+  const resolveWorkflowActionContext = resolveWorkflowMaterializer
+    ? createWorkflowActionContextResolver(resolveWorkflowMaterializer) : null;
+  const readWorkflowActionStartContext: CliWorkflowFamily['readWorkflowActionStartContext'] = async context => {
+    if (!context.approvedActionReplay || context.actionCaller?.kind !== 'workflowRun'
+      || !readWorkflowActionAdmission || !resolveWorkflowActionContext) return null;
+    const admission = await readWorkflowActionAdmission({ runId: context.actionCaller.runId, context, phase: 'approval_replay' });
+    if (!admission) return null;
+    const policy = await readWorkflowActionPolicyContext({ admission, context, phase: 'approval_replay',
+      resolveContext: resolveWorkflowActionContext });
+    return policy?.agentStartContext ?? null;
+  };
   const resolveWorkflowRunEncryption = async (
-    caller: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0],
+    caller: Readonly<{ actionId: string; context: ActionExecutorContext }>,
     signal?: AbortSignal,
   ) => {
-    const authorizationHeaders = resolveServerRequestHeaders(caller.context, caller.actionId, {
-      method: 'GET', path: '/v1/account/encryption/currentness',
-    });
-    if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-    const [{ resolveValidatedAutomationAccountEncryptionV1 }, { classifyServerEndpointError }] = await Promise.all([import("@/plugins/runtime/automations/automationAccountCurrentness"), import("@/api/client/classifyServerEndpointError")]);
-    const resolved = await resolveValidatedAutomationAccountEncryptionV1({
-      signal: signal ?? new AbortController().signal,
-      resolveAccountEncryptionCurrentness: async (currentnessSignal) => {
-        const { fetchAccountEncryptionCurrentness } = await import("@/api/client/connectedServiceCredentialApi");
-        return await fetchAccountEncryptionCurrentness({
-        token: params.token,
-        serverBaseUrl: workflowRunServerHttpBaseUrl,
-        authorizationHeaders,
-        ...(currentnessSignal ? { signal: currentnessSignal } : {}),
-      });
-      },
-      resolveAccountEncryptionMaterial: async () => {
-        const { createAutomationAccountEncryptionMaterialSnapshotV1 } = await import("@/plugins/runtime/automations/automationAccountCurrentness");
-        return createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials!);
-      },
-    });
+    const resolved = await resolveWorkflowEncryption(caller.context, signal, caller.actionId);
+    const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
     if (resolved.kind === 'unavailable' && 'cause' in resolved
       && classifyServerEndpointError(resolved.cause).retryable) throw resolved.cause;
-    if (resolved.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+    if (resolved.kind !== 'available') {
+      // The mode owner returns no cause when this read was cancelled or Home's
+      // currentness reading is unusable (for example E2EE without a content key).
+      const ownerCode = resolved.kind === 'retry' ? 'encryption_material_unavailable'
+        : 'cause' in resolved && resolved.cause !== undefined ? null
+        : (signal ?? caller.context.signal)?.aborted ? 'cancelled' : 'account_encryption_currentness_invalid';
+      throw Object.assign(new Error('content_unavailable'), {
+        code: 'content_unavailable', failureCause: ownerCode === null
+          ? projectActionFailureCauseV1(resolved.kind === 'unavailable' ? resolved.cause : undefined, 'workflow.run.encryption')
+          : readActionFailureCauseV1({ phase: 'workflow.run.encryption', errorClass: 'UnknownThrownValue', errorCode: ownerCode, httpStatus: null }),
+      });
+    }
     return resolved;
   };
 
-  const ownedWorkflowAction = workflowDefinitions && params.credentials
-    ? async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0], combined?: PublishWorkflowStart) => {
+  const readWorkflowFeatureDecision = async () => {
+    const snapshot = await readServerFeaturesSnapshot();
+    const [{ getWorkflowRuntimeFeatureDecision }, { isServerFeaturesProbeRetryable }] = await Promise.all([import("@/daemon/automation/workflowFeatureGate"), import("@/features/serverFeaturesClient")]);
+    return { decision: getWorkflowRuntimeFeatureDecision(resolveCliFeatureDecisionEnvironment(), snapshot),
+      retryable: !snapshot || isServerFeaturesProbeRetryable(snapshot), snapshot };
+  };
+  const prepareNativeGoalOwner = async (signal?: AbortSignal): Promise<void> => {
+    const { decision } = await readWorkflowFeatureDecision();
+    if (decision.state === 'disabled') return;
+    if (decision.state !== 'enabled') throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
+    if (!workflowTriggers) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+    await workflowTriggers.removeSessionKeepGoingTriggers({ sessionId: params.sessionId }, {
+      surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, ...(signal ? { signal } : {}),
+    });
+  };
+
+  const createOwnedWorkflowExecutor = workflowDefinitions && params.credentials
+    ? async (args: Pick<WorkflowActionArgs, 'actionId' | 'context' | 'pluginOrigin'>, combined?: WorkflowCombinedRunStartV1, retainedRequesterContext?: ActionExecutorContext) => {
+      const { pluginOrigin } = args;
       // Each invocation retains its original proof; concurrent Session calls
       // must never spend another caller's authority through a shared closure.
-      const workflowRunStorage = createWorkflowRunStorage(combined
-        ? { parent: combined.parent, context: args.context } : args);
+      // A combined Run spends its retained parent's currentness purpose, not
+      // the internal workflow.run.start/wait effect under that parent's proof.
+      const encryptionCaller = { actionId: retainedRequesterContext?.externalActionExecutionAuthorization?.binding.actionId
+        ?? combined?.parent.actionId ?? args.actionId, context: retainedRequesterContext ?? args.context };
+      const combinedRun = args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.wait'
+        || args.actionId === 'workflow.run.invocations.list' ? combined : undefined;
+      let combinedRunHost: ReturnType<ReadCombinedRunHostV1> | undefined;
+      const readCombinedRunHost: ReadCombinedRunHostV1 = () => combinedRunHost ??= readCurrentMachineInstallation().then(installed =>
+        installed && { machineId: installed.machineId, installationId: installed.identity.installationId,
+          orchestrationDirectory: configuration.happyHomeDir });
+      const workflowRunStorage = createWorkflowRunStorage(combinedRun ? { ...combinedRun, context: args.context }
+        : combined ? { parent: combined.parent, context: args.context } : args, retainedRequesterContext, readCombinedRunHost);
       const [{ createWorkflowActionExecutor }, { logger }, { createWorkflowRunActionOwner }, { createCommittedInputTypeDeps }, { doesWorkflowImmediateEligibleStepTargetSession }] = await Promise.all([import("./workflowActionExecutor"), import("@/ui/logger"), import("./workflowRunActions"), import("@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps"), import("@/daemon/workflows/coordinator")]);
+      type AdmitProjectInput = Omit<
+        Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0],
+        'executionTargetKind'
+      > & Readonly<{
+        executionTargetKind?: Parameters<NonNullable<WorkflowAccountRunActionDeps['admitProjectWorkspace']>>[0]['executionTargetKind'];
+      }>;
+      const admitProject = async ({ projectTarget, executionTargetKind, accountId, signal }:
+        AdmitProjectInput): ReturnType<typeof admitWorkflowProjectWorkspace> => {
+        const { admitWorkflowProjectWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
+        const placement = projectTarget.sessionPlacement;
+        if (!projectTarget.workspaceRefId && placement?.kind !== 'in_place') {
+          return await admitWorkflowProjectWorkspace({ projectTarget, executionTargetKind, signal });
+        }
+        const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
+        const credentials = requester?.credentials ?? params.credentials;
+        if (!credentials || readAccountIdFromToken(credentials.token) !== accountId) {
+          return { ok: false, code: 'workspace_unavailable' };
+        }
+        const currentServerId = await resolveProjectHomeIdentity();
+        return await admitWorkflowProjectWorkspace({ projectTarget, executionTargetKind, accountId, currentServerId, signal,
+          resolveWorkspaceRef: async id => {
+            const { readProjectAccountRows } = await import("@/workspaces/projectAccountRows");
+            const { workspaceRefs } = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+              () => readProjectAccountRows({ credentials, serverId: params.serverId ?? projectHomeId, signal,
+                selection: { key: { kind: 'workspace-ref', serverId: currentServerId, id } },
+              }));
+            return workspaceRefs[0] ?? null;
+          },
+          restoreManagedWorkspaceSource: async (workspace, scopeSignal) => await params.restoreManagedWorkflowWorkspaceSource?.({
+            workspace, requesterAccountId: accountId, signal: scopeSignal,
+          }) ?? null,
+        });
+      };
+      const openRepository = async (target: Parameters<typeof admitProject>[0]['projectTarget'], workspaceRef: WorkspaceRefV1 | undefined,
+        caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
+        if (!workspaceRef || getPathRemainderWithinBase(target.directory, workspaceRef.rootPath) === null) {
+          throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
+        }
+        const authorization = caller.externalActionExecutionAuthorization;
+        const accountId = authorization?.binding.accountId ?? caller.runtimeAccountId ?? caller.expectedAccountId;
+        const credentials = params.credentials;
+        if (!accountId || (!authorization && (!credentials || readAccountIdFromToken(credentials.token) !== accountId))) {
+          throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+        }
+        const { serverId, projectKey } = projectWorkspaceRefV1(workspaceRef);
+        const workspace = workspaceAddressFromRefV2(workspaceRef);
+        const [{ createRepositoryWorkflowDefinitions }, { createProjectSetupTrustClient }] = await Promise.all([
+          import('./repositoryWorkflowDefinitions'), import('@/workspaces/projectSetup/projectSetupTrust'),
+        ]);
+        const trust = createProjectSetupTrustClient({
+          ...(authorization ? { authorization } : { credentials }), serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+          effectActionId: args.actionId, signal: caller.signal,
+        });
+        return createRepositoryWorkflowDefinitions({ context: caller, project: { serverId, projectId: projectKey },
+          rootPath: workspaceRef.rootPath, ...(workspace?.kind === 'managed' ? { workspace } : {}), trust,
+          executeFilesystem: host.executeFilesystem, ingress });
+      };
+      const openAddressedRepository = async (caller: ActionExecutorContext, ingress?: WorkflowIngressContextV1) => {
+        const target = caller.externalActionTarget;
+        const accountId = caller.externalActionExecutionAuthorization?.binding.accountId ?? caller.runtimeAccountId ?? caller.expectedAccountId;
+        if (target?.kind !== 'machine' || !target.project?.workspaceRefId || !accountId) {
+          throw Object.assign(new Error('workspace_unavailable'), { code: 'target_unavailable' });
+        }
+        const admitted = await admitProject({ projectTarget: target.project, accountId, signal: caller.signal });
+        if (!admitted.ok) throw Object.assign(new Error(admitted.code), { code: 'target_unavailable', details: { reason: admitted.code } });
+        return openRepository(target.project, admitted.workspaceRef, caller, ingress);
+      };
+      // One executor serves one authorized request. All restored descriptors in
+      // that request share the exact same admitted Project source.
+      let restoreManagedProject: ReturnType<typeof admitProject> | undefined;
       const execute = createWorkflowActionExecutor({
+        repositoryDefinitions: {
+          list: async (caller, ingress) => (await openAddressedRepository(caller, ingress)).list(),
+          get: async (workflow, caller, ingress) => (await openAddressedRepository(caller, ingress)).getEditable(workflow),
+          update: async (input, caller, ingress) => (await openAddressedRepository(caller, ingress)).update(input),
+        },
         onFailureDiagnostic: diagnostic => logger.infoFile(JSON.stringify(diagnostic)),
         isWorkflowFeatureEnabled: async () => {
-          const snapshot = await readServerFeaturesSnapshot();
-          const [{ getWorkflowRuntimeFeatureDecision }, { isServerFeaturesProbeRetryable }] = await Promise.all([import("@/daemon/automation/workflowFeatureGate"), import("@/features/serverFeaturesClient")]);
-          const decision = getWorkflowRuntimeFeatureDecision(process.env, snapshot);
-          if (decision.state === 'unknown' && (!snapshot || isServerFeaturesProbeRetryable(snapshot))) {
-            throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
+          const { decision, retryable, snapshot } = await readWorkflowFeatureDecision();
+          if (decision.state === 'unknown' && retryable) {
+            throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable',
+              failureCause: readActionFailureCauseV1({
+                phase: 'workflow.feature.availability', errorClass: 'Error', errorCode: 'storage_unavailable',
+                httpStatus: snapshot?.status === 'error' ? snapshot.httpStatus ?? null : null,
+                nativeErrorReason: snapshot?.status === 'error' ? snapshot.reason : 'missing',
+              }) });
           }
           return decision.state === 'enabled';
         },
@@ -340,21 +565,17 @@ export function createCliWorkflowFamily(
           return await resolveWorkflowIngressContext(args.context);
         },
         resolveTargetValidation: async (args) => {
-          try {
-            const { listCurrentAccountMachines } = await import("@/api/machine/resolveCurrentAccountMachineTarget");
-            const machines = await listCurrentAccountMachines({
-              token: params.token,
-              ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
-              ...(args.context.signal ? { signal: args.context.signal } : {}),
-            });
-            const target = resolveExplicitSessionSpawnMachineTarget({
-              machineId: args.input.target?.machineId,
-              machines: machines.map((machine) => ({ machineId: machine.id })),
-            });
-            if (target.kind === 'resolved') return { targetValidation: 'checked' as const };
-          } catch {
-            // The canonical inventory owner reported an unavailable observation.
-          }
+          const { listCurrentAccountMachines } = await import("@/api/machine/resolveCurrentAccountMachineTarget");
+          const machines = await listCurrentAccountMachines({
+            token: params.token,
+            ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
+            ...(args.context.signal ? { signal: args.context.signal } : {}),
+          });
+          const target = resolveExplicitSessionSpawnMachineTarget({
+            machineId: args.input.target?.machineId,
+            machines: machines.map((machine) => ({ machineId: machine.id })),
+          });
+          if (target.kind === 'resolved') return { targetValidation: 'checked' as const };
           return {
             targetValidation: 'unavailable' as const,
             targetIssues: [{
@@ -369,6 +590,30 @@ export function createCliWorkflowFamily(
         ...(workflowTriggers ? { triggers: workflowTriggers } : {}),
         runs: (() => {
           const owner = createWorkflowRunActionOwner({
+          ...(combinedRun ? { readCombinedRunHost } : {}),
+          approveRepositoryReview: async (review, context) => {
+            const approval = context.presentUserApproval;
+            if (!review.trust || approval?.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return;
+            const reviewer = context.approvedActionReplay?.repositoryWorkflowDecisionAuthorization;
+            if (reviewer ? !approval.artifactId || reviewer.binding.serverIdentityId !== review.trust.project.serverId
+              : !isPresentUserHostInvocation(context) && !isHomeAdmittedPresentUserHostInvocation(context, WORKFLOW_RUN_START_ACTION_ID_V1)) return;
+            const { createProjectSetupTrustClient } = await import('@/workspaces/projectSetup/projectSetupTrust');
+            const authorization = reviewer ?? context.externalActionExecutionAuthorization;
+            const trust = createProjectSetupTrustClient({ ...(authorization ? { authorization } : { credentials: params.credentials }),
+              serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+              effectActionId: authorization?.binding.actionId ?? WORKFLOW_RUN_START_ACTION_ID_V1, signal: context.signal });
+            const reviewedDigestsByPath = Object.fromEntries(review.files.filter(file => file.consent !== 'trusted')
+              .map(file => [file.path, file.digest]));
+            // A concurrent trust edit leaves the next Start asking for review; the person's admitted Run is still exact.
+            await trust.approveReviewedEffect({ purpose: PROJECT_WORKFLOW_TRUST_PURPOSE_V1, snapshot: review.trust,
+              reviewedDigestsByPath, authority: 'present_user', ...(reviewer ? { approvalArtifactId: approval.artifactId } : {}) }).catch(() => undefined);
+          },
+          ...(host.nativeAccount ? { nativeAccount: host.nativeAccount } : {}),
+          ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
+          ...(params.runtimeActionMachineId && params.externalActionMachineInstallationId ? { hostExecutionTarget: {
+            machineId: params.runtimeActionMachineId, installationId: params.externalActionMachineInstallationId,
+          } } : {}),
+          ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody } : {}),
           resolveServerProfileScopeId: identifier => isSameActionHomeId(identifier) ? actionHomeId : null,
           resolveDiscussionOrigin: async ({ origin, context }) => {
             const [{ readRequesterAccountActionContext }, { resolveWorkflowDiscussionOrigin }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/daemon/workflows/workflowDiscussion")]);
@@ -390,9 +635,10 @@ export function createCliWorkflowFamily(
               discussionAction, signal: context.signal }).catch(error => {
               context.signal?.throwIfAborted();
               const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-              throw Object.assign(new Error(code === 'invalid_reference_scope' ? 'invalid_reference_scope' : 'content_unavailable'), {
-                code: code === 'invalid_reference_scope' ? 'invalid_reference_scope' : 'content_unavailable',
-              });
+              if (code === 'workflow_discussion_context_unavailable') {
+                throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
+              }
+              throw error;
             });
             if (requester && !await requester.isCurrent()) throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });
             return result;
@@ -414,62 +660,85 @@ export function createCliWorkflowFamily(
           },
           resolveAgentStartContext,
           sessionList,
+          sessionRead,
           inputTypeDeps: createCommittedInputTypeDeps(),
-          resolveMaterializationContext: async (args, target) => {
+          resolveMaterializationContext: async (args, target, readAgentStartContext) => {
             if (!resolveWorkflowMaterializer) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-            if (args.context.surface !== 'agent'
-              && (!args.context.actionCaller || args.context.actionCaller.kind === 'host')
-              && args.context.defaultSessionId) {
-              const sessionId = args.context.defaultSessionId;
-              const [{ readRequesterAccountActionContext }, { resolveWorkflowSessionConversation }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/daemon/workflows/invocationRecoveryObserver")]);
-              const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
-              const credentials = requester?.credentials ?? params.credentials;
-              if (!credentials || args.context.externalActionCredential && !requester) {
-                throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-              }
-              const origin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
-                () => resolveWorkflowSessionConversation({ credentials, sessionId,
-                  ...(args.context.signal ? { signal: args.context.signal } : {}),
-                }));
-              if (!origin || requester && !await requester.isCurrent()) {
-                throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-              }
-              return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
-                roleSelection: projectWorkflowConversationRoleSelection(origin, target.machineId) });
+            if (pluginOrigin) {
+              return resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+                roleSelection: projectWorkflowConversationRoleSelection(pluginOrigin, target.machineId) });
             }
-            const metadata = await readCurrentSessionMetadata();
-            const startContext = await resolveActionAgentStartContextV1({ resolveAgentStartContext }, args.context);
-            const baseline = startContext?.baseline.configuration;
-            const sameMachine = startContext?.baseline.machineId === target.machineId;
-            return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
-              roleSelection: {
-                sessionRoles: readSessionRolesV1(metadata) ?? undefined,
-                ...(sameMachine && baseline?.profileId ? { defaultProfileId: baseline.profileId } : {}),
-                defaultConnectedServices: sameMachine ? baseline?.connectedServices : undefined,
-                ...(baseline?.agentTarget ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(baseline.agentTarget),
-                  ...(baseline.modelSelection ? { modelId: 'ref' in baseline.modelSelection
-                    ? baseline.modelSelection.ref.modelId : baseline.modelSelection.modelId } : {}) } } : {}),
+            // A global plugin Action has a selected workspace but no Session whose role defaults it can inherit.
+            if (args.context.surface !== 'agent'
+              && (!args.context.actionCaller || args.context.actionCaller.kind === 'host'
+                || (args.context.actionCaller.kind === 'plugin' && !args.context.defaultSessionId))) {
+              if (!args.context.defaultSessionId) return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal });
+              const sessionId = args.context.defaultSessionId;
+              return await resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+                roleSelection: async () => {
+                  const { resolveWorkflowSessionConversation } = await import("@/daemon/workflows/invocationRecoveryObserver");
+                  const requester = readRequesterAccountActionContext(args.context.externalActionExecutionAuthorization);
+                  const credentials = requester?.credentials ?? params.credentials;
+                  if (!credentials || args.context.externalActionCredential && !requester) {
+                    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                  }
+                  const origin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+                    () => resolveWorkflowSessionConversation({ credentials, sessionId,
+                      ...(args.context.signal ? { signal: args.context.signal } : {}),
+                    }));
+                  if (!origin || requester && !await requester.isCurrent()) {
+                    throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+                  }
+                  return projectWorkflowConversationRoleSelection(origin, target.machineId);
+                } });
+            }
+            return resolveWorkflowMaterializer({ ...target, signal: args.context.signal,
+              roleSelection: async () => {
+                const metadata = await readCurrentSessionMetadata();
+                const startContext = await readAgentStartContext();
+                if (startContext && 'ok' in startContext) throw createActionExecuteFailureError({
+                  ...startContext,
+                  effectAttempted: false,
+                  failureCause: { phase: args.actionId, errorClass: 'Error', errorCode: startContext.errorCode,
+                    nativeErrorReason: startContext.details.reason, httpStatus: null },
+                });
+                const baseline = startContext?.baseline;
+                const configuration = baseline?.configuration;
+                const model = configuration?.modelSelection;
+                return projectWorkflowOriginRoleSelection({
+                  machineId: baseline?.machineId,
+                  agentTarget: configuration?.agentTarget,
+                  sessionRoles: readSessionRolesV1(metadata) ?? undefined,
+                  profileId: configuration?.profileId || undefined,
+                  connectedServices: configuration?.connectedServices,
+                  modelId: model && ('ref' in model ? model.ref.modelId : model.modelId),
+                  teamModelSelection: baseline?.appliedTeamModelSelection,
+                }, target.machineId);
               },
             });
           },
           doesImmediateEligibleStepTargetSession: doesWorkflowImmediateEligibleStepTargetSession,
           resolveAccountId: async (signal) => {
+            const boundAccountId = args.context.externalActionExecutionAuthorization?.binding.accountId;
+            if (boundAccountId) return boundAccountId;
+            const tokenAccountId = params.token ? readAccountIdFromToken(params.token) : null;
+            if (tokenAccountId) return tokenAccountId;
             const { fetchChangesAccountId } = await import("@/api/changes");
-            return args.context.externalActionExecutionAuthorization?.binding.accountId
-            ?? await fetchChangesAccountId({
-            token: params.token,
-            serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
-            ...(signal ? { signal } : {}),
-          });
+            return await fetchChangesAccountId({
+              token: params.token,
+              serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+              ...(signal ? { signal } : {}),
+            });
           },
           storage: workflowRunStorage,
           definitions: workflowDefinitions,
+          acquireWorkflowPlacement: params.acquireWorkflowPlacement,
           readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-          resolveEncryption: (signal) => resolveWorkflowRunEncryption(args, signal),
+          resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal),
           observeRecovery: async ({ run, progress, signal }) => {
             const { observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
             return await observeWorkflowInvocationRecoveryEvidence({
-            credentials: params.credentials!, machineId: run.machineId, progress,
+            runId: run.id, credentials: params.credentials!, machineId: run.machineId, progress,
             getApproval: async artifactId => ({ artifactId,
               request: await approvalsStore?.approvalsGet({ artifactId, serverId: null }) }),
             getOperation: async (operation) => await callMachineAction({ serverId: operation.serverId,
@@ -477,6 +746,8 @@ export function createCliWorkflowFamily(
               request: { operationId: operation.operationId }, exactMachine: true, ...(signal ? { signal } : {}) }),
             getRun: async (request) => await callDetachedExecutionRunRpc(null, SESSION_RPC_METHODS.EXECUTION_RUN_GET,
               request, { exactMachineId: run.machineId, ...(signal ? { signal } : {}) }),
+            getWorkflow: async runId => await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+              context: { ...args.context, ...(signal ? { signal } : {}) } }),
             ...(signal ? { signal } : {}),
           });
           },
@@ -484,12 +755,13 @@ export function createCliWorkflowFamily(
             const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await workflowRunStorage.execute({
               operation: 'run-key.census', runId: run.id,
             }, signal ? { signal } : {}));
-            const resolved = resolveWorkflowRunDataKeyV1({ encryption: await resolveWorkflowRunEncryption(args, signal), census });
+            const resolved = resolveWorkflowRunDataKeyV1({ encryption: await resolveWorkflowRunEncryption(encryptionCaller, signal), census });
             if (resolved.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
             const [{ createWorkflowInvocationRecoveryFactWriter }, { createWorkflowRunReviewEntryNotificationHandler }, { createWorkflowRunPushNotificationClient }, { createWorkflowInvocationRecoveryObserver }] = await Promise.all([import("@/daemon/workflows/recovery"), import("@/notifications/activity/dispatchWorkflowRunUpdateNotification"), import("@/daemon/workflows/production"), import("@/daemon/workflows/invocationRecoveryObserver")]);
             const writer = createWorkflowInvocationRecoveryFactWriter({ accountId: census.ownerAccountId, run, expectedRevision: run.revision,
               encryption: resolved.encryption,
               onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
+                operationContext: params.savedSecretOperationContext,
                 expoPushSender: createWorkflowRunPushNotificationClient(params.token),
               }),
               storage: { execute: async (operation, options) => await workflowRunStorage.execute(operation, {
@@ -516,6 +788,12 @@ export function createCliWorkflowFamily(
                 stop: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
                 wait: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
               },
+              nativeActionWorkflows: {
+                get: async (runId, observationSignal) => await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+                  context: { ...args.context, ...(observationSignal ? { signal: observationSignal } : {}) } }),
+                cancel: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
+                wait: async () => { throw Object.assign(new Error('workflow_observation_only'), { code: 'workflow_observation_only' }); },
+              },
               actionExecutor: { execute: async (actionId, request, context) => {
                 // This port is intentionally read-only: observation reattach
                 // cannot reach the stop/send/start/resume effects.
@@ -538,40 +816,48 @@ export function createCliWorkflowFamily(
             });
             await writer.commitObservation(invocation, observation);
           },
-          prepareWorkspace: async ({ projectTarget, definition }) => {
-            if (!projectTarget.workspaceRefId) {
-              const { prepareWorkflowAcceptedWorkspaceTarget } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
-              return await prepareWorkflowAcceptedWorkspaceTarget({ projectTarget, definition });
-            }
-            const rows = await readProjectRows({ kinds: ['workspace-ref'], serverId: await resolveProjectHomeIdentity() });
-            const workspaceServerId = params.serverIdentityId ?? projectHomeId;
-            const [{ prepareWorkflowAcceptedWorkspaceTarget }, { resolveWorkspaceRefById }] = await Promise.all([import("@/daemon/workflows/resolveWorkflowWorkspace"), import("@/workspaces/workspaceRefsV1")]);
-            return await prepareWorkflowAcceptedWorkspaceTarget({
-              projectTarget,
-              definition,
-              currentServerId: workspaceServerId,
-              resolveWorkspaceRef: (workspaceRefId) => resolveWorkspaceRefById(
-                rows.workspaceRefs,
-                workspaceRefId,
-                workspaceServerId,
-              ),
-            });
+          admitProjectWorkspace: async input => {
+            const admitted = await admitProject(input);
+            if (!admitted.ok) return admitted;
+            const openRepositoryForRun = (ingress?: WorkflowIngressContextV1) =>
+              openRepository(input.projectTarget, admitted.workspaceRef, args.context, ingress);
+            return { ok: true, prepareWorkspace: admitted.prepare, openRepository: openRepositoryForRun };
           },
-          restoreWorkspace: async (workspace) => {
+          restoreWorkspace: async (workspace, accepted) => {
             const { restoreRecordedWorkflowWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");
-            return await restoreRecordedWorkflowWorkspace({ workspace });
+            const placement = accepted?.workspaceTarget.sessionPlacement;
+            if (!accepted || placement?.kind !== 'in_place') return await restoreRecordedWorkflowWorkspace({ workspace });
+            const admitted = await (restoreManagedProject ??= admitProject({
+              projectTarget: { ...accepted.workspaceTarget.project, sessionPlacement: placement },
+              executionTargetKind: accepted.executionTargetKind, accountId: accepted.accountId, signal: accepted.signal }));
+            if (!admitted.ok || !admitted.workspaceSource) return { ok: false, code: 'workflow_workspace_restore_unavailable' };
+            const { runWithWorkspaceSourceDemand } = await import("@/workspaces/source/workspaceSource");
+            return await runWithWorkspaceSourceDemand(admitted.workspaceSource, () => restoreRecordedWorkflowWorkspace({ workspace }));
           },
           ...(params.workflowAcceptedAuthorizationCurrentness
             ? { isAcceptedAuthorizationCurrent: params.workflowAcceptedAuthorizationCurrentness }
             : {}),
           });
-          return combined ? { execute: (request, ingress) => request.actionId === 'workflow.run.start'
-            ? owner.startCombined({ ...combined, start: request.input, context: request.context }, ingress)
-            : owner.execute(request, ingress) } satisfies Parameters<typeof createWorkflowActionExecutor>[0]['runs'] : owner;
+          return combinedRun ? { execute: (request, ingress) => {
+            if (request.actionId === 'workflow.run.start') {
+              return owner.startCombined({ ...combinedRun, start: request.input, context: request.context }, ingress);
+            }
+            if (request.actionId === 'workflow.run.invocations.list') {
+              return owner.readCombinedInvocations({ ...combinedRun, context: request.context }, request, ingress);
+            }
+            return owner.execute(request, ingress);
+          },
+            waitCombinedAction: (request, ingress) => owner.waitCombined({ ...combinedRun,
+              context: request.context }, ingress, request.input.runId),
+          } satisfies Parameters<typeof createWorkflowActionExecutor>[0]['runs'] : owner;
         })(),
       });
-      return await execute(args);
+      return execute;
     }
+    : null;
+  const ownedWorkflowAction = createOwnedWorkflowExecutor
+    ? async (args: WorkflowActionArgs, combined?: WorkflowCombinedRunStartV1) =>
+      await (await createOwnedWorkflowExecutor(args, combined))(args)
     : null;
   const workflowAction: ActionExecutorDeps['workflowAction'] | null = params.workflowAction ?? ownedWorkflowAction;
   const startCombinedWorkflow: CliWorkflowFamily['startCombinedWorkflow'] = async request => {
@@ -579,21 +865,53 @@ export function createCliWorkflowFamily(
     return ownedWorkflowAction({ actionId: 'workflow.run.start', input: request.start, context: accountCallerContext(request.context) }, request);
   };
   const waitForCombinedWorkflow: CliWorkflowFamily['waitForCombinedWorkflow'] = async (request, runId) => {
-    if (!ownedWorkflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-    return ownedWorkflowAction({ actionId: 'workflow.run.wait', input: { runId, conditions: ['terminal'] },
-      context: accountCallerContext(request.context) }, request);
+    if (!createOwnedWorkflowExecutor) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const args: WorkflowActionExecuteArgs<'workflow.run.wait'> = { actionId: 'workflow.run.wait',
+      input: { runId, conditions: ['terminal'] }, context: accountCallerContext(request.context) };
+    return (await createOwnedWorkflowExecutor(args, request)).waitCombined(args);
   };
-  const workflowActionPort: NonNullable<ActionExecutorDeps['workflowAction']> = async (args) => {
-      if (!workflowAction) {
-        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-      }
-      const startedAtMs = Date.now();
-      try {
+  const readCombinedWorkflowInvocations: CliWorkflowFamily['readCombinedWorkflowInvocations'] = async (request, read) => {
+    if (!ownedWorkflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    return ownedWorkflowAction({ ...read, context: accountCallerContext(request.context) }, request);
+  };
+  const resolveWorkflowActionArgs = async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]) => {
         // A Machine/Account host's bound id is not a Workflow origin Session.
         // Keep Session identity explicit at ingress; only enrich Account identity.
         let context = accountCallerContext(args.context);
+        const originSessionId = normalizeStringValue(context.defaultSessionId);
+        if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && context.surface === 'plugin'
+          && context.actionCaller?.kind === 'plugin' && originSessionId) {
+          const target = context.externalActionTarget;
+          const authorization = context.externalActionExecutionAuthorization;
+          const explicitTarget = target?.kind === 'machine' ? target : undefined;
+          // A contributed child keeps the parent's requester and routing proof.
+          // Only the child Project is derived from the exact Session origin.
+          if ((authorization && authorization.binding.actionId !== ACTION_INVOKE_ACTION_ID_V1 && !explicitTarget?.project)
+            || (target?.kind === 'session' && target.sessionId !== originSessionId)) {
+            return actionStartTargetUnavailableV1(context, 'workflow_owner', 'target_binding_mismatch');
+          }
+          const requester = readRequesterAccountActionTransportContext(authorization);
+          const credentials = requester?.credentials ?? params.credentials;
+          const unavailable = () => actionStartTargetUnavailableV1(context, 'workflow_owner', 'caller_workspace_unavailable');
+          if (!credentials || ((authorization || context.externalActionCredential) && !requester)
+            || (context.serverId && !isSameActionHomeId(context.serverId))) return unavailable();
+          const { resolveWorkflowSessionConversation, consumeVerifiedWorkflowSessionAuthorization } =
+            await import('@/daemon/workflows/invocationRecoveryObserver');
+          const pluginOrigin = await runWithServerHttpBaseUrl(requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+            () => resolveWorkflowSessionConversation({ credentials, sessionId: originSessionId, signal: context.signal }));
+          if (!pluginOrigin || (requester && !await requester.isCurrent())) return unavailable();
+          const origin = consumeVerifiedWorkflowSessionAuthorization(pluginOrigin, {
+            credentials, sessionId: originSessionId, machineId: pluginOrigin.machineId,
+          });
+          if (origin?.target.rawSession.effectiveAccess?.level !== 'owner') return unavailable();
+          const projectTarget = projectCliSessionWorkflowTarget({ ...pluginOrigin, metadata: origin.metadata }, explicitTarget);
+          if (!projectTarget?.project) return unavailable();
+          return { ...args, context: authorization
+            ? { ...context, workflowStartProject: projectTarget.project }
+            : { ...context, externalActionTarget: projectTarget }, pluginOrigin };
+        }
         const isTrustedCallingSession = normalizeStringValue(args.context.defaultSessionId) === normalizeStringValue(params.sessionId);
-        if (args.actionId === 'workflow.run.start'
+        if ((args.actionId === 'workflow.run.start' || workflowActionAddressesRepositoryV1(args.actionId, args.input))
           && isTrustedCallingSession
           && !(context.externalActionTarget?.kind === 'machine' && context.externalActionTarget.project)) {
           // Signed custody must already contain the exact workspace target.
@@ -602,7 +920,9 @@ export function createCliWorkflowFamily(
           const target = await resolveCliActionCallerWorkflowTarget({ ...callerSessionResolution(context),
             // Bound Workflow ingress needs only the live workspace, not an
             // Account metadata read before Workflow availability is decided.
-            readBoundSession: async () => ({ metadata: null, workDepth: undefined, backendTarget: undefined,
+            readBoundSession: async () => ({
+              metadata: params.getCurrentSessionMetadata ? params.getCurrentSessionMetadata() : readSessionLegacyMetadata(params),
+              workDepth: undefined, backendTarget: undefined,
               machineId: await resolveCurrentSessionValue('machineId', context.signal),
               directory: await resolveCurrentSessionValue('path', context.signal) }),
             ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}) });
@@ -612,8 +932,17 @@ export function createCliWorkflowFamily(
             externalActionTarget: target,
           };
         }
-        return await measureActionStartPhaseV1(context, 'workflow_owner',
-          () => workflowAction({ ...args, context } as Parameters<typeof workflowAction>[0]));
+    return { ...args, context };
+  };
+  const workflowActionPort: NonNullable<ActionExecutorDeps['workflowAction']> = async (args) => {
+      if (!workflowAction) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      }
+      const startedAtMs = Date.now();
+      try {
+        const resolved = await resolveWorkflowActionArgs(args);
+        if ('ok' in resolved) return resolved;
+        return await measureActionStartPhaseV1(resolved.context, 'workflow_owner', () => workflowAction(resolved));
       } catch (error) {
         const [{ normalizeWorkflowActionThrownError }, { logger }] = await Promise.all([import("./workflowActionExecutor"), import("@/ui/logger")]);
         return normalizeWorkflowActionThrownError(error, {
@@ -623,6 +952,81 @@ export function createCliWorkflowFamily(
       }
     };
 
-  return { workflowTriggers, resolveWorkflowMaterializer, readWorkflowApprovedOperation, workflowAction, workflowActionPort,
-    startCombinedWorkflow, waitForCombinedWorkflow };
+  const checkRetryApproval: NonNullable<NonNullable<ActionExecutorDeps['workflowAction']>['checkRetryApproval']> = async args => {
+    if (params.workflowAction?.checkRetryApproval) return params.workflowAction.checkRetryApproval(args);
+    if (params.workflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    if (!createOwnedWorkflowExecutor) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    try {
+      const resolved = await resolveWorkflowActionArgs(args);
+      if ('ok' in resolved) return resolved;
+      const execute = await createOwnedWorkflowExecutor(resolved);
+      return await execute.checkRetryApproval({ ...args, context: resolved.context });
+    } catch (error) {
+      const { normalizeWorkflowActionThrownError } = await import('./workflowActionExecutor');
+      return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
+    }
+  };
+  Object.assign(workflowActionPort, { checkRetryApproval, prepareTriggerMutation: async (
+    args: Parameters<NonNullable<NonNullable<ActionExecutorDeps['workflowAction']>['prepareTriggerMutation']>>[0],
+  ) => {
+    if (params.workflowAction) return params.workflowAction.prepareTriggerMutation?.(args) ?? null;
+    if (!createOwnedWorkflowExecutor) return null;
+    try {
+      const execute = await createOwnedWorkflowExecutor(args);
+      return await execute.prepareTriggerMutation(args);
+    } catch (error) {
+      const { normalizeWorkflowActionThrownError } = await import('./workflowActionExecutor');
+      return normalizeWorkflowActionThrownError(error, undefined, true, args.actionId);
+    }
+  } });
+
+  const prepareWorkflowRunStartApproval: CliWorkflowFamily['prepareWorkflowRunStartApproval'] = async (request, presentationDeps) => {
+    if (request.actionId !== 'workflow.run.start' || !createOwnedWorkflowExecutor || params.workflowAction) return null;
+    const startedAtMs = Date.now();
+    try {
+      const args = { actionId: request.actionId, input: WorkflowRunStartRequestV1Schema.parse(request.input),
+        context: request.context } satisfies WorkflowActionExecuteArgs<'workflow.run.start'>;
+      const resolved = await resolveWorkflowActionArgs(args);
+      if ('ok' in resolved) return resolved;
+      const execute = await createOwnedWorkflowExecutor(resolved);
+      return await execute.prepareStartApproval({ ...args, context: resolved.context }, presentationDeps);
+    } catch (error) {
+      const [{ normalizeWorkflowActionThrownError }, { logger }] = await Promise.all([import('./workflowActionExecutor'), import('@/ui/logger')]);
+      return normalizeWorkflowActionThrownError(error, { operation: request.actionId,
+        durationMs: Date.now() - startedAtMs, emit: diagnostic => logger.infoFile(JSON.stringify(diagnostic)) }, true);
+    }
+  };
+
+  const actionAutomationChecks: CliWorkflowFamily['actionAutomationChecks'] = workflowTriggers && actorAccountId
+    ? { ...createWorkflowActorConsentPortV1({ actions: workflowTriggers, accountId: actorAccountId,
+      resolveProject: async context => {
+        const machineId = readActionAutomationExecutionMachineV1(context);
+        const target = context.externalActionTarget;
+        const project = target?.kind === 'machine' && target.project ? target.project
+          : target?.kind === 'session' ? (await resolveTriggerSession(target.sessionId, context)).project
+          : context.actionCaller?.kind === 'session'
+            ? (await resolveCliActionCallerWorkflowTarget(callerSessionResolution(context)))?.project
+            : context.defaultSessionId
+              ? (await resolveTriggerSession(context.defaultSessionId, context)).project
+              : undefined;
+        if (!machineId || !project || project.machineId !== machineId) {
+          throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        }
+        return project;
+      } }),
+      wait: async args => {
+        if (!createOwnedWorkflowExecutor) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        const owner = await createOwnedWorkflowExecutor({ actionId: 'workflow.run.wait', context: args.context }, undefined, args.context);
+        if (!owner.waitAutomaticCheck) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        return owner.waitAutomaticCheck(args);
+      },
+      cancel: async args => {
+        if (!createOwnedWorkflowExecutor) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        const owner = await createOwnedWorkflowExecutor({ actionId: 'workflow.run.cancel', context: args.context }, undefined, args.context);
+        if (!owner.cancelAutomaticCheck) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        await owner.cancelAutomaticCheck(args);
+      },
+    } : null;
+  return { actionAutomationChecks, workflowTriggers, prepareNativeGoalOwner, resolveWorkflowMaterializer, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
+    startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations };
 }

@@ -1,0 +1,26 @@
+{
+  "bed": "small",
+  "basis": "Two disposable Account pluginsSettings runs on Providers Cut 90, 7bf3126a80dbaea7ebf17b81fa3476b879561a5c",
+  "flows": {
+    "pluginsSettings": {
+      "routes": {
+        "POST /v1/home/governance/eligibility/get": 1,
+        "POST /v1/plugins/availability/materializations/read": 1
+      },
+      "socket": {},
+      "requests": 2,
+      "socketEvents": 0,
+      "snapshotReads": 0,
+      "commits": 30,
+      "renders": 5092,
+      "bytes": {
+        "httpEncoded": 617,
+        "httpDecoded": 424
+      },
+      "routeBytes": {
+        "POST /v1/home/governance/eligibility/get": { "encoded": 253, "decoded": 203 },
+        "POST /v1/plugins/availability/materializations/read": { "encoded": 364, "decoded": 221 }
+      }
+    }
+  }
+}

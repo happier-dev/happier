@@ -1,0 +1,182 @@
+import * as React from 'react';
+import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+
+import type { ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import {
+  isManagedCreationInterrupted,
+  managedCreationStages,
+} from '@/components/settings/machines/managed/managedCreationPresentation';
+import { readMachineAddDevice } from '@/components/machines/add/useMachineAddPaths';
+import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import {
+  readManagedMachineSelectionName,
+  readManagedMachineSelectionReceipt,
+} from '@/sync/domains/state/newSessionManagedMachineDraft';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { t } from '@/text';
+
+import type { NewSessionManagedMachineDraftModel } from '../newSessionScreenModelTypes';
+
+const DEVICE_GLYPH = {
+  phone: 'device-mobile',
+  browser: 'globe',
+  desktop: 'laptop',
+} as const;
+
+/** The Home a created machine joins, by the name the user knows it by. */
+function managedCreationHomeName(homeId: string): string {
+  return resolveHomeDisplayLabel(
+    listServerProfiles().find(
+      (candidate) => candidate.serverIdentityId === homeId,
+    ),
+    homeId,
+  );
+}
+
+/** Create and Install as the retained row records them (58B-U1); joining the Home is the end of Install. */
+function rowStages(machine: ManagedMachineV1 | undefined, running: boolean) {
+  const [create, install, join] = managedCreationStages(machine, running);
+  return {
+    create: create!.state,
+    install:
+      install!.state === 'done' && join!.state === 'done'
+        ? ('done' as const)
+        : install!.state === 'running' || join!.state === 'running'
+          ? ('running' as const)
+          : ('upcoming' as const),
+  };
+}
+
+/**
+ * The one-off creation a New Session draft holds, as the run surface directly above its composer (owner ruling
+ * 2026-12-05, machine-pick-1204 G visuals). No Session exists until the machine is ready, so the draft keeps its text;
+ * a failure offers Retry, Change machine, Edit settings and Cancel (which removes what the creation allocated), plus
+ * Continue without setup when only an optional setup stage failed. Ready hands off to the ordinary Session (null here).
+ */
+export function presentNewSessionManagedRun(
+  draft: NewSessionManagedMachineDraftModel | undefined,
+): ManagedRunPresentation | null {
+  const selection = draft?.selection;
+  if (!draft || !selection) return null;
+  const { progress } = draft;
+  const receipt = readManagedMachineSelectionReceipt(selection);
+  const machineName =
+    readManagedMachineSelectionName(selection) ?? t('common.machine');
+  const mark = React.createElement(ManagedPresetMark, {
+    serverId: selection.selection.homeId,
+    preset: { controller: receipt?.controller, launch: receipt?.launch },
+    size: 16,
+  });
+  // No controller: the app that pressed Send creates, installs and joins it, so this device must stay open (58d U5).
+  const device = receipt && !receipt.controller ? readMachineAddDevice() : null;
+  // A failed or interrupted creation's Cancel removes what it allocated; the draft keeps its text either way.
+  const editSettings = draft.editSettings;
+  const forward = {
+    onChooseAnother: draft.changeMachine,
+    onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
+    onCancel: draft.cancelFailedCreation ?? draft.cancel,
+  };
+  if (progress.kind === 'idle') {
+    // A creation retained with nothing running for it (the app that did the work was closed, 58b L4).
+    const retained = draft.retainedMachine;
+    if (!retained || !isManagedCreationInterrupted(retained.machine))
+      return null;
+    const run = presentManagedCreationRun(
+      machineName,
+      { kind: 'acquiring' },
+      { localStages: rowStages(retained.machine, false) },
+    );
+    if (!run) return null;
+    const mayBill =
+      resolveManagedConfigurationCost({
+        ...(receipt ?? retained.machine.reviewedFacts),
+        provider: null,
+      }).kind !== 'local';
+    return {
+      kind: 'run',
+      title: t('managedMachines.creation.interruptedTitle'),
+      mark,
+      steps: run.steps,
+      activeStepStartedAtMs: null,
+      busy: false,
+      failure: {
+        cause: [
+          t('managedMachines.creation.interruptedLead', {
+            name: machineName,
+            home: managedCreationHomeName(selection.selection.homeId),
+          }),
+          mayBill
+            ? t('managedMachines.creation.interruptedMayBill')
+            : t('managedMachines.creation.interruptedWaiting'),
+        ].join(' '),
+      },
+      onRetry: draft.retryInstallation,
+      ...forward,
+    };
+  }
+  // A sandbox Session's start is its own flow, already a Session (`buildSessionIsolationProgressBadge`).
+  if (progress.kind === 'ready' || progress.kind === 'session_starting') return null;
+  const localRecipe =
+    device !== null && progress.kind === 'acquiring' && !progress.operation;
+  const run = presentManagedCreationRun(
+    machineName,
+    progress,
+    localRecipe
+      ? { localStages: rowStages(draft.retainedMachine?.machine, true) }
+      : undefined,
+  );
+  if (!run) return null;
+  if (run.failure) {
+    const onRetry =
+      progress.kind === 'failed' && progress.retrySetupAvailable === true
+        ? draft.retrySetup
+        : progress.kind === 'failed' &&
+            progress.retryInstallationAvailable === true
+          ? draft.retryInstallation
+          : draft.retryCreation;
+    // Only the producer's mark that an optional setup stage failed on a joined machine offers going on without it;
+    // a bootstrap or reachability failure leaves nothing usable.
+    const skipSetup =
+      progress.kind === 'failed' && progress.continueWithoutSetupAvailable === true
+        ? draft.continueWithoutSetup
+        : undefined;
+    // The owner's diagnostic, or the code alone: said once, under Technical details.
+    const details = (progress.kind === 'failed' ? progress.diagnosticDetail : undefined) ?? run.failure.details;
+    return {
+      kind: 'run',
+      title: run.title,
+      mark,
+      steps: run.steps,
+      activeStepStartedAtMs: null,
+      failure: { cause: run.failure.cause, ...(details ? { details } : {}) },
+      busy: false,
+      onRetry,
+      ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
+      ...forward,
+    };
+  }
+  // Every stage is done and the Session has not opened yet: the run collapses to its one-line result (lab t-ready).
+  if (run.steps.every((step) => step.state === 'succeeded'))
+    return { kind: 'ready', text: t('managedMachines.creation.ready', { name: machineName }) };
+  return {
+    kind: 'run',
+    title: run.title,
+    mark,
+    steps: run.steps,
+    activeStepStartedAtMs: run.activeStepStartedAtMs,
+    failure: null,
+    busy: false,
+    onCancel: draft.cancel,
+    ...(localRecipe && device
+      ? {
+          note: {
+            text: t('managedMachines.creation.keepOpen', { name: machineName }),
+            icon: DEVICE_GLYPH[device],
+          },
+        }
+      : {}),
+  };
+}

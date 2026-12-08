@@ -22,13 +22,16 @@
  * would hide a row the target says exists.
  */
 
+import { projectTriageSourceReadFailureV1, type TriageSourceReadFailureV1 } from '../invocation/failure.js';
 import type { PluginActionExecution, PluginTranslate } from '@happier-dev/plugin-ui';
 import {
   TriageListInstancesResultV1Schema,
   TriageReadConfiguredSourceInstancesResultV1Schema,
   TriageSourceAdministrationActionResultV1Schema,
   triageSourceBindingComponentsV1,
+  TRIAGE_SOURCE_FAILURE_COPY_V1,
   type TriageConfiguredSourceInstanceRecordV1,
+  readTriageConfiguredSourceDisplayLabelV1,
   type TriageSourceAccountBindingV1,
   type TriageSourceAdministrationActionInputV1,
   type TriageSourceFailureV1,
@@ -82,7 +85,7 @@ export type TriageSourceSettingsDiscoveryFailureV1 = Readonly<{
 export type TriageSourceSettingsDiscoveryV1 =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'unreadable' }>
-  | Readonly<{ kind: 'unreachable'; failure: TriageSourceFailureV1 | null; message: string | null }>
+  | Readonly<{ kind: 'unreachable'; failure: TriageSourceReadFailureV1 | null; message: string | null }>
   | Readonly<{ kind: 'outcomeUnknown' }>
   | Readonly<{
     kind: 'listed';
@@ -123,19 +126,16 @@ export type TriageSourceSettingsConfiguredInstanceV1 = Readonly<{
  * rows are never deleted, and a page that presented a truncated answer as the
  * whole set would offer Add for something already configured without saying so.
  *
- * The two refusals stay apart because they are opposite sentences.
- * `sourceNotAdmitted` says this source is no longer an admitted source at all;
- * `raced` says ask again. Every other state means the page could not learn what
- * is configured — which it must SAY, because silently falling back to Add is how
- * a user is told their configured source is gone.
+ * `sourceNotAdmitted` says this source is no longer admitted. An unreadable or
+ * incomplete answer must remain visible so the page does not present Add as
+ * evidence that a configured source is gone.
  */
 export type TriageSourceSettingsConfiguredV1 =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'unreadable' }>
-  | Readonly<{ kind: 'unreachable'; message: string }>
+  | Readonly<{ kind: 'unreachable'; message: string; failure?: TriageSourceReadFailureV1 }>
   | Readonly<{ kind: 'outcomeUnknown' }>
   | Readonly<{ kind: 'sourceNotAdmitted' }>
-  | Readonly<{ kind: 'raced' }>
   | Readonly<{
     kind: 'read';
     complete: boolean;
@@ -160,9 +160,7 @@ function projectConfiguredInstance(
       configuration: configured.configuration,
       locator: configured.locator,
     } }),
-    // A stored locator is optional on the configured record, and the source's
-    // own instance key is the only other thing in it a person can recognize.
-    label: configured.locator?.displayLabel ?? configured.localInstanceKey,
+    label: readTriageConfiguredSourceDisplayLabelV1(configured),
     locator: configured.locator?.displayPath ?? ('account' in configured.binding
       ? configured.binding.account.accountId
       : configured.locator?.displayLabel ?? configured.localInstanceKey),
@@ -184,13 +182,13 @@ export function readTriageSourceConfiguredInstances(
 ): TriageSourceSettingsConfiguredV1 {
   if (execution.status === 'idle' || execution.status === 'pending') return { kind: 'loading' };
   if (execution.status === 'outcomeUnknown') return { kind: 'outcomeUnknown' };
-  if (execution.status === 'error') return { kind: 'unreachable', message: execution.message };
+  if (execution.status === 'error') return { kind: 'unreachable', message: execution.message,
+    failure: projectTriageSourceReadFailureV1(execution, execution.code, execution.code) };
 
   const parsed = TriageReadConfiguredSourceInstancesResultV1Schema.safeParse(execution.result);
   if (!parsed.success) return { kind: 'unreadable' };
   const result = parsed.data;
   if (result.kind === 'invalidCaller') return { kind: 'sourceNotAdmitted' };
-  if (result.kind === 'currentnessConflict') return { kind: 'raced' };
 
   return {
     kind: 'read',
@@ -203,7 +201,7 @@ export function readTriageSourceConfiguredInstances(
  * What the target said about one administration attempt.
  *
  * Every arm of the published administration result has a member here, including
- * the four failure arms, because a settings page that collapses `invalidCaller`
+ * the three failure arms, because a settings page that collapses `invalidCaller`
  * into "something went wrong" removes the only signal that the source
  * contribution itself is no longer admitted. The four success arms that carry
  * an id stay apart because each one is a different sentence for the user: a row
@@ -220,10 +218,9 @@ export type TriageSourceSettingsConfigurationV1 =
   | Readonly<{ kind: 'removed'; sourceInstanceId: string }>
   | Readonly<{ kind: 'conflict' }>
   | Readonly<{ kind: 'atMaximum' }>
-  | Readonly<{ kind: 'sourceNotAdmitted' }>
-  | Readonly<{ kind: 'raced' }>
+  | Readonly<{ kind: 'sourceNotAdmitted'; failure?: TriageSourceReadFailureV1 }>
   | Readonly<{ kind: 'unreadable' }>
-  | Readonly<{ kind: 'failed'; message: string; retryable: boolean }>
+  | Readonly<{ kind: 'failed'; message: string; retryable: boolean; failure?: TriageSourceReadFailureV1 }>
   | Readonly<{ kind: 'outcomeUnknown'; message: string }>;
 
 /**
@@ -297,6 +294,7 @@ export type TriageSourceSettingsRowV1 = Readonly<{
   /** Stored or successfully committed source-owned configuration; never decoded here. */
   configuredConfiguration: TriageSourceInstanceConfigurationV1 | null;
   keyFollowsProviderName: boolean;
+  failure: TriageSourceReadFailureV1 | null;
 }>;
 
 /**
@@ -347,7 +345,8 @@ export function readTriageSourceDiscovery(
   if (execution.status === 'idle' || execution.status === 'pending') return { kind: 'loading' };
   if (execution.status === 'outcomeUnknown') return { kind: 'outcomeUnknown' };
   if (execution.status === 'error') {
-    return { kind: 'unreachable', failure: null, message: execution.message };
+    return { kind: 'unreachable',
+      failure: projectTriageSourceReadFailureV1(execution, execution.code, execution.code), message: execution.authoredMessage ?? null };
   }
 
   const parsed = TriageListInstancesResultV1Schema.safeParse(execution.result);
@@ -385,7 +384,7 @@ export function readTriageSourceConfiguration(
     return { kind: 'outcomeUnknown', message: execution.message };
   }
   if (execution.status === 'error') {
-    return { kind: 'failed', message: execution.message, retryable: execution.retryable };
+    return { kind: 'failed', message: execution.message, retryable: execution.retryable, failure: projectTriageSourceReadFailureV1(execution, execution.code, execution.code) };
   }
 
   const parsed = TriageSourceAdministrationActionResultV1Schema.safeParse(execution.result);
@@ -402,10 +401,15 @@ export function readTriageSourceConfiguration(
       return { kind: 'restored', sourceInstanceId: result.sourceInstanceId };
     case 'removed':
       return { kind: 'removed', sourceInstanceId: result.sourceInstanceId };
-    case 'invalidCaller':
-      return { kind: 'sourceNotAdmitted' };
-    case 'currentnessConflict':
-      return { kind: 'raced' };
+    case 'invalidCaller': {
+      const failure: TriageSourceFailureV1 = result.failure ?? { class: 'permission', code: 'invalidCaller' };
+      return { kind: 'sourceNotAdmitted', failure: projectTriageSourceReadFailureV1(execution, 'invalidCaller', 'invalidCaller', {
+        ...failure,
+        ...(result.admission === undefined ? {} : {
+          detail: [failure.detail, JSON.stringify(result.admission)].filter(value => value !== undefined).join('\n'),
+        }),
+      }) };
+    }
     case 'conflict':
       return { kind: 'conflict' };
     case 'atMaximum':
@@ -420,7 +424,7 @@ export function readTriageSourceConfiguration(
 /**
  * Advance what this page knows about a row from the arm the target returned.
  *
- * Only a success arm moves it. A `conflict`, a race, an unreadable result or a
+ * Only a success arm moves it. A `conflict`, an unreadable result or a
  * transport failure leaves the previous knowledge exactly as it was: none of
  * them tells us whether a row exists, and inventing an answer is what would put
  * a Remove control on a row the target never created.
@@ -520,17 +524,8 @@ function describeTriageSourceConfiguration(
       };
     case 'sourceNotAdmitted':
       return {
-        text: text(
-          'plugins.triage.sourceSettings.configuration.sourceNotAdmitted',
-          `${sourceDisplayName} is no longer an admitted ${PRODUCT_NAME} source on this account.`,
-          { source: sourceDisplayName, product: PRODUCT_NAME },
-        ),
+        text: outcome.failure?.detail ?? text('plugins.triage.sourceSettings.configuration.refused', 'The source change was refused. Open Details for the reason.'),
         tone: 'danger',
-      };
-    case 'raced':
-      return {
-        text: text('plugins.triage.sourceSettings.configuration.raced', 'Something changed while this was saving. Try again.'),
-        tone: 'warning',
       };
     case 'unreadable':
       return {
@@ -686,6 +681,7 @@ function projectTriageSourceSettingsRow(input: Readonly<{
   const standing = describeLifecycle(lifecycle, subject.presence, input.sourceDisplayName, input.text);
   const draft = subject.draft ?? null;
   return {
+    failure: input.outcome && 'failure' in input.outcome ? input.outcome.failure ?? null : null,
     key: subject.key,
     title: subject.label,
     status: settled?.text ?? standing?.text ?? null,
@@ -883,12 +879,6 @@ export function describeTriageSourceConfiguredRead(
         ),
         tone: 'danger',
       };
-    case 'raced':
-      return {
-        title: text('plugins.triage.sourceSettings.configuredRead.raced.title', 'This page read while something was changing'),
-        description: text('plugins.triage.sourceSettings.configuredRead.raced.description', 'Refresh to see what is configured now.'),
-        tone: 'warning',
-      };
   }
 }
 
@@ -904,19 +894,10 @@ export function describeTriageSourceConfiguredRead(
  * one of the two wrong sentences on both, so they stay two tables that say the
  * same six things differently.
  *
- * Keyed by the closed class rather than switched on, so a seventh class cannot
- * compile without a sentence and a key.
+ * The pure protocol presenter now owns those same English sentences, also used
+ * by source Action outcomes without a client translator. This page retains its
+ * class-keyed catalog keys below and imports the canonical fallback copy.
  */
-const TRIAGE_SOURCE_FAILURE_COPY_V1: Readonly<
-  Record<TriageSourceFailureV1['class'], string>
-> = Object.freeze({
-  authentication: 'The connected account is no longer authorized. Reconnect it in Connected Accounts.',
-  permission: 'The connected account cannot see this scope. Grant it access at the provider.',
-  rateLimit: 'The provider is rate limiting this account. Try again shortly.',
-  transient: 'The provider could not be reached. Try again.',
-  unsupportedContract: 'The provider returned something this version cannot read.',
-  unknown: 'The provider could not be read.',
-});
 
 /**
  * The catalog key for each sentence above.
@@ -957,9 +938,12 @@ const ENGLISH_TEXT: PluginTranslate = (_key, fallback = '') => fallback;
  * and nothing failed when they did.
  */
 export function describeTriageSourceFailure(
-  failure: TriageSourceFailureV1,
+  failure: TriageSourceFailureV1 | null,
   text: PluginTranslate = ENGLISH_TEXT,
 ): string {
+  if (failure === null || failure.code === 'target_unavailable') {
+    return text('plugins.triage.sourceSettings.unreachable.noMachine', 'No machine answered this read.');
+  }
   const sentence = text(
     TRIAGE_SOURCE_FAILURE_TRANSLATION_KEYS_V1[failure.class],
     TRIAGE_SOURCE_FAILURE_COPY_V1[failure.class],

@@ -1,4 +1,5 @@
 import type { SessionMetadata } from '@happier-dev/protocol';
+import { hasSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { resolveTimestampedFieldUpdate, type TimestampedFieldStaleBehavior } from '../policies/timestampedFieldUpdate.js';
 import type { SessionStateBinding, SessionStateFieldWriteValue, SessionStateStoredValue } from '../_types.js';
@@ -35,7 +36,9 @@ export const summaryTextBinding: SessionStateBinding<'display.title'> = {
     const structuredValue = typeof rawValue === 'object' && rawValue !== null && !Array.isArray(rawValue)
       ? rawValue as Extract<SessionStateFieldWriteValue<'display.title'>, object>
       : null;
-    if (structuredValue?.preserveExistingValue === true && current.value !== null) return metadata;
+    // Preserve explicit blank values and all usable titles, including legacy names.
+    if (structuredValue?.preserveExistingValue === true
+      && (current.value?.trim() === '' || hasSessionTitleInMetadata(metadata))) return metadata;
     const title = structuredValue ? structuredValue.title : rawValue;
     const candidate = {
       value: title,
@@ -54,12 +57,15 @@ export const summaryTextBinding: SessionStateBinding<'display.title'> = {
 
     if (!resolved.accepted) return metadata;
 
+    const summary = readSummary(metadata);
+    const { source: _previousSource, ...summaryFields } = summary ?? {};
     return {
       ...metadata,
       summary: {
-        ...(readSummary(metadata) ?? {}),
+        ...summaryFields,
         text: resolved.value,
         updatedAt: resolved.updatedAt,
+        ...(structuredValue?.source ? { source: structuredValue.source } : {}),
       },
     };
   },

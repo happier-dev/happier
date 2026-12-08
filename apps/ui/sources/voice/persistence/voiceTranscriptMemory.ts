@@ -27,26 +27,34 @@ async function openMemory(account: LazyActionAccountContext, lifetime: ServerAcc
     return { transport, snapshot, epoch };
 }
 
-async function withMemory<T>(lifetime: ServerAccountScopeLifetime, signal: AbortSignal | undefined,
-    operation: (account: LazyActionAccountContext) => Promise<T>): Promise<T> {
+async function withMemory<T>(
+    lifetime: ServerAccountScopeLifetime,
+    signal: AbortSignal | undefined,
+    operation: (account: LazyActionAccountContext) => Promise<T>,
+    borrowedAccount?: LazyActionAccountContext,
+): Promise<T> {
     signal?.throwIfAborted();
     if (!lifetime.isCurrent()) throw new Error('voice_agent_account_scope_retired');
-    const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal);
+    const account = borrowedAccount ?? await captureLazyActionAccountContext(lifetime.scope.serverId, signal);
     try {
         if (!lifetime.isCurrent() || account.accountId !== lifetime.scope.accountId
             || !areServerProfileIdentifiersEquivalent(account.serverId, lifetime.scope.serverId)) {
             throw new Error('voice_agent_account_scope_retired');
         }
         return await operation(account);
-    } finally { account.dispose(); }
+    } finally {
+        if (!borrowedAccount) account.dispose();
+    }
 }
 
 export async function readPersistentVoiceTranscriptEpoch(params: Readonly<{
-    accountLifetime?: ServerAccountScopeLifetime; signal?: AbortSignal;
+    accountLifetime?: ServerAccountScopeLifetime;
+    signal?: AbortSignal;
+    accountContext?: LazyActionAccountContext;
 }> = {}): Promise<number> {
     const lifetime = params.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('voice_agent_account_scope_unavailable');
-    return await withMemory(lifetime, params.signal, async account => (await openMemory(account, lifetime)).epoch);
+    return await withMemory(lifetime, params.signal, async account => (await openMemory(account, lifetime)).epoch, params.accountContext);
 }
 
 export async function advancePersistentVoiceTranscriptEpoch(lifetime: ServerAccountScopeLifetime): Promise<number> {

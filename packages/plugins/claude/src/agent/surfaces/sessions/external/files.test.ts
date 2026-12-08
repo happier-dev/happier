@@ -4,14 +4,26 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const fsMockState = vi.hoisted((): { reversedDirectory: string | null } => ({
-    reversedDirectory: null,
+const fsMockState = vi.hoisted(() => ({
+    reversedDirectory: null as string | null,
+    filesInFlight: 0,
+    peakFilesInFlight: 0,
 }));
 
 vi.mock('node:fs/promises', async () => {
     const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     return {
         ...actualFs,
+        lstat: async (...args: Parameters<typeof actualFs.lstat>) => {
+            if (!String(args[0]).endsWith('.jsonl')) return actualFs.lstat(...args);
+            fsMockState.filesInFlight += 1;
+            fsMockState.peakFilesInFlight = Math.max(fsMockState.peakFilesInFlight, fsMockState.filesInFlight);
+            try {
+                return await actualFs.lstat(...args);
+            } finally {
+                fsMockState.filesInFlight -= 1;
+            }
+        },
         // This fixture reverses one directory-boundary result to prove that the
         // resolver owns tie-breaking instead of inheriting filesystem enumeration.
         readdir: async (
@@ -38,9 +50,28 @@ const roots: string[] = [];
 describe('Claude JSONL session file resolution', () => {
     afterEach(async () => {
         fsMockState.reversedDirectory = null;
+        fsMockState.peakFilesInFlight = 0;
         await Promise.all(roots.splice(0).map(async (root) => {
             await rm(root, { recursive: true, force: true });
         }));
+    });
+
+    it('overlaps file metadata reads while keeping the recent page in activity order', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-recent-wave-'));
+        roots.push(configDir);
+        const projectDir = join(configDir, 'projects', 'project');
+        await mkdir(projectDir, { recursive: true });
+        for (let index = 0; index < 12; index += 1) {
+            const path = join(projectDir, `session-${index}.jsonl`);
+            await writeFile(path, '{}\n');
+            const timestamp = new Date(1000 * (index + 1));
+            await utimes(path, timestamp, timestamp);
+        }
+        const page = await pageClaudeJsonlSessionFiles({
+            source: { kind: 'claudeConfig', configDir }, env: {}, limit: 3, order: 'recent',
+        });
+        expect(page.entries.map(entry => entry.remoteSessionId)).toEqual(['session-11', 'session-10', 'session-9']);
+        expect(fsMockState.peakFilesInFlight).toBeGreaterThan(1);
     });
 
     it('uses the indexed private-candidate tie-break for equal-mtime unqualified duplicates', async () => {

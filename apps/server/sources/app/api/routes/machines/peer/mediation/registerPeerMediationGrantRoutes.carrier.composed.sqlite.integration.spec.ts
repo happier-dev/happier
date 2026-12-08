@@ -5,11 +5,13 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
+import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
 import { registerPeerMediationGrantRoutes } from './registerPeerMediationGrantRoutes';
@@ -33,11 +35,50 @@ describe('Home route issuance consumed by the production workspace carrier', () 
     }, 180_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
-    it.each(['file_transfer', 'workspace_sync'] as const)('uses the default Home signer for %s and preserves a route refusal before native dial', async flow => {
+    it('keeps Workspace Sync seed grants bound to the receiver proof and the writer endpoint', async () => {
+        const identities = await Promise.all(['a', 'b'].map(async digit => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const endpointId = digit.repeat(64);
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, active: true, installationId: randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: 'seed-carrier', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/carrier', happyHomeDir: '/home/carrier/.happier' }),
+                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId, directAddresses: ['127.0.0.1:7777'] } },
+            } });
+            return { machineId: machine.id, installationId: machine.installationId!, custodianAccountId: account.id, endpointId };
+        }));
+        const [writer, physicalTarget] = [identities[0]!, identities[1]!];
+        const carrierPublicKey = Buffer.alloc(32, 3).toString('base64url');
+        const sourceMachineAdmission = { ...writer, actorAccountId: writer.custodianAccountId,
+            encryptionMode: 'plain' as const, role: 'manage' as const };
+        const admitted = { writer: sourceMachineAdmission, physicalTarget, sourceMachineAdmission, carrierPublicKey };
+        const carrier = await mintWorkspaceSyncSeedCarrier(admitted);
+        if (!carrier) throw new Error('Expected the admitted Workspace Sync seed to receive a carrier');
+        expect(carrier.endpoint).toEqual({ endpointId: writer.endpointId, directAddresses: ['127.0.0.1:7777'] });
+        expect(carrier.grant.payload).toMatchObject({ accountId: writer.custodianAccountId,
+            ephemeralPublicKeyBase64Url: carrierPublicKey, routeKind: 'iroh_peer', flowKind: 'bounded_transfer',
+            scope: { kind: 'bounded_transfer', mode: 'carrier' },
+            iroh: { operationKind: 'finite_transfer',
+                initiator: { kind: 'machine', machineId: physicalTarget.machineId, endpointId: physicalTarget.endpointId },
+                target: { machineId: writer.machineId, endpointId: writer.endpointId } } });
+        expect(carrier.grant.payload.exp).toBe(carrier.grant.payload.iat + DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier);
+        await expect(mintWorkspaceSyncSeedCarrier({ ...admitted, physicalTarget: { ...physicalTarget, installationId: randomUUID() } }))
+            .resolves.toBeUndefined();
+    });
+
+    it.each([
+        { flow: 'file_transfer', sharedTarget: false },
+        { flow: 'file_transfer', sharedTarget: true },
+        { flow: 'workspace_sync', sharedTarget: false },
+        { flow: 'workspace_sync', sharedTarget: true },
+    ] as const)('uses the default Home signer for $flow (shared target: $sharedTarget) and preserves a route refusal before native dial', async ({ flow, sharedTarget }) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const targetCustodian = sharedTarget ? await db.account.create({ data: { encryptionMode: 'plain' } }) : account;
         const endpoints = ['a'.repeat(64), 'b'.repeat(64)];
-        const machines = await Promise.all(endpoints.map(endpointId => db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, active: true, installationId: randomUUID(),
+        const machines = await Promise.all(endpoints.map((endpointId, index) => db.machine.create({ data: {
+            id: randomUUID(), accountId: index === 1 ? targetCustodian.id : account.id, active: true, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({ host: 'carrier', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/carrier', happyHomeDir: '/home/carrier/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -47,6 +88,9 @@ describe('Home route issuance consumed by the production workspace carrier', () 
         } })));
         const source = machines[0]!;
         const target = machines[1]!;
+        if (sharedTarget) await db.machineGrant.create({ data: { principalKind: 'account',
+            machineId: target.id, accountId: account.id, accessLevel: 'admin', createdByAccountId: targetCustodian.id,
+        } });
         const home = Fastify().withTypeProvider<ZodTypeProvider>();
         home.setValidatorCompiler(validatorCompiler);
         home.setSerializerCompiler(serializerCompiler);
@@ -87,16 +131,29 @@ describe('Home route issuance consumed by the production workspace carrier', () 
             const api = await ApiClient.create({ token, encryption: null });
             const roots = resolveServerFeaturesForGating(harness.envBase).capabilities.machines.peerMediation.grantSigningKeys;
             expect(roots).toHaveLength(1);
+            const mintedRequests: unknown[] = [];
             const open = createWorkspaceMachineCarrierTunnelOpen({ accountId: account.id, localMachineId: source.id,
                 runtime, resolveTrustRoots: () => roots,
                 readTargetMachine: async (machineId, signal) => api.getMachine(machineId, signal ? { signal } : undefined),
-                mintGrant: async (request, signal) => api.mintPeerMediationRouteGrant(request, signal ? { signal } : undefined),
+                mintGrant: async (request, signal) => {
+                    mintedRequests.push(request);
+                    return api.mintPeerMediationRouteGrant(request, signal ? { signal } : undefined);
+                },
             });
             const operationId = randomUUID();
             const openRequestedTunnel = () => flow === 'file_transfer'
                 ? open({ flow, sourceMachineId: source.id, targetMachineId: target.id })
                 : open({ flow, operationId, sourceMachineId: source.id, targetMachineId: target.id });
             await runWithServerHttpBaseUrl(origin, async () => {
+                if (flow === 'file_transfer' && sharedTarget) {
+                    // A Sync destination currently requests its source seed with this generic carrier.
+                    // An admitted share does not authorize this route to the transfer listener.
+                    await expect(openRequestedTunnel()).rejects.toMatchObject({
+                        code: 'peer_unavailable', reasonCode: 'route_unavailable',
+                    });
+                    expect(nativeDials).toBe(0);
+                    return;
+                }
                 const tunnel = await openRequestedTunnel().catch((error: unknown) => {
                     // A failed HTTP fixture must not print its generated bearer.
                     if (axios.isAxiosError(error)) throw new Error(`Composed grant request failed with HTTP ${error.response?.status ?? 'transport'}`);
@@ -105,6 +162,16 @@ describe('Home route issuance consumed by the production workspace carrier', () 
                 expect(tunnel).toMatchObject({ localPort: 48123, observedPath: 'direct' });
                 await tunnel.close();
                 expect(nativeDials).toBe(1);
+                if (sharedTarget) {
+                    // Transport-only issuance still needs the requester's current
+                    // Machine admission; a withdrawn share mints nothing.
+                    await db.machineGrant.deleteMany({ where: { principalKind: 'account', machineId: target.id, accountId: account.id } });
+                    await expect(api.mintPeerMediationRouteGrant(mintedRequests.at(-1))).rejects.toMatchObject({
+                        code: 'peer_unavailable', reasonCode: expect.any(String) });
+                    await db.machineGrant.create({ data: { principalKind: 'account',
+                        machineId: target.id, accountId: account.id, accessLevel: 'admin', createdByAccountId: targetCustodian.id,
+                    } });
+                }
 
                 await db.machine.update({ where: { id: source.id }, data: { operationProtocolCapabilities: {} } });
                 await expect(openRequestedTunnel()).rejects.toMatchObject({ code: 'peer_unavailable',
@@ -115,6 +182,9 @@ describe('Home route issuance consumed by the production workspace carrier', () 
                 } } });
                 await expect(openRequestedTunnel()).rejects.toMatchObject({ code: 'peer_unavailable',
                     reasonCode: 'machine_iroh_endpoint_mismatch' });
+                await db.machine.update({ where: { id: source.id }, data: { revokedAt: new Date() } });
+                await expect(openRequestedTunnel()).rejects.toMatchObject({ code: 'peer_unavailable',
+                    reasonCode: 'machine_unavailable' });
                 expect(nativeDials).toBe(1);
             });
         } finally {

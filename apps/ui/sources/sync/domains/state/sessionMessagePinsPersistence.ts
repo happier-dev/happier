@@ -120,15 +120,29 @@ export function subscribeSessionMessagePinsChanges(listener: SessionMessagePinsC
     };
 }
 
+const persistedPinsCacheByKey = new Map<string, Readonly<{ raw: string; sessions: PersistedSessionMessagePinsBySessionId }>>();
+const EMPTY_PERSISTED_PINS: PersistedSessionMessagePinsBySessionId = Object.freeze({});
+
 export function loadPersistedSessionMessagePins(
     scope?: ServerAccountScope | null,
 ): PersistedSessionMessagePinsBySessionId {
-    const raw = getPersistenceStorage().getString(sessionMessagePinsStorageKey(scope));
-    if (!raw) return {};
+    const key = sessionMessagePinsStorageKey(scope);
+    const raw = getPersistenceStorage().getString(key);
+    if (!raw) {
+        persistedPinsCacheByKey.delete(key);
+        return EMPTY_PERSISTED_PINS;
+    }
+    const cached = persistedPinsCacheByKey.get(key);
+    if (cached && cached.raw === raw) {
+        return cached.sessions;
+    }
     try {
-        return readPayload(JSON.parse(raw));
+        const sessions = readPayload(JSON.parse(raw));
+        persistedPinsCacheByKey.set(key, { raw, sessions });
+        return sessions;
     } catch {
-        return {};
+        persistedPinsCacheByKey.delete(key);
+        return EMPTY_PERSISTED_PINS;
     }
 }
 

@@ -1,7 +1,11 @@
+import { useBrowserRecentTargets } from '@/sync/domains/state/browserRecentsUiState';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import type {
-    BrowserPlatformV1,
+    BrowserPlatformV1} from '@happier-dev/protocol/browser/view/v1';
+import type {
     BrowserViewTargetV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/target/v1';
 import * as React from 'react';
 import { Platform } from 'react-native';
 
@@ -16,15 +20,15 @@ import {
     useLocalServiceLauncherStateController,
     type LocalServiceLauncherSnapshotClient,
     type LocalServiceLauncherState,
+    type LocalServiceLaunchTarget,
 } from '@/sync/domains/local/services/launch';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
-import { useLocalServicePreviewState, type UseLocalServicePreviewStateInput } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
-import { invalidateLocalServicePreviewStore } from '@/sync/domains/local/services/preview/sharedStore';
+import { useLocalServicePreviewStateController, type UseLocalServicePreviewStateInput } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
 import type { LocalServicePreviewSnapshotClient } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
 import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/url';
 import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browser/targets';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
-import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import {
     createPluginUiPolicyEvaluationContext,
     type PluginUiPolicyEvaluationContext,
@@ -58,14 +62,17 @@ export type BrowserSurfaceScope =
 
 export type BrowserSurfaceHostFeedAssembly = Readonly<{
     rows: readonly BrowserLaunchpadRow[];
+    localServiceTargets?: readonly LocalServiceLaunchTarget[];
     refreshStatus: 'idle' | 'refreshing' | 'error';
     refreshError: string | null;
 }>;
 
 export type BrowserSurfaceHostPropsInput = Readonly<{
     scope: BrowserSurfaceScope;
+    accountLifetime?: ServerAccountScopeLifetime | null;
     sessionId?: string | null;
     workspaceRefId?: string | null;
+    workspaceRoot?: string | null;
     machineId?: string | null;
     serverId?: string | null;
     platform?: BrowserPlatformV1 | LocalServicePreviewPlatform | null;
@@ -92,6 +99,7 @@ export type BrowserSurfaceHostPropsBundle = Readonly<{
     surfaceKey: string;
     presentationSlotId: string;
     launchpadRows: readonly BrowserLaunchpadRow[];
+    localServiceTargets?: readonly LocalServiceLaunchTarget[];
     launchpadRefreshStatus: 'idle' | 'refreshing' | 'error';
     launchpadRefreshError: string | null;
     onRefreshLaunchpad: (() => void) | undefined;
@@ -195,6 +203,9 @@ export type BrowserSurfaceHostFeedInput = Omit<BrowserSurfaceHostPropsInput, 'sc
 export function useBrowserSurfaceHostFeed(
     input: BrowserSurfaceHostFeedInput,
 ): Pick<BrowserSurfaceHostPropsBundle, 'feed' | 'onRefreshLaunchpad' | 'localServicePreviewState' | 'localServicePreviewServerId'> {
+    const viewerLifetime = useSessionViewerSourceAccountLifetime();
+    const accountLifetime = input.accountLifetime === undefined ? viewerLifetime : input.accountLifetime;
+    const recents = useBrowserRecentTargets(input.enabled !== false ? accountLifetime?.scope ?? null : null);
     const platform = resolveBrowserSurfacePlatform(input.platform);
     const machineId = normalizeId(input.machineId);
     const serverId = normalizeId(input.serverId);
@@ -203,6 +214,8 @@ export function useBrowserSurfaceHostFeed(
         machineId,
         serverId,
         sessionId: input.sessionId,
+        scope: 'workspace',
+        workspaceRoot: input.workspaceRoot,
         enabled: input.enabled !== false && input.launcherEnabled !== false && input.launcherState === undefined,
         snapshotClient: input.launcherSnapshotClient,
         nowMs: input.nowMs,
@@ -210,8 +223,14 @@ export function useBrowserSurfaceHostFeed(
     const launcherState = input.launcherState !== undefined
         ? input.launcherState
         : liveLauncherState;
+    // A live read that has not answered yet is loading, even before its store has marked the request started.
+    const launcherReadPending = input.launcherState === undefined && Boolean(machineId)
+        && input.enabled !== false && input.launcherEnabled !== false
+        && launcherState?.updatedAt === null && launcherState.refreshStatus === 'idle';
+    const launcherRefreshStatus = launcherReadPending ? 'refreshing' : launcherState?.refreshStatus ?? 'idle';
+    const launcherRefreshError = launcherState?.refreshError ?? null;
 
-    const liveLocalServicePreviewState = useLocalServicePreviewState({
+    const previewController = useLocalServicePreviewStateController({
         machineId,
         serverId,
         enabled: input.enabled !== false && input.localServicePreviewState === undefined,
@@ -221,24 +240,18 @@ export function useBrowserSurfaceHostFeed(
     });
     const localServicePreviewState = input.localServicePreviewState !== undefined
         ? input.localServicePreviewState
-            : liveLocalServicePreviewState;
-    const onRefreshLaunchpad = React.useMemo(() => (
-        // Refresh the canonical preview key without starting another controller or reloading.
-        machineId
-            ? () => invalidateLocalServicePreviewStore({ machineId, serverId })
-            : undefined
-    ), [machineId, serverId]);
+            : previewController.state;
+    const onRefreshLaunchpad = previewController.refresh;
     const pluginLocale = getPreferredLanguage();
-    const localizePluginText = React.useMemo(
-        () => createPluginLocalizedTextResolver({
+    const localizePluginText = usePluginLocalizedTextResolver({
             projection: input.pluginUiProjection,
             locale: pluginLocale,
-        }),
-        [input.pluginUiProjection, pluginLocale],
-    );
+    });
 
     const feed = React.useMemo<BrowserSurfaceHostFeedAssembly>(() => buildBrowserLaunchpadModel({
+        recents,
         launcherSnapshot: snapshotFromLocalServiceLauncherState(launcherState),
+        launcherRefresh: { status: launcherRefreshStatus, error: launcherRefreshError },
         localServicePreviewState,
         pluginBrowserProjection: input.pluginBrowserProjection,
         localizePluginText,
@@ -248,11 +261,14 @@ export function useBrowserSurfaceHostFeed(
         ),
         nowMs: input.nowMs?.(),
     }), [
+        recents,
         input.nowMs,
         input.pluginBrowserProjection,
         input.pluginBrowserPolicyContext,
         localizePluginText,
         launcherState,
+        launcherRefreshStatus,
+        launcherRefreshError,
         localServicePreviewState,
         platform,
     ]);
@@ -333,6 +349,7 @@ export function useBrowserSurfaceHostProps(
         surfaceKey,
         presentationSlotId,
         launchpadRows: feed.rows,
+        localServiceTargets: feed.localServiceTargets,
         launchpadRefreshStatus: feed.refreshStatus,
         launchpadRefreshError: feed.refreshError,
         onRefreshLaunchpad,

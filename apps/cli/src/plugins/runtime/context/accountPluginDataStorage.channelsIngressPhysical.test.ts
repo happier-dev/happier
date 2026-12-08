@@ -1,26 +1,20 @@
+import { readIndexedBundledDeclarationManifest } from '../../projection/registry/builtIn/declarationAssetFormat.mjs';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
     convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
     createAccountScopedCryptoMaterialSnapshotV1,
-    PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
-    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
-    PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_LIMITS_V1,
     PluginAccountCollectionContributionV1Schema,
-    PluginCollectionGetRequestV1Schema,
     PluginCollectionMutationRequestV1Schema,
-    PluginCollectionQueryRequestV1Schema,
     measurePluginCollectionMutationRequestEncodedBytesV1,
     normalizePluginAccountCollectionContractV1,
-    type PluginCollectionMutationRequestV1,
-    type PluginCollectionRowV1,
 } from '@happier-dev/protocol';
 import {
     type JsonValue,
     type PluginInvocationContext,
     type PluginServices,
 } from '@happier-dev/plugin-sdk';
-import { normalizePluginAccountCollectionMigrationRuntimeProjection } from '@happier-dev/plugin-sdk/host/registration';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { ConversationProviderObservationIngestInputV1 } from '@happier-dev/channels-protocol/v1';
@@ -28,9 +22,11 @@ import type { ConversationProviderObservationIngestInputV1 } from '@happier-dev/
 import type { StoredCredentials } from '@/persistence';
 
 import { createAccountPluginDataStorageHost } from './accountPluginDataStorage';
+import { createHttpCollectionBoundary } from './accountPluginDataStorage.testkit';
 
 const CHANNELS_PLUGIN_ID = 'happier.channels';
 const CHANNEL_STATE_COLLECTION_ID = 'channel-state';
+const CONNECTION_AUTHORITY_EPOCH = 4;
 /** The shipped deployment policy every unpublished-capability client assumes. */
 const INGRESS_PREPARATION_BATCH_LIMIT_BYTES = 16 * 1024 * 1024;
 const INGRESS_PREPARATION_OPERATION_LIMIT = 100;
@@ -80,11 +76,8 @@ type CurrentChannelsSources = Readonly<{
         input: ConversationProviderObservationIngestInputV1,
         context: PluginInvocationContext,
     ) => Promise<void>;
-    retain: (
-        input: Readonly<{ now: number; limit: number }>,
-        context: PluginInvocationContext,
-    ) => Promise<Readonly<{ compactedCensuses: number; deletedCensuses: number }>>;
     poll: (input: Readonly<{ connectionId: string; waitMs: number }>, context: PluginInvocationContext) => Promise<unknown>;
+    nextDue: (context: PluginInvocationContext) => Promise<number | undefined>;
 }>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -98,13 +91,13 @@ function jsonRecord(value: unknown): Readonly<Record<string, JsonValue>> {
 
 async function loadCurrentChannelsSources(): Promise<CurrentChannelsSources> {
     const sourceRoot = '../../../../../../packages/plugins/channels/src/';
-    const [manifestNamespace, ingressNamespace, fixtureNamespace] = await Promise.all([
-        import(/* @vite-ignore */ new URL(`${sourceRoot}manifest.ts`, import.meta.url).href),
+    const [collectionNamespace, ingressNamespace, fixtureNamespace] = await Promise.all([
+        import(/* @vite-ignore */ new URL(`${sourceRoot}collections.ts`, import.meta.url).href),
         import(/* @vite-ignore */ new URL(`${sourceRoot}ingress.ts`, import.meta.url).href),
         import(/* @vite-ignore */ new URL(`${sourceRoot}testkit/currentConnectionFixture.ts`, import.meta.url).href),
     ]);
     if (
-        !isRecord(manifestNamespace)
+        !isRecord(collectionNamespace)
         || !isRecord(ingressNamespace)
         || !isRecord(fixtureNamespace)
     ) {
@@ -112,13 +105,18 @@ async function loadCurrentChannelsSources(): Promise<CurrentChannelsSources> {
     }
     const createCurrentConnectionFixture = fixtureNamespace.createCurrentConversationConnectionFixture;
     const ingest = ingressNamespace.ingestConversationProviderObservationForInvocation;
-    const retain = ingressNamespace.runConversationIngressRetentionForInvocation;
     const poll = ingressNamespace.runConversationCheckpointedPollForInvocation;
+    const nextDue = ingressNamespace.readNextConversationIngressDueAtForInvocation;
     if (typeof createCurrentConnectionFixture !== 'function' || typeof ingest !== 'function'
-        || typeof retain !== 'function' || typeof poll !== 'function') {
+        || typeof poll !== 'function' || typeof nextDue !== 'function') {
         throw new Error('Expected the current Channels ingress fixtures and handler.');
     }
-    const parsedManifest = parsePluginManifest(manifestNamespace.PLUGIN_MANIFEST);
+    // Source daemon admission reads the published catalog declaration, while
+    // the plugin binds its executable definition. Reconstructing both from one
+    // source manifest hides declaration drift and plugin_collection_undeclared.
+    const parsedManifest = parsePluginManifest(readIndexedBundledDeclarationManifest(new URL(
+        '../../../../assets/bundled-plugin-manifests/channels.json', import.meta.url,
+    )));
     if (!parsedManifest.ok) throw new Error('Expected the current Channels manifest to parse.');
     const rawChannelStateCollectionDeclaration = parsedManifest.manifest.contributes.accountCollections.find(
         (collection) => collection.id === CHANNEL_STATE_COLLECTION_ID,
@@ -129,20 +127,11 @@ async function loadCurrentChannelsSources(): Promise<CurrentChannelsSources> {
     const channelStateCollectionDeclaration = PluginAccountCollectionContributionV1Schema.parse(
         rawChannelStateCollectionDeclaration,
     );
-    // The executable migration half now comes from the same `definePlugin`
-    // owner as the declaration above, not from a second map beside the
-    // Collection definitions.
-    const channelStateMigrations = normalizePluginAccountCollectionMigrationRuntimeProjection(
-        manifestNamespace.collectionMigrations,
-        parsedManifest.manifest.contributes.accountCollections,
-    )[channelStateCollectionDeclaration.id];
-    if (!channelStateMigrations) {
-        throw new Error('Expected the current Channels Collection migration callbacks.');
+    const definition = collectionNamespace.CHANNEL_STATE_COLLECTION;
+    if (!isRecord(definition) || definition.id !== CHANNEL_STATE_COLLECTION_ID || !isRecord(definition.schema)) {
+        throw new Error('Expected the current executable Channels Collection definition.');
     }
-    const channelStateCollection = {
-        ...channelStateCollectionDeclaration,
-        migrations: channelStateMigrations,
-    } satisfies PluginAccountCollectionDefinition;
+    const channelStateCollection = definition as PluginAccountCollectionDefinition;
     return Object.freeze({
         channelStateCollectionDeclaration,
         channelStateCollection,
@@ -150,8 +139,8 @@ async function loadCurrentChannelsSources(): Promise<CurrentChannelsSources> {
         // their exported symbols before narrowing them to the exercised contract.
         createCurrentConnectionFixture: createCurrentConnectionFixture as (input: unknown) => unknown,
         ingest: ingest as CurrentChannelsSources['ingest'],
-        retain: retain as CurrentChannelsSources['retain'],
         poll: poll as CurrentChannelsSources['poll'],
+        nextDue: nextDue as CurrentChannelsSources['nextDue'],
     });
 }
 
@@ -175,7 +164,7 @@ function createCurrentConnection(
             providerConfig: { botUsername: 'happier_bot' },
             routingIdentityKey: 'r'.repeat(43),
             integrationPrincipal: { id: 'telegram:bot:12345', label: 'Happier' },
-            authorityEpoch: 4,
+            authorityEpoch: CONNECTION_AUTHORITY_EPOCH,
         },
         transport: { kind: 'socket' },
         overlapSafety: 'safe',
@@ -221,6 +210,7 @@ function createCurrentBinding(bindingId: string): Readonly<Record<string, JsonVa
 function createIngress(now: number): ConversationProviderObservationIngestInputV1 {
     return {
         connectionId: 'connection-1',
+        authorityEpoch: CONNECTION_AUTHORITY_EPOCH,
         entry: {
             observation: {
                 kind: 'fullText',
@@ -251,118 +241,6 @@ function createIngress(now: number): ConversationProviderObservationIngestInputV
     };
 }
 
-function currentRevision(row: PluginCollectionRowV1 | undefined): number | null {
-    return row?.revision ?? null;
-}
-
-function matchesExpectedRevision(
-    row: PluginCollectionRowV1 | undefined,
-    expectedRevision: number | 'absent',
-): boolean {
-    return expectedRevision === 'absent'
-        ? row === undefined
-        : row?.revision === expectedRevision;
-}
-
-function createHttpCollectionBoundary(indexes: CurrentChannelsSources['channelStateCollection']['indexes']) {
-    const rows = new Map<string, PluginCollectionRowV1>();
-    const capturedMutationRequests: PluginCollectionMutationRequestV1[] = [];
-    let changeCursor = 0;
-
-    return {
-        capturedMutationRequests,
-        http: {
-            async get(url: string) {
-                if (!url.endsWith('/v1/account/encryption')) {
-                    throw new Error(`Unexpected Account Data GET ${url}`);
-                }
-                return { status: 200, data: { mode: 'e2ee' as const, updatedAt: 1 } };
-            },
-            async post(url: string, body: string) {
-                if (url.endsWith(PLUGIN_COLLECTION_GET_HTTP_PATH_V1)) {
-                    const request = PluginCollectionGetRequestV1Schema.parse(JSON.parse(body));
-                    return { status: 200, data: { row: rows.get(request.rowId) ?? null, absenceEpoch: 0 } };
-                }
-                if (url.endsWith(PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1)) {
-                    const request = PluginCollectionQueryRequestV1Schema.parse(JSON.parse(body));
-                    const index = indexes.find(index => index.id === request.indexId);
-                    if (!index) {
-                        throw new Error(`Unexpected Channel Collection query index ${request.indexId}`);
-                    }
-                    const matched = [...rows.values()]
-                        .filter((row) => request.prefix.every((value, position) => {
-                            const field = index.fields[position];
-                            return field !== undefined && row.projection[field.field] === value;
-                        }))
-                        .sort((left, right) => left.rowId.localeCompare(right.rowId));
-                    const offset = request.cursor === undefined ? 0 : Number.parseInt(request.cursor, 10);
-                    if (!Number.isSafeInteger(offset) || offset < 0) {
-                        throw new Error('Invalid test Collection cursor.');
-                    }
-                    const page = matched.slice(offset, offset + request.limit);
-                    const nextOffset = offset + page.length;
-                    return {
-                        status: 200,
-                        data: {
-                            rows: page,
-                            ...(nextOffset < matched.length ? { nextCursor: String(nextOffset) } : {}),
-                            changeCursor,
-                        },
-                    };
-                }
-                if (!url.endsWith(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1)) {
-                    throw new Error(`Unexpected Account Data POST ${url}`);
-                }
-                const request = PluginCollectionMutationRequestV1Schema.parse(JSON.parse(body));
-                capturedMutationRequests.push(request);
-                const nextRows = new Map(rows);
-                const results: Array<Readonly<{ rowId: string; revision: number; deleted: boolean }>> = [];
-                for (const operation of request.operations) {
-                    const existing = nextRows.get(operation.rowId);
-                    if (!matchesExpectedRevision(existing, operation.expectedRevision)) {
-                        return {
-                            status: 200,
-                            data: {
-                                status: 'conflict' as const,
-                                conflicts: [{
-                                    rowId: operation.rowId,
-                                    revision: currentRevision(existing),
-                                    deleted: false,
-                                }],
-                            },
-                        };
-                    }
-                    if (operation.kind === 'assert') continue;
-                    if (operation.kind === 'delete') {
-                        nextRows.delete(operation.rowId);
-                        results.push({
-                            rowId: operation.rowId,
-                            revision: (existing?.revision ?? 0) + 1,
-                            deleted: true,
-                        });
-                        continue;
-                    }
-                    const row: PluginCollectionRowV1 = {
-                        rowId: operation.rowId,
-                        revision: (existing?.revision ?? 0) + 1,
-                        content: operation.content,
-                        projection: operation.projection,
-                    };
-                    nextRows.set(row.rowId, row);
-                    results.push({ rowId: row.rowId, revision: row.revision, deleted: false });
-                }
-                rows.clear();
-                for (const [rowId, row] of nextRows) rows.set(rowId, row);
-                changeCursor += 1;
-                return {
-                    status: 200,
-                    data: { status: 'updated' as const, results, changeCursor },
-                };
-            },
-        },
-    };
-}
-
 async function readEveryRowOfKind(input: Readonly<{
     collection: ReturnType<ReturnType<typeof createAccountPluginDataStorageHost>['bind']> extends infer TBound
         ? TBound extends { collection: (definition: infer TDefinition) => infer TCollection }
@@ -388,18 +266,21 @@ async function readEveryRowOfKind(input: Readonly<{
 }
 
 describe('Channels C3 physical E2EE ingress batches', () => {
-    it('settles unchanged empty polls through the real Collection reader and writer without assert-only requests', async () => {
+    it.each(['plain', 'e2ee'] as const)('stores checkpoints beyond 48 KiB through the %s Collection owner and preserves its actual size failure', async mode => {
         const channels = await loadCurrentChannelsSources();
-        const boundary = createHttpCollectionBoundary(channels.channelStateCollection.indexes);
+        const boundary = createHttpCollectionBoundary(channels.channelStateCollection.indexes, mode);
         const host = createAccountPluginDataStorageHost({
             contracts: [normalizePluginAccountCollectionContractV1({
                 pluginId: CHANNELS_PLUGIN_ID, contribution: channels.channelStateCollectionDeclaration,
             })],
-            readCredentials: async () => E2EE_CREDENTIALS,
+            readCredentials: async () => mode === 'plain' ? { token: 'channels-checkpoint-plain', encryption: null } : E2EE_CREDENTIALS,
             isCurrentAccount: () => true,
             resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
             resolveBaseUrl: () => 'https://channels-c3-physical.example.test',
-            resolveAccountEncryptionCurrentness: async () => e2eeCurrentness(),
+            resolveAccountEncryptionCurrentness: async () => mode === 'plain' ? {
+                mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+                recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const },
+            } : e2eeCurrentness(),
             http: boundary.http,
             randomBytes: length => new Uint8Array(length).fill(19),
         });
@@ -413,6 +294,7 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             transport: { kind: 'checkpointedPull' }, replayContinuity: 'checkpointed',
         } }, { expectedRevision: 'absent' });
         const operation = { identity: { role: 'observationsPoll' } };
+        let checkpointAfterBatch = { uidValidity: '12345', lastUid: 12, nativeRevisions: 'x'.repeat(48 * 1024) };
         // Only the host's admitted contribution and provider Action boundaries
         // are supplied here; ingress, schema admission, crypto and storage stay real.
         const services = {
@@ -421,7 +303,7 @@ describe('Channels C3 physical E2EE ingress batches', () => {
                 getCurrentExecutionRouting: async () => ({ serverIdentityId: 'srv_account_one',
                     machineId: 'machine-1', pluginId: CHANNELS_PLUGIN_ID }),
                 executeAdmittedTargetedOperationWithExecutionOrigin: async () => ({
-                    result: { kind: 'checkpointOnly', checkpointAfterBatch: { uidValidity: '12345', lastUid: 12 } },
+                    result: { kind: 'checkpointOnly', checkpointAfterBatch },
                     executionOrigin: TELEGRAM_EXECUTION_ORIGIN,
                 }),
             },
@@ -439,6 +321,7 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             .resolves.toMatchObject({ kind: 'committed' });
         const checkpoint = await readEveryRowOfKind({ collection, recordKind: 'checkpoint' });
         expect(checkpoint).toHaveLength(1);
+        expect(jsonRecord(jsonRecord(checkpoint[0]!.value).payload).opaqueToken).toEqual(checkpointAfterBatch);
         const writes = boundary.capturedMutationRequests.length;
         for (let index = 0; index < 3; index += 1) {
             await expect(channels.poll({ connectionId: 'connection-1', waitMs: 0 }, context))
@@ -446,9 +329,26 @@ describe('Channels C3 physical E2EE ingress batches', () => {
         }
         expect(boundary.capturedMutationRequests).toHaveLength(writes);
         expect(await readEveryRowOfKind({ collection, recordKind: 'checkpoint' })).toEqual(checkpoint);
+        // A token this large cannot fit inside the actual private envelope in
+        // either Account mode. The Collection codec owns framing and refusal.
+        checkpointAfterBatch = { ...checkpointAfterBatch,
+            nativeRevisions: 'x'.repeat(PLUGIN_COLLECTION_LIMITS_V1.maximumPrivateEnvelopeEncodedBytes) };
+        const overflowCheckpoint = { ...jsonRecord(checkpoint[0]!.value),
+            payload: { ...jsonRecord(jsonRecord(checkpoint[0]!.value).payload), opaqueToken: checkpointAfterBatch } };
+        await expect(collection.put(overflowCheckpoint, { expectedRevision: checkpoint[0]!.revision }))
+            .rejects.toMatchObject({ code: 'collection_quota_incompatible',
+                details: { dimension: 'maxRowEncodedBytes', effectiveMaximum: PLUGIN_COLLECTION_LIMITS_V1.maximumPrivateEnvelopeEncodedBytes } });
+        await expect(channels.poll({ connectionId: 'connection-1', waitMs: 0 }, context))
+            .resolves.toMatchObject({ kind: 'blocked' });
+        const failedConnection = await collection.get('connection-1');
+        expect(jsonRecord(failedConnection!.value).payload).toMatchObject({ pollFailure: {
+            phase: 'blocked', evidence: { kind: 'action', code: 'collection_quota_incompatible' },
+        } });
+        expect(boundary.capturedMutationRequests).toHaveLength(writes + 1);
+        expect(await readEveryRowOfKind({ collection, recordKind: 'checkpoint' })).toEqual(checkpoint);
     });
 
-    it('fills sealed ingress batches and compacts terminal attention through the strict E2EE Collection host', async () => {
+    it.each(['fullText', 'routableNonAdmission'] as const)('retains %s ingress through the strict E2EE Collection host without unnecessary reads', async (kind) => {
         const channels = await loadCurrentChannelsSources();
         const boundary = createHttpCollectionBoundary(channels.channelStateCollection.indexes);
         const admittedContract = normalizePluginAccountCollectionContractV1({
@@ -518,26 +418,35 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             },
             invokedAtMs: 1,
             signal: new AbortController().signal,
-            services: { storage: { account } } as PluginServices,
+            services: {
+                storage: { account },
+                // Notification delivery is a separate host boundary from Data custody.
+                notifications: { send: async () => ({ deliveries: [], replayed: false }) },
+            } as PluginServices,
         } satisfies PluginInvocationContext;
-        await channels.ingest(createIngress(Date.now()), context);
+        const now = Date.now();
+        const ingress = createIngress(now);
+        if (ingress.entry.observation.kind !== 'fullText') throw new Error('Expected the full-text ingress fixture.');
+        const { text: _text, ...message } = ingress.entry.observation.observation.message;
+        await channels.ingest(kind === 'fullText' ? ingress : {
+            ...ingress,
+            entry: { ...ingress.entry, observation: { kind: 'routableNonAdmission', reason: 'messageTooLarge',
+                shell: { ...ingress.entry.observation.observation, message } } },
+        }, context);
 
         const allRequests = boundary.capturedMutationRequests.map((request) => (
             PluginCollectionMutationRequestV1Schema.parse(request)
         ));
         const ingressRequests = allRequests.slice(ingressMutationStart);
         expect(ingressRequests.length).toBeGreaterThan(0);
-        // Preparation batches carry one census fence plus as many obligation
-        // puts as the deployment admits. Sizing them from the Account Data
-        // owner's own measurement, instead of a private worst-case reservation,
-        // is what turns eighteen preparation round trips into three.
+        // The Account Data owner measures self-contained obligation writes.
+        // Fanout fills each deployment-sized batch without a census fence.
         const preparationRequests = ingressRequests.filter((request) => (
             request.operations.length > 2
-            && request.operations[0]?.kind === 'assert'
-            && request.operations.slice(1).every((operation) => operation.kind === 'put')
+            && request.operations.every((operation) => operation.kind === 'put' && jsonRecord(operation.projection)['record-kind'] === 'ingress-obligation')
         ));
         expect(preparationRequests.map((request) => request.operations.length))
-            .toEqual([100, 100, 59]);
+            .toEqual([100, 100, 56]);
         const obligations = await readEveryRowOfKind({
             collection,
             recordKind: 'ingress-obligation',
@@ -548,7 +457,6 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             const value = jsonRecord(row.value);
             const bindingId = value['binding-id'];
             if (typeof bindingId !== 'string') throw new Error('Expected a persisted ingress binding identity.');
-            expect(row.revision).toBe(1);
             expect(value.v).toBe(1);
             expect(value['record-kind']).toBe('ingress-obligation');
             expect(value['connection-id']).toBe('connection-1');
@@ -556,10 +464,13 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             const payload = jsonRecord(value.payload);
             expect(jsonRecord(payload.sourceAuthority)).toMatchObject({
                 connectionAuthorityEpoch: 4,
-                bindingRevision: 1,
-                bindingAuthorityEpoch: 7,
+                ...(kind === 'fullText' ? { bindingAuthorityEpoch: 7 } : {}),
             });
             expect(jsonRecord(payload.lifecycle)).toMatchObject({ phase: 'terminal', dueAt: null });
+            expect(payload.normalizedIngress).toBeNull();
+            expect(payload.eventCandidate ?? null).toBeNull();
+            expect(payload).not.toHaveProperty('censusId');
+            expect(jsonRecord(payload.observationShell)).toMatchObject({ occurrenceId: ingress.entry.observation.kind === 'fullText' ? ingress.entry.observation.observation.occurrenceId : '' });
             return bindingId;
         }).sort();
         expect(persistedBindingIds).toEqual(bindingIds);
@@ -568,16 +479,10 @@ describe('Channels C3 physical E2EE ingress batches', () => {
             collection,
             recordKind: 'ingress-census',
         });
-        expect(censuses).toHaveLength(1);
-        const census = jsonRecord(censuses[0]!.value);
-        expect(censuses[0]!.revision).toBe(2);
-        expect(census.v).toBe(1);
-        expect(census['record-kind']).toBe('ingress-census');
-        expect(typeof census['created-at']).toBe('number');
-        expect(jsonRecord(census.payload).phase).toBe('prepared');
+        expect(censuses).toEqual([]);
 
-        // A permissive collection replacement would accept the reader's null
-        // projection sentinel and conceal the exact live retention regression.
+        // The real host schema rejects a query projection's null due-at sentinel
+        // before it reaches the HTTP mutation boundary.
         const member = obligations[0]!;
         const beforeInvalidWrite = boundary.capturedMutationRequests.length;
         await expect(collection.batch([{
@@ -587,24 +492,47 @@ describe('Channels C3 physical E2EE ingress batches', () => {
         }])).rejects.toMatchObject({ code: 'plugin_collection_invalid_value' });
         expect(boundary.capturedMutationRequests).toHaveLength(beforeInvalidWrite);
 
-        await expect(channels.retain({ now: Date.now(), limit: 1 }, context))
-            .resolves.toMatchObject({ compactedCensuses: 1, deletedCensuses: 0 });
-        const retainedMembers = await readEveryRowOfKind({ collection, recordKind: 'ingress-obligation' });
-        expect(retainedMembers).toHaveLength(bindingIds.length);
-        for (const row of retainedMembers) {
-            const value = jsonRecord(row.value);
-            expect(value).not.toHaveProperty('due-at');
-            expect(value).toMatchObject({ terminal: true, attention: true,
-                payload: { target: null, disposition: 'rejected', lifecycle: { phase: 'terminal', dueAt: null } } });
+        if (kind === 'fullText') {
+            // Exercise the real Account codec and HTTP adapter with one full
+            // foreign page before the first locally placed obligation.
+            const fixture = createCurrentConnection(channels.createCurrentConnectionFixture);
+            const fixturePayload = jsonRecord(fixture.payload);
+            const origin = jsonRecord(fixturePayload.transportOrigin);
+            const obligation = jsonRecord(member.value);
+            const payload = jsonRecord(obligation.payload);
+            for (let offset = 0; offset < obligations.length; offset += INGRESS_PREPARATION_OPERATION_LIMIT) {
+                await collection.batch(obligations.slice(offset, offset + INGRESS_PREPARATION_OPERATION_LIMIT).map(row => ({
+                    kind: 'delete' as const, rowId: row.rowId, expectedRevision: row.revision,
+                })));
+            }
+            const seedRows = Array.from({ length: 201 }, (_, index) => {
+                const foreign = index < 200;
+                const connectionId = `physical-due-connection-${String(index).padStart(3, '0')}`;
+                return [{ ...fixture, id: connectionId, 'connection-id': connectionId,
+                    payload: { ...fixturePayload, transportOrigin: { ...origin,
+                        machineId: foreign ? 'foreign-machine' : 'machine-1' } } },
+                { ...obligation, id: String(index).padStart(43, '0'),
+                    'connection-id': connectionId, terminal: false, attention: false, 'due-at': foreign ? 1_100 : 1_750,
+                    payload: { ...payload, lifecycle: { phase: 'ready', attemptCount: 0, dueAt: foreign ? 1_100 : 1_750 },
+                        disposition: null, nonAdmission: null } }];
+            }).flat();
+            for (let offset = 0; offset < seedRows.length; offset += INGRESS_PREPARATION_OPERATION_LIMIT) {
+                await collection.batch(seedRows.slice(offset, offset + INGRESS_PREPARATION_OPERATION_LIMIT).map(value => ({
+                    kind: 'put' as const, value, expectedRevision: 'absent' as const,
+                })));
+            }
+            const readsBefore = boundary.capturedReadPaths.length;
+            const queriesBefore = boundary.capturedQueryRequests.length;
+            const dueContext: PluginInvocationContext = { ...context, services: { ...context.services,
+                actions: { getCurrentExecutionRouting: async () => ({ serverIdentityId: 'srv_account_one',
+                    machineId: 'machine-1', pluginId: CHANNELS_PLUGIN_ID }) },
+            } as PluginServices };
+            const nextDue = await channels.nextDue(dueContext);
+            const queries = boundary.capturedQueryRequests.slice(queriesBefore);
+            const connectionQueries = queries.filter(request => request.indexId === 'by-kind');
+            expect(connectionQueries.map(request => request.prefixes?.length)).toEqual([200, 1]);
+            expect(boundary.capturedReadPaths.length - readsBefore).toBe(queries.length);
+            expect(nextDue).toBe(1_750);
         }
-        const compacted = await readEveryRowOfKind({ collection, recordKind: 'ingress-census' });
-        expect(compacted).toHaveLength(1);
-        const compactedPayload = jsonRecord(jsonRecord(compacted[0]!.value).payload);
-        expect(compactedPayload.normalizedIngress).toBeNull();
-        const retainedIds = jsonRecord(compactedPayload.compacted).retainedAttentionObligationRowIds;
-        expect(retainedIds).toHaveLength(retainedMembers.length);
-        expect(retainedIds).toEqual(expect.arrayContaining(retainedMembers.map(row => row.rowId)));
-        await expect(channels.retain({ now: Date.now(), limit: 1 }, context))
-            .resolves.toMatchObject({ compactedCensuses: 0, deletedCensuses: 0 });
     });
 });

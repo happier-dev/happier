@@ -5,45 +5,24 @@
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { verifyReleaseArtifactBytes } from '@happier-dev/release-runtime/releaseArtifactVerification';
-import { parseReleaseManifestV1 } from '@happier-dev/release-runtime/releaseManifest';
 
 import {
   parseWorkflowRunPath,
   validateCandidateRun,
 } from './verify-github-candidate-run.mjs';
-import {
-  normalizeRollingBaseVersion,
-  validateExactRollingPublishVersion,
-} from './lib/rolling-version-allocation.mjs';
-import { normalizePublicReleaseChannel } from './lib/public-release-rings.mjs';
+import { CANDIDATE_VERSION_PRODUCTS, validateCandidateVersions } from './lib/rolling-version-allocation.mjs';
+import { resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
+import { getBinaryPublishProductSpec } from './publishing/product-specs.mjs';
 
-/** @type {readonly ('cli' | 'stack' | 'server' | 'runner' | 'ui-web')[]} */
-const CANDIDATE_VERSION_PRODUCTS = ['cli', 'stack', 'server', 'runner', 'ui-web'];
-const ORCHESTRATOR_WORKFLOW_PATHS = ['.github/workflows/release.yml', '.github/workflows/nightly-dev.yml'];
+import { resolvePublicReleaseSourceRef, resolveRollingReleaseTagSuffix } from './lib/public-release-rings.mjs';
 
-const IMMUTABLE_TAG_PREFIX = Object.freeze({
-  cli: 'cli-v',
-  stack: 'stack-v',
-  server: 'server-v',
-  runner: 'runner-v',
-  'ui-web': 'ui-web-v',
-});
+const ORCHESTRATOR_WORKFLOW_PATHS = ['.github/workflows/release.yml', '.github/workflows/nightly-dev.yml', '.github/workflows/nightly-alpha.yml'];
 
-const ROLLING_TAG_PREFIX = Object.freeze({
-  cli: 'cli-',
-  stack: 'stack-',
-  server: 'server-',
-  runner: 'runner-',
-  'ui-web': 'ui-web-',
-});
+/** @param {'cli' | 'stack' | 'server' | 'runner'} product */
+const binaryProductSpec = (product) => getBinaryPublishProductSpec(product === 'stack' ? 'hstack' : product);
 
-const MANIFEST_PRODUCT = Object.freeze({
-  cli: 'happier',
-  stack: 'hstack',
-  server: 'happier-server',
-  runner: 'happier-runner',
-});
+/** @param {'cli' | 'stack' | 'server' | 'runner' | 'ui-web'} product @param {string} version */
+const immutableTag = (product, version) => resolveImmutableCandidateIdentity({ product, version }).sourceTag;
 
 /** @param {string} value */
 function parseCsv(value) {
@@ -80,40 +59,6 @@ function isCliManifestSpec(manifest) {
 }
 
 /**
- * @param {{
- *   channel: string;
- *   versions: Partial<Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', string>>;
- * }} input
- */
-export function validateCandidateVersions(input) {
-  const requestedChannel = String(input.channel ?? '');
-  if (!['dev', 'preview', 'production', 'stable'].includes(requestedChannel)) {
-    throw new Error(`[release] unsupported candidate verification channel: ${requestedChannel || '<empty>'}`);
-  }
-  const channel = normalizePublicReleaseChannel(requestedChannel);
-  if (!channel) {
-    throw new Error(`[release] unsupported candidate verification channel: ${requestedChannel}`);
-  }
-  /** @type {Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', string>} */
-  const versions = { cli: '', stack: '', server: '', runner: '', 'ui-web': '' };
-  for (const productId of CANDIDATE_VERSION_PRODUCTS) {
-    const version = String(input.versions[productId] ?? '');
-    if (!version) continue;
-    if (version.trim() !== version) {
-      throw new Error(`[release] Invalid version: ${version}`);
-    }
-    const baseVersion = normalizeRollingBaseVersion(version);
-    versions[productId] = validateExactRollingPublishVersion({
-      productId,
-      channel,
-      baseVersion,
-      version,
-    });
-  }
-  return { channel, versions };
-}
-
-/**
  * Resolve every mutable ref, immutable/rolling tag, and manifest that must
  * identify one candidate. GitHub workflows pass facts into this owner; they
  * do not independently recreate release-channel or product mappings.
@@ -121,6 +66,7 @@ export function validateCandidateVersions(input) {
  * @param {{
  *   channel: string;
  *   versions: Partial<Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', string>>;
+ *   verifyChannelRef?: boolean;
  *   verifyDeploy: { ui: boolean; server: boolean; website: boolean; docs: boolean };
  *   verifyRelease: Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', boolean>;
  * }} input
@@ -132,14 +78,10 @@ export function resolveCandidateVerificationTargets(input) {
     versions: input.versions,
   });
   const stable = normalizedChannel === 'stable';
-  const releaseSuffix = stable
-    ? 'stable'
-    : normalizedChannel === 'publicdev'
-      ? 'dev'
-      : 'preview';
+  const releaseSuffix = resolveRollingReleaseTagSuffix(normalizedChannel);
   const deploymentChannel = stable ? 'production' : releaseSuffix;
-  const sourceBranch = stable ? 'main' : releaseSuffix;
-  const refs = [`heads/${sourceBranch}`];
+  const sourceBranch = resolvePublicReleaseSourceRef(normalizedChannel);
+  const refs = input.verifyChannelRef === false ? [] : [`heads/${sourceBranch}`];
   for (const target of /** @type {const} */ (['ui', 'server', 'website', 'docs'])) {
     if (input.verifyDeploy[target]) {
       refs.push(`heads/deploy/${deploymentChannel}/${target}`);
@@ -151,12 +93,12 @@ export function resolveCandidateVerificationTargets(input) {
   for (const product of CANDIDATE_VERSION_PRODUCTS) {
     if (!input.verifyRelease[product]) continue;
     const tag = versions[product]
-      ? `${IMMUTABLE_TAG_PREFIX[product]}${versions[product]}`
-      : `${ROLLING_TAG_PREFIX[product]}${releaseSuffix}`;
+      ? immutableTag(product, versions[product])
+      : `${product === 'ui-web' ? 'ui-web' : binaryProductSpec(product).rollingTagPrefix}-${releaseSuffix}`;
     tags.push(tag);
     if (product !== 'ui-web') {
       manifests.push({
-        product: MANIFEST_PRODUCT[product],
+        product: binaryProductSpec(product).manifestProduct,
         channel: releaseSuffix,
         tag,
       });
@@ -442,6 +384,11 @@ async function readRollingManifest(baseUrl, repository, tag, token) {
  * @param {string} token @param {string} product @param {string} version @param {string} publicKey
  */
 async function readAuthenticatedManifest(baseUrl, repository, tag, token, product, version, publicKey) {
+  // Pure candidate-target resolution also runs before dependencies are installed.
+  const [{ verifyReleaseArtifactBytes }, { parseReleaseManifestV1 }] = await Promise.all([
+    import('@happier-dev/release-runtime/releaseArtifactVerification'),
+    import('@happier-dev/release-runtime/releaseManifest'),
+  ]);
   const release = asRecord(await githubJson(`${baseUrl}/repos/${repository}/releases/tags/${encodeURIComponent(tag)}`, token));
   const assets = Array.isArray(release.assets) ? release.assets.map(asRecord) : [];
   /** @param {string} name */
@@ -497,6 +444,7 @@ export async function main(argv = process.argv.slice(2)) {
       tags: { type: 'string', default: '' },
       manifests: { type: 'string', default: '' },
       'derive-targets': { type: 'string', default: 'false' },
+      'verify-channel-ref': { type: 'string', default: 'true' },
       'verify-deploy-ui': { type: 'string', default: 'false' },
       'verify-deploy-server': { type: 'string', default: 'false' },
       'verify-deploy-website': { type: 'string', default: 'false' },
@@ -548,7 +496,7 @@ export async function main(argv = process.argv.slice(2)) {
     const baseUrl = String(values['api-base-url'] ?? '').replace(/\/+$/u, '');
     const key = /** @type {'cli' | 'stack' | 'server' | 'runner' | 'ui-web'} */ (product);
     const version = validated.versions[key];
-    const tag = `${IMMUTABLE_TAG_PREFIX[key]}${version}`;
+    const tag = immutableTag(key, version);
     const sha = await resolveGitRef(baseUrl, repository, `tags/${tag}`, token);
     if (sha !== candidateSourceSha) {
       throw new Error(`[release] immutable tag ${tag} does not identify the candidate source SHA`);
@@ -584,6 +532,7 @@ export async function main(argv = process.argv.slice(2)) {
     ? resolveCandidateVerificationTargets({
         channel: String(values.channel ?? ''),
         versions: validatedCandidates.versions,
+        verifyChannelRef: parseBoolean(values['verify-channel-ref'], '--verify-channel-ref'),
         verifyDeploy: {
           ui: parseBoolean(values['verify-deploy-ui'], '--verify-deploy-ui'),
           server: parseBoolean(values['verify-deploy-server'], '--verify-deploy-server'),
@@ -703,16 +652,16 @@ export async function main(argv = process.argv.slice(2)) {
   });
   for (const manifest of input.manifests) {
     const retainedProduct = /** @type {'cli'|'stack'|'server'|'runner'|undefined} */ (
-      CANDIDATE_VERSION_PRODUCTS.find((product) => product !== 'ui-web' && MANIFEST_PRODUCT[product] === manifest.product)
+      CANDIDATE_VERSION_PRODUCTS.find((product) => product !== 'ui-web' && binaryProductSpec(product).manifestProduct === manifest.product)
     );
     const retainedVersion = retainedProduct ? retained[retainedProduct] : '';
     if (retainedProduct && retainedVersion) {
-      const immutableTag = `${IMMUTABLE_TAG_PREFIX[retainedProduct]}${retainedVersion}`;
-      const immutableSha = await resolveGitRef(baseUrl, input.repository, `tags/${immutableTag}`, token);
+      const retainedTag = immutableTag(retainedProduct, retainedVersion);
+      const immutableSha = await resolveGitRef(baseUrl, input.repository, `tags/${retainedTag}`, token);
       validateResolvedCandidateIdentities({ candidateSourceSha: input.candidateSourceSha,
-        resolved: [{ kind: 'tag', name: immutableTag, sha: immutableSha }] });
+        resolved: [{ kind: 'tag', name: retainedTag, sha: immutableSha }] });
       const publicKey = await readFile(values['public-key'] || new URL('../../release/installers/happier-release.pub', import.meta.url), 'utf8');
-      const immutable = await readAuthenticatedManifest(baseUrl, input.repository, immutableTag, token,
+      const immutable = await readAuthenticatedManifest(baseUrl, input.repository, retainedTag, token,
         manifest.product, retainedVersion, publicKey);
       const rolling = await readAuthenticatedManifest(baseUrl, input.repository, manifest.tag, token,
         manifest.product, retainedVersion, publicKey);
@@ -735,7 +684,7 @@ export async function main(argv = process.argv.slice(2)) {
         if (label === 'build' && retainedProduct === 'cli' && workflowPath === '.github/workflows/publish-cli-binaries.yml') {
           validateCandidateRun(run, { repository: input.repository, runId,
             expectedWorkflowPath: workflowPath, expectedHeadSha: input.candidateSourceSha,
-            expectedChannel: /** @type {'dev'|'preview'|'stable'} */ (manifest.channel) });
+            expectedChannel: /** @type {'dev'|'preview'|'stable'|'alpha'} */ (manifest.channel) });
         } else {
           if (run.status !== 'completed') throw new Error('[release] retained workflow run must be completed');
           validateActionsRun(run, {

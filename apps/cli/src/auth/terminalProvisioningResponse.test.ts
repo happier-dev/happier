@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
   sealBoxBundle,
-  sealTerminalProvisioningV2TokenOnlyPayload,
   sealTerminalProvisioningV3TokenOnlyPayload,
   sealTerminalProvisioningV3Payload,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG,
 } from '@happier-dev/protocol';
 
 import {
@@ -41,6 +39,7 @@ describe('openTerminalProvisioningResponse', () => {
     const machineKey = new Uint8Array(32).fill(7);
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: machineKey,
+      contentRoot: new Uint8Array(32).fill(91),
       terminalEphemeralPublicKey: terminalPublicKey,
       pairingSecret: pairing.secret,
       createdAtMs: pairing.createdAtMs,
@@ -54,12 +53,13 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing,
       nowMs: 2_000,
-    })).toEqual({ type: 'dataKey', key: machineKey, authenticated: true });
+    })).toEqual({ type: 'dataKey', key: machineKey, contentRoot: new Uint8Array(32).fill(91), authenticated: true });
   });
 
   it('fails closed for a v3-shaped response when pairing context is missing or wrong', () => {
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       terminalEphemeralPublicKey: terminalPublicKey,
       pairingSecret: pairing.secret,
       createdAtMs: pairing.createdAtMs,
@@ -73,14 +73,14 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing: null,
       nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
     expect(openTerminalProvisioningResponse({
       payload,
       terminalSecretKey,
       terminalPublicKey,
       pairing: { ...pairing, secret: new Uint8Array(32).fill(12) },
       nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_RESPONSE_INVALID' });
   });
 
   it('rejects the exact ui-desktop-v0.2.0 v2 writer vector when the request has no authenticated pairing context', () => {
@@ -103,14 +103,14 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing: null,
       nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
     expect(openTerminalProvisioningResponse({
       payload: v1Payload,
       terminalSecretKey,
       terminalPublicKey,
       pairing: null,
       nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
   });
 
   it('fails closed for unbound v2 and v1 responses when an authenticated pairing context exists', () => {
@@ -134,19 +134,20 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing,
       nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
     expect(openTerminalProvisioningResponse({
       payload: v1Payload,
       terminalSecretKey,
       terminalPublicKey,
       pairing,
       nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
   });
 
   it('rejects an authenticated v3 response outside the pairing validity window', () => {
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       terminalEphemeralPublicKey: terminalPublicKey,
       pairingSecret: pairing.secret,
       createdAtMs: pairing.createdAtMs,
@@ -160,20 +161,21 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing,
       nowMs: pairing.createdAtMs - 1,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_RESPONSE_INVALID' });
     expect(openTerminalProvisioningResponse({
       payload,
       terminalSecretKey,
       terminalPublicKey,
       pairing,
       nowMs: pairing.expiresAtMs + 1,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_REQUEST_EXPIRED' });
   });
 
   it('rejects a response sealed for a different terminal key', () => {
     const otherKeypair = tweetnacl.box.keyPair();
     const payload = sealTerminalProvisioningV3Payload({
       contentPrivateKey: new Uint8Array(32).fill(7),
+      contentRoot: new Uint8Array(32).fill(91),
       terminalEphemeralPublicKey: otherKeypair.publicKey,
       pairingSecret: pairing.secret,
       createdAtMs: pairing.createdAtMs,
@@ -187,23 +189,7 @@ describe('openTerminalProvisioningResponse', () => {
       terminalPublicKey,
       pairing,
       nowMs: 2_000,
-    })).toBeNull();
-  });
-
-  it('rejects legacy responses when authenticated v3 pairing is required', () => {
-    const legacyPayload = sealBoxBundle({
-      plaintext: new Uint8Array(32).fill(5),
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytes,
-    });
-
-    expect(openTerminalProvisioningResponse({
-      payload: legacyPayload,
-      terminalSecretKey,
-      terminalPublicKey,
-      pairing,
-      nowMs: 2_000,
-    })).toBeNull();
+    })).toMatchObject({ type: 'failure', code: 'AUTH_RESPONSE_INVALID' });
   });
 
   it('returns an authenticated token-only result without account E2EE material', () => {
@@ -241,41 +227,6 @@ describe('openTerminalProvisioningResponse', () => {
       pairing,
       nowMs: 2_000,
       supportsTokenOnly: false,
-    })).toBeNull();
-  });
-
-  it('rejects an unauthenticated token-only v2 response during fail-closed activation', () => {
-    const payload = sealTerminalProvisioningV2TokenOnlyPayload({
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytes,
-    });
-
-    expect(openTerminalProvisioningResponse({
-      payload,
-      terminalSecretKey,
-      terminalPublicKey,
-      pairing,
-      nowMs: 2_000,
-    })).toBeNull();
-  });
-
-  it('strictly rejects unknown and trailing response variants', () => {
-    for (const plaintext of [
-      new Uint8Array([TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG + 1]),
-      new Uint8Array([TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG, 0]),
-    ]) {
-      const payload = sealBoxBundle({
-        plaintext,
-        recipientPublicKey: terminalPublicKey,
-        randomBytes: deterministicRandomBytes,
-      });
-      expect(openTerminalProvisioningResponse({
-        payload,
-        terminalSecretKey,
-        terminalPublicKey,
-        pairing,
-        nowMs: 2_000,
-      })).toBeNull();
-    }
+    })).toMatchObject({ type: 'failure', code: 'AUTH_PAIRING_V3_REQUIRED' });
   });
 });

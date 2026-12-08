@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { configuration } from '@/configuration';
 import { registerPluginCatalogSignal } from '@/api/session/client/registerPluginCatalogSignal';
+import { createDaemonPluginToolCatalogReader } from '@/mcp/server/daemonPluginToolCatalogReader';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -162,6 +163,9 @@ export function createApiSessionClientFixture(options?: {
         async fetchRecentTranscriptTextItemsForAcpImport() {
             return [];
         },
+        async readSessionTurnsProjection() {
+            return null;
+        },
         async fetchEarliestCommittedUserMessageLocalId() {
             return null;
         },
@@ -194,6 +198,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
     let agentState = options?.agentState ?? {};
     const events = new EventEmitter();
     let closed = false;
+    const lifetime = new AbortController();
     let mcpRequestAuth: ReturnType<ApiSessionClient['getMcpRequestAuthPort']>;
     const rpcHandlerManager = createRpcHandlerManager({
         scopePrefix: sessionId,
@@ -214,6 +219,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         getMcpRequestAuthPort: () => mcpRequestAuth,
         rpcHandlerManager,
         subscribeDaemonPluginCatalogChanges: registerPluginCatalogSignal({ rpcHandlerManager, events }),
+        readDaemonPluginToolCatalog: (signal?: AbortSignal): ReturnType<ApiSessionClient['readDaemonPluginToolCatalog']> => daemonPluginToolCatalog.read(signal),
         getEphemeralStreamConnectionEpoch: () => 0,
         // Offline Session boundary: hints reach the real registered local RPC
         // handler. Live Sessions require the authenticated relay's ack.
@@ -225,7 +231,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         async enqueueUserTextMessageCommitted() {
             return { persisted: true, delivered: false };
         },
-        updateMetadata(updater: (current: TMetadata | null) => TMetadata | null) {
+        async updateMetadata(updater: (current: TMetadata | null) => TMetadata | null) {
             metadata = updater(metadata);
             events.emit('metadata-updated');
         },
@@ -243,6 +249,9 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         },
         async fetchRecentTranscriptTextItemsForAcpImport() {
             return [];
+        },
+        async readSessionTurnsProjection() {
+            return null;
         },
         async fetchLatestUserPermissionIntentFromTranscript() {
             return null;
@@ -292,11 +301,16 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         getAgentStateSnapshot() {
             return agentState;
         },
+        async endSessionAndClose() {
+            // Offline persistence acknowledges semantic end before transport close.
+            await fixture.close();
+        },
         async close() {
             closed = true;
+            lifetime.abort();
             events.emit('local-closed');
         },
-        prepareForClose() {},
+        prepareForClose() { lifetime.abort(); },
         retireUndispatchedProviderInput() {},
         on(event: string, listener: (...args: unknown[]) => void) {
             return events.on(event, listener);
@@ -315,6 +329,12 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         },
         ...options?.overrides,
     };
+    const daemonPluginToolCatalog = createDaemonPluginToolCatalogReader({
+        subscribeChanges: listener => fixture.subscribeDaemonPluginCatalogChanges(listener),
+        getConnectionEpoch: () => fixture.getEphemeralStreamConnectionEpoch(),
+        isSignalReady: () => fixture.isDaemonPluginCatalogSignalReady(),
+        getLifetimeSignal: () => lifetime.signal,
+    });
 
     return fixture as unknown as MutableApiSessionClientFixture<TMetadata>;
 }
@@ -457,21 +477,29 @@ export function createCompactSessionListQueryResponseFixture(params: Readonly<{
 export type SessionReadBatchDetailFailureFixture = Exclude<
     NonNullable<SessionReadBatchResponseV1['results'][number]['detail']>, { status: 200 }>;
 
-/** A snapshot-only HTTP boundary; documents still pass the real full-detail schema. */
+/** Session-parts HTTP boundary; every supplied document passes its real wire schema. */
 export function createSessionReadBatchResponseFixture(params: Readonly<{
     request: unknown;
     sessions: readonly SessionRecordFixture[];
     failures?: ReadonlyMap<string, SessionReadBatchDetailFailureFixture>;
-}>) {
+    turns?: ReadonlyMap<string, NonNullable<SessionReadBatchResponseV1['results'][number]['turns']>>;
+    messages?: ReadonlyMap<string, NonNullable<SessionReadBatchResponseV1['results'][number]['messages']>>;
+}>): SessionReadBatchResponseV1 {
     const demand = SessionReadBatchRequestV1Schema.parse(params.request);
-    if (!demand.includeSnapshot || demand.includeTurns !== false || demand.includeMessages) {
-        throw new Error('Session list fixture requires snapshot-only document demand');
-    }
     const byId = new Map(params.sessions.map(session => [session.id, session]));
     return SessionReadBatchResponseV1Schema.parse({ results: demand.sessionIds.map(sessionId => {
         const session = byId.get(sessionId);
-        return { sessionId, detail: params.failures?.get(sessionId)
+        const detail = params.failures?.get(sessionId)
             ?? (session ? { status: 200, body: { session } }
-                : { status: 404, body: { error: 'Session not found' } }) };
+                : { status: 404, body: { error: 'Session not found' } });
+        const includeParts = !demand.includeSnapshot || detail.status === 200;
+        const turns = includeParts && demand.includeSnapshot && demand.includeTurns !== false ? params.turns?.get(sessionId) : undefined;
+        const messages = includeParts && demand.includeMessages ? params.messages?.get(sessionId) : undefined;
+        if (includeParts && demand.includeSnapshot && demand.includeTurns !== false && !turns
+            || includeParts && demand.includeMessages && !messages) {
+            throw new Error('Session batch fixture is missing a demanded part');
+        }
+        return { sessionId, ...(demand.includeSnapshot ? { detail } : {}),
+            ...(turns ? { turns } : {}), ...(messages ? { messages } : {}) };
     }) });
 }

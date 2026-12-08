@@ -1,13 +1,14 @@
+// @vitest-environment jsdom
 import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { renderScreen } from '@/dev/testkit';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { DestinationInstanceHost } from './DestinationInstanceHost';
 import { Stack, useLocalSearchParams } from './destinationRoute';
 import { WorkspaceDestinationBody } from './WorkspaceDestinationBody';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 
@@ -41,6 +42,7 @@ function WorkflowBody() {
     return React.createElement('HostedWorkflow', { params: useLocalSearchParams(), draft, setDraft });
 }
 function BoardsBody() { return React.createElement('HostedBoards'); }
+function HomeBody() { return React.createElement('HostedHome'); }
 function RunSettingsBody() { return React.createElement('HostedRunSettings', { params: useLocalSearchParams() }); }
 function MachineBody() {
     const [draft, setDraft] = React.useState('');
@@ -52,6 +54,7 @@ function MachineBody() {
 // Expo's context/module loader is the boundary. Fixture modules retain real React providers,
 // route adapters and local editor state beneath that boundary.
 beforeAll(async () => {
+    document.documentElement.classList.add('launch-planet');
     const { AutomationSettingsRoute } = await import('@/app/(app)/automations/settings');
     const modules: Record<string, unknown> = {
         './(app)/settings/_layout.tsx': { default: RootLayout },
@@ -81,6 +84,7 @@ beforeAll(async () => {
         './(app)/workflows/settings.tsx': { WorkspaceRouteBody: RunSettingsBody },
         './(app)/automations/settings.tsx': { WorkspaceRouteBody: AutomationSettingsRoute },
         './(app)/boards/index.tsx': { WorkspaceRouteBody: BoardsBody },
+        './(app)/index.tsx': { WorkspaceRouteBody: HomeBody },
         './(app)/boards/[boardId].tsx': { WorkspaceRouteBody: BoardsBody },
     };
     registerWorkspaceRouteContext(Object.assign((key: string) => {
@@ -103,6 +107,59 @@ function hosted(pathname: string, params: Record<string, string> = {}) {
 }
 
 describe('workspace destination route composition', () => {
+    // Home is where a reload lands: while its page loads it holds Home's own shape (greeting, composer, the
+    // rows under it), not the generic page rows, and the Home that mounts draws the same shape until its model answers.
+    it('draws the Home-shaped fallback and waits for the Home presentation owner', async () => {
+        function LaunchPresentation() {
+            return React.createElement('LaunchPresentation', { presented: useLaunchDestinationBodyMounted() });
+        }
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: true, friends: false,
+        } });
+        const target = resolveDestinationRefFromHref(catalog, '/')!;
+        let renderer!: ReturnType<typeof create>;
+        act(() => {
+            renderer = create(<><WorkspaceDestinationBody target={target} pathname="/" renderSession={() => null} renderSessionDetails={() => null} /><LaunchPresentation /></>);
+        });
+        const hosts = (testID: string) => renderer.root.findAll(node => typeof node.type === 'string' && node.props.testID === testID);
+        expect(renderer.root.findAllByType('HostedHome')).toHaveLength(0);
+        expect(hosts('workspace-destination-body-loading')).toHaveLength(0);
+        expect(hosts('home-hub.loading-greeting')).toHaveLength(1);
+        expect(hosts('home-hub.loading-composer')).toHaveLength(1);
+        await act(async () => {});
+        expect(renderer.root.findAllByType('HostedHome')).toHaveLength(1);
+        expect(renderer.root.findByType('LaunchPresentation').props.presented).toBe(false);
+        act(() => renderer.unmount());
+    });
+
+    it('waits for the addressed lazy destination when an earlier launch body has committed', async () => {
+        function LaunchPresentation({ pathname }: { pathname: string }) {
+            return React.createElement('LaunchPresentation', { presented: useLaunchDestinationBodyMounted(pathname) });
+        }
+        function destination(pathname: string) {
+            return <>{hosted(pathname)}<LaunchPresentation pathname={pathname} /></>;
+        }
+        let renderer!: ReturnType<typeof create>;
+        act(() => {
+            renderer = create(destination('/settings/server'));
+        });
+        try {
+            expect(renderer.root.findAllByType('HostedEditor')).toHaveLength(0);
+            expect(renderer.root.findByType('LaunchPresentation').props.presented).toBe(false);
+            await act(async () => {});
+            expect(renderer.root.findAllByType('HostedEditor')).toHaveLength(1);
+            expect(renderer.root.findByType('LaunchPresentation').props.presented).toBe(true);
+            act(() => renderer.update(destination('/artifacts/next')));
+            expect(renderer.root.findAllByType('HostedArtifact')).toHaveLength(0);
+            expect(renderer.root.findByType('LaunchPresentation').props.presented).toBe(false);
+            await act(async () => {});
+            expect(renderer.root.findAllByType('HostedArtifact')).toHaveLength(1);
+            expect(renderer.root.findByType('LaunchPresentation').props.presented).toBe(true);
+        } finally {
+            act(() => renderer.unmount());
+        }
+    });
+
     it('retains the Machine page, unsent composer and scroll through either door', async () => {
         const screen = await renderScreen(hosted('/settings/machines/machine-a?serverId=home-a&tab=processes'));
         const machine = screen.root.findByType('HostedMachine');
@@ -116,10 +173,10 @@ describe('workspace destination route composition', () => {
         expect(screen.root.findByType('HostedMachine').props).toMatchObject({ draft: 'Review this machine', scroll: 150 });
         expect(screen.root.findByType('HostedMachine').props.mount).toBe(mount);
     });
-    // A lazy body that is still loading says it once: beside a column, the column already speaks for the
-    // destination ("Opening Boards"), so the page waits quietly; without a column the page says it.
+    // A lazy body that is still loading draws the same loading state its mounted page shows first (the Run
+    // page's "Loading…"), beside a column too, so the main area never flashes blank before the page mounts.
     it.each([
-        [true, '/boards', 0],
+        [true, '/boards', 1],
         [false, '/boards/board-a', 1],
     ] as const)('with the column showing (%s) says a loading body %s %i time(s)', async (columnVisible, pathname, cards) => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
@@ -133,7 +190,9 @@ describe('workspace destination route composition', () => {
             </AppShellColumnContext.Provider>);
         });
         expect(renderer.root.findAllByType('HostedBoards')).toHaveLength(0);
-        expect(renderer.root.findAllByType(SurfaceStateCard)).toHaveLength(cards);
+        expect(renderer.root.findAll(node => typeof node.type === 'string'
+            && node.props.testID === 'workspace-destination-body-loading'
+            && node.props.role === 'status')).toHaveLength(cards);
         await act(async () => {});
         expect(renderer.root.findAllByType('HostedBoards')).toHaveLength(1);
         act(() => renderer.unmount());

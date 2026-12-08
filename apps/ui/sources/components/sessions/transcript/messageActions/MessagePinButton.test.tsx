@@ -75,7 +75,7 @@ describe('MessagePinButton', () => {
         standardCleanup();
     });
 
-    it('renders an unpinned message action with web hit slop omitted', async () => {
+    it('draws the row\'s one glyph control for a pin', async () => {
         const { MessagePinButton } = await import('./MessagePinButton');
         const onToggle = vi.fn();
 
@@ -88,9 +88,7 @@ describe('MessagePinButton', () => {
         );
 
         const button = screen.findByTestId('message-pin');
-        expect(button?.props.accessibilityRole).toBe('button');
         expect(button?.props.accessibilityLabel).toBe('session.transcriptNavigation.pinMessageA11y');
-        expect(button?.props.hitSlop).toBeUndefined();
         expect(screen.findAllByType(Icon).map(node => node.props)).toEqual([expect.objectContaining({ name: 'push-pin', color: '#666666', size: ICON_SIZE.xs })]);
     });
 

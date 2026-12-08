@@ -1,10 +1,13 @@
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventIngestRequestSchema, UsageNativeHistoryDeleteRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import type { FastifyReply } from 'fastify';
 import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { z } from "zod/mini";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { log } from "@/utils/logging/log";
-import { captureUsageAnalyticsInTx, projectUsageAnalytics } from "@/app/usage/usageQueryService";
-import { recordLegacyUsageReport, recordUsageEvent, deleteNativeUsageHistory } from "@/app/usage/usageWriteService";
+import { captureUsageAnalytics, projectUsageAnalyticsAsync } from "@/app/usage/usageQueryService";
+import { recordLegacyUsageReport, deleteNativeUsageHistory } from "@/app/usage/usageWriteService";
+import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
 import { LegacyUsageReportRouteBodySchema } from "@/app/usage/legacyUsageReportSchema";
 import { type Fastify } from "../../types";
 import { accountUsageRoutePaths } from "./accountUsageRoutePaths";
@@ -12,6 +15,20 @@ import { readUsageModelPriceCatalog, refreshUsageModelPriceCatalog } from '@/app
 import { readCurrentSessionIdsInTx } from '@/app/session/access/sessionReadAdmission';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { copyUsageBatchProjectionTiming, queryUsageAnalyticsBatch, startUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
+import { Readable } from 'node:stream';
+import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery,
+    readUsageContributionEncoding, readUsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
+import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
+    USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
+import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
+import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
+import { UsageSourceInventoryScopeSchema } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
+import { readNativeUsageImportCoverage } from '@/app/usage/query/readNativeUsageImportCoverage';
+
+const batchTimings = new WeakMap<object, UsageQueryTiming>();
 
 const LegacyUsageReportRouteResponseSchema = z.object({
     success: z.literal(true),
@@ -19,6 +36,8 @@ const LegacyUsageReportRouteResponseSchema = z.object({
     createdAt: z.number(),
     updatedAt: z.number(),
 });
+
+const usageEventIngestRefusals = Object.values(USAGE_EVENT_INGEST_REFUSALS);
 
 const UsageEventIngestRouteResponseSchema = z.object({
     success: z.literal(true),
@@ -34,6 +53,7 @@ async function ensureReadableSessionIds(tx: Tx, accountId: string, sessionIds: r
 }
 
 export function registerAccountUsageRoutes(app: Fastify): void {
+    registerSessionEvidenceRoute(app);
     app.get(accountUsageRoutePaths.prices, {
         schema: { response: { 200: UsageModelPriceCatalogSchema } },
         preHandler: app.authenticate,
@@ -43,6 +63,11 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         schema: { body: z.strictObject({}), response: { 200: UsageModelPriceCatalogSchema } },
         preHandler: app.authenticate,
     }, async (_request, reply) => reply.send(await refreshUsageModelPriceCatalog()));
+
+    app.post(accountUsageRoutePaths.nativeImportCoverage, {
+        schema: { body: UsageSourceInventoryScopeSchema, response: { 200: UsageNativeImportCoverageResultSchema } },
+        preHandler: app.authenticate,
+    }, async (request, reply) => reply.send(await readNativeUsageImportCoverage(request.userId, request.body)));
 
     app.post(accountUsageRoutePaths.legacyQuery, {
         schema: {
@@ -69,16 +94,13 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                     ...(endTime ? { endMs: endTime * 1000 + 1 } : {}),
                 } : undefined,
             });
-            const snapshot = await inTx(async tx => {
-                if (sessionId) {
-                    if (!await ensureReadableSessionIds(tx, userId, [sessionId], readSessionAccessAuthenticationFromRequest(request))) {
-                        return null;
-                    }
-                }
-                return captureUsageAnalyticsInTx(tx, userId, query);
-            }, { readOnly: true });
-            if (!snapshot) return reply.code(404).send({ error: 'Session not found' });
-            const result = projectUsageAnalytics(snapshot, query);
+            const admitted = !sessionId || await inReadSnapshot(tx =>
+                ensureReadableSessionIds(tx, userId, [sessionId], readSessionAccessAuthenticationFromRequest(request)));
+            if (!admitted) return reply.code(404).send({ error: 'Session not found' });
+            const snapshot = await captureUsageAnalytics(userId, query, () => reply.raw.destroyed);
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            const result = await projectUsageAnalyticsAsync(snapshot, query, () => reply.raw.destroyed);
+            if (reply.raw.destroyed) { reply.hijack(); return; }
             return reply.send({
                 usage: (result.series ?? []).map((bucket) => ({
                     timestamp: Math.floor(bucket.bucketStartMs / 1000), tokens: bucket.tokens,
@@ -89,6 +111,8 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 totalReports: result.totals.eventCount,
             });
         } catch (error) {
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            if (readDatabaseErrorCode(error)) throw error;
             log({ module: 'api', level: 'error' }, `Failed to query usage reports: ${error}`);
             return reply.code(500).send({ error: 'Failed to query usage reports' });
         }
@@ -110,22 +134,108 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                 && !await isServerFeatureEnabledForHome('account.publicProfiles', { request })) {
                 return reply.code(404).send({ error: 'not_found' });
             }
-            const snapshot = await inTx(async tx => {
-                if (request.body.filters?.sessionIds?.length) {
-                    const isReadable = await ensureReadableSessionIds(tx, request.userId, request.body.filters.sessionIds,
-                        readSessionAccessAuthenticationFromRequest(request));
-                    if (!isReadable) {
-                        return null;
-                    }
-                }
-
-                return captureUsageAnalyticsInTx(tx, request.userId, request.body);
-            }, { readOnly: true });
-            if (!snapshot) return reply.code(404).send({ error: 'Session not found' });
-            return reply.send(projectUsageAnalytics(snapshot, request.body));
+            const sessionIds = request.body.filters?.sessionIds;
+            if (sessionIds?.length && !await inReadSnapshot(tx => ensureReadableSessionIds(tx, request.userId,
+                sessionIds, readSessionAccessAuthenticationFromRequest(request)))) {
+                return reply.code(404).send({ error: 'Session not found' });
+            }
+            const snapshot = await captureUsageAnalytics(request.userId, request.body, () => reply.raw.destroyed);
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            const result = await projectUsageAnalyticsAsync(snapshot, request.body, () => reply.raw.destroyed);
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            return reply.send(result);
         } catch (error) {
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            if (readDatabaseErrorCode(error)) throw error;
             log({ module: 'api', level: 'error' }, `Failed to query usage analytics: ${error}`);
             return reply.code(500).send({ error: 'Failed to query usage analytics' });
+        }
+    });
+
+    app.post<{
+        Body: UsageAnalyticsQueryBatchRequest;
+        Querystring: Partial<Record<typeof USAGE_PRICE_CATALOG_VERSION_QUERY, string>>;
+        Reply: UsageAnalyticsQueryBatchResponse | ReturnType<FastifyReply['serialize']> | Readable;
+    }>(accountUsageRoutePaths.analyticsQueryBatch, {
+        schema: { body: UsageAnalyticsQueryBatchRequestSchema, response: { 200: UsageAnalyticsQueryBatchResponseSchema } },
+        onRequest: async request => { batchTimings.set(request, new UsageQueryTiming()); },
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        const timing = batchTimings.get(request)!;
+        const queries = [...new Map(request.body.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), query])).values()];
+        const publicEnabled = queries.some(query => query.population === 'public_eligible_personal')
+            ? await isServerFeatureEnabledForHome('account.publicProfiles', { request }) : false;
+        const admitted = await (async () => {
+            const sessionIds = [...new Set(queries.flatMap(query => query.filters?.sessionIds ?? []))];
+            const readable = sessionIds.length ? await inReadSnapshot(tx => readCurrentSessionIdsInTx(tx, { accountId: request.userId,
+                sessionIds, authentication: readSessionAccessAuthenticationFromRequest(request) })) : new Set<string>();
+            return queries.filter(query => (query.population !== 'public_eligible_personal' || publicEnabled)
+                && (query.filters?.sessionIds ?? []).every(id => readable.has(id)));
+        })().catch(error => {
+            if (reply.raw.destroyed) { reply.hijack(); return null; }
+            throw error;
+        });
+        if (!admitted) return;
+        // Authentication, validation and feature/Session admission remain request-local.
+        timing.durations.auth = performance.now() - timing.startedAt;
+        if (reply.raw.destroyed) { reply.hijack(); return; }
+        const isReaderClosed = () => reply.raw.destroyed;
+        const retainedCatalog = (catalog: UsageAnalyticsQueryBatchResponse['priceCatalog']) =>
+            catalog !== undefined && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] !== undefined
+            && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] === getUsageModelPriceCatalogVersion(catalog);
+        const contributionProjection = readUsageContributionProjection(request.headers.accept);
+
+        try {
+            if (request.headers.accept?.includes('application/x-ndjson')) {
+                const running = admitted.length ? startUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed) : undefined;
+                const slices = running?.slices();
+                // Wait for the first settled slice before committing HTTP headers,
+                // so capture failures still use the existing typed HTTP path.
+                const header = (await slices?.next())?.value;
+                if (reply.raw.destroyed) { reply.hijack(); return; }
+                if (running) copyUsageBatchProjectionTiming(running.timing, timing);
+                const catalog = header?.priceCatalog;
+                const retained = retainedCatalog(catalog);
+                const deliveredCatalog = retained ? undefined : catalog;
+                const encoding = readUsageContributionEncoding(request.headers.accept);
+                const projectResult = prepareUsageAnalyticsBatchResultDelivery(request.body);
+                const admittedKeys = new Set(admitted.map(getUsageAnalyticsQueryRequestKey));
+                const chunks = (async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse> {
+                    yield { v: 1, ...(deliveredCatalog ? { priceCatalog: deliveredCatalog } : {}), results: [] };
+                    for await (const slice of slices ?? []) {
+                        yield { v: 1, results: [projectResult(slice.results[0]!, deliveredCatalog)] };
+                    }
+                    for (const query of queries) if (!admittedKeys.has(getUsageAnalyticsQueryRequestKey(query))) {
+                        yield { v: 1, results: [{ query, error: 'not_found' }] };
+                    }
+                    if (running) yield* projectUsageAnalyticsBatchContributionPages((await running.result).results, request.body,
+                        true, contributionProjection);
+                })();
+                const lines = (async function* () {
+                    for await (const chunk of chunks) {
+                        yield JSON.stringify(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
+                    }
+                })();
+                return reply.header('Server-Timing', timing.header({ streaming: true }))
+                    .type(retained ? `application/x-ndjson; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/x-ndjson').send(Readable.from(lines));
+            }
+            const value = admitted.length
+                ? await queryUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed, timing) : undefined;
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            const results = new Map(value?.results.map(result => [getUsageAnalyticsQueryRequestKey(result.query), result]));
+            const catalog = value?.priceCatalog;
+            const retained = retainedCatalog(catalog);
+            const batch: UsageAnalyticsQueryBatchResponse = { v: 1, ...(catalog && !retained ? { priceCatalog: catalog } : {}),
+                results: queries.map(query => results.get(getUsageAnalyticsQueryRequestKey(query)) ?? { query, error: 'not_found' }) };
+            const response = request.body.contributionQueries === undefined ? batch
+                : timing.measure('project', () => collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch,
+                    request.body, false, contributionProjection)));
+            const serialized = timing.measure('serialize', () => reply.serialize(response));
+            return reply.header('Server-Timing', timing.header())
+                .type(retained ? `application/json; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/json').send(serialized);
+        } catch (error) {
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            throw error;
         }
     });
 
@@ -142,28 +252,27 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             body: UsageEventIngestRequestSchema,
             response: {
                 200: UsageEventIngestRouteResponseSchema,
-                400: z.object({ error: z.enum(['Invalid parameters', 'Native Session link not found']) }),
-                404: z.object({ error: z.enum(['Session not found', 'Machine not found']) }),
+                400: z.object({ error: z.enum(usageEventIngestRefusals.filter(refusal => refusal.status === 400).map(refusal => refusal.body.error)) }),
+                404: z.object({ error: z.enum(usageEventIngestRefusals.filter(refusal => refusal.status === 404).map(refusal => refusal.body.error)) }),
                 500: z.object({ error: z.literal('Failed to save usage event') }),
             },
         },
         preHandler: app.authenticate,
     }, async (request, reply) => {
-        try {
-            const result = await recordUsageEvent(request.userId, request.body);
-            if (!result.ok) {
-                if (result.error === 'invalid-params' || result.error === 'native-link-not-found') return reply.code(400).send({ error: result.error === 'native-link-not-found' ? 'Native Session link not found' : 'Invalid parameters' });
-                return reply.code(404).send({ error: result.error === 'machine-not-found' ? 'Machine not found' : 'Session not found' });
-            }
-            return reply.send({
-                success: true,
-                eventId: result.event.id,
-                createdAt: result.event.createdAt.getTime(),
-            });
-        } catch (error) {
-            log({ module: 'api', level: 'error' }, `Failed to save usage event: ${error}`);
-            return reply.code(500).send({ error: 'Failed to save usage event' });
-        }
+        const outcome = await ingestUsageEvent(request.userId, request.body);
+        return reply.code(outcome.status).send(outcome.body);
+    });
+
+    app.post(USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, {
+        schema: {
+            body: UsageNativeEventIngestBatchRequestSchema,
+            response: { 200: UsageNativeEventIngestBatchResponseSchema },
+        },
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        const outcome = await ingestNativeUsageEvents(request.userId, request.body.events, () => reply.raw.destroyed);
+        if (reply.raw.destroyed) { reply.hijack(); return; }
+        return reply.send(outcome);
     });
 
     app.post(accountUsageRoutePaths.nativeHistoryDelete, {

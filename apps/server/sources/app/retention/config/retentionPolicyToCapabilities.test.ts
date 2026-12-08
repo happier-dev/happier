@@ -13,11 +13,12 @@ function createPolicy(overrides?: Partial<RetentionPolicy>): RetentionPolicy {
         domains: {
             sessions: { mode: 'keep_forever' },
             sessionSidechainMessages: { mode: 'keep_forever' },
+            toolOutputs: { mode: 'keep_forever' },
             accountChanges: { mode: 'keep_forever' },
             usageEvents: { mode: 'keep_forever' },
+            providerAccountUsageHistory: { mode: 'keep_forever' },
             voiceSessionLeases: { mode: 'keep_forever' },
             userFeedItems: { mode: 'keep_forever' },
-            sessionShareAccessLogs: { mode: 'keep_forever' },
             publicShareAccessLogs: { mode: 'keep_forever' },
             terminalAuthRequests: { mode: 'keep_forever' },
             accountAuthRequests: { mode: 'keep_forever' },
@@ -27,6 +28,7 @@ function createPolicy(overrides?: Partial<RetentionPolicy>): RetentionPolicy {
             automationRuns: { mode: 'keep_forever' },
             automationRunEvents: { mode: 'keep_forever' },
             homeAdministrationEvents: { mode: 'keep_forever' },
+            reviews: { mode: 'keep_forever' },
         },
         ...overrides,
     };
@@ -39,11 +41,12 @@ describe('retention/retentionPolicyToCapabilities', () => {
             domains: {
                 sessions: { mode: 'delete_inactive', inactivityDays: 30 },
                 sessionSidechainMessages: { mode: 'delete_older_than', days: 7 },
+                toolOutputs: { mode: 'keep_forever' },
                 accountChanges: { mode: 'delete_older_than', days: 14 },
                 voiceSessionLeases: { mode: 'keep_forever' },
                 userFeedItems: { mode: 'keep_forever' },
                 usageEvents: { mode: 'keep_forever' },
-                sessionShareAccessLogs: { mode: 'keep_forever' },
+                providerAccountUsageHistory: { mode: 'keep_forever' },
                 publicShareAccessLogs: { mode: 'keep_forever' },
                 terminalAuthRequests: { mode: 'keep_forever' },
                 accountAuthRequests: { mode: 'keep_forever' },
@@ -53,6 +56,7 @@ describe('retention/retentionPolicyToCapabilities', () => {
                 automationRuns: { mode: 'keep_forever' },
                 automationRunEvents: { mode: 'keep_forever' },
                 homeAdministrationEvents: { mode: 'keep_forever' },
+                reviews: { mode: 'keep_forever' },
             },
         }));
 
@@ -71,11 +75,12 @@ describe('retention/retentionPolicyToCapabilities', () => {
             domains: {
                 sessions: { mode: 'delete_inactive', inactivityDays: 30 },
                 sessionSidechainMessages: { mode: 'delete_older_than', days: 7 },
+                toolOutputs: { mode: 'keep_forever' },
                 accountChanges: { mode: 'delete_older_than', days: 14 },
                 voiceSessionLeases: { mode: 'delete_older_than', days: 7 },
                 userFeedItems: { mode: 'keep_forever' },
                 usageEvents: { mode: 'delete_older_than', days: 180 },
-                sessionShareAccessLogs: { mode: 'delete_older_than', days: 21 },
+                providerAccountUsageHistory: { mode: 'keep_forever' },
                 publicShareAccessLogs: { mode: 'keep_forever' },
                 terminalAuthRequests: { mode: 'keep_forever' },
                 accountAuthRequests: { mode: 'keep_forever' },
@@ -85,6 +90,7 @@ describe('retention/retentionPolicyToCapabilities', () => {
                 automationRuns: { mode: 'delete_older_than', days: 45 },
                 automationRunEvents: { mode: 'delete_older_than', days: 45 },
                 homeAdministrationEvents: { mode: 'keep_forever' },
+                reviews: { mode: 'keep_forever' },
             },
         }));
 

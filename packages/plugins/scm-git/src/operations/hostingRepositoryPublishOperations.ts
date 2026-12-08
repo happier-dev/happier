@@ -24,10 +24,8 @@ import {
   type HostingProviderRepositoryPublishingCapability,
   type ScmHostingProviderKind,
   type ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
-import {
-    readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices,
-    type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices,
-} from '@happier-dev/plugin-sdk/scm/hosting';
+import { type HostingProviderRuntimeServices as ScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 import type { ScmBackendContext } from '../types.js';
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
@@ -255,7 +253,14 @@ async function createOrReuseRepository(input: Readonly<{
         runtimeServices: input.runtimeServices,
     };
     const existing = await input.adapter.getRepository(getInput);
-    if (existing) return existing;
+    if (existing) {
+        if (existing.visibility !== input.request.visibility) {
+            throw Object.assign(new Error('The existing repository visibility does not match the requested visibility.'), {
+                errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
+            });
+        }
+        return existing;
+    }
     return input.adapter.createRepository({
         provider: input.provider,
         owner: input.request.owner,
@@ -384,6 +389,7 @@ export function createGitHostingRepositoryPublishOperation(
                 return errorResponse(
                     'The created hosting repository did not provide a supported clone URL.',
                     SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
+                    { repository },
                 );
             }
 
@@ -392,6 +398,7 @@ export function createGitHostingRepositoryPublishOperation(
                     `Remote "${remoteName.remoteName}" already exists. Confirm set-url before replacing it.`,
                     SCM_OPERATION_ERROR_CODES.REMOTE_ALREADY_EXISTS,
                     {
+                        repository,
                         remediation: {
                             kind: 'set_url_required',
                         },
@@ -482,7 +489,9 @@ export function createGitHostingRepositoryPublishOperation(
             const registry = await readRegistry();
             const providers = admittedProviderRefs({
                 registry,
-                snapshot: await readSnapshot({ context }),
+                // Hosting accounts exist before a checkout. Repository evidence
+                // only enriches an existing checkout's provider coordinates.
+                snapshot: context.detection.isRepo ? await readSnapshot({ context }) : null,
                 ...(request.providerId ? { providerId: request.providerId } : {}),
                 ...(request.providerKind ? { providerKind: request.providerKind } : {}),
             });

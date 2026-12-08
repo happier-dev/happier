@@ -54,6 +54,14 @@ export function readAgentStructuredOutputCapabilities(
         : null;
 }
 
+export function readAgentNativeSandboxCapabilities(
+    definition: PluginAgentContributionV2 | null | undefined,
+): NonNullable<PrimaryAgentContributionDefinition['capabilities']['nativeSandbox']> | null {
+    return definition && isPrimaryAgentContributionDefinition(definition)
+        ? definition.capabilities.nativeSandbox ?? null
+        : null;
+}
+
 /**
  * The one effective Execution Run capability reader.
  *
@@ -71,6 +79,7 @@ export function readAgentStructuredOutputCapabilities(
  * - `checkpoint` derives from the provider-session identity fact represented
  *   by Session resume. `continuationVerification` governs verification of a
  *   continuation request; it does not create provider Session identity.
+ * - `workspaceWrites` retains the Session's declared native denial enforcement.
  *
  * An Agent whose derived `open` set is empty has no effective Run capability
  * and this returns `null`, matching the declared shape's non-empty bound.
@@ -93,5 +102,6 @@ export function readAgentExecutionRunCapabilities(
         open,
         checkpoint: sessions.open.includes('resume'),
         stop: sessions.cancel === true,
+        ...(sessions.workspaceWrites ? { workspaceWrites: sessions.workspaceWrites } : {}),
     };
 }

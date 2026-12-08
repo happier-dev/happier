@@ -1,13 +1,70 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { projectWorkspaceSyncRpcError } from '@/api/machine/workspaceSyncRpcErrors';
+import { logger } from '@/ui/logger';
 
 import {
   WorkspaceSyncSidecarLifecycle,
+  WORKSPACE_SYNC_SIDECAR_STARTUP_DEADLINE_MS,
   type SpawnWorkspaceSyncSidecar,
   type WorkspaceSyncSidecarLifecycleDependencies,
   type WorkspaceSyncSidecarProcess,
 } from './workspaceSyncSidecarLifecycle';
 
 describe('WorkspaceSyncSidecarLifecycle', () => {
+  // RU2 F3: the child-start budget excludes first-party runtime acquisition.
+  it('allows runtime acquisition beyond the child-start deadline and then enforces handshake timeout', async () => {
+    vi.useFakeTimers();
+    let releaseArtifact!: () => void;
+    const artifact = new Promise<void>(resolve => { releaseArtifact = resolve; });
+    let terminate!: (event: { type: 'exited'; code: number }) => void;
+    const termination = new Promise<{ type: 'exited'; code: number }>(resolve => { terminate = resolve; });
+    const stop = vi.fn(async () => terminate({ type: 'exited', code: 0 }));
+    const close = vi.fn(async () => {});
+    const states: string[] = [];
+    const lifecycle = new WorkspaceSyncSidecarLifecycle({
+      resolveRuntime: async () => {
+        await artifact;
+        return { managerPath: '/verified/manager', agentPath: '/verified/agent',
+          dataDir: '/private/data', brokerDir: '/private/broker',
+          manifest: { engineVersion: '1', protocolEpoch: 'external-stream-v1' } };
+      },
+      createBroker: async () => ({ bootstrapDescriptor: new Uint8Array([1]),
+        waitForReady: async () => await new Promise<void>(() => {}), command: async () => [], close }),
+      spawn: async () => ({ pid: 42, waitForTermination: async () => await termination, stop }),
+      ensurePrivateDirectory: async () => {}, openExternalStream: vi.fn(),
+      randomBytes: () => new Uint8Array(32), randomId: () => 'id',
+      onRestartReady: async () => {}, onReadinessChanged: state => states.push(state.state),
+      shutdownGraceMs: 0,
+    });
+    let outcome: unknown = 'pending';
+    const starting = lifecycle.start().then(
+      () => { outcome = 'ready'; }, error => { outcome = error; },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(WORKSPACE_SYNC_SIDECAR_STARTUP_DEADLINE_MS + 1);
+      expect(outcome).toBe('pending');
+      expect(states).toEqual(['starting']);
+      releaseArtifact();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(WORKSPACE_SYNC_SIDECAR_STARTUP_DEADLINE_MS - 1);
+      expect(outcome).toBe('pending');
+      await vi.advanceTimersByTimeAsync(1);
+      await starting;
+      expect(outcome).toMatchObject({ code: 'engine_unavailable' });
+      expect(states).toEqual(['starting', 'unavailable']);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(lifecycle.readProcessRoots()).toEqual([]);
+    } finally {
+      releaseArtifact();
+      await vi.advanceTimersByTimeAsync(WORKSPACE_SYNC_SIDECAR_STARTUP_DEADLINE_MS);
+      await starting;
+      await lifecycle.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('stops the exact pending-authentication root without publishing readiness or restarting it', async () => {
     let finishReadiness!: () => void;
     const readiness = new Promise<void>((resolve) => { finishReadiness = resolve; });
@@ -748,7 +805,7 @@ describe('WorkspaceSyncSidecarLifecycle', () => {
     }
   });
 
-  it.each(['reconciliation_failure', 'root_stop'] as const)(
+  it.each(['reconciliation_failure', 'reconciliation_untyped', 'root_stop'] as const)(
     'stops and closes a replacement sidecar without publishing readiness after %s', async (reason) => {
     vi.useFakeTimers();
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -791,7 +848,9 @@ describe('WorkspaceSyncSidecarLifecycle', () => {
 
       expect(spawn).toHaveBeenCalledTimes(2);
       let waitingStartSettled = false;
-      const waitingStart = lifecycle.start();
+      const waitingStart = lifecycle.command({ t: 'create', requestId: 'create-during-reconciliation',
+        session: { name: 'new-copy', alpha: 'external://alpha', beta: 'external://beta',
+          mode: 'one-way-safe', labels: {}, contentPolicy: { selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } } });
       void waitingStart.then(
         () => { waitingStartSettled = true; },
         () => { waitingStartSettled = true; },
@@ -801,11 +860,28 @@ describe('WorkspaceSyncSidecarLifecycle', () => {
 
       const stopping = reason === 'root_stop' ? lifecycle.readProcessRoots()[0]?.stop?.() : undefined;
       if (reason === 'root_stop') finishRestartReconciliation();
-      else rejectRestartReconciliation(new Error('settings reconciliation failed'));
-      await expect(waitingStart).rejects.toMatchObject({ code: 'engine_unavailable' });
+      else rejectRestartReconciliation(reason === 'reconciliation_failure'
+        ? Object.assign(new Error('settings reconciliation failed'), { code: 'peer_unavailable' })
+        : new Error('settings reconciliation failed'));
+      const code = reason === 'reconciliation_failure' ? 'peer_unavailable' : 'workspace_sync_unavailable';
+      await expect(waitingStart).rejects.toMatchObject(reason === 'root_stop'
+        ? { code: 'engine_unavailable' } : { code, message: 'settings reconciliation failed' });
+      if (reason !== 'root_stop') {
+        const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        try {
+          const failure = projectWorkspaceSyncRpcError(await waitingStart.catch(error => error),
+            RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, 'reconciliation-create');
+          expect(failure).toMatchObject({ rpcErrorCode: code,
+            failureCause: { errorCode: code }, message: 'settings reconciliation failed' });
+          expect(log).toHaveBeenCalledWith('[Workspace Sync] Relationship create failed', expect.objectContaining({
+            requestId: 'reconciliation-create', cause: expect.objectContaining({ code,
+              message: 'settings reconciliation failed' }), failureCause: expect.objectContaining({ errorCode: code }),
+          }));
+        } finally { log.mockRestore(); }
+      }
       await stopping;
       expect(states.filter((state) => state === 'ready')).toHaveLength(1);
-      if (reason === 'reconciliation_failure') {
+      if (reason !== 'root_stop') {
         expect(stops[1]).toHaveBeenCalledTimes(1);
         expect(brokerCloses[1]).toHaveBeenCalledTimes(1);
       } else {

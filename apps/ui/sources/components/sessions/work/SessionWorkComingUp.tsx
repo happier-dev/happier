@@ -1,0 +1,166 @@
+import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
+import { useResourceAutomationPreview } from '@/components/workflows/triggers/useResourceAutomationsSection';
+import { buildSessionAutomationsRouteHref } from '@/components/workspaceCockpit/session/sessionCockpitNavigation';
+import { useMobileWorkspaceExperienceState } from '@/components/workspaceCockpit/useMobileWorkspaceExperienceState';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { t } from '@/text';
+
+/** How many healthy automations the preview lists; a failed one is always listed. */
+const COMING_UP_HEALTHY_ROWS = 3;
+
+type ComingUpProps = Readonly<{ sessionId: string; serverId: string; onOpenAutomations?: () => void }>;
+
+/**
+ * Work › Coming up (merged Session lab, OQ10/C1 Y5): a read-only preview of the automations that will run here, with
+ * the Automations editor one press away. It reads the same Automations owner as the Info summary
+ * and opens the editor on demand. A row whose last Run failed stays listed even when the rest is
+ * cut, and opens that Run directly. The other rows open the corresponding automation.
+ */
+export const SessionWorkComingUp = React.memo(function SessionWorkComingUp(
+  props: ComingUpProps,
+) {
+  const scope = useActiveServerAccountScope(props.serverId);
+  // The section reads one Session of one Home: its canonical subject names that Home's portable identity.
+  const homeId = resolvePortableServerIdentityForRoutingId(props.serverId);
+  return scope &&
+    homeId &&
+    areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId) ? (
+    <SessionWorkComingUpContent {...props} homeId={homeId} />
+  ) : null;
+});
+
+function SessionWorkComingUpContent(
+  props: ComingUpProps & Readonly<{ homeId: string }>,
+) {
+  const { sessionId, serverId } = props;
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const { cockpitEnabled } = useMobileWorkspaceExperienceState();
+  const subject = React.useMemo(
+    () => ({ kind: 'session' as const, serverId: props.homeId, sessionId }),
+    [props.homeId, sessionId],
+  );
+  const { selectedRows } = useResourceAutomationPreview(subject);
+  const preview = React.useMemo(
+    () => projectComingUp(selectedRows),
+    [selectedRows],
+  );
+  const openEditor = React.useCallback(
+    (row?: AccountTriggerRow) => {
+      router.push(buildSessionAutomationsRouteHref({
+        sessionId, serverId, cockpitEnabled,
+        query: row ? { trigger: row.automationId, triggerId: row.triggerId } : undefined,
+      }) as never);
+    },
+    [cockpitEnabled, router, serverId, sessionId],
+  );
+  if (preview.listed.length === 0) return null;
+  return (
+    <ItemGroup
+      testID="session-work-coming-up"
+      title={t('sessionWork.comingUp.title')}
+    >
+      {preview.listed.map(({ row, failedRunId, statusWord }) => (
+        <Item
+          key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
+          testID={`session-work-coming-up:${row.automationId}`}
+          icon={
+            <Icon
+              name={row.glyph}
+              color={
+                failedRunId
+                  ? theme.colors.status.error
+                  : theme.colors.text.secondary
+              }
+            />
+          }
+          title={row.subtitle}
+          subtitle={joinHappierFacts(statusWord, row.title)}
+          onPress={
+            failedRunId
+              ? () =>
+                  router.push(
+                    createWorkflowRunRoute(failedRunId, serverId) as never,
+                  )
+              : () => openEditor(row)
+          }
+        />
+      ))}
+      <Item
+        testID="session-work-coming-up:all"
+        icon={
+          <Icon name="tree-structure" color={theme.colors.text.secondary} />
+        }
+        title={
+          preview.hidden > 0
+            ? t('sessionWork.comingUp.more', { count: preview.hidden })
+            : t('sessionWork.comingUp.openAll')
+        }
+        onPress={props.onOpenAutomations ?? (() => openEditor())}
+      />
+    </ItemGroup>
+  );
+}
+
+type ComingUpRow = Readonly<{
+  row: AccountTriggerRow;
+  failedRunId: string | null;
+  statusWord: string | null;
+}>;
+
+/**
+ * The preview's rows: automations that are on and still runnable, failed ones first and never cut, then the first
+ * healthy ones. A row's failure is its last Run's Work status state (the Run lifecycle owner's), never re-derived here; a failure that
+ * still needs the person reads as failed too.
+ */
+export function projectComingUp(
+  candidates: readonly AccountTriggerRow[],
+): Readonly<{ listed: readonly ComingUpRow[]; hidden: number; enabledCount: number; failedCount: number; nextRun: ComingUpNextRun | null }> {
+  const failed: ComingUpRow[] = [];
+  const healthy: ComingUpRow[] = [];
+  let enabledCount = 0;
+  let nextRun: ComingUpNextRun | null = null;
+  for (const row of candidates) {
+    if (!row.off) {
+      enabledCount += 1;
+      const summary = row.attachment?.summary;
+      const nextAt = summary?.kind === 'schedule' ? summary.nextRunAt : null;
+      if (!row.sourceGone && nextAt != null && (nextRun === null || nextAt < nextRun.atMs)) {
+        nextRun = { atMs: nextAt, title: row.subtitle };
+      }
+    }
+    const lastRun = row.attachment?.lastRun ?? null;
+    const status = lastRun
+      ? resolveWorkStatusTone({
+          kind: 'workflow_run',
+          facts: readWorkflowRunWorkStatusFacts(lastRun),
+        })
+      : null;
+    if (lastRun && status?.state === 'failed')
+      failed.push({ row, failedRunId: lastRun.id, statusWord: status.word });
+    else if (!row.off && !row.sourceGone && !row.subtitlePending) healthy.push({ row, failedRunId: null, statusWord: null });
+  }
+  const shown = healthy.slice(0, COMING_UP_HEALTHY_ROWS);
+  return {
+    listed: [...failed, ...shown],
+    hidden: healthy.length - shown.length,
+    enabledCount,
+    failedCount: failed.length,
+    nextRun,
+  };
+}
+
+type ComingUpNextRun = Readonly<{ atMs: number; title: string }>;

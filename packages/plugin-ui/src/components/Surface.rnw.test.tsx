@@ -14,6 +14,10 @@ import { HappierBadge, HappierBanner } from '../presentation/content/Foundation.
 import { HappierSelect } from '../presentation/form/Fields.js';
 import { HappierSelectionTiles } from '../presentation/form/SelectionTiles.js';
 import { resolveHappierButtonChrome } from '../presentation/interaction/buttonChrome.js';
+import { IconButton } from './Button.js';
+import { Icon } from './Icon.js';
+import { Menu } from './Overlay.js';
+import { CollectionKeyCap } from './listCollectionHeader.js';
 
 function mountSurface(
   children: React.ReactElement,
@@ -53,7 +57,7 @@ describe('Surface and Card', () => {
     expect(inner.textContent).toBe('Nested content');
     mount.unmount();
   });
-  it('materializes fields and surfaces while preserving solid controls with equal colour values', () => {
+  it('materializes the floating surface while preserving explicitly solid fields and controls', () => {
     const host: PluginUiPresentationHost = {
       renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
       // The platform paint boundary returns a concrete translucent fill; field anatomy stays real.
@@ -71,7 +75,6 @@ describe('Surface and Card', () => {
         <Button testID="inner-primary" title="Continue" onPress={() => {}} />
         <Button testID="inner-disabled" title="Unavailable" disabled onPress={() => {}} />
         <HappierSelect label="Choice" options={[{ value: 'one', label: 'One' }]} value="one" onChange={() => {}} theme={{ ...context.theme, colors: { ...context.theme.colors, elevatedSurface: '#112233' } }} />
-        <HappierSelectionTiles variant="card" accessibilityLabel="Tiles" options={[{ id: 'one', title: 'One' }]} value="one" onChange={() => {}} colors={{ tileBackground: '#112233', tileBorder: '#445566', selection: '#445566', glyph: '#445566', ring: '#445566', previewBackground: '#112233', actionBackground: '#112233', actionBorderHovered: '#445566' }} renderText={({ text }) => <Text value={text} />} renderGlyph={() => null} />
       </HappierMaterialSurface>
       </HappierMaterialRoleProvider>
     </PluginUiPresentationHostProviderInternal>);
@@ -80,12 +83,30 @@ describe('Surface and Card', () => {
     expect(backgrounds).toContain(resolveRenderedColor('backgroundColor', 'rgba(235, 230, 225, 0.1)'));
     expect(mount.container.textContent).toContain('Field content');
     expect(mount.container.textContent).toContain('Search content');
-    // Equal colour values do not make a field into a solid primary control.
-    expect(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="inner-field-content"]')!.parentElement!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', 'rgba(235, 230, 225, 0.1)'));
+    // The field's own fill colors its shape against the floating material.
+    expect(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="inner-field-content"]')!.parentElement!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', context.theme.colors.accent));
     expect(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="inner-primary"]')!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', context.theme.colors.accent));
     const disabledFill = resolveHappierButtonChrome({ theme: context.theme, variant: 'primary', disabled: true, focused: false }).style.backgroundColor;
     expect(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="inner-disabled"]')!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', disabledFill ?? 'transparent'));
     expect(getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="inner-segments"] [role="radio"]')!).backgroundColor).toBe(resolveRenderedColor('backgroundColor', '#ffffff'));
+    mount.unmount();
+  });
+  it('paints a choice tile on a floating plane as its own card, never as a field coat (journey-deploy lab, owner 11-16)', () => {
+    const host: PluginUiPresentationHost = {
+      renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
+      resolveMaterialColor: () => 'rgba(235, 230, 225, 0.1)',
+    };
+    const mount = mountSurface(<PluginUiPresentationHostProviderInternal host={host}>
+      <HappierMaterialRoleProvider role="floating" resolveMaterialColor={host.resolveMaterialColor}>
+      <HappierMaterialSurface materialRole="floating">
+        <HappierSelectionTiles variant="card" accessibilityLabel="Tiles" options={[{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }]} value="one" onChange={() => {}} colors={{ tileBackground: '#112233', tileBorder: '#445566', selection: '#000000', glyph: '#445566', ring: '#445566', previewBackground: '#112233', actionBackground: '#112233', actionBorderHovered: '#445566' }} renderText={({ text }) => <Text value={text} />} renderGlyph={() => null} />
+      </HappierMaterialSurface>
+      </HappierMaterialRoleProvider>
+    </PluginUiPresentationHostProviderInternal>);
+    const backgrounds = [...mount.container.querySelectorAll<HTMLElement>('div')].map(node => getComputedStyle(node).backgroundColor);
+    // Native already paints tiles as their own surface; on web they no longer take the plane's field coat.
+    expect(backgrounds.filter(color => color === resolveRenderedColor('backgroundColor', '#112233'))).toHaveLength(2);
+    expect(backgrounds).not.toContain(resolveRenderedColor('backgroundColor', 'rgba(235, 230, 225, 0.1)'));
     mount.unmount();
   });
   it('does not invent a containing finish when a standalone surface declares nested topology', () => {
@@ -109,6 +130,33 @@ describe('Surface and Card', () => {
     const color = (id: string) => getComputedStyle(mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!).backgroundColor;
     expect(color('secondary-material')).toBe(resolveRenderedColor('backgroundColor', '#11223380'));
     expect(color('primary-material')).toBe(resolveRenderedColor('backgroundColor', context.theme.colors.accent));
+    mount.unmount();
+  });
+  it('stands toolbar icon buttons and the search key cap on the containing glass, like the field beside them', () => {
+    const glass = 'rgba(235, 230, 225, 0.1)';
+    const host: PluginUiPresentationHost = {
+      renderMarkdown: () => null, renderCodeBlock: () => null, renderPopover: () => null, renderIcon: () => null,
+      // The platform paint boundary: the host's glass owner returns the concrete translucent fill.
+      resolveMaterialColor: () => glass,
+    };
+    const context = createSurfaceContext();
+    const mount = mountSurface(<PluginUiPresentationHostProviderInternal host={host}>
+      <HappierMaterialRoleProvider role="content" resolveMaterialColor={host.resolveMaterialColor}>
+        <Menu open={false} onOpenChange={() => undefined} trigger="More" triggerIcon="more" triggerAppearance="well"
+          triggerAccessibilityLabel="More" testID="well-more" items={[{ id: 'a', label: 'A' }]} onSelect={() => undefined} />
+        <IconButton testID="well-add" appearance="well" accessibilityLabel="New task" icon={<Icon name="add" />} onPress={() => {}} />
+        <CollectionKeyCap testID="key-cap" label="/" />
+      </HappierMaterialRoleProvider>
+    </PluginUiPresentationHostProviderInternal>, context);
+    const drawn = (id: string) => {
+      const control = mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      // The one painted box: a button's drawn square inside its (never painted) press frame, or the key cap itself.
+      return [...control.querySelectorAll<HTMLElement>('*'), control].find((node) => getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)')!;
+    };
+    const resolvedGlass = resolveRenderedColor('backgroundColor', glass);
+    expect(getComputedStyle(drawn('well-more')).backgroundColor).toBe(resolvedGlass);
+    expect(getComputedStyle(drawn('well-add')).backgroundColor).toBe(resolvedGlass);
+    expect(getComputedStyle(drawn('key-cap')).backgroundColor).toBe(resolvedGlass);
     mount.unmount();
   });
   it('uses the floating override for menus rather than the card override', () => {

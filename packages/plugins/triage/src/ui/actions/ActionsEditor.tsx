@@ -1,5 +1,7 @@
 import * as React from 'react';
+import type { TriageActionSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import {
+  Action,
   Button,
   EmptyState,
   Item,
@@ -15,6 +17,7 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 
+import { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 } from '../../actions/actionsCatalogProtocol.js';
 import { readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
 import {
   triageCreateActionInputV1,
@@ -43,6 +46,7 @@ import {
   withTriagePromptTokenV1,
 } from './editorModel.js';
 import type { TriageMountedActionsV1 } from './useTriageActions.js';
+import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { useTriageLaunchProfiles } from './useLaunchProfiles.js';
 import { useTriagePromptInvocations } from './usePromptInvocations.js';
 
@@ -85,6 +89,8 @@ const TRIAGE_ACTIONS_EDITOR_SCROLL_STYLE_V1 = Object.freeze({ flexShrink: 1, min
 
 export type TriageActionsEditorPropsV1 = Readonly<{
   actions: TriageMountedActionsV1;
+  /** Opens straight on this action's form, as its row's Edit would, once the catalog has read it. */
+  initialActionId?: string;
   onClose?: () => void;
 }>;
 
@@ -92,11 +98,14 @@ type EditorTarget =
   | Readonly<{ kind: 'create'; baseRevision: string }>
   | Readonly<{ kind: 'update'; actionId: string; baseRevision: string }>;
 
-const SUBJECT_LABELS: Readonly<Record<string, Readonly<{ key: string; text: string }>>> = {
+const SUBJECT_LABELS: Readonly<Record<TriageActionSubjectV1, Readonly<{ key: string; text: string }>>> = {
   pullRequest: { key: 'plugins.triage.surface.actions.subject.pullRequest', text: 'Pull requests' },
   issue: { key: 'plugins.triage.surface.actions.subject.issue', text: 'Issues' },
   errorIssue: { key: 'plugins.triage.surface.actions.subject.errorIssue', text: 'Error groups' },
   other: { key: 'plugins.triage.surface.actions.subject.other', text: 'Everything else' },
+  deploymentReceipt: { key: 'plugins.triage.surface.actions.subject.deploymentReceipt', text: 'Deploys' },
+  deploymentEnvironment: { key: 'plugins.triage.surface.actions.subject.deploymentEnvironment', text: 'Environments' },
+  workflowRun: { key: 'plugins.triage.surface.actions.subject.workflowRun', text: 'Workflow Runs' },
 };
 
 const WORKSPACE_LABELS: Readonly<Record<string, Readonly<{ key: string; text: string }>>> = {
@@ -161,6 +170,16 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
     target: EditorTarget;
     draft: TriageActionEditorDraftV1;
   }> | null>(null);
+  // The requested action opens once, when the catalog first holds it; closing its form leaves the list.
+  const initialActionId = React.useRef(props.initialActionId);
+  React.useEffect(() => {
+    const actionId = initialActionId.current;
+    if (actionId === undefined || actions.revision === null) return;
+    const action = actions.actions.find((candidate) => candidate.actionId === actionId);
+    if (action === undefined) return;
+    initialActionId.current = undefined;
+    setEditor({ target: { kind: 'update', actionId, baseRevision: actions.revision }, draft: triageActionDraftV1(action) });
+  }, [actions.actions, actions.revision]);
   const target = editor?.target ?? null;
   const draft = editor?.draft ?? null;
   const setDraft = React.useCallback((next: TriageActionEditorDraftV1) => {
@@ -239,27 +258,26 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
     setEditor(null);
   }, []);
 
-  const submit = React.useCallback(async () => {
-    if (editor === null) return;
-    const { target, draft } = editor;
-    const applied = await actions.administer(
-      target.kind === 'create'
-        ? triageCreateActionInputV1(draft, target.baseRevision)
-        : triageUpdateActionInputV1(target.actionId, draft, target.baseRevision),
-    );
-    // The draft survives a refusal: throwing away what somebody typed because
-    // another device won the revision race is the one thing this editor must
-    // never do.
-    if (applied === null) return;
-    setEditor((current) => {
-      // Retire only the submitted draft. A newer edit or Cancel is a newer
-      // intent, as in the Views naming owner.
-      if (current === editor) return null;
-      if (current === null || current.target !== target || applied.revision === null) return current;
-      // Keep newer input usable against the revision this write actually
-      // acknowledged, rather than its now-spent base revision.
-      return { ...current, target: { ...current.target, baseRevision: applied.revision } };
-    });
+  const submit = React.useMemo(() => {
+    const input = editor === null ? null : editor.target.kind === 'create'
+      ? triageCreateActionInputV1(editor.draft, editor.target.baseRevision)
+      : triageUpdateActionInputV1(editor.target.actionId, editor.draft, editor.target.baseRevision);
+    return {
+      prepare: () => input === null ? null : actions.prepareAdminister(input),
+      async onSettled(execution: Parameters<typeof actions.settleAdminister>[1]) {
+        if (editor === null || input === null) return;
+        const { target } = editor;
+        const applied = await actions.settleAdminister(input, execution);
+        // A refusal leaves the submitted draft intact. Editing or cancelling
+        // while the write settles remains the person's newer intent.
+        if (applied === null) return;
+        setEditor((current) => {
+          if (current === editor) return null;
+          if (current === null || current.target !== target || applied.revision === null) return current;
+          return { ...current, target: { ...current.target, baseRevision: applied.revision } };
+        });
+      },
+    };
   }, [actions, editor]);
 
   const move = React.useCallback(async (actionId: string, direction: 'up' | 'down') => {
@@ -414,15 +432,19 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               accessoryOutsidePressable
               accessoryWraps
               accessory={(
-                <Button
+                <Action.Control
+                  action={TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1}
+                  controller={{
+                    prepare: () => actions.revision === null ? null
+                      : actions.prepareAdminister(triageResetActionsInputV1(actions.revision)),
+                    onSettled: execution => { if (actions.revision !== null) {
+                      void actions.settleAdminister(triageResetActionsInputV1(actions.revision), execution);
+                    } },
+                  }}
                   titleKey="plugins.triage.surface.actions.restoreAction"
                   title="Restore"
                   variant="secondary"
                   disabled={busy || actions.read.kind === 'absent'}
-                  onPress={() => {
-                    if (actions.revision === null) return;
-                    void actions.administer(triageResetActionsInputV1(actions.revision));
-                  }}
                 />
               )}
             />
@@ -526,6 +548,11 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 }}
               />
             </FieldRow>
+            {profiles.failure === undefined ? null : (
+              <ActionFailureDetails code={profiles.failure.codes[0]} requestId={profiles.failure.requestId}
+                inline={{ fallback: translate('plugins.triage.surface.actions.profileReadFailed', 'Could not read Launch Profiles.'),
+                  diagnostics: profiles.failure.codes.slice(1) }} />
+            )}
             {profiles.coverage === 'complete' || profiles.pending ? null : (
               <FieldRow title={translate(
                 'plugins.triage.surface.actions.field.profileIdRaw',
@@ -560,6 +587,11 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 }}
               />
             </FieldRow>
+            {invocations.failure === undefined ? null : (
+              <ActionFailureDetails code={invocations.failure.codes[0]} requestId={invocations.failure.requestId}
+                inline={{ fallback: translate('plugins.triage.surface.actions.promptReadFailed', 'Could not read Prompt Library entries.'),
+                  diagnostics: invocations.failure.codes.slice(1) }} />
+            )}
             {!promptAllowsArgs || draft.target.promptInvocationId === null ? null : (
               <FieldRow title={translate('plugins.triage.surface.actions.field.promptArgs', 'Prompt arguments')}>
                 <TextField
@@ -648,12 +680,13 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
             </Row>
           )}
           <Row gap="small" align="center">
-            <Button
+            <Action.Control
+              action={TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1}
+              controller={submit}
               titleKey="plugins.triage.surface.actions.save"
               title="Save"
               variant="primary"
               disabled={busy || blocker !== null || draftRevisionStale}
-              onPress={() => { void submit(); }}
             />
             <Button
               titleKey="plugins.triage.surface.actions.cancel"
@@ -706,6 +739,11 @@ function TriageActionRow(props: TriageActionRowProps): React.ReactElement {
   const title = titleKey === null ? action.label : translate(titleKey, action.label);
   const arm = TARGET_LABELS[action.target.kind];
   const subtitle = [
+    // An edited plugin record whose plugin is off or removed stays the person's; it says why it is offered nowhere.
+    ...(action.unavailable === undefined ? [] : [`${translate(
+      'plugins.triage.surface.actions.pluginUnavailable',
+      'Unavailable: the plugin that adds this action is off or removed',
+    )} (${action.unavailable.pluginId})`]),
     arm === undefined ? action.target.kind : translate(arm.key, arm.text),
     action.appliesTo
       .map((subject) => {

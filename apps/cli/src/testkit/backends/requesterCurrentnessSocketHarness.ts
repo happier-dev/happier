@@ -9,6 +9,7 @@ const createUserScopedSocketConnection = sockets.createUserScopedSocketConnectio
 
 export type RequesterCurrentnessSocketHarness = Readonly<{
     server: Server;
+    serverUrl: string;
     clients: Socket[];
     settleTransport(): Promise<void>;
     disconnect(): Promise<void>;
@@ -24,16 +25,21 @@ export type RequesterCurrentnessSocketHarness = Readonly<{
 }>;
 
 /** Real Socket.IO channel; only the network endpoint is redirected from Home to loopback. */
-export async function createRequesterCurrentnessSocketHarness(): Promise<RequesterCurrentnessSocketHarness> {
+export async function createRequesterCurrentnessSocketHarness(input: Readonly<{
+    /** Keep a separately installed signed receiver's scoped RPC endpoint. */
+    preserveScopedRpcOrigin?: boolean;
+}> = {}): Promise<RequesterCurrentnessSocketHarness> {
     const http = createServer();
     const server = new Server(http, { path: '/v1/updates' });
     await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
     const address = http.address();
     if (!address || typeof address === 'string') throw new Error('Missing socket listen address');
+    const serverUrl = `http://127.0.0.1:${address.port}`;
     const clients: Socket[] = [];
     const failedUpgrades = new WeakSet<Socket>();
     const redirect = vi.spyOn(sockets, 'createUserScopedSocketConnection').mockImplementation(options => {
-        const connection = createUserScopedSocketConnection({ ...options, serverUrl: `http://127.0.0.1:${address.port}` });
+        if (input.preserveScopedRpcOrigin && options.clientPurpose === 'scoped-rpc') return createUserScopedSocketConnection(options);
+        const connection = createUserScopedSocketConnection({ ...options, serverUrl });
         // This is the genuine network socket, with default event typing at the test boundary.
         const client = connection.socket as Socket;
         // Remember a native failure even if it precedes the fixture's settling call.
@@ -53,12 +59,17 @@ export async function createRequesterCurrentnessSocketHarness(): Promise<Request
     });
     const deliver = async (body: unknown, cursor = 2) => {
         await Promise.all([...server.sockets.sockets.values()].map(socket => new Promise<void>(resolve => {
+            // Revocation can close the real subscriber while it consumes this update.
+            // That terminal transport signal also completes this delivery probe.
+            const complete = () => { socket.off('disconnect', complete); resolve(); };
+            socket.once('disconnect', complete);
             socket.emit('update', { id: 'encryption-change', seq: cursor, createdAt: 2, body });
-            socket.emit('fx56-delivered', resolve);
+            socket.emit('fx56-delivered', complete);
         })));
     };
     return {
         server,
+        serverUrl,
         clients,
         async settleTransport() {
             await Promise.all(clients.map(async client => {
@@ -128,6 +139,7 @@ export async function createRequesterCurrentnessSocketHarness(): Promise<Request
         async close() {
             redirect.mockRestore();
             clients.forEach(client => client.disconnect());
+            server.disconnectSockets(true);
             await new Promise<void>(resolve => server.close(() => resolve()));
         },
     };

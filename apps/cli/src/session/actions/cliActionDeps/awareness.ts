@@ -6,22 +6,24 @@ import type { openSessionEventSource } from '@/session/transport/socket/sessionS
 import { projectSessionActivityCompatibilityV1, SESSION_LIST_AWARENESS_VIEW_V1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { buildCliSessionAwarenessInputV1 } from '@/cli/output/session/sessionAwareness';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { fetchSessionByIdCompat, fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSessionRecap } from '@/session/services/readSessionRecap';
 export function createCliAwarenessActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverId' | 'token'>,
-  { resolveServerRequestHeaders, readServerFeaturesSnapshot }: Readonly<{
+  { resolveServerRequestHeaders, readServerFeaturesSnapshot, isSameActionHomeId }: Readonly<{
+    isSameActionHomeId: (serverId: string) => boolean;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     readServerFeaturesSnapshot: () => Promise<CliServerFeaturesSnapshot | undefined>;
   }>,
-): Pick<ActionExecutorDeps, 'sessionAwarenessWait' | 'sessionActivityGet'> {
+): Pick<ActionExecutorDeps, 'sessionAwarenessWait' | 'sessionActivityGet'> & Required<Pick<ActionExecutorDeps, 'sessionActivityGet'>> {
   return {
 
     sessionAwarenessWait: async ({ context, input, options, readAwareness }) => {
       if (input.target.kind !== 'session') return { disposition: 'unsupported_condition' };
       if (!params.credentials) return { disposition: 'permission_denied' };
-      if (!params.serverId || input.target.serverId !== params.serverId) return { disposition: 'permission_denied' };
+      if (!params.serverId || !isSameActionHomeId(input.target.serverId)) return { disposition: 'permission_denied' };
       const sessionId = input.target.sessionId;
       const { openSessionEventSource } = await import("@/session/transport/socket/sessionSocketAgentState");
       return waitForSessionAwarenessV1({
@@ -72,7 +74,7 @@ export function createCliAwarenessActionDeps(
       signal?.throwIfAborted();
       const serverFeaturesSnapshot = await readServerFeaturesSnapshot();
       signal?.throwIfAborted();
-      const [{ fetchSessionByIdCompat }, { fetchAccountEncryptionCurrentness }, { buildCliSessionAwarenessInputV1 }] = await Promise.all([import("@/session/transport/http/sessionsHttp"), import("@/api/client/connectedServiceCredentialApi"), import("@/cli/output/session/sessionAwareness")]);
+      const [{ fetchSessionByIdCompat }, { buildCliSessionAwarenessInputV1 }] = await Promise.all([import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/sessionAwareness")]);
       const session = await fetchSessionByIdCompat({
         reason: 'session-action',
         token: params.credentials.token,
@@ -84,12 +86,15 @@ export function createCliAwarenessActionDeps(
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found', sessionId };
       }
-      const currentness = await fetchAccountEncryptionCurrentness({
-        token: params.credentials.token,
+      const currentness = await readAccountEncryptionCurrentnessForRead({
+        credentials: params.credentials, token: params.credentials.token,
         authorizationHeaders: currentnessAuthorizationHeaders,
         signal,
       });
       signal?.throwIfAborted();
+      if (view === 'recap') return { view: 'recap', sessionId, ...await readSessionRecap({
+        credentials: params.credentials, row: session, currentness, resolveAuthorizationHeaders, signal,
+      }) };
       const awarenessInput = buildCliSessionAwarenessInputV1({
         credentials: params.credentials,
         accountEncryption: currentness,

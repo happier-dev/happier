@@ -9,6 +9,7 @@ import { resolveHomeGovernanceViewState } from '@/components/settings/home/gover
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkConfirmation';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -29,7 +30,8 @@ import type { SessionPublicLinkPublication } from '@/sync/domains/social/session
 import type { SharingAuthoritySession } from '@/sync/domains/social/sessionSharingMutationAuthority';
 import { t } from '@/text';
 import { presentSessionAccessFailure } from '@/components/sessions/access/presentSessionAccessFailure';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import { buildPublicShareApplicationUrl, resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
@@ -67,7 +69,7 @@ export type PublicLinkCardPublication = Pick<SessionPublicLinkPublication, 'id' 
 export function describeSessionPublicLink(publicShare: PublicLinkCardPublication, grantsLabel = t('session.collaboration.pane.linkGrants')): string {
     const limits = [
         publicShare.expiresAt
-            ? t('session.collaboration.pane.linkExpires', { date: new Date(publicShare.expiresAt).toLocaleDateString() })
+            ? t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(publicShare.expiresAt) })
             : t('session.collaboration.pane.linkNeverExpires'),
         typeof publicShare.maxUses === 'number'
             ? t('session.sharing.usageCountWithMax', { used: publicShare.useCount, max: publicShare.maxUses })
@@ -181,6 +183,8 @@ export function SessionPublicLinkSection(props: Readonly<{
  * controller. `readOnly` withdraws every mutation while the authority behind it is not current,
  * without hiding a link that was already issued.
  */
+type PublicLinkCardFailure = ReturnType<typeof presentSessionAccessFailure> & Readonly<{ diagnosticDetail?: string }>;
+
 export function SessionPublicLinkCard(props: Readonly<{
     testID: string;
     presentation?: 'card' | 'inline';
@@ -188,6 +192,8 @@ export function SessionPublicLinkCard(props: Readonly<{
     publicShare: PublicLinkCardPublication | null;
     /** Local bearer URL supplied by the creating client, never a transport projection. */
     shareUrl?: string | null;
+    /** What the link reads as in its field instead of its raw address (a document's "Link to this document"). */
+    urlLabel?: string;
     description?: string;
     grantsLabel?: string;
     networkPolicyLabel?: string;
@@ -199,15 +205,22 @@ export function SessionPublicLinkCard(props: Readonly<{
     loaded: boolean;
     /** The latest read failed; anything read before stays shown. */
     failed: boolean;
+    readFailure?: PublicLinkCardFailure | null;
+    presentFailure?: (error: unknown) => PublicLinkCardFailure;
     readOnly: boolean;
     pendingApproval: boolean;
     onRetry: () => void | Promise<void>;
     onOpenPendingApproval: () => void;
     onCreate: (options: SessionPublicLinkCreateOptions) => Promise<PublicLinkCardPublication | null>;
     onDelete: () => Promise<void>;
+    /** Another operation on the issued link, drawn in the card's action row. */
+    linkControl?: React.ReactNode;
+    /** What the owner of this link learned about it, drawn first among the card's notices. */
+    notice?: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { publicShare } = props;
+    const writeClipboard = useClipboardWrite(props.configurationScope);
     const [configuring, setConfiguring] = React.useState(false);
     const [showQr, setShowQr] = React.useState(false);
     const [expiry, setExpiry] = React.useState<Expiry>('7');
@@ -216,7 +229,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const [networkOff, setNetworkOff] = React.useState(false);
     const [creating, setCreating] = React.useState(false);
     const [revoking, setRevoking] = React.useState(false);
-    const [mutationFailure, setMutationFailure] = React.useState<ReturnType<typeof presentSessionAccessFailure> | null>(null);
+    const [mutationFailure, setMutationFailure] = React.useState<PublicLinkCardFailure | null>(null);
     const copyFeedback = useHappierCopyFeedback();
     // One outward request at a time: a second create would mint a second link and orphan the
     // first, and a second DELETE would surface its 404 after the first succeeded. The refs refuse
@@ -254,7 +267,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             await props.onCreate(readOptions(expiry, uses, consent, networkOff));
             if (mounted.current) setConfiguring(false);
         } catch (error) {
-            if (mounted.current) setMutationFailure(presentSessionAccessFailure(error));
+            if (mounted.current) setMutationFailure((props.presentFailure ?? presentSessionAccessFailure)(error));
         } finally {
             inFlight.current = false;
             if (mounted.current) setCreating(false);
@@ -270,7 +283,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             await props.onDelete();
             if (mounted.current) { setShowQr(false); setConfiguring(false); }
         } catch (error) {
-            if (mounted.current) setMutationFailure(presentSessionAccessFailure(error));
+            if (mounted.current) setMutationFailure((props.presentFailure ?? presentSessionAccessFailure)(error));
         } finally {
             inFlight.current = false;
             if (mounted.current) setRevoking(false);
@@ -278,7 +291,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     };
     const copy = async () => {
         if (!shareUrl) return;
-        const copied = await setClipboardStringSafe(shareUrl);
+        const copied = await writeClipboard(shareUrl);
         if (!copied) {
             Modal.alert(t('common.error'), t('textSelection.failedToCopy'));
             return;
@@ -296,6 +309,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             loaded={props.loaded}
             configuring={configuring && !setupBlocked}
             shareUrl={shareUrl}
+            {...(props.urlLabel ? { urlLabel: props.urlLabel } : {})}
             title={t('session.sharing.publicLink')}
             status={on ? t('session.collaboration.pane.linkOn') : t('session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
@@ -307,7 +321,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             consentDescription={t('session.sharing.requireConsentDescription')}
             replacementNote={t('session.collaboration.pane.newLinkReplaces')}
             colors={{ border: theme.colors.border.default, inset: theme.colors.surface.inset, surface: theme.colors.surface.base,
-                text: theme.colors.text.primary, secondary: theme.colors.text.secondary, success: theme.colors.state.success.foreground }}
+                text: theme.colors.text.primary, secondary: theme.colors.text.secondary, success: theme.colors.state.success.textForeground }}
             typography={{ title: { ...Typography.default('semiBold'), ...ITEM_TITLE_TEXT_METRICS.compact },
                 subtitle: { ...Typography.default(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 emphasizedSubtitle: { ...Typography.default('semiBold'), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
@@ -316,7 +330,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             Text={Text}
             linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
             statusMark={<StatusDot color={theme.colors.state.success.foreground} size={6} />}
-            notices={<>{mutationFailure ? <PublicLinkFailureNotice
+            notices={<>{props.notice}{mutationFailure ? <PublicLinkFailureNotice
                 scope={mutationFailure.code === 'public_share_isolation_unavailable' ? props.configurationScope : undefined}
                 failure={mutationFailure}
             /> : null}{props.failed ? (
@@ -325,6 +339,9 @@ export function SessionPublicLinkCard(props: Readonly<{
                     size="line"
                     kind="error"
                     title={t('session.collaboration.pane.linkLoadFailed')}
+                    reason={props.readFailure?.message}
+                    diagnosticCode={props.readFailure?.code}
+                    diagnosticDetail={props.readFailure?.diagnosticDetail}
                     action={{ label: t('common.retry'), onPress: () => { setMutationFailure(null); void props.onRetry(); } }}
                 />
             ) : props.loading && !on && !props.loaded ? (
@@ -340,12 +357,22 @@ export function SessionPublicLinkCard(props: Readonly<{
                 />
             ) : null}</>}
             copyFeedback={<CopiedPill visible={copyFeedback.isCopied('public-link')} testID="session-public-link-copy-feedback" />}
-            copyControl={<ToolbarButton
+            copyControl={<><ToolbarButton
                 testID="session-public-link-copy"
                 label={t('common.copy')}
                 icon={<Icon name="copy" size={14} color={theme.colors.text.secondary} />}
                 onPress={() => { void copy(); }}
-            />}
+            /><ToolbarButton
+                testID="session-public-link-open"
+                label={t('common.open')}
+                icon={<Icon name="arrow-square-out" size={14} color={theme.colors.text.secondary} />}
+                onPress={() => {
+                    if (shareUrl) void requestOpenExternalUrl(shareUrl, {
+                        serverId: props.configurationScope?.serverId,
+                        expectedAccountId: props.configurationScope?.accountId,
+                    });
+                }}
+            /></>}
             qr={showQr && shareUrl ? (
                 <React.Suspense fallback={<ActivitySpinner size="small" />}>
                     <LazyQRCode data={shareUrl} size={QR_SIZE_PX} />
@@ -367,6 +394,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 disabled={mutationsDisabled}
                 onPress={configure}
             />}
+            linkControl={props.linkControl}
             turnOffControl={<ToolbarButton
                 testID="session-public-link-turn-off"
                 label={t('session.collaboration.pane.turnOff')}
@@ -429,7 +457,8 @@ export function SessionPublicLinkCard(props: Readonly<{
             submitControl={<ToolbarButton
                 testID="session-public-link-options-create"
                 label={on ? t('session.sharing.regeneratePublicLink') : t('session.sharing.createPublicLink')}
-                tone={props.presentation === 'inline' ? 'default' : 'primary'}
+                // The step's one action that commits the link is its primary, inline in a sheet or not.
+                tone="primary"
                 disabled={creationDisabled}
                 busy={creating}
                 onPress={() => { void create(); }}
@@ -441,7 +470,7 @@ export function SessionPublicLinkCard(props: Readonly<{
 /** Only an unavailable link observes Home administration; other failures keep the same notice. */
 function PublicLinkFailureNotice(props: Readonly<{
     scope?: ServerAccountScope;
-    failure: ReturnType<typeof presentSessionAccessFailure>;
+    failure: PublicLinkCardFailure;
 }>): React.ReactElement {
     const router = useRouter();
     const { scope } = props;
@@ -453,6 +482,7 @@ function PublicLinkFailureNotice(props: Readonly<{
         kind="error"
         title={props.failure.message}
         diagnosticCode={props.failure.code}
+        diagnosticDetail={props.failure.diagnosticDetail}
         action={canConfigure && scope ? {
             testID: 'session-public-link-configure',
             label: t('session.collaboration.pane.configurePublicLinks'),

@@ -1,3 +1,9 @@
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { encryptSecretStringForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { decryptAccountSettingsCiphertext } from '@/settings/accountSettingsClient';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,11 +12,13 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { Credentials, StoredCredentials, TokenOnlyCredentials } from '@/persistence';
 import {
   ACCOUNT_SETTINGS_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES,
+  ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
   accountSettingsParse,
   decryptSecretValueWithKeysV1,
   encryptSecretStringV1,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   type SavedSecret,
   type AccountSettingsStoredContentEnvelope,
   type AccountSettingsV2UpdateResponse,
@@ -71,10 +79,114 @@ function mutableConfigurationForTest(): {
 }
 
 describe('updateAccountSettingsV2WithRetry', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('updates current-only Account Settings under exact root custody without reading recovery history', async () => {
+    const contentRoot = new Uint8Array(32).fill(81);
+    const recoveryLocator = new Uint8Array(32).fill(66);
+    const credentials: Credentials = { token: 'rotated-terminal', encryption: { type: 'rotatedContent', contentRoot, recoveryLocator } };
+    const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+      await deriveAccountXWingDraft11PublicKey(contentRoot),
+    );
+    const material = { type: 'contentRoot', contentRoot } as const;
+    const randomBytes = (length: number) => new Uint8Array(length).fill(95);
+    const accountScopedWriteV2At = 101;
+    const preservedSecret = encryptSecretStringForAccount('kept sealed', { material, randomBytes, accountScopedWriteV2At });
+    const raw = { analyticsOptOut: false, other: { token: { _isSecretValue: true, encryptedValue: preservedSecret } } };
+    const content = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+      kind: 'account_settings', material, payload: raw, randomBytes, writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At }),
+    }) };
+    await expect(decryptAccountSettingsCiphertext({ credentials, ciphertext: content.c })).resolves.toEqual(raw);
+    let stale = false;
+    const requests: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe('https://rotated-settings.test');
+      expect(config?.headers?.Authorization).toBe('Bearer rotated-terminal');
+      requests.push(url.pathname);
+      if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content } };
+      if (url.pathname === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+          mode: 'e2ee', accountScopedWriteV2At,
+          signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recoveryLocator),
+          rotatedContentKeyFingerprint: stale
+            ? computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(18))
+            : rotatedContentKeyFingerprint,
+        }) };
+      }
+      throw new Error(`Unexpected GET ${url.pathname}`);
+    });
+    const submit = vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+      expect(String(input)).toBe('https://rotated-settings.test/v2/account/settings');
+      const request = AccountSettingsV2UpdateRequestSchema.parse(body);
+      expect(request.expectedVersion).toBe(7);
+      expect(request.content).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+      if (request.content?.t !== 'encrypted') throw new Error('Expected encrypted Settings write');
+      expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: request.content.c })?.value)
+        .toEqual({ ...raw, analyticsOptOut: true });
+      return { status: 200, data: { success: true, version: 8 } };
+    });
+    const bootstrap = await runWithServerHttpBaseUrl('https://rotated-settings.test', () => bootstrapAccountSettingsContext({
+      credentials, mode: 'blocking', refresh: 'force', publication: 'invocation',
+      expectedAccountEncryptionMode: 'e2ee', minSettingsVersion: 7,
+      deps: { readCache: async () => null, writeCache: async () => {} },
+    }));
+    expect(bootstrap).toMatchObject({ settingsVersion: 7, settingsSecretsReadKeys: [], settings: { analyticsOptOut: false } });
+    expect(requests.splice(0)).toEqual(['/v2/account/settings']);
+    const update = () => runWithServerHttpBaseUrl('https://rotated-settings.test', () => updateAccountSettingsV2WithRetry({
+      credentials, deps: { writeCache: async () => {} },
+      mutation: { operations: [{ key: 'analyticsOptOut', op: 'set', value: true }] },
+    }));
+    expect(await update()).toMatchObject({ status: 'applied', version: 8 });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual(['/v2/account/settings', '/v1/account/encryption/currentness']);
+    stale = true;
+    expect(await update()).not.toMatchObject({ status: 'applied' });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('preserves fresh scoped approval rows when rebasing a writer that omits them (%s)', async (mode) => {
+    const credentials = createLegacyCredentialsStub();
+    const rows = [{ actionId: 'session.stop', scope: { kind: 'machine', machineId: 'A' },
+      approvalRequiredSurfaces: ['cli'], approvalWaivedSurfaces: [] }];
+    const initial = { actionsSettingsV1: { v: 1, actions: {}, scopedApprovalPreferences: rows } };
+    const winner = { actionsSettingsV1: { ...initial.actionsSettingsV1, scopedApprovalPreferences: [...rows,
+      { ...rows[0]!, scope: { kind: 'machine', machineId: 'B' } }] } };
+    const seal = (raw: Record<string, unknown>): AccountSettingsStoredContentEnvelope => mode === 'plain'
+      ? { t: 'plain', v: raw } : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
+        kind: 'account_settings', material: credentials.encryption, payload: raw,
+        randomBytes: n => new Uint8Array(n).fill(9),
+      }) };
+    const writes: Array<{ expectedVersion: number; content: AccountSettingsStoredContentEnvelope | null }> = [];
+    const result = await updateAccountSettingsV2WithRetry({ credentials,
+      // The inspected 0.2 reader drops the unknown optional scoped root.
+      mutation: { operations: [{ op: 'set', key: 'actionsSettingsV1',
+        value: { v: 1, actions: { 'session.stop': { enabled: false } } } }] },
+      deps: { fetchSettings: async () => ({ content: seal(initial), version: 1 }),
+        resolveAccountEncryptionMode: async () => mode,
+        updateSettings: async request => {
+          writes.push(request);
+          return writes.length === 1 ? { success: false, error: 'version-mismatch', currentVersion: 2,
+            currentContent: seal(winner) } : { success: true, version: 3 };
+        }, writeCache: async () => {} },
+    });
+    expect(result).toMatchObject({ status: 'applied', version: 3 });
+    expect(writes.map(write => write.expectedVersion)).toEqual([1, 2]);
+    const stored = writes[1]!.content;
+    if (!stored) throw new Error('Expected persisted Settings');
+    const opened = stored.t === 'plain' ? stored.v : openAccountScopedBlobCiphertext({
+      kind: 'account_settings', material: credentials.encryption, ciphertext: stored.c,
+    })?.value;
+    expect(opened).toMatchObject({ actionsSettingsV1: { actions: { 'session.stop': { enabled: false } },
+      scopedApprovalPreferences: winner.actionsSettingsV1.scopedApprovalPreferences } });
+  });
+
   it('restores an encrypted Machine offline preference while preserving a retained Replay budget', async () => {
     const credentials = createLegacyCredentialsStub();
     const raw = { sessionReplayMaxSeedChars: 1024, machineOfflineAlertsV1: { machineIds: ['peer', 'qa-machine'] } };
     let content: AccountSettingsStoredContentEnvelope = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings', material: credentials.encryption, payload: raw,
       randomBytes: n => new Uint8Array(n).fill(9),
     }) };
@@ -90,14 +202,14 @@ describe('updateAccountSettingsV2WithRetry', () => {
         }, writeCache: async () => {} },
     });
     expect(result).toMatchObject({ status: 'applied', version: 6,
-      settings: { sessionReplayMaxSeedChars: 120000, machineOfflineAlertsV1: { machineIds: ['peer'] } } });
+      settings: { sessionReplayMaxSeedChars: raw.sessionReplayMaxSeedChars, machineOfflineAlertsV1: { machineIds: ['peer'] } } });
     if (content.t !== 'encrypted') throw new Error('Expected encrypted readback');
     expect(openAccountScopedBlobCiphertext({ kind: 'account_settings', material: credentials.encryption, ciphertext: content.c })?.value)
       .toEqual({ ...raw, machineOfflineAlertsV1: { machineIds: ['peer'] } });
   });
   it.each(['immutable', 'callback'] as const)('reuses a validated unchanged plain baseline for less CPU than parsing its bytes twice (%s)', async (kind) => {
     const credentials = createTokenOnlyCredentialsStub();
-    const raw = { schemaVersion: 6, analyticsOptOut: false, unrelated: { retained: true } };
+    const raw = { schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION, analyticsOptOut: false, unrelated: { retained: true } };
     const deps = {
         // Only Account HTTP/cache boundaries are replaced; opener, mutation,
         // encryption-mode admission and schema parsing remain real.
@@ -217,32 +329,6 @@ describe('updateAccountSettingsV2WithRetry', () => {
       deriveSettingsSecretsReadKeysForCredentials(credentials))).toBe('private-fixture');
     expect(() => prepare({ credentials: createTokenOnlyCredentialsStub(), raw, envelopeKind: 'encrypted' })).toThrow();
   });
-  it('retires only a committed legacy authoring key at the observed exact version', async () => {
-    const raw = { lastUsedProfile: 'legacy', recentMachinePaths: [], futureSetting: { keep: true } };
-    const writes: Array<{ expectedVersion: number; content: AccountSettingsStoredContentEnvelope | null }> = [];
-    const deps = {
-      fetchSettings: async () => ({ content: { t: 'plain' as const, v: raw }, version: 4 }),
-      resolveAccountEncryptionMode: resolvePlainAccountEncryptionMode,
-      updateSettings: async (request: { expectedVersion: number; content: AccountSettingsStoredContentEnvelope | null }) => {
-        writes.push(request);
-        return { success: true as const, version: 5 };
-      },
-    };
-    const result = await updateAccountSettingsV2Once({
-      credentials: createTokenOnlyCredentialsStub(), expectedVersion: 4,
-      retireLegacyAuthoringMemoryKey: 'lastUsedProfile', mutate: (settings) => settings, deps,
-    });
-    expect(result.status).toBe('applied');
-    expect(writes[0]?.content).toEqual({ t: 'plain', v: { recentMachinePaths: [], futureSetting: { keep: true } } });
-    writes.length = 0;
-    const stale = await updateAccountSettingsV2Once({
-      credentials: createTokenOnlyCredentialsStub(), expectedVersion: 3,
-      retireLegacyAuthoringMemoryKey: 'lastUsedProfile', mutate: (settings) => settings, deps,
-    });
-    expect(stale.status).toBe('conflict');
-    expect(writes).toEqual([]);
-  });
-
   it('settles the submitted sparse mutation without replaying preparation after a lost response', async () => {
     let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: {} };
     let version = 1;
@@ -587,6 +673,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
   it('normalizes raw SecretString values before sealing an E2EE settings envelope', async () => {
     const credentials = createLegacyCredentialsStub();
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: {},
@@ -643,6 +730,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const credentials = createLegacyCredentialsStub();
     const initial = { ...accountSettingsParse({ schemaVersion: 2 }), analyticsOptOut: false };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -786,6 +874,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       analyticsOptOut: false,
     };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -820,7 +909,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       ciphertext: posted.c,
     });
     expect(opened?.value).toEqual({
-      schemaVersion: 2,
+      schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
       customFutureField: { preserved: true },
       analyticsOptOut: true,
     });
@@ -833,6 +922,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       customFutureField: { preserved: true },
     };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -867,7 +957,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       ciphertext: posted.c,
     });
     expect(opened?.value).toEqual({
-      schemaVersion: 2,
+      schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
       customFutureField: { preserved: true },
       analyticsOptOut: true,
     });
@@ -880,6 +970,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
       usageLimitRecoverySettingsV1: 'malformed-but-untouched',
     };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: initial,
@@ -966,7 +1057,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     } as any);
 
     const result = await updateAccountSettingsV2WithRetry({
-      credentials: createLegacyCredentialsStub(),
+      credentials: { ...createTokenOnlyCredentialsStub(), token: 't' },
       mutation: { operations: [{ op: 'set', key: 'analyticsOptOut', value: true }] },
     });
 
@@ -1000,6 +1091,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
     const resolveCachePath = vi.fn((credentials?: StoredCredentials) => `/tmp/server/${credentials?.token ?? 'missing'}/account.settings.cache.json`);
     const credentials = { ...createLegacyCredentialsStub(), token: 'token-account-a' };
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: accountSettingsParse({}),
@@ -1072,6 +1164,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
   it('does not durably cache an acknowledged one-shot encrypted write after its commit lifetime retires', async () => {
     const credentials = createLegacyCredentialsStub();
     const initialContent = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: {},
@@ -1317,6 +1410,7 @@ describe('updateAccountSettingsV2WithRetry', () => {
   it('returns typed invalid tooLarge for an oversized encrypted Account feature map before submitting it', async () => {
     const credentials = createLegacyCredentialsStub();
     const initialCiphertext = sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'account_settings',
       material: { type: 'legacy', secret: credentials.encryption.secret },
       payload: {},

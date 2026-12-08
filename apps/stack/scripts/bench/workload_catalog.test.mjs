@@ -32,17 +32,18 @@ test('benchmark workload catalog owns reproducible metadata commands and measure
   assert.equal(cliTypecheck.cwdRelative, 'apps/cli');
   assert.deepEqual(cliTypecheck.command, {
     executable: 'apps/stack/bin/hstack-exec',
-    args: ['--local', '--script=typecheck:local'],
+    args: ['--local', '--local-reason=measures typechecking on this host', '--script=typecheck:local'],
   });
   assert.deepEqual(resolveBenchmarkWorkloadInvocation('validation-cli-typecheck', { rootDir: '/repo' }), {
     command: '/repo/apps/stack/bin/hstack-exec',
-    args: ['--local', '--script=typecheck:local'],
+    args: ['--local', '--local-reason=measures typechecking on this host', '--script=typecheck:local'],
     cwd: '/repo/apps/cli',
     workload: cliTypecheck,
   });
   const vitest = resolveBenchmarkWorkload('validation-cli-vitest-server-url');
   assert.deepEqual(vitest.command.args, [
     '--local',
+    '--local-reason=measures focused validation on this host',
     '--script=vitest:local',
     '--',
     'run',

@@ -1,6 +1,5 @@
 import * as React from 'react';
-import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialDisclosureCeilingV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
-import { narrowTeamCredentialDeliveryModeToBrokeredOnlyV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialBrokerPlacementV1, TeamCredentialDeliveryModeV1, TeamCredentialRouteV1, TeamCredentialRequestPolicyV1, TeamCredentialRequestProtocolKindV1, TeamCredentialResourceReplacementV1, TeamCredentialResourceSummaryV1, TeamCredentialSourceBindingV1, TeamCredentialUsageCapabilitiesV1, TeamCredentialUsageLimitMetricV1, TeamCredentialUsageLimitPeriodV1, TeamCredentialUsageLimitSubjectKindV1, TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
@@ -14,7 +13,7 @@ import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machineP
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machines/administration/useTargetSelection';
-import { useActiveServerAccountScope, useMachineListByServerId } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 import {
     brokerPoolChoiceLabel,
@@ -24,13 +23,14 @@ import {
 import {
     buildTeamCredentialBrokerMachineSelection,
     presentTeamCredentialBrokerMachineCandidate,
+    teamCredentialBrokerMachineLabel,
     resolveTeamCredentialBrokerMachineCandidateAvailability,
 } from './teamCredentialBrokerMachineSelection';
 
 export type AudienceDraft = Readonly<{
-    allMembers: TeamCredentialDeliveryModeV1 | null;
-    groups: ReadonlyMap<string, TeamCredentialDeliveryModeV1>;
-    members: ReadonlyMap<string, TeamCredentialDeliveryModeV1>;
+    allMembers: readonly TeamCredentialRouteV1[] | null;
+    groups: ReadonlyMap<string, readonly TeamCredentialRouteV1[]>;
+    members: ReadonlyMap<string, readonly TeamCredentialRouteV1[]>;
 }>;
 
 export type TeamCredentialPolicyDraft = Readonly<{
@@ -57,9 +57,10 @@ export type TeamCredentialLimitDraft = Readonly<{
 export type TeamCredentialResourceDraft = Readonly<{
     name: string;
     source: TeamCredentialSourceBindingV1 | null;
-    disclosureCeiling: TeamCredentialDisclosureCeilingV1;
+    deliveryPolicy: Readonly<{ preferredAllowedModes: readonly TeamCredentialRouteV1[] }>;
     brokerPlacement: import('@happier-dev/protocol/teams').TeamCredentialBrokerPlacementV1 | null;
     sessionUsePolicy: import('@happier-dev/protocol/teams').TeamCredentialSessionUsePolicyV1;
+    quotaVisible: boolean;
     audience: AudienceDraft;
     requestPolicy: TeamCredentialPolicyDraft;
     limits: readonly TeamCredentialLimitDraft[];
@@ -75,9 +76,10 @@ export const EMPTY_TEAM_CREDENTIAL_POLICY_DRAFT: TeamCredentialPolicyDraft = Obj
 export const EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT: TeamCredentialResourceDraft = Object.freeze({
     name: '',
     source: null,
-    disclosureCeiling: 'brokered_only',
+    deliveryPolicy: Object.freeze({ preferredAllowedModes: Object.freeze(['brokered'] as const) }),
     brokerPlacement: null,
     sessionUsePolicy: 'personal_allowed',
+    quotaVisible: true,
     audience: Object.freeze({ allMembers: null, groups: new Map(), members: new Map() }),
     requestPolicy: EMPTY_TEAM_CREDENTIAL_POLICY_DRAFT,
     limits: Object.freeze([]),
@@ -98,18 +100,21 @@ export const EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT: TeamCredentialResourceDraft =
  */
 export function teamCredentialResourceDraftFromSummary(
     resource: TeamCredentialResourceSummaryV1,
+    /** The recipient projection opened under this resource's display-name binding. */
+    displayName: string,
     limits: readonly TeamCredentialUsageLimitV1[] = [],
 ): TeamCredentialResourceDraft {
     return {
-        name: resource.displayName,
+        name: displayName,
         source: resource.source,
-        disclosureCeiling: resource.disclosureCeiling,
+        deliveryPolicy: resource.deliveryPolicy,
         brokerPlacement: resource.brokerPlacement,
         sessionUsePolicy: resource.sessionUsePolicy,
+        quotaVisible: resource.quotaVisible ?? true,
         audience: {
-            allMembers: resource.allMembersDeliveryMode,
-            groups: new Map(resource.groupGrants.map((grant) => [grant.teamGroupId, grant.deliveryMode])),
-            members: new Map(resource.memberGrants.map((grant) => [grant.teamMembershipId, grant.deliveryMode])),
+            allMembers: resource.allMembersAllowedRoutes,
+            groups: new Map(resource.groupGrants.map((grant) => [grant.teamGroupId, grant.allowedRoutes])),
+            members: new Map(resource.memberGrants.map((grant) => [grant.teamMembershipId, grant.allowedRoutes])),
         },
         requestPolicy: teamCredentialPolicyDraftFromPolicy(resource.requestPolicy),
         limits: limits.map((limit) => ({
@@ -186,16 +191,23 @@ function limitKey(limit: TeamCredentialLimitDraft): string {
     ]);
 }
 
+function audienceKey(audience: AudienceDraft): string {
+    return JSON.stringify([
+        orderedStrings(audience.allMembers),
+        orderedEntries(audience.groups).map(([id, routes]) => [id, orderedStrings(routes)]),
+        orderedEntries(audience.members).map(([id, routes]) => [id, orderedStrings(routes)]),
+    ]);
+}
+
 export function teamCredentialResourceDraftFingerprint(draft: TeamCredentialResourceDraft): string {
     return JSON.stringify([
         draft.name,
         sourceKey(draft.source),
-        draft.disclosureCeiling,
+        draft.deliveryPolicy.preferredAllowedModes,
         placementKey(draft.brokerPlacement),
         draft.sessionUsePolicy,
-        draft.audience.allMembers,
-        orderedEntries(draft.audience.groups),
-        orderedEntries(draft.audience.members),
+        draft.quotaVisible,
+        audienceKey(draft.audience),
         policyKey(draft.requestPolicy),
         [...draft.limits].map(limitKey).sort((left, right) => left.localeCompare(right)),
         limitKey(draft.pendingLimit),
@@ -221,16 +233,16 @@ export function teamCredentialUsageLimitDeltaFromDraft(
     };
 }
 
-function directAudienceEntries(audience: AudienceDraft): readonly unknown[] {
-    const directMode = (mode: TeamCredentialDeliveryModeV1 | null) => mode === 'direct' || mode === 'both';
+function disclosureAudienceEntries(audience: AudienceDraft, route: 'direct' | 'vendor-native'): readonly unknown[] {
+    const discloses = (routes: readonly TeamCredentialRouteV1[] | null) => routes?.includes(route) === true;
     return [
-        ...(directMode(audience.allMembers) ? [['all_members', audience.allMembers]] : []),
+        ...(discloses(audience.allMembers) ? [['all_members']] : []),
         ...orderedEntries(audience.groups)
-            .filter(([, mode]) => directMode(mode))
-            .map(([id, mode]) => ['group', id, mode]),
+            .filter(([, mode]) => discloses(mode))
+            .map(([id]) => ['group', id]),
         ...orderedEntries(audience.members)
-            .filter(([, mode]) => directMode(mode))
-            .map(([id, mode]) => ['member', id, mode]),
+            .filter(([, mode]) => discloses(mode))
+            .map(([id]) => ['member', id]),
     ];
 }
 
@@ -245,17 +257,19 @@ function directAudienceEntries(audience: AudienceDraft): readonly unknown[] {
 export function narrowTeamCredentialResourceDraftToBrokeredOnly(
     draft: TeamCredentialResourceDraft,
 ): TeamCredentialResourceDraft {
-    const narrowGrants = (grants: ReadonlyMap<string, TeamCredentialDeliveryModeV1>) => new Map(
-        [...grants].flatMap(([id, mode]) => {
-            const narrowed = narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(mode);
+    const narrow = (routes: readonly TeamCredentialRouteV1[] | null): readonly TeamCredentialRouteV1[] | null =>
+        routes?.includes('brokered') ? ['brokered'] : null;
+    const narrowGrants = (grants: AudienceDraft['groups']) => new Map(
+        [...grants].flatMap(([id, routes]) => {
+            const narrowed = narrow(routes);
             return narrowed === null ? [] : [[id, narrowed] as const];
         }),
     );
     return {
         ...draft,
-        disclosureCeiling: 'brokered_only',
+        deliveryPolicy: { preferredAllowedModes: ['brokered'] },
         audience: {
-            allMembers: narrowTeamCredentialDeliveryModeToBrokeredOnlyV1(draft.audience.allMembers),
+            allMembers: narrow(draft.audience.allMembers),
             groups: narrowGrants(draft.audience.groups),
             members: narrowGrants(draft.audience.members),
         },
@@ -263,17 +277,19 @@ export function narrowTeamCredentialResourceDraftToBrokeredOnly(
 }
 
 /** Identity of the exact material-disclosure consequence acknowledged by a user. */
-export function teamCredentialDirectDisclosureConsequenceFingerprint(
+export function teamCredentialDisclosureConsequenceFingerprint(
     targetKey: string,
     draft: TeamCredentialResourceDraft,
 ): string | null {
-    const audience = directAudienceEntries(draft.audience);
-    if (draft.source === null || draft.disclosureCeiling !== 'direct_allowed' || audience.length === 0) return null;
+    const directAudience = draft.deliveryPolicy.preferredAllowedModes.includes('direct')
+        ? disclosureAudienceEntries(draft.audience, 'direct') : [];
+    const nativeAllowed = draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native');
+    if (draft.source === null || (!nativeAllowed && directAudience.length === 0)) return null;
     return JSON.stringify([
         targetKey,
         sourceKey(draft.source),
-        draft.disclosureCeiling,
-        audience,
+        directAudience,
+        nativeAllowed ? disclosureAudienceEntries(draft.audience, 'vendor-native') : null,
     ]);
 }
 
@@ -291,7 +307,7 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
     const initial = input.initial ?? EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT;
     const [draft, setDraftState] = React.useState<TeamCredentialResourceDraft>(initial);
     const [baseline, setBaseline] = React.useState<TeamCredentialResourceDraft>(initial);
-    const [acceptedDirectDisclosureFingerprint, setAcceptedDirectDisclosureFingerprint] = React.useState<string | null>(null);
+    const [acceptedDisclosureFingerprint, setAcceptedDisclosureFingerprint] = React.useState<string | null>(null);
     const targetRef = React.useRef(input.targetKey);
 
     React.useEffect(() => {
@@ -299,7 +315,7 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
         targetRef.current = input.targetKey;
         setDraftState(initial);
         setBaseline(initial);
-        setAcceptedDirectDisclosureFingerprint(null);
+        setAcceptedDisclosureFingerprint(null);
     }, [initial, input.targetKey]);
 
     const setDraft = React.useCallback((next: React.SetStateAction<TeamCredentialResourceDraft>) => {
@@ -311,10 +327,10 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
     const reset = React.useCallback((next: TeamCredentialResourceDraft) => {
         setDraftState(next);
         setBaseline(next);
-        setAcceptedDirectDisclosureFingerprint(null);
+        setAcceptedDisclosureFingerprint(null);
     }, []);
-    const directDisclosureFingerprint = teamCredentialDirectDisclosureConsequenceFingerprint(input.targetKey, draft);
-    const baselineDirectDisclosureFingerprint = teamCredentialDirectDisclosureConsequenceFingerprint(input.targetKey, baseline);
+    const disclosureFingerprint = teamCredentialDisclosureConsequenceFingerprint(input.targetKey, draft);
+    const baselineDisclosureFingerprint = teamCredentialDisclosureConsequenceFingerprint(input.targetKey, baseline);
     return {
         draft,
         baseline,
@@ -322,46 +338,53 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
         updateDisclosureConsequence,
         reset,
         isDirty: teamCredentialResourceDraftFingerprint(draft) !== teamCredentialResourceDraftFingerprint(baseline),
-        directDisclosureAccepted: directDisclosureFingerprint === null
-            || directDisclosureFingerprint === baselineDirectDisclosureFingerprint
-            || directDisclosureFingerprint === acceptedDirectDisclosureFingerprint,
-        directDisclosureFingerprint,
-        isDirectDisclosureAcceptedForDraft: React.useCallback((next: TeamCredentialResourceDraft) => {
-            const fingerprint = teamCredentialDirectDisclosureConsequenceFingerprint(input.targetKey, next);
+        hasAudienceChanges: () => audienceKey(draft.audience) !== audienceKey(baseline.audience),
+        disclosureAccepted: disclosureFingerprint === null
+            || disclosureFingerprint === baselineDisclosureFingerprint
+            || disclosureFingerprint === acceptedDisclosureFingerprint,
+        disclosureFingerprint,
+        // Existing disclosure is accepted content, not confirmation given in this edit.
+        disclosureReviewCompleted: disclosureFingerprint !== null
+            && disclosureFingerprint === acceptedDisclosureFingerprint,
+        isDisclosureAcceptedForDraft: React.useCallback((next: TeamCredentialResourceDraft) => {
+            const fingerprint = teamCredentialDisclosureConsequenceFingerprint(input.targetKey, next);
             return fingerprint === null
-                || fingerprint === baselineDirectDisclosureFingerprint
-                || fingerprint === acceptedDirectDisclosureFingerprint;
-        }, [acceptedDirectDisclosureFingerprint, baselineDirectDisclosureFingerprint, input.targetKey]),
-        acceptDirectDisclosure: React.useCallback(() => {
-            setAcceptedDirectDisclosureFingerprint(directDisclosureFingerprint);
-        }, [directDisclosureFingerprint]),
-        acceptDirectDisclosureForDraft: React.useCallback((next: TeamCredentialResourceDraft) => {
-            setAcceptedDirectDisclosureFingerprint(
-                teamCredentialDirectDisclosureConsequenceFingerprint(input.targetKey, next),
+                || fingerprint === baselineDisclosureFingerprint
+                || fingerprint === acceptedDisclosureFingerprint;
+        }, [acceptedDisclosureFingerprint, baselineDisclosureFingerprint, input.targetKey]),
+        acceptDisclosure: React.useCallback(() => {
+            setAcceptedDisclosureFingerprint(disclosureFingerprint);
+        }, [disclosureFingerprint]),
+        acceptDisclosureForDraft: React.useCallback((next: TeamCredentialResourceDraft) => {
+            setAcceptedDisclosureFingerprint(
+                teamCredentialDisclosureConsequenceFingerprint(input.targetKey, next),
             );
         }, [input.targetKey]),
-        resetDirectDisclosureConsent: React.useCallback(() => setAcceptedDirectDisclosureFingerprint(null), []),
+        resetDisclosureConsent: React.useCallback(() => setAcceptedDisclosureFingerprint(null), []),
     } as const;
 }
 
 /**
  * The one confirmation shown before a draft starts disclosing material.
  *
- * Four editors reach this decision — choosing a source, widening the ceiling,
- * and granting direct delivery from either the create or the edit audience —
- * and they must not drift into four different promises about what disclosure
- * means. Each caller still decides whether its draft has already acknowledged
+ * Create/edit source and audience changes use the same reviewed direct/vendor
+ * consequences. Each caller decides whether its draft has already acknowledged
  * this exact consequence, so the question appears once per distinct consequence
  * rather than once per press — and a draft that needs no question is applied
  * without waiting on one.
  */
-export async function confirmTeamCredentialDirectDisclosure(): Promise<boolean> {
+export async function confirmTeamCredentialDisclosure(draft: TeamCredentialResourceDraft): Promise<boolean> {
+    const nativeAllowed = draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native');
+    const directAllowed = draft.deliveryPolicy.preferredAllowedModes.includes('direct')
+        && disclosureAudienceEntries(draft.audience, 'direct').length > 0;
     return await Modal.confirm(
-        t('teams.credentials.audience.directTitle'),
-        t('teams.credentials.audience.directBody'),
+        nativeAllowed ? t('teams.credentials.nativeDisclosure.title') : t('teams.credentials.audience.directTitle'),
+        nativeAllowed ? [t('teams.credentials.nativeDisclosure.body'),
+            ...(directAllowed ? [t('teams.credentials.audience.directBody')] : []),
+        ].join('\n\n') : t('teams.credentials.audience.directBody'),
         {
-            confirmText: t('teams.credentials.audience.directConfirm'),
-            cancelText: t('teams.credentials.audience.keepBrokered'),
+            confirmText: nativeAllowed ? t('teams.credentials.nativeDisclosure.confirm') : t('teams.credentials.audience.directConfirm'),
+            cancelText: nativeAllowed ? t('common.cancel') : t('teams.credentials.audience.keepBrokered'),
             destructive: true,
         },
     );
@@ -387,28 +410,31 @@ export async function confirmTeamCredentialDisclosureWidening(): Promise<boolean
 type TeamCredentialBrokerPresentation = TeamCredentialResourceSummaryV1['brokerPresentation'];
 
 const NO_MACHINES: readonly never[] = Object.freeze([]);
+const NO_POOL_DISPLAY_NAMES: Readonly<Record<string, string | null>> = Object.freeze({});
 
 /** The draft broker location, named for a review or summary line. */
 export function teamCredentialBrokerPlacementDraftLabel(input: Readonly<{
+    serverId: string;
     placement: TeamCredentialBrokerPlacementV1 | null;
     brokerPresentation: TeamCredentialBrokerPresentation;
     pickerRows: Parameters<typeof presentTeamCredentialBrokerMachineCandidate>[0]['pickerRows'];
+    poolDisplayNames?: Readonly<Record<string, string | null>>;
 }>): string {
     const { placement } = input;
     if (placement === null) return t('teams.credentials.detail.brokerNone');
     if (placement.kind === 'machine_pool') {
         const pool = input.brokerPresentation.eligiblePools.find((candidate) => candidate.poolId === placement.poolId)
             ?? input.brokerPresentation.selectedPool;
-        return brokerPoolChoiceLabel(pool?.poolId === placement.poolId ? pool : { displayName: null });
+        return brokerPoolChoiceLabel({
+            displayName: pool?.poolId === placement.poolId
+                ? input.poolDisplayNames?.[placement.poolId] ?? null
+                : null,
+        });
     }
-    const row = input.pickerRows.find((candidate) => candidate.candidate.target.machineId === placement.machineId);
-    return row
-        ? presentTeamCredentialBrokerMachineCandidate({
-            candidate: row.candidate,
-            pickerRows: input.pickerRows,
-            unnamedTitle: t('teams.credentials.detail.brokerUnnamedMachine'),
-        }).title
-        : t('teams.credentials.detail.brokerUnnamedMachine');
+    return teamCredentialBrokerMachineLabel({
+        serverId: input.serverId, machineId: placement.machineId, pickerRows: input.pickerRows,
+        unnamedTitle: t('teams.credentials.detail.brokerUnnamedMachine'),
+    }) ?? t('teams.credentials.detail.brokerUnnamedMachine');
 }
 
 /**
@@ -434,16 +460,29 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
     placement: TeamCredentialBrokerPlacementV1 | null;
     disabled: boolean;
     onChange: (placement: TeamCredentialBrokerPlacementV1 | null) => void;
+    /** Names the credential the choice is for when the editor sits among several (a pool's Shared with Teams). */
+    title?: string;
+    /** Recipient-safe Pool labels are opened by the mounted owner, never by this draft module. */
+    poolDisplayNames?: Readonly<Record<string, string | null>>;
 }>) {
-    const { brokerPresentation, disabled, onChange, placement, savedPlacement, scope, testIDPrefix } = props;
+    const {
+        brokerPresentation,
+        disabled,
+        onChange,
+        placement,
+        poolDisplayNames = NO_POOL_DISPLAY_NAMES,
+        savedPlacement,
+        scope,
+        testIDPrefix,
+    } = props;
     const activeScope = useActiveServerAccountScope();
-    const machineLists = useMachineListByServerId();
+    const homeMachines = useMachineListForServer(scope.serverId);
     const pickerRows = useMachineAdministrationTargetPickerRows();
     const machines = React.useMemo(() => (
         activeScope?.serverId === scope.serverId && activeScope.accountId === scope.accountId
-            ? machineLists[scope.serverId] ?? NO_MACHINES
+            ? homeMachines ?? NO_MACHINES
             : NO_MACHINES
-    ), [activeScope, machineLists, scope.accountId, scope.serverId]);
+    ), [activeScope, homeMachines, scope.accountId, scope.serverId]);
     // A resource whose Home offers no Pool for this source has no Pool decision
     // to make, so its custodian's unrelated personal Pool catalog is never
     // hydrated to render an empty group.
@@ -460,6 +499,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
     const poolRows = buildMachinePoolRowPresentations(
         projectedPools.filter((candidate) => eligiblePoolById.has(candidate.pool.id)),
         (candidate) => resolveMachinePoolEnabledMemberLabels(candidate, machines).join(', '),
+        (candidate) => poolDisplayNames[candidate.pool.id]?.trim() || t('teams.credentials.detail.brokerChosen'),
     );
     const draftPoolPlacement = placement?.kind === 'machine_pool' ? placement : null;
     const savedPoolPlacement = savedPlacement?.kind === 'machine_pool' ? savedPlacement : null;
@@ -502,7 +542,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
             <MachineAdministrationTargetSelector
                 selection={machineSelection.selection}
                 testIDPrefix={testIDPrefix}
-                groupTitle={t('teams.credentials.detail.brokerLabel')}
+                groupTitle={props.title ?? t('teams.credentials.detail.brokerLabel')}
                 unselectedTitle={t('teams.credentials.detail.brokerNone')}
                 missingTargetTitle={t('teams.credentials.detail.brokerUnnamedMachine')}
                 missingTargetSubtitle={null}
@@ -511,7 +551,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                     candidate,
                     availabilityByMachineId: machineSelection.availabilityByMachineId,
                     updateRequiredDetail: t('teams.unavailable.updateRequired'),
-                    offlineDetail: t('teams.unavailable.offline'),
+                    offlineDetail: t('status.offline'),
                     unavailableDetail: t('common.unavailable'),
                     onlineDetail: t('status.online'),
                 })}
@@ -521,23 +561,13 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                     unnamedTitle: t('teams.credentials.detail.brokerUnnamedMachine'),
                 })}
             />
-            <ItemGroup
+            {/* A section with nothing to choose, load or clear is not shown. */}
+            {poolChoicesVisible || draftPoolPlacement !== null ? <ItemGroup
                 title={t('machinePools.myTitle')}
                 description={poolChoicesVisible ? t('machinePools.connectionSemantics') : undefined}
                 accessibilityRole="radiogroup"
                 accessibilityLabel={t('machinePools.myTitle')}
             >
-                {poolChoicesVisible ? (
-                    <Item
-                        testID={`${testIDPrefix}:machine-pools-caption`}
-                        title={<Eyebrow>{t('machinePools.myTitle')}</Eyebrow>}
-                        accessibilityLabel={t('machinePools.myTitle')}
-                        accessibilityRole="header"
-                        webRole="heading"
-                        mode="info"
-                        showChevron={false}
-                    />
-                ) : null}
                 {poolProjectionPending || poolProjectionFailed ? (
                     <Item
                         testID={poolProjectionFailed
@@ -563,7 +593,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                 ) : null}
                 {unavailablePoolIds.map((poolId) => {
                     const sourcePresentation = homePoolPresentation(poolId);
-                    const title = sourcePresentation?.displayName?.trim()
+                    const title = poolDisplayNames[poolId]?.trim()
                         || t('teams.credentials.detail.brokerChosen');
                     const availability = poolFeatureUnavailable
                         ? t('machinePools.featureUnavailable')
@@ -597,7 +627,7 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                         <Item
                             key={row.view.pool.id}
                             testID={`${testIDPrefix}:machine_pool:${row.view.pool.id}`}
-                            title={sourcePresentation.displayName?.trim() || row.view.pool.name}
+                            title={row.displayName}
                             subtitle={identity || undefined}
                             detail={availability}
                             accessibilityLabel={`${row.accessibilityName}. ${availability}`}
@@ -621,22 +651,30 @@ export const TeamCredentialBrokerPlacementSection = React.memo(function TeamCred
                         showChevron={false}
                     />
                 ) : null}
-            </ItemGroup>
+            </ItemGroup> : null}
         </>
     );
 });
 
-export function withAudienceEntry(current: ReadonlyMap<string, TeamCredentialDeliveryModeV1>, id: string, mode: TeamCredentialDeliveryModeV1 | null) { const next = new Map(current); if (mode === null) next.delete(id); else next.set(id, mode); return next; }
+export function withAudienceEntry(current: AudienceDraft['groups'], id: string, routes: readonly TeamCredentialRouteV1[] | null) { const next = new Map(current); if (routes === null) next.delete(id); else next.set(id, routes); return next; }
 export function offeredDeliveryModes(resource: Readonly<{
-    disclosureCeiling: TeamCredentialDisclosureCeilingV1;
+    deliveryPolicy: TeamCredentialResourceDraft['deliveryPolicy'];
     directExportSupport?: 'supported' | 'mixed' | 'unsupported';
+    directExportFailure?: TeamCredentialResourceSummaryV1['directExportFailure'];
 }>): readonly TeamCredentialDeliveryModeV1[] {
-    return resource.disclosureCeiling === 'direct_allowed'
+    const brokered = resource.deliveryPolicy.preferredAllowedModes.includes('brokered');
+    const direct = resource.deliveryPolicy.preferredAllowedModes.includes('direct')
         && resource.directExportSupport !== 'unsupported'
-        ? ['brokered', 'direct', 'both']
-        : ['brokered'];
+        && resource.directExportFailure === undefined;
+    return brokered && direct ? ['brokered', 'direct', 'both'] : direct ? ['direct'] : brokered ? ['brokered'] : [];
 }
-export const TeamCredentialDeliveryModeChooser = React.memo(function TeamCredentialDeliveryModeChooser(props: Readonly<{ principalKey: string; principalName: string; modes: readonly TeamCredentialDeliveryModeV1[]; current: TeamCredentialDeliveryModeV1 | null; disabled: boolean; onChoose: (mode: TeamCredentialDeliveryModeV1 | null) => void }>) { return <>{props.modes.map(mode => <Item key={mode} testID={`team-credential-audience-mode:${props.principalKey}:${mode}`} title={deliveryModeLabel(mode)} accessibilityLabel={`${props.principalName}, ${deliveryModeLabel(mode)}`} selected={props.current === mode} disabled={props.disabled} onPress={() => props.onChoose(mode)} showChevron={false} />)}{props.current === null ? null : <Item testID={`team-credential-audience-mode:${props.principalKey}:remove`} title={t('teams.credentials.audience.remove')} accessibilityLabel={`${props.principalName}, ${t('teams.credentials.audience.remove')}`} destructive disabled={props.disabled} onPress={() => props.onChoose(null)} showChevron={false} />}</>; });
+/** Presentation adapter for the existing broker/direct controls; `both` never means native. */
+export function teamCredentialAudienceRoutesForMode(mode: TeamCredentialDeliveryModeV1, current: readonly TeamCredentialRouteV1[] | null): readonly TeamCredentialRouteV1[] {
+    const routes: TeamCredentialRouteV1[] = mode === 'both' ? ['brokered', 'direct'] : [mode];
+    const retained = current?.filter(route => route === 'vendor-native' || routes.includes(route)) ?? [];
+    return [...retained, ...routes.filter(route => !retained.includes(route))];
+}
+export const TeamCredentialDeliveryModeChooser = React.memo(function TeamCredentialDeliveryModeChooser(props: Readonly<{ principalKey: string; principalName: string; modes: readonly TeamCredentialDeliveryModeV1[]; current: readonly TeamCredentialRouteV1[] | null; disabled: boolean; onChoose: (routes: readonly TeamCredentialRouteV1[] | null) => void }>) { return <>{props.modes.map(mode => <Item key={mode} testID={`team-credential-audience-mode:${props.principalKey}:${mode}`} title={deliveryModeLabel(mode)} accessibilityLabel={`${props.principalName}, ${deliveryModeLabel(mode)}`} selected={props.current !== null && props.current.includes('brokered') === (mode !== 'direct') && props.current.includes('direct') === (mode !== 'brokered')} disabled={props.disabled} onPress={() => props.onChoose(teamCredentialAudienceRoutesForMode(mode, props.current))} showChevron={false} />)}{props.current === null ? null : <Item testID={`team-credential-audience-mode:${props.principalKey}:remove`} title={t('teams.credentials.audience.remove')} accessibilityLabel={`${props.principalName}, ${t('teams.credentials.audience.remove')}`} destructive disabled={props.disabled} onPress={() => props.onChoose(null)} showChevron={false} />}</>; });
 
 export const TEAM_CREDENTIAL_REQUEST_PROTOCOL_KINDS: readonly TeamCredentialRequestProtocolKindV1[] = ['openai_responses', 'openai_chat_completions', 'anthropic_messages'];
 export function teamCredentialRequestProtocolKindFromProviderProtocol(

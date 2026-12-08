@@ -12,10 +12,18 @@ export type ModalCardDimensions = Readonly<{
 
 export type ModalCardDimensionOptions = Readonly<{
     fullscreen?: boolean;
+    /** A bottom sheet grows to the status-area bound before its body scrolls. */
+    sheet?: boolean;
     size?: ModalCardSizePreset;
     width?: number;
     maxHeightRatio?: number;
     viewportMargin?: number | Readonly<{ horizontal?: number; vertical?: number }>;
+    /**
+     * The shell holds the card's top edge in the upper part of the window (`webPlacement: 'top'`, a flow or a command
+     * surface): its bound is what remains under that top edge, less the gap it keeps at the bottom. The value is how
+     * many top-placed cards lie under this one (0 for the first); each steps it down so the one beneath keeps its title.
+     */
+    topPlacementDepth?: number;
 }>;
 
 type ModalCardDimensionPreset = Readonly<{
@@ -33,12 +41,28 @@ const DEFAULT_MODAL_CARD_VIEWPORT_MARGIN = {
 
 const MODAL_CARD_MIN_VERTICAL_VIEWPORT_MARGIN = DEFAULT_MODAL_CARD_VIEWPORT_MARGIN.vertical;
 
+/** The shared lab offset for top-placed web sheets, also reserved below the card. */
+export const MODAL_CARD_TOP_PLACEMENT_GAP_PX = 40;
+/** Deploy flow phone lab: the sheet starts immediately below the status area. */
+export const MODAL_SHEET_TOP_BOUND_PX = 54;
+/** How far a top-placed card opened over another sits below it: the card beneath keeps its title band in view (lab dt13). */
+export const MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX = 40;
+
+/** The top edge of a top-placed card in a window of this height, `depth` top-placed cards over the first. */
+export function resolveModalCardTopPlacementOffset(_windowHeight: number, depth: number): number {
+    return MODAL_CARD_TOP_PLACEMENT_GAP_PX
+        + depth * MODAL_CARD_TOP_PLACEMENT_STACK_STEP_PX;
+}
+
+/** A dialog's share of the window height: a short alert or prompt, and a value picker hung from its field. */
+export const MODAL_CARD_DIALOG_HEIGHT_RATIO = 0.48;
+
 const MODAL_CARD_PRESETS: Record<ModalCardSizePreset, ModalCardDimensionPreset> = {
     dialog: {
         minWidth: 280,
         maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.narrow,
         minHeight: 180,
-        heightRatio: 0.48,
+        heightRatio: MODAL_CARD_DIALOG_HEIGHT_RATIO,
     },
     md: {
         minWidth: 320,
@@ -94,16 +118,34 @@ export function resolveModalCardDimensions(
         ? Math.max(0, Math.floor(windowDimensions.width - viewportMargin.horizontal * 2))
         : preset.maxWidth;
 
+    // Like the height minimum below, the preset's minimum width is a preference: once the window width is known the
+    // card keeps at least a sheet's gutter on both sides, so a phone narrower than the minimum never cuts its edges off.
+    const fittedWidth = hasWindowWidth
+        ? Math.min(
+            clamp(availableWidth, preset.minWidth, preset.maxWidth),
+            Math.max(0, windowDimensions.width - 2 * HAPPIER_PAGE_METRICS.sheetInsetPx),
+        )
+        : clamp(availableWidth, preset.minWidth, preset.maxWidth);
     const width = options.width != null
         ? (hasWindowWidth
             ? Math.min(availableWidth, options.width)
             : clamp(options.width, preset.minWidth, preset.maxWidth))
-        : clamp(availableWidth, preset.minWidth, preset.maxWidth);
+        : fittedWidth;
 
+    const topPlaced = options.topPlacementDepth !== undefined;
+    const verticalReserve = topPlaced
+        ? resolveModalCardTopPlacementOffset(windowDimensions.height, options.topPlacementDepth ?? 0) + MODAL_CARD_TOP_PLACEMENT_GAP_PX
+        : viewportMargin.vertical * 2;
+    // A top-placed card that takes its preset's height is bounded by the window under its top edge less the gap it keeps
+    // below; the preset's centred share and cap don't stop it short (a flow's body scrolled with 101 px of window unused).
+    // A caller that names its own ratio (a command surface) keeps that ratio and the preset's cap.
+    const presetBound = !(topPlaced && options.maxHeightRatio === undefined);
+    const heightRatio = options.maxHeightRatio ?? (presetBound ? preset.heightRatio : 1);
+    const presetMaxHeight = presetBound ? preset.maxHeight : undefined;
     const availableHeight = hasWindowHeight
         ? Math.min(
-            Math.max(0, Math.floor(windowDimensions.height - viewportMargin.vertical * 2)),
-            Math.floor(windowDimensions.height * (options.maxHeightRatio ?? preset.heightRatio)),
+            Math.max(0, Math.floor(windowDimensions.height - verticalReserve)),
+            Math.floor(windowDimensions.height * heightRatio),
         )
         : (preset.maxHeight ?? preset.minHeight);
 
@@ -111,7 +153,9 @@ export function resolveModalCardDimensions(
     // the host reports a real height, the card must fit inside it; enforcing the
     // preset minimum here makes short browser/Tauri windows overflow their shell.
     const maxHeight = hasWindowHeight
-        ? Math.min(availableHeight, preset.maxHeight ?? availableHeight)
+        ? options.sheet
+            ? Math.max(0, windowDimensions.height - MODAL_SHEET_TOP_BOUND_PX)
+            : Math.min(availableHeight, presetMaxHeight ?? availableHeight)
         : clamp(availableHeight, preset.minHeight, preset.maxHeight ?? availableHeight);
 
     return {
@@ -125,7 +169,15 @@ export function useModalCardDimensions(options: ModalCardDimensionOptions = {}):
     const modalViewport = useModalContentViewport();
     const viewport = modalViewport ?? windowDimensions;
     return React.useMemo(
-        () => resolveModalCardDimensions(viewport, options),
-        [options, viewport.height, viewport.width],
+        () => {
+            const dimensions = resolveModalCardDimensions(viewport, options);
+            // Native's measured host already consumes its safe area (and keyboard). Keep the sheet's
+            // top bound in window coordinates without subtracting that area a second time.
+            return options.sheet ? {
+                ...dimensions,
+                maxHeight: Math.min(viewport.height, resolveModalCardDimensions(windowDimensions, options).maxHeight),
+            } : dimensions;
+        },
+        [options, viewport.height, viewport.width, windowDimensions.height, windowDimensions.width],
     );
 }

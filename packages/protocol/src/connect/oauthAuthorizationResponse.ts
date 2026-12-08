@@ -1,10 +1,38 @@
+import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '../server/urls/hostedWebappUrl.js';
 import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
+
+/** The web app route that relays a Connected Account authorization response to its daemon attempt. */
+export const CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1 = '/oauth/connected-account/callback';
+/** The hosted web app's relay, for a Home that advertises no web app of its own. */
+export const CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1 = `${HAPPIER_HOSTED_WEBAPP_URL_V1}${CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1}`;
+
+/**
+ * The redirect URI of one authorization-code attempt. A mode that declares no callback uses the relay at
+ * its Home's web app (`capabilities.server.webappUrl`, from `HAPPIER_WEBAPP_URL` or a bundled UI), so a
+ * self-hosted or QA web app registers its own. Daemon attempts retain validation and credential custody.
+ */
+export function resolveConnectedAccountOAuthCallbackUrlV1(input: Readonly<{
+  declared?: string;
+  homeWebappUrl?: string;
+}>): string {
+  if (input.declared) return input.declared;
+  let webapp: URL | null = null;
+  try { webapp = input.homeWebappUrl ? new URL(input.homeWebappUrl) : null; } catch { webapp = null; }
+  if (!webapp || (webapp.protocol !== 'https:' && webapp.protocol !== 'http:')) return CONNECTED_ACCOUNT_OAUTH_CALLBACK_URL_V1;
+  return `${webapp.origin}${webapp.pathname.replace(/\/+$/u, '')}${CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1}`;
+}
+
+export type OauthAuthorizationDenial = Readonly<{
+  error: string;
+  errorDescription?: string;
+  errorUri?: string;
+}>;
 
 export type OauthAuthorizationResponse =
   | Readonly<{ kind: 'invalid' }>
   | Readonly<{ kind: 'rawAuthorizationCode'; code: string }>
   | Readonly<{ kind: 'codeState'; code: string; state: string }>
-  | Readonly<{ kind: 'callback'; code?: string; state?: string; iss?: string; error?: string }>;
+  | Readonly<{ kind: 'callback'; code?: string; state?: string; iss?: string } & Partial<OauthAuthorizationDenial>>;
 
 function parseUrl(value: string, base?: URL): URL | null {
   try { return base ? new URL(value, base) : new URL(value); } catch { return null; }
@@ -67,8 +95,11 @@ export function parseOauthAuthorizationResponse(params: Readonly<{
   const code = url.searchParams.get('code') || hash.get('code') || undefined;
   const state = url.searchParams.get('state') || hash.get('state') || undefined;
   const error = url.searchParams.get('error') || hash.get('error') || undefined;
+  const errorDescription = error ? url.searchParams.get('error_description') ?? hash.get('error_description') : null;
+  const errorUri = error ? url.searchParams.get('error_uri') ?? hash.get('error_uri') : null;
   // Presence matters: an empty issuer must not be accepted as an omitted issuer.
   const iss = url.searchParams.get('iss') ?? hash.get('iss') ?? undefined;
   return { kind: 'callback', ...(code ? { code } : {}), ...(state ? { state } : {}),
-    ...(iss === undefined ? {} : { iss }), ...(error ? { error } : {}) };
+    ...(iss === undefined ? {} : { iss }), ...(error ? { error } : {}),
+    ...(errorDescription ? { errorDescription } : {}), ...(errorUri ? { errorUri } : {}) };
 }

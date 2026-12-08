@@ -1,4 +1,17 @@
+import { readDaemonSourceDeclarations } from './daemonSourceDeclarations';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { DATABASE_CAPTURE_RESOURCE_REF_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+import { projectTelemetryCaptureResourceDemandV1,
+    type PluginUiDatabaseConnectionReadReferenceV1, type PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
+import { isSelectedDeploymentDatabaseReadV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { selectCurrentTargetedContribution, type TargetedContributionAdmittedEntry } from '@happier-dev/plugin-sdk';
+import { createTargetedContributionsService, projectAdmittedTargetedContributionSnapshot,
+    requireAdmittedTargetedOperationExecutionBinding, resolveAdmittedTargetedOperationInput } from '@happier-dev/cli-common/plugins/registration';
+import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseDescribeInputV1Schema, DatabaseInsightSourceDescriptorV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readFile } from 'node:fs/promises';
 import { DaemonPluginUiCaptureSourceReadRequestSchema, DaemonPluginUiCaptureSourceReadResponseSchema } from '@happier-dev/protocol/daemon/pluginCaptureSources';
 import type { MachineLiveStreamCaptureRegistry } from '@/daemon/peer/mediation/stream/captureRegistry';
@@ -6,23 +19,40 @@ import { registerPluginCaptureSource } from '@/daemon/peer/mediation/stream/plug
 import { DaemonPluginStoredImageReadRequestSchema, DaemonPluginStoredImageReadResponseSchema } from '@happier-dev/protocol/daemon/pluginStoredImage';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { ApiMachineClient } from '@/api/apiMachine';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { projectMachineRecipeReadTarget } from '@/machines/setup/machineRecipeActionDeps';
+import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
+import { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
+import { createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
+import { openDaemonActionReadWatch } from './actionReadWatch';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { configuration } from '@/configuration';
-import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
+import { runTracedExternalActionStage, traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { resolveCliFeatureDecision, type CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import { readCurrentDaemonPluginCatalog } from '@/plugins/daemon/currentCatalog';
 import { readPluginSkills } from '@/prompts/skills/library/readPluginSkills';
 import { PluginSkillLibraryContentV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { mcpProjectionFamily } from '@/plugins/projection/registry/mcp';
+import { workflowsProjectionFamily } from '@/plugins/projection/registry/workflows';
 import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { skillsProjectionFamily } from '@/plugins/projection/registry/skills';
+import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema, DaemonPluginUiTargetedSurfaceMountV1Schema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginComposerReferenceSearchRequestSchema, DaemonPluginComposerReferenceSearchResponseSchema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema, PluginUiResourceBindingCapabilityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { embedProtocolJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { resolveDeclaredInputLeaves } from '@happier-dev/protocol/plugins/actions/v2';
 import type { DaemonPluginSettingsSnapshot, FeatureDecision, DaemonHostedWebFrameCapabilityV1, DaemonReactNativeHostRuntimeIdentityV1, ActionOperationDeclarationV1, DaemonContributionRegistryProjectionDescribeRequest, DaemonContributionRegistryProjectionDescribeResponse, DaemonPluginUiTargetedContributionsReadRequest, DaemonPluginUiTargetedContributionsReadResponse, PluginSettingFieldV2, DaemonPluginUiArtifactBytesReadResponse, DaemonPluginUiTargetedSurfaceMountV1, DaemonPluginStructuredMessageActionInvocationV1, MessageActionReferenceV1, MessageActionResolutionV1, PluginMachineExecutionOriginV1, PluginProjectionBrandAssetV2, PluginProjectionV2 } from '@happier-dev/protocol';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readPluginSettingSecretCustody } from '@happier-dev/protocol/plugins/contributions/settings';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectStructuredMessageActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     isPluginError,
@@ -33,11 +63,15 @@ import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { ScopedSettingsService } from '@happier-dev/plugin-sdk/settings';
 import { computePluginUiArtifactSha256DigestV1, isPluginUiHermesBytecodeArtifactV1, verifyPluginUiArtifactFileSetIntegrityV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { PluginUiSurfaceBindingV1Schema, selectPluginUiRendererChainMemberV1 } from '@happier-dev/protocol/plugins/contributions/ui/surfaceRegistry';
-import { projectPluginUiTargetedContributionIdentityV1, projectPluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import { projectPluginUiTargetedContributionIdentityV1, projectPluginUiTargetedContributionsV1, projectPluginUiTargetedContributionsWireV1 } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import { shareDaemonPluginUiTargetedContributionsReadResponse, type DaemonPluginUiTargetedContributionsSharedReadResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginUiArtifactDigestV1, PluginUiArtifactsManifestEntryV2, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import { DaemonPluginSettingsWatchRequestSchema, DaemonPluginSettingsWatchResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { DaemonPluginSettingsWatchResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { DaemonContributionRegistryProjectionDescribeUnchangedResponse } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, DAEMON_PROJECTION_SECTION_STALE_CODE,
+    type DaemonProjectionSectionSha256 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonPluginTargetedSourceDeclarationV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonPluginUiResourceDeclarationsByPluginIdV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -55,13 +89,6 @@ import type {
     AdmittedTargetedContributionSnapshot,
     ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
-import {
-    buildAgentsById,
-    buildResourcesById,
-    buildPluginConnectedAccountAdmissionProjectionV2,
-    buildPluginSettingsProjectionV2,
-    buildPluginProjectionV2,
-} from '@/plugins/projection/registry/projection/v2';
 import {
     projectDaemonEmbeddedPluginUiRenderer,
     projectDaemonComposerSurfaceCatalog,
@@ -104,7 +131,8 @@ import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/inst
 import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
 import type { DeclaredDaemonPluginSecretAdministrationPort } from '@/plugins/runtime/context/secrets';
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
-import { deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
+import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
+import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
 import {
     assertLocalSettingsDeclarationsAccessible,
     flattenLocalSettingsFields,
@@ -124,10 +152,18 @@ import {
 } from './daemonPluginCollectionCandidatePreparation';
 
 export type DaemonContributionRegistryProjectionRegistrationOptions = Readonly<{
+    /** Same receiving Machine's synchronous, already-opened metadata fact. */
+    readMachineMetadataSnapshot?: (machineId: string) => ReturnType<ApiMachineClient['getMachineMetadataSnapshot']> | undefined;
+    /** Same receiving Machine Action resolver used by the native service front door. */
+    resolveHostActionExecutor?: Parameters<typeof createDaemonHostResourceRead>[0]['resolveActionExecutor'];
+    readHostResourceAccountId?: () => string | null;
     /** Account caller provenance is read from the captured authenticated Home, never a Machine occurrence. */
     resolveAccountPluginExecutionSelection?: MountedAccountPluginExecutionSelectionResolver;
     /** The connected machine binds approval requests to its current Account custody. */
     requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+    /** Installed Account custody for Actions entering directly through the Machine RPC. */
+    resolveActionAutomationContext?: (context: RpcHandlerContext) => Promise<Pick<ActionExecutorContext,
+        'actionAutomationPort' | 'serverId' | 'serverIdentityId' | 'externalActionTarget'> | undefined>;
     resolveCaptureRegistry?: () => MachineLiveStreamCaptureRegistry | null;
     resolveRegistry?: () => Promise<ResolvedContributionRegistry>;
     resolveRuntimeRegistry?: () => Promise<ResolvedExecutablePluginRuntimeRegistry>;
@@ -165,48 +201,14 @@ export type DaemonContributionRegistryProjectionRegistrationOptions = Readonly<{
     resolveServerFeaturesSnapshot?: () => Promise<CliServerFeaturesSnapshot | undefined> | CliServerFeaturesSnapshot | undefined;
     processEnv?: NodeJS.ProcessEnv;
     reactNativeHostRuntime?: ReactNativeHostRuntimeReadinessIdentity;
-    observePluginExecution?: (request: Readonly<{
-        actionId: string;
-        title: string;
-        operation: ActionOperationDeclarationV1;
-        input: unknown;
-        requestId?: string;
-        sessionId?: string;
-        rpcContext?: RpcHandlerContext;
-        execute: (context: Readonly<{
-            signal: AbortSignal;
-            operationProgress: Readonly<{ update(progress: Readonly<{
-                label?: string; phase?: string; current?: number; total?: number;
-            }>): void }>;
-        }>) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
-    }>) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
+    observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
+    createFileDownloadPublisher?: (context: RpcHandlerContext) => NonNullable<ActionExecutorContext['prepareFileDownload']>;
     /** Current daemon-owned Connected Account purpose runtime for form choices. */
     resolveConnectedAccountPurposeBindingRuntime?: () => Pick<
         DaemonConnectedAccountPurposeBindingRuntime,
         'listActionFormConnectedAccountOptions'
     > | null;
 }>;
-
-function projectStructuredMessageActionFailure(result: Readonly<{
-    errorCode: string;
-    error: string;
-    retryable?: boolean;
-    data?: JsonValue;
-}>) {
-    const authorPayload = readPluginActionFailureAuthorPayload(result.data);
-    // Target invocation already redacts its failures; the same canonical
-    // projection also covers an operation observer's own thrown failure.
-    const message = result.error.trim();
-    return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
-        ok: false,
-        code: result.errorCode,
-        ...(message && message !== result.errorCode
-            ? { message: projectPluginFailureText(new Error(message)) }
-            : {}),
-        ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
-        ...(authorPayload.remediation === undefined ? {} : { remediation: authorPayload.remediation }),
-    });
-}
 
 /**
  * One built describe response, keyed by everything the build reads:
@@ -216,25 +218,22 @@ function projectStructuredMessageActionFailure(result: Readonly<{
 type ProjectionBuild = Readonly<{
     inputKey: string;
     response: DaemonContributionRegistryProjectionDescribeResponse;
+    readDeferredSections?: (bindingOverlay: boolean) => ReturnType<typeof buildDeferredDaemonProjectionSections>;
 }>;
 
 /**
- * Builds for the current runtime-registry generation, one per effective
- * output context and selection. Changed authority facts replace that context's
- * previous response; a new generation replaces the whole set.
+ * One complete build per handler/output context and selection. Manifest reads
+ * replace changed inputs; section pages finish the last advertised build.
  */
-let projectionBuildsGenerationToken: string | null = null;
-const projectionBuildsByKey = new Map<string, ProjectionBuild>();
-
-/**
- * Builds in flight right now, keyed by the exact current input witness. Callers arriving
- * while a build runs share it instead of each running their own — the
- * amplification once measured as 137,870 ms of concurrent work and 22 s
- * event-loop stalls on one daemon. An entry lives only until it settles, so a
- * failure is never latched onto later callers.
- */
-const inFlightProjectionBuildsByKey = new Map<string, Promise<ProjectionBuild>>();
-
+/** Section content addresses hash on Node's native SHA-256; protocol owns the encoding. */
+const nodeSha256: DaemonProjectionSectionSha256 = bytes => createHash('sha256').update(bytes).digest();
+const defaultProjectionBuildScope = {};
+const projectionBuildsByScope = new WeakMap<object, Readonly<{
+    complete: Map<string, ProjectionBuild>;
+    /** Share exact-input preparation only until it settles; failures are not latched. */
+    pending: Map<string, Promise<ProjectionBuild>>;
+}>>();
+let projectionBuildCacheRevision = 0;
 /**
  * The installed-package catalog, derived once per runtime registry rather than
  * re-read from disk per request. A registry is immutable; a plugin change
@@ -244,32 +243,52 @@ const installedPackagesByRuntimeRegistry = new WeakMap<
     ResolvedExecutablePluginRuntimeRegistry,
     Promise<readonly PluginCatalogEntry[]>
 >();
+/**
+ * Brand assets are immutable for a given runtime registry; derive and serialize
+ * them once per registry instead of re-sorting all targets and re-stringifying
+ * on every describe RPC.
+ */
+const brandAssetsByRuntimeRegistry = new WeakMap<
+    ResolvedExecutablePluginRuntimeRegistry,
+    Readonly<{
+        assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+        serialized: string;
+    }>
+>();
+/**
+ * Declarative projection models depend only on the immutable registry, its
+ * occurrence ids, and the evaluated catalog policy — reuse them across locales,
+ * client host runtimes, and execution-origin updates for the same registry.
+ */
+const declarativeModelsByRuntimeRegistry = new WeakMap<
+    ResolvedExecutablePluginRuntimeRegistry,
+    Map<string, Readonly<Record<string, import('@/plugins/runtime/invocation/services/declarativeModel').StablePluginDeclarativeModel>>>
+>();
 
 export function invalidateDaemonContributionRegistryProjectionCache(): void {
-    projectionBuildsByKey.clear();
-    projectionBuildsGenerationToken = null;
+    // Invalidate future manifests without discarding pages already advertised.
+    projectionBuildCacheRevision += 1;
 }
 
 /**
- * UI/Voice carry the person's settled confirmation. Automated origins ask
- * through the same durable approval owner as other contributed Actions.
+ * Automated origins ask through the approval owner. Native hosts carry their
+ * confirmation and use the same owner for the Action's automatic continuation.
  */
 function createPresentUserCurrentIntent(
-    presentUserIntent: 'confirmed' | undefined,
     requestCurrentIntent: DaemonContributionRegistryProjectionRegistrationOptions['requestCurrentIntent'],
 ): (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult> {
     return async request => {
         const surface = request.invocationSurface ?? request.surface;
-        if (surface === 'cli' || surface === 'agent' || surface === 'mcp') {
+        const automaticPresentInvocation = (surface === 'ui' || surface === 'voice')
+            && request.automaticChecks?.humanApprovalRequired === false;
+        if (surface === 'cli' || surface === 'agent' || surface === 'mcp' || automaticPresentInvocation) {
             request.signal?.throwIfAborted();
             if (!requestCurrentIntent) {
                 return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
             }
             return await requestCurrentIntent(request);
         }
-        return presentUserIntent === 'confirmed'
-            ? { status: 'approved', fingerprint: request.fingerprint }
-            : { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
+        return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     };
 }
 
@@ -304,6 +323,90 @@ function isExpectedPluginOccurrenceCurrent(
     } catch {
         return false;
     }
+}
+
+/** Project the signed Environment describe onto the daemon-owned connection demand. */
+function bindDatabaseConnectionResource(
+    registry: ResolvedExecutablePluginRuntimeRegistry,
+    reference: PluginUiDatabaseConnectionReadReferenceV1,
+    accountId: string | undefined,
+    context?: RpcHandlerContext,
+): PluginUiDatabaseConnectionReadReferenceV1['binding'] {
+    const authorization = context?.callerInputAuthorization?.binding;
+    const admission = authorization?.deploymentReadAdmission;
+    if (!isSelectedDeploymentDatabaseReadV1(admission)) return reference.binding;
+    if (!accountId) throw new PluginError({ code: 'requester_credentials_unavailable' });
+    const { callerPluginId, resource, context: surface } = reference.binding;
+    const describe = DatabaseDescribeInputV1Schema.safeParse(surface?.kind === 'surface' ? surface.launchInput : undefined);
+    if (!describe.success) throw new PluginError({ code: 'plugin_resource_request_invalid' });
+    const occurrence = registry.readPluginOccurrenceId?.(callerPluginId)
+        ?? registry.contributes.occurrenceIdsByPluginId?.[callerPluginId];
+    if (!occurrence) throw new PluginError({ code: 'plugin_resource_not_found' });
+    const demandKey = createHash('sha256').update(createCanonicalJsonSigningInput([
+        accountId, admission.databaseTarget, authorization?.deploymentDatabaseAccess ?? null,
+    ])).digest('hex');
+    return { callerPluginId, expectedCallerOccurrenceId: occurrence, resource,
+        context: { kind: 'surface', mountInstanceKey: `database-connection:${demandKey}`,
+            launchInput: { operation: 'describe', target: admission.databaseTarget } } };
+}
+
+function bindNativeCaptureResource(registry: ResolvedExecutablePluginRuntimeRegistry,
+    reference: PluginUiTelemetryCaptureReadReferenceV1, accountId: string | undefined) {
+    if (!accountId) throw new PluginError({ code: 'requester_credentials_unavailable' });
+    const callerPluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
+    const occurrence = registry.readPluginOccurrenceId?.(callerPluginId)
+        ?? registry.contributes.occurrenceIdsByPluginId?.[callerPluginId];
+    const launchInput = projectTelemetryCaptureResourceDemandV1(reference);
+    if (!launchInput || !occurrence) throw new PluginError({ code: 'plugin_resource_not_found' });
+    return { callerPluginId, expectedCallerOccurrenceId: occurrence,
+        resource: { pluginId: callerPluginId, localId: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId },
+        context: { kind: 'surface' as const, launchInput,
+            // The exact Account, operands and window share one producer between watch and read.
+            mountInstanceKey: `telemetry-capture:${createHash('sha256').update(createCanonicalJsonSigningInput([accountId, launchInput])).digest('hex')}` },
+    };
+}
+
+/** Resolve the descriptor Resource from the same admitted selection as its finite read. */
+async function bindSelectedInsightSourceResource(registry: ResolvedExecutablePluginRuntimeRegistry,
+    reference: Extract<PluginUiHostReadReferenceV1, { hostRead: 'database.insightSource' }>,
+    accountId: string | undefined, context: RpcHandlerContext | undefined) {
+    const mounted = context?.localActionContext?.mountedSelectedActionInput;
+    const signal = context?.signal;
+    if (!accountId || !mounted || !signal) throw new PluginError({ code: 'plugin_selected_action_input_unavailable' });
+    const { carrier } = mounted;
+    const point = { targetPluginId: DATABASE_INSIGHT_SOURCES_POINT_REF_V1.pluginId,
+        id: DATABASE_INSIGHT_SOURCES_POINT_REF_V1.pointId, protocol: DATABASE_INSIGHT_SOURCES_POINT_REF_V1.protocol };
+    const source = createTargetedContributionsService({
+        subscribeToCatalogChanges: () => () => {},
+        async readAdmittedSnapshot() {
+            const snapshot = registry.readAdmittedTargetedContributions?.({ targetPluginId: point.targetPluginId,
+                pointId: point.id, protocol: point.protocol });
+            if (!snapshot) throw new PluginError({ code: 'plugin_targeted_contributions_unavailable' });
+            return projectAdmittedTargetedContributionSnapshot(point, snapshot,
+                pluginId => registry.readPluginSourceCustody?.(pluginId) ?? null);
+        },
+    }).bind({ pluginId: point.targetPluginId, signal, isCurrent: () => !signal.aborted });
+    const selected = await selectCurrentTargetedContribution<TargetedContributionAdmittedEntry & { descriptor?: JsonValue }>({
+        service: source, point, selection: carrier.result.selection, operationRole: carrier.operation.role, signal });
+    if (selected.kind !== 'selected') throw new PluginError({ code: 'plugin_selected_action_input_unavailable' });
+    const descriptor = DatabaseInsightSourceDescriptorV1ProtocolSchema.safeParse(selected.contribution.descriptor);
+    if (!descriptor.success || !sameStrictJsonValue(descriptor.data.changeResourceRef, reference.resource))
+        throw new PluginError({ code: 'plugin_resource_not_found' });
+    const handle = selected.contribution.operations?.[carrier.operation.role];
+    if (!handle) throw new PluginError({ code: 'plugin_selected_action_input_unavailable' });
+    const seed = { plugin: { id: point.targetPluginId }, occurrenceId: selected.targetOccurrenceId,
+        sourceCustody: carrier.result.selection.target.sourceCustody, selectedActionInputCarrier: carrier,
+        isMountedCallerCurrent: mounted.isMountedCallerCurrent };
+    const operands = await resolveAdmittedTargetedOperationInput({ seed, assertCurrent: () => signal.throwIfAborted(),
+        input: carrier.result.input, binding: requireAdmittedTargetedOperationExecutionBinding(handle, seed),
+        expectedSelectedConnectedAccountRef: carrier.result.connectedAccount.kind === 'selected' ? carrier.result.connectedAccount.ref : null,
+        selectedActionInputClaimed: { current: false }, signal });
+    const callerPluginId = reference.resource.pluginId;
+    const occurrence = registry.readPluginOccurrenceId?.(callerPluginId);
+    if (!occurrence) throw new PluginError({ code: 'plugin_resource_not_found' });
+    return { callerPluginId, expectedCallerOccurrenceId: occurrence, resource: reference.resource,
+        context: { kind: 'surface' as const, launchInput: operands,
+            mountInstanceKey: `selected-insight:${createHash('sha256').update(createCanonicalJsonSigningInput([accountId, carrier.operation, operands])).digest('hex')}` } };
 }
 
 async function resolveProjectionServerFeaturesSnapshot(
@@ -342,48 +445,92 @@ async function resolveHostedWebFeatureDecision(
         }));
 }
 
-function createProjectionCacheKeyParts(input: Readonly<{
-    generation: number;
-    registryCacheToken: string;
+type ProjectionOutputContext = Readonly<{
+    eventObservationBindings?: boolean;
     selection?: ProjectionClientContext['selection'];
     pluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
-    brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
-    pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>>;
-    pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
-    targetActivationFacts?: ProjectionLease['targetActivationFacts'];
-    pluginDiagnosticsByPluginId?: ProjectionLease['pluginDiagnosticsByPluginId'];
-    /**
-     * The projected translation bundles depend on it, so two clients with
-     * different display locales must not share one cached body.
-     */
     requestedLocale?: string;
-}>): Readonly<Record<string, string>> {
+}>;
+
+function createProjectionOutputContext(input: ProjectionOutputContext) {
     const full = input.selection === undefined;
-    const admission = input.selection === 'connectedAccountAdmission';
     const hostedWeb = input.pluginUiHostRuntime?.hostedWeb;
     const reactNative = input.pluginUiHostRuntime?.reactNativeBundles;
-    const parts = {
-        generation: input.generation,
-        registryCacheToken: input.registryCacheToken,
+    return {
         selection: input.selection ?? 'full',
-        // Artifact admission consumes the Host UI API and physical-frame
-        // availability, not app release/channel or the frame adapter's name.
+        eventObservationBindings: full && input.eventObservationBindings === true,
+        // Artifact admission consumes physical-frame availability and the Host
+        // UI API, rather than the app release/channel or adapter's name.
         pluginUiHostRuntime: full ? {
             hostedWebEnabled: hostedWeb?.featureEnabled === true,
             hostedWebFrameAvailable: hostedWeb?.featureEnabled === true && hostedWeb.frameCapability !== undefined,
             reactNativeBundlesEnabled: reactNative?.featureEnabled === true,
             hostUiApiVersion: reactNative?.hostRuntime?.hostUiApiVersion ?? null,
         } : null,
-        brandAssetsByPluginId: full || admission ? input.brandAssetsByPluginId : null,
-        pluginExecutionOriginsByPluginId: full || admission ? input.pluginExecutionOriginsByPluginId : null,
-        pluginFinalPolicyCurrentRuntimes: (full || admission) && input.pluginFinalPolicyCurrentRuntimesById
-            ? [...input.pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right))
-            : [],
-        targetActivationFacts: full || admission ? input.targetActivationFacts ?? null : null,
-        pluginDiagnosticsByPluginId: full || admission ? input.pluginDiagnosticsByPluginId ?? null : null,
         requestedLocale: full ? input.requestedLocale ?? null : null,
     };
-    return Object.fromEntries(Object.entries(parts).map(([name, value]) => [name, JSON.stringify(value)]));
+}
+
+export function projectResourceRequesterContext(context?: RpcHandlerContext) {
+    if (!context) return undefined;
+    const executorContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke' });
+    return projectPluginResourceRequesterContext(executorContext,
+        context.originalActionEnvelope && context.callerInputAuthorization ? context.localActionContext : undefined);
+}
+
+function projectTargetActivationFactsForCacheKey(
+    facts: ProjectionLease['targetActivationFacts'],
+): unknown {
+    if (!facts) return null;
+    // Project only the fields adaptTargetActivationFacts actually consumes; omit
+    // occurredAtMs when a healthy target has no diagnostics so clock ticks never
+    // trigger spurious full-projection rebuilds.
+    return facts.map((fact) => ({
+        pluginId: fact.pluginId,
+        pluginVersion: fact.pluginVersion,
+        source: fact.source,
+        occurrenceId: fact.occurrenceId,
+        host: fact.host,
+        platform: fact.platform,
+        status: fact.status,
+        diagnostics: fact.diagnostics,
+        ...(fact.diagnostics.length > 0 || fact.status === 'unavailable'
+            ? { occurredAtMs: fact.occurredAtMs }
+            : {}),
+    }));
+}
+
+function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly<{
+    generation: number;
+    registryCacheToken: string;
+    brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+    brandAssetsSerialized?: string;
+    pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>>;
+    pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
+    targetActivationFacts?: ProjectionLease['targetActivationFacts'];
+    pluginDiagnosticsByPluginId?: ProjectionLease['pluginDiagnosticsByPluginId'];
+}>): Readonly<Record<string, string>> {
+    const full = input.selection === undefined;
+    const admission = input.selection === 'connectedAccountAdmission';
+    const execution = full || admission || input.selection === 'workflowMaterialization';
+    const parts = {
+        generation: input.generation,
+        registryCacheToken: input.registryCacheToken,
+        ...createProjectionOutputContext(input),
+        brandAssetsByPluginId: full || admission ? input.brandAssetsByPluginId : null,
+        pluginExecutionOriginsByPluginId: execution ? input.pluginExecutionOriginsByPluginId : null,
+        pluginFinalPolicyCurrentRuntimes: execution && input.pluginFinalPolicyCurrentRuntimesById
+            ? [...input.pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right))
+            : [],
+        targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey(input.targetActivationFacts) : null,
+        pluginDiagnosticsByPluginId: execution ? input.pluginDiagnosticsByPluginId ?? null : null,
+    };
+    return Object.fromEntries(Object.entries(parts).map(([name, value]) => [
+        name,
+        name === 'brandAssetsByPluginId' && (full || admission) && input.brandAssetsSerialized !== undefined
+            ? input.brandAssetsSerialized
+            : JSON.stringify(value),
+    ]));
 }
 
 /**
@@ -694,6 +841,7 @@ async function resolvePluginExecutionOriginsForProjection(
     opts: DaemonContributionRegistryProjectionRegistrationOptions | undefined,
     registry: ResolvedContributionRegistry,
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null,
+    selectedPluginIds?: ReadonlySet<string>,
 ): Promise<Readonly<Record<string, PluginMachineExecutionOriginV1>>> {
     let context: Readonly<{ serverIdentityId: string; machineId: string }> | null = null;
     try {
@@ -707,7 +855,7 @@ async function resolvePluginExecutionOriginsForProjection(
 
     // Availability qualifies source eligibility; the admitted runtime custody
     // supplies source identity. Actual install-registry ids retain precedence.
-    const materializationIdsByPluginId = {
+    const materializationIdsByPluginId = selectedPluginIds ? {} : {
         ...Object.fromEntries((runtimeRegistry?.readReleaseLessMaterializations?.() ?? [])
             .filter((materialization) => materialization.enabled
                 && materialization.trustState === 'trusted'
@@ -716,7 +864,7 @@ async function resolvePluginExecutionOriginsForProjection(
         ...(registry.materializationIdsByPluginId ?? {}),
     };
     const originsByPluginId: Record<string, PluginMachineExecutionOriginV1> = {};
-    for (const pluginId of Object.keys(materializationIdsByPluginId)) {
+    for (const pluginId of selectedPluginIds ?? Object.keys(materializationIdsByPluginId)) {
         const origin = resolvePluginMachineExecutionOrigin({
             pluginId,
             context,
@@ -730,24 +878,12 @@ async function resolvePluginExecutionOriginsForProjection(
 
 /**
  * A host-presented provenance arm is meaningful only for the Action's
- * declarative semantic placement. Absence remains the existing non-Composer
- * compatibility path, so it is deliberately not inferred from this catalog.
+ * declarative semantic placement. Raw Machine Actions use action.invoke.
  */
 function isComposerActionPlacement(binding: string): boolean {
     return binding === 'composer.primary'
         || binding === 'composer.more'
         || binding === 'composer.slash';
-}
-
-function actionRequiresHostPresentedInvocation(
-    action: Readonly<{
-        definition: Readonly<{ placementBindings?: readonly string[] }>;
-    }> | undefined,
-): boolean {
-    const bindings = action?.definition.placementBindings ?? [];
-    return bindings.length > 0 && bindings.every((binding) => (
-        isComposerActionPlacement(binding) || binding === 'message.menu'
-    ));
 }
 
 function isHostPresentedActionInvocationAvailable(
@@ -773,9 +909,16 @@ function isHostPresentedActionInvocationAvailable(
 function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
     registry: ResolvedContributionRegistry;
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
-}>): Readonly<Record<string, PluginProjectionBrandAssetV2>> {
-    const readBrandAsset = input.runtimeRegistry?.getPluginBrandAsset;
-    if (!readBrandAsset) return Object.freeze({});
+}>): Readonly<{
+    assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+    serialized: string;
+}> {
+    const runtimeRegistry = input.runtimeRegistry;
+    const readBrandAsset = runtimeRegistry?.getPluginBrandAsset;
+    if (!runtimeRegistry || !readBrandAsset) return Object.freeze({ assets: Object.freeze({}), serialized: '{}' });
+
+    const cached = brandAssetsByRuntimeRegistry.get(runtimeRegistry);
+    if (cached) return cached;
 
     const assetsByPluginId: Record<string, PluginProjectionBrandAssetV2> = {};
     const pluginIds = [...new Set(input.registry.activationTargets.map((target) => target.pluginId))]
@@ -784,7 +927,10 @@ function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
         const asset = readBrandAsset(pluginId);
         if (asset !== undefined) assetsByPluginId[pluginId] = asset;
     }
-    return Object.freeze(assetsByPluginId);
+    const assets = Object.freeze(assetsByPluginId);
+    const entry = Object.freeze({ assets, serialized: JSON.stringify(assets) });
+    brandAssetsByRuntimeRegistry.set(runtimeRegistry, entry);
+    return entry;
 }
 
 async function resolveProjectionHostRuntime(
@@ -1222,7 +1368,6 @@ async function readPluginSettingsSnapshot(params: Readonly<{
 
 async function acquireProjectionContributionRegistryLease(
     opts: DaemonContributionRegistryProjectionRegistrationOptions | undefined,
-    generation: number,
     requireRuntimeRegistry = false,
 ): Promise<Readonly<{
     registry: ResolvedContributionRegistry;
@@ -1239,7 +1384,7 @@ async function acquireProjectionContributionRegistryLease(
             pluginDiagnosticsByPluginId: lease.registry.pluginDiagnosticsByPluginId,
             targetActivationFacts: lease.registry.targetActivationFacts ?? null,
             runtimeRegistry: lease.registry,
-            cacheToken: `runtime:${generation}`,
+            cacheToken: 'runtime',
             release: lease.release,
         };
     };
@@ -1260,13 +1405,15 @@ async function acquireProjectionContributionRegistryLease(
         pluginDiagnosticsByPluginId: registry.pluginDiagnosticsByPluginId,
         targetActivationFacts: null,
         runtimeRegistry: null,
-        cacheToken: `metadata:${generation}`,
+        cacheToken: 'metadata',
         release: async () => {},
     };
 }
 
 type ProjectionClientContext = Readonly<{
-    selection?: 'agents' | 'settings' | 'connectedAccountAdmission';
+    eventObservationBindings?: boolean;
+    sectionRead?: Exclude<DaemonContributionRegistryProjectionDescribeRequest, { selection: string }>['sectionRead'];
+    selection?: Exclude<DaemonContributionRegistryProjectionDescribeRequest['selection'], 'skills' | 'mountedActions'>;
     locale?: string;
     reactNativeHostRuntimeIdentity?: DaemonReactNativeHostRuntimeIdentityV1;
     hostedWebFrameCapability?: DaemonHostedWebFrameCapabilityV1;
@@ -1308,12 +1455,14 @@ async function withProjectionBuild<T>(
     consume: (build: ProjectionBuild, lease: ProjectionLease) => T | Promise<T>,
     signal?: AbortSignal,
 ): Promise<T> {
-    const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
-    const lease = await acquireProjectionContributionRegistryLease(opts, generation, requireRuntimeRegistry);
+    const lease = await acquireProjectionContributionRegistryLease(opts, requireRuntimeRegistry);
     try {
+        // Lease acquisition can publish a recovered Account census.
+        const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
         signal?.throwIfAborted();
         const full = context.selection === undefined;
         const admission = context.selection === 'connectedAccountAdmission';
+        const execution = full || admission || context.selection === 'workflowMaterialization';
         const resolvedPluginUiHostRuntime = full ? await resolveProjectionHostRuntime(opts, {
             ...(context.reactNativeHostRuntimeIdentity
                 ? { reactNativeHostRuntimeIdentity: context.reactNativeHostRuntimeIdentity }
@@ -1322,13 +1471,33 @@ async function withProjectionBuild<T>(
                 ? { hostedWebFrameCapability: context.hostedWebFrameCapability }
                 : {}),
         }) : undefined;
-        const pluginExecutionOriginsByPluginId = full || admission ? await resolvePluginExecutionOriginsForProjection(
+        const cacheScope = opts ?? defaultProjectionBuildScope;
+        let scopedBuilds = projectionBuildsByScope.get(cacheScope);
+        if (!scopedBuilds) {
+            scopedBuilds = { complete: new Map(), pending: new Map() };
+            projectionBuildsByScope.set(cacheScope, scopedBuilds);
+        }
+        const projectionBuildsByKey = scopedBuilds.complete;
+        const inFlightProjectionBuildsByKey = scopedBuilds.pending;
+        const contextKey = JSON.stringify(createProjectionOutputContext({
+            selection: context.selection,
+            pluginUiHostRuntime: resolvedPluginUiHostRuntime,
+            requestedLocale: context.locale,
+            eventObservationBindings: context.eventObservationBindings,
+        }));
+        // A page finishes the immutable revision already advertised to this
+        // output context. Its plugin-wide facts belong to that build, rather
+        // than being read and serialized again for every body page.
+        const complete = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
+        if (context.sectionRead && complete) return await consume(complete, lease);
+        const pluginExecutionOriginsByPluginId = execution ? await resolvePluginExecutionOriginsForProjection(
             opts,
             lease.registry,
             lease.runtimeRegistry,
         ) : {};
         const baseInputs: ProjectionBuildInputs = {
             generation,
+            eventObservationBindings: full && context.eventObservationBindings === true,
             ...(context.selection ? { selection: context.selection } : {}),
             ...(resolvedPluginUiHostRuntime ? { resolvedPluginUiHostRuntime } : {}),
             brandAssetsByPluginId: {},
@@ -1336,38 +1505,37 @@ async function withProjectionBuild<T>(
             installedPackages: [],
             ...(full && context.locale ? { locale: context.locale } : {}),
         };
-        if (lease.runtimeRegistry && projectionBuildsGenerationToken !== lease.cacheToken) {
-            projectionBuildsByKey.clear();
-            projectionBuildsGenerationToken = lease.cacheToken;
-        }
+        const cacheRevision = projectionBuildCacheRevision;
         const capture = (inputs: ProjectionBuildInputs) => {
             const currentLease = {
                 ...lease,
                 targetActivationFacts: lease.runtimeRegistry?.targetActivationFacts ?? lease.targetActivationFacts,
                 pluginDiagnosticsByPluginId: lease.runtimeRegistry?.pluginDiagnosticsByPluginId ?? lease.pluginDiagnosticsByPluginId,
             };
+            const brandAssetsResult = full || admission
+                ? readCurrentPluginBrandAssetsForProjection({
+                    registry: lease.registry,
+                    runtimeRegistry: lease.runtimeRegistry,
+                })
+                : null;
             const currentInputs = { ...inputs,
-                brandAssetsByPluginId: full || admission ? readCurrentPluginBrandAssetsForProjection({
-                    registry: lease.registry, runtimeRegistry: lease.runtimeRegistry,
-                }) : inputs.brandAssetsByPluginId,
+                brandAssetsByPluginId: brandAssetsResult ? brandAssetsResult.assets : inputs.brandAssetsByPluginId,
                 pluginFinalPolicyCurrentRuntimesById: lease.runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById,
             };
             const parts = createProjectionCacheKeyParts({ generation, registryCacheToken: lease.cacheToken,
+                eventObservationBindings: currentInputs.eventObservationBindings,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
+                ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
                 pluginExecutionOriginsByPluginId: currentInputs.pluginExecutionOriginsByPluginId,
                 pluginFinalPolicyCurrentRuntimesById: currentInputs.pluginFinalPolicyCurrentRuntimesById,
                 targetActivationFacts: currentLease.targetActivationFacts,
                 pluginDiagnosticsByPluginId: currentLease.pluginDiagnosticsByPluginId,
                 ...(context.locale ? { requestedLocale: context.locale } : {}),
             });
-            return { lease: currentLease, inputs: currentInputs, parts, inputKey: JSON.stringify(parts) };
+            return { lease: currentLease, inputs: currentInputs, parts, inputKey: JSON.stringify([cacheRevision, parts]) };
         };
         const initial = capture(baseInputs);
-        // Keep one current response per output context, replacing superseded
-        // live authority facts rather than retaining each former body.
-        const contextKey = JSON.stringify([initial.parts.generation, initial.parts.registryCacheToken,
-            initial.parts.selection, initial.parts.pluginUiHostRuntime, initial.parts.requestedLocale]);
         const readCached = (inputKey: string) => {
             const cached = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
             return cached?.inputKey === inputKey ? cached : undefined;
@@ -1380,10 +1548,11 @@ async function withProjectionBuild<T>(
         const changedKeyParts = changedProjectionBuildKeyParts(initial.parts);
         const startedAtMs = Date.now();
         const started = (async () => {
+            const projectionBuilders = await import('@/plugins/projection/registry/projection/v2');
             const installedPackages = full || admission
                 ? await resolveInstalledPackagesForProjection(opts, lease.runtimeRegistry) : [];
             const prepared = capture({ ...baseInputs, installedPackages,
-                pluginExecutionOriginsByPluginId: full || admission
+                pluginExecutionOriginsByPluginId: execution
                     ? await resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry) : {},
             });
             const cachedAfterPreparation = readCached(prepared.inputKey);
@@ -1391,9 +1560,30 @@ async function withProjectionBuild<T>(
             // Initial-key callers already share preparation. From this exact
             // snapshot, build/store is synchronous; joining another build's
             // initial witness here can form a cycle after authority recovery.
-            const response = buildSelectedProjection(prepared.lease, prepared.inputs);
-            const build = Object.freeze({ inputKey: prepared.inputKey, response });
-            if (lease.runtimeRegistry && projectionBuildsGenerationToken === lease.cacheToken) {
+            const content = buildSelectedProjection(prepared.lease, prepared.inputs, projectionBuilders);
+            // Hash the complete full output once, alongside its existing
+            // immutable build. Generation alone omits live authority/context
+            // changes, and the projection omits the response's catalog siblings.
+            const response = full ? Object.freeze({ ...content,
+                projectionDigest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
+            }) : content;
+            const previous = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
+            if (full && previous && previous.response.projectionDigest === response.projectionDigest) {
+                const build = Object.freeze({ ...previous, inputKey: prepared.inputKey });
+                projectionBuildsByKey.set(contextKey, build);
+                return build;
+            }
+            const deferredSections = new Map<boolean, ReturnType<typeof buildDeferredDaemonProjectionSections>>();
+            const build = Object.freeze({ inputKey: prepared.inputKey, response,
+                ...(full ? { readDeferredSections: (bindingOverlay: boolean) => {
+                    let sections = deferredSections.get(bindingOverlay);
+                    if (!sections) {
+                        sections = buildDeferredDaemonProjectionSections(response, { sha256: nodeSha256, bindingOverlay });
+                        deferredSections.set(bindingOverlay, sections);
+                    }
+                    return sections;
+                } } : {}) });
+            if (lease.runtimeRegistry) {
                 projectionBuildsByKey.set(contextKey, build);
             }
             return build;
@@ -1415,6 +1605,7 @@ async function withProjectionBuild<T>(
 
 type ProjectionBuildInputs = Readonly<{
     generation: number;
+    eventObservationBindings?: boolean;
     selection?: ProjectionClientContext['selection'];
     resolvedPluginUiHostRuntime?: ReturnType<typeof resolvePluginUiProjectionHostRuntime>;
     installedPackages: readonly PluginCatalogEntry[];
@@ -1454,14 +1645,30 @@ function projectActivationIntrospectionRuntimeSnapshot(
 function buildSelectedProjection(
     lease: ProjectionLease,
     inputs: ProjectionBuildInputs,
+    builders: typeof import('@/plugins/projection/registry/projection/v2'),
 ): DaemonContributionRegistryProjectionDescribeResponse {
+    const {
+        buildAgentsById,
+        buildPluginConnectedAccountAdmissionProjectionV2,
+        buildPluginSettingsProjectionV2,
+        buildPluginWorkflowMaterializationProjectionV2,
+    } = builders;
     if (inputs.selection === 'settings') return { protocolVersion: 1,
         projection: buildPluginSettingsProjectionV2({ registry: lease.registry, generation: inputs.generation }) };
     if (inputs.selection === 'agents') return { protocolVersion: 1, projection: {
         v: 2, generation: inputs.generation, agentsById: buildAgentsById(lease.registry, inputs.generation),
-        installedPackagesById: {}, actionsById: {}, toolsById: {}, commandsById: {}, resourcesById: {},
+        installedPackagesById: {}, actionsById: {}, resourcesById: {},
         settingsById: {}, familiesById: {}, diagnostics: [],
     } };
+    if (inputs.selection === 'workflowMaterialization') return { protocolVersion: 1,
+        projection: buildPluginWorkflowMaterializationProjectionV2({
+            registry: lease.registry, generation: inputs.generation,
+            pluginExecutionOriginsByPluginId: inputs.pluginExecutionOriginsByPluginId,
+            resolveActionPresentUserGatePolicy: lease.runtimeRegistry?.resolveActionPresentUserGatePolicy,
+            pluginFinalPolicyCurrentRuntimesById: inputs.pluginFinalPolicyCurrentRuntimesById,
+            introspectionRuntimeSnapshot: projectActivationIntrospectionRuntimeSnapshot(lease, inputs.generation),
+        }),
+    };
     if (inputs.selection === 'connectedAccountAdmission') return { protocolVersion: 1,
         projection: buildPluginConnectedAccountAdmissionProjectionV2({
             registry: lease.registry, generation: inputs.generation, installedPackages: inputs.installedPackages,
@@ -1477,38 +1684,58 @@ function buildSelectedProjection(
             introspectionRuntimeSnapshot: projectActivationIntrospectionRuntimeSnapshot(lease, inputs.generation),
         }),
     };
-    return buildProjection(lease, inputs);
+    return buildProjection(lease, inputs, builders.buildPluginProjectionV2);
 }
 
 function buildProjection(
     lease: ProjectionLease,
     buildInputs: ProjectionBuildInputs,
+    buildPluginProjectionV2: typeof import('@/plugins/projection/registry/projection/v2').buildPluginProjectionV2,
 ): DaemonContributionRegistryProjectionDescribeResponse {
     const {
         generation,
         resolvedPluginUiHostRuntime,
+        eventObservationBindings,
         brandAssetsByPluginId,
         pluginExecutionOriginsByPluginId,
         pluginFinalPolicyCurrentRuntimesById,
     } = buildInputs;
-    const modelsByRendererKey = typeof lease.runtimeRegistry?.generation === 'number'
-        ? resolveDeclarativeProjectionModels({
-            registry: lease.registry,
-            readPluginOccurrenceId: (pluginId) => lease.runtimeRegistry!.readPluginOccurrenceId?.(pluginId) ?? null,
-            onRendererModelUnavailable({ pluginId, rendererId, error }) {
-                logger.warn('[PLUGIN RUNTIME] Declarative renderer is unavailable: its model could not be built', {
-                    pluginId,
-                    rendererId,
-                    reason: projectPluginFailureText(
-                        error instanceof Error ? error : new Error(String(error)),
-                    ),
-                });
-            },
-            ...(lease.runtimeRegistry.targetActionInvocations
-                ? { actionRuntime: lease.runtimeRegistry.targetActionInvocations }
-                : {}),
-        })
-        : Object.freeze({});
+    const runtimeRegistry = lease.runtimeRegistry;
+    let modelsByRendererKey: Readonly<Record<string, import('@/plugins/runtime/invocation/services/declarativeModel').StablePluginDeclarativeModel>>;
+    if (runtimeRegistry && typeof runtimeRegistry.generation === 'number') {
+        const policyKey = pluginFinalPolicyCurrentRuntimesById
+            ? JSON.stringify([...pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right)))
+            : '';
+        let modelsByPolicy = declarativeModelsByRuntimeRegistry.get(runtimeRegistry);
+        const cachedModels = modelsByPolicy?.get(policyKey);
+        if (cachedModels) {
+            modelsByRendererKey = cachedModels;
+        } else {
+            modelsByRendererKey = resolveDeclarativeProjectionModels({
+                registry: lease.registry,
+                readPluginOccurrenceId: (pluginId) => runtimeRegistry.readPluginOccurrenceId?.(pluginId) ?? null,
+                onRendererModelUnavailable({ pluginId, rendererId, error }) {
+                    logger.warn('[PLUGIN RUNTIME] Declarative renderer is unavailable: its model could not be built', {
+                        pluginId,
+                        rendererId,
+                        reason: projectPluginFailureText(
+                            error instanceof Error ? error : new Error(String(error)),
+                        ),
+                    });
+                },
+                ...(runtimeRegistry.targetActionInvocations
+                    ? { actionRuntime: runtimeRegistry.targetActionInvocations }
+                    : {}),
+            });
+            if (!modelsByPolicy) {
+                modelsByPolicy = new Map();
+                declarativeModelsByRuntimeRegistry.set(runtimeRegistry, modelsByPolicy);
+            }
+            modelsByPolicy.set(policyKey, modelsByRendererKey);
+        }
+    } else {
+        modelsByRendererKey = Object.freeze({});
+    }
     const pluginUiHostRuntime = Object.freeze({
         ...resolvedPluginUiHostRuntime,
         declarative: Object.freeze({ modelsByRendererKey }),
@@ -1562,9 +1789,9 @@ function buildProjection(
                 selectedRenderer: rendered.selectedRenderer,
                 executionOrigin,
                 resourceCapability: readTargetedSurfaceResourceCapability(runtimeRegistry, contribution.pluginId),
-                contributorTargetedContributions: readMountedTargetedContributionsProjection({
+                contributorTargetedContributions: projectPluginUiTargetedContributionsWireV1(readMountedTargetedContributionsProjection({
                     runtimeRegistry, mountedTarget: { pluginId: contribution.pluginId, occurrenceId },
-                }),
+                })),
             });
         } catch {
             return undefined;
@@ -1604,15 +1831,32 @@ function buildProjection(
             }),
         })
         : undefined;
+    const observerSources = new Map((lease.runtimeRegistry?.readReleaseLessMaterializations?.() ?? [])
+        .map(materialization => [materialization.pluginId, materialization] as const));
     const automationEligibleEvents = (lease.registry.automationEligibleEvents ?? []).map((entry) => {
         const pluginId = entry.event.identity.pluginId;
         const sourceCustody = lease.runtimeRegistry?.readPluginSourceCustody?.(
             pluginId,
         );
+        const executionOrigin = pluginExecutionOriginsByPluginId[pluginId];
+        // This runtime's release-less declaration has no Machine/Home coordinates;
+        // the same lease's execution origin supplies them. The Account census is
+        // descriptive and never supplies observer proof.
+        const reportedSource = observerSources.get(pluginId);
+        const materializationRef = executionOrigin && 'materializationRef' in executionOrigin
+            ? executionOrigin.materializationRef
+            : executionOrigin && 'sourceRef' in executionOrigin && reportedSource?.enabled
+                && reportedSource.trustState === 'trusted' ? {
+                    machineId: executionOrigin.sourceRef.machineId, pluginId, materializationId: reportedSource.materializationId,
+                } : null;
+        const observationBinding = eventObservationBindings && executionOrigin && materializationRef
+            && lease.runtimeRegistry?.readPluginOccurrenceId?.(pluginId) === entry.event.occurrenceId
+            ? { executionOrigin, materializationRef } : null;
         const currentEntry = sourceCustody
             ? Object.freeze({
                 ...entry,
                 event: Object.freeze({ ...entry.event, sourceCustody }),
+                ...(observationBinding ? { observationBinding } : {}),
             })
             : null;
         if (!currentEntry) return null;
@@ -1639,11 +1883,136 @@ async function describeProjection(
     opts: DaemonContributionRegistryProjectionRegistrationOptions | undefined,
     request: DaemonContributionRegistryProjectionDescribeRequest,
     signal?: AbortSignal,
-): Promise<DaemonContributionRegistryProjectionDescribeResponse> {
-    if (request.selection === 'skills') {
-        const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
-        const lease = await acquireProjectionContributionRegistryLease(opts, generation, true);
+    context?: RpcHandlerContext,
+): Promise<DaemonContributionRegistryProjectionDescribeResponse | DaemonContributionRegistryProjectionDescribeUnchangedResponse
+    | ReturnType<typeof buildDeferredDaemonProjectionSections>['manifest']
+    | NonNullable<ReturnType<ReturnType<typeof buildDeferredDaemonProjectionSections>['read']>>> {
+    if (request.selection === 'mountedActions') {
+        const { buildPluginMountedActionsProjectionV2 } = await import('@/plugins/projection/registry/projection/v2');
+        const lease = await acquireProjectionContributionRegistryLease(opts, true);
         try {
+            const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
+            signal?.throwIfAborted();
+            const assertCallersCurrent = () => {
+                signal?.throwIfAborted();
+                for (const caller of request.callers) {
+                    const sourceCustody = lease.runtimeRegistry?.readPluginSourceCustody?.(caller.pluginId);
+                    if (lease.runtimeRegistry?.readPluginOccurrenceId?.(caller.pluginId) !== caller.occurrenceId
+                        || !sourceCustody || !pluginSourceCustodyEqual(sourceCustody, caller.sourceCustody)) {
+                        throw new PluginError({ code: 'plugin_occurrence_stale', message: 'Mounted caller is no longer current' });
+                    }
+                }
+            };
+            assertCallersCurrent();
+            const pluginIds = new Set([...request.callers.map(caller => caller.pluginId), ...request.actions.map(action => action.pluginId)]);
+            const selectedLease = { ...lease, registry: { ...lease.registry,
+                activationTargets: lease.registry.activationTargets.filter(target => pluginIds.has(target.pluginId)),
+                introspectionContributions: lease.registry.introspectionContributions?.filter(candidate => pluginIds.has(candidate.pluginId)),
+            }, targetActivationFacts: lease.targetActivationFacts?.filter(fact => pluginIds.has(fact.pluginId)) ?? null };
+            const pluginExecutionOriginsByPluginId = await resolvePluginExecutionOriginsForProjection(opts, lease.registry, lease.runtimeRegistry, pluginIds);
+            // Only portable Action compatibility is projected here; renderer
+            // feature decisions and physical hosted frames are not mounted demand.
+            const pluginUiHostRuntime = resolvePluginUiProjectionHostRuntime({
+                hostAppVersion: configuration.currentCliVersion,
+                reactNativeHostRuntime: request.reactNativeHostRuntimeIdentity
+                    ? toReactNativeHostRuntimeReadinessIdentity(request.reactNativeHostRuntimeIdentity)
+                    : opts?.reactNativeHostRuntime,
+            });
+            assertCallersCurrent();
+            return { protocolVersion: 1, projection: buildPluginMountedActionsProjectionV2({
+                registry: lease.registry, generation, actions: request.actions,
+                requestedLocale: request.locale,
+                callerPluginIds: request.callers.map(caller => caller.pluginId),
+                pluginExecutionOriginsByPluginId,
+                pluginUiHostRuntime,
+                resolveActionPresentUserGatePolicy: lease.runtimeRegistry?.resolveActionPresentUserGatePolicy,
+                pluginFinalPolicyCurrentRuntimesById: lease.runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById,
+                introspectionRuntimeSnapshot: projectActivationIntrospectionRuntimeSnapshot(selectedLease, generation),
+            }) };
+        } finally { await lease.release(); }
+    }
+    if (request.selection === 'mcpServer') {
+        const lease = await acquireProjectionContributionRegistryLease(opts, true);
+        try {
+            const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
+            signal?.throwIfAborted();
+            const { pluginId, localId } = request.mcpServer;
+            const registry = lease.registry;
+            const server = registry.mcpServers?.find(entry => entry.pluginId === pluginId && entry.definition.id === localId);
+            const family = buildPluginProjectionFamilyV2({
+                registry: { ...registry, mcpServers: server ? [server] : [], mcpDiscoverySources: [] }, generation,
+            }, mcpProjectionFamily);
+            const plugin = server && registry.pluginDeclarations?.find(entry => entry.pluginId === pluginId);
+            return { protocolVersion: 1, projection: {
+                v: 2, generation, familiesById: { mcp: family },
+                installedPackagesById: plugin ? { [pluginId]: {
+                    id: pluginId,
+                    displayName: typeof plugin.manifest.displayName === 'string'
+                        ? plugin.manifest.displayName : plugin.manifest.displayName.fallback,
+                    version: plugin.manifest.version, enabled: true,
+                    source: { kind: plugin.sourceSpec.kind, locator: plugin.sourceSpec.locator },
+                } } : {},
+                agentsById: {}, actionsById: {},
+                resourcesById: {}, settingsById: {}, diagnostics: [],
+            } };
+        } finally { await lease.release(); }
+    }
+    if (request.selection === 'workflowSource') {
+        const lease = await acquireProjectionContributionRegistryLease(opts, true);
+        try {
+            const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
+            signal?.throwIfAborted();
+            const { pluginId, localId } = request.workflowSource;
+            const registry = lease.registry;
+            const workflow = registry.workflows?.find(entry => entry.identity.pluginId === pluginId && entry.identity.localId === localId);
+            const family = buildPluginProjectionFamilyV2({
+                registry: { ...registry, workflows: workflow ? [workflow] : [] }, generation,
+            }, workflowsProjectionFamily);
+            return { protocolVersion: 1, projection: {
+                v: 2, generation, familiesById: { workflows: family },
+                installedPackagesById: {}, agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+            } };
+        } finally { await lease.release(); }
+    }
+    if (request.selection === 'machineRecipes') {
+        const assertLocal = async () => {
+            signal?.throwIfAborted();
+            if (context?.machineAdmission && context.machineAdmission.machineId !== request.machineId) {
+                throw new RpcError('Machine admission is no longer current', RPC_ERROR_CODES.FORBIDDEN);
+            }
+            signal?.throwIfAborted();
+        };
+        await assertLocal();
+        const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
+        await assertLocal();
+        const lease = await acquireProjectionRuntimeRegistryLease(opts);
+        let response: DaemonContributionRegistryProjectionDescribeResponse;
+        try {
+            await assertLocal();
+            const registry = lease.registry.contributes;
+            // Presence is the availability witness: a supported empty family
+            // must not be confused with an older/unavailable family producer.
+            const family = registry.machineRecipes === undefined ? undefined
+                : buildPluginProjectionFamilyV2({ registry, generation,
+                    readPluginBrandAsset: pluginId => lease.registry.getPluginBrandAsset?.(pluginId),
+                    ...(request.recipeRefs !== undefined ? { machineRecipeRefs: request.recipeRefs } : {}),
+                }, machineRecipesProjectionFamily);
+            const target = projectMachineRecipeReadTarget(opts?.readMachineMetadataSnapshot?.(request.machineId));
+            response = { protocolVersion: 1, ...(target ? { machineRecipeTarget: target } : {}), projection: {
+                v: 2, generation,
+                familiesById: family ? { machineRecipes: family } : {},
+                installedPackagesById: {}, agentsById: {}, actionsById: {},
+                resourcesById: {}, settingsById: {}, diagnostics: [],
+            } };
+        } finally { await lease.release(); }
+        // Disposal may await; retain local cancellation and exact-target binding.
+        await assertLocal();
+        return response;
+    }
+    if (request.selection === 'skills') {
+        const lease = await acquireProjectionContributionRegistryLease(opts, true);
+        try {
+            const generation = await (opts?.resolveGeneration ?? defaultResolveGeneration)();
             signal?.throwIfAborted();
             const registry = request.skillIds ? { ...lease.registry, skills: (lease.registry.skills ?? []).filter(
                 entry => request.skillIds!.includes(pluginSkillIdV1(entry.identity))) } : lease.registry;
@@ -1651,10 +2020,12 @@ async function describeProjection(
                 opts, registry, lease.runtimeRegistry);
             // Package bytes remain a fresh filesystem read, separate from the
             // immutable registry-shaped responses retained by the cache owner.
+            // Keep declarations for unavailable bundles so the Account reader
+            // can distinguish a missing supply from a retired Skill.
             return {
                 protocolVersion: 1,
                 pluginSkills: PluginSkillLibraryContentV1Schema.parse(
-                    await readPluginSkills(signal, request.skillIds, registry)),
+                    await readPluginSkills(signal, request.skillIds, registry, { availableOnly: true })),
                 projection: {
                     v: 2,
                     generation,
@@ -1663,8 +2034,6 @@ async function describeProjection(
                     agentsById: {},
                     installedPackagesById: {},
                     actionsById: {},
-                    toolsById: {},
-                    commandsById: {},
                     resourcesById: {},
                     settingsById: {},
                     diagnostics: [],
@@ -1679,8 +2048,25 @@ async function describeProjection(
         locale: request.locale ?? null,
     });
     signal?.throwIfAborted();
-    return await withProjectionBuild(opts, request, request.selection === 'connectedAccountAdmission', (build) => {
+    return await withProjectionBuild(opts, { ...request, eventObservationBindings: request.selection === undefined
+        && request.supportedEventObservationBindingVersions?.includes(1) === true },
+        request.selection === 'connectedAccountAdmission' || request.selection === 'workflowMaterialization', (build) => {
         signal?.throwIfAborted();
+        if (request.selection === undefined && request.deferredSections === true && build.readDeferredSections) {
+            const sections = build.readDeferredSections(request.sectionBindingOverlay === true);
+            if (request.sectionRead) {
+                const body = sections.read(request.sectionRead.digest, request.sectionRead.offset, request.sectionRead.includeDigests);
+                if (!body) throw new RpcError('Projection section is no longer available', DAEMON_PROJECTION_SECTION_STALE_CODE);
+                return body;
+            }
+            if (request.knownProjectionDigest !== build.response.projectionDigest) {
+                return sections.describe(request.sectionDemand);
+            }
+        }
+        if (request.selection === undefined && request.knownProjectionDigest !== undefined
+            && request.knownProjectionDigest === build.response.projectionDigest) {
+            return { protocolVersion: 1, unchanged: true, projectionDigest: request.knownProjectionDigest } satisfies DaemonContributionRegistryProjectionDescribeUnchangedResponse;
+        }
         return build.response;
     }, signal);
 }
@@ -1693,41 +2079,12 @@ async function describeProjection(
 async function readTargetedContributions(
     opts: DaemonContributionRegistryProjectionRegistrationOptions | undefined,
     request: DaemonPluginUiTargetedContributionsReadRequest,
-): Promise<DaemonPluginUiTargetedContributionsReadResponse> {
+): Promise<Exclude<DaemonPluginUiTargetedContributionsReadResponse, { status: 'current' }> | DaemonPluginUiTargetedContributionsSharedReadResponse> {
     const lease = await acquireProjectionRuntimeRegistryLease(opts);
     try {
         const runtimeRegistry = lease.registry;
         if (request.readMode === 'sourceDeclarations') {
-            const declarations = runtimeRegistry.contributes.pluginDeclarations;
-            if (!declarations || !runtimeRegistry.readPluginOccurrenceId || !runtimeRegistry.readPluginSourceCustody) {
-                return { status: 'unavailable', code: 'plugin_targeted_contributions_unavailable' };
-            }
-            const sourceDeclarations: DaemonPluginTargetedSourceDeclarationV1[] = [];
-            for (const declaration of declarations) {
-                const contributions = declaration.manifest.contributes.targetedPluginContributions
-                    .filter((entry) => entry.target.pluginId === request.pluginId);
-                if (contributions.length === 0) continue;
-                const occurrenceId = runtimeRegistry.readPluginOccurrenceId(declaration.pluginId);
-                if (!occurrenceId) continue;
-                const sourceCustody = runtimeRegistry.readPluginSourceCustody(declaration.pluginId);
-                if (!sourceCustody) return { status: 'unavailable', code: 'plugin_targeted_contributions_unavailable' };
-                const actionIds = new Set(contributions.flatMap((entry) => Object.values(entry.operations)));
-                const rendererIds = new Set(contributions.flatMap((entry) => Object.values(entry.surfaces ?? {})
-                    .flatMap((surface) => [surface.renderer, ...(surface.fallbackRenderers ?? [])])));
-                // Manifest ingestion already admitted these typed declarations.
-                // Select their references here; the receiver validates the wire.
-                sourceDeclarations.push({
-                    manifest: { id: declaration.pluginId, contributes: {
-                        actions: declaration.manifest.contributes.actions.filter((entry) => actionIds.has(entry.id)),
-                        pluginContributionPoints: [],
-                        targetedPluginContributions: contributions,
-                        ui: { renderers: declaration.manifest.contributes.ui.renderers.filter((entry) => rendererIds.has(entry.id)) },
-                    } },
-                    occurrenceId,
-                    sourceCustody,
-                });
-            }
-            return { status: 'sourceDeclarations', pluginId: request.pluginId, sourceDeclarations };
+            return readDaemonSourceDeclarations(runtimeRegistry, request);
         }
         const occurrenceId = runtimeRegistry.readPluginOccurrenceId?.(request.pluginId)
             ?? runtimeRegistry.contributes.occurrenceIdsByPluginId?.[request.pluginId]
@@ -1774,6 +2131,7 @@ async function readTargetedContributions(
                 [...resourcePluginIds].map((pluginId) => [pluginId, {}]),
             );
             if (resourceRegistry.resources.length > 0) {
+                const { buildResourcesById } = await import('@/plugins/projection/registry/projection/v2');
                 const resourcesById = buildResourcesById(resourceRegistry,
                     deriveRegistryConnectedAccountPurposeAuthorizations(resourceRegistry), pluginExecutionOriginsByPluginId);
                 for (const [key, resource] of Object.entries(resourcesById)) {
@@ -1781,7 +2139,7 @@ async function readTargetedContributions(
                 }
             }
             if (renderers.length === 0) {
-                return { status: 'current', targetedContributions, targetedSurfaceMounts: [], resourceDeclarationsByPluginId };
+                return shareDaemonPluginUiTargetedContributionsReadResponse({ status: 'current', targetedContributions, targetedSurfaceMounts: [], resourceDeclarationsByPluginId });
             }
             const pluginUiHostRuntime = await resolveProjectionHostRuntime(opts, request);
             const modelsByRendererKey = typeof runtimeRegistry.generation === 'number'
@@ -1811,7 +2169,7 @@ async function readTargetedContributions(
                 pluginUiHostRuntime,
                 pluginExecutionOriginsByPluginId,
             }, pluginUiProjectionFamily);
-            return {
+            return shareDaemonPluginUiTargetedContributionsReadResponse({
                 status: 'current',
                 targetedContributions,
                 resourceDeclarationsByPluginId,
@@ -1824,7 +2182,7 @@ async function readTargetedContributions(
                     modelsByRendererKey,
                     pluginExecutionOriginsByPluginId,
                 })],
-            };
+            });
         } catch (error) {
             if (error instanceof PluginError) {
                 logger.warn('[PLUGIN RUNTIME] Targeted contributions are unavailable for a mounted target', {
@@ -2136,10 +2494,50 @@ function readPluginUiResourceWatchFailure(error: unknown): Readonly<{
     return { ok: false, code, reason };
 }
 
+/** One verified Artifact reader for prepared transfers and host-local consumers. */
+export async function readDaemonPluginUiArtifactBytes(
+    raw: unknown,
+    opts?: DaemonContributionRegistryProjectionRegistrationOptions,
+): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+    const request = DaemonPluginUiArtifactBytesReadRequestSchema.safeParse(raw);
+    if (!request.success) {
+        return artifactBytesError('invalid_request', ['plugin_ui_artifact_bytes_request_invalid']);
+    }
+
+    const lease = await acquireProjectionRuntimeRegistryLease(opts);
+    try {
+        if (request.data.artifactFamily === 'reactNative') {
+            const owner = [
+                ...collectResolvedGeneratedReactNativeArtifactOwners(lease.registry.contributes),
+                ...collectResolvedGeneratedReactNativeClientContributionArtifactOwners(lease.registry.contributes),
+            ]
+                .filter(candidate => findGeneratedReactNativeArtifactGraph({ owner: candidate, identity: request.data.cacheIdentity }) !== null)
+                .sort((left, right) => left.pluginId.localeCompare(right.pluginId) || left.contributionId.localeCompare(right.contributionId))[0] ?? null;
+            if (!owner) {
+                return artifactBytesError('artifact_not_found', ['generated_react_native_artifact_owner_not_found']);
+            }
+            return await readGeneratedReactNativeArtifactBytesByCacheIdentity({
+                registry: lease.registry.contributes, owner, identity: request.data.cacheIdentity,
+                ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
+            });
+        }
+        return await readHostedWebArtifactBytesByCacheIdentity({
+            registry: lease.registry.contributes, identity: request.data.cacheIdentity,
+            ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
+        });
+    } finally {
+        await lease.release();
+    }
+}
+
 export function registerDaemonContributionRegistryProjectionHandler(
     rpc: RpcHandlerRegistrar,
     opts?: DaemonContributionRegistryProjectionRegistrationOptions,
 ): void {
+    const hostResources = createDaemonHostResourceRead({
+        ...(opts?.resolveHostActionExecutor ? { resolveActionExecutor: opts.resolveHostActionExecutor } : {}),
+        ...(opts?.readHostResourceAccountId ? { readAccountId: opts.readHostResourceAccountId } : {}),
+    });
     registerDaemonPluginCollectionCandidatePreparationHandler(rpc, {
         resolveCurrentTarget: async ({ signal }) => {
             if (signal?.aborted) return null;
@@ -2161,7 +2559,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
     rpc.registerHandler(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async (raw: unknown, context?: RpcHandlerContext) => {
         // Parse input for forward compatibility and to avoid accepting accidental session-scoped payloads.
         const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(raw);
-        return await describeProjection(opts, request, context?.signal);
+        return await describeProjection(opts, request, context?.signal, context);
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ, async (raw: unknown) => {
         const request = DaemonPluginUiTargetedContributionsReadRequestSchema.parse(raw);
@@ -2396,7 +2794,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
         }
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, async (raw: unknown, context) => {
-        const request = DaemonPluginUiResourceReadRequestSchema.safeParse(raw);
+        let request = DaemonPluginUiResourceReadRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceReadResponseSchema.parse({
                 ok: false,
@@ -2404,37 +2802,84 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 reason: 'invalid_payload',
             });
         }
+        const databaseReference = !('callerPluginId' in request.data) && request.data.resource.hostRead === 'database.connection'
+            ? request.data.resource : null;
+        const captureReference = !('callerPluginId' in request.data) && 'resource' in request.data && request.data.resource.hostRead === 'telemetry.capture'
+            ? request.data.resource : null;
+        const declaredReference = databaseReference ?? captureReference;
+        const requesterAccountId = declaredReference
+            ? await hostResources.accountId(context, declaredReference)
+            : context?.machineAdmission?.actorAccountId;
+        if (!declaredReference && !('callerPluginId' in request.data)) {
+            try {
+                const value = await hostResources.read(request.data.resource, request.data.machineId, context);
+                return DaemonPluginUiResourceReadResponseSchema.parse({ ok: true, resource: request.data.resource,
+                    contentType: 'application/json', digest: value.digest, bytesBase64: value.bytes.toString('base64') });
+            } catch (error) {
+                if (context?.originalActionEnvelope && readDaemonHostResourceActionFailure(error)) throw error;
+                return { ok: false, code: isPluginError(error) ? error.code : 'service_unavailable', reason: 'unavailable' };
+            }
+        }
+        const refuse = (failure: Extract<ReturnType<typeof DaemonPluginUiResourceReadResponseSchema.parse>, { ok: false }>, generation?: number) => {
+            if (request.success && 'callerPluginId' in request.data) {
+                const declaredRequest = request.data;
+                // Identity only: never include Resource bytes, contextual input or error text.
+                logger.infoFile('[PLUGIN RESOURCE] Read refused', {
+                    stage: 'plugin_resources.read',
+                    ...(context?.transportRequestId ? { requestId: context.transportRequestId } : {}),
+                    callerPluginId: declaredRequest.callerPluginId,
+                    resourcePluginId: declaredRequest.resource.pluginId,
+                    resourceId: declaredRequest.resource.localId,
+                    expectedCallerOccurrenceId: declaredRequest.expectedCallerOccurrenceId,
+                    ...(generation === undefined ? {} : { generation }),
+                    code: failure.code, reason: failure.reason,
+                });
+            }
+            return DaemonPluginUiResourceReadResponseSchema.parse(failure);
+        };
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
+            if (databaseReference) {
+                const binding = bindDatabaseConnectionResource(lease.registry, databaseReference, requesterAccountId, context);
+                request = { success: true, data: { machineId: request.data.machineId, ...binding } };
+            }
+            if (captureReference) {
+                const machineId = request.data.machineId;
+                const binding = bindNativeCaptureResource(lease.registry, captureReference, requesterAccountId);
+                request = { success: true, data: { machineId, ...binding } };
+            }
+            if (!('callerPluginId' in request.data)) throw new PluginError({ code: 'plugin_resource_not_found' });
             if (!isExpectedPluginOccurrenceCurrent(
                 lease.registry,
                 request.data.callerPluginId,
                 request.data.expectedCallerOccurrenceId,
             )) {
-                return DaemonPluginUiResourceReadResponseSchema.parse({
+                return refuse({
                     ok: false,
                     code: 'plugin_occurrence_stale',
                     reason: 'stale_occurrence',
-                });
+                }, lease.registry.generation);
             }
             if (!lease.registry.readUiResource) {
-                return DaemonPluginUiResourceReadResponseSchema.parse({
+                return refuse({
                     ok: false,
                     code: 'plugin_resource_service_unavailable',
                     reason: 'unavailable',
-                });
+                }, lease.registry.generation);
             }
             // Caller-scoped by construction: the resource service is bound to the
             // host-stamped calling plugin, so a reference naming another plugin
             // is simply not declared for that bind.
             if (request.data.resource.pluginId !== request.data.callerPluginId) {
-                return DaemonPluginUiResourceReadResponseSchema.parse({
+                return refuse({
                     ok: false,
                     code: 'plugin_resource_not_found',
                     reason: 'not_found',
-                });
+                }, lease.registry.generation);
             }
             const value = await lease.registry.readUiResource({
+                ...(requesterAccountId ? { requesterAccountId } : {}),
+                ...(context ? { requesterContext: projectResourceRequesterContext(context) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 resourceId: request.data.resource.localId,
@@ -2446,11 +2891,11 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 request.data.callerPluginId,
                 request.data.expectedCallerOccurrenceId,
             )) {
-                return DaemonPluginUiResourceReadResponseSchema.parse({
+                return refuse({
                     ok: false,
                     code: 'plugin_occurrence_stale',
                     reason: 'stale_occurrence',
-                });
+                }, lease.registry.generation);
             }
             return DaemonPluginUiResourceReadResponseSchema.parse({
                 ok: true,
@@ -2471,7 +2916,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                         || code === 'plugin_resource_limit_invalid'
                         ? 'invalid_payload'
                         : 'unavailable';
-            return DaemonPluginUiResourceReadResponseSchema.parse({ ok: false, code, reason });
+            return refuse({ ok: false, code, reason }, lease.registry.generation);
         } finally {
             await lease.release();
         }
@@ -2491,7 +2936,6 @@ export function registerDaemonContributionRegistryProjectionHandler(
             const registry = opts.resolveCaptureRegistry?.();
             if (!registry) return { ok: false, code: 'capture_source_unavailable' };
             if (request.reference.kind === 'plugin') {
-                if (request.reference.source.pluginId !== request.callerPluginId) return { ok: false, code: 'capture_source_denied' };
                 await registerPluginCaptureSource({ runtimeRegistry: lease.registry, captureRegistry: registry, reference: request.reference.source });
             }
             context?.signal?.throwIfAborted();
@@ -2573,8 +3017,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
             await lease.release();
         }
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, async (raw: unknown) => {
-        const request = DaemonPluginUiResourceWatchOpenRequestSchema.safeParse(raw);
+    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN, async (raw: unknown, context) => {
+        let request = DaemonPluginUiResourceWatchOpenRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse({
                 ok: false,
@@ -2582,8 +3026,73 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 reason: 'invalid_payload',
             });
         }
+        const databaseReference = !('callerPluginId' in request.data) && request.data.resource.hostRead === 'database.connection'
+            ? request.data.resource : null;
+        const captureReference = !('callerPluginId' in request.data) && 'resource' in request.data && request.data.resource.hostRead === 'telemetry.capture'
+            ? request.data.resource : null;
+        const insightReference = !('callerPluginId' in request.data) && request.data.resource.hostRead === 'database.insightSource'
+            ? request.data.resource : null;
+        const follow = context?.followHostResource
+            ? { ...context.followHostResource, signal: context.signal }
+            : null;
+        const selectedDeclaredReference = captureReference ?? insightReference ?? (follow ? databaseReference : null);
+        const declaredReference = databaseReference ?? selectedDeclaredReference;
+        const requesterAccountId = declaredReference
+            ? await hostResources.accountId(context, declaredReference)
+            : context?.machineAdmission?.actorAccountId;
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
+        const followWithInitialContent = follow ? {
+            ...follow,
+            onOpen: async (opened: Parameters<typeof follow.onOpen>[0], readInitialContent?: Parameters<typeof follow.onOpen>[1]) => {
+                // The watch owns the producer across reload. Carry its admitted bytes before the digest-only acknowledgement.
+                await lease.release();
+                if (readInitialContent) {
+                    const content = await readInitialContent();
+                    follow.signal.throwIfAborted();
+                    await follow.onEvent({ version: 1, subscriptionId: opened.subscriptionId, kind: 'pages', pages: [content] });
+                }
+                await follow.onOpen(opened);
+            },
+        } : null;
         try {
+            if (databaseReference) {
+                const binding = bindDatabaseConnectionResource(lease.registry, databaseReference, requesterAccountId, context);
+                request = { success: true, data: { machineId: request.data.machineId, ...binding,
+                    subscriptionId: request.data.subscriptionId } };
+            }
+            if (insightReference) {
+                const machineId = request.data.machineId;
+                const binding = await bindSelectedInsightSourceResource(lease.registry, insightReference, requesterAccountId, context);
+                request = { success: true, data: { machineId, ...binding, subscriptionId: request.data.subscriptionId } };
+            }
+            if (captureReference) {
+                const machineId = request.data.machineId;
+                const binding = bindNativeCaptureResource(lease.registry, captureReference, requesterAccountId);
+                request = { success: true, data: { machineId, ...binding,
+                    subscriptionId: request.data.subscriptionId } };
+            }
+            if (!('callerPluginId' in request.data)) {
+                const requestData = request.data;
+                const owner = lease.registry.uiResourceWatches;
+                if (!owner) throw new PluginError({ code: 'service_admission_unavailable' });
+                const accountId = await hostResources.accountId(context, requestData.resource);
+                const admission: Parameters<typeof owner.openHost>[0] = { accountId, subscriptionId: requestData.subscriptionId,
+                    resource: requestData.resource,
+                    bind: (signal, emit, retire) => hostResources.observeAdmitted(requestData.resource, requestData.machineId, context, signal, emit, retire, Boolean(follow)) };
+                if (followWithInitialContent) {
+                    let baseline: { subscriptionId: string; digest: string } | undefined;
+                    await owner.followHost({ ...admission, ...followWithInitialContent,
+                        onOpen: async (opened, readInitialContent) => {
+                            baseline = opened;
+                            await followWithInitialContent.onOpen(opened, readInitialContent);
+                        } });
+                    return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...baseline });
+                }
+                const opened = await owner.openHost(admission);
+                try { await hostResources.current(context); }
+                catch (error) { await owner.close({ hostAccountId: accountId, subscriptionId: requestData.subscriptionId }); throw error; }
+                return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...opened });
+            }
             if (!isExpectedPluginOccurrenceCurrent(
                 lease.registry,
                 request.data.callerPluginId,
@@ -2605,18 +3114,30 @@ export function registerDaemonContributionRegistryProjectionHandler(
             // Caller-scoped by construction, exactly like the snapshot read: the
             // watch owner binds the resource service to the host-stamped calling
             // plugin, so a reference naming another plugin is not declared.
-            if (request.data.resource.pluginId !== request.data.callerPluginId) {
+            if (!('actionRead' in request.data.resource) && ('readAuthority' in request.data.resource ? request.data.resource.readAuthority.consumer.pluginId
+                : request.data.resource.pluginId) !== request.data.callerPluginId) {
                 return DaemonPluginUiResourceWatchOpenResponseSchema.parse({
                     ok: false,
                     code: 'plugin_resource_not_found',
                     reason: 'not_found',
                 });
             }
-            const opened = await lease.registry.openUiResourceWatch({
+            const opened = 'actionRead' in request.data.resource ? await openDaemonActionReadWatch({
+                registry: lease.registry, ...request.data, actionRead: request.data.resource.actionRead,
+                ...(requesterAccountId ? { requesterAccountId } : {}),
+                signal: context?.signal,
+                execute: (actionRead, signal, observation) => executeStructuredMessageAction(actionRead, { ...context, signal }, observation),
+            }) : await lease.registry.openUiResourceWatch({
+                ...(requesterAccountId ? { requesterAccountId } : {}),
+                ...(context ? { requesterContext: projectResourceRequesterContext(context) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 subscriptionId: request.data.subscriptionId,
-                resourceId: request.data.resource.localId,
+                ...(selectedDeclaredReference ? { selectedHostResource: selectedDeclaredReference } : {}),
+                ...(insightReference ? { selectedSourcePluginId: context?.localActionContext?.mountedSelectedActionInput?.carrier.result.selection.contributor.pluginId } : {}),
+                ...(selectedDeclaredReference && followWithInitialContent ? { followHost: followWithInitialContent } : {}),
+                ...('readAuthority' in request.data.resource ? { readAuthority: request.data.resource.readAuthority }
+                    : { resourceId: request.data.resource.localId }),
                 ...(request.data.context === undefined ? {} : { context: request.data.context }),
             });
             if (!isExpectedPluginOccurrenceCurrent(
@@ -2632,6 +3153,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse({ ok: true, ...opened });
         } catch (error) {
+            if (!('callerPluginId' in request.data) && context?.originalActionEnvelope
+                && readDaemonHostResourceActionFailure(error)) throw error;
             return DaemonPluginUiResourceWatchOpenResponseSchema.parse(
                 readPluginUiResourceWatchFailure(error),
             );
@@ -2640,7 +3163,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
         }
     });
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, async (raw: unknown, context) => {
-        const request = DaemonPluginUiResourceWatchNextRequestSchema.safeParse(raw);
+        let request = DaemonPluginUiResourceWatchNextRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceWatchNextResponseSchema.parse({
                 ok: false,
@@ -2648,8 +3171,38 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 reason: 'invalid_payload',
             });
         }
+        const databaseReference = !('callerPluginId' in request.data) && request.data.resource.hostRead === 'database.connection'
+            ? request.data.resource : null;
+        const requesterAccountId = databaseReference
+            ? await hostResources.accountId(context, databaseReference)
+            : context?.machineAdmission?.actorAccountId;
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
+            if (databaseReference) {
+                const { callerPluginId, expectedCallerOccurrenceId } = bindDatabaseConnectionResource(
+                    lease.registry, databaseReference, requesterAccountId, context);
+                request = { success: true, data: { machineId: request.data.machineId, callerPluginId,
+                    expectedCallerOccurrenceId, subscriptionId: request.data.subscriptionId,
+                    ...(request.data.waitMs === undefined ? {} : { waitMs: request.data.waitMs }) } };
+            }
+            if ('resource' in request.data) {
+                const owner = lease.registry.uiResourceWatches;
+                if (!owner) throw new PluginError({ code: 'service_admission_unavailable' });
+                const hostAccountId = hostResources.releaseAccountId(context);
+                try {
+                    if (await hostResources.accountId(context, request.data.resource) !== hostAccountId) throw new PluginError({ code: 'scope-retired' });
+                    const result = await owner.next({ hostAccountId, subscriptionId: request.data.subscriptionId,
+                        resource: request.data.resource,
+                        ...(request.data.waitMs === undefined ? {} : { waitMs: request.data.waitMs }),
+                        ...(context?.signal ? { signal: context.signal } : {}) });
+                    await hostResources.current(context);
+                    return DaemonPluginUiResourceWatchNextResponseSchema.parse({ ok: true, ...result });
+                } catch (error) {
+                    await owner.close({ hostAccountId, subscriptionId: request.data.subscriptionId,
+                        resource: request.data.resource });
+                    throw error;
+                }
+            }
             if (!isExpectedPluginOccurrenceCurrent(
                 lease.registry,
                 request.data.callerPluginId,
@@ -2669,6 +3222,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 });
             }
             const polled = await lease.registry.pollUiResourceWatch({
+                ...(requesterAccountId ? { requesterAccountId } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
                 subscriptionId: request.data.subscriptionId,
@@ -2699,14 +3253,30 @@ export function registerDaemonContributionRegistryProjectionHandler(
             await lease.release();
         }
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, async (raw: unknown) => {
-        const request = DaemonPluginUiResourceWatchCloseRequestSchema.safeParse(raw);
+    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE, async (raw: unknown, context) => {
+        let request = DaemonPluginUiResourceWatchCloseRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginUiResourceWatchCloseResponseSchema.parse({ ok: true, closed: false });
         }
+        const databaseReference = !('callerPluginId' in request.data) && request.data.resource.hostRead === 'database.connection'
+            ? request.data.resource : null;
+        const requesterAccountId = databaseReference
+            ? hostResources.releaseAccountId(context)
+            : context?.machineAdmission?.actorAccountId;
+        if (databaseReference) request = { success: true, data: {
+            machineId: request.data.machineId, callerPluginId: databaseReference.binding.callerPluginId, subscriptionId: request.data.subscriptionId,
+        } };
         const lease = await acquireProjectionRuntimeRegistryLease(opts);
         try {
+            if ('resource' in request.data) {
+                const owner = lease.registry.uiResourceWatches;
+                const hostAccountId = hostResources.releaseAccountId(context);
+                const closed = await owner?.close({ hostAccountId, subscriptionId: request.data.subscriptionId,
+                    resource: request.data.resource }) ?? false;
+                return DaemonPluginUiResourceWatchCloseResponseSchema.parse({ ok: true, closed });
+            }
             const closed = lease.registry.closeUiResourceWatch?.({
+                ...(requesterAccountId ? { requesterAccountId } : {}),
                 callerPluginId: request.data.callerPluginId,
                 subscriptionId: request.data.subscriptionId,
             }) === true;
@@ -2719,12 +3289,20 @@ export function registerDaemonContributionRegistryProjectionHandler(
             await lease.release();
         }
     });
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, async (raw: unknown, context) => {
+    async function executeStructuredMessageAction(raw: unknown, context?: RpcHandlerContext,
+        readObservation?: Parameters<typeof executeContributedAction>[0]['readObservation']) {
         const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.safeParse(raw);
         if (!request.success) {
             return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
                 ok: false,
                 code: 'plugin_structured_message_action_request_invalid',
+            });
+        }
+        traceExternalActionStage('action.invoke', request.data.requestId, 'contributed.request',
+            context?.localActionContext?.actionRequestId ?? context?.transportRequestId);
+        if (!request.data.invocation) {
+            return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
+                ok: false, code: 'plugin_action_unavailable',
             });
         }
         const traceStage = <T>(stage: string, operation: () => T | Promise<T>) => runTracedExternalActionStage(
@@ -2740,15 +3318,6 @@ export function registerDaemonContributionRegistryProjectionHandler(
             const resolvedAction = lease.registry.contributes.actionsById?.get(
                 request.data.qualifiedActionId,
             );
-            if (
-                invocation === undefined
-                && actionRequiresHostPresentedInvocation(resolvedAction)
-            ) {
-                return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
-                    ok: false,
-                    code: 'plugin_action_unavailable',
-                });
-            }
             if (
                 (invocation?.kind === 'hostPresentedComposer'
                     || invocation?.kind === 'hostPresentedMessage')
@@ -2767,7 +3336,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 },
                 registry: lease.registry,
                 ...(opts?.resolveAccountPluginExecutionSelection ? {
-                    resolveAccountExecutionSelection: (pluginId: string) => opts.resolveAccountPluginExecutionSelection!(pluginId, lease.registry, context?.signal),
+                    resolveAccountExecutionSelection: (pluginId: string) => opts.resolveAccountPluginExecutionSelection!(pluginId, context?.signal),
                 } : {}),
                 resolveCurrentPluginMaterializationRef:
                     lease.resolveCurrentPluginMaterializationRef,
@@ -2835,46 +3404,19 @@ export function registerDaemonContributionRegistryProjectionHandler(
             }
             const selectedActionInputCarrier = request.data.selectedActionInputCarrier;
             if (selectedActionInputCarrier !== undefined) {
-                const mountedPluginId = mountedCaller.status === 'available'
-                    ? mountedCaller.caller.pluginId
-                    : undefined;
-                const currentMountedSourceCustody = mountedPluginId === undefined
-                    ? undefined
-                    : lease.registry.readPluginSourceCustody?.(mountedPluginId) ?? undefined;
-                if (
-                    mountedCaller.status !== 'available'
-                    || selectedActionInputCarrier.result.selection.target.pluginId !== mountedPluginId
-                    || currentMountedSourceCustody === undefined
-                    || !pluginSourceCustodyEqual(
-                        selectedActionInputCarrier.result.selection.target.sourceCustody,
-                        currentMountedSourceCustody,
-                    )
-                ) {
-                    return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
-                        ok: false,
-                        code: 'plugin_selected_action_input_unavailable',
-                    });
-                }
-                // The relay is only for a target-owned management Action.
-                // The carrier cannot be attached to another plugin's outer
-                // Action and rely on a later nested check after that Action
-                // has already observed/effected the request.
-                const outerAction = lease.registry.contributes.actionsById?.get(
-                    request.data.qualifiedActionId,
-                );
-                if (!outerAction || outerAction.pluginId !== mountedPluginId) {
-                    return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
-                        ok: false,
-                        code: 'plugin_selected_action_input_unavailable',
-                    });
-                }
+                if (mountedCaller.status !== 'available') return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
+                    ok: false, code: 'plugin_selected_action_input_unavailable',
+                });
+                const outerAction = lease.registry.contributes.actionsById?.get(request.data.qualifiedActionId);
+                const refusal = admitMountedSelectedActionInput(selectedActionInputCarrier, mountedCaller,
+                    outerAction?.pluginId, lease.registry);
+                if (refusal) return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: false, code: refusal });
                 let mountedCallerCurrent = false;
                 try {
                     mountedCallerCurrent = await mountedCaller.isMountedCallerCurrent();
                 } catch {
-                    // A carrier is valid only for the live bound UI plugin caller
-                    // that selected it. Failure to re-read cannot authorize
-                    // even the outer target-management Action.
+                    // A carrier is valid only while its admitted mount can
+                    // still execute on this Machine.
                 }
                 if (!mountedCallerCurrent) {
                     return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
@@ -2883,27 +3425,64 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     });
                 }
             }
-            const trackedOperation = resolvedAction?.definition.execution?.target === 'daemon'
-                ? resolvedAction.definition.operation
+            const accountClientAction = invocation.kind === 'clientPluginAction'
+                && mountedCaller.status === 'available' && mountedCaller.approvalInputCustody === 'live_only';
+            const relayedUiPress = accountClientAction && invocationSurface === 'ui';
+            // The Account connection carries the child of the admitted Client Action.
+            // An Agent or MCP origin can only lower the transport's authority.
+            const delegatedClientAction = invocation.kind === 'clientPluginAction' && mountedCaller.status === 'available'
+                && isDelegatedActionRequesterV1({ surface: invocationSurface });
+            const rpcApprovalContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke',
+                ...(defaultSessionId ? { defaultSessionId } : {}) });
+            // Native action.invoke supplies this port through the Action executor. This ingress joins
+            // the same contributed Action owner with the installed Account's matching and Run ports.
+            const automationContext = !rpcApprovalContext.actionAutomationPort && !readObservation
+                && !request.data.requiredReadOnly && resolvedAction && resolvedAction.definition.readOnly !== true && context
+                ? await opts?.resolveActionAutomationContext?.(context)
                 : undefined;
-            let preparedTrackedInvocation: Readonly<{
-                run(operationProgress?: Readonly<{ update(progress: Readonly<{
-                    label?: string; phase?: string; current?: number; total?: number;
-                }>): void }>): Promise<unknown>;
-            }> | null = null;
+            const approvalContext: ActionExecutorContext = {
+                ...automationContext,
+                ...context?.localActionContext,
+                ...rpcApprovalContext,
+                ...(relayedUiPress && rpcApprovalContext.surface === 'rpc' ? { surface: 'ui' as const } : {}),
+                ...(delegatedClientAction ? { surface: invocationSurface, authority: 'account_automation' as const } : {}),
+                ...(context?.machineAdmission ? { runtimeAccountId: context.machineAdmission.actorAccountId } : {}),
+                ...(context && opts?.createFileDownloadPublisher ? { prepareFileDownload: opts.createFileDownloadPublisher(context) } : {}),
+                ...(context?.localActionContext?.actionRequestId ?? context?.transportRequestId
+                    ? { actionRequestId: context?.localActionContext?.actionRequestId ?? context?.transportRequestId } : {}),
+            };
             const attempt = await traceStage('contributed.execute', () => executeContributedAction({
+                daemonHoldsApprovalWaiter: true,
                 runtimeRegistry: lease.registry,
+                ...(readObservation ? { readObservation } : {}),
                 actionId: request.data.qualifiedActionId,
+                ...(readObservation || request.data.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
                 ...(request.data.input === undefined ? {} : { input: request.data.input }),
                 expectedContributorOccurrenceId: request.data.expectedContributorOccurrenceId,
-                approvalContext: {
-                    ...context?.localActionContext,
-                    authority: context?.callerAuthority ?? context?.localActionContext?.authority ?? 'account_automation',
-                    ...(context?.localActionContext?.actionRequestId ?? context?.transportRequestId
-                        ? { actionRequestId: context?.localActionContext?.actionRequestId ?? context?.transportRequestId } : {}),
-                },
-                requestCurrentIntent: createPresentUserCurrentIntent(request.data.presentUserIntent, opts?.requestCurrentIntent),
+                approvalContext,
+                // This internal press marker selects the child's UI policy only
+                // with verified person authority. Settled child consent still
+                // comes exclusively from the reviewed-child port below.
+                ...(relayedUiPress ? { presentUserIntent: 'confirmed' as const } : {}),
+                ...(request.data.presentUserIntent === 'confirmed' && resolvedAction
+                    && (invocationSurface === 'ui' || invocationSurface === 'voice')
+                    && (isPresentUserHostInvocation({ ...approvalContext, surface: invocationSurface })
+                        || isHomeAdmittedPresentUserHostInvocation({ ...approvalContext, surface: invocationSurface }, 'action.invoke'))
+                    ? { reviewedChild: createHostReviewedChildPortV1({
+                        actionId: 'action.invoke', context: approvalContext, reviewAdmitted: true,
+                        input: { action: { pluginId: resolvedAction.pluginId, localId: resolvedAction.definition.id },
+                            ...(request.data.input === undefined ? {} : { input: request.data.input }),
+                            expectedContributorOccurrenceId: request.data.expectedContributorOccurrenceId },
+                    }) } : {}),
+                // A finite native Account caller cannot publish a live-only child
+                // approval to its caller while this RPC is awaiting that decision.
+                requestCurrentIntent: createPresentUserCurrentIntent(
+                    invocationSurface === 'cli' && accountClientAction
+                        ? undefined : opts?.requestCurrentIntent),
                 context: {
+                    ...(opts?.observePluginExecution ? { observePluginExecution: opts.observePluginExecution } : {}),
+                    ...(context ? { operationRpcContext: context } : {}),
+                    ...(request.data.requestId ? { operationRequestId: request.data.requestId } : {}),
                     // Keep the physical origin for confirmation. Only an admitted
                     // client/Account Action grants nested plugin-surface semantics;
                     // an ordinary mounted UI press does not.
@@ -2927,18 +3506,11 @@ export function registerDaemonContributionRegistryProjectionHandler(
                         : {}),
                     ...(defaultSessionId ? { defaultSessionId } : {}),
                     ...(messageAction ? { messageAction } : {}),
-                    ...(context?.signal && !(trackedOperation && opts?.observePluginExecution)
+                    ...(context?.signal
                         ? { signal: context.signal }
                         : {}),
                     ...(context?.localActionContext?.operationProgress
                         ? { operationProgress: context.localActionContext.operationProgress }
-                        : {}),
-                    ...(trackedOperation && opts?.observePluginExecution
-                        ? {
-                            capturePreparedInvocation: (invocation) => {
-                                preparedTrackedInvocation = invocation;
-                            },
-                        }
                         : {}),
                 },
             }));
@@ -2951,40 +3523,6 @@ export function registerDaemonContributionRegistryProjectionHandler(
             if (attempt.result.ok && attempt.result.deferredApprovalArtifactId !== undefined) {
                 return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: true, result: attempt.result.result });
             }
-            if (trackedOperation && opts?.observePluginExecution) {
-                if (!attempt.result.ok || !preparedTrackedInvocation || !resolvedAction) {
-                    return attempt.result.ok
-                        ? DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: false, code: 'plugin_action_unavailable' })
-                        : projectStructuredMessageActionFailure(attempt.result);
-                }
-                const rawTitle = resolvedAction.definition.title;
-                const title = typeof rawTitle === 'string'
-                    ? rawTitle
-                    : (rawTitle as Readonly<{ fallback: string }>).fallback;
-                const observed = await opts.observePluginExecution({
-                    actionId: request.data.qualifiedActionId,
-                    title,
-                    operation: trackedOperation,
-                    input: request.data.input,
-                    ...(context ? { rpcContext: context } : {}),
-                    ...(request.data.requestId ? { requestId: request.data.requestId } : {}),
-                    ...(request.data.sessionId ? { sessionId: request.data.sessionId } : {}),
-                    execute: async ({ operationProgress }) => {
-                        const rawResult = await preparedTrackedInvocation!.run(operationProgress);
-                        const result = rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)
-                            ? rawResult as Record<string, unknown>
-                            : {};
-                        if (result.ok === true) return { ok: true, result: result.result };
-                        const errorCode = typeof result.errorCode === 'string'
-                            ? result.errorCode
-                            : 'plugin_action_execution_failed';
-                        return { ok: false, errorCode, error: typeof result.error === 'string' ? result.error : errorCode };
-                    },
-                });
-                return observed.ok
-                    ? DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: true, result: observed.result })
-                    : projectStructuredMessageActionFailure(observed);
-            }
             if (attempt.result.ok) {
                 return DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({
                     ok: true,
@@ -2995,7 +3533,8 @@ export function registerDaemonContributionRegistryProjectionHandler(
         } finally {
             if (releaseLease) await lease.release();
         }
-    });
+    }
+    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, executeStructuredMessageAction);
     // Action schemas are not in the describe projection; a reader fetches one
     // Action's declared schemas here, for the exact occurrence it projected.
     rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, async (raw: unknown) => {
@@ -3093,6 +3632,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
             const options = await runtime.listActionFormConnectedAccountOptions({
                 purpose: authorization.purpose,
                 serviceRefs: authorization.serviceRefs,
+                ...(authorization.nativeServicePath ? { nativeServicePath: authorization.nativeServicePath } : {}),
                 signal: context?.signal ?? new AbortController().signal,
             });
             const currentAuthorization = resolveRegistryConnectedAccountActionFormPurposeAuthorization({
@@ -3106,6 +3646,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 || currentAuthorization.action.pluginId !== authorization.action.pluginId
                 || currentAuthorization.action.localId !== authorization.action.localId
                 || currentAuthorization.purpose.purpose !== authorization.purpose.purpose
+                || currentAuthorization.nativeServicePath !== authorization.nativeServicePath
                 || !sameConnectedAccountServiceRefs(
                     currentAuthorization.serviceRefs,
                     authorization.serviceRefs,
@@ -3125,9 +3666,40 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     code: 'plugin_occurrence_stale',
                 });
             }
+            const inputSchema = lease.registry.contributes.actionsById?.get(request.data.qualifiedActionId)?.definition.inputSchema;
+            const referencePath = ['$defs', 'actionInput'];
+            let referenceRoot: typeof inputSchema;
+            const compileField = (fieldPath: string) => {
+                if (!inputSchema) return null;
+                const leaves = resolveDeclaredInputLeaves(inputSchema, fieldPath, 'conditional-field');
+                if (!leaves) return null;
+                // A field's references still resolve against the complete Action declaration.
+                return compilePluginJsonSchema({
+                    $defs: { actionInput: referenceRoot ??= embedProtocolJsonSchema(inputSchema, referencePath) },
+                    anyOf: leaves.map(leaf => embedProtocolJsonSchema(leaf, referencePath)),
+                });
+            };
+            const credentialField = options.some(option => !('nativeServicePath' in option))
+                ? compileField(request.data.fieldPath) : null;
+            const nativeField = currentAuthorization.nativeServicePath && options.some(option => 'nativeServicePath' in option)
+                ? compileField(currentAuthorization.nativeServicePath) : null;
+            const eventSourceCredential = lease.registry.contributes.automationEligibleEvents?.some(({ event, setupAction }) =>
+                setupAction.id === request.data.qualifiedActionId
+                && setupAction.occurrenceId === request.data.expectedOccurrenceId
+                && event.automation.source.connectedAccountPurposeBindings?.some(binding =>
+                    binding.purpose === currentAuthorization.purpose.purpose));
             return DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
                 ok: true,
-                options,
+                options: options.filter(option => {
+                    // Retained Event watchers can redeem brokered Team resources.
+                    if (eventSourceCredential && 'selection' in option.value && option.value.selection.deliveryMode === 'direct') {
+                        return false;
+                    }
+                    const validate = 'nativeServicePath' in option
+                        ? (option.nativeServicePath === currentAuthorization.nativeServicePath ? nativeField : null)
+                        : credentialField;
+                    return validate !== null && isValidPluginJsonSchemaValue(validate, option.value);
+                }),
             });
         } catch (error) {
             return DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({
@@ -3136,48 +3708,6 @@ export function registerDaemonContributionRegistryProjectionHandler(
                     ? error.code
                     : 'plugin_action_form_connected_account_options_unavailable',
             });
-        } finally {
-            await lease.release();
-        }
-    });
-    rpc.registerHandler(RPC_METHODS.DAEMON_PLUGIN_UI_ARTIFACT_BYTES_READ, async (raw: unknown) => {
-        const request = DaemonPluginUiArtifactBytesReadRequestSchema.safeParse(raw);
-        if (!request.success) {
-            return artifactBytesError('invalid_request', ['plugin_ui_artifact_bytes_request_invalid']);
-        }
-
-        const lease = await acquireProjectionRuntimeRegistryLease(opts);
-        try {
-            if (request.data.artifactFamily === 'reactNative') {
-                const owner = [
-                    ...collectResolvedGeneratedReactNativeArtifactOwners(lease.registry.contributes),
-                    ...collectResolvedGeneratedReactNativeClientContributionArtifactOwners(lease.registry.contributes),
-                ]
-                    .filter((candidate) => findGeneratedReactNativeArtifactGraph({
-                        owner: candidate,
-                        identity: request.data.cacheIdentity,
-                    }) !== null)
-                    .sort((left, right) => (
-                        left.pluginId.localeCompare(right.pluginId)
-                        || left.contributionId.localeCompare(right.contributionId)
-                    ))[0] ?? null;
-                if (!owner) {
-                    return artifactBytesError('artifact_not_found', ['generated_react_native_artifact_owner_not_found']);
-                }
-                return await readGeneratedReactNativeArtifactBytesByCacheIdentity({
-                    registry: lease.registry.contributes,
-                    owner,
-                    identity: request.data.cacheIdentity,
-                    ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
-                });
-            }
-
-            const response = await readHostedWebArtifactBytesByCacheIdentity({
-                registry: lease.registry.contributes,
-                identity: request.data.cacheIdentity,
-                ...(opts?.readArtifactFile ? { readArtifactFile: opts.readArtifactFile } : {}),
-            });
-            return response;
         } finally {
             await lease.release();
         }

@@ -6,12 +6,14 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import type { MachineAgent, MachineAgentSignInSession } from '@/agents/machineAgents/machineAgentTypes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CardGrid } from '@/components/ui/cardGrid/CardGrid';
-import { SurfaceCard, SURFACE_CARD_PADDING_PX } from '@/components/ui/cards/SurfaceCard';
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { SURFACE_CARD_PADDING_PX } from '@/components/ui/cards/surfaceCardMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { formatMachineAgentAction } from './machineAgentCopy';
 import {
+    canPerformMachineAgentAction,
     resolveMachineAgentRowAction,
     resolveMachineAgentStatus,
     type MachineAgentRowAction,
@@ -29,11 +31,13 @@ export const MachineAgentCard = React.memo(function MachineAgentCard(props: Read
     session?: MachineAgentSignInSession | null;
     onAction: (action: MachineAgentRowAction) => void;
     onOpen?: () => void;
+    canManage?: boolean;
     testID: string;
 }>) {
     const { agent, session } = props;
     const status = resolveMachineAgentStatus(agent, session);
-    const action = resolveMachineAgentRowAction(agent, session);
+    const resolvedAction = resolveMachineAgentRowAction(agent, session);
+    const action = resolvedAction && canPerformMachineAgentAction(agent, resolvedAction.kind, props.canManage !== false) ? resolvedAction : null;
     return (
         <View style={styles.frame}>
             <SurfaceCard testID={props.testID} padding="sm" fill onPress={props.onOpen}>
@@ -88,9 +92,8 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: theme.space.s10,
     },
     version: {
+        ...Typography.variant('meta'),
         ...Typography.mono(),
-        fontSize: 11.5,
-        lineHeight: 16,
         color: theme.colors.text.tertiary,
     },
     name: {

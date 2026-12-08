@@ -80,10 +80,9 @@ export function handleRelationshipUpdatedSocketUpdate(params: {
     relationshipUpdate: any;
     applyRelationshipUpdate: (update: any) => void;
     invalidateFriends: () => void;
-    invalidateFriendRequests: () => void;
     invalidateFeed: () => void;
 }): void {
-    const { relationshipUpdate, applyRelationshipUpdate, invalidateFriends, invalidateFriendRequests, invalidateFeed } = params;
+    const { relationshipUpdate, applyRelationshipUpdate, invalidateFriends, invalidateFeed } = params;
 
     // Apply the relationship update to storage
     applyRelationshipUpdate({
@@ -98,7 +97,6 @@ export function handleRelationshipUpdatedSocketUpdate(params: {
 
     // Invalidate friends data to refresh with latest changes
     invalidateFriends();
-    invalidateFriendRequests();
     invalidateFeed();
 }
 
@@ -125,7 +123,7 @@ export async function fetchAndApplyFeed(params: {
         // Load feed items - if we have a head, load newer items
         const allItems: FeedItem[] = [];
         let hasMore = true;
-        let cursor = head ? { after: head } : undefined;
+        let cursor: { after: string } | { before: string } | undefined = head ? { after: head } : undefined;
         let loadedCount = 0;
         const maxItems = 500;
 
@@ -146,22 +144,11 @@ export async function fetchAndApplyFeed(params: {
             loadedCount += response.items.length;
             hasMore = response.hasMore && !foundKnown;
 
-            // Update cursor for next page
+            // Results are newest first; continue toward older items even after a head catch-up query.
             if (response.items.length > 0) {
                 const lastItem = response.items[response.items.length - 1];
-                cursor = { after: lastItem.cursor };
+                cursor = { before: lastItem.cursor };
             }
-        }
-
-        // If this is initial load (no head), also load older items
-        if (!head && allItems.length < 100) {
-            const response = await fetchFeedApi(credentials, {
-                limit: 100,
-                retry: 'none',
-                request: params.request,
-            });
-            if (!shouldContinue()) return;
-            allItems.push(...response.items);
         }
 
         // Collect user IDs from friend-related feed items

@@ -7,8 +7,12 @@ import {
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { createSessionTurnLifecycle } from './lifecycle';
+import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
+import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 
 let nextRuntimeEventSequence = 0;
 
@@ -23,6 +27,160 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('createSessionTurnLifecycle', () => {
+    it('stops an active turn when Home refuses concurrent run admission', async () => {
+        const onTurnAdmissionRejected = vi.fn();
+        const lifecycle = createSessionTurnLifecycle({
+            session: {
+                sessionId: 'limited-session',
+                enqueueSessionTurnMutation: vi.fn(async () => {}),
+                awaitTurnPublication: async () => { throw new SessionTurnPublicationRejectedError({ code: 'concurrent_interactive_runs_limit' }); },
+            },
+            onTurnAdmissionRejected,
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'limited-session',
+            turnId: 'limited-turn', emittedAtMs: 100 }));
+        await lifecycle.drainAcceptedLifecycle();
+        expect(onTurnAdmissionRejected).toHaveBeenCalledWith(expect.objectContaining({
+            turnId: 'limited-turn', error: expect.objectContaining({
+                failureCause: expect.objectContaining({ code: 'concurrent_interactive_runs_limit' }),
+            }),
+        }));
+        lifecycle.dispose();
+    });
+    it('reports tool activity on the matching completed turn and resets it for the next turn', async () => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const sessionId = 'tool-evidence-session';
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId,
+            enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        const observe = (event: Readonly<Record<string, unknown>>) => {
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ sessionId, emittedAtMs: 1, ...event }));
+        };
+
+        observe({ kind: 'turn-start', turnId: 'tool-turn' });
+        observe({ kind: 'tool-call', turnId: 'tool-turn', toolCallId: 'call-1', toolName: 'read', input: {} });
+        observe({ kind: 'turn-complete', turnId: 'tool-turn' });
+        observe({ kind: 'turn-start', turnId: 'next-turn' });
+        observe({ kind: 'tool-result', turnId: 'tool-turn', toolCallId: 'call-1', output: {} });
+        observe({ kind: 'turn-complete', turnId: 'next-turn' });
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(mutations.filter(mutation => mutation.action === 'complete')).toMatchObject([
+            { turnId: 'tool-turn', transcriptAnchors: { toolsRan: true } },
+            { turnId: 'next-turn', transcriptAnchors: { toolsRan: false } },
+        ]);
+    });
+
+    it.each([
+        { kind: 'turn-complete', action: 'complete' },
+        { kind: 'turn-failed', action: 'fail', diagnostic: { code: 'provider_error', severity: 'error' } },
+        { kind: 'turn-cancelled', action: 'cancel', cause: 'user' },
+    ])('stamps the selected launch profile on begin and $kind without exposing its id', async ({ action, ...terminal }) => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId: 'profile-session', getMetadataSnapshot: () => ({ profileId: 'selected-profile' }),
+            enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        try {
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'profile-session', turnId: 'profile-turn', emittedAtMs: 1 }));
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ ...terminal, sessionId: 'profile-session', turnId: 'profile-turn', emittedAtMs: 2 }));
+            await lifecycle.drainAcceptedLifecycle();
+            expect(mutations.filter(mutation => mutation.action === 'begin' || mutation.action === action)).toEqual([
+                expect.objectContaining({ action: 'begin', automationLifecycleFacts: { launchProfileId: projectAutomationSessionLifecycleLaunchProfileId('selected-profile') } }),
+                expect.objectContaining({ action, automationLifecycleFacts: { launchProfileId: projectAutomationSessionLifecycleLaunchProfileId('selected-profile') } }),
+            ]);
+            expect(JSON.stringify(mutations)).not.toContain('selected-profile');
+        } finally { lifecycle.dispose(); }
+    });
+
+    it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {
+        vi.useFakeTimers();
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId: 'quiet-session', enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        try {
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+                kind: 'turn-start', sessionId: 'quiet-session', turnId: 'quiet-turn', emittedAtMs: 1,
+            }));
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(15 * 60_000);
+            expect(lifecycle.hasActiveTurn()).toBe(true);
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+                kind: 'turn-complete', sessionId: 'quiet-session', turnId: 'quiet-turn', emittedAtMs: 15 * 60_000,
+            }));
+            await lifecycle.drainAcceptedLifecycle();
+            expect(lifecycle.hasActiveTurn()).toBe(false);
+            expect(mutations.map(mutation => mutation.action)).toEqual(['begin', 'complete']);
+        } finally { lifecycle.dispose(); vi.useRealTimers(); }
+    });
+
+    it('projects exact-turn retries, clears on real progress and Stop, and suppresses unchanged facts', async () => {
+        const progress: unknown[] = [];
+        const mutations: SessionTurnMutationV1[] = [];
+        const options = {
+            session: { sessionId: 'retry-session', enqueueSessionTurnMutation: (mutation: SessionTurnMutationV1) => { mutations.push(mutation); } },
+            onTurnProgressChanged: (input: unknown) => { progress.push(input); },
+        };
+        const lifecycle = createSessionTurnLifecycle(options);
+        const send = (input: Readonly<Record<string, unknown>>) => lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            sessionId: 'retry-session', turnId: 'retry-turn', emittedAtMs: 100, ...input,
+        }));
+        send({ kind: 'turn-start' });
+        const retry = { attempt: 1, reason: 'connection_failed' };
+        send({ kind: 'turn-progress', retry });
+        send({ kind: 'turn-progress', retry });
+        send({ kind: 'turn-progress', retry: { ...retry, attempt: 2 }, emittedAtMs: 101 });
+        send({ kind: 'turn-progress', turnId: 'foreign-turn' });
+        send({ kind: 'turn-progress', sessionId: 'foreign-session' });
+        send({ kind: 'turn-agent-id-observed', agentTurnId: 'next-native-attempt' });
+        expect(progress).toEqual([
+            { progress: null, observedAt: 100 },
+            { progress: { turnId: 'retry-turn', phase: 'retrying', ...retry }, observedAt: 100 },
+            { progress: { turnId: 'retry-turn', phase: 'retrying', ...retry, attempt: 2 }, observedAt: 101 },
+        ]);
+        send({ kind: 'turn-progress', emittedAtMs: 102 });
+        for (let i = 0; i < 100; i++) send({ kind: 'turn-progress', emittedAtMs: 103 + i });
+        expect(progress).toHaveLength(4);
+        expect(progress[3]).toEqual({ progress: null, observedAt: 102 });
+        send({ kind: 'turn-progress', retry, emittedAtMs: 203 });
+        send({ kind: 'turn-cancelled', cause: 'user', emittedAtMs: 204 });
+        send({ kind: 'turn-cancelled', cause: 'user', emittedAtMs: 205 });
+        send({ kind: 'turn-progress', retry, emittedAtMs: 206 });
+        expect(lifecycle.hasActiveTurn()).toBe(false);
+        expect(progress.slice(-2)).toEqual([
+            { progress: { turnId: 'retry-turn', phase: 'retrying', ...retry }, observedAt: 203 },
+            { progress: null, observedAt: 204 },
+        ]);
+        await lifecycle.drainAcceptedLifecycle();
+        expect(mutations.filter(mutation => mutation.action === 'cancel')).toHaveLength(1);
+        expect(mutations.filter(mutation => mutation.action === 'touch_active')).toHaveLength(0);
+    });
+
+    it('retains a native carrier close through the failed turn without inventing a Team denial', async () => {
+        const { createSessionBrokerApplicationEvidence } = await import('@/providers/broker/sessionBrokerApplicationEvidence');
+        const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'carrier-session', pid: process.pid,
+            readActiveTurnId: () => 'carrier-turn', isCurrent: () => true });
+        let nativeReads = 0;
+        const carrierFailure = { closingSide: 'initiator', closingStage: 'local_http_head' } as const;
+        evidence.observeCarrierFailure(async () => { nativeReads++; return carrierFailure; });
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({ session: { sessionId: 'carrier-session',
+            enqueueSessionTurnMutation: async mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); } },
+            readTeamCredentialFailureEvidence: turnId => evidence.readFailureEvidence(turnId),
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'carrier-session', turnId: 'carrier-turn', emittedAtMs: 1 }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-failed', sessionId: 'carrier-session', turnId: 'carrier-turn', emittedAtMs: 2,
+            diagnostic: { code: 'codex_app_server_turn_failed', severity: 'error', message: 'Native transport closed' } }));
+        await lifecycle.drainAcceptedLifecycle();
+        const failed = mutations.find(mutation => mutation.action === 'fail');
+        expect(failed).toMatchObject({ issue: { source: 'agent_session_error', failureCause: { carrierFailure } } });
+        if (!failed || failed.action !== 'fail') throw new Error('Missing failure mutation');
+        expect(failed.issue.teamCredential).toBeUndefined();
+        expect(nativeReads).toBe(1);
+    });
+
     it.each([false, true])('records payload-free enrichment outcomes without extra evidence reads or mutation writes (logging failed=%s)', async loggingFailed => {
         const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => { if (loggingFailed) throw new Error('File logging unavailable'); });
         let reads = 0;
@@ -31,10 +189,10 @@ describe('createSessionTurnLifecycle', () => {
             for (const scenario of ['applied', 'evidence_absent', 'read_failed', 'cancellation', 'non_team_failure'] as const) {
                 const lifecycle = createSessionTurnLifecycle({ session: { sessionId: 'logged-session',
                     enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
-                    ...(scenario === 'non_team_failure' ? {} : { readTeamCredentialDenial: async () => {
+                    ...(scenario === 'non_team_failure' ? {} : { readTeamCredentialFailureEvidence: async () => {
                         reads++;
                         if (scenario === 'read_failed') throw new Error('secret evidence read payload');
-                        return scenario === 'applied' ? { v: 1 as const, resourceId: 'private-resource', reasonCode: 'resource_forbidden' as const } : null;
+                        return { denial: scenario === 'applied' ? { v: 1 as const, resourceId: 'private-resource', reasonCode: 'resource_forbidden' as const } : null };
                     } }),
                 });
                 lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'logged-session', turnId: scenario, emittedAtMs: 1 }));
@@ -106,36 +264,38 @@ describe('createSessionTurnLifecycle', () => {
         } finally { log.mockRestore(); }
     });
 
-    it.each(['recovered', 'retired'] as const)('records one marker failure across retries until %s', async outcome => {
+    it('retains refused begin identity without a retry timer or a terminal marker clear', async () => {
         vi.useFakeTimers();
         const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
         const mutations: SessionTurnMutationV1[] = [];
         let attempts = 0;
-        let markerAvailable = false;
         const lifecycle = createSessionTurnLifecycle({ session: { sessionId: 'retry-session',
             enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
             onAcceptedTurnLifecycle: async () => {
                 attempts++;
-                if (!markerAvailable) throw new Error('private marker failure');
+                throw new Error('private marker failure');
             },
         });
         try {
             lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'retry-session', turnId: 'retry-turn', emittedAtMs: 1 }));
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-complete', sessionId: 'retry-session', turnId: 'retry-turn', emittedAtMs: 2 }));
             await vi.advanceTimersByTimeAsync(500);
-            expect(attempts).toBeGreaterThan(5);
+            expect(attempts).toBe(1);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(mutations).toEqual([]);
+            await lifecycle.drainAcceptedLifecycle();
             expect(log.mock.calls.filter(([label]) => label === '[provider-broker-application]')).toEqual([
                 ['[provider-broker-application]', { stage: 'turn_publication', sessionId: 'retry-session', turnId: 'retry-turn',
                     pid: process.pid, action: 'begin', outcome: 'failed', reason: 'marker_failed' }],
             ]);
         } finally {
-            if (outcome === 'retired') lifecycle.retireAcceptedLifecyclePublication();
-            else markerAvailable = true;
+            lifecycle.retireAcceptedLifecyclePublication();
             await vi.advanceTimersByTimeAsync(50);
             await lifecycle.drainAcceptedLifecycle();
             log.mockRestore();
             vi.useRealTimers();
         }
-        expect(mutations.map(mutation => mutation.action)).toEqual(outcome === 'recovered' ? ['begin'] : []);
+        expect(mutations).toEqual([]);
     });
 
     it.each(['accepted', 'unavailable'] as const)('keeps confirmed open usable when local mutation custody is %s', async custody => {
@@ -151,6 +311,50 @@ describe('createSessionTurnLifecycle', () => {
             expect.objectContaining({ action: 'session_opened', sessionId: 'confirmed-session' }),
         ]);
         expect(lifecycle.hasActiveTurn()).toBe(false);
+    });
+
+    it.each([
+        { code: 'provider_runtime_ended', source: 'stream_error' },
+        { code: 'usage_limit', source: 'usage_limit' },
+    ])('publishes one correlated admitted Send issue for $source to status and History', async ({ code, source }) => {
+        const sessionId = 'signed-send-session';
+        const turnId = 'signed-send-turn';
+        const requestId = '69e42a63-a91e-4923-a2a3-5554b4bffb43';
+        const statusIssues: unknown[] = [];
+        const historyIssues: unknown[] = [];
+        const failed = canonicalRuntimeEvent({
+            kind: 'turn-failed', sessionId, turnId, emittedAtMs: 200,
+            diagnostic: { code, severity: 'error', details: { v: 1, source } },
+        });
+        if (failed.kind !== 'turn-failed') throw new Error('Expected canonical turn failure');
+        const projectHistory = createRuntimeFailureTranscriptProjector({
+            provider: 'claude', providerName: 'Claude',
+            session: { sessionId, async enqueueAgentMessageCommitted(_provider, _body, { meta }) {
+                if (meta?.runtimeIssueV1) historyIssues.push(meta.runtimeIssueV1);
+                return { persisted: true, delivered: true };
+            } },
+        });
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, async enqueueSessionTurnMutation(rawMutation) {
+                const mutation = SessionTurnMutationV1Schema.parse(rawMutation);
+                if (mutation.action !== 'fail') return;
+                await projectHistory(failed, { issue: mutation.issue });
+                statusIssues.push(projectRuntimeIssueForServer(mutation.issue));
+            } },
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-start', sessionId, turnId, emittedAtMs: 100,
+            startingInputId: `action-request:${requestId}`,
+        }));
+        lifecycle.observeRuntimeEvent(failed);
+        lifecycle.observeRuntimeEvent(failed);
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(statusIssues).toEqual([expect.objectContaining({
+            source, failureCause: expect.objectContaining({ requestId }),
+        })]);
+        // The existing diagnostic row and terminal marker carry the same issue.
+        expect(historyIssues).toEqual([statusIssues[0], statusIssues[0]]);
     });
 
     it('publishes the exact accepted failure issue once per turn to the recovery observer', async () => {
@@ -274,6 +478,21 @@ describe('createSessionTurnLifecycle', () => {
         } } });
     });
 
+    it('retains the startup auth cause through host failure publication', async () => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            agentId: 'codex',
+            session: { sessionId: 'startup-session', enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
+        });
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
+            error: { code: 'codex_refresh_free_auth_unsupported', details: { reason: 'workspace_incompatible',
+                failureCause: { phase: 'authentication', failureReason: 'unknown', reason: 'workspace_incompatible' } } },
+        });
+        expect(issue.failureCause).toMatchObject({ reason: 'workspace_incompatible' });
+        await lifecycle.failTurn({ allocateWhenIdle: true, issue, occurredAt: 100 });
+        expect(mutations.find(mutation => mutation.action === 'fail')).toMatchObject({ issue });
+    });
+
     it('orders startup begin before failure persistence without daemon marker callbacks', async () => {
         let releaseBegin!: () => void;
         const begin = new Promise<void>(resolve => { releaseBegin = resolve; });
@@ -346,7 +565,7 @@ describe('createSessionTurnLifecycle', () => {
         expect(mutations[0]).toMatchObject({ action: 'begin', initiator: 'agent_session', workDepth: 5 });
     });
 
-    it('binds only the exact native input that caused a canonical turn start', async () => {
+    it.each(['agent_session', 'user', 'host'] as const)('binds only the exact native input that caused a canonical turn start (%s)', async initiator => {
         const mutations: SessionTurnMutationV1[] = [];
         let activeInput: { inputId: string; turnId: string } | null = {
             inputId: 'accepted-follow-up', turnId: 'turn-2',
@@ -354,7 +573,7 @@ describe('createSessionTurnLifecycle', () => {
         const lifecycle = createSessionTurnLifecycle({
             session: { sessionId: 'session-1', enqueueSessionTurnMutation: async mutation => { mutations.push(mutation); } },
             readStartingInput: () => activeInput,
-            readTurnFacts: () => ({ initiator: 'agent_session', workDepth: 1 }),
+            readTurnFacts: () => ({ initiator, workDepth: 1 }),
         });
         lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId: 'session-1',
             emittedAtMs: 100, turnId: 'human-turn' }));
@@ -366,7 +585,7 @@ describe('createSessionTurnLifecycle', () => {
         await lifecycle.drainAcceptedLifecycle();
         expect(mutations.filter(mutation => mutation.action === 'begin')).toEqual([
             expect.not.objectContaining({ startingInputId: 'accepted-follow-up' }),
-            expect.objectContaining({ action: 'begin', turnId: 'turn-2', startingInputId: 'accepted-follow-up' }),
+            expect.objectContaining({ action: 'begin', turnId: 'turn-2', startingInputId: 'accepted-follow-up', initiator }),
         ]);
     });
 
@@ -533,15 +752,12 @@ describe('createSessionTurnLifecycle', () => {
         expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'complete']);
     });
 
-    it('retries rejected exact begin publication and drains the retained obligation before cleanup', async () => {
+    it('drains writer-owned exact begin publication before cleanup', async () => {
         let releasePublishedBegin!: () => void;
         const publishedBegin = new Promise<void>((resolve) => {
             releasePublishedBegin = resolve;
         });
         const onAcceptedTurnLifecycle = vi.fn(async () => {
-            if (onAcceptedTurnLifecycle.mock.calls.length === 1) {
-                throw new Error('marker was not updated');
-            }
             await publishedBegin;
         });
         const lifecycle = createSessionTurnLifecycle({
@@ -559,7 +775,7 @@ describe('createSessionTurnLifecycle', () => {
             turnId: 'turn-1',
         }));
 
-        await vi.waitFor(() => expect(onAcceptedTurnLifecycle).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(onAcceptedTurnLifecycle).toHaveBeenCalledTimes(1));
         let drained = false;
         const drain = lifecycle.drainAcceptedLifecycle().then(() => {
             drained = true;
@@ -621,7 +837,7 @@ describe('createSessionTurnLifecycle', () => {
         expect(mutations).toEqual([]);
     });
 
-    it('authors no broad terminal when runtime-ended clears an active runtime turn', async () => {
+    it('fails the exact active turn when the runtime ends without a turn terminal', async () => {
         const mutations: SessionTurnMutationV1[] = [];
         const lifecycle = createSessionTurnLifecycle({
             session: {
@@ -647,7 +863,11 @@ describe('createSessionTurnLifecycle', () => {
         }));
 
         await lifecycle.drainAcceptedLifecycle();
-        expect(mutations.map((mutation) => mutation.action)).toEqual(['begin']);
+        expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'fail']);
+        expect(mutations[1]).toMatchObject({
+            action: 'fail', turnId: 'turn-1', observedAt: 200,
+            issue: { code: 'provider_runtime_ended' },
+        });
         expect(lifecycle.hasActiveTurn()).toBe(false);
     });
 
@@ -676,83 +896,23 @@ describe('createSessionTurnLifecycle', () => {
         expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'complete']);
     });
 
-    it('maps active runtime turn progress to a durable touch mutation only while the turn is active', async () => {
+    it('[p03redesign.F1] keeps an active turn live without durable writes: N active minutes add no turn mutation', async () => {
+        // Each durable turn mutation is one server receipt row and one push to every viewer.
         const mutations: SessionTurnMutationV1[] = [];
         const lifecycle = createSessionTurnLifecycle({
             agentId: 'claude',
-            session: {
-                sessionId: 'session-1',
-                enqueueSessionTurnMutation: (mutation) => {
-                    mutations.push(mutation);
-                },
-            },
+            session: { sessionId: 'session-1', enqueueSessionTurnMutation: (mutation) => { mutations.push(mutation); } },
         });
-
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-progress',
-            sessionId: 'session-1',
-            emittedAtMs: 90,
-            turnId: 'turn-1',
-        }));
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-start',
-            sessionId: 'session-1',
-            emittedAtMs: 100,
-            turnId: 'turn-1',
-            agentTurnId: 'provider-turn-1',
-        }));
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-progress',
-            sessionId: 'session-1',
-            emittedAtMs: 250,
-            turnId: 'turn-1',
-            agentTurnId: 'provider-turn-1',
-        }));
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-progress',
-            sessionId: 'session-1',
-            emittedAtMs: 260,
-            turnId: 'turn-1',
-            agentTurnId: 'provider-turn-1',
-        }));
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-progress',
-            sessionId: 'session-1',
-            emittedAtMs: 60_251,
-            turnId: 'turn-1',
-            agentTurnId: 'provider-turn-1',
-        }));
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-complete',
-            sessionId: 'session-1',
-            emittedAtMs: 60_300,
-            turnId: 'turn-1',
-            agentTurnId: 'provider-turn-1',
-        }));
-        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
-            kind: 'turn-progress',
-            sessionId: 'session-1',
-            emittedAtMs: 60_350,
-            turnId: 'turn-1',
-            agentTurnId: 'provider-turn-1',
-        }));
-
+        const send = (kind: 'turn-start' | 'turn-progress' | 'turn-complete', emittedAtMs: number) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ kind, sessionId: 'session-1', emittedAtMs, turnId: 'turn-1', agentTurnId: 'provider-turn-1' }));
+        send('turn-progress', 90);
+        send('turn-start', 100);
+        const minutes = 10;
+        for (let minute = 0; minute <= minutes; minute += 1) send('turn-progress', 250 + minute * 60_000);
+        send('turn-complete', 250 + (minutes + 1) * 60_000);
         await lifecycle.drainAcceptedLifecycle();
-        expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'touch_active', 'touch_active', 'complete']);
-        expect(mutations[1]).toMatchObject({
-            action: 'touch_active',
-            turnId: 'turn-1',
-            agentId: 'claude',
-            agentTurnId: 'provider-turn-1',
-            observedAt: 250,
-        });
-        expect(mutations[2]).toMatchObject({
-            action: 'touch_active',
-            turnId: 'turn-1',
-            agentId: 'claude',
-            agentTurnId: 'provider-turn-1',
-            observedAt: 60_251,
-        });
+        // Started and ended are the only state changes; liveness stays with presence.
+        expect(mutations.map((mutation) => mutation.action)).toEqual(['begin', 'complete']);
     });
 
     it('clears terminal turn state when a terminal mutation write throws synchronously', () => {

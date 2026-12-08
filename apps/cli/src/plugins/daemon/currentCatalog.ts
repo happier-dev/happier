@@ -1,4 +1,5 @@
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { DaemonPluginCatalogReadRequest } from './catalogProjection';
 import {
   projectBundledPluginCatalogEntries,
@@ -6,7 +7,15 @@ import {
   type PluginCatalogEntry,
 } from '@/plugins/projection/catalog/installed';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
-import { joinInstalledCatalogRuntimeIntrospection } from '@/plugins/projection/introspection/catalogSnapshot';
+import { readCurrentBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/snapshot';
+import { arePluginEnablementsEqual } from '@/plugins/projection/registry/builtIn/enablement';
+import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import type { ResolvedPluginEnablement } from '@/plugins/projection/registry/types';
+import {
+  joinInstalledCatalogRuntimeIntrospection,
+  projectPluginListDisplay,
+  type PluginListDisplay,
+} from '@/plugins/projection/introspection/catalogSnapshot';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import {
   projectOccurrenceBoundExecutablePluginToolCatalog,
@@ -18,25 +27,35 @@ export type CurrentDaemonPluginCatalogSnapshot = Readonly<{
   tools: readonly ProjectedPluginToolCatalogEntry[];
 }>;
 
-let bundledCatalogEntries: readonly PluginCatalogEntry[] | undefined;
+let bundledCatalog: Readonly<{
+  enablementById: Readonly<Record<string, ResolvedPluginEnablement>>;
+  entries: readonly PluginCatalogEntry[];
+}> | undefined;
 
 function projectCurrentDaemonPluginCatalogEntries(
   installedEntries: readonly PluginCatalogEntry[],
+  pluginEnablementById: Readonly<Record<string, ResolvedPluginEnablement>>,
   currentRuntimes?: ResolvedExecutablePluginRuntimeRegistry['pluginFinalPolicyCurrentRuntimesById'],
 ): readonly PluginCatalogEntry[] {
   // Session runners import shared daemon services but do not read this catalog.
   // Admit bundled declarations only for an actual catalog projection; the
   // locator owner already retains the immutable process-local admission.
-  if (!bundledCatalogEntries) {
-    const bundledPlugins = loadCurrentBundledPluginLocatorResult();
-    // Bundled admission is immutable for this process. Retain its declaration
-    // projection, not the changing installed state or serving runtime facts.
-    bundledCatalogEntries = projectBundledPluginCatalogEntries(bundledPlugins);
+  if (!bundledCatalog || BUNDLED_FIRST_PARTY_PLUGIN_METADATA.some(({ pluginId }) =>
+    !arePluginEnablementsEqual(bundledCatalog!.enablementById[pluginId], pluginEnablementById[pluginId]))) {
+    const bundledPlugins = loadCurrentBundledPluginLocatorResult({ pluginEnablementById });
+    // Reuse the declaration projection until admission changes. Disabled rows
+    // come from generated metadata without acquiring their files.
+    bundledCatalog = { enablementById: pluginEnablementById,
+      entries: projectBundledPluginCatalogEntries({ ...bundledPlugins, pluginEnablementById,
+        bundledPluginMetadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA }),
+    };
   }
   const installedPluginIds = new Set(installedEntries.map((entry) => entry.pluginId));
   return Object.freeze([
-    ...installedEntries,
-    ...bundledCatalogEntries.filter((entry) => !installedPluginIds.has(entry.pluginId)).map((entry) => {
+    ...installedEntries.map(entry => pluginEnablementById[entry.pluginId]
+      ? { ...entry, ...pluginEnablementById[entry.pluginId] }
+      : entry),
+    ...bundledCatalog.entries.filter((entry) => !installedPluginIds.has(entry.pluginId)).map((entry) => {
       const current = entry.manifest
         ? currentRuntimes?.get(entry.pluginId)
         : undefined;
@@ -45,7 +64,12 @@ function projectCurrentDaemonPluginCatalogEntries(
           ? current.sourceCustody.immutableGenerationId
           : current.occurrenceId
         : null;
-      return desiredGeneration === entry.desiredGeneration ? entry : { ...entry, desiredGeneration };
+      return {
+        ...entry,
+        ...pluginEnablementById[entry.pluginId],
+        ...(!entry.manifest ? { enabled: false } : {}),
+        desiredGeneration,
+      };
     }),
   ].sort((a, b) => a.pluginId.localeCompare(b.pluginId)));
 }
@@ -66,15 +90,25 @@ export async function readCurrentDaemonPluginCatalog(params: Readonly<{
   reloadController: PluginReloadController;
   happyHomeDir?: string;
 }>): Promise<readonly PluginCatalogEntry[]> {
-  return (await readCurrentDaemonPluginCatalogSnapshot(params)).plugins;
+  return (await readCurrentDaemonPluginCatalogSnapshot({ ...params, includeTools: false })).plugins;
+}
+
+export async function readCurrentDaemonPluginList(params: Readonly<{
+  reloadController: PluginReloadController;
+  happyHomeDir?: string;
+  display: PluginListDisplay;
+}>) {
+  await params.reloadController.recoverFailedAccountCensus();
+  return projectPluginListDisplay(await readCurrentDaemonPluginCatalog(params), params.display);
 }
 
 export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
   reloadController: PluginReloadController;
   happyHomeDir?: string;
   selection?: DaemonPluginCatalogReadRequest['selection'];
+  includeTools?: false;
 }>): Promise<CurrentDaemonPluginCatalogSnapshot> {
-  const lease = params.reloadController.tryAcquireRuntimeRegistry();
+  const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: params.reloadController });
   try {
     if (params.selection === 'tools') {
       // The controller observes durable adoption before serving publication,
@@ -94,8 +128,15 @@ export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
     // acquires a matching lease, expose the durable catalog without runtime
     // diagnostics or tools.
     if (!lease || lease.durableRevision !== catalog.revision) {
+      const pluginEnablementById = await readCurrentBundledPluginEnablement({
+        happyHomeDir: params.happyHomeDir,
+        machineEnabledById: catalog.bundledPluginEnabledById,
+      });
       return {
-        plugins: projectCurrentDaemonPluginCatalogEntries(catalog.entries),
+        plugins: joinInstalledCatalogRuntimeIntrospection(
+          projectCurrentDaemonPluginCatalogEntries(catalog.entries, pluginEnablementById),
+          undefined,
+        ),
         tools: Object.freeze([]),
       };
     }
@@ -111,12 +152,16 @@ export async function readCurrentDaemonPluginCatalogSnapshot(params: Readonly<{
     };
     const currentEntries = projectCurrentDaemonPluginCatalogEntries(
       catalog.entries,
+      lease.registry.contributes.pluginEnablementById ?? await readCurrentBundledPluginEnablement({
+        happyHomeDir: params.happyHomeDir,
+        machineEnabledById: catalog.bundledPluginEnabledById,
+      }),
       runtimeSnapshot.pluginFinalPolicyCurrentRuntimesById,
     );
 
     return {
       plugins: joinInstalledCatalogRuntimeIntrospection(currentEntries, runtimeSnapshot),
-      tools: projectCurrentDaemonPluginTools(lease.registry),
+      tools: params.includeTools === false ? Object.freeze([]) : projectCurrentDaemonPluginTools(lease.registry),
     };
   } finally {
     await lease?.release();

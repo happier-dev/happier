@@ -1,6 +1,10 @@
+import type { TriageTaskOriginReviewV1 } from '../../actions/taskReviewProtocol.js';
 import type {
+    TriageAdmittedReviewV1,
     TriageConfiguredSourceInstanceV1,
     TriageEntryRefV1,
+    TriageReviewSkipV1,
+    PullRequestReviewResolvedRulesV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import type {
@@ -66,6 +70,11 @@ export type CorpusSessionLinkRowV1 = Readonly<{
 
 export type CorpusUserMarkDisplayV1 = Readonly<{ title: string; scopeLabel: string }>;
 
+export type CorpusTaskOriginErrorV1 = Readonly<{
+    entryRef: TriageEntryRefV1;
+    display: CorpusUserMarkDisplayV1;
+}>;
+
 /**
  * One pull request the user named as the fix for the marked entry.
  *
@@ -94,9 +103,8 @@ export type CorpusUserMarkRowV1 = Readonly<{
     /** [row id] Collection-bound tag over the canonical entry-ref tuple. */
     markTag: string;
     /**
-     * [projected] leading index field. A mark holding only a fix-PR choice is
-     * live with `false`; a mark with neither a pin nor a fix-PR choice does not
-     * exist, because Unpin tombstones such a row instead of writing `false`.
+     * [projected] leading index field. A relationship-only mark is live with
+     * `false`; removing its last intent tombstones the row.
      */
     pinned: boolean;
     /** [projected] index range field. */
@@ -112,4 +120,12 @@ export type CorpusUserMarkRowV1 = Readonly<{
     displayAtMark: CorpusUserMarkDisplayV1;
     /** Present once the user linked or dismissed a fix pull request for this entry. */
     fixPullRequests?: CorpusFixPullRequestsV1;
+    /** The error the user chose when creating this task; private relationship intent. */
+    originError?: CorpusTaskOriginErrorV1;
+    /** Selected Review/finding identities only; never a finding snapshot. */
+    originReview?: TriageTaskOriginReviewV1;
+    /** The exact Review and round this entry's latest PR review start admitted, from its receipt. */
+    admittedReview?: TriageAdmittedReviewV1;
+    /** The entry's latest skipped Review from Prepare's typed result; an admitted Review clears it. */
+    reviewSkip?: Omit<TriageReviewSkipV1, 'rules'> & Readonly<{ rules: PullRequestReviewResolvedRulesV1 }>;
 }>;

@@ -491,6 +491,24 @@ describe('buildSessionViewShellSessionSignature', () => {
 });
 
 describe('useSessionViewShellSession', () => {
+    it('publishes a failed activation cause that arrives after its failed authorization', async () => {
+        const previousState = storage.getState();
+        const base = createSessionFixture({ id: 'pool-failure', active: false, activeAt: 100,
+            pendingActivationAuthorization: { requestId: 'p1', requestedAt: 200, status: 'failed', failureCode: 'runtime_start_failed' } });
+        const failureDetails = { reason: 'spawn-rejected' as const, spawnErrorCode: 'SPAWN_VALIDATION_FAILED' as const,
+            runtimeReason: 'no_eligible_member' as const };
+        let unmount: (() => Promise<void>) | null = null;
+        try {
+            storage.getState().applySessions([base]);
+            const hook = await renderHook(() => useSessionViewShellSession(base.id));
+            unmount = hook.unmount;
+            await act(async () => storage.getState().applySessions([{ ...base, pendingActivationFailureDetails: failureDetails }]));
+            expect(hook.getCurrent()?.pendingActivationFailureDetails).toEqual(failureDetails);
+        } finally {
+            await unmount?.();
+            storage.setState(previousState);
+        }
+    });
     it('publishes later turn facts through the real store to a mounted Session consumer', async () => {
         const previousState = storage.getState();
         const base = createSessionFixture({ id: 'live-turn-session', serverId: 'live-turn-home', seq: 33, meaningfulActivityAt: 1 });
@@ -533,6 +551,34 @@ describe('useSessionViewShellSession', () => {
                 ...storage.getState().sessions[base.id], sessionTurns: hydratedTurns,
             }]));
             expect(hook.getCurrent()?.sessionTurns?.turns[1].transcriptAnchors?.endSeqInclusive).toBe(33);
+        } finally {
+            await unmount?.();
+            storage.setState(previousState);
+        }
+    });
+
+    it('keeps the shell Session through arriving messages while the runtime source carries their activity', async () => {
+        const previousState = storage.getState();
+        const base = createSessionFixture({ id: 'arrivals-session', serverId: 'arrivals-home', seq: 40, updatedAt: 100, meaningfulActivityAt: 100 });
+        let unmount: (() => Promise<void>) | null = null;
+        try {
+            storage.getState().applySessions([base]);
+            const hook = await renderHook(() => {
+                const shell = useSessionViewShellSession(base.id, base.serverId);
+                return { shell, runtime: useSessionRuntimeStatusSource(shell) };
+            });
+            unmount = hook.unmount;
+            const published = new Set([hook.getCurrent().shell]);
+            // Each arriving agent message advances seq, updatedAt and meaningfulActivityAt.
+            for (let index = 1; index <= 3; index += 1) {
+                await act(async () => storage.getState().applySessions([{ ...storage.getState().sessions[base.id],
+                    seq: 40 + index, updatedAt: 100 + index, meaningfulActivityAt: 100 + index }]));
+                published.add(hook.getCurrent().shell);
+            }
+            expect(published.size).toBe(1);
+            // The runtime source carries the composer fact the activity time feeds, never the raw time.
+            expect(hook.getCurrent().runtime).not.toHaveProperty('meaningfulActivityAt');
+            expect(hook.getCurrent().runtime?.hasActivityAfterRuntimeIssue).toBe(false);
         } finally {
             await unmount?.();
             storage.setState(previousState);
@@ -1312,5 +1358,34 @@ describe('useSessionViewShellSession', () => {
         } finally {
             storage.setState(previousState);
         }
+    });
+});
+
+describe('buildSessionViewShellSessionSignature per-arrival cost', () => {
+    it('does not re-read turn starts, agent state or metadata that a streamed session update left untouched', () => {
+        let reads = 0;
+        const countReads = <T extends object>(value: T): T => new Proxy(value, {
+            get(target, property, receiver) {
+                reads += 1;
+                return Reflect.get(target, property, receiver);
+            },
+            ownKeys(target) {
+                reads += 1;
+                return Reflect.ownKeys(target);
+            },
+        });
+        const base = createSession({
+            rollbackEligibleTurnStarts: countReads([1, 3]),
+            agentState: countReads({ requests: { r1: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: 1 } } }),
+            metadata: countReads({ ...createSession().metadata! }),
+        } as unknown as Partial<Session>);
+        const baseSignature = buildSessionViewShellSessionSignature(base);
+        reads = 0;
+
+        // A streamed turn publishes a new session record per message, with the same nested records.
+        const signatures = [26, 27, 28].map((seq) => buildSessionViewShellSessionSignature({ ...base, seq }));
+
+        expect(signatures.every((signature) => signature === baseSignature)).toBe(true);
+        expect(reads).toBe(0);
     });
 });

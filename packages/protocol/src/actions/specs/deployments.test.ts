@@ -1,22 +1,422 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
-import { getActionSpec, listActionSpecsForSurface } from '../actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listActionSpecsForSurface, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
-import { projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
+import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { bindHomeDomainHttpRequestV1 } from '../homeDomainHttpBinding.js';
 import { createDeploymentApprovalScopeResolverV1 } from '../../deployments/deploymentApprovalScopeV1.js';
-import { DeploymentPublishInputV1Schema, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
+import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTemplateInstantiateInputV1Schema, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import tweetnacl from 'tweetnacl';
-import { ApprovalRequestV2Schema, StoredApprovalRequestSchema, requiresExactDaemonApprovalReplay,
+import { ApprovalRequestV2Schema, StoredApprovalRequestSchema,
   type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
-import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
+import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
+import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1, projectDeploymentNativeAdmissionV1 } from '../externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope,
   signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 
+import { getActionDefinitionForCatalogSurface } from '../actionCatalog.js';
+import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
+  DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentTransportActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature.js';
+
+const DEPLOYMENT_DISCOVERY_ACTION_IDS = [
+  ...DEPLOYMENT_ACTION_IDS_V1,
+  ...DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
+] as const;
+
+describe('Deployment Action discovery', () => {
+  it.each(DEPLOYMENT_DISCOVERY_ACTION_IDS)('advertises the effect, input and approval for %s to agents', id => {
+    const action = getActionDefinitionForCatalogSurface({ surface: 'agent', id });
+    expect(action).not.toBeNull();
+    expect(action?.description).toEqual(expect.any(String));
+    expect(action?.description?.trim()).toBeTruthy();
+    expect(action?.inputSchema).toBeDefined();
+    expect(action?.approval).toEqual(expect.objectContaining({ result: expect.any(String) }));
+  });
+});
+
+it.each(['cli', 'agent', 'mcp', 'ui'] as const)('routes Environment update previews to their installed owner on %s', surface => {
+  const spec = getActionSpec('deployments.environments.update');
+  const input = { serverId: 'srv_B9Y0FjUw17MU4Rqng6KUK6mB5JYXri0G',
+    environmentId: 'cmwm2589n0c81iemco4dghjs8', expectedRevision: 5,
+    contentArtifactId: '258f4448-1dde-83da-b71e-222d07e42f90', contentHeaderVersion: 1, contentBodyVersion: 1,
+    mode: 'preview', patch: { previewTemplate: { v: 1, enabled: true, forkPreviews: 'off',
+      repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/qa-sweep-171-preview-20261117' },
+      runtimeTargetLinkId: 'cmwm260n70c8jiemcyhvpmnj8', domain: null, bindingBlueprints: [], data: [] },
+    buildMachineId: 'cb73e641-17ff-4f73-affc-ede3cbf73bcf' } };
+  expect(spec.inputSchema.safeParse(input).success).toBe(true);
+  expect(resolveActionExecutionPlacementForInput(spec, input, undefined, surface)).toBe('machine');
+  expect(resolveActionExecutionPlacementForInput(spec, { ...input, patch: undefined, defaultsFor: 'previews' }, undefined, surface)).toBe('machine');
+  const { mode: _mode, ...apply } = input;
+  expect(resolveActionExecutionPlacementForInput(spec, apply, undefined, surface)).toBe('account');
+});
+
 describe('Deployment Action front door', () => {
-  it.each(['prepared', 'durableAsk'] as const)('rechecks the reviewed template facts before effects through %s', async path => {
+  it('allows the runtime platform Link executor to open the selected Environment even with a prepared Link Artifact', () => {
+    const actionId = 'deployments.targets.link';
+    const input = { serverId: 'home', environmentId: 'environment', expectedRevision: 1, requestKey: 'link',
+      role: 'runtime', contentArtifactId: 'prepared-link', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { ...input,
+      targetId: 'runtime', targetKind: 'vercel', machines: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } },
+    } })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { ...input,
+      targetId: 'own-server', machines: [{ machineId: 'machine', installationId: 'installation' }],
+    } })).toBe(false);
+  });
+  it('admits candidate backup configuration on the controller before a runtime target exists', () => {
+    const spec = getActionSpec('deployments.backups.configure');
+    const input = { serverId: 'home', environmentId: 'environment', expectedRevision: 1,
+      intent: 'markNotNeeded' };
+    expect(spec.inputSchema.safeParse(input).success).toBe(true);
+    expect(spec.sideEffectClass).toBe('write');
+    expect(spec.executionPlacement).toBe('machine');
+    expect(spec.inputSchema.safeParse({ ...input, intent: 'save' }).success).toBe(false);
+  });
+  it('R17-BACKUP-APPROVAL-FACTS: emits a named Saved Secret reference for backupBindings while keeping backup configure summary', () => {
+    const savedSecretRef = formatSharedSavedSecretRefV1('backup-repo-pass');
+    const actionArgs = {
+      serverId: 'home',
+      environmentId: 'environment',
+      expectedRevision: 1,
+      intent: 'test',
+      configuration: {
+        engine: 'restic',
+        destination: { kind: 'localPath', path: '/srv/backups' },
+        sources: { databases: true, volumes: [] },
+      },
+      backupBindings: [{
+        purpose: 'backupDestination',
+        configKey: 'destination',
+        role: 'repositoryPassword',
+        source: { kind: 'secret', ref: savedSecretRef, resourceRevision: 1 },
+      }],
+    };
+    const spec = getActionSpec('deployments.backups.configure');
+    expect(spec.approvalPresentation?.summary?.(actionArgs))
+      .toBe('Checks that the backup destination can be reached. Nothing is saved.');
+    const presentation = describeApprovalActionFields({ actionId: 'deployments.backups.configure', actionArgs });
+    const bindingsRow = presentation.rows.find(row => row.kind === 'value' && row.path === 'backupBindings');
+    expect(bindingsRow).toBeDefined();
+    expect(bindingsRow?.technical).not.toBe(true);
+    expect(bindingsRow?.kind === 'value' ? bindingsRow.entries : []).toContainEqual(
+      expect.objectContaining({ reference: { kind: 'savedSecret', id: savedSecretRef } }),
+    );
+    const configRow = presentation.rows.find(row => row.kind === 'value' && row.path === 'configuration');
+    expect(configRow?.technical).toBe(true);
+  });
+  it('admits the destination write/read/delete probe as a mutation', () => {
+    // Plan 45 §3.4: the exact owned probe writes and removes its own test snapshot.
+    const spec = getActionSpec('deployments.backups.test');
+    expect(spec.sideEffectClass).toBe('write');
+    expect(spec.safety).toBe('danger');
+  });
+  it('reviews teardown volumes before confirmation and requires confirmation for removal', () => {
+    const actionId = 'deployments.teardown';
+    const spec = getActionSpec(actionId);
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const input = { serverId: 'home', environmentId: 'production', reason: 'manual' } as const;
+    expect(resolveActionApprovalRouting({ actionId, spec, context, input: { ...input, mode: 'preview' } }))
+      .toMatchObject({ required: false });
+    expect(resolveActionApprovalRouting({ actionId, spec, context, input: { ...input, mode: 'preview' } }).uiConfirmationRequired).toBeUndefined();
+    expect(resolveActionApprovalRouting({ actionId, spec, context, input }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    const confirmed = resolveActionApprovalRouting({ actionId, spec, input,
+      context: { ...context, presentUserConfirmation: { actionId } } });
+    expect(confirmed.required).toBe(false);
+    expect(confirmed.uiConfirmationRequired).toBeUndefined();
+    expect(resolveActionApprovalRouting({ actionId, spec, input: { ...input, providerRemoval: 'delete' },
+      context: { surface: 'agent' } }).required).toBe(true);
+  });
+  it('approves retained Domain removal through durable review without prepared-content input', async () => {
+    const input = { serverId: 'home', environmentId: 'production', domainId: 'domain',
+      expectedRevision: 4, expectedDomainRevision: 2, requestKey: 'remove-domain' };
+    const removed = { ok: true, environmentId: 'production', revision: 5, domain: {
+      v: 1, id: 'domain', environmentId: 'production', targetLinkId: 'runtime', revision: 3,
+      state: 'removing', contentArtifactId: 'retained-domain-content', contentHeaderVersion: 1,
+      contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 2,
+    } };
+    let stored: ApprovalRequestV2 | null = null;
+    const effects: unknown[] = [];
+    const executor = createActionExecutor({
+      // Artifact storage and the installed host are external boundaries. Review,
+      // decision, transition and replay run through the real Action owners.
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => ({ ok: true,
+        environment: { v: 1, id: 'production', serverId: 'home', projectSourceId: 'source', revision: 4,
+          owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard',
+          deployerMode: 'managers', dataEditorMode: 'off', dataAgentAccess: 'read',
+          controllerMachineId: 'controller', runtimeTargetLinkId: 'runtime',
+          contentArtifactId: 'environment-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+          capabilities: { editData: false, role: 'manager', read: true, deploy: true, manage: true,
+            manageBindings: true, manageTargets: true, delete: true },
+          createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 }, targetLinks: [],
+      })),
+      deploymentAction: async (actionId, admitted) => { effects.push({ actionId, input: admitted }); return removed; },
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(structuredClone(request));
+        return { artifactId: 'domain-removal-review' };
+      },
+      approvalsGet: async () => structuredClone(stored),
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing stored Domain removal review');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = structuredClone(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const context = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', actionRequestId: 'remove-domain',
+      defaultSessionMachineId: 'controller' } as const;
+    expect(await executor.execute('deployments.domains.remove', input, context)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created' },
+    });
+    expect(ApprovalRequestV2Schema.parse(stored).actionArgs).toEqual({ ...input, serverId: context.serverIdentityId });
+    expect(effects).toEqual([]);
+    const decided = await executor.execute('approval.request.decide', {
+      artifactId: 'domain-removal-review', decision: 'approve',
+    }, { ...context, surface: 'ui', authority: 'present_user' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true,
+      result: { status: 'executed', execution: { ok: true, result: removed } },
+    });
+    expect(effects).toEqual([{ actionId: 'deployments.domains.remove', input: { ...input, serverId: context.serverIdentityId } }]);
+    expect(getActionSpec('deployments.environments.update').inputHints?.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'contentArtifactId', required: true }),
+      expect.objectContaining({ path: 'contentHeaderVersion', required: true }),
+      expect.objectContaining({ path: 'contentBodyVersion', required: true }),
+    ]));
+  });
+  it.each(['prepared', 'durableAsk', 'changedCapacity'] as const)('carries catalog create review to the same apply owner without resolving defaults twice (%s)', async path => {
+    const input = { serverId: 'home', newProject: { name: 'App Project', requestKey: 'project',
+      owner: { kind: 'account', accountId: 'owner' } }, requestKey: 'app', name: 'App',
+      definition: { from: 'catalogApp', templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
+        ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } }, protection: 'nonProduction', purpose: 'standard',
+      deployerMode: 'managers', firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'installed' }] } };
+    const defaults = { values: { controllerMachineId: 'runtime', buildMachineId: 'runtime', retainPreviousDeployments: 7 },
+      sources: { controllerMachineId: 'builtin', buildMachineId: 'builtin', retainPreviousDeployments: 'account' } };
+    let observedBytes: number | null = 1024;
+    const currentReview = () => ({ creationDefaults: defaults, template: { templateRef: input.definition.templateRef,
+      profiles: [], services: ['app'], bindings: [], generatedSecrets: [], domains: [], creationDefaults: defaults,
+      capacity: [{ resource: 'memoryBytes', minimumBytes: 2048, observedBytes, observedAt: 1,
+        state: observedBytes === null ? 'unknown' : 'shortfall' }] } });
+    const review = currentReview();
+    let stored: ApprovalRequestV2 | undefined;
+    let preparations = 0;
+    let effects = 0;
+    let appliedReview: unknown;
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => { throw new Error('New Project'); }),
+      prepareDeploymentEnvironmentCreate: async ({ input: authored }) => {
+        preparations++;
+        return { input: { ...authored, mode: 'apply', ...defaults.values }, preview: currentReview() };
+      },
+      // The installed host is the boundary: it must receive the exact admitted review, not rediscover it.
+      deploymentAction: async (...args: unknown[]) => {
+        appliedReview = args[3];
+        effects++;
+        return { ok: true, environmentId: 'created', revision: 1 };
+      },
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(structuredClone(request)); return { artifactId: 'review' }; },
+      approvalsGet: async () => stored ?? null,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true as const }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const prepared = await executor.prepare('deployments.environments.create', input, {
+      surface: path === 'prepared' ? 'ui' : 'cli', authority: path === 'prepared' ? 'present_user' : 'account_automation',
+      actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner',
+      actionRequestId: 'catalog-create', executionRunTargetMachineId: 'runtime' });
+    expect(effects).toBe(0);
+    if (path === 'prepared') {
+      expect(prepared.kind).toBe('ready');
+      if (prepared.kind !== 'ready') throw new Error('Expected reviewed catalog create');
+      expect(await prepared.invocation.run()).toMatchObject({ ok: true, result: { environmentId: 'created' } });
+      expect(preparations).toBe(1);
+    } else {
+      const open = ApprovalRequestV2Schema.parse(stored);
+      const approved = ApprovalRequestV2Schema.parse({ ...open, status: 'approved', updatedAtMs: open.updatedAtMs + 1,
+        decision: { kind: 'approve', authority: 'present_user', decidedAtMs: open.updatedAtMs + 1 } });
+      expect(decideApprovalRequestTransition(open, approved)).toMatchObject({ ok: true });
+      stored = approved;
+      if (path === 'changedCapacity') observedBytes = null;
+      await executor.replayApprovedApprovalRequest({ artifactId: 'review', callerAuthority: 'present_user',
+        currentAccount: { accountId: 'owner', serverId: 'home', serverIdentityId: 'srv_home' } });
+      expect(stored?.execution).toMatchObject({ ok: path !== 'changedCapacity',
+        ...(path === 'changedCapacity' ? { errorCode: 'approval_stale' } : {}) });
+      if (path === 'changedCapacity') { expect(effects).toBe(0); return; }
+    }
+    expect(appliedReview).toEqual(review);
+    expect(effects).toBe(1);
+  });
+  it.each(['deployments.targets.unlink', 'deployments.environments.delete'] as const)(
+    'admits %s only through the irreversible scoped Action front door', async id => {
+      const spec = listActionSpecsForSurface('ui').find(candidate => String(candidate.id) === id);
+      expect(spec, 'Environment removal must be a registered Action').toBeDefined();
+      if (!spec) return;
+      const input = { serverId: 'home', environmentId: 'production', expectedRevision: 3, requestKey: 'remove-a',
+        detachKeepRunning: true, ...(id === 'deployments.targets.unlink'
+          ? { targetLinkId: 'runtime', expectedTargetLinkRevision: 2 } : {}) };
+      expect(spec.inputSchema.parse(input)).toEqual(input);
+      expect(spec.irreversible).toBe(true);
+      expect(spec.approvalPolicy?.uiConfirmation).toBe('policy');
+      expect(resolveActionApprovalRouting({ actionId: spec.id, spec, context: { surface: 'agent' } }).required).toBe(true);
+      const result = { ok: true as const, environmentId: 'production', revision: 4, detached: true,
+        ...(id === 'deployments.targets.unlink' ? { targetLinkId: 'runtime', targetLinkRevision: 3 } : {}) };
+      const transported: unknown[] = [];
+      const executor = createActionExecutor({
+        resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'production' } }),
+        deploymentAction: async (actionId, admitted) => { transported.push({ actionId, input: admitted }); return result; },
+        presentUserActionConfirmation: async () => true,
+      });
+      const executed = await executor.execute(spec.id, input, { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner' });
+      expect(executed).toEqual({ ok: true, result });
+      expect(transported).toEqual([{ actionId: id, input }]);
+      expect(spec.inputSchema.safeParse({ ...input, volumeDisposition: [] }).success).toBe(false);
+    });
+  it('retains ordinary create preparation and exact Artifact refs through review without preparing again', async () => {
+    const input = { serverId: 'home', projectSourceId: 'source', requestKey: 'new-environment', name: 'App',
+      definition: { from: 'image', image: 'nginx:1', port: 80 }, protection: 'nonProduction', purpose: 'standard',
+      deployerMode: 'managers', firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'installed' }] } };
+    const preparedInput = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: 'home', projectSourceId: 'source', requestKey: 'new-environment',
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      controllerMachineId: 'project-controller', buildMachineId: 'project-builder',
+      contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+      firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'installed' }],
+        contentArtifactId: 'reviewed-link', contentHeaderVersion: 1, contentBodyVersion: 1 } });
+    const review = { creationDefaults: { values: { buildMachineId: 'project-builder', controllerMachineId: 'project-controller', retainPreviousDeployments: 0 },
+      sources: { buildMachineId: 'project', controllerMachineId: 'project', retainPreviousDeployments: 'project' } },
+      creationDefaultsBasis: { projectSourceId: 'source', sourceRevision: 1, projectDefaultsRevision: 2, content: null } };
+    let preparations = 0;
+    let reviewedInput = preparedInput;
+    const writes: unknown[] = [];
+    // Protocol's installed daemon preparation/storage ports are process boundaries.
+    // CLI coverage runs their real Source/Account/Artifact owners in both modes.
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => { throw new Error('A new Environment has no previous record'); }),
+      prepareDeploymentEnvironmentCreate: async () => {
+        preparations += 1;
+        return { input: reviewedInput, preview: review };
+      },
+      deploymentAction: async (_actionId, admitted) => {
+        writes.push(admitted);
+        return { ok: true, environmentId: 'created', revision: 1 };
+      },
+    });
+    const prepared = await executor.prepare('deployments.environments.create', input, { surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner' });
+    expect(prepared.kind).toBe('ready');
+    expect(preparations).toBe(1);
+    expect(writes).toEqual([]);
+    if (prepared.kind !== 'ready') throw new Error('Expected reviewed creation');
+    await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true });
+    expect(preparations).toBe(1);
+    expect(writes).toEqual([preparedInput]);
+    for (const changed of [{ ...preparedInput, projectSourceId: 'foreign-project' },
+      { ...preparedInput, firstTargetLink: { ...preparedInput.firstTargetLink!,
+        machines: [{ machineId: 'foreign-runtime', installationId: 'foreign-installation' }] } }]) {
+      reviewedInput = changed;
+      await expect(executor.prepare('deployments.environments.create', input, { surface: 'ui', authority: 'present_user',
+        actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner' })).resolves.toMatchObject({
+          kind: 'settled', result: { ok: false, errorCode: 'approval_stale' },
+        });
+    }
+    expect(writes).toEqual([preparedInput]);
+  });
+
+  it.each([
+    { name: 'the admitted preview', path: 'preview', change: {}, errorCode: null },
+    { name: 'the admitted companion', path: 'companion', change: {}, errorCode: null },
+    { name: 'a changed template', path: 'preview', change: { preview: { templateEnvironmentId: 'other-template' } }, errorCode: 'approval_stale' },
+    { name: 'a changed template revision', path: 'preview', change: { preview: { expectedTemplateRevision: 8 } }, errorCode: 'approval_stale' },
+    { name: 'a changed pull request', path: 'preview', change: { preview: { pullRequestId: 'pr-18' } }, errorCode: 'approval_stale' },
+    { name: 'a changed runtime link', path: 'preview', change: { preview: { runtimeTargetLinkId: 'other-runtime' } }, errorCode: 'approval_stale' },
+    { name: 'a changed companion parent', path: 'companion', change: { previewCompanionOfEnvironmentId: 'another-main-preview' }, errorCode: 'approval_stale' },
+    { name: 'a missing companion parent', path: 'companion', change: { previewCompanionOfEnvironmentId: undefined }, errorCode: 'invalid_action_output' },
+  ] as const)('checks the prepared preview Create for $name', async ({ path, change, errorCode }) => {
+    const reference = { templateEnvironmentId: 'template', expectedTemplateRevision: 7,
+      pullRequestId: 'pr-17', runtimeTargetLinkId: 'template-runtime' };
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'owner/app' };
+    const input = { serverId: 'home', projectSourceId: 'source', requestKey: 'preview-create',
+      purpose: path === 'companion' ? 'standard' : 'preview', protection: 'nonProduction', deployerMode: 'managers',
+      ...(path === 'companion' ? { previewCompanionOfEnvironmentId: 'main-preview' } : {}), preview: { ...reference,
+        pullRequestTitle: 'Add preview', headSha: 'a'.repeat(40), provenance: { v: 1, templateEnvironmentId: reference.templateEnvironmentId,
+          runtimeTargetLinkId: reference.runtimeTargetLinkId, repository, headRepository: repository,
+          pullRequestId: reference.pullRequestId, pullRequestNumber: 17, author: { id: 'author', login: 'contributor' } } } };
+    const preparedInput = DeploymentEnvironmentCreateInputV1Schema.parse({ serverId: input.serverId,
+      projectSourceId: input.projectSourceId, requestKey: input.requestKey, purpose: input.purpose,
+      protection: input.protection, deployerMode: input.deployerMode, preview: reference,
+      ...(path === 'companion' ? { previewCompanionOfEnvironmentId: 'main-preview' } : {}),
+      controllerMachineId: 'template-controller', buildMachineId: 'template-builder',
+      contentArtifactId: 'child-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+      firstTargetLink: { machines: [{ machineId: 'template-host', installationId: 'template-installation' }],
+        contentArtifactId: 'child-runtime-content', contentHeaderVersion: 1, contentBodyVersion: 1 } });
+    const review = { creationDefaults: { values: { controllerMachineId: 'template-controller',
+      buildMachineId: 'template-builder', retainPreviousDeployments: 0 },
+      sources: { controllerMachineId: 'explicit', buildMachineId: 'explicit', retainPreviousDeployments: 'project' } },
+      creationDefaultsBasis: { projectSourceId: 'source', sourceRevision: 1, projectDefaultsRevision: 2, content: null } };
+    const reviewedInput = { ...preparedInput, ...change, preview: { ...reference, ...('preview' in change ? change.preview : {}) } };
+    const writes: unknown[] = [];
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(
+        async () => { throw new Error('New preview has no existing record'); },
+        async ({ environmentId }) => ({ ok: true, environment: { id: environmentId, projectSourceId: 'source', purpose: 'standard' } })),
+      // Installed-host preparation is the process boundary. CLI composed tests run
+      // the real template reader, admission, defaults and Artifact materializer.
+      prepareDeploymentEnvironmentCreate: async () => ({ input: reviewedInput, preview: review }),
+      deploymentAction: async (_actionId, admitted) => { writes.push(admitted); return { ok: true, environmentId: 'child', revision: 2 }; },
+    });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home', runtimeAccountId: 'owner' } as const;
+    const prepared = await executor.prepare('deployments.environments.create', input, context);
+    if (errorCode !== null) {
+      expect(prepared).toMatchObject({ kind: 'settled', result: { ok: false, errorCode } });
+      expect(writes).toEqual([]);
+      return;
+    }
+    expect(prepared.kind, JSON.stringify(prepared)).toBe('ready');
+    if (prepared.kind !== 'ready') throw new Error('Expected admitted preview creation');
+    await expect(prepared.invocation.run()).resolves.toMatchObject({ ok: true });
+    expect(writes).toEqual([preparedInput]);
+  });
+
+  it('offers catalog Publish preparation as a read-only Action without deployment approval', () => {
+    const spec = getActionSpec('deployments.publish.prepare');
+    expect(spec.bindings?.sdkMethod).toBe('deployments.preparePublishCatalog');
+    expect(spec.sideEffectClass).toBe('read');
+    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, context: { surface: 'agent' } }).required).toBe(false);
+    expect(listActionSpecsForSurface('mcp').some(action => action.id === spec.id)).toBe(true);
+    expect(spec.inputSchema.safeParse({ serverId: 'home', machineId: 'target', installationId: 'installed',
+      projectSourceId: 'source', sourceRevision: 1, templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
+        ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } }).success).toBe(true);
+  });
+  it.each(['deploy', 'target', 'authoredDeploy'] as const)('refuses template preparation that changes an unreviewed %s operand', async mutation => {
+    const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId: 'home', machineId: 'target', projectSourceId: 'source',
+      templateRef: { sourceId: 'apps', itemId: 'app', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+      environment: { kind: 'create', name: 'App', requestKey: 'create-app', protection: 'nonProduction',
+        purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'target' },
+      target: { kind: 'new', installationId: 'installed' }, destination: { kind: 'stored' }, bindings: [],
+      ...(mutation === 'authoredDeploy' ? { deploy: { requestKey: 'authored' } } : {}) });
+    // Installed Machine preparation is the external boundary; it may only add the deploy it reviewed.
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => { throw new Error('New Environment'); }),
+      prepareDeploymentTemplateInstantiation: async ({ input: admitted }) => ({
+        input: { ...admitted, ...(mutation === 'target' ? { machineId: 'another' } : {}),
+          deploy: { requestKey: mutation === 'deploy' ? 'unreviewed' : 'reviewed' } },
+        preview: { templateRef: admitted.templateRef, profiles: [], services: ['web'], bindings: [], generatedSecrets: [], domains: [],
+          deploy: { requestKey: 'reviewed' } },
+      }),
+      deploymentTemplateInstantiate: async () => { throw new Error('Unreviewed effects must not run'); },
+    } as ActionExecutorDeps);
+    expect(await executor.prepare('deployments.templates.instantiate', input, { surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, serverId: 'home', runtimeAccountId: 'owner' })).toMatchObject({
+      kind: 'settled', result: { ok: false, errorCode: 'approval_stale' },
+    });
+  });
+  it.each(['prepared', 'durableAsk'] as const)('normalizes reviewed template deployment and rechecks facts before effects through %s', async path => {
     const input = { mode: 'apply', serverId: 'home', machineId: 'target', projectSourceId: 'source',
       templateRef: { sourceId: 'apps', itemId: 'database', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
       environment: { kind: 'create', name: 'Database', requestKey: 'create-database', protection: 'nonProduction',
@@ -33,8 +433,9 @@ describe('Deployment Action front door', () => {
       // registry, defaults reader and template preparation behind those ports.
       const deps = {
         resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => { throw new Error('New Environment'); }),
-        prepareDeploymentTemplateInstantiation: async ({ input: admitted }) => ({ input: admitted, preview: {
-          templateRef: admitted.templateRef, profiles: [], services: ['db'], bindings: [], generatedSecrets: [], domains: [],
+        prepareDeploymentTemplateInstantiation: async ({ input: admitted }) => ({
+          input: { ...admitted, deploy: { requestKey: 'reviewed-deploy' } }, preview: {
+          deploy: { requestKey: 'reviewed-deploy' }, templateRef: admitted.templateRef, profiles: [], services: ['db'], bindings: [], generatedSecrets: [], domains: [],
           creationDefaults: { values: { retainPreviousDeployments: 0 }, sources: { retainPreviousDeployments: 'project' } },
           creationDefaultsBasis: { projectSourceId: 'source', sourceRevision: 1, projectDefaultsRevision: defaultsRevision, content: null },
           capacity: [{ resource: 'memoryBytes', minimumBytes: 2048, observedBytes, observedAt,
@@ -82,6 +483,78 @@ describe('Deployment Action front door', () => {
     }
   });
 
+  it('completes an app-approved repository template Apply inside its Action operation', async () => {
+    const destination = { kind: 'repositoryPullRequest', workspace: { kind: 'workspace-ref', serverId: 'home', id: 'checkout' },
+      sourceRevision: 1, repository: { kind: 'github', deployment: 'https://github.com', repository: 'fixture/app' },
+      baseCommit: 'a'.repeat(40), baseBranch: 'main', branchName: 'add-postgresql', composePath: 'compose.yaml', title: 'Add PostgreSQL' } as const;
+    const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', intent: 'add',
+      serverId: 'home', machineId: 'target', projectSourceId: 'source',
+      templateRef: { sourceId: 'apps', itemId: 'postgresql', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+      environment: { kind: 'existing', environmentId: 'environment', expectedRevision: 2 },
+      target: { kind: 'existing', targetLinkId: 'runtime', expectedRevision: 1, installationId: 'installed' }, destination, bindings: [] });
+    const baseUrl = destination.repository.deployment;
+    const repositoryWebUrl = `${baseUrl}/${destination.repository.repository}`;
+    const pullRequest = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl,
+      nameWithOwner: destination.repository.repository, repositoryWebUrl, remoteName: 'origin', urlSafety: { allowedSchemes: ['https:'] } },
+      number: 4, providerNativeId: '4', title: destination.title, url: `${repositoryWebUrl}/pull/4`,
+      baseBranch: destination.baseBranch, headBranch: destination.branchName, state: 'open' as const, isDraft: false,
+      headSha: 'b'.repeat(40), baseSha: destination.baseCommit, createdAtMs: 1 };
+    let stored: ApprovalRequestV2 | null = null;
+    let pullRequests = 0;
+    const operationId = 'template-apply-operation';
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => { throw new Error('Metadata reader owns this query'); },
+        async ({ environmentId }) => ({ ok: true, environment: { id: environmentId, projectSourceId: 'source', purpose: 'standard' } })),
+      // The installed template effect requires the runner's context for checkout cleanup after opening its PR.
+      prepareDeploymentTemplateInstantiation: async ({ input: admitted }) => ({
+        input: admitted,
+        preview: { templateRef: admitted.templateRef, profiles: [], services: ['db'], bindings: [], generatedSecrets: [], domains: [],
+          repositoryChange: { ...destination, files: [] } },
+        hostReviewedChildren: { children: [], async executeAdmittedAction({ actionId, context }) {
+          pullRequests += 1;
+          if (context.operationAcceptance?.actionId !== actionId || context.operationAcceptance.operationId !== operationId
+            || !context.operationProgress || !context.operationOwnerUpdate || !context.signal) {
+            return { ok: false, errorCode: 'project_setup_operation_unavailable', error: 'project_setup_operation_unavailable', effectAttempted: true };
+          }
+          return { ok: true, result: { kind: 'pullRequest', environmentId: 'environment', revision: 3,
+            pullRequest, headCommit: pullRequest.headSha, branchName: destination.branchName, savedSecrets: [] } };
+        } },
+      }),
+      runActionOperation: async ({ execute, context, actionId }) => execute({ ...context,
+        signal: new AbortController().signal, operationAcceptance: { actionId, operationId, accept() {} },
+        operationProgress: { update() {} }, operationOwnerUpdate: { update() {} },
+      }),
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(structuredClone(request));
+        return { artifactId: 'repository-template-review' };
+      },
+      approvalsGet: async () => structuredClone(stored),
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!stored) throw new Error('Missing template review');
+        const next = ApprovalRequestV2Schema.parse(request);
+        const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        stored = structuredClone(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const context = { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account', actionRequestId: 'add-postgresql',
+      executionRunTargetMachineId: 'target' } as const;
+    expect(await executor.execute('deployments.templates.instantiate', input, context)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created' },
+    });
+    expect(pullRequests).toBe(0);
+
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'repository-template-review', decision: 'approve' },
+      { ...context, surface: 'ui', authority: 'present_user' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
+      result: { kind: 'pullRequest', revision: 3, pullRequest: { number: 4 } },
+    } } });
+    expect(pullRequests).toBe(1);
+  });
+
   it('retains acknowledged template effects and an unknown secret candidate in an Action failure', async () => {
     const input = { mode: 'apply', serverId: 'home', machineId: 'target', projectSourceId: 'source',
       templateRef: { sourceId: 'apps', itemId: 'database', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
@@ -115,8 +588,7 @@ describe('Deployment Action front door', () => {
     const originalInput = { serverId: 'home', environmentId: 'production', expectedRevision: 4,
       targetLinkId: 'production-runtime', expectedTargetLinkRevision: 2, requestKey: 'promote-a',
       contentArtifactId: 'original-receipt', contentHeaderVersion: 1, contentBodyVersion: 1,
-      sourceEnvironmentId: 'staging', sourceDeploymentId: 'receipt-a', sourceExpectedRevision: 3,
-      sourceExpectedDeploymentRevision: 2, artifact: 'image', destinationContent: {
+      sourceEnvironmentId: 'staging', sourceDeploymentId: 'receipt-a', artifact: 'image', destinationContent: {
         contentArtifactId: 'original-destination', contentHeaderVersion: 1, contentBodyVersion: 1 } };
     const preparedInput = { ...originalInput, contentArtifactId: 'reviewed-receipt', destinationContent: {
       contentArtifactId: 'reviewed-destination', contentHeaderVersion: 1, contentBodyVersion: 1 } };
@@ -125,23 +597,31 @@ describe('Deployment Action front door', () => {
     const caller = { kind: 'session' as const, sessionId: 'proposer', starterDepth: 0, turnDepth: 0 };
     const sessionActionOrigin = { v: 1, caller, sourceTurnId: 'proposing-turn', callerPermissionMode: 'default',
       requestId: envelope.requestId };
+    const serverIdentityId = `srv_${'a'.repeat(32)}`;
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-root', binding: {
       accountId: 'requester', authentication: { kind: actor === 'session' ? 'account' : 'terminal', tokenEpoch: 1 }, custodianAccountId: 'requester',
-      serverIdentityId: `srv_${'a'.repeat(32)}`, machineId: target.machineId, installationId: 'controller-installation',
+      serverIdentityId, machineId: target.machineId, installationId: 'controller-installation',
       accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
       ...(actor === 'session' ? { sessionActionOrigin,
         sessionActionSource: { machineId: target.machineId, installationId: 'controller-installation' } } : {}),
-      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target } });
+      requestEnvelopeDigest, target, deploymentChildRoot: true, environmentId: originalInput.environmentId,
+      deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, originalInput),
+      deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ accountId: 'requester', serverIdentityId,
+        actionId, requestId: envelope.requestId, requestEnvelopeDigest, environmentId: originalInput.environmentId,
+        source: { id: 'destination-source', revision: 1 } }),
+    } });
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
     let stored: ApprovalRequestV2 | undefined;
     // Only Artifact persistence is substituted. Origin capture, input signing,
     // strict replay decoding and durable transition rules remain real.
     const deps = {
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: originalInput.environmentId } }),
       approvalsCreate: async ({ request }) => {
         stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request)));
         return { artifactId: 'promote-approval' };
       },
-    } satisfies Pick<ActionExecutorDeps, 'approvalsCreate'>;
+    } satisfies Pick<ActionExecutorDeps, 'resolveEnvironmentApprovalScope' | 'approvalsCreate'>;
     // This focused persistence/transport fixture does not mount unrelated host domains.
     const executor = createActionExecutor(deps as ActionExecutorDeps);
     expect(await executor.execute('approval.request.create', { actionId, actionArgs: preparedInput,
@@ -162,7 +642,7 @@ describe('Deployment Action front door', () => {
       decision: { kind: 'approve', authority: 'present_user', decidedAtMs: open.updatedAtMs + 1 } });
     expect(decideApprovalRequestTransition(open, approved)).toMatchObject({ ok: true });
     const resumed = StoredApprovalRequestSchema.parse(JSON.parse(JSON.stringify(approved)));
-    expect(requiresExactDaemonApprovalReplay(resumed)).toBe(true);
+    expect(resolveApprovalExecutor(resumed)).toEqual({ kind: 'daemon', machineId: target.machineId });
     expect(resumed.actionArgs).toEqual(preparedInput);
     const origin = resumed.v === 2 ? resumed.executionOriginV1 : undefined;
     expect(origin?.originalActionEnvelope).toEqual(envelope);
@@ -184,44 +664,11 @@ describe('Deployment Action front door', () => {
     expect(settled.v === 2 ? settled.executionOriginV1.originalActionEnvelope : undefined).toBeUndefined();
   });
 
-  it('prepares one exact Publish through DF host admission before handing off to the Workflow boundary', async () => {
-    const content = { contentArtifactId: 'reviewed', contentHeaderVersion: 1, contentBodyVersion: 1 };
-    const input = { serverId: 'home', requestKey: 'publish-a', hostMachineId: 'parent-host',
-      project: { kind: 'existing', projectSourceId: 'source', sourceRevision: 1 },
-      definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` },
-      destination: { kind: 'ownServer', machines: [{ machineId: 'runtime', installationId: 'installed' }],
-        controllerMachineId: 'controller', buildMachineId: 'builder' },
-      environment: { kind: 'existing', environmentId: 'staging', expectedRevision: 1 },
-      preparedChildren: { deploy: { serverId: 'home', environmentId: 'staging', expectedRevision: 1,
-        requestKey: 'deploy-a', targetLinkId: 'runtime-link', expectedTargetLinkRevision: 1, ...content } } };
-    const admitted = DeploymentPublishInputV1Schema.parse(input);
-    const receipt = { kind: 'started' as const, operationRef: { serverId: 'home', machineId: 'parent-host', operationId: 'workflow-parent' } };
-    let dispatched: unknown;
-    let createdHost = false;
-    // The installed Workflow/Machine adapter is the process boundary. The real
-    // schema, DF host admission, generic approval and semantic dispatcher run here.
-    const deps = {
-      prepareDeploymentPublish: async () => ({ input: admitted, preview: { summary: 'Reviewed publish' },
-        host: { machines: [{ machineId: 'parent-host', online: true }], createdMachineIds: createdHost ? ['parent-host'] : [] } }),
-      deploymentPublish: async (value: unknown) => { dispatched = value; return receipt; },
-    } satisfies Pick<ActionExecutorDeps, 'prepareDeploymentPublish' | 'deploymentPublish'>;
-    const executor = createActionExecutor(deps as ActionExecutorDeps);
-    const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', runtimeAccountId: 'account',
-      actionCaller: { kind: 'host' as const } };
-    expect(await executor.execute('deployments.publish', input, context)).toEqual({ ok: true, result: receipt });
-    expect(dispatched).toEqual(input);
-    createdHost = true;
-    dispatched = undefined;
-    expect(await executor.execute('deployments.publish', input, context)).toMatchObject({ ok: false, errorCode: 'machine_unavailable' });
-    expect(dispatched).toBeUndefined();
-    expect(await createActionExecutor({} as ActionExecutorDeps).execute('deployments.publish', input, context))
-      .toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
-  });
-
   it('hands off personal Prepare only through authenticated workspace context, without a child approval waiver', async () => {
     const input = { projectSourceId: 'source', sourceRevision: 1,
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
-      baseCommit: 'a'.repeat(40), workspace: { kind: 'workspace-ref', serverId: 'home', id: 'workspace' } };
+      baseCommit: 'a'.repeat(40), workspace: { kind: 'workspace-ref', serverId: 'home', id: 'workspace' },
+      sessionRef: { serverId: 'home', sessionId: 'proposal-session' } };
     const spec = getActionSpec('deployments.prepare');
     expect(spec.inputSchema.parse(input)).toEqual(input);
     for (const invalid of [{ ...input, approved: true }, { ...input, serverId: 'home' },
@@ -251,23 +698,6 @@ describe('Deployment Action front door', () => {
     expect(handedOff).toBeUndefined();
   });
 
-  it('registers one reviewed Publish composition without a storage transport', () => {
-    const spec = listActionSpecsForSurface('agent').find(row => String(row.id) === 'deployments.publish');
-    expect(spec, 'P40 registers Publish; P60 composes through the existing Workflow owner').toBeDefined();
-    if (!spec) return;
-    expect(spec).toMatchObject({ safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
-      approvalPolicy: { uiConfirmation: 'direct' } });
-    expect(spec.serverTransport).toBeUndefined();
-    expect(spec.operation).toMatchObject({ version: 1, visibility: 'activity', progress: 'reported' });
-    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, context: { surface: 'agent' } }).required).toBe(true);
-    expect(resolveActionApprovalRouting({ actionId: spec.id, spec, context: { surface: 'ui',
-      authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(false);
-    expect(spec.inputSchema.safeParse({ actions: [{ actionId: 'anything', input: {} }], approved: true }).success).toBe(false);
-    for (const surface of ['ui', 'cli', 'agent', 'mcp'] as const) {
-      expect(listActionSpecsForSurface(surface).filter(row => String(row.id) === 'deployments.publish')).toHaveLength(1);
-    }
-  });
-
   it('registers bounded native reads without a server-storage route or default approval', () => {
     const service = { kind: 'deployment', machineId: 'runtime', environmentId: 'staging',
       environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' };
@@ -289,7 +719,7 @@ describe('Deployment Action front door', () => {
       expect(spec.inputSchema.safeParse({ ...input, environmentId: 'other' }).success).toBe(false);
       expect(spec.inputSchema.safeParse({ ...input, repair: true }).success).toBe(false);
       expect(spec).toMatchObject({ safety: 'safe', sideEffectClass: 'read', approvalScope: 'environment',
-        executionPlacement: 'account', originalExecution: { accountRoot: 'allowed' } });
+        executionPlacement: 'account' });
       expect(spec.serverTransport).toBeUndefined();
       expect(spec.operation).toBeUndefined();
       expect(resolveActionApprovalRouting({ actionId: spec.id, spec, context: { surface: 'agent' } }).required).toBe(false);
@@ -368,8 +798,7 @@ describe('Deployment Action front door', () => {
     const input = { serverId: 'home', environmentId: 'production', expectedRevision: 4,
       targetLinkId: 'production-runtime', expectedTargetLinkRevision: 2, requestKey: 'promote-a',
       contentArtifactId: 'promoted-receipt', contentHeaderVersion: 1, contentBodyVersion: 1,
-      sourceEnvironmentId: 'staging', sourceDeploymentId: 'receipt-a', sourceExpectedRevision: 3,
-      sourceExpectedDeploymentRevision: 2, artifact: 'image', destinationContent: {
+      sourceEnvironmentId: 'staging', sourceDeploymentId: 'receipt-a', artifact: 'image', destinationContent: {
         contentArtifactId: 'production-candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } };
     expect(spec!.inputSchema.parse(input)).toEqual(input);
     expect(spec!.inputSchema.safeParse({ ...input, destinationContent: undefined }).success).toBe(false);
@@ -413,6 +842,7 @@ describe('Deployment Action front door', () => {
     // The durable Artifact writer is the system boundary; generic approval and
     // deployment preparation admission remain the real canonical owners.
     const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
       prepareDeploymentAction: async () => ({ input: reviewed, preview: { images: ['pinned-image'] } }),
       approvalsCreate: async ({ request }) => { persisted = request; return { artifactId: 'deployment-approval' }; },
     } as ActionExecutorDeps);
@@ -422,12 +852,36 @@ describe('Deployment Action front door', () => {
       actionCaller: { kind: 'host' } })).toMatchObject({ ok: true });
     expect(persisted).toMatchObject({ actionArgs: reviewed, preview: { deploymentReview: { images: ['pinned-image'] } } });
   });
+  it.each([true, false])('prepares a simple promotion once and requires reviewed destination references (prepared=%s)', async prepared => {
+    const input = { serverId: 'home', environmentId: 'production', sourceEnvironmentId: 'staging',
+      sourceDeploymentId: 'retained-source', artifact: 'image', requestKey: 'promote-simple' };
+    const reviewed = { ...input, expectedRevision: 4, targetLinkId: 'runtime', expectedTargetLinkRevision: 2,
+      contentArtifactId: 'reviewed-receipt', contentHeaderVersion: 1, contentBodyVersion: 2,
+      destinationContent: { contentArtifactId: 'reviewed-destination', contentHeaderVersion: 1, contentBodyVersion: 1 } };
+    let persisted: unknown;
+    // Native preparation and durable approval storage are the host/network boundaries.
+    const executor = createActionExecutor({
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
+      prepareDeploymentAction: async request => {
+        expect(request.input).toEqual(input);
+        return { input: prepared ? reviewed : input, preview: { promotion: { artifact: 'image' } } };
+      },
+      approvalsCreate: async ({ request }) => { persisted = request; return { artifactId: 'promotion-approval' }; },
+    } as ActionExecutorDeps);
+    expect(await executor.execute('approval.request.create', { actionId: 'deployments.promote', actionArgs: input,
+      summary: 'Promote', createdBy: { surface: 'system' } }, { surface: 'ui', authority: 'present_user',
+      serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account', actionRequestId: 'explicit-promote',
+      actionCaller: { kind: 'host' } })).toMatchObject(prepared ? { ok: true } : { ok: false, errorCode: 'invalid_parameters' });
+    if (prepared) expect(persisted).toMatchObject({ actionArgs: reviewed, preview: { deploymentReview: { promotion: { artifact: 'image' } } } });
+    else expect(persisted).toBeUndefined();
+  });
   it('retains the installed host reviewed Artifact before effect admission', async () => {
     const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'deploy-a',
       targetLinkId: 'runtime', expectedTargetLinkRevision: 1, contentArtifactId: 'candidate',
       contentHeaderVersion: 1, contentBodyVersion: 1 };
     const reviewed = { ...input, contentArtifactId: 'reviewed-candidate' };
     let dispatched: unknown;
+    const reviews: unknown[] = [];
     // The installed host port crosses the native Docker/SCM and authenticated Artifact boundaries.
     const executor = createActionExecutor({
       prepareDeploymentAction: async request => {
@@ -435,6 +889,11 @@ describe('Deployment Action front door', () => {
         return { input: reviewed, preview: { summary: 'Deploy the reviewed image vector.' } };
       },
       resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
+      presentUserActionConfirmation: async request => {
+        expect(dispatched).toBeUndefined();
+        reviews.push(request.input);
+        return true;
+      },
       deploymentAction: async (_id, admitted) => {
         dispatched = admitted;
         return { ok: true, environmentId: 'staging', revision: 2,
@@ -443,6 +902,7 @@ describe('Deployment Action front door', () => {
     } as ActionExecutorDeps);
     expect(await executor.execute('deployments.deploy', input, { surface: 'ui', authority: 'present_user', serverId: 'home' }))
       .toMatchObject({ ok: true, result: { deploymentId: 'receipt-a' } });
+    expect(reviews).toEqual([reviewed]);
     expect(dispatched).toEqual(reviewed);
   });
   // Activate with P41/P42's admitted candidate producer and its live finite-exec consumer.
@@ -480,7 +940,7 @@ describe('Deployment Action front door', () => {
       expect(input).toEqual(row?.[1]);
       return row![2];
     } } satisfies Pick<ActionExecutorDeps, 'deploymentAction' | 'resolveEnvironmentApprovalScope'>;
-    const executor = createActionExecutor(deps as ActionExecutorDeps);
+    const executor = createActionExecutor({ ...deps, presentUserActionConfirmation: async () => true } as ActionExecutorDeps);
     for (const [id, input, expected] of requests) {
       const spec = getActionSpec(id);
       expect(resolveActionApprovalRouting({ actionId: id, spec, context: { surface: 'agent' } }).required).toBe(true);
@@ -488,5 +948,113 @@ describe('Deployment Action front door', () => {
       expect(await executor.execute(id, input, { surface: 'ui', serverId: 'home',
         authority: 'present_user' })).toEqual({ ok: true, result: expected });
     }
+  });
+
+  it('includes deployments.targets.check in DEPLOYMENT_ACTION_IDS_V1 as a specialized non-transport action with inputHints', () => {
+    expect(DEPLOYMENT_ACTION_IDS_V1).toContain(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1);
+    expect(isDeploymentActionIdV1(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)).toBe(true);
+    expect(isDeploymentTransportActionIdV1(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)).toBe(false);
+    expect(getActionRequiredServerFeatureId(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1)).toBe('deployments');
+    const spec = getActionSpec(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1);
+    const hintPaths = spec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(hintPaths).toEqual(expect.arrayContaining([
+      'serverId', 'projectSourceId', 'environmentId', 'target', 'fields', 'controllerMachineId', 'credentialRef', 'hostedCredential',
+    ]));
+  });
+
+  it('surfaces permission-changing update fields and rollout deploy fields on approval review cards', () => {
+    const updateSpec = getActionSpec('deployments.environments.update');
+    const updateHintPaths = updateSpec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(updateHintPaths).toEqual(expect.arrayContaining([
+      'patch.deployerMode',
+      'patch.deployerPrincipals',
+      'patch.dataEditorMode',
+      'patch.dataEditors',
+      'patch.dataAgentAccess',
+    ]));
+    const deploySpec = getActionSpec('deployments.deploy');
+    const deployHintPaths = deploySpec.inputHints?.fields.map(field => field.path) ?? [];
+    expect(deployHintPaths).toEqual(expect.arrayContaining([
+      'sha', 'onFailure', 'sourceMethod', 'whenBusy', 'services',
+    ]));
+
+    const updatePresentation = describeApprovalActionFields({
+      actionId: 'deployments.environments.update',
+      actionArgs: {
+        serverId: 'home',
+        environmentId: 'env-1',
+        expectedRevision: 2,
+        patch: {
+          deployerMode: 'selected',
+          deployerPrincipals: [{ kind: 'account', accountId: 'acc-2' }],
+          dataEditorMode: 'selected',
+          dataEditors: [{ kind: 'account', accountId: 'acc-3' }],
+          dataAgentAccess: 'write',
+        },
+      },
+    });
+    const updatePaths = updatePresentation.rows
+      .filter(row => row.kind === 'value' && row.technical !== true)
+      .map(row => row.path);
+    expect(updatePaths).toEqual(expect.arrayContaining([
+      'patch.deployerMode',
+      'patch.deployerPrincipals',
+      'patch.dataEditorMode',
+      'patch.dataEditors',
+      'patch.dataAgentAccess',
+    ]));
+
+    const deployPresentation = describeApprovalActionFields({
+      actionId: 'deployments.deploy',
+      actionArgs: {
+        serverId: 'home',
+        environmentId: 'env-1',
+        targetLinkId: 'link-1',
+        requestKey: 'req-1',
+        sha: 'a'.repeat(40),
+        onFailure: 'keepPartial',
+        sourceMethod: 'upload',
+        whenBusy: 'supersede',
+        services: ['web'],
+      },
+    });
+    const deployPaths = deployPresentation.rows
+      .filter(row => row.kind === 'value' && row.technical !== true)
+      .map(row => row.path);
+    expect(deployPaths).toEqual(expect.arrayContaining([
+      'sha', 'onFailure', 'sourceMethod', 'whenBusy', 'services',
+    ]));
+  });
+
+  it('uses provider-agnostic operationReentry and telemetry collector copy in core deployment specs', () => {
+    const linkSpec = getActionSpec('deployments.targets.link');
+    const baseSnapshot = {
+      v: 1,
+      operationId: 'op-1',
+      actionId: 'deployments.targets.link',
+      title: 'Link deployment target',
+      state: 'failed',
+      startedAtMs: 1,
+      updatedAtMs: 2,
+      cancellation: 'unsupported',
+      progress: { kind: 'indeterminate' },
+    } as unknown as Parameters<NonNullable<typeof linkSpec.operationReentry>>[0];
+    expect(linkSpec.operationReentry?.({
+      ...baseSnapshot,
+      error: { errorCode: 'provider_unavailable', error: 'Provider unavailable', effectAttempted: false },
+    })).toBe('freshEquivalentInput');
+    expect(linkSpec.operationReentry?.({
+      ...baseSnapshot,
+      error: { errorCode: 'provider_unavailable', error: 'Provider unavailable', effectAttempted: true },
+    })).toBe('replay');
+    expect(linkSpec.operationReentry?.({
+      ...baseSnapshot,
+      error: { errorCode: 'provider_unavailable', error: 'Provider unavailable' },
+    })).toBe('replay');
+
+    const telemetrySpec = getActionSpec('deployments.environments.telemetry.set');
+    const collectorDomainHint = telemetrySpec.inputHints?.fields.find(field => field.path === 'publicCollectorDomain');
+    expect(collectorDomainHint?.title).toBeDefined();
+    expect(collectorDomainHint?.title).not.toMatch(/Vercel|Cloudflare/i);
   });
 });

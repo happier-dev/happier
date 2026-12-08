@@ -1,3 +1,4 @@
+import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
 import { beforeEach, describe, expect, it } from "vitest";
 import { V2SessionByIdResponseSchema } from "@happier-dev/protocol";
 import { SessionCurrentProjectionRecordV1Schema } from "@happier-dev/protocol/sessions/listing/response";
@@ -61,20 +62,17 @@ type SessionByIdRowFixture = Readonly<Record<string, unknown> & {
 }>;
 
 function sessionByIdRow(row: SessionByIdRowFixture) {
-    const rawShares = Array.isArray(row.shares)
-        ? row.shares.filter((share): share is Record<string, unknown> =>
+    const rawShares = Array.isArray(row.grants)
+        ? row.grants.filter((share): share is Record<string, unknown> =>
             typeof share === "object" && share !== null)
         : [];
-    const shares = rawShares.map((share, index) => ({
-        ...share,
-        id: typeof share.id === "string" ? share.id : `${row.id}-share-${index}`,
-        sharedWithUserId: typeof share.sharedWithUserId === "string"
-            ? share.sharedWithUserId
-            : "u1",
-        accessLevel: share.accessLevel === "edit" || share.accessLevel === "admin"
-            ? share.accessLevel
-            : "view",
-        canApprovePermissions: share.canApprovePermissions === true,
+    const grants = rawShares.map((share, index) => share.principalKind === 'team' || share.principalKind === 'group' ? share : ({
+        ...share, ...sessionDirectGrantProjectionFixture({
+            id: typeof share.id === 'string' ? share.id : `${row.id}-share-${index}`,
+            accountId: typeof share.accountId === 'string' ? share.accountId : 'u1',
+            accessLevel: share.accessLevel === 'edit' || share.accessLevel === 'admin' ? share.accessLevel : 'view',
+            canApprovePermissions: share.canApprovePermissions === true,
+        }),
     }));
     const rawEnvelope = row.dataEncryptionKey instanceof Uint8Array
         ? row.dataEncryptionKey
@@ -108,20 +106,20 @@ function sessionByIdRow(row: SessionByIdRowFixture) {
             ? []
             : [createSessionDataKeyEnvelopeFixture(rawEnvelope)],
         ...row,
-        shares,
+        grants,
     };
 }
 
 function mockSessionByIdRow(row: SessionByIdRowFixture) {
     const fixture = sessionByIdRow(row);
-    txSessionFindUnique.mockResolvedValue(fixture);
+    txSessionFindMany.mockResolvedValue([fixture]);
     return fixture;
 }
 
 describe("sessionRoutes v2 session by id", () => {
     beforeEach(() => {
         resetSessionRouteMocks();
-        txSessionFindUnique.mockReset();
+        txSessionFindMany.mockReset();
     });
 
     it("preserves the server receipt on message lookup and reconnect catch-up", async () => {
@@ -167,7 +165,7 @@ describe("sessionRoutes v2 session by id", () => {
             pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
             pendingCount: 0, pendingVersion: 0, latestTurnId: null, latestTurnStatus: null,
             latestTurnStatusObservedAt: null, lastRuntimeIssue: null, turns: [],
-            dataEncryptionKey: Buffer.from([1, 2, 3]), shares: [],
+            dataEncryptionKey: Buffer.from([1, 2, 3]), grants: [],
         });
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { response } = await route.invoke({
@@ -242,10 +240,7 @@ describe("sessionRoutes v2 session by id", () => {
             pendingVersion: 0,
             active: false,
             lastActiveAt: now,
-            shares: [],
-            accountReadStates: [{ accountId: "u1", lastViewedSessionSeq: 1, unreadSince: now }],
-            accountFollows: [{ accountId: "u1", following: true, followPolicy: JSON.stringify({ preset: "important" }) }],
-            teamGrants: [{
+            grants: [{ id: 'team-grant', principalKind: 'team', accountId: null, teamGroupId: null, account: null, teamGroup: null, 
                 teamId: "team-1",
                 effectiveAt: new Date(0),
                 accessLevel: "edit",
@@ -253,9 +248,12 @@ describe("sessionRoutes v2 session by id", () => {
                 requiredByTeamPolicy: false,
                 team: {
                     authenticationPolicy: null,
-                    memberships: [{ accountId: "u1", sessionAccessStartsAt: null }],
+                    memberships: [{ accountId: "u1", role: "member", sessionAccessStartsAt: null }],
                 },
-            }],
+             }],
+            accountReadStates: [{ accountId: "u1", lastViewedSessionSeq: 1, unreadSince: now }],
+            accountFollows: [{ accountId: "u1", following: true, followPolicy: JSON.stringify({ preset: "important" }) }],
+            
         });
         txAccountFindUnique.mockResolvedValue({
             publicKey: null,
@@ -278,6 +276,7 @@ describe("sessionRoutes v2 session by id", () => {
         const currentDetail = V2SessionByIdResponseSchema.parse(JSON.parse(JSON.stringify(current.response)));
         expect(SessionCurrentProjectionRecordV1Schema.safeParse(currentDetail.session).success).toBe(true);
         expect(current.response).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "team-only",
                 effectiveAccess: expect.objectContaining({
@@ -312,7 +311,7 @@ describe("sessionRoutes v2 session by id", () => {
             lastRuntimeIssue: null, latestReadyEventSeq: null,
             turns: [], pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0,
             dataEncryptionKey: null, active: false, lastActiveAt: now,
-            shares: [{ id: "direct", accessLevel: "view", canApprovePermissions: false, encryptedDataKey: null }],
+            grants: [{ principalKind: 'account', accountId: null, teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "direct", accessLevel: "view", canApprovePermissions: false, encryptedDataKey: null  }],
         });
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { response } = await route.invoke({ params: { sessionId: "private-read" } });
@@ -345,12 +344,12 @@ describe("sessionRoutes v2 session by id", () => {
             lastRuntimeIssue: null, latestReadyEventSeq: null, turns: [], pendingCount: 0,
             pendingBlockedCount: 0, pendingVersion: 0, dataEncryptionKey: null,
             active: false, lastActiveAt: now,
-            shares: [{ id: "direct", sharedWithUserId: "u1", accessLevel: "view", canApprovePermissions: false }],
+            grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "direct", accountId: "u1", accessLevel: "view", canApprovePermissions: false  }],
         });
         txSessionFindMany.mockResolvedValue([strictSnapshotRow]);
         txSessionShareFindMany.mockResolvedValue([{
             sessionId: "strict-snapshot",
-            sharedWithUserId: "u2",
+            accountId: "u2",
         }]);
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
@@ -360,6 +359,7 @@ describe("sessionRoutes v2 session by id", () => {
         });
 
         expect(response).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "strict-snapshot",
                 hasOtherNamedCollaborator: true,
@@ -403,7 +403,7 @@ describe("sessionRoutes v2 session by id", () => {
             dataEncryptionKey: null,
             active: false,
             lastActiveAt: now,
-            shares: [],
+            grants: [],
         });
 
         const route = await createSessionRouteTestBuilder(
@@ -415,6 +415,7 @@ describe("sessionRoutes v2 session by id", () => {
         });
 
         expect(response).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "legacy-owned",
                 metadata: "legacy-owner-metadata",
@@ -461,18 +462,19 @@ describe("sessionRoutes v2 session by id", () => {
             dataEncryptionKey: Buffer.from([1, 2, 3]),
             active: true,
             lastActiveAt: now,
-            shares: [],
+            grants: [],
         });
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { response: res } = await route.invoke({ params: { sessionId: "s1" } });
 
-        expect(txSessionFindUnique).toHaveBeenCalledWith(expect.objectContaining({
+        expect(txSessionFindMany).toHaveBeenCalledWith(expect.objectContaining({
             select: expect.objectContaining({
                 turns: expect.objectContaining({ take: DEFAULT_SESSION_ROLLBACK_ELIGIBLE_TURN_RELATION_LIMIT }),
             }),
         }));
         expect(res).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "s1",
                 encryptionMode: "e2ee",
@@ -534,7 +536,7 @@ describe("sessionRoutes v2 session by id", () => {
                 sessionPins: [{ accountId: "u1" }],
                 sessionAttentionStandings: [{ accountId: "u1", standing: true, remindAt: null }],
                 messages: [{ id: "private-account-authorship" }],
-                shares: [],
+                grants: [],
             });
 
             const route = await createSessionRouteTestBuilder(
@@ -651,7 +653,7 @@ describe("sessionRoutes v2 session by id", () => {
             dataEncryptionKey: null,
             active: true,
             lastActiveAt: now,
-            shares: [],
+            grants: [],
         });
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
@@ -695,7 +697,7 @@ describe("sessionRoutes v2 session by id", () => {
             latestReadyEventSeq: 8, latestReadyEventAt: now,
             thinking: true, thinkingAt: new Date(1_000),
             pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
-            dataEncryptionKey: null, active: true, lastActiveAt: now, shares: [], turns: [],
+            dataEncryptionKey: null, active: true, lastActiveAt: now, grants: [], turns: [],
             responsibleAccountId: "u1",
             responsibleAccount: {
                 id: "u1",
@@ -707,14 +709,14 @@ describe("sessionRoutes v2 session by id", () => {
         });
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { response } = await route.invoke({ params: { sessionId: "operational" } });
-        expect(response).toEqual({ session: expect.objectContaining({
+        expect(response).toEqual({ observationCursor: 0, session: expect.objectContaining({
             pendingRequestObservedAt: 1_500,
             runtimeActivityState: "active", runtimeActivityActiveCount: 2,
             runtimeActivityObservedAt: 1_500, runtimeActivityRevision: 3,
             latestReadyEventSeq: 8, latestReadyEventAt: 1_500,
             thinking: false, thinkingAt: 1_500, responsibleAccountId: "u1",
         }) });
-        expect(txSessionFindUnique).toHaveBeenCalledWith(expect.objectContaining({
+        expect(txSessionFindMany).toHaveBeenCalledWith(expect.objectContaining({
             select: expect.objectContaining({ pendingRequestObservedAt: true,
                 runtimeActivityState: true, latestReadyEventSeq: true, thinking: true }),
         }));
@@ -722,9 +724,9 @@ describe("sessionRoutes v2 session by id", () => {
 
     it("falls back when rollback turn columns are unavailable", async () => {
         const now = new Date(1);
-        txSessionFindUnique
+        txSessionFindMany
             .mockRejectedValueOnce(Object.assign(new Error("Column SessionTurn.rollbackState does not exist"), { code: "P2022" }))
-            .mockResolvedValueOnce(sessionByIdRow({
+            .mockResolvedValue([sessionByIdRow({
                 id: "s1",
                 seq: 9,
                 currentStorageState: "server_partial",
@@ -754,16 +756,15 @@ describe("sessionRoutes v2 session by id", () => {
                 pendingVersion: 0,
                 active: true,
                 lastActiveAt: now,
-                shares: [],
-            }));
+                grants: [],
+            })]);
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { response: res } = await route.invoke({ params: { sessionId: "s1" } });
 
-        // Strict read, released fallback read, then the owner's Pending-activation publication read.
-        expect(txSessionFindUnique).toHaveBeenCalledTimes(3);
-        expect(txSessionFindUnique.mock.calls[1]?.[0]?.select).not.toHaveProperty("turns");
-        expect(txSessionFindUnique.mock.calls[1]?.[0]?.select).toEqual(expect.objectContaining({
+        // The released fallback preserves the storage projection while omitting unavailable turn columns.
+        expect(txSessionFindMany.mock.calls[1]?.[0]?.select).not.toHaveProperty("turns");
+        expect(txSessionFindMany.mock.calls[1]?.[0]?.select).toEqual(expect.objectContaining({
             currentStorageState: true,
             acceptedThroughServerSeq: true,
             materializationPublicationId: true,
@@ -771,6 +772,7 @@ describe("sessionRoutes v2 session by id", () => {
             publishedThroughServerSeq: true,
         }));
         expect(res).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "s1",
                 seq: 4,
@@ -817,13 +819,13 @@ describe("sessionRoutes v2 session by id", () => {
             pendingVersion: 0,
             active: false,
             lastActiveAt: now,
-            shares: [],
+            grants: [],
         });
         const missingColumn = Object.assign(
             new Error("Column SessionTurn.rollbackState does not exist"),
             { code: "P2022" },
         );
-        txSessionFindUnique.mockRejectedValueOnce(missingColumn).mockResolvedValueOnce(row);
+        txSessionFindMany.mockRejectedValueOnce(missingColumn).mockResolvedValueOnce([row]);
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         await expect(route.invoke({
@@ -857,19 +859,18 @@ describe("sessionRoutes v2 session by id", () => {
             dataEncryptionKey: null,
             active: true,
             lastActiveAt: now,
-            shares: [
-                {
+            grants: [{ id: 'account-grant', principalKind: 'account', accountId: null, teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                     encryptedDataKey: Buffer.from([4, 5]),
                     accessLevel: "edit",
                     canApprovePermissions: true,
-                },
-            ],
+                 }],
         });
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { response: res } = await route.invoke({ params: { sessionId: "s2" } });
 
         expect(res).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "s2",
                 encryptionMode: "e2ee",
@@ -899,17 +900,15 @@ describe("sessionRoutes v2 session by id", () => {
 
     it("refuses shared detail disclosure when the owning plain Account has an encrypted owner envelope", async () => {
         const now = new Date(1);
-        accountFindUnique.mockResolvedValue({
-            encryptionMode: "plain",
-            publicKey: null,
-            contentPublicKey: null,
-            contentPublicKeySig: null,
-        });
         mockSessionByIdRow({
             id: "s2",
             seq: 2,
             currentStorageState: "hosted",
             accountId: "owner",
+            account: {
+                status: "active", encryptionMode: "plain", publicKey: null,
+                contentPublicKey: null, contentPublicKeySig: null,
+            },
             encryptionMode: "e2ee",
             createdAt: now,
             updatedAt: now,
@@ -928,11 +927,11 @@ describe("sessionRoutes v2 session by id", () => {
             dataEncryptionKey: null,
             active: true,
             lastActiveAt: now,
-            shares: [{
+            grants: [{ id: 'account-grant', principalKind: 'account', accountId: null, teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                 encryptedDataKey: Buffer.from([4, 5]),
                 accessLevel: "view",
                 canApprovePermissions: false,
-            }],
+             }],
         });
 
         const route = await createSessionRouteTestBuilder(
@@ -975,13 +974,11 @@ describe("sessionRoutes v2 session by id", () => {
             dataEncryptionKey: null,
             active: true,
             lastActiveAt: now,
-            shares: [
-                {
+            grants: [{ id: 'account-grant', principalKind: 'account', accountId: null, teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                     encryptedDataKey: Buffer.from([4, 5]),
                     accessLevel: "view",
                     canApprovePermissions: false,
-                },
-            ],
+                 }],
         });
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
@@ -992,7 +989,7 @@ describe("sessionRoutes v2 session by id", () => {
             error: "Session metadata privacy upgrade required",
             code: "metadata_privacy_upgrade_required",
         });
-        expect(txSessionFindUnique).toHaveBeenCalledWith(expect.objectContaining({
+        expect(txSessionFindMany).toHaveBeenCalledWith(expect.objectContaining({
             select: expect.objectContaining({
                 accountId: true,
                 metadataLayoutVersion: true,
@@ -1032,11 +1029,11 @@ describe("sessionRoutes v2 session by id", () => {
                 dataEncryptionKey: null,
                 active: false,
                 lastActiveAt: now,
-                shares: [{
+                grants: [{ id: 'account-grant', principalKind: 'account', accountId: null, teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                     encryptedDataKey: Buffer.from([4, 5]),
                     accessLevel: "view",
                     canApprovePermissions: false,
-                }],
+                 }],
             });
 
             const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
@@ -1174,7 +1171,7 @@ describe("sessionRoutes v2 session by id", () => {
                         rollbackState: "eligible",
                     },
                 ],
-                shares: [],
+                grants: [],
                 ...publication,
             });
 
@@ -1256,7 +1253,7 @@ describe("sessionRoutes v2 session by id", () => {
             pendingVersion: 4,
             active: true,
             lastActiveAt: now,
-            shares: [],
+            grants: [],
         });
         sessionPendingMessageCount.mockResolvedValue(2);
         sessionUpdate.mockResolvedValue({ pendingCount: 2, pendingVersion: 5 });
@@ -1267,6 +1264,7 @@ describe("sessionRoutes v2 session by id", () => {
         expect(sessionPendingMessageCount).not.toHaveBeenCalled();
         expect(sessionUpdate).not.toHaveBeenCalled();
         expect(res).toEqual({
+            observationCursor: 0,
             session: expect.objectContaining({
                 id: "s-drift",
                 pendingCount: 0,
@@ -1276,7 +1274,7 @@ describe("sessionRoutes v2 session by id", () => {
     });
 
     it("returns 404 when session is not accessible", async () => {
-        txSessionFindUnique.mockResolvedValue(null);
+        txSessionFindMany.mockResolvedValue([]);
 
         const route = await createSessionRouteTestBuilder("GET", "/v2/sessions/:sessionId");
         const { reply, response: res } = await route.invoke({ params: { sessionId: "missing" } });

@@ -1,32 +1,54 @@
+import { OPENAI_REALTIME_VOICE_ENGINE_FIELDS } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { VoiceCredentialSlotIdSchema } from '@happier-dev/plugin-sdk/voice';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { openAiConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
+import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from './auth/service.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from './constants.js';
 import { OPENAI_REALTIME_SETTINGS_SECTION } from './voiceSettingsPresentation.js';
 
 const OPENAI_API_KEY_CREDENTIAL_SLOT_ID = VoiceCredentialSlotIdSchema.parse('api_key');
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
-  id: 'happier.voice.openai',
+  id: OPENAI_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'OpenAI Realtime Voice',
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
+    'service-mark': { kind: 'asset', path: 'assets/service-mark.svg', contentType: 'image/svg+xml' },
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   connectedAccountDescriptors: {
-    openai: {
+    [OPENAI_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         title: 'OpenAI API key',
+        ui: { iconResourceId: 'service-mark', setup: { order: 4, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogOpenAi', fallback: 'Pay per use, billed to your OpenAI organization.' } } },
         authentication: {
           defaultModeId: 'api-key',
           modes: [{
             id: 'api-key',
             kind: 'manual',
+            apiKey: true,
+            setup: {
+              url: 'https://platform.openai.com/api-keys',
+              checklist: ['Choose the OpenAI API project you want to use and create a secret API key.', 'Copy the key when it is shown and paste it here.'],
+              createKeyTitle: 'Open OpenAI API keys',
+            },
+            accountDirectSave: true,
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
             fields: [{
@@ -43,18 +65,18 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   },
   ui: {
     translations: [
-      { locale: 'en', messages: { 'settingsVoice.realtimeProviders.openai.description': "Uses your OpenAI account or API key" } },
-      { locale: 'ru', messages: { 'settingsVoice.realtimeProviders.openai.description': "Использует ваш аккаунт OpenAI или API-ключ" } },
-      { locale: 'pl', messages: { 'settingsVoice.realtimeProviders.openai.description': "Korzysta z Twojego konta OpenAI lub klucza API" } },
-      { locale: 'es', messages: { 'settingsVoice.realtimeProviders.openai.description': "Usa tu cuenta de OpenAI o tu clave API" } },
-      { locale: 'fr', messages: { 'settingsVoice.realtimeProviders.openai.description': "Utilise ton compte OpenAI ou ta clé API" } },
-      { locale: 'it', messages: { 'settingsVoice.realtimeProviders.openai.description': "Usa il tuo account OpenAI o la tua chiave API" } },
-      { locale: 'pt', messages: { 'settingsVoice.realtimeProviders.openai.description': "Usa a tua conta OpenAI ou chave API" } },
-      { locale: 'ca', messages: { 'settingsVoice.realtimeProviders.openai.description': "Fa servir el teu compte d’OpenAI o la teva clau API" } },
-      { locale: 'de', messages: { 'settingsVoice.realtimeProviders.openai.description': "Nutzt dein OpenAI-Konto oder deinen API-Schlüssel" } },
-      { locale: 'zh-Hans', messages: { 'settingsVoice.realtimeProviders.openai.description': "使用你的 OpenAI 账户或 API 密钥" } },
-      { locale: 'zh-Hant', messages: { 'settingsVoice.realtimeProviders.openai.description': "使用你的 OpenAI 帳戶或 API 金鑰" } },
-      { locale: 'ja', messages: { 'settingsVoice.realtimeProviders.openai.description': "OpenAIアカウントまたはAPIキーを使用" } },
+      { locale: "en", resourceId: "i18n-en" },
+      { locale: "ru", resourceId: "i18n-ru" },
+      { locale: "pl", resourceId: "i18n-pl" },
+      { locale: "es", resourceId: "i18n-es" },
+      { locale: "fr", resourceId: "i18n-fr" },
+      { locale: "it", resourceId: "i18n-it" },
+      { locale: "pt", resourceId: "i18n-pt" },
+      { locale: "ca", resourceId: "i18n-ca" },
+      { locale: "de", resourceId: "i18n-de" },
+      { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+      { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+      { locale: "ja", resourceId: "i18n-ja" },
     ],
   },
   voiceProviders: {
@@ -68,7 +90,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       platforms: ['web', 'ios', 'android'],
       capabilities: {
         turn: { cancelResponse: true, bargeIn: true, clearInput: true },
-        tools: { effectCalls: 'stable_ids' },
+
       },
       credentials: {
         slot: {
@@ -77,7 +99,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           title: 'OpenAI credential',
           description: 'Credential used to mint short-lived OpenAI Realtime client authentication.',
         },
-        requirement: { kind: 'always' },
+        requirement: { kind: 'when_setting_equals', settingId: 'billingMode', value: 'byo' },
         sources: [{
           kind: 'savedSecret',
           secretKinds: ['apiKey'],
@@ -89,7 +111,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           }],
         }, {
           kind: 'connectedAccount',
-          service: { pluginId: 'happier.voice.openai', localId: 'openai' },
+          service: OPENAI_CONNECTED_ACCOUNT_SERVICE,
           operationProjections: [{
             kind: 'materializedHttpHeaders',
             operation: 'client-auth',
@@ -158,69 +180,33 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         schemaVersion: 1,
         presentation: JSON.parse(JSON.stringify(OPENAI_REALTIME_SETTINGS_SECTION)),
         fields: [{
-          id: 'model',
-          title: 'Model',
-          schema: {
-            type: 'object',
-            oneOf: [{
-              type: 'object',
-              properties: {
-                kind: { const: 'pinned' },
-                id: { type: 'string', minLength: 1, maxLength: 128 },
-              },
-              required: ['kind', 'id'],
-              additionalProperties: false,
-            }, {
-              type: 'object',
-              properties: {
-                kind: { const: 'moving_alias' },
-                id: { const: 'gpt-realtime' },
-              },
-              required: ['kind', 'id'],
-              additionalProperties: false,
-            }],
-          },
-          default: { kind: 'pinned', id: 'gpt-realtime-2.1' },
-          presentation: { control: 'json' },
-        }, {
-          id: 'voice',
-          title: 'Voice',
-          schema: { type: 'string', minLength: 1, maxLength: 128 },
-          default: 'marin',
-          presentation: { control: 'text' },
-        }, {
-          id: 'instructions',
-          title: 'Instructions',
-          schema: { type: 'string', maxLength: 10_000 },
-          default: '',
-          presentation: { control: 'textarea' },
-        }, {
-          id: 'turnDetection',
-          title: 'Turn detection',
-          schema: { type: 'string', enum: ['server_vad', 'semantic_vad', 'manual'] },
-          default: 'server_vad',
+          id: 'billingMode',
+          title: 'Billing mode',
+          schema: { type: 'string', enum: ['byo', 'custom'] },
+          default: 'byo',
           presentation: {
             control: 'select',
             options: [
-              { value: 'server_vad', title: 'Server voice activity detection' },
-              { value: 'semantic_vad', title: 'Semantic voice activity detection' },
-              { value: 'manual', title: 'Manual' },
+              { value: 'byo', title: 'My OpenAI account' },
+              { value: 'custom', title: 'Custom endpoint' },
             ],
           },
         }, {
-          id: 'inputTranscriptionModel',
-          title: 'Input transcription model',
-          schema: { type: 'string', maxLength: 128 },
+          id: 'providerConnectionId',
+          title: 'Provider connection',
+          schema: { type: 'string', maxLength: 256 },
           default: '',
           presentation: { control: 'text' },
-        }],
+        }, ...OPENAI_REALTIME_VOICE_ENGINE_FIELDS],
+        readiness: [{ kind: 'setting_nonempty', settingId: 'providerConnectionId',
+          when: { settingId: 'billingMode', equals: 'custom' } }],
         privacyDisclosure: {
-          key: 'settingsVoice.realtimeProviders.openai.privacyDisclosure',
-          fallback: 'Audio and conversation content are sent from this device to OpenAI using WebRTC. When enabled or used, OpenAI may also receive bounded Voice context updates, client-tool definitions, and delegated results from this device. Happier uses the selected Saved Voice API key, OpenAI Connected Service, or experimental Codex OAuth account to mint short-lived client authentication; connected accounts are accessed through the selected machine. OpenAI processes the live conversation under the selected account and may retain received data according to that account’s settings and OpenAI’s terms. Happier’s server and relay do not carry live audio. Voice context-sharing controls are separate from this provider processing.',
+          key: 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure',
+          fallback: 'With your own OpenAI account, audio and conversation content go directly to OpenAI over WebRTC under that account’s settings and terms. A custom endpoint sends audio and conversation content directly to the selected Provider connection. Any mode may share enabled Voice context, tool definitions, and tool results with the processors.',
         },
         privacyFacts: {
-          audioDestination: 'OpenAI',
-          processor: 'OpenAI Realtime',
+          audioDestination: 'OpenAI or the selected custom Provider connection',
+          processor: 'OpenAI or the selected custom Provider',
           retention: { key: 'settingsVoice.pages.privacy.servicePolicy', fallback: 'Follows your service account settings and terms.' },
         },
       },

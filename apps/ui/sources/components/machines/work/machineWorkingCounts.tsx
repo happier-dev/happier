@@ -4,6 +4,7 @@ import type { ActivityAttentionSource } from '@/activity/source/activityAttentio
 import { forEachActivitySummaryCandidate } from '@/activity/source/buildActivityOverviewFromSource';
 import { useActivityAttentionSummarySource } from '@/activity/source/useActivityAttentionSource';
 import { storage } from '@/sync/domains/state/storage';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
     resolveDisplayMachineIdForSessionFromState,
@@ -62,10 +63,14 @@ type MachineWorkingCountsStore = Readonly<{
     publish: (next: MachineWorkingCounts) => void;
     notify: () => void;
     subscribe: (listener: () => void) => () => void;
+    retainReader: () => () => void;
+    observeDemand: (listener: (demanded: boolean) => void) => () => void;
 }>;
 
 function createMachineWorkingCountsStore(): MachineWorkingCountsStore {
     let counts = EMPTY_COUNTS;
+    let readers = 0;
+    let onDemand: ((demanded: boolean) => void) | undefined;
     const listeners = new Set<() => void>();
     return {
         current: () => counts,
@@ -75,17 +80,51 @@ function createMachineWorkingCountsStore(): MachineWorkingCountsStore {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
+        retainReader: () => {
+            readers += 1;
+            if (readers === 1) onDemand?.(true);
+            return () => {
+                readers -= 1;
+                if (readers === 0) onDemand?.(false);
+            };
+        },
+        observeDemand: listener => {
+            onDemand = listener;
+            listener(readers > 0);
+            return () => { onDemand = undefined; };
+        },
     };
 }
 
 const MachineWorkingCountsContext = React.createContext<MachineWorkingCountsStore | null>(null);
 
 /**
- * Mounted by an open machine surface (the rail popover, All machines): it computes the per-machine
+ * Mounted by an open machine surface (the Machine page, rail popover, or All machines): it computes the per-machine
  * working counts once per Activity source change, and each row subscribes to its own number, so a
  * session update on one machine re-renders only that machine's row. Closed surfaces mount nothing.
+ * The first presented reader starts the Activity subscription and the last stops it. A Session change
+ * renders the source leaf and the readers whose number moved. Hidden surfaces keep their last counts
+ * until they are presented again, when the source reads the current counts once.
  */
 export function MachineWorkingCountsProvider(props: Readonly<{ children: React.ReactNode }>) {
+    const presented = useLayoutPresentationActive();
+    const [store] = React.useState(createMachineWorkingCountsStore);
+    return (
+        <MachineWorkingCountsContext.Provider value={store}>
+            {presented ? <MachineWorkingCountsDemand store={store} /> : null}
+            {props.children}
+        </MachineWorkingCountsContext.Provider>
+    );
+}
+
+function MachineWorkingCountsDemand({ store }: Readonly<{ store: MachineWorkingCountsStore }>) {
+    const [demanded, setDemanded] = React.useState(false);
+    React.useLayoutEffect(() => store.observeDemand(setDemanded), [store]);
+    return demanded ? <MachineWorkingCountsSource store={store} /> : null;
+}
+
+/** The provider's one Activity reader; it renders before the rows when both update together. */
+function MachineWorkingCountsSource(props: Readonly<{ store: MachineWorkingCountsStore }>): null {
     const source = useActivityAttentionSummarySource();
     const counts = React.useMemo(() => buildMachineWorkingCounts({
         source,
@@ -93,35 +132,39 @@ export function MachineWorkingCountsProvider(props: Readonly<{ children: React.R
         state: storage.getState() as SessionMachineTargetState,
         includeWarmSourceWhenNotReady: true,
     }), [source]);
-    return <MachineWorkingCountsScope counts={counts}>{props.children}</MachineWorkingCountsScope>;
+    usePublishedMachineWorkingCounts(props.store, counts);
+    return null;
 }
 
-/** Publishes one projection to the rows below; a row re-renders only when its own number changes. */
-export function MachineWorkingCountsScope(props: Readonly<{ counts: MachineWorkingCounts; children: React.ReactNode }>) {
-    const [store] = React.useState(createMachineWorkingCountsStore);
-    // Rows rendered in this pass read the new counts; rows that did not re-render hear about it below.
-    store.publish(props.counts);
-    React.useLayoutEffect(() => store.notify(), [props.counts, store]);
-    return <MachineWorkingCountsContext.Provider value={store}>{props.children}</MachineWorkingCountsContext.Provider>;
+/** Rows rendered in this pass read the new counts; rows that did not re-render hear about it in the layout effect. */
+function usePublishedMachineWorkingCounts(store: MachineWorkingCountsStore, counts: MachineWorkingCounts): void {
+    store.publish(counts);
+    React.useLayoutEffect(() => store.notify(), [counts, store]);
 }
 
-function useMachineWorkingCountsStore(): MachineWorkingCountsStore {
+function useMachineWorkingCountsReader(presented: boolean): MachineWorkingCountsStore {
     const store = React.useContext(MachineWorkingCountsContext);
     if (!store) throw new Error('Machine working counts are read inside MachineWorkingCountsProvider');
+    // Register before paint so the first reader can receive current counts in the same visible commit.
+    React.useLayoutEffect(() => presented ? store.retainReader() : undefined, [presented, store]);
     return store;
 }
 
 /** Sessions working on one machine right now (row-local: other machines' changes do not render it). */
-export function useMachineWorkingCount(target: MachineWorkingTarget): number {
-    const store = useMachineWorkingCountsStore();
+export function useMachineWorkingCount(target: MachineWorkingTarget, presented = true): number {
+    const store = useMachineWorkingCountsReader(presented);
     const key = machineWorkingKey(target);
     const read = React.useCallback(() => store.current().byMachine.get(key) ?? 0, [key, store]);
-    return React.useSyncExternalStore(store.subscribe, read, read);
+    return React.useSyncExternalStore(presented ? store.subscribe : subscribeInactive, read, read);
+}
+
+function subscribeInactive(): () => void {
+    return () => {};
 }
 
 /** Sessions working on every machine (the popover header's "20 working"). */
 export function useMachineWorkingTotal(): number {
-    const store = useMachineWorkingCountsStore();
+    const store = useMachineWorkingCountsReader(true);
     const read = React.useCallback(() => store.current().total, [store]);
     return React.useSyncExternalStore(store.subscribe, read, read);
 }

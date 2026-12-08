@@ -1,7 +1,69 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { BrowserRecordingOutcomeReasonV1Schema } from '../../browser/recording/v1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+
+export const SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT = '.happier/uploads';
+
+export type SessionMediaTransferCategory = 'messages' | 'generated' | 'artifacts';
+
+export function normalizeSessionMediaPathId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  return id && id !== '.' && id !== '..' && !/[/\\\0]/.test(id) ? id : null;
+}
+
+function encodeSessionMediaPathId(id: string): string {
+  const encoded = encodeURIComponent(id).replace(/\*/g, '%2A').replace(/\.$/, '%2E');
+  // Windows reserves these names even when they have a file extension.
+  return isWindowsReservedPathSegment(encoded)
+    ? `%${encoded.charCodeAt(0).toString(16)}${encoded.slice(1)}`
+    : encoded;
+}
+
+export function readSessionMediaMessageDirectoryId(directory: string): string | null {
+  try {
+    const id = normalizeSessionMediaPathId(decodeURIComponent(directory));
+    return id && encodeSessionMediaPathId(id) === directory ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A stored media file is named `<prefix>-<name>`: the prefix keeps two files of the same name apart in one
+ * message folder (8 random hex digits for an attachment, the first 12 of the content hash for generated media).
+ * The person's own name is the part after it.
+ */
+export function buildSessionMediaStoredFileName(prefix: string, name: string): string {
+  return `${prefix}-${name}`;
+}
+
+const STORED_FILE_NAME = /^(?:[0-9a-f]{8}|[0-9a-f]{12})-(.+)$/;
+
+/** The name to show for a stored media file; a name without the stored prefix is shown as it is. */
+export function readSessionMediaDisplayName(storedFileName: string): string {
+  return STORED_FILE_NAME.exec(storedFileName)?.[1] ?? storedFileName;
+}
+
+export function buildSessionMediaCategoryDirectory(category: SessionMediaTransferCategory, uploadRoot = SESSION_MEDIA_WORKSPACE_UPLOAD_ROOT): string {
+  return `${uploadRoot.replace(/\\+/g, '/').replace(/\/+$/, '')}/${category}`;
+}
+
+export function buildSessionMediaSessionDirectory(categoryDirectory: string, sessionId: string): string {
+  return `${categoryDirectory}/${encodeSessionMediaPathId(sessionId)}`;
+}
+
+export function buildSessionMediaFilePath(input: Readonly<{
+  categoryDirectory: string;
+  sessionId: string;
+  messageLocalId: string;
+  relativeFilePath: string;
+}>): string {
+  return `${buildSessionMediaSessionDirectory(input.categoryDirectory, input.sessionId)}/${encodeSessionMediaPathId(input.messageLocalId)}/${input.relativeFilePath}`;
+}
 
 export const SESSION_MEDIA_MESSAGE_META_KIND_V1 = 'session_media.v1' as const;
 
@@ -14,6 +76,7 @@ export const SESSION_MEDIA_IMAGE_MIME_TYPES_V1 = [
 
 export const SESSION_MEDIA_VIDEO_MIME_TYPES_V1 = [
   'video/webm',
+  'video/mp4',
 ] as const;
 
 export const SESSION_MEDIA_MIME_TYPES_V1 = [
@@ -83,6 +146,7 @@ const SESSION_MEDIA_ITEM_ROOT_KEYS = new Set([
   'height',
   'createdAtMs',
   'origin',
+  'browserRecording',
 ]);
 
 const SESSION_MEDIA_PAYLOAD_ROOT_KEYS = new Set([
@@ -277,7 +341,7 @@ function isInlineSessionMediaImageMimeType(value: string): boolean {
   return (SESSION_MEDIA_IMAGE_MIME_TYPES_V1 as readonly string[]).includes(value);
 }
 
-function isReferenceSessionMediaVideoMimeType(value: string): boolean {
+export function isReferenceSessionMediaVideoMimeType(value: string): value is typeof SESSION_MEDIA_VIDEO_MIME_TYPES_V1[number] {
   return (SESSION_MEDIA_VIDEO_MIME_TYPES_V1 as readonly string[]).includes(value);
 }
 
@@ -330,6 +394,9 @@ export function createSessionMediaItemV1Schema(zod: typeof z) {
       height: zod.optional(zod.number().check(zod.int(), zod.positive())),
       createdAtMs: zod.optional(zod.number().check(zod.int(), zod.nonnegative())),
       origin: createSessionMediaOriginV1Schema(zod),
+      browserRecording: zod.optional(zod.strictObject({
+        outcomeReason: BrowserRecordingOutcomeReasonV1Schema,
+      })),
     }).check(zod.superRefine((value, ctx) => {
       if (value.mediaKind === 'image' && !isInlineSessionMediaImageMimeType(value.mimeType)) {
         ctx.addIssue({

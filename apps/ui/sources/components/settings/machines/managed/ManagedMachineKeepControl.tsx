@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
+  HappierChoiceField,
+  HappierField,
   HappierPressable,
   HappierRadioChoiceList,
   happierPageTextMetrics,
@@ -14,12 +16,15 @@ import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managed
 import { isMachineRetainedWakeEligibleV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -32,6 +37,7 @@ import {
   describeDefaultPolicy,
   describeRetention,
   describeFiniteRetention,
+  keepOffersWake,
   retentionChoiceId,
   type RetentionEffect,
   type RetentionParking,
@@ -44,14 +50,14 @@ export type ManagedMachineKeepControlProps = Readonly<{
   defaultPolicy?: MachineRetentionPolicyV1;
   /** True while nothing is chosen here, so the default applies and there is nothing to reset. */
   inherited: boolean;
-  /** The category the default comes from ("Cloud billed while stopped"), named on an inherited choice. */
-  categoryLabel?: string;
   /**
    * `field`: a When unused select and the wake switch as page rows (Machine defaults, phone pages).
    * `choices`: three quiet radios with the consequence beneath (the configurator receipt, a machine's
    * Keep it section).
+   * `flow`: a flow step's "Keep it" field with its consequence under the box (lab machine-pick-1204 o-2); the wake
+   * switch is its own line on the step, {@link ManagedMachineKeepWake}.
    */
-  presentation: 'field' | 'choices';
+  presentation: 'field' | 'choices' | 'flow';
   /** The effects this provider can carry out; an unsupported one is never offered. */
   effects?: readonly RetentionEffect[];
   /** How this provider parks for Stop, so a suspend reads as Suspend. Defaults (no provider) say Stop. */
@@ -60,12 +66,18 @@ export type ManagedMachineKeepControlProps = Readonly<{
   consequence: (retention: RetentionV1) => string;
   /** False when the provider cannot start the same machine again, so wake is not offered. */
   canWake?: boolean;
+  /**
+   * The provider's own rates, already said (`describeKeepCosts`): Always on's cost in its row, and what a
+   * start bills under the input-wake switch. Absent where no price is known; nothing is guessed.
+   */
+  costs?: Readonly<{ alwaysOn?: string; starting?: string }>;
   /** The declared native resource cannot stop and keep the same allocation. */
   finiteOnly?: boolean;
   /** A live detail cannot offer policy edits until its current native capability owner qualifies it. */
   capabilitiesAvailable?: boolean;
   /** Why the policy cannot be edited yet, when its owner knows (the controller is offline). */
   unavailableReason?: string;
+  unavailableDetails?: readonly TechnicalDetailsLine[];
   /** Exact complete option identities; selection writes its returned native launch, never an inferred field. */
   nativeDuration?: Readonly<{
     value: string | null;
@@ -83,6 +95,18 @@ export type ManagedMachineKeepControlProps = Readonly<{
    * always use their sole native Ends control (CD12).
    */
   deadline?: boolean;
+  /**
+   * A machine created for one Session offers keeping it until that Session is archived (owner ruling 2026-12-05, lab
+   * machine-pick-1204 o-2 "Keep it: Until the Session is archived"): the archive effect is one more Keep it choice, written
+   * beside the idle policy, which still applies until then. `flow` only; `effects` are the ones its provider can run.
+   */
+  archive?: Readonly<{
+    effect: 'keep' | RetentionEffect;
+    effects: readonly RetentionEffect[];
+    /** What the machine is created for: a Session ends when archived, a Workflow's task when it finishes. */
+    scope?: 'session' | 'task';
+    onChange: (effect: 'keep' | RetentionEffect) => void;
+  }>;
   /** Shows the "Keep it" label above the choices (the receipt); a section already titled Keep it hides it. */
   showLabel?: boolean;
   /** Local edits are synchronous; a live save returns false when it needs another review. */
@@ -101,27 +125,11 @@ export type ManagedMachineKeepControlProps = Readonly<{
  */
 export const ManagedMachineKeepControl = React.memo(
   function ManagedMachineKeepControl(props: ManagedMachineKeepControlProps) {
-    if (props.finiteOnly) return <KeepFinite {...props} />;
-    const wakeShown =
-      props.canWake !== false && isMachineRetainedWakeEligibleV1(props.policy.retention);
-    const setRetention = (retention: RetentionV1) => {
-      const preserveWake = retention.kind === 'until-delete' ||
-        (props.policy.retention.kind !== 'until-delete' && isMachineRetainedWakeEligibleV1(props.policy.retention));
-      return props.onChange({
-        retention,
-        // Keep the authored wake choice for Until-delete or an existing Stop rule. A newly chosen
-        // Stop retains D21's wake default; destruction and unsupported native wake stay off.
-        wakeOnAcceptedMessage:
-          props.canWake !== false && isMachineRetainedWakeEligibleV1(retention) &&
-          (preserveWake ? props.policy.wakeOnAcceptedMessage : true),
-      });
-    };
-    const setWake = (wake: boolean) =>
-      props.onChange({
-        retention: props.policy.retention,
-        wakeOnAcceptedMessage: wake,
-      });
-    return props.presentation === 'field' ? (
+    if (props.finiteOnly) return <><KeepFinite {...props} />{keepTechnicalDetails(props)}</>;
+    const { wakeShown, setRetention, setWake } = keepEditors(props);
+    const control = props.presentation === 'flow' ? (
+      <KeepFlowField {...props} wakeShown={wakeShown} setRetention={setRetention} setWake={setWake} />
+    ) : props.presentation === 'field' ? (
       <KeepField
         {...props}
         wakeShown={wakeShown}
@@ -136,14 +144,120 @@ export const ManagedMachineKeepControl = React.memo(
         setWake={setWake}
       />
     );
+    return <>{control}{keepTechnicalDetails(props)}</>;
   },
 );
+
+/** The one place a Keep edit becomes a policy: wake follows the retention it is allowed with. */
+function keepEditors(props: ManagedMachineKeepControlProps) {
+  const wakeShown = props.canWake !== false && keepOffersWake(props.policy.retention);
+  const setRetention = (retention: RetentionV1) => {
+    const preserveWake = retention.kind === 'until-delete' ||
+      (props.policy.retention.kind !== 'until-delete' && isMachineRetainedWakeEligibleV1(props.policy.retention));
+    return props.onChange({
+      retention,
+      // Keep the authored wake choice for Until-delete or an existing Stop rule. A newly chosen
+      // Stop retains D21's wake default; destruction and unsupported native wake stay off.
+      wakeOnAcceptedMessage:
+        props.canWake !== false && isMachineRetainedWakeEligibleV1(retention) &&
+        (preserveWake ? props.policy.wakeOnAcceptedMessage : true),
+    });
+  };
+  const setWake = (wake: boolean) =>
+    props.onChange({
+      retention: props.policy.retention,
+      wakeOnAcceptedMessage: wake,
+    });
+  return { wakeShown, setRetention, setWake };
+}
+
+/**
+ * The wake switch of a flow step's Keep (`presentation="flow"`): a line of the step like Start before Send, shown
+ * only while the kept machine can be started again by a message.
+ */
+export function ManagedMachineKeepWake(props: ManagedMachineKeepControlProps) {
+  const { wakeShown, setWake } = keepEditors(props);
+  if (props.finiteOnly || props.capabilitiesAvailable === false || !wakeShown) return null;
+  return <ManagedFlowSwitchLine testID={`${props.testID}:wake:switch`} label={t('managedRetention.wake')}
+    description={props.costs?.starting ?? t('managedRetention.wakeHelp')} value={props.policy.wakeOnAcceptedMessage}
+    disabled={props.disabled === true} onChange={setWake} />;
+}
+
+const ARCHIVE_CHOICE_PREFIX = 'archive:';
+const ARCHIVE_TITLE = {
+  session: { delete: 'managedRetention.untilSessionArchived', stop: 'managedRetention.stopWhenSessionArchived' },
+  task: { delete: 'managedRetention.untilTaskFinishes', stop: 'managedRetention.stopWhenTaskFinishes' },
+} as const;
+const ARCHIVE_HINT = {
+  session: { delete: 'managedRetention.untilSessionArchivedHint', stop: 'managedRetention.stopWhenSessionArchivedHint' },
+  task: { delete: 'managedRetention.untilTaskFinishesHint', stop: 'managedRetention.stopWhenTaskFinishesHint' },
+} as const;
+
+/** A flow step's Keep: one field naming the rule, its consequence a small step below the box. */
+function KeepFlowField(props: InnerProps) {
+  const { theme } = useUnistyles();
+  const fieldTheme = usePluginUiTheme(theme);
+  const choices = React.useMemo(
+    () => buildRetentionChoices({ current: props.policy.retention, effects: props.effects, parking: props.parking }),
+    [props.effects, props.parking, props.policy.retention],
+  );
+  if (props.capabilitiesAvailable === false) return <UnavailableKeepPolicy {...props} />;
+  const archive = props.archive;
+  // Delete first: "Until the Session is archived" is the lab's line, beside "Until I delete it".
+  const archiveEffects = archive ? (['delete', 'stop'] as const).filter((effect) => archive.effects.includes(effect)) : [];
+  const archived = archive && archive.effect !== 'keep' && archiveEffects.includes(archive.effect) ? archive.effect : null;
+  const idle = props.consequence(props.policy.retention);
+  const scope = archive?.scope ?? 'session';
+  return (
+    <HappierField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:consequence`}
+      hint={archived ? `${t(ARCHIVE_HINT[scope][archived])} ${idle}` : idle}>
+      <HappierChoiceField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:retention`}
+        value={archived ? `${ARCHIVE_CHOICE_PREFIX}${archived}` : retentionChoiceId(props.policy.retention)} disabled={props.disabled}
+        options={[
+          ...archiveEffects.map((effect) => ({ value: `${ARCHIVE_CHOICE_PREFIX}${effect}`, label: t(ARCHIVE_TITLE[scope][effect]) })),
+          ...choices.map((choice) => ({ value: choice.id, label: choice.title })),
+        ]}
+        onChange={(id) => {
+          const effect = archiveEffects.find((candidate) => id === `${ARCHIVE_CHOICE_PREFIX}${candidate}`);
+          if (effect && archive) {
+            archive.onChange(effect);
+            // Kept until the archive, so an idle rule that would delete it sooner parks it instead.
+            const retention = props.policy.retention;
+            if (retention.kind !== 'until-delete' && retention.effect === 'delete')
+              props.setRetention(props.effects?.includes('stop') === false ? { kind: 'until-delete' } : { ...retention, effect: 'stop' });
+            return;
+          }
+          const choice = choices.find((candidate) => candidate.id === id);
+          if (!choice) return;
+          archive?.onChange('keep');
+          props.setRetention(choice.retention);
+        }} />
+    </HappierField>
+  );
+}
+
+function keepTechnicalDetails(props: ManagedMachineKeepControlProps) {
+  if (!props.unavailableDetails?.length) return null;
+  // It belongs to the Keep row above it: the small inline toggle, not a counted section row of its own.
+  return (
+    <ItemGroupRowPositionBoundary>
+      <TechnicalDetailsDisclosure
+        title={t('approvals.technicalDetails')}
+        lines={props.unavailableDetails}
+        testID={`${props.testID}.technical-details`}
+      />
+    </ItemGroupRowPositionBoundary>
+  );
+}
 
 function UnavailableKeepPolicy(props: ManagedMachineKeepControlProps) {
   // One row says the current rule and why it cannot change yet; no second row, no trailing rule.
   return <Item testID={`${props.testID}:retention`} title={t('managedRetention.whenUnused')}
-    subtitle={[describeRetention(props.policy.retention, undefined, props.parking),
-      props.nativeExpiry ?? props.unavailableReason ?? t('managedMachines.options.unavailable')].join('\n')}
+    subtitle={[
+      describeRetention(props.policy.retention, undefined, props.parking),
+      props.nativeExpiry,
+      props.unavailableReason ?? (!props.nativeExpiry ? t('managedMachines.options.unavailable') : undefined),
+    ].filter(Boolean).join('\n')}
     subtitleLines={0} mode="info" showChevron={false} />;
 }
 
@@ -328,30 +442,26 @@ function KeepChoices(props: InnerProps) {
       ),
     });
   };
-  // Keep the draft's owner mounted while native qualification refreshes.
-  if (props.capabilitiesAvailable === false) return <UnavailableKeepPolicy {...props} />;
+  // Until its capability owner qualifies it, the rule keeps the same rows, read-only, with the reason where the
+  // consequence goes: their arrival only enables them, so nothing below moves. The draft's owner stays mounted.
+  const readOnly = props.capabilitiesAvailable === false;
+  const disabled = props.disabled || readOnly;
+  const defaultId = props.defaultPolicy ? retentionChoiceId(props.defaultPolicy.retention) : null;
+  const shownDraft = readOnly ? null : draft;
   return (
     <View testID={props.testID} style={styles.choices}>
       <View style={[styles.head, props.showLabel ? null : styles.headEnd]}>
         {props.showLabel ? (
           <Text style={styles.quiet}>{t('managedRetention.keepIt')}</Text>
         ) : null}
-        {props.inherited ? (
-          props.categoryLabel ? (
-            <Text style={styles.quiet} numberOfLines={1}>
-              {t('managedRetention.defaultCategory', {
-                category: props.categoryLabel,
-              })}
-            </Text>
-          ) : null
-        ) : (
+        {props.inherited ? null : (
           <ResetLink
             testID={`${props.testID}:reset`}
             onPress={async () => {
               const saved = await props.onReset();
               if (saved !== false) setDraft(currentDraft => currentDraft === draft ? null : currentDraft);
             }}
-            disabled={props.disabled || !props.defaultPolicy}
+            disabled={disabled || !props.defaultPolicy}
             underline
           />
         )}
@@ -360,18 +470,29 @@ function KeepChoices(props: InnerProps) {
         accessibilityLabel={t('managedRetention.keepIt')}
         options={rows}
         value={selectedId}
-        disabled={props.disabled}
+        disabled={disabled}
         theme={radioTheme}
         testIDPrefix={`${props.testID}:choice`}
         onChange={(id) => {
           const row = rows.find((candidate) => candidate.id === id);
           if (row) choose(row);
         }}
-        renderTitle={(option) => <Text style={styles.choiceText}>{option.title}</Text>}
+        renderTitle={(option) => {
+          // The default choice says so beside its name; Always on carries its cost in the right column (lab af-config K).
+          const isDefault = option.id === defaultId;
+          const cost = option.id === 'until-delete' ? props.costs?.alwaysOn : undefined;
+          return isDefault || cost ? (
+            <View style={styles.choiceRow}>
+              <Text style={[styles.choiceText, styles.choiceTitle]}>{option.title}</Text>
+              {isDefault ? <Text testID={`${props.testID}:choice:${option.id}:default`} style={styles.quiet}>{t('common.default')}</Text> : null}
+              {cost ? <Text testID={`${props.testID}:choice:until-delete:cost`} style={styles.choiceCost} numberOfLines={1}>{cost}</Text> : null}
+            </View>
+          ) : <Text style={styles.choiceText}>{option.title}</Text>;
+        }}
       />
-      {draft ? (
+      {shownDraft ? (
         <DeadlineEditor
-          draft={draft}
+          draft={shownDraft}
           effects={effects}
           parking={props.parking}
           disabled={props.disabled}
@@ -383,6 +504,11 @@ function KeepChoices(props: InnerProps) {
             if (saved !== false) setDraft(currentDraft => currentDraft === draft ? null : currentDraft);
           }}
         />
+      ) : readOnly ? (
+        // Read-only, the reason it cannot change yet takes the consequence's reserved lines.
+        <Text testID={`${props.testID}:consequence`} style={[styles.consequence, styles.reserved]} accessibilityLiveRegion="polite">
+          {props.unavailableReason ?? props.nativeExpiry ?? t('managedMachines.options.unavailable')}
+        </Text>
       ) : props.deadline && current.kind === 'deadline' ? (
         // The chosen row already says when; what stays worth saying is that it will not wait for work.
         <View style={[styles.reserved, styles.deadlineNote]} accessibilityLiveRegion="polite">
@@ -398,17 +524,18 @@ function KeepChoices(props: InnerProps) {
           {props.consequence(props.policy.retention)}
         </Text>
       )}
-      {props.wakeShown && !draft ? (
+      {props.wakeShown && !shownDraft ? (
         <View style={styles.wake}>
           <View style={styles.wakeText}>
             <Text style={styles.choiceText}>{t('managedRetention.wake')}</Text>
-            <Text style={styles.quiet}>{t('managedRetention.wakeHelp')}</Text>
+            {/* One rule: what a start bills when the price is known, else only that opening never starts it. */}
+            <Text testID={`${props.testID}:wake:help`} style={styles.quiet}>{props.costs?.starting ?? t('managedRetention.wakeHelp')}</Text>
           </View>
           <Switch
             testID={`${props.testID}:wake:switch`}
             accessibilityLabel={t('managedRetention.wake')}
             value={props.policy.wakeOnAcceptedMessage}
-            disabled={props.disabled}
+            disabled={disabled}
             onValueChange={props.setWake}
           />
         </View>
@@ -457,7 +584,7 @@ function DeadlineEditor(
   const retention: RetentionV1 | null =
     at === null
       ? null
-      : { kind: 'deadline', at, effect: draft.effect, interrupts: true };
+      : { kind: 'deadline', at, effect: draft.effect };
   return (
     <View testID={props.testID} style={styles.deadline}>
       {props.effects.length > 1 ? (
@@ -551,7 +678,6 @@ function ResetLink(
       accessibilityRole="button"
       disabled={props.disabled}
       onPress={props.onPress}
-      hitSlop={8}
     >
       <Text style={[styles.reset, props.underline ? styles.underline : null]}>
         {t('managedRetention.resetToDefault')}
@@ -611,6 +737,23 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.default(),
     ...rowDescription,
     color: theme.colors.text.primary,
+  },
+  choiceRow: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: theme.space.s8,
+  },
+  choiceTitle: {
+    flexShrink: 1,
+  },
+  choiceCost: {
+    ...Typography.default(),
+    ...Typography.tabular(),
+    ...happierPageTextMetrics('meta'),
+    color: theme.colors.text.tertiary,
+    marginLeft: 'auto',
   },
   deadline: {
     gap: theme.space.s12,

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
@@ -117,8 +117,10 @@ export type RemoveSessionFollowSourceResponse = z.infer<typeof RemoveSessionFoll
 
 export const SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 = Object.freeze({
   occurrenceRoutes: '/v2/sessions/:sourceSessionId/follows/occurrence-routes',
+  accountOccurrenceRoutes: '/v2/sessions/follows/occurrence-routes',
   runOccurrenceRoutes: '/v2/follows/sources/run-occurrence-routes',
   inactiveObservations: '/v2/sessions/:destinationSessionId/follows/inactive-observations',
+  pendingReceivers: '/v2/follows/pending-receivers',
   list: '/v2/sessions/:destinationSessionId/follows/sessions',
   followers: '/v2/sessions/:sourceSessionId/follows/followers',
   source: '/v2/sessions/:destinationSessionId/follows/sessions/:sourceSessionId',

@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_ERROR_CODES, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 const sessionRpcMock = vi.hoisted(() => vi.fn());
@@ -13,6 +14,7 @@ const sessionState = vi.hoisted(() => ({
     sessions: {} as Record<string, any>,
     settings: {},
 }));
+const readSessionStateMock = vi.hoisted(() => vi.fn(() => sessionState));
 
 vi.mock('../api/session/apiSocket', () => ({
     apiSocket: {
@@ -57,19 +59,15 @@ vi.mock('@/sync/domains/state/storage', async () => {
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
     return createStorageModuleStub({
         storage: {
-            getState: () => sessionState,
+            getState: readSessionStateMock,
         },
     });
 });
 
+vi.resetModules();
+const sessionExecutionRuns = await import('./sessionExecutionRuns');
+
 describe('sessionExecutionRuns', () => {
-    let sessionExecutionRuns: typeof import('./sessionExecutionRuns');
-
-    beforeAll(async () => {
-        vi.resetModules();
-        sessionExecutionRuns = await import('./sessionExecutionRuns');
-    }, 120_000);
-
     afterAll(() => {
         vi.resetModules();
     });
@@ -89,6 +87,7 @@ describe('sessionExecutionRuns', () => {
         readMachineControlTargetMock.mockReset();
         readMachineControlTargetMock.mockReturnValue({ machineId: 'machine-1' });
         notifyExecutionRunActivityMock.mockReset();
+        readSessionStateMock.mockClear();
         sessionState.sessions = {};
         sessionState.settings = {};
     });
@@ -115,6 +114,29 @@ describe('sessionExecutionRuns', () => {
         }, { serverId: 'server-a', scope: { serverId: 'server-a', accountId: 'captured-account' } });
         expect(response).toEqual(refusal);
         expect(notifyExecutionRunActivityMock).not.toHaveBeenCalled();
+    });
+
+    it('preserves the typed failure thrown by the attached Action transport', async () => {
+        const failure = {
+            ok: false,
+            errorCode: 'review_follow_up_ended',
+            error: 'Start a new review before requesting this explanation.',
+            requestId: 'attached-review-refusal',
+            details: { reason: 'run_ended' },
+            failureCause: {
+                phase: 'review.walkthrough',
+                errorClass: 'HttpStatusError',
+                errorCode: 'review_follow_up_ended',
+                httpStatus: 409,
+            },
+        };
+        sessionAccountRpcMock.mockRejectedValueOnce(Object.assign(new Error(failure.error), failure));
+
+        const result = await sessionExecutionRuns.sessionExecutionRunAction('session-1', {
+            runId: 'run_1', actionId: 'review.follow_up', input: { messageMarkdown: 'Explain this finding' },
+        }, { scope: { serverId: 'server-a', accountId: 'captured-account' } });
+
+        expect(result).toMatchObject(failure);
     });
 
     it.each(['start', 'ensure', 'cancel_turn'] as const)('keeps %s on its captured Account without ambient fallback', async (kind) => {
@@ -475,13 +497,54 @@ describe('sessionExecutionRuns', () => {
         });
     });
 
-    it('returns ok:false error shapes from execution.run.get without treating them as unsupported', async () => {
-        sessionRpcMock.mockResolvedValue({ ok: false, error: 'Not found', errorCode: 'execution_run_not_found' });
+    it('retains a returned typed failure from execution.run.get', async () => {
+        const failure = {
+            ok: false,
+            error: 'Not found',
+            errorCode: 'execution_run_not_found',
+            requestId: 'attached-run-read-refusal',
+            details: { reason: 'run_removed' },
+            failureCause: {
+                phase: 'execution.run.get',
+                errorClass: 'HttpStatusError',
+                errorCode: 'execution_run_not_found',
+                httpStatus: 404,
+            },
+        };
+        sessionRpcMock.mockResolvedValue(failure);
 
         const response = await sessionExecutionRuns.sessionExecutionRunGet('session-1', { runId: 'run_1', includeStructured: true });
 
-        expect((response as any).ok).toBe(false);
-        expect((response as any).errorCode).toBe('execution_run_not_found');
+        expect(response).toMatchObject(failure);
+    });
+
+    it('retains typed failures thrown during execution.run.get routing and transport', async () => {
+        const failure = {
+            ok: false,
+            error: 'Run read was refused',
+            errorCode: 'execution_run_not_allowed',
+            requestId: 'attached-run-read-refusal',
+            details: { reason: 'scope_refused' },
+            failureCause: {
+                phase: 'execution.run.get',
+                errorClass: 'HttpStatusError',
+                errorCode: 'execution_run_not_allowed',
+                httpStatus: 403,
+            },
+        } as const;
+        const request = { runId: 'run_1' };
+
+        sessionAccountRpcMock.mockRejectedValueOnce(createActionExecuteFailureError(failure));
+        const transportResult = await sessionExecutionRuns.sessionExecutionRunGet('session-1', request, {
+            scope: { serverId: 'server-a', accountId: 'captured-account' },
+        });
+        expect.soft(transportResult).toMatchObject(failure);
+
+        readSessionStateMock.mockImplementationOnce(() => {
+            throw createActionExecuteFailureError({ ...failure, requestId: 'attached-run-route-refusal' });
+        });
+        const routeResult = await sessionExecutionRuns.sessionExecutionRunGet('session-1', request);
+        expect(routeResult).toMatchObject({ ...failure, requestId: 'attached-run-route-refusal' });
     });
 
     it('rejects execution.run.action for inactive replay forks that cannot resume before session RPC', async () => {

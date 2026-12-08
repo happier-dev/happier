@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { lstat, rename } from 'node:fs/promises';
 
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import type { ModelPackManifest, VoiceModelPackIdentityV1, VoiceModelPackRuntimeV1, VoiceModelPackSupportArtifactV1 } from '@happier-dev/protocol';
 import {
-  buildVoiceModelPackInstallUrlPolicyV1,
   deriveVoiceModelPackManifestDigestV1,
   deriveVoiceModelPackLicenseTextDigestV1,
   installModelPackWithHost,
@@ -17,12 +16,11 @@ import {
   type InstalledVoiceModelPackMetadataV1,
   type ModelPackCoreProgress,
   type ModelPackInstallerHost,
-  type ModelPackUrlPolicy,
   type VoiceModelPackHostCapabilitiesV1,
   type VoiceModelPackArtifactBindingV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
-import packageJson from '../../../../package.json';
+import packageJson from '../../../../package.json' with { type: 'json' };
 import { readInstalledPluginCatalogSnapshot } from '@/plugins/projection/catalog/installed';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { renameStoragePathNoReplace } from '@/storage/trash/renameStoragePath';
@@ -77,7 +75,7 @@ export type DaemonPublicVoiceModelPackEntry = Readonly<{
 
 export type DaemonPublicVoiceModelPackRuntime = Readonly<{
   ready(): Promise<void>;
-  list(keys?: readonly string[]): Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
+  list(keys?: readonly string[], scope?: 'voice'): Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
   resolve(key: string): Promise<DaemonPublicVoiceModelPackEntry | null>;
   install(input: Readonly<{
     key: string;
@@ -106,7 +104,6 @@ export type DaemonPublicVoiceModelPackRuntime = Readonly<{
 
 type PublicPackInstallerHostInput = Readonly<{
   packsRootDir: string;
-  urlPolicy: ModelPackUrlPolicy;
 }>;
 
 function buildLegacyManifest(descriptor: EffectiveVoiceModelPackDescriptorV1): ModelPackManifest {
@@ -115,6 +112,7 @@ function buildLegacyManifest(descriptor: EffectiveVoiceModelPackDescriptorV1): M
   return parseModelPackManifest({
     packId: descriptor.directoryKey,
     kind: manifest.kind,
+    ...(manifest.kind === 'transformers_onnx' ? { task: descriptor.contribution.task } : {}),
     model: manifest.model,
     version: manifest.version,
     ...(manifest.voices ? { voices: manifest.voices } : {}),
@@ -166,8 +164,6 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
   /** Persistence-path boundary for isolated integration tests. */
   stateFilePath?: string;
   now?: () => number;
-  /** Test boundary for proving cache invalidation independently of filesystem stat changes. */
-  fingerprintInstalledPack?: (packId: string, filePaths: readonly string[]) => Promise<string>;
   /** Applied daemon-runtime policy boundary. Tests may inject exact admission facts. */
   readPluginFinalPolicyCurrentRuntimes?: () => Promise<ReadonlyMap<string, PluginFinalPolicyCurrentRuntime> | null>;
 }>): DaemonPublicVoiceModelPackRuntime {
@@ -182,24 +178,13 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
   const notifyChanged = () => {
     for (const listener of changeListeners) listener();
   };
-  const integrityHost = createNodeInstalledModelPackIntegrityHost(params.paths.packsRootDir);
-  const verifiedInstallKeys = new Set<string>();
-  const verifiedPhysicalFingerprints = new Map<string, string>();
   let reconciliation: Promise<void> | null = null;
-  let admittedRegistryRevision: number | null = null;
 
   const metadataEqual = (
     left: InstalledVoiceModelPackMetadataV1 | null,
     right: InstalledVoiceModelPackMetadataV1 | null,
   ): boolean => JSON.stringify(left) === JSON.stringify(right);
 
-  const verificationKeyFor = (metadata: InstalledVoiceModelPackMetadataV1): string => JSON.stringify([
-    metadata.identity.pluginId,
-    metadata.identity.packId,
-    metadata.artifactBinding,
-    metadata.manifestDigest,
-    metadata.verifiedAtMs,
-  ]);
   const promotionScopeKey = JSON.stringify([params.accountId, params.machineId]);
   const promotionIdentityKey = (metadata: InstalledVoiceModelPackMetadataV1): string => JSON.stringify([
     metadata.identity.pluginId,
@@ -222,7 +207,10 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         throw new Error('voice_model_pack_promotion_recovery_invalid');
       }
       if (record.accountId !== params.accountId || record.machineId !== params.machineId) {
-        throw new Error('voice_model_pack_promotion_scope_mismatch');
+        // Metadata recovery belongs to the scope that started this install.
+        // Preserve its intent and bytes until it returns, without blocking
+        // unrelated Voice work that shares this server's pack directory.
+        continue;
       }
       let before: InstalledVoiceModelPackMetadataV1 | null;
       let after: InstalledVoiceModelPackMetadataV1;
@@ -297,64 +285,23 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
   }
 
   function ready(): Promise<void> {
-    reconciliation ??= reconcilePendingPromotions().finally(() => {
+    reconciliation ??= reconcilePendingPromotions().catch(error => {
       reconciliation = null;
+      throw error;
     });
     return reconciliation;
   }
 
-  async function readVerifiedInstalledManifest(input: Readonly<{
-    descriptor: DaemonVoiceModelPackCatalogEntryV1;
-    metadata: InstalledVoiceModelPackMetadataV1;
-  }>): Promise<ModelPackManifest | null> {
-    const actualManifest = await readInstalledVoiceModelPackManifest({
-      packsRootDir: params.paths.packsRootDir,
-      packId: input.metadata.directoryKey,
-    });
-    if (!actualManifest) return null;
-    const verificationKey = verificationKeyFor(input.metadata);
-    let physicalFingerprint: string;
-    try {
-      physicalFingerprint = await (params.fingerprintInstalledPack ?? integrityHost.fingerprint)(
-        input.metadata.directoryKey,
-        actualManifest.files.map((file) => file.path),
-      );
-    } catch {
-      return null;
-    }
-    if (
-      !verifiedInstallKeys.has(verificationKey)
-      || verifiedPhysicalFingerprints.get(verificationKey) !== physicalFingerprint
-    ) {
-      try {
-        await verifyInstalledModelPackWithHost({
-          host: integrityHost,
-          packId: input.metadata.directoryKey,
-          expectedManifest: buildLegacyManifest(input.descriptor),
-          actualManifest,
-        });
-      } catch {
-        return null;
-      }
-      verifiedInstallKeys.add(verificationKey);
-      verifiedPhysicalFingerprints.set(verificationKey, physicalFingerprint);
-    }
-    return actualManifest;
-  }
-
-  async function project(keys?: readonly string[]): Promise<readonly DaemonPublicVoiceModelPackEntry[]> {
+  async function project(keys?: readonly string[], scope?: 'voice'): Promise<readonly DaemonPublicVoiceModelPackEntry[]> {
     const requestedKeys = keys === undefined ? null : new Set(keys);
-    await ready();
+    if (requestedKeys?.size === 0) return [];
     const durable = await state.read();
-    const pluginCatalog = await readInstalledPluginCatalogSnapshot({ happyHomeDir: params.happyHomeDir });
-    if (admittedRegistryRevision !== null && admittedRegistryRevision !== pluginCatalog.revision) {
-      // A registry revision can include an unobserved disable/orphan/re-enable
-      // interval. A new revision therefore starts a fresh verification epoch;
-      // stat identity is not evidence that bytes stayed admitted throughout.
-      verifiedInstallKeys.clear();
-      verifiedPhysicalFingerprints.clear();
-    }
-    admittedRegistryRevision = pluginCatalog.revision;
+    const pluginCatalog = await readInstalledPluginCatalogSnapshot({ happyHomeDir: params.happyHomeDir,
+      ...(requestedKeys ? { pluginIds: [...requestedKeys].flatMap((key) => {
+        const identity = parseQualifiedPluginContributionKey(key);
+        return identity ? [identity.pluginId] : [];
+      }) } : {}),
+    });
     let descriptors: readonly DaemonVoiceModelPackCatalogEntryV1[] = [];
     if (host) {
       const injectedPolicy = params.readPluginFinalPolicyCurrentRuntimes
@@ -382,36 +329,31 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
               hostId: params.machineId,
             },
             installedMetadata: durable.installed,
+            ...(requestedKeys ? { packKeys: requestedKeys } : {}),
           });
         } finally {
           await lease?.release();
         }
       }
     }
-    const entries: DaemonPublicVoiceModelPackEntry[] = [];
+    const entries: Promise<DaemonPublicVoiceModelPackEntry>[] = [];
     const activeIdentityKeys = new Set<string>();
     for (const descriptor of descriptors) {
       if (!descriptor.identity || !descriptor.directoryKey || !descriptor.contribution) continue;
       const identityKey = JSON.stringify([descriptor.identity.pluginId, descriptor.identity.packId]);
       activeIdentityKeys.add(identityKey);
+      if (scope === 'voice' && descriptor.contribution.manifest.kind === 'transformers_onnx') continue;
       const installedMetadata = durable.installed.find((candidate) => (
         candidate.identity.pluginId === descriptor.identity?.pluginId
         && candidate.identity.packId === descriptor.identity?.packId
       )) ?? null;
-      if (installedMetadata && !descriptor.loadable) {
-        // A disabled/orphaned/quarantined lifecycle ends the admitted cache
-        // epoch. Reclaim must rehash physical bytes even when metadata is equal.
-        verifiedInstallKeys.delete(verificationKeyFor(installedMetadata));
-        verifiedPhysicalFingerprints.delete(verificationKeyFor(installedMetadata));
-      }
       const key = buildQualifiedPluginContributionKey({
         pluginId: descriptor.identity.pluginId,
         localId: descriptor.identity.packId,
       });
-      // Admission and invalidation still observe the whole current catalog;
-      // physical model reads belong only to the caller's requested packs.
+      // Read installed manifests only for the caller's requested packs.
       if (requestedKeys && !requestedKeys.has(key)) continue;
-      entries.push(Object.freeze({
+      entries.push((async () => Object.freeze({
         key,
         identity: descriptor.identity,
         directoryKey: descriptor.directoryKey,
@@ -419,16 +361,14 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         installedMetadata,
         ...(installedMetadata?.lastUsedAt !== undefined ? { lastUsedAt: installedMetadata.lastUsedAt } : {}),
         installedManifest: installedMetadata
-          ? descriptor.loadable
-            ? await readVerifiedInstalledManifest({ descriptor, metadata: installedMetadata })
-            : await readInstalledVoiceModelPackManifest({
-                packsRootDir: params.paths.packsRootDir,
-                packId: installedMetadata.directoryKey,
-              })
+          ? await readInstalledVoiceModelPackManifest({
+              packsRootDir: params.paths.packsRootDir,
+              packId: installedMetadata.directoryKey,
+            })
           : null,
         runtimeDescriptor: descriptor.contribution.manifest.runtime,
         supportArtifacts: Object.freeze([...(descriptor.contribution.manifest.supportArtifacts ?? [])]),
-      }));
+      }))());
     }
     for (const metadata of durable.installed) {
       const identityKey = JSON.stringify([metadata.identity.pluginId, metadata.identity.packId]);
@@ -438,7 +378,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         localId: metadata.identity.packId,
       });
       if (requestedKeys && !requestedKeys.has(key)) continue;
-      entries.push(Object.freeze({
+      entries.push((async () => Object.freeze({
         key,
         identity: metadata.identity,
         directoryKey: metadata.directoryKey,
@@ -451,7 +391,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         }),
         runtimeDescriptor: null,
         supportArtifacts: Object.freeze([]),
-      }));
+      }))());
     }
     for (const cleanupOnly of durable.unboundInstalled) {
       const identityKey = JSON.stringify([
@@ -464,7 +404,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         localId: cleanupOnly.identity.packId,
       });
       if (requestedKeys && !requestedKeys.has(key)) continue;
-      entries.push(Object.freeze({
+      entries.push((async () => Object.freeze({
         key,
         identity: cleanupOnly.identity,
         directoryKey: cleanupOnly.directoryKey,
@@ -473,9 +413,9 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         installedManifest: null,
         runtimeDescriptor: null,
         supportArtifacts: Object.freeze([]),
-      }));
+      }))());
     }
-    return Object.freeze(entries.sort((left, right) => left.key.localeCompare(right.key)));
+    return Object.freeze((await Promise.all(entries)).sort((left, right) => left.key.localeCompare(right.key)));
   }
 
   const resolve = async (key: string): Promise<DaemonPublicVoiceModelPackEntry | null> => (
@@ -500,6 +440,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return () => { changeListeners.delete(listener); };
     },
     acceptLicense: async (input) => {
+      await ready();
       const entry = await resolve(input.qualifiedPackId);
       const descriptor = entry?.descriptor;
       const contribution = descriptor?.contribution;
@@ -534,6 +475,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return accepted;
     },
     install: async ({ key, signal, reportProgress }) => {
+      await ready();
       const entry = await resolve(key);
       const descriptor = entry?.descriptor;
       if (!entry || !descriptor || !descriptor.installable || !descriptor.identity || !descriptor.directoryKey || !descriptor.contribution) {
@@ -553,13 +495,10 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       const priorMetadata = entry.installedMetadata;
       const totalBytes = manifest.files.reduce((sum, file) => sum + file.sizeBytes, 0);
       await reportProgress?.({ phase: 'downloading', progress: 0, bytesDownloaded: 0, totalBytes });
-      const urlPolicy = buildVoiceModelPackInstallUrlPolicyV1(descriptor);
       const installerHost = params.createInstallerHost?.({
         packsRootDir: params.paths.packsRootDir,
-        urlPolicy,
       }) ?? createNodeModelPackInstallerHost({
         packsRootDir: params.paths.packsRootDir,
-        urlPolicy,
       });
       try {
         await installModelPackWithHost({
@@ -570,7 +509,6 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
             ? await readInstalledVoiceModelPackManifest({ packsRootDir: params.paths.packsRootDir, packId: manifest.packId }) ?? undefined
             : undefined,
           signal,
-          urlPolicy,
           sourceBinding: {
             kind: 'plugin',
             pluginId: descriptor.identity.pluginId,
@@ -626,6 +564,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
           },
         });
       } catch (error) {
+        reconciliation = null;
         if (signal.aborted) throw createVoiceInferenceError('cancelled');
         throw error;
       }
@@ -635,6 +574,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return installed;
     },
     adopt: async (key, directory, options) => {
+      await ready();
       const entry = await resolve(key);
       const descriptor = entry?.descriptor;
       if (!entry || !descriptor?.installable || !descriptor.identity || !descriptor.contribution || !descriptor.directoryKey) {
@@ -694,14 +634,13 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         try { await state.recordInstalled(metadata, recoveringMovedBytes ? { beforeEffect: options?.beforeEffect } : undefined); }
         catch (error) { if (!recoveringMovedBytes) await rename(destination, directory); throw error; }
       }
-      verifiedInstallKeys.clear();
-      verifiedPhysicalFingerprints.clear();
       notifyChanged();
       const adopted = await resolve(key);
       if (!adopted) throw new Error('voice_model_pack_install_state_missing');
       return adopted;
     },
     remove: async (key, options) => {
+      await ready();
       const entry = await resolve(key);
       if (!entry) return;
       const source = join(params.paths.packsRootDir, entry.directoryKey);
@@ -731,8 +670,6 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         await removeInstalledVoiceModelPack({ packsRootDir: params.paths.packsRootDir, packId: entry.directoryKey });
         await state.removeInstalled(entry.identity);
       }
-      verifiedInstallKeys.clear();
-      verifiedPhysicalFingerprints.clear();
       notifyChanged();
     },
     subscribeInvalidations: (listener) => pluginReloadController.subscribe((result) => {

@@ -10,6 +10,8 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: rpc }));
@@ -37,6 +39,23 @@ beforeEach(async () => {
 afterEach(() => standardCleanup());
 
 describe('SCM Action target binding', () => {
+    it.each(['scm.diff.file', 'scm.diffSummary.capture'] as const)('carries a thrown %s transport refusal into the real failure disclosure', async (actionId) => {
+        const refusal = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'credential_scope_denied',
+            error: 'Source control needs Manage access.', requestId: 'scm-transport-request', effectAttempted: false,
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: 403 } });
+        rpc.mockRejectedValue(Object.assign(new RpcError(refusal.error, refusal.errorCode, refusal.failureCause), refusal));
+        const result = ActionExecuteFailureSchema.parse(await createUiScmAction()({ actionId,
+            input: { cwd: '/repo' }, context: { externalActionTarget: { kind: 'machine', machineId: 'machine' } },
+            executeCanonicalAction }));
+        expect(result).toMatchObject({ requestId: refusal.requestId, effectAttempted: false, failureCause: refusal.failureCause });
+        expect(presentActionExecutionFailure(result).technicalDetails).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'requestId', value: refusal.requestId }),
+            expect.objectContaining({ key: 'effectAttempted', value: 'false' }),
+            expect.objectContaining({ key: 'causePhase', value: refusal.failureCause!.phase }),
+            expect.objectContaining({ key: 'causeCode', value: refusal.failureCause!.errorCode }),
+        ]));
+    });
+
     it('validates captured exact keys and scope reset against host evidence before Account CAS', async () => {
         const serverId = await harness.addHome({ name: 'Marks Home', serverUrl: 'https://marks.test',
             serverIdentityId: 'srv_marks', accountId: 'requester', currentAccount: true });
@@ -51,9 +70,7 @@ describe('SCM Action target binding', () => {
         expect(keys).toHaveLength(2);
         const kv = createAccountKvHttpFixture();
         const key = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: '/repo', source: comparison.source }));
-        const kvPath = `/v1/kv/${encodeURIComponent(key)}`;
-        const liveKey = buildScmReviewedMarksKey(buildScmReviewScopeId({ repositoryRootPath: '/repo', source: { kind: 'workingTree' } }));
-        for (const path of ['/v1/kv', kvPath, `/v1/kv/${encodeURIComponent(liveKey)}`]) harness.answer(serverId, path, { select: async (_input, request) => {
+        for (const path of ['/v1/kv', '/v1/kv/bulk']) harness.answer(serverId, path, { select: async (_input, request) => {
             const response = await kv.handleFetch(request.url, request.init);
             if (!response) throw new Error('Missing KV boundary');
             return { status: response.status, body: await response.json() };
@@ -132,7 +149,7 @@ describe('SCM Action target binding', () => {
         harness.answer(serverId, path, { select: body => {
             const envelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (envelope.envelope.v !== 1) throw new Error('Plain Account must send a plain Action envelope');
-            expect(envelope.envelope.input).toEqual({ ...authoredInput, cwd: '/repo',
+            expect(envelope.envelope.input).toEqual({ ...authoredInput, cwd: 'resultId' in authoredInput ? cwd : '/repo',
                 ...(targetKind === 'session' && (actionId === 'scm.diffSummary.generate'
                     || actionId === 'scm.diffSummary.draftPullRequest') ? { sessionId: 'selected' } : {}) });
             expect(openExternalActionRequesterAccountContextV1({ authorization: envelope.executionAuthorization,

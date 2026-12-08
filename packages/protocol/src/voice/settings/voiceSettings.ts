@@ -5,7 +5,7 @@ import { normalizePredecessorVoiceProviderIdV1 } from '../providerContributionId
 import {
   VoiceProviderIdSchema as QualifiedVoiceProviderIdSchema,
 } from '../realtime/index.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import {
@@ -15,6 +15,9 @@ import {
 import { VoiceWelcomeSchema } from './welcome.js';
 import {
   createVoiceProviderSettingsCatalog,
+  HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+  PREVIOUS_HOSTED_VOICE_PROVIDER_ID,
+  migrateHostedVoiceProviderEnvelope,
   type VoiceProviderSettingsOwner,
   type BundledVoiceSettingsContribution,
   type VoiceProviderLegacyRootMigration,
@@ -38,6 +41,8 @@ import {
 import {
   migrateLegacySpeechProviderConfig,
 } from './migrations/speechProviders.js';
+
+import { defaultHappierVoicePersonaId, happierVoicePersonaIdSchema } from '../hostedVoice.js';
 
 const HostOwnedVoiceProviderIdSchema = z.enum(['local_direct', 'local_conversation']);
 export const VoiceProviderIdSchema = z.union([
@@ -87,6 +92,48 @@ const VoicePrivacySchema = z.object({
   // client-local source.
   currentUiContextMode: z._default(z.enum(['off', 'on_demand', 'automatic']), 'on_demand'),
 });
+
+/** Reads only the canonical privacy fields, retaining tolerant stored-value recovery. */
+export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['privacy'] {
+  const privacy = VoicePrivacySchema.parse({});
+  if (rawValue && typeof rawValue === 'object') {
+    const p = rawValue as Record<string, unknown>;
+    const parseBool = (k: keyof typeof privacy) => z.boolean().safeParse(p[k as string]);
+    const parseInt = (k: keyof typeof privacy) => z.number().check(z.int()).safeParse(p[k as string]);
+
+    const s1 = parseBool('shareSessionSummary');
+    if (s1.success) privacy.shareSessionSummary = s1.data;
+    const s2 = parseBool('shareRecentMessages');
+    if (s2.success) privacy.shareRecentMessages = s2.data;
+    const s3 = parseInt('recentMessagesCount');
+    if (s3.success) {
+      const clamped = Math.max(0, s3.data);
+      privacy.recentMessagesCount = clamped;
+    }
+    const s4 = parseBool('shareToolNames');
+    if (s4.success) privacy.shareToolNames = s4.data;
+    const s5 = parseBool('sharePermissionRequests');
+    if (s5.success) privacy.sharePermissionRequests = s5.data;
+    const s6 = parseBool('shareDeviceInventory');
+    if (s6.success) privacy.shareDeviceInventory = s6.data;
+    const s7 = parseBool('shareFilePaths');
+    if (s7.success) privacy.shareFilePaths = s7.data;
+    const s8 = parseBool('shareToolArgs');
+    if (s8.success) privacy.shareToolArgs = s8.data;
+    const currentUiContextMode = z.enum(['off', 'on_demand', 'automatic'])
+      .safeParse(p.currentUiContextMode);
+    if (currentUiContextMode.success) {
+      privacy.currentUiContextMode = currentUiContextMode.data;
+    }
+  }
+
+  // Privacy hardening: never allow sharing file paths or tool args over voice transport.
+  // This is intentionally enforced even if a persisted config attempts to enable it.
+  privacy.shareFilePaths = false;
+  privacy.shareToolArgs = false;
+
+  return privacy;
+}
 
 const VoiceUiUpdatesSchema = z.object({
   activeSession: z._default(z.enum(['none', 'activity', 'summaries', 'snippets']), 'summaries'),
@@ -139,7 +186,9 @@ export {
 function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () => Record<string, VoiceProviderSettingsEnvelopeV1>) {
   return z.object({
   providerId: z._default(z.nullable(VoiceProviderIdSchema), null),
+  personaId: z._default(happierVoicePersonaIdSchema, defaultHappierVoicePersonaId),
   canApproveRequests: z._default(z.boolean(), true),
+  audibleWaitingCue: z._default(z.boolean(), false),
   assistantLanguage: z._default(z.nullable(z.string()), null),
   dictation: z.prefault(VoiceDictationSettingsSchema, {}),
   welcome: z.prefault(VoiceWelcomeSchema, {}),
@@ -265,6 +314,11 @@ function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSetti
       result[providerId.data] = { schemaVersion: envelope.data.schemaVersion, config: configCopy };
       continue;
     }
+    // An untouched provider still holds its default, which was admitted with its
+    // declaration and is already in `result`; startup parses every such envelope.
+    const defaultEnvelope = result[providerId.data];
+    if (defaultEnvelope?.schemaVersion === owner.currentSchemaVersion
+      && JSON.stringify(configCopy) === JSON.stringify(defaultEnvelope.config)) continue;
     const config = owner.parseStoredConfig(configCopy);
     // The generic envelope owner must preserve valid JSON even when a bundled
     // provider rejects its config. Runtime/readiness then fail closed instead
@@ -529,7 +583,7 @@ function readLocalDirectVoiceSettings(settings: Pick<CanonicalVoiceSettings, 'pr
 function readLocalConversationVoiceSettings(settings: Pick<CanonicalVoiceSettings, 'providers'>): VoiceLocalConversationSettings {
   const envelope = settings.providers?.local_conversation;
   if (envelope?.schemaVersion === 1) {
-    const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse(envelope.config);
+    const parsed = createStoredReadSchema(VoiceLocalConversationSchema).safeParse(normalizeLegacyLocalConversationInput(envelope.config));
     if (parsed.success) return stripLegacyLocalConversationOwnership(parsed.data);
   }
   return stripLegacyLocalConversationOwnership(VoiceLocalConversationSchema.parse({}));
@@ -619,8 +673,14 @@ function voiceSettingsParse(
     if (providerId.success) base.providerId = providerId.data;
   }
 
+  const personaId = happierVoicePersonaIdSchema.safeParse(raw.personaId);
+  if (personaId.success) base.personaId = personaId.data;
+
   const canApproveRequests = CanonicalVoiceSettingsSchema.shape.canApproveRequests.safeParse(raw.canApproveRequests);
   if (canApproveRequests.success) base.canApproveRequests = canApproveRequests.data;
+
+  const audibleWaitingCue = CanonicalVoiceSettingsSchema.shape.audibleWaitingCue.safeParse(raw.audibleWaitingCue);
+  if (audibleWaitingCue.success) base.audibleWaitingCue = audibleWaitingCue.data;
 
   const canonicalAssistantLanguage = z.nullable(z.string()).safeParse(raw.assistantLanguage);
   if (canonicalAssistantLanguage.success) base.assistantLanguage = canonicalAssistantLanguage.data;
@@ -670,6 +730,26 @@ function voiceSettingsParse(
 
   if (isCompleteUntouchedHostedDefault(raw)) base.providerId = null;
 
+  if (migrateHostedVoiceProviderEnvelope(
+    base.providers,
+    providerSettingsCatalog,
+    !!raw.providers && Object.hasOwn(raw.providers, HAPPIER_HOSTED_VOICE_PROVIDER_ID),
+  ) && base.providerId === PREVIOUS_HOSTED_VOICE_PROVIDER_ID) {
+    base.providerId = VoiceProviderIdSchema.parse(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  }
+
+  if (base.providerId === 'local_direct' && base.providers.local_direct?.schemaVersion === 1
+      && (base.providers.local_conversation?.schemaVersion ?? 1) === 1) {
+    const speech = createStoredReadSchema(VoiceLocalDirectSchema).safeParse(base.providers.local_direct.config);
+    if (speech.success) {
+      const local = readLocalConversationVoiceSettings(base);
+      base.providers = writeLocalConversationVoiceSettings(base, {
+        ...local, ...speech.data, conversationMode: 'direct_session',
+      }).providers;
+      base.providerId = 'local_conversation';
+    }
+  }
+
   if (raw.ui && typeof raw.ui === 'object') {
     const u = raw.ui as Record<string, unknown>;
 
@@ -710,42 +790,7 @@ function voiceSettingsParse(
     }
   }
 
-  // privacy
-  if (raw.privacy && typeof raw.privacy === 'object') {
-    const p = raw.privacy as Record<string, unknown>;
-    const parseBool = (k: keyof VoiceSettings['privacy']) => z.boolean().safeParse(p[k as string]);
-    const parseInt = (k: keyof VoiceSettings['privacy']) => z.number().check(z.int()).safeParse(p[k as string]);
-
-    const s1 = parseBool('shareSessionSummary');
-    if (s1.success) base.privacy.shareSessionSummary = s1.data;
-    const s2 = parseBool('shareRecentMessages');
-    if (s2.success) base.privacy.shareRecentMessages = s2.data;
-    const s3 = parseInt('recentMessagesCount');
-    if (s3.success) {
-      const clamped = Math.max(0, s3.data);
-      base.privacy.recentMessagesCount = clamped;
-    }
-    const s4 = parseBool('shareToolNames');
-    if (s4.success) base.privacy.shareToolNames = s4.data;
-    const s5 = parseBool('sharePermissionRequests');
-    if (s5.success) base.privacy.sharePermissionRequests = s5.data;
-    const s6 = parseBool('shareDeviceInventory');
-    if (s6.success) base.privacy.shareDeviceInventory = s6.data;
-    const s7 = parseBool('shareFilePaths');
-    if (s7.success) base.privacy.shareFilePaths = s7.data;
-    const s8 = parseBool('shareToolArgs');
-    if (s8.success) base.privacy.shareToolArgs = s8.data;
-    const currentUiContextMode = z.enum(['off', 'on_demand', 'automatic'])
-      .safeParse(p.currentUiContextMode);
-    if (currentUiContextMode.success) {
-      base.privacy.currentUiContextMode = currentUiContextMode.data;
-    }
-  }
-
-  // Privacy hardening: never allow sharing file paths or tool args over voice transport.
-  // This is intentionally enforced even if a persisted config attempts to enable it.
-  base.privacy.shareFilePaths = false;
-  base.privacy.shareToolArgs = false;
+  base.privacy = voicePrivacySettingsParse(raw.privacy);
 
   const result = preserveUnknownVoiceFields(base, raw);
   const malformedLegacyCredentials = preserveMalformedLegacyCredentialFields(raw.adapters, {
@@ -840,7 +885,6 @@ function projectVoiceSettingsAnalytics(rawValue: unknown): Record<string, boolea
     localConversationAgentStayInVoiceHome: localAgent.stayInVoiceHome,
     localConversationAgentTeleportEnabled: localAgent.teleportEnabled,
     localConversationAgentRootSessionPolicy: localAgent.rootSessionPolicy,
-    localConversationAgentMaxWarmRootsBucket: bucketVoiceAnalyticsCount(localAgent.maxWarmRoots, 3, 5),
     localConversationAgentCustomVoiceHomeConfigured:
       localAgent.voiceHomeSubdirName !== defaultLocalConversation.agent.voiceHomeSubdirName,
     localConversationAgentPermissionPolicy: localAgent.permissionIntent,

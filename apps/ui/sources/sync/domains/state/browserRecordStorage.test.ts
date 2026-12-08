@@ -1,9 +1,64 @@
 import { describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { forceCloseDatabase, IDBFactory } from 'fake-indexeddb';
-import { clearBrowserRecords, deleteBrowserRecord, listBrowserRecords, readBrowserRecord, updateBrowserRecord, writeBrowserRecord } from './browserRecordStorage';
+import { forceCloseDatabase, IDBFactory, IDBOpenDBRequest } from 'fake-indexeddb';
+import { clearBrowserRecords, deleteBrowserRecord, listBrowserRecords, readBrowserRecord, updateBrowserRecord, updateBrowserRecords, writeBrowserRecord } from './browserRecordStorage';
 
 describe('browser large-record transactions', () => {
+    it('preserves the browser open failure and opens the fresh profile on the next attempt', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.resetModules();
+        const records = await import('./browserRecordStorage');
+        const cause = new DOMException('Unable to open database file on disk', 'UnknownError');
+        const open = vi.spyOn(indexedDB, 'open').mockImplementationOnce(() => {
+            const request = new IDBOpenDBRequest();
+            Object.defineProperty(request, 'error', { value: cause });
+            queueMicrotask(() => request.onerror?.(new Event('error')));
+            return request;
+        });
+        try {
+            await expect(records.listBrowserRecords('drafts:')).rejects.toMatchObject({
+                code: 'indexeddb_open_failed',
+                cause,
+            });
+            expect(await records.listBrowserRecords('drafts:')).toEqual(new Map());
+            await records.writeBrowserRecord('drafts:example', 'draft after recovery');
+            expect(await records.readBrowserRecord('drafts:example')).toBe('draft after recovery');
+            (await records.openBrowserRecordDatabase()).close();
+        } finally {
+            open.mockRestore();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('indexes existing version-one pictures by kind without replacing their bytes or keys', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        let upgraded: IDBDatabase | undefined;
+        try {
+            const legacy = await new Promise<IDBDatabase>((resolve, reject) => {
+                const request = indexedDB.open('happier-atmosphere-pictures', 1);
+                request.onupgradeneeded = () => request.result.createObjectStore('pictures');
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            await new Promise<void>((resolve, reject) => {
+                const transaction = legacy.transaction('pictures', 'readwrite');
+                const store = transaction.objectStore('pictures');
+                store.put({ localId: 'kept-user', kind: 'user', createdAtMs: 1, size: 5, data: new Blob(['photo']) }, 'kept-user');
+                store.put({ localId: 'kept-builtin', kind: 'builtin', createdAtMs: 2, size: 7, data: new Blob(['builtin']) }, 'kept-builtin');
+                transaction.oncomplete = () => resolve();
+                transaction.onerror = () => reject(transaction.error);
+            });
+            legacy.close();
+            vi.resetModules();
+            const records = await import('./browserRecordStorage');
+            const { pictureStore } = await import('@/components/atmosphere/pictureStore.web');
+            expect(await pictureStore.list('user')).toEqual([{ localId: 'kept-user', kind: 'user', createdAtMs: 1, size: 5 }]);
+            expect(await (await pictureStore.get('kept-user'))?.data.text()).toBe('photo');
+            expect(await (await pictureStore.get('kept-builtin'))?.data.text()).toBe('builtin');
+            upgraded = await records.openBrowserRecordDatabase('pictures');
+            expect(upgraded.version).toBe(2);
+        } finally { upgraded?.close(); vi.unstubAllGlobals(); }
+    });
     it('reopens an unexpectedly closed connection before clearing durable records', async () => {
         const opening = vi.spyOn(indexedDB, 'open');
         await writeBrowserRecord('closed:draft', 'private draft');
@@ -38,6 +93,31 @@ describe('browser large-record transactions', () => {
         await deleteBrowserRecord('large:scope');
         expect(await readBrowserRecord('large:scope')).toBeUndefined();
         expect(await readBrowserRecord('other:scope')).toBe('keep');
+    });
+
+    it('lists a record namespace without waiting for one browser cursor round trip per record', async () => {
+        const drafts = new Map([
+            ['cursor-cost:drafts:', 'predecessor scope'],
+            ['cursor-cost:drafts:session', 'session draft'],
+            ['cursor-cost:drafts:\uffffmore', 'draft at the upper edge'],
+        ]);
+        const records = new Map([
+            ...drafts,
+            ...Array.from({ length: 370 }, (_, index) => [`cursor-cost:other:${index}`, 'unrelated record'] as const),
+            ['cursor-cost:drafts;', 'neighbor namespace'],
+        ]);
+        await updateBrowserRecords([...records.keys()], () => ({ values: records, result: undefined }));
+        const advance = vi.spyOn(IDBCursor.prototype, 'continue');
+        try {
+            expect(await listBrowserRecords('cursor-cost:drafts:')).toEqual(drafts);
+            expect(advance).toHaveBeenCalledTimes(0);
+        } finally {
+            advance.mockRestore();
+            await updateBrowserRecords([...records.keys()], () => ({
+                values: new Map([...records.keys()].map(key => [key, undefined])),
+                result: undefined,
+            }));
+        }
     });
 
     it('serializes concurrent read-modify-write callers without losing records', async () => {
@@ -87,5 +167,30 @@ describe('browser large-record transactions', () => {
             (await records.openBrowserRecordDatabase()).close();
             (await records.openBrowserRecordDatabase('pictures')).close();
         } finally { vi.unstubAllGlobals(); }
+    });
+
+    it('measures persisted read and write transactions without recording keys or values', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.resetModules();
+        const { openBrowserRecordDatabase, readBrowserRecord, writeBrowserRecord } = await import('./browserRecordStorage');
+        const { syncPerformanceTelemetry } = await import('@/sync/runtime/syncPerformanceTelemetry');
+        syncPerformanceTelemetry.configure({ enabled: true });
+        syncPerformanceTelemetry.reset();
+        try {
+            await writeBrowserRecord('private-key', '秘密');
+            expect(await readBrowserRecord('private-key')).toBe('秘密');
+            const events = syncPerformanceTelemetry.snapshot().events;
+            for (const operation of ['read', 'write']) {
+                expect(events.find(event => event.name === `sync.storage.indexedDb.${operation}`)).toMatchObject({
+                    count: 1, totalMs: expect.any(Number), fields: { codeUnits: 2, records: 1 },
+                });
+            }
+            expect(JSON.stringify(events)).not.toMatch(/private-key|秘密/);
+        } finally {
+            syncPerformanceTelemetry.reset();
+            syncPerformanceTelemetry.configure({ enabled: false });
+            (await openBrowserRecordDatabase()).close();
+            vi.unstubAllGlobals();
+        }
     });
 });

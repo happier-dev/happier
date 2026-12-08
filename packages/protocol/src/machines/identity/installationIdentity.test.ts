@@ -1,3 +1,4 @@
+import { projectExternalActionMachineRuntimeDemandV1 } from '../../actions/actionSpecs.js';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
@@ -20,6 +21,131 @@ import {
 } from './installationIdentity.js';
 
 describe('machine installation identity protocol', () => {
+    it('authenticates the registered installation X-Wing public key without changing the prior registration transcript', () => {
+        const keys = tweetnacl.sign.keyPair();
+        const predecessor = { version: 1 as const, machineId: 'machine', installationId: 'installation' };
+        const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(17), 'base64url');
+        const registered = { ...predecessor, installationXWingPublicKey };
+        const priorProof = signMachineInstallationProof({ payload: predecessor, privateKey: keys.secretKey });
+        const proof = signMachineInstallationProof({ payload: registered, privateKey: keys.secretKey });
+        for (const [payload, signature, valid] of [
+            [registered, proof, true],
+            [predecessor, priorProof, true],
+            [predecessor, proof, false],
+            [registered, priorProof, false],
+            [{ ...registered, installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(34), 'base64url') }, proof, false],
+        ] as const) {
+            expect(verifyMachineInstallationProof({ payload, proof: signature, publicKey: keys.publicKey })).toBe(valid);
+        }
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({
+            ...registered, installationXWingPublicKey: installationXWingPublicKey + '=',
+        }).success).toBe(false);
+    });
+    it('binds personal stream source admission to Home, person and exact installed source occurrence', () => {
+        const keys = tweetnacl.sign.keyPair();
+        const liveStreamSourceAdmission = { homeServerIdentityId: 'home', actorAccountId: 'guest',
+            streamFamily: 'screen', sourceId: 'personal-source', sourceOccurrenceId: 'occurrence' };
+        const payload = { version: 1 as const, machineId: 'machine', installationId: 'installation',
+            accountId: 'custodian', liveStreamSourceAdmission };
+        const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: keys.publicKey })).toBe(true);
+        for (const changed of [{ homeServerIdentityId: 'another-home' }, { actorAccountId: 'another-person' },
+            { sourceId: 'owner-source' }, { sourceOccurrenceId: 'replacement' }]) {
+            expect(verifyMachineInstallationProof({ payload: { ...payload,
+                liveStreamSourceAdmission: { ...liveStreamSourceAdmission, ...changed } }, proof, publicKey: keys.publicKey })).toBe(false);
+        }
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload,
+            rpcAdmission: { context: { actorAccountId: 'guest', custodianAccountId: 'custodian',
+                machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }).success).toBe(false);
+    });
+    it('binds a native credential binding read to one installed requester and refuses combined proof purposes', () => {
+        const keys = tweetnacl.sign.keyPair();
+        const parsed = MachineInstallationProofPayloadV1Schema.safeParse({ version: 1,
+            machineId: 'enrolled-guest', installationId: 'guest-installation', accountId: 'requester',
+            nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } });
+        expect(parsed.success).toBe(true);
+        if (!parsed.success) throw new Error('Native binding read proof is unavailable');
+        const payload = parsed.data;
+        const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: keys.publicKey })).toBe(true);
+        expect(verifyMachineInstallationProof({ payload: { ...payload, installationId: 'replacement' },
+            proof, publicKey: keys.publicKey })).toBe(false);
+        expect(verifyMachineInstallationProof({ payload: { ...payload,
+            nativeCredentialBindingRead: { requestBodyDigest: 'b'.repeat(43) } },
+            proof, publicKey: keys.publicKey })).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload, accountId: undefined }).success).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload,
+            deploymentSecretLaunch: { requestBodyDigest: 'b'.repeat(43) } }).success).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload,
+            managedPolicyCensus: { homeId: 'home' } }).success).toBe(false);
+    });
+    it('binds private Environment grant reads to the installed receiver and exact launch body', () => {
+        const keys = tweetnacl.sign.keyPair();
+        const payload = { version: 1 as const, machineId: 'guest', installationId: 'installation', accountId: 'owner',
+            deploymentSecretLaunch: { requestBodyDigest: 'a'.repeat(43) } };
+        const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: keys.publicKey })).toBe(true);
+        expect(verifyMachineInstallationProof({ payload: { ...payload,
+            deploymentSecretLaunch: { requestBodyDigest: 'b'.repeat(43) } }, proof, publicKey: keys.publicKey })).toBe(false);
+        expect(verifyMachineInstallationProof({ payload: { ...payload, installationId: 'replacement' }, proof,
+            publicKey: keys.publicKey })).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload, accountId: undefined }).success).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload,
+            managedPolicyCensus: { homeId: 'home' } }).success).toBe(false);
+    });
+    it('binds native deployment settlement to its exact installed operation, revision and transition body', () => {
+        const keys = tweetnacl.sign.keyPair();
+        const deploymentTransition = { serverId: 'home', environmentId: 'staging', deploymentId: 'receipt-a',
+            actionOperationId: 'operation-a', expectedRevision: 2, requestBodyDigest: 'a'.repeat(43) };
+        const payload = { version: 1 as const, machineId: 'guest', installationId: 'guest-installation',
+            accountId: 'owner', deploymentTransition };
+        const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: keys.publicKey })).toBe(true);
+        for (const changed of [
+            { deploymentId: 'foreign-receipt' }, { actionOperationId: 'foreign-operation' },
+            { expectedRevision: 3 }, { requestBodyDigest: 'b'.repeat(43) },
+        ]) expect(verifyMachineInstallationProof({ payload: { ...payload,
+            deploymentTransition: { ...deploymentTransition, ...changed } }, proof, publicKey: keys.publicKey })).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload, accountId: undefined }).success).toBe(false);
+        expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload,
+            managedPolicyCensus: { homeId: 'home' } }).success).toBe(false);
+    });
+    it('signs only the exact retained Section archive Stop child for receiver currentness', () => {
+        const sourceKeys = tweetnacl.sign.keyPair();
+        const receiverKeys = tweetnacl.sign.keyPair();
+        const originalActionEnvelope = { v: 1 as const, requestId: 'archive-root',
+            target: { kind: 'machine' as const, machineId: 'source' }, input: { sectionId: 'section' } };
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
+            accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+            serverIdentityId: 'home', machineId: 'source', custodianAccountId: 'account', installationId: 'source-installation',
+            actionId: 'session.sections.archive', requestId: originalActionEnvelope.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), target: originalActionEnvelope.target,
+        } });
+        const target = { kind: 'session' as const, sessionId: 'member' };
+        const method = `receiver:${RPC_METHODS.STOP_SESSION}`, requestId = 'source-issued', params = { sessionId: 'member' };
+        const externalActionExecution = { v: 1 as const, authorization, effectActionId: 'session.stop', target,
+            installationId: 'source-installation', machineSignature: signExternalActionMachineRpcRequestV1({
+                authorizationToken: authorization.token, effectActionId: 'session.stop', target, installationId: 'source-installation',
+                method, requestId, params, privateKey: sourceKeys.secretKey,
+            }) };
+        const context = { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'receiver',
+            installationId: 'receiver-installation', role: 'use' as const, encryptionMode: 'plain' as const };
+        const workspaceSyncSourceExecution = { method, requestId, params, externalActionExecution, originalActionEnvelope };
+        const payload = { version: 1 as const, machineId: context.machineId, installationId: context.installationId,
+            accountId: 'account', rpcAdmission: { context, method, workspaceSyncSourceExecution, callerInputAuthorization: authorization } };
+        const proof = signMachineInstallationProof({ payload, privateKey: receiverKeys.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: receiverKeys.publicKey })).toBe(true);
+        for (const changed of [
+            { method: `receiver:${RPC_METHODS.SESSION_SPAWN_NEW}` },
+            { workspaceSyncSourceExecution: { ...workspaceSyncSourceExecution, params: { sessionId: 'foreign' } } },
+            { workspaceSyncSourceExecution: { ...workspaceSyncSourceExecution, externalActionExecution: { ...externalActionExecution, effectActionId: 'session.archive' } } },
+            { workspaceSyncSourceExecution: { ...workspaceSyncSourceExecution, externalActionExecution: { ...externalActionExecution,
+                target: { kind: 'machine', machineId: 'receiver' } } } },
+        ]) expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload,
+            rpcAdmission: { ...payload.rpcAdmission, ...changed } }).success).toBe(false);
+        expect(verifyMachineInstallationProof({ payload: { ...payload, machineId: 'foreign' }, proof,
+            publicKey: receiverKeys.publicKey })).toBe(false);
+    });
     it('binds the selected native receiver to one exact Session creation body and retained source child', () => {
         const keys = tweetnacl.sign.keyPair();
         const payload = { version: 1 as const, machineId: 'selected-model', installationId: 'model-installation', accountId: 'custodian',
@@ -38,7 +164,7 @@ describe('machine installation identity protocol', () => {
         const input = { serverId: homeId, machineId: target.machineId, source: { kind: 'workspace', workspaceId: 'source-ref' },
             materialization: { kind: 'sync', targetPath: '/child/target', workspaceAction: { kind: 'copy_once' } } };
         const originalActionEnvelope = version === 1 ? { v: 1 as const, requestId: 'original-open', target, input }
-            : sealExternalActionRequestV2({ binding: { serverIdentityId: homeId, accountId: 'requester',
+            : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: homeId, accountId: 'requester',
                 credentialId: '11111111-1111-4111-8111-111111111111', actionId: 'projects.open', requestId: 'original-open', target },
                 input, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(25) }, randomBytes: tweetnacl.randomBytes });
         const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'canonical-project-wire-root', binding: {
@@ -241,14 +367,28 @@ describe('machine installation identity protocol', () => {
         expect(verifyMachineInstallationProof({ payload, proof, publicKey: keyPair.publicKey })).toBe(true);
         expect(verifyMachineInstallationProof({ payload: { ...payload, rpcAdmission: { ...payload.rpcAdmission, managedIdleDecision: { ...payload.rpcAdmission.managedIdleDecision, since: 0 } } }, proof, publicKey: keyPair.publicKey })).toBe(false);
     });
-    it('binds exact managed currentness in the existing guest installation proof', () => {
+    it.each([false, true])('distinguishes reversible drain release with controller present=%s', (hasController) => {
+        const keyPair = tweetnacl.sign.keyPair();
+        const context = { actorAccountId: 'company', custodianAccountId: 'member', machineId: 'guest', installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+        const managedTarget = { homeId: 'home', managedId: 'retained', expectedRevision: 2,
+            ...(hasController ? { controller: { machineId: 'controller', installationId: 'controller-installation' } } : {}), action: 'resume' as const };
+        const payload = { version: 1 as const, installationId: context.installationId, machineId: context.machineId,
+            accountId: 'member', rpcAdmission: { context, method: 'guest:managed.admission.drain.confirm', managedTarget } };
+        const proof = signMachineInstallationProof({ payload, privateKey: keyPair.secretKey });
+        expect(verifyMachineInstallationProof({ payload, proof, publicKey: keyPair.publicKey })).toBe(true);
+        const changed = { ...payload, rpcAdmission: { ...payload.rpcAdmission,
+            managedTarget: { ...managedTarget, action: 'begin' as const } } };
+        expect(verifyMachineInstallationProof({ payload: changed, proof, publicKey: keyPair.publicKey })).toBe(false);
+    });
+    it.each([false, true])('binds exact managed currentness with controller present=%s in the existing guest installation proof', (hasController) => {
         const keyPair = tweetnacl.sign.keyPair();
         const context = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'guest', installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
-        const managedTarget = { homeId: 'home', managedId: 'retained', expectedRevision: 2, controller: { machineId: 'controller', installationId: 'controller-installation' } };
+        const controller = { machineId: 'controller', installationId: 'controller-installation' };
+        const managedTarget = { homeId: 'home', managedId: 'retained', expectedRevision: 2, ...(hasController ? { controller } : {}) };
         const payload = { version: 1 as const, installationId: context.installationId, machineId: context.machineId, accountId: 'alice', rpcAdmission: { context, method: 'guest:managed.activity.read', managedTarget } };
         const proof = signMachineInstallationProof({ payload, privateKey: keyPair.secretKey });
         expect(verifyMachineInstallationProof({ payload, proof, publicKey: keyPair.publicKey })).toBe(true);
-        for (const changed of [{ managedId: 'other' }, { expectedRevision: 3 }, { controller: { ...managedTarget.controller, installationId: 'replacement' } }]) {
+        for (const changed of [{ managedId: 'other' }, { expectedRevision: 3 }, { controller: { ...controller, installationId: 'replacement' } }]) {
             expect(verifyMachineInstallationProof({ payload: { ...payload, rpcAdmission: { ...payload.rpcAdmission, managedTarget: { ...managedTarget, ...changed } } }, proof, publicKey: keyPair.publicKey })).toBe(false);
         }
     });

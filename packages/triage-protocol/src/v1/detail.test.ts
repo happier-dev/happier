@@ -23,6 +23,17 @@ describe('Triage detail surface input', () => {
         }).success).toBe(true);
     });
 
+    it('carries the exact admitted Review and round as an additive field and refuses a malformed one', () => {
+        const admittedReview = { reviewId: 'review-1', roundOrdinal: 2 };
+        expect(TriageDetailSurfaceInputV1Schema.parse({ ...fixture.detailInput, admittedReview }).admittedReview)
+            .toEqual(admittedReview);
+        expect(TriageDetailSurfaceInputV1Schema.parse(fixture.detailInput).admittedReview).toBeUndefined();
+        for (const malformed of [{ reviewId: '', roundOrdinal: 1 }, { reviewId: 'review-1', roundOrdinal: 0 },
+            { reviewId: 'review-1', roundOrdinal: 1, latest: true }]) {
+            expect(TriageDetailSurfaceInputV1Schema.safeParse({ ...fixture.detailInput, admittedReview: malformed }).success).toBe(false);
+        }
+    });
+
     it('preserves an unavailable Session id without transcript metadata', () => {
         const parsed = TriageDetailSurfaceInputV1Schema.parse({
             ...fixture.detailInput,
@@ -135,12 +146,16 @@ describe('Triage review-workspace result', () => {
     });
 
     it('keeps `created` the sole rollback authority on the only Session-composing arm', () => {
-        expect(TriagePrepareReviewWorkspaceResultV1Schema.safeParse({
+        const prepared = {
             kind: 'prepared',
             repositoryPath: '/workspaces/example-repository',
             branch: 'review/pull-17',
             currentness: { kind: 'currentAtObservedHead' },
-        }).success).toBe(false);
+            pullRequest: { number: 17 },
+        };
+        expect(TriagePrepareReviewWorkspaceResultV1Schema.parse({ ...prepared, created: true }))
+            .toEqual({ ...prepared, created: true });
+        expect(TriagePrepareReviewWorkspaceResultV1Schema.safeParse(prepared).success).toBe(false);
     });
 
     it('requires the exact moved and stale head facts rather than a bare verdict', () => {
@@ -150,6 +165,7 @@ describe('Triage review-workspace result', () => {
             branch: 'review/pull-17',
             created: false,
             currentness: { kind: 'movedToObservedHead' },
+            pullRequest: { number: 17 },
         }).success).toBe(false);
         expect(TriagePrepareReviewWorkspaceResultV1Schema.safeParse({
             kind: 'prepared',

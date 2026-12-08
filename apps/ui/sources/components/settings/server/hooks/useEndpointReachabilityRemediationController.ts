@@ -1,12 +1,9 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 
-import { Modal } from '@/modal';
 import { t } from '@/text';
 import { getDefaultSystemTaskRunner, useSystemTaskSnapshot } from '@/components/systemTasks';
 import type { SystemTaskRunState } from '@/components/systemTasks/types';
 import { isSystemTaskBridgeUnavailableError, readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks/spec';
 import { createTailscaleEnsureReadyTaskSpec } from '@happier-dev/protocol/system/tasks/tailscaleEnsureReadyTaskContract';
 
@@ -69,14 +66,6 @@ export function useEndpointReachabilityRemediationController(
         if (action.kind === 'retry') {
             setError(null);
             await retryEndpointRef.current(endpoint);
-            return;
-        }
-
-        if (action.kind === 'external-url') {
-            const opened = await openExternalUrl(action.url, { platformOS: Platform.OS });
-            if (!opened) {
-                await Modal.alert(t('common.error'), t('server.reachabilityRemediation.failedToOpenInstallLink'));
-            }
             return;
         }
 

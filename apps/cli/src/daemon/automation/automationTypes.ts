@@ -4,7 +4,10 @@ import type {
   AutomationTriggerId,
   AutomationV3WorkerResultDelivery,
   AutomationRunLifecycleSource,
+  AutomationV3WorkerAssignmentsResponse,
 } from '@happier-dev/protocol';
+import type { AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 export type AutomationV3ClaimedRun = Readonly<{
   id: string;
@@ -13,13 +16,14 @@ export type AutomationV3ClaimedRun = Readonly<{
   attempt: number;
   revision: number;
   workflowResumeRequestedRevision?: number;
-  recipeKind: 'legacy' | 'workflow-v2';
+  recipeKind: 'legacy' | 'workflow-v2' | 'action-v1';
   triggerId: AutomationTriggerId | null;
   /** Null is a retained pre-recipe Run and must fail closed in the worker. */
   executionInputEnvelope: string | null;
   automationEvidenceEnvelope?: string | null;
   /** Present only after the Run's one-time accepted-snapshot materialization. */
   workflowAcceptedSnapshotEnvelope?: string;
+  machineAdmission?: SocketRpcMachineAdmissionContextV1;
   /** Immutable Run-owned cause consumed with the frozen execution recipe. */
   cause: AutomationRunCause;
   /** Host-stamped firing cause depth, carried by the frozen server receipt. */
@@ -38,6 +42,7 @@ export type DirectWorkflowV3ClaimedRun = Readonly<{
   workflowResumeRequestedRevision?: number;
   origin: Readonly<{ kind: 'direct'; originSessionId?: string }>;
   workflowAcceptedSnapshotEnvelope: string;
+  machineAdmission?: SocketRpcMachineAdmissionContextV1;
   triggerId: null;
 }>;
 
@@ -54,6 +59,7 @@ export type AutomationV3ClaimedRunPayload =
     protocol: 'v3';
     run: AutomationV3ClaimedRun;
     automation: AutomationV3ClaimedAutomation;
+    workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
     /** C: exact Account currentness observed atomically with the claim. */
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   }>
@@ -61,6 +67,7 @@ export type AutomationV3ClaimedRunPayload =
     protocol: 'v3';
     run: DirectWorkflowV3ClaimedRun;
     automation: null;
+    workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   }>;
 
@@ -78,17 +85,28 @@ export type AutomationClaimRunResponse =
  * The worker's narrow wake cache. V3 exposes the durable claim deadline
  * directly.
  */
+export type AutomationAssignmentChanges = Readonly<{
+  automationIds: readonly string[];
+  definitionIds: readonly string[];
+}>;
+
 export type AutomationWorkerAssignmentsResponse = Readonly<{
   runLifecycleSources?: ReadonlyArray<Extract<AutomationRunLifecycleSource, { kind: 'execution_run' }>>;
+  /** Omission is unknown deadline evidence from an older V3 server. */
+  directRunClaimDeadlines?: AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines'];
   assignments: Array<{
     machineId: string;
     automationId: string;
     nextClaimAt: number | null;
     /** Null/omission is unclassified, not a claim that the stored recipe is legacy. */
     executionRecipeVersion?: 2 | null;
+    /** False skips startup/reconnect backup-freshness probes when no enabled schedule trigger exists. */
+    hasBackupFreshnessTrigger?: boolean;
   }>;
   /** Current server-owned execution capacity. */
   settings: Readonly<{
     maxActiveRunsPerMachine: number;
   }>;
+  /** False skips startup legacy/managed-target backfill scans when the server proves 0 pending rows. */
+  legacyBackfillPending?: boolean;
 }>;

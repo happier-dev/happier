@@ -1,5 +1,6 @@
 export { canonicalAbsolutePathsEqual } from '../sessions/fileStores/paths.js';
 export type { FileSystemService } from '../fs.js';
+export { joinNativePath, joinPosixPath, isWindowsAbsolutePath } from '../fs.js';
 export type { FsAtomicWriteJsonInput } from '../fs.js';
 export type { FsAtomicWriteTextInput } from '../fs.js';
 export type { SecureTempDirectory } from '../fs.js';
@@ -25,3 +26,4 @@ export { CONNECTED_ACCOUNT_NATIVE_HOME_STATE_FILES, parseConnectedAccountNativeH
 export type { ConnectedAccountNativeHomeState } from '../connected-accounts/nativeHomeState.js';
 export { openSqliteDatabaseSync } from './sqlite.js';
 export type { SqliteDatabaseSync, SqliteStatementSync } from './sqlite.js';
+export { createHappierTempDir, removeHappierTempDirAsync, type HappierTempDirInput } from './tempDirectory.js';

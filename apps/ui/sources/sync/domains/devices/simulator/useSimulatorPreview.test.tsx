@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderHook } from '@/dev/testkit';
-import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol';
+import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol/devices/simulator/v1';
 
 const availableResource: SimulatorDeviceResourceV1 = {
     v: 1,
@@ -14,6 +14,7 @@ const availableResource: SimulatorDeviceResourceV1 = {
         sourceId: 'source_1',
         supportedCodecs: ['image.mjpeg'],
         inputMode: 'exclusive',
+        supportedInputKinds: ['hardware_button'],
         streamControls: {
             requestKeyframe: false,
             snapshot: false,
@@ -31,6 +32,7 @@ const producerControlledResource: SimulatorDeviceResourceV1 = {
         sourceId: 'source_1',
         supportedCodecs: ['image.mjpeg'],
         inputMode: 'exclusive',
+        supportedInputKinds: ['hardware_button'],
         streamControls: {
             requestKeyframe: true,
             snapshot: true,
@@ -42,6 +44,33 @@ const producerControlledResource: SimulatorDeviceResourceV1 = {
 };
 
 describe('useSimulatorPreview', () => {
+    it('renews a held control lease at its lifetime threshold without another frame or render', async () => {
+        const { useSimulatorPreview } = await import('./useSimulatorPreview');
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const renewLeaseInBackground = vi.fn(async () => {});
+        const renewFromPicker = vi.fn(async () => {});
+        const hook = await renderHook(() => useSimulatorPreview({
+            resources: [producerControlledResource], selectedSimulatorId: 'sim_1', viewerId: 'viewer_1',
+            api: { renewLease: renewFromPicker }, renewLeaseInBackground, renewLeaseThresholdMs: 100,
+            previewStatesBySimulatorId: { sim_1: { phase: 'connected', lastFrame: null, activeLease: {
+                v: 1, leaseId: 'lease_1', streamId: 'stream_1', sourceId: 'source_1', holderId: 'viewer_1',
+                mode: 'exclusive', acquiredAtMs: 1_000, expiresAtMs: 2_000,
+            } } },
+        }));
+        try {
+            await vi.advanceTimersByTimeAsync(899);
+            expect(renewLeaseInBackground).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(renewLeaseInBackground).toHaveBeenCalledExactlyOnceWith({ simulatorId: 'sim_1', streamId: 'stream_1',
+                sourceId: 'source_1', viewerId: 'viewer_1', leaseId: 'lease_1' });
+            expect(renewFromPicker).not.toHaveBeenCalled();
+        } finally {
+            await hook.unmount();
+            vi.useRealTimers();
+        }
+    });
+
     it('selects a single view model and renews a held lease near expiry through the API boundary', async () => {
         const mod = await import('./useSimulatorPreview').catch((error: unknown) => ({ importError: error }));
 
@@ -109,7 +138,6 @@ describe('useSimulatorPreview', () => {
         const sendControl = vi.fn();
         const requestKeyframe = vi.fn();
         const setQuality = vi.fn();
-        const requestSnapshot = vi.fn();
         const hook = await renderHook(() => mod.useSimulatorPreview({
             resources: [producerControlledResource],
             selectedSimulatorId: 'sim_1',
@@ -135,7 +163,6 @@ describe('useSimulatorPreview', () => {
             api: {
                 sendControl,
                 requestKeyframe,
-                requestSnapshot,
                 setQuality,
             },
         }));
@@ -145,12 +172,6 @@ describe('useSimulatorPreview', () => {
         await expect(hook.getCurrent().actions.setFps()).resolves.toBeUndefined();
         await expect(hook.getCurrent().actions.setScale()).resolves.toBeUndefined();
         await expect(hook.getCurrent().actions.rotateLeft()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.pressHome()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.pressBack()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.pressRecent()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.pressVolumeUp()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.pressVolumeDown()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.requestSnapshot()).resolves.toBeUndefined();
 
         expect(requestKeyframe).toHaveBeenCalledWith(expect.objectContaining({
             simulatorId: 'sim_1',
@@ -164,11 +185,6 @@ describe('useSimulatorPreview', () => {
             sourceId: 'source_1',
             control: expect.objectContaining({ kind: 'set_quality' }),
         }));
-        expect(requestSnapshot).toHaveBeenCalledWith({
-            simulatorId: 'sim_1',
-            streamId: 'stream_1',
-            sourceId: 'source_1',
-        });
         expect(sendControl).toHaveBeenCalledWith({
             control: expect.objectContaining({
                 kind: 'set_quality',
@@ -184,21 +200,6 @@ describe('useSimulatorPreview', () => {
         });
         expect(sendControl).not.toHaveBeenCalledWith({
             control: expect.objectContaining({ kind: 'orientation', orientation: 'landscapeLeft' }),
-        });
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({ kind: 'hardware_button', button: 'home' }),
-        });
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({ kind: 'hardware_button', button: 'back' }),
-        });
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({ kind: 'hardware_button', button: 'recents' }),
-        });
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({ kind: 'hardware_button', button: 'volumeup' }),
-        });
-        expect(sendControl).toHaveBeenCalledWith({
-            control: expect.objectContaining({ kind: 'hardware_button', button: 'volumedown' }),
         });
     });
 
@@ -315,7 +316,6 @@ describe('useSimulatorPreview', () => {
 
         await expect(hook.getCurrent().actions.acquireLease()).resolves.toBeUndefined();
         await expect(hook.getCurrent().actions.rotateLeft()).resolves.toBeUndefined();
-        await expect(hook.getCurrent().actions.pressHome()).resolves.toBeUndefined();
         await expect(hook.getCurrent().actions.requestKeyframe()).resolves.toBeUndefined();
 
         expect(acquireLease).not.toHaveBeenCalled();
@@ -326,5 +326,33 @@ describe('useSimulatorPreview', () => {
             sourceId: 'source_1',
             control: expect.objectContaining({ kind: 'request_keyframe' }),
         }));
+    });
+    it('runs a device operation on the named device through its Action, only when that device advertises it', async () => {
+        const { useSimulatorPreview } = await import('./useSimulatorPreview');
+        const executeDeviceOperation = vi.fn(async () => ({ ok: true as const }));
+        const stopped: SimulatorDeviceResourceV1 = {
+            v: 1, simulatorId: 'avd_1', platform: 'android', deviceId: 'Pixel_9', displayName: 'Pixel 9', state: 'stopped',
+            supportedDeviceOperations: ['boot'],
+            capture: { status: 'unavailable', sourceId: 'source_avd', reasonCode: 'device_stopped' },
+        };
+        const hook = await renderHook(() => useSimulatorPreview({
+            resources: [{ ...availableResource, supportedDeviceOperations: ['screenshot', 'power_off'] }, stopped],
+            selectedSimulatorId: 'sim_1',
+            viewerId: 'viewer_1',
+            nowMs: () => 1_500,
+            previewStatesBySimulatorId: {},
+            playerStatesBySimulatorId: {},
+            api: { executeDeviceOperation },
+        }));
+
+        await expect(hook.getCurrent().actions.runDeviceOperation('avd_1', { operation: 'boot' })).resolves.toEqual({ ok: true });
+        expect(executeDeviceOperation).toHaveBeenCalledWith({ operation: 'boot', platform: 'android', deviceId: 'Pixel_9' });
+
+        await hook.getCurrent().actions.runDeviceOperation('sim_1', { operation: 'screenshot', sessionId: 'session_1' });
+        expect(executeDeviceOperation).toHaveBeenLastCalledWith({ operation: 'screenshot', platform: 'ios', deviceId: 'device_1', sessionId: 'session_1' });
+
+        // Not advertised by that device: nothing is sent.
+        await expect(hook.getCurrent().actions.runDeviceOperation('avd_1', { operation: 'power_off' })).resolves.toBeNull();
+        expect(executeDeviceOperation).toHaveBeenCalledTimes(2);
     });
 });

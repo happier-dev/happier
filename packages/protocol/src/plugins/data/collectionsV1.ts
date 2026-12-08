@@ -1,8 +1,43 @@
-import * as zMini from 'zod/mini';
+import {
+  PluginCollectionPrivatePayloadV1Schema,
+  PluginCollectionContentEnvelopeV1Schema,
+  PluginCollectionProjectionV1Schema,
+  PluginCollectionRevisionV1Schema,
+  PluginCollectionQuotaIncompatibleErrorV1Schema,
+  PluginCollectionRowV1Schema,
+  measurePluginCollectionValueEncodedBytesV1 as encodedJsonUtf8ByteLength,
+  type PluginCollectionPrivatePayloadV1,
+  type PluginCollectionContentEnvelopeV1,
+} from './collectionRowV1.js';
+export {
+  PluginCollectionPrivatePayloadV1Schema,
+  PluginCollectionContentEnvelopeV1Schema,
+  PluginCollectionProjectionV1Schema,
+  PluginCollectionRevisionV1Schema,
+  PluginCollectionMutationErrorCodeV1Schema,
+  PluginCollectionQuotaDimensionV1Schema,
+  PluginCollectionQuotaIncompatibleErrorV1Schema,
+  PluginCollectionRelationRestrictionQueryV1Schema,
+  PluginCollectionRelationRestrictionContinuationV1Schema,
+  PluginCollectionMutationErrorV1Schema,
+  PluginCollectionRowV1Schema,
+  type PluginCollectionPrivatePayloadV1,
+  type PluginCollectionContentEnvelopeV1,
+  type PluginCollectionProjectionV1,
+  type PluginCollectionMutationErrorCodeV1,
+  type PluginCollectionQuotaDimensionV1,
+  type PluginCollectionQuotaIncompatibleErrorV1,
+  type PluginCollectionRelationRestrictionQueryV1,
+  type PluginCollectionRelationRestrictionContinuationV1,
+  type PluginCollectionMutationErrorV1,
+  type PluginCollectionRowV1
+} from './collectionRowV1.js';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { areCollectionSchemaLayoutsEquivalent } from './collectionSchemaEquivalence.js';
 import {
   derivePluginCollectionIdentityTagV1,
   isAccountScopedBlobCiphertextForKind,
@@ -19,18 +54,12 @@ import type {
   PluginJsonValueV2,
 } from '../contributions/publicTypes.js';
 import {
-  assertStrictPluginJsonValue,
-  measureSerializedValidatedStrictPluginJsonUtf8Bytes,
-} from '../contributions/strictJsonValue.js';
-import {
   PluginAccountCollectionContributionV1Schema,
-  PluginCollectionFiniteNumberV1Schema,
   PluginCollectionIndexPrefixQuotaV1Schema,
   PluginCollectionIndexV1Schema,
   PluginCollectionMigrationArtifactReferenceV1Schema,
   PluginCollectionMigrationDeclarationV1Schema,
   PluginCollectionMemberNameV1Schema,
-  PluginCollectionProjectedScalarValueV1Schema,
   PluginCollectionQuotaRequestV1Schema,
   PluginCollectionSchemaV1Schema,
   PluginCollectionSchemaVersionV1Schema,
@@ -90,6 +119,10 @@ import type {
   PluginDataCollectionsCapabilities,
 } from '../../features/payload/capabilities/pluginDataCollectionsCapabilities.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
+import { PluginCollectionIndexScalarValueV1Schema, PluginCollectionQueryIndexV1Schema, isPluginCollectionQuerySelectionV1,
+  pluginCollectionQueryShapeV1, type PluginCollectionIndexScalarValueV1 } from './collectionQueryWireV1.js';
+export { PluginCollectionIndexScalarValueV1Schema, PluginCollectionQueryRangeV1Schema,
+  type PluginCollectionIndexScalarValueV1, type PluginCollectionQueryRangeV1 } from './collectionQueryWireV1.js';
 
 export {
   PluginAccountCollectionContributionV1Schema,
@@ -155,7 +188,6 @@ export {
   type PluginCollectionContractRefV1,
 } from './collectionContractRefV1.js';
 
-const FiniteNumberSchema = PluginCollectionFiniteNumberV1Schema;
 const MAX_COLLECTION_INDEXED_STRING_UTF8_BYTES = 256;
 const MAX_COLLECTION_INDEX_TUPLE_PREFIX_BYTES = 2_060;
 export const PLUGIN_COLLECTION_INDEX_SORT_KEY_MAX_BYTES_V1 = 2_318;
@@ -169,20 +201,7 @@ export {
   PLUGIN_COLLECTION_SCHEMA_VERSION_MAX,
 } from './collectionLimitsV1.js';
 
-/**
- * `JSON.stringify` abandons its iterative fast path once the serialization
- * grows past a threshold and finishes recursively, so measuring a large,
- * deeply nested — but perfectly valid and in-budget — Collection payload that
- * way throws `RangeError`. Protocol's serialized-byte owner walks with an
- * explicit stack and produces the same spelling, so the ceilings below refuse
- * or admit on bytes rather than on the shape of the host's serializer.
- */
-function encodedJsonUtf8ByteLength(value: unknown): number {
-  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') {
-    throw new Error('Collection values must be JSON serializable.');
-  }
-  return measureSerializedValidatedStrictPluginJsonUtf8Bytes(value, 'Collection value');
-}
+
 
 /**
  * The canonical encoded size of a parsed mutation request. Server enforcement
@@ -298,7 +317,6 @@ function compareCanonicalText(left: string, right: string): number {
 }
 
 const OpaqueCollectionCursorSchema = asProtocolZod(PluginCollectionOpaqueCursorV1Schema);
-const ProjectedScalarValueSchema = PluginCollectionProjectedScalarValueV1Schema;
 
 export const PluginCollectionWriterContextV1Schema = lazyZodSchema(() => z.strictObject({
   schemaVersion: PluginCollectionSchemaVersionV1Schema,
@@ -319,36 +337,7 @@ export type PluginCollectionWriterContextV1 = z.infer<typeof PluginCollectionWri
 export const PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1 =
   'plugin_collection_private_payload' as const;
 
-/**
- * Member values are admitted by Protocol's strict-JSON owner, which walks with
- * an explicit work stack. The declaration-facing `PluginJsonValueV2Schema`
- * describes the same grammar but descends recursively, so a payload nested
- * deeper than the JavaScript call stack throws `RangeError` there instead of
- * being admitted or refused on its merits — and a Collection payload can be
- * that deep while staying far inside the encoded envelope ceiling below.
- *
- * The admitted value is the caller's own already-validated data rather than a
- * copy: this boundary hands the payload straight to sealing or to the request
- * it was built for, and the strict walker reads own data descriptors only, so
- * nothing observes the value between the check and its use.
- */
-const PluginCollectionMemberValueV1Schema = lazyZodSchema(() => z.pipe(z.unknown(), z.transform((value, context): PluginJsonValueV2 => {
-    try {
-      assertStrictPluginJsonValue(value, 'Collection member value');
-      return value as PluginJsonValueV2;
-    } catch (error) {
-      context.issues.push({
-        code: "custom",
-        message: error instanceof Error ? error.message : 'Invalid Collection member value', input: context.value });
-      return z.NEVER;
-    }
-  })));
 
-export const PluginCollectionPrivatePayloadV1Schema = lazyZodSchema(() => z.record(
-  PluginCollectionMemberNameV1Schema,
-  PluginCollectionMemberValueV1Schema,
-));
-export type PluginCollectionPrivatePayloadV1 = z.infer<typeof PluginCollectionPrivatePayloadV1Schema>;
 
 /** The exact generic Account cipher domain allocated to Collection private row payloads. */
 export function sealPluginCollectionPrivatePayloadV1(params: Readonly<{
@@ -357,6 +346,7 @@ export function sealPluginCollectionPrivatePayloadV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
     payload: PluginCollectionPrivatePayloadV1Schema.parse(params.payload),
@@ -383,21 +373,6 @@ export function openPluginCollectionPrivatePayloadV1(params: Readonly<{
   return parsed.success ? parsed.data : null;
 }
 
-export const PluginCollectionContentEnvelopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({ t: z.literal('plain'), v: PluginCollectionPrivatePayloadV1Schema }),
-  z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1)) }),
-]).check(z.superRefine((value, context) => {
-  const encodedBytes = encodedJsonUtf8ByteLength(value);
-  const effectiveMaximum = PLUGIN_COLLECTION_LIMITS_V1.maximumPrivateEnvelopeEncodedBytes;
-  if (encodedBytes > effectiveMaximum) {
-    context.addIssue({
-      code: "custom",
-      message: 'Collection private envelope exceeds the 512 KiB encoded limit.',
-      params: { reason: 'private-payload-too-large', encodedBytes, effectiveMaximum },
-    });
-  }
-})));
-export type PluginCollectionContentEnvelopeV1 = z.infer<typeof PluginCollectionContentEnvelopeV1Schema>;
 
 export class PluginCollectionContentEnvelopeModeMismatchError extends Error {
   constructor() {
@@ -429,28 +404,7 @@ export function assertPluginCollectionContentEnvelopeForModeV1(
   return envelope;
 }
 
-/** Only declared server-readable scalar fields cross the mutation boundary. */
-export const PluginCollectionProjectionV1Schema = lazyZodSchema(() => z.record(
-  PluginCollectionMemberNameV1Schema,
-  ProjectedScalarValueSchema,
-).check(z.superRefine((value, context) => {
-  if (Object.keys(value).length > 16) {
-    context.addIssue({ code: "custom", message: 'A collection projection has too many fields.' });
-  }
-  if (encodedJsonUtf8ByteLength(value) > PLUGIN_COLLECTION_LIMITS_V1.maximumProjectionEncodedBytes) {
-    context.addIssue({
-      code: "custom",
-      message: 'Collection projection exceeds the 64 KiB encoded limit.',
-    });
-  }
-})));
-export type PluginCollectionProjectionV1 = z.infer<typeof PluginCollectionProjectionV1Schema>;
 
-/**
- * One exact row currentness witness. Its ceiling is the persisted `Int` column,
- * not a policy number: see `PLUGIN_COLLECTION_REVISION_MAX`.
- */
-export const PluginCollectionRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(PLUGIN_COLLECTION_REVISION_MAX)));
 /**
  * One compact currentness floor per Account/plugin/Collection. It shares the
  * revision's monotone space and therefore its persisted ceiling.
@@ -495,6 +449,9 @@ export type PluginCollectionDeleteMutationV1 = z.infer<typeof PluginCollectionDe
 /** A non-mutating exact-currentness precondition for one currently live row. */
 export const PluginCollectionBatchAssertV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('assert'),
+  // Omit for a row in the collection being mutated. Otherwise the Account and
+  // plugin namespace still come from the mutation's admitted request.
+  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   rowId: PluginCollectionRowIdV1Schema,
   expectedRevision: PluginCollectionRevisionV1Schema,
 }));
@@ -520,14 +477,18 @@ export const PluginCollectionMutationRequestV1Schema = lazyZodSchema(() => z.str
 }).check(z.superRefine((value, context) => {
   const rowIds = new Set<string>();
   value.operations.forEach((operation, index) => {
-    if (rowIds.has(operation.rowId)) {
+    const collectionId = operation.kind === 'assert'
+      ? operation.collectionId ?? value.collectionId
+      : value.collectionId;
+    const rowKey = JSON.stringify([collectionId, operation.rowId]);
+    if (rowIds.has(rowKey)) {
       context.addIssue({
         code: "custom",
         path: ['operations', index, 'rowId'],
         message: 'A collection mutation batch may contain each row at most once.',
       });
     }
-    rowIds.add(operation.rowId);
+    rowIds.add(rowKey);
   });
   if (!value.operations.some((operation) => operation.kind !== 'assert')) {
     context.addIssue({
@@ -575,6 +536,7 @@ export const PluginCollectionMutationResultEntryV1Schema = lazyZodSchema(() => z
 export type PluginCollectionMutationResultEntryV1 = z.infer<typeof PluginCollectionMutationResultEntryV1Schema>;
 
 export const PluginCollectionMutationConflictV1Schema = lazyZodSchema(() => z.strictObject({
+  collectionId: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   rowId: PluginCollectionRowIdV1Schema,
   revision: z.nullable(PluginCollectionRevisionV1Schema),
   deleted: z.boolean(),
@@ -594,107 +556,6 @@ export const PluginCollectionMutationResultV1Schema = lazyZodSchema(() => z.disc
 ]));
 export type PluginCollectionMutationResultV1 = z.infer<typeof PluginCollectionMutationResultV1Schema>;
 
-export const PluginCollectionMutationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
-  'collection_mutation_invalid',
-  'collection_unavailable',
-  'collection_writer_contract_unavailable',
-  'collection_index_not_ready',
-  'collection_relation_unavailable',
-  'collection_relation_restricted',
-  'collection_content_mode_mismatch',
-  'collection_quota_exceeded',
-  'collection_quota_incompatible',
-  'collection_contract_inconsistent',
-  'collection_revision_exhausted',
-]));
-export type PluginCollectionMutationErrorCodeV1 = z.infer<typeof PluginCollectionMutationErrorCodeV1Schema>;
-
-/**
- * The named effective limit that made a current Collection state incompatible.
- * These names are shared by mutation and Availability readiness failures.
- */
-export const PluginCollectionQuotaDimensionV1Schema = lazyZodSchema(() => z.enum([
-  'maxRowEncodedBytes',
-  'maxRows',
-  'maxCollectionEncodedBytes',
-  'maxBatchRows',
-  'maxBatchBytes',
-  'maxAccountRows',
-  'maxAccountBytes',
-]));
-export type PluginCollectionQuotaDimensionV1 = z.infer<typeof PluginCollectionQuotaDimensionV1Schema>;
-
-export const PluginCollectionQuotaIncompatibleErrorV1Schema = lazyZodSchema(() => z.strictObject({
-  error: z.literal('collection_quota_incompatible'),
-  dimension: PluginCollectionQuotaDimensionV1Schema,
-  effectiveMaximum: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
-}));
-export type PluginCollectionQuotaIncompatibleErrorV1 = z.infer<
-  typeof PluginCollectionQuotaIncompatibleErrorV1Schema
->;
-
-/**
- * A restricted relation carries one fully specified page over its existing
- * source Collection index. Callers reuse the ordinary Collection query and
- * cursor; this schema does not introduce another paging protocol.
- */
-export const PluginCollectionRelationRestrictionQueryV1Schema = lazyZodSchema(() => z.strictObject({
-  indexId: PluginCollectionMemberNameV1Schema,
-  prefix: z.array(PluginCollectionRowIdV1Schema).check(z.length(1)),
-  order: z.literal('asc'),
-  limit: z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)),
-}));
-export type PluginCollectionRelationRestrictionQueryV1 = z.infer<
-  typeof PluginCollectionRelationRestrictionQueryV1Schema
->;
-
-export const PluginCollectionRelationRestrictionContinuationV1Schema = lazyZodSchema(() => z.strictObject({
-  pluginId: asProtocolZod(PluginIdSchema),
-  collectionId: asProtocolZod(PluginContributionLocalIdSchema),
-  relationId: PluginCollectionMemberNameV1Schema,
-  target: z.strictObject({
-    collectionId: asProtocolZod(PluginContributionLocalIdSchema),
-    rowId: PluginCollectionRowIdV1Schema,
-  }),
-  query: PluginCollectionRelationRestrictionQueryV1Schema,
-}));
-export type PluginCollectionRelationRestrictionContinuationV1 = z.infer<
-  typeof PluginCollectionRelationRestrictionContinuationV1Schema
->;
-
-const PluginCollectionSimpleMutationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
-  'collection_mutation_invalid',
-  'collection_unavailable',
-  'collection_writer_contract_unavailable',
-  'collection_index_not_ready',
-  'collection_relation_unavailable',
-  'collection_content_mode_mismatch',
-  'collection_quota_exceeded',
-  'collection_contract_inconsistent',
-  'collection_revision_exhausted',
-]));
-
-export const PluginCollectionMutationErrorV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({
-    error: PluginCollectionSimpleMutationErrorCodeV1Schema,
-  }),
-  PluginCollectionQuotaIncompatibleErrorV1Schema,
-  z.strictObject({
-    error: z.literal('collection_relation_restricted'),
-    dependentCount: z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)),
-    continuation: PluginCollectionRelationRestrictionContinuationV1Schema,
-  }),
-]));
-export type PluginCollectionMutationErrorV1 = z.infer<typeof PluginCollectionMutationErrorV1Schema>;
-
-/** One decoded collection row at the direct authenticated Data boundary. */
-export const PluginCollectionRowV1Schema = lazyZodSchema(() => z.strictObject({
-  rowId: PluginCollectionRowIdV1Schema,
-  revision: PluginCollectionRevisionV1Schema,
-  content: PluginCollectionContentEnvelopeV1Schema,
-  projection: PluginCollectionProjectionV1Schema,
-}));
-export type PluginCollectionRowV1 = z.infer<typeof PluginCollectionRowV1Schema>;
 
 /**
  * Internal authenticated transport for static UI queries. `logicalRow` is
@@ -705,6 +566,7 @@ export const PluginCollectionUiQueryTransportRowV1Schema = lazyZodSchema(() => (
   logicalRow: z.optional(z.strictObject({
     content: PluginCollectionContentEnvelopeV1Schema,
     projection: PluginCollectionProjectionV1Schema,
+    encryptedDataKey: z.optional(z.nullable(z.string())),
   })),
 })));
 export type PluginCollectionUiQueryTransportRowV1 = z.infer<
@@ -719,15 +581,6 @@ export const PluginCollectionUiQueryTransportResultV1Schema = lazyZodSchema(() =
 export type PluginCollectionUiQueryTransportResultV1 = z.infer<
   typeof PluginCollectionUiQueryTransportResultV1Schema
 >;
-
-/** Scalar inputs are validated against the selected admitted index by the canonical query owner. */
-export const PluginCollectionIndexScalarValueV1Schema = lazyZodSchema(() => z.union([
-  z.null(),
-  z.boolean(),
-  z.string(),
-  FiniteNumberSchema,
-]));
-export type PluginCollectionIndexScalarValueV1 = z.infer<typeof PluginCollectionIndexScalarValueV1Schema>;
 
 /**
  * The authenticated Collection transport is one shared contract for daemon
@@ -876,27 +729,36 @@ export function splitPluginCollectionCandidatePreparationStageRequestsForKnownLi
   }>;
 }>): readonly PluginCollectionCandidatePreparationStageRequestV1[] {
   const requests: PluginCollectionCandidatePreparationStageRequestV1[] = [];
+  if (input.items.length === 0) return requests;
+
+  const binding = PluginCollectionCandidatePreparationBindingV1Schema.parse(input.binding);
+  const overheadEncodedBytes = encodedJsonUtf8ByteLength({ binding, items: [] });
   let pending: PluginCollectionCandidatePreparationStageRequestV1['items'][number][] = [];
-  const toRequest = (items: readonly PluginCollectionCandidatePreparationStageRequestV1['items'][number][]) => (
-    PluginCollectionCandidatePreparationStageRequestV1Schema.parse({
-      binding: input.binding,
-      items,
-    })
-  );
+  let pendingEncodedBytes = overheadEncodedBytes;
 
   for (const item of input.items) {
-    const candidate = toRequest([...pending, item]);
-    const exceedsKnownLimit = candidate.items.length > input.limits.maxBatchRows
-      || measurePluginCollectionCandidatePreparationStageRequestEncodedBytesV1(candidate)
-        > input.limits.maxBatchBytes;
+    if (pending.length === PLUGIN_COLLECTION_LIMITS_V1.maximumMutationBatchRows) {
+      // Preserve the existing protocol-ceiling refusal before advisory
+      // deployment splitting. The schema remains the rejection authority.
+      PluginCollectionCandidatePreparationStageRequestV1Schema.parse({ binding, items: [...pending, item] });
+    }
+    const parsedItem = PluginCollectionCandidatePreparationStageItemV1Schema.parse(item);
+    const itemEncodedBytes = encodedJsonUtf8ByteLength(parsedItem);
+    // JSON array members add only their exact spelling and, after the first,
+    // one comma; the parsed binding and empty array shell are paid once.
+    const candidateEncodedBytes = pendingEncodedBytes + itemEncodedBytes + (pending.length > 0 ? 1 : 0);
+    const exceedsKnownLimit = pending.length + 1 > input.limits.maxBatchRows
+      || candidateEncodedBytes > input.limits.maxBatchBytes;
     if (exceedsKnownLimit && pending.length > 0) {
-      requests.push(toRequest(pending));
-      pending = [item];
+      requests.push({ binding, items: pending });
+      pending = [parsedItem];
+      pendingEncodedBytes = overheadEncodedBytes + itemEncodedBytes;
     } else {
-      pending.push(item);
+      pending.push(parsedItem);
+      pendingEncodedBytes = candidateEncodedBytes;
     }
   }
-  if (pending.length > 0) requests.push(toRequest(pending));
+  if (pending.length > 0) requests.push({ binding, items: pending });
   return requests;
 }
 
@@ -968,12 +830,6 @@ export const PluginCollectionGetResultV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type PluginCollectionGetResultV1 = z.infer<typeof PluginCollectionGetResultV1Schema>;
 
-export const PluginCollectionQueryRangeV1Schema = lazyZodSchema(() => z.strictObject({
-  lower: z.optional(PluginCollectionIndexScalarValueV1Schema),
-  upper: z.optional(PluginCollectionIndexScalarValueV1Schema),
-}).check(z.refine((value) => value.lower !== undefined || value.upper !== undefined, 'A collection query range needs a lower or upper bound.')));
-export type PluginCollectionQueryRangeV1 = z.infer<typeof PluginCollectionQueryRangeV1Schema>;
-
 /**
  * The host stamps the qualified collection identity; plugin authors can only
  * supply bounded logical index values, order, cursor, and page size. Contract
@@ -983,13 +839,10 @@ export const PluginCollectionQueryRequestV1Schema = lazyZodSchema(() => z.strict
   pluginId: asProtocolZod(PluginIdSchema),
   collectionId: asProtocolZod(PluginContributionLocalIdSchema),
   readerContext: PluginCollectionContractRefV1Schema,
-  indexId: PluginCollectionMemberNameV1Schema,
-  prefix: z._default(z.array(PluginCollectionIndexScalarValueV1Schema).check(z.maxLength(4)), []),
-  range: z.optional(PluginCollectionQueryRangeV1Schema),
-  order: z.enum(['asc', 'desc']),
-  cursor: zMini.optional(OpaqueCollectionCursorSchema),
-  limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)), 50),
-}));
+  indexId: PluginCollectionQueryIndexV1Schema,
+  ...pluginCollectionQueryShapeV1(),
+}).check(z.refine(isPluginCollectionQuerySelectionV1,
+  'A collection query supplies either prefix or prefixes.')));
 export type PluginCollectionQueryRequestV1 = z.infer<typeof PluginCollectionQueryRequestV1Schema>;
 
 export const PluginCollectionQueryResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1139,8 +992,14 @@ export function resolvePluginCollectionIdentityTagV1(input: Readonly<{
 /** Exact authenticated read of one release-admitted persisted contract. */
 export const PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1 = '/v1/plugins/data/contract';
 
+/**
+ * `omitContract: true` declares that the caller already holds the contract
+ * for `ref.contractDigest` (immutable per digest). Admission is unchanged: the
+ * answer is still this exact ref's current access, but carries no contract.
+ */
 export const PluginCollectionContractReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ref: PluginCollectionContractRefV1Schema,
+  omitContract: z.optional(z.literal(true)),
 }));
 export type PluginCollectionContractReadRequestV1 = z.infer<typeof PluginCollectionContractReadRequestV1Schema>;
 
@@ -1150,59 +1009,104 @@ export const PluginCollectionContractReadResultV1Schema = lazyZodSchema(() => z.
 }));
 export type PluginCollectionContractReadResultV1 = z.infer<typeof PluginCollectionContractReadResultV1Schema>;
 
+/** The answer to an `omitContract` read: the exact ref's access, without its contract. */
+export const PluginCollectionContractAccessReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+  access: z.enum(['readOnly', 'writable']),
+}));
+export type PluginCollectionContractAccessReadResultV1 = z.infer<typeof PluginCollectionContractAccessReadResultV1Schema>;
+
+/** Every 200 answer of the contract read route: full, or access-only for `omitContract`. */
+export const PluginCollectionContractReadAnswerV1Schema = lazyZodSchema(() => z.union([
+  PluginCollectionContractReadResultV1Schema,
+  PluginCollectionContractAccessReadResultV1Schema,
+]));
+
 export type PluginCollectionContractAccessV1 = PluginCollectionContractReadResultV1['access'];
+
+type PluginCollectionContractReadPlanV1 = Readonly<{
+  access: PluginCollectionContractAccessV1;
+  absentProjectionFields?: ReadonlySet<string>;
+}>;
 
 /**
  * Data's sole compatibility decision for a retained exact Collection ref.
  * Schema compatibility grants reads only; write authority requires the exact
  * current writer ref, including its immutable contract digest.
  */
-export function resolvePluginCollectionContractAccessV1(input: Readonly<{
+export function resolvePluginCollectionContractReadPlanV1(input: Readonly<{
   currentWriter: NormalizedPluginAccountCollectionContractV1;
   requested: NormalizedPluginAccountCollectionContractV1;
-}>): PluginCollectionContractAccessV1 | null {
-  const sameCollection = input.currentWriter.pluginId === input.requested.pluginId
-    && input.currentWriter.collectionId === input.requested.collectionId;
-  if (!sameCollection) return null;
-  if (
-    input.currentWriter.schemaVersion === input.requested.schemaVersion
-    && input.currentWriter.contractDigest === input.requested.contractDigest
-  ) return 'writable';
-  if (input.currentWriter.schemaVersion === input.requested.schemaVersion) {
-    return isPluginCollectionSchemaWideningV1({ source: input.requested, target: input.currentWriter })
-      || isPluginCollectionSchemaWideningV1({ source: input.currentWriter, target: input.requested })
-      ? 'readOnly' : null;
+}>): PluginCollectionContractReadPlanV1 | null {
+  const { currentWriter, requested } = input;
+  if (currentWriter.pluginId !== requested.pluginId || currentWriter.collectionId !== requested.collectionId) return null;
+  if (currentWriter.schemaVersion === requested.schemaVersion) {
+    if (currentWriter.contractDigest === requested.contractDigest) return { access: 'writable' };
+    return isPluginCollectionSchemaWideningV1({ source: requested, target: currentWriter })
+      || isPluginCollectionSchemaWideningV1({ source: currentWriter, target: requested })
+      ? { access: 'readOnly' } : null;
   }
-  if (!input.requested.readableSchemaVersions.includes(input.currentWriter.schemaVersion)) return null;
+  if (!requested.readableSchemaVersions.includes(currentWriter.schemaVersion)) return null;
+  if (requested.rowIdField !== currentWriter.rowIdField) return null;
 
-  // A forward-readable logical schema declaration is necessary but cannot by
-  // itself prove that an older artifact's physical query vocabulary still
-  // names the current writer's indexes and server projection with the same
-  // meanings. Prove only the semantics represented by the normalized model;
-  // anything else fails closed instead of inventing a mapper.
-  if (input.requested.rowIdField !== input.currentWriter.rowIdField) return null;
-  for (const field of input.requested.serverReadable) {
-    if (!input.currentWriter.serverReadable.includes(field)) return null;
+  const newerReader = requested.schemaVersion > currentWriter.schemaVersion;
+  let absentProjectionFields: Set<string> | undefined;
+  for (const field of requested.serverReadable) {
+    if (!currentWriter.serverReadable.includes(field)) {
+      // An old closed row cannot contain a field absent from its properties.
+      // A field already declared by the writer might live in private custody.
+      if (!newerReader || currentWriter.schema.$ref !== undefined || currentWriter.schema.additionalProperties !== false
+        || Object.hasOwn(currentWriter.schema.properties ?? {}, field)
+        || requested.schema.required?.includes(field)) return null;
+      (absentProjectionFields ??= new Set()).add(field);
+      continue;
+    }
     if (
-      getPluginCollectionScalarKindV1({ schema: input.requested.schema, field })
-      !== getPluginCollectionScalarKindV1({ schema: input.currentWriter.schema, field })
+      getPluginCollectionScalarKindV1({ schema: requested.schema, field })
+      !== getPluginCollectionScalarKindV1({ schema: currentWriter.schema, field })
     ) return null;
   }
-  for (const requestedIndex of input.requested.indexes) {
-    const currentIndex = input.currentWriter.indexes.find((candidate) => candidate.id === requestedIndex.id);
+  for (const requestedIndex of requested.indexes) {
+    const currentIndex = currentWriter.indexes.find((candidate) => candidate.id === requestedIndex.id);
+    // The physical index reader already requires readiness for the current writer.
+    if (!currentIndex && newerReader) continue;
     if (!currentIndex || canonicalJson(currentIndex) !== canonicalJson(requestedIndex)) return null;
     for (const indexField of requestedIndex.fields) {
       if (
-        getPluginCollectionScalarKindV1({ schema: input.requested.schema, field: indexField.field })
-        !== getPluginCollectionScalarKindV1({ schema: input.currentWriter.schema, field: indexField.field })
+        getPluginCollectionScalarKindV1({ schema: requested.schema, field: indexField.field })
+        !== getPluginCollectionScalarKindV1({ schema: currentWriter.schema, field: indexField.field })
       ) return null;
     }
   }
-  for (const requestedQuery of input.requested.uiQueries) {
-    const currentQuery = input.currentWriter.uiQueries.find((candidate) => candidate.id === requestedQuery.id);
-    if (!currentQuery || canonicalJson(currentQuery) !== canonicalJson(requestedQuery)) return null;
+  for (const requestedQuery of requested.uiQueries) {
+    const currentQuery = currentWriter.uiQueries.find((candidate) => candidate.id === requestedQuery.id);
+    if (!currentQuery || !isPluginCollectionUiQueryReadCompatible(currentQuery, requestedQuery, newerReader)) return null;
   }
-  return 'readOnly';
+  return { access: 'readOnly', ...(absentProjectionFields && { absentProjectionFields }) };
+}
+
+function isPluginCollectionUiQueryReadCompatible(
+  current: NormalizedPluginCollectionUiQueryDescriptorV1,
+  requested: NormalizedPluginCollectionUiQueryDescriptorV1,
+  newerReader: boolean,
+): boolean {
+  const requestedDescriptor = canonicalJson(requested);
+  if (canonicalJson(current) === requestedDescriptor) return true;
+  if (!newerReader) return false;
+  // The reader validates the operand against its own bound. A wider string
+  // operand uses the same index, selector, and projection on the retained data.
+  const parameters = Object.fromEntries(Object.entries(current.parameters).map(([id, parameter]) => {
+    const next = requested.parameters[id];
+    return [id, parameter.kind === 'string' && next?.kind === 'string' && next.maxUtf8Bytes > parameter.maxUtf8Bytes
+      ? { ...parameter, maxUtf8Bytes: next.maxUtf8Bytes }
+      : parameter];
+  }));
+  return canonicalJson({ ...current, parameters }) === requestedDescriptor;
+}
+
+export function resolvePluginCollectionContractAccessV1(
+  input: Parameters<typeof resolvePluginCollectionContractReadPlanV1>[0],
+): PluginCollectionContractAccessV1 | null {
+  return resolvePluginCollectionContractReadPlanV1(input)?.access ?? null;
 }
 
 type ScalarKind = PluginCollectionScalarKindV1;
@@ -1257,28 +1161,103 @@ export function isPluginCollectionSchemaWideningV1(input: Readonly<{
       && canonicalJson(source.quota) !== canonicalJson(target.quota))
   ) return false;
 
+  if (canonicalJson(source.schema) === canonicalJson(target.schema)) return true;
+  if (areCollectionSchemaLayoutsEquivalent(source.schema, target.schema)) return true;
+  // Unchanged reference text can acquire different meaning when another part
+  // of its document widens, including under not. Structural inclusion proves
+  // references only when every pointer in either document still resolves to
+  // identical bytes in both; otherwise retain the migration path.
+  const references = new Set([...collectSchemaReferences(source.schema), ...collectSchemaReferences(target.schema)]);
+  for (const pointer of references) {
+    const before = resolveSchemaPointer(source.schema, pointer);
+    const after = resolveSchemaPointer(target.schema, pointer);
+    if (before === undefined || after === undefined || canonicalJson(before) !== canonicalJson(after)) return false;
+  }
   return isCollectionSchemaWidening(source.schema, target.schema);
 }
 
-/** Proves inclusion for the declared structural vocabulary; unproved changes stay conflicts. */
-function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJsonSchemaV2): boolean {
+function schemaChildren(schema: PluginJsonSchemaV2): PluginJsonSchemaV2[] {
+  return [
+    ...Object.values(schema.properties ?? {}), ...Object.values(schema.definitions ?? {}), ...Object.values(schema.$defs ?? {}),
+    ...(schema.allOf ?? []), ...(schema.anyOf ?? []), ...(schema.oneOf ?? []),
+    ...(Array.isArray(schema.items) ? schema.items : [schema.items]), schema.not, schema.propertyNames,
+    typeof schema.additionalItems === 'object' ? schema.additionalItems : undefined,
+    typeof schema.additionalProperties === 'object' ? schema.additionalProperties : undefined,
+  ].filter(child => child !== undefined);
+}
+
+function collectSchemaReferences(schema: PluginJsonSchemaV2): string[] {
+  return [...(schema.$ref === undefined ? [] : [schema.$ref]), ...schemaChildren(schema).flatMap(collectSchemaReferences)];
+}
+
+/** Resolves an admitted document-local JSON Pointer the way the stored validator does. */
+function resolveSchemaPointer(root: PluginJsonSchemaV2, pointer: string): unknown {
+  // Percent-encoded fragments are valid JSON Schema but unproved here.
+  if (pointer.includes('%')) return undefined;
+  let node: unknown = root;
+  for (const segment of pointer === '#' ? [] : pointer.slice(2).split('/')) {
+    const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (!node || typeof node !== 'object' || !Object.hasOwn(node, key)) return undefined;
+    node = (node as Readonly<Record<string, unknown>>)[key];
+  }
+  return node;
+}
+
+/**
+ * Proves inclusion for the declared structural vocabulary; unproved changes stay conflicts.
+ * `objectInstance` records that an enclosing same-instance source schema
+ * already requires every retained value to be an object.
+ */
+function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJsonSchemaV2, objectInstance = false): boolean {
   if (canonicalJson(source) === canonicalJson(target)) return true;
   if (Object.keys(target).every(key => ['title', 'description', 'default', '$schema'].includes(key))) return true;
+  const object = objectInstance || source.type === 'object';
+  if (source.allOf || target.allOf) {
+    const { allOf: sourceMembers, ...sourceRest } = source;
+    const { allOf: targetMembers, ...targetRest } = target;
+    return !!sourceMembers && !!targetMembers && sourceMembers.length === targetMembers.length
+      && isCollectionSchemaWidening(sourceRest, targetRest, object)
+      && sourceMembers.every((member, index) => isCollectionSchemaWidening(member, targetMembers[index]!, object));
+  }
+  // A single schema is its own one-arm union; appending to it uses the oneOf proof.
+  if (!source.oneOf && target.oneOf && Object.keys(target).length === 1) {
+    return isCollectionSchemaWidening({ oneOf: [source] }, target, objectInstance);
+  }
+  if (source.oneOf || target.oneOf) {
+    const { oneOf: sourceMembers, ...sourceRest } = source;
+    const { oneOf: targetMembers, ...targetRest } = target;
+    // Unlike anyOf, an overlapping append invalidates old exactly-one matches.
+    // A retained arm changes only by nested union appends, enum supersets, optional additions or fewer required fields and
+    // must still exclude every other arm; each addition must exclude them all.
+    return !!sourceMembers && !!targetMembers && targetMembers.length >= sourceMembers.length
+      && isCollectionSchemaWidening(sourceRest, targetRest, object)
+      && sourceMembers.every((member, index) => {
+        const candidate = targetMembers[index]!;
+        return canonicalJson(member) === canonicalJson(candidate) || (
+          isRetainedUnionArmWidening(member, candidate)
+          && isCollectionSchemaWidening(member, candidate, object)
+          && sourceMembers.every((other, otherIndex) => otherIndex === index
+            || areCollectionSchemasDisjoint(candidate, other, object)));
+      })
+      && targetMembers.slice(sourceMembers.length).every(addition => sourceMembers.every(member => (
+        areCollectionSchemasDisjoint(member, addition, object)
+      )));
+  }
   if (source.anyOf || target.anyOf) {
     const { anyOf: sourceMembers, ...sourceRest } = source;
     const { anyOf: targetMembers, ...targetRest } = target;
     if (sourceMembers && targetMembers) {
-      return isCollectionSchemaWidening(sourceRest, targetRest)
-        && sourceMembers.every(member => targetMembers.some(candidate => isCollectionSchemaWidening(member, candidate)));
+      return isCollectionSchemaWidening(sourceRest, targetRest, object)
+        && sourceMembers.every(member => targetMembers.some(candidate => isCollectionSchemaWidening(member, candidate, object)));
     }
     if (targetMembers) {
-      return isCollectionSchemaWidening(source, targetRest)
-        && targetMembers.some(member => isCollectionSchemaWidening(source, member));
+      return isCollectionSchemaWidening(source, targetRest, object)
+        && targetMembers.some(member => isCollectionSchemaWidening(source, member, object));
     }
     // Either the shared constraints or every former arm must imply the target
     // constraints when dropping the union restriction.
-    return isCollectionSchemaWidening(sourceRest, target)
-      || sourceMembers!.every(member => isCollectionSchemaWidening(member, target));
+    return isCollectionSchemaWidening(sourceRest, target, object)
+      || sourceMembers!.every(member => isCollectionSchemaWidening(member, target, object));
   }
   const handled = new Set<keyof PluginJsonSchemaV2>([
     'type', 'enum', 'const', 'properties', 'required', 'additionalProperties', 'items',
@@ -1287,7 +1266,7 @@ function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJs
     'title', 'description', 'default',
     'pattern', 'format', 'multipleOf',
   ]);
-  // References/definitions, oneOf/allOf/not and property-name constraints
+  // References/definitions, not and property-name constraints
   // are retained exactly rather than guessed.
   const remainder = (schema: PluginJsonSchemaV2) => Object.fromEntries(Object.entries(schema)
     .filter(([key]) => !handled.has(key as keyof PluginJsonSchemaV2)));
@@ -1311,7 +1290,15 @@ function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJs
     if (target[key] !== undefined && (source[key] === undefined || target[key] < source[key])) return false;
   }
   if (target.uniqueItems && !source.uniqueItems) return false;
-  if (target.items && (!source.items || !isCollectionSchemaWidening(source.items, target.items))) return false;
+  if (Array.isArray(target.items) || Array.isArray(source.items)) {
+    const sourceItems = source.items;
+    const targetItems = target.items;
+    // Positional contracts evolve at the same positions; changing the tuple
+    // layout is not an automatically proved widening.
+    if (!Array.isArray(sourceItems) || !Array.isArray(targetItems)
+      || sourceItems.length !== targetItems.length
+      || !sourceItems.every((item, index) => isCollectionSchemaWidening(item, targetItems[index]!))) return false;
+  } else if (target.items && (!source.items || !isCollectionSchemaWidening(source.items, target.items))) return false;
   if ((target.required ?? []).some(field => !(source.required ?? []).includes(field))) return false;
   for (const [field, schema] of Object.entries(source.properties ?? {})) {
     const candidate = Object.hasOwn(target.properties ?? {}, field) ? target.properties![field]
@@ -1335,6 +1322,78 @@ function isCollectionSchemaWidening(source: PluginJsonSchemaV2, target: PluginJs
   return true;
 }
 
+/**
+ * A finite literal domain, a required object discriminator, or a field one
+ * side requires and the other closed object forbids proves exclusion.
+ */
+function areCollectionSchemasDisjoint(left: PluginJsonSchemaV2, right: PluginJsonSchemaV2, objectInstance = false): boolean {
+  const leftValues = Object.hasOwn(left, 'const') ? [left.const] : left.enum;
+  const rightValues = Object.hasOwn(right, 'const') ? [right.const] : right.enum;
+  if (leftValues && rightValues) {
+    return leftValues.every(value => rightValues.every(candidate => canonicalJson(value) !== canonicalJson(candidate)));
+  }
+  // properties/required do not constrain non-objects. The value must be known
+  // to be an object, and one side must require the discriminating field.
+  if (!objectInstance && left.type !== 'object' && right.type !== 'object') return false;
+  const forbids = (closed: PluginJsonSchemaV2, open: PluginJsonSchemaV2) => closed.additionalProperties === false
+    && (open.required ?? []).some(field => !Object.hasOwn(closed.properties ?? {}, field));
+  if (forbids(left, right) || forbids(right, left)) return true;
+  return Object.entries(left.properties ?? {}).some(([field, schema]) => {
+    const candidate = right.properties?.[field];
+    return candidate !== undefined && ((left.required ?? []).includes(field) || (right.required ?? []).includes(field))
+      && areCollectionSchemasDisjoint(schema, candidate);
+  });
+}
+
+/**
+ * A retained union arm may gain branches or properties, widen a finite enum or drop required
+ * fields at the same nested path. Every other keyword stays byte-identical.
+ */
+function isRetainedUnionArmWidening(source: PluginJsonSchemaV2, target: PluginJsonSchemaV2): boolean {
+  if (canonicalJson(source) === canonicalJson(target)) return true;
+  const left = source as Readonly<Record<string, unknown>>;
+  const right = target as Readonly<Record<string, unknown>>;
+  // A former single schema becomes the first branch of a new union.
+  for (const key of ['anyOf', 'oneOf'] as const) {
+    const members = target[key];
+    if (!source[key] && Object.keys(target).length === 1 && members?.length && canonicalJson(members[0]) === canonicalJson(source)) return true;
+  }
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every((key) => {
+    const before = left[key];
+    const after = right[key];
+    if (key === 'required') {
+      return (target.required ?? []).every(field => (source.required ?? []).includes(field));
+    }
+    if (before === undefined || after === undefined) return false;
+    if (key === 'enum') {
+      return !!source.enum && !!target.enum
+        && isCollectionSchemaWidening({ enum: source.enum }, { enum: target.enum });
+    }
+    if (key === 'anyOf' || key === 'oneOf' || key === 'allOf') {
+      const members = before as readonly PluginJsonSchemaV2[];
+      const candidates = after as readonly PluginJsonSchemaV2[];
+      return (key === 'allOf' ? candidates.length === members.length : candidates.length >= members.length)
+        && members.every((member, index) => isRetainedUnionArmWidening(member, candidates[index]!));
+    }
+    if (key === 'properties') {
+      const fields = before as Readonly<Record<string, PluginJsonSchemaV2>>;
+      const candidates = after as Readonly<Record<string, PluginJsonSchemaV2>>;
+      // Ordinary inclusion checks required fields and the source catchall for
+      // additions; retained fields must still exist and satisfy this proof.
+      return Object.entries(fields).every(([field, schema]) => Object.hasOwn(candidates, field)
+        && isRetainedUnionArmWidening(schema, candidates[field]!));
+    }
+    if (key === 'items' && (Array.isArray(before) || Array.isArray(after))) {
+      return Array.isArray(before) && Array.isArray(after) && before.length === after.length
+        && before.every((member, index) => isRetainedUnionArmWidening(member, after[index] as PluginJsonSchemaV2));
+    }
+    if ((key === 'items' || key === 'additionalItems' || key === 'additionalProperties') && typeof before === 'object' && typeof after === 'object') {
+      return isRetainedUnionArmWidening(before as PluginJsonSchemaV2, after as PluginJsonSchemaV2);
+    }
+    return canonicalJson(before) === canonicalJson(after);
+  });
+}
+
 function normalizeSchema(value: PluginJsonSchemaV2): PluginJsonSchemaV2 {
   const object = value as Record<string, unknown>;
   const normalized: Record<string, unknown> = {};
@@ -1345,9 +1404,9 @@ function normalizeSchema(value: PluginJsonSchemaV2): PluginJsonSchemaV2 {
         .map(([property, schema]) => [property, normalizeSchema(schema)]));
     } else if ((key === 'required' || key === 'enum') && Array.isArray(item)) {
       normalized[key] = [...item].sort((left, right) => compareCanonicalText(canonicalJson(left), canonicalJson(right)));
-    } else if ((key === 'anyOf' || key === 'oneOf' || key === 'allOf') && Array.isArray(item)) {
+    } else if ((key === 'anyOf' || key === 'oneOf' || key === 'allOf' || key === 'items') && Array.isArray(item)) {
       normalized[key] = item.map((entry) => normalizeSchema(entry as PluginJsonSchemaV2));
-    } else if ((key === 'propertyNames' || key === 'additionalProperties' || key === 'items' || key === 'not')
+    } else if ((key === 'propertyNames' || key === 'additionalProperties' || key === 'additionalItems' || key === 'items' || key === 'not')
       && item && typeof item === 'object') {
       normalized[key] = normalizeSchema(item as PluginJsonSchemaV2);
     } else {

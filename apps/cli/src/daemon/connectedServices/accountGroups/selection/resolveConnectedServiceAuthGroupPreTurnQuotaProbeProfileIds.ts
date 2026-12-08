@@ -1,7 +1,7 @@
 import type {
     ConnectedServiceAuthGroupMember,
     ConnectedServiceAuthGroupMemberRuntimeState,
-    ConnectedServiceAuthGroupPolicyV1,
+    ConnectedServiceAuthGroupPolicyV2,
 } from './selectConnectedServiceAuthGroupCandidate';
 import { credentialHealthAllowsSelection } from './selectConnectedServiceAuthGroupCandidate';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
@@ -12,17 +12,24 @@ function normalizeProfileId(value: string | null | undefined): string | null {
 
 function isQuotaSnapshotStale(input: Readonly<{
     state: ConnectedServiceAuthGroupMemberRuntimeState | null;
-    policy: ConnectedServiceAuthGroupPolicyV1;
+    policy: ConnectedServiceAuthGroupPolicyV2;
     nowMs: number;
-    quotaFreshnessMs: number;
 }>): boolean {
-    const capturedAtMs = input.state?.quotaSnapshot?.capturedAtMs;
-    if (typeof capturedAtMs !== 'number' || !Number.isFinite(capturedAtMs)) return true;
+    const snapshot = input.state?.quotaSnapshot;
+    const capturedAtMs = snapshot?.capturedAtMs;
+    if (!snapshot || typeof capturedAtMs !== 'number' || !Number.isFinite(capturedAtMs)) return true;
+    // A pre-reset zero is no evidence about the new allowance window. Probe once;
+    // a response observed at/after reset remains authoritative even if still exhausted.
+    if ((snapshot.meters ?? []).some(meter =>
+        meter.remainingPct !== null && meter.remainingPct <= 0
+        && meter.resetAtMs !== null && capturedAtMs < meter.resetAtMs
+        && meter.resetAtMs <= input.nowMs
+    )) return true;
     const probeIfSnapshotOlderThanMs =
         typeof input.policy.probeIfSnapshotOlderThanMs === 'number'
         && Number.isFinite(input.policy.probeIfSnapshotOlderThanMs)
-            ? Math.max(0, Math.trunc(input.policy.probeIfSnapshotOlderThanMs))
-            : input.quotaFreshnessMs;
+            ? Math.min(snapshot.staleAfterMs, Math.max(0, Math.trunc(input.policy.probeIfSnapshotOlderThanMs)))
+            : snapshot.staleAfterMs;
     return !isConnectedServiceQuotaObservationFresh({
         observedAtMs: capturedAtMs,
         nowMs: input.nowMs,
@@ -34,9 +41,8 @@ export function resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds(inpu
     activeProfileId: string | null;
     members: ReadonlyArray<ConnectedServiceAuthGroupMember>;
     memberStatesByProfileId: ReadonlyMap<string, ConnectedServiceAuthGroupMemberRuntimeState>;
-    policy: ConnectedServiceAuthGroupPolicyV1;
+    policy: ConnectedServiceAuthGroupPolicyV2;
     nowMs: number;
-    quotaFreshnessMs: number;
     allowCurrentProfileRetry: boolean;
 }>): ReadonlyArray<string> {
     const mode = input.policy.preTurnProbeMode;
@@ -57,7 +63,6 @@ export function resolveConnectedServiceAuthGroupPreTurnQuotaProbeProfileIds(inpu
             state: input.memberStatesByProfileId.get(member.profileId) ?? null,
             policy: input.policy,
             nowMs: input.nowMs,
-            quotaFreshnessMs: input.quotaFreshnessMs,
         }))
         .map((member) => member.profileId);
     return Array.from(new Set(profileIds));

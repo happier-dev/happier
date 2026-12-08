@@ -80,14 +80,13 @@ export async function cleanupTransferredProfileSourcesV1(input: ProfileTransferS
   if (input.signal?.aborted) return pending('cancelled');
   const ids = listTransferredProfileIdsV1(input.control.record);
   const raw = removeTransferredProfileSourcesV1(source.raw, ids);
-  if (JSON.stringify(raw) !== JSON.stringify(source.raw)) {
-    let response: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['replaceSource']>>;
-    try { response = await input.replaceSource({ raw, expectedVersion: source.version, expectedProfileTransferRevision: input.control.revision }); }
-    catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'source-unavailable'); }
-    input.assertCurrent();
-    if (input.signal?.aborted) return pending('cancelled');
-    if (response.status !== 'applied') return pending(response.status === 'conflict' ? 'source-conflict' : 'source-unavailable');
-  }
+  if (JSON.stringify(raw) === JSON.stringify(source.raw)) return { status: 'complete' };
+  let response: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['replaceSource']>>;
+  try { response = await input.replaceSource({ raw, expectedVersion: source.version, expectedProfileTransferRevision: input.control.revision }); }
+  catch { input.assertCurrent(); return pending(input.signal?.aborted ? 'cancelled' : 'source-unavailable'); }
+  input.assertCurrent();
+  if (input.signal?.aborted) return pending('cancelled');
+  if (response.status !== 'applied') return pending(response.status === 'conflict' ? 'source-conflict' : 'source-unavailable');
   let history: Awaited<ReturnType<ProfileTransferSourceCleanupInputV1['normalizeHistory']>>;
   try { history = await input.normalizeHistory({ activeTransferredRoots: PROFILE_TRANSFERRED_SOURCE_ROOTS_V1,
     expectedProfileTransferRevision: input.control.revision }); }

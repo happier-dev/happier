@@ -1,3 +1,4 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { Tx } from '@/storage/inTx';
 import type { Prisma } from '@prisma/client';
 
@@ -13,6 +14,9 @@ const sessionDeleteTargetSelect = {
     id: true,
     accountId: true,
     active: true,
+    runtimeMachineTarget: true,
+    archivedAt: true,
+    managedCreationId: true,
     metadataLayoutVersion: true,
     updatedAt: true,
 } satisfies Prisma.SessionSelect;
@@ -35,6 +39,6 @@ export async function loadSessionDeleteRecipients(
 
     return await tx.session.findFirst({
         where,
-        select: sessionDeleteTargetSelect,
-    });
+        select: withSessionContentSelect(sessionDeleteTargetSelect),
+    }).then(decodeSessionStoredContent);
 }

@@ -1,11 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
-import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { runWithBackendRuntimeServices, type BackendCommandRunInput } from '@happier-dev/plugin-sdk/scm/backend';
 
 import { detectSaplingRepo } from './repository.js';
 
 describe('Sapling repository detection', () => {
+    it('reports a terminal-only program named sl as missing Sapling', async () => {
+        const runCommand = vi.fn(async (input: BackendCommandRunInput) => input.env?.TERM === ''
+            ? { success: false, stdout: '', stderr: 'Error opening terminal: unknown.\n', exitCode: 1 }
+            : { success: true, stdout: '\u001b[?1049h\u001b[0m', stderr: '', exitCode: 0 });
+        const detection = runWithBackendRuntimeServices({ runCommand }, () => detectSaplingRepo({ cwd: '/repo' }));
+
+        await expect(detection).rejects.toMatchObject({ errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED });
+        expect(runCommand).toHaveBeenCalledTimes(1);
+    });
+
     it.each([
         'abort: repository requires unknown features: unsupported-format',
         'abort: Permission denied: /repo/.sl',

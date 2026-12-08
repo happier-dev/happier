@@ -1,6 +1,6 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { WorkflowAuthoredResultReferenceSchema, WorkflowBlockIdSchema, type WorkflowAuthoredResultReference } from './workflowReferenceV1.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from './workflowDefinitionV1.js';
 import { WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
@@ -8,6 +8,7 @@ import { RoleOverrideV1Schema, WorkflowRoleV1Schema } from '../prompts/roles/rol
 import {
   WorkflowBlockSchema, WorkflowDefinitionV1Schema, WorkflowInputDefinitionSchema, WorkflowStepExecutionSelectionSchema,
   WorkflowStepSchema, WorkflowActionLeafV1Schema, WorkflowInsertBlockV1Schema, WorkflowBlockNameV1Schema,
+  walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1,
 } from './workflowV1.js';
 import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowValueReference } from './workflowReferenceV1.js';
 import type { WorkflowActionLeafV1 } from './workflowLeafV1.js';
@@ -21,60 +22,37 @@ import type {
   WorkflowStep,
   WorkflowStepExecutionSelection,
 } from './workflowV1.js';
+import { mapWorkflowActionFieldReferencesV1 } from './workflowActionTextV1.js';
 
 export { WorkflowInsertBlockV1Schema, type WorkflowInsertBlockV1 } from './workflowV1.js';
+export { walkWorkflowBlocks } from './workflowV1.js';
 
 export type WorkflowDefinitionDraftV1 = Readonly<{
   name: string;
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowDefinitionV1['defaults'];
   blocks: readonly WorkflowBlock[];
+  onRunFailure?: readonly WorkflowBlock[];
+  alwaysAtEnd?: readonly WorkflowBlock[];
   roles?: WorkflowDefinitionV1['roles'];
   finalOutput?: WorkflowAuthoredResultReference;
 }>;
 
 export type WorkflowBlockListRef =
   | Readonly<{ kind: 'root' }>
+  | Readonly<{ kind: 'onRunFailure' }>
+  | Readonly<{ kind: 'alwaysAtEnd' }>
+  | Readonly<{ kind: 'groupBody'; groupId: string }>
+  | Readonly<{ kind: 'groupAlways'; groupId: string }>
+  | Readonly<{ kind: 'stepFailure'; stepId: string }>
   | Readonly<{ kind: 'loopBody'; loopId: string }>
   | Readonly<{ kind: 'ifThen'; ifId: string }>
   | Readonly<{ kind: 'ifOtherwise'; ifId: string }>
   | Readonly<{ kind: 'parallelBranch'; parallelId: string; branchId: string }>;
 
-/** Every block in authored order, depth-first, including evaluator steps. */
-export function walkWorkflowBlocks(blocks: readonly WorkflowBlock[]): readonly WorkflowBlock[] {
-  const collected: WorkflowBlock[] = [];
-  const pending = [...blocks].reverse();
-  while (pending.length > 0) {
-    const block = pending.pop()!;
-    collected.push(block);
-    switch (block.kind) {
-      case 'step':
-      case 'action':
-      case 'workflow':
-      case 'wait':
-        break;
-      case 'parallel':
-        for (let branchIndex = block.branches.length - 1; branchIndex >= 0; branchIndex -= 1) {
-          const list = block.branches[branchIndex]!.blocks;
-          for (let index = list.length - 1; index >= 0; index -= 1) pending.push(list[index]!);
-        }
-        break;
-      case 'loop':
-        for (let index = block.body.length - 1; index >= 0; index -= 1) pending.push(block.body[index]!);
-        if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
-        break;
-      case 'if':
-        for (let index = block.otherwise.length - 1; index >= 0; index -= 1) pending.push(block.otherwise[index]!);
-        for (let index = block.then.length - 1; index >= 0; index -= 1) pending.push(block.then[index]!);
-        break;
-    }
-  }
-  return collected;
-}
-
 export function collectWorkflowBlockIds(draft: WorkflowDefinitionDraftV1): ReadonlySet<string> {
   const ids = new Set<string>();
-  for (const block of walkWorkflowBlocks(draft.blocks)) {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
     ids.add(block.id);
     if (block.kind === 'parallel') {
       for (const branch of block.branches) ids.add(branch.id);
@@ -89,8 +67,15 @@ export function countWorkflowStepsV1(blocks: readonly WorkflowBlock[]): number {
     block.kind === 'step' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'wait').length;
 }
 
-export function findWorkflowBlock(draft: WorkflowDefinitionDraftV1, blockId: string): WorkflowBlock | null {
-  for (const block of walkWorkflowBlocks(draft.blocks)) {
+type WorkflowDraftLists = Pick<WorkflowDefinitionDraftV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'>;
+
+function hasPositionalWorkflowBranches(draft: WorkflowDraftLists): boolean {
+  return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))
+    .some(block => block.runWhen === 'failure' || block.runWhen === 'always');
+}
+
+export function findWorkflowBlock(draft: WorkflowDraftLists, blockId: string): WorkflowBlock | null {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
     if (block.id === blockId) return block;
   }
   return null;
@@ -98,7 +83,7 @@ export function findWorkflowBlock(draft: WorkflowDefinitionDraftV1, blockId: str
 
 /** The list a block belongs to, so Add and Move know their scope. */
 export function findWorkflowBlockListRef(
-  draft: WorkflowDefinitionDraftV1,
+  draft: WorkflowDraftLists,
   blockId: string,
 ): WorkflowBlockListRef | null {
   const search = (list: readonly WorkflowBlock[], ref: WorkflowBlockListRef): WorkflowBlockListRef | null => {
@@ -113,31 +98,60 @@ export function findWorkflowBlockListRef(
           break;
         case 'loop':
           found = search(block.body, { kind: 'loopBody', loopId: block.id });
+          if (!found && block.repetition.kind === 'evaluate' && block.repetition.evaluator.onFailure?.steps) {
+            found = search(block.repetition.evaluator.onFailure.steps, { kind: 'stepFailure', stepId: block.repetition.evaluator.id });
+          }
           break;
         case 'if':
           found = search(block.then, { kind: 'ifThen', ifId: block.id })
             ?? search(block.otherwise, { kind: 'ifOtherwise', ifId: block.id });
           break;
+        case 'group':
+          found = search(block.body, { kind: 'groupBody', groupId: block.id })
+            ?? search(block.always ?? [], { kind: 'groupAlways', groupId: block.id });
+          break;
         case 'step':
         case 'action':
         case 'workflow':
         case 'wait':
+          if (block.onFailure?.steps) found = search(block.onFailure.steps, { kind: 'stepFailure', stepId: block.id });
           break;
       }
       if (found !== null) return found;
     }
     return null;
   };
-  return search(draft.blocks, { kind: 'root' });
+  return search(draft.blocks, { kind: 'root' })
+    ?? search(draft.onRunFailure ?? [], { kind: 'onRunFailure' })
+    ?? search(draft.alwaysAtEnd ?? [], { kind: 'alwaysAtEnd' });
+}
+
+function workflowListOwnerId(ref: WorkflowBlockListRef): string | undefined {
+  switch (ref.kind) {
+    case 'root':
+    case 'onRunFailure':
+    case 'alwaysAtEnd': return undefined;
+    case 'loopBody': return ref.loopId;
+    case 'parallelBranch': return ref.parallelId;
+    case 'ifThen':
+    case 'ifOtherwise': return ref.ifId;
+    case 'groupBody':
+    case 'groupAlways': return ref.groupId;
+    case 'stepFailure': return ref.stepId;
+  }
 }
 
 /** A list addressed by its owning block, or null when that target does not exist. */
-export function getWorkflowBlockList(draft: WorkflowDefinitionDraftV1, ref: WorkflowBlockListRef): readonly WorkflowBlock[] | null {
+export function getWorkflowBlockList(draft: WorkflowDraftLists, ref: WorkflowBlockListRef): readonly WorkflowBlock[] | null {
   if (ref.kind === 'root') return draft.blocks;
-  const ownerId = ref.kind === 'loopBody' ? ref.loopId : ref.kind === 'parallelBranch' ? ref.parallelId : ref.ifId;
-  const owner = findWorkflowBlock(draft, ownerId);
+  if (ref.kind === 'onRunFailure' || ref.kind === 'alwaysAtEnd') return draft[ref.kind] ?? [];
+  const owner = findWorkflowBlock(draft, workflowListOwnerId(ref)!);
   if (ref.kind === 'loopBody') return owner?.kind === 'loop' ? owner.body : null;
   if (ref.kind === 'parallelBranch') return owner?.kind === 'parallel' ? owner.branches.find((branch) => branch.id === ref.branchId)?.blocks ?? null : null;
+  if (ref.kind === 'groupBody' || ref.kind === 'groupAlways') {
+    return owner?.kind === 'group' ? ref.kind === 'groupBody' ? owner.body : owner.always ?? [] : null;
+  }
+  if (ref.kind === 'stepFailure') return owner && 'onFailure' in owner && owner.onFailure ? owner.onFailure.steps ?? [] : null;
   return owner?.kind === 'if' ? ref.kind === 'ifThen' ? owner.then : owner.otherwise : null;
 }
 
@@ -166,8 +180,14 @@ function mapBlockList(
       case 'step':
       case 'action':
       case 'workflow':
-      case 'wait':
-        return block;
+      case 'wait': {
+        if (!block.onFailure) return block;
+        const prior = block.onFailure.steps ?? [];
+        const inner = target.kind === 'stepFailure' && target.stepId === block.id ? rewrite(prior) : mapBlockList(prior, target, rewrite);
+        if (inner === prior) return block;
+        changed = true;
+        return { ...block, onFailure: { ...block.onFailure, steps: [...inner] } };
+      }
       case 'parallel': {
         let branchChanged = false;
         const branches = block.branches.map((branch): WorkflowParallelBranch => {
@@ -188,9 +208,17 @@ function mapBlockList(
       case 'loop': {
         const isTarget = target.kind === 'loopBody' && target.loopId === block.id;
         const body = isTarget ? rewrite(block.body) : mapBlockList(block.body, target, rewrite);
-        if (body === block.body) return block;
+        let repetition = block.repetition;
+        if (repetition.kind === 'evaluate') {
+          const owner = [repetition.evaluator];
+          const mapped = mapBlockList(owner, target, rewrite);
+          if (mapped !== owner && (mapped[0]?.kind === 'step' || mapped[0]?.kind === 'action')) {
+            repetition = { ...repetition, evaluator: mapped[0] };
+          }
+        }
+        if (body === block.body && repetition === block.repetition) return block;
         changed = true;
-        return { ...block, body };
+        return { ...block, body, repetition };
       }
       case 'if': {
         const thenTarget = target.kind === 'ifThen' && target.ifId === block.id;
@@ -203,13 +231,38 @@ function mapBlockList(
         changed = true;
         return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
       }
+      case 'group': {
+        const priorAlways = block.always ?? [];
+        const body = target.kind === 'groupBody' && target.groupId === block.id ? rewrite(block.body) : mapBlockList(block.body, target, rewrite);
+        const always = target.kind === 'groupAlways' && target.groupId === block.id ? rewrite(priorAlways) : mapBlockList(priorAlways, target, rewrite);
+        if (body === block.body && always === priorAlways) return block;
+        changed = true;
+        return { ...block, body, ...(always === priorAlways ? {} : { always }) };
+      }
     }
   });
   return changed ? nextBlocks : blocks;
 }
 
+function mapDraftBlockList<TDraft extends WorkflowDraftLists>(
+  draft: TDraft, ref: WorkflowBlockListRef, rewrite: (list: readonly WorkflowBlock[]) => readonly WorkflowBlock[],
+): TDraft {
+  if (ref.kind === 'root' || ref.kind === 'onRunFailure' || ref.kind === 'alwaysAtEnd') {
+    const key = ref.kind === 'root' ? 'blocks' : ref.kind;
+    const list = draft[key] ?? [];
+    const next = rewrite(list);
+    return next === list ? draft : { ...draft, [key]: next };
+  }
+  const blocks = mapBlockList(draft.blocks, ref, rewrite);
+  const onRunFailure = draft.onRunFailure && mapBlockList(draft.onRunFailure, ref, rewrite);
+  const alwaysAtEnd = draft.alwaysAtEnd && mapBlockList(draft.alwaysAtEnd, ref, rewrite);
+  if (blocks === draft.blocks && onRunFailure === draft.onRunFailure && alwaysAtEnd === draft.alwaysAtEnd) return draft;
+  return { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
+    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) };
+}
+
 /** Replaces one block wherever it lives, preserving untouched subtree identity. */
-export function updateWorkflowBlock<TDraft extends Pick<WorkflowDefinitionV1, 'blocks'>>(
+export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
   draft: TDraft,
   blockId: string,
   update: (block: WorkflowBlock) => WorkflowBlock,
@@ -229,8 +282,13 @@ export function updateWorkflowBlock<TDraft extends Pick<WorkflowDefinitionV1, 'b
         case 'step':
         case 'action':
         case 'workflow':
-        case 'wait':
-          return block;
+        case 'wait': {
+          if (!block.onFailure?.steps) return block;
+          const steps = rewriteList(block.onFailure.steps);
+          if (steps === block.onFailure.steps) return block;
+          listChanged = true;
+          return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
+        }
         case 'parallel': {
           let branchChanged = false;
           const branches = block.branches.map((branch): WorkflowParallelBranch => {
@@ -246,8 +304,9 @@ export function updateWorkflowBlock<TDraft extends Pick<WorkflowDefinitionV1, 'b
         case 'loop': {
           const body = rewriteList(block.body);
           let repetition = block.repetition;
-          if (block.repetition.kind === 'evaluate' && block.repetition.evaluator.id === blockId) {
-            const replacement = update(block.repetition.evaluator);
+          if (block.repetition.kind === 'evaluate') {
+            const evaluator = block.repetition.evaluator;
+            const replacement = evaluator.id === blockId ? update(evaluator) : rewriteList([evaluator])[0]!;
             if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
               repetition = { ...block.repetition, evaluator: replacement };
               changed = true;
@@ -264,13 +323,23 @@ export function updateWorkflowBlock<TDraft extends Pick<WorkflowDefinitionV1, 'b
           listChanged = true;
           return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
         }
+        case 'group': {
+          const body = rewriteList(block.body);
+          const always = block.always && rewriteList(block.always);
+          if (body === block.body && always === block.always) return block;
+          listChanged = true;
+          return { ...block, body, ...(always === undefined ? {} : { always }) };
+        }
       }
     });
     return listChanged ? next : list;
   };
 
   const blocks = rewriteList(draft.blocks);
-  return changed || blocks !== draft.blocks ? { ...draft, blocks } : draft;
+  const onRunFailure = draft.onRunFailure && rewriteList(draft.onRunFailure);
+  const alwaysAtEnd = draft.alwaysAtEnd && rewriteList(draft.alwaysAtEnd);
+  return changed ? { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
+    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) } : draft;
 }
 
 /** The editor and edit Action share the same authored-name mutation. */
@@ -316,14 +385,12 @@ export function setWorkflowParallelBranchName<TDraft extends WorkflowDefinitionD
  */
 export function resolvePreviousResultInputForInsertion(
   draft: WorkflowDefinitionDraftV1,
-  params: Readonly<{ list: WorkflowBlockListRef; afterBlockId?: string | null }>,
+  params: Readonly<{ list: WorkflowBlockListRef; afterBlockId?: string | null; index?: number }>,
 ): WorkflowAuthoredResultReference | null {
-  let siblings: readonly WorkflowBlock[] = [];
-  mapBlockList(draft.blocks, params.list, (list) => {
-    siblings = list;
-    return list;
-  });
-  const anchorIndex = params.afterBlockId == null
+  const siblings = getWorkflowBlockList(draft, params.list) ?? [];
+  const anchorIndex = params.index !== undefined
+    ? params.index - 1
+    : params.afterBlockId == null
     ? siblings.length - 1
     : siblings.findIndex((block) => block.id === params.afterBlockId);
   const previous = anchorIndex < 0 ? undefined : siblings[anchorIndex];
@@ -354,19 +421,22 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     switch (value.kind) {
       case 'exists': return { ...value, value: reference(value.value) };
       case 'compare': return { ...value, left: reference(value.left), right: reference(value.right) };
+      case 'anomaly': return { ...value, series: reference(value.series) as typeof value.series };
       case 'all':
       case 'any': return { ...value, conditions: value.conditions.map(condition) };
       case 'not': return { ...value, condition: condition(value.condition) };
     }
   };
   const guarded = 'onlyWhen' in block && block.onlyWhen !== undefined ? { onlyWhen: condition(block.onlyWhen) } : {};
+  const failure = 'onFailure' in block && block.onFailure?.steps !== undefined
+    ? { onFailure: { ...block.onFailure, steps: block.onFailure.steps.map(rewrite.child) } } : {};
   const leaf = (evaluator: WorkflowStep | WorkflowActionLeafV1): WorkflowStep | WorkflowActionLeafV1 => {
     const rewritten = rewrite.child(evaluator);
     return rewritten.kind === 'step' || rewritten.kind === 'action' ? rewritten : evaluator;
   };
   switch (block.kind) {
     case 'step': return {
-      ...block, ...guarded,
+      ...block, ...guarded, ...failure,
       input: block.input.map(reference),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
       ...(block.execution === undefined ? {} : { execution: {
@@ -388,15 +458,17 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
       } }),
     };
     case 'action': return {
-      ...block, ...guarded,
+      ...block, ...guarded, ...failure,
       input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key,
-        value.kind === 'list' ? { ...value, items: value.items.map((item) => item.kind === 'origin_session_id' ? item : reference(item)) }
-          : value.kind === 'origin_session_id' ? value : reference(value)])),
+        mapWorkflowActionFieldReferencesV1(value, (item) => item.kind === 'origin_session_id' ? item : reference(item))])),
     };
-    case 'workflow': return { ...block, ...guarded, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
-    case 'wait': return { ...block, ...guarded };
+    case 'workflow': return { ...block, ...guarded, ...failure, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
+    case 'wait': return { ...block, ...guarded, ...failure,
+      ...(block.input === undefined ? {} : { input: block.input.map(reference) }) };
     case 'parallel': return { ...block, ...guarded, branches: block.branches.map((branch) => ({ ...branch, blocks: branch.blocks.map(rewrite.child) })) };
     case 'if': return { ...block, ...guarded, when: condition(block.when), then: block.then.map(rewrite.child), otherwise: block.otherwise.map(rewrite.child) };
+    case 'group': return { ...block, ...guarded, body: block.body.map(rewrite.child),
+      ...(block.always === undefined ? {} : { always: block.always.map(rewrite.child) }) };
     case 'loop': {
       const repetition = block.repetition;
       const maxIterations = 'maxIterations' in repetition && typeof repetition.maxIterations !== 'number'
@@ -436,10 +508,13 @@ export function copyWorkflowBlocks(
   const result = (ref: WorkflowAuthoredResultReference): WorkflowAuthoredResultReference => {
     // A loop's aggregate is keyed by its child block ids; named JSON result fields are not ids.
     const path = [...ref.path];
-    if (sourceBlocks.get(ref.producer.blockId)?.kind === 'loop') {
+    const source = sourceBlocks.get(ref.producer.blockId);
+    if (source?.kind === 'loop') {
       const childIndex = path[0] === 'last' ? 1 : path[0] === 'iterations' && typeof path[1] === 'number' ? 2 : -1;
       const child = path[childIndex];
       if (typeof child === 'string' && ids.has(child)) path[childIndex] = ids.get(child)!;
+    } else if (source?.kind === 'group' && typeof path[0] === 'string') {
+      path[0] = ids.get(path[0]) ?? path[0];
     }
     return { ...ref, producer: producer(ref.producer), path };
   };
@@ -512,6 +587,9 @@ export function createWorkflowResultFieldLocator(
         case 'if':
           producer = child([...producer.then, ...producer.otherwise], ref.path[pathIndex++]);
           break;
+        case 'group':
+          producer = child(workflowGroupInvocationBlocksV1(producer), ref.path[pathIndex++]);
+          break;
         default: {
           const field = ref.path[pathIndex];
           return typeof field === 'string' ? { producerBlockId: producer.id, field, pathIndex } : null;
@@ -535,9 +613,10 @@ export function listWorkflowResultFieldConsumers(
   producerBlockId: string,
   field: string,
 ): readonly WorkflowResultFieldConsumer[] {
-  const reads = readsResultField(createWorkflowResultFieldLocator(draft.blocks), producerBlockId, field);
+  const blocks = workflowDefinitionInvocationBlocksV1(draft);
+  const reads = readsResultField(createWorkflowResultFieldLocator(blocks), producerBlockId, field);
   const consumers: WorkflowResultFieldConsumer[] = [];
-  for (const block of walkWorkflowBlocks(draft.blocks)) {
+  for (const block of walkWorkflowBlocks(blocks)) {
     let found = false;
     rewriteWorkflowBlockReferences(block, { ...READ_ONLY_REWRITE, reference: (ref) => { if (reads(ref) !== null) found = true; return ref; } });
     if (found) consumers.push({ blockId: block.id });
@@ -568,7 +647,7 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
     projection.fields.map((field) => field.name === from ? { ...field, name } : field),
     { closed: projection.closed },
   );
-  const reads = readsResultField(createWorkflowResultFieldLocator(draft.blocks), producerBlockId, from);
+  const reads = readsResultField(createWorkflowResultFieldLocator(workflowDefinitionInvocationBlocksV1(draft)), producerBlockId, from);
   const rename = (ref: WorkflowValueReference): WorkflowValueReference => {
     const index = reads(ref);
     return index !== null && (ref.kind === 'result' || ref.kind === 'loop_trailing_count')
@@ -591,26 +670,64 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
 export function duplicateWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft, blockId: string,
 ): Readonly<{ draft: TDraft; blockId: string | null }> {
+  if (hasPositionalWorkflowBranches(draft)) return { draft, blockId: null };
   const source = findWorkflowBlock(draft, blockId);
   const list = findWorkflowBlockListRef(draft, blockId);
   if (source === null || list === null) return { draft, blockId: null };
   const copy = copyWorkflowBlocks([source], collectWorkflowBlockIds(draft)).blocks[0]!;
-  return { draft: insertWorkflowBlock(draft, { list, block: copy, afterBlockId: blockId }), blockId: copy.id };
+  return { draft: insertPreparedWorkflowBlock(draft, { list, block: copy, afterBlockId: blockId }), blockId: copy.id };
 }
 
+/**
+ * A place between the blocks of one list, as a structured canvas draws it: `index` 0 is before the
+ * first block and `index` = length is after the last, counted in the list as it stands.
+ */
+export type WorkflowBlockSlot = Readonly<{ list: WorkflowBlockListRef; index: number }>;
 
 export function insertWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft,
-  params: Readonly<{ list: WorkflowBlockListRef; block: WorkflowBlock; afterBlockId?: string | null }>,
+  params: Readonly<{ list: WorkflowBlockListRef; block: WorkflowBlock; afterBlockId?: string | null; index?: number }>,
 ): TDraft {
-  const blocks = mapBlockList(draft.blocks, params.list, (list) => {
-    const anchor = params.afterBlockId == null
+  return hasPositionalWorkflowBranches(draft) ? draft : insertPreparedWorkflowBlock(draft, params);
+}
+
+function insertPreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+  draft: TDraft,
+  params: Readonly<{ list: WorkflowBlockListRef; block: WorkflowBlock; afterBlockId?: string | null; index?: number }>,
+): TDraft {
+  return mapDraftBlockList(draft, params.list, (list) => {
+    const anchor = params.index !== undefined
+      ? Math.min(Math.max(params.index, 0), list.length)
+      : params.afterBlockId == null
       ? list.length
       : list.findIndex((block) => block.id === params.afterBlockId) + 1;
-    const position = anchor <= 0 ? list.length : anchor;
+    const position = anchor <= 0 && params.index === undefined ? list.length : anchor;
     return [...list.slice(0, position), params.block, ...list.slice(position)];
   });
-  return blocks === draft.blocks ? draft : { ...draft, blocks };
+}
+
+/**
+ * Drag-into-slot: moves a block to a slot of any list, keeping its id (so every reference and the
+ * workflow's report survive). A slot beside the block itself, or one inside the block, changes nothing.
+ */
+export function moveWorkflowBlockToSlot<TDraft extends WorkflowDefinitionDraftV1>(
+  draft: TDraft,
+  blockId: string,
+  slot: WorkflowBlockSlot,
+): TDraft {
+  if (hasPositionalWorkflowBranches(draft)) return draft;
+  const block = findWorkflowBlock(draft, blockId);
+  const from = findWorkflowBlockListRef(draft, blockId);
+  const destination = getWorkflowBlockList(draft, slot.list);
+  if (block === null || from === null || destination === null
+    || !Number.isSafeInteger(slot.index) || slot.index < 0 || slot.index > destination.length) return draft;
+  // A container cannot move into one of its own lists.
+  const ownerId = workflowListOwnerId(slot.list);
+  if (ownerId !== undefined && (ownerId === blockId || findWorkflowBlock({ blocks: [block] }, ownerId) !== null)) return draft;
+  const fromIndex = destination.findIndex((entry) => entry.id === blockId);
+  if (fromIndex >= 0 && (slot.index === fromIndex || slot.index === fromIndex + 1)) return draft;
+  const index = fromIndex >= 0 && fromIndex < slot.index ? slot.index - 1 : slot.index;
+  return insertPreparedWorkflowBlock(detachWorkflowBlock(draft, blockId), { list: slot.list, block, index });
 }
 
 /**
@@ -629,21 +746,30 @@ export type WorkflowBlockRemoval = Readonly<{
   block: WorkflowBlock;
 }>;
 
-export function removeWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
-  draft: TDraft,
-  blockId: string,
-): Readonly<{
+type WorkflowBlockRemovalResult<TDraft> = Readonly<{
   draft: TDraft;
   removed: WorkflowBlock | null;
   removal: WorkflowBlockRemoval | null;
-}> {
+}>;
+
+export function removeWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+  draft: TDraft,
+  blockId: string,
+): WorkflowBlockRemovalResult<TDraft> {
+  return hasPositionalWorkflowBranches(draft) ? { draft, removed: null, removal: null } : removePreparedWorkflowBlock(draft, blockId);
+}
+
+function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+  draft: TDraft,
+  blockId: string,
+): WorkflowBlockRemovalResult<TDraft> {
   const removed = findWorkflowBlock(draft, blockId);
   if (removed === null) return { draft, removed: null, removal: null };
   const listRef = findWorkflowBlockListRef(draft, blockId);
   if (listRef === null) return { draft, removed: null, removal: null };
 
   let removedIndex = -1;
-  const blocks = mapBlockList(draft.blocks, listRef, (list) => {
+  const updated = mapDraftBlockList(draft, listRef, (list) => {
     const index = list.findIndex((block) => block.id === blockId);
     if (index < 0) return list;
     removedIndex = index;
@@ -654,11 +780,11 @@ export function removeWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
     : { list: listRef, index: removedIndex, block: removed };
   const finalOutput = draft.finalOutput?.producer.blockId === blockId ? undefined : draft.finalOutput;
   const next: TDraft = finalOutput === draft.finalOutput
-    ? { ...draft, blocks }
-    : { ...draft, blocks, ...(finalOutput === undefined ? {} : { finalOutput }) };
+    ? updated
+    : { ...updated, ...(finalOutput === undefined ? {} : { finalOutput }) };
   if (finalOutput === undefined && draft.finalOutput !== undefined) {
     const { finalOutput: _dropped, ...rest } = next;
-    return { draft: { ...rest, blocks } as TDraft, removed, removal };
+    return { draft: rest as TDraft, removed, removal };
   }
   return { draft: next, removed, removal };
 }
@@ -676,12 +802,11 @@ export function restoreWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft,
   removal: WorkflowBlockRemoval,
 ): TDraft {
-  if (findWorkflowBlock(draft, removal.block.id) !== null) return draft;
-  const blocks = mapBlockList(draft.blocks, removal.list, (list) => {
+  if (hasPositionalWorkflowBranches(draft) || findWorkflowBlock(draft, removal.block.id) !== null) return draft;
+  return mapDraftBlockList(draft, removal.list, (list) => {
     const position = Math.min(Math.max(removal.index, 0), list.length);
     return [...list.slice(0, position), removal.block, ...list.slice(position)];
   });
-  return blocks === draft.blocks ? draft : { ...draft, blocks };
 }
 
 /**
@@ -700,11 +825,10 @@ function detachWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
 ): TDraft {
   const listRef = findWorkflowBlockListRef(draft, blockId);
   if (listRef === null) return draft;
-  const blocks = mapBlockList(draft.blocks, listRef, (list) => {
+  return mapDraftBlockList(draft, listRef, (list) => {
     const index = list.findIndex((block) => block.id === blockId);
     return index < 0 ? list : [...list.slice(0, index), ...list.slice(index + 1)];
   });
-  return blocks === draft.blocks ? draft : { ...draft, blocks };
 }
 
 export type WorkflowBlockMoveDirection = 'up' | 'down' | 'in' | 'out';
@@ -720,13 +844,21 @@ export function moveWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
   blockId: string,
   direction: WorkflowBlockMoveDirection,
 ): TDraft {
+  return hasPositionalWorkflowBranches(draft) ? draft : movePreparedWorkflowBlock(draft, blockId, direction);
+}
+
+function movePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+  draft: TDraft,
+  blockId: string,
+  direction: WorkflowBlockMoveDirection,
+): TDraft {
   const listRef = findWorkflowBlockListRef(draft, blockId);
   if (listRef === null) return draft;
   const block = findWorkflowBlock(draft, blockId);
   if (block === null) return draft;
 
   if (direction === 'up' || direction === 'down') {
-    const blocks = mapBlockList(draft.blocks, listRef, (list) => {
+    return mapDraftBlockList(draft, listRef, (list) => {
       const index = list.findIndex((entry) => entry.id === blockId);
       const target = direction === 'up' ? index - 1 : index + 1;
       if (index < 0 || target < 0 || target >= list.length) return list;
@@ -735,30 +867,22 @@ export function moveWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
       next[target] = list[index]!;
       return next;
     });
-    return blocks === draft.blocks ? draft : { ...draft, blocks };
   }
 
   if (direction === 'in') {
-    let container: WorkflowBlock | null = null;
-    mapBlockList(draft.blocks, listRef, (list) => {
-      const index = list.findIndex((entry) => entry.id === blockId);
-      container = index > 0 ? list[index - 1]! : null;
-      return list;
-    });
-    const previous = container as WorkflowBlock | null;
-    if (previous === null || previous.kind === 'step') return draft;
+    const siblings = getWorkflowBlockList(draft, listRef) ?? [];
+    const previous = siblings[siblings.findIndex(entry => entry.id === blockId) - 1];
+    if (!previous || previous.kind === 'step') return draft;
     const destination = resolveDefaultChildListRef(previous);
     if (destination === null) return draft;
-    return insertWorkflowBlock(detachWorkflowBlock(draft, blockId), { list: destination, block });
+    return insertPreparedWorkflowBlock(detachWorkflowBlock(draft, blockId), { list: destination, block });
   }
 
-  if (listRef.kind === 'root') return draft;
-  const containerId = listRef.kind === 'parallelBranch' ? listRef.parallelId
-    : listRef.kind === 'loopBody' ? listRef.loopId
-      : listRef.ifId;
+  const containerId = workflowListOwnerId(listRef);
+  if (containerId === undefined) return draft;
   const outerList = findWorkflowBlockListRef(draft, containerId);
   if (outerList === null) return draft;
-  return insertWorkflowBlock(detachWorkflowBlock(draft, blockId), {
+  return insertPreparedWorkflowBlock(detachWorkflowBlock(draft, blockId), {
     list: outerList,
     block,
     afterBlockId: containerId,
@@ -777,6 +901,8 @@ function resolveDefaultChildListRef(container: WorkflowBlock): WorkflowBlockList
       return { kind: 'loopBody', loopId: container.id };
     case 'if':
       return { kind: 'ifThen', ifId: container.id };
+    case 'group':
+      return { kind: 'groupBody', groupId: container.id };
     case 'step':
     case 'action':
     case 'workflow':
@@ -883,7 +1009,7 @@ export function createWorkflowLeafBlock(seed: WorkflowLeafBlockSeed, takenIds: R
     case 'wait':
       return {
         kind: 'wait', id: createWorkflowBlockId('wait', takenIds),
-        document: { text: '', references: [], attachments: [] }, result: { kind: 'text' },
+        document: { text: '', references: [], attachments: [] },
       };
   }
 }
@@ -1097,15 +1223,13 @@ function materializeInsertedBlock(input: unknown, takenIds: ReadonlySet<string>)
     } else if (prefix === 'branch') {
       appendBlocks(value.blocks);
     }
+    if (value.kind !== 'parallel' && prefix !== 'branch') {
+      for (const { blocks } of workflowChildLists(value, false)) appendBlocks(blocks);
+    }
     if (value.kind === 'loop') {
-      appendBlocks(value.body);
       if (value.repetition && typeof value.repetition === 'object' && 'evaluator' in value.repetition) {
         appendBlocks([value.repetition.evaluator]);
       }
-    }
-    if (value.kind === 'if') {
-      appendBlocks(value.then);
-      appendBlocks(value.otherwise);
     }
     for (let index = children.length - 1; index >= 0; index -= 1) pending.push(children[index]!);
   }
@@ -1121,26 +1245,30 @@ function materializeInsertedBlock(input: unknown, takenIds: ReadonlySet<string>)
 }
 export const WorkflowBlockListRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('root') }),
+  z.strictObject({ kind: z.literal('onRunFailure') }),
+  z.strictObject({ kind: z.literal('alwaysAtEnd') }),
+  z.strictObject({ kind: z.literal('groupBody'), groupId: WorkflowBlockIdSchema }),
+  z.strictObject({ kind: z.literal('groupAlways'), groupId: WorkflowBlockIdSchema }),
+  z.strictObject({ kind: z.literal('stepFailure'), stepId: WorkflowBlockIdSchema }),
   z.strictObject({ kind: z.literal('loopBody'), loopId: WorkflowBlockIdSchema }),
   z.strictObject({ kind: z.literal('ifThen'), ifId: WorkflowBlockIdSchema }),
   z.strictObject({ kind: z.literal('ifOtherwise'), ifId: WorkflowBlockIdSchema }),
   z.strictObject({ kind: z.literal('parallelBranch'), parallelId: WorkflowBlockIdSchema, branchId: WorkflowBlockIdSchema }),
 ]));
 
-type WorkflowSelectionEdit<TKind extends string, TSelection extends object> = {
-  [TField in keyof TSelection]-?: { kind: TKind; field: TField; value?: TSelection[TField] }
+type WorkflowSelectionEdit<TKind extends string, TSelection extends object, TTarget extends object> = {
+  [TField in keyof TSelection]-?: { kind: TKind; field: TField; value?: TSelection[TField] } & TTarget
 }[keyof TSelection];
+type WorkflowSelectionEditSchema<TKind extends string, TTarget extends object> = z.ZodMiniType<
+  WorkflowSelectionEdit<TKind, WorkflowStepExecutionSelection, TTarget>,
+  WorkflowSelectionEdit<TKind, z.input<typeof WorkflowStepExecutionSelectionSchema>, TTarget>>;
 
-function selectionEditSchema<TKind extends 'set_default' | 'set_step_setting'>(kind: TKind) {
-  const variants = Object.entries(WorkflowStepExecutionSelectionSchema.shape).map(([field, value]) => z.strictObject({
+/** One strict variant per selection field; each caller states its concrete edit type, so no generic conditional is cast. */
+function selectionEditUnion(kind: 'set_default' | 'set_step_setting') {
+  return z.union(Object.entries(WorkflowStepExecutionSelectionSchema.shape).map(([field, value]) => z.strictObject({
     kind: z.literal(kind), field: z.literal(field), value,
     ...(kind === 'set_step_setting' ? { blockId: WorkflowBlockIdSchema } : {}),
-  }));
-  return z.union(variants) as z.ZodMiniType<
-    WorkflowSelectionEdit<TKind, WorkflowStepExecutionSelection> & (TKind extends 'set_step_setting' ? { blockId: string } : object),
-    WorkflowSelectionEdit<TKind, z.input<typeof WorkflowStepExecutionSelectionSchema>>
-      & (TKind extends 'set_step_setting' ? { blockId: string } : object)
-  >;
+  })));
 }
 
 export const WorkflowDefinitionEditOpV1Schema = lazyZodSchema(() => z.union([
@@ -1148,11 +1276,13 @@ export const WorkflowDefinitionEditOpV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('replace_block'), blockId: WorkflowBlockIdSchema, block: WorkflowBlockSchema }),
   z.strictObject({ kind: z.literal('remove_block'), blockId: WorkflowBlockIdSchema }),
   z.strictObject({ kind: z.literal('move_block'), blockId: WorkflowBlockIdSchema, direction: z.enum(['up', 'down', 'in', 'out']) }),
+  z.strictObject({ kind: z.literal('move_block'), blockId: WorkflowBlockIdSchema,
+    slot: z.strictObject({ list: WorkflowBlockListRefV1Schema, index: z.int().check(z.nonnegative()) }) }),
   z.strictObject({ kind: z.literal('set_step_prompt'), blockId: WorkflowBlockIdSchema, text: z.string() }),
   z.strictObject({ kind: z.literal('set_block_name'), blockId: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema }),
-  selectionEditSchema('set_step_setting'),
+  selectionEditUnion('set_step_setting') as WorkflowSelectionEditSchema<'set_step_setting', { blockId: string }>,
   z.strictObject({ kind: z.literal('set_step_setting'), blockId: WorkflowBlockIdSchema, field: z.literal('timeoutMs'), value: WorkflowStepSchema.shape.timeoutMs }),
-  selectionEditSchema('set_default'),
+  selectionEditUnion('set_default') as WorkflowSelectionEditSchema<'set_default', object>,
   z.strictObject({ kind: z.literal('set_inputs'), inputs: z.array(WorkflowInputDefinitionSchema) }),
   z.strictObject({ kind: z.literal('upsert_role'), role: WorkflowRoleV1Schema }),
   z.strictObject({ kind: z.literal('remove_role'), roleId: RoleOverrideV1Schema.shape.roleId }),
@@ -1185,6 +1315,11 @@ export function applyWorkflowDefinitionEditsV1<TDraft extends WorkflowDefinition
   draft: TDraft,
   ops: readonly WorkflowDefinitionEditOpV1[],
 ): WorkflowDefinitionEditsResultV1<TDraft> {
+  const firstStructuralOp = ops.findIndex(op => op.kind === 'insert_block' || op.kind === 'replace_block'
+    || op.kind === 'remove_block' || op.kind === 'move_block');
+  if (firstStructuralOp >= 0 && hasPositionalWorkflowBranches(draft)) {
+    return { ok: false, issue: { opIndex: firstStructuralOp, code: 'invalid_target' } };
+  }
   let next = draft;
   const changed = new Set<string>();
   for (const [opIndex, op] of ops.entries()) {
@@ -1197,26 +1332,27 @@ export function applyWorkflowDefinitionEditsV1<TDraft extends WorkflowDefinition
         const list = getWorkflowBlockList(next, op.list);
         if (!list || (op.afterBlockId !== undefined && !list.some((block) => block.id === op.afterBlockId))) return fail('invalid_target');
         const block = materializeInsertedBlock(op.block, collectWorkflowBlockIds(next));
-        if (!block.success) return fail('invalid_target');
-        next = insertWorkflowBlock(next, { list: op.list, block: block.data, afterBlockId: op.afterBlockId });
+        if (!block.success || walkWorkflowBlocks([block.data]).some(entry => entry.runWhen !== undefined)) return fail('invalid_target');
+        next = insertPreparedWorkflowBlock(next, { list: op.list, block: block.data, afterBlockId: op.afterBlockId });
         for (const inserted of walkWorkflowBlocks([block.data])) changed.add(inserted.id);
         break;
       }
       case 'replace_block':
         if (target?.kind === 'step' && findWorkflowBlockListRef(next, op.blockId) === null && op.block.kind !== 'step') return fail('invalid_target');
-        if (walkWorkflowBlocks([op.block]).some((block) => (block.kind === 'step' || block.kind === 'wait')
-          && findInvalidWorkflowResultFieldName(block.result) !== null)) return fail('invalid_target');
+        if (walkWorkflowBlocks([op.block]).some(block => block.runWhen !== undefined
+          || ((block.kind === 'step' || block.kind === 'wait') && findInvalidWorkflowResultFieldName(block.result) !== null))) return fail('invalid_target');
         next = updateWorkflowBlock(next, op.blockId, () => op.block);
         for (const replaced of walkWorkflowBlocks([op.block])) changed.add(replaced.id);
         break;
       case 'remove_block': {
-        const removal = removeWorkflowBlock(next, op.blockId);
+        const removal = removePreparedWorkflowBlock(next, op.blockId);
         if (!removal.removed) return fail('invalid_target');
         next = removal.draft;
         break;
       }
       case 'move_block':
-        next = moveWorkflowBlock(next, op.blockId, op.direction);
+        next = 'slot' in op ? moveWorkflowBlockToSlot(next, op.blockId, op.slot)
+          : movePreparedWorkflowBlock(next, op.blockId, op.direction);
         if (next === before) return fail('invalid_target');
         changed.add(op.blockId);
         break;
@@ -1264,6 +1400,6 @@ export function applyWorkflowDefinitionEditsV1<TDraft extends WorkflowDefinition
     }
   }
   if (changed.size === 0) return { ok: true, draft: next, changedBlockIds: [] };
-  const surviving = new Set(walkWorkflowBlocks(next.blocks).map((block) => block.id));
+  const surviving = new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(next)).map((block) => block.id));
   return { ok: true, draft: next, changedBlockIds: [...changed].filter((id) => surviving.has(id)) };
 }

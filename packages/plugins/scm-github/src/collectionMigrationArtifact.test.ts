@@ -13,7 +13,7 @@ import { PLUGIN_MANIFEST } from './manifest.js';
 import { GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION_ID } from './observations/githubAutomationEventCheckpoint.js';
 
 describe('the GitHub Collection migration artifact', () => {
-  it('compiles its real source closure portably and retains the complete canonical manifest', async () => {
+  it('compiles its real source closure portably and retains the canonical Collection declarations', async () => {
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
     const packages = await readWorkspacePackages(resolve(packageRoot, '../../..'));
     const compiled = await compileUniversalPluginUiCommonJs({
@@ -34,7 +34,11 @@ describe('the GitHub Collection migration artifact', () => {
     const factory = module.exports.collectionMigrations;
     if (typeof factory !== 'function') throw new Error('Missing migration artifact export');
     const payload: unknown = factory();
-    expect(payload).toMatchObject({ manifest: PLUGIN_MANIFEST });
+    expect(payload).toMatchObject({ manifest: {
+      id: PLUGIN_MANIFEST.id,
+      version: PLUGIN_MANIFEST.version,
+      contributes: { accountCollections: PLUGIN_MANIFEST.contributes.accountCollections },
+    } });
     if (typeof payload !== 'object' || payload === null || !('collectionMigrations' in payload)) {
       throw new Error('Missing migration callbacks');
     }

@@ -4,9 +4,11 @@ import type {
   MachineProcessesAnswerV1,
   NotHappierRowV1,
   OwnerRowV1,
+  ProcessOwnerRefV1,
   ProcessOwnershipLevelV1,
   ProcessRowV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import type { TranslationKeyNoParams } from '@/text';
 
 import { selectMachineProcessesLeftBehind } from '@/sync/domains/machines/processes/selectMachineProcessesLeftBehind';
 import { attributeMachineUsage, type MachineUsageFacts } from '@happier-dev/protocol/machines/resources/machineUsageAttribution';
@@ -105,8 +107,35 @@ export type MachineProcessesViewInput = Readonly<{
   ownersOnly?: boolean;
   /** Only Left behind (`filter=leftBehind`); its count and figures are unchanged. */
   leftBehindOnly?: boolean;
+  /** The Kind select: only owners of this kind, and the Left behind rows such owners left. */
+  kind?: ProcessOwnerKind | null;
   limit?: number;
 }>;
+
+export type ProcessOwnerKind = ProcessOwnerRefV1['kind'];
+
+/**
+ * Every owner kind the Processes wire carries, with its Kind select title. Keyed by the protocol's owner union, so a
+ * kind added there must be named here before this compiles; its order is the select's order.
+ */
+export const PROCESS_OWNER_KIND_TITLE_KEYS = {
+  session: 'machineProcesses.kind.session',
+  terminal: 'machineProcesses.kind.terminal',
+  service: 'machineProcesses.kind.service',
+  container: 'machineProcesses.kind.container',
+  run: 'machineProcesses.kind.run',
+  browser_sidecar: 'machineProcesses.kind.browser_sidecar',
+  workspace_sync: 'machineProcesses.kind.workspace_sync',
+  happier: 'machineProcesses.kind.happier',
+} as const satisfies Readonly<Record<ProcessOwnerKind, TranslationKeyNoParams>>;
+
+const PROCESS_OWNER_KINDS = Object.keys(PROCESS_OWNER_KIND_TITLE_KEYS) as readonly ProcessOwnerKind[];
+
+/** The owner kinds this answer holds (its owners and what they left behind), in the owner union's order. */
+export function listMachineProcessesKinds(answer: Pick<MachineProcessesAnswerV1, 'owners' | 'leftBehind'>): readonly ProcessOwnerKind[] {
+  const held = new Set<ProcessOwnerKind>([...answer.owners.map((row) => row.owner.kind), ...answer.leftBehind.map((row) => row.owner.kind)]);
+  return PROCESS_OWNER_KINDS.filter((kind) => held.has(kind));
+}
 
 export type MachineProcessesMatch = Readonly<
   { matched: number; total: number } & Figures
@@ -146,8 +175,8 @@ function compareFigures(sort: ProcessesSort) {
 function sum(values: readonly (number | null | undefined)[]): number | null {
   let total = 0;
   for (const value of values) {
-    if (value === null) return null;
-    total += value ?? 0;
+    if (value == null) return null;
+    total += value;
   }
   return total;
 }
@@ -170,11 +199,13 @@ function matchesProcess(row: ProcessRowV1, query: string): boolean {
 }
 
 /** The root a person thinks of as the owner itself (a session's runner): the earliest of its top-level processes. */
-function resolveOwnerRoot(owner: OwnerRowV1): ProcessRowV1 | null {
+function resolveOwnerRoot(owner: OwnerRowV1, memberIds?: ReadonlySet<string>): ProcessRowV1 | null {
+  const ids = memberIds ?? new Set(owner.members.map((row) => row.rowId));
   const top = owner.members.filter(
     (row) =>
       row.parentRowId === owner.rowId ||
-      !owner.members.some((other) => other.rowId === row.parentRowId),
+      row.parentRowId == null ||
+      !ids.has(row.parentRowId),
   );
   return (
     [...top].sort(
@@ -207,8 +238,11 @@ function foldIdle<T extends ProcessesItem>(
   if (input.sort.key !== 'cpu' || input.query?.trim())
     return { shown: siblings, folded: new Set() };
   let start = siblings.length;
-  while (start > 0 && (siblings[start - 1]!.cpuPercent ?? 0) < IDLE_CPU_PERCENT)
+  while (start > 0) {
+    const cpuPercent = siblings[start - 1]!.cpuPercent;
+    if (cpuPercent === null || cpuPercent >= IDLE_CPU_PERCENT) break;
     start -= 1;
+  }
   const idle = siblings.slice(start);
   const key = `f:${parentKey ?? group}`;
   if (idle.length < FOLD_MIN_ROWS || input.unfolded?.has(key))
@@ -243,12 +277,14 @@ function buildOwner(
   query: string,
 ): OwnerBuild | null {
   const ownerKey = ownerKeyOf(owner);
-  const root = resolveOwnerRoot(owner);
+  const memberIds = new Set(owner.members.map((row) => row.rowId));
+  const root = resolveOwnerRoot(owner, memberIds);
   // The root folds into its owner row when it is the owner's only top-level process.
   const topLevel = owner.members.filter(
     (row) =>
       row.parentRowId === owner.rowId ||
-      !owner.members.some((other) => other.rowId === row.parentRowId),
+      row.parentRowId == null ||
+      !memberIds.has(row.parentRowId),
   );
   const absorbedRoot = topLevel.length === 1 ? root : null;
   const parentOf = (row: ProcessRowV1): string => {
@@ -258,7 +294,7 @@ function buildOwner(
       row.parentRowId === absorbedRoot?.rowId
     )
       return ownerKey;
-    return owner.members.some((other) => other.rowId === row.parentRowId)
+    return memberIds.has(row.parentRowId)
       ? `p:${row.parentRowId}`
       : ownerKey;
   };
@@ -268,7 +304,12 @@ function buildOwner(
   const children = new Map<string, ProcessRowV1[]>();
   for (const row of members) {
     const parent = parentOf(row);
-    children.set(parent, [...(children.get(parent) ?? []), row]);
+    let list = children.get(parent);
+    if (!list) {
+      list = [];
+      children.set(parent, list);
+    }
+    list.push(row);
   }
   const ownerTitle = input.ownerTitle?.(owner)?.toLocaleLowerCase() ?? '';
   const ownerMatches =
@@ -365,7 +406,9 @@ export function buildMachineProcessesView(
   const revealKeys: string[] = [];
   let matched = 0;
 
+  const kind = input.kind ?? null;
   const owners = answer.owners
+    .filter((owner) => kind === null || owner.owner.kind === kind)
     .map((owner) => buildOwner(owner, input, query))
     .filter(
       (build): build is OwnerBuild =>
@@ -394,6 +437,7 @@ export function buildMachineProcessesView(
   } else {
     const shownOwners =
       input.limit === undefined ? owners : owners.slice(0, input.limit);
+    const shownOwnerByKey = new Map(shownOwners.map((build) => [build.owner.key, build] as const));
     const { shown, folded } = foldIdle(
       shownOwners.map((build) => build.owner),
       input,
@@ -404,9 +448,7 @@ export function buildMachineProcessesView(
     for (const owner of shown) {
       items.push(owner);
       if (owner.kind !== 'owner') continue;
-      const build = shownOwners.find(
-        (candidate) => candidate.owner.key === owner.key,
-      )!;
+      const build = shownOwnerByKey.get(owner.key)!;
       if (folded.has(owner.key)) continue;
       items.push(...build.descendants);
       if (query && build.matched > 0 && build.descendants.length > 0)
@@ -415,7 +457,7 @@ export function buildMachineProcessesView(
   }
 
   const leftBehind = selectMachineProcessesLeftBehind(
-    answer.leftBehind,
+    kind === null ? answer.leftBehind : answer.leftBehind.filter((row) => row.owner.kind === kind),
     query ? { query } : {},
   );
   if (!input.ownersOnly) {
@@ -447,7 +489,7 @@ export function buildMachineProcessesView(
         group: 'notHappier',
         app,
         count: app.members.length,
-        cpuPercent: sum(app.members.map((row) => row.cpuPercent ?? 0)),
+        cpuPercent: sum(app.members.map((row) => row.cpuPercent)),
         memoryBytes: sum(app.members.map((row) => row.memoryBytes)),
       }))
       .sort(compare);
@@ -503,8 +545,8 @@ export function buildMachineProcessesView(
           ...owners.map((build) =>
             build.matched > 0 ? build.owner.cpuPercent : 0,
           ),
-          ...leftBehind.items.map((row) => row.cpuPercent ?? 0),
-          ...externalMatches.map((entry) => entry.cpuPercent ?? 0),
+          ...leftBehind.items.map((row) => row.cpuPercent),
+          ...externalMatches.map((entry) => entry.cpuPercent),
         ]),
         memoryBytes: sum([
           ...owners.map((build) =>

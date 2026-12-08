@@ -1,4 +1,6 @@
-import { dirname, join } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 
 const IDENTITY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
@@ -24,6 +26,43 @@ export function resolveCliHomeDirForIdentity({ cliHomeDir, identity }) {
   //
   // If the stack overrides cliHomeDir to a custom path, we keep the same layout
   // relative to that path's parent directory.
-  const baseDir = dirname(cliHomeDir);
-  return join(baseDir, 'cli-identities', id);
+  const parentDir = dirname(cliHomeDir);
+  // Passthrough commands export the selected home to nested stack commands.
+  // Resolve those homes (or the identities directory itself) without re-scoping.
+  const identitiesDir = basename(cliHomeDir) === 'cli-identities'
+    ? cliHomeDir
+    : basename(parentDir) === 'cli-identities'
+      ? parentDir
+      : join(parentDir, 'cli-identities');
+  return join(identitiesDir, id);
+}
+
+export function configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity = env.HAPPIER_STACK_CLI_IDENTITY }) {
+  const uid = process.getuid?.();
+  const identity = String(cliIdentity ?? '').trim();
+  delete env.HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR;
+  if (process.platform === 'win32' || uid === undefined || !env.HAPPIER_STACK_QA_DAEMON_TARGETS?.trim()) return;
+  if (!cliHomeDir || !identity || identity === 'default' || basename(cliHomeDir) !== identity
+      || basename(dirname(cliHomeDir)) !== 'cli-identities') return;
+  env.HAPPIER_STACK_QA_CLI_COMPILE_CACHE_DIR = join(
+    getCanonicalHomeDirFromEnv(env), 'cache', `qa-node-compile-cache-${uid}`,
+  );
+}
+
+/** Identity homes survive runtime-state replacement; intent alone is not an inventory. */
+export async function listStackCliIdentities({ cliHomeDir, runtimeState } = {}) {
+  const identities = new Set(['default', ...Object.keys(runtimeState?.daemon?.desiredStateByIdentity ?? {})]);
+  if (cliHomeDir) {
+    let entries;
+    try {
+      entries = await readdir(join(dirname(cliHomeDir), 'cli-identities'), { withFileTypes: true });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && IDENTITY_RE.test(entry.name)) identities.add(entry.name);
+    }
+  }
+  return [...identities];
 }

@@ -66,14 +66,9 @@ export async function createReactNativeWebRuntime(
             basePlatform as PlainObject,
             (platformOverrides as PlainObject | undefined) ?? undefined,
         ),
-        AppState: mergeObjectsPreservingDescriptors(
-            {
-                ...(stub.AppState ?? {}),
-                currentState: 'active',
-                addEventListener: () => ({ remove: () => {} }),
-            },
-            appStateOverrides as PlainObject | undefined,
-        ),
+        AppState: appStateOverrides
+            ? mergeObjectsPreservingDescriptors(reactNativeWebAppState.appState, appStateOverrides as PlainObject)
+            : reactNativeWebAppState.appState,
     // Arbitrary SDK-port overrides are intentionally untyped at this fixture boundary.
     } as unknown as DeepMutable<ReactNativeStubModule> & TestReactNativeRuntimeOverrides;
 }
@@ -127,6 +122,14 @@ export async function createReactNativeNativeRuntime(
         ),
     };
 
+    // The host has no native sheet. Model the SDK's settled result: iOS can
+    // dismiss, while Android reports sharedAction when its chooser returns.
+    const baseShare = {
+        sharedAction: 'sharedAction',
+        dismissedAction: 'dismissedAction',
+        share: async () => ({ action: platformOS === 'ios' ? 'dismissedAction' as const : 'sharedAction' as const }),
+    } satisfies typeof import('react-native')['Share'];
+
     return {
         ...mergedModule,
         ...windowDimensionsAuthority(stub, mergedModule, restOverrides),
@@ -138,6 +141,7 @@ export async function createReactNativeNativeRuntime(
             baseAnimated as PlainObject,
             animatedOverrides as PlainObject | undefined,
         ),
+        Share: mergeObjectsPreservingDescriptors(baseShare, restOverrides.Share as PlainObject | undefined),
         I18nManager: { ...stub.I18nManager, ...(restOverrides.I18nManager as PlainObject | undefined) },
         Platform: mergeObjectsPreservingDescriptors(
             basePlatform as PlainObject,
@@ -210,3 +214,6 @@ export function createReactNativeAppStateEmitter(
         },
     };
 }
+
+// Web mocks and eagerly imported lifetime observers must share one OS boundary.
+export const reactNativeWebAppState = createReactNativeAppStateEmitter();

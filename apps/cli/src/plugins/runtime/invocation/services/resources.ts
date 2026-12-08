@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
+import { projectActionFailureRecoveryV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
-import { type ResourceDescriptor as PluginResourceDescriptor, type PluginResourceKind, type ResourcesService as PluginResourcesService } from '@happier-dev/plugin-sdk/resources';
-import type { PluginRuntimeRegistration } from '@happier-dev/plugin-sdk/host/registration';
+import { type PluginDynamicResourceInvocationOptionsV1, type PluginDynamicResourceRuntime, type ResourceDescriptor as PluginResourceDescriptor, type PluginResourceKind, type ResourcesService as PluginResourcesService } from '@happier-dev/plugin-sdk/resources';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isDynamicPluginResourceContributionV2, PluginDynamicResourceScopeV1Schema, PluginResourceKindV2Schema, PluginResourceContextV1Schema, PluginResourceSourceV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { PluginUiRuntimeOccurrenceIdV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { PluginProjectionBrandAssetV2, PluginDynamicResourceScopeV1, JsonValue, PluginResourceContextV1, PluginUiResourceBindingCapabilityV1, PluginResourceContributionV2, PluginResourceSourceV2, SessionAccessWitnessV1 } from '@happier-dev/protocol';
 
 import type { ResolvedContributionRegistry, ResolvedResourceContribution } from '@/plugins/projection/registry/types';
@@ -17,19 +20,16 @@ import {
     resolveContainedPluginResourcePath,
     resolvePluginResourcePath,
 } from '@/plugins/projection/resources/package/resolve';
-import { runWithOptionalTimeout } from '@/plugins/runtime/lifecycle/utils';
 import { logger } from '@/ui/logger';
 import type { ResolvedManifestHostAccessRequest } from '@/plugins/runtime/hostAccess/manifestRequests';
+import type { ResolvePluginResourceAccountStorage } from '@/plugins/runtime/hostAccess/resolve';
 import {
     getActiveAccountSettingsSnapshotLifetimeToken,
-    subscribeActiveAccountSettingsSnapshot,
+    subscribeActiveAccountSettingsKeys,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ImmutablePluginGenerationRecord } from '@/plugins/store/registry/generationStore';
 
 export const MAX_PLUGIN_RESOURCE_BYTES = 16 * 1024 * 1024;
-// Preserve the incumbent in-flight admission memory policy. Descriptor sizes
-// are not retained payloads and therefore do not consume this read budget.
-const MAX_PLUGIN_RESOURCE_ADMISSION_BYTES = 64 * 1024 * 1024;
 export const MAX_PLUGIN_BRAND_ICON_BYTES = 256 * 1024;
 const MIN_PLUGIN_BRAND_ICON_DIMENSION = 64;
 const MAX_PLUGIN_BRAND_ICON_DIMENSION = 512;
@@ -41,18 +41,24 @@ const MAX_PLUGIN_BRAND_ICON_DIMENSION = 512;
  */
 const DYNAMIC_RESOURCE_SETTLE_RETRY_DELAY_MS = 250;
 
-function computePluginResourceDigest(bytes: Uint8Array): `sha256:${string}` {
+function computePluginResourceDigest(bytes: Uint8Array): PluginUiArtifactDigestV1 {
     return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 }
 
-type ResourceGeneration = Readonly<{
+export type ResourceGeneration = Readonly<{
     pluginId: string;
     immutableGenerationId: string;
     rootPath: string;
-    files: ImmutablePluginGenerationRecord['files'];
+    /** Bundled sources use their admitted manifest as the inventory and read bytes on demand. */
+    files: ImmutablePluginGenerationRecord['files'] | null;
     /** Optional manifest-declared local Resource id for the portable brand mark. */
     brandIconResourceId?: string;
     brandMonochrome?: boolean;
+}>;
+
+export type PluginResourceRequesterContext = Pick<PluginDynamicResourceInvocationOptionsV1, 'agentCaller' | 'authority'> & Readonly<{
+    /** Host-private context of the same signed Resource continuation. */
+    approvalContext?: ActionExecutorContext;
 }>;
 
 type BindPluginResources = Readonly<{
@@ -61,12 +67,24 @@ type BindPluginResources = Readonly<{
     isOccurrenceCurrent(): boolean;
     /** Host-stamped exact target context; required only by contextual Resources. */
     context?: PluginResourceContextV1;
+    /** Captured authenticated Machine actor; never a Resource operand. */
+    requesterAccountId?: string;
+    requesterContext?: PluginResourceRequesterContext;
+    /** Captured admitted Action identity, used only to locate an existing demand. */
+    demandInvocation?: Readonly<{ accountId: string; occurrenceId: string }>;
+    query?: PluginDynamicResourceInvocationOptionsV1['query'];
     /** Host-private one-shot proof; only `bindForResource` can mint it. */
     sessionAccessAdmission?: SessionResourceAccessAdmission;
     /** Host-private exact proof; only `bindForResource` can mint it for a mounted surface. */
     surfaceAccessAdmission?: SurfaceResourceAccessAdmission;
     /** Host-private terminal callback for one bound Session Resource watch. */
     onSessionResourceUnavailable?: () => void;
+    /** Host-private withdrawal of bytes admitted under this watch's former read authority. */
+    onReadAuthorityRetired?: () => void;
+    /** Host-private dependency chain of invocation-bound own Resource reads. */
+    readChain?: readonly DynamicResourceContextState[];
+    /** Only producer composition consumes an already demanded snapshot. Host reads stay fresh. */
+    preferDemandedSnapshot?: boolean;
 }>;
 
 const sessionResourceAccessAdmissionBrand = Symbol('sessionResourceAccessAdmission');
@@ -92,19 +110,34 @@ type SurfaceResourceAccessAdmission = Readonly<{
     readonly context: DynamicResourceContextState;
 }>;
 
+type ObservedPackagedResourceDescriptor = PluginResourceDescriptor & Readonly<{
+    digest: PluginUiArtifactDigestV1;
+}>;
+
+type ResourceSnapshot = Readonly<{ bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
+type BoundPluginResourcesService = Omit<PluginResourcesService, 'read'> & {
+    read(...args: Parameters<PluginResourcesService['read']>): Promise<ResourceSnapshot & {
+        kind: PluginResourceKind;
+        contentType: string;
+    }>;
+};
+
 type AdmittedPackagedResource = Readonly<{
     source: 'packaged';
-    descriptor: PluginResourceDescriptor;
+    id: string;
+    kind: PluginResourceKind;
+    contentType: string;
     rootPath: string;
     relativePath: string;
-    expectedSize: number;
-    expectedDigest: string;
-}>;
+    declaredDigest: string | null;
+}> & { descriptor: ObservedPackagedResourceDescriptor | null };
 
 /**
  * A dynamic resource has no package file. Its observed digest/size are the
  * last bytes its producer returned through this owner — a *read* fact that
- * keeps `describe` honest. The context retains metadata, never payload bytes.
+ * keeps `describe` honest. Bytes are retained only by a live demanded watch or
+ * in-flight read; ending that demand clears them while descriptor metadata
+ * remains occurrence-owned.
  *
  * It is deliberately **not** the delivery fact: what each watcher has been
  * told lives on that watcher (`deliveredDigest`), because an ordinary read by
@@ -113,6 +146,8 @@ type AdmittedPackagedResource = Readonly<{
  */
 type DynamicResourceContextState = {
     readonly context: PluginResourceContextV1;
+    requesterAccountId: string | null;
+    requesterContext: PluginResourceRequesterContext | null;
     /** The Account-change access witness that admitted this exact Session context. */
     readonly sessionAccessAccountId: string | null;
     readonly sessionAccessWitnessCursor: number | null;
@@ -124,6 +159,20 @@ type DynamicResourceContextState = {
     observedSize: number;
     /** Exact live host bindings retaining a surface mount context. */
     surfaceBindingReferences: number;
+    demandedSnapshot: ResourceSnapshot | null;
+    inFlight: {
+        promise: Promise<ResourceSnapshot>;
+        controller: AbortController;
+        consumers: Set<() => boolean>;
+    } | null;
+    readonly readDependencies: Set<DynamicResourceContextState>;
+    producer: {
+        controller: AbortController;
+        runtime: Promise<DynamicResourceRuntimeBinding & Readonly<{ runtime: ContextDynamicResourceProducer }>>;
+        unsubscribe: (() => void) | null;
+        accountLifetimeToken: number | null;
+        requesterAccountId: string | null;
+    } | null;
 };
 
 type AdmittedDynamicResource = {
@@ -152,10 +201,16 @@ type AdmittedDynamicResource = {
 
 type AdmittedResource = AdmittedPackagedResource | AdmittedDynamicResource;
 
-function deepFreezeJson(value: JsonValue): JsonValue {
+function deepFreezeJson<T extends JsonValue>(value: T): T {
     if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
     for (const nested of Object.values(value)) deepFreezeJson(nested);
     return Object.freeze(value);
+}
+
+function resourceContextSessionId(context: PluginResourceContextV1): string | null {
+    return context.kind === 'session' ? context.sessionId
+        : context.kind === 'surface' && context.target?.kind === 'session' ? context.target.sessionId
+            : null;
 }
 
 function createDynamicContextState(
@@ -167,37 +222,44 @@ function createDynamicContextState(
     }>,
 ): DynamicResourceContextState {
     return {
+        requesterAccountId: null,
+        requesterContext: null,
         context: context.kind === 'session'
-            ? Object.freeze({ kind: 'session' as const, sessionId: context.sessionId })
+            ? Object.freeze({ kind: 'session' as const, sessionId: context.sessionId,
+                ...(context.target ? { target: deepFreezeJson(context.target) } : {}) })
             : context.kind === 'surface'
                 ? Object.freeze({
                     kind: 'surface' as const,
                     mountInstanceKey: context.mountInstanceKey,
                     launchInput: deepFreezeJson(normalizeStrictJsonValue(context.launchInput)),
+                    ...(context.target ? { target: deepFreezeJson(context.target) } : {}),
                 })
                 : Object.freeze({ kind: 'global' as const }),
-        sessionAccessAccountId: context.kind === 'session'
-            ? sessionAccess?.accountId ?? null
-            : null,
-        sessionAccessWitnessCursor: context.kind === 'session'
-            ? sessionAccess?.throughCursor ?? null
-            : null,
-        sessionAccessAdmission: context.kind === 'session'
-            ? sessionAccess?.admission ?? null
-            : null,
+        sessionAccessAccountId: sessionAccess?.accountId ?? null,
+        sessionAccessWitnessCursor: sessionAccess?.throughCursor ?? null,
+        sessionAccessAdmission: sessionAccess?.admission ?? null,
         observedAccountLifetimeToken: null,
         observedDigest: '',
         observedSize: 0,
         surfaceBindingReferences: 0,
+        demandedSnapshot: null,
+        inFlight: null,
+        readDependencies: new Set(),
+        producer: null,
     };
 }
 
+function resourceDescriptor(resource: AdmittedPackagedResource): ObservedPackagedResourceDescriptor;
+function resourceDescriptor(
+    resource: AdmittedResource,
+    dynamicContext?: DynamicResourceContextState,
+): PluginResourceDescriptor;
 function resourceDescriptor(
     resource: AdmittedResource,
     dynamicContext?: DynamicResourceContextState,
 ): PluginResourceDescriptor {
     return resource.source === 'packaged'
-        ? resource.descriptor
+        ? resource.descriptor ?? fail('plugin_resource_context_unavailable', 'Resource has no observed snapshot')
         : dynamicContext && dynamicContext.observedDigest !== ''
             ? Object.freeze({
             id: resource.id,
@@ -214,8 +276,13 @@ function resourceDescriptor(
  * plugin registered during activation (§3.6.1). Packaged resources have no
  * producer and never appear here.
  */
-/** The registered runtime behind one dynamic resource, derived from the canonical registration union. */
-type PluginDynamicResourceRuntime = Extract<PluginRuntimeRegistration, { family: 'resources' }>['value'];
+type DynamicResourceInvalidatedScopes = NonNullable<PluginDynamicResourceInvocationOptionsV1['invalidatedScopes']>;
+type ContextDynamicResourceProducer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
+type DynamicResourceRuntimeBinding = Readonly<{
+    runtime: Pick<PluginDynamicResourceRuntime, 'read' | 'observe'>;
+    /** A captured requester scope may be unavailable. Never replace it with a callback's installed-Account scope. */
+    requesterStorage?: Readonly<{ scope?: PluginAccountStorageScope }>;
+}>;
 
 export type StableDynamicPluginResourceProducer = Readonly<{
     pluginId: string;
@@ -226,14 +293,24 @@ export type StableDynamicPluginResourceProducer = Readonly<{
     prepareRuntime?: () => Promise<void>;
 }>;
 
-export type BindDynamicResourceAccountStorage = (input: Readonly<{
+type BindDynamicResourceAccountStorage = ResolvePluginResourceAccountStorage;
+
+export type BindDynamicResourceActions = (input: Readonly<{
     pluginId: string;
     resourceId: string;
     occurrenceId: string;
-    hostAccessRequests: readonly ResolvedManifestHostAccessRequest[];
+    context: PluginResourceContextV1;
     signal: AbortSignal;
+    approvalContext?: ActionExecutorContext;
     isOccurrenceCurrent(): boolean | Promise<boolean>;
-}>) => PluginAccountStorageScope | undefined;
+    /** Retire this exact callback authority; live observation also reattaches its existing demand. */
+    retireObservation?(): void;
+}>) => Pick<PluginDynamicResourceInvocationOptionsV1, 'readAction' | 'observeAction'>;
+
+const unavailableResourceActions: Pick<PluginDynamicResourceInvocationOptionsV1, 'readAction' | 'observeAction'> = Object.freeze({
+    async readAction() { return fail('plugin_action_registry_unavailable', 'Resource Action reads are unavailable'); },
+    async observeAction() { return fail('plugin_action_registry_unavailable', 'Resource Action observation is unavailable'); },
+});
 
 /**
  * The one bounded Resource availability fact a bound UI surface may consume.
@@ -270,11 +347,13 @@ export type ResolveSessionResourceAccess = (params: Readonly<{
 }>>;
 
 export type StablePluginResourcesOwner = Readonly<{
+    invokeProducer(input: Readonly<{ pluginId: string; resourceId: string; context: PluginResourceContextV1;
+        requesterAccountId: string; input: JsonValue; signal?: AbortSignal }>): Promise<JsonValue>;
     hasPlugin(pluginId: string): boolean;
     getPluginUiResourceCapability(pluginId: string): PluginUiResourceBindingCapability;
     /** Immutable metadata only; never a byte, path, URL, or cache authority. */
     getPluginBrandAsset(pluginId: string): PluginProjectionBrandAssetV2 | undefined;
-    bind(params: BindPluginResources): PluginResourcesService;
+    bind(params: BindPluginResources): BoundPluginResourcesService;
     /** Settle the plugin's Resource descriptors before exposing synchronous services. */
     preparePlugin(pluginId: string): Promise<void>;
     /**
@@ -282,10 +361,28 @@ export type StablePluginResourcesOwner = Readonly<{
      * Contextual dynamic Resources receive the host-private proof their scope
      * requires; other Resource kinds keep the ordinary synchronous bind path.
      */
-    bindForResource(params: BindPluginResources & Readonly<{ resourceId: string }>): Promise<PluginResourcesService>;
+    bindForResource(params: BindPluginResources & Readonly<{ resourceId: string }>): Promise<BoundPluginResourcesService>;
     /** Applies the canonical Account-change Session-access witness before its cursor is acknowledged. */
     applySessionAccessWitness(params: ResourceSessionAccessWitness): void;
     retirePlugin(pluginId: string): void;
+}>;
+
+export type PluginResourceDemandInvocation = Readonly<{
+    callerPluginId: string; occurrenceId: string; requesterAccountId: string;
+    subscriptionId: string; resourceId: string; input: JsonValue; signal?: AbortSignal;
+}>;
+
+type DynamicResourceCustody = Pick<PluginDynamicResourceInvocationOptionsV1,
+    'accountStorage' | 'secrets' | 'chosenMachine' | 'daemonStorage' | 'deploymentDatabases' | 'databaseEngines' | 'worktreeEnvironment'>;
+
+type ResourceDemandHost = Readonly<{
+    readDemandAccountId?(): string | null;
+    bindDynamicResourceCustody?(binding: Parameters<BindDynamicResourceActions>[0] & Readonly<{
+        requesterAccountId: string;
+        requesterContext?: PluginResourceRequesterContext;
+        hostAccessRequests: readonly ResolvedManifestHostAccessRequest[];
+    }>): DynamicResourceCustody | undefined | Promise<DynamicResourceCustody | undefined>;
+    invokeDemand?(input: PluginResourceDemandInvocation): Promise<JsonValue>;
 }>;
 
 function fail(code: string, message: string, details?: Readonly<{ field: string; reason: string }>): never {
@@ -302,7 +399,7 @@ async function withStableResourceErrors<T>(operation: () => Promise<T>): Promise
         return await operation();
     } catch (error) {
         if (isPluginError(error)) throw error;
-        throw new PluginError({ code: 'plugin_resource_io_failed', message: 'Resource operation failed' }, { cause: error });
+        throw new PluginError({ code: 'plugin_resource_io_failed', message: 'Resource operation failed', retryable: true }, { cause: error });
     }
 }
 
@@ -407,8 +504,8 @@ function normalizeContribution(
 ): NormalizedResourceContribution {
     try {
         const pluginId = boundedString(ownData(raw, 'pluginId'), 256);
-        const pluginRootPath = boundedString(ownData(raw, 'pluginRootPath'), 4_096);
-        boundedString(ownData(raw, 'manifestPath'), 4_096);
+        const pluginRootPath = boundedString(ownData(raw, 'pluginRootPath'), null);
+        boundedString(ownData(raw, 'manifestPath'), null);
         const provenance = ownData(raw, 'provenance');
         if (provenance !== 'first_party' && provenance !== 'external') {
             return fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid');
@@ -422,7 +519,7 @@ function normalizeContribution(
         if (boundedString(ownData(sourceSpec, 'kind'), 32) !== sourceKind) {
             return fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid');
         }
-        boundedString(ownData(sourceSpec, 'locator'), 4_096);
+        boundedString(ownData(sourceSpec, 'locator'), null);
         const trustPolicy = boundedString(ownData(sourceSpec, 'trustPolicy'), 32);
         const installPolicy = boundedString(ownData(sourceSpec, 'installPolicy'), 32);
         if (!['local_trusted', 'prompt', 'untrusted'].includes(trustPolicy)
@@ -452,8 +549,8 @@ function normalizeContribution(
             hostAccess: declaredSource === 'dynamic'
                 ? dynamicHostAccess(Object.getOwnPropertyDescriptor(definition, 'hostAccess')?.value)
                 : Object.freeze([]),
-            path: declaredSource === 'dynamic' ? null : boundedString(ownData(definition, 'path'), 4_096),
-            contentType: boundedString(ownData(definition, 'contentType'), 512),
+            path: declaredSource === 'dynamic' ? null : boundedString(ownData(definition, 'path'), null),
+            contentType: boundedString(ownData(definition, 'contentType'), null),
             digest: declaredSource === 'dynamic'
                 ? null
                 : optionalDigest(Object.getOwnPropertyDescriptor(definition, 'digest')?.value),
@@ -487,7 +584,7 @@ function normalizeImmutableContribution(params: Readonly<{
             pluginId: identity.pluginId,
             pluginRootPath: boundedString(
                 params.pluginRootPath,
-                4_096,
+                null,
             ),
             id: identity.localId,
             kind: resourceKind(
@@ -504,11 +601,11 @@ function normalizeImmutableContribution(params: Readonly<{
                 ? null
                 : boundedString(
                     ownData(params.declaration, 'path'),
-                    4_096,
+                    null,
                 ),
             contentType: boundedString(
                 ownData(params.declaration, 'contentType'),
-                512,
+                null,
             ),
             digest: declaredSource === 'dynamic'
                 ? null
@@ -540,7 +637,7 @@ function normalizeGeneration(raw: ResourceGeneration): Readonly<{
     pluginId: string;
     immutableGenerationId: string;
     rootPath: string;
-    filesByPath: ReadonlyMap<string, ImmutablePluginGenerationRecord['files'][number]>;
+    filesByPath: ReadonlyMap<string, ImmutablePluginGenerationRecord['files'][number]> | null;
     brandIconResourceId: string | null;
     brandMonochrome: boolean;
 }> {
@@ -549,7 +646,7 @@ function normalizeGeneration(raw: ResourceGeneration): Readonly<{
         // This slot also carries attested retained-source identities containing
         // runner/plugin paths. Managed-store id bounds belong to their producer.
         const immutableGenerationId = boundedString(ownData(raw, 'immutableGenerationId'), null, 'immutableGenerationId');
-        const rootPath = boundedString(ownData(raw, 'rootPath'), 4_096);
+        const rootPath = boundedString(ownData(raw, 'rootPath'), null);
         const brandIconResourceIdDescriptor = Object.getOwnPropertyDescriptor(raw, 'brandIconResourceId');
         if (brandIconResourceIdDescriptor && !('value' in brandIconResourceIdDescriptor)) {
             return fail('plugin_resource_generation_invalid', 'Resource occurrenceId is invalid');
@@ -564,12 +661,12 @@ function normalizeGeneration(raw: ResourceGeneration): Readonly<{
         }
         const brandMonochrome = brandMonochromeDescriptor?.value === true;
         const files = ownData(raw, 'files');
-        if (!Array.isArray(files)) {
+        if (files !== null && !Array.isArray(files)) {
             return fail('plugin_resource_generation_invalid', 'Resource occurrenceId is invalid');
         }
         const filesByPath = new Map<string, ImmutablePluginGenerationRecord['files'][number]>();
-        for (const rawFile of files) {
-            const relativePath = boundedString(ownData(rawFile, 'relativePath'), 512);
+        for (const rawFile of files ?? []) {
+            const relativePath = boundedString(ownData(rawFile, 'relativePath'), null);
             const byteLength = ownData(rawFile, 'byteLength');
             if (!Number.isSafeInteger(byteLength) || (byteLength as number) < 0) {
                 return fail('plugin_resource_generation_invalid', 'Resource occurrenceId is invalid');
@@ -583,7 +680,7 @@ function normalizeGeneration(raw: ResourceGeneration): Readonly<{
             pluginId,
             immutableGenerationId,
             rootPath,
-            filesByPath: Object.freeze(filesByPath),
+            filesByPath: files === null ? null : Object.freeze(filesByPath),
             brandIconResourceId,
             brandMonochrome,
         });
@@ -616,7 +713,7 @@ function brandAssetFallbackForAdmissionError(error: unknown): PluginProjectionBr
     return brandAssetFallback('invalid');
 }
 
-async function decodePortablePluginBrandPng(
+export async function decodePortablePluginBrandPng(
     bytes: Uint8Array,
 ): Promise<Readonly<{ width: number; height: number }> | null> {
     if (bytes.byteLength > MAX_PLUGIN_BRAND_ICON_BYTES) return null;
@@ -682,7 +779,7 @@ async function resolveAdmittedPath(rootPath: string, relativePath: string): Prom
 async function readPackagedResourceBytes(
     rootPath: string,
     relativePath: string,
-    expectedSize: number,
+    expectedSize: number | undefined,
     maxBytes: number,
     guard: () => void,
 ): Promise<Uint8Array> {
@@ -697,15 +794,15 @@ async function readPackagedResourceBytes(
     try {
         const info = await handle.stat();
         if (!info.isFile()) return fail('plugin_resource_unsupported_kind', 'Resource entry kind is unsupported');
-        if (expectedSize > maxBytes || info.size > maxBytes) {
+        if (info.size > maxBytes || (expectedSize !== undefined && expectedSize > maxBytes)) {
             return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');
         }
-        if (info.size !== expectedSize) {
+        if (expectedSize !== undefined && info.size !== expectedSize) {
             return fail('plugin_resource_integrity_mismatch', 'Resource bytes do not match the admitted occurrenceId');
         }
         const bytes = new Uint8Array(await handle.readFile());
         guard();
-        if (bytes.byteLength !== expectedSize) {
+        if (bytes.byteLength !== info.size) {
             return fail('plugin_resource_integrity_mismatch', 'Resource bytes do not match the admitted occurrenceId');
         }
         return bytes;
@@ -714,16 +811,34 @@ async function readPackagedResourceBytes(
     }
 }
 
-async function verifyBytes(resource: AdmittedPackagedResource, maxBytes: number, guard: () => void): Promise<Uint8Array> {
+async function observePackagedBytes(
+    resource: AdmittedPackagedResource,
+    maxBytes: number,
+    guard: () => void,
+    expectedSize = resource.descriptor?.size,
+): Promise<Uint8Array> {
     const bytes = await readPackagedResourceBytes(
         resource.rootPath,
         resource.relativePath,
-        resource.expectedSize,
+        expectedSize,
         maxBytes,
         guard,
     );
-    if (computePluginResourceDigest(bytes) !== resource.expectedDigest) {
+    const digest = computePluginResourceDigest(bytes);
+    const descriptor = resource.descriptor;
+    if ((descriptor && (digest !== descriptor.digest || bytes.byteLength !== descriptor.size))
+        || (!descriptor && resource.declaredDigest && digest !== resource.declaredDigest)) {
         return fail('plugin_resource_integrity_mismatch', 'Resource bytes do not match the admitted occurrenceId');
+    }
+    if (!descriptor) {
+        guard();
+        resource.descriptor = Object.freeze({
+            id: resource.id,
+            kind: resource.kind,
+            contentType: resource.contentType,
+            digest,
+            size: bytes.byteLength,
+        });
     }
     return bytes;
 }
@@ -752,21 +867,32 @@ async function readDynamicBytes(
     guard: () => void,
     signal: AbortSignal,
     isOccurrenceCurrent: () => boolean | Promise<boolean>,
+    resources: PluginResourcesService,
+    retireObservation: () => void,
     bindAccountStorage?: BindDynamicResourceAccountStorage,
-): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
+    bindActions?: BindDynamicResourceActions,
+    binding: DynamicResourceRuntimeBinding = { runtime: resource.runtime },
+    query?: PluginDynamicResourceInvocationOptionsV1['query'],
+    requesterContext?: PluginResourceRequesterContext,
+    requesterAccountId?: string,
+    invalidatedScopes?: DynamicResourceInvalidatedScopes,
+): Promise<ResourceSnapshot> {
     guard();
     if (!await isOccurrenceCurrent()) {
         return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
     }
     const limit = Math.min(maxBytes, resource.maxBytes);
-    const accountStorage = bindAccountStorage?.({
-        pluginId: resource.pluginId,
-        resourceId: resource.id,
-        occurrenceId: resource.occurrenceId,
-        hostAccessRequests: resource.hostAccessRequests,
-        signal,
-        isOccurrenceCurrent,
-    });
+    const accountStorage = binding.requesterStorage
+        ? binding.requesterStorage.scope
+        : bindAccountStorage?.({
+            pluginId: resource.pluginId,
+            resourceId: resource.id,
+            occurrenceId: resource.occurrenceId,
+            hostAccessRequests: resource.hostAccessRequests,
+            requester: { ...requesterContext, accountId: requesterAccountId },
+            signal,
+            isOccurrenceCurrent,
+        });
     if (
         accountStorage === undefined
         && resource.hostAccessRequests.some((request) => request.required)
@@ -776,9 +902,18 @@ async function readDynamicBytes(
     const runtimeOptions = Object.freeze({
         signal,
         context: context.context,
+        ...(query ? { query } : {}),
+        ...(invalidatedScopes ? { invalidatedScopes } : {}),
+        resources,
         ...(accountStorage === undefined ? {} : { accountStorage }),
+        ...(bindActions?.({ pluginId: resource.pluginId, resourceId: resource.id,
+            occurrenceId: resource.occurrenceId, context: context.context, signal, isOccurrenceCurrent,
+            retireObservation,
+            ...(requesterContext?.approvalContext ? { approvalContext: requesterContext.approvalContext } : {}) }) ?? unavailableResourceActions),
+        ...(requesterContext?.agentCaller === undefined ? {} : { agentCaller: requesterContext.agentCaller }),
+        ...(requesterContext?.authority ? { authority: requesterContext.authority } : {}),
     });
-    const produced = await withStableResourceErrors(async () => await resource.runtime.read(
+    const produced = await withStableResourceErrors(async () => await binding.runtime.read(
         runtimeOptions,
     ));
     if (!await isOccurrenceCurrent()) {
@@ -790,74 +925,6 @@ async function readDynamicBytes(
         return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');
     }
     return Object.freeze({ bytes, digest: computePluginResourceDigest(bytes) });
-}
-
-/**
- * The admission read of one dynamic producer inherits a supplied startup
- * deadline through the shared timeout owner. Cancellation is delivered to the
- * producer as an abort signal rather than only abandoned, so a well-behaved
- * `read()` can release whatever it was waiting on.
- */
-async function readAdmissionBytes(
-    resource: AdmittedDynamicResource,
-    context: DynamicResourceContextState,
-    deadlineMs: number | null,
-    bindAccountStorage?: BindDynamicResourceAccountStorage,
-    isBindingCurrent?: () => boolean | Promise<boolean>,
-): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
-    const remainingMs = deadlineMs === null ? null : deadlineMs - performance.now();
-    if (remainingMs !== null && remainingMs <= 0) {
-        throw new PluginError({
-            code: 'plugin_resource_producer_timed_out',
-            message: 'Dynamic resource producer did not answer within its admission budget',
-        });
-    }
-    const controller = new AbortController();
-    let bindingCurrent = true;
-    const isLiveBindingCurrent = async (): Promise<boolean> => (
-        !controller.signal.aborted
-        && (isBindingCurrent === undefined || await isBindingCurrent())
-    );
-    const assertBindingCurrent = async (): Promise<void> => {
-        bindingCurrent = await isLiveBindingCurrent();
-        if (!bindingCurrent) {
-            return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
-        }
-    };
-    try {
-        await assertBindingCurrent();
-        return await runWithOptionalTimeout(
-            remainingMs,
-            async () => {
-                const observed = await readDynamicBytes(
-                    resource,
-                    context,
-                    MAX_PLUGIN_RESOURCE_BYTES,
-                    () => {
-                        if (!bindingCurrent || controller.signal.aborted) {
-                            return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
-                        }
-                    },
-                    controller.signal,
-                    isLiveBindingCurrent,
-                    bindAccountStorage,
-                );
-                await assertBindingCurrent();
-                return observed;
-            },
-            () => new PluginError({
-                code: 'plugin_resource_producer_timed_out',
-                message: 'Dynamic resource producer did not answer within its admission budget',
-            }),
-        );
-    } catch (error) {
-        controller.abort(error);
-        throw error;
-    } finally {
-        // Account storage is vended only for this admission callback. Any
-        // scope retained by plugin code becomes unusable as soon as it settles.
-        controller.abort();
-    }
 }
 
 function readLimit(value: unknown): number {
@@ -908,9 +975,12 @@ export async function createStablePluginResourcesOwner(params: Readonly<{
     isDynamicOccurrenceCurrent?: (pluginId: string, occurrenceId: string) => boolean | Promise<boolean>;
     dynamicProducers?: readonly StableDynamicPluginResourceProducer[];
     bindDynamicResourceAccountStorage?: BindDynamicResourceAccountStorage;
+    bindDynamicResourceActions?: BindDynamicResourceActions;
+    /** Account hosts retain their admitted Account authority, independently of the daemon incumbent. */
+    accountContext?: 'admitted';
     resolveSessionResourceAccess?: ResolveSessionResourceAccess;
     isPluginCurrent?: (pluginId: string) => boolean | Promise<boolean>;
-}>): Promise<StablePluginResourcesOwner> {
+}> & ResourceDemandHost): Promise<StablePluginResourcesOwner> {
     if (!Array.isArray(params.registry.resources)) {
         return fail('plugin_resource_capacity_exceeded', 'Resource occurrenceId exceeds its declaration bound');
     }
@@ -929,6 +999,11 @@ export async function createStablePluginResourcesOwner(params: Readonly<{
         ...(params.bindDynamicResourceAccountStorage
             ? { bindDynamicResourceAccountStorage: params.bindDynamicResourceAccountStorage }
             : {}),
+        ...(params.bindDynamicResourceActions ? { bindDynamicResourceActions: params.bindDynamicResourceActions } : {}),
+        ...(params.readDemandAccountId ? { readDemandAccountId: params.readDemandAccountId } : {}),
+        ...(params.bindDynamicResourceCustody ? { bindDynamicResourceCustody: params.bindDynamicResourceCustody } : {}),
+        ...(params.invokeDemand ? { invokeDemand: params.invokeDemand } : {}),
+        ...(params.accountContext ? { accountContext: params.accountContext } : {}),
         ...(params.resolveSessionResourceAccess
             ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }
             : {}),
@@ -951,6 +1026,7 @@ export async function createStableImmutablePluginResourcesOwner(
         brandMonochrome?: boolean;
         dynamicProducers?: readonly StableDynamicPluginResourceProducer[];
         bindDynamicResourceAccountStorage?: BindDynamicResourceAccountStorage;
+        bindDynamicResourceActions?: BindDynamicResourceActions;
         resolveSessionResourceAccess?: ResolveSessionResourceAccess;
         isOccurrenceCurrent?: () => boolean | Promise<boolean>;
     }>,
@@ -988,6 +1064,7 @@ export async function createStableImmutablePluginResourcesOwner(
         ...(params.bindDynamicResourceAccountStorage
             ? { bindDynamicResourceAccountStorage: params.bindDynamicResourceAccountStorage }
             : {}),
+        ...(params.bindDynamicResourceActions ? { bindDynamicResourceActions: params.bindDynamicResourceActions } : {}),
         ...(params.resolveSessionResourceAccess
             ? { resolveSessionResourceAccess: params.resolveSessionResourceAccess }
             : {}),
@@ -1074,6 +1151,67 @@ export async function createStableRetainedPluginResourcesOwner(
     });
 }
 
+/**
+ * A retained runner has a context-free Resource service. Its packaged files
+ * stay bound to the attested source, and its daemon-global dynamic Resources
+ * use the producer and observation already admitted for that exact occurrence.
+ */
+export async function createRetainedRunnerPluginResources(
+    params: Parameters<typeof createStableRetainedPluginResourcesOwner>[0] & Readonly<{
+        files?: ImmutablePluginGenerationRecord['files'];
+        liveOwner?: StablePluginResourcesOwner;
+    }>,
+) {
+    const packaged = params.declarations.filter(declaration => !isDynamicPluginResourceContributionV2(declaration));
+    const liveOwner = params.liveOwner?.hasPlugin(params.pluginId) ? params.liveOwner : undefined;
+    const dynamicIds = new Set(liveOwner ? params.declarations.flatMap(declaration => (
+        isDynamicPluginResourceContributionV2(declaration) && declaration.scope === 'global'
+            && (declaration.execution?.target ?? 'daemon') === 'daemon' ? [declaration.id] : []
+    )) : []);
+    if (packaged.length === 0 && dynamicIds.size === 0) return null;
+
+    const filesOwner = params.files
+        ? await createStableImmutablePluginResourcesOwner({
+            ...params, generationId: params.sourceIdentity, files: params.files,
+            declarations: packaged, ...(params.isSourceCurrent ? { isOccurrenceCurrent: params.isSourceCurrent } : {}),
+        })
+        : await createStableRetainedPluginResourcesOwner({ ...params, declarations: packaged });
+
+    const owner: StablePluginResourcesOwner = liveOwner && dynamicIds.size > 0 ? Object.freeze({
+        ...filesOwner,
+        bind(binding: BindPluginResources): BoundPluginResourcesService {
+            const files = filesOwner.bind(binding);
+            const dynamic = liveOwner.bind({
+                ...binding,
+                isOccurrenceCurrent: () => filesOwner.hasPlugin(binding.pluginId) && binding.isOccurrenceCurrent(),
+            });
+            return Object.freeze({
+                ...files,
+                describe: (id: string) => (dynamicIds.has(id) ? dynamic : files).describe(id),
+                read: (id, options) => (dynamicIds.has(id) ? dynamic : files).read(id, options),
+                watch: (id, listener) => (dynamicIds.has(id) ? dynamic : files).watch(id, listener),
+            } satisfies PluginResourcesService);
+        },
+    }) : filesOwner;
+    return {
+        owner,
+        describe(service: PluginResourcesService): Record<string, PluginResourceDescriptor> {
+            const descriptors: Record<string, PluginResourceDescriptor> = {};
+            for (const { id } of packaged) descriptors[id] = service.describe(id);
+            for (const id of dynamicIds) {
+                try {
+                    descriptors[id] = service.describe(id);
+                } catch (error) {
+                    // Cold or failed dynamic observations have no descriptor.
+                    // A demand read still settles through the canonical producer.
+                    if (!isPluginError(error) || error.code === 'plugin_generation_stale' || error.code === 'plugin_resource_aborted') throw error;
+                }
+            }
+            return descriptors;
+        },
+    };
+}
+
 async function createStablePluginResourcesOwnerFromNormalized(
     params: Readonly<{
         contributions: readonly NormalizedResourceContribution[];
@@ -1082,9 +1220,11 @@ async function createStablePluginResourcesOwnerFromNormalized(
         isDynamicOccurrenceCurrent?: (pluginId: string, occurrenceId: string) => boolean | Promise<boolean>;
         dynamicProducers: readonly StableDynamicPluginResourceProducer[];
         bindDynamicResourceAccountStorage?: BindDynamicResourceAccountStorage;
+        bindDynamicResourceActions?: BindDynamicResourceActions;
+        accountContext?: 'admitted';
         resolveSessionResourceAccess?: ResolveSessionResourceAccess;
         isPluginCurrent?: (pluginId: string) => boolean | Promise<boolean>;
-    }>,
+    }> & ResourceDemandHost,
 ): Promise<StablePluginResourcesOwner> {
     const generationsByPluginId = new Map<string, ReturnType<typeof normalizeGeneration>>();
     const immutableGenerationIdsByPluginId = new Map<string, string>();
@@ -1097,10 +1237,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
         immutableGenerationIdsByPluginId.set(pluginId, generation.immutableGenerationId);
     }
     const dynamicOccurrenceIdsByPluginId = new Map(
-        [...(params.dynamicOccurrenceIdsByPluginId ?? [])].map(([pluginId, occurrenceId]) => [
-            boundedString(pluginId, 256),
-            boundedString(occurrenceId, 160),
-        ]),
+        [...(params.dynamicOccurrenceIdsByPluginId ?? [])].map(([pluginId, occurrenceId]) => {
+            const parsed = PluginUiRuntimeOccurrenceIdV1Schema.safeParse(occurrenceId);
+            if (!parsed.success) {
+                return fail('plugin_resource_declaration_invalid', 'Resource occurrenceId is invalid');
+            }
+            return [boundedString(pluginId, 256), parsed.data] as const;
+        }),
     );
 
     const admittedByPlugin = new Map<string, Map<string, AdmittedResource>>();
@@ -1196,50 +1339,43 @@ async function createStablePluginResourcesOwnerFromNormalized(
             }
             const lexical = resolvePluginResourcePath({ pluginRootPath: generation.rootPath, resourcePath: contribution.path ?? '' });
             if (!lexical) return fail('plugin_resource_path_denied', 'Resource path is denied');
-            const file = generation.filesByPath.get(lexical.relativePath);
-            if (!file) {
-                await resolveAdmittedPath(generation.rootPath, lexical.relativePath);
-                return fail('plugin_resource_file_not_declared', 'Resource path is not part of the admitted generation');
-            }
-            if (qualifiesAsBrand && file.byteLength > MAX_PLUGIN_BRAND_ICON_BYTES) {
-                brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
-                qualifiesAsBrand = false;
-            }
-            if (file.byteLength > MAX_PLUGIN_RESOURCE_BYTES) {
-                return fail('plugin_resource_capacity_exceeded', 'Resource exceeds its admitted byte bound');
-            }
-            const admittedBytes = await withStableResourceErrors(() => readPackagedResourceBytes(
-                generation.rootPath,
-                lexical.relativePath,
-                file.byteLength,
-                MAX_PLUGIN_RESOURCE_BYTES,
-                () => undefined,
-            ));
-            const expectedDigest = computePluginResourceDigest(admittedBytes);
-            if (contribution.digest && contribution.digest !== expectedDigest) {
-                return fail('plugin_resource_integrity_mismatch', 'Resource digest does not match the admitted generation');
-            }
-            const dimensions = qualifiesAsBrand
-                ? await decodePortablePluginBrandPng(admittedBytes)
-                : null;
-            if (qualifiesAsBrand && !dimensions) {
-                brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
-            }
-            const descriptor = Object.freeze({
+            const admitted: AdmittedPackagedResource = {
+                source: 'packaged',
                 id: contribution.id,
                 kind: contribution.kind,
                 contentType: contribution.contentType,
-                digest: expectedDigest,
-                size: file.byteLength,
-            });
-            const admitted: AdmittedPackagedResource = Object.freeze({
-                source: 'packaged' as const,
-                descriptor,
                 rootPath: generation.rootPath,
                 relativePath: lexical.relativePath,
-                expectedSize: file.byteLength,
-                expectedDigest,
-            });
+                declaredDigest: contribution.digest,
+                descriptor: null,
+            };
+            let dimensions = null;
+            if (generation.filesByPath) {
+                const file = generation.filesByPath.get(lexical.relativePath);
+                if (!file) {
+                    await resolveAdmittedPath(generation.rootPath, lexical.relativePath);
+                    return fail('plugin_resource_file_not_declared', 'Resource path is not part of the admitted generation');
+                }
+                if (qualifiesAsBrand && file.byteLength > MAX_PLUGIN_BRAND_ICON_BYTES) {
+                    brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
+                    qualifiesAsBrand = false;
+                }
+                if (file.byteLength > MAX_PLUGIN_RESOURCE_BYTES) {
+                    return fail('plugin_resource_capacity_exceeded', 'Resource exceeds its admitted byte bound');
+                }
+                const bytes = await withStableResourceErrors(() => observePackagedBytes(
+                    admitted, MAX_PLUGIN_RESOURCE_BYTES, () => undefined, file.byteLength,
+                ));
+                if (qualifiesAsBrand) dimensions = await decodePortablePluginBrandPng(bytes);
+            } else if (qualifiesAsBrand) {
+                const bytes = await withStableResourceErrors(() => observePackagedBytes(
+                    admitted, MAX_PLUGIN_BRAND_ICON_BYTES, () => undefined,
+                ));
+                dimensions = await decodePortablePluginBrandPng(bytes);
+            }
+            if (qualifiesAsBrand && !dimensions) {
+                brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
+            }
             const byId = admittedByPlugin.get(contribution.pluginId) ?? new Map<string, AdmittedResource>();
             if (byId.has(contribution.id)) {
                 return fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid');
@@ -1255,7 +1391,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     }),
                     width: dimensions.width,
                     height: dimensions.height,
-                    digest: expectedDigest,
+                    digest: resourceDescriptor(admitted).digest,
                     ...(generation.brandMonochrome ? { monochrome: true } : {}),
                 }));
             }
@@ -1273,7 +1409,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
     function captureDynamicResourceAccountLifetime(
         resource: AdmittedDynamicResource,
     ): number | null {
-        return resource.hostAccessRequests.length > 0
+        if (params.accountContext === 'admitted') return null;
+        return resource.hostAccessRequests.length > 0 || params.bindDynamicResourceActions !== undefined || params.readDemandAccountId !== undefined
             ? getActiveAccountSettingsSnapshotLifetimeToken()
             : null;
     }
@@ -1282,7 +1419,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
         resource: AdmittedDynamicResource,
         accountLifetimeToken: number | null,
     ): boolean {
-        return resource.hostAccessRequests.length === 0
+        if (params.accountContext === 'admitted') return true;
+        return resource.hostAccessRequests.length === 0 && params.bindDynamicResourceActions === undefined && params.readDemandAccountId === undefined
             || (
                 accountLifetimeToken !== null
                 && accountLifetimeToken === getActiveAccountSettingsSnapshotLifetimeToken()
@@ -1302,18 +1440,20 @@ async function createStablePluginResourcesOwnerFromNormalized(
         context.observedAccountLifetimeToken = null;
         context.observedSize = 0;
         context.observedDigest = '';
+        clearDemandedDynamicBytes(context);
     }
 
     function admitDynamicObservation(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
-        observed: Readonly<{ bytes: Uint8Array; digest: string }>,
+        observed: ResourceSnapshot,
         accountLifetimeToken: number | null,
     ): boolean {
         if (!isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken)) return false;
         context.observedAccountLifetimeToken = accountLifetimeToken;
         context.observedDigest = observed.digest;
         context.observedSize = observed.bytes.byteLength;
+        if (dynamicWatches.has(context)) context.demandedSnapshot = observed;
         return true;
     }
 
@@ -1331,16 +1471,20 @@ async function createStablePluginResourcesOwnerFromNormalized(
             ) return false;
             return isDynamicResourceAccountLifetimeCurrent(dynamic, accountLifetimeToken);
         };
-        let observed: Readonly<{ bytes: Uint8Array; digest: string }>;
+        let observed: ResourceSnapshot;
         const admissionStartedAt = Date.now();
         try {
-            observed = await readAdmissionBytes(
-                dynamic,
-                context,
-                null,
-                params.bindDynamicResourceAccountStorage,
-                isAdmissionCurrent,
-            );
+            const controller = new AbortController();
+            try {
+                observed = await readSharedDynamicBytes(dynamic, context, controller.signal, () => {
+                    if (!isDynamicResourceAccountLifetimeCurrent(dynamic, accountLifetimeToken)) {
+                        return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+                    }
+                });
+                if (!await isAdmissionCurrent()) return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+            } finally {
+                controller.abort();
+            }
         } catch (error) {
             // The sole active Account lifetime changed while this callback was
             // in flight. Its old bytes are not an admission failure for B and
@@ -1360,12 +1504,15 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 code: 'plugin_resource_admission_unavailable',
                 message: `Resource '${dynamic.pluginId}/${dynamic.id}' is unavailable after admission failure`,
             });
-            logger.warn('[PLUGIN RUNTIME] Dynamic Resource admission failed', {
+            logger.warn('[PLUGIN RUNTIME] Dynamic Resource admission failed', projectActionFailureRecoveryV1({
                 pluginId: dynamic.pluginId,
                 localId: dynamic.id,
                 elapsedMs: Date.now() - admissionStartedAt,
                 abortReason,
-            });
+            }, {
+                requiredFact: 'resourceProducerResult',
+                remedy: 'Inspect the Resource producer and its configuration. Restore its missing prerequisite, then retry the original request.',
+            }));
             if (generationsByPluginId.get(dynamic.pluginId)?.brandIconResourceId === dynamic.id) {
                 brandAssetsByPluginId.set(dynamic.pluginId, brandAssetFallback('invalid'));
             }
@@ -1382,7 +1529,6 @@ async function createStablePluginResourcesOwnerFromNormalized(
             const prepareRuntime = dynamic.prepareRuntime;
             dynamic.preparation = (async () => {
                 await prepareRuntime();
-                await admitGlobalDynamicResource(dynamic);
             })();
         }
         const preparation = dynamic.preparation;
@@ -1397,23 +1543,6 @@ async function createStablePluginResourcesOwnerFromNormalized(
     }
     // Session and surface declarations remain structural until an exact host
     // binding requests them; only global declarations run here.
-    const globalDynamicResources = admittedDynamicResources.filter((dynamic) => (
-        dynamic.globalContext && !dynamic.prepareRuntime
-    ));
-    const admissionConcurrency = Math.min(
-        globalDynamicResources.length,
-        Math.max(1, Math.floor(MAX_PLUGIN_RESOURCE_ADMISSION_BYTES / MAX_PLUGIN_RESOURCE_BYTES)),
-    );
-    let nextAdmissionIndex = 0;
-    const admissions = await Promise.allSettled(Array.from({ length: admissionConcurrency }, async () => {
-        while (nextAdmissionIndex < globalDynamicResources.length) {
-            const dynamic = globalDynamicResources[nextAdmissionIndex++];
-            await admitGlobalDynamicResource(dynamic!);
-        }
-    }));
-    const rejectedAdmission = admissions.find((result) => result.status === 'rejected');
-    if (rejectedAdmission?.status === 'rejected') throw rejectedAdmission.reason;
-
     const retiredPluginIds = new Set<string>();
     const admittedPluginIds = new Set([
         ...immutableGenerationIdsByPluginId.keys(),
@@ -1427,12 +1556,14 @@ async function createStablePluginResourcesOwnerFromNormalized(
         readonly releaseContext: () => void;
         /** Ends the exact host watch when its Session context is retired. */
         readonly onSessionResourceUnavailable?: () => void;
+        readonly onReadAuthorityRetired?: () => void;
         deliveredDigest: string;
     };
     type DynamicWatch = {
         readonly resource: AdmittedDynamicResource;
         readonly context: DynamicResourceContextState;
         readonly watchers: Set<DynamicWatcher>;
+        readonly dependencies: Map<DynamicResourceContextState, number>;
         /** Cancels every settlement read when this exact watch loses ownership. */
         readonly settlementController: AbortController;
         /**
@@ -1444,8 +1575,12 @@ async function createStablePluginResourcesOwnerFromNormalized(
         /** Present only while this Account-backed Resource watch is active. */
         accountChangeUnsubscribe: (() => void) | null;
         producerSubscription: Disposable | null;
+        producerAttachment: Promise<Disposable> | null;
+        /** The final release result, retained for aborted and repeatedly disposed handles. */
+        cleanupPromise: Promise<void> | null;
         settling: boolean;
-        pending: boolean;
+        /** Undefined is idle. Null means a pending full read. */
+        pendingScopes: DynamicResourceInvalidatedScopes | null | undefined;
         /** One same-digest wake drives stale LKG; success wakes recovery once. */
         failureWakeDelivered: boolean;
         retryTimer: ReturnType<typeof setTimeout> | null;
@@ -1453,6 +1588,251 @@ async function createStablePluginResourcesOwnerFromNormalized(
     };
     /** One producer observation per exact Resource context, never per plugin/session globally. */
     const dynamicWatches = new Map<DynamicResourceContextState, DynamicWatch>();
+
+    function clearDemandedDynamicBytes(context: DynamicResourceContextState): void {
+        context.demandedSnapshot = null;
+        context.inFlight?.controller.abort();
+        context.inFlight = null;
+        context.readDependencies.clear();
+    }
+
+    function retireContextProducer(context: DynamicResourceContextState): void {
+        const held = context.producer;
+        if (!held) return;
+        context.producer = null;
+        held.controller.abort();
+        held.unsubscribe?.();
+        void held.runtime.then(({ runtime }) => runtime.dispose(), () => undefined).catch(() => undefined);
+    }
+
+    async function contextRuntime(resource: AdmittedDynamicResource, context: DynamicResourceContextState): Promise<DynamicResourceRuntimeBinding> {
+        const createProducer = resource.runtime.createProducer;
+        if (!createProducer) return { runtime: resource.runtime };
+        if (context.producer && !isDynamicResourceAccountLifetimeCurrent(resource, context.producer.accountLifetimeToken)) {
+            retireContextProducer(context);
+        }
+        if (!context.producer) {
+            const controller = new AbortController();
+            const accountLifetimeToken = captureDynamicResourceAccountLifetime(resource);
+            const isCurrent = () => !controller.signal.aborted && !retiredPluginIds.has(resource.pluginId)
+                && isDynamicContextCurrent(resource, context)
+                && isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken);
+            const retireAuthority = () => {
+                if (context.producer?.controller !== controller) return;
+                const watch = dynamicWatches.get(context);
+                if (watch) {
+                    rebindDynamicResourceAccountStorageWatch(watch);
+                    return;
+                }
+                retireContextProducer(context);
+                clearDemandedDynamicBytes(context);
+            };
+            // Publish custody before invoking plugin code, including synchronous
+            // factories. Late asynchronous creation is disposed by the same owner.
+            const runtime: NonNullable<DynamicResourceContextState['producer']>['runtime'] = Promise.resolve().then(async () => {
+                if (!isCurrent()) return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
+                const binding = { pluginId: resource.pluginId, resourceId: resource.id,
+                    occurrenceId: resource.occurrenceId, context: context.context, signal: controller.signal,
+                    ...(context.requesterContext?.approvalContext ? { approvalContext: context.requesterContext.approvalContext } : {}),
+                    isOccurrenceCurrent: composeAccountStorageCurrentness(resource, isCurrent), retireObservation: retireAuthority };
+                const accountId = context.requesterAccountId;
+                const custody = accountId && (binding.approvalContext?.externalActionExecutionAuthorization
+                    || params.readDemandAccountId?.() === accountId)
+                    ? await params.bindDynamicResourceCustody?.({
+                        ...binding, requesterAccountId: accountId,
+                        requesterContext: context.requesterContext ?? undefined,
+                        hostAccessRequests: resource.hostAccessRequests,
+                    })
+                    : undefined;
+                if (controller.signal.aborted) return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
+                held.requesterAccountId = custody?.secrets || custody?.accountStorage ? accountId : null;
+                const producer = await createProducer.call(resource.runtime, {
+                    signal: controller.signal, context: context.context,
+                    ...(params.bindDynamicResourceActions?.(binding) ?? unavailableResourceActions),
+                    ...custody,
+                    ...(held.requesterAccountId ? {
+                        ...(context.requesterContext?.agentCaller === undefined ? {} : { agentCaller: context.requesterContext.agentCaller }),
+                        ...(context.requesterContext?.authority ? { authority: context.requesterContext.authority } : {}),
+                        requesterAccount: Object.freeze({ accountId: held.requesterAccountId }) } : {}),
+                });
+                if (!producer || typeof producer.read !== 'function' || typeof producer.observe !== 'function'
+                    || typeof producer.dispose !== 'function') {
+                    return fail('plugin_resource_producer_invalid', 'Resource context producer is invalid');
+                }
+                return {
+                    runtime: producer,
+                    ...(accountId ? { requesterStorage: { scope: custody?.accountStorage } } : {}),
+                };
+            });
+            const held = { controller, runtime, unsubscribe: null as (() => void) | null, accountLifetimeToken,
+                requesterAccountId: null as string | null };
+            context.producer = held;
+            if (accountLifetimeToken !== null) held.unsubscribe = subscribeActiveAccountSettingsKeys({}, () => {
+                if (!isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken)) retireAuthority();
+            });
+            void runtime.catch(() => {
+                if (context.producer === held) retireContextProducer(context);
+            });
+        }
+        const held = context.producer;
+        const binding = await withStableResourceErrors(() => held.runtime);
+        if (held.controller.signal.aborted || context.producer !== held) {
+            return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
+        }
+        return binding;
+    }
+
+    function bindOwnResources(
+        resource: AdmittedDynamicResource,
+        context: DynamicResourceContextState,
+        signal: AbortSignal,
+        readChain: readonly DynamicResourceContextState[],
+        requesterOverride?: Readonly<{ requesterAccountId?: string; requesterContext?: PluginResourceRequesterContext }>,
+    ): PluginResourcesService {
+        const effectiveRequesterAccountId = requesterOverride?.requesterAccountId ?? context.requesterAccountId ?? undefined;
+        const effectiveRequesterContext = requesterOverride?.requesterContext ?? context.requesterContext ?? undefined;
+        const bind = (id: string): PluginResourcesService => {
+            const target = admittedByPlugin.get(resource.pluginId)?.get(id);
+            const binding: BindPluginResources = {
+                pluginId: resource.pluginId,
+                signal,
+                isOccurrenceCurrent: () => !signal.aborted
+                    && !retiredPluginIds.has(resource.pluginId)
+                    && isDynamicContextCurrent(resource, context),
+                context: context.context,
+                ...(effectiveRequesterAccountId ? { requesterAccountId: effectiveRequesterAccountId } : {}),
+                ...(effectiveRequesterContext ? { requesterContext: effectiveRequesterContext } : {}),
+                ...(context.sessionAccessAdmission ? { sessionAccessAdmission: context.sessionAccessAdmission } : {}),
+                readChain,
+                preferDemandedSnapshot: true,
+                onReadAuthorityRetired() {
+                    const parent = dynamicWatches.get(context);
+                    if (!parent || parent.callbackController.signal !== signal || !isDynamicWatchCurrent(parent)) return;
+                    rebindDynamicResourceAccountStorageWatch(parent);
+                },
+            };
+            if (target?.source === 'dynamic' && context.context.kind === 'surface') {
+                return resourceOwner.bind({ ...binding,
+                    surfaceAccessAdmission: admitSurfaceResourceBinding(binding, target, context.context) });
+            }
+            return resourceOwner.bind(binding);
+        };
+        return Object.freeze({
+            async invokeDemand() { return fail('plugin_resource_demand_unavailable', 'No admitted Action demand is bound'); },
+            async notifyDemands() { return fail('plugin_resource_demand_unavailable', 'No admitted Action demand is bound'); },
+            describe(id) { return bind(id).describe(id); },
+            async read(id, options) { return await bind(id).read(id, options); },
+            async watch(id, listener) { return await bind(id).watch(id, listener); },
+        } satisfies PluginResourcesService);
+    }
+
+    function reachesReadDependency(from: DynamicResourceContextState, target: DynamicResourceContextState,
+        visited = new Set<DynamicResourceContextState>()): boolean {
+        if (from === target) return true;
+        if (visited.has(from)) return false;
+        visited.add(from);
+        return [...from.readDependencies].some((dependency) => reachesReadDependency(dependency, target, visited));
+    }
+
+    function reachesWatchDependency(from: DynamicResourceContextState, target: DynamicResourceContextState,
+        visited = new Set<DynamicResourceContextState>()): boolean {
+        if (from === target) return true;
+        if (visited.has(from)) return false;
+        visited.add(from);
+        return [...(dynamicWatches.get(from)?.dependencies.keys() ?? [])]
+            .some((dependency) => reachesWatchDependency(dependency, target, visited));
+    }
+
+    async function readSharedDynamicBytes(
+        resource: AdmittedDynamicResource,
+        context: DynamicResourceContextState,
+        signal: AbortSignal,
+        guard: () => void,
+        options: Readonly<{
+            preferDemandedSnapshot?: boolean;
+            readChain?: readonly DynamicResourceContextState[];
+            invalidatedScopes?: DynamicResourceInvalidatedScopes;
+        }> = {},
+    ): Promise<ResourceSnapshot> {
+        guard();
+        const { preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
+        const parent = readChain.at(-1);
+        if (readChain.includes(context) || (parent && reachesReadDependency(context, parent))) {
+            return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
+        }
+        parent?.readDependencies.add(context);
+        if (!context.inFlight && preferDemandedSnapshot && context.demandedSnapshot) {
+            return context.demandedSnapshot;
+        }
+        const consumerCurrent = () => {
+            try { guard(); return true; } catch { return false; }
+        };
+        if (!context.inFlight) {
+            const controller = new AbortController();
+            const accountLifetimeToken = captureDynamicResourceAccountLifetime(resource);
+            const consumers = new Set([consumerCurrent]);
+            const isCurrent = () => !controller.signal.aborted
+                && !retiredPluginIds.has(resource.pluginId)
+                && isDynamicContextCurrent(resource, context)
+                && isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken)
+                && [...consumers].some((isConsumerCurrent) => isConsumerCurrent());
+            const assertCurrent = () => {
+                if (!isCurrent()) return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
+            };
+            const promise = contextRuntime(resource, context).then(runtime => readDynamicBytes(resource, context, MAX_PLUGIN_RESOURCE_BYTES,
+                assertCurrent, controller.signal, composeAccountStorageCurrentness(resource, isCurrent),
+                bindOwnResources(resource, context, controller.signal, [...readChain, context]),
+                () => controller.abort(),
+                params.bindDynamicResourceAccountStorage, params.bindDynamicResourceActions, runtime, undefined,
+                context.requesterContext ?? undefined, context.requesterAccountId ?? undefined, invalidatedScopes)).then((observed) => {
+                    assertCurrent();
+                    // Publish to the demanded owner before releasing in-flight
+                    // custody, so a dependent read cannot fall between them.
+                    admitDynamicObservation(resource, context, observed, accountLifetimeToken);
+                    return observed;
+                });
+            const held = { promise, controller, consumers };
+            context.inFlight = held;
+            void promise.finally(() => {
+                if (context.inFlight === held) {
+                    context.inFlight = null;
+                    context.readDependencies.clear();
+                }
+                controller.abort();
+            }).catch(() => undefined);
+        }
+        const held = context.inFlight;
+        held.consumers.add(consumerCurrent);
+        const releaseConsumer = () => {
+            held.consumers.delete(consumerCurrent);
+            if (held.consumers.size === 0 && context.inFlight === held) {
+                held.controller.abort();
+                context.inFlight = null;
+                context.readDependencies.clear();
+            }
+        };
+        let onAbort: (() => void) | undefined;
+        try {
+            const observed = await Promise.race([held.promise, new Promise<never>((_resolve, reject) => {
+                onAbort = () => {
+                    releaseConsumer();
+                    reject(new PluginError({ code: 'plugin_resource_aborted', message: 'Resource operation was aborted' }));
+                };
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+            })]);
+            guard();
+            return observed;
+        } catch (error) {
+            // A joined acquisition has several callers; preserve this exact
+            // caller's cancellation/currentness result at its own boundary.
+            guard();
+            throw error;
+        } finally {
+            if (onAbort) signal.removeEventListener('abort', onAbort);
+            releaseConsumer();
+        }
+    }
     let sessionAccessAccountId: string | null = null;
     let sessionAccessWitnessCursor: number | null = null;
     let sessionAccessWitnessAvailable = false;
@@ -1619,7 +1999,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
         right: Extract<PluginResourceContextV1, { kind: 'surface' }>,
     ): boolean {
         if (left.mountInstanceKey !== right.mountInstanceKey) return false;
-        return pluginJsonValuesEqual(left.launchInput, right.launchInput);
+        return pluginJsonValuesEqual(left.launchInput, right.launchInput)
+            && pluginJsonValuesEqual(left.target ?? null, right.target ?? null);
     }
 
     function requireContextForDynamicResource(
@@ -1647,6 +2028,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 || surfaceAccessAdmission.context.context.kind !== 'surface'
                 || resource.surfaceContexts.get(boundContext.mountInstanceKey) !== surfaceAccessAdmission.context
                 || !surfaceContextsMatch(surfaceAccessAdmission.context.context, boundContext)
+                || !isDynamicContextCurrent(resource, surfaceAccessAdmission.context)
             ) {
                 return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
             }
@@ -1656,6 +2038,9 @@ async function createStablePluginResourcesOwnerFromNormalized(
             return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
         }
         const existing = resource.sessionContexts.get(boundContext.sessionId);
+        if (existing && !pluginJsonValuesEqual(existing.context, boundContext)) {
+            return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
+        }
         // A context already held by this exact admission continues through
         // later carrier pages until its own Session is retired. A page is not
         // an inventory, so its omission cannot invalidate another live
@@ -1684,13 +2069,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
     ): boolean {
         if (resource.scope === 'global') return resource.globalContext === context;
         if (resource.scope === 'surface') {
-            return context.context.kind === 'surface'
-                && resource.surfaceContexts.get(context.context.mountInstanceKey) === context;
-        }
+            if (context.context.kind !== 'surface'
+                || resource.surfaceContexts.get(context.context.mountInstanceKey) !== context) return false;
+            if (resourceContextSessionId(context.context) === null) return true;
+        } else if (context.context.kind !== 'session'
+            || resource.sessionContexts.get(context.context.sessionId) !== context) return false;
         if (
-            context.context.kind !== 'session'
-            || resource.sessionContexts.get(context.context.sessionId) !== context
-            || !sessionAccessWitnessAvailable
+            !sessionAccessWitnessAvailable
             || context.sessionAccessAccountId === null
             || context.sessionAccessWitnessCursor === null
             || context.sessionAccessAccountId !== sessionAccessAccountId
@@ -1714,6 +2099,9 @@ async function createStablePluginResourcesOwnerFromNormalized(
             return false;
         }
         resource.surfaceContexts.delete(context.context.mountInstanceKey);
+        retireContextProducer(context);
+        clearDemandedDynamicBytes(context);
+        if (context.sessionAccessAdmission) context.sessionAccessAdmission.revoked = true;
         context.observedAccountLifetimeToken = null;
         context.observedSize = 0;
         context.observedDigest = '';
@@ -1732,6 +2120,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
             return false;
         }
         resource.sessionContexts.delete(context.context.sessionId);
+        retireContextProducer(context);
+        clearDemandedDynamicBytes(context);
         if (context.sessionAccessAdmission) context.sessionAccessAdmission.revoked = true;
         context.observedAccountLifetimeToken = null;
         context.observedSize = 0;
@@ -1786,6 +2176,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
         watch: DynamicWatch,
         context: DynamicResourceContextState,
         callbackController: AbortController,
+        error?: unknown,
     ): Promise<boolean> {
         if (!await isDynamicWatchSettlementCurrent(watch, callbackController)) return false;
         if (!watch.failureWakeDelivered && context.observedDigest !== '') {
@@ -1794,34 +2185,38 @@ async function createStablePluginResourcesOwnerFromNormalized(
             deliverDynamicWatchers(watch, context.observedDigest, true);
         }
         if (!isDynamicWatchCurrent(watch, callbackController)) return false;
+        // A typed refusal settles this refresh. Keep the producer observation
+        // for a real readiness/change signal instead of polling the same read.
+        if (isPluginError(error) && !error.retryable) return false;
         await waitForDynamicResettlementRetry(watch);
         return isDynamicWatchCurrent(watch, callbackController);
+    }
+
+    function queueDynamicInvalidation(watch: DynamicWatch, scopes?: DynamicResourceInvalidatedScopes): void {
+        if (!scopes || watch.pendingScopes === null) watch.pendingScopes = null;
+        else watch.pendingScopes = watch.pendingScopes ? [...watch.pendingScopes, ...scopes] : scopes;
     }
 
     function settleDynamicInvalidation(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
+        scopes?: DynamicResourceInvalidatedScopes,
     ): void {
         const watch = dynamicWatches.get(context);
         if (!watch || watch.resource !== resource || !isDynamicWatchCurrent(watch)) return;
-        if (watch.settling) {
-            watch.pending = true;
-            return;
-        }
+        context.demandedSnapshot = null;
+        queueDynamicInvalidation(watch, scopes);
+        if (watch.settling) return;
         const callbackController = watch.callbackController;
         watch.settling = true;
         void (async () => {
             try {
                 while (isDynamicWatchCurrent(watch, callbackController)) {
                     if (!await isDynamicWatchSettlementCurrent(watch, callbackController)) return;
-                    watch.pending = false;
                     if (watch.producerSubscription === null) {
                         try {
-                            watch.producerSubscription = observeCurrentDynamicProducer(
-                                resource,
-                                context,
-                                watch,
-                            );
+                            await ensureDynamicProducer(watch);
+                            if (!isDynamicWatchCurrent(watch, callbackController)) return;
                         } catch (error) {
                             if (!isPendingInitialAccountDataUnavailable(resource, error)) {
                                 terminateDynamicWatchAfterProducerFailure(watch);
@@ -1831,8 +2226,12 @@ async function createStablePluginResourcesOwnerFromNormalized(
                             continue;
                         }
                     }
+                    // A previous failure leaves the snapshot's coverage uncertain.
+                    const invalidatedScopes = watch.failureWakeDelivered ? undefined : watch.pendingScopes ?? undefined;
+                    watch.pendingScopes = undefined;
                     const accountLifetimeToken = captureDynamicResourceAccountLifetime(resource);
-                    let observed: Readonly<{ bytes: Uint8Array; digest: string }>;
+                    let observed: ResourceSnapshot;
+                    const joinedEarlierRead = context.inFlight !== null;
                     try {
                         // One shared watch owns its producer callback edge, but
                         // every re-read is a separate Account-bearing callback.
@@ -1840,34 +2239,34 @@ async function createStablePluginResourcesOwnerFromNormalized(
                         // settlement merely because `observe()` remains live.
                         const settlementReadController = new AbortController();
                         try {
-                            observed = await readDynamicBytes(
+                            observed = await readSharedDynamicBytes(
                                 resource,
                                 context,
-                                MAX_PLUGIN_RESOURCE_BYTES,
-                                () => guardDynamicWatchCurrent(watch, callbackController),
                                 AbortSignal.any([
                                     watch.settlementController.signal,
                                     callbackController.signal,
                                     settlementReadController.signal,
                                 ]),
-                                composeAccountStorageCurrentness(watch.resource, () => (
-                                    !settlementReadController.signal.aborted
-                                    && isDynamicWatchCurrent(watch, callbackController)
-                                    && isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken)
-                                )),
-                                params.bindDynamicResourceAccountStorage,
+                                () => guardDynamicWatchCurrent(watch, callbackController),
+                                { invalidatedScopes },
                             );
                         } finally {
                             settlementReadController.abort();
                         }
-                    } catch {
-                        // Producer and admission failures share one stale/LKG
-                        // episode and one retry cadence at the watch owner.
+                    } catch (error) {
+                        // Surface one stale/LKG episode; only transient failures
+                        // use the watch owner's retry cadence.
                         if (!await retryDynamicWatchAfterSettlementFailure(
                             watch,
                             context,
                             callbackController,
+                            error,
                         )) return;
+                        continue;
+                    }
+                    if (joinedEarlierRead && invalidatedScopes) {
+                        // The earlier read may have captured its operands before this change.
+                        queueDynamicInvalidation(watch, invalidatedScopes);
                         continue;
                     }
                     // Fence ignored-abort producer results before every state
@@ -1896,7 +2295,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     watch.failureWakeDelivered = false;
                     deliverDynamicWatchers(watch, observed.digest, recoveredFromFailure);
                     if (!isDynamicWatchCurrent(watch, callbackController)) return;
-                    if (!watch.pending) return;
+                    if (watch.pendingScopes === undefined) return;
                 }
             } finally {
                 watch.settling = false;
@@ -1904,8 +2303,10 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 // this sole settlement loop is still marked active. Its new
                 // callback edge marks `pending`; restart through the same
                 // watch owner once the old edge has fenced itself out.
-                if (watch.pending && isDynamicWatchCurrent(watch)) {
-                    settleDynamicInvalidation(resource, context);
+                const pending = watch.pendingScopes;
+                if (pending !== undefined && isDynamicWatchCurrent(watch)) {
+                    watch.pendingScopes = undefined;
+                    settleDynamicInvalidation(resource, context, pending ?? undefined);
                 }
             }
         })();
@@ -1914,16 +2315,34 @@ async function createStablePluginResourcesOwnerFromNormalized(
     function releaseDynamicWatch(
         context: DynamicResourceContextState,
         watch: DynamicWatch,
-    ): void {
+    ): Promise<void> {
+        if (watch.cleanupPromise) return watch.cleanupPromise;
+        let completeCleanup!: () => void;
+        let rejectCleanup!: (error: unknown) => void;
+        const cleanup = new Promise<void>((resolve, reject) => {
+            completeCleanup = resolve;
+            rejectCleanup = reject;
+        });
+        watch.cleanupPromise = cleanup;
+        // Synchronous retirement starts cleanup without awaiting it. Keep its
+        // rejection observed while returning the original result to awaiters.
+        void cleanup.catch(() => undefined);
         watch.accountChangeUnsubscribe?.();
         watch.accountChangeUnsubscribe = null;
         watch.callbackController.abort();
         watch.settlementController.abort();
         if (dynamicWatches.get(context) === watch) dynamicWatches.delete(context);
+        context.demandedSnapshot = null;
         cancelDynamicResettlementRetry(watch);
         const subscription = watch.producerSubscription;
         watch.producerSubscription = null;
-        subscription?.dispose();
+        watch.producerAttachment = null;
+        try {
+            void Promise.resolve(subscription?.dispose()).then(completeCleanup, rejectCleanup);
+        } catch (error) {
+            rejectCleanup(error);
+        }
+        return cleanup;
     }
 
     function retireDynamicSessionContext(
@@ -1934,7 +2353,9 @@ async function createStablePluginResourcesOwnerFromNormalized(
         // Delete the exact context before a producer's disposal callback can
         // run. A producer that ignores abort therefore loses both its signal
         // and the Resource-map identity needed to mutate/deliver after await.
-        if (!releaseSessionDynamicContext(resource, context)) return;
+        if (!(resource.scope === 'surface'
+            ? releaseSurfaceDynamicContext(resource, context)
+            : releaseSessionDynamicContext(resource, context))) return;
         if (!watch || watch.resource !== resource) return;
         const watchers = [...watch.watchers];
         // The public Resource watch API is digest-only, but the host UI watch
@@ -1972,20 +2393,21 @@ async function createStablePluginResourcesOwnerFromNormalized(
 
     function retireSessionContexts(sessionId: string): void {
         for (const resource of admittedDynamicResources) {
-            if (resource.scope !== 'session') continue;
             const context = resource.sessionContexts.get(sessionId);
             if (context) retireDynamicSessionContext(resource, context);
+            for (const surface of [...resource.surfaceContexts.values()]) {
+                if (resourceContextSessionId(surface.context) === sessionId) retireDynamicSessionContext(resource, surface);
+            }
         }
     }
 
     function retireAllSessionContexts(): void {
         for (const resource of admittedDynamicResources) {
-            if (resource.scope !== 'session') continue;
             for (const context of [...resource.sessionContexts.values()]) {
                 retireDynamicSessionContext(resource, context);
             }
             for (const context of [...resource.surfaceContexts.values()]) {
-                retireDynamicSurfaceContext(resource, context);
+                if (resourceContextSessionId(context.context) !== null) retireDynamicSessionContext(resource, context);
             }
         }
     }
@@ -2045,50 +2467,65 @@ async function createStablePluginResourcesOwnerFromNormalized(
         context: DynamicResourceContextState,
         watch: DynamicWatch,
         watcher: DynamicWatcher,
-    ): void {
-        if (!watch.watchers.delete(watcher)) return;
-        if (watch.watchers.size === 0) releaseDynamicWatch(context, watch);
+    ): Promise<void> | void {
+        if (!watch.watchers.delete(watcher)) return watch.cleanupPromise ?? undefined;
+        const cleanup = watch.watchers.size === 0 ? releaseDynamicWatch(context, watch) : undefined;
         watcher.releaseContext();
+        return cleanup;
     }
 
     /**
      * The `observe()` boundary. A producer is trusted but not assumed
-     * well-formed: a synchronous throw becomes a typed resource failure, a
+     * well-formed: an attachment rejection becomes a typed resource failure, a
      * subscription that is not disposable is refused rather than stored, and
      * the returned handle makes repeated or late disposal harmless.
      */
-    function observeDynamicProducer(
+    async function observeDynamicProducer(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
-        notify: () => void,
+        notify: Parameters<PluginDynamicResourceRuntime['observe']>[0],
         watch: DynamicWatch,
         callbackController: AbortController,
-    ): Disposable {
+    ): Promise<Disposable> {
         let produced: unknown;
         try {
-            const accountStorage = params.bindDynamicResourceAccountStorage?.({
-                pluginId: resource.pluginId,
-                resourceId: resource.id,
-                occurrenceId: resource.occurrenceId,
-                hostAccessRequests: resource.hostAccessRequests,
-                signal: callbackController.signal,
-                isOccurrenceCurrent: composeAccountStorageCurrentness(
-                    resource,
-                    () => isDynamicWatchCurrent(watch, callbackController),
-                ),
-            });
+            const binding = await contextRuntime(resource, context);
+            const accountStorage = binding.requesterStorage
+                ? binding.requesterStorage.scope
+                : params.bindDynamicResourceAccountStorage?.({
+                    pluginId: resource.pluginId,
+                    resourceId: resource.id,
+                    occurrenceId: resource.occurrenceId,
+                    hostAccessRequests: resource.hostAccessRequests,
+                    requester: { ...context.requesterContext, accountId: context.requesterAccountId ?? undefined },
+                    signal: callbackController.signal,
+                    isOccurrenceCurrent: composeAccountStorageCurrentness(
+                        resource,
+                        () => isDynamicWatchCurrent(watch, callbackController),
+                    ),
+                });
             if (
                 accountStorage === undefined
                 && resource.hostAccessRequests.some((request) => request.required)
             ) {
                 return fail('plugin_account_storage_unavailable', 'Plugin Account storage is unavailable');
             }
-            produced = resource.runtime.observe(
+            produced = await binding.runtime.observe(
                 notify,
                 Object.freeze({
                     signal: callbackController.signal,
                     context: context.context,
+                    resources: bindOwnResources(resource, context, callbackController.signal, [context]),
                     ...(accountStorage === undefined ? {} : { accountStorage }),
+                    ...(params.bindDynamicResourceActions?.({
+                        pluginId: resource.pluginId, resourceId: resource.id, occurrenceId: resource.occurrenceId,
+                        context: context.context, signal: callbackController.signal,
+                        isOccurrenceCurrent: composeAccountStorageCurrentness(resource, () => isDynamicWatchCurrent(watch, callbackController)),
+                        retireObservation() {
+                            if (!isDynamicWatchCurrent(watch, callbackController)) return;
+                            rebindDynamicResourceAccountStorageWatch(watch);
+                        },
+                    }) ?? unavailableResourceActions),
                 }),
             );
         } catch (error) {
@@ -2109,13 +2546,18 @@ async function createStablePluginResourcesOwnerFromNormalized(
             return fail('plugin_resource_producer_invalid', 'Dynamic resource producer returned an invalid subscription');
         }
         const subscription = produced as Disposable;
+        if (!await isDynamicWatchSettlementCurrent(watch, callbackController)
+            || !isDynamicWatchCurrent(watch, callbackController)) {
+            try { await subscription.dispose(); } catch { /* Retirement still owns cleanup. */ }
+            return fail('plugin_resource_aborted', 'Resource observation was aborted');
+        }
         let disposed = false;
         return Object.freeze({
             dispose() {
                 if (disposed) return;
                 disposed = true;
                 try {
-                    subscription.dispose();
+                    return subscription.dispose();
                 } catch {
                     // Producer disposal failures never block retirement.
                 }
@@ -2127,15 +2569,33 @@ async function createStablePluginResourcesOwnerFromNormalized(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
         watch: DynamicWatch,
-    ): Disposable {
+    ): Promise<Disposable> {
         const callbackController = watch.callbackController;
-        return observeDynamicProducer(resource, context, () => {
+        return observeDynamicProducer(resource, context, change => {
             // A producer can retain and invoke an old callback after its
             // Account binding was replaced. It has no authority to settle the
             // new Account edge or wake its consumers.
             if (!isDynamicWatchCurrent(watch, callbackController)) return;
-            settleDynamicInvalidation(resource, context);
+            settleDynamicInvalidation(resource, context, change && 'length' in change ? change : undefined);
         }, watch, callbackController);
+    }
+
+    function ensureDynamicProducer(watch: DynamicWatch): Promise<Disposable> {
+        if (watch.producerSubscription) return Promise.resolve(watch.producerSubscription);
+        if (watch.producerAttachment) return watch.producerAttachment;
+        const callbackController = watch.callbackController;
+        const pending = observeCurrentDynamicProducer(watch.resource, watch.context, watch).then(async (subscription) => {
+            if (!isDynamicWatchCurrent(watch, callbackController)) {
+                try { await subscription.dispose(); } catch { /* Retirement still owns cleanup. */ }
+                return fail('plugin_resource_aborted', 'Resource observation was aborted');
+            }
+            watch.producerSubscription = subscription;
+            return subscription;
+        }).finally(() => {
+            if (watch.producerAttachment === pending) watch.producerAttachment = null;
+        });
+        watch.producerAttachment = pending;
+        return pending;
     }
 
     function rebindDynamicResourceAccountStorageWatch(watch: DynamicWatch): void {
@@ -2143,23 +2603,24 @@ async function createStablePluginResourcesOwnerFromNormalized(
         retireAccountBoundDynamicObservation(watch);
         const previousCallbackController = watch.callbackController;
         previousCallbackController.abort();
+        retireContextProducer(watch.context);
         const previousSubscription = watch.producerSubscription;
         watch.producerSubscription = null;
-        previousSubscription?.dispose();
-        watch.callbackController = new AbortController();
+        watch.producerAttachment = null;
         try {
-            watch.producerSubscription = observeCurrentDynamicProducer(
-                watch.resource,
-                watch.context,
-                watch,
-            );
-        } catch (error) {
-            // Account availability is represented by the existing settlement
-            // failure/LKG path. An Account publication must not throw out of
-            // its owner or leave an old producer binding alive.
-            if (!isPendingInitialAccountDataUnavailable(watch.resource, error)) {
-                terminateDynamicWatchAfterProducerFailure(watch);
-                return;
+            void Promise.resolve(previousSubscription?.dispose()).catch(() => {
+                // Cleanup cannot restore the retired authority or block its replacement.
+            });
+        } catch {
+            // The old callback is already aborted and fenced, even if disposal throws.
+        }
+        watch.callbackController = new AbortController();
+        for (const watcher of [...watch.watchers]) {
+            if (!watcher.isCurrent()) continue;
+            try {
+                watcher.onReadAuthorityRetired?.();
+            } catch {
+                // Withdrawal remains authoritative if a consumer has already retired.
             }
         }
         settleDynamicInvalidation(watch.resource, watch.context);
@@ -2173,14 +2634,14 @@ async function createStablePluginResourcesOwnerFromNormalized(
 
     function retireAccountBoundDynamicObservation(watch: DynamicWatch): void {
         const context = watch.context;
-        // This is called only from the Account-scope subscription held by an
-        // Account-backed Resource watch. Account B must never inherit A's
-        // descriptor or delivery baseline, even if its first B read is typed
-        // unavailable. Same-Account retries never enter this path.
+        // An Account switch or admitted Action-authority retirement revokes
+        // this callback's descriptor and delivery baseline. Its replacement
+        // must not inherit those facts even if its first read is unavailable.
         context.observedAccountLifetimeToken = null;
         context.observedSize = 0;
         context.observedDigest = '';
         watch.failureWakeDelivered = false;
+        clearDemandedDynamicBytes(context);
         for (const watcher of watch.watchers) watcher.deliveredDigest = '';
     }
 
@@ -2198,22 +2659,26 @@ async function createStablePluginResourcesOwnerFromNormalized(
         );
     }
 
-    function watchDynamic(
+    async function watchDynamic(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
         watcher: DynamicWatcher,
-    ): Disposable {
+        signal: AbortSignal,
+    ): Promise<Disposable> {
         const existing = dynamicWatches.get(context);
         const held: DynamicWatch = existing ?? {
             resource,
             context,
             watchers: new Set(),
+            dependencies: new Map(),
             settlementController: new AbortController(),
             callbackController: new AbortController(),
             accountChangeUnsubscribe: null,
             producerSubscription: null,
+            producerAttachment: null,
+            cleanupPromise: null,
             settling: false,
-            pending: false,
+            pendingScopes: undefined,
             failureWakeDelivered: false,
             retryTimer: null,
             resolveRetry: null,
@@ -2225,33 +2690,41 @@ async function createStablePluginResourcesOwnerFromNormalized(
         if (!existing) dynamicWatches.set(context, held);
         held.watchers.add(watcher);
         if (!existing) {
-            if (resource.hostAccessRequests.length > 0) {
-                held.accountChangeUnsubscribe = subscribeActiveAccountSettingsSnapshot((previous, next) => {
+            if (!resource.runtime.createProducer && captureDynamicResourceAccountLifetime(resource) !== null) {
+                held.accountChangeUnsubscribe = subscribeActiveAccountSettingsKeys({}, (previous, next) => {
                     if ((previous?.scopeKey ?? null) === (next?.scopeKey ?? null)) return;
                     rebindDynamicResourceAccountStorageWatch(held);
                 });
             }
-            try {
-                held.producerSubscription = observeCurrentDynamicProducer(resource, context, held);
-            } catch (error) {
-                // Account publication is asynchronous during daemon startup.
-                // Keep the exact watch and its Account-change subscription so
-                // the existing rebind owner can attach the producer once the
-                // first Account becomes available. Other producer failures
-                // remain establishment failures and cannot poison a watch.
-                if (!isPendingInitialAccountDataUnavailable(resource, error)) {
-                    held.watchers.delete(watcher);
-                    releaseDynamicWatch(context, held);
-                    throw error;
-                }
+        }
+        const attachmentSignal = AbortSignal.any([signal, held.settlementController.signal, held.callbackController.signal]);
+        let onAbort: (() => void) | undefined;
+        try {
+            await Promise.race([ensureDynamicProducer(held), new Promise<never>((_resolve, reject) => {
+                onAbort = () => {
+                    releaseDynamicWatcher(context, held, watcher);
+                    reject(new PluginError({ code: 'plugin_resource_aborted', message: 'Resource observation was aborted' }));
+                };
+                if (attachmentSignal.aborted) onAbort();
+                else attachmentSignal.addEventListener('abort', onAbort, { once: true });
+            })]);
+            if (!isDynamicWatchCurrent(held) || !watcher.isCurrent()) {
+                return fail('plugin_resource_aborted', 'Resource observation was aborted');
             }
+        } catch (error) {
+            releaseDynamicWatcher(context, held, watcher);
+            throw error;
+        } finally {
+            if (onAbort) attachmentSignal.removeEventListener('abort', onAbort);
         }
         let disposed = false;
+        let cleanup: Promise<void> | void;
         const subscription = Object.freeze({
             dispose() {
-                if (disposed) return;
+                if (disposed) return cleanup;
                 disposed = true;
-                releaseDynamicWatcher(context, held, watcher);
+                cleanup = releaseDynamicWatcher(context, held, watcher);
+                return cleanup;
             },
         });
         // Establishment resynchronizes only when this exact context already
@@ -2260,7 +2733,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
         // that authoritative read. A synchronous/early producer notification
         // still settles through the callback above, so this does not create a
         // read→watch gap.
-        if (held.producerSubscription === null || context.observedDigest !== '') {
+        if (!existing && !held.settling && (held.producerSubscription === null || context.observedDigest !== '')) {
             settleDynamicInvalidation(resource, context);
         }
         return subscription;
@@ -2284,9 +2757,11 @@ async function createStablePluginResourcesOwnerFromNormalized(
             if (resource.source !== 'dynamic') continue;
             const global = resource.globalContext;
             if (global) {
+                retireContextProducer(global);
                 global.observedAccountLifetimeToken = null;
                 global.observedSize = 0;
                 global.observedDigest = '';
+                clearDemandedDynamicBytes(global);
             }
             for (const context of [...resource.sessionContexts.values()]) {
                 retireDynamicSessionContext(resource, context);
@@ -2312,7 +2787,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
 
     async function admitSessionResourceBinding(
         bindParams: BindPluginResources,
-        context: Extract<PluginResourceContextV1, { kind: 'session' }>,
+        sessionId: string,
     ): Promise<SessionResourceAccessAdmission> {
         guardSessionResourceBinding(bindParams);
         const carrier = requireSessionAccessCarrier();
@@ -2327,7 +2802,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
         try {
             resolved = await resolveAccess({
                 accountId: carrier.accountId,
-                sessionId: context.sessionId,
+                sessionId,
                 signal: bindParams.signal,
             });
         } catch {
@@ -2359,7 +2834,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
         return {
             [sessionResourceAccessAdmissionBrand]: true,
             accountId: carrier.accountId,
-            sessionId: context.sessionId,
+            sessionId,
             // The server proof may cover a later page, but the admission is
             // anchored to the exact local carrier whose liveness it checked.
             throughCursor: carrier.throughCursor,
@@ -2376,7 +2851,17 @@ async function createStablePluginResourcesOwnerFromNormalized(
         if (resource.scope !== 'surface') {
             return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
         }
+        const sessionId = resourceContextSessionId(context);
+        const sessionAccess = sessionId === null ? undefined
+            : requireSessionAccessAdmission(sessionId, bindParams.sessionAccessAdmission);
         const existing = resource.surfaceContexts.get(context.mountInstanceKey);
+        const approvalAccountId = bindParams.requesterContext?.approvalContext?.externalActionExecutionAuthorization?.binding.accountId;
+        if (bindParams.requesterAccountId !== undefined && approvalAccountId !== undefined && approvalAccountId !== bindParams.requesterAccountId) {
+            return fail('plugin_resource_demand_unavailable', 'Resource approval context belongs to another requester');
+        }
+        if (existing && existing.requesterAccountId !== (bindParams.requesterAccountId ?? null)) {
+            return fail('plugin_resource_demand_unavailable', 'Resource demand belongs to another requester');
+        }
         if (
             existing
             && existing.context.kind === 'surface'
@@ -2392,7 +2877,9 @@ async function createStablePluginResourcesOwnerFromNormalized(
         // mount. An invalid replacement must leave the current mount alone.
         let candidate: DynamicResourceContextState;
         try {
-            candidate = createDynamicContextState(context);
+            candidate = createDynamicContextState(context, sessionAccess);
+            candidate.requesterAccountId = bindParams.requesterAccountId ?? null;
+            candidate.requesterContext = bindParams.requesterContext ? Object.freeze({ ...bindParams.requesterContext }) : null;
         } catch {
             return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
         }
@@ -2407,9 +2894,32 @@ async function createStablePluginResourcesOwnerFromNormalized(
 
     let resourceOwner!: StablePluginResourcesOwner;
     resourceOwner = Object.freeze({
+        async invokeProducer(input) {
+            const resource = admittedByPlugin.get(input.pluginId)?.get(input.resourceId);
+            const context = resource?.source === 'dynamic' && input.context.kind === 'surface'
+                ? resource.surfaceContexts.get(input.context.mountInstanceKey) : undefined;
+            const held = context?.producer;
+            if (!context || !held || context.context.kind !== 'surface' || input.context.kind !== 'surface'
+                || !surfaceContextsMatch(context.context, input.context) || held.requesterAccountId !== input.requesterAccountId
+                || held.controller.signal.aborted) return fail('plugin_resource_demand_unavailable', 'Resource demand is unavailable');
+            const { runtime: producer } = await held.runtime;
+            if (!producer.invoke) return fail('plugin_resource_demand_unsupported', 'Resource does not support demand operations');
+            const signal = input.signal ? AbortSignal.any([held.controller.signal, input.signal]) : held.controller.signal;
+            signal.throwIfAborted();
+            return await producer.invoke(input.input, { signal });
+        },
         async preparePlugin(pluginId: string): Promise<void> {
             for (const dynamic of admittedDynamicResources) {
-                if (dynamic.pluginId === pluginId) await prepareDynamicResource(dynamic);
+                if (dynamic.pluginId !== pluginId) continue;
+                await prepareDynamicResource(dynamic);
+                const context = dynamic.globalContext;
+                // An existing watch owns its baseline acquisition. A producer
+                // preparing same-plugin Action services must also not await
+                // its own in-flight read through global descriptor admission.
+                if (context?.observedDigest === '' && !dynamic.admissionFailure
+                    && !dynamicWatches.has(context) && context.inFlight === null) {
+                    await admitGlobalDynamicResource(dynamic);
+                }
             }
         },
         hasPlugin(pluginId: string): boolean {
@@ -2455,7 +2965,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
             const resource = resources.get(resourceId)
                 ?? fail('plugin_resource_not_found', 'Resource is not declared for this plugin');
             if (resource.source === 'dynamic' && resource.prepareRuntime) {
-                await resourceOwner.preparePlugin(bindParams.pluginId);
+                await prepareDynamicResource(resource);
                 guardSessionResourceBinding(bindParams);
             }
             if (resource.source !== 'dynamic' || resource.scope === 'global') {
@@ -2466,17 +2976,28 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
             }
             if (context.kind === 'session') {
-                const sessionAccessAdmission = await admitSessionResourceBinding(bindParams, context);
+                const sessionAccessAdmission = await admitSessionResourceBinding(bindParams, context.sessionId);
+                const existing = resource.sessionContexts.get(context.sessionId);
+                if (existing && !pluginJsonValuesEqual(existing.context, context)) retireDynamicSessionContext(resource, existing);
+                if (!resource.sessionContexts.has(context.sessionId)) {
+                    const admission = requireSessionAccessAdmission(context.sessionId, sessionAccessAdmission);
+                    resource.sessionContexts.set(context.sessionId, createDynamicContextState(context, admission));
+                }
                 return resourceOwner.bind({ ...bindParams, context, sessionAccessAdmission });
             }
-            const surfaceAccessAdmission = admitSurfaceResourceBinding(bindParams, resource, context);
+            const sessionId = resourceContextSessionId(context);
+            const sessionAccessAdmission = sessionId === null ? undefined
+                : await admitSessionResourceBinding(bindParams, sessionId);
+            const surfaceAccessAdmission = admitSurfaceResourceBinding({ ...bindParams,
+                ...(sessionAccessAdmission ? { sessionAccessAdmission } : {}) }, resource, context);
             return resourceOwner.bind({
                 ...bindParams,
                 context: surfaceAccessAdmission.context.context,
                 surfaceAccessAdmission,
+                ...(sessionAccessAdmission ? { sessionAccessAdmission } : {}),
             });
         },
-        bind(bindParams): PluginResourcesService {
+        bind(bindParams): BoundPluginResourcesService {
             if (!admittedPluginIds.has(bindParams.pluginId)) {
                 return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
             }
@@ -2520,13 +3041,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     return fail('plugin_resource_aborted', 'Resource operation was aborted');
                 }
             }
-            function find(id: string): AdmittedResource {
+            function find(id: string, finiteQuery = false): AdmittedResource {
                 guard();
                 if (typeof id !== 'string' || id.length === 0 || id.trim() !== id || id.length > 256) {
                     return fail('plugin_resource_not_found', 'Resource is not declared for this plugin');
                 }
                 const resource = resources.get(id) ?? fail('plugin_resource_not_found', 'Resource is not declared for this plugin');
-                if (resource.source === 'dynamic' && resource.admissionFailure) throw resource.admissionFailure;
+                if (resource.source === 'dynamic' && resource.admissionFailure && !finiteQuery) throw resource.admissionFailure;
                 return resource;
             }
             async function guardPluginCurrent(): Promise<void> {
@@ -2535,6 +3056,30 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 }
             }
             return Object.freeze({
+                async invokeDemand(input, options) {
+                    const invocation = bindParams.demandInvocation;
+                    if (!invocation || !params.invokeDemand) return fail('plugin_resource_demand_unavailable', 'No admitted Action demand is bound');
+                    const signal = options?.signal ? AbortSignal.any([bindParams.signal, options.signal]) : bindParams.signal;
+                    return await params.invokeDemand({ ...input, callerPluginId: bindParams.pluginId,
+                        occurrenceId: invocation.occurrenceId, requesterAccountId: invocation.accountId, signal });
+                },
+                async notifyDemands(input, options) {
+                    const invocation = bindParams.demandInvocation;
+                    if (!invocation) return fail('plugin_resource_demand_unavailable', 'No admitted Action demand is bound');
+                    const resource = find(input.resourceId);
+                    if (resource.source !== 'dynamic' || resource.occurrenceId !== invocation.occurrenceId) {
+                        return fail('plugin_resource_demand_unavailable', 'Resource demand is unavailable');
+                    }
+                    const signal = options?.signal ? AbortSignal.any([bindParams.signal, options.signal]) : bindParams.signal;
+                    signal.throwIfAborted();
+                    for (const context of resource.surfaceContexts.values()) {
+                        const held = context.producer;
+                        if (!held || held.requesterAccountId !== invocation.accountId || held.controller.signal.aborted) continue;
+                        const { runtime: producer } = await held.runtime;
+                        signal.throwIfAborted();
+                        if (!held.controller.signal.aborted) await producer.notify?.(input.input);
+                    }
+                },
                 describe(id: string) {
                     const resource = find(id);
                     if (resource.source !== 'dynamic') return resourceDescriptor(resource);
@@ -2549,13 +3094,10 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     return resourceDescriptor(resource, context);
                 },
                 async read(id: string, options?: { maxBytes?: number; signal?: AbortSignal }) {
-                    const resource = find(id);
+                    // Snapshot admission cannot decide an independent parameterized read.
+                    const resource = find(id, bindParams.query !== undefined);
                     const normalizedOptions = normalizeReadOptions(options);
                     if (resource.source === 'dynamic') {
-                        if (resource.prepareRuntime) {
-                            await resourceOwner.preparePlugin(bindParams.pluginId);
-                            guard(normalizedOptions.signal);
-                        }
                         const acquired = acquireDynamicContext(
                             resource,
                             boundContext,
@@ -2563,16 +3105,23 @@ async function createStablePluginResourcesOwnerFromNormalized(
                             bindParams.surfaceAccessAdmission,
                         );
                         try {
+                            if (bindParams.readChain?.includes(acquired.context)) {
+                                return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
+                            }
+                            if (resource.prepareRuntime) {
+                                await prepareDynamicResource(resource);
+                                guard(normalizedOptions.signal);
+                            }
+                            const attachment = dynamicWatches.get(acquired.context)?.producerAttachment;
+                            if (attachment) {
+                                await attachment;
+                                guard(normalizedOptions.signal);
+                            }
                             retireStaleAccountBoundDynamicObservation(resource, acquired.context);
                             const accountLifetimeToken = captureDynamicResourceAccountLifetime(resource);
                             const operationSignal = normalizedOptions.signal
                                 ? AbortSignal.any([bindParams.signal, normalizedOptions.signal])
                                 : bindParams.signal;
-                            const callbackController = new AbortController();
-                            const callbackSignal = AbortSignal.any([
-                                operationSignal,
-                                callbackController.signal,
-                            ]);
                             const guardDynamicRead = (): void => {
                                 guard(normalizedOptions.signal);
                                 if (!isDynamicContextCurrent(resource, acquired.context)) {
@@ -2582,30 +3131,45 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                     return fail('plugin_resource_context_unavailable', 'Resource context is unavailable');
                                 }
                             };
-                            const observed = await withStableResourceErrors(async () => {
-                                try {
-                                    const value = await readDynamicBytes(
-                                        resource,
-                                        acquired.context,
-                                        normalizedOptions.maxBytes,
-                                        guardDynamicRead,
-                                        callbackSignal,
-                                        composeAccountStorageCurrentness(resource, () => (
-                                            !callbackController.signal.aborted
-                                            && bindParams.isOccurrenceCurrent()
-                                            && isDynamicContextCurrent(resource, acquired.context)
-                                            && isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken)
-                                        )),
-                                        params.bindDynamicResourceAccountStorage,
-                                    );
+                            const effectiveRequesterContext = bindParams.requesterContext ?? acquired.context.requesterContext ?? undefined;
+                            const approvalAccountId = effectiveRequesterContext?.approvalContext?.externalActionExecutionAuthorization?.binding.accountId;
+                            if (bindParams.requesterAccountId !== undefined && approvalAccountId !== undefined && approvalAccountId !== bindParams.requesterAccountId) {
+                                return fail('plugin_resource_demand_unavailable', 'Resource approval context belongs to another requester');
+                            }
+                            // Finite query operands and per-requester approval contexts cannot join or publish a shared global/session snapshot.
+                            if (bindParams.query || (resource.scope !== 'surface' && bindParams.requesterContext?.approvalContext)) {
+                                const controller = new AbortController();
+                                const signal = AbortSignal.any([operationSignal, controller.signal]);
+                                const guardQuery = () => {
                                     guardDynamicRead();
-                                    return value;
-                                } finally {
-                                    // A read callback cannot retain Account authority
-                                    // for the surrounding UI/service binding lifetime.
-                                    callbackController.abort();
-                                }
-                            });
+                                    if (signal.aborted) return fail('plugin_resource_aborted', 'Resource operation was aborted');
+                                };
+                                try {
+                                    const observed = await readDynamicBytes(resource, acquired.context, normalizedOptions.maxBytes,
+                                        guardQuery, signal,
+                                        composeAccountStorageCurrentness(resource, () => { guardQuery(); return true; }),
+                                        bindOwnResources(resource, acquired.context, signal, [...(bindParams.readChain ?? []), acquired.context], {
+                                            ...(bindParams.requesterAccountId ? { requesterAccountId: bindParams.requesterAccountId } : {}),
+                                            ...(effectiveRequesterContext ? { requesterContext: effectiveRequesterContext } : {}),
+                                        }),
+                                        () => controller.abort(), params.bindDynamicResourceAccountStorage, params.bindDynamicResourceActions,
+                                        undefined, bindParams.query, effectiveRequesterContext,
+                                        bindParams.requesterAccountId ?? acquired.context.requesterAccountId ?? undefined);
+                                    guardQuery();
+                                    return Object.freeze({ kind: resource.kind, contentType: resource.contentType,
+                                        digest: observed.digest, bytes: observed.bytes.slice() });
+                                } finally { controller.abort(); }
+                            }
+                            const observed = await withStableResourceErrors(() => readSharedDynamicBytes(
+                                resource,
+                                acquired.context,
+                                operationSignal,
+                                guardDynamicRead,
+                                { preferDemandedSnapshot: bindParams.preferDemandedSnapshot, readChain: bindParams.readChain },
+                            ));
+                            if (observed.bytes.byteLength > normalizedOptions.maxBytes) {
+                                return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');
+                            }
                             // The inner producer guard is deliberately not
                             // the final authority: this outer `await` yields
                             // before we mutate the context's observed descriptor
@@ -2624,7 +3188,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                 kind: resource.kind,
                                 contentType: resource.contentType,
                                 digest: observed.digest,
-                                bytes: observed.bytes,
+                                bytes: observed.bytes.slice(),
                             });
                         } finally {
                             acquired.release();
@@ -2632,7 +3196,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     }
                     const bytes = await withStableResourceErrors(async () => {
                         await guardPluginCurrent();
-                        const verified = await verifyBytes(
+                        const verified = await observePackagedBytes(
                             resource,
                             normalizedOptions.maxBytes,
                             () => guard(normalizedOptions.signal),
@@ -2640,14 +3204,15 @@ async function createStablePluginResourcesOwnerFromNormalized(
                         await guardPluginCurrent();
                         return verified;
                     });
+                    const descriptor = resourceDescriptor(resource);
                     return Object.freeze({
-                        kind: resource.descriptor.kind,
-                        contentType: resource.descriptor.contentType,
-                        digest: resource.descriptor.digest,
+                        kind: descriptor.kind,
+                        contentType: descriptor.contentType,
+                        digest: descriptor.digest,
                         bytes,
                     });
                 },
-                watch(id: string, listener: (change: { digest: string }) => void) {
+                async watch(id: string, listener: (change: { digest: string }) => void) {
                     const resource = find(id);
                     if (resource.source !== 'dynamic') {
                         // A packaged resource is a file of an immutable
@@ -2665,9 +3230,27 @@ async function createStablePluginResourcesOwnerFromNormalized(
                         bindParams.surfaceAccessAdmission,
                     );
                     retireStaleAccountBoundDynamicObservation(resource, acquired.context);
+                    if (bindParams.readChain?.includes(acquired.context)) {
+                        acquired.release();
+                        return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
+                    }
+                    const sourceContext = bindParams.readChain?.at(-1);
+                    const sourceWatch = sourceContext ? dynamicWatches.get(sourceContext) : undefined;
+                    if (sourceContext && sourceWatch && reachesWatchDependency(acquired.context, sourceContext)) {
+                        acquired.release();
+                        return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
+                    }
+                    if (sourceWatch) sourceWatch.dependencies.set(acquired.context,
+                        (sourceWatch.dependencies.get(acquired.context) ?? 0) + 1);
+                    const releaseDependency = () => {
+                        if (!sourceWatch) return;
+                        const remaining = (sourceWatch.dependencies.get(acquired.context) ?? 1) - 1;
+                        if (remaining === 0) sourceWatch.dependencies.delete(acquired.context);
+                        else sourceWatch.dependencies.set(acquired.context, remaining);
+                    };
                     let producer: Disposable;
                     try {
-                        producer = watchDynamic(resource, acquired.context, {
+                        producer = await watchDynamic(resource, acquired.context, {
                             listener,
                             isCurrent: () => (
                                 !bindingRetired
@@ -2676,8 +3259,11 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                 && bindParams.isOccurrenceCurrent()
                             ),
                             releaseContext: acquired.release,
+                            ...(bindParams.onReadAuthorityRetired
+                                ? { onReadAuthorityRetired: bindParams.onReadAuthorityRetired }
+                                : {}),
                             ...(
-                                resource.scope === 'session' && bindParams.onSessionResourceUnavailable
+                                resourceContextSessionId(acquired.context.context) !== null && bindParams.onSessionResourceUnavailable
                                     ? { onSessionResourceUnavailable: bindParams.onSessionResourceUnavailable }
                                     : {}
                             ),
@@ -2685,26 +3271,30 @@ async function createStablePluginResourcesOwnerFromNormalized(
                             // snapshot. Establishment immediately re-reads to
                             // close the read→watch handoff race.
                             deliveredDigest: acquired.context.observedDigest,
-                        });
+                        }, bindParams.signal);
                     } catch (error) {
+                        releaseDependency();
                         acquired.release();
                         throw error;
                     }
                     let disposed = false;
+                    let cleanup: ReturnType<Disposable['dispose']>;
                     let tracked!: Disposable;
                     tracked = Object.freeze({
                         dispose() {
-                            if (disposed) return;
+                            if (disposed) return cleanup;
                             disposed = true;
                             bindingSubscriptions.delete(tracked);
-                            producer.dispose();
+                            releaseDependency();
+                            cleanup = producer.dispose();
+                            return cleanup;
                         },
                     });
                     bindingSubscriptions.add(tracked);
                     if (bindingRetired) tracked.dispose();
                     return tracked;
                 },
-            });
+            } satisfies PluginResourcesService);
         },
         retirePlugin(pluginId) {
             if (!admittedPluginIds.has(pluginId)) return;
@@ -2713,5 +3303,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
             retireDynamicContexts(pluginId);
         },
     });
+    // The owner must exist before an admitted global producer can compose an
+    // own Resource. Production cold producers still use prepareRuntime.
+    const globalDynamicResources = admittedDynamicResources.filter((dynamic) => (
+        dynamic.globalContext && !dynamic.prepareRuntime
+    ));
+    const admissions = await Promise.allSettled(globalDynamicResources.map(admitGlobalDynamicResource));
+    const rejectedAdmission = admissions.find((result) => result.status === 'rejected');
+    if (rejectedAdmission?.status === 'rejected') throw rejectedAdmission.reason;
     return resourceOwner;
 }

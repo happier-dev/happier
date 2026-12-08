@@ -1,6 +1,8 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import type {
     AutomationDefinitionListItem,
     AutomationDefinitionListResponse,
@@ -9,7 +11,8 @@ import type {
 } from '@happier-dev/protocol';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { resolveTestDbProvider, startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
@@ -18,15 +21,102 @@ import {
     releaseFakeClaudeRuntimeContinuityTurn,
     waitForFakeClaudeRuntimeContinuityEffect,
 } from '../../src/testkit/providers/fakeClaudeContinuity';
-import { createSessionFromNewSessionComposer, openNewSessionMachineSelection } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
+import {
+    createSessionFromNewSessionComposer,
+    openNewSessionMachineSelection,
+    selectCurrentPathCheckoutIfPresent,
+    visibleNewSessionComposer,
+} from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
 import { enableEnhancedSessionWizard } from '../../src/testkit/uiE2e/enableEnhancedSessionWizard';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ProjectSourceRepositorySelectorV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { prepareAutomationsEverywhereDeployment } from '../../src/testkit/automationsEverywhereDeployment';
+import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
+import { connectStdioMcp, parseToolJson } from '../../src/testkit/externalMcp';
+import { repoRootDir } from '../../src/testkit/paths';
+import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowRunListResultV1Schema,
+    type WorkflowDefinitionCreateRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionEditResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { readCliAccessKey, accountScopedCryptoMaterialFromCliAccessKey } from '../../src/testkit/cliAccessKey';
+import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
+import type { QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { WorkflowEventsListOutputV1Schema } from '@happier-dev/protocol/actions/specs/workflowEvents';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
+/** Setup and arrival-point reads use the paired person's ordinary CLI Action entry. */
+async function invokeP04Action(
+    context: Readonly<{ testDir: string; cliHomeDir: string; serverUrl: string; uiBaseUrl: string }>,
+    label: string,
+    actionId: ActionId | QualifiedPluginActionId,
+    input: unknown,
+    target?: Readonly<{ machineId: string; projectDirectory?: string }>,
+    options?: Readonly<{ approve?: boolean }>,
+) {
+    const approve = options?.approve ?? true;
+    return runCliJson({ testDir: context.testDir, cliHomeDir: context.cliHomeDir,
+        serverUrl: context.serverUrl, webappUrl: context.uiBaseUrl, label,
+        env: { ...process.env, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' },
+        launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+        args: ['actions', 'invoke', actionId, '--input-json', JSON.stringify(input),
+            ...(approve ? ['--yes'] : []), '--json',
+            '--server-id', context.serverUrl,
+            ...(target ? ['--machine-id', target.machineId,
+                ...(target.projectDirectory ? ['--project-directory', target.projectDirectory] : [])] : [])],
+        acceptedExitCodes: [0, 1],
+    });
+}
+
+/** Discover opaque UI addresses from the mounted person-facing surface, then use ordinary reverse dispatch. */
+async function invokeP04MountedCommand(context: Parameters<typeof invokeP04Action>[0], label: string, title: RegExp) {
+    const read = await invokeP04Action(context, `${label}-read`, 'ui.current_context.read', {});
+    expect(read.ok, JSON.stringify(read)).toBe(true);
+    const commands = CurrentUiContextSnapshotV1Schema.parse(read.data).commands.filter(command => title.test(command.title));
+    expect(commands, `Expected one mounted ${title} command`).toHaveLength(1);
+    const invoked = await invokeP04Action(context, label, 'ui.current_context.command.invoke', { commandId: commands[0]!.id });
+    expect(invoked.ok, JSON.stringify(invoked)).toBe(true);
+}
+
 function getVisibleSessionComposer(page: Page) {
     return page.locator('[data-testid="session-composer-input"]:visible');
+}
+
+/** Fixture creation uses the same public Action and response schema as the saved editor. */
+async function createP04Workflow(
+    context: Parameters<typeof invokeP04Action>[0],
+    label: string,
+    title: string,
+    definition: WorkflowDefinitionCreateRequestV1['definition'],
+) {
+    const created = await invokeP04Action(context, label, 'workflow.definition.create', {
+        definitionId: randomUUID(), metadata: { title }, definition,
+    } satisfies WorkflowDefinitionCreateRequestV1);
+    expect(created.ok, JSON.stringify(created)).toBe(true);
+    return WorkflowDefinitionCreateResultV1Schema.parse(created.data);
 }
 
 async function clickLocatorWithFallback(locator: Locator): Promise<void> {
@@ -37,20 +127,34 @@ async function clickLocatorWithFallback(locator: Locator): Promise<void> {
     }
 }
 
-async function ensureSwitchEnabled(toggle: Locator) {
-    await expect(toggle).toHaveCount(1, { timeout: 60_000 });
-    if ((await toggle.getAttribute('aria-checked')) !== 'true') {
-        await toggle.click();
-    }
-    await expect(toggle).toHaveAttribute('aria-checked', 'true', { timeout: 30_000 });
+async function ensureAriaCheckedWithHydrationRetry(page: Page, toggle: Locator, timeoutMs = 60_000) {
+    await expect(toggle).toHaveCount(1, { timeout: timeoutMs });
+    // `applySettingsLocalDelta` drops writes before Account settings finish hydrating.
+    await expect.poll(async () => {
+        if ((await toggle.getAttribute('aria-checked')) === 'true') return true;
+        await toggle.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(1_000);
+        return (await toggle.getAttribute('aria-checked')) === 'true';
+    }, { timeout: timeoutMs, intervals: [500, 1_000, 1_500] }).toBe(true);
+}
+
+async function ensureSettingsSwitchEnabled(page: Page, testId: string, timeoutMs = 60_000) {
+    const toggle = page.getByRole('switch').filter({ has: page.getByTestId(testId) });
+    await ensureAriaCheckedWithHydrationRetry(page, toggle, timeoutMs);
 }
 
 async function enableAutomationsInSettings(params: Readonly<{ baseUrl: string; page: Page }>) {
+    await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/session?happier_hmr=0`, 180_000);
+    await ensureAriaCheckedWithHydrationRetry(params.page, params.page.getByTestId('settings-session-startWith:wizard'), 180_000);
     await enableEnhancedSessionWizard({ page: params.page, baseUrl: params.baseUrl, timeoutMs: 180_000 });
+    await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/session/composer?happier_hmr=0`, 180_000);
+    await ensureAriaCheckedWithHydrationRetry(params.page, params.page.getByTestId('settings-new-session-presentation:screen'), 180_000);
+    await ensureAriaCheckedWithHydrationRetry(params.page, params.page.getByTestId('settings-new-session-after-send:open'), 180_000);
     await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/features?happier_hmr=0`, 180_000);
-    await ensureSwitchEnabled(params.page.getByTestId('settings-feature-experiments-toggle'));
-    await ensureSwitchEnabled(params.page.getByTestId('settings-feature-toggle-automations'));
+    await ensureSettingsSwitchEnabled(params.page, 'settings-feature-experiments-toggle', 90_000);
+    await ensureSettingsSwitchEnabled(params.page, 'settings-feature-toggle-workflows', 90_000);
 }
+
 
 async function selectMachineForNewSession(params: Readonly<{
     page: Page;
@@ -77,6 +181,71 @@ async function selectMachineForNewSession(params: Readonly<{
 
     await params.page.waitForURL((url: URL) => url.pathname.endsWith('/new'), { timeout: 60_000 });
     await expect(params.page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 180_000 });
+}
+
+/** Open `/new` via the machine page so `machineAgents` finishes checking before composer Send. */
+async function startP04ComposerSession(params: Readonly<{
+    page: Page;
+    uiBaseUrl: string;
+    serverId: string;
+    machineId: string;
+    prompt: string;
+}>): Promise<Readonly<{ sessionId: string; sessionHref: string }>> {
+    const { page, uiBaseUrl, serverId, machineId, prompt } = params;
+    await gotoDomContentLoadedWithRetries(
+        page,
+        `${uiBaseUrl}/machines/${encodeURIComponent(machineId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`,
+        180_000,
+    );
+    const agentsRow = page.getByTestId('machine-page-row-agents');
+    await expect(agentsRow).toBeVisible({ timeout: 60_000 });
+    await agentsRow.click();
+    await expect(page.getByTestId('machine-agents.checkAgain')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('machine-agents.claude')).toContainText(/Ready/i, { timeout: 60_000 });
+    const subPageBack = page.getByTestId('machine-sub-page-back-agents');
+    if ((await subPageBack.count()) > 0) {
+        await subPageBack.click();
+    } else {
+        await page.goBack();
+    }
+    const startSession = page.getByTestId('machine-detail-start-session');
+    await expect(startSession).toBeEnabled({ timeout: 60_000 });
+    await startSession.click();
+    await page.waitForURL((url: URL) => url.pathname.endsWith('/new'), { timeout: 60_000 });
+    const composer = visibleNewSessionComposer(page);
+    await expect(composer).toHaveCount(1, { timeout: 60_000 });
+    await selectCurrentPathCheckoutIfPresent(page);
+    await composer.fill(prompt);
+    const wizardHost = page.getByTestId('new-session-wizard-composer-keyboard-host');
+    const sendButton = (await wizardHost.count()) > 0
+        ? wizardHost.getByTestId('new-session-composer-send').first()
+        : page.locator('[data-testid="new-session-composer-send"]:not([disabled])').first();
+    await expect(sendButton).toBeEnabled({ timeout: 60_000 });
+    await sendButton.click();
+    const sessionComposerTextarea = page.locator('textarea[data-testid="session-composer-input"]:visible');
+    const sessionComposer = page.getByTestId('session-composer-input');
+    const confirmCreate = page.getByTestId('actions.confirmation-review.decision-approve')
+        .or(page.getByRole('dialog').getByRole('button', { name: 'Create session', exact: true }))
+        .filter({ visible: true })
+        .first();
+    let confirmedCreate = false;
+    const deadlineMs = Date.now() + 180_000;
+    while (Date.now() < deadlineMs) {
+        if ((await sessionComposerTextarea.count()) > 0 || (await sessionComposer.count()) > 0) break;
+        if (!confirmedCreate && (await confirmCreate.isVisible().catch(() => false))) {
+            const clicked = await confirmCreate.click({ timeout: 15_000 }).then(() => true, () => false);
+            if (clicked) confirmedCreate = true;
+        }
+        await page.waitForTimeout(250);
+    }
+    if ((await sessionComposerTextarea.count()) === 0 && (await sessionComposer.count()) === 0) {
+        await expect(sessionComposer).toHaveCount(1, { timeout: 1 });
+    }
+    const sessionHref = page.url();
+    const parts = new URL(sessionHref).pathname.split('/').filter(Boolean);
+    const sessionId = parts[0] === 'session' ? parts[1] : null;
+    if (!sessionId) throw new Error(`Failed to parse created session id from url: ${sessionHref}`);
+    return { sessionId, sessionHref };
 }
 
 async function readAuthTokenFromBrowserStorage(page: Page): Promise<string> {
@@ -210,7 +379,7 @@ async function expectPersistedAutomation(params: Readonly<{
             triggers: found.triggers.map((trigger) => ({
                 id: trigger.id,
                 kind: trigger.kind,
-                everyMs: trigger.kind === 'schedule' ? trigger.schedule.everyMs : null,
+                everyMs: trigger.kind === 'schedule' && trigger.schedule.kind === 'interval' ? trigger.schedule.everyMs : null,
             })),
         };
     }, { timeout: 60_000 }).toEqual({
@@ -292,7 +461,7 @@ async function saveAutomationEditorViaSubmit(params: Readonly<{
 }
 
 test.describe('ui e2e: automations authoring', () => {
-    test.describe.configure({ mode: 'serial' });
+    test.describe.configure({ mode: 'default' });
 
     const suiteDir = run.testDir('automations-authoring-suite');
     const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
@@ -301,16 +470,219 @@ test.describe('ui e2e: automations authoring', () => {
     let ui: StartedUiWeb | null = null;
     let uiBaseUrl: string | null = null;
     let daemon: StartedDaemon | null = null;
+    let homeSelfServiceReady = false;
+    const p04Daemons: StartedDaemon[] = [];
+
+    /** Real Account, source-loaded browser and daemon; each case keeps its own credentials. */
+    async function startP04AuthoringCase(page: Page, label: string, extraEnv: NodeJS.ProcessEnv = {}) {
+        if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
+        const testDir = resolve(join(suiteDir, label));
+        const caseCliHomeDir = resolve(join(testDir, 'cli-home'));
+        await mkdir(caseCliHomeDir, { recursive: true });
+        await writeFile(resolve(join(caseCliHomeDir, 'AGENTS.md')), '# UI e2e fixture\n', 'utf8');
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const caseDaemon = await authenticateAndStartDaemon({
+            page,
+            testDir,
+            cliHomeDir: caseCliHomeDir,
+            serverUrl: server.baseUrl,
+            uiBaseUrl,
+            allowStoredCredentialsWithoutReady: true,
+            beforeTerminalConnect: async (authenticatedPage) => {
+                await expect.poll(async () => {
+                    const token = await readAuthTokenFromBrowserStorage(authenticatedPage).catch(() => null);
+                    if (token) return token;
+                    await ensureAccountReadyForConnect({
+                        page: authenticatedPage,
+                        timeoutMs: 2_000,
+                        clickCreateAccount: true,
+                    }).catch(() => {});
+                    return await readAuthTokenFromBrowserStorage(authenticatedPage).catch(() => null);
+                }, { timeout: 120_000, intervals: [500, 1_000, 1_500] }).not.toBeNull();
+            },
+            extraEnv: {
+                HOME: caseCliHomeDir, HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath(),
+                HAPPIER_E2E_FAKE_CLAUDE_LOG: resolve(join(testDir, 'fake-claude.jsonl')),
+                ...extraEnv,
+            },
+        });
+        p04Daemons.push(caseDaemon);
+        const accessKey = await readCliAccessKey(caseCliHomeDir);
+        if (!accessKey) throw new Error('missing paired fixture credentials');
+        const { token } = accessKey;
+        if (!homeSelfServiceReady) {
+            const accountId = readAccountIdFromToken(token);
+            if (!accountId) throw new Error('missing Home claim account identity');
+            const claim = await claimTestHomeOwner({
+                server,
+                accountId,
+                dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
+                env: process.env,
+            });
+            expect(claim.result.status).toBe('claimed');
+            const policyReply = await invokeP04Action(
+                { testDir, cliHomeDir: caseCliHomeDir, serverUrl: server.baseUrl, uiBaseUrl },
+                'p04-self-service-teams',
+                'home.policy.set',
+                { expectedRevision: 0, teamCreationPolicy: 'self_service' },
+            );
+            expect(policyReply.ok, JSON.stringify(policyReply)).toBe(true);
+            homeSelfServiceReady = true;
+        }
+        const machineId = await readMachineIdFromCliAuthLoginStdout(resolve(join(testDir, 'cli.auth.login.stdout.log')));
+        await enableAutomationsInSettings({ page, baseUrl: uiBaseUrl });
+        return { serverUrl: server.baseUrl, uiBaseUrl, token, machineId, cliHomeDir: caseCliHomeDir,
+            testDir, daemon: caseDaemon };
+    }
+
+    /** Saved deployment receipts supply real declared Event operands and repeated arrivals. */
+    async function startP04DeploymentEventsCase(page: Page, label: string) {
+        const toolsDir = resolve(join(suiteDir, `${label}-tools`));
+        const docker = await createOwnServerDockerBoundary(toolsDir);
+        const context = await startP04AuthoringCase(page, label, { PATH: `${toolsDir}${delimiter}${process.env.PATH ?? ''}` });
+        const features = FeaturesResponseSchema.parse(await getJson({
+            baseUrl: context.serverUrl, token: context.token, path: '/v1/features/authenticated',
+        }));
+        const serverId = features.capabilities.serverIdentity.serverIdentityId;
+        if (!serverId) throw new Error('Home identity is unavailable');
+        expect(features.homeConnectionDescriptor?.homeServerIdentityId, 'Fixture publishes its exact Home descriptor').toBe(serverId);
+        let invocationNumber = 0;
+        async function invoke(actionId: ActionId, input: unknown) {
+            const reply = await invokeP04Action(context, `${label}-${++invocationNumber}`, actionId, input);
+            if (!reply.ok) throw new Error(`${actionId}: ${JSON.stringify(reply.error)}`);
+            return reply.data;
+        }
+        const source = ProjectSourcesReadOutputV1Schema.parse(await invoke('projects.sources.create', {
+            serverId, name: `${label} receipt source`, requestKey: randomUUID(),
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const deployment = await prepareAutomationsEverywhereDeployment({ serverId, projectSourceId: source.source.id,
+            machine: { homeDir: context.cliHomeDir, target: { machineId: context.machineId } }, docker, invoke });
+        const catalog = WorkflowEventsListOutputV1Schema.parse(await invoke('workflow.events.list', { machineId: context.machineId, serverId }));
+        const event = catalog.events.find(row => row.event.identity.pluginId === DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId
+            && row.event.identity.localId === DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.localId);
+        if (!event?.observationBinding) throw new Error('Saved deployment receipt observer unavailable');
+        const configured = await invokeP04Action(context, `${label}-configure-source`, 'action.invoke', {
+            action: event.setupAction.identity, expectedContributorOccurrenceId: event.setupAction.occurrenceId,
+            input: { v: 1, ...deployment },
+        }, { machineId: context.machineId, projectDirectory: context.cliHomeDir });
+        expect(configured.ok, JSON.stringify(configured)).toBe(true);
+        const enrollment = PluginEventAutomationSetupResultV1Schema.parse(configured.data);
+        const selection = WorkflowTriggerWriteResultV1Schema.parse(await invoke('workflow.trigger.add', {
+            observationOnly: { kind: 'observationOnly' },
+            trigger: { kind: 'pluginEvent', enabled: true, eventRef: event.event.identity,
+                sourceInstanceId: enrollment.sourceInstanceId, sourceContractVersion: enrollment.sourceContractVersion,
+                sourceConfig: enrollment.sourceConfig, displayLabel: enrollment.displayLabel,
+                observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: event.observationBinding.materializationRef },
+                subject: { kind: 'environment', serverId, environmentId: deployment.environmentId },
+                filter: null, maximumObservationAgeMs: null } }));
+        await docker.setActivationCommandFailure(true);
+        return { context, serverId, event,
+            arrive: async () => {
+                const startingAt = Date.now();
+                const result = await invokeP04Action(context, `${label}-arrival-${++invocationNumber}`,
+                    DEPLOYMENT_DEPLOY_ACTION_ID_V1, deployment);
+                expect(result.ok, 'Native Deploy is expected to fail in this fixture').toBe(false);
+                await expect.poll(async () => {
+                    const status = WorkflowTriggerListResultV1Schema.parse(await invoke('workflow.trigger.list', {
+                        automationId: selection.set.automationId,
+                    })).sets[0]?.triggers.find(trigger => trigger.id === selection.triggerId);
+                    return status?.kind === 'pluginEvent' ? status.sourceStatus?.lastObservedAt ?? 0 : 0;
+                }, { message: 'The saved exact Environment watcher observed the native Deployment failure', timeout: 180_000 })
+                    .toBeGreaterThanOrEqual(startingAt);
+            } };
+    }
+
+    async function selectP04DeploymentFailure(page: Page, sourceName: string, { discardDraft = false } = {}) {
+        const rows = page.locator('[data-testid^="workflows-column:events:row:"]');
+        await rows.getByText(sourceName, { exact: true }).first().click();
+        if (discardDraft) {
+            await page.getByRole('dialog', { name: 'Discard changes', exact: true })
+                .getByRole('button', { name: 'Discard', exact: true }).click();
+        }
+        await expect(page.getByTestId('workflow-events:detail:carries:result')).toContainText('Failed');
+        await expect(page.getByTestId('workflow-events:detail:open')).toBeVisible();
+    }
+
+    async function openP04DeploymentFailure(page: Page, sourceName: string, arrive: () => Promise<void>) {
+        await expect(page.getByTestId('workflows-column:events:listening:live')).toBeVisible();
+        await arrive();
+        await selectP04DeploymentFailure(page, sourceName);
+    }
+
+    async function configureP04DeploymentTrigger(page: Page, machineId: string, surface: 'workflow-editor' | 'workflow-builder') {
+        await page.getByTestId(`${surface}-sentence-machine`).click();
+        await page.getByTestId(`${surface}-sentence-machine-option:${machineId}`).click();
+        await page.locator(`[data-testid^="${surface}-sentence-trigger:new:"][data-testid$="-detail"]`).click();
+        await page.locator(`[data-testid^="${surface}-trigger:new:"][data-testid$="-configure-event"]`)
+            .and(page.getByRole('button', { name: 'Source: Set up', exact: true })).click();
+        await page.getByTestId('automation-event-configure-source').click();
+        const submitSetup = page.getByTestId('plugin-contributed-action-form-submit').filter({ visible: true });
+        const done = page.getByTestId('automation-plugin-event-done');
+        const ready = page.locator('[data-testid="automation-plugin-event-done"]:not([aria-disabled="true"]):not([disabled]):visible');
+        await expect(submitSetup.or(ready).first()).toBeVisible();
+        if (await submitSetup.isVisible()) await submitSetup.click();
+        await done.click();
+        // The Configure Event surface closes on Done. Leave the sentence builder
+        // open so its next interaction still edits the same draft.
+    }
+
+    async function addP04Action(page: Page, surface: 'workflow-editor' | 'workflow-builder', actionId: ActionId) {
+        await page.getByTestId(`${surface}-sentence-add-step`).click();
+        await page.getByRole('combobox', { name: 'Search', exact: true }).fill(actionId);
+        await page.locator(`[data-testid$=":option:${surface}-sentence-add-step-menu-action:${actionId}"]`).click();
+    }
+
+    async function readP04Runs(context: Parameters<typeof invokeP04Action>[0], label: string, automationId: string) {
+        const response = await invokeP04Action(context, label, 'workflow.run.list', { automationId });
+        expect(response.ok).toBe(true);
+        return WorkflowRunListResultV1Schema.parse(response.data).runs;
+    }
+
+    async function waitForP04Run(
+        page: Page, context: Parameters<typeof invokeP04Action>[0], serverId: string, label: string, automationId: string,
+    ) {
+        const readRuns = () => readP04Runs(context, label, automationId);
+        let run: Awaited<ReturnType<typeof readRuns>>[number] | undefined;
+        let approvalId: string | undefined;
+        await expect.poll(async () => {
+            const runs = await readRuns();
+            expect(runs.length).toBeLessThanOrEqual(1);
+            run = runs[0];
+            if (!run) return false;
+            if (isTerminalAutomationRunStateV3(run.state)) return true;
+            if (!run.invocationAttentionRequired) return false;
+            const reply = await invokeP04Action(context, `${label}-approval`, 'approval.request.list', {
+                workflowRunId: run.id, status: 'open',
+            });
+            expect(reply.ok).toBe(true);
+            const approvals = ApprovalQueueListResultV1Schema.parse(reply.data).items;
+            expect(approvals.length).toBeLessThanOrEqual(1);
+            approvalId = approvals[0]?.artifactId;
+            return approvalId !== undefined;
+        }, { message: 'The later receipt starts a Run that settles or exposes its open approval', timeout: 180_000 }).toBe(true);
+        if (!run) throw new Error('No Run started for the later receipt');
+        if (!approvalId) return [run];
+
+        await gotoDomContentLoadedWithRetries(page,
+            `${context.uiBaseUrl}/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(serverId)}`);
+        await page.getByTestId('approvals.approve').click();
+        await expect.poll(async () => (await readRuns()).map(row => row.state), { timeout: 180_000 }).toEqual(['succeeded']);
+        return readRuns();
+    }
 
     test.beforeAll(async () => {
         test.setTimeout(900_000);
         await mkdir(cliHomeDir, { recursive: true });
         await writeFile(resolve(join(cliHomeDir, 'AGENTS.md')), '# UI e2e fixture\n', 'utf8');
 
+        const port = await reserveAvailablePort();
         server = await startServerLight({
             testDir: suiteDir,
-            dbProvider: 'sqlite',
+            dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
+            port,
             extraEnv: {
+                HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
                 HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
                 HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
             },
@@ -341,9 +713,979 @@ test.describe('ui e2e: automations authoring', () => {
 
     test.afterAll(async () => {
         test.setTimeout(120_000);
+        for (const caseDaemon of p04Daemons.splice(0).reverse()) await caseDaemon.stop().catch(() => {});
         await daemon?.stop().catch(() => {});
         await ui?.stop().catch(() => {});
         await server?.stop().catch(() => {});
+    });
+
+    test('P04.F1 Events detail to saved automation', async ({ page }) => {
+        test.setTimeout(900_000);
+        const { context, serverId, event, arrive } = await startP04DeploymentEventsCase(page, 'p04-f1');
+        const sourceName = event.event.title;
+        await gotoDomContentLoadedWithRetries(page, `${context.uiBaseUrl}/workflows`);
+        await page.getByRole('tab', { name: 'Events', exact: true }).click();
+        await expect(page).toHaveURL(/\/workflows\/events(?:\?|$)/);
+        // Opening Events must not treat the reserved route segment as a definition id.
+        await expect(page.getByText('Workflow not found', { exact: true })).toHaveCount(0);
+        await openP04DeploymentFailure(page, sourceName, arrive);
+        await invokeP04MountedCommand(context, 'f1-add-to-workflow', /^Add to a workflow$/);
+        await page.getByTestId('automation-plugin-event-cancel').click();
+        await expect(page.getByTestId('workflow-event-add-to-workflow')).toBeVisible();
+        await page.getByTestId('workflow-event-add-to-cancel').click();
+
+        await invokeP04MountedCommand(context, 'f1-make-workflow', /^Make a workflow from this$/);
+        await expect(page.getByTestId('workflow-editor-name')).toHaveValue(sourceName);
+        await expect(page.locator('[data-testid^="workflow-editor-sentence-trigger:new:"][data-testid$="-detail"]')).toBeVisible();
+
+        await selectP04DeploymentFailure(page, sourceName, { discardDraft: true });
+        await expect(page.getByRole('button', { name: 'Automate this…', exact: true })).toBeVisible();
+        await invokeP04MountedCommand(context, 'f1-automate', /^Automate this…$/);
+        await expect(page.getByTestId('workflow-builder')).toBeVisible();
+        await invokeP04MountedCommand(context, 'f1-continue-in-editor', /^Open.*editor$/i);
+        await configureP04DeploymentTrigger(page, context.machineId, 'workflow-editor');
+        const workflowName = 'P04 F1 saved from occurrence';
+        await page.getByTestId('workflow-editor-name').fill(workflowName);
+        await addP04Action(page, 'workflow-editor', 'machines.command.run');
+        const command = page.locator('[data-testid^="workflow-editor-action-"][data-testid$="-field-command"]');
+        await command.getByRole('button', { name: 'Set Command', exact: true }).click();
+        await command.getByRole('textbox').fill('echo P04-F1-effect');
+        await page.getByTestId('workflow-editor-save').click();
+        const definitions = await invokeP04Action(context, 'f1-saved-definition', 'workflow.definition.list', {});
+        expect(definitions.ok).toBe(true);
+        const saved = WorkflowDefinitionListResultV1Schema.parse(definitions.data).definitions
+            .find(row => row.metadata?.title === workflowName);
+        expect(saved).toMatchObject({ contentStatus: 'available', stepCount: 1 });
+        if (!saved) throw new Error('Events authoring did not save its ordinary Workflow');
+        const links = await invokeP04Action(context, 'f1-saved-trigger', 'workflow.trigger.list', { workflow: saved.definitionId });
+        expect(links.ok).toBe(true);
+        const savedSets = WorkflowTriggerListResultV1Schema.parse(links.data).sets;
+        expect(savedSets).toHaveLength(1);
+        expect(savedSets[0].triggers).toHaveLength(1);
+        const savedId = savedSets[0].automationId;
+        // A later occurrence, rather than Save itself, starts the newly authored automation.
+        expect(await readP04Runs(context, 'f1-before-repeat', savedId)).toEqual([]);
+        await arrive();
+        expect(await waitForP04Run(page, context, serverId, 'f1-arriving-run', savedId)).toMatchObject([{
+            state: 'succeeded', sourceArtifactId: saved.definitionId,
+            origin: { kind: 'automation', automationId: savedId, cause: {
+                kind: 'trigger', triggerKind: 'pluginEvent', triggerId: savedSets[0].triggers[0].id,
+                evidence: { eventRef: event.event.identity },
+            } },
+        }]);
+    });
+
+    test('P04.F6 checking refusal cancel and deliberate retry', async ({ page }) => {
+        test.setTimeout(900_000);
+        const toolsDir = resolve(join(suiteDir, 'p04-f6-tools'));
+        const docker = await createOwnServerDockerBoundary(toolsDir);
+        const context = await startP04AuthoringCase(page, 'p04-f6-checking', {
+            PATH: `${toolsDir}${delimiter}${process.env.PATH ?? ''}`,
+        });
+        const features = FeaturesResponseSchema.parse(await getJson({ baseUrl: context.serverUrl,
+            token: context.token, path: '/v1/features' }));
+        const serverId = features.capabilities.serverIdentity.serverIdentityId;
+        if (!serverId) throw new Error('Home identity is unavailable');
+        let invocationNumber = 0;
+        async function invoke(actionId: ActionId, input: unknown) {
+            const reply = await invokeP04Action(context, `f6-${++invocationNumber}`, actionId, input);
+            if (!reply.ok) throw new Error(`${actionId}: ${JSON.stringify(reply.error)}`);
+            return reply.data;
+        }
+        const source = ProjectSourcesReadOutputV1Schema.parse(await invoke('projects.sources.create', {
+            serverId, name: 'Checked deployment', requestKey: randomUUID(),
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const deployment = await prepareAutomationsEverywhereDeployment({ serverId, projectSourceId: source.source.id,
+            machine: { homeDir: context.cliHomeDir, target: { machineId: context.machineId } }, docker, invoke });
+        const session = await startP04ComposerSession({ page, uiBaseUrl: context.uiBaseUrl, serverId,
+            machineId: context.machineId, prompt: 'Ready for the checked deployment journey.' });
+        const mcp = await connectStdioMcp({ command: process.execPath,
+            args: ['--import', pathToFileURL(resolve(repoRootDir(), 'packages/cli-common/registerSourceRuntime.mjs')).href,
+                resolve(repoRootDir(), 'apps/cli/src/index.ts'), 'mcp', 'serve', '--session', session.sessionId],
+            env: { ...process.env, CI: '1', HAPPIER_HOME_DIR: context.cliHomeDir, HAPPIER_SERVER_URL: context.serverUrl },
+        });
+        const seenApprovals = new Set<string>();
+        const deploymentUrl = `${context.uiBaseUrl}/deployments/${encodeURIComponent(source.source.id)}`
+            + `?serverId=${encodeURIComponent(serverId)}&deploymentEnvironment=${encodeURIComponent(deployment.environmentId)}&happier_hmr=0`;
+        const activations = async () => (await docker.readInvocations()).filter(call => call.args[0] === 'compose' && call.args.includes('up'));
+        async function readApproval(artifactId: string) {
+            const request = ApprovalRequestGetResultV1Schema.parse(await invoke('approval.request.get', { artifactId })).request;
+            if (request.v !== 2) throw new Error('Expected the current pending approval');
+            return request;
+        }
+        async function nextPending() {
+            let artifactId: string | undefined;
+            await expect.poll(async () => {
+                const queue = ApprovalQueueListResultV1Schema.parse(await invoke('approval.request.list', {
+                    actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, status: 'open',
+                }));
+                artifactId = queue.items.find(item => !seenApprovals.has(item.artifactId))?.artifactId;
+                return artifactId !== undefined;
+            }, { timeout: 60_000 }).toBe(true);
+            if (!artifactId) throw new Error('Deployment did not expose its pending approval');
+            seenApprovals.add(artifactId);
+            return artifactId;
+        }
+        let checkNumber = 0;
+        async function attachCheck(exitCode: number, onFailure: 'refuse' | 'ask') {
+            const currentCheck = ++checkNumber;
+            const gateName = `release-check-${currentCheck}`;
+            const command = process.platform === 'win32'
+                ? `powershell -NoProfile -Command "while (!(Test-Path '${gateName}')) { Start-Sleep -Milliseconds 50 }; [Console]::Error.Write('PRIVATE_CHECK_DIAGNOSTIC'); exit ${exitCode}"`
+                : `while [ ! -f '${gateName}' ]; do sleep 0.05; done; printf PRIVATE_CHECK_DIAGNOSTIC >&2; exit ${exitCode}`;
+            const checkWorkflow = await createP04Workflow(context, `f6-check-wf-${currentCheck}`, `Deployment check ${currentCheck}`, {
+                version: 1, blocks: [{ kind: 'action', id: 'check',
+                    actionId: 'machines.command.run', input: { command: { kind: 'literal', value: command } } }],
+            });
+            const saved = WorkflowTriggerWriteResultV1Schema.parse(await invoke('workflow.trigger.add', {
+                actionApproval: 'automatic',
+                workflow: checkWorkflow.definitionId, project: { machineId: context.machineId, directory: context.testDir },
+                trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'wait', onFailure,
+                    actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1] },
+            }));
+            return { saved, release: () => writeFile(join(context.testDir, gateName), 'release'),
+                remove: () => invoke('workflow.trigger.remove', { automationId: saved.set.automationId, triggerId: saved.triggerId }) };
+        }
+        async function startDeploy() {
+            await gotoDomContentLoadedWithRetries(page, deploymentUrl, 180_000);
+            await expect(page.getByTestId('project-deployments.environment.deploy')).toBeEnabled({ timeout: 60_000 });
+            await page.getByTestId('project-deployments.environment.deploy').click();
+            const confirmDeploy = page.getByTestId('actions.confirmation-review.decision-approve');
+            await expect(confirmDeploy).toBeVisible({ timeout: 30_000 });
+            await confirmDeploy.click();
+        }
+        async function openApproval(artifactId: string) {
+            await gotoDomContentLoadedWithRetries(page,
+                `${context.uiBaseUrl}/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+        }
+        let resolveSeed: () => void = () => {};
+        let seedReleased = false;
+        const releaseSeed = () => {
+            if (seedReleased) return;
+            seedReleased = true;
+            resolveSeed();
+        };
+        const seedGate = new Promise<void>(resolveGate => { resolveSeed = resolveGate; });
+        const seedPattern = `**${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`;
+        const seedWorkflow = await createP04Workflow(context, 'f6-seed-workflow', 'Seed gate check', {
+            version: 1, blocks: [{ kind: 'action', id: 'inspect', actionId: 'actions.policy.get',
+                input: { profiles: { kind: 'literal', value: true } } }],
+        });
+        const seedPage = await page.context().newPage();
+        const handleSeedRoute: Parameters<Page['route']>[1] = async route => {
+            await seedGate;
+            if (seedReleased) {
+                await route.fallback().catch(() => {});
+                return;
+            }
+            await route.continue().catch(() => {});
+        };
+        try {
+            const seedWrites: string[] = [];
+            seedPage.on('request', request => {
+                if (request.method() === 'PUT' && new URL(request.url()).pathname.startsWith('/v1/artifacts/')) {
+                    seedWrites.push(request.url());
+                }
+            });
+            await seedPage.route(seedPattern, handleSeedRoute);
+            await gotoDomContentLoadedWithRetries(seedPage,
+                `${context.uiBaseUrl}/workflows/${encodeURIComponent(seedWorkflow.definitionId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            await expect(seedPage.getByTestId('workflow-editor-name')).toHaveValue('Seed gate check', { timeout: 60_000 });
+            await seedPage.getByTestId('workflow-editor-name').fill('Seed gate check updated');
+            await seedPage.getByTestId('workflow-editor-save').click();
+            await expect(seedPage.getByTestId('workflow-editor-save-status-text')).toHaveText('Checking automations…', { timeout: 30_000 });
+            await expect(seedPage.getByTestId('workflow-editor-save-cancel')).toBeVisible({ timeout: 30_000 });
+            await seedPage.getByTestId('workflow-editor-save-cancel').click();
+            await expect(seedPage.getByText('Checking automations…', { exact: true })).toHaveCount(0, { timeout: 30_000 });
+            expect(seedWrites).toEqual([]);
+            await seedPage.unroute(seedPattern, handleSeedRoute);
+            releaseSeed();
+            await expect(seedPage.getByTestId('workflow-editor-save')).toBeEnabled({ timeout: 30_000 });
+            await seedPage.getByTestId('workflow-editor-save').click();
+            await expect.poll(async () => {
+                const read = await invokeP04Action(context, `f6-seed-get-${++invocationNumber}`, 'workflow.definition.get', {
+                    definitionId: seedWorkflow.definitionId,
+                });
+                return read.ok ? WorkflowDefinitionGetResultV1Schema.parse(read.data).metadata.title : null;
+            }, { timeout: 60_000 }).toBe('Seed gate check updated');
+            await seedPage.close();
+
+            // Once selected, cancellation settles the existing durable request too.
+            const runningCheck = await attachCheck(7, 'refuse');
+            await startDeploy();
+            const canceledId = await nextPending();
+            await expect(page).toHaveURL(new RegExp(`/inbox/approvals/${encodeURIComponent(canceledId)}(?:\\?|$)`), { timeout: 60_000 });
+            await expect(page.getByTestId('approvals.automatic-checks:checking')).toBeVisible({ timeout: 60_000 });
+            await expect(page.getByText(/^Checking before /)).toBeVisible({ timeout: 60_000 });
+            await page.getByTestId('approvals.cancel').click();
+            await expect.poll(async () => (await readApproval(canceledId)).status, { timeout: 60_000 }).toBe('canceled');
+            expect(await activations()).toEqual([]);
+            await runningCheck.release();
+            await runningCheck.remove();
+
+            const failedCheck = await attachCheck(7, 'refuse');
+            await startDeploy();
+            const refusedId = await nextPending();
+            await failedCheck.release();
+            await expect.poll(async () => (await readApproval(refusedId)).execution?.errorCode, { timeout: 90_000 }).toBe('action_interception_rejected');
+            const refusal = await readApproval(refusedId);
+            expect(refusal).toMatchObject({ automaticChecks: { phase: 'refused', runs: [
+                { automationId: failedCheck.saved.set.automationId, triggerId: failedCheck.saved.triggerId, runId: expect.any(String) },
+            ] }, execution: { ok: false, errorCode: 'action_interception_rejected' } });
+            await openApproval(refusedId);
+            await expect(page.getByTestId('approvals.automatic-checks:refused')).toBeVisible({ timeout: 60_000 });
+            const safeReason = readActionFailurePresentationV1(refusal.execution?.errorCode, refusal.execution?.details);
+            expect(safeReason).not.toBeNull();
+            await expect(page.getByText(new RegExp(`Deployment check ${checkNumber}`))).toBeVisible({ timeout: 60_000 });
+            await expect(page.getByRole('button', { name: 'Open run', exact: true })).toBeVisible({ timeout: 60_000 });
+            expect(await page.locator('body').innerText()).not.toContain('PRIVATE_CHECK_DIAGNOSTIC');
+            expect(await activations()).toEqual([]);
+            const ownerRefusal = await invokeP04Action(context, `f6-owner-refusal-${++invocationNumber}`,
+                DEPLOYMENT_DEPLOY_ACTION_ID_V1, { ...deployment, environmentId: randomUUID() });
+            expect(ownerRefusal.ok).toBe(false);
+            expect(ownerRefusal.error?.code).not.toBe('action_failed');
+            await failedCheck.remove();
+
+            const overrideCheck = await attachCheck(7, 'ask');
+            await startDeploy();
+            const overrideId = await nextPending();
+            await overrideCheck.release();
+            await expect.poll(async () => (await readApproval(overrideId)).automaticChecks?.phase, { timeout: 90_000 }).toBe('override');
+            const selfDecision = await mcp.client.callTool({ name: 'action_execute', arguments: {
+                actionId: 'approval.request.decide', input: { artifactId: overrideId, decision: 'approve' },
+            } });
+            expect(parseToolJson(selfDecision)).toMatchObject({ errorCode: 'present_user_required' });
+            await openApproval(overrideId);
+            await expect(page.getByTestId('approvals.automatic-checks:override')).toBeVisible({ timeout: 60_000 });
+            await page.getByTestId('approvals.reject').click();
+            await expect.poll(async () => (await readApproval(overrideId)).status, { timeout: 60_000 }).toBe('rejected');
+            expect(await activations()).toEqual([]);
+            await overrideCheck.remove();
+
+            const passedCheck = await attachCheck(0, 'refuse');
+            await startDeploy();
+            const passedId = await nextPending();
+            await passedCheck.release();
+            await expect.poll(async () => (await readApproval(passedId)).execution?.ok, { timeout: 90_000 }).toBe(true);
+            await expect.poll(async () => (await activations()).length, { timeout: 60_000 }).toBe(1);
+            expect((await readApproval(passedId)).automaticChecks?.phase).toBe('passed');
+        } finally {
+            await seedPage.unroute(seedPattern, handleSeedRoute).catch(() => {});
+            releaseSeed();
+            await seedPage.close().catch(() => {});
+            await mcp.client.close();
+            await mcp.transport.close();
+        }
+    });
+
+    test('P04.F2 companion Add preserves draft history', async ({ page }) => {
+        test.setTimeout(900_000);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const { context, event, arrive } = await startP04DeploymentEventsCase(page, 'p04-f2');
+        const sourceName = event.event.title;
+        const { WorkflowDraftAddressV1Schema, WorkflowDraftGetResultV1Schema, WorkflowDraftMutationResultV1Schema } =
+            await import('@happier-dev/protocol/actions/workflowAuthoringAction');
+        const definitionId = randomUUID();
+        const created = await invokeP04Action(context, 'f2-workflow', 'workflow.definition.create', {
+            definitionId, metadata: { title: 'Companion workflow' },
+            definition: { version: 1, blocks: [{ kind: 'action', id: 'command', actionId: 'machines.command.run',
+                input: { command: { kind: 'literal', value: 'echo companion-event' } } }] },
+        });
+        expect(created.ok).toBe(true);
+        await gotoDomContentLoadedWithRetries(page, `${context.uiBaseUrl}/workflows/${definitionId}`);
+        const renamed = `Keep my edit ${run.runId}`;
+        const readTriggers = async () => {
+            const response = await invokeP04Action(context, 'f2-read-triggers', 'workflow.trigger.list', { workflow: definitionId });
+            expect(response.ok).toBe(true);
+            return WorkflowTriggerListResultV1Schema.parse(response.data).sets;
+        };
+        expect(await readTriggers()).toEqual([]);
+        await invokeP04MountedCommand(context, 'f2-open-live-events', /^Live events$/);
+        const companion = page.getByTestId('workflow-editor-live-events');
+        await expect(companion.getByTestId('workflow-editor-live-events:listening:live')).toBeVisible();
+        await arrive();
+        await companion.getByText(sourceName, { exact: true }).last().click();
+        await companion.getByRole('button', { name: 'Only when', exact: true }).click();
+        await companion.getByTestId('automation-event-filter-add-clause').click();
+        await companion.locator('[data-testid$="-field-picker"]').click();
+        await companion.locator('[data-testid$="-field-option-/state"]').click();
+        await companion.getByRole('textbox', { name: 'Filter value', exact: true }).fill('"failed"');
+        // Ordinary client reverse dispatch reaches the browser's mounted owner;
+        // this never installs a test executor or reconstructs an editor address.
+        const currentUi = await invokeP04Action(context, 'f2-current-ui', 'ui.current_context.read', {});
+        expect(currentUi.ok).toBe(true);
+        const reference = CurrentUiContextSnapshotV1Schema.parse(currentUi.data).entity?.reference;
+        if (!reference || typeof reference !== 'object' || Array.isArray(reference)) throw new Error('Expected the mounted Workflow reference');
+        const address = WorkflowDraftAddressV1Schema.parse({ scope: reference.scope, draftId: reference.draftId });
+        const mounted = async (label: string) => {
+            const read = await invokeP04Action(context, label, 'workflow.authoring.draft.get', address);
+            expect(read.ok).toBe(true);
+            const result = WorkflowDraftGetResultV1Schema.parse(read.data);
+            if (result.status !== 'available' || result.drafts.length !== 1) throw new Error('Expected the one mounted Workflow');
+            return result.drafts[0]!;
+        };
+        const initial = await mounted('f2-before-placement');
+        const placement = await invokeP04Action(context, 'f2-placement', 'workflow.authoring.draft.edit', {
+            ...address, expectedDraftRevision: initial.draftRevision,
+            ops: [{ kind: 'rename', name: renamed }],
+            settings: { projectTarget: { machineId: context.machineId, directory: context.cliHomeDir } },
+        });
+        expect(WorkflowDraftMutationResultV1Schema.parse(placement.data)).toMatchObject({ status: 'applied' });
+        const beforeAdd = await mounted('f2-before-add');
+        await page.getByRole('button', { name: 'Add to this workflow', exact: true }).click();
+        const when = page.getByTestId('workflow-editor-when-toggle').filter({ visible: true });
+        if (!(await page.getByTestId('workflow-editor-when-body').isVisible())) await when.click();
+        const pending = page.locator('[data-testid^="workflow-editor-trigger:new:"]').filter({ has: page.locator('[data-testid$="-starts"]') });
+        await expect(pending).toHaveCount(1);
+        const staged = await mounted('f2-after-add');
+        const filter = staged.incompleteTriggers?.pending[0]?.deploymentEvent?.filter;
+        expect(filter).toMatchObject({ all: [{ field: '/state', op: 'eq', value: 'failed' }] });
+        expect(await readTriggers()).toEqual([]);
+        const stale = await invokeP04Action(context, 'f2-stale-add', 'workflow.authoring.draft.edit', {
+            ...address, expectedDraftRevision: beforeAdd.draftRevision,
+            settings: { triggers: beforeAdd.settings.triggers },
+        });
+        expect(stale.ok).toBe(true);
+        expect(WorkflowDraftMutationResultV1Schema.parse(stale.data)).toMatchObject({ status: 'refused', reason: 'stale_draft_revision' });
+        await expect(pending).toHaveCount(1);
+        const beforeSave = await invokeP04Action(context, 'f2-before-save', 'workflow.definition.get', { definitionId });
+        expect(WorkflowDefinitionGetResultV1Schema.parse(beforeSave.data).metadata.title).toBe('Companion workflow');
+        await page.getByTestId('workflow-editor-undo').click();
+        await expect(pending).toHaveCount(0);
+        const undone = await mounted('f2-after-undo');
+        expect(undone.name).toBe(renamed);
+        expect(undone.incompleteTriggers?.pending ?? []).toEqual([]);
+        await page.getByTestId('workflow-editor-redo').click();
+        await expect(pending).toHaveCount(1);
+        await page.getByTestId('workflow-editor-save').click();
+        const savedTrigger = page.locator('[data-testid^="workflow-editor-trigger:saved:"][data-testid$="-starts"]');
+        await expect(savedTrigger).toHaveCount(1);
+        const sets = await readTriggers();
+        expect(sets).toHaveLength(1);
+        const set = sets[0]!;
+        expect(set.triggers).toMatchObject([{ kind: 'pluginEvent', eventRef: event.event.identity }]);
+        const detail = await invokeP04Action(context, 'f2-saved-trigger', 'workflow.trigger.list', {
+            automationId: set.automationId, triggerId: set.triggers[0]!.id,
+        });
+        expect(detail.ok).toBe(true);
+        expect(WorkflowTriggerListResultV1Schema.parse(detail.data).triggerDefinition?.definition.filter).toEqual(filter);
+        const saved = await invokeP04Action(context, 'f2-saved', 'workflow.definition.get', { definitionId });
+        expect(WorkflowDefinitionGetResultV1Schema.parse(saved.data).metadata.title).toBe(renamed);
+        const readRuns = async () => {
+            const response = await invokeP04Action(context, 'f2-runs', 'workflow.run.list', { automationId: set.automationId });
+            expect(response.ok).toBe(true);
+            return WorkflowRunListResultV1Schema.parse(response.data).runs;
+        };
+        expect(await readRuns()).toEqual([]);
+        await arrive();
+        // F2 ends when the daemon starts the saved Workflow. A queued row has not reached the daemon.
+        await expect.poll(async () => (await readRuns()).map(row => ({
+            started: row.state === 'running' || row.state === 'succeeded',
+            machineId: row.machineId,
+            origin: row.origin.kind,
+        })), { timeout: 180_000 }).toEqual([
+            { started: true, machineId: context.machineId, origin: 'automation' },
+        ]);
+    });
+
+    test('P04.F3 sentence verbs create ordinary Workflows', async ({ page }) => {
+        // Four sequential browser Saves and daemon effects use the long UI journey budget.
+        test.setTimeout(20 * 60_000);
+        const { context, serverId, event, arrive } = await startP04DeploymentEventsCase(page, 'p04-f3');
+        const sourceName = event.event.title;
+        const sessionTarget = {
+            executionTarget: { serverId, machineId: context.machineId },
+            directory: { kind: 'path', path: context.cliHomeDir },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } as const;
+        const spawn = await invokeP04Action(context, 'f3-recipient-session', SESSION_SPAWN_NEW_ACTION_ID_V1, {
+            ...sessionTarget,
+            terminal: { mode: 'plain' },
+        });
+        expect(spawn.ok, 'Recipient Session spawn Action succeeded').toBe(true);
+        const recipient = SessionSpawnNewActionResultV1Schema.parse(spawn.data);
+        expect(recipient.type).toBe('success');
+        if (recipient.type !== 'success') throw new Error('Recipient Session did not start');
+        const verbs = [
+            { name: 'command', actionId: 'machines.command.run', insertField: 'stdin', fields: { command: 'echo sentence-effect', stdin: '' } },
+            { name: 'message', actionId: 'session.message.send', insertField: 'message', fields: { sessionId: recipient.sessionId, message: 'Sentence message effect: ' } },
+            { name: 'Session', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, insertField: 'title', fields: {
+                ...sessionTarget, title: 'Sentence Session: ' } },
+            { name: 'another Action', actionId: 'machines.processes.list', insertField: 'query', fields: {
+                serverId, machineId: context.machineId, query: 'Deployment state: ' } },
+        ] as const;
+        for (const verb of verbs) {
+            await gotoDomContentLoadedWithRetries(page, `${context.uiBaseUrl}/workflows/events`);
+            await openP04DeploymentFailure(page, sourceName, arrive);
+            await page.getByRole('button', { name: 'Automate this…', exact: true }).click();
+            await expect(page.getByTestId('workflow-builder')).toBeVisible();
+            await configureP04DeploymentTrigger(page, context.machineId, 'workflow-builder');
+            const name = `Sentence ${verb.name} ${run.runId}`;
+            await page.getByTestId('workflow-builder-name').fill(name);
+            await addP04Action(page, 'workflow-builder', verb.actionId);
+            for (const [field, value] of Object.entries(verb.fields)) {
+                const fieldRow = page.locator(`[data-testid^="workflow-builder-action-"][data-testid$="-field-${field}"]`);
+                if (!(await fieldRow.isVisible())) {
+                    await page.locator('[data-testid^="workflow-builder-action-"][data-testid$="-more-settings"]').click();
+                }
+                const setField = page.locator(`[data-testid^="workflow-builder-action-"][data-testid$="-field-${field}-set"]`);
+                if (await setField.isVisible()) await setField.click();
+                if (field === 'executionTarget') {
+                    for (const [key, operand] of Object.entries(sessionTarget.executionTarget)) {
+                        await fieldRow.locator(`[data-testid$="-literal:executionTarget.${key}"]`).fill(operand);
+                    }
+                } else if (value !== '') {
+                    await fieldRow.getByRole('textbox').fill(typeof value === 'string' ? value : JSON.stringify(value));
+                }
+            }
+            const fieldSelector = `[data-testid^="workflow-builder-action-"][data-testid$="-field-${verb.insertField}"]`;
+            const input = page.locator(fieldSelector);
+            const picker = verb.name === 'command' ? 'input-0-value' : 'insert-list';
+            const openPicker = verb.name === 'command' ? 'input-0-value-trigger' : 'insert';
+            await input.locator(`[data-testid$="-field-${verb.insertField}-${openPicker}"]`).click();
+            await page.locator(`[data-testid*="-field-${verb.insertField}-${picker}-option-"]`)
+                .and(page.getByRole('button', { name: 'State', exact: true })).click();
+            await page.getByTestId('workflow-builder-save').click();
+            const listed = await invokeP04Action(context, `f3-list-${verb.name}`, 'workflow.definition.list', {});
+            expect(listed.ok).toBe(true);
+            const matches = WorkflowDefinitionListResultV1Schema.parse(listed.data).definitions.filter(row => row.metadata?.title === name);
+            expect(matches).toHaveLength(1);
+            const definitionId = matches[0]!.definitionId;
+            const [opened, attached] = await Promise.all([
+                invokeP04Action(context, `f3-get-${verb.name}`, 'workflow.definition.get', { definitionId }),
+                invokeP04Action(context, `f3-triggers-${verb.name}`, 'workflow.trigger.list', { workflow: definitionId }),
+            ]);
+            const saved = WorkflowDefinitionGetResultV1Schema.parse(opened.data);
+            const expectedInput = Object.fromEntries(Object.entries(verb.fields)
+                .filter(([key]) => key !== verb.insertField)
+                .map(([key, value]) => [key, { kind: 'literal', value }]));
+            expect(saved.definition.blocks).toMatchObject([{ kind: 'action', actionId: verb.actionId, input: expectedInput }]);
+            const action = saved.definition.blocks[0];
+            expect(action?.kind).toBe('action');
+            if (action?.kind !== 'action') throw new Error('The sentence did not save its Action');
+            const insertedBinding = action.input[verb.insertField];
+            const reference = { kind: 'trigger_event', event: event.event.identity, path: ['state'] };
+            expect(insertedBinding).toMatchObject(verb.name === 'command' ? reference : {
+                kind: 'text', document: { references: [expect.any(Object)] }, input: [reference],
+            });
+            const sets = WorkflowTriggerListResultV1Schema.parse(attached.data).sets;
+            expect(sets.flatMap(set => set.triggers)).toHaveLength(1);
+            const automationId = sets[0]!.automationId;
+            const runLabel = `f3-runs-${verb.name}`;
+            const [beforeArrival] = await Promise.all([
+                readP04Runs(context, `${runLabel}-before-arrival`, automationId),
+                gotoDomContentLoadedWithRetries(page, `${context.uiBaseUrl}/workflows/${definitionId}`),
+            ]);
+            expect(beforeArrival).toEqual([]);
+            const reopened = await invokeP04Action(context, `f3-reopened-${verb.name}`, 'workflow.definition.get', { definitionId });
+            expect(WorkflowDefinitionGetResultV1Schema.parse(reopened.data).definition).toEqual(saved.definition);
+            await arrive();
+            const runs = await waitForP04Run(page, context, serverId, runLabel, automationId);
+            expect(runs.map(({ state, errorCode }) => ({ state, errorCode: errorCode ?? null })), verb.name)
+                .toEqual([{ state: 'succeeded', errorCode: null }]);
+        }
+    });
+
+    test('P04.F5 resource Link shares once and both ends agree', async ({ page, browser }) => {
+        test.setTimeout(900_000);
+        const context = await startP04AuthoringCase(page, 'p04-f5-machine');
+        const readerPage = await browser.newPage();
+        try {
+            const reader = await startP04AuthoringCase(readerPage, 'p04-f5-reader');
+            const features = FeaturesResponseSchema.parse(await getJson({ baseUrl: context.serverUrl,
+                token: context.token, path: '/v1/features' }));
+            const serverId = features.capabilities.serverIdentity.serverIdentityId;
+            if (!serverId) throw new Error('Home identity is unavailable');
+            const teamReply = await invokeP04Action(context, 'f5-team', 'teams.create', {
+                v: 1, name: 'Release operators', requestKey: randomUUID(),
+            });
+            expect(teamReply.ok).toBe(true);
+            const team = TeamSummaryV1Schema.parse(teamReply.data);
+            expect((await invokeP04Action(context, 'f5-team-reader', 'teams.members.add', {
+                v: 1, teamId: team.id, accountId: readAccountIdFromToken(reader.token),
+                role: 'member', historyAccess: 'from_membership',
+            })).ok).toBe(true);
+            expect((await invokeP04Action(context, 'f5-machine-audience', 'machines.access.grant.set', {
+                serverId, machineId: context.machineId, principal: { kind: 'team', teamId: team.id }, level: 'view',
+            })).ok).toBe(true);
+            const workflow = await createP04Workflow(context, 'f5-private-workflow', 'Release Machine check', {
+                version: 1, blocks: [{ kind: 'action', id: 'inspect', actionId: 'actions.policy.get',
+                    input: { profiles: { kind: 'literal', value: true } } }],
+            });
+            let reads = 0;
+            const readGrants = async () => {
+                const result = await invokeP04Action(context, `f5-grants-${++reads}`, 'artifact.access.grants.list', {
+                    artifactId: workflow.definitionId,
+                });
+                expect(result.ok).toBe(true);
+                return ArtifactAccessGrantsListResponseV1Schema.parse(result.data).grants;
+            };
+            const readSets = async () => {
+                const result = await invokeP04Action(context, `f5-links-${++reads}`, 'workflow.trigger.list', {
+                    workflow: workflow.definitionId,
+                });
+                expect(result.ok).toBe(true);
+                return WorkflowTriggerListResultV1Schema.parse(result.data).sets;
+            };
+            const writes: string[] = [];
+            page.on('request', request => {
+                const path = new URL(request.url()).pathname;
+                if (request.method() === 'PUT' && path === `/v1/artifacts/${workflow.definitionId}/access/grants`) writes.push(path);
+            });
+            await gotoDomContentLoadedWithRetries(page,
+                `${context.uiBaseUrl}/machines/${encodeURIComponent(context.machineId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            await expect(page.getByTestId('subject-triggers-link')).toBeVisible({ timeout: 60_000 });
+            const openLink = async () => {
+                await page.getByTestId('subject-triggers-link').click();
+                await page.getByPlaceholder('Find a workflow').fill(workflow.metadata.title);
+                await page.getByText(workflow.metadata.title, { exact: true }).last().click();
+                await page.getByTestId('resource-link-when.trigger').click();
+                await page.locator('[data-testid^="resource-link-when:action:before:"]').first().click();
+                await expect(page.getByTestId('resource-link-share')).toBeVisible({ timeout: 30_000 });
+                await expect(page.getByTestId('resource-link-submit')).toBeEnabled({ timeout: 30_000 });
+                await expect(page.getByRole('button', { name: 'Share and link', exact: true })).toBeVisible({ timeout: 30_000 });
+            };
+            await openLink();
+            await page.getByTestId('resource-link-cancel').click();
+            expect(await readGrants()).toEqual([]);
+            expect(await readSets()).toEqual([]);
+            expect(writes).toEqual([]);
+            await openLink();
+            await page.getByTestId('resource-link-submit').click();
+            await expect.poll(async () => (await readSets()).length, { timeout: 60_000 }).toBe(1);
+            expect((await readGrants()).map(row => ({ principal: row.principal, accessLevel: row.accessLevel })))
+                .toEqual([{ principal: { kind: 'team', teamId: team.id }, accessLevel: 'view' }]);
+            expect(writes).toHaveLength(1);
+            await expect(page.getByText(workflow.metadata.title, { exact: true })).toBeVisible({ timeout: 60_000 });
+            await gotoDomContentLoadedWithRetries(readerPage,
+                `${reader.uiBaseUrl}/machines/${encodeURIComponent(context.machineId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            await expect(readerPage.getByText(workflow.metadata.title, { exact: true })).toBeVisible({ timeout: 60_000 });
+            await gotoDomContentLoadedWithRetries(page,
+                `${context.uiBaseUrl}/workflows/${encodeURIComponent(workflow.definitionId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            await expect(page.getByTestId('workflow-editor-run-now')).toBeVisible({ timeout: 60_000 });
+            const howWhereToggle = page.getByTestId('workflow-editor-how-where-toggle');
+            if (await howWhereToggle.getAttribute('aria-expanded') !== 'true') await howWhereToggle.click();
+            const machineChip = page.getByTestId('agent-input-machine-chip');
+            await expect(machineChip).toBeVisible({ timeout: 30_000 });
+            await machineChip.click();
+            await page.getByTestId(`workflow-editor-machine-option:${context.machineId}`).click();
+            await page.getByTestId('workflow-editor-run-now').click();
+            await expect(page.getByTestId('workflow-run-inputs-run')).toBeVisible({ timeout: 30_000 });
+            await page.getByTestId('workflow-run-inputs-run').click();
+            await expect.poll(async () => {
+                const result = await invokeP04Action(context, `f5-run-${++reads}`, 'workflow.run.list', {
+                    sourceArtifactId: workflow.definitionId,
+                    starter: 'current_account',
+                });
+                expect(result.ok).toBe(true);
+                return WorkflowRunListResultV1Schema.parse(result.data).runs.some(row => row.state === 'succeeded');
+            }, { timeout: 90_000 }).toBe(true);
+        } finally {
+            await readerPage.close();
+        }
+    });
+
+    test('P04.F8 consent revision and actor-private check results', async ({ page, browser }) => {
+        test.setTimeout(900_000);
+        const author = await startP04AuthoringCase(page, 'p04-f8-author');
+        const actorPage = await browser.newPage();
+        try {
+            const actor = await startP04AuthoringCase(actorPage, 'p04-f8-actor');
+            const features = FeaturesResponseSchema.parse(await getJson({ baseUrl: author.serverUrl,
+                token: author.token, path: '/v1/features' }));
+            const serverId = features.capabilities.serverIdentity.serverIdentityId;
+            if (!serverId) throw new Error('Home identity is unavailable');
+            const actorId = readAccountIdFromToken(actor.token);
+            const authorId = readAccountIdFromToken(author.token);
+            const teamReply = await invokeP04Action(author, 'f8-team', 'teams.create', {
+                v: 1, name: 'Shared check eligibility', requestKey: randomUUID(),
+            });
+            expect(teamReply.ok, JSON.stringify(teamReply)).toBe(true);
+            const team = TeamSummaryV1Schema.parse(teamReply.data);
+            expect((await invokeP04Action(author, 'f8-member', 'teams.members.add', {
+                v: 1, teamId: team.id, accountId: actorId, role: 'member', historyAccess: 'from_membership',
+            })).ok).toBe(true);
+            const target = { machineId: actor.machineId, projectDirectory: actor.testDir };
+            expect((await invokeP04Action(actor, 'f8-machine-manager', 'machines.access.grant.set', {
+                serverId, machineId: actor.machineId, principal: { kind: 'account', accountId: authorId }, level: 'admin',
+            })).ok).toBe(true);
+            const workflow = await createP04Workflow(author, 'f8-workflow', 'Shared command check', {
+                version: 1,
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+                blocks: [{ kind: 'action', id: 'check', actionId: 'actions.policy.get',
+                    input: { profiles: { kind: 'literal', value: true } } },
+                { kind: 'step', id: 'review', document: { text: 'Review the command and finish successfully.',
+                    references: [], attachments: [] } }],
+            });
+            expect((await invokeP04Action(author, 'f8-direct-share', 'artifact.access.grants.set', {
+                artifactId: workflow.definitionId, principal: { kind: 'account', accountId: actorId }, accessLevel: 'view',
+            })).ok).toBe(true);
+            const linkReply = await invokeP04Action(author, 'f8-link', 'workflow.trigger.add', {
+                workflow: workflow.definitionId, project: { machineId: actor.machineId, directory: actor.testDir },
+                trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'ask', enabled: true,
+                    actionIds: ['machines.command.run'], subject: { kind: 'machine', serverId, machineId: actor.machineId } },
+            });
+            expect(linkReply.ok, JSON.stringify(linkReply)).toBe(true);
+            const linked = WorkflowTriggerWriteResultV1Schema.parse(linkReply.data);
+            const session = await startP04ComposerSession({ page: actorPage, uiBaseUrl: actor.uiBaseUrl, serverId,
+                machineId: actor.machineId, prompt: 'Ready to review the shared command check.' });
+            const mcp = await connectStdioMcp({ command: process.execPath,
+                args: ['--import', pathToFileURL(resolve(repoRootDir(), 'packages/cli-common/registerSourceRuntime.mjs')).href,
+                    resolve(repoRootDir(), 'apps/cli/src/index.ts'), 'mcp', 'serve', '--session', session.sessionId],
+                env: { ...process.env, HAPPIER_HOME_DIR: actor.cliHomeDir, HAPPIER_SERVER_URL: actor.serverUrl },
+            });
+            try {
+                let readNumber = 0;
+                const readApproval = async (artifactId: string) => {
+                    const reply = await invokeP04Action(actor, `f8-read-${++readNumber}`, 'approval.request.get', { artifactId });
+                    expect(reply.ok, JSON.stringify(reply)).toBe(true);
+                    return ApprovalRequestGetResultV1Schema.parse(reply.data).request;
+                };
+                const readRuns = async (context: typeof author) => {
+                    const reply = await invokeP04Action(context, `f8-runs-${++readNumber}`, 'workflow.run.list', {
+                        sourceArtifactId: workflow.definitionId, starter: 'current_account',
+                    });
+                    expect(reply.ok, JSON.stringify(reply)).toBe(true);
+                    return WorkflowRunListResultV1Schema.parse(reply.data).runs;
+                };
+                const invokeCommand = async (label: string) => {
+                    const result = await invokeP04Action(actor, label, 'machines.command.run', { command: 'echo P04-F8-command' }, target, { approve: false });
+                    expect(result.ok, JSON.stringify(result)).toBe(true);
+                    return ActionApprovalRequestCreatedResultSchema.parse(result.data).artifactId;
+                };
+                const skippedId = await invokeCommand('f8-skip-command');
+                expect(await readApproval(skippedId)).toMatchObject({ automaticChecks: { phase: 'consent' } });
+                await gotoDomContentLoadedWithRetries(actorPage,
+                    `${actor.uiBaseUrl}/inbox/approvals/${encodeURIComponent(skippedId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+                await expect(actorPage.getByTestId('approvals.automatic-checks:review')).toBeVisible({ timeout: 60_000 });
+                const agentDecision = await mcp.client.callTool({ name: 'action_execute', arguments: {
+                    actionId: 'approval.request.decide', input: { artifactId: skippedId, decision: 'approve',
+                        triggerConsent: { automationId: linked.set.automationId, triggerId: linked.triggerId, decision: 'allow' } },
+                } });
+                expect(parseToolJson(agentDecision)).toMatchObject({ errorCode: 'present_user_required' });
+                expect(await readApproval(skippedId)).toMatchObject({ status: 'open', automaticChecks: { phase: 'consent', runs: [] } });
+                await actorPage.getByTestId('approvals.reject').click();
+                await expect(actorPage.getByTestId('approvals.automatic-checks:skipped:0')).toBeVisible({ timeout: 60_000 });
+                await expect(actorPage.getByTestId('approvals.automatic-checks:consent')).toHaveCount(0, { timeout: 60_000 });
+                await expect(actorPage.getByTestId('approvals.approve')).toBeEnabled({ timeout: 60_000 });
+                await actorPage.getByTestId('approvals.approve').click();
+                await expect.poll(async () => (await readApproval(skippedId)).status, { timeout: 90_000 }).toBe('executed');
+                expect(await readRuns(actor)).toEqual([]);
+                const allowedId = await invokeCommand('f8-allow-command');
+                await gotoDomContentLoadedWithRetries(actorPage,
+                    `${actor.uiBaseUrl}/inbox/approvals/${encodeURIComponent(allowedId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+                await expect(actorPage.getByTestId('approvals.automatic-checks:review')).toBeVisible({ timeout: 60_000 });
+                await actorPage.getByTestId('approvals.automatic-checks:review').click();
+                await expect(actorPage.getByTestId('approvals.automatic-checks:review-steps')).toBeVisible({ timeout: 60_000 });
+                await expect(actorPage.getByText('Review the command and finish successfully.', { exact: true })).toBeVisible({ timeout: 60_000 });
+                await actorPage.getByTestId('approvals.approve').click();
+                await expect(actorPage.getByTestId('approvals.automatic-checks:consent')).toHaveCount(0, { timeout: 60_000 });
+                await expect(actorPage.getByTestId('approvals.approve')).toBeEnabled({ timeout: 60_000 });
+                await actorPage.getByTestId('approvals.approve').click();
+                await expect.poll(async () => (await readApproval(allowedId)).status, { timeout: 90_000 }).toBe('executed');
+                const completed = await readApproval(allowedId);
+                expect(completed).toMatchObject({ automaticChecks: { phase: 'passed', runs: [
+                    { automationId: linked.set.automationId, triggerId: linked.triggerId, runId: expect.any(String) },
+                ] } });
+                await expect.poll(async () => (await readRuns(actor)).some(row => row.state === 'succeeded'), { timeout: 90_000 }).toBe(true);
+                expect(await readRuns(author)).toEqual([]);
+                const renamed = await invokeP04Action(author, 'f8-rename', 'workflow.definition.edit', {
+                    definitionId: workflow.definitionId, expectedRevision: workflow.revision,
+                    ops: [{ kind: 'rename', name: 'Renamed command check' }],
+                });
+                expect(renamed.ok, JSON.stringify(renamed)).toBe(true);
+                const renamedDefinition = WorkflowDefinitionEditResultV1Schema.parse(renamed.data);
+                const renamedId = await invokeCommand('f8-renamed-command');
+                expect(await readApproval(renamedId)).toMatchObject({ automaticChecks: {
+                    consents: [expect.objectContaining({ decision: 'allow' })],
+                } });
+                await gotoDomContentLoadedWithRetries(actorPage,
+                    `${actor.uiBaseUrl}/inbox/approvals/${encodeURIComponent(renamedId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+                await expect(actorPage.getByTestId('approvals.approve')).toBeEnabled({ timeout: 60_000 });
+                await expect(actorPage.getByTestId('approvals.automatic-checks:consent')).toHaveCount(0);
+                await actorPage.getByTestId('approvals.approve').click();
+                await expect.poll(async () => (await readApproval(renamedId)).status, { timeout: 90_000 }).toBe('executed');
+                const runsBeforeEdit = (await readRuns(actor)).map(row => row.id);
+                const changed = await invokeP04Action(author, 'f8-change-agent-step', 'workflow.definition.edit', {
+                    definitionId: workflow.definitionId, expectedRevision: renamedDefinition.revision,
+                    ops: [{ kind: 'set_step_prompt', blockId: 'review', text: 'Inspect the command and its working directory carefully.' }],
+                });
+                expect(changed.ok, JSON.stringify(changed)).toBe(true);
+                const changedId = await invokeCommand('f8-changed-command');
+                expect(await readApproval(changedId)).toMatchObject({ automaticChecks: { phase: 'consent', runs: [] } });
+                expect((await readRuns(actor)).map(row => row.id)).toEqual(runsBeforeEdit);
+                await gotoDomContentLoadedWithRetries(actorPage,
+                    `${actor.uiBaseUrl}/inbox/approvals/${encodeURIComponent(changedId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+                // Changed Agent steps open Review steps automatically on re-ask.
+                await expect(actorPage.getByTestId('approvals.automatic-checks:review-steps')).toBeVisible({ timeout: 60_000 });
+                await expect(actorPage.getByText('Inspect the command and its working directory carefully.', { exact: true })).toBeVisible({ timeout: 60_000 });
+                await actorPage.getByTestId('approvals.reject').click();
+                await expect(actorPage.getByTestId('approvals.automatic-checks:skipped:0')).toBeVisible({ timeout: 60_000 });
+                await expect(actorPage.getByTestId('approvals.automatic-checks:consent')).toHaveCount(0, { timeout: 60_000 });
+                await expect(actorPage.getByTestId('approvals.approve')).toBeEnabled({ timeout: 60_000 });
+                await actorPage.getByTestId('approvals.approve').click();
+                await expect.poll(async () => (await readApproval(changedId)).status, { timeout: 90_000 }).toBe('executed');
+                expect((await readRuns(actor)).map(row => row.id)).toEqual(runsBeforeEdit);
+                const listed = await invokeP04Action(actor, 'f8-ordinary-automations', 'workflow.trigger.list', { scope: 'account_all' });
+                expect(listed.ok).toBe(true);
+                // The actor's hidden consent is not an ordinary, independently editable Automation.
+                expect(WorkflowTriggerListResultV1Schema.parse(listed.data).sets).toEqual([]);
+            } finally {
+                await mcp.client.close();
+                await mcp.transport.close();
+            }
+        } finally {
+            await actorPage.close();
+        }
+    });
+
+    test('P04.F9 Project defaults share review and member Session profile', async ({ page, browser }) => {
+        test.setTimeout(20 * 60_000);
+        if (!uiBaseUrl) throw new Error('missing uiBaseUrl fixture');
+        await gotoDomContentLoadedWithRetries(page, uiBaseUrl, 300_000);
+        const manager = await startP04AuthoringCase(page, 'p04-f9-manager');
+        const memberPage = await browser.newPage();
+        try {
+            const member = await startP04AuthoringCase(memberPage, 'p04-f9-member');
+            const features = FeaturesResponseSchema.parse(await getJson({ baseUrl: manager.serverUrl,
+                token: manager.token, path: '/v1/features' }));
+            const serverId = features.capabilities.serverIdentity.serverIdentityId;
+            if (!serverId) throw new Error('Home identity is unavailable');
+            const memberPrincipal = { kind: 'account' as const, accountId: readAccountIdFromToken(member.token) };
+            const managerPrincipal = { kind: 'account' as const, accountId: readAccountIdFromToken(manager.token) };
+            const createdTeam = await invokeP04Action(manager, 'f9-team', 'teams.create', {
+                v: 1, initialOwnerAccountId: managerPrincipal.accountId, name: 'Defaults project team', requestKey: randomUUID(),
+            });
+            expect(createdTeam.ok, JSON.stringify(createdTeam)).toBe(true);
+            const team = TeamSummaryV1Schema.parse(createdTeam.data);
+            expect((await invokeP04Action(manager, 'f9-team-member', 'teams.members.add', {
+                v: 1, teamId: team.id, accountId: memberPrincipal.accountId, role: 'member', historyAccess: 'all_existing',
+            })).ok).toBe(true);
+            let readNumber = 0;
+            const profileName = 'Project command checks';
+            await gotoDomContentLoadedWithRetries(page, `${manager.uiBaseUrl}/settings/actions?happier_hmr=0`, 180_000);
+            await expect(page.getByTestId('settings-actions:approval-profile-add')).toBeVisible({ timeout: 60_000 });
+            await page.getByTestId('settings-actions:approval-profile-add').click();
+            await page.getByTestId('settings-actions:approval-profile-add:blank').click();
+            await page.getByRole('textbox').last().fill(profileName);
+            await page.getByRole('button', { name: 'Create', exact: true }).click();
+            await expect(page).toHaveURL(/\/settings\/actions\/profiles\//, { timeout: 60_000 });
+            // The existing profile manager creates the identity; the policy owner decodes its readback.
+            const profileReply = await invokeP04Action(manager, 'f9-profile', 'actions.policy.get', { profiles: true });
+            expect(profileReply.ok, JSON.stringify(profileReply)).toBe(true);
+            const profileOutput = ActionPolicyOutputSchemas['actions.policy.get'].parse(profileReply.data);
+            if (!('profiles' in profileOutput)) throw new Error('Profile manager did not return its profile collection');
+            const profile = profileOutput.profiles.find(row => row.profile.name === profileName);
+            if (!profile) throw new Error('The profile created in Settings is missing');
+            const sourceName = 'Project with shared approval default';
+            const cloneUrl = 'https://github.com/fixture/p04-f9-defaults.git';
+            const repository = ProjectSourceRepositorySelectorV1Schema.parse({
+                provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'fixture/p04-f9-defaults', cloneUrl },
+                protocol: 'https',
+            });
+            const sourceReply = await invokeP04Action(manager, 'f9-source', 'projects.sources.create', {
+                serverId, name: sourceName, requestKey: randomUUID(), owner: { kind: 'team', teamId: team.id }, repository,
+            });
+            expect(sourceReply.ok, JSON.stringify(sourceReply)).toBe(true);
+            const createdSource = ProjectSourcesReadOutputV1Schema.parse(sourceReply.data);
+            if (!createdSource.ok) throw new Error(createdSource.error);
+            const sourceRef = { serverId, sourceId: createdSource.source.id };
+            const initProjectRepo = async (repoDir: string) => {
+                await initGitRepo({ repoDir });
+                execGit(repoDir, ['remote', 'add', 'origin', cloneUrl]);
+            };
+            const managerRepoDir = resolve(join(manager.testDir, 'project-repo'));
+            const memberRepoDir = resolve(join(member.testDir, 'project-repo'));
+            await Promise.all([initProjectRepo(managerRepoDir), initProjectRepo(memberRepoDir)]);
+            const openLocal = await invokeP04Action(manager, 'f9-open-local', 'projects.open', {
+                serverId, machineId: manager.machineId, source: { kind: 'folder', path: managerRepoDir }, materialization: { kind: 'attach' },
+            });
+            expect(openLocal.ok, JSON.stringify(openLocal)).toBe(true);
+            const localCheckout = OpenProjectResultV1Schema.parse(openLocal.data);
+            if (localCheckout.kind !== 'opened') throw new Error(`Manager local checkout did not open (${localCheckout.kind})`);
+            const openLinked = await invokeP04Action(manager, 'f9-open-linked', 'projects.open', {
+                serverId, machineId: manager.machineId, materialization: { kind: 'attach' },
+                source: { kind: 'source', id: createdSource.source.id, revision: createdSource.source.revision,
+                    selector: repository, checkout: localCheckout.workspace },
+            });
+            expect(openLinked.ok, JSON.stringify(openLinked)).toBe(true);
+            const linkedProject = OpenProjectResultV1Schema.parse(openLinked.data);
+            if (linkedProject.kind !== 'opened') throw new Error(`Linked project did not open (${linkedProject.kind})`);
+            // Both people can reach the check's execution placement; the profile remains private until review.
+            expect((await invokeP04Action(member, 'f9-check-machine', 'machines.access.grant.set', {
+                serverId, machineId: member.machineId, principal: managerPrincipal, level: 'admin',
+            })).ok).toBe(true);
+            const workflow = await createP04Workflow(manager, 'f9-check-workflow', 'Project message check', {
+                version: 1, blocks: [{ kind: 'action', id: 'check', actionId: 'machines.command.run',
+                    input: { command: { kind: 'literal', value: 'echo P04-F9-profile-check' } } }],
+            });
+            expect((await invokeP04Action(manager, 'f9-share-workflow', 'artifact.access.grants.set', {
+                artifactId: workflow.definitionId, principal: memberPrincipal, accessLevel: 'view',
+            })).ok).toBe(true);
+            const attached = await invokeP04Action(manager, 'f9-profile-check', 'workflow.trigger.add', {
+                workflow: workflow.definitionId, project: { machineId: member.machineId, directory: memberRepoDir },
+                trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'refuse', enabled: true,
+                    actionIds: ['session.message.send'], subject: { kind: 'approvalProfile', serverId, profileId: profile.id } },
+            });
+            expect(attached.ok, JSON.stringify(attached)).toBe(true);
+            const linked = WorkflowTriggerWriteResultV1Schema.parse(attached.data);
+            const readSource = async (actor: typeof manager) => {
+                const result = await invokeP04Action(actor, `f9-source-read-${++readNumber}`, 'projects.sources.read', sourceRef);
+                expect(result.ok, JSON.stringify(result)).toBe(true);
+                const source = ProjectSourcesReadOutputV1Schema.parse(result.data);
+                if (!source.ok) throw new Error(source.error);
+                return source;
+            };
+            const readProfileGrants = async () => {
+                const result = await invokeP04Action(manager, `f9-profile-grants-${++readNumber}`, 'artifact.access.grants.list', {
+                    artifactId: profile.id,
+                });
+                expect(result.ok, JSON.stringify(result)).toBe(true);
+                return ArtifactAccessGrantsListResponseV1Schema.parse(result.data).grants;
+            };
+            const beforeSource = await readSource(manager);
+            const beforeGrants = await readProfileGrants();
+            const defaultWrites: string[] = [];
+            const grantWrites: string[] = [];
+            page.on('request', request => {
+                if (request.method() === 'GET') return;
+                const path = decodeURIComponent(new URL(request.url()).pathname);
+                if (request.method() === 'PUT' && path === `/v1/artifacts/${profile.id}/access/grants`) grantWrites.push(path);
+                if (request.method() === 'PATCH' && path === `/v1/projects/sources/${sourceRef.sourceId}`) {
+                    const input = ProjectSourcesUpdateInputV1Schema.parse(request.postDataJSON());
+                    if (input.patch.sessionDefaults !== undefined) defaultWrites.push(path);
+                }
+            });
+            await gotoDomContentLoadedWithRetries(page,
+                `${manager.uiBaseUrl}/projects/${encodeURIComponent(linkedProject.workspace.workspaceId)}/defaults?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            const chooseProjectDefault = async () => {
+                const scopeTab = page.getByTestId('project-session-defaults-screen.scope:project');
+                await expect(scopeTab).toBeVisible({ timeout: 60_000 });
+                if (await scopeTab.getAttribute('aria-selected') !== 'true') await scopeTab.click();
+                const profileField = page.getByTestId('project-session-defaults-screen.editor-approvalProfile');
+                await expect(profileField).toBeVisible({ timeout: 60_000 });
+                await profileField.click();
+                await page.getByTestId(`project-session-defaults-screen.editor-approvalProfile:${profile.id}`).click();
+                await expect(page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share')).toBeVisible({ timeout: 30_000 });
+                await expect(page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share.share')).toBeVisible({ timeout: 30_000 });
+            };
+            await chooseProjectDefault();
+            await page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share.dismiss').click();
+            expect((await readSource(manager)).sessionDefaults).toEqual(beforeSource.sessionDefaults);
+            expect(await readProfileGrants()).toEqual(beforeGrants);
+            expect(defaultWrites).toEqual([]);
+            expect(grantWrites).toEqual([]);
+            await chooseProjectDefault();
+            await page.getByTestId('project-session-defaults-screen.editor-approvalProfile-share.share').click();
+            await expect.poll(async () => (await readSource(manager)).sessionDefaults?.defaults?.approvalProfileId, { timeout: 60_000 }).toBe(profile.id);
+            const savedSource = await readSource(member);
+            expect(savedSource.canManage).toBe(false);
+            expect(savedSource.sessionDefaults?.defaults).toEqual({ approvalProfileId: profile.id });
+            expect((await readProfileGrants()).filter(grant => grant.principal.kind === 'team'
+                && grant.principal.teamId === team.id)).toMatchObject([{ accessLevel: 'view' }]);
+            expect(defaultWrites).toHaveLength(1);
+            expect(grantWrites).toHaveLength(1);
+            const memberDefaults = await invokeP04Action(member, 'f9-member-default-context',
+                PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, { sourceRef });
+            expect(memberDefaults.ok, JSON.stringify(memberDefaults)).toBe(true);
+            const defaultContext = ProjectSessionDefaultsGetOutputV1Schema.parse(memberDefaults.data);
+            expect(defaultContext.sourceDefaultsRow?.defaults).toEqual({ approvalProfileId: profile.id });
+            expect(defaultContext.personalDefaultsRow?.defaults?.approvalProfileId).toBeUndefined();
+            const memberWrite = await invokeP04Action(member, 'f9-member-cannot-default', 'projects.sources.update', {
+                ...sourceRef, expectedRevision: savedSource.source.revision,
+                patch: { sessionDefaults: { expectedRevision: savedSource.sessionDefaults!.revision, defaults: null } },
+            });
+            expect(memberWrite.ok, JSON.stringify(memberWrite)).toBe(false);
+            expect(memberWrite.error, JSON.stringify(memberWrite)).toMatchObject({
+                code: 'source_access_denied',
+                effectAttempted: false,
+            });
+            const memberAccessKey = await readCliAccessKey(member.cliHomeDir);
+            if (!memberAccessKey) throw new Error('The paired member CLI has no Account credentials');
+            const memberCryptoMaterial = accountScopedCryptoMaterialFromCliAccessKey(memberAccessKey);
+            const metadataAccess = { baseUrl: member.serverUrl, token: member.token,
+                machineKeys: [memberCryptoMaterial.type === 'legacy' ? memberCryptoMaterial.secret : memberCryptoMaterial.machineKey],
+                accountEncryptionMaterials: [memberCryptoMaterial] };
+            const spawn = async (explicitAccount?: true) => {
+                const response = await invokeP04Action(member, `f9-spawn-${explicitAccount ? 'override' : 'project'}`, 'session.spawn_new', {
+                    executionTarget: { serverId, machineId: member.machineId }, directory: { kind: 'path', path: memberRepoDir },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    terminal: { mode: 'plain' }, projectContext: { sourceRef }, ...(explicitAccount ? { approvalProfileId: null } : {}),
+                });
+                expect(response.ok, JSON.stringify(response)).toBe(true);
+                const session = SessionSpawnNewActionResultV1Schema.parse(response.data);
+                if (session.type !== 'success') throw new Error('Member Project Session did not start');
+                return session.sessionId;
+            };
+            const sessionId = await spawn();
+            expect(await fetchSessionMetadataV2({ ...metadataAccess, sessionId })).toMatchObject({
+                approvalProfileId: profile.id, approvalProfileTeamOrGroupDerived: true,
+            });
+            await gotoDomContentLoadedWithRetries(memberPage, `${member.uiBaseUrl}/session/${sessionId}/info?happier_hmr=0`, 180_000);
+            await expect(memberPage.getByText(profileName, { exact: true })).toBeVisible({ timeout: 60_000 });
+            const readRuns = async () => {
+                const response = await invokeP04Action(member, `f9-runs-${++readNumber}`, 'workflow.run.list', {
+                    sourceArtifactId: workflow.definitionId, starter: 'current_account',
+                });
+                expect(response.ok, JSON.stringify(response)).toBe(true);
+                return WorkflowRunListResultV1Schema.parse(response.data).runs;
+            };
+            expect(await readRuns()).toEqual([]);
+            const message = await invokeP04Action(member, 'f9-checked-message', 'session.message.send', {
+                sessionId, message: 'Confirm the Project profile check before this message.', reply: 'none',
+            }, undefined, { approve: false });
+            expect(message.ok, JSON.stringify(message)).toBe(true);
+            const pendingApprovalId = ActionApprovalRequestCreatedResultSchema.parse(message.data).artifactId;
+            const pendingReply = await invokeP04Action(member, `f9-approval-read-${++readNumber}`, 'approval.request.get', {
+                artifactId: pendingApprovalId,
+            });
+            expect(pendingReply.ok, JSON.stringify(pendingReply)).toBe(true);
+            expect(ApprovalRequestGetResultV1Schema.parse(pendingReply.data).request).toMatchObject({
+                status: 'open',
+                automaticChecks: {
+                    phase: 'consent',
+                    humanApprovalRequired: false,
+                    selected: [expect.objectContaining({
+                        automationId: linked.set.automationId,
+                        triggerId: linked.triggerId,
+                        subjectKind: 'approvalProfile',
+                        subjectKey: automationSubjectKeyV1(
+                            { kind: 'approvalProfile', serverId, profileId: profile.id },
+                            workflow.definitionId,
+                        ),
+                    })],
+                },
+            });
+            await gotoDomContentLoadedWithRetries(memberPage,
+                `${member.uiBaseUrl}/inbox/approvals/${encodeURIComponent(pendingApprovalId)}?serverId=${encodeURIComponent(serverId)}&happier_hmr=0`, 180_000);
+            await expect(memberPage.getByTestId('approvals.automatic-checks:consent')).toBeVisible({ timeout: 60_000 });
+            await memberPage.getByTestId('approvals.approve').click();
+            await expect.poll(async () => {
+                const reply = await invokeP04Action(member, `f9-approval-read-${++readNumber}`, 'approval.request.get', {
+                    artifactId: pendingApprovalId,
+                });
+                expect(reply.ok, JSON.stringify(reply)).toBe(true);
+                return ApprovalRequestGetResultV1Schema.parse(reply.data).request.status;
+            }, { timeout: 90_000 }).toBe('executed');
+            await expect.poll(async () => (await readRuns()).map(row => row.state), { timeout: 90_000 }).toEqual(['succeeded']);
+            const storedSession = await fetchSessionV2(member.serverUrl, member.token, sessionId);
+            expect((await invokeP04Action(member, 'f9-explicit-session-override', 'session.approval_profile.set', {
+                sessionId, serverId, expectedMetadataRevision: storedSession.metadataVersion, approvalProfileId: null,
+            })).ok).toBe(true);
+            expect(await fetchSessionMetadataV2({ ...metadataAccess, sessionId })).toMatchObject({
+                approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
+            });
+            const explicitSessionId = await spawn(true);
+            expect(await fetchSessionMetadataV2({ ...metadataAccess, sessionId: explicitSessionId })).toMatchObject({
+                approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
+            });
+            // Overrides belong to Sessions; the manager's one shared Source default remains intact.
+            expect((await readSource(member)).sessionDefaults).toEqual(savedSource.sessionDefaults);
+        } finally {
+            await memberPage.close();
+        }
     });
 
     test('authors plural V3 Automations and completes one exact-turn lifecycle journey', async ({ page }) => {

@@ -1,8 +1,11 @@
 import * as React from 'react';
-import { Pressable, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, useWindowDimensions, View } from 'react-native';
+
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { resolveAgentInputActionBarLayout, type AgentInputActionBarLayout } from '@/components/sessions/agentInput/layout/actionBarLogic';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -29,11 +32,13 @@ import {
   AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE,
   AGENT_INPUT_ACTION_CHIP_PRESSED_STYLE,
   AGENT_INPUT_ACTION_CHIP_STYLE,
+  AGENT_INPUT_QUIET_ICON_SIZE_PX,
   resolveAgentInputActionChipTextStyle,
   resolveAgentInputPanelLayoutStyle,
 } from './agentInputChromeStyles';
 import { AgentInputAttachmentsRow } from './AgentInputAttachmentsRow';
 import { AgentInputDocumentPreviewText } from './AgentInputDocumentPreviewText';
+import { resolveAgentInputFieldAccessoryGeometry } from './AgentInputFieldAccessories';
 import type {
   AgentInputDocumentPreviewReference,
   AgentInputDocumentPreviewSelection,
@@ -46,7 +51,7 @@ export type {
 
 const NO_ANCHOR: React.RefObject<View | null> = { current: null };
 /** The field accessories' drawn circle; its target grows to the platform minimum around it. */
-const ACCESSORY_VISUAL_SIZE = 24;
+const ACCESSORY_VISUAL_SIZE = AGENT_INPUT_QUIET_ICON_SIZE_PX;
 
 const styles = StyleSheet.create((theme) => ({
   /** The document card's own frame (`AgentInput` `container` + `containerDocument`). */
@@ -65,11 +70,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s8,
     minHeight: 40,
   },
-  /** The chip line under the field (`actionButtonsContainer`): chips lead, the accessories end it. */
+  /** The field and its corner tools: positioned like the live `inputContainer`. */
+  fieldFrame: {
+    position: 'relative',
+  },
+  /** The chip line under the field (`actionButtonsContainer`). */
   footer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    justifyContent: 'space-between',
     columnGap: theme.space.s8,
   },
   chips: {
@@ -97,8 +105,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   engineMark: {
-    width: 16,
-    height: 16,
+    width: AGENT_INPUT_CHIP_ICON_SIZE_PX,
+    height: AGENT_INPUT_CHIP_ICON_SIZE_PX,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -106,16 +114,15 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
   },
+  /** The field's top-right corner, from the live composer's one geometry owner. */
   accessories: {
+    position: 'absolute',
+    zIndex: 2,
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
   },
+  /** Each target hangs its circle 4 below the slot's top, as the live buttons do. */
   accessory: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  /** The dictation target hangs its circle 4 below the slot's top, as the live button does. */
-  dictation: {
     alignItems: 'center',
     justifyContent: 'flex-start',
     paddingTop: 4,
@@ -163,6 +170,8 @@ export const AgentInputDocumentPreview = React.memo(
         selection: AgentInputDocumentPreviewSelection | null,
         intent?: AgentInputControlIntent,
       ) => void;
+      /** The host's chip layout when the setting is auto; the live composer reads the same request. */
+      hostActionBarLayout?: AgentInputActionBarLayout;
       testID?: string;
     }>,
   ): React.ReactElement {
@@ -170,8 +179,14 @@ export const AgentInputDocumentPreview = React.memo(
     const tint = theme.colors.composer.chipTint;
     const chipDensity = useSetting('agentInputChipDensity');
     // The live row's own rhythm: a narrow window tightens the chip gap, and a scrolling bar never wraps.
-    const actionBarLayout = useSetting('agentInputActionBarLayout');
-    const narrow = useWindowDimensions().width < 420;
+    const windowWidth = useWindowDimensions().width;
+    const actionBarLayout = resolveAgentInputActionBarLayout({
+      configuredLayout: useSetting('agentInputActionBarLayout'),
+      ...(props.hostActionBarLayout === undefined ? {} : { hostLayout: props.hostActionBarLayout }),
+      platform: Platform.OS,
+      isMobileLayout: isMobileLayoutWidth(windowWidth),
+    });
+    const narrow = windowWidth < 420;
     const voiceEnabled = useFeatureEnabled('voice');
     const showLabels = chipDensity !== 'icons';
     const textStyle = React.useMemo(
@@ -291,11 +306,12 @@ export const AgentInputDocumentPreview = React.memo(
           styles.engineChip,
         ]}
       >
-        <View style={styles.engineMark}>
-          {props.engine.icon ?? (
-            <AgentIcon agentId={props.engine.agentId} size={16} color={tint} />
-          )}
-        </View>
+        {props.engine.icon ? (
+          <View style={styles.engineMark}>{props.engine.icon}</View>
+        ) : (
+          <AgentGlyphSlotMark agentId={props.engine.agentId} slotPx={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} besideLabel
+            style={AGENT_INPUT_CHIP_ICON_STYLE} />
+        )}
         {showLabels ? (
           <Text numberOfLines={1} style={[textStyle, styles.engineLabel]}>
             {props.engine.label}
@@ -328,7 +344,7 @@ export const AgentInputDocumentPreview = React.memo(
           accessible
           focusable
           onPress={() => activateControl('dictate')}
-          style={[styles.dictation, { width: accessoryTarget, height: accessoryTarget }]}
+          style={[styles.accessory, { width: accessoryTarget, height: accessoryTarget }]}
         >
           <View style={styles.accessoryCircle}>
             <Icon name="microphone" size={16} color={theme.colors.button.secondary.tint} />
@@ -336,6 +352,13 @@ export const AgentInputDocumentPreview = React.memo(
         </Pressable>
       ) : null,
     );
+
+    // The corner's width follows the tools actually drawn, as the live composer's does.
+    const fieldGeometry = resolveAgentInputFieldAccessoryGeometry({
+      library: accessoryNodes.length > 0,
+      accessory: accessoryNodes.length > 1,
+      belowToggle: false,
+    });
 
     return (
       <View
@@ -359,6 +382,7 @@ export const AgentInputDocumentPreview = React.memo(
               />
             </View>
           ) : null}
+          <View style={styles.fieldFrame}>
           <Pressable
             testID="agent-input-document-preview-field"
             accessibilityRole="button"
@@ -373,7 +397,7 @@ export const AgentInputDocumentPreview = React.memo(
             onPressIn={notePointerDown}
             // DOM pointerdown precedes the focus a press causes; the responder's press-in may not.
             {...({ onPointerDown: notePointerDown } as object)}
-            style={styles.field}
+            style={[styles.field, fieldGeometry.paddingRight === undefined ? null : { paddingRight: theme.space.s8 + fieldGeometry.paddingRight }]}
           >
             <AgentInputDocumentPreviewText
               value={props.value}
@@ -382,7 +406,16 @@ export const AgentInputDocumentPreview = React.memo(
               onPointerSelection={recordPointerSelection}
             />
           </Pressable>
-          <View style={styles.footer}>
+          {accessoryNodes.length > 0 ? (
+            <View
+              testID="agent-input-document-preview-tools"
+              style={[styles.accessories, { width: fieldGeometry.width, height: fieldGeometry.targetSize, top: fieldGeometry.top, right: fieldGeometry.right }]}
+            >
+              {accessoryNodes}
+            </View>
+          ) : null}
+          </View>
+          <View testID="agent-input-document-preview-footer" style={styles.footer}>
             <View
               style={[
                 styles.chips,
@@ -409,13 +442,6 @@ export const AgentInputDocumentPreview = React.memo(
                     )),
               )}
             </View>
-            {accessoryNodes.length > 0 ? (
-              <View
-                style={[styles.accessories, { height: accessoryTarget }]}
-              >
-                {accessoryNodes}
-              </View>
-            ) : null}
           </View>
         </GlassSurface>
       </View>

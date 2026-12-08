@@ -1,85 +1,110 @@
+import { isManagedMachineEnrollmentRequester } from './managedMachineCreation';
+import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
 import * as React from 'react';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { View } from 'react-native';
+import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
+import { useUnistyles } from 'react-native-unistyles';
+import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { isMachineRetainedWakeEligibleV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationListV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { readInputPath } from '@happier-dev/protocol/inputs';
+import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { presentManagedDeleteWarning } from '@/components/machines/managed/managedDeleteResultPresentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationVisibility } from '@/components/appShell/workspace/destinationInstanceContext';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
-import { awaitActionApprovalResult, createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { Item } from '@/components/ui/lists/Item';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
-import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { countryFlag, countryName } from './managedMachineDisplay';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine, useMachineListForServer } from '@/sync/domains/state/storage';
-import { storage } from '@/sync/domains/state/storageStore';
-import type { StorageState } from '@/sync/store/types';
-import { readOpenManagedMachineApprovalId } from '@/sync/domains/artifacts/approvalArtifacts';
+import { useOpenManagedMachineApprovalIds } from '@/hooks/inbox/useOpenManagedMachineStartApprovalId';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
-import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
+import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { observeHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
+import { resolveManagedAsleepWake, resolveManagedWakeAvailability } from '@/sync/domains/pending/managedWakeProjection';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { getMachineDisplayName, isMachineDisplayHydrating, readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
+import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { getMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
-import { getPreferredLanguage, t } from '@/text';
+import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { t } from '@/text';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { ManagedReceiptColumns } from './ManagedReceiptPageLayout';
+import { ManagedMachineResize } from './ManagedMachineResize';
+import { showManagedMachineCommandSheet } from './ManagedMachineCommandSheet';
+import type { ManagedMachineActionOutputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { ManagedCreationScopeRuleSection } from './ManagedCreationScopeRuleSection';
 import { ManagedMachineKeepControl, type ManagedMachineKeepControlProps } from './ManagedMachineKeepControl';
 import { useLiveValue, useLiveValueChannel, type LiveValueChannel } from './liveValueChannel';
 import { ManagedCreationProgress } from './ManagedCreationProgress';
-import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedMachineRecipeSection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
+import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { MachineDeleteAudience } from '@/components/sharing/machines/MachineDeleteAudience';
+import { projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
+import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
-import { describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
+import { describeKeepCosts, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
+import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { canRetryManagedInstallation, currentManagedCreationOperation, describeManagedCreation, managedCreationSetup, managedReceiptPowerIntents, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
+import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
+import { answerManagedCreationEstablish } from './managedCreationPrompt';
+import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
+import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedCreationSetup, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { publishActionOperationObservation, reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
-import { readManagedMachinePolicyParent, readManagedMachineRebuildReview, type ManagedMachinePolicyParent } from './managedMachinePolicyParent';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
+import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { ManagedMachineReadApprovalNotice } from './ManagedMachineReadApprovalNotice';
-import { currentManagedMoveController, readManagedMachineMoveCandidates, type ManagedMachineMoveCandidate } from './managedMachineMoveCandidates';
-import { happierPageTextMetrics, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
+import { currentManagedMoveController, currentManagedMoveDestination, readManagedMachineMoveCandidate, type ManagedMachineMoveCandidate } from './managedMachineMoveCandidates';
+import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { buildReviewedManagedMachineDeleteInput, qualifyManagedMachineDeleteReview, type ManagedMachineDeleteReview } from './managedMachineDeleteReview';
+import { buildReviewedManagedMachineDeleteInput, describeManagedMachineDeleteWork, qualifyManagedMachineDeleteReview, type ManagedMachineDeleteReview } from './managedMachineDeleteReview';
 import { MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { projectManagedMachineApproval, shouldReleaseManagedMachinePendingOnApproval } from './managedMachineDetailPresentation';
+import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { isOpenedManagedMachinePresetV1, prepareManagedMachineResizeInputForSnapshot, readManagedMachinePresetImageRevision } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { isMachineImageOlderThanPreset, readPresetPreparedSummary } from './presetPreparationPresentation';
+import { useMachinePresets } from './useMachinePresets';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
-const execute = createFrontDoorActionExecute();
-type Execute = ReturnType<typeof createDefaultActionExecutor>['execute'];
+type Execute = FrontDoorActionExecute;
+type ManagedSectionActionId = ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond';
 type SectionProps = Readonly<{
-    machine: ManagedMachineV1;
+    machine: ManagedMachineReadSnapshotV1;
     serverId: string;
     binding?: ServerCredentialAccountScopeBinding;
     current: boolean;
@@ -89,58 +114,88 @@ type SectionProps = Readonly<{
     staleRead?: Readonly<{ retry: () => void }>;
     onDenied: (code: string) => void;
 }>;
+type FullSectionProps = Omit<SectionProps, 'machine'> & Readonly<{ machine: ManagedMachineFullV1 }>;
 
 /**
  * One mounted detail consumer for pre-enrollment and ordinary enrolled Machine pages (lab `m-detail`):
- * what blocks use, the creation scope rule, the live Keep it, the controller and the recipe on the
- * left, the immutable receipt beside them with native controls at its foot. A phone reads the same
+ * what blocks use, the creation scope rule, the live Keep it and the controller on the left, the
+ * immutable receipt (what it was made with) beside them with native controls at its foot. A phone reads the same
  * sections with Keep it as a summary row, then the receipt.
  */
 const PENDING_READ = Object.freeze({ kind: 'loading' } as const);
 
-/** The managing computer's name, `null` while the machine list is still reading it, or "Unknown" once read without it. */
-function controllerNameOrPending(controller: Parameters<typeof getMachineDisplayName>[0], list: readonly unknown[] | null | undefined): string | null {
+/** The managing computer's name: `null` while reading it, `undefined` when the settled list has no name. */
+function controllerNameOrPending(controller: Parameters<typeof getMachineDisplayName>[0], list: readonly unknown[] | null | undefined): string | null | undefined {
     if (controller ? isMachineDisplayHydrating(controller) : !list) return null;
-    return getMachineDisplayName(controller) ?? t('common.unknown');
+    return getMachineDisplayName(controller) ?? undefined;
 }
 
-function controllerRequired(name: string | null): string {
-    return name === null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
+function controllerRequired(name: string | null | undefined): string {
+    return name == null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
 }
 
 export function ManagedMachineSections(props: SectionProps) {
-    const { machine } = props;
+    if (isManagedOpaquePresetMachineV1(props.machine)) return <SurfaceStateCard
+        testID="managed-machine.private-content-state" kind="unavailable" title={t('managedMachines.detail.loadFailed')}
+        diagnosticCode="content_unavailable" action={{ label: t('common.retry'), onPress: props.onChanged }} />;
+    return <ManagedMachineFullSections {...props} machine={props.machine} />;
+}
+
+export function ManagedMachineResizeResult({ output }: Readonly<{ output: ManagedMachineActionOutputV1<'machines.managed.resize'> }>) {
+    const diagnosticCode = 'code' in output.result ? output.result.code : undefined;
+    return <SurfaceStateCard size="line" testID="managed-machine.resize-result"
+        kind={output.result.kind === 'confirmed' ? 'success' : 'warning'}
+        title={output.result.kind === 'confirmed' ? t('managedMachines.resize.confirmed')
+            : output.result.kind === 'unsupported' ? t('managedMachines.resize.unsupported')
+                : output.result.kind === 'unknown' ? t('managedMachines.resize.unknown')
+                    : diagnosticCode === undefined ? t('common.unavailable') : describeManagedActionFailureDiagnostic(diagnosticCode)}
+        diagnosticCode={diagnosticCode} />;
+}
+
+function ManagedMachineFullSections(props: FullSectionProps) {
+    const { machine, binding } = props;
+    const canReadGuestLogs = binding?.accountId === machine.custodianAccountId;
+    const canRunGuestCommand = binding !== undefined && machine.archivedAt === undefined
+        && (canReadGuestLogs || machine.guestActivityRole === 'manage');
     const { theme } = useUnistyles();
     const router = useRouter();
     const layout = useHappierCollectionLayout();
     const compact = useDeviceType() === 'phone' || layout?.mode === 'stacked';
-    const controller = useServerScopedMachine(props.serverId, machine.controller.machineId);
+    const controller = useServerScopedMachine(props.serverId, machine.controller?.machineId ?? '');
     const enrolledMachine = useServerScopedMachine(props.serverId, machine.enrolledMachineId ?? '');
     const controllerMachines = useMachineListForServer(props.serverId);
     const presenceNowMs = useMachinePresenceNowMs(controllerMachines ?? []);
-    useMachineReachabilityRevision();
+    useMachineReachabilityRevision(binding?.scope != null, binding?.scope ?? undefined);
     const controllerMachinesRef = React.useRef(controllerMachines);
     controllerMachinesRef.current = controllerMachines;
     // Until the machine list has read the controller's name it is pending (`null`): rows hold their place and
     // sentences that would name it say "the computer that manages it", never "Loading…" or "Unknown".
     const controllerName = controllerNameOrPending(controller, controllerMachines);
     // The page's name for this resource: its enrolled Machine's, else what Create was given.
-    const machineName = readMachineName(enrolledMachine) ?? machine.launch.name;
+    const machineName = readDisplayedMachineName(enrolledMachine) ?? machine.launch.name;
     const credentialTargets = React.useMemo(() => managedCredentialReceiptTargets(machine.launch), [machine.launch]);
     const credentialPresentation = useQualifiedConnectedAccountTargetPresentations({
         binding: props.binding ?? null, targets: credentialTargets,
     });
     const reachabilityScope = props.binding?.isCurrent() ? props.binding.scope : null;
     const controllerPresence = controller ? describeMachinePresenceLine(controller, presenceNowMs, undefined, reachabilityScope) : null;
-    const requiredController = controller?.installationId === machine.controller.installationId ? controller : null;
+    const wakeAvailability = resolveManagedWakeAvailability(machine.controller, controller && controllerPresence
+        ? { ...controller, online: controllerPresence.online } : undefined);
+    const requiredController = machine.controller && controller?.installationId === machine.controller.installationId ? controller : null;
     const provisionerPresentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: machine.controller,
-        provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion });
+        accountScope: reachabilityScope, provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion, purpose: 'picker' });
     // The controller is a machine of yours: it keeps the device glyph, never the provider's mark.
     const machineMark = <Icon name="desktop" />;
-    const [pending, setPending] = React.useState<ManagedMachineActionIdV1 | null>(null);
+    const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
+    const [resizeReview, setResizeReview] = React.useState<Readonly<{
+        snapshot: ManagedMachineFullV1;
+        observation: ManagedMachineFullV1['observation'];
+    }> | null>(null);
+    const [resizeResult, setResizeResult] = React.useState<ManagedMachineActionOutputV1<'machines.managed.resize'> | null>(null);
+    const [guestDiagnostics, setGuestDiagnostics] = React.useState<ManagedGuestDiagnosticsV1 | null>(null);
     const [proposedPolicy, setProposedPolicy] = React.useState<MachineRetentionPolicyV1 | null>(null);
     // The exact submitted review remains cancelable while its durable native Ask is pending.
     const submittedPolicyRef = React.useRef<MachineRetentionPolicyV1 | null>(null);
@@ -151,17 +206,24 @@ export function ManagedMachineSections(props: SectionProps) {
         if (id) Modal.hide(id);
     }, []);
     const [deleteReview, setDeleteReview] = React.useState<Readonly<{ key: string; review: ManagedMachineDeleteReview }> | null>(null);
+    const [deleteCompletion, setDeleteCompletion] = React.useState<Readonly<{
+        key: string;
+        warning: NonNullable<ReturnType<typeof presentManagedDeleteWarning>>;
+    }> | null>(null);
     const [rebuildReview, setRebuildReview] = React.useState<Readonly<{ key: string; review: DevcontainerEffectReviewV1 }> | null>(null);
-    const [moveReview, setMoveReview] = React.useState<Readonly<{ key: string; candidates: readonly ManagedMachineMoveCandidate[] }> | null>(null);
-    const [moveLoading, setMoveLoading] = React.useState(false);
-    const moveLoadingRef = React.useRef(false);
+    const [moveReview, setMoveReview] = React.useState<Readonly<{ key: string; checked: ReadonlyMap<string, ManagedMachineMoveCandidate> }> | null>(null);
+    const [moveCheckingId, setMoveCheckingId] = React.useState<string | null>(null);
+    const moveCheckingRef = React.useRef(false);
     const [removeReviewKey, setRemoveReviewKey] = React.useState<string | null>(null);
+    const deleteCompletionKey = JSON.stringify([props.serverId, props.binding?.accountId, machine.id]);
     const deleteReviewKey = JSON.stringify([props.serverId, props.binding?.accountId, props.binding?.revision,
         machine.id, machine.intentRevision, machine.controller, machine.resource]);
     const currentDeleteReview = deleteReview?.key === deleteReviewKey ? deleteReview.review : null;
     const rebuildReviewKey = JSON.stringify([deleteReviewKey, machine.launch]);
     const currentRebuildReview = rebuildReview?.key === rebuildReviewKey ? rebuildReview.review : null;
     const reviewedDependencies = currentDeleteReview?.census;
+    // Delete… sits in the receipt and its review opens right under it; on a phone it is brought into view if needed.
+    const deleteReviewRef = useRevealSelectedRow<View>(reviewedDependencies ? 'delete' : null, true);
     const interestRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => {
         const interest = new AbortController();
@@ -170,16 +232,20 @@ export function ManagedMachineSections(props: SectionProps) {
         submittedDeleteApprovalIdRef.current = null;
         setPending(null);
         setError(null);
+        setGuestDiagnostics(null);
         setProposedPolicy(null);
         submittedPolicyRef.current = null;
         setDeleteReview(null);
+        setResizeReview(null);
+        setResizeResult(null);
         setRebuildReview(null);
         setMoveReview(null);
         setRemoveReviewKey(null);
-        moveLoadingRef.current = false;
-        setMoveLoading(false);
+        moveCheckingRef.current = false;
+        setMoveCheckingId(null);
         const retirement = props.binding?.onRetire(() => {
             interest.abort();
+            setGuestDiagnostics(null);
             submittedPolicyRef.current = null;
             setProposedPolicy(null);
             setRebuildReview(null);
@@ -200,80 +266,144 @@ export function ManagedMachineSections(props: SectionProps) {
             // invalidate in complete; a safe read must not restart itself.
         },
     });
-    // A Delete already waiting in Inbox (filed here earlier, elsewhere, or by Cancel's cleanup) is shown, never filed again.
-    const selectPendingDelete = React.useMemo(() => {
-        let artifacts: StorageState['artifacts'] | null = null;
-        let id: string | null = null;
-        return (state: StorageState) => {
-            if (state.artifacts !== artifacts) {
-                artifacts = state.artifacts;
-                id = readOpenManagedMachineApprovalId(Object.values(state.artifacts),
-                    { homeId: machine.homeId, managedId: machine.id, actionId: 'machines.managed.delete' });
-            }
-            return id;
-        };
-    }, [machine.homeId, machine.id]);
-    const storedDeleteApprovalId = storage(selectPendingDelete);
+    const { startId: startApprovalId, deleteId: storedDeleteApprovalId } = useOpenManagedMachineApprovalIds(
+        props.serverId, { homeId: machine.homeId, managedId: machine.id }, true);
     const approvalPresentation = projectManagedMachineApproval({ approvalId: approval.approvalId,
         submittedDeleteApprovalId: submittedDeleteApprovalIdRef.current, storedDeleteApprovalId });
     const pendingDeleteApprovalId = approvalPresentation?.kind === 'delete' ? approvalPresentation.artifactId : null;
     const openApproval = (artifactId: string) => router.push(
         `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(props.serverId)}` as never);
+    const approvalAction = pendingDeleteApprovalId
+        ? { label: t('approvals.review'), onPress: () => openApproval(pendingDeleteApprovalId) }
+        : approvalPresentation?.kind === 'generic' && approvalPresentation.artifactId !== startApprovalId
+            ? { label: t('approvals.details'), onPress: () => openApproval(approvalPresentation.artifactId) }
+            : null;
+    useCurrentUiContextLocalCommands(approvalAction && pendingDeleteApprovalId
+        ? [{ key: 'managed-machine.approval', title: approvalAction.label, invoke: approvalAction.onPress }]
+        : []);
     const approvalRequestRef = React.useRef(approval.requestApproval);
     approvalRequestRef.current = approval.requestApproval;
-    const [policyParent, setPolicyParent] = React.useState<ManagedMachinePolicyParent | null>(null);
+    const [policyRead, setPolicyRead] = React.useState<Awaited<ReturnType<typeof readManagedMachinePolicyParent>>
+        | Readonly<{ kind: 'pending' }> | null>(null);
+    const policyParent = policyRead?.kind === 'ready' ? policyRead.parent : null;
+    const policyFailure = policyRead?.kind === 'failed' ? policyRead : null;
     const [parentReadRevision, refreshPolicyParent] = React.useReducer(value => value + 1, 0);
-    const [parentReadFailed, setParentReadFailed] = React.useState(false);
-    const policyController = requiredController && controllerPresence?.online ? machine.controller
+    const parentReadIdentityRef = React.useRef<string | null>(null);
+    const [inspectPurpose, setInspectPurpose] = React.useState<'check' | 'logs'>('check');
+    const policyController = !machine.controller ? undefined : requiredController && controllerPresence?.online ? machine.controller
         : controllerMachines?.map(row => currentManagedMoveController(row, machine.custodianAccountId, reachabilityScope)).find(row => row !== null)
             ?? (requiredController ? machine.controller : null);
     const parentReadKey = JSON.stringify([machine.homeId, machine.id, policyController, machine.launch.provider,
         machine.launch.schemaVersion, machine.launch.credentials, machine.preset?.id]);
-    const parentControllerAvailable = policyController !== null;
+    const parentControllerAvailable = !machine.controller || policyController !== null;
     React.useEffect(() => {
         const binding = props.binding;
-        setPolicyParent(null);
-        setParentReadFailed(false);
-        // Inventory revalidation flips `current` on every Home change; the read is keyed on the resource and its controller, not on that.
-        if (!policyController) { setParentReadFailed(true); return; }
-        if (!binding?.isCurrent()) return;
+        // A re-read of the same parent (after Check now or another completed Action) keeps the last answer until it
+        // settles, so Keep it never drops to "Checking choices…"; a different resource, controller or account starts over.
+        const readIdentity = JSON.stringify([parentReadKey, binding?.accountId ?? null, parentControllerAvailable]);
+        const rereading = parentReadIdentityRef.current === readIdentity;
+        parentReadIdentityRef.current = readIdentity;
+        if (!binding?.isCurrent()) { setPolicyRead(null); return; }
+        if (!parentControllerAvailable) {
+            setPolicyRead({ kind: 'failed', code: 'controller_unavailable' });
+            return;
+        }
+        setPolicyRead(current => rereading && current?.kind === 'ready' ? current : { kind: 'pending' });
+        // Inventory revalidation flips `current` on every Home change; the read is keyed on the resource and its controller.
         const abort = new AbortController();
-        const retirement = binding.onRetire(() => { abort.abort(); setPolicyParent(null); });
-        const timeout = setTimeout(() => {
-            if (abort.signal.aborted || !binding.isCurrent()) return;
-            abort.abort();
-            setParentReadFailed(true);
-        }, DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
-        void readManagedMachinePolicyParent({ machine, controller: policyController, binding, signal: abort.signal,
+        const retirement = binding.onRetire(() => { abort.abort(); setPolicyRead(null); });
+        void readManagedMachinePolicyParent({ machine, controller: policyController ?? undefined, binding, signal: abort.signal,
             onApprovalPending: registration => approvalRequestRef.current(registration) }).then(result => {
             if (abort.signal.aborted || !binding.isCurrent()) return;
-            clearTimeout(timeout);
-            if (result.kind === 'ready') setPolicyParent(result.parent); else setParentReadFailed(true);
+            // An equal re-read keeps the settled parent, so nothing that reads it re-renders.
+            setPolicyRead(current => result.kind === 'ready' && current?.kind === 'ready'
+                && sameStrictJsonValue(current.parent, result.parent) ? current : result);
         }).catch(() => {
-            // An unavailable parent cannot enable Reset; the live row stays readable and says why it is read-only.
-            if (!abort.signal.aborted) { clearTimeout(timeout); setParentReadFailed(true); }
+            if (!abort.signal.aborted) setPolicyRead({ kind: 'failed', code: 'managed_parent_unavailable' });
         });
-        return () => { clearTimeout(timeout); abort.abort(); retirement.dispose(); };
+        return () => { abort.abort(); retirement.dispose(); };
     }, [props.binding, parentControllerAvailable, parentReadKey, parentReadRevision]);
     const policy = proposedPolicy ?? machine;
     const supportedIntents = policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [];
-    const canManage = props.binding?.accountId === machine.custodianAccountId
-        || (requiredController?.access?.role === 'manage' && requiredController.access.accessState === 'ready');
+    const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
+    const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);
     const canMutate = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
-        && canManage && pending === null && !moveLoading && !approval.approvalPending;
+        && canManage && pending === null && !approval.approvalPending;
+    // Home admits Delete for the member who created this resource as well as for Manage
+    // (requireManagedCreationAccessInTx); power, resize, Archive and moves stay with Manage.
+    const canDelete = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
+        && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
+    const canRecoverCreation = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined && machine.creationState === 'active'
+        && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
+    const destinationVisible = useDestinationVisibility();
+    const runtimeActive = React.useSyncExternalStore(subscribeToRuntimeActiveChange, isRuntimeActive, isRuntimeActive);
+    const observeCreator = creatorScoped && destinationVisible && runtimeActive;
     const bound = machine.allocation === 'bound' && Boolean(machine.resource);
     const operation = useManagedMachineActionOperation({ serverId: props.serverId, accountId: props.binding?.accountId ?? null,
-        homeId: machine.homeId, machineId: machine.controller.machineId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId });
+        homeId: machine.homeId, machineId: machine.controller?.machineId ?? '', managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
+    const operationDeleteWarning = operation?.snapshot.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.snapshot.state === 'succeeded'
+        ? presentManagedDeleteWarning(operation.snapshot.result) : null;
+    const deleteWarning = props.binding?.isCurrent()
+        ? operationDeleteWarning ?? (deleteCompletion?.key === deleteCompletionKey ? deleteCompletion.warning : null)
+        : null;
+    // A fresh guest heartbeat can supersede a failed creation receipt. Healthy
+    // receipts do not display or depend on the guest's exact timestamp.
+    const enrolledActivity = useMachineActivity(operation?.snapshot.state === 'failed' ? enrolledMachine : null);
     const [operationReadRevision, refreshOperation] = React.useReducer(value => value + 1, 0);
     const operationRefreshThroughAction = React.useRef(false);
     const currentControllerAvailable = requiredController !== null;
     React.useEffect(() => {
         const binding = props.binding;
         if (!props.current || !binding?.isCurrent()) return;
+        if (creatorScoped && !observeCreator) return;
         let current = true;
-        const retirement = binding.onRetire(() => { current = false; });
-        const shouldContinue = () => current && binding.isCurrent();
-        const machineIds = [...new Set([...(currentControllerAvailable ? [machine.controller.machineId] : []),
+        const abort = new AbortController();
+        const retirement = binding.onRetire(() => { current = false; abort.abort(); });
+        const shouldContinue = () => current && !abort.signal.aborted && binding.isCurrent();
+        const controllerPair = machine.controller;
+        if (creatorScoped && controllerPair) {
+            const scope = { serverId: props.serverId, accountId: binding.accountId, machineId: controllerPair.machineId };
+            const managed = { homeId: machine.homeId, managedId: machine.id };
+            const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: props.serverId,
+                expectedAccountId: binding.accountId, signal: abort.signal };
+            void (async () => {
+                await reconcileActionOperationsOnce({ scope, managedId: machine.id, shouldContinue, signal: abort.signal,
+                    requireCurrentDomainFacts: true, list: async ({ request }) => {
+                        const result = await props.executeAction('action.operations.list', { serverId: props.serverId,
+                            machineId: controllerPair.machineId, managed, ...(request ?? {}) }, context);
+                        if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+                        return ActionOperationListV1ResponseSchema.parse(result.result);
+                    } });
+                if (!shouldContinue()) return;
+                const observed = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), {
+                    ...scope, homeId: machine.homeId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
+                const installation = currentManagedCreationOperation(machine, observed);
+                if (!installation || installation.snapshot.state !== 'running') return;
+                if (!readManagedInstallationPrompt(installation)) {
+                    // The canonical runner waits on its store subscription, not a client timer or a second operation owner.
+                    await refreshActionOperationSnapshot({ operation: installation, shouldContinue,
+                        readSnapshot: async operationId => {
+                            const result = await props.executeAction('action.operations.get', {
+                                serverId: props.serverId, machineId: controllerPair.machineId, managed, operationId,
+                                waitForTerminal: true, includeManagedPrompt: true,
+                            }, context);
+                            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+                            return ActionOperationGetV1ResponseSchema.parse(result.result);
+                        } });
+                }
+                if (!shouldContinue()) return;
+                const latest = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), {
+                    ...scope, homeId: machine.homeId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
+                const question = readManagedInstallationPrompt(currentManagedCreationOperation(machine, latest));
+                if (question?.kind === 'auth.approveRemoteProvisioning' && latest) {
+                    const { taskId, ...prompt } = question;
+                    await approveManagedMachineEnrollment({ prompt,
+                        correlation: { ...managed, serverId: props.serverId, operationId: latest.snapshot.operationId, taskId },
+                        respond: answer => run('machines.managed.bootstrap.respond', answer) });
+                }
+            })().catch(() => { if (shouldContinue()) publishActionOperationObservation({ ...scope, observation: 'unavailable' }); });
+        }
+        const machineIds = [...new Set([...(currentControllerAvailable && !creatorScoped && controllerPair ? [controllerPair.machineId] : []),
             ...(machine.enrolledMachineId ? [machine.enrolledMachineId] : [])])];
         const throughAction = operationRefreshThroughAction.current;
         operationRefreshThroughAction.current = false;
@@ -292,16 +422,17 @@ export function ManagedMachineSections(props: SectionProps) {
                 if (shouldContinue()) publishActionOperationObservation({ ...scope, observation: 'unavailable' });
             });
         }
-        return () => { current = false; retirement.dispose(); };
+        return () => { current = false; abort.abort(); retirement.dispose(); };
     }, [props.binding, props.current, props.serverId, currentControllerAvailable, machine.id,
-        machine.controller.machineId, machine.controller.installationId, machine.enrolledMachineId, operationReadRevision]);
+        machine.controller?.machineId, machine.controller?.installationId, machine.enrolledMachineId, operationReadRevision,
+        creatorScoped, observeCreator, machine.homeId, machine.intentRevision, machine.allocation, machine.resource]);
 
-    const run = async (actionId: ManagedMachineActionIdV1, input: unknown, onSucceeded?: (result: unknown) => void,
-        onFailed?: () => void, reviewedMachineReferences?: ManagedMachineDeleteReview['census']): Promise<boolean> => {
+    const withActionDispatch = (executeAction: Execute['confirmed']) => async (actionId: ManagedSectionActionId, input: unknown, onSucceeded?: (result: unknown) => void,
+        onFailed?: () => void, deleteReview?: ManagedMachineDeleteReview): Promise<boolean> => {
         const binding = props.binding;
         const interest = interestRef.current;
         if (!binding?.isCurrent() || !props.current || pendingRef.current || !interest || interest.signal.aborted
-            || (actionId !== 'machines.managed.inspect' && !canManage)) return false;
+            || (actionId !== 'machines.managed.inspect' && !canManage && !(creatorScoped && isManagedCreatorActionIdV1(actionId)))) return false;
         pendingRef.current = true;
         setPending(actionId);
         setError(null);
@@ -311,9 +442,9 @@ export function ManagedMachineSections(props: SectionProps) {
             pendingRef.current = false;
             setPending(null);
         };
-        const fail = (code: string) => {
+        const fail = (code: string, failure?: Pick<ActionExecuteFailure, 'details' | 'requestId' | 'failureCause'>) => {
             if (!binding.isCurrent() || interest.signal.aborted) return;
-            setError(code);
+            setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause));
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -333,9 +464,21 @@ export function ManagedMachineSections(props: SectionProps) {
                     : 'code' in result && typeof result.code === 'string' ? result.code : 'managed_request_failed');
                 return false;
             }
+            if (actionId === MANAGED_DELETE_ACTION_ID_V1) {
+                const warning = presentManagedDeleteWarning(result);
+                if (warning) setDeleteCompletion({ key: deleteCompletionKey, warning });
+            }
             onSucceeded?.(result);
             if (actionId !== 'machines.managed.references.get') {
-                publishHomeAccountChange(props.serverId);
+                publishHomeAccountChange(props.serverId, [machine.id], {
+                    changeKinds: ['account'],
+                    accountSettingsAffects: false,
+                    profileCatalogAffects: false,
+                    publicProfileAffects: false,
+                    machineResourcesAffect: false,
+                    managedMachineInventoryAffect: true,
+                    managedMachineChangedIds: [machine.id],
+                });
                 operationRefreshThroughAction.current = true;
                 refreshOperation();
                 refreshPolicyParent();
@@ -343,94 +486,133 @@ export function ManagedMachineSections(props: SectionProps) {
             release();
             return true;
         };
+        let actionInput = input;
         try {
-            const result = await props.executeAction(actionId, input, { surface: 'ui', serverId: props.serverId,
+            const context = { surface: 'ui' as const, serverId: props.serverId,
                 expectedAccountId: binding.accountId, signal: interest.signal,
-                ...(reviewedMachineReferences ? { reviewedMachineReferences } : {}) });
+                ...(deleteReview ? { reviewedMachineReferences: deleteReview.census, reviewedManagedMachine: deleteReview.machine } : {}) };
+            if (actionId === 'machines.setup.apply') {
+                if (!machine.preset || !machine.machineSetup || !machine.enrolledMachineId) {
+                    fail('managed_response_invalid');
+                    return false;
+                }
+                const prepared = await prepareMachineSetupPresetApplyInput({ executeAction: props.executeAction, context,
+                    homeId: machine.homeId, machineId: machine.enrolledMachineId,
+                    preset: { ...machine.preset, setup: machine.machineSetup.setup },
+                    isCurrent: () => binding.isCurrent() && !interest.signal.aborted,
+                });
+                if (!binding.isCurrent() || interest.signal.aborted) return false;
+                if (!prepared) return false;
+                if (!prepared.ok) {
+                    fail(homeDomainFailureCode(homeDomainFailureFromActionFailure(prepared, 'machines.setup.plan')), prepared);
+                    return false;
+                }
+                actionInput = prepared.input;
+            }
+            const result = await executeAction(actionId, actionInput, context);
             if (!binding.isCurrent() || interest.signal.aborted) return false;
-            const outcome = classifyHomeActionOutcome(result);
+            const observed = actionId === 'machines.managed.retention.update'
+                ? await resumeActionExecutionResult({ result, actionId, actionInput, scope: binding.scope,
+                    signal: interest.signal, onApprovalPending: registration => {
+                        awaitingApproval = true;
+                        approval.requestApproval(registration);
+                    } }) : result;
+            const outcome = observeHomeActionOutcome<unknown, ManagedSectionActionId>({
+                result: observed, actionId, actionInput, scope: binding.scope, signal: interest.signal,
+                onSucceeded: value => { complete(value); }, onFailed: fail,
+            });
             if (outcome.kind === 'failed') {
-                fail(homeDomainFailureCode(outcome.failure));
+                fail(homeDomainFailureCode(outcome.failure), observed.ok ? undefined : observed);
                 return false;
             }
             if (outcome.kind === 'approval_pending') {
                 awaitingApproval = true;
-                if (actionId === 'machines.managed.delete') submittedDeleteApprovalIdRef.current = outcome.artifactId;
-                if (actionId === 'machines.managed.retention.update') {
-                    // Keep's existing result seam waits for this exact native Artifact, not Ask admission.
-                    const saved = await awaitActionApprovalResult<boolean, Readonly<{ saved: boolean }>>({
-                        signal: interest.signal,
-                        execute: async callbacks => {
-                            approval.requestApproval(createActionApprovalContinuation<unknown, ManagedMachineActionIdV1>({
-                                artifactId: outcome.artifactId, actionId, scope: binding.scope, expectedInput: input,
-                                signal: interest.signal,
-                                onSucceeded: value => { callbacks.onApprovalSucceeded(complete(value)); },
-                                onFailed: (code, failure) => { fail(code); callbacks.onApprovalFailed(code, failure); },
-                            }));
-                            return { approvalPending: true };
-                        },
-                        succeeded: saved => ({ saved }), failed: () => ({ saved: false }), aborted: () => ({ saved: false }),
-                    });
-                    return saved.saved;
-                }
-                approval.requestApproval(createActionApprovalContinuation<unknown, ManagedMachineActionIdV1>({
-                    artifactId: outcome.artifactId, actionId, scope: binding.scope, expectedInput: input,
-                    signal: interest.signal, onSucceeded: value => { complete(value); }, onFailed: fail,
-                }));
+                if (actionId === 'machines.managed.delete') submittedDeleteApprovalIdRef.current = outcome.approval.artifactId;
+                approval.requestApproval(outcome.approval);
                 if (shouldReleaseManagedMachinePendingOnApproval(actionId)) release();
                 return false;
             }
-            const succeeded = complete(outcome.result);
-            if (succeeded && actionId !== 'machines.managed.references.get') props.onChanged();
-            return succeeded;
-        } catch {
-            fail('managed_request_failed');
+            return complete(outcome.result);
+        } catch (error) {
+            fail(readActionErrorCodeV1(error) ?? 'managed_request_failed',
+                { failureCause: projectActionFailureCauseV1(error),
+                    ...(error && typeof error === 'object' && 'details' in error ? { details: error.details } : {}) });
             return false;
         } finally {
             if (!awaitingApproval) release();
         }
     };
+    const run = withActionDispatch(props.executeAction);
+    const runConfirmed = withActionDispatch(props.executeAction.confirmed);
     const target = { homeId: machine.homeId, managedId: machine.id };
     const recoveryConsoleUrl = machine.recovery?.consoleUrl;
-    const canRemove = canMutate && machine.archivedAt === undefined && machine.creationState !== 'retired';
+    const canRemove = canMutate && machine.archivedAt === undefined;
     const reviewRemoval = () => { if (canRemove) setRemoveReviewKey(deleteReviewKey); };
     // The saved admission can offer Move while the old controller is offline;
     // the destination catalog/check still decides actual reachability.
     const billing = policyParent?.billing ?? machine.reviewedFacts?.billing;
     const canMove = canMutate && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
-    const reviewMove = async () => {
+    const reviewMove = () => {
+        if (!canMove || moveCheckingRef.current) return;
+        setError(null);
+        setMoveReview({ key: deleteReviewKey, checked: new Map() });
+    };
+    const getMoveDestination = (id: string) => currentManagedMoveDestination(
+        controllerMachinesRef.current?.find(row => row.id === id), machine, binding?.isCurrent() ? binding.scope : null);
+    const checkMoveDestination = async (id: string) => {
         const binding = props.binding;
         const interest = interestRef.current;
-        if (!canMove || !binding?.isCurrent() || !interest || interest.signal.aborted || moveLoadingRef.current) return;
-        moveLoadingRef.current = true;
-        setMoveLoading(true);
-        setMoveReview(null);
+        if (!canMove || moveReview?.key !== deleteReviewKey || !binding?.isCurrent() || !interest || interest.signal.aborted
+            || pendingRef.current || moveCheckingRef.current) return;
+        const controller = getMoveDestination(id);
+        if (!controller) return;
+        moveCheckingRef.current = true;
+        setMoveCheckingId(id);
         setError(null);
         try {
-            const candidates = await readManagedMachineMoveCandidates({ machine, binding, signal: interest.signal,
-                machines: controllerMachinesRef.current ?? [], onApprovalPending: registration => approvalRequestRef.current(registration) });
+            const candidate = await readManagedMachineMoveCandidate({ machine, controller, binding, signal: interest.signal,
+                onApprovalPending: registration => approvalRequestRef.current(registration) });
             if (!binding.isCurrent() || interest.signal.aborted) return;
-            setMoveReview({ key: deleteReviewKey, candidates });
+            setMoveReview(review => review?.key === deleteReviewKey
+                ? { ...review, checked: new Map(review.checked).set(id, candidate) } : review);
         } catch {
             if (binding.isCurrent() && !interest.signal.aborted) setError('managed_request_failed');
         } finally {
-            if (binding.isCurrent() && !interest.signal.aborted) { moveLoadingRef.current = false; setMoveLoading(false); }
+            if (binding.isCurrent() && !interest.signal.aborted) { moveCheckingRef.current = false; setMoveCheckingId(null); }
         }
     };
     const moveController = (id: string) => {
-        if (!canMutate || moveReview?.key !== deleteReviewKey) return;
-        const candidate = moveReview.candidates.find(row => row.id === id);
-        const controller = currentManagedMoveController(controllerMachinesRef.current?.find(row => row.id === id), machine.custodianAccountId,
-            props.binding?.isCurrent() ? props.binding.scope : null);
-        if (!candidate?.reachable || !controller || !sameStrictJsonValue(controller, candidate.controller)
-            || sameStrictJsonValue(controller, machine.controller)) return;
-        fireAndForget(run('machines.managed.controller.update', { ...target, expectedIntentRevision: machine.intentRevision,
+        if (!canMove || moveReview?.key !== deleteReviewKey || moveCheckingRef.current) return;
+        const candidate = moveReview.checked.get(id);
+        const controller = getMoveDestination(id);
+        if (!candidate?.reachable || !controller || !sameStrictJsonValue(controller, candidate.controller)) return;
+        fireAndForget(runConfirmed('machines.managed.controller.update', { ...target, expectedIntentRevision: machine.intentRevision,
             controller, reviewedPendingEffects: true }), { tag: 'ManagedMachineSections.move' });
     };
-    const inspect = () => fireAndForget(run('machines.managed.inspect', target), { tag: 'ManagedMachineSections.inspect' });
+    // One Action serves Check now and Read log; the purpose says which button shows the work.
+    const inspect = (onInspected?: (machine: ManagedMachineReadSnapshotV1) => void) => {
+        setInspectPurpose('check');
+        fireAndForget(run('machines.managed.inspect', target, onInspected ? result => {
+            onInspected(ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse(result).machine);
+        } : undefined), { tag: 'ManagedMachineSections.inspect' });
+    };
+    const reviewResize = () => {
+        if (!canMutate) return;
+        setResizeResult(null);
+        // Check now refreshes pre-resize observations too; an old launch is never labelled as current size.
+        setResizeReview({ snapshot: machine, observation: undefined });
+        inspect(inspected => {
+            if (isManagedOpaquePresetMachineV1(inspected)) return;
+            setResizeReview(review => review ? { ...review, observation: inspected.observation } : null);
+        });
+    };
+    const readGuestLogs = () => { setInspectPurpose('logs'); fireAndForget(run('machines.managed.inspect', { ...target, includeGuestDiagnostics: true }, result => {
+        const inspected = ManagedMachineActionOutputSchemasV1['machines.managed.inspect'].parse(result);
+        setGuestDiagnostics(inspected.guestDiagnostics ?? { status: 'unavailable', code: 'provider_unavailable' });
+    }), { tag: 'ManagedMachineSections.readGuestLogs' }); };
     const reviewDependencies = () => {
         if (pendingDeleteApprovalId) { openApproval(pendingDeleteApprovalId); return; }
-        if (!canMutate) return;
+        if (!canDelete) return;
         setDeleteReview(null);
         fireAndForget(run('machines.managed.references.get', target, result => {
             const review = qualifyManagedMachineDeleteReview(machine, result);
@@ -467,8 +649,8 @@ export function ManagedMachineSections(props: SectionProps) {
             const result = await readManagedMachinePolicyParent({ machine, binding, signal: interest.signal,
                 onApprovalPending: registration => approvalRequestRef.current(registration) });
             if (!binding.isCurrent() || interest.signal.aborted) return false;
-            if (result.kind === 'failed') { setError(result.code); return false; }
-            setPolicyParent(result.parent);
+            setPolicyRead(result);
+            if (result.kind === 'failed') return false;
             // Reset is a concrete, newly reviewed live-policy Action, never a receipt rewrite.
             pendingRef.current = false;
             setPending(null);
@@ -480,7 +662,9 @@ export function ManagedMachineSections(props: SectionProps) {
                     setProposedPolicy(current => current === proposedPolicy ? null : current);
                 });
         } catch {
-            if (binding.isCurrent() && !interest.signal.aborted) setError('managed_parent_unavailable');
+            if (binding.isCurrent() && !interest.signal.aborted) {
+                setPolicyRead({ kind: 'failed', code: 'managed_parent_unavailable' });
+            }
             return false;
         } finally {
             if (!dispatched && binding.isCurrent() && !interest.signal.aborted) {
@@ -489,8 +673,8 @@ export function ManagedMachineSections(props: SectionProps) {
             }
         }
     };
-    const resourceGone = machine.observation?.availability === 'absent' || machine.observation?.storage === 'lost';
-    const resourceConfirmedAbsent = machine.allocation === 'confirmed-absent' || machine.observation?.availability === 'absent';
+    const resourceConfirmedAbsent = isManagedMachineResourceAbsent(machine);
+    const resourceGone = resourceConfirmedAbsent || machine.observation?.storage === 'lost';
     const canRebuild = canMutate && bound && machine.creationState === 'active' && !resourceGone
         && requiredController !== null && controllerPresence?.online === true && supportedIntents.includes('rebuild');
     const reviewRebuild = () => fireAndForget((async () => {
@@ -513,74 +697,107 @@ export function ManagedMachineSections(props: SectionProps) {
             if (binding.isCurrent() && !interest.signal.aborted) { pendingRef.current = false; setPending(null); }
         }
     })(), { tag: 'ManagedMachineSections.rebuildReview' });
-    // Native controls sit at the receipt's foot, where its cost and recipe state the consequence.
-    const receiptActions: NonNullable<ManagedReceiptModel['secondary']> = bound && machine.creationState === 'active' && machine.archivedAt === undefined ? [
-        ...managedReceiptPowerIntents(machine, supportedIntents).map(intent => {
+    // Native controls sit at the receipt's foot, where its cost and launch state the consequence.
+    const allReceiptActions: NonNullable<ManagedReceiptModel['secondary']> = (canManage || creatorScoped) && bound && machine.archivedAt === undefined ? [
+        ...(canManage && machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supportedIntents, enrolledMachine && reachabilityScope ? {
+            machineId: enrolledMachine.id,
+            online: describeMachinePresenceLine(enrolledMachine, presenceNowMs, undefined, reachabilityScope).online,
+        } : undefined) : []).map(intent => {
             return { label: t(`managedMachines.actions.${intent}`), testID: `managed-machine.${intent}`, tone: 'bordered' as const,
                 ...(intent === 'stop' ? { icon: <Icon name="stop" size={14} color={theme.colors.text.primary} /> } : {}),
-                disabled: !canMutate || resourceGone, loading: pending === 'machines.managed.power.set',
+                disabled: !canMutate || resourceGone || Boolean(machine.controller
+                    && (intent === 'start' || intent === 'resume') && wakeAvailability.kind === 'unavailable'),
+                loading: pending === 'machines.managed.power.set',
                 onPress: () => fireAndForget(run('machines.managed.power.set', { ...target, when: 'now', expectedRevision: machine.intentRevision,
                     intent }), { tag: 'ManagedMachineSections.power' }) };
         }),
-        ...(supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
+        ...(canManage && machine.creationState === 'active' && !resourceGone ? [{ label: t('managedMachines.resize.title'),
+            testID: 'managed-machine.resize', tone: 'bordered' as const, disabled: !canMutate,
+            loading: pending === MANAGED_RESIZE_ACTION_ID_V1, onPress: reviewResize }] : []),
+        ...(canManage && machine.creationState === 'active' && supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
         ...(supportedIntents.includes('delete') ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
-            tone: 'text' as const, disabled: !canMutate && !pendingDeleteApprovalId,
+            tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: reviewDependencies }] : []),
     ] : [];
+    const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
-        environment: machine.environmentSetup?.environment, reviewedFacts: machine.reviewedFacts,
-        providerTitle: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
+        setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
+        providerTitle: provisionerPresentation.title ?? policyParent?.providerTitle ?? null,
         mark: provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.receipt),
         localized: provisionerPresentation.localized,
         homeName: resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId), preset: machine.preset, created: true,
+        // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
+        ...(resourceConfirmedAbsent ? { absent: true } : {}),
         nativeLifetimePresented: policyParent?.capabilities.finiteOnly === true,
         // The reviewed controller is usually the current one: then it is the same name, pending or read, as the page's.
-        controllerName: sameStrictJsonValue(machine.reviewedFacts?.controller ?? machine.controller, machine.controller) ? controllerName
+        // An Account-created machine has no controller: no Managed from row (58d U4/U7).
+        ...(!receiptController ? { managedBy: 'account' as const } : {}),
+        controllerName: !receiptController ? undefined : sameStrictJsonValue(receiptController, machine.controller) ? controllerName
             : controllerNameOrPending(controllerMachines?.find(candidate =>
-                candidate.id === (machine.reviewedFacts?.controller ?? machine.controller).machineId
-                && candidate.installationId === (machine.reviewedFacts?.controller ?? machine.controller).installationId), controllerMachines),
+                candidate.id === receiptController.machineId
+                && candidate.installationId === receiptController.installationId), controllerMachines),
         credentialPresentations: credentialPresentation.presentationsByKey }),
-        // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
-        ...(resourceConfirmedAbsent ? { cost: null } : {}),
-        ...(receiptActions.length ? { secondary: receiptActions } : {}) };
-    const credentialRowKeys = new Set(managedCredentialReceiptTargets(machine.launch).map(target => target.key));
-    const credentialNames = receipt.facts.filter(fact => credentialRowKeys.has(fact.id)).map(fact => fact.value).join(', ');
-    const recipeRows = managedRecipeRows(machine, provisionerPresentation.localized);
-    const nativeExpiry = machine.observation?.nativeExpiry;
-    const nativeExpiryDescription = nativeExpiry !== undefined ? t('managedRetention.nativeExpiry', {
-        provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'), time: formatAsOfTime(nativeExpiry),
-    }) : undefined;
+        ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}) };
+    const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
+    const nativeEndState = resolveManagedNativeEndState({
+        provider: provisionerPresentation.title ?? policyParent?.providerTitle ?? t('common.machine'),
+        nativeExpiry: machine.observation?.nativeExpiry,
+        finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
+        duration: machine.reviewedFacts?.nativeFacts?.duration,
+    });
+    const nativeExpiryDescription = nativeEndState ? describeManagedLifecycleState(nativeEndState).line : undefined;
     const providerName = provisionerPresentation.title ?? policyParent?.providerTitle;
     const enrolledDaemonState = StoredMachinePublishedDaemonStateV1Schema.safeParse(enrolledMachine?.daemonState);
+    const guestPayloadStale = isManagedGuestPayloadStale({
+        installedVersion: enrolledDaemonState.success ? enrolledDaemonState.data.cliVersion : null,
+        payloadVersion: controller?.daemonState?.cliVersion,
+    });
     // The consequence says what the rule means for the bill, from the provider's own billing facts.
     // A provider that parks by suspending says Suspend, from the same resolver that picks the native intent.
     const parking = retentionParking(supportedIntents);
     const consequence = (retention: MachineRetentionPolicyV1['retention']) => billing && providerName
         ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
+            ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
             parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
         : describeRetention(retention, undefined, parking);
-    const creationContext: ManagedCreationContext = { provider: providerName, operation,
+    const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
         ...(reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
             machineId: enrolledMachine.id, installationId: enrolledMachine.installationId,
             online: describeMachinePresenceLine(enrolledMachine, presenceNowMs, undefined, reachabilityScope).online,
             serviceManaged: enrolledDaemonState.success && enrolledDaemonState.data.serviceManaged === true,
-            activeAt: enrolledMachine.activeAt,
+            activeAt: (enrolledActivity ?? readMachineActivity(enrolledMachine)).activeAt ?? undefined,
         } } : {}),
-        providerAvailable: requiredController && provisionerPresentation.projectionReady ? provisionerPresentation.title !== null : undefined,
-        ...(controller && controllerPresence && controllerName !== null ? { controller: { name: controllerName, online: controllerPresence.online } } : {}) };
+        providerAvailable: (!machine.controller || requiredController) && provisionerPresentation.projectionReady ? provisionerPresentation.title !== null : undefined,
+        ...(controller && controllerPresence && typeof controllerName === 'string' ? { controller: { name: controllerName, online: controllerPresence.online } } : {}),
+        asleepWake: resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
+            controllerName: controllerName ?? null }),
+        ...(startApprovalId ? { startWaiting: true } : {}) };
+    // One recovery for a Machine that needs attention (retry, update or restart), decided by the recovery owner from the
+    // facts this page already holds; the press runs through this page's dispatch for its pending, approval and failure.
+    const recovery = useMachineRecovery({ managed: machine, online: creationContext.enrolledMachine?.online ?? null,
+        guestPayloadStale, operation, providerAvailable: creationContext.providerAvailable, execute: props.executeAction });
+    // Asleep with its disk kept, Start is the next step: it moves to the state row that opens the page, the same action
+    // and the same offer, so it is one press from where the person looks on every width.
+    const startAction = allReceiptActions.find(action => action.testID === 'managed-machine.start' && !action.disabled);
+    const asleepWithStorage = managedCreationState(machine, creationContext).kind === 'stoppedStorage';
+    const offerStartOnRow = startAction !== undefined && asleepWithStorage;
+    const receiptActions = offerStartOnRow ? allReceiptActions.filter(action => action !== startAction) : allReceiptActions;
+    const pageReceipt: ManagedReceiptModel = offerStartOnRow ? { ...receipt, secondary: receiptActions } : receipt;
+    const policyFailurePresentation = policyFailure ? presentManagedReadFailure(policyFailure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
     const keep: ManagedKeepProps = { policy, inherited: false, defaultPolicy: policyParent?.policy,
-        finiteOnly: policyParent?.capabilities.finiteOnly,
+        // The reviewed facts already say whether it is finite, so the read-only rule keeps the shape it will have.
+        finiteOnly: (policyParent?.capabilities ?? machine.reviewedFacts?.retentionCapabilities)?.finiteOnly,
         capabilitiesAvailable: policyParent !== null,
-        // Until the controller answers, the rule is read-only: say who it waits for, or that it is being read.
-        unavailableReason: controllerPresence?.online === false ? controllerRequired(controllerName)
-            // Checking and its failure read as one calm line each, so the card keeps its height between them.
-            : parentReadFailed ? t('managedRetention.waitsForProvider', { provider: providerName ?? t('common.machine') })
-                : providerName ? t('managedMachines.options.loading', { provider: providerName }) : undefined,
+        unavailableReason: policyFailurePresentation?.reason ?? (policyRead?.kind === 'pending'
+            ? t('managedRetention.waitsForProvider', { provider: providerName ?? t('common.machine') }) : undefined),
+        unavailableDetails: policyFailurePresentation?.technicalDetails,
         nativeExpiry: nativeExpiryDescription,
         effects: supportedMachineRetentionEffectsV1(supportedIntents), parking,
         canWake: isMachineRetainedWakeEligibleV1(policy.retention, { supportedIntents }),
+        // The provider's latest rates, else the reviewed ones it was created at.
+        costs: describeKeepCosts(machine.observation?.prices ?? machine.reviewedFacts?.prices),
         // A live machine is where an explicit, reviewed deadline is set (plan 52); the Action still asks first.
         deadline: true,
         consequence, disabled: !canMutate || !policyParent, onChange: changePolicy,
@@ -589,109 +806,231 @@ export function ManagedMachineSections(props: SectionProps) {
     const keepChannel = useLiveValueChannel(keep);
     const setup = managedCreationSetup(machine);
     const setupRecovery = canMutate && setup && machine.enrolledMachineId ? {
-        ...(setup.recoveryActions.includes('retrySetup') && machine.preset ? { retry: () => fireAndForget(run('machines.environment.apply', {
-            homeId: machine.homeId, machineId: machine.enrolledMachineId!, presetId: machine.preset!.id, presetRevision: machine.preset!.revision,
+        ...(setup.recoveryActions.includes('retrySetup') && machine.preset ? { retry: () => fireAndForget(run('machines.setup.apply', {
+            homeId: machine.homeId, machineId: machine.enrolledMachineId!,
         }), { tag: 'ManagedMachineSections.retrySetup' }) } : {}),
         ...(setup.recoveryActions.includes('continueWithoutSetup') ? { skip: () => fireAndForget(run('machines.managed.setup.skip',
             { ...target, expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.skipSetup' }) } : {}),
     } : undefined;
-    // The installer's open consent is answered on its own task, where the agent answers it too (`tool.systemTasks` respond).
-    const promptTaskId = readManagedInstallationPrompt(currentManagedCreationOperation(machine, operation))?.taskId ?? null;
-    const answeringRef = React.useRef<string | null>(null);
-    const answerPrompt = canMutate && currentControllerAvailable && promptTaskId ? (approved: boolean) => {
-        const binding = props.binding;
-        if (!binding?.isCurrent() || answeringRef.current === promptTaskId) return;
-        answeringRef.current = promptTaskId;
-        setError(null);
-        fireAndForget(machineCapabilitiesInvoke(machine.controller.machineId, { id: 'tool.systemTasks', method: 'respond',
-            params: { taskId: promptTaskId, answer: { approved } } }, { serverId: props.serverId, accountId: binding.accountId })
-            .then(result => {
-                if (!binding.isCurrent()) return;
-                if (!result.supported || !result.response.ok) { answeringRef.current = null; setError('managed_request_failed'); }
-            }), { tag: 'ManagedMachineSections.answerPrompt' });
+    const installationOperation = currentManagedCreationOperation(machine, operation);
+    const installationPrompt = readManagedInstallationPrompt(installationOperation);
+    // The creator observer answers enrollment on its own; while that answer is pending, `pending` hides this control,
+    // and if it was refused, the question stays open here for the member to answer.
+    const answerPrompt = canRecoverCreation && (currentControllerAvailable || creatorScoped) && installationPrompt
+        && installationOperation ? (approved: boolean) => {
+        const { taskId, ...prompt } = installationPrompt;
+        const correlation = { ...target, serverId: props.serverId, operationId: installationOperation.snapshot.operationId, taskId };
+        if (prompt.kind === 'administrator.establish') {
+            // No password means no administrator, so declining ends the paid creation through its own Action, as the creation flow does.
+            if (!approved) { cancelCreation(); return; }
+            fireAndForget(answerManagedCreationEstablish({ prompt,
+                isCurrent: () => props.current && props.binding?.isCurrent() === true,
+                respond: async password => await run('machines.managed.bootstrap.respond',
+                    { ...correlation, purpose: 'establish', promptId: prompt.promptId, password })
+                    ? { kind: 'completed', value: undefined } : { kind: 'failed', code: 'respond_failed' },
+                // This row keeps its own Cancel: closing the password dialog leaves the question open instead of ending a paid creation.
+                decline: async () => ({ kind: 'failed', code: 'prompt_dismissed' }),
+            }), { tag: 'ManagedMachineSections.answerEstablishPrompt' });
+            return;
+        }
+        fireAndForget(run('machines.managed.bootstrap.respond', { ...correlation, purpose: 'approve', prompt, approved }),
+        { tag: 'ManagedMachineSections.answerPrompt' });
     } : undefined;
     const resourceEnded = resourceConfirmedAbsent;
     const canCancelCreation = !machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation !== 'confirmed-absent';
-    const cancelCreation = () => fireAndForget(run('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }),
+    const cancelCreation = () => fireAndForget(runConfirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }),
         { tag: 'ManagedMachineSections.cancel' });
-    const canCancelCreationRow = canCancelCreation && !describeManagedCreation(machine, creationContext).actions.includes('cancel');
+    // One destructive action, decided by the lifecycle owner: once a bound resource can be deleted, Delete is it and
+    // the closing Cancel creation row would end the same resource a second way (TH MB-6).
+    const canCancelCreationRow = (canManage || creatorScoped) && canCancelCreation
+        && resolveManagedDestructiveAction({ allocation: machine.allocation, deleteSupported: supportedIntents.includes('delete') }) === 'cancelCreation'
+        && !describeManagedCreation(machine, creationContext).actions.includes('cancel');
     // Changed here means it differs from the default it would reset to; otherwise say what the rule governs.
     const policyDescription = policyParent && !sameStrictJsonValue(policyParent.policy,
         { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage })
         ? t('managedRetention.changedFor', { name: machineName }) : t('managedRetention.policyDescription');
-    return <ManagedReceiptColumns receipt={receipt} compact={compact} testID="managed-machine.detail">
+    // Delete… opens its review in place, under the receipt that holds it (destructive pattern): what references it,
+    // who has access and who is using it, then the one closing decision with its consequence.
+    const deleteReviewView = reviewedDependencies ? <View ref={deleteReviewRef} testID="managed-machine.delete-review"><ItemGroup title={t('managedMachines.dependencies.title')}>
+            {reviewedDependencies.references.map(reference => <Item key={`${reference.kind}:${reference.id}`}
+                title={reference.name || reference.id} subtitle={reference.id} mode="info" showChevron={false}
+                testID={`managed-machine.delete-reference.${reference.kind}:${reference.id}`} />)}
+            {reviewedDependencies.coverage === 'partial' ? <SurfaceStateCard kind="warning" size="line"
+                title={t('managedMachines.dependencies.partial')} diagnosticCode={reviewedDependencies.unavailable.join(', ') || undefined}
+                testID="managed-machine.delete-coverage" /> : reviewedDependencies.references.length === 0 ?
+                <Item title={t('managedMachines.dependencies.empty')} mode="info" showChevron={false} /> : null}
+        </ItemGroup>
+        {machine.enrolledMachineId && props.binding?.scope ? <MachineDeleteAudience testID="managed-machine.delete-audience"
+            machineId={machine.enrolledMachineId} machineName={machineName} scope={props.binding.scope}
+            online={creationContext.enrolledMachine?.online ?? null} /> : null}
+        {machine.enrolledMachineId && props.binding?.scope ? <SurfaceStateCard kind="warning" size="line"
+            title={describeManagedMachineDeleteWork(props.binding.scope, machine.enrolledMachineId)}
+            testID="managed-machine.delete-work-warning" /> : null}
+        {/* The decision is one quiet button row: the way back, then the irreversible step last, then its consequence. */}
+        <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={t('managedMachines.dependencies.help')}
+            onCancel={canDelete ? () => setDeleteReview(null) : undefined}
+            confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canDelete,
+                loading: pending === 'machines.managed.delete', onPress: () => {
+                    if (!canDelete || !currentDeleteReview) return;
+                    const input = buildReviewedManagedMachineDeleteInput(machine, currentDeleteReview);
+                    if (!input) { setError('intent_changed'); return; }
+                    fireAndForget(runConfirmed('machines.managed.delete', input, undefined, undefined, currentDeleteReview),
+                        { tag: 'ManagedMachineSections.delete' });
+                } }} /></View> : null;
+    const resizeReviewView = resizeReview ? <ManagedMachineResize key={`${resizeReview.snapshot.id}:${resizeReview.observation?.observedAt ?? 0}`}
+        machine={{ ...resizeReview.snapshot, observation: resizeReview.observation }} descriptor={provisionerPresentation.descriptor} disabled={!canMutate}
+        pending={pending === MANAGED_RESIZE_ACTION_ID_V1} onCancel={() => setResizeReview(null)}
+        onConfirm={size => fireAndForget((async () => {
+            const binding = props.binding;
+            const interest = interestRef.current;
+            if (!binding?.isCurrent() || !interest || interest.signal.aborted) return;
+            const prepared = await prepareManagedMachineResizeInputForSnapshot(binding.scope, resizeReview.snapshot, size, interest.signal);
+            if (!binding.isCurrent() || interest.signal.aborted) return;
+            if (prepared.kind === 'failed') {
+                setError(describeManagedActionFailureDiagnostic(prepared.code));
+                return;
+            }
+            if (prepared.kind === 'unchanged') {
+                setResizeReview(null);
+                return;
+            }
+            await runConfirmed(MANAGED_RESIZE_ACTION_ID_V1, prepared.input, value => {
+                const output = ManagedMachineActionOutputSchemasV1['machines.managed.resize'].parse(value);
+                setResizeResult(output);
+                if (output.result.kind === 'confirmed') setResizeReview(null);
+            });
+        })(), { tag: 'ManagedMachineSections.resize' })} /> : null;
+    const resizeResultView = resizeResult ? <ManagedMachineResizeResult output={resizeResult} /> : null;
+    return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} testID="managed-machine.detail"
+        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}</>}>
+        {deleteWarning ? <AttentionBanner testID="managed-machine.delete-warning" tone="warning" announce="status"
+            title={deleteWarning.title} description={deleteWarning.description} /> : null}
         {pendingDeleteApprovalId
             ? <AttentionBanner testID="managed-machine.approval" tone="neutral"
                 title={resolveActionTitle('machines.managed.delete', null)} description={t('approvals.waitingForYou')}
-                action={{ label: t('approvals.review'), onPress: () => openApproval(pendingDeleteApprovalId) }} />
-            : approvalPresentation?.kind === 'generic' ? <AttentionBanner testID="managed-machine.approval" tone="neutral"
+                action={approvalAction} />
+            : approvalPresentation?.kind === 'generic' && approvalPresentation.artifactId !== startApprovalId ? <AttentionBanner testID="managed-machine.approval" tone="neutral"
                 title={t('approvals.title')} description={t('approvals.status.open')}
-                action={{ label: t('approvals.details'), onPress: () => openApproval(approvalPresentation.artifactId) }} />
+                action={approvalAction} />
             : null}
         <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} provider={providerName}
-            enrolledMachine={creationContext.enrolledMachine} title={machineName}
+            enrolledMachine={creationContext.enrolledMachine} asleepWake={creationContext.asleepWake} title={machineName}
+            startWaiting={creationContext.startWaiting}
+            guestPayloadStale={guestPayloadStale}
             {...(props.staleRead ? { staleRead: props.staleRead } : {})}
             {...(!pendingDeleteApprovalId ? { reviewApproval: (artifactId: string) => router.push(
                 `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(props.serverId)}` as never) } : {})}
             answerPrompt={answerPrompt}
+            checking={pending === 'machines.managed.inspect' && inspectPurpose === 'check'}
+            starting={pending === 'machines.managed.power.set'}
             providerAvailable={creationContext.providerAvailable}
-            mark={provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current ? { checkNow: inspect } : {}),
-            ...(canCancelCreation && canMutate ? { cancel: cancelCreation } : {}),
+            mark={provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => inspect() } : {}),
+            ...(offerStartOnRow ? { start: startAction.onPress } : {}),
+            ...(startApprovalId && asleepWithStorage ? { review: () => openApproval(startApprovalId) } : {}),
+            ...(canCancelCreation && canRecoverCreation ? { cancel: cancelCreation } : {}),
             ...(recoveryConsoleUrl ? { openProvider: () => {
                 if (!props.binding?.isCurrent()) return;
                 fireAndForget(openExternalUrl(recoveryConsoleUrl), { tag: 'ManagedMachineSections.openConsole' });
             } } : {}),
             ...(canRemove ? { remove: reviewRemoval } : {}),
-            ...(canMutate && currentControllerAvailable && machine.creationState === 'active'
+            // An ended resource's lifecycle offers Create another: the same configurator, made like its preset on its controller.
+            ...(props.current && props.binding?.isCurrent() === true && canManage ? { createAnother: () => router.push(
+                buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(machine.launch.provider),
+                    ...(machine.controller ? { controller: machine.controller } : {}),
+                    ...(machine.preset ? { presetId: machine.preset.id } : {}) }) as never) } : {}),
+            ...(canDelete && (currentControllerAvailable || creatorScoped) ? { deleteNow: reviewDependencies } : {}),
+            ...(canDelete && (currentControllerAvailable || creatorScoped) && machine.creationState === 'active'
                 && machine.submittedNativeEffect?.intent === 'delete' ? { tryAgain: reviewDependencies } : {}),
             ...(canMutate && props.binding?.accountId === machine.custodianAccountId ? {
-                reconnect: () => router.push({ pathname: SETTINGS_ROUTES.connectedServices, params: { serverId: props.serverId,
-                    machineId: machine.controller.machineId } }),
+                reconnect: () => {
+                    // Native failure currently names no account; only a sole launch credential identifies the repair target.
+                    const credential = machine.launch.credentials?.length === 1 ? machine.launch.credentials[0] : undefined;
+                    const account = credential && 'account' in credential ? credential.account : undefined;
+                    fireAndForget(presentConnectSheet({ scope: props.binding?.scope ?? null, service: account?.service, intent: 'link',
+                        ...(account ? { intent: 'reconnect', account } : {}) }),
+                        { tag: 'ManagedMachineSections.reconnect' });
+                },
                 ...(creationContext.providerAvailable === false ? { reinstall: () => router.push({ pathname: SETTINGS_ROUTES.plugins,
-                    params: { serverId: props.serverId, machineId: machine.controller.machineId } }) } : {}),
+                    params: { serverId: props.serverId, ...(machine.controller ? { machineId: machine.controller.machineId } : {}) } }) } : {}),
             } : {}),
-            ...(canMutate && currentControllerAvailable && canRetryManagedInstallation(machine, operation, creationContext) ? {
-                reinstall: () => fireAndForget(run('machines.managed.bootstrap.retry', { ...target,
-                    expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.retryInstall' }),
+            ...(canRecoverCreation && (!machine.controller || currentControllerAvailable || creatorScoped && machine.controllerAccess) && recovery.kind !== 'unavailable' ? {
+                reinstall: () => fireAndForget(run(recovery.actionId, buildManagedInstallationRetryInput(machine)), { tag: 'ManagedMachineSections.retryInstall' }),
             } : {}) }} />
-        <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding} />
+        {/* Ended (lab m-life): the record says what went and what stays; nothing is left to check or read. */}
+        {resourceConfirmedAbsent && machine.resource ? <ItemGroup testID="managed-machine.ended-record" surface="none"
+            title={t('managedPower.endedRecordTitle')} description={t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
+        {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
+        {isManagedCreationCanceledBeforeMade(machine) ? null
+            : <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding}
+                disabled={!canMutate || pending !== null} supportedEffects={supportedMachineRetentionEffectsV1(supportedIntents)}
+                onChange={effect => { fireAndForget(run('machines.managed.retention.update', { ...target,
+                    expectedIntentRevision: machine.intentRevision, creationScopeRetention: effect === 'keep' ? null : { effect } }),
+                    { tag: 'ManagedMachineSections.scopePolicy' }); }} />}
         {/* A resource confirmed gone, or a creation canceled, has nothing left to keep; its state row says what remains. */}
-        {resourceEnded || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={policyDescription} keep={keep}
+        {resourceEnded || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={policyDescription} keep={keep} readOnly={!canManage}
             compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking),
                 onPress: () => {
                     closeKeepSheet();
                     keepSheetRef.current = showManagedKeepSheet(keepChannel, 'managed-machine.policy-sheet');
                 } } : undefined} />}
         {/* A resource that no longer exists has nothing left to manage; the receipt keeps where it was managed from. */}
-        {resourceEnded ? null : requiredController ? <ManagedMachineControllerSection testID="managed-machine.controller"
-            description={controllerRequired(controllerName)}
+        {resourceEnded || !machine.controller ? null : requiredController && controllerName !== undefined ? <ManagedMachineControllerSection testID="managed-machine.controller"
+            // Keep it already says the offline controller is what it waits for; the row's presence says the rest (TH D-J).
+            description={!resourceEnded && machine.creationState === 'active' && controllerPresence?.online === false
+                ? undefined : controllerRequired(controllerName)}
             controller={{ name: controllerName, icon: machineMark, online: controllerPresence!.online,
                 presence: controllerPresence!.label, move: billing?.location === 'local' ? { kind: 'fixed' }
-                    : canMove ? { kind: 'movable', onPress: () => fireAndForget(reviewMove(), { tag: 'ManagedMachineSections.moveReview' }) }
+                    : canMove ? { kind: 'movable', onPress: reviewMove }
                         : { kind: 'unavailable' } }} />
             : controllerName === null ? <ItemGroup title={t('managedMachines.config.managedFrom')} description={controllerRequired(null)}>
                 <ItemLoadStateRows state={PENDING_READ} rows={1} lines={2} testID="managed-machine.controller.pending" /></ItemGroup>
-            : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={controllerName}
+            : <ItemGroup title={t('managedMachines.config.managedFrom')}><Item title={controllerName ?? t('common.unavailable')}
                 subtitle={controllerRequired(controllerName)} mode="info" showChevron={false}
                 testID="managed-machine.controller-unavailable" accessoryLayout="adaptive" rightElement={canMove ?
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"
                         testID="managed-machine.controller-unavailable:move"
-                        onPress={() => fireAndForget(reviewMove(), { tag: 'ManagedMachineSections.moveReview' })} /> : undefined} /></ItemGroup>}
-        {moveReview?.key === deleteReviewKey && canMutate ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
-            candidates={moveReview.candidates.map(candidate => {
-                const row = controllerMachines?.find(value => value.id === candidate.id);
-                const presence = row ? describeMachinePresenceLine(row, presenceNowMs, undefined, reachabilityScope) : null;
-                const current = row?.id === machine.controller.machineId && row.installationId === machine.controller.installationId;
-                const currentInstallation = currentManagedMoveController(row, machine.custodianAccountId, reachabilityScope);
-                const reachable = candidate.reachable && sameStrictJsonValue(currentInstallation, candidate.controller) && currentInstallation !== null;
-                return { id: candidate.id, name: getMachineDisplayName(row) ?? candidate.id, icon: machineMark,
-                    subtitle: presence?.online && machine.launch.credentials?.length ? t(reachable ? 'managedController.reachableAccount'
-                        : 'managedController.unavailableAccount', { account: credentialNames })
-                        : presence?.label ?? t('common.unknown'), online: presence?.online ?? false, current, reachable };
+                        onPress={reviewMove} /> : undefined} /></ItemGroup>}
+        {moveReview?.key === deleteReviewKey && canMove ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
+            checkingId={moveCheckingId} onCheck={id => fireAndForget(checkMoveDestination(id), { tag: 'ManagedMachineSections.moveCheck' })}
+            candidates={(controllerMachines ?? []).map(row => {
+                const presence = describeMachinePresenceLine(row, presenceNowMs, undefined, reachabilityScope);
+                const current = machine.controller !== undefined && row.id === machine.controller.machineId
+                    && row.installationId === machine.controller.installationId;
+                const destination = currentManagedMoveDestination(row, machine, reachabilityScope);
+                const result = moveReview.checked.get(row.id);
+                const checked = result && sameStrictJsonValue(destination, result.controller) ? result : undefined;
+                const reachable = checked?.reachable === true;
+                const checkable = destination !== null && presence.online;
+                const failure = checked?.failure ? presentManagedReadFailure(checked.failure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
+                return { id: row.id, name: getMachineDisplayName(row) ?? row.id, icon: machineMark,
+                    technicalDetails: failure?.technicalDetails,
+                    subtitle: failure?.reason ?? (checked && checkable ? t(reachable ? 'managedController.reachableAccount'
+                        : 'managedController.unavailableAccount', { account: credentialNames }) : presence.label),
+                    online: presence.online, current, reachable, checkable, checked: checked !== undefined };
             })} onMove={moveController} /> : null}
-        {/* A phone reads the receipt right after; the same recipe rows above it would repeat it. */}
-        {/* Ended, the receipt beside it is the whole record; the same rows again would only repeat it. */}
-        {compact || resourceEnded ? null : <ManagedMachineRecipeSection testID="managed-machine.recipe" rows={recipeRows} />}
+        {/* Diagnostics are rare detail: after what people change here (Keep it, Managed from). */}
+        {(canReadGuestLogs || canRunGuestCommand) && machine.resource && !resourceConfirmedAbsent ? <ItemGroup title={t('managedMachines.inspect.diagnosticsTitle')}
+            description={canReadGuestLogs ? t('managedMachines.inspect.diagnosticsDescription') : undefined}
+            surface={guestDiagnostics || canRunGuestCommand ? 'sheet' : 'none'}
+            action={canReadGuestLogs ? <RoundButton title={t('managedMachines.inspect.readLog')} display="secondary" size="small" testID="managed-machine.logs.read"
+                disabled={!props.current || pending !== null} loading={pending === 'machines.managed.inspect' && inspectPurpose === 'logs'} onPress={readGuestLogs} /> : undefined}>
+            {canRunGuestCommand ? <Item title={t('managedMachines.inspect.runCommand')} testID="managed-machine.command.open"
+                disabled={!props.current} onPress={() => showManagedMachineCommandSheet({ binding, homeId: machine.homeId,
+                    managedId: machine.id, controllerId: machine.controller?.machineId, machineName, executeAction: props.executeAction })} /> : null}
+            {guestDiagnostics?.status === 'unavailable' ? <SurfaceStateCard kind="unavailable" size="line"
+                title={t('common.unavailable')} diagnosticCode={guestDiagnostics.code}
+                diagnosticDetail={[guestDiagnostics.phase, guestDiagnostics.requestId, guestDiagnostics.exitCode]
+                    .filter(value => value !== undefined).join(' · ') || undefined} />
+                : guestDiagnostics?.status === 'collected' ? <>
+                    {guestDiagnostics.snapshot.daemonState ? <Item title={t('common.version')}
+                        subtitle={guestDiagnostics.snapshot.daemonState.startedWithCliVersion} mode="info" showChevron={false} /> : null}
+                    {guestDiagnostics.snapshot.sessionDiagnostics?.logs.filter(log => log.kind === 'daemon').map((log, index) =>
+                        log.status === 'collected' && log.artifact ? <SectionContentRow key={index}>
+                            <Text selectable>{log.artifact.content}</Text>
+                        </SectionContentRow> : <SurfaceStateCard key={index} kind="unavailable" size="line"
+                            title={t('common.unavailable')} />)}
+                </> : null}
+        </ItemGroup> : null}
         {currentRebuildReview ? <>
             {(['host', 'child'] as const).map(scope => <ItemGroup key={scope} title={t(`managedMachines.rebuildReview.${scope}`)}>
                 {currentRebuildReview.effects.map((effect, index) => effect.scope === scope ? <Item key={index}
@@ -703,31 +1042,11 @@ export function ManagedMachineSections(props: SectionProps) {
                 confirm={{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild-confirm', disabled: !canRebuild,
                     loading: pending === 'machines.managed.rebuild', onPress: () => {
                         if (!canRebuild) return;
-                        fireAndForget(run('machines.managed.rebuild', { homeId: machine.homeId, managedMachineId: machine.id,
+                        fireAndForget(runConfirmed('machines.managed.rebuild', { homeId: machine.homeId, managedMachineId: machine.id,
                             expectedRevision: machine.intentRevision, kind: 'rebuild', reviewedEffectDigest: currentRebuildReview.reviewedEffectDigest },
                             () => setRebuildReview(null), () => setRebuildReview(null)), { tag: 'ManagedMachineSections.rebuild' });
                     } }} />
         </> : null}
-        {reviewedDependencies ? <ItemGroup title={t('managedMachines.dependencies.title')}>
-            {reviewedDependencies.references.map(reference => <Item key={`${reference.kind}:${reference.id}`}
-                title={reference.name || reference.id} subtitle={reference.id} mode="info" showChevron={false}
-                testID={`managed-machine.delete-reference.${reference.kind}:${reference.id}`} />)}
-            {reviewedDependencies.coverage === 'partial' ? <SurfaceStateCard kind="warning" size="line"
-                title={t('managedMachines.dependencies.partial')} diagnosticCode={reviewedDependencies.unavailable.join(', ') || undefined}
-                testID="managed-machine.delete-coverage" /> : reviewedDependencies.references.length === 0 ?
-                <Item title={t('managedMachines.dependencies.empty')} mode="info" showChevron={false} /> : null}
-        </ItemGroup> : null}
-        {/* The decision closes the page as one quiet button row: the way back, then the irreversible step last. */}
-        {reviewedDependencies ? <ManagedDecisionRow testID="managed-machine.delete-decision" footnote={t('managedMachines.dependencies.help')}
-            onCancel={canMutate ? () => setDeleteReview(null) : undefined}
-            confirm={{ label: t('managedMachines.actions.deleteMachine'), testID: 'managed-machine.delete-confirm', disabled: !canMutate,
-                loading: pending === 'machines.managed.delete', onPress: () => {
-                    if (!canMutate || !currentDeleteReview) return;
-                    const input = buildReviewedManagedMachineDeleteInput(machine, currentDeleteReview);
-                    if (!input) { setError('intent_changed'); return; }
-                    fireAndForget(run('machines.managed.delete', input, undefined, undefined, currentDeleteReview.census),
-                        { tag: 'ManagedMachineSections.delete' });
-                } }} /> : null}
         {/* Remove forgets a resource Delete can no longer end (lab m-life: an ended resource's quiet Remove); a live one keeps Delete. */}
         {canRemove && removeReviewKey !== deleteReviewKey && !describeManagedCreation(machine, creationContext).actions.includes('remove')
             && !receiptActions.some(action => action.testID === 'managed-machine.delete')
@@ -740,21 +1059,26 @@ export function ManagedMachineSections(props: SectionProps) {
             footnote={resourceEnded
                 ? t('managedCleanup.archiveEnded') : t('managedCleanup.archiveReview')}
             onCancel={canMutate ? () => setRemoveReviewKey(null) : undefined}
-            confirm={{ label: t('managedMachines.actions.remove'), testID: 'managed-machine.remove-confirm', disabled: !canRemove,
-                loading: pending === 'machines.managed.retire', onPress: () => { if (canRemove) fireAndForget(run('machines.managed.retire', { ...target,
+            confirm={{ label: resourceEnded ? t('managedMachines.actions.remove') : t('managedCleanup.acceptManual'),
+                testID: 'managed-machine.remove-confirm', disabled: !canRemove,
+                loading: pending === 'machines.managed.retire', onPress: () => { if (canRemove) fireAndForget(runConfirmed('machines.managed.retire', { ...target,
                     expectedIntentRevision: machine.intentRevision, manualResponsibility: true }), { tag: 'ManagedMachineSections.remove' }); } }} /> : null}
         {/* An offline controller's banner already carries Cancel; the closing row would say it twice. */}
         {/* A bound resource exists: canceling deletes it. Only a submitted, unbound create may or may not need cleanup. */}
         {canCancelCreationRow ? <ManagedDecisionRow testID="managed-machine.cancel-decision" footnote={machine.allocation === 'bound'
             ? t('managedMachines.detail.cancelDescriptionBound') : t('managedMachines.detail.cancelDescription')}
-            confirm={{ label: t('managedMachines.actions.cancelCreation'), testID: 'managed-machine.cancel', disabled: !canMutate,
+            confirm={{ label: t('managedMachines.actions.cancelCreation'), testID: 'managed-machine.cancel', disabled: !canRecoverCreation,
                 loading: pending === 'machines.managed.cancel', onPress: cancelCreation }} /> : null}
         {error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
             ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
-                ? t('managedController.moveIncomplete') : t('managedMachines.detail.loadFailed')} diagnosticCode={error}
+                ? t('managedController.moveIncomplete') : t('common.requestFailed')} diagnosticCode={error}
             testID="managed-machine.control-error" /> : null}
     </ManagedReceiptColumns>;
 }
+
+const selectMachineConfirmedUnmanaged = (
+    machine: Readonly<{ managedMachineRef?: unknown; managedInputRuntime?: unknown }> | null,
+): boolean => machine?.managedMachineRef === null && !machine.managedInputRuntime;
 
 /**
  * The enrolled association, derived from the same admitted managed inventory, never a Machine-side
@@ -762,14 +1086,16 @@ export function ManagedMachineSections(props: SectionProps) {
  */
 export function useManagedEnrolledMachine(props: Readonly<{ enrolledMachineId: string | undefined; serverId: string; executeAction?: Execute }>): ManagedEnrolledMachine {
     const serverId = resolveServerProfileScopeIdForIdentifier(props.serverId) || props.serverId;
-    const serverIds = React.useMemo(() => serverId && props.enrolledMachineId ? [serverId] : [], [serverId, props.enrolledMachineId]);
-    const executeAction = props.executeAction ?? execute;
-    const inventory = useManagedMachineInventory(serverIds, undefined, executeAction);
+    const confirmedUnmanaged = useServerScopedMachine(serverId, props.enrolledMachineId ?? '', selectMachineConfirmedUnmanaged);
+    const enrolledMachineId = confirmedUnmanaged ? undefined : props.enrolledMachineId;
+    const serverIds = React.useMemo(() => serverId && enrolledMachineId ? [serverId] : [], [serverId, enrolledMachineId]);
+    const inventory = useManagedMachineInventory(serverIds, undefined, props.executeAction, false, enrolledMachineId);
+    const executeAction = inventory.executeAction;
     const entry = inventory.entries[serverId];
     const entryRef = React.useRef(entry);
     entryRef.current = entry;
     const [denial, setDenial] = React.useState<ManagedMachineInventoryEntry | null>(null);
-    const found = props.enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[props.enrolledMachineId] : undefined;
+    const found = enrolledMachineId ? inventory.machinesByEnrolledMachineIdByServerId[serverId]?.[enrolledMachineId] : undefined;
     const machine = !found || entry?.status === 'denied' || (denial && (entry?.status !== 'ready' || denial === entry)) ? undefined : found;
     const deny = React.useCallback(() => setDenial(entryRef.current ?? null), []);
     return { serverId, inventory, entry, machine, executeAction, deny };
@@ -778,7 +1104,7 @@ export type ManagedEnrolledMachine = {
     serverId: string;
     inventory: ReturnType<typeof useManagedMachineInventory>;
     entry: ManagedMachineInventoryEntry | undefined;
-    machine: ManagedMachineV1 | undefined;
+    machine: ManagedMachineReadSnapshotV1 | undefined;
     executeAction: Execute;
     deny: () => void;
 };
@@ -802,9 +1128,12 @@ export function ManagedEnrolledMachineSectionsView(props: Readonly<{ enrolled: M
 }
 
 export type ManagedMachineHeaderIdentity = Readonly<{
+    name: string;
     mark: React.ReactNode;
     description: string | null;
     meta: readonly PageHeaderMetaFact[];
+    /** Its lifecycle words for the header's presence line (`managedMachineHeaderPresence`). */
+    presence: MachineManagedPresence | null;
 }>;
 
 const MINUTE_MS = 60_000;
@@ -819,55 +1148,77 @@ function formatUptime(ms: number): string {
 
 /**
  * A created machine's header facts (lab `m-detail`: "Running 3 h" · "Hetzner server 58213904"), from
- * real facts only: power from the provider's own observation, how long it has been running only when
- * the caller knows when it came up, and the provider's id only where its declaration names the field
- * in the resource value. Anything unknown is left out rather than guessed.
+ * real facts only: power from the provider's own observation and how long it has been running only
+ * when the caller knows when it came up. Native resource identities stay in Details, so a generated
+ * guest hostname never competes with the machine's own name.
  */
-export function managedMachineHeaderMeta(input: Readonly<{
-    machine: Readonly<{ observation?: ManagedMachineV1['observation']; resource?: Readonly<{ value: unknown }> }>;
-    provider: string | null; kindTitle: string | null;
-    /** The declared path of the provider's own id in the resource value. */
-    resourceIdPath?: string;
-    /** When the machine's Happier came up (its connected daemon's start), for a running machine's uptime. */
-    runningSince?: number;
-    now: number;
-}>): PageHeaderMetaFact[] {
-    const meta: PageHeaderMetaFact[] = [];
-    const power = input.machine.observation?.availability === 'present' ? input.machine.observation.power : undefined;
-    if (power === 'running' || power === 'stopped' || power === 'suspended') {
-        const uptime = power === 'running' && input.runningSince !== undefined && input.runningSince <= input.now
-            ? formatUptime(input.now - input.runningSince) : null;
-        meta.push({ key: 'managed-power', testID: 'machine-detail-managed-power',
-            text: uptime ? t('managedMachines.detail.runningFor', { duration: uptime }) : t(`managedMachines.detail.power.${power}`) });
-    }
-    if (input.provider) {
-        const kind = input.kindTitle ? t('managedMachines.detail.kindFact', { provider: input.provider, kind: input.kindTitle }) : input.provider;
-        const value = input.resourceIdPath ? readInputPath(input.machine.resource?.value, input.resourceIdPath) : undefined;
-        const nativeId = typeof value === 'number' || (typeof value === 'string' && value.length > 0) ? String(value) : null;
-        meta.push({ key: 'managed-kind', text: nativeId ? t('managedMachines.detail.kindFactWithId', { fact: kind, id: nativeId }) : kind });
-    }
-    return meta;
+/** Native power and known guest uptime remain dated facts in Details, separate from current reachability. */
+export function ManagedMachineNativeObservation(props: Readonly<{
+    machine: ManagedMachineReadSnapshotV1; runningSince?: number;
+}>) {
+    const observation = props.machine.observation;
+    if (observation?.availability !== 'present' || !observation.power) return null;
+    const now = Date.now();
+    const uptime = observation.power === 'running' && props.runningSince !== undefined && props.runningSince <= now
+        ? formatUptime(now - props.runningSince) : null;
+    const word = uptime ? t('managedMachines.detail.runningFor', { duration: uptime })
+        : observation.power === 'unknown' ? t('status.unknown') : t(`managedMachines.detail.power.${observation.power}`);
+    return <Item testID="machine-details-native-power" title={word}
+        subtitle={t('surfaceState.asOf', { time: formatAsOfTime(observation.observedAt) })}
+        mode="info" showChevron={false} />;
+}
+
+/**
+ * The created machine's lifecycle for its header presence line, in the one word the Machines rail uses (Asleep,
+ * Stopped, Starting…), so the header never says "Offline · last seen" beside a rail that says Asleep.
+ */
+export function managedMachineHeaderPresence(machine: ManagedMachineReadSnapshotV1,
+    enrolledMachine?: Parameters<typeof projectMachineManagedPresence>[0] | null,
+): MachineManagedPresence | null {
+    return machine.enrolledMachineId ? projectMachineManagedPresence(enrolledMachine ?? { id: machine.enrolledMachineId }, machine) : null;
 }
 
 /**
  * Who a created machine is, for its page header (lab `m-detail`): the provider's mark, where it came
- * from ("Made from the Build box preset."), and its observed power, uptime, kind and native id beside the
- * ordinary facts. Identity comes from the installed provisioner declaration, so the header asks no
+ * from ("Made from the Build box preset."), and its kind beside the ordinary facts. Identity comes from the installed provisioner declaration, so the header asks no
  * machine anything.
  */
-export function useManagedMachineHeaderIdentity(machine: ManagedMachineV1 | undefined, serverId: string,
-    live?: Readonly<{ runningSince?: number }>): ManagedMachineHeaderIdentity | null {
+export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnapshotV1 | undefined, serverId: string): ManagedMachineHeaderIdentity | null {
+    const enrolledMachine = useServerScopedMachine(serverId, machine?.enrolledMachineId ?? '');
+    const fullMachine = machine && !isManagedOpaquePresetMachineV1(machine) ? machine : undefined;
     const presentation = useManagedProvisionerPresentation({ serverId, controller: machine?.controller,
-        provider: machine?.launch.provider, schemaVersion: machine?.launch.schemaVersion });
+        provider: fullMachine?.launch.provider, schemaVersion: fullMachine?.launch.schemaVersion, purpose: 'picker' });
+    // Owner decision D: a Machine made from a preset whose image was rebuilt since says so beside "Made from", through
+    // the preset owner's ready summary (no second freshness check).
+    const olderImage = useManagedMachineOlderPresetImage(fullMachine, serverId);
     if (!machine) return null;
+    if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [],
+        presence: managedMachineHeaderPresence(machine, enrolledMachine) };
     const provider = presentation.title;
-    const presetName = machine.reviewedFacts?.preset?.name;
-    const meta = managedMachineHeaderMeta({ machine, provider, kindTitle: presentation.kindTitle,
-        resourceIdPath: presentation.resourceIdPath ?? undefined, runningSince: live?.runningSince, now: Date.now() });
-    return { mark: presentation.mark,
-        description: presetName ? t('managedMachines.detail.madeFromPreset', { preset: presetName })
+    const presetName = fullMachine.reviewedFacts?.preset?.name;
+    const meta: PageHeaderMetaFact[] = provider ? [{ key: 'managed-kind', text: presentation.kindTitle
+        ? t('managedMachines.detail.kindFact', { provider, kind: presentation.kindTitle }) : provider }] : [];
+    return { name: fullMachine.launch.name, mark: presentation.mark,
+        description: presetName ? (olderImage ? t('managedMachines.detail.madeFromPresetOlderImage', { preset: presetName })
+            : t('managedMachines.detail.madeFromPreset', { preset: presetName }))
             : provider ? t('managedMachines.detail.createdOn', { provider }) : null,
-        meta };
+        meta, presence: managedMachineHeaderPresence(machine, enrolledMachine) };
+}
+
+/** Whether this Machine's recorded image revision is older than the image its preset keeps now. */
+function useManagedMachineOlderPresetImage(machine: ManagedMachineReadSnapshotV1 | undefined, serverId: string): boolean {
+    const presetId = machine?.preset?.id ?? null;
+    // Only a Machine that started from a prepared image has a revision to compare: a cold start reads no presets.
+    const imageRevision = machine ? readManagedMachinePresetImageRevision(machine) : undefined;
+    const compares = presetId !== null && imageRevision !== undefined;
+    const serverIds = React.useMemo(() => (compares ? [serverId] : []), [compares, serverId]);
+    const presets = useMachinePresets(serverIds).presetsByServerId[serverId];
+    return React.useMemo(() => {
+        if (!compares) return false;
+        const preset = presets?.find(entry => entry.id === presetId);
+        if (!preset || !isOpenedManagedMachinePresetV1(preset)) return false;
+        return isMachineImageOlderThanPreset(imageRevision, readPresetPreparedSummary(preset));
+    }, [compares, imageRevision, presetId, presets]);
 }
 
 type ManagedKeepProps = Omit<ManagedMachineKeepControlProps, 'presentation' | 'testID' | 'showLabel'>;
@@ -915,37 +1266,3 @@ function ManagedKeepSheet(props: Readonly<{ channel: LiveValueChannel<ManagedKee
     </ItemGroup>;
 }
 
-/**
- * What it was made with, from the reviewed native facts: each value first, then the fact that tells it
- * apart (its dimensions, what the system is, the country and region id). Glyphs are bare; the row owner
- * sizes and colours them. A place leads with its country's flag, as in the configurator.
- */
-function managedRecipeRows(machine: ManagedMachineV1, localized: PluginLocalizedTextResolver) {
-    const native = machine.reviewedFacts?.nativeFacts;
-    const title = (value: unknown) => localized(machine.launch.provider.pluginId, value);
-    const rows: { id: string; title: string; subtitle: string; leading: React.ReactNode }[] = [];
-    if (native?.size) {
-        const dimensions = managedSizeDimensions(native.size);
-        rows.push({ id: 'size', title: title(native.size.title),
-            subtitle: dimensions.length ? dimensions.join(' · ') : t('managedMachines.config.size'),
-            leading: <Icon name="cpu" /> });
-    }
-    if (native?.image) rows.push({ id: 'image', title: title(native.image.title),
-        subtitle: native.image.description ? title(native.image.description) : t('managedMachines.config.image'),
-        leading: <Icon name="image" /> });
-    if (native?.location) {
-        const flag = countryFlag(native.location.countryCode);
-        const country = countryName(native.location.countryCode, getPreferredLanguage());
-        rows.push({ id: 'location', title: title(native.location.title),
-            subtitle: [country, native.location.id].filter(Boolean).join(' · '),
-            leading: flag ? <Text style={recipeStyles.flag}>{flag}</Text> : <Icon name="map-pin" /> });
-    }
-    if (native?.duration) rows.push({ id: 'duration', title: title(native.duration.title), subtitle: t('managedRetention.ends'),
-        leading: <Icon name="hourglass" /> });
-    return rows.length ? rows : [{ id: 'launch', title: machine.launch.name, subtitle: t('common.unknown'),
-        leading: <Icon name="desktop" /> }];
-}
-
-const recipeStyles = StyleSheet.create({
-    flag: { ...happierPageTextMetrics('rowTitle') },
-});

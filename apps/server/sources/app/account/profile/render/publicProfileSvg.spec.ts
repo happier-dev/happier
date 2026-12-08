@@ -6,11 +6,12 @@ import { loadSharp } from '@/storage/blob/sharpRuntime';
 import { publicProfileBadgeMessage, renderPublicProfileSvg, type PublicProfileSvgOptions } from './publicProfileSvg';
 import { renderPublicProfileOg } from './publicProfileOg';
 import { readPublicProfileFont } from './publicProfileFonts';
+import { PUBLIC_PROFILE_ASSET_LABELS } from './publicProfileLabels';
 import * as privacyKit from 'privacy-kit';
 
 const options: Omit<PublicProfileSvgOptions, 'kind'> = {
     theme: 'light',
-    labels: { brand: 'Happier', paused: 'Paused', unavailable: 'Unavailable', empty: 'Public profile',
+    labels: { brand: 'Happier', paused: 'Paused', unavailable: 'Unavailable', empty: 'Public profile', supporter: () => 'Supporter',
         period: () => '1–30 September 2026 · UTC+02:00', synced: () => 'Synced 30 September 2026',
         metricLabel: metric => ({ tokens: 'tokens', 'active-days': 'active days', streak: 'streak',
             'agent-time': 'agent time', 'merged-prs': 'merged PRs', 'peak-parallel': 'peak parallel' })[metric],
@@ -20,7 +21,7 @@ const options: Omit<PublicProfileSvgOptions, 'kind'> = {
         dark: { background: '#141212', foreground: '#efefef', secondary: '#9a918c', border: '#333333', backgroundRgb: [20, 18, 18] },
     },
 };
-function published(tokens = true, name = 'Nadia Müller'): PublicProfileReadResultV1 {
+function published(tokens = true, name = 'Nadia Müller', tokensFromParts = false): PublicProfileReadResultV1 {
     const context = { handle: 'nadia', identity: { name }, service: { displayName: 'My Home', publicBaseUrl: 'https://profiles.example/prefix' },
         urls: { page: 'https://profiles.example/prefix/@nadia', json: 'https://profiles.example/prefix/v1/public/profiles/nadia',
             badgeBase: 'https://profiles.example/prefix/@nadia/badge', card: 'https://profiles.example/prefix/@nadia/card.svg',
@@ -30,12 +31,29 @@ function published(tokens = true, name = 'Nadia Müller'): PublicProfileReadResu
         appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
         snapshot: PublicProfileSnapshotV1Schema.parse({ v: 1, computedAtMs: 2000,
             period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 120 }, coverage: { status: 'partial', method: 'runtime' },
-            fieldCoverage: {}, facts: { tokens: 987654321, activeDays: 17, currentStreakDays: 6 } }) });
+            fieldCoverage: {}, facts: { tokens: 987654321, ...(tokensFromParts ? { tokensFromParts: true } : {}), activeDays: 17, currentStreakDays: 6 } }) });
     if (!view) throw new Error('Expected admitted fixture');
     return { kind: 'published', view };
 }
 
 describe('fixed public profile assets', () => {
+    it('keeps the Supporter label beside recurring tenure on the fixed card', async () => {
+        const result = published();
+        if (result.kind !== 'published') throw new Error('Expected admitted fixture');
+        result.view.identity.supporter = { sinceYear: 2024, recurring: { sinceMonthMs: Date.UTC(2026, 3, 1), months: 7 } };
+        const card = await renderPublicProfileSvg(result, { ...options, kind: 'card', labels: PUBLIC_PROFILE_ASSET_LABELS });
+        expect(card.includes('Supporter · Supporting for 7 months · since April 2026')).toBe(true);
+    });
+
+    it('marks disclosed token floors in badge messages and accessible card figures', async () => {
+        const floor = published(true, 'Nadia Müller', true);
+        expect(publicProfileBadgeMessage(floor, 'tokens', options.labels))
+            .toEqual({ message: '≥ 987654321 tokens', isError: false });
+        expect(await renderPublicProfileSvg(floor, { ...options, kind: 'card' })).toContain('≥ 987654321 tokens');
+        expect(publicProfileBadgeMessage(published(false, 'Nadia Müller', true), 'tokens', options.labels))
+            .toEqual({ message: 'Unavailable', isError: true });
+    });
+
     it('renders a self-contained K1 from the actual projector with measured shipped-face glyph pixels', async () => {
         const sharp = await loadSharp();
         const svg = await renderPublicProfileSvg(published(), { ...options, kind: 'card' });

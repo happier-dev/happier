@@ -1,6 +1,36 @@
 
 
 export type FilesPaneTranslations = Readonly<{
+    gallery: Readonly<{
+        media: string;
+        list: string;
+        gallery: string;
+        viewLabel: string;
+        openBeside: string;
+        openAsGallery: string;
+        showAsList: string;
+        up: string;
+        unknownDay: string;
+        otherFiles: (params: Readonly<{ count: number; names: string }>) => string;
+        pictureCount: (params: Readonly<{ count: number }>) => string;
+        folderCount: (params: Readonly<{ count: number }>) => string;
+        truncated: (params: Readonly<{ count: string }>) => string;
+        loadTheRest: string;
+        emptyFolder: string;
+        mediaEmptyTitle: string;
+        mediaEmptyReason: string;
+        attachPicture: string;
+        mediaFailed: string;
+        capturesUnreadable: string;
+        showInChat: string;
+        showInChatFailed: string;
+        showInFiles: string;
+        newestFirst: string;
+        originAttached: string;
+        originGenerated: string;
+        originToolOutput: string;
+        originCapture: string;
+    }>;
     menu: Readonly<{
         openBeside: string;
         openWithBlame: string;
@@ -17,12 +47,34 @@ export type FilesPaneTranslations = Readonly<{
         attachToMessage: string;
         saveAsArtifact: string;
         openInDefaultApp: string;
+        showInFinder: string;
+        showInExplorer: string;
+        showInFileManager: string;
         restoreBeforeTurn: (params: Readonly<{ turn: number }>) => string;
         restoreBeforeTurnFallback: string;
         discardAllChanges: string;
         goToDefinition: string;
         showInfo: string;
         restartLanguageServices: string;
+        goToTypeDefinition: string;
+        goToImplementation: string;
+        formatDocument: string;
+        formatSelection: string;
+        organizeImports: string;
+        suggest: string;
+        acceptCompletion: string;
+        expandSelection: string;
+        shrinkSelection: string;
+        peekReferences: string;
+        signatureHelp: string;
+        formatOnSave: string;
+        formatOnSaveDescription: string;
+        inlayHints: string;
+        inlayOff: string;
+        inlayParameters: string;
+        inlayAll: string;
+        semanticHighlighting: string;
+        semanticHighlightingDescription: string;
         renameSymbol: string;
         quickFix: string;
     }>;
@@ -42,6 +94,20 @@ export type FilesPaneTranslations = Readonly<{
     rootErrorTitle: (params: Readonly<{ machine: string }>) => string;
     rootErrorTitleUnnamed: string;
     workspaceUnavailableReason: string;
+    managedStoppedTitle: (params: Readonly<{ workspace: string }>) => string;
+    managedStoppedReason: string;
+    managedStoppedChangesReason: string;
+    serverFolderTitle: string;
+    serverFolderHelperNote: (params: Readonly<{ workspace: string }>) => string;
+    serverFolderSearch: (params: Readonly<{ workspace: string }>) => string;
+    serverFolderPreparing: string;
+    serverFolderTrustAlreadyAnswered: string;
+    serverFolderPrepareFailed: (params: Readonly<{ reason: string }>) => string;
+    serverFolderUnsupportedTitle: string;
+    serverFolderUnsupportedBody: (params: Readonly<{ workspace: string }>) => string;
+    managedStartingTitle: (params: Readonly<{ workspace: string }>) => string;
+    /** The listing is read again after its controller came back (lab project-reconnecting). */
+    reconnectingTo: (params: Readonly<{ workspace: string }>) => string;
     page: Readonly<{
         view: string;
         preview: string;
@@ -55,6 +121,8 @@ export type FilesPaneTranslations = Readonly<{
         artifactTitle: string;
         artifactDescription: string;
         artifactTitleLabel: string;
+        artifactFolderDescription: string;
+        artifactEntrypointLabel: string;
         artifactAudience: string;
         artifactOnlyYou: string;
         artifactSave: string;
@@ -119,11 +187,26 @@ export type FilesPaneTranslations = Readonly<{
         noReferences: string;
         textMatches: string;
         textMatchesPartial: string;
+        noReferencesPartial: string;
+        referencesPartial: string;
         problemsTitle: string;
         referencesTitle: string;
         problemsScope: string;
         problemsIdle: string;
         checkProblems: string;
+        calls: string;
+        incomingCalls: string;
+        outgoingCalls: string;
+        noCalls: string;
+        chooseCallTarget: string;
+        checkWholeProject: string;
+        openFiles: string;
+        wholeProject: string;
+        projectProblemsIdle: string;
+        projectProblemsUnavailable: string;
+        projectNoProblems: string;
+        projectProblemsPartial: string;
+        workspaceSymbols: string;
         checking: string;
         noProblems: string;
         addedToMessage: string;
@@ -197,12 +280,34 @@ export const filesPaneTranslationsEnglish = { en: {
             attachToMessage: "Attach to message",
             saveAsArtifact: "Save as Artifact…",
             openInDefaultApp: "Open in default app",
+            showInFinder: "Show in Finder",
+            showInExplorer: "Show in Explorer",
+            showInFileManager: "Show in file manager",
             restoreBeforeTurn: ({ turn }) => "Restore this file to before turn" + " " + turn,
             restoreBeforeTurnFallback: 'Restore file',
             discardAllChanges: "Discard all changes in this file",
             goToDefinition: "Go to definition at cursor",
             showInfo: "Info at cursor",
             restartLanguageServices: "Restart language services",
+            goToTypeDefinition: "Go to type definition",
+            goToImplementation: "Go to implementation",
+            formatDocument: "Format document",
+            formatSelection: "Format selection",
+            organizeImports: "Organize imports",
+            suggest: "Suggest",
+            acceptCompletion: "Accept suggestion",
+            expandSelection: "Expand selection",
+            shrinkSelection: "Shrink selection",
+            peekReferences: "Peek references",
+            signatureHelp: "Parameter help",
+            formatOnSave: "Format on save",
+            formatOnSaveDescription: "Format the buffer before saving. Off by default.",
+            inlayHints: "Inlay hints",
+            inlayOff: "Off",
+            inlayParameters: "Parameters",
+            inlayAll: "All",
+            semanticHighlighting: "Semantic highlighting",
+            semanticHighlightingDescription: "Layer language-server highlighting over syntax colors.",
             renameSymbol: "Rename symbol",
             quickFix: "Quick fix",
         },
@@ -220,7 +325,20 @@ export const filesPaneTranslationsEnglish = { en: {
         noChangedFilesReason: 'The working copy matches the last commit.',
         rootErrorTitle: ({ machine }) => `Couldn’t list files on ${machine}`,
         rootErrorTitleUnnamed: 'Couldn’t list files',
-        workspaceUnavailableReason: 'Happier could not resolve a machine and folder for this session.',
+        workspaceUnavailableReason: 'Happier can’t reach these files from here.',
+        managedStoppedTitle: ({ workspace }) => `${workspace} is stopped`,
+        managedStoppedReason: 'Start it to see its files.',
+        managedStoppedChangesReason: 'Start it to see its changes.',
+        serverFolderTitle: 'A folder on a server',
+        serverFolderHelperNote: ({ workspace }: { workspace: string }) => `The first time, Happier copies a small helper into ~/.happier on ${workspace}. Nothing runs there while you aren’t using it.`,
+        serverFolderSearch: ({ workspace }: { workspace: string }) => `Search folders in ${workspace}`,
+        serverFolderPreparing: 'Preparing workspace access',
+        serverFolderTrustAlreadyAnswered: 'You already answered this trust question in the Inbox. The workspace is attached.',
+        serverFolderPrepareFailed: ({ reason }: { reason: string }) => `Failed: ${reason}`,
+        serverFolderUnsupportedTitle: 'This server isn’t supported yet',
+        serverFolderUnsupportedBody: ({ workspace }: { workspace: string }) => `Happier can only open folders on Linux and macOS servers this way. Set ${workspace} up as a machine instead: Happier then runs there on its own.`,
+        managedStartingTitle: ({ workspace }) => `Starting ${workspace}…`,
+        reconnectingTo: ({ workspace }) => `Reconnecting to ${workspace}…`,
         page: {
             view: "View",
             preview: "Preview",
@@ -234,6 +352,8 @@ export const filesPaneTranslationsEnglish = { en: {
             artifactTitle: "Save as Artifact",
             artifactDescription: "An Artifact is a copy you can share. Later changes to the file don’t change it.",
             artifactTitleLabel: "Title",
+            artifactFolderDescription: "An Artifact is a copy you can share. It takes the page and every file beside it; later changes to the folder don’t change it.",
+            artifactEntrypointLabel: "Page it opens",
             artifactAudience: "Who can see it",
             artifactOnlyYou: "Only you",
             artifactSave: "Save as Artifact",
@@ -294,11 +414,26 @@ export const filesPaneTranslationsEnglish = { en: {
             noReferences: "No references found",
             textMatches: "Text matches: no language server answers for this file.",
             textMatchesPartial: "Text matches, first results: no language server answers for this file.",
+            noReferencesPartial: "None in the first results. There may be more.",
+            referencesPartial: "First results only. There may be more.",
             problemsTitle: "Problems",
             referencesTitle: "References",
             problemsScope: "In files you have open",
             problemsIdle: "Check this file for type errors and other problems.",
             checkProblems: "Check problems",
+            calls: "Calls",
+            incomingCalls: "Incoming",
+            outgoingCalls: "Outgoing",
+            noCalls: "No calls found",
+            chooseCallTarget: "Choose a function",
+            checkWholeProject: "Check the whole project",
+            openFiles: "Open files",
+            wholeProject: "Whole project",
+            projectProblemsIdle: "Check every file in the project, including the ones you don’t have open.",
+            projectProblemsUnavailable: "Project checking is unavailable. Check the machine and its language tools, then try again.",
+            projectNoProblems: "No problems in the project",
+            projectProblemsPartial: "Some project results could not be included.",
+            workspaceSymbols: "Symbols",
             checking: "Checking…",
             noProblems: "No problems in files you have open",
             addedToMessage: "Added to your message",
@@ -351,5 +486,35 @@ export const filesPaneTranslationsEnglish = { en: {
             editLoading: "The language server is still loading the project. Try again in a moment.",
             editFailed: "Couldn’t get the changes. Try again.",
             outcomeUnknown: "The change may have been written. Check the files before trying again.",
+        },
+        gallery: {
+            media: "Media",
+            list: "List",
+            gallery: "Gallery",
+            viewLabel: "View as",
+            openBeside: "Open beside",
+            openAsGallery: "Open as gallery",
+            showAsList: "Show as list",
+            up: "Up one folder",
+            unknownDay: "Date unknown",
+            otherFiles: ({ count, names }) => String(count) + " " + (count === 1 ? "other file" : "other files") + " · " + names,
+            pictureCount: ({ count }) => String(count) + " " + (count === 1 ? "picture or video" : "pictures and videos"),
+            folderCount: ({ count }) => String(count) + " " + (count === 1 ? "folder" : "folders"),
+            truncated: ({ count }) => "Showing " + count + " · more weren’t loaded",
+            loadTheRest: "Load the rest",
+            emptyFolder: "No pictures or videos here",
+            mediaEmptyTitle: "Pictures and videos from this session collect here",
+            mediaEmptyReason: "Screenshots and recordings the agent makes, and images you attach, appear here newest first.",
+            attachPicture: "Attach a picture",
+            mediaFailed: "Couldn’t list this session’s media",
+            capturesUnreadable: "Screen captures aren’t readable on this Machine",
+            showInChat: "Show in chat",
+            showInChatFailed: "Couldn’t find that message",
+            showInFiles: "Show in Files",
+            newestFirst: "Newest first",
+            originAttached: "Attached in chat",
+            originGenerated: "Made by the agent",
+            originToolOutput: "Tool output",
+            originCapture: "Screen capture",
         },
     } } as const satisfies Pick<Record<string, FilesPaneTranslations>, "en">;

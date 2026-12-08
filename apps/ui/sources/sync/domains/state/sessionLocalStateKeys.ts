@@ -10,6 +10,10 @@ export function scopedSessionLocalStateKey(baseKey: string, scope?: ServerAccoun
     return `${baseKey}:scope:v2:${serverAccountScopeKeySuffix(scope)}`;
 }
 
+export function legacySessionDraftMigrationCompleteKey(scope: ServerAccountScope): string {
+    return scopedSessionLocalStateKey('session-draft-legacy-migration-v1', scope);
+}
+
 export function sessionDraftValuesStorageKey(scope?: ServerAccountScope | null): string {
     return scopedSessionLocalStateKey(SESSION_DRAFT_VALUES_STORAGE_BASE_KEY, scope);
 }

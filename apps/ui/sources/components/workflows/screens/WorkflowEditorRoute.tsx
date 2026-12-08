@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows';
 
-import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useLocalSearchParams, useOpenAppSection, usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { WorkflowsGate } from '@/components/workflows/gating/WorkflowsGate';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { WorkflowBuiltinEditorHostScreen, WorkflowPluginEditorHostScreen } from './WorkflowCatalogEditorHostScreen';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource, type WorkflowSavedEntryIntent } from './WorkflowEditorHostScreen';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
@@ -13,15 +14,18 @@ import { t } from '@/text';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
+const LazyWorkflowRepositoryEditorRoute = retryableLazy(() => import('./WorkflowRepositoryEditor')
+    .then(module => ({ default: module.WorkflowRepositoryEditorRoute })));
+
 /** Create and saved URLs are two identities of the same mounted editor. */
 export function WorkflowEditorRoute(): React.ReactElement {
-    const router = useRouter();
+    const openSection = useOpenAppSection();
     const pathname = usePathname();
     const params = useLocalSearchParams<{
         id?: string | string[]; intent?: string | string[]; importJson?: string;
         reviewedRunSeedId?: string; newSessionDraftSeedId?: string; triggerWorkflowSeedId?: string;
-        definitionDraftSeedId?: string; example?: string; builtin?: string;
-        agentRevisionSeedId?: string; authoringSessionId?: string;
+        definitionDraftSeedId?: string; repositoryEditorSeedId?: string; example?: string; builtin?: string;
+        agentRevisionSeedId?: string; debugRunSeedId?: string;
         serverId?: string | string[];
     }>();
     const serverId = readSessionRouteServerId(params);
@@ -35,9 +39,16 @@ export function WorkflowEditorRoute(): React.ReactElement {
     if (serverId && !displayBinding) return <WorkflowsGate>{resolution.kind === 'resolving'
         ? <SurfaceStateCard kind="loading" title={t('workflows.editor.loadingTitle')} />
         : <WorkflowMissingDefinitionState testID="workflow-detail-unavailable"
-            onOpenCollection={() => router.replace('/workflows' as never)} />}</WorkflowsGate>;
+            onOpenCollection={() => openSection('/workflows', true)} />}</WorkflowsGate>;
     let source: WorkflowEditorSource;
     if (pathname === '/workflows/new') {
+        if (typeof params.repositoryEditorSeedId === 'string') {
+            return <WorkflowsGate>{displayBinding ? <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+                <LazyWorkflowRepositoryEditorRoute seedId={params.repositoryEditorSeedId} lifetime={displayBinding} />
+            </React.Suspense>
+                : <WorkflowMissingDefinitionState testID="workflow-detail-unavailable"
+                    onOpenCollection={() => openSection('/workflows', true)} />}</WorkflowsGate>;
+        }
         // Only opaque seed handles travel in the URL; private definition and
         // placement remain in the existing Account-scoped temporary store.
         const seed = (value: string | undefined) => typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -60,7 +71,7 @@ export function WorkflowEditorRoute(): React.ReactElement {
         const intent: WorkflowSavedEntryIntent | undefined = rawIntent === 'run' || rawIntent === 'schedule' ? rawIntent : undefined;
         if (definitionId === undefined || definitionId.length === 0) {
             return <WorkflowsGate><WorkflowMissingDefinitionState testID="workflow-detail-invalid"
-                onOpenCollection={() => router.replace('/workflows' as never)} /></WorkflowsGate>;
+                onOpenCollection={() => openSection('/workflows', true)} /></WorkflowsGate>;
         }
         const reference = parseWorkflowDefinitionRefV1(definitionId);
         if (reference?.kind === 'plugin') {
@@ -77,7 +88,8 @@ export function WorkflowEditorRoute(): React.ReactElement {
             kind: 'saved', definitionId,
             ...(intent === undefined ? {} : { intent }),
             ...(typeof params.agentRevisionSeedId === 'string' ? { agentRevisionSeedId: params.agentRevisionSeedId } : {}),
-            ...(typeof params.authoringSessionId === 'string' ? { authoringSessionId: params.authoringSessionId } : {}),
+            ...(typeof params.debugRunSeedId === 'string' && params.debugRunSeedId.length > 0
+                ? { debugRunSeedId: params.debugRunSeedId } : {}),
         };
     }
     return <WorkflowsGate><WorkflowEditorHostScreen source={source}

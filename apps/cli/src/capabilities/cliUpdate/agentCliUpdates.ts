@@ -6,7 +6,9 @@ import {
   type AgentCliInstallSource,
   type AgentCliLatestVersionFacts,
   type AgentCliResolutionSource,
+  type AgentCliUpdateFacts,
   type AgentCliRuntimeDescriptor,
+  type AgentCliSourcePolicy,
   type AgentInstallProgressCallback,
 } from '@happier-dev/cli-common/agents';
 import { compareVersions } from '@happier-dev/cli-common/update';
@@ -25,11 +27,13 @@ import { fetchGitHubLatestRelease } from './githubReleaseLookup';
 type InstalledCli = Readonly<{
   command: string;
   source: AgentCliResolutionSource;
+  readOnly?: true;
   version: string | null;
 }>;
 
 export type AgentCliUpdatesDeps = Readonly<{
   env?: NodeJS.ProcessEnv;
+  sourcePolicy?: AgentCliSourcePolicy;
   nodePlatform?: string;
   buildContext?: CapabilitiesDetectContextBuilder;
   /** The agent's CLI descriptor, projected from its plugin manifest (`cli.install` update facts). */
@@ -37,6 +41,7 @@ export type AgentCliUpdatesDeps = Readonly<{
   fetchLatestVersion?: (
     runtimeSpec: AgentCliRuntimeDescriptor,
     installSource: AgentCliInstallSource,
+    npmPackageName?: string,
   ) => Promise<AgentCliLatestVersionFacts>;
   latestVersionTtlMs?: number;
   signal?: AbortSignal;
@@ -55,6 +60,7 @@ function readInstalledCli(data: unknown): InstalledCli | null {
   return {
     command: data.resolvedPath,
     source,
+    ...(data.resolutionReadOnly === true ? { readOnly: true as const } : {}),
     version: typeof data.version === 'string' ? data.version : null,
   };
 }
@@ -95,8 +101,8 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     }
   };
   const fetchLatestVersion = deps.fetchLatestVersion
-    ?? ((runtimeSpec: AgentCliRuntimeDescriptor, installSource: AgentCliInstallSource) =>
-      fetchAgentCliLatestVersion({ runtimeSpec, installSource, env, signal: deps.signal,
+    ?? ((runtimeSpec: AgentCliRuntimeDescriptor, installSource: AgentCliInstallSource, npmPackageName?: string) =>
+      fetchAgentCliLatestVersion({ runtimeSpec, installSource, npmPackageName, env, signal: deps.signal,
         deps: { fetchGitHubLatestRelease: (params) => fetchGitHubLatestRelease({ ...params,
           cacheTtlMs: deps.latestVersionTtlMs ?? configuration.installablesRuntimeAutoUpdateCheckIntervalMs }) },
       }));
@@ -105,16 +111,16 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     errorTtlMs: 0,
   });
 
-  // Keyed by install source: a managed install follows the managed installer's release-age
-  // rule, any other install the registry's own "latest".
+  // Managed installs follow the release-age rule; external installs retain their
+  // proven package, including when a user switches between legacy and current packages.
   const readLatestVersion = async (
     runtimeSpec: AgentCliRuntimeDescriptor,
-    installSource: AgentCliInstallSource,
+    install: AgentCliUpdateFacts,
     bypassCache: boolean,
   ): Promise<AgentCliLatestVersionFacts | null> => {
     const load = async (): Promise<AgentCliLatestVersionFacts | null> => {
       try {
-        return await fetchLatestVersion(runtimeSpec, installSource);
+        return await fetchLatestVersion(runtimeSpec, install.installSource, install.npmPackageName);
       } catch (error) {
         deps.signal?.throwIfAborted();
         logger.debug(`[capabilities] latest version lookup failed for ${agentId}: ${error instanceof Error ? error.message : String(error)}`);
@@ -123,8 +129,8 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     };
     // GitHub reads (including refreshes) use the same owner as dependencies and
     // installers. This cache is only for npm's source-specific release-age facts.
-    if (resolveAgentCliLatestVersionSource(runtimeSpec)?.kind === 'github_release') return load();
-    const key = installSource === 'managed' ? 'managed' : 'registry';
+    if (resolveAgentCliLatestVersionSource(runtimeSpec, install)?.kind === 'github_release') return load();
+    const key = JSON.stringify([install.installSource === 'managed' ? 'managed' : 'registry', install.npmPackageName ?? null]);
     const cached = latestVersionCache.get(key);
     if (!bypassCache && cached?.kind === 'success' && latestVersionCache.isFresh(cached)) return cached.value;
     return await latestVersionCache.runDedupe(key, async () => {
@@ -145,6 +151,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
       runtimeSpec,
       command: installed.command,
       source: installed.source,
+      ...(installed.readOnly ? { readOnly: installed.readOnly } : {}),
       platform,
       env,
     });
@@ -154,7 +161,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
       updateSupported: facts.updateSupported,
       updateCommand: facts.updateCommand,
       ...(params.includeLatestVersion === true
-        ? { latestVersion: (await readLatestVersion(runtimeSpec, facts.installSource, params.bypassCache === true))?.latestVersion ?? null }
+        ? { latestVersion: (await readLatestVersion(runtimeSpec, facts, params.bypassCache === true))?.latestVersion ?? null }
         : {}),
     };
   };
@@ -185,6 +192,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
       },
       env,
       nodePlatform,
+      sourcePolicy: deps.sourcePolicy,
       signal,
       onProgress: deps.onProgress,
       installerDeps: deps.installerDeps,
@@ -192,7 +200,8 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     if (!result.ok) {
       return {
         ok: false,
-        error: { message: result.errorMessage, code: result.errorCode },
+        error: { message: result.errorMessage, code: result.errorCode,
+          ...(result.failureCause ? { failureCause: result.failureCause } : {}) },
         ...(result.logPath ? { logPath: result.logPath } : {}),
       };
     }
@@ -200,10 +209,11 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     // The install changed what is on disk: no cached snapshot may answer the next detect.
     invalidateCliSnapshots();
     const after = await detectFresh();
-    const afterInstallSource = after && platform
-      ? classifyAgentCliInstall({ runtimeSpec, command: after.command, source: after.source, platform, env }).installSource
+    const afterInstall = after && platform
+      ? classifyAgentCliInstall({ runtimeSpec, command: after.command, source: after.source, platform, env })
       : null;
-    const latest = afterInstallSource ? await readLatestVersion(runtimeSpec, afterInstallSource, true) : null;
+    const afterInstallSource = afterInstall?.installSource ?? null;
+    const latest = afterInstall ? await readLatestVersion(runtimeSpec, afterInstall, true) : null;
     if (after?.version && after.version === before.version) {
       const held = latest?.heldVersion ?? null;
       if (held && held.version !== after.version) {

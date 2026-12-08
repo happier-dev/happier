@@ -30,6 +30,39 @@ closed (an unmet catalog dependency, an inactive persistence contract, an absent
 - Server enabled-bit helpers: `packages/protocol/src/features/serverEnabledBit.ts`.
 - `/v1/features` payload schema: `packages/protocol/src/features/payload/featuresResponseSchema.ts`.
 
+## First-run defaults and setup admission (0.3 development)
+
+`packages/cli-common/src/happierCloud.ts` owns `BuildDefaultProfileSchema`, its reusable
+`BuildDefaultProfileFields`, and `resolveBuildDefaultProfile()`. The closed build profile is
+`{accountService?:{url,locked?}, home?:{url,webappUrl?,locked?}, personalHome?:{value:'auto'|'offer'|'off',locked?}}`.
+The optional lock fields reserve the same field shape for organization-policy composition;
+baked configuration supplies defaults, and deliberate saved endpoint choices remain authoritative.
+Account-service and Home URLs are independent. `resolveDefaultWebappUrl()` applies a configured
+Home's separate web client only to that Home and otherwise uses the Home's origin.
+
+Expo inlines `EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON`. The CLI-common build validates
+`HAPPIER_BUILD_DEFAULT_PROFILE_JSON` through the compiled canonical parser, then embeds it in
+its staged runtime output. Missing configuration produces an empty profile; malformed present
+configuration throws `BuildDefaultProfileError` with a field path and issue code, without raw values.
+Official EAS, desktop, CLI/npm and Docker workflows supply the Cloud Account service and Home,
+the Cloud web client, and `personalHome.value:'offer'`. In 0.3 alpha, the release profile points
+both Account service and Home at `https://api-alpha.happier.dev` and the web client at
+`https://alpha.happier.dev`. Expo builds receive the release channel through
+`EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL`. The CLI uses its resolved release ring. A Docker
+`HAPPIER_WEBAPP_SERVER_URL` still takes precedence for Home selection. Unconfigured source
+builds supply no Cloud defaults.
+Web retains same-origin Home selection; native/CLI first run asks for a service or Home.
+The historical CLI v4→v5 migration retains its original Cloud credential audience independently
+of current build defaults, so changing a build cannot retarget existing credentials.
+
+UI setup admission belongs to `setupSurfacePolicy.ts#resolvePersonalHomeAdmission`: it combines
+the platform bootstrap-host fact, setup policy and the profile's Personal Home choice. Only
+`auto` starts automatic setup; `offer` exposes the full Personal Home bootstrap on demand;
+`off` refuses new installation and leaves an existing Home intact. A Personal Home uses the
+configured Account service, preserving explicit installed-runtime configuration, or the
+server's existing `self` sign-in-service mode when no external service is configured.
+These defaults do not create server-enabled feature bits or override their canonical decisions.
+
 ## Payload contract
 
 - `features` is the only location for gates.
@@ -48,6 +81,10 @@ Expired observations still use the incumbent refresh/deduplication path; a fresh
 them, including disabled bits. Canonical invalidation removes the retained observation. A cold
 device or unreadable/mismatched stored entry has no inferred support.
 
+When the health probe for an explicitly selected saved Home fails, that feature observation
+settles. A person can retry it, and the normal connection lifecycle can request a new observation.
+The last feature declaration received from the Home stays available for reload.
+
 Authenticated descriptors, diagnostic endpoint probes, and demo/test priming are not persisted
 by this path. This is cache custody, not another feature-decision owner or an availability gate.
 
@@ -56,6 +93,62 @@ by this path. This is cache custody, not another feature-decision owner or an av
 - Dependencies are declared only in the protocol feature catalog.
 - Enforce dependencies through `applyFeatureDependencies(...)`.
 - Do not duplicate dependency logic at call sites.
+
+### Account opt-outs and new work (0.3 development)
+
+The Account preference registry (`actions/settings/featurePreferenceMutations.ts`)
+owns one Settings toggle for each optional top-level surface. Browser, Search,
+Discussions, Board, Following, Teams, local provider discovery, Devices,
+Deployments, Bots and Subagents default on. Pets retains its existing
+control and default. Children inherit their parent's decision through catalog
+dependencies; consumers do not add child preferences.
+
+`deployments` and `bots` are server-represented, fail-closed features. Current
+Homes advertise both by default. Operators can opt out with
+`HAPPIER_FEATURE_DEPLOYMENTS__ENABLED=0` or `HAPPIER_FEATURE_BOTS__ENABLED=0`,
+or deny either id through `HAPPIER_BUILD_FEATURES_DENY`. Missing or malformed
+bits from an older Home remain disabled.
+
+An Account toggle controls presentation and admission of new work. It does not
+cancel admitted work, delete records, or stop an executor. Deployment preparation,
+publishing, linking and new execution consume the `deployments` decision. Bot
+creation, template drafting, release, instantiation and update admission consume
+`bots`. The Action family mapping lives in `actionRequiredServerFeature.ts` and
+server admission uses `serverFeatureGate`. Reads, receipts, cancellation,
+delete/unlink and teardown remain reachable. Signed
+continuations use their existing admitted execution authority rather than
+re-evaluating the feature decision.
+
+In 0.3 development, Runner activation creation consumes the runtime
+`sessions.ephemeralRunner` decision, including its `sessions`, `machines` and
+`sessions.drafts` dependencies. Reading or cancelling an existing activation
+continues through the captured Account transport after the Home disables the
+feature or one of its dependencies. The Home gates new activation creation;
+existing activation operations retain authentication and activation ownership.
+
+### Rich Markdown editor preference migration (0.3 development)
+
+Rich Markdown editing is standard and enabled by default. Account Settings v9
+retires the `files.markdownRichEditor:false` value seeded by earlier experimental
+defaults, including 0.2 v8 settings. The Protocol settings migration owner
+applies this transition only below v9, on reads and before current mutations.
+Raw pending writes migrate the baseline before overlaying new choices.
+The Features switch still writes an
+explicit opt-out, which subsequent reads and schema upgrades preserve.
+
+The 0.2 Features screen overwrites this preference when enabling Experiments,
+including in a v9 document. Such a write cannot be distinguished from a deliberate
+opt-out by the current reader; it requires a correction in that older writer.
+
+### Attachment uploads (0.3 development)
+
+Uploads are available by default in the app and embedded Sessions, without an
+Experiments opt-in or Account feature preference. Retired local upload toggles no
+longer affect availability. The canonical `attachments.uploads` server enabled bit
+remains required: only `true` enables uploads; missing or malformed bits fail closed.
+The Home defaults this bit on; operators can disable it with
+`HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED=false`. Embedded surface capability
+settings and Session/grant upload authority still narrow what a frame can do.
 
 ### Machine speech (0.3 development)
 
@@ -73,8 +166,22 @@ standard and enabled by default in 0.3 development. Their switches remain in
 Settings → Features, independent of Experiments, and stored explicit choices
 are preserved. They do not determine the daemon's local policy. Effective use
 still requires the catalog dependencies: Voice Agent requires Voice and Subagents
-(`execution.runs`), and Machine speech requires Voice Agent. Subagents remains
-experimental and opt-in.
+(`execution.runs`), and Machine speech requires Voice Agent. Subagents is standard
+and enabled by default in 0.3 development (owner ruling 2026-11-05), independently
+of Experiments. Its existing `featureToggles['execution.runs']` key preserves explicit
+choices; an Account with no stored choice uses the enabled default. It is a
+client-represented feature, so it has no server enabled bit or server default to
+change. Voice remains server-represented: missing or malformed `voice.enabled`
+bits still disable Voice Agent and Machine speech through catalog dependencies.
+
+### Friends (0.3 development)
+
+Friends is available without an Experiments opt-in or Account feature toggle.
+The shared preference registry no longer authors or applies a Friends preference;
+stored `social.friends` choices remain readable and have no availability effect.
+The canonical `social.friends` server bit still governs availability: only an
+explicit `true` enables it, and missing or malformed bits fail closed. Home
+identity policy and Session sharing authority remain with their existing owners.
 
 ### Browser automation capability ids
 
@@ -104,6 +211,38 @@ The feature catalog has no alias or canonicalization seam, so `sessions.external
 The catalog entry is client-represented, has `defaultFailMode: 'fail_closed'`, and declares no dependencies. Consumers must resolve it through the canonical feature decision runtime rather than reading a server bit or inferring availability from an Agent registration.
 
 Features that declare `sessions.direct` as a dependency, including the current Claude unified-terminal and Codex app-server feature rows, are disabled by `applyFeatureDependencies(...)` when External Sessions is disabled or unknown. Call sites must not reproduce or bypass that dependency closure.
+
+### Compact Usage batch representation
+
+`usage.compactBatch` is the default-on Home representation boundary for compact
+Usage slices and grouped private-price operands, not an Account preference or
+operator rollout switch. The existing `resolveServerUsageAnalyticsCapabilitiesFeature`
+producer publishes its additive enabled bit through its existing registry entry;
+the strict diagnostic `capabilities.server.usageAnalytics` object is unchanged.
+The one Usage batch API owner reads the captured Home's existing feature discovery
+and uses `readServerEnabledBit(..., 'usage.compactBatch') === true`. Missing,
+disabled or unreadable support selects the exact incumbent request bytes without
+retrying an HTTP400. An initial cold read joins that existing discovery attempt,
+not a Usage-owned probe, cache, timer or retry. Remove the old-shape path when no
+supported or development server lacks the bit. Both request shapes remain at the
+same accounting owner during that transition.
+
+### Paid plans feature id (0.3 development)
+
+`plans` says a Home has plan limits or use to show. `plans.paid` is its child and says
+the Home sells something: a paid plan or Team seats in its plans configuration. It is a
+fact of that configuration, not an operator switch or an Account preference, so it has
+no environment key of its own. `resolvePlansFeature` decides both bits from the one limit
+table and the existing `HAPPIER_FEATURE_PLANS__ENABLED` opt-out; the catalog dependency
+keeps `plans.paid` off whenever `plans` is off. A Home that only shows base limits (a
+Self-Hosted server with a pin or retention limit) publishes `plans` on and `plans.paid`
+off, and a Home that omits the child bit reads as not selling.
+
+The Home console offers Billing and Economics, and a person's Plan & usage on People,
+only when the captured Home's `plans.paid` decision is enabled and the viewer can manage
+Home settings. `homeConsoleDestinations.ts` owns that rule; the rail, the phone index,
+People and the two pages consume it. The bit decides what the console offers. Each
+billing and economics request is still authorized by the Home.
 
 ### Public Account profiles feature id
 
@@ -135,37 +274,54 @@ availability boundary. The retained `sessions.folders` reply bit mirrors that
 final availability for older clients; it has no independent operator setting,
 local opt-in or feature decision. New section consumers use `sessions` directly.
 
+### Session Code Mode feature id
+
+`sessions.codeMode` advertises Code Mode and on-demand MCP delivery in 0.3 development.
+It is server-represented, fails closed, and depends on `sessions`. Current Homes enable
+it by default. Set `HAPPIER_FEATURE_SESSIONS_CODE_MODE__ENABLED=0` to disable it.
+Clients treat missing or malformed values as disabled.
+
 ### Workflows feature id
 
-`workflows` is the single availability decision for structured Workflow authoring, execution,
-inspection, storage, and Action/MCP surfaces. It is server-represented, fail-closed, and depends
-on `automations` in the Protocol catalog. The dependency resolver, not callers, disables Workflow
-when Automations is unavailable.
+`workflows` is the single availability decision for Workflow definitions, automatic triggers,
+execution, inspection, storage, and Action/MCP surfaces. It is server-represented and fail-closed.
+The released `automations` id is a compatibility alias resolved to `workflows` by the Protocol
+feature owner, not a second gate or dependency. Dependencies are enforced centrally.
 
 `resolveWorkflowsFeature`, registered in the one `serverFeatureRegistry`, reads
 `HAPPIER_FEATURE_WORKFLOWS__ENABLED` and defaults on after the approved integrated activation.
+The released `HAPPIER_FEATURE_AUTOMATIONS__ENABLED` variable is a fallback alias; an explicit
+canonical variable takes precedence. Current servers publish the legacy `features.automations.enabled`
+bit from the same final decision, including build-policy denial, for supported older clients.
 This default means a current Home explicitly advertises support; it does not make absence truthy.
 Current clients and daemons treat a missing or malformed `features.workflows.enabled` bit as
 disabled, so they safely degrade against an older Home. Older clients drop the additive unknown
 field and retain their representable one-shot Automation behavior.
 
-Workflow-owned server routes use `createServerFeatureGatedRouteApp` with `workflows`. Runtime
+Workflow and automatic-trigger server routes use `createServerFeatureGatedRouteApp` with `workflows`. Runtime
 registration, UI routes, and Action/MCP availability consume the same catalog decision through
-their existing feature-policy owners. The incumbent `automations` bit is not a proxy for Workflow,
+their existing feature-policy owners. A legacy-only response is not proof of Workflow support,
 and capabilities, Action presence, route probing, or local environment checks must not replace the
 canonical decision. The gate controls availability only; existing authorization, Account mode,
 machine assignment, definition validation, runtime currentness, and permission checks still apply.
 
 Workflow Actions keep a failed feature observation distinct from unreadable saved content.
-A transient failed or missing live observation refuses execution with `storage_unavailable`;
-it does not grant availability or report `content_unavailable`. Permanent probe refusals and
+A transient failed or missing live observation refuses execution with `storage_unavailable`.
+In 0.3 development, the CLI's Workflow Action cause identifies `workflow.feature.availability`
+and carries the observation reason and HTTP status, when available. Permanent probe refusals and
 settled disabled/unsupported decisions still fail closed without a storage-retry claim.
 Currentness HTTP failures likewise retain their host-local cause for the
 Workflow failure classifier; invalid content and unavailable encryption material remain separate.
 
-The shared V3 Automation API remains available for one-shot recipes; its canonical Run admission
-and claim owners reject/filter Workflow-v2 recipes when `workflows` is disabled, including Run Now,
-without hiding or poisoning claim pagination for ordinary Automation work.
+The UI lists one Workflows preference. Its released `featureToggles.automations` storage key remains
+the one read/write location, so an older client's preference change is not shadowed by a second
+stored flag. Action and build-policy inputs accepting `automations` delegate to the same owner.
+Missing or malformed canonical enabled bits never fall back to the legacy bit on current clients.
+
+A current client hides Workflows for a 0.2 Home advertising only `automations`:
+0.3 Workflow surfaces require `/v3/automations*`, while the released 0.2 Home
+serves `/v2/automations*`. The released alias preserves older inputs and clients;
+it does not establish support for the new client's API.
 
 ### Connected Services pool quota-limit selection
 
@@ -384,6 +540,15 @@ and Session-access owners, and each of them refuses on its own terms. The bit is
 capability boundary, not a rollout stage, and it is not permission to remove Runner capabilities
 or split them into mechanism-level flags.
 
+In 0.3 development, Runner package discovery uses the shared release-runtime GitHub
+reader and the binary self-update credential precedence (`HAPPIER_GITHUB_TOKEN`,
+then `GITHUB_TOKEN`). The Home selects `HAPPIER_PUBLIC_RELEASE_CHANNEL` (stable by
+default) and `HAPPIER_GITHUB_REPO` (`happier-dev/happier` by default). A missing
+release is an empty package list; failed discovery retains a typed publication
+cause, including GitHub's rate-limit reset time, rather than implying that no
+package was published. These reads acquire public release metadata only; they do
+not depend on an online Machine or Account encryption material.
+
 ### Machine Pools feature id
 
 The 0.3 development implementation uses the single server-represented
@@ -538,7 +703,7 @@ For features intended to be user-opt-in via UI Experimental Features toggles:
 
 ## CLI rules
 
-- Resolve feature decisions through `apps/cli/src/features/featureDecisionService.ts` and owned helpers.
+- Resolve feature decisions through `apps/cli/src/features/featureDecisionService.ts` and owned helpers; in 0.3 development, an explicit environment takes priority, otherwise policy uses the current hosted Session environment and falls back to the physical process environment outside a Session.
 - CLI local policy belongs in `apps/cli/src/features/featureLocalPolicy.ts`.
 - For server-represented features, no server snapshot is fail-closed/unknown.
 
@@ -547,6 +712,7 @@ For features intended to be user-opt-in via UI Experimental Features toggles:
 - Resolve feature decisions through `apps/ui/sources/sync/domains/features/featureDecisionRuntime.ts`.
 - Rare direct server-bit reads must use `readServerEnabledBit(snapshot.features, featureId) === true`.
 - Prefer `FeatureDecision.state` over raw booleans.
+- In 0.3 development, `serverFeaturesClient.ts` owns one active snapshot per Home: signed-in reads use `/v1/features/authenticated`, signed-out reads use `/v1/features`. Authentication replaces the public view, and credential changes retire the previous view. Full authenticated descriptors stay in memory; only public discovery snapshots enter device-local persistence.
 - UI design/copy for feature-gated surfaces still follows UI token, text-scaling, and translation rules in `apps/ui/AGENTS.md`.
 
 ### Voice settings access (0.3 development)

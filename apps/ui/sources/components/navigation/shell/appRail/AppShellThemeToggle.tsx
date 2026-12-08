@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { resolveThemeMode, useApplyThemeSelection, useToggleThemeMode } from '@/components/settings/appearance/useApplyThemeSelection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Popover } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -16,10 +17,9 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { motionTokens } from '@/components/ui/motion';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLocalSettingMutable } from '@/sync/domains/state/storage';
-import { DEFAULT_THEME_PROFILES_LOCAL_STATE } from '@/theme/profiles/themeProfilePersistence';
 import { t } from '@/text';
+import { formatKeybindingInline, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { readHappierPointerModifiers, resolveHappierPointerPlatform } from '@happier-dev/plugin-ui/presentation';
-import { resolveTouchTargetFloorPx } from '@/components/ui/interactiveTargetSize';
 
 /**
  * The same Appearance entry in the title strip and phone header. Ordinary, long and secondary
@@ -28,7 +28,8 @@ import { resolveTouchTargetFloorPx } from '@/components/ui/interactiveTargetSize
 export const AppShellThemeToggle = React.memo(function AppShellThemeToggle(props: Readonly<{
     buttonSize: number;
     glyphSize: number;
-    color: string;
+    /** A header's own ink; omitted, the glyph is shell chrome (`useChromeGlyphInk`). */
+    color?: string;
     interactiveTargetGapPx?: number;
 }>) {
     const [visible, setVisible] = useLocalSettingMutable('titleStripThemeToggleVisible');
@@ -39,7 +40,7 @@ export const AppShellThemeToggle = React.memo(function AppShellThemeToggle(props
 function ThemeToggleButton(props: Readonly<{
     buttonSize: number;
     glyphSize: number;
-    color: string;
+    color?: string;
     interactiveTargetGapPx?: number;
     onHide: () => void;
 }>) {
@@ -59,9 +60,10 @@ function ThemeToggleButton(props: Readonly<{
         <View ref={anchorRef} collapsable={false}>
             <IconButton
                 testID="app-shell-theme-toggle"
+                // Its key shows in the tooltip and while the modifier is held, like every other title-strip control.
+                shortcutCommandId="appearance.theme.toggle"
                 variant="plain"
                 size={props.buttonSize}
-                minimumInteractiveTargetSize={resolveTouchTargetFloorPx() ?? undefined}
                 interactiveTargetGapPx={props.interactiveTargetGapPx}
                 accessibilityLabel={label}
                 tooltip={label}
@@ -103,13 +105,14 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
     const router = useRouter();
     const applyThemeSelection = useApplyThemeSelection();
     const [themePreference] = useLocalSettingMutable('themePreference');
-    const [themeProfiles] = useLocalSettingMutable('themeProfiles');
     const openAppearance = () => {
         props.onClose();
         router.push({ pathname: '/settings/appearance', params: {} });
     };
     const pointerPlatform = resolveHappierPointerPlatform(Platform.OS);
     const modifier = pointerPlatform === 'macos' || pointerPlatform === 'ios' ? '⌘' : 'Ctrl';
+    // The key as the person has it bound here (Safari's default differs), from the one label owner.
+    const shortcut = useKeyboardShortcutLabel('appearance.theme.toggle');
     return <View style={{ width: 320, maxWidth: '100%' }}>
         <SegmentedChoiceItem
             title={t('settingsAppearance.theme')}
@@ -120,18 +123,19 @@ function AppearancePopoverContent(props: Readonly<{ onClose: () => void; onHide:
                 { id: 'adaptive', label: t('settingsAppearance.themeToggle.matchSystem') },
             ]}
             value={resolveThemeMode(themePreference)}
-            onChange={mode => applyThemeSelection(mode, themeProfiles ?? DEFAULT_THEME_PROFILES_LOCAL_STATE)}
+            onChange={mode => applyThemeSelection(mode)}
         />
         <GlassAppearanceControls presentation="compact" />
         <Item testID="appearance-more-settings" title={t('settingsAppearance.glassControls.moreSettings')} onPress={openAppearance} />
         <Item testID="app-shell-theme-menu-hide" title={t('settingsAppearance.themeToggle.hideFromToolbar')} onPress={() => { props.onClose(); props.onHide(); }} showChevron={false} />
-        <SectionContentRow showDivider={false}><Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsAppearance.glassControls.shortcutHint', { modifier })}</Text></SectionContentRow>
+        <SectionContentRow showDivider={false}><Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsAppearance.glassControls.shortcutHint', { modifier, shortcut: shortcut ? formatKeybindingInline(shortcut) : null })}</Text></SectionContentRow>
     </View>;
 }
 
 /** The half-filled circle turns half a turn between the modes; it starts settled (nothing animates on arrival). */
-function ThemeToggleGlyph(props: Readonly<{ dark: boolean; size: number; color: string }>) {
+function ThemeToggleGlyph(props: Readonly<{ dark: boolean; size: number; color?: string }>) {
     const styles = stylesheet;
+    const chromeInk = useChromeGlyphInk();
     const reducedMotion = useReducedMotionPreference();
     const progress = React.useRef(new Animated.Value(props.dark ? 1 : 0)).current;
     React.useEffect(() => {
@@ -148,7 +152,8 @@ function ThemeToggleGlyph(props: Readonly<{ dark: boolean; size: number; color: 
     return (
         <View style={[styles.glyph, { width: props.size, height: props.size }]}>
             <Animated.View style={[styles.layer, turn]}>
-                <Icon name="circle-half" weight="fill" size={props.size} color={props.color} />
+                <Icon name="circle-half" weight="fill" size={props.size} color={props.color ?? chromeInk.color}
+                    style={props.color ? undefined : chromeInk.style} />
             </Animated.View>
         </View>
     );

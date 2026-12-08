@@ -1,8 +1,10 @@
+import { SessionCapabilitySelectionAuthoringV1Schema } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
-import { AgentLaunchEnvironmentV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema, AgentSessionProviderCheckpointV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { AgentLaunchEnvironmentV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema, AgentSessionProviderCheckpointV1Schema, AgentSessionIdleCompactionPreferenceV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { AgentSessionSkillDeliveryV1Schema } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { McpToolLaunchPoliciesV1Schema } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
@@ -19,12 +21,13 @@ import { ProviderRuntimeBindingBasisV1Schema, SessionProviderBindingMetadataV1Sc
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginActionAvailabilityV2Schema, PluginActionDefinitionExamplesV1Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { PluginRuntimeCapabilityFamilyV1Schema } from '@happier-dev/protocol/plugins/runtime/api';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import { PluginSourceKindV1Schema } from '@happier-dev/protocol/plugins/source-spec';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
@@ -35,8 +38,7 @@ import { BRIDGE_LIFECYCLE_HOOK_EVENT_IDS_V1 } from '@happier-dev/protocol/hooks/
  * Private descriptor-only runner bootstrap carrier. It contains no bearer and
  * grants no daemon or Provider operation authority.
  */
-export const HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY =
-  'HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE';
+export { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from './agentRuntimeRunnerEnvironment';
 
 const BoundedIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const BoundedPathSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(32_768)));
@@ -424,19 +426,56 @@ export const AgentRuntimeDaemonSessionDescriptorV1Schema = lazyZodSchema(() => z
 export type AgentRuntimeDaemonSessionDescriptorV1 =
   z.infer<typeof AgentRuntimeDaemonSessionDescriptorV1Schema>;
 
+/** Strict shape only; the Session owner still qualifies this retained observation. */
+export const AgentIsolationMemberNativeIdentitySchema = lazyZodSchema(() => z.strictObject({
+  requester: asHostProtocolZod(RequesterWorkAttributionV1Schema), homeServerIdentityId: BoundedIdSchema,
+  digest: BoundedIdSchema, username: BoundedIdSchema, primaryGroup: BoundedIdSchema,
+  home: BoundedPathSchema, workspaceRoot: BoundedPathSchema, ownershipMarker: BoundedIdSchema,
+  agentUid: z.number().check(z.int(), z.positive()), agentGid: z.number().check(z.int(), z.positive()),
+}));
+
+/** Exact Account row references. The bootstrap never carries opened catalog content. */
+const RequesterLaunchCatalogsSchema = lazyZodSchema(() => z.strictObject({
+  accountId: BoundedIdSchema,
+  homeServerIdentityId: BoundedIdSchema,
+  machineId: BoundedIdSchema,
+  selection: asHostProtocolZod(SessionCapabilitySelectionAuthoringV1Schema),
+  mcp: z.optional(z.number().check(z.int(), z.nonnegative())),
+  skillRules: z.optional(z.number().check(z.int(), z.nonnegative())),
+}));
+
 /** Private launch inputs, separate from Agent identity and daemon operation authority. */
 export const AgentRuntimeRunnerBootstrapV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   descriptor: AgentRuntimeDaemonSessionDescriptorV1Schema,
+  requesterCatalogs: z.optional(RequesterLaunchCatalogsSchema),
+  /** The daemon's launch permission when Machine policy imposes a ceiling. */
+  admittedPermission: z.optional(z.strictObject({
+    mode: z.enum(SESSION_PERMISSION_MODES),
+    updatedAt: z.optional(z.number()),
+  })),
   launch: z.optional(z.strictObject({
     runtimeDescriptorV1: RuntimeDescriptorV1Schema,
     terminalHostOwner: z.optional(z.enum(['startup', 'runtime'])),
     sessionConnectedAccounts: z.optional(AgentSessionConnectedAccountsV1Schema),
+    /** Host-private native observation from the same materialization lifetime. */
+    agentIsolationMemberIdentity: z.optional(AgentIsolationMemberNativeIdentitySchema),
+    /** Exact parent materialization target, never reconstructed by the child. */
+    agentIsolationRuntimeHome: z.optional(BoundedPathSchema),
+    /** Selected installed payload for the Agent's executable sidecars. */
+    agentIsolationManagedHappierBinaryPath: z.optional(BoundedPathSchema),
   })),
+  /**
+   * The secret values the daemon materialized into this launch (its launch redaction lease:
+   * Profile saved secrets, Provider binding credentials, managed and request-auth credentials).
+   * The runner writes the Session transcript and keeps them out of it for the Session's life.
+   */
+  transcriptSecretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 
+export type AgentRuntimeRunnerBootstrapV1 = z.infer<typeof AgentRuntimeRunnerBootstrapV1Schema>;
 export type AgentRuntimeRunnerBootstrapLaunchV1 =
-  NonNullable<z.infer<typeof AgentRuntimeRunnerBootstrapV1Schema>['launch']>;
+  NonNullable<AgentRuntimeRunnerBootstrapV1['launch']>;
 
 export const AgentRuntimeDaemonProviderConnectionModelRefV1Schema =
   lazyZodSchema(() => z.strictObject({
@@ -472,6 +511,7 @@ const McpLaunchConfigSchema = lazyZodSchema(() => z.strictObject({
 const ConnectedAccountSchema = lazyZodSchema(() => z.strictObject({
   purpose: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   usageAccountScope: z.optional(z.enum(['personal', 'workspace', 'unknown'])),
+  accountStatusConsented: z.optional(z.literal(true)),
   account: z.strictObject({
     service: z.strictObject({
       pluginId: BoundedIdSchema,
@@ -491,6 +531,7 @@ const AgentSessionOpenBaseSchema = lazyZodSchema(() => z.object({
   launchEnvironment: z.optional(AgentLaunchEnvironmentV1Schema),
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   configuration: z.optional(AgentSessionConfigurationSnapshotV1Schema),
+  idleCompaction: z.optional(AgentSessionIdleCompactionPreferenceV1Schema),
   connectedAccounts: z.optional(AgentSessionConnectedAccountsV1Schema),
   mcpServers:
     z.optional(z.record(BoundedIdSchema, McpLaunchConfigSchema)),

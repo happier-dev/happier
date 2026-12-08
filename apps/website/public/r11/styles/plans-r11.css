@@ -1,0 +1,213 @@
+/* Round 11 · /plans. Loads after r10/plans.css and alpha.css.
+   One Happier Cloud sheet holding the app's plan ladder (Free, Lite, Plus, Pro · Always-On, Team) on one grid, two companions
+   under it (Self-hosted, Supporter), the services block, add-ons, the history ribbon, Teams, questions, dusk. Every number is
+   written from the plans catalog at prerender (pages/html/plans.ts). Values come from lab.css. */
+
+/* ── The Happier Cloud sheet ─────────────────────────────────────────────────────────────────────────────── */
+.plans { padding-bottom: clamp(64px, 7vw, 104px); }
+.roof { padding: clamp(26px, 2.8vw, 40px); }
+.roof__list { gap: 16px 28px; }
+
+/* The one line that names the columns, so no column repeats "Happier Cloud". */
+.cloudband { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 24px;
+  padding: 18px clamp(26px, 2.8vw, 40px); border-bottom: 1px solid var(--line); font-size: 14.5px; color: var(--fg-3); }
+.cloudband b { font-weight: 500; font-size: 15px; letter-spacing: -.01em; color: var(--fg); }
+
+/* The ladder, as the app draws it: row names once at the left, then one column per plan. Every column is a subgrid over
+   the same header and fact rows, so each fact sits on one line across all plans and the hairlines run unbroken.
+   The fact count comes from the same list that renders the rows. */
+.cloud { --cx: clamp(14px, 1.3vw, 20px); display: grid; grid-template-columns: minmax(150px, 1.05fr) repeat(5, minmax(0, 1fr)); grid-template-rows: repeat(4, auto) repeat(var(--cloud-facts), auto); padding-inline: calc(clamp(26px, 2.8vw, 40px) - var(--cx)); }
+.cc { grid-row: 1 / -1; display: grid; grid-template-rows: subgrid; row-gap: 0; min-width: 0; position: relative; }
+.cc > *, .cc__row, .cl__row { padding-inline: var(--cx); }
+.cc__facts, .cl__rows { display: contents; }
+.cc__head { display: flex; flex-direction: column; align-items: flex-start; padding-top: clamp(26px, 2.6vw, 36px); }
+.cc__mark { display: block; margin: 0 0 14px -6px; }
+.cc h3 { margin: 0; font-size: 20px; font-weight: 500; letter-spacing: -.022em; }
+.cc__q { font-size: 14px; font-weight: 400; letter-spacing: -.005em; color: var(--fg-3); white-space: nowrap; }
+.cc__price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 7px; margin: 10px 0 0; font-size: clamp(34px, 2.9vw, 44px); line-height: 1.08; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+.cc__price small { flex-basis: 100%; font-size: 14px; line-height: 1.5; letter-spacing: -.01em; color: var(--fg-3); }
+.cc__blurb { margin: 10px 0 0; font-size: 14.5px; line-height: 1.48; color: var(--fg-2); text-wrap: pretty; }
+.cc__cta { align-self: end; padding-top: 22px; padding-bottom: 26px; }
+.cc__cta .btn { width: 100%; }
+/* The 0.2 line (alpha-shim ZERO_TWO) asks above the Free column's button. */
+.cc__ask { margin: 0 0 10px; font-size: 13.5px; text-align: center; color: var(--fg-3); }
+.cc__row, .cl__row { padding-block: 13px; border-top: 1px solid var(--line); }
+.cc__row dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.cc__row dd { margin: 0; font-size: 15px; line-height: 1.35; color: var(--fg); }
+.cc__row dd small, .cl__row small { display: block; margin-top: 2px; font-size: 13px; line-height: 1.35; color: var(--fg-3); }
+.cl__row b { display: block; font-weight: 400; font-size: 14.5px; line-height: 1.35; color: var(--fg-2); }
+.cl__exit { align-self: end; margin: 0; padding-bottom: 36px; font-size: 13.5px; line-height: 1.4; color: var(--fg-3); }
+.nw { white-space: nowrap; }
+.cloud [data-extra] { display: none; }
+.is-all .cloud [data-extra] { display: block; }
+.is-all .cloud .cc__row[data-extra] { display: block; }
+
+/* Plus keeps the most for the least: a warm morning on its column, and nothing louder. */
+.cc--plus { background: radial-gradient(70% 26% at 50% 0%, color-mix(in oklab, var(--sun) 9%, transparent), transparent 100%); }
+.cc--plus::before { content: ""; position: absolute; top: -1px; left: var(--cx); right: var(--cx); height: 1px; padding: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--sun) 55%, transparent), transparent); }
+.cc--plus .btn--ghost { box-shadow: 0 0 0 1px color-mix(in oklab, var(--sun) 38%, var(--line-2)) inset; }
+.cc--plus .btn--ghost:hover { background: color-mix(in oklab, var(--sun) 7%, transparent); }
+
+/* Under the ladder: the one disclosure, then the two promises every plan keeps. */
+.cloudmore { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; padding: 6px clamp(26px, 2.8vw, 40px); border-top: 1px solid var(--line); }
+.cloudmore__btn { display: inline-flex; align-items: center; gap: 8px; margin-left: -10px; padding: 10px; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 14.5px; color: var(--fg); cursor: pointer; }
+.cloudmore__btn:hover { background: color-mix(in oklab, var(--fg) 5%, transparent); }
+.cloudmore__btn:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.cloudmore__btn svg { color: var(--fg-3); transition: transform .2s var(--ease-out); }
+.cloudmore__btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.cloudmore__exit { display: none; margin: 0; font-size: 14px; color: var(--fg-3); }
+.cloudfoot { list-style: none; margin: 0; display: flex; flex-wrap: wrap; gap: 10px 32px; padding: 16px clamp(26px, 2.8vw, 40px) 18px; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.45; color: var(--fg-3); }
+.cloudfoot li { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.cloudfoot svg { flex: none; margin-top: 1px; color: var(--fg-3); }
+
+/* ── Companions: Self-hosted and Supporter, the same page column, two equal cards on one subgrid ─────────── */
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); gap: 0 clamp(16px, 1.6vw, 24px); margin-top: clamp(20px, 2vw, 28px); }
+.mate { grid-row: span 4; display: grid; grid-template-rows: subgrid; row-gap: 0; padding: clamp(26px, 2.8vw, 40px); min-width: 0; }
+.mate__head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 18px; }
+.mate__mark { display: block; margin: -6px 0 -6px -6px; }
+.mate__k { display: block; font-size: 13.5px; color: var(--fg-3); }
+.mate h3 { margin: 2px 0 0; font-size: 22px; font-weight: 500; letter-spacing: -.024em; }
+.mate__price { margin: 0; text-align: right; }
+.mate__price b { display: block; font-weight: 400; font-size: clamp(28px, 2.4vw, 34px); line-height: 1.08; letter-spacing: -.04em; }
+.mate__price small { display: block; margin-top: 4px; font-size: 13.5px; color: var(--fg-3); }
+.mate ul { list-style: none; margin: 24px 0 0; padding: 20px 0 0; border-top: 1px solid var(--line); display: grid; gap: 10px; font-size: 15px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.mate ul { align-content: start; }
+.mate li { position: relative; padding-left: 18px; }
+.mate li::before { content: ""; position: absolute; left: 1px; top: .58em; width: 5px; height: 5px; border-radius: 50%; background: var(--fg-4); }
+.mate__note { margin: 18px 0 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); text-wrap: pretty; }
+.mate__note b { font-weight: 500; color: var(--fg-2); }
+.mate__cta { align-self: end; margin-top: 28px; }
+
+.below { margin-top: 18px; padding-inline: 6px; }
+.plainhero__note { margin-top: 14px; font-size: 15px; color: var(--fg-3); }
+.plainhero__note span { display: inline-block; text-wrap: balance; }
+
+/* Sections share the plans' page column: their sheets and headings start on the same edge as the Cloud sheet. */
+.s > .page { width: min(100%, var(--page)); padding-inline: max(20px, env(safe-area-inset-left, 0px)); }
+
+/* ── When Happier runs it for you: one sheet, a row per service; Happier Cloud's way and your own way side by side, equal ─ */
+.runs { overflow: hidden; }
+.runs__head, .run { display: grid; grid-template-columns: minmax(170px, 4fr) minmax(0, 6fr) minmax(0, 5fr); gap: 0 clamp(24px, 3vw, 48px); padding-inline: clamp(26px, 2.8vw, 40px); }
+.runs__head { padding-block: 16px; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--fg-3); }
+.runs__head > span { display: inline-flex; align-items: center; gap: 9px; }
+.runs__head canvas { flex: none; }
+.run { padding-block: 22px; align-items: baseline; }
+.run + .run { border-top: 1px solid var(--line); }
+.run h3 { margin: 0; font-size: 17px; font-weight: 500; letter-spacing: -.016em; }
+.run h3 a { color: inherit; text-decoration: none; background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size .25s var(--ease-out); }
+.run h3 a:hover { background-size: 100% 1px; }
+.run h3 a:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; border-radius: 4px; }
+.run__price { margin: 4px 0 0; font-size: 14px; color: var(--fg-3); }
+.run__price b { font-weight: 400; color: var(--fg); font-variant-numeric: tabular-nums; }
+.run__cell p { margin: 0; font-size: 15px; line-height: 1.55; color: var(--fg); text-wrap: pretty; }
+.run__cell--self p { color: var(--fg-2); }
+.run__k { display: none; }
+.runs__note { margin: 18px 0 0; padding-inline: 6px; font-size: 14px; color: var(--fg-3); }
+
+/* ── History ribbon: three rows, the plan and its length in a left column, the year on the right ───────── */
+.ribbons { padding: clamp(24px, 2.8vw, 40px); }
+.rib { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 0 clamp(20px, 2.4vw, 36px); align-items: end; }
+.rib + .rib { margin-top: 26px; }
+.rib__l { margin: 0; padding-bottom: 2px; display: grid; gap: 2px; font-size: 14px; color: var(--fg-3); }
+.rib__l b { margin: 0; font-size: 16px; font-weight: 500; color: var(--fg); letter-spacing: -.01em; }
+.rib__l span { font-variant-numeric: tabular-nums; }
+.rib canvas { height: 64px; }
+.rib__foot { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 0 clamp(20px, 2.4vw, 36px); margin-top: 12px; }
+.rib__axis, .rib__legend { grid-column: 2; }
+.rib__legend { margin-top: 16px; }
+
+/* ── Teams ───────────────────────────────────────────────────────────────────────────────────────────── */
+.teams { column-gap: 64px; }
+.teams .kicker { margin-bottom: 18px; }
+.seats__self { margin: 14px 4px 0; font-size: 14px; color: var(--fg-3); }
+
+/* ── Tablet ─────────────────────────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  .runs__head, .run { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 28px; }
+  .runs__head > :first-child { display: none; }
+  .run__id { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+  .run__price { margin: 0; text-align: right; }
+  .pair { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 16px; }
+  .mate { grid-row: auto; grid-template-rows: none; }
+  .rib, .rib__foot { grid-template-columns: minmax(0, 1fr); }
+  .rib__l { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+  .rib__axis, .rib__legend { grid-column: 1; }
+}
+
+/* ── Phone ──────────────────────────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 620px) {
+  .roof { padding: 22px 20px; }
+  .cloudband { padding: 16px 20px; }
+  .mate { padding: 24px 20px; }
+  .mate__head { grid-template-columns: auto minmax(0, 1fr); }
+  .mate__price { grid-column: 1 / -1; text-align: left; margin-top: 14px; }
+  .mate__cta .btn { width: 100%; }
+  .ribbons { padding: 20px; }
+  .rib canvas { height: 56px; }
+}
+
+/* ── R19 P7 phone: "When Happier runs it for you" follows the Cloud plans above it: one swipe strip, one service wide with
+   the next peeking, and each card keeps both ways to run it, labelled, so neither reads as the lesser path. ─────────── */
+@media (max-width: 620px) {
+  .runs__head { display: none; }
+  .runs__rows { display: flex; overflow-x: auto; overflow-y: clip; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .runs__rows::-webkit-scrollbar { display: none; }
+  .run { flex: 0 0 84%; display: flex; flex-direction: column; gap: 0; padding: 24px 20px; scroll-snap-align: start; }
+  .run + .run { border-top: 0; border-left: 1px solid var(--line); }
+  .run__id { display: block; }
+  .run__price { margin-top: 4px; text-align: left; }
+  .run__cell { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .run__k { display: block; margin-bottom: 4px; font-size: 13px; color: var(--fg-3); }
+  .run__cell p { font-size: 14.5px; line-height: 1.5; }
+  .runs__note { margin-top: 14px; padding-inline: 0; }
+}
+
+/* ── Below 980: the ladder becomes one swipe strip, a plan and a half wide on tablets and one plan with the next peeking
+   on phones (R19 lane G's strip, now for all five). Each card names its own rows, in the same order, so swiping compares
+   them line by line; the button moves to the card's foot. "Export or self-host anytime" moves under the strip. ─────── */
+@media (max-width: 980px) {
+  .cloud { display: flex; padding: 0; overflow-x: auto; overflow-y: clip; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .cloud::-webkit-scrollbar { display: none; }
+  .cloud > .cc--labels { display: none; }
+  .cc { flex: 0 0 min(42%, 320px); display: flex; flex-direction: column; padding: 26px 24px 24px; scroll-snap-align: start; }
+  .cc + .cc { border-left: 1px solid var(--line); }
+  .cc > *, .cc__row { padding-inline: 0; }
+  .cc__head { padding-top: 0; }
+  .cc__row { order: 1; display: flex; align-items: baseline; justify-content: space-between; gap: 14px; padding-block: 11px; }
+  .is-all .cloud .cc__row[data-extra] { display: flex; }
+  .cc__facts > .cc__row:first-child { margin-top: 18px; }
+  .cc__row dt { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; font-size: 14px; line-height: 1.35; color: var(--fg-3); }
+  .cc__row dd { flex: none; max-width: 58%; text-align: right; font-size: 14.5px; }
+  .cc__cta { order: 2; align-self: stretch; margin-top: auto; padding: 20px 0 0; }
+  .cc--plus { background: radial-gradient(80% 20% at 50% 0%, color-mix(in oklab, var(--sun) 9%, transparent), transparent 100%); }
+  .cloudmore__exit { display: block; }
+}
+@media (max-width: 620px) {
+  .cc { flex-basis: 84%; padding: 22px 20px 22px; }
+  .cc__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .cc__mark { grid-column: 2; grid-row: 1; margin: -10px -8px -10px 0; }
+  .cc h3 { grid-column: 1; grid-row: 1; }
+  .cc__price { margin-top: 6px; font-size: 38px; }
+  .cc__blurb { margin-top: 6px; }
+  .cloudmore { padding-inline: 20px; }
+  .cloudfoot { padding: 14px 20px 16px; }
+}
+
+/* ── Add-ons: one sheet, a row each; the price on the right where the app's list puts it ───────────────────── */
+.addons { list-style: none; margin: 0; padding: 0; }
+.addon { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 4px 18px; align-items: start; padding: 20px clamp(26px, 2.8vw, 40px); }
+.addon + .addon { border-top: 1px solid var(--line); }
+.addon canvas { margin-top: 1px; }
+.addon h3 { margin: 0; font-size: 16.5px; font-weight: 500; letter-spacing: -.014em; }
+.addon__t p { margin: 4px 0 0; max-width: 62ch; font-size: 14.5px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.addon__price { margin: 0; text-align: right; }
+.addon__price b { display: block; font-weight: 400; font-size: 17px; letter-spacing: -.02em; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.addon__price small { display: block; margin-top: 2px; font-size: 13px; color: var(--fg-3); }
+.addon__price a { font-size: 14px; }
+@media (max-width: 620px) {
+  .addon { grid-template-columns: 24px minmax(0, 1fr); padding: 18px 20px; }
+  .addon__price { grid-column: 2; text-align: left; margin-top: 6px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  .addon__price small { margin-top: 0; }
+  .addon__price b { white-space: normal; }
+}

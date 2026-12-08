@@ -9,6 +9,7 @@
  * sat unimported and public/fonts/ shipped three unused woff2 files.
  */
 @import './fonts.css';
+@import '../r11/styles/r11.css';
 
 @tailwind base;
 @tailwind components;
@@ -316,6 +317,11 @@ body {
     position: relative;
     height: 30px;
     margin-bottom: 14px;
+    /* The carrier is as wide as the rail and travels by translateX(100%), so its
+       invisible box ends a full rail-length past the lane. The chip itself stays
+       inside (see .wire__carrier), but that box still widened the document while
+       the wire played. Clip only the x axis so the lane keeps its own width. */
+    overflow-x: clip;
 }
 
 /* Same insets as .stackflow--1's left and --2's right: the chip travels the
@@ -638,13 +644,6 @@ html {
     width: 100%;
     height: 100%;
     display: block;
-}
-
-/* Glass card */
-.glass {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    backdrop-filter: blur(20px);
 }
 
 /* Top-to-bottom curtain reveal — matches the in-app theme transition:

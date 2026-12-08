@@ -18,6 +18,11 @@ const mountedTarget = {
     occurrenceId: 'target-generation-a',
 } as const;
 
+const mountedActionInvocation = { kind: 'mountedPluginSurface', mountedBinding: {
+    pluginId: 'acme.preview', contributionLocalId: 'message-preview', occurrenceId: 'acme.preview:current',
+    materializationRef: { machineId: 'machine-1', materializationId: 'materialization-preview-current', pluginId: 'acme.preview' },
+} } as const;
+
 function v2Projection(generation = 1) {
     return { v: 2, generation, familiesById: {} } as const;
 }
@@ -72,7 +77,7 @@ await import('./machineContributionRegistryProjection');
 
 describe('machine contribution registry projection ops', () => {
     it('reads exact Machine source declarations for an Account target through the existing target RPC', async () => {
-        const { PluginContributesV2Schema } = await import('@happier-dev/protocol');
+        const { PluginContributesV2Schema} = await import('@happier-dev/protocol/plugins/contributions/v2');
         const { defineProtocolObject, defineProtocolLiteral } = await import('@happier-dev/protocol/plugins/actions/protocol-composable-schema');
         const { rehydratePluginContributionPointSemanticsV1 } = await import('@happier-dev/protocol/plugins/contributions/targeted');
         const { PluginJsonSchemaV2Schema } = await import('@happier-dev/protocol/plugins/contributions/public-types');
@@ -104,6 +109,9 @@ describe('machine contribution registry projection ops', () => {
         const protocol = result.sourceDeclarations[0]!.manifest.contributes.pluginContributionPoints[0]!.protocols[0]!;
         const schemaParses = vi.spyOn(PluginJsonSchemaV2Schema, 'safeParse');
         try {
+            expect(rehydratePluginContributionPointSemanticsV1(protocol)?.descriptor?.safeParse({ authority: 'first' }).success).toBe(true);
+            expect(schemaParses.mock.calls.length).toBe(1);
+            schemaParses.mockClear();
             for (let index = 0; index < 100; index += 1) {
                 expect(rehydratePluginContributionPointSemanticsV1(protocol)?.descriptor?.safeParse({ authority: 'first' }).success).toBe(true);
             }
@@ -123,11 +131,12 @@ describe('machine contribution registry projection ops', () => {
                     serverId: serverAId, pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations',
                 });
                 expect(fresh).toEqual({ supported: true, sourceDeclarations: [replacement] });
-                expect(schemaParses.mock.calls.length).toBeGreaterThan(0);
+                expect(schemaParses.mock.calls.length).toBe(0);
                 if (!fresh.supported) throw new Error('Point refusal must not reject the declaration');
                 const semantics = rehydratePluginContributionPointSemanticsV1(fresh.sourceDeclarations[0]!
                     .manifest.contributes.pluginContributionPoints[0]!.protocols[0]!);
                 expect(semantics?.descriptor?.safeParse({ authority: 'replacement' }).success ?? false).toBe(accepted);
+                expect(schemaParses.mock.calls.length).toBeGreaterThan(0);
                 expect(rehydratePluginContributionPointSemanticsV1(protocol)?.descriptor?.safeParse({ authority: 'first' }).success).toBe(true);
             }
         } finally { schemaParses.mockRestore(); }
@@ -135,6 +144,54 @@ describe('machine contribution registry projection ops', () => {
             method: RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ,
             payload: expect.objectContaining({ pluginId: mountedTarget.pluginId, readMode: 'sourceDeclarations' }),
         }));
+    });
+
+    it('reads a Machine\'s source declarations once per projection revision across targeted operations', async () => {
+        const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+        const contributes = PluginContributesV2Schema.parse({ targetedPluginContributions: [{ id: 'external-source',
+            target: { pluginId: mountedTarget.pluginId, pointId: 'sources' }, protocol: { id: 'external-source', version: 1 },
+            descriptor: {}, operations: {} }] });
+        const row = { manifest: { id: 'acme.source', contributes: { actions: contributes.actions,
+            pluginContributionPoints: contributes.pluginContributionPoints,
+            targetedPluginContributions: contributes.targetedPluginContributions, ui: { renderers: contributes.ui.renderers } } },
+            occurrenceId: 'source-current', sourceCustody: { kind: 'development', registeredRootId: 'source-root' } };
+        machineRpcWithServerScopeMock.mockImplementation(async () => structuredClone({
+            status: 'sourceDeclarations', pluginId: mountedTarget.pluginId, sourceDeclarations: [row],
+        }));
+        const { machinePluginTargetedSourceDeclarationsRead, publishMachineContributionRegistryProjectionInvalidation } = await import('./machineContributionRegistryProjection');
+        const read = () => machinePluginTargetedSourceDeclarationsRead('machine-1', { serverId: serverAId, pluginId: mountedTarget.pluginId });
+        const reads = () => machineRpcWithServerScopeMock.mock.calls
+            .filter(([call]) => call.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ).length;
+        // Each admitted targeted operation asks for the current declarations; an unchanged registry answers from custody.
+        for (let operation = 0; operation < 4; operation += 1) {
+            expect(await read()).toMatchObject({ supported: true, sourceDeclarations: [{ occurrenceId: 'source-current' }] });
+        }
+        expect(reads()).toBe(1);
+        // A registry change advances the Machine projection revision: the next operation reads fresh declarations.
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId: serverAId }, 'authority');
+        await read();
+        await read();
+        expect(reads()).toBe(2);
+    });
+
+    it('reads a mounted target once per projection revision across its mount, re-open and Account-origin callers', async () => {
+        machineRpcWithServerScopeMock.mockImplementation(async () => structuredClone({ status: 'current',
+            targetedContributions: targetedSnapshot({ pluginId: 'acme.preview', occurrenceId: 'target-current' }),
+            targetedSurfaceMounts: [] }));
+        const { machinePluginUiTargetedContributionsRead, publishMachineContributionRegistryProjectionInvalidation } = await import('./machineContributionRegistryProjection');
+        const read = () => machinePluginUiTargetedContributionsRead('machine-1', { serverId: serverAId, pluginId: 'acme.preview' });
+        const reads = () => machineRpcWithServerScopeMock.mock.calls
+            .filter(([call]) => call.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ).length;
+        // The mount, its re-open revalidation and an Account-origin page's Machine read ask the same question.
+        for (let caller = 0; caller < 3; caller += 1) {
+            expect(await read()).toMatchObject({ supported: true, targetedContributions: { target: { occurrenceId: 'target-current' } } });
+        }
+        const equal = reads();
+        // Any invalidation, refresh included, advances the revision: the next caller reads afresh.
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine-1', serverId: serverAId }, 'refresh');
+        await read();
+        await read();
+        expect({ equal, afterRefresh: reads() }).toEqual({ equal: 1, afterRefresh: 2 });
     });
 
     async function configureNetworkForCase() {
@@ -322,6 +379,35 @@ describe('machine contribution registry projection ops', () => {
             .resolves.toEqual({ supported: false, reason });
     });
 
+    it('preserves the Home Machine availability reason on a refused projection read', async () => {
+        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
+        network.setRpcAckResponder(async () => ({
+            ok: false,
+            error: 'target_unavailable',
+            errorCode: 'target_unavailable',
+            details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+        }));
+
+        await expect(machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId }))
+            .resolves.toEqual({ supported: false, reason: 'machine_offline' });
+    });
+
+    it.each([
+        ['machine_unavailable', 'machine-unavailable'],
+        ['machine_admin_access_required', 'access-denied'],
+    ])('classifies the server admission cause %s through the real RPC response', async (errorCode, reason) => {
+        const { machineContributionRegistryProjectionDescribe } = await import('./machineContributionRegistryProjection');
+        network.setRpcAckResponder(async () => ({
+            ok: false,
+            error: errorCode,
+            errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode, httpStatus: 403 },
+        }));
+
+        await expect(machineContributionRegistryProjectionDescribe('machine-1', { serverId: serverAId }))
+            .resolves.toEqual({ supported: false, reason });
+    });
+
     it.each(['machine-row', 'features', 'socket', 'reachability'] as const)('releases shared targeted reads when %s setup never settles, even after abort', async (phase) => {
         const { machinePluginUiTargetedContributionsRead } = await import('./machineContributionRegistryProjection');
         const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -398,6 +484,7 @@ describe('machine contribution registry projection ops', () => {
                             ? mod.machinePluginStructuredMessageActionExecute('machine-1', {
                                 ...common, qualifiedActionId: exact.qualifiedActionId,
                                 expectedContributorOccurrenceId: 'occurrence-a', executionSurface: 'ui',
+                                invocation: mountedActionInvocation,
                             })
                             : kind === 'settings'
                                 ? mod.machinePluginSettingsGet('machine-1', {
@@ -427,6 +514,25 @@ describe('machine contribution registry projection ops', () => {
         },
     );
 
+    it('carries each initiating Action request identity into the real RPC envelope and operation payload', async () => {
+        network.setRpcAckResponder(async () => ({ ok: true, result: { ok: true, result: { ready: true } } }));
+        const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
+        const requestIds = ['ui-action-root', 'ui-action-root:prepare-review-workspace'];
+        for (const requestId of requestIds) {
+            await expect(machinePluginStructuredMessageActionExecute('machine-1', {
+                serverId: serverAId, qualifiedActionId: 'acme.preview/refresh', executionSurface: 'ui',
+                expectedContributorOccurrenceId: 'occurrence-a', invocation: mountedActionInvocation, requestId,
+            })).resolves.toEqual({ supported: true, result: { ok: true, result: { ready: true } } });
+        }
+        const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        const packets = network.socketBoundaries.flatMap(({ socket }) => socket.emitWithAck.mock.calls)
+            .filter(([event]) => event === SOCKET_RPC_EVENTS.CALL).map(([, packet]) => packet);
+        expect(packets).toEqual(requestIds.map(requestId => expect.objectContaining({
+            requestId,
+            params: expect.objectContaining({ requestId, invocation: mountedActionInvocation }),
+        })));
+    });
+
     it('cancels only the issued Action occurrence and keeps a successor Action live', async () => {
         const answers = new Map<string, (response: unknown) => void>();
         network.setRpcAckResponder(async ({ payload }) => {
@@ -439,7 +545,8 @@ describe('machine contribution registry projection ops', () => {
         });
         const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
         const controller = new AbortController();
-        const input = { serverId: serverAId, qualifiedActionId: 'acme.preview/refresh', executionSurface: 'ui' as const };
+        const input = { serverId: serverAId, qualifiedActionId: 'acme.preview/refresh', executionSurface: 'ui' as const,
+            invocation: mountedActionInvocation };
         const first = machinePluginStructuredMessageActionExecute('machine-1', {
             ...input, expectedContributorOccurrenceId: 'occurrence-a', signal: controller.signal,
         });
@@ -520,6 +627,42 @@ describe('machine contribution registry projection ops', () => {
         answer({ ok: true, inputSchema: { type: 'object' } });
         await expect(second).resolves.toEqual({ supported: true, result: { ok: true, inputSchema: { type: 'object' } } });
         expect(network.requests).toHaveLength(1);
+    });
+
+    it('shares verified packaged translations until their admitted Machine occurrence changes', async () => {
+        const { machinePluginUiResourceRead } = await import('./machineContributionRegistryProjection');
+        let current = true;
+        const accountLifetime = {
+            scope: { serverId: serverAId, accountId: 'account-a' },
+            isCurrent: () => current,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const resource = { pluginId: 'happier.triage', localId: 'i18n-en' };
+        const answer = { ok: true, resource, kind: 'asset', contentType: 'application/json',
+            digest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a', bytesBase64: 'e30=' };
+        network.setRpcAckResponder(async () => ({ ok: true, result: answer }));
+        const input = {
+            serverId: accountLifetime.scope.serverId, accountId: accountLifetime.scope.accountId,
+            expectedCallerOccurrenceId: 'occurrence-a', callerPluginId: resource.pluginId, resource,
+        };
+        const read = (occurrence = input.expectedCallerOccurrenceId) => {
+            const options = { ...input, expectedCallerOccurrenceId: occurrence,
+                packagedAsset: { accountLifetime, path: 'assets/i18n/en.json', contentType: answer.contentType } };
+            return machinePluginUiResourceRead('machine-1', options);
+        };
+        const result = { supported: true, result: answer };
+        await expect(Promise.all([read(), read()])).resolves.toEqual([result, result]);
+        await expect(read()).resolves.toEqual(result);
+        expect(network.requests).toHaveLength(1);
+        await expect(read('occurrence-b')).resolves.toEqual(result);
+        expect(network.requests).toHaveLength(2);
+        // An ordinary Resource request needs its own observation and admissible context.
+        await expect(machinePluginUiResourceRead('machine-1', input)).resolves.toEqual(result);
+        await expect(machinePluginUiResourceRead('machine-1', input)).resolves.toEqual(result);
+        expect(network.requests).toHaveLength(4);
+        current = false;
+        await expect(read('occurrence-b')).resolves.toEqual({ supported: false, reason: 'aborted' });
+        expect(network.requests).toHaveLength(4);
     });
 
     it('honors an explicit enclosing Resource deadline and preserves a real transport error', async () => {
@@ -628,6 +771,31 @@ describe('machine contribution registry projection ops', () => {
             reason: 'unavailable',
             code: 'plugin_targeted_contributions_target_unavailable',
         });
+    });
+
+    it('shares an absent Machine target across Account surface mounts until the registry changes', async () => {
+        const {
+            machinePluginUiTargetedContributionsRead,
+            publishMachineContributionRegistryProjectionInvalidation,
+        } = await import('./machineContributionRegistryProjection');
+        const scope = { machineId: 'machine-1', serverId: serverAId };
+        const read = () => machinePluginUiTargetedContributionsRead(scope.machineId, {
+            serverId: scope.serverId, pluginId: mountedTarget.pluginId,
+        });
+        const unavailable = { status: 'unavailable', code: 'plugin_targeted_contributions_target_unavailable' };
+        const expected = { supported: false, reason: 'unavailable', code: unavailable.code };
+        machineRpcWithServerScopeMock.mockResolvedValue(unavailable);
+        await expect(read()).resolves.toEqual(expected);
+        await expect(read()).resolves.toEqual(expected);
+        await expect(read()).resolves.toEqual(expected);
+        expect(network.requests).toHaveLength(1);
+
+        machineRpcWithServerScopeMock.mockResolvedValue({
+            status: 'current', targetedContributions: targetedSnapshot(), targetedSurfaceMounts: [],
+        });
+        publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh');
+        await expect(read()).resolves.toMatchObject({ supported: true, targetedContributions: targetedSnapshot() });
+        expect(network.requests).toHaveLength(2);
     });
 
     it('coalesces concurrent projection reads for the same current scope', async () => {
@@ -802,7 +970,7 @@ describe('machine contribution registry projection ops', () => {
         mod.publishMachineContributionRegistryProjectionInvalidation({
             machineId: 'machine-1',
             serverId: 'server-a',
-        });
+        }, 'authority');
         const refreshed = mod.machineContributionRegistryProjectionDescribe('machine-1', { serverId: 'server-a' });
         await vi.waitFor(() => expect(pendingResolvers).toHaveLength(2));
 
@@ -814,7 +982,7 @@ describe('machine contribution registry projection ops', () => {
         await expect(refreshed).resolves.toMatchObject({ supported: true, projection: { generation: 2 } });
     });
 
-    it('invalidates every mounted projection scope after the authenticated socket reconnects', async () => {
+    it('invalidates only the reconnected Home projection scopes', async () => {
         const mod = await import('./machineContributionRegistryProjection');
         const machineOneScope = { machineId: 'machine-1', serverId: 'server-a' };
         const machineTwoScope = { machineId: 'machine-2', serverId: 'server-b' };
@@ -833,12 +1001,17 @@ describe('machine contribution registry projection ops', () => {
                 machineTwoListener,
             );
 
-        mod.publishMachineContributionRegistryProjectionReconnect();
+        mod.publishMachineContributionRegistryProjectionRefresh('server-a');
 
         expect(mod.getMachineContributionRegistryProjectionRevision(machineOneScope)).toBe(machineOneRevision + 1);
-        expect(mod.getMachineContributionRegistryProjectionRevision(machineTwoScope)).toBe(machineTwoRevision + 1);
+        expect(mod.getMachineContributionRegistryProjectionRevision(machineTwoScope)).toBe(machineTwoRevision);
         expect(machineOneListener).toHaveBeenCalledOnce();
+        expect(machineTwoListener).not.toHaveBeenCalled();
+
+        mod.publishMachineContributionRegistryProjectionRefresh('server-b');
+        expect(mod.getMachineContributionRegistryProjectionRevision(machineTwoScope)).toBe(machineTwoRevision + 1);
         expect(machineTwoListener).toHaveBeenCalledOnce();
+        expect(machineOneListener).toHaveBeenCalledOnce();
 
         unsubscribeMachineOne();
         unsubscribeMachineTwo();
@@ -1257,12 +1430,14 @@ describe('machine contribution registry projection ops', () => {
             serverId: 'server-a',
             expectedContributorOccurrenceId: 'preview-occurrence-7',
             qualifiedActionId: 'acme.preview/open-preview',
+            invocation: mountedActionInvocation,
             executionSurface: 'ui',
         })).resolves.toEqual({ supported: true, result: { ok: true, result: null } });
         await expect(machinePluginStructuredMessageActionExecute('machine-1', {
             serverId: 'server-a',
             expectedContributorOccurrenceId: 'preview-occurrence-7',
             qualifiedActionId: 'acme.preview/open-preview',
+            invocation: mountedActionInvocation,
             input: null,
             executionSurface: 'ui',
         })).resolves.toEqual({ supported: true, result: { ok: true, result: null } });
@@ -1272,6 +1447,72 @@ describe('machine contribution registry projection ops', () => {
         expect(Object.prototype.hasOwnProperty.call(omittedPayload, 'input')).toBe(false);
         expect(Object.prototype.hasOwnProperty.call(nullPayload, 'input')).toBe(true);
         expect(nullPayload.input).toBeNull();
+    });
+
+    it('passes Home\'s Machine admission refusal through typed instead of an unknown outcome', async () => {
+        const failureCause = { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403 };
+        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            failureCause, effectAttempted: false });
+        const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
+        await expect(machinePluginStructuredMessageActionExecute('machine-1', {
+            serverId: serverAId, expectedContributorOccurrenceId: 'preview-occurrence-7',
+            qualifiedActionId: 'acme.preview/open-preview', invocation: mountedActionInvocation, executionSurface: 'ui',
+        })).resolves.toEqual({ supported: true, result: { ok: false, code: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false, failureCause } });
+    });
+
+    it('sends a mounted Environment database Action through Home\'s admitted relay, never the raw Machine RPC', async () => {
+        const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
+        await machinePluginStructuredMessageActionExecute('machine-1', {
+            serverId: serverAId, expectedContributorOccurrenceId: 'happier.database:29',
+            qualifiedActionId: 'happier.database/describe', invocation: mountedActionInvocation, executionSurface: 'ui',
+            input: { operation: 'describe', target: { kind: 'deployment_service', environment: { serverId: 'home',
+                projectSourceId: 'source', environmentId: 'environment' }, deploymentId: 'deployment', targetLinkId: 'link',
+                serviceId: 'database', database: 'app' } },
+        });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['worktree', 'manual'] as const)('keeps a mounted selected %s source read on original Account custody when Home denies Machine access', async kind => {
+        const { createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, () => null);
+            return path.startsWith('/v1/machines/') ? Response.json({ error: 'not_found' }, { status: 404 }) : null;
+        });
+        const { DatabaseTargetV1Schema } = await import('@happier-dev/protocol/databases/databaseTargetIdentityV1');
+        const { PluginJsonValueV2Schema } = await import('@happier-dev/protocol/plugins/contributions/publicTypes');
+        const { PluginUiSelectedActionInputCarrierV1Schema } = await import('@happier-dev/protocol/plugins/ui/selectedActionInput');
+        const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
+        const workspace = { serverId: 'home', workspaceId: 'workspace', machineId: 'machine-1', rootPath: '/workspace' };
+        const context = { accountId: 'account-a', workspace, installationId: 'installation-1', projectKey: 'project' };
+        const target = DatabaseTargetV1Schema.parse(kind === 'worktree'
+            ? { kind, ...context, source: { kind: 'sqlite_file', path: 'database.sqlite' } }
+            : { kind, ...context, savedSecretId: 'secret' });
+        const point = { pointId: 'insights', protocol: { id: 'insights', version: 1 } };
+        const contributor = { pluginId: 'acme.insights', contributionId: 'queries', occurrenceId: 'source-1',
+            sourceCustody: { kind: 'development', registeredRootId: 'source-root' } };
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'database-root' };
+        const sourceSelection = { target: { pluginId: 'happier.database', sourceCustody }, point,
+            contributor: { pluginId: contributor.pluginId, contributionId: contributor.contributionId, sourceCustody: contributor.sourceCustody } };
+        const action = { pluginId: contributor.pluginId, localId: 'detail' };
+        const draft = { target, recordKey: 'private-record' };
+        const carrier = PluginUiSelectedActionInputCarrierV1Schema.parse({
+            operation: { point, contributor, role: 'detail', action }, result: { kind: 'submitted', action, input: draft,
+                selection: sourceSelection, connectedAccount: { kind: 'none' },
+                presentation: { connectedAccountLabel: null, machineDisplayName: null } },
+        });
+        machineRpcWithServerScopeMock.mockResolvedValue({ ok: true, result: 'raw-rpc-bypass' });
+        const result = await machinePluginStructuredMessageActionExecute('machine-1', {
+            serverId: serverAId, expectedContributorOccurrenceId: 'database-1', executionSurface: 'ui',
+            qualifiedActionId: 'happier.database/insights/sources/read',
+            input: PluginJsonValueV2Schema.parse({ ...draft, role: 'detail', sourceSelection }),
+            invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId: 'happier.database',
+                contributionLocalId: 'workbench', occurrenceId: 'database-1', sourceCustody } },
+            selectedActionInputCarrier: carrier,
+        });
+        expect(machineRpcWithServerScopeMock).not.toHaveBeenCalled();
+        expect(network.httpRequests.some(request => new URL(request.url).pathname.startsWith('/v1/machines/'))).toBe(true);
+        expect(result).toMatchObject({ supported: true, result: { ok: false, code: 'access_denied' } });
     });
 
     it('distinguishes a structured Action failure before issuance from a lost acknowledgement after issuance', async () => {
@@ -1287,6 +1528,7 @@ describe('machine contribution registry projection ops', () => {
             serverId: serverAId,
             expectedContributorOccurrenceId: 'preview-occurrence-7',
             qualifiedActionId: 'acme.preview/open-preview',
+            invocation: mountedActionInvocation,
             executionSurface: 'ui' as const,
         };
 
@@ -1335,6 +1577,7 @@ describe('machine contribution registry projection ops', () => {
             serverId: 'server-a',
             expectedContributorOccurrenceId: 'preview-occurrence-7',
             qualifiedActionId: 'acme.preview/open-preview',
+            invocation: mountedActionInvocation,
             input: null,
             executionSurface: 'ui',
         })).resolves.toEqual({ supported: false, reason: 'not-supported' });
@@ -1394,50 +1637,75 @@ describe('machine contribution registry projection ops', () => {
         }));
     });
 
-    it('reads one Action\'s schemas once per exact occurrence and re-reads after a plugin reload', async () => {
-        const inputSchema = { type: 'object', properties: { title: { type: 'string' } }, additionalProperties: false };
-        const reloadedInputSchema = { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false };
-        let answerFirst!: (value: unknown) => void;
+    it('reads Workbench Run and Explain schemas once each per exact occurrence', async () => {
+        const run = 'happier.database/statement/run';
+        const explain = 'happier.database/statement/explain';
+        const runSchema = { ok: true, inputSchema: { type: 'object', properties: { sql: { type: 'string' } } } };
+        const explainSchema = { ok: true, inputSchema: { type: 'object', properties: { analyze: { type: 'boolean' } } } };
+        const replacement = { ok: true, inputSchema: { type: 'object', properties: { statement: { type: 'string' } } } };
+        let answerRun!: (value: unknown) => void;
         machineRpcWithServerScopeMock
-            .mockImplementationOnce(async () => await new Promise((resolve) => { answerFirst = resolve; }))
-            .mockResolvedValueOnce({ ok: true, inputSchema: reloadedInputSchema });
+            .mockImplementationOnce(async () => await new Promise((resolve) => { answerRun = resolve; }))
+            .mockResolvedValueOnce(explainSchema)
+            .mockResolvedValueOnce(replacement);
         const { machinePluginActionSchemasRead } = await import('./machineContributionRegistryProjection');
-        const read = (expectedOccurrenceId: string) => machinePluginActionSchemasRead('machine-1', {
-            serverId: 'server-a',
-            expectedOccurrenceId,
-            qualifiedActionId: 'acme.preview/refresh',
+        const read = (qualifiedActionId: string, expectedOccurrenceId = 'occurrence-a') => machinePluginActionSchemasRead('machine-1', {
+            serverId: 'server-a', expectedOccurrenceId, qualifiedActionId,
         });
 
-        // Concurrent readers of the same Action occurrence share one request.
-        const first = read('occurrence-a');
-        const second = read('occurrence-a');
-        await vi.waitFor(() => expect(answerFirst).toBeTypeOf('function'));
-        answerFirst({ ok: true, inputSchema, outputSchema: { type: 'object' } });
-        const expected = {
-            supported: true,
-            result: { ok: true, inputSchema, outputSchema: { type: 'object' } },
-        };
-        await expect(first).resolves.toEqual(expected);
-        await expect(second).resolves.toEqual(expected);
-        // A settled answer is kept for that occurrence.
-        await expect(read('occurrence-a')).resolves.toEqual(expected);
+        const first = read(run);
+        const concurrent = read(run);
+        await vi.waitFor(() => expect(answerRun).toBeTypeOf('function'));
+        answerRun(runSchema);
+        const expectedRun = { supported: true, result: runSchema };
+        const expectedExplain = { supported: true, result: explainSchema };
+        await expect(first).resolves.toEqual(expectedRun);
+        await expect(concurrent).resolves.toEqual(expectedRun);
+        await expect(read(explain)).resolves.toEqual(expectedExplain);
+        await expect(read(run)).resolves.toEqual(expectedRun);
+        await expect(read(explain)).resolves.toEqual(expectedExplain);
+        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
+
+        await expect(read(run, 'occurrence-b')).resolves.toEqual({ supported: true, result: replacement });
+        expect(machineRpcWithServerScopeMock.mock.calls.map(([request]) => [request.method, request.payload])).toEqual(
+            [[run, 'occurrence-a'], [explain, 'occurrence-a'], [run, 'occurrence-b']].map(([qualifiedActionId, expectedOccurrenceId]) => [
+                RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, { machineId: 'machine-1', qualifiedActionId, expectedOccurrenceId },
+            ]),
+        );
+    });
+
+    it('retains one admitted Action schema identity across invocations and replaces it on reload', async () => {
+        const { preparePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+        const { machinePluginActionSchemasRead } = await import('./machineContributionRegistryProjection');
+        const inputSchema = { type: 'object', properties: { count: { type: 'integer', minimum: 1 } },
+            required: ['count'], additionalProperties: false };
+        machineRpcWithServerScopeMock.mockImplementationOnce(async () => structuredClone({ ok: true, inputSchema }))
+            .mockResolvedValueOnce({ ok: true, inputSchema: { ...inputSchema, properties: { count: { type: 'integer', minimum: 2 } } } });
+        const read = (expectedOccurrenceId = 'identity-occurrence') => machinePluginActionSchemasRead('machine-1', {
+            serverId: serverAId, expectedOccurrenceId, qualifiedActionId: 'acme.preview/refresh',
+        });
+        const schemas = [];
+        const validators = [];
+        for (let index = 0; index < 3; index += 1) {
+            const result = await read();
+            if (!result.supported || !result.result.ok || !result.result.inputSchema) throw new Error('Expected admitted input schema');
+            schemas.push(result.result.inputSchema);
+            const prepared = preparePluginJsonSchema(result.result.inputSchema);
+            validators.push(prepared.validate);
+            expect(prepared.validate({ count: index + 1 })).toBe(true);
+            expect(prepared.validate({ count: 0 })).toBe(false);
+        }
+        expect(new Set(validators).size).toBe(1);
+        expect(new Set(schemas).size).toBe(1);
+        expect(Object.isFrozen(schemas[0])).toBe(true);
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            serverId: 'server-a',
-            method: RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ,
-            payload: {
-                machineId: 'machine-1',
-                expectedOccurrenceId: 'occurrence-a',
-                qualifiedActionId: 'acme.preview/refresh',
-            },
-        }));
-
-        // A reloaded plugin is a new occurrence: its declaration is read again.
-        await expect(read('occurrence-b')).resolves.toEqual({
-            supported: true,
-            result: { ok: true, inputSchema: reloadedInputSchema },
-        });
+        const reloaded = await read('replacement-occurrence');
+        if (!reloaded.supported || !reloaded.result.ok || !reloaded.result.inputSchema) throw new Error('Expected replacement schema');
+        expect(reloaded.result.inputSchema).not.toBe(schemas[0]);
+        const reloadedValidator = preparePluginJsonSchema(reloaded.result.inputSchema).validate;
+        expect(reloadedValidator).not.toBe(validators[0]);
+        expect(reloadedValidator({ count: 1 })).toBe(false);
+        expect(reloadedValidator({ count: 2 })).toBe(true);
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
     });
 
@@ -1626,8 +1894,6 @@ describe('machine contribution registry projection ops', () => {
                 },
                 agentsById: {},
                 actionsById: {},
-                toolsById: {},
-                commandsById: {},
                 resourcesById: {},
                 diagnostics: [],
             },

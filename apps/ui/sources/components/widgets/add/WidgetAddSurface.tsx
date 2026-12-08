@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { Platform, ScrollView, View } from 'react-native';
 import Animated, { FadeIn, ZoomIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -20,6 +22,7 @@ import { EmptySlot } from '@/components/ui/empty/EmptySlot';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
@@ -29,6 +32,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { WidgetFlowHeightBoundContext, WidgetFlowPanel, WidgetPreviewWell } from '@/components/widgets/flow/WidgetFlowPanel';
@@ -45,6 +49,7 @@ import {
     type WidgetAddEntry,
     type WidgetAddSection,
 } from './widgetAddModel';
+import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
 
 /**
  * The Add surface's one composition per width (lab `widget-add` wsplit A, wpop B): a fixed surface
@@ -148,14 +153,37 @@ export function WidgetAddSurface(props: Omit<WidgetAddPanelProps, 'composition' 
 }>): React.ReactElement | null {
     const phone = useDeviceType() === 'phone';
     if (!props.open) return null;
-    const { open: _open, anchorRef, regionRef, placement, ...panel } = props;
-    if (phone) {
-        return (
+    return <OpenWidgetAddSurface {...props} phone={phone} />;
+}
+
+function OpenWidgetAddSurface(props: React.ComponentProps<typeof WidgetAddSurface> & Readonly<{ phone: boolean }>): React.ReactElement {
+    const { open: _open, anchorRef, regionRef, placement, phone, ...panel } = props;
+    const retained = useRetainedPlacement<Readonly<{ height: number | null; composition: 'split' | 'push' }>>(args => (
+        <WidgetFlowHeightBoundContext.Provider value={args.height}>
+            <WidgetAddPanel {...panel} composition={args.composition} phone={phone} />
+        </WidgetFlowHeightBoundContext.Provider>
+    ));
+    return <>
+        {phone ? (
             <WidgetSheetShell title={props.title} onRequestClose={props.onRequestClose} testID={`${props.testID}.sheet`}>
-                <WidgetAddPanel {...panel} composition="push" phone />
+                <WidgetAddBodySlot mount={retained.mount} composition="push" />
             </WidgetSheetShell>
-        );
-    }
+        ) : <AnchoredWidgetAddSurface {...props} renderPanel={composition => <WidgetAddBodySlot mount={retained.mount} composition={composition} />} />}
+        {retained.body}
+    </>;
+}
+
+function WidgetAddBodySlot(props: Readonly<{
+    mount: (args: Readonly<{ height: number | null; composition: 'split' | 'push' }>) => React.ReactElement;
+    composition: 'split' | 'push';
+}>): React.ReactElement {
+    return props.mount({ height: React.useContext(WidgetFlowHeightBoundContext), composition: props.composition });
+}
+
+function AnchoredWidgetAddSurface(props: React.ComponentProps<typeof WidgetAddSurface> & Readonly<{
+    renderPanel: (composition: 'split' | 'push') => React.ReactElement;
+}>): React.ReactElement {
+    const { anchorRef, regionRef, placement } = props;
     return (
         <Popover
             open
@@ -165,20 +193,14 @@ export function WidgetAddSurface(props: Omit<WidgetAddPanelProps, 'composition' 
             gap={8}
             maxHeightCap={WIDGET_ADD_SURFACE_PX.height}
             maxWidthCap={WIDGET_ADD_SURFACE_PX.width}
-            // The surface is a designed panel, not a menu: it keeps its size and calm margins, centred on
-            // the control that opened it and slid inside the window (over that control if it must)
-            // rather than squeezed into whatever room is left on one side of it (lab wsplit A).
             fit="shift"
             edgePadding={{ vertical: WIDGET_ADD_SURFACE_PX.marginY, horizontal: WIDGET_ADD_SURFACE_PX.marginX }}
-            // The margin is kept once, from the boundary's edge: the surface carries no transparent gutter
-            // of its own, so the whole room inside the margins counts toward the split (a Home pane beside
-            // the sidebar at 1440 splits, lab wsplit A2).
             containerStyle={{ paddingHorizontal: 0 }}
             portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'center' }}
             onRequestClose={props.onRequestClose}
             backdrop={{ effect: 'none', closeOnPan: true }}
         >
-            {({ maxHeight, maxWidth }) => <AnchoredWidgetAddContent panel={panel} maxHeight={maxHeight} maxWidth={maxWidth} />}
+            {({ maxHeight, maxWidth }) => <AnchoredWidgetAddContent panel={props.renderPanel} maxHeight={maxHeight} maxWidth={maxWidth} />}
         </Popover>
     );
 }
@@ -189,7 +211,7 @@ export function WidgetAddSurface(props: Omit<WidgetAddPanelProps, 'composition' 
  * remeasure cannot move the selected widget's pane (and its draft) to another place in the tree.
  */
 function AnchoredWidgetAddContent(props: Readonly<{
-    panel: Omit<WidgetAddPanelProps, 'composition' | 'phone'>;
+    panel: (composition: 'split' | 'push') => React.ReactElement;
     maxHeight: number;
     maxWidth: number;
 }>): React.ReactElement {
@@ -205,9 +227,9 @@ function AnchoredWidgetAddContent(props: Readonly<{
     const height = Math.min(props.maxHeight, WIDGET_ADD_SURFACE_PX.height);
     return (
         <View style={{ alignSelf: 'center', width }}>
-            <FloatingOverlay role="panel" maxHeight={height} scrollEnabled={false} keyboardShouldPersistTaps="always">
+            <FloatingOverlay maxHeight={height} scrollEnabled={false} keyboardShouldPersistTaps="always">
                 <View style={{ height }}>
-                    <WidgetAddPanel {...props.panel} composition={split ? 'split' : 'push'} />
+                    {props.panel(split ? 'split' : 'push')}
                 </View>
             </FloatingOverlay>
         </View>
@@ -227,7 +249,9 @@ function AnchoredWidgetAddContent(props: Readonly<{
 export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
     const styles = stylesheet;
     const [query, setQuery] = React.useState('');
-    const [selectedId, setSelectedId] = React.useState<string | null>(props.initialEntryId ?? null);
+    const [selection, setSelection] = React.useState<Readonly<{ id: string; reveal: boolean; callerContext?: ActionExecutorContext }> | null>(
+        props.initialEntryId === undefined ? null : { id: props.initialEntryId, reveal: true });
+    const selectedId = selection?.id ?? null;
     // The narrow composition shows the list or the selected widget's pane, one at a time.
     const [pushed, setPushed] = React.useState(props.initialEntryId !== undefined);
     const [direction, setDirection] = React.useState<'none' | 'forward' | 'backward'>('none');
@@ -258,13 +282,25 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
     const sheetHeight = React.useContext(WidgetFlowHeightBoundContext);
     const phoneFixed = props.phone === true && sheetHeight !== null;
     const fill = props.phone !== true || phoneFixed;
-    const select = React.useCallback((id: string) => {
-        setSelectedId(id);
-        if (!split) { setPushed(true); setDirection('forward'); }
-    }, [split]);
-    const back = React.useCallback(() => { setPushed(false); setDirection('backward'); }, []);
+    const commands = useCurrentUiContextLocalCommands([
+        { key: 'search', title: props.searchPlaceholder, invoke: value => { if (typeof value !== 'string') return false; setQuery(value); } },
+        ...[...sections.flatMap(section => section.entries), ...(ask && askEntry ? [askEntry] : [])].map(entry => ({
+            key: `entry:${entry.id}`, title: entry.title, invoke: (push?: import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1, callerContext?: ActionExecutorContext) => {
+                setSelection({ id: entry.id, reveal: push === false, callerContext });
+                // The selected desktop pane remains the open pane when the list folds onto a phone.
+                if (split || push !== false) { setPushed(true); if (!split) setDirection('forward'); }
+            },
+        })),
+        ...(pushed ? [{ key: 'back', title: `${t('common.back')}: ${props.title}`, invoke: () => { setPushed(false); setDirection('backward'); } }] : []),
+        { key: 'another', title: `${t('widgetAdd.addAnother')}: ${props.title}`, invoke: () => {
+            setPushed(false);
+            if (split) setSelection(null); else setDirection('backward');
+        } },
+    ], { unbound: 'local' });
+    const select = React.useCallback((id: string) => { void commands.invoke(`entry:${id}`); }, [commands]);
+    const back = React.useCallback(() => { void commands.invoke('back'); }, [commands]);
     // "Add another" returns to the picker: the split list stays beside an empty stage, a phone pops to the list.
-    const addAnother = React.useCallback(() => { if (split) setSelectedId(null); else back(); }, [back, split]);
+    const addAnother = React.useCallback(() => { void commands.invoke('another'); }, [commands]);
 
     // The selected widget's Add, for ⌘↵ and ↵: its setup registers its own submit.
     const commandRef = React.useRef<(() => void) | null>(null);
@@ -295,7 +331,7 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
         if (key === 'ArrowDown' || key === 'ArrowUp') {
             event.preventDefault?.();
             const next = stepWidgetAddSelection(visibleIds, selectedId, key === 'ArrowDown' ? 1 : -1);
-            if (next) setSelectedId(next);
+            if (next) void commands.invoke(`entry:${next}`, false);
             return;
         }
         if (key === 'Enter' && selectedId !== null) {
@@ -306,9 +342,9 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
         }
         if (key === 'Escape' && query.length > 0) {
             event.preventDefault?.();
-            setQuery('');
+            void commands.invoke('search', '');
         }
-    }, [addSelected, query.length, select, selectedId, split, visibleIds]);
+    }, [addSelected, commands, query.length, select, selectedId, split, visibleIds]);
     // ⌘↵ / Ctrl+↵ adds from anywhere in the surface once the selected widget is ready.
     const onKeyDown = React.useCallback((event: Readonly<{ key: string; metaKey?: boolean; ctrlKey?: boolean; preventDefault?: () => void }>) => {
         if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return;
@@ -321,11 +357,12 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
         <WidgetAddList
             {...props}
             query={query}
-            onQueryChange={setQuery}
+            onQueryChange={value => { void commands.invoke('search', value); }}
             onSearchKey={onSearchKey}
             sections={sections}
             askEntry={ask ? askEntry : null}
             selectedId={selectedId}
+            revealSelection={selection?.reveal ?? false}
             listboxId={listboxId}
             activeId={activeId}
             feedback={feedback}
@@ -336,6 +373,7 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
     const detail = (
         <WidgetAddDetail
             entry={selected}
+            callerContext={selection?.callerContext}
             ask={selectedId === ASK_ID ? props.ask ?? null : null}
             addLabel={props.addLabel}
             phone={props.phone === true}
@@ -353,6 +391,7 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
             testID={`${props.testID}.detail`}
         />
     );
+    const retainedDetail = useRetainedPlacement<null>(() => detail, { retireWithoutShell: true });
     return (
         <View
             testID={props.testID}
@@ -370,13 +409,14 @@ export function WidgetAddPanel(props: WidgetAddPanelProps): React.ReactElement {
                 transitionKey={`selection:${activeId ?? ''}`}
                 announcement={activeId !== null && selected ? widgetAddEntryAccessibilityLabel(selected) : ''}
             /> : null}
+            {retainedDetail.body}
             {split ? (
                 <>
                     <View style={styles.listColumn}>{list}</View>
-                    <View style={styles.detailColumn}>{detail}</View>
+                    <View style={styles.detailColumn}>{retainedDetail.mount(null)}</View>
                 </>
             ) : pushed && selected ? (
-                <WidgetFlowStep key={`detail:${selected.id}`} direction={direction} fill={fill}>{detail}</WidgetFlowStep>
+                <WidgetFlowStep key={`detail:${selected.id}`} direction={direction} fill={fill}>{retainedDetail.mount(null)}</WidgetFlowStep>
             ) : (
                 <WidgetFlowStep key="list" direction={direction} fill={fill}>{list}</WidgetFlowStep>
             )}
@@ -391,6 +431,7 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
     onSearchKey: (event: Readonly<{ nativeEvent: { key: string }; preventDefault?: () => void }>) => void;
     askEntry: WidgetAddEntry | null;
     selectedId: string | null;
+    revealSelection: boolean;
     listboxId: string;
     activeId: string | null;
     feedback: AddFeedback | null;
@@ -400,6 +441,10 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
 }>): React.ReactElement {
     const styles = stylesheet;
     const split = props.composition === 'split';
+    const selectedRef = useRevealSelectedRow(props.selectedId, props.activeId !== null, props.revealSelection);
+    const setSelectedRef = React.useCallback<NonNullable<React.ComponentProps<typeof HappierPressable>['controlRef']>>((node) => {
+        selectedRef.current = node;
+    }, [selectedRef]);
     // An unresolved inventory cannot establish absence. Once it settles, a search without matches
     // says so even when the ask is offered under it; an empty list with no search is the ask alone.
     const nothing = props.sections.length === 0 && !props.pendingSections?.length && (!props.askEntry || props.query.trim().length > 0);
@@ -408,6 +453,7 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
     const fadeMask = Platform.OS === 'web' && !props.phone ? resolveVerticalScrollEdgeMaskStyle(fades.visibility) : null;
     const row = (entry: WidgetAddEntry) => (
         <WidgetAddRow key={entry.id} entry={entry} selected={props.selectedId === entry.id}
+            controlRef={props.selectedId === entry.id ? setSelectedRef : undefined}
             nativeID={widgetAddOptionId(props.listboxId, entry.id)}
             feedback={props.feedback?.entryId === entry.id ? props.feedback : null}
             onSelect={props.onSelect} testID={`${props.testID}.entry.${entry.id}`} />
@@ -493,6 +539,7 @@ function WidgetAddList(props: WidgetAddPanelProps & Readonly<{
 const WidgetAddRow = React.memo(function WidgetAddRow(props: Readonly<{
     entry: WidgetAddEntry;
     selected: boolean;
+    controlRef?: React.ComponentProps<typeof HappierPressable>['controlRef'];
     feedback: AddFeedback | null;
     onSelect: (id: string) => void;
     testID: string;
@@ -505,6 +552,7 @@ const WidgetAddRow = React.memo(function WidgetAddRow(props: Readonly<{
         <HappierPressable
             testID={props.testID}
             nativeID={props.nativeID}
+            controlRef={props.controlRef}
             accessibilityRole="option"
             selected={props.selected}
             accessibilityLabel={widgetAddEntryAccessibilityLabel(entry)}
@@ -524,14 +572,14 @@ const WidgetAddRow = React.memo(function WidgetAddRow(props: Readonly<{
                     <Text style={[styles.rowTitle, props.selected ? styles.rowTitleSelected : null, entry.added ? styles.rowTitleAdded : null]} numberOfLines={1}>{entry.title}</Text>
                     <RowTrailing entry={entry} feedback={feedback} testID={props.testID} />
                 </View>
-                {entry.subtitle ? <Text style={styles.rowSubtitle} numberOfLines={1}>{entry.subtitle}</Text> : null}
+                {entry.subtitle ? <Text style={styles.rowSubtitle} numberOfLines={2}>{entry.subtitle}</Text> : null}
             </View>
         </HappierPressable>
     );
     return entry.actions?.length ? (
         <View style={styles.rowWithActions}>
             {row}
-            <ItemRowActions title={entry.title} actions={entry.actions} overflowOnly overflowTriggerTestID={`${props.testID}.actions`} />
+            <ItemRowActions title={entry.title} actions={entry.actions} overflowOnly currentUiContext overflowTriggerTestID={`${props.testID}.actions`} />
         </View>
     ) : row;
 });
@@ -586,6 +634,7 @@ function RowTrailing(props: Readonly<{ entry: WidgetAddEntry; feedback: AddFeedb
  */
 function WidgetAddDetail(props: Readonly<{
     entry: WidgetAddEntry | null;
+    callerContext?: ActionExecutorContext;
     ask: WidgetAddAsk | null;
     addLabel: string;
     phone: boolean;
@@ -615,6 +664,7 @@ function WidgetAddDetail(props: Readonly<{
             <WidgetSetupStep
                 key={entry.id}
                 setup={setup}
+                callerContext={props.callerContext}
                 phone={props.phone}
                 presentation="pane"
                 {...nav}
@@ -782,7 +832,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
         borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
     },
-    rowHover: { backgroundColor: theme.colors.surface.pressed },
+    rowHover: { backgroundColor: theme.colors.surface.hover },
     rowWithActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     rowPick: { flex: 1, minWidth: 0 },
     rowSelected: { backgroundColor: theme.colors.surface.selected },
@@ -825,7 +875,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 3 },
     legendLabel: { ...Typography.default(), ...happierPageTextMetrics('meta'), color: theme.colors.text.secondary, marginLeft: 3 },
     askDraft: {
-        borderRadius: MENU_ROW_METRICS.radiusPx,
+        borderRadius: HAPPIER_RADIUS_V1.sm,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.base,

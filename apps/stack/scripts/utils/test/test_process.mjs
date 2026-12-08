@@ -56,3 +56,17 @@ export async function runNodeTestFiles(testFiles, {
     spawnOptions: { cwd, env: sanitizeDefinedEnv(env), stdio, detached: false },
   });
 }
+
+export async function runStackTestFiles(testFiles, { admission, env, ...options } = {}) {
+  const root = env?.HAPPIER_STACK_TEST_ISOLATED_ROOT;
+  return await runNodeTestFiles(testFiles, {
+    ...options,
+    // Existing mkdtemp(tmpdir()) fixtures must be below the runner's root.
+    env: root ? { ...env, TMPDIR: root, TMP: root, TEMP: root } : env,
+    serial: true,
+    // Both complete Stack suites execute real server/daemon source bundles.
+    // Reserve their existing source-bundle resource contract before the reader;
+    // nested source builders can then reuse it even under contention.
+    admission: { ...admission, admissionClass: 'source-bundle' },
+  });
+}

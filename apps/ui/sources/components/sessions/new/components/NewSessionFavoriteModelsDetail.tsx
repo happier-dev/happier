@@ -1,3 +1,6 @@
+import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableReason } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
+import type { NewSessionEngineOptionDetailProps } from './NewSessionEngineOptionDetail';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import * as React from 'react';
 import { View } from 'react-native';
@@ -12,11 +15,15 @@ import {
     type OptionPickerFavoriteOptions,
     type OptionPickerProbeState,
 } from '@/components/sessions/pickers/OptionPickerOverlay';
+import { assignFavoriteModelSlots, favoriteModelPickerKey } from '@/components/sessions/modelPicker/favoriteModelEntries';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { FavoriteModelTogglePayload } from '@/components/sessions/new/hooks/screenModel/newSessionFavoriteModelsPickerOption';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
 import {
     buildSessionModelPickerSections,
     hiddenModelVisibilityKeys,
+    resolveSessionModelSourceDescriptor,
 } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
 import {
@@ -25,9 +32,9 @@ import {
     resolveNewSessionOperationalProviderId,
 } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { computeAcpConfigOptionControlsForProvider } from '@/sync/domains/sessionControl/configOptionsControl';
-import type { Settings } from '@/sync/domains/settings/settings';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import { serializeModelVisibilityRefV1, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { readSessionModelRefProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type {
     SessionConfigOptionControl,
@@ -37,6 +44,7 @@ import {
     buildFavoriteModelAvailabilityById,
     favoriteModelSelectionMatchesBackend,
     getFavoriteModelRef,
+    getV1FavoriteModelRefs,
     isFavoriteModelSelectableId,
     normalizeFavoriteModelId,
     resolveAvailableFavoriteModelsForBackend,
@@ -55,6 +63,7 @@ import { t } from '@/text';
 import {
     isTeamCredentialProviderModelPickerValue,
     sessionModelSelectionKey,
+    sessionModelPickerValueFromRef,
 } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -62,11 +71,7 @@ import { ProviderErrorItems } from '@/components/settings/providers/ProviderErro
 import type { DaemonProviderModelProjectionRefreshFailureV1 } from '@happier-dev/protocol/rpc';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-
-type FavoriteModelTogglePayload = Readonly<{
-    modelId: string;
-    modelLabel: string;
-}>;
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS } from '@/providers/catalog/accountProviderDeclarations';
 
 type FavoriteModelOption = Readonly<{
     value: string;
@@ -84,9 +89,11 @@ type FavoriteModelSnapshot = Readonly<{
     favoriteValues: readonly string[];
     availableValues: readonly string[];
     staleFavoriteByValue: ReadonlyMap<string, FavoriteModelSelectionV1>;
+    teamModelsByValue: ReadonlyMap<string, TeamCredentialProviderModelSelectionV1>;
     modelByValue: ReadonlyMap<string, FavoriteModelTogglePayload & {
         modelId: string;
         modelSelection: SessionModelSelectionV1;
+        modelConfigOptions?: Parameters<typeof sanitizeNewSessionConfigOverridesForModelSelection>[0]['selectedModelConfigOptions'];
     }>;
     selectedOptionControls: readonly SessionConfigOptionControl[] | null;
     selectedValue: string;
@@ -102,14 +109,15 @@ export type NewSessionFavoriteModelsDetailProps = Readonly<{
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
     selectedBackendTargetKey: string;
     selectedModelId: string;
-    selectedModelSelection?: SessionModelSelectionV1 | null;
+    selectedModelSelection?: SessionModelSelection | null;
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     selectedMachineId: string | null;
     capabilityServerId: string;
     projectionCurrent: boolean;
     cwd?: string | null;
-    settings: Settings;
+    settings: Readonly<Record<string, unknown>>;
     refreshProbe?: OptionPickerProbeState | null;
+    teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     onSelectFavoriteModel: (
         entry: ResolvedBackendCatalogEntry,
         modelSelection: SessionModelSelectionV1,
@@ -122,11 +130,12 @@ export type NewSessionFavoriteModelsDetailProps = Readonly<{
         valueId: SessionConfigOptionValueId,
     ) => void;
     onToggleFavoriteModel: (entry: ResolvedBackendCatalogEntry, model: FavoriteModelTogglePayload) => void;
+    onUpdateFavoriteModelReasoningEffort?: (ref: SessionModelSelectionV1['ref'], reasoningEffort: string) => void;
     onRemoveFavoriteModelSelection?: (favorite: FavoriteModelSelectionV1) => void;
 }>;
 
-function buildFavoriteOptionValue(modelSelection: SessionModelSelectionV1): string {
-    return sessionModelSelectionKey(modelSelection.ref);
+function buildFavoriteOptionValue(modelSelection: SessionModelSelection): string {
+    return favoriteModelPickerKey(sessionModelPickerValueFromRef(modelSelection.ref));
 }
 
 function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -145,7 +154,8 @@ function areFavoriteModelMapsEqual(
     for (const [value, left] of a.entries()) {
         const right = b.get(value);
         if (!right) return false;
-        if (left.modelId !== right.modelId || left.modelLabel !== right.modelLabel) return false;
+        if (left.modelId !== right.modelId || left.modelLabel !== right.modelLabel
+            || left.reasoningEffort !== right.reasoningEffort || left.modelConfigOptions !== right.modelConfigOptions) return false;
     }
     return true;
 }
@@ -161,6 +171,11 @@ function areFavoriteModelSnapshotsEqual(a: FavoriteModelSnapshot, b: FavoriteMod
     if (!areStringArraysEqual(a.favoriteValues, b.favoriteValues)) return false;
     if (!areStringArraysEqual(a.availableValues, b.availableValues)) return false;
     if (!areFavoriteModelMapsEqual(a.modelByValue, b.modelByValue)) return false;
+    if (a.teamModelsByValue.size !== b.teamModelsByValue.size) return false;
+    for (const [value, model] of a.teamModelsByValue) {
+        const other = b.teamModelsByValue.get(value);
+        if (!other || sessionModelSelectionKey(model) !== sessionModelSelectionKey(other)) return false;
+    }
     if ((a.selectedOptionControls?.length ?? 0) !== (b.selectedOptionControls?.length ?? 0)) return false;
     for (let index = 0; index < (a.selectedOptionControls?.length ?? 0); index += 1) {
         const left = a.selectedOptionControls?.[index];
@@ -181,6 +196,7 @@ function areFavoriteModelSnapshotsEqual(a: FavoriteModelSnapshot, b: FavoriteMod
             left.value !== right.value
             || left.label !== right.label
             || left.description !== right.description
+            || left.disabled !== right.disabled
             || left.accessibilityLabel !== right.accessibilityLabel
         ) {
             return false;
@@ -212,13 +228,14 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     favoriteModelSelections: readonly FavoriteModelSelectionV1[];
     selectedBackendTargetKey: string;
     selectedModelId: string;
-    selectedModelSelection?: SessionModelSelectionV1 | null;
+    selectedModelSelection?: SessionModelSelection | null;
+    teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
     selectedMachineId: string | null;
     capabilityServerId: string;
     projectionCurrent: boolean;
     cwd?: string | null;
-    settings: Settings;
+    settings: Readonly<Record<string, unknown>>;
     onSnapshot: (targetKey: string, snapshot: FavoriteModelSnapshot) => void;
 }>) {
     const backendIdentity = React.useMemo(() => buildFavoriteBackendIdentity(props.entry), [props.entry]);
@@ -253,11 +270,18 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         scopeKind: 'spawn',
         serverId: props.capabilityServerId,
     });
+    const matchingFavorites = React.useMemo(() => props.favoriteModelSelections.filter((favorite) => (
+        favoriteModelSelectionMatchesBackend(favorite, backendIdentity)
+    )), [backendIdentity, props.favoriteModelSelections]);
+
+    const providerFavoriteRefs = React.useMemo(() => getV1FavoriteModelRefs(matchingFavorites)
+        .filter((ref) => ref.providerConnectionId !== null), [matchingFavorites]);
     const providerProjection = useProviderModelProjection({
-        enabled: providersFeatureEnabled && props.selectedMachineId !== null,
+        enabled: providersFeatureEnabled && props.selectedMachineId !== null && providerFavoriteRefs.length > 0,
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
         agentTargetKey: props.entry.backendTargetKey,
+        favoriteSelections: providerFavoriteRefs,
     });
     const providerSettings = useProviderSettingsForServer(props.capabilityServerId);
     const hiddenNativeKeys = React.useMemo(() => hiddenModelVisibilityKeys(
@@ -293,7 +317,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         const refusedPresentationByValue = new Map<string, FavoriteModelOption>();
         for (const option of sections.flatMap((section) => section.options)) {
             if (option.value === null) continue;
-            if (isTeamCredentialProviderModelPickerValue(option.value)) continue;
+            if (isTeamCredentialProviderModelPickerValue(option.value) || 'source' in option.value) continue;
             if (option.disabled === true) {
                 refusedPresentationByValue.set(sessionModelSelectionKey(option.value), {
                     value: sessionModelSelectionKey(option.value),
@@ -359,10 +383,6 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         props.favoriteModelSelections,
     ]);
 
-    const matchingFavorites = React.useMemo(() => props.favoriteModelSelections.filter((favorite) => (
-        favoriteModelSelectionMatchesBackend(favorite, backendIdentity)
-    )), [backendIdentity, props.favoriteModelSelections]);
-
     const provisionalFavorites = React.useMemo((): readonly AvailableFavoriteModel[] => {
         const hasResolvedDynamicModels = (preflightModels?.availableModels.length ?? 0) > 0;
         const canUseProvisionalFavorites = providerCore?.model?.dynamicProbe !== 'static-only'
@@ -374,7 +394,8 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         const seen = new Set<string>(availableIds);
         const out: AvailableFavoriteModel[] = [];
         for (const favorite of matchingFavorites) {
-            const modelRef = getFavoriteModelRef(favorite);
+            if (favorite.selection.v !== 1) continue;
+            const modelRef = favorite.selection.ref;
             const modelId = normalizeFavoriteModelId(modelRef.modelId);
             const hidden = modelRef.providerConnectionId === null && hiddenNativeKeys.has(serializeModelVisibilityRefV1({
                 scope: 'agent',
@@ -386,18 +407,57 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             seen.add(modelId);
             out.push({
                 modelSelection: favorite.selection,
+                reasoningEffort: favorite.reasoningEffort,
                 modelId,
-                modelLabel: favorite.modelLabel || modelId,
+                modelLabel: favorite.modelLabel && favorite.modelLabel !== modelId
+                    ? favorite.modelLabel
+                    : modelProbe.retainedModelName?.(modelId) ?? modelId,
                 modelDescription: '',
                 backendLabel: props.entry.title,
             });
         }
         return out;
-    }, [availableFavorites, hiddenNativeKeys, matchingFavorites, modelProbe.phase, preflightModels?.availableModels.length, props.entry.title, providerCore?.model?.dynamicProbe]);
+    }, [availableFavorites, hiddenNativeKeys, matchingFavorites, modelProbe.phase, modelProbe.retainedModelName, preflightModels?.availableModels.length, props.entry.title, providerCore?.model?.dynamicProbe]);
 
     const selectableFavorites = React.useMemo(() => (
         provisionalFavorites.length > 0 ? [...availableFavorites, ...provisionalFavorites] : availableFavorites
     ), [availableFavorites, provisionalFavorites]);
+
+    const teamFavorites = React.useMemo(() => {
+        const options = new Map<string, FavoriteModelOption>();
+        const choices = new Map<string, TeamCredentialProviderModelSelectionV1>();
+        const teamInput = {
+            ...props.teamModels,
+            agentTargetKey: props.entry.backendTargetKey,
+            declarationContext: providerDeclarationContext(props.selectedMachineId, props.declarationProjection),
+        };
+        const sections = props.teamModels?.onSelectTeamCredentialModel && props.selectedBackendTargetKey === props.entry.backendTargetKey
+            ? buildTeamCredentialModelPickerSections(teamInput)
+            : [];
+        const rows = new Map(sections.flatMap(section => section.options.map(row => [favoriteModelPickerKey(row.value), row] as const)));
+        for (const favorite of matchingFavorites) {
+            const ref = favorite.selection.ref;
+            if (!('source' in ref) || ref.source !== 'team_resource') continue;
+            const value = buildFavoriteOptionValue(favorite.selection);
+            const row = rows.get(value);
+            const label = row?.label ?? favorite.modelLabel ?? ref.modelId;
+            const model = row?.value;
+            if (model && isTeamCredentialProviderModelPickerValue(model) && row?.availability === 'available') {
+                choices.set(value, model);
+            }
+            const reason = choices.has(value) ? undefined : row?.unavailableReason
+                ?? (props.selectedBackendTargetKey === props.entry.backendTargetKey
+                    ? retainedTeamModelUnavailableReason(ref, teamInput)
+                    : t('newSession.chooseAgentFirst'));
+            options.set(value, {
+                value, label,
+                description: row?.description ?? reason ?? props.entry.title,
+                accessibilityLabel: row?.accessibilityLabel ?? [label, reason].filter(Boolean).join(', '),
+                disabled: !choices.has(value),
+            });
+        }
+        return { options, choices };
+    }, [matchingFavorites, props.declarationProjection, props.entry, props.selectedBackendTargetKey, props.selectedMachineId, props.teamModels]);
 
     const staleFavorites = React.useMemo(() => {
         const availableIds = new Set(selectableFavorites.map((model) => buildFavoriteOptionValue(model.modelSelection)));
@@ -407,7 +467,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             const modelRef = getFavoriteModelRef(favorite);
             const modelId = normalizeFavoriteModelId(modelRef.modelId);
             const identityKey = buildFavoriteOptionValue(favorite.selection);
-            if ((modelRef.providerConnectionId === null && !isFavoriteModelSelectableId(modelId))
+            if ((favorite.selection.v === 1 && favorite.selection.ref.providerConnectionId === null && !isFavoriteModelSelectableId(modelId))
                 || availableIds.has(identityKey)
                 || seen.has(identityKey)) continue;
             seen.add(identityKey);
@@ -420,6 +480,8 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         ...selectableFavorites.map((model) => ({
             value: buildFavoriteOptionValue(model.modelSelection),
             label: model.modelLabel,
+            // The saved Thinking after the name, as the Agent pane titles a favourite ("Opus 5.5 High").
+            ...(model.reasoningEffort ? { labelSuffix: formatReasoningEffortTierLabel(model.reasoningEffort) } : {}),
             icon: renderFavoriteModelOptionIcon({
                 entry: props.entry,
                 machineId: props.selectedMachineId,
@@ -432,6 +494,8 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             ),
         })),
         ...staleFavorites.map((favorite) => {
+            const team = teamFavorites.options.get(buildFavoriteOptionValue(favorite.selection));
+            if (team) return team;
             const modelId = normalizeFavoriteModelId(getFavoriteModelRef(favorite).modelId);
             const refused = refusedPresentationByValue.get(buildFavoriteOptionValue(favorite.selection));
             if (refused) {
@@ -447,6 +511,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             return {
                 value: buildFavoriteOptionValue(favorite.selection),
                 label: modelLabel,
+                ...(favorite.reasoningEffort ? { labelSuffix: formatReasoningEffortTierLabel(favorite.reasoningEffort) } : {}),
                 icon: renderFavoriteModelOptionIcon({
                     entry: props.entry,
                     machineId: props.selectedMachineId,
@@ -472,24 +537,33 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         refusedPresentationByValue,
         selectableFavorites,
         staleFavorites,
+        teamFavorites,
     ]);
 
     const favoriteValues = React.useMemo(() => options.map((option) => option.value), [options]);
-    const availableValues = React.useMemo(() => selectableFavorites.map((model) => (
-        buildFavoriteOptionValue(model.modelSelection)
-    )), [props.entry, selectableFavorites]);
+    const availableValues = React.useMemo(() => [
+        ...selectableFavorites.map(model => buildFavoriteOptionValue(model.modelSelection)),
+        ...teamFavorites.choices.keys(),
+    ], [selectableFavorites, teamFavorites]);
     const staleFavoriteByValue = React.useMemo(() => new Map(staleFavorites.map((favorite) => {
         const modelId = normalizeFavoriteModelId(getFavoriteModelRef(favorite).modelId);
         return [buildFavoriteOptionValue(favorite.selection), favorite] as const;
     })), [props.entry, staleFavorites]);
-    const modelByValue = React.useMemo(() => new Map(selectableFavorites.map((model) => [
-        buildFavoriteOptionValue(model.modelSelection),
-        {
+    const providerGroups = providersFeatureEnabled ? providerProjection.data?.groups : undefined;
+    const modelByValue = React.useMemo(() => new Map(selectableFavorites.map((model) => {
+        const ref = model.modelSelection.ref;
+        const descriptor = ref.providerConnectionId === null ? null : resolveSessionModelSourceDescriptor({
+            selected: ref,
+            providerGroups: providerGroups ?? [],
+        });
+        return [buildFavoriteOptionValue(model.modelSelection), {
             modelSelection: model.modelSelection,
             modelId: model.modelId,
             modelLabel: model.modelLabel,
-        },
-    ] as const)), [props.entry, selectableFavorites]);
+            reasoningEffort: model.reasoningEffort,
+            modelConfigOptions: descriptor?.modelOptions,
+        }] as const;
+    })), [providerGroups, selectableFavorites]);
     const modelOptionByValue = React.useMemo(() => new Map(selectableFavorites.flatMap((model) => {
         const option = findModelOptionForEffectiveModelId(modelOptions, model.modelId);
         return option ? [[buildFavoriteOptionValue(model.modelSelection), option] as const] : [];
@@ -509,20 +583,27 @@ function FavoriteBackendModelsCollector(props: Readonly<{
                 },
             }
             : null);
-    const selectedValue = props.selectedBackendTargetKey === props.entry.backendTargetKey
-        && selectedModelSelection?.ref.agentTargetKey === props.entry.backendTargetKey
-        ? buildFavoriteOptionValue(selectedModelSelection)
-        : '';
+    const selectedTeam = props.teamModels?.selectedTeamCredentialModel;
+    const selectedValue = props.selectedBackendTargetKey !== props.entry.backendTargetKey ? ''
+        : selectedTeam ? favoriteModelPickerKey(selectedTeam)
+        : selectedModelSelection?.ref.agentTargetKey === props.entry.backendTargetKey
+            ? buildFavoriteOptionValue(selectedModelSelection) : '';
     const selectedOption = options.find((option) => option.value === selectedValue) ?? null;
     const selectedModelOption = modelOptionByValue.get(selectedValue) ?? null;
+    const selectedProviderConnectionId = selectedModelSelection
+        ? readSessionModelRefProviderConnectionId(selectedModelSelection.ref) : null;
     const selectedOptionControls = React.useMemo(() => {
-        const baseControls = selectedModelOption?.modelOptions?.length
+        const modelConfigOptions = selectedValue
+            && selectedProviderConnectionId
+            ? modelByValue.get(selectedValue)?.modelConfigOptions
+            : selectedModelOption?.modelOptions;
+        const baseControls = modelConfigOptions?.length
             ? [...(computeAcpConfigOptionControlsForProvider({
                 providerId: resolveNewSessionOperationalProviderId({
                     backendTarget: props.entry.backendTarget,
                     runtimeCarrierAgentId: props.entry.agentId,
                 }),
-                configOptions: selectedModelOption.modelOptions,
+                configOptions: modelConfigOptions,
                 overrides: Object.fromEntries(
                     Object.entries(props.selectedConfigOverrides ?? {}).map(([optionId, value]) => [optionId, { value }]),
                 ),
@@ -537,24 +618,31 @@ function FavoriteBackendModelsCollector(props: Readonly<{
     }, [
         props.entry,
         props.selectedConfigOverrides,
+        modelByValue,
         selectedModelOption,
         selectedModelSelection?.ref.modelId,
+        selectedProviderConnectionId,
+        selectedValue,
     ]);
+    const favoritesReady = matchingFavorites.length > 0
+        && staleFavorites.every(favorite => teamFavorites.choices.has(buildFavoriteOptionValue(favorite.selection)));
     const unifiedProbe = React.useMemo(() => mergeOptionPickerProbes([
-        modelProbe ?? null,
-        providerProjection.loading
+        favoritesReady && modelProbe.phase === 'loading' ? { ...modelProbe, phase: 'idle' } : modelProbe,
+        providerProjection.loading && !favoritesReady
             ? { phase: 'loading' as const }
             : { phase: 'idle' as const, onRefresh: () => { void providerProjection.refresh(); } },
-    ]), [modelProbe, providerProjection.loading, providerProjection.refresh]);
+    ]), [favoritesReady, modelProbe, providerProjection.loading, providerProjection.refresh]);
 
+    const { entry, onSnapshot } = props;
     React.useEffect(() => {
-        props.onSnapshot(props.entry.backendTargetKey, {
-            entry: props.entry,
+        onSnapshot(entry.backendTargetKey, {
+            entry,
             modelOptions,
             options,
             favoriteValues,
             availableValues,
             staleFavoriteByValue,
+            teamModelsByValue: teamFavorites.choices,
             modelByValue,
             selectedOptionControls,
             selectedValue,
@@ -566,16 +654,19 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         });
     }, [
         availableValues,
+        entry,
         favoriteValues,
         modelByValue,
         modelOptions,
+        onSnapshot,
         options,
-        props,
         selectedOptionControls,
         selectedOption?.label,
         selectedValue,
         staleFavoriteByValue,
+        teamFavorites,
         unifiedProbe,
+        providerProjection.error,
         providerProjection.refreshFailures,
         providerProjection.refresh,
     ]);
@@ -586,7 +677,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
 export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDetailProps) {
     // New Session already owns demand for this exact Machine's Agent catalog.
     // Opening Favorites shares that current answer instead of loading once per Agent.
-    const declarations = useDaemonMergedProjectionInputs({ machineId: props.selectedMachineId,
+    const declarations = useDaemonMergedProjectionInputs({ sections: PROVIDER_DECLARATION_CONTEXT_SECTIONS, machineId: props.selectedMachineId,
         serverId: props.capabilityServerId, enabled: Boolean(props.selectedMachineId), load: false });
     const declarationProjection = declarations.phase === 'ready' ? declarations.inputs?.pluginProjectionV2 ?? null : null;
     const favoriteBackendEntries = React.useMemo(() => props.resolvedBackendEntries.filter((entry) => {
@@ -654,8 +745,49 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
         }
         return out;
     }, [orderedSnapshots]);
+    const selectFavorite = React.useCallback((value: string) => {
+        const snapshot = snapshotByOptionValue.get(value);
+        const teamModel = snapshot?.teamModelsByValue.get(value);
+        if (teamModel) {
+            void props.teamModels?.onSelectTeamCredentialModel?.(teamModel);
+            return;
+        }
+        const model = snapshot?.modelByValue.get(value);
+        if (!snapshot || !model || !availableValues.has(value)) return;
+        const providerId = resolveNewSessionOperationalProviderId({
+            backendTarget: snapshot.entry.backendTarget,
+            runtimeCarrierAgentId: snapshot.entry.agentId,
+        });
+        props.onSelectFavoriteModel(
+            snapshot.entry,
+            model.modelSelection,
+            sanitizeNewSessionConfigOverridesForModelSelection({
+                providerId,
+                configOptions: null,
+                modelOptions: snapshot.modelOptions,
+                selectedModelId: model.modelId,
+                selectedModelConfigOptions: model.modelSelection.ref.providerConnectionId === null
+                    ? undefined : model.modelConfigOptions ?? [],
+                selectedConfigOverrides: model.reasoningEffort === undefined
+                    ? props.selectedConfigOverrides
+                    : {
+                        ...props.selectedConfigOverrides,
+                        [PROVIDER_REASONING_EFFORT_OPTION_ID]: model.reasoningEffort,
+                    },
+            }),
+        );
+    }, [availableValues, props.onSelectFavoriteModel, props.selectedConfigOverrides, props.teamModels, snapshotByOptionValue]);
+    const shortcutSlotByKey = React.useMemo(() => new Map(
+        [...assignFavoriteModelSlots(props.favoriteModelSelections.map(({ selection }) => buildFavoriteOptionValue(selection)))]
+            .filter(([key]) => availableValues.has(key)),
+    ), [availableValues, props.favoriteModelSelections]);
+    const quickActionShortcuts = React.useMemo(() => [...shortcutSlotByKey].map(([key, slot]) => ({
+        shortcut: `cmd+${slot}` as const,
+        onActivate: () => selectFavorite(key),
+    })), [selectFavorite, shortcutSlotByKey]);
     const favoriteOptions = React.useMemo<OptionPickerFavoriteOptions<string>>(() => ({
         values: favoriteValues,
+        shortcutSlotByKey,
         isFavoritable: (option) => favoriteValues.has(option.value) || availableValues.has(option.value),
         onToggle: (option) => {
             const snapshot = snapshotByOptionValue.get(option.value);
@@ -674,6 +806,7 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
         favoriteValues,
         props.onRemoveFavoriteModelSelection,
         props.onToggleFavoriteModel,
+        shortcutSlotByKey,
         snapshotByOptionValue,
     ]);
 
@@ -688,6 +821,7 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
                     selectedBackendTargetKey={props.selectedBackendTargetKey}
                     selectedModelId={props.selectedModelId}
                     selectedModelSelection={props.selectedModelSelection}
+                    teamModels={props.teamModels}
                     selectedConfigOverrides={props.selectedConfigOverrides}
                     selectedMachineId={props.selectedMachineId}
                     capabilityServerId={props.capabilityServerId}
@@ -762,26 +896,9 @@ export function NewSessionFavoriteModelsDetail(props: NewSessionFavoriteModelsDe
                         );
                     }}
                     favoriteOptions={favoriteOptions}
-                    onSelect={(value) => {
-                        const snapshot = snapshotByOptionValue.get(value);
-                        const model = snapshot?.modelByValue.get(value);
-                        if (!snapshot || !model || !availableValues.has(value)) return;
-                        const providerId = resolveNewSessionOperationalProviderId({
-                            backendTarget: snapshot.entry.backendTarget,
-                            runtimeCarrierAgentId: snapshot.entry.agentId,
-                        });
-                        props.onSelectFavoriteModel(
-                            snapshot.entry,
-                            model.modelSelection,
-                            sanitizeNewSessionConfigOverridesForModelSelection({
-                                providerId,
-                                configOptions: null,
-                                modelOptions: snapshot.modelOptions,
-                                selectedModelId: model.modelId,
-                                selectedConfigOverrides: props.selectedConfigOverrides ?? {},
-                            }),
-                        );
-                    }}
+                    quickActionShortcuts={quickActionShortcuts}
+                    autoFocusInputOnWeb={quickActionShortcuts.length > 0}
+                    onSelect={selectFavorite}
                 />
             ) : null}
         </View>

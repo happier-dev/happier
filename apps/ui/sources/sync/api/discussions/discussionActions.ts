@@ -2,9 +2,14 @@ import type { z } from 'zod/mini';
 import type { DiscussionCreateResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
-import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { ActionApprovalRequestCreatedResultSchema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { bindDiscussionActionHttpRequestV1, discussionActionOutputSchemaV1, hasProtectedDiscussionActionContextV1, readDiscussionCandidatesV1, projectDiscussionCandidateSessionQueryV1, projectDiscussionTaskFirstPostV1, readDiscussionTaskAnchorV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
+import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostResponseV1Schema, DiscussionReadResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
+import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/discussions/access';
 import { runResourceRecipientKeyPreparationV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionOpenedMessageV1Schema, DiscussionOpenedSummaryV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema, DiscussionReadInputV1Schema, DiscussionReadResultV1Schema, DiscussionReadStateResultV1Schema, DiscussionRenameInputV1Schema, type DiscussionActionInputV1ById } from '@happier-dev/protocol/discussions/actions';
@@ -16,11 +21,17 @@ import type { DiscussionMessageV1, DiscussionSummaryV1 } from '@happier-dev/prot
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
-import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { resolveSessionCollaborationAvailability, type SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { DiscussionPostResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Encryption } from '@/sync/encryption/encryption';
+import type { CryptoWorkerWorkClass } from '@/sync/encryption/nativeCryptoWorker/types';
 import { createResourceDataKey, openResourceDataKey, type ResourceDataKey } from '@/sync/encryption/resourceDataKey';
+import { isDataKeyOpeningCancelled } from '@/sync/encryption/dataKeyOpenings';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { randomUUID } from '@/platform/randomUUID';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -28,10 +39,13 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { prepareDiscussionExecutableParticipantInvitation, type DiscussionExecutableParticipantInviteInput } from './executableParticipantInvitation';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
-import { DiscussionCandidatesListInputV1Schema } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionAttentionResponseV1Schema, type DiscussionAttentionQueryV1 } from '@happier-dev/protocol/discussions/api';
+import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
+import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
+    DiscussionExactMessagesResponseV1Schema, type DiscussionAttentionQueryV1, type DiscussionExactMessagesRequestV1 } from '@happier-dev/protocol/discussions/api';
+import type { DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttentionResultV1Schema, type DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSettingsResponseV1Schema, type DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
@@ -41,8 +55,15 @@ import { encodeBase64 } from '@/encryption/base64';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { prepareDiscussionAttachmentUpload, requestDiscussionAttachmentUpload, readDiscussionAttachmentStoredContent } from './discussionAttachmentTransport';
 import { requestDiscussionHttp } from './discussionHttp';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readDemoServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { publishRecipientKeyEnvelopes } from '@/sync/api/recipientKeyEnvelopePublication';
+import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
+import { createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 type DiscussionAction = NonNullable<ActionExecutorDeps['discussionAction']>;
 type DiscussionActionResult<T extends DiscussionActionIdV1> = z.infer<(typeof DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1)[T]>;
@@ -51,78 +72,125 @@ const CLIENT_ACTION_OUTPUT_SCHEMAS = { ...DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1,
     'doc.edit.propose': DocCollaborationActionOutputSchemasV1['doc.edit.propose'] } as const;
 type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': DocCommentReplyInputV1; 'doc.edit.propose': DocEditProposeInputV1 };
 type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CLIENT_ACTION_OUTPUT_SCHEMAS)[T]>;
+type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>;
+export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey'>>;
+
 type AdapterOptions = Readonly<{
     scope: ServerAccountScope;
+    serverIdentityId?: string;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     accountMode?: 'plain' | 'e2ee';
     encryption: Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null;
     resolveEncryption?: () => Promise<Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'> | null>;
     ownerContentPublicKeyFingerprint?: string;
+    resolveCreationCrypto?: () => Promise<CreationCrypto>;
+    createTaskOptions?: () => TaskResourceClientOptionsV1;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
+    mutationKeyContext?: DiscussionMutationKeyContext;
     assertCurrent?: () => void;
 }>;
 function failure(errorCode: string) { return { ok: false as const, errorCode, error: errorCode }; }
 function refusal(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 
-async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1, input: unknown, signal?: AbortSignal, bodyOverride?: unknown): Promise<unknown> {
+async function readJson(options: AdapterOptions, actionId: DiscussionActionIdV1, input: unknown, signal?: AbortSignal, bodyOverride?: unknown,
+    accept?: string): Promise<unknown> {
     const bound = bindDiscussionActionHttpRequestV1(actionId, input);
     const body = bodyOverride ?? bound.body;
-    return readTransportJson(options, bound.path, bound.method, body, signal);
+    return readTransportJson(options, bound.path, bound.method, body, signal, false, accept);
 }
-async function readTransportJson(options: AdapterOptions, path: string, method: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+async function readTransportJson(options: AdapterOptions, path: string, method: string, body: unknown, signal?: AbortSignal,
+    recipientKeyPublication = false, accept?: string): Promise<unknown> {
     signal?.throwIfAborted();
-    const response = await requestDiscussionHttp(options, path, { method,
-        ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), signal });
+    const init = { method,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(accept || body !== undefined ? { headers: {
+            ...(accept ? { Accept: accept } : {}),
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        } } : {}), signal };
+    const response = recipientKeyPublication
+        ? await publishRecipientKeyEnvelopes(() => requestDiscussionHttp(options, path, init), signal)
+        : await requestDiscussionHttp(options, path, init);
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
+        const cause = payload && typeof payload === 'object' ? Reflect.get(payload, 'error') : undefined;
+        if (isDemoUnavailable(payload) || isDemoUnavailable(cause)) throw refusal(DEMO_UNAVAILABLE);
         const parsed = DiscussionErrorResponseV1Schema.safeParse(payload);
-        throw refusal(parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown');
+        const transient = readTransientAvailabilityFailure(cause);
+        throw Object.assign(refusal(transient?.code ?? (parsed.success ? parsed.data.error : response.status === 404 ? 'unsupported_action' : 'outcome_unknown')),
+            { status: response.status });
     }
     return payload;
 }
-async function resourceKey(options: AdapterOptions, row: DiscussionSummaryV1): Promise<ResourceDataKey | null> {
+async function readMutationKey(options: AdapterOptions, discussionId: string, signal?: AbortSignal, taskThread?: DiscussionSummaryV1 | null) {
+    const held = options.mutationKeyContext;
+    return resourceKey(options, taskThread ?? (held?.id === discussionId ? held : await getRawDiscussion(options, discussionId, signal)));
+}
+
+async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>,
+    workClass: CryptoWorkerWorkClass = 'interactive'): Promise<ResourceDataKey | null> {
     if (!row.keyReadiness) return null;
     try {
         const encryption = row.encryptionMode === 'e2ee' ? await options.resolveEncryption?.() ?? options.encryption : null;
+        if (row.taskKey) {
+            if (!encryption || row.dataEncryptionKey !== null) return null;
+            const { encryptedTaskKey, wrappedDiscussionKey } = row.taskKey;
+            const taskDataKey = await encryption.decryptEncryptionKey(encryptedTaskKey, { ...options.scope, workClass });
+            if (!taskDataKey) return null;
+            try {
+                const dataKey = await openDiscussionTaskWrappedKeyV1(wrappedDiscussionKey, taskDataKey, createUiTaskResourceCrypto(null).open);
+                return dataKey ? { mode: 'e2ee', dataKey, dataEncryptionKey: wrappedDiscussionKey } : null;
+            } finally { taskDataKey.fill(0); }
+        }
         return await openResourceDataKey({ mode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
-            ...(encryption ? { decryptDataEncryptionKey: envelope => encryption.decryptEncryptionKey(envelope, options.scope) } : {}) });
-    } catch { return null; }
+            ...(encryption ? { decryptDataEncryptionKey: envelope => encryption.decryptEncryptionKey(envelope, { ...options.scope, workClass }) } : {}) });
+    } catch (error) {
+        // A cancelled opening is not an unreadable (locked) Discussion.
+        if (isDataKeyOpeningCancelled(error)) throw error;
+        return null;
+    }
 }
-async function prepareDiscussionRecipients(options: AdapterOptions, row: DiscussionSummaryV1, signal?: AbortSignal) {
+async function prepareDiscussionRecipients(options: AdapterOptions, row: DiscussionSummaryV1, signal?: AbortSignal,
+    openedKey?: ResourceDataKey | null) {
     if (row.encryptionMode === 'plain') return;
-    const key = await resourceKey(options, row);
+    const key = openedKey === undefined ? await resourceKey(options, row) : openedKey;
     const path = (template: string) => template.replace(':discussionId', encodeURIComponent(row.id));
-    await runResourceRecipientKeyPreparationV1({ dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
+    await runResourceRecipientKeyPreparationV1({ purpose: 'discussion', dataKey: key?.dataKey ?? null, openedDataEncryptionKey: key?.dataEncryptionKey ?? null,
         randomBytes: getRandomBytes, signal,
         readCensus: async () => DiscussionAccessRecipientCensusResponseV1Schema.parse(await readTransportJson(options,
             path(DISCUSSION_HTTP_PATHS_V1.recipientCensus), 'GET', undefined, signal)),
         validateIdentity: census => { if (census.discussionId !== row.id) throw refusal('discussion_not_found'); },
         dataKeyChangedError: () => refusal('discussion_data_key_changed'),
         commit: async input => DiscussionRecipientKeyEnvelopeCommitResponseV1Schema.parse(await readTransportJson(options,
-            path(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), 'PUT', input, signal)),
+            path(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), 'PUT', input, signal, true)),
     });
 }
-async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, context: Parameters<DiscussionAction>[0]['context']) {
-    const key = await resourceKey(options, row);
-    const storedContext = resourceStoredContentContext(key);
-    const opened = await openSessionStoredContent(storedContext, row.titleContent);
+/** A Discussion's title opened with its own key; `null` when this device cannot open or read it. */
+async function openTitle(key: ResourceDataKey | null, titleContent: DiscussionSummaryV1['titleContent']): Promise<string | null> {
+    const opened = await openSessionStoredContent(resourceStoredContentContext(key), titleContent);
     const title = opened.status === 'ready' ? DiscussionTitleV1StoredSchema.safeParse(opened.value) : null;
+    return title?.success ? title.data.title : null;
+}
+async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, serverId: string, context: Parameters<DiscussionAction>[0]['context'],
+    workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
+    const key = openedKey === undefined ? await resourceKey(options, row, workClass) : openedKey;
+    const storedContext = resourceStoredContentContext(key);
+    const title = await openTitle(key, row.titleContent);
     const latestOpened = row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context) ? null
         : await openSessionStoredContent(storedContext, row.latestMessage.content);
     const latestContent = latestOpened?.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(latestOpened.value) : null;
-    const { titleContent: _titleContent, firstMessage, ...projection } = row;
-    return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title: title?.success ? title.data.title : null,
+    const { titleContent: _titleContent, firstMessage, taskKey: _taskKey, ...projection } = row;
+    return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title,
         ...(firstMessage === undefined ? {} : { firstMessage: firstMessage === null || key === null
-            ? null : await openMessage(options, key, firstMessage) }),
+            ? null : await openMessage(serverId, key, firstMessage) }),
         latestMessage: { ...row.latestMessage, ...(row.latestMessage.content === undefined ? {}
             : { content: latestContent?.success ? latestContent.data : null }) } });
 }
-async function openMessage(options: AdapterOptions, key: ResourceDataKey | null, row: DiscussionMessageV1) {
+async function openMessage(serverId: string, key: ResourceDataKey | null, row: DiscussionMessageV1) {
     const opened = await openSessionStoredContent(resourceStoredContentContext(key), row.content);
     const content = opened.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(opened.value) : null;
     return DiscussionOpenedMessageV1Schema.parse({ ...row, content: content?.success ? content.data : null,
-        messageRef: createDiscussionMessageRefV1({ serverId: options.scope.serverId, discussionId: row.discussionId }, row) });
+        messageRef: createDiscussionMessageRefV1({ serverId, discussionId: row.discussionId }, row) });
 }
 async function getRawDiscussion(options: AdapterOptions, discussionId: string, signal?: AbortSignal) {
     const value = DiscussionDetailsResponseV1Schema.parse(await readJson(options, 'discussion.get', { discussionId }, signal));
@@ -153,7 +221,7 @@ function equality(key: ResourceDataKey, canonicalIntent: string) {
 
 /** One host adapter; grants stay server-owned and content uses the Discussion's own key. */
 export function createDiscussionActionAdapter(options: AdapterOptions): DiscussionAction {
-    return async ({ actionId, input, context, signal }) => {
+    const execute: DiscussionAction = async ({ actionId, input, context, signal }) => {
         if (options.availability === 'unavailable') return failure('unsupported_action');
         if (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, options.scope.serverId)) return failure('discussion_not_found');
         let dispatched = false;
@@ -161,6 +229,33 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
         try {
             const assertCurrent = () => { signal?.throwIfAborted(); options.assertCurrent?.(); };
             assertCurrent();
+            // Plugin Actions compose portable references with other Account resources.
+            const serverId = (context.surface === 'plugin' ? options.serverIdentityId : undefined) ?? options.scope.serverId;
+            const envelope = { v: 1 as const, serverId };
+            let taskThread: DiscussionSummaryV1 | null = null;
+            if (actionId === 'discussion.get' || actionId === 'discussion.read' || actionId === 'discussion.post' || actionId === 'discussion.reply') {
+                const targeted = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
+                if ('anchorTask' in targeted) {
+                    const { anchorTask, ...operands } = targeted;
+                    const readThread = () => readDiscussionTaskAnchorV1(anchorTask, options.scope.accountId,
+                        bound => readTransportJson(options, bound.path, bound.method, bound.body, signal));
+                    taskThread = await readThread();
+                    let retryLocalId: string | undefined;
+                    if (!taskThread && actionId === 'discussion.post' && !hasProtectedDiscussionActionContextV1(context)) {
+                        const localId = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(targeted).localId ?? randomUUID();
+                        const created = await execute({ actionId: 'discussion.create', input: projectDiscussionTaskFirstPostV1(targeted, localId), context, signal });
+                        const value = DiscussionCreateResultV1Schema.safeParse(created);
+                        if (value.success) return DiscussionPostResultV1Schema.parse({ ...envelope,
+                            message: value.data.firstMessage, messageSeq: value.data.discussion.messageSeq });
+                        if (!created || typeof created !== 'object' || !('errorCode' in created)
+                            || created.errorCode !== 'discussion_task_thread_exists') return created;
+                        taskThread = await readThread();
+                        retryLocalId = localId;
+                    }
+                    if (!taskThread) return failure('discussion_not_found');
+                    input = { ...operands, discussionId: taskThread.id, ...(retryLocalId ? { localId: retryLocalId } : {}) };
+                }
+            }
             if (actionId === 'discussion.attachment.read') {
                 const args = DiscussionAttachmentReadInputV1Schema.parse(input);
                 const summary = await getRawDiscussion(options, args.discussionId, signal);
@@ -170,18 +265,50 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     discussionId: args.discussionId, messageId: args.messageId, ...(args.throughSeq === undefined ? {} : { throughSeq: args.throughSeq }) }, signal));
                 const row = page.messages.find(message => message.id === args.messageId && message.discussionId === args.discussionId);
                 if (!row) return failure('discussion_content_unavailable');
-                const opened = await openMessage(options, key, row);
+                const opened = await openMessage(serverId, key, row);
                 const reference = opened.content === null ? undefined : readDiscussionAttachmentReferencesV1(opened.content).find(file => file.blobId === args.blobId);
                 if (!reference) return failure('discussion_content_unavailable');
                 const stored = await readDiscussionAttachmentStoredContent({ ...args, request: options.request, assertCurrent }, signal);
+                if ('removedByAccountId' in stored) return stored;
                 const bytes = await openBinaryContent({ reference, content: stored.content, mode: key.mode,
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null });
                 assertCurrent();
                 return DiscussionAttachmentReadResultV1Schema.parse({ ...reference, bytesBase64: encodeBase64(bytes) });
             }
             if (actionId === 'discussion.candidates.list') {
+                const args = DiscussionCandidatesListInputV1Schema.parse(input);
+                if (args.source === 'sessions') {
+                    // The UI needs the ordinary opened row, not only an opaque identity. Applying
+                    // through the listing owner also gives sent mentions the same exact-Home title.
+                    const [{ fetchSessionListQueryPageForServerAccountScope }, { storage }, { readSessionListRowForServerId }] = await Promise.all([
+                        import('@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope'),
+                        import('@/sync/domains/state/storageStore'),
+                        import('@/sync/domains/session/listing/sessionListRowStateLookup'),
+                    ]);
+                    assertCurrent();
+                    dispatched = true;
+                    const roster = args.discussionId ? DiscussionParticipantsListResponseV1Schema.parse(await readTransportJson(options,
+                        DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', encodeURIComponent(args.discussionId)), 'GET', undefined, signal)) : null;
+                    if (roster && roster.discussionId !== args.discussionId) throw refusal('discussion_not_found');
+                    const page = await fetchSessionListQueryPageForServerAccountScope({
+                        scope: options.scope, query: projectDiscussionCandidateSessionQueryV1(args),
+                        request: options.request, signal, isCurrent: () => { assertCurrent(); return true; },
+                    });
+                    assertCurrent();
+                    if (!page.current) return failure('canceled');
+                    const rows = storage.getState().sessionListRowsByServerId;
+                    const candidates = page.sessionIds.map(sessionId => ({ kind: 'session' as const,
+                        selection: { kind: 'session' as const, session: { serverId: options.scope.serverId, sessionId } }, label: null }));
+                    return DiscussionCandidatesListResultV1Schema.parse({ v: 1, serverId: options.scope.serverId,
+                        source: args.source, nextCursor: page.nextCursor,
+                        candidates: projectDiscussionInviteCandidatesV1({ scope: options.scope, candidates, roster,
+                            sessionAccess: new Map(page.sessionIds.map(sessionId => [sessionId,
+                                readSessionListRowForServerId(rows, options.scope.serverId, sessionId)?.access ?? null])),
+                            isSameHome: serverId => areServerProfileIdentifiersEquivalent(serverId, options.scope.serverId) }),
+                    });
+                }
                 return await readDiscussionCandidatesV1({ scope: options.scope,
-                    args: DiscussionCandidatesListInputV1Schema.parse(input), signal,
+                    args, signal,
                     isSameHome: serverId => areServerProfileIdentifiersEquivalent(serverId, options.scope.serverId),
                     request: async request => {
                         dispatched = true;
@@ -198,17 +325,30 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             }
             let body: unknown;
             let byteUpload: ReturnType<typeof prepareDiscussionAttachmentUpload> | undefined;
+            let mutationKey: ResourceDataKey | null = null;
             if (actionId === 'discussion.create') {
-                if (!options.accountMode) return failure('discussion_encryption_mode_mismatch');
                 const args = DiscussionCreateInputV1Schema.parse(input);
+                const internalTask = args.anchor?.kind === 'task' && isInternalTaskReferenceV1(args.anchor.entry) ? args.anchor.entry : null;
+                const account = internalTask ? null : await options.resolveCreationCrypto?.() ?? options;
+                if (!internalTask && !account?.accountMode) return failure('discussion_encryption_mode_mismatch');
                 // Selector intent is front-door-only; the storage writer/equality owner sees concrete refs.
                 const participants = args.participants === undefined ? undefined : DiscussionInitialParticipantsV1Schema.parse(args.participants);
                 const creationLocalId = args.creationLocalId ?? randomUUID();
                 const messageLocalId = args.firstMessage.localId ?? randomUUID();
-                const retained = options.accountMode === 'e2ee' ? await findCreatedDiscussion(options, creationLocalId, signal) : null;
-                const key = retained ? await resourceKey(options, retained) : await createResourceDataKey({ mode: options.accountMode,
-                    ...(options.encryption ? { encryptDataEncryptionKey: value => options.encryption!.encryptEncryptionKey(value) } : {}) });
-                if (!key || (key.mode === 'e2ee' && !options.ownerContentPublicKeyFingerprint)) return failure('discussion_encryption_mode_mismatch');
+                const retained = account?.accountMode === 'e2ee' || internalTask ? await findCreatedDiscussion(options, creationLocalId, signal) : null;
+                let taskKey: DiscussionCreateRequestV1['taskKey'] = retained?.taskKey ? { wrappedDiscussionKey: retained.taskKey.wrappedDiscussionKey } : undefined;
+                let key: ResourceDataKey | null;
+                if (retained) key = await resourceKey(options, retained);
+                else if (internalTask) {
+                    if (!options.createTaskOptions) return failure('task_storage_unavailable');
+                    const prepared = await prepareTaskDiscussionKeyV1(internalTask, options.createTaskOptions());
+                    taskKey = prepared.taskKey;
+                    key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
+                        : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
+                } else key = await createResourceDataKey({ mode: account!.accountMode!,
+                    ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
+                if (!key || (key.mode === 'e2ee' && !taskKey && !account?.ownerContentPublicKeyFingerprint)) return failure('discussion_encryption_mode_mismatch');
+                mutationKey = key;
                 const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });
                 const content = DiscussionMessageContentV1Schema.parse(args.firstMessage.content);
                 const bindings = buildDiscussionAttachmentBindingsV1(content, key.mode === 'plain' ? 'plain' : 'encrypted');
@@ -223,8 +363,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         anchor: args.anchor, participants,
                         firstMessage: { localId: messageLocalId, content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget } })),
                     anchor: args.anchor, participants,
-                    ...(key.mode === 'e2ee' ? { dataEncryptionKey: key.dataEncryptionKey,
-                        expectedOwnerContentPublicKeyFingerprint: options.ownerContentPublicKeyFingerprint } : {}),
+                    ...(taskKey ? { taskKey } : key.mode === 'e2ee' ? { dataEncryptionKey: key.dataEncryptionKey,
+                        expectedOwnerContentPublicKeyFingerprint: account?.ownerContentPublicKeyFingerprint } : {}),
                     firstMessage: { localId: messageLocalId, content: messageContent.content, authoredContent: content, mentionedAccountIds, mentionedSessionIds,
                         replyTarget: args.firstMessage.replyTarget,
                         requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.firstMessage.replyTarget })) } });
@@ -234,8 +374,9 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null, assertCurrent });
             } else if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const args = DiscussionPostInputV1Schema.parse(input);
-                const key = await resourceKey(options, await getRawDiscussion(options, args.discussionId, signal));
+                const key = await readMutationKey(options, args.discussionId, signal, taskThread);
                 if (!key) return failure('discussion_encryption_mode_mismatch');
+                mutationKey = key;
                 const content = DiscussionMessageContentV1Schema.parse(args.content);
                 const bindings = buildDiscussionAttachmentBindingsV1(content, key.mode === 'plain' ? 'plain' : 'encrypted');
                 const sealed = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse(content));
@@ -248,12 +389,20 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget,
                     requestEqualityEvidenceV1: equality(key, serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content, ...bindings, mentionedAccountIds, mentionedSessionIds, replyTarget: args.replyTarget })) });
                 const references = readDiscussionAttachmentReferencesV1(content);
-                if (references.length > 0) byteUpload = prepareDiscussionAttachmentUpload({ operation: actionId === 'discussion.reply' ? 'reply' : 'post',
+                // A reopened committed ask already owns its files. The Post
+                // owner still verifies the exact equality tag and bindings;
+                // replay need not reacquire device-local upload sources.
+                const committedFiles = references.length > 0 && !options.attachmentSources?.length && args.localId
+                    ? DiscussionMessagesResponseV1Schema.parse(await readJson(options, 'discussion.read', {
+                        discussionId: args.discussionId, localId: args.localId,
+                    }, signal)).messages.some(message => message.localId === args.localId)
+                    : false;
+                if (references.length > 0 && !committedFiles) byteUpload = prepareDiscussionAttachmentUpload({ operation: actionId === 'discussion.reply' ? 'reply' : 'post',
                     body, discussionId: args.discussionId, references, sources: options.attachmentSources ?? [], mode: key.mode,
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null, assertCurrent });
             } else if (actionId === 'discussion.rename') {
                 const args = DiscussionRenameInputV1Schema.parse(input);
-                const key = await resourceKey(options, await getRawDiscussion(options, args.discussionId, signal));
+                const key = await readMutationKey(options, args.discussionId, signal);
                 const sealed = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse({ v: 1, title: args.title }));
                 if (sealed.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'rename', titleContent: sealed.content });
@@ -262,10 +411,16 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 dispatched = true;
                 return options.request(path, init);
             } };
+            const messageRead = actionId === 'discussion.read' ? DiscussionReadInputV1Schema.parse(input) : undefined;
+            const listRead = actionId === 'discussion.list' ? DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.list'].parse(input) : undefined;
+            const archiveDemand = listRead?.state === 'active' && listRead.cursor === undefined
+                && listRead.anchorDocArtifactId === undefined && listRead.anchorCanvasArtifactId === undefined
+                && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal)
-                : await readJson(dispatchOptions, actionId, input, signal, body);
+                : await readJson(dispatchOptions, actionId, input, signal, body,
+                    archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
+                        : messageRead?.messageId === undefined ? undefined : DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1);
             assertCurrent();
-            const envelope = { v: 1 as const, serverId: options.scope.serverId };
             if (actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set') {
                 const args = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(input);
                 const value = DiscussionSettingsResponseV1Schema.parse(payload);
@@ -274,41 +429,50 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             }
             if (actionId === 'discussion.list') {
                 const value = DiscussionListResponseV1Schema.parse(payload);
-                const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, context)));
+                const discussions = await Promise.all(value.discussions.map(row => openSummary(options, row, serverId, context, 'bulk')));
                 return DiscussionListResultV1Schema.parse({ ...envelope, discussions, nextCursor: value.nextCursor,
+                    ...(value.hasArchived === undefined ? {} : { hasArchived: value.hasArchived }),
                     incomplete: discussions.some(row => row.title === null || row.latestMessage.content === null) });
             }
             if (actionId === 'discussion.get' || actionId === 'discussion.rename' || actionId === 'discussion.archive' || actionId === 'discussion.restore') {
                 const value = DiscussionDetailsResponseV1Schema.parse(payload);
-                return DiscussionDetailsResultV1Schema.parse({ ...envelope, discussion: await openSummary(options, value.discussion, context),
+                const key = actionId === 'discussion.get' ? await resourceKey(options, value.discussion) : undefined;
+                const discussion = await openSummary(options, value.discussion, serverId, context, 'interactive', key);
+                const opened = DiscussionDetailsResultV1Schema.parse({ ...envelope, discussion,
                     ...('ownedSessions' in value ? { ownedSessions: value.ownedSessions } : {}) });
+                if (actionId === 'discussion.get' && key?.mode === 'e2ee'
+                    && value.discussion.recipientKeyPreparationRequired === true) {
+                    // Home projects repair demand. A later demanded open retries a failed repair.
+                    fireAndForget(Promise.resolve().then(() => prepareDiscussionRecipients(options, value.discussion, signal, key)));
+                }
+                return opened;
             }
-            if (actionId === 'discussion.read') {
-                const args = DiscussionReadInputV1Schema.parse(input);
+            if (messageRead) {
                 const value = DiscussionMessagesResponseV1Schema.parse(payload);
-                if (value.messages.some(row => row.discussionId !== args.discussionId)) throw refusal('outcome_unknown');
-                const key = await resourceKey(options, await getRawDiscussion(options, args.discussionId, signal));
-                const messages = await Promise.all(value.messages.map(row => openMessage(options, key, row)));
-                return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
+                if (value.messages.some(row => row.discussionId !== messageRead.discussionId)) throw refusal('outcome_unknown');
+                const key = value.messages.length === 0 ? null : await resourceKey(options,
+                    value.keyContext ?? taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
+                const messages = await Promise.all(value.messages.map(row => openMessage(serverId, key, row)));
+                return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: messageRead.discussionId, messages,
                     hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
             }
             if (actionId === 'discussion.create') {
                 const value = DiscussionCreateResponseV1Schema.parse(payload);
                 if (value.firstMessage.discussionId !== value.discussion.id) throw refusal('outcome_unknown');
-                if (DiscussionCreateInputV1Schema.parse(input).participants?.some(participant => participant.kind === 'account')) {
+                const args = DiscussionCreateInputV1Schema.parse(input);
+                if (!value.discussion.taskKey && (args.firstMessage.replyTarget?.kind === 'doc_passage' || args.firstMessage.replyTarget?.kind === 'canvas_node'
+                    || args.participants?.some(participant => participant.kind === 'account'))) {
                     preparingRecipients = true;
                     await prepareDiscussionRecipients(options, value.discussion, signal);
                     preparingRecipients = false;
                 }
-                const key = await resourceKey(options, value.discussion);
-                return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await openSummary(options, value.discussion, context), firstMessage: await openMessage(options, key, value.firstMessage) });
+                return DiscussionCreateResultV1Schema.parse({ ...envelope, discussion: await openSummary(options, value.discussion, serverId, context, 'interactive', mutationKey), firstMessage: await openMessage(serverId, mutationKey, value.firstMessage) });
             }
             if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const args = DiscussionPostInputV1Schema.parse(input);
                 const value = DiscussionPostResponseV1Schema.parse(payload);
                 if (value.message.discussionId !== args.discussionId) throw refusal('outcome_unknown');
-                const key = await resourceKey(options, await getRawDiscussion(options, args.discussionId, signal));
-                return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(options, key, value.message), messageSeq: value.messageSeq });
+                return DiscussionPostResultV1Schema.parse({ ...envelope, message: await openMessage(serverId, mutationKey, value.message), messageSeq: value.messageSeq });
             }
             if (actionId === 'discussion.read_state.set') return DiscussionReadStateResultV1Schema.parse({ ...envelope, cursor: DiscussionReadResponseV1Schema.parse(payload) });
             if (actionId === 'discussion.invite' || actionId === 'discussion.access.grants.set') {
@@ -325,55 +489,72 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
             const retiredEffect = dispatched && isActionEffectResult(getActionSpec(actionId).sideEffectClass) && isActionAccountScopeChangedError(error);
             const code = preparingRecipients || retiredEffect ? 'outcome_unknown' : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : dispatched ? 'outcome_unknown' : signal?.aborted ? 'canceled' : 'discussion_invalid_content';
-            return failure(code);
+            return { ...failure(code), failureCause: projectActionFailureCauseV1(error, actionId) };
         }
     };
+    return execute;
+}
+
+export async function readHomeCollaborationAvailability(serverId: string): Promise<SessionCollaborationAvailability> {
+    const snapshot = await getServerFeaturesSnapshot({ serverId });
+    return resolveSessionCollaborationAvailability(resolveRuntimeFeatureDecisionFromSnapshot({
+        featureId: 'sharing.session', settings: storage.getState().settings, snapshot,
+        scope: { scopeKind: 'spawn', serverId },
+    })?.state === 'enabled');
 }
 
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
-    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[]) {
+    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
     account.assertCurrent();
     const scope = { serverId: account.serverId, accountId: account.accountId };
     const request = (path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' });
-    if (args.actionId !== 'discussion.create') {
-        return createDiscussionActionAdapter({ scope, request, encryption: null, availability, attachmentSources, assertCurrent: () => account.assertCurrent(),
-            resolveEncryption: async () => {
-                account.assertCurrent();
-                const { encryption } = await account.resolveAccountEncryption();
-                account.assertCurrent();
-                return encryption;
-            } })(args);
-    }
-    const { accountMode, encryption } = await account.resolveAccountEncryption();
-    let ownerContentPublicKeyFingerprint: string | undefined;
-    if (accountMode === 'e2ee') {
-        const { createAccountScopedCryptoMaterialSnapshotV1 } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
-        const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
-        const { decodeBase64 } = await import('@/encryption/base64');
-        const { isDataKeyAuthCredentials } = await import('@/auth/storage/tokenStorage');
-        ownerContentPublicKeyFingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-            material: resolveAccountScopedCryptoMaterialFromCredentials(account.credentials),
-            ...(isDataKeyAuthCredentials(account.credentials) ? { dataKeyPublicKey: decodeBase64(account.credentials.encryption.publicKey, 'base64') } : {}) }).contentPublicKeyFingerprint;
-    }
-    account.assertCurrent();
-    return createDiscussionActionAdapter({ scope, accountMode, encryption, ownerContentPublicKeyFingerprint, availability, request,
-        attachmentSources, assertCurrent: () => account.assertCurrent() })(args);
+    return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources, mutationKeyContext,
+        assertCurrent: () => account.assertCurrent(),
+        createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
+            request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
+            resolveEncryption: async () => (await account.resolveAccountEncryption(args.signal)).encryption }),
+        resolveEncryption: async () => {
+            account.assertCurrent();
+            const { encryption } = await account.resolveAccountEncryption();
+            account.assertCurrent();
+            return encryption;
+        },
+        resolveCreationCrypto: async () => {
+            const { accountMode, encryption } = await account.resolveAccountEncryption();
+            let ownerContentPublicKeyFingerprint: string | undefined;
+            if (accountMode === 'e2ee') {
+                const { createAccountScopedCryptoMaterialSnapshotV1 } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+                const { resolveAccountScopedCryptoMaterialFromCredentials } = await import('@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials');
+                const { decodeBase64 } = await import('@/encryption/base64');
+                const { isDataKeyAuthCredentials } = await import('@/auth/storage/tokenStorage');
+                ownerContentPublicKeyFingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+                    material: resolveAccountScopedCryptoMaterialFromCredentials(account.credentials),
+                    ...(isDataKeyAuthCredentials(account.credentials) ? { dataKeyPublicKey: decodeBase64(account.credentials.encryption.publicKey, 'base64') } : {}) }).contentPublicKeyFingerprint;
+            }
+            account.assertCurrent();
+            return { accountMode, encryption, ownerContentPublicKeyFingerprint };
+        } })(args);
 }
 
 export type DiscussionClientOutcome<T> =
     | Readonly<{ kind: 'succeeded'; value: T }>
     | Readonly<{ kind: 'approval_request_created'; artifactId: string; actionId: string }>
-    | Readonly<{ kind: 'failed'; errorCode: string }>;
+    | Readonly<{ kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1 }>;
 
 export type DiscussionExecutableParticipantInviteOutcome = Exclude<DiscussionClientOutcome<DiscussionActionResult<'discussion.invite'>>, Readonly<{ kind: 'failed' }>>
-    | Readonly<{ kind: 'failed'; errorCode: string; value?: DiscussionActionResult<'discussion.invite'> }>
+    | Readonly<{ kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1; value?: DiscussionActionResult<'discussion.invite'> }>
     | Readonly<{ kind: 'checking'; value?: DiscussionActionResult<'discussion.invite'> }>;
+
+export type DiscussionPostOutcome = Exclude<DiscussionClientOutcome<DiscussionPostResultV1>, Readonly<{ kind: 'failed' }>>
+    | Readonly<{ kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1; stage?: 'participant_invitation' }>;
 
 /** Batch codec for owner-native attention; keys and messages come in the same admitted response. */
 export async function readDiscussionAttentionPage(options: AdapterOptions, input: DiscussionAttentionQueryV1 = {}, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>> {
     if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
     try {
         const query = new URLSearchParams();
+        if (input.discussionId !== undefined) query.set('discussionId', input.discussionId);
+        if (input.afterCursor !== undefined) query.set('afterCursor', input.afterCursor);
         if (input.cursor) query.set('cursor', input.cursor);
         if (input.limit !== undefined) query.set('limit', String(input.limit));
         const suffix = query.size ? `?${query}` : '';
@@ -381,33 +562,104 @@ export async function readDiscussionAttentionPage(options: AdapterOptions, input
             `${DISCUSSION_HTTP_PATHS_V1.attention}${suffix}`, 'GET', undefined, signal));
         const discussions = await Promise.all(page.discussions.map(async entry => {
             if (entry.occurrences.some(occurrence => occurrence.message.discussionId !== entry.discussion.id)) throw refusal('discussion_invalid_content');
-            const key = await resourceKey(options, entry.discussion);
-            return { discussion: await openSummary(options, entry.discussion, { surface: 'ui', serverId: options.scope.serverId }),
-                occurrences: await Promise.all(entry.occurrences.map(async occurrence => ({ type: occurrence.type,
-                    message: await openMessage(options, key, occurrence.message) }))) };
+            const workClass = input.discussionId ? 'interactive' : 'bulk';
+            const key = await resourceKey(options, entry.discussion, workClass);
+            const [discussion, occurrences] = await Promise.all([
+                openSummary(options, entry.discussion, options.scope.serverId, { surface: 'ui', serverId: options.scope.serverId }, workClass, key),
+                Promise.all(entry.occurrences.map(async occurrence => ({ type: occurrence.type,
+                    message: await openMessage(options.scope.serverId, key, occurrence.message) }))),
+            ]);
+            return { discussion, occurrences };
         }));
         signal?.throwIfAborted();
         return { kind: 'succeeded', value: DiscussionAttentionResultV1Schema.parse({ v: 1, serverId: options.scope.serverId,
             discussions, nextCursor: page.nextCursor, incomplete: page.incomplete || discussions.some(entry => entry.discussion.title === null
                 || entry.occurrences.some(occurrence => occurrence.message.content === null)) }) };
     } catch (error) {
-        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
             : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
     }
 }
 
+export async function readDiscussionSummaries(options: AdapterOptions, discussionIds: readonly string[], signal?: AbortSignal):
+    Promise<DiscussionClientOutcome<{
+        discussions: readonly DiscussionOpenedSummaryV1[];
+        refusals: ReadonlyMap<string, string>;
+    }>> {
+    if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
+    try {
+        const value = DiscussionReadBatchResponseV1Schema.parse(await readTransportJson(options, DISCUSSION_HTTP_PATHS_V1.readBatch,
+            'POST', DiscussionReadBatchRequestV1Schema.parse({ discussionIds }), signal));
+        const context = { surface: 'ui' as const, serverId: options.scope.serverId };
+        const discussions = await Promise.all(value.discussions.map(row =>
+            openSummary(options, row, options.scope.serverId, context, 'bulk')));
+        signal?.throwIfAborted();
+        return { kind: 'succeeded', value: {
+            discussions, refusals: new Map(value.refusals?.map(({ discussionId, error }) => [discussionId, error])),
+        } };
+    } catch (error) {
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
+            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
+    }
+}
+
+/** Exact messages grouped by Discussion, each group opened with its own key; titles are `null` where unreadable. */
+export type DiscussionExactMessagesResult = Readonly<{
+    discussions: readonly Readonly<{ discussionId: string; title: string | null; messages: readonly DiscussionOpenedMessageV1[] }>[];
+}>;
+
+/**
+ * Batch codec for exact messages across Discussions (`POST /v1/discussions/messages/read`): one request, and each
+ * group's title and messages opened with the key context in the same admitted response. The Home omits messages the
+ * viewer cannot read, so an absent message is the caller's "not named here", never an error.
+ */
+export async function readDiscussionExactMessages(options: AdapterOptions, messages: DiscussionExactMessagesRequestV1['messages'],
+    signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionExactMessagesResult>> {
+    if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
+    try {
+        const value = DiscussionExactMessagesResponseV1Schema.parse(await readTransportJson(options, DISCUSSION_HTTP_PATHS_V1.exactMessages,
+            'POST', DiscussionExactMessagesRequestV1Schema.parse({ messages }), signal));
+        const discussions = await Promise.all(value.discussions.map(async group => {
+            if (group.messages.some(message => message.discussionId !== group.discussionId)) throw refusal('discussion_invalid_content');
+            const key = await resourceKey(options, group.keyContext, 'bulk');
+            return { discussionId: group.discussionId, title: await openTitle(key, group.titleContent),
+                messages: await Promise.all(group.messages.map(row => openMessage(options.scope.serverId, key, row))) };
+        }));
+        signal?.throwIfAborted();
+        return { kind: 'succeeded', value: { discussions } };
+    } catch (error) {
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
+            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
+    }
+}
+
+type DiscussionApprovalCallbacks<T> = Readonly<{
+    onPending: (continuation: ActionApprovalContinuation) => void;
+    onSettled: (outcome: DiscussionClientOutcome<T>) => void;
+}>;
+
 export function createDiscussionClient(options: Readonly<{ scope: ServerAccountScope; availability: SessionCollaborationAvailability }>) {
     const run = async <T extends keyof ClientActionInputs>(actionId: T, input: ClientActionInputs[T], signal?: AbortSignal,
-        onSessionTargetsResolved?: ActionExecutorContext['onSessionTargetsResolved'], attachmentSources?: readonly PreparedAttachmentSource[]): Promise<DiscussionClientOutcome<ClientActionResult<T>>> => {
+        onSessionTargetsResolved?: ActionExecutorContext['onSessionTargetsResolved'], attachmentSources?: readonly PreparedAttachmentSource[],
+        continuation?: DiscussionApprovalCallbacks<ClientActionResult<T>>, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<ClientActionResult<T>>> => {
         if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const result = await createDefaultActionExecutor(attachmentSources ? { discussionAttachmentSources: attachmentSources } : undefined).execute(actionId, input, { surface: 'ui', serverId: options.scope.serverId,
+        const result = await createDefaultActionExecutor(attachmentSources || mutationKeyContext ? { discussionAttachmentSources: attachmentSources, discussionMutationKeyContext: mutationKeyContext } : undefined).execute(actionId, input, { surface: 'ui', serverId: options.scope.serverId,
             expectedAccountId: options.scope.accountId,
             ...(onSessionTargetsResolved ? { onSessionTargetsResolved } : {}),
             ...(signal ? { signal } : {}) });
-        if (!result.ok) return { kind: 'failed', errorCode: result.errorCode };
+        if (!result.ok) return { kind: 'failed', errorCode: result.errorCode,
+            ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
         const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
-        if (approval.success) return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
+        if (approval.success) {
+            continuation?.onPending(createActionApprovalContinuation<ClientActionResult<T>, T>({
+                artifactId: approval.data.artifactId, actionId, scope: options.scope, expectedInput: input,
+                ...(signal ? { signal } : {}), refreshAfterExecution: false,
+                onSucceeded: value => continuation.onSettled({ kind: 'succeeded', value }),
+                onFailed: errorCode => continuation.onSettled({ kind: 'failed', errorCode }),
+            }));
+            return { kind: 'approval_request_created', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
+        }
         const parsed = CLIENT_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(result.result);
         return parsed.success ? { kind: 'succeeded', value: parsed.data as ClientActionResult<T> } : { kind: 'failed', errorCode: 'outcome_unknown' };
     };
@@ -423,24 +675,89 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         }
         return outcome;
     };
+    const post = async (input: Omit<z.infer<typeof DiscussionPostInputV1Schema>, 'discussionId' | 'mentionedAccountIds' | 'mentionedSessionIds' | 'attachmentSources'> &
+        ({ discussionId: string } | { anchorTask: import('@happier-dev/protocol/tasks/entryRefV1').TriageEntryRefV1 }) & {
+        mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; attachmentSources?: readonly PreparedAttachmentSource[];
+    }, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome> => {
+        if ('anchorTask' in input) {
+            const { attachmentSources, mentionedAccountIds, mentionedSessionIds, ...args } = input;
+            return run(input.replyTarget ? 'discussion.reply' : 'discussion.post', {
+                ...args, mentionedAccountIds: mentionedAccountIds === undefined ? undefined : [...mentionedAccountIds],
+                mentionedSessionIds: mentionedSessionIds === undefined ? undefined : [...mentionedSessionIds],
+            }, signal, undefined, attachmentSources);
+        }
+        const addressed = readDiscussionMentionedParticipantIdsV1(input.content).mentionedSessionIds;
+        if (addressed.length > 0) {
+            const roster = await run('discussion.participants.list', { discussionId: input.discussionId }, signal);
+            if (roster.kind !== 'succeeded') return roster;
+            const admitted = new Set(roster.value.participants.flatMap(row => row.participant.kind === 'session'
+                ? [row.participant.sessionId] : 'sessionId' in row && row.sessionId ? [row.sessionId] : []));
+            for (const sessionId of addressed) {
+                if (admitted.has(sessionId)) continue;
+                const invitation = await run('discussion.invite', { discussionId: input.discussionId,
+                    participant: { kind: 'session', sessionId } }, signal);
+                if (invitation.kind !== 'succeeded') return invitation.kind === 'failed'
+                    ? { ...invitation, stage: 'participant_invitation' } : invitation;
+            }
+        }
+        if ('kind' in input.content && input.content.kind === 'doc_passage_comment') {
+            if (!input.localId) return { kind: 'failed' as const, errorCode: 'discussion_invalid_content' };
+            return run('doc.comment.reply', { target: input.content.passage, content: input.content.content, localId: input.localId,
+                discussionRef: { serverId: options.scope.serverId, discussionId: input.discussionId },
+                ...(input.replyTarget?.kind === 'message' ? { parentMessageRef: { kind: 'discussion' as const,
+                    discussion: { serverId: options.scope.serverId, discussionId: input.discussionId }, messageId: input.replyTarget.messageId } } : {}) }, signal, undefined, input.attachmentSources);
+        }
+        if ('kind' in input.content && input.content.kind === 'doc_edit_proposal') {
+            if (!input.localId) return { kind: 'failed' as const, errorCode: 'discussion_invalid_content' };
+            return run('doc.edit.propose', { ...input.content.proposal, localId: input.localId,
+                discussionRef: { serverId: options.scope.serverId, discussionId: input.discussionId },
+                ...(input.replyTarget?.kind === 'message' ? { replyTo: { kind: 'discussion' as const,
+                    discussion: { serverId: options.scope.serverId, discussionId: input.discussionId }, messageId: input.replyTarget.messageId } } : {}) }, signal);
+        }
+        return run(input.replyTarget ? 'discussion.reply' : 'discussion.post', {
+            discussionId: input.discussionId, localId: input.localId, content: input.content,
+            mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
+            mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget,
+        }, signal, undefined, input.attachmentSources, undefined, mutationKeyContext);
+    };
+    /** A batch codec read on the captured Account: its requests and encryption stay that Account's for the whole read. */
+    const readOnAccount = async <T,>(signal: AbortSignal | undefined,
+        read: (adapter: AdapterOptions) => Promise<DiscussionClientOutcome<T>>): Promise<DiscussionClientOutcome<T>> => {
+        const demo = readDemoServerCredentialAccountScope(options.scope.serverId);
+        if (demo) {
+            if (demo.kind !== 'bound' || demo.scope.accountId !== options.scope.accountId) {
+                return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : DEMO_UNAVAILABLE };
+            }
+            return read({ ...options, request: runtimeFetch, encryption: null });
+        }
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
+        try {
+            account = await captureLazyActionAccountContext(options.scope.serverId, signal);
+            if (account.accountId !== options.scope.accountId) return { kind: 'failed', errorCode: 'discussion_read_denied' };
+            const captured = account;
+            const result = await read({ ...options, encryption: null,
+                request: (path, init) => captured.request(path, init, { retry: 'none' }),
+                resolveEncryption: async () => { captured.assertCurrent(); const value = await captured.resolveAccountEncryption();
+                    captured.assertCurrent(); return value.encryption; } });
+            captured.assertCurrent();
+            return result;
+        } catch (error) {
+            return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
+                : isDemoUnavailable(error) ? DEMO_UNAVAILABLE : 'discussion_read_denied' };
+        } finally { account?.dispose(); }
+    };
     return {
-        async attention(input: DiscussionAttentionQueryV1 = {}, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>> {
-            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-            let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
-            try {
-                account = await captureLazyActionAccountContext(options.scope.serverId, signal);
-                if (account.accountId !== options.scope.accountId) return { kind: 'failed', errorCode: 'discussion_read_denied' };
-                const captured = account;
-                const result = await readDiscussionAttentionPage({ ...options, encryption: null,
-                    request: (path, init) => captured.request(path, init, { retry: 'none' }),
-                    resolveEncryption: async () => { captured.assertCurrent(); const value = await captured.resolveAccountEncryption();
-                        captured.assertCurrent(); return value.encryption; } }, input, signal);
-                captured.assertCurrent();
-                return result;
-            } catch { return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : 'discussion_read_denied' }; }
-            finally { account?.dispose(); }
-        },
-        secondOpinion: (input: DiscussionActionInputV1ById['discussion.second_opinion.start'], signal?: AbortSignal) => run('discussion.second_opinion.start', input, signal),
+        attention: (input: DiscussionAttentionQueryV1 = {}, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>> =>
+            readOnAccount(signal, adapter => readDiscussionAttentionPage(adapter, input, signal)),
+        readBatch: (discussionIds: readonly string[], signal?: AbortSignal) =>
+            readOnAccount(signal, adapter => readDiscussionSummaries(adapter, discussionIds, signal)),
+        /** One exact read of messages across Discussions (a storage page's files), opened on this device. */
+        exactMessages: (messages: DiscussionExactMessagesRequestV1['messages'], signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionExactMessagesResult>> =>
+            readOnAccount(signal, adapter => readDiscussionExactMessages(adapter, messages, signal)),
+        secondOpinion: (input: DiscussionActionInputV1ById['discussion.second_opinion.start'], signal?: AbortSignal,
+            continuation?: DiscussionApprovalCallbacks<ClientActionResult<'discussion.second_opinion.start'>>) =>
+            run('discussion.second_opinion.start', input, signal, undefined, undefined, continuation),
         list: (input: DiscussionActionInputV1ById['discussion.list'] = {}, signal?: AbortSignal) => run('discussion.list', input, signal),
         listCandidates: (input: DiscussionActionInputV1ById['discussion.candidates.list'], signal?: AbortSignal) => run('discussion.candidates.list', input, signal),
         get: (discussionId: string, signal?: AbortSignal) => run('discussion.get', { discussionId }, signal),
@@ -448,23 +765,32 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         setSettings: (discussionId: string, settings: DiscussionSettingsV1, signal?: AbortSignal) => run('discussion.settings.set', { discussionId, settings }, signal),
         read: (discussionId: string, input: Omit<DiscussionActionInputV1ById['discussion.read'], 'discussionId'> = {}, signal?: AbortSignal) => run('discussion.read', { discussionId, ...input }, signal),
         readAttachment: (input: DiscussionActionInputV1ById['discussion.attachment.read'], signal?: AbortSignal) => run('discussion.attachment.read', input, signal),
+        removeAttachment: (input: DiscussionActionInputV1ById['discussion.attachment.remove'], signal?: AbortSignal) => run('discussion.attachment.remove', input, signal),
         create: async (input: Omit<DiscussionActionInputV1ById['discussion.create'], 'firstMessage' | 'participants' | 'attachmentSources'> & {
             messageLocalId: string; content: DiscussionActionInputV1ById['discussion.post']['content']; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[];
             participants?: readonly NonNullable<DiscussionActionInputV1ById['discussion.create']['participants']>[number][];
             attachmentSources?: readonly PreparedAttachmentSource[];
             onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void;
-            replyTarget?: DiscussionActionInputV1ById['discussion.post']['replyTarget'] }, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>> => {
+            replyTarget?: DiscussionActionInputV1ById['discussion.post']['replyTarget'] }, signal?: AbortSignal,
+            continuation?: DiscussionApprovalCallbacks<DiscussionCreateResultV1>): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>> => {
+            const participants = [...(input.participants ?? [])];
+            for (const sessionId of readDiscussionMentionedParticipantIdsV1(input.content).mentionedSessionIds) {
+                if (!participants.some(participant => participant.kind === 'session' && participant.sessionId === sessionId)) {
+                    participants.push({ kind: 'session', sessionId });
+                }
+            }
             if ('kind' in input.content && input.content.kind === 'doc_passage_comment') {
-                // The Doc comment owner declares no initial-audience operand.
-                // Never acknowledge invitations that delegation would discard.
-                if (input.participants?.length) return { kind: 'failed', errorCode: 'invalid_parameters' };
+                const initial = DiscussionInitialParticipantsV1Schema.safeParse(participants);
+                if (!initial.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
                 const { passage, content } = input.content;
                 const ref = { ...passage.ref, serverId: passage.ref.serverId ?? options.scope.serverId };
                 if (ref.serverId !== options.scope.serverId) return { kind: 'failed', errorCode: 'server_target_mismatch' };
                 if (input.creationLocalId !== deriveDocCommentDiscussionCreationLocalIdV1({ ref, localId: input.messageLocalId })) {
                     return { kind: 'failed', errorCode: 'discussion_idempotency_conflict' };
                 }
-                const posted = await run('doc.comment.reply', { target: passage, localId: input.messageLocalId, content }, signal, undefined, input.attachmentSources);
+                if (initial.data.length > 0) input.onResolvedParticipants?.(initial.data);
+                const posted = await run('doc.comment.reply', { target: passage, localId: input.messageLocalId, content,
+                    ...(initial.data.length > 0 ? { participants: initial.data } : {}) }, signal, undefined, input.attachmentSources);
                 if (posted.kind !== 'succeeded') return posted;
                 const details = await run('discussion.get', { discussionId: posted.value.message.discussionId }, signal);
                 if (details.kind !== 'succeeded') return { kind: 'failed', errorCode: 'outcome_unknown' };
@@ -473,7 +799,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             }
             return run('discussion.create', {
             creationLocalId: input.creationLocalId, title: input.title, anchor: input.anchor,
-            participants: input.participants === undefined ? undefined : [...input.participants],
+            participants: participants.length > 0 ? participants : undefined,
             firstMessage: { localId: input.messageLocalId, content: input.content,
                 mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
                 mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget } }, signal,
@@ -481,35 +807,12 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 if (resolution.actionId !== 'discussion.create') return;
                 const resolved = DiscussionCreateInputV1Schema.parse(resolution.input);
                 input.onResolvedParticipants?.(DiscussionInitialParticipantsV1Schema.parse(resolved.participants ?? []));
-            }, input.attachmentSources);
+            }, input.attachmentSources, continuation);
         },
-        post: (input: Omit<DiscussionActionInputV1ById['discussion.post'], 'mentionedAccountIds' | 'mentionedSessionIds' | 'attachmentSources'> & { mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[];
-            attachmentSources?: readonly PreparedAttachmentSource[] }, signal?: AbortSignal) => {
-            if ('kind' in input.content && input.content.kind === 'doc_passage_comment') {
-                if (!input.localId) return Promise.resolve({ kind: 'failed' as const, errorCode: 'discussion_invalid_content' });
-                return run('doc.comment.reply', { target: input.content.passage, content: input.content.content, localId: input.localId,
-                    discussionRef: { serverId: options.scope.serverId, discussionId: input.discussionId },
-                    ...(input.replyTarget?.kind === 'message' ? { parentMessageRef: { kind: 'discussion' as const,
-                        discussion: { serverId: options.scope.serverId, discussionId: input.discussionId }, messageId: input.replyTarget.messageId } } : {}) }, signal, undefined, input.attachmentSources);
-            }
-            if ('kind' in input.content && input.content.kind === 'doc_edit_proposal') {
-                if (!input.localId) return Promise.resolve({ kind: 'failed' as const, errorCode: 'discussion_invalid_content' });
-                return run('doc.edit.propose', { ...input.content.proposal, localId: input.localId,
-                    discussionRef: { serverId: options.scope.serverId, discussionId: input.discussionId },
-                    ...(input.replyTarget?.kind === 'message' ? { replyTo: { kind: 'discussion' as const,
-                        discussion: { serverId: options.scope.serverId, discussionId: input.discussionId }, messageId: input.replyTarget.messageId } } : {}) }, signal);
-            }
-            return run('discussion.post', {
-            discussionId: input.discussionId, localId: input.localId, content: input.content,
-            mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
-            mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget,
-        }, signal, undefined, input.attachmentSources);
-        },
-        reply: (input: Omit<DiscussionActionInputV1ById['discussion.reply'], 'attachmentSources'> & { attachmentSources?: readonly PreparedAttachmentSource[] }, signal?: AbortSignal) => {
-            const { attachmentSources, ...authored } = input;
-            return run('discussion.reply', authored, signal, undefined, attachmentSources);
-        },
-        rename: (discussionId: string, title: string, signal?: AbortSignal) => run('discussion.rename', { discussionId, title }, signal),
+        post,
+        reply: post,
+        rename: (discussionId: string, title: string, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext) =>
+            run('discussion.rename', { discussionId, title }, signal, undefined, undefined, undefined, mutationKeyContext),
         archive: (discussionId: string, signal?: AbortSignal) => run('discussion.archive', { discussionId }, signal),
         restore: (discussionId: string, signal?: AbortSignal) => run('discussion.restore', { discussionId }, signal),
         readState: (discussionId: string, lastReadSeq: number, signal?: AbortSignal) => run('discussion.read_state.set', { discussionId, lastReadSeq }, signal),

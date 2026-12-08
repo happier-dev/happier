@@ -8,10 +8,12 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import type { OpenCodeRequestAuthPurposeMap } from './env.js';
+import { OPEN_CODE_NATIVE_PROVIDERS, OPEN_CODE_REQUEST_AUTH_PROVIDERS, type OpenCodeNativeProvider } from '../purposes.js';
 import type { OpenCodeConfigPart } from '../../../runtime/server/opencodeConfigContent.js';
 import {
   buildOpenCodeRequestAuthPluginSource,
   buildOpenCodeRequestAuthV2PluginSource,
+  OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL,
   type OpenCodeRequestAuthProvider,
 } from './source.js';
 
@@ -47,21 +49,48 @@ export function resolveOpenCodeRequestAuthV2PluginSourcePath(
   return join(resolveOpenCodeRequestAuthV2PluginDir(configHome, provider), 'index.js');
 }
 
+/** Credentials use native auth; selected regional endpoints override both config dialects. */
+export function buildOpenCodeNativeAccountConfigPart(credentials: Readonly<Partial<Record<OpenCodeNativeProvider, Readonly<{
+  baseURL?: string;
+  headers?: Readonly<Record<string, string>>;
+}>>>>): OpenCodeConfigPart | undefined {
+  const provider: Record<string, unknown> = {};
+  const providers: Record<string, unknown> = {};
+  for (const id of OPEN_CODE_NATIVE_PROVIDERS) {
+    const credential = credentials[id];
+    if (!credential || (!credential.baseURL && !credential.headers)) continue;
+    const options = {
+      ...(credential.baseURL ? { baseURL: credential.baseURL } : {}),
+      ...(credential.headers ? { headers: credential.headers } : {}),
+    };
+    provider[id] = { options };
+    providers[id] = { settings: options };
+  }
+  return Object.keys(provider).length > 0 ? { provider, providers } : undefined;
+}
+
 export function buildOpenCodeV2ConnectedAuthConfigPart(input: Readonly<{
   configHome: string;
   requestAuthProviders: readonly OpenCodeRequestAuthProvider[];
   directApiKeys: Readonly<Partial<Record<OpenCodeRequestAuthProvider, string>>>;
 }>): OpenCodeConfigPart {
   const connectedProviders: Record<string, unknown> = {};
-  for (const provider of ['openai', 'anthropic'] as const) {
+  const legacyProviders: Record<string, unknown> = {};
+  for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
     const directKey = input.directApiKeys[provider];
     if (typeof directKey === 'string' && directKey.trim().length > 0) {
       connectedProviders[provider] = { settings: { apiKey: directKey } };
     } else if (input.requestAuthProviders.includes(provider)) {
-      connectedProviders[provider] = {};
+      connectedProviders[provider] = provider === 'openai'
+        ? { settings: { baseURL: OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } }
+        : {};
+      if (provider === 'openai') legacyProviders[provider] = { options: { baseURL: OPEN_CODE_REQUEST_AUTH_CODEX_BASE_URL } };
     }
   }
   return {
+    // V1 reapplies native config after its auth loader; both dialects must report
+    // the same effective route used by the generated request-auth fetch adapter.
+    ...(Object.keys(legacyProviders).length > 0 ? { provider: legacyProviders } : {}),
     providers: connectedProviders,
     plugins: [
       ...input.requestAuthProviders.map((provider) => (
@@ -113,7 +142,7 @@ export async function ensureOpenCodeRequestAuthPluginAssets(
   const pluginDir = resolveOpenCodeRequestAuthPluginDir(configHome);
   await mkdir(pluginDir, { recursive: true });
   const written: string[] = [];
-  for (const provider of ['openai', 'anthropic'] as const) {
+  for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
     const purpose = purposes[provider];
     if (!purpose) continue;
     const path = resolveOpenCodeRequestAuthPluginPath(configHome, provider);

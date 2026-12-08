@@ -12,6 +12,7 @@ import { NotFoundSchema as FeatureUnavailableSchema } from "../../schemas/notFou
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 
 const ForbiddenSchema = z.object({ error: z.literal("session_access_forbidden") });
+const TeamSeatRequiredSchema = z.object({ error: z.literal("team_seat_required") });
 const AuthenticationRequiredSchema = z.object({ error: z.literal("session_access_authentication_required") });
 const AuthenticationUnavailableSchema = z.object({ error: z.literal("session_access_authentication_unavailable") });
 const NotFoundSchema = z.union([
@@ -42,7 +43,7 @@ export function registerSessionResponsibilityRoutes(app: Fastify) {
             body: SetSessionResponsibilityRequestSchema,
             response: {
                 200: SetSessionResponsibilityResponseSchema,
-                403: z.union([ForbiddenSchema, AuthenticationRequiredSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                403: z.union([ForbiddenSchema, TeamSeatRequiredSchema, AuthenticationRequiredSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
                 404: NotFoundSchema,
                 409: AssigneeUnavailableSchema,
                 503: AuthenticationUnavailableSchema,
@@ -57,7 +58,7 @@ export function registerSessionResponsibilityRoutes(app: Fastify) {
         });
 
         if (!result.ok) {
-            if (result.error === "session_access_authentication_required") {
+            if (result.error === "session_access_authentication_required" || result.error === "team_seat_required") {
                 return reply.code(403).send({ error: result.error });
             }
             if (result.error === "session_access_authentication_unavailable") {
@@ -85,7 +86,7 @@ export function registerSessionResponsibilityRoutes(app: Fastify) {
             response: {
                 200: SessionResponsibilityCandidatesResponseSchema,
                 400: InvalidCursorSchema,
-                403: z.union([ForbiddenSchema, AuthenticationRequiredSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                403: z.union([ForbiddenSchema, TeamSeatRequiredSchema, AuthenticationRequiredSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
                 404: NotFoundSchema,
                 503: AuthenticationUnavailableSchema,
             },
@@ -105,7 +106,7 @@ export function registerSessionResponsibilityRoutes(app: Fastify) {
             if (result.error === "invalid_cursor") {
                 return reply.code(400).send({ error: SESSION_RESPONSIBILITY_CANDIDATES_INVALID_CURSOR_V1 });
             }
-            if (result.error === "session_access_authentication_required") {
+            if (result.error === "session_access_authentication_required" || result.error === "team_seat_required") {
                 return reply.code(403).send({ error: result.error });
             }
             if (result.error === "session_access_authentication_unavailable") {

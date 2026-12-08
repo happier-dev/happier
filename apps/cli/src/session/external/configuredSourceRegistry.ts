@@ -6,7 +6,11 @@ import type { ResolvedExternalSessionSourceProjection } from '../../plugins/proj
 import { ExternalSessionProviderFailureError, type ExternalSessionProviderOps } from './providerOps';
 import { isAgentExternalSessionsFailureCode, type AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 
-export type ConfiguredExternalSessionSourceCandidate = Readonly<{ agentId: string }> & (
+export type ConfiguredExternalSessionSourceCandidate = Readonly<{
+  agentId: string;
+  /** Private Account provenance of a materialized non-default source. */
+  accountScopeKey?: string | null;
+}> & (
   | Readonly<{ source: unknown; refusal?: never }>
   | Readonly<{ source?: never; refusal: Omit<ConfiguredExternalSessionSourceRefusal, 'agentId'> }>
 );
@@ -15,6 +19,7 @@ export type ConfiguredExternalSessionSourceEntry = Readonly<{
   agentId: ExternalSessionAgentId;
   sourceKey: ExternalSessionSourceId;
   source: ExternalSessionsSource;
+  accountScopeKey?: string | null;
 }>;
 
 export type ConfiguredExternalSessionSourceSnapshotBasis = Readonly<{
@@ -53,6 +58,8 @@ export type ConfiguredExternalSessionSourceRefusal = Readonly<{
   code: ConfiguredExternalSessionSourceRefusalCode;
   message: string;
   providerCode?: AgentExternalSessionsFailureCode;
+  /** The provider's owner may admit this source later; the next demand asks again. */
+  retryable?: true;
 }>;
 
 export type ConfiguredExternalSessionSourceSnapshot = Readonly<{
@@ -69,6 +76,7 @@ export type ConfiguredExternalSessionSourceSnapshot = Readonly<{
 
 export class ConfiguredExternalSessionSourceRegistryError extends Error {
   readonly providerCode?: AgentExternalSessionsFailureCode;
+  readonly retryable?: true;
   readonly code:
     | 'invalid_basis'
     | 'malformed_source'
@@ -86,11 +94,13 @@ export class ConfiguredExternalSessionSourceRegistryError extends Error {
     code: ConfiguredExternalSessionSourceRegistryError['code'],
     message: string,
     providerCode?: AgentExternalSessionsFailureCode,
+    retryable?: boolean,
   ) {
     super(message);
     this.name = 'ConfiguredExternalSessionSourceRegistryError';
     this.code = code;
     if (providerCode) this.providerCode = providerCode;
+    if (retryable === true) this.retryable = true;
   }
 }
 
@@ -192,6 +202,7 @@ function readParticipantRefusal(
     code: error.code as ConfiguredExternalSessionSourceRefusalCode,
     message: error.message,
     ...(error.providerCode ? { providerCode: error.providerCode } : {}),
+    ...(error.retryable ? { retryable: true as const } : {}),
   });
 }
 
@@ -231,6 +242,7 @@ export async function buildConfiguredExternalSessionSourceSnapshot(params: Reado
       existing.agentId === refusal.agentId
       && existing.code === refusal.code
       && existing.providerCode === refusal.providerCode
+      && existing.retryable === refusal.retryable
       && existing.message === refusal.message
     ))) refusals.push(Object.freeze(refusal));
   };
@@ -299,6 +311,7 @@ export async function buildConfiguredExternalSessionSourceSnapshot(params: Reado
         'provider_source_invalid',
         `Configured external-session source for agent '${agentId}' was rejected by its provider`,
         error instanceof ExternalSessionProviderFailureError && isAgentExternalSessionsFailureCode(error.code) ? error.code : undefined,
+        error instanceof ExternalSessionProviderFailureError && error.retryable,
       );
     }
     assertBuildCurrent();
@@ -408,6 +421,7 @@ export async function buildConfiguredExternalSessionSourceSnapshot(params: Reado
       agentId,
       sourceKey: admitted.sourceKey,
       source: admitted.source,
+      ...(candidate.accountScopeKey === undefined ? {} : { accountScopeKey: candidate.accountScopeKey }),
     });
     entries.push(entry);
     entriesByIdentity.set(identityKey, entry);

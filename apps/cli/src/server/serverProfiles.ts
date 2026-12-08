@@ -1,14 +1,18 @@
-import { readSettings, readStoredCredentialsForServerId, updateSettings, type Settings } from '@/persistence';
+import { clearServerProfileObservations, copyServerAccountChangesCursors, readAccountChangesCursors, readServerProfileObservations, readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
-import { HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { createHomeCredentialDestinationV1, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
+import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
+import { configuration } from '@/configuration';
 
 function normalizeServerUrlForEnvId(url: string): string {
   return String(url ?? '').trim().replace(/\/+$/, '');
@@ -24,29 +28,6 @@ function deriveLegacyEnvServerIdFromUrl(url: string): string {
     h = Math.imul(h, 16777619);
   }
   return `env_${(h >>> 0).toString(16)}`;
-}
-
-function copyServerScopedEntry<T>(map: Record<string, T> | undefined, sourceId: string, targetId: string): Record<string, T> | undefined {
-  return map && Object.prototype.hasOwnProperty.call(map, sourceId) ? { ...map, [targetId]: map[sourceId] } : map;
-}
-
-function hasServerScopedState(settings: Settings, serverId: string): boolean {
-  return [settings.machineIdByServerId, settings.machineIdByServerIdByAccountId,
-    settings.machineReplacementCandidatesByServerIdByAccountId, settings.lastTokenSubByServerId,
-    settings.machineIdConfirmedByServerByServerId, settings.lastChangesCursorByServerIdByAccountId]
-    .some((map) => map && Object.prototype.hasOwnProperty.call(map, serverId));
-}
-
-function copyMissingServerScopedState(current: Settings, sourceId: string, targetId: string): Settings {
-  return {
-    ...current,
-    machineIdByServerId: copyServerScopedEntry(current.machineIdByServerId, sourceId, targetId),
-    machineIdByServerIdByAccountId: copyServerScopedEntry(current.machineIdByServerIdByAccountId, sourceId, targetId),
-    machineReplacementCandidatesByServerIdByAccountId: copyServerScopedEntry(current.machineReplacementCandidatesByServerIdByAccountId, sourceId, targetId),
-    lastTokenSubByServerId: copyServerScopedEntry(current.lastTokenSubByServerId, sourceId, targetId),
-    machineIdConfirmedByServerByServerId: copyServerScopedEntry(current.machineIdConfirmedByServerByServerId, sourceId, targetId),
-    lastChangesCursorByServerIdByAccountId: copyServerScopedEntry(current.lastChangesCursorByServerIdByAccountId, sourceId, targetId),
-  };
 }
 
 async function maybeAdoptDerivedServerProfileState(params: Readonly<{
@@ -78,11 +59,15 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
     if (!existsSync(sourceKeyPath)) continue;
     try {
       await updateSettings(async (current) => {
-        if (hasServerScopedState(current, params.targetServerId)) return current;
-        await mkdir(targetDir, { recursive: true, mode: 0o700 });
-        await copyFile(sourceKeyPath, targetKeyPath);
-        await chmod(targetKeyPath, 0o600).catch(() => {});
-        return copyMissingServerScopedState(current, candidateId, params.targetServerId);
+        const cursors = await readAccountChangesCursors();
+        if (Object.prototype.hasOwnProperty.call(cursors, params.targetServerId) || existsSync(targetKeyPath)) return current;
+        await adoptMachineRegistrationIfMissing(candidateId, params.targetServerId, async () => {
+          await mkdir(targetDir, { recursive: true, mode: 0o700 });
+          await copyFile(sourceKeyPath, targetKeyPath);
+          await chmod(targetKeyPath, 0o600).catch(() => {});
+          await copyServerAccountChangesCursors(candidateId, params.targetServerId);
+        });
+        return current;
       });
       return;
     } catch {
@@ -178,7 +163,6 @@ function coerceProfile(value: any): ServerProfile | null {
   const webappUrl = typeof value.webappUrl === 'string' ? value.webappUrl.trim() : '';
   const createdAt = Number.isFinite(value.createdAt) ? Number(value.createdAt) : 0;
   const updatedAt = Number.isFinite(value.updatedAt) ? Number(value.updatedAt) : 0;
-  const lastUsedAt = Number.isFinite(value.lastUsedAt) ? Number(value.lastUsedAt) : 0;
   const homeConnectionDescriptorResult = HomeConnectionDescriptorV1Schema.safeParse(value.homeConnectionDescriptor);
   const homeConnectionDescriptorAuthority = value.homeConnectionDescriptorAuthority === 'advisory'
     ? 'advisory'
@@ -213,7 +197,7 @@ function coerceProfile(value: any): ServerProfile | null {
     webappUrl,
     createdAt,
     updatedAt,
-    lastUsedAt,
+    lastUsedAt: 0,
     ...(homeConnectionDescriptorResult.success
       ? {
           homeConnectionDescriptor: homeConnectionDescriptorResult.data,
@@ -233,6 +217,13 @@ function assertValidStoredHomeDescriptors(servers: Record<string, any>): void {
   for (const value of Object.values(servers)) {
     coerceProfile(value);
   }
+}
+
+function retainUnchangedProfileTimestamp<T extends { updatedAt: number }>(next: T, existing: ServerProfile | null): T {
+  if (existing && isDeepStrictEqual(coerceProfile({ ...next, updatedAt: existing.updatedAt }), existing)) {
+    return { ...next, updatedAt: existing.updatedAt };
+  }
+  return next;
 }
 
 function findProfileIdByIdentifier(servers: Record<string, any>, identifierRaw: string): string | null {
@@ -268,22 +259,91 @@ function findProfilesByHomeServerIdentityId(
   });
 }
 
+function findUniqueProfileByHomeServerIdentityId(
+  servers: NonNullable<Settings['servers']>,
+  homeServerIdentityId: string,
+): (readonly [string, ServerProfile]) | undefined {
+  const matches = findProfilesByHomeServerIdentityId(servers, homeServerIdentityId);
+  if (matches.length > 1) {
+    throw new ServerProfileIdentityConflictError(homeServerIdentityId, matches.map(([id]) => id).sort());
+  }
+  return matches[0];
+}
+
+/** Selects the saved credential scope for a verified Home identity without inferring routes. */
+export async function readExactServerProfileForHomeIdentity(homeServerIdentityId: string): Promise<ServerProfile | null> {
+  const servers = (await readSettings()).servers ?? {};
+  const profile = findUniqueProfileByHomeServerIdentityId(servers, homeServerIdentityId)?.[1];
+  return profile?.homeConnectionDescriptorAuthority === 'exact' ? profile : null;
+}
+
 /** Exact Home target admission, without treating profile names or URLs as authority. */
 export async function isServerProfileHomeIdentity(profileId: string, homeServerIdentityId: string): Promise<boolean> {
+  return (await selectServerProfileHomeIdentityMatches([profileId], homeServerIdentityId)).has(profileId);
+}
+
+function matchesServerProfileHome(profileId: string, targetId: string, profileHomeId: string | null, targetHomeId: string | null): boolean {
+  return areServerProfileIdentifiersEquivalent(profileId, targetId,
+    identifier => identifier === profileId ? profileHomeId : identifier === targetId ? targetHomeId : null);
+}
+
+/** Projects the admitted Home for portable requests, retaining local-only targets for unverified profiles. */
+export async function resolveAdmittedServerProfileHomeIdentityId(profileId: string, targetId: string): Promise<string | null> {
+  const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
+  const profileHomeId = resolveSavedServerProfileHomeIdentityId(servers, profileId);
+  const targetHomeId = targetId === profileId ? profileHomeId : resolveSavedServerProfileHomeIdentityId(servers, targetId);
+  return matchesServerProfileHome(profileId, targetId, profileHomeId, targetHomeId) ? profileHomeId ?? profileId : null;
+}
+
+/** Admit all aliases against the same saved profile snapshot for this read. */
+export async function selectServerProfileHomeIdentityMatches(
+  profileIds: readonly string[],
+  homeServerIdentityId: string,
+): Promise<ReadonlySet<string>> {
+  const aliases = new Set(profileIds);
+  const matched = new Set<string>();
   // Preserve the existing local-profile target contract for in-process callers.
-  if (profileId === homeServerIdentityId) return profileId.length > 0;
-  const [profileHomeId, targetHomeId] = await Promise.all([
-    resolveServerProfileHomeIdentityId(profileId), resolveServerProfileHomeIdentityId(homeServerIdentityId),
-  ]);
-  return areServerProfileIdentifiersEquivalent(profileId, homeServerIdentityId,
-    identifier => identifier === profileId ? profileHomeId : identifier === homeServerIdentityId ? targetHomeId : null);
+  if (aliases.delete(homeServerIdentityId) && homeServerIdentityId.length > 0) matched.add(homeServerIdentityId);
+  if (aliases.size === 0) return matched;
+  const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
+  const targetHomeId = resolveSavedServerProfileHomeIdentityId(servers, homeServerIdentityId);
+  for (const profileId of aliases) {
+    const profileHomeId = resolveSavedServerProfileHomeIdentityId(servers, profileId);
+    if (matchesServerProfileHome(profileId, homeServerIdentityId, profileHomeId, targetHomeId)) {
+      matched.add(profileId);
+    }
+  }
+  return matched;
+}
+
+/** True when more than one saved profile claims this Home, so no profile can stand for it. Fails closed. */
+export async function isServerProfileHomeIdentityAmbiguous(homeServerIdentityId: string): Promise<boolean> {
+  try {
+    return findProfilesByHomeServerIdentityId((await readSettings()).servers ?? {}, homeServerIdentityId).length > 1;
+  } catch {
+    return true;
+  }
 }
 
 /** Canonical portable identity of one exactly admitted saved profile or Home id. */
 export async function resolveServerProfileHomeIdentityId(profileId: string): Promise<string | null> {
+  const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
+  return resolveSavedServerProfileHomeIdentityId(servers, profileId);
+}
+
+/** Synchronous read of a saved profile's exact Home identity from the settings snapshot. */
+export function readKnownServerProfileHomeIdentityIdSync(profileId: string): string | null {
+  const trimmed = profileId.trim();
+  if (!trimmed) return null;
   try {
-    const settings = await readSettings();
-    const servers = settings.servers ?? {};
+    return resolveSavedServerProfileHomeIdentityId(readSettingsSync().servers ?? {}, trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function resolveSavedServerProfileHomeIdentityId(servers: NonNullable<Settings['servers']>, profileId: string): string | null {
+  try {
     const savedProfileId = Object.prototype.hasOwnProperty.call(servers, profileId) ? profileId
       : findProfilesByHomeServerIdentityId(servers, profileId)[0]?.[0];
     const profile = savedProfileId ? coerceProfile(servers[savedProfileId]) : null;
@@ -298,31 +358,11 @@ export async function resolveServerProfileHomeIdentityId(profileId: string): Pro
   }
 }
 
-/** Establishes the saved profile's Home binding from its authenticated connection,
- * including URL-only profiles provisioned without interactive enrollment. */
-export async function refreshServerProfileHomeConnectionDescriptor(params: Readonly<{
-  profileId: string;
-  serverUrl: string;
-  token: string;
-  signal?: AbortSignal;
-}>): Promise<'unavailable' | 'updated' | 'unchanged' | 'stale'> {
-  const profile = await getServerProfile(params.profileId);
-  const [{ observeServerFeaturesSnapshot }, { resolveAuthenticatedExactHomeConnectionDescriptorObservation }] = await Promise.all([
-    import('@/features/serverFeaturesClient'),
-    import('@/auth/terminalAuthEnrollmentClient'),
-  ]);
-  const snapshot = await observeServerFeaturesSnapshot({
-    serverUrl: params.serverUrl, token: params.token, signal: params.signal,
-  });
-  const observation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({
-    snapshot,
-    expectedHomeServerIdentityId: profile.homeConnectionDescriptor?.homeServerIdentityId
-      ?? (snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId ?? '' : ''),
-  });
-  if (observation.kind !== 'available') return 'unavailable';
-  return (await adoptServerProfileHomeConnectionDescriptor({
-    descriptor: observation.descriptor, expectedProfileId: profile.id, observation: 'exact',
-  })).outcome;
+export async function refreshServerProfileHomeConnectionDescriptor(
+  params: Parameters<typeof import('./profileObservation').refreshServerProfileHomeConnectionDescriptor>[0],
+): Promise<Awaited<ReturnType<typeof import('./profileObservation').refreshServerProfileHomeConnectionDescriptor>>> {
+  const { refreshServerProfileHomeConnectionDescriptor: refresh } = await import('./profileObservation');
+  return refresh(params);
 }
 
 function findProfileIdByComparableUrl(
@@ -404,34 +444,56 @@ export async function listServerProfiles(): Promise<ServerProfile[]> {
   const list = Object.values(servers)
     .map((s) => coerceProfile(s))
     .filter(Boolean) as ServerProfile[];
-  return list;
+  const observations = await readServerProfileObservations();
+  return list.map(profile => ({ ...profile, lastUsedAt: observations[profile.id] ?? 0 }));
 }
 
-export async function getServerProfile(identifierRaw: string): Promise<ServerProfile> {
-  const identifier = asStringId(identifierRaw);
-  const settings: any = await readSettings();
-  const servers = settings?.servers && typeof settings.servers === 'object' ? settings.servers : {};
-  const resolvedId = findProfileIdByIdentifier(servers as any, identifier);
-  if (!resolvedId) {
-    throw new Error(`Server profile not found: ${identifier}`);
+async function withProfileUsage(profile: ServerProfile, usedAt?: number): Promise<ServerProfile> {
+  if (usedAt !== undefined) {
+    await writeServerProfileLastUsedAt(profile.id, usedAt);
+    return { ...profile, lastUsedAt: usedAt };
   }
-  const profile = coerceProfile((servers as any)[resolvedId]);
+  const observations = await readServerProfileObservations();
+  return { ...profile, lastUsedAt: observations[profile.id] ?? 0 };
+}
+
+type ServerProfileWithIdentity = ServerProfile & Readonly<{ verifiedHomeIdentityId?: string | null }>;
+
+export async function getServerProfile(
+  identifierRaw: string,
+  options?: Readonly<{ includeVerifiedHomeIdentity: true }>,
+): Promise<ServerProfileWithIdentity> {
+  const identifier = asStringId(identifierRaw);
+  const servers = (await readSettings()).servers ?? {};
+  const resolvedId = findProfileIdByIdentifier(servers, identifier);
+  if (!resolvedId) {
+    throw Object.assign(new Error(`Server profile not found: ${identifier}`), { code: 'invalid_arguments' });
+  }
+  const profile = coerceProfile(servers[resolvedId]);
   if (!profile) {
     throw new Error(`Server profile is invalid: ${resolvedId}`);
   }
-  return profile;
+  const profileWithUsage = await withProfileUsage(profile);
+  return options?.includeVerifiedHomeIdentity
+    ? { ...profileWithUsage, verifiedHomeIdentityId: resolveSavedServerProfileHomeIdentityId(servers, profile.id) }
+    : profileWithUsage;
 }
 
-export async function getActiveServerProfile(): Promise<ServerProfile> {
+export function getActiveServerProfile(options: Readonly<{ required: false }>): Promise<ServerProfile | null>;
+export function getActiveServerProfile(): Promise<ServerProfile>;
+export async function getActiveServerProfile(
+  options?: Readonly<{ required: false }>,
+): Promise<ServerProfile | null> {
   const settings: any = await readSettings();
   const activeId = sanitizeServerIdForFilesystem(settings?.activeServerId ?? 'cloud', 'cloud');
   const servers = settings?.servers && typeof settings.servers === 'object' ? settings.servers : {};
   assertValidStoredHomeDescriptors(servers);
   const active = coerceProfile((servers as any)[activeId]) ?? coerceProfile((servers as any).cloud);
   if (!active) {
+    if (options?.required === false) return null;
     throw new Error(`Active server profile not found: ${activeId}`);
   }
-  return active;
+  return withProfileUsage(active);
 }
 
 export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
@@ -449,15 +511,11 @@ export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
     if (!existing) {
       throw new Error(`Server profile not found: ${resolvedId}`);
     }
-    const nextProfile = { ...existing, lastUsedAt: now, updatedAt: now };
-    selectedProfile = requireProfileProjection(nextProfile, resolvedId);
+    selectedProfile = requireProfileProjection(existing, resolvedId);
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', selectedProfile.serverUrl);
     return {
       ...current,
       activeServerId: resolvedId,
-      servers: {
-        ...servers,
-        [resolvedId]: nextProfile,
-      },
     };
   });
 
@@ -467,7 +525,7 @@ export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
     ...(selectedProfile.localServerUrl ? { localServerUrl: selectedProfile.localServerUrl } : {}),
     hasObservedHomeIdentity: Boolean(selectedProfile.homeConnectionDescriptor?.homeServerIdentityId),
   }).catch(() => undefined);
-  return selectedProfile;
+  return withProfileUsage(selectedProfile, now);
 }
 
 export async function addServerProfile(opts: Readonly<{
@@ -489,6 +547,7 @@ export async function addServerProfile(opts: Readonly<{
   const localServerUrl = String(opts.localServerUrl ?? '').trim();
   const webappUrl = String(opts.webappUrl ?? '').trim();
   const shouldUse = opts.use === true;
+  if (shouldUse) assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', serverUrl);
   const now = Date.now();
   let createdProfile!: ServerProfile;
 
@@ -513,7 +572,7 @@ export async function addServerProfile(opts: Readonly<{
     }
     const existing = (servers as any)[id];
     const createdAt = existing && Number.isFinite(existing.createdAt) ? Number(existing.createdAt) : now;
-    const next = {
+    const next = retainUnchangedProfileTimestamp({
       id,
       name,
       serverUrl,
@@ -521,11 +580,10 @@ export async function addServerProfile(opts: Readonly<{
       webappUrl,
       createdAt,
       updatedAt: now,
-      lastUsedAt: shouldUse ? now : (existing && Number.isFinite(existing.lastUsedAt) ? Number(existing.lastUsedAt) : 0),
       ...(existing?.homeConnectionDescriptor
         ? { homeConnectionDescriptor: existing.homeConnectionDescriptor }
         : {}),
-    };
+    }, coerceProfile(existing));
     createdProfile = requireProfileProjection(next, id);
     return {
       ...current,
@@ -542,7 +600,7 @@ export async function addServerProfile(opts: Readonly<{
     }).catch(() => undefined);
   }
 
-  return createdProfile;
+  return withProfileUsage(createdProfile, shouldUse ? now : undefined);
 }
 
 /**
@@ -577,12 +635,20 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
   webappUrl?: string;
   observation: 'advisory' | 'exact';
   use?: boolean;
+  /**
+   * The established identity an exact observation re-establishes on `expectedProfileId`. Only
+   * Stack profile reconciliation passes it, after proving the new identity is its own server's.
+   */
+  replacesHomeServerIdentityId?: string;
 }>): Promise<Readonly<{
   profile: ServerProfile;
   outcome: 'updated' | 'unchanged' | 'stale';
 }>> {
   const incoming = HomeConnectionDescriptorV1Schema.parse(opts.descriptor);
   const expectedProfileId = opts.expectedProfileId ? asStringId(opts.expectedProfileId) : null;
+  if (opts.replacesHomeServerIdentityId && (!expectedProfileId || opts.observation !== 'exact')) {
+    throw new Error('Home identity re-establishment requires an exact observation of one profile');
+  }
   let resolvedId = '';
   let outcome: 'updated' | 'unchanged' | 'stale' = 'unchanged';
   let adoptedProfile!: ServerProfile;
@@ -590,19 +656,31 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
   await updateSettings((current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
-    const identityMatches = findProfilesByHomeServerIdentityId(servers, incoming.homeServerIdentityId);
-    if (identityMatches.length > 1) {
-      throw new ServerProfileIdentityConflictError(
-        incoming.homeServerIdentityId,
-        identityMatches.map(([id]) => id).sort(),
-      );
-    }
-
-    const identityMatchId = identityMatches[0]?.[0] ?? null;
-    if (expectedProfileId && identityMatchId && expectedProfileId !== identityMatchId) {
+    const identityMatch = findUniqueProfileByHomeServerIdentityId(servers, incoming.homeServerIdentityId);
+    const identityMatchId = identityMatch?.[0] ?? null;
+    if (opts.replacesHomeServerIdentityId && identityMatchId && identityMatchId !== expectedProfileId) {
       throw new ServerProfileIdentityMismatchError(
         `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
       );
+    }
+    let descriptor = incoming;
+    // Cross-profile observations may reuse saved routes, but only the owner's
+    // own observation may change its endpoints.
+    if (expectedProfileId && identityMatch && expectedProfileId !== identityMatchId) {
+      const owner = identityMatch[1];
+      const saved = owner.homeConnectionDescriptor!;
+      const knownUrls = [owner.serverUrl, owner.localServerUrl, saved.canonicalServerUrl,
+        ...saved.endpoints.flatMap(endpoint => endpoint.kind === 'https' ? [endpoint.url] : [])];
+      const isKnownUrl = (url: string) => knownUrls.some(known => known && urlsReferToSameServer(known, url));
+      if (opts.observation !== 'exact' || !isKnownUrl(incoming.canonicalServerUrl)
+        || !incoming.endpoints.every(endpoint => endpoint.kind === 'https'
+          ? isKnownUrl(endpoint.url)
+          : saved.endpoints.some(known => isDeepStrictEqual(known, endpoint)))) {
+        throw new ServerProfileIdentityMismatchError(
+          `Observed Home identity belongs to profile ${identityMatchId}, not ${expectedProfileId}`,
+        );
+      }
+      descriptor = { ...incoming, endpoints: saved.endpoints };
     }
     const expectedRaw = expectedProfileId ? servers[expectedProfileId] : null;
     const expected = expectedRaw ? coerceProfile(expectedRaw) : null;
@@ -611,7 +689,9 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       throw new Error(`Server profile not found: ${expectedProfileId}`);
     }
     const expectedIdentity = expected?.homeConnectionDescriptor?.homeServerIdentityId;
-    if (expectedIdentity && expectedIdentity !== incoming.homeServerIdentityId) {
+    const reestablishes = Boolean(opts.replacesHomeServerIdentityId)
+      && expectedIdentity === opts.replacesHomeServerIdentityId && expectedIdentity !== incoming.homeServerIdentityId;
+    if (expectedIdentity && expectedIdentity !== incoming.homeServerIdentityId && !reestablishes) {
       throw new ServerProfileIdentityMismatchError(
         `Profile ${expectedProfileId} belongs to Home ${expectedIdentity}, not ${incoming.homeServerIdentityId}`,
       );
@@ -631,9 +711,13 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
 
     const rawExisting = servers[resolvedId];
     const existing = rawExisting ? coerceProfile(rawExisting) : null;
-    const previous = existing?.homeConnectionDescriptor;
-    const previousAuthority = existing?.homeConnectionDescriptorAuthority ?? (previous ? 'exact' : undefined);
-    const descriptor = incoming;
+    if (opts.use === true || (current?.activeServerId === resolvedId && existing && !urlsReferToSameServer(existing.serverUrl, incoming.canonicalServerUrl))) {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', incoming.canonicalServerUrl);
+    }
+    // Another Home's revisions say nothing about this one's.
+    const previous = reestablishes ? undefined : existing?.homeConnectionDescriptor;
+    const previousAuthority = reestablishes ? undefined
+      : existing?.homeConnectionDescriptorAuthority ?? (previous ? 'exact' : undefined);
     if (opts.observation === 'advisory' && previousAuthority === 'exact') {
       outcome = 'stale';
       adoptedProfile = requireProfileProjection(rawExisting, resolvedId);
@@ -667,7 +751,6 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       webappUrl,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
-      lastUsedAt: opts.use === true ? now : (existing?.lastUsedAt ?? 0),
       homeConnectionDescriptor: descriptor,
       homeConnectionDescriptorAuthority: opts.observation,
     };
@@ -682,7 +765,7 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     };
   });
 
-  return { profile: adoptedProfile, outcome };
+  return { profile: await withProfileUsage(adoptedProfile, opts.use === true ? Date.now() : undefined), outcome };
 }
 
 export async function findServerProfileIdentityConflicts(): Promise<ServerProfileIdentityConflict[]> {
@@ -707,6 +790,31 @@ export async function setActiveServerProfileHomeConnectionDescriptor(
   return (await reconcileActiveServerProfileHomeConnectionDescriptor(descriptorInput)).profile;
 }
 
+/** A URL selection can retain the active credential scope through its exact Home binding. */
+export async function selectServerProfileByUrl(
+  opts: Parameters<typeof upsertServerProfileByUrl>[0],
+): Promise<ServerProfile> {
+  const activeId = configuration.activeServerId;
+  const servers = (await readSettings()).servers ?? {};
+  const active = coerceProfile(servers[activeId]);
+  // An explicit local override has its own route, so the canonical URL alone
+  // cannot authorize reuse of the active credential there.
+  if (active?.homeConnectionDescriptor && (!opts.localServerUrl || opts.localServerUrl === opts.serverUrl)) {
+    const homeId = resolveSavedServerProfileHomeIdentityId(servers, activeId);
+    const destination = createHomeCredentialDestinationV1(active.homeConnectionDescriptor);
+    if (homeId && destination.canonicalServerUrl === opts.serverUrl
+      && isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl: opts.serverUrl })) {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', opts.serverUrl);
+      const { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+      const snapshot = await observeServerFeaturesSnapshot({ serverUrl: opts.serverUrl });
+      if (areServerProfileIdentifiersEquivalent(homeId, readServerIdentityIdFromFeaturesSnapshot(snapshot))) {
+        return opts.use ? await useServerProfile(activeId) : active;
+      }
+    }
+  }
+  return await upsertServerProfileByUrl(opts);
+}
+
 export async function upsertServerProfileByUrl(opts: Readonly<{
   name: string;
   serverUrl: string;
@@ -719,6 +827,7 @@ export async function upsertServerProfileByUrl(opts: Readonly<{
   const localServerUrl = String(opts.localServerUrl ?? '').trim();
   const webappUrl = String(opts.webappUrl ?? '').trim();
   const shouldUse = opts.use === true;
+  if (shouldUse) assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', serverUrl);
   const now = Date.now();
 
   let resolvedId: string | null = null;
@@ -740,8 +849,9 @@ export async function upsertServerProfileByUrl(opts: Readonly<{
     }
 
     resolvedId = matchedId;
-    const nextProfile = {
-      ...existing,
+    const { lastUsedAt: _lastUsedAt, ...profilePreferences } = existing;
+    const nextProfile = retainUnchangedProfileTimestamp({
+      ...profilePreferences,
       name: name || existing.name,
       serverUrl,
       // Omission preserves an existing split URL. Supplying a local URL
@@ -755,8 +865,7 @@ export async function upsertServerProfileByUrl(opts: Readonly<{
         : {}),
       webappUrl,
       updatedAt: now,
-      lastUsedAt: shouldUse ? now : existing.lastUsedAt,
-    };
+    }, existing);
     upsertedProfile = requireProfileProjection(nextProfile, matchedId);
     return {
       ...current,
@@ -781,7 +890,7 @@ export async function upsertServerProfileByUrl(opts: Readonly<{
     }).catch(() => undefined);
   }
 
-  return upsertedProfile!;
+  return withProfileUsage(upsertedProfile!, shouldUse ? now : undefined);
 }
 
 /**
@@ -796,6 +905,8 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
   localServerUrl?: string;
   webappUrl: string;
   use?: boolean;
+  /** A Stack shared-database server's own Home identity record (see re-establishment below). */
+  homeIdentityRecordPath?: string;
 }>): Promise<ServerProfile> {
   const id = asStringId(opts.id);
   if (sanitizeServerIdForFilesystem(id, '') !== id) {
@@ -808,35 +919,70 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
   const requestedName = String(opts.name ?? '').trim();
   const shouldUse = opts.use === true;
   const before = await readSettings();
+  if (shouldUse || (before.activeServerId === id && before.servers?.[id]?.serverUrl !== serverUrl)) {
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', serverUrl);
+  }
   const previous = before.servers?.[id] ? requireProfileProjection(before.servers[id], id) : null;
   const previousDescriptor = previous?.homeConnectionDescriptor;
-  // A URL change cannot rewrite Home authority. Refresh the published routes
-  // through the requested carrier, retaining the profile's established identity.
-  // Compare against the descriptor itself: a prior launcher may already have
-  // updated the ordinary URLs while leaving the descriptor on the old port.
-  if (previousDescriptor && previousDescriptor.canonicalServerUrl !== serverUrl) {
+  // Observes the authenticated descriptor through the requested carrier; it must name `expectedIdentity`.
+  const observeExactDescriptor = async (expectedIdentity: string) => {
     const probeUrl = HomeApplicationOriginV1Schema.parse(
       (opts.localServerUrl !== undefined ? localServerUrl : previous?.localServerUrl) || serverUrl,
     );
     const credentials = await readStoredCredentialsForServerId(id);
-    if (!credentials?.token) throw new Error('Home endpoint refresh requires the profile credential');
+    if (!credentials?.token) throw Object.assign(new Error('Home endpoint refresh requires the profile credential'), { code: 'not_authenticated' });
     const [{ observeServerFeaturesSnapshot }, { resolveAuthenticatedExactHomeConnectionDescriptorObservation }] = await Promise.all([
       import('@/features/serverFeaturesClient'),
       import('@/auth/terminalAuthEnrollmentClient'),
     ]);
     const snapshot = await observeServerFeaturesSnapshot({ serverUrl: probeUrl, token: credentials.token });
     const observation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({
-      snapshot, expectedHomeServerIdentityId: previousDescriptor.homeServerIdentityId,
+      snapshot, expectedHomeServerIdentityId: expectedIdentity,
     });
     if (observation.kind !== 'available') {
-      throw new Error('Home endpoint refresh requires a matching authenticated descriptor');
+      const signedOut = snapshot.status === 'error' && snapshot.reason === 'response_status'
+        && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403);
+      throw Object.assign(new Error(signedOut
+        ? 'Home endpoint refresh requires sign-in to the established Home'
+        : 'Home endpoint refresh requires a matching authenticated descriptor'), {
+        code: signedOut ? 'not_authenticated' : 'server_identity_unavailable',
+      });
     }
+    return observation.descriptor;
+  };
+  // A Stack shared-database server mints its own Home identity, so a Stack profile established
+  // on the shared identity is re-established only onto the identity that server recorded, and
+  // only when the live authenticated Home at the profile's carrier publishes exactly that one.
+  // A named record must hold an identity the server could have written (one cli-common parser).
+  const recordedIdentity = previousDescriptor && opts.homeIdentityRecordPath
+    ? await readServerIdentityRecord(opts.homeIdentityRecordPath).then(identity => {
+      if (identity) return identity;
+      throw new Error('Home identity record holds no identity');
+    }).catch((error: unknown) => {
+      throw Object.assign(new Error('Home endpoint refresh requires a valid Home identity record', { cause: error }), {
+        code: 'server_identity_unavailable',
+      });
+    })
+    : '';
+  const reestablishesHome = Boolean(recordedIdentity) && recordedIdentity !== previousDescriptor?.homeServerIdentityId;
+  if (reestablishesHome) {
+    await adoptServerProfileHomeConnectionDescriptor({
+      descriptor: await observeExactDescriptor(recordedIdentity), expectedProfileId: id, observation: 'exact',
+      replacesHomeServerIdentityId: previousDescriptor!.homeServerIdentityId,
+    });
+  }
+  // A URL change cannot rewrite Home authority. Refresh the published routes
+  // through the requested carrier, retaining the profile's established identity.
+  // Compare against the descriptor itself: a prior launcher may already have
+  // updated the ordinary URLs while leaving the descriptor on the old port.
+  if (!reestablishesHome && previousDescriptor && previousDescriptor.canonicalServerUrl !== serverUrl) {
+    const descriptor = await observeExactDescriptor(previousDescriptor.homeServerIdentityId);
     const adopted = await adoptServerProfileHomeConnectionDescriptor({
-      descriptor: observation.descriptor, expectedProfileId: id, observation: 'exact',
+      descriptor, expectedProfileId: id, observation: 'exact',
     });
     if (adopted.outcome === 'stale') {
       throw new ServerProfileDescriptorRevisionError(
-        'stale_home_descriptor', adopted.profile.homeConnectionDescriptor!.revision, observation.descriptor.revision,
+        'stale_home_descriptor', adopted.profile.homeConnectionDescriptor!.revision, descriptor.revision,
       );
     }
   }
@@ -850,7 +996,7 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const existing = coerceProfile(rawExisting);
     const name = existing?.name || requestedName || id;
     const createdAt = existing?.createdAt || now;
-    const next = {
+    const next = retainUnchangedProfileTimestamp({
       ...rawExisting,
       id,
       name,
@@ -861,8 +1007,7 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
       webappUrl,
       createdAt,
       updatedAt: now,
-      lastUsedAt: shouldUse ? now : (existing?.lastUsedAt ?? 0),
-    };
+    }, existing);
     updatedProfile = requireProfileProjection(next, id);
     return {
       ...current,
@@ -871,7 +1016,7 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     };
   });
 
-  return updatedProfile;
+  return withProfileUsage(updatedProfile, shouldUse ? now : undefined);
 }
 
 export async function removeServerProfile(
@@ -909,6 +1054,9 @@ export async function removeServerProfile(
 
     const { [resolvedId]: _removed, ...rest } = servers as any;
     const nextActive = resolvedId === current?.activeServerId ? 'cloud' : current?.activeServerId;
+    if (resolvedId === current?.activeServerId) {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', coerceProfile((rest as Record<string, unknown>).cloud)?.serverUrl ?? '');
+    }
     if (nextActive === resolvedId) {
       throw new Error(`Refusing to keep ${resolvedId} as active after removal`);
     }
@@ -923,5 +1071,7 @@ export async function removeServerProfile(
     return { ...current, activeServerId: nextActive, servers: rest };
   });
 
-  return { removed: removedProfile, active: activeProfileAfterRemoval };
+  const removed = await withProfileUsage(removedProfile);
+  await clearServerProfileObservations(removed.id);
+  return { removed, active: await withProfileUsage(activeProfileAfterRemoval) };
 }

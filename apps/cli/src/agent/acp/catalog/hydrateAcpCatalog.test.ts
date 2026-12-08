@@ -541,7 +541,91 @@ describe('ACP Account catalog hydration', () => {
     } finally { release(); await pending; }
   });
 
-  it('withdraws invocation ACP authority during refresh and does not regress its acknowledged row revision', async () => {
+  it.each([
+    { custody: 'daemon', damage: 'partial' }, { custody: 'invocation', damage: 'partial' },
+    { custody: 'daemon', damage: 'unavailable' }, { custody: 'invocation', damage: 'unavailable' },
+  ] as const)('keeps newer $damage ACP row evidence ahead of a delayed save receipt ($custody)', async ({ custody, damage }) => {
+    const credentials = account();
+    let sourceSnapshot = getActiveAccountSettingsSnapshot()!;
+    const operationContext = custody === 'invocation' ? createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), snapshot: sourceSnapshot,
+      readSourceSnapshot: () => sourceSnapshot,
+      isCurrent: async () => true,
+    }) : undefined;
+    const store = createCliAcpCatalogStore({ credentials, operationContext });
+    const previous = { status: 'ready' as const, revision: 4, record: record('earlier-save') };
+    await store.publish(previous);
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (path === '/v1/account/entity-rows/acp') return { status: 200, data: { status: 'present', revision: 5,
+        content: { t: 'plain', v: { v: damage === 'partial' ? 1 : 99,
+          definitions: [...record('newer-observation').definitions, { id: 'unreadable-neighbor' }] } } } };
+      throw new Error(`Unexpected partial ACP observation: ${path}`);
+    });
+    const damaged = await store.readCatalog();
+    expect(damaged).toMatchObject(damage === 'partial' ? { status: 'partial', reason: 'incomplete-inventory',
+      record: { definitions: [{ launch: { command: 'newer-observation' } }] } }
+      : { status: 'unavailable', reason: 'invalid-stored-content' });
+    expect(await store.publish(damaged)).toBe(true);
+    const read = () => operationContext?.readSnapshot() ?? getActiveAccountSettingsSnapshot();
+    for (const observation of [damaged, { status: 'loading' as const },
+      { status: 'unavailable' as const, reason: 'unreachable' }]) {
+      await store.publish(observation);
+      const current = read()?.acpCatalog;
+      expect(await store.publish(previous)).toBe(false);
+      expect(read()?.acpCatalog).toBe(current);
+    }
+    expect(damaged).toMatchObject({ revision: 5 });
+    const withdrawn = read()?.acpCatalog;
+    sourceSnapshot = { ...sourceSnapshot, settingsVersion: 8, acpCatalog: previous };
+    if (!operationContext) setActiveAccountSettingsSnapshot(sourceSnapshot);
+    expect(read()?.acpCatalog).toBe(withdrawn);
+    if (operationContext) {
+      expect(await operationContext.replaceAccountSettings({ ...sourceSnapshot, settingsVersion: 9 })).toBe(true);
+      expect(read()?.acpCatalog).toBe(withdrawn);
+    }
+    expect(await store.publish({ status: 'ready', revision: 'absent', source: 'fresh', sourceSettingsVersion: 7,
+      record: record('retained-source') })).toBe(false);
+    expect(await store.publish({ ...previous, revision: 6 })).toBe(true);
+    expect(read()?.acpCatalog).toMatchObject({ status: 'ready', revision: 6 });
+  });
+
+
+  it.each(['ambient', 'invocation'] as const)('keeps cold loading and settled identity on unchanged %s reads', async scope => {
+    const credentials = account();
+    const operationContext = scope === 'invocation' ? createInvocationSavedSecretOperationContextV1({ credentials,
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(), snapshot: getActiveAccountSettingsSnapshot()!, isCurrent: async () => true }) : undefined;
+    const read = () => operationContext?.readSnapshot() ?? getActiveAccountSettingsSnapshot();
+    let release!: () => void;
+    let entered!: () => void;
+    let rowEntered = new Promise<void>(resolve => { entered = resolve; });
+    let rowRelease = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (path === '/v1/account/entity-rows/acp') {
+        entered(); await rowRelease;
+        return { status: 200, data: { status: 'present', revision: 4, content: { t: 'plain', v: record('unchanged') } } };
+      }
+      throw new Error(`Unexpected ACP read: ${path}`);
+    });
+    const cold = refreshActiveAcpCatalog({ credentials, operationContext });
+    await rowEntered;
+    expect(read()?.acpCatalog).toEqual({ status: 'loading' });
+    release(); const settled = await cold;
+    rowEntered = new Promise<void>(resolve => { entered = resolve; });
+    rowRelease = new Promise<void>(resolve => { release = resolve; });
+    const next = refreshActiveAcpCatalog({ credentials, operationContext });
+    await rowEntered;
+    const during = read()?.acpCatalog;
+    release(); const refreshed = await next;
+    expect(during).toBe(settled);
+    expect(refreshed).toBe(settled);
+    expect(read()?.acpCatalog).toBe(settled);
+  });
+
+  it('retains settled invocation ACP authority during a read and rejects a lower row revision', async () => {
     const credentials = account();
     const snapshot = getActiveAccountSettingsSnapshot()!;
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
@@ -556,14 +640,59 @@ describe('ACP Account catalog hydration', () => {
         data: { status: 'present', revision: 4, content: { t: 'plain', v: record('older') } } }; }
       throw new Error(`Unexpected invocation ACP read: ${path}`);
     });
+    const settled = operationContext.readSnapshot()?.acpCatalog;
     const pending = refreshActiveAcpCatalog({ credentials, operationContext });
     try {
       await vi.waitFor(() => expect(rowRequested).toBe(true));
-      expect(operationContext.readSnapshot()?.acpCatalog).toEqual({ status: 'loading' });
+      expect(operationContext.readSnapshot()?.acpCatalog).toBe(settled);
       release();
       expect(await pending).toEqual({ status: 'unavailable', reason: 'source-stale' });
-      expect(operationContext.readSnapshot()?.acpCatalog).toEqual({ status: 'loading' });
+      expect(operationContext.readSnapshot()?.acpCatalog).toBe(settled);
       expect(getActiveAccountSettingsSnapshot()?.acpCatalog).toBeUndefined();
     } finally { release(); await pending; }
+  });
+
+  it('coalesces concurrent invocation-scoped ACP catalog reads on the same operationContext without caching sequential reads', async () => {
+    const credentials = account();
+    const operationContext = createInvocationSavedSecretOperationContextV1({
+      credentials,
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      snapshot: getActiveAccountSettingsSnapshot()!,
+      isCurrent: async () => true,
+    });
+    let release!: () => void;
+    let entered!: () => void;
+    let rowEntered = new Promise<void>(resolve => { entered = resolve; });
+    let rowRelease = new Promise<void>(resolve => { release = resolve; });
+    let acpRowReads = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+      if (path === '/v1/account/entity-rows/acp') {
+        acpRowReads += 1;
+        entered();
+        await rowRelease;
+        return { status: 200, data: { status: 'present', revision: 7, content: { t: 'plain', v: record('coalesced') } } };
+      }
+      throw new Error(`Unexpected invocation ACP read: ${path}`);
+    });
+
+    const first = refreshActiveAcpCatalog({ credentials, operationContext });
+    const second = refreshActiveAcpCatalog({ credentials, operationContext });
+    await rowEntered;
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toEqual({ status: 'ready', revision: 7, record: record('coalesced') });
+    expect(b).toBe(a);
+    expect(acpRowReads).toBe(1);
+
+    // A sequential read after settlement still fetches fresh (zero TTL cache).
+    rowEntered = new Promise<void>(resolve => { entered = resolve; });
+    rowRelease = new Promise<void>(resolve => { release = resolve; });
+    const third = refreshActiveAcpCatalog({ credentials, operationContext });
+    await rowEntered;
+    release();
+    expect(await third).toBe(a);
+    expect(acpRowReads).toBe(2);
   });
 });

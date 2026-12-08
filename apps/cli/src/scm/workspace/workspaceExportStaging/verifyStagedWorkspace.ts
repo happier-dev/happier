@@ -1,3 +1,4 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -5,13 +6,14 @@ import { z } from 'zod/mini';
 
 import type { WorkspaceManifest } from '@happier-dev/protocol';
 import type { ScmBackendRegistry } from '@/scm/registry';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 
 import { compareWorkspaceManifests, type WorkspaceManifestComparison } from '../workspaceExportPackaging/compareWorkspaceManifests';
 import { hashWorkspaceFile } from '../workspaceExportPackaging/hashWorkspaceFile';
 import { scanWorkspaceManifest } from '../workspaceExportPackaging/scanWorkspaceManifest';
 import { resolveWorkspaceManifestSafeFilterPolicyFromEntries } from '../workspaceExportPackaging/workspaceManifestSafeFilterPolicy';
 
-const workspaceManifestDigestSchema = z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/));
+const workspaceManifestDigestSchema = lazyZodSchema(() => z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/)));
 
 export type StagedWorkspaceBlobFailure =
     | Readonly<{
@@ -92,11 +94,13 @@ export async function verifyStagedWorkspace(params: Readonly<{
         previousManifest: params.expectedManifest,
         nextManifest: actualManifest,
     });
-    const blobFailureCandidates = await Promise.all(
-        [...new Set(params.expectedBlobDigests)].map(async (digest) => await verifyStagedBlobDigest({
+    const blobFailureCandidates = await mapWithConcurrency(
+        [...new Set(params.expectedBlobDigests)],
+        16,
+        async (digest) => await verifyStagedBlobDigest({
             blobsDirectory: params.blobsDirectory,
             digest: workspaceManifestDigestSchema.parse(digest),
-        })),
+        }),
     );
     const blobFailures = blobFailureCandidates.filter((failure): failure is StagedWorkspaceBlobFailure => failure !== null);
 

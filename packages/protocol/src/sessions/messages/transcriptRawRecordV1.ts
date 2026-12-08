@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   ConnectedServiceAuthGroupIdSchema,
@@ -13,7 +13,7 @@ import {
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import {
   SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
-  readSessionAgentTransitionDividerV1,
+  readSessionTransitionDivider,
 } from '../agentTransitionDivider.js';
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
@@ -271,7 +271,7 @@ const ContextCompactionShape = {
   lifecycleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   backendId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   agentId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  trigger: z.optional(z.enum(['manual', 'auto', 'threshold', 'overflow', 'unknown'])),
+  trigger: z.optional(z.enum(['manual', 'auto', 'idle', 'threshold', 'overflow', 'unknown'])),
   source: z.optional(ContextCompactionSourceSchema),
   agentEventId: z.optional(z.string()),
   agentSessionId: z.optional(z.string()),
@@ -679,7 +679,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
        * the two places that can act on it: writers parse
        * {@link SessionAgentTransitionDividerV1Schema} before sealing, and the
        * single canonical reader
-       * {@link readSessionAgentTransitionDividerV1} strict-parses and returns
+       * {@link readSessionTransitionDivider} strict-parses and returns
        * `null` for anything else — so a malformed sidecar is never treated as a
        * divider, never silenced, and never a departure boundary.
        */
@@ -705,7 +705,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       fromProfileLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
       toProfileLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
       reason: z.string(),
-      mode: z.optional(z.enum(['hot_apply', 'restart_resume', 'manual'])),
+      mode: z.optional(z.enum(['hot_apply', 'restart_resume', 'spawn_next_turn', 'manual'])),
       effectiveRemainingPct: z.optional(z.nullable(z.number())),
     }),
   z.looseObject({
@@ -778,6 +778,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
   z.looseObject({
       type: z.literal('task-lifecycle'),
       event: TurnLifecycleEventV1Schema,
+      cause: z.optional(z.string()),
       id: z.optional(z.nullable(z.string())),
     }),
   z.looseObject({ type: z.literal('ready'),
@@ -796,7 +797,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
   z.strictObject({ type: z.literal('worker-report'), ...SessionUpdatePostInputV1Schema.shape }),
   z.strictObject({ type: z.literal('goal-changed') }),
 ]).check(z.superRefine((event, ctx) => {
-    if (event.type === 'worker-report') refineWorkerDeliverableResultV1(event.summary, event.deliverables, ctx, 'summary');
+    if (event.type === 'worker-report') refineWorkerDeliverableResultV1(event, ctx);
     if (event.type === 'context-compaction') {
       addContextCompactionEventContinuationIssues(event as Record<string, unknown>, ctx, []);
     }
@@ -885,14 +886,14 @@ const RawAgentRecordSchema = lazyZodSchema(() => z
                 callId: z.string(),
                 input: z.unknown(),
                 name: z.string(),
-                id: z.string(),
+                id: z.optional(z.string()),
                 sidechainId: z.optional(z.string()),
               }),
             z.looseObject({
                 type: z.literal('tool-result'),
                 callId: z.string(),
                 output: z.unknown(),
-                id: z.string(),
+                id: z.optional(z.string()),
                 isError: z.optional(z.boolean()),
                 sidechainId: z.optional(z.string()),
               }),
@@ -1082,7 +1083,7 @@ export function buildAgentEventLocalId(
 function readAgentEventLocalIdType(value: string | null | undefined): TranscriptRawAgentEventV1['type'] | null {
   if (typeof value !== 'string') return null;
   const candidateType = value.trim().split(':', 1)[0];
-  if (candidateType === 'connected-service-runtime-auth-recovery') {
+  if (candidateType === 'connected-service-runtime-auth-recovery' || candidateType === 'context-compaction') {
     return candidateType;
   }
   return AGENT_EVENT_TYPES_WITHOUT_USER_ATTENTION.has(candidateType as TranscriptRawAgentEventV1['type'])
@@ -1115,6 +1116,10 @@ export function agentEventAttentionImpact(
   localId?: unknown,
 ): SessionMessageAttentionImpact {
   const type = readAgentEventType(event);
+  if (type === 'context-compaction' && event && typeof event === 'object'
+    && (event as Readonly<Record<string, unknown>>).trigger === 'idle') {
+    return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
+  }
   // The same-Session transition divider is a boundary marker, not news. It rides
   // the passthrough `message` arm, whose type-keyed default is attention-bearing
   // and must stay that way for every other passthrough event, so the exemption is
@@ -1128,7 +1133,7 @@ export function agentEventAttentionImpact(
   // `messageAttentionImpact` / `storedSessionMessageContentAttentionImpactOrNull`)
   // inherit it by already delegating here. A malformed or unknown-version sidecar
   // does not parse and therefore is NOT silenced.
-  if (readSessionAgentTransitionDividerV1({ localId, event }) !== null) {
+  if (readSessionTransitionDivider({ localId, event }) !== null) {
     return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   }
   if (type === 'connected-service-runtime-auth-recovery') {
@@ -1145,6 +1150,13 @@ export function agentEventAttentionImpact(
 export function agentEventLocalIdAttentionImpact(localId: string | null | undefined): SessionMessageAttentionImpact | null {
   const type = readAgentEventLocalIdType(localId);
   if (type === null || typeof localId !== 'string') return null;
+  if (type === 'context-compaction') {
+    const parts = localId.trim().split(':');
+    const phase = ContextCompactionPhaseSchema.safeParse(parts[3]);
+    const idle = parts.length === 5 && parts[1] === 'idle' && /^[A-Za-z0-9_-]+$/.test(parts[2] ?? '')
+      && phase.success && /^(0|[1-9][0-9]*)$/.test(parts[4] ?? '') && Number.isSafeInteger(Number(parts[4]));
+    return agentEventAttentionImpact({ type, ...(idle ? { trigger: 'idle' } : {}) }, localId);
+  }
   if (type === 'connected-service-runtime-auth-recovery') {
     return agentEventAttentionImpact({
       type,

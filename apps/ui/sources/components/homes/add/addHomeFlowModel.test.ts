@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveAddHomePaths, shouldFocusConnectedHome, transitionAddHomePane } from './addHomeFlowModel';
+import {
+    resolveAddHomeFlowChoices,
+    resolveAddHomeFlowStep,
+    resolveAddHomePaths,
+    shouldFocusConnectedHome,
+    transitionAddHomePane,
+} from './addHomeFlowModel';
 
 describe('Add Home flow model', () => {
     it('offers the agreed paths in order and retains checking and retryable service states', () => {
@@ -21,9 +27,40 @@ describe('Add Home flow model', () => {
         expect(transitionAddHomePane({ pane: 'other_service' }, { kind: 'connect_as_home', address })).toEqual({ pane: 'direct', initialAddress: address });
     });
 
-    it('focuses a connected Home only when there were no usable Homes at flow entry', () => {
+    it('projects the same Home paths into the signed-out place chooser', () => {
+        expect(resolveAddHomePaths({
+            entry: 'signed_out', cloudAvailable: true, localAvailable: false, sshAvailable: true, directAvailable: true,
+        })).toEqual([
+            { id: 'service', state: 'ready' },
+            { id: 'server_home', state: 'ready', place: 'ssh' },
+            { id: 'direct', state: 'ready' },
+        ]);
+    });
+
+    it('focuses the first usable Home or a return to a Home usable at flow entry', () => {
         expect(shouldFocusConnectedHome([])).toBe(true);
         expect(shouldFocusConnectedHome(['existing-home'])).toBe(false);
-        expect(shouldFocusConnectedHome(null)).toBe(false);
+        expect(shouldFocusConnectedHome(['existing-home'], 'existing-home')).toBe(true);
+        expect(shouldFocusConnectedHome(['existing-home'], 'added-home')).toBe(false);
+        expect(shouldFocusConnectedHome(null, 'existing-home')).toBe(false);
+    });
+
+    it('lists one sheet choice per path, the server Home once per place this computer admits', () => {
+        const paths = resolveAddHomePaths({ serviceStatus: 'ready', serviceHostsHome: false, canSetUpServerHome: true });
+        expect(resolveAddHomeFlowChoices(paths, ['thisComputer', 'ssh']))
+            .toEqual(['service', 'other_service', 'direct', 'server_home.thisComputer', 'server_home.ssh']);
+        // A computer that cannot host one sets it up over SSH only; with no place the path is gone.
+        expect(resolveAddHomeFlowChoices(paths, ['ssh'])).toEqual(['service', 'other_service', 'direct', 'server_home.ssh']);
+        expect(resolveAddHomeFlowChoices(paths, [])).toEqual(['service', 'other_service', 'direct']);
+    });
+
+    it('steps the sheet Where, Set up, Sign in, then the result', () => {
+        expect(resolveAddHomeFlowStep({ pane: 'direct', connected: false, settingUp: false })).toBe('where');
+        expect(resolveAddHomeFlowStep({ pane: 'server_home', connected: false, settingUp: false })).toBe('where');
+        expect(resolveAddHomeFlowStep({ pane: 'server_home', connected: false, settingUp: true })).toBe('set_up');
+        expect(resolveAddHomeFlowStep({ pane: 'home_sign_in', connected: false, settingUp: false })).toBe('sign_in');
+        expect(resolveAddHomeFlowStep({ pane: 'home_sign_in', connected: true, settingUp: false })).toBe('result');
+        // A set-up that handed its Home over to Connect is back on Where, not still setting up.
+        expect(resolveAddHomeFlowStep({ pane: 'direct', connected: false, settingUp: true })).toBe('where');
     });
 });

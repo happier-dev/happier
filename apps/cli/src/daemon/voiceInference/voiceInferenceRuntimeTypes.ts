@@ -101,7 +101,15 @@ export type VoiceInferenceRuntimePrimeModelInput = Readonly<{
   signal?: AbortSignal | null;
 }> & VoiceInferenceRuntimePackContract;
 
+export type InferenceBackgroundRemovalInput = Readonly<{
+  packId: string;
+  inputPath: string;
+  outputPath: string;
+  signal: AbortSignal;
+}>;
+
 export type VoiceInferenceRuntime = Readonly<{
+  runBackgroundRemoval?: (input: InferenceBackgroundRemovalInput) => Promise<void>;
   warmModel?: (input: VoiceInferenceRuntimeWarmModelInput) => Promise<void>;
   /**
    * Optional priming hook. Runs a tiny dummy synth/recognize once after the model is

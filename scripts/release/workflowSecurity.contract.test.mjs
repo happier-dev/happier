@@ -1,9 +1,11 @@
+import { everyTruthyPathRequires, inheritedCallerAdmission } from './guardAdmissionTestkit.mjs';
 import assert from 'node:assert/strict';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { parseArgs } from 'node:util';
 
 import YAML from 'yaml';
 import { collectPublisherExternalActionUses } from './workflowSecurityTestkit.mjs';
@@ -83,10 +85,14 @@ function privileged(workflow, job) {
     || job.secrets === 'inherit' || job.environment !== undefined || writes(permissions);
 }
 
+// The full caller-identity and root-admission proof lives in guard_admission.contract.test.mjs.
+const admissionContexts = () => callerAdmissionContexts;
+const guardRequiredForCaller = value => admissionContexts().some(context => value === '${{ !(' + context + ') }}');
+
 function hasActorGuard(job) {
   const steps = job?.steps ?? [];
   const index = steps.findIndex((step) => (
-    step.uses === './.github/actions/release-actor-guard' && step.if === undefined
+    step.uses === './.github/actions/release-actor-guard' && (step.if === undefined || guardRequiredForCaller(step.if))
     && step['continue-on-error'] !== true
     && (step.with?.team_slug ?? guardAction.inputs.team_slug.default) === 'release-admins'
   ));
@@ -99,42 +105,6 @@ function hasActorGuard(job) {
 
 // Prove a required fact through conjunctions/disjunctions. Unknown atoms never
 // prove admission. This is deliberately not a general GitHub expression evaluator.
-function everyTruthyPathRequires(expression, requiredAtom) {
-  let text = String(expression).replace(/^\s*\$\{\{|\}\}\s*$/g, '').trim();
-  const split = (operator) => {
-    let depth = 0;
-    let quote = null;
-    const parts = [];
-    let start = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      const character = text[index];
-      if (quote) {
-        if (character === quote && text[index + 1] === quote) { index += 1; continue; }
-        if (character === quote) quote = null;
-        continue;
-      }
-      if (character === "'" || character === '"') { quote = character; continue; }
-      if (character === '(') depth += 1;
-      if (character === ')') depth -= 1;
-      if (depth === 0 && text.slice(index, index + operator.length) === operator) {
-        parts.push(text.slice(start, index));
-        start = index + operator.length;
-        index += operator.length - 1;
-      }
-    }
-    parts.push(text.slice(start));
-    return parts;
-  };
-  for (const [operator, combine] of [['||', 'every'], ['&&', 'some']]) {
-    const parts = split(operator);
-    if (parts.length > 1) return parts[combine]((part) => everyTruthyPathRequires(part, requiredAtom));
-  }
-  if (text.startsWith('(') && text.endsWith(')')) {
-    text = text.slice(1, -1);
-    return everyTruthyPathRequires(text, requiredAtom);
-  }
-  return requiredAtom(text);
-}
 
 function guardedByActor(jobs, id, seen = new Set()) {
   if (seen.has(id)) return false;
@@ -147,10 +117,24 @@ function guardedByActor(jobs, id, seen = new Set()) {
   // GitHub adds implicit success() unless a status function occurs in `if`.
   if (!/\b(?:always|cancelled|failure|success)\s*\(/.test(String(job.if ?? ''))) return needs(job).some(guarded);
   return everyTruthyPathRequires(job.if, (atom) => {
+    if (admissionContexts().includes(atom)) return true;
     if (/^success\(\)$/.test(atom)) return needs(job).some(guarded);
     const dependency = atom.match(/^needs\.([\w-]+)\.result\s*==\s*['"]success['"]$/)?.[1];
     return dependency !== undefined && needs(job).includes(dependency) && guarded(dependency);
   });
+}
+
+// A reusable-only workflow can consume admission already required by every caller.
+// Direct entry points cannot inherit admission merely because another workflow calls them.
+function inheritedActorAdmission(workflows, file, seen = new Set()) {
+  if (seen.has(file)) return false;
+  const workflow = workflows.get(file);
+  if (!workflow || Object.keys(events(workflow)).some(event => event !== 'workflow_call')) return false;
+  const callers = [...workflows].flatMap(([caller, value]) => Object.entries(value.jobs ?? {})
+    .filter(([, job]) => job.uses === `./.github/workflows/${file}`)
+    .map(([id]) => ({ caller, id, jobs: value.jobs })));
+  return callers.length > 0 && callers.every(({ caller, id, jobs }) => guardedByActor(jobs, id)
+    || inheritedActorAdmission(workflows, caller, new Set([...seen, file])));
 }
 
 function trustedCheckouts(job) {
@@ -161,7 +145,10 @@ function trustedCheckouts(job) {
 }
 
 function publicReadJob(workflow, job) {
-  return readOnly(job.permissions ?? workflow.permissions) && onlyBuiltinToken(workflow, job)
+  const permissions = job.permissions ?? workflow.permissions;
+  return readOnly(permissions) && Object.entries(permissions).every(([scope, value]) => (
+    value === 'none' || ['actions', 'contents', 'issues'].includes(scope)
+  )) && onlyBuiltinToken(workflow, job)
     && (job.steps ?? []).filter((step) => actionName(step.uses) === 'actions/checkout')
       .every((step) => step.with?.['persist-credentials'] === false);
 }
@@ -206,9 +193,6 @@ const exceptions = {
       && (job.permissions ?? workflow.permissions)?.issues === 'write' && job.steps.filter((step) => actionName(step.uses) === 'actions/checkout')
         .every((step) => step.with?.ref === '${{ github.event.repository.default_branch }}' && step.with?.['persist-credentials'] === false),
   },
-  'nightly-dev.yml/snapshot_source_issues': { rules: ['actor-admission'], reason: 'Public issue snapshot with read-only built-in token.', matches: publicReadJob },
-  'nightly-dev.yml/prepare_release_candidate': { rules: ['actor-admission'], reason: 'Public source preparation with an explicit read-only built-in token.', matches: publicReadJob },
-  'nightly-dev.yml/verify_source_ci': { rules: ['actor-admission'], reason: 'Public exact-source CI evidence read.', matches: publicReadJob },
   'nightly-dev.yml/advance_source_issues_to_dev': {
     rules: ['actor-admission'], reason: 'Nightly trusted-control bookkeeping writes only issue stage facts.',
     matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined
@@ -226,9 +210,16 @@ const exceptions = {
         .every((step) => step.with?.ref === undefined && step.with?.['persist-credentials'] === false)
       && job.steps.filter((step) => step.run).every((step) => String(step.run).includes('scripts/pipeline/github/reconcile-issue-stage.mjs advance')),
   },
-  'release-source-validation.yml/ci': { rules: ['actor-admission'], reason: 'Public exact-source CI verification with a read-only token.', matches: publicReadJob },
-  'release-verify.yml/verify_candidate_identity': { rules: ['actor-admission'], reason: 'Public signed candidate verification with a read-only token.', matches: publicReadJob },
-  'resolve-release-resume.yml/resolve': { rules: ['actor-admission'], reason: 'Public prior-run and digest verification with a read-only token.', matches: publicReadJob },
+  'perf-comment-v0-3.yml/comment': {
+    rules: ['trusted-control', 'actor-admission'],
+    reason: 'Owner W2 (2026-11-18): report-only sticky PR comment from trusted default-branch control; the head run identity only selects the open pull request, and its artifact is read as data.',
+    matches: (workflow, job) => Object.keys(events(workflow)).join() === 'workflow_run'
+      && !hasSecrets({ env: workflow.env, job }) && job.environment === undefined && job.permissions === undefined
+      && JSON.stringify(workflow.permissions) === JSON.stringify({ contents: 'read', actions: 'read', 'pull-requests': 'write' })
+      && trustedCheckouts(job)
+      && job.steps.every((step) => !String(step.run ?? '').includes('${{'))
+      && !/workflow_run\.head_/.test(JSON.stringify(job.steps.map(({ env: _env, ...step }) => step))),
+  },
 };
 
 async function securityViolations(workflows, rule, options = {}) {
@@ -271,7 +262,7 @@ async function securityViolations(workflows, rule, options = {}) {
       }
       if (rule === 'trusted-control' && Object.keys(events(workflow))
         .some((event) => ['pull_request_target', 'workflow_run', 'issue_comment', 'issues'].includes(event))) {
-        if (/github\.event\.(?:pull_request\.(?:head|merge)|workflow_run\.head_)/.test(JSON.stringify(job))) {
+        if (!allowed && /github\.event\.(?:pull_request\.(?:head|merge)|workflow_run\.head_)/.test(JSON.stringify(job))) {
           violations.push(`${label}: untrusted event head reaches trusted control`);
         }
         for (const step of job.steps ?? []) {
@@ -320,8 +311,8 @@ async function securityViolations(workflows, rule, options = {}) {
       // Local callees are inspected in this same suite and own their admission.
       // An external workflow is opaque here and cannot inherit that exemption.
       const inspectedCallee = typeof job.uses === 'string' && job.uses.startsWith('./.github/workflows/');
-      if (rule === 'actor-admission' && exposed && !allowed && !candidateReadToken
-        && !inspectedCallee && !guardedByActor(jobs, id)) {
+      if (rule === 'actor-admission' && exposed && !allowed && !candidateReadToken && !publicReadJob(workflow, job)
+        && !inspectedCallee && !guardedByActor(jobs, id) && !inheritedActorAdmission(workflows, file)) {
         violations.push(`${label}: credential-bearing job has no required actor guard`);
       }
     }
@@ -332,6 +323,8 @@ async function securityViolations(workflows, rule, options = {}) {
 const workflows = new Map(await Promise.all((await readdir(workflowDirectory))
   .filter((file) => /\.ya?ml$/.test(file))
   .map(async (file) => [file, YAML.parse(await readFile(new URL(file, workflowDirectory), 'utf8'))])));
+
+const callerAdmissionContexts = ['build-tauri.yml', 'build-ui-mobile-local.yml', 'publish-docker.yml', 'publish-server-runtime.yml', 'deploy.yml', 'tests.yml', 'release-npm.yml'].map(file => inheritedCallerAdmission(file, Object.fromEntries(workflows)));
 
 test('publisher action recursion rejects local action paths outside the repository', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'publisher-action-escape-'));
@@ -366,7 +359,7 @@ test('publisher action recursion rejects local action paths outside the reposito
   }
 });
 
-test('publisher action recursion visits aliased local-action cycles once', async () => {
+test('publisher action recursion visits aliased local-action cycles once, including a trusted checkout subdirectory', async () => {
   const repositoryRoot = await mkdtemp(join(tmpdir(), 'publisher-action-cycle-'));
   await mkdir(join(repositoryRoot, 'actions', 'a'), { recursive: true });
   await mkdir(join(repositoryRoot, 'actions', 'b'), { recursive: true });
@@ -391,9 +384,16 @@ test('publisher action recursion visits aliased local-action cycles once', async
 
   try {
     const externalUses = await collectPublisherExternalActionUses({
-      jobs: { publish: { steps: [{ uses: './actions/a' }] } },
+      jobs: { publish: { steps: [
+        {
+          uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+          with: { repository: '${{ job.workflow_repository }}', ref: '${{ job.workflow_sha }}', path: 'trusted-control' },
+        },
+        { uses: './trusted-control/actions/a' },
+      ] } },
     }, { repositoryRoot });
     assert.deepEqual(externalUses.sort(), [
+      'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
       'example/a@1111111111111111111111111111111111111111',
       'example/b@2222222222222222222222222222222222222222',
     ]);
@@ -434,7 +434,9 @@ test('workflow security W3: the real mobile shell preserves shell-significant re
       });
       assert.equal(result.status, 0, result.stderr);
       const args = (await readFile(join(root, 'argv'), 'utf8')).split('\0').slice(0, -1);
-      assert.equal(args[args.indexOf('--release-message') + 1], message);
+      const index = args.indexOf('--release-message');
+      const messageArgs = index >= 0 ? args.slice(index, index + 2) : args.filter((arg) => arg.startsWith('--release-message='));
+      assert.equal(parseArgs({ args: messageArgs, options: { 'release-message': { type: 'string' } } }).values['release-message'], message);
       await assert.rejects(access(sentinel), { code: 'ENOENT' });
     }
   } finally {
@@ -596,6 +598,30 @@ function compliantFixture() {
     },
   }]]);
 }
+
+test('built-in read-only token use requires ephemeral checkout and no secret access', async () => {
+  const file = 'workflow-public-read.yml';
+  const fixture = new Map([[file, { jobs: { read: {
+    permissions: { contents: 'read', actions: 'read' },
+    steps: [{
+      uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
+      with: { 'persist-credentials': false },
+    }, { env: { GH_TOKEN: '${{ github.token }}' }, run: 'gh run list' }],
+  } } }]]);
+  assert.deepEqual(await securityViolations(fixture, 'actor-admission'), []);
+  for (const mutate of [
+    (job) => { job.permissions.contents = 'write'; },
+    (job) => { job.permissions.packages = 'read'; },
+    (job) => { delete job.steps[0].with['persist-credentials']; },
+    (job) => { job.steps[1].env.GH_TOKEN = '${{ secrets.READ_TOKEN }}'; },
+  ]) {
+    const changed = structuredClone(fixture);
+    mutate(changed.get(file).jobs.read);
+    assert.deepEqual(await securityViolations(changed, 'actor-admission'), [
+      `${file}/read: credential-bearing job has no required actor guard`,
+    ]);
+  }
+});
 
 test('security mutation fixtures reject each broken trust boundary and accept the legitimate publisher', async () => {
   const fixture = compliantFixture();

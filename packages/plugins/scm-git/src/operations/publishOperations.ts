@@ -9,9 +9,9 @@ import {
 } from '@happier-dev/plugin-sdk/scm';
 
 import type { ScmBackendContext } from '../types.js';
-import { runScmCommand } from '../runtime.js';
+import { runGitPushWithConnectedAccount } from './connectedAccountPush.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
-import { normalizeScmRemoteRequest } from '../remote.js';
+import { buildGitPublishArgs, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
 import { evaluateGitPushConfiguration, finalizeGitRemoteMutation } from './remoteOperations.js';
 
@@ -41,6 +41,7 @@ function resolveConfiguredPublishRemote(input: {
 export async function gitRemotePublish(input: {
     context: ScmBackendContext;
     request: ScmRemotePublishRequest;
+    signal?: AbortSignal;
 }): Promise<ScmRemotePublishResponse> {
     const normalizedRemoteRequest = normalizeScmRemoteRequest({ remote: input.request.remote });
     if (!normalizedRemoteRequest.ok) {
@@ -104,14 +105,15 @@ export async function gitRemotePublish(input: {
     const configured = await evaluateGitPushConfiguration({ context: input.context, remote: remote.remote, hasExplicitRefspec: true });
     if (configured) return configured;
 
-    const args = ['push', '--set-upstream', remote.remote, head];
-    const push = await runScmCommand({
+    const args = buildGitPublishArgs({ remote: remote.remote, branch: head });
+    const push = await runGitPushWithConnectedAccount({ remote: remote.remote, command: {
         bin: 'git',
         cwd: input.context.cwd,
         args,
         timeoutMs: 30_000,
         env: buildScmNonInteractiveEnv(),
-    });
+        signal: input.signal,
+    } });
 
     const response = await finalizeGitRemoteMutation({ context: input.context, kind: 'push', command: push, target: { remote: remote.remote, branch: head }, effect: { kind: 'remote', remote: remote.remote, branch: head } });
     invalidatePrStatusCacheAfterSuccessfulScmMutation({

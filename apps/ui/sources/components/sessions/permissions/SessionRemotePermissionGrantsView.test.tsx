@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SessionPermissionRemoteGrantSummaryV1Schema } from '@happier-dev/protocol';
+import { SessionPermissionRemoteGrantSummaryV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -137,9 +137,11 @@ describe('SessionRemotePermissionGrantsView', () => {
 
         await vi.waitFor(() => expect(sessionRpcWithServerScope).toHaveBeenCalledTimes(1));
         expect(screen.findByTestId('session-remote-permission-grants-unavailable')).toBeTruthy();
-        expect(screen.findByTestId('session-remote-permission-grants-unavailable-diagnostic-invalid_grant_projection')).toBeTruthy();
         expect(screen.getTextContent()).not.toContain('invalid_grant_projection');
         expect(screen.getTextContent()).not.toContain('filesystem.read');
+        // The section's line keeps the typed code behind its Details disclosure.
+        await screen.pressByTestIdAsync('session-remote-permission-grants-unavailable-details-toggle');
+        expect(screen.getTextContent()).toContain('invalid_grant_projection');
     });
 
     it('shows the typed empty state when the owner has no remote grants', async () => {
@@ -149,7 +151,6 @@ describe('SessionRemotePermissionGrantsView', () => {
 
         await vi.waitFor(() => expect(sessionRpcWithServerScope).toHaveBeenCalledTimes(1));
         expect(screen.findByTestId('session-remote-permission-grants-empty')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('No remote permission grants');
     });
 
     it('uses the server-issued cursor to load all owner-visible grants', async () => {

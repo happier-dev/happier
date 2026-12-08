@@ -139,6 +139,7 @@ function homeState(
         attentionHasNext: false,
         phase: 'ready',
         freshnessAt: 10,
+        homeObservation: { phase: 'ready', lastSuccessAt: 10 },
         failureReason: null,
         failureCode: null,
         appliedSourceKind: 'query',
@@ -164,7 +165,7 @@ function buildPaneState(
         summary: { sessionsReady: true, sessionCount: 1 },
         visibleSessionListIndex: visibleIndex,
         hasHiddenInactiveSessions: false,
-        folderFocus: null,
+        
         showLoading: false,
         showEmptyState: false,
         query: {
@@ -188,14 +189,30 @@ function buildFilterController(
         scope: 'my_work' as const,
         attention: 'any' as const,
         homeServerIds: [HOME],
-        audiences: [],
-        tagIds: [],
+        audiences: { include: [], exclude: [] },
+        tagIds: { include: [], exclude: [] },
         source: 'all' as const,
         searchQuery: 'needle',
     };
     return {
         filters,
         defaultFilters: { ...filters, searchQuery: '' },
+        contextDefaultFilters: { ...filters, searchQuery: '' },
+        spaces: [],
+        selectedSpaceId: '',
+        selectedSpace: null,
+        activeSpace: null,
+        spacesEnabled: true,
+        spacesReady: true,
+        spaceSettingsScope: null,
+        includeNeedsYouEverywhere: false,
+        isSpaceModified: false,
+        navigationRequest: null,
+        acknowledgeNavigationRequest: () => {},
+        removeAuthoritativelyDeletedSelections: () => {},
+        corpusStorage: 'active',
+        corpusPresentation: 'semantic_query',
+        pagingHomes: undefined,
         updateFilters: () => {},
         setSearchQuery: () => {},
         resetFilters: () => {},
@@ -212,8 +229,8 @@ function buildFilterController(
                 includeInactive: true,
                 scope: 'my_work',
                 attention: 'any',
-                audiences: [],
-                tagIds: [],
+                audiences: { include: [], exclude: [] },
+                tagIds: { include: [], exclude: [] },
             },
         }],
         followingAvailable: true,
@@ -223,25 +240,30 @@ function buildFilterController(
         viewContextKey: 'global',
         retentionScopeKey: 'global:home-a',
         ...overrides,
-    } as unknown as SessionListViewFilterController;
+        displayFilters: overrides.displayFilters ?? overrides.filters ?? filters,
+    } satisfies SessionListViewFilterController;
 }
+
+const { useSessionListViewStateFromPaneState } = await import('./useSessionListViewState');
 
 async function renderMainListViewState(
     state: SessionListQueryHomeState,
     filterController = buildFilterController(),
     serverId = HOME,
 ) {
-    const { useSessionListViewStateFromPaneState } = await import('./useSessionListViewState');
     const observed: {
+        renders: number;
         nodeIds: readonly string[];
         searchScopeLabel?: string;
         filterControl?: React.ReactNode;
         onSearchEverything?: (query: string) => void;
     } = {
+        renders: 0,
         nodeIds: [],
     };
 
     function Probe() {
+        observed.renders += 1;
         const viewState = useSessionListViewStateFromPaneState(
             'all',
             buildPaneState(state, serverId),
@@ -298,6 +320,20 @@ describe('main-list contextual search structural membership', () => {
         standardCleanup();
     });
 
+    it('does not render for unrelated Profile changes and still follows Account identity', async () => {
+        const initialProfile = storage.getState().profile;
+        const { observed } = await renderMainListViewState(homeState(APPLIED_QUERY_KEY, ['in-view']));
+        try {
+            const before = observed.renders;
+            await act(async () => storage.setState({ profile: { ...initialProfile, firstName: 'Updated' } }));
+            expect(observed.renders - before).toBe(0);
+            await act(async () => storage.setState({ profile: { ...initialProfile, id: 'other-account' } }));
+            expect(observed.renders).toBeGreaterThan(before);
+        } finally {
+            await act(async () => storage.setState({ profile: initialProfile }));
+        }
+    });
+
     it('keeps the filter control mounted when no selected Home serves filtered listing or Source', async () => {
         const { observed } = await renderMainListViewState(
             homeState(APPLIED_QUERY_KEY, ['in-view']),
@@ -348,7 +384,7 @@ describe('main-list contextual search structural membership', () => {
         const { observed } = await renderMainListViewState(homeState(APPLIED_QUERY_KEY, ['in-view', 'hidden-by-filters']));
 
         expect(memorySearchCalls.lastEligibleSessionIds).toEqual(['in-view', 'hidden-by-filters']);
-        expect(observed.searchScopeLabel).toBe(`sessionsList.searchMatchTranscript · teams.homeLabel · ${HOME}`);
+        expect(observed.searchScopeLabel).toBe(`sessionsList.searchMatchTranscript · ${HOME}`);
     });
 
     it('binds Team transcript search to the Team Home while another Home is focused', async () => {
@@ -365,8 +401,8 @@ describe('main-list contextual search structural membership', () => {
             scope: 'all_accessible' as const,
             attention: 'any' as const,
             homeServerIds: [TEAM_HOME],
-            audiences: [{ serverId: TEAM_HOME, kind: 'team' as const, teamId: 'team-acme' }],
-            tagIds: [],
+            audiences: { include: [{ serverId: TEAM_HOME, kind: 'team' as const, teamId: 'team-acme' }], exclude: [] },
+            tagIds: { include: [], exclude: [] },
             source: 'all' as const,
             searchQuery: 'needle',
         };
@@ -382,8 +418,8 @@ describe('main-list contextual search structural membership', () => {
                     includeInactive: true,
                     scope: 'all_accessible',
                     attention: 'any',
-                    audiences: [{ kind: 'team', teamId: 'team-acme' }],
-                    tagIds: [],
+                    audiences: { include: [{ kind: 'team', teamId: 'team-acme' }], exclude: [] },
+                    tagIds: { include: [], exclude: [] },
                 },
             }],
             homeOptions: [{ serverId: TEAM_HOME, label: 'Studio Home B' }],
@@ -403,7 +439,7 @@ describe('main-list contextual search structural membership', () => {
 
         expect(new Set(memorySearchCalls.searchedServerIds)).toEqual(new Set([TEAM_HOME]));
         expect(memorySearchCalls.lastEligibleSessionIds).toEqual(['in-view', 'team-other-match']);
-        expect(observed.searchScopeLabel).toBe('sessionsList.searchMatchTranscript · teams.homeLabel · Studio Home B');
+        expect(observed.searchScopeLabel).toBe('sessionsList.searchMatchTranscript · Studio Home B');
         expect(observed.nodeIds).toContain(sessionNodeId(TEAM_HOME, 'team-other-match'));
     });
 
@@ -413,8 +449,8 @@ describe('main-list contextual search structural membership', () => {
             scope: 'all_accessible' as const,
             attention: 'any' as const,
             homeServerIds: [TEAM_HOME],
-            audiences: [{ serverId: TEAM_HOME, kind: 'team' as const, teamId: 'team-acme' }],
-            tagIds: [],
+            audiences: { include: [{ serverId: TEAM_HOME, kind: 'team' as const, teamId: 'team-acme' }], exclude: [] },
+            tagIds: { include: [], exclude: [] },
             source: 'all' as const,
             searchQuery: 'needle',
         };
@@ -430,8 +466,8 @@ describe('main-list contextual search structural membership', () => {
                     includeInactive: true,
                     scope: 'all_accessible',
                     attention: 'any',
-                    audiences: [{ kind: 'team', teamId: 'team-acme' }],
-                    tagIds: [],
+                    audiences: { include: [{ kind: 'team', teamId: 'team-acme' }], exclude: [] },
+                    tagIds: { include: [], exclude: [] },
                 },
             }],
             homeOptions: [{ serverId: TEAM_HOME, label: 'Studio Home B' }],

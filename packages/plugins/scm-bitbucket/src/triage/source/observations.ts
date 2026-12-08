@@ -2,7 +2,6 @@ import {
   MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
   MAX_TRIAGE_LOCATION_UTF8_BYTES_V1,
   MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
-  MAX_TRIAGE_ROW_FACTS_V1,
   MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1,
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
   type TriageEntryLocatorV1,
@@ -24,6 +23,7 @@ import {
   BITBUCKET_TRIAGE_DEPLOYMENT_BASE_URL_V1,
 } from '../identity.js';
 import type { BitbucketInvolvement } from '../pullRequests.js';
+import type { BitbucketBuildRollupV1 } from '../detail/projection.js';
 import { toBoundedDisplayLine } from '../text.js';
 
 import { BITBUCKET_PULL_REQUEST_KIND_ID } from './descriptor.js';
@@ -76,6 +76,19 @@ function readScopeLabelSource(entry: BitbucketPullRequestEntry): string {
 
 /** @internal One candidate row fact together with whether projecting it cost content. */
 type FactDraft = Readonly<{ fact: TriageRowFactV1; truncated: boolean }>;
+
+/** Opening detail consumes the same complete native rollup as the Builds plane. */
+export function buildBitbucketBuildFact(rollup: BitbucketBuildRollupV1 | null): TriageRowFactV1 | null {
+  if (rollup !== null && rollup.unclassifiedCount === 0 && rollup.failingCount === 0 && rollup.runningCount === 0 && rollup.passingCount === 0) return null;
+  const value: TriageRowFactV1['value'] = rollup === null || rollup.unclassifiedCount > 0
+    ? { kind: 'status', value: 'Builds unavailable', tone: 'warning' }
+    : rollup.failingCount > 0
+      ? { kind: 'status', value: `${rollup.failingCount} failing`, tone: 'danger' }
+      : rollup.runningCount > 0
+        ? { kind: 'status', value: 'Running', tone: 'info' }
+        : { kind: 'status', value: 'All passing', tone: 'success' };
+  return { id: 'bitbucket/builds', label: 'Builds', importance: 'primary', value };
+}
 
 function textFact(
   id: string,
@@ -167,8 +180,7 @@ function reviewersFact(entry: BitbucketPullRequestEntry): FactDraft {
 }
 
 /**
- * The Bitbucket row facts, in the order a triage reader needs them and bounded to the published
- * fact count.
+ * The Bitbucket row facts, in the order a triage reader needs them.
  *
  * Absent features are absent rows: Bitbucket pull requests have no labels and no assignees, and
  * neither is emitted as an empty value. Build statuses and mergeability are separate provider reads
@@ -230,10 +242,9 @@ function buildRowFacts(
   ];
 
   const present = drafts.filter((draft): draft is FactDraft => draft !== null);
-  const kept = present.slice(0, MAX_TRIAGE_ROW_FACTS_V1);
   return {
-    facts: kept.map((draft) => draft.fact),
-    truncated: present.length > kept.length || kept.some((draft) => draft.truncated),
+    facts: present.map((draft) => draft.fact),
+    truncated: present.some((draft) => draft.truncated),
   };
 }
 
@@ -249,7 +260,10 @@ function buildRowFacts(
  * A machine-meaningful string is omitted rather than shortened. A truncated URL or repository path
  * is not a shorter destination, it is a wrong one.
  */
-function buildLocator(entry: BitbucketPullRequestEntry): TriageEntryLocatorV1 {
+export function buildBitbucketEntryLocator(entry: Readonly<{
+  webUrl: string | null;
+  repository: Readonly<{ repositoryKey: string | null }>;
+}>): TriageEntryLocatorV1 {
   const webUrl = projectLine(entry.webUrl, MAX_TRIAGE_LOCATION_UTF8_BYTES_V1);
   const displayPath = projectLine(entry.repository.repositoryKey, MAX_TRIAGE_TEXT_UTF8_BYTES_V1);
   const routingToken = projectLine(
@@ -416,7 +430,7 @@ export function toBitbucketPresentObservation(
   return {
     kind: 'present',
     localRef: buildBitbucketLocalRef(entry),
-    locator: buildLocator(entry),
+    locator: buildBitbucketEntryLocator(entry),
     ...(repository === null ? {} : { repository }),
     snapshot,
     viewer: buildViewerFacts(entry, { ...input, verdict }),

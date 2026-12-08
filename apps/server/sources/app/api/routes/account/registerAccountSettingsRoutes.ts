@@ -4,6 +4,7 @@ import { inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ACCOUNT_SETTINGS_V2_UPDATE_REQUEST_MAX_UTF8_BYTES, AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestAdmissionSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountStoredContentUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import {
     enforceProfilePreservingSettingsWriterCompatibilityForHttpRequest,
@@ -23,6 +24,8 @@ import {
 } from "@/app/api/utils/requirePresentUser";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 
 export function registerAccountSettingsRoutes(app: Fastify): void {
     // Get Account Settings API
@@ -51,12 +54,13 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 select: {
                     settings: true,
                     settingsVersion: true,
+                    remoteAlertPolicy: true,
                     publicKey: true,
                     encryptionMode: true,
                     contentPublicKey: true,
                     contentPublicKeySig: true,
                 }
-            }), { readOnly: true });
+            }), { readOnly: true, singleStatementRead: true });
 
             if (!user) {
                 return reply.code(500).send({ error: 'Failed to get account settings' });
@@ -74,6 +78,8 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 return reply.code(400).send({ error: "plain_account_requires_settings_v2" });
             }
 
+            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
+                resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status);
             return reply.send({
                 settings: user.settings,
                 settingsVersion: user.settingsVersion
@@ -109,6 +115,8 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 })]),
                 400: z.object({ error: z.literal("plain_account_requires_settings_v2") }),
                 403: PresentUserRequiredResponseSchema,
+                401: z.object({ error: z.literal("invalid_token") }),
+                409: AccountScopedWritePolicyChangedResponseSchema,
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({
@@ -131,6 +139,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             const result = await inTx((tx) => writeAccountSettingsInTx({
                 tx,
                 accountId: userId,
+                authenticatedTokenEpoch: request.authTokenEpoch,
                 expectedVersion,
                 next: { kind: "v1", settings },
             })).catch((error: unknown) => {
@@ -138,6 +147,9 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 throw error;
             });
 
+            if ('remoteAlertPolicyStatus' in result) reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, result.remoteAlertPolicyStatus);
+
+            if (result.status === "authentication_stale") return reply.code(401).send({ error: "invalid_token" });
             if (result.status === "account_not_found") {
                 return reply.code(500).send({
                     success: false,
@@ -145,6 +157,9 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 });
             }
 
+            if (result.status === 'account_scoped_write_policy_changed') {
+                return reply.code(409).send({ error: result.status, currentness: result.currentness });
+            }
             if (result.status === "plain_requires_v2") {
                 return reply.code(400).send({ error: "plain_account_requires_settings_v2" });
             }
@@ -203,12 +218,13 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 select: {
                     settings: true,
                     settingsVersion: true,
+                    remoteAlertPolicy: true,
                     publicKey: true,
                     encryptionMode: true,
                     contentPublicKey: true,
                     contentPublicKeySig: true,
                 },
-            }), { readOnly: true });
+            }), { readOnly: true, singleStatementRead: true });
             if (!user) return reply.code(500).send({ error: "internal" });
 
             const currentness =
@@ -218,6 +234,9 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                     error: "account_settings_storage_unavailable",
                 });
             }
+            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_VALUE);
+            reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER,
+                resolveAccountRemoteAlertPolicyCurrentness(user.remoteAlertPolicy, user.settingsVersion).status);
             const mode = currentness.currentness.encryptionMode;
             if (mode === "e2ee") {
                 return reply.send({
@@ -249,6 +268,8 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 200: AccountSettingsV2UpdateResponseSchema,
                 400: z.object({ error: z.literal("invalid-params") }),
                 403: PresentUserRequiredResponseSchema,
+                401: z.object({ error: z.literal("invalid_token") }),
+                409: AccountScopedWritePolicyChangedResponseSchema,
                 426: AccountStoredContentUpgradeRequiredV1Schema,
                 503: AccountSettingsStorageUnavailableResponseSchema,
                 500: z.object({ error: z.literal("internal") }),
@@ -279,6 +300,7 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
             const result = await inTx((tx) => writeAccountSettingsInTx({
                 tx,
                 accountId: userId,
+                authenticatedTokenEpoch: request.authTokenEpoch,
                 expectedVersion,
                 ...(expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision }),
                 next: {
@@ -291,11 +313,17 @@ export function registerAccountSettingsRoutes(app: Fastify): void {
                 throw error;
             });
 
+            if ('remoteAlertPolicyStatus' in result) reply.header(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, result.remoteAlertPolicyStatus);
+
+            if (result.status === "authentication_stale") return reply.code(401).send({ error: "invalid_token" });
             if (result.status === "account_not_found") return reply.code(500).send({ error: "internal" });
             if (result.status === "storage_unavailable") {
                 return reply.code(503).send({
                     error: "account_settings_storage_unavailable",
                 });
+            }
+            if (result.status === 'account_scoped_write_policy_changed') {
+                return reply.code(409).send({ error: result.status, currentness: result.currentness });
             }
             if (result.status === "invalid_content") return reply.code(400).send({ error: "invalid-params" });
             if (result.status === 'profile_transfer_mismatch') return reply.send({ success: false,

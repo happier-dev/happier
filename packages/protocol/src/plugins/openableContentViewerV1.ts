@@ -1,5 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
+import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { asProtocolZod } from "./actions/internalProtocolZodAdapter.js";
 
 import {
@@ -10,6 +12,11 @@ import {
 
 const MIME_TYPE_PATTERN = /^[a-z0-9!#$&^_.+-]+\/(?:[a-z0-9!#$&^_.+-]+|\*)$/u;
 const EXTENSION_PATTERN = /^\.[a-z0-9][a-z0-9._+-]*$/u;
+
+const OpenableContentRelativePathPatternV1Schema = lazyZodSchema(() => z.string().check(z.refine(
+  (pattern) => isPortableRelativePath(pattern.split('/').map((segment) => segment === '*' ? 'segment' : segment).join('/')),
+  'Openable content path selectors must be portable workspace-relative paths with optional whole-segment wildcards.',
+)));
 
 export function normalizeOpenableContentMimeTypeV1(value: string): string {
   const normalized = value.trim().toLowerCase();
@@ -50,17 +57,26 @@ function uniqueNormalizedEntries(
 export const OpenableContentClassV1Schema = lazyZodSchema(() => z.enum(['text', 'image', 'binary']));
 export type OpenableContentClassV1 = z.infer<typeof OpenableContentClassV1Schema>;
 
-export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(z.strictObject({
+const openableContentViewerSelectorShape = () => ({
   contentClasses: z.array(OpenableContentClassV1Schema).check(z.minLength(1), z.maxLength(8)),
   mimeTypes: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
   extensions: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
-}), z.transform((value, context) => {
+  defaultForExtensions: z.optional(z.literal(true)),
+  relativePathPattern: z.optional(OpenableContentRelativePathPatternV1Schema),
+});
+
+export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(z.strictObject(openableContentViewerSelectorShape()), z.transform((value, context) => {
   const contentClasses = [...new Set(value.contentClasses)];
   if (contentClasses.length !== value.contentClasses.length) {
     context.issues.push({
       code: 'custom',
       path: ['contentClasses'],
       message: 'Openable content classes must not contain duplicates.', input: context.value });
+  }
+  if (value.defaultForExtensions && !value.extensions?.length) {
+    context.issues.push({ code: 'custom', path: ['defaultForExtensions'],
+      message: 'A default viewer must declare the extensions it opens.', input: context.value });
+    return z.NEVER;
   }
   try {
     return {
@@ -71,6 +87,8 @@ export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(
       ...(value.extensions === undefined ? {} : {
         extensions: uniqueNormalizedEntries(value.extensions, normalizeOpenableContentExtensionV1, 'extension'),
       }),
+      ...(value.defaultForExtensions ? { defaultForExtensions: true as const } : {}),
+      ...(value.relativePathPattern === undefined ? {} : { relativePathPattern: value.relativePathPattern }),
     };
   } catch (error) {
     context.issues.push({
@@ -81,30 +99,68 @@ export const OpenableContentViewerSelectorV1Schema = lazyZodSchema(() => z.pipe(
 })));
 export type OpenableContentViewerSelectorV1 = z.output<typeof OpenableContentViewerSelectorV1Schema>;
 
-export const PluginOpenableContentViewerContributionV1Schema = lazyZodSchema(() => z.pipe(z.strictObject({
+const WorkspaceFileViewerContributionV1Schema = lazyZodSchema(() => z.pipe(z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
   /** Same-plugin direct V2 UI view which owns the viewer presentation. */
   destination: asProtocolZod(PluginContributionLocalIdSchema),
-  contentClasses: z.array(OpenableContentClassV1Schema).check(z.minLength(1), z.maxLength(8)),
-  mimeTypes: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
-  extensions: z.optional(z.array(z.string().check(z.minLength(1), z.maxLength(256))).check(z.maxLength(64))),
+  ...openableContentViewerSelectorShape(),
 }), z.transform((value, context) => {
-  const normalized = OpenableContentViewerSelectorV1Schema.safeParse({
-    contentClasses: value.contentClasses,
-    ...(value.mimeTypes === undefined ? {} : { mimeTypes: value.mimeTypes }),
-    ...(value.extensions === undefined ? {} : { extensions: value.extensions }),
-  });
+  const { id, destination, ...selector } = value;
+  const normalized = OpenableContentViewerSelectorV1Schema.safeParse(selector);
   if (!normalized.success) {
     normalized.error.issues.forEach((issue) => void context.issues.push({
       ...issue,
       path: issue.path === undefined ? [] : [...issue.path], input: ('input' in issue ? issue.input ?? context.value : context.value) } as z.core.$ZodRawIssue));
     return z.NEVER;
   }
-  return { id: value.id, destination: value.destination, ...normalized.data };
+  return { id, destination, ...normalized.data };
 })));
+
+const ArtifactReadOnlyViewerDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
+  id: asProtocolZod(PluginContributionLocalIdSchema),
+  artifactKinds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1), z.refine(
+    kinds => kinds.every(kind => kind === kind.trim()) && new Set(kinds).size === kinds.length,
+    'Artifact viewer kinds must be exact and distinct.',
+  )),
+  /** Source module relative to the declaring bundled package. */
+  browserEntry: z.string().check(z.refine(
+    value => isPortableRelativePath(value.startsWith('./') ? value.slice(2) : value),
+    'Browser viewers must name a portable package-relative entry.',
+  )),
+}));
+
+export const PluginOpenableContentViewerContributionV1Schema = lazyZodSchema(() => z.union([
+  WorkspaceFileViewerContributionV1Schema,
+  ArtifactReadOnlyViewerDeclarationV1Schema,
+]));
 export type PluginOpenableContentViewerContributionV1 = z.output<
   typeof PluginOpenableContentViewerContributionV1Schema
 >;
+export type ArtifactReadOnlyViewerDeclarationV1 = z.output<typeof ArtifactReadOnlyViewerDeclarationV1Schema>;
+
+/** Workspace-relative browser entries for Artifacts owned by core. */
+export const CORE_ARTIFACT_READ_ONLY_VIEWER_DECLARATIONS_V1 = [{
+  id: 'workflow',
+  artifactKinds: [WORKFLOW_DEFINITION_ARTIFACT_KIND_V1],
+  browserEntry: './apps/ui/sources/components/workflows/flow/WorkflowReadOnlyViewer.ts',
+}] satisfies readonly ArtifactReadOnlyViewerDeclarationV1[];
+
+/** Index the admitted core and bundled declarations, with one viewer per exact kind. */
+export function collectArtifactReadOnlyViewerDeclarationsV1<TRow extends Readonly<{
+  owner: string; viewer: PluginOpenableContentViewerContributionV1;
+}>>(rows: readonly TRow[]): ReadonlyMap<string, TRow & { viewer: ArtifactReadOnlyViewerDeclarationV1 }> {
+  const viewers = new Map<string, TRow & { viewer: ArtifactReadOnlyViewerDeclarationV1 }>();
+  for (const row of rows) {
+    const viewer = row.viewer;
+    if (!('artifactKinds' in viewer)) continue;
+    for (const kind of viewer.artifactKinds) {
+      const previous = viewers.get(kind);
+      if (previous) throw new Error(`Artifact viewer conflict for ${kind}: ${previous.owner}/${previous.viewer.id} and ${row.owner}/${viewer.id}.`);
+      viewers.set(kind, { ...row, viewer });
+    }
+  }
+  return viewers;
+}
 
 /**
  * Parses a selector through the same canonicalizer used for manifest
@@ -208,11 +264,13 @@ export type OpenableContentMetadataV1 = Readonly<{
   contentClass: OpenableContentClassV1;
   mimeType?: string;
   extension?: string;
+  /** Host-selected workspace-relative path. Never part of opaque stat/read metadata. */
+  relativePath?: string;
 }>;
 
 export type OpenableContentViewerMatchV1 = Readonly<{
-  specificity: 0 | 1 | 2 | 3;
-  selector: 'contentClass' | 'extension' | 'mimeWildcard' | 'mimeExact';
+  specificity: 0 | 1 | 2 | 3 | 4;
+  selector: 'contentClass' | 'extension' | 'mimeWildcard' | 'mimeExact' | 'relativePath';
 }>;
 
 function normalizeMetadataMime(value: string | undefined): string | null {
@@ -235,15 +293,26 @@ function normalizeMetadataExtension(value: string | undefined): string | null {
 }
 
 /**
- * Match a canonical viewer declaration to host-provided metadata. Exact MIME
- * selectors outrank type wildcards, which outrank extension and class-only
- * matches. Registration/install order is intentionally absent.
+ * Match a canonical viewer declaration to host-provided metadata. Path
+ * selectors require the whole path and take precedence over MIME, extension
+ * and class. A path-scoped viewer cannot match through a broader selector.
  */
 export function matchOpenableContentViewerV1(
   viewer: PluginOpenableContentViewerContributionV1,
   metadata: OpenableContentMetadataV1,
 ): OpenableContentViewerMatchV1 | null {
+  if (!('destination' in viewer)) return null;
   if (!viewer.contentClasses.includes(metadata.contentClass)) return null;
+  if (viewer.relativePathPattern !== undefined) {
+    const path = metadata.relativePath;
+    if (path === undefined || !isPortableRelativePath(path)) return null;
+    const patternSegments = viewer.relativePathPattern.split('/');
+    const pathSegments = path.split('/');
+    return patternSegments.length === pathSegments.length
+      && patternSegments.every((segment, index) => segment === '*' || segment === pathSegments[index])
+      ? { specificity: 4, selector: 'relativePath' }
+      : null;
+  }
   const mimeType = normalizeMetadataMime(metadata.mimeType);
   if (mimeType !== null && viewer.mimeTypes?.includes(mimeType)) {
     return { specificity: 3, selector: 'mimeExact' };

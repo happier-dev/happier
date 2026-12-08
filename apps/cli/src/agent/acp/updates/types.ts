@@ -1,3 +1,4 @@
+import type { SessionTaskSnapshotEntry } from '@happier-dev/plugin-sdk/sessions/work-state';
 import type { AgentMessage } from '../../core';
 import type { TransportHandler } from '../../transport';
 import type { LegacyAcpToolRuntime } from '../toolCalls/legacy/runtime';
@@ -7,11 +8,6 @@ import type { LegacyAcpToolRuntime } from '../toolCalls/legacy/runtime';
  * Used when transport handler doesn't provide getIdleTimeout().
  */
 export const DEFAULT_IDLE_TIMEOUT_MS = 500;
-
-/**
- * Default timeout for tool calls if transport doesn't specify (ms).
- */
-export const DEFAULT_TOOL_CALL_TIMEOUT_MS = 120_000;
 
 /**
  * Extended session update structure with all possible fields.
@@ -53,6 +49,7 @@ export interface SessionUpdate {
  * Context for session update handlers.
  */
 export interface HandlerContext {
+  observePlan?: (items: readonly SessionTaskSnapshotEntry[]) => void;
   /** Transport handler for agent-specific behavior */
   transport: TransportHandler;
   /** Sole legacy lifecycle owner; callers consume immutable snapshots. */

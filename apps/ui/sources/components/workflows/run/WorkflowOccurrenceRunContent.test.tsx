@@ -1,5 +1,5 @@
 import React from 'react';
-import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,13 +12,24 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, AutomationV3RunDetailSchema, createCanonicalJsonSigningInput, deriveAutomationOccurrenceKeyV1, materializeAutomationRunExecutionRecipeV1, sealAutomationRunResultStoredEnvelopeV1, sealAutomationRunFailureDetailStoredEnvelopeV1, serializeAutomationRunExecutionRecipeV1, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol';
+import { AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationV3RunDetailSchema, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
+import { createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
+import { deriveAutomationOccurrenceKeyV1} from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { materializeAutomationRunExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1} from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { sealAutomationRunResultStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
+import { sealAutomationRunFailureDetailStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { installAutomationScreensCommonModuleMocks } from '@/components/automations/screens/automationScreensTestHelpers';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import type { IModal } from '@/modal';
 
-const routeParamsState = vi.hoisted(() => ({ id: 'a1', runId: 'run-1', serverId: undefined as string | undefined }));
+const routeParamsState = vi.hoisted(() => ({ id: 'a1', runId: 'run-1', serverId: undefined as string | undefined,
+    target: 'occurrence' as 'occurrence' | 'managed' }));
 const routerPushSpy = vi.hoisted(() => vi.fn());
+const routerReplaceSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
+const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
@@ -31,8 +42,8 @@ installAutomationScreensCommonModuleMocks({
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
         const expoRouterMock = createExpoRouterMock({
-            params: () => ({ ...routeParamsState, target: 'occurrence', automationId: routeParamsState.id }),
-            router: { push: routerPushSpy },
+            params: () => ({ ...routeParamsState, ...(routeParamsState.target === 'occurrence' ? { automationId: routeParamsState.id } : {}) }),
+            router: { push: routerPushSpy, replace: routerReplaceSpy },
         });
         return {
             ...expoRouterMock.module,
@@ -44,8 +55,10 @@ installAutomationScreensCommonModuleMocks({
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
         return createModalModuleMock({
+            renderCustomModals: true,
+            settleTransientConfirmations: false,
             spies: {
-                alert: vi.fn(),
+                alert: modalAlertSpy,
                 confirm: modalConfirmSpy,
                 prompt: vi.fn(),
             },
@@ -54,9 +67,10 @@ installAutomationScreensCommonModuleMocks({
     text: {
         translate: (key: string, params?: Record<string, unknown>) => {
             if (key === 'runs.runLabel') return `run ${String(params?.runId ?? '')}`;
-            if (key === 'automations.detail.runMeta.scheduled') return `Scheduled: ${String(params?.time ?? '')}`;
-            if (key === 'automations.detail.runMeta.occurred') return `Occurred: ${String(params?.time ?? '')}`;
-            if (key === 'automations.detail.runMeta.invoked') return `Invoked: ${String(params?.time ?? '')}`;
+            if (key === 'workflows.run.outcomeLine') return `${String(params?.word ?? '')} — ${String(params?.sentence ?? '')}`;
+            if (key === 'automations.detail.runMeta.scheduled') return 'Scheduled';
+            if (key === 'automations.detail.runMeta.occurred') return 'Occurred';
+            if (key === 'automations.detail.runMeta.invoked') return 'Invoked';
             if (key === 'automations.detail.runMeta.admitted') return `Admitted: ${String(params?.time ?? '')}`;
             if (key === 'automations.detail.runMeta.causeTitle') return 'Cause';
             if (key === 'automations.detail.runMeta.cause.pluginEvent') return 'Event';
@@ -149,14 +163,7 @@ installAutomationScreensCommonModuleMocks({
     storage: async (importOriginal) => await importOriginal(),
     unistyles: async () => {
         const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock({
-            theme: {
-                colors: {
-                    textSecondary: '#777',
-                    text: '#111',
-                },
-            },
-        });
+        return createUnistylesMock();
     },
 });
 
@@ -175,6 +182,7 @@ vi.mock('@/components/ui/lists/Item', () => ({
         props,
         React.createElement('Text', null, props.title),
         props.subtitle ? React.createElement('Text', null, props.subtitle) : null,
+        props.detail ? React.createElement('Text', null, props.detail) : null,
         props.rightElement ?? null,
     ),
 }));
@@ -244,7 +252,17 @@ async function cache(rows: AutomationV3RunListItem[]) {
 async function open(row: AutomationV3RunListItem | null = run()) {
     await cache(row ? [row] : []);
     const { WorkflowRunScreen } = await import('../screens/WorkflowRunScreen');
-    return renderScreen(<WorkflowRunScreen />);
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { ModalProvider } = await import('@/modal');
+    return renderScreen(<AppPaneProvider><ModalProvider><WorkflowRunScreen /></ModalProvider></AppPaneProvider>);
+}
+async function seedWorkflowSummary(row: AutomationV3RunListItem & Required<Pick<AutomationV3RunListItem, 'workflowRunState'>>) {
+    const run = createWorkflowRunSummaryFixture({ id: row.id, ownerAccountId: 'account-a', machineId: 'machine-a',
+        origin: { kind: 'automation', automationId: row.automationId }, state: row.workflowRunState, errorCode: row.errorCode,
+        workflowCustodyState: 'settled' });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+    await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], storage.getState().profileScope));
 }
 async function respond(row: AutomationV3RunListItem, overrides: Partial<AutomationV3RunDetail> = {}) {
     harness.answer(serverId, DETAIL_PATH, { body: detail(row, overrides) });
@@ -277,14 +295,18 @@ describe('canonical Run page occurrence target', () => {
         routeParamsState.id = 'a1';
         routeParamsState.runId = 'run-1';
         routeParamsState.serverId = undefined;
+        routeParamsState.target = 'occurrence';
         routerPushSpy.mockReset();
+        routerReplaceSpy.mockReset();
         modalConfirmSpy.mockReset();
+        modalAlertSpy.mockReset();
         modalConfirmSpy.mockResolvedValue(false);
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
-        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol');
+        const { tryWriteServerEnabledBitInPlace} = await import('@happier-dev/protocol/features/serverEnabledBit');
         const features = createRootLayoutFeaturesResponse();
         tryWriteServerEnabledBitInPlace(features, 'automations', true);
+        tryWriteServerEnabledBitInPlace(features, 'workflows', true);
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -293,6 +315,7 @@ describe('canonical Run page occurrence target', () => {
         harness.answer(serverId, LIST_PATH, { body: { runs: [], nextCursor: null } });
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ machines: {}, machineListByServerId: {}, workflowRunsById: {}, automationRunIdsByAutomationId: {} });
+        await harness.setActionPolicy(serverId, ['workflow.run.cancel', 'automation.run.reply_handoff.retry', 'automation.run.result.redeliver'], 'ui', 'allowed');
     });
     afterEach(async () => {
         await connection?.dispose();
@@ -306,6 +329,19 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.getTextContent()).toContain('Finished');
         screen.pressByTestId('automation-run-detail-produced-session');
         expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining('/session/session-produced-1'));
+    });
+
+    it.each(['interrupted', 'waiting_for_review'] as const)('keeps cached and opened Workflow %s status truthful', async (workflowRunState) => {
+        const row = { ...run({ state: 'running' }), workflowRunState };
+        await seedWorkflowSummary(row);
+        const pending = createDeferred<void>();
+        harness.answer(serverId, DETAIL_PATH, { respondAfter: pending.promise, body: detail(row) });
+        const screen = await open(row);
+        const label = workflowRunState === 'waiting_for_review' ? 'workflows.review.waitTitle' : 'workflows.runState.interrupted';
+        expect(screen.getTextContent()).toContain(label);
+        await act(async () => pending.resolve());
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(label));
+        expect(screen.getTextContent()).not.toContain('automations.detail.runMeta.state.running');
     });
 
     it('opens Home B with the same Run ids while Home A is active, without reading A content', async () => {
@@ -342,13 +378,12 @@ describe('canonical Run page occurrence target', () => {
         const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
         const unqualified = createWorkflowRunRoute({ kind: 'occurrence', automationId: 'a1', runId: 'run-1' });
-        const location = { pathname: '/workflows/runs/run-1', search: unqualified.slice(unqualified.indexOf('?')), hash: '' };
+        const location = new URL(unqualified, 'https://happier.invalid');
         const history = { state: null as unknown,
             replaceState(state: unknown, _unused: string, href?: string | URL | null) {
                 history.state = state;
                 if (!href) return;
-                const next = new URL(href, 'https://happier.invalid');
-                location.pathname = next.pathname; location.search = next.search; location.hash = next.hash;
+                location.href = new URL(href, location.href).href;
             },
             pushState(state: unknown, unused: string, href: string) { history.replaceState(state, unused, href); },
             go() {},
@@ -396,12 +431,36 @@ describe('canonical Run page occurrence target', () => {
         const row = privateDetail().cause;
         const screen = await respond(run({ triggerId: AutomationTriggerIdSchema.parse('trigger-1'), cause: row }));
         expect(screen.getTextContent()).toContain('Failed');
-        expect(screen.getTextContent()).toContain('Error: executor_unavailable');
-        expect(screen.getTextContent()).toContain('trigger-1 · revision 3');
-        expect(screen.getTextContent()).toContain('Observation source');
-        expect(screen.getTextContent()).toContain('happier.scm.github/pull-request-opened-v1');
+        expect(screen.getTextContent()).toContain('errors.operationFailed');
+        expect(screen.getTextContent()).not.toContain('executor_unavailable');
+        // The exact trigger and source wait under Technical details, not at rest (DESIGN-ACCEPT-5 NF-10).
+        expect(screen.getTextContent()).not.toContain('trigger-1 · revision 3');
+        const technical = screen.findByProps({ testID: 'automation-run-cause-technical' }).props.lines as readonly { label: string; value: string }[];
+        expect(technical).toEqual(expect.arrayContaining([
+            expect.objectContaining({ label: 'Trigger identity', value: expect.stringContaining('trigger-1 · revision 3') }),
+            expect.objectContaining({ label: 'Observation source' }),
+            expect.objectContaining({ value: 'happier.scm.github/pull-request-opened-v1' }),
+        ]));
+        // When it happened is a fact: its label, the time as the value (DESIGN-ACCEPT-6 NF-10).
+        const occurred = screen.findAllByProps({ title: 'Occurred' }).find(node => typeof node.props.detail === 'string');
+        expect(occurred?.props.detail).toEqual(expect.any(String));
+        expect(screen.getTextContent()).not.toContain('Occurred:');
         expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+    });
+
+    it('explains when the contributed Action cannot run at the selected placement', async () => {
+        const screen = await respond(run({ errorCode: 'plugin_action_execution_placement_unavailable' }));
+
+        expect(screen.getTextContent()).toContain('workflows.problem.preExecution.actionUnavailable');
+        expect(screen.getTextContent()).not.toContain('plugin_action_execution_placement_unavailable');
+    });
+
+    it('explains when a spawned step could not read its lead Session context', async () => {
+        const screen = await respond(run({ errorCode: 'context_source_unavailable' }));
+
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.context_source_unavailable');
+        expect(screen.getTextContent()).not.toContain('errors.operationFailed');
     });
 
     it('renders retired exact-turn history from the immutable cause', async () => {
@@ -436,11 +495,11 @@ describe('canonical Run page occurrence target', () => {
     });
 
     it('keeps fresher direct status when Account currentness is unavailable and never paints retained bytes', async () => {
-        const sealed = privateDetail(run({ updatedAt: 12, errorCode: 'direct-status-error' }));
+        const sealed = privateDetail(run({ updatedAt: 12, errorCode: 'workspace_unavailable' }));
         harness.answer(serverId, DETAIL_PATH, { body: sealed });
         harness.answer(serverId, '/v1/account/encryption/currentness', { status: 503, body: { error: 'unavailable' } });
         const screen = await open();
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Error: direct-status-error'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.problem.workspaceUnavailable'));
         expect(screen.getTextContent()).toContain('Private Run detail is temporarily unavailable while account encryption changes.');
         expect(screen.getTextContent()).not.toContain('The admitted issue private');
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(sealed.executionInputEnvelope);
@@ -473,6 +532,22 @@ describe('canonical Run page occurrence target', () => {
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(sealed.executionInputEnvelope);
     });
 
+    it('shows the requester’s typed failure when the occurrence never started a step', async () => {
+        const row = run({ state: 'failed', errorCode: 'target_unavailable', updatedAt: 12 });
+        const screen = await respond(row, {
+            errorDetailEnvelope: JSON.stringify(sealAutomationRunFailureDetailStoredEnvelopeV1({
+                mode: 'plain',
+                correspondence: { automationId: 'a1', runId: row.id },
+                detail: 'The selected Agent cannot run in the background.',
+                failureCause: { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+                    httpStatus: null, diagnostic: { reason: 'detached_execution_unavailable' } },
+            })),
+        });
+        await waitForHomeGovernance(() => expect(screen.findByProps({
+            title: 'workflows.problem.preExecution.detachedExecutionUnavailable',
+        })).toBeTruthy());
+    });
+
     it('retires Account A private detail when the same route switches to Account B and B reads fail', async () => {
         harness.answer(serverId, DETAIL_PATH, { body: privateDetail(run({ state: 'running', updatedAt: 12, errorCode: 'account-a-direct-status' }), 'Account A') });
         const screen = await open();
@@ -497,6 +572,7 @@ describe('canonical Run page occurrence target', () => {
             executionInputEnvelope: 'invalid-recipe', resultEnvelope: JSON.stringify({ t: 'encrypted', c: 'sealed-private-result' }),
         });
         expect(screen.getTextContent()).toContain('The admitted template was invalid. This Run will not dispatch or retry.');
+        expect(screen.getTextContent()).not.toContain('invalid_template');
         expect(screen.getTextContent()).toContain('Dispatch outcome is unknown. Happier will not dispatch the frozen target again.');
         expect(screen.getTextContent()).toContain('Retained private detail is invalid.');
         expect(screen.getTextContent()).toContain('Retained private detail uses a different Account encryption mode.');
@@ -560,28 +636,95 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.findAllByProps({ title: 'common.cancel' })).toHaveLength(0);
     });
 
-    it('cancels through the Run owner only after confirmation and fences the pre-cancel direct response', async () => {
+    it('asks before cancelling and then cancels once through the canonical Run Action', async () => {
+        await harness.setActionPolicy(serverId, 'workflow.run.cancel', 'ui', 'ask');
+        const cancelPath = '/v3/automations/runs/workflow-storage';
+        harness.answer(serverId, 'POST ' + cancelPath, { body: { intent: 'cancelled', run: createWorkflowRunSummaryFixture({
+            id: 'run-1', ownerAccountId: 'account-a', state: 'cancelled', revision: 2,
+            workflowCustodyState: null, finishedAt: new Date(12).toISOString(),
+        }) } });
+        // The existing HTTP route remains supported, but this surface must use the one public Action.
+        const legacyCancelPath = '/v3/automations/runs/run-1/cancel';
+        const queuedRun = run({ state: 'queued', errorCode: null });
+        // Keep the direct response consistent with the cached Run: an equally
+        // current terminal response correctly removes the Cancel control.
+        harness.answer(serverId, DETAIL_PATH, { body: detail(queuedRun) });
+        const screen = await open(queuedRun);
+        act(() => { screen.findByProps({ title: 'common.cancel' }).props.onPress(); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(harness.requestsFor(cancelPath)).toHaveLength(0);
+        expect(modalAlertSpy.mock.calls).toEqual([]);
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        // The approved execution publishes the cancelled Run to the projection this screen reads.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Cancelled'));
+        expect(screen.findAllByProps({ title: 'common.cancel' })).toHaveLength(0);
+        expect(harness.requestsFor(cancelPath)).toHaveLength(1);
+        expect(harness.requestsFor(legacyCancelPath)).toHaveLength(0);
+    });
+
+    it('cancels through the Run owner and fences the pre-cancel direct response', async () => {
+        await harness.setActionPolicy(serverId, 'workflow.run.cancel', 'ui', 'allowed');
         const pending = createDeferred<void>();
         harness.answer(serverId, DETAIL_PATH, { body: detail(run({ state: 'running', updatedAt: 12, errorCode: 'stale-direct-after-cancel' })), respondAfter: pending.promise });
-        const cancelPath = '/v3/automations/runs/run-1/cancel';
-        harness.answer(serverId, 'POST ' + cancelPath, { body: { run: run({ state: 'cancelled', revision: 2, finishedAt: 12, updatedAt: 12, errorCode: null }) } });
+        const cancelPath = '/v3/automations/runs/workflow-storage';
+        harness.answer(serverId, 'POST ' + cancelPath, { body: { intent: 'cancelled', run: createWorkflowRunSummaryFixture({
+            id: 'run-1', ownerAccountId: 'account-a', state: 'cancelled', revision: 2,
+            workflowCustodyState: null, finishedAt: new Date(12).toISOString(),
+        }) } });
+        const legacyCancelPath = '/v3/automations/runs/run-1/cancel';
         const screen = await open(run({ state: 'queued', errorCode: null }));
         await waitForHomeGovernance(() => expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1));
-        const cancel = screen.findByProps({ title: 'common.cancel' });
-        await act(async () => cancel.props.onPress());
-        expect(harness.requestsFor(cancelPath)).toHaveLength(0);
-        expect(modalConfirmSpy).toHaveBeenCalledWith('Cancel Run?', 'This stops the Run when possible.', { cancelText: 'common.keepEditing', confirmText: 'Cancel Run', destructive: true });
-        modalConfirmSpy.mockResolvedValueOnce(true);
         // A fresh read after the mutation observes the canonical cancelled row;
         // only the already-issued response remains deliberately stale.
         harness.answer(serverId, DETAIL_PATH, { body: detail(run({ state: 'cancelled', revision: 2,
             finishedAt: 12, updatedAt: 12, errorCode: null })) });
-        await act(async () => cancel.props.onPress());
+        await act(async () => screen.findByProps({ title: 'common.cancel' }).props.onPress());
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Cancelled'));
         await act(async () => pending.resolve());
         expect(screen.getTextContent()).not.toContain('stale-direct-after-cancel');
         expect(screen.findAllByProps({ title: 'common.cancel' })).toHaveLength(0);
         expect(harness.requestsFor(cancelPath)).toHaveLength(1);
+        expect(harness.requestsFor(legacyCancelPath)).toHaveLength(0);
+        expect(modalAlertSpy.mock.calls).toEqual([]);
+    });
+
+    it('routes blocked reply handoff through configurable Action approval before the Run write', async () => {
+        const retryPath = '/v3/automations/runs/run-1/retry-reply-handoff';
+        const row = run({ state: 'succeeded', replyHandoffState: 'blocked', replyHandoffAttempt: 2 });
+        harness.answer(serverId, 'POST ' + retryPath, { body: { run: { ...row, revision: 2, replyHandoffState: 'ready', updatedAt: 12 } } });
+        await harness.requireUiApproval(serverId, 'automation.run.reply_handoff.retry');
+        const screen = await respond(row);
+        screen.pressByTestId('automation-run-retry-reply-handoff');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(harness.requestsFor(retryPath)).toHaveLength(0);
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        await screen.pressByTestIdAsync('actions.confirmation-review.decision-approve');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(retryPath)).toHaveLength(1));
+        expect(harness.requestsFor(retryPath)).toHaveLength(1);
+    });
+
+    it('does not issue HTTP for an occurrence Action disabled in this Home', async () => {
+        const path = '/v3/automations/runs/run-1/retry-reply-handoff';
+        await harness.setActionPolicy(serverId, 'automation.run.reply_handoff.retry', 'ui', 'off');
+        const screen = await respond(run({ state: 'succeeded', replyHandoffState: 'blocked' }));
+        await screen.pressByTestIdAsync('automation-run-retry-reply-handoff');
+        expect(harness.requestsFor(path)).toHaveLength(0);
+        expect(harness.artifacts(serverId).list()).toHaveLength(0);
+    });
+
+    it('shows the typed redelivery revision conflict in the occurrence detail', async () => {
+        const path = '/v3/automations/runs/run-1/deliver-result-again';
+        harness.answer(serverId, 'POST ' + path, { status: 409, body: { error: 'automation_run_revision_conflict' } });
+        const screen = await respond(run({ state: 'succeeded', replyHandoffState: 'accepted', revision: 7 }));
+        await screen.pressByTestIdAsync('automation-run-deliver-result-again');
+        expect(harness.requestsFor(path).map(request => request.input)).toEqual([{ expectedRevision: 7 }]);
+        await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
+        const buttons = modalAlertSpy.mock.lastCall?.[2];
+        buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+        const technicalDetails = modalAlertSpy.mock.lastCall?.[1];
+        expect(technicalDetails).toContain('automation_run_revision_conflict');
+        expect(technicalDetails).toMatch(/approvals\.failureTechnicalLabels\.requestId: \S+/);
     });
 
     it('recovers blocked reply handoff through the Run owner', async () => {
@@ -596,6 +739,19 @@ describe('canonical Run page occurrence target', () => {
         expect(storage.getState().workflowRunsById[workflowRunStoreKey(row.id)].automation?.replyHandoffState).toBe('ready');
     });
 
+    it('shows the reply refusal on the existing handoff row without changing the Run result', async () => {
+        const screen = await respond(run({ state: 'succeeded', replyHandoffState: 'blocked', replyHandoffAttempt: 1 }), {
+            events: [
+                { at: 10, type: 'reply_handoff_blocked', machineId: null, errorCode: 'targetMismatch', executionAttempt: null, outcome: null, reason: null },
+                { at: 11, type: 'reply_handoff_blocked', machineId: null, errorCode: 'actionUnavailable', executionAttempt: null, outcome: null, reason: null },
+            ],
+        });
+        const row = screen.findByProps({ testID: 'automation-run-reply-handoff' });
+        expect(row.props.subtitle).toContain('pluginRuntime.actionUnavailable');
+        expect(row.props.subtitle).toContain('Error: actionUnavailable');
+        expect(row.props.subtitle).not.toContain('targetMismatch');
+    });
+
     it('does not offer recovery that the server cannot dispatch', async () => {
         const screen = await respond(run({ state: 'succeeded', replyHandoffState: 'blocked' }), { replyHandoffRecoverable: false });
         expect(screen.findAllByProps({ testID: 'automation-run-retry-reply-handoff' })).toHaveLength(0);
@@ -604,6 +760,7 @@ describe('canonical Run page occurrence target', () => {
     });
 
     it('delivers accepted custody again only after confirmation and sends the exact displayed revision', async () => {
+        await harness.setActionPolicy(serverId, 'automation.run.result.redeliver', 'ui', 'ask');
         const row = run({ state: 'succeeded', replyHandoffState: 'accepted', revision: 7 });
         const path = '/v3/automations/runs/run-1/deliver-result-again';
         harness.answer(serverId, 'POST ' + path, { body: { run: { ...row, revision: 8, updatedAt: 12, replyHandoffState: 'ready' } } });
@@ -611,7 +768,7 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.findAllByProps({ testID: 'automation-run-retry-reply-handoff' })).toHaveLength(0);
         await screen.pressByTestIdAsync('automation-run-deliver-result-again');
         expect(harness.requestsFor(path)).toHaveLength(0);
-        modalConfirmSpy.mockResolvedValueOnce(true);
+        await harness.setActionPolicy(serverId, 'automation.run.result.redeliver', 'ui', 'allowed');
         await screen.pressByTestIdAsync('automation-run-deliver-result-again');
         expect(harness.requestsFor(path)).toHaveLength(1);
         expect(harness.requestsFor(path)[0].input).toEqual({ expectedRevision: 7 });
@@ -633,7 +790,8 @@ describe('canonical Run page occurrence target', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('run run-2'));
     });
 
-    it('keeps Channels recovery reachable while linking Workflow-owned admitted details', async () => {
+    it.each(['occurrence', 'managed'] as const)('shows the canonical managed Run and preserves Channels recovery from a %s route', async (target) => {
+        routeParamsState.target = target;
         const row = run({ state: 'succeeded', replyHandoffState: 'blocked',
             cause: { kind: 'conversation', occurredAt: 1, occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)) } });
         const definition = createWorkflowDefinitionFixture({ defaults: {
@@ -672,18 +830,62 @@ describe('canonical Run page occurrence target', () => {
             if (operation === 'invocations.list') return { body: { invocations: [], parentRevision: workflowRun.revision } };
             return { status: 400, body: { error: 'unexpected_storage_operation' } };
         } });
-        harness.answer(serverId, DETAIL_PATH, { body: { ...detail(row, { replyHandoffRecoverable: true, resultEnvelope }),
+        harness.answer(serverId, DETAIL_PATH, { body: { ...detail(row, { replyHandoffRecoverable: true, resultEnvelope,
+            events: [{ at: 10, type: 'run_started', machineId: 'machine-a', errorCode: null, executionAttempt: null, outcome: null, reason: null }],
+        }),
             workflowRun: { recipeKind: 'workflow-v2', workflowRunId: row.id } } });
-        const { sync } = await import('@/sync/sync');
-        const inspected = await sync.getAutomationRunDetailInspection('a1', row.id);
-        expect(inspected.detail.workflowRun).toEqual({ recipeKind: 'workflow-v2', workflowRunId: row.id });
-        const screen = await open(null);
+        await cache([]);
+        const { WorkflowRunScreen } = await import('../screens/WorkflowRunScreen');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderScreen(<AppPaneProvider><ModalProvider><WorkflowRunScreen /></ModalProvider></AppPaneProvider>);
+        await waitForHomeGovernance(() => expect(routerReplaceSpy.mock.calls.length > 0
+            || screen.findAllByProps({ testID: 'workflow-run-screen' }).length > 0).toBe(true));
+        expect(screen.findAllByProps({ testID: 'workflow-run-screen' }).length).toBeGreaterThan(0);
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(screen.findAllByProps({ testID: 'automation-run-open-workflow' })).toHaveLength(0);
+        expect(screen.findAllByProps({ testID: 'automation-run-detail-header' })).toHaveLength(0);
         await waitForHomeGovernance(() => expect(screen.findAllByProps({ testID: 'automation-run-retry-reply-handoff' }).length).toBeGreaterThan(0));
-        expect(screen.findAllByProps({ testID: 'automation-run-open-workflow' }).length,
-            JSON.stringify({ text: screen.getTextContent(), detailRequests: harness.requestsFor(DETAIL_PATH).map(({ path }) => path) })).toBeGreaterThan(0);
-        await screen.pressByTestIdAsync('automation-run-open-workflow');
-        expect(routerPushSpy).toHaveBeenCalledWith(`/workflows/runs/run-1?serverId=${encodeURIComponent(serverId)}`);
-        expect(screen.findAllByProps({ testID: 'automation-run-retry-reply-handoff' }).length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).toContain('Conversation');
+        expect(screen.getTextContent()).toContain('Started running');
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+        const retryPath = '/v3/automations/runs/run-1/retry-reply-handoff';
+        harness.answer(serverId, 'POST ' + retryPath, { body: { run: { ...row, revision: 2, replyHandoffState: 'ready', updatedAt: 12 } } });
+        await screen.pressByTestIdAsync('automation-run-retry-reply-handoff');
+        expect(harness.requestsFor(retryPath)).toHaveLength(1);
+    });
+
+    it('opens a managed failure whose occurrence has no accepted snapshot correspondence', async () => {
+        const row = { ...run({ state: 'failed', errorCode: 'workspace_unavailable',
+            claimedAt: 10, claimedByMachineId: 'machine-a', leaseExpiresAt: 20 }), workflowRunState: 'failed' as const };
+        await seedWorkflowSummary(row);
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { events: [
+            { at: 11, type: 'run_failed', machineId: 'machine-a', errorCode: 'source_unavailable',
+                executionAttempt: null, outcome: null, reason: null },
+        ] }) });
+        const { WorkflowRunScreen } = await import('../screens/WorkflowRunScreen');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderScreen(<AppPaneProvider><ModalProvider><WorkflowRunScreen embedded /></ModalProvider></AppPaneProvider>);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.problem.sourceUnavailable'));
+        expect(screen.findAllByProps({ testID: 'workflow-run-screen' }).length).toBeGreaterThan(0);
+        const visible = screen.getTextContent();
+        expect(visible).toContain('workflows.run.untitled');
+        expect(visible).toContain('workflows.problem.workspaceUnavailable');
+        expect(visible).toContain('workflows.problem.sourceUnavailable');
+        expect(visible).not.toContain('source_unavailable');
+        expect(visible).not.toContain('workflows.run.occurrenceTechnical.lease');
+        expect(visible).not.toContain('Updated:');
+    });
+
+    it('acquires occurrence details only while the managed Run is presented', async () => {
+        const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
+        const target = { kind: 'occurrence', automationId: 'a1', runId: 'run-1' } as const;
+        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active={false} />);
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
+        await screen.update(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Cause'));
+        expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
     });
 
     it('announces retry when a cold direct read and root-page refresh fail, then recovers', async () => {

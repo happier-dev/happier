@@ -1,14 +1,25 @@
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import {
     areServerAccountScopesEqual,
     createServerAccountScope,
     type ServerAccountScope,
 } from '@/sync/domains/scope/serverAccountScope';
 import { createServerFetchAtEndpoint, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/connectionManager';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
+import { parseToken } from '@/utils/auth/parseToken';
+import {
+    bindCurrentAccountEncryptionObservation,
+    captureAccountEncryptionObservationForHome,
+    lendAccountEncryptionObservation,
+    type AccountEncryptionObservationBinding,
+} from '@/sync/http/accountEncryptionObservationBinding';
 
 import { resolveServerAccountRequestContext } from './resolveServerAccountRequestContext';
 import { onceAsync } from './resolveServerScopedTransport';
@@ -24,7 +35,7 @@ type ScopedServerAccountRequestContext = Extract<
     { scope: 'scoped' }
 >;
 
-export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'recoveryRead'>>;
+export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'recoveryRead' | 'timeoutMs' | 'requestOrigin' | 'requestTraceId'>>;
 export type ServerAccountResponseRequest = ServerResponseRequest<ServerAccountRequestOptions>;
 type RawServerAccountRequest = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response>;
 
@@ -82,11 +93,13 @@ export function createServerRequestForExplicitServerScope(params: Readonly<{
                 headers,
             },
             ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
+            ...(options?.requestOrigin ? { requestOrigin: options.requestOrigin } : {}),
+            ...(options?.requestTraceId ? { requestTraceId: options.requestTraceId } : {}),
         };
         return consumeResponse ? await runtimeFetchWithServerReachability(requestParams, consumeResponse)
             : await runtimeFetchWithServerReachability(requestParams);
     }
-    return bindAccountEncryptionObservation(request, readAccountEncryptionObservationBinding(endpointRequest, credentials) ?? undefined);
+    return lendAccountEncryptionObservation(request, endpointRequest);
 }
 
 export type ServerAccountRequestAuthority = Readonly<{
@@ -135,6 +148,7 @@ export function createServerRequestWithServerScope(params: Readonly<{
     activeRequest: RawServerAccountRequest;
 }>): (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response> {
     return async (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => {
+        if (isDemoRuntimeInstalled()) return runtimeFetch(path, init);
         const context = await resolveServerAccountRequestContext({
             serverId: params.serverId ?? null,
             ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
@@ -168,7 +182,7 @@ type ServerAccountRequestTarget =
 
 type CaptureServerAccountRequestParams = ServerAccountRequestTarget & Readonly<{
     activeRequest: RawServerAccountRequest;
-}> & Pick<Parameters<typeof resolveServerAccountRequestContext>[0], 'signal'>;
+}> & Pick<Parameters<typeof resolveServerAccountRequestContext>[0], 'signal' | 'networkMode' | 'prepareRequest'>;
 
 export async function captureServerRequestAuthorityForServerAccountScope(params: CaptureServerAccountRequestParams): Promise<ServerAccountRequestAuthority> {
     const serverId = params.scope?.serverId ?? params.serverId;
@@ -177,6 +191,8 @@ export async function captureServerRequestAuthorityForServerAccountScope(params:
         serverId,
         preferScoped: true,
         ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.networkMode ? { networkMode: params.networkMode } : {}),
+        ...(params.prepareRequest ? { prepareRequest: params.prepareRequest } : {}),
     });
     if (context.scope !== 'scoped') {
         throw new Error('Account-scoped request did not resolve to scoped credentials');
@@ -215,14 +231,18 @@ export async function captureServerRequestAuthorityForServerAccountScope(params:
         carrierRelease = null;
         return transferredRelease;
     };
+    const request = createServerRequestForResolvedServerScope({ context, activeRequest: params.activeRequest });
+    const prepareRequest = params.prepareRequest;
+    const preparedRequest: RawServerAccountRequest = prepareRequest
+        ? async (path, init, options) => request(path, await prepareRequest(path, init), options)
+        : request;
     return {
         scope: resolvedScope,
         context,
         ...(context.readTransport ? { readTransport: context.readTransport } : {}),
-        request: createServerRequestForResolvedServerScope({
-            context,
-            activeRequest: params.activeRequest,
-        }),
+        request: preparedRequest !== request && context.credentials
+            ? lendAccountEncryptionObservation(preparedRequest, request)
+            : preparedRequest,
         release,
         transferCarrierCustody,
     };
@@ -242,12 +262,37 @@ export function createServerRequestForServerAccountScope(params: Readonly<{
     scope: ServerAccountScope;
     activeRequest: RawServerAccountRequest;
 }>): (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response> {
-    return (path, init, options) => runWithServerRequestAuthorityForServerAccountScope(params, async (authority) => {
-        const response = await authority.request(path, init, options);
-        if (response.body === null) return response;
-        return new Response(await response.arrayBuffer(), {
-            status: response.status, statusText: response.statusText, headers: response.headers,
+    const request = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) =>
+        runWithServerRequestAuthorityForServerAccountScope(params, async (authority) => {
+            const response = await authority.request(path, init, options);
+            if (response.body === null) return response;
+            return new Response(await response.arrayBuffer(), {
+                status: response.status, statusText: response.statusText, headers: response.headers,
+            });
         });
+    return bindCurrentAccountEncryptionObservation(request, (credentials) => {
+        if (readCredentialAuthorityKind(credentials.token) === 'api_token') return null;
+        let accountId: string;
+        try {
+            accountId = parseToken(credentials.token);
+        } catch {
+            return null;
+        }
+        if (accountId !== params.scope.accountId) return null;
+        const profile = getServerProfileById(params.scope.serverId);
+        let endpointUrl = profile?.canonicalServerUrl ?? profile?.serverUrl ?? null;
+        if (!endpointUrl) {
+            const active = getAppliedActiveServerSnapshot();
+            if (active.serverUrl && areServerProfileIdentifiersEquivalent(params.scope.serverId, active.serverId)) {
+                endpointUrl = active.serverUrl;
+            }
+        }
+        if (!endpointUrl) return null;
+        return captureAccountEncryptionObservationForHome({
+            serverId: params.scope.serverId,
+            endpointUrl,
+            credentials,
+        }) ?? null;
     });
 }
 

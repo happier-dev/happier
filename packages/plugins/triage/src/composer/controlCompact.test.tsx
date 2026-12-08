@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ComposerSnapshotV1Schema } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -80,6 +82,7 @@ async function mountControl(options: Readonly<{
     attachments?: readonly unknown[];
     launchInput?: unknown;
     unavailable?: boolean;
+    watchError?: PluginError;
     translations?: Readonly<Record<string, string>>;
 }> = {}): Promise<PluginUiTestkit> {
     const launchInput = options.launchInput ?? {
@@ -105,9 +108,11 @@ async function mountControl(options: Readonly<{
             launchInput: launchInput as never,
             handlers: {
                 readComposer: () => (options.unavailable === true
-                    ? { status: 'unavailable', reason: 'scope_closed' }
+                    ? { status: 'unavailable', reason: 'scopeClosed' }
                     : { status: 'ready', snapshot: snapshot(options.attachments ?? []) }) as never,
-                watchComposer: () => undefined,
+                watchComposer: () => {
+                    if (options.watchError) throw options.watchError;
+                },
             },
         }) as PluginUiTestkit;
     });
@@ -190,12 +195,45 @@ describe('the Triage entries compact control', () => {
         await expect(control.getByText('Mine')).resolves.toEqual({ content: 'Mine' });
     });
 
+    it('updates the mounted compact label when the host removes the attachment outside the picker', async () => {
+        const control = await mountControl({
+            attachments: [attachmentView({ instanceId: 'a1', label: 'Attached pull request', entryId: '42' })],
+        });
+        await expect(control.getByText('Attached pull request')).resolves.toBeDefined();
+
+        await act(async () => {
+            control.emitComposerSnapshot(SESSION_COMPOSER, ComposerSnapshotV1Schema.parse({
+                ...snapshot([]), revision: 4,
+            }));
+        });
+
+        await expect(control.getByText('PRs & Issues')).resolves.toBeDefined();
+        await expect(control.queryByText('Attached pull request')).resolves.toBeUndefined();
+    });
+
     it('falls back to the plain title when the composer cannot be read', async () => {
         const control = await mountControl({ unavailable: true });
 
         // Truthfully the zero state, never a remembered count: the addressed
         // scope is gone and the draft it described no longer exists.
         await expect(control.getByText('PRs & Issues')).resolves.toEqual({ content: 'PRs & Issues' });
+    });
+
+    it('shows the typed observation failure instead of a healthy label when the baseline read still has attachments', async () => {
+        const control = await mountControl({
+            attachments: [attachmentView({ instanceId: 'a1', label: 'Unobserved entry', entryId: '42' })],
+            watchError: new PluginError({ code: 'stale_surface' }),
+            translations: { 'happier.plugin-ui.state.error': 'The composer could not be observed' },
+        });
+
+        await expect(control.queryByText('Unobserved entry')).resolves.toBeUndefined();
+        await expect(control.queryByText('PRs & Issues')).resolves.toBeUndefined();
+        await expect(control.getByText('The composer could not be observed')).resolves.toBeDefined();
+        await expect(control.queryByText('stale_surface')).resolves.toBeUndefined();
+        await act(async () => {
+            await control.press(await control.findByRole('button', { name: 'Details' }));
+        });
+        await expect(control.getByText('stale_surface')).resolves.toBeDefined();
     });
 
     it('renders nothing but the plain title when it was not mounted on its own control', async () => {

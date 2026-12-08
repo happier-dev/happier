@@ -1,4 +1,4 @@
-import { DaemonTerminalCloseRequestSchema, DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureRequestSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListRequestV1Schema, DaemonTerminalListResponseV1Schema, DaemonTerminalInputRequestSchema, DaemonTerminalInputResponseSchema, DaemonTerminalResizeRequestSchema, DaemonTerminalResizeResponseSchema, DaemonTerminalRestartRequestSchema, DaemonTerminalRestartResponseSchema, DaemonTerminalStreamReadRequestSchema, DaemonTerminalStreamReadResponseSchema, type DaemonTerminalCloseRequest, type DaemonTerminalCloseResponse, type DaemonTerminalEnsureRequest, type DaemonTerminalEnsureResponse, type DaemonTerminalListRequestV1, type DaemonTerminalListResponseV1, type DaemonTerminalInputRequest, type DaemonTerminalInputResponse, type DaemonTerminalResizeRequest, type DaemonTerminalResizeResponse, type DaemonTerminalRestartRequest, type DaemonTerminalRestartResponse, type DaemonTerminalStreamReadRequest, type DaemonTerminalStreamReadResponse } from '@happier-dev/protocol/daemon/terminal';
+import { DaemonTerminalCloseRequestSchema, DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureRequestSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListRequestV1Schema, DaemonTerminalListResponseV1Schema, DaemonTerminalInputRequestSchema, DaemonTerminalInputResponseSchema, DaemonTerminalResizeRequestSchema, DaemonTerminalResizeResponseSchema, DaemonTerminalRestartRequestSchema, DaemonTerminalRestartResponseSchema, type DaemonTerminalCloseRequest, type DaemonTerminalCloseResponse, type DaemonTerminalEnsureRequest, type DaemonTerminalEnsureResponse, type DaemonTerminalListRequestV1, type DaemonTerminalListResponseV1, type DaemonTerminalInputRequest, type DaemonTerminalInputResponse, type DaemonTerminalResizeRequest, type DaemonTerminalResizeResponse, type DaemonTerminalRestartRequest, type DaemonTerminalRestartResponse } from '@happier-dev/protocol/daemon/terminal';
 import { TerminalStreamAckRequestSchema, TerminalStreamAckResponseSchema, TerminalStreamBytesFrameSchema, TerminalStreamReadRequestSchema, TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, encodeTerminalStreamBytes, type TerminalStreamAckRequest, type TerminalStreamAckResponse, type TerminalStreamBytesFrame, type TerminalStreamReadRequest, type TerminalStreamReadResponse } from '@happier-dev/protocol/terminal/stream';
 import { TerminalStreamInputRequestSchema, TerminalStreamInputResponseSchema, type TerminalStreamInputRequest, type TerminalStreamInputResponse } from '@happier-dev/protocol/terminal/input';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -92,7 +92,7 @@ function normalizeTerminalLaunchResponse(
 ): DaemonTerminalEnsureResponse {
     // 0.2 rejects this typed arm before execution. Keep the refusal scoped to
     // this operation: never retry it as shell text or disable ordinary PTYs.
-    if (input.launch?.kind === 'package_script' && !response.ok
+    if ((input.launch?.kind === 'package_script' || input.launch?.kind === 'service_shell') && !response.ok
         && response.errorCode === 'terminal_invalid_request' && response.error === 'terminal_invalid_request') {
         return { ...response, error: 'cli_update_required' };
     }
@@ -112,7 +112,8 @@ export async function machineTerminalList(
             accountId: opts?.accountId,
             timeoutMs: opts?.timeoutMs ?? undefined,
             method: RPC_METHODS.DAEMON_TERMINAL_LIST,
-            payload: DaemonTerminalListRequestV1Schema.parse({ ...(opts?.workspace ? { workspace: opts.workspace } : {}) }),
+            payload: DaemonTerminalListRequestV1Schema.parse({ ...(opts?.workspace ? { workspace: opts.workspace } : {}),
+                ...(opts?.machineShell !== undefined ? { machineShell: opts.machineShell } : {}) }),
             ...(opts?.signal ? { signal: opts.signal } : {}),
         });
     } catch (error) {
@@ -146,36 +147,6 @@ export async function machineTerminalEnsure(
         }
         return normalizeTerminalLaunchResponse(payload, parsed.data);
     });
-}
-
-export async function machineTerminalStreamRead(
-    machineId: string,
-    input: DaemonTerminalStreamReadRequest,
-    opts?: MachineTerminalOpts,
-): Promise<DaemonTerminalStreamReadResponse> {
-    const payload = DaemonTerminalStreamReadRequestSchema.parse(input);
-    const response = await machineRpcWithServerScope<unknown, DaemonTerminalStreamReadRequest>({
-        machineId,
-        serverId: opts?.serverId,
-        accountId: opts?.accountId,
-        timeoutMs: opts?.timeoutMs ?? undefined,
-        method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-        payload,
-        ...(opts?.signal ? { signal: opts.signal } : {}),
-    });
-    const parsed = DaemonTerminalStreamReadResponseSchema.safeParse(response);
-    if (!parsed.success) {
-        throwUnsupportedResponse(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ);
-    }
-    return parsed.data;
-}
-
-export function encodeMachineTerminalBytes(bytes: Uint8Array): string {
-    return encodeTerminalStreamBytes(bytes);
-}
-
-export function decodeMachineTerminalBytesFrame(frame: TerminalStreamBytesFrame): Uint8Array {
-    return decodeTerminalStreamBytesFrame(TerminalStreamBytesFrameSchema.parse(frame));
 }
 
 export async function machineTerminalStreamReadBytes(

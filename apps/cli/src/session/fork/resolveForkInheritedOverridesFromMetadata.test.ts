@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildTestCodexRuntimeDescriptorV1 as buildCodexAgentRuntimeDescriptor } from '@/testkit/runtimeDescriptorFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { resolveSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 import { resolveForkInheritedOverridesFromMetadata } from './resolveForkInheritedOverridesFromMetadata';
 
@@ -67,7 +71,7 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
     expect(result.spawn.connectedServices).toEqual(connectedServices);
   });
   it('uses canonical legacy normalization before deciding whether a missing agent target is an error', () => {
-    for (const modelId of [' default ', '   ', 'invalid legacy model']) {
+    for (const modelId of ['default', '', '   ']) {
       expect(resolveForkInheritedOverridesFromMetadata({
         modelOverrideV1: { v: 1, updatedAt: 456, modelId },
       }, null)).toEqual({ spawn: {}, metadata: {} });
@@ -75,8 +79,17 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
 
     expect(resolveForkInheritedOverridesFromMetadata({
       modelSelectionIntentV1: { v: 1, updatedAt: 455, selection: null },
-      modelOverrideV1: { v: 1, updatedAt: 456, modelId: 'invalid legacy model' },
+      modelOverrideV1: { v: 1, updatedAt: 456, modelId: '   ' },
     }, null)).toEqual({ spawn: {}, metadata: {} });
+  });
+
+  it('inherits opaque model identifiers without trimming or rejecting embedded whitespace', () => {
+    for (const modelId of [' default ', 'provider model name']) {
+      const result = resolveForkInheritedOverridesFromMetadata({
+        modelOverrideV1: { v: 1, updatedAt: 456, modelId },
+      }, codexTarget);
+      expect(result.spawn.modelSelection?.ref.modelId).toBe(modelId);
+    }
   });
 
   it('uses canonical timestamp precedence before deciding whether a missing agent target is an error', () => {
@@ -154,6 +167,27 @@ describe('resolveForkInheritedOverridesFromMetadata', () => {
     expect(result.metadata.sessionModesV2).toEqual(state);
     expect(result.metadata.sessionModesV1).toBeUndefined();
     expect(result.spawn.agentModeId).toBeUndefined();
+  });
+
+  it('keeps inherited Provider effort in seeded metadata without making it an explicit launch request', () => {
+    const parent = applyAcpConfigOptionIntentSessionMetadata({
+      ...createTestMetadata(), providerBindingV1: providerBinding,
+      modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: {
+        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_gateway', modelId: 'model-a',
+      } },
+    }, { v: 1, configId: 'reasoning_effort', value: 'ultra', updatedAt: 2 });
+    const inherited = resolveForkInheritedOverridesFromMetadata(parent, codexTarget);
+
+    expect(inherited.spawn.sessionConfigOptionOverrides).toBeUndefined();
+    // Replay commits this metadata before attaching its runner. The real
+    // startup merge and reader must retain the inherited runtime intent.
+    const startup = mergeSessionMetadataForStartup({
+      current: { ...createTestMetadata(), ...inherited.metadata },
+      next: createTestMetadata(), mode: 'attach', nowMs: 3,
+    });
+    expect(resolveSessionConfigOptionOverridesFromMetadataSnapshot({ metadata: startup })).toEqual([
+      { configId: 'reasoning_effort', valueId: 'ultra', updatedAt: 2 },
+    ]);
   });
 
   it('retains config override intent despite retired parent fields', () => {

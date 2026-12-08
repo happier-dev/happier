@@ -1,0 +1,263 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { StyleSheet, View } from 'react-native';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { lightTheme } from '@/theme';
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(
+    {},
+  ),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+
+afterEach(() => standardCleanup());
+
+const { MachineSecurityGradeSummary } =
+  await import('./MachineSecurityGradeSummary');
+const { t } = await import('@/text');
+
+const updates = {
+  status: 'unknown',
+} as unknown as MachineSecurityInspectResultV1['updates'];
+
+const failing = (): MachineSecurityInspectResultV1 => ({
+  grade: { kind: 'graded', band: 'C' },
+  rows: [
+    {
+      check: 'osUpdates',
+      state: 'fail',
+      evidence: { pendingSecurity: 3, pendingAll: 11 },
+      repair: {
+        actionId: 'machines.setup.plan',
+        target: { machineId: 'shop-prod' },
+        inputHints: { scope: 'security' },
+      },
+    },
+    {
+      check: 'rebootRequired',
+      state: 'pass',
+      evidence: { rebootNeeded: false },
+    },
+    { check: 'firewall', state: 'unread', reason: 'needs_admin_to_check' },
+    { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
+  ],
+  updates,
+});
+
+async function render(
+  view: React.ComponentProps<typeof MachineSecurityGradeSummary>['view'],
+  canFix = true,
+) {
+  const onFix = vi.fn();
+  const onRecover = vi.fn();
+  const screen = await renderScreen(
+    <MachineSecurityGradeSummary
+      view={view}
+      machineName="shop-prod"
+      fix={{ onFix, onRecover, busy: false, canFix, canRecheck: true }}
+    />,
+  );
+  return { screen, onFix, onRecover };
+}
+
+describe('Machine Security grade summary', () => {
+  it('uses the projected risk for each failing dot and segment, with amber for older results', async () => {
+    const { screen } = await render({
+      kind: 'ready',
+      result: {
+        grade: { kind: 'graded', band: 'F' },
+        updates,
+        rows: [
+          { check: 'privateExposure', state: 'fail', risk: 'direct' },
+          { check: 'firewall', state: 'fail', risk: 'gap' },
+          { check: 'rebootRequired', state: 'fail', risk: 'maintenance' },
+          { check: 'sshRootCredential', state: 'fail' },
+        ],
+      },
+    });
+    const { danger, warning } = lightTheme.colors.state;
+    const expected = [danger.foreground, warning.foreground, warning.foreground, warning.foreground];
+    const dots = screen.findAll(node => node.type === View && node.props.accessibilityRole === 'image'
+      && node.props.accessibilityLabel === t('machineDetailPage.security.grade.toFixTitle'))
+      .map(node => StyleSheet.flatten(node.props.style)?.backgroundColor);
+    const bar = screen.findAll(node => node.type === View && node.props.accessibilityElementsHidden === true);
+    const segments = bar.flatMap(node => node.findAll(child => child !== node && child.type === View))
+      .map(node => StyleSheet.flatten(node.props.style)?.backgroundColor);
+    expect({ dots, segments }).toEqual({ dots: expected, segments: expected });
+  });
+
+  it('places each row by the projection’s own state and opens the row’s repair, never deciding pass or fail itself', async () => {
+    const { screen, onFix } = await render({
+      kind: 'ready',
+      result: failing(),
+    });
+    const inSection = (section: string, check: string) =>
+      screen
+        .findAll(
+          (node) => node.props?.testID === `machine-security-grade-${section}`,
+        )
+        .some(
+          (group) =>
+            group.findAll(
+              (node) =>
+                node.props?.testID === `machine-security-grade-row-${check}`,
+            ).length > 0,
+        );
+    expect(inSection('fail', 'osUpdates')).toBe(true);
+    expect(inSection('pass', 'rebootRequired')).toBe(true);
+    expect(inSection('unread', 'firewall')).toBe(true);
+    expect(inSection('inapplicable', 'isolation')).toBe(true);
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.security.grade.reasons.noAgentSessions'));
+    // The grade is the projection's letter; the unread check says why it was not read.
+    expect(
+      screen.findByTestId('machine-security-grade.tile')?.props
+        .accessibilityLabel,
+    ).toBe(t('machineDetailPage.security.grade.gradeLabel', { band: 'C' }));
+    expect(screen.getTextContent()).toContain(
+      t('machineDetailPage.security.securityWaiting', { count: 3 }),
+    );
+    const fix = screen.findAll(
+      (node) =>
+        node.props?.testID === 'machine-security-grade-fix-osUpdates' &&
+        typeof node.props?.onPress === 'function',
+    )[0]!;
+    await act(async () => {
+      fix.props.onPress();
+    });
+    expect(onFix).toHaveBeenCalledWith({
+      actionId: 'machines.setup.plan',
+      target: { machineId: 'shop-prod' },
+      inputHints: { scope: 'security' },
+    });
+  });
+
+  it('shows Incomplete with the projection’s range and no letter, and offers no repair without Manage', async () => {
+    const { screen } = await render(
+      {
+        kind: 'ready',
+        result: {
+          ...failing(),
+          grade: { kind: 'incomplete', lowerBand: 'C', upperBand: 'F' },
+        },
+      },
+      false,
+    );
+    expect(
+      screen.findByTestId('machine-security-grade.tile')?.props
+        .accessibilityLabel,
+    ).toBe(
+      t('machineDetailPage.security.grade.gradeRangeLabel', {
+        lower: 'C',
+        upper: 'F',
+      }),
+    );
+    expect(screen.getTextContent()).toContain(
+      t('machineDetailPage.security.grade.incomplete'),
+    );
+    expect(
+      screen.findAll(
+        (node) => node.props?.testID === 'machine-security-grade-fix-osUpdates',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('names each Not checked row by its check, says its own evidence gap and offers its recovery Action', async () => {
+    const result: MachineSecurityInspectResultV1 = {
+      ...failing(),
+      rows: [
+        { check: 'firewall', state: 'unread', reason: 'firewall_unobserved',
+          recovery: { actionId: 'machines.security.inspect', target: { machineId: 'shop-prod' } } },
+        { check: 'sshPassword', state: 'unread', reason: 'needs_admin_to_check',
+          recovery: { actionId: 'machines.setup.adminAccess.set', target: { machineId: 'shop-prod' } } },
+        { check: 'rebootRequired', state: 'unread', reason: 'reboot_status_unreported' },
+      ],
+    };
+    const { screen, onRecover } = await render({ kind: 'ready', result });
+    const text = screen.getTextContent();
+    expect(text).toContain(t('machineDetailPage.security.grade.checks.firewall.unread'));
+    expect(text).toContain(t('machineDetailPage.security.grade.reasons.firewallUnobserved'));
+    expect(text).toContain(t('machineDetailPage.security.reasons.needsAdminToCheck'));
+    expect(text).toContain(t('machineDetailPage.security.grade.reasons.rebootStatusUnreported'));
+    expect(text).not.toContain(t('machineDetailPage.security.grade.notCheckedReason'));
+    // A row without a recovery has nothing to press.
+    expect(screen.findAll((node) => node.props?.testID === 'machine-security-grade-recover-rebootRequired')).toHaveLength(0);
+    const press = async (check: string) => {
+      const control = screen.findAll((node) => node.props?.testID === `machine-security-grade-recover-${check}`
+        && typeof node.props?.onPress === 'function')[0]!;
+      await act(async () => { control.props.onPress(); });
+    };
+    await press('firewall');
+    await press('sshPassword');
+    expect(onRecover.mock.calls.map(([recovery]) => recovery.actionId)).toEqual([
+      'machines.security.inspect', 'machines.setup.adminAccess.set',
+    ]);
+    await screen.unmount();
+    // Without Manage the online Machine can still be read again; the Administrator power review stays Manage-only.
+    const reader = await render({ kind: 'ready', result }, false);
+    expect([...new Set(reader.screen.findAll((node) => String(node.props?.testID ?? '').startsWith('machine-security-grade-recover-'))
+      .map((node) => node.props.testID))]).toEqual(['machine-security-grade-recover-firewall']);
+  });
+
+  it('gives each SSH check its own Not checked reason, and Does not apply its own glyph, not the Not checked "?"', async () => {
+    const result: MachineSecurityInspectResultV1 = {
+      ...failing(),
+      rows: [
+        { check: 'sshRootCredential', state: 'unread', reason: 'ssh_reachability_unobserved' },
+        { check: 'sshPassword', state: 'unread', reason: 'ssh_reachability_unobserved' },
+        { check: 'firewall', state: 'unread', reason: 'firewall_unobserved' },
+        { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
+      ],
+    };
+    const { screen } = await render({ kind: 'ready', result });
+    const rowText = (check: string) => screen.findAll((node) => node.props?.testID === `machine-security-grade-row-${check}`)[0]!;
+    const subtitle = (check: string) => JSON.stringify(rowText(check).props.subtitle);
+    expect(subtitle('sshRootCredential')).not.toEqual(subtitle('sshPassword'));
+    const glyphs = (check: string) => rowText(check).findAll((node) => typeof node.props?.name === 'string')
+      .map((node) => node.props.name as string);
+    expect(glyphs('firewall')).toContain('question');
+    expect(glyphs('isolation')).not.toContain('question');
+    expect(glyphs('isolation').length).toBeGreaterThan(0);
+  });
+
+  it('grades nothing while the Machine is offline and keeps a failed read distinct with its Retry', async () => {
+    const offline = await render({ kind: 'offline' });
+    expect(
+      offline.screen.findByTestId('machine-security-grade.tile')?.props
+        .accessibilityLabel,
+    ).toBe(t('machineDetailPage.security.grade.gradeUnknownLabel'));
+    expect(
+      offline.screen.findAll((node) =>
+        String(node.props?.testID ?? '').startsWith(
+          'machine-security-grade-row-',
+        ),
+      ),
+    ).toHaveLength(0);
+    await offline.screen.unmount();
+    const onRetry = vi.fn();
+    const failed = await render({
+      kind: 'failed',
+      message: 'unreachable',
+      onRetry,
+    });
+    expect(
+      failed.screen.findByTestId('machine-security-grade.failed'),
+    ).toBeTruthy();
+  });
+
+  it('holds the grade card’s place while reading, with no letter and no grade words (lab Q10 Reading)', async () => {
+    const { screen } = await render({ kind: 'reading' });
+    // The card that lands replaces the held one in place: same page block, same tile slot.
+    const card = screen.findByTestId('machine-security-grade');
+    expect(card).toBeTruthy();
+    const tile = screen.findByTestId('machine-security-grade.tile');
+    expect(tile?.props.accessibilityLabel).toBe(t('common.loading'));
+    const words = screen.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children as string);
+    expect(words.filter((word) => ['A', 'B', 'C', 'D', 'F', '?'].includes(word))).toEqual([]);
+  });
+});

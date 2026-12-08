@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { PixelRatio } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import {
   usagePlanetMeridianWeight,
@@ -13,7 +14,6 @@ import {
   planetLightForProgress,
 } from '@happier-dev/brand/planet';
 import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
-import { getAgentIdentityColor } from '@/agents/catalog/catalog';
 import { getPreferredLanguage, t } from '@/text';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
@@ -22,7 +22,7 @@ import type {
   UsageQuery,
   UsagePresentationMetric,
 } from '@happier-dev/protocol/inputs/usageQuery';
-import { usageSignatureAccent } from '../usageAccent';
+import { useUsageAgentColor, useUsageChartPaint } from '../usageAccent';
 import {
   UsageAgentMark,
   usageAgentTitle,
@@ -38,25 +38,24 @@ export {
  * The app's side of the shared Usage chart bodies: Agent identities from the catalog, the Usage accent and card
  * paper, the Brand planet through the canonical planet canvas, and localized wording. Bodies stay pure.
  */
-export function useUsageChartHost(serverId: string | null) {
+export function useUsageChartHost(serverId: string | null): {
+  theme: ReturnType<typeof useUsagePluginTheme>;
+  paint: UsageChartPaint;
+  agent: (agentId: string) => UsageChartAgent;
+  renderPlanet: UsagePlanetSlot;
+} {
   const { theme } = useUnistyles();
   const pluginTheme = useUsagePluginTheme();
-  const paint = React.useMemo<UsageChartPaint>(
-    () => ({
-      accent: usageSignatureAccent(theme),
-      paper: theme.colors.surface.base,
-      dark: theme.dark,
-    }),
-    [theme],
-  );
+  const paint = useUsageChartPaint();
+  const agentColor = useUsageAgentColor();
   const agent = React.useCallback(
     (agentId: string): UsageChartAgent => ({
       id: agentId,
       name: usageAgentTitle(agentId),
-      color: getAgentIdentityColor(theme, agentId),
+      color: agentColor(agentId),
       mark: <UsageAgentMark agentId={agentId} serverId={serverId} size={16} />,
     }),
-    [theme, serverId],
+    [agentColor, serverId],
   );
   const renderPlanet = React.useCallback<UsagePlanetSlot>(
     (spec) => <UsageChartPlanet spec={spec} dark={theme.dark} />,
@@ -71,13 +70,14 @@ function UsageChartPlanet({
   dark,
 }: Readonly<{ spec: UsagePlanetSpec; dark: boolean }>) {
   const theme = dark ? 'dark' : 'light';
+  const dpr = PixelRatio.get();
   const light =
     spec.light === undefined ? undefined : planetLightForProgress(spec.light);
-  const ink = spec.ink ? { ink: spec.ink } : {};
+  const ink = spec.ink || undefined;
   const meridianKey = spec.meridians?.join(',');
-  const scene = React.useMemo(() => {
-    if (!meridianKey) return null;
-    const base = createPlanetScene({
+  const dots = React.useMemo(() => {
+    if (spec.mark && !meridianKey) return null;
+    const { body, haze } = createPlanetScene({
       theme,
       R: spec.radius,
       cx: spec.size / 2,
@@ -85,74 +85,56 @@ function UsageChartPlanet({
       view: { w: spec.size, h: spec.size },
       rotate: spec.rotate,
       mirror: false,
-      fullness: 1,
-      halo: 0,
-      tail: 0,
+      ...(meridianKey ? { fullness: 1, halo: 0, tail: 0 } : {
+        dpr,
+        fullness: spec.night ?? 0,
+        halo: spec.halo,
+        tail: spec.tail,
+        rise: spec.rise,
+      }),
       style: spec.style,
       field: { around: 0, over: 0 },
       ...(light ? { light } : {}),
     });
-    return {
-      ...base,
-      haze: [],
-      body: base.body.map((dot) => ({
-        ...dot,
-        opacity: dot.opacity * usagePlanetMeridianWeight(spec, dot.x),
-      })),
-    };
+    return meridianKey ? body.map((dot) => ({
+      ...dot,
+      opacity: dot.opacity * usagePlanetMeridianWeight(spec, dot.x),
+    })) : [...body, ...haze];
     // The meridian weights are value-keyed; the spec object is rebuilt on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    dpr,
     meridianKey,
-    theme,
-    spec.radius,
-    spec.size,
-    spec.rotate,
-    spec.style,
+    spec.halo,
     spec.light,
+    spec.mark,
+    spec.night,
+    spec.radius,
+    spec.rise,
+    spec.rotate,
+    spec.size,
+    spec.style,
+    spec.tail,
+    theme,
   ]);
-  if (scene)
+  if (dots)
     return (
       <PlanetCanvas
         width={spec.size}
         height={spec.size}
-        scene={scene}
-        {...ink}
-      />
-    );
-  if (spec.mark)
-    return (
-      <PlanetCanvas
-        width={spec.size}
-        height={spec.size}
-        {...ink}
-        mark={{
-          size: spec.size,
-          theme,
-          halo: spec.halo,
-          ...(light ? { light } : {}),
-        }}
+        dots={dots}
+        ink={ink}
       />
     );
   return (
     <PlanetCanvas
       width={spec.size}
       height={spec.size}
-      {...ink}
-      options={{
+      ink={ink}
+      mark={{
+        size: spec.size,
         theme,
-        R: spec.radius,
-        cx: spec.size / 2,
-        cy: spec.size / 2,
-        view: { w: spec.size, h: spec.size },
-        rotate: spec.rotate,
-        mirror: false,
-        fullness: spec.night ?? 0,
         halo: spec.halo,
-        tail: spec.tail,
-        rise: spec.rise,
-        style: spec.style,
-        field: { around: 0, over: 0 },
         ...(light ? { light } : {}),
       }}
     />
@@ -239,6 +221,16 @@ export function formatUsageChartMetric(
   }
 }
 
+/** A chart's measure by name. How a token total was added up is the header Details' to say, never the name's (80B M2). */
 export function usageChartMetricName(metric: UsageChartMetric): string {
   return t(`usage.board.charts.metric_${metric}`);
+}
+
+/**
+ * What a card counts as an active day ("Days with busy time"), said in its caption beside its day figures. Sky and
+ * Personal records count days with their chosen measure; Rhythm, Planet and Recap count days with recorded usage.
+ * Until one classifier serves them all (owner 2026-11-29, W2), the label makes their different counts read as deliberate.
+ */
+export function usageActiveDayBasis(basis: UsageChartMetric | 'usage'): string {
+  return t(`usage.board.charts.activeBasis_${basis}`);
 }

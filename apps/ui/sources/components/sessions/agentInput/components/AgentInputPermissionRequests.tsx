@@ -1,27 +1,50 @@
 import * as React from 'react';
-import { Platform, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
+import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
-import { ApprovalPromptRoomContext, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
+import { ApprovalPromptRoomContext, resolveApprovalPromptTrayMaxHeight, shareApprovalPromptRoom, type ApprovalPromptCardHeights, type ApprovalPromptRoom } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Typography } from '@/constants/Typography';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
-import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
+import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { t } from '@/text';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
-    | Readonly<{ kind: 'approval'; request: OpenApprovalArtifactForSession }>;
+    | Readonly<{ kind: 'question'; request: PendingPermissionRequest }>
+    | Readonly<{ kind: 'approval'; request: OpenApprovalAttentionArtifactForSession }>;
+
+const NO_ATTENTION_REQUESTS: readonly AttentionRequest[] = Object.freeze([]);
+const NO_PENDING_REQUESTS: readonly PendingPermissionRequest[] = Object.freeze([]);
+const NO_APPROVAL_REQUESTS: readonly OpenApprovalAttentionArtifactForSession[] = Object.freeze([]);
+const NO_COMMANDS: readonly CurrentUiContextLocalCommand[] = Object.freeze([]);
+const EARLIER_FAILURES_COMMAND = 'earlierFailures';
+
+/** A request still waiting for the person's decision; the rest are settled failures kept until dismissed. */
+function isPendingAttentionRequest(request: AttentionRequest): boolean {
+    return request.kind !== 'approval' || request.request.approval.status === 'open';
+}
 
 function getAttentionRequestKey(request: AttentionRequest): string {
     switch (request.kind) {
         case 'permission':
             return request.request.id;
+        case 'question':
+            return `question:${request.request.id}`;
         case 'approval':
             return `approval:${request.request.artifact.id}`;
     }
@@ -32,61 +55,197 @@ const TRAY_BOTTOM_INSET_PX = 2;
 const TRAY_DIVIDER_PX = 1;
 
 const stylesheet = StyleSheet.create((theme) => ({
-    permissionRequestsContainer: {
-        // Cancel out AgentInput's `unifiedPanel` padding so this block can go edge-to-edge.
-        marginHorizontal: -8,
-        // Cancel out the panel's top padding so the chrome reaches the top edge.
-        marginTop: -2,
-    },
     permissionRequestTitle: {
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
     },
+    // The tray caps the composer: the top of the same shell (its radius and rim are the panel's), one calm neutral
+    // step off the composer body and one hairline above the input, no tint or shadow. Only the request's lock glyph is amber.
     chrome: {
-        borderTopLeftRadius: Platform.select({ default: 16, android: 20 }),
-        borderTopRightRadius: Platform.select({ default: 16, android: 20 }),
-        borderBottomLeftRadius: 0,
-        borderBottomRightRadius: 0,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.elevated,
+        borderBottomWidth: TRAY_DIVIDER_PX,
+        borderBottomColor: theme.colors.border.subtle,
+        backgroundColor: theme.colors.surface.tray,
         overflow: 'hidden',
+    },
+    pager: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        paddingLeft: theme.space.s16,
+        paddingRight: theme.space.s8,
+        paddingVertical: theme.space.s4,
+        borderTopWidth: TRAY_DIVIDER_PX,
+        borderTopColor: theme.colors.border.subtle,
+    },
+    pagerPosition: {
+        flex: 1,
+        minWidth: 0,
+        color: theme.colors.text.secondary,
+        fontVariant: ['tabular-nums'],
     },
     divider: {
         height: TRAY_DIVIDER_PX,
-        backgroundColor: theme.colors.border.default,
+        backgroundColor: theme.colors.border.subtle,
         opacity: 1,
+    },
+    // Folded failures sit above the pending requests on screen but after them in reading and focus order.
+    pendingFirst: {
+        flexDirection: 'column-reverse',
+    },
+    earlierFailures: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
+        minHeight: 32,
+        paddingHorizontal: theme.space.s16,
+        paddingVertical: theme.space.s4,
+        borderBottomWidth: TRAY_DIVIDER_PX,
+        borderBottomColor: theme.colors.border.subtle,
+    },
+    earlierFailuresPressed: {
+        opacity: 0.6,
+    },
+    earlierFailuresLabel: {
+        flex: 1,
+        minWidth: 0,
+        color: theme.colors.text.secondary,
+    },
+    earlierFailuresToggle: {
+        color: theme.colors.text.primary,
     },
 }));
 
-export const AgentInputPermissionRequests = React.memo(function AgentInputPermissionRequests(props: Readonly<{
+type AgentInputPermissionRequestsProps = Readonly<{
     sessionId: string;
+    serverId?: string;
     permissionRequests: readonly PendingPermissionRequest[];
-    approvalRequests?: readonly OpenApprovalArtifactForSession[];
+    questionRequests?: readonly PendingPermissionRequest[];
+    approvalRequests?: readonly OpenApprovalAttentionArtifactForSession[];
+    confidentialSendInProgress?: boolean;
+    onConfidentialSend?: (request: OpenApprovalAttentionArtifactForSession, phase: 'sending' | 'settled' | 'dismissed') => void;
+    onConfidentialDecisionRecorded?: () => void;
     permissionLocationsById: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
     approvalLocationsByArtifactId?: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
     metadata: Metadata | null;
     canApprovePermissions: boolean;
     disabledReason?: TranscriptPermissionDisabledReason;
     maxHeightPx: number;
+    /** The room the rest of the composer leaves; the tray grows into it to keep its decisions whole. Null until measured. */
+    maxHeightCeilingPx?: number | null;
+    /**
+     * `shared` (wide layouts): every request shares the tray so each decision is in view at once.
+     * `oneAtATime` (a phone): the tray shows the first request whole, with a pager to the others, so a stack
+     * of requests never takes the screen from the transcript nor slips a card under the input.
+     */
+    presentation?: 'shared' | 'oneAtATime';
     onContentSizeChange: (width: number, height: number) => void;
     onLayout: (event: LayoutChangeEvent) => void;
     onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => void;
     fadeVisibility?: Readonly<{ top?: boolean; bottom?: boolean }>;
-}>) {
+}>;
+
+type AgentInputPermissionRequestsBodyProps = AgentInputPermissionRequestsProps & Readonly<{
+    questionRequests: readonly PendingPermissionRequest[];
+    approvalRequests: readonly OpenApprovalAttentionArtifactForSession[];
+}>;
+
+export const AgentInputPermissionRequests = React.memo(function AgentInputPermissionRequests(props: AgentInputPermissionRequestsProps) {
+    const permissionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : props.permissionRequests;
+    const questionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : (props.questionRequests ?? NO_PENDING_REQUESTS);
+    const approvalRequests = props.approvalRequests ?? NO_APPROVAL_REQUESTS;
+    if (permissionRequests.length === 0 && questionRequests.length === 0 && approvalRequests.length === 0) {
+        return null;
+    }
+    return (
+        <AgentInputPermissionRequestsBody
+            {...props}
+            permissionRequests={permissionRequests}
+            questionRequests={questionRequests}
+            approvalRequests={approvalRequests}
+        />
+    );
+});
+
+const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissionRequestsBody(props: AgentInputPermissionRequestsBodyProps) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
 
-    const permissionRequests = props.disabledReason === 'inactive' ? [] : props.permissionRequests;
-    const approvalRequests = props.approvalRequests ?? [];
+    const { permissionRequests, questionRequests, approvalRequests } = props;
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
+        ...questionRequests.map((request) => ({ kind: 'question' as const, request })),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),
         ...approvalRequests.map((request) => ({ kind: 'approval' as const, request })),
-    ], [approvalRequests, permissionRequests]);
-    const scrollStyle = React.useMemo(() => ({ maxHeight: props.maxHeightPx }), [props.maxHeightPx]);
+    ], [approvalRequests, permissionRequests, questionRequests]);
+    // A pending request is the one thing the person must act on. While one waits, the failures settled before it
+    // fold into one quiet row so its decision has the tray; they stay in the transcript where they happened, and
+    // the tray lists them only when the person asks. With nothing pending, the failures are the tray, as before.
+    const { pendingRequests, foldedFailures } = React.useMemo(() => {
+        const pending = attentionRequests.filter(isPendingAttentionRequest);
+        if (pending.length === 0 || pending.length === attentionRequests.length) {
+            return { pendingRequests: attentionRequests, foldedFailures: NO_ATTENTION_REQUESTS };
+        }
+        return { pendingRequests: pending, foldedFailures: attentionRequests.filter((item) => !isPendingAttentionRequest(item)) };
+    }, [attentionRequests]);
+    // Shown for the requests now pending; a new request folds them again.
+    const pendingKey = pendingRequests.map(getAttentionRequestKey).join('|');
+    const [failuresShownFor, setFailuresShownFor] = React.useState<string | null>(null);
+    const failuresShown = foldedFailures.length > 0 && failuresShownFor === pendingKey;
+    const earlierFailuresLabel = t('approvals.earlierFailures', { count: foldedFailures.length });
+    // Showing the failures puts them above the pending request; the tray then scrolls back to the request once,
+    // so its decision stays in view in a short tray. Later layouts leave the person's own scroll alone.
+    const trayScrollRef = React.useRef<ScrollView>(null);
+    const revealPendingOnLayout = React.useRef(false);
+    // The folded failures' disclosure is the composer's current-context command, so an agent can show or hide them as
+    // the row does; the row's press runs the same command. Transient view state only: it decides no approval.
+    const earlierFailuresCommands = useCurrentUiContextLocalCommands(React.useMemo(() => foldedFailures.length === 0 ? NO_COMMANDS : [{
+        key: EARLIER_FAILURES_COMMAND,
+        title: earlierFailuresLabel,
+        description: 'composer.attentionRequests.earlierFailures: show ({ shown: true }) or hide ({ shown: false }) the earlier failed actions folded above the pending request.',
+        invoke: (input) => {
+            if (!isJsonObject(input) || typeof input.shown !== 'boolean') return false;
+            revealPendingOnLayout.current = input.shown;
+            setFailuresShownFor(input.shown ? pendingKey : null);
+        },
+    }], [earlierFailuresLabel, foldedFailures.length, pendingKey]), { contextKey: 'composer.attentionRequests', unbound: 'local' });
+    const shownFailures = failuresShown ? foldedFailures : NO_ATTENTION_REQUESTS;
+    // The request on screen when one shows at a time. Deciding it shows the one that takes its place.
+    const [current, setCurrent] = React.useState<Readonly<{ key: string; index: number }> | null>(null);
+    const oneAtATime = props.presentation === 'oneAtATime' && pendingRequests.length > 1;
+    const currentIndex = (() => {
+        if (!oneAtATime || !current) return 0;
+        const held = pendingRequests.findIndex((item) => getAttentionRequestKey(item) === current.key);
+        return held >= 0 ? held : Math.min(current.index, pendingRequests.length - 1);
+    })();
+    const shownPending = oneAtATime ? pendingRequests.slice(currentIndex, currentIndex + 1) : pendingRequests;
+    const shownRequests = shownFailures.length > 0 ? [...shownPending, ...shownFailures] : shownPending;
+    const showRequestAt = React.useCallback((index: number) => {
+        const item = pendingRequests[index];
+        if (item) setCurrent({ key: getAttentionRequestKey(item), index });
+    }, [pendingRequests]);
+    // The folded row takes its own height from the room the composer leaves the tray.
+    const [earlierFailuresRowPx, setEarlierFailuresRowPx] = React.useState(0);
+    const foldRowPx = foldedFailures.length > 0 ? earlierFailuresRowPx : 0;
+    const onEarlierFailuresLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const height = Math.ceil(event.nativeEvent.layout.height);
+        setEarlierFailuresRowPx((previous) => previous === height ? previous : height);
+    }, []);
     // The requests share the tray: each card reports the height it wants, and the room is divided so every
     // card's decision is in view at once (the shortest keep their height; the rest split what is left).
     const [cardHeights, setCardHeights] = React.useState<ReadonlyMap<string, ApprovalPromptCardHeights>>(() => new Map());
+    // The tray grows to hold every shown card's head and decision whole, within what the composer leaves.
+    const trayMaxHeightPx = React.useMemo(() => {
+        let decisionsPx: number | null = null;
+        if (cardHeights.size === shownRequests.length && shownRequests.length > 0) {
+            decisionsPx = TRAY_BOTTOM_INSET_PX + (shownRequests.length - 1) * TRAY_DIVIDER_PX;
+            for (const [, card] of cardHeights) decisionsPx += card.minimum;
+        }
+        const ceilingPx = props.maxHeightCeilingPx ?? null;
+        return resolveApprovalPromptTrayMaxHeight({
+            preferredPx: Math.max(0, props.maxHeightPx - foldRowPx), decisionsPx,
+            ceilingPx: ceilingPx === null ? null : Math.max(0, ceilingPx - foldRowPx),
+        });
+    }, [cardHeights, foldRowPx, props.maxHeightCeilingPx, props.maxHeightPx, shownRequests.length]);
+    const scrollStyle = React.useMemo(() => ({ maxHeight: trayMaxHeightPx }), [trayMaxHeightPx]);
     const reportCardHeights = React.useCallback((cardId: string, heights: ApprovalPromptCardHeights | null) => setCardHeights((current) => {
         const previous = current.get(cardId);
         if (heights === null ? !previous : previous?.natural === heights.natural && previous.minimum === heights.minimum) return current;
@@ -95,75 +254,127 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
         return next;
     }), []);
     const room = React.useMemo<ApprovalPromptRoom>(() => {
-        const available = props.maxHeightPx - TRAY_BOTTOM_INSET_PX - (attentionRequests.length - 1) * TRAY_DIVIDER_PX;
+        const available = trayMaxHeightPx - TRAY_BOTTOM_INSET_PX - (shownRequests.length - 1) * TRAY_DIVIDER_PX;
         // Until every card has reported, each gets an even part, so no decision starts out of view.
-        const bounds = cardHeights.size === attentionRequests.length ? shareApprovalPromptRoom(available, cardHeights) : new Map<string, number>();
+        const bounds = cardHeights.size === shownRequests.length ? shareApprovalPromptRoom(available, cardHeights) : new Map<string, number>();
         return {
-            boundFor: (cardId) => bounds.get(cardId) ?? Math.floor(available / Math.max(1, attentionRequests.length)),
+            boundFor: (cardId) => bounds.get(cardId) ?? Math.floor(available / Math.max(1, shownRequests.length)),
             report: reportCardHeights,
         };
-    }, [attentionRequests.length, cardHeights, props.maxHeightPx, reportCardHeights]);
+    }, [shownRequests.length, cardHeights, trayMaxHeightPx, reportCardHeights]);
+
+    // A question's header says who asks and that its turn waits on the answer (lab R6 A1).
+    const askerAddresses = React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId ?? null }],
+        [props.serverId, props.sessionId]);
+    const askerName = useSessionDisplayTitles(askerAddresses)[0] ?? null;
+    const questionWaitsLine = askerName ? t('tools.askUserQuestion.trayAsks', { name: askerName }) : t('tools.askUserQuestion.trayWaits');
+
+    const onTrayContentSizeChange = (width: number, height: number) => {
+        props.onContentSizeChange(width, height);
+        // Each card reports its height after it mounts and the tray re-lays out; scroll once that has settled.
+        if (!revealPendingOnLayout.current || cardHeights.size !== shownRequests.length) return;
+        revealPendingOnLayout.current = false;
+        trayScrollRef.current?.scrollToEnd({ animated: false });
+    };
 
     if (attentionRequests.length === 0) {
         return null;
     }
 
+    // One settled failure leads in full; each later one is its head line (Open keeps the rest), so a stack of failures
+    // never takes the transcript's room above the composer.
+    const leadingFailure = shownRequests.find((item) => !isPendingAttentionRequest(item));
+    const renderRequest = (item: AttentionRequest, dividerAbove: boolean) => (
+        <React.Fragment key={getAttentionRequestKey(item)}>
+            {dividerAbove ? (
+                <View
+                    testID={`agentInput.permissionRequests.divider:${getAttentionRequestKey(item)}`}
+                    style={styles.divider}
+                />
+            ) : null}
+            {item.kind === 'question' ? (
+                <UserActionPromptCard
+                    chrome="inline"
+                    questionPresentation="tray"
+                    waitsLine={questionWaitsLine}
+                    request={item.request}
+                    location={props.permissionLocationsById.get(item.request.id) ?? null}
+                    sessionId={props.sessionId}
+                    serverId={props.serverId}
+                    metadata={props.metadata}
+                    canApprovePermissions={props.canApprovePermissions}
+                    disabledReason={props.disabledReason}
+                />
+            ) : item.kind === 'permission' ? (
+                <PermissionPromptCard
+                    chrome="inline"
+                    request={item.request}
+                    location={props.permissionLocationsById.get(item.request.id) ?? null}
+                    sessionId={props.sessionId}
+                    metadata={props.metadata}
+                    canApprovePermissions={props.canApprovePermissions}
+                    disabledReason={props.disabledReason}
+                />
+            ) : (
+                <ApprovalPromptCard
+                    chrome="inline"
+                    artifact={item.request.artifact}
+                    approval={item.request.approval}
+                    location={props.approvalLocationsByArtifactId?.get(item.request.artifact.id) ?? null}
+                    sessionId={props.sessionId}
+                    metadata={props.metadata}
+                    canApprovePermissions={props.canApprovePermissions}
+                    disabledReason={props.disabledReason}
+                    settledPresentation={isPendingAttentionRequest(item) || item === leadingFailure ? undefined : 'line'}
+                    confidentialTray={{
+                        serverId: props.serverId,
+                        onSendStarted: () => {
+                            setCurrent({ key: getAttentionRequestKey(item), index: currentIndex });
+                            props.onConfidentialSend?.(item.request, 'sending');
+                        },
+                        onSendSettled: () => props.onConfidentialSend?.(item.request, 'settled'),
+                        onDecisionRecorded: props.onConfidentialDecisionRecorded,
+                        onDismiss: props.onConfidentialSend ? () => props.onConfidentialSend?.(item.request, 'dismissed') : undefined,
+                    }}
+                />
+            )}
+        </React.Fragment>
+    );
+    const earlierFailuresToggle = failuresShown ? t('common.hide') : t('approvals.earlierFailuresShow');
+
     return (
-        <View style={styles.permissionRequestsContainer}>
             <View testID="agentInput.permissionRequests.chrome" style={styles.chrome}>
+                <View style={foldedFailures.length > 0 ? styles.pendingFirst : null}>
                 <View style={{ position: 'relative' }}>
                     <ScrollView
+                        ref={trayScrollRef}
                         testID="agentInput.permissionRequests.scroll"
                         style={scrollStyle}
                         contentContainerStyle={{ paddingBottom: TRAY_BOTTOM_INSET_PX }}
                         nestedScrollEnabled={true}
                         scrollEventThrottle={16}
                         showsVerticalScrollIndicator={false}
-                        onContentSizeChange={props.onContentSizeChange}
+                        onContentSizeChange={onTrayContentSizeChange}
                         onLayout={props.onLayout}
                         onScroll={props.onScroll}
                     >
                         {/* The requests share the tray: each card's facts scroll and its decision stays in view. */}
                         <ApprovalPromptRoomContext.Provider value={room}>
-                        <View style={{ paddingTop: 0 }}>
-                            {attentionRequests.map((item, index) => (
-                                <React.Fragment key={getAttentionRequestKey(item)}>
-                                    {index > 0 ? (
-                                        <View
-                                            testID={`agentInput.permissionRequests.divider:${getAttentionRequestKey(item)}`}
-                                            style={styles.divider}
-                                        />
-                                    ) : null}
-                                    {item.kind === 'permission' ? (
-                                        <PermissionPromptCard
-                                            chrome="inline"
-                                            request={item.request}
-                                            location={props.permissionLocationsById.get(item.request.id) ?? null}
-                                            sessionId={props.sessionId}
-                                            metadata={props.metadata}
-                                            canApprovePermissions={props.canApprovePermissions}
-                                            disabledReason={props.disabledReason}
-                                        />
-                                    ) : (
-                                        <ApprovalPromptCard
-                                            chrome="inline"
-                                            artifact={item.request.artifact}
-                                            approval={item.request.approval}
-                                            location={props.approvalLocationsByArtifactId?.get(item.request.artifact.id) ?? null}
-                                            sessionId={props.sessionId}
-                                            metadata={props.metadata}
-                                            canApprovePermissions={props.canApprovePermissions}
-                                            disabledReason={props.disabledReason}
-                                        />
-                                    )}
-                                </React.Fragment>
-                            ))}
+                        <View style={shownFailures.length > 0 ? styles.pendingFirst : null}>
+                            <View>{shownPending.map((item, index) => renderRequest(item, index > 0))}</View>
+                            {/* Shown failures read after the pending requests and sit above them, each listed once. */}
+                            {shownFailures.length > 0 ? (
+                                <View>
+                                    {shownFailures.map((item, index) => renderRequest(item, index > 0))}
+                                    <View style={styles.divider} />
+                                </View>
+                            ) : null}
                         </View>
                         </ApprovalPromptRoomContext.Provider>
                     </ScrollView>
 
                     <ScrollEdgeFades
-                        color={theme.colors.surface.elevated}
+                        color={theme.colors.surface.tray}
                         edges={{
                             top: props.fadeVisibility?.top === true,
                             bottom: props.fadeVisibility?.bottom === true,
@@ -177,7 +388,51 @@ export const AgentInputPermissionRequests = React.memo(function AgentInputPermis
                         }}
                     />
                 </View>
+                {foldedFailures.length > 0 ? (
+                    <View onLayout={onEarlierFailuresLayout}>
+                        <HappierPressable
+                            testID="agentInput.permissionRequests.earlierFailures"
+                            accessibilityRole="button"
+                            accessibilityLabel={`${earlierFailuresLabel}, ${earlierFailuresToggle}`}
+                            expanded={failuresShown}
+                            onPress={() => { void earlierFailuresCommands.invoke(EARLIER_FAILURES_COMMAND, { shown: !failuresShown }); }}
+                            style={({ pressed }: { pressed: boolean }) => [styles.earlierFailures, pressed ? styles.earlierFailuresPressed : null]}
+                        >
+                            <Icon name="warning-circle" size={14} color={theme.colors.text.secondary} />
+                            <Text variant="meta" style={styles.earlierFailuresLabel} numberOfLines={1}>{earlierFailuresLabel}</Text>
+                            <Text variant="meta" emphasis="medium" style={styles.earlierFailuresToggle}>{earlierFailuresToggle}</Text>
+                        </HappierPressable>
+                    </View>
+                ) : null}
+                </View>
+                {/* The pager sits at the tray foot, which stays put while cards of different heights page above it. */}
+                {oneAtATime ? (
+                    <View testID="agentInput.permissionRequests.pager" style={styles.pager}>
+                        <Text variant="meta" emphasis="medium" style={styles.pagerPosition} numberOfLines={1}>
+                            {t('approvals.trayPosition', { index: currentIndex + 1, total: pendingRequests.length })}
+                        </Text>
+                        <IconButton
+                            testID="agentInput.permissionRequests.previous"
+                            accessibilityLabel={t('common.previous')}
+                            iconName="caret-left"
+                            variant="plain"
+                            size={24}
+                            interactiveTargetGapPx={4}
+                            disabled={currentIndex === 0 || props.confidentialSendInProgress}
+                            onPress={() => showRequestAt(currentIndex - 1)}
+                        />
+                        <IconButton
+                            testID="agentInput.permissionRequests.next"
+                            accessibilityLabel={t('common.next')}
+                            iconName="caret-right"
+                            variant="plain"
+                            size={24}
+                            interactiveTargetGapPx={4}
+                            disabled={currentIndex === pendingRequests.length - 1 || props.confidentialSendInProgress}
+                            onPress={() => showRequestAt(currentIndex + 1)}
+                        />
+                    </View>
+                ) : null}
             </View>
-        </View>
     );
 });

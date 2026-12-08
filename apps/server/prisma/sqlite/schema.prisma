@@ -7,15 +7,11 @@
 
 generator client {
     provider        = "prisma-client-js"
-    // Include cross-compiled query engines so release artifacts can run on all published server targets.
-    binaryTargets   = ["native", "debian-openssl-3.0.x", "linux-arm64-openssl-3.0.x", "darwin", "darwin-arm64", "windows"]
-    previewFeatures = ["metrics"]
     output          = "../../generated/sqlite-client"
 }
 
 datasource db {
     provider = "sqlite"
-    url      = env("DATABASE_URL")
 }
 
 //
@@ -23,26 +19,50 @@ datasource db {
 //
 
 model Account {
+    communityIndexListings  CommunityIndexListing[]
+    communityIndexReports   CommunityIndexReport[]
+    communityIndexUses      CommunityIndexUse[]
+    communityIndexLikes     CommunityIndexLike[]
+    communityIndexFollowers CommunityIndexFollow[] @relation("CommunityIndexFollowCreator")
+    communityIndexFollowing CommunityIndexFollow[] @relation("CommunityIndexFollowFollower")
+    legalAcceptances AccountLegalAcceptance[]
+    signIns AccountSignIn[]
+    referralAttribution AccountReferralAttribution?
+    billingRevenueEntries BillingRevenueEntry[]
+    planGrants PlanGrant[]
+    usageGrants UsageGrant[]
+    hostedUsageAttributions HostedUsageAttribution[]
+    usageAccountingProjections UsageAccountingProjection[]
+    pluginCollectionRows BigInt @default(0)
+    pluginCollectionEncodedBytes BigInt @default(0)
+    pluginCollectionUsage PluginCollectionUsage[]
+    pluginCollectionContractUsage PluginCollectionContractUsage[]
+    deploymentDomains DeploymentDomain[]
+    deploymentDeployerSelectionsCreated DeploymentEnvironmentDeployer[]
+    createdDeploymentEnvironments DeploymentEnvironment[]
+    createdDeploymentTargetLinks DeploymentTargetLink[]
+    requestedDeployments Deployment[]
     managedMachines ManagedMachine[]
     managedMachinePresets ManagedMachinePreset[]
     projectSources ProjectSource[]
-    machineAccountGrants MachineAccountGrant[] @relation("MachineAccountGrantRecipient")
-    createdMachineAccountGrants MachineAccountGrant[] @relation("MachineAccountGrantCreator")
-    createdMachineTeamGrants MachineTeamGrant[] @relation("MachineTeamGrantCreator")
-    createdMachineGroupGrants MachineGroupGrant[] @relation("MachineGroupGrantCreator")
+    machineGrants MachineGrant[] @relation("MachineGrantRecipient")
+    createdMachineGrants MachineGrant[] @relation("MachineGrantCreator")
     machineKeyEnvelopes MachineKeyEnvelope[] @relation("MachineKeyEnvelopeRecipient")
-    artifactAccountGrants ArtifactAccountGrant[] @relation("ArtifactAccountGrantRecipient")
-    createdArtifactAccountGrants ArtifactAccountGrant[] @relation("ArtifactAccountGrantCreator")
-    createdArtifactTeamGrants ArtifactTeamGrant[] @relation("ArtifactTeamGrantCreator")
-    createdArtifactGroupGrants ArtifactGroupGrant[] @relation("ArtifactGroupGrantCreator")
+    artifactGrants ArtifactGrant[] @relation("ArtifactGrantRecipient")
+    createdArtifactGrants ArtifactGrant[] @relation("ArtifactGrantCreator")
     artifactKeyEnvelopes ArtifactKeyEnvelope[] @relation("ArtifactKeyEnvelopeRecipient")
-    discussionAccountGrants DiscussionAccountGrant[] @relation("DiscussionAccountGrantRecipient")
-    createdDiscussionAccountGrants DiscussionAccountGrant[] @relation("DiscussionAccountGrantCreator")
-    createdDiscussionTeamGrants DiscussionTeamGrant[] @relation("DiscussionTeamGrantCreator")
-    createdDiscussionGroupGrants DiscussionGroupGrant[] @relation("DiscussionGroupGrantCreator")
+    taskGrants TaskGrant[] @relation("TaskGrantRecipient")
+    createdTaskGrants TaskGrant[] @relation("TaskGrantCreator")
+    taskKeyEnvelopes TaskKeyEnvelope[] @relation("TaskKeyEnvelopeRecipient")
+    collectionGrants PluginCollectionGrant[] @relation("PluginCollectionGrantRecipient")
+    createdCollectionGrants PluginCollectionGrant[] @relation("PluginCollectionGrantCreator")
+    collectionKeyEnvelopes PluginCollectionKeyEnvelope[] @relation("PluginCollectionKeyEnvelopeRecipient")
+    discussionGrants DiscussionGrant[] @relation("DiscussionGrantRecipient")
+    createdDiscussionGrants DiscussionGrant[] @relation("DiscussionGrantCreator")
     discussionKeyEnvelopes DiscussionKeyEnvelope[] @relation("DiscussionKeyEnvelopeRecipient")
     workflowRunDataKeyEnvelopes WorkflowRunDataKeyEnvelope[]
-    teamCredentialActivityEvents TeamCredentialActivityEvent[]
+    teamCredentialActivityEvents TeamCredentialActivityEvent[] @relation("CredentialActivityActor")
+    ownedCredentialActivityEvents TeamCredentialActivityEvent[] @relation("CredentialActivityOwner")
     custodiedTeamCredentialResources TeamCredentialResource[]
     ownedSavedSecretResources SavedSecretResource[] @relation("SavedSecretResourceOwner")
     savedSecretAccountGrants SavedSecretAccountGrant[] @relation("SavedSecretAccountGrantRecipient")
@@ -59,6 +79,14 @@ model Account {
     contentPublicKey Bytes?
     /// Ed25519 signature binding contentPublicKey to publicKey
     contentPublicKeySig Bytes?
+    /// Active pure ML-DSA-65 verifier. publicKey remains the stable Ed25519 locator.
+    pqSigningPublicKey Bytes?
+    pqRecoveryRotationProofV1 Json?
+    pqRecoveryHistoryCapsule Bytes?
+    xWingContentPublicKey Bytes?
+    pqEnrollmentIncumbentSignature Bytes?
+    pqEnrollmentPossessionSignature Bytes?
+    pqEnrollmentPredecessorInstallations Json?
     seq             Int         @default(0)
     /// Minimum cursor a client must have for `/v2/changes?after=...` to be considered reliable.
     /// When we prune orphaned AccountChange rows (e.g. for deleted sessions), we bump this floor so
@@ -66,14 +94,19 @@ model Account {
     changesFloor     Int        @default(0)
     feedSeq         BigInt      @default(0)
     createdAt       DateTime    @default(now())
+    acceptedTermsVersion String?
+    acceptedTermsAt DateTime?
     updatedAt       DateTime    @updatedAt
     settings        String?
     settingsVersion Int         @default(0)
     remoteAlertPolicy Json?
     tokenEpoch      Int         @default(0)
+    legacySignInsRevoked Boolean @default(false)
     terminalPresentUserPolicy String @default("allowed")
     encryptionMode  String      @default("e2ee")
     encryptionModeUpdatedAt DateTime @default(now())
+    accountScopedWriteV2At DateTime?
+    accountScopedResealComplete Boolean @default(false)
     /// Server-readable Automation operational policy; never stored in private Account settings.
     automationMaxActiveRunsPerMachine Int @default(4)
     automationRunRetention String @default("thirtyDays")
@@ -98,6 +131,26 @@ model Account {
     avatar    Json?
     publicProfile AccountPublicProfile?
 
+    // Plan state. Written only by app/plans/accountPlanState.ts (provider facts arrive through
+    // app/billing/reconcileBilling.ts). Never in the client-encrypted settings blob: the server
+    // must read these while an Account is E2EE.
+    /// Plan id from HAPPIER_PLANS__CONFIG; null = no paid plan.
+    plan          String?
+    /// polar | app_store | play | manual | team. Tells the UI where Manage goes.
+    planSource    String?
+    /// End of the paid period; null with a plan = no end (manual grant). Grace is derived, not stored.
+    planEndsAt    DateTime?
+    /// false once cancelled: "Ends on" vs "Renews on".
+    planRenews    Boolean     @default(false)
+    /// true during past_due / cancel_at_period_end grace so spend-bearing hosted Voice is blocked while retention stays intact.
+    planVoiceBillingBlocked Boolean @default(false)
+    /// Supporter ring shown to others. Only the person's own flow writes true; a purchase never does.
+    supporterRing Boolean     @default(false)
+
+    SupporterRecord        SupporterRecord?
+    voicePackCreditEntries VoicePackCreditEntry[]
+    sandboxCreditEntries SandboxCreditEntry[]
+    hostedSandboxLeases HostedSandboxLease[]
     Session                Session[]
     responsibleSessions    Session[]                  @relation("SessionResponsibleAccount")
     AccountPushToken       AccountPushToken[]
@@ -110,6 +163,7 @@ model Account {
     AccountApiToken        AccountApiToken[]
     AccountEmail           AccountEmail[]
     AccountPasswordCredential AccountPasswordCredential?
+    teamSeatRequests        TeamSeatRequest[]
     teamMemberships        TeamMembership[]
     provisionedTeamIdentities TeamProvisionedIdentity[]
     teamInvitationsCreated TeamInvitation[] @relation("TeamInvitationCreator")
@@ -126,6 +180,7 @@ model Account {
     AccountPetPackage      AccountPetPackage[]
     AccountPetAsset        AccountPetAsset[]
     ServiceAccountToken    ServiceAccountToken[]
+    qualifiedConnectedAccountUsageRefusals QualifiedConnectedAccountUsageRefusal[]
     ServiceAccountQuotaSnapshot ServiceAccountQuotaSnapshot[]
     homeDirectoryEntries   AccountHomeDirectoryEntry[]
     directoryLinks         AccountDirectoryLink[]
@@ -134,6 +189,8 @@ model Account {
     RelationshipsFrom      UserRelationship[]         @relation("RelationshipsFrom")
     RelationshipsTo        UserRelationship[]         @relation("RelationshipsTo")
     Artifact               Artifact[]
+    requestedReviewEligibility ReviewRequestedReviewerAccount[]
+    reviewVerdicts         ReviewVerdict[]
     AccountPluginIntent    AccountPluginIntent[]
     AccountPluginRelease   AccountPluginRelease[]
     PluginMachineMaterialization PluginMachineMaterialization[]
@@ -148,11 +205,12 @@ model Account {
     PluginCollectionIndexStates PluginCollectionIndexState[]
     PluginCollectionRelations PluginCollectionRelation[]
     PluginCollectionCandidatePreparationStages PluginCollectionCandidatePreparationStage[]
-    SharedBySessions       SessionShare[]             @relation("SharedBySessions")
-    SharedWithSessions     SessionShare[]             @relation("SharedWithSessions")
+    SharedBySessions       SessionGrant[]             @relation("SharedBySessions")
+    SharedWithSessions     SessionGrant[]             @relation("SharedWithSessions")
     sessionDataKeyEnvelopes SessionDataKeyEnvelope[]
-    SessionShareAccessLogs SessionShareAccessLog[]    @relation("SessionShareAccessLogs")
     PublicSessionShares    PublicSessionShare[]       @relation("PublicSessionShares")
+    artifactSignedInLinks  ArtifactSignedInLink[]     @relation("ArtifactSignedInLinks")
+    templateAcceptedVersions ArtifactTemplateAcceptedVersion[]
     PublicShareAccessLogs  PublicShareAccessLog[]     @relation("PublicShareAccessLogs")
     AccountChanges         AccountChange[]
     AccountSettingsSnapshots AccountSettingsSnapshot[]
@@ -173,15 +231,19 @@ model Account {
     AccountIdentity        AccountIdentity[]
     automations            Automation[]
     automationRuns         AutomationRun[]
+    dataViews              DataView[]
     automationWorkerClaimReceipts AutomationWorkerClaimReceipt[]
     automationEventCatalogState AutomationEventCatalogState?
     automationEventSourceCatalogStatuses AutomationEventSourceCatalogStatus[]
     SessionFolderAssignment SessionFolderAssignment[]
+    organizationFolderAssignments OrganizationFolderAssignment[]
     SessionPin                    SessionPin[]
     SessionAttentionStanding      SessionAttentionStanding[]
+    SessionAppearance            SessionAppearance[]
     SessionOrganizationFolder     SessionOrganizationFolder[]
     SessionOrganizationTag        SessionOrganizationTag[]
     SessionTagAssignment          SessionTagAssignment[]
+    resourceSpaceMemberships      ResourceSpaceMembership[]
     SessionOrganizationOrderEntry SessionOrganizationOrderEntry[]
     SessionOrganizationLabel      SessionOrganizationLabel[]
     SessionOrganizationCheckpoint SessionOrganizationCheckpoint?
@@ -191,6 +253,19 @@ model Account {
     DiscussionMentions            DiscussionMessageMention[]
     DiscussionReadStates          DiscussionReadState[]
     AccountSessionReadStates      AccountSessionReadState[]
+    @@index([plan, planEndsAt])
+}
+
+model AccountLegalAcceptance {
+    id String @id @default(cuid())
+    accountId String
+    termsVersion String
+    acceptedAt DateTime @default(now())
+    context String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@unique([accountId, termsVersion, context])
+    @@index([accountId, acceptedAt])
 }
 
 enum HomeRole {
@@ -220,6 +295,7 @@ model HomeGovernancePolicy {
     authenticationPolicy  Json?
     teamProviderPolicy    Json?
     identityNetworkPolicy Json?
+    sessionDefaults       Json?
     revision              Int                @default(1)
     updatedAt             DateTime           @updatedAt
 }
@@ -263,6 +339,13 @@ enum TeamMembershipStatus {
     suspended
 }
 
+enum TeamSeatRequestStatus {
+    pending_approval
+    pending_confirmation
+    confirmed
+    cancelled
+}
+
 enum TeamSessionCreationPolicy {
     private_default
     team_default
@@ -287,21 +370,32 @@ enum TeamAdmissionMode {
 }
 
 model Team {
+    paidSeats                   Int                       @default(0)
+    autoApproveSeats            Boolean                   @default(false)
+    planEndsAt                  DateTime?
+    planVoiceBillingBlocked     Boolean                   @default(false)
+    seatRequests TeamSeatRequest[]
+    machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
-    machineGrants MachineTeamGrant[]
-    artifactGrants ArtifactTeamGrant[]
-    discussionGrants DiscussionTeamGrant[]
+    machineGrants MachineGrant[]
+    artifactGrants ArtifactGrant[]
+    taskGrants TaskGrant[]
+    collectionGrants PluginCollectionGrant[]
+    discussionGrants DiscussionGrant[]
     credentialActivityEvents TeamCredentialActivityEvent[]
     credentialResources TeamCredentialResource[]
     id                          String                    @id @default(cuid())
     name                        String
     description                 String?
     logo                        Json?
+    logoStoredSizeBytes         BigInt?
     sessionCreationPolicy       TeamSessionCreationPolicy @default(private_default)
+    reviewCreationPolicy        TeamSessionCreationPolicy @default(private_default)
     externalSharingPolicy       TeamExternalSharingPolicy @default(allowed)
     defaultSessionHistoryAccess SessionHistoryAccess      @default(from_membership)
     admissionMode               TeamAdmissionMode         @default(invite_only)
     authenticationPolicy        Json?
+    managedDefaults             Json?
     archivedAt                  DateTime?
     createdAt                   DateTime                  @default(now())
     updatedAt                   DateTime                  @updatedAt
@@ -309,13 +403,14 @@ model Team {
     memberships   TeamMembership[]
     groups        TeamGroup[]
     invitations   TeamInvitation[]
-    sessionGrants SessionTeamGrant[]
+    sessionGrants SessionGrant[]
     primaryContextSessions Session[] @relation("SessionPrimaryTeam")
     identityProviderInstances IdentityProviderInstance[]
     identityConnections TeamIdentityConnection[]
     directorySources TeamDirectorySource[]
     githubAppRegistrations GitHubAppRegistration[]
     savedSecretTeamGrants SavedSecretTeamGrant[]
+    usageGrants UsageGrant[]
 
     @@index([name, id])
 }
@@ -469,6 +564,27 @@ model TeamMembership {
     @@index([teamId, createdAt, id])
 }
 
+model TeamSeatRequest {
+    id                       String                @id @default(cuid())
+    teamId                   String
+    accountId                String
+    invitationId             String?               @unique
+    requestedRole            TeamRole
+    historyAccess            SessionHistoryAccess
+    status                   TeamSeatRequestStatus @default(pending_approval)
+    provisionedIdentityId    String?
+    teamIdentityConnectionId String?
+    createdAt                DateTime              @default(now())
+    updatedAt                DateTime              @updatedAt
+
+    team                     Team                  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    account                  Account               @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    invitation               TeamInvitation?       @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+
+    @@unique([teamId, accountId])
+    @@index([teamId, status, createdAt, id])
+}
+
 /// Exact JIT management owner for one membership lifetime. The paired Team FKs
 /// prevent a valid connection id from managing a membership in another Team.
 model TeamMembershipIdentityConnectionManagement {
@@ -608,14 +724,15 @@ model TeamDirectoryGroupMember {
 }
 
 model TeamGroup {
-    machineGrants MachineGroupGrant[]
-    artifactGrants ArtifactGroupGrant[]
-    discussionGrants DiscussionGroupGrant[]
+    machineGrants MachineGrant[]
+    artifactGrants ArtifactGrant[]
+    taskGrants TaskGrant[]
+    collectionGrants PluginCollectionGrant[]
+    discussionGrants DiscussionGrant[]
     credentialGrants TeamCredentialGroupGrant[]
     id               String   @id @default(cuid())
     teamId           String
     name             String
-    nameKey          String
     description      String?
     archivedAt       DateTime?
     createdAt        DateTime @default(now())
@@ -624,11 +741,10 @@ model TeamGroup {
     team             Team                       @relation(fields: [teamId], references: [id], onDelete: Cascade)
     memberships      TeamGroupMembership[]
     externalBindings TeamExternalGroupBinding[]
-    sessionGrants    SessionGroupGrant[]
+    sessionGrants    SessionGrant[]
     savedSecretGroupGrants SavedSecretGroupGrant[]
 
     @@unique([id, teamId])
-    @@unique([teamId, nameKey])
 }
 
 // Team-owned credential references and consent; source material remains at its existing owner.
@@ -655,6 +771,7 @@ model TeamCredentialResource {
     brokerMachineId        String?
     brokerPoolId           String?
     allMembersDeliveryMode String?
+    quotaVisible           Boolean  @default(true)
     createdAt              DateTime @default(now())
     updatedAt              DateTime @updatedAt
 
@@ -668,6 +785,7 @@ model TeamCredentialResource {
     externalApiKeys  TeamCredentialExternalApiKey[]
     usageLimits      TeamCredentialUsageLimit[]
     directRecipientMaterials TeamCredentialRecipientMaterial[]
+    borrowedPoolMembers ConnectedServiceAuthGroupMember[]
 
     @@index([teamId, enabled, updatedAt])
     @@index([custodianAccountId, updatedAt])
@@ -724,18 +842,27 @@ model TeamCredentialRecipientMaterial {
 // The resource service validates kind and the bounded subject display snapshot.
 model TeamCredentialActivityEvent {
     id                 String   @id @default(cuid())
-    teamId             String
+    teamId             String?
+    subjectKind        String   @default("team_credential")
+    ownerAccountId     String?
     resourceId         String
     kind               String
     actorAccountId     String?
     subjectDisplayName String
     createdAt          DateTime @default(now())
+    resourceRevision   Int?
+    deviceId           String?
+    outcome            String?
+    copyOutcome        String?
+    copyRequestedAt    DateTime?
 
-    team         Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
-    actorAccount Account? @relation(fields: [actorAccountId], references: [id], onDelete: SetNull)
+    team         Team?    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    actorAccount Account? @relation("CredentialActivityActor", fields: [actorAccountId], references: [id], onDelete: SetNull)
+    ownerAccount Account? @relation("CredentialActivityOwner", fields: [ownerAccountId], references: [id], onDelete: Cascade)
 
     @@index([teamId, resourceId, createdAt])
     @@index([actorAccountId])
+    @@index([ownerAccountId, resourceId, createdAt, id], map: "CredentialActivity_owner_resource_cursor_idx")
 }
 
 model TeamCredentialGroupGrant {
@@ -774,6 +901,9 @@ model SessionTeamCredentialBinding {
     slotKey    Bytes
     resourceId String
     resourceRevision Int
+    // Private native selection/source evidence on the same accepted binding lifetime.
+    nativeManagedId String?
+    nativeDeliveryJson String?
     createdAt  DateTime @default(now())
     updatedAt  DateTime @updatedAt
 
@@ -782,9 +912,11 @@ model SessionTeamCredentialBinding {
 
     @@id([sessionId, slotKind, slotKey])
     @@index([resourceId, sessionId])
+    @@index([nativeManagedId], map: "STCB_native_managed_idx")
 }
 
 model SavedSecretResource {
+    machineSecretGrants MachineSecretGrant[]
     id              String   @id @default(cuid())
     ownerAccountId  String
     displayName     String
@@ -942,6 +1074,7 @@ model TeamInvitation {
     team              Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
     createdByAccount  Account? @relation("TeamInvitationCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
     acceptedByAccount Account? @relation("TeamInvitationAccepter", fields: [acceptedByAccountId], references: [id], onDelete: SetNull)
+    seatRequest TeamSeatRequest?
 
     @@index([teamId, createdAt, id])
 }
@@ -962,11 +1095,6 @@ model AccountPublicProfile {
     removedAt DateTime?
     removedByAccountId String?
     removalReason String?
-}
-
-model ReleasedUsername {
-    username String @id
-    expiresAt DateTime
 }
 
 model AccountHomeDirectoryEntry {
@@ -1000,11 +1128,37 @@ model AccountDirectoryLink {
     @@index([accountId])
 }
 
+/// The one supporter fact (plans-and-support PROGRAM, State). Written on Happier Cloud by
+/// app/billing/reconcileBilling.ts and on self-hosted servers by PUT /v1/account/supporter.
+model SupporterRecord {
+    id              String    @id @default(cuid())
+    /// Random 128-bit code (32 hex). The only non-session credential; never in a URL.
+    code            String    @unique
+    /// Permanent supporter number; null = pending. Assigned MAX+1 on Happier Cloud, copied elsewhere.
+    number          Int?      @unique
+    accountId       String?   @unique
+    account         Account?  @relation(fields: [accountId], references: [id], onDelete: SetNull)
+    /// supporter_once | supporter_monthly | plan | github_sponsor; null while pending.
+    kind            String?
+    grantedAt       DateTime?
+    recurringActive Boolean   @default(false)
+    recurringSince  DateTime?
+    /// Derived at each re-read: a refund leaving nothing paid. Never set by hand.
+    revokedAt       DateTime?
+    publicName      String?
+    publicLink      String?
+    githubLogin     String?
+    discordUserId   String?   @unique
+    createdAt       DateTime  @default(now())
+    updatedAt       DateTime  @updatedAt
+}
+
 model AccountSettingsSnapshot {
     id              String   @id @default(cuid())
     accountId       String
     version         Int
     settingsDbValue String?
+    settingsDbValueBytes Bytes?
     encryptionMode  String
     contentKind     String
     createdAt       DateTime @default(now())
@@ -1012,8 +1166,27 @@ model AccountSettingsSnapshot {
     account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
     @@unique([accountId, version])
-    @@index([accountId, version])
     @@index([createdAt])
+}
+
+model AccountReferralAttribution {
+    accountId String @id
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    referralCode String
+    createdAt DateTime @default(now())
+}
+
+model AccountSignIn {
+    id         String @id @default(cuid())
+    accountId  String
+    kind       String
+    method     String?
+    label      String?
+    createdAt  DateTime @default(now())
+    lastSeenAt DateTime?
+    account    Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@index([accountId, createdAt])
 }
 
 /// An Account-owned API token. The bearer secret is never persisted: only its
@@ -1119,6 +1292,7 @@ model AccountEncryptionTransitionCollectionStage {
     /// A prepare record reserves every exact source participant before a
     /// client derives its target. Target facts become non-null only on stage.
     targetEnvelope     Json?
+    recipientKeyEnvelopes Json?
     schemaVersion      Int
     contractDigest     String
     sourceEncodedBytes BigInt
@@ -1129,7 +1303,6 @@ model AccountEncryptionTransitionCollectionStage {
     transition AccountEncryptionTransition @relation(fields: [transitionId], references: [id], onDelete: Cascade)
 
     @@unique([transitionId, pluginId, collectionId, rowId], map: "AccountEncryptionTransitionCollectionStage_identity_key")
-    @@index([transitionId, pluginId, collectionId, rowId], map: "AccountEncryptionTransitionCollectionStage_transition_page_idx")
 }
 
 /// Account-owned source/target census facts for the closed Automation participant.
@@ -1168,7 +1341,6 @@ model AccountEncryptionTransitionAutomationStage {
     transition AccountEncryptionTransition @relation(fields: [transitionId], references: [id], onDelete: Cascade)
 
     @@unique([transitionId, participantKind, participantId], map: "AccountEncryptionTransitionAutomationStage_identity_key")
-    @@index([transitionId, participantKind, participantId], map: "AccountEncryptionTransitionAutomationStage_transition_page_idx")
 }
 
 enum AccountIdentityEligibilityStatus {
@@ -1236,10 +1408,13 @@ model VoiceSessionLease {
     /// "subscription" | "free" (string for forward/backward compatibility).
     grantedBy        String
 
-    /// The ElevenLabs agent id used for minting.
-    elevenLabsAgentId String
+    /// Optional provider-specific binding retained for existing leases.
+    providerBindingRef String?
 
-    /// Provider id bound when the provider session starts, e.g. "elevenlabs_agents".
+    /// Seconds reserved at admission, released only by attested settlement.
+    reservedSeconds Int
+
+    /// Provider selected by admission (nullable for legacy leases).
     providerId String?
 
     /// Provider-specific conversation id bound to this lease before completion.
@@ -1252,6 +1427,15 @@ model VoiceSessionLease {
     /// Server-generated nonce echoed through the provider session dynamic variables.
     providerBindingNonce String? @unique
 
+    /// Durable hosted bridge claim and usage attestation.
+    claimedAt DateTime?
+    lastHeartbeatAt DateTime?
+    purpose String @default("conversation")
+    packReservedSeconds Int @default(0)
+    providerUsage Json?
+    attestedDurationSeconds Int?
+    endedAt DateTime?
+
     expiresAt        DateTime
     createdAt        DateTime @default(now())
 
@@ -1259,6 +1443,233 @@ model VoiceSessionLease {
     @@index([accountId, providerId, providerConversationKey], map: "VoiceSessionLease_provider_binding_key_lookup_idx")
     @@index([accountId, periodKey])
     @@index([expiresAt])
+    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // VoiceSessionLease_hosted_bridge_stale_v2_idx: (expiresAt, id)
+    // WHERE providerId = happier-hosted-realtime-bridge AND claimedAt IS NOT NULL AND endedAt IS NULL.
+    // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
+}
+
+/// Append-only Voice prepaid pack credit & debit ledger (reconciled idempotently by `key`).
+model VoicePackCreditEntry {
+    key          String   @id
+    accountId    String
+    account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    polarOrderId String?
+    seconds      Int
+    createdAt    DateTime @default(now())
+
+    @@index([accountId])
+    @@index([accountId, polarOrderId])
+}
+
+/// Integer standard-hour millicredits. Positive grants and signed reversals/debits are append-only.
+model SandboxCreditEntry {
+    key       String   @id
+    accountId String
+    account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    kind      String
+    bucket    String
+    credits   Int
+    createdAt DateTime @default(now())
+
+    @@index([accountId, bucket])
+}
+
+/// One fenced reservation for a provider sandbox; terminal states release unused credit.
+model HostedSandboxLease {
+    id                      String   @id @default(cuid())
+    accountId               String
+    account                 Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    managedMachineId        String   @unique
+    provider                String
+    resourceTier            String
+    providerResourceId      String?
+    resource                Json?
+    reservedCredits         Int
+    includedReservedCredits Int
+    settledCredits          Int      @default(0)
+    startedAt               DateTime?
+    hibernatedAt            DateTime?
+    endedAt                 DateTime?
+    expiresAt               DateTime
+    fenceToken              String
+    status                  String
+    createdAt               DateTime @default(now())
+    updatedAt               DateTime @updatedAt
+
+    @@index([accountId, status])
+    @@index([status, expiresAt])
+}
+
+/// Durable atomic monthly metering bucket shared across Always-On ingress events, probes,
+/// analytics, and deployments (metering only; domain rows retain job durability).
+model HostedUsageBucket {
+    ownerKind String
+    ownerId   String
+    /// UTC billing period `YYYY-MM`.
+    period    String
+    metric    String
+    reserved  Int      @default(0)
+    settled   Int      @default(0)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@id([ownerKind, ownerId, period, metric])
+    @@index([period, metric])
+}
+
+
+/// Time-bounded Home plan award, selected beside verified provider candidates.
+model PlanGrant {
+    id        String   @id @default(cuid())
+    accountId String
+    account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    planId    String
+    source    String
+    startsAt  DateTime
+    endsAt    DateTime?
+    revokedAt DateTime?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@index([accountId, revokedAt, endsAt])
+    @@index([startsAt, endsAt])
+}
+
+/// One bulk distribution, including its cursor and single audit identity.
+model UsageGrantBatch {
+    id                String    @id @default(cuid())
+    meter             String
+    amount            Int
+    status            String
+    selection         Json?
+    cursor            String?
+    issuedByAccountId String?
+    completedAt       DateTime?
+    createdAt         DateTime  @default(now())
+    updatedAt         DateTime  @updatedAt
+    grants            UsageGrant[]
+
+    @@index([status, createdAt])
+}
+
+/// Period allowance or one-person reset token. A token gains its UTC period on redemption.
+model UsageGrant {
+    id         String    @id @default(cuid())
+    ownerKind  String
+    ownerId    String
+    accountId  String?
+    account    Account?  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    teamId     String?
+    team       Team?     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    meter      String
+    period     String?
+    amount     Int
+    expiresAt  DateTime?
+    status     String
+    redeemedAt DateTime?
+    tokenHash  String?   @unique
+    batchId    String?
+    batch      UsageGrantBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+    createdAt  DateTime  @default(now())
+    updatedAt  DateTime  @updatedAt
+
+    @@unique([batchId, accountId, meter])
+    @@unique([batchId, teamId, meter])
+    @@index([ownerKind, ownerId, meter, period, status])
+    @@index([accountId, meter, status, period])
+    @@index([teamId, meter, status, period])
+}
+
+/// Member attribution mirrors one Team bucket's reservation and settlement totals.
+model HostedUsageAttribution {
+    ownerKind String
+    ownerId   String
+    period    String
+    metric    String
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    reserved  Int      @default(0)
+    settled   Int      @default(0)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@id([ownerKind, ownerId, period, metric, accountId])
+    @@index([accountId, period, metric])
+}
+
+/// Verified provider money movements. The Account link is removed on erasure while
+/// financial history remains available to operator period totals.
+model BillingRevenueEntry {
+    id             String   @id
+    accountId      String?
+    account        Account? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+    provider       String
+    kind           String
+    externalId     String
+    relatedEntryId String?
+    providerTransactionId String?
+    disputeId      String?
+    relatedEntry   BillingRevenueEntry?  @relation("BillingRevenueCorrection", fields: [relatedEntryId], references: [id], onDelete: SetNull)
+    corrections    BillingRevenueEntry[] @relation("BillingRevenueCorrection")
+    grossCents     Int
+    feeCents       Int      @default(0)
+    feeEstimated   Boolean @default(true)
+    netCents       Int
+    currency       String
+    featureKey     String?
+    occurredAt     DateTime
+    createdAt      DateTime @default(now())
+    updatedAt      DateTime @updatedAt
+
+    @@index([accountId, occurredAt])
+    @@index([occurredAt, currency])
+    @@index([relatedEntryId])
+    @@index([provider, providerTransactionId])
+    @@index([provider, disputeId])
+}
+
+/// Server-only rate card. The operator environment may seed version 1 once;
+/// all later reads and changes use this persisted authority.
+model OperatorCostRateVersion {
+    version   Int      @id
+    rates     Json
+    createdAt DateTime @default(now())
+}
+
+model OperatorFixedCostEntry {
+    id          String   @id @default(cuid())
+    monthKey    String
+    category    String
+    amountCents Int
+    currency    String   @default("usd")
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+
+    @@index([monthKey, currency])
+}
+
+/// Daily materialization and non-reconstructible storage byte snapshots. Erasure
+/// replaces accountId with a random unlinkable key and retains period totals.
+model AccountDailyCostRollup {
+    accountId             String
+    dayKey                String
+    voiceCents            Int      @default(0)
+    analyticsCents        Int      @default(0)
+    growthCents           Int      @default(0)
+    alwaysOnCents         Int      @default(0)
+    sandboxCents          Int      @default(0)
+    storageCents          Int      @default(0)
+    relayCents            Int      @default(0)
+    resetsEstimatedCents  Int      @default(0)
+    totalCents            Int      @default(0)
+    measuredMask          Int      @default(0)
+    vaultBytes            BigInt   @default(0)
+    artifactBytes         BigInt   @default(0)
+    updatedAt             DateTime @updatedAt
+
+    @@id([accountId, dayKey])
+    @@index([dayKey])
 }
 
 model VoiceConversation {
@@ -1288,6 +1699,9 @@ model VoiceConversation {
     /// Optional normalized billing unit count (provider-specific).
     billedUnits           Int?
 
+    /// Bridge provider usage retained with the settled conversation.
+    providerUsage         Json?
+
     /// Grant classification copied from the verified lease at completion.
     /// Null means legacy/unknown and is never inferred as free quota usage.
     grantedBy             String?
@@ -1301,6 +1715,7 @@ model VoiceConversation {
     @@unique([providerId, providerConversationKey])
     @@index([accountId, createdAt])
     @@index([accountId, providerId, createdAt])
+    @@index([createdAt, id])
 }
 
 model AccountChange {
@@ -1334,6 +1749,7 @@ model AccountChange {
 }
 
 model TerminalAuthRequest {
+    deploymentAppEnrollment Json?
     id                String   @id @default(cuid())
     publicKey         String   @unique
     supportsV2        Boolean  @default(false)
@@ -1343,10 +1759,15 @@ model TerminalAuthRequest {
     responseAccountId String?
     authenticationEvidence Json?
     approvalTokenEpoch Int?
+    /// Terminal installation facts relayed for the approver to sign (machineInstallationBindingV1 pairing candidate).
+    installationBindingCandidate Json?
+    /// Account-signed installation binding returned to the claiming terminal.
+    installationBinding Json?
     responseAccount   Account? @relation(fields: [responseAccountId], references: [id])
     createdAt         DateTime @default(now())
     updatedAt         DateTime @updatedAt
 
+    @@index([createdAt])
     @@index([updatedAt])
 }
 
@@ -1360,6 +1781,7 @@ model AccountAuthRequest {
     createdAt         DateTime @default(now())
     updatedAt         DateTime @updatedAt
 
+    @@index([createdAt])
     @@index([updatedAt])
 }
 
@@ -1437,6 +1859,7 @@ model AccountLiveActivityTarget {
     rawTokenEncrypted   Bytes?
     expoPushToken       String?
     clientServerUrl     String?
+    previewCeiling      String?
     createdAt           DateTime @default(now())
     updatedAt           DateTime @updatedAt
     endedAt             DateTime?
@@ -1456,6 +1879,11 @@ model AccountLiveActivityTarget {
 //
 
 model Session {
+    /// Immutable managed-resource birth relationship; contains ids only, independent of today's controller.
+    managedCreationId String?
+    managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
+    /// An existing allocation selected at Session birth, independent of its original birth source.
+    managedCreationInPlace Boolean @default(false)
     /// Immutable authenticated-host creation facts; not access or fork lineage.
     originKind        String              @default("none")
     originSessionId   String?
@@ -1466,6 +1894,10 @@ model Session {
     teamCredentialBindings SessionTeamCredentialBinding[]
     id                String              @id @default(cuid())
     tag               String
+    /// Opaque `direct:v1:<sha256>` external-conversation identity ("which external
+    /// conversation this Session is"). Only this Session may replace it; never another Session's;
+    /// distinct from the immutable creation `tag`. Unique per Account.
+    externalIdentityTag String?
     accountId         String
     createdByApiTokenId String?
     createdByApiToken AccountApiToken? @relation("ApiTokenCreatedSessions", fields: [createdByApiTokenId], references: [id], onDelete: SetNull)
@@ -1484,14 +1916,25 @@ model Session {
     responsibleAccount   Account?          @relation("SessionResponsibleAccount", fields: [responsibleAccountId], references: [id], onDelete: SetNull)
     encryptionMode    String              @default("e2ee")
     metadata          String
+    metadataBytes Bytes?
     metadataVersion   Int                 @default(0)
+    // Clear non-content Usage timing. Null (including old writers) means unknown.
+    usageTimingV1     Json?
     ownerMetadata     String?
     /// Compact display envelopes linked to the same metadata tuple revision.
     displayProjectionV1 String?
+    /// Operator-authored intake pause. Only this non-content fact is visible to admission.
+    botPausedAt       BigInt?
     metadataLayoutVersion Int             @default(0)
     /// Home-local opaque accepted Project identity; null until the owner publishes it.
     projectKey        String?
+    /// Opaque exact accepted checkout identity; null for old or unclassified Sessions.
+    workspaceId       String?
+    /// The owner published that this Session belongs to no Project (projectKey stays null).
+    /// False with a null key means not yet classified, including 0.2 rows: still a Project candidate.
+    projectKeyNone    Boolean             @default(false)
     agentState        String?
+    agentStateBytes Bytes?
     agentStateVersion Int                 @default(0)
     seq               Int                 @default(0)
     /// Released compatibility storage only. Current viewer state is owned by AccountSessionReadState.
@@ -1524,6 +1967,7 @@ model Session {
     runtimeActivityState         String                       @default("unknown")
     runtimeActivityActiveCount   Int                          @default(0)
     runtimeActivityObservedAt    BigInt?
+    runtimeActivityScheduledWake Json?
     runtimeActivityRevision      BigInt                       @default(0)
     latestReadyEventSeq             Int?
     latestReadyEventAt              DateTime?
@@ -1536,6 +1980,9 @@ model Session {
     publisherGenerationLastActiveAt DateTime?
     /// Exact nonsecret placement committed by the admitted runtime publisher; retained when it closes.
     runtimeMachineTarget Json?
+    machineSecretGrants MachineSecretGrant[]
+    /// Non-content profile digest fixed at Session birth for lifecycle triggers.
+    launchProfileDigest String?
     meaningfulActivityAt DateTime?
     /// Released compatibility storage only. Current viewer state is owned by AccountSessionReadState.
     unreadSince       DateTime?
@@ -1543,6 +1990,7 @@ model Session {
     needsAttention    Boolean             @default(dbgenerated())
     createdAt         DateTime            @default(now())
     updatedAt         DateTime            @updatedAt
+    cloudCopyLeftAt   DateTime?
     messages          SessionMessage[]
     turns             SessionTurn[]
     turnMutationReceipts SessionTurnMutationReceipt[]
@@ -1550,17 +1998,19 @@ model Session {
     usageReports      UsageReport[]
     usageEvents       UsageEvent[]
     accessKeys        AccessKey[]
-    shares            SessionShare[]
+    grants SessionGrant[]
     dataKeyEnvelopes   SessionDataKeyEnvelope[]
-    teamGrants        SessionTeamGrant[]
-    groupGrants       SessionGroupGrant[]
+
     publicShare       PublicSessionShare?
     sessionFolderAssignments SessionFolderAssignment[]
     sessionPins                   SessionPin[]
     sessionAttentionStandings     SessionAttentionStanding[]
+    sessionAppearances SessionAppearance[]
     accountReadStates             AccountSessionReadState[]
     sessionTagAssignments         SessionTagAssignment[]
     systemRecords    SessionSystemRecord[]
+    managerNotice    SessionManagerNotice?
+    usageLimitWait                   SessionUsageLimitWait?
     subagentCustodyRecords SessionSubagentCustody[]
     subagentCustodyReceipts SessionSubagentCustodyReceipt[]
     accountChanges    AccountChange[]    @relation("AccountChangeSession")
@@ -1572,12 +2022,23 @@ model Session {
     followDestinationEdges SessionFollowEdge[] @relation("SessionFollowDestination")
 
     @@unique([accountId, tag])
+    @@unique([accountId, externalIdentityTag])
+    @@index([accountId, managedCreationId], map: "Session_account_managed_creation_idx")
     @@index([createdByApiTokenId])
     @@index([accountId, updatedAt])
+    @@index([accountId, projectKey, projectKeyNone], map: "Session_project_selection_idx")
+    @@index([accountId, workspaceId, currentStorageState], map: "Session_workspace_selection_idx")
     @@index([accountId, meaningfulActivityAt, id])
+    @@index([accountId, currentStorageState, meaningfulActivityAt, id], map: "Session_listing_hosted_activity_idx")
+    @@index([accountId, currentStorageState, materializedThroughSourceAt, id], map: "Session_listing_state_snapshot_idx")
+    // Native Account creation-order indexes live in 20261103052000_session_listing_account_keysets:
+    // hosted/null-activity and incomplete-publication partial indexes on PG/SQLite;
+    // full-key counterparts on MySQL, which has no partial-index predicate.
     @@index([accountId, needsAttention, meaningfulActivityAt, id])
     @@index([accountId, archivedAt])
     @@index([lastActiveAt, updatedAt])
+    // Presence deadline index is native in 20261206220000_stage1_worker_partial_indexes.
+    // PG/SQLite: (lastActiveAt, id) WHERE active AND archivedAt IS NULL; MySQL: full key.
     @@index([responsibleAccountId])
     @@index([primaryTeamId])
 }
@@ -1599,6 +2060,8 @@ model SessionTurn {
     initiator               String   @default("user")
     workDepth               Int      @default(0)
     workflowInvocationJson  String?
+    /// Accepted terminal lifecycle evidence; null remains unknown for older turns.
+    automationLifecycleFactsJson String?
     id                      String   @id @default(cuid())
     sessionId               String
     session                 Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
@@ -1625,6 +2088,7 @@ model SessionTurn {
     createdAt               DateTime @default(now())
 
     @@unique([sessionId, turnId])
+    @@index([sessionId, startedAt, terminalAt], map: "SessionTurn_sessionId_startedAt_terminalAt_idx")
     @@index([sessionId, updatedAt])
     @@index([sessionId, status])
     @@index([sessionId, rollbackState])
@@ -1720,6 +2184,21 @@ model AccountSessionReadState {
     @@index([sessionId])
 }
 
+model SessionAppearance {
+    id             String   @id @default(cuid())
+    accountId      String
+    sessionId      String
+    displayDbValue String
+    createdAt      DateTime @default(now())
+    updatedAt      DateTime @updatedAt
+
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+    @@unique([accountId, sessionId])
+    @@index([sessionId])
+}
+
 model SessionOrganizationFolder {
     id             String    @id @default(cuid())
     accountId      String
@@ -1735,9 +2214,26 @@ model SessionOrganizationFolder {
 
     account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
+    entityAssignments OrganizationFolderAssignment[]
+
     @@unique([accountId, folderHash])
     @@index([accountId, parentHash, sortKey])
     @@index([accountId, archivedAt])
+}
+
+/// A Folder’s personal membership for non-Session entities.
+model OrganizationFolderAssignment {
+    accountId  String
+    entityKind String
+    entityId   String
+    folderId   String
+
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    folder SessionOrganizationFolder @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+    @@id([accountId, entityKind, entityId])
+    @@index([accountId, folderId])
+    @@index([folderId])
 }
 
 model SessionOrganizationTag {
@@ -1825,6 +2321,27 @@ model SessionOrganizationCheckpoint {
     @@index([accountId, version])
 }
 
+model SessionUsageLimitWait {
+    sessionId      String  @id
+    accountId      String
+    armed          Boolean
+    intentRevision Int
+    dueAtMs        BigInt?
+    session        Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+    @@index([accountId, armed, sessionId], map: "SessionUsageLimitWait_account_armed_idx")
+}
+
+model SessionManagerNotice {
+    sessionId    String  @id
+    accountId    String
+    revision     Int     @default(1)
+    acknowledged Boolean @default(false)
+    session      Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+    @@index([accountId, acknowledged, sessionId], map: "SessionManagerNotice_account_pending_idx")
+}
+
 model SessionSystemRecord {
     id        String   @id @default(cuid())
     accountId String
@@ -1835,6 +2352,7 @@ model SessionSystemRecord {
     permissionTurnId String?
     permissionRequestId String?
     content   Json
+    contentBytes Bytes?
     ownerKind String
     pluginId String?
     namespaceAddressKey Bytes
@@ -1874,7 +2392,6 @@ model SessionSubagentCustody {
     session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
     @@unique([accountId, sessionId, custodyKey, subagentKey], map: "SubagentCustody_scope_subagent_key")
-    @@index([accountId, sessionId, custodyKey, subagentKey], map: "SessionSubagentCustody_scope_list_idx")
     @@index([accountId, pluginId, sourceCustodyKind, sourceCustodyId], map: "SubagentCustody_source_retirement_idx")
     @@index([sessionId])
 }
@@ -1940,6 +2457,10 @@ model Discussion {
     titleContent               Json
     /// Server-readable operational override; absent inherits Account settings.
     settingsV1                 Json?
+    /// Write-time non-content projection; no question, title, result or user text.
+    roundOutcomeV1             Json?
+    /// Passage roots matching this Discussion's Doc anchor. Archive projects zero.
+    openCommentCount           Int      @default(0)
     /// Latest assigned message sequence and the transactional allocator.
     messageSeq                 Int      @default(0)
     /// Sidebar pagination key. Deliberately denormalized so the list can order
@@ -1954,9 +2475,7 @@ model Discussion {
     createdByAccount           Account? @relation("DiscussionCreator", fields: [createdByAccountId], references: [id], onDelete: SetNull)
     messages                   DiscussionMessage[]
     readStates                 DiscussionReadState[]
-    accountGrants              DiscussionAccountGrant[]
-    teamGrants                 DiscussionTeamGrant[]
-    groupGrants                DiscussionGroupGrant[]
+    grants DiscussionGrant[]
     keyEnvelopes               DiscussionKeyEnvelope[]
     participants               DiscussionParticipant[]
     followDestinations         SessionFollowEdge[] @relation("DiscussionFollowSource")
@@ -2004,6 +2523,7 @@ model DiscussionAttachment {
     storageKey      String @unique
     encryptionMode  String
     storedSizeBytes BigInt
+    removedByAccountId String?
     message         DiscussionMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
     @@index([messageId])
@@ -2039,50 +2559,34 @@ model DiscussionReadState {
     @@index([accountId, discussionId])
 }
 
-model DiscussionAccountGrant {
+model DiscussionGrant {
+    id                 String @id @default(cuid())
     discussionId String
-    accountId String
-    accessLevel ShareAccessLevel
+    /// Provider database constraint enforces exactly one real principal FK to this selected arm.
+    principalKind      String
+    accountId          String?
+    teamId             String?
+    teamGroupId        String?
+    accessLevel        ShareAccessLevel
     createdByAccountId String
-    createdAt DateTime @default(now())
+    createdAt          DateTime @default(now())
 
     discussion Discussion @relation(fields: [discussionId], references: [id], onDelete: Cascade)
-    account Account @relation("DiscussionAccountGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("DiscussionAccountGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    account   Account? @relation("DiscussionGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
+    team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
+    createdBy Account @relation("DiscussionGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
 
-    @@id([discussionId, accountId])
+    @@unique([discussionId, accountId])
+    @@unique([discussionId, teamId])
+    @@unique([discussionId, teamGroupId])
     @@index([accountId, discussionId])
-}
-
-model DiscussionTeamGrant {
-    discussionId String
-    teamId String
-    accessLevel ShareAccessLevel
-    createdByAccountId String
-    createdAt DateTime @default(now())
-
-    discussion Discussion @relation(fields: [discussionId], references: [id], onDelete: Cascade)
-    team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("DiscussionTeamGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
-
-    @@id([discussionId, teamId])
     @@index([teamId, discussionId])
-}
-
-model DiscussionGroupGrant {
-    discussionId String
-    teamGroupId String
-    accessLevel ShareAccessLevel
-    createdByAccountId String
-    createdAt DateTime @default(now())
-
-    discussion Discussion @relation(fields: [discussionId], references: [id], onDelete: Cascade)
-    teamGroup TeamGroup @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("DiscussionGroupGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
-
-    @@id([discussionId, teamGroupId])
     @@index([teamGroupId, discussionId])
+    @@index([createdByAccountId])
 }
+
+
 
 model DiscussionKeyEnvelope {
     discussionId String
@@ -2221,6 +2725,8 @@ model SessionFollowEdge {
 }
 
 model SessionMessage {
+    // Coverage of consumed embedded timestamps, committed with this message body.
+    usageTimingV1 Json?
     /// Private original-input reply custody; content stays in its encryption envelope.
     replyProgress Json?
     /// Query projections only; replyProgress retains authority.
@@ -2255,8 +2761,13 @@ model SessionMessage {
     targetExecutionRunId String?
     seq       Int
     messageRole String?
-    /// [SessionMessageContent]
+    /// [SessionMessageStoredContent]
     content   Json
+    /// Raw ciphertext; null for historical JSON envelopes and plaintext content.
+    contentBytes Bytes?
+    /// Detached result body in the Session content mode.
+    toolOutputBytes Bytes?
+    toolOutputExpiredAfterDays Int?
     /// [SessionInputAdmissionReceiptV1]
     inputAdmissionReceipt Json?
     /// Derived query projection of `inputAdmissionReceipt.actorAccountId` for a
@@ -2309,6 +2820,8 @@ enum PendingProviderAction {
 }
 
 model SessionPendingMessage {
+    /// Clear timing carried with the original input until transcript materialization.
+    usageTimingV1 Json?
     /// Carried atomically to the committed original input when Pending retires.
     replyProgress Json?
     replySourceSessionId String?
@@ -2341,6 +2854,8 @@ model SessionPendingMessage {
     requestedAction  Json
     /// [SessionInputAdmissionReceiptV1]
     inputAdmissionReceipt Json?
+    /// Installation-sealed requester birth custody; never projected into Session or Pending content.
+    requesterBootstrap Json?
     /// [SessionInputRequestEqualityEvidenceV1]
     requestEqualityEvidenceV1 Json?
     /// The immediately preceding local id for one exact response-loss rejoin.
@@ -2352,6 +2867,8 @@ model SessionPendingMessage {
     status           SessionPendingMessageStatus @default(queued)
     deliveryState         String?
     deliveryBlockedReason String?
+    /// Typed pre-runner refusal; separate from reply observation and encrypted content.
+    deliveryFailure Json?
     position         Int
     discardedAt      DateTime?
     discardedReason  String?
@@ -2412,6 +2929,28 @@ model SimpleCache {
 // Usage Reporting
 //
 
+/// Derived accounting state, rebuildable from UsageEvent and UsageReport.
+/// Full logical identities live in payload; indexed keys are SHA-256 hex digests.
+model UsageAccountingProjection {
+    recordKey    String  @id
+    accountId    String
+    account      Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    kind         String
+    subjectHash  String?
+    itemKey      String?
+    sessionId    String?
+    observedAtMs BigInt
+    validFromMs  BigInt
+    validUntilMs BigInt?
+    ordinal      Int?
+    payload      String
+
+    @@index([accountId, kind, observedAtMs])
+    @@index([accountId, kind, subjectHash])
+    @@index([accountId, kind, sessionId])
+    @@index([accountId, kind, itemKey])
+}
+
 model UsageReport {
     id        String   @id @default(cuid())
     key       String
@@ -2456,15 +2995,15 @@ model UsageEvent {
     credentialDeliveryMode         String?
     requestCount                   Int      @default(0)
     isCumulative       Boolean  @default(false)
-    inputTokens        Int      @default(0)
-    outputTokens       Int      @default(0)
-    reasoningTokens    Int      @default(0)
-    cacheReadTokens    Int      @default(0)
-    cacheWriteTokens   Int      @default(0)
-    totalTokens        Int      @default(0)
-    reportedCostUsd    Float    @default(0)
-    estimatedCostUsd   Float    @default(0)
-    invoiceCostUsd     Float    @default(0)
+    inputTokens        Int?
+    outputTokens       Int?
+    reasoningTokens    Int?
+    cacheReadTokens    Int?
+    cacheWriteTokens   Int?
+    totalTokens        Int?
+    reportedCostUsd    Float?
+    estimatedCostUsd   Float?
+    invoiceCostUsd     Float?
     billingContext     String?
     costSource         String?
     currency           String   @default("USD")
@@ -2478,6 +3017,7 @@ model UsageEvent {
     teamCredentialGroupAttributions UsageEventTeamCredentialGroupAttribution[]
 
     @@index([accountId, observedAt])
+    @@index([observedAt], map: "UsageEvent_observedAt_idx")
     @@index([sessionId, observedAt])
     @@index([accountId, agentId, observedAt])
     @@index([accountId, modelId, observedAt])
@@ -2528,11 +3068,19 @@ enum MachineKind {
 }
 
 model Machine {
+    deploymentAppDeploymentId String?
+    /// Bound interactive sign-in selector. Pairing-request retention and App redeploy leave the binding intact.
+    signInId String? @unique
+    environmentSecretGrants MachineSecretGrant[]
+    controlledDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentController")
+    builtDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentBuilder")
+    edgeDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentEdge")
+    telemetryDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentTelemetry")
+    deploymentTargetMemberships DeploymentTargetLinkMachine[]
+    deploymentTargetLinks DeploymentTargetLink[]
     accountExecutionRunFollowSources AccountSessionFollow[] @relation("AccountFollowExecutionRunMachineSource")
     sessionExecutionRunFollowSources SessionFollowEdge[] @relation("ExecutionRunMachineFollowSource")
-    accountGrants MachineAccountGrant[]
-    teamGrants MachineTeamGrant[]
-    groupGrants MachineGroupGrant[]
+    grants MachineGrant[]
     keyEnvelopes MachineKeyEnvelope[]
     managedResource ManagedMachine?
     brokeredTeamCredentialResources TeamCredentialResource[]
@@ -2541,14 +3089,23 @@ model Machine {
     accountId          String
     account            Account     @relation(fields: [accountId], references: [id])
     metadata           String // Encrypted - contains static machine info
+    metadataBytes Bytes?
     metadataVersion    Int         @default(0)
     daemonState        String? // Encrypted - contains dynamic daemon state
+    daemonStateBytes Bytes?
     daemonStateVersion Int         @default(0)
     dataEncryptionKey  Bytes?
     /// Creator-authenticated provenance for a Runner-scoped Machine content key.
     runnerContentKeyBinding Json?
     installationId     String?
     installationPublicKey Bytes?
+    installationXWingPublicKey Bytes?
+    /// Account-signed binding of these installation keys from pairing (machineInstallationBindingV1); cleared when the installation is replaced.
+    installationBinding Json?
+    /// Retained 0.2 installation identity. No 0.3 key write can set this flag.
+    installationKeyIsPredecessor Boolean @default(false)
+    /// Scoped installation content-root request, delivery, or durable acknowledgement.
+    contentRootUpgradeV1 Json?
     contentPublicKeyFingerprint String?
     /// [MachineOperationProtocolCapabilitiesV1]
     operationProtocolCapabilities Json?
@@ -2562,8 +3119,13 @@ model Machine {
     replacementSource  String?
     replacementActorUserId String?
     seq                Int         @default(0)
+    /// Latest server-decided offline/online occurrences; absent before the first timeout.
+    presenceTransitions String?
     active             Boolean     @default(true)
     lastActiveAt       DateTime    @default(now())
+    /// Accepted content-free daemon retention projection; null means unknown or pre-upgrade.
+    managedActivityKind String?
+    managedActivityIdleSince DateTime?
     revokedAt          DateTime?
     createdAt          DateTime    @default(now())
     updatedAt          DateTime    @updatedAt
@@ -2576,29 +3138,38 @@ model Machine {
     poolMemberships    MachinePoolMember[]
 
     @@unique([accountId, id])
+    @@index([deploymentAppDeploymentId])
     @@index([accountId])
     @@index([accountId, installationId])
     @@index([accountId, replacedByMachineId])
     @@index([accountId, replacedAt])
     @@index([accountId, revokedAt])
+    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // Machine_active_live_id_idx: (id) WHERE active AND revokedAt IS NULL AND replacedByMachineId IS NULL.
+    // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
 }
 
 // Durable compute custody exists before ordinary Machine enrollment. The
 // optional enrolledMachineId is the only stored association to a Machine.
 model ManagedMachine {
+    birthSessions Session[]
+    birthRuns AutomationRun[]
     id String @id @default(cuid())
     homeId String
     custodianAccountId String
     custodian Account @relation(fields: [custodianAccountId], references: [id], onDelete: Restrict)
-    controllerMachineId String
-    controllerInstallationId String
+    controllerMachineId String?
+    controllerInstallationId String?
     admittedActionRequestId String
     admittedInput Json
     presetId String?
     presetRevision Int?
+    presetConfigurationRevision Int?
+    presetSetupRevision Int?
+    lastSessionStartedAt DateTime?
     launch Json
     reviewedFacts Json?
-    environmentSetup Json?
+    machineSetup Json?
     allocation String @default("unsubmitted")
     creationState String @default("active")
     resource Json?
@@ -2621,6 +3192,7 @@ model ManagedMachine {
 
     @@unique([homeId, admittedActionRequestId])
     @@index([homeId, custodianAccountId, archivedAt, createdAt], map: "ManagedMachine_home_custodian_archived_idx")
+    @@index([homeId, presetId, lastSessionStartedAt], map: "ManagedMachine_preset_usage_idx")
     @@index([controllerMachineId, controllerInstallationId])
 }
 
@@ -2633,12 +3205,15 @@ model ManagedMachinePreset {
     team Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
     name String
     revision Int @default(0)
-    launch Json
-    environment Json?
-    controllerMachineId String
-    controllerInstallationId String
+    configurationRevision Int @default(0)
+    setupRevision Int @default(0)
+    launch Json?
+    setup Json?
+    controllerMachineId String?
+    controllerInstallationId String?
     retentionOverride Json?
     wakeOnAcceptedMessage Boolean?
+    teamAcquireDelegated Boolean @default(false)
     simultaneousMaximum Int?
     archivedAt DateTime?
     createdAt DateTime @default(now())
@@ -2664,50 +3239,34 @@ enum MachineShareAccessLevel {
     admin
 }
 
-model MachineAccountGrant {
+model MachineGrant {
+    id                 String @id @default(cuid())
     machineId String
-    accountId String
-    accessLevel MachineShareAccessLevel
+    /// Provider database constraint enforces exactly one real principal FK to this selected arm.
+    principalKind      String
+    accountId          String?
+    teamId             String?
+    teamGroupId        String?
+    accessLevel        MachineShareAccessLevel
     createdByAccountId String
-    createdAt DateTime @default(now())
+    createdAt          DateTime @default(now())
 
     machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
-    account Account @relation("MachineAccountGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("MachineAccountGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    account   Account? @relation("MachineGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
+    team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
+    createdBy Account @relation("MachineGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
 
-    @@id([machineId, accountId])
+    @@unique([machineId, accountId])
+    @@unique([machineId, teamId])
+    @@unique([machineId, teamGroupId])
     @@index([accountId, machineId])
-}
-
-model MachineTeamGrant {
-    machineId String
-    teamId String
-    accessLevel MachineShareAccessLevel
-    createdByAccountId String
-    createdAt DateTime @default(now())
-
-    machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
-    team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("MachineTeamGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
-
-    @@id([machineId, teamId])
     @@index([teamId, machineId])
-}
-
-model MachineGroupGrant {
-    machineId String
-    teamGroupId String
-    accessLevel MachineShareAccessLevel
-    createdByAccountId String
-    createdAt DateTime @default(now())
-
-    machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
-    teamGroup TeamGroup @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("MachineGroupGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
-
-    @@id([machineId, teamGroupId])
     @@index([teamGroupId, machineId])
+    @@index([createdByAccountId])
 }
+
+
 
 model MachineKeyEnvelope {
     machineId String
@@ -2728,6 +3287,8 @@ model MachineKeyEnvelope {
 model MachinePool {
     id          String   @id
     accountId   String
+    teamId      String?
+    team        Team?    @relation(fields: [teamId], references: [id], onDelete: SetNull)
     name        String
     description String?
     /// Bumped once per actual definition change; the client's expected value is the CAS token.
@@ -2739,6 +3300,7 @@ model MachinePool {
     credentialResources TeamCredentialResource[]
 
     @@index([accountId, id])
+    @@index([teamId, id])
 }
 
 model MachinePoolMember {
@@ -2758,6 +3320,7 @@ enum AutomationScheduleKind {
     cron
     interval
     manual
+    once
 }
 
 enum AutomationTargetType {
@@ -2813,6 +3376,7 @@ enum AutomationTriggerKind {
     runLifecycle
     prComment
     ciFailed
+    action
 }
 
 enum AutomationSessionLifecycleEvent {
@@ -2822,6 +3386,7 @@ enum AutomationSessionLifecycleEvent {
     userActionRequired
     sessionStarted
     sessionArchived
+    parentTurnStarted
 }
 
 enum AutomationSessionLifecyclePolicyKind {
@@ -2881,11 +3446,48 @@ enum AutomationEventSourceCatalogStatusState {
     reconciliationLate
 }
 
+model DataView {
+    id                       String   @id @default(cuid())
+    accountId                String
+    viewArtifactId           String
+    account                  Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    visibleTeamId            String?
+    sourceKind               String
+    sourceRef                Json
+    sourceContentDigest      String?
+    revision                 Int
+    hostedSourceCiphertext   Bytes
+    rowLimit                 Int
+    outputBytesLimit         Int
+    engine                   String?
+    credentialResourceId     String?
+    credentialRevision       Int?
+    consentedAt              DateTime @default(now())
+    invalidatedAt            DateTime?
+    invalidatedForViewRevision Int?
+    createdAt                DateTime @default(now())
+
+    @@index([accountId, invalidatedAt])
+}
+
 model Automation {
     id               String                 @id @default(cuid())
     accountId        String
+    /// Server-visible hosted Growth target; the private recipe is never a routing authority.
+    cloudSiteId String?
+    cloudJobKind String?
+    cloudScheduledPostId String?
+    cloudTeamId String?
+    cloudMediaHandoffs Json?
+    /// Frozen, non-secret Search Console target for a hosted due occurrence.
+    cloudGscTarget Json?
+    cloudDataViewId String?
+    cloudDataViewRevision Int?
     workflowDefinitionId String?
     scopeSessionId   String?
+    deploymentEnvironmentId String?
+    deploymentPreviewRole String?
+    deploymentEnvironment DeploymentEnvironment? @relation(fields: [deploymentEnvironmentId], references: [id], onDelete: Restrict)
     managedTargetHomeId String?
     managedTargetManagedId String?
     managedTargetIndexed Boolean @default(false)
@@ -2894,6 +3496,9 @@ model Automation {
     description      String?
     enabled          Boolean                @default(true)
     deletedAt        DateTime?
+    // A null rank has normal priority, shared with direct Workflow Runs.
+    priority         Int?
+    maxConcurrentRuns Int?
     targetType       AutomationTargetType?
     templateCiphertext String
     templateVersion  Int                    @default(0)
@@ -2907,9 +3512,11 @@ model Automation {
     @@index([accountId, enabled, updatedAt])
     @@index([accountId, workflowDefinitionId], map: "Automation_account_workflow_idx")
     @@index([accountId, scopeSessionId], map: "Automation_account_scope_idx")
+    @@index([deploymentEnvironmentId, deletedAt, id])
     @@index([accountId, deletedAt, managedTargetIndexed, managedTargetHomeId, managedTargetManagedId], map: "Automation_account_managed_target_idx")
     @@index([accountId, deletedAt, managedTargetIndexed, updatedAt, id], map: "Automation_account_managed_unknown_idx")
     @@index([accountId, deletedAt, updatedAt, id], map: "Automation_account_deleted_updated_id_idx")
+    @@index([accountId, cloudSiteId, deletedAt, id], map: "Automation_account_cloud_site_idx")
 }
 
 model AutomationTrigger {
@@ -2925,6 +3532,7 @@ model AutomationTrigger {
     everyMs                      Int?
     timezone                     String?
     nextRunAt                    DateTime?
+    scheduledAt                  DateTime?
     eventPluginId                String?
     eventLocalId                 String?
     sourceSelectorId             String?
@@ -2938,6 +3546,7 @@ model AutomationTrigger {
     watcherMaterializationId     String?
     definitionEnvelope           String?
     sessionLifecycleEventsJson  String?
+    sessionLifecycleFilterJson  String?
     sessionLifecyclePolicyKind  AutomationSessionLifecyclePolicyKind?
     sessionLifecycleMatchCount  Int?
     remainingOccurrences        Int?
@@ -2946,6 +3555,19 @@ model AutomationTrigger {
     sourceRunId                  String?
     sourceRunMachineId           String?
     runLifecycleConfigurationJson String?
+    /// Derived routing facts; authored subjects remain in definitionEnvelope.
+    subjectKind                  String?
+    subjectKey                   String?
+    reachesOthers                Boolean @default(false)
+    /// Singleton lookup leaf; actionIdsJson retains the complete multi-Action selector.
+    actionId                     String?
+    actionIdsJson                String?
+    phase                        String?
+    mode                         String?
+    onFailure                    String?
+    consentForAutomationId       String?
+    consentForTriggerId          String?
+    consentedWorkflowRevision    Int?
     createdAt                    DateTime @default(now())
     updatedAt                    DateTime @updatedAt
     eventSourceStatus            AutomationEventSourceStatus?
@@ -2956,6 +3578,12 @@ model AutomationTrigger {
     @@index([kind, enabled, deletedAt, nextRunAt, id], map: "AutomationTrigger_schedule_due_idx")
     @@index([sourceSessionId, sourceTurnId], map: "AutomationTrigger_session_lifecycle_lookup_idx")
     @@index([sourceRunId, kind, deletedAt], map: "AutomationTrigger_run_lifecycle_lookup_idx")
+    @@index([subjectKind, subjectKey, deletedAt, id], map: "AutomationTrigger_subject_lookup_idx")
+    @@index([consentForAutomationId, consentForTriggerId, deletedAt, id], map: "AutomationTrigger_consent_lookup_idx")
+    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // AutomationTrigger_home_monitor_scheduled_v2_idx: (eventPluginId, eventLocalId, scheduledAt, id)
+    // WHERE kind = pluginEvent AND enabled AND deletedAt IS NULL AND watcherMachineId IS NULL AND scheduledAt IS NOT NULL.
+    // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
 }
 
 model AutomationAssignment {
@@ -2976,22 +3604,44 @@ model AutomationAssignment {
 
 model AutomationRun {
     id                 String             @id @default(cuid())
+    /// Frozen hosted Growth target selected once at occurrence admission.
+    cloudSiteId String?
+    cloudJobKind String?
+    cloudScheduledPostId String?
+    cloudTeamId String?
+    cloudMediaHandoffs Json?
+    /// Frozen, non-secret Search Console target for a hosted due occurrence.
+    cloudGscTarget Json?
+    cloudDataViewId String?
+    cloudDataViewRevision Int?
+    managedCreationId String?
+    managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
     originKind                 String   @default("automation")
     automationId               String?
     automation                 Automation? @relation(fields: [automationId], references: [id], onDelete: Restrict)
     /// Immutable scope at Automation admission; false means historical scope was not captured.
     automationScopeCaptured    Boolean @default(false)
     automationScopeSessionId   String?
+    subjectKind                String?
+    subjectKey                 String?
     originSessionId            String?
     originSession              Session? @relation("WorkflowRunOriginSession", fields: [originSessionId], references: [id], onDelete: SetNull)
+    originDiscussionId         String?
     workflowAcceptedSnapshotEnvelope String?
+    /// Row display summary sealed beside the accepted snapshot under the same Run key; null for Runs admitted before it existed.
+    workflowDisplaySummaryEnvelope String?
+    /// Immutable, content-free cleanup hint captured with the accepted snapshot; null for historical Runs.
+    workflowHasCleanup Boolean?
     sourceArtifactId           String?
     visibleTeamId              String?
     workflowCheckpointEnvelope String?
+    workflowCheckpointEnvelopeBytes Bytes?
     workflowCustodyState       WorkflowRunCustodyState?
     /// Null means no pending boundary Resume; a successful claim consumes the revision.
     workflowResumeRequestedRevision Int?
     originDeliveryAckRevision Int?
+    /// Owner acknowledgement of the failed terminal occurrence, independent of operational revision.
+    attentionSeenFailureAt DateTime?
     accountId          String
     account            Account            @relation(fields: [accountId], references: [id], onDelete: Cascade)
     state              AutomationRunState @default(queued)
@@ -3007,6 +3657,9 @@ model AutomationRun {
     causeSourceSessionId String?
     causeSourceTurnId String?
     causeRunLifecycleEvidenceJson String?
+    causeActionEvidenceJson String?
+    /// Closed public server-owned occurrence facts; private plugin payloads remain sealed.
+    causePluginEventEvidenceJson String?
     /// Immutable authenticated archive publisher; not Session creation origin or private Account content.
     causeOriginRunId String?
     causeSessionLifecycleRequestId String?
@@ -3019,6 +3672,8 @@ model AutomationRun {
     causeSourceSelectorId String?
     triggerEvidenceEnvelope String?
     executionInputEnvelope String?
+    /// Frozen preset placement from occurrence admission. Null identifies predecessor Runs.
+    admittedPresetPlacement Json?
     executionDispatchState AutomationExecutionDispatchState?
     executionAttempt   Int                @default(0)
     executionDispatchCommittedAt DateTime?
@@ -3027,6 +3682,9 @@ model AutomationRun {
     executionNativeCallId String?
     executionNativeSidechainId String?
     resultEnvelope     String?
+    resultEnvelopeBytes Bytes?
+    dataViewResultCiphertext Bytes?
+    dataViewResultRowCount Int?
     replyContextEnvelope String?
     replyHandoffActionPluginId String?
     replyHandoffActionLocalId String?
@@ -3043,6 +3701,7 @@ model AutomationRun {
     startedAt          DateTime?
     finishedAt         DateTime?
     claimedByMachineId String?
+    claimedByWorkerId String?
     claimedByMachine   Machine?           @relation("AutomationRunClaimedByMachine", fields: [claimedByMachineId], references: [id], onDelete: SetNull)
     leaseExpiresAt     DateTime?
     attempt            Int                @default(0)
@@ -3062,6 +3721,8 @@ model AutomationRun {
     sessionFollowEdges SessionFollowEdge[] @relation("WorkflowRunFollowSource")
 
     @@index([accountId, state, dueAt])
+    @@index([cloudJobKind, state, dueAt], map: "AutomationRun_cloud_due_idx")
+    @@index([cloudJobKind, state, leaseExpiresAt], map: "AutomationRun_cloud_lease_idx")
     @@index([accountId, causeKind, state])
     @@index([automationId, dueAt])
     @@index([automationId, createdAt, id], map: "AutomationRun_automationId_createdAt_id_idx")
@@ -3078,9 +3739,16 @@ model AutomationRun {
     @@unique([automationId, legacyManualIdempotencyKey], map: "AutomationRun_automationId_idempotencyKey_key")
     @@index([triggerId, state])
     @@index([accountId, originKind, createdAt, id], map: "AutomationRun_account_origin_created_id_idx")
+    @@index([accountId, managedCreationId], map: "AutomationRun_account_managed_creation_idx")
     @@index([accountId, createdAt, id], map: "AutomationRun_account_created_id_idx")
+    @@index([accountId, subjectKind, subjectKey, createdAt, id], map: "AutomationRun_account_subject_created_id_idx")
     @@index([sourceArtifactId, createdAt, id], map: "AutomationRun_source_created_id_idx")
     @@index([originSessionId, createdAt, id], map: "AutomationRun_originSession_created_id_idx")
+    @@index([originDiscussionId, createdAt, id], map: "AutomationRun_originDiscussion_created_id_idx")
+    @@index([automationId, originKind, startedAt, id], map: "AutomationRun_automation_origin_started_id_idx")
+    @@index([triggerId, originKind, startedAt, id], map: "AutomationRun_trigger_origin_started_id_idx")
+    @@index([accountId, triggerId, state, finishedAt, createdAt, id], map: "AutomationRun_account_trigger_state_finished_idx")
+    @@index([triggerId, causeKind, causeTriggerKind, createdAt, id, state], map: "AutomationRun_trigger_cause_created_id_state_idx")
 }
 
 model WorkflowRunDataKeyEnvelope {
@@ -3109,6 +3777,8 @@ model WorkflowRunInvocation {
     createdAt       DateTime @default(now())
     updatedAt       DateTime @updatedAt
 
+    destinations WorkflowRunDestination[]
+
     @@unique([runId, sequence], map: "WorkflowRunInvocation_run_sequence_key")
     @@unique([runId, parentRecordId, memberOrdinal, attempt], map: "WorkflowRunInvocation_slot_attempt_key")
     @@index([runId, lifecycle, sequence], map: "WorkflowRunInvocation_lifecycle_idx")
@@ -3131,10 +3801,22 @@ model AutomationWorkerClaimReceipt {
     @@index([expiresAt])
 }
 
+// Private root projection rows. Ordinals carry ordering only.
+model WorkflowRunDestination {
+    rootRecordId String
+    root WorkflowRunInvocation @relation(fields: [rootRecordId], references: [id], onDelete: Cascade)
+    ordinal Int
+    contentEnvelope String
+
+    @@id([rootRecordId, ordinal])
+}
+
 model AutomationRunAssignment {
     runId     String
     run       AutomationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
     machineId String
+    admittedMachineInstallationId String?
+    admittedMachineRole           String?
     priority  Int           @default(0)
 
     @@id([runId, machineId])
@@ -3200,7 +3882,7 @@ model AutomationEventSourceCatalogStatus {
     reportedAt                      DateTime
     revision                        Int @default(0)
 
-    @@id([accountId, eventPluginId, reporterMaterializationId, scopeKey])
+    @@id([accountId, eventPluginId, reporterMachineId, reporterMaterializationId, scopeKey])
     @@index([state, reportedAt])
 }
 
@@ -3213,6 +3895,7 @@ model UploadedFile {
     height    Int?
     thumbhash String?
     reuseKey  String?
+    storedSizeBytes BigInt?
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
 
@@ -3289,6 +3972,7 @@ model ServiceAccountToken {
     updatedAt  DateTime  @updatedAt
     members    ConnectedServiceAuthGroupMember[] @relation("QualifiedConnectedAccountMemberCredential")
     usageSources ConnectedServiceUsageSource[] @relation("QualifiedConnectedAccountUsageCredential")
+    usageRefusals QualifiedConnectedAccountUsageRefusal[] @relation("QualifiedConnectedAccountUsageRefusalCredential")
 
     @@unique([accountId, vendor, profileId])
     @@unique([accountId, qualifiedIdentityDigest], map: "sat_qualified_identity_key")
@@ -3325,6 +4009,7 @@ model ProviderAccountUsageRecord {
 
     sources ConnectedServiceUsageSource[]
     history ProviderAccountUsageHistory[]
+    summaries ProviderAccountUsageDaySummary[]
 
     @@unique([accountId, recordId])
     @@unique([accountId, providerId, accountSubjectId, quotaScope, quotaScopeIdKey], map: "paur_scope_key")
@@ -3343,6 +4028,20 @@ model ProviderAccountUsageHistory {
     record ProviderAccountUsageRecord @relation(fields: [accountId, recordId], references: [accountId, recordId], onDelete: Cascade, onUpdate: Cascade)
 
     @@index([accountId, recordId, observedAt, id], map: "pauh_record_time_idx")
+}
+
+/// Daily quota history retained after detail expires. Payload follows the
+/// Account-mode content envelope used by ProviderAccountUsageHistory.
+model ProviderAccountUsageDaySummary {
+    accountId String
+    recordId String
+    dayStartAt DateTime
+    payload Json
+    record ProviderAccountUsageRecord @relation(fields: [accountId, recordId], references: [accountId, recordId], onDelete: Cascade, onUpdate: Cascade)
+
+    @@id([accountId, recordId, dayStartAt])
+    // pauds_day_idx is owned by 20261112211000_provider_usage_pending_day_index:
+    // positive-coverage partial indexes on PG/SQLite, a functional key on MySQL.
 }
 
 /// Bounded compatibility storage for sealed quota snapshots written by the
@@ -3395,6 +4094,20 @@ model ConnectedServiceUsageSource {
     @@index([accountId, providerAccountUsageRecordId], map: "csus_record_idx")
 }
 
+model QualifiedConnectedAccountUsageRefusal {
+    accountId               String
+    qualifiedIdentityDigest String
+    credentialId            String
+    reason                  String
+    observedAt              DateTime @default(now())
+
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    credential ServiceAccountToken @relation("QualifiedConnectedAccountUsageRefusalCredential", fields: [credentialId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+    @@id([accountId, qualifiedIdentityDigest, credentialId])
+    @@index([credentialId], map: "qcau_refusal_credential_idx")
+}
+
 model ConnectedServiceAuthGroup {
     id              String   @id @default(cuid())
     accountId       String
@@ -3409,6 +4122,7 @@ model ConnectedServiceAuthGroup {
     policyJson      String
     activeProfileId String?
     activeConnectedAccountId String? @map("active_connected_account_id")
+    activeTeamCredentialMemberKey String? @map("active_team_credential_member_key")
     generation      Int      @default(0)
     runtimeStateRevision Int @default(0)
     stateJson       String?
@@ -3428,10 +4142,11 @@ model ConnectedServiceAuthGroupMember {
     id        String   @id @default(cuid())
     groupDbId String
     accountId String
-    credentialId String @map("credential_id")
+    credentialId String? @map("credential_id")
+    teamCredentialResourceId String? @map("team_credential_resource_id")
     qualifiedServiceDigest String @map("qualified_service_digest")
     qualifiedGroupDigest String @map("qualified_group_digest")
-    qualifiedIdentityDigest String @map("qualified_identity_digest")
+    qualifiedIdentityDigest String? @map("qualified_identity_digest")
     /// Legacy V2/V3 compatibility shadows.
     vendor    String?
     groupId   String?
@@ -3443,10 +4158,14 @@ model ConnectedServiceAuthGroupMember {
     updatedAt DateTime @updatedAt
 
     group      ConnectedServiceAuthGroup @relation("QualifiedConnectedAccountGroupMember", fields: [accountId, qualifiedServiceDigest, qualifiedGroupDigest, groupDbId], references: [accountId, qualifiedServiceDigest, qualifiedGroupDigest, id], onDelete: Cascade, onUpdate: Cascade)
-    credential ServiceAccountToken @relation("QualifiedConnectedAccountMemberCredential", fields: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, credentialId], references: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, id], onDelete: Cascade, onUpdate: Cascade)
+    credential ServiceAccountToken? @relation("QualifiedConnectedAccountMemberCredential", fields: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, credentialId], references: [accountId, qualifiedServiceDigest, qualifiedIdentityDigest, id], onDelete: Cascade, onUpdate: Cascade)
+
+    teamCredentialResource TeamCredentialResource? @relation(fields: [teamCredentialResourceId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
     @@unique([accountId, vendor, groupId, profileId], map: "csagm_account_vendor_group_profile_key")
     @@unique([groupDbId, credentialId], map: "csagm_group_credential_key")
+    @@unique([groupDbId, teamCredentialResourceId], map: "csagm_group_team_resource_key")
+    @@index([teamCredentialResourceId], map: "csagm_team_resource_idx")
     @@index([groupDbId])
     @@index([credentialId])
 }
@@ -3457,36 +4176,110 @@ model ConnectedServiceAuthGroupMember {
 
 /// Disclosed, credential-free Source metadata; independent of private Project rows and Artifact grants.
 model ProjectSource {
+    deploymentDefaults ProjectDeploymentDefaults?
+    sessionDefaults ProjectSourceSessionDefaults?
+    deploymentEnvironments DeploymentEnvironment[]
+    previewEnvironments DeploymentEnvironment[] @relation("DeploymentPreviewRepository")
     id String @id @default(cuid())
     createdByAccountId String
     createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Cascade)
     revision Int @default(1)
     name String
-    repository Json
+    repository Json?
+    owner Json?
     defaultRef String?
     subdir String?
     audience Json
     attachments Json
+    deletedAt DateTime?
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
 
     @@index([createdByAccountId, id])
 }
 
+/// Non-secret project Session picks; Source admission owns every read and write.
+model ProjectSourceSessionDefaults {
+    sourceId String @id
+    source ProjectSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+    revision Int @default(1)
+    defaults Json?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+}
+
+/// One private defaults leaf; Project/Source remains the identity and authority owner.
+model ProjectDeploymentDefaults {
+    projectSourceId String @id
+    projectSource ProjectSource @relation(fields: [projectSourceId], references: [id], onDelete: Cascade)
+    revision Int @default(1)
+    contentArtifactId String?
+    contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
+    contentHeaderVersion Int?
+    contentBodyVersion Int?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@index([contentArtifactId])
+}
+
+model ReviewMetadata {
+    artifactId String @id
+    artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+    projectSourceId String?
+    workflowId String?
+    subjectKind String
+    sourceKind String
+    state String
+    currentRoundOrdinal Int
+    startedAt DateTime
+    finishedAt DateTime?
+    /// The Workflow run that produced the current round; null for direct rounds.
+    workflowRunId String?
+    /// The Session whose changes the current round reviews, and that Session's
+    /// message seq when the round started: later turns are not covered by it.
+    sourceSessionId String?
+    sourceSessionSeq Int?
+
+    @@index([projectSourceId, state, artifactId])
+    @@index([workflowId, startedAt, artifactId])
+    @@index([state, startedAt, artifactId])
+    @@index([finishedAt, artifactId])
+    @@index([workflowRunId])
+    @@index([sourceSessionId, state, startedAt, artifactId])
+}
+
 model Artifact {
+    reviewComments ReviewComment[]
+    requestedReviewers ReviewRequestedReviewer[]
+    reviewVerdicts ReviewVerdict[]
+    resourceSpaceMemberships ResourceSpaceMembership[]
+    reviewMetadata ReviewMetadata?
+    deploymentDomains DeploymentDomain[]
+    projectDeploymentDefaults ProjectDeploymentDefaults[]
+    deploymentEnvironments DeploymentEnvironment[]
+    deploymentTargetLinks DeploymentTargetLink[]
+    deployments Deployment[]
     publicShare PublicSessionShare?
+    signedInLink ArtifactSignedInLink?
+    templateAcceptedVersions ArtifactTemplateAcceptedVersion[]
     revisions ArtifactRevision[]
     blobs ArtifactBlob[]
-    accountGrants ArtifactAccountGrant[]
-    teamGrants ArtifactTeamGrant[]
-    groupGrants ArtifactGroupGrant[]
+    grants ArtifactGrant[]
     keyEnvelopes ArtifactKeyEnvelope[]
     id                String   @id // UUID provided by client
     accountId         String
     kind              String?
+    approvalState     String?
+    approvalSessionId String?
+    /// Native receipt correspondence and applied visual association; never approval decision authority.
+    transcriptVisualPublication Json?
     account           Account  @relation(fields: [accountId], references: [id])
     header            Bytes // Encrypted header (can contain JSON)
     headerVersion     Int      @default(0)
+    lastUpdateOperation String?
+    /// Server-set when an Account besides the owner writes the header or body. Grant changes never clear it.
+    writtenByOthers   Boolean  @default(false)
     body              Bytes // Encrypted body
     bodyVersion       Int      @default(0)
     provenance        Bytes?
@@ -3504,6 +4297,321 @@ model Artifact {
     @@index([accountId])
     @@index([accountId, updatedAt])
     @@index([accountId, kind])
+    @@index([accountId, kind, approvalState, updatedAt, id])
+    @@index([accountId, approvalSessionId, updatedAt, id])
+}
+
+/// Personal organization only. Membership never grants access to the resource.
+model ResourceSpaceMembership {
+    accountId String
+    spaceId String
+    resourceKind String
+    resourceId String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    resource Artifact @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+    @@id([accountId, spaceId, resourceKind, resourceId])
+    @@index([accountId, resourceKind, resourceId])
+    @@index([resourceId])
+}
+
+/// A requested Principal and its admission-time eligible people for one Review round.
+model ReviewRequestedReviewer {
+    id String @id @default(cuid())
+    reviewId String
+    review Artifact @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+    roundOrdinal Int
+    principalKey String
+    principal Json
+    required Boolean
+    createdAt DateTime @default(now())
+    eligibleAccounts ReviewRequestedReviewerAccount[]
+
+    @@unique([reviewId, roundOrdinal, principalKey])
+    @@index([reviewId, roundOrdinal])
+}
+
+/// Eligibility is recorded once by request admission, never inferred from a later Team roster.
+model ReviewRequestedReviewerAccount {
+    requestId String
+    request ReviewRequestedReviewer @relation(fields: [requestId], references: [id], onDelete: Cascade)
+    accountId String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@id([requestId, accountId])
+    @@index([accountId, requestId])
+}
+
+/// Each person owns one replaceable verdict per round; prose uses the Review's key.
+model ReviewVerdict {
+    reviewId String
+    review Artifact @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+    roundOrdinal Int
+    accountId String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    verdict String
+    content Json?
+    revision Int @default(1)
+    submittedAt DateTime @default(now())
+
+    @@id([reviewId, roundOrdinal, accountId])
+    @@index([accountId, reviewId])
+}
+
+model DeploymentEnvironment {
+    domains DeploymentDomain[]
+    principals DeploymentEnvironmentDeployer[]
+    machineSecretGrants MachineSecretGrant[]
+    id String @id @default(cuid())
+    projectSourceId String
+    projectSource ProjectSource @relation(fields: [projectSourceId], references: [id], onDelete: Restrict)
+    createdByAccountId String
+    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    revision Int @default(1)
+    protection String
+    purpose String
+    previewTemplateEnvironmentId String?
+    previewTemplateEnvironment DeploymentEnvironment? @relation("DeploymentPreviewTemplate", fields: [previewTemplateEnvironmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+    previewChildren DeploymentEnvironment[] @relation("DeploymentPreviewTemplate")
+    previewRepositoryId String?
+    previewRepository ProjectSource? @relation("DeploymentPreviewRepository", fields: [previewRepositoryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+    previewPullRequestId String?
+    previewTargetLinkId String?
+    previewTargetLink DeploymentTargetLink? @relation("DeploymentPreviewTemplateTarget", fields: [previewTargetLinkId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+    previewCompanionOfEnvironmentId String? @unique
+    previewCompanionOfEnvironment DeploymentEnvironment? @relation("DeploymentPreviewDataCompanion", fields: [previewCompanionOfEnvironmentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+    previewDataCompanion DeploymentEnvironment? @relation("DeploymentPreviewDataCompanion")
+    deployerMode String
+    /// Database editing: 'off' or the deployer people mode; chosen editors are `principals` rows with purpose 'dataEdit'.
+    dataEditorMode String @default("off")
+    /// Database agent level (D13); admitted values are 'none' and 'read' until the write levels land.
+    dataAgentAccess String @default("read")
+    controllerMachineId String?
+    controllerMachine Machine? @relation("DeploymentController", fields: [controllerMachineId], references: [id], onDelete: Restrict)
+    buildMachineId String?
+    buildMachine Machine? @relation("DeploymentBuilder", fields: [buildMachineId], references: [id], onDelete: Restrict)
+    edgeMachineId String?
+    edgeMachine Machine? @relation("DeploymentEdge", fields: [edgeMachineId], references: [id], onDelete: Restrict)
+    telemetryMachineId String?
+    telemetryMachine Machine? @relation("DeploymentTelemetry", fields: [telemetryMachineId], references: [id], onDelete: Restrict)
+    telemetryTokenHash String?
+    telemetryPendingTokenHash String?
+    telemetryPendingTargetLinkId String?
+    telemetryPendingTargetLinkRevision Int?
+    telemetryMetricsEnabled Boolean @default(false)
+    telemetryAppLlmCostEnabled Boolean @default(false)
+    telemetryExceptionsEnabled Boolean @default(false)
+    telemetryEventsEnabled Boolean @default(false)
+    /// SHA-256 hex of the Environment’s events-only public write key.
+    analyticsPublicKeyHash String?
+    runtimeTargetLinkId String? @unique
+    runtimeTargetLink DeploymentTargetLink? @relation("SelectedDeploymentRuntime", fields: [runtimeTargetLinkId], references: [id], onDelete: Restrict)
+    pendingDeployContent Json?
+    referencedSavedSecretRevisions Json?
+    contentArtifactId String
+    contentArtifact Artifact @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
+    contentHeaderVersion Int
+    contentBodyVersion Int
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+    deletedAt DateTime?
+    targetLinks DeploymentTargetLink[] @relation("DeploymentEnvironmentLinks")
+    deployments Deployment[]
+    automations Automation[]
+
+    @@index([projectSourceId, deletedAt, id])
+    @@index([controllerMachineId, deletedAt, id])
+    @@index([buildMachineId, deletedAt, id])
+    @@index([edgeMachineId, deletedAt, id])
+    @@index([telemetryMachineId, deletedAt, id])
+    @@index([previewPullRequestId, purpose, deletedAt, id], map: "DeploymentEnvironment_preview_scope_idx")
+    @@index([contentArtifactId])
+}
+
+/// Chosen Environment principals: deployers (`purpose` 'deploy') and database editors ('dataEdit').
+/// `principalKind` is a PrincipalRefV1 kind (account, team, group); `principalTeamId` is set only for a group.
+model DeploymentEnvironmentDeployer {
+    environmentId String
+    environment DeploymentEnvironment @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+    purpose String
+    principalKind String
+    principalId String
+    principalTeamId String?
+    createdByAccountId String
+    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdAt DateTime @default(now())
+
+    @@id([environmentId, purpose, principalKind, principalId])
+}
+
+model DeploymentTargetLink {
+    domains DeploymentDomain[]
+    id String @id @default(cuid())
+    environmentId String
+    environment DeploymentEnvironment @relation("DeploymentEnvironmentLinks", fields: [environmentId], references: [id], onDelete: Restrict)
+    selectedByEnvironment DeploymentEnvironment? @relation("SelectedDeploymentRuntime")
+    previewEnvironments DeploymentEnvironment[] @relation("DeploymentPreviewTemplateTarget")
+    revision Int @default(1)
+    role String
+    sourceKind String
+    hostTargetId String?
+    pluginId String?
+    contributionLocalId String?
+    targetKind String
+    state String
+    machineId String?
+    machine Machine? @relation(fields: [machineId], references: [id], onDelete: Restrict)
+    installationId String?
+    activeDeploymentId String?
+    activeDeployment Deployment? @relation("UniformDeployment", fields: [activeDeploymentId], references: [id], onDelete: Restrict)
+    predecessorTargetLinkId String?
+    predecessorTargetLink DeploymentTargetLink? @relation("DeploymentTargetLinkPredecessor", fields: [predecessorTargetLinkId], references: [id], onDelete: Restrict)
+    successorTargetLinks DeploymentTargetLink[] @relation("DeploymentTargetLinkPredecessor")
+    detachedAt DateTime?
+    contentArtifactId String
+    contentArtifact Artifact @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
+    contentHeaderVersion Int
+    contentBodyVersion Int
+    createdByAccountId String
+    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+    deletedAt DateTime?
+    machines DeploymentTargetLinkMachine[]
+    deployments Deployment[] @relation("DeploymentReceiptTarget")
+
+    @@index([environmentId, role, deletedAt, id])
+    @@index([machineId, deletedAt, id])
+    @@index([pluginId, contributionLocalId])
+    @@index([contentArtifactId])
+}
+
+model DeploymentDomain {
+    id String @id @default(cuid())
+    environmentId String
+    environment DeploymentEnvironment @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+    targetLinkId String
+    targetLink DeploymentTargetLink @relation(fields: [targetLinkId], references: [id], onDelete: Restrict)
+    revision Int @default(1)
+    state String
+    /// Exact admitted native custody; null legacy rows cannot prove absence.
+    capturedPlacements Json?
+    contentArtifactId String
+    contentArtifact Artifact @relation(fields: [contentArtifactId], references: [id], onDelete: Restrict)
+    contentHeaderVersion Int
+    contentBodyVersion Int
+    createdByAccountId String
+    createdByAccount Account @relation(fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    observedAt DateTime?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+    deletedAt DateTime?
+
+    @@index([environmentId, deletedAt, id])
+    @@index([environmentId, state, id])
+    @@index([contentArtifactId])
+}
+
+model DeploymentTargetLinkMachine {
+    targetLinkId String
+    targetLink DeploymentTargetLink @relation(fields: [targetLinkId], references: [id], onDelete: Restrict)
+    machineId String
+    machine Machine @relation(fields: [machineId], references: [id], onDelete: Restrict)
+    position Int
+    installationId String
+    state String
+
+    @@id([targetLinkId, machineId])
+    @@unique([targetLinkId, position])
+    @@index([machineId, targetLinkId])
+}
+
+model Deployment {
+    id String @id @default(cuid())
+    environmentId String
+    environment DeploymentEnvironment @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+    targetLinkId String
+    targetLink DeploymentTargetLink @relation("DeploymentReceiptTarget", fields: [targetLinkId], references: [id], onDelete: Restrict)
+    uniformForLinks DeploymentTargetLink[] @relation("UniformDeployment")
+    revision Int @default(1)
+    operation String
+    state String
+    requestKey String
+    /// Attribution is cleared when the requester is erased; custody stays with the Environment.
+    requestedByAccountId String?
+    requestedByAccount Account? @relation(fields: [requestedByAccountId], references: [id], onDelete: SetNull)
+    actionOperationId String
+    /// Admitted Workflow cause, independent of requester and eventual approver.
+    originRunId String?
+    /// Approval Profile bound to the Session that admitted this deploy attempt.
+    approvalProfileId String?
+    acceptedRequestEnvelopeDigest String?
+    /// Reviewed Home Git execution inputs and provider outcome.
+    acceptedHostedOperation Json?
+    acceptedControllerMachineId String?
+    acceptedControllerInstallationId String?
+    acceptedBuildMachineId String?
+    acceptedBuildInstallationId String?
+    teardownProof Json?
+    predecessorDeploymentId String?
+    predecessorDeployment Deployment? @relation("DeploymentPredecessor", fields: [predecessorDeploymentId], references: [id], onDelete: Restrict)
+    successors Deployment[] @relation("DeploymentPredecessor")
+    restoreBackupId String?
+    rollbackOfDeploymentId String?
+    rollbackOfDeployment Deployment? @relation("DeploymentRollback", fields: [rollbackOfDeploymentId], references: [id], onDelete: Restrict)
+    rollbacks Deployment[] @relation("DeploymentRollback")
+    promotedFromDeploymentId String?
+    promotedFromDeployment Deployment? @relation("DeploymentPromotion", fields: [promotedFromDeploymentId], references: [id], onDelete: Restrict)
+    promotions Deployment[] @relation("DeploymentPromotion")
+    approvalId String?
+    cancelRequestedAt DateTime?
+    /// A settled Receipt retains history after the Artifact owner is erased.
+    contentArtifactId String?
+    contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: SetNull)
+    contentHeaderVersion Int
+    contentBodyVersion Int
+    requestedAt DateTime @default(now())
+    startedAt DateTime?
+    settledAt DateTime?
+
+    @@unique([environmentId, requestKey])
+    @@index([environmentId, requestedAt, id])
+    @@index([environmentId, state, id])
+    @@index([requestedByAccountId, state])
+    @@index([actionOperationId])
+    @@index([acceptedControllerMachineId, state, id])
+    @@index([acceptedBuildMachineId, state, id])
+    @@index([contentArtifactId])
+    // Native indexes in 20261206220000_stage1_worker_partial_indexes:
+    // Deployment_hosted_queued_id_idx: (id) WHERE state = queued;
+    // Deployment_hosted_running_startedAt_id_idx: (startedAt, id) WHERE state = running.
+    // Both require acceptedControllerMachineId IS NULL AND acceptedHostedOperation IS NOT NULL.
+    // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
+}
+
+/// Invite links are resolved only by authenticated Artifact sharing routes.
+model ArtifactSignedInLink {
+    artifactId        String   @id
+    artifact          Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+    createdByUserId   String
+    createdByUser     Account  @relation("ArtifactSignedInLinks", fields: [createdByUserId], references: [id])
+    tokenHash         Bytes    @unique
+    encryptedDataKey  Bytes?
+    createdAt         DateTime @default(now())
+    updatedAt         DateTime @updatedAt
+}
+
+/// Best-effort direct-copy projection; recipient Session state remains authoritative.
+model ArtifactTemplateAcceptedVersion {
+    artifactId          String
+    artifact            Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+    recipientAccountId  String
+    recipientAccount    Account @relation(fields: [recipientAccountId], references: [id], onDelete: Cascade)
+    copyId              String
+    acceptedVersion     String
+    reportedAt          DateTime @default(now())
+
+    @@id([artifactId, recipientAccountId, copyId])
 }
 
 model ArtifactRevision {
@@ -3530,50 +4638,35 @@ model ArtifactBlob {
     @@index([artifactId])
 }
 
-model ArtifactAccountGrant {
+model ArtifactGrant {
+    requiredByTeamPolicy Boolean @default(false)
+    id                 String @id @default(cuid())
     artifactId String
-    accountId String
-    accessLevel ShareAccessLevel
+    /// Provider database constraint enforces exactly one real principal FK to this selected arm.
+    principalKind      String
+    accountId          String?
+    teamId             String?
+    teamGroupId        String?
+    accessLevel        ShareAccessLevel
     createdByAccountId String
-    createdAt DateTime @default(now())
+    createdAt          DateTime @default(now())
 
     artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
-    account Account @relation("ArtifactAccountGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("ArtifactAccountGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+    account   Account? @relation("ArtifactGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
+    team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
+    createdBy Account @relation("ArtifactGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
 
-    @@id([artifactId, accountId])
+    @@unique([artifactId, accountId])
+    @@unique([artifactId, teamId])
+    @@unique([artifactId, teamGroupId])
     @@index([accountId, artifactId])
-}
-
-model ArtifactTeamGrant {
-    artifactId String
-    teamId String
-    accessLevel ShareAccessLevel
-    createdByAccountId String
-    createdAt DateTime @default(now())
-
-    artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
-    team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("ArtifactTeamGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
-
-    @@id([artifactId, teamId])
     @@index([teamId, artifactId])
-}
-
-model ArtifactGroupGrant {
-    artifactId String
-    teamGroupId String
-    accessLevel ShareAccessLevel
-    createdByAccountId String
-    createdAt DateTime @default(now())
-
-    artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
-    teamGroup TeamGroup @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
-    createdBy Account @relation("ArtifactGroupGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
-
-    @@id([artifactId, teamGroupId])
     @@index([teamGroupId, artifactId])
+    @@index([createdByAccountId])
 }
+
+
 
 model ArtifactKeyEnvelope {
     artifactId String
@@ -3597,8 +4690,8 @@ model ArtifactKeyEnvelope {
 
 /// Present-user selection and writable collection policy for one plugin on one Account.
 /// A release-less intent (`desiredVersion` null) is claimed by a daemon-selected
-/// (bundled/development) host; `releaseLessDeclaration` then holds its admitted
-/// normalized manifest and digest, and is null whenever a release is selected.
+/// (bundled/development) host; `releaseLessDeclaration` then holds digest
+/// references to admitted bodies, or a legacy inline declaration.
 model AccountPluginIntent {
     id                     String   @id @default(cuid())
     accountId              String
@@ -3606,14 +4699,27 @@ model AccountPluginIntent {
     pluginId               String
     desiredVersion         String?
     enabled                Boolean  @default(false)
+    projectScope           Json?
     offlineUiHosting       String   @default("disabled")
     writableCollections    Json
     releaseLessDeclaration Json?
+    declarationBodies      AccountPluginDeclarationBody[]
     revision               BigInt   @default(0)
     createdAt              DateTime @default(now())
     updatedAt              DateTime @updatedAt
 
     @@unique([accountId, pluginId])
+}
+
+/// Private immutable bodies held by a release-less plugin intent.
+model AccountPluginDeclarationBody {
+    accountId         String
+    pluginId          String
+    declarationDigest String
+    manifest          Json
+    intent            AccountPluginIntent @relation(fields: [accountId, pluginId], references: [accountId, pluginId], onDelete: Cascade)
+
+    @@id([accountId, pluginId, declarationDigest])
 }
 
 /// Immutable accepted portable release facts. Its database ID is deliberately internal;
@@ -3724,9 +4830,16 @@ model PluginWebhookEndpoint {
     webhookContributionId             String?
     handlerActionId                   String?
     sourceInstanceId                  String?
+    checkId                           String   @default("")
+    checkIdDigest                     String   @default("")
+    lastAcceptedAt                    DateTime?
     ensureIdempotencyKey              String?
     ensureRequestFingerprint          String?
     setupKind                         String?
+    telegramStatusNoticeBinding       Json?
+    /// Closed ExecutionTargetV1. NULL preserves an endpoint's legacy materialized Machine target.
+    executionTarget                   Json?
+    routingPolicy                     Json?
     routeId                           String
     route                             PluginWebhookRoute @relation("PluginWebhookRouteEndpoints", fields: [routeId], references: [id], onDelete: Restrict)
     accountRoute                      PluginWebhookRoute? @relation("PluginWebhookRouteAccountEndpoint")
@@ -3741,6 +4854,7 @@ model PluginWebhookEndpoint {
     /// status) derives `ready` from it, so an enabled endpoint the provider was never configured
     /// with is never reported as a working delivery path.
     providerConfirmedAt               DateTime?
+    providerRepositoryHookId          String?
     tombstoneExpiresAt                DateTime?
     targetMachineId                   String?
     targetMachineInstallationId       String?
@@ -3762,7 +4876,7 @@ model PluginWebhookEndpoint {
     operations PluginWebhookEndpointOperation[]
 
     @@unique([accountId, ensureIdempotencyKey])
-    @@unique([accountId, pluginId, webhookContributionId, sourceInstanceId], map: "plugin_webhook_endpoint_account_contribution_source_key")
+    @@unique([accountId, pluginId, webhookContributionId, sourceInstanceId, checkIdDigest], map: "plugin_webhook_endpoint_account_contribution_source_key")
     @@unique([routeId, providerInstallationId])
     @@index([tombstoneExpiresAt])
 }
@@ -3826,9 +4940,11 @@ model PluginWebhookDelivery {
     route                       PluginWebhookRoute @relation(fields: [routeId], references: [id], onDelete: Restrict)
     deliveryIdentityDigest      String   @unique
     verifierKind                String
-    targetMachineId             String
-    targetMachineInstallationId String
-    targetMaterializationId     String
+    /// Frozen ExecutionTargetV1. Preset deliveries leave the Machine binding empty until enrollment.
+    executionTarget             Json?
+    targetMachineId             String?
+    targetMachineInstallationId String?
+    targetMaterializationId     String?
     targetPluginId              String
     targetPluginVersion         String
     endpointRevision            Int
@@ -3854,6 +4970,10 @@ model PluginWebhookDelivery {
     revision                    Int      @default(0)
     lastErrorCode               String?
     automationAdmissionUnresolved Json?
+    statusNoticeSentAt          DateTime?
+    statusNoticeOutcome         String?
+    automationRunId             String?
+    repliedAt                   DateTime?
     terminalDisposition         String?
     succeededAt                 DateTime?
     deadLetteredAt              DateTime?
@@ -3867,6 +4987,7 @@ model PluginWebhookDelivery {
     updatedAt                   DateTime @updatedAt
 
     @@index([targetMachineId, targetMachineInstallationId, targetMaterializationId, state, nextAttemptAt], map: "plugin_webhook_delivery_target_claim_idx")
+    @@index([accountId, automationRunId], map: "plugin_webhook_delivery_account_run_idx")
     @@index([state, leaseExpiresAt])
     @@index([endpointId, state])
     @@index([accountId, state])
@@ -3961,9 +5082,103 @@ model UserKVStore {
     version   Int      @default(0)
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
+    grants TaskGrant[]
+    keyEnvelopes TaskKeyEnvelope[]
 
     @@unique([accountId, key])
     @@index([accountId])
+}
+
+/// Task content remains in the owning UserKVStore todo.<id> row.
+model TaskGrant {
+    id                 String @id @default(cuid())
+    taskId String
+    /// Provider database constraint enforces exactly one real principal FK to this selected arm.
+    principalKind      String
+    accountId          String?
+    teamId             String?
+    teamGroupId        String?
+    accessLevel        ShareAccessLevel
+    createdByAccountId String
+    createdAt          DateTime @default(now())
+
+    task UserKVStore @relation(fields: [taskId], references: [id], onDelete: Cascade)
+    account   Account? @relation("TaskGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
+    team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
+    createdBy Account @relation("TaskGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+
+    @@unique([taskId, accountId])
+    @@unique([taskId, teamId])
+    @@unique([taskId, teamGroupId])
+    @@index([accountId, taskId])
+    @@index([teamId, taskId])
+    @@index([teamGroupId, taskId])
+    @@index([createdByAccountId])
+}
+
+
+
+/// Owner and recipient copies of the resource data key share one envelope owner.
+model TaskKeyEnvelope {
+    taskId String
+    recipientAccountId String
+    encryptedDataKey Bytes
+    recipientContentPublicKeyFingerprint String
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    task UserKVStore @relation(fields: [taskId], references: [id], onDelete: Cascade)
+    recipient Account @relation("TaskKeyEnvelopeRecipient", fields: [recipientAccountId], references: [id], onDelete: Cascade)
+
+    @@id([taskId, recipientAccountId])
+    @@index([recipientAccountId, taskId])
+}
+
+/// Collection grants attach to the canonical Collection row.
+model PluginCollectionGrant {
+    id                 String @id @default(cuid())
+    rowDbId String
+    /// Provider database constraint enforces exactly one real principal FK to this selected arm.
+    principalKind      String
+    accountId          String?
+    teamId             String?
+    teamGroupId        String?
+    accessLevel        ShareAccessLevel
+    createdByAccountId String
+    createdAt          DateTime @default(now())
+
+    row PluginCollectionRow @relation(fields: [rowDbId], references: [id], onDelete: Cascade)
+    account   Account? @relation("PluginCollectionGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
+    team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
+    createdBy Account @relation("PluginCollectionGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+
+    @@unique([rowDbId, accountId])
+    @@unique([rowDbId, teamId])
+    @@unique([rowDbId, teamGroupId])
+    @@index([accountId, rowDbId])
+    @@index([teamId, rowDbId])
+    @@index([teamGroupId, rowDbId])
+    @@index([createdByAccountId])
+}
+
+
+
+/// Owner and recipient copies of the resource data key share one envelope owner.
+model PluginCollectionKeyEnvelope {
+    rowDbId String
+    recipientAccountId String
+    encryptedDataKey Bytes
+    recipientContentPublicKeyFingerprint String
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    row PluginCollectionRow @relation(fields: [rowDbId], references: [id], onDelete: Cascade)
+    recipient Account @relation("PluginCollectionKeyEnvelopeRecipient", fields: [recipientAccountId], references: [id], onDelete: Cascade)
+
+    @@id([rowDbId, recipientAccountId])
+    @@index([recipientAccountId, rowDbId])
 }
 
 //
@@ -3973,6 +5188,7 @@ model UserKVStore {
 /// Immutable normalized collection contract. Plugin package/release identity is intentionally
 /// absent: rows retain the semantic contract that owns their schema, projections, and indexes.
 model PluginCollectionContract {
+    usage PluginCollectionContractUsage[]
     id                String   @id @default(cuid())
     pluginId          String
     collectionId      String
@@ -4033,6 +5249,29 @@ model PluginCollectionCandidatePreparationStage {
     @@index([accountId, sourceRowDbId], map: "PluginCollectionCandidatePreparationStage_source_idx")
 }
 
+/// Exact live-row totals maintained in the canonical Account-fenced write transaction.
+model PluginCollectionUsage {
+    accountId String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    pluginId String
+    collectionId String
+    rows BigInt @default(0)
+    encodedBytes BigInt @default(0)
+
+    @@id([accountId, pluginId, collectionId])
+}
+
+/// Retains each immutable quota policy while this Account has live rows using it.
+model PluginCollectionContractUsage {
+    accountId String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    contractId String
+    contract PluginCollectionContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+    rows BigInt @default(0)
+
+    @@id([accountId, contractId])
+}
+
 /// One logical collection row. Its private envelope and server-readable projections are split so
 /// encrypted Accounts never duplicate a declared projection inside private content.
 model PluginCollectionRow {
@@ -4053,17 +5292,20 @@ model PluginCollectionRow {
     updatedAt      DateTime @updatedAt
     deletedAt      DateTime?
 
+    grants PluginCollectionGrant[]
+    keyEnvelopes PluginCollectionKeyEnvelope[]
+
     projections      PluginCollectionProjection[]
     sourceRelations  PluginCollectionRelation[]
     candidatePreparationStages PluginCollectionCandidatePreparationStage[] @relation("PluginCollectionCandidatePreparationSourceRow")
 
     @@unique([accountId, pluginId, collectionId, rowId], map: "PluginCollectionRow_account_identity_key")
-    @@index([accountId, pluginId, collectionId, deletedAt], map: "PluginCollectionRow_account_live_idx")
+    @@index([accountId, pluginId, collectionId, deletedAt, revision], map: "PluginCollectionRow_account_live_idx")
+    @@index([accountId, pluginId, collectionId, deletedAt, updatedAt, id], map: "PluginCollectionRow_own_recency_idx")
+    @@index([pluginId, collectionId, deletedAt, updatedAt, id], map: "PluginCollectionRow_shared_recency_idx")
     @@index([accountId, pluginId, collectionId, contractDigest], map: "PluginCollectionRow_account_contract_idx")
-    /// Serves the Account-wide live-row keyset walk the quota census performs
-    /// before and after every Collection mutation batch. The three indexes above
-    /// all lead with the collection identity, so without this one the census
-    /// falls back to the primary key and filters out every other tenant's rows.
+    /// Serves Account-wide activation scans and explicit usage recomputation.
+    /// Ordinary mutations read retained totals and only their changed rows.
     @@index([accountId, deletedAt, id], map: "PluginCollectionRow_account_live_scan_idx")
 }
 
@@ -4106,6 +5348,7 @@ model PluginCollectionProjection {
 /// Per-Account index build/readiness state. The internal fixed-width id keeps the physical
 /// index-entry key portable while public cursors retain the logical contract/index identity.
 model PluginCollectionIndexState {
+    quotaPrefixCounts Json @default("{}")
     id                    String   @id @default(cuid())
     accountId             String
     account               Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
@@ -4173,6 +5416,8 @@ model PluginCollectionRelation {
 model ReviewComment {
     id                   String   @id
     accountId            String   @map("account_id")
+    reviewId             String?  @map("review_id")
+    roundOrdinal         Int?     @map("round_ordinal")
     projectId            String?  @map("project_id")
     workspaceJson        String?  @map("workspace_json")
     workspaceId          String?  @map("workspace_id")
@@ -4212,9 +5457,14 @@ model ReviewComment {
     updatedAt            BigInt   @map("updated_at")
 
     account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    review Artifact? @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+    appearances ReviewCommentAppearance[]
     events  ReviewCommentEvent[]
     publicationCorrelations ReviewCommentPublicationCorrelation[]
 
+    @@unique([reviewId, findingIdentity], map: "review_comments_review_finding_identity_key")
+    @@index([reviewId, roundOrdinal])
+    @@index([reviewId, state, updatedAt])
     @@index([projectId, state, updatedAt])
     @@index([projectId, runId, updatedAt])
     @@index([projectId, engineId, updatedAt])
@@ -4222,6 +5472,22 @@ model ReviewComment {
     @@unique([accountId, createClientMutationId], map: "review_comments_account_create_mutation_key")
     @@unique([accountId, findingScopeKey], map: "review_comments_account_finding_scope_key")
     @@map("review_comments")
+}
+
+model ReviewCommentAppearance {
+    reviewId String @map("review_id")
+    commentId String @map("comment_id")
+    roundOrdinal Int @map("round_ordinal")
+    sourceKey String @map("source_key")
+    runId String @map("run_id")
+    reviewerId String @map("reviewer_id")
+    machineId String? @map("machine_id")
+    sessionId String? @map("session_id")
+    comment ReviewComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+    @@id([commentId, roundOrdinal, sourceKey])
+    @@index([reviewId, roundOrdinal])
+    @@map("review_comment_appearances")
 }
 
 model ReviewCommentEvent {
@@ -4371,83 +5637,41 @@ enum ShareAccessLevel {
     admin
 }
 
-/// Direct session share between users (friend-to-friend sharing)
-model SessionShare {
-    id                String           @id @default(cuid())
-    sessionId         String
-    session           Session          @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-    sharedByUserId    String
-    sharedByUser      Account          @relation("SharedBySessions", fields: [sharedByUserId], references: [id])
-    sharedWithUserId  String
-    sharedWithUser    Account          @relation("SharedWithSessions", fields: [sharedWithUserId], references: [id])
-    accessLevel       ShareAccessLevel @default(view)
-    /// Whether this recipient can approve permission prompts for this session (delegated to the owner daemon)
-    canApprovePermissions Boolean       @default(false)
-    createdAt         DateTime         @default(now())
-    updatedAt         DateTime         @updatedAt
-    accessLogs        SessionShareAccessLog[]
-
-    @@unique([sessionId, sharedWithUserId])
-    @@index([sharedWithUserId])
-    @@index([sharedByUserId])
-    @@index([sessionId])
-}
-
-/// One Session access grant to a whole Team.
-///
-/// Team membership itself is never copied into rows here: the grant is durable and
-/// membership is evaluated live, so removing a member revokes their access without
-/// touching this row. `effectiveAt` is minted once by the canonical grant service
-/// from the same transaction-scoped database clock that mints Lane 01 membership
-/// horizons, and is preserved by later desired-state replacements, because it is the
-/// only fact that can decide a `from_membership` member's historical access.
-model SessionTeamGrant {
+/// Session grants keep the released direct-share identity.
+model SessionGrant {
+    id                    String @id @default(cuid())
     sessionId             String
-    teamId                String
+    /// Provider database constraint enforces one principal arm and its Session history fields.
+    principalKind         String
+    accountId             String? @map("sharedWithUserId")
+    teamId                String?
+    teamGroupId           String?
+    createdByAccountId    String? @map("sharedByUserId")
     accessLevel           ShareAccessLevel @default(view)
-    canApprovePermissions Boolean          @default(false)
-    /// Set only by the Team session-policy composition; never accepted from a client.
-    requiredByTeamPolicy  Boolean          @default(false)
-    effectiveAt           DateTime
+    canApprovePermissions Boolean @default(false)
+    requiredByTeamPolicy  Boolean @default(false)
+    effectiveAt           DateTime?
+    createdAt             DateTime @default(now())
+    updatedAt             DateTime @updatedAt
 
-    session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-    team    Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    session   Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+    account   Account? @relation("SharedWithSessions", fields: [accountId], references: [id], onDelete: Restrict)
+    createdBy Account? @relation("SharedBySessions", fields: [createdByAccountId], references: [id], onDelete: Restrict)
+    team      Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
 
-    @@id([sessionId, teamId])
-    @@index([teamId, sessionId])
+    @@unique([sessionId, accountId], map: "SessionShare_sessionId_sharedWithUserId_key")
+    @@unique([sessionId, teamId], map: "SessionShare_sessionId_teamId_key")
+    @@unique([sessionId, teamGroupId], map: "SessionShare_sessionId_teamGroupId_key")
+    @@index([accountId, sessionId], map: "SessionShare_sharedWithUserId_sessionId_idx")
+    @@index([teamId, sessionId], map: "SessionShare_teamId_sessionId_idx")
+    @@index([teamGroupId, sessionId], map: "SessionShare_teamGroupId_sessionId_idx")
+    @@index([createdByAccountId], map: "SessionShare_sharedByUserId_idx")
+    @@index([sessionId], map: "SessionShare_sessionId_idx")
+    @@map("SessionShare")
 }
 
-/// One Session access grant to a flat Team Group. The Group reaches its Team through
-/// its own relation, so no redundant `teamId` column is stored here.
-model SessionGroupGrant {
-    sessionId             String
-    teamGroupId           String
-    accessLevel           ShareAccessLevel @default(view)
-    canApprovePermissions Boolean          @default(false)
-    effectiveAt           DateTime
 
-    session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-    teamGroup TeamGroup @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
-
-    @@id([sessionId, teamGroupId])
-    @@index([teamGroupId, sessionId])
-}
-
-/// Access log for direct session shares
-model SessionShareAccessLog {
-    id             String       @id @default(cuid())
-    sessionShareId String
-    sessionShare   SessionShare @relation(fields: [sessionShareId], references: [id], onDelete: Cascade)
-    userId         String
-    user           Account      @relation("SessionShareAccessLogs", fields: [userId], references: [id])
-    accessedAt     DateTime     @default(now())
-    ipAddress      String?
-    userAgent      String?
-
-    @@index([sessionShareId])
-    @@index([userId])
-    @@index([accessedAt])
-}
 
 /// Public stored-content share; the physical name preserves released Session rows.
 model PublicSessionShare {
@@ -4476,8 +5700,6 @@ model PublicSessionShare {
     updatedAt         DateTime                  @updatedAt
     accessLogs        PublicShareAccessLog[]
 
-    @@index([tokenHash])
-    @@index([sessionId])
 }
 
 /// Access log for public session shares
@@ -4498,6 +5720,41 @@ model PublicShareAccessLog {
 }
 
 // Pre-Session reservations; Session/Machine rows deliberately do not exist yet.
+/// Ciphertext delivery subordinate to the binding CAS; never a public grant projection.
+model MachineSecretGrant {
+    /// Exact canonical subject digest fits every provider's primary-key byte boundary.
+    subjectKey String @id
+    kind String
+    machineId String
+    installationId String
+    environmentId String?
+    resourceId String?
+    resourceRevision Int?
+    phase String?
+    name String?
+    providerPluginId String?
+    providerLocalId String?
+    connectorId String?
+    contentEnvelope String
+    /// Session grants: the one Session this credential was delivered for.
+    sessionId String?
+    /// Session connected-service grants: the qualified connected account id.
+    connectedAccountId String?
+    /// Refresh write-back (R6): the refreshed credential sealed write-only to the
+    /// Account X-Wing key, pending import by a trusted device; never Machine-readable.
+    accountRefreshEnvelope String?
+
+    machine Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+    environment DeploymentEnvironment? @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+    resource SavedSecretResource? @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+    session Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+    @@index([environmentId, machineId, installationId], map: "MSG_environment_installation_idx")
+    @@index([machineId, installationId], map: "MSG_installation_idx")
+    @@index([resourceId], map: "MSG_resource_idx")
+    @@index([sessionId, machineId, installationId], map: "MSG_session_installation_idx")
+}
+
 model EphemeralRunnerActivation {
     id                         String   @id
     creatorAccountId           String
@@ -4528,4 +5785,95 @@ model EphemeralRunnerActivation {
     updatedAt                  DateTime @updatedAt
 
     @@index([creatorAccountId, draftId])
+}
+
+
+model CommunityIndexListing {
+    id                  String    @id @default(cuid())
+    slug                String    @unique
+    kind                String
+    publisherAccountId  String?
+    publisher           Account?  @relation(fields: [publisherAccountId], references: [id], onDelete: SetNull)
+    publisherByline     String
+    title               String
+    summary             String
+    markdownDescription String
+    galleryKeys         Json
+    tags                Json
+    cover               String?
+    category            String?
+    license             String
+    status              String    @default("live")
+    restrictionReason   String?
+    restrictedBy        String?
+    restrictedAt        DateTime?
+    createdAt           DateTime  @default(now())
+    updatedAt           DateTime  @updatedAt
+    versions            CommunityIndexVersion[]
+    reports             CommunityIndexReport[]
+    uses                CommunityIndexUse[]
+    likes               CommunityIndexLike[]
+
+    @@index([publisherAccountId, updatedAt, id], map: "community_listing_publisher_order")
+    @@index([status, slug], map: "community_listing_discovery")
+}
+
+model CommunityIndexVersion {
+    id           String   @id @default(cuid())
+    listingId    String
+    listing      CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    version      String
+    changelog    String?
+    payloadBytes Bytes
+    assetPackMetadata Json?
+    byteSize     BigInt
+    createdAt    DateTime @default(now())
+
+    @@unique([listingId, version], map: "community_version_exact")
+    @@index([listingId, createdAt, id], map: "community_version_order")
+}
+
+model CommunityIndexReport {
+    id                String   @id @default(cuid())
+    listingId         String
+    listing           CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    reporterAccountId String?
+    reporter          Account? @relation(fields: [reporterAccountId], references: [id], onDelete: SetNull)
+    kind              String
+    details           String
+    status            String   @default("open")
+    createdAt         DateTime @default(now())
+
+    @@index([status, createdAt, id], map: "community_report_queue")
+    @@index([listingId, status], map: "community_report_listing_status")
+}
+
+model CommunityIndexUse {
+    listingId String
+    listing   CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@id([listingId, accountId])
+    @@index([accountId], map: "community_use_account")
+}
+
+model CommunityIndexLike {
+    listingId String
+    listing   CommunityIndexListing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@id([listingId, accountId])
+    @@index([accountId], map: "community_like_account")
+}
+
+model CommunityIndexFollow {
+    creatorAccountId  String
+    creator           Account @relation("CommunityIndexFollowCreator", fields: [creatorAccountId], references: [id], onDelete: Cascade)
+    followerAccountId String
+    follower          Account @relation("CommunityIndexFollowFollower", fields: [followerAccountId], references: [id], onDelete: Cascade)
+
+    @@id([creatorAccountId, followerAccountId])
+    @@index([followerAccountId, creatorAccountId], map: "community_follow_follower_first")
 }

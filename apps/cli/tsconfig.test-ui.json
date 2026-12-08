@@ -6,40 +6,42 @@
       "dom",
       "dom.iterable",
       "es2018.asynciterable",
-      "es2020",
-      "es2022"
+      "es2024"
     ]
   },
   "references": [
     {
       "path": "./tsconfig.source.json"
-    },
-    {
-      "path": "../ui/tsconfig.source.json"
     }
   ],
   "files": [
-    "src/agent/runtime/capabilitySelectionSynchronizer.test.ts",
+    "src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge.connectedServicesResume.test.ts",
     "src/api/machine/rpcHandlers.voiceInferenceStreaming.test.ts",
-    "src/capabilities/installJobs/agentInstallJobOwner.definition.test.ts",
-    "src/capabilities/installJobs/agentInstallJobOwner.test.ts",
-    "src/capabilities/snapshots/cliSnapshot.inventory.test.ts",
     "src/daemon/browser/actions/sandbox.actions.test.ts",
     "src/daemon/computer/driver/nativeInputRecovery.test.ts",
-    "src/daemon/computer/source.relay.test.tsx",
     "src/daemon/externalActions/executeExternalAction.filesystemApprovals.test.ts",
     "src/daemon/local/services/launch/feed.test.ts",
     "src/daemon/local/services/launch/projectDeclarations.test.ts",
+    "src/daemon/local/services/preview/routes.test.ts",
+    "src/daemon/local/services/runtime.test.ts",
     "src/daemon/machine/metadata.test.ts",
-    "src/daemon/workflows/composedWorkflowHarness.test.ts",
+    "src/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen.test.ts",
+    "src/daemon/startup/managedMachineActionAdapter.test.ts",
+    "src/daemon/workflows/production.test.ts",
     "src/lsp/languageServerHost.test.ts",
-    "src/mcp/runtime/resolveRunnerMcpServers.test.ts",
+    "src/machines/managed/acquire.test.ts",
+    "src/mcp/server/registerHappierMcpBuiltInTools.approvalCorrelation.test.ts",
+    "src/plugins/projection/registry/projection/installedProviderDeclarations.integration.test.ts",
     "src/plugins/projection/registry/projection/v2.agentUiBehavior.test.ts",
-    "src/plugins/projection/registry/projection/v2.test.ts",
     "src/plugins/runtime/runtimeCore/plugin/session.test.ts",
+    "src/providers/probe/runtimeServices.test.ts",
+    "src/rpc/handlers/approvals.requesterTransport.test.ts",
     "src/rpc/handlers/capabilities.connectedServicesPreflight.test.ts",
     "src/rpc/handlers/daemonContributionRegistryProjection.executionOriginIdentity.test.ts",
-    "src/rpc/handlers/sessionControls.skillOrigin.test.ts",
+    "src/rpc/handlers/daemonContributionRegistryProjection.workflowMaterialization.test.ts",
+    "src/rpc/handlers/daemonMachineGuard.activityStore.test.ts",
+    "src/rpc/handlers/daemonMachineGuard.viewStore.test.ts",
+    "src/session/actions/createCliActionExecutor.localServices.test.ts",
     "src/session/external/claudeLinkedTranscript.test.ts"
   ],
   "include": [],

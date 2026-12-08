@@ -1,18 +1,28 @@
 import { MachineAccessRecipientCensusResponseV1Schema, MachineAccessRefusalV1Schema, MachineRecipientKeyEnvelopeCommitInputV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema, type MachineAccessRecipientCensusResponseV1, type MachineKeyPreparationResultV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isMachineRetiredForKeyPreparationV1, MachineDataKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
 import { MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
+import { resolveScopedMachineContentKeyPreparation } from '@/sync/encryption/scopedAccountEncryption';
 import { prepareCurrentMachineDataKeyEnvelopes } from '@/sync/encryption/prepareCurrentMachineDataKeyEnvelopes';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
+import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
+
+/** A shipped phone without its required native worker names that cause, not an unavailable Machine. */
+async function carryNativeWorkerFailure<T>(open: () => Promise<T>): Promise<T> {
+    try {
+        return await open();
+    } catch (error) {
+        throw error instanceof NativeCryptoWorkerUnavailableError ? new MachineDataKeyPreparationErrorV1(error.code) : error;
+    }
+}
 
 /** One captured Home/Account authority owns the entire physical continuation. */
 export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
@@ -20,6 +30,8 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
     machineId: string;
     /** First observation from this scope's authenticated list; never a warm display row. */
     initialMachineRow?: MachinePublishedRowV1;
+    /** Automatic wakes settle on an empty first census without a second confirmation GET. */
+    settleOnEmptyFirstPage?: boolean;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     /** Trusted lifecycle dependency, never a public grant/Action parameter. */
@@ -56,15 +68,15 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
             let preparedOwner: Awaited<ReturnType<NonNullable<typeof authority.context.encryption>['prepareMachineContentKey']>> | null = null;
             let observedOwner: ReturnType<typeof MachinePublishedRowV1Schema.parse> | null = null;
             let initialMachineRow = params.initialMachineRow;
-            const observeMachine = async () => {
+            const observeMachine = async (custodianRecovery = false) => {
                 guard.check();
                 if (!isCurrent()) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
                 // C40 admits the exact published basis and conditional transition;
                 // the fresh recipient census separately reauthorizes delivery.
                 // Consume the list observation once so conflict/unknown outcomes
                 // always read the Home again.
-                const payload = initialMachineRow === undefined
-                    ? await request(`/v1/machines/${encodeURIComponent(params.machineId)}`)
+                const payload = custodianRecovery || initialMachineRow === undefined
+                    ? await request(`/v1/machines/${encodeURIComponent(params.machineId)}${custodianRecovery ? '/content-key/transition' : ''}`)
                     : { machine: initialMachineRow };
                 initialMachineRow = undefined;
                 if (!payload || typeof payload !== 'object' || !('machine' in payload)) throw new MachineDataKeyPreparationErrorV1('machine_unavailable');
@@ -72,26 +84,28 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                 return observedOwner;
             };
             const encryption = authority.context.encryption;
+            const contentKeyPreparation = params.resolveTransferableMachineDataKey ? null
+                : await resolveScopedMachineContentKeyPreparation({ serverId: authority.scope.serverId,
+                    serverUrl: authority.context.targetServerUrl,
+                    credentials: authority.context.credentials ?? { token: authority.context.token } });
             return prepareCurrentMachineDataKeyEnvelopes({
                 serverId: authority.scope.serverId, machineId: params.machineId,
                 isHostScopeCurrent: isCurrent,
-                ...(!params.resolveTransferableMachineDataKey && encryption ? {
+                ...(params.settleOnEmptyFirstPage !== undefined ? { settleOnEmptyFirstPage: params.settleOnEmptyFirstPage } : {}),
+                ...(contentKeyPreparation ? {
                     ownerPreparation: {
                         accountId: authority.scope.accountId,
                         observeMachine,
                         prepareContentKey: async () => {
-                            preparedOwner = await encryption.prepareMachineContentKey({ machineId: params.machineId,
+                            preparedOwner = await contentKeyPreparation.prepare({ machineId: params.machineId,
                                 custodianAccountId: authority.scope.accountId, isCurrent, signal: guard.signal,
-                                readAccountMode: async () => {
-                                    guard.check();
-                                    const result = await fetchAccountEncryptionMode(authority.context.credentials ?? { token: authority.context.token }, {
-                                        request: (path, init) => authority.request(path, { ...init, signal: guard.signal }),
-                                    });
-                                    guard.check();
-                                    if (!isCurrent()) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
-                                    return result.mode;
-                                },
                                 observe: async () => {
+                                    if (contentKeyPreparation.accountMode === 'plain') {
+                                        observedOwner = null;
+                                        // Ordinary plain readers withhold historical ciphertext.
+                                        // The existing original-custodian snapshot owns recovery.
+                                        return observeMachine(true);
+                                    }
                                     // The owner lifecycle has just admitted this exact row.
                                     // Consume it once; conflict/unknown-outcome observations
                                     // still read the Home afresh before accepting a winner.
@@ -111,7 +125,7 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         },
                     },
                 } : {}),
-                resolveTransferableMachineDataKey: async page => {
+                resolveTransferableMachineDataKey: page => carryNativeWorkerFailure(async () => {
                     if (params.resolveTransferableMachineDataKey) return params.resolveTransferableMachineDataKey(page);
                     // The authenticated Manage worklist owns permission and currentness. Foreign
                     // tuples only exist after conditional recipient delivery. The custodian's
@@ -126,8 +140,11 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         }
                         return preparedOwner.encryptionKey;
                     }
-                    return await authority.context.encryption?.decryptEncryptionKey(page.callerDataEncryptionKey) ?? null;
-                },
+                    return await encryption.decryptEncryptionKey(page.callerDataEncryptionKey, {
+                        ...authority.scope, dataKeyPurpose: 'machine', workClass: 'interactive',
+                        signal: guard.signal, shouldContinue: isCurrent,
+                    });
+                }),
                 transport: {
                     fetchPage: async cursor => {
                         const query = new URLSearchParams({ state: 'action_required' });
@@ -227,10 +244,13 @@ export async function prepareMachineDataKeyEnvelopesForMachines(params: Readonly
                 invalidated: false, unprepared: false });
             return;
         }
-        const initialMachineRow = publishedRow ? MachinePublishedRowV1Schema.parse({ ...publishedRow,
-            daemonState: publishedRow.daemonState ?? null, daemonStateVersion: publishedRow.daemonStateVersion ?? 0 }) : undefined;
+        const initialMachineRow = publishedRow && !publishedRow.historicalContentOmitted
+            ? MachinePublishedRowV1Schema.parse({ ...publishedRow,
+                daemonState: publishedRow.daemonState ?? null, daemonStateVersion: publishedRow.daemonStateVersion ?? 0 })
+            : undefined;
         const result: Promise<void> = prepareMachineDataKeyEnvelopesDetachedForScope({ scope: params.scope, machineId: machine.id,
             ...(initialMachineRow ? { initialMachineRow } : {}),
+            settleOnEmptyFirstPage: true,
             isCurrent: params.isCurrent }).then(prepared => {
             if (prepared.kind !== 'prepared') entry.unprepared = true;
             if (entry.invalidated || !params.isCurrent()) {

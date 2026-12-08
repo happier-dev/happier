@@ -1,20 +1,22 @@
 import type { MachineGuardViewV1, MachineGuardWatchInputV1, MachineGuardWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
+import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { MachineVitalsSampler } from '../../vitals/createMachineVitalsSampler';
 import type { MachineResourcesPolicyRuntime } from '../../resources/machineResourcesPolicy';
 import type { createProcessOwnershipRuntime } from '../../processes/ownership/processOwnershipRuntime';
 import type { GuardFacts, GuardOwnership } from '../guardPlanner';
 import type { ActivityLog } from '../activityLog';
 import { projectGuardActivityRowsForRequester } from '../activityLog';
-import { MACHINE_WATCH_WINDOW_MS } from '@happier-dev/protocol/rpc/machineWatchWindow';
 import { createParkWatch } from '../../lifecycle/parkWatch';
 import { waitForChangeOrDeadline } from '../../lifecycle/waitForChangeOrDeadline';
+import type { LiveWorkReadScopeV1 } from '../../lifecycle/managedActivity';
 import { projectGuardLadderV1, type GuardTarget } from '../guardPlanner';
 import type { RequesterWorkAttributionV1 } from '../../lifecycle/requesterWorkAttribution';
 import type { createGuardRuntime } from '../guardRuntime';
 import type { MachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import { attributeMachineUsage } from '@happier-dev/protocol/machines/resources/machineUsageAttribution';
 import { processTotals } from '../../processes/view/projectMachineProcesses';
+import { resolveTrackedSessionRuntimeAgentId } from '../../sessions/resolveTrackedSessionCatalogAgentId';
 
 export type GuardTerminalPreview = Readonly<{
   terminalId: string; terminalKey: string; label: string; idleMs: number; eligible: boolean;
@@ -25,10 +27,11 @@ export type GuardTerminalPreview = Readonly<{
 
 export type GuardViewRequester = Readonly<{ serverId: string; accountId: string; isCustodian: boolean; machineId?: string; installationId?: string }>;
 export type GuardWatchInput = Readonly<{
-  policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe'>;
+  policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribeKey'>;
   sampler: Pick<MachineVitalsSampler, 'latest' | 'demand' | 'subscribe' | 'samplesSince'>;
   ownership: Pick<ReturnType<typeof createProcessOwnershipRuntime>, 'readOwners'>;
-  readFacts(ownership: GuardOwnership, signal?: AbortSignal): Promise<GuardFacts>;
+  /** Fresh when `scope` is omitted; `changed` only for the Guard's own planning tick. */
+  readFacts(ownership: GuardOwnership, signal?: AbortSignal, scope?: LiveWorkReadScopeV1): Promise<GuardFacts>;
   readState(): MachineGuardStateV1;
   readTarget(): Readonly<{ serverId: string; machineId: string; installationId: string }>;
   activityLog: Pick<ActivityLog, 'list' | 'subscribe'>;
@@ -45,26 +48,52 @@ export class GuardViewUnavailableError extends Error {
     super(reason); this.name = 'GuardViewUnavailableError';
   }
 }
+const GUARD_SUMMARY_INTERVAL_MS = 15_000;
+
 export function createGuardWatch(input: GuardWatchInput) {
   const nowMs = input.nowMs ?? Date.now;
-  type Read = Readonly<{ facts: GuardFacts; view: MachineGuardViewV1; since: number; now: number; terminalRows?: readonly GuardTerminalPreview[] }>;
-  type Watcher = { requester: GuardViewRequester; view: MachineGuardViewV1; since: number;
+  type Read = Readonly<{ facts: GuardFacts; view: MachineGuardViewV1; now: number; terminalRows?: readonly GuardTerminalPreview[] }>;
+  type Watcher = { requester: GuardViewRequester; view?: MachineGuardViewV1; since: number;
     error?: unknown; notify: () => void };
   const watchers = new Set<Watcher>();
   const lifetime = new AbortController();
   let stopped = false;
-  // Only the comparison value survives an answer; no census table or planner facts are resident.
+  // Retain the shared read only while observation has consumers.
+  let observed: (Read & { revision: number }) | undefined;
   let fingerprint: string | undefined;
+  let measurementFingerprint: string | undefined;
   let since = 0;
   let releases: Array<() => void> = [];
   let observation: AbortController | undefined;
   let refreshing: Promise<void> | null = null;
   let refreshAgain = false;
-  const comparison = (view: MachineGuardViewV1) => JSON.stringify({ ...view,
-    // Elapsed display time is not an owner change and must not prevent a watch from parking.
-    idle: view.idle.map(({ idleMs: _idleMs, ...row }) => row),
-    idleTerminals: view.idleTerminals?.map(({ idleMs: _idleMs, ...row }) => row),
-  });
+  let pendingSummary: MachineVitalsSampleV1 | undefined;
+  const byRef = (a: { ref: string }, b: { ref: string }) => a.ref.localeCompare(b.ref);
+  const publish = (view: MachineGuardViewV1, fromSummary = false): number => {
+    const { policyRevision: _policyRevision, ladder, leftBehind, ...guard } = view;
+    // Native RSS, footprint ordering, and host memory estimates advance on the sampler's summary cadence.
+    const next = JSON.stringify({ ...guard,
+      idle: view.idle.map(({ idleMs: _idleMs, ...row }) => row),
+      idleTerminals: view.idleTerminals?.map(({ idleMs: _idleMs, ...row }) => row),
+      leftBehind: { count: leftBehind.count, footprintReported: leftBehind.footprintBytes !== null },
+      ladder: {
+        steps: ladder.steps.map(({ freesAboutBytes: _bytes, candidates, ...step }) => ({ ...step,
+          candidates: candidates.map(({ footprintBytes: _footprint, ...row }) => row).sort(byRef),
+        })),
+        excluded: ladder.excluded.map(({ footprintBytes, ...row }) => ({ ...row, footprintReported: footprintBytes !== null })).sort(byRef),
+        workingSessions: ladder.summary.workingSessions,
+        leftAloneSessions: ladder.summary.leftAloneSessions,
+      },
+    });
+    if (next === fingerprint && !fromSummary) return since;
+    const measurements = JSON.stringify([ladder, leftBehind.footprintBytes]);
+    if (next !== fingerprint || measurements !== measurementFingerprint) {
+      fingerprint = next;
+      measurementFingerprint = measurements;
+      since++;
+    }
+    return since;
+  };
 
   const assertAvailable = (signal?: AbortSignal) => {
     if (stopped) throw new GuardViewUnavailableError('stopped');
@@ -110,7 +139,7 @@ export function createGuardWatch(input: GuardWatchInput) {
         + (read.terminalRows?.length ?? 0) - (terminals?.length ?? 0),
       leftBehind: { ...read.view.leftBehind, footprintBytes: null } };
   };
-  const read = async (signal?: AbortSignal): Promise<Read> => {
+  const read = async (signal?: AbortSignal, summarySample?: MachineVitalsSampleV1): Promise<Read> => {
     const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
     assertAvailable(combined);
     let result!: Read;
@@ -124,7 +153,7 @@ export function createGuardWatch(input: GuardWatchInput) {
       const policy = input.policy.read();
       if (policy.status !== 'ready') throw new GuardViewUnavailableError('policy_unavailable');
       let facts = input.sessionState.observeFacts(capturedFacts);
-      const memory = input.sampler.latest()?.memory;
+      const memory = (summarySample ?? input.sampler.latest())?.memory;
       if (memory?.reported && ownership.status === 'ok') {
         const native = new Map(ownership.snapshot.rows.map(row => [row.pid, row]));
         const totals = (rows: typeof ownership.rows) => processTotals(rows.map(row => ({ memoryBytes: native.get(row.pid)?.memory?.bytes ?? null })));
@@ -142,7 +171,6 @@ export function createGuardWatch(input: GuardWatchInput) {
         if (target.kind !== 'session' || !target.tracked.happySessionId) return [];
         const sessionRef = target.tracked.happySessionId;
         const session = target.tracked;
-        const metadata = session.happySessionMetadataFromLocalWebhook;
         const settledAt = target.eligibility.eligible ? target.eligibility.settledAt
           : facts.inventory.items.find(item => item.ownerRef === session && item.category === 'session')?.settledAt;
         const keptAt = input.sessionState.readKeepRunningAnchor(sessionRef);
@@ -151,7 +179,7 @@ export function createGuardWatch(input: GuardWatchInput) {
         const reason = target.eligibility.eligible ? undefined : target.eligibility.reasons[0]?.kind ?? 'activity_unknown';
         // A countdown is a live runtime warning, never a preview promise from a configured rule.
         const stopAt = input.sessionState.readSessionWarning(sessionRef)?.stopAt;
-        return [{ sessionRef, title: target.label, agentId: metadata?.flavor ?? '',
+        return [{ sessionRef, title: target.label, agentId: resolveTrackedSessionRuntimeAgentId(session) ?? '',
           status: reason || keptRunning && stopAt === undefined ? 'kept' as const
             : stopAt === undefined ? 'not_yet' as const : 'stops_at' as const,
           ...(reason ? { reason } : keptRunning && stopAt === undefined ? { reason: 'kept_running' as const } : {}),
@@ -164,9 +192,7 @@ export function createGuardWatch(input: GuardWatchInput) {
         leftBehind: input.readLeftBehind(ownership), keepAwake: { holding: state.keepAwakeHolding, workingSessions: ladder.summary.workingSessions },
         ...(retentionRef ? { managed: { retentionRef } } : {}), recentActivity: activity.entries, recentActivityOthers: 0,
         othersWorkCount: 0 };
-      const next = comparison(view);
-      if (next !== fingerprint) { fingerprint = next; since++; }
-      result = { facts, view, since, now, terminalRows };
+      result = { facts, view, now, terminalRows };
     } });
     // With no deadline, a non-cancelled wait returns only after the whole read assigned its result.
     assertAvailable(combined);
@@ -180,6 +206,8 @@ export function createGuardWatch(input: GuardWatchInput) {
   };
   const releaseObservation = () => {
     observation?.abort(); observation = undefined;
+    observed = undefined;
+    pendingSummary = undefined;
     for (const release of releases.splice(0)) release();
   };
   const refresh = () => {
@@ -190,13 +218,18 @@ export function createGuardWatch(input: GuardWatchInput) {
         refreshAgain = false;
         const signal = observation?.signal;
         if (!signal) return;
+        observed = undefined;
+        const summarySample = pendingSummary;
+        pendingSummary = undefined;
         try {
-          const next = await read(signal);
+          const next = await read(signal, summarySample);
           if (signal.aborted) continue;
+          const revision = publish(next.view, summarySample !== undefined);
+          observed = { ...next, revision };
           for (const watcher of watchers) {
-            const view = { ...project(next, watcher.requester), otherMemoryGuards: watcher.view.otherMemoryGuards };
-            if (next.since > watcher.since) {
-              watcher.view = view; watcher.since = next.since; watcher.notify();
+            if (!watcher.view || revision > watcher.since) {
+              watcher.view = { ...project(next, watcher.requester), otherMemoryGuards: watcher.view?.otherMemoryGuards ?? otherMemoryGuards(next.facts) };
+              watcher.since = revision; watcher.notify();
             }
           }
         } catch (error) {
@@ -216,14 +249,17 @@ export function createGuardWatch(input: GuardWatchInput) {
     observation = new AbortController();
     let sampleCursor = input.sampler.latest()?.sampledAt ?? 0;
     // Subscribe before the gap-closing read so owner changes cannot be missed.
-    // Viewed previews share the sampler's summary clock and the canonical census.
+    // Viewed previews share the sampler's clock and the canonical census, but refresh
+    // native measurements at most every 15 s even when a faster viewing cadence is active.
     releases = [input.sampler.demand('summary'), input.sampler.subscribe(() => {
       const sample = input.sampler.samplesSince(sampleCursor, 'summary').at(-1);
       if (!sample) return;
+      if (sample.sampledAt >= sampleCursor && sample.sampledAt - sampleCursor < GUARD_SUMMARY_INTERVAL_MS) return;
       sampleCursor = sample.sampledAt;
+      pendingSummary = sample;
       refresh();
     }),
-      input.policy.subscribe(refresh), input.subscribe(refresh)];
+      input.policy.subscribeKey('guard', refresh), input.subscribe(refresh)];
     refresh();
   } });
   return {
@@ -238,19 +274,36 @@ export function createGuardWatch(input: GuardWatchInput) {
       if (request.machineId !== target.machineId || request.serverId !== undefined && request.serverId !== target.serverId) {
         throw new GuardViewUnavailableError('wrong_target');
       }
-      let next: Read;
-      try { next = await read(signal); }
-      catch (error) {
-        if (signal?.aborted || stopped) return { changed: false };
-        throw error;
+      if (requester.serverId !== target.serverId) throw new GuardViewUnavailableError('wrong_target');
+      // A cold baseline is finite. Arming instead subscribes before its single gap-closing read.
+      let next: Read | undefined = observed;
+      let revision = observed?.revision ?? 0;
+      if (!next && request.since === undefined && !observation) {
+        try { next = await read(signal); revision = publish(next.view); }
+        catch (error) {
+          if (signal?.aborted || stopped) return { changed: false };
+          throw error;
+        }
       }
-      const watcher: Watcher = { requester, since: next.since,
-        view: { ...project(next, requester), otherMemoryGuards: otherMemoryGuards(next.facts) }, notify: () => {} };
+      const watcher: Watcher = { requester, since: revision,
+        view: next ? { ...project(next, requester), otherMemoryGuards: otherMemoryGuards(next.facts) } : undefined,
+        notify: () => {} };
       const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-      const result = await park.parkWatch({ windowMs: MACHINE_WATCH_WINDOW_MS, signal: combined,
-        isNewer: () => watcher.error !== undefined || request.since === undefined || watcher.since > request.since,
-        read: () => { if (watcher.error) throw watcher.error; return { view: watcher.view, since: watcher.since }; },
-        subscribe: listener => { watcher.notify = listener; watchers.add(watcher); return () => { watchers.delete(watcher); }; },
+      const result = await park.parkWatch({ signal: combined,
+        isNewer: () => watcher.error !== undefined || watcher.view !== undefined
+          && (request.since === undefined || watcher.since > request.since),
+        read: () => {
+          if (watcher.error) throw watcher.error;
+          // park reads only after a projected view or a typed error is available.
+          return { view: watcher.view!, since: watcher.since };
+        },
+        subscribe: listener => {
+          watcher.notify = () => {
+            if (watcher.error !== undefined || request.since === undefined || watcher.since > request.since) listener();
+          };
+          watchers.add(watcher);
+          return () => { watchers.delete(watcher); };
+        },
       });
       return result.changed ? { changed: true, ...result.snapshot } : result;
     },

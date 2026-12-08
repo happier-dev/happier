@@ -34,6 +34,9 @@ export function createDiscussionRightSidebarPanelsStore(): DiscussionRightSideba
 
 export const DiscussionRightSidebarPanelsContext = React.createContext<DiscussionRightSidebarPanelsStore | null>(null);
 
+/** Details can cover the retained timeline on phones while still demanding its Run data. */
+export const DiscussionPhoneDetailsPresentedContext = React.createContext(false);
+
 /** Whether the page shows the Discussion rail (so its header leaves participants and settings to it). */
 export function useDiscussionRightSidebarHosted(): boolean {
     return React.useContext(DiscussionRightSidebarPanelsContext) !== null;

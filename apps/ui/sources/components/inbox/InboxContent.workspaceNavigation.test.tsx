@@ -2,15 +2,23 @@ import * as React from 'react';
 import { expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { DestinationInstanceHost, type DestinationNavigation } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Text } from '@/components/ui/text/Text';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
-import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
+import { createInboxAttentionFixture, createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
+import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { UsageNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { buildInboxItems } from './inboxItems';
 import type { InboxView } from './InboxContent';
+import { evaluateMachineVitalsAlertsV1 } from '@happier-dev/protocol/machines/vitals/evaluateMachineVitalsAlertsV1';
+import { MachineVitalsAlertsPolicyV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsAlertsV1';
+import { MachineVitalsNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -18,11 +26,10 @@ vi.mock('expo-router', async () => {
 });
 
 function createModel(includeApproval = true): InboxModel {
-    const openApprovals = includeApproval ? [{ id: 'voice-start', title: 'Start Voice', isDecrypted: true as const,
-        header: { title: 'Start Voice', actionId: 'ui.voice_global.start', serverIdentityId: 'voice-home' },
-        headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }] : [];
+    const openApprovals = includeApproval ? [createInboxApprovalArtifactFixture({ id: 'voice-start', title: 'Start Voice',
+        actionId: 'ui.voice_global.start', serverIdentityId: 'voice-home' })] : [];
     const workGroups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [], automationRuns: [],
-        automationServerId: null, openApprovals: openApprovals as InboxModel['openApprovals'],
+        automationServerId: null, openApprovals: openApprovals.map(artifact => readOpenApprovalInboxEntry(artifact)!),
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
     const sessionPresentation = { sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [] };
     return {
@@ -32,6 +39,7 @@ function createModel(includeApproval = true): InboxModel {
         openApprovals,
         friendRequests: [], sessionPresentation,
         targetBySessionAddress: new Map(), actionOperationEntries: [], pendingReadKeys: new Set(),
+        readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
         markAllPending: false, isLoading: false, hasPrimaryAttention: true, hasContent: true, showCaughtUp: false,
         workGroups,
         spansHomes: false, ...createInboxAttentionFixture(),
@@ -68,7 +76,7 @@ it('opens Usage in the Inbox workspace and dismisses a notice without opening an
         openUsageNotices: [{ artifact, header: UsageNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }], dismissUsageNotice: dismiss,
     };
     const screen = await renderHostedInbox(model, 'updates');
-    await screen.pressByTestIdAsync(`inbox.usage-notice.dismiss.${artifact.id}`);
+    await chooseDropdownMenuItem(screen, `inbox.usage-notice.dismiss.${artifact.id}`, 'inbox.dismiss');
     expect(dismiss.mock.calls[0]?.[0]).toEqual(model.openUsageNotices[0]);
     expect(screen.findByTestId(`inbox.usage-notice.${artifact.id}`)).not.toBeNull();
     await screen.pressByTestIdAsync(`inbox.usage-notice.${artifact.id}`);
@@ -92,9 +100,50 @@ it('files a machine alert under Machines, opens the tab its push would, and dism
     expect(screen.findByTestId('inbox.section.machines')).not.toBeNull();
     expect(screen.findByTestId('inbox.section.usage')).toBeNull();
     expect(screen.getTextContent()).toContain('edge-1 is short on memory');
-    expect(screen.getTextContent()).toContain('Critical for 5 min · swap 1.8 of 2 GB');
-    await screen.pressByTestIdAsync('inbox.machine-notice.dismiss.notice-machine');
+    expect(screen.getTextContent()).toContain('Critical for 5 min · swap 1.8 of 2 GiB');
+    await chooseDropdownMenuItem(screen, 'inbox.machine-notice.dismiss.notice-machine', 'inbox.dismiss');
     expect(dismiss.mock.calls[0]?.[0]).toEqual(model.openUsageNotices[0]);
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    try {
+        dismiss.mockRejectedValueOnce(createActionExecuteFailureError({
+            ok: false, errorCode: 'usage_notice_changed', error: 'usage_notice_changed',
+        }));
+        await chooseDropdownMenuItem(screen, 'inbox.machine-notice.dismiss.notice-machine', 'inbox.dismiss');
+        const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details?.onPress).toBeDefined();
+        details?.onPress?.();
+        expect(alert.mock.calls.at(-1)?.[1]).toContain('usage_notice_changed');
+    } finally {
+        alert.mockRestore();
+    }
     await screen.pressByTestIdAsync('inbox.machine-notice.notice-machine');
     expect(screen.findByTestId('opened-destination')?.props.children).toBe('/machines/edge-1-id?tab=processes&sort=memory');
 });
+
+it('reports the sustained CPU threshold rather than the latest qualifying minute as an interval value', async () => {
+    const policy = MachineVitalsAlertsPolicyV1Schema.parse({ cpu: { enabled: true, abovePct: 82.5, sustainMs: 120_000 } });
+    const [transition] = evaluateMachineVitalsAlertsV1({
+        policy, episodes: [], now: 120_000,
+        records: [83.5, 98].map((cpu, index) => ({
+            t: (index + 1) * 60_000, cpu, cpuMax: cpu, mem: 0, memMax: 0,
+            lvl: 'calm' as const, swp: null, rx: null, tx: null,
+        })),
+    });
+    expect(transition?.episode.state).toBe('fired');
+    const notice = MachineVitalsNotificationV1Schema.parse({
+        topic: 'resource_limit', phase: 'started', kind: 'cpu_busy', machineId: 'edge-1-id', machineName: 'edge-1',
+        at: transition!.episode.at, since: transition!.since, guardEnabled: false, evidence: transition!.evidence,
+    });
+    const header = { v: 1, kind: 'usage_notice.v1', title: 'CPU alert', status: 'open', notice } as const;
+    const artifact = createUsageNoticeArtifactFixture({ id: 'notice-cpu', header, rawHeader: header,
+        body: JSON.stringify({ v: 1, notice }) });
+    const model = { ...createModel(false),
+        openUsageNotices: [{ artifact, header: UsageNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }],
+    };
+    const screen = await renderHostedInbox(model, 'updates');
+    expect(screen.getTextContent()).toContain(t('machineVitals.alerts.cpu.when', {
+        threshold: '82.5%', sustain: '2 min',
+    }));
+    expect(screen.getTextContent()).not.toContain('98%');
+});
+

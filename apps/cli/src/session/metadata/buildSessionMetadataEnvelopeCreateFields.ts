@@ -1,13 +1,17 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
+import { projectUsageSessionTimingV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { projectSessionDisplayV1, sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
-import type { AccountScopedCryptoMaterial, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionDisplayProjectionV1 } from '@happier-dev/protocol';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
+import { sealSessionSharedDisplayEnvelopeV1Sync, sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
+import type { AccountScopedContentCryptoMaterial, AccountScopedWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, SessionDisplayProjectionV1 } from '@happier-dev/protocol';
 
 import { encodeBase64, encrypt } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
+import { resolveSessionOwnerContentWriteScope, withSessionOwnerContentMaterial } from './sessionOwnerContentMaterial';
 
 export class SessionMetadataPrivacyUpgradeRequiredError extends Error {
   readonly code = 'metadata_privacy_upgrade_required' as const;
@@ -25,7 +29,7 @@ type SessionMetadataEnvelopeBuildBaseParams = Readonly<{
   accountEncryptionMode: 'plain' | 'e2ee';
   metadata: unknown;
   agentState: unknown | null;
-}>;
+}> & AccountScopedWritePolicy;
 
 type SessionMetadataEnvelopeBuildParams =
   | SessionMetadataEnvelopeBuildBaseParams & Readonly<{
@@ -38,6 +42,7 @@ type SessionMetadataEnvelopeBuildParams =
     }>;
 
 type SessionMetadataEnvelopeFields = Readonly<{
+  usageTimingV1: UsageSessionTimingV1;
   metadataLayoutVersion: typeof SESSION_METADATA_LAYOUT_VERSION_V1;
   sharedMetadata: Readonly<{ ciphertext: string }>;
   ownerMetadata: SessionOwnerMetadataEnvelopeV1;
@@ -49,28 +54,21 @@ export type SessionMetadataEnvelopeTupleFields = SessionMetadataEnvelopeFields &
   ownerMetadataValue: SessionOwnerMetadataV1;
 }>;
 
-function resolveAccountEncryptionMaterial(
-  credentials: StoredCredentials,
-): AccountScopedCryptoMaterial {
-  if (!credentials.encryption) {
-    throw new SessionMetadataPrivacyUpgradeRequiredError([
-      'accountEncryptionMaterial',
-    ]);
-  }
-  return credentials.encryption.type === 'legacy'
-    ? {
-        type: 'legacy',
-        secret: credentials.encryption.secret,
-      }
-    : {
-        type: 'dataKey',
-        machineKey: credentials.encryption.machineKey,
-      };
-}
-
 export function buildSessionMetadataEnvelopeFields(
   params: SessionMetadataEnvelopeBuildParams,
 ): SessionMetadataEnvelopeTupleFields {
+  const scope = resolveSessionOwnerContentWriteScope(params.accountEncryptionMode, params);
+  return withSessionOwnerContentMaterial(params.credentials, scope, material =>
+    buildSessionMetadataEnvelopeFieldsWithMaterial(params, material));
+}
+
+function buildSessionMetadataEnvelopeFieldsWithMaterial(
+  params: SessionMetadataEnvelopeBuildParams,
+  material: AccountScopedContentCryptoMaterial | null,
+): SessionMetadataEnvelopeTupleFields {
+  if (params.accountEncryptionMode === 'e2ee' && !material) {
+    throw new SessionMetadataPrivacyUpgradeRequiredError(['accountEncryptionMaterial']);
+  }
   const sharedMetadata = projectSessionSharedMetadataV1({
     metadata: params.metadata,
     agentState: params.agentState,
@@ -100,7 +98,8 @@ export function buildSessionMetadataEnvelopeFields(
     const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({
       accountMode: params.accountEncryptionMode,
       display: display.owner,
-      ...(params.accountEncryptionMode === 'e2ee' ? { material: resolveAccountEncryptionMaterial(params.credentials) } : {}),
+      material,
+      accountScopedWriteV2At: params.accountScopedWriteV2At,
       randomBytes: length => nodeRandomBytes(length),
     });
     if (!sharedDisplay.ok || !ownerDisplay.ok) {
@@ -132,16 +131,16 @@ export function buildSessionMetadataEnvelopeFields(
         ));
 
   return {
+    usageTimingV1: projectUsageSessionTimingV1({ metadata: params.metadata, agentState: params.agentState ?? {} }),
     metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
     sharedMetadata: { ciphertext: sharedMetadataCiphertext },
-    ownerMetadata: params.accountEncryptionMode === 'plain'
+    ownerMetadata: !material
       ? createPlainSessionOwnerMetadataEnvelopeV1(
           ownerMetadata.ownerMetadata,
         )
       : sealSessionOwnerMetadataEnvelopeV1({
-          material: resolveAccountEncryptionMaterial(
-            params.credentials,
-          ),
+          material,
+          accountScopedWriteV2At: params.accountScopedWriteV2At,
           ownerMetadata: ownerMetadata.ownerMetadata,
           randomBytes: (length) => nodeRandomBytes(length),
         }),

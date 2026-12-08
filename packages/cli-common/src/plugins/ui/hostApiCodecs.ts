@@ -1,3 +1,6 @@
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import { PluginUiArtifactDigestV1Schema } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import { PluginUiResourceContentV1Schema } from '@happier-dev/protocol/plugins/ui/resourceContent';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginDiagnosticData } from '../errors.js';
 
@@ -23,40 +26,42 @@ export function decodePluginUiResourceContent(
     value: JsonValue | undefined,
     decodeBytes: (bytesBase64: string) => Uint8Array,
 ): PluginUiHostApiDecodeResult<ResourceContent> {
-    if (!isJsonRecord(value)) return { ok: false, diagnostic: 'resource_response_not_object' };
-    const keys = Object.keys(value);
-    if (
-        keys.length !== 3
-        || !keys.includes('contentType')
-        || !keys.includes('digest')
-        || !keys.includes('bytesBase64')
-    ) {
-        return { ok: false, diagnostic: 'resource_response_fields_invalid' };
-    }
-    if (
-        typeof value.contentType !== 'string'
-        || value.contentType.trim() === ''
-        || typeof value.digest !== 'string'
-        || !/^sha256:[a-f0-9]{64}$/u.test(value.digest)
-        || typeof value.bytesBase64 !== 'string'
-    ) {
-        return { ok: false, diagnostic: 'resource_response_invalid' };
-    }
-    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value.bytesBase64)) {
-        return { ok: false, diagnostic: 'resource_bytes_invalid' };
+    const parsed = PluginUiResourceContentV1Schema.safeParse(value);
+    if (!parsed.success) {
+        const invalidBytes = parsed.error.issues.some(issue => issue.path[0] === 'bytesBase64');
+        return { ok: false, diagnostic: invalidBytes ? 'resource_bytes_invalid' : 'resource_response_invalid' };
     }
     try {
         return {
             ok: true,
             value: Object.freeze({
-                contentType: value.contentType,
-                digest: value.digest,
-                bytes: decodeBytes(value.bytesBase64),
+                contentType: parsed.data.contentType,
+                digest: parsed.data.digest,
+                bytes: decodeBytes(parsed.data.bytesBase64),
             }),
         };
     } catch {
         return { ok: false, diagnostic: 'resource_bytes_invalid' };
     }
+}
+
+/** Establishment may carry bytes already admitted for this exact Resource watch. */
+export function decodePluginUiResourceWatchAdmission(
+    value: JsonValue | undefined,
+    subscriptionId: string,
+    decodeBytes: (bytesBase64: string) => Uint8Array,
+): Readonly<{ admittedDigest?: string; initialSnapshot?: ResourceContent }> {
+    if (!isJsonRecord(value) || value.subscriptionId !== subscriptionId) return {};
+    const digest = PluginUiArtifactDigestV1Schema.safeParse(value.digest);
+    if (!digest.success) return {};
+    const admittedDigest = digest.data;
+    if (value.initialContent === undefined) return { admittedDigest };
+    const content = decodePluginUiResourceContent(value.initialContent, decodeBytes);
+    if (!content.ok || content.value.digest !== admittedDigest
+        || `sha256:${computeSha256HexDigest(content.value.bytes)}` !== admittedDigest) {
+        return { admittedDigest };
+    }
+    return { admittedDigest, initialSnapshot: content.value };
 }
 
 /** Canonical current Host API clipboard result; no undeployed bare-string arm. */

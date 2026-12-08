@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol';
+import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import {
     NEW_SESSION_PRESENTATION_MODES,
@@ -17,9 +17,9 @@ describe('account session creation setting definitions', () => {
         expect(ACCOUNT_SETTING_DEFINITIONS.newSessionWizardColumnsEnabled.default).toBe(false);
     });
 
-    it('defaults the new-session route presentation mode to auto', () => {
-        expect(NEW_SESSION_PRESENTATION_MODES).toEqual(['auto', 'screen', 'modal']);
-        expect(ACCOUNT_SETTING_DEFINITIONS.newSessionPresentationModeV1.default).toBe('auto');
+    it('defaults the new-session route presentation mode to Docked, keeping every explicit choice', () => {
+        expect(NEW_SESSION_PRESENTATION_MODES).toEqual(['auto', 'screen', 'modal', 'docked']);
+        expect(ACCOUNT_SETTING_DEFINITIONS.newSessionPresentationModeV1.default).toBe('docked');
         expect(ACCOUNT_SETTING_DEFINITIONS.newSessionPresentationModeV1.storageScope).toBe('account');
     });
 
@@ -28,7 +28,19 @@ describe('account session creation setting definitions', () => {
 
         expect(schema.parse('screen')).toBe('screen');
         expect(schema.parse('modal')).toBe('modal');
-        expect(schema.parse('invalid')).toBe('auto');
+        expect(schema.parse('docked')).toBe('docked');
+        expect(schema.parse('auto')).toBe('auto');
+        expect(schema.parse('invalid')).toBe('docked');
+    });
+
+    it('defaults the separate floating New backdrop preference to soft and accepts every strength', () => {
+        const definition = ACCOUNT_SETTING_DEFINITIONS.newSessionBackdropStrengthV1;
+        expect(definition.default).toBe('soft');
+        expect(definition.storageScope).toBe('account');
+        for (const strength of ['subtle', 'soft', 'medium', 'rich']) {
+            expect(definition.schema.parse(strength)).toBe(strength);
+        }
+        expect(definition.schema.parse('unknown')).toBe('soft');
     });
 
     it('stores remembered engine selections as account-scoped session creation settings', () => {

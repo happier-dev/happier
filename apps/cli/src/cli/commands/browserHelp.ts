@@ -1,12 +1,16 @@
-import { renderPublishedActionCliRootHelp } from '@/cli/actions/publishedHelp';
-
-export function printBrowserFamilyHelp(args: readonly string[]): void {
-  if (args[1] === 'help' && !args.includes('--help') && !args.includes('-h')) console.log(renderPublishedActionCliRootHelp('browser'));
-  else if (args[1] === 'sandbox') printBrowserSandboxHelp();
-  else printBrowserHelp();
+export async function printBrowserFamilyHelp(args: readonly string[]): Promise<void> {
+  if (args[1] === 'help' && !args.includes('--help') && !args.includes('-h')) {
+    const { renderPublishedActionCliRootHelp } = await import('@/cli/actions/publishedHelp');
+    console.log(renderPublishedActionCliRootHelp('browser'));
+  } else if (args[1] === 'sandbox') {
+    printBrowserSandboxHelp();
+  } else {
+    await printBrowserHelp();
+  }
 }
 
-export function printBrowserHelp(): void {
+export async function printBrowserHelp(): Promise<void> {
+  const { renderPublishedActionCliRootHelp } = await import('@/cli/actions/publishedHelp');
   console.log(`${renderPublishedActionCliRootHelp('browser')}\n  happier browser sandbox install [--print]\n    Allow the managed Chromium executable to use its Linux sandbox (sudo).`);
 }
 

@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { AgentInputPopoverSurface } from './AgentInputPopoverSurface';
-import { AgentInputDocumentPanelContext } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
+import { AGENT_INPUT_POPOVER_WIDTH_PX, AgentInputDocumentPanelContext } from '@/components/sessions/agentInput/selection/useAgentInputPopoverLayout';
 import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurface';
 
 const MOBILE_WEB_AGENT_INPUT_POPOVER_VIEWPORT_MARGIN = 12;
@@ -19,11 +19,15 @@ const MOBILE_WEB_AGENT_INPUT_POPOVER_VIEWPORT_MARGIN = 12;
 export type AgentInputContentPopoverRenderArgs = Readonly<{
     requestClose: () => void;
     maxHeight: number;
+    /** `sheet`: pushed inside a phone sheet (no hover). */
+    presentation?: 'popover' | 'sheet';
     /**
      * The content is laid out in a page section (the New Session wizard's expanded sections) instead
      * of this popover: it draws page rows and leaves focus alone.
      */
     inline?: boolean;
+    /** Submenus opened inside this popover push in place (a phone): the content has no hover intent. */
+    pushesSubmenus?: boolean;
 }>;
 
 export type AgentInputPopoverContent =
@@ -34,15 +38,14 @@ export type AgentInputPopoverContent =
 export type AgentInputContentPopoverHeader = Readonly<{
     title: string;
     description?: string;
-    /** `sheet`: only a phone sheet's band names it; the anchored popover leads with its own first control. */
-    placement?: 'sheet';
+    /** `label`: the title only names the popover (its accessible name, a pushed view's Back); the content leads with its own first control. */
+    placement?: 'label';
 }>;
 
 export type AgentInputContentPopoverConfig = Readonly<{
     renderContent: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
-    /** `sheet`: a phone presents it as the shared bottom sheet, whose band carries `header`. */
-    phonePresentation?: 'sheet';
+    onRequestOpen?: () => void;
     /** Invoked before the shared overlay closes so content-owned async work can be invalidated. */
     onRequestClose?: () => void;
     boundaryRef?: React.RefObject<any> | null;
@@ -61,11 +64,22 @@ export type AgentInputContentPopoverProps = Readonly<{
     autoFocusOnOpen?: boolean;
     /** A hover preview's panel handlers (`useHoverPreviewPopover`), spread on the whole surface. */
     hoverProps?: HoverPreviewHandlers | null;
+    /** The hover preview's stacking (`useHoverPreviewPopover`'s `popoverLayer`). */
+    layer?: 'hoverCard';
     anchorRef: React.RefObject<any>;
+    /**
+     * `field`: the picker of a form field, hanging below it; `row`: a surface rising from the composer's status
+     * row at its width (pass the row as `anchorRef`); default: a composer chip's, above it.
+     */
+    anchor?: 'field' | 'row';
+    /**
+     * `sheet`: on a phone, the shared bottom sheet undimmed at half the screen (a reading surface about the
+     * screen, which stays in view above it) instead of the composer's phone panel.
+     */
+    phonePresentation?: 'panel' | 'sheet';
     boundaryRef?: React.RefObject<any> | null;
     content: AgentInputPopoverContent;
     header?: AgentInputContentPopoverHeader;
-    phonePresentation?: 'sheet';
     onRequestClose: () => void;
     maxHeightCap?: number;
     maxWidthCap?: number;
@@ -94,7 +108,9 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
     const containingSurfaceGroup = useContainingGlassSurfaceGroup();
     const spansFloatingFormColumn = inDocumentPanel && containingSurfaceGroup === 'floating';
     const maxWidthCap = React.useMemo(() => {
-        const baseMaxWidthCap = spansFloatingFormColumn ? Number.MAX_SAFE_INTEGER : props.maxWidthCap ?? 420;
+        // A field-anchored picker takes its field's width (the layout matches the anchor), so no chip cap applies.
+        const baseMaxWidthCap = spansFloatingFormColumn ? Number.MAX_SAFE_INTEGER
+            : props.maxWidthCap ?? (props.anchor === 'field' || props.anchor === 'row' ? Number.MAX_SAFE_INTEGER : AGENT_INPUT_POPOVER_WIDTH_PX);
         if (!usesMobileWebBoundaryLayout) {
             return baseMaxWidthCap;
         }
@@ -103,7 +119,7 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
             baseMaxWidthCap,
             Math.max(0, Math.floor(windowWidth - MOBILE_WEB_AGENT_INPUT_POPOVER_VIEWPORT_MARGIN * 2)),
         );
-    }, [props.maxWidthCap, spansFloatingFormColumn, usesMobileWebBoundaryLayout, windowWidth]);
+    }, [props.anchor, props.maxWidthCap, spansFloatingFormColumn, usesMobileWebBoundaryLayout, windowWidth]);
     // The header sits outside the content's own height budget, so the content keeps what is left.
     const [headerHeight, setHeaderHeight] = React.useState(0);
 
@@ -111,22 +127,24 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
         <AgentInputSelectionPopover
             open={props.open}
             autoFocusOnOpen={props.autoFocusOnOpen}
+            layer={props.layer}
             anchorRef={props.anchorRef}
+            {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
             boundaryRef={props.boundaryRef}
             maxHeightCap={props.maxHeightCap ?? 420}
             maxWidthCap={maxWidthCap}
             portalTopBottomLayout={usesMobileWebBoundaryLayout || spansFloatingFormColumn ? 'boundary' : undefined}
-            phonePresentation={props.phonePresentation}
-            // A titled popover names itself in the sheet's band; an untitled one (the machine list, led by
-            // its own search) keeps only the grabber instead of an empty band with a lone close button.
-            sheetHeader={props.header ? 'band' : 'none'}
+            {...(props.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, sheetBackdrop: 'none' as const } : {})}
+            // A titled popover names itself beside a pushed view's Back; an untitled one (the machine list, led by
+            // its own search) shows the Back alone. A sheet whose content leads with its own title keeps only its grabber.
+            sheetHeader={props.header && !(props.phonePresentation === 'sheet' && props.header.placement === 'label') ? 'band' : 'none'}
             accessibilityLabel={props.header?.title}
             sheetSubtitle={props.header?.description}
             onRequestClose={props.onRequestClose}
         >
-            {({ maxHeight, presentation }) => {
-                // On a phone sheet the shared band already shows the title and purpose.
-                const header = presentation === 'sheet' || props.header?.placement === 'sheet' ? undefined : props.header;
+            {({ maxHeight, presentation, pushesSubmenus }) => {
+                // A phone sheet's band already shows the title and purpose.
+                const header = presentation === 'sheet' || props.header?.placement === 'label' ? undefined : props.header;
                 const contentMaxHeight = header ? Math.max(0, maxHeight - headerHeight) : maxHeight;
                 return (
                 <AgentInputPopoverSurface
@@ -155,6 +173,8 @@ export function AgentInputContentPopover(props: AgentInputContentPopoverProps) {
                     {renderPopoverContent(props.content, {
                         requestClose: props.onRequestClose,
                         maxHeight: contentMaxHeight,
+                        presentation,
+                        ...(pushesSubmenus ? { pushesSubmenus: true } : {}),
                     })}
                 </AgentInputPopoverSurface>
                 );

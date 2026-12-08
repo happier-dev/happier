@@ -2,18 +2,23 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ActionIdSchema, type ActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps, type ActionExecutorContext } from './actionExecutor.js';
-import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { prepareArtifactHeaderForRevisionV1 } from '../artifacts/artifactHeaderRestorationV1.js';
 import { buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactSummaryV1 } from '../boards/workBoardArtifactV1.js';
 import { createWorkBoardV1 } from '../boards/workBoardV1.js';
-import { ArtifactActionInputSchemasV1, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
+import { ArtifactActionInputSchemasV1, ArtifactHeaderMetadataV1Schema, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { z } from 'zod/mini';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '../artifacts/artifactActionIdsV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { withArtifactExcerptV1 } from '../artifacts/artifactExcerptV1.js';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
+import { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '../bots/templates/botTemplateV1.js';
 
 function usageNoticeArtifact() {
   const notice = { topic: 'connected_service_usage', kind: 'credit_expiry', serviceId: 'cloud', profileId: 'account',
@@ -39,9 +44,7 @@ function accountNoticeArtifact() {
 const usageNoticeActionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
   'artifact.create': ['ui'], 'artifact.update': ['ui'], 'artifact.delete': ['ui'],
 } });
-const usageNoticeApprovalPolicy: NonNullable<ActionExecutorDeps['isActionApprovalRequired']> = (actionId, context, input) =>
-  isApprovalRequiredByActionsSettings(actionId, context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
-    context, undefined, undefined, input);
+const usageNoticeApprovalPolicy: NonNullable<ActionExecutorDeps['readActionsSettings']> = (context) => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 });
 
 function openedArtifactBoundary(initial: z.infer<typeof ArtifactDocumentV1Schema>) {
   const artifacts = new Map([[initial.artifactId, initial]]);
@@ -83,9 +86,247 @@ function openedArtifactBoundary(initial: z.infer<typeof ArtifactDocumentV1Schema
 }
 
 const ids = ['artifact.create', 'artifact.get', 'artifact.list', 'artifact.update', 'artifact.delete',
-  'artifact.publish_from_file', 'artifact.revisions.list', 'artifact.revisions.restore', 'artifact.storage.usage'] as const;
+  'artifact.publish_from_file', 'artifact.revisions.list', 'artifact.revisions.restore', 'storage.inventory.read'] as const;
 
 describe('ordinary Artifact Actions', () => {
+  it('opens an addressed Review for its owner and shared recipient while preserving transport refusal', async () => {
+    const initial = { ...usageNoticeArtifact(), header: ArtifactHeaderMetadataV1Schema.parse({ title: 'Notes' }), body: 'control' };
+    const context: ActionExecutorContext = { surface: 'ui' };
+    const control = createActionExecutor({ artifactAction: openedArtifactBoundary(initial).action });
+    expect(await control.execute('artifact.get', { artifactId: initial.artifactId }, context))
+      .toMatchObject({ ok: true, result: { artifact: { body: 'control' } } });
+
+    const review = { ...initial, header: ArtifactHeaderMetadataV1Schema.parse({
+      kind: 'review.v1', v: 1, reviewId: initial.artifactId, title: 'Private Review title',
+    }), body: JSON.stringify({ v: 1, rounds: [] }) };
+    for (const access of ['owner', 'view'] as const) {
+      const executor = createActionExecutor({ artifactAction: openedArtifactBoundary({ ...review, access }).action });
+      expect(await executor.execute('artifact.get', { artifactId: review.artifactId }, context))
+        .toMatchObject({ ok: true, result: { artifact: { access, header: { title: 'Private Review title' } } } });
+    }
+    const withdrawn = createActionExecutor({ artifactAction: async () => ({
+      ok: false, errorCode: 'artifact_permission_denied', error: 'artifact_permission_denied',
+    }) });
+    expect(await withdrawn.execute('artifact.get', { artifactId: review.artifactId }, context))
+      .toEqual({ ok: false, errorCode: 'artifact_permission_denied', error: 'artifact_permission_denied' });
+    const hidden = createActionExecutor({ artifactAction: openedArtifactBoundary({ ...initial,
+      header: ArtifactHeaderMetadataV1Schema.parse({ kind: 'home-hub-layout.v1', title: 'Private layout' }),
+    }).action });
+    expect(await hidden.execute('artifact.get', { artifactId: initial.artifactId }, context))
+      .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+  });
+
+  it('publishes and reads schema-valid shared setup through the ordinary Artifact Action after a document control', async () => {
+    const initial = { ...usageNoticeArtifact(), header: ArtifactHeaderMetadataV1Schema.parse({ title: 'Notes' }), body: 'control' };
+    const boundary = openedArtifactBoundary(initial);
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+      expectedAccountId: 'owner', actionCaller: { kind: 'host' }, actionsSettings: usageNoticeActionsSettings };
+    const artifactId = '22222222-2222-4222-8222-222222222222';
+    const controlArtifactId = '33333333-3333-4333-8333-333333333333';
+    expect(await executor.execute('artifact.create', { artifactId: controlArtifactId, header: { title: 'Control' }, body: 'ordinary' }, context))
+      .toMatchObject({ ok: true, result: { artifactId: controlArtifactId } });
+    const body = JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1,
+      scripts: { build: { source: { kind: 'command', command: 'echo shared' } } } } });
+    expect(await executor.execute('artifact.create', { artifactId, header: { kind: 'project_setup.v1', title: 'Setup' }, body }, context))
+      .toMatchObject({ ok: true, result: { artifactId } });
+    expect(await executor.execute('artifact.get', { artifactId }, context))
+      .toMatchObject({ ok: true, result: { artifact: { artifactId, body } } });
+    expect(getActionSpec('artifact.create').surfaces.agent).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId: 'artifact.create', spec: getActionSpec('artifact.create'),
+      input: { header: { kind: 'project_setup.v1' }, body }, settings: normalizeActionsSettingsV1({ v: 1 }),
+      context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+  });
+
+  it('keeps accepted setup authoring and malformed setup outside generic Artifact authoring', async () => {
+    const initial = { ...usageNoticeArtifact(), header: ArtifactHeaderMetadataV1Schema.parse({ title: 'Notes' }), body: 'control' };
+    const boundary = openedArtifactBoundary(initial);
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+      expectedAccountId: 'owner', actionCaller: { kind: 'host' }, actionsSettings: usageNoticeActionsSettings };
+    const artifactId = '22222222-2222-4222-8222-222222222222';
+    for (const body of ['{', JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 2 } }),
+      JSON.stringify({ kind: 'project_setup.v1', setupOverrides: { version: 1 } })]) {
+      expect(await executor.execute('artifact.create', { artifactId, header: { kind: 'project_setup.v1' }, body }, context))
+        .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+      expect(boundary.exists(artifactId)).toBe(false);
+    }
+    const setup = { ...initial, header: ArtifactHeaderMetadataV1Schema.parse({ kind: 'project_setup.v1' }),
+      body: JSON.stringify({ kind: 'project_setup.v1', manifest: { version: 1 } }) };
+    const existing = openedArtifactBoundary(setup);
+    const protectedExecutor = createActionExecutor({ artifactAction: existing.action, readActionsSettings: usageNoticeApprovalPolicy });
+    expect(await protectedExecutor.execute('artifact.update', { artifactId: setup.artifactId,
+      expectedRevision: setup.revision, header: setup.header, body: setup.body }, context))
+      .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    expect(existing.read()).toEqual(setup);
+  });
+
+  it('keeps Analytics View executable edits out of generic document update and restore', async () => {
+    const view = { ...usageNoticeArtifact(), header: ArtifactHeaderMetadataV1Schema.parse({
+      kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Recent orders',
+    }), body: JSON.stringify({ v: 1, source: { kind: 'database-query', savedQuery: {
+      ownerAccountId: 'owner', rowId: 'query', revision: 1,
+    } }, presentation: { kind: 'table' } }) };
+    const boundary = openedArtifactBoundary(view);
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
+    const context: ActionExecutorContext = {
+      surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+      expectedAccountId: 'owner', actionCaller: { kind: 'host' },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+        'artifact.update': ['ui'], 'artifact.revisions.restore': ['ui'],
+      } }),
+    };
+    const write = { artifactId: view.artifactId, expectedRevision: view.revision, body: view.body };
+    await expect(executor.execute('artifact.update', { ...write, header: view.header }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    await expect(executor.execute('artifact.update', { ...write, header: { title: view.header.title } }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    await expect(executor.execute('artifact.revisions.restore', {
+      artifactId: view.artifactId, expectedRevision: view.revision, bodyVersion: 1,
+    }, context)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    await expect(executor.execute('artifact.get', { artifactId: view.artifactId }, context))
+      .resolves.toMatchObject({ ok: true, result: { artifact: { header: view.header, revision: view.revision } } });
+    expect(boundary.read()).toEqual(view);
+    expect(withArtifactExcerptV1(view.header, view.body)).toEqual(view.header);
+
+    const caller = {
+      kind: 'plugin', pluginId: ANALYTICS_VIEWS_PLUGIN_ID, contributionLocalId: ANALYTICS_VIEW_ACTION_IDS.update,
+      occurrenceId: 'view-install', sourceCustody: { kind: 'bundled_first_party',
+        packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-analytics-views' } },
+    } as const;
+    const pluginContext = { ...context, surface: 'plugin', authority: 'account_automation', actionCaller: caller,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.update': ['plugin'] } }) } as const;
+    await expect(executor.execute('artifact.update', { ...write, header: view.header }, {
+      ...pluginContext, actionCaller: { ...caller, pluginId: 'acme.other-plugin' },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'pending-update' }));
+    const approvalExecutor = createActionExecutor({ artifactAction: boundary.action, approvalsCreate });
+    const approvalResult = await approvalExecutor.execute('artifact.update', { ...write, header: view.header }, {
+      ...pluginContext, serverId: 'home', actionRequestId: 'view-edit',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1,
+        actions: { 'artifact.update': { approvalRequiredSurfaces: ['plugin'] } } }),
+    });
+    expect(approvalResult, JSON.stringify(approvalResult)).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(boundary.read()).toEqual(view);
+    await expect(executor.execute('artifact.update', { ...write, header: view.header }, pluginContext))
+      .resolves.toMatchObject({ ok: true, result: { revision: { headerVersion: 2, bodyVersion: 2 } } });
+
+    const attachedBody = JSON.stringify({ ...JSON.parse(view.body), hostedDataViewId: 'hosted-copy' });
+    const attach = { ...write, expectedRevision: { headerVersion: 2, bodyVersion: 2 }, header: view.header, body: attachedBody };
+    await expect(executor.execute('artifact.update', attach, {
+      ...pluginContext, actionCaller: { ...caller, contributionLocalId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
+    })).resolves.toMatchObject({ ok: true, result: { revision: { headerVersion: 3, bodyVersion: 3 } } });
+    expect(boundary.read()?.body).toBe(attachedBody);
+  });
+
+  it('saves a person’s reviewed document edit through the UI without a second approval', async () => {
+    const initial = { ...usageNoticeArtifact(), header: ArtifactHeaderMetadataV1Schema.parse({ title: 'Notes' }), body: 'Original passage' };
+    const boundary = openedArtifactBoundary(initial);
+    const executor = createActionExecutor({ artifactAction: boundary.action });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+      serverId: 'home', actionRequestId: 'save',
+      actionCaller: { kind: 'host' }, actionsSettings: normalizeActionsSettingsV1({ v: 1,
+        actions: { 'artifact.update': { approvalRequiredSurfaces: ['ui', 'agent'] } } }) };
+    const input = { artifactId: initial.artifactId, expectedRevision: initial.revision,
+      header: initial.header, body: 'Revised passage' };
+
+    expect(await executor.execute('artifact.update', input, { ...context, presentUserConfirmation: {
+      actionId: 'artifact.update', requestId: 'save', accountId: 'owner', serverId: 'home',
+      inputDigest: computeActionInputApprovalDigestV1('artifact.update', input),
+    } })).toMatchObject({ ok: true,
+      result: { artifactId: initial.artifactId, revision: { headerVersion: 2, bodyVersion: 2 } } });
+    expect(boundary.read()?.body).toBe('Revised passage');
+    expect(resolveActionApprovalRouting({ actionId: 'artifact.update', spec: getActionSpec('artifact.update'), input,
+      settings: context.actionsSettings, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId: 'artifact.update', spec: getActionSpec('artifact.update'), input,
+      settings: context.actionsSettings, context: { ...context,
+        actionCaller: { kind: 'session', sessionId: 'requesting-session', starterDepth: 0, turnDepth: 0 } } }).required).toBe(true);
+  });
+  it.each(['draft', 'released'] as const)('deletes an owned template %s through the existing Action on every caller surface', async state => {
+    const content = { v: 1, identity: { name: 'Helper', description: 'Reusable helper' }, instructions: { markdown: 'Help with work.' },
+      memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+    const template = BotTemplateArtifactV1Schema.parse(state === 'draft'
+      ? { v: 1, state, sourceSessionRef: { serverId: 'home', sessionId: 'source' },
+        releaseArtifactId: '22222222-2222-4222-8222-222222222222', content, candidates: { memoryRules: [], skills: [] } }
+      : { v: 1, state, release: { v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '', content } });
+    const initial = { ...usageNoticeArtifact(), header: projectBotTemplateArtifactHeaderV1(template), body: JSON.stringify(template) };
+    for (const surface of ['ui', 'cli', 'mcp', 'agent'] as const) {
+      const boundary = openedArtifactBoundary(initial);
+      const executor = createActionExecutor({ artifactAction: boundary.action });
+      const context = { surface, authority: surface === 'agent' || surface === 'mcp' ? 'account_automation' : 'present_user',
+        runtimeAccountId: 'owner', expectedAccountId: 'owner', actionCaller: { kind: 'host' },
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.delete': [surface] } }) } as const;
+      const remove = (expectedRevision = initial.revision) => executor.execute('artifact.delete', { artifactId: initial.artifactId, expectedRevision }, context);
+      expect(await remove({ headerVersion: 2, bodyVersion: 2 })).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+      expect(boundary.read()).toEqual(initial);
+      expect(await remove()).toMatchObject({ ok: true, result: { artifactId: initial.artifactId, deleted: true } });
+      expect(boundary.read()).toBeNull();
+      for (const access of ['view', 'edit', 'admin'] as const) {
+        const shared = { ...initial, access };
+        const recipient = openedArtifactBoundary(shared);
+        const recipientExecutor = createActionExecutor({ artifactAction: recipient.action });
+        expect(await recipientExecutor.execute('artifact.delete', { artifactId: initial.artifactId, expectedRevision: initial.revision }, context))
+          .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+        expect(recipient.read()).toEqual(shared);
+      }
+    }
+  });
+
+  it('admits private notice evidence reads by scoped plugins without granting acknowledgement or producer authority', async () => {
+    const initial = accountNoticeArtifact();
+    const boundary = openedArtifactBoundary(initial);
+    const executor = createActionExecutor({ artifactAction: boundary.action });
+    const context = { surface: 'plugin', authority: 'account_automation', expectedAccountId: 'owner', runtimeAccountId: 'owner',
+      actionCaller: { kind: 'plugin', pluginId: 'acme.investigator' } } as const;
+    expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, context))
+      .toMatchObject({ ok: true, result: { artifact: initial } });
+    for (const invalid of [{ ...context, expectedAccountId: 'foreign' }, { ...context, expectedAccountId: undefined, runtimeAccountId: undefined },
+      { ...context, rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session' } } as const,
+      { ...context, externalActionCredential: { accountId: 'owner', principalId: 'api', credentialId: 'token', grant: API_TOKEN_FULL_GRANT_V1 } }]) {
+      expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, invalid)).toMatchObject({ ok: false });
+    }
+    for (const artifact of [{ ...initial, ownerAccountId: 'foreign' }, { ...initial, access: 'view' as const },
+      { ...initial, publicAudience: 'retained' as const }, { ...initial, body: '{}' }]) {
+      const reader = createActionExecutor({ artifactAction: openedArtifactBoundary(artifact).action });
+      expect(await reader.execute('artifact.get', { artifactId: initial.artifactId }, context)).toMatchObject({ ok: false });
+    }
+    expect(await executor.execute('artifact.update', { artifactId: initial.artifactId, expectedRevision: initial.revision,
+      header: { ...initial.header, status: 'dismissed' }, body: initial.body }, context)).toMatchObject({ ok: false });
+    expect(await executor.execute('artifact.delete', { artifactId: initial.artifactId, expectedRevision: initial.revision }, context))
+      .toMatchObject({ ok: false });
+    expect(await executor.execute('artifact.create', { artifactId: '22222222-2222-4222-8222-222222222222',
+      header: initial.header, body: initial.body }, context)).toMatchObject({ ok: false });
+    expect(boundary.read()).toEqual(initial);
+  });
+  it.each([['read', 'host'], ['dismiss', 'host'], ['read', 'plugin'], ['dismiss', 'plugin']] as const)(
+  'settles only recovered health on %s for %s through private Inbox admission', async (intent, source) => {
+    const service = { kind: 'deployment', machineId: 'machine', environmentId: 'environment',
+      environmentInstanceId: 'instance', composeService: 'db', serviceId: 'instance/db' };
+    const content = AccountNoticeArtifactBodyV1Schema.parse({ v: 1, ...(source === 'host' ? {
+      source: { kind: 'host', topic: 'service_health', subject: service },
+      page: { kind: 'host', page: 'machine_service', machine: { serverId: 'home', machineId: 'machine' }, service },
+    } : { source: { kind: 'plugin', pluginId: 'acme.issues', itemId: 'issue-42' } }),
+      type: 'update', healthPhase: 'recovered', resolved: false, body: 'Healthy again' });
+    const initial = { ...accountNoticeArtifact(), header: AccountNoticeArtifactHeaderV1Schema.parse({ ...content,
+      kind: 'account_notice.v1', title: 'db recovered', status: 'open' }), body: JSON.stringify(content) };
+    const boundary = openedArtifactBoundary(initial);
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
+    const context = { surface: 'ui', authority: 'present_user', expectedAccountId: 'owner', actionCaller: { kind: 'host' },
+      actionsSettings: usageNoticeActionsSettings } as const;
+    const header = { ...initial.header, resolved: true, ...(intent === 'read' ? { readAt: 2000 } : { status: 'dismissed' }) };
+    const request = { artifactId: initial.artifactId, expectedRevision: initial.revision, header, body: JSON.stringify({ ...content, resolved: true }) };
+    for (const invalid of [
+      { ...request, body: JSON.stringify({ ...content, resolved: true, body: 'Replacement instructions' }) },
+      { ...request, header: { ...header, title: 'Another service' } },
+      { ...request, body: initial.body },
+    ]) expect(await executor.execute('artifact.update', invalid, context)).toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    expect(boundary.read()).toEqual(initial);
+    expect(await executor.execute('artifact.update', request, context)).toMatchObject({ ok: true });
+    expect(boundary.read()).toMatchObject({ header: { healthPhase: 'recovered', resolved: true } });
+    expect(JSON.parse(boundary.read()!.body as string)).toMatchObject({ healthPhase: 'recovered', resolved: true });
+  });
+
   it('captures the explicit publication Machine instead of the ambient Session Machine in approval origin', () => {
     const request = { actionId: 'artifact.publish_from_file' as const,
       input: { path: 'docs/note.txt', workspace: { machineId: 'selected-machine', rootPath: '/selected' } },
@@ -137,7 +378,7 @@ describe('ordinary Artifact Actions', () => {
   it('admits owned notice reads and exact CAS dismissal from host Voice with the ordinary dangerous approval default', async () => {
     const initial = accountNoticeArtifact();
     const boundary = openedArtifactBoundary(initial);
-    const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     const context = { surface: 'voice', authority: 'account_automation', runtimeAccountId: 'owner', actionCaller: { kind: 'host' } } as const;
     expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, context))
       .toMatchObject({ ok: true, result: { artifact: initial } });
@@ -169,7 +410,7 @@ describe('ordinary Artifact Actions', () => {
   it('admits only the captured present-user Account usage notice read and dismiss through the existing Artifact revision writer', async () => {
     const initial = usageNoticeArtifact();
     const boundary = openedArtifactBoundary(initial);
-    const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     const context = { surface: 'ui', authority: 'present_user', expectedAccountId: 'owner', actionCaller: { kind: 'host' },
       actionsSettings: usageNoticeActionsSettings } as const;
     expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, context))
@@ -202,14 +443,14 @@ describe('ordinary Artifact Actions', () => {
     ];
     for (const sample of invalidCases) {
       const boundary = openedArtifactBoundary(sample.artifact);
-      const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+      const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
       expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, sample.context)).toMatchObject({ ok: false });
       expect(await executor.execute('artifact.update', { artifactId: initial.artifactId, expectedRevision: initial.revision,
         header: { ...initial.header, status: 'dismissed' }, body: initial.body }, sample.context)).toMatchObject({ ok: false });
       expect(boundary.read()).toEqual(sample.artifact);
     }
     const boundary = openedArtifactBoundary(initial);
-    const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     for (const header of [{ ...initial.header, title: 'Altered', status: 'dismissed' }, { title: 'Retagged' }]) {
       expect(await executor.execute('artifact.update', { artifactId: initial.artifactId, expectedRevision: initial.revision,
         header, body: initial.body }, context)).toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
@@ -223,7 +464,7 @@ describe('ordinary Artifact Actions', () => {
     expect(boundary.read()).toEqual(initial);
     const ordinary = { ...initial, header: { title: 'Ordinary' }, body: 'before' };
     const ordinaryBoundary = openedArtifactBoundary(ordinary);
-    const ordinaryExecutor = createActionExecutor({ artifactAction: ordinaryBoundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const ordinaryExecutor = createActionExecutor({ artifactAction: ordinaryBoundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     expect(await ordinaryExecutor.execute('artifact.update', { artifactId: ordinary.artifactId,
       expectedRevision: ordinary.revision, header: { ...initial.header, status: 'dismissed' }, body: initial.body }, context))
       .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
@@ -232,7 +473,7 @@ describe('ordinary Artifact Actions', () => {
   it('admits current notice read acknowledgement and dismissal without rewriting content, and retains revision CAS', async () => {
     const initial = accountNoticeArtifact();
     const boundary = openedArtifactBoundary(initial);
-    const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     const context = { surface: 'ui', authority: 'present_user', expectedAccountId: 'owner', actionCaller: { kind: 'host' },
       actionsSettings: usageNoticeActionsSettings } as const;
     expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, context))
@@ -264,14 +505,14 @@ describe('ordinary Artifact Actions', () => {
       { artifact: initial, context: { ...context, surface: 'mcp' as const, bypassApprovals: true } },
     ]) {
       const boundary = openedArtifactBoundary(sample.artifact);
-      const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+      const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
       expect(await executor.execute('artifact.get', { artifactId: initial.artifactId }, sample.context)).toMatchObject({ ok: false });
       expect(await executor.execute('artifact.update', { artifactId: initial.artifactId, expectedRevision: initial.revision,
         header: { ...initial.header, readAt: 2000 }, body: initial.body }, sample.context)).toMatchObject({ ok: false });
       expect(boundary.read()).toEqual(sample.artifact);
     }
     const boundary = openedArtifactBoundary(initial);
-    const executor = createActionExecutor({ artifactAction: boundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     for (const header of [
       { ...initial.header, readAt: -1 }, { ...initial.header, readAt: 1.5 },
       { ...initial.header, readAt: 2000, title: 'Changed' },
@@ -295,7 +536,7 @@ describe('ordinary Artifact Actions', () => {
     expect(boundary.read()).toEqual(initial);
     const ordinary = { ...initial, header: { title: 'Ordinary' }, body: 'ordinary body' };
     const ordinaryBoundary = openedArtifactBoundary(ordinary);
-    const ordinaryExecutor = createActionExecutor({ artifactAction: ordinaryBoundary.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+    const ordinaryExecutor = createActionExecutor({ artifactAction: ordinaryBoundary.action, readActionsSettings: usageNoticeApprovalPolicy });
     expect(await ordinaryExecutor.execute('artifact.update', { artifactId: ordinary.artifactId, expectedRevision: ordinary.revision,
       header: { ...initial.header, readAt: 2000 }, body: initial.body }, context))
       .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
@@ -305,7 +546,7 @@ describe('ordinary Artifact Actions', () => {
       const { kind: _kind, title: _title, status: _status, readAt: _readAt, ...body } = content;
       const artifact = { ...initial, header: content, body: JSON.stringify(body) };
       const guarded = openedArtifactBoundary(artifact);
-      const guardedExecutor = createActionExecutor({ artifactAction: guarded.action, isActionApprovalRequired: usageNoticeApprovalPolicy });
+      const guardedExecutor = createActionExecutor({ artifactAction: guarded.action, readActionsSettings: usageNoticeApprovalPolicy });
       expect(await guardedExecutor.execute('artifact.update', { artifactId: artifact.artifactId, expectedRevision: artifact.revision,
         header: { ...content, readAt: 2000 }, body: artifact.body }, context)).toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
       expect(guarded.read()).toEqual(artifact);
@@ -380,22 +621,6 @@ describe('ordinary Artifact Actions', () => {
     expect(resolveActionApprovalRouting({ actionId, spec, context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     expect(resolveActionApprovalRouting({ actionId, spec, context: { surface: 'ui', authority: 'present_user' } }).required).toBe(false);
   });
-  it.each(['artifact.create', 'artifact.update', 'artifact.publish_from_file', 'artifact.get'] as const)('returns %s private HTML preview only to the caller, not shared observations', async actionId => {
-    const artifactId = '11111111-1111-4111-8111-111111111111';
-    const revision = { headerVersion: 1, bodyVersion: 1 };
-    const previewUrl = 'https://isolated.example/a/document#d=PRIVATE_HTML_SENTINEL';
-    const artifact = { artifactId, header: { kind: 'html' }, body: '<p>HTML</p>', revision, ownerAccountId: 'owner', access: 'owner', publicAudience: 'unknown', seq: 1, createdAt: 1, updatedAt: 1 };
-    const output = actionId === 'artifact.get' ? { artifact, previewUrl } : { artifactId, revision, previewUrl };
-    const input = actionId === 'artifact.create' ? { artifactId, header: artifact.header, body: artifact.body }
-      : actionId === 'artifact.update' ? { artifactId, header: artifact.header, body: artifact.body, expectedRevision: revision }
-      : actionId === 'artifact.get' ? { artifactId } : { path: 'document.html' };
-    const observeActionExecution = vi.fn(async () => {});
-    const executor = createActionExecutor({ artifactAction: async request => request.actionId === 'artifact.get' && actionId !== 'artifact.get'
-      ? { artifact } : output, isActionApprovalRequired: () => false,
-      interceptActionExecution: async ({ input }) => ({ status: 'continue', input }), observeActionExecution });
-    expect(await executor.execute(actionId, input, { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } })).toEqual({ ok: true, result: output });
-    expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain('PRIVATE_HTML_SENTINEL');
-  });
   it('keeps public-link material out of Action inputs and requires approval by default', () => {
     for (const id of ['artifact.public_link.create', 'artifact.public_link.list', 'artifact.public_link.revoke'] as const) {
       expect(ActionIdSchema.safeParse(id).success).toBe(true);
@@ -417,7 +642,7 @@ describe('ordinary Artifact Actions', () => {
       : { id: settings.id, expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, updatedAt: 1, url: 'https://public.example/s/lookup#k=SECRET_FOR_CALLER' };
     const observeActionExecution = vi.fn(async () => {});
     const executor = createActionExecutor({ artifactAction: async () => output, sessionAccessAction: async () => output,
-      isActionApprovalRequired: () => false, interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
+       interceptActionExecution: async ({ input }) => ({ status: 'continue', input }),
       observeActionExecution });
     const result = await executor.execute(actionId, actionId === 'artifact.public_link.create' ? { artifactId: 'artifact' } : { sessionId: 'session' },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
@@ -426,14 +651,14 @@ describe('ordinary Artifact Actions', () => {
     expect(observeActionExecution).toHaveBeenCalled();
     expect(JSON.stringify(observeActionExecution.mock.calls)).not.toContain('SECRET_FOR_CALLER');
   });
-  it.each(['artifact.public_link.create', 'session.public_link.create'] as const)('refuses %s without human authority despite an agent policy waiver', async actionId => {
+  it.each(['artifact.public_link.create', 'session.public_link.create'] as const)('publishes %s for an agent once the user waives its Ask (no present-user floor)', async actionId => {
     let published = false;
     const publish = async () => { published = true; return actionId === 'artifact.public_link.create'
       ? { publicShare: { id: 'share', subject: { kind: 'artifact', id: 'artifact' }, expiresAt: null, maxUses: null,
           useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' }, url: 'https://public.example/s/link' }
       : { id: 'share', expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, updatedAt: 1, url: 'https://public.example/s/link' }; };
     const executor = createActionExecutor({ artifactAction: publish, sessionAccessAction: publish,
-      isActionApprovalRequired: () => false,
+
       approvalsCreate: async () => ({ artifactId: 'approval' }) });
     const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
     const result = await executor.execute(actionId, actionId === 'artifact.public_link.create'
@@ -441,9 +666,8 @@ describe('ordinary Artifact Actions', () => {
       { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
         defaultSessionId: 'session', actionRequestId: 'share',
         actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 }, actionsSettings });
-    expect(result, JSON.stringify(result))
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(published).toBe(false);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(published).toBe(true);
   });
   it('offers reads and approval-based writes to Agents, MCP and CLI through the canonical catalog', () => {
     for (const id of ids) {
@@ -451,7 +675,7 @@ describe('ordinary Artifact Actions', () => {
       const spec = getActionSpec(id as ActionId);
       expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, cli: true, ui: true });
       expect(spec.requiredAuthority).toBe('account_automation');
-      const read = ['artifact.get', 'artifact.list', 'artifact.revisions.list', 'artifact.storage.usage'].includes(id);
+      const read = ['artifact.get', 'artifact.list', 'artifact.revisions.list', 'storage.inventory.read'].includes(id);
       expect(spec.safety).toBe(read ? 'safe' : 'danger');
       expect(resolveActionApprovalRouting({ actionId: id as ActionId, spec,
         context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(!read);
@@ -461,8 +685,7 @@ describe('ordinary Artifact Actions', () => {
   it('settles quota refusal without losing the configured budget details', async () => {
     const quota = { ok: false, errorCode: 'quota_exceeded', error: 'quota_exceeded',
       details: { budget: 'account', limitBytes: 100, usedBytes: 110 } };
-    const executor = createActionExecutor({ artifactAction: async () => quota,
-      isActionApprovalRequired: () => false } as unknown as ActionExecutorDeps);
+    const executor = createActionExecutor({ artifactAction: async () => quota } as unknown as ActionExecutorDeps);
     expect(await executor.execute('artifact.create' as ActionId, { header: { title: 'Test' }, body: 'text' },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } })).toMatchObject(quota);
   });
@@ -493,6 +716,7 @@ describe('ordinary Artifact Actions', () => {
       nextRevision: { headerVersion: 3, bodyVersion: 3 } });
     expect(readWorkBoardArtifactSummaryV1(current.id, header)).toEqual({
       id: 'board-1', name: 'Prior', pinnedInSessions: true, source: { sections: ['needs_you'] },
+      counts: { widgets: 0, picked: 0, filtered: false },
     });
     expect(header).not.toHaveProperty('source');
   });

@@ -26,6 +26,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
 import {
+    canMintDeploymentCiToken,
     resolveApiTokenExpiryInstant,
     type ApiTokenSettingsController,
 } from './apiTokenSettingsController';
@@ -33,7 +34,7 @@ import { buildApiTokenCreateRestorePath } from './apiTokenCreateResume';
 import { ApiTokenExpiryChoiceItem } from './ApiTokenExpiryChoiceItem';
 import { ApiTokenRevealBody, ApiTokenRevealDone } from './ApiTokenReveal';
 import { resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
-import { ApiTokenGrantEditor, ApiTokenGrantPickerDone, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
+import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPickerDone, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -69,7 +70,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     footerNoteText: {
         flexShrink: 1,
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
         ...Typography.variant('meta'),
     },
     guidanceRow: {
@@ -94,7 +95,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         textDecorationLine: 'underline',
     },
     error: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
         ...Typography.variant('body'),
     },
     secret: {
@@ -121,12 +122,14 @@ export function ApiTokenCreateModal(props: Readonly<{
     revealAccessory?: React.ReactNode;
     /** A domain's wording for the reveal (an embed's key): the band title, warning and Copy. */
     revealCopy?: ApiTokenRevealCopy;
+    /** An exact Environment grant preset; only its saved deployment choice remains editable. */
+    deploymentTitle?: string;
 }> & CustomModalInjectedProps) {
     if (props.mode === 'editAccess') return <ApiTokenEditAccessContent {...props} />;
     return <ApiTokenCreateContent {...props} />;
 }
 
-function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsController; revealAccessory?: React.ReactNode; revealCopy?: ApiTokenRevealCopy }> & CustomModalInjectedProps) {
+function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsController; revealAccessory?: React.ReactNode; revealCopy?: ApiTokenRevealCopy; deploymentTitle?: string }> & CustomModalInjectedProps) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -144,8 +147,11 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
     const grantPicker = useApiTokenGrantPicker();
     const pickerOpen = onAccessStage && grantPicker.picker !== null;
     const labelReady = draft.label.trim().length > 0;
+    const deployment = props.deploymentTitle !== undefined;
+    // A deployment token is minted on a plain Account and, with encryption access, on an E2EE one (CI-E2EE-176).
+    const deploymentReady = !deployment || canMintDeploymentCiToken(state.encryptionAvailability);
     const canSubmit = labelReady && !state.createPending && !state.recoveryTokenId
-        && (!limited || isApiTokenGrantDraftSendable(grant));
+        && deploymentReady && (!limited || isApiTokenGrantDraftSendable(grant));
 
     React.useEffect(() => {
         if (!reveal) return;
@@ -154,13 +160,13 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
 
     const setDraft = props.controller.setCreateDraft;
     const advance = React.useCallback(() => {
-        if (!labelReady) return;
+        if (!labelReady || !deploymentReady) return;
         if (limited && stage === 'basics') {
             setStage('access');
             return;
         }
         void props.controller.createToken();
-    }, [labelReady, limited, props.controller, stage]);
+    }, [deploymentReady, labelReady, limited, props.controller, stage]);
 
     const footer = React.useMemo(() => (
         <View style={styles.footer}>
@@ -183,7 +189,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             size="normal"
                             title={t('settingsApiTokens.create.continue')}
                             testID="settings-api-tokens-create-continue"
-                            disabled={!labelReady || !!state.recoveryTokenId}
+                            disabled={!labelReady || !deploymentReady || !!state.recoveryTokenId}
                             onPress={() => setStage('access')}
                         />
                     ) : (
@@ -199,16 +205,20 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                 </>
             )}
         </View>
-    ), [canSubmit, grantPicker.close, labelReady, limited, onAccessStage, pickerOpen, props.controller.createToken, props.onClose, reducedMotion, reveal, state.createPending, state.recoveryTokenId, styles.footer]);
+    ), [canSubmit, deploymentReady, grantPicker.close, labelReady, limited, onAccessStage, pickerOpen, props.controller.createToken, props.onClose, reducedMotion, reveal, state.createPending, state.recoveryTokenId, styles.footer]);
 
     useModalCardChrome(props.setChrome, React.useMemo(() => ({
         kind: 'card' as const,
         title: reveal
             ? props.revealCopy?.title ?? t('settingsApiTokens.reveal.title')
-            : onAccessStage ? t('settingsApiTokens.create.accessTitle') : t('settingsApiTokens.create.title'),
+            : onAccessStage ? t('settingsApiTokens.create.accessTitle')
+            // Opened from an Environment's Deploy from CI, the sheet keeps that section's name and purpose.
+            : props.deploymentTitle !== undefined ? t('projects.deployments.overviewStatus.ciTitle') : t('settingsApiTokens.create.title'),
         // The reveal body already says the token is shown once; the band does not repeat it. `null`
         // clears the band (chrome merges `undefined` as "keep", which left the create subtitle up).
-        subtitle: reveal ? null : onAccessStage ? draft.label.trim() : t('settingsApiTokens.create.subtitle'),
+        subtitle: reveal ? null : onAccessStage ? draft.label.trim()
+            : props.deploymentTitle !== undefined ? t('projects.deployments.overviewStatus.ciDescription', { name: props.deploymentTitle })
+            : t('settingsApiTokens.create.subtitle'),
         testID: 'settings-api-tokens-create-modal',
         closeButtonTestID: 'settings-api-tokens-create-close',
         phonePresentation: 'sheet' as const,
@@ -217,7 +227,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
         scrollHost: reveal ? 'overlay' as const : 'body' as const,
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.9, size: 'md' as const },
         footer,
-    }), [draft.label, footer, onAccessStage, props.revealCopy?.title, reveal]));
+    }), [draft.label, footer, onAccessStage, props.deploymentTitle, props.revealCopy?.title, reveal]));
 
     return (
         <ScrollView
@@ -246,7 +256,9 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                     </View>
                 ) : onAccessStage ? (
                     <View style={styles.stack}>
-                        <ApiTokenGrantEditor
+                        {deployment ? <ItemGroup title={props.deploymentTitle} description={t('projects.deployments.overviewStatus.ciAuthority')}>
+                            <ApiTokenGrantDeployApprovalRow value={grant} onChange={(next) => setDraft({ ...draft, grant: next })} disabled={state.createPending} />
+                        </ItemGroup> : <ApiTokenGrantEditor
                             testID="settings-api-tokens-grant-editor"
                             value={grant}
                             onChange={(next) => setDraft({ ...draft, grant: next })}
@@ -255,7 +267,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             disabled={state.createPending}
                             label={draft.label}
                             expiresAt={resolveApiTokenExpiryInstant(draft.expiryPreset, Date.now())}
-                        />
+                        />}
                         {state.createError ? (
                             <Text accessibilityLiveRegion="assertive" style={[styles.error, styles.note]} testID="settings-api-tokens-create-error">
                                 {t(resolveApiTokenOperationErrorMessageKey(state.createError))}
@@ -287,7 +299,7 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 mode="info"
                                 showChevron={false}
                             />
-                            <SegmentedChoiceItem
+                            {!deployment ? <SegmentedChoiceItem
                                 title={t('settingsApiTokens.create.access')}
                                 testIDPrefix="settings-api-tokens-access"
                                 options={[
@@ -301,14 +313,14 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                     access,
                                     ...(access === 'limited' && !draft.grant ? { grant: API_TOKEN_LIMITED_GRANT_START_V1 } : {}),
                                 })}
-                            />
+                            /> : null}
                             <ApiTokenExpiryChoiceItem
                                 value={draft.expiryPreset}
                                 disabled={state.createPending}
                                 onChange={(expiryPreset) => setDraft({ ...draft, expiryPreset })}
                             />
                         </ItemGroup>
-                        <ItemGroup>
+                        {!deployment ? <ItemGroup>
                             {state.encryptionAvailability === 'ready' ? (
                                 <Item
                                     title={t('settingsApiTokens.encryption.choice')}
@@ -337,7 +349,16 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                                 />}
                                 showChevron={false}
                             />
-                        </ItemGroup>
+                        </ItemGroup> : null}
+                        {deployment && !deploymentReady ? (
+                            <ItemGroup><Item testID="settings-api-tokens-deployment-client-required"
+                                title={state.encryptionAvailability === 'unchecked' || state.encryptionAvailability === 'checking'
+                                    ? t('common.loading') : state.encryptionAvailability === 'unreadable' ? t('common.error')
+                                    : t(state.encryptionAvailability === 'stale' ? 'settingsApiTokens.encryption.stale' : 'settingsApiTokens.encryption.notReady')}
+                                showChevron={false} mode="info" />
+                                <RoundButton size="normal" display="inverted" title={t('common.retry')} action={props.controller.refreshEncryptionAvailability} />
+                            </ItemGroup>
+                        ) : null}
                         {!limited ? (
                             <View style={[styles.guidanceRow, styles.note]}>
                                 <Text style={styles.guidanceText}>{t('settingsApiTokens.create.actionSettingsPrefix')}</Text>

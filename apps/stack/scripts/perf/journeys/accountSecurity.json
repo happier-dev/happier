@@ -1,0 +1,35 @@
+{
+  "id": "accountSecurity",
+  "intent": "A06 actionable recovery-key control on an E2EE disposable Account; cold opens the destination directly without preparing Home.",
+  "prepare": [
+    {
+      "op": "open",
+      "path": "/?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "(() => { const e = document.querySelector(\"[data-testid=\\\"app-rail\\\"]\"); return !!e && e.getClientRects().length > 0 && e.getAttribute(\"aria-disabled\") !== \"true\" && !e.disabled; })()"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "browser",
+      "args": [
+        "eval",
+        "history.pushState({}, \"\", \"/settings/account/security\"); dispatchEvent(new PopStateEvent(\"popstate\", {state:{}})); true"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "location.pathname === \"/settings/account/security\" && (() => { const e = document.querySelector(\"[data-testid=\\\"settings-account-recovery-key\\\"][role=\\\"button\\\"]\"); return !!e && e.getClientRects().length > 0 && e.getAttribute(\"aria-disabled\") !== \"true\" && !e.disabled; })()"
+      ]
+    }
+  ]
+}

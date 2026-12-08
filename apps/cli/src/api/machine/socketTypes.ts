@@ -1,5 +1,10 @@
 import type { SessionBroadcast, SocketRpcCallPayload, SocketRpcCallResponse, SocketRpcRequestPayload, Update } from '../types';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryMachineResultUpdateSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import type { z } from 'zod/mini';
+import { SOCKET_RPC_EVENTS, type SocketRpcCancellationPayload } from '@happier-dev/protocol/rpc/socketTransport';
+import type { SocketRpcContinuationDeliveryV1Schema, SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
+import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
+import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialExternalProviderOperationRetireV1, TeamCredentialExternalProviderOperationRetireResponseV1 } from '@happier-dev/protocol/teams';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
@@ -9,13 +14,13 @@ import { EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1 } from '@happier-dev/protocol/s
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SESSION_SERVER_START_INGRESS_EVENT_V1 } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1 } from '@happier-dev/protocol/actions/operations/v1';
-import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, type MachineRuntimeFactsPublicationRequestV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1,
+  type SessionPendingRequesterBootstrapRequestV1, type SessionPendingRequesterBootstrapResponseV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, SessionPendingExecutionRunEnqueueByMachineResponseV2, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ActionOperationRevisionEphemeralV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamWireEnvelopeV1, MachineUpdateMetadataRequest, MachineUpdateMetadataResponse, MachineSessionTerminalCaptureRequestV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeRequestV1, MachineSessionTerminalFinalizeResponseV1, MachineUpdateOperationProtocolCapabilitiesRequestV1, MachineUpdateOperationProtocolCapabilitiesResponseV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingEnqueueByMachineResponseV1, SessionServerStartIngressRequestV1, SessionServerStartIngressResponseV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope, TransferRelayV2SendEnvelope } from '@happier-dev/protocol';
+import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, SessionPendingExecutionRunEnqueueByMachineResponseV2, ExternalSessionTranscriptInvalidationV1, ExternalSessionSourceUnavailableOccurrenceV1, ActionOperationRevisionEphemeralV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamWireEnvelopeV1, MachineUpdateMetadataRequest, MachineUpdateMetadataResponse, MachineSessionTerminalCaptureRequestV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeRequestV1, MachineSessionTerminalFinalizeResponseV1, MachineUpdateOperationProtocolCapabilitiesResponseV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingEnqueueByMachineResponseV1, SessionServerStartIngressRequestV1, SessionServerStartIngressResponseV1, MachineTransferReceiveEnvelope, MachineTransferSendEnvelope, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
-import { TRANSFER_RELAY_V2_SOCKET_EVENT } from '@happier-dev/protocol/transfers/relay/v2/socketEvents';
 import type { MachineUpdateStateRequest, MachineUpdateStateResponse } from '@happier-dev/protocol/machines/metadataUpdate';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, type PendingResetStartReleaseRequestV1, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { PendingActivationRequestedEphemeralV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -29,11 +34,11 @@ export interface ServerToDaemonEvents {
   update: (data: Update) => void;
   session: (data: SessionBroadcast) => void;
   [SOCKET_RPC_EVENTS.REQUEST]: (data: SocketRpcRequestPayload, callback: (response: unknown) => void) => void;
+  [SOCKET_RPC_EVENTS.CONTINUATION]: (data: z.infer<typeof SocketRpcContinuationDeliveryV1Schema>) => void;
   [SOCKET_RPC_EVENTS.REGISTERED]: (data: { method: string }) => void;
   [SOCKET_RPC_EVENTS.UNREGISTERED]: (data: { method: string }) => void;
   [SOCKET_RPC_EVENTS.ERROR]: (data: { type: string; error: string }) => void;
   [SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE]: (data: MachineTransferReceiveEnvelope) => void;
-  [TRANSFER_RELAY_V2_SOCKET_EVENT]: (data: TransferRelayV2SendEnvelope) => void;
   [PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT]: (data: PeerTcpTunnelRelayEnvelope) => void;
   [MACHINE_LIVE_STREAM_SOCKET_EVENT]: (data: MachineLiveStreamWireEnvelopeV1) => void;
   [EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1]: (data: ExternalSessionStatusDemandDaemonMessageV1) => void;
@@ -42,6 +47,9 @@ export interface ServerToDaemonEvents {
 }
 
 export interface DaemonToServerEvents {
+  [SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1]: (data: SessionPendingRequesterBootstrapRequestV1,
+    cb: (answer: SessionPendingRequesterBootstrapResponseV1) => void) => void;
+  [SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT]: (data: z.infer<typeof ScmDiffSummaryMachineResultUpdateSchema>) => void;
   [DISCUSSION_AGENT_POST_EVENT_V1]: (data: DiscussionAgentApprovedReplayPublicationV1,
     cb: (answer: DiscussionAgentApprovedReplayResponseV1) => void) => void;
   [SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1]: (data: SessionMessageReplyMachineMutationV1,
@@ -51,7 +59,8 @@ export interface DaemonToServerEvents {
     data: TeamCredentialExternalProviderOperationRetireV1,
     cb: (answer: TeamCredentialExternalProviderOperationRetireResponseV1) => void,
   ) => void;
-  'machine-alive': (data: { machineId: string; time: number }) => void;
+  'machine-alive': (data: { machineId: string; time: number; workSummaryChanged?: true; managedActivityChanged?: true; managedActivity?: ManagedActivityPresenceV1 }) => void;
+  'execution-run-updated': (data: ExecutionRunMachineActivityV1) => void;
   'session-end': (data: { sid: string; time: number; exit?: any }) => void;
   [ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1]: (data: ActionOperationRevisionEphemeralV1) => void;
   'external-session-transcript-invalidated': (data: ExternalSessionTranscriptInvalidationV1) => void;
@@ -70,7 +79,7 @@ export interface DaemonToServerEvents {
     cb: (answer: MachineSessionTerminalFinalizeResponseV1) => void,
   ) => void;
   [MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1]: (
-    data: MachineUpdateOperationProtocolCapabilitiesRequestV1,
+    data: MachineRuntimeFactsPublicationRequestV1,
     cb: (answer: MachineUpdateOperationProtocolCapabilitiesResponseV1) => void,
   ) => void;
   [SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1]: (
@@ -102,8 +111,9 @@ export interface DaemonToServerEvents {
     data: SocketRpcCallPayload,
     callback: (response: SocketRpcCallResponse) => void
   ) => void;
+  [SOCKET_RPC_EVENTS.CANCEL]: (data: SocketRpcCancellationPayload) => void;
+  [SOCKET_RPC_EVENTS.CONTINUATION]: (data: z.infer<typeof SocketRpcContinuationFrameV1Schema>) => void;
   [SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE]: (data: MachineTransferSendEnvelope) => void;
-  [TRANSFER_RELAY_V2_SOCKET_EVENT]: (data: TransferRelayV2SendEnvelope) => void;
   [PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT]: (data: PeerTcpTunnelRelayEnvelope) => void;
   [MACHINE_LIVE_STREAM_SOCKET_EVENT]: (data: MachineLiveStreamWireEnvelopeV1) => void;
 }

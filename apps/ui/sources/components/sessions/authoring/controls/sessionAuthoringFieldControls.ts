@@ -1,22 +1,31 @@
 import type {
-    AcpConfigOptionOverridesV1,
-    AgentExecutionTargetV1,
-    PersistedBackendTargetRefV2,
-    PluginProjectedAgentConnectedAccountPurposeV2,
+    AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type {
+    AgentExecutionTargetV1} from '@happier-dev/protocol/agents/executionTargetV1';
+import type {
+    PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type {
+    PluginProjectedAgentConnectedAccountPurposeV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type {
     WindowsRemoteSessionLaunchMode,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import {
-    WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS,
     type WorkflowSessionAuthoringSelection,
     type WorkflowSessionAuthoringSelectionFieldId,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
+import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import type { CapabilityPreviewContext } from '@/sync/domains/capabilities/session/useNewSessionCapabilities';
 import type { SessionConfigOptionControl } from '@/sync/domains/sessionControl/configOptionsControl';
 import { WINDOWS_REMOTE_SESSION_LAUNCH_MODE_OPTIONS } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchModeOptions';
 import { t } from '@/text';
@@ -39,15 +48,6 @@ import type { SessionAuthoringControls } from './useSessionAuthoringControls';
  */
 
 export type SessionAuthoringFieldId = WorkflowSessionAuthoringSelectionFieldId;
-/**
- * The fields a Workflow step lists. The tool policy (`allowedTools`,
- * `unlistedTools`) has its controls here too, but only an unattended recipe
- * host asks for them by name; Workflow lists do not offer it yet.
- */
-export const SESSION_AUTHORING_CONTROL_FIELD_IDS = Object.freeze(
-    WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS.filter((field): field is SessionAuthoringFieldId =>
-        field !== 'allowedTools' && field !== 'unlistedTools'),
-);
 
 /** Option id meaning "no value", kept distinct from "inherit" (absence). */
 export const SESSION_AUTHORING_NONE_OPTION_ID = '__none__';
@@ -55,6 +55,8 @@ export const SESSION_AUTHORING_NONE_OPTION_ID = '__none__';
 export type SessionAuthoringFieldOption = Readonly<{
     id: string;
     label: string;
+    /** An inherited chip's words where the value alone does not name its field ("Default terminal"). */
+    chipLabel?: string;
     subtitle?: string;
     disabled?: boolean;
 }>;
@@ -74,8 +76,12 @@ export type SessionAuthoringFieldUnavailableReason =
     | 'feature_disabled'
     /** The facts this control reads have not arrived yet; it says so instead of claiming there is nothing. */
     | 'loading'
+    /** The Profile reader settled with a refusal, rather than an empty inventory. */
+    | 'profile_catalog_unavailable'
     /** Another owner supplies this field's control and the host did not pass it. */
-    | 'owned_by_host';
+    | 'owned_by_host'
+    /** A control aimed at several Sessions whose current values or scopes differ, so one value can't stand for all. */
+    | 'differs_between_targets';
 
 /**
  * The Machine, folder and Account scope an MCP selection is previewed against.
@@ -100,6 +106,8 @@ export type SessionAuthoringMcpContext = Readonly<{
  */
 export type SessionAuthoringConnectedServicesContext = Readonly<{
     serverId: string | null;
+    /** The execution target, when this authoring surface already has one. */
+    machineId?: string | null;
 }>;
 
 export type SessionAuthoringFieldControlModel =
@@ -130,6 +138,8 @@ export type SessionAuthoringFieldControlModel =
             title: string;
             options: readonly SessionAuthoringFieldOption[];
             selectedOptionId: string;
+            /** Mixed selections use the same unselected display contract as ordinary options. */
+            unselectedLabel?: string;
         }>>;
     }>
     | Readonly<{
@@ -153,6 +163,7 @@ export type SessionAuthoringFieldControlModel =
         kind: 'mcp';
         agentId: string;
         context: SessionAuthoringMcpContext;
+        policyContexts?: readonly CapabilityPreviewContext[];
     }>
     /**
      * The Connected Service bindings, edited through the incumbent New Session
@@ -166,6 +177,7 @@ export type SessionAuthoringFieldControlModel =
         /** The Agent's contribution identity: it keys the Agent's default authentication. */
         agentIdentity: AgentExecutionTargetV1['identity'] | null;
         connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
+        unavailableNativeSignInServiceIds: readonly string[];
         context: SessionAuthoringConnectedServicesContext;
     }>
     | Readonly<{
@@ -189,6 +201,20 @@ export type SessionAuthoringAgentTargetOption = Readonly<{
      * modes, session modes and configuration options — is answered for this id.
      */
     agentId: string;
+    /** Native no-tools enforcement declared by the Agent on this Machine. */
+    noTools?: boolean;
+    connectedToNativeSwitchUnsupported?: true;
+    /**
+     * This Agent's readiness on the exact Machine (installed, signed in or a
+     * connected default), from the Machine Agent inventory. Absent while that
+     * inventory has not answered: unknown never blocks a choice.
+     */
+    readiness?: MachineAgentExecutionStateV1;
+    /**
+     * The exact Machine's own inventory row for this Agent, when it has one. Every Agent picker
+     * presents a not-ready Agent from it the same way (placement, marker, setup pane).
+     */
+    machineAgent?: MachineAgent;
     /**
      * Whether this Agent, on the exact Machine, offers direct (unpersisted)
      * transcripts — the canonical Agent-behavior answer, which is a per-Agent,
@@ -217,7 +243,11 @@ export type SessionAuthoringAgentTargetOption = Readonly<{
  * rather than silently disappearing.
  */
 export type SessionAuthoringControlFacts = Readonly<{
+    teamCredentialUsePrimaryTeamId?: string | null;
     agentTargets?: readonly SessionAuthoringAgentTargetOption[];
+    /** Last-known rows for display. Only agentTargets is eligible for selection. */
+    retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];
+    retryAgentCatalog?: () => void;
     agentPickerContext?: Readonly<{ machineId: string | null; serverId: string | null; directory: string | null }>;
     /**
      * The Agent the canonical New Session resolver would preselect for this
@@ -232,6 +262,7 @@ export type SessionAuthoringControlFacts = Readonly<{
     profilesEnabled?: boolean;
     /** The Account's profile read has not answered yet: an empty list is not an answer. */
     profilesLoading?: boolean;
+    profilesUnavailableReason?: Extract<ProfileCatalogSnapshotV1, { status: 'unavailable' }>['reason'];
     /** The exact Machine these facts describe, by its display name: the repair line names it. */
     machineName?: string | null;
     /** The exact run target runs Windows, so its launch controls apply. */
@@ -267,8 +298,10 @@ export function resolveSessionAuthoringFieldTitle(
         case 'permissionMode': return t('settingsSession.permissions.title');
         case 'acpSessionModeId': return t('agentInput.mode.sectionTitle');
         case 'profileId': return t('agentInput.profile.sectionTitle');
+        case 'approvalProfileId': return t('workflows.editor.approvalProfile');
         case 'sessionConfigOptionOverrides': return t('agentInput.actionMenu.settings');
-        case 'transcriptStorage': return t('settingsSession.defaultStorage.title');
+        // This Session's type, not the settings' default for new ones: it fits the label track (WF-ACCEPT-1118B item 6).
+        case 'transcriptStorage': return t('workflows.editor.sessionType');
         case 'capabilitySelection': return t('capabilities.session.sheet.title');
         case 'connectedServices': return t('connectedServices.authChip.label');
         case 'terminal': return t('profiles.tmux.spawnSessionsTitle');
@@ -290,18 +323,15 @@ function unavailable(
 /**
  * The offered option that is exactly this selected target, if any.
  *
- * Agent identity is the contribution identity, not the option id: the same
- * Agent reached through a different catalog route must still read as selected.
+ * The canonical key includes the contribution and, for configured ACP, the definition.
  */
 export function findSessionAuthoringAgentTargetOption(
     targets: readonly SessionAuthoringAgentTargetOption[] | undefined,
     selected: AgentExecutionTargetV1 | null | undefined,
 ): SessionAuthoringAgentTargetOption | null {
-    if (!selected) return null;
-    return targets?.find((option) => (
-        option.target.identity.pluginId === selected.identity.pluginId
-        && option.target.identity.localId === selected.identity.localId
-    )) ?? null;
+    const selectedKey = readBackendTargetKeyV2(selected);
+    if (selectedKey === null) return null;
+    return targets?.find((option) => readBackendTargetKeyV2(option.target) === selectedKey) ?? null;
 }
 
 /**
@@ -381,6 +411,7 @@ function buildTranscriptStorageOptions(): readonly SessionAuthoringFieldOption[]
         {
             id: 'persisted',
             label: t('sessionsList.storagePersistedTab'),
+            chipLabel: t('workflows.editor.sessionTypeHappierChip'),
             subtitle: t('settingsSession.defaultStorage.persistedSubtitle'),
         },
         {
@@ -442,6 +473,7 @@ function preservedValue(label: string, facts: SessionAuthoringControlFacts) {
 export function resolveSessionAuthoringFieldControl(params: Readonly<{
     field: SessionAuthoringFieldId;
     values: WorkflowSessionAuthoringSelection;
+    appliedConnectedServices?: WorkflowSessionAuthoringSelection['connectedServices'];
     controls: SessionAuthoringControls;
     facts?: SessionAuthoringControlFacts;
     /**
@@ -461,17 +493,19 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
     switch (field) {
         case 'agentTarget': {
             const targets = facts.agentTargets ?? [];
-            if (targets.length === 0) return unavailable(field, 'owned_by_host');
-            const selectedOption = selectedAgentTarget;
+            const retainedTargets = facts.retainedAgentTargets ?? [];
+            if (targets.length === 0 && retainedTargets.length === 0) return unavailable(field, 'owned_by_host');
+            const selectedOption = selectedAgentTarget ?? findSessionAuthoringAgentTargetOption(retainedTargets, values.agentTarget);
             return {
                 field,
                 kind: 'options',
                 title: fieldTitle,
-                options: targets.map((option) => ({
-                    id: option.id,
-                    label: option.label,
-                    ...(option.subtitle === undefined ? {} : { subtitle: option.subtitle }),
-                })),
+                options: [
+                    ...targets.map(({ id, label, subtitle }) => ({
+                        id, label, ...(subtitle === undefined ? {} : { subtitle }),
+                    })),
+                    ...retainedTargets.map(({ id, label }) => ({ id, label, disabled: true, subtitle: t('common.unavailable') })),
+                ],
                 selectedOptionId: selectedOption?.id ?? SESSION_AUTHORING_NONE_OPTION_ID,
                 // Nothing selected, or an authored Agent this Machine does not
                 // offer: either way there is no Agent, and reading that as the
@@ -539,10 +573,17 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
             };
         }
 
+        case 'approvalProfileId':
+            return unavailable(field, 'owned_by_host');
+
         case 'profileId': {
             const profiles = facts.profiles ?? [];
             if (facts.profilesEnabled === false) return unavailable(field, 'feature_disabled');
-            if (profiles.length === 0) return unavailable(field, facts.profilesLoading === true ? 'loading' : 'owned_by_host');
+            if (profiles.length === 0) {
+                if (facts.profilesLoading === true) return unavailable(field, 'loading');
+                if (facts.profilesUnavailableReason) return unavailable(field, 'profile_catalog_unavailable');
+                return unavailable(field, 'owned_by_host');
+            }
             return {
                 field,
                 kind: 'options',
@@ -672,18 +713,22 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
             // Bindings are authored for one Agent's own declared Connected
             // Accounts against one Home. Without the Agent or that scope there
             // is nothing truthful to offer, exactly as for MCP.
-            if (agentId === null) return unavailable(field, 'requires_agent_target');
+            if (!selectedAgentTarget) return unavailable(field, 'requires_agent_target');
             if (facts.connectedServices === undefined) return unavailable(field, 'owned_by_host');
-            const declarations = selectedAgentTarget?.connectedAccounts ?? [];
+            const declarations = selectedAgentTarget.connectedAccounts ?? [];
             // An Agent that declares no Connected Account has nothing to bind;
             // that is the Agent's own answer, not a missing host fact.
             if (declarations.length === 0) return unavailable(field, 'agent_has_no_options');
             return {
                 field,
                 kind: 'connectedServices',
-                agentId,
-                agentIdentity: selectedAgentTarget?.target.identity ?? null,
+                agentId: selectedAgentTarget.agentId,
+                agentIdentity: selectedAgentTarget.target.identity,
                 connectedAccounts: declarations,
+                unavailableNativeSignInServiceIds: resolveUnavailableNativeSignInServiceIds(
+                    selectedAgentTarget.connectedToNativeSwitchUnsupported,
+                    params.appliedConnectedServices?.bindingsByServiceId,
+                ),
                 context: facts.connectedServices,
             };
         }
@@ -701,7 +746,7 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                 kind: 'options',
                 title: fieldTitle,
                 options: [
-                    { id: SESSION_AUTHORING_NONE_OPTION_ID, label: t('common.default') },
+                    { id: SESSION_AUTHORING_NONE_OPTION_ID, label: t('common.default'), chipLabel: t('workflows.editor.terminalDefaultChip') },
                     {
                         id: 'tmux',
                         label: t('common.on'),
@@ -730,7 +775,7 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
             // unavailable rather than borrowing another Agent's answer.
             if (agentId === null) return unavailable(field, 'requires_agent_target');
             const runtime = selectedAgentTarget?.runtimeBackendMode;
-            if (runtime === undefined) return unavailable(field, 'owned_by_host');
+            if (runtime === undefined) return unavailable(field, selectedAgentTarget ? 'agent_has_no_options' : 'owned_by_host');
             if (runtime.options.length === 0) return unavailable(field, 'agent_has_no_options');
             const authoredMode = values.runtimeDescriptorV1?.agentId === agentId
                 ? values.runtimeDescriptorV1.agent.backendMode
@@ -862,6 +907,7 @@ export function resolveSessionAuthoringFieldValue(params: Readonly<{
         // directly rather than resolving an option id.
         case 'capabilitySelection':
         case 'connectedServices':
+        case 'approvalProfileId':
             return params.values[params.selection.field] ?? null;
     }
 }

@@ -1,10 +1,13 @@
 import {
-  PluginError,
   type JsonValue,
   type PluginInvocationCaller,
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
-import { arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/plugin-sdk/actions';
+import {
+  arePluginMachineExecutionRoutingsEqual,
+  getPluginMachineExecutionRouting,
+  type PluginMachineExecutionRoutingV1,
+} from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import type {
   ConversationEndpointAudienceV1,
@@ -26,34 +29,21 @@ import {
   CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
+import type { PersistedConversationProviderContributionSelection } from './collections.js';
+import { readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
-import { asChannelStateRow, readConversationConnectionUpdateRow } from './accountLocalBindingPolicy.js';
+import type { ConversationPairingManager } from './pairing.js';
+import { asChannelStateRow, readConversationConnectionUpdateRow, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import {
-  hasUnsettledDestructiveOldTransportStop,
+  areConversationConnectionTransportOriginsEqual,
   getSelfStampedPluginCallerExecutionOrigin,
   getConversationConnectionExecutionRouting,
   type ConversationConnectionTransportOriginV1,
-  type ConversationPendingOldTransportStopV1,
 } from './connectionLifecycle.js';
 
-/*
- * Keep the two Account-backed projections on one observed Account revision.
- * The single authoritative pass fails closed under continuous mutation by
- * surfacing the existing retryable outcome instead of publishing a
- * connection/binding combination that never existed.
- */
 type ReconciliationCollectionRead = Readonly<{
   values: readonly JsonValue[];
-  changeCursor: number;
 }>;
-
-function reconciliationSnapshotChangedError(): PluginError {
-  return new PluginError({
-    code: 'channels_reconciliation_snapshot_changed',
-    message: 'Channel reconciliation state changed during its authoritative read.',
-    retryable: true,
-  });
-}
 
 type WithoutConnectionIdentity<T> = T extends unknown
   ? Omit<T, 'connectionId' | 'v'>
@@ -63,7 +53,7 @@ type ChannelStateConnectionRecordV1 = Readonly<{
   'record-kind': typeof CHANNEL_STATE_RECORD_KIND.connection;
   'connection-id': string;
   v: 1;
-  payload: WithoutConnectionIdentity<ConversationReconciliationConnectionStateV1>;
+  payload: WithoutConnectionIdentity<PersistedReconciliationConnectionState>;
 }>;
 
 type ChannelStateBindingRecordV1 = Readonly<{
@@ -88,12 +78,16 @@ type WithoutReconciliationDemand<T> = T extends unknown
 export type ConversationReconciliationConnectionStateV1 =
   WithoutReconciliationDemand<ConversationProviderConnectionReconciliationSnapshotV1> & Readonly<{
     providerPluginId: string;
-    overlapSafety: 'safe' | 'providerExclusive' | 'destructive';
+    overlapSafety: 'safe' | 'providerExclusive';
     transport: Readonly<{ kind: ConversationTransportKindV1 }>;
     transportOrigin: ConversationConnectionTransportOriginV1;
     historyGap: JsonValue | null;
-    pendingOldTransportStop: ConversationPendingOldTransportStopV1 | null;
   }>;
+
+type PersistedReconciliationConnectionState = ConversationReconciliationConnectionStateV1 & Readonly<{
+  providerContributionSelection: PersistedConversationProviderContributionSelection;
+  transport: Readonly<{ kind: ConversationTransportKindV1; webhookEndpointId?: string }>;
+}>;
 
 /**
  * Minimal current binding policy needed by the core to derive reconciliation
@@ -130,26 +124,31 @@ export function hasCurrentConversationTransportCaller(input: Readonly<{
 export async function hasCurrentConversationExecutionPlacement(
   context: Pick<PluginInvocationContext, 'services' | 'signal'>,
   transportOrigin: ConversationConnectionTransportOriginV1,
+  currentRouting?: PluginMachineExecutionRoutingV1 | null,
 ): Promise<boolean> {
   if (context.signal.aborted) return false;
-  const routing = await context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal });
+  const routing = currentRouting !== undefined
+    ? currentRouting
+    : await context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal });
   return routing != null && !context.signal.aborted && arePluginMachineExecutionRoutingsEqual(
     routing,
     getConversationConnectionExecutionRouting(transportOrigin, routing.pluginId),
   );
 }
 
-/** Reread placement before claiming or mutating Account-wide background work. */
+/** Resolve placement from this boundary's connection read before background work. */
 export async function isConversationConnectionPlacedForInvocation(
   context: Pick<PluginInvocationContext, 'services' | 'signal'>,
   connectionId: string,
+  storedConnection?: ChannelStateRow,
+  currentRouting?: PluginMachineExecutionRoutingV1 | null,
 ): Promise<boolean> {
-  const stored = await requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION)
+  const stored = storedConnection ?? await requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION)
     .get(connectionId, { signal: context.signal });
   const row = asChannelStateRow(stored);
   if (row === undefined) return false;
   const connection = readConversationConnectionUpdateRow({ row, connectionId });
-  return await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin);
+  return await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin, currentRouting);
 }
 
 /**
@@ -203,8 +202,8 @@ export async function readConversationBindingInputModesNoLongerDeliverable(input
   // stating it here keeps the read off the common path without a second answer.
   if (input.sharedEndpointInputModes === undefined) return [];
   const read = await readCollectionValues(input.context, {
-    index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-    prefix: [input.connectionId],
+    index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1,
+    prefix: [input.connectionId, CHANNEL_STATE_RECORD_KIND.binding],
   });
   return bindingInputModesNoLongerDeliverable({
     connectionId: input.connectionId,
@@ -236,33 +235,13 @@ function requiresFullSharedMessageContent(
  * Eligibility does not depend on the connection's persisted transport kind:
  * every truthful kind (checkpointedPull, socket, durablePush) is listable so
  * providers such as Telegram observe their own checkpointed-pull connection
- * through source setup. Caller currentness, history-gap custody, and
- * destructive-replacement exclusions remain the authority gates.
+ * through source setup. Caller placement is the gate; retained old-stop
+ * disclosures grant or withhold no current transport authority.
  */
-function projectReconciliationSnapshotForCaller(
+function projectReconciliationSnapshotForVerifiedConnection(
   connection: ConversationReconciliationConnectionStateV1,
-  caller: PluginInvocationCaller | undefined,
-  bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[],
-): ConversationProviderConnectionReconciliationSnapshotV1 | undefined {
-  if (
-    // The lifecycle owner records an incompatible replacement's gap before the
-    // replacement becomes visible to ordinary reconciliation.
-    connection.historyGap !== null
-    // A `none` deletion state with a pending old stop is the Collection
-    // lifecycle's transfer-only shape. Destructive replacements cannot start
-    // reconciliation until that exact custody is proven or explicitly accepted.
-    || hasUnsettledDestructiveOldTransportStop(connection)
-    || !hasCurrentConversationTransportCaller({
-      caller,
-      providerPluginId: connection.providerPluginId,
-      transportOrigin: connection.transportOrigin,
-    })
-  ) return undefined;
-
-  const derivedDemand = requiresFullSharedMessageContent(
-    connection.connectionId,
-    bindingPolicies,
-  );
+  derivedDemand: boolean,
+): ConversationProviderConnectionReconciliationSnapshotV1 {
   if (connection.deletionState === 'none') return {
     v: connection.v,
     connectionId: connection.connectionId,
@@ -287,6 +266,27 @@ function projectReconciliationSnapshotForCaller(
     deletionState: connection.deletionState,
     requiresFullSharedMessageContent: derivedDemand,
   };
+}
+
+function projectReconciliationSnapshotForCaller(
+  connection: ConversationReconciliationConnectionStateV1,
+  caller: PluginInvocationCaller | undefined,
+  bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[],
+  pairing?: ConversationPairingManager,
+): ConversationProviderConnectionReconciliationSnapshotV1 | undefined {
+  if (
+    !hasCurrentConversationTransportCaller({
+      caller,
+      providerPluginId: connection.providerPluginId,
+      transportOrigin: connection.transportOrigin,
+    })
+  ) return undefined;
+
+  const derivedDemand = pairing?.requiresFullSharedMessageContent(connection.connectionId) === true || requiresFullSharedMessageContent(
+    connection.connectionId,
+    bindingPolicies,
+  );
+  return projectReconciliationSnapshotForVerifiedConnection(connection, derivedDemand);
 }
 
 function reconciliationSnapshotMap(
@@ -321,7 +321,7 @@ function isJsonRecord(value: JsonValue): value is Readonly<Record<string, JsonVa
  */
 function connectionStateFromCollectionValue(
   value: JsonValue,
-): ConversationReconciliationConnectionStateV1 | undefined {
+): PersistedReconciliationConnectionState | undefined {
   if (
     !isJsonRecord(value)
     || value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection
@@ -353,13 +353,12 @@ function bindingPolicyFromCollectionValue(
 async function readCollectionValues(
   context: PluginInvocationContext,
   query: Pick<PluginCollectionQuery<
-    typeof CHANNEL_STATE_INDEX_ID.byKind | typeof CHANNEL_STATE_INDEX_ID.byConnectionBindingV2
-  >, 'index' | 'prefix'>,
+    typeof CHANNEL_STATE_INDEX_ID.byKind | typeof CHANNEL_STATE_INDEX_ID.byConnectionKindV1
+  >, 'index' | 'prefix' | 'prefixes'>,
 ): Promise<ReconciliationCollectionRead> {
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const values: JsonValue[] = [];
   let cursor: string | undefined;
-  let observedCursor: number | undefined;
 
   for (;;) {
     const page = await collection.query({
@@ -368,13 +367,9 @@ async function readCollectionValues(
       limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(cursor === undefined ? {} : { cursor }),
     }, { signal: context.signal });
-    if (observedCursor !== undefined && page.changeCursor !== observedCursor) {
-      throw reconciliationSnapshotChangedError();
-    }
-    observedCursor = page.changeCursor;
     values.push(...page.rows.map((row) => row.value));
     if (page.nextCursor === undefined) {
-      return { values, changeCursor: page.changeCursor };
+      return { values };
     }
     cursor = page.nextCursor;
   }
@@ -384,34 +379,21 @@ async function readCurrentReconciliationState(
   context: PluginInvocationContext,
   connectionId?: string,
 ): Promise<Readonly<{
-  connections: readonly ConversationReconciliationConnectionStateV1[];
+  connections: readonly PersistedReconciliationConnectionState[];
   bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[];
 }>> {
-  // One authoritative pass owns the answer. Cursor movement during the read —
-  // within either scan or between the two — surfaces the existing retryable
-  // outcome to the operation/supervisor retry owners instead of an unowned
-  // local attempt count masking the contention.
-  // An exact read gathers both families in one existing connection-prefix
-  // traversal. Its pages share the same cursor proof, without rereading any
-  // other connection's rows or reusing authority from provider discovery.
-  const [connectionRead, bindingRead] = connectionId === undefined
-    ? await Promise.all([
-      readCollectionValues(context, { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection] }),
-      readCollectionValues(context, { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.binding] }),
-    ])
-    : await readCollectionValues(context, {
-      index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-      prefix: [connectionId],
-    }).then(read => [read, read] as const);
-  if (connectionRead.changeCursor !== bindingRead.changeCursor) {
-    throw reconciliationSnapshotChangedError();
-  }
+  // Demand is a recoverable projection, not an Account-wide snapshot. Current
+  // placement and each admission's authority checks remain authoritative.
+  const kinds = [CHANNEL_STATE_RECORD_KIND.connection, CHANNEL_STATE_RECORD_KIND.binding];
+  const { values } = await readCollectionValues(context, connectionId === undefined
+    ? { index: CHANNEL_STATE_INDEX_ID.byKind, prefixes: kinds.map(kind => [kind]) }
+    : { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1, prefixes: kinds.map(kind => [connectionId, kind]) });
   return {
-    connections: connectionRead.values.flatMap((value) => {
+    connections: values.flatMap((value) => {
       const connection = connectionStateFromCollectionValue(value);
       return connection === undefined ? [] : [connection];
     }),
-    bindingPolicies: bindingRead.values.flatMap((value) => {
+    bindingPolicies: values.flatMap((value) => {
       const binding = bindingPolicyFromCollectionValue(value);
       return binding === undefined ? [] : [binding];
     }),
@@ -422,15 +404,35 @@ export function listConversationProviderConnectionsForCaller(input: Readonly<{
   caller: PluginInvocationCaller | undefined;
   connections: readonly ConversationReconciliationConnectionStateV1[];
   bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[];
+  pairing?: ConversationPairingManager;
 }>): ConversationProviderConnectionsSnapshotV1 {
+  const caller = input.caller;
+  if (caller?.kind !== 'plugin') return reconciliationSnapshotMap([]);
+  const origin = getSelfStampedPluginCallerExecutionOrigin(caller);
+  if (origin === undefined) return reconciliationSnapshotMap([]);
+  const callerRouting = getPluginMachineExecutionRouting(origin);
+
+  const fullSharedContentConnectionIds = new Set<string>();
+  for (const binding of input.bindingPolicies) {
+    if (
+      binding.enabled
+      && binding.endpointAudience === 'shared'
+      && (binding.inputMode === 'addressedMessages' || binding.inputMode === 'allAllowedMessages')
+    ) {
+      fullSharedContentConnectionIds.add(binding.connectionId);
+    }
+  }
+
   const snapshots: ConversationProviderConnectionReconciliationSnapshotV1[] = [];
   for (const connection of input.connections) {
-    const snapshot = projectReconciliationSnapshotForCaller(
-      connection,
-      input.caller,
-      input.bindingPolicies,
-    );
-    if (snapshot !== undefined) snapshots.push(snapshot);
+    if (
+      connection.providerPluginId !== caller.pluginId
+      || connection.providerPluginId !== callerRouting.pluginId
+      || !areConversationConnectionTransportOriginsEqual(callerRouting, connection.transportOrigin)
+    ) continue;
+    const derivedDemand = input.pairing?.requiresFullSharedMessageContent(connection.connectionId) === true
+      || fullSharedContentConnectionIds.has(connection.connectionId);
+    snapshots.push(projectReconciliationSnapshotForVerifiedConnection(connection, derivedDemand));
   }
   return reconciliationSnapshotMap(snapshots);
 }
@@ -444,6 +446,7 @@ export function readConversationProviderConnectionForCaller(input: Readonly<{
   connections: readonly ConversationReconciliationConnectionStateV1[];
   bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[];
   connectionId: string;
+  pairing?: ConversationPairingManager;
 }>): ConversationProviderConnectionReadResultV1 {
   const connection = input.connections.find((candidate) => candidate.connectionId === input.connectionId);
   if (connection === undefined) return reconciliationSnapshotMap([]);
@@ -451,6 +454,7 @@ export function readConversationProviderConnectionForCaller(input: Readonly<{
     connection,
     input.caller,
     input.bindingPolicies,
+    input.pairing,
   );
   return snapshot === undefined ? reconciliationSnapshotMap([]) : reconciliationSnapshotMap([snapshot]);
 }
@@ -462,24 +466,59 @@ export function readConversationProviderConnectionForCaller(input: Readonly<{
 export async function listConversationProviderConnectionsForInvocation(
   _input: ConversationProviderConnectionsListInputV1,
   context: PluginInvocationContext,
+  pairing?: ConversationPairingManager,
 ): Promise<ConversationProviderConnectionsSnapshotV1> {
   const { connections, bindingPolicies } = await readCurrentReconciliationState(context);
-  return listConversationProviderConnectionsForCaller({
+  const snapshots = listConversationProviderConnectionsForCaller({
     caller: context.caller,
     connections,
     bindingPolicies,
+    pairing,
   });
+  return await withMessageSourceDemand(context, connections, snapshots);
 }
 
 export async function readConversationProviderConnectionForInvocation(
   input: ConversationProviderConnectionReadInputV1,
   context: PluginInvocationContext,
+  pairing?: ConversationPairingManager,
 ): Promise<ConversationProviderConnectionReadResultV1> {
   const { connections, bindingPolicies } = await readCurrentReconciliationState(context, input.connectionId);
-  return readConversationProviderConnectionForCaller({
+  const snapshots = readConversationProviderConnectionForCaller({
     caller: context.caller,
-    connections,
+    connections: input.webhookEndpointId === undefined ? connections : connections.filter(connection =>
+      connection.transport.kind === 'durablePush' && connection.transport.webhookEndpointId === input.webhookEndpointId),
     bindingPolicies,
     connectionId: input.connectionId,
+    pairing,
   });
+  return await withMessageSourceDemand(context, connections, snapshots);
+}
+
+/** Caller admission above is the sole placement gate; source facts add only demand. */
+async function withMessageSourceDemand(
+  context: PluginInvocationContext,
+  connections: readonly PersistedReconciliationConnectionState[],
+  snapshots: ConversationProviderConnectionsSnapshotV1,
+): Promise<ConversationProviderConnectionsSnapshotV1> {
+  const needsSourceDemand = Object.values(snapshots).filter(snapshot => snapshot.enabled && !snapshot.requiresFullSharedMessageContent);
+  if (needsSourceDemand.length === 0) return snapshots;
+  const connection = connections.find(candidate => candidate.connectionId === needsSourceDemand[0]!.connectionId)!;
+  // A caller census has one provider and execution route. The contribution
+  // point admits one contribution per provider, so list its sources once.
+  const provider = await readCurrentProviderContributionForPersistedSelection({
+    context: { targetedContributions: context.services.targetedContributions, signal: context.signal },
+    providerPluginId: connection.providerPluginId,
+    providerContributionSelection: connection.providerContributionSelection,
+  });
+  const operation = provider.operations.messageObservationSources;
+  if (operation === undefined) return snapshots;
+  const { result } = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(operation, {}, {
+    signal: context.signal,
+    expectedExecutionRouting: getConversationConnectionExecutionRouting(connection.transportOrigin, connection.providerPluginId),
+  });
+  const keys = new Set(result.providerConnectionKeys);
+  return reconciliationSnapshotMap(Object.values(snapshots).map(snapshot => keys.has(snapshot.providerConnectionKey)
+    ? { ...snapshot, requiresFullSharedMessageContent: true }
+    : snapshot));
 }

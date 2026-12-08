@@ -44,8 +44,6 @@ function capabilitiesForKind(
     supportedCaptureKinds: [captureKind],
     supportedMimeTypes: [mimeType],
     supportedAdapterKinds: [adapterKind],
-    maxDurationMs: 30_000,
-    maxBytes: 16_000_000,
     maxFps: 12,
     audioSupported: false,
     cursorOverlaySupported: false,
@@ -235,7 +233,7 @@ describe('engine × capture-kind closure (BA-7 producer matrix)', () => {
           // The producer was reached — never a dark cell.
           expect(result.status).toBe('started');
         } finally {
-          runtime.stop();
+          await runtime.stop();
         }
       });
 
@@ -251,7 +249,7 @@ describe('engine × capture-kind closure (BA-7 producer matrix)', () => {
             },
           });
         } finally {
-          runtime.stop();
+          await runtime.stop();
         }
       });
     } else {
@@ -263,7 +261,7 @@ describe('engine × capture-kind closure (BA-7 producer matrix)', () => {
             reason: { code: 'browser_recording_capture_unavailable' },
           });
         } finally {
-          runtime.stop();
+          await runtime.stop();
         }
       });
     }

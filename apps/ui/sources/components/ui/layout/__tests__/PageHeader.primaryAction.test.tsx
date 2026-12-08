@@ -69,6 +69,20 @@ async function openContextActions(screen: Awaited<ReturnType<typeof renderScreen
 }
 
 describe('PageHeader primary action placement', () => {
+    // Owner 2026-11-10 (Artifacts Save): iOS 26 backs a bar's custom items with shared glass, so a Happier button
+    // there wore two chromes. The page's actions carry their own chrome and hide that backing.
+    it('publishes the phone actions as an iOS bar item without the shared glass backing', async () => {
+        await renderScreen(header(true, () => {}));
+        type Items = (props: { tintColor?: string; canGoBack: boolean }) => readonly Readonly<{ type: string; element?: React.ReactElement; hidesSharedBackground?: boolean }>[];
+        const published = setOptions.mock.calls.map((call) => call[0] as { unstable_headerRightItems?: Items }).filter((o) => o.unstable_headerRightItems);
+        const items = published.at(-1)?.unstable_headerRightItems?.({ canGoBack: true });
+        expect(items).toHaveLength(1);
+        expect(items![0]!.type).toBe('custom');
+        expect(items![0]!.hidesSharedBackground).toBe(true);
+        const screen = await renderScreen(items![0]!.element!);
+        expect(screen.findHostByTestId('pool-create')).not.toBeNull();
+    });
+
     it('folds entity operations and sibling controls into one working phone menu', async () => {
         const share = vi.fn();
         const render = (phone: boolean) => <DestinationInstanceHost tabId="role" ref={{ kind: 'settings', params: {} }}
@@ -220,6 +234,174 @@ describe('PageHeader primary action placement', () => {
         expect(setOptions.mock.calls.some((call) => (call[0] as { headerRight?: unknown }).headerRight)).toBe(false);
         await screen.pressByTestIdAsync('pool-create');
         expect(onPress).toHaveBeenCalledTimes(1);
+    });
+
+    // TH-VISUAL-ACCEPT-7 D8: a page whose lab draws its main action quietly on wide layouts (a preset's
+    // "Create one", Home's "Invite people") put it in `actions`, so a phone folded it into "More actions".
+    // The page declares it as its primary with a secondary wide presentation instead.
+    it('draws a secondary primary quietly on wide layouts and keeps it the header primary on phones', async () => {
+        const quiet = (showsTitle: boolean) => (
+            <NavigationTitleChromeProvider showsTitle={showsTitle}>
+                <PageHeader title="Preset" primaryAction={{ title: 'Create one', icon: 'plus', presentation: 'secondary',
+                    onPress: () => {}, testID: 'preset-create' }} />
+            </NavigationTitleChromeProvider>
+        );
+        (router.state as { navigation: unknown }).navigation = { setOptions, getParent: () => ({ setOptions: parentSetOptions }) };
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const wide = await renderScreen(quiet(false));
+        const button = wide.findAllByType(RoundButton as never).find(node => node.props.testID === 'preset-create');
+        expect(button?.props.display).toBe('secondary');
+        await wide.unmount();
+        const phone = await renderScreen(quiet(true));
+        expect(phone.findHostByTestId('preset-create')).toBeNull();
+        // The header's own control, not an entry behind "More actions".
+        const inHeader = await renderScreen(lastHeaderRight() as unknown as React.ReactElement);
+        expect(inHeader.findHostByTestId('preset-create')).not.toBeNull();
+        expect(inHeader.findHostByTestId('page-header-actions.trigger')).toBeNull();
+        // The header draws it as quietly as the page does ("Stop reviewing", U8 R7 RN3).
+        expect(inHeader.findAllByType(RoundButton as never).find(node => node.props.testID === 'preset-create')?.props.display).toBe('secondary');
+    });
+
+    // One order for every page header (UI refinements 2026-11-23 22:10Z): the page's controls, then the primary, then "⋯",
+    // so "⋯" keeps its place whether a primary is offered, arrives later or goes away. A page like a profile editor (a
+    // machine chip, Save, and its menu) draws it the same way in the page and in the phone bar.
+    it('draws the page controls, then the primary, then "⋯" last, in the page and in the phone bar', async () => {
+        const page = (showsTitle: boolean) => (
+            <NavigationTitleChromeProvider showsTitle={showsTitle}>
+                <PageHeader title="Profile" primaryAction={{ title: 'Save', onPress: () => {}, testID: 'order-save' }}
+                    actions={<View testID="order-chip" />}
+                    menu={<PageHeaderMenu testID="order-menu"
+                        actions={[{ id: 'delete', testID: 'order-delete', title: 'Delete', destructive: true, onSelect: () => {} }]} />} />
+            </NavigationTitleChromeProvider>
+        );
+        (router.state as { navigation: unknown }).navigation = { setOptions, getParent: () => ({ setOptions: parentSetOptions }) };
+        const positions = (tree: unknown, ids: readonly string[]) => ids.map(id => JSON.stringify(tree).indexOf(`"${id}"`));
+        const wide = await renderScreen(page(false));
+        const [chip, save, menu] = positions(wide.tree.toJSON(), ['order-chip', 'order-save', 'order-menu.trigger']);
+        expect(chip).toBeGreaterThanOrEqual(0);
+        expect(save).toBeGreaterThan(chip);
+        expect(menu).toBeGreaterThan(save);
+        await wide.unmount();
+        const phone = await renderScreen(page(true));
+        const inHeader = await renderScreen(lastHeaderRight() as unknown as React.ReactElement);
+        const [barSave, barMenu] = positions(inHeader.tree.toJSON(), ['order-save', 'page-header-actions.trigger']);
+        expect(barSave).toBeGreaterThanOrEqual(0);
+        expect(barMenu).toBeGreaterThan(barSave);
+        // The page's "⋯" rows still reach the one bar menu, beside its folded controls.
+        await openContextActions(inHeader);
+        expect(inHeader.findHostByTestId('order-delete')).not.toBeNull();
+        expect(inHeader.findHostByTestId('order-chip')).not.toBeNull();
+        await inHeader.unmount();
+        await phone.unmount();
+    });
+
+    // A chooser folded into the phone "⋯" reads as one of its rows (icon, "Machine · …"), not a chip inside the menu,
+    // and the row opens the chooser's own machine list, where choosing a machine selects it (UI refinements delta 11).
+    it('folds the machine chooser into "⋯" as a menu row that opens its own machine list and selects from it', async () => {
+        const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
+        const { resolveMachineAdministrationTargetState } = await import('@/sync/domains/machines/administration/targetSelection');
+        const target = { serverIdentityId: 'portable-server-b', machineId: 'machine-b' };
+        const candidate = { target, displayName: 'Machine B', serverLabel: 'Server B', availability: 'online' as const,
+            observation: 'live' as const, observedAt: 100 };
+        const machine = { id: target.machineId, updatedAt: 100, active: true, activeAt: 100, metadataVersion: 1,
+            metadata: { displayName: 'Machine B', host: 'host-b' } };
+        const selectTarget = vi.fn();
+        const state = resolveMachineAdministrationTargetState({ storedTarget: target, candidates: [candidate] });
+        const selection = { candidates: [candidate], pickerRows: [{ candidate, serverId: 'local-profile-b', serverName: 'Server B', machine }],
+            state, selectedTarget: target, selectedTargetServerMatchesActiveAccount: false, canExecute: true,
+            selectTarget, clearTarget: vi.fn(), resolveExecutionTarget: () => null } as never;
+        // The phone's own destination chrome draws the bar, as on a phone: the row is pressed where the person presses it.
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="profile" ref={{ kind: 'settings', params: {} }} pathname="/settings" focused visible phone
+                navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                <PageHeader title="Launch profile" primaryAction={{ title: 'Save', onPress: () => {}, testID: 'fold-save' }}
+                    actions={<MachineAdministrationTargetSelector presentation="chip" selection={selection} testIDPrefix="fold.target" />}
+                    menu={<PageHeaderMenu testID="fold-menu" actions={[{ id: 'duplicate', title: 'Duplicate', onSelect: () => {} }]} />} />
+            </DestinationInstanceHost>,
+        );
+        try {
+            await openContextActions(screen);
+            // One ordinary row for the chooser, beside the page's own rows; no chip drawn inside the menu.
+            const rows = screen.findAllByType(SelectableRow as never);
+            expect(rows.map(row => row.props.testID)).toContain('fold.target.folded');
+            const folded = rows.find(row => row.props.testID === 'fold.target.folded');
+            expect(folded?.props.title).toContain('Machine B');
+            // One menu, one icon column: the page's own rows carry no glyph, so neither does the chooser's; it opens its
+            // sheet with the menu's own "›", as a submenu row does, never a field's "▾".
+            expect(folded?.props.left ?? null).toBeNull();
+            expect((folded?.props.right as React.ReactElement<{ name?: string }> | undefined)?.props.name).toBe('caret-right');
+            expect(screen.findHostByTestId('fold.target.picker-list')).toBeNull();
+            await screen.pressByTestIdAsync('fold.target.folded');
+            // The menu runs its row after it closes; the chooser's own list then opens (a phone sheet).
+            // Wait render by render: the menu's deferred row and the chooser's opening each commit on their own.
+            for (let attempt = 0; attempt < 20 && screen.findHostByTestId('fold.target.picker-list') === null; attempt += 1) {
+                await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 50)); });
+            }
+            expect(screen.findHostByTestId('fold.target.picker-list')).not.toBeNull();
+            await screen.pressByTestIdAsync('fold.target.picker-option:machine-b');
+            expect(selectTarget).toHaveBeenCalledWith(target);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    // A page that keeps its actions beside its identity (actionsPlacement="page", a Machine's Start session) keeps its
+    // primary there too on a phone, in the one header order, rather than handing it to the navigation bar (ruling A).
+    it('keeps the primary in the page on a phone when the page keeps its actions there', async () => {
+        (router.state as { navigation: unknown }).navigation = { setOptions, getParent: () => ({ setOptions: parentSetOptions }) };
+        const screen = await renderScreen(
+            <NavigationTitleChromeProvider showsTitle>
+                <PageHeader title="Studio Mac" actionsPlacement="page" primaryAction={{ title: 'Start session', onPress: () => {}, testID: 'page-start' }}
+                    actions={<View testID="page-chip" />} menu={<PageHeaderMenu testID="page-menu" actions={[{ id: 'rename', title: 'Rename', onSelect: () => {} }]} />} />
+            </NavigationTitleChromeProvider>,
+        );
+        try {
+            expect(screen.findHostByTestId('page-start')).not.toBeNull();
+            const order = ['page-chip', 'page-start', 'page-menu.trigger'].map(id => JSON.stringify(screen.tree.toJSON()).indexOf(`"${id}"`));
+            expect(order[0]).toBeGreaterThanOrEqual(0);
+            expect(order[1]).toBeGreaterThan(order[0]!);
+            expect(order[2]).toBeGreaterThan(order[1]!);
+            const bar = lastHeaderRight();
+            if (bar) {
+                const inHeader = await renderScreen(bar as unknown as React.ReactElement);
+                expect(inHeader.findHostByTestId('page-start')).toBeNull();
+                await inHeader.unmount();
+            }
+        } finally { await screen.unmount(); }
+    });
+
+    // With nothing but "⋯" left to keep beside its identity (an offline Machine, lab b6/390), a phone page does not hang
+    // the menu on a row of its own: the navigation bar draws it.
+    it('hands a page-placed menu to the phone navigation bar when the menu is all it has', async () => {
+        (router.state as { navigation: unknown }).navigation = { setOptions, getParent: () => ({ setOptions: parentSetOptions }) };
+        const screen = await renderScreen(
+            <NavigationTitleChromeProvider showsTitle>
+                <PageHeader title="Studio Mac" actionsPlacement="page"
+                    menu={<PageHeaderMenu testID="only-menu" actions={[{ id: 'rename', title: 'Rename', onSelect: () => {} }]} />} />
+            </NavigationTitleChromeProvider>,
+        );
+        try {
+            expect(screen.findHostByTestId('only-menu.trigger')).toBeNull();
+            const bar = lastHeaderRight();
+            expect(bar).not.toBeNull();
+            const inHeader = await renderScreen(bar as unknown as React.ReactElement);
+            expect(inHeader.findHostByTestId('page-header-actions.trigger')).not.toBeNull();
+            await inHeader.unmount();
+        } finally { await screen.unmount(); }
+    });
+
+    // Why the primary can't run now is the button's own: announced with it, and shown on hover, focus or a press.
+    it('announces a disabled primary\'s reason with it', async () => {
+        const screen = await renderScreen(
+            <NavigationTitleChromeProvider showsTitle={false}>
+                <PageHeader title="Studio Mac" primaryAction={{ title: 'Start session', onPress: () => {}, testID: 'reason-start',
+                    disabled: true, disabledReason: 'Studio Mac is offline' }} />
+            </NavigationTitleChromeProvider>,
+        );
+        try {
+            const button = screen.findHostByTestId('reason-start');
+            expect(button?.props.accessibilityHint ?? button?.props['aria-description'] ?? null).toBe('Studio Mac is offline');
+        } finally { await screen.unmount(); }
     });
 
     it('hands the primary action to the native header on phones instead of stacking it under the purpose', async () => {

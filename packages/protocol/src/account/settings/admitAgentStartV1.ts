@@ -1,15 +1,20 @@
+import { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
+export { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { assertNonEscalatingPermissionMode } from '../../actions/permissionPrivilege.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import type { ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
-import type { ProviderBoundModelRef, SessionModelSelectionV1 } from '../../providers/selection/v1.js';
-import type { RoleEngineV1, RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
+import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
+import { projectSessionModelSelectionV2ToV1 } from '../../providers/selection/projection.js';
+import type { SessionModelSelection } from '../../providers/selection/schemas.js';
+import type { TeamResourceSessionModelSelectionV2Schema } from '../../providers/selection/schemas.js';
+import { readRoleEngineModelRefV1, readRoleEngineSessionModelSelectionV1, type RoleEngineV1, type RoleRunsAsV1 } from '../../prompts/roles/roleArtifactV1.js';
 import type { ResolvedRolesSnapshotV1 } from '../../prompts/roles/rolesV1.js';
 import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { SessionSpawnNewInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import type { SessionAgentSpawnPolicyV1, SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
+import type { MachineReachV1, SessionAgentSpawnPolicyV1, SessionAgentStartOverridesV1 } from './sessionAgentSpawnPolicyV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type SessionAgentStartAllowListsV1 } from './sessionAgentStartAllowListsV1.js';
@@ -20,7 +25,6 @@ function readSessionAgentStartPolicyDeniedField(
   overrides: SessionAgentStartOverridesV1,
 ): string | null {
   if (!policy.allowCustomDirectory && overrides.customDirectory) return 'directory';
-  if (!policy.allowCrossMachine && overrides.crossMachine) return 'executionTarget.machineId';
   if (!policy.allowBackendTargetOverride && overrides.backendTarget) return 'agentTarget';
   if (!policy.allowModelOverride && overrides.modelSelection) return 'modelSelection';
   if (!policy.allowPermissionModeOverride && overrides.permissionMode) return 'permissionMode';
@@ -45,7 +49,7 @@ export type PermissionModeCeiling = AgentPermissionIntentV1;
 
 type AgentStartConfigurationV1 = Readonly<{
   agentTarget?: PersistedBackendTargetRefV2;
-  modelSelection?: ProviderBoundModelRef | SessionModelSelectionV1;
+  modelSelection?: ProviderBoundModelRef | SessionModelSelection;
   permissionMode?: AgentPermissionIntentV1;
   agentModeId?: string;
   configOptions?: NonNullable<SessionSpawnNewInputV2['configuration']>['options'];
@@ -70,6 +74,10 @@ export type AgentStartBaselineV1 = Readonly<{
   machineId: string;
   directory: string;
   configuration?: AgentStartConfigurationV1;
+  /** Applied Team source for Workflow leaves. Attached launches open their own custody. */
+  appliedTeamModelSelection?: z.infer<typeof TeamResourceSessionModelSelectionV2Schema>;
+  /** The applied reader proved direct custody without disclosing a binding. */
+  directParentCustody?: true;
 }>;
 
 /** FIN's role materializer is the sole producer of these accepted leaf selections. */
@@ -99,10 +107,10 @@ export type AgentStartRequestV1 =
     // through this arm without `selection`, at the Run's frozen depth.
     | Readonly<{ leaf: Extract<MaterializedWorkflowLeafV1, { kind: 'action' }>; selection: 'deferred' }>
   ))
-  | Readonly<{ kind: 'definition_write'; leaves: readonly MaterializedWorkflowLeafV1[] }>
-  | Readonly<{ kind: 'trigger_write'; scope: 'session' | 'workflow'; targetSessionId?: string; leaves: readonly MaterializedWorkflowLeafV1[] }>
-  // Role writes consume check 1 only; keeping them here avoids a second subtree policy owner.
-  | Readonly<{ kind: 'session_target'; targetSessionId: string }>;
+  | Readonly<{ kind: 'definition_write'; permissionCeiling: AgentPermissionIntentV1; leaves: readonly MaterializedWorkflowLeafV1[] }>
+  | Readonly<{ kind: 'trigger_write'; permissionCeiling: AgentPermissionIntentV1; scope: 'session' | 'workflow'; targetSessionId?: string; leaves: readonly MaterializedWorkflowLeafV1[] }>
+  // Role writes consume subtree scope only; drives also supply resolved placement.
+  | Readonly<{ kind: 'session_target'; targetSessionId: string; targetMachineId?: AgentStartFactsV1['machineId'] }>;
 
 export const AgentStartSessionCallerV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('session'),
@@ -114,16 +122,20 @@ export type AgentStartSessionCallerV1 = Readonly<z.infer<typeof AgentStartSessio
 
 export type AgentStartCallerV1 =
   | AgentStartSessionCallerV1
+  | Readonly<{ kind: 'host' }>
   | Readonly<{ kind: 'originless'; runId: string; runDepth: number; runOriginSessionId?: string }>;
 
 /** Host caller depth projection shared by admission and authenticated Session witnesses. */
 export function readAgentStartCallerWorkDepthV1(caller: AgentStartCallerV1): number {
-  return caller.kind === 'session' ? Math.max(caller.starterDepth, caller.turnDepth) : caller.runDepth;
+  return caller.kind === 'session' ? Math.max(caller.starterDepth, caller.turnDepth)
+    : caller.kind === 'originless' ? caller.runDepth : 0;
 }
 
 export type AgentStartContextV1 = Readonly<{
   /** Host-only present-user start; role binding still runs, agent restrictions do not. */
   initiator?: 'user';
+  /** Read at the source Session's fresh start admission. */
+  botPausedAt?: number | null;
   caller: AgentStartCallerV1;
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
@@ -141,15 +153,11 @@ export type StampedStartV1 = Readonly<{
   roleId?: string;
   workspaceWrites?: 'allow' | 'deny';
 }>;
-export const AGENT_START_REFUSAL_CODES_V1 = [
-  'subtree_denied', 'role_target_unavailable', 'role_runs_as_mismatch', 'policy_denied_field',
-  'permission_exceeds_ceiling', 'work_depth_exceeded', 'definition_exceeds_authority',
-  'run_access_denied', 'target_unavailable',
-] as const;
 export type AgentStartRefusalV1 = Readonly<{
   code: (typeof AGENT_START_REFUSAL_CODES_V1)[number];
   reason?: 'selection_unavailable' | 'profile_unavailable' | 'engine_unavailable'
     | 'agent_start_context_unavailable' | 'spawn_policy_invalid' | 'caller_permission_unavailable';
+  machineId?: string;
   field?: string;
   roleId?: string;
   agentTargetKey?: string;
@@ -160,6 +168,7 @@ export const AgentStartRefusalV1Schema: z.ZodMiniType<AgentStartRefusalV1> = laz
   code: z.enum(AGENT_START_REFUSAL_CODES_V1),
   reason: z.optional(z.enum(['selection_unavailable', 'profile_unavailable', 'engine_unavailable',
     'agent_start_context_unavailable', 'spawn_policy_invalid', 'caller_permission_unavailable'])),
+  machineId: z.optional(z.string()),
   field: z.optional(z.string().check(z.minLength(1))),
   roleId: z.optional(z.string().check(z.minLength(1))),
   agentTargetKey: z.optional(z.string().check(z.minLength(1))),
@@ -173,22 +182,23 @@ function isUnresolved(value: unknown): value is Unresolved {
 }
 
 function modelRef(value: AgentStartFactsV1['modelSelection']) {
-  return value && !isUnresolved(value) && 'ref' in value ? value.ref : value;
+  if (!value || isUnresolved(value) || !('ref' in value)) return value;
+  return value.v === 1 ? value.ref : projectSessionModelSelectionV2ToV1(value)?.ref ?? value.ref;
 }
 
 function differs(value: unknown, baseline: unknown): boolean {
   return value !== undefined && (isUnresolved(value) || !sameStrictJsonValue(value, baseline));
 }
 
-function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV1): SessionAgentStartOverridesV1 {
+function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV1,
+    appliedModelSelection = baseline.configuration?.modelSelection): SessionAgentStartOverridesV1 {
   const configuration = baseline.configuration;
   return {
     customDirectory: differs(facts.directory, baseline.directory),
-    crossMachine: differs(facts.machineId, baseline.machineId),
     backendTarget: facts.agentTarget !== undefined && (isUnresolved(facts.agentTarget)
       || !configuration?.agentTarget
       || buildBackendTargetKeyV2(facts.agentTarget) !== buildBackendTargetKeyV2(configuration.agentTarget)),
-    modelSelection: differs(modelRef(facts.modelSelection), modelRef(configuration?.modelSelection)),
+    modelSelection: differs(modelRef(facts.modelSelection), modelRef(appliedModelSelection)),
     permissionMode: differs(facts.permissionMode, configuration?.permissionMode),
     agentModeId: differs(facts.agentModeId, configuration?.agentModeId),
     configOptions: differs(facts.configOptions, configuration?.configOptions),
@@ -201,6 +211,36 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
   };
 }
 
+/** Effective reach belongs to the calling Machine, independently of target placement. */
+export function readAgentMachineReachV1(
+  policy: SessionAgentSpawnPolicyV1,
+  context: Pick<AgentStartContextV1, 'baseline'>,
+): MachineReachV1 {
+  return policy.machineReachByMachineId[context.baseline.machineId] ?? policy.machineReach;
+}
+
+/** Reach that no caller Machine override can narrow: deciding it needs no caller context. */
+export function isAgentMachineReachUnrestrictedV1(policy: SessionAgentSpawnPolicyV1): boolean {
+  return policy.machineReach.kind === 'any' && Object.keys(policy.machineReachByMachineId).length === 0;
+}
+
+/** One reach decision for starts and actions that drive existing Sessions. */
+export function readAgentMachineReachRefusalV1(
+  policy: SessionAgentSpawnPolicyV1,
+  targetMachineId: AgentStartFactsV1['machineId'],
+  context: Pick<AgentStartContextV1, 'baseline' | 'initiator'>,
+): AgentStartRefusalV1 | null {
+  if (context.initiator === 'user') return null;
+  if (isUnresolved(targetMachineId)) return { code: 'target_unavailable', reason: 'selection_unavailable' };
+  const callerMachineId = context.baseline.machineId;
+  const reach = readAgentMachineReachV1(policy, context);
+  const machineId = targetMachineId ?? callerMachineId;
+  if (reach.kind === 'any') return null;
+  if (typeof machineId === 'string' && (reach.kind === 'own_machine'
+    ? machineId === callerMachineId : reach.machineIds.includes(machineId))) return null;
+  return { code: 'machine_reach_denied', ...(typeof machineId === 'string' ? { machineId } : {}) };
+}
+
 export function admitAgentStartV1(
   policy: SessionAgentSpawnPolicyV1,
   request: AgentStartRequestV1,
@@ -209,14 +249,23 @@ export function admitAgentStartV1(
   const allowLists = context.allowLists ?? DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1;
   const workDepth = context.initiator === 'user' ? 0 : readAgentStartCallerWorkDepthV1(context.caller) + 1;
   const refuse = (refusal: AgentStartRefusalV1): AgentStartAdmissionV1 => ({ ok: false, refusal });
+  if (context.initiator !== 'user' && context.caller.kind === 'session' && context.botPausedAt != null
+    && (request.kind === 'spawn_new' || request.kind === 'execution_run' || request.kind === 'workflow_run')) {
+    return refuse({ code: 'bot_paused' });
+  }
   const targetSessionId = 'targetSessionId' in request ? request.targetSessionId : undefined;
   if (targetSessionId !== undefined && context.initiator !== 'user') {
-    const ownSessionId = context.caller.kind === 'session' ? context.caller.sessionId : context.caller.runOriginSessionId;
+    const ownSessionId = context.caller.kind === 'session' ? context.caller.sessionId
+      : context.caller.kind === 'originless' ? context.caller.runOriginSessionId : undefined;
     if (!ownSessionId || (targetSessionId !== ownSessionId && !context.ledSubtreeSessionIds.includes(targetSessionId))) {
       return refuse({ code: 'subtree_denied' });
     }
   }
-  if (request.kind === 'session_target') return { ok: true, stamped: { workDepth } };
+  if (request.kind === 'session_target') {
+    const reachRefusal = request.targetMachineId === undefined ? null
+      : readAgentMachineReachRefusalV1(policy, request.targetMachineId, context);
+    return reachRefusal ? refuse(reachRefusal) : { ok: true, stamped: { workDepth } };
+  }
 
   // An originless Run has no Session configuration to inherit or compare against.
   const baseline: AgentStartBaselineV1 = context.caller.kind === 'session'
@@ -233,6 +282,10 @@ export function admitAgentStartV1(
     deferredSelection = false,
     requiresAgentSelection = true,
   ): AgentStartAdmissionV1 => {
+    const reachRefusal = (!requiresAgentSelection && request.kind !== 'workflow_run')
+      || deferredSelection && isUnresolved(facts.machineId)
+      ? null : readAgentMachineReachRefusalV1(policy, facts.machineId, context);
+    if (reachRefusal) return refuse(reachRefusal);
     const role = roleId === undefined ? undefined : context.roles[roleId];
     if (roleId !== undefined && (!role || !role.enabled)) return refuse({ code: 'role_target_unavailable', roleId });
     if (role && directKind && role.runsAs.kind !== (directKind === 'spawn_new' ? 'session' : 'background_run')) {
@@ -249,13 +302,10 @@ export function admitAgentStartV1(
       })();
       if (!parsedTarget) return refuse({ code: 'target_unavailable', reason: 'engine_unavailable', ...(roleId ? { roleId } : {}) });
       if (directKind) {
-        const inheritedModel = modelRef(baseline.configuration?.modelSelection);
-        const providerConnectionId = inheritedModel && !isUnresolved(inheritedModel)
-          && inheritedModel.agentTargetKey === engine.agentTargetKey ? inheritedModel.providerConnectionId : null;
         effectiveFacts = {
           ...facts,
           agentTarget: parsedTarget,
-          modelSelection: engine.modelId ? { agentTargetKey: engine.agentTargetKey, providerConnectionId, modelId: engine.modelId } : undefined,
+          modelSelection: readRoleEngineSessionModelSelectionV1(engine, baseline.configuration?.modelSelection),
           profileId: role?.profileId,
           ...(engine.effort ? { configOptions: {
             ...(!isUnresolved(facts.configOptions) ? facts.configOptions : {}),
@@ -269,7 +319,7 @@ export function admitAgentStartV1(
           ...facts,
           agentTarget: facts.agentTarget ?? parsedTarget,
           ...(facts.modelSelection === undefined && engine.modelId
-            ? { modelSelection: { agentTargetKey: engine.agentTargetKey, providerConnectionId: null, modelId: engine.modelId } }
+            ? { modelSelection: readRoleEngineModelRefV1(engine) }
             : {}),
         };
         effectiveTargets = [parsedTarget];
@@ -284,7 +334,8 @@ export function admitAgentStartV1(
     const knownFacts: AgentStartFactsV1 = deferredSelection
       ? Object.fromEntries(Object.entries(effectiveFacts).filter(([, value]) => !isUnresolved(value)))
       : effectiveFacts;
-    const overrides = deriveOverrides(knownFacts, baseline);
+    const overrides = deriveOverrides(knownFacts, baseline,
+      request.kind === 'workflow_run_leaf' ? baseline.appliedTeamModelSelection : undefined);
     const deniedField = readSessionAgentStartPolicyDeniedField(policy, {
       ...overrides,
       requiredPermissionMode: deferredSelection && isUnresolved(permissionMode) ? undefined : permissionMode,
@@ -337,6 +388,8 @@ export function admitAgentStartV1(
 
   if (request.kind === 'definition_write' || request.kind === 'trigger_write') {
     if (request.kind === 'trigger_write' && workDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
+    const ceiling = checkSelection({ permissionMode: request.permissionCeiling }, undefined, undefined, [], undefined, undefined, false, false);
+    if (!ceiling.ok) return refuse({ code: 'definition_exceeds_authority', cause: ceiling.refusal });
     for (const leaf of request.leaves) {
       const admission = checkSelection(leaf.facts, leaf.roleId, undefined, [], leaf);
       if (!admission.ok) return refuse({ code: 'definition_exceeds_authority', blockId: leaf.blockId, cause: admission.refusal });

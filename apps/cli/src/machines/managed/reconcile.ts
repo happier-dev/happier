@@ -1,68 +1,160 @@
+import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
+import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
+import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { projectManagedMachineRolePurposeBindingsV1, readManagedMachineRoleCredentialConfigurationsV1,
+    readManagedOpaquePresetAcquireEffectDigestV1 } from '@happier-dev/cli-common/machines/managed';
+import { captureManagedMachineRoleCredentialConfigurationsV1, type ManagedNativeInvocationIO } from '@happier-dev/cli-common/machines/managed/reconcile';
+import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { generateKeyPair, randomBytes, randomUUID } from 'node:crypto';
+import { readManagedGuestHomeWarning, resolveManagedGuestHome } from './homeQualification';
 import { join } from 'node:path';
-import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileManagedAcquisitionIdentity as reconcileManagedAcquisitionIdentityShared,
+    createManagedBootstrapSshCredential, readManagedBootstrapCredential, bindManagedMachineRoleCredentials,
+    createManagedOpaquePresetReviewedChildPortV1, buildManagedBootstrapInput, type ManagedReconciliationEnrollment } from '@happier-dev/cli-common/machines/managed';
 import tweetnacl from 'tweetnacl';
+import { sameAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import type { JsonValue } from '@happier-dev/protocol';
-import type { ActionOperationProgressV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { AcquireResultV1Schema, ProviderObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionOperationProgressV1, ManagedMachineBootstrapPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { readManagedMachineRequesterEnrollmentAccountIdV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import type { DevcontainerRebuildIntentV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { digestManagedControllerPresetContentV1, ManagedMachineSignInOccurrenceReportResultV1Schema, type ManagedMachineSignInOccurrenceReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { AdmittedManagedProviderOperationExecutionRequest } from '@/plugins/runtime/invocation/actions/executeContributedAction';
-import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
+import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
+import type { ManagedNativeCredentialInvocationBinding, PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { createPrivateBearerCredential } from '@/daemon/privateBearerFile';
-import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerPutFileResultV1Schema, isMachineProvisionerCredentialPurposeRequiredV1,
-    isMachineProvisionerBootstrapCredentialRoleV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { ManagedEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { isMachineProvisionerWorkspaceAttachmentV1, readMachineProvisionerAgentNativeSandboxSupportV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import type { ManagedNativeBootstrapIO } from './enrollment';
-import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors';
+import { createManagedNativeObservationWait } from './nativeObservationWait';
+import { ManagedMachineControllerError, ManagedMachineNativeEffectGuardRefusal, readManagedNativeFailureDetails } from './controllerErrors';
 import type { ManagedMachineAcquisitionDriverInput, ManagedMachineControllerClient, ManagedMachineExecutionOptions } from './acquire';
 import { sshPublicKey } from './bootstrapSshPublicKey';
 import { isRetryableHomeOperationError, type HomeOperationRetry } from '@/api/client/retryHomeOperation';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { initializeManagedMachineEnrollmentPolicies } from './enrollmentPolicy';
+import { readManagedOpaquePresetReview } from './presetHydration';
+import type { ManagedPresetHydrator } from './presetHydration';
+import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPreparationV1,
+    type ManagedMachinePresetPreparationDecisionV1 } from '@happier-dev/cli-common/machines/managed';
+import { isLimaPreparedDefaultV1, readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
+import { readMachineProvisionerActionRolesV1,
+    readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSessionPlacementV1, readManagedLifecycleProvisionerRolesV1,
+    type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { rebuildManagedPresetAtFirstUse, scheduleManagedPresetPreparationAtFirstUse } from './presetPreparationRebuild';
+import { selectManagedPresetPreparationCliDelivery } from './presetPreparationCli';
+import { logger } from '@/ui/logger';
+
+export type WorkspaceTrustTask = Readonly<{ id: string; taskKind: 'remote.ssh.bootstrapMachine.v1' }>;
 
 export type ManagedMachineReconciliationInput = Readonly<{
     input: ManagedMachineAcquisitionDriverInput;
     options: ManagedMachineExecutionOptions;
     client: ManagedMachineControllerClient;
-    machine: ManagedMachineV1;
+    machine: ManagedMachineFullV1;
     action: ManagedMachineActionIdV1;
+    includeGuestDiagnostics?: true;
+    /** Home-issued snapshot from this explicit Retry root's verified admission. */
+    guestCli?: import('@happier-dev/protocol/features').GuestCliIdentityV1;
     rebuild?: DevcontainerRebuildIntentV1;
+    hydrator?: ManagedPresetHydrator;
+    credentialConfigurations?: ManagedMachinePresetPreparationBindingV1['credentialConfigurations'];
+    onWorkspaceTrustQuestion?(task: WorkspaceTrustTask): void;
 }>;
 
-export async function resolveManagedRoleCredentialAuthorizations(input: ManagedMachineAcquisitionDriverInput, providerPluginId: string, localId: string,
-    credentials: ManagedMachineV1['launch']['credentials'], qualification?: Readonly<{ descriptor: MachineProvisionerContributionV1; launch: unknown }>) {
+/**
+ * The authority of an already-admitted Session spawn over its own placement
+ * target (P03 container Sessions). It is one more authority source of this
+ * owner, not a second invocation path: it admits transport preparation and the
+ * Session holder's channel roles (`bootstrap`, `exec`, `putFile`, `stream`) on a row this
+ * controller controls, and ends with the Session: `lifetime` aborts on Stop,
+ * exit or untrack and aborts every invocation still running under it.
+ * Requester access to the row is decided by the Session spawn admission
+ * before it constructs this authority.
+ */
+export type ManagedSessionTargetAuthority = Readonly<{
+    sessionId: string;
+    /** The tracked Session's lifetime; its abort ends the authority and every running channel. */
+    lifetime: AbortSignal;
+}>;
+/** An Account graph relationship already admitted by the sync lifecycle owner. */
+export type ManagedWorkspaceSyncTargetAuthority = Readonly<{
+    relationshipId: string;
+    lifetime: AbortSignal;
+}>;
+const MANAGED_TARGET_ROLES: ReadonlySet<string> = new Set(['bootstrap', 'exec', 'putFile', 'stream']);
+
+/**
+ * The retained-row check shared by admitted Session, Project and Account Sync targets:
+ * every call: controlled by this controller and installation, in this Home,
+ * bound to a resource and not being deleted. The guest each channel reaches is
+ * the row's own resource, so a rebuild (new resource) ends the authority too.
+ */
+function managedTargetRow(row: ManagedMachineV1, input: Readonly<{ homeId: string; controller: Readonly<{ machineId: string; installationId: string }> }>) {
+    const admitted = row.controller?.machineId === input.controller.machineId && row.controller.installationId === input.controller.installationId
+        && row.homeId === input.homeId && row.allocation === 'bound' && row.desired !== 'delete' && row.archivedAt === undefined;
+    return admitted && row.resource ? row.resource.value : undefined;
+}
+
+type ManagedNativeInvocationInput = ManagedMachineReconciliationInput | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
+    action: 'deployments.backups.restore';
+}>) | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
+    action: 'session.spawn_new';
+    sessionTarget: ManagedSessionTargetAuthority;
+}>) | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
+    action: 'workspace.sync.relationship.create';
+    workspaceSyncTarget: ManagedWorkspaceSyncTargetAuthority;
+}>) | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
+    action: 'projects.open';
+    projectWorkspaceTarget: Readonly<{ lifetime: AbortSignal }>;
+}>) | (Omit<ManagedMachineReconciliationInput, 'action' | 'client'> & Readonly<{
+    action: typeof MANAGED_EXEC_ACTION_ID_V1;
+    execTarget: Readonly<{ lifetime: AbortSignal }>;
+}>);
+
+export async function resolveManagedRoleCredentialAuthorizations(input: ManagedMachineAcquisitionDriverInput, provider: ManagedMachineFullV1['launch']['provider'], localId: string,
+    credentials: ManagedMachineFullV1['launch']['credentials'], qualification?: Readonly<{ descriptor: MachineProvisionerContributionV1; launch: unknown }>) {
     const { resolveRegistryConnectedAccountActionPurposeAuthorizations } = await import('@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations');
     const declarations = resolveRegistryConnectedAccountActionPurposeAuthorizations({
         registry: input.runtimeRegistry.contributes,
-        qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId: providerPluginId, localId }),
+        qualifiedActionId: buildQualifiedPluginContributionKey({ pluginId: provider.pluginId, localId }),
         resolveOptionalAccess: input.runtimeRegistry.resolveOptionalAccess,
     });
     if (!declarations) throw new ManagedMachineControllerError('provider_unavailable');
-    return declarations.filter(authorization => !qualification || isMachineProvisionerCredentialPurposeRequiredV1(
-        qualification.descriptor, authorization.purpose.purpose, qualification.launch)).map(authorization => {
-        const matches = credentials?.filter(credential => credential.purpose.consumer.pluginId === providerPluginId
-            && credential.purpose.purpose === authorization.purpose.purpose) ?? [];
-        const credential = matches[0];
-        if (matches.length !== 1 || !credential || !authorization.serviceRefs.some(service =>
-            service.pluginId === credential.account.service.pluginId && service.localId === credential.account.service.localId)) {
-            throw new ManagedMachineControllerError('credential_unavailable');
-        }
-        return { ...authorization, credential };
-    });
+    return bindManagedMachineRoleCredentials({ authorizations: declarations, provider, credentials, qualification });
 }
 
-function assertBootstrapCredentialAccount(params: ManagedMachineReconciliationInput, machine: ManagedMachineV1): void {
+/** Controller placement and a portable role's execution realm are independent. */
+export async function resolveManagedRoleRuntime(input: ManagedMachineAcquisitionDriverInput, pluginId: string, localId: string): Promise<ManagedMachineAcquisitionDriverInput> {
+    const action = input.runtimeRegistry.contributes.actionsById?.get(buildQualifiedPluginContributionKey({ pluginId, localId }));
+    if (action?.admittedTarget?.declaration.execution.target !== 'account' || input.runtimeRegistry.executionRealm === 'account') return input;
+    if (!input.resolveAccountRuntime) throw new ManagedMachineControllerError('provider_unavailable');
+    return { ...input, ...await input.resolveAccountRuntime() };
+}
+
+type BootstrapCredentialCustody = Readonly<{
+    input: Pick<ManagedMachineAcquisitionDriverInput, 'credentials' | 'token' | 'serverUrl'>
+        & Readonly<{ runtimeRegistry?: Pick<ManagedMachineAcquisitionDriverInput['runtimeRegistry'], 'secretSources'> }>;
+    options: Pick<ManagedMachineExecutionOptions, 'context' | 'signal' | 'requestId'>;
+}>;
+
+function assertBootstrapCredentialAccount(params: BootstrapCredentialCustody, machine: ManagedMachineFullV1): void {
     // The server owns custody authorization. This only binds the local
     // Account's material to that already verified controller custodian.
     if (params.input.credentials.token !== params.input.token
@@ -71,12 +163,20 @@ function assertBootstrapCredentialAccount(params: ManagedMachineReconciliationIn
     }
 }
 
-async function prepareBootstrapCredential(params: ManagedMachineReconciliationInput, machine: ManagedMachineV1,
-    kind: 'ssh' | 'native-token'): Promise<Readonly<{ machine: ManagedMachineV1; publicKey?: string; credentialRevision: number }>> {
+type BootstrapCredentialValue = Readonly<{
+    value: string; guestHostPrivateKey?: string; guestHostPublicKey?: string; revision?: number;
+}>;
+type BootstrapCredentialOperation = Readonly<{
+    read(machine: ManagedMachineFullV1, expectedRevision?: number): Promise<BootstrapCredentialValue>;
+    retain(credential: BootstrapCredentialValue): void;
+}>;
+
+async function prepareBootstrapCredential(params: ManagedMachineReconciliationInput, machine: ManagedMachineFullV1,
+    kind: 'ssh' | 'native-token', operation: BootstrapCredentialOperation): Promise<Readonly<{ machine: ManagedMachineFullV1; publicKey?: string; guestHostPublicKey?: string; credentialRevision?: number }>> {
     assertBootstrapCredentialAccount(params, machine);
     const { fetchAccountEncryptionCurrentness } = await import('@/api/client/connectedServiceCredentialApi');
     if (!machine.bootstrapCredentialRef) {
-        if (!await params.client.isCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
+        params.options.signal?.throwIfAborted();
         const currentness = await fetchAccountEncryptionCurrentness({ token: params.input.token, serverBaseUrl: params.input.serverUrl, signal: params.options.signal });
         const stored = params.input.credentials;
         if (currentness.mode === 'plain' ? stored.encryption !== null : stored.encryption === null) {
@@ -94,11 +194,12 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
                     !== currentness.contentKeyFingerprint)) {
                 throw new ManagedMachineControllerError('credential_unavailable');
             }
-            const value = kind === 'native-token' ? createPrivateBearerCredential() : await new Promise<string>((resolve, reject) => {
+            const bootstrapCredential = kind === 'native-token' ? createPrivateBearerCredential() : await new Promise<string>((resolve, reject) => {
                 generateKeyPair('rsa', { modulusLength: 3072,
                     publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
                 }, (error, _publicKey, privateKey) => error ? reject(error) : resolve(privateKey));
             });
+            const value = kind === 'ssh' ? createManagedBootstrapSshCredential({ bootstrapPrivateKey: bootstrapCredential, randomBytes }) : bootstrapCredential;
             const resourceId = randomUUID();
             const content = { v: 1 as const, name: 'Managed machine bootstrap', kind: 'other' as const, value };
             resourceDataKey = cryptoSnapshot ? randomBytes(32) : null;
@@ -106,23 +207,29 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
                 ? sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes })
                 : sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content });
             const material = cryptoSnapshot?.material;
-            recipientMachineKey = material?.type === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(material.secret) : null;
-            const recipientPublicKey = material ? tweetnacl.box.keyPair.fromSecretKey(
-                material.type === 'dataKey' ? material.machineKey : recipientMachineKey!,
-            ).publicKey : null;
+            recipientMachineKey = material ? resolveAccountContentSecretKey(material) : null;
+            const recipientPublicKey = recipientMachineKey ? tweetnacl.box.keyPair.fromSecretKey(recipientMachineKey).publicKey : null;
             if (resourceDataKey && !recipientPublicKey) throw new ManagedMachineControllerError('credential_unavailable');
             const credential = SharedSavedSecretCreateInputV1Schema.parse({
                 resourceId, displayName: content.name, kind: content.kind, encryptionMode: currentness.mode, storedContent,
                 accountGrants: [], teamGrants: [], groupGrants: [],
                 keyEnvelopes: resourceDataKey && recipientPublicKey ? [{
                     recipientAccountId: machine.custodianAccountId,
-                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey: resourceDataKey, recipientPublicKey, randomBytes })).toString('base64'),
+                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceDataKey, recipientPublicKey, randomBytes })).toString('base64'),
                     recipientContentPublicKeyFingerprint: cryptoSnapshot!.contentPublicKeyFingerprint,
                 }] : [],
             });
             // The server invokes the canonical SavedSecret mutation and records
             // its reference atomically. A retry may return the incumbent credential.
             machine = await params.client.row('create-bootstrap-credential', { ...params.client.correlation(machine), credential });
+            // A replay can return the incumbent key. Only retain the material
+            // whose resource this mutation actually selected.
+            if (machine.bootstrapCredentialRef?.resourceId === resourceId) {
+                const generated = readManagedBootstrapCredential(value);
+                operation.retain({ value: generated.bootstrapPrivateKey,
+                    ...(generated.guestHostPrivateKey === undefined ? {} : { guestHostPrivateKey: generated.guestHostPrivateKey }),
+                    ...(generated.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: generated.guestHostPublicKey }) });
+            }
         } finally {
             resourceDataKey?.fill(0);
             recipientMachineKey?.fill(0);
@@ -130,22 +237,27 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
             else if (cryptoSnapshot?.material.type === 'legacy') cryptoSnapshot.material.secret.fill(0);
         }
     }
-    const credential = await readBootstrapCredentialValue(params, machine);
-    return { machine, ...(kind === 'ssh' ? { publicKey: sshPublicKey(credential.value) } : {}), credentialRevision: credential.revision };
+    const credential = await operation.read(machine);
+    return { machine, ...(kind === 'ssh' ? { publicKey: sshPublicKey(credential.value),
+        ...(credential.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) } : {}),
+        credentialRevision: credential.revision };
 }
 
-async function readBootstrapCredentialValue(params: ManagedMachineReconciliationInput, machine: ManagedMachineV1,
-    expectedRevision?: number): Promise<Readonly<{ value: string; revision: number }>> {
+export async function readBootstrapCredentialValue(params: BootstrapCredentialCustody, machine: ManagedMachineFullV1,
+    expectedRevision?: number): Promise<Readonly<{ value: string; guestHostPrivateKey?: string; guestHostPublicKey?: string; revision: number }>> {
     assertBootstrapCredentialAccount(params, machine);
     if (!machine.bootstrapCredentialRef) throw new ManagedMachineControllerError('credential_unavailable');
-    const [{ resolveAccountSettingsScopeKeyForToken }, { refreshSavedSecretCatalogForOperation, createInvocationSavedSecretOperationContextV1 },
-        { createSavedSecretMaterializerFromSnapshotV1 }, { bootstrapAccountSettingsContext }, { runWithServerHttpBaseUrl },
-        { fetchAccountProfile }, { fetchAccountEncryptionCurrentness }] = await Promise.all([
-        import('@/settings/accountSettings/accountSettingsScopeKey'), import('@/settings/secrets/hydrateSavedSecretCatalog'), import('@/settings/secrets/savedSecretCatalog'),
-        import('@/settings/accountSettings/bootstrapAccountSettingsContext'), import('@/api/client/serverHttpBaseUrl'),
-        import('@/api/accountProfile'), import('@/api/client/connectedServiceCredentialApi'),
+    const [{ withExactSavedSecretResourceForOperation }, { runWithServerHttpBaseUrl }, {
+        readObservedAccountEncryptionCurrentnessWitness, peekObservedAccountEncryptionCurrentness,
+    }, { fetchAccountEncryptionCurrentness }] = await Promise.all([
+        import('@/settings/secrets/savedSecretCatalogRead'), import('@/api/client/serverHttpBaseUrl'),
+        import('@/api/client/accountEncryptionCurrentnessObservation'), import('@/api/client/connectedServiceCredentialApi'),
     ]);
-    const credentials = params.input.credentials;
+    const { credentials, serverUrl } = params.input;
+    const { signal } = params.options;
+    const scope = { token: credentials.token, serverBaseUrl: serverUrl, signal };
+    const observed = readObservedAccountEncryptionCurrentnessWitness(scope);
+    const admitted = await (observed ?? fetchAccountEncryptionCurrentness({ ...scope, credentials }));
     const cryptoSnapshot = credentials.encryption ? createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee', material: credentials.encryption,
         ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
@@ -154,234 +266,326 @@ async function readBootstrapCredentialValue(params: ManagedMachineReconciliation
         ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(cryptoSnapshot.contentPublicKeyFingerprint) : null;
     if (cryptoSnapshot?.material.type === 'dataKey') cryptoSnapshot.material.machineKey.fill(0);
     else if (cryptoSnapshot?.material.type === 'legacy') cryptoSnapshot.material.secret.fill(0);
-    const readAccountCurrentness = async () => await runWithServerHttpBaseUrl(params.input.serverUrl, async () => {
-        if (!await params.client.isCurrent(machine)) return null;
-        const [profile, currentness] = await Promise.all([
-            fetchAccountProfile({ token: credentials.token, signal: params.options.signal }),
-            fetchAccountEncryptionCurrentness({ token: credentials.token, serverBaseUrl: params.input.serverUrl, signal: params.options.signal }),
-        ]);
-        return profile.id === machine.custodianAccountId
-            && (currentness.mode === 'plain' ? credentials.encryption === null : credentials.encryption !== null)
-            && (currentness.mode === 'plain' || currentness.contentKeyFingerprint === contentKeyFingerprint)
-            && await params.client.isCurrent(machine) ? currentness : null;
-    });
-    const admitted = await readAccountCurrentness();
-    if (!admitted) throw new ManagedMachineControllerError('credential_unavailable');
-    const isCurrent = async () => {
-        const current = await readAccountCurrentness();
-        return current !== null && current.mode === admitted.mode && current.version === admitted.version
-            && current.contentKeyFingerprint === admitted.contentKeyFingerprint;
-    };
-    const accountSettings = await runWithServerHttpBaseUrl(params.input.serverUrl, () => bootstrapAccountSettingsContext({
-        credentials, mode: 'blocking', refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false,
-        minSettingsVersion: admitted.settingsVersion, shouldCommit: () => !params.options.signal?.aborted,
+    if (admitted.mode === 'plain' ? credentials.encryption !== null
+        : !contentKeyFingerprint || admitted.contentKeyFingerprint !== contentKeyFingerprint) {
+        throw new ManagedMachineControllerError('credential_unavailable');
+    }
+    const resourceId = machine.bootstrapCredentialRef.resourceId;
+    return runWithServerHttpBaseUrl(serverUrl, () => withExactSavedSecretResourceForOperation({
+        credentials, serverHttpBaseUrl: serverUrl, signal, resourceId, expectedRevision,
+        machineAdmission: readRequesterAccountActionContext(params.options.context?.externalActionExecutionAuthorization)
+            ?.savedSecretOperationContext.machineAdmission,
+        secretSources: params.input.runtimeRegistry?.secretSources,
+        isCurrent: () => {
+            if (signal?.aborted) return false;
+            // The exact material request authorizes the finite read. A live holder can
+            // also withdraw local key custody while the request is in flight.
+            if (!observed) return true;
+            const current = peekObservedAccountEncryptionCurrentness(scope);
+            return current !== null && sameAccountEncryptionIdentity(current, admitted);
+        },
+    }, ({ value, revision }) => {
+        const credential = readManagedBootstrapCredential(value);
+        return { value: credential.bootstrapPrivateKey, revision,
+            ...(credential.guestHostPrivateKey === undefined ? {} : { guestHostPrivateKey: credential.guestHostPrivateKey }),
+            ...(credential.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) };
     }));
-    // The canonical Settings importer owns source CAS/readback, including its
-    // own version advance. Account custody is a separate mode/key/row lifetime.
-    if (accountSettings.source !== 'network' || !await isCurrent()) throw new ManagedMachineControllerError('credential_unavailable');
-    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettings,
-        serverHttpBaseUrl: params.input.serverUrl, isCurrent });
-    const reference = formatSharedSavedSecretRefV1(machine.bootstrapCredentialRef.resourceId);
-    try {
-        const snapshot = await refreshSavedSecretCatalogForOperation({
-            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-            references: [{ ref: reference, ...(expectedRevision === undefined ? {} : { revision: expectedRevision }) }],
-            operationContext, signal: params.options.signal,
-        });
-        if (!await isCurrent()) throw new ManagedMachineControllerError('credential_unavailable');
-        const secret = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => operationContext.readSnapshot() === snapshot }).resolve(reference);
-        const revision = snapshot.savedSecretResources?.find(resource => resource.resourceId === machine.bootstrapCredentialRef?.resourceId)?.revision;
-        if (secret.status !== 'ready' || secret.source !== 'shared_resource' || revision === undefined) {
-            throw new ManagedMachineControllerError('credential_unavailable');
-        }
-        return { value: secret.value, revision };
-    } finally { operationContext.withdrawCatalog(); }
 }
 
-async function materializeBootstrapCredential(params: ManagedMachineReconciliationInput, machine: ManagedMachineV1, expectedRevision: number) {
-    if (!await params.client.isCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
+export async function materializeBootstrapCredential(params: Readonly<{
+    occurrenceId: string; operationId: string; signal?: AbortSignal;
+}>, machine: ManagedMachineFullV1, credential: BootstrapCredentialValue) {
+    params.signal?.throwIfAborted();
     const provider = machine.launch.provider;
-    const occurrenceId = params.input.runtimeRegistry.readPluginOccurrenceId?.(provider.pluginId);
-    if (!occurrenceId) throw new ManagedMachineControllerError('provider_unavailable');
-    const credential = await readBootstrapCredentialValue(params, machine, expectedRevision);
     const [{ createManagedServiceCredentialFileOwner }, { resolvePluginStorePaths }] = await Promise.all([
         import('@/plugins/runtime/invocation/services/managedServiceCredentialFileOwner'), import('@/plugins/store/paths'),
     ]);
     const owner = createManagedServiceCredentialFileOwner({ rootDir: join(resolvePluginStorePaths().secretsDir, 'managed-services') });
     const cleanups: Array<{ dispose(): void | Promise<void> }> = [];
     const lease = await owner.materialize({
-        scope: { occurrenceId, pluginId: provider.pluginId, contributionQualifiedId: buildQualifiedPluginContributionKey(provider),
-            operationId: params.options.context?.operationAcceptance?.operationId ?? params.options.requestId },
+        scope: { occurrenceId: params.occurrenceId, pluginId: provider.pluginId, contributionQualifiedId: buildQualifiedPluginContributionKey(provider),
+            operationId: params.operationId },
         files: { bootstrap: new TextEncoder().encode(credential.value) },
         retainCleanup: (cleanup) => { cleanups.push(cleanup); },
     });
     const path = lease.pathsByFileId.bootstrap;
     if (!path) { await lease.dispose(); throw new ManagedMachineControllerError('credential_unavailable'); }
-    return { path, dispose: async () => { for (const cleanup of cleanups) await cleanup.dispose(); } };
+    return { path, guestHostPublicKey: credential.guestHostPublicKey,
+        dispose: async () => { for (const cleanup of cleanups) await cleanup.dispose(); } };
 }
 
 /** Acquisition and retained-resource control share the same private native custody. */
-export function createManagedNativeInvocation(params: ManagedMachineReconciliationInput, readMachine: () => ManagedMachineV1,
+export function createManagedNativeInvocation<NativePolicyAdmission extends true | undefined = undefined>(params: ManagedNativeInvocationInput & Readonly<{
+    /** The signed current-set census already admitted this row-free replacement. */
+    nativePolicyAdmission?: NativePolicyAdmission;
+}>, readMachine: () => ManagedMachineFullV1,
     readBootstrapCredentialRevision?: () => number | undefined) {
     const machine = readMachine();
-    const selectedContribution = params.input.runtimeRegistry.contributes.machineProvisioners?.find((candidate) =>
-        candidate.identity.pluginId === machine.launch.provider.pluginId && candidate.identity.localId === machine.launch.provider.localId);
-    if (!selectedContribution || selectedContribution.definition.schemaVersion !== machine.launch.schemaVersion) throw new ManagedMachineControllerError('provider_unavailable');
-    const contribution = selectedContribution;
+    // Native placement keeps the leased controller registry as its role authority;
+    // reviewed facts neither select roles nor require Account catalog membership.
+    const contribution = resolveRetainedMachineProvisioner(params.input.runtimeRegistry.contributes.machineProvisioners, machine.launch);
+    if (!contribution) throw new ManagedMachineControllerError('provider_unavailable');
+    const attachmentCredential = contribution.definition.workspaceAttachment?.bootstrapCredential;
+    const remoteHostWorkspace = attachmentCredential?.kind === 'remote-host-ssh'
+        && isMachineProvisionerWorkspaceAttachmentV1(contribution.definition, machine.launch.choices)
+        ? attachmentCredential : undefined;
     const bootstrapCredentialKind = contribution.definition.bootstrapCredential?.kind
         ?? (contribution.definition.bootstrapTransport ? undefined : 'ssh');
-    let nativeBootstrapCredentialRevision: number | undefined;
+    let retainedBootstrapCredential: Promise<BootstrapCredentialValue> | undefined;
+    // One finite reconciliation owns the key, including native roles and SSH
+    // enrollment. A later operation creates a new owner and reads storage once.
+    const bootstrapCredential: BootstrapCredentialOperation = {
+        read: (current, expectedRevision) => retainedBootstrapCredential ??= readBootstrapCredentialValue(params, current, expectedRevision),
+        retain: credential => { retainedBootstrapCredential = Promise.resolve(credential); },
+    };
     const selectedOccurrenceId = params.input.runtimeRegistry.readPluginOccurrenceId?.(contribution.pluginId);
     if (!selectedOccurrenceId) throw new ManagedMachineControllerError('provider_unavailable');
     const occurrenceId = selectedOccurrenceId;
     const target = params.input.homeTarget;
     if (target.homeServerIdentityId !== params.input.homeId) throw new ManagedMachineControllerError('admission_unavailable');
-    if (params.action !== 'machines.managed.inspect' && (!target.descriptor || !params.options.context?.operationOwnerUpdate)) {
+    const admittedRestore = params.action === 'deployments.backups.restore'
+        && params.options.context?.operationAcceptance?.actionId === params.action;
+    const targetAuthority = params.action === 'session.spawn_new' && 'sessionTarget' in params ? params.sessionTarget
+        : params.action === 'workspace.sync.relationship.create' && 'workspaceSyncTarget' in params ? params.workspaceSyncTarget
+        : params.action === 'projects.open' && 'projectWorkspaceTarget' in params ? params.projectWorkspaceTarget
+        : params.action === MANAGED_EXEC_ACTION_ID_V1 && 'execTarget' in params ? params.execTarget : undefined;
+    // Admitted lifetimes use the same controller-owned resource and channel authority.
+    if (targetAuthority && managedTargetRow(machine, params.input) === undefined) throw new ManagedMachineControllerError('admission_unavailable');
+    const assertManagedTargetCurrent = (requested: unknown) => {
+        if (!targetAuthority) throw new ManagedMachineControllerError('admission_unavailable');
+        if (targetAuthority.lifetime.aborted) throw new ManagedMachineControllerError('intent_changed');
+        const ownResource = managedTargetRow(readMachine(), params.input);
+        if (ownResource === undefined || requested === undefined || !pluginJsonValuesEqual(requested, ownResource)) {
+            throw new ManagedMachineControllerError('admission_unavailable');
+        }
+    };
+    if (params.action !== 'machines.managed.inspect' && (!target.descriptor
+        || !params.nativePolicyAdmission && !admittedRestore && !targetAuthority && !params.options.context?.operationOwnerUpdate)) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
-    async function roleCredentialAuthorization(localId: string) {
+    // Held channels and finite effects share the admitted lifetime, with one provider operation per call.
+    let targetInvocations = 0;
+    async function roleCredentialAuthorization(localId: string, input = params.input) {
         const launch = readMachine().launch;
-        return resolveManagedRoleCredentialAuthorizations(params.input, contribution.pluginId, localId, launch.credentials,
+        return resolveManagedRoleCredentialAuthorizations(input, launch.provider, localId, launch.credentials,
             { descriptor: contribution.definition, launch: launch.choices });
     }
-    async function invoke(role: keyof typeof contribution.definition.actions | 'exec' | 'putFile' | 'reconcile' | 'cleanup', body: unknown, io?: Readonly<{ signal?: AbortSignal; timeoutMs?: number | null; onStdoutChunk?: (text: string) => void; beforeNativeEffect?: () => Promise<void> }>): Promise<JsonValue | null> {
+    const inspectionRoles = params.action === MANAGED_INSPECT_ACTION_ID_V1
+        ? readManagedLifecycleProvisionerRolesV1(params.action,
+            params.includeGuestDiagnostics ? { includeLocalGuestDiagnostics: true } : undefined) : undefined;
+    async function invoke(role: MachineProvisionerRoleV1, body: unknown,
+        io?: ManagedNativeInvocationIO & Readonly<{ managedNativeCredentials?: ManagedNativeCredentialInvocationBinding }>,
+        custodyScope?: 'delete-guest',
+    ): Promise<JsonValue | null> {
         let dispatched = false;
         try {
+            if (params.action === MANAGED_INSPECT_ACTION_ID_V1 && !inspectionRoles?.includes(role)) {
+                throw new ManagedMachineControllerError('native_intent_unsupported');
+            }
+            if (targetAuthority) {
+                // Transport preparation and holder channels only; bootstrap returns a carrier, never enrolls.
+                const startsProcess = role === 'exec' && typeof body === 'object' && body !== null && 'processConfig' in body;
+                if ((params.action === MANAGED_EXEC_ACTION_ID_V1 ? role !== 'exec' : !MANAGED_TARGET_ROLES.has(role)) || startsProcess) throw new ManagedMachineControllerError('native_intent_unsupported');
+                // The body names the guest; it must be this row's own resource (every provider resolves the guest from it).
+                const requested = typeof body === 'object' && body !== null && !Array.isArray(body) && 'resource' in body ? body.resource : undefined;
+                assertManagedTargetCurrent(requested);
+                // Channel roles never power a stopped target on: its power stays with the reconciler's desired state.
+                // (`stream` has no wake input: its providers never wake, e.g. Coder `--disable-autostart`.)
+                if (role === 'exec' || role === 'putFile') body = { ...(body as Record<string, unknown>), allowWake: false };
+            }
             const machine = readMachine();
             const { executeContributedAction } = await import('@/plugins/runtime/invocation/actions/executeContributedAction');
-            const localId = role === 'reconcile' ? contribution.definition.reconciliation?.action
-                : role === 'cleanup' ? contribution.definition.reconciliation?.cleanup
-                : role === 'exec' || role === 'putFile' ? contribution.definition.bootstrapTransport?.[role] : contribution.definition.actions[role];
+            const localId = readMachineProvisionerActionRolesV1(contribution.definition).find(binding => binding.role === role)?.action;
             if (!localId) throw new ManagedMachineControllerError('provider_unavailable');
+            const input = await resolveManagedRoleRuntime(params.input, contribution.pluginId, localId);
+            const occurrenceId = input.runtimeRegistry.readPluginOccurrenceId?.(contribution.pluginId);
+            if (!occurrenceId) throw new ManagedMachineControllerError('provider_unavailable');
             const actionId = buildQualifiedPluginContributionKey({ pluginId: contribution.pluginId, localId });
-            const invocationSignal = io?.signal ?? params.options.signal;
+            const requestedSignal = io?.signal ?? params.options.signal;
+            // The admitting Session or Account relationship owns cancellation, without repeated admission.
+            const invocationSignal = targetAuthority
+                ? requestedSignal ? AbortSignal.any([requestedSignal, targetAuthority.lifetime]) : targetAuthority.lifetime
+                : requestedSignal;
+            if (invocationSignal?.aborted) throw new ManagedMachineControllerError('intent_changed');
             const stdoutDecoder = new TextDecoder();
-            let rowCurrent = await params.client.readCurrent(machine, role === 'inspect' || role === 'cleanup' ? 'inspect' : undefined) !== null;
-            if (!rowCurrent) throw new ManagedMachineControllerError('intent_changed');
-            const credentials = (machine.launch.credentials ?? []).filter(credential => isMachineProvisionerCredentialPurposeRequiredV1(
-                contribution.definition, credential.purpose.purpose, machine.launch.choices));
-            const configurationCurrent = async () => {
-                if (!credentials.length) return true;
-                const read = params.input.managedProviderOperationAuthority.readCredentialConfigurationRevision;
-                if (!read || credentials.some(credential => credential.configurationRevision === undefined)) return false;
-                try { return (await Promise.all(credentials.map(async credential =>
-                    await read(credential.account, invocationSignal ?? new AbortController().signal) === credential.configurationRevision))).every(Boolean); }
-                catch { return false; }
-            };
-            if (!await configurationCurrent()) throw new ManagedMachineControllerError('credential_unavailable');
-            const authorizations = await roleCredentialAuthorization(localId);
-            const activation = await params.input.managedProviderOperationAuthority.activate({
+            // Home admitted this finite operation. Local cancellation owns its
+            // remaining lifetime; credential acquisition still checks its own custody.
+            let rowCurrent = true;
+            const authorizations = await roleCredentialAuthorization(localId, input);
+            const signal = invocationSignal ?? new AbortController().signal;
+            const declaration = input.runtimeRegistry.contributes.actionsById?.get(actionId);
+            const requestId = params.options.context?.externalActionExecutionAuthorization?.binding.requestId ?? params.options.requestId;
+            const binding: ConnectedAccountInvocationPurposeBinding = {
                 identity: { pluginId: contribution.pluginId, localId },
-                operationId: params.options.context?.operationAcceptance?.operationId ?? params.options.requestId,
+                operationId: targetAuthority ? `${params.options.requestId}:${++targetInvocations}`
+                    : custodyScope ? `${requestId}:${custodyScope}` : requestId,
                 purposes: authorizations.map(authorization => authorization.purpose),
-                purposeBindings: { v: 1, bindings: authorizations.map(authorization => ({ purpose: authorization.purpose,
-                    target: { kind: 'account' as const, account: authorization.credential.account } })) },
-                requestAuthUses: [],
-                isCurrent: () => rowCurrent && !invocationSignal?.aborted,
-                managedOperation: { role, isCurrent: (currentRole) => currentRole === role && rowCurrent,
-                    credentialConfigurations: credentials.map(credential => ({ account: credential.account,
-                        revision: credential.configurationRevision! })),
-                },
-            });
+                purposeBindings: projectManagedMachineRolePurposeBindingsV1(authorizations),
+                ...(declaration?.pluginVersion ? { actionOperation: { pluginVersion: declaration.pluginVersion, signal,
+                    resolveRequestHeaders: createExternalActionRequesterServerRequestHeaders(params.options.context) } } : {}),
+                isCurrent: () => rowCurrent && !signal.aborted,
+                managedOperation: { role,
+                    credentialConfigurations: params.credentialConfigurations ?? readManagedMachineRoleCredentialConfigurationsV1(authorizations),
+                    isCurrent: (currentRole) => currentRole === role && rowCurrent },
+            };
+            const activation = await input.managedProviderOperationAuthority.activate({ ...binding, requestAuthUses: [] });
             let nativeEffectGuardFailure: Readonly<{ error: unknown }> | undefined;
             try {
+                const readRetainedBootstrapCredential = () => bootstrapCredential.read(machine, readBootstrapCredentialRevision?.());
                 const custody: AdmittedManagedProviderOperationExecutionRequest = {
                     managedId: machine.id, homeId: machine.homeId, intentRevision: machine.intentRevision,
-                    controller: machine.controller,
+                    controller: params.input.controller,
                     contribution: { ...contribution.identity, occurrenceId },
                     role,
-                    ...(bootstrapCredentialKind && isMachineProvisionerBootstrapCredentialRoleV1(role)
+                    ...(role === 'bootstrap' ? { managedSshHostTrust: async (carrier: Parameters<NonNullable<AdmittedManagedProviderOperationExecutionRequest['managedSshHostTrust']>>[0]) => {
+                        const { runManagedSessionSshTrust } = await import('./enrollmentSshTrust');
+                        await runManagedSessionSshTrust({ carrier, correlation: {
+                            homeId: machine.homeId, managedId: machine.id, controller: params.input.controller,
+                            requestId: params.options.requestId, expectedIntentRevision: machine.intentRevision,
+                        }, signal,
+                        operationId: params.options.context?.operationAcceptance?.operationId,
+                        requesterEnrollmentAccountId: readManagedMachineRequesterEnrollmentAccountIdV1(machine),
+                        ...createManagedBootstrapProgress(params, machine) });
+                    } } : {}),
+                    ...(io?.managedNativeCredentials
+                        ? { managedNativeCredentials: io.managedNativeCredentials } : {}),
+                    ...(remoteHostWorkspace && (role === 'inspect' || role === 'exec' || role === 'putFile' || role === 'stream')
+                        ? { readBootstrapCredential: async (registerRawForRedaction?: (value: string) => void) => {
+                            assertBootstrapCredentialAccount(params, machine);
+                            const remoteHostId = readInputPath(machine.launch.choices, remoteHostWorkspace.remoteHostIdPath);
+                            if (typeof remoteHostId !== 'string') throw new ManagedMachineControllerError('credential_unavailable');
+                            const [{ createCliRemoteHostStore }, { runWithServerHttpBaseUrl }, { establishRemoteHostWorkspaceSshTrust }] = await Promise.all([
+                                import('@/settings/remoteHosts/remoteHostStore'), import('@/api/client/serverHttpBaseUrl'), import('./enrollmentSshTrust'),
+                            ]);
+                            return runWithServerHttpBaseUrl(params.input.serverUrl, () => createCliRemoteHostStore({
+                                credentials: params.input.credentials, signal,
+                            }).readWorkspaceSshBinding(remoteHostId, connection => establishRemoteHostWorkspaceSshTrust({
+                                ...connection, signal, attaching: params.onWorkspaceTrustQuestion !== undefined,
+                                correlation: { homeId: machine.homeId, managedId: machine.id, controller: params.input.controller,
+                                    requestId: params.options.requestId, expectedIntentRevision: machine.intentRevision },
+                                operationId: params.options.context?.operationAcceptance?.operationId,
+                                requesterEnrollmentAccountId: readManagedMachineRequesterEnrollmentAccountIdV1(machine),
+                                ...createManagedBootstrapProgress(params, machine),
+                            }), params.input.runtimeRegistry.secretSources, registerRawForRedaction));
+                        } }
+                        : bootstrapCredentialKind
                         ? { readBootstrapCredential: async () => {
-                            if (!await params.client.isCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
-                            const retained = await readBootstrapCredentialValue(params, machine,
-                                readBootstrapCredentialRevision?.() ?? nativeBootstrapCredentialRevision);
-                            nativeBootstrapCredentialRevision = retained.revision;
-                            if (!await params.client.isCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
+                            const retained = await readRetainedBootstrapCredential();
                             return new TextEncoder().encode(retained.value);
+                        } } : {}),
+                    ...(bootstrapCredentialKind === 'ssh' && role === 'acquire'
+                        ? { readGuestHostCredential: async () => {
+                            const retained = await readRetainedBootstrapCredential();
+                            if (retained.guestHostPrivateKey === undefined) throw new ManagedMachineControllerError('credential_unavailable');
+                            return new TextEncoder().encode(retained.guestHostPrivateKey);
                         } } : {}),
                     ...(role === 'exec' && io?.timeoutMs !== undefined ? { execTimeoutMs: io.timeoutMs } : {}),
                     ...(role === 'exec' && io?.onStdoutChunk ? { onProcessOutput: (output: Parameters<NonNullable<AdmittedManagedProviderOperationExecutionRequest['onProcessOutput']>>[0]) => {
                         if (output.stream === 'stdout') io.onStdoutChunk?.(stdoutDecoder.decode(output.data, { stream: true }));
                     } } : {}),
+                    ...(role === 'stream' && io?.channel ? { onProcessOutput: io.channel.onOutput, bindProcessInput: io.channel.bindInput } : {}),
                     ...(activation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: activation.exactPurposeBindingSubjectId } : {}),
-                    isCurrent: async () => {
-                        try {
-                            rowCurrent = await params.client.readCurrent(machine, role === 'inspect' || role === 'cleanup' ? 'inspect' : undefined) !== null;
-                            if (!rowCurrent || !activation.isCurrent()) {
-                                // Only this host-owned pre-handler check proves that
-                                // an admitted FIN native effect has not been issued.
-                                // Other custody failures and issued IO remain uncertain.
-                                if ((role === 'power' || role === 'destroy') && params.options.context?.externalActionExecutionAuthorization?.binding.workflowActionOrigin) {
-                                    nativeEffectGuardFailure = { error: new ManagedMachineNativeEffectGuardRefusal('intent_changed') };
-                                } else if (!rowCurrent) {
-                                    nativeEffectGuardFailure = { error: new ManagedMachineControllerError('intent_changed') };
-                                }
-                                return false;
-                            }
-                            if (!await configurationCurrent()) {
-                                nativeEffectGuardFailure = { error: new ManagedMachineControllerError('credential_unavailable') };
-                                rowCurrent = false;
-                                return false;
-                            }
-                            if ((role === 'power' || role === 'destroy') && io?.beforeNativeEffect) {
-                                try { await io.beforeNativeEffect(); }
-                                catch (error) { nativeEffectGuardFailure = { error }; rowCurrent = false; return false; }
-                            }
-                            if ((role === 'power' || role === 'destroy') && params.options.context?.externalActionExecutionAuthorization?.binding.workflowActionOrigin) {
-                                // Credential preparation and final idle confirmation
-                                // both await. Re-read the same Home-issued source only
-                                // after those awaits, immediately before handler IO.
-                                rowCurrent = await params.client.readCurrent(machine) !== null;
-                                if (!rowCurrent) {
-                                    nativeEffectGuardFailure = { error: new ManagedMachineNativeEffectGuardRefusal('intent_changed') };
-                                    return false;
-                                }
-                            }
-                            return true;
-                        } catch (error) {
-                            rowCurrent = false;
-                            // The dispatcher still fails closed; retain only the safe
-                            // domain refusal rather than its generic custody wrapper.
-                            if (error instanceof ManagedMachineControllerError) nativeEffectGuardFailure = {
-                                error: (role === 'power' || role === 'destroy') && params.options.context?.externalActionExecutionAuthorization?.binding.workflowActionOrigin
-                                    ? new ManagedMachineNativeEffectGuardRefusal(error.code, error.status, error.details) : error,
-                            };
-                            return false;
+                    ...(activation.executeBrokeredAction ? { executeBrokeredAction: activation.executeBrokeredAction } : {}),
+                    isCurrent: () => rowCurrent && !invocationSignal?.aborted && activation.isCurrent(),
+                };
+                const beforeHandlerInvocation = async () => {
+                    try {
+                        if (!rowCurrent || !activation.isCurrent()) throw new ManagedMachineControllerError('intent_changed');
+                        if ((role === 'power' || role === 'destroy') && io?.beforeNativeEffect) {
+                            await io.beforeNativeEffect();
                         }
-                    },
+                        if (params.action !== 'deployments.backups.restore' && params.action !== MANAGED_RESIZE_ACTION_ID_V1 && (role === 'power' || role === 'destroy')
+                            && params.options.context?.externalActionExecutionAuthorization?.binding.workflowActionOrigin) {
+                            // A Session target carries no row client whose origin could be rechecked;
+                            // it keeps the admission refusal this path has always settled to.
+                            if (!('client' in params)) throw new ManagedMachineControllerError('admission_unavailable');
+                            // Final guest confirmation awaits independently of
+                            // the managed row. Recheck the FIN source, not that row.
+                            if (!await params.client.isOriginCurrent()) throw new ManagedMachineControllerError('intent_changed');
+                        }
+                        // The guest command has its own temporary role lease while destroy keeps custody.
+                        if (role === 'destroy') await io?.beforeDestroy?.((guestRole, body, guestIO) =>
+                            invoke(guestRole, body, guestIO, 'delete-guest'));
+                    } catch (error) {
+                        rowCurrent = false;
+                        // This host callback is before native IO. Keep that
+                        // definite refusal through the dispatcher's error wrapper.
+                        nativeEffectGuardFailure = { error };
+                        throw error;
+                    }
                 };
                 const context = params.options.context;
-                const externalActionContext: PluginExternalActionContext | undefined = context?.externalActionCredential
-                    && context.externalActionExecutionAuthorization && context.externalActionTarget && context.serverId ? {
-                        authority: 'account_automation', serverId: context.serverId, serverIdentityId: params.input.homeId,
-                        actionRequestId: context.externalActionExecutionAuthorization.binding.requestId,
-                        externalActionCredential: context.externalActionCredential,
-                        externalActionExecutionAuthorization: context.externalActionExecutionAuthorization,
-                        externalActionTarget: context.externalActionTarget,
-                        signExternalActionApprovalInput: context.signExternalActionApprovalInput,
-                    } : undefined;
-                if (context?.externalActionCredential && !externalActionContext) throw new ManagedMachineControllerError('admission_unavailable');
                 // Native SDK transports do not spawn through ExecService. Carry the
                 // same task-owned budget to their declared exec role as well.
-                const nativeInput = role === 'exec' && io?.timeoutMs !== undefined
+                let nativeInput = role === 'exec' && io?.timeoutMs !== undefined
                     && typeof body === 'object' && body !== null && !Array.isArray(body)
                     ? { ...body, timeoutMs: io.timeoutMs } : body;
-                dispatched = true;
-                const attempt = await executeContributedAction({
-                    runtimeRegistry: params.input.runtimeRegistry, actionId,
-                    input: nativeInput, expectedContributorOccurrenceId: occurrenceId,
-                    admittedManagedProviderOperation: custody,
-                    ...(context?.recordOperationCredentialUse
-                        ? { approvalContext: { recordOperationCredentialUse: context.recordOperationCredentialUse } } : {}),
-                    context: { surface: 'plugin', invocationSurface: 'plugin', originSurface: 'cli', signal: invocationSignal,
-                        initiatingActionCaller: context?.actionCaller, externalActionContext,
-                    },
-                });
+                if ((role === 'acquire' || role === 'rebuild') && contribution.definition.billing.location === 'local'
+                    && typeof nativeInput === 'object' && nativeInput !== null && !Array.isArray(nativeInput)) {
+                    const guestHome = await resolveManagedGuestHome(target, await input.readGuestHomeHostIdentity?.(input.homeId));
+                    if (guestHome) nativeInput = { ...nativeInput, guestHome };
+                }
+                const executeRole = async (roleInput: unknown, approvalContext?: ActionExecutorContext) => {
+                    const executionContext = approvalContext ?? context;
+                    const externalActionContext: PluginExternalActionContext | undefined = executionContext?.externalActionCredential
+                        && executionContext.externalActionExecutionAuthorization && executionContext.externalActionTarget && executionContext.serverId ? {
+                            authority: 'account_automation', serverId: executionContext.serverId, serverIdentityId: params.input.homeId,
+                            actionRequestId: executionContext.externalActionExecutionAuthorization.binding.requestId,
+                            externalActionCredential: executionContext.externalActionCredential,
+                            externalActionExecutionAuthorization: executionContext.externalActionExecutionAuthorization,
+                            externalActionTarget: executionContext.externalActionTarget,
+                            signExternalActionApprovalInput: executionContext.signExternalActionApprovalInput,
+                        } : undefined;
+                    if (executionContext?.externalActionCredential && !externalActionContext) {
+                        throw new ManagedMachineControllerError('admission_unavailable');
+                    }
+                    dispatched = true;
+                    return await executeContributedAction({
+                        runtimeRegistry: input.runtimeRegistry, actionId,
+                        input: roleInput, expectedContributorOccurrenceId: occurrenceId,
+                        admittedManagedProviderOperation: custody,
+                        ...(approvalContext ? { approvalContext }
+                            : context?.recordOperationCredentialUse
+                                ? { approvalContext: { recordOperationCredentialUse: context.recordOperationCredentialUse } } : {}),
+                        context: { surface: 'plugin', invocationSurface: 'plugin', originSurface: 'cli', signal: invocationSignal,
+                            initiatingActionCaller: executionContext?.actionCaller, externalActionContext, beforeHandlerInvocation,
+                        },
+                    });
+                };
+                const opaqueReview = readManagedOpaquePresetReview(params.options, machine);
+                let execution: Awaited<ReturnType<typeof executeRole>>;
+                if (opaqueReview) {
+                    let childExecution: Awaited<ReturnType<typeof executeRole>> | undefined;
+                    const port = createManagedOpaquePresetReviewedChildPortV1({ parent: opaqueReview.parent,
+                        context: context ?? {}, custody: opaqueReview.custody, launch: machine.launch,
+                        provisioner: contribution.definition, localId, role,
+                        execute: async (childInput, childContext) => {
+                            childExecution = await executeRole(childInput, childContext);
+                            return childExecution.matched ? childExecution.result
+                                : { ok: false, errorCode: 'provider_unavailable', error: 'provider_unavailable' };
+                        },
+                    });
+                    if (!port) throw new ManagedMachineControllerError('provider_unavailable');
+                    const child = await port.invoke({ action: { pluginId: contribution.pluginId, localId }, role,
+                        input: projectNativeJsonValueForTransport(nativeInput) });
+                    if (!childExecution) {
+                        if (!child.ok) throw ManagedMachineNativeEffectGuardRefusal.fromActionFailure(child, params.action,
+                            { pluginId: contribution.pluginId, localId });
+                        throw new ManagedMachineNativeEffectGuardRefusal('admission_unavailable');
+                    }
+                    execution = childExecution;
+                } else {
+                    execution = await executeRole(nativeInput);
+                }
+                const attempt = execution;
                 if (nativeEffectGuardFailure) throw nativeEffectGuardFailure.error;
                 if (!attempt.matched) throw new ManagedMachineNativeEffectGuardRefusal('provider_unavailable');
-                if (!attempt.result.ok) throw attempt.result.actionHandlerInvocation === 'notStarted'
-                    ? new ManagedMachineNativeEffectGuardRefusal(attempt.result.errorCode)
-                    : new ManagedMachineControllerError(attempt.result.errorCode);
+                if (!attempt.result.ok) {
+                    const ErrorClass = attempt.result.actionHandlerInvocation === 'notStarted'
+                        ? ManagedMachineNativeEffectGuardRefusal : ManagedMachineControllerError;
+                    throw ErrorClass.fromActionFailure(projectContributedActionFailure(attempt.result), params.action,
+                        { pluginId: contribution.pluginId, localId });
+                }
                 const remaining = stdoutDecoder.decode();
                 if (remaining) io?.onStdoutChunk?.(remaining);
                 return attempt.result.result;
@@ -389,7 +593,7 @@ export function createManagedNativeInvocation(params: ManagedMachineReconciliati
                 if (nativeEffectGuardFailure) {
                     const refusal = nativeEffectGuardFailure.error;
                     throw refusal instanceof ManagedMachineControllerError
-                        ? new ManagedMachineNativeEffectGuardRefusal(refusal.code, refusal.status, refusal.details) : refusal;
+                        ? new ManagedMachineNativeEffectGuardRefusal(refusal.code, refusal.status, refusal.details, refusal.failureCause, refusal.cause) : refusal;
                 }
                 throw error;
             } finally { rowCurrent = false; await activation.cleanup(); }
@@ -397,193 +601,320 @@ export function createManagedNativeInvocation(params: ManagedMachineReconciliati
             // Preparation cannot call plugin/native IO. After dispatch, only
             // the dispatcher's explicit notStarted/guard evidence is definite.
             if (!dispatched) throw error instanceof ManagedMachineControllerError
-                ? new ManagedMachineNativeEffectGuardRefusal(error.code, error.status, error.details)
-                : new ManagedMachineNativeEffectGuardRefusal('admission_unavailable');
+                ? new ManagedMachineNativeEffectGuardRefusal(error.code, error.status, error.details, error.failureCause, error.cause)
+                : new ManagedMachineNativeEffectGuardRefusal('admission_unavailable', undefined, undefined, undefined, error);
             throw error;
         }
     }
-    return { contribution, occurrenceId, target, bootstrapCredentialKind, roleCredentialAuthorization, invoke };
+    const admittedInvoke: (
+        role: NativePolicyAdmission extends true ? 'nativeCredentialApply' | 'renew' : Parameters<typeof invoke>[0],
+        body: unknown,
+        io?: Parameters<typeof invoke>[2],
+    ) => ReturnType<typeof invoke> = invoke;
+    return { contribution, occurrenceId, target, bootstrapCredentialKind, bootstrapCredential, roleCredentialAuthorization, invoke: admittedInvoke,
+        assertManagedTargetCurrent,
+        readBootstrapInput: async () => {
+            const row = readMachine();
+            if (!row.resource) throw new ManagedMachineControllerError('admission_unavailable');
+            const retained = bootstrapCredentialKind === 'ssh' && row.bootstrapCredentialRef
+                ? await bootstrapCredential.read(row, readBootstrapCredentialRevision?.()) : null;
+            return buildManagedBootstrapInput({ resource: row.resource.value, credentialKind: bootstrapCredentialKind,
+                credentialRef: row.bootstrapCredentialRef, credential: retained ? { publicKey: sshPublicKey(retained.value),
+                    guestHostPublicKey: retained.guestHostPublicKey } : null });
+        },
+        materializeBootstrapCredential: async (reference: NonNullable<ManagedMachineFullV1['bootstrapCredentialRef']>) => {
+            const row = readMachine();
+            if (!pluginJsonValuesEqual(reference, row.bootstrapCredentialRef)) throw new ManagedMachineControllerError('credential_unavailable');
+            params.options.signal?.throwIfAborted();
+            const occurrenceId = params.input.runtimeRegistry.readPluginOccurrenceId?.(row.launch.provider.pluginId);
+            if (!occurrenceId) throw new ManagedMachineControllerError('provider_unavailable');
+            return await materializeBootstrapCredential({ occurrenceId, signal: params.options.signal,
+                operationId: params.options.context?.operationAcceptance?.operationId ?? params.options.requestId },
+            row, await bootstrapCredential.read(row, readBootstrapCredentialRevision?.()));
+        },
+    };
 }
 
 /** Read the same submitted acquisition by its retained handle or immutable launch correlation. */
 export async function reconcileManagedAcquisitionIdentity(params: ManagedMachineReconciliationInput,
-    machine: ManagedMachineV1, native: ReturnType<typeof createManagedNativeInvocation>): Promise<ManagedMachineV1> {
-    const retained = machine.nativeOperationRef;
-    if (retained && (retained.contributionRef.pluginId !== machine.launch.provider.pluginId
-        || retained.contributionRef.localId !== machine.launch.provider.localId
-        || retained.schemaVersion !== machine.launch.schemaVersion)) throw new ManagedMachineControllerError('resource_mismatch');
-    if (!native.contribution.definition.reconciliation) throw new ManagedMachineControllerError('provider_unavailable');
-    const reportBound = params.action === 'machines.managed.acquire' || params.action === 'machines.managed.bootstrap.retry'
-        ? await params.client.preparePendingAcquireBoundReport(machine) : null;
-    const result = AcquireResultV1Schema.parse(await native.invoke('reconcile', retained ? { nativeOperation: retained.value }
-        : { correlation: { managedId: machine.id, requestId: params.options.requestId, launch: machine.launch.choices } }));
-    // An unavailable read never proves absence or authorizes another purchase.
-    if (result.kind === 'rejected') throw new ManagedMachineControllerError(result.code);
-    return result.kind === 'bound' && reportBound ? await reportBound(result)
-        : await params.client.row('report', { ...params.client.correlation(machine), result }, null);
+    machine: ManagedMachineFullV1, native: ReturnType<typeof createManagedNativeInvocation>): Promise<ManagedMachineFullV1> {
+    return await reconcileManagedAcquisitionIdentityShared({ action: params.action, requestId: params.options.requestId,
+        home: params.client, provisioner: native.contribution.definition }, machine, native.invoke);
 }
 
 export async function reconcileManagedMachine(params: ManagedMachineReconciliationInput): Promise<JsonValue | null> {
-    let machine = params.machine;
-    let bootstrapCredentialRevision: number | undefined;
-    params.client.assertConnection(machine);
-    const retainedProvisioner = params.input.runtimeRegistry.contributes.machineProvisioners?.find(candidate =>
-        candidate.identity.pluginId === machine.launch.provider.pluginId && candidate.identity.localId === machine.launch.provider.localId
-        && candidate.definition.schemaVersion === machine.launch.schemaVersion);
-    if (params.action === 'machines.managed.inspect' && (machine.allocation === 'confirmed-absent'
-        || !machine.resource && !machine.nativeOperationRef && (machine.allocation !== 'may-exist' || !retainedProvisioner?.definition.reconciliation))) return { machine };
-    if (params.action !== 'machines.managed.inspect' && (machine.creationState !== 'active' || machine.allocation === 'confirmed-absent'
-        || (machine.enrolledMachineId && params.action !== 'machines.managed.bootstrap.retry'))) return null;
-    if (machine.enrolledMachineId && params.action === 'machines.managed.bootstrap.retry') {
-        // Enrolled native guests can update their retained installation; SSH
-        // enrollment recovery retains its existing no-op behavior.
-        if (!retainedProvisioner?.definition.bootstrapTransport) return null;
+    params.client.assertConnection(params.machine);
+    const retainedProvisioner = resolveRetainedMachineProvisioner(
+        params.input.runtimeRegistry.contributes.machineProvisioners, params.machine.launch);
+    const presetContent = params.hydrator?.readPresetDefinition(params.machine);
+    const preparationEnabled = readManagedMachinePresetPreparationPreferenceV1(presetContent?.launch?.provider, presetContent?.preparation)?.enabled;
+    const limaPreparation = isLimaPreparedDefaultV1(presetContent?.launch?.provider);
+    const backgroundLima = params.options.freshSession === true && limaPreparation;
+    let schedulePreparation: (() => void) | undefined;
+    let credentialConfigurations = params.credentialConfigurations;
+    if (params.action !== 'machines.managed.inspect' && params.machine.allocation === 'unsubmitted'
+        && params.hydrator?.isOpaque(params.machine) && retainedProvisioner
+        && preparationEnabled) {
+        const descriptor = retainedProvisioner.definition;
+        const roleHost = await resolveManagedRoleRuntime(params.input, params.machine.launch.provider.pluginId, descriptor.actions.acquire);
+        const authorizations = await resolveManagedRoleCredentialAuthorizations(roleHost, params.machine.launch.provider,
+            descriptor.actions.acquire, params.machine.launch.credentials, { descriptor, launch: params.machine.launch.choices });
+        credentialConfigurations = await captureManagedMachineRoleCredentialConfigurationsV1({ authorizations,
+            readCredentialConfigurationRevision: (account, signal) => {
+                if (!roleHost.readCredentialConfigurationRevision) throw new ManagedMachineControllerError('credential_unavailable');
+                return roleHost.readCredentialConfigurationRevision(account, signal);
+            }, signal: params.options.signal ?? new AbortController().signal });
     }
-    // Unknown/pending purchase is never submitted again. The durable row keeps
-    // the native handle/recovery data even after its initiating Action is gone.
-    if (!machine.resource && machine.allocation !== 'unsubmitted' && !machine.nativeOperationRef && !retainedProvisioner?.definition.reconciliation) return null;
-    const { contribution, occurrenceId, target, bootstrapCredentialKind, roleCredentialAuthorization, invoke }
-        = createManagedNativeInvocation(params, () => machine, () => bootstrapCredentialRevision);
-    const continueRetainedAcquisition = !machine.enrolledMachineId && machine.allocation !== 'unsubmitted'
-        && contribution.definition.reconciliation?.continueAcquire === true;
-    if (!machine.resource && machine.allocation === 'may-exist') {
-        machine = await reconcileManagedAcquisitionIdentity(params, machine,
-            { contribution, occurrenceId, target, bootstrapCredentialKind, roleCredentialAuthorization, invoke });
-        if (!machine.resource) return params.action === 'machines.managed.inspect' ? { machine } : null;
-    }
-    if (params.action === 'machines.managed.inspect') {
-        if (!machine.resource) return { machine };
-        const observation = ProviderObservationV1Schema.parse(await invoke('inspect', { resource: machine.resource.value }));
-        const result = { kind: 'bound' as const, resource: machine.resource };
-        machine = await params.client.row('report', { ...params.client.correlation(machine), result, observation });
-        return { machine };
-    }
-    if (machine.allocation === 'unsubmitted') {
-        // Load the actual incumbent recipe before issuing a paid request.
-        await import('./enrollment');
-        // Validate every credential-consuming bootstrap phase before a paid
-        // native submission. An omitted captured account never means default.
-        for (const localId of [contribution.definition.actions.acquire, contribution.definition.actions.bootstrap,
-            ...(contribution.definition.bootstrapTransport ? [contribution.definition.bootstrapTransport.exec, contribution.definition.bootstrapTransport.putFile] : [])]) {
-            await roleCredentialAuthorization(localId);
-        }
-        let bootstrapPublicKey: string | undefined;
-        if (bootstrapCredentialKind) {
-            const prepared = await prepareBootstrapCredential(params, machine, bootstrapCredentialKind);
-            machine = prepared.machine;
-            bootstrapPublicKey = prepared.publicKey;
-            bootstrapCredentialRevision = prepared.credentialRevision;
-        }
-        const submitted = await params.client.submit(machine);
-        machine = submitted.machine;
-        if (!submitted.submitted) return null;
-        let result;
-        try {
-            result = AcquireResultV1Schema.parse(await invoke('acquire', { managedId: machine.id,
-                launch: machine.launch.choices, ...(bootstrapPublicKey ? { bootstrapPublicKey } : {}),
-            }));
-        } catch (error) {
-            // An exception may follow a submitted native request. Retain the
-            // exact selection as recovery, never claim absence or buy again.
-            await params.client.row('report', { ...params.client.correlation(machine), result: {
-                kind: 'unknown', recovery: { reference: machine.id, reason: 'native_acquisition_unconfirmed' },
-            } }, null);
-            throw error;
-        }
-        machine = result.kind === 'bound' || result.kind === 'pending'
-            ? await params.client.reportIssuedAcquireFact(machine, result)
-            : await params.client.row('report', { ...params.client.correlation(machine), result }, null);
-        if (result.kind !== 'bound') throw new ManagedMachineControllerError(result.kind === 'rejected' ? result.code : 'native_acquisition_unconfirmed');
-    }
-    if (!machine.resource || (machine.enrolledMachineId && params.action !== 'machines.managed.bootstrap.retry')) return null;
-    if (continueRetainedAcquisition) {
-        // Recovery records paid identity before fresh effects. Inspect remains
-        // observational; only this admitted retry completes the original recipe.
-        const continued = AcquireResultV1Schema.parse(await invoke('acquire', {
-            managedId: machine.id, launch: machine.launch.choices, resource: machine.resource.value,
-        }));
-        if (continued.kind !== 'bound') throw new ManagedMachineControllerError(
-            continued.kind === 'rejected' ? continued.code : 'native_acquisition_unconfirmed');
-        if (!pluginJsonValuesEqual(continued.resource, machine.resource)) throw new ManagedMachineControllerError('resource_mismatch');
-    }
-    // Installation/enrollment consumes this already persisted identity.
-    const bootstrapCredential = machine.bootstrapCredentialRef
-        ? await readBootstrapCredentialValue(params, machine, bootstrapCredentialRevision) : null;
-    if (bootstrapCredential) bootstrapCredentialRevision = bootstrapCredential.revision;
-    const carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke('bootstrap', { resource: machine.resource.value,
-        ...(bootstrapCredentialKind === 'ssh' && machine.bootstrapCredentialRef && bootstrapCredential ? { credentialRef: machine.bootstrapCredentialRef,
-            bootstrapPublicKey: sshPublicKey(bootstrapCredential.value) } : {}),
-    }));
-    if (machine.enrolledMachineId && carrier.kind !== 'native') return null;
-    const correlation = ManagedEnrollmentCorrelationV1Schema.parse({ ...params.client.correlation(machine), resource: machine.resource });
-    if (!machine.enrolledMachineId) machine = await params.client.row('enrollment-context', correlation);
-    const { runManagedMachineEnrollment } = await import('./enrollment');
-    const native: ManagedNativeBootstrapIO | undefined = carrier.kind === 'native' ? {
-        exec: async (request) => {
-            const result = MachineProvisionerNativeExecResultV1Schema.parse(await invoke('exec', {
-                resource: correlation.resource.value, argv: ['sh', '-c', request.command],
-                ...(request.input === undefined ? {} : { inputBase64: Buffer.from(request.input).toString('base64') }),
-                ...(request.processConfig ? { processConfig: request.processConfig } : {}),
-            }, request));
-            if ('kind' in result) {
-                if (!request.processConfig) throw new SystemTaskExecutionError('provider_unavailable',
-                    'Native guest command failed (process configured without completion).');
-                return { status: 0, stdout: '', stderr: '' };
-            }
-            if (request.processConfig) throw new ManagedMachineControllerError('native_boot_unconfirmed');
-            if (result.termination.requestedBy.kind !== 'none' || result.termination.observed.kind !== 'exit'
-                || result.stdoutTruncated || result.stderrTruncated) {
-                // The strict native result owns these enum/boolean/integer facts.
-                // Never decode rejected output or copy native diagnostic text.
-                const { requestedBy, observed } = result.termination;
-                const facts = [`requested ${requestedBy.kind}`, `observed ${observed.kind}`,
-                    ...(observed.kind === 'exit' ? [`exit ${observed.exitCode}`] : []),
-                    `stdout truncated ${result.stdoutTruncated}`, `stderr truncated ${result.stderrTruncated}`];
-                if (requestedBy.kind === 'dispose' && requestedBy.reason) facts.push(`dispose reason ${requestedBy.reason}`);
-                if (observed.kind === 'failed') {
-                    const code = readUnexpectedActionErrorDiagnosticV1({ code: observed.diagnostic.code }).errorCode;
-                    if (code !== null) facts.push(`code ${code}`);
+    let native: ReturnType<typeof createManagedNativeInvocation>;
+    const machine = await reconcileManagedMachineShared({ machine: params.machine, action: params.action,
+        requestId: params.options.requestId, signal: params.options.signal, home: params.client,
+        acquisitionMode: params.machine.acquisitionMode ?? params.options.acquisitionMode,
+        observationOnly: params.action === 'machines.managed.inspect' && params.options.policyPurpose !== undefined,
+        provisioner: retainedProvisioner?.definition,
+        prepareAcquire: async (machine, configuration, captureConfiguration) => {
+            const hydrator = params.hydrator;
+            if (!hydrator?.isOpaque(machine) || !retainedProvisioner) return { machine };
+            let content = hydrator.readPresetDefinition(machine);
+            if (!content?.launch || !machine.preset) throw new ManagedMachineControllerError('credential_unavailable');
+            if (!configuration && preparationEnabled) configuration = await captureConfiguration();
+            if (!configuration) return { machine };
+            let launch = machine.launch;
+            let preparationExecution: import('@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1').ManagedMachinePresetPreparationExecutionV1 | undefined;
+            let prepareAfterFallback: (() => void) | undefined;
+            if (preparationEnabled) {
+                const projection = configuration.optionProjection;
+                const guest = projection?.kind === 'ready' ? projection.nativeFacts?.preparationGuest : undefined;
+                if (projection?.kind === 'ready' && guest) {
+                    const readCliIdentity = async (signal?: AbortSignal) => (await resolveManagedGuestCliBuildIdentity({
+                        target: guest.target, ...selectManagedPresetPreparationCliDelivery(retainedProvisioner.definition, machine.homeId),
+                        homeUrl: params.input.serverUrl, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
+                        signal, ...(params.input.guestCliFetch ? { fetchImpl: params.input.guestCliFetch } : {}),
+                    })).identity;
+                    const authoredContent = content;
+                    let selectedCliIdentity: string | undefined;
+                    const prepareLater = () => {
+                        if (backgroundLima && authoredContent.launch && credentialConfigurations) {
+                            const definition = { ...authoredContent, launch: authoredContent.launch };
+                            const credentials = credentialConfigurations;
+                            schedulePreparation = () => scheduleManagedPresetPreparationAtFirstUse({
+                                input: params.input, options: params.options, machine, hydrator, content: definition,
+                                credentialConfigurations: credentials,
+                                providerFacts: { provisionerBilling: retainedProvisioner.definition.billing,
+                                    selectedBilling: projection.billing, prices: projection.prices,
+                                    placement: readMachineProvisionerSessionPlacementV1(retainedProvisioner.definition, definition.launch.choices)?.kind ?? null },
+                                readCliIdentity: async signal => selectedCliIdentity ?? await readCliIdentity(signal),
+                            });
+                        }
+                    };
+                    if (backgroundLima) prepareAfterFallback = prepareLater;
+                    try {
+                        const initial = await resolveManagedMachinePresetPreparationV1({ content, credentialConfigurations: credentialConfigurations!,
+                            readCliIdentity: () => readCliIdentity(params.options.signal) });
+                        if (initial.kind !== 'cold') selectedCliIdentity = initial.cliIdentity;
+                        let decision: ManagedMachinePresetPreparationDecisionV1 = initial;
+                        if (initial.kind === 'cold' && initial.reason !== 'building' && initial.reason !== 'disabled') prepareLater();
+                        if (initial.kind === 'rebuild' && backgroundLima) prepareLater();
+                        if (initial.kind === 'rebuild' && !backgroundLima) {
+                            const rebuilt = await rebuildManagedPresetAtFirstUse({ input: params.input, options: params.options, machine, hydrator });
+                            if (rebuilt) {
+                                content = hydrator.readPresetDefinition(machine)!;
+                                decision = readManagedMachinePresetPreparationV1({ content,
+                                    cliIdentity: initial.cliIdentity, credentialConfigurations: credentialConfigurations! });
+                            } else {
+                                decision = { ...initial, kind: 'warm', updateCli: true };
+                            }
+                        }
+                        if (decision.kind === 'warm') {
+                            const preparedLaunch = readMachineProvisionerPreparedLaunchV1({ provisioner: retainedProvisioner.identity,
+                                descriptor: retainedProvisioner.definition, artifact: decision.artifact });
+                            if (preparedLaunch.success) {
+                                // The retained artifact supplies complete launch choices. The provider owns native availability at acquire.
+                                launch = { ...launch, choices: PluginJsonValueV2Schema.parse(preparedLaunch.data) };
+                                preparationExecution = { launch, binaryPath: decision.binaryPath,
+                                    ...(decision.updateCli ? { updateCli: decision.updateCli } : {}),
+                                    ...(decision.deferredSetup === undefined ? {} : { deferredSetup: decision.deferredSetup }) };
+                            }
+                        }
+                        if (decision.kind === 'warm' && !preparationExecution) prepareLater();
+                    } catch (error) {
+                        if (!backgroundLima || params.options.signal?.aborted) throw error;
+                        prepareLater();
+                    }
                 }
-                throw new SystemTaskExecutionError('provider_unavailable', `Native guest command failed (${facts.join('; ')}).`);
             }
-            return { status: result.termination.observed.exitCode, stdout: Buffer.from(result.stdoutBase64, 'base64').toString('utf8'), stderr: Buffer.from(result.stderrBase64, 'base64').toString('utf8') };
+            const facts = preparationExecution === undefined ? configuration.facts : buildManagedConfigurationFactsV1({
+                choicesSchema: createPluginJsonSchemaZodValueAdapter(retainedProvisioner.definition.launchSchema), launch,
+                controller: machine.controller, provisioner: retainedProvisioner.definition, optionStatus: 'unavailable',
+                prerequisites: configuration.facts.prerequisites, billing: configuration.facts.billing,
+                retentionCapabilities: configuration.facts.retentionCapabilities, prices: configuration.facts.prices,
+                nativeFacts: configuration.facts.nativeFacts, localResources: configuration.facts.localResources,
+                preset: machine.preset, machineOverride: { retention: machine.retention, wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage },
+            });
+            const writePresetContent = hydrator.preparePresetAcquireContent(machine, params.options.signal);
+            const contentReport = await writePresetContent({ reviewedFacts: facts,
+                ...(preparationExecution === undefined ? {} : { preparationExecution }) });
+            const coldFacts = configuration.facts;
+            return { machine: hydrator.normalize(hydrator.structural(machine)), presetContent: contentReport,
+                ...(limaPreparation && preparationExecution !== undefined ? {
+                    retryRejected: async (submitted: ManagedMachineFullV1, refusal: Extract<AcquireResultV1, { kind: 'rejected' }>) => {
+                        if (refusal.code !== 'lima_preparation_incomplete') return undefined;
+                        params.options.signal?.throwIfAborted();
+                        const cold = await writePresetContent({ reviewedFacts: coldFacts });
+                        const retry = await params.client.submit(submitted, cold, digestManagedControllerPresetContentV1(contentReport));
+                        if (!retry.submitted) throw new ManagedMachineControllerError('intent_changed');
+                        prepareAfterFallback?.();
+                        return retry.machine;
+                    },
+                } : {}),
+            };
         },
-        putFile: async (request) => {
-            const result = MachineProvisionerPutFileResultV1Schema.parse(await invoke('putFile', {
-                resource: correlation.resource.value, guestPath: request.path,
-                bytesBase64: Buffer.from(request.bytes.buffer, request.bytes.byteOffset, request.bytes.byteLength).toString('base64'),
-            }, request));
-            if (result.kind !== 'confirmed') throw new ManagedMachineControllerError(result.code ?? 'provider_unavailable');
+        createNative: (readMachine, readRevision) => {
+            native = createManagedNativeInvocation({ ...params,
+                ...(credentialConfigurations === undefined ? {} : { credentialConfigurations }) }, readMachine, readRevision);
+            const { contribution, bootstrapCredentialKind, roleCredentialAuthorization, invoke } = native;
+            const optionsAction = contribution.definition.actions.options;
+            const optionsInputSchema = optionsAction ? params.input.runtimeRegistry.contributes.actionsById?.get(
+                buildQualifiedPluginContributionKey({ pluginId: contribution.pluginId, localId: optionsAction }))?.admittedTarget?.declaration.inputSchema : undefined;
+            return { bootstrapCredentialKind, invoke, optionsInputSchema,
+                ...(params.hydrator?.isOpaque(readMachine()) ? { readReviewedEffectDigest: () => {
+                    const content = params.hydrator?.readPresetDefinition(readMachine());
+                    return content === undefined ? undefined : readManagedOpaquePresetAcquireEffectDigestV1(content);
+                } } : {}), prepareRoles: async () => {
+                for (const localId of [contribution.definition.actions.acquire, contribution.definition.actions.bootstrap,
+                    ...(contribution.definition.bootstrapTransport ? [contribution.definition.bootstrapTransport.exec, contribution.definition.bootstrapTransport.putFile] : [])]) {
+                    await roleCredentialAuthorization(localId);
+                }
+            } };
         },
-    } : undefined;
-    // Native boot recovery has no installer task. Publish its retained identity
-    // on the actual host operation before either recovery or installation runs.
-    const domainRef = { kind: 'managedMachine' as const, id: machine.id,
-        controller: correlation.controller, resource: correlation.resource };
-    params.options.context?.operationOwnerUpdate?.update({ domainRef });
-    let bootstrapTask: Readonly<{ id: string; taskKind: 'remote.ssh.bootstrapMachine.v1' }> | undefined;
-    let enrollmentLifetime: HomeOperationRetry | undefined;
-    let enrollmentAttempted = false;
-    try {
-        const enrollment = await runManagedMachineEnrollment({ correlation, target, carrier, signal: params.options.signal,
+        bootstrap: {
+            preflight: async () => {
+                const homeWarning = readManagedGuestHomeWarning(params.input.homeTarget);
+                if (homeWarning) throw new ManagedMachineControllerError(homeWarning.code);
+                await import('./enrollment');
+            },
+            prepareCredential: (row, kind) => prepareBootstrapCredential(params, row, kind, native.bootstrapCredential),
+            readCredential: async (row, revision) => {
+                const credential = await native.bootstrapCredential.read(row, revision);
+                return { revision: credential.revision,
+                    ...(native.bootstrapCredentialKind === 'ssh' ? { publicKey: sshPublicKey(credential.value),
+                        ...(credential.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) } : {}) };
+            },
+            prepareTransport: async transport => {
+                const { runManagedSessionSshTrust } = await import('./enrollmentSshTrust');
+                await runManagedSessionSshTrust({ ...transport, signal: params.options.signal,
+                    operationId: params.options.context?.operationAcceptance?.operationId,
+                    requesterEnrollmentAccountId: readManagedMachineRequesterEnrollmentAccountIdV1(transport.machine),
+                    ...createManagedBootstrapProgress(params, transport.machine),
+                });
+            },
+            enroll: enrollment => runManagedEnrollment(params, enrollment, native),
+            complete: async (row, resumeCreation) => {
+                // Creation and its retries initialize policy. Updates preserve it.
+                if (params.action === 'machines.managed.acquire' || !params.machine.enrolledMachineId || resumeCreation) {
+                    await initializeManagedMachineEnrollmentPolicies(params.input, row, params.options, resumeCreation);
+                }
+            },
+        },
+        waitForObservation: createManagedNativeObservationWait(params.options.signal),
+        onReportFailure: error => logger.warn('[MANAGED MACHINE] Native outcome report failed',
+            projectActionFailureCauseV1(error, params.action)),
+        onResource: row => params.options.context?.operationOwnerUpdate?.update({ domainRef: {
+            kind: 'managedMachine', id: row.id, controller: row.controller, resource: row.resource,
+        } }),
+        onProgress: progress => {
+            if (progress.kind === 'phase') logger.infoFile('[MANAGED MACHINE] Startup phase', {
+                managedId: params.machine.id, phase: progress.phase, observedAt: Date.now(),
+            });
+            params.options.context?.operationOwnerUpdate?.update({ progress });
+        },
+    });
+    if (machine.resource && !params.options.signal?.aborted) schedulePreparation?.();
+    return params.action === 'machines.managed.inspect' ? projectNativeJsonValueForTransport({ machine }) : null;
+}
+
+function createManagedBootstrapProgress(params: Pick<ManagedMachineReconciliationInput, 'options' | 'onWorkspaceTrustQuestion'>, machine: ManagedMachineFullV1,
+    onEnrollmentWait?: () => void): Pick<Parameters<typeof import('./enrollmentTask').createManagedBootstrapTaskRunner>[0], 'onTask' | 'onPrompt' | 'onEvent'> {
+    const domainRef = { kind: 'managedMachine' as const, id: machine.id, controller: machine.controller, resource: machine.resource };
+    let bootstrapTask: WorkspaceTrustTask | undefined;
+    let bootstrapPrompt: ManagedMachineBootstrapPromptV1 | null = null;
+    const publishBootstrapTask = () => {
+        if (!bootstrapTask) return;
+        const task = { ...bootstrapTask, ...(bootstrapPrompt ? { prompt: bootstrapPrompt } : {}) };
+        const update = params.options.context?.operationOwnerUpdate;
+        if (params.onWorkspaceTrustQuestion) {
+            // The platform probe precedes the managed row. The operation owns
+            // this standalone question, using the existing task response port.
+            update?.update({ domainRef: { kind: 'systemTask', ...task } });
+            if (bootstrapPrompt) params.onWorkspaceTrustQuestion(bootstrapTask);
+        } else {
+            update?.update({ domainRef: { ...domainRef, bootstrapTask: task } });
+        }
+    };
+    return {
             onTask: ({ taskId, kind }) => {
                 bootstrapTask = { id: taskId, taskKind: kind };
-                params.options.context?.operationOwnerUpdate?.update({ domainRef: { ...domainRef, bootstrapTask } });
+                publishBootstrapTask();
             },
             // The task's open question rides on the same operation, so the page waiting on it can ask it.
             onPrompt: (prompt) => {
-                if (!bootstrapTask) return;
-                params.options.context?.operationOwnerUpdate?.update({ domainRef: { ...domainRef,
-                    bootstrapTask: { ...bootstrapTask, ...(prompt ? { prompt } : {}) } } });
+                // A prepared task can ask synchronously before startAdmitted
+                // returns its id. Retain that question for the first publication.
+                bootstrapPrompt = prompt;
+                publishBootstrapTask();
             },
             onEvent: (event) => {
                 if (event.type !== 'progress' || !event.message) return;
-                if (event.stepId === 'ssh.auth.wait') enrollmentAttempted = true;
+                if (event.stepId === 'ssh.auth.wait') onEnrollmentWait?.();
+                if (event.stepId) logger.infoFile('[MANAGED MACHINE] Startup phase', {
+                    managedId: machine.id, taskId: bootstrapTask?.id, phase: event.stepId, observedAt: Date.now(),
+                });
                 const progress = (event.stepId
                     ? { kind: 'phase', phase: event.stepId, label: event.message }
                     : { kind: 'indeterminate', label: event.message }) satisfies ActionOperationProgressV1;
                 params.options.context?.operationOwnerUpdate?.update({ progress });
             },
+    };
+}
+
+async function runManagedEnrollment(params: ManagedMachineReconciliationInput, enrollmentInput: ManagedReconciliationEnrollment,
+    invocation: ReturnType<typeof createManagedNativeInvocation>): Promise<ManagedMachineFullV1> {
+    let machine = enrollmentInput.machine;
+    const { carrier, correlation, homeCorrelation, native, signal } = enrollmentInput;
+    const { target, contribution, occurrenceId } = invocation;
+    const { runManagedMachineEnrollment } = await import('./enrollment');
+    const operationId = params.options.context?.operationAcceptance?.operationId;
+    const reportsSignIn = operationId && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+    let enrollmentLifetime: HomeOperationRetry | undefined;
+    let enrollmentAttempted = false;
+    const preset = params.hydrator?.readPresetDefinition(machine);
+    const preparation = preset?.preparationExecution;
+    try {
+        const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal,
+            supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(contribution.definition, machine.launch.choices),
+            ...(params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && !enrollmentInput.resumeSetup
+                ? { replacePayload: true, guestCli: params.guestCli } : {}),
+            onInstalled: enrollmentInput.onInstalled,
+            reviewedChild: params.options.context?.hostReviewedChild,
+            accountCredentials: readRequesterAccountActionContext(params.options.context?.externalActionExecutionAuthorization)?.credentials,
+            ...(enrollmentInput.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: enrollmentInput.guestHostPublicKey }),
+            operationId,
+            ...(reportsSignIn ? { onSignInOccurrence: async ({ taskId, state }) => {
+                const body = { ...params.client.correlation(machine), signInOccurrence: {
+                    taskId, operationId, state, promptKind: 'auth.approveRemoteProvisioning',
+                } } satisfies ManagedMachineSignInOccurrenceReportV1;
+                try {
+                    await params.client.post('/v1/machines/managed/controller/report', body,
+                        ManagedMachineSignInOccurrenceReportResultV1Schema, state === 'pending' ? params.options.signal : null);
+                } catch (error) {
+                    // The existing exact operation can still answer or expose its receipt.
+                    logger.debug('[MANAGED ENROLLMENT] Sign-in occurrence publication failed', {
+                        state, code: error instanceof ManagedMachineControllerError ? error.code : 'action_failed',
+                    });
+                }
+            } } : {}),
+            presetCredentialBroker: preset?.credentialBroker,
+            preparedCliPath: preparation?.updateCli ? undefined : preparation?.binaryPath,
+            ...createManagedBootstrapProgress(params, machine, () => { enrollmentAttempted = true; }),
         }, {
             onEnrollmentLifetime: lifetime => {
                 enrollmentLifetime = lifetime;
@@ -596,21 +927,22 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                 }
                 return await params.client.row('current', params.client.correlation(machine));
             }, native,
-            materializeBootstrapCredential: async (reference) => {
-                if (reference.resourceId !== machine.bootstrapCredentialRef?.resourceId || bootstrapCredentialRevision === undefined) {
-                    throw new ManagedMachineControllerError('credential_unavailable');
-                }
-                return await materializeBootstrapCredential(params, machine, bootstrapCredentialRevision);
-            },
+            materializeBootstrapCredential: reference => invocation.materializeBootstrapCredential(reference),
         });
         machine = await params.client.row('current', params.client.correlation(machine));
         if (machine.enrolledMachineId !== enrollment.machineId) throw new ManagedMachineControllerError('enrollment_retired');
-        return null;
+        return machine;
     } catch (error) {
+        if (error instanceof SystemTaskExecutionError && error.code === 'auth_request_expired') {
+            throw new ManagedMachineControllerError(error.code, undefined, error.details,
+                projectActionFailureCauseV1(error, 'ssh.auth.wait', { allowUnknownErrorCode: true }), error);
+        }
         // A guest may have committed enrollment while Home cannot be read.
         // Unavailable confirmation never proves that the guest effect failed.
         if (enrollmentLifetime && enrollmentAttempted && !params.options.signal?.aborted && isRetryableHomeOperationError(error)) {
-            throw new ManagedMachineControllerError('action_outcome_unknown');
+            throw new ManagedMachineControllerError('action_outcome_unknown', undefined,
+                error instanceof ManagedMachineControllerError ? error.details : undefined,
+                projectActionFailureCauseV1(error, 'ssh.auth.wait'), error);
         }
         throw error;
     } finally { params.client.setHomeOperationRetry(); }

@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionFollowRuleStoredRowV1Schema, SetSessionFollowRuleRequestV1Schema, buildSessionFollowRulePhysicalKeyV1,
@@ -10,16 +11,24 @@ import { SESSION_FOLLOW_ZERO_FRONTIER_V1, type SessionFollowFrontierV1 } from '@
 import type { FollowReceiverRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { listReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowInTx,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure } from '@/app/kv/reservedAccountScopedKvRow';
+import { decodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
+import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
-import { mayInjectSessionContextInTx } from '@/app/session/access/sessionContextInjection';
+import { mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
+import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
+import { createSessionTranscriptPublicationLiveFactsWhere, resolveSessionTranscriptPublicationCeiling,
+    SESSION_TRANSCRIPT_PUBLICATION_SELECT } from '@/app/session/sessionTranscriptPublicationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import type { SessionCollectiveAccessSnapshot } from '@/app/session/access/sessionAccessWhere';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
-import { readSnapshotWithCurrentAdmission } from '@/storage/readSnapshotWithCurrentAdmission';
+import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { markSessionFollowsChangedInTx } from './changes';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { UserKvMutationConflictError } from '@/app/kv/kvMutate';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 export async function markAccountFollowRulesChangedInTx(tx: Tx, input: Readonly<{ accountId: string }>): Promise<AccountChangePublication> {
     return markSessionFollowsChangedInTx(tx, input);
@@ -28,10 +37,16 @@ export async function markAccountFollowRulesChangedInTx(tx: Tx, input: Readonly<
 export const accountFollowRuleRowDomain: ReservedAccountScopedKvRowDomain<SessionFollowRuleStoredRowV1> = {
     label: 'Account private Follow rule',
     parseStoredEnvelope(value) { const parsed = SessionFollowRuleStoredRowV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
+    // New rules capture inception at the mutation fence. Older rules already
+    // persist their creation instant in KV; carry it from that admitted row.
+    restoreStoredFacts(row, facts) { return row.inception ? row : { ...row, inception: { createdAt: facts.createdAt.getTime() } }; },
     parseCandidateEnvelope(value) { const parsed = SessionFollowRuleStoredRowV1Schema.safeParse(value); return parsed.success ? parsed.data : null; },
     assertEnvelopeForMode(row, mode) { assertSessionFollowRuleContentForModeV1(row.content, mode); },
 };
 type Scope = Readonly<{ accountId: string; authentication: SessionAccessAuthentication }>;
+type ProjectionScope = Scope & Readonly<{
+    collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot;
+}>;
 type RuleResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: SessionFollowRuleFailureV1 }>;
 
 function failure(result: ReservedAccountScopedKvRowFailure): { ok: false; error: SessionFollowRuleFailureV1 } {
@@ -42,54 +57,159 @@ function failure(result: ReservedAccountScopedKvRowFailure): { ok: false; error:
         case 'invalid-stored-content': return { ok: false, error: 'invalid_stored_content' };
     }
 }
-/** Retained rows already have an authoritative creation instant in their owning KV row. */
-async function withRuleInceptionInTx(tx: Tx, accountId: string, physicalKey: string, envelope: SessionFollowRuleStoredRowV1) {
-    if (envelope.inception) return envelope;
-    const row = await tx.userKVStore.findUnique({ where: { accountId_key: { accountId, key: physicalKey } }, select: { createdAt: true } });
-    return row ? { ...envelope, inception: { createdAt: row.createdAt.getTime() } } : envelope;
-}
 export async function readAccountFollowRuleInTx(tx: Tx, input: Readonly<{ accountId: string; ruleId: string }>) {
     const physicalKey = buildSessionFollowRulePhysicalKeyV1(input.ruleId);
-    const row = await readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
+    return readReservedAccountScopedKvRowInTx(tx, { accountId: input.accountId,
         physicalKey, domain: accountFollowRuleRowDomain });
-    return row.status === 'present' ? { ...row, envelope: await withRuleInceptionInTx(tx, input.accountId, physicalKey, row.envelope) } : row;
 }
 export async function listAccountFollowRuleRowsInTx(tx: Tx, input: Readonly<{ accountId: string }>) {
-    const result = await listReservedAccountScopedKvRowsInTx(tx, { ...input, physicalPrefix: SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, domain: accountFollowRuleRowDomain });
-    if (result.status !== 'listed') return result;
-    const missing = result.rows.filter(row => row.envelope && !row.envelope.inception).map(row => row.physicalKey);
-    if (!missing.length) return result;
-    const inceptionByKey = new Map<string, number>();
-    // Same-snapshot creation facts; chunks reserve the Account and Prisma OFFSET binds at the portable SQL boundary.
-    for (const keys of portableQueryChunks({ values: missing, bindingsPerValue: 1, fixedBindings: 2 })) {
-        const rows = await tx.userKVStore.findMany({ where: { accountId: input.accountId, key: { in: [...keys] } },
-            select: { key: true, createdAt: true } });
-        for (const row of rows) inceptionByKey.set(row.key, row.createdAt.getTime());
-    }
-    return { ...result, rows: result.rows.map(row => {
-        const createdAt = inceptionByKey.get(row.physicalKey);
-        return row.envelope && !row.envelope.inception && createdAt !== undefined
-            ? { ...row, envelope: { ...row.envelope, inception: { createdAt } } } : row;
-    }) };
+    return listReservedAccountScopedKvRowsInTx(tx, { ...input, physicalPrefix: SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, domain: accountFollowRuleRowDomain });
 }
-async function admitAccount(tx: Tx, input: Scope): Promise<SessionFollowRuleFailureV1 | null> {
+async function admitAccount(tx: Tx, input: ProjectionScope): Promise<SessionFollowRuleFailureV1 | null> {
     if (input.authentication.sessionRuntimePrincipal
         || input.authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(input.authentication.apiTokenGrant)) return 'credential_scope_denied';
-    const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
-    return account && isActiveHomeAccountStatus(account.status) ? null : 'account_inactive';
+    let accountActive = input.collectiveAccessSnapshot?.accountActive;
+    if (accountActive === undefined) {
+        const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
+        accountActive = account !== null && isActiveHomeAccountStatus(account.status);
+    }
+    return accountActive ? null : 'account_inactive';
+}
+
+type JoinedAccountFollowRuleRow = Readonly<{
+    status: string;
+    encryptionMode: string;
+    publicKey: string | null;
+    contentPublicKey: Uint8Array | null;
+    contentPublicKeySig: Uint8Array | null;
+    kvKey: string | null;
+    kvVersion: number | bigint | null;
+    kvValue: Uint8Array | null;
+    kvCreatedAt: Date | string | number | bigint | null;
+}>;
+
+const FOLLOW_RULE_PREFIX_UPPER_BOUND =
+    SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1.slice(0, -1)
+    + String.fromCharCode(SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1.charCodeAt(SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1.length - 1) + 1);
+
+function toFollowRuleCreatedAtDate(value: Date | string | number | bigint): Date {
+    if (value instanceof Date) return value;
+    return new Date(typeof value === 'bigint' ? Number(value) : value);
+}
+
+/**
+ * Single-query Account admission + encryption currentness + Follow rule KV census.
+ * Replaces three sequential reads (Account.status, Account encryption fields, UserKVStore.findMany)
+ * on the hot session read-batch and session listing paths across PostgreSQL, SQLite, and MySQL.
+ */
+async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
+    tx: Tx,
+    input: ProjectionScope,
+): Promise<Readonly<{ handled: true; value: AccountFollowRuleProjectionRows }> | Readonly<{ handled: false }>> {
+    if (typeof tx.$queryRaw !== 'function') return { handled: false };
+    const prisma = getActivePrismaRuntime();
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const quote = dialect === 'mysql' ? '`' : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    const prefixPredicate = dialect === 'sqlite'
+        ? prisma.sql`kv.${identifier('key')} >= ${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1} AND kv.${identifier('key')} < ${FOLLOW_RULE_PREFIX_UPPER_BOUND}`
+        : prisma.sql`kv.${identifier('key')} LIKE ${`${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1}%`}`;
+    const rawRows = await tx.$queryRaw<JoinedAccountFollowRuleRow[]>(prisma.sql`
+        SELECT
+            CAST(a.${identifier('status')} AS ${prisma.raw(dialect === 'mysql' ? 'CHAR' : 'TEXT')}) AS ${identifier('status')},
+            a.${identifier('encryptionMode')},
+            a.${identifier('publicKey')},
+            a.${identifier('contentPublicKey')},
+            a.${identifier('contentPublicKeySig')},
+            kv.${identifier('key')} AS ${identifier('kvKey')},
+            kv.${identifier('version')} AS ${identifier('kvVersion')},
+            kv.${identifier('value')} AS ${identifier('kvValue')},
+            kv.${identifier('createdAt')} AS ${identifier('kvCreatedAt')}
+        FROM ${identifier('Account')} a
+        LEFT JOIN ${identifier('UserKVStore')} kv
+            ON kv.${identifier('accountId')} = a.${identifier('id')}
+            AND ${prefixPredicate}
+        WHERE a.${identifier('id')} = ${input.accountId}
+        ORDER BY kv.${identifier('key')} ASC
+    `);
+    if (!Array.isArray(rawRows)) return { handled: false };
+    const first = rawRows[0];
+    if (!first) return { handled: true, value: null };
+    const accountActive = input.collectiveAccessSnapshot?.accountActive ?? isActiveHomeAccountStatus(first.status);
+    if (!accountActive) return { handled: true, value: null };
+    const currentness = deriveAccountEncryptionCurrentnessFromRow(first);
+    if (currentness.status !== 'ready') {
+        return { handled: true, value: { status: 'account-inconsistent', reason: currentness.reason } };
+    }
+    const mode = currentness.currentness.encryptionMode;
+    const rows: Array<{ physicalKey: string; revision: number; envelope: SessionFollowRuleStoredRowV1 | null }> = [];
+    for (const row of rawRows) {
+        if (row.kvKey === null || !row.kvKey.startsWith(SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1)) continue;
+        let envelope: SessionFollowRuleStoredRowV1 | null = null;
+        if (row.kvValue !== null) {
+            let decoded: unknown;
+            try {
+                decoded = decodeAccountScopedKvJson(row.kvValue);
+            } catch {
+                return { handled: true, value: { status: 'invalid-stored-content' } };
+            }
+            const parsed = accountFollowRuleRowDomain.parseStoredEnvelope(decoded);
+            if (parsed === null) {
+                return { handled: true, value: { status: 'invalid-stored-content' } };
+            }
+            envelope = accountFollowRuleRowDomain.restoreStoredFacts
+                ? accountFollowRuleRowDomain.restoreStoredFacts(parsed, {
+                    createdAt: row.kvCreatedAt === null ? new Date(0) : toFollowRuleCreatedAtDate(row.kvCreatedAt),
+                })
+                : parsed;
+            try {
+                accountFollowRuleRowDomain.assertEnvelopeForMode(envelope, mode);
+            } catch {
+                return { handled: true, value: { status: 'account-mode-mismatch' } };
+            }
+        }
+        rows.push({ physicalKey: row.kvKey, revision: Number(row.kvVersion ?? 0), envelope });
+    }
+    return {
+        handled: true,
+        value: {
+            status: 'listed',
+            mode,
+            rows,
+            nextCursor: null,
+            complete: true,
+            diagnostics: [],
+        },
+    };
 }
 
 /** Content-free private membership for the existing batched Session projection, not another rule census. */
-export async function readAccountFollowRuleReceiverCountsInTx(tx: Tx, input: Scope): Promise<ReadonlyMap<string, number> | null> {
+export async function readAccountFollowRuleReceiverCountsInTx(tx: Tx, input: ProjectionScope): Promise<ReadonlyMap<string, number> | null> {
+    return projectAccountFollowRuleReceiverCounts(await readAccountFollowRuleProjectionRowsInTx(tx, input));
+}
+
+export type AccountFollowRuleProjectionRows = Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>> | null;
+
+/** One private census for a containing read that needs both receiver counts and inception facts. */
+export async function readAccountFollowRuleProjectionRowsInTx(tx: Tx, input: ProjectionScope): Promise<AccountFollowRuleProjectionRows> {
+    if (input.authentication.sessionRuntimePrincipal
+        || input.authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(input.authentication.apiTokenGrant)) {
+        return null;
+    }
+    if (input.collectiveAccessSnapshot?.accountActive === false) return null;
+    const joined = await tryReadJoinedAccountFollowRuleProjectionRowsInTx(tx, input);
+    if (joined.handled) return joined.value;
     if (await admitAccount(tx, input)) return null;
-    // Receiver counts need admitted envelopes, not each retained rule's creation instant.
-    const listed = await listReservedAccountScopedKvRowsInTx(tx, {
-        accountId: input.accountId, physicalPrefix: SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, domain: accountFollowRuleRowDomain,
-    });
-    if (listed.status !== 'listed') return null;
+    return listAccountFollowRuleRowsInTx(tx, input);
+}
+
+export function projectAccountFollowRuleReceiverCounts(listed: AccountFollowRuleProjectionRows): ReadonlyMap<string, number> | null {
+    if (listed?.status !== 'listed') return null;
     const counts = new Map<string, number>();
     for (const row of listed.rows) {
-        if (parseSessionFollowRulePhysicalKeyV1(row.physicalKey) === null) return null;
+        // An unaddressable row cannot establish rule membership. Keep the
+        // admitted rules usable rather than withdrawing the entire census.
+        if (parseSessionFollowRulePhysicalKeyV1(row.physicalKey) === null) continue;
         if (row.envelope?.receiver.kind === 'session') {
             const id = row.envelope.receiver.sessionId;
             counts.set(id, (counts.get(id) ?? 0) + 1);
@@ -112,6 +232,55 @@ function projectRule(ruleId: string, row: SessionFollowRuleStoredRowV1): Session
         ...(row.sources ? { sources: row.sources } : {}) };
 }
 
+type RuleSourceInception = SessionFollowRuleV1['inception'];
+
+/** Both receiver kinds discover Session changes from the same retained Account frontier. */
+async function readRuleSourceChangeWindowInTx(tx: Tx, accountId: string, rules: readonly { inception?: RuleSourceInception }[]) {
+    const { changesFloor } = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { changesFloor: true } });
+    const inceptions = rules.flatMap(rule => rule.inception ? [rule.inception] : []);
+    const cursors = inceptions.flatMap(inception => inception.accountChangeCursor === undefined ? [] : [inception.accountChangeCursor]);
+    const dates = inceptions.filter(inception => inception.accountChangeCursor === undefined).map(inception => inception.createdAt);
+    const earliestCursor = cursors.reduce((first, cursor) => Math.min(first, cursor), Infinity);
+    const earliestDate = dates.reduce((first, date) => Math.min(first, date), Infinity);
+    return {
+        // A legacy timestamp cannot certify completeness after any pruning.
+        covered: inceptions.length === rules.length && earliestCursor >= changesFloor
+            && (dates.length === 0 || changesFloor === 0),
+        where: { accountId, kind: 'session', OR: [
+            ...(cursors.length ? [{ cursor: { gt: earliestCursor } }] : []),
+            ...(dates.length ? [{ changedAt: { gte: new Date(earliestDate) } }] : []),
+        ] } satisfies Prisma.AccountChangeWhereInput,
+    };
+}
+
+/** A coarse candidate filter. The containing list independently admits effective transcript access. */
+export async function resolveAccountFollowCandidateWhereInTx(tx: Tx, accountId: string, listed: AccountFollowRuleProjectionRows): Promise<Prisma.SessionWhereInput | undefined> {
+    if (listed?.status !== 'listed') return undefined;
+    const rules = listed.rows.flatMap(row => {
+        if (row.envelope?.receiver.kind !== 'account' || parseSessionFollowRulePhysicalKeyV1(row.physicalKey) === null) return [];
+        const { content } = row.envelope;
+        // E2EE rule selectors and enabled state remain private to the client.
+        return content.t === 'plain' && !content.v.enabled ? [] : [row.envelope];
+    });
+    if (!rules.length) return { id: { in: [] } };
+    const window = await readRuleSourceChangeWindowInTx(tx, accountId, rules);
+    if (!window.covered) return undefined;
+    return { OR: [
+        { accountChanges: { some: window.where } },
+        { AND: [createSessionTranscriptPublicationLiveFactsWhere(), { OR: [
+            // Older active runtimes can expose transcript-only pending requests.
+            { active: true },
+            { pendingBlockedCount: { gt: 0 } },
+            { pendingPermissionRequestCount: { gt: 0 } },
+            { pendingUserActionRequestCount: { gt: 0 } },
+            { pendingSharedActionConfirmationCount: { gt: 0 } },
+            // Opaque Agent state can contain a retained request on an inactive
+            // Session. Only its owning Account can read this document.
+            { accountId, OR: [{ agentState: { not: null } }, { agentStateBytes: { not: null } }] },
+        ] }] },
+    ] };
+}
+
 /**
  * Demand-driven first ranges come from the Account's existing coalesced change
  * frontier, never a Session census or a rule membership writer. Original rows
@@ -123,61 +292,106 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
     if (!relevant.length) return { status: 'available', sources: [] };
     const destination = await tx.session.findUnique({ where: { id: input.destinationSessionId }, select: { accountId: true, archivedAt: true } });
     if (destination?.accountId !== input.accountId || destination.archivedAt !== null) return { status: 'unavailable', sources: [] };
-    const account = await tx.account.findUniqueOrThrow({ where: { id: input.accountId }, select: { changesFloor: true } });
-    let available = true;
-    const candidates = new Map<string, SessionFollowRuleV1[]>();
+    const window = await readRuleSourceChangeWindowInTx(tx, input.accountId, relevant);
+    let available = window.covered;
+    const candidates = new Map<string, Set<SessionFollowRuleV1>>();
     const add = (sourceSessionId: string, rule: SessionFollowRuleV1) => {
         if (sourceSessionId === input.destinationSessionId || input.sourceSessionId !== undefined && sourceSessionId !== input.sourceSessionId) return;
-        const routes = candidates.get(sourceSessionId) ?? [];
-        if (!routes.includes(rule)) routes.push(rule);
-        candidates.set(sourceSessionId, routes);
+        let routes = candidates.get(sourceSessionId);
+        if (!routes) {
+            routes = new Set<SessionFollowRuleV1>();
+            candidates.set(sourceSessionId, routes);
+        }
+        routes.add(rule);
     };
-    for (const rule of relevant) for (const source of rule.sources ?? []) add(source.sourceSessionId, rule);
-    const inceptions = relevant.flatMap(rule => rule.inception ? [rule.inception] : []);
-    if (inceptions.length !== relevant.length) available = false;
-    if (inceptions.length) {
-        const cursors = inceptions.flatMap(inception => inception.accountChangeCursor === undefined ? [] : [inception.accountChangeCursor]);
-        const retainedDates = inceptions.filter(inception => inception.accountChangeCursor === undefined).map(inception => inception.createdAt);
-        const changes = await tx.accountChange.findMany({ where: { accountId: input.accountId, kind: 'session',
-            ...(input.sourceSessionId ? { entityId: input.sourceSessionId } : {}), OR: [
-            ...(cursors.length ? [{ cursor: { gt: Math.min(...cursors) } }] : []),
-            ...(retainedDates.length ? [{ changedAt: { gte: new Date(Math.min(...retainedDates)) } }] : []),
-        ] }, select: { entityId: true, cursor: true, changedAt: true } });
+    const progressByRule = new Map<SessionFollowRuleV1, Map<string, SessionFollowFrontierV1>>();
+    for (const rule of relevant) {
+        if (!rule.sources?.length) continue;
+        const bySource = new Map<string, SessionFollowFrontierV1>();
+        for (const source of rule.sources) {
+            add(source.sourceSessionId, rule);
+            if (!bySource.has(source.sourceSessionId)) {
+                bySource.set(source.sourceSessionId, source.delivered);
+            }
+        }
+        progressByRule.set(rule, bySource);
+    }
+    if (window.where.OR.length) {
+        const changes = await tx.accountChange.findMany({ where: { ...window.where,
+            ...(input.sourceSessionId ? { entityId: input.sourceSessionId } : {}),
+        }, select: { entityId: true, cursor: true, changedAt: true } });
         for (const rule of relevant) {
             const inception = rule.inception;
             if (!inception) continue;
-            if (inception.accountChangeCursor !== undefined && inception.accountChangeCursor < account.changesFloor) available = false;
             for (const change of changes) if (inception.accountChangeCursor === undefined
                 ? change.changedAt.getTime() >= inception.createdAt : change.cursor > inception.accountChangeCursor) add(change.entityId, rule);
         }
     }
-    const sources: NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>['sources'] = [];
+    const throughSeqBySource = new Map<string, number>();
+    const publicationCeilings = new Map<string, number>();
+    for (const ids of portableQueryChunks({ values: [...candidates.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.session.findMany({ where: { id: { in: [...ids] }, archivedAt: null },
+            select: { id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT } });
+        for (const source of rows) {
+            const ceiling = resolveSessionTranscriptPublicationCeiling(source);
+            throughSeqBySource.set(source.id, ceiling === null ? source.seq : Math.min(source.seq, ceiling));
+            if (ceiling !== null) publicationCeilings.set(source.id, ceiling);
+        }
+    }
+    const admitted = await mayInjectSessionContextForSourcesInTx(tx, { configuringAccountId: input.accountId,
+        authentication: input.authentication, sourceSessionIds: [...throughSeqBySource.keys()], destinationSessionId: input.destinationSessionId });
+    const ranges = new Map<string, { throughSeq: number; baselines: (SessionFollowFrontierV1 | number)[] }>();
+    const sourcesByInception = new Map<number, Set<string>>();
     for (const [sourceSessionId, routes] of candidates) {
-        const source = await tx.session.findUnique({ where: { id: sourceSessionId }, select: { seq: true, archivedAt: true } });
-        if (!source || source.archivedAt !== null || !(await mayInjectSessionContextInTx(tx, { configuringAccountId: input.accountId,
-            authentication: input.authentication, sourceSessionId, destinationSessionId: input.destinationSessionId })).ok) {
+        const throughSeq = throughSeqBySource.get(sourceSessionId);
+        if (throughSeq === undefined || !admitted.get(sourceSessionId)?.ok) {
             available = false;
             continue;
         }
-        let delivered: SessionFollowFrontierV1 | null = null;
+        const baselines: (SessionFollowFrontierV1 | number)[] = [];
         for (const rule of routes) {
-            const progress = rule.sources?.find(candidate => candidate.sourceSessionId === sourceSessionId)?.delivered;
-            if (!progress && !rule.inception) { available = false; continue; }
-            const beforeCreation = !progress && rule.inception ? await tx.sessionMessage.findFirst({ where: {
-                sessionId: sourceSessionId, createdAt: { lt: new Date(rule.inception.createdAt) },
-            }, orderBy: { seq: 'desc' }, select: { seq: true } }) : null;
-            const baseline = progress ?? { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: beforeCreation?.seq ?? 0 };
+            const progress = progressByRule.get(rule)?.get(sourceSessionId);
+            if (progress) {
+                baselines.push(progress);
+            } else if (rule.inception) {
+                const { createdAt } = rule.inception;
+                const needed = sourcesByInception.get(createdAt) ?? new Set<string>();
+                needed.add(sourceSessionId);
+                sourcesByInception.set(createdAt, needed);
+                baselines.push(createdAt);
+            } else {
+                available = false;
+            }
+        }
+        ranges.set(sourceSessionId, { throughSeq, baselines });
+    }
+    const cutoffs = new Map<number, ReadonlyMap<string, number>>();
+    for (const [createdAt, sourceIds] of sourcesByInception) {
+        cutoffs.set(createdAt, await readSessionMessageSeqBeforeInTx(tx, [...sourceIds], new Date(createdAt), publicationCeilings));
+    }
+    const sources: NonNullable<ListSessionFollowRulesResponseV1['sourceRanges']>['sources'] = [];
+    for (const [sourceSessionId, { throughSeq, baselines }] of ranges) {
+        let delivered: SessionFollowFrontierV1 | null = null;
+        for (const facts of baselines) {
+            const baseline = typeof facts === 'number'
+                ? { ...SESSION_FOLLOW_ZERO_FRONTIER_V1, transcriptSeq: cutoffs.get(facts)?.get(sourceSessionId) ?? 0 }
+                : facts;
             delivered = delivered ? { transcriptSeq: Math.min(delivered.transcriptSeq, baseline.transcriptSeq),
                 agentStateVersion: Math.min(delivered.agentStateVersion, baseline.agentStateVersion),
                 readyEventSeq: delivered.readyEventSeq, turn: delivered.turn } : baseline;
         }
-        if (delivered) sources.push({ sourceSessionId, delivered, throughSeq: source.seq });
+        if (delivered) {
+            if (publicationCeilings.has(sourceSessionId)) {
+                delivered = { ...delivered, transcriptSeq: Math.min(delivered.transcriptSeq, throughSeq) };
+            }
+            sources.push({ sourceSessionId, delivered, throughSeq });
+        }
     }
     return { status: available ? 'available' : 'unavailable', sources };
 }
 /** Full own-Account census, including Session receivers; unreadable content never becomes an empty rule set. */
 export async function listAccountFollowRules(input: Scope & Readonly<{ destinationSessionId?: string; sourceSessionId?: string }>): Promise<RuleResult<ListSessionFollowRulesResponseV1>> {
-    return readSnapshotWithCurrentAdmission(async tx => {
+    return captureReadSnapshot(async tx => {
         const denied = await admitAccount(tx, input);
         if (denied) return { ok: false as const, error: denied };
         const rows = await listAccountFollowRuleRowsInTx(tx, input);
@@ -191,12 +405,7 @@ export async function listAccountFollowRules(input: Scope & Readonly<{ destinati
         }
         const sourceRanges = input.destinationSessionId ? await readRuleSourceRangesInTx(tx, { ...input,
             destinationSessionId: input.destinationSessionId }, rules) : undefined;
-        return { ok: true as const, value: { rules, ...(sourceRanges ? { sourceRanges } : {}) } };
-    }, async (tx, captured) => {
-        if (!captured.ok) return captured;
-        const denied = await admitAccount(tx, input);
-        if (denied) return { ok: false as const, error: denied };
-        return captured;
+        return { ok: true as const, value: { rules, encryptionMode: rows.mode, ...(sourceRanges ? { sourceRanges } : {}) } };
     });
 }
 /** Reads only the caller's row; another Account's same rule id is absent. */

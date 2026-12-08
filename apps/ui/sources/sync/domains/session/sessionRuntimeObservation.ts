@@ -1,6 +1,9 @@
 import { activityInstanceKey, normalizeSessionAddress, type ActivityInstanceAddress } from './sessionAddress';
 import { projectSessionAwarenessRuntimeV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 
+/** A copied Session shell does not establish a new full-document publication. */
+export type SessionPublicationSource = 'full' | 'projection';
+
 export type SessionRuntimeObservation = Readonly<{
     active: boolean;
     thinking?: boolean;
@@ -10,10 +13,31 @@ export type SessionRuntimeObservation = Readonly<{
 
 /** Retained runtime observations formerly owned by ActivityUpdateAccumulator. */
 export function createSessionRuntimeObservationSource() {
-    const observations = new Map<string, SessionRuntimeObservation & { fullPublicationUpdatedAt?: number }>();
+    const observations = new Map<string, SessionRuntimeObservation & {
+        fullPublicationUpdatedAt?: number;
+        serverObservationCursor?: number;
+        serverObservationAccountId?: string;
+        exactListRowObservationCursor?: number;
+    }>();
     const key = (address: ActivityInstanceAddress) => activityInstanceKey(address, 'ephemeral_activity_update');
     return {
         read: (address: ActivityInstanceAddress) => observations.get(key(address)),
+        recordServerObservation: (address: ActivityInstanceAddress, cursor: number,
+            baseline: Pick<SessionRuntimeObservation, 'active' | 'activeAt' | 'thinking'>, accountId: string,
+            source?: 'exact-list-row'): void => {
+            const previous = observations.get(key(address));
+            const sameAccount = previous?.serverObservationAccountId === accountId ? previous : undefined;
+            const previousRowCursor = sameAccount?.exactListRowObservationCursor;
+            const serverObservationCursor = Math.max(cursor, sameAccount?.serverObservationCursor ?? cursor);
+            // A skinny socket publication can advance runtime observation without admitting list membership.
+            const exactListRowObservationCursor = source === 'exact-list-row'
+                ? Math.max(cursor, previousRowCursor ?? cursor)
+                : previousRowCursor;
+            if (sameAccount?.serverObservationCursor === serverObservationCursor
+                && previousRowCursor === exactListRowObservationCursor) return;
+            observations.set(key(address), { ...baseline, ...previous,
+                serverObservationCursor, serverObservationAccountId: accountId, exactListRowObservationCursor });
+        },
         recordFullPublication: (address: ActivityInstanceAddress, updatedAt: number,
             baseline?: Pick<SessionRuntimeObservation, 'active' | 'activeAt' | 'thinking'>): void => {
             const previous = observations.get(key(address));
@@ -22,7 +46,7 @@ export function createSessionRuntimeObservationSource() {
             // Content currentness is independent of runtime sample ordering: a
             // newer ephemeral may already have supplied a later activeAt. Seed
             // only compact incumbent facts, never content or inferred presence.
-            observations.set(key(address), { active: runtime.active, activeAt: runtime.activeAt,
+            observations.set(key(address), { ...previous, active: runtime.active, activeAt: runtime.activeAt,
                 thinking: runtime.thinking, presence: previous?.presence, fullPublicationUpdatedAt: updatedAt });
         },
         forget: (address: ActivityInstanceAddress): void => { observations.delete(key(address)); },
@@ -39,6 +63,7 @@ export function createSessionRuntimeObservationSource() {
                 || (previous.thinking === false && thinking === true)
             )) return false;
             observations.set(key(address), {
+                ...previous,
                 active: observation.active,
                 activeAt: observation.activeAt,
                 thinking,
@@ -92,7 +117,7 @@ export function didSessionRuntimeObservationRecover(
         lifecycle: { archivedAtMs: value.archivedAt },
         runtime: { active: value.active, thinking: value.thinking,
             presence: value.presence === 'online' ? 'online' : typeof value.presence === 'number' ? 'offline' : 'unknown',
-            lastObservedAtMs: value.activeAt },
+            lastObservedAtMs: value.presence === 'online' ? null : value.activeAt },
         pending: {},
     }).freshness;
     return freshness(previous) === 'stale' && freshness(next) === 'live';
@@ -130,6 +155,7 @@ export function readSessionRuntimeObservation<T extends Readonly<{
             input.presence === 'online' && observed.activeAt > (input.activeAt ?? 0)
                 ? undefined : input.presence
         )
-            : typeof input.presence === 'number' ? input.presence : observed.activeAt,
+            : typeof input.presence === 'number' ? input.presence
+                : typeof observed.presence === 'number' ? observed.presence : undefined,
     };
 }

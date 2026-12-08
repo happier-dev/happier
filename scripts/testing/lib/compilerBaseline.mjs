@@ -23,11 +23,17 @@ export function compilerReportPackage(report, rootDir) {
   return packagePath;
 }
 
+export class CompilerDiagnosticOutsideRepositoryError extends Error {
+  constructor(diagnosticCode) {
+    super(`compiler diagnostic TS${diagnosticCode} is outside repository source`);
+  }
+}
+
 export function compilerDiagnosticFromLine(line, cwd, rootDir) {
   const match = /^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/u.exec(line);
   if (!match) return null;
   const file = portable(relative(rootDir, resolve(cwd, portable(match[1]))));
-  if (!path(file)) throw new Error('compiler diagnostic is outside repository source');
+  if (!path(file)) throw new CompilerDiagnosticOutsideRepositoryError(Number(match[4]));
   return { file, line: Number(match[2]), column: Number(match[3]), code: Number(match[4]), message: match[5] };
 }
 

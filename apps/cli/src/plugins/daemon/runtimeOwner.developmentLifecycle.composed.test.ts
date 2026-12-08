@@ -1,6 +1,7 @@
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -10,14 +11,19 @@ import { createActiveAccountSettingsConnectedAccountPurposeBindingStore, createC
 import { deriveRegistryConnectedAccountPurposeReconciliationScopes } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { DaemonState } from '@/api/types';
+import { createDaemonPluginRegistryProjectionInvalidation } from '@/daemon/pluginRegistryProjectionInvalidation';
 
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { loadRetainedAgentRuntimeLeaf } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createDaemonPluginRegistryRuntimeLifecycle } from '@/plugins/runtime/reload/registryRuntimeLifecycle';
 import { createDaemonPluginDevelopmentRootsOwner } from './developmentRoots';
+import { executeAppliedDaemonPluginActionWithController } from './controlRoutes';
 
 import { createPackedTestConnectedAccountsRuntime } from './packedTestConnectedAccounts';
 import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
@@ -25,7 +31,8 @@ import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 function createRuntime(happyHomeDir: string, pluginId: string,
-  reconcileConnectedAccountPurposePublication?: Parameters<typeof createDaemonPluginRuntimeOwner>[0]['reconcileConnectedAccountPurposePublication']) {
+  reconcileConnectedAccountPurposePublication?: Parameters<typeof createDaemonPluginRuntimeOwner>[0]['reconcileConnectedAccountPurposePublication'],
+  invalidateProjection?: () => void) {
   const reloadController = createPluginReloadController({
     happyHomeDir,
     resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({
@@ -36,14 +43,218 @@ function createRuntime(happyHomeDir: string, pluginId: string,
     happyHomeDir,
     staleCandidateCleanup: 'disabled',
     reloadController,
+    resolveCurrentMachineId: () => 'machine-development-lifecycle',
     connectedAccounts: createPackedTestConnectedAccountsRuntime({ happyHomeDir, pluginId }).owner,
     ...(reconcileConnectedAccountPurposePublication ? { reconcileConnectedAccountPurposePublication } : {}),
+    ...(invalidateProjection ? {
+      onDurableRegistryApplied: invalidateProjection,
+      onRuntimeProjectionInvalidated: invalidateProjection,
+    } : {}),
   });
   return { owner, reloadController, async dispose() {
     await owner.changeService.shutdown();
     await reloadController.shutdown();
   } };
 }
+
+it('publishes a daemon projection revision for a process-local development replacement, not retained observations', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-projection-')));
+  const entryPath = join(root, 'plugin.ts');
+  const pluginId = 'acme.development-projection';
+  let daemonState: DaemonState = { status: 'running', pid: 17, contributionRegistryProjectionRevision: 40 };
+  const publications: DaemonState[] = [];
+  // Only the machine-state network publication is substituted. The runtime,
+  // source observation, registry adoption and projection revision owner are real.
+  const projection = createDaemonPluginRegistryProjectionInvalidation({
+    getApiMachine: () => ({
+      getContributionRegistryProjectionRevision: () => daemonState.contributionRegistryProjectionRevision ?? 0,
+      updateDaemonState: async update => {
+        daemonState = update(daemonState);
+        publications.push(daemonState);
+      },
+    }),
+    isDaemonQuiescing: () => false,
+    onPublicationFailure: error => { throw error; },
+  });
+  const runtime = createRuntime(root, pluginId, undefined, projection.invalidateProjection);
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: undefined,
+    contributes: { actions: [{ id: 'identity', title: 'Identity', scopes: ['global'], surfaces: ['cli'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe' }] },
+  });
+  const writeVersion = async (revision: number, crash = false) => writeFile(entryPath, [
+    `export const manifest = ${JSON.stringify(manifest)};`,
+    `export function activate(api) { api.actions.register('identity', () => ({ revision: ${revision} }));`,
+    ...(crash ? ["throw new Error('candidate activation failed');"] : []),
+    '}',
+  ].join('\n'));
+  const invoke = () => runtime.reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
+    pluginId, localId: 'identity', input: {}, surface: 'cli',
+  });
+  try {
+    await writeVersion(1);
+    const initial = await runtime.reloadController.acquireRuntimeRegistry();
+    await initial.release();
+    await runtime.owner.initialize();
+    const publicationsBeforeInstall = publications.length;
+    const revisionBeforeInstall = projection.readRevision();
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    const pending = (await runtime.owner.changeService.listPendingPluginChanges()).changes[0]!;
+    await expect(runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    expect(projection.readRevision()).toBe(revisionBeforeInstall + 1);
+    expect(publications).toHaveLength(publicationsBeforeInstall + 1);
+    await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 1 } });
+    const installed = await createPluginRegistryStateStore({ happyHomeDir: root }).readSnapshot();
+    const materializationId = installed.materializationIdsByPluginId[pluginId];
+    expect(materializationId).toEqual(expect.any(String));
+    expect(runtime.reloadController.getState().activeRegistry!
+      .resolveCurrentPluginMaterializationRef?.(pluginId)).toEqual({
+      pluginId, machineId: 'machine-development-lifecycle', materializationId,
+    });
+    const revisionBeforeDurableUpdate = projection.readRevision();
+    const publicationsBeforeDurableUpdate = publications.length;
+    await expect(runtime.owner.changeService.requestPluginChange({
+      kind: 'setUpdatePolicy', pluginId, policy: 'pinned',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    expect(projection.readRevision()).toBe(revisionBeforeDurableUpdate + 1);
+    expect(publications).toHaveLength(publicationsBeforeDurableUpdate + 1);
+    await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 1 } });
+    const incumbentOccurrence = runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId);
+    const revisionBeforeReload = projection.readRevision();
+    const publicationsBeforeReload = publications.length;
+
+    await writeVersion(2);
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'reload', rootPath: entryPath });
+    await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 2 } });
+    const replacementOccurrence = runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId);
+    expect(replacementOccurrence).toBeTruthy();
+    expect(replacementOccurrence).not.toBe(incumbentOccurrence);
+    expect(projection.readRevision()).toBe(revisionBeforeReload + 1);
+    expect(publications.slice(publicationsBeforeReload)).toEqual([
+      { status: 'running', pid: 17, contributionRegistryProjectionRevision: revisionBeforeReload + 1 },
+    ]);
+
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'status' });
+    const current = await runtime.reloadController.acquireRuntimeRegistry();
+    await current.release();
+    runtime.owner.reportCurrentAvailability();
+    await writeVersion(3, true);
+    const rejected = await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'reload', rootPath: entryPath });
+    expect(rejected.status.plugins).toEqual(expect.arrayContaining([expect.objectContaining({
+      pluginId, phase: 'retained_incumbent',
+    })]));
+    expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBe(replacementOccurrence);
+    await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 2 } });
+    expect(projection.readRevision()).toBe(revisionBeforeReload + 1);
+    expect(publications).toHaveLength(publicationsBeforeReload + 1);
+  } finally {
+    await runtime.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('opens a runner factory for a code-first Agent admitted by the daemon', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-agent-')));
+  const entryPath = join(root, 'plugin.ts');
+  const pluginId = 'acme.development-agent';
+  const localAgentId = 'native';
+  const agentId = `${pluginId}/${localAgentId}`;
+  const runtime = createRuntime(root, pluginId);
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: undefined,
+    contributes: { agents: [{ id: localAgentId, title: 'Native fixture', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }] },
+  });
+  try {
+    await writeFile(join(root, 'factory.ts'), 'export function createRuntime() { return { sessions: { open() {} } }; }');
+    await writeFile(entryPath, [
+      "import { createRuntime } from './factory';",
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      'export function activate(api) {',
+      `  api.agents.register(${JSON.stringify(localAgentId)}, createRuntime, {`,
+      "    sessionRunnerFactory: { module: './factory', export: 'createRuntime', runtimeApiVersion: 1 },",
+      '  });',
+      '}',
+    ].join('\n'));
+    const initial = await runtime.reloadController.acquireRuntimeRegistry();
+    await initial.release();
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    const pending = (await runtime.owner.changeService.listPendingPluginChanges()).changes[0]!;
+    await expect(runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    const registry = runtime.reloadController.getState().activeRegistry!;
+    await registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: localAgentId }]);
+    const binding = registry.agentRuntimesByAgentId.get(agentId)?.sessionRunnerFactoryBinding;
+    const developmentOccurrenceId = registry.readPluginOccurrenceId?.(pluginId);
+    if (!binding || !developmentOccurrenceId) throw new Error('The daemon did not admit the development Agent');
+    expect(binding.sourceCustody).toEqual({ kind: 'development', registeredRootId: entryPath });
+    const leaf = await loadRetainedAgentRuntimeLeaf({ paths: resolvePluginStorePaths({ happyHomeDir: root }),
+      binding, developmentOccurrenceId });
+    try {
+      const agent = await leaf.factory({ plugin: { id: pluginId, version: binding.pluginVersion },
+        agent: { id: localAgentId }, signal: new AbortController().signal });
+      expect(agent.sessions?.open).toBeTypeOf('function');
+    } finally {
+      await leaf.dispose();
+    }
+  } finally {
+    await runtime.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('reports an uncertain development adoption when the daemon stops after preparation', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-adoption-')));
+  const pluginId = 'acme.development-adoption';
+  const entryPath = join(root, 'plugin.ts');
+  let releaseActivation!: () => void;
+  const activationMayFinish = new Promise<void>(resolve => { releaseActivation = resolve; });
+  let markActivationEntered!: () => void;
+  const activationEntered = new Promise<void>(resolve => { markActivationEntered = resolve; });
+  // A real network request holds plugin activation while the real daemon
+  // controller shuts down; no lifecycle or registry decision is substituted.
+  const server = createServer(async (_request, response) => {
+    markActivationEntered();
+    await activationMayFinish;
+    response.end();
+  });
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
+  const runtime = createRuntime(root, pluginId);
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: undefined,
+    contributes: { actions: [{ id: 'identity', title: 'Identity', scopes: ['global'], surfaces: ['cli'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe' }] },
+  });
+  try {
+    await writeFile(entryPath, [
+      `export const manifest = ${JSON.stringify(manifest)};`,
+      'export async function activate(api) {',
+      "api.actions.register('identity', () => ({ revision: 1 }));",
+      `await fetch(${JSON.stringify(`http://127.0.0.1:${address.port}`)});`,
+      '}',
+    ].join('\n'));
+    const initial = await runtime.reloadController.acquireRuntimeRegistry();
+    await initial.release();
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    const pending = (await runtime.owner.changeService.listPendingPluginChanges()).changes[0]!;
+    const decision = runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
+    });
+    await activationEntered;
+    await runtime.reloadController.shutdown();
+    releaseActivation();
+    await expect(decision).resolves.toMatchObject({ kind: 'outcomeUnknown', pluginId });
+    expect((await createPluginRegistryStateStore({ happyHomeDir: root }).read()).plugins[pluginId]).toBeDefined();
+    expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBeNull();
+  } finally {
+    releaseActivation();
+    await runtime.dispose();
+    await new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); });
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
 
 it('re-enables a reviewed source in place, changes policy, and re-enables after process custody is restored', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-lifecycle-')));
@@ -146,32 +357,42 @@ it('re-enables a reviewed source in place, changes policy, and re-enables after 
   }
 });
 
-it('reactivates an enabled external development plugin after daemon restart without an author command', async () => {
+it.each([
+  { sourceChanged: false, packageMain: false },
+  { sourceChanged: true, packageMain: false },
+  { sourceChanged: false, packageMain: true },
+])('reactivates an enabled external development plugin after daemon restart without an author command (%j)', async ({ sourceChanged, packageMain }) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-restart-')));
-  const entryPath = join(root, 'plugin.ts');
+  const sourceRoot = packageMain ? join(root, 'source') : root;
+  await mkdir(sourceRoot, { recursive: true });
+  const entryPath = join(sourceRoot, packageMain ? 'plugin.mjs' : 'plugin.ts');
+  const locator = packageMain ? sourceRoot : entryPath;
+  if (packageMain) await writeFile(join(sourceRoot, 'package.json'), JSON.stringify({
+    name: 'development-restart-fixture', version: '1.0.0', type: 'module', main: './plugin.mjs',
+  }));
   const pluginId = 'acme.development-restart';
   let runtime = createRuntime(root, pluginId);
   const manifest = createPluginManifestV2Fixture({
     id: pluginId,
-    entrypoints: { daemon: './plugin.mjs', development: './plugin.ts' },
+    entrypoints: { daemon: './plugin.mjs', ...(packageMain ? {} : { development: './plugin.ts' }) },
     contributes: {
       actions: [{ id: 'identity', title: 'Identity', scopes: ['global'], surfaces: ['cli'],
         execution: { target: 'daemon' }, dangerLevel: 'safe' }],
-      resources: [{ id: 'status', source: 'dynamic', kind: 'config', contentType: 'application/json' }],
+      ...(packageMain ? {} : { resources: [{ id: 'status', source: 'dynamic', kind: 'config', contentType: 'application/json' }] }),
     },
   });
   const source = (revision: number) => [
     `export const manifest = ${JSON.stringify(manifest)};`,
     'export function activate(api) {',
     `api.actions.register('identity', async () => ({ revision: ${revision} }));`,
-    `api.resources.registerDynamicResource('status', { read: async () => JSON.stringify({ revision: ${revision} }), observe: () => ({ dispose() {} }) });`,
+    ...(packageMain ? [] : [`api.resources.registerDynamicResource('status', { read: async () => JSON.stringify({ revision: ${revision} }), observe: () => ({ dispose() {} }) });`]),
     '}',
   ].join('\n');
   try {
     await writeFile(entryPath, source(1));
     const initial = await runtime.reloadController.acquireRuntimeRegistry();
     await initial.release();
-    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: locator });
     const pending = (await runtime.owner.changeService.listPendingPluginChanges()).changes[0]!;
     await expect(runtime.owner.changeService.decidePluginChange({
       pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
@@ -179,7 +400,7 @@ it('reactivates an enabled external development plugin after daemon restart with
     await runtime.dispose();
     // A new daemon gets only durable state and current source, with no CLI watcher
     // or in-process occurrence from the previous daemon.
-    await writeFile(entryPath, source(2));
+    if (sourceChanged) await writeFile(entryPath, source(2));
     const credentials = { token: 'restart-fixture', encryption: null };
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials),
       settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
@@ -201,17 +422,41 @@ it('reactivates an enabled external development plugin after daemon restart with
       selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
       projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
     });
+    let markPublished!: () => void;
+    const published = new Promise<void>(resolve => { markPublished = resolve; });
     runtime = createRuntime(root, pluginId, async input => bindings.reconcileAuthorizedPurposes({
       consumerScopes: deriveRegistryConnectedAccountPurposeReconciliationScopes(input.previous, input.candidate,
         input.resolveOptionalAccess, { candidateActivePluginIds: input.candidateActivePluginIds }),
       signal: new AbortController().signal, publish: input.publish,
-    }));
-    await runtime.owner.initialize();
+    }), markPublished);
+    const initializing = runtime.owner.initialize();
+    let firstAction: Awaited<ReturnType<typeof executeAppliedDaemonPluginActionWithController>> | undefined;
+    try {
+      await published;
+      if (packageMain) {
+        firstAction = await executeAppliedDaemonPluginActionWithController({
+          actionId: `${pluginId}/identity`, input: {}, surface: 'cli',
+        }, runtime.reloadController);
+      }
+    } finally {
+      await initializing;
+    }
+    if (packageMain) {
+      const restoredAction = await executeAppliedDaemonPluginActionWithController({
+        actionId: `${pluginId}/identity`, input: {}, surface: 'cli',
+      }, runtime.reloadController);
+      expect(restoredAction, JSON.stringify(restoredAction)).toMatchObject({
+        matched: true, result: { ok: true, result: { revision: 1 } },
+      });
+      expect(firstAction, JSON.stringify(firstAction)).toMatchObject({
+        matched: true, result: { ok: true, result: { revision: 1 } },
+      });
+    }
     expect((await runtime.owner.changeService.listPendingPluginChanges()).changes).toEqual([]);
     expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBeTruthy();
     await expect(runtime.reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
       pluginId, localId: 'identity', input: {}, surface: 'cli',
-    })).resolves.toMatchObject({ status: 'executed', value: { revision: 2 } });
+    })).resolves.toMatchObject({ status: 'executed', value: { revision: sourceChanged ? 2 : 1 } });
   } finally {
     await runtime.dispose();
     await rm(root, { recursive: true, force: true });
@@ -274,7 +519,7 @@ it.each([false, true])('publishes new dynamic Resources with their Actions, reta
     if (crash) {
       expect(update.status.plugins).toEqual(expect.arrayContaining([expect.objectContaining({
         pluginId, phase: 'retained_incumbent', diagnostic: expect.objectContaining({
-          code: 'plugin_change_failed', message: expect.stringContaining('candidate activation failed'),
+          code: 'plugin_activation_failed', message: expect.stringContaining('candidate activation failed'),
         }),
       })]));
       expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBe(incumbentOccurrence);
@@ -308,10 +553,15 @@ it.each([false, true])('publishes new dynamic Resources with their Actions, reta
   }
 });
 
-it('registers a direct development install and rejoins its exact review before publishing the approved source', async () => {
+it.each(['file', 'package'] as const)('registers a direct development install (%s) and rejoins its exact review before publishing the approved source', async (shape) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-direct-install-')));
   const pluginId = 'acme.direct-development';
-  const entryPath = join(root, 'plugin.ts');
+  const entryPath = shape === 'file' ? join(root, 'plugin.ts') : join(root, 'source', 'src', 'index.mjs');
+  const locator = shape === 'file' ? entryPath : join(root, 'source');
+  if (shape === 'package') {
+    await mkdir(join(locator, 'src'), { recursive: true });
+    await writeFile(join(locator, 'package.json'), JSON.stringify({ type: 'module', main: './src/index.mjs' }));
+  }
   const runtime = createRuntime(root, pluginId);
   const store = createPluginRegistryStateStore({ happyHomeDir: root });
   try {
@@ -324,7 +574,7 @@ it('registers a direct development install and rejoins its exact review before p
     ].join('\n'));
     const lease = await runtime.reloadController.acquireRuntimeRegistry();
     await lease.release();
-    const request = { kind: 'development' as const, sourceRootPath: entryPath };
+    const request = { kind: 'development' as const, sourceRootPath: locator };
     const pending = await runtime.owner.changeService.requestPluginChange(request);
     expect(pending.kind).toBe('reviewRequired');
     if (pending.kind !== 'reviewRequired') throw new Error('Expected installation review');
@@ -335,12 +585,22 @@ it('registers a direct development install and rejoins its exact review before p
       pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
     });
     expect(approved, JSON.stringify(approved)).toMatchObject({ kind: 'committed', pluginId });
-    expect((await store.read()).plugins[pluginId]?.source).toMatchObject({ kind: 'path', locator: entryPath, devWatch: true });
+    if (shape === 'package') {
+      await expect(readFile(join(locator, 'pnpm-lock.yaml'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect((await store.read()).plugins[pluginId]?.source).toMatchObject({ kind: 'path', locator, devWatch: true });
     expect((await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'status' })).status.plugins)
-      .toEqual(expect.arrayContaining([expect.objectContaining({ pluginId, sourceRootPath: entryPath, phase: 'active' })]));
+      .toEqual(expect.arrayContaining([expect.objectContaining({ pluginId, sourceRootPath: locator, phase: 'active' })]));
     await expect(runtime.reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
       pluginId, localId: 'identity', input: {}, surface: 'cli',
     })).resolves.toMatchObject({ status: 'executed', value: { installed: true } });
+    // Re-adopting a corrected retained source uses the same public install path.
+    await writeFile(entryPath, (await readFile(entryPath, 'utf8')).replace('installed: true', 'installed: "corrected"'));
+    const corrected = await runtime.owner.changeService.requestPluginChange(request);
+    expect(corrected, JSON.stringify(corrected)).toMatchObject({ kind: 'committed', pluginId });
+    await expect(runtime.reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
+      pluginId, localId: 'identity', input: {}, surface: 'cli',
+    })).resolves.toMatchObject({ status: 'executed', value: { installed: 'corrected' } });
   } finally {
     await runtime.dispose();
     await rm(root, { recursive: true, force: true });
@@ -430,8 +690,8 @@ it.each(['unregistered', 'staleRevision', 'unregisteredAfterReview'] as const)(
     }
     await expect(runtime.owner.changeService.decidePluginChange({
       pendingChangeId: request.pendingChangeId, decision: 'installAndTrust',
-    })).resolves.toMatchObject({ kind: 'failed', code: 'plugin_change_failed',
-      message: expect.stringContaining('superseded before preparation') });
+    })).resolves.toMatchObject({ kind: 'failed', code: 'plugin_change_superseded',
+      details: { failureCause: { errorCode: 'plugin_change_superseded', phase: 'plugins.change.apply' } } });
     expect((await createPluginRegistryStateStore({ happyHomeDir: root }).read()).plugins[pluginId]).toBeUndefined();
     expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBeNull();
     if (custody === 'unregistered') {

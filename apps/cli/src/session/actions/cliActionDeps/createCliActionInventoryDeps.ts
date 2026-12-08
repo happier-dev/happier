@@ -1,19 +1,19 @@
 import type { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
+import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isLegacyConfiguredAcpFlavorCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import type { AccountProfile, ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } from '@happier-dev/protocol';
-import axios from 'axios';
 import type { configuration } from '@/configuration';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema,
   AgentConfigOptionsProbeObservationSchema, projectProbedConfigOptionDefinitions } from '@happier-dev/protocol/capabilities';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { connectedServiceProfileKey, legacyCustomAcpCompat } from '@happier-dev/agents';
+import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
@@ -37,20 +37,20 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { createCliConnectedMetadataStore } from '@/settings/connected/connectedMetadataStore';
 import type { refreshActiveConnectedMetadataCatalog } from '@/settings/connected/hydrateConnectedMetadataCatalog';
 import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import type { fetchAccountProfile } from '@/api/accountProfile';
 import type { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import type { projectSpawnMcpServersPreviewInventory } from './resolveSpawnMcpServersPreviewInventory';
+import type { projectSpawnMcpServersPreviewInventory } from '@happier-dev/session-core/state';
 import type { createCliSettingsCatalogServices } from '../settingsCatalogServices';
-import { encodeScmDiffSummaryModelOverride, ScmDiffSummaryModelCatalogObservationV1Schema } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import { encodeScmDiffSummaryModelOverride, readScmDiffSummaryRunnerCatalogId, readScmDiffSummaryRunnerChoice, ScmDiffSummaryModelCatalogObservationV1Schema } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import {
-  type SessionStoredContentCryptoContext,
+  type SessionMetadataCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 
-import { normalizeLimit } from './sessionStateReaders';
 import { createMachineInventoryProbe } from './probeMachineInventory';
+import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 type ModelInventoryItem = Readonly<{
   id: string;
@@ -134,16 +134,9 @@ function dedupeById<T extends Readonly<{ id: string }>>(items: readonly T[]): re
   return items.filter((entry, index, all) => all.findIndex((candidate) => candidate.id === entry.id) === index);
 }
 
-function limitItems<T>(items: readonly T[], limit: unknown): readonly T[] {
-  const bounded = normalizeLimit(limit);
-  return bounded ? items.slice(0, bounded) : items;
+function limitItems<T>(items: readonly T[], limit?: number): readonly T[] {
+  return items.slice(0, limit);
 }
-
-type AgentProbeInventoryDeps = Readonly<{
-  probeAgentModelsBestEffort: (args: unknown) => Promise<unknown>;
-  probeAgentModesBestEffort: (args: unknown) => Promise<unknown>;
-  probeAgentConfigOptionsBestEffort: (args: unknown) => Promise<unknown>;
-}>;
 
 function readBackendTargetKey(args: Readonly<{ backendTargetKey?: unknown }>): string {
   return typeof args.backendTargetKey === 'string' ? args.backendTargetKey.trim() : '';
@@ -201,7 +194,6 @@ async function probeActionModelsBestEffort(params: Readonly<{
   credentials: StoredCredentials | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
-  probeDeps?: AgentProbeInventoryDeps;
 }>): Promise<ProbedAgentModelsResult | null> {
   const probeAgentId = await resolveProbeAgentId({
     agentId: params.agentId,
@@ -216,10 +208,9 @@ async function probeActionModelsBestEffort(params: Readonly<{
   }
 
   const probe = params.args.probe;
-  const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || process.cwd();
+  const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || sessionWorkingDirectory();
   try {
-    const probeAgentModelsBestEffort = params.probeDeps?.probeAgentModelsBestEffort
-      ?? (await import('./resolveAgentProbeInventoryDeps')).probeAgentModelsBestEffort;
+    const { probeAgentModelsBestEffort } = await import('./resolveAgentProbeInventoryDeps');
     return await probeAgentModelsBestEffort({
       agentId: probeAgentId,
       ...(params.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(params.backendTarget) } : {}),
@@ -231,7 +222,7 @@ async function probeActionModelsBestEffort(params: Readonly<{
       credentials: params.credentials,
       acpCatalogSnapshot: params.acpCatalogSnapshot,
       savedSecretOperationContext: params.savedSecretOperationContext,
-    }) as ProbedAgentModelsResult;
+    });
   } catch (error) {
     const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
     if (error instanceof AcpCatalogUnavailableError) throw error;
@@ -252,7 +243,6 @@ async function probeActionModesBestEffort(params: Readonly<{
   credentials: StoredCredentials | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
-  probeDeps?: AgentProbeInventoryDeps;
 }>): Promise<ProbedAgentModesResult | null> {
   const probeAgentId = await resolveProbeAgentId({
     agentId: params.agentId,
@@ -268,10 +258,9 @@ async function probeActionModesBestEffort(params: Readonly<{
   }
 
   const probe = params.args.probe;
-  const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || process.cwd();
+  const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || sessionWorkingDirectory();
   try {
-    const probeAgentModesBestEffort = params.probeDeps?.probeAgentModesBestEffort
-      ?? (await import('./resolveAgentProbeInventoryDeps')).probeAgentModesBestEffort;
+    const { probeAgentModesBestEffort } = await import('./resolveAgentProbeInventoryDeps');
     return await probeAgentModesBestEffort({
       agentId: probeAgentId,
       ...(params.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(params.backendTarget) } : {}),
@@ -282,7 +271,7 @@ async function probeActionModesBestEffort(params: Readonly<{
       credentials: params.credentials,
       acpCatalogSnapshot: params.acpCatalogSnapshot,
       savedSecretOperationContext: params.savedSecretOperationContext,
-    }) as ProbedAgentModesResult;
+    });
   } catch (error) {
     const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
     if (error instanceof AcpCatalogUnavailableError) throw error;
@@ -303,7 +292,6 @@ async function probeActionConfigOptionsBestEffort(params: Readonly<{
   credentials: StoredCredentials | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
-  probeDeps?: AgentProbeInventoryDeps;
 }>): Promise<ProbedAgentConfigOptionsResult | null> {
   const probeAgentId = await resolveProbeAgentId({
     agentId: params.agentId,
@@ -318,10 +306,9 @@ async function probeActionConfigOptionsBestEffort(params: Readonly<{
   }
 
   const probe = params.args.probe;
-  const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || process.cwd();
+  const cwd = normalizeStringValue(probe?.cwd) || normalizeStringValue(params.rawSession?.path) || sessionWorkingDirectory();
   try {
-    const probeAgentConfigOptionsBestEffort = params.probeDeps?.probeAgentConfigOptionsBestEffort
-      ?? (await import('./resolveAgentProbeInventoryDeps')).probeAgentConfigOptionsBestEffort;
+    const { probeAgentConfigOptionsBestEffort } = await import('./resolveAgentProbeInventoryDeps');
     return await probeAgentConfigOptionsBestEffort({
       agentId: probeAgentId,
       ...(params.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(params.backendTarget) } : {}),
@@ -332,7 +319,7 @@ async function probeActionConfigOptionsBestEffort(params: Readonly<{
       credentials: params.credentials,
       acpCatalogSnapshot: params.acpCatalogSnapshot,
       savedSecretOperationContext: params.savedSecretOperationContext,
-    }) as ProbedAgentConfigOptionsResult;
+    });
   } catch (error) {
     const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
     if (error instanceof AcpCatalogUnavailableError) throw error;
@@ -343,11 +330,19 @@ async function probeActionConfigOptionsBestEffort(params: Readonly<{
 export function createCliActionInventoryDeps(params: Readonly<{
   machineRecipesRead?: ActionExecutorDeps['machineRecipesRead'];
   localMachineId?: string;
+  projectModelsForAccount?: import('./types').CliActionDepsParams['projectModelsForAccount'];
+  readHomeDomainAction?: () => ActionExecutorDeps['homeDomainAction'];
+  /** Lazy because the Machine inventory owner is composed after the Account catalog owner. */
+  getReviewReadinessDeps?: (catalog: AcpCatalogSnapshotV1) => Pick<ActionExecutorDeps, 'machinesAgentsList' | 'agentsConnectedDefaultRoutesRead'>;
   token: string;
   serverId?: string;
+  /** Portable Home identity: the server id published to Action outputs that other Machines consume. */
+  serverIdentityId?: string;
   serverHttpBaseUrl?: string;
   credentials?: StoredCredentials;
+  readOwnedMachine?: import('./types').CliActionDepsParams['readOwnedMachine'];
   savedSecretOperationContext?: SavedSecretOperationContextV1;
+  getSessionRoleContext?: () => import('@/session/roles/sessionRoleContext').SessionRoleContext;
   authorizeConnectedAccountRequest?: (context: ActionExecutorContext | undefined,
     request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   sessionId: string;
@@ -360,8 +355,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
   }> | null;
   readCurrentSessionMetadata?: () => Promise<Record<string, unknown> | null>;
   resolveTransportForSession?: Parameters<typeof createCliBoundSessionMetadataReader>[0]['resolveTransportForSession'];
-  accountProfile?: AccountProfile | null;
-  probeDeps?: AgentProbeInventoryDeps;
   /** Existing exact-Machine transport, backed by the daemon's retained Provider services. */
   callMachineAction?: (input: Readonly<{
     machineId: string;
@@ -371,27 +364,11 @@ export function createCliActionInventoryDeps(params: Readonly<{
     signal?: AbortSignal;
     context?: ActionExecutorContext;
     effectActionId?: string;
+    exactMachine?: true;
     timeoutMs?: number | null;
   }>) => Promise<unknown>;
-}> & SessionStoredContentCryptoContext): Pick<
-  ActionExecutorDeps,
-  | 'pathsListRecent'
-  | 'machinesList'
-  | 'machineRecipesRead'
-  | 'serversList'
-  | 'reviewEnginesList'
-  | 'agentsBackendsList'
-  | 'readAccountAcpCatalog'
-  | 'agentsModelsList'
-  | 'sessionModesList'
-  | 'agentsConfigOptionsList'
-  | 'agentsSessionModesList'
-  | 'spawnProfilesList'
-  | 'spawnConnectedServicesList'
-  | 'spawnMcpServersPreview'
-> & Required<Pick<ActionExecutorDeps, 'readAccountAcpCatalog'>> {
+}> & SessionMetadataCryptoContext) {
   const metadataReaders = new Map<string, () => Promise<Record<string, unknown> | null>>();
-  let accountProfilePromise: Promise<AccountProfile | null> | null = null;
   if (params.readCurrentSessionMetadata) metadataReaders.set(params.sessionId, params.readCurrentSessionMetadata);
 
   const readSessionMetadataForId = async (sessionId: string): Promise<Record<string, unknown> | null> => {
@@ -417,13 +394,26 @@ export function createCliActionInventoryDeps(params: Readonly<{
     return await read();
   };
 
-  const readAccountSettings = async (): Promise<import('@happier-dev/protocol').AccountSettings | null> => {
-    if (params.savedSecretOperationContext) {
-      if (!await params.savedSecretOperationContext.isCurrent()) {
-        const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
-        throw new AcpCatalogUnavailableError('scope-retired');
+  const acpSnapshotUnavailable = async (
+    reason: 'not-authenticated' | 'scope-retired' | 'source-stale' | 'account-settings-unavailable',
+  ) => {
+    const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
+    const error = new AcpCatalogUnavailableError(reason);
+    return Object.assign(error, {
+      ok: false, errorCode: error.code, error: error.code,
+      failureCause: {
+        phase: `acp_catalog.snapshot.${reason.replaceAll('-', '_')}`,
+        errorClass: 'Error', errorCode: error.code, httpStatus: null, nativeErrorReason: reason,
+      } satisfies ActionFailureCauseV1,
+    } satisfies ActionExecuteFailure);
+  };
+
+  const readAccountSettings = async (operation = params.savedSecretOperationContext): Promise<import('@happier-dev/protocol').AccountSettings | null> => {
+    if (operation) {
+      if (!await operation.isCurrent()) {
+        throw await acpSnapshotUnavailable('scope-retired');
       }
-      const snapshot = params.savedSecretOperationContext.readSnapshot();
+      const snapshot = operation.readSnapshot();
       return snapshot && snapshot.source !== 'none' ? snapshot.settings : null;
     }
     const { resolveAvailableAccountSettings } = await import("@/settings/accountSettings/resolveAvailableAccountSettings");
@@ -439,10 +429,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
   const readAcpCatalogSnapshot = async (signal?: AbortSignal) => runWithServerHttpBaseUrl(acpServerHttpBaseUrl, async () => {
     const operation = params.savedSecretOperationContext;
     const credentials = params.credentials ?? operation?.credentials;
-    if (!credentials) {
-      const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
-      throw new AcpCatalogUnavailableError('not-authenticated');
-    }
+    if (!credentials) throw await acpSnapshotUnavailable('not-authenticated');
     await readAccountSettings();
     const [{ refreshActiveAcpCatalog }, { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/agent/acp/catalog/hydrateAcpCatalog"), import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
     const scopeKey = resolveAccountSettingsScopeKey(credentials);
@@ -454,12 +441,10 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const { getActiveAccountSettingsSnapshotLifetimeToken } = await import("@/settings/accountSettings/activeAccountSettingsSnapshot");
       if (operation && !await operation.isCurrent() || snapshot()?.scopeKey !== scopeKey
         || !operation && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken) {
-        const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
-        throw new AcpCatalogUnavailableError('scope-retired');
+        throw await acpSnapshotUnavailable('scope-retired');
       }
       if (observedCatalog && snapshot()?.acpCatalog !== observedCatalog) {
-        const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
-        throw new AcpCatalogUnavailableError('source-stale');
+        throw await acpSnapshotUnavailable('source-stale');
       }
     };
     await assertCurrent();
@@ -467,45 +452,13 @@ export function createCliActionInventoryDeps(params: Readonly<{
     observedCatalog = catalog;
     await assertCurrent();
     const account = snapshot();
-    if (!account || account.source === 'none') {
-      const { AcpCatalogUnavailableError } = await import("@/agent/acp/catalog/configured/resolveBackend");
-      throw new AcpCatalogUnavailableError('account-settings-unavailable');
-    }
+    if (!account || account.source === 'none') throw await acpSnapshotUnavailable('account-settings-unavailable');
     return { account, catalog, assertCurrent };
   });
   const readAcpInventorySnapshot = async (signal?: AbortSignal) => {
     const captured = await readAcpCatalogSnapshot(signal);
     const { requireReadyAcpCatalog } = await import("@/agent/acp/catalog/configured/resolveBackend");
     return { ...captured, catalog: requireReadyAcpCatalog(captured.catalog) };
-  };
-
-  const readAccountProfile = async (): Promise<AccountProfile | null> => {
-    if (params.accountProfile !== undefined) {
-      return params.accountProfile ?? null;
-    }
-    if (!params.credentials?.token) return null;
-    if (!accountProfilePromise) {
-      accountProfilePromise = (async () => {
-        try {
-          const [{ buildCurrentAccountStoredContentCompatibilityHttpHeaders }, { resolveAccountSettingsHttpBaseUrl }] = await Promise.all([import("@/api/clientCompatibility/cliClientCompatibility"), import("@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl")]);
-          const response = await axios.get(`${resolveAccountSettingsHttpBaseUrl()}/v1/account/profile`, {
-            headers: {
-              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-              Authorization: `Bearer ${params.credentials!.token}`,
-              'Content-Type': 'application/json',
-            },
-            timeout: 10_000,
-            validateStatus: () => true,
-          });
-          if (response.status < 200 || response.status >= 300) return null;
-          const parsed = AccountProfileResponseSchema.safeParse(response.data);
-          return parsed.success ? parsed.data : null;
-        } catch {
-          return null;
-        }
-      })();
-    }
-    return await accountProfilePromise;
   };
 
   const readCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
@@ -530,6 +483,14 @@ export function createCliActionInventoryDeps(params: Readonly<{
   return {
     machineRecipesRead: params.machineRecipesRead ?? (async (args, context) => {
       const unavailable = { ok: false as const, errorCode: 'unavailable', error: 'unavailable' };
+      if (args.offerings) {
+        context.signal?.throwIfAborted();
+        return { entries: loadCurrentBundledPluginLocatorResult().loadedPlugins.flatMap(plugin =>
+          (plugin.manifest.contributes.machineRecipes ?? []).map(definition => ({
+            id: buildQualifiedPluginContributionKey({ pluginId: plugin.pluginId, localId: definition.id }),
+            pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version, definition,
+          }))) };
+      }
       if (!params.callMachineAction) return unavailable;
       try {
         const raw = await params.callMachineAction({ machineId: args.machineId, serverId: args.homeId,
@@ -569,33 +530,90 @@ export function createCliActionInventoryDeps(params: Readonly<{
           }]
         : [];
       return {
-        items: limitItems(items, (args as { limit?: unknown }).limit),
+        items: limitItems(items, args.limit),
       };
     },
-    machinesList: async (args) => {
+    machineDetail: async ({ machineId }, context) => {
+      return runWithServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), async () => {
+        const { ApiClient } = await import('@/api/api');
+        const { MachineContentKeyUnavailableError } = await import('@/api/machine/machineDataEncryptionKey');
+        const { projectMachineDetail } = await import('@happier-dev/protocol/actions/specs/machine/discovery');
+        const authorization = context.externalActionExecutionAuthorization;
+        const credentials = params.credentials;
+        if (!authorization && !params.readOwnedMachine && !credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+        const options = { signal: context.signal };
+        try {
+          const machine = authorization
+            ? await ApiClient.getRequesterMachine(machineId, { ...options, authorization })
+            : params.readOwnedMachine
+              ? await params.readOwnedMachine(machineId, options)
+              : credentials ? await (await ApiClient.create(credentials)).getMachine(machineId, options) : null;
+          context.signal?.throwIfAborted();
+          if (!machine) return { ok: false, errorCode: 'machine_not_found', error: 'machine_not_found' };
+          return projectMachineDetail(machine);
+        } catch (error) {
+          if (!(error instanceof MachineContentKeyUnavailableError)) throw error;
+          return { ok: false, errorCode: error.code, error: error.code };
+        }
+      });
+    },
+    machinesList: async (args, context) => {
       const [{ configuration }, { listCurrentAccountMachines }] = await Promise.all([import("@/configuration"), import("@/api/machine/resolveCurrentAccountMachineTarget")]);
-      const serverId = args.serverId ?? params.serverId ?? configuration.activeServerId;
-      const items = (await listCurrentAccountMachines({ token: params.token, credentials: params.credentials,
-        serverHttpBaseUrl: params.serverHttpBaseUrl })).map((machine) => ({
+      // The listed Machines belong to this credential's Home. Publish its portable identity, not this
+      // CLI home's profile id, which another Machine on the same Home spells differently.
+      const serverId = params.serverIdentityId ?? args.serverId ?? params.serverId ?? configuration.activeServerId;
+      const authorization = context?.externalActionExecutionAuthorization;
+      const credentials = authorization ? readRequesterAccountActionContext(authorization)?.credentials : params.credentials;
+      const items = (await listCurrentAccountMachines({ token: params.token, credentials, authorization,
+        effectActionId: authorization?.binding.actionId ?? 'machines.list', signal: context?.signal,
+        serverHttpBaseUrl: params.serverHttpBaseUrl,
+        ...(args.sharedWithTeamId ? { sharedWithTeamId: args.sharedWithTeamId } : {}) })).map((machine) => ({
         serverId, id: machine.id, value: machine.id, label: machine.label, machineId: machine.id,
+        installationId: machine.installationId,
         kind: machine.kind, active: machine.active,
         ...(machine.activeAt === undefined ? {} : { activeAt: machine.activeAt }),
         revokedAt: machine.revokedAt, replacedByMachineId: machine.replacedByMachineId,
         ...(machine.platform === undefined ? {} : { platform: machine.platform }),
         ...(machine.arch === undefined ? {} : { arch: machine.arch }),
+        ...(machine.homeDir === undefined ? {} : { homeDir: machine.homeDir }),
         ...(machine.access ? { access: machine.access } : {}),
+        ...(machine.deploymentApp === undefined ? {} : { deploymentApp: machine.deploymentApp }),
+        ...(machine.sharedWithTeamScope ? { sharedWithTeamScope: machine.sharedWithTeamScope } : {}),
       }));
       return {
-        items: limitItems(items, (args as { limit?: unknown }).limit),
+        items: limitItems(items, args.limit),
       };
+    },
+    deploymentSuggestionTargets: async () => {
+      const [{ listDeploymentTargetsV1, projectDeploymentSuggestionTargetsV1 }, { readCurrentContributionRegistry }] = await Promise.all([
+        import('@happier-dev/deployments'), import('@/agent/catalog/snapshot'),
+      ]);
+      const registry = readCurrentContributionRegistry();
+      return projectDeploymentSuggestionTargetsV1(listDeploymentTargetsV1(registry.deploymentTargets), registry.activationTargets);
+    },
+    deploymentSuggestionForges: async (context) => {
+      const [{ acquireAuthoritativePluginRuntimeRegistryLease }, { listPublishCapableForgesV1 }] = await Promise.all([
+        import('@/plugins/runtime/reload/runtimeLease'), import('@/scm/hostingProviders/hostRegistry'),
+      ]);
+      context.signal?.throwIfAborted();
+      const lease = await acquireAuthoritativePluginRuntimeRegistryLease({});
+      try {
+        await lease.registry.activateContributionsOnDemand((lease.registry.contributes.scmHostingProviders ?? []).flatMap(entry =>
+          entry.pluginId ? [{ pluginId: entry.pluginId, family: 'scmHostingProviders' as const, localId: entry.definition.id }] : []));
+        context.signal?.throwIfAborted();
+        return listPublishCapableForgesV1(lease.registry);
+      } finally { await lease.release(); }
     },
     serversList: async (args) => {
       const { listServerProfiles } = await import("@/server/serverProfiles");
-      const profiles = await listServerProfiles().catch(() => []);
+      const profiles = await listServerProfiles();
       const items = profiles
         .map((profile) => ({
           id: profile.id,
-          value: profile.id,
+          // The option value lands in cross-Machine inputs (`executionTarget.serverId`): use the Home
+          // identity an exact descriptor proved; the local profile id stays as `id`.
+          value: (profile.homeConnectionDescriptorAuthority === 'exact'
+            ? profile.homeConnectionDescriptor?.homeServerIdentityId : undefined) ?? profile.id,
           label: profile.name,
           serverUrl: profile.serverUrl,
           ...(profile.localServerUrl ? { localServerUrl: profile.localServerUrl } : {}),
@@ -603,7 +621,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
         }))
         .sort((a, b) => a.label.localeCompare(b.label));
       return {
-        items: limitItems(items, (args as { limit?: unknown }).limit),
+        items: limitItems(items, args.limit),
       };
     },
     readAccountAcpCatalog: async ({ signal }) => {
@@ -617,44 +635,163 @@ export function createCliActionInventoryDeps(params: Readonly<{
         throw error;
       }
     },
-    reviewEnginesList: async ({ sessionId, includeDisabled, scope }) => {
-      const captured = await readAcpCatalogSnapshot();
-      const items = await (await import('./buildReviewEngineInventoryItemsLazy')).buildReviewEngineInventoryItemsLazy({
+    reviewEnginesList: async ({ sessionId, machineId, includeDisabled, engineIds, includeNarrationCapabilities, scope, profileSelections, includeExecutionRunProfiles }, context = {}) => {
+      const captured = await readAcpCatalogSnapshot(context.signal);
+      const selectedMachineId = machineId ?? params.localMachineId;
+      const authorization = context.externalActionExecutionAuthorization;
+      const requester = readRequesterAccountActionContext(authorization);
+      const projectDirectory = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.directory : undefined;
+      let sessionPath: Promise<string | null> | undefined;
+      const { resolveCliEngineRegistry } = await import('@/agent/runtime/registry/engineRegistry');
+      const registry = await resolveCliEngineRegistry();
+      const profileCatalog = await registry.resolveExecutionRunProfileCatalog({
+        resolveAgentIdentity: agentId => registry.contributions.agentDefinitionsById.get(agentId)?.identity ?? null,
+      });
+      const inventory = await (await import('./buildReviewEngineInventoryItemsLazy')).buildReviewEngineInventoryItemsLazy({
         includeDisabled,
+        engineIds,
+        includeNarrationCapabilities,
         scope,
+        profileSelections,
         accountSettings: captured.account.settings,
         acpCatalogSnapshot: captured.catalog,
+        registrySnapshot: registry.contributions,
+        profileCatalog,
+        signal: context.signal,
+        readNativeOfferedModel: async (input, signal) => {
+          const request = { ...input, cwd: projectDirectory ?? (sessionId ? await (sessionPath ??= readCurrentSessionValue('path')) : null) ?? input.cwd };
+          const [{ resolveExecutionRunRuntimeBackendId }, { findNativeExecutionRunOfferedModel, readNativeExecutionRunOfferedModel }] = await Promise.all([
+            import('@/agent/runtime/bridges/executionRun/backendTargets'),
+            import('@/agent/runtime/bridges/executionRun/structuredOutputAdmission'),
+          ]);
+          const agentId = resolveExecutionRunRuntimeBackendId(request.backendTarget);
+          if (selectedMachineId && selectedMachineId !== params.localMachineId) {
+            const observation = await probeMachineInventory({
+              args: { agentId, machineId: selectedMachineId, probe: { cwd: request.cwd }, signal },
+              agentId, backendTarget: readBackendTargetRefV2(request.backendTarget), context,
+              method: 'probeModels', schema: AgentModelsProbeObservationSchema,
+            });
+            return observation && !('ok' in observation) && observation.source !== 'unavailable'
+              ? findNativeExecutionRunOfferedModel(observation.availableModels, request.modelId) : undefined;
+          }
+          if (requester?.readNativeOfferedModel) return requester.readNativeOfferedModel(request, signal);
+          if (authorization && authorization.binding.accountId !== authorization.binding.custodianAccountId) return undefined;
+          const { withAgentPreflightCatalog } = await import('@/capabilities/probes/withAgentPreflightCatalog');
+          return await withAgentPreflightCatalog({ agentId, signal }, catalog => readNativeExecutionRunOfferedModel({
+            ...request, ...catalog, signal, accountSettings: captured.account.settings,
+            promptCredentials: params.savedSecretOperationContext?.credentials ?? params.credentials,
+            preflightDependencies: { savedSecretOperationContext: params.savedSecretOperationContext },
+          }));
+        },
+        ...(selectedMachineId ? { readProviderOfferedModel: async (ref) => {
+          const request = { machineId: selectedMachineId, agentTargetKey: ref.agentTargetKey,
+            sourceConnectionId: ref.providerConnectionId ?? undefined, currentSelection: ref, mode: 'picker' as const,
+            refreshPolicy: 'current_only' as const };
+          const response = params.projectModelsForAccount && selectedMachineId === params.localMachineId
+            ? await params.projectModelsForAccount(request, context)
+            : context.externalActionExecutionAuthorization ? undefined : await params.callMachineAction?.({
+              machineId: selectedMachineId, serverId: context.serverId, method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
+              request, context, exactMachine: true, signal: context.signal,
+            });
+          const projection = DaemonProviderModelProjectionResponseV1Schema.safeParse(response);
+          if (!projection.success || projection.data.status !== 'success' || projection.data.agentTargetKey !== ref.agentTargetKey) return undefined;
+          const row = projection.data.groups.find(group => group.connectionId === ref.providerConnectionId)?.rows
+            .find(row => row.ref.modelId === ref.modelId && row.descriptor.id === ref.modelId && row.compatibility.confirmed);
+          return row?.descriptor;
+        } } : {}),
+        ...(selectedMachineId && params.getReviewReadinessDeps ? {
+          readReadiness: targets => readAgentTargetReadinessV1(params.getReviewReadinessDeps!(captured.catalog), selectedMachineId,
+            targets.map(target => parseBackendTargetKeyV2(target)), context),
+        } : {}),
       });
+      const executionRunProfiles = includeExecutionRunProfiles
+        ? (await import('@/agent/executionRuns/profiles/projectExecutionRunProfileDescriptors'))
+          .projectExecutionRunProfileDescriptors(profileCatalog, sessionId)
+        : undefined;
       await captured.assertCurrent();
-      return { sessionId, items };
+      return { sessionId, ...inventory, ...(executionRunProfiles ? { executionRunProfiles } : {}) };
     },
     agentsBackendsList: async (args) => {
       const captured = await readAcpCatalogSnapshot();
+      const agentCatalogSnapshot = params.getSessionRoleContext?.().readAgentCatalogSnapshot?.()
+        ?? await (await import('@/agent/catalog/snapshot')).readAdmittedAgentCatalogSnapshotForRequest();
       const items = await (await import('./buildAgentBackendInventoryItemsLazy')).buildAgentBackendInventoryItemsLazy({
-        limit: (args as { limit?: unknown }).limit,
+        limit: args.limit,
         includeDisabled: (args as { includeDisabled?: boolean }).includeDisabled === true,
         accountSettings: captured.account.settings,
         acpCatalogSnapshot: captured.catalog,
+        agentCatalogSnapshot,
       });
       await captured.assertCurrent();
       return { items };
     },
+    agentsConnectedDefaultRoutesRead: async ({ agentIds, signal }, context) => {
+      const settings = await readAccountSettings();
+      if (!settings) return {};
+      const { readAgentConnectedDefaultRoutes } = await import('@/session/services/agentConnectedDefaultRoutes');
+      const { dispositions } = await readAgentConnectedDefaultRoutes({ agentIds,
+        credentials: params.savedSecretOperationContext?.credentials ?? params.credentials,
+        operationContext: params.savedSecretOperationContext,
+        authorizeRequest: params.authorizeConnectedAccountRequest
+          ? request => params.authorizeConnectedAccountRequest!(context, request) : undefined,
+        ...(signal ? { signal } : {}) });
+      return Object.fromEntries([...dispositions].map(([agentId, disposition]) => [agentId, disposition.kind]));
+    },
     agentsModelsList: async (args, context) => {
-      if (args.purpose === 'scm_diff_summary') {
-        if (!args.machineId || args.machineId !== params.localMachineId) return { items: [], source: 'unavailable' };
-        const settings = await readAccountSettings();
-        if (!settings) return { items: [], source: 'unavailable' };
-        const { createCliSettingsCatalogServices } = await import("../settingsCatalogServices");
-        const services = createCliSettingsCatalogServices({ credentials: params.savedSecretOperationContext?.credentials ?? params.credentials,
+      // Admitted requester custody reads the requester's own launch credential
+      // metadata, as Session launch does. Without it, reads stay signed under
+      // this root, which Home limits to the default-auth purposes row.
+      const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization)?.savedSecretOperationContext;
+      const readCatalogSettings = () => readAccountSettings(requester);
+      const catalogInput = () => {
+        const callMachineAction = params.callMachineAction;
+        const callCatalogMachineAction: Parameters<typeof createCliSettingsCatalogServices>[0]['callMachineAction'] =
+          callMachineAction ? request => callMachineAction({ ...request, context }) : undefined;
+        if (requester) {
+          return { credentials: requester.credentials, savedSecretOperationContext: requester,
+            serverHttpBaseUrl: requester.serverHttpBaseUrl, machineId: args.machineId,
+            serverId: args.serverId ?? params.serverId, signal: args.signal, callMachineAction: callCatalogMachineAction };
+        }
+        const homeDomainAction = params.readHomeDomainAction?.();
+        return {
+          credentials: params.savedSecretOperationContext?.credentials ?? params.credentials,
           savedSecretOperationContext: params.savedSecretOperationContext,
           serverHttpBaseUrl: acpServerHttpBaseUrl,
           authorizeConnectedAccountRequest: params.authorizeConnectedAccountRequest
-            ? request => params.authorizeConnectedAccountRequest!(context, request) : undefined,
-          serverId: args.serverId ?? params.serverId, signal: args.signal });
+            ? (request: Parameters<NonNullable<typeof params.authorizeConnectedAccountRequest>>[1]) =>
+                params.authorizeConnectedAccountRequest!(context, request) : undefined,
+          machineId: args.machineId,
+          callMachineAction: callCatalogMachineAction,
+          ...(homeDomainAction ? { homeDomainAction: ((request) => homeDomainAction({ ...request, context: {
+            ...request.context, ...context,
+          } })) satisfies NonNullable<ActionExecutorDeps['homeDomainAction']> } : {}),
+          serverId: args.serverId ?? params.serverId,
+          signal: args.signal,
+        };
+      };
+      if (args.purpose === 'llm_task_runner') {
+        if (!args.task || !args.machineId || args.machineId !== params.localMachineId) return { items: [], source: 'unavailable' };
+        const { resolveLlmTaskRunnerOnThisMachine, readLlmTaskRunnerCandidatesOnThisMachine } = await import('@/agent/executionRuns/tasks/llmTaskRunner');
+        const { projectLlmTaskRunnerResolutionWireV1 } = await import('@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection');
+        // Exactly the read a task run makes on this machine, so "Auto — currently X" is what runs.
+        const resolution = await resolveLlmTaskRunnerOnThisMachine({ task: args.task, choice: args.choice,
+          ...(args.sessionAgentTargetKey ? { sessionAgentTargetKey: args.sessionAgentTargetKey } : {}),
+          readCandidates: async () => {
+            const settings = await readCatalogSettings();
+            return settings ? readLlmTaskRunnerCandidatesOnThisMachine(catalogInput(), settings) : { candidates: [], unavailableAgents: [] };
+          }, ...(args.signal ? { signal: args.signal } : {}) });
+        return { items: [], llmTaskRunner: projectLlmTaskRunnerResolutionWireV1(resolution) };
+      }
+      if (args.purpose === 'scm_diff_summary') {
+        if (!args.machineId || args.machineId !== params.localMachineId) return { items: [], source: 'unavailable' };
+        const settings = await readCatalogSettings();
+        if (!settings) return { items: [], source: 'unavailable' };
+        const { createCliSettingsCatalogServices } = await import("../settingsCatalogServices");
+        const services = createCliSettingsCatalogServices(catalogInput());
         const catalog = await services.readScmDiffSummaryCatalog!(settings,
-          args.modelSelector ? encodeScmDiffSummaryModelOverride(args.modelSelector) : settings['scm.diffSummary.modelProfileOverride'],
+          args.modelSelector ? encodeScmDiffSummaryModelOverride(args.modelSelector) : readScmDiffSummaryRunnerCatalogId(readScmDiffSummaryRunnerChoice(settings)),
           { includeConfigured: true, discoveryTargetKey: args.discoveryTargetKey });
-        const current = await readAccountSettings();
+        const current = await readCatalogSettings();
         if (!catalog || !current || !catalog.isCurrent(current) || !await services.isCurrent()) return { items: [], source: 'unavailable' };
         return { items: [], scmDiffSummaryCatalog: ScmDiffSummaryModelCatalogObservationV1Schema.parse({ profiles: catalog.profiles,
           automaticProfiles: catalog.automaticProfiles, discoveryTargetKeys: catalog.discoveryTargetKeys,
@@ -666,7 +803,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       const backendTargetKey = typeof (args as { backendTargetKey?: unknown }).backendTargetKey === 'string'
         ? (args as { backendTargetKey?: string }).backendTargetKey?.trim() ?? ''
         : '';
-      const limit = (args as { limit?: unknown }).limit;
+      const limit = args.limit;
       const normalizedAgentId = String(agentId ?? '').trim();
       const backendTarget = backendTargetKey
         ? (() => {
@@ -719,7 +856,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
         credentials: params.savedSecretOperationContext?.credentials ?? params.credentials ?? null,
         acpCatalogSnapshot: captured?.catalog,
         savedSecretOperationContext: params.savedSecretOperationContext,
-        probeDeps: params.probeDeps,
       });
       if (probeResult && 'ok' in probeResult) return probeResult;
       await captured?.assertCurrent();
@@ -734,7 +870,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
         : usesConfiguredCompatBackend ? [] : metadataItems;
       const dedupedItems = resolvedItems.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
         .filter((entry, index, all) => all.findIndex((candidate) => candidate.id === entry.id) === index);
-      const bounded = normalizeLimit(limit);
       let providerProjection: Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }> | null = null;
       if (args.includeProviderProjection && args.machineId && backendTargetKey && params.callMachineAction) {
         try {
@@ -754,7 +889,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       await captured?.assertCurrent();
       return {
         ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
-        items: bounded ? dedupedItems.slice(0, bounded) : dedupedItems,
+        items: limitItems(dedupedItems, limit),
         supportsFreeform: shouldUseProbeResult && probeResult ? probeResult.supportsFreeform : false,
         source: shouldUseProbeResult && probeResult
           ? probeResult.source
@@ -778,13 +913,12 @@ export function createCliActionInventoryDeps(params: Readonly<{
         credentials: params.savedSecretOperationContext?.credentials ?? params.credentials ?? null,
         acpCatalogSnapshot: captured?.catalog,
         savedSecretOperationContext: params.savedSecretOperationContext,
-        probeDeps: params.probeDeps,
       });
       await captured?.assertCurrent();
       const probedItems = probeResult ? modeInventoryItemsFromProbeResult(probeResult) : [];
       return {
         ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
-        items: limitItems(dedupeById(probedItems), (args as { limit?: unknown }).limit),
+        items: limitItems(dedupeById(probedItems), args.limit),
         source: probeResult?.source ?? 'unavailable',
         ...(args.probe && probeResult ? { probeObservation: AgentSessionModesProbeObservationSchema.parse(probeResult) } : {}),
       };
@@ -806,7 +940,6 @@ export function createCliActionInventoryDeps(params: Readonly<{
         credentials: params.savedSecretOperationContext?.credentials ?? params.credentials ?? null,
         acpCatalogSnapshot: captured?.catalog,
         savedSecretOperationContext: params.savedSecretOperationContext,
-        probeDeps: params.probeDeps,
       };
       const probeResult = usesMachineProbe
         ? await probeMachineInventory({ args, context, agentId: probeAgentId, backendTarget,
@@ -830,7 +963,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       });
       return {
         ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}),
-        items: limitItems(items, (args as { limit?: unknown }).limit),
+        items: limitItems(items, args.limit),
         source,
         ...(args.probe && probeResult ? { probeObservation: AgentConfigOptionsProbeObservationSchema.parse(probeResult) } : {}),
       };
@@ -855,18 +988,21 @@ export function createCliActionInventoryDeps(params: Readonly<{
     },
     spawnConnectedServicesList: async (args, context) => {
       const normalizedAgentId = normalizeStringValue((args as { agentId?: unknown }).agentId);
-      const [{ connectedServiceProfileKey }, { resolveSpawnConnectedServicesDefaults }, { readActiveConnectedAccountCatalog }, { fetchAccountProfile }, { resolveCatalogAgentConnectedAccountServiceIds }] = await Promise.all([import("@happier-dev/agents"), import("@/session/services/spawnConnectedServicesDefaults"), import("@/settings/connectedAccounts/hydrateConnectedAccountCatalog"), import("@/api/accountProfile"), import("@/agent/catalog/registry")]);
+      const [{ connectedServiceProfileKey, applyProjectedCredentialKindRestrictions }, { resolveSpawnConnectedServicesDefaults }, { readActiveConnectedAccountCatalog }, { fetchAccountProfile }, { resolveCatalogAgentConnectedAccountServiceIds }] = await Promise.all([import("@happier-dev/agents"), import("@/session/services/spawnConnectedServicesDefaults"), import("@/settings/connectedAccounts/hydrateConnectedAccountCatalog"), import("@/api/accountProfile"), import("@/agent/catalog/registry")]);
       const supportedServiceIds = resolveCatalogAgentConnectedAccountServiceIds(normalizedAgentId);
       if (supportedServiceIds.length === 0) {
         return { ...(normalizedAgentId ? { agentId: normalizedAgentId } : {}), supportedServiceIds: [], items: [] };
       }
       const agentId = normalizedAgentId;
-      const operationContext = params.savedSecretOperationContext;
-      const credentials = operationContext?.credentials ?? params.credentials;
-      if (!credentials) {
+      const availableCredentials = params.savedSecretOperationContext?.credentials ?? params.credentials;
+      if (!availableCredentials) {
         const { ConnectedServicesDefaultUnavailableError } = await import("@/session/services/spawnConnectedServicesDefaults");
         throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
       }
+      const custody = resolveRequesterSavedSecretActionCustody({ credentials: availableCredentials,
+        authorization: context?.externalActionExecutionAuthorization, operationContext: params.savedSecretOperationContext });
+      const operationContext = custody.operation;
+      const credentials = custody.credentials;
       const authorize = params.authorizeConnectedAccountRequest;
       const authorizeRequest = authorize ? (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
         authorize(context, request) : undefined;
@@ -884,19 +1020,22 @@ export function createCliActionInventoryDeps(params: Readonly<{
         store.assertCurrent();
       };
       await assertCurrent();
-      const purposeCatalog = await runWithServerHttpBaseUrl(store.serverHttpBaseUrl, () => readActiveConnectedAccountCatalog({
+      const includeDefaults = args.includeDefaults !== false;
+      const purposeCatalog = includeDefaults ? await runWithServerHttpBaseUrl(store.serverHttpBaseUrl, () => readActiveConnectedAccountCatalog({
         ...storeInput, key: 'purposes',
-      }));
+      })) : null;
       await assertCurrent();
-      if (purposeCatalog.status !== 'ready' || purposeCatalog.record.key !== 'purposes') {
+      if (purposeCatalog && (purposeCatalog.status !== 'ready' || purposeCatalog.record.key !== 'purposes')) {
         const { ConnectedServicesDefaultUnavailableError } = await import("@/session/services/spawnConnectedServicesDefaults");
-        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable');
+        throw new ConnectedServicesDefaultUnavailableError('connected_account_purpose_catalog_unavailable', 'purpose_binding',
+          purposeCatalog.status === 'unavailable' ? purposeCatalog.reason : undefined);
       }
-      const accountProfile = params.accountProfile !== undefined ? params.accountProfile
-        : await runWithServerHttpBaseUrl(store.serverHttpBaseUrl, () => fetchAccountProfile({ token: credentials.token,
+      const accountProfile = await runWithServerHttpBaseUrl(store.serverHttpBaseUrl, () => fetchAccountProfile({ token: credentials.token,
           signal: context?.signal, authorizeRequest }));
       await assertCurrent();
-      const accountSettings = await readAccountSettings();
+      const accountSettings = includeDefaults
+        ? operationContext ? operationContext.readSnapshot()?.settings ?? null : await readAccountSettings()
+        : null;
       await assertCurrent();
       // Labels are optional display hints. Partial catalogs retain readable
       // neighbors; unavailable metadata must not withdraw credential inventory.
@@ -923,7 +1062,11 @@ export function createCliActionInventoryDeps(params: Readonly<{
         (byServiceId[serviceId] ??= []).push(account);
         return byServiceId;
       }, {});
-      const normalizedProfileOptionsByServiceId = Object.fromEntries(
+      const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+      const declaration = readCurrentContributionRegistry().agentDefinitionsById.get(agentId);
+      const { projectAgentConnectedAccounts } = await import('@/plugins/projection/registry/projection/v2');
+      const connectedAccounts = declaration ? projectAgentConnectedAccounts(declaration) : [];
+      const normalizedProfileOptionsByServiceId = applyProjectedCredentialKindRestrictions({ connectedAccounts, optionsByServiceId: Object.fromEntries(
         Object.entries(profileOptionsByServiceId).map(([serviceId, accounts]) => [
           serviceId,
           (accounts ?? []).map((account) => ({
@@ -940,7 +1083,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
               ?? account.ref.accountId,
           })),
         ]),
-      );
+      ) });
       const groupOptionsByServiceId = Object.fromEntries(
         supportedServiceIds.map((serviceId) => [
           serviceId,
@@ -961,11 +1104,11 @@ export function createCliActionInventoryDeps(params: Readonly<{
             })),
         ]),
       );
-      const defaultBindings = resolveSpawnConnectedServicesDefaults({
+      const defaultBindings = purposeCatalog ? resolveSpawnConnectedServicesDefaults({
         accountSettings,
         agentId,
         purposeCatalog,
-      });
+      }) : null;
       const includeUnavailable = (args as { includeUnavailable?: unknown }).includeUnavailable === true;
       const profileItems = Object.entries(normalizedProfileOptionsByServiceId).flatMap(([serviceId, options]) => (
         options
@@ -992,9 +1135,9 @@ export function createCliActionInventoryDeps(params: Readonly<{
         || '';
       const directory = normalizeStringValue((args as { directory?: unknown }).directory)
         || await readCurrentSessionValue('path')
-        || process.cwd();
+        || sessionWorkingDirectory();
       if (!params.callMachineAction || !machineId || !agentId) return { ok: false, items: [], preview: null };
-      const { projectSpawnMcpServersPreviewInventory } = await import("./resolveSpawnMcpServersPreviewInventory");
+      const { projectSpawnMcpServersPreviewInventory } = await import("@happier-dev/session-core/state");
       return projectSpawnMcpServersPreviewInventory(await params.callMachineAction({ machineId, serverId: context?.serverId ?? params.serverId,
         method: RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW, request: { machineId, directory, agentId,
           ...((args as { selection?: unknown }).selection !== undefined ? { selection: args.selection } : {}) },
@@ -1024,5 +1167,25 @@ export function createCliActionInventoryDeps(params: Readonly<{
         : [];
       return { sessionId, items };
     },
-  };
+  } satisfies Pick<
+  ActionExecutorDeps,
+  | 'pathsListRecent'
+  | 'machinesList'
+  | 'machineDetail'
+  | 'deploymentSuggestionTargets'
+  | 'deploymentSuggestionForges'
+  | 'machineRecipesRead'
+  | 'serversList'
+  | 'reviewEnginesList'
+  | 'agentsBackendsList'
+  | 'agentsConnectedDefaultRoutesRead'
+  | 'readAccountAcpCatalog'
+  | 'agentsModelsList'
+  | 'sessionModesList'
+  | 'agentsConfigOptionsList'
+  | 'agentsSessionModesList'
+  | 'spawnProfilesList'
+  | 'spawnConnectedServicesList'
+  | 'spawnMcpServersPreview'
+> & Required<Pick<ActionExecutorDeps, 'readAccountAcpCatalog' | 'agentsModelsList' | 'machinesList' | 'spawnConnectedServicesList'>>;
 }

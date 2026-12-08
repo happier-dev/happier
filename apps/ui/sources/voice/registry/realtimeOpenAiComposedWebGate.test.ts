@@ -1,3 +1,4 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { waitForTestEvent } from '@/dev/testkit';
 import * as React from 'react';
 import { createOpenAiVoiceRuntimeEnvironment, type OpenAiMintTransport } from '@/dev/testkit/harness/openAiVoiceRuntime';
@@ -5,13 +6,13 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEncoding } from 'js-tiktoken';
 import { z } from 'zod/mini';
-import { type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
+import { type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { log } from '@/log';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -73,17 +74,14 @@ import {
 
 import * as realtimeMicSession from '@/voice/runtime/mic/createRealtimeMicSession';
 import { createVoiceHistoryConsumer } from '@/voice/history/voiceHistoryConsumer';
-import {
-  createDefaultVoiceHistoryConsumerFromRuntime,
-  type DefaultVoiceHistoryRuntime,
-} from '@/voice/history/defaultVoiceHistoryConsumer';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
 import { VoiceSessionRuntime } from '@/voice/session/VoiceSessionRuntime';
-import { getVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleControllerStore';
+import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { createBuiltinVoiceAdapterAssembly } from '@/voice/adapters/registerBuiltinVoiceAdapters';
+import { createBuiltinVoiceAdapterAssembly } from '@/dev/testkit/harness/builtinVoiceAdapters';
 import {
   readCanonicalVoiceTranscriptSnapshot,
 } from '@/voice/transcript/voiceConversationTranscript';
@@ -94,7 +92,7 @@ import {
 import { getCurrentBundledConversationRuntimeHost } from './bundledConversationRuntimeHost';
 
 import { getExternalVoiceProviderRegistration, subscribeExternalVoiceProviderRegistrations } from './externalVoiceProviderRegistrations';
-import { subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionSnapshot, setVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -452,15 +450,340 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   let allowedTranscriptMessageUrls: Set<string>;
   let accountConnection: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['accountConnection'];
   let purposes: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['purposes'];
+  const voiceRequest = vi.fn<(path: string) => Response | undefined>();
   // Connected Account credential tests live in the nested suite below; every other
   // case composes the approved SavedSecret source.
   beforeEach(async context => {
+    voiceRequest.mockReset();
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
+      voiceRequest,
     });
     ({ transcriptRequest, sessionHttp, homeRequest, allowedTranscriptMessageUrls, accountConnection, purposes } = environment);
   });
   afterEach(async () => { await environment?.dispose(); });
+
+  it('connects to the selected custom Provider origin with only its bound bearer', async () => {
+    const [{ once }, { WebSocket, WebSocketServer }, { TestVoiceAudioContext },
+      { createAccountProviderActionExecuteV1 }, { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 },
+      { createPlainAccountEncryptionCurrentnessFixture }, { formatSharedSavedSecretRefV1 },
+      { normalizeCustomProviderTemplateV1 }, { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 }] = await Promise.all([
+      import('node:events'), import('ws'), import('@/dev/testkit/harness/voiceWebRtcHarness'),
+      import('@happier-dev/protocol/providers/connections/accountProviderActionV1'),
+      import('@happier-dev/protocol/providers/connections/connectionRowsV1'),
+      import('@/dev/testkit/fixtures/accountEncryptionCurrentness'),
+      import('@happier-dev/protocol/account/settings/savedSecretReferenceV1'),
+      import('@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1'),
+      import('@happier-dev/protocol/providers/capabilities/v1'),
+    ]);
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    const connectionId = 'pc_voice_loopback';
+    const secretId = 'voice-loopback-key';
+    const secretRef = formatSharedSavedSecretRefV1(secretId);
+    const bearer = 'loopback-test-bearer';
+    const handshakes: Readonly<{ url: string | undefined; protocol: string | undefined }>[] = [];
+    server.on('connection', (socket, request) => {
+      handshakes.push({ url: request.url, protocol: request.headers['sec-websocket-protocol'] });
+      socket.on('message', data => {
+        if (JSON.parse(String(data)).type === 'session.update') {
+          socket.send(JSON.stringify({ type: 'session.updated', event_id: 'configured', session: { id: 'sess_custom' } }));
+        }
+      });
+    });
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', WebSocket);
+    let composed: Awaited<ReturnType<typeof environment.createRuntime>> | undefined;
+    try {
+      let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+      const link = createAccountProviderActionExecuteV1({
+        assertCurrent() {}, readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+        async writeCatalog(input) { catalog = input.catalog; return { status: 'updated' }; },
+        readDefinitions: async () => [], now: () => 1,
+      });
+      const template = normalizeCustomProviderTemplateV1({
+        name: 'Loopback voice', protocol: OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1,
+        baseUrl: `http://127.0.0.1:${address.port}/voice/realtime`, credentialStyle: 'bearer', catalog: 'manual',
+      });
+      const linked = await link({ actionId: 'providers.connections.create_custom', input: {
+        action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, manualModels: [], template,
+      } }, {});
+      expect(linked, JSON.stringify(linked)).toMatchObject({ ok: true });
+      voiceRequest.mockImplementation(path => {
+        if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
+          return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } });
+        }
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [{
+          resourceId: secretId, encryptionMode: 'plain', recipientEnvelope: null,
+          storedContent: { t: 'plain', v: { v: 1, name: 'Loopback voice key', kind: 'apiKey', value: bearer } },
+          entry: { ref: secretRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'openai-composed-account',
+            name: 'Loopback voice key', kind: 'apiKey', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }] });
+      });
+      const providerId = openAiEntry().providerId;
+      const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+      const provider = voice.providers[providerId]!;
+      await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+        ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'custom', providerConnectionId: connectionId },
+      } } });
+
+      composed = await environment.createRuntime(browser);
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      expect(handshakes).toEqual([{ url: '/voice/realtime?model=gpt-realtime', protocol: `realtime,openai-insecure-api-key.${bearer}` }]);
+      await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
+      voiceRequest.mockClear();
+
+      const retargeted = await link({ actionId: 'providers.connections.endpoint.set', input: {
+        action: 'setEndpointOverride', connectionId, expectedRevision: catalog.connections[0]!.revision,
+        endpointTemplateId: template.endpointTemplates[0]!.id, scope: 'account',
+        baseUrl: `http://localhost:${address.port}/retargeted`,
+      } }, {});
+      expect(retargeted, JSON.stringify(retargeted)).toMatchObject({ ok: true });
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' });
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({ status: 'disconnected', errorMessage: 'provider_account_grant_stale' });
+      expect(handshakes).toHaveLength(1);
+      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/account/saved-secrets/resources/materials');
+      expect(composed.requestAccountOperation).not.toHaveBeenCalled();
+      expect(environment.providerFetch).not.toHaveBeenCalled();
+      expect(voiceRequest).not.toHaveBeenCalledWith('/v1/voice/token');
+    } finally {
+      await composed?.runtime.dispose();
+      composed?.hostLease.revoke();
+      browser.restore();
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('starts paid Voice with OpenAI disabled and clears the dock warning at End', async () => {
+    const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    const mintRequests = vi.fn(() => Response.json({ allowed: true, token: 'hosted-test-token',
+      leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+      endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' }));
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') return mintRequests();
+      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      if (path === '/v1/voice/balance') return Response.json({ remainingSeconds: 55, monthlyIncludedSeconds: 60,
+        packRemainingSeconds: 0, resetsAt: '2027-01-01T00:00:00.000Z', planId: null, status: 'low', canPurchaseTopUp: false });
+    });
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
+    } } });
+    const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+    const { createDefaultVoiceProviderRegistry } = await import('./defaultRegistry');
+    const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
+      await import('./externalVoiceProviderRegistrations');
+    const projection = {};
+    replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const assembly = createBuiltinVoiceAdapterAssembly();
+    const lifecycle = createVoiceSessionLifecycleController({
+      getRegistry: getVoiceAdapterRegistry,
+      activateProvider: id => assembly.activateProvider(id),
+    });
+    lifecycle.setConfiguredProviderId(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    setVoiceSessionLifecycleController(lifecycle);
+    // VoiceSessionRuntime normally connects the mounted lifecycle to the public store.
+    const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const dock = await renderScreen(React.createElement(Dock));
+    try {
+      expect(createDefaultVoiceProviderRegistry().get(providerId)).toBeNull();
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(mintRequests).toHaveBeenCalledOnce();
+      const active = getVoiceSessionSnapshot();
+      expect(active).toMatchObject({ adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID, status: 'connected', hostedLeaseWarningMinutes: 1 });
+      expect(dock.findByType(VoiceGlance).props.model).toMatchObject({ hostedLeaseWarningMinutes: 1 });
+      expect(dock.findByTestId('voice-glance-quota-low'), dock.getTextContent()).not.toBeNull();
+      expect(dock.findByTestId('voice-glance-switch-own-stack')).not.toBeNull();
+      expect(dock.findByTestId('voice-glance-add-minutes')).toBeNull();
+      expect(dock.findByTestId('voice-glance-transport-end')).not.toBeNull();
+      const controlSessionId = active.sessionId;
+      if (!controlSessionId) throw new Error('The active hosted attempt has no control session');
+      await act(async () => { await lifecycle.stop(controlSessionId); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected' });
+      expect(getVoiceSessionSnapshot()).not.toHaveProperty('hostedLeaseWarningMinutes', 1);
+      expect(dock.findByTestId('voice-glance-quota-low')).toBeNull();
+    } finally {
+      await dock.unmount();
+      unsubscribe();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      await assembly.dispose();
+      removeExternalVoiceProviderRegistration(projection);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([200, 503])('settles a hosted synthesis refusal in the mounted Voice dock after completion HTTP %s', async (completionStatus) => {
+    const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+    const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+    const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+    const { t } = await import('@/text');
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+    const mint = vi.fn(() => Response.json({ allowed: true, token: 'hosted-test-token',
+      leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+      endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' }));
+    const complete = vi.fn(() => Response.json({ ok: completionStatus === 200 }, { status: completionStatus }));
+    voiceRequest.mockImplementation(path => {
+      if (path === '/v1/voice/token') return mint();
+      if (path === '/v1/voice/session/complete') return complete();
+    });
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+      ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode: 'happier' },
+    } } });
+    const composed = await environment.createRuntime(browser);
+    const lifecycle = createVoiceSessionLifecycleController({ getRegistry: getVoiceAdapterRegistry });
+    lifecycle.setConfiguredProviderId(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    setVoiceSessionLifecycleController(lifecycle);
+    const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+    function Dock() {
+      const model = useVoiceSurfaceModel({ variant: 'sidebar', sessionId: null });
+      return model ? React.createElement(VoiceGlance, { model, presentation: 'companion' }) : null;
+    }
+    const dock = await renderScreen(React.createElement(Dock));
+    try {
+      await act(async () => { await lifecycle.toggle(null); });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', hostedLeaseWarningMinutes: 1 });
+
+      const code = 'voice_tts_provider_configuration_invalid';
+      await act(async () => {
+        const socket = XaiVoiceWebSocket.instances.at(-1)!;
+        socket.emit('message', { data: JSON.stringify({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted' } }) });
+        // A terminal control frame can be discarded when the SDK immediately reports the remote close.
+        socket.emit('close', { code: 1008, reason: code });
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({
+          status: 'error', errorCode: code, errorMessage: code, errorRecoveryAction: 'none',
+        }));
+      });
+      expect(dock.findByType(VoiceGlance).props.model).toMatchObject({ subtitle: t('settingsVoice.local.machineErrors.tts_failed') });
+      expect(dock.findByTestId('voice-glance-quota-low')).toBeNull();
+      expect(mint).toHaveBeenCalledOnce();
+      expect(complete).toHaveBeenCalledOnce();
+    } finally {
+      await dock.unmount();
+      unsubscribe();
+      await lifecycle.dispose();
+      setVoiceSessionLifecycleController(null);
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { billingMode: 'happier', opening: 'listen' },
+    { billingMode: 'happier', opening: 'context' },
+    { billingMode: 'byo', opening: 'welcome' },
+  ] as const)('admits Session sends only after person input during a $billingMode $opening opening', async ({ billingMode, opening }) => {
+    const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    if (billingMode === 'happier') {
+      vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
+      voiceRequest.mockImplementation(path => {
+        if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'hosted-test-token',
+          leaseId: 'hosted-test-lease', bindingNonce: 'hosted-test-binding', expiresAtMs: Date.now() + 55_000,
+          endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
+        if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
+      });
+    }
+    const providerId = openAiEntry().providerId;
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const provider = voice.providers[providerId]!;
+    await environment.configureVoice({ ...voice, welcome: { ...voice.welcome, enabled: true, mode: 'immediate' },
+      providers: { ...voice.providers, [providerId]: {
+        ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode },
+      } } });
+    const composed = await environment.createRuntime(browser);
+    try {
+      const starting = composed.adapter.start({
+        sessionId: '', requestedTargetSessionAddress: null, initialContext: 'Current screen context',
+      });
+      const peer = billingMode === 'byo' ? await browser.peerCreated() : null;
+      await peer?.dataChannelCreated;
+      peer?.channel.open();
+      await starting;
+      expect(composed.adapter.getSnapshot()).toMatchObject({ status: 'connected' });
+      const socket = billingMode === 'happier' ? XaiVoiceWebSocket.instances.at(-1)! : null;
+      const channel = peer?.channel;
+      const transport = socket ?? channel;
+      if (!transport) throw new Error('Expected the selected provider transport');
+      const subscribe = socket ? XaiVoiceWebSocket.subscribe : channel!.subscribe;
+      const responseRequests = () => transport.sent.filter(raw => JSON.parse(raw).type === 'response.create').length;
+      const responseRequestsAtOpen = responseRequests();
+      const emit = (event: Readonly<Record<string, unknown>>) => {
+        const data = JSON.stringify(event);
+        if (socket) socket.emit('message', { data });
+        else channel!.message(data);
+      };
+      const responseCreated = (id: string) => emit({ type: 'response.created', event_id: `${id}_created`,
+        response: { id, status: 'in_progress' } });
+      const toolCall = (responseId: string, callId: string, name: string, args: object) => emit({
+        type: 'response.done', event_id: `${responseId}_done`, response: { id: responseId, status: 'completed', output: [{
+          type: 'function_call', call_id: callId, name, arguments: JSON.stringify(args),
+        }] },
+      });
+      const result = async (callId: string) => {
+        const sent = await waitForTestEvent(subscribe, () => transport.sent,
+          raw => readOpenAiFunctionCallOutputIds(raw).includes(callId));
+        return JSON.parse(sent.map(raw => JSON.parse(raw)).find(event => event.item?.call_id === callId).item.output);
+      };
+
+      if (opening === 'context') {
+        expect(composed.adapter.sendContextText).toBeTypeOf('function');
+        composed.adapter.sendContextText?.({ sessionId: composed.controlSessionId, text: 'Current Session selection' });
+        await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() >= 1);
+      }
+      if (opening !== 'listen') {
+        expect(responseRequests()).toBe(1);
+        responseCreated('opening');
+        toolCall('opening', 'opening-write', 'sendSessionMessage', { message: 'Unexpected startup message' });
+        expect(await result('opening-write')).toMatchObject({ ok: false, errorCode: 'voice_tool_requires_user_input' });
+        await waitForTestEvent(subscribe, () => transport.sent, () => responseRequests() === 2);
+        responseCreated('opening_followup');
+        emit({ type: 'response.done', event_id: 'opening_followup_done', response: { id: 'opening_followup', status: 'completed', output: [] } });
+      }
+
+      emit({ type: 'input_audio_buffer.committed', event_id: 'person_committed', item_id: 'person_input' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'person_final', item_id: 'person_input',
+        transcript: 'Send a message to the missing Session' });
+      responseCreated('reply');
+      toolCall('reply', 'person-write', 'sendSessionMessage', { sessionId: 'missing-session', message: 'Hello' });
+      expect(await result('person-write')).toMatchObject({ ok: false, errorCode: 'session_lookup_incomplete' });
+      if (opening === 'listen') expect(responseRequestsAtOpen).toBe(0);
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('fences an Account-retired real OpenAI attempt before retained current-UI read or command tool calls can reach A or B', async () => {
     const browser = installVoiceWebRtcBrowserBoundary();
@@ -529,7 +852,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const controller = getVoiceSessionLifecycleController();
       if (!controller) throw new Error('Expected the real Voice lifecycle controller.');
       const tools = getCurrentBundledConversationRuntimeHost()?.getRealtimeClientToolDefinitions({
-        effectCalls: 'stable_ids',
         exposure: 'voice_assistant',
       }) ?? [];
       expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([
@@ -588,9 +910,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(readOpenAiFunctionCallOutputIds(browser.peer.channel.sent))
         .toEqual(functionCallOutputIdsBeforeRetirement);
       expect(openSurface).not.toHaveBeenCalled();
-      await waitForTestEvent(controller.subscribe!, () => {
+      // AppShell may replace its retired controller. Observe the published
+      // Voice state rather than the disposed controller's retained snapshot.
+      await waitForTestEvent(subscribeToVoiceSessionSnapshot, () => {
         expect(browser.micTrack.stop).toHaveBeenCalledTimes(1);
-        expect(controller.getSnapshot().status).toBe('disconnected');
+        expect(getVoiceSessionSnapshot().status).toBe('disconnected');
       });
 
       accountB = await restoreServerAccountForTest({
@@ -717,8 +1041,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         providerId: 'happier.voice.openai/realtime-openai',
         requestedTargetSessionId: null,
       })).resolves.toEqual({
-        conversationSessionId: null,
-        conversationServerId: null,
+        conversationSessionId: binding!.conversationSessionAddress.sessionId,
+        conversationServerId: binding!.conversationSessionAddress.serverId,
       });
 
       browser.peer.channel.message(JSON.stringify({
@@ -765,7 +1089,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const getUserMedia = vi.mocked(
       globalThis.navigator.mediaDevices.getUserMedia,
     );
-    const providerFetch = vi.mocked(globalThis.fetch);
+    const providerFetch = environment.providerFetch;
 
     try {
       await composed.runtime.adapter.start({
@@ -806,7 +1130,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const getUserMedia = vi.mocked(
       globalThis.navigator.mediaDevices.getUserMedia,
     );
-    const providerFetch = vi.mocked(globalThis.fetch);
+    const providerFetch = environment.providerFetch;
 
     try {
       await expect(composed.runtime.adapter.start({
@@ -837,7 +1161,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     ['switches', 'account-b' as string | null],
     ['deletes', null],
   ] as const)(
-    'fences an OpenAI Connected Account attempt that %s before client-auth issuance',
+    'retains an admitted client-auth failure when its Connected Account %s and uses the next selection on Start',
     async (_change, invalidatedBinding) => {
       await environment.installConnectedAccountSettings();
       await environment.selectConnectedAccount('account-a');
@@ -886,19 +1210,19 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           new Error('credential_unavailable'),
           { code: 'credential_unavailable' },
         ));
-        await expect(firstStart).resolves.toMatchObject({ code: 'voice_account_operation_cancelled' });
+        await expect(firstStart).resolves.toMatchObject({ code: 'service_temporarily_unavailable' });
 
         expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
           status: 'error',
-          errorCode: 'voice_account_operation_cancelled',
-          errorMessage: 'voice_account_operation_cancelled',
+          errorCode: 'service_temporarily_unavailable',
+          errorMessage: 'service_temporarily_unavailable',
         });
         expect(browser.micSession.ensureActive).not.toHaveBeenCalled();
         expect(getUserMedia).not.toHaveBeenCalled();
         expect(peerConstructor).not.toHaveBeenCalled();
         expect(browser.peers).toEqual([]);
         expect(request).toHaveBeenCalledOnce();
-        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expect(environment.providerFetch).not.toHaveBeenCalled();
         expect(openAiSessionUpdates(browser.peers.flatMap(peer => peer.channel.sent))).toEqual([]);
 
         binding = 'account-b';
@@ -987,7 +1311,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         await firstResourcePreparationEntered.promise;
         expect(requestBindings).toEqual(['account-a']);
         expect(request).toHaveBeenCalledOnce();
-        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expect(environment.providerFetch).not.toHaveBeenCalled();
         expect(browser.micSession.ensureActive).toHaveBeenCalledOnce();
         expect(getUserMedia).toHaveBeenCalledOnce();
         expect(peerConstructor).not.toHaveBeenCalled();
@@ -1074,7 +1398,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           });
         });
         const callAuthorizations: string[] = [];
-        vi.mocked(globalThis.fetch).mockImplementation(async (
+        environment.providerFetch.mockImplementation(async (
           input: URL | RequestInfo,
           init?: RequestInit,
         ) => {
@@ -1212,7 +1536,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         });
       });
       const callAuthorizations: string[] = [];
-      vi.mocked(globalThis.fetch).mockImplementation(async (
+      environment.providerFetch.mockImplementation(async (
         input: URL | RequestInfo,
         init?: RequestInit,
       ) => {
@@ -1983,7 +2307,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const deleteSession = vi.fn(async (sessionId: string) => {
       expect(sessionId).toBe(discoveredSessionId);
       discoveredSessionId = null;
-      return { success: true };
     });
     const consumer = createVoiceHistoryConsumer({
       readScopeKey: () => 'server/account',
@@ -2001,7 +2324,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         storage.getState().sessionMessages[sessionId]?.messagesVersion ?? 0,
       subscribeHistorySources: (listener) => storage.subscribe(() => { listener(); }),
       resolveProviderLabel: () => 'OpenAI Realtime',
-      deleteSession,
       retireLocalSession: (sessionId) =>
         storage.getState().deleteSession(sessionId),
       runCarrierOperation: runVoiceTranscriptHistoryCarrierOperation,
@@ -2021,7 +2343,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await starting;
 
       await consumer.open();
-      await expect(consumer.clear()).resolves.toEqual({ cleared: true });
+      await expect(consumer.clear(deleteSession)).resolves.toEqual({ cleared: true });
       expect(deleteSession).toHaveBeenCalledTimes(1);
       expect(voiceSessionBindingStore.getState().getByControlSessionId(
         composed.controlSessionId,
@@ -2036,112 +2358,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         composed.controlSessionId,
       )).toBeNull();
     } finally {
-      await composed.runtime.dispose();
-      composed.hostLease.revoke();
-      browser.restore();
-    }
-  });
-
-  it('serializes same-device carrier acquisition behind an in-flight whole-history clear', async () => {
-    const browser = installVoiceWebRtcBrowserBoundary();
-    const composed = await environment.createRuntime(browser);
-    const recreatedSessionId = 'voice-history-openai-recreated';
-    const deleteStarted = createDeferredVoid();
-    const releaseDelete = createDeferredVoid();
-    let deleteFinished = false;
-    let discoveredSessionId: string | null = OPENAI_HISTORY_SESSION_ID;
-    const scope = {
-      serverId: getActiveServerSnapshot().serverId,
-      accountId: 'openai-composed-account',
-    } as const satisfies ServerAccountScope;
-    const ensureHistorySession = vi.fn(async (init: RequestInit) => {
-        const sessionId = deleteFinished
-          ? recreatedSessionId
-          : OPENAI_HISTORY_SESSION_ID;
-        return sessionHttp.createSessionFromPost(sessionId, init);
-      });
-    environment.historySessionPost = ensureHistorySession;
-    const deleteSession = vi.fn(async () => {
-      deleteStarted.resolve();
-      await releaseDelete.promise;
-      deleteFinished = true;
-      discoveredSessionId = null;
-      return { success: true };
-    });
-    const runtime: DefaultVoiceHistoryRuntime = {
-      readActiveScope: () => scope,
-      captureAuthority: (capturedScope) =>
-        captureServerRequestAuthorityForServerAccountScope({
-          scope: capturedScope,
-          activeRequest: (path, init, options) => apiSocket.request(path, init, options),
-        }),
-      lookupByTags: async () => (
-        discoveredSessionId ? [{ id: discoveredSessionId }] : []
-      ),
-      hydrateSession: async (sessionId) => ({ kind: 'available', sessionId }),
-      readHydratedSession: (sessionId) =>
-        storage.getState().sessions[sessionId] ?? null,
-      refreshSessionMessages: async () => undefined,
-      loadOlderMessages: async () => ({
-        loaded: 0,
-        hasMore: false,
-        status: 'no_more',
-      }),
-      readMessages: (sessionId) =>
-        readStoredSessionMessages(storage.getState(), sessionId),
-      readMessagesRevision: (sessionId) =>
-        storage.getState().sessionMessages[sessionId]?.messagesVersion ?? 0,
-      subscribeMessages: (listener) => storage.subscribe(() => { listener(); }),
-      deleteSession,
-      retireLocalSession: (sessionId) =>
-        storage.getState().deleteSession(sessionId),
-    };
-    const providerRegistry = {
-      list: () => [],
-      get: () => null,
-    } as unknown as VoiceProviderRegistry;
-    const consumer = createDefaultVoiceHistoryConsumerFromRuntime(
-      runtime,
-      providerRegistry,
-    );
-
-    try {
-      voiceSessionBindingStore.getState().unbind(OPENAI_HISTORY_SESSION_ID);
-      await consumer.open();
-
-      const clearing = consumer.clear();
-      await deleteStarted.promise;
-      const acquiring = composed.hostLease.host.acquireDirectMediaConversation({
-        adapterId: 'happier.voice.openai/realtime-openai',
-        controlSessionId: composed.controlSessionId,
-        requestedTargetSessionAddress: null,
-      });
-
-      expect(ensureHistorySession).not.toHaveBeenCalled();
-      expect(voiceSessionBindingStore.getState().getByControlSessionId(
-        composed.controlSessionId,
-      )).toBeNull();
-
-      releaseDelete.resolve();
-      await expect(clearing).resolves.toEqual({ cleared: true });
-      await expect(acquiring).resolves.toEqual({
-        conversationSessionId: recreatedSessionId,
-      });
-      expect(ensureHistorySession).toHaveBeenCalledTimes(1);
-      expect(voiceSessionBindingStore.getState().getByControlSessionId(
-        composed.controlSessionId,
-      )?.conversationSessionId).toBe(recreatedSessionId);
-      expect(storage.getState().sessions[OPENAI_HISTORY_SESSION_ID])
-        .toBeUndefined();
-      expect(storage.getState().sessions[recreatedSessionId]).toBeDefined();
-    } finally {
-      releaseDelete.resolve();
-      const binding = voiceSessionBindingStore.getState().getByControlSessionId(
-        composed.controlSessionId,
-      );
-      if (binding) {
-        voiceSessionBindingStore.getState().unbind(binding.conversationSessionId);
-      }
       await composed.runtime.dispose();
       composed.hostLease.revoke();
       browser.restore();
@@ -2479,17 +2695,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       browser.peer.channel.open();
       await starting;
 
-      typedTurn = composed.runtime.adapter.sendTextTurn!({
-        controlSessionId: composed.controlSessionId,
-        conversationSessionId: carrierId,
-        text: 'hold final and correction until accepted',
-        localId: 'typed-barrier-final-correction',
-        deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => {
+      typedTurn = composed.runtime.adapter.prepareTextTurn!({ controlSessionId: composed.controlSessionId, conversationSessionId: carrierId, text: 'hold final and correction until accepted' })({ localId: 'typed-barrier-final-correction', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {
           acceptanceStarted.resolve();
           await releaseAcceptance.promise;
-        },
-      });
+        } });
       await acceptanceStarted.promise;
 
       browser.peer.channel.message(JSON.stringify({
@@ -2633,8 +2842,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const releaseAWrite = createDeferredVoid();
     const transcriptWrites: string[] = [];
     let nextTranscriptSequence = 800;
-    let replacementAssembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly> | null = null;
-    let replacementAdapter: ReturnType<typeof createBuiltinVoiceAdapterAssembly>['adapters'][number] | null = null;
+    let replacementAssembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | null = null;
+    let replacementAdapter: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>['adapters'][number] | null = null;
     let replacementBrowser: ReturnType<typeof installVoiceWebRtcBrowserBoundary> | null = null;
     let typedTurn: Promise<void> | null = null;
 
@@ -2697,17 +2906,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       browser.peer.channel.open();
       await starting;
 
-      typedTurn = composed.runtime.adapter.sendTextTurn!({
-        controlSessionId: composed.controlSessionId,
-        conversationSessionId: recreatedCarrierId,
-        text: 'hold canonical projection until acceptance',
-        localId: 'typed-barrier-a',
-        deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => {
+      typedTurn = composed.runtime.adapter.prepareTextTurn!({ controlSessionId: composed.controlSessionId, conversationSessionId: recreatedCarrierId, text: 'hold canonical projection until acceptance' })({ localId: 'typed-barrier-a', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {
           typedAcceptanceStarted.resolve();
           await releaseTypedAcceptance.promise;
-        },
-      });
+        } });
       await typedAcceptanceStarted.promise;
 
       // This final is current and authoritative in A, but its visible projection
@@ -2730,7 +2932,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       vi.stubGlobal('document', Object.freeze({}));
       vi.spyOn(realtimeMicSession, 'createRealtimeMicSession')
         .mockImplementation(replacementBrowser.createMicSession);
-      replacementAssembly = createBuiltinVoiceAdapterAssembly();
+      replacementAssembly = (await createBuiltinVoiceAdapterAssembly());
       const replacementHost = getCurrentBundledConversationRuntimeHost();
       if (!replacementHost) throw new Error('replacement Voice generation did not become current');
       replacementAdapter = getExternalVoiceProviderRegistration(
@@ -2882,6 +3084,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         }),
       },
     }) as never);
+    const carrier = storage.getState().sessions[recreatedCarrierId]!;
+    sessionHttp.replaceSession(recreatedCarrierId, createPlainSessionCurrentProjectionRecordFixture({
+      id: carrier.id, seq: carrier.seq, createdAt: carrier.createdAt, updatedAt: carrier.updatedAt,
+      active: carrier.active, activeAt: carrier.activeAt, metadata: carrier.metadata,
+      metadataVersion: carrier.metadataVersion, agentStateVersion: carrier.agentStateVersion,
+    }));
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser, {
       initialConversationSessionId: recreatedCarrierId,
@@ -2896,8 +3104,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       seq: 901,
       createdAt: 1_700_000_000_000,
     } as const;
-    let replacementAssembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly> | null = null;
-    let replacementAdapter: ReturnType<typeof createBuiltinVoiceAdapterAssembly>['adapters'][number] | null = null;
+    let replacementAssembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | null = null;
+    let replacementAdapter: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>['adapters'][number] | null = null;
     let replacementBrowser: ReturnType<typeof installVoiceWebRtcBrowserBoundary> | null = null;
     let typedTurn: Promise<void> | null = null;
     let oldStopping: Promise<void> | null = null;
@@ -2970,17 +3178,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         }),
       ])));
 
-      typedTurn = composed.runtime.adapter.sendTextTurn!({
-        controlSessionId: composed.controlSessionId,
-        conversationSessionId: recreatedCarrierId,
-        text: 'hold correction projection until acceptance',
-        localId: 'typed-barrier-a-correction',
-        deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => {
+      typedTurn = composed.runtime.adapter.prepareTextTurn!({ controlSessionId: composed.controlSessionId, conversationSessionId: recreatedCarrierId, text: 'hold correction projection until acceptance' })({ localId: 'typed-barrier-a-correction', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {
           typedAcceptanceStarted.resolve();
           await releaseTypedAcceptance.promise;
-        },
-      });
+        } });
       await typedAcceptanceStarted.promise;
 
       // OpenAI emits a repeated completed event for the same item when its
@@ -3004,7 +3205,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       vi.stubGlobal('document', Object.freeze({}));
       vi.spyOn(realtimeMicSession, 'createRealtimeMicSession')
         .mockImplementation(replacementBrowser.createMicSession);
-      replacementAssembly = createBuiltinVoiceAdapterAssembly();
+      replacementAssembly = (await createBuiltinVoiceAdapterAssembly());
       const replacementHost = getCurrentBundledConversationRuntimeHost();
       if (!replacementHost) throw new Error('replacement Voice generation did not become current');
       replacementAdapter = getExternalVoiceProviderRegistration(
@@ -3054,8 +3255,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
       releaseTypedAcceptance.resolve();
       await expect(typedTurn).rejects.toThrow('voice_service_unavailable');
-      await waitForTestEvent(environment.subscribeNetwork, () => expect(transcriptWrites).toHaveLength(2));
+      // The response is intentionally held: its completion notification cannot
+      // announce arrival. Observe the existing HTTP boundary's write signal.
       await aCorrectionWriteStarted.promise;
+      expect(transcriptWrites).toHaveLength(2);
 
       let oldStopSettled = false;
       oldStopping = composed.runtime.adapter.stop({
@@ -3135,8 +3338,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       localId: string;
     }>> = [];
     let nextTranscriptSequence = 700;
-    let replacementAssembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly> | null = null;
-    let replacementAdapter: ReturnType<typeof createBuiltinVoiceAdapterAssembly>['adapters'][number] | null = null;
+    let replacementAssembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>> | null = null;
+    let replacementAdapter: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>['adapters'][number] | null = null;
     let replacementBrowser: ReturnType<typeof installVoiceWebRtcBrowserBoundary> | null = null;
     let oldDisposalSettled = false;
 
@@ -3236,7 +3439,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       // make this replacement survive merely by sharing capture ownership.
       vi.spyOn(realtimeMicSession, 'createRealtimeMicSession')
         .mockImplementation(replacementBrowser.createMicSession);
-      replacementAssembly = createBuiltinVoiceAdapterAssembly();
+      replacementAssembly = (await createBuiltinVoiceAdapterAssembly());
       const replacementHost = getCurrentBundledConversationRuntimeHost();
       if (!replacementHost) throw new Error('replacement Voice generation did not become current');
       replacementAdapter = getExternalVoiceProviderRegistration(

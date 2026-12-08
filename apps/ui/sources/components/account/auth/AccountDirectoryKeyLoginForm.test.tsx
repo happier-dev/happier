@@ -3,22 +3,23 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
-import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { cancelPendingDirectoryHomeEnrollment } from '@/sync/ops/accountDirectory/enrollDirectoryHome';
 
+import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
+import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+
 installTokenStorageWebPlatformMocks();
+const keyLoginSecret = vi.hoisted(() => new Uint8Array(32));
+// Only generated key randomness is fixed; login, credential custody and label opening stay real.
+vi.mock('@/platform/cryptoRandom', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/platform/cryptoRandom')>(),
+    getRandomBytesAsync: async () => keyLoginSecret.slice(),
+}));
 const boundary = vi.hoisted(() => ({ request: vi.fn() }));
 const modalBoundary = vi.hoisted(() => ({ show: vi.fn(() => 'generated-key-backup') }));
-vi.mock('@/sync/http/client', () => ({
-    createServerFetchAtEndpoint: (options: { endpointUrl: string }) => (path: string, init?: RequestInit) => boundary.request(options.endpointUrl, path, init),
-    serverFetch: (path: string, init?: RequestInit) => boundary.request('ambient', path, init),
-}));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-// No AuthProvider is mounted; the continuation reads auth refresh from context.
-vi.mock('@/auth/context/AuthContext', () => ({
-    useAuth: () => ({ refreshFromActiveServer: async () => {} }),
-}));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async () => {
@@ -26,15 +27,60 @@ vi.mock('@/modal', async () => {
     return { ...module, Modal: { ...module.Modal, show: modalBoundary.show } };
 });
 
-import { AccountDirectoryKeyLoginForm } from './AccountDirectoryKeyLoginForm';
+const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { AccountDirectoryKeyLoginForm } = await import('./AccountDirectoryKeyLoginForm');
+
+function renderForm(form: React.ReactElement) {
+    return renderScreen(<AuthProvider initialCredentials={null}>{form}</AuthProvider>);
+}
+function directoryChallenge(origin: string, serverIdentityId: string) {
+    return Response.json(keyChallengeV2Fixture({
+        challengeId: 'directory-challenge', nonce: 'nonce',
+        audience: { origin, serverIdentityId },
+    }));
+}
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { t } from '@/text';
 
 let restore: () => void;
+let restoreLocks: () => void;
 let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
-beforeEach(() => { restore = installLocalStorageMock().restore; modalBoundary.show.mockClear(); boundary.request.mockReset(); });
-afterEach(async () => { await screen?.unmount(); screen = undefined; await cancelPendingDirectoryHomeEnrollment(); restore(); });
+beforeEach(() => {
+    restore = installLocalStorageMock().restore;
+    restoreLocks = installWebLockManagerMock().restore;
+    modalBoundary.show.mockClear();
+    boundary.request.mockReset();
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        return boundary.request(url.origin, `${url.pathname}${url.search}`, init);
+    });
+});
+afterEach(async () => { await screen?.unmount(); screen = undefined; await cancelPendingDirectoryHomeEnrollment(); resetRuntimeFetch(); restoreLocks(); restore(); });
+
+it.each(['login', 'provision'] as const)('keeps a reached service refusal distinct from unreachability during %s', async (mode) => {
+    const fixture = createDirectoryHttpFixture();
+    boundary.request.mockImplementation(async (_endpoint: string, path: string) => {
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        return Response.json({ error: 'invalid_request' }, { status: 409 });
+    });
+    const onResult = vi.fn();
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+        mode={mode} intent={{ kind: 'refresh' }} onBack={() => {}} onResult={onResult} />);
+    if (mode === 'login') {
+        await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
+        await screen.pressByTestIdAsync('restore-manual-submit');
+    }
+    await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ kind: 'relink_required' })));
+    expect(screen.getTextContent()).toContain(t('errors.operationFailed'));
+    expect(screen.getTextContent()).not.toContain(t('welcome.serverUnavailableTitle'));
+    expect(screen.getTextContent()).not.toContain(t('welcome.signInServiceUnavailableTitle'));
+    if (mode === 'provision') {
+        expect(screen.findByType(SurfaceStateCard).props.title).toBe(t('common.error'));
+    }
+});
 
 it('retains the chosen Home through exact Account reauthentication', async () => {
-    const fixture = createDirectoryHttpFixture();
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
     fixture.state.homes.push({ ...fixture.home, homeServerIdentityId: 'srv_other', label: 'Other Home',
         canonicalServerUrl: 'https://other.test',
         connectionDescriptor: { ...fixture.home.connectionDescriptor, homeServerIdentityId: 'srv_other',
@@ -43,16 +89,12 @@ it('retains the chosen Home through exact Account reauthentication', async () =>
     fixture.state.preferredHomeServerIdentityId = null;
     fixture.state.homes = fixture.state.homes.map((home) => ({ ...home, preferred: false }));
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
-        if (path === '/v1/auth/account-directory/challenge') return new Response(JSON.stringify({
-            challengeId: 'directory-challenge', nonce: 'nonce', issuedAt: new Date().toISOString(),
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            audience: { origin: fixture.service.canonicalServerUrl, serverIdentityId: fixture.service.serverIdentityId },
-        }));
-        if (path === '/v1/auth/account-directory') return new Response(JSON.stringify({ token: 'directory-token' }));
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
         return fixture.request(endpoint, path, init);
     });
     const onResult = vi.fn();
-    screen = await renderScreen(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
         intent={{ kind: 'enter', target: { kind: 'automatic' } }} onBack={() => {}} onResult={onResult} />);
     const login = async () => {
         await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });
@@ -71,18 +113,14 @@ it('retains the chosen Home through exact Account reauthentication', async () =>
 });
 
 it('authenticates a generated key and continues without an extra success tap', async () => {
-    const fixture = createDirectoryHttpFixture();
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
-        if (path === '/v1/auth/account-directory/challenge') return new Response(JSON.stringify({
-            challengeId: 'directory-challenge', nonce: 'nonce', issuedAt: new Date().toISOString(),
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            audience: { origin: fixture.service.canonicalServerUrl, serverIdentityId: fixture.service.serverIdentityId },
-        }));
-        if (path === '/v1/auth/account-directory') return new Response(JSON.stringify({ token: 'directory-token' }));
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
         return fixture.request(endpoint, path, init);
     });
     const onResult = vi.fn();
-    screen = await renderScreen(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory" mode="provision"
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory" mode="provision"
         intent={{ kind: 'enter', target: { kind: 'automatic' } }} onBack={() => {}} onResult={onResult} />);
     await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ kind: 'approval_required' })));
     expect(modalBoundary.show).not.toHaveBeenCalled();
@@ -91,18 +129,14 @@ it('authenticates a generated key and continues without an extra success tap', a
 });
 
 it('keeps an account-only success visible for the invoking surface to acknowledge', async () => {
-    const fixture = createDirectoryHttpFixture();
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
-        if (path === '/v1/auth/account-directory/challenge') return new Response(JSON.stringify({
-            challengeId: 'directory-challenge', nonce: 'nonce', issuedAt: new Date().toISOString(),
-            expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            audience: { origin: fixture.service.canonicalServerUrl, serverIdentityId: fixture.service.serverIdentityId },
-        }));
-        if (path === '/v1/auth/account-directory') return new Response(JSON.stringify({ token: 'directory-token' }));
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
         return fixture.request(endpoint, path, init);
     });
     const onResult = vi.fn();
-    screen = await renderScreen(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
         intent={{ kind: 'refresh' }} onBack={() => {}} onResult={onResult} />);
 
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });

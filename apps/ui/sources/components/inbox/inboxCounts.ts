@@ -1,5 +1,5 @@
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
-import type { InboxItem } from './inboxItems';
+import { inboxNeedsYouGroupOf, type InboxItem } from './inboxItems';
 import { admittedInboxDiscussionOccurrences, inboxItemView, type InboxDiscussionSource } from './inboxItemProjection';
 
 /**
@@ -8,7 +8,7 @@ import { admittedInboxDiscussionOccurrences, inboxItemView, type InboxDiscussion
  * projections, and an open Inbox feeds it from its model.
  *
  * What counts is what asks for the person: a session the Inbox classifier admits, a run in the
- * attention window (by id, whether or not its row has loaded yet), an open approval or usage notice,
+ * attention window (by id before detail demand, by admitted row while open), an open approval or usage notice,
  * an operation, a friend request. Rows the list also draws but that ask for nothing now (snoozed,
  * stalled) are not counted anywhere.
  */
@@ -21,21 +21,28 @@ export type InboxCountParts = Readonly<{
     operations: number;
     friendRequests: number;
     discussions?: number;
+    machines?: number;
 }>;
 
 export function countInboxItems(parts: InboxCountParts): number {
-    return parts.sessions + parts.workflowRuns + (parts.executionRuns ?? 0) + parts.automationRuns + parts.approvalsAndNotices + parts.operations + parts.friendRequests + (parts.discussions ?? 0);
+    return parts.sessions + parts.workflowRuns + (parts.executionRuns ?? 0) + parts.automationRuns + parts.approvalsAndNotices + parts.operations + parts.friendRequests + (parts.discussions ?? 0) + (parts.machines ?? 0);
 }
 
 /** Read is not disposition: a live request remains attention until its owning source removes it. */
 function countsInboxItem(item: Pick<InboxItem, 'view' | 'read'>): boolean {
-    return item.view === 'needs_you' || !item.read;
+    return isInboxNeedsYouItem(item) || !item.read;
 }
 
-export function countInboxDiscussionItems(source: InboxDiscussionSource | null): number {
+/** Consume the row producer's placement; attention does not imply a current request. */
+export function isInboxNeedsYouItem(item: Pick<InboxItem, 'view'>): boolean {
+    return item.view === 'needs_you';
+}
+
+export function countInboxDiscussionItems(source: InboxDiscussionSource | null, view?: InboxItem['view']): number {
     if (!source) return 0;
     let count = 0;
     for (const { discussion, message, type } of admittedInboxDiscussionOccurrences(source)) {
+        if (view && inboxItemView(type) !== view) continue;
         if (countsInboxItem({ view: inboxItemView(type), read: discussion.lastReadSeq !== null && message.seq <= discussion.lastReadSeq })) count += 1;
     }
     return count;
@@ -46,44 +53,79 @@ export type InboxCountSource = Readonly<{
     items?: readonly InboxItem[];
     openApprovals: ArrayLike<unknown>;
     openUsageNotices: ArrayLike<unknown>;
-    actionOperationEntries: ArrayLike<unknown>;
+    /** One entry per work item (repeated failures fold into one, `selectInbox`). */
+    actionOperationEntries: ArrayLike<Readonly<{ reason?: string }>>;
+    executionRunNeedsYouCount?: number;
+    discussionNeedsYouCount?: number;
+    machineDeletionEntries?: ArrayLike<unknown>;
+    /** Pending machine sign-ins the person confirms; an open Inbox counts their rows instead. */
+    machineSignInItems?: ArrayLike<unknown>;
+    machineReachabilityEntries?: ArrayLike<unknown>;
     friendRequests: ArrayLike<unknown>;
     sessionPresentation: Readonly<{ sessionsNeedingAttention: ArrayLike<unknown>; readySessions: ArrayLike<unknown> }>;
     workflowAttention: Readonly<{ runIds: ArrayLike<unknown> }>;
     automationAttention: Readonly<{ runIds: ArrayLike<unknown> }>;
 }>;
 
+export type InboxNeedsYouKinds = Readonly<{
+    approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number;
+}>;
+
+/**
+ * What the open "Needs you" view counts, by kind: the page's summary names these, and their sum is the tab's
+ * count. An approval Artifact counts once through `openApprovals`; every other row by its item type; an
+ * operation entry (one per work item) as a failed action or one to check.
+ */
+export function countInboxNeedsYouByKind(model: InboxCountSource & Readonly<{ items: readonly InboxItem[] }>): InboxNeedsYouKinds {
+    let approvals = model.openApprovals.length;
+    let decisions = 0;
+    let blocked = 0;
+    let alerts = 0;
+    for (const item of model.items) {
+        if (item.source.kind === 'approval' || !isInboxNeedsYouItem(item)) continue;
+        const group = inboxNeedsYouGroupOf(item);
+        if (group === 'approval') approvals += 1;
+        else if (group === 'decision') decisions += 1;
+        else if (group === 'alert') alerts += 1;
+        else blocked += 1;
+    }
+    let failedActions = 0;
+    for (const entry of Array.from(model.actionOperationEntries)) if (entry?.reason === 'failed') failedActions += 1;
+    return { approvals, decisions, blocked, alerts, failedActions, actions: model.actionOperationEntries.length - failedActions };
+}
+
 /** The "Needs you" view's share of the count. */
 export function countInboxNeedsYou(model: InboxCountSource): number {
-    if (model.items) return countInboxItems({
-        sessions: model.items.filter(item => item.producer === 'live' && item.source.kind !== 'approval'
-            && item.source.kind !== 'workflow_run' && item.source.kind !== 'automation_run'
-            && item.view === 'needs_you' && countsInboxItem(item)).length,
-        workflowRuns: model.workflowAttention.runIds.length - model.items.filter(item => item.source.kind === 'workflow_run' && item.view !== 'needs_you').length,
-        automationRuns: model.automationAttention.runIds.length - model.items.filter(item => item.source.kind === 'automation_run' && item.view !== 'needs_you').length,
-        approvalsAndNotices: model.openApprovals.length + model.items.filter(item => item.producer === 'notice' && item.view === 'needs_you').length,
-        operations: model.actionOperationEntries.length, friendRequests: 0,
-    });
+    if (model.items) {
+        const kinds = countInboxNeedsYouByKind({ ...model, items: model.items });
+        return kinds.approvals + kinds.decisions + kinds.blocked + kinds.alerts + kinds.failedActions + kinds.actions;
+    }
     return countInboxItems({
         sessions: model.sessionPresentation.sessionsNeedingAttention.length,
         workflowRuns: model.workflowAttention.runIds.length,
-        automationRuns: model.automationAttention.runIds.length,
+        executionRuns: model.executionRunNeedsYouCount ?? 0,
+        automationRuns: 0,
+        discussions: model.discussionNeedsYouCount ?? 0,
         approvalsAndNotices: model.openApprovals.length + model.openUsageNotices.length,
         operations: model.actionOperationEntries.length,
         friendRequests: 0,
+        machines: (model.machineDeletionEntries?.length ?? 0) + (model.machineSignInItems?.length ?? 0),
     });
 }
 
 /** The "Updates" view's share of the count: finished sessions to read and friend requests. */
 export function countInboxUpdates(model: InboxCountSource): number {
-    if (model.items) return model.items.filter(item => item.view === 'updates' && !item.read).length + model.friendRequests.length;
+    // An open usage notice is one Updates line drawn by its own card, never a generic item (see buildInboxItems).
+    if (model.items) return model.items.filter(item => item.view === 'updates' && !item.read).length
+        + model.openUsageNotices.length + model.friendRequests.length + (model.machineReachabilityEntries?.length ?? 0);
     return countInboxItems({
         sessions: model.sessionPresentation.readySessions.length,
         workflowRuns: 0,
-        automationRuns: 0,
+        automationRuns: model.automationAttention.runIds.length,
         approvalsAndNotices: 0,
         operations: 0,
         friendRequests: model.friendRequests.length,
+        machines: model.machineReachabilityEntries?.length ?? 0,
     });
 }
 
@@ -98,6 +140,6 @@ export function countInbox(model: InboxCountSource): number {
 
 /** Whether the "Needs you" view draws any row, counted or parked: its empty state waits for none. */
 export function hasInboxNeedsYouRows(model: Pick<InboxModel, 'workGroups'> & InboxCountSource): boolean {
-    if (model.items) return model.items.some(item => item.view === 'needs_you') || countInboxNeedsYou(model) > 0;
+    if (model.items) return model.items.some(isInboxNeedsYouItem) || countInboxNeedsYou(model) > 0;
     return model.workGroups.length > 0 || countInboxNeedsYou(model) > 0;
 }

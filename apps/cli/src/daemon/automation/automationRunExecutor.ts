@@ -1,6 +1,9 @@
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
-import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
+import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
   type AvailableAutomationAccountEncryptionV1,
@@ -12,11 +15,7 @@ import { startAutomationLeaseHeartbeat } from './automationLeaseHeartbeat';
 import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './automationClaimClient';
 import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
-import type { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
-import {
-  WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON,
-  WORKFLOW_CANCEL_REQUESTED_ABORT_REASON,
-} from '@/daemon/workflows/coordinator';
+import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
 
 export type ClaimableRunPayload = AutomationClaimedRunPayload;
 
@@ -53,7 +52,7 @@ type AutomationV3RunFailureSettlement = Readonly<{
 type AutomationRunClaimClient = Readonly<{
   heartbeatRun: AutomationClaimClient['heartbeatRun'];
   failRun: (params: AutomationV3RunFailureSettlement) => Promise<void>;
-}>;
+}> & Partial<Pick<AutomationClaimClient, 'startRun' | 'succeedRun'>>;
 
 type ResolveAutomationAccountEncryption = (
   signal: AbortSignal,
@@ -88,6 +87,7 @@ function createV3RunFailureSettlement(params: Readonly<{
   accountEncryption: AvailableAutomationAccountEncryptionV1;
   errorCode: string;
   errorMessage: string;
+  failureCause?: ActionFailureCauseV1;
   producedSessionId?: string | null;
 }>): AutomationV3RunFailureSettlement {
   let errorDetailEnvelope: string | null = null;
@@ -100,6 +100,7 @@ function createV3RunFailureSettlement(params: Readonly<{
           runId: params.claimed.run.id,
         },
         detail: params.errorMessage,
+        ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
       })
       : isAvailableE2eeAutomationAccountEncryptionV1(params.accountEncryption)
         ? sealAutomationRunFailureDetailStoredEnvelopeV1({
@@ -109,6 +110,7 @@ function createV3RunFailureSettlement(params: Readonly<{
             runId: params.claimed.run.id,
           },
           detail: params.errorMessage,
+          ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
           material: params.accountEncryption.material.material,
           randomBytes: getRandomBytes,
         })
@@ -140,6 +142,7 @@ async function failV3ClaimedRunBeforeStart(params: Readonly<{
   errorCode: string;
   terminalState?: 'skipped';
   errorMessage: string;
+  failureCause?: ActionFailureCauseV1;
 }>): Promise<void> {
   if (!params.isCurrent()) return;
   const currentness = await resolveMatchingAutomationCurrentness({
@@ -155,9 +158,24 @@ async function failV3ClaimedRunBeforeStart(params: Readonly<{
       accountEncryption: currentness,
       errorCode: params.errorCode,
       errorMessage: params.errorMessage,
+      ...(params.failureCause === undefined ? {} : { failureCause: params.failureCause }),
     }),
     ...(params.terminalState !== undefined ? { terminalState: params.terminalState } : {}),
   });
+}
+
+export type ExecuteClaimedRunResult = Readonly<{
+  custodySettled: boolean;
+}>;
+
+function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaimCoordinationResult): boolean {
+  if (!result || typeof result !== 'object') return false;
+  if ('admission' in result && result.admission === 'refused') return true;
+  if ('preInitializationFailure' in result && result.preInitializationFailure) return true;
+  return result.state === 'succeeded'
+    || result.state === 'failed'
+    || result.state === 'waiting_for_review'
+    || result.state === 'paused';
 }
 
 export async function executeClaimedRun(params: {
@@ -167,6 +185,8 @@ export async function executeClaimedRun(params: {
   leaseDurationMs: number;
   /** Canonical Account-currentness/material owner for private admission diagnostics. */
   resolveAutomationAccountEncryption?: ResolveAutomationAccountEncryption;
+  /** The daemon's canonical contributed Action executor, shared with interactive callers. */
+  actionExecutor?: Readonly<{ execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult> }>;
   /** Worker-owned currentness signal for this exact claimed Run attempt. */
   signal?: AbortSignal;
   /** Origin-neutral workflow coordinator supplied by daemon bootstrap. */
@@ -174,7 +194,7 @@ export async function executeClaimedRun(params: {
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
   acquireMachineStartCapacity?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['acquireMachineStartCapacity'];
   claimed: ClaimableRunPayload;
-}): Promise<void> {
+}): Promise<ExecuteClaimedRunResult> {
   const {
     machineId,
     claimClient,
@@ -186,8 +206,6 @@ export async function executeClaimedRun(params: {
 
   const executionController = new AbortController();
   let heartbeat: ReturnType<typeof startAutomationLeaseHeartbeat> | null = null;
-  let workflowAuthorizationCurrentnessCheck: ((signal?: AbortSignal) => Promise<boolean>) | null = null;
-  let workflowControlCheck: (() => Promise<'running' | 'pause_requested' | 'cancel_requested'>) | null = null;
   const abortExecution = (reason?: unknown) => {
     heartbeat?.stop();
     if (!executionController.signal.aborted) {
@@ -202,9 +220,16 @@ export async function executeClaimedRun(params: {
   }
   const isCurrent = () => !executionController.signal.aborted;
   const claimedAutomationId = claimed.run.automationId;
+  const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
+    if (!isCurrent() || !('preInitializationFailure' in result)) return;
+    await claimClient.failRun({
+      protocol: 'v3', runId: claimed.run.id, machineId, attempt,
+      accountCurrentness: claimed.accountCurrentness, errorCode: result.reason, errorDetailEnvelope: null,
+    });
+  };
 
   try {
-    if (!isCurrent()) return;
+    if (!isCurrent()) return { custodySettled: false };
     const renewLease = async (onProgress: (progress: AutomationLeaseRenewalProgress) => void, renewalDeadlineAtMs: number, signal: AbortSignal) => await claimClient.heartbeatRun({
       protocol: claimed.protocol,
       runId: claimed.run.id,
@@ -215,20 +240,11 @@ export async function executeClaimedRun(params: {
       signal,
       onProgress,
     });
-    const checkCurrentness = async () => {
-      if (workflowAuthorizationCurrentnessCheck
-        && !await workflowAuthorizationCurrentnessCheck(executionController.signal)) {
-        abortExecution(WORKFLOW_AUTHORIZATION_NOT_CURRENT_ABORT_REASON);
-      }
-      if (workflowControlCheck && await workflowControlCheck() === 'cancel_requested') {
-        abortExecution(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
-      }
-    };
     // Claim delivery and receipt replay consume the server-granted lease.
     // The same heartbeat owner handles every renewal, including the first.
     const leaseExpiresAtMs = claimed.run.leaseExpiresAt;
     heartbeat = startAutomationLeaseHeartbeat({
-      heartbeatMs, leaseExpiresAtMs, onHeartbeat: renewLease, onRenewed: checkCurrentness,
+      heartbeatMs, leaseExpiresAtMs, onHeartbeat: renewLease,
       onObservation: observation => {
         if (observation.event === 'renewal_started' || observation.event === 'renewed') return;
         logger.warnLocalFile('[DAEMON AUTOMATION] Claim lease observation', {
@@ -246,12 +262,12 @@ export async function executeClaimedRun(params: {
         });
       },
     });
-    if (!isCurrent()) return;
+    if (!isCurrent()) return { custodySettled: false };
 
     try {
       if (isDirectWorkflowRunClaim(claimed)) {
         if (!params.coordinateWorkflowRun) throw new Error('Workflow Run coordinator is unavailable');
-        await params.coordinateWorkflowRun({
+        const result = await params.coordinateWorkflowRun({
           runId: claimed.run.id,
           attempt: claimed.run.attempt,
           expectedRevision: claimed.run.revision,
@@ -260,17 +276,71 @@ export async function executeClaimedRun(params: {
           }),
           accountCurrentness: claimed.accountCurrentness,
           acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
-          registerAuthorizationCurrentnessCheck: (check) => {
-            workflowAuthorizationCurrentnessCheck = check;
-          },
-          registerControlCheck: (check) => {
-            workflowControlCheck = check;
-          },
+          ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
           registerReviewHoldRefresh: params.registerReviewHoldRefresh,
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
-        return;
+        await settleUninitializedRun(result);
+        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+      }
+      if (claimed.run.recipeKind === 'action-v1') {
+        const encryption = await resolveMatchingAutomationCurrentness({
+          signal: executionController.signal, expected: claimed.accountCurrentness,
+          resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+        });
+        if (!encryption || !isCurrent()) return { custodySettled: false };
+        let settlementCurrentness: AutomationAccountCurrentnessWitnessV1 = encryption.witness;
+        const fail = async (errorCode: string, errorMessage: string, failureCause?: ActionFailureCauseV1) => {
+          if (isCurrent()) await claimClient.failRun({ ...createV3RunFailureSettlement({
+            machineId, claimed, accountEncryption: encryption, errorCode, errorMessage, failureCause,
+          }), accountCurrentness: settlementCurrentness });
+        };
+        const parsed = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
+        if (parsed.kind !== 'available') {
+          await fail('invalid_template', 'Automation Action recipe is invalid');
+          return { custodySettled: isCurrent() };
+        }
+        const recipe = parsed.recipe;
+        const openedContent = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
+          && recipe.template.t === 'encrypted'
+          ? {
+            template: openAccountScopedBlobCiphertext({ kind: 'automation_template_payload', source: 'trusted_stored_field',
+              material: encryption.material.material, ciphertext: recipe.template.c })?.value,
+            triggerEvidence: recipe.triggerEvidence?.t === 'encrypted'
+              ? openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence',
+                material: encryption.material.material, ciphertext: recipe.triggerEvidence.c })?.value
+              : null,
+          } : undefined;
+        const materialized = materializeAutomationRunExecutionRecipeV1({ recipe,
+          cause: claimed.run.cause, accountCurrentness: encryption.witness, runId: claimed.run.id, openedContent });
+        if (materialized.kind !== 'available' || materialized.target.kind !== 'contributedAction') {
+          await fail('invalid_template', 'Automation Action input is unavailable or invalid');
+          return { custodySettled: isCurrent() };
+        }
+        if (!params.actionExecutor || !claimClient.startRun || !claimClient.succeedRun) {
+          await fail('target_unavailable', 'Automation Action executor is unavailable');
+          return { custodySettled: isCurrent() };
+        }
+        const started = await claimClient.startRun({ protocol: 'v3', runId: claimed.run.id,
+          machineId, attempt, accountCurrentness: encryption.witness });
+        if (!started || !isCurrent()) return { custodySettled: false };
+        settlementCurrentness = started;
+        const result = await params.actionExecutor.execute('action.invoke', {
+          action: materialized.target.action, input: materialized.target.input,
+        }, { surface: 'agent', authority: 'account_automation', signal: executionController.signal,
+          actionCaller: { kind: 'automationRun', runId: claimed.run.id,
+            automationId: claimed.run.automationId, cause: claimed.run.cause } });
+        if (!isCurrent()) return { custodySettled: false };
+        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+          await fail('approval_required', 'Automation Action requires present-user approval');
+        } else if (result.ok) {
+          await claimClient.succeedRun({ protocol: 'v3', runId: claimed.run.id,
+            machineId, attempt, accountCurrentness: started });
+        } else {
+          await fail(result.errorCode, result.error, result.failureCause);
+        }
+        return { custodySettled: isCurrent() };
       }
       if (claimed.run.recipeKind === 'workflow-v2'
         || (claimed.run.recipeKind === 'legacy' && claimed.run.executionInputEnvelope !== null)) {
@@ -289,32 +359,40 @@ export async function executeClaimedRun(params: {
           accountCurrentness: claimed.accountCurrentness,
           definitionEnvelope: claimed.run.executionInputEnvelope,
           acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
+          ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
           workflowDefinitionId: claimed.automation.workflowDefinitionId,
           scopeSessionId: claimed.automation.scopeSessionId,
           causeWorkDepth: claimed.run.causeWorkDepth,
           lastSucceededRun: claimed.run.lastSucceededRun,
           automationEvidenceEnvelope: claimed.run.automationEvidenceEnvelope,
           automationCause: claimed.run.cause,
-          registerAuthorizationCurrentnessCheck: (check) => {
-            workflowAuthorizationCurrentnessCheck = check;
-          },
-          registerControlCheck: (check) => {
-            workflowControlCheck = check;
-          },
           registerReviewHoldRefresh: params.registerReviewHoldRefresh,
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
+        await settleUninitializedRun(result);
         if ('admission' in result && result.admission === 'refused') {
+          const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
+            ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
+            : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.reason}`;
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
             errorCode: result.reason,
+            ...(result.targetUnavailableReason === undefined ? {} : {
+              failureCause: {
+                phase: 'workflow.trigger_admission', errorClass: 'Error',
+                errorCode: 'target_unavailable', httpStatus: null,
+                diagnostic: { reason: result.targetUnavailableReason,
+                  ...(result.targetUnavailablePlatformReason === undefined ? {}
+                    : { platformReason: result.targetUnavailablePlatformReason }) },
+              },
+            }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
-            errorMessage: `Workflow trigger admission refused: ${result.reason}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
+            errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });
         }
-        return;
+        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
       // Definitions convert through the Account owner. Already-frozen ordinary
       // predecessor input enters that same Workflow admission owner above;
@@ -325,15 +403,17 @@ export async function executeClaimedRun(params: {
         errorCode: 'invalid_template',
         errorMessage: 'Automation Run requires a Workflow execution recipe',
       });
+      return { custodySettled: isCurrent() };
     } catch (error) {
-      // The canonical Workflow lifecycle owns target outcomes and recovery.
+      // The canonical execution owner retains target outcomes and recovery.
       // A failed dispatch leaves the incumbent lease available for reclaim.
       if (isCurrent()) {
-        logAutomationWarn('Workflow Run execution failed before a proven terminal outcome', error, {
+        logAutomationWarn('Automation Run execution failed before a proven terminal outcome', error, {
           runId: claimed.run.id,
           automationId: claimedAutomationId,
         });
       }
+      return { custodySettled: false };
     }
   } finally {
     heartbeat?.stop();

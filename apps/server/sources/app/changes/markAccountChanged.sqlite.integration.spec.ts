@@ -1,13 +1,21 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
+import { buildConnectedServicesAccountChangeV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionFollowSourceChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, readSessionTranscriptRevisedV1, readSessionUsageAccountingChangedV1 } from '@happier-dev/protocol/changes';
 
+import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
+import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
+import { invalidateSessionReviewProjectionForRunInTx } from '@/app/automations/sessionReviewProjectionInvalidation';
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { db } from "@/storage/db";
 import { afterTx, inTx, transactionResult } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { eventRouter } from "@/app/events/connectionEventRouter";
-import { markAccountChanged, markAccountsChanged, markSessionAccountsChanged, type MarkAccountChangedParams } from "./markAccountChanged";
+import { afterAccountChangePublication, markAccountChanged, markAccountProjectionChanges, markAccountsChanged, markSessionAccountsChanged, type MarkAccountChangedParams } from "./markAccountChanged";
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
+import { markDiscussionPrivateReaderChangedInTx } from '@/app/discussions/changes';
 import { logger } from '@/utils/logging/log';
+import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { readAccountChangesPage } from './readAccountChangesPage';
 
 describe("terminal AccountChange publication on SQLite", () => {
     let harness: LightSqliteHarness | undefined;
@@ -15,6 +23,7 @@ describe("terminal AccountChange publication on SQLite", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-publication-",
+            env: { HAPPIER_SQL_TELEMETRY: "1" },
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
@@ -22,6 +31,323 @@ describe("terminal AccountChange publication on SQLite", () => {
     });
     afterEach(() => { eventRouter.clearIo(); });
     afterAll(async () => { await harness?.close(); });
+
+    it.each([1, 5, 25])("publishes recipient-specific Session hints with a bounded SQL budget (%i recipients)", async count => {
+        const accounts = await db.account.createManyAndReturn({ data: Array.from({ length: count }, (_, index) =>
+            ({ publicKey: `fanout-${count}-${index}` })) });
+        const session = await db.session.create({ data: { accountId: accounts[0].id, tag: 'fanout', metadata: '{}' } });
+        const ordered = accounts.map(account => account.id).sort();
+        const first = ordered[0];
+        const audience = [...ordered].reverse().concat(first);
+        await inTx(tx => markAccountChanged(tx, { accountId: first, kind: 'session', entityId: session.id,
+            hint: { updatedMessageSeq: 1 } }));
+        const { result, summary } = await captureSqlTelemetry(() => inTx(async tx => {
+            const publications = await markSessionProjectionRecipientsChanged({
+                tx, sessionId: session.id, recipientAccountIds: audience,
+                hintForRecipient: accountId => ({ pendingVersion: accountId === first ? 2 : 3 }),
+                followSourceChanged: false,
+            });
+            return transactionResult(() => publications.map(row => ({ accountId: row.accountId, cursor: row.resolveCursor() })));
+        }));
+        expect(result).toEqual(ordered.map(accountId => ({ accountId, cursor: accountId === first ? 2 : 1 })));
+        const stored = await db.accountChange.findMany({ where: { entityId: session.id }, orderBy: { accountId: 'asc' } });
+        expect(stored.map(row => ({ accountId: row.accountId, cursor: row.cursor, sessionId: row.sessionId, hint: row.hint })))
+            .toEqual(result.map(row => ({ ...row, sessionId: session.id, hint: expect.objectContaining(row.accountId === first
+                ? { pendingVersion: 2, transcriptRevisedAtCursor: 1, followSourceUnchangedSinceCursor: 1 }
+                : { pendingVersion: 3, followSourceUnchangedSinceCursor: 0 }) })));
+        expect(summary?.sqlCount).toBe(count === 1 ? 8 : 10);
+    });
+
+    it("preserves each Session wake's routing and rolls back a failed terminal fanout", async () => {
+        const [owner, collaborator] = await db.account.createManyAndReturn({ data: [
+            { publicKey: "wake-fanout-owner" }, { publicKey: "wake-fanout-collaborator" },
+        ] });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: "wake-fanout", metadata: "{}" } });
+        const publish = (tx: Parameters<typeof markAccountsChanged>[0]) => markAccountsChanged(tx, {
+            accountIds: [owner.id, collaborator.id], kind: "session", entityId: session.id,
+            hintForAccount: accountId => ({ metadataVersion: accountId === owner.id ? 2 : 1 }),
+            currentViewForAccount: accountId => accountId === owner.id,
+            wakeEntityIdForAccount: accountId => accountId === collaborator.id ? "collaborator-wake" : undefined,
+        });
+        const emit = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await expect(inTx(async tx => {
+                await publish(tx);
+                afterAccountChangePublication(tx, async () => { throw new Error("terminal projection failed"); });
+            })).rejects.toThrow("terminal projection failed");
+            expect(emit).not.toHaveBeenCalled();
+            expect(await db.accountChange.count({ where: { entityId: session.id } })).toBe(0);
+            await inTx(publish);
+            const wakes = new Map(emit.mock.calls.map(([wake]) => [wake.userId, wake]));
+            expect(wakes.size).toBe(2);
+            expect(wakes.get(owner.id)).toMatchObject({
+                accountChangeFromCursor: 1,
+                payload: { body: { t: "account-change", entityIds: [session.id] } },
+                recipientFilter: { type: "account-stored-content-v3", exceptSessionCurrentView: session.id },
+            });
+            expect(wakes.get(collaborator.id)).toMatchObject({
+                accountChangeFromCursor: 1,
+                payload: { body: { t: "account-change", entityIds: [session.id, "collaborator-wake"] } },
+                recipientFilter: { type: "account-stored-content-v3" },
+            });
+            expect(wakes.get(collaborator.id)?.recipientFilter).not.toHaveProperty("exceptSessionCurrentView");
+        } finally { emit.mockRestore(); }
+    });
+
+    it.each([130, 1100])("publishes one cursor range per Account across a large Session audience (%i recipients)", async count => {
+        const accounts = await db.account.createManyAndReturn({ data: Array.from({ length: count }, (_, index) =>
+            ({ publicKey: `large-fanout-${count}-${index}` })) });
+        const sessions = await db.session.createManyAndReturn({ data: ['a', 'b'].map(tag => ({
+            accountId: accounts[0].id, tag, metadata: '{}',
+        })) });
+        const accountIds = accounts.map(account => account.id).sort();
+        const ids = sessions.map(session => session.id).sort();
+        const recipients = new Map([...ids].reverse().map(sessionId => [sessionId, accountIds]));
+        const publish = () => inTx(async tx => {
+            const publications = await markSessionAccountsChanged(tx, recipients);
+            return transactionResult(() => publications.map(row => ({ accountId: row.accountId, cursor: row.resolveCursor() })));
+        });
+        expect(await publish()).toEqual(accountIds.flatMap(accountId => [1, 2].map(cursor => ({ accountId, cursor }))));
+        expect(await publish()).toEqual(accountIds.flatMap(accountId => [3, 4].map(cursor => ({ accountId, cursor }))));
+        const rows = await db.accountChange.findMany({ where: { entityId: { in: ids } }, orderBy: [{ accountId: 'asc' }, { cursor: 'asc' }],
+            select: { accountId: true, cursor: true, entityId: true, sessionId: true } });
+        expect(rows).toEqual(accountIds.flatMap(accountId => ids.map((entityId, index) => ({ accountId, cursor: index + 3, entityId, sessionId: entityId }))));
+    });
+
+    it('retains known Artifact kinds for new recipients and keeps unknown history coarse', async () => {
+        const owner = await db.account.create({ data: { publicKey: 'artifact-kind-owner' } });
+        const recipient = await db.account.create({ data: { publicKey: 'artifact-kind-recipient' } });
+        const artifact = await db.artifact.create({ data: { id: 'artifact-kind-portable', accountId: owner.id,
+            kind: 'v1:other:bot_template.v1', header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const read = (accountId = recipient.id) => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId, kind: 'artifact', entityId: artifact.id },
+        } });
+        const publish = (hint?: unknown) => inTx(tx => markAccountsChanged(tx, {
+            accountIds: [owner.id, recipient.id], kind: 'artifact', entityId: artifact.id, hint,
+        }));
+        await publish();
+        expect((await read()).hint).toMatchObject({ artifactKinds: ['v1:other:bot_template.v1'] });
+        await db.artifact.update({ where: { id: artifact.id }, data: { kind: 'v1:prompt:prompt_doc.v2' } });
+        await publish({ artifactKinds: ['v1:other:bot_template.v1', 'v1:prompt:prompt_doc.v2'] });
+        await publish();
+        expect((await read()).hint).toMatchObject({ artifactKinds: expect.arrayContaining([
+            'v1:other:bot_template.v1', 'v1:prompt:prompt_doc.v2',
+        ]) });
+        await db.accountChange.update({ where: { accountId_kind_entityId: {
+            accountId: owner.id, kind: 'artifact', entityId: artifact.id,
+        } }, data: { hint: {} } });
+        await publish();
+        expect((await read(owner.id)).hint).not.toHaveProperty('artifactKinds');
+        await db.artifact.delete({ where: { id: artifact.id } });
+        await publish();
+        await db.artifact.create({ data: { id: artifact.id, accountId: owner.id,
+            kind: 'v1:other:bot_template.v1', header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        await publish();
+        expect((await read()).hint).not.toHaveProperty('artifactKinds');
+    });
+
+    it('retains receiver availability through point and batch coalescing only for unconsumed readers', async () => {
+        const account = await db.account.create({ data: { publicKey: 'receiver-availability-coalescing' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'receiver-availability', metadata: '{}' } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        const point = (hint: unknown) => inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'session', entityId: session.id, hint,
+        }));
+        await point({ pendingVersion: 1 });
+        expect(readSessionFollowReceiverAvailabilityChangedV1(await read(), 0)).toBe(false);
+        await point({ runtimeActivityRevision: 1, followSourceChanged: false, followReceiverAvailabilityChanged: true });
+        const availability = await read();
+        await point({ metadataVersion: 2, followSourceChanged: false });
+        const title = await read();
+        expect(readSessionFollowReceiverAvailabilityChangedV1(title, availability.cursor - 1)).toBe(true);
+        expect(readSessionFollowReceiverAvailabilityChangedV1(title, availability.cursor)).toBe(false);
+        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        expect(readSessionFollowReceiverAvailabilityChangedV1(await read(), availability.cursor - 1)).toBe(true);
+        expect(readSessionFollowReceiverAvailabilityChangedV1(await read(), title.cursor)).toBe(false);
+        expect(readSessionFollowSourceChangedV1(await read(), title.cursor)).toBe(true);
+        await point({ lastMessageSeq: 2 });
+        expect(readSessionFollowReceiverAvailabilityChangedV1(await read(), title.cursor)).toBe(false);
+        expect(readSessionFollowSourceChangedV1(await read(), title.cursor)).toBe(true);
+    });
+
+    it('proves Workflow origin delivery is unchanged only after the last unobserved publication', async () => {
+        const account = await db.account.create({ data: { publicKey: 'workflow-origin-coalescing' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'workflow-origin-coalescing', metadata: '{}' } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        const point = (hint: unknown) => inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'session', entityId: session.id, hint,
+        }));
+        await point({ lastMessageSeq: 1 });
+        const append = await read();
+        expect(append.hint).toMatchObject({ workflowOriginUnchangedSinceCursor: append.cursor - 1 });
+        await point({ kind: 'workflow-run-delivery', runId: 'origin-run', revision: 2 });
+        const delivery = await read();
+        expect(delivery.hint).not.toHaveProperty('workflowOriginUnchangedSinceCursor');
+        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        expect((await read()).hint).toMatchObject({ workflowOriginUnchangedSinceCursor: delivery.cursor });
+        await point({ lastMessageSeq: 2, workflowOriginUnchangedSinceCursor: 0 });
+        expect((await read()).hint).toMatchObject({ workflowOriginUnchangedSinceCursor: delivery.cursor });
+    });
+
+    it('retains a transcript revision under later append and batch coalescing only for unconsumed readers', async () => {
+        const account = await db.account.create({ data: { publicKey: 'transcript-revision-coalescing' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'transcript-revision', metadata: '{}' } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        const point = (hint: unknown) => inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'session', entityId: session.id, hint,
+        }));
+        await point({ lastMessageSeq: 1 });
+        const append = await read();
+        expect(readSessionTranscriptRevisedV1(append, append.cursor - 1)).toBe(false);
+        // A writer cannot forge the server-owned revision cursor.
+        await point({ lastMessageSeq: 2, transcriptRevisedAtCursor: 1 });
+        expect(readSessionTranscriptRevisedV1(await read(), 0)).toBe(false);
+        await point({ updatedMessageSeq: 2, updatedMessageId: 'revised' });
+        const revision = await read();
+        expect(readSessionTranscriptRevisedV1(revision, revision.cursor - 1)).toBe(true);
+        await point({ lastMessageSeq: 3 });
+        const coalesced = await read();
+        expect(readSessionTranscriptRevisedV1(coalesced, revision.cursor - 1)).toBe(true);
+        expect(readSessionTranscriptRevisedV1(coalesced, revision.cursor)).toBe(false);
+        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor - 1)).toBe(true);
+        expect(readSessionTranscriptRevisedV1(await read(), revision.cursor)).toBe(false);
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: session.id,
+            hint: { v: 1, lifecycle: 'deleted' } }));
+        expect((await read()).hint).toEqual({ v: 1, lifecycle: 'deleted' });
+    });
+
+    it('preserves accounting change floors across projection writes and withdraws them for unknown batches', async () => {
+        const account = await db.account.create({ data: { publicKey: 'usage-accounting-coalescing' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-accounting', metadata: '{}' } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        const source = () => inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'session', entityId: session.id, hint: { lastMessageSeq: 1 },
+        }));
+        const projection = (hint: unknown) => inTx(tx => markSessionProjectionRecipientsChanged({
+            tx, sessionId: session.id, recipientAccountIds: [account.id], hint, usageAccountingChanged: false,
+        }));
+        await source();
+        const transcript = await read();
+        await projection({ agentStateVersion: 1 });
+        await projection({ latestTurnStatusObservedAt: 2 });
+        expect((await read()).hint).toMatchObject({ usageAccountingChanged: false,
+            usageAccountingUnchangedSinceCursor: transcript.cursor });
+        // A latest status hint cannot hide the preceding unconsumed transcript.
+        expect(readSessionUsageAccountingChangedV1(await read(), transcript.cursor - 1)).toBe(true);
+        expect(readSessionUsageAccountingChangedV1(await read(), transcript.cursor)).toBe(false);
+        // Accounting projection does not suppress Follow source changes.
+        expect(readSessionFollowSourceChangedV1(await read(), transcript.cursor)).toBe(true);
+        await source();
+        const nextTranscript = await read();
+        await projection({ runtimeActivityRevision: 3 });
+        expect((await read()).hint).toMatchObject({ usageAccountingUnchangedSinceCursor: nextTranscript.cursor });
+        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        expect((await read()).hint).not.toHaveProperty('usageAccountingChanged');
+        expect((await read()).hint).not.toHaveProperty('usageAccountingUnchangedSinceCursor');
+        const unknown = await read();
+        await projection({ metadataVersion: 4 });
+        expect((await read()).hint).toMatchObject({ usageAccountingUnchangedSinceCursor: unknown.cursor });
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: session.id,
+            hint: { v: 1, lifecycle: 'deleted' } }));
+        expect((await read()).hint).toEqual({ v: 1, lifecycle: 'deleted' });
+    });
+
+    it('keeps the Memory-unchanged floor across activity writes and withdraws it under a coalesced Memory input', async () => {
+        const account = await db.account.create({ data: { publicKey: 'memory-inputs-coalescing' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'memory-inputs', metadata: '{}' } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        let revision = 0;
+        const activity = () => inTx(tx => markSessionProjectionRecipientsChanged({
+            tx, sessionId: session.id, recipientAccountIds: [account.id], hint: { runtimeActivityRevision: ++revision },
+            followSourceChanged: false, usageAccountingChanged: false, memoryInputsChanged: false,
+        }));
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: session.id,
+            hint: { lastMessageSeq: 1 } }));
+        const transcript = await read();
+        await activity();
+        await activity();
+        // Activity-only writes after a consumed transcript: Memory inputs unchanged.
+        expect((await read()).hint).toMatchObject({ memoryInputsChanged: false, memoryInputsUnchangedSinceCursor: transcript.cursor });
+        expect(readSessionMemoryInputsChangedV1(await read(), transcript.cursor)).toBe(false);
+        expect(readSessionMemoryInputsChangedV1(await read(), transcript.cursor - 1)).toBe(true);
+        const consumed = await read();
+        // A metadata write coalesced with a later activity write must stay visible to Memory.
+        await inTx(async tx => {
+            await markSessionProjectionRecipientsChanged({ tx, sessionId: session.id, recipientAccountIds: [account.id],
+                hint: { metadataVersion: 2 }, followSourceChanged: false, usageAccountingChanged: false });
+            await markSessionProjectionRecipientsChanged({ tx, sessionId: session.id, recipientAccountIds: [account.id],
+                hint: { runtimeActivityRevision: ++revision }, followSourceChanged: false, usageAccountingChanged: false,
+                memoryInputsChanged: false });
+        });
+        expect(readSessionMemoryInputsChangedV1(await read(), consumed.cursor)).toBe(true);
+        // A batch/unknown write withdraws the proof outright.
+        await inTx(tx => markSessionAccountsChanged(tx, new Map([[session.id, [account.id]]])));
+        expect((await read()).hint).not.toHaveProperty('memoryInputsChanged');
+        expect((await read()).hint).not.toHaveProperty('memoryInputsUnchangedSinceCursor');
+    });
+
+    it('keeps the Memory-unchanged floor across pending-queue bookkeeping after a consumed transcript change', async () => {
+        const account = await db.account.create({ data: { publicKey: 'memory-inputs-pending' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'memory-inputs-pending', metadata: '{}' } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: session.id,
+            hint: { lastMessageSeq: 1 } }));
+        const transcript = await read();
+        // Enqueue and activation: queue rows are not Memory inputs.
+        await inTx(tx => markPendingStateChangedRecipients({ tx, sessionId: session.id, pendingVersion: 1, pendingCount: 1 }));
+        await inTx(tx => markPendingStateChangedRecipients({ tx, sessionId: session.id, pendingVersion: 2, pendingCount: 0 }));
+        expect(readSessionMemoryInputsChangedV1(await read(), transcript.cursor)).toBe(false);
+    });
+
+    it('keeps Memory facts across an Automation Run review invalidation of its source Session', async () => {
+        const account = await db.account.create({ data: { publicKey: 'memory-review-invalidation' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'memory-review', metadata: '{}', seq: 4 } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: 'session', entityId: session.id,
+            hint: { lastMessageSeq: 4 } }));
+        const transcript = await read();
+        await inTx(tx => invalidateSessionReviewProjectionForRunInTx(tx, { causeTriggerKind: 'sessionLifecycle',
+            causeSessionLifecycleEvent: 'parentTurnCompleted', causeSourceSessionId: session.id }));
+        const latest = await read();
+        expect(latest.cursor).toBeGreaterThan(transcript.cursor);
+        // A Run lifecycle hint touches no Memory input: seq, owner locality, archive and access are unchanged.
+        expect(readSessionMemoryInputsChangedV1(latest, transcript.cursor)).toBe(false);
+    });
+
+    it('pushes the transcript seq and keeps the Memory locality floor across transcript and queue writes', async () => {
+        const account = await db.account.create({ data: { publicKey: 'memory-locality-floor' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'memory-locality', metadata: '{}', seq: 7 } });
+        const read = () => db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'session', entityId: session.id },
+        } });
+        await inTx(tx => markSessionProjectionRecipientsChanged({ tx, sessionId: session.id, recipientAccountIds: [account.id],
+            hint: { metadataVersion: 2 }, followSourceChanged: false, usageAccountingChanged: false }));
+        const consumed = await read();
+        await inTx(tx => markSessionProjectionRecipientsChanged({ tx, sessionId: session.id, recipientAccountIds: [account.id],
+            hint: { lastMessageSeq: 7 }, memoryLocalityChanged: false }));
+        await inTx(tx => markPendingStateChangedRecipients({ tx, sessionId: session.id, pendingVersion: 3, pendingCount: 0 }));
+        const latest = await read();
+        expect(readSessionMemoryPushedFactsV1(latest, consumed.cursor)).toEqual({ transcriptSeq: 7, localityUnchanged: true });
+        // A metadata write withdraws the locality proof.
+        await inTx(tx => markSessionProjectionRecipientsChanged({ tx, sessionId: session.id, recipientAccountIds: [account.id],
+            hint: { metadataVersion: 3 }, followSourceChanged: false, usageAccountingChanged: false }));
+        expect(readSessionMemoryPushedFactsV1(await read(), consumed.cursor)).toEqual({ transcriptSeq: 7 });
+    });
 
     it('attributes committed connected-service publications without credential or Account identifiers', async () => {
         const account = await db.account.create({ data: { publicKey: 'connected-publication-attribution' } });
@@ -37,6 +363,30 @@ describe("terminal AccountChange publication on SQLite", () => {
             expect(diagnostic.mock.calls.filter(([, message]) => message === 'Connected service Account change committed'))
                 .toEqual([[{ reason: 'credential-health', serviceKind: 'email-imap-smtp' }, 'Connected service Account change committed']]);
         } finally { diagnostic.mockRestore(); }
+    });
+
+    it.each(['read-first', 'resource-first'] as const)('retains the union of private Discussion read-state and resource changes (%s)', async order => {
+        const account = await db.account.create({ data: { publicKey: `discussion-hint-${order}` } });
+        const entityId = `discussion-${order}`;
+        const readState = (tx: Parameters<typeof markAccountChanged>[0]) => markDiscussionPrivateReaderChangedInTx({
+            tx, accountId: account.id, discussionId: entityId,
+        });
+        const resource = (tx: Parameters<typeof markAccountChanged>[0]) => markAccountsChanged(tx, {
+            accountIds: [account.id], kind: 'discussion', entityId,
+            hint: { v: 1, discussions: true, changes: { resource: true } },
+        });
+        const first = order === 'read-first' ? readState : resource;
+        const second = order === 'read-first' ? resource : readState;
+        await inTx(async tx => { await first(tx); });
+        const readHint = async () => (await db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: account.id, kind: 'discussion', entityId } },
+            select: { hint: true },
+        })).hint;
+        expect(await readHint()).toEqual({ v: 1, discussions: true,
+            changes: order === 'read-first' ? { readState: true } : { resource: true } });
+        await inTx(async tx => { await second(tx); await readState(tx); });
+        expect(await readHint()).toEqual({ v: 1, discussions: true, changes: { readState: true, resource: true } });
+        expect(await db.accountChange.count({ where: { accountId: account.id, kind: 'discussion', entityId } })).toBe(1);
     });
 
     it('keeps connected service entities cursor-relative and independent of self changes', async () => {
@@ -98,8 +448,8 @@ describe("terminal AccountChange publication on SQLite", () => {
             await tx.machine.deleteMany({ where: { id: { in: [pointMachine.id, batchMachine.id] } } });
             expect(emit).not.toHaveBeenCalled();
             return transactionResult(() => [
-                { kind: "session", entityId: pointSession.id, cursor: pointSessionChange.resolveCursor(), hint: { removed: true } },
-                { kind: "session", entityId: batchSession.id, cursor: batchSessionChange.resolveCursor(), hint: null },
+                { kind: "session", entityId: pointSession.id, cursor: pointSessionChange.resolveCursor(), hint: expect.objectContaining({ removed: true, followReceiverAvailabilityChanged: false }) },
+                { kind: "session", entityId: batchSession.id, cursor: batchSessionChange.resolveCursor(), hint: expect.objectContaining({ followReceiverAvailabilityChanged: false }) },
                 { kind: "machine", entityId: pointMachine.id, cursor: pointMachineChange.resolveCursor(), hint: { removed: true } },
                 { kind: "machine", entityId: batchMachine.id, cursor: batchMachineChange.resolveCursor(), hint: { removed: true, batch: true } },
             ]);
@@ -113,7 +463,40 @@ describe("terminal AccountChange publication on SQLite", () => {
                 sessionId: null, machineId: null, artifactId: null, accountPetPackageId: null,
             })).sort((left, right) => left.cursor - right.cursor));
         expect(emit).toHaveBeenCalledTimes(1);
-        expect(emit).toHaveBeenCalledWith("update", expect.objectContaining({ seq: 4, body: { t: "account-change" } }));
+        expect(emit).toHaveBeenCalledWith("update", expect.objectContaining({ seq: 4,
+            body: expect.objectContaining({ t: "account-change", changeKinds: ["session", "machine"],
+                entityIds: [pointSession.id, batchSession.id, pointMachine.id, batchMachine.id] }),
+        }));
+    });
+
+    it("batches hint-free Machine invalidation without losing retained portable hints or durable cursors", async () => {
+        const accounts = await Promise.all(["first", "second", "new"].map(name => db.account.create({
+            data: { publicKey: `machine-batch-${name}` },
+        })));
+        const machine = await db.machine.create({ data: { id: "retained-batch-machine", accountId: accounts[0].id, metadata: "{}" } });
+        await inTx(async tx => {
+            for (const [index, account] of accounts.slice(0, 2).entries()) await markAccountChanged(tx, {
+                accountId: account.id, kind: "machine", entityId: machine.id, hint: { daemonStateVersion: index + 1 },
+            });
+        });
+        const publish = () => inTx(tx => markAccountsChanged(tx, {
+            accountIds: accounts.map(account => account.id), kind: "machine", entityId: machine.id,
+        }));
+        const expected = accounts.map((account, index) => ({ accountId: account.id, cursor: index < 2 ? 2 : 1,
+            hint: index < 2 ? { daemonStateVersion: index + 1 } : null,
+        })).sort((left, right) => left.accountId.localeCompare(right.accountId));
+        const readChanges = () => db.accountChange.findMany({ where: { kind: "machine", entityId: machine.id },
+            orderBy: { accountId: "asc" }, select: { accountId: true, cursor: true, machineId: true, hint: true } });
+        const publications = await publish();
+        expect(publications.map(publication => ({ accountId: publication.accountId, cursor: publication.resolveCursor() })))
+            .toEqual(expected.map(({ hint: _hint, ...row }) => row));
+        expect(await readChanges()).toEqual(expected.map(row => ({ ...row, machineId: machine.id })));
+        await db.machine.delete({ where: { id: machine.id } });
+        await publish();
+        expect(await readChanges()).toEqual(expected.map(row => ({ ...row, cursor: row.cursor + 1, machineId: null })));
+        expect(await db.account.findMany({ where: { id: { in: accounts.map(account => account.id) } },
+            orderBy: { id: "asc" }, select: { id: true, seq: true } }))
+            .toEqual(expected.map(row => ({ id: row.accountId, seq: row.cursor + 1 })));
     });
 
     it("coalesces mixed writers independently for each recipient Account", async () => {
@@ -132,6 +515,10 @@ describe("terminal AccountChange publication on SQLite", () => {
             .map(account => `account-stored-content-v3:${account.id}`).sort());
         expect(emit.mock.calls.map(([, payload]) => payload.seq).sort()).toEqual([1, 2]);
         expect(emit.mock.calls.every(([event, payload]) => event === "update" && payload.body.t === "account-change")).toBe(true);
+        expect(emit.mock.calls.map(([, payload]) => payload.body)).toEqual(expect.arrayContaining([
+            { t: "account-change", changeKinds: ["account"], entityIds: ["settings", "profile"] },
+            { t: "account-change", changeKinds: ["account"], entityIds: ["profile"] },
+        ]));
     });
 
     it("captures the declared Session audience and entities before caller-owned maps and arrays change", async () => {
@@ -160,6 +547,21 @@ describe("terminal AccountChange publication on SQLite", () => {
             .resolves.toEqual({ seq: 0 });
     });
 
+    it("captures shared Account hints before terminal set publication and clears them on a later hint-free write", async () => {
+        const accounts = await Promise.all(["first", "second"].map(name => db.account.create({ data: { name, encryptionMode: 'plain' } })));
+        const accountIds = accounts.map(account => account.id).sort();
+        const hint = { scope: ['original'] };
+        await inTx(async tx => {
+            await markAccountProjectionChanges(tx, 'account', new Map([['shared-hint', accountIds]]), hint);
+            hint.scope.push('later');
+        });
+        const readHints = () => db.accountChange.findMany({ where: { accountId: { in: accountIds }, entityId: 'shared-hint' },
+            orderBy: { accountId: 'asc' }, select: { accountId: true, cursor: true, hint: true } });
+        expect(await readHints()).toEqual(accountIds.map(accountId => ({ accountId, cursor: 1, hint: { scope: ['original'] } })));
+        await inTx(tx => markAccountsChanged(tx, { accountIds, kind: 'account', entityId: 'shared-hint' }));
+        expect(await readHints()).toEqual(accountIds.map(accountId => ({ accountId, cursor: 2, hint: null })));
+    });
+
     it("captures point publication parameters and hints when the intent is recorded", async () => {
         const owner = await db.account.create({ data: { publicKey: "captured-point-owner" } });
         const later = await db.account.create({ data: { publicKey: "later-point-recipient" } });
@@ -183,7 +585,7 @@ describe("terminal AccountChange publication on SQLite", () => {
             .resolves.toEqual({ seq: 0 });
     });
 
-    it("defers allocation until domain work finishes and preserves queued full Collection invalidation", async () => {
+    it("defers allocation and stores the queued Collection predecessor with the exact successor", async () => {
         const account = await db.account.create({ data: { publicKey: "queued-collection-publication" } });
         const pluginId = "example.contract";
         const collectionId = "queued";
@@ -216,14 +618,105 @@ describe("terminal AccountChange publication on SQLite", () => {
         expect(afterCommitCursor).toBe(result.cursor);
         expect(emit).toHaveBeenCalledTimes(1);
         expect(emit).toHaveBeenCalledWith("update", expect.objectContaining({
-            seq: result.cursor, body: { t: "account-change" },
+            seq: result.cursor, body: { t: "account-change", changeKinds: ["pluginDomain"], entityIds: [entityId] },
         }));
         await expect(db.accountChange.findMany({ where: { accountId: account.id },
             select: { entityId: true, cursor: true, hint: true } })).resolves.toEqual([{
             entityId, cursor: result.cursor,
             hint: { pluginDomain: "dataCollection", pluginId, collectionId,
-                contractDigest: "b".repeat(43), revision: 2, full: true },
+                contractDigest: "b".repeat(43), revision: 2, rowIds: ["task-1"], previousCollectionCursor: result.fullCursor },
         }]);
+    });
+
+    it('sends exact Collection rows after a consumed full invalidation and repairs skipped predecessors', async () => {
+        const account = await db.account.create({ data: { publicKey: 'collection-checkpoint-hints' } });
+        const identity = { pluginDomain: 'dataCollection', pluginId: 'example.contract',
+            collectionId: 'channel-state', contractDigest: 'a'.repeat(43) } as const;
+        const entityId = `pluginDomain/${identity.pluginId}/data-collection/${identity.collectionId}`;
+        const compatibility = evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: {
+                v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+            },
+        }).evaluation;
+        const publish = async (hint: unknown) => (await inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'pluginDomain', entityId, hint,
+        }))).resolveCursor();
+        const read = async (after: number) => {
+            const result = await readAccountChangesPage({ accountId: account.id, after, limit: 1,
+                compatibility, readAuthentication: () => ({ env: process.env, authority: 'present_user',
+                    authenticationEvidence: undefined }) });
+            if (result.status !== 'ok') throw new Error(`Unexpected Collection page: ${result.status}`);
+            expect(result.page.changes).toHaveLength(1);
+            return result.page.changes[0]!.hint;
+        };
+        const full = { ...identity, revision: 1, full: true };
+        let observed = await publish(full);
+        expect(await read(0)).toEqual(full);
+
+        let fullReads = 0;
+        for (const revision of [2, 3, 4, 5]) {
+            const exact = { ...identity, revision, rowIds: [`channel-${revision}`] };
+            const next = await publish(exact);
+            const hint = await read(observed);
+            if (hint && typeof hint === 'object' && 'full' in hint) fullReads += 1;
+            expect(hint).toEqual(exact);
+            expect(await read(0)).toEqual({ ...identity, revision, full: true });
+            observed = next;
+        }
+        expect(fullReads).toBe(0);
+    });
+
+    it('accepts all direct and relation-nullified Collection rows of one admitted mutation', async () => {
+        const account = await db.account.create({ data: { publicKey: 'collection-admitted-row-budget' } });
+        const identity = { pluginDomain: 'dataCollection', pluginId: 'example.contract',
+            collectionId: 'channel-state', contractDigest: 'a'.repeat(43) } as const;
+        const rowIds = Array.from({ length: 300 }, (_, index) => `row-${index}`);
+        const hint = { ...identity, revision: 1, rowIds };
+        const entityId = `pluginDomain/${identity.pluginId}/data-collection/${identity.collectionId}`;
+        const publication = await inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'pluginDomain', entityId, hint,
+        }));
+        await expect(db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: account.id, kind: 'pluginDomain', entityId },
+        }, select: { hint: true } })).resolves.toEqual({ hint });
+        await expect(inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'pluginDomain', entityId,
+            hint: { ...hint, rowIds: [...rowIds, 'over-admission'] },
+        }))).rejects.toThrow('pluginDomain hint is invalid');
+        expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq)
+            .toBe(publication.resolveCursor());
+    });
+
+    it('widens Account KV recovery only for readers before the physical bulk-read budget was exceeded', async () => {
+        const account = await db.account.create({ data: { publicKey: 'kv-checkpoint-hints' } });
+        const compatibility = evaluateAccountStoredContentSocketCompatibility({
+            accountStoredContentCompatibility: {
+                v: 1, protocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION_PROTOCOL_VERSION,
+            },
+        }).evaluation;
+        const publish = async (hint: unknown) => (await inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'kv', entityId: 'self', hint,
+        }))).resolveCursor();
+        const read = async (after: number) => {
+            const result = await readAccountChangesPage({ accountId: account.id, after, limit: 1,
+                compatibility, readAuthentication: () => ({ env: process.env, authority: 'present_user',
+                    authenticationEvidence: undefined }) });
+            if (result.status !== 'ok') throw new Error(`Unexpected KV page: ${result.status}`);
+            expect(result.page.changes).toHaveLength(1);
+            return result.page.changes[0]!.hint;
+        };
+        const legacyFull = await publish({ full: true });
+        const keys = Array.from({ length: 100 }, (_, index) => `key-${index}`);
+        const covered = await publish({ keys });
+        expect(await read(0)).toEqual({ full: true });
+        expect(await read(legacyFull)).toEqual({ keys });
+        const first = await publish({ keys: ['new-a'] });
+        expect(await read(legacyFull)).toEqual({ full: true });
+        expect(await read(covered)).toEqual({ keys: ['new-a'] });
+        await publish({ keys: ['new-b'] });
+        expect(await read(legacyFull)).toEqual({ full: true });
+        expect(await read(covered)).toEqual({ keys: ['new-a', 'new-b'] });
+        expect(await read(first)).toEqual({ keys: ['new-b'] });
     });
 
     it("rolls back terminal allocation and suppresses wakes when result projection fails", async () => {
@@ -254,7 +747,7 @@ describe("terminal AccountChange publication on SQLite", () => {
             expect(publication.resolveCursor()).toBe(cursor);
             expect(emit).toHaveBeenCalledTimes(cursor);
             expect(emit).toHaveBeenLastCalledWith("update", expect.objectContaining({
-                seq: cursor, body: { t: "account-change" },
+                seq: cursor, body: { t: "account-change", changeKinds: ["account"], entityIds: ["settings"] },
             }));
         }
     });

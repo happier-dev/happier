@@ -15,6 +15,13 @@ test('expo native-build local iOS fails fast when fastlane is missing', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-pipeline-eas-ios-fastlane-'));
   const binDir = path.join(dir, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
+  const fingerprintMarker = path.join(dir, 'fingerprint-called');
+  // The package-manager process is an OS boundary; record inspection without running Expo.
+  writeExecutable(path.join(binDir, 'pnpm'), [
+    '#!/bin/sh',
+    'printf called > "$FINGERPRINT_MARKER"',
+    'printf \'{"hash":"fp-ios-fastlane-test","sources":[],"fileHookTransformConfig":{}}\\n\'',
+  ].join('\n'));
 
   // Provide an npx stub so the test doesn't accidentally invoke real EAS CLI if the preflight regresses.
   writeExecutable(
@@ -38,6 +45,7 @@ test('expo native-build local iOS fails fast when fastlane is missing', () => {
     // Exclude Homebrew paths so `fastlane` isn't discovered via a developer machine install.
     PATH: `${binDir}:/usr/bin:/bin:/usr/sbin:/sbin`,
     EXPO_TOKEN: 'test-token',
+    FINGERPRINT_MARKER: fingerprintMarker,
   };
 
   try {
@@ -62,7 +70,8 @@ test('expo native-build local iOS fails fast when fastlane is missing', () => {
     const e = /** @type {any} */ (err);
     const stdout = typeof e?.stdout === 'string' ? e.stdout : String(e?.stdout ?? '');
     const stderr = typeof e?.stderr === 'string' ? e.stderr : String(e?.stderr ?? '');
-    assert.match(`${stdout}\n${stderr}`, /fastlane/i);
+    assert.match(`${stdout}\n${stderr}`, /fastlane is required for local iOS builds/i);
+    assert.equal(fs.existsSync(fingerprintMarker), false, 'missing local tools must refuse before project inspection');
     return;
   }
 

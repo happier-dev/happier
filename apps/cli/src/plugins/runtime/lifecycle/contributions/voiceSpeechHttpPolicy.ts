@@ -1,6 +1,3 @@
-import { lookup } from 'node:dns/promises';
-
-import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';
 import type { VoiceSpeechEndpointPolicy } from '@happier-dev/protocol';
 
 function unavailable(): Error {
@@ -12,12 +9,15 @@ function isWithinBasePath(base: URL, request: URL): boolean {
     return request.pathname === basePath || request.pathname.startsWith(`${basePath}/`);
 }
 
-/** Final-attempt admission for contribution-owned speech HTTP. */
-export async function revalidateVoiceSpeechHttpEndpoint(input: Readonly<{
+/**
+ * Keeps contribution-owned speech HTTP on the exact configured origin and base
+ * path, and plaintext HTTP behind the origin- and machine-bound consent. The
+ * endpoint is the user's own choice, so no per-request DNS locality check runs.
+ */
+export function assertVoiceSpeechHttpRecipient(input: Readonly<{
     policy: VoiceSpeechEndpointPolicy;
     requestUrl: string;
-    resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
-}>): Promise<void> {
+}>): void {
     let base: URL;
     let request: URL;
     try {
@@ -34,18 +34,4 @@ export async function revalidateVoiceSpeechHttpEndpoint(input: Readonly<{
         || !isWithinBasePath(base, request)
         || (request.protocol === 'http:' && !input.policy.insecureHttpConfirmed)
     ) throw unavailable();
-
-    const resolveAddresses = input.resolveAddresses ?? (async (hostname: string) => (
-        await lookup(hostname, { all: true, verbatim: true })
-    ).map((answer) => answer.address));
-    try {
-        const syntax = new URL(input.policy.normalizedBaseUrl);
-        const resolvedAddresses = await resolveAddresses(syntax.hostname.replace(/^\[|\]$/gu, ''));
-        assessProviderEndpoint(input.policy.normalizedBaseUrl, {
-            resolvedAddresses,
-            privateNetworkConfirmed: input.policy.insecureHttpConfirmed,
-        });
-    } catch {
-        throw unavailable();
-    }
 }

@@ -3,8 +3,15 @@ import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// The publication fixture imports fs; load it before replacing that OS boundary.
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
+    import('@/plugins/projection/registry/builtIn/locators.testkit')
+));
 import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
@@ -18,6 +25,11 @@ const fixture = vi.hoisted(() => ({ activeServerDir: '', nativeUnavailable: fals
 vi.mock('node:fs/promises', async (original) => {
     const actual = await original<typeof import('node:fs/promises')>();
     return { ...actual, stat: async (...args: Parameters<typeof actual.stat>) => {
+        // The native JSON-RPC process fixture has a matching control socket;
+        // discovery still runs through the real proxy-admission owner.
+        if (String(args[0]).endsWith(join('app-server-control', 'app-server-control.sock')) && !fixture.nativeUnavailable) {
+            return actual.stat(tmpdir());
+        }
         const result = await actual.stat(...args);
         if (typeof args[0] === 'string' && args[0].endsWith('.jsonl')) fixture.nowMs += fixture.statCostMs;
         return result;
@@ -40,9 +52,9 @@ vi.mock('@/persistence', async (original) => ({ ...await original<typeof import(
     readSettings: async () => ({ memory: { v: 1, enabledAtMs: 1 } }),
     readStoredCredentials: async () => ({ token: 'fixture-token', encryption: null }),
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (original) => ({
-    ...await original<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-    fetchAccountEncryptionCurrentness: async () => ({ mode: 'plain' as const }),
+vi.mock('@/api/client/accountEncryptionCurrentness', async (original) => ({
+    ...await original<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+    fetchAccountEncryptionCurrentnessFromServer: async () => ({ mode: 'plain' as const }),
 }));
 vi.mock('@/session/transport/http/sessionsHttp', async (original) => ({
     ...await original<typeof import('@/session/transport/http/sessionsHttp')>(),
@@ -50,7 +62,6 @@ vi.mock('@/session/transport/http/sessionsHttp', async (original) => ({
 }));
 vi.mock('node:fs', async (original) => {
     const actual = await original<typeof import('node:fs')>();
-    const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
     return createBundledPluginPublicationFsFixture(actual);
 });
 
@@ -58,7 +69,11 @@ afterEach(() => { vi.unstubAllEnvs(); fixture.nativeUnavailable = false; fixture
 
 describe('Codex History source RPC', () => {
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
-    beforeAll(async () => { runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController }); });
+    beforeAll(async () => {
+        runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()),
+                pluginIds: ['happier.agent.codex'] } });
+    });
     afterAll(async () => { await runtime.dispose(); });
     it('continues a slow Codex discovery page through the real host when its native progress exceeds 2,000 characters', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-codex-progress-'));

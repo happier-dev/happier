@@ -11,12 +11,14 @@ import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 
-/** One line of the row's text; the host draws it on a single line (`numberOfLines={1}`). */
+/** A piece of the row's text; the host draws it on one line unless `lines` says otherwise (`numberOfLines`). */
 export type HappierWidgetGlanceRowTextProps = Readonly<{
   /** `title`: the row's name (row title step). `meta`: a fact, a tag or a fact-variant label (row meta step). */
   role: 'title' | 'meta';
   /** A path, id or ref: the host's mono face. */
   mono?: boolean;
+  /** How many lines it may take: 2 for a wrapping sentence, 0 for a span with no limit of its own. */
+  lines?: number;
   color: string;
   style: HappierStyleProp;
   children: ReactNode;
@@ -52,10 +54,26 @@ export type HappierWidgetGlanceRowProps = Readonly<{
   /** The row's mark, drawn by the host (a glyph, a brand mark, a spinner). It stands alone, never on a tile. */
   mark?: ReactElement | null;
   title: string;
-  /** `fact` draws the label as a quiet one-line statement (About); `row` is a thing with a name. */
-  variant?: 'row' | 'fact';
-  /** A short tag on the label's line ("Here"). */
+  /**
+   * `row` is a thing with a name; `fact` draws the label as a quiet one-line statement (About);
+   * `state` says what is (or isn't) there, "No Environments in this Project": its title and fact are
+   * sentences that wrap to a second line, as the state lines beside it do, instead of losing their end.
+   */
+  variant?: 'row' | 'fact' | 'state';
+  /** A short tag on the label's line ("Here", a state word such as "Waiting for you"). */
   tag?: string | null;
+  /** A state word as the tag speaks only when it needs the person (`attention`) or failed (`danger`). */
+  tagTone?: 'quiet' | 'attention' | 'danger';
+  /**
+   * The tag says more about the label (`5 files not committed · 3 included`): one sentence that wraps
+   * to a second line when the room runs out, so the tag never cuts the label short.
+   */
+  tagSentence?: boolean;
+  /**
+   * A `fact` that is a sentence (a section's description heading its widget body): it wraps to a second line
+   * instead of losing its end, as `state` sentences do.
+   */
+  titleSentence?: boolean;
   /** The second line: where it is and what is happening there. */
   fact?: string | null;
   /** `attention`: the fact needs the person (amber); `danger`: it failed. Healthy state stays quiet. */
@@ -82,6 +100,8 @@ export const HappierWidgetGlanceRow = memo(function HappierWidgetGlanceRow(
 ): ReactElement {
   const { Text, colors, space } = props;
   const variant = props.variant ?? 'row';
+  const sentenceTag = props.tagSentence && props.tag ? props.tag : null;
+  const sentenceLines = variant === 'state' || props.titleSentence ? { lines: 2 } : {};
   const content = (
     <>
       {props.mark !== undefined ? (
@@ -92,13 +112,31 @@ export const HappierWidgetGlanceRow = memo(function HappierWidgetGlanceRow(
           <Text
             role={variant === 'fact' ? 'meta' : 'title'}
             {...(props.mono ? { mono: true } : {})}
+            {...(sentenceTag ? { lines: 2 } : sentenceLines)}
             color={variant === 'fact' ? colors.secondaryText : colors.text}
             style={shrinkingTextStyle}
           >
             {props.title}
+            {sentenceTag ? (
+              <>
+                <Text role="meta" lines={0} color={colors.mutedText} style={null}>{' ·'}</Text>
+                {' '}
+                <Text role="meta" color={colors.mutedText} style={null}>{sentenceTag}</Text>
+              </>
+            ) : null}
           </Text>
-          {props.tag ? (
-            <Text role="meta" color={colors.mutedText} style={fixedTextStyle}>
+          {props.tag && !sentenceTag ? (
+            <Text
+              role="meta"
+              color={
+                props.tagTone === 'attention'
+                  ? colors.attention
+                  : props.tagTone === 'danger'
+                    ? (colors.danger ?? colors.text)
+                    : colors.mutedText
+              }
+              style={fixedTextStyle}
+            >
               {props.tag}
             </Text>
           ) : null}
@@ -112,8 +150,8 @@ export const HappierWidgetGlanceRow = memo(function HappierWidgetGlanceRow(
                 : props.factTone === 'danger'
                   ? (colors.danger ?? colors.text)
                   : colors.secondaryText
-
             }
+            {...sentenceLines}
             style={null}
           >
             {props.fact}

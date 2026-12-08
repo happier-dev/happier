@@ -129,12 +129,16 @@ ARG SENTRY_DSN=""
 ARG SENTRY_RELEASE=""
 ARG REVENUE_CAT_STRIPE=""
 ARG EXPO_PUBLIC_HAPPIER_SERVER_URL=""
+ARG EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON=""
+ARG EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL=""
 ARG EXPO_PUBLIC_HAPPY_SERVER_URL=""
 ARG EXPO_PUBLIC_SERVER_URL=""
 
 ENV NODE_ENV=production
 ENV APP_ENV=production
 ENV EXPO_PUBLIC_HAPPIER_SERVER_URL=$EXPO_PUBLIC_HAPPIER_SERVER_URL
+ENV EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON=$EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON
+ENV EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL=$EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL
 ENV EXPO_PUBLIC_HAPPY_SERVER_URL=$EXPO_PUBLIC_HAPPY_SERVER_URL
 ENV EXPO_PUBLIC_SERVER_URL=$EXPO_PUBLIC_SERVER_URL
 ENV EXPO_PUBLIC_POSTHOG_KEY=$POSTHOG_API_KEY
@@ -148,8 +152,13 @@ ENV HAPPIER_EMBEDDED_POLICY_ENV=$HAPPIER_EMBEDDED_POLICY_ENV
 COPY .github/feature-policy ./.github/feature-policy
 COPY apps/ui ./apps/ui
 COPY packages/agents ./packages/agents
+COPY packages/brand ./packages/brand
+COPY packages/cli-common ./packages/cli-common
 COPY packages/connection-supervisor ./packages/connection-supervisor
+COPY packages/deployment-protocol ./packages/deployment-protocol
 COPY packages/protocol ./packages/protocol
+COPY packages/plugin-sdk ./packages/plugin-sdk
+COPY packages/plugin-ui ./packages/plugin-ui
 COPY packages/release-runtime ./packages/release-runtime
 COPY packages/transfers ./packages/transfers
 COPY scripts/pipeline/release/precompress-ui-web-assets.mjs ./scripts/pipeline/release/precompress-ui-web-assets.mjs
@@ -161,14 +170,22 @@ RUN pnpm --filter @happier-dev/protocol run postinstall:real \
     && pnpm --filter @happier-dev/connection-supervisor run postinstall:real \
     && pnpm --filter @happier-dev/transfers run postinstall:real
 RUN pnpm --filter @happier-dev/app run postinstall:real
+RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs
 RUN rm -rf apps/ui/dist
 RUN pnpm --filter @happier-dev/app exec expo export --platform web --output-dir dist --max-workers 1
 RUN node scripts/pipeline/release/precompress-ui-web-assets.mjs --dir apps/ui/dist --gzip-only
 
 FROM nginxinc/nginx-unprivileged:alpine AS webapp
 USER root
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl jq
+# The image is generic: its server URL, analytics and Sentry settings are read at container start
+# (HAPPIER_WEBAPP_*), so no operator's keys are baked in.
+COPY docker/webapp-runtime.sh /opt/happier/webapp-runtime.sh
+COPY docker/webapp-entrypoint.sh /docker-entrypoint.d/40-happier-runtime.sh
+RUN chmod +x /docker-entrypoint.d/40-happier-runtime.sh
 COPY --from=webapp-builder /repo/apps/ui/dist /usr/share/nginx/html
+# sub_filter injects the runtime config into HTML; precompressed HTML would bypass it.
+RUN find /usr/share/nginx/html -name '*.html.gz' -delete
 RUN rm /etc/nginx/conf.d/default.conf
 RUN echo 'map $request_uri $happier_frame_ancestors { \
     ~^/embed/ ""; \
@@ -179,6 +196,12 @@ server { \
     gzip_static on; \
     gzip_vary on; \
     add_header Content-Security-Policy $happier_frame_ancestors always; \
+    sub_filter "<head>" '\''<head><script src="/happier-runtime-config.js"></script>'\''; \
+    location = /happier-runtime-config.js { \
+        alias /tmp/happier-runtime-config.js; \
+        default_type application/javascript; \
+        add_header Cache-Control "no-store"; \
+    } \
     \
     location = /health { \
         return 200 "ok\n"; \
@@ -255,6 +278,9 @@ CMD ["node", "/repo/node_modules/next/dist/bin/next", "start"]
 
 # Server
 FROM deps-debian AS server-builder
+ENV HAPPIER_BUILD_GUEST_CLI_SOURCE=public-release
+ARG HAPPIER_BUILD_GUEST_CLI_CHANNEL=publicdev
+ENV HAPPIER_BUILD_GUEST_CLI_CHANNEL=$HAPPIER_BUILD_GUEST_CLI_CHANNEL
 ARG HAPPIER_EMBEDDED_POLICY_ENV=preview
 ARG HAPPIER_BUILD_DB_PROVIDERS=""
 ENV HAPPIER_BUILD_DB_PROVIDERS=$HAPPIER_BUILD_DB_PROVIDERS
@@ -275,6 +301,7 @@ const path = require('path');
 
 const repoRootDir = process.cwd();
 const nodeModulesDir = path.join(repoRootDir, 'node_modules');
+// Prisma writes its generated default client next to the installed @prisma/client scope.
 const keepEntries = new Set(['.bin', '.prisma']);
 const visitedPackageJsonPaths = new Set();
 const workspacePackageJsonPaths = new Map([
@@ -403,24 +430,46 @@ ENV SENTRY_RELEASE=$SENTRY_RELEASE
 ENV HAPPIER_RELEASE_SOURCE_SHA=$SENTRY_RELEASE
 COPY --from=server-runtime --chown=node:node /repo/node_modules /repo/node_modules
 COPY --from=server-runtime --chown=node:node /repo/scripts/workspaces /repo/scripts/workspaces
+COPY --from=server-runtime --chown=node:node /repo/packages/channels-protocol /repo/packages/channels-protocol
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common/windowsCommandInvocation.mjs /repo/packages/cli-common/windowsCommandInvocation.mjs
 COPY --from=server-runtime --chown=node:node /repo/apps/server /repo/apps/server
 COPY --from=server-runtime --chown=node:node /repo/packages/agents /repo/packages/agents
 COPY --from=server-runtime --chown=node:node /repo/packages/brand /repo/packages/brand
 COPY --from=server-runtime --chown=node:node /repo/packages/cli-common /repo/packages/cli-common
+COPY --from=server-runtime --chown=node:node /repo/packages/databases /repo/packages/databases
+COPY --from=server-runtime --chown=node:node /repo/packages/deployment-protocol /repo/packages/deployment-protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/deployments /repo/packages/deployments
 COPY --from=server-runtime --chown=node:node /repo/packages/iroh-native /repo/packages/iroh-native
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-mediation /repo/packages/peer-mediation
 COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo/packages/peer-transport
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-sdk /repo/packages/plugin-sdk
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-ui /repo/packages/plugin-ui
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-discord /repo/packages/plugins/channel-discord
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-slack /repo/packages/plugins/channel-slack
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-telegram /repo/packages/plugins/channel-telegram
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-cloudflare /repo/packages/plugins/deploy-cloudflare
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-railway /repo/packages/plugins/deploy-railway
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-vercel /repo/packages/plugins/deploy-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/kiro /repo/packages/plugins/kiro
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-agent37 /repo/packages/plugins/machine-agent37
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-daytona /repo/packages/plugins/machine-daytona
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-e2b /repo/packages/plugins/machine-e2b
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-fly /repo/packages/plugins/machine-fly
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-freestyle /repo/packages/plugins/machine-freestyle
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-maritime /repo/packages/plugins/machine-maritime
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-railway /repo/packages/plugins/machine-railway
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-superserve /repo/packages/plugins/machine-superserve
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-upstash-box /repo/packages/plugins/machine-upstash-box
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-vercel /repo/packages/plugins/machine-vercel
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-coderabbit /repo/packages/plugins/review-coderabbit
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-deepsec /repo/packages/plugins/review-deepsec
 COPY --from=server-runtime --chown=node:node /repo/packages/privacy-kit /repo/packages/privacy-kit
 COPY --from=server-runtime --chown=node:node /repo/packages/protocol /repo/packages/protocol
+COPY --from=server-runtime --chown=node:node /repo/packages/railway-api /repo/packages/railway-api
 COPY --from=server-runtime --chown=node:node /repo/packages/release-runtime /repo/packages/release-runtime
 COPY --from=server-runtime --chown=node:node /repo/packages/session-core /repo/packages/session-core
 COPY --from=server-runtime --chown=node:node /repo/packages/transfers /repo/packages/transfers
+COPY --from=server-runtime --chown=node:node /repo/packages/vercel-api /repo/packages/vercel-api
 COPY --from=server-runtime /repo/apps/server/scripts/run-server.sh /usr/local/bin/run-server
 RUN chmod +x /usr/local/bin/run-server
 RUN mkdir -p /data && chown -R node:node /data
@@ -480,13 +529,9 @@ RUN set -eux; \
     rm -rf /opt/happier/server/generated/mysql-client; \
     case "$TARGETARCH" in \
       amd64) \
-        find /opt/happier/server/generated/sqlite-client -name '*.node' \
-            ! -name "libquery_engine-debian-openssl-3.0.x.so.node" -delete; \
         rm -rf /opt/happier/server/node_modules/@img/sharp-libvips-linuxmusl-x64 \
                /opt/happier/server/node_modules/@img/sharp-linuxmusl-x64 ;; \
       arm64) \
-        find /opt/happier/server/generated/sqlite-client -name '*.node' \
-            ! -name "libquery_engine-linux-arm64-openssl-3.0.x.so.node" -delete; \
         rm -rf /opt/happier/server/node_modules/@img/sharp-libvips-linuxmusl-arm64 \
                /opt/happier/server/node_modules/@img/sharp-linuxmusl-arm64 ;; \
     esac
@@ -507,7 +552,7 @@ ENV SENTRY_RELEASE=$SENTRY_RELEASE
 ENV HAPPIER_RELEASE_SOURCE_SHA=$SENTRY_RELEASE
 ARG SENTRY_SERVER_CENTRAL_DSN=""
 ENV HAPPIER_SENTRY_CENTRAL_DSN=$SENTRY_SERVER_CENTRAL_DSN
-ENV HAPPIER_SENTRY_USE_CENTRAL_DSN=1
+# Central reporting is the operator's opt-in (HAPPIER_SENTRY_USE_CENTRAL_DSN=1); self-hosted images send nothing by default.
 ENV NODE_ENV=production
 ENV PORT=3005
 ENV HAPPIER_SERVER_FLAVOR=light

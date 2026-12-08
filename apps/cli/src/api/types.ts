@@ -1,7 +1,19 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
+import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
+import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { z as mini } from 'zod/mini'
 import { UsageSchema } from './usage'
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import {
+  SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT,
+  SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT,
+  type SessionHumanPresenceSnapshotV1,
+  type SessionHumanPresenceVisibleReplaceV1,
+  type SessionHumanPresenceVisibleReplaceResultV1,
+} from '@happier-dev/protocol/sessions';
 import type { SocketRpcRequestPayload as ProtocolSocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc'
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1 } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
 import { StoredMachinePublishedMetadataV1Schema, MachinePublishedDaemonStateV1Schema, MachinePublishedTransferListenerV1Schema, MachinePublishedTransferRuntimeV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -28,7 +40,6 @@ import type {
   AcceptedPendingSettlementResponseV1,
   AgentModelOptionOverrideRule,
   ContentPublicKeyFingerprint,
-  ExecutionRunPublicState,
   MachineReplacementReason,
   MachineOperationProtocolCapabilitiesV1,
   PrimaryTurnStatusV1,
@@ -62,11 +73,23 @@ import type {
   SessionRunnerRuntimeStateV1,
   SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol'
-import { SESSION_PERMISSION_MODES, createSessionPermissionModeSchema } from '@happier-dev/protocol/sessions/metadata/permission-modes';
+import { createSessionPermissionModeSchema } from '@happier-dev/protocol/sessions/metadata/permission-modes';
+import type { PermissionMode } from './permissionModes';
+export {
+  PERMISSION_MODES,
+  CODEX_GEMINI_PERMISSION_MODES,
+  CODEX_PERMISSION_MODES,
+  isPermissionMode,
+  isCodexGeminiPermissionMode,
+  isCodexPermissionMode,
+  type PermissionMode,
+  type CodexGeminiPermissionMode,
+  type CodexPermissionMode,
+} from './permissionModes';
 import { SESSION_RUNNER_RUNTIME_METADATA_KEY } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import type { SessionStoredMessageContent } from '@happier-dev/protocol';
+import type { SessionStoredMessageContent, UsageEventIngestRequest } from '@happier-dev/protocol';
 export { EphemeralUpdateSchema, MessageAckResponseSchema, SessionEndAckResponseSchema, UpdateMetadataAckResponseSchema, UpdateStateAckResponseSchema } from '@happier-dev/protocol/updates';
 
 import { SessionBroadcastContainerSchema, UpdateBodySchema as ProtocolUpdateBodySchema, UpdateContainerSchema as ProtocolUpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -80,50 +103,6 @@ import type {
   UpdateMetadataAckResponse,
   UpdateStateAckResponse,
 } from '@happier-dev/protocol/updates'
-
-/**
- * Permission mode values - includes both Claude and Codex modes
- * Must match MessageMetaSchema.permissionMode enum values
- *
- * Claude modes: default, acceptEdits, bypassPermissions, plan
- * Codex modes: read-only, safe-yolo, yolo
- *
- * When calling Claude SDK, Codex modes are mapped at the SDK boundary:
- * - yolo → bypassPermissions
- * - safe-yolo → acceptEdits
- * - read-only → dontAsk
- */
-export const PERMISSION_MODES = SESSION_PERMISSION_MODES
-
-const CODEX_GEMINI_NON_DEFAULT_PERMISSION_MODES = ['read-only', 'safe-yolo', 'yolo'] as const
-export const CODEX_GEMINI_PERMISSION_MODES = ['default', ...CODEX_GEMINI_NON_DEFAULT_PERMISSION_MODES] as const
-
-export type PermissionMode = (typeof PERMISSION_MODES)[number]
-
-export function isPermissionMode(value: string): value is PermissionMode {
-  return PERMISSION_MODES.includes(value as PermissionMode)
-}
-
-export type CodexGeminiPermissionMode = (typeof CODEX_GEMINI_PERMISSION_MODES)[number]
-
-export function isCodexGeminiPermissionMode(value: PermissionMode): value is CodexGeminiPermissionMode {
-  return (CODEX_GEMINI_PERMISSION_MODES as readonly string[]).includes(value)
-}
-
-// Codex supports the Codex/Gemini subset, plus bypassPermissions as an alias for yolo/full access.
-export const CODEX_PERMISSION_MODES = [
-  'default',
-  'read-only',
-  'safe-yolo',
-  'yolo',
-  'bypassPermissions',
-] as const
-
-export type CodexPermissionMode = (typeof CODEX_PERMISSION_MODES)[number]
-
-export function isCodexPermissionMode(value: PermissionMode): value is CodexPermissionMode {
-  return (CODEX_PERMISSION_MODES as readonly string[]).includes(value)
-}
 
 /**
  * Usage data type from Claude
@@ -167,6 +146,7 @@ export interface SocketRpcCallResponse {
  * Socket events from server to client
  */
 export interface ServerToClientEvents {
+  [SESSION_HUMAN_PRESENCE_SNAPSHOT_EVENT]: (data: SessionHumanPresenceSnapshotV1) => void
   update: (data: Update) => void
   session: (data: SessionBroadcast) => void
   'server:restarting': (data: { retryAfterMs?: number }) => void
@@ -187,6 +167,10 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
     data: SessionFollowObservePendingRequestV1,
     cb: (answer: SessionFollowObservePendingResponseV1) => void,
   ) => void> {
+  [SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT]: (
+    data: SessionHumanPresenceVisibleReplaceV1,
+    cb: (answer: SessionHumanPresenceVisibleReplaceResultV1) => void,
+  ) => void;
   [DISCUSSION_AGENT_POST_EVENT_V1]: (
     data: DiscussionAgentPublisherPublicationV1,
     cb: (answer: DiscussionAgentPublisherResponseV1) => void,
@@ -267,8 +251,8 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
   ) => void,
   'execution-run-updated': (data: {
     sid: string;
-    run: ExecutionRunPublicState;
-  }) => void
+    run: ExecutionRunSessionUpdateState;
+  } | ExecutionRunMachineActivityV1) => void
   'transcript-stream-segment': (data: {
     sid: string;
     message: {
@@ -329,18 +313,7 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
   [SOCKET_RPC_EVENTS.REGISTER]: (data: { method: string }) => void
   [SOCKET_RPC_EVENTS.UNREGISTER]: (data: { method: string }) => void
   [SOCKET_RPC_EVENTS.CALL]: (data: SocketRpcCallPayload, callback: (response: SocketRpcCallResponse) => void) => void
-  'usage-report': (data: {
-    key: string
-    sessionId: string
-    tokens: {
-      total: number
-      [key: string]: number
-    }
-    cost: {
-      total: number
-      [key: string]: number
-    }
-  }) => void
+  'usage-event': (data: UsageEventIngestRequest, callback: (answer: unknown) => void) => void
 }
 
 /**
@@ -348,6 +321,7 @@ export interface ClientToServerEvents extends Record<typeof SESSION_FOLLOW_OBSER
  */
 type SessionSharedFields = Readonly<{
   id: string;
+  projectKey?: string | null;
   archivedAt?: number | null;
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   origin?: import('@happier-dev/protocol').SessionAwarenessOriginV1;
@@ -387,8 +361,21 @@ export type SessionCreationOutcome = Readonly<{
   organizationPlacement: SessionOrganizationPlacementV1;
 }>;
 
+export type OpenedSessionBirth = Readonly<{
+  metadata: unknown;
+  ownerMetadata: SessionOwnerMetadataV1 | null;
+  agentState: unknown;
+  crypto: Pick<Extract<Session, { encryptionMode: 'e2ee' }>, 'encryptionKey' | 'encryptionVariant'>;
+}>;
+
 export type SessionCreateOrLoadResult = Session & Readonly<{
   sessionCreationOutcome?: SessionCreationOutcome;
+  launchWitness?: Readonly<{
+    accountEncryptionMode: 'plain' | 'e2ee';
+    rawSession: import('@happier-dev/protocol/sessions/control/contract').V2SessionByIdResponse['session'];
+    openedBirth?: OpenedSessionBirth;
+  }>;
+  machineAccessBindingCommittedFor?: string;
 }>;
 
 /**
@@ -398,15 +385,17 @@ export { StoredMachinePublishedMetadataV1Schema as MachineMetadataSchema } from 
 
 export type MachineMetadata = z.infer<typeof StoredMachinePublishedMetadataV1Schema>
 
-export const MachineRegistrationIdentitySchema = z.object({
+export const MachineRegistrationIdentitySchema = lazyZodSchema(() => z.object({
   installationId: z.string().check(z.trim(), z.minLength(1)),
   installationPublicKey: MachineInstallationPublicKeySchema,
+  installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
   installationProof: MachineInstallationProofV1Schema,
   replacesMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   replacementReason: mini.optional(MachineReplacementReasonSchema),
   contentPublicKeyFingerprint: mini.optional(ContentPublicKeyFingerprintSchema),
   replacementCandidateAccountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-})
+  installationBinding: mini.optional(MachineInstallationBindingV1Schema),
+}))
 
 export type MachineRegistrationIdentity = Readonly<
   Omit<z.infer<typeof MachineRegistrationIdentitySchema>, 'replacementReason' | 'contentPublicKeyFingerprint'>
@@ -438,12 +427,16 @@ export type DaemonState = z.infer<typeof MachinePublishedDaemonStateV1Schema>
 type MachineCommon = {
   id: string,
   installationId?: string | null,
+  /** Home-published installation key (standard base64); a private content pin decides whether to trust it. */
+  installationPublicKey?: string | null,
   active?: boolean,
+  activeAt?: number | null,
   revokedAt?: number | null,
   replacedByMachineId?: string | null,
   dataEncryptionKey?: string | null,
   keyBasis?: import('@happier-dev/protocol/machines/machineContentKeyTransitionV1').MachineKeyBasisV1,
   access?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1,
+  deploymentApp?: import('@happier-dev/protocol/machines/enrollmentV1').DeploymentAppMachineAssociationV1 | null,
   metadata: MachineMetadata | null,
   metadataVersion: number,
   daemonState: DaemonState | null,
@@ -472,7 +465,7 @@ export type Machine = MachineCommon & (
 /**
  * Session message from API
  */
-export const SessionMessageSchema = z.looseObject({
+export const SessionMessageSchema = lazyZodSchema(() => z.looseObject({
   content: SessionMessageContentSchema,
   createdAt: z.number(),
   id: z.string(),
@@ -480,14 +473,14 @@ export const SessionMessageSchema = z.looseObject({
   seq: z.number(),
   sidechainId: z.nullable(z.string()),
   updatedAt: z.number()
-})
+}))
 
 export type SessionMessage = z.infer<typeof SessionMessageSchema>
 
 /**
  * Message metadata schema
  */
-export const MessageMetaSchema = z.looseObject({
+export const MessageMetaSchema = lazyZodSchema(() => z.looseObject({
   sentFrom: mini.optional(SentFromSchema), // Source identifier
   /**
    * High-level origin of the message. This is used to prevent reliability features
@@ -504,18 +497,21 @@ export const MessageMetaSchema = z.looseObject({
   appendSystemPrompt: z.optional(z.nullable(z.string())), // Append to system prompt for this message (null = reset)
   allowedTools: z.optional(z.nullable(z.array(z.string()))), // Allowed tools for this message (null = reset)
   disallowedTools: z.optional(z.nullable(z.array(z.string()))) // Disallowed tools for this message (null = reset)
-})
+}))
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>
 
 /**
  * API response types
  */
-export const CreateSessionResponseSchema = z.object({
+export const CreateSessionResponseSchema = lazyZodSchema(() => z.object({
   created: z.optional(z.boolean()),
+  launchWitness: z.optional(z.unknown()),
+  machineAccessBindingCommittedFor: z.optional(z.string()),
   organizationPlacement: mini.optional(SessionOrganizationPlacementV1Schema),
   session: z.looseObject({
     id: z.string(),
+    projectKey: z.optional(z.nullable(z.string())),
     tag: z.string(),
     seq: z.number(),
     createdAt: z.number(),
@@ -527,11 +523,11 @@ export const CreateSessionResponseSchema = z.object({
     agentStateVersion: z.number(),
     dataEncryptionKey: z.optional(z.nullable(z.string())),
   }),
-})
+}))
 
 export type CreateSessionResponse = z.infer<typeof CreateSessionResponseSchema>
 
-export const UserMessageSchema = z.looseObject({
+export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
   /** Native transport overwrites authored values; never carried inside Session content. */
   inputAdmissionReceipt: mini.optional(SessionInputAdmissionReceiptV1Schema),
   callerInputConstraints: mini.optional(CallerInputConstraintsV1Schema),
@@ -552,22 +548,22 @@ export const UserMessageSchema = z.looseObject({
   localId: z.optional(z.nullish(z.string())),
   localKey: z.optional(z.string()), // Mobile messages include this
   meta: z.optional(MessageMetaSchema)
-})
+}))
 
 export type UserMessage = z.infer<typeof UserMessageSchema>
 
-export const AgentMessageSchema = z.looseObject({
+export const AgentMessageSchema = lazyZodSchema(() => z.looseObject({
   role: z.literal('agent'),
   content: z.looseObject({
     type: z.literal('output'),
     data: z.any()
   }),
   meta: z.optional(MessageMetaSchema)
-})
+}))
 
 export type AgentMessage = z.infer<typeof AgentMessageSchema>
 
-export const MessageContentSchema = z.union([UserMessageSchema, AgentMessageSchema])
+export const MessageContentSchema = lazyZodSchema(() => z.union([UserMessageSchema, AgentMessageSchema]))
 
 export type MessageContent = z.infer<typeof MessageContentSchema>
 
@@ -629,7 +625,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   & SessionCapabilityMetadataV1
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>
   & Pick<NonNullable<SessionOwnerMetadataV1['workspace']>, 'branch' | 'projectId' | 'workspaceId'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1'>
   & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1'> & {
   path: string,
   host: string,
@@ -657,7 +653,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   /** Presentation/routing marker; managed filesystem ownership remains daemon-owned. */
   sessionDirectoryV1?: SessionDirectoryV1,
   /** Immutable create-or-rejoin recipe supplied only by the Session creation owner. */
-  sessionCreationCorrespondenceV1?: import('@happier-dev/protocol').SessionCreationCorrespondenceV1,
+  sessionCreationCorrespondenceV1?: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationCorrespondenceV1,
   /** Informational creation origin; never execution authority. */
   placementOrigin?: import('@happier-dev/protocol').MachinePoolSelectionOriginV1,
   /** Durable connected-service generation reconciliation state; parsed fail-closed by its owner. */
@@ -741,100 +737,15 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
    *
    * NOTE: This is an UNSTABLE ACP feature and may be unsupported by some agents.
    */
-  acpSessionModelsV1?: {
-    v: 1,
-    agentId: string,
-    updatedAt: number,
-    currentModelId: string,
-    availableModels: Array<{
-      id: string,
-      name: string,
-      description?: string,
-      contextWindowTokens?: number,
-      extendedContextModelId?: string,
-      modelOptions?: Array<{
-        id: string,
-        name: string,
-        description?: string,
-        type: string,
-        currentValue: string | number | boolean | null,
-        options?: Array<{
-          value: string | number | boolean | null,
-          name: string,
-          description?: string,
-        }>,
-        overridesWhenOn?: SessionOptionOverrideRuleV1,
-      }>,
-    }>,
-  },
-  sessionModelsV1?: {
-    v: 1,
-    agentId: string,
-    updatedAt: number,
-    currentModelId: string,
-    activeSelectionV1?: import('@happier-dev/protocol/providers/selection/v2').SessionActiveModelSelection,
-    availableModels: Array<{
-      id: string,
-      name: string,
-      description?: string,
-      contextWindowTokens?: number,
-      extendedContextModelId?: string,
-      modelOptions?: Array<{
-        id: string,
-        name: string,
-        description?: string,
-        type: string,
-        currentValue: string | number | boolean | null,
-        options?: Array<{
-          value: string | number | boolean | null,
-          name: string,
-          description?: string,
-        }>,
-        overridesWhenOn?: SessionOptionOverrideRuleV1,
-      }>,
-    }>,
-  },
+  acpSessionModelsV1?: SessionOwnerCompatibilityViewV1['acpSessionModelsV1'],
+  sessionModelsV1?: SessionOwnerCompatibilityViewV1['sessionModelsV1'],
   /**
    * ACP session configuration options (if supported by the provider's ACP agent).
    *
    * Used to expose provider-native runtime configuration controls to the UI.
    */
-  acpConfigOptionsV1?: {
-    v: 1,
-    agentId: string,
-    updatedAt: number,
-    configOptions: Array<{
-      id: string,
-      name: string,
-      description?: string,
-      type: string,
-      currentValue: string | number | boolean | null,
-      options?: Array<{
-        value: string | number | boolean | null,
-        name: string,
-        description?: string,
-      }>,
-      overridesWhenOn?: SessionOptionOverrideRuleV1,
-    }>,
-  },
-  sessionConfigOptionsV1?: {
-    v: 1,
-    agentId: string,
-    updatedAt: number,
-    configOptions: Array<{
-      id: string,
-      name: string,
-      description?: string,
-      type: string,
-      currentValue: string | number | boolean | null,
-      options?: Array<{
-        value: string | number | boolean | null,
-        name: string,
-        description?: string,
-      }>,
-      overridesWhenOn?: SessionOptionOverrideRuleV1,
-    }>,
-  },
+  acpConfigOptionsV1?: SessionOwnerCompatibilityViewV1['acpConfigOptionsV1'],
+  sessionConfigOptionsV1?: SessionOwnerCompatibilityViewV1['sessionConfigOptionsV1'],
   /**
    * Desired ACP session mode override selected by the user (UI/CLI).
    *
@@ -883,6 +794,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
    */
   connectedServices?: ConnectedServiceBindingsV2,
   connectedServicesUpdatedAt?: number,
+  multiProviderPoolPinV1?: SessionOwnerCompatibilityViewV1['multiProviderPoolPinV1'],
   /**
    * Desired model override selected by the user (UI/CLI), if supported by the agent.
    *
@@ -891,6 +803,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
    */
   modelOverrideV1?: ModelOverrideV1,
   modelSelectionIntentV1?: SessionModelSelectionIntentV1,
+  modelSelectionIntentV2?: SessionOwnerCompatibilityViewV1['modelSelectionIntentV2'],
   sessionAppliedModelV1?: SessionAppliedModelV1,
 };
 
@@ -906,6 +819,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
 export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_window' | 'turn_settling' | 'user_terminal_draft';
 
 export type AgentState = {
+  workStatus?: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionRuntimeWorkStatusV1 | null
   currentSessionPresentationV1?: import('@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1').CurrentSessionPresentationStateV1
   controlledByUser?: boolean | null | undefined
   localControl?: {
@@ -945,6 +859,8 @@ export type AgentState = {
       requests?: {
         [id: string]: {
           tool: string,
+          nativeChoices?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoicesV1 | null,
+          nativeChoiceAvailability?: readonly import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAvailabilityV1[],
         /**
          * Categorizes pending agent requests for UI/notifications.
          *
@@ -956,6 +872,8 @@ export type AgentState = {
           createdAt: number
           /** Host-resolved MCP identity and current policy for approval presentation. */
           mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1
+          /** Home-admitted person who requested the MCP App tool occurrence. */
+          requesterAccountId?: string
           /** Exact host-stamped parent turn that owns this request. */
           turnId?: string
           /** Occurrence requests outlive incidental retirement of their producing turn. */
@@ -996,6 +914,8 @@ export type AgentState = {
       completedRequests?: {
         [id: string]: {
         tool: string,
+        nativeChoices?: import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoicesV1 | null,
+        nativeChoiceAvailability?: readonly import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').NativePermissionChoiceAvailabilityV1[],
         kind?: 'permission' | 'user_action' | string,
         arguments: any,
         createdAt: number,

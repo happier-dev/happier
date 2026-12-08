@@ -1,4 +1,9 @@
 export type { GitFileLineage } from './comparisonOutput.js';
+export { gitlabRepositoryEventSourceInstanceId } from './projections.js';
+export type { ScmFileViewedFile, ScmFileViewedSnapshot, ScmFileViewedSource, ScmFileViewedRequest } from './fileViewedSource.js';
+export { UNKNOWN_SCM_FILE_VIEWED, IDLE_SCM_FILE_VIEWED } from './fileViewedSource.js';
+export type { ScmFileViewedStateV1, ScmFileViewedReadResultV1, ScmFileViewedSetResultV1 } from './projections.js';
+export { ScmFileViewedStateV1Schema, ScmFileViewedReadResultV1Schema, ScmFileViewedSetResultV1Schema } from './projections.js';
 export type { ScmFileAtRevisionRequest, ScmFileAtRevisionResponse } from './projections.js';
 export { ScmFileAtRevisionRequestSchema, ScmFileAtRevisionResponseSchema } from './projections.js';
 export { parseGitComparisonOutput } from './comparisonOutput.js';
@@ -165,6 +170,7 @@ export type { ScmWorktreeEnrichmentEntry } from './projections.js';
 export type { ScmWorktreePruneRequest } from './projections.js';
 export type { ScmWorktreePruneResponse } from './projections.js';
 export type { ScmWorktreeRemoveRequest } from './projections.js';
+export type { ScmArchivedCleanWorktreeRequest, ScmArchivedCleanWorktreeResult } from './projections.js';
 export type { ScmWorktreeRemoveResponse } from './projections.js';
 export type { ScmWorktreesEnrichmentRequest } from './projections.js';
 export type { ScmWorktreesEnrichmentResponse } from './projections.js';
@@ -186,3 +192,8 @@ export { resolveScmScopedChangedPaths } from './projections.js';
 export { stripTrailingSlash } from './projections.js';
 export { ScmComparisonSourceSchema, ScmComparisonSourceProtocolSchema, ScmComparisonSchema } from './projections.js';
 export type { ScmComparisonSource, ScmComparison } from './projections.js';
+
+export { parseUnifiedDiffHunks } from './projections.js';
+export { splitUnifiedDiffByFile } from './projections.js';
+export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from './projections.js';
+export type { ScmSuggestionV1 } from './projections.js';

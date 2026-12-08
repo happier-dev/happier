@@ -4,6 +4,50 @@ import { MACHINE_RESOURCES_ACTION_SPECS } from '../../actions/specs/machineResou
 import type { MachineMetadataFieldPortV1 } from '../machineMetadataFieldV1.js';
 
 describe('machine resources policy', () => {
+  it('changes one cleanup period through the reviewed owner and preserves other Agent entries', async () => {
+    const metadata = { resourcesPolicyV1: { v: 1, storage: {
+      agentSessionCleanup: { codex: { olderThanDays: 90 }, pi: { olderThanDays: 365 } },
+    } } };
+    const port: MachineMetadataFieldPortV1 = {
+      read: async () => ({ status: 'ready', metadata, metadataVersion: 4 }),
+      compareAndSwap: async request => ({ status: 'applied', metadata: request.metadata, metadataVersion: 5 }),
+    };
+    const request = { expectedRevision: 4, patch: {} };
+    expect(MachineResourcesPolicyPatchV1Schema.safeParse({ storage: { agentSessionCleanup: {} } }).success).toBe(false);
+    expect(await mutateMachineResourcesPolicyV1(request, port, {
+      agentSessionCleanup: { agentId: 'codex', olderThanDays: null },
+    })).toMatchObject({ status: 'applied', policy: { storage: {
+      agentSessionCleanup: { pi: { olderThanDays: 365 } },
+    } } });
+  });
+  it('persists deliberate monitoring mode and interval through the sole per-Machine policy writer', async () => {
+    expect(readMachineResourcesPolicyV1({})).toMatchObject({ status: 'ready', policy: {
+      monitoring: { mode: 'always', intervalMs: 2_000 },
+    } });
+    const setSpec = MACHINE_RESOURCES_ACTION_SPECS.find(spec => spec.id === 'machines.resources.policy.set')!;
+    for (const mode of ['off', 'while_viewing', 'always']) {
+      let metadata: Record<string, unknown> = { host: 'preserved', resourcesPolicyV1: {
+        v: 1, guard: { keepAwake: 'off' }, monitoring: { mode: 'always', intervalMs: 2_000 },
+      } };
+      const input = { machineId: 'machine', expectedRevision: 3, patch: { monitoring: { mode, intervalMs: 91_234 } } };
+      expect(setSpec.inputSchema.safeParse(input).success).toBe(true);
+      const { machineId: _machineId, ...mutation } = input;
+      const result = await mutateMachineResourcesPolicyV1(mutation, {
+        read: async () => ({ status: 'ready', metadata, metadataVersion: 3 }),
+        compareAndSwap: async request => {
+          metadata = request.metadata;
+          return { status: 'applied', metadata, metadataVersion: 4 };
+        },
+      });
+      expect(result).toMatchObject({ status: 'applied', policy: {
+        monitoring: { mode, intervalMs: 91_234 }, guard: { keepAwake: 'off' },
+      } });
+      expect(metadata.host).toBe('preserved');
+      expect(readMachineResourcesPolicyV1(metadata)).toMatchObject({ status: 'ready', policy: {
+        monitoring: { mode, intervalMs: 91_234 },
+      } });
+    }
+  });
   it('persists the browser admission override through the existing policy Action input and writer', async () => {
     const { MachineResourcesPolicySetInputV1Schema } = await import('../../actions/specs/machineResources.js');
     for (const browserMaxConcurrent of [null, 1, 4, 7, Number.MAX_SAFE_INTEGER]) {
@@ -23,6 +67,28 @@ describe('machine resources policy', () => {
       expect(MachineResourcesPolicyPatchV1Schema.safeParse({ processes: { browserMaxConcurrent } }).success).toBe(false);
     }
   });
+  it('persists and resets the warm Session host choice through Machine resources', async () => {
+    const { MachineResourcesPolicySetInputV1Schema } = await import('../../actions/specs/machineResources.js');
+    let metadata: Record<string, unknown> = {
+      resourcesPolicyV1: { v: 1, processes: { browserMaxConcurrent: 3 } },
+    };
+    expect(readMachineResourcesPolicyV1(metadata)).toMatchObject({
+      status: 'ready', policy: { processes: { browserMaxConcurrent: 3 } },
+    });
+    for (const warmSessionHost of [true, false, null]) {
+      const patch = { processes: { warmSessionHost } };
+      expect(MachineResourcesPolicySetInputV1Schema.safeParse({ machineId: 'machine', expectedRevision: 4, patch }).success).toBe(true);
+      expect(await mutateMachineResourcesPolicyV1({ expectedRevision: 4, patch }, {
+        read: async () => ({ status: 'ready', metadata, metadataVersion: 4 }),
+        compareAndSwap: async request => {
+          metadata = request.metadata;
+          return { status: 'applied', metadata, metadataVersion: 5 };
+        },
+      })).toMatchObject({ status: 'applied', policy: { processes: { browserMaxConcurrent: 3, warmSessionHost } } });
+      expect(readMachineResourcesPolicyV1(metadata)).toMatchObject({ status: 'ready', policy: { processes: { warmSessionHost } } });
+    }
+  });
+
   it('defaults all Guard rules off except keep awake and deep-patches their single policy document', async () => {
     expect(readMachineResourcesPolicyV1({})).toMatchObject({ status: 'ready', policy: { guard: {
       memoryGuard: { enabled: false, actAt: 'critical', sustainMs: 120_000, cooldownMs: 60_000,
@@ -162,7 +228,8 @@ describe('machine resources policy', () => {
   });
 
   it('round-trips canonical policy writes through persisted metadata and the strict Action consumers', async () => {
-    const [getSpec, setSpec] = MACHINE_RESOURCES_ACTION_SPECS;
+    const getSpec = MACHINE_RESOURCES_ACTION_SPECS.find(spec => spec.id === 'machines.resources.policy.get')!;
+    const setSpec = MACHINE_RESOURCES_ACTION_SPECS.find(spec => spec.id === 'machines.resources.policy.set')!;
     let metadata: Record<string, unknown> = { host: 'worker' };
     let metadataVersion = 1;
     // The metadata transport is the boundary; the policy writer and readers remain real.

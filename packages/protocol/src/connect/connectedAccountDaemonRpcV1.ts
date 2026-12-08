@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import type { JsonValue } from '../json/strictJsonValue.js';
+import { z } from '../zodRuntimePolicy.js';
 
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import {
@@ -19,7 +20,9 @@ import {
 import { QualifiedConnectedAccountRefSchema, ConnectedAccountServiceIdentityV1Schema, ConnectedAccountSourceCustodyV1Schema } from './qualifiedConnectedAccountPersistence.js';
 import { ConnectedServiceIdSchema, type ConnectedServiceId } from './connectedServiceBindings.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from './connectedServiceSchemas.js';
+import { ConnectedAccountAccessModeV1Schema } from './connectedAccountAccessModeV1.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
+import { SharedSavedSecretReferenceSelectionV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 
 import { ManagedResourceDependencyV1Schema, ManagedResourceDispositionV1Schema } from '../machines/managed/managedDependencyV1.js';
 
@@ -36,16 +39,25 @@ type ReadonlyControlResponse<T> =
   T extends { configuration: infer TConfiguration }
     ? Omit<ReadonlyArrayProperties<T>, 'configuration'> & {
         readonly configuration:
-          ReadonlyArrayProperties<TConfiguration>;
+          Omit<ReadonlyArrayProperties<TConfiguration>, 'values'> & {
+            readonly values: Readonly<Record<string, JsonValue>>;
+          };
       }
     : ReadonlyArrayProperties<T>;
 
-export const CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD =
-  'daemon.connectedAccounts.authentication.command';
-export const CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD =
-  'daemon.connectedAccounts.control.command';
+export { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD } from '../rpc/methods.js';
 
 const BoundedIdentitySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+const OAuthCallbackAddress = {
+  callbackUrl: z.url().check(z.maxLength(2_048)),
+  state: z.string().check(z.minLength(1), z.maxLength(4_096)),
+  iss: z.optional(z.string()),
+};
+const OAuthDenialSchema = z.strictObject({
+  error: z.string().check(z.minLength(1)),
+  errorDescription: z.optional(z.string()),
+  errorUri: z.optional(z.string()),
+});
 const ExpectedConfigurationRevisionSchema =
   lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const BuiltInLegacyConnectedAccountOperations = new Set<string>(
@@ -122,16 +134,15 @@ export const ConnectedAccountAuthenticationCommandSchemas = {
       operation: z.literal('submitManual'),
       attemptId: BoundedIdentitySchema,
       fields: ManualFieldsSchema,
+      selectedSecrets: z.optional(z.record(z.string(), SharedSavedSecretReferenceSelectionV1Schema)),
     })),
     completeOAuth: lazyZodSchema(() => z.strictObject({
       operation: z.literal('completeOAuth'),
       attemptId: BoundedIdentitySchema,
-      completion: z.strictObject({
-        code: z.string().check(z.minLength(1), z.maxLength(32 * 1024)),
-        callbackUrl: z.url().check(z.maxLength(2_048)),
-        state: z.string().check(z.minLength(1), z.maxLength(4_096)),
-        iss: z.optional(z.string()),
-      }),
+      completion: z.union([
+        z.strictObject({ ...OAuthCallbackAddress, code: z.string().check(z.minLength(1), z.maxLength(32 * 1024)) }),
+        z.strictObject({ ...OAuthCallbackAddress, denial: OAuthDenialSchema }),
+      ]),
     })),
     pollDevice: lazyZodSchema(() => z.strictObject({
       operation: z.literal('pollDevice'),
@@ -152,10 +163,18 @@ export const ConnectedAccountAuthenticationCommandSchemas = {
     read: lazyZodSchema(() => z.strictObject({
       operation: z.literal('read'),
       attemptId: BoundedIdentitySchema,
-      restoreKind: z.optional(z.literal('oauth')),
       waitForProviderStart: z.optional(z.boolean()),
     })),
 } as const;
+
+/** Live-only diagnostic of a state-validated denial. The retry is a new begin request. */
+export const ConnectedAccountOAuthDenialDiagnosticSchema = lazyZodSchema(() => z.strictObject({
+  denial: OAuthDenialSchema,
+  providerName: z.optional(z.string()),
+  retry: z.union([ConnectedAccountAuthenticationCommandSchemas.beginConnect, ConnectedAccountAuthenticationCommandSchemas.beginReconnect]),
+  machineId: z.optional(BoundedIdentitySchema),
+}));
+export type ConnectedAccountOAuthDenialDiagnostic = z.infer<typeof ConnectedAccountOAuthDenialDiagnosticSchema>;
 export const ConnectedAccountDaemonCommandSchema =
   lazyZodSchema(() => z.discriminatedUnion('operation', [
     ConnectedAccountAuthenticationCommandSchemas.beginConnect,
@@ -231,8 +250,17 @@ export const ConnectedAccountRevokeCommandV1Schema = lazyZodSchema(() => z.stric
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 
+/** A read-only provider probe; reasons and codes contain no credential values. */
+export const ConnectedAccountConnectionTestResultSchema = z.strictObject({
+  status: z.enum(['ok', 'needsReauth', 'networkUnavailable', 'unsupported']),
+  reason: z.optional(z.string()),
+  code: z.optional(z.string()),
+});
+export type ConnectedAccountConnectionTestResult = z.infer<typeof ConnectedAccountConnectionTestResultSchema>;
+
 export const ConnectedAccountDaemonControlCommandSchema =
   lazyZodSchema(() => z.discriminatedUnion('operation', [
+    z.strictObject({ operation: z.literal('testConnection'), account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
     z.strictObject({
       operation: z.literal('listPendingAttempts'),
       service: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
@@ -343,11 +371,14 @@ export const ConnectedAccountAttemptResponseSchema =
       status: z.literal('reconnectRequired'),
       attemptId: BoundedIdentitySchema,
       code: BoundedIdentitySchema,
+      diagnostic: z.optional(z.unknown()),
     }),
     z.strictObject({
       status: z.literal('connected'),
       attemptId: BoundedIdentitySchema,
       account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+      includesApiKey: z.optional(z.literal(true)),
+      accessMode: z.optional(ConnectedAccountAccessModeV1Schema),
     }),
     z.strictObject({
       status: z.literal('cancelled'),
@@ -410,9 +441,14 @@ export const ConnectedAccountRevokedResponseV1Schema = lazyZodSchema(() => z.str
     remoteStatus: z.enum(['remoteRevoked', 'remoteUnsupported', 'remoteNotAttempted']),
   }));
 
+const ConnectedAccountControlConflictResponseSchema = lazyZodSchema(() =>
+  z.strictObject({ status: z.literal('conflict'), code: BoundedIdentitySchema }));
+const ConnectedAccountControlUnavailableResponseSchema = lazyZodSchema(() =>
+  z.strictObject({ status: z.literal('unavailable'), code: BoundedIdentitySchema, diagnostic: z.optional(z.unknown()) }));
+
 export const ConnectedAccountRevokeResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('conflict'), code: BoundedIdentitySchema }),
-  z.strictObject({ status: z.literal('unavailable'), code: BoundedIdentitySchema }),
+  ConnectedAccountControlConflictResponseSchema,
+  ConnectedAccountControlUnavailableResponseSchema,
   ConnectedAccountRevokedResponseV1Schema,
   z.strictObject({
     status: z.literal('removalReviewRequired'),
@@ -429,30 +465,45 @@ export const ConnectedAccountPendingAttemptsResponseSchema = lazyZodSchema(() =>
       status: z.literal('pendingAttempts'),
       attempts: z.array(z.strictObject({
         attemptId: BoundedIdentitySchema,
-        kind: z.enum(['oauth', 'device']),
+        kind: z.enum(['manual', 'oauth', 'device']),
         modeId: BoundedIdentitySchema,
         intent: z.enum(['connect', 'reconnect']),
-        phase: z.enum(['awaitingOAuth', 'awaitingDeviceAuthorization', 'outcomeUnknown']),
+        phase: z.enum(['configurationRequired', 'awaitingManual', 'awaitingOAuth', 'awaitingDeviceAuthorization', 'outcomeUnknown']),
         createdAtMs: z.number().check(z.int(), z.nonnegative()),
         expiresAtMs: z.number().check(z.int(), z.positive()),
       })),
     }));
 
+const ConnectedAccountServiceDescribedResponseSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('described'),
+  service: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
+  descriptor: PluginConnectedAccountDescriptorContributionV2Schema,
+  occurrenceId: BoundedIdentitySchema,
+  sourceCustody: ConnectedAccountSourceCustodyV1Schema,
+  // Relayed from the same server list as the V4 accounts response, which is
+  // bounded at its writer rather than in the projection it produces.
+  accounts: z.array(QualifiedConnectedAccountProfileV4Schema),
+  operationTransport:
+    z.optional(ConnectedAccountPeerOperationTransportSchema),
+}));
+
+export const ConnectedAccountServiceDescriptionActionResponseSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  ConnectedAccountServiceDescribedResponseSchema,
+  ConnectedAccountControlConflictResponseSchema,
+  z.omit(ConnectedAccountControlUnavailableResponseSchema, { diagnostic: true }),
+]));
+
+export function buildConnectedAccountListDescriptionCommand(
+  service: Extract<ConnectedAccountDaemonControlCommand, { operation: 'describeService' }>['service'],
+) {
+  return { operation: 'describeService', service, requiredOperation: 'account_list' } as const;
+}
+
 export const ConnectedAccountDaemonControlResponseSchema =
   lazyZodSchema(() => z.discriminatedUnion('status', [
+    z.strictObject({ status: z.literal('connectionTested'), result: ConnectedAccountConnectionTestResultSchema }),
     ConnectedAccountPendingAttemptsResponseSchema,
-    z.strictObject({
-      status: z.literal('described'),
-      service: asProtocolZod(ConnectedAccountServiceIdentityV1Schema),
-      descriptor: PluginConnectedAccountDescriptorContributionV2Schema,
-      occurrenceId: BoundedIdentitySchema,
-      sourceCustody: ConnectedAccountSourceCustodyV1Schema,
-      // Relayed from the same server list as the V4 accounts response, which is
-      // bounded at its writer rather than in the projection it produces.
-      accounts: z.array(QualifiedConnectedAccountProfileV4Schema),
-      operationTransport:
-        z.optional(ConnectedAccountPeerOperationTransportSchema),
-    }),
+    ConnectedAccountServiceDescribedResponseSchema,
     z.strictObject({
       status: z.literal('configuration'),
       target: ConnectedAccountConfigurationTargetSchema,

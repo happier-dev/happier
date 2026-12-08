@@ -1,4 +1,4 @@
-import { compareVersions, parseVersion } from '@/utils/system/versionUtils';
+export { isNewerVersion } from '@happier-dev/protocol/updates/versionComparison';
 import type { UpdateSubject, UpdateItemState, UpdateItemActionVerb } from '@happier-dev/protocol/actions/updatesActionFamily';
 export type { UpdateSubject, UpdateItemState } from '@happier-dev/protocol/actions/updatesActionFamily';
 
@@ -39,12 +39,18 @@ export type UpdateItem = Readonly<{
     title: string;
     currentVersion: string | null;
     latestVersion: string | null;
+    /** A cached release lookup is not refreshed by the Updates capability request. */
+    cachedRelease?: Readonly<{ channel: string | null }>;
+    /** The remote runtime reports the update target running; independent of release-check freshness. */
+    updateCompleted?: boolean;
+    /** The remote daemon still has to start using this installed CLI version. */
+    restartRequiredVersion?: string;
     /**
      * `checking`: the first answer has not arrived; nothing is known yet.
      * `upToDate`: the producer proved the latest version runs.
      * `available` / `required`: a newer version exists (`required`: this one no longer works).
      * `running`: the producer reports an update in flight.
-     * `ready`: downloaded; only a restart is left (the app).
+     * `ready`: the app or a machine's CLI has an update waiting for a restart.
      * `failed`: the last attempt did not finish; the row offers Retry when the executor can.
      * `unknown`: the latest version is not known — never shown as "up to date".
      * `offline`: the machine is not connected; last-known versions only.
@@ -70,13 +76,6 @@ export function isUpdateItemActionable(item: UpdateItem): boolean {
     return (item.state === 'available' || item.state === 'required')
         && item.action.kind === 'run'
         && !item.skipped;
-}
-
-/** `true` only when both versions parse and `latest` is newer. Unparseable input never claims an update. */
-export function isNewerVersion(current: string | null, latest: string | null): boolean {
-    if (!current || !latest) return false;
-    if (!parseVersion(current) || !parseVersion(latest)) return false;
-    return compareVersions(current, latest) < 0;
 }
 
 export function buildUpdateItemId(machineKey: string, subject: UpdateSubject): string {

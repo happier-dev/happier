@@ -1,0 +1,137 @@
+import { describe, expect, it, vi } from 'vitest';
+import axios from '@/api/client/credentialAxios';
+import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
+import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
+import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import { createCliReportBoardDigestAction } from './createReportBoardDigestAction';
+
+vi.mock('@/api/client/credentialAxios', () => ({ default: { post: vi.fn() } }));
+
+const definition = WidgetDefinitionV1Schema.parse({
+  v: 1, id: 'sales-definition', name: 'Sales', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+  inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  provenance: { source: { kind: 'authored' } },
+  body: { kind: 'declarative', document: { version: 1, root: { kind: 'metric', label: 'Revenue',
+    data: { kind: 'resource', resource: { pluginId: 'acme.sales', localId: 'summary' },
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      outputSchema: { type: 'object', properties: { total: { type: 'number' } }, required: ['total'], additionalProperties: false } },
+    value: { path: ['total'], type: 'number' },
+  } } },
+});
+
+const board = WorkBoardV1Schema.parse({
+  id: 'revenue', name: 'Revenue', source: { picked: [] }, positionsByItemRef: {}, pinnedInSessions: false,
+  widgets: [{ kind: 'widget', ref: { surface: { serverId: 'home', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'revenue' } }, instanceId: 'sales' },
+    instance: { v: 1, id: 'sales', definition: { kind: 'inline', definition }, bindings: {} }, size: 'medium' }],
+});
+
+describe('createCliReportBoardDigestAction', () => {
+  it('captures once from the authoritative Plugin runtime, persists one snapshot, and requests the authenticated HTML renderer', async () => {
+    const release = vi.fn(async () => {});
+    const readUiResource = vi.fn(async () => ({
+      kind: 'json', contentType: 'application/json', digest: 'resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
+    }));
+    const create = vi.fn(async () => ({ artifactId: 'report-artifact' }));
+    const resolveAuthorizationHeaders = vi.fn(async () => ({ Authorization: 'Bearer requester' }));
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: {
+      html: '<p>Revenue</p><img src="cid:chart">',
+      attachments: [{ cid: 'chart', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }],
+    } });
+    const action = createCliReportBoardDigestAction({
+      accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
+      boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create }, resolveAuthorizationHeaders,
+      // The plugin runtime and its resource reader are the external Machine boundary under test.
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
+    });
+
+    await expect(action({ boardId: 'revenue', channels: ['acme.email/digest'], discloseSnapshotToHomeForRender: true } as ReportsBoardDigestInputV1, {
+      surface: 'agent', actionRequestId: 'digest-request', authority: 'account_automation',
+    })).resolves.toEqual({ artifactId: 'report-artifact', notification: {
+      title: 'Revenue digest', message: 'Revenue digest is ready.', channels: ['acme.email/digest'],
+      html: '<p>Revenue</p><img src="cid:chart">',
+      attachments: [{ cid: 'chart', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }],
+    } });
+    expect(readUiResource).toHaveBeenCalledWith(expect.objectContaining({
+      requesterAccountId: 'owner', callerPluginId: 'acme.sales', expectedCallerOccurrenceId: 'occurrence-1', resourceId: 'summary',
+      requesterContext: expect.objectContaining({ agentCaller: true, authority: 'account_automation' }),
+      context: expect.objectContaining({ kind: 'surface', mountInstanceKey: expect.stringMatching(/^reports\.board\.digest:/), launchInput: {} }),
+    }));
+    expect(create).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      creationSource: 'reports.board.digest/digest-request', header: expect.objectContaining({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1 }),
+      body: expect.stringContaining('"revision":{"headerVersion":4,"bodyVersion":7}'),
+    }));
+    expect(axios.post).toHaveBeenCalledWith('https://home.example/v1/reports/board-digest/render', expect.objectContaining({ artifactId: 'report-artifact',
+      oneTimeSnapshot: expect.objectContaining({ consent: 'machine_discloses_snapshot_for_one_time_home_render', snapshot: expect.objectContaining({ v: 1 }) }) }),
+      expect.objectContaining({ headers: { Authorization: 'Bearer requester' } }));
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('uses the admitted requester host rather than the installed Account for a cross-person digest', async () => {
+    const release = vi.fn(async () => {});
+    const installedRead = vi.fn(async () => { throw new Error('installed Account must not read the requester Board'); });
+    const requesterRead = vi.fn(async () => ({
+      kind: 'json', contentType: 'application/json', digest: 'requester-resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
+    }));
+    const installedCreate = vi.fn(async () => { throw new Error('installed Account must not persist the requester report'); });
+    const requesterCreate = vi.fn(async () => ({ artifactId: 'requester-report-artifact' }));
+    const resolveRequesterHost = vi.fn();
+    const requesterHost = {
+      accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
+      boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: requesterCreate },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource: requesterRead }, release })) as never,
+    };
+    resolveRequesterHost.mockReturnValue(requesterHost);
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+    const action = createCliReportBoardDigestAction({
+      accountId: 'installed-owner', serverHttpBaseUrl: 'https://installed-home.example',
+      boardArtifacts: { readBoardAccess: installedRead }, widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create: installedCreate },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer installed' }),
+      resolveRequesterHost,
+    });
+    // The authorization is a host-private Action boundary; only its presence selects requester custody here.
+    const context = {
+      surface: 'agent', authority: 'account_automation', actionRequestId: 'cross-person-digest',
+      externalActionExecutionAuthorization: { binding: { accountId: 'member' } },
+    } as ActionExecutorContext;
+
+    await expect(action({ boardId: 'revenue', discloseSnapshotToHomeForRender: true } as ReportsBoardDigestInputV1, context)).resolves.toMatchObject({ artifactId: 'requester-report-artifact' });
+    expect(resolveRequesterHost).toHaveBeenCalledWith(context);
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(installedCreate).not.toHaveBeenCalled();
+    expect(requesterRead).toHaveBeenCalledWith(expect.objectContaining({ requesterAccountId: 'member' }));
+    expect(requesterCreate).toHaveBeenCalledOnce();
+    expect(axios.post).toHaveBeenCalledWith('https://member-home.example/v1/reports/board-digest/render', expect.anything(), expect.anything());
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an undisclosed snapshot out of the Home render request and preserves its typed E2EE refusal', async () => {
+    const post = vi.mocked(axios.post);
+    const release = vi.fn(async () => {});
+    const readUiResource = vi.fn(async () => ({
+      kind: 'json', contentType: 'application/json', digest: 'resource-digest', bytes: new TextEncoder().encode('{"total":42}'),
+    }));
+    const create = vi.fn(async () => ({ artifactId: 'report-artifact' }));
+    post.mockResolvedValueOnce({ status: 409, data: { error: 'report_render_disclosure_required' } });
+    const action = createCliReportBoardDigestAction({
+      accountId: 'owner', serverHttpBaseUrl: 'https://home.example',
+      boardArtifacts: { readBoardAccess: async () => ({ board, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      widgetDefinitionArtifacts: { get: async () => null }, artifactStore: { create },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer owner' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release })) as never,
+    });
+
+    await expect(action({ boardId: 'revenue' } as ReportsBoardDigestInputV1, {
+      surface: 'agent', authority: 'account_automation',
+    })).resolves.toEqual({ ok: false, errorCode: 'report_render_disclosure_required', error: 'report_render_disclosure_required' });
+    expect(readUiResource).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledWith('https://home.example/v1/reports/board-digest/render', { artifactId: 'report-artifact' }, expect.any(Object));
+    expect(release).toHaveBeenCalledOnce();
+  });
+});

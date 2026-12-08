@@ -115,20 +115,25 @@ and leave threads out of `listCandidates` unless the request carries
 `includeThreads: true`. An Agent that has no internal threads can ignore
 `includeThreads`.
 
-### Candidate index refresh
+### Browse ordering
 
-For a source that opts into the host's bounded candidate index, the host treats
-the source's newest-first precedence key as the mutation boundary. A root browse
-reads fresh head chunks until the first indexed row matches by both identity and
-projected content (the watermark), then publishes a new generation from the
-fresh head plus indexed rows whose identities were not seen ahead of that
-watermark. It re-sorts and re-digests the result; cursors from the replaced
-generation fail with the typed stale-cursor result. A changed projected row must
-advance that same precedence key so it moves into the refreshed head. Deletions
-are detected by typed hydration failure and periodic full validation. While an
-index is building, a changed anchored row is treated as a move-ahead and
-validation starts after the first identity-and-content watermark. A missing
-watermark or validation drift restarts the bounded crawl.
+In **0.3 development**, an unsearched `listCandidates` returns rows
+newest-activity-first and is served to Browse page by page as returned; the
+host keeps no candidate index. Order rows by a fact you can read cheaply for
+every session — a file's modification time or the provider's own recency
+column — and read titles, working directories and thread classification only
+for the rows a page returns. `pageExternalSessionCandidatesByActivity` from
+`@happier-dev/plugin-sdk/sessions/external` does the ordering, the
+continuation (an activity position, so a later page resumes strictly after the
+last row returned) and the lazy row reads; return `null` from its row reader
+for a row the listing excludes, such as an internal thread in a top-level
+listing.
+
+`readCandidateIndexState` hands back the opaque `candidateIndexState` you
+returned for a row the last time the host served it. Validate it against your
+own source facts (for example size and modification time) and reuse it to skip
+re-reading an unchanged row. Do not return `preparation`; Browse no longer has
+an index-building phase.
 
 ## Standard content search and indexing
 
@@ -173,9 +178,121 @@ same readers. The `contentSearch` declaration advertises standard scanning;
 it does not itself enable indexing or grant consent. Explain local plaintext
 storage to users via [local memory search](/organize/local-memory-search).
 
+### Selected transcript previews
+
+In the **0.3 development/preview contract**, `pageTranscript` may receive an
+optional `sourceItemId` identifying the selected content-search hit. A source
+can use that locator to serve a preview from its available history, even when
+that history is incomplete. Validate the locator against the admitted source
+and conversation; it grants no additional file or path access.
+
+An available-history preview must return `truncated: true` and no `tailCursor`:
+it cannot establish a follow tail or claim complete history. Ordinary full
+reads without `sourceItemId` keep their existing behavior. Existing plugins may
+safely ignore the optional field and continue their ordinary read path.
+
+For example, wrap the ordinary contribution with your source's own available
+history reader (the declared reader below is plugin code, not an SDK helper):
+
+```ts
+import type {
+  AgentExternalSessionsContribution,
+  AgentExternalSessionsPageTranscriptRequest,
+  AgentExternalSessionsTranscriptPage,
+} from '@happier-dev/plugin-sdk/sessions/external';
+
+declare const ordinary: AgentExternalSessionsContribution;
+declare function readSelectedFromAvailableHistory(
+  request: AgentExternalSessionsPageTranscriptRequest,
+): Promise<AgentExternalSessionsTranscriptPage>;
+
+const externalSessions = {
+  ...ordinary,
+  async pageTranscript(request) {
+    if (request.sourceItemId === undefined) {
+      return ordinary.pageTranscript(request);
+    }
+    const preview = await readSelectedFromAvailableHistory(request);
+    return {
+      items: preview.items,
+      nextCursor: preview.nextCursor,
+      hasMore: preview.hasMore,
+      truncated: true,
+    };
+  },
+} satisfies AgentExternalSessionsContribution;
+```
+
+## Optional Usage accounting reader
+
+In **0.3 development**, an Agent can contribute `readAccounting` for a
+native source that records token or cost observations. Add the method to
+the Agent's `externalSessions` contribution and return `accountingSource`
+from `resolveSource` for the source you can read. Happier calls the reader
+when collection is enabled for that source.
+
+This synthetic reader emits one observation totalling 12 tokens. The host
+passes the last accepted cursor back on the next read. The reader first
+checks the host's invocation controls so it can return a typed failure
+when the call is cancelled or its deadline has passed.
+
+Set `observation.provider` to the registered Agent’s local ID (here,
+`fixture`) or its qualified contribution key (`<pluginId>/<localId>`).
+Keep the accounting source kind in `request.source.kind` and the source
+label in `observation.source`. If the provider does not match the
+registration, the server rejects the observation with HTTP 400
+(`invalid-params`). This is the code to look for in source status.
+Development builds without typed refusal forwarding report
+`native_ingest_unsupported` instead.
+
+```ts
+import {
+  getAgentExternalSessionsInvocationFailure,
+  type AgentExternalSessionsContribution,
+} from '@happier-dev/plugin-sdk/sessions/external';
+
+const accountingReader = {
+  readAccounting(request) {
+    const stopped = getAgentExternalSessionsInvocationFailure(request);
+    if (stopped) return stopped;
+    if (request.source.kind !== 'usage-author-fixture') return { ok: true, value: { outcome: 'source_replaced' } };
+    if (request.cursor === 'fixture-v1') return { ok: true, value: { outcome: 'unchanged' } };
+    if (request.cursor) return { ok: true, value: { outcome: 'gap_or_cursor_expired' } };
+    return { ok: true, value: {
+      outcome: 'advanced',
+      nextCursor: 'fixture-v1',
+      coverage: { complete: true },
+      observations: [{
+        nativeSessionId: 'author-fixture-session',
+        observedAt: Date.UTC(2026, 10, 25),
+        inferenceId: 'fixture-reading',
+        accounting: { inputIncludesCache: false, outputIncludesReasoning: false },
+        observation: {
+          provider: 'fixture',
+          source: 'usage-author-fixture',
+          scope: 'turn_delta',
+          key: 'fixture-reading',
+          modelId: 'fixture',
+          tokens: { input: 7, output: 5, reasoning: null, cacheRead: null, cacheWrite: null, total: 12 },
+          cost: null,
+          contextUsedTokens: null,
+          contextWindowTokens: null,
+        },
+      }],
+    } };
+  },
+} satisfies Pick<AgentExternalSessionsContribution, 'readAccounting'>;
+```
+
+Spread `accountingReader` into your existing contribution. In a real adapter,
+read the native source from the supplied cursor and return `advanced` with
+a new cursor and observations when there are new records. Return `unchanged`
+when there is nothing new, `gap_or_cursor_expired` when you cannot resume
+from that cursor, or `source_replaced` when the source itself has changed.
+
 ## Callback invocation services
 
-Each of the six callbacks receives caller-owned invocation controls: required
+Each of the six required callbacks receives caller-owned invocation controls: required
 `signal`, optional `deadlineAtMs`, and `maxSerializedBytes` (required for paged
 candidate/transcript reads, optional for source and identity resolution), plus host-provided
 services: `managedEndpointRead`, the required existing `exec`
@@ -197,15 +314,14 @@ existing exact-file media allowance/adoption path. Roots are never copied into
 directory-enumeration or write authority.
 
 Bundled and externally loaded plugins use the same contribution, invocation,
-and host-access contract. The six callback methods remain exactly six; the
-`exec` service is an invocation input, not a seventh callback or host-service
-operation. The contextual `services.sessions.external` surface described below
-also remains exactly six operations.
+and host-access contract. The `exec` service is an invocation input. The
+contextual `services.sessions.external` surface described below exposes six
+operations.
 
 ### Optional managed-endpoint resolution
 
 A source served by a local server the contribution owns declares that server
-through the optional seventh member, `resolveManagedEndpointService`. It is a
+through the optional `resolveManagedEndpointService` member. It is a
 declaration, not a capability:
 
 ```ts
@@ -239,12 +355,22 @@ depending on some runner having started the same server first. It adds no
 capability, manifest declaration, or contribution family, and it is not one of
 the six required methods.
 
+### Optional database-backed removal (0.3 development)
+
+A database-backed Source may implement `localHistory.remove` for an explicit deletion in Browse.
+The daemon exposes it through the same Source occurrence that advertises candidate deletion. It
+passes the opaque native session ID and a managed endpoint DELETE callback scoped to that invocation.
+The contribution reports whether it removed the session. Leave deletion unavailable when the
+Source has no native removal operation, and return the reason when the Agent cannot safely remove
+the session. The Happier Session remains available after its native source record is removed.
+
 ## Transcript records
 
 `pageTranscript` and `readAfterTranscript` return
 `AgentExternalSessionTranscriptItem`s. Every item's `raw` must be the canonical
 repository-wide transcript record `AgentExternalSessionTranscriptRawRecord` —
-the same declaration the host persists and every transcript reader parses:
+the host's admitted source declaration. Transient image bytes are consumed by
+the Session media owner before persistence:
 
 ```ts
 import type {
@@ -271,8 +397,29 @@ record wraps the provider-native body in an agent record; `{ type: 'acp',
 agentId, data }` is the general form for an Agent without a first-party content
 dialect.
 
-Extensibility is on the agent content wrapper only. Both records are strict at
-the top level: `role` and `content` are the only admitted keys, and a record
+Both records may additionally carry `media`, an array of standard inline ACP
+image blocks. For example:
+
+```ts
+function imageTurn(imageBase64: string): AgentExternalSessionTranscriptRawRecord {
+  return {
+    role: 'user',
+    content: { type: 'text', text: '' },
+    media: [{ type: 'image', mimeType: 'image/png', data: imageBase64 }],
+  };
+}
+```
+
+The host stages and adopts those images through the existing Session attachment
+store; source bytes are never persisted inline. These closed blocks admit only
+`type`, `mimeType` and `data`, not a file path or URL. The source owns native
+snapshot and handle validation. Preserve an image-only turn, and return an
+explicit image-unavailable placeholder with partial coverage when restoration
+fails. This development extension requires a matching host; an older strict
+host rejects the field instead of silently accepting a text-only import.
+
+Extensibility otherwise stays on the agent content wrapper. Both records are strict at
+the top level: `role`, `content` and optional `media` are the only admitted keys, and a record
 carrying a sibling such as `meta` is rejected. The user `content` is strict too
 — `type` and `text` and nothing else. The agent `content` is the extensible
 one: keep the canonical `type` (and, for `acp`, a non-empty `agentId`) and any
@@ -286,6 +433,18 @@ result, so a non-record `raw` fails the whole page with the `agent_error`
 contribution failure instead of reaching a reader that cannot render it. Keep
 source-derived routing facts such as `messageRole` and `localId` beside `raw`,
 never inside it, so `raw` never has to be loosened to carry routing.
+
+### Unsupported native formats
+
+This applies to 0.3 development source only.
+
+Return the `format_unsupported` failure when this version of your plugin can't read the native store: an unrecognized schema, record layout or format version. Don't return an empty list or a generic `agent_error` for it.
+
+Set `message` to a short format token, for example `cursor_cli_store_format_unsupported`. A token is lowercase letters, digits, `_`, `.` and `-`, starting with a letter, and at most 96 characters. The host forwards the token as the failure's `error` detail. A message that isn't a token stays behind, and the code is sent on its own.
+
+The host answers with the outward code `agent_format_unsupported`, which is never retryable. Happier shows one localized message that names your Agent from the catalog and asks the person to update Happier.
+
+If a source holds both readable and unreadable conversations, list the unreadable ones as ordinary rows, and return `format_unsupported` when one of them is opened. That way the person still sees that those conversations exist.
 
 ## Paging, continuation, and recovery
 
@@ -352,9 +511,11 @@ identifiers are never diagnostics.
 
 The host preserves the containing operation's deadline and explicit item/byte
 budgets. It does not add an ordinary 15-second deadline or a shorter host ceiling.
-Without a deadline, cancellation and occurrence retirement still stop admission.
-Honor `request.signal` and any supplied `request.deadlineAtMs`; cancelled, retired,
-or late results are discarded. Paged reads must fit their requested byte/item
+Occurrence retirement refuses new admission and closes an ongoing follow stream.
+A bounded callback already admitted under that occurrence keeps its captured
+source through completion. Honor `request.signal` and any supplied
+`request.deadlineAtMs`; caller cancellation and deadline expiry still stop the
+operation. Paged reads must fit their requested byte/item
 budget. Source and identity resolution have no implicit serialized-result budget.
 
 This is an unreleased 0.3 source-contract change. Update and rebuild callbacks
@@ -467,6 +628,8 @@ bounds, link records, selection, transcript projection, and takeover
 lifecycle.
 
 ## Optional session-hook facet
+
+In the 0.3 development build, Agents and MCP clients can request hook installation, enablement, disablement, and removal on a Machine they have Manage access to. These Actions default to Ask. An Agent or MCP installation proposal supplies the qualified Agent identity. The Machine prepares the configuration changes for the approval. Plugin invocations, human CLI calls, and direct RPC calls still supply the preview ID they obtained from hook status.
 
 An Agent with the six-method contribution may register one session-hook
 contribution on the same Agent aggregate. It declares a bounded immutable set
@@ -760,10 +923,11 @@ The callback receives:
   `linkedDirectory` context, each limited to 10,000 code units.
 
 Persisted session metadata alone is never launch authority. The wrapper binds
-the call to the current Agent occurrence, combines caller cancellation with
-occurrence retirement, preserves the caller deadline and the takeover callback's
-declared result budget, and rejects malformed, oversized, cancelled, retired, or
-late results instead of truncating or admitting them. Cancellation is
+the call to the admitted Agent occurrence, preserves caller cancellation, the
+caller deadline and the takeover callback's declared result budget, and rejects
+malformed, oversized, cancelled, or late results instead of truncating or admitting
+them. Retirement refuses the next admission rather than cancelling an already
+admitted bounded callback. Cancellation is
 cooperative, so callbacks must honor `request.signal` and
 `request.deadlineAtMs`. `remoteSessionId` is limited to 2,000 code units, and
 `resolveLaunch` takes exactly this one request argument—there is no

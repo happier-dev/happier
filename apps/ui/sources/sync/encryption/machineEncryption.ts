@@ -2,7 +2,9 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { MachineMetadata, MachineMetadataSchema } from '../domains/state/storageTypes';
 import { EncryptionCache } from './encryptionCache';
 import { Decryptor, Encryptor } from './encryptor';
+import { decryptBase64Payloads } from './decryptBase64Payloads';
 import { syncPerformanceTelemetry } from '../runtime/syncPerformanceTelemetry';
+import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { AccessibleMachineAccessStoredReadV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineKeyBasisStoredReadV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { MachineEncryptionContextInput } from './encryption';
@@ -35,8 +37,12 @@ export function readMachineEncryptionContextInput(
     const dataEncryptionKey = 'dataEncryptionKey' in machine
         ? typeof machine.dataEncryptionKey === 'string' ? machine.dataEncryptionKey : null
         : retained?.dataEncryptionKey ?? null;
-    const basis = MachineKeyBasisStoredReadV1Schema.safeParse(machine.keyBasis);
-    const access = AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access);
+    const basis = machine.keyBasis !== undefined
+        ? MachineKeyBasisStoredReadV1Schema.safeParse(machine.keyBasis)
+        : null;
+    const access = machine.access !== undefined
+        ? AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access)
+        : null;
     const identity = (key: 'installationId' | 'installationPublicKey' | 'contentPublicKeyFingerprint') => key in machine
         ? typeof machine[key] === 'string' ? machine[key] : null
         : retained?.[key] ?? null;
@@ -45,17 +51,17 @@ export function readMachineEncryptionContextInput(
         installationId: identity('installationId'),
         installationPublicKey: identity('installationPublicKey'),
         contentPublicKeyFingerprint: identity('contentPublicKeyFingerprint'),
-        custodianAccountId: access.success ? access.data.custodian.accountId
+        custodianAccountId: access?.success ? access.data.custodian.accountId
             : machine.access !== undefined ? null : retained?.custodianAccountId ?? null,
-        accessRole: access.success ? access.data.role
+        accessRole: access?.success ? access.data.role
             : machine.access !== undefined ? null : retained?.accessRole ?? null,
-        ...(access.success ? { resourceMode: access.data.resourceMode, accessState: access.data.accessState }
+        ...(access?.success ? { resourceMode: access.data.resourceMode, accessState: access.data.accessState }
             : machine.access !== undefined || machine.isShared ? { accessState: 'unavailable' as const }
                 : retained ? { resourceMode: retained.resourceMode, accessState: retained.accessState } : {}),
         expectedDataEncryptionKey: machine.keyBasis !== undefined
-            ? basis.success ? basis.data.dataEncryptionKey : undefined
+            ? basis?.success ? basis.data.dataEncryptionKey : undefined
             : retained ? retained.expectedDataEncryptionKey
-                : machine.isShared || (machine.access !== undefined && (!access.success || access.data.custodian.accountId !== viewerAccountId))
+                : machine.isShared || (machine.access !== undefined && (!access?.success || access.data.custodian.accountId !== viewerAccountId))
                     ? undefined
                     : dataEncryptionKey,
     };
@@ -97,6 +103,23 @@ export class MachineEncryption {
         this.cache = cache;
     }
 
+    private async decryptPayload(encrypted: string, decryptName: string): Promise<unknown> {
+        const decryptFields = { items: 1 };
+        // Retained reads accept the permissive byte decoder's Base64 spellings.
+        // Forward only canonical ciphertext unchanged to stricter native decoders.
+        if (readCanonicalPaddedBase64DecodedLength(encrypted) !== null) {
+            const [value] = await decryptBase64Payloads(this.encryptor, [encrypted], { decryptName, decryptFields });
+            return value;
+        }
+        const bytes = decodeBase64(encrypted, 'base64');
+        const [value] = await syncPerformanceTelemetry.measureAsync(
+            decryptName,
+            decryptFields,
+            async () => this.encryptor.decrypt([bytes]),
+        );
+        return value;
+    }
+
     /**
      * Encrypt machine metadata
      */
@@ -124,20 +147,16 @@ export class MachineEncryption {
 
         // Decrypt if not cached
         try {
-            const encryptedData = decodeBase64(encrypted, 'base64');
-            const decrypted = await syncPerformanceTelemetry.measureAsync(
-                'sync.encryption.machine.decryptMetadata',
-                { items: 1 },
-                async () => this.encryptor.decrypt([encryptedData]),
-            );
+            const decrypted = await this.decryptPayload(encrypted, 'sync.encryption.machine.decryptMetadata');
             if (!this.isCurrent()) return null;
-            if (!decrypted[0]) {
+            if (!decrypted) {
                 return null;
             }
             
-            const parsed = MachineMetadataSchema.safeParse(decrypted[0]);
+            const parsed = MachineMetadataSchema.safeParse(decrypted);
             if (!parsed.success) {
-                console.error('Failed to parse machine metadata:', parsed.error);
+                // This row is skipped. Keep the diagnostic in logs without a blocking development toast.
+                console.info('Failed to parse machine metadata:', parsed.error);
                 return null;
             }
 
@@ -180,14 +199,9 @@ export class MachineEncryption {
 
         // Decrypt if not cached
         try {
-            const encryptedData = decodeBase64(encrypted, 'base64');
-            const decrypted = await syncPerformanceTelemetry.measureAsync(
-                'sync.encryption.machine.decryptDaemonState',
-                { items: 1 },
-                async () => this.encryptor.decrypt([encryptedData]),
-            );
+            const decrypted = await this.decryptPayload(encrypted, 'sync.encryption.machine.decryptDaemonState');
             if (!this.isCurrent()) return null;
-            const parsed = StoredMachinePublishedDaemonStateV1Schema.safeParse(decrypted[0]);
+            const parsed = StoredMachinePublishedDaemonStateV1Schema.safeParse(decrypted);
             const result = parsed.success ? parsed.data : null;
             
             // Cache the result (including null values)
@@ -221,13 +235,8 @@ export class MachineEncryption {
      */
     async decryptRaw(encrypted: string): Promise<any | null> {
         try {
-            const encryptedData = decodeBase64(encrypted, 'base64');
-            const decrypted = await syncPerformanceTelemetry.measureAsync(
-                'sync.encryption.machine.decryptRaw',
-                { items: 1 },
-                async () => this.encryptor.decrypt([encryptedData]),
-            );
-            return decrypted[0] || null;
+            const decrypted = await this.decryptPayload(encrypted, 'sync.encryption.machine.decryptRaw');
+            return decrypted || null;
         } catch (error) {
             console.error('Failed to decrypt raw data:', error);
             return null;

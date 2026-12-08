@@ -22,7 +22,7 @@ describe('same-Account historical credential refresh', () => {
       const { configuration } = await import('@/configuration');
       await mkdir(dirname(configuration.privateKeyFile), { recursive: true });
       await writeFile(configuration.privateKeyFile, JSON.stringify(vector));
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ token: vector.token, encryption });
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toMatchObject({ token: vector.token, encryption });
     });
   });
 
@@ -37,9 +37,44 @@ describe('same-Account historical credential refresh', () => {
       const next = token('alice', 'new');
       if (explicit) await persistence.writeCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: next });
       else await persistence.writeCredentialsTokenOnly({ token: next });
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ token: next, encryption: { type: 'legacy', secret } });
+      const stored = await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId);
+      expect(stored).toMatchObject({ token: next, encryption: { type: 'legacy', secret } });
+      expect(stored && persistence.readAccountE2eeCustody(stored)).toBe('active');
       await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, { token: next, encryption: null });
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ encryption: null });
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toMatchObject({ encryption: null });
+    });
+  });
+
+  it('commits the content root alongside the exact predecessor keys and rejects a competing durable value', async () => {
+    await withTempDir('machine-root-custody-', async home => {
+      env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_API_TOKEN: undefined });
+      vi.resetModules();
+      const p = await import('@/persistence');
+      const { configuration } = await import('@/configuration');
+      const serverId = configuration.activeServerId;
+      await p.writeStoredCredentialsForServerId(serverId, {
+        token: token('alice', 'predecessor'),
+        encryption: {
+          type: 'dataKey',
+          publicKey: new Uint8Array(Buffer.from(current02Credentials.dataKey.encryption.publicKey, 'base64')),
+          machineKey: new Uint8Array(Buffer.from(current02Credentials.dataKey.encryption.machineKey, 'base64')),
+        },
+      });
+      const expected = (await p.readStoredCredentialCustodyForServerId(serverId))!;
+      const candidates = [new Uint8Array(32).fill(11), new Uint8Array(32).fill(12)];
+      const results = await Promise.all(candidates.map(contentRoot =>
+        p.commitMachineContentRootToCredentials(serverId, expected, contentRoot)));
+      expect(results.filter(Boolean)).toHaveLength(1);
+      const contentRoot = candidates[results.indexOf(true)]!;
+      vi.resetModules();
+      const restarted = await import('@/persistence');
+      expect(await restarted.readStoredCredentialCustodyForServerId(serverId)).toMatchObject({
+        token: expected.token, encryption: { ...expected.encryption, contentRoot },
+      });
+      expect(await restarted.commitMachineContentRootToCredentials(serverId, expected, contentRoot)).toBe(true);
+      await restarted.removeStoredCredentialsForServerId(serverId);
+      expect(await restarted.commitMachineContentRootToCredentials(serverId, expected, contentRoot)).toBe(false);
+      expect(await restarted.readStoredCredentialCustodyForServerId(serverId)).toBeNull();
     });
   });
 
@@ -52,9 +87,10 @@ describe('same-Account historical credential refresh', () => {
       const secret = new Uint8Array(32).fill(8);
       await mkdir(dirname(configuration.privateKeyFile), { recursive: true });
       await writeFile(configuration.privateKeyFile, JSON.stringify({ secret: Buffer.from(secret).toString('base64') }));
-      await persistence.updateSettings(settings => ({ ...settings, lastTokenSubByServerId: { [configuration.activeServerId]: 'alice' } }));
+      const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      await updateMachineRegistration(current => ({ ...current, accountId: 'alice' }));
       await persistence.writeCredentialsTokenOnly({ token: token('alice', 'new') });
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ encryption: { type: 'legacy', secret } });
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toMatchObject({ encryption: { type: 'legacy', secret } });
     });
   });
 
@@ -66,9 +102,10 @@ describe('same-Account historical credential refresh', () => {
       const { configuration } = await import('@/configuration');
       await mkdir(dirname(configuration.privateKeyFile), { recursive: true });
       await writeFile(configuration.privateKeyFile, JSON.stringify({ secret: Buffer.from(new Uint8Array(32).fill(8)).toString('base64') }));
-      await persistence.updateSettings(settings => ({ ...settings, lastTokenSubByServerId: { [configuration.activeServerId]: 'bob' } }));
+      const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      await updateMachineRegistration(current => ({ ...current, accountId: 'bob' }));
       await persistence.writeCredentialsTokenOnly({ token: token('bob', 'new') }, { previousAccountId: 'alice' });
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ encryption: null });
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toMatchObject({ encryption: null });
     });
   });
 
@@ -81,7 +118,7 @@ describe('same-Account historical credential refresh', () => {
       const previous = { token: token('alice', 'old'), secret: new Uint8Array(32).fill(8) };
       await persistence.writeCredentialsLegacy(previous);
       await expect(persistence.writeCredentialsTokenOnly({ token: 'unknown' })).rejects.toMatchObject({ code: 'HISTORICAL_ENCRYPTION_IDENTITY_UNAVAILABLE' });
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ token: previous.token, encryption: { type: 'legacy', secret: previous.secret } });
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toMatchObject({ token: previous.token, encryption: { type: 'legacy', secret: previous.secret } });
     });
   });
 
@@ -93,7 +130,7 @@ describe('same-Account historical credential refresh', () => {
       const { configuration } = await import('@/configuration');
       await persistence.writeCredentialsLegacy({ token: token('alice', 'old'), secret: new Uint8Array(32).fill(8) });
       await persistence.writeCredentialsTokenOnly({ token: token('bob', 'new') });
-      expect(await persistence.readStoredCredentialsForServerId(configuration.activeServerId)).toMatchObject({ encryption: null });
+      expect(await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId)).toMatchObject({ encryption: null });
     });
   });
 });

@@ -1,4 +1,6 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { ConversationProviderAutomationEventAdmitResultV1Schema } from '@happier-dev/channels-protocol/v1';
+import { admitSessionSocketPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -92,6 +94,37 @@ function createContext(
 }
 
 describe('Discord Automation Event admission bridge', () => {
+  it.each([
+    { kind: 'admitted', runId: 'run-1', checkpointSafe: true },
+    { kind: 'rejoined', runId: 'run-1', checkpointSafe: true },
+    { kind: 'skipped', reason: 'filtered', checkpointSafe: true },
+  ] as const)('projects $kind SDK admission metadata onto the closed Channels wire result', async result => {
+    const execute = vi.fn(async (actionId: string) => {
+      if (actionId === 'automation.event.sources.list') return {
+        kind: 'page', definitions: [sourceDefinition()], nextCursor: null, revision: '7',
+      };
+      if (actionId === 'automation.event.admit') return { results: [result] };
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected ${actionId}`);
+    });
+    const request = admissionInput();
+    const invocation = createContext(execute);
+    const disposition = await admitSessionSocketPluginEventObservationV1({
+      ...request.candidate,
+      occurrenceId: request.occurrenceId,
+      occurredAt: request.occurredAt,
+      observationReceivedAt: request.observationReceivedAt,
+      observedDelta: 1,
+    }, invocation);
+    expect(disposition).toMatchObject({ kind: 'checkpointSafe', admissions: [expect.objectContaining({ result })] });
+    expect(ConversationProviderAutomationEventAdmitResultV1Schema.safeParse(disposition).success).toBe(false);
+
+    const wireResult = await admitDiscordAutomationEvent(request, invocation);
+
+    expect(ConversationProviderAutomationEventAdmitResultV1Schema.parse(wireResult)).toEqual({ kind: 'checkpointSafe' });
+    expect(wireResult).toEqual({ kind: 'checkpointSafe' });
+  });
+
   it('admits a frozen Channels Event obligation to the exact current source', async () => {
     const admitted: unknown[] = [];
     const statuses: unknown[] = [];
@@ -108,11 +141,6 @@ describe('Discord Automation Event admission bridge', () => {
               triggerId: 'trigger-discord-2',
               triggerRevision: 3,
               sourceSelectorId: '5a1b6d0e-1c4a-4d2b-9f77-2a0c4e6b8d92',
-            }),
-            sourceDefinition({ sourceContractVersion: 2 }),
-            sourceDefinition({ sourceInstanceId: 'discord:application:123:channel:5555' }),
-            sourceDefinition({
-              eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' },
             }),
           ],
           nextCursor: null,
@@ -137,7 +165,14 @@ describe('Discord Automation Event admission bridge', () => {
     const outcome = await admitDiscordAutomationEvent(admissionInput(), createContext(execute));
 
     expect(admitted).toHaveLength(1);
-    expect(listed).toEqual([{ transport: { kind: 'socket' } }]);
+    expect(listed).toEqual([{
+      transport: { kind: 'socket' },
+      source: {
+        eventRef: EVENT_REF,
+        sourceInstanceId: admissionInput().candidate.sourceInstanceId,
+        sourceContractVersion: admissionInput().candidate.sourceContractVersion,
+      },
+    }]);
     expect(admitted[0]).toEqual({
       eventRef: EVENT_REF,
       occurrenceId: 'discord:message:9001',
@@ -196,7 +231,7 @@ describe('Discord Automation Event admission bridge', () => {
   it('settles safely without an admission when no current source matches the frozen candidate', async () => {
     const execute = vi.fn(async (actionId: string) => {
       if (actionId === 'automation.event.sources.list') {
-        return { kind: 'page', revision: '7', definitions: [sourceDefinition({ sourceContractVersion: 2 })], nextCursor: null };
+        return { kind: 'page', revision: '7', definitions: [], nextCursor: null };
       }
       if (actionId === 'automation.event.source.status.report') return {};
       throw new Error(`unexpected ${actionId}`);

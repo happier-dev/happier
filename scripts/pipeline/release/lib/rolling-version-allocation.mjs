@@ -3,7 +3,13 @@
 import { execFileSync } from 'node:child_process';
 
 import { resolveGitHubRepoSlug } from '../../github/resolve-github-repo-slug.mjs';
-import { resolveRollingReleaseTagSuffix } from './public-release-rings.mjs';
+import { normalizePublicReleaseChannel, resolveRollingReleaseTagSuffix, resolveNpmDistTagForChannel } from './public-release-rings.mjs';
+import { fileURLToPath } from 'node:url';
+import { readPublishablePlugins } from '../../../plugins/publishable.mjs';
+import { pluginReleaseComponent } from '../component-registry.mjs';
+
+export const ALPHA_ROLLING_VERSION_PATTERN = /^0\.3\.0-alpha\.[1-9]\d*$/u;
+const ALPHA_BASE_VERSION = '0.3.0';
 
 const PRODUCT_SOURCES = Object.freeze({
   cli: Object.freeze({
@@ -76,10 +82,11 @@ export function normalizeRollingBaseVersion(version) {
  *   channel: import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId;
  *   baseVersion: string;
  *   version: string;
+ *   repoRoot?: string;
  * }} opts
  */
 export function validateExactRollingPublishVersion(opts) {
-  const baseVersion = normalizeRollingBaseVersion(opts.baseVersion);
+  const baseVersion = opts.channel === 'alpha' ? ALPHA_BASE_VERSION : normalizeRollingBaseVersion(opts.baseVersion);
   const explicitVersion = String(opts.version ?? '').trim();
   if (opts.channel === 'stable') {
     if (explicitVersion !== baseVersion) {
@@ -89,14 +96,14 @@ export function validateExactRollingPublishVersion(opts) {
     }
     return explicitVersion;
   }
-  const product = getProductSource(opts.productId);
+  const product = getProductSource(opts.productId, opts.repoRoot);
   const channelSuffix = resolveRollingReleaseTagSuffix(opts.channel);
   const explicitBuild = parseRollingVersionBuild(explicitVersion, {
     baseVersion,
     channelSuffix,
     githubTagPrefix: product.githubTagPrefix,
   });
-  if (!explicitBuild) {
+  if (!explicitBuild || (opts.channel === 'alpha' && explicitBuild.attempt !== null)) {
     throw new Error(
       `[release] --version must match ${baseVersion}-${channelSuffix}.<number> for ${opts.productId} ${channelSuffix} releases (got: ${explicitVersion})`,
     );
@@ -214,9 +221,8 @@ export function isBuildCompleteForPublishSurface(product, builds, candidate, pub
  * @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel
  */
 function resolveRollingNpmDistTag(channel) {
-  if (channel === 'preview') return 'next';
-  if (channel === 'publicdev') return 'dev';
-  throw new Error(`[release] channel ${channel} has no rolling npm dist-tag`);
+  if (channel === 'stable') throw new Error(`[release] channel ${channel} has no rolling npm dist-tag`);
+  return resolveNpmDistTagForChannel(channel);
 }
 
 /**
@@ -409,8 +415,14 @@ function collectGitHubReleaseVersions(opts) {
 
 /**
  * @param {string} productId
+ * @param {string} [repoRoot]
  */
-function getProductSource(productId) {
+function getProductSource(productId, repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))) {
+  if (productId.startsWith('plugin:')) {
+    const plugin = readPublishablePlugins(repoRoot).find(({ id }) => `plugin:${id}` === productId);
+    if (!plugin) throw new Error(`Unknown rolling release product: ${productId}`);
+    return { githubTagPrefix: pluginReleaseComponent(plugin.id).baselineTagPrefix, npmPackage: plugin.packageName };
+  }
   const product = PRODUCT_SOURCES[/** @type {keyof typeof PRODUCT_SOURCES} */ (productId)];
   if (!product) {
     throw new Error(`Unknown rolling release product: ${productId}`);
@@ -433,7 +445,7 @@ function getProductSource(productId) {
  */
 export async function resolveRollingPublishVersion(opts) {
   const env = opts.env ?? process.env;
-  const baseVersion = normalizeRollingBaseVersion(opts.baseVersion);
+  const baseVersion = opts.channel === 'alpha' ? ALPHA_BASE_VERSION : normalizeRollingBaseVersion(opts.baseVersion);
   if (opts.channel === 'stable') {
     const explicitStableVersion = String(opts.explicitVersion ?? '').trim();
     return {
@@ -443,7 +455,7 @@ export async function resolveRollingPublishVersion(opts) {
     };
   }
 
-  const product = getProductSource(opts.productId);
+  const product = getProductSource(opts.productId, opts.repoRoot);
   const channelSuffix = resolveRollingReleaseTagSuffix(opts.channel);
   const explicitVersion = String(opts.explicitVersion ?? '').trim();
   const publishSurface = opts.publishSurface ?? 'all';
@@ -518,7 +530,8 @@ export async function resolveRollingPublishVersion(opts) {
         channelSuffix,
         githubTagPrefix: product.githubTagPrefix,
       });
-      return build ? { ...build, surface: entry.surface, ...(entry.target ? { target: entry.target } : {}) } : null;
+      if (!build || (opts.channel === 'alpha' && build.attempt !== null)) return null;
+      return { ...build, surface: entry.surface, ...(entry.target ? { target: entry.target } : {}) };
     })
     .filter(Boolean);
   const previous = latestBuild(builds);
@@ -526,6 +539,7 @@ export async function resolveRollingPublishVersion(opts) {
 
   if (explicitVersion) {
     validateExactRollingPublishVersion({
+      repoRoot: opts.repoRoot,
       productId: opts.productId,
       channel: opts.channel,
       baseVersion,
@@ -653,7 +667,7 @@ export async function resolveRollingRecoveryVersion(opts) {
     githubTagPrefix: product.githubTagPrefix,
     stable,
   });
-  if (!requested) {
+  if (!requested || (opts.channel === 'alpha' && !ALPHA_ROLLING_VERSION_PATTERN.test(requested.version))) {
     throw new Error(
       `[release] recovery version ${String(opts.explicitVersion ?? '').trim() || '<empty>'}`
       + ` does not match ${opts.productId} ${channelSuffix} immutable release identity`,
@@ -682,7 +696,7 @@ export async function resolveRollingRecoveryVersion(opts) {
       githubTagPrefix: product.githubTagPrefix,
       stable,
     }))
-    .filter(Boolean)
+    .filter((version) => version && (opts.channel !== 'alpha' || ALPHA_ROLLING_VERSION_PATTERN.test(version.version)))
     .sort(compareRecoveryVersions);
   const exact = recoverable.find((entry) => entry.version === requested.version);
   const immutableTag = `${product.githubTagPrefix}${requested.version}`;
@@ -695,4 +709,41 @@ export async function resolveRollingRecoveryVersion(opts) {
     );
   }
   return { version: requested.version, source: 'github-release', previousVersion: latest.version };
+}
+
+/** @type {readonly ('cli' | 'stack' | 'server' | 'runner' | 'ui-web')[]} */
+export const CANDIDATE_VERSION_PRODUCTS = ['cli', 'stack', 'server', 'runner', 'ui-web'];
+
+/**
+ * @param {{
+ *   channel: string;
+ *   versions: Partial<Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', string>>;
+ * }} input
+ */
+export function validateCandidateVersions(input) {
+  const requestedChannel = String(input.channel ?? '');
+  if (!['dev', 'preview', 'production', 'stable', 'alpha'].includes(requestedChannel)) {
+    throw new Error(`[release] unsupported candidate verification channel: ${requestedChannel || '<empty>'}`);
+  }
+  const channel = normalizePublicReleaseChannel(requestedChannel);
+  if (!channel) {
+    throw new Error(`[release] unsupported candidate verification channel: ${requestedChannel}`);
+  }
+  /** @type {Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', string>} */
+  const versions = { cli: '', stack: '', server: '', runner: '', 'ui-web': '' };
+  for (const productId of CANDIDATE_VERSION_PRODUCTS) {
+    const version = String(input.versions[productId] ?? '');
+    if (!version) continue;
+    if (version.trim() !== version) {
+      throw new Error(`[release] Invalid version: ${version}`);
+    }
+    const baseVersion = normalizeRollingBaseVersion(version);
+    versions[productId] = validateExactRollingPublishVersion({
+      productId,
+      channel,
+      baseVersion,
+      version,
+    });
+  }
+  return { channel, versions };
 }

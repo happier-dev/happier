@@ -1,3 +1,5 @@
+import { win32 } from 'node:path';
+import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 
 type RunPreparationPhase =
@@ -35,6 +37,13 @@ export async function traceRunPreparationPhase<T>(
   }
 }
 
+/** Strip parent paths from frames validated by the canonical error parser. */
+export function projectProviderFailureSourceLocations(
+  diagnostic: Pick<ReturnType<typeof readUnexpectedActionErrorDiagnosticV1>, 'stackFrames'>,
+): readonly string[] {
+  return diagnostic.stackFrames.map(frame => `${win32.basename(frame.file)}:${frame.line}:${frame.column}`);
+}
+
 /** Unexpected failures may contain credentials in their message or cause.
  * Retain the exception class and source coordinates, never arbitrary prose,
  * paths, request data, or serialized error objects. */
@@ -42,15 +51,15 @@ export function logProviderUnexpectedFailure(
   operation: 'launch' | 'model_projection',
   error: unknown,
 ): void {
-  const errorType = error instanceof Error
-    ? [Error, TypeError, ReferenceError, RangeError, SyntaxError, URIError, EvalError]
-      .find(type => error.constructor === type)?.name ?? 'Error'
-    : 'Unknown';
-  const sourceLocations = error instanceof Error && typeof error.stack === 'string'
-    ? error.stack.split('\n').flatMap(line => {
-      if (!/^\s+at /.test(line)) return [];
-      const location = /[/\\]([^/\\():\s]+\.(?:[cm]?js|tsx?)):(\d+):(\d+)\)?$/.exec(line);
-      return location ? [`${location[1]}:${location[2]}:${location[3]}`] : [];
-    }) : [];
-  logger.warnLocalFile('[PROVIDER] Unexpected failure', { operation, errorType, sourceLocations });
+  try {
+    const failures: readonly unknown[] = error instanceof AggregateError ? error.errors : [error];
+    for (const failure of failures) {
+      const errorType = failure instanceof Error
+        ? [Error, TypeError, ReferenceError, RangeError, SyntaxError, URIError, EvalError]
+          .find(type => failure.constructor === type)?.name ?? 'Error'
+        : 'Unknown';
+      const sourceLocations = projectProviderFailureSourceLocations(readUnexpectedActionErrorDiagnosticV1(failure));
+      logger.warnLocalFile('[PROVIDER] Unexpected failure', { operation, errorType, sourceLocations, failureCause: projectActionFailureCauseV1(failure) });
+    }
+  } catch { /* Diagnostics cannot replace the original Provider failure. */ }
 }

@@ -1,14 +1,19 @@
 import { logger } from '@/ui/logger';
 import type { AgentState, Metadata, Update } from '../../../types';
 import { handleSessionNewMessageUpdate } from '../../sessionNewMessageUpdate';
-import { handleSessionStateUpdate } from '../../sessionStateUpdateHandling';
-import type { KnownPendingQueueState, PendingQueueState } from '../../pendingQueueState';
+import { handleSessionStateUpdate, type MetadataEnvelopeTupleInvalidation } from '../../sessionStateUpdateHandling';
+import { readPendingExecutionRunIds, type KnownPendingQueueState, type PendingQueueState } from '../../pendingQueueState';
 import { extractAssistantTextSnapshotFromSessionContent } from '../../turns/extractAssistantTextSnapshot';
 import type { TurnAssistantTextSnapshotStore } from '../../turns/assistantTextSnapshot';
 import type { PendingQueueRuntimeActivityProjection } from '@/agent/runtime/session/input/pendingQueueDrainPolicy';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol';
+
+// 20× the 200-row catch-up page limit: covers socket/catch-up overlap while bounding 24/7 session memory.
+const MAX_RECEIVED_MESSAGE_IDS = 4_096;
+// Monotonic `pendingVersion` floor lets evicted execution-run entries keep fencing stale replays in O(1) memory.
+const MAX_EXECUTION_RUN_PENDING_WAKE_VERSIONS = 1_024;
 
 export type SessionClientUpdateRuntime = Readonly<{
     handleUpdate: (data: Update, opts: {
@@ -34,7 +39,7 @@ export function createSessionClientUpdateRuntime(
         setAgentState: (agentState: AgentState | null) => void;
         getAgentStateVersion: () => number;
         setAgentStateVersion: (version: number) => void;
-        syncMetadataEnvelopeTupleFromServer?: () => Promise<void>;
+        syncMetadataEnvelopeTupleFromServer?: (invalidation?: MetadataEnvelopeTupleInvalidation) => Promise<void>;
         getPendingQueueState?: () => PendingQueueState;
         applyPendingQueueState: (state: KnownPendingQueueState) => boolean;
         onPendingChangedDrainTrigger?: (
@@ -51,13 +56,22 @@ export function createSessionClientUpdateRuntime(
         turnAssistantTextSnapshotStore?: TurnAssistantTextSnapshotStore;
         onRuntimeActivityProjectionFromServer?: (projection: PendingQueueRuntimeActivityProjection) => void;
         onArchivedAtFromServer?: (archivedAt: number | null) => void;
+        onProjectKeyFromServer?: (projectKey: string | null) => void;
     }> & SessionStoredContentCryptoContext,
 ): SessionClientUpdateRuntime {
     const receivedMessageIds = new Set<string>();
     let lastObservedMessageSeq = deps.initialLastObservedMessageSeq;
+    // Own-write acks above a seq this client has not seen. The watermark crosses
+    // them only through a contiguous run, so a foreign row in a gap still reads.
+    const ownAckedSeqsAhead = new Set<number>();
+    const advanceThroughOwnAcks = () => {
+        while (ownAckedSeqsAhead.delete(lastObservedMessageSeq + 1)) lastObservedMessageSeq += 1;
+        for (const seq of ownAckedSeqsAhead) if (seq <= lastObservedMessageSeq) ownAckedSeqsAhead.delete(seq);
+    };
     let lastObservedUserMessageSeq = 0;
     let pendingWakeSeq = 0;
     const latestExecutionRunPendingWakeVersion = new Map<string, number>();
+    let evictedExecutionRunPendingWakeVersionFloor = -1;
 
     return {
         handleUpdate(data, opts) {
@@ -126,13 +140,24 @@ export function createSessionClientUpdateRuntime(
                         });
                     },
                 });
+                if (receivedMessageIds.size > MAX_RECEIVED_MESSAGE_IDS) {
+                    for (const id of receivedMessageIds) {
+                        receivedMessageIds.delete(id);
+                        if (receivedMessageIds.size <= MAX_RECEIVED_MESSAGE_IDS) break;
+                    }
+                }
                 if (newMessageHandlingResult.handled) {
                     lastObservedMessageSeq = newMessageHandlingResult.lastObservedMessageSeq;
+                    if (ownAckedSeqsAhead.size > 0) advanceThroughOwnAcks();
                     lastObservedUserMessageSeq = Math.max(
                         lastObservedUserMessageSeq,
                         newMessageHandlingResult.lastObservedUserMessageSeq,
                     );
                     return;
+                }
+
+                if (body.t === 'update-session' && body.id === deps.sessionId && body.projectKey !== undefined) {
+                    deps.onProjectKeyFromServer?.(body.projectKey);
                 }
 
                 let shouldEmitMetadataUpdated = false;
@@ -153,10 +178,10 @@ export function createSessionClientUpdateRuntime(
                     onMetadataUpdated: () => {
                         shouldEmitMetadataUpdated = true;
                     },
-                    onMetadataEnvelopeTupleInvalidated: () => {
+                    onMetadataEnvelopeTupleInvalidated: (invalidation) => {
                         const refresh = deps.syncMetadataEnvelopeTupleFromServer;
                         if (!refresh) return;
-                        void refresh().catch((error) => {
+                        void refresh(invalidation).catch((error) => {
                             logger.debug('[SOCKET] Failed to refresh invalidated owner metadata tuple', {
                                 error,
                             });
@@ -185,24 +210,38 @@ export function createSessionClientUpdateRuntime(
                         if (canonicalPendingQueueState?.known) {
                             const recipient = ParticipantExecutionRunRecipientRoutingIdentityV1Schema
                                 .safeParse(bodyRecord?.recipient);
-                            if (recipient.success) {
-                                const observedPendingVersion = typeof bodyRecord?.pendingVersion === 'number'
-                                    && Number.isInteger(bodyRecord.pendingVersion)
-                                    && bodyRecord.pendingVersion >= 0
-                                    ? bodyRecord.pendingVersion
-                                    : canonicalPendingQueueState.pendingVersion;
-                                const previousVersion = latestExecutionRunPendingWakeVersion.get(recipient.data.runId);
-                                if (previousVersion === undefined || observedPendingVersion > previousVersion) {
-                                    latestExecutionRunPendingWakeVersion.set(recipient.data.runId, observedPendingVersion);
-                                    deps.onPendingChangedDrainTrigger?.(
-                                        canonicalPendingQueueState,
-                                        recipient.data,
-                                        observedPendingVersion,
-                                    );
+                            const observedPendingVersion = typeof bodyRecord?.pendingVersion === 'number'
+                                && Number.isInteger(bodyRecord.pendingVersion)
+                                && bodyRecord.pendingVersion >= 0
+                                ? bodyRecord.pendingVersion
+                                : canonicalPendingQueueState.pendingVersion;
+                            // The exact recipient plus the owner's pushed queued run targets (the
+                            // feed hint's projection): each run reconciles once per Pending version.
+                            const runIds = new Set([
+                                ...(recipient.success ? [recipient.data.runId] : []),
+                                ...(readPendingExecutionRunIds(bodyRecord) ?? []),
+                            ]);
+                            for (const runId of runIds) {
+                                const previousVersion = latestExecutionRunPendingWakeVersion.get(runId);
+                                const effectivePreviousVersion = previousVersion ?? evictedExecutionRunPendingWakeVersionFloor;
+                                if (observedPendingVersion <= effectivePreviousVersion) continue;
+                                if (previousVersion !== undefined) latestExecutionRunPendingWakeVersion.delete(runId);
+                                latestExecutionRunPendingWakeVersion.set(runId, observedPendingVersion);
+                                while (latestExecutionRunPendingWakeVersion.size > MAX_EXECUTION_RUN_PENDING_WAKE_VERSIONS) {
+                                    const oldest = latestExecutionRunPendingWakeVersion.entries().next().value;
+                                    if (!oldest) break;
+                                    latestExecutionRunPendingWakeVersion.delete(oldest[0]);
+                                    if (oldest[1] > evictedExecutionRunPendingWakeVersionFloor) {
+                                        evictedExecutionRunPendingWakeVersionFloor = oldest[1];
+                                    }
                                 }
-                            } else {
-                                deps.onPendingChangedDrainTrigger?.(canonicalPendingQueueState);
+                                deps.onPendingChangedDrainTrigger?.(
+                                    canonicalPendingQueueState,
+                                    { kind: 'execution_run', runId },
+                                    observedPendingVersion,
+                                );
                             }
+                            if (!recipient.success) deps.onPendingChangedDrainTrigger?.(canonicalPendingQueueState);
                         }
                     }
                     if (stateUpdateResult.runtimeActivityProjection) {
@@ -224,7 +263,10 @@ export function createSessionClientUpdateRuntime(
         },
 
         observeCommittedAck(params) {
-            lastObservedMessageSeq = Math.max(lastObservedMessageSeq, params.seq);
+            if (Number.isSafeInteger(params.seq) && params.seq > lastObservedMessageSeq) {
+                ownAckedSeqsAhead.add(params.seq);
+                advanceThroughOwnAcks();
+            }
             if (params.markAsUserMessage === true) {
                 if (
                     params.refreshAgentQueueEchoSuppression === true
@@ -247,6 +289,7 @@ export function createSessionClientUpdateRuntime(
 
         setLastObservedMessageSeq(value) {
             lastObservedMessageSeq = value;
+            if (ownAckedSeqsAhead.size > 0) advanceThroughOwnAcks();
         },
 
         getLastObservedUserMessageSeq() {

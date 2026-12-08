@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-    PluginContributesV2Schema,
-    type PluginMachineExecutionOriginV1,
+    PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import {
+    type PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import {
     type PluginProjectedActionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { createWorkItemsAccountFixture } from '@/dev/testkit/fixtures/workItemsPlugin';
+import { createBoardTaskActionContext } from '@/components/boards/model/boardTaskActionContext';
 
 import { createPluginReactNativeBundleCache } from './bundleCache';
 import { createPluginUiCommonJsLoaderBackend } from './commonJsLoaderBackend';
@@ -13,6 +18,7 @@ import {
     createPluginUiClientExecutableRegistrationIndex,
     getPluginUiClientExecutableTargetAddressKey,
     resolvePluginUiClientActionRegistration,
+    resolvePluginUiAccountResourceRegistration,
     resolvePluginUiClientDragSourceRegistration,
     resolvePluginUiClientDropTargetRegistration,
     resolvePluginUiClientWorkItemsRegistration,
@@ -27,6 +33,7 @@ import type {
 } from './loader';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
+import * as executableRegistrations from './clientExecutableContributions';
 
 const pluginId = 'acme.preview';
     const target = Object.freeze({
@@ -57,6 +64,68 @@ const authority = Object.freeze({
 });
 const moduleReference = Object.freeze({
     exportName: target.exportName,
+});
+
+it('prepares the selected Account authentication registration and does not expose another Account custody', async () => {
+    const accountAuthority = { kind: 'account' as const, serverId: 'home', accountId: 'account', custodyId: 'auth-release' };
+    const hostAccountOrigin = { ...accountAuthority, sourceCustody: { kind: 'bundled_first_party' as const,
+        packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/preview' } } };
+    const definition = PluginContributesV2Schema.parse({ connectedAccountDescriptors: [{ id: 'account', title: 'Account',
+        authentication: { account: { artifactId: target.artifactId, exportName: target.exportName }, defaultModeId: 'device',
+            modes: [{ id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' },
+                { id: 'native', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }] } }] }).connectedAccountDescriptors[0]!;
+    const descriptor = { id: definition.id, pluginId, occurrenceId: accountAuthority.custodyId, definition, hostAccountOrigin };
+    const index = createPluginUiClientExecutableRegistrationIndex();
+    const declared = { authentication: { modes: {} } };
+    const runtime = {
+        refresh: vi.fn<ConnectedAccountRuntime['refresh']>(),
+        revoke: vi.fn<ConnectedAccountRuntime['revoke']>(),
+        status: vi.fn<ConnectedAccountRuntime['status']>(),
+        materialize: vi.fn<ConnectedAccountRuntime['materialize']>(),
+        authentication: { modes: { device: { kind: 'oauthDeviceCode' as const,
+        begin: async () => ({ status: 'awaitingDeviceAuthorization' as const, verificationUri: 'https://auth.example.test',
+            userCode: 'ABCD', expiresAtMs: 90_000, pollIntervalMs: 5_000 }),
+        poll: async () => ({ status: 'pending' as const, retryAfterMs: 5_000 }), cancel: async () => {} } } } } satisfies ConnectedAccountRuntime;
+    const scope = index.createScope({ pluginId, contributes: { connectedAccountDescriptors: [definition] },
+        target: { ...target, realm: 'account' }, executionOrigin: null, occurrenceId: accountAuthority.custodyId,
+        pluginVersion: '1.0.0', authority: accountAuthority,
+        lifecycle: { signal: new AbortController().signal, isCurrent: () => true },
+        prepareRegistration: async registration => registration.family === 'connectedAccountDescriptors'
+            ? { ...registration, value: runtime }
+            : registration });
+    scope.api.connectedAccounts.register('account', declared);
+    scope.commit();
+    try {
+        const prepared = await executableRegistrations.resolvePluginUiAccountConnectedAccountRegistration({ descriptor,
+            platform: 'web', reader: index });
+        expect(Object.keys(prepared?.runtime.authentication.modes ?? {})).toEqual(['device']);
+        expect(await executableRegistrations.resolvePluginUiAccountConnectedAccountRegistration({
+            descriptor: { ...descriptor, hostAccountOrigin: { ...hostAccountOrigin, accountId: 'another-account' } },
+            platform: 'web', reader: index })).toBeNull();
+        await scope.unwind();
+        expect(await executableRegistrations.resolvePluginUiAccountConnectedAccountRegistration({ descriptor,
+            platform: 'web', reader: index })).toBeNull();
+    } finally { await scope.unwind(); }
+});
+
+it('publishes an Account Resource through the generic registration transaction and withdraws it on retirement', async () => {
+    const accountAuthority = { kind: 'account' as const, serverId: 'home', accountId: 'account', custodyId: 'release-resource' };
+    const hostAccountOrigin = { ...accountAuthority, sourceCustody: { kind: 'bundled_first_party' as const,
+        packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/preview' } } };
+    const resource = { id: 'status', pluginId, occurrenceId: accountAuthority.custodyId, source: 'dynamic' as const,
+        resourceKind: 'config' as const, scope: 'session' as const, contentType: 'application/json',
+        execution: { target: 'account' as const, account: { artifactId: target.artifactId, exportName: target.exportName } }, hostAccountOrigin };
+    const index = createPluginUiClientExecutableRegistrationIndex();
+    const scope = index.createScope({ pluginId, contributes: { resources: [resource] }, target: { ...target, realm: 'account' },
+        executionOrigin: null, occurrenceId: accountAuthority.custodyId, pluginVersion: '1.0.0',
+        authority: accountAuthority, lifecycle: { signal: new AbortController().signal, isCurrent: () => true } });
+    const runtime = { read: () => '{}', observe: () => ({ dispose() {} }) };
+    scope.api.resources.registerDynamicResource('status', runtime);
+    scope.commit();
+    expect(resolvePluginUiAccountResourceRegistration({ resource, platform: 'web', reader: index })).not.toBeNull();
+    expect(resolvePluginUiAccountResourceRegistration({ resource: { ...resource, occurrenceId: 'old' }, platform: 'web', reader: index })).toBeNull();
+    await scope.unwind();
+    expect(resolvePluginUiAccountResourceRegistration({ resource, platform: 'web', reader: index })).toBeNull();
 });
 
 it('activates separately authored Account code through the existing host and retires its registration', async () => {
@@ -94,6 +163,111 @@ it('activates separately authored Account code through the existing host and ret
         await composition.retain([]);
         expect(composition.read({ family: 'actions', pluginId, localId: 'open-preview', target: accountTarget,
             executionOrigin: null, occurrenceId: accountOrigin.custodyId })).toBeNull();
+    } finally {
+        await composition.unload();
+    }
+});
+
+it('keeps a confirmed incumbent when an equal activation from a superseded request settles retired', async () => {
+    // Session open on a busy Account: AppShell supersedes its executable request while an
+    // equal request is confirming the committed incumbent with the host. That retired
+    // attempt must not tear down the incumbent, or the next request re-evaluates the module.
+    const accountOrigin = { kind: 'account' as const, serverId: 'home', accountId: 'account', custodyId: 'release-1' };
+    const accountTarget = { ...target, realm: 'account' as const };
+    const contributes = { actions: [{ ...projectedClientAction(), execution: {
+        target: 'account' as const, account: { artifactId: target.artifactId, exportName: target.exportName },
+    } }] };
+    const activate = vi.fn((api: PluginClientApi) => {
+        api.actions.register('open-preview', async () => null);
+    });
+    let afterHostActivate: (() => void) | null = null;
+    const composition = createPluginUiClientExecutableComposition({ createExecutableHost: () => {
+        const host = createPluginUiExecutableModuleHost();
+        return Object.freeze({ ...host, activate: async (input: Parameters<PluginUiExecutableModuleHost['activate']>[0]) => {
+            const result = await host.activate(input);
+            afterHostActivate?.();
+            return result;
+        } });
+    } });
+    const base = { pluginId, contributes, target: accountTarget, executionOrigin: null, occurrenceId: accountOrigin.custodyId,
+        hostUiApiRange, pluginVersion: '1.0.0', cache: cacheWithIdentity(), identity, moduleReference,
+        backend: backend(activate), authority: accountOrigin };
+    const address = { family: 'actions' as const, pluginId, localId: 'open-preview', target: accountTarget,
+        executionOrigin: null, occurrenceId: accountOrigin.custodyId };
+    try {
+        expect(await composition.reconcile([{ ...base, isCurrent: () => true }])).toMatchObject([{ result: { ok: true } }]);
+        let superseded = false;
+        afterHostActivate = () => { superseded = true; };
+        expect(await composition.reconcile([{ ...base, isCurrent: () => !superseded }]))
+            .toMatchObject([{ result: { ok: false } }]);
+        afterHostActivate = null;
+        const keptAfterRetiredAttempt = composition.read(address) !== null;
+        expect(await composition.reconcile([{ ...base, isCurrent: () => true }])).toMatchObject([{ result: { ok: true } }]);
+        expect({ keptAfterRetiredAttempt, registered: composition.read(address) !== null, evaluations: activate.mock.calls.length })
+            .toEqual({ keptAfterRetiredAttempt: true, registered: true, evaluations: 1 });
+    } finally {
+        await composition.unload();
+    }
+});
+
+it.each([
+    { differentBytes: false, conflictingRights: false },
+    { differentBytes: true, conflictingRights: false },
+    { differentBytes: false, conflictingRights: true },
+])('isolates ambient and mounted client Actions with module bytes differing=$differentBytes and rights conflicting=$conflictingRights', async ({ differentBytes, conflictingRights }) => {
+    const pluginId = 'acme.repair';
+    const localId = 'show-prerequisites';
+    const target = { artifactId: 'repair', exportName: 'activate', platform: 'web' as const };
+    const contributes = PluginContributesV2Schema.parse({ actions: [{ id: localId, title: 'Show prerequisites',
+        scopes: ['global'], surfaces: ['ui', 'plugin'], placementBindings: ['commandPalette'], dangerLevel: 'safe',
+        execution: { target: 'client', client: { artifactId: target.artifactId, exportName: target.exportName },
+            platforms: ['web', 'ios', 'android'] } }] });
+    const bundledOccurrence = JSON.stringify(['@acme/repair', pluginId, '0.0.0']);
+    const sourceOrigin = { serverIdentityId: 'srv_repair', sourceRef: { machineId: 'controller', pluginId,
+        sourceCustody: { kind: 'development' as const, registeredRootId: '/fixture/plugins/repair' } } };
+    const cache = createPluginReactNativeBundleCache();
+    const bundledIdentity = { ...identity, pluginId, artifactId: target.artifactId };
+    const mountedIdentity = { ...bundledIdentity, artifactDigest: differentBytes
+        ? 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' as const
+        : bundledIdentity.artifactDigest };
+    for (const [exactIdentity, answer] of [[bundledIdentity, 'bundled'], [mountedIdentity, differentBytes ? 'mounted' : 'bundled']] as const) {
+        cache.putInstalledArtifact({ identity: exactIdentity, format: 'plainJs', bytes: new TextEncoder().encode(
+            `exports.activate = function(api) { api.actions.register('${localId}', async function() { return '${answer}'; }); };`,
+        ) });
+    }
+    const common = { pluginId, contributes, target, hostUiApiRange: '^1.1.0', cache, moduleReference: { exportName: 'activate' },
+        backend: createPluginUiCommonJsLoaderBackend(), isCurrent: () => true };
+    const bundled = { ...common, identity: bundledIdentity, pluginVersion: '0.0.0', executionOrigin: null, occurrenceId: bundledOccurrence,
+        authority: { kind: 'account' as const, serverId: 'home', accountId: 'account', custodyId: bundledOccurrence } };
+    const mounted = { ...common, identity: mountedIdentity, pluginVersion: differentBytes ? '1.0.0' : '0.0.0',
+        contributes: conflictingRights ? PluginContributesV2Schema.parse({ actions: [{ ...contributes.actions[0],
+            execution: { target: 'client', client: { artifactId: target.artifactId, exportName: target.exportName }, platforms: ['web'] } }] }) : contributes,
+        executionOrigin: sourceOrigin, occurrenceId: `${pluginId}:42`, authority: { serverId: 'home', machineId: 'controller' } };
+    const composition = createPluginUiClientExecutableComposition();
+    const address = (activation: typeof bundled | typeof mounted) => ({ family: 'actions' as const, pluginId, localId,
+        target, executionOrigin: activation.executionOrigin, occurrenceId: activation.occurrenceId });
+    try {
+        const results = (await composition.reconcile([bundled, mounted])).map(attempt => attempt.result);
+        if (conflictingRights) {
+            expect(results).toMatchObject([{ ok: false, code: 'activation_failed' }, { ok: false, code: 'activation_failed' }]);
+            expect(composition.read(address(bundled))).toBeNull();
+            expect(composition.read(address(mounted))).toBeNull();
+            return;
+        }
+        expect(results).toEqual([{ ok: true }, { ok: true }]);
+        for (const [activation, answer] of [[bundled, 'bundled'], [mounted, differentBytes ? 'mounted' : 'bundled']] as const) {
+            const registration = composition.read(address(activation));
+            expect(registration).toMatchObject({ occurrenceId: activation.occurrenceId, executionOrigin: activation.executionOrigin,
+                authority: activation.authority, pluginVersion: activation.pluginVersion });
+            const handler = registration?.registration.value;
+            if (typeof handler !== 'function') throw new Error('Missing exact client Action handler');
+            expect(await Reflect.apply(handler, undefined, [])).toBe(answer);
+        }
+        const bundledRegistration = composition.read(address(bundled));
+        expect((await composition.reconcile([mounted])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
+        expect(bundledRegistration?.lifecycle.signal.aborted).toBe(true);
+        expect(composition.read(address(bundled))).toBeNull();
+        expect(composition.read(address(mounted))).not.toBeNull();
     } finally {
         await composition.unload();
     }
@@ -228,8 +402,6 @@ const contributes = PluginContributesV2Schema.parse({
                 cancelResponse: true,
                 bargeIn: false,
                 clearInput: true,
-                resumption: 'resume',
-                replay: 'stable_ids',
                 exactMessage: true,
                 interruptionPolicy: 'provider_immediate',
             },
@@ -239,6 +411,15 @@ const contributes = PluginContributesV2Schema.parse({
             exportName: target.exportName,
         },
     }],
+});
+
+it.each([false, true])('refuses duplicate authored registration rights with differing contracts=%s', differingContracts => {
+    const declared = contributes.voiceProviders[0]!;
+    const conflicting = PluginContributesV2Schema.parse({ voiceProviders: [declared,
+        differingContracts ? { ...declared, roles: ['conversation_stt'] } : declared] });
+    const index = createPluginUiClientExecutableRegistrationIndex();
+    expect(() => index.createScope({ pluginId, contributes: conflicting, target, executionOrigin, occurrenceId,
+        lifecycle: createLifecycle() })).toThrow("Duplicate contribution registration right 'voiceProviders/conversation'");
 });
 
 function projectedClientAction(): PluginProjectedActionV2 {
@@ -382,33 +563,44 @@ describe('generic client executable contribution registration', () => {
     it('resolves external work items only for the current plugin occurrence and retires its read authority', async () => {
         const index = createPluginUiClientExecutableRegistrationIndex();
         const contributes = PluginContributesV2Schema.parse({ workItems: [{ id: 'work-items', client: { artifactId: target.artifactId, exportName: target.exportName }, platforms: ['web'] }] });
-        const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion: '1.0.0', occurrenceId, definition: contributes.workItems[0]!, executionOrigin };
-        const scope = index.createScope({ pluginId, contributes, target, executionOrigin, occurrenceId, pluginVersion: '1.0.0', authority, lifecycle: createLifecycle() });
+        const visit = new AbortController();
+        const account = createWorkItemsAccountFixture(authority.serverId!, visit.signal);
+        const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion: '1.0.0', occurrenceId,
+            definition: contributes.workItems[0]!, executionOrigin };
+        const scope = index.createScope({ pluginId, contributes, target, executionOrigin, occurrenceId, pluginVersion: '1.0.0',
+            accountLifetime: account.accountLifetime, authority, lifecycle: createLifecycle() });
         let invalidation: (() => void) | undefined;
         let cleanupCount = 0;
+        let watchSignal: AbortSignal | undefined;
         scope.api.workItems.register('work-items', {
             resolve: async ({ itemIds }) => Object.fromEntries(itemIds.map(id => [id, id === 'known' ? { title: 'Live issue', category: 'started', linkedSessions: [] } : null])),
-            watch: (_request, onChange) => { invalidation = onChange; return () => { cleanupCount++; }; },
+            watch: (_request, onChange, context) => { watchSignal = context.signal; invalidation = onChange; return () => { cleanupCount++; }; },
         });
         expect(resolvePluginUiClientWorkItemsRegistration({ source, platform: 'web', reader: index })).toBeNull();
         scope.commit();
         const resolved = resolvePluginUiClientWorkItemsRegistration({ source, platform: 'web', reader: index });
+        if (!resolved) throw new Error('Expected committed Work Items registration');
+        const owner = createBoardTaskActionContext({ source, registration: resolved.registration, signal: visit.signal });
         let changes = 0;
-        const stop = resolved?.runtime.watch?.({ serverId: authority.serverId, itemIds: ['known'] }, () => { changes++; });
+        const stop = resolved.watch?.({ serverId: authority.serverId, itemIds: ['known'] }, () => { changes++; }, owner.context);
         invalidation?.();
         expect(changes).toBe(1);
-        expect(await resolved?.runtime.resolve({ serverId: authority.serverId, itemIds: ['known', 'unknown'] }, { signal: new AbortController().signal })).toEqual({ known: { title: 'Live issue', category: 'started', linkedSessions: [] }, unknown: null });
-        await expect(resolved?.runtime.resolve({ serverId: 'foreign-home', itemIds: ['known'] }, { signal: new AbortController().signal })).rejects.toThrow();
+        expect((await resolved.read({ serverId: authority.serverId, itemIds: ['known', 'unknown'] }, owner.context)).resolved).toEqual({ known: { title: 'Live issue', category: 'started', linkedSessions: [] }, unknown: null });
+        await expect(resolved.read({ serverId: 'foreign-home', itemIds: ['known'] }, owner.context)).rejects.toThrow();
         expect(resolvePluginUiClientWorkItemsRegistration({ source: { ...source, id: 'unknown.plugin/work-items', pluginId: 'unknown.plugin' }, platform: 'web', reader: index })).toBeNull();
         expect(resolvePluginUiClientWorkItemsRegistration({ source: { ...source, occurrenceId: 'retired' }, platform: 'web', reader: index })).toBeNull();
         expect(resolvePluginUiClientWorkItemsRegistration({ source, platform: 'ios', reader: index })).toBeNull();
+        stop?.();
+        expect(watchSignal?.aborted).toBe(true);
         const retiring = scope.unwind();
         invalidation?.();
         stop?.();
         expect(changes).toBe(1);
         expect(cleanupCount).toBe(1);
+        expect(watchSignal?.aborted).toBe(true);
         expect(resolvePluginUiClientWorkItemsRegistration({ source, platform: 'web', reader: index })).toBeNull();
-        await expect(resolved?.runtime.resolve({ serverId: authority.serverId, itemIds: ['known'] }, { signal: new AbortController().signal })).rejects.toThrow();
+        await expect(resolved.read({ serverId: authority.serverId, itemIds: ['known'] }, owner.context)).rejects.toThrow();
+        owner.dispose(); visit.abort();
         await retiring;
     });
     it('resolves synchronous entity callbacks only for committed exact occurrences and withdraws on retirement', async () => {

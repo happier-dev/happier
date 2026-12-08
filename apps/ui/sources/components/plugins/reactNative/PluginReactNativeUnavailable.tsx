@@ -1,14 +1,18 @@
 import * as React from 'react';
 
-import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
+import { PluginSurfaceFallback, resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
-import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
+import { isPluginSurfaceCauseOutsidePlugin, resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
+import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
+import { useSurfaceStateQuietActions } from '@/components/ui/surfaces/surfaceStateSize';
 import { t } from '@/text';
 
-import { useOfflineSurfaceNotice } from '../shared/pluginSurfaceInteractionAvailability';
+import { PluginSurfaceMachineRecoveryContext, useOfflineSurfaceNotice } from '../shared/pluginSurfaceInteractionAvailability';
+import { usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
 
 type PluginReactNativeUnavailableProps = Readonly<{
     diagnostics?: readonly string[];
+    statePresentation?: 'control';
     /** Retries only the caller's current ephemeral mount attempt. */
     onRetry?: () => void;
     /** Route-owned recovery callback; the shared presentation owner supplies its semantic label. */
@@ -33,6 +37,8 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
     )];
     const pending = props.retrying === true;
     const offlineNotice = useOfflineSurfaceNotice(false, props.subjectName ?? '');
+    // The host's Machine recovery: an offline card that says "choose another machine" offers that choice.
+    const machineRecovery = React.useContext(PluginSurfaceMachineRecoveryContext);
     const presentation = resolvePluginSurfaceStatePresentation({
         state: pending
             ? 'loading'
@@ -55,17 +61,30 @@ export function PluginReactNativeUnavailable(props: PluginReactNativeUnavailable
             manageAction: props.recoveryAction,
         });
     const offline = props.offline === true && !pending;
+    // The host's line about this body (its widget's Machine notice) and this failure are one failure, said once.
+    const hostNotice = useClaimedHostFailureNotice(!pending, isPluginSurfaceCauseOutsidePlugin(diagnostics[0]));
+    const inWidget = useSurfaceStateQuietActions();
+    const claimedSentence = hostNotice?.sentence ?? null;
+    const title = claimedSentence ?? (offline ? offlineNotice.title : card.title);
+    usePublishPluginSurfaceStateTitle(pending ? null : title);
+    if (props.statePresentation === 'control') return <PluginSurfaceFallback
+        testID="plugin-rn-ui-unavailable" reasonCode={diagnostics[0]}
+        state={pending ? 'loading' : 'unavailable'} statePresentation="control" />;
+    if (hostNotice?.replacement) return <>{hostNotice.replacement}</>;
     return (
         <SurfaceStateCard
             testID="plugin-rn-ui-unavailable"
-            kind={offline ? offlineNotice.kind : card.kind}
-            title={offline ? offlineNotice.title : card.title}
-            reason={offline ? offlineNotice.reason : card.reason}
-            action={action}
+            replacesContent
+            kind={claimedSentence !== null ? 'unavailable' : offline ? offlineNotice.kind : card.kind}
+            title={title}
+            {...(claimedSentence !== null ? { size: inWidget ? undefined : 'line' as const }
+                : { reason: offline ? offlineNotice.reason : card.reason })}
+            action={claimedSentence !== null && hostNotice?.action !== undefined ? hostNotice.action ?? undefined
+                : action ?? (offline ? machineRecovery?.retry : undefined)}
+            secondaryAction={claimedSentence === null && offline ? machineRecovery?.chooseMachine : undefined}
             accessibilitySemantics={card.accessibilitySemantics}
             animationEnabled={props.animationEnabled}
-            // The full diagnostic set stays reachable for QA via the testID
-            // channel only — never in visible product copy (audit PLG-11).
+            // Details exposes the diagnostic codes separately from the recovery copy.
             diagnosticCode={diagnostics.length > 0
                 ? diagnostics.slice(0, 3).join('|')
                 : presentation.diagnosticCode}

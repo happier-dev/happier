@@ -2,14 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { API_TOKEN_FULL_GRANT_V1, createActionExecutor, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 
-const terminalPolicy = vi.hoisted(() => ({ value: 'allowed' as 'allowed' | 'disallowed' }));
-vi.mock('@/configuration', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/configuration')>();
-  return { ...actual, configuration: { ...actual.configuration,
-    get terminalPresentUserPolicy() { return terminalPolicy.value; },
-  } };
-});
-
 import type { DaemonPatVerifier } from './auth/daemonPatVerifier';
 import type {
   ExternalActionExecutor,
@@ -18,6 +10,12 @@ import type {
 import { createDaemonControlApp } from './controlServer';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createDaemonExternalActionTargetResolver } from './externalActions/daemonExternalActionTargetResolver';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 
 type ExternalActionApi = Readonly<{
   currentServerId: string;
@@ -60,6 +58,56 @@ function createApp(
 }
 
 describe('createDaemonControlApp external Action ingress', () => {
+  it('admits authenticated terminal transition through the real coordinator', async () => {
+    const accountId = 'terminal-transition-account';
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    const actionId = 'session.agent.transition';
+    resetServerFeaturesClientForTests();
+    // Home HTTP is the boundary. Root authentication, invocation admission,
+    // Action policy and the transition coordinator remain real.
+    let featureRequestObserved = false;
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      featureRequestObserved = true;
+      return Response.json({ features: { sessions: { enabled: true, agentSwitching: { enabled: false } } }, capabilities: {} });
+    });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v2/sessions/c123456789012345678901234') return { status: 200, data: { session: {
+        id: 'c123456789012345678901234', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+        encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-local', flavor: 'codex' }),
+        metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+      } } };
+      throw new Error(`Unexpected HTTP GET ${path}`);
+    });
+    const app = createApp({
+      currentServerId: 'server-local', currentAccountId: accountId,
+      verifyPat: vi.fn(), resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+      executor: createCliActionExecutor({
+        token: credentials.token, credentials, serverId: 'server-local',
+        serverHttpBaseUrl: 'https://terminal-transition.test', sessionId: '', mode: 'plain', ctx: null,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {},
+          approvalWaivedSurfaces: { [actionId]: ['cli'] } }) },
+      }),
+    });
+    try {
+      const response = await app.inject({ method: 'POST', url: '/actions/root/execute',
+        headers: { 'x-happier-daemon-token': 'private-control-token' },
+        payload: { actionId, target: { kind: 'machine', machineId: 'machine-local' }, input: {
+          sessionId: 'c123456789012345678901234', expectedCurrentAgentId: 'codex',
+          selection: { v: 1, agentId: 'claude' }, input: { localId: 'terminal-first-input', text: 'Continue', meta: {} },
+        } },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json(), JSON.stringify({ errorCode: response.json().errorCode })).toMatchObject({ ok: true, result: {
+        type: 'rejected', code: 'unsupported_operation', sourceEffect: 'none',
+      } });
+      expect(featureRequestObserved).toBe(true);
+    } finally { await app.close(); get.mockRestore(); fetch.mockRestore(); resetServerFeaturesClientForTests(); }
+  });
   it.each(['account-local', undefined])('binds narrowed terminal creation to the daemon Account without granting human authority (%s)', async (currentAccountId) => {
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-local' })).toString('base64url')}.signature`, encryption: null };
     const preparedTags: Array<string | undefined> = [];
@@ -120,7 +168,7 @@ describe('createDaemonControlApp external Action ingress', () => {
       expect(approval.json()).toMatchObject({ ok: false, errorCode: 'present_user_required' });
     } finally { get.mockRestore(); post.mockRestore(); await app.close(); }
   });
-  it('refuses root approval decisions when terminal policy is disallowed and admits them when allowed', async () => {
+  it('admits root approval decisions from the terminal as the person and keeps the agent attribution ceiling', async () => {
     const app = createApp({
       currentServerId: 'server-local', verifyPat: vi.fn(), resolveTarget: async () => ({ kind: 'machine', machineId: 'machine-local' }),
       executor: createActionExecutor(createCliActionDeps({
@@ -132,17 +180,82 @@ describe('createDaemonControlApp external Action ingress', () => {
         headers: { 'x-happier-daemon-token': 'private-control-token' },
         payload: { actionId: 'approval.request.decide', input: { artifactId: 'missing', decision: 'approve' } },
       });
-      terminalPolicy.value = 'disallowed';
-      expect((await invoke()).json()).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-      terminalPolicy.value = 'allowed';
       expect((await invoke()).json()).not.toHaveProperty('errorCode', 'present_user_required');
       const narrowed = await app.inject({ method: 'POST', url: '/actions/root/execute',
         headers: { 'x-happier-daemon-token': 'private-control-token', 'x-happier-authority-ceiling': 'account_automation' },
         payload: { actionId: 'approval.request.decide', input: { artifactId: 'missing', decision: 'approve' } },
       });
       expect(narrowed.json()).toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    } finally { terminalPolicy.value = 'allowed'; await app.close(); }
+    } finally { await app.close(); }
   });
+  it('preserves the admitted request ID when a Session tool reaches the daemon-owned contributed Action', async () => {
+    const actionRequestId = 'native-session-contributed-action';
+    const execute: ExternalActionExecutor['execute'] = async (_actionId, _input, context) => ({
+      ok: true, result: { actionRequestId: context?.actionRequestId ?? null },
+    });
+    const app = createApp({
+      currentServerId: 'server-local',
+      verifyPat: vi.fn(),
+      executor: { execute },
+      resolveTarget: vi.fn(),
+    }, { enablePluginActionRoute: true });
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/plugins/actions/execute',
+        headers: { 'x-happier-daemon-token': 'private-control-token' },
+        payload: { actionId: 'action.invoke', input: { action: { pluginId: 'acme.client', localId: 'apply' } },
+          surface: 'agent', actionRequestId },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ matched: true, result: { ok: true, result: { actionRequestId } } });
+    } finally { await app.close(); }
+  });
+
+  it('preserves contributed catalogue entries with omitted optional metadata in local discovery', async () => {
+    const id = 'example.catalog/actions/read';
+    const definition: ActionDefinitionV1 = {
+      ...actionSpecToActionDefinitionV1(getActionSpec('action.spec.get')),
+      id,
+      inputHints: { fields: [{ path: 'id', title: 'Action ID', widget: 'text', unsetLabel: undefined }] },
+    };
+    const app = createApp({
+      currentServerId: 'server-local',
+      verifyPat: vi.fn(),
+      executor: createActionExecutor({ listContributedActionDefinitions: () => [definition] }),
+      resolveTarget: vi.fn(),
+    }, { enablePluginActionRoute: true });
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/plugins/actions/execute',
+        headers: { 'x-happier-daemon-token': 'private-control-token' },
+        payload: {
+          actionId: 'action.spec.search',
+          input: { query: id },
+          surface: 'cli',
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        matched: true,
+        result: {
+          ok: true,
+          result: {
+            actionSpecs: expect.arrayContaining([
+              expect.objectContaining({ id, inputHints: { fields: [{ path: 'id', title: 'Action ID', widget: 'text' }] } }),
+            ]),
+          },
+        },
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it('fails closed when a daemon-owned meta Action produces a non-JSON result', async () => {
     const execute = vi.fn<ExternalActionExecutor['execute']>(
       async () => ({ ok: true as const, result: 1n }),

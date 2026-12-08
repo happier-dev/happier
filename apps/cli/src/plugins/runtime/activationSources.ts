@@ -49,6 +49,7 @@ export type FileBackedPluginActivationSource = Readonly<{
     trustPolicy?: PluginSourceTrustPolicyV1;
     committedAuthorization?: CommittedPluginExecutionAuthorization;
     generationScope?: object;
+    portableHostModules?: readonly string[];
     resolveRelativeModule?: PluginRelativeModuleResolver<Record<string, unknown>>;
     persistValidatedAgentSessionRunnerFactories?: (
         facts: readonly ValidatedAgentSessionRunnerFactoryFactV1[],

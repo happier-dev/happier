@@ -54,24 +54,33 @@ function texts(screen: Awaited<ReturnType<typeof renderScreen>>): string[] {
 }
 
 describe('SegmentedChoiceItem', () => {
-    it.each([['ios', 44], ['android', 48]] as const)('reaches the %s touch target with its press frame, never by drawing the choice taller', async (os, minimum) => {
+    it.each([['ios', 44], ['android', 48]] as const)('reaches the %s touch target with its hit area, never by drawing the choice taller', async (os, minimum) => {
         const { Platform, StyleSheet } = await import('react-native');
         const previous = Platform.OS;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
         try {
             const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
-            const screen = await renderScreen(<SegmentedChoiceItem
-                title="Index mode" options={OPTIONS} value="hints" onChange={() => {}} testIDPrefix="mode"
-            />);
+            const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+            const { readHitArea } = await import('@/dev/testkit/harness/hitFrameReach');
+            const { act } = await import('react-test-renderer');
+            const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: os, colorScheme: 'light' }}>
+                <SegmentedChoiceItem title="Index mode" options={OPTIONS} value="hints" onChange={() => {}} testIDPrefix="mode" />
+            </HappierUiPlatformProvider>);
             for (const option of OPTIONS) {
                 const frame = screen.findByTestId(`mode:${option.id}`)!;
                 const frameStyle = StyleSheet.flatten(frame.props.style);
                 const surfaceStyle = StyleSheet.flatten(frame.findAllByType('View' as never)[0]!.props.style);
-                // Flush choices never reach sideways; the transparent frame reaches above and below only.
+                const drawn = { width: 100, height: 28 };
+                await act(async () => { frame.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, ...drawn } } }); });
+                const area = readHitArea(screen.findByTestId(`mode:${option.id}`)!, drawn);
+                // Flush choices never reach sideways; the hit area reaches above and below only, inside the track.
                 expect(frameStyle.minWidth).toBeLessThan(minimum);
                 expect(surfaceStyle.minHeight).toBeUndefined();
-                expect(frameStyle.paddingVertical).toBeGreaterThan(0);
-                expect(frameStyle.marginVertical).toBe(-frameStyle.paddingVertical);
+                expect(frameStyle.paddingVertical ?? 0).toBe(0);
+                expect(area.insets.left).toBe(0);
+                expect(area.insets.right).toBe(0);
+                expect(area.insets.top).toBeGreaterThan(0);
+                expect(area.insets.top).toBeLessThan(minimum - drawn.height);
             }
         } finally {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: previous });
@@ -116,6 +125,25 @@ describe('SegmentedChoiceItem', () => {
         while (group && group.props?.accessibilityRole !== 'radiogroup') group = group.parent;
         expect(group?.props.accessibilityLabel).toBe('Index mode');
         expect(screen.root.findAll((node) => node.props?.accessibilityRole === 'tablist' || node.props?.accessibilityRole === 'tab')).toHaveLength(0);
+    });
+
+    // A choice the person must make explicitly (Preview "Runs on") starts with nothing selected.
+    it('starts with no option chosen when its value is null, and the first press chooses', async () => {
+        const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
+        const onChange = vi.fn();
+        const screen = await renderScreen(
+            <SegmentedChoiceItem<'hints' | 'deep'>
+                title="Index mode" subtitle="Pick one to continue." options={OPTIONS} value={null}
+                onChange={onChange} testIDPrefix="mode"
+            />,
+        );
+        for (const option of OPTIONS) {
+            expect(screen.findByTestId(`mode:${option.id}`)!.props.accessibilityState).toEqual({ checked: false, disabled: false });
+        }
+        expect(screen.findByTestId('mode:thumb')).toBeNull();
+        expect(texts(screen)).toContain('Pick one to continue.');
+        screen.findByTestId('mode:deep')!.props.onPress();
+        expect(onChange).toHaveBeenCalledWith('deep');
     });
 
     it("says why one option can't be chosen: on the segment and in the row", async () => {
@@ -228,5 +256,33 @@ describe('SegmentedChoiceItem', () => {
         await layOutRow();
         for (const option of strategies) expect(screen.findByTestId(`strategy:${option.id}`)).toBeNull();
         expect(screen.findByTestId('strategy:select')?.props.accessibilityLabel).toBe('Strategy, Balance');
+    });
+});
+
+
+describe('localized stacked choices', () => {
+    it('refreshes the overflow label with the active locale', async () => {
+        const { act } = await import('react-test-renderer');
+        const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
+        const { t, getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } = await import('@/text');
+        const original = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('en');
+        try {
+            const screen = await renderScreen(
+                <SegmentedChoiceItem title="Choice" options={OPTIONS} value="hints" onChange={() => {}} />,
+            );
+            const layOutRow = () => act(async () => {
+                for (const node of screen.root.findAll(candidate => typeof candidate.type === 'string' && typeof candidate.props.onLayout === 'function')) {
+                    const captions = node.findAll(child => String(child.type) === 'Text');
+                    node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: captions.length === 1 ? 110 : 300, height: 32 } } });
+                }
+            });
+            await layOutRow();
+            await layOutRow();
+            expect(screen.findAll(node => node.props.overflow?.label === t('common.more')).length).toBeGreaterThan(0);
+            await act(async () => { setPreferredLanguageFromSettings('fr'); });
+            expect(screen.findAll(node => node.props.overflow?.label === t('common.more')).length).toBeGreaterThan(0);
+        } finally { await act(async () => { setPreferredLanguageFromSettings(original); }); }
     });
 });

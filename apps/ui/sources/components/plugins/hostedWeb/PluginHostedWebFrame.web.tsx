@@ -1,7 +1,8 @@
 import type {
-    PluginHostedWebSecurityPolicyV1,
+    PluginHostedWebSecurityPolicyV1} from '@happier-dev/protocol/plugins/contributions/ui/hostedWebSecurity';
+import type {
     PluginHostedWebBridgeBootstrapConfigV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/ui/hostedWebBridge';
 import type { UiSurfaceNetworkOriginV1 } from '@happier-dev/protocol/plugins/ui';
 import * as React from 'react';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -18,12 +19,20 @@ import {
 import { PluginHostedArtifactDesktopViewHost } from './PluginHostedArtifactDesktopViewHost';
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
+import type { McpAppFramePresentation } from './mcpAppFramePresentation';
+const McpAppSandboxFrame = React.lazy(async () => ({
+    default: (await import('./McpAppSandboxFrame.web')).McpAppSandboxFrame,
+}));
 
 export function PluginHostedWebFrame(props: Readonly<{
     title: string;
     /** Ordinary browser frames require URLs; desktop Artifact frames are direct Wry children. */
     url?: string;
     bundle?: ArtifactHtmlBundleV1;
+    mcpApp?: McpAppFramePresentation;
+    onMcpAppSandboxUnavailable?: () => void;
+    /** Host-selected generated Artifact profile; never a caller HTML grant. */
+    generatedArtifact?: boolean;
     networkOrigins?: readonly UiSurfaceNetworkOriginV1[];
     network?: 'none' | 'open';
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
@@ -40,6 +49,8 @@ export function PluginHostedWebFrame(props: Readonly<{
     onLoad?: () => void;
     onError?: () => void;
     externalHttpLinks?: boolean;
+    /** Trusted plugin UI: no Artifact egress ceiling (owner ruling 2026-10-29). */
+    pluginAuthored?: boolean;
     bridge?: HostedPluginBridgeConfig | null;
     /** Compatibility-only native-frame input; desktop uses `desktopArtifact` below. */
     nativeArtifact?: Readonly<{
@@ -67,6 +78,12 @@ export function PluginHostedWebFrame(props: Readonly<{
     onNativeArtifactHistoryStateChange?: (canGoBack: boolean) => void;
     onNativeArtifactGoBackResult?: (handled: boolean) => void;
 }>): React.ReactElement {
+    if (props.mcpApp) {
+        return <React.Suspense fallback={null}>
+            <McpAppSandboxFrame title={props.title} testID={props.testID} presentation={props.mcpApp}
+                onUnavailable={props.onMcpAppSandboxUnavailable} onError={props.onError} onRetired={props.onUnexpectedNavigation} />
+        </React.Suspense>;
+    }
     if (props.desktopArtifact) {
         return (
             <PluginHostedArtifactDesktopViewHost
@@ -94,6 +111,7 @@ export function PluginHostedWebFrame(props: Readonly<{
         <HostedPluginTarget
             title={props.title}
             {...source}
+            generatedArtifact={props.generatedArtifact}
             networkOrigins={props.networkOrigins}
             network={props.network}
             bootstrapConfig={props.bootstrapConfig}
@@ -109,6 +127,7 @@ export function PluginHostedWebFrame(props: Readonly<{
             onLoad={props.onLoad}
             onError={props.onError}
             externalHttpLinks={props.externalHttpLinks}
+            pluginAuthored={props.pluginAuthored}
         />
     );
 }

@@ -1,12 +1,18 @@
 import type {
-    BrowserAdapterCapabilitiesV1,
-    BrowserAutomationActionKindV1,
-    BrowserCommandV1,
-    BrowserEventV1,
-    BrowserViewTargetV1,
-    RuntimeActionIdV1,
+    BrowserAdapterCapabilitiesV1} from '@happier-dev/protocol/browser/adapters/v1';
+import type {
+    BrowserAutomationActionKindV1} from '@happier-dev/protocol/browser/automation/v1';
+import type {
+    BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
+import type {
+    BrowserEventV1} from '@happier-dev/protocol/browser/events/v1';
+import type {
+    BrowserViewTargetV1} from '@happier-dev/protocol/browser/target/v1';
+import type {
+    RuntimeActionIdV1} from '@happier-dev/protocol/actions/actionIds';
+import type {
     RuntimeActionExecuteArgs,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/actions/executor/types';
 import {
     BrowserAutomationCancelActiveResultV1Schema,
     BrowserCommandDispatchResultV1Schema,
@@ -21,6 +27,8 @@ import { applyBrowserControlEvent, createBrowserControlState } from '../control'
 import type { BrowserDaemonControlDispatchClientResult } from '../control/machineRpc';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { unavailableDesktopWebViewNativeAvailability } from '../adapters/desktopWebView';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
 // OS browser handoff is a genuine platform boundary; keep selection and dispatch real.
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: vi.fn(async () => true) }));
@@ -185,6 +193,89 @@ function openViewState(input: Readonly<{
 }
 
 describe('browser runtime action executor', () => {
+    it.each([
+        ['browser.context.annotation.start', 'started'],
+        ['browser.context.annotation.cancel', 'cancelled'],
+    ] as const)('executes mounted %s through the public Action without invalid output', async (actionId, status) => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const { createBrowserContextAnnotationAdapter } = await import('../context/annotationAdapter');
+        const { createBrowserContextState } = await import('../context/state');
+        const { startBrowserAnnotationDraft } = await import('../context/annotationDraft');
+        const view = openViewState({ adapterKind: 'localPreview', engineKind: 'webIframe',
+            target: localPreviewTarget, currentUrl: 'https://preview.example/page', capabilities: localPreviewCapabilities }).viewsById.view_1!;
+        let state = startBrowserAnnotationDraft(createBrowserContextState(), {
+            browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.navigationGeneration,
+            source: { uri: 'blob:frozen', width: 40, height: 30, scale: 1 }, nowMs: 100,
+            capture: { bytes: new Uint8Array([1]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 1 },
+        });
+        const annotation = createBrowserContextAnnotationAdapter({
+            resolveBinding: () => ({ state, view, browserContextEnabled: true, browserDiagnosticsEnabled: true,
+                contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
+                    supportedAdapterKinds: ['localPreview'], screenshot: { supported: true, requiresAttachmentUploads: true },
+                    text: { maxSelectionChars: 2048, maxSummaryChars: 8192 }, disabledReasons: [], policyDeniedReasons: [] } }),
+            onStateChange: next => { state = next; },
+        });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            runtimeActionExecute: createBrowserRuntimeActionExecutor({ annotation }),
+        }));
+        expect(await executor.execute(actionId, {
+            browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: view.navigationGeneration,
+        }, { surface: 'mcp', authority: 'account_automation', bypassApprovals: true }))
+            .toEqual({ ok: true, result: { v: 1, actionId, status } });
+        if (status === 'cancelled') expect(state.annotationDraftByViewId[view.viewId]).toBeUndefined();
+        else expect(state.annotationDraftByViewId[view.viewId]).toBeDefined();
+    });
+    it('attaches a supplied picker result through its scoped mounted owner and preserves ordinary Machine capture', async () => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const { createBrowserContextAnnotationAdapter } = await import('../context/annotationAdapter');
+        const { createBrowserContextState } = await import('../context/state');
+        const { registerBrowserContextAnnotationAdapter, readRegisteredBrowserContextAnnotationAdapter } = await import('../context/runtimeAnnotationRegistry');
+        const scope = { serverId: 'picker_home', accountId: 'picker_account' };
+        const view = openViewState({ adapterKind: 'localPreview', engineKind: 'webIframe',
+            target: localPreviewTarget, currentUrl: 'https://preview.example/page', capabilities: {
+                ...localPreviewCapabilities, contextKinds: ['browserSelectedElement'],
+                diagnosticsFidelityByFamily: { elements: 'injectedPage' },
+            } }).viewsById.view_1!;
+        let state = createBrowserContextState();
+        let publications = 0;
+        const adapter = createBrowserContextAnnotationAdapter({
+            resolveBinding: () => ({ state, view, browserContextEnabled: true, browserDiagnosticsEnabled: true,
+                contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserSelectedElement'],
+                    supportedAdapterKinds: ['localPreview'], screenshot: { supported: false, requiresAttachmentUploads: true },
+                    text: { maxSelectionChars: 2048, maxSummaryChars: 8192 }, disabledReasons: [], policyDeniedReasons: [] } }),
+            onStateChange: next => { state = next; publications += 1; },
+        });
+        const unregister = registerBrowserContextAnnotationAdapter({ scope,
+            browserSessionId: view.browserSessionId, viewId: view.viewId, adapter });
+        const machineResult = { ok: false, errorCode: 'permission_denied', error: 'permission_denied' } as const;
+        const executeOnMachine = vi.fn(async () => machineResult);
+        const execute = createBrowserRuntimeActionExecutor({ resolveAnnotation: readRegisteredBrowserContextAnnotationAdapter, executeOnMachine });
+        const pickerResult = { v: 1 as const, pickerRequestId: 'picker_1', viewId: view.viewId,
+            navigationGeneration: view.navigationGeneration, tier: 'injectedPage' as const, status: 'selected' as const,
+            audited: true, selectorPath: '#submit', accessibleName: 'Submit', componentName: 'Checkout',
+            sourceLocation: { file: 'src/Checkout.tsx', line: 24, column: 8 } };
+        const input = { browserSessionId: view.browserSessionId, viewId: view.viewId, pickerResult };
+        const context = { surface: 'agent' as const, serverId: scope.serverId, runtimeAccountId: scope.accountId,
+            externalActionTarget: { kind: 'machine' as const, machineId: 'machine_1' } };
+        try {
+            expect(await execute({ actionId: 'browser.context.captureSelectedElement', input, context })).toMatchObject({
+                kind: 'browserSelectedElement', selectorPath: '#submit', componentName: 'Checkout', sourceLocation: pickerResult.sourceLocation,
+            });
+            expect(state.attachmentOrder).toHaveLength(1);
+            expect(publications).toBe(1);
+            expect(executeOnMachine).not.toHaveBeenCalled();
+            expect(await execute({ actionId: 'browser.context.captureSelectedElement', input,
+                context: { ...context, runtimeAccountId: 'other_account' } })).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+            expect(await execute({ actionId: 'browser.context.captureSelectedElement',
+                input: { ...input, pickerResult: { ...pickerResult, navigationGeneration: view.navigationGeneration + 1 } }, context }))
+                .toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+            expect(publications).toBe(1);
+            expect(executeOnMachine).not.toHaveBeenCalled();
+            expect(await execute({ actionId: 'browser.context.captureSelectedElement',
+                input: { browserSessionId: view.browserSessionId, viewId: view.viewId }, context })).toEqual(machineResult);
+        } finally { unregister(); }
+    });
+
     it.each(['browser.view.close', 'browser.automation.snapshot'] as const)(
         'routes mounted and unmounted %s through its exact Machine owner', async (actionId) => {
             const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
@@ -292,9 +383,18 @@ describe('browser runtime action executor', () => {
         expect(executeOnMachine).not.toHaveBeenCalled();
         expect(engine).not.toHaveBeenCalled();
     });
+    it('returns typed unsupported device emulation for a mounted native view', async () => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const state = openViewState({ adapterKind: 'externalUrl', engineKind: 'desktopWebView', target: externalTarget,
+            capabilities: localPreviewCapabilities, currentUrl: externalTarget.url });
+        const execute = createBrowserRuntimeActionExecutor({ control: { readState: () => state, applyDispatchResult: () => {} } });
+        expect(await execute(runtimeArgs({ actionId: 'browser.view.setViewport', input: {
+            kind: 'setViewport', browserSessionId: 'browser_session_1', viewId: 'view_1', commandId: 'emulate', emulation: { kind: 'preset', presetId: 'phone' },
+        } }))).toMatchObject({ status: 'failed', error: { code: 'unsupported_command', retryable: false } });
+    });
     it('opens the exact mounted page in the system browser without navigating or replacing it', async () => {
         const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
-        const state = openViewState({ adapterKind: 'localPreview', engineKind: 'webIframe', target: localPreviewTarget,
+        const state = openViewState({ adapterKind: 'externalUrl', engineKind: 'webIframe', target: externalTarget,
             capabilities: localPreviewCapabilities, currentUrl: 'https://preview.example.test/page' });
         const applyDispatchResult = vi.fn();
         const execute = createBrowserRuntimeActionExecutor({ control: { readState: () => state, applyDispatchResult } });
@@ -308,6 +408,77 @@ describe('browser runtime action executor', () => {
             browserSessionId: 'another-session', viewId: 'view_1', commandId: 'wrong-source',
         } }))).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
         expect(openExternalUrl).not.toHaveBeenCalled();
+    });
+    it.each([
+        { managed: false, currentUrl: 'https://example.com/', destination: 'https://slow.example.test/', enabled: true },
+        { managed: true, currentUrl: 'https://example.com/', destination: 'http://127.0.0.1:5173/', enabled: false },
+        { managed: true, currentUrl: 'http://127.0.0.1:5173/', destination: 'https://example.com/', enabled: true },
+    ])('uses the pending escape destination and its placement (managed: $managed, destination: $destination)', async ({ managed, currentUrl, destination, enabled }) => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const { selectBrowserOpenExternalAvailability } = await import('./openExternal');
+        const adapterKind = managed ? 'streamedBrowserSurface' : 'externalUrl';
+        const engineKind = managed ? 'streamedSurface' : 'webIframe';
+        let state = openViewState({ adapterKind, engineKind, target: externalTarget, currentUrl,
+            capabilities: buildBrowserAdapterCapabilities({ adapterKind, supportedTargetKinds: ['externalUrl'], supportedRenderEngines: [engineKind] }) });
+        state = applyBrowserControlEvent(state, { kind: 'navigationStarted', eventId: 'start-pending', occurredAt: 1,
+            browserSessionId: 'browser_session_1', viewId: 'view_1', pendingUrl: destination });
+        const execute = createBrowserRuntimeActionExecutor({ control: { readState: () => state, applyDispatchResult: () => {} } });
+        vi.mocked(openExternalUrl).mockClear();
+        expect(selectBrowserOpenExternalAvailability({ view: state.viewsById.view_1 }).enabled).toBe(enabled);
+        const result = await execute(runtimeArgs({ actionId: 'browser.view.openExternal', input: {
+            browserSessionId: 'browser_session_1', viewId: 'view_1', commandId: 'open-pending-page',
+        } }));
+        if (enabled) {
+            expect(result).toMatchObject({ status: 'dispatched' });
+            expect(openExternalUrl).toHaveBeenCalledWith(destination);
+        } else {
+            expect(result).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+            expect(openExternalUrl).not.toHaveBeenCalled();
+        }
+    });
+    it.each([true, false])('opens the failed navigation destination instead of the previous page (reported URL: %s)', async reportsUrl => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const { browserViewLifecycleEvent } = await import('../control/lifecycle');
+        const destination = 'https://bnroot-missing.invalid/';
+        let state = openViewState({ adapterKind: 'externalUrl', engineKind: 'webIframe', target: externalTarget,
+            capabilities: localPreviewCapabilities, currentUrl: 'https://duckduckgo.com/?q=javascript%3Aalert(1)' });
+        const target = { browserSessionId: 'browser_session_1', viewId: 'view_1' };
+        const started = browserViewLifecycleEvent(target, { kind: 'loadStarted', url: destination });
+        const failed = browserViewLifecycleEvent(target, { kind: 'loadFailed', errorCode: 'webview_load_failed',
+            ...(reportsUrl ? { url: destination } : {}) });
+        if (!started || !failed) throw new Error('Navigation lifecycle events are required');
+        state = applyBrowserControlEvent(applyBrowserControlEvent(state, started), failed);
+        const execute = createBrowserRuntimeActionExecutor({ control: { readState: () => state, applyDispatchResult: () => {} } });
+        expect(await execute(runtimeArgs({ actionId: 'browser.view.openExternal', input: {
+            ...target, commandId: 'open-failed-page',
+        } }))).toMatchObject({ status: 'dispatched' });
+        expect(openExternalUrl).toHaveBeenCalledWith(destination);
+        expect(state.viewsById.view_1).toMatchObject({ currentUrl: destination, pendingUrl: null, loadingState: 'failed' });
+    });
+    it.each(['https://example.com/recovered', 'http://127.0.0.1:5173/', 'http://[::1]:5173/'])(
+        'uses the streamed current address for the own-browser escape (%s)', async url => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const { selectBrowserOpenExternalAvailability } = await import('./openExternal');
+        const state = openViewState({ adapterKind: 'streamedBrowserSurface', engineKind: 'streamedSurface',
+            target: { kind: 'streamedBrowser', targetId: 'managed-page', streamId: 'managed-stream' },
+            capabilities: buildBrowserAdapterCapabilities({ adapterKind: 'streamedBrowserSurface',
+                supportedTargetKinds: ['streamedBrowser'], supportedRenderEngines: ['streamedSurface'] }), currentUrl: url });
+        const applyDispatchResult = vi.fn();
+        const execute = createBrowserRuntimeActionExecutor({ control: { readState: () => state, applyDispatchResult } });
+        vi.mocked(openExternalUrl).mockClear();
+        const result = await execute(runtimeArgs({ actionId: 'browser.view.openExternal', input: {
+            browserSessionId: 'browser_session_1', viewId: 'view_1', commandId: 'open-streamed-page',
+        } }));
+        if (url.startsWith('https:')) {
+            expect(selectBrowserOpenExternalAvailability({ view: state.viewsById.view_1 })).toEqual({ enabled: true });
+            expect(result).toMatchObject({ status: 'dispatched' });
+            expect(openExternalUrl).toHaveBeenCalledWith(url);
+        } else {
+            expect(selectBrowserOpenExternalAvailability({ view: state.viewsById.view_1 })).toEqual({ enabled: false, reasonCode: 'browser_view_unavailable' });
+            expect(result).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+            expect(openExternalUrl).not.toHaveBeenCalled();
+        }
+        expect(applyDispatchResult).not.toHaveBeenCalled();
     });
     it('fulfills an allowed OS-tab handoff below browser.view.open without materializing a view', async () => {
         const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
@@ -339,6 +510,41 @@ describe('browser runtime action executor', () => {
         expect(await execute(runtimeArgs({ actionId: 'browser.control.takeControl', input: {
             kind: 'takeControl', commandId: 'take-unconfirmed', browserSessionId: 'browser_session_1', viewId: 'view_1',
         } }))).toMatchObject({ ok: false, errorCode: 'browser_control_unconfirmed' });
+    });
+
+    it.each(['returned', 'transport'] as const)('returns the daemon refusal through the browser control Action front door (%s)', async kind => {
+        const { installSessionOpsNetworkBoundary } = await import('@/dev/testkit/harness/sessionOpsNetworkBoundary');
+        const network = await installSessionOpsNetworkBoundary();
+        try {
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            const home = await network.addHome('https://browser-cause-loss.test', 'browser-account');
+            const machineId = 'browser-refused-machine';
+            storage.getState().applyMachines([createMachineFixture({ id: machineId, storageMode: 'plain' })], false, { sourceServerId: home.id });
+            const failure = { ok: false, errorCode: 'RPC_FORBIDDEN', error: 'PRIVATE_MACHINE_PROSE', effectAttempted: false,
+                requestId: 'browser-boundary-request', details: { undeclared: { privateMachineValue: 'PRIVATE_MACHINE_DETAILS' } },
+                failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: 403 } } as const;
+            if (kind === 'returned') network.setRpcResponder(async () => failure);
+            else network.setRpcAckResponder(async () => failure);
+            const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+            const { createBrowserDaemonControlCommandSender } = await import('../control/machineRpc');
+            const state = openViewState({ adapterKind: 'chromiumSidecar', engineKind: 'desktopWebView',
+                target: externalTarget, capabilities: sidecarCapabilities, currentUrl: externalTarget.url });
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                runtimeActionExecute: createBrowserRuntimeActionExecutor({ control: {
+                    readState: () => state, applyDispatchResult: () => {},
+                    sendDaemonCommand: createBrowserDaemonControlCommandSender({ machineId, serverId: home.id }),
+                } }),
+            }));
+            const result = await executor.execute('browser.control.takeControl', {
+                kind: 'takeControl', commandId: 'take-refused', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            }, { surface: 'ui', serverId: home.id });
+            expect(result).toMatchObject({ ok: false, errorCode: failure.errorCode, error: failure.errorCode,
+                ...(kind === 'returned' ? { requestId: failure.requestId } : {}),
+                effectAttempted: false, failureCause: failure.failureCause });
+            expect(result).not.toHaveProperty('details');
+            expect(JSON.stringify(result)).not.toContain('PRIVATE_MACHINE_');
+        } finally { await network.dispose(); }
     });
 
     it('does not report an OS handoff as dispatched when the platform refuses it', async () => {
@@ -387,12 +593,103 @@ describe('browser runtime action executor', () => {
         const execute = createBrowserRuntimeActionExecutor({ resolveControl: () => local, executeOnMachine });
         const context = { authority: 'present_user' as const,
             externalActionTarget: { kind: 'machine' as const, machineId: 'machine_1' } };
-        expect(await execute(runtimeArgs({ actionId: 'browser.view.open', input: command, context }))).toEqual(result);
+        const refusal = await execute(runtimeArgs({ actionId: 'browser.view.open', input: command, context }));
+        // Closed public parsing admits published additive fields without dropping an unknown carrier.
+        expect(BrowserCommandDispatchResultV1Schema.parse(refusal)).toMatchObject(result);
         expect(local.applyDispatchResult).not.toHaveBeenCalled();
         const unavailable = createBrowserRuntimeActionExecutor({ resolveControl: () => local });
         expect(await unavailable(runtimeArgs({ actionId: 'browser.view.open', input: command, context })))
             .toMatchObject({ ok: false, error: 'runtime_action_disabled:browser:browser_control_route_unavailable' });
         expect(local.applyDispatchResult).not.toHaveBeenCalled();
+    });
+
+    it('opens a person\'s external page in the managed Browser on web, Machine localhost there too, native embedded (owner 2026-11-07)', async () => {
+        const { createBrowserRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const allowed = BrowserTargetPolicyDecisionV1Schema.parse({ targetKind: 'externalUrl', state: 'allowed' });
+        const daemonOpened = BrowserCommandDispatchResultV1Schema.parse({ v: 1, commandId: 'web-open', status: 'dispatched',
+            adapterKind: 'chromiumSidecar', events: [] });
+        const harness = () => {
+            let state = createBrowserControlState();
+            const applyDaemonEvents = vi.fn();
+            const executeOnMachine = vi.fn(async () => daemonOpened);
+            const control = { readState: () => state, applyDispatchResult: (result: { state: typeof state }) => { state = result.state; },
+                applyDaemonEvents, readDispatchOptions: () => ({ targetPolicyDecision: allowed }) };
+            return { read: () => state, applyDaemonEvents, executeOnMachine,
+                execute: createBrowserRuntimeActionExecutor({ control, executeOnMachine }) };
+        };
+        const context = { defaultSessionId: 'session_1', externalActionTarget: { kind: 'machine' as const, machineId: 'machine_1' } };
+        const open = (platform: 'web' | 'ios', target: BrowserViewTargetV1, openContext: RuntimeActionExecuteArgs['context'] = context) => ({ actionId: 'browser.view.open' as const, context: openContext, input: {
+            kind: 'openView', commandId: 'web-open', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            target, platform, focus: true,
+        } });
+
+        const web = harness();
+        expect(await web.execute(runtimeArgs(open('web', externalTarget)))).toEqual(daemonOpened);
+        // The managed Browser opens in the Session's own Browser session, the one its discovery adopts
+        // (an approved open settles later through that discovery), never the pane's presentation id.
+        expect(web.executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'browser.view.open',
+            input: expect.objectContaining({ kind: 'openView', target: externalTarget, browserSessionId: 'session_1' }) }));
+        expect(web.applyDaemonEvents).toHaveBeenCalledWith([]);
+        expect(web.read().viewsById.view_1).toBeUndefined();
+
+        // In a Session, localhost is the Machine's port: only the managed Browser there reaches it.
+        const localhostTarget = { kind: 'externalUrl' as const, targetId: 'local_1', url: 'http://localhost:5173/' };
+        const localhost = harness();
+        await localhost.execute(runtimeArgs(open('web', localhostTarget)));
+        expect(localhost.executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'browser.view.open',
+            input: expect.objectContaining({ target: localhostTarget, browserSessionId: 'session_1' }) }));
+        expect(localhost.read().viewsById.view_1).toBeUndefined();
+        // Without a Session Machine the address can only mean this device.
+        const deviceLocalhost = harness();
+        await deviceLocalhost.execute(runtimeArgs(open('web', localhostTarget, {})));
+        expect(deviceLocalhost.executeOnMachine).not.toHaveBeenCalled();
+        expect(deviceLocalhost.read().viewsById.view_1).toMatchObject({ engineKind: 'webIframe' });
+
+        const native = harness();
+        await native.execute(runtimeArgs(open('ios', externalTarget)));
+        expect(native.executeOnMachine).not.toHaveBeenCalled();
+        expect(native.read().viewsById.view_1).toMatchObject({ engineKind: 'nativeWebView' });
+
+        // Typing a new external address into an embedded page moves it to the managed Browser too.
+        const retarget = harness();
+        await retarget.execute(runtimeArgs({ ...open('web', localhostTarget, {}) }));
+        await retarget.execute(runtimeArgs({ actionId: 'browser.target.set', context, input: {
+            kind: 'setTarget', commandId: 'web-retarget', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            target: externalTarget, currentUrl: externalTarget.url,
+        } }));
+        expect(retarget.executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'browser.view.open',
+            input: expect.objectContaining({ kind: 'openView', viewId: 'view_1', target: externalTarget, platform: 'web' }) }));
+
+        // So does a new external address entered as a navigation of the embedded page.
+        const navigate = harness();
+        await navigate.execute(runtimeArgs({ ...open('web', localhostTarget, {}) }));
+        await navigate.execute(runtimeArgs({ actionId: 'browser.navigate', context, input: {
+            kind: 'navigate', commandId: 'web-navigate', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            url: 'https://github.com/happier-dev',
+        } }));
+        expect(navigate.executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'browser.view.open',
+            input: expect.objectContaining({ kind: 'openView', viewId: 'view_1', currentUrl: 'https://github.com/happier-dev' }) }));
+
+        // An approval the Machine asks for is the open's answer, not a refusal: nothing opens embedded meanwhile.
+        const asked = harness();
+        const pending = { kind: 'approval_request_created', artifactId: 'approval_1', actionId: 'browser.view.open' };
+        asked.executeOnMachine.mockResolvedValueOnce(pending as never);
+        expect(await asked.execute(runtimeArgs(open('web', externalTarget)))).toEqual(pending);
+        expect(asked.read().viewsById.view_1).toBeUndefined();
+
+        // A Machine that refuses (no managed Browser there) falls back to the embedded attempt.
+        const refusedMachine = harness();
+        refusedMachine.executeOnMachine.mockResolvedValueOnce({ ok: false, errorCode: 'runtime_action_disabled',
+            error: 'runtime_action_disabled:browser:browser_control_route_unavailable' } as never);
+        await refusedMachine.execute(runtimeArgs(open('web', externalTarget)));
+        expect(refusedMachine.read().viewsById.view_1).toMatchObject({ engineKind: 'webIframe' });
+
+        // No Machine to run it: the embedded attempt and its honest refusal card, never a dead end.
+        let state = createBrowserControlState();
+        const noMachine = createBrowserRuntimeActionExecutor({ control: { readState: () => state,
+            applyDispatchResult: result => { state = result.state; }, readDispatchOptions: () => ({ targetPolicyDecision: allowed }) } });
+        await noMachine(runtimeArgs({ ...open('web', externalTarget), context: {} }));
+        expect(state.viewsById.view_1).toMatchObject({ engineKind: 'webIframe' });
     });
 
     it('routes browser.navigate through the domain control dispatcher and commits the accepted state', async () => {
@@ -750,7 +1047,7 @@ describe('browser runtime action executor', () => {
         ]);
     });
 
-    it('serializes browser.automation.cancelActive as the canonical cancellation outcome with the real count', async () => {
+    it.each(['present_user', 'account_automation'] as const)('serializes browser.automation.cancelActive as the canonical cancellation outcome with the real count', async authority => {
         const mod = await loadRuntimeActionExecutor();
 
         expect(mod?.createBrowserRuntimeActionExecutor).toBeTypeOf('function');
@@ -791,17 +1088,15 @@ describe('browser runtime action executor', () => {
         await Promise.resolve();
         const execute = mod.createBrowserRuntimeActionExecutor({ automation: { controlService } });
 
-        for (const context of [{}, { authority: 'account_automation' as const }]) {
-            expect(await execute(runtimeArgs({
-                actionId: 'browser.automation.cancelActive',
-                input: { browserSessionId: 'browser_session_1', viewId: 'view_1' },
-                context,
-            }))).toEqual({ v: 1, outcome: 'owner_mismatch', canceledCount: 0 });
-        }
+        expect(await execute(runtimeArgs({
+            actionId: 'browser.automation.cancelActive',
+            input: { browserSessionId: 'browser_session_1', viewId: 'view_1' },
+            context: {},
+        }))).toEqual({ v: 1, outcome: 'owner_mismatch', canceledCount: 0 });
         const canceled = await execute(runtimeArgs({
             actionId: 'browser.automation.cancelActive',
             input: { browserSessionId: 'browser_session_1', viewId: 'view_1' },
-            context: { authority: 'present_user' },
+            context: { authority },
         }));
 
         expect(BrowserAutomationCancelActiveResultV1Schema.safeParse(canceled).success).toBe(true);
@@ -814,7 +1109,7 @@ describe('browser runtime action executor', () => {
         const noActive = await execute(runtimeArgs({
             actionId: 'browser.automation.cancelActive',
             input: { browserSessionId: 'browser_session_1', viewId: 'view_1' },
-            context: { authority: 'present_user' },
+            context: { authority },
         }));
         expect(BrowserAutomationCancelActiveResultV1Schema.safeParse(noActive).success).toBe(true);
         expect(noActive).toEqual({ v: 1, outcome: 'no_active', canceledCount: 0 });
@@ -1094,11 +1389,11 @@ describe('browser runtime action executor', () => {
         const execute = realMod.createBrowserRuntimeActionExecutor({});
 
         await expect(execute(runtimeArgs({
-            actionId: 'browser.context.annotation.captureElement',
+            actionId: 'browser.context.annotation.attachDraft',
             input: {
                 browserSessionId: 'browser_session_1',
                 viewId: 'view_1',
-                target: { kind: 'element', selectorPath: 'main > button' },
+                navigationGeneration: 1,
             },
         }))).resolves.toMatchObject({
             ok: false,

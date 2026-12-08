@@ -33,6 +33,8 @@ vi.mock('@/plugins/runtime/context/pluginAccountSettingsChangeBroker', () => ({
 }));
 
 import {
+  accountWakeNeedsHostChangesRead,
+  registerAccountWakeConsumer,
   runSessionChangesSyncOnConnect,
 } from './sessionChangesSyncOnConnect';
 import { buildPromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -50,9 +52,66 @@ function createChangesCursorStore(initialCursor = 3): {
   };
 }
 
+describe('accountWakeNeedsHostChangesRead', () => {
+  it('reads for no wake whose kinds this host never consumes, and still reads when a consumed kind rides along', () => {
+    const release = registerAccountWakeConsumer('wake-kinds-token', {
+      sessionId: 's1', receivesWakes: () => true, sessionPushesCurrent: () => true,
+    });
+    const wake = (changeKinds: string[], entityIds: string[]) => ({ body: { t: 'account-change', changeKinds, entityIds } });
+    try {
+      // A daemon's own `daemonState` write and a Machine recipient grant: no Session-client consumer.
+      expect(accountWakeNeedsHostChangesRead({ token: 'wake-kinds-token', wake: wake(['machine', 'machineRecipientAccess'], ['m1']) }))
+        .toBe(false);
+      expect(accountWakeNeedsHostChangesRead({ token: 'wake-kinds-token', wake: wake(['machine', 'account'], ['m1', 'self']) }))
+        .toBe(true);
+      expect(accountWakeNeedsHostChangesRead({ token: 'wake-kinds-token', wake: wake(['machine', 'session'], ['m1', 's1']) }))
+        .toBe(true);
+    } finally { release(); }
+  });
+
+  it('reads the feed for a wake whose pushed page is malformed, since its rows are the wake\'s whole content', () => {
+    const release = registerAccountWakeConsumer('wake-malformed-token', {
+      sessionId: 's1', receivesWakes: () => true, sessionPushesCurrent: () => true,
+    });
+    try {
+      // The routing names no consumed kind, but the page (which may carry typed Settings rows) did not parse.
+      expect(accountWakeNeedsHostChangesRead({ token: 'wake-malformed-token',
+        wake: { body: { t: 'account-change', changeKinds: ['machine'], entityIds: ['m1'], rows: { v: 1, after: 'x' } } } }))
+        .toBe(true);
+    } finally { release(); }
+  });
+});
+
 describe('runSessionChangesSyncOnConnect', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('reads one changes page for concurrent Session clients of one Account wake and applies it to each', async () => {
+    fetchChanges.mockResolvedValue({ status: 'ok', response: { nextCursor: 4, changes: [
+      { cursor: 4, kind: 'session', entityId: 's2', changedAt: 100, hint: { kind: 'workflow-run-delivery', runId: 'run-1', revision: 2 } },
+    ] } });
+    const contexts: string[] = [];
+    const cursors: string[] = [];
+    // A session host's Sessions share one Account update connection: one wake reaches all of them.
+    await Promise.all(['s1', 's2', 's3'].map(sessionId => runSessionChangesSyncOnConnect({
+      reason: 'live', token: 'token-1', sessionId, lastObservedMessageSeq: 0,
+      getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
+      writeChangesCursor: async () => { cursors.push(sessionId); },
+      catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+      onSessionFollowInvalidated: () => { contexts.push(sessionId); }, onDebug: vi.fn(),
+    })));
+    expect(fetchChanges).toHaveBeenCalledTimes(1);
+    expect(contexts).toEqual(['s2']);
+    expect(cursors.sort()).toEqual(['s1', 's2', 's3']);
+    // A later wake reads again: only an in-flight read is shared.
+    await runSessionChangesSyncOnConnect({
+      reason: 'live', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
+      getAccountId: async () => 'account-1', readChangesCursor: async () => 4,
+      writeChangesCursor: async () => {}, catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+      onDebug: vi.fn(),
+    });
+    expect(fetchChanges).toHaveBeenCalledTimes(2);
   });
 
   it.each(['s1', 'another-session'])('wakes context only for its own durable Session changes (%s)', async entityId => {
@@ -68,6 +127,27 @@ describe('runSessionChangesSyncOnConnect', () => {
       onSessionFollowInvalidated: () => { events.push('context'); }, onDebug: vi.fn(),
     });
     expect(events).toEqual(entityId === 's1' ? ['context', 'cursor'] : ['cursor']);
+  });
+
+  it.each([
+    { label: 'caught up to the Workflow proof', after: 3, reason: 'live', hint: { workflowOriginUnchangedSinceCursor: 3 }, workflow: false },
+    { label: 'unobserved Workflow publication', after: 2, reason: 'live', hint: { workflowOriginUnchangedSinceCursor: 3 }, workflow: true },
+    { label: 'older Home', after: 3, reason: 'live', hint: { lastMessageSeq: 1 }, workflow: true },
+    { label: 'reconnect', after: 3, reason: 'reconnect', hint: { workflowOriginUnchangedSinceCursor: 3 }, workflow: true },
+  ] as const)('preserves Follow while routing Workflow delivery wake on $label', async ({ after, hint, reason, workflow }) => {
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, changes: [
+      { cursor: 4, kind: 'session', entityId: 's1', changedAt: 100, hint },
+    ] } });
+    const onSessionFollowInvalidated = vi.fn();
+    await runSessionChangesSyncOnConnect({
+      reason, token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
+      getAccountId: async () => 'account-1', ...createChangesCursorStore(after),
+      catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+      onSessionFollowInvalidated, onDebug: vi.fn(),
+    });
+    expect(onSessionFollowInvalidated).toHaveBeenCalledTimes(1);
+    if (workflow) expect(onSessionFollowInvalidated).toHaveBeenCalledWith();
+    else expect(onSessionFollowInvalidated).toHaveBeenCalledWith(false);
   });
 
   it.each([
@@ -87,8 +167,39 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(wakes).toBe(1);
   });
 
+  it('routes a changed Prompt Library row only to its demanded catalog before accepting the cursor', async () => {
+    const events: unknown[] = [];
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, changes: [
+      { cursor: 4, kind: 'account', entityId: buildPromptLibraryPhysicalKeyV1('skill-rules'), changedAt: 100 },
+    ] } });
+    await runSessionChangesSyncOnConnect({
+      reason: 'live', token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
+      getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
+      writeChangesCursor: async (_accountId, cursor) => { events.push(cursor); },
+      catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+      refreshDemandedAccountCatalogs: async (...args: unknown[]) => { events.push(...args); }, onDebug: vi.fn(),
+    });
+    expect(events).toEqual([['promptLibrary'], 4]);
+  });
+
+  it.each([{ reason: 'live', full: true }, { reason: 'connect', full: false }] as const)(
+    'keeps a $reason page of Session rows from refreshing unrelated Account catalogs', async ({ reason, full }) => {
+    const refresh = vi.fn(async () => {});
+    fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, full, changes: [
+      { cursor: 4, kind: 'session', entityId: 'other-session', changedAt: 100 },
+    ] } });
+    await runSessionChangesSyncOnConnect({
+      reason, token: 'token-1', sessionId: 's1', lastObservedMessageSeq: 0,
+      getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
+      writeChangesCursor: async () => {},
+      catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
+      refreshDemandedAccountCatalogs: refresh, onDebug: vi.fn(),
+    });
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it('re-observes a changed skill-rules row before acknowledging the Account recovery cursor', async () => {
-    const events: string[] = [];
+    const events: unknown[] = [];
     fetchChanges.mockResolvedValueOnce({ status: 'ok', response: { nextCursor: 4, changes: [
       { cursor: 4, kind: 'account', entityId: buildPromptLibraryPhysicalKeyV1('skill-rules'), changedAt: 100 },
     ] } });
@@ -97,9 +208,9 @@ describe('runSessionChangesSyncOnConnect', () => {
       getAccountId: async () => 'account-1', readChangesCursor: async () => 3,
       writeChangesCursor: async () => { events.push('cursor'); },
       catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
-      refreshDemandedAccountCatalogs: async () => { events.push('catalog'); }, onDebug: vi.fn(),
+      refreshDemandedAccountCatalogs: async catalogs => { events.push(catalogs); }, onDebug: vi.fn(),
     });
-    expect(events).toEqual(['catalog', 'cursor']);
+    expect(events).toEqual([['promptLibrary'], 'cursor']);
   });
 
   it('refreshes the highest self-account settings version before publishing Pending and advancing the cursor', async () => {

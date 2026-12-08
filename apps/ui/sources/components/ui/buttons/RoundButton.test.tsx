@@ -10,6 +10,7 @@ import { Platform } from 'react-native';
 import { lightTheme } from '@/theme';
 import Color from 'color';
 import { useGlassMaterialColorResolver } from '@/components/ui/glass/useGlassSurfaceColor';
+import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-ui/environment';
 
 function FloatingButtonScene() {
     const resolveMaterialColor = useGlassMaterialColorResolver('floating');
@@ -19,9 +20,27 @@ function FloatingButtonScene() {
     </HappierMaterialRoleProvider>;
 }
 
-const { RoundButton, RoundButtonSizeScope } = await import('./RoundButton');
+const buttonModule = await import('./RoundButton');
+const { RoundButton, RoundButtonSizeScope } = buttonModule;
 
 describe('RoundButton', () => {
+    it('keeps phone footer actions at sheet height through a nested normal scope and explicit normal size', async () => {
+        const screen = await renderScreen(<RoundButtonSizeScope size="sheet"><RoundButtonSizeScope size="normal">
+            <RoundButton title="Save" size="normal" testID="nested-sheet-action" />
+        </RoundButtonSizeScope></RoundButtonSizeScope>);
+        expect(flattenTestStyle(screen.findByTestId('nested-sheet-action')!.findAll(node => String(node.type) === 'Animated.View')[0]!.props.style).minHeight).toBe(44);
+    });
+
+    it('reports the inputs actually blended into a disabled primary', () => {
+        const paint = buttonModule.resolveRoundButtonPaint(lightTheme, {
+            display: 'default', disabled: true,
+            secondaryFill: { color: 'transparent', source: { kind: 'fixed' } },
+        });
+        expect(paint.background.source).toEqual({ kind: 'derived', from: ['surface.base', 'control.button.primary.background'] });
+        expect(paint.foreground.source).toEqual({ kind: 'derived', from: ['surface.base', 'control.button.primary.foreground'] });
+        expect(paint.background.color).toBe(Color(lightTheme.colors.surface.base).mix(Color(lightTheme.colors.button.primary.background), 0.38).rgb().string());
+        expect(paint.border.source).toEqual({ kind: 'fixed' });
+    });
     it('keeps the primary and disabled primary solid inside floating material', async () => {
         const screen = await renderScreen(<FloatingButtonScene />);
         const fillOf = (id: string) => {
@@ -36,6 +55,27 @@ describe('RoundButton', () => {
         expect(disabledFill.luminosity()).toBeGreaterThan(Color(lightTheme.colors.button.primary.background).luminosity());
         expect(disabledFill.luminosity()).toBeLessThan(Color(lightTheme.colors.surface.base).luminosity());
     });
+    it('stands a bare text button on the content edge: no pill padding before its words, like the quiet danger text (L2)', async () => {
+        // "Show archived", "All members ›", "Change service" and "+ Add account" stood 10 pt past the text edge
+        // (27–30 on a phone) because a pill with no fill still padded its words (PHONE-GEOMETRY-1110 L2).
+        const screen = await renderScreen(<>
+            <RoundButton title="Show archived" size="small" display="inverted" testID="link" onPress={() => {}} />
+            <RoundButton title="Leave" size="small" display="quietDestructive" testID="quiet" onPress={() => {}} />
+            <RoundButton title="Save" size="small" display="secondary" testID="pill" onPress={() => {}} />
+        </>);
+        const contentPadding = (id: string) => {
+            const label = screen.findByTestId(id)!.findAll(node => String(node.type) === 'Text' && node.props.children === (id === 'link' ? 'Show archived' : id === 'quiet' ? 'Leave' : 'Save'))[0]!;
+            // The content container: the label's nearest ancestor drawn with the pill's content radius.
+            let node = label.parent;
+            while (node && flattenTestStyle(node.props.style).borderRadius !== 9999) node = node.parent;
+            return flattenTestStyle(node!.props.style).paddingHorizontal ?? 0;
+        };
+        expect(contentPadding('quiet')).toBe(0);
+        expect(contentPadding('link')).toBe(0);
+        // A pill keeps its padding.
+        expect(contentPadding('pill')).toBeGreaterThan(0);
+    });
+
     it('forwards the press event to modifier-aware actions', async () => {
         const onPress = vi.fn();
         const event = { nativeEvent: { metaKey: true } };
@@ -120,7 +160,6 @@ describe('RoundButton', () => {
 
     it('takes its touch target from the shared pressable as hit area: drawn at its own size on every platform', async () => {
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
-        const { resolveMinimumInteractiveTargetSize } = await import('@/components/ui/interactiveTargetSize');
         const flatten = (style: unknown): Record<string, unknown> => (Array.isArray(style)
             ? style.reduce((acc: Record<string, unknown>, next) => ({ ...acc, ...(flatten(next)) }), {})
             : ((style as Record<string, unknown> | null | undefined) ?? {}));
@@ -145,7 +184,7 @@ describe('RoundButton', () => {
                             host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 120, height: drawnHeight } } });
                         });
                         const slop = screen.findHostByTestId(testID)!.props.hitSlop as Record<string, number>;
-                        expect(drawnHeight + slop.top + slop.bottom, `${testID} hit height`).toBe(resolveMinimumInteractiveTargetSize(platform));
+                        expect(drawnHeight + slop.top + slop.bottom, `${testID} hit height`).toBe(resolveHappierMinimumInteractiveTargetSize(platform));
                     }
                     await screen.unmount();
                 }

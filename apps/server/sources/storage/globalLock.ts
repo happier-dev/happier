@@ -1,10 +1,12 @@
+import { workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv } from "@/config/databaseProvider";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 
-const MIN_LOCK_TTL_MS = 30_000;
+export const MIN_GLOBAL_LOCK_TTL_MS = 30_000;
 
 export interface GlobalLockLease {
+    readonly expiresAtMs: number;
     readonly renew: (params: Readonly<{ ttlMs: number; now?: Date }>) => Promise<boolean>;
     readonly release: () => Promise<void>;
 }
@@ -15,8 +17,8 @@ export async function acquireGlobalLock(params: Readonly<{
     now?: Date;
 }>): Promise<GlobalLockLease | null> {
     const now = params.now ?? new Date();
-    const ttlMs = Math.max(MIN_LOCK_TTL_MS, params.ttlMs);
-    const expiresAt = new Date(now.getTime() + ttlMs);
+    const ttlMs = Math.max(MIN_GLOBAL_LOCK_TTL_MS, params.ttlMs);
+    let expiresAt = new Date(now.getTime() + ttlMs);
     const value = randomKeyNaked(16);
 
     // Losing admission is normal across replicas; it must not raise a unique
@@ -37,7 +39,7 @@ export async function acquireGlobalLock(params: Readonly<{
         const updated = await db.globalLock.updateMany({
             where: {
                 key: params.key,
-                expiresAt: { lt: now },
+                expiresAt: workerLeaseExpiredWhere(now),
             },
             data: {
                 value,
@@ -54,19 +56,22 @@ export async function acquireGlobalLock(params: Readonly<{
     }
 
     return {
+        get expiresAtMs() { return expiresAt.getTime(); },
         renew: async (renewParams) => {
             const renewNow = renewParams.now ?? new Date();
-            const renewTtlMs = Math.max(MIN_LOCK_TTL_MS, renewParams.ttlMs);
+            const renewTtlMs = Math.max(MIN_GLOBAL_LOCK_TTL_MS, renewParams.ttlMs);
+            const renewedExpiry = new Date(renewNow.getTime() + renewTtlMs);
             const updated = await db.globalLock.updateMany({
                 where: {
                     key: params.key,
                     value,
+                    expiresAt: workerLeaseActiveWhere(renewNow),
                 },
-                data: {
-                    expiresAt: new Date(renewNow.getTime() + renewTtlMs),
-                },
+                data: { expiresAt: renewedExpiry },
             });
-            return updated.count === 1;
+            if (updated.count !== 1) return false;
+            expiresAt = renewedExpiry;
+            return true;
         },
         release: async () => {
             await db.globalLock.deleteMany({

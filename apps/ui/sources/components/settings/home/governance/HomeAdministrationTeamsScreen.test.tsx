@@ -52,6 +52,7 @@ vi.mock('@/components/ui/lists/virtualized', () => ({
 }));
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     router: async () => ({
         useRouter: () => ({ push: routerPush, back: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
@@ -261,6 +262,31 @@ describe('HomeAdministrationTeamsScreen', () => {
         );
     });
 
+    it('leads with its Teams and keeps members\' session defaults behind one row that opens their editor', async () => {
+        const home = await harness.addHome({
+            name: 'Home A',
+            serverUrl: 'https://home-a.example',
+            teamsEnabled: true,
+        });
+        await harness.selectHomes([home]);
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
+        harness.answer(home, TEAMS_LIST_PATH, { body: { items: [teamSummary('team-1', 'Platform')], nextCursor: null } });
+
+        const screen = await renderHomeTeams(home);
+        await waitForHomeGovernance(() => {
+            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-session-defaults-open');
+        });
+
+        const keys = (virtualizedBoundary.props?.data as readonly { key: string }[]).map((row) => row.key);
+        expect(keys.indexOf('active:team-1')).toBeGreaterThan(keys.indexOf('policies'));
+        expect(keys.at(-1)).toBe('member-defaults');
+        // The Machine and per-Agent rows live on the editor's own page, not here.
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-session-defaults-machine');
+
+        screen.pressByTestId('home-session-defaults-open');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/home/${encodeURIComponent(home)}/teams/member-defaults`);
+    });
+
     it('keeps the Teams section and its create action when the Home could not list its Teams', async () => {
         const home = await harness.addHome({
             name: 'Home A',
@@ -284,6 +310,27 @@ describe('HomeAdministrationTeamsScreen', () => {
         // The unknown list is stated once, inside the section, never as an empty Home.
         expect(ids.filter((id) => id === 'home-teams-retry')).toHaveLength(1);
         expect(ids).not.toContain('home-teams-empty');
+        // One outage reads one way: the People page's failed-read row, in the words of what
+        // could not be read, and no archive toggle under a list the Home did not send.
+        const text = screen.getTextContent();
+        expect(text).toContain('homeGovernance.invite.teamsFailed');
+        expect(text).not.toContain('homeGovernance.unavailableBody');
+        expect(text).not.toContain('homeGovernance.unavailableTitle');
+        expect(ids).not.toContain('home-teams-toggle-archived');
+    });
+
+    it.each([
+        { status: 404, code: 'teams_unavailable', reason: 'teams.unavailable.disabled' },
+        { status: 403, code: 'team_forbidden', reason: 'errors.permissionDenied' },
+    ])('names $code once in the administered directory with no Retry', async ({ status, code, reason }) => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', teamsEnabled: true });
+        harness.answer(home, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
+        harness.answer(home, TEAMS_LIST_PATH, { status, body: { error: code } });
+
+        const screen = await renderHomeTeams(home);
+        await waitForHomeGovernance(() => expect(screen.getTextContent().split(reason)).toHaveLength(2));
+        expect(screen.findByTestId('home-teams-retry')).toBeNull();
+        expect(screen.findByTestId('home-teams-empty')).toBeNull();
     });
 
     it('keeps archived administered Teams reachable for restore', async () => {
@@ -344,7 +391,8 @@ describe('HomeAdministrationTeamsScreen', () => {
         await waitForHomeGovernance(() => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-teams-archived-retry');
         });
-        expect(screen.findByTestId('home-teams-archived')?.props.accessibilityLiveRegion).toBe('assertive');
+        // The failed read is announced as an alert by the shared inline notice it is drawn with.
+        expect(screen.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLiveRegion === 'assertive').length).toBeGreaterThan(0);
 
         const before = harness.requestsFor(TEAMS_LIST_PATH).length;
         await screen.pressByTestIdAsync('home-teams-archived-retry');

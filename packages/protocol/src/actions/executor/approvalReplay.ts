@@ -1,13 +1,17 @@
+import { isApprovalRequestExecutionApproved } from '../../approvals/approvalAutomaticChecks.js';
+import { buildApprovalOriginFailure } from '../../approvals/approvalStaleReason.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { isInternalActionId } from '../pluginActionSurface.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { createActionExecutor } from '../actionExecutor.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
-import { requiresPresentUserDecisionForActionInputV1 } from '../decisionAuthority.js';
+import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, admitApprovalRequesterDecisionV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actionApprovalPresentation.js';
 import { isApprovalActionId, isBlockingApprovalRequest } from './approvalOrigins.js';
-import { buildApprovalDecisionResult } from './approvalResults.js';
+import { buildApprovalDecisionResult, hasDeferredApprovalSessionResult, withApprovalResultDeliveryV1 } from './approvalResults.js';
+import { isApprovalRequestV2TerminalStatus } from '../../approvals/approvalRequestStatus.js';
+import type { SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { approvalReadFailure } from './approvalRead.js';
@@ -16,18 +20,20 @@ type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalReq
 
 /** Admission and effect-entry facts for the existing canonical approval execution owner. */
 export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate'> & Readonly<{
+  resumeAutomaticApproval(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext): Promise<ApprovalRequest | ActionExecuteFailure>;
   requireDiscussionDraftReviewAuthority(request: ApprovalRequest, context: ActionExecutorContext): Promise<ActionExecuteFailure | null>;
-  settleFailedDiscussionApprovalPublication(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext): Promise<ActionExecuteFailure | null>;
+  publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext):
+    Promise<ActionExecuteResult>;
   resolveBlockingDecisionIfClaimed(args: Readonly<{
     artifactId: string; request: ApprovalRequest; decision: 'approve';
     decisionAuthority: NonNullable<ActionExecutorContext['authority']>; serverId: string | null;
   }>): Promise<boolean>;
   executeApprovedActionForRequest(args: Readonly<{
     artifactId: string; request: ApprovalRequest; artifactServerId: string | null; ctx: ActionExecutorContext;
-    preExecutionFailure?: ActionExecuteFailure; observeExecution?: boolean;
-  }>): Promise<Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult }> | ActionExecuteFailure>;
+    preExecutionFailure?: ActionExecuteFailure; observeExecution?: boolean; skipInitialRead?: boolean;
+  }>): Promise<Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult; delivery?: SessionInputAdmissionResultV1 }> | ActionExecuteFailure>;
 }>): Replay {
-  return async args => {
+  return async (args, machineIngress) => {
     let effectMayHaveStarted = false;
     try {
       const artifactId = normalizeId(args.artifactId);
@@ -46,7 +52,10 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       if (!existingRaw) return { ok: false, effectAttempted: false, errorCode: 'approval_not_found', error: 'approval_not_found' };
       const parsed = StoredApprovalRequestSchema.safeParse(existingRaw);
       if (!parsed.success) return { ok: false, effectAttempted: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
-      const request = parsed.data;
+      let request = parsed.data;
+      if (isHistoricalPublishApprovalRequestV2(request)) {
+        return { ok: false, effectAttempted: false, errorCode: 'approval_stale', error: 'approval_stale' };
+      }
       // Durable replay cannot reconstruct a requester's live decision proof.
       if (request.v === 2) {
         const admission = await admitApprovalRequesterDecisionV1({ request, context: {
@@ -61,27 +70,45 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       if ((parsedRequestActionId.success && isApprovalActionId(parsedRequestActionId.data)) || isInternalActionId(request.actionId)) {
         return { ok: false, effectAttempted: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
-      if ((request.status === 'executed' || request.status === 'failed' || request.status === 'outcome_unknown')
-        && request.decision?.kind === 'approve') {
-        const settlementFailure = await deps.settleFailedDiscussionApprovalPublication(artifactId, request, {
+      if (isApprovalRequestV2TerminalStatus(request.status)
+        && (hasDeferredApprovalSessionResult(request) ||
+          (request.status !== 'rejected' && request.status !== 'canceled'
+            && (isApprovalRequestExecutionApproved(request) || request.v === 2 && request.automaticChecks?.phase === 'refused')))) {
+        const requesterMachineId = hasDeferredApprovalSessionResult(request)
+          ? request.executionOriginV1.requesterSessionMachineId : undefined;
+        if (requesterMachineId && machineIngress?.machineAdmission
+          && machineIngress.machineAdmission.machineId !== requesterMachineId) {
+          return { ok: false, effectAttempted: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+        }
+        return await deps.publishApprovalDecisionResult(artifactId, request, {
           ...(args.callerAuthority ? { authority: args.callerAuthority } : {}),
           ...(args.currentAccount ? { runtimeAccountId: args.currentAccount.accountId, serverId: args.currentAccount.serverId,
             serverIdentityId: args.currentAccount.serverIdentityId } : {}),
           ...(args.signal ? { signal: args.signal } : {}),
         });
-        return settlementFailure ?? buildApprovalDecisionResult(request);
       }
       if (request.v === 2 && request.status === 'executing') {
         return { ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' };
       }
-      if (request.status !== 'approved' || request.decision?.kind !== 'approve' || request.execution !== undefined) {
+      if (request.v === 2 && request.status === 'open' && request.automaticChecks) {
+        const continuationContext: ActionExecutorContext = {
+          ...(args.signal ? { signal: args.signal } : {}),
+          ...(args.currentAccount ? { runtimeAccountId: args.currentAccount.accountId,
+            serverId: args.currentAccount.serverId, serverIdentityId: args.currentAccount.serverIdentityId } : {}),
+        };
+        const continued = await deps.resumeAutomaticApproval(artifactId, request, continuationContext);
+        if (!('v' in continued)) return continued;
+        request = continued;
+        if (request.status !== 'approved') return await deps.publishApprovalDecisionResult(artifactId, request, continuationContext);
+      }
+      if (request.status !== 'approved' || !isApprovalRequestExecutionApproved(request) || request.execution !== undefined) {
         return { ok: false, effectAttempted: false, errorCode: 'approval_not_approved', error: 'approval_not_approved' };
       }
       const draftReviewFailure = await deps.requireDiscussionDraftReviewAuthority(request,
         { ...(args.callerAuthority ? { authority: args.callerAuthority } : {}), ...(args.signal ? { signal: args.signal } : {}) });
       if (draftReviewFailure) return { ...draftReviewFailure, effectAttempted: false };
       const requiresHumanDecision = parsedRequestActionId.success
-        && (requiresPresentUserDecisionForActionInputV1(getActionSpec(parsedRequestActionId.data), request.actionArgs)
+        && (requiresPresentUserExecutionAuthorityForActionInputV1(getActionSpec(parsedRequestActionId.data), request.actionArgs)
           || (parsedRequestActionId.data === 'plugins.install' && readPluginInstallApprovalPendingReview(request.preview) !== null));
       // A caller-writable approved Artifact is not authenticated human authority.
       if (requiresHumanDecision && args.callerAuthority !== 'present_user') {
@@ -89,6 +116,13 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       }
       const artifactServerId = request.v === 2
         ? normalizeId(request.executionOriginV1.serverId) || null : normalizeId(request.serverId) || null;
+      // The signed logs envelope exists only for its original private Resource
+      // invocation. A stored approved label cannot release that live waiter or
+      // reconstruct its observer; authenticated decide owns its continuation.
+      if (request.v === 2 && request.actionId === 'machines.services.logs.read'
+        && request.executionOriginV1.originalActionEnvelope) {
+        return { ...buildApprovalOriginFailure('live_invocation_unavailable'), effectAttempted: false };
+      }
       effectMayHaveStarted = true;
       if (request.v === 1) {
         const failed = await deps.executeApprovedActionForRequest({ artifactId, request, artifactServerId,
@@ -101,11 +135,17 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       })) return buildApprovalDecisionResult(request);
       const executed = await deps.executeApprovedActionForRequest({ artifactId, request, artifactServerId,
         ctx: { ...(args.signal ? { signal: args.signal } : {}),
+          ...(machineIngress?.machineAdmission ? { machineAdmission: machineIngress.machineAdmission } : {}),
+          ...(machineIngress?.verifyMachineAdmissionCurrent
+            ? { verifyMachineAdmissionCurrent: machineIngress.verifyMachineAdmissionCurrent } : {}),
           ...(args.currentAccount ? { surface: 'cli' as const, runtimeAccountId: args.currentAccount.accountId,
-            serverId: args.currentAccount.serverId, serverIdentityId: args.currentAccount.serverIdentityId } : {}),
+            serverId: args.currentAccount.serverId, serverIdentityId: args.currentAccount.serverIdentityId,
+            ...(args.currentAccount.actionsSettings ? { actionsSettings: args.currentAccount.actionsSettings } : {}) } : {}),
           ...(args.callerAuthority === 'present_user' ? { authority: 'present_user' as const } : {}),
-        }, observeExecution: true });
-      return executed.ok ? buildApprovalDecisionResult(executed.request) : executed;
+        }, observeExecution: true, skipInitialRead: true });
+      return executed.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(executed.request, {
+        exec: executed.exec, authority: args.callerAuthority,
+      }), executed.delivery) : executed;
     } catch (error) {
       const normalized = normalizeActionExecutorThrownError(error);
       return { ok: false, ...normalized, ...(!effectMayHaveStarted ? { effectAttempted: false } : {}) };

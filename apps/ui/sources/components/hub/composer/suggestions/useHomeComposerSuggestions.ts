@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 
 import {
@@ -58,5 +58,5 @@ export function useHomeComposerSuggestions(): readonly HomeComposerSuggestion[] 
             return previous;
         };
     }, [activeServerId, automationsEnabled]);
-    return storage(selector);
+    return useStorage(selector);
 }

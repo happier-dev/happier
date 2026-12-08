@@ -1,0 +1,1883 @@
+// Store → Community: Publish to Store, My listings and a listing's report and restriction states (Plan B UB4).
+// Mounted under `capabilities.store.community`.
+
+type Name = Readonly<{ name: string }>;
+type Count = Readonly<{ count: number }>;
+/** A count and its compact display form ("1.2k"). */
+type Shown = Readonly<{ count: number; shown: string }>;
+type Reason = Readonly<{ reason: string }>;
+type Quota = Readonly<{ used: string; limit: string }>;
+type RowFacts = Readonly<{ kind: string; version: string; licence: string }>;
+type Choice = Readonly<{ title: string; description: string }>;
+
+export type StoreCommunityTranslation = Readonly<{
+  publish: Readonly<{
+    /** The share sheet's hand-off row. */
+    entry: string;
+    title: string;
+    subtitle: (params: Name) => string;
+    titleLabel: string;
+    summaryLabel: string;
+    summaryHint: string;
+    descriptionLabel: string;
+    descriptionHint: string;
+    tagsLabel: string;
+    tagsHint: string;
+    licenceLabel: string;
+    licenceHint: string;
+    licences: Readonly<{
+      ccBy: Choice;
+      cc0: Choice;
+      mit: Choice;
+      custom: Choice;
+    }>;
+    customLicenceLabel: string;
+    bylineLabel: string;
+    bylineHint: string;
+    previewTitle: string;
+    previewHint: string;
+    contentTitle: string;
+    contentHint: string;
+    visibility: string;
+    visibilityValue: string;
+    byline: string;
+    licence: string;
+    listedOn: string;
+    listedOnValue: string;
+    link: string;
+    version: string;
+    removedTitle: string;
+    removedHint: string;
+    removedNothing: string;
+    consent: string;
+    /** The confirmation names the byline it is bound to. */
+    consentAs: (params: Name) => string;
+    primary: string;
+    liveTitle: (params: Name) => string;
+    liveSubtitle: string;
+    openMyListings: string;
+    errors: Readonly<{
+      slug_taken: string;
+      version_exists: string;
+      byline_changed: string;
+      invalid_payload: string;
+      listing_unavailable: string;
+      not_found: string;
+      too_large: string;
+      failed: string;
+      quota_exceeded: (params: Quota) => string;
+    }>;
+  }>;
+  mine: Readonly<{
+    title: string;
+    subtitle: string;
+    empty: string;
+    emptyHint: string;
+    loadFailed: string;
+    status: Readonly<{ live: string; restricted: string; withdrawn: string }>;
+    row: (params: RowFacts) => string;
+    reports: (params: Count) => string;
+    restrictedTitle: (params: Name) => string;
+    restrictedBody: (params: Reason) => string;
+    appeal: string;
+    appealTitle: string;
+    appealHint: string;
+    appealLabel: string;
+    appealSend: string;
+    appealSent: string;
+    detailsTitle: string;
+    detailsHint: string;
+    save: string;
+    saved: string;
+    kindLabel: string;
+    kindLocked: string;
+    versionsTitle: string;
+    versionsHint: string;
+    current: string;
+    withdraw: string;
+    withdrawTitle: (params: Name) => string;
+    withdrawBody: string;
+    withdrawn: string;
+    /** A version's short name in a facts line or the versions list. */
+    versionLabel: (params: Readonly<{ version: string }>) => string;
+    /** Kinds only the Community Index lists; the Store's own kinds take their word from `storeKindWord`. */
+    kinds: Readonly<{ designTemplate: string; workflow: string }>;
+  }>;
+  report: Readonly<{
+    /** The flag button beside a Community listing's identity. */
+    entry: string;
+    title: (params: Name) => string;
+    subtitle: string;
+    kinds: Readonly<{
+      abuse: Choice;
+      malware: Choice;
+      impersonation: Choice;
+      copyright_dmca: Choice;
+    }>;
+    detailsLabel: string;
+    detailsHint: string;
+    copyrightConsent: string;
+    send: string;
+    sent: string;
+    failed: string;
+  }>;
+  listing: Readonly<{
+    restrictedTitle: string;
+    restrictedFallback: string;
+    uses: (params: Shown) => string;
+    followers: (params: Shown) => string;
+    previewUnavailable: string;
+    exactContent: string;
+  }>;
+}>;
+
+const en: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Publish to Store',
+    title: 'Publish to the Store',
+    subtitle: ({ name }) =>
+      `A public copy anyone can find, use and remix. “${name}” stays private.`,
+    titleLabel: 'Title',
+    summaryLabel: 'Summary',
+    summaryHint: 'One or two sentences. Shown in the Store and in search.',
+    descriptionLabel: 'Description',
+    descriptionHint:
+      'The listing’s page. Format it as you write, or switch to Raw Markdown.',
+    tagsLabel: 'Tags',
+    tagsHint: 'Separate tags with commas.',
+    licenceLabel: 'Licence',
+    licenceHint:
+      'What people may do with their copy. You can change it later in My listings.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Anyone can use and adapt it, with credit to you.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'No rights reserved. Anyone can use it for anything.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Permissive. The usual choice for code, tokens and workflows.',
+      },
+      custom: {
+        title: 'Custom terms',
+        description: 'Name the licence you want to use.',
+      },
+    },
+    customLicenceLabel: 'Licence name',
+    bylineLabel: 'Public byline',
+    bylineHint:
+      'How your name appears on the listing. With a published public profile, use the name it shows.',
+    previewTitle: 'Preview',
+    previewHint: 'How it appears in the Store',
+    contentTitle: 'What gets published',
+    contentHint: 'The exact copy people will open.',
+    visibility: 'Visibility',
+    visibilityValue: 'Public · not encrypted',
+    byline: 'Byline',
+    licence: 'Licence',
+    listedOn: 'Listed on',
+    listedOnValue: 'This Home’s Community index',
+    link: 'Link',
+    version: 'Version',
+    removedTitle: 'Removed first',
+    removedHint: 'Never leaves your Home',
+    removedNothing: 'Nothing to remove. All of it is meant to be public.',
+    consent: 'I understand this copy is public and not encrypted',
+    consentAs: ({ name }) => `I understand this copy is public and not encrypted, listed as “${name}”`,
+    primary: 'Publish',
+    liveTitle: ({ name }) => `“${name}” is live`,
+    liveSubtitle:
+      'Anyone can find, use and remix it. Change its details any time in My listings; changing the content publishes a new version.',
+    openMyListings: 'Edit in My listings',
+    errors: {
+      slug_taken:
+        'Another listing already uses this title’s link. Change the title.',
+      version_exists: 'This version is already published.',
+      byline_changed:
+        'Your public profile shows a different name. Use that name as the byline.',
+      invalid_payload: 'The Store couldn’t accept this content.',
+      listing_unavailable: 'This listing can’t take changes right now.',
+      not_found: 'Publishing to the Store is off on this Home.',
+      too_large: 'This is too large to publish.',
+      failed: 'Publishing didn’t finish. Try again.',
+      quota_exceeded: ({ used, limit }) =>
+        `Publishing needs more storage than you have left (${used} of ${limit} used).`,
+    },
+  },
+  mine: {
+    title: 'My listings',
+    subtitle:
+      'What you publish, where it’s listed, and what people do with it.',
+    empty: 'Nothing published yet',
+    emptyHint:
+      'Open a design, pack or workflow, choose Share, then Publish to Store.',
+    loadFailed: 'Your listings couldn’t be loaded.',
+    status: { live: 'Live', restricted: 'Restricted', withdrawn: 'Withdrawn' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 report' : `${count} reports`),
+    restrictedTitle: ({ name }) => `${name} is restricted`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Followers keep their copies. You can ask an operator to look again.`,
+    appeal: 'Submit appeal or counter-notice',
+    appealTitle: 'Appeal this restriction',
+    appealHint:
+      'Tell the operator why the listing should be restored. For a copyright notice, this is your counter-notice.',
+    appealLabel: 'Your statement',
+    appealSend: 'Send',
+    appealSent: 'Sent. An operator will look again.',
+    detailsTitle: 'Details',
+    detailsHint: 'Saving details doesn’t publish a new version.',
+    save: 'Save details',
+    saved: 'Details saved',
+    kindLabel: 'Kind',
+    kindLocked:
+      'Set when you first published. To publish another kind, publish a new listing.',
+    versionsTitle: 'Versions',
+    versionsHint:
+      'Publishing changed content from the original adds a version here.',
+    current: 'Current',
+    withdraw: 'Withdraw listing…',
+    withdrawTitle: ({ name }) => `Withdraw “${name}”?`,
+    withdrawBody:
+      'It leaves the Store. People who already use it keep their copies.',
+    withdrawn: 'Withdrawn from the Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Design template', workflow: 'Workflow' },
+  },
+  report: {
+    entry: 'Report',
+    title: ({ name }) => `Report “${name}”?`,
+    subtitle: 'Goes to the Store moderators. The creator isn’t told who reported it.',
+    kinds: {
+      abuse: { title: 'Spam or abuse', description: 'Misleading, posted to promote something else, or harassing.' },
+      malware: { title: 'Harmful or unsafe', description: 'Malware, steps that steal secrets, or anything unsafe to use.' },
+      impersonation: { title: 'Impersonation', description: 'Pretends to be another person, Team or project.' },
+      copyright_dmca: { title: 'Copyright', description: 'It copies your work without permission.' },
+    },
+    detailsLabel: 'What’s wrong',
+    detailsHint: 'Moderators read this. For copyright, include your full legal name and a link to your original work.',
+    copyrightConsent: 'I believe in good faith this use isn’t authorised, and the details are accurate.',
+    send: 'Send report',
+    sent: 'Report sent to the Store moderators',
+    failed: 'The report couldn’t be sent. Try again.',
+  },
+  listing: {
+    restrictedTitle: 'Restricted by the Store moderators',
+    restrictedFallback: 'This listing is under review.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} use` : `${shown} uses`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} followers`),
+    previewUnavailable: 'A visual preview isn’t available here.',
+    exactContent: 'Exact public content',
+  },
+};
+
+const ca: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Publica a la Store',
+    title: 'Publica a la Store',
+    subtitle: ({ name }) =>
+      `Una còpia pública que tothom pot trobar, fer servir i remesclar. «${name}» continua sent privat.`,
+    titleLabel: 'Títol',
+    summaryLabel: 'Resum',
+    summaryHint: 'Una o dues frases. Es mostra a la Store i a la cerca.',
+    descriptionLabel: 'Descripció',
+    descriptionHint:
+      'La pàgina de l’anunci. Dona-li format mentre escrius o canvia a Markdown en brut.',
+    tagsLabel: 'Etiquetes',
+    tagsHint: 'Separa les etiquetes amb comes.',
+    licenceLabel: 'Llicència',
+    licenceHint:
+      'Què pot fer la gent amb la seva còpia. Ho pots canviar més tard a Els meus anuncis.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Tothom ho pot fer servir i adaptar, amb el teu crèdit.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Sense drets reservats. Tothom ho pot fer servir per a qualsevol cosa.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Permissiva. L’opció habitual per a codi, tokens i fluxos de treball.',
+      },
+      custom: {
+        title: 'Condicions pròpies',
+        description: 'Indica la llicència que vols fer servir.',
+      },
+    },
+    customLicenceLabel: 'Nom de la llicència',
+    bylineLabel: 'Signatura pública',
+    bylineHint:
+      'Com apareix el teu nom a l’anunci. Si tens un perfil públic publicat, fes servir el nom que mostra.',
+    previewTitle: 'Previsualització',
+    previewHint: 'Com es veu a la Store',
+    contentTitle: 'Què es publica',
+    contentHint: 'La còpia exacta que obrirà la gent.',
+    visibility: 'Visibilitat',
+    visibilityValue: 'Públic · sense xifrar',
+    byline: 'Signatura',
+    licence: 'Llicència',
+    listedOn: 'Publicat a',
+    listedOnValue: 'L’índex de la Comunitat d’aquest Home',
+    link: 'Enllaç',
+    version: 'Versió',
+    removedTitle: 'S’ha tret primer',
+    removedHint: 'Mai surt del teu Home',
+    removedNothing: 'No hi ha res per treure. Tot està pensat per ser públic.',
+    consent: 'Entenc que aquesta còpia és pública i no està xifrada',
+    consentAs: ({ name }) => `Entenc que aquesta còpia és pública i no xifrada, publicada com a “${name}”`,
+    primary: 'Publica',
+    liveTitle: ({ name }) => `«${name}» ja és en línia`,
+    liveSubtitle:
+      'Tothom el pot trobar, fer servir i remesclar. Canvia’n els detalls quan vulguis a Els meus anuncis; si en canvies el contingut, es publica una versió nova.',
+    openMyListings: 'Edita a Els meus anuncis',
+    errors: {
+      slug_taken:
+        'Un altre anunci ja fa servir l’enllaç d’aquest títol. Canvia el títol.',
+      version_exists: 'Aquesta versió ja està publicada.',
+      byline_changed:
+        'El teu perfil públic mostra un altre nom. Fes servir aquest nom com a signatura.',
+      invalid_payload: 'La Store no ha pogut acceptar aquest contingut.',
+      listing_unavailable: 'Aquest anunci no pot rebre canvis ara mateix.',
+      not_found: 'La publicació a la Store està desactivada en aquest Home.',
+      too_large: 'És massa gran per publicar-lo.',
+      failed: 'La publicació no s’ha completat. Torna-ho a provar.',
+      quota_exceeded: ({ used, limit }) =>
+        `Publicar necessita més espai del que et queda (${used} de ${limit} en ús).`,
+    },
+  },
+  mine: {
+    title: 'Els meus anuncis',
+    subtitle: 'El que publiques, on apareix i què en fa la gent.',
+    empty: 'Encara no has publicat res',
+    emptyHint:
+      'Obre un disseny, un paquet o un flux de treball, tria Comparteix i després Publica a la Store.',
+    loadFailed: 'No s’han pogut carregar els teus anuncis.',
+    status: { live: 'En línia', restricted: 'Restringit', withdrawn: 'Retirat' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 informe' : `${count} informes`),
+    restrictedTitle: ({ name }) => `${name} està restringit`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Els seguidors conserven les seves còpies. Pots demanar a un operador que ho revisi de nou.`,
+    appeal: 'Envia una apel·lació o contranotificació',
+    appealTitle: 'Apel·la aquesta restricció',
+    appealHint:
+      'Explica a l’operador per què s’hauria de restaurar l’anunci. Si és un avís de drets d’autor, aquesta és la teva contranotificació.',
+    appealLabel: 'La teva declaració',
+    appealSend: 'Envia',
+    appealSent: 'Enviat. Un operador ho revisarà de nou.',
+    detailsTitle: 'Detalls',
+    detailsHint: 'Desar els detalls no publica una versió nova.',
+    save: 'Desa els detalls',
+    saved: 'Detalls desats',
+    kindLabel: 'Tipus',
+    kindLocked:
+      'Es fixa quan publiques per primer cop. Per publicar un altre tipus, publica un anunci nou.',
+    versionsTitle: 'Versions',
+    versionsHint:
+      'Si publiques contingut diferent de l’original, aquí s’hi afegeix una versió.',
+    current: 'Actual',
+    withdraw: 'Retira l’anunci…',
+    withdrawTitle: ({ name }) => `Vols retirar «${name}»?`,
+    withdrawBody:
+      'Deixa de ser a la Store. Qui ja el fa servir conserva la seva còpia.',
+    withdrawn: 'Retirat de la Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Plantilla de disseny', workflow: 'Flux de treball' },
+  },
+  report: {
+    entry: 'Denuncia',
+    title: ({ name }) => `Vols denunciar «${name}»?`,
+    subtitle: 'Arriba als moderadors de la Store. El creador no sap qui l’ha denunciat.',
+    kinds: {
+      abuse: { title: 'Correu brossa o abús', description: 'Enganyós, publicat per promocionar una altra cosa o assetjador.' },
+      malware: { title: 'Perillós o insegur', description: 'Programari maliciós, passos que roben secrets o qualsevol cosa insegura.' },
+      impersonation: { title: 'Suplantació', description: 'Es fa passar per una altra persona, Team o projecte.' },
+      copyright_dmca: { title: 'Drets d’autor', description: 'Copia la teva obra sense permís.' },
+    },
+    detailsLabel: 'Què passa',
+    detailsHint: 'Ho llegeixen els moderadors. Per als drets d’autor, inclou el teu nom legal complet i un enllaç a l’obra original.',
+    copyrightConsent: 'Crec de bona fe que aquest ús no està autoritzat i que les dades són exactes.',
+    send: 'Envia la denúncia',
+    sent: 'Denúncia enviada als moderadors de la Store',
+    failed: 'No s’ha pogut enviar la denúncia. Torna-ho a provar.',
+  },
+  listing: {
+    restrictedTitle: 'Restringit pels moderadors de la Store',
+    restrictedFallback: 'Aquesta fitxa està en revisió.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} ús` : `${shown} usos`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidors`),
+    previewUnavailable: 'Aquí no hi ha vista prèvia visual.',
+    exactContent: 'Contingut públic exacte',
+  },
+};
+
+const de: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Im Store veröffentlichen',
+    title: 'Im Store veröffentlichen',
+    subtitle: ({ name }) =>
+      `Eine öffentliche Kopie, die jeder finden, nutzen und remixen kann. „${name}“ bleibt privat.`,
+    titleLabel: 'Titel',
+    summaryLabel: 'Zusammenfassung',
+    summaryHint: 'Ein bis zwei Sätze. Wird im Store und in der Suche angezeigt.',
+    descriptionLabel: 'Beschreibung',
+    descriptionHint:
+      'Die Seite des Eintrags. Formatiere sie beim Schreiben oder wechsle zu Roh-Markdown.',
+    tagsLabel: 'Tags',
+    tagsHint: 'Trenne Tags mit Kommas.',
+    licenceLabel: 'Lizenz',
+    licenceHint:
+      'Was andere mit ihrer Kopie tun dürfen. Du kannst sie später unter Meine Einträge ändern.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Jeder darf es nutzen und anpassen, mit Namensnennung.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Keine Rechte vorbehalten. Jeder darf es für alles nutzen.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Freizügig. Die übliche Wahl für Code, Tokens und Workflows.',
+      },
+      custom: {
+        title: 'Eigene Bedingungen',
+        description: 'Gib die Lizenz an, die du verwenden möchtest.',
+      },
+    },
+    customLicenceLabel: 'Name der Lizenz',
+    bylineLabel: 'Öffentlicher Autorenname',
+    bylineHint:
+      'So erscheint dein Name im Eintrag. Mit einem veröffentlichten öffentlichen Profil nimmst du den dort angezeigten Namen.',
+    previewTitle: 'Vorschau',
+    previewHint: 'So erscheint es im Store',
+    contentTitle: 'Was veröffentlicht wird',
+    contentHint: 'Die genaue Kopie, die andere öffnen.',
+    visibility: 'Sichtbarkeit',
+    visibilityValue: 'Öffentlich · nicht verschlüsselt',
+    byline: 'Autorenname',
+    licence: 'Lizenz',
+    listedOn: 'Gelistet auf',
+    listedOnValue: 'Community-Index dieses Home',
+    link: 'Link',
+    version: 'Version',
+    removedTitle: 'Zuerst entfernt',
+    removedHint: 'Verlässt dein Home nie',
+    removedNothing: 'Nichts zu entfernen. Alles davon ist für die Öffentlichkeit gedacht.',
+    consent: 'Ich verstehe, dass diese Kopie öffentlich und nicht verschlüsselt ist',
+    consentAs: ({ name }) => `Mir ist klar, dass diese Kopie öffentlich und unverschlüsselt ist, veröffentlicht als “${name}”`,
+    primary: 'Veröffentlichen',
+    liveTitle: ({ name }) => `„${name}“ ist online`,
+    liveSubtitle:
+      'Jeder kann es finden, nutzen und remixen. Ändere die Details jederzeit unter Meine Einträge; ändert sich der Inhalt, wird eine neue Version veröffentlicht.',
+    openMyListings: 'Unter Meine Einträge bearbeiten',
+    errors: {
+      slug_taken:
+        'Ein anderer Eintrag nutzt bereits den Link dieses Titels. Ändere den Titel.',
+      version_exists: 'Diese Version ist bereits veröffentlicht.',
+      byline_changed:
+        'Dein öffentliches Profil zeigt einen anderen Namen. Verwende diesen Namen als Autorennamen.',
+      invalid_payload: 'Der Store konnte diesen Inhalt nicht annehmen.',
+      listing_unavailable: 'Dieser Eintrag kann gerade nicht geändert werden.',
+      not_found: 'Das Veröffentlichen im Store ist in diesem Home deaktiviert.',
+      too_large: 'Das ist zu groß zum Veröffentlichen.',
+      failed: 'Das Veröffentlichen wurde nicht abgeschlossen. Versuche es noch einmal.',
+      quota_exceeded: ({ used, limit }) =>
+        `Zum Veröffentlichen brauchst du mehr Speicher, als dir bleibt (${used} von ${limit} belegt).`,
+    },
+  },
+  mine: {
+    title: 'Meine Einträge',
+    subtitle: 'Was du veröffentlichst, wo es gelistet ist und was andere damit tun.',
+    empty: 'Noch nichts veröffentlicht',
+    emptyHint:
+      'Öffne ein Design, ein Paket oder einen Workflow, wähle Teilen und dann Im Store veröffentlichen.',
+    loadFailed: 'Deine Einträge konnten nicht geladen werden.',
+    status: { live: 'Online', restricted: 'Eingeschränkt', withdrawn: 'Zurückgezogen' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 Meldung' : `${count} Meldungen`),
+    restrictedTitle: ({ name }) => `${name} ist eingeschränkt`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Follower behalten ihre Kopien. Du kannst einen Operator bitten, noch einmal hinzusehen.`,
+    appeal: 'Einspruch oder Gegendarstellung einreichen',
+    appealTitle: 'Einspruch gegen diese Einschränkung',
+    appealHint:
+      'Erkläre dem Operator, warum der Eintrag wiederhergestellt werden sollte. Bei einer Urheberrechtsmeldung ist das deine Gegendarstellung.',
+    appealLabel: 'Deine Stellungnahme',
+    appealSend: 'Senden',
+    appealSent: 'Gesendet. Ein Operator sieht noch einmal hin.',
+    detailsTitle: 'Details',
+    detailsHint: 'Das Speichern der Details veröffentlicht keine neue Version.',
+    save: 'Details speichern',
+    saved: 'Details gespeichert',
+    kindLabel: 'Art',
+    kindLocked:
+      'Wird bei der ersten Veröffentlichung festgelegt. Für eine andere Art veröffentliche einen neuen Eintrag.',
+    versionsTitle: 'Versionen',
+    versionsHint:
+      'Wenn du geänderten Inhalt veröffentlichst, kommt hier eine Version hinzu.',
+    current: 'Aktuell',
+    withdraw: 'Eintrag zurückziehen…',
+    withdrawTitle: ({ name }) => `„${name}“ zurückziehen?`,
+    withdrawBody:
+      'Er verschwindet aus dem Store. Wer ihn schon nutzt, behält seine Kopie.',
+    withdrawn: 'Aus dem Store zurückgezogen',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Designvorlage', workflow: 'Workflow' },
+  },
+  report: {
+    entry: 'Melden',
+    title: ({ name }) => `„${name}“ melden?`,
+    subtitle: 'Geht an die Store-Moderation. Wer gemeldet hat, erfährt die Person nicht.',
+    kinds: {
+      abuse: { title: 'Spam oder Missbrauch', description: 'Irreführend, zur Werbung für etwas anderes veröffentlicht oder belästigend.' },
+      malware: { title: 'Schädlich oder unsicher', description: 'Malware, Schritte, die Geheimnisse stehlen, oder etwas Unsicheres.' },
+      impersonation: { title: 'Identitätsmissbrauch', description: 'Gibt sich als andere Person, anderes Team oder Projekt aus.' },
+      copyright_dmca: { title: 'Urheberrecht', description: 'Es kopiert dein Werk ohne Erlaubnis.' },
+    },
+    detailsLabel: 'Was ist das Problem',
+    detailsHint: 'Die Moderation liest das. Gib bei Urheberrecht deinen vollständigen Namen und einen Link zum Original an.',
+    copyrightConsent: 'Ich glaube in gutem Glauben, dass diese Nutzung nicht erlaubt ist, und die Angaben stimmen.',
+    send: 'Meldung senden',
+    sent: 'Meldung an die Store-Moderation gesendet',
+    failed: 'Die Meldung konnte nicht gesendet werden. Versuch es noch einmal.',
+  },
+  listing: {
+    restrictedTitle: 'Von der Store-Moderation eingeschränkt',
+    restrictedFallback: 'Dieser Eintrag wird geprüft.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} Nutzung` : `${shown} Nutzungen`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} Follower` : `${shown} Follower`),
+    previewUnavailable: 'Hier ist keine visuelle Vorschau verfügbar.',
+    exactContent: 'Genauer öffentlicher Inhalt',
+  },
+};
+
+const es: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Publicar en la Store',
+    title: 'Publicar en la Store',
+    subtitle: ({ name }) =>
+      `Una copia pública que cualquiera puede encontrar, usar y remezclar. «${name}» sigue siendo privado.`,
+    titleLabel: 'Título',
+    summaryLabel: 'Resumen',
+    summaryHint: 'Una o dos frases. Se muestra en la Store y en la búsqueda.',
+    descriptionLabel: 'Descripción',
+    descriptionHint:
+      'La página de la publicación. Dale formato mientras escribes o cambia a Markdown sin formato.',
+    tagsLabel: 'Etiquetas',
+    tagsHint: 'Separa las etiquetas con comas.',
+    licenceLabel: 'Licencia',
+    licenceHint:
+      'Lo que otras personas pueden hacer con su copia. Puedes cambiarla después en Mis publicaciones.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Cualquiera puede usarlo y adaptarlo, dándote crédito.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Sin derechos reservados. Cualquiera puede usarlo para lo que quiera.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Permisiva. La opción habitual para código, tokens y flujos de trabajo.',
+      },
+      custom: {
+        title: 'Términos propios',
+        description: 'Indica la licencia que quieres usar.',
+      },
+    },
+    customLicenceLabel: 'Nombre de la licencia',
+    bylineLabel: 'Firma pública',
+    bylineHint:
+      'Cómo aparece tu nombre en la publicación. Si tienes un perfil público publicado, usa el nombre que muestra.',
+    previewTitle: 'Vista previa',
+    previewHint: 'Cómo se ve en la Store',
+    contentTitle: 'Qué se publica',
+    contentHint: 'La copia exacta que abrirá la gente.',
+    visibility: 'Visibilidad',
+    visibilityValue: 'Pública · sin cifrar',
+    byline: 'Firma',
+    licence: 'Licencia',
+    listedOn: 'Publicado en',
+    listedOnValue: 'El índice de la Comunidad de este Home',
+    link: 'Enlace',
+    version: 'Versión',
+    removedTitle: 'Se quita primero',
+    removedHint: 'Nunca sale de tu Home',
+    removedNothing: 'No hay nada que quitar. Todo está pensado para ser público.',
+    consent: 'Entiendo que esta copia es pública y no está cifrada',
+    consentAs: ({ name }) => `Entiendo que esta copia es pública y no está cifrada, publicada como “${name}”`,
+    primary: 'Publicar',
+    liveTitle: ({ name }) => `«${name}» ya está publicado`,
+    liveSubtitle:
+      'Cualquiera puede encontrarlo, usarlo y remezclarlo. Cambia sus detalles cuando quieras en Mis publicaciones; si cambias el contenido, se publica una versión nueva.',
+    openMyListings: 'Editar en Mis publicaciones',
+    errors: {
+      slug_taken:
+        'Otra publicación ya usa el enlace de este título. Cambia el título.',
+      version_exists: 'Esta versión ya está publicada.',
+      byline_changed:
+        'Tu perfil público muestra otro nombre. Usa ese nombre como firma.',
+      invalid_payload: 'La Store no ha podido aceptar este contenido.',
+      listing_unavailable: 'Esta publicación no admite cambios ahora mismo.',
+      not_found: 'Publicar en la Store está desactivado en este Home.',
+      too_large: 'Es demasiado grande para publicarlo.',
+      failed: 'La publicación no se completó. Inténtalo de nuevo.',
+      quota_exceeded: ({ used, limit }) =>
+        `Publicar necesita más espacio del que te queda (${used} de ${limit} en uso).`,
+    },
+  },
+  mine: {
+    title: 'Mis publicaciones',
+    subtitle: 'Lo que publicas, dónde aparece y qué hace la gente con ello.',
+    empty: 'Todavía no has publicado nada',
+    emptyHint:
+      'Abre un diseño, un paquete o un flujo de trabajo, elige Compartir y luego Publicar en la Store.',
+    loadFailed: 'No se han podido cargar tus publicaciones.',
+    status: { live: 'Publicado', restricted: 'Restringido', withdrawn: 'Retirado' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 denuncia' : `${count} denuncias`),
+    restrictedTitle: ({ name }) => `${name} está restringido`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Quienes lo siguen conservan sus copias. Puedes pedir a un operador que lo revise de nuevo.`,
+    appeal: 'Enviar apelación o contranotificación',
+    appealTitle: 'Apelar esta restricción',
+    appealHint:
+      'Cuéntale al operador por qué debería restaurarse la publicación. Si es un aviso de derechos de autor, esta es tu contranotificación.',
+    appealLabel: 'Tu declaración',
+    appealSend: 'Enviar',
+    appealSent: 'Enviado. Un operador lo revisará de nuevo.',
+    detailsTitle: 'Detalles',
+    detailsHint: 'Guardar los detalles no publica una versión nueva.',
+    save: 'Guardar detalles',
+    saved: 'Detalles guardados',
+    kindLabel: 'Tipo',
+    kindLocked:
+      'Se fija cuando publicas por primera vez. Para publicar otro tipo, crea una publicación nueva.',
+    versionsTitle: 'Versiones',
+    versionsHint:
+      'Si publicas contenido distinto del original, aquí se añade una versión.',
+    current: 'Actual',
+    withdraw: 'Retirar publicación…',
+    withdrawTitle: ({ name }) => `¿Retirar «${name}»?`,
+    withdrawBody:
+      'Sale de la Store. Quienes ya lo usan conservan su copia.',
+    withdrawn: 'Retirado de la Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Plantilla de diseño', workflow: 'Flujo de trabajo' },
+  },
+  report: {
+    entry: 'Denunciar',
+    title: ({ name }) => `¿Denunciar «${name}»?`,
+    subtitle: 'Llega a los moderadores de la Store. El creador no sabe quién lo denunció.',
+    kinds: {
+      abuse: { title: 'Spam o abuso', description: 'Engañoso, publicado para promocionar otra cosa o acosador.' },
+      malware: { title: 'Dañino o inseguro', description: 'Malware, pasos que roban secretos o cualquier cosa insegura.' },
+      impersonation: { title: 'Suplantación', description: 'Se hace pasar por otra persona, Team o proyecto.' },
+      copyright_dmca: { title: 'Derechos de autor', description: 'Copia tu obra sin permiso.' },
+    },
+    detailsLabel: 'Qué pasa',
+    detailsHint: 'Lo leen los moderadores. Para derechos de autor, incluye tu nombre legal completo y un enlace a tu obra original.',
+    copyrightConsent: 'Creo de buena fe que este uso no está autorizado y que los datos son exactos.',
+    send: 'Enviar denuncia',
+    sent: 'Denuncia enviada a los moderadores de la Store',
+    failed: 'No se pudo enviar la denuncia. Inténtalo de nuevo.',
+  },
+  listing: {
+    restrictedTitle: 'Restringido por los moderadores de la Store',
+    restrictedFallback: 'Esta ficha está en revisión.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usos`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
+    previewUnavailable: 'Aquí no hay vista previa visual.',
+    exactContent: 'Contenido público exacto',
+  },
+};
+
+const fr: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Publier dans le Store',
+    title: 'Publier dans le Store',
+    subtitle: ({ name }) =>
+      `Une copie publique que tout le monde peut trouver, utiliser et remixer. « ${name} » reste privé.`,
+    titleLabel: 'Titre',
+    summaryLabel: 'Résumé',
+    summaryHint: 'Une ou deux phrases. Affiché dans le Store et dans la recherche.',
+    descriptionLabel: 'Description',
+    descriptionHint:
+      'La page de la fiche. Mettez en forme au fil de l’écriture, ou passez en Markdown brut.',
+    tagsLabel: 'Tags',
+    tagsHint: 'Séparez les tags par des virgules.',
+    licenceLabel: 'Licence',
+    licenceHint:
+      'Ce que les gens peuvent faire de leur copie. Vous pourrez la modifier plus tard dans Mes fiches.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Chacun peut l’utiliser et l’adapter, en vous citant.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Aucun droit réservé. Chacun peut s’en servir pour tout.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Permissive. Le choix habituel pour le code, les tokens et les workflows.',
+      },
+      custom: {
+        title: 'Conditions personnalisées',
+        description: 'Indiquez la licence que vous voulez utiliser.',
+      },
+    },
+    customLicenceLabel: 'Nom de la licence',
+    bylineLabel: 'Signature publique',
+    bylineHint:
+      'La façon dont votre nom apparaît sur la fiche. Avec un profil public publié, utilisez le nom qu’il affiche.',
+    previewTitle: 'Aperçu',
+    previewHint: 'Tel qu’il apparaît dans le Store',
+    contentTitle: 'Ce qui est publié',
+    contentHint: 'La copie exacte que les gens ouvriront.',
+    visibility: 'Visibilité',
+    visibilityValue: 'Public · non chiffré',
+    byline: 'Signature',
+    licence: 'Licence',
+    listedOn: 'Listé sur',
+    listedOnValue: 'L’index Communauté de ce Home',
+    link: 'Lien',
+    version: 'Version',
+    removedTitle: 'Retiré d’abord',
+    removedHint: 'Ne quitte jamais votre Home',
+    removedNothing: 'Rien à retirer. Tout est fait pour être public.',
+    consent: 'Je comprends que cette copie est publique et non chiffrée',
+    consentAs: ({ name }) => `Je comprends que cette copie est publique et non chiffrée, publiée sous “${name}”`,
+    primary: 'Publier',
+    liveTitle: ({ name }) => `« ${name} » est en ligne`,
+    liveSubtitle:
+      'Tout le monde peut le trouver, l’utiliser et le remixer. Modifiez ses détails à tout moment dans Mes fiches ; changer le contenu publie une nouvelle version.',
+    openMyListings: 'Modifier dans Mes fiches',
+    errors: {
+      slug_taken:
+        'Une autre fiche utilise déjà le lien de ce titre. Changez le titre.',
+      version_exists: 'Cette version est déjà publiée.',
+      byline_changed:
+        'Votre profil public affiche un autre nom. Utilisez ce nom comme signature.',
+      invalid_payload: 'Le Store n’a pas pu accepter ce contenu.',
+      listing_unavailable: 'Cette fiche ne peut pas être modifiée pour le moment.',
+      not_found: 'La publication dans le Store est désactivée sur ce Home.',
+      too_large: 'C’est trop volumineux pour être publié.',
+      failed: 'La publication ne s’est pas terminée. Réessayez.',
+      quota_exceeded: ({ used, limit }) =>
+        `La publication demande plus d’espace qu’il ne vous en reste (${used} utilisés sur ${limit}).`,
+    },
+  },
+  mine: {
+    title: 'Mes fiches',
+    subtitle: 'Ce que vous publiez, où c’est listé et ce que les gens en font.',
+    empty: 'Rien de publié pour l’instant',
+    emptyHint:
+      'Ouvrez un design, un pack ou un workflow, choisissez Partager, puis Publier dans le Store.',
+    loadFailed: 'Impossible de charger vos fiches.',
+    status: { live: 'En ligne', restricted: 'Restreinte', withdrawn: 'Retirée' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 signalement' : `${count} signalements`),
+    restrictedTitle: ({ name }) => `${name} est restreint`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Les abonnés gardent leurs copies. Vous pouvez demander à un opérateur de réexaminer la fiche.`,
+    appeal: 'Envoyer un recours ou une contre-notification',
+    appealTitle: 'Contester cette restriction',
+    appealHint:
+      'Expliquez à l’opérateur pourquoi la fiche devrait être rétablie. Pour un avis de droit d’auteur, c’est votre contre-notification.',
+    appealLabel: 'Votre déclaration',
+    appealSend: 'Envoyer',
+    appealSent: 'Envoyé. Un opérateur va réexaminer la fiche.',
+    detailsTitle: 'Détails',
+    detailsHint: 'Enregistrer les détails ne publie pas de nouvelle version.',
+    save: 'Enregistrer les détails',
+    saved: 'Détails enregistrés',
+    kindLabel: 'Type',
+    kindLocked:
+      'Défini à la première publication. Pour publier un autre type, créez une nouvelle fiche.',
+    versionsTitle: 'Versions',
+    versionsHint:
+      'Publier un contenu modifié par rapport à l’original ajoute une version ici.',
+    current: 'Actuelle',
+    withdraw: 'Retirer la fiche…',
+    withdrawTitle: ({ name }) => `Retirer « ${name} » ?`,
+    withdrawBody:
+      'Elle quitte le Store. Les personnes qui l’utilisent déjà gardent leurs copies.',
+    withdrawn: 'Retirée du Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Modèle de design', workflow: 'Workflow' },
+  },
+  report: {
+    entry: 'Signaler',
+    title: ({ name }) => `Signaler « ${name} » ?`,
+    subtitle: 'Envoyé aux modérateurs du Store. Le créateur ne sait pas qui l’a signalé.',
+    kinds: {
+      abuse: { title: 'Spam ou abus', description: 'Trompeur, publié pour promouvoir autre chose ou harcelant.' },
+      malware: { title: 'Dangereux', description: 'Logiciel malveillant, étapes qui volent des secrets ou tout usage risqué.' },
+      impersonation: { title: 'Usurpation d’identité', description: 'Se fait passer pour une autre personne, Team ou projet.' },
+      copyright_dmca: { title: 'Droit d’auteur', description: 'Copie votre œuvre sans autorisation.' },
+    },
+    detailsLabel: 'Le problème',
+    detailsHint: 'Les modérateurs le lisent. Pour le droit d’auteur, indiquez votre nom légal complet et un lien vers l’œuvre originale.',
+    copyrightConsent: 'Je crois de bonne foi que cet usage n’est pas autorisé et que ces informations sont exactes.',
+    send: 'Envoyer le signalement',
+    sent: 'Signalement envoyé aux modérateurs du Store',
+    failed: 'Le signalement n’a pas pu être envoyé. Réessayez.',
+  },
+  listing: {
+    restrictedTitle: 'Restreint par les modérateurs du Store',
+    restrictedFallback: 'Cette fiche est en cours d’examen.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} utilisation` : `${shown} utilisations`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} abonné` : `${shown} abonnés`),
+    previewUnavailable: 'Aucun aperçu visuel ici.',
+    exactContent: 'Contenu public exact',
+  },
+};
+
+const it: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Pubblica nello Store',
+    title: 'Pubblica nello Store',
+    subtitle: ({ name }) =>
+      `Una copia pubblica che chiunque può trovare, usare e remixare. «${name}» resta privato.`,
+    titleLabel: 'Titolo',
+    summaryLabel: 'Riepilogo',
+    summaryHint: 'Una o due frasi. Compare nello Store e nella ricerca.',
+    descriptionLabel: 'Descrizione',
+    descriptionHint:
+      'La pagina della scheda. Formattala mentre scrivi, oppure passa a Markdown grezzo.',
+    tagsLabel: 'Tag',
+    tagsHint: 'Separa i tag con virgole.',
+    licenceLabel: 'Licenza',
+    licenceHint:
+      'Cosa possono fare le persone con la loro copia. Puoi cambiarla più tardi in Le mie schede.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Chiunque può usarlo e adattarlo, citandoti.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Nessun diritto riservato. Chiunque può usarlo per qualsiasi cosa.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Permissiva. La scelta abituale per codice, token e workflow.',
+      },
+      custom: {
+        title: 'Condizioni personalizzate',
+        description: 'Indica la licenza che vuoi usare.',
+      },
+    },
+    customLicenceLabel: 'Nome della licenza',
+    bylineLabel: 'Firma pubblica',
+    bylineHint:
+      'Come appare il tuo nome sulla scheda. Con un profilo pubblico pubblicato, usa il nome che mostra.',
+    previewTitle: 'Anteprima',
+    previewHint: 'Come appare nello Store',
+    contentTitle: 'Cosa viene pubblicato',
+    contentHint: 'La copia esatta che le persone apriranno.',
+    visibility: 'Visibilità',
+    visibilityValue: 'Pubblico · non cifrato',
+    byline: 'Firma',
+    licence: 'Licenza',
+    listedOn: 'Elencato su',
+    listedOnValue: 'L’indice Community di questo Home',
+    link: 'Link',
+    version: 'Versione',
+    removedTitle: 'Rimosso prima',
+    removedHint: 'Non lascia mai il tuo Home',
+    removedNothing: 'Niente da rimuovere. Tutto è pensato per essere pubblico.',
+    consent: 'Capisco che questa copia è pubblica e non cifrata',
+    consentAs: ({ name }) => `Capisco che questa copia è pubblica e non cifrata, pubblicata come “${name}”`,
+    primary: 'Pubblica',
+    liveTitle: ({ name }) => `«${name}» è online`,
+    liveSubtitle:
+      'Chiunque può trovarlo, usarlo e remixarlo. Cambia i dettagli quando vuoi in Le mie schede; modificare il contenuto pubblica una nuova versione.',
+    openMyListings: 'Modifica in Le mie schede',
+    errors: {
+      slug_taken:
+        'Un’altra scheda usa già il link di questo titolo. Cambia il titolo.',
+      version_exists: 'Questa versione è già pubblicata.',
+      byline_changed:
+        'Il tuo profilo pubblico mostra un altro nome. Usa quel nome come firma.',
+      invalid_payload: 'Lo Store non ha potuto accettare questo contenuto.',
+      listing_unavailable: 'Questa scheda non può essere modificata in questo momento.',
+      not_found: 'La pubblicazione nello Store è disattivata su questo Home.',
+      too_large: 'È troppo grande per essere pubblicato.',
+      failed: 'La pubblicazione non è stata completata. Riprova.',
+      quota_exceeded: ({ used, limit }) =>
+        `Pubblicare richiede più spazio di quello che ti resta (${used} usati su ${limit}).`,
+    },
+  },
+  mine: {
+    title: 'Le mie schede',
+    subtitle: 'Cosa pubblichi, dove è elencato e cosa ne fanno le persone.',
+    empty: 'Ancora nulla di pubblicato',
+    emptyHint:
+      'Apri un design, un pacchetto o un workflow, scegli Condividi, poi Pubblica nello Store.',
+    loadFailed: 'Non è stato possibile caricare le tue schede.',
+    status: { live: 'Online', restricted: 'Limitata', withdrawn: 'Ritirata' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 segnalazione' : `${count} segnalazioni`),
+    restrictedTitle: ({ name }) => `${name} è limitato`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Chi lo segue conserva le proprie copie. Puoi chiedere a un operatore di riesaminarlo.`,
+    appeal: 'Invia ricorso o contronotifica',
+    appealTitle: 'Contesta questa limitazione',
+    appealHint:
+      'Spiega all’operatore perché la scheda dovrebbe essere ripristinata. Per un avviso di copyright, questa è la tua contronotifica.',
+    appealLabel: 'La tua dichiarazione',
+    appealSend: 'Invia',
+    appealSent: 'Inviato. Un operatore riesaminerà la scheda.',
+    detailsTitle: 'Dettagli',
+    detailsHint: 'Salvare i dettagli non pubblica una nuova versione.',
+    save: 'Salva i dettagli',
+    saved: 'Dettagli salvati',
+    kindLabel: 'Tipo',
+    kindLocked:
+      'Fissato alla prima pubblicazione. Per pubblicare un altro tipo, crea una nuova scheda.',
+    versionsTitle: 'Versioni',
+    versionsHint:
+      'Pubblicare contenuto diverso dall’originale aggiunge qui una versione.',
+    current: 'Attuale',
+    withdraw: 'Ritira la scheda…',
+    withdrawTitle: ({ name }) => `Ritirare «${name}»?`,
+    withdrawBody:
+      'Esce dallo Store. Chi lo usa già conserva la propria copia.',
+    withdrawn: 'Ritirato dallo Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Modello di design', workflow: 'Flusso di lavoro' },
+  },
+  report: {
+    entry: 'Segnala',
+    title: ({ name }) => `Segnalare «${name}»?`,
+    subtitle: 'Va ai moderatori dello Store. Chi l’ha creato non sa chi l’ha segnalato.',
+    kinds: {
+      abuse: { title: 'Spam o abuso', description: 'Ingannevole, pubblicato per promuovere altro o molesto.' },
+      malware: { title: 'Dannoso o pericoloso', description: 'Malware, passaggi che rubano segreti o qualcosa di pericoloso.' },
+      impersonation: { title: 'Furto d’identità', description: 'Si spaccia per un’altra persona, Team o progetto.' },
+      copyright_dmca: { title: 'Copyright', description: 'Copia il tuo lavoro senza permesso.' },
+    },
+    detailsLabel: 'Qual è il problema',
+    detailsHint: 'I moderatori lo leggono. Per il copyright, indica il tuo nome legale completo e un link all’opera originale.',
+    copyrightConsent: 'Ritengo in buona fede che questo uso non sia autorizzato e che i dati siano corretti.',
+    send: 'Invia segnalazione',
+    sent: 'Segnalazione inviata ai moderatori dello Store',
+    failed: 'Impossibile inviare la segnalazione. Riprova.',
+  },
+  listing: {
+    restrictedTitle: 'Limitato dai moderatori dello Store',
+    restrictedFallback: 'Questa scheda è in revisione.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usi`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} follower` : `${shown} follower`),
+    previewUnavailable: 'Qui non è disponibile un’anteprima visiva.',
+    exactContent: 'Contenuto pubblico esatto',
+  },
+};
+
+const ja: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Store に公開',
+    title: 'Store に公開',
+    subtitle: ({ name }) =>
+      `誰でも見つけて、使って、リミックスできる公開コピーです。「${name}」は非公開のままです。`,
+    titleLabel: 'タイトル',
+    summaryLabel: '概要',
+    summaryHint: '1〜2 文で。Store と検索に表示されます。',
+    descriptionLabel: '説明',
+    descriptionHint:
+      '掲載ページの内容です。書きながら書式を整えるか、Raw Markdown に切り替えてください。',
+    tagsLabel: 'タグ',
+    tagsHint: 'タグはカンマで区切ります。',
+    licenceLabel: 'ライセンス',
+    licenceHint:
+      'コピーを受け取った人にできることです。あとから「自分の掲載」で変更できます。',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'あなたのクレジットを表示すれば、誰でも使って改変できます。',
+      },
+      cc0: {
+        title: 'CC0',
+        description: '権利を主張しません。誰でも自由に使えます。',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          '制約の少ないライセンス。コード、トークン、ワークフローでよく選ばれます。',
+      },
+      custom: {
+        title: '独自の条件',
+        description: '使いたいライセンスの名前を入力します。',
+      },
+    },
+    customLicenceLabel: 'ライセンス名',
+    bylineLabel: '公開する表記名',
+    bylineHint:
+      '掲載に表示されるあなたの名前です。公開プロフィールを公開している場合は、そこに表示される名前を使ってください。',
+    previewTitle: 'プレビュー',
+    previewHint: 'Store での見え方',
+    contentTitle: '公開される内容',
+    contentHint: 'ほかの人が開くそのままのコピーです。',
+    visibility: '公開範囲',
+    visibilityValue: '公開 · 暗号化なし',
+    byline: '表記名',
+    licence: 'ライセンス',
+    listedOn: '掲載先',
+    listedOnValue: 'この Home のコミュニティインデックス',
+    link: 'リンク',
+    version: 'バージョン',
+    removedTitle: '先に削除されるもの',
+    removedHint: 'Home の外には出ません',
+    removedNothing: '削除するものはありません。すべて公開される前提です。',
+    consent: 'このコピーが公開され、暗号化されないことを理解しました',
+    consentAs: ({ name }) => `このコピーが公開され、暗号化されないことを理解しました（公開名「${name}」）`,
+    primary: '公開',
+    liveTitle: ({ name }) => `「${name}」を公開しました`,
+    liveSubtitle:
+      '誰でも見つけて、使って、リミックスできます。詳細は「自分の掲載」からいつでも変更できます。内容を変更すると新しいバージョンが公開されます。',
+    openMyListings: '「自分の掲載」で編集',
+    errors: {
+      slug_taken:
+        'このタイトルのリンクはすでに別の掲載で使われています。タイトルを変えてください。',
+      version_exists: 'このバージョンはすでに公開されています。',
+      byline_changed:
+        '公開プロフィールに別の名前が表示されています。その名前を表記名にしてください。',
+      invalid_payload: 'Store がこの内容を受け付けられませんでした。',
+      listing_unavailable: 'この掲載は現在変更できません。',
+      not_found: 'この Home では Store への公開がオフになっています。',
+      too_large: 'サイズが大きすぎて公開できません。',
+      failed: '公開が完了しませんでした。もう一度お試しください。',
+      quota_exceeded: ({ used, limit }) =>
+        `公開には残りの容量より多くのストレージが必要です（${limit} 中 ${used} 使用中）。`,
+    },
+  },
+  mine: {
+    title: '自分の掲載',
+    subtitle: '公開したもの、掲載先、そして他の人の使われ方。',
+    empty: 'まだ何も公開していません',
+    emptyHint:
+      'デザイン、パック、ワークフローを開き、「共有」から「Store に公開」を選びます。',
+    loadFailed: '掲載を読み込めませんでした。',
+    status: { live: '公開中', restricted: '制限中', withdrawn: '取り下げ済み' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => `報告 ${count} 件`,
+    restrictedTitle: ({ name }) => `${name} は制限されています`,
+    restrictedBody: ({ reason }) =>
+      `${reason} フォロワーはコピーをそのまま使えます。運営者に再確認を依頼できます。`,
+    appeal: '異議申し立てまたは反対通知を送る',
+    appealTitle: 'この制限に異議を申し立てる',
+    appealHint:
+      '掲載を復元すべき理由を運営者に伝えてください。著作権に関する通知の場合、これがあなたの反対通知になります。',
+    appealLabel: 'あなたの主張',
+    appealSend: '送信',
+    appealSent: '送信しました。運営者が再確認します。',
+    detailsTitle: '詳細',
+    detailsHint: '詳細を保存しても新しいバージョンは公開されません。',
+    save: '詳細を保存',
+    saved: '詳細を保存しました',
+    kindLabel: '種類',
+    kindLocked:
+      '最初に公開したときに決まります。別の種類を公開するには、新しい掲載を作成してください。',
+    versionsTitle: 'バージョン',
+    versionsHint:
+      '元の内容から変更して公開すると、ここにバージョンが追加されます。',
+    current: '現在',
+    withdraw: '掲載を取り下げる…',
+    withdrawTitle: ({ name }) => `「${name}」を取り下げますか？`,
+    withdrawBody:
+      'Store から外れます。すでに使っている人はコピーをそのまま使えます。',
+    withdrawn: 'Store から取り下げました',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'デザインテンプレート', workflow: 'ワークフロー' },
+  },
+  report: {
+    entry: '報告',
+    title: ({ name }) => `「${name}」を報告しますか？`,
+    subtitle: 'Store のモデレーターに届きます。作成者に報告者は伝わりません。',
+    kinds: {
+      abuse: { title: 'スパム・迷惑行為', description: '誤解を招く内容、別のものの宣伝、嫌がらせ。' },
+      malware: { title: '有害・危険', description: 'マルウェア、秘密情報を盗む手順、安全でないもの。' },
+      impersonation: { title: 'なりすまし', description: '別の人、Team、プロジェクトを装っています。' },
+      copyright_dmca: { title: '著作権', description: 'あなたの作品を許可なくコピーしています。' },
+    },
+    detailsLabel: '問題の内容',
+    detailsHint: 'モデレーターが読みます。著作権の場合は、正式な氏名と元の作品へのリンクを書いてください。',
+    copyrightConsent: 'この利用が許可されていないと誠実に信じており、記載内容は正確です。',
+    send: '報告を送信',
+    sent: 'Store のモデレーターに報告を送りました',
+    failed: '報告を送信できませんでした。もう一度お試しください。',
+  },
+  listing: {
+    restrictedTitle: 'Store のモデレーターにより制限中',
+    restrictedFallback: 'この掲載は審査中です。',
+    uses: ({ shown }) => `${shown}回利用`,
+    followers: ({ shown }) => `${shown}人のフォロワー`,
+    previewUnavailable: 'ここではビジュアルプレビューを表示できません。',
+    exactContent: '公開される内容そのもの',
+  },
+};
+
+const pl: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Opublikuj w Store',
+    title: 'Opublikuj w Store',
+    subtitle: ({ name }) =>
+      `Publiczna kopia, którą każdy może znaleźć, używać i remiksować. „${name}” pozostaje prywatne.`,
+    titleLabel: 'Tytuł',
+    summaryLabel: 'Podsumowanie',
+    summaryHint: 'Jedno lub dwa zdania. Widoczne w Store i w wyszukiwaniu.',
+    descriptionLabel: 'Opis',
+    descriptionHint:
+      'Strona wpisu. Formatuj tekst w trakcie pisania albo przełącz na surowy Markdown.',
+    tagsLabel: 'Tagi',
+    tagsHint: 'Oddzielaj tagi przecinkami.',
+    licenceLabel: 'Licencja',
+    licenceHint:
+      'Co inni mogą zrobić ze swoją kopią. Możesz ją zmienić później w Moich wpisach.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Każdy może tego używać i to adaptować, podając Ciebie jako autora.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Bez zastrzeżonych praw. Każdy może używać tego do czegokolwiek.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Liberalna. Zwykły wybór dla kodu, tokenów i przepływów pracy.',
+      },
+      custom: {
+        title: 'Własne warunki',
+        description: 'Podaj nazwę licencji, której chcesz użyć.',
+      },
+    },
+    customLicenceLabel: 'Nazwa licencji',
+    bylineLabel: 'Publiczny podpis',
+    bylineHint:
+      'Jak Twoje imię i nazwisko wyświetla się we wpisie. Jeśli masz opublikowany profil publiczny, użyj nazwy, którą pokazuje.',
+    previewTitle: 'Podgląd',
+    previewHint: 'Tak wygląda w Store',
+    contentTitle: 'Co zostanie opublikowane',
+    contentHint: 'Dokładna kopia, którą otworzą inni.',
+    visibility: 'Widoczność',
+    visibilityValue: 'Publiczne · bez szyfrowania',
+    byline: 'Podpis',
+    licence: 'Licencja',
+    listedOn: 'Wystawione w',
+    listedOnValue: 'Indeksie Społeczności tego Home',
+    link: 'Link',
+    version: 'Wersja',
+    removedTitle: 'Najpierw usunięte',
+    removedHint: 'Nigdy nie opuszcza Twojego Home',
+    removedNothing: 'Nie ma nic do usunięcia. Wszystko ma być publiczne.',
+    consent: 'Rozumiem, że ta kopia jest publiczna i nieszyfrowana',
+    consentAs: ({ name }) => `Rozumiem, że ta kopia jest publiczna i niezaszyfrowana, publikowana jako “${name}”`,
+    primary: 'Opublikuj',
+    liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
+    liveSubtitle:
+      'Każdy może to znaleźć, używać i remiksować. Zmieniaj szczegóły w dowolnej chwili w Moich wpisach; zmiana treści publikuje nową wersję.',
+    openMyListings: 'Edytuj w Moich wpisach',
+    errors: {
+      slug_taken:
+        'Inny wpis już używa linku z tego tytułu. Zmień tytuł.',
+      version_exists: 'Ta wersja jest już opublikowana.',
+      byline_changed:
+        'Twój profil publiczny pokazuje inną nazwę. Użyj jej jako podpisu.',
+      invalid_payload: 'Store nie mógł przyjąć tej treści.',
+      listing_unavailable: 'Ten wpis nie przyjmuje teraz zmian.',
+      not_found: 'Publikowanie w Store jest wyłączone w tym Home.',
+      too_large: 'To jest zbyt duże, by opublikować.',
+      failed: 'Publikowanie nie zakończyło się. Spróbuj ponownie.',
+      quota_exceeded: ({ used, limit }) =>
+        `Publikowanie wymaga więcej miejsca, niż Ci zostało (wykorzystano ${used} z ${limit}).`,
+    },
+  },
+  mine: {
+    title: 'Moje wpisy',
+    subtitle: 'Co publikujesz, gdzie to jest wystawione i co ludzie z tym robią.',
+    empty: 'Nic jeszcze nie opublikowano',
+    emptyHint:
+      'Otwórz projekt, pakiet lub przepływ pracy, wybierz Udostępnij, a potem Opublikuj w Store.',
+    loadFailed: 'Nie udało się wczytać Twoich wpisów.',
+    status: { live: 'Aktywny', restricted: 'Ograniczony', withdrawn: 'Wycofany' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => {
+      if (count === 1) return '1 zgłoszenie';
+      const lastTwo = count % 100;
+      const last = count % 10;
+      return last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)
+        ? `${count} zgłoszenia`
+        : `${count} zgłoszeń`;
+    },
+    restrictedTitle: ({ name }) => `${name} jest ograniczony`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Obserwujący zachowują swoje kopie. Możesz poprosić operatora o ponowne sprawdzenie.`,
+    appeal: 'Wyślij odwołanie lub sprzeciw',
+    appealTitle: 'Odwołaj się od tego ograniczenia',
+    appealHint:
+      'Napisz operatorowi, dlaczego wpis powinien zostać przywrócony. W przypadku zgłoszenia praw autorskich to jest Twój sprzeciw.',
+    appealLabel: 'Twoje oświadczenie',
+    appealSend: 'Wyślij',
+    appealSent: 'Wysłano. Operator sprawdzi to ponownie.',
+    detailsTitle: 'Szczegóły',
+    detailsHint: 'Zapisanie szczegółów nie publikuje nowej wersji.',
+    save: 'Zapisz szczegóły',
+    saved: 'Szczegóły zapisane',
+    kindLabel: 'Rodzaj',
+    kindLocked:
+      'Ustalany przy pierwszej publikacji. Aby opublikować inny rodzaj, dodaj nowy wpis.',
+    versionsTitle: 'Wersje',
+    versionsHint:
+      'Opublikowanie zmienionej treści względem oryginału dodaje tutaj wersję.',
+    current: 'Bieżąca',
+    withdraw: 'Wycofaj wpis…',
+    withdrawTitle: ({ name }) => `Wycofać „${name}”?`,
+    withdrawBody:
+      'Zniknie ze Store. Osoby, które już z niego korzystają, zachowają swoje kopie.',
+    withdrawn: 'Wycofano ze Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Szablon projektu', workflow: 'Przepływ pracy' },
+  },
+  report: {
+    entry: 'Zgłoś',
+    title: ({ name }) => `Zgłosić „${name}”?`,
+    subtitle: 'Trafia do moderatorów Store. Twórca nie dowie się, kto zgłosił.',
+    kinds: {
+      abuse: { title: 'Spam lub nadużycie', description: 'Wprowadza w błąd, promuje coś innego lub nęka.' },
+      malware: { title: 'Szkodliwe lub niebezpieczne', description: 'Złośliwe oprogramowanie, kroki kradnące sekrety lub coś niebezpiecznego.' },
+      impersonation: { title: 'Podszywanie się', description: 'Udaje inną osobę, Team lub projekt.' },
+      copyright_dmca: { title: 'Prawa autorskie', description: 'Kopiuje twoją pracę bez zgody.' },
+    },
+    detailsLabel: 'Na czym polega problem',
+    detailsHint: 'Czytają to moderatorzy. W sprawie praw autorskich podaj pełne imię i nazwisko oraz link do oryginału.',
+    copyrightConsent: 'W dobrej wierze uważam, że to użycie nie jest dozwolone, a dane są prawdziwe.',
+    send: 'Wyślij zgłoszenie',
+    sent: 'Zgłoszenie wysłane do moderatorów Store',
+    failed: 'Nie udało się wysłać zgłoszenia. Spróbuj ponownie.',
+  },
+  listing: {
+    restrictedTitle: 'Ograniczone przez moderatorów Store',
+    restrictedFallback: 'Ta pozycja jest sprawdzana.',
+    uses: ({ count, shown }) => {
+      if (count === 1) return `${shown} użycie`;
+      const lastTwo = count % 100;
+      const last = count % 10;
+      return last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)
+        ? `${shown} użycia`
+        : `${shown} użyć`;
+    },
+    followers: ({ count, shown }) => {
+      if (count === 1) return `${shown} obserwujący`;
+      const lastTwo = count % 100;
+      const last = count % 10;
+      return last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)
+        ? `${shown} obserwujących`
+        : `${shown} obserwujących`;
+    },
+    previewUnavailable: 'Podgląd wizualny nie jest tu dostępny.',
+    exactContent: 'Dokładna treść publiczna',
+  },
+};
+
+const pt: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Publicar na Store',
+    title: 'Publicar na Store',
+    subtitle: ({ name }) =>
+      `Uma cópia pública que qualquer pessoa pode encontrar, usar e remixar. “${name}” continua privado.`,
+    titleLabel: 'Título',
+    summaryLabel: 'Resumo',
+    summaryHint: 'Uma ou duas frases. Aparece na Store e na pesquisa.',
+    descriptionLabel: 'Descrição',
+    descriptionHint:
+      'A página da listagem. Formate enquanto escreve ou mude para Markdown bruto.',
+    tagsLabel: 'Etiquetas',
+    tagsHint: 'Separe as etiquetas com vírgulas.',
+    licenceLabel: 'Licença',
+    licenceHint:
+      'O que as pessoas podem fazer com a cópia delas. Você pode mudar depois em Minhas listagens.',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Qualquer pessoa pode usar e adaptar, dando crédito a você.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Sem direitos reservados. Qualquer pessoa pode usar para qualquer fim.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Permissiva. A escolha habitual para código, tokens e fluxos de trabalho.',
+      },
+      custom: {
+        title: 'Termos próprios',
+        description: 'Indique a licença que você quer usar.',
+      },
+    },
+    customLicenceLabel: 'Nome da licença',
+    bylineLabel: 'Assinatura pública',
+    bylineHint:
+      'Como seu nome aparece na listagem. Com um perfil público publicado, use o nome que ele mostra.',
+    previewTitle: 'Pré-visualização',
+    previewHint: 'Como aparece na Store',
+    contentTitle: 'O que é publicado',
+    contentHint: 'A cópia exata que as pessoas vão abrir.',
+    visibility: 'Visibilidade',
+    visibilityValue: 'Pública · sem criptografia',
+    byline: 'Assinatura',
+    licence: 'Licença',
+    listedOn: 'Listado em',
+    listedOnValue: 'O índice da Comunidade deste Home',
+    link: 'Link',
+    version: 'Versão',
+    removedTitle: 'Removido antes',
+    removedHint: 'Nunca sai do seu Home',
+    removedNothing: 'Nada para remover. Tudo foi feito para ser público.',
+    consent: 'Entendo que esta cópia é pública e não é criptografada',
+    consentAs: ({ name }) => `Entendo que esta cópia é pública e não está criptografada, publicada como “${name}”`,
+    primary: 'Publicar',
+    liveTitle: ({ name }) => `“${name}” está no ar`,
+    liveSubtitle:
+      'Qualquer pessoa pode encontrar, usar e remixar. Altere os detalhes quando quiser em Minhas listagens; mudar o conteúdo publica uma nova versão.',
+    openMyListings: 'Editar em Minhas listagens',
+    errors: {
+      slug_taken:
+        'Outra listagem já usa o link deste título. Mude o título.',
+      version_exists: 'Esta versão já está publicada.',
+      byline_changed:
+        'Seu perfil público mostra outro nome. Use esse nome como assinatura.',
+      invalid_payload: 'A Store não conseguiu aceitar este conteúdo.',
+      listing_unavailable: 'Esta listagem não aceita alterações agora.',
+      not_found: 'A publicação na Store está desativada neste Home.',
+      too_large: 'É grande demais para publicar.',
+      failed: 'A publicação não foi concluída. Tente de novo.',
+      quota_exceeded: ({ used, limit }) =>
+        `Publicar precisa de mais espaço do que o que resta (${used} de ${limit} em uso).`,
+    },
+  },
+  mine: {
+    title: 'Minhas listagens',
+    subtitle: 'O que você publica, onde está listado e o que as pessoas fazem com isso.',
+    empty: 'Nada publicado ainda',
+    emptyHint:
+      'Abra um design, pacote ou fluxo de trabalho, escolha Compartilhar e depois Publicar na Store.',
+    loadFailed: 'Não foi possível carregar suas listagens.',
+    status: { live: 'No ar', restricted: 'Restrita', withdrawn: 'Retirada' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => (count === 1 ? '1 denúncia' : `${count} denúncias`),
+    restrictedTitle: ({ name }) => `${name} está restrito`,
+    restrictedBody: ({ reason }) =>
+      `${reason} Quem o segue mantém suas cópias. Você pode pedir a um operador que analise de novo.`,
+    appeal: 'Enviar recurso ou contranotificação',
+    appealTitle: 'Recorrer desta restrição',
+    appealHint:
+      'Conte ao operador por que a listagem deve ser restaurada. Em um aviso de direitos autorais, esta é a sua contranotificação.',
+    appealLabel: 'Sua declaração',
+    appealSend: 'Enviar',
+    appealSent: 'Enviado. Um operador vai analisar de novo.',
+    detailsTitle: 'Detalhes',
+    detailsHint: 'Salvar os detalhes não publica uma nova versão.',
+    save: 'Salvar detalhes',
+    saved: 'Detalhes salvos',
+    kindLabel: 'Tipo',
+    kindLocked:
+      'Definido na primeira publicação. Para publicar outro tipo, crie uma nova listagem.',
+    versionsTitle: 'Versões',
+    versionsHint:
+      'Publicar um conteúdo diferente do original adiciona uma versão aqui.',
+    current: 'Atual',
+    withdraw: 'Retirar listagem…',
+    withdrawTitle: ({ name }) => `Retirar “${name}”?`,
+    withdrawBody:
+      'Ela sai da Store. Quem já usa mantém a própria cópia.',
+    withdrawn: 'Retirada da Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Modelo de design', workflow: 'Fluxo de trabalho' },
+  },
+  report: {
+    entry: 'Denunciar',
+    title: ({ name }) => `Denunciar “${name}”?`,
+    subtitle: 'Vai para os moderadores da Store. O criador não sabe quem denunciou.',
+    kinds: {
+      abuse: { title: 'Spam ou abuso', description: 'Enganoso, publicado para promover outra coisa ou assediador.' },
+      malware: { title: 'Nocivo ou inseguro', description: 'Malware, passos que roubam segredos ou algo inseguro.' },
+      impersonation: { title: 'Falsificação de identidade', description: 'Finge ser outra pessoa, Team ou projeto.' },
+      copyright_dmca: { title: 'Direitos autorais', description: 'Copia o seu trabalho sem permissão.' },
+    },
+    detailsLabel: 'Qual é o problema',
+    detailsHint: 'Os moderadores leem isto. Para direitos autorais, inclua o seu nome legal completo e um link para a obra original.',
+    copyrightConsent: 'Acredito de boa-fé que este uso não está autorizado e que os dados estão corretos.',
+    send: 'Enviar denúncia',
+    sent: 'Denúncia enviada aos moderadores da Store',
+    failed: 'Não foi possível enviar a denúncia. Tente novamente.',
+  },
+  listing: {
+    restrictedTitle: 'Restrito pelos moderadores da Store',
+    restrictedFallback: 'Esta listagem está em análise.',
+    uses: ({ count, shown }) => (count === 1 ? `${shown} uso` : `${shown} usos`),
+    followers: ({ count, shown }) => (count === 1 ? `${shown} seguidor` : `${shown} seguidores`),
+    previewUnavailable: 'Não há pré-visualização visual aqui.',
+    exactContent: 'Conteúdo público exato',
+  },
+};
+
+const ru: StoreCommunityTranslation = {
+  publish: {
+    entry: 'Опубликовать в Store',
+    title: 'Публикация в Store',
+    subtitle: ({ name }) =>
+      `Публичная копия, которую каждый может найти, использовать и ремиксовать. «${name}» остаётся приватным.`,
+    titleLabel: 'Название',
+    summaryLabel: 'Краткое описание',
+    summaryHint: 'Одно-два предложения. Показывается в Store и в поиске.',
+    descriptionLabel: 'Описание',
+    descriptionHint:
+      'Страница публикации. Оформляйте текст по ходу или переключитесь на исходный Markdown.',
+    tagsLabel: 'Теги',
+    tagsHint: 'Разделяйте теги запятыми.',
+    licenceLabel: 'Лицензия',
+    licenceHint:
+      'Что люди могут делать со своей копией. Позже её можно изменить в разделе «Мои публикации».',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: 'Любой может использовать и адаптировать, указав вас как автора.',
+      },
+      cc0: {
+        title: 'CC0',
+        description: 'Все права не защищены. Любой может использовать для чего угодно.',
+      },
+      mit: {
+        title: 'MIT',
+        description:
+          'Свободная лицензия. Обычный выбор для кода, токенов и рабочих процессов.',
+      },
+      custom: {
+        title: 'Свои условия',
+        description: 'Укажите название лицензии, которую хотите использовать.',
+      },
+    },
+    customLicenceLabel: 'Название лицензии',
+    bylineLabel: 'Публичная подпись',
+    bylineHint:
+      'Как ваше имя отображается в публикации. Если у вас есть опубликованный публичный профиль, используйте имя из него.',
+    previewTitle: 'Предпросмотр',
+    previewHint: 'Как это выглядит в Store',
+    contentTitle: 'Что будет опубликовано',
+    contentHint: 'Точная копия, которую откроют люди.',
+    visibility: 'Видимость',
+    visibilityValue: 'Публично · без шифрования',
+    byline: 'Подпись',
+    licence: 'Лицензия',
+    listedOn: 'Размещено в',
+    listedOnValue: 'Индексе сообщества этого Home',
+    link: 'Ссылка',
+    version: 'Версия',
+    removedTitle: 'Сначала удалено',
+    removedHint: 'Никогда не покидает ваш Home',
+    removedNothing: 'Удалять нечего. Всё это предназначено для публичного доступа.',
+    consent: 'Я понимаю, что эта копия публична и не зашифрована',
+    consentAs: ({ name }) => `Я понимаю, что эта копия публичная и не зашифрована, под именем “${name}”`,
+    primary: 'Опубликовать',
+    liveTitle: ({ name }) => `«${name}» опубликовано`,
+    liveSubtitle:
+      'Каждый может найти, использовать и ремиксовать. Меняйте детали в любое время в разделе «Мои публикации»; изменение содержимого публикует новую версию.',
+    openMyListings: 'Изменить в «Моих публикациях»',
+    errors: {
+      slug_taken:
+        'Ссылка из этого названия уже занята другой публикацией. Измените название.',
+      version_exists: 'Эта версия уже опубликована.',
+      byline_changed:
+        'В вашем публичном профиле указано другое имя. Используйте его как подпись.',
+      invalid_payload: 'Store не смог принять это содержимое.',
+      listing_unavailable: 'Эту публикацию сейчас нельзя менять.',
+      not_found: 'Публикация в Store отключена в этом Home.',
+      too_large: 'Слишком большой объём для публикации.',
+      failed: 'Публикация не завершилась. Попробуйте ещё раз.',
+      quota_exceeded: ({ used, limit }) =>
+        `Для публикации нужно больше места, чем у вас осталось (использовано ${used} из ${limit}).`,
+    },
+  },
+  mine: {
+    title: 'Мои публикации',
+    subtitle: 'Что вы публикуете, где это размещено и что с этим делают люди.',
+    empty: 'Пока ничего не опубликовано',
+    emptyHint:
+      'Откройте дизайн, пакет или рабочий процесс, выберите «Поделиться», затем «Опубликовать в Store».',
+    loadFailed: 'Не удалось загрузить ваши публикации.',
+    status: { live: 'Опубликовано', restricted: 'Ограничено', withdrawn: 'Снято' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => {
+      const lastTwo = count % 100;
+      const last = count % 10;
+      if (last === 1 && lastTwo !== 11) return `${count} жалоба`;
+      if (last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)) return `${count} жалобы`;
+      return `${count} жалоб`;
+    },
+    restrictedTitle: ({ name }) => `${name} ограничено`,
+    restrictedBody: ({ reason }) =>
+      `${reason} У подписчиков остаются их копии. Вы можете попросить оператора посмотреть ещё раз.`,
+    appeal: 'Отправить апелляцию или встречное уведомление',
+    appealTitle: 'Оспорить это ограничение',
+    appealHint:
+      'Объясните оператору, почему публикацию нужно восстановить. Если это уведомление об авторских правах, здесь вы пишете встречное уведомление.',
+    appealLabel: 'Ваше заявление',
+    appealSend: 'Отправить',
+    appealSent: 'Отправлено. Оператор посмотрит ещё раз.',
+    detailsTitle: 'Детали',
+    detailsHint: 'Сохранение деталей не публикует новую версию.',
+    save: 'Сохранить детали',
+    saved: 'Детали сохранены',
+    kindLabel: 'Тип',
+    kindLocked:
+      'Задаётся при первой публикации. Чтобы опубликовать другой тип, создайте новую публикацию.',
+    versionsTitle: 'Версии',
+    versionsHint:
+      'Если опубликовать содержимое, отличающееся от оригинала, здесь появится версия.',
+    current: 'Текущая',
+    withdraw: 'Снять публикацию…',
+    withdrawTitle: ({ name }) => `Снять «${name}» с публикации?`,
+    withdrawBody:
+      'Она исчезнет из Store. У тех, кто уже ей пользуется, останутся их копии.',
+    withdrawn: 'Снято с публикации в Store',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: 'Шаблон дизайна', workflow: 'Рабочий процесс' },
+  },
+  report: {
+    entry: 'Пожаловаться',
+    title: ({ name }) => `Пожаловаться на «${name}»?`,
+    subtitle: 'Жалоба уйдёт модераторам Store. Автор не узнает, кто её отправил.',
+    kinds: {
+      abuse: { title: 'Спам или злоупотребление', description: 'Вводит в заблуждение, рекламирует другое или содержит травлю.' },
+      malware: { title: 'Вредно или опасно', description: 'Вредоносный код, шаги для кражи секретов или что-то опасное.' },
+      impersonation: { title: 'Выдача себя за другого', description: 'Выдаёт себя за другого человека, Team или проект.' },
+      copyright_dmca: { title: 'Авторское право', description: 'Копирует вашу работу без разрешения.' },
+    },
+    detailsLabel: 'В чём проблема',
+    detailsHint: 'Это читают модераторы. Для авторского права укажите полное имя и ссылку на оригинал.',
+    copyrightConsent: 'Я добросовестно считаю, что это использование не разрешено, и сведения верны.',
+    send: 'Отправить жалобу',
+    sent: 'Жалоба отправлена модераторам Store',
+    failed: 'Не удалось отправить жалобу. Попробуйте ещё раз.',
+  },
+  listing: {
+    restrictedTitle: 'Ограничено модераторами Store',
+    restrictedFallback: 'Эта позиция на проверке.',
+    uses: ({ count, shown }) => {
+      const lastTwo = count % 100;
+      const last = count % 10;
+      if (last === 1 && lastTwo !== 11) return `${shown} использование`;
+      if (last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)) return `${shown} использования`;
+      return `${shown} использований`;
+    },
+    followers: ({ count, shown }) => {
+      const lastTwo = count % 100;
+      const last = count % 10;
+      if (last === 1 && lastTwo !== 11) return `${shown} подписчик`;
+      if (last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14)) return `${shown} подписчика`;
+      return `${shown} подписчиков`;
+    },
+    previewUnavailable: 'Визуальный предпросмотр здесь недоступен.',
+    exactContent: 'Точное публичное содержимое',
+  },
+};
+
+const zhHans: StoreCommunityTranslation = {
+  publish: {
+    entry: '发布到 Store',
+    title: '发布到 Store',
+    subtitle: ({ name }) =>
+      `一份公开副本，任何人都能找到、使用和二次创作。「${name}」仍保持私密。`,
+    titleLabel: '标题',
+    summaryLabel: '摘要',
+    summaryHint: '一两句话。会显示在 Store 和搜索中。',
+    descriptionLabel: '描述',
+    descriptionHint: '条目的页面内容。可以边写边排版，也可以切换到原始 Markdown。',
+    tagsLabel: '标签',
+    tagsHint: '用逗号分隔标签。',
+    licenceLabel: '许可证',
+    licenceHint: '别人可以怎样使用他们的副本。之后可在“我的条目”中修改。',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: '任何人都可以使用和改编，但需要署上你的名字。',
+      },
+      cc0: {
+        title: 'CC0',
+        description: '不保留任何权利。任何人都可以随意使用。',
+      },
+      mit: {
+        title: 'MIT',
+        description: '宽松许可。代码、令牌和工作流的常见选择。',
+      },
+      custom: {
+        title: '自定义条款',
+        description: '填写你想使用的许可证名称。',
+      },
+    },
+    customLicenceLabel: '许可证名称',
+    bylineLabel: '公开署名',
+    bylineHint: '你的名字在条目中的显示方式。如果已发布公开资料，请使用资料中显示的名字。',
+    previewTitle: '预览',
+    previewHint: '在 Store 中的显示效果',
+    contentTitle: '发布的内容',
+    contentHint: '别人将打开的完整副本。',
+    visibility: '可见性',
+    visibilityValue: '公开 · 未加密',
+    byline: '署名',
+    licence: '许可证',
+    listedOn: '上架位置',
+    listedOnValue: '此 Home 的社区索引',
+    link: '链接',
+    version: '版本',
+    removedTitle: '会先移除',
+    removedHint: '绝不会离开你的 Home',
+    removedNothing: '没有需要移除的内容。这些内容本来就是要公开的。',
+    consent: '我明白此副本是公开的，且未加密',
+    consentAs: ({ name }) => `我了解此副本是公开且未加密的，署名为“${name}”`,
+    primary: '发布',
+    liveTitle: ({ name }) => `「${name}」已上线`,
+    liveSubtitle:
+      '任何人都能找到、使用和二次创作。可随时在“我的条目”中修改详情；修改内容会发布新版本。',
+    openMyListings: '在“我的条目”中编辑',
+    errors: {
+      slug_taken: '已有其他条目使用了此标题生成的链接。请修改标题。',
+      version_exists: '此版本已发布。',
+      byline_changed: '你的公开资料显示的是另一个名字。请使用该名字作为署名。',
+      invalid_payload: 'Store 无法接受此内容。',
+      listing_unavailable: '此条目目前无法修改。',
+      not_found: '此 Home 已关闭发布到 Store。',
+      too_large: '内容太大，无法发布。',
+      failed: '发布未完成。请重试。',
+      quota_exceeded: ({ used, limit }) =>
+        `发布所需的存储空间超出了剩余额度（已用 ${used}，共 ${limit}）。`,
+    },
+  },
+  mine: {
+    title: '我的条目',
+    subtitle: '你发布了什么、上架在哪里，以及大家怎么使用。',
+    empty: '还没有发布任何内容',
+    emptyHint: '打开一个设计、套件或工作流，选择“分享”，再选择“发布到 Store”。',
+    loadFailed: '无法加载你的条目。',
+    status: { live: '已上线', restricted: '受限', withdrawn: '已撤下' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => `${count} 条举报`,
+    restrictedTitle: ({ name }) => `${name} 已受限`,
+    restrictedBody: ({ reason }) =>
+      `${reason} 关注者会保留他们的副本。你可以请运营人员再看一看。`,
+    appeal: '提交申诉或反通知',
+    appealTitle: '对此限制提出申诉',
+    appealHint:
+      '请告诉运营人员为什么应该恢复此条目。如果是版权通知，这就是你的反通知。',
+    appealLabel: '你的说明',
+    appealSend: '发送',
+    appealSent: '已发送。运营人员会再看一看。',
+    detailsTitle: '详情',
+    detailsHint: '保存详情不会发布新版本。',
+    save: '保存详情',
+    saved: '详情已保存',
+    kindLabel: '类型',
+    kindLocked: '首次发布时确定。如需发布其他类型，请新建一个条目。',
+    versionsTitle: '版本',
+    versionsHint: '发布与原始内容不同的内容时，会在这里新增一个版本。',
+    current: '当前',
+    withdraw: '撤下条目…',
+    withdrawTitle: ({ name }) => `撤下「${name}」？`,
+    withdrawBody: '它会从 Store 中移除。已在使用的人会保留他们的副本。',
+    withdrawn: '已从 Store 撤下',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: '设计模板', workflow: '工作流' },
+  },
+  report: {
+    entry: '举报',
+    title: ({ name }) => `举报“${name}”？`,
+    subtitle: '将发送给 Store 审核员。创作者不会知道是谁举报的。',
+    kinds: {
+      abuse: { title: '垃圾内容或滥用', description: '误导、借机推广其他内容或骚扰。' },
+      malware: { title: '有害或不安全', description: '恶意软件、窃取密钥的步骤或任何不安全的内容。' },
+      impersonation: { title: '冒充', description: '冒充其他人、Team 或项目。' },
+      copyright_dmca: { title: '版权', description: '未经许可复制了你的作品。' },
+    },
+    detailsLabel: '问题说明',
+    detailsHint: '审核员会阅读这些内容。涉及版权时，请填写你的法定全名和原作品链接。',
+    copyrightConsent: '我善意地相信此使用未经授权，且所述信息准确。',
+    send: '发送举报',
+    sent: '举报已发送给 Store 审核员',
+    failed: '举报未能发送。请重试。',
+  },
+  listing: {
+    restrictedTitle: '已被 Store 审核员限制',
+    restrictedFallback: '此条目正在审核中。',
+    uses: ({ shown }) => `${shown}次使用`,
+    followers: ({ shown }) => `${shown}位关注者`,
+    previewUnavailable: '此处无法显示可视预览。',
+    exactContent: '确切的公开内容',
+  },
+};
+
+const zhHant: StoreCommunityTranslation = {
+  publish: {
+    entry: '發佈到 Store',
+    title: '發佈到 Store',
+    subtitle: ({ name }) =>
+      `一份公開副本，任何人都能找到、使用和二次創作。「${name}」仍保持私密。`,
+    titleLabel: '標題',
+    summaryLabel: '摘要',
+    summaryHint: '一兩句話。會顯示在 Store 和搜尋中。',
+    descriptionLabel: '說明',
+    descriptionHint: '項目的頁面內容。可以邊寫邊排版，也可以切換到原始 Markdown。',
+    tagsLabel: '標籤',
+    tagsHint: '用逗號分隔標籤。',
+    licenceLabel: '授權條款',
+    licenceHint: '別人可以如何使用他們的副本。之後可在「我的項目」中修改。',
+    licences: {
+      ccBy: {
+        title: 'CC BY 4.0',
+        description: '任何人都可以使用和改作，但需要標示你的名字。',
+      },
+      cc0: {
+        title: 'CC0',
+        description: '不保留任何權利。任何人都可以隨意使用。',
+      },
+      mit: {
+        title: 'MIT',
+        description: '寬鬆授權。程式碼、權杖和工作流程的常見選擇。',
+      },
+      custom: {
+        title: '自訂條款',
+        description: '填寫你想使用的授權條款名稱。',
+      },
+    },
+    customLicenceLabel: '授權條款名稱',
+    bylineLabel: '公開署名',
+    bylineHint: '你的名字在項目中的顯示方式。如果已發佈公開個人檔案，請使用檔案中顯示的名字。',
+    previewTitle: '預覽',
+    previewHint: '在 Store 中的顯示效果',
+    contentTitle: '發布的內容',
+    contentHint: '別人將開啟的完整副本。',
+    visibility: '可見性',
+    visibilityValue: '公開 · 未加密',
+    byline: '署名',
+    licence: '授權條款',
+    listedOn: '上架位置',
+    listedOnValue: '此 Home 的社群索引',
+    link: '連結',
+    version: '版本',
+    removedTitle: '會先移除',
+    removedHint: '絕不會離開你的 Home',
+    removedNothing: '沒有需要移除的內容。這些內容本來就是要公開的。',
+    consent: '我明白此副本是公開的，且未加密',
+    consentAs: ({ name }) => `我了解此副本是公開且未加密的，署名為「${name}」`,
+    primary: '發佈',
+    liveTitle: ({ name }) => `「${name}」已上線`,
+    liveSubtitle:
+      '任何人都能找到、使用和二次創作。可隨時在「我的項目」中修改詳細資料；修改內容會發佈新版本。',
+    openMyListings: '在「我的項目」中編輯',
+    errors: {
+      slug_taken: '已有其他項目使用了此標題產生的連結。請修改標題。',
+      version_exists: '此版本已發佈。',
+      byline_changed: '你的公開個人檔案顯示的是另一個名字。請使用該名字作為署名。',
+      invalid_payload: 'Store 無法接受此內容。',
+      listing_unavailable: '此項目目前無法修改。',
+      not_found: '此 Home 已關閉發佈到 Store。',
+      too_large: '內容太大，無法發佈。',
+      failed: '發佈未完成。請再試一次。',
+      quota_exceeded: ({ used, limit }) =>
+        `發佈所需的儲存空間超出了剩餘額度（已用 ${used}，共 ${limit}）。`,
+    },
+  },
+  mine: {
+    title: '我的項目',
+    subtitle: '你發佈了什麼、上架在哪裡，以及大家怎麼使用。',
+    empty: '還沒有發佈任何內容',
+    emptyHint: '打開一個設計、套件或工作流程，選擇「分享」，再選擇「發佈到 Store」。',
+    loadFailed: '無法載入你的項目。',
+    status: { live: '已上線', restricted: '受限', withdrawn: '已下架' },
+    row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    reports: ({ count }) => `${count} 則檢舉`,
+    restrictedTitle: ({ name }) => `${name} 已受限`,
+    restrictedBody: ({ reason }) =>
+      `${reason} 追蹤者會保留他們的副本。你可以請營運人員再看一看。`,
+    appeal: '提交申訴或反通知',
+    appealTitle: '對此限制提出申訴',
+    appealHint:
+      '請告訴營運人員為什麼應該恢復此項目。如果是著作權通知，這就是你的反通知。',
+    appealLabel: '你的說明',
+    appealSend: '傳送',
+    appealSent: '已傳送。營運人員會再看一看。',
+    detailsTitle: '詳細資料',
+    detailsHint: '儲存詳細資料不會發佈新版本。',
+    save: '儲存詳細資料',
+    saved: '詳細資料已儲存',
+    kindLabel: '類型',
+    kindLocked: '首次發佈時確定。如需發佈其他類型，請新增一個項目。',
+    versionsTitle: '版本',
+    versionsHint: '發佈與原始內容不同的內容時，會在這裡新增一個版本。',
+    current: '目前',
+    withdraw: '下架項目…',
+    withdrawTitle: ({ name }) => `下架「${name}」？`,
+    withdrawBody: '它會從 Store 中移除。已在使用的人會保留他們的副本。',
+    withdrawn: '已從 Store 下架',
+    versionLabel: ({ version }) => `v${version}`,
+    kinds: { designTemplate: '設計範本', workflow: '工作流程' },
+  },
+  report: {
+    entry: '檢舉',
+    title: ({ name }) => `檢舉「${name}」？`,
+    subtitle: '將傳送給 Store 審核員。創作者不會知道是誰檢舉的。',
+    kinds: {
+      abuse: { title: '垃圾內容或濫用', description: '誤導、藉機推廣其他內容或騷擾。' },
+      malware: { title: '有害或不安全', description: '惡意軟體、竊取密鑰的步驟或任何不安全的內容。' },
+      impersonation: { title: '冒充', description: '冒充其他人、Team 或專案。' },
+      copyright_dmca: { title: '著作權', description: '未經許可複製了你的作品。' },
+    },
+    detailsLabel: '問題說明',
+    detailsHint: '審核員會閱讀這些內容。涉及著作權時，請填寫你的法定全名和原作品連結。',
+    copyrightConsent: '我善意地相信此使用未經授權，且所述資訊正確。',
+    send: '傳送檢舉',
+    sent: '檢舉已傳送給 Store 審核員',
+    failed: '檢舉未能傳送。請再試一次。',
+  },
+  listing: {
+    restrictedTitle: '已被 Store 審核員限制',
+    restrictedFallback: '此項目正在審核中。',
+    uses: ({ shown }) => `${shown}次使用`,
+    followers: ({ shown }) => `${shown}位追蹤者`,
+    previewUnavailable: '此處無法顯示視覺預覽。',
+    exactContent: '確切的公開內容',
+  },
+};
+
+export const storeCommunityTranslations = {
+  en,
+  ca,
+  de,
+  es,
+  fr,
+  it,
+  ja,
+  pl,
+  pt,
+  ru,
+  zhHans,
+  zhHant,
+} as const satisfies Record<string, StoreCommunityTranslation>;

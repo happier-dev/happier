@@ -30,6 +30,8 @@ const authentication = createPresentUserSessionAccessAuthentication();
 
 function sealFor(recipientPublicKey: Uint8Array, dataKey: Uint8Array): Uint8Array<ArrayBuffer> {
     const sealed = sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'session',
+        suite: 'legacy',
         dataKey,
         recipientPublicKey,
         randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -72,7 +74,7 @@ describe("Session data-key envelope persistence (SQLite integration)", () => {
         await harness.resetDbTables([
             () => db.accountChange.deleteMany(),
             () => db.sessionDataKeyEnvelope.deleteMany(),
-            () => db.sessionShare.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: 'account' } }),
             () => db.session.deleteMany(),
             () => db.userRelationship.deleteMany(),
             () => db.account.deleteMany(),
@@ -141,6 +143,26 @@ describe("Session data-key envelope persistence (SQLite integration)", () => {
             select: { kind: true, entityId: true },
         });
         expect(changes).toEqual([{ kind: "session", entityId: session.id }]);
+    });
+
+    it("only accepts a SELF envelope from its admitted tuple writer and exposes it for local preview", async () => {
+        const owner = await createAccount("self-owner");
+        const session = await createSession(owner.id, "e2ee");
+        const contentRoot = tweetnacl.randomBytes(32);
+        const dataKey = tweetnacl.randomBytes(32);
+        const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+            suite: "self", purpose: "session", dataKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+        });
+        const attempt = { sessionId: session.id, recipientAccountId: owner.id, encryptedDataKey, markRecipientChanged: false };
+        await expect(inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, attempt)))
+            .resolves.toEqual({ ok: false, error: "invalid_envelope" });
+        await expect(inTx(tx => writeSessionDataKeyEnvelopeInTx(tx, { ...attempt, suite: "self" })))
+            .resolves.toEqual({ ok: true });
+        const row = await db.session.findUniqueOrThrow({
+            where: { id: session.id }, select: createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: owner.id }),
+        });
+        expect(projectViewerSessionDataKey(row)).toBe(encodeBase64(encryptedDataKey));
+        expect(resolveViewerSessionNotificationContentAvailability(row)).toBe(true);
     });
 
     it("raises the notification content ceiling only from the canonical recipient readiness result", async () => {
@@ -280,7 +302,7 @@ describe("Session data-key envelope persistence (SQLite integration)", () => {
 
         // No half-applied state: the recipient must not end up authorized with a
         // key they can never open.
-        expect(await db.sessionShare.count()).toBe(0);
+        expect(await db.sessionGrant.count({ where: { principalKind: 'account' } })).toBe(0);
         expect(await db.sessionDataKeyEnvelope.count({ where: { recipientAccountId: recipient.id } })).toBe(0);
     });
 

@@ -3,10 +3,75 @@ import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivit
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { reviewTriageRouteV1 } from '@happier-dev/triage-protocol/v1';
 
-import { createInboxItemRoute, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute } from './inboxItemFocus';
+import { createInboxItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
 
 describe('Home-qualified Inbox focus', () => {
+    it('opens Review attention on the canonical Review Artifact in the notice Home', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'plugin', pluginId: 'happier.triage', itemId: 'review-notice' },
+            page: { pageId: 'triage', subPath: reviewTriageRouteV1('review/one') },
+        } });
+        const route = resolveInboxItemPageRoute({ kind: 'notice', serverId: 'home', id: 'notice' }, { notice: header });
+        const url = new URL(route, 'https://happier.test');
+        expect(url.pathname).toBe('/artifacts/review%2Fone');
+        expect(url.searchParams.get('serverId')).toBe('home');
+    });
+    it('links the affected Environment from its service-health notice', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'service_health', subject: { kind: 'environment',
+                environmentId: 'environment', targetLinkId: 'runtime', condition: 'health' } },
+            healthPhase: 'open', page: { kind: 'host', page: 'environment', targetLinkId: 'runtime',
+                environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' } },
+        } });
+        const url = new URL(resolveInboxNoticeSubjectRoute(header)!, 'https://happier.test');
+        expect(url.pathname).toBe('/deployments/source');
+        expect(url.searchParams.get('deploymentEnvironment')).toBe('environment');
+        expect(url.searchParams.get('deployment')).toBeNull();
+    });
+    it('opens the exact failed receipt from a deployment notice', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'service_health', subject: { kind: 'environment',
+                environmentId: 'environment', targetLinkId: 'runtime', condition: 'deployment_failed' } },
+            healthPhase: 'open', page: { kind: 'host', page: 'environment',
+                environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+                targetLinkId: 'runtime', deploymentId: 'failed/receipt' },
+        } });
+        const route = resolveInboxItemPageRoute({ kind: 'notice', serverId: 'home', id: 'notice' }, { notice: header });
+        const url = new URL(route, 'https://happier.test');
+        expect(url.pathname).toBe('/deployments/source');
+        expect(url.searchParams.get('deployment')).toBe('failed/receipt');
+        expect(url.searchParams.get('deploymentEnvironment')).toBe('environment');
+    });
+    // A phone keeps a failed deploy's recovery choices: the Inbox hosts the receipt, whose header carries them.
+    // One destination per notice: a failed deploy's notice opens its receipt, whose header carries its recovery choices.
+    it('opens a deployment notice on its receipt whether or not it offers recovery choices, and finds it by deployment', () => {
+        const page = { kind: 'host', page: 'environment', targetLinkId: 'runtime', deploymentId: 'failed',
+            environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' } } as const;
+        const source = { kind: 'host', topic: 'service_health', subject: { kind: 'environment',
+            environmentId: 'environment', targetLinkId: 'runtime', condition: 'deployment_failed' } } as const;
+        const bare = createAccountNoticeArtifactFixture({ header: { source, healthPhase: 'open', page } });
+        const withChoices = createAccountNoticeArtifactFixture({ header: { source, healthPhase: 'open', page,
+            recoveryChoices: [{ actionId: 'deployments.rollback', label: 'Roll back to 309dea9', input: { serverId: 'home',
+                environmentId: 'environment', expectedRevision: 1, requestKey: 'recover', targetLinkId: 'runtime',
+                expectedTargetLinkRevision: 1, deploymentId: 'good', contentArtifactId: 'content', contentHeaderVersion: 1,
+                contentBodyVersion: 1 } }] } });
+        const focus = { kind: 'notice', serverId: 'home', id: 'notice' } as const;
+        const receipt = resolveInboxItemPageRoute(focus, { notice: bare.header });
+        expect(new URL(receipt, 'https://happier.test').searchParams.get('deployment')).toBe('failed');
+        expect(resolveInboxItemPageRoute(focus, { notice: withChoices.header })).toBe(receipt);
+        expect(findInboxDeploymentNotice([bare, withChoices], 'failed')).toBe(withChoices);
+        expect(findInboxDeploymentNotice([bare], 'failed')).toBeNull();
+        expect(findInboxDeploymentNotice([withChoices], 'other')).toBeNull();
+    });
+    it('opens a managed Machine on its exact Home through the existing page presenter', () => {
+        const focus = { kind: 'managed_machine', serverId: 'home:b', id: 'box/one' } as const;
+        const route = createInboxItemRoute(focus);
+        expect(readInboxItemFocus(route.params.item)).toEqual(focus);
+        expect(resolveInboxItemPageRoute(focus)).toBe('/settings/machines/managed/box%2Fone?serverId=home%3Ab');
+    });
     it('opens an Automation occurrence through the canonical Run route on the row Home', () => {
         const focus = { kind: 'automation_run', serverId: 'home-b', id: 'same-run', automationId: 'same-automation' } as const;
         expect(resolveInboxItemPageRoute(focus))
@@ -67,7 +132,7 @@ describe('Home-qualified Inbox focus', () => {
         const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
         const row = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'same-run' }), null);
         const item = { kind: 'workflow_run', key: 'run:same-run', runId: 'same-run', row,
-            heldStepLabel: null, heldStepLaneLabel: null } as const;
+            heldStepLabel: null, heldStepLaneLabel: null, heldStepNeed: null } as const;
         const focus = readInboxItemFocus(createInboxItemRoute({ kind: 'workflow_run', serverId: 'home-b', id: 'same-run' }).params.item);
         expect(isFocusedInboxWorkItem(item, focus, 'home-a')).toBe(false);
         expect(isFocusedInboxWorkItem(item, focus, 'home-b')).toBe(true);

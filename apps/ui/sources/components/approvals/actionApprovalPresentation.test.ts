@@ -2,15 +2,246 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { presentActionApproval, readActionApprovalSubject } from './actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readActionApprovalReview } from './actionApprovalReview';
+import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board/item';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
 
 describe('the shared Action approval presentation owner', () => {
+    it('names a reviewed document once, in its facts rather than the confirmation title', () => {
+        const spec = getActionSpec('artifact.public_link.revoke');
+        const actionArgs = spec.inputSchema.parse({ artifactId: 'release-notes', shareId: 'link-1' });
+        const input = { actionId: spec.id, kind: 'confirmation' as const, actionArgs, subject: 'Release notes',
+            preview: { summary: buildApprovalPreviewSummary(spec, actionArgs) } };
+        expect(readActionApprovalSubject(input)).toEqual({ kind: 'artifact', id: 'release-notes' });
+        expect(presentActionApproval(input).title).not.toContain('Release notes');
+        expect(presentActionApproval({ ...input, preview: undefined }).title).toContain('Release notes');
+        expect(presentActionApproval({ ...input, kind: undefined }).title).toContain('Release notes');
+    });
+    it('preserves standalone delete, provider removal and registry removal confirmations', () => {
+        for (const input of [
+            { actionId: 'artifact.delete', actionArgs: { artifactId: 'document-1' }, subject: 'Release notes' },
+            { actionId: 'providers.connections.delete', actionArgs: { action: 'delete', connectionId: 'provider-1' }, subject: 'Gateway' },
+            { actionId: 'registries.sources.delete', actionArgs: { sourceId: 'registry-1' }, subject: 'Registry' },
+        ]) {
+            const standalone = presentActionApproval(input);
+            expect(presentActionApproval({ ...input, kind: 'confirmation' }).title).toEqual(standalone.title);
+            expect(presentActionApproval({ ...input, kind: 'confirmation' }).summary).toEqual(standalone.summary);
+        }
+    });
+    it('never shows a person the agent instructions an Action declares, even when a receiver carries them as its summary', () => {
+        const deploy = getActionSpec('deployments.deploy');
+        const deployArgs = { serverId: 'home', environmentId: 'env-orders', targetLinkId: 'link-web-01' };
+        const agentText = deploy.inputHints?.description ?? deploy.description ?? '';
+        expect(agentText.length).toBeGreaterThan(0);
+        // Both receivers (WAVE-REVIEW F6): a host that passes the text as its authored summary, and a stored request
+        // whose preview carries it, read through the same reader the approval surfaces use.
+        const authored = presentActionApproval({ actionId: 'deployments.deploy', actionArgs: deployArgs, kind: 'confirmation',
+            authoredSummary: agentText });
+        expect(authored.summary).not.toBe(agentText);
+        const carried = readApprovalPreviewSummary({ summary: agentText }, { actionId: 'deployments.deploy', actionArgs: deployArgs });
+        expect(carried).not.toBe(agentText);
+        expect(carried).toBe(authored.summary);
+
+        const configure = getActionSpec('deployments.backups.configure');
+        const configureArgs = { serverId: 'home', environmentId: 'env-orders', expectedRevision: 1, intent: 'initializeAndSave',
+            configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'local' },
+                occurrenceId: 'local', config: { path: '/srv/backups/orders-api' } } };
+        const shown = presentActionApproval({ actionId: 'deployments.backups.configure', actionArgs: configureArgs, kind: 'confirmation',
+            authoredSummary: configure.inputHints?.description ?? configure.description });
+        expect(shown.summary).not.toBe(configure.inputHints?.description);
+        expect(shown.summary).not.toBe(configure.description);
+        // The person reads one consequence sentence; raw configuration stays under Technical details.
+        expect(shown.summary?.split(/(?<=\.)\s/u)).toHaveLength(1);
+        expect(configure.approvalPresentation?.technicalInputPaths).toEqual(expect.arrayContaining(['configuration']));
+    });
+
+    it('names a pressed contribution by its carried declaration, not the generic host Action', () => {
+        const actionArgs = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input: { itemId: 'LIN-482' } };
+        const preview = { actionId: 'action.invoke', actionArgs, summary: 'Invoke contributed action.',
+            contributedAction: { title: 'Change task status', confirmVerb: 'Change status',
+                description: 'Applies the selected status transition in its source.', fields: [] } };
+
+        expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
+            title: 'Change task status',
+            summary: 'Applies the selected status transition in its source.',
+            confirmLabel: 'Change status',
+        });
+    });
+
+    it.each(['en', 'fr'] as const)('names admitted Team membership operands and preserves authored copy in %s', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const actionArgs = { v: 1, teamId: 'team-product', accountId: 'account-grace', role: 'member', historyAccess: 'from_membership' };
+        const preview = { teamMemberPresentation: { teamId: actionArgs.teamId, accountId: actionArgs.accountId,
+            accountName: 'Grace', teamName: 'Product Team' } };
+        const presentation = presentActionApproval({ actionId: 'teams.members.add', actionArgs, preview });
+        expect(presentation.title).toContain('Grace');
+        expect(presentation.title).toContain('Product Team');
+        expect(presentation.summary).toBeNull();
+        expect(readActionApprovalSubject({ actionId: 'teams.members.add', actionArgs, preview })).toBeUndefined();
+        expect(readActionApprovalSubject({ actionId: 'teams.members.add', actionArgs }))
+            .toEqual({ kind: 'homeAccount', id: actionArgs.accountId });
+        expect(presentActionApproval({ actionId: 'teams.members.add', actionArgs, preview,
+            authoredSummary: 'Please review the membership first.' }).summary).toBe('Please review the membership first.');
+        expect(presentActionApproval({ actionId: 'teams.members.add', actionArgs: { ...actionArgs, accountId: 'another-person' }, preview }).title)
+            .not.toContain('Grace');
+    });
+
+    it('keeps a saved Start sentence separate from its shared credential notice', () => {
+        const actionArgs = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'example.agent', localId: 'agent' } } };
+        const preview = { teamCredentialSources: [{ teamId: 'team-build', resourceId: 'resource-work',
+            teamName: 'Build Team', accountName: 'Work account' }] };
+        const shown = presentActionApproval({ actionId: 'session.spawn_new', kind: 'confirmation', actionArgs, preview });
+        expect(shown.summary ?? '').not.toContain('Work account');
+        expect(readApprovalPreviewSummary({ ...preview, summary: 'Review this Start.\n\nUses Build Team’s shared Work account.' },
+            { actionId: 'session.spawn_new', actionArgs })).toBe('Review this Start.');
+    });
+    it('names Voice key binding and removal by their credential operation without changing retained approval semantics', () => {
+        const basis = { kind: 'voice_saved_secret', credentialSlotId: 'api-key',
+            expectedSettingsVersion: 1, expectedSecretId: null, expectedSecretUpdatedAt: null };
+        const binding = { anchor: 'voiceConversations.provider.acme.credential', input: {
+            ...basis, operation: 'bind', secretId: 'personal:key',
+        } };
+        const removal = { anchor: binding.anchor, input: { ...basis, operation: 'remove' } };
+        const chosen = presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs: binding });
+        expect(chosen.title).toBe(t('settingsVoice.local.voiceCredential.useSavedSecretTitle'));
+        expect(chosen.confirmLabel).toBe(chosen.title);
+        const removed = presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs: removal });
+        expect(removed.title).toBe(t('settingsVoice.local.voiceCredential.deleteTitle'));
+        expect(removed.confirmLabel).toBe(t('common.remove'));
+        expect(presentActionApproval({ actionId: 'settings.invoke', actionArgs: binding }).confirmLabel)
+            .toBe(t('approvals.approve'));
+        expect(presentActionApproval({ actionId: 'settings.invoke', kind: 'confirmation', actionArgs: {
+            anchor: binding.anchor, input: { ...basis, operation: 'bind' },
+        } }).title).not.toBe(chosen.title);
+    });
+    it.each(['en', 'fr'] as const)('discloses retained HTML copy network access and exact origins in %s', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const html = { v: 1, entrypoint: 'index.html', files: {
+            'index.html': { mime: 'text/html', contentBase64: 'PGI+aGk8L2I+' },
+        } };
+        const origins = ['https://api.example.com', 'https://cdn.example.com'];
+        const sourceKinds = ['hostedHtml', 'widget'] as const;
+        for (const kind of sourceKinds) {
+            for (const network of ['origins', 'open', 'none'] as const) {
+                const requestedCapabilities = network === 'origins' ? { networkOrigins: origins } : { network };
+                const item = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Forecast', frame: 'frameless',
+                    height: { mode: 'auto', fallback: 'regular' }, source: kind === 'hostedHtml'
+                        ? { kind, source: html, requestedCapabilities }
+                        : { kind, instance: { v: 1, id: 'copied', bindings: {}, networkOverride: requestedCapabilities,
+                            definition: { kind: 'inline', definition: { v: 1, id: 'copied', name: 'Forecast',
+                                sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+                                inputs: { fields: [] }, inputSchema: { type: 'object', properties: {} },
+                                provenance: { source: { kind: 'authored' } },
+                                body: { kind: 'html', source: html, requestedCapabilities: { networkOrigins: origins } },
+                            } } } } });
+                const actionArgs = { sessionId: 'destination', itemId: 'copied', expectedItemRevision: null,
+                    destination: 'board', placement: { tabId: 'overview', tabTitle: 'Overview' }, item,
+                    copySource: { serverId: 'home', sessionId: 'source', itemId: 'visual', expectedItemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ' } };
+                const presentation = presentActionApproval({ actionId: 'session.board.item.upsert', kind: 'confirmation', actionArgs });
+                if (network === 'origins') {
+                    for (const origin of origins) expect(presentation.summary).toContain(origin);
+                    expect(presentation.summary).toMatch(language === 'en' ? /keeps.*network/i : /conserve.*réseau/i);
+                } else if (network === 'open') {
+                    expect(presentation.summary).toMatch(language === 'en' ? /network.*any website/i : /réseau.*tout site/i);
+                } else {
+                    expect(presentation.summary).not.toMatch(/network|réseau/i);
+                    for (const origin of origins) expect(presentation.summary).not.toContain(origin);
+                }
+                expect(presentActionApproval({ actionId: 'session.board.item.upsert', kind: 'confirmation', actionArgs,
+                    authoredSummary: buildApprovalPreviewSummary(getActionSpec('session.board.item.upsert'), actionArgs) }))
+                    .toEqual(presentation);
+                expect(presentation.destructive).toBeUndefined();
+            }
+        }
+    });
+    it('names the person’s native confirmation by its Action while retaining the agent approval label', () => {
+        const input = { actionId: 'session.spawn_new', subject: 'NLDW6-3-11-20' };
+        expect(presentActionApproval({ ...input, kind: 'confirmation' }).confirmLabel).toBe('Create session');
+        expect(presentActionApproval(input).confirmLabel).toBe(t('approvals.approve'));
+        expect(presentActionApproval({ actionId: 'providers.connections.delete', kind: 'confirmation' }).confirmLabel)
+            .toBe(t('common.remove'));
+        expect(presentActionApproval({ actionId: 'example.plugin.action', authoredTitle: 'Publish report', kind: 'confirmation' }).confirmLabel)
+            .toBe('Publish report');
+    });
+    it('names the operation-read Action before its Machine subject', () => {
+        const spec = getActionSpec('action.operations.get');
+        const presentation = presentActionApproval({ actionId: spec.id, subject: 'NLDW6-3-11-20',
+            authoredTitle: 'NLDW6-3-11-20', actionArgs: {
+                serverId: 'home', machineId: 'machine', operationId: 'session-creation', waitForTerminal: true,
+            } });
+        expect(presentation.title).toContain(spec.title);
+        expect(presentation.title).toContain('NLDW6-3-11-20');
+    });
+    it('names an unrecognized approval by its Action identifier when no authored title exists', () => {
+        const actionId = 'example.plugin.action';
+        expect(presentActionApproval({ actionId, subject: 'NLDW6-3-11-20' }).title).toBe(actionId);
+    });
+    it.each(['en', 'fr'] as const)('presents registry removal consequences and its specific verb in %s', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const result = presentActionApproval({ actionId: 'registries.sources.delete', actionArgs: { sourceId: 'registry' } });
+        expect(result).toMatchObject({ confirmLabel: t('capabilities.registries.detail.remove'),
+            summary: t('capabilities.registries.detail.removeConfirm') });
+    });
+    it('removes a provider with one verb across its menu, confirmation title and button', () => {
+        const result = presentActionApproval({ actionId: 'providers.connections.delete',
+            actionArgs: { action: 'delete', connectionId: 'pc_harbor' }, subject: 'Harbor gateway' });
+        expect(result).toMatchObject({
+            title: t('actionPresentation.title', { actionId: 'providers.connections.delete',
+                source: t('settingsProviders.detail.deleteTitle'), subject: 'Harbor gateway' }),
+            summary: t('settingsProviders.detail.deleteDescription'),
+            confirmLabel: t('common.remove'),
+            destructive: true,
+        });
+    });
+    it('leaves the installation question to its review facts without repeating the title in a summary', () => {
+        const spec = getActionSpec('machines.managed.bootstrap.respond');
+        const actionArgs = spec.inputSchema.parse({ serverId: 'profile', homeId: 'home', managedId: 'managed',
+            operationId: 'operation', taskId: 'task', purpose: 'approve', approved: true,
+            prompt: { kind: 'ssh.trustHost', message: 'Trust this machine?', host: 'guest.example',
+                keyType: 'ssh-ed25519', fingerprint: 'SHA256:guest', existingFingerprint: null } });
+        expect(presentActionApproval({ actionId: spec.id, actionArgs }).summary).toBeNull();
+    });
+    it.each([
+        ['en', 'Delete view'], ['fr', 'Supprimer la vue'], ['de', 'Ansicht löschen'],
+        ['es', 'Eliminar vista'], ['it', 'Elimina vista'], ['pt', 'Excluir visualização'],
+        ['pl', 'Usuń widok'], ['ru', 'Удалить представление'], ['ja', 'ビューを削除'],
+        ['ca', 'Elimina la vista'], ['zh-Hans', '删除视图'], ['zh-Hant', '刪除檢視'],
+    ] as const)('names the destructive view deletion in %s through the Action declaration', async (language, verb) => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        expect(presentActionApproval({ actionId: 'widgets.area.layout.delete' }))
+            .toMatchObject({ title: verb, confirmLabel: verb });
+    });
+    it('keeps saved-result Clear consequences and target identity in shared confirmation presentation', async () => {
+        const actionArgs = getActionSpec('scm.diffSummary.result.clear').inputSchema.parse({ results: [{
+            cwd: '/repo', resultId: 'saved', expectedRevision: 1, comparisonId: 'comparison',
+        }] });
+        const presentation = presentActionApproval({ actionId: 'scm.diffSummary.result.clear', actionArgs,
+            subject: 'Studio', authoredSummary: 'Clear one saved result.' });
+        expect(presentation).toMatchObject({
+            title: t('walkthroughSettings.clearTitle'),
+            summary: t('walkthroughSettings.clearDescription', { machine: 'Studio' }),
+            confirmLabel: t('walkthroughSettings.clear'), destructive: true,
+        });
+        expect(presentActionApproval({ actionId: 'scm.diffSummary.result.clear', actionArgs }).summary)
+            .toBe(t('walkthroughSettings.clearDescription', { machine: t('machine.thisMachineInSentence') }));
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        expect(presentActionApproval({ actionId: 'scm.diffSummary.result.clear', actionArgs, subject: 'Studio' }))
+            .toMatchObject({ title: t('walkthroughSettings.clearTitle'),
+                summary: t('walkthroughSettings.clearDescription', { machine: 'Studio' }),
+                confirmLabel: t('walkthroughSettings.clear'), destructive: true });
+    });
+
     it('summarizes a declared Service Start by its Service and project, never by the agent-facing Action description', () => {
         const actionArgs = getActionSpec('localServices.launcher.start').inputSchema.parse({
             machineId: 'worker', targetId: 'project-service:a',
@@ -63,6 +294,23 @@ describe('the shared Action approval presentation owner', () => {
         expect(readActionApprovalReview({ ...request, actionArgs: {} }).workspaceFileSource).toBeNull();
         expect(readActionApprovalReview({ ...request, actionId: 'account.name.set', actionArgs: { name: 'Name' } }).workspaceFileSource).toBeNull();
     });
+    it('reviews a document proposal only after its passage has been resolved', () => {
+        const actionArgs = {
+            target: { ref: { kind: 'doc', artifactId: 'doc-a', serverId: 'home-a' },
+                revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 3 }, quote: 'Old' },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, before: 'Old', after: 'New', reason: 'Clarify the wording',
+            discussionRef: { serverId: 'home-a', discussionId: 'thread-a' }, localId: 'proposal-a',
+        };
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' },
+            actionId: 'doc.edit.propose', actionArgs, summary: 'Propose a document edit',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+                serverId: 'home-a', sessionId: 'session-a', machineId: 'machine-a', actionId: 'doc.edit.propose', requestId: 'proposal-a' },
+        });
+        expect(readActionApprovalReview(request)).toMatchObject({ simple: false, docEditProposal: actionArgs });
+        expect(readActionApprovalReview({ ...request, actionArgs: { discussionRef: actionArgs.discussionRef,
+            localId: actionArgs.localId, after: actionArgs.after } }).docEditProposal).toBeNull();
+    });
     it('shares full-review requirements with compact approval decisions', () => {
         const requestFor = (actionId: string, actionArgs: unknown, preview?: unknown) => ApprovalRequestV2Schema.parse({
             v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' },
@@ -113,10 +361,11 @@ describe('the shared Action approval presentation owner', () => {
         const reversible = readActionApprovalReview(requestFor('updates.batch.start'));
         expect(reversible.approveVerb).toBe('Update');
         expect(reversible.irreversible).toBe(false);
-        // An Action that declares no verb leaves each surface its own default word.
+        // No declared verb leaves each surface its default word; ownership transfer
+        // still requires the new owner's cooperation to undo (session-collaboration.md).
         const undeclared = readActionApprovalReview(requestFor('discussion.owner.transfer'));
         expect(undeclared.approveVerb).toBeNull();
-        expect(undeclared.irreversible).toBe(false);
+        expect(undeclared.irreversible).toBe(true);
     });
     it('retains captured widget and plugin-page names in a request preview across locales', async () => {
         const actionArgs = { ref: { surface: { serverId: 'home', accountId: 'account', owner: {
@@ -170,10 +419,18 @@ describe('the shared Action approval presentation owner', () => {
     });
 
     it('localizes the declared confirmation verb', async () => {
-        expect(presentActionApproval({ actionId: 'session.draft.delete' }).confirmLabel).toBe('Delete');
+        const deletions = ['session.draft.delete', 'workflow.run.delete', 'workflow.definition.delete',
+            'workflow.trigger.remove', 'artifact.delete'] as const;
+        for (const actionId of deletions) {
+            const presentation = presentActionApproval({ actionId });
+            expect(presentation.confirmLabel).toBe('Delete');
+            expect(presentation.destructive).toBe(true);
+        }
         await preloadTranslations('fr');
         setPreferredLanguageFromSettings('fr');
-        expect(presentActionApproval({ actionId: 'session.draft.delete' }).confirmLabel).toBe('Supprimer');
+        for (const actionId of deletions) {
+            expect(presentActionApproval({ actionId }).confirmLabel).toBe('Supprimer');
+        }
         // An id the catalog does not know has no Action title to borrow: the caller keeps its own default.
         expect(presentActionApproval({ actionId: 'plugin.unknown', authoredTitle: 'Do it' }).confirmLabel).toBeNull();
     });
@@ -184,13 +441,71 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'plugins.uninstall' }).destructive).toBe(true);
         // An update asks by policy, but is not declared irreversible.
         expect(presentActionApproval({ actionId: 'updates.batch.start' }).destructive).toBeFalsy();
+    it.each(['en', 'fr'] as const)('asks to remove a person from a Group in words, with its consequence and a destructive Remove, in %s', async language => {
+        await preloadTranslations(language);
+        setPreferredLanguageFromSettings(language);
+        const actionArgs = { v: 1, teamId: 'team-1', groupId: 'group-1', accountId: 'account-grace' };
+        // The person removed names the request, not the Team or Group it happens in.
+        expect(readActionApprovalSubject({ actionId: 'teams.groups.members.remove', actionArgs }))
+            .toEqual({ kind: 'account', id: 'account-grace' });
+        const confirmation = presentActionApproval({ actionId: 'teams.groups.members.remove', kind: 'confirmation',
+            actionArgs, subject: 'Grace' });
+        expect(confirmation).toEqual({
+            title: t('teams.groups.removeMemberTitle', { name: 'Grace' }),
+            summary: t('teams.groups.removeMemberBody'),
+            confirmLabel: t('common.remove'),
+            destructive: true,
+        });
+        expect(confirmation.title).not.toContain(getActionSpec('teams.groups.members.remove').title);
+        // A retained request keeps its approval title, and says the same consequence.
+        expect(presentActionApproval({ actionId: 'teams.groups.members.remove', actionArgs, subject: 'Grace' }).summary)
+            .toBe(t('teams.groups.removeMemberBody'));
+    });
+
     });
 
     it('uses declared irreversibility even when the UI does not ask by default', () => {
         // Explicit irreversibility applies even when the UI does not ask by default.
         expect(presentActionApproval({ actionId: 'session.delete' }).destructive).toBe(true);
-        for (const actionId of ['machines.terminal.open', 'session.draft.open', 'discussion.owner.transfer'] as const) {
+        expect(presentActionApproval({ actionId: 'discussion.owner.transfer' }).destructive).toBe(true);
+        for (const actionId of ['machines.terminal.open', 'session.draft.open'] as const) {
             expect(presentActionApproval({ actionId }).destructive, actionId).toBeFalsy();
+        }
+    });
+
+    it('archives a Team with a destructive verb, though a manager can restore it', () => {
+        // Archiving ends members' access, so its verb is destructive like its Settings trigger; it is not declared
+        // irreversible, so the confirmation never says it can't be undone.
+        expect(getActionSpec('teams.archive').irreversible).toBeUndefined();
+        expect(presentActionApproval({ actionId: 'teams.archive', kind: 'confirmation' }).destructive).toBe(true);
+        // Restoring gives access back: not destructive.
+        expect(presentActionApproval({ actionId: 'teams.restore', kind: 'confirmation' }).destructive).toBeFalsy();
+    });
+
+    it('says what Resume brings back and Refresh changes, in the reader language, without a destructive confirm', async () => {
+        for (const language of ['en', 'fr'] as const) {
+            await preloadTranslations(language);
+            setPreferredLanguageFromSettings(language);
+            const resume = presentActionApproval({ actionId: 'account.public_profile.resume', actionArgs: {} });
+            expect(resume.summary, language).toBe(t('publicIdentity.profile.resumeConfirm'));
+            expect(resume.title, language).toContain(t('actionPresentation.titles.account_public_profile_resume'));
+            expect(resume.destructive).toBeUndefined();
+        }
+        setPreferredLanguageFromSettings('en');
+        const refresh = presentActionApproval({ actionId: 'account.public_profile.refresh', actionArgs: {} });
+        expect(refresh.summary).toBe('Your page gets fresh numbers. What it shares stays the same.');
+        expect(refresh.destructive).toBeUndefined();
+    });
+
+    it('says what Unpublish withdraws and keeps, and confirms with Unpublish, in the reader language', async () => {
+        for (const language of ['en', 'fr'] as const) {
+            await preloadTranslations(language);
+            setPreferredLanguageFromSettings(language);
+            const presentation = presentActionApproval({ actionId: 'account.public_profile.unpublish', actionArgs: {} });
+            expect(presentation.summary, language).toBe(t('publicIdentity.profile.unpublishConfirm'));
+            expect(presentation.confirmLabel, language).toBe(t('publicIdentity.profile.unpublishTitle'));
+            expect(presentation.title, language).toContain(t('actionPresentation.titles.account_public_profile_unpublish'));
+            expect(presentation.destructive).toBe(true);
         }
     });
 
@@ -286,5 +601,26 @@ describe('the shared Action approval presentation owner', () => {
             .toEqual({ title: 'Create document public link', summary: 'Make a link that lets anyone who has it read a document.', confirmLabel: null });
         expect(presentActionApproval({ actionId: 'artifact.public_link.create', authoredSummary: 'My own explanation' }).summary)
             .toBe('My own explanation');
+    });
+    it('names a managed Create by its kind and leaves unknown facts out of its line', () => {
+        const actionArgs = { selection: { kind: 'one-off', homeId: 'home', launch: {
+            provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Build box', choices: {} },
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' } };
+        const summary = readApprovalPreviewSummary({ actionId: 'machines.managed.acquire', actionArgs,
+            summary: 'happier.machine.lima · Size unavailable · Price unavailable · Until I delete it' },
+            { actionId: 'machines.managed.acquire', actionArgs }) ?? '';
+        expect(summary).not.toContain('happier.machine.lima');
+        expect(summary).not.toContain('unavailable');
+        expect(summary).toContain('Lima');
+    });
+
+    it('says a managed Create signs the new machine into the requester\'s account only when its review records it', () => {
+        const actionArgs = { selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true };
+        const request = { actionId: 'machines.managed.acquire', actionArgs };
+        const consequence = t('machineSignIn.consequence');
+        const preview = { actionId: 'machines.managed.acquire', actionArgs, summary: 'Create managed machine' };
+        expect(readApprovalPreviewSummary({ ...preview, accountSignIn: 'requester_confirms' }, request)).toContain(consequence);
+        expect(readApprovalPreviewSummary(preview, request) ?? '').not.toContain(consequence);
     });
 });

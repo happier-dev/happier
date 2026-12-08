@@ -1,0 +1,13 @@
+{
+  "id": "open-discussion",
+  "intent": "Open a populated Discussion directly. Bind the Discussion and visible root message from the disposable fixture in a per-run copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["eval", "(() => { if (['REPLACE_WITH_DISCUSSION_ID', 'REPLACE_WITH_ROOT_MESSAGE_ID'].some(id => id.includes('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable Discussion and root message before capture'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/discussions/REPLACE_WITH_DISCUSSION_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-discussion-header\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-discussion-message-group-start-REPLACE_WITH_ROOT_MESSAGE_ID\"]"] }
+  ]
+}

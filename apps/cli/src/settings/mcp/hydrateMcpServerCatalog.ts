@@ -112,7 +112,7 @@ export async function prepareActiveMcpServerCatalog(input: RefreshInput & Captur
   if (!current() || resolveAccountSettingsScopeKey(input.credentials) !== input.scopeKey) return { status: 'unavailable', reason: 'scope-retired' };
   const incumbent = getActiveAccountSettingsSnapshot()?.mcpServerCatalog;
   if (incumbent?.status === 'ready' && !input.refresh) return incumbent;
-  const completion = refresh(input, input, input.refresh === true);
+  const completion = refresh({ ...input, maintainSource: false }, input, input.refresh === true);
   const readers = pending.get(`${input.scopeKey}:${input.lifetimeToken}`)?.readers;
   let resolveReadable!: () => void;
   const readable = new Promise<void>(resolve => { resolveReadable = resolve; });

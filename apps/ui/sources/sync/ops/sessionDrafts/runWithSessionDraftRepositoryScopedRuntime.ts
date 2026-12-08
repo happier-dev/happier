@@ -1,3 +1,4 @@
+import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
@@ -16,6 +17,9 @@ import {
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 import type { SessionDraftRepositoryScopedRuntime } from './sessionDraftRepository';
+import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+
+type ScopedDraftSession = Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
 
 type ActiveRequest = (
     path: string,
@@ -31,10 +35,13 @@ type ActiveRequest = (
 export async function runWithSessionDraftRepositoryScopedRuntime<TResult>(params: Readonly<{
     binding: Pick<ServerCredentialAccountScopeBinding, 'scope' | 'isCurrent'>;
     activeRequest: ActiveRequest;
+    sessionId?: string;
     operation: (input: Readonly<{
         scope: ServerAccountScope;
         runtime: SessionDraftRepositoryScopedRuntime;
         isCurrent: () => boolean;
+        session: ScopedDraftSession | null;
+        syncEnabled: boolean;
     }>) => Promise<TResult>;
 }>): Promise<TResult | null> {
     if (!params.binding.isCurrent()) return null;
@@ -47,33 +54,49 @@ export async function runWithSessionDraftRepositoryScopedRuntime<TResult>(params
         if (!isCurrent()) return null;
         const credentials = authority.context.credentials;
         if (!credentials) return null;
-        const request: ActiveRequest = async (path, init, options) => {
+        const request: ActiveRequest = lendAccountEncryptionObservation(async (path, init, options) => {
             if (!isCurrent()) throw new Error('Session draft Account authority retired');
             const response = await authority.request(path, init, options);
             if (!isCurrent()) throw new Error('Session draft Account authority retired');
             return response;
-        };
+        }, authority.request);
         const featureDecision = await resolveRuntimeFeatureDecisionOrThrow({
             featureId: 'sessions.drafts',
             serverId: authority.scope.serverId,
         });
         if (!isCurrent()) return null;
-        if (featureDecision.state !== 'enabled') return null;
-        const mode = await fetchAccountEncryptionMode(credentials, { request });
+        const syncEnabled = featureDecision.state === 'enabled';
+        // Existing Session drafts retain their device-local owner when this Home
+        // disables synchronization; saved Account drafts still require its server.
+        if (!syncEnabled && !params.sessionId) return null;
+        const [mode, snapshot] = await Promise.all([
+            fetchAccountEncryptionMode(credentials, { usage: 'identity', request, readTransport: authority.readTransport }),
+            params.sessionId ? readSessionSnapshotForAuthority({ authority: { ...authority, request },
+                sessionId: params.sessionId, isCurrent, includeTurns: false }) : null,
+        ]);
         if (!isCurrent()) return null;
+        const transport = createApiSessionDraftsTransport({ request });
         return await params.operation({
             scope: authority.scope,
             isCurrent,
+            session: snapshot?.session ?? null,
+            syncEnabled,
             runtime: {
-                transport: createApiSessionDraftsTransport({ request }),
+                transport: { ...transport, mutate: async mutation => {
+                    const current = await fetchAccountEncryptionMode(credentials, { usage: 'fresh-authority', request, readTransport: authority.readTransport });
+                    if (!isCurrent() || current.mode !== mode.mode) throw new Error('Session draft Account mode changed');
+                    return transport.mutate(mutation);
+                } },
                 cipher: createSessionDraftCipher({
                     accountMode: mode.mode,
                     accountCryptoMaterial: mode.mode === 'e2ee' && !isTokenOnlyAuthCredentials(credentials)
                         ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
                         : null,
-                    // This recovery projection admits only newSession drafts,
-                    // whose content is Account-bound rather than Session-bound.
-                    getSessionContext: () => null,
+                    getSessionContext: sessionId => {
+                        if (!snapshot || sessionId !== params.sessionId) return null;
+                        return snapshot.session.encryptionMode === 'plain' ? { mode: 'plain' }
+                            : { mode: 'e2ee', encryption: authority.context.encryption?.getSessionEncryption(sessionId) ?? null };
+                    },
                     randomBytes: getRandomBytes,
                 }),
             },

@@ -1,7 +1,7 @@
 import { VoiceTrackedSessionAddressV1Schema } from '@happier-dev/protocol/sessions/follow/voiceTrackedTargetsCompatibilityV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
-import { isWidgetTargetHostableV1, proposeWidgetInputDefaultBindingsV1, projectWidgetBindingInputV1, resolveConfiguredWidgetInputs, readWidgetInputTargetV1, widgetCandidateDefinitionV1, isSameWidgetDefinitionV1, countWidgetInstancesV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { composeWidgetGroupContextV1, type WidgetInputBindingsV1, isWidgetTargetHostableV1, proposeWidgetInputDefaultBindingsV1, projectWidgetBindingInputV1, resolveConfiguredWidgetInputs, readWidgetInputTargetV1, widgetCandidateDefinitionV1, isSameWidgetDefinitionV1, countWidgetInstancesV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
 import type { SessionBoardCommandOutcome } from '@/components/sessions/board/useSessionBoardController';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
@@ -18,6 +18,9 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isPublicProfileWidgetSurfaceV1, projectWidgetPublicProfileDescriptorV1, translateWidgetPublicProfileCopyV1, resolveWidgetPublicProfileInputsV1 } from '@happier-dev/protocol/widgets';
+import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
+import type { WidgetGroupInputReadings } from '../group/widgetGroupFollowedInputs';
+import { describeWidgetPageBindingValue, type WidgetBindingValueLabel } from './widgetBindingValueLabel';
 
 /**
  * One named slot a page or area fills (lab `dashboards` PG, P1): "This page" (a plugin page's
@@ -27,9 +30,12 @@ import { isPublicProfileWidgetSurfaceV1, projectWidgetPublicProfileDescriptorV1,
 export type WidgetSurfaceContextSlot = Readonly<{
     /** The follow label: "This page", "This project", "The checkout you're on". */
     label: string;
-    value: Readonly<{ value: JsonValue; label: string; description?: string }> | null;
+    value: Readonly<{ value: JsonValue; label: WidgetBindingValueLabel; description?: string }> | null;
     /** A runtime scope value can remain admitted without being offered as an editor input. */
     offered?: false;
+    group?: true;
+    /** The originating surface slot of a group alias, which can override the intrinsic Session offer. */
+    groupAlias?: string;
 }>;
 
 /**
@@ -41,6 +47,8 @@ export type WidgetSurfaceContextSlot = Readonly<{
  * names them for people.
  */
 export type WidgetSurfaceContext = Readonly<{
+    /** Exact host-owned Project admission; never persisted or exposed as an editable input. */
+    projectContext?: ProjectWidgetAreaContextV1 | null;
     session?: Readonly<{ ref: Readonly<{ serverId: string; sessionId: string }>; label: string; description?: string }>;
     slots?: Readonly<Record<string, WidgetSurfaceContextSlot>>;
 }>;
@@ -56,6 +64,39 @@ export function widgetProvidedContext(context: WidgetSurfaceContext): Readonly<R
     for (const [slot, entry] of Object.entries(context.slots ?? {})) if (entry.value) provided[slot] = [entry.value.value];
     if (context.session) provided[WIDGET_SESSION_CONTEXT_SLOT] = [context.session.ref];
     return provided;
+}
+
+export function readWidgetSurfaceSlotLabel(context: WidgetSurfaceContext, slot: string): WidgetBindingValueLabel {
+    return slot === WIDGET_SESSION_CONTEXT_SLOT && context.session ? context.session.label : context.slots?.[slot]?.value?.label;
+}
+
+/** The group's slots for a child's own Edit inputs: following the group is one of its choices. */
+export function widgetGroupSurfaceContext(
+    base: WidgetSurfaceContext,
+    context: WidgetInputBindingsV1 | undefined,
+    readings?: WidgetGroupInputReadings,
+    surfaceOwner?: WidgetSurfaceRefV1['owner'],
+): WidgetSurfaceContext {
+    if (!context) return base;
+    const provided = composeWidgetGroupContextV1({ providedContext: widgetProvidedContext(base), surfaceOwner, groupBindings: context });
+    const slots: Record<string, WidgetSurfaceContextSlot> = { ...base.slots };
+    for (const [slot, binding] of Object.entries(context)) {
+        if (binding.kind === 'viewer') continue;
+        const value = provided[slot]?.[0];
+        const alias = binding.kind === 'context';
+        const label = alias ? readWidgetSurfaceSlotLabel(base, binding.slot) : readings?.labels[slot] ?? null;
+        slots[slot] = {
+            label: t('widgetFrame.followingGroup'),
+            group: true,
+            ...(alias ? { groupAlias: binding.slot } : {}),
+            value: value === undefined ? null : { value, label },
+        };
+    }
+    if (context[WIDGET_SESSION_CONTEXT_SLOT]?.kind === 'context') {
+        const { session: _session, ...surface } = base;
+        return { ...surface, slots };
+    }
+    return { ...base, slots };
 }
 
 /** Whether a candidate declares inputs: input-bound copies are counted independently in Add. */
@@ -162,10 +203,14 @@ export function widgetSetupFieldsForCandidate(
     candidate: Pick<WidgetCandidate, 'inputs' | 'sessionInputPath' | 'connectedAccountPurposeBindings'>,
     context: WidgetSurfaceContext,
     audience: 'personal' | 'shared',
+    bindings?: WidgetInstanceV1['bindings'],
 ): readonly WidgetSetupField[] {
     const target = readWidgetInputTargetV1(candidate);
     return (candidate.inputs?.fields ?? []).map((field): WidgetSetupField => {
-        if (field.contextMode !== 'own' && target.kind === 'session' && field.path === target.path && context.session) {
+        const binding = bindings?.[field.path];
+        const name = binding?.kind === 'context' ? binding.slot : field.path;
+        const slot = context.slots && Object.hasOwn(context.slots, name) ? context.slots[name] : undefined;
+        if (field.contextMode !== 'own' && target.kind === 'session' && field.path === target.path && context.session && !slot?.groupAlias) {
             const session = context.session;
             return {
                 field,
@@ -176,8 +221,13 @@ export function widgetSetupFieldsForCandidate(
                 },
             };
         }
-        const slot = context.slots && Object.hasOwn(context.slots, field.path) ? context.slots[field.path] : undefined;
-        if (field.contextMode !== 'own' && slot?.value) return { field, follow: { slot: field.path, label: slot.label, values: [slot.value] } };
+        if (field.contextMode !== 'own' && slot?.value) {
+            const label = slot.groupAlias ? describeWidgetPageBindingValue(field, slot.value.value, slot.value.label) : slot.value.label;
+            return { field, follow: {
+                slot: name, label: slot.label, ...(slot.group ? { group: true } : {}),
+                values: [{ ...slot.value, label: label ?? field.title }],
+            } };
+        }
         // On a shared surface a connection is each viewer's own; it is never stored in shared content.
         const purpose = candidate.connectedAccountPurposeBindings?.find(binding => binding.path === field.path)?.purpose;
         if (audience === 'shared' && field.connectedAccountOptions === true && purpose) return { field, viewer: { purpose } };
@@ -206,7 +256,7 @@ export function buildWidgetCandidateSetup(input: Readonly<{
     const publicCandidate = publicArea ? projectWidgetPublicProfileDescriptorV1(widgetDefinitionOfCandidate(input.candidate), input.candidate) : null;
     const candidate = publicCandidate ?? input.candidate;
     const mode = input.mode;
-    const fields = publicArea && !publicCandidate ? [] : widgetSetupFieldsForCandidate(candidate, publicArea ? {} : input.context, input.audience);
+    const fields = publicArea && !publicCandidate ? [] : widgetSetupFieldsForCandidate(candidate, publicArea ? {} : input.context, input.audience, mode.kind === 'edit' ? mode.instance.bindings : undefined);
     const copied = publicArea && mode.kind === 'add' && mode.copiedInput ? translateWidgetPublicProfileCopyV1({ v: 1, id: 'draft',
         definition: widgetDefinitionOfCandidate(candidate), bindings: Object.fromEntries(Object.entries(mode.copiedInput).map(([path, value]) => [path, { kind: 'value', value }])) }, candidate) : null;
     const copiedInput = copied ? Object.fromEntries(Object.entries(copied.bindings).flatMap(([path, binding]) => binding.kind === 'value' ? [[path, binding.value]] : []))
@@ -284,12 +334,18 @@ function proposeWidgetCandidateSetupDraft(candidate: WidgetCandidate, fields: re
 /** An acknowledged step result, or a write that resolves only after success and throws on refusal. */
 export type WidgetSetupCommandResult = void | WidgetSetupSubmitResult;
 
+export function widgetSetupRefusal(error: unknown, fallback: string): WidgetSetupSubmitResult {
+    const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+    return { ok: false, message: resolveActionExecutionErrorMessage(error, fallback),
+        ...(details === undefined ? {} : { details }) };
+}
+
 export async function runWidgetSetupCommand(run: () => Promise<WidgetSetupCommandResult> | WidgetSetupCommandResult, failure: string): Promise<WidgetSetupSubmitResult> {
     try {
         const result = await run();
         return result ?? { ok: true };
     } catch (error) {
-        return { ok: false, message: resolveActionExecutionErrorMessage(error, failure) };
+        return widgetSetupRefusal(error, failure);
     }
 }
 
@@ -299,7 +355,7 @@ export async function runWidgetSetupCommand(run: () => Promise<WidgetSetupComman
  * controller has already said what happened in its own notice.
  */
 export async function runAcknowledgedWidgetSetupCommand(
-    run: () => Promise<Pick<SessionBoardCommandOutcome, 'kind'> | Readonly<{ kind: 'refused'; errorCode?: string }> | null | void> | void,
+    run: () => Promise<Pick<SessionBoardCommandOutcome, 'kind'> | Readonly<{ kind: 'refused'; errorCode?: string; details?: unknown }> | null | void> | void,
     failure: string,
 ): Promise<WidgetSetupSubmitResult> {
     try {
@@ -307,8 +363,8 @@ export async function runAcknowledgedWidgetSetupCommand(
         if (outcome && (outcome.kind === 'applied' || outcome.kind === 'approvalPending'))
             return { ok: true, ...(outcome.kind === 'approvalPending' ? { approvalPending: true } : {}) };
         // A returned typed refusal keeps its reason through the same presenter a thrown failure uses.
-        return { ok: false, message: outcome?.kind === 'refused' ? resolveActionExecutionErrorMessage(outcome, failure) : failure };
+        return widgetSetupRefusal(outcome, failure);
     } catch (error) {
-        return { ok: false, message: resolveActionExecutionErrorMessage(error, failure) };
+        return widgetSetupRefusal(error, failure);
     }
 }

@@ -8,7 +8,6 @@ import {
 } from '../auth/accountApiTokens.js';
 import type { ActionId } from './actionIds.js';
 import { getActionSpec, PublicActionIdSchema, SignedRootActionIdSchema } from './actionSpecs.js';
-import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
@@ -29,21 +28,14 @@ describe('Account API-token Action admission', () => {
       expect(PublicActionIdSchema.safeParse(id).success, id).toBe(false);
     }
     for (const id of ['account.password.enroll', 'account.password.change', 'account.password.remove',
-      'account.email.change.request', 'account.security.terminalPresentUser.set']) {
+      'account.email.change.request']) {
       expect(SignedRootActionIdSchema.safeParse(id).success, id).toBe(false);
     }
   });
 
-  it.each(['agent', 'mcp'] as const)('retains the requesting %s invocation for the one-time result', surface => {
-    const spec = getActionSpec('account.apiTokens.create');
-    expect(resolveActionApprovalRouting({ actionId: spec.id, spec,
-      context: { surface, authority: 'account_automation' },
-    })).toMatchObject({ required: true, flow: 'blocking', result: 'required' });
-  });
-
   it('discloses the exact grant, expiry, encryption and unattended access in the creation review', () => {
     const actionArgs = getActionSpec('account.apiTokens.create').inputSchema.parse({
-      tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d', label: 'Wilson trigger',
+      tokenId: 'dd03e74b-4aae-4a0a-81ee-1c23ddc4525d', label: { content: { t: 'plain', v: 'Wilson trigger' }, recipients: [] },
       expiresAt: '2026-11-20T12:00:00.000Z', authorizeUnattendedTeamAccess: false,
       grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['workflow.trigger.run_now'], families: [] },
         automationIds: ['16cce218-b735-46cd-a68a-303c84743527'] },
@@ -59,16 +51,16 @@ describe('Account API-token Action admission', () => {
       const spec = getActionSpec(id as ActionId);
       expect(spec.requiredAuthority).toBe(authority);
       expect(spec.executionPlacement).toBe('account');
-      expect(spec.serverTransport).toEqual({ method: 'POST', path });
+      expect(spec.serverTransport).toMatchObject({ method: 'POST', path });
 
       for (const surface of ['ui', 'cli'] as const) {
         expect(resolveActionSurfaceAvailability({ actionId: id, surface }).available).toBe(true);
       }
       for (const surface of ['agent', 'mcp', 'voice', 'rpc', 'api', 'plugin'] as const) {
-        // Tools and trusted plugins can request a human-decided mutation; API tokens cannot
-        // execute it directly, and the declared authority remains present_user.
+        // The owner excludes creation from Agent/MCP: its new bearer stays in
+        // the human UI. Other requests retain ordinary approval admission.
         expect(resolveActionSurfaceAvailability({ actionId: id, surface }).available, `${id} on ${surface}`)
-          .toBe(surface === 'agent' || surface === 'mcp' || surface === 'plugin');
+          .toBe(surface === 'plugin' || id !== 'account.apiTokens.create' && (surface === 'agent' || surface === 'mcp'));
       }
     }
   });

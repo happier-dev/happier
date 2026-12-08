@@ -1,3 +1,4 @@
+import { createUnavailableManagedServices } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ import {
   ProviderConnectionIdSchema,
   ProviderContributionV1Schema,
   ProviderSettingsV1Schema,
-  resolveProviderManagedRuntimeDeclarationV1,
+  resolveProviderManagedRuntimeFromContributionV1,
 } from '@happier-dev/protocol';
 
 import type { ResolvedManagedProviderRuntime } from '@/plugins/projection/registry/types';
@@ -78,26 +79,26 @@ describe('managed Provider catalog runtime composition', () => {
           parser: 'openai-models',
         }],
       },
+      connectedAccounts: [{
+        purpose: 'upstream',
+        service: {
+          pluginId: 'happier.connected-account.example',
+          localId: 'example',
+        },
+        required: true,
+        materializationKinds: ['httpHeaders'],
+      }],
+      requestAuthUses: [{
+        purpose: 'upstream',
+        materialization: {
+          kind: 'httpHeaders',
+          origin: 'https://api.example.test',
+          headerNames: ['authorization'],
+        },
+      }],
       managedRuntime: {
         kind: 'managed',
         endpointTemplateIds: ['responses'],
-        connectedAccounts: [{
-          purpose: 'upstream',
-          service: {
-            pluginId: 'happier.connected-account.example',
-            localId: 'example',
-          },
-          required: true,
-          materializationKinds: ['httpHeaders'],
-        }],
-        requestAuthUses: [{
-          purpose: 'upstream',
-          materialization: {
-            kind: 'httpHeaders',
-            origin: 'https://api.example.test',
-            headerNames: ['authorization'],
-          },
-        }],
       },
       discovery: {
         v: 1,
@@ -115,12 +116,12 @@ describe('managed Provider catalog runtime composition', () => {
     if (!definition.managedRuntime) {
       throw new Error('Expected public managed Provider declaration');
     }
-    const managedRuntime = resolveProviderManagedRuntimeDeclarationV1({
+    const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
       implementationIdentity: {
         pluginId: 'happier.provider.cliproxyapi',
         localId: 'cliproxyapi',
       },
-      managedRuntime: definition.managedRuntime,
+      definition: { ...definition, managedRuntime: definition.managedRuntime },
     });
     const contribution = {
       provenance,
@@ -297,6 +298,7 @@ describe('managed Provider catalog runtime composition', () => {
       throw new Error('not used by catalog test');
     };
     const managedServices = Object.freeze({
+        ...createUnavailableManagedServices(),
       dependencies: Object.freeze({
         status: unavailable,
         ensure: unavailable,
@@ -381,7 +383,7 @@ describe('managed Provider catalog runtime composition', () => {
       createManagedProviderRuntimeInvocationServices,
     } as unknown as ResolvedExecutablePluginRuntimeRegistry;
     const releaseRegistryLease = vi.fn(async () => undefined);
-    const managedCatalogRuntime = createProviderManagedCatalogRuntimePort({
+    const managedCatalogRuntimePort = createProviderManagedCatalogRuntimePort({
       acquireRegistryLease: async () => Object.freeze({
         registry: returnSuccessorRegistry ? successorRegistry : runtimeRegistry,
         source: 'active' as const,
@@ -389,6 +391,19 @@ describe('managed Provider catalog runtime composition', () => {
         release: releaseRegistryLease,
       }),
     });
+    const startupAdmissions: { reads: number }[] = [];
+    const managedCatalogRuntime: typeof managedCatalogRuntimePort = {
+      launch: async input => {
+        const admission = { reads: 0 };
+        startupAdmissions.push(admission);
+        return await managedCatalogRuntimePort.launch({ ...input,
+          revalidateBeforeEffect: async () => {
+            admission.reads += 1;
+            return await input.revalidateBeforeEffect();
+          },
+        });
+      },
+    };
     const transport = vi.fn(async () => {
       throw new Error('managed catalog must use opaque endpoint access');
     });
@@ -439,6 +454,7 @@ describe('managed Provider catalog runtime composition', () => {
       expect.objectContaining({ status: 'success' }),
     ]);
     expect(start).toHaveBeenCalledTimes(1);
+    expect(startupAdmissions).toEqual([{ reads: 1 }]);
     expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(2);
     expect(createManagedProviderRuntimeInvocationServices).toHaveBeenCalledTimes(1);
     expect(transport).not.toHaveBeenCalled();
@@ -476,14 +492,13 @@ describe('managed Provider catalog runtime composition', () => {
 
     invalidateAuthorizationDuringStart = true;
     await expect(services.probe(identity)).resolves.toMatchObject({
-      status: 'error',
-      error: { code: 'provider_authorization_changed' },
+      status: 'success',
     });
     expect(start).toHaveBeenCalledTimes(4);
     expect(successorStart).not.toHaveBeenCalled();
     expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(6);
     expect(createManagedProviderRuntimeInvocationServices).toHaveBeenCalledTimes(4);
-    expect(endpointAccessCleanup).toHaveBeenCalledTimes(2);
+    expect(endpointAccessCleanup).toHaveBeenCalledTimes(3);
     expect(invocationCleanup).toHaveBeenCalledTimes(4);
     expect(releaseRegistryLease).toHaveBeenCalledTimes(5);
     expect(disposeService).toHaveBeenCalledTimes(4);

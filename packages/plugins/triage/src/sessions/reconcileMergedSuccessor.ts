@@ -1,17 +1,20 @@
 import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 
 import { isHostCancellation } from '../hostCancellation.js';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import { CORPUS_SESSION_LINKS_INDEX_ID } from '../corpus/collections/ids.js';
 import { fromCorpusStoredRow, toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSessionLinkRowV1 } from '../corpus/collections/rows.js';
 import { deriveSessionLinkEntryTag } from '../corpus/identity/tags.js';
-import { findTriageEntrySessionLinkV1 } from './readEntrySessionLinks.js';
+import { sameTriageEntryReference } from '../corpus/identity/components.js';
+import type { createTriageSourceSessionRelations } from './sourceSessionRelations.js';
 
 /**
- * The one durable effect an authoritative `merged(successor)` observation has.
+ * The continuity effect of an authoritative `merged(successor)` observation.
+ * The composed relation owner first admits both endpoints as corpus-owned.
+ * Source-owned moves are explicitly unsupported and preserve existing links.
  *
  * A Session link is a user commitment, and a provider merge must not strand it
  * on a predecessor nobody will open again. So when a source answers that the
@@ -44,6 +47,7 @@ import { findTriageEntrySessionLinkV1 } from './readEntrySessionLinks.js';
 
 export type CorpusReconcileMergedSuccessorInputV1 = Readonly<{
     collections: Pick<CorpusCollectionsV1, 'sessionLinks'>;
+    sourceRelations: Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'ownership'>;
     /** The entry the source was asked about and reported as merged away. */
     entryRef: TriageEntryRefV1;
     /** The qualified direct successor that same authoritative observation named. */
@@ -60,7 +64,9 @@ export type CorpusReconcileMergedSuccessorResultV1 =
      * observation will find them; nothing is retried here, and nothing is
      * half-moved — each row moves whole or not at all.
      */
-    | Readonly<{ status: 'incomplete' }>;
+    | Readonly<{ status: 'incomplete' }>
+    /** The source owns either endpoint; no corpus link may be moved or deleted. */
+    | Readonly<{ status: 'unsupported' }>;
 
 const RECONCILED: CorpusReconcileMergedSuccessorResultV1 = Object.freeze({ status: 'reconciled' });
 const INCOMPLETE: CorpusReconcileMergedSuccessorResultV1 = Object.freeze({ status: 'incomplete' });
@@ -68,19 +74,31 @@ const INCOMPLETE: CorpusReconcileMergedSuccessorResultV1 = Object.freeze({ statu
 export async function reconcileMergedSuccessor(
     input: CorpusReconcileMergedSuccessorInputV1,
 ): Promise<CorpusReconcileMergedSuccessorResultV1> {
+    if (sameTriageEntryReference(input.entryRef, input.successorEntryRef)) return RECONCILED;
+    const [predecessorOwner, successorOwner] = await Promise.all([
+        input.sourceRelations.ownership(input.entryRef),
+        input.sourceRelations.ownership(input.successorEntryRef),
+    ]);
+    if (predecessorOwner === 'unavailable' || successorOwner === 'unavailable') return INCOMPLETE;
+    if (predecessorOwner === 'source' || successorOwner === 'source') return { status: 'unsupported' };
     const sessionLinks = input.collections.sessionLinks;
     const options: PluginCancellationOptions | undefined = input.signal
         ? { signal: input.signal }
         : undefined;
 
-    const predecessorEntryTag = await deriveSessionLinkEntryTag(sessionLinks, input.entryRef, options);
-    const successorEntryTag = await deriveSessionLinkEntryTag(sessionLinks, input.successorEntryRef, options);
+    const [predecessorEntryTag, successorEntryTag] = await Promise.all([
+        deriveSessionLinkEntryTag(sessionLinks, input.entryRef, options),
+        deriveSessionLinkEntryTag(sessionLinks, input.successorEntryRef, options),
+    ]);
     // A source that named the observed entry as its own successor has reported no
     // discontinuity. Moving those rows would write them straight back into the
     // index this walk rereads, so there would be no last page.
     if (predecessorEntryTag === successorEntryTag) return RECONCILED;
 
     try {
+        // Read existing successor links once into a sessionId -> linkTag map instead
+        // of re-scanning the successor index and re-deriving entryTag per predecessor row.
+        const successorBySession = await readSuccessorLinksBySession(sessionLinks, successorEntryTag, options);
         // The predecessor index is the work list, and a moved or collapsed row
         // leaves it. Rereading from the start is therefore the whole paging
         // strategy: it needs no cursor, and it is what makes a retry pick up
@@ -93,14 +111,32 @@ export async function reconcileMergedSuccessor(
             }, options);
             if (page.rows.length === 0) return RECONCILED;
 
+            const planned = planPageMoves(
+                page.rows.map((stored) => fromCorpusStoredRow<CorpusSessionLinkRowV1>(stored)),
+                successorBySession,
+                { successorEntryRef: input.successorEntryRef, successorEntryTag },
+            );
+            const batchResult = await sessionLinks.batch(planned.map((item) => item.op), options);
+            if (batchResult.status === 'updated') {
+                for (const item of planned) {
+                    if (item.nextSuccessorLinkTag !== undefined) {
+                        successorBySession.set(item.sessionId, item.nextSuccessorLinkTag);
+                    }
+                }
+                continue;
+            }
+            if (planned.length <= 1) return INCOMPLETE;
+
+            // A concurrent writer moved at least one row in the batch; fall back to
+            // per-row conditional writes so non-conflicting rows on this page still land.
             let moved = 0;
-            for (const stored of page.rows) {
-                const row = fromCorpusStoredRow<CorpusSessionLinkRowV1>(stored);
-                if (await moveOneLink(sessionLinks, row.revision, row.value, {
-                    successorEntryRef: input.successorEntryRef,
-                    successorEntryTag,
-                }, options)) {
+            for (const item of planned) {
+                const written = await sessionLinks.batch([item.op], options);
+                if (written.status === 'updated') {
                     moved += 1;
+                    if (item.nextSuccessorLinkTag !== undefined) {
+                        successorBySession.set(item.sessionId, item.nextSuccessorLinkTag);
+                    }
                 }
             }
             // Every row in the page lost its conditional write. The set cannot
@@ -126,8 +162,34 @@ export async function reconcileMergedSuccessor(
     }
 }
 
+async function readSuccessorLinksBySession(
+    sessionLinks: CorpusCollectionsV1['sessionLinks'],
+    successorEntryTag: string,
+    options?: PluginCancellationOptions,
+): Promise<Map<string, string>> {
+    const bySession = new Map<string, string>();
+    let cursor: string | undefined;
+    do {
+        const page = await sessionLinks.query({
+            index: CORPUS_SESSION_LINKS_INDEX_ID.byEntry,
+            prefix: [successorEntryTag],
+            order: 'asc',
+            limit: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1,
+            ...(cursor === undefined ? {} : { cursor }),
+        }, options);
+        for (const stored of page.rows) {
+            const row = fromCorpusStoredRow<CorpusSessionLinkRowV1>(stored).value;
+            if (!bySession.has(row.sessionId)) bySession.set(row.sessionId, row.linkTag);
+        }
+        cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return bySession;
+}
+
+type SessionLinkBatchOp = Parameters<CorpusCollectionsV1['sessionLinks']['batch']>[0][number];
+
 /**
- * Moves one link row onto the successor, or collapses it.
+ * Plans one page's link moves onto the successor, or collapses duplicates.
  *
  * If the same Session already holds its own successor link, that separate row is
  * the relationship the person can see, and keeping both would show one Session
@@ -135,32 +197,30 @@ export async function reconcileMergedSuccessor(
  * successor row it collapses into is untouched, so its publication identity and
  * its own link time survive.
  */
-async function moveOneLink(
-    sessionLinks: CorpusCollectionsV1['sessionLinks'],
-    revision: number,
-    row: CorpusSessionLinkRowV1,
+function planPageMoves(
+    rows: readonly Readonly<{ revision: number; value: CorpusSessionLinkRowV1 }>[],
+    successorBySession: ReadonlyMap<string, string>,
     successor: Readonly<{ successorEntryRef: TriageEntryRefV1; successorEntryTag: string }>,
-    options?: PluginCancellationOptions,
-): Promise<boolean> {
-    const successorLink = await findTriageEntrySessionLinkV1(sessionLinks, {
-        entryRef: successor.successorEntryRef, sessionId: row.sessionId,
-    }, options);
-    if (successorLink !== null && successorLink.linkTag !== row.linkTag) {
-        const collapsed = await sessionLinks.batch(
-            [{ kind: 'delete', rowId: row.linkTag, expectedRevision: revision }],
-            options,
-        );
-        return collapsed.status === 'updated';
-    }
-
-    const retargeted: CorpusSessionLinkRowV1 = {
-        ...row,
-        entryTag: successor.successorEntryTag,
-        entryRef: successor.successorEntryRef,
-    };
-    const written = await sessionLinks.batch(
-        [{ kind: 'put', value: toCorpusStoredValue(retargeted), expectedRevision: revision }],
-        options,
-    );
-    return written.status === 'updated';
+): readonly Readonly<{ sessionId: string; op: SessionLinkBatchOp; nextSuccessorLinkTag?: string }>[] {
+    const claimedInPage = new Map<string, string>();
+    return rows.map(({ revision, value: row }) => {
+        const existingTag = successorBySession.get(row.sessionId) ?? claimedInPage.get(row.sessionId);
+        if (existingTag !== undefined && existingTag !== row.linkTag) {
+            return {
+                sessionId: row.sessionId,
+                op: { kind: 'delete', rowId: row.linkTag, expectedRevision: revision },
+            };
+        }
+        claimedInPage.set(row.sessionId, row.linkTag);
+        const retargeted: CorpusSessionLinkRowV1 = {
+            ...row,
+            entryTag: successor.successorEntryTag,
+            entryRef: successor.successorEntryRef,
+        };
+        return {
+            sessionId: row.sessionId,
+            op: { kind: 'put', value: toCorpusStoredValue(retargeted), expectedRevision: revision },
+            nextSuccessorLinkTag: row.linkTag,
+        };
+    });
 }

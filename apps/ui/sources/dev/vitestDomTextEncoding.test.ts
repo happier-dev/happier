@@ -25,6 +25,7 @@ describe('DOM TextEncoder boundary', () => {
         };
         const payload = { probe: 'Voice saved-secret binding' };
         const ciphertext = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material,
             payload,

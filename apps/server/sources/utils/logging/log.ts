@@ -1,9 +1,12 @@
+import { projectRequestOriginForLog, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import pino from 'pino';
+import { createHash } from 'node:crypto';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { mkdirSync } from 'fs';
 import { join } from 'path';
 import { redactHttpRequestUrlForLog } from './redactHttpRequestUrlForLog';
+import { redactServerLogText, redactServerLogValue } from './redactServerLogValue';
 import { isBunRuntime } from '../runtime/isBunRuntime';
 
 // Single log file name created once at startup
@@ -29,7 +32,7 @@ function prepareConsolidatedLogFile(env: NodeJS.ProcessEnv): void {
       `[PINO] Remote debugging logs enabled - writing to ${consolidatedLogFile}`,
     );
   } catch (error) {
-    console.error('Failed to create logs directory:', error);
+    console.error('Failed to create logs directory:', redactServerLogValue(error));
   }
 }
 
@@ -68,11 +71,20 @@ export function resolveServerLogLevelFromEnv(
     : 'info';
 }
 
+/**
+ * An explicit setting (Home or env) wins. Otherwise a production runtime (the Docker images set
+ * NODE_ENV=production) writes JSON with no worker thread, and development (source, stacks) stays pretty.
+ */
+export function resolveServerLogFormat(env: NodeJS.ProcessEnv): 'pretty' | 'json' {
+  return readServerConfig(env, SERVER_CONFIG.HAPPIER_SERVER_LOG_FORMAT)
+    ?? (readServerConfig(env, SERVER_CONFIG.NODE_ENV) === 'production' ? 'json' : 'pretty');
+}
+
 export function createLoggingTransportTargets(env: NodeJS.ProcessEnv = process.env): pino.TransportTargetOptions[] {
   const transports: pino.TransportTargetOptions[] = [];
 
   // Bun-compiled binaries can't reliably resolve pino transport targets.
-  if (!isBunRuntime() && readServerConfig(env, SERVER_CONFIG.HAPPIER_SERVER_LOG_FORMAT) === 'pretty') {
+  if (!isBunRuntime() && resolveServerLogFormat(env) === 'pretty') {
     transports.push({
       target: 'pino-pretty',
       options: {
@@ -81,6 +93,8 @@ export function createLoggingTransportTargets(env: NodeJS.ProcessEnv = process.e
         ignore: 'pid,hostname',
         messageFormat: '{levelLabel} {msg} | [{time}]',
         errorLikeObjectKeys: ['err', 'error'],
+        // Keep all request/diagnostic fields; pino-pretty still expands error stacks.
+        singleLine: true,
       },
     });
   }
@@ -112,12 +126,14 @@ export function createLoggingTransportTargets(env: NodeJS.ProcessEnv = process.e
 export function serializeHttpRequestForLog(request: {
   method?: unknown;
   url?: unknown;
-  headers?: { host?: unknown } | undefined;
+  headers?: { host?: unknown; [REQUEST_ORIGIN_HEADER]?: unknown } | undefined;
   hostname?: unknown;
   socket?: { remoteAddress?: unknown; remotePort?: unknown } | undefined;
 }): Record<string, unknown> {
   const url = typeof request.url === 'string' ? request.url : '';
+  const requestOrigin = projectRequestOriginForLog(request.headers?.[REQUEST_ORIGIN_HEADER]);
   return {
+    ...(requestOrigin ? { requestOrigin } : {}),
     method: typeof request.method === 'string' ? request.method : undefined,
     url: redactHttpRequestUrlForLog(url),
     host:
@@ -126,16 +142,98 @@ export function serializeHttpRequestForLog(request: {
         : typeof request.hostname === 'string'
           ? request.hostname
           : undefined,
-    remoteAddress:
-      typeof request.socket?.remoteAddress === 'string'
-        ? request.socket.remoteAddress
-        : undefined,
-    remotePort:
-      typeof request.socket?.remotePort === 'number'
-        ? request.socket.remotePort
-        : undefined,
   };
 }
+
+/**
+ * Privacy projection for Fastify's existing completion/error response records.
+ * Never serialize the reply/request, headers, principal or response payload.
+ */
+function serializeHttpResponseForLog(reply: Pick<import('fastify').FastifyReply, 'statusCode'> & {
+  request?: import('fastify').FastifyRequest;
+}): Record<string, unknown> {
+  const request = reply.request;
+  const kind = request?.authTokenKind;
+  const authTokenKind = kind === 'account' || kind === 'account_directory'
+    || kind === 'terminal' || kind === 'api_token' || kind === 'ephemeral_session_runner'
+    ? kind : 'unknown';
+  const authority = request?.authAuthority;
+  const rawPurpose = request?.headers['x-happier-request-purpose'];
+  const requestOrigin = projectRequestOriginForLog(request?.headers[REQUEST_ORIGIN_HEADER]);
+  return {
+    statusCode: reply.statusCode,
+    ...(requestOrigin ? { requestOrigin } : {}),
+    accountAlias: authTokenKind !== 'unknown' && typeof request?.userId === 'string' && request.userId.length > 0
+      ? `acct_${createHash('sha256').update(request.userId).digest('hex').slice(0, 12)}`
+      : 'unknown',
+    // HTTP credential provenance does not distinguish UI, CLI, daemon or plugin.
+    clientKind: 'unknown',
+    authTokenKind,
+    authAuthority: authority === 'present_user' || authority === 'account_automation' ? authority : 'unknown',
+    // This existing CLI telemetry is caller-declared, never authorization.
+    // Only known non-content labels and UUID Action roots leave the header boundary.
+    requestPurpose: rawPurpose === undefined ? 'unknown'
+      : typeof rawPurpose === 'string' && (HTTP_REQUEST_LOG_PURPOSES.has(rawPurpose) || QUALIFIED_ACCOUNT_ACTION_ROOT_PURPOSE.test(rawPurpose))
+        ? rawPurpose : 'unrecognized',
+    ...(request?.followSourceRoute ? { followSourceRoute: {
+      resultCode: request.followSourceRoute.resultCode,
+      ...(request.followSourceRoute.sourceKind ? { sourceKind: request.followSourceRoute.sourceKind } : {}),
+      ...(request.followSourceRoute.sourceSessionId ? { sourceSessionId: request.followSourceRoute.sourceSessionId } : {}),
+      ...(request.followSourceRoute.sourceRunId ? { sourceRunId: request.followSourceRoute.sourceRunId } : {}),
+      ...(request.followSourceRoute.sourceMachineId ? { sourceMachineId: request.followSourceRoute.sourceMachineId } : {}),
+      ...(request.followSourceRoute.sourceTargetMachineId ? { sourceTargetMachineId: request.followSourceRoute.sourceTargetMachineId } : {}),
+      ...(request.followSourceRoute.releaseReason ? { releaseReason: request.followSourceRoute.releaseReason } : {}),
+      ...(request.followSourceRoute.sourceRpcCode ? { sourceRpcCode: request.followSourceRoute.sourceRpcCode } : {}),
+      ...(request.followSourceRoute.sourceDiscussionId ? { sourceDiscussionId: request.followSourceRoute.sourceDiscussionId } : {}),
+      ...(request.followSourceRoute.sourceReadCode ? { sourceReadCode: request.followSourceRoute.sourceReadCode } : {}),
+    } } : {}),
+  };
+}
+
+// Logging allowlist for existing producers in api/session/sessionSnapshotRefreshReason.ts
+// deliverSessionEndMutation.ts, sessionFollowInactiveObservationsHttp.ts and
+// api/client/qualifiedConnectedAccountApi.ts (CLI).
+// This does not introduce a header protocol.
+const QUALIFIED_ACCOUNT_ACTION_ROOT_PURPOSE = /^connected-accounts:action-root:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+
+const HTTP_REQUEST_LOG_PURPOSES = new Set([
+  'connected-accounts:qualification',
+  'connected-accounts:daemon-coordinator',
+  'connected-accounts:requester-coordinator',
+  'connected-accounts:requester-qualification',
+  'connected-accounts:purpose-binding',
+  'connected-accounts:startup-hydration',
+  'connected-accounts:quota-qualification',
+  'connected-accounts:usage-persistence',
+  'connected-accounts:request-auth-replacement',
+  'connected-accounts:auth-group',
+  'connected-accounts:team-reconciliation',
+  'connected-accounts:spawn',
+  'connected-accounts:persistence',
+  'session-follow:receiver-recovery',
+  'session-follow:manager-turn-admission',
+  'session-detail:socket-connect-catchup',
+  'session-detail:socket-reconnect-catchup',
+  'session-detail:metadata-wait-catchup',
+  'session-detail:primary-turn-runtime-state',
+  'session-detail:degraded-socket-repair',
+  'session-detail:explicit-drain',
+  'session-detail:startup-drain',
+  'session-detail:manual-recovery',
+  'session-detail:legacy-compat-proof',
+  'session-detail:follow-occurrence',
+  'session-detail:follow-source-hydration',
+  'session-detail:requester-binding',
+  'session-detail:memory-change',
+  'session-detail:close-end-proof',
+  'session-detail:session-query',
+  'session-detail:session-control',
+  'session-detail:session-replay',
+  'session-detail:session-action',
+  'session-detail:session-notification',
+  'session-detail:session-content',
+  'session-detail:usage-query',
+]);
 
 function createServerLogger(
   env: NodeJS.ProcessEnv,
@@ -143,6 +241,19 @@ function createServerLogger(
 ): pino.Logger {
   return pino({
     level: resolveServerLogLevelFromEnv(env),
+    hooks: {
+      logMethod(args, method) {
+        // Pino derives an implicit message from a leading Error or `err` before
+        // running serializers. Project Error arguments before that extraction
+        // and objects before interpolation can turn their fields into text.
+        const safeArgs = args.map((value, index) => {
+          if (typeof value !== 'object' || value === null) return value;
+          const safe = redactServerLogValue(value);
+          return index === 0 && value instanceof Error ? { err: safe } : safe;
+        }) as Parameters<typeof method>;
+        method.apply(this, safeArgs);
+      },
+    },
     ...(transportTargets.length ? { transport: { targets: transportTargets } } : {}),
     formatters: {
       log: (object: Record<string, unknown>) => ({
@@ -150,7 +261,11 @@ function createServerLogger(
         localTime: formatLocalTime(typeof object.time === 'number' ? object.time : undefined),
       }),
     },
-    serializers: { req: serializeHttpRequestForLog, error: pino.stdSerializers.err },
+    serializers: {
+      req: serializeHttpRequestForLog,
+      res: serializeHttpResponseForLog,
+      msg: (message: unknown) => typeof message === 'string' ? redactServerLogText(message) : message,
+    },
     timestamp: () => `,"time":${Date.now()},"localTime":"${formatLocalTime()}"`,
   });
 }

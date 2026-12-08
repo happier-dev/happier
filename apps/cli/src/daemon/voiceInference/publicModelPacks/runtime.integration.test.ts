@@ -1,10 +1,21 @@
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { cp, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+
+// Observe real disk reads at the OS boundary; installer and policy logic stay real.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile), readdir: vi.fn(actual.readdir), open: vi.fn(actual.open) };
+});
 
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -20,15 +31,14 @@ import {
   ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID,
 } from '@/plugins/testkit/voiceModelPackPackage';
 import { startVoiceInferenceWorker } from '../voiceInferenceWorker';
-import { deriveVoiceModelPackLicenseTextDigestV1, deriveVoiceModelPackManifestDigestV1 } from '@happier-dev/voice-modelpacks';
+import { deriveVoiceModelPackLicenseTextDigestV1, deriveVoiceModelPackManifestDigestV1 } from '@happier-dev/model-packs';
 import { resolveVoiceInferencePaths } from '../voiceInferencePaths';
 import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
 import { readResidentVoiceModelPackPaths } from './storagePaths';
 import { readInstalledVoiceModelPackManifest } from '../voiceModelPackInstaller';
-import { createNodeInstalledModelPackIntegrityHost } from '../nodeModelPackIntegrityHost';
 import { createDaemonPublicVoiceModelPackStateStore } from './state';
 import { createNodeModelPackInstallerHost } from '../nodeModelPackInstallerHost';
-import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
+import type { NodeModelPackDownloadTransport } from '../nodeModelPackInstallerHost';
 import {
   installVoiceModelPackPluginArchiveFixture,
   VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE,
@@ -103,7 +113,7 @@ async function installZipformerPluginFixture(params: Readonly<{
   await materializeZipformerVoiceModelPackPluginFixture(archiveRoot);
   const pluginJsonPath = join(archiveRoot, '.happier-plugin', 'plugin.json');
   type FixturePluginJson = {
-    contributes: { voiceModelPacks: Array<{ id: string; manifest: {
+    contributes: { modelPacks: Array<{ id: string; manifest: {
       license: {
         id: string;
         title: string;
@@ -120,14 +130,14 @@ async function installZipformerPluginFixture(params: Readonly<{
   };
   const pluginJson = JSON.parse(await readFile(pluginJsonPath, 'utf8')) as FixturePluginJson;
   if (params.requireLicenseAcceptance) {
-    pluginJson.contributes.voiceModelPacks[0]!.manifest.license = {
-      ...pluginJson.contributes.voiceModelPacks[0]!.manifest.license,
+    pluginJson.contributes.modelPacks[0]!.manifest.license = {
+      ...pluginJson.contributes.modelPacks[0]!.manifest.license,
       requiresAcceptance: true,
       text: 'Exact fixture model license terms.',
     };
   }
   const assets = new Map<string, Uint8Array>();
-  for (const file of pluginJson.contributes.voiceModelPacks[0]!.manifest.files) {
+  for (const file of pluginJson.contributes.modelPacks[0]!.manifest.files) {
     const bytes = new TextEncoder().encode(`fixture:${file.path}`);
     const encodedAssetPath = file.path.split('/').map(encodeURIComponent).join('/');
     file.url = `https://github.com/happier-dev/happier-assets/releases/download/test/${encodedAssetPath}`;
@@ -135,9 +145,9 @@ async function installZipformerPluginFixture(params: Readonly<{
     file.sizeBytes = bytes.byteLength;
     assets.set(file.url, bytes);
   }
-  const firstPack = pluginJson.contributes.voiceModelPacks[0]!;
+  const firstPack = pluginJson.contributes.modelPacks[0]!;
   for (let index = 1; index < (params.packCount ?? 1); index += 1) {
-    pluginJson.contributes.voiceModelPacks.push({ ...structuredClone(firstPack), id: `fixture-pack-${index}` });
+    pluginJson.contributes.modelPacks.push({ ...structuredClone(firstPack), id: `fixture-pack-${index}` });
   }
   await writeFile(pluginJsonPath, JSON.stringify(pluginJson, null, 2), 'utf8');
   await installVoiceModelPackPluginArchiveFixture({
@@ -155,7 +165,7 @@ function createFixtureInstallerHostFactory(
   onBodyComplete?: () => void,
 ) {
   return ({ packsRootDir, urlPolicy }: Parameters<typeof createNodeModelPackInstallerHost>[0]) => {
-    const transport: PinnedHttpStreamTransport = async (request) => {
+    const transport: NodeModelPackDownloadTransport = async (request) => {
       if (request.url.startsWith('https://github.com/')) {
         return {
           status: 302,
@@ -187,8 +197,7 @@ function createFixtureInstallerHostFactory(
     return createNodeModelPackInstallerHost({
       packsRootDir,
       urlPolicy,
-      resolveAddresses: async () => ['93.184.216.34'],
-      pinnedTransport: transport,
+      transport: transport,
       resolveAvailableDiskBytes: async () => 1024 * 1024 * 1024,
       minFreeDiskHeadroomBytes: 0,
     });
@@ -203,9 +212,26 @@ describe('daemon public Voice model-pack consumed vertical', () => {
   const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     envScope.restore();
     reloadConfiguration();
     await Promise.all(roots.splice(0).map(async (root) => await rm(root, { recursive: true, force: true })));
+  });
+
+  it('reconciles the pack directory once after successful startup', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-pack-reconciliation-'));
+    roots.push(happyHomeDir);
+    envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
+    reloadConfiguration();
+    const paths = resolveVoiceInferencePaths();
+    const runtime = createDaemonPublicVoiceModelPackRuntime({ happyHomeDir, paths,
+      accountId: 'account', machineId: 'machine' });
+    vi.mocked(readdir).mockClear();
+    await runtime.ready();
+    const startupScans = vi.mocked(readdir).mock.calls.filter(([path]) => String(path) === paths.packsRootDir).length;
+    expect(startupScans).toBeGreaterThan(0);
+    for (let i = 0; i < 10; i++) await runtime.ready();
+    expect(vi.mocked(readdir).mock.calls.filter(([path]) => String(path) === paths.packsRootDir)).toHaveLength(startupScans);
   });
 
   it('reads only requested installed packs for exact resolution and targeted worker status', async () => {
@@ -215,16 +241,10 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     reloadConfiguration();
     const assets = await installZipformerPluginFixture({ happyHomeDir, roots, packCount: 32 });
     const paths = resolveVoiceInferencePaths();
-    const fingerprinted: string[] = [];
-    const integrityHost = createNodeInstalledModelPackIntegrityHost(paths.packsRootDir);
     const params = {
       accountId: 'account-demand', machineId: 'machine-demand', happyHomeDir, paths,
       stateFilePath: join(happyHomeDir, 'packs-state.json'),
       createInstallerHost: createFixtureInstallerHostFactory(assets),
-      fingerprintInstalledPack: async (packId: string, filePaths: readonly string[]) => {
-        fingerprinted.push(packId);
-        return await integrityHost.fingerprint(packId, filePaths);
-      },
     };
     const installer = createDaemonPublicVoiceModelPackRuntime(params);
     const declared = await installer.list();
@@ -255,25 +275,30 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       });
     }));
     const runtime = createDaemonPublicVoiceModelPackRuntime(params);
-    fingerprinted.length = 0;
+    const read = vi.mocked(readFile).mockClear();
+    const stream = vi.mocked(createReadStream).mockClear();
+    const manifestsRead = () => read.mock.calls.map(([path]) => String(path))
+      .filter(path => path.startsWith(paths.packsRootDir) && path.endsWith('pack.json'));
     expect(await runtime.resolve(selected.key)).toMatchObject({ key: selected.key, installedManifest: expect.any(Object) });
-    expect(fingerprinted).toEqual([selected.directoryKey]);
+    expect(manifestsRead()).toEqual([join(paths.packsRootDir, selected.directoryKey, 'pack.json')]);
+    expect(stream).not.toHaveBeenCalled();
 
     const worker = await startVoiceInferenceWorker({ publicModelPacks: runtime, isolationMode: 'in_process' });
     try {
-      fingerprinted.length = 0;
+      read.mockClear();
       const statuses = await worker.getModelsStatus([selected.key, selected.key]);
       expect(statuses).toHaveLength(1);
       expect(statuses[0]).toMatchObject({ packId: selected.key, installState: 'installed' });
-      expect(fingerprinted).toEqual([selected.directoryKey]);
+      expect(manifestsRead()).toEqual([join(paths.packsRootDir, selected.directoryKey, 'pack.json')]);
 
-      fingerprinted.length = 0;
+      read.mockClear();
       expect(await runtime.resolve('dev.happier.unknown/missing')).toBeNull();
-      expect(fingerprinted).toEqual([]);
+      expect(manifestsRead()).toEqual([]);
 
-      fingerprinted.length = 0;
+      read.mockClear();
       expect(await runtime.list()).toHaveLength(32);
-      expect(new Set(fingerprinted)).toEqual(new Set(declared.map(entry => entry.directoryKey)));
+      expect(new Set(manifestsRead())).toEqual(new Set(declared.map(entry => join(paths.packsRootDir, entry.directoryKey, 'pack.json'))));
+      expect(stream).not.toHaveBeenCalled();
     } finally {
       await worker.stop();
     }
@@ -439,9 +464,15 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       descriptor: expect.objectContaining({ status: 'available' }),
     });
 
+    // The fixture injects applied policy and a no-op registry lifecycle. Deliver its
+    // corresponding invalidation signal at the same boundary as the production reload.
+    const invalidations = new Set<(ids: readonly string[]) => void>();
     const runtimeInputs: string[] = [];
     const worker = await startVoiceInferenceWorker({
-      publicModelPacks,
+      publicModelPacks: { ...publicModelPacks, subscribeInvalidations: listener => {
+        invalidations.add(listener);
+        return () => { invalidations.delete(listener); };
+      } },
       runtimeLoader: async () => ({
         warmModel: async ({ packId, runtimeDescriptor }) => {
           runtimeInputs.push(`${packId}:${runtimeDescriptor?.family ?? 'missing'}`);
@@ -510,6 +541,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
         },
       },
     }));
+    for (const invalidate of invalidations) invalidate([ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID]);
     await expect(worker.listModels()).resolves.toEqual([
       expect.objectContaining({
         packId: qualifiedPackId,
@@ -726,7 +758,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     })).resolves.toBeNull();
   });
 
-  it('fails closed after restart when an installed artifact was tampered', async () => {
+  it('uses admitted packs after restart without rehashing their bytes', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-model-pack-tamper-home-'));
     roots.push(happyHomeDir);
     envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
@@ -745,6 +777,15 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       key: qualifiedPackId,
       signal: new AbortController().signal,
     });
+    const streamFile = vi.mocked(createReadStream).mockClear();
+    const unchangedRuntime = createDaemonPublicVoiceModelPackRuntime({
+      accountId: 'account-tamper-fixture', machineId: 'machine-tamper-fixture', happyHomeDir, paths,
+    });
+    await expect(unchangedRuntime.resolve(qualifiedPackId)).resolves.toMatchObject({
+      descriptor: { loadable: true },
+      installedManifest: { files: installed.installedManifest!.files },
+    });
+    expect(streamFile).not.toHaveBeenCalled();
     const firstArtifact = installed.installedManifest!.files[0]!;
     await writeFile(
       join(paths.packsRootDir, installed.directoryKey, ...firstArtifact.path.split('/')),
@@ -758,9 +799,11 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       paths,
     });
     await expect(restartedRuntime.resolve(qualifiedPackId)).resolves.toMatchObject({
+      descriptor: { loadable: true },
       installedMetadata: expect.any(Object),
-      installedManifest: null,
+      installedManifest: { files: installed.installedManifest!.files },
     });
+    expect(streamFile).not.toHaveBeenCalled();
   });
 
   it('removes a first install when the real durable state write fails after promotion', async () => {
@@ -798,7 +841,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     });
   });
 
-  it('rolls forward an upgrade crash after metadata commit and before marker cleanup', async () => {
+  it.each(['same-account', 'account-switch'] as const)('recovers a real installer commit after %s without losing pending state', async (scenario) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-model-pack-commit-crash-'));
     roots.push(happyHomeDir);
     envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
@@ -835,6 +878,22 @@ describe('daemon public Voice model-pack consumed vertical', () => {
       },
     }), 'utf8');
 
+    if (scenario === 'account-switch') {
+      const pendingIntent = await readFile(intentPath, 'utf8');
+      const otherAccount = createDaemonPublicVoiceModelPackRuntime({
+        accountId: 'another-account', machineId: 'machine-commit-crash', happyHomeDir, paths,
+        createInstallerHost: createFixtureInstallerHostFactory(assets),
+      });
+      const worker = await startVoiceInferenceWorker({ publicModelPacks: otherAccount, isolationMode: 'in_process' });
+      await worker.stop();
+      expect(await readFile(intentPath, 'utf8')).toBe(pendingIntent);
+      expect(await readFile(join(backupDir, 'pack.json'), 'utf8')).toContain('prior-version');
+      await expect(otherAccount.resolve(key)).resolves.toMatchObject({ installedMetadata: null });
+      await expect(otherAccount.install({ key, signal: new AbortController().signal }))
+        .rejects.toThrow('model_pack_install_already_in_progress');
+      expect(await readFile(intentPath, 'utf8')).toBe(pendingIntent);
+      expect(await readFile(join(backupDir, 'pack.json'), 'utf8')).toContain('prior-version');
+    }
     const restarted = createDaemonPublicVoiceModelPackRuntime({
       accountId: 'account-commit-crash', machineId: 'machine-commit-crash', happyHomeDir, paths, stateFilePath,
     });
@@ -882,10 +941,23 @@ describe('daemon public Voice model-pack consumed vertical', () => {
         value: { accountId: 'account-rollback-retry', machineId: 'machine-rollback-retry', before, after: installed.installedMetadata },
       },
     }), 'utf8');
-    await rename(stateFilePath, savedStatePath);
-    await mkdir(stateFilePath);
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    // Keep the real read handle valid, then fail the real atomic metadata write.
+    vi.mocked(open).mockImplementation(async (...args) => {
+      const handle = await actualFs.open(...args);
+      if (String(args[0]) === stateFilePath) {
+        await rename(stateFilePath, savedStatePath);
+        await mkdir(stateFilePath);
+      }
+      return handle;
+    });
 
-    await expect(runtime.ready()).rejects.toThrow();
+    // A crash-created intent belongs to startup reconciliation, not an already-ready instance.
+    const recovering = createDaemonPublicVoiceModelPackRuntime({
+      accountId: 'account-rollback-retry', machineId: 'machine-rollback-retry', happyHomeDir, paths, stateFilePath,
+    });
+    try { await expect(recovering.ready()).rejects.toThrow(); }
+    finally { vi.mocked(open).mockImplementation(actualFs.open); }
     expect(JSON.parse(await readFile(join(liveDir, 'pack.json'), 'utf8')).version).toBe('prior-version');
     await expect(readFile(intentPath, 'utf8')).resolves.toContain('rollback_pending');
 
@@ -902,7 +974,7 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     });
   });
 
-  it('rehashes on disable-to-reenable reclaim and rejects same-metadata artifact tampering', async () => {
+  it('retains admitted pack bytes through disable-to-reenable without a new integrity scan', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-public-model-pack-reclaim-tamper-'));
     roots.push(happyHomeDir);
     envScope.patch({ HAPPIER_HOME_DIR: happyHomeDir });
@@ -913,7 +985,6 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     const runtime = createDaemonPublicVoiceModelPackRuntime({
       accountId: 'account-reclaim', machineId: 'machine-reclaim', happyHomeDir, paths,
       createInstallerHost: createFixtureInstallerHostFactory(assets),
-      fingerprintInstalledPack: async () => 'unchanged-physical-fingerprint',
     });
     const installed = await runtime.install({ key, signal: new AbortController().signal });
     const store = createPluginRegistryStateStore({
@@ -934,10 +1005,12 @@ describe('daemon public Voice model-pack consumed vertical', () => {
     const artifact = installed.installedManifest!.files[0]!;
     await writeFile(join(paths.packsRootDir, installed.directoryKey, ...artifact.path.split('/')), new Uint8Array(artifact.sizeBytes).fill(0x55));
     await setEnabled(true);
+    const streamFile = vi.mocked(createReadStream).mockClear();
     await expect(runtime.resolve(key)).resolves.toMatchObject({
       descriptor: { loadable: true },
-      installedManifest: null,
+      installedManifest: { files: installed.installedManifest!.files },
     });
+    expect(streamFile).not.toHaveBeenCalled();
   });
 
   it('converges an interrupted first-install rollback to no bytes and no metadata', async () => {

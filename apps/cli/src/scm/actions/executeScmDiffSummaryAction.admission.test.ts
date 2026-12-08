@@ -1,3 +1,8 @@
+import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -31,6 +36,7 @@ import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/exe
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { executeScmDiffSummaryAction } from './executeScmDiffSummaryAction';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { createEncryptedRpcTestClient } from '@/rpc/handlers/encryptedRpc.testkit';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -41,7 +47,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { logger } from '@/ui/logger';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { updateSettings, writeDaemonState } from '@/persistence';
+import { writeDaemonState } from '@/persistence';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
@@ -71,6 +77,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { resolveTrackedSessionRunnerActivity } from '@/daemon/sessionRunnerRuntime/resolveRuntimeState';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
 import type { TrackedSession } from '@/daemon/types';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 // Reuse the composed journey's UI platform setup before loading the real producer.
 // Runtime URLs keep UI-only platform declarations out of CLI compilation.
 await import(new URL('../../../../ui/sources/dev/vitestSetup.ts', import.meta.url).href);
@@ -87,10 +94,13 @@ type UiGenerationModule = Readonly<{
 const { createScmDiffSummaryOperations }: UiGenerationModule = await import(
     new URL('../../../../ui/sources/sync/ops/scmDiffSummary/generate.ts', import.meta.url).href);
 
+// Load the fixture before the fs mock: its policy import also reads node:fs.
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
+    await import('@/plugins/projection/registry/builtIn/locators.testkit'));
+
 // Model discovery's installation/filesystem boundary uses the canonical publication fixture.
 vi.mock('node:fs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs')>();
-    const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
     return createBundledPluginPublicationFsFixture(actual);
 });
 
@@ -126,8 +136,7 @@ describe('SCM generation through real host admission', () => {
         // Source admission and physical fixture preparation have no independent
         // cutoff. The Run behavior below retains the normal test-body budget.
         beforeAll(async () => {
-            const declaration = PluginManifestV2Schema.parse(JSON.parse(await readFile(
-                new URL('../../../assets/bundled-plugin-manifests/claude.json', import.meta.url), 'utf8')));
+            const declaration = PluginManifestV2Schema.parse(readIndexedBundledDeclarationManifest(new URL('../../../assets/bundled-plugin-manifests/claude.json', import.meta.url)));
             // Bundled first-party custody cannot be replaced by an authored callback.
             // Keep the real declaration closed under its own fixture occurrence.
             const fixturePluginId = 'acme.scm-generation';
@@ -213,6 +222,37 @@ describe('SCM generation through real host admission', () => {
             try { await admitted?.dispose(); } finally { await realRegistrations?.dispose(); }
         }, 0);
 
+        it.each(['installed', 'bundled', 'unknown'] as const)('resolves explicit SCM model target through the host catalog (%s)', async kind =>
+            runWithScmAccountScope('scm-model-target-test', async () => {
+                const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-model-target-' });
+                directories.push(fixture.rootPath);
+                await writeFile(join(fixture.rootPath, fixture.trackedPath), 'Changed model-target fixture\n');
+                const selectedTarget: BackendTargetRefV2 = kind === 'installed' ? backendTarget
+                    : { kind: 'backend', backendId: kind === 'bundled' ? 'codex' : 'acme.not-installed/claude', sourceKind: 'built_in' };
+                const starts: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+                const output = await executeScmDiffSummaryAction({
+                    request: { cwd: fixture.rootPath, source: { kind: 'workingTree' },
+                        modelSelector: { backendTargetKey: buildBackendTargetKeyV2(selectedTarget), modelId: 'selected-model' } },
+                    sessionId: 'model-target-parent', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+                    // Execution transport is the boundary; capture, catalog resolution, Start input and result retention stay real.
+                    executeCanonicalAction: async (_actionId, input) => {
+                        starts.push(ExecutionRunStartRequestSchema.parse(input));
+                        return { ok: true, result: { runId: 'model-target-run', callId: 'call', sidechainId: 'sidechain' } };
+                    },
+                });
+                if (kind === 'unknown') {
+                    expect(output).toMatchObject({ success: false, errorCode: 'MODEL_UNAVAILABLE', nextAction: 'chooseModel' });
+                    expect(starts).toEqual([]);
+                } else {
+                    expect(output).toMatchObject({ success: true, runId: 'model-target-run' });
+                    expect(starts).toHaveLength(1);
+                    expect(starts[0]).toMatchObject({ backendTarget: selectedTarget, modelId: 'selected-model' });
+                    const saved = await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath,
+                        sessionId: 'model-target-parent', resultId: output.resultId! });
+                    expect(saved).toMatchObject({ success: true, result: { generator: { backendTarget: selectedTarget } } });
+                }
+            }));
+
         it.each([
             { investigateSurroundingFiles: false, parentAvailable: true, automaticModel: false },
             { investigateSurroundingFiles: true, parentAvailable: true, automaticModel: false },
@@ -295,8 +335,10 @@ describe('SCM generation through real host admission', () => {
                 if (!daemonAddress || typeof daemonAddress === 'string') throw new Error('Daemon fixture did not listen');
                 writeDaemonState({ pid: process.pid, httpPort: daemonAddress.port, controlToken, startedAt: Date.now(),
                     startedWithCliVersion: 'test' });
-                await updateSettings(settings => ({ ...settings,
-                    machineIdByServerId: { ...settings.machineIdByServerId, [configuration.activeServerId]: machineId } }));
+                await updateMachineRegistration(registration => ({
+                  ...registration,
+                  machineId,
+                }));
                 const machineDependencies = { token, credentials: { token, encryption: null },
                     sessionId: '', mode: 'plain', ctx: null, serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl,
                     scmFilesystemAccessPolicy: { kind: 'restrictedRoots', roots: [fixture.rootPath] },
@@ -537,11 +579,11 @@ describe('SCM generation through real host admission', () => {
                         const intentInput = ExecutionRunScmDiffSummaryInputV1Schema.parse(startRequest.intentInput);
                         // The actual Machine Action is still awaiting its real
                         // Socket.IO Start. No Run exists at this boundary yet.
-                        const tracked: TrackedSession = { pid: 4242, startedBy: 'daemon', happySessionId: sessionId,
+                        const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242, startedBy: 'daemon', happySessionId: sessionId,
                             processStartTimeMs: 1, processCommandHash: 'fixture' };
                         const signals: number[] = [];
                         expect(await requestPlannedRunnerRestart({ sessionId, tracked, deferral: { kind: 'none' },
-                            restartRequestedPids: new Set(), pidToTrackedSession: new Map([[tracked.pid, tracked]]),
+                            restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
                             isProcessSafeToSignal: async () => true,
                             canSignal: () => resolveTrackedSessionRunnerActivity(tracked, machine.manager.getActiveHandlerExecutions())?.reasonCode ?? true,
                             requestSignal: async request => {
@@ -553,8 +595,12 @@ describe('SCM generation through real host admission', () => {
                         expect(signals).toEqual([]);
                         if (intentInput.expectedRevision === undefined) throw new Error('Generation must bind its saved revision');
                         if (!intentInput.resultId) throw new Error('Machine generation must save its result before Run admission');
-                        expect(await scmDiffSummaryResultStore.readStoredScope({ cwd: fixture.rootPath, sessionId,
-                            resultId: intentInput.resultId })).toEqual({ cwd: fixture.rootPath, sessionId });
+                        const stored = await scmDiffSummaryResultStore.readStoredScope({ cwd: fixture.rootPath, sessionId,
+                            resultId: intentInput.resultId });
+                        if (!stored) throw new Error('Expected the admitted saved comparison');
+                        const { result: savedResult, ...scope } = stored;
+                        expect(scope).toEqual({ cwd: fixture.rootPath, sessionId });
+                        expect(savedResult.resultId).toBe(intentInput.resultId);
                         const stale = await client.call<unknown, unknown>(method, { ...startRequest,
                             intentInput: { ...intentInput, expectedRevision: intentInput.expectedRevision + 1 } });
                         expect(stale).toMatchObject({ ok: false, errorCode: 'execution_run_profile_preparation_failed',
@@ -567,7 +613,7 @@ describe('SCM generation through real host admission', () => {
                             error: expect.any(String),
                             details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
                         expect(ExecutionRunListResponseSchema.parse(await client.call('execution.run.list', {})).runs).toEqual([]);
-                        admissionDrain.beginTemporaryDrain();
+                        const releaseDrain = admissionDrain.beginTemporaryDrain();
                         try {
                             forbidParentSelectionReads = true;
                             try {
@@ -582,14 +628,15 @@ describe('SCM generation through real host admission', () => {
                             expect(drained).toMatchObject({ ok: false, errorCode: 'execution_run_failed', error: 'daemon_draining',
                                 details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
                             expect(ExecutionRunListResponseSchema.parse(await client.call('execution.run.list', {})).runs).toEqual([]);
-                        } finally { admissionDrain.resume(); }
+                        } finally { releaseDrain(); }
                     };
                     // The machine owner creates the saved result before invoking
                     // the Session's Run. Observe only that genuine network boundary.
                     if (parentAvailable) assertBeforeStart = assertRunRefusals;
                     const savedBefore = await scmDiffSummaryResultStore.list();
                     const generationOperations = createScmDiffSummaryOperations({ actionExecutor: createActionExecutor({
-                        ...createUnavailableActionTransportDeps(), isActionApprovalRequired: () => false,
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"scm.diffSummary.capture": Object.keys(ActionSurfaceSchema.shape), "execution.run.start": Object.keys(ActionSurfaceSchema.shape), "execution.run.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
+                        ...createUnavailableActionTransportDeps(),
                         // Transport boundary: retain the receiving Machine's
                         // real registration, executor and Run dispatch below it.
                         scmActionExecute: async ({ actionId, input }) => {

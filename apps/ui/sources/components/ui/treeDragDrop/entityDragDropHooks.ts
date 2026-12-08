@@ -69,7 +69,7 @@ export function useEntityDropTarget(runtime: EntityDragDropRuntime, target: Enti
         getBounds: () => current.current.getBounds(),
         getClearBounds: () => current.current.getClearBounds?.() ?? null,
         get measureBounds() { return current.current.measureBounds; },
-        containsPointer: pointer => current.current.containsPointer?.(pointer) !== false,
+        containsPointer: (pointer, bounds) => current.current.containsPointer?.(pointer, bounds) !== false,
         isCurrent: () => current.current.id === target.id
             && current.current.scopeMode === target.scopeMode
             && current.current.scope?.serverId === target.scope?.serverId

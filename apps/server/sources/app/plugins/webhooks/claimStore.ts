@@ -8,11 +8,12 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import {
     resolveCurrentClaimablePluginMachineMaterializationTx,
     resolveCurrentClaimablePluginMachineMaterializationsTx,
-} from "@/app/plugins/availability/operations";
+} from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
 import { resolvePluginWebhookRetryDelayMsV1 } from "./retryPolicy";
 import {
     resolveCurrentPluginWebhookClaimAuthoritiesTxV1,
@@ -23,6 +24,11 @@ import {
 } from "./storedEnvelope";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
+import {
+    isWorkerLeaseActive,
+    workerLeaseActiveWhere,
+    workerLeaseExpiredWhere,
+} from "@/app/workers/workerLeaseContract";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 export const PLUGIN_WEBHOOK_LEASE_MS_V1 = 120_000;
@@ -33,9 +39,8 @@ const PLUGIN_WEBHOOK_DEAD_PAYLOAD_RETENTION_MS_V1 = 30 * DAY_MS;
 const PLUGIN_WEBHOOK_DEAD_METADATA_RETENTION_MS_V1 = 90 * DAY_MS;
 const DEFAULT_RECOVERY_BATCH_SIZE_V1 = 100;
 const MAX_RECOVERY_BATCH_SIZE_V1 = 500;
-// Private server implementation relationship: this wait remains below the
-// daemon's 60s claim transport timeout and the 120s claim lease.
-const PLUGIN_WEBHOOK_CLAIM_LONG_POLL_WAIT_MS_V1 = 30_000;
+// A claim deadline is armed with a platform timer on the daemon.
+const PLUGIN_WEBHOOK_MAX_CLAIM_DEADLINE_MS_V1 = 2_147_483_647;
 
 type ClaimTargetV1 = Extract<PluginWebhookClaimResultV1, { kind: "delivery" }>["target"];
 
@@ -91,7 +96,7 @@ function attemptCustodyWhereV1(params: Readonly<{
                     { executionStartedAt: null, attemptCount: 0 },
                 ],
             }),
-        leaseExpiresAt: { gt: params.now },
+        leaseExpiresAt: workerLeaseActiveWhere(params.now),
     } as const;
 }
 
@@ -164,12 +169,16 @@ type ClaimCandidateRowV1 = PluginWebhookPreEffectRowV1 & {
     targetPluginId: string;
     targetPluginVersion: string;
     offlineSinceAt: Date | null;
+    state: string;
+    executionStartedAt: Date | null;
 };
 
 type EligibleClaimTargetV1 = Readonly<{
     materializationId: string;
     pluginId: string;
     version: string;
+    machineId: string;
+    machineInstallationId: string;
 }>;
 
 type EligibleClaimPathV1 = Readonly<{
@@ -182,30 +191,6 @@ type EligibleClaimPathV1 = Readonly<{
     routingKind: string;
 }>;
 
-function eligibleClaimPathKeyV1(path: EligibleClaimPathV1): string {
-    return JSON.stringify([
-        path.materializationId,
-        path.pluginId,
-        path.version,
-        path.webhookContributionId,
-        path.handlerActionId,
-        path.verifierKind,
-        path.routingKind,
-    ]);
-}
-
-function candidateClaimPathKeyV1(candidate: ClaimCandidateRowV1): string {
-    return eligibleClaimPathKeyV1({
-        materializationId: candidate.targetMaterializationId,
-        pluginId: candidate.targetPluginId,
-        version: candidate.targetPluginVersion,
-        webhookContributionId: candidate.endpointWebhookContributionId,
-        handlerActionId: candidate.endpointHandlerActionId,
-        verifierKind: candidate.verifierKind,
-        routingKind: candidate.endpoint.routingKind,
-    });
-}
-
 async function resolveEligibleClaimPathsTxV1(params: Readonly<{
     tx: Tx;
     accountId: string;
@@ -217,7 +202,7 @@ async function resolveEligibleClaimPathsTxV1(params: Readonly<{
         targets: params.targets,
     });
     if (authorities.length === 0) return [];
-    return authorities.map((authority) => Object.freeze({
+    return authorities.flatMap((authority): EligibleClaimPathV1[] => authority.contribution.handlerActionLocalId === null ? [] : [Object.freeze({
         materializationId: authority.materializationId,
         pluginId: authority.pluginId,
         version: authority.version,
@@ -225,7 +210,7 @@ async function resolveEligibleClaimPathsTxV1(params: Readonly<{
         handlerActionId: authority.contribution.handlerActionLocalId,
         verifierKind: authority.contribution.verifierKind,
         routingKind: authority.contribution.routingKind,
-    }));
+    })]);
 }
 
 /**
@@ -246,9 +231,21 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
             accountId: params.accountId,
             targetMachineId: params.machine.machineId,
             targetMachineInstallationId: params.machine.machineInstallationId,
-            state: "queued",
+            targetMaterializationId: { not: null },
             payloadBytes: { gt: 0n },
-            nextAttemptAt: { lte: params.now },
+            AND: [{
+                OR: [
+                    // Due work. A queued row past its custody deadline is overdue: it
+                    // reads as dead-lettered (statusStore) and is never offered.
+                    {
+                        state: "queued",
+                        nextAttemptAt: { lte: params.now },
+                        metadataDeleteAt: { gt: params.now },
+                    },
+                    // This installation's own lapsed lease; the claim recovers it first.
+                    { state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(params.now) },
+                ],
+            }],
             endpoint: {
                 enabled: true,
                 revokedAt: null,
@@ -297,6 +294,8 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
             targetPluginId: true,
             targetPluginVersion: true,
             offlineSinceAt: true,
+            state: true,
+            executionStartedAt: true,
             endpoint: {
                 select: {
                     id: true,
@@ -309,9 +308,14 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
             },
         },
     });
-    if (candidate === null) return null;
+    if (!candidate?.targetMachineId || !candidate.targetMachineInstallationId || !candidate.targetMaterializationId) return null;
+    const binding = {
+        targetMachineId: candidate.targetMachineId,
+        targetMachineInstallationId: candidate.targetMachineInstallationId,
+        targetMaterializationId: candidate.targetMaterializationId,
+    };
     return {
-        candidate,
+        candidate: { ...candidate, ...binding },
         selectedTarget: {
             materialization: {
                 machineId: candidate.targetMachineId,
@@ -323,6 +327,54 @@ async function readServerSelectedClaimCandidateTx(params: Readonly<{
     };
 }
 
+/**
+ * The installation's own next claim deadline when nothing is due: the earliest
+ * future retry of its queued work or expiry of a lease it holds, under the same
+ * endpoint eligibility as the claim. Null when it owns neither: new work then
+ * reaches the daemon as the post-commit Machine-socket wake (`wake.ts`), so an
+ * idle installation is never re-claimed on a cadence.
+ */
+async function readNextOwnedClaimDeadlineMsTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    machine: ClaimMachineInstallationV1;
+    now: Date;
+}>): Promise<number | null> {
+    const { sql, raw } = getActivePrismaRuntime();
+    const mysql = getDbProviderFromEnv(process.env, "postgres") === "mysql";
+    const name = (identifier: string) => raw(mysql ? `\`${identifier}\`` : `"${identifier}"`);
+    const eligible = sql`
+        FROM ${name("PluginWebhookDelivery")} AS delivery
+        JOIN ${name("PluginWebhookEndpoint")} AS endpoint ON endpoint.id = delivery.${name("endpointId")}
+        JOIN ${name("PluginWebhookRoute")} AS route_row ON route_row.id = endpoint.${name("routeId")}
+        WHERE delivery.${name("accountId")} = ${params.accountId}
+          AND delivery.${name("targetMachineId")} = ${params.machine.machineId}
+          AND delivery.${name("targetMachineInstallationId")} = ${params.machine.machineInstallationId}
+          AND delivery.${name("payloadBytes")} > 0
+          AND endpoint.enabled AND endpoint.${name("revokedAt")} IS NULL AND endpoint.${name("releasedAt")} IS NULL
+          AND route_row.enabled AND route_row.${name("revokedAt")} IS NULL`;
+    const retryAt = sql`delivery.${name("nextAttemptAt")}`;
+    const leaseAt = sql`delivery.${name("leaseExpiresAt")}`;
+    type StoredDate = Date | bigint | number | string | null;
+    const [row] = await params.tx.$queryRaw<Array<{ retry_at: StoredDate; lease_at: StoredDate }>>(sql`
+        SELECT (
+            SELECT ${retryAt} ${eligible}
+              AND delivery.state = 'queued' AND ${retryAt} > ${params.now}
+              AND delivery.${name("metadataDeleteAt")} > ${params.now}
+            ORDER BY ${retryAt} LIMIT 1
+        ) AS retry_at, (
+            SELECT ${leaseAt} ${eligible}
+              AND delivery.state = 'claimed' AND ${leaseAt} > ${params.now}
+            ORDER BY ${leaseAt} LIMIT 1
+        ) AS lease_at
+    `);
+    const deadlines = [row.retry_at, row.lease_at].flatMap(at => at === null ? [] : [
+        new Date(typeof at === "bigint" ? Number(at) : at).getTime() - params.now.getTime(),
+    ]);
+    return deadlines.length === 0 ? null
+        : Math.min(PLUGIN_WEBHOOK_MAX_CLAIM_DEADLINE_MS_V1, Math.max(1, Math.min(...deadlines)));
+}
+
 export async function claimPluginWebhookDeliveryV1(params: Readonly<{
     accountId: string;
     machine: ClaimMachineInstallationV1;
@@ -330,7 +382,7 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
     randomBytes?: (length: number) => Uint8Array;
 }>): Promise<PluginWebhookClaimResultV1> {
     const now = params.now ?? new Date();
-    const none = (retryAfterMs: number) => PluginWebhookClaimResultV1Schema.parse({
+    const none = (retryAfterMs: number | null) => PluginWebhookClaimResultV1Schema.parse({
         kind: "none",
         retryAfterMs,
     });
@@ -339,36 +391,32 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
         ?? ((length: number) => Uint8Array.from(nodeRandomBytes(length)));
 
     return await inTx(async (tx) => {
-        // Availability classifies the installation's current materializations
-        // once with fixed query work. The ordered stale head receives its typed
-        // transition, but selection of the eligible row does not walk stale
-        // targets one by one, so none can starve work behind it and the number
-        // of claim queries/writes remains fixed independently of that count.
-        const eligibleTargets = (await resolveCurrentClaimablePluginMachineMaterializationsTx({
-            tx,
-            accountId: params.accountId,
-            serverIdentityId,
-            machineId: params.machine.machineId,
-            machineInstallationId: params.machine.machineInstallationId,
-            requiredMachineOperationCapability: "pluginWebhookClaim",
-        })).map((materialization) => ({
-            materializationId: materialization.materializationId,
-            pluginId: materialization.pluginId,
-            version: materialization.version,
+        // A lapsed lease of this installation is recovered here, at its claimant's next
+        // claim, by the same transition the hourly retention pass applies to leases
+        // whose installation never returns. Each recovery changes the row's state, so
+        // the loop ends once the due head is queued work (or nothing).
+        const readDueHead = async (eligible?: readonly EligibleClaimPathV1[]) => {
+            for (;;) {
+                const due = await readServerSelectedClaimCandidateTx({
+                    tx,
+                    accountId: params.accountId,
+                    machine: params.machine,
+                    now,
+                    ...(eligible === undefined ? {} : { eligiblePaths: eligible }),
+                });
+                if (due === null || due.candidate.state !== "claimed") return due;
+                const recovered = await recoverExpiredPluginWebhookClaimTxV1(tx, {
+                    ...due.candidate,
+                    accountId: params.accountId,
+                }, now);
+                if (recovered === "raced") return null;
+            }
+        };
+        const nothingDue = async () => none(await readNextOwnedClaimDeadlineMsTx({
+            tx, accountId: params.accountId, machine: params.machine, now,
         }));
-        const eligiblePaths = await resolveEligibleClaimPathsTxV1({
-            tx,
-            accountId: params.accountId,
-            targets: eligibleTargets,
-        });
-        const eligiblePathKeys = new Set(eligiblePaths.map(eligibleClaimPathKeyV1));
-        const head = await readServerSelectedClaimCandidateTx({
-            tx,
-            accountId: params.accountId,
-            machine: params.machine,
-            now,
-        });
-        if (head === null) return none(5_000);
+        const head = await readDueHead();
+        if (head === null) return await nothingDue();
         const deferUnavailableCandidate = async (candidate: ClaimCandidateRowV1): Promise<boolean> => {
             const offlineSinceAt = candidate.offlineSinceAt ?? now;
             const expired = now.getTime() - offlineSinceAt.getTime()
@@ -396,31 +444,37 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
             });
             return true;
         };
-        let selected = head;
-        if (!eligiblePathKeys.has(candidateClaimPathKeyV1(head.candidate))) {
-            if (!(await deferUnavailableCandidate(head.candidate))) return none(250);
-            const eligible = await readServerSelectedClaimCandidateTx({
+        const hasCurrentClaimAuthority = async (
+            selection: Readonly<{ candidate: ClaimCandidateRowV1; selectedTarget: ClaimTargetV1 }>,
+        ) => selection.candidate.verifierKind === selection.candidate.endpoint.route.verifierKind
+            && await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
                 tx,
                 accountId: params.accountId,
-                machine: params.machine,
-                now,
-                eligiblePaths,
+                current: selection.candidate,
+                target: selection.selectedTarget,
+                serverIdentityId,
             });
-            if (eligible === null) return none(5_000);
+        let selected = head;
+        if (!(await hasCurrentClaimAuthority(head))) {
+            if (!(await deferUnavailableCandidate(head.candidate))) return none(250);
+            // Classify the installation only to find work behind an unavailable head.
+            // The batch keeps stale targets from starving eligible deliveries.
+            const targets = await resolveCurrentClaimablePluginMachineMaterializationsTx({
+                tx,
+                accountId: params.accountId,
+                serverIdentityId,
+                machineId: params.machine.machineId,
+                machineInstallationId: params.machine.machineInstallationId,
+                requiredMachineOperationCapability: "pluginWebhookClaim",
+            });
+            const eligible = await readDueHead(await resolveEligibleClaimPathsTxV1({ tx, accountId: params.accountId, targets }));
+            if (eligible === null) return await nothingDue();
+            // Fallback selection can observe newer rows under Read Committed.
+            if (!(await hasCurrentClaimAuthority(eligible))) {
+                if (!(await deferUnavailableCandidate(eligible.candidate))) return none(250);
+                return none(5_000);
+            }
             selected = eligible;
-        }
-        const hasCurrentPreEffectAuthority = async (
-            selection: Readonly<{ candidate: ClaimCandidateRowV1; selectedTarget: ClaimTargetV1 }>,
-        ) => await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
-            tx,
-            accountId: params.accountId,
-            current: selection.candidate,
-            target: selection.selectedTarget,
-            serverIdentityId,
-        });
-        if (!(await hasCurrentPreEffectAuthority(selected))) {
-            if (!(await deferUnavailableCandidate(selected.candidate))) return none(250);
-            return none(5_000);
         }
         const candidate = selected.candidate;
         const target = selected.selectedTarget;
@@ -521,51 +575,6 @@ export async function claimPluginWebhookDeliveryV1(params: Readonly<{
     }, { /* Webhook endpoint, credential and contribution authority is read before the Account fence. */ isolationLevel: "Serializable" });
 }
 
-/**
- * One authenticated bounded claim for the Account/machine installation
- * (§6.4). The canonical claim owner runs immediately; when it finds nothing,
- * the request parks for one fixed private window raced with request
- * cancellation, then re-runs the canonical claim owner exactly once. Nothing
- * is read from the database while parked, and there is no wake subscription,
- * queue, scheduler, or cursor: the existing daemon wake path simply cancels
- * the parked request so the final claim happens sooner. Cancellation returns
- * the first answer with no final claim. Every returned result is the
- * canonical owner's own answer, including its bounded retryAfterMs, and the
- * request still names no materialization target.
- */
-export async function claimPluginWebhookDeliveryWithBoundedWaitV1(
-    params: Readonly<{
-        accountId: string;
-        machine: ClaimMachineInstallationV1;
-        now?: Date;
-        randomBytes?: (length: number) => Uint8Array;
-    }>,
-    wait: Readonly<{ signal?: AbortSignal }> = {},
-): Promise<PluginWebhookClaimResultV1> {
-    const first = await claimPluginWebhookDeliveryV1(params);
-    if (first.kind === "delivery") return first;
-    const signal = wait.signal;
-    if (signal?.aborted) return first;
-    const aborted = await new Promise<boolean>((resolve) => {
-        const onAbort = () => {
-            cleanup();
-            resolve(true);
-        };
-        const timer = setTimeout(() => {
-            cleanup();
-            resolve(false);
-        }, PLUGIN_WEBHOOK_CLAIM_LONG_POLL_WAIT_MS_V1);
-        const cleanup = () => {
-            clearTimeout(timer);
-            signal?.removeEventListener("abort", onAbort);
-        };
-        if (signal === undefined) return;
-        signal.addEventListener("abort", onAbort, { once: true });
-    });
-    if (aborted) return first;
-    return await claimPluginWebhookDeliveryV1(params);
-}
-
 export type PluginWebhookInvocationReferenceValidationResultV1 = Readonly<
     | {
         kind: "ready";
@@ -606,20 +615,11 @@ async function hasCurrentPluginWebhookPreEffectAuthorityTxV1(params: Readonly<{
     current: PluginWebhookPreEffectRowV1;
     target: ClaimTargetV1;
     serverIdentityId: string;
-    expectedEndpoint?: PluginWebhookInvocationReferenceV1["endpoint"];
 }>): Promise<boolean> {
-    const { current, expectedEndpoint } = params;
+    const { current } = params;
     const endpoint = current.endpoint;
     if (
-        (expectedEndpoint !== undefined && (
-            current.endpointId !== expectedEndpoint.webhookEndpointId
-            || current.endpointRevision !== expectedEndpoint.revision
-            || current.targetPluginId !== expectedEndpoint.webhookContribution.pluginId
-            || current.endpointWebhookContributionId !== expectedEndpoint.webhookContribution.localId
-            || current.endpointHandlerActionId !== expectedEndpoint.handlerActionLocalId
-            || current.endpointSourceInstanceId !== expectedEndpoint.sourceInstanceId
-        ))
-        || endpoint.id !== current.endpointId
+        endpoint.id !== current.endpointId
         || !endpoint.enabled
         || endpoint.revokedAt !== null
         || endpoint.releasedAt !== null
@@ -686,17 +686,6 @@ export async function validateCurrentPluginWebhookInvocationReferenceTxV1(params
             targetMachineInstallationId: true,
             targetMaterializationId: true,
             targetPluginId: true,
-            targetPluginVersion: true,
-            endpoint: {
-                select: {
-                    id: true,
-                    routingKind: true,
-                    enabled: true,
-                    revokedAt: true,
-                    releasedAt: true,
-                    route: { select: { enabled: true, revokedAt: true, verifierKind: true } },
-                },
-            },
         },
     });
     if (
@@ -705,8 +694,7 @@ export async function validateCurrentPluginWebhookInvocationReferenceTxV1(params
         || current.leaseId !== reference.lease.leaseId
         || reference.lease.revision > current.revision
         || current.executionStartedAt === null
-        || current.leaseExpiresAt === null
-        || current.leaseExpiresAt.getTime() <= now.getTime()
+        || !isWorkerLeaseActive(current.leaseExpiresAt, now)
         || current.claimedByMachineId !== reference.target.materialization.machineId
         || current.claimedByMachineInstallationId !== reference.target.machineInstallationId
         || current.targetMachineId !== reference.target.materialization.machineId
@@ -716,14 +704,16 @@ export async function validateCurrentPluginWebhookInvocationReferenceTxV1(params
     ) {
         return { kind: "unavailable", code: "delivery_lease_unavailable" };
     }
-    if (!(await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
-        tx: params.tx,
-        accountId: params.accountId,
-        current,
-        target: reference.target,
-        serverIdentityId: params.serverIdentityId,
-        expectedEndpoint: reference.endpoint,
-    }))) {
+    // Admission belongs to executionStarted. An admitted finite attempt keeps
+    // its captured endpoint and lease without re-authorizing live policy.
+    if (
+        current.endpointId !== reference.endpoint.webhookEndpointId
+        || current.endpointRevision !== reference.endpoint.revision
+        || current.targetPluginId !== reference.endpoint.webhookContribution.pluginId
+        || current.endpointWebhookContributionId !== reference.endpoint.webhookContribution.localId
+        || current.endpointHandlerActionId !== reference.endpoint.handlerActionLocalId
+        || current.endpointSourceInstanceId !== reference.endpoint.sourceInstanceId
+    ) {
         return { kind: "unavailable", code: "endpoint_unavailable" };
     }
     return {
@@ -784,12 +774,11 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
         if (
             !current
             || !current.firstClaimAt
-            || !current.leaseExpiresAt
-            || current.leaseExpiresAt.getTime() <= now.getTime()
+            || !isWorkerLeaseActive(current.leaseExpiresAt, now)
         ) {
             return PluginWebhookRenewResultV1Schema.parse({ kind: "leaseLost" });
         }
-        if (!(await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
+        if (current.executionStartedAt === null && !(await hasCurrentPluginWebhookPreEffectAuthorityTxV1({
             tx,
             accountId: params.accountId,
             current,
@@ -815,7 +804,7 @@ export async function renewPluginWebhookDeliveryV1(params: Readonly<{
                 state: "claimed",
                 leaseId: params.lease.leaseId,
                 revision: params.lease.revision,
-                leaseExpiresAt: { gt: now },
+                leaseExpiresAt: workerLeaseActiveWhere(now),
             },
             data: {
                 leaseExpiresAt: expiresAt,
@@ -963,63 +952,151 @@ export async function failPluginWebhookDeliveryV1(params: Readonly<{
 export async function recoverExpiredPluginWebhookClaimsV1(params: Readonly<{
     now?: Date;
     batchSize?: number;
+    accountId?: string;
 }> = {}): Promise<Readonly<{ requeued: number; deadLettered: number }>> {
     const now = params.now ?? new Date();
     const batchSize = params.batchSize ?? DEFAULT_RECOVERY_BATCH_SIZE_V1;
     if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > MAX_RECOVERY_BATCH_SIZE_V1) {
         throw new TypeError("Plugin webhook claim recovery batch size must be an integer from 1 through 500");
     }
-    const candidates = await db.pluginWebhookDelivery.findMany({
-        where: { state: "claimed", leaseExpiresAt: { lte: now } },
+    const candidates = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findMany({
+        where: {
+            state: "claimed",
+            leaseExpiresAt: workerLeaseExpiredWhere(now),
+            ...(params.accountId === undefined ? {} : { accountId: params.accountId }),
+        },
         orderBy: [{ leaseExpiresAt: "asc" }, { id: "asc" }],
         take: batchSize,
         select: { id: true, accountId: true, targetPluginId: true, revision: true, attemptCount: true, executionStartedAt: true },
-    });
+    }), { singleStatementRead: true });
     let requeued = 0;
     let deadLettered = 0;
-    for (const candidate of candidates) {
-        const deadLetter = candidate.executionStartedAt !== null
-            && candidate.attemptCount >= PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1;
-        const transitioned = await inTx(async (tx) => {
-            const updated = await tx.pluginWebhookDelivery.updateMany({
-                where: {
-                    id: candidate.id,
-                    revision: candidate.revision,
-                    state: "claimed",
-                    leaseExpiresAt: { lte: now },
-                },
-                data: deadLetter
-                    ? deadLetterMutation(now, "lease_expired")
-                    : {
-                        state: "queued",
-                        ...clearLeaseFields(),
-                        lastErrorCode: candidate.executionStartedAt ? "lease_expired" : null,
-                        automationAdmissionUnresolved: getActivePrismaRuntime().DbNull,
-                        nextAttemptAt: candidate.executionStartedAt === null
-                            ? now
-                            : new Date(now.getTime() + resolvePluginWebhookRetryDelayMsV1({
-                                attempt: candidate.attemptCount,
-                            })),
-                        revision: { increment: 1 },
-                    },
-            });
-            if (updated.count !== 1) return false;
-            await markPluginWebhookAccountChangedInTxV1(tx, {
-                accountId: candidate.accountId,
-                pluginId: candidate.targetPluginId,
-            });
-            return true;
+    for (const group of groupWebhookMaintenanceByTarget(candidates)) {
+        const [target] = group;
+        const rows = group.map(candidate => ({ ...candidate, retryDelayMs: resolveExpiredClaimRetryDelay(candidate) }));
+        const result = await inTx(async (tx) => {
+            const result = await writeExpiredPluginWebhookClaims(tx, target, rows, now);
+            if (result.requeued + result.deadLettered > 0) {
+                await markPluginWebhookAccountChangedInTxV1(tx, {
+                    accountId: target.accountId, pluginId: target.targetPluginId,
+                });
+            }
+            return result;
         });
-        if (!transitioned) continue;
-        if (deadLetter) deadLettered += 1;
-        else requeued += 1;
+        requeued += result.requeued;
+        deadLettered += result.deadLettered;
     }
     return { requeued, deadLettered };
 }
 
+/**
+ * The one lapsed-lease transition: work that never started is offered again at once
+ * without charging an attempt; started work retries after its backoff or, once
+ * attempts are exhausted, dead-letters. Callers: the claimant's next claim and the
+ * hourly retention pass.
+ */
+function resolveExpiredClaimRetryDelay(candidate: Readonly<{ attemptCount: number; executionStartedAt: Date | null }>): number | null {
+    if (candidate.executionStartedAt === null) return 0;
+    if (candidate.attemptCount >= PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1) return null;
+    return resolvePluginWebhookRetryDelayMsV1({ attempt: candidate.attemptCount });
+}
+
+type WebhookMaintenanceTarget = Readonly<{ accountId: string; targetPluginId: string }>;
+type WebhookMaintenanceRow = Readonly<{ id: string; revision: number }>;
+
+function groupWebhookMaintenanceByTarget<T extends WebhookMaintenanceTarget>(rows: readonly T[]): Iterable<readonly [T, ...T[]]> {
+    const groups = new Map<string, [T, ...T[]]>();
+    for (const row of rows) {
+        const key = JSON.stringify([row.accountId, row.targetPluginId]);
+        const group = groups.get(key);
+        if (group) group.push(row);
+        else groups.set(key, [row]);
+    }
+    return groups.values();
+}
+
+async function writeExpiredPluginWebhookClaims(
+    tx: Tx,
+    target: WebhookMaintenanceTarget,
+    rows: readonly (WebhookMaintenanceRow & Readonly<{ retryDelayMs: number | null }>)[],
+    now: Date,
+): Promise<Readonly<{ requeued: number; deadLettered: number }>> {
+    const where = { accountId: target.accountId, targetPluginId: target.targetPluginId,
+        state: "claimed", leaseExpiresAt: workerLeaseExpiredWhere(now) };
+    const retryRows: Array<WebhookMaintenanceRow & { nextAttemptAt: Date }> = [];
+    const terminalRows: WebhookMaintenanceRow[] = [];
+    for (const { id, revision, retryDelayMs } of rows) {
+        if (retryDelayMs === null) terminalRows.push({ id, revision });
+        else retryRows.push({ id, revision, nextAttemptAt: new Date(now.getTime() + retryDelayMs) });
+    }
+    let deadLettered = 0;
+    for (const chunk of portableQueryChunks({ values: terminalRows, bindingsPerValue: 2, fixedBindings: 16 })) {
+        const result = await tx.pluginWebhookDelivery.updateMany({
+            where: { ...where, OR: [...chunk] },
+            data: deadLetterMutation(now, "lease_expired"),
+        });
+        deadLettered += result.count;
+    }
+
+    let requeued = 0;
+    if (retryRows.length > 0) {
+        const { sql, identifier } = storageSql();
+        const id = identifier("id");
+        const revision = identifier("revision");
+        const nextAttemptAt = identifier("nextAttemptAt");
+        const clearedLease = sql.join(Object.keys(clearLeaseFields()).map(field => sql.sql`${identifier(field)} = NULL`));
+        const updatedAt = new Date();
+        for (const chunk of portableQueryChunks({ values: retryRows, bindingsPerValue: 4, fixedBindings: 4 })) {
+            const deadlines = sql.join(chunk.map(row => sql.sql`WHEN ${row.id} THEN ${row.nextAttemptAt}`), " ");
+            const leases = sql.join(chunk.map(row => sql.sql`(${id} = ${row.id} AND ${revision} = ${row.revision})`), " OR ");
+            // These predicates keep the stored execution state and its retry decision at the same revision.
+            requeued += await tx.$executeRaw(sql.sql`
+                UPDATE ${identifier("PluginWebhookDelivery")}
+                SET ${identifier("state")} = 'queued',
+                    ${identifier("lastErrorCode")} = CASE WHEN ${identifier("executionStartedAt")} IS NULL THEN NULL ELSE 'lease_expired' END,
+                    ${clearedLease},
+                    ${identifier("automationAdmissionUnresolved")} = NULL,
+                    ${nextAttemptAt} = CASE ${id} ${deadlines} ELSE ${nextAttemptAt} END,
+                    ${revision} = ${revision} + 1,
+                    ${identifier("updatedAt")} = ${updatedAt}
+                WHERE ${identifier("accountId")} = ${target.accountId}
+                    AND ${identifier("targetPluginId")} = ${target.targetPluginId}
+                    AND ${identifier("state")} = 'claimed'
+                    AND ${identifier("leaseExpiresAt")} <= ${now}
+                    AND (${leases})
+            `);
+        }
+    }
+    return { requeued, deadLettered };
+}
+
+async function recoverExpiredPluginWebhookClaimTxV1(
+    tx: Tx,
+    candidate: WebhookMaintenanceTarget & WebhookMaintenanceRow &
+        Readonly<{ attemptCount: number; executionStartedAt: Date | null }>,
+    now: Date,
+): Promise<"requeued" | "deadLettered" | "raced"> {
+    const retryDelayMs = resolveExpiredClaimRetryDelay(candidate);
+    const { requeued, deadLettered } = await writeExpiredPluginWebhookClaims(tx, candidate, [{ ...candidate, retryDelayMs }], now);
+    if (requeued + deadLettered !== 1) return "raced";
+    await markPluginWebhookAccountChangedInTxV1(tx, {
+        accountId: candidate.accountId,
+        pluginId: candidate.targetPluginId,
+    });
+    return deadLettered === 1 ? "deadLettered" : "requeued";
+}
+
+/**
+ * Persists the dead-letter of queued work whose deadline has passed: custody expiry
+ * (`metadataDeleteAt`) or a target proven offline for the maximum queued age. Claims
+ * never offer such work, so persisting it is a projection step: the Account status
+ * read runs it for its Account before reading, and the hourly retention pass runs it
+ * for everyone else.
+ */
 export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
     now?: Date;
     batchSize?: number;
+    accountId?: string;
 }> = {}): Promise<Readonly<{ deadLettered: number }>> {
     const now = params.now ?? new Date();
     const batchSize = params.batchSize ?? DEFAULT_RECOVERY_BATCH_SIZE_V1;
@@ -1027,8 +1104,9 @@ export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
         throw new TypeError("Plugin webhook queue aging batch size must be an integer from 1 through 500");
     }
     const offlineDeadline = new Date(now.getTime() - PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1);
-    const candidates = await db.pluginWebhookDelivery.findMany({
+    const candidates = await inReadSnapshot(tx => tx.pluginWebhookDelivery.findMany({
         where: {
+            ...(params.accountId === undefined ? {} : { accountId: params.accountId }),
             state: "queued",
             payloadBytes: { gt: 0n },
             OR: [
@@ -1046,41 +1124,48 @@ export async function ageOverduePluginWebhookDeliveriesV1(params: Readonly<{
             accountId: true,
             targetPluginId: true,
             revision: true,
-            attemptCount: true,
             offlineSinceAt: true,
             metadataDeleteAt: true,
         },
-    });
+    }), { singleStatementRead: true });
     let deadLettered = 0;
-    for (const candidate of candidates) {
-        const retentionExpired = candidate.metadataDeleteAt.getTime() <= now.getTime();
-        const transitioned = await inTx(async (tx) => {
-            const updated = await tx.pluginWebhookDelivery.updateMany({
-                where: {
-                    id: candidate.id,
-                    revision: candidate.revision,
-                    state: "queued",
-                    payloadBytes: { gt: 0n },
-                    ...(!retentionExpired ? { nextAttemptAt: { lte: now } } : {}),
-                    metadataDeleteAt: candidate.metadataDeleteAt,
-                },
-                data: deadLetterMutation(
-                    now,
-                    candidate.offlineSinceAt !== null
-                        && candidate.offlineSinceAt.getTime() <= offlineDeadline.getTime()
-                        ? "target_offline"
-                        : "retention_expired",
-                ),
-            });
-            if (updated.count !== 1) return false;
-            await markPluginWebhookAccountChangedInTxV1(tx, {
-                accountId: candidate.accountId,
-                pluginId: candidate.targetPluginId,
-            });
-            return true;
+    for (const group of groupWebhookMaintenanceByTarget(candidates)) {
+        const [target] = group;
+        const offlineRows: typeof candidates = [];
+        const retentionRows: typeof candidates = [];
+        for (const candidate of group) {
+            const overdue = candidate.offlineSinceAt !== null && candidate.offlineSinceAt <= offlineDeadline;
+            (overdue ? offlineRows : retentionRows).push(candidate);
+        }
+        deadLettered += await inTx(async (tx) => {
+            let count = 0;
+            for (const [code, rows] of [["target_offline", offlineRows], ["retention_expired", retentionRows]] as const) {
+                for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 4, fixedBindings: 16 })) {
+                    const updated = await tx.pluginWebhookDelivery.updateMany({
+                        where: {
+                            accountId: target.accountId,
+                            targetPluginId: target.targetPluginId,
+                            state: "queued",
+                            payloadBytes: { gt: 0n },
+                            OR: chunk.map(({ id, revision, metadataDeleteAt }) => ({
+                                id,
+                                revision,
+                                metadataDeleteAt,
+                                ...(metadataDeleteAt > now ? { nextAttemptAt: { lte: now } } : {}),
+                            })),
+                        },
+                        data: deadLetterMutation(now, code),
+                    });
+                    count += updated.count;
+                }
+            }
+            if (count > 0) {
+                await markPluginWebhookAccountChangedInTxV1(tx, {
+                    accountId: target.accountId, pluginId: target.targetPluginId,
+                });
+            }
+            return count;
         });
-        if (!transitioned) continue;
-        deadLettered += 1;
     }
     return { deadLettered };
 }

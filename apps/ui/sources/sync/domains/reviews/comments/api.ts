@@ -1,7 +1,7 @@
 import { getActionSpec } from '@happier-dev/protocol/actions';
-import { buildReviewCommentPlainMutationTransportInputV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { buildReviewCommentPlainMutationTransportInputV1, type ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
-import { executeReviewCommentTransportV1 } from '@happier-dev/protocol/reviews/comments/transport';
+import { executeReviewCommentTransportV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentActionIdV1, ReviewCommentBulkTransitionRequestV1, ReviewCommentClaimPublicationDispatchRequestV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import type { ReviewCommentAttachEvidenceRequestV1, ReviewCommentCreateRequestV1, ReviewCommentEditRequestV1, ReviewCommentRedactRequestV1, ReviewCommentReplyRequestV1, ReviewCommentSetDispositionRequestV1, ReviewCommentTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/v1';
@@ -9,8 +9,11 @@ import type { ReviewCommentAttachEvidenceRequestV1, ReviewCommentCreateRequestV1
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionMode, type AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type ReviewCommentUiActionExecutor = (
@@ -21,21 +24,25 @@ export type ReviewCommentUiActionExecutor = (
 
 export type CreateReviewCommentsHttpActionExecutorParams = Readonly<{
     request?: ServerFetch;
-    resolveEventStorageContext?: (usage: AccountEncryptionReadUsage) => Promise<ReviewCommentEventStorageContext>;
+    readTransport?: CapturedServerReadTransport;
+    resolveEventStorageContext?: (usage: AccountEncryptionReadUsage, signal?: AbortSignal) => Promise<ReviewCommentEventStorageContext>;
     randomBytes?: (length: number) => Uint8Array;
+    resolveReviewResourceContext?: (reviewId: string, signal?: AbortSignal) => Promise<Readonly<{
+        accountId: string; resource: ReviewCommentResourceCryptoV1;
+    }>>;
 }>;
 
 export type ReviewCommentEventStorageContext =
     | Readonly<{ accountId: string; mode: 'plain' }>
     | Readonly<{ accountId: string; mode: 'e2ee'; material?: AccountScopedCryptoMaterial }>;
 
-async function resolveDefaultEventStorageContext(usage: AccountEncryptionReadUsage): Promise<ReviewCommentEventStorageContext> {
+async function resolveDefaultEventStorageContext(usage: AccountEncryptionReadUsage, signal?: AbortSignal): Promise<ReviewCommentEventStorageContext> {
     const credentials = await TokenStorage.getCredentials();
     if (!credentials) {
         throw new Error('review_comment_credentials_unavailable');
     }
     const accountId = parseToken(credentials.token);
-    const mode = (await fetchAccountEncryptionMode(credentials, { usage })).mode;
+    const mode = (await fetchAccountEncryptionMode(credentials, { usage, signal })).mode;
     if (mode === 'plain') return { accountId, mode };
     try {
         return {
@@ -75,25 +82,36 @@ function withoutField<TObject extends object, TKey extends keyof TObject>(
     return rest;
 }
 
-async function readReviewCommentJsonResponse(response: Response): Promise<unknown> {
-    const payload = await response.json();
-    if (response.ok) return payload;
-    const parsed = typeof payload === 'object' && payload !== null ? payload as Record<string, unknown> : {};
-    const code = typeof parsed.errorCode === 'string' ? parsed.errorCode
-        : typeof parsed.error === 'string' ? parsed.error : null;
-    const message = typeof parsed.message === 'string' ? parsed.message : null;
-    throw Object.assign(new Error(code ?? message ?? 'review_comment_request_failed'), {
-        code: code ?? 'review_comment_request_failed',
-    });
-}
-
 async function requestReviewCommentJson(
     request: ServerFetch,
     path: string,
     init?: RequestInit,
 ): Promise<unknown> {
     const response = await request(path, init, { includeAuth: true });
-    return await readReviewCommentJsonResponse(response);
+    return await readReviewJsonResponse(response, 'review_comment_request_failed');
+}
+
+const reviewCommentReads = createScopedResolutionSingleFlight<unknown>();
+
+function requestReviewCommentTransport(
+    request: ServerFetch, transport: ReviewCommentTransportRequestV1, signal?: AbortSignal,
+    readTransport?: CapturedServerReadTransport,
+): Promise<unknown> {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(transport.query ?? {})) appendQueryValue(search, key, value);
+    const suffix = search.toString();
+    const path = suffix ? `${transport.path}?${suffix}` : transport.path;
+    if (transport.method === 'get' && readTransport) {
+        const key = readTransport.key;
+        // Share wire rows only. Each Action still opens them with its own admitted material.
+        return reviewCommentReads.run(JSON.stringify([key, path]), sharedSignal =>
+            readTransport.read(path, { method: 'GET', signal: sharedSignal }, { includeAuth: true, recoveryRead: false },
+                response => readReviewJsonResponse(response, 'review_comment_request_failed')),
+        { scope: readTransport.scope ?? key, signal });
+    }
+    return requestReviewCommentJson(request, path,
+        { ...(transport.body === undefined ? { method: transport.method.toUpperCase() } : withJsonBody(transport.body)),
+            ...(signal ? { signal } : {}) });
 }
 
 function parseReviewCommentInput<TInput>(
@@ -139,14 +157,42 @@ export function createReviewCommentsHttpActionExecutor(
     const request = params.request ?? serverFetch;
     const resolveEventStorageContext = params.resolveEventStorageContext ?? resolveDefaultEventStorageContext;
     const randomBytes = params.randomBytes ?? getRandomBytes;
+    const readResourceContext = async (reviewId: string, signal?: AbortSignal) => {
+        if (!params.resolveReviewResourceContext) throw Object.assign(new Error('review_comment_encryption_material_unavailable'), {
+            code: 'review_comment_encryption_material_unavailable',
+        });
+        const { accountId, resource } = await params.resolveReviewResourceContext(reviewId, signal);
+        return { accountId, mode: resource.mode, material: null, resource };
+    };
     return async (actionId, input, options) => {
-        const storage = await resolveEventStorageContext('identity');
+        const logicalInput = parseReviewCommentInput<Record<string, unknown>>(actionId, input);
+        if (actionId === 'reviews.comments.get' && typeof logicalInput.reviewId !== 'string') {
+            return executeReviewCommentTransportV1({ actionId, input: logicalInput, randomBytes,
+                resolveContext: async reviewId => {
+                    if (reviewId) return readResourceContext(reviewId, options?.signal);
+                    const storage = await resolveEventStorageContext('identity', options?.signal);
+                    return { ...storage, material: storage.mode === 'plain' ? null : storage.material ?? null };
+                },
+                request: transport => {
+                    options?.signal?.throwIfAborted();
+                    return requestReviewCommentTransport(request, transport, options?.signal, params.readTransport);
+                },
+            });
+        }
+        if (typeof logicalInput.reviewId === 'string' && actionId !== 'reviews.comments.claimPublicationDispatch') {
+            const context = await readResourceContext(logicalInput.reviewId, options?.signal);
+            return executeReviewCommentTransportV1({ actionId, input: logicalInput, context,
+                actor: { kind: 'user', userId: context.accountId }, randomBytes,
+                request: transport => requestReviewCommentTransport(request, transport, options?.signal, params.readTransport),
+            });
+        }
+        const storage = await resolveEventStorageContext('identity', options?.signal);
         const actionRequest: ServerFetch = async (path, init, requestOptions) => {
             const method = (init?.method ?? 'GET').toUpperCase();
             // Prepare carries structural data only. Admit private mutation and
             // publication bytes after their crypto, at the final request port.
             if (method !== 'GET' && method !== 'HEAD' && path !== '/v1/reviews/comments/mutations/prepare') {
-                const current = await resolveEventStorageContext('fresh-authority');
+                const current = await resolveEventStorageContext('fresh-authority', options?.signal);
                 if (current.accountId !== storage.accountId || current.mode !== storage.mode) {
                     throw Object.assign(new Error('review_comment_encryption_mode_mismatch'), {
                         code: 'review_comment_encryption_mode_mismatch',
@@ -158,7 +204,7 @@ export function createReviewCommentsHttpActionExecutor(
         };
         const context = { ...storage, material: storage.mode === 'plain' ? null : storage.material ?? null };
         if (actionId === 'reviews.comments.claimPublicationDispatch') {
-            const parsed = parseReviewCommentInput<ReviewCommentClaimPublicationDispatchRequestV1>(actionId, input);
+            const parsed = logicalInput as ReviewCommentClaimPublicationDispatchRequestV1;
             const transport = buildReviewCommentPublicationTransportRequestV1({ input: parsed, context, randomBytes });
             const output = await requestReviewCommentJson(
                 actionRequest,
@@ -170,25 +216,16 @@ export function createReviewCommentsHttpActionExecutor(
         if (actionId === 'reviews.comments.list' || actionId === 'reviews.comments.get' || storage.mode === 'e2ee') {
             return executeReviewCommentTransportV1({
                 actionId,
-                input: parseReviewCommentInput<Record<string, unknown>>(actionId, input),
+                input: logicalInput,
                 context,
                 actor: { kind: 'user', userId: storage.accountId },
                 randomBytes,
-                request: async ({ method, path, query, body }) => {
-                    const search = new URLSearchParams();
-                    for (const [key, value] of Object.entries(query ?? {})) appendQueryValue(search, key, value);
-                    const suffix = search.toString();
-                    return requestReviewCommentJson(
-                        actionRequest,
-                        suffix ? `${path}?${suffix}` : path,
-                        body === undefined ? { method: method.toUpperCase() } : withJsonBody(body),
-                    );
-                },
+                request: transport => requestReviewCommentTransport(actionRequest, transport, options?.signal, params.readTransport),
             });
         }
         switch (actionId) {
             case 'reviews.comments.create': {
-                const parsed = parseReviewCommentInput<ReviewCommentCreateRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentCreateRequestV1;
                 const sealed = await sealReviewCommentMutationInput({
                     actionId,
                     input: parsed,
@@ -198,7 +235,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.edit': {
-                const parsed = parseReviewCommentInput<ReviewCommentEditRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentEditRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -208,7 +245,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.transition': {
-                const parsed = parseReviewCommentInput<ReviewCommentTransitionRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentTransitionRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -218,7 +255,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.reply': {
-                const parsed = parseReviewCommentInput<ReviewCommentReplyRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentReplyRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -228,7 +265,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.redact': {
-                const parsed = parseReviewCommentInput<ReviewCommentRedactRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentRedactRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -238,7 +275,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.setDisposition': {
-                const parsed = parseReviewCommentInput<ReviewCommentSetDispositionRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentSetDispositionRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -248,7 +285,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.attachEvidence': {
-                const parsed = parseReviewCommentInput<ReviewCommentAttachEvidenceRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentAttachEvidenceRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -258,7 +295,7 @@ export function createReviewCommentsHttpActionExecutor(
                 return parseReviewCommentOutput(actionId, output);
             }
             case 'reviews.comments.bulkTransition': {
-                const parsed = parseReviewCommentInput<ReviewCommentBulkTransitionRequestV1>(actionId, input);
+                const parsed = logicalInput as ReviewCommentBulkTransitionRequestV1;
                 const sealed = await sealReviewCommentMutationInput({ actionId, input: parsed, context: storage });
                 const output = await requestReviewCommentJson(
                     actionRequest,
@@ -276,9 +313,12 @@ export async function executeReviewCommentProtocolAction<TActionId extends Revie
         execute: ReviewCommentUiActionExecutor;
         actionId: TActionId;
         input: unknown;
+        options?: Parameters<ReviewCommentUiActionExecutor>[2];
     }>,
 ): Promise<unknown> {
     const input = parseReviewCommentInput<unknown>(params.actionId, params.input);
-    const output = await params.execute(params.actionId, input);
+    const output = params.options
+        ? await params.execute(params.actionId, input, params.options)
+        : await params.execute(params.actionId, input);
     return parseReviewCommentOutput(params.actionId, output);
 }

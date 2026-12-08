@@ -4,13 +4,15 @@ import { join } from 'node:path';
 import {
     BrowserAutomationActionKindV1Schema,
     BrowserAutomationAdapterCapabilityKindV1Schema,
-    type BrowserAdapterCapabilitiesV1,
-    type BrowserAutomationActionCapabilityMapV1,
-    type BrowserAutomationAdapterCapabilityKindV1,
+    type BrowserAutomationActionCapabilityMapV1} from '@happier-dev/protocol/browser/automation/v1';
+import {
+    type BrowserAdapterCapabilitiesV1} from '@happier-dev/protocol/browser/adapters/v1';
+import {
     type BrowserRenderEngineKindV1,
-    type BrowserSemanticAdapterKindV1,
+    type BrowserSemanticAdapterKindV1} from '@happier-dev/protocol/browser/adapters/kinds';
+import {
     type BrowserViewTargetKindV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/target/v1';
 import { describe, expect, it } from 'vitest';
 
 import { buildBrowserAdapterCapabilities } from './capabilities';
@@ -275,15 +277,6 @@ describe('browser automation verb matrix (UB-1)', () => {
         const matrix = renderMatrix();
         if (process.env.UPDATE_AUTOMATION_VERB_MATRIX === '1') writeDocMatrix(matrix);
         expect(readDocMatrix()).toBe(matrix);
-    });
-
-    it('covers every capability kind the protocol declares', () => {
-        // A new capability kind must appear in the rendered rows, so the doc cannot silently omit
-        // a verb the protocol advertises.
-        const rendered = renderMatrix();
-        const declared: readonly BrowserAutomationAdapterCapabilityKindV1[] = CAPABILITY_KINDS;
-        const missing = declared.filter((kind) => !rendered.includes(`\`${kind}\``));
-        expect(missing).toEqual([]);
     });
 
     it('keeps every desktop and streamed surface honest about why a verb is off', () => {

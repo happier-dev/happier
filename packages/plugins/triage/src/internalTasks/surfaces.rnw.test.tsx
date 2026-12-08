@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cloneElement, type ReactElement } from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { afterEach, expect, it } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit,
   type PluginUiSemanticSurfaceMount } from '@happier-dev/plugin-sdk/testing';
@@ -23,14 +24,15 @@ afterEach(async () => { for (const fixture of mounted.splice(0)) await act(async
 type ExecuteAction = NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['executeAction']>;
 type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
 
-function detailInput(taskId = 'task-a', observedAtMs = 1): TriageDetailSurfaceInputV1 {
+function detailInput(taskId = 'task-a', observedAtMs = 1, ownerAccountId?: string, sourceUpdatedAtMs = observedAtMs): TriageDetailSurfaceInputV1 {
   const basis = createTriageSourceV1Fixture().detailInput;
   return TriageDetailSurfaceInputV1Schema.parse({ ...basis,
     instance: { ...basis.instance, binding: INTERNAL_TASK_DRAFT_V1.binding,
       localInstanceKey: INTERNAL_TASK_DRAFT_V1.localInstanceKey, configuration: INTERNAL_TASK_DRAFT_V1.configuration,
       instance: { ...basis.instance.instance, source: INTERNAL_TASK_SOURCE_V1 } },
-    observation: { ...basis.observation, observedAtMs,
-      entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId) } },
+    observation: { ...basis.observation, observedAtMs, sourceUpdatedAtMs,
+      entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId),
+        ...(ownerAccountId === undefined ? {} : { collisionScope: `account:${ownerAccountId}` }) } },
   });
 }
 
@@ -38,6 +40,11 @@ function taskList(taskId = 'task-a', notes = 'Keep the reviewed implementation n
   return { status: 'ok', scope: { serverId: 'home-a', accountId: 'account-a' },
     todos: [{ id: taskId, title: 'Reviewed task', notes, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 }],
     undoneOrder: [taskId], completedOrder: [] };
+}
+
+function taskRead(taskId = 'task-a', notes?: string) {
+  const list = taskList(taskId, notes);
+  return { status: 'applied' as const, scope: list.scope, todo: list.todos[0]! };
 }
 
 function accountData(options: Readonly<{ waitForSources?: Promise<void>; failSources?: boolean }> = {}) {
@@ -58,6 +65,7 @@ function accountData(options: Readonly<{ waitForSources?: Promise<void>; failSou
       if (!collection) throw new Error(`Undeclared Collection: ${definition.id}`);
       return collection as ReturnType<PluginUiDataClient['collection']>;
     },
+    async watchAccountData() { return { dispose() {} }; },
     accountKv: createTestkitAccountKv().kv,
     async openCollectionQuery() { throw new Error('No UI query is declared here.'); },
   };
@@ -65,7 +73,8 @@ function accountData(options: Readonly<{ waitForSources?: Promise<void>; failSou
 }
 
 async function mountSurface(surface: RenderSurface, executeAction: ExecuteAction, launchInput?: TriageDetailSurfaceInputV1,
-  dataClient: PluginUiDataClient | null = accountData().client) {
+  dataClient: PluginUiDataClient | null = accountData().client,
+  handlers: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']> = {}) {
   const adapter = createPluginUiRnwSemanticSurfaceAdapter();
   let mount: PluginUiSemanticSurfaceMount | undefined;
   let fixture!: PluginUiTestkit;
@@ -82,16 +91,13 @@ async function mountSurface(surface: RenderSurface, executeAction: ExecuteAction
         return mount;
       } },
       // Only the real host Action transport is substituted; the renderer and UI primitives remain real.
-      handlers: { executeAction },
+      handlers: { ...handlers, executeAction },
     });
   });
   mounted.push(fixture);
   return { fixture, updateInput: async (input: TriageDetailSurfaceInputV1, hostApi = fixture.context.hostApi) => {
     if (!mount) throw new Error('Expected the real semantic mount');
     await mount.update({ ...fixture.context, hostApi, launchInput: input });
-  }, updateHostApi: async (hostApi: PluginUiHostApi) => {
-    if (!mount) throw new Error('Expected the real semantic mount');
-    await mount.update({ ...fixture.context, hostApi });
   }, updateDataClient: async (next: PluginUiDataClient) => {
     if (!mount) throw new Error('Expected the real semantic mount');
     dataClient = next;
@@ -127,20 +133,13 @@ function seedPersonalSource(corpus: ReturnType<typeof accountData>['corpus'], ki
   }));
 }
 
-it.each(['active', 'retired', 'unrelated'] as const)('reads %s personal-source configuration before offering setup, without writing', async kind => {
+it.each(['active', 'retired', 'unrelated', 'none'] as const)('keeps Happier tasks available with %s configured rows, without setup or writes', async kind => {
   const { client, corpus } = accountData();
-  seedPersonalSource(corpus, kind);
+  if (kind !== 'none') seedPersonalSource(corpus, kind);
   const calls: string[] = [];
   const { fixture } = await mountSurface(renderSettings, ({ action }) => { calls.push(action); throw new Error('No write expected'); }, undefined, client);
-  if (kind === 'active') {
-    await expect(fixture.getByText('On')).resolves.toBeDefined();
-    await expect(fixture.queryByRole('button', { name: 'Turn on' })).resolves.toBeUndefined();
-  } else {
-    await expect(fixture.getByRole('button', { name: 'Turn on' })).resolves.toBeDefined();
-    await expect(fixture.queryByText('On')).resolves.toBeUndefined();
-    // The row says what turning it on does.
-    await expect(fixture.getByText('Your existing tasks and linked Sessions appear in Tasks.')).resolves.toBeDefined();
-  }
+  await expect(fixture.getByText('On')).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Turn on' })).resolves.toBeUndefined();
   expect(calls).toEqual([]);
 });
 
@@ -160,68 +159,19 @@ it('retires personal-source state on Account replacement and ignores the retired
 
   await act(async () => { await surface.updateDataClient(accountData().client); });
   await act(async () => { finishRead(); });
-  await expect(surface.fixture.queryByText('On')).resolves.toBeUndefined();
-  await expect(surface.fixture.getByRole('button', { name: 'Turn on' })).resolves.toBeDefined();
+  await expect(surface.fixture.getByText('On')).resolves.toBeDefined();
+  await expect(surface.fixture.queryByRole('button', { name: 'Turn on' })).resolves.toBeUndefined();
   expect(calls).toEqual([]);
-});
-
-it('configures only on user intent, once while pending and after successful setup', async () => {
-  const calls: unknown[] = [];
-  let settle!: (value: unknown) => void;
-  const response = new Promise(resolve => { settle = resolve; });
-  const { fixture } = await mountSurface(renderSettings, ({ action, input }) => {
-    calls.push({ action, input });
-    return response;
-  });
-  expect(calls).toEqual([]);
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Turn on' })); });
-  expect(calls).toEqual([{ action: 'internal/tasks/configure-v1', input: { v: 1 } }]);
-  await expect(fixture.press(await fixture.getByRole('button', { name: 'Turn on' }))).rejects.toThrow();
-  await act(async () => { settle(createTriageSourceV1Fixture().administrationResult); });
-  await expect(fixture.getByText('On')).resolves.toBeDefined();
-  await expect(fixture.queryByRole('button', { name: 'Turn on' })).resolves.toBeUndefined();
-  expect(calls).toHaveLength(1);
-});
-
-it('enables setup for a replacement host without mount writes or accepting an old completion', async () => {
-  const calls: string[] = [];
-  const result = createTriageSourceV1Fixture().administrationResult;
-  const original = await mountSurface(renderSettings, ({ action }) => { calls.push(`original:${action}`); return result; });
-  await act(async () => { await original.fixture.press(await original.fixture.getByRole('button', { name: 'Turn on' })); });
-  await expect(original.fixture.getByText('On')).resolves.toBeDefined();
-  let settleOld!: (value: unknown) => void;
-  const next = await mountSurface(renderSettings, ({ action }) => {
-    calls.push(`next:${action}`);
-    return new Promise(resolve => { settleOld = resolve; });
-  });
-  await act(async () => { await original.updateHostApi(next.fixture.context.hostApi); });
-  expect(calls).toEqual(['original:internal/tasks/configure-v1']);
-  await act(async () => { await original.fixture.press(await original.fixture.getByRole('button', { name: 'Turn on' })); });
-  let settleCurrent!: (value: unknown) => void;
-  const successor = await mountSurface(renderSettings, ({ action }) => {
-    calls.push(`successor:${action}`);
-    return new Promise(resolve => { settleCurrent = resolve; });
-  });
-  await act(async () => { await original.updateHostApi(successor.fixture.context.hostApi); });
-  expect(calls).toEqual(['original:internal/tasks/configure-v1', 'next:internal/tasks/configure-v1']);
-  await expect(original.fixture.queryByText('On')).resolves.toBeUndefined();
-  await act(async () => { await original.fixture.press(await original.fixture.getByRole('button', { name: 'Turn on' })); });
-  await act(async () => { settleOld(result); });
-  await expect(original.fixture.queryByText('On')).resolves.toBeUndefined();
-  await expect(original.fixture.press(await original.fixture.getByRole('button', { name: 'Turn on' }))).rejects.toThrow();
-  await act(async () => { settleCurrent(result); });
-  await expect(original.fixture.getByText('On')).resolves.toBeDefined();
-  expect(calls).toEqual(['original:internal/tasks/configure-v1', 'next:internal/tasks/configure-v1', 'successor:internal/tasks/configure-v1']);
 });
 
 it('keeps last good notes visible through a failed re-observation, then reflects a confirmed deletion', async () => {
   let reject!: (reason: Error) => void;
   let reads = 0;
   const { fixture, updateInput } = await mountSurface(renderDetail, ({ action }) => {
-    expect(action).toBe('tasks.internal.list');
+    expect(action).toBe('tasks.internal.read');
     reads++;
     if (reads === 2) return new Promise((_resolve, rejectRead) => { reject = rejectRead; });
-    return reads === 1 ? taskList() : { ...taskList(), todos: [] };
+    return reads === 1 ? taskRead() : { status: 'refused', reason: 'task_not_found' };
   }, detailInput());
   await expect(fixture.getByText(taskList().todos[0]!.notes!)).resolves.toBeDefined();
   await act(async () => { await updateInput(detailInput('task-a', 2)); });
@@ -233,25 +183,42 @@ it('keeps last good notes visible through a failed re-observation, then reflects
   await expect(fixture.queryByText(taskList().todos[0]!.notes!)).resolves.toBeUndefined();
 });
 
+it('reads exact shared detail and retires notes when the same task id changes owner', async () => {
+  const calls: unknown[] = [];
+  let settle!: (value: unknown) => void;
+  const { fixture, updateInput } = await mountSurface(renderDetail, ({ action, input }) => {
+    calls.push({ action, input });
+    if (calls.length === 2) return new Promise(resolve => { settle = resolve; });
+    return { status: 'applied', scope: taskList().scope, todo: { ...taskList().todos[0], ownerAccountId: 'other', notes: 'Shared owner notes.' } };
+  }, detailInput('task-a', 1, 'other'));
+  await expect(fixture.getByText('Shared owner notes.')).resolves.toBeDefined();
+  expect(calls).toEqual([{ action: 'tasks.internal.read', input: { taskId: 'task-a', ownerAccountId: 'other' } }]);
+  await act(async () => { await updateInput(detailInput('task-a', 2, 'third')); });
+  await expect(fixture.queryByText('Shared owner notes.')).resolves.toBeUndefined();
+  await act(async () => { settle({ status: 'applied', scope: taskList().scope,
+    todo: { ...taskList().todos[0], ownerAccountId: 'third', notes: 'Third owner notes.' } }); });
+  await expect(fixture.getByText('Third owner notes.')).resolves.toBeDefined();
+});
+
 it('cancels the previous selected task read and cannot display its late result in another detail', async () => {
   const signals: AbortSignal[] = [];
-  let settleOld!: (value: TaskList) => void;
-  let settleRetired!: (value: TaskList) => void;
+  let settleOld!: (value: ReturnType<typeof taskRead>) => void;
+  let settleRetired!: (value: ReturnType<typeof taskRead>) => void;
   const { fixture, updateInput } = await mountSurface(renderDetail, ({ signal }) => {
     signals.push(signal);
     if (signals.length === 1) return new Promise(resolve => { settleOld = resolve; });
     if (signals.length === 3) return new Promise(resolve => { settleRetired = resolve; });
-    return taskList('task-b', 'Only the second task notes.');
+    return taskRead('task-b', 'Only the second task notes.');
   }, detailInput());
   await act(async () => { await updateInput(detailInput('task-b', 2)); });
   expect(signals[0]!.aborted).toBe(true);
-  await act(async () => { settleOld(taskList()); });
+  await act(async () => { settleOld(taskRead()); });
   await expect(fixture.getByText('Only the second task notes.')).resolves.toBeDefined();
   await expect(fixture.queryByText(taskList().todos[0]!.notes!)).resolves.toBeUndefined();
   await act(async () => { await updateInput(detailInput('task-b', 3)); });
   await act(async () => { await fixture.dispose(); });
   expect(signals[2]!.aborted).toBe(true);
-  await act(async () => { settleRetired(taskList('task-b', 'Late retired notes')); });
+  await act(async () => { settleRetired(taskRead('task-b', 'Late retired notes')); });
 });
 
 it('refuses a different source instead of reading an internal task with the same local id', async () => {
@@ -262,24 +229,109 @@ it('refuses a different source instead of reading an internal task with the same
     observation: { ...input.observation, entryRef: { ...input.observation.entryRef, source } },
   });
   let reads = 0;
-  const { fixture } = await mountSurface(renderDetail, () => { reads++; return taskList(); }, foreign);
+  const { fixture } = await mountSurface(renderDetail, () => { reads++; return taskRead(); }, foreign);
   expect(reads).toBe(0);
   await expect(fixture.queryByText(taskList().todos[0]!.notes!)).resolves.toBeUndefined();
   await expect(fixture.getByText('This task could not be read')).resolves.toBeDefined();
 });
 
 it('does not carry notes across an Account-bound host replacement with the same task id', async () => {
-  const { fixture, updateInput } = await mountSurface(renderDetail, () => taskList(), detailInput());
-  let settle!: (value: TaskList) => void;
+  const { fixture, updateInput } = await mountSurface(renderDetail, () => taskRead(), detailInput());
+  let settle!: (value: ReturnType<typeof taskRead>) => void;
   const replacement = await mountSurface(renderSettings, ({ action }) => {
-    expect(action).toBe('tasks.internal.list');
+    expect(action).toBe('tasks.internal.read');
     return new Promise(resolve => { settle = resolve; });
   });
   // A replacement host is a distinct Account-bound transport, not a mutable local Account cache.
   const hostApi: PluginUiHostApi = replacement.fixture.context.hostApi;
   await act(async () => { await updateInput(detailInput(), hostApi); });
   await expect(fixture.queryByText(taskList().todos[0]!.notes!)).resolves.toBeUndefined();
-  await act(async () => { settle({ ...taskList('task-a', 'Only the replacement Account notes.'),
+  await act(async () => { settle({ ...taskRead('task-a', 'Only the replacement Account notes.'),
     scope: { serverId: 'home-b', accountId: 'account-b' } }); });
   await expect(fixture.getByText('Only the replacement Account notes.')).resolves.toBeDefined();
+});
+
+it('tells a recipient whose task it is not and whether they can change it', async () => {
+  const shared = (access: 'view' | 'edit') => async () => {
+    const { fixture } = await mountSurface(renderDetail, () => ({ status: 'applied', scope: taskList().scope,
+      todo: { ...taskList().todos[0], ownerAccountId: 'other', access, notes: 'Shared owner notes.' } }), detailInput('task-a', 1, 'other'));
+    return fixture;
+  };
+  await expect((await shared('view')()).getByText('Shared with you · View only')).resolves.toBeDefined();
+  await expect((await shared('edit')()).getByText('Shared with you · You can edit')).resolves.toBeDefined();
+  // The owner's own task carries no sharing line.
+  const { fixture: own } = await mountSurface(renderDetail, () => ({ status: 'applied', scope: taskList().scope,
+    todo: { ...taskList().todos[0], access: 'owner' } }), detailInput());
+  await expect(own.getByText(taskList().todos[0]!.notes!)).resolves.toBeDefined();
+  await expect(own.queryByText('Shared with you · View only')).resolves.toBeUndefined();
+  await expect(own.queryByText('Shared with you · You can edit')).resolves.toBeUndefined();
+});
+
+it('says where notes go on a task with none that this person can edit, and nothing to a View-only reader', async () => {
+  const { notes: _notes, ...withoutNotes } = taskList().todos[0]!;
+  const empty = (access: 'owner' | 'edit' | 'view') => async () => (await mountSurface(renderDetail, () => ({ status: 'applied',
+    scope: taskList().scope, todo: { ...withoutNotes, ...(access === 'owner' ? {} : { ownerAccountId: 'other' }), access } }),
+    access === 'owner' ? detailInput() : detailInput('task-a', 1, 'other'))).fixture;
+  await expect((await empty('owner')()).getByText('Add notes…')).resolves.toBeDefined();
+  await expect((await empty('edit')()).getByText('Add notes…')).resolves.toBeDefined();
+  const viewer = await empty('view')();
+  await expect(viewer.getByText('Shared with you · View only')).resolves.toBeDefined();
+  await expect(viewer.queryByText('Add notes…')).resolves.toBeUndefined();
+});
+
+it('says why a shared task cannot be opened instead of a generic read failure', async () => {
+  const { fixture: keyless } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_content_unavailable' }),
+    detailInput('task-a', 1, 'other'));
+  await expect(keyless.getByText('This task is end-to-end encrypted, and this Account can’t open it yet')).resolves.toBeDefined();
+  const { fixture: revoked } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_not_found' }),
+    detailInput('task-b', 1, 'other'));
+  await expect(revoked.getByText('This task isn’t shared with you anymore')).resolves.toBeDefined();
+});
+
+
+it('presents typed internal-task read failures with their Code and Request ID', async () => {
+  const failures: unknown[] = [];
+  const notifications: string[] = [];
+  const { fixture } = await mountSurface(renderDetail, () => {
+    throw new PluginError({ code: 'task_read_unavailable', message: 'Task read unavailable',
+      details: { requestId: 'internal-task-read-request' } });
+  }, detailInput(), undefined, {
+    presentActionFailure: async ({ failure }) => { failures.push(failure); return {
+      reason: 'Task read unavailable', nextStep: 'Retry', technicalDetails: [
+        { key: 'code', label: 'Code', value: failure.errorCode },
+        ...(failure.requestId ? [{ key: 'requestId', label: 'Request ID', value: failure.requestId }] : []),
+      ],
+    }; },
+    notify: async ({ message }) => { notifications.push(message); },
+  });
+  await expect(fixture.getByText('This task could not be read')).resolves.toBeDefined();
+  expect(failures).toEqual([expect.objectContaining({ errorCode: 'task_read_unavailable', requestId: 'internal-task-read-request' })]);
+  expect(notifications.join(' ')).toContain('Code: task_read_unavailable');
+  expect(notifications.join(' ')).toContain('Request ID: internal-task-read-request');
+});
+
+it('keeps a superseded internal-task read rejection quiet and the current task visible', async () => {
+  let rejectOld!: (reason: Error) => void;
+  let oldSignal: AbortSignal | undefined;
+  const failures: unknown[] = [];
+  const notifications: string[] = [];
+  const { fixture, updateInput } = await mountSurface(renderDetail, ({ input, signal }) => {
+    if (input !== null && typeof input === 'object' && !Array.isArray(input) && input.taskId === 'task-a') {
+      oldSignal = signal;
+      return new Promise((_resolve, reject) => { rejectOld = reject; });
+    }
+    return taskRead('task-b', 'Current task notes.');
+  }, detailInput(), undefined, {
+    presentActionFailure: async ({ failure }) => { failures.push(failure); return {
+      reason: 'Unexpected stale failure', nextStep: null, technicalDetails: [],
+    }; },
+    notify: async ({ message }) => { notifications.push(message); },
+  });
+  await act(async () => { await updateInput(detailInput('task-b', 2)); });
+  expect(oldSignal?.aborted).toBe(true);
+  await act(async () => { rejectOld(new PluginError({ code: 'task_read_unavailable',
+    details: { requestId: 'retired-task-read-request' } })); });
+  await expect(fixture.getByText('Current task notes.')).resolves.toBeDefined();
+  expect(failures).toEqual([]);
+  expect(notifications).toEqual([]);
 });

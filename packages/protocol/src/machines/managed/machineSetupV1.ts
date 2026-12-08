@@ -1,22 +1,49 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { MachineRecipeSelectionV1Schema, MachineRecipeImpactV1Schema, MachineSetupScriptCheckV1Schema,
-  type MachineRecipeSelectionV1 } from '../setup/machineRecipeV1.js';
-import { StoredAppPresetInputV1Schema, type StoredAppPresetInputV1 } from '../../deployments/storedAppInputV1.js';
+  type MachineRecipeReferenceV1, type MachineRecipeSelectionV1 } from '../setup/machineRecipeV1.js';
+import { StoredAppPresetInputV1Schema, type DeploymentTemplateRefV1, type StoredAppPresetInputV1 } from '../../deployments/storedAppInputV1.js';
+import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 
 export type MachinePresetItemV1 =
   | Readonly<{ kind: 'setupRecipe'; selection: MachineRecipeSelectionV1 }>
   | Readonly<{ kind: 'softwareRecipe'; selection: MachineRecipeSelectionV1 }>
-  | Readonly<{ kind: 'app'; definition: StoredAppPresetInputV1 }>;
+  | Readonly<{ kind: 'agent'; agentId: string }>
+  | Readonly<{ kind: 'app'; definition: StoredAppPresetInputV1; authoredKey?: string }>;
 export const MachinePresetItemV1Schema: z.ZodMiniType<MachinePresetItemV1> = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('setupRecipe'), selection: MachineRecipeSelectionV1Schema }),
   z.strictObject({ kind: z.literal('softwareRecipe'), selection: MachineRecipeSelectionV1Schema }),
-  z.strictObject({ kind: z.literal('app'), definition: StoredAppPresetInputV1Schema }),
+  z.strictObject({ kind: z.literal('agent'), agentId: AgentIdV1Schema }),
+  z.strictObject({ kind: z.literal('app'), definition: StoredAppPresetInputV1Schema,
+    authoredKey: z.optional(z.string().check(z.trim(), z.minLength(1))) }),
 ]));
+
+export type MachineSetupRecipeItemV1 = Extract<MachinePresetItemV1, { kind: 'setupRecipe' | 'softwareRecipe' }>;
+export function isMachineSetupRecipeItemV1(item: MachinePresetItemV1): item is MachineSetupRecipeItemV1 {
+  return item.kind === 'setupRecipe' || item.kind === 'softwareRecipe';
+}
+
+/** Recipe kind and pinned revision do not change which recipe a Setup already contains. */
+export function readMachineSetupRecipeIdentityV1(ref: Pick<MachineRecipeReferenceV1, 'pluginId' | 'recipeId'>): string {
+  return JSON.stringify([ref.pluginId, ref.recipeId]);
+}
+
+/** A catalog App's identity is its catalog item; a listing row can name it before its pin is read. */
+export function readMachineSetupCatalogAppIdentityV1(ref: Pick<DeploymentTemplateRefV1, 'sourceId' | 'itemId'>): string {
+  return createCanonicalJsonSigningInput(['catalog', ref.sourceId, ref.itemId]);
+}
+
+/** A catalog pin changes a deployment version, not which authored app it is. */
+export function readMachineSetupAppIdentityV1(item: Extract<MachinePresetItemV1, { kind: 'app' }>): string | undefined {
+  const definition = item.definition.definition;
+  return definition.from === 'catalogApp'
+    ? readMachineSetupCatalogAppIdentityV1(definition.templateRef)
+    : item.authoredKey ? createCanonicalJsonSigningInput(['authored', item.authoredKey]) : undefined;
+}
 
 /** Stable public value type keeps nested Preset/Action declarations finite. */
 export type MachineSetupScriptV1 = Readonly<{
@@ -39,6 +66,20 @@ export type MachineSetupV1 = Readonly<{
   scripts?: MachineSetupScriptV1[];
   secretRefs?: z.infer<typeof SecretReferenceOverlayV1Schema>;
 }>;
+
+/** Partition the whole-item prefix already selected by the preparation owner. */
+export function splitMachineSetupForPreparationV1(setup: MachineSetupV1, bakedItemCount: number): Readonly<{
+  bakedSetup?: MachineSetupV1;
+  deferredSetup?: MachineSetupV1;
+}> {
+  const { items, ...remaining } = setup;
+  const deferredItems = items?.slice(bakedItemCount);
+  const deferredSetup = { ...remaining, ...(deferredItems?.length ? { items: deferredItems } : {}) };
+  return {
+    ...(bakedItemCount ? { bakedSetup: { items: items!.slice(0, bakedItemCount) } } : {}),
+    ...(Object.keys(deferredSetup).length ? { deferredSetup } : {}),
+  };
+}
 
 const setupShape = {
   toolchain: z.optional(z.strictObject({ adapterId: z.string().check(z.trim(), z.minLength(1)), config: z.string() })),
@@ -77,6 +118,7 @@ export function mergeMachineSetupsV1(setups: readonly MachineSetupV1[]):
   const items: MachinePresetItemV1[] = [];
   const byRecipe = new Map<string, MachinePresetItemV1>();
   const apps = new Set<string>();
+  const agents = new Set<string>();
   const scripts: MachineSetupScriptV1[] = [];
   for (const setup of setups) {
     if (setup.toolchain) {
@@ -92,8 +134,11 @@ export function mergeMachineSetupsV1(setups: readonly MachineSetupV1[]):
         const key = createCanonicalJsonSigningInput(item);
         if (apps.has(key)) return conflict;
         apps.add(key);
+      } else if (item.kind === 'agent') {
+        if (agents.has(item.agentId)) continue;
+        agents.add(item.agentId);
       } else {
-        const key = JSON.stringify([item.selection.ref.pluginId, item.selection.ref.recipeId]);
+        const key = readMachineSetupRecipeIdentityV1(item.selection.ref);
         const previous = byRecipe.get(key);
         if (previous) {
           if (!sameStrictJsonValue(previous, item)) return conflict;

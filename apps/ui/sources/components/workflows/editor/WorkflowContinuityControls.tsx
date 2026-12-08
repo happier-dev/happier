@@ -1,3 +1,4 @@
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
 import { View } from 'react-native';
 
@@ -6,6 +7,7 @@ import type { WorkflowWorkspaceSelection } from '@happier-dev/protocol/workflows
 import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import {
@@ -22,17 +24,23 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storag
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
 
-import { resolveWorkflowSessionChoice, workflowSessionOptionState } from '../presentation/workflowSessionChoice';
+import { resolveWorkflowSessionChoice } from '../presentation/workflowSessionChoice';
+import { workflowSessionOptionRow } from '../presentation/workflowSessionOptionRow';
 import { workflowEditorStyles } from './workflowEditorStyles';
+import { WorkflowFieldPair } from './WorkflowStepDataEditor';
+import { WorkflowFieldReset } from './WorkflowStepInspector';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 /**
- * Conversation and workspace continuity, authored as the canonical selection
- * vocabulary, as two field selects (04 §5.2, M8). Both are separate from
- * dataflow: continuing a conversation never implies reusing a workspace, and
- * sharing a workspace never implies sharing history.
+ * Conversation continuity, authored as the canonical selection vocabulary
+ * (04 §5.2, M8). It is separate from dataflow and from the Workspace, which the
+ * sessions' checkout picker chooses (WF-REDESIGN-1116 change a): continuing a
+ * conversation never implies reusing a workspace, and sharing a workspace never
+ * implies sharing history. The workspace it is given only says when branches
+ * share one folder.
  *
- * For a step (`inherited` given) the first option of each field is "Workflow
+ * For a step (`inherited` given) the first option is "Workflow
  * default · {value}", which deletes the step's own choice so later default
  * changes reach it; every explicit option — including the one equal to today's
  * default — stays offered, because choosing it pins that value (F24).
@@ -43,14 +51,15 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
  */
 
 const NO_EXISTING_SESSIONS: readonly WorkflowExistingSessionOption[] = [];
-const DEFAULT_OPTION_ID = 'default';
 const EXISTING_SESSION_OPTION_ID = 'existing_session';
 
 function scopeKey(scope: WorkflowReferenceScope): string {
     return JSON.stringify(scope);
 }
 
-function blockLabelOf(draft: WorkflowEditorDraft, blockId: string): string {
+function blockLabelOf(draft: WorkflowEditorDraft | null | undefined, blockId: string, producerLabel?: string | null): string {
+    if (producerLabel !== undefined && producerLabel !== null) return producerLabel;
+    if (draft == null) return blockId;
     const block = findWorkflowBlock(draft, blockId);
     return block === null ? blockId : workflowBlockReferenceLabel(block);
 }
@@ -66,16 +75,19 @@ export function useWorkflowContinuedSessionLabel(conversation: WorkflowConversat
     const current = lifetime?.isCurrent() === true;
     const sessionId = current && conversation?.kind === 'existing_session' ? conversation.sessionId : '';
     const source = useSessionDisplayNameSource(sessionId, lifetime?.scope.serverId ?? null);
+    const isSessionVisible = useSessionRecordingVisibility();
+    if (sessionId && !isSessionVisible({ sessionId, serverId: lifetime?.scope.serverId })) return t('workflows.conversation.savedSession');
     return !current || sessionId.length === 0 || source === null ? null : getSessionName(source);
 }
 
 /** One conversation choice in words: the same label in the field, its summary and the settings group line. */
 export function formatWorkflowConversationLabel(params: Readonly<{
-    draft: WorkflowEditorDraft;
+    draft: WorkflowEditorDraft | null | undefined;
     conversation: WorkflowConversationSelection | undefined;
     existingSessions?: readonly WorkflowExistingSessionOption[];
     /** The continued Session's name (`useWorkflowContinuedSessionLabel`). */
     sessionLabel?: string | null;
+    producerLabel?: string | null;
 }>): string {
     const conversation = params.conversation ?? { kind: 'shared_run' as const };
     switch (conversation.kind) {
@@ -83,7 +95,7 @@ export function formatWorkflowConversationLabel(params: Readonly<{
         case 'fresh': return t('workflows.conversation.fresh');
         case 'origin_session': return t('workflows.page.inspector.originSession');
         case 'input': return t('workflows.input.workflowInput', { name: conversation.name });
-        case 'from_step': return t('workflows.conversation.fromStep', { block: blockLabelOf(params.draft, conversation.producer.blockId) });
+        case 'from_step': return t('workflows.conversation.fromStep', { block: blockLabelOf(params.draft, conversation.producer.blockId, params.producerLabel) });
         case 'existing_session':
             return t('workflows.page.inspector.continues', {
                 // A recorded Session this host cannot list (imported, or no longer
@@ -96,16 +108,21 @@ export function formatWorkflowConversationLabel(params: Readonly<{
 }
 
 /** One workspace choice in words. */
-export function formatWorkflowWorkspaceLabel(draft: WorkflowEditorDraft, workspace: WorkflowWorkspaceSelection | undefined): string {
+export function formatWorkflowWorkspaceLabel(
+    draft: WorkflowEditorDraft | null | undefined,
+    workspace: WorkflowWorkspaceSelection | undefined,
+    producerLabel?: string | null,
+): string {
     const value = workspace ?? { kind: 'inherit' as const };
     switch (value.kind) {
-        case 'inherit': return t('workflows.workspace.inherit');
+        // One name for the step's inherited Workspace, the checkout picker's own row (WF-REDESIGN-1116).
+        case 'inherit': return t('workflows.workspace.sameAsWorkflow');
         case 'project_checkout': return t('workflows.workspace.projectCheckout');
-        case 'from_step': return t('workflows.workspace.fromStep', { block: blockLabelOf(draft, value.producer.blockId) });
+        case 'from_step': return t('workflows.workspace.fromStep', { block: blockLabelOf(draft, value.producer.blockId, producerLabel) });
         case 'new_worktree':
             if (value.source.kind === 'original') return t('workflows.workspace.newWorktreeOriginal');
             if (value.source.kind === 'workflow') return t('workflows.workspace.newWorktreeWorkflow');
-            return t('workflows.workspace.newWorktreeStep', { block: blockLabelOf(draft, value.source.producer.blockId) });
+            return t('workflows.workspace.newWorktreeStep', { block: blockLabelOf(draft, value.source.producer.blockId, producerLabel) });
     }
 }
 
@@ -131,17 +148,6 @@ function conversationOptionId(conversation: WorkflowConversationSelection): stri
     }
 }
 
-function workspaceOptionId(workspace: WorkflowWorkspaceSelection): string {
-    switch (workspace.kind) {
-        case 'from_step': return `from_step:${workspace.producer.blockId}:${scopeKey(workspace.producer.scope)}`;
-        case 'new_worktree':
-            return workspace.source.kind === 'step'
-                ? `new_worktree:step:${workspace.source.producer.blockId}:${scopeKey(workspace.source.producer.scope)}`
-                : `new_worktree:${workspace.source.kind}`;
-        default: return workspace.kind;
-    }
-}
-
 function producerRef(producer: WorkflowProducerOption) {
     return { blockId: producer.blockId, scope: producer.scope };
 }
@@ -152,31 +158,23 @@ function ContinuityField(props: Readonly<{
     items: ReadonlyArray<DropdownMenuItem>;
     selectedId: string;
     onSelect: (id: string) => void;
-    onOpenChange?: (open: boolean) => void;
-    /** An option that acts in place (a retry) and leaves the menu open on its result. */
-    keepsOpen?: (id: string) => boolean;
     testIDPrefix: string;
 }>): React.ReactElement {
     const [open, setOpen] = React.useState(false);
-    const setMenuOpen = (next: boolean) => { setOpen(next); props.onOpenChange?.(next); };
     return (
         <DropdownMenu
             testID={`${props.testIDPrefix}-field`}
             open={open}
-            onOpenChange={setMenuOpen}
+            onOpenChange={setOpen}
             selectedId={props.selectedId}
             items={props.items}
-            {...(props.keepsOpen === undefined ? { onSelect: props.onSelect } : {
-                closeOnSelect: false,
-                onSelect: (id: string) => {
-                    if (!props.keepsOpen?.(id)) setMenuOpen(false);
-                    props.onSelect(id);
-                },
-            })}
+            onSelect={props.onSelect}
             itemTrigger={{ title: props.title, itemProps: { testID: props.testIDPrefix } }}
         />
     );
 }
+
+const RESET_LINE = { alignItems: 'flex-start' } as const;
 
 export function WorkflowContinuityControls(props: Readonly<{
     draft: WorkflowEditorDraft;
@@ -197,10 +195,19 @@ export function WorkflowContinuityControls(props: Readonly<{
     onSessionOptionsDemandChange?: (demanded: boolean) => void;
     onChangeConversation: (value: WorkflowConversationSelection | undefined) => void;
     onBindExistingSession?: (sessionId: string) => Promise<EntityDropOutcomeV1>;
-    onChangeWorkspace: (value: WorkflowWorkspaceSelection | undefined) => void;
+    /**
+     * `item` (default): settings rows. `track`: Conversation on its card's label track, its segments
+     * beside the label (How and where it runs, round 1116).
+     */
+    layout?: 'item' | 'track';
+    /**
+     * `track` in a narrow popover column (Step options): the bar spans the control column, ending on the fields' edge
+     * (WF-ACCEPT-1119B fix 1). Default: the bar hugs its segments, as on the How card (lab 1116 `.e-row .seg`).
+     */
+    fillControlColumn?: boolean;
     testIDPrefix: string;
 }>): React.ReactElement {
-    const { draft, onChangeConversation, onChangeWorkspace, testIDPrefix } = props;
+    const { draft, onChangeConversation, testIDPrefix } = props;
     const producers = props.consumerBlockId === undefined
         ? []
         : listWorkflowProducerOptions(draft, props.consumerBlockId);
@@ -242,26 +249,38 @@ export function WorkflowContinuityControls(props: Readonly<{
     // option opens the picker; the selection is authored when a row is chosen
     // and the picker closes.
     const [choosingSession, setChoosingSession] = React.useState(false);
-    const [conversationOpen, setConversationOpen] = React.useState(false);
     const focusedLifetime = useActiveServerAccountScopeLifetime();
     const addressedLifetime = useWorkflowAccountLifetime();
     const accountLifetime = addressedLifetime === undefined ? focusedLifetime : addressedLifetime;
     React.useEffect(() => {
-        const retire = () => { setChoosingSession(false); setConversationOpen(false); };
+        const retire = () => { setChoosingSession(false); };
         retire();
         const retirement = accountLifetime?.onRetire(retire);
         return () => retirement?.dispose();
     }, [accountLifetime]);
+    // A settled read without candidates, or a failed one, retires the chooser and its demand; the
+    // outcome stays said under Conversation (a failure offers the retry) instead of a silent revert.
+    const [sessionNotice, setSessionNotice] = React.useState<'failed' | 'empty' | null>(null);
+    // Only a read this choice started settles it: a status already reported when the person chose
+    // (before the demand reached the host, or a failure whose retry is in flight) never retires it.
+    const readSeenSinceChoice = React.useRef(false);
     React.useEffect(() => {
         if (!choosingSession) return;
-        // Empty options during acquisition are not a completed empty result.
-        // Once it settles, a vanished picker no longer owns pending intent.
-        if (props.sessionOptionsStatus === 'error'
-            || (props.sessionOptionsStatus ?? 'ready') === 'ready' && !existingSessionOffered) {
+        if (props.sessionOptionsStatus === 'loading'
+            || (props.sessionOptionsStatus === 'ready' && existingSessionOffered)) {
+            readSeenSinceChoice.current = true;
+            return;
+        }
+        if (!readSeenSinceChoice.current) return;
+        if (props.sessionOptionsStatus === 'error') {
             setChoosingSession(false);
+            setSessionNotice('failed');
+        } else if (props.sessionOptionsStatus === 'ready' && !existingSessionOffered) {
+            setChoosingSession(false);
+            setSessionNotice('empty');
         }
     }, [choosingSession, existingSessionOffered, props.sessionOptionsStatus]);
-    const sessionOptionsDemanded = conversationOpen || choosingSession;
+    const sessionOptionsDemanded = choosingSession;
     const onSessionOptionsDemandChange = props.onSessionOptionsDemandChange;
     React.useEffect(() => {
         if (!sessionOptionsDemanded || !onSessionOptionsDemandChange) return;
@@ -281,6 +300,7 @@ export function WorkflowContinuityControls(props: Readonly<{
             options: existingSessions.map((option) => ({
                 id: option.sessionId,
                 label: option.label,
+                ...workflowSessionOptionRow(option),
                 testID: `${testIDPrefix}-conversation-session-${option.sessionId}`,
             })),
         }],
@@ -295,29 +315,14 @@ export function WorkflowContinuityControls(props: Readonly<{
         } else if ('reason' in outcome) setBindingRefusal(outcome.reason.message);
     }, [existingSessions, props.onBindExistingSession]);
 
+    // The targets a kind can name (which step, which worktree source), offered beneath its segment.
     const conversationChoices = new Map<string, WorkflowConversationSelection>();
     const conversationItems: DropdownMenuItem[] = [];
-    if (inherits) {
-        conversationItems.push({
-            id: DEFAULT_OPTION_ID,
-            title: t('workflows.page.inspector.workflowDefault', {
-                value: formatWorkflowConversationLabel({ draft, conversation: props.inherited?.conversation, existingSessions,
-                    sessionLabel: inheritedSessionLabel }),
-            }),
-            testID: `${testIDPrefix}-conversation-option-default`,
-        });
-    }
     const offerConversation = (choice: WorkflowConversationSelection, title: string, suffix: string) => {
         const id = conversationOptionId(choice);
         conversationChoices.set(id, choice);
         conversationItems.push({ id, title, testID: `${testIDPrefix}-conversation-option-${suffix}` });
     };
-    offerConversation({ kind: 'shared_run' }, t('workflows.conversation.sharedRun'), 'shared');
-    offerConversation({ kind: 'fresh' }, t('workflows.conversation.fresh'), 'fresh');
-    // A recorded origin-session continuation stays selectable as recorded; it is never silently replaced.
-    if (props.conversation?.kind === 'origin_session') {
-        offerConversation({ kind: 'origin_session' }, t('workflows.page.inspector.originSession'), 'origin');
-    }
     for (const producer of producers) {
         offerConversation(
             { kind: 'from_step', producer: producerRef(producer) },
@@ -325,87 +330,121 @@ export function WorkflowContinuityControls(props: Readonly<{
             `from-step-${producer.blockId}`,
         );
     }
-    conversationItems.push({
-        id: EXISTING_SESSION_OPTION_ID,
-        title: recordedSession === null
-            ? t('workflows.page.inspector.aSession')
-            : formatWorkflowConversationLabel({ draft, conversation: recordedSession, existingSessions, sessionLabel: recordedSessionLabel }),
-        testID: `${testIDPrefix}-conversation-option-existing`,
-        // The reason reaches the option itself; a failed read keeps it choosable as the retry.
-        ...(sessionChoice === null
-            ? { disabled: true, subtitle: existingSessions.length === 0
-                ? t('workflows.conversation.noExistingSessions') : t('entityDragDrop.reasons.generic') }
-            : workflowSessionOptionState(sessionChoice, t('workflows.conversation.noExistingSessions'))),
-    });
-    const conversationSelectedId = props.conversation === undefined
-        ? (inherits ? DEFAULT_OPTION_ID : 'shared_run')
-        : conversationOptionId(props.conversation);
 
-    const workspaceChoices = new Map<string, WorkflowWorkspaceSelection>();
-    const workspaceItems: DropdownMenuItem[] = [];
-    if (inherits) {
-        workspaceItems.push({
-            id: DEFAULT_OPTION_ID,
-            title: t('workflows.page.inspector.workflowDefault', {
-                value: formatWorkflowWorkspaceLabel(draft, props.inherited?.workspace),
-            }),
-            testID: `${testIDPrefix}-workspace-option-default`,
-        });
-    }
-    const offerWorkspace = (choice: WorkflowWorkspaceSelection, suffix: string) => {
-        const id = workspaceOptionId(choice);
-        workspaceChoices.set(id, choice);
-        workspaceItems.push({ id, title: formatWorkflowWorkspaceLabel(draft, choice), testID: `${testIDPrefix}-workspace-option-${suffix}` });
-    };
-    offerWorkspace({ kind: 'inherit' }, 'inherit');
-    offerWorkspace({ kind: 'project_checkout' }, 'project');
-    for (const producer of producers) {
-        offerWorkspace({ kind: 'from_step', producer: producerRef(producer) }, `from-step-${producer.blockId}`);
-    }
-    offerWorkspace({ kind: 'new_worktree', source: { kind: 'original' } }, 'worktree');
-    offerWorkspace({ kind: 'new_worktree', source: { kind: 'workflow' } }, 'worktree-workflow');
-    for (const producer of producers) {
-        offerWorkspace({ kind: 'new_worktree', source: { kind: 'step', producer: producerRef(producer) } }, `worktree-step-${producer.blockId}`);
-    }
-    // A recorded choice whose producer is no longer offered stays visible as recorded.
-    if (props.workspace !== undefined && !workspaceChoices.has(workspaceOptionId(props.workspace))) {
-        offerWorkspace(props.workspace, 'recorded');
-    }
     if (props.conversation !== undefined && props.conversation.kind === 'from_step'
         && !conversationChoices.has(conversationOptionId(props.conversation))) {
         offerConversation(props.conversation, formatWorkflowConversationLabel({ draft, conversation: props.conversation }), 'recorded');
     }
-    const workspaceSelectedId = props.workspace === undefined
-        ? (inherits ? DEFAULT_OPTION_ID : 'inherit')
-        : workspaceOptionId(props.workspace);
 
-    return (
-        <View>
-            <ContinuityField
-                title={t('workflows.conversation.title')}
-                onOpenChange={setConversationOpen}
-                items={conversationItems}
-                selectedId={conversationSelectedId}
-                keepsOpen={(id) => id === EXISTING_SESSION_OPTION_ID && sessionChoice === 'failed'}
-                onSelect={(id) => {
-                    if (id === EXISTING_SESSION_OPTION_ID && sessionChoice === 'failed') {
-                        props.onRetrySessionOptions?.();
-                        return;
-                    }
-                    if (id !== EXISTING_SESSION_OPTION_ID) setChoosingSession(false);
-                    if (id === DEFAULT_OPTION_ID) {
+    // Conversation and Workspace are visible choices (lab `editor-E1o`): one segment per kind, the
+    // consequence under the label, and a field select beneath only when the chosen kind has more
+    // than one target (which step, which worktree source).
+    // Continuing another conversation (a step's or an existing Session) is one segment; which one is
+    // chosen beneath it, so the row keeps to four short, always-visible options.
+    // A step following its workflow reads the workflow's value in the same bar, quiet, as Runs in does; choosing pins it
+    // (even the workflow's own value, F24) and "Use workflow's" clears it (WF-ACCEPT-1119B fix 1). No "Default" segment.
+    type ConversationSegment = 'shared_run' | 'fresh' | 'origin_session' | 'input' | 'continue';
+    const continuesConversation = choosingSession || props.conversation?.kind === 'from_step'
+        || props.conversation?.kind === 'existing_session';
+    const followsWorkflow = inherits && props.conversation === undefined && !choosingSession;
+    const shownConversation = followsWorkflow ? props.inherited?.conversation : props.conversation;
+    const conversationSegment: ConversationSegment = continuesConversation
+        || shownConversation?.kind === 'from_step' || shownConversation?.kind === 'existing_session' ? 'continue'
+        : shownConversation === undefined ? 'shared_run' : shownConversation.kind as ConversationSegment;
+    const sessionOffered = sessionChoice !== null || recordedSession !== null;
+    // A fitted value choice measures its labels (and becomes one field select only where they cannot fit).
+    const fittedBar = React.useMemo(() => ({ label: t('common.more') }), []);
+    const conversationSegments: SegmentedChoiceOption<ConversationSegment>[] = [];
+    conversationSegments.push({ id: 'shared_run', label: t('workflows.page.inspector.conversationShared') });
+    conversationSegments.push({ id: 'fresh', label: t('workflows.page.inspector.conversationFresh') });
+    // A recorded origin-session or input continuation stays selectable as recorded; never silently replaced.
+    if (shownConversation?.kind === 'origin_session' || shownConversation?.kind === 'input') {
+        conversationSegments.push({ id: shownConversation.kind,
+            label: formatWorkflowConversationLabel({ draft, conversation: shownConversation }) });
+    }
+    if (producers.length > 0 || sessionOffered || conversationSegment === 'continue') {
+        conversationSegments.push({ id: 'continue', label: t('workflows.page.inspector.conversationContinue') });
+    }
+    const conversationConsequence = props.conversation === undefined && inherits
+        ? t('workflows.page.inspector.workflowDefault', { value: formatWorkflowConversationLabel({ draft,
+            conversation: props.inherited?.conversation, existingSessions, sessionLabel: inheritedSessionLabel }) })
+        : formatWorkflowConversationLabel({ draft, conversation: props.conversation, existingSessions,
+            sessionLabel: recordedSessionLabel });
+    const chooseSession = () => {
+        readSeenSinceChoice.current = false;
+        setBindingRefusal(null);
+        setSessionNotice(null);
+        setChoosingSession(true);
+    };
+    const selectConversationSegment = (segment: ConversationSegment) => {
+        if (segment !== 'continue') { setChoosingSession(false); setSessionNotice(null); }
+        if (segment === 'continue') {
+            if (continuesConversation) return;
+            const producer = producers[0];
+            if (producer !== undefined) onChangeConversation({ kind: 'from_step', producer: producerRef(producer) });
+            else if (sessionOffered) chooseSession();
+            return;
+        }
+        if (segment === props.conversation?.kind) return;
+        if (segment === 'shared_run' || segment === 'fresh') onChangeConversation({ kind: segment });
+        // The workflow's recorded origin-session or input continuation, chosen here, is pinned as recorded.
+        else if (followsWorkflow && segment === shownConversation?.kind) onChangeConversation(shownConversation);
+    };
+    // What "Continue" continues: a step's conversation, or an existing Session through its picker.
+    const continueItems: DropdownMenuItem[] = [...conversationItems];
+    if (recordedSession !== null) {
+        continueItems.push({ id: EXISTING_SESSION_OPTION_ID, title: formatWorkflowConversationLabel({ draft,
+            conversation: recordedSession, existingSessions, sessionLabel: recordedSessionLabel }),
+            testID: `${testIDPrefix}-conversation-option-existing` });
+    } else if (sessionChoice !== null) {
+        continueItems.push({ id: EXISTING_SESSION_OPTION_ID, title: t('workflows.page.inspector.aSession'),
+            testID: `${testIDPrefix}-conversation-option-existing` });
+    }
+    const continueSelectedId = choosingSession || props.conversation?.kind === 'existing_session' ? EXISTING_SESSION_OPTION_ID
+        : props.conversation === undefined ? '' : conversationOptionId(props.conversation);
+
+    const sessionStatusLine = choosingSession
+        ? (existingSessionOffered ? null : props.sessionOptionsStatus === 'ready' || props.sessionOptionsStatus === undefined
+            ? t('workflows.conversation.noExistingSessions') : t('workflows.conversation.sessionsLoading'))
+        : sessionNotice === 'failed' ? t('workflows.conversation.sessionsFailedRetry')
+        : sessionNotice === 'empty' ? t('workflows.conversation.noExistingSessions') : null;
+
+    const conversationDetails = (
+        <>
+            {inherits && props.conversation !== undefined ? (
+                // Under the bar on the control edge, as wide as its words (a stretched target would reset from empty space).
+                <View style={RESET_LINE}>
+                    <WorkflowFieldReset testID={`${testIDPrefix}-conversation-reset`} onReset={() => {
+                        setChoosingSession(false);
+                        setSessionNotice(null);
                         onChangeConversation(undefined);
-                        return;
-                    }
-                    if (id === EXISTING_SESSION_OPTION_ID) {
-                        if (existingSessionOffered) { setBindingRefusal(null); setChoosingSession(true); }
-                        return;
-                    }
-                    const choice = conversationChoices.get(id);
-                    if (choice !== undefined) onChangeConversation(choice);
-                }}
-                testIDPrefix={`${testIDPrefix}-conversation`}
-            />
+                    }} />
+                </View>
+            ) : null}
+            {continuesConversation && (continueItems.length > 1 || continueItems[0]?.id === EXISTING_SESSION_OPTION_ID) ? (
+                <ContinuityField
+                    title={t('workflows.page.inspector.continueFrom')}
+                    items={continueItems}
+                    selectedId={continueSelectedId}
+                    onSelect={(id) => {
+                        if (id === EXISTING_SESSION_OPTION_ID) { chooseSession(); return; }
+                        setChoosingSession(false);
+                        const choice = conversationChoices.get(id);
+                        if (choice !== undefined) onChangeConversation(choice);
+                    }}
+                    testIDPrefix={`${testIDPrefix}-conversation-continue`}
+                />
+            ) : null}
+            {sessionStatusLine === null ? null : (
+                <Text testID={`${testIDPrefix}-conversation-session-status`}
+                    {...(sessionNotice === 'failed' && !choosingSession ? {
+                        accessibilityRole: 'button' as const,
+                        onPress: () => { props.onRetrySessionOptions?.(); chooseSession(); },
+                    } : {})}
+                    style={workflowEditorStyles.groupSummary}>
+                    {sessionStatusLine}
+                </Text>
+            )}
             {/*
               * Continuing reaches an existing conversation with the Agent and
               * folder it already has: the runtime refuses a mismatch rather
@@ -442,37 +481,55 @@ export function WorkflowContinuityControls(props: Readonly<{
             {choosingSession && bindingRefusal !== null ? (
                 <Text accessibilityRole="alert" style={workflowEditorStyles.groupSummary}>{bindingRefusal}</Text>
             ) : null}
-
-            <ContinuityField
-                title={t('workflows.workspace.title')}
-                items={workspaceItems}
-                selectedId={workspaceSelectedId}
-                onSelect={(id) => {
-                    if (id === DEFAULT_OPTION_ID) {
-                        onChangeWorkspace(undefined);
-                        return;
-                    }
-                    const choice = workspaceChoices.get(id);
-                    if (choice !== undefined) onChangeWorkspace(choice);
-                }}
-                testIDPrefix={`${testIDPrefix}-workspace`}
+        </>
+    );
+    const conversation = props.layout === 'track' ? (
+        <View style={workflowEditorStyles.actionFieldRow}>
+            <WorkflowFieldPair label={t('workflows.conversation.title')} trackKey="conversation" labelAlign="control"
+                // The bar names the workflow's value it follows; only a continuation needs saying what it continues.
+                note={followsWorkflow && conversationSegment === 'continue' ? (
+                    <Text testID={`${testIDPrefix}-conversation-consequence`} style={workflowEditorStyles.actionFieldNote}>{conversationConsequence}</Text>
+                ) : null}>
+                <SegmentedTabBar<ConversationSegment>
+                    tabs={conversationSegments}
+                    activeTabId={conversationSegment}
+                    valueSource={followsWorkflow ? 'inherited' : 'set'}
+                    onSelectTab={selectConversationSegment}
+                    segmentSizing={props.fillControlColumn === true ? 'equal-or-label' : 'content'}
+                    {...(props.fillControlColumn === true ? { overflow: fittedBar } : {})}
+                    accessibilityLabel={t('workflows.conversation.title')}
+                    role="radiogroup"
+                    testIDPrefix={`${testIDPrefix}-conversation`}
+                />
+                {conversationDetails}
+            </WorkflowFieldPair>
+        </View>
+    ) : (
+        <>
+            <SegmentedChoiceItem<ConversationSegment>
+                testIDPrefix={`${testIDPrefix}-conversation`}
+                title={t('workflows.conversation.title')}
+                subtitle={conversationConsequence}
+                options={conversationSegments}
+                value={conversationSegment}
+                valueSource={followsWorkflow ? 'inherited' : 'set'}
+                onChange={selectConversationSegment}
+                accessoryLayout="stacked"
+                showDivider={false}
             />
-            {/* Reuse continues the exact directory, dirty state included. */}
-            {workspaceKind !== 'from_step' ? null : (
-                <Text testID={`${testIDPrefix}-workspace-reuse-note`} style={workflowEditorStyles.groupSummary}>
-                    {t('workflows.workspace.reuseNote')}
-                </Text>
-            )}
+            {conversationDetails}
+        </>
+    );
+    // Branches writing one folder together is the workspace's consequence; the Workspace is chosen in the
+    // checkout picker, and this note stays here, where the steps' running is decided.
+    return (
+        <>
+            {conversation}
             {sharesWorkspaceWithParallelSiblings ? (
                 <Text testID={`${testIDPrefix}-workspace-shared-parallel-note`} style={workflowEditorStyles.groupSummary}>
                     {t('workflows.workspace.sharedParallelNote')}
                 </Text>
             ) : null}
-            {workspaceKind !== 'new_worktree' ? null : (
-                <Text testID={`${testIDPrefix}-workspace-committed-note`} style={workflowEditorStyles.groupSummary}>
-                    {t('workflows.workspace.committedOnlyNote')}
-                </Text>
-            )}
-        </View>
+        </>
     );
 }

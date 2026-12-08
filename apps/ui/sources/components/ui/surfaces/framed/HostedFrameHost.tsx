@@ -1,6 +1,13 @@
 import * as React from 'react';
 
-import { PluginHostedWebFrame } from '@/components/plugins/hostedWeb/PluginHostedWebFrame';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { PluginHostedWebFrame } from '@/components/plugins/hostedWeb/PluginHostedWebFrame';
+
+const LazyPluginHostedWebFrame = retryableLazy(() =>
+    import('@/components/plugins/hostedWeb/PluginHostedWebFrame').then((module) => ({
+        default: module.PluginHostedWebFrame,
+    })),
+);
 
 /**
  * Shared physical hosted-frame leaf. Installed Artifact policy and caller HTML
@@ -10,5 +17,9 @@ import { PluginHostedWebFrame } from '@/components/plugins/hostedWeb/PluginHoste
 export function HostedFrameHost(
     props: React.ComponentProps<typeof PluginHostedWebFrame>,
 ): React.ReactElement {
-    return <PluginHostedWebFrame {...props} />;
+    return (
+        <React.Suspense fallback={null}>
+            <LazyPluginHostedWebFrame {...props} />
+        </React.Suspense>
+    );
 }

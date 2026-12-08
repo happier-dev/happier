@@ -3,21 +3,20 @@ import {
     readExternalAgentObservationSessionState,
     type ExternalAgentObservationSnapshotV1,
 } from '@happier-dev/agents';
-import type { ExternalSessionStatusGetResponse } from '@happier-dev/protocol';
-import { AppState, Platform } from 'react-native';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { ExternalSessionStatusGetResponse } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { allSignals, followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { Metadata } from '@happier-dev/session-core/state';
 import {
     machineExternalSessionAttach,
     machineExternalSessionDetach,
     machineExternalSessionStatusGet,
 } from '@/sync/ops/machineExternalSessions';
-import { isDemoModeActive } from '@/demoMode/runtime/enterExitDemoMode';
-import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import {
     replaceExternalSessionStatusDemandViewport,
@@ -37,6 +36,12 @@ type UseExternalSessionRuntimeParams = Readonly<{
     /** Exact Home owning the Session when the caller already has a qualified address. */
     serverId?: string | null;
     enabled?: boolean;
+    /**
+     * The host surface's own demand (its focus), followed by subscription together with layout
+     * presentation and the app being in the foreground: while it is off the runtime holds no lease and
+     * no status demand, keeps the status it last showed, and renders nothing for the change.
+     */
+    active?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
 }>;
 
 export type UseExternalSessionRuntimeResult = Readonly<{
@@ -54,62 +59,20 @@ type ExternalSessionTarget = Readonly<{
     source: NonNullable<ReturnType<typeof readExternalSessionLink>>['source'];
 }>;
 
-function readAttachLeaseTtlMsFromEnv(): number {
-    const raw = Number.parseInt(String(process.env.EXPO_PUBLIC_HAPPIER_EXTERNAL_SESSIONS_ATTACH_LEASE_TTL_MS ?? ''), 10);
-    const configured = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 30_000;
-    return Math.max(1_000, Math.min(15 * 60_000, configured));
-}
+const ALWAYS_ACTIVE = Object.freeze({ get: () => true, subscribe: () => () => {} });
 
-function readAttachRenewLeadMsFromEnv(): number {
-    const raw = Number.parseInt(String(process.env.EXPO_PUBLIC_HAPPIER_EXTERNAL_SESSIONS_ATTACH_RENEW_LEAD_MS ?? ''), 10);
-    const configured = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 10_000;
-    return Math.max(500, Math.min(60_000, configured));
-}
-
-function readAttachRetryMsFromEnv(): number {
-    const raw = Number.parseInt(String(process.env.EXPO_PUBLIC_HAPPIER_EXTERNAL_SESSIONS_ATTACH_RETRY_MS ?? ''), 10);
-    const configured = Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : 5_000;
-    return Math.max(1_000, Math.min(60_000, configured));
-}
-
-const noopSubscribe = () => () => {};
-
-function useRuntimeActive(enabled: boolean): boolean {
-    const [runtimeActive, setRuntimeActive] = React.useState(() => enabled && isRuntimeActive());
-
-    React.useEffect(() => {
-        if (!enabled) {
-            setRuntimeActive(false);
-            return;
-        }
-
-        const update = () => {
-            setRuntimeActive(isRuntimeActive());
-        };
-
-        update();
-
-        const appStateSubscription = AppState.addEventListener('change', update);
-        let removeVisibilityListener: (() => void) | null = null;
-        if (Platform.OS === 'web' && typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', update);
-            removeVisibilityListener = () => {
-                document.removeEventListener('visibilitychange', update);
-            };
-        }
-
-        return () => {
-            appStateSubscription?.remove?.();
-            removeVisibilityListener?.();
-        };
-    }, [enabled]);
-
-    return runtimeActive;
-}
+/** The app in the foreground (and its web document visible), as a subscription. */
+const RUNTIME_ACTIVE_SIGNAL = Object.freeze({
+    get: isRuntimeActive,
+    subscribe: subscribeToRuntimeActiveChange,
+});
 
 export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParams): UseExternalSessionRuntimeResult {
-    const presentationActive = useLayoutPresentationActive();
-    const runtimeEnabled = params.enabled !== false && presentationActive && !isDemoModeActive();
+    const runtimeEnabled = params.enabled !== false;
+    const presentation = useLayoutPresentationSignal();
+    const hostActive = params.active ?? ALWAYS_ACTIVE;
+    const activity = React.useMemo(() => allSignals(hostActive, presentation, RUNTIME_ACTIVE_SIGNAL),
+        [hostActive, presentation]);
     const normalizedSessionId = React.useMemo(() => normalizeSessionId(params.sessionId), [params.sessionId]);
     const externalSessionLink = React.useMemo(
         () => readExternalSessionLink(params.metadata),
@@ -137,32 +100,9 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
     const inFlightRefreshRef = React.useRef<Promise<ExternalSessionRuntimeStatus | null> | null>(null);
     const refreshControllerRef = React.useRef<AbortController | null>(null);
     const currentLeaseIdRef = React.useRef<string | null>(null);
-    const acceptedTailCursor = React.useSyncExternalStore(
-        React.useCallback(
-            (listener) => runtimeEnabled
-                ? sync.subscribeAcceptedExternalSessionTailCursor(
-                    normalizedSessionId,
-                    listener,
-                )
-                : noopSubscribe(),
-            [normalizedSessionId, runtimeEnabled],
-        ),
-        React.useCallback(
-            () => runtimeEnabled
-                ? sync.getAcceptedExternalSessionTailCursor(normalizedSessionId)
-                : null,
-            [normalizedSessionId, runtimeEnabled],
-        ),
-        () => null,
-    );
-    const acceptedTailCursorRef = React.useRef<string | null>(acceptedTailCursor);
-    acceptedTailCursorRef.current = acceptedTailCursor;
-    const lastDemandedTailCursorRef = React.useRef<string | null | undefined>(undefined);
-    const requestLeaseEnsureRef = React.useRef<(() => void) | null>(null);
     const generationRef = React.useRef(0);
     const previousServerIdRef = React.useRef<string | null | undefined>(undefined);
     const previousRuntimeScopeRef = React.useRef<string | null>(null);
-    const runtimeActive = useRuntimeActive(runtimeEnabled);
     const explicitServerId = typeof params.serverId === 'string' && params.serverId.trim().length > 0
         ? params.serverId.trim()
         : null;
@@ -170,19 +110,27 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         { serverId: explicitServerId, sessionId: normalizedSessionId },
         runtimeEnabled,
     );
-    const sessionServerId = preferredSessionServerId;
-    React.useEffect(() => () => {
-        generationRef.current += 1;
-        refreshControllerRef.current?.abort();
-        refreshControllerRef.current = null;
-        inFlightRefreshRef.current = null;
-    }, [externalSessionTargetKey, normalizedSessionId, runtimeActive, runtimeEnabled, sessionServerId]);
+    // An explicit, exact Session address needs no lookup: it stays the same while the surface is hidden,
+    // so a hide/show keeps this runtime's identity. Only the legacy bare-id lookup follows `runtimeEnabled`.
+    const sessionServerId = explicitServerId !== null && normalizedSessionId
+        ? normalizeSessionAddress(explicitServerId, normalizedSessionId)?.serverId ?? preferredSessionServerId
+        : preferredSessionServerId;
+    React.useEffect(() => {
+        const abortRefresh = () => {
+            generationRef.current += 1;
+            refreshControllerRef.current?.abort();
+            refreshControllerRef.current = null;
+            inFlightRefreshRef.current = null;
+        };
+        // Going inactive ends an in-flight read, as a scope change does.
+        const unfollow = runtimeEnabled ? followSignal(activity, (active) => active ? undefined : abortRefresh()) : null;
+        return () => { unfollow?.(); abortRefresh(); };
+    }, [activity, externalSessionTargetKey, normalizedSessionId, runtimeEnabled, sessionServerId]);
     const statusDemandViewportId = React.useId();
     const statusDemandEntry = React.useMemo(() => {
         const linkGeneration = externalSessionLink?.linkedAtMs;
         if (
             !runtimeEnabled
-            || !runtimeActive
             || !externalSessionLink
             || typeof linkGeneration !== 'number'
             || !Number.isFinite(linkGeneration)
@@ -206,7 +154,6 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         externalSessionLink?.linkedAtMs,
         externalSessionLink?.machineId,
         normalizedSessionId,
-        runtimeActive,
         runtimeEnabled,
         sessionServerId,
     ]);
@@ -238,11 +185,12 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
             replaceExternalSessionStatusDemandViewport(statusDemandViewportId, []);
             return;
         }
-        replaceExternalSessionStatusDemandViewport(statusDemandViewportId, [statusDemandEntry]);
-        return () => {
-            replaceExternalSessionStatusDemandViewport(statusDemandViewportId, []);
-        };
+        return followSignal(activity, (active) => {
+            replaceExternalSessionStatusDemandViewport(statusDemandViewportId, active ? [statusDemandEntry] : []);
+            return active ? () => { replaceExternalSessionStatusDemandViewport(statusDemandViewportId, []); } : undefined;
+        });
     }, [
+        activity,
         runtimeEnabled,
         statusDemandEntry,
         statusDemandViewportId,
@@ -269,14 +217,19 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         previousRuntimeScopeRef.current = nextRuntimeScope;
     }, [externalSessionTargetKey, normalizedSessionId, runtimeEnabled]);
 
+    // Commands read the current gate when they run, so a hide/show keeps `refreshNow`'s identity.
+    const runtimeEnabledRef = React.useRef(runtimeEnabled);
+    runtimeEnabledRef.current = runtimeEnabled;
     const refreshNow = React.useCallback(async (): Promise<ExternalSessionRuntimeStatus | null> => {
-        if (!runtimeEnabled) {
+        if (!runtimeEnabledRef.current) {
             if (statusRef.current !== null) {
                 statusRef.current = null;
                 setStatus(null);
             }
             return null;
         }
+        // An inactive surface reads nothing; it keeps the status it last showed.
+        if (!activity.get()) return null;
 
         if (!externalSessionTarget) {
             if (statusRef.current !== null) {
@@ -343,154 +296,158 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
 
         inFlightRefreshRef.current = refreshPromise;
         return refreshPromise;
-    }, [externalSessionTarget, normalizedSessionId, runtimeEnabled, sessionServerId]);
+    }, [activity, externalSessionTarget, normalizedSessionId, sessionServerId]);
 
     React.useEffect(() => {
-        if (!externalSessionTarget || !runtimeActive || !runtimeEnabled) {
+        if (!externalSessionTarget || !runtimeEnabled) {
             currentLeaseIdRef.current = null;
             return;
         }
+        // The lease follows activity by subscription: an inactive surface releases it without rendering.
+        const target = externalSessionTarget;
+        const startLease = (): (() => void) => {
+            let cancelled = false;
+            let renewTimeoutId: ReturnType<typeof setTimeout> | null = null;
+            let leaseExpiresAtMs: number | null = null;
+            let attachInFlight = false;
+            let attachPending = false;
+            let lastDemandedTailCursor: string | null | undefined;
+            const readAcceptedTailCursor = () => sync.getAcceptedExternalSessionTailCursor(normalizedSessionId);
+            // Attach/detach are Account-scoped durable operations against Account A's
+            // machine. Once that Account retires, this viewer must stop emitting: the
+            // lease is reclaimed by its TTL rather than released under Account B.
+            const accountCurrentness = captureActiveServerAccountScopeCurrentness();
+            const controller = new AbortController();
+            const retirement = accountCurrentness.onRetire(() => controller.abort());
 
-        let cancelled = false;
-        let renewTimeoutId: ReturnType<typeof setTimeout> | null = null;
-        let attachInFlight = false;
-        let attachPending = false;
-        // Attach/detach are Account-scoped durable operations against Account A's
-        // machine. Once that Account retires, this viewer must stop emitting: the
-        // lease is reclaimed by its TTL rather than released under Account B.
-        const accountCurrentness = captureActiveServerAccountScopeCurrentness();
-        const controller = new AbortController();
-        const retirement = accountCurrentness.onRetire(() => controller.abort());
+            const detachLease = (leaseId: string) => {
+                if (!accountCurrentness.isCurrent()) return;
+                // Lease release outlives the mounted viewer, but only within its Account.
+                const release = new AbortController();
+                const releaseRetirement = accountCurrentness.onRetire(() => release.abort());
+                void machineExternalSessionDetach({
+                    machineId: target.machineId,
+                    sessionId: normalizedSessionId,
+                    leaseId,
+                }, { serverId: sessionServerId ?? undefined, signal: release.signal })
+                    .catch(() => {}).finally(() => releaseRetirement.dispose());
+            };
 
-        const detachLease = (leaseId: string) => {
-            if (!accountCurrentness.isCurrent()) return;
-            // Lease release outlives the mounted viewer, but only within its Account.
-            const release = new AbortController();
-            const releaseRetirement = accountCurrentness.onRetire(() => release.abort());
-            void machineExternalSessionDetach({
-                machineId: externalSessionTarget.machineId,
-                sessionId: normalizedSessionId,
-                leaseId,
-            }, { serverId: sessionServerId ?? undefined, signal: release.signal })
-                .catch(() => {}).finally(() => releaseRetirement.dispose());
-        };
+            const clearRenewTimeout = () => {
+                if (renewTimeoutId) {
+                    clearTimeout(renewTimeoutId);
+                    renewTimeoutId = null;
+                }
+            };
 
-        const clearRenewTimeout = () => {
-            if (renewTimeoutId) {
-                clearTimeout(renewTimeoutId);
-                renewTimeoutId = null;
-            }
-        };
+            const scheduleRenew = () => {
+                if (leaseExpiresAtMs === null) return;
+                const remainingMs = leaseExpiresAtMs - Date.now();
+                if (remainingMs <= 0) return;
+                // The daemon expires abandoned viewer demand, including after an
+                // Account switch prevents detaching it. A live viewer renews (or
+                // retries renewal) halfway through the remaining lifetime.
+                const delayMs = Math.ceil(remainingMs / 2);
+                renewTimeoutId = setTimeout(() => {
+                    renewTimeoutId = null;
+                    if (leaseExpiresAtMs !== null && Date.now() < leaseExpiresAtMs) {
+                        requestLeaseEnsure();
+                    }
+                }, delayMs);
+            };
 
-        const scheduleRenew = (expiresAtMs: number) => {
-            const renewLeadMs = readAttachRenewLeadMsFromEnv();
-            const delayMs = Math.max(1_000, expiresAtMs - Date.now() - renewLeadMs);
-            renewTimeoutId = setTimeout(() => {
-                requestLeaseEnsure();
-            }, delayMs);
-        };
-
-        const scheduleRetry = () => {
-            const delayMs = readAttachRetryMsFromEnv();
-            renewTimeoutId = setTimeout(() => {
-                requestLeaseEnsure();
-            }, delayMs);
-        };
-
-        const pumpLeaseEnsure = async () => {
-            attachInFlight = true;
-            try {
-                do {
-                    if (!accountCurrentness.isCurrent()) return;
-                    attachPending = false;
-                    const requestedTailCursor = acceptedTailCursorRef.current;
-                    lastDemandedTailCursorRef.current = requestedTailCursor;
-                    try {
-                        const response = await machineExternalSessionAttach({
-                            machineId: externalSessionTarget.machineId,
-                            sessionId: normalizedSessionId,
-                            agentId: externalSessionTarget.agentId,
-                            remoteSessionId: externalSessionTarget.remoteSessionId,
-                            source: externalSessionTarget.source,
-                            ...(currentLeaseIdRef.current
-                                ? { leaseId: currentLeaseIdRef.current }
-                                : {}),
-                            ...(requestedTailCursor
-                                ? { acceptedTailCursor: requestedTailCursor }
-                                : {}),
-                            ttlMs: readAttachLeaseTtlMsFromEnv(),
-                        }, { serverId: sessionServerId ?? undefined, signal: controller.signal });
-                        if (cancelled) {
-                            // The lease outlived its viewer: nothing will renew
-                            // or release it, so it would idle until its TTL.
-                            if (response.ok) detachLease(response.leaseId);
-                            return;
-                        }
-                        if (!response.ok) {
+            const pumpLeaseEnsure = async () => {
+                attachInFlight = true;
+                try {
+                    do {
+                        if (!accountCurrentness.isCurrent()) return;
+                        attachPending = false;
+                        const requestedTailCursor = readAcceptedTailCursor();
+                        lastDemandedTailCursor = requestedTailCursor;
+                        try {
+                            const response = await machineExternalSessionAttach({
+                                machineId: target.machineId,
+                                sessionId: normalizedSessionId,
+                                agentId: target.agentId,
+                                remoteSessionId: target.remoteSessionId,
+                                source: target.source,
+                                ...(currentLeaseIdRef.current
+                                    ? { leaseId: currentLeaseIdRef.current }
+                                    : {}),
+                                ...(requestedTailCursor
+                                    ? { acceptedTailCursor: requestedTailCursor }
+                                    : {}),
+                            }, { serverId: sessionServerId ?? undefined, signal: controller.signal });
+                            if (cancelled) {
+                                // The lease outlived its viewer: nothing will renew
+                                // or release it, so it would idle until its TTL.
+                                if (response.ok) detachLease(response.leaseId);
+                                return;
+                            }
+                            if (!response.ok) {
+                                clearRenewTimeout();
+                                // A daemon that classified the failure as terminal
+                                // will answer the same way forever; released daemons
+                                // omit the field and remain eligible for recovery
+                                // within an acquired lease's remaining lifetime.
+                                if (response.retryable === false) {
+                                    return;
+                                }
+                                scheduleRenew();
+                                return;
+                            }
+                            currentLeaseIdRef.current = response.leaseId;
+                            leaseExpiresAtMs = response.expiresAtMs;
                             clearRenewTimeout();
-                            if (
-                                response.errorCode === 'agent_unavailable'
-                                && response.error === 'background_follow_not_supported'
-                            ) {
-                                return;
-                            }
-                            // A daemon that classified the failure as terminal
-                            // will answer the same way forever; released daemons
-                            // omit the field and stay on the retry path.
-                            if (response.retryable === false) {
-                                return;
-                            }
-                            scheduleRetry();
+                            scheduleRenew();
+                        } catch {
+                            if (cancelled) return;
+                            clearRenewTimeout();
+                            scheduleRenew();
                             return;
                         }
-                        currentLeaseIdRef.current = response.leaseId;
-                        clearRenewTimeout();
-                        scheduleRenew(response.expiresAtMs);
-                    } catch {
-                        if (cancelled) return;
-                        clearRenewTimeout();
-                        scheduleRetry();
-                        return;
+                        if (readAcceptedTailCursor() !== requestedTailCursor) {
+                            attachPending = true;
+                        }
+                    } while (attachPending && !cancelled && accountCurrentness.isCurrent());
+                } finally {
+                    attachInFlight = false;
+                    if (attachPending && !cancelled && accountCurrentness.isCurrent()) {
+                        void pumpLeaseEnsure();
                     }
-                    if (acceptedTailCursorRef.current !== requestedTailCursor) {
-                        attachPending = true;
-                    }
-                } while (attachPending && !cancelled && accountCurrentness.isCurrent());
-            } finally {
-                attachInFlight = false;
-                if (attachPending && !cancelled && accountCurrentness.isCurrent()) {
+                }
+            };
+
+            const requestLeaseEnsure = () => {
+                clearRenewTimeout();
+                attachPending = true;
+                if (!attachInFlight) {
                     void pumpLeaseEnsure();
                 }
-            }
+            };
+
+            // A V1 invalidation authenticates the cursor last sent with this
+            // lease. Publish only the viewer's applied cursor, without a render;
+            // the daemon's next-cursor reply may never reach or apply here.
+            const unsubscribeCursor = sync.subscribeAcceptedExternalSessionTailCursor(normalizedSessionId, () => {
+                if (readAcceptedTailCursor() !== lastDemandedTailCursor) requestLeaseEnsure();
+            });
+            requestLeaseEnsure();
+
+            return () => {
+                cancelled = true;
+                unsubscribeCursor();
+                controller.abort();
+                retirement.dispose();
+                clearRenewTimeout();
+                const leaseId = currentLeaseIdRef.current;
+                currentLeaseIdRef.current = null;
+                if (!leaseId) return;
+                detachLease(leaseId);
+            };
         };
-
-        const requestLeaseEnsure = () => {
-            attachPending = true;
-            if (!attachInFlight) {
-                void pumpLeaseEnsure();
-            }
-        };
-
-        requestLeaseEnsureRef.current = requestLeaseEnsure;
-        requestLeaseEnsure();
-
-        return () => {
-            cancelled = true;
-            controller.abort();
-            retirement.dispose();
-            requestLeaseEnsureRef.current = null;
-            clearRenewTimeout();
-            const leaseId = currentLeaseIdRef.current;
-            currentLeaseIdRef.current = null;
-            if (!leaseId) return;
-            detachLease(leaseId);
-        };
-    }, [externalSessionTarget, normalizedSessionId, runtimeActive, runtimeEnabled, sessionServerId]);
-
-    React.useEffect(() => {
-        if (lastDemandedTailCursorRef.current === acceptedTailCursor) return;
-        requestLeaseEnsureRef.current?.();
-    }, [acceptedTailCursor]);
+        return followSignal(activity, (active) => active ? startLease() : undefined);
+    }, [activity, externalSessionTarget, normalizedSessionId, runtimeEnabled, sessionServerId]);
 
     return React.useMemo(() => ({
         externalSessionLink,

@@ -4,6 +4,8 @@ import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessio
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { HappyError } from '@/utils/errors/errors';
+import { parseToken } from '@/utils/auth/parseToken';
+import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
     areSessionFolderDefinitionsEqual,
     type SessionFolderV1,
@@ -22,11 +24,16 @@ import {
 import { deleteSessionFolder } from './deleteSessionFolder';
 import { deleteSessionLabel } from './deleteSessionLabel';
 import { reorderSessionOrganization } from './reorderSessionOrganization';
-import { setSessionFolderAssignment } from './setSessionFolderAssignment';
+import { sessionOrganizationActions } from './sessionOrganizationActions';
 import { setSessionPin } from './setSessionPin';
+import { setSessionAppearance } from './setSessionAppearance';
+import { areSessionAppearanceColorsEqual, parseSessionAppearanceColor, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
+import { readSessionOrganizationDisplayRecord } from '@/sync/domains/session/organization/displayRecord';
 import { setSessionTagLabels } from './setSessionTagLabels';
 import { upsertSessionFolder } from './upsertSessionFolder';
 import { upsertSessionLabel } from './upsertSessionLabel';
+import type { SessionTagActionExecute } from './upsertSessionTag';
 
 export type SessionOrganizationMutationScope = Readonly<{
     credentials: AuthCredentials;
@@ -184,11 +191,13 @@ export async function writeSessionOrganizationTagLabels(params: Readonly<{
     scope: SessionOrganizationMutationScope;
     sessionId: string;
     tags: readonly string[];
+    executeAction?: SessionTagActionExecute;
 }>): Promise<void> {
     await setSessionTagLabels({
         ...params.scope,
         sessionId: params.sessionId,
         tags: normalizeStringArray(params.tags),
+        executeAction: params.executeAction,
     });
 }
 
@@ -197,11 +206,44 @@ export async function writeSessionOrganizationFolderAssignment(params: Readonly<
     sessionId: string;
     folderId: string | null;
 }>): Promise<void> {
-    await setSessionFolderAssignment({
-        ...params.scope,
-        sessionId: params.sessionId,
-        folderId: params.folderId,
+    params.scope.assertCurrent?.();
+    const result = await sessionOrganizationActions.setSection(params.sessionId, params.folderId, {
+        serverId: params.scope.serverId,
+        expectedAccountId: parseToken(params.scope.credentials.token),
     });
+    params.scope.assertCurrent?.();
+    requireActionSuccess(result);
+}
+
+/** Creates, edits or removes a section definition on the scope's captured Home and Account. */
+export async function writeSessionSectionDefinition(params: Readonly<{
+    scope: SessionOrganizationMutationScope;
+    actionId: 'session.sections.create' | 'session.sections.update' | 'session.sections.delete';
+    input: Readonly<Record<string, unknown>>;
+}>): Promise<unknown> {
+    params.scope.assertCurrent?.();
+    const result = await sessionOrganizationActions.editSection(params.actionId, params.input, {
+        serverId: params.scope.serverId,
+        expectedAccountId: parseToken(params.scope.credentials.token),
+    });
+    params.scope.assertCurrent?.();
+    requireActionSuccess(result);
+    return result.result;
+}
+
+/** Archives every Session filed in the section, on the scope's captured Home and Account; returns the per-member result. */
+export async function archiveSessionSection(params: Readonly<{
+    scope: SessionOrganizationMutationScope;
+    sectionId: string;
+}>): Promise<unknown> {
+    params.scope.assertCurrent?.();
+    const result = await sessionOrganizationActions.archiveSection(params.sectionId, {
+        serverId: params.scope.serverId,
+        expectedAccountId: parseToken(params.scope.credentials.token),
+    });
+    params.scope.assertCurrent?.();
+    requireActionSuccess(result);
+    return result.result;
 }
 
 export async function writeSessionOrganizationGroupOrder(params: Readonly<{
@@ -294,6 +336,58 @@ export async function writeSessionOrganizationFolders(params: Readonly<{
     await Promise.all(writes);
 }
 
+export async function writeSessionOrganizationAppearance(params: Readonly<{
+    scope: SessionOrganizationMutationScope;
+    sessionId: string;
+    color: SessionAppearanceColor | null;
+}>): Promise<void> {
+    params.scope.assertCurrent?.();
+    await setSessionAppearance({ ...params.scope, sessionId: params.sessionId, color: params.color });
+    params.scope.assertCurrent?.();
+}
+
+const pendingWorkspaceDisplayWrites = new Map<string, Promise<void>>();
+
+/** Serializes name/colour intents at their shared display row, preserving all other fields. */
+export async function writeSessionOrganizationWorkspaceDisplay(params: Readonly<{
+    scope: SessionOrganizationMutationScope;
+    workspaceKey: string;
+    patch: Readonly<{ label?: string | null; color?: SessionAppearanceColor | null }>;
+}>): Promise<void> {
+    const scopeKey = normalizeId(params.workspaceKey);
+    if (!scopeKey) return;
+    const key = buildSessionOrganizationLabelKey({ serverId: params.scope.serverId, labelKind: 'workspace', scopeKey });
+    const previous = pendingWorkspaceDisplayWrites.get(key);
+    const write = (async () => {
+        if (previous) await previous.catch(() => undefined);
+        params.scope.assertCurrent?.();
+        const row = getStorage().getState().sessionOrganizationLabelsByLabelKey[key];
+        const current = row?.archivedAt == null ? row : undefined;
+        if (current && current.displayState.status !== 'available') throw new HappyError('workspace_display_unavailable', false);
+        const record = current ? readSessionOrganizationDisplayRecord(current.displayState, current.display) : {};
+        if (!record) throw new HappyError('workspace_display_unavailable', false);
+        const currentLabel = normalizeId(record.label);
+        const currentColor = parseSessionAppearanceColor(record.color);
+        const label = params.patch.label === undefined ? currentLabel : normalizeId(params.patch.label);
+        const color = params.patch.color === undefined ? currentColor : parseSessionAppearanceColor(params.patch.color);
+        if (label === currentLabel && areSessionAppearanceColorsEqual(color, currentColor)) return;
+        if (!label && !color) {
+            await deleteSessionLabel({ ...params.scope, request: { labelKind: 'workspace', scopeKey } });
+        } else {
+            const next = { ...record };
+            delete next.label;
+            delete next.color;
+            await upsertSessionLabel({ ...params.scope, request: { labelKind: 'workspace', scopeKey,
+                display: { t: 'plain', v: { ...next, ...(label ? { label } : {}), ...(color ? { color } : {}) } } } });
+        }
+        params.scope.assertCurrent?.();
+    })();
+    pendingWorkspaceDisplayWrites.set(key, write);
+    try { await write; } finally {
+        if (pendingWorkspaceDisplayWrites.get(key) === write) pendingWorkspaceDisplayWrites.delete(key);
+    }
+}
+
 export async function writeSessionOrganizationWorkspaceLabels(params: Readonly<{
     scope: SessionOrganizationMutationScope;
     current: Readonly<Record<string, string>>;
@@ -311,24 +405,7 @@ export async function writeSessionOrganizationWorkspaceLabels(params: Readonly<{
         const current = normalizeId(params.current[scopeKey]);
         const next = normalizeId(params.next[scopeKey]);
         if (current === next) continue;
-        if (next) {
-            writes.push(upsertSessionLabel({
-                ...params.scope,
-                request: {
-                    labelKind: 'workspace',
-                    scopeKey,
-                    display: { t: 'plain', v: { label: next } },
-                },
-            }));
-        } else {
-            writes.push(deleteSessionLabel({
-                ...params.scope,
-                request: {
-                    labelKind: 'workspace',
-                    scopeKey,
-                },
-            }));
-        }
+        writes.push(writeSessionOrganizationWorkspaceDisplay({ scope: params.scope, workspaceKey: scopeKey, patch: { label: next || null } }));
     }
 
     await Promise.all(writes);

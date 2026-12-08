@@ -7,7 +7,7 @@ import type { FilesystemActionId } from '@happier-dev/protocol/actions/filesyste
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -60,9 +60,11 @@ export async function executeOriginalAccountFilesystemAction(
     { actionId, input, context }: FilesystemActionExecution,
     timeoutMs?: number,
 ): Promise<ActionExecuteResult | null> {
-    if (!account || account.credentialAuthorityKind !== 'account' || context.externalActionCredential
-        || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization
-        || context.actionCaller && context.actionCaller.kind !== 'host') return null;
+    if (context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization
+        || context.actionCaller && context.actionCaller.kind !== 'host') {
+        return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    }
+    if (!account || account.credentialAuthorityKind !== 'account') return null;
     account.assertCurrent();
     const target = context.externalActionTarget;
     const requestId = context.actionRequestId;
@@ -71,16 +73,13 @@ export async function executeOriginalAccountFilesystemAction(
         || context.runtimeAccountId && context.runtimeAccountId !== account.accountId) {
         return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     }
-    const invocation = ExternalActionRequesterInvocationV1Schema.safeParse({
-        caller: context.actionCaller ?? { kind: 'host' }, surface: context.surface ?? 'rpc',
-        authority: context.authority ?? 'account_automation', callerPermissionMode: context.callerPermissionMode,
-        callerInputConstraints: context.callerInputConstraints, workspaceWrites: context.workspaceWrites,
-        defaultSessionId: context.defaultSessionId,
-    });
-    if (!invocation.success) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, account, target,
+        context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' },
+            surface: context.surface ?? 'rpc', authority: context.authority ?? 'account_automation' } });
+    if (!invocation) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     const result = await withActionAccountRequestSignal(account, context.signal, signal => executeOriginalAccountMachineAction({
         account, actionId, input, machineId: target.machineId, machineTarget: target,
-        requestId, authority: invocation.data.authority, invocation: invocation.data,
+        requestId, authority: invocation.authority, invocation,
         ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(signal ? { signal } : {}),
     }));
     account.assertResultCurrent(getActionSpec(actionId).sideEffectClass);
@@ -115,7 +114,8 @@ export function createUiFilesystemAction(account?: LazyActionAccountContext, del
             const request = FilesystemWriteFileInputSchema.safeParse(input);
             const response = FilesystemWriteFileOutputSchema.safeParse(result);
             if (source && request.success && response.success && response.data.success) {
-                acknowledgeWorkspaceFileWrites({ ...source, machineId: target.machineId, rootPath: request.data.rootPath },
+                acknowledgeWorkspaceFileWrites({ ...source, machineId: target.machineId, rootPath: request.data.rootPath,
+                    ...(request.data.workspace ? { workspace: request.data.workspace } : {}) },
                     [{ path: request.data.path, hash: response.data.hash }]);
             }
         };

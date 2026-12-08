@@ -91,6 +91,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
         const wrap = (key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
@@ -122,6 +124,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const contentKey = tweetnacl.randomBytes(32);
         const privateKey = tweetnacl.randomBytes(32);
         const wrap = (key: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const encode = async (value: unknown, key: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
@@ -132,7 +136,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                 id, header: await encode({ title: 'Legacy' }, contentKey), body: await encode({ body: 'Legacy' }, contentKey),
                 dataEncryptionKey: wrap(contentKey, owner.contentPublicKey!),
             } })).statusCode).toBe(200);
-            await db.artifactAccountGrant.create({ data: { artifactId: id, accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: editor.id, accessLevel: 'edit', createdByAccountId: owner.id } });
             const census = (await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/access/recipients`, headers: headers(owner.id) })).json();
             const ownerWrap = wrap(privateKey, owner.contentPublicKey!);
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}/access/key-envelopes`, headers: headers(owner.id), payload: {
@@ -197,6 +201,8 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const encode = async (value: unknown, key: Uint8Array) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key)));
         const wrap = (key: Uint8Array, recipientPublicKey: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'artifact',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey, randomBytes: tweetnacl.randomBytes,
         })));
         const ownerPrivateWrap = mode === 'e2ee' ? wrap(privateKey, owner.contentPublicKey!) : undefined;
@@ -231,7 +237,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                 } });
                 expect(substituted.statusCode, substituted.body).toBe(400);
             }
-            await db.artifactAccountGrant.create({ data: { artifactId: id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: recipient.id, accessLevel: 'view', createdByAccountId: owner.id } });
             let recipientPrivateWrap: string | undefined;
             if (mode === 'e2ee') {
                 const census = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}/access/recipients`, headers: headers(owner.id) });
@@ -281,7 +287,13 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                 expect(history.json().revisions).toMatchObject([{ bodyVersion: 1, provenance: private1 }]);
             }
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(stranger.id) })).statusCode).toBe(404);
+            const strangerUpdate = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(stranger.id), payload: {
+                body: await encode({ body: 'Unauthorized decision' }, contentKey), expectedBodyVersion: 2, provenance: private2,
+            } });
+            expect(strangerUpdate.statusCode, strangerUpdate.body).toBe(404);
             const stored = await db.artifact.findUniqueOrThrow({ where: { id } });
+            expect(stored.bodyVersion).toBe(2);
+
             if (mode === 'plain') expect(new TextDecoder().decode(stored.provenance!)).not.toContain(owner.id);
             if (mode === 'e2ee') expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(private2), contentKey)).toEqual({ status: 'authentication_failed' });
             const lookupId = crypto.randomUUID();

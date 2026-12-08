@@ -25,11 +25,11 @@ const stopAfterHour: MachineRetentionPolicyV1 = {
   wakeOnAcceptedMessage: true,
 };
 
+const { MachineConfigurationReceipt } = await import('./MachineConfigurationReceipt');
+
 async function renderReceipt(
   model: Partial<import('./MachineConfigurationReceipt').ManagedReceiptModel>,
 ) {
-  const { MachineConfigurationReceipt } =
-    await import('./MachineConfigurationReceipt');
   return renderScreen(
     <MachineConfigurationReceipt
       testID="receipt"
@@ -68,24 +68,48 @@ function textContent(
 }
 
 describe('MachineConfigurationReceipt', () => {
+  it('draws its chosen facts through the public Metadata group, a value still being read holding its place', async () => {
+    const screen = await renderReceipt({
+      facts: [
+        { id: 'image', label: 'Image', value: 'Ubuntu 24.04' },
+        { id: 'controller', label: 'Managed from', value: null },
+      ],
+    });
+    const group = screen.findByTestId('receipt:facts');
+    expect(group?.props.role).toBe('group');
+    expect(textContent(screen, 'receipt:fact:image')).toBe('Image Ubuntu 24.04');
+    // The pending fact keeps its label and a bar where the value will be, and no value text.
+    expect(textContent(screen, 'receipt:fact:controller')).toBe('Managed from');
+    expect(screen.findByTestId('receipt:fact:controller:pending')).not.toBeNull();
+    await screen.unmount();
+  });
+
   it('never presents an unknown price as free and states a returned price with when it was checked', async () => {
     const unpriced = await renderReceipt({
       cost: { kind: 'unpriced', provider: 'Crabbox' },
     });
+    const { t } = await import('@/text');
     expect(textContent(unpriced, 'receipt:cost')).toContain(
-      'Price unavailable · billed directly by Crabbox',
+      t('managedMachines.price.unavailable', { provider: 'Crabbox' }),
     );
     expect(textContent(unpriced, 'receipt:cost')).not.toContain('No bill');
-    unpriced.unmount();
+    await unpriced.unmount();
+
+    const unnamed = await renderReceipt({ cost: { kind: 'unpriced', provider: null } });
+    expect(textContent(unnamed, 'receipt:cost')).toBe(t('managedMachines.price.unavailable', { provider: null }));
+    expect(textContent(unnamed, 'receipt:cost')).not.toContain('null');
+    expect(textContent(unnamed, 'receipt:cost')).not.toContain('Unknown');
+    await unnamed.unmount();
 
     const priced = await renderReceipt({
       cost: {
         kind: 'price',
+        provider: 'Hetzner',
         prices: [{
           amount: '0.0119',
           currency: 'EUR',
           unit: 'hour',
-          source: 'Hetzner',
+          source: 'https://api.hetzner.cloud/v1/server_types',
           observedAt: Date.UTC(2026, 9, 8, 10, 40),
         }, {
           amount: '7.49',
@@ -101,16 +125,18 @@ describe('MachineConfigurationReceipt', () => {
     expect(cost).toContain('an hour');
     expect(cost).toContain('a month');
     expect(cost).toContain('Price from Hetzner');
-    expect(cost).toContain('native-monthly-source');
+    // A price's source is the provider's evidence reference (live Hetzner: an API URL), never shown.
+    expect(cost).not.toContain('https://');
+    expect(cost).not.toContain('native-monthly-source');
   });
 
   it('leads with one hero price, says the same machine\'s monthly price as a sentence, and names one source once', async () => {
     const { t } = await import('@/text');
-    const { formatProviderAmount } = await import('./managedMachineDisplay');
+    const { formatProviderAmount } = await import('@/components/ui/presentation/providerCostPresentation');
     const observedAt = Date.UTC(2026, 9, 8, 10, 40);
-    const screen = await renderReceipt({ cost: { kind: 'price', prices: [
-      { amount: '0.0119', currency: 'EUR', unit: 'hour', source: 'Hetzner', observedAt },
-      { amount: '7.49', currency: 'EUR', unit: 'month', source: 'Hetzner', observedAt },
+    const screen = await renderReceipt({ cost: { kind: 'price', provider: 'Hetzner', prices: [
+      { amount: '0.0119', currency: 'EUR', unit: 'hour', source: 'https://api.hetzner.cloud/v1/server_types', observedAt },
+      { amount: '7.49', currency: 'EUR', unit: 'month', source: 'https://api.hetzner.cloud/v1/server_types', observedAt },
     ] } });
     const cost = textContent(screen, 'receipt:cost');
     expect(cost).toContain(t('managedMachines.price.aboutMonthly', { amount: formatProviderAmount({ amount: '7.49', currency: 'EUR' }) }));
@@ -130,7 +156,7 @@ describe('MachineConfigurationReceipt', () => {
     for (const price of prices) {
       expect(cost).toContain(price.label);
       expect(cost).toContain(price.amount);
-      expect(cost).toContain(price.source);
+      expect(cost).not.toContain(price.source);
     }
     expect(cost).toContain('GiB-month');
     expect(cost).toContain('$');
@@ -139,7 +165,7 @@ describe('MachineConfigurationReceipt', () => {
     await screen.unmount();
   });
 
-  it('offers explicit wake for Until-delete while its inherited default stays off and Delete disables wake', async () => {
+  it('offers no wake beside Always on, the D21 wake default on a newly chosen Stop, and none after Delete', async () => {
     const changes: MachineRetentionPolicyV1[] = [];
     const resets: number[] = [];
     const screen = await renderReceipt({
@@ -147,7 +173,6 @@ describe('MachineConfigurationReceipt', () => {
         policy: untilDelete,
         defaultPolicy: untilDelete,
         inherited: true,
-        categoryLabel: 'Cloud billed while stopped',
         consequence: (retention) =>
           retention.kind === 'until-delete'
             ? 'It keeps running, and billing, until you delete it.'
@@ -159,13 +184,9 @@ describe('MachineConfigurationReceipt', () => {
     for (const id of ['until-delete', 'unused:stop:3600000', 'unused:delete:3600000']) {
       expect(screen.findByTestId(`receipt:keep:choice:${id}`)).not.toBeNull();
     }
-    // Until-delete can be stopped manually; its category default leaves wake off until chosen.
+    // Always on never stops, so it offers no wake (58d §D4); its stored choice stays off.
     expect(screen.findByTestId('receipt:keep:reset')).toBeNull();
-    const wake = screen.tree.findAll(node => node.props.testID === 'receipt:keep:wake:switch'
-      && typeof node.props.onValueChange === 'function')[0];
-    expect(wake?.props.value).toBe(false);
-    await act(async () => wake?.props.onValueChange(true));
-    expect(changes.at(-1)).toEqual({ ...untilDelete, wakeOnAcceptedMessage: true });
+    expect(screen.findByTestId('receipt:keep:wake:switch')).toBeNull();
 
     await act(async () => {
       screen.pressByTestId('receipt:keep:choice:unused:stop:3600000');

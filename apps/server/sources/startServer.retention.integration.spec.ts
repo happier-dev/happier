@@ -5,12 +5,10 @@ import {
     installStartServerDbModuleMock,
     installStartServerCommonWiringMocks,
     startEnterpriseIdentitySyncWorkerMock,
-    startPluginWebhookCredentialRetirementWorkerMock,
 } from '@/testkit/startServerMocks';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
 
 const retentionStop = vi.fn();
-const webhookCredentialRetirementStop = vi.fn();
 const enterpriseIdentitySyncStop = vi.fn(async () => {});
 
 vi.mock('@/storage/redis/redis', () => ({
@@ -37,7 +35,6 @@ describe('startServer retention worker wiring', () => {
     beforeEach(() => {
         startServerDbMocks.reset();
         startServerHarness.reset();
-        startPluginWebhookCredentialRetirementWorkerMock.mockReset().mockReturnValue(null);
         startEnterpriseIdentitySyncWorkerMock.mockReset().mockReturnValue(null);
     });
 
@@ -61,22 +58,6 @@ describe('startServer retention worker wiring', () => {
         );
     });
 
-    it('starts webhook credential retirement under the worker lifecycle', async () => {
-        startPluginWebhookCredentialRetirementWorkerMock.mockReturnValue({
-            stop: webhookCredentialRetirementStop,
-        });
-        startServerHarness.prepareImport();
-        const { startServer } = await import('./startServer');
-
-        await startServer('full');
-
-        expect(startPluginWebhookCredentialRetirementWorkerMock).toHaveBeenCalledWith(undefined);
-        expect(onShutdown).toHaveBeenCalledWith(
-            'plugin-webhook-credential-retirement-worker',
-            expect.any(Function),
-        );
-    });
-
     it('starts and awaits enterprise identity sync under the worker lifecycle', async () => {
         startEnterpriseIdentitySyncWorkerMock.mockReturnValue({
             stop: enterpriseIdentitySyncStop,
@@ -87,7 +68,10 @@ describe('startServer retention worker wiring', () => {
 
         await startServer('full');
 
-        expect(startEnterpriseIdentitySyncWorkerMock).toHaveBeenCalledWith({ env: process.env });
+        expect(startEnterpriseIdentitySyncWorkerMock).toHaveBeenCalledWith({
+            env: process.env,
+            redisEnabled: false,
+        });
         const registration = onShutdown.mock.calls.find(([name]) => name === 'enterprise-identity-sync-worker');
         expect(registration).toBeDefined();
         await registration?.[1]();

@@ -1,7 +1,10 @@
+import { createFavoriteModelSelection } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import * as React from 'react';
-import { Platform } from 'react-native';
 
-import { isNativeAutomaticModelSelectionInputV1, type SessionModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
@@ -10,7 +13,6 @@ import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/c
 import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { AgentInputEngineDetail } from '@/components/sessions/agentInput/components/AgentInputEngineDetail';
 import { agentInputChipPickerRailActionsRender } from '@/components/sessions/agentInput/components/AgentInputChipPickerOptionSelector';
-import { resolveMinimumInteractiveTargetSize } from '@/components/ui/interactiveTargetSize';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { useNewSessionPreflightConfigOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightConfigOptionsState';
@@ -18,14 +20,11 @@ import {
     useNewSessionPreflightModelsState,
 } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
 import type { NewSessionCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
-import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
+import { resolveNewSessionOperationalBackendTarget, withNewSessionConfigOptionOverrides } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { sanitizeNewSessionConfigOverridesForModelSelection } from '@/components/sessions/new/modules/newSessionConfigOptionOverrideSanitization';
 import { computeAcpConfigOptionControlsForProvider } from '@/sync/domains/sessionControl/configOptionsControl';
-import {
-    getFavoriteModelRef,
-    type FavoriteProviderDisplaySnapshot,
-    type FavoriteModelSelectionV1,
-} from '@/sync/domains/models/favoriteModelSelections';
+import { getV1FavoriteModelRefs, type FavoriteModelSelectionV1 } from '@/sync/domains/models/favoriteModelSelections';
+import { projectFavoriteModelEntries } from '@/components/sessions/modelPicker/favoriteModelEntries';
 import { buildFavoriteBackendIdentity } from '@/sync/domains/models/favoriteModelBackendIdentity';
 import {
     findModelOptionForEffectiveModelId,
@@ -39,10 +38,14 @@ import {
     type SessionModelPickerProps,
     type SessionModelPickerExperimentalConfirmationController,
 } from '@/components/sessions/modelPicker/SessionModelPicker';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { hiddenModelVisibilityKeys, resolveSessionModelSourceDescriptor } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
+import { sessionModelSelectionKey, sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValue, type SessionModelPickerValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { OPTION_PICKER_HEADER_ACTION_METRICS } from '@/components/sessions/pickers/OptionPickerOverlay';
+
+import type { FavoriteModelTogglePayload } from '@/components/sessions/new/hooks/screenModel/newSessionFavoriteModelsPickerOption';
 
 export type NewSessionEngineOptionDetailProps = Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
@@ -62,17 +65,18 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
      * running on the New Session screen, and something is in a live Session.
      */
     modelSummary?: string;
+    modelRoutingHint?: React.ReactNode;
+    /** Several Sessions that run different models: no card is chosen and the running line says so. */
+    mixedSelection?: SessionModelPickerProps['mixedSelection'];
     selectedModelId?: string | null;
-    selectedModelSelection?: SessionModelSelectionV1 | null;
+    selectedModelSelection?: SessionModelSelection | null;
     selectedSessionModeId?: string | null;
     selectedConfigOverrides?: Readonly<Record<string, string>>;
+    /** New Session reconciles Machine discovery in its authoring owner. */
+    reconcileSelection?: boolean;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
-    onToggleFavoriteModel?: (model: Readonly<{
-        modelId: string;
-        modelLabel: string;
-        modelSelection?: SessionModelSelectionV1;
-        providerDisplaySnapshot?: FavoriteProviderDisplaySnapshot;
-    }>) => void;
+    onToggleFavoriteModel?: (model: FavoriteModelTogglePayload) => void;
+    onUpdateFavoriteModelReasoningEffort?: SessionModelPickerProps['onUpdateFavoriteModelReasoningEffort'];
     favoriteEngine?: Readonly<{
         favorite: boolean;
         onToggle: () => void;
@@ -82,17 +86,23 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
      * In-session callers omit this and retain the detail pane's local projection.
      */
     providerProjection?: ReturnType<typeof useProviderModelProjection>;
+    connectedServices?: SessionModelPickerProps['connectedServices'];
+    includeProviderConnectedAccounts?: boolean;
     teamModels?: Readonly<Pick<SessionModelPickerProps,
-        'teamCredentialResources' | 'teamNameById' | 'homeNameByTeamId' | 'currentTeamCredentialResourceKeys'
-        | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'onRecoverTeamCredentialResource'> & {
+        'teamCredentialResources' | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId' | 'teamCredentialResourceStatusByKey'
+        | 'teamCredentialUsePrimaryTeamId'
+        | 'teamCredentialCatalogCondition' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'onRecoverTeamCredentialResource' | 'probe'> & {
         onSelectOtherModel: () => void;
+        /** The inherited default's source for this Agent's selected model row; null when the person chose it. */
+        modelAttribution?: Readonly<{ agentTargetKey: string; label: string | null }> | null;
     }>;
     /** The account or pool this Agent's own models run through, for the picker's native heading. */
     nativeSourceLabel?: string | null;
     experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onSelectionChange?: (selection: Readonly<{
         modelId: string;
-        modelSelection: SessionModelSelectionV1 | null;
+        modelSelection: SessionModelSelection | null;
+        connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
         sessionModeId: string;
         configOverrides: Readonly<Record<string, string>>;
         /**
@@ -109,8 +119,7 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
 }>;
 
 function normalizeSelectedOptionId(value: string | null | undefined): string {
-    const trimmed = typeof value === 'string' ? value.trim() : '';
-    return trimmed.length > 0 ? trimmed : 'default';
+    return typeof value === 'string' && value.trim().length > 0 ? value : 'default';
 }
 
 function resolveEffectiveModelLabel(
@@ -139,9 +148,10 @@ function EngineFavoriteToggle(props: Readonly<{
             iconName={'star'}
             accessibilityLabel={actionLabel}
             tooltip={actionLabel}
-            iconSize={20}
-            minimumInteractiveTargetSize={resolveMinimumInteractiveTargetSize(Platform.OS)}
-            interactiveTargetGapPx={4}
+            // The refresh control's twin beside it in the Model header: same box, glyph and touching gap.
+            size={OPTION_PICKER_HEADER_ACTION_METRICS.boxPx}
+            iconSize={OPTION_PICKER_HEADER_ACTION_METRICS.glyphPx}
+            interactiveTargetGapPx={OPTION_PICKER_HEADER_ACTION_METRICS.interactiveTargetGapPx}
             tone={props.favorite ? 'primary' : 'default'}
             variant="plain"
             onPress={props.onToggle}
@@ -151,44 +161,47 @@ function EngineFavoriteToggle(props: Readonly<{
 
 export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetailProps) {
     const providerSettings = useProviderSettingsForServer(props.capabilityServerId);
+    const [selectedConfigOverrides, setSelectedConfigOverrides] = React.useState<Readonly<Record<string, string>>>(() => props.selectedConfigOverrides ?? {});
+    const capabilityProbeContext = withNewSessionConfigOptionOverrides(props.capabilityProbeContext, selectedConfigOverrides);
     const operationalBackendTarget = React.useMemo(() => resolveNewSessionOperationalBackendTarget({
         backendTarget: props.backendTarget,
         runtimeCarrierAgentId: props.runtimeCarrierAgentId,
     }), [props.backendTarget, props.runtimeCarrierAgentId]);
-    const { modelOptions, preflightModels, probe: modelProbe } = useNewSessionPreflightModelsState({
+    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe } = useNewSessionPreflightModelsState({
         backendTarget: operationalBackendTarget,
-        providerConnectionId: props.selectedModelSelection?.ref.providerConnectionId ?? null,
+        providerConnectionId: props.selectedModelSelection ? readSessionModelSelectionProviderConnectionId(props.selectedModelSelection) : null,
         runtimeCarrierAgentId: props.runtimeCarrierAgentId ?? null,
         selectedMachineId: props.selectedMachineId,
         capabilityServerId: props.capabilityServerId,
         cwd: props.cwd ?? null,
-        probeContext: props.capabilityProbeContext ?? null,
+        probeContext: capabilityProbeContext,
         selectedTeamCredentialModel: props.teamModels?.selectedTeamCredentialModel,
     });
-    const { configOptions, unavailable: configOptionsUnavailable, probe: configProbe } = useNewSessionPreflightConfigOptionsState({
+    const { configOptions, modelConfigOptionId, unavailable: configOptionsUnavailable, probe: configProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
         runtimeCarrierAgentId: props.runtimeCarrierAgentId ?? null,
         selectedMachineId: props.selectedMachineId,
         capabilityServerId: props.capabilityServerId,
         cwd: props.cwd ?? null,
-        probeContext: props.capabilityProbeContext ?? null,
+        probeContext: capabilityProbeContext,
+        enabled: usesNativeCatalog,
     });
 
     const [selectedModelId, setSelectedModelId] = React.useState(() => normalizeSelectedOptionId(props.selectedModelId));
-    const [selectedModelSelection, setSelectedModelSelection] = React.useState<SessionModelSelectionV1 | null>(
+    const [selectedModelSelection, setSelectedModelSelection] = React.useState<SessionModelSelection | null>(
         () => props.selectedModelSelection ?? null,
     );
-    const [selectedSessionModeId, setSelectedSessionModeId] = React.useState(() => normalizeSelectedOptionId(props.selectedSessionModeId));
-    const [selectedConfigOverrides, setSelectedConfigOverrides] = React.useState<Readonly<Record<string, string>>>(() => props.selectedConfigOverrides ?? {});
+    const [selectedSessionModeId, setSelectedSessionModeId] = React.useState(() => props.selectedSessionModeId ?? '');
     const selectionRef = React.useRef<Readonly<{
         modelId: string;
-        modelSelection: SessionModelSelectionV1 | null;
+        modelSelection: SessionModelSelection | null;
         sessionModeId: string;
         configOverrides: Readonly<Record<string, string>>;
     }>>({
         modelId: normalizeSelectedOptionId(props.selectedModelId),
         modelSelection: props.selectedModelSelection ?? null,
-        sessionModeId: normalizeSelectedOptionId(props.selectedSessionModeId),
+        // An absent mode delegates to the Agent; model's `default` sentinel is not a native mode.
+        sessionModeId: props.selectedSessionModeId ?? '',
         configOverrides: props.selectedConfigOverrides ?? {},
     });
 
@@ -204,7 +217,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     }, [props.selectedModelId, props.selectedModelSelection]);
 
     React.useEffect(() => {
-        const nextSessionModeId = normalizeSelectedOptionId(props.selectedSessionModeId);
+        const nextSessionModeId = props.selectedSessionModeId ?? '';
         selectionRef.current = {
             ...selectionRef.current,
             sessionModeId: nextSessionModeId,
@@ -223,10 +236,10 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
 
     const publishSelection = React.useCallback((nextSelection: Readonly<{
         modelId: string;
-        modelSelection: SessionModelSelectionV1 | null;
+        modelSelection: SessionModelSelection | null;
         sessionModeId: string;
         configOverrides: Readonly<Record<string, string>>;
-    }>) => {
+    }>, connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1) => {
         selectionRef.current = nextSelection;
         setSelectedModelId(nextSelection.modelId);
         setSelectedModelSelection(nextSelection.modelSelection);
@@ -234,11 +247,12 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         setSelectedConfigOverrides(nextSelection.configOverrides);
         props.onSelectionChange?.({
             ...nextSelection,
+            ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
             // `default` names the Agent's own automatic model only when no
             // Provider connection is bound; a Provider may serve a model
             // literally named `default`, and that choice keeps its label.
-            modelLabel: isNativeAutomaticModelSelectionInputV1({
-                providerConnectionId: nextSelection.modelSelection?.ref.providerConnectionId ?? null,
+            modelLabel: !(nextSelection.modelSelection && isSessionModelRefSourceBound(nextSelection.modelSelection.ref)) && isNativeAutomaticModelSelectionInputV1({
+                providerConnectionId: nextSelection.modelSelection ? readSessionModelSelectionProviderConnectionId(nextSelection.modelSelection) : null,
                 modelId: nextSelection.modelId,
             })
                 ? null
@@ -264,16 +278,20 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     const canEnterCustomModel = preflightModels?.unavailable === true
         ? false
         : preflightModels?.supportsFreeform === true || providerSupportsFreeform;
-    const sourceModelSelected = Boolean(selectedModelSelection?.ref.providerConnectionId || props.teamModels?.selectedTeamCredentialModel);
-    const canonicalSelectedModelId = React.useMemo(() => (
-        sourceModelSelected
-            ? selectedModelId
-            : resolveCanonicalModelOptionId(modelOptions, selectedModelId)
-    ), [modelOptions, selectedModelId, sourceModelSelected]);
-    const effectiveModelLabel = React.useMemo(
-        () => resolveEffectiveModelLabel(modelOptions, canonicalSelectedModelId),
-        [canonicalSelectedModelId, modelOptions],
+    const selectedPickerValue = React.useMemo(() => sessionModelPickerValueFromRef(selectedModelSelection?.ref), [selectedModelSelection]);
+    const sourceModelSelected = connectedAccountSelected || Boolean(
+        (selectedModelSelection && isSessionModelRefSourceBound(selectedModelSelection.ref)) || props.teamModels?.selectedTeamCredentialModel,
     );
+    const inheritedModel = props.teamModels?.modelAttribution;
+    const managedModelSelected = Boolean(inheritedModel
+        && backendTargetKeysMatch(inheritedModel.agentTargetKey, formatBackendTargetKeyV2(props.backendTarget)));
+    const canonicalSelectedModelId = React.useMemo(() => (
+        // Discovery supplies selectable rows; it must not replace inherited intent.
+        // The shared picker presents a missing selection as typed unavailable.
+        props.reconcileSelection === false || sourceModelSelected || managedModelSelected
+            ? selectedModelId
+            : resolveCanonicalModelOptionId(modelOptions, selectedModelId, modelProbe.failed || modelProbe.phase !== 'idle' ? null : preflightModels)
+    ), [props.reconcileSelection, managedModelSelected, modelOptions, modelProbe.failed, modelProbe.phase, preflightModels, selectedModelId, sourceModelSelected]);
     // The caller's one line leads, then anything the probe has to report. One
     // section label, one subtitle, then the models — never a paragraph.
     const modelNotes = React.useMemo(
@@ -286,21 +304,27 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         [modelProbe.failed, modelProbe.phase, preflightModels?.unavailable, props.modelSummary],
     );
     const configNotes = React.useMemo(
-        () => configOptionsUnavailable
+        () => configProbe.failed && configProbe.refreshErrorMessage !== undefined
+            ? [configProbe.refreshErrorMessage]
+            // The machine that could not list its models could not list these either: one cause, one line.
+            : configOptionsUnavailable && !modelProbe.failed && preflightModels?.unavailable !== true
             ? [t('agentInput.acp.optionsUnavailable')]
             : [],
-        [configOptionsUnavailable],
+        [configOptionsUnavailable, configProbe.failed, configProbe.refreshErrorMessage, modelProbe.failed, preflightModels?.unavailable],
     );
 
     const configControls = React.useMemo(
         () => computeAcpConfigOptionControlsForProvider({
             providerId,
             configOptions,
+            hideModelOption: modelOptions.length > 0,
+            modelConfigOptionId,
+            modelDescriptors: modelOptions,
             overrides: Object.fromEntries(
                 Object.entries(selectedConfigOverrides).map(([optionId, value]) => [optionId, { value }]),
             ),
         }) ?? [],
-        [configOptions, providerId, selectedConfigOverrides],
+        [configOptions, modelConfigOptionId, modelOptions, providerId, selectedConfigOverrides],
     );
 
     const selectedModelOptionControls = React.useMemo(() => {
@@ -328,6 +352,23 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         selectedModelConfigOptions,
     }), [configOptions, modelOptions, providerId]);
 
+    React.useEffect(() => {
+        if (props.reconcileSelection === false) return;
+        const acceptedSnapshot = preflightModels && preflightModels.unavailable !== true
+            && modelProbe.phase === 'idle' && !modelProbe.failed && !configProbe.failed && !configOptionsUnavailable
+            && !sourceModelSelected;
+        if (configProbe.phase !== 'idle' || !configOptions || (!configProbe.rejectedConfigOptionOverrides && !acceptedSnapshot)) return;
+        const current = selectionRef.current.configOverrides;
+        const reconciled = sanitizeNewSessionConfigOverridesForModelSelection({
+            providerId, configOptions, modelOptions, selectedModelId: selectionRef.current.modelId,
+            selectedConfigOverrides: current, rejectedConfigOptionOverrides: configProbe.rejectedConfigOptionOverrides,
+        });
+        if (Object.keys(current).length === Object.keys(reconciled).length
+            && Object.entries(current).every(([id, value]) => reconciled[id] === value)) return;
+        publishSelection({ ...selectionRef.current, configOverrides: reconciled });
+    }, [props.reconcileSelection, configOptions, configOptionsUnavailable, configProbe.failed, configProbe.phase, configProbe.rejectedConfigOptionOverrides,
+        modelOptions, modelProbe.failed, modelProbe.phase, preflightModels, providerId, publishSelection, sourceModelSelected]);
+
     const favoriteBackendIdentity = React.useMemo(() => buildFavoriteBackendIdentity({
         backendTargetKey: formatBackendTargetKeyV2(props.backendTarget),
         backendId: operationalBackendTarget.backendId,
@@ -337,9 +378,9 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     }), [catalogAgentId, operationalBackendTarget, props.backendTarget]);
     const agentTargetKey = favoriteBackendIdentity.backendTargetKey;
     const canonicalSelectedRef = React.useMemo(() => {
-        if (selectedModelSelection) {
-            if (sourceModelSelected) return selectedModelSelection.ref;
-            return resolveCanonicalNativeModelSelectionRef(modelOptions, selectedModelSelection.ref);
+        if (selectedPickerValue) {
+            if (sourceModelSelected || isTeamCredentialProviderModelPickerValue(selectedPickerValue)) return selectedPickerValue;
+            return resolveCanonicalNativeModelSelectionRef(modelOptions, selectedPickerValue);
         }
         if (canonicalSelectedModelId === 'default') return null;
         return {
@@ -347,17 +388,22 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             providerConnectionId: null,
             modelId: canonicalSelectedModelId,
         };
-    }, [agentTargetKey, canonicalSelectedModelId, modelOptions, selectedModelSelection, sourceModelSelected]);
+    }, [agentTargetKey, canonicalSelectedModelId, modelOptions, selectedPickerValue, sourceModelSelected]);
 
     React.useEffect(() => {
         if (canonicalSelectedModelId === selectedModelId) return;
-        if (sourceModelSelected) return;
+        if (sourceModelSelected || isTeamCredentialProviderModelPickerValue(canonicalSelectedRef)) return;
+        const currentSelection = selectionRef.current.modelSelection;
+        const modelSelection: SessionModelSelection | null = canonicalSelectedRef
+            ? currentSelection?.v === 2 && currentSelection.ref.source === 'native'
+                ? { ...currentSelection, updatedAt: Date.now(),
+                    ref: { ...currentSelection.ref, modelId: canonicalSelectedRef.modelId } }
+                : createPersonalSessionModelSelection(canonicalSelectedRef, Date.now())
+            : null;
         publishSelection({
             ...selectionRef.current,
             modelId: canonicalSelectedModelId,
-            modelSelection: canonicalSelectedRef
-                ? { v: 1, updatedAt: Date.now(), ref: canonicalSelectedRef }
-                : null,
+            modelSelection,
             configOverrides: sanitizeConfigOverridesForModel(
                 canonicalSelectedModelId,
                 selectionRef.current.configOverrides,
@@ -380,15 +426,16 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
         agentTargetKey,
-        favoriteSelections: (props.favoriteModelSelections ?? []).map(favorite => favorite.selection.ref)
+        favoriteSelections: getV1FavoriteModelRefs(props.favoriteModelSelections ?? [])
             .filter(ref => ref.agentTargetKey === agentTargetKey),
-        ...(selectedModelSelection ? { currentSelection: selectedModelSelection.ref } : {}),
+        ...(selectedPickerValue ? { currentSelection: selectedPickerValue } : {}),
     });
     const providerProjection = props.providerProjection ?? localProviderProjection;
 
     const unifiedProbe = React.useMemo(() => {
         return mergeOptionPickerProbes([
             props.refreshProbe ?? null,
+            props.teamModels?.probe,
             modelProbe ?? null,
             configProbe ?? null,
             providersFeatureEnabled
@@ -401,17 +448,16 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         configProbe,
         modelProbe,
         props.refreshProbe,
+        props.teamModels?.probe,
         providerProjection.loading,
         providerProjection.refresh,
         providersFeatureEnabled,
     ]);
 
-    const providerFavoriteKeys = React.useMemo(() => new Set(
-        (props.favoriteModelSelections ?? [])
-            .map((favorite) => getFavoriteModelRef(favorite))
-            .filter((ref) => ref.agentTargetKey === agentTargetKey)
-            .map(sessionModelSelectionKey),
-    ), [agentTargetKey, props.favoriteModelSelections]);
+    const favoriteEntries = React.useMemo(
+        () => projectFavoriteModelEntries(props.favoriteModelSelections ?? [], favoriteBackendIdentity),
+        [favoriteBackendIdentity, props.favoriteModelSelections],
+    );
     const providerGroups = providersFeatureEnabled ? (providerProjection.data?.groups ?? []) : [];
     const providerSourceBrowse = React.useMemo(() => ({
         machineId: props.selectedMachineId,
@@ -428,19 +474,53 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             onToggle={props.favoriteEngine.onToggle}
         />
     ) : undefined;
+    const modelAttribution = managedModelSelected ? inheritedModel?.label ?? null : null;
+    const selectModel = (ref: SessionModelPickerValue, savedEffort?: string, connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1) => {
+        if (ref && 'source' in ref && !connectedAccountBinding) return false;
+        props.teamModels?.onSelectOtherModel();
+        const selectedId = ref?.modelId ?? 'default';
+        const modelId = ref && isSessionModelRefSourceBound(ref)
+            ? selectedId
+            : resolveCanonicalModelOptionId(modelOptions, selectedId);
+        const canonicalRef = ref && modelId !== ref.modelId
+            ? { ...ref, modelId }
+            : ref;
+        const sourceDescriptor = resolveSessionModelSourceDescriptor({
+            selected: canonicalRef, providerGroups,
+            teamCredentialResources: props.teamModels?.teamCredentialResources,
+        });
+        const overrides = selectionRef.current.configOverrides;
+        const configOverrides = sanitizeConfigOverridesForModel(
+            modelId,
+            savedEffort === undefined ? overrides : { ...overrides, [PROVIDER_REASONING_EFFORT_OPTION_ID]: savedEffort },
+            canonicalRef && isSessionModelRefSourceBound(canonicalRef) ? sourceDescriptor?.modelOptions ?? [] : undefined,
+        );
+        publishSelection({
+            ...selectionRef.current,
+            modelId,
+            modelSelection: canonicalRef ? createPersonalSessionModelSelection(canonicalRef, Date.now()) : null,
+            configOverrides,
+        }, connectedAccountBinding);
+        return true;
+    };
     const providerPicker = (
         <SessionModelPicker
             fillAvailableSpace
             multiColumn
             agentTargetKey={agentTargetKey}
+            connectedServices={props.connectedServices ?? capabilityProbeContext?.capabilityParams?.connectedServices}
+            includeProviderConnectedAccounts={props.includeProviderConnectedAccounts}
             nativeModels={modelOptions}
             nativeSourceLabel={props.nativeSourceLabel}
             providerGroups={providerGroups}
             {...props.teamModels}
+            selectedAttribution={modelAttribution}
             providerProjectionAuthoritative={providerProjection.status === 'success'}
+            providerProjectionResolving={providerProjection.status === 'pending'}
             projectionError={providersFeatureEnabled ? providerProjection.error : null}
                 projectionFailures={providersFeatureEnabled ? providerProjection.refreshFailures : []}
             retryProjection={providersFeatureEnabled ? providerProjection.refresh : null}
+            projectionApproval={providersFeatureEnabled ? providerProjection.pendingApproval : null}
             currentSelectionRecovery={providersFeatureEnabled
                 ? providerProjection.data?.currentSelectionRecovery ?? null
                 : null}
@@ -448,16 +528,13 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             hiddenSources={providersFeatureEnabled ? providerProjection.data?.hiddenSources : undefined}
             sourceBrowse={providersFeatureEnabled ? providerSourceBrowse : undefined}
             selected={canonicalSelectedRef}
-            effectiveLabel={selectedModelSelection?.ref.providerConnectionId
-                ? providerGroups.flatMap((group) => group.rows)
-                    .find((row) => sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(selectedModelSelection.ref))
-                    ?.descriptor.name ?? selectedModelSelection.ref.modelId
-                : effectiveModelLabel}
+            mixedSelection={props.mixedSelection}
             canEnterCustomNativeValue={canEnterCustomModel}
             notes={modelNotes}
             probe={unifiedProbe}
             headerAccessory={modelHeaderAccessory}
-            favoriteKeys={props.onToggleFavoriteModel ? providerFavoriteKeys : undefined}
+            favoriteEntries={favoriteEntries}
+            onUpdateFavoriteModelReasoningEffort={props.onUpdateFavoriteModelReasoningEffort}
             selectedOptionControls={selectedModelOptionControls ?? undefined}
             modelOptionOverrides={selectedConfigOverrides}
             onSelectOptionControlValue={(configId, valueId) => {
@@ -470,17 +547,23 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                 });
             }}
             experimentalConfirmation={props.experimentalConfirmation}
-            onToggleFavorite={props.onToggleFavoriteModel ? (ref) => {
+            onToggleFavorite={props.onToggleFavoriteModel ? (ref, reasoningEffort, savedModelLabel) => {
+                const key = sessionModelSelectionKey(sessionModelPickerValueFromRef(ref));
                 const group = providerGroups.find((candidate) => candidate.rows.some((row) => (
-                    sessionModelSelectionKey(row.ref) === sessionModelSelectionKey(ref)
+                    sessionModelSelectionKey(row.ref) === key
                 )));
                 const row = group?.rows.find((candidate) => (
-                    sessionModelSelectionKey(candidate.ref) === sessionModelSelectionKey(ref)
+                    sessionModelSelectionKey(candidate.ref) === key
                 ));
                 props.onToggleFavoriteModel?.({
                     modelId: ref.modelId,
-                    modelLabel: row?.descriptor.name ?? ref.modelId,
-                    modelSelection: { v: 1, updatedAt: Date.now(), ref },
+                    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+                    modelLabel: savedModelLabel ?? row?.descriptor.name ?? (!isSessionModelRefSourceBound(ref)
+                        ? modelProbe.retainedModelName?.(ref.modelId)
+                            ?? findModelOptionForEffectiveModelId(modelOptions, ref.modelId)?.label
+                            ?? ref.modelId
+                        : ref.modelId),
+                    modelSelection: createFavoriteModelSelection(ref, Date.now()),
                     ...(group ? {
                         providerDisplaySnapshot: {
                             providerName: group.providerName,
@@ -491,28 +574,8 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                     } : {}),
                 });
             } : undefined}
-            onSelect={(ref) => {
-                props.teamModels?.onSelectOtherModel();
-                const selectedId = ref?.modelId ?? 'default';
-                const modelId = ref?.providerConnectionId
-                    ? selectedId
-                    : resolveCanonicalModelOptionId(modelOptions, selectedId);
-                const canonicalRef = ref && modelId !== ref.modelId
-                    ? { ...ref, modelId }
-                    : ref;
-                const sourceDescriptor = resolveSessionModelSourceDescriptor({
-                    selected: canonicalRef, providerGroups,
-                    teamCredentialResources: props.teamModels?.teamCredentialResources,
-                });
-                const configOverrides = sanitizeConfigOverridesForModel(modelId, selectionRef.current.configOverrides,
-                    canonicalRef?.providerConnectionId ? sourceDescriptor?.modelOptions ?? [] : undefined);
-                publishSelection({
-                    ...selectionRef.current,
-                    modelId,
-                    modelSelection: canonicalRef ? { v: 1, updatedAt: Date.now(), ref: canonicalRef } : null,
-                    configOverrides,
-                });
-            }}
+            onSelect={(ref, binding) => selectModel(ref, undefined, binding)}
+            onSelectFavoriteModel={favoriteEntries.length > 0 ? selectModel : undefined}
         />
     );
 
@@ -520,6 +583,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         <AgentInputEngineDetail
             fillAvailableSpace
             modelContentOverride={providerPicker}
+            modelRoutingHint={props.modelRoutingHint}
             configControls={configControls}
             configNotes={configNotes}
             onSelectConfigValue={(configId, valueId) => {
@@ -531,7 +595,6 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                     },
                 });
             }}
-            sectionOrder={['model', 'config']}
         />
     );
 }

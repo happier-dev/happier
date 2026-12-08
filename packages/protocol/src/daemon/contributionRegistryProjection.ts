@@ -1,7 +1,22 @@
-import * as zMini from 'zod/mini';
+import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import * as zMini from '../zodRuntimePolicy.js';
+export { buildPluginBrowserProjectionEntryId, normalizePluginBrowserProjection, EMPTY_PLUGIN_BROWSER_PROJECTION,
+  type PluginBrowserProjectionEntry, type PluginBrowserTargetProjection, type PluginBrowserActionProjectionEntry,
+  type PluginBrowserActionProjection, type PluginBrowserProjectionModel } from './browserProjection.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { PluginUiResourceContentV1Schema } from '../plugins/ui/resourceContent.js';
+import { PluginUiDeclaredResourceBindingV1Schema } from '../plugins/ui/resourceBinding.js';
+import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
+import { PluginActionFailureResponseV1Schema } from '../plugins/actions/failureResponse.js';
+import { PluginUiResourceLinkV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
+import { PluginUiAppPageRouteAliasesV1Schema } from '../plugins/contributions/ui/routeAliases.js';
+import { PluginUiFailureActionsBindingV1Schema } from '../plugins/contributions/ui/failureActions.js';
+import { z } from '../zodRuntimePolicy.js';
+import { PluginProjectionSourceV2Schema, PluginProjectionBrandAssetV2Schema } from './pluginCatalogPresentation.js';
+export { PluginProjectionSourceV2Schema, PluginProjectionBrandAssetV2Schema,
+  type PluginProjectionSourceV2, type PluginProjectionBrandAssetV2 } from './pluginCatalogPresentation.js';
 import { InputHintsSchema, InputPathSchema } from '../inputs/inputFields.js';
+import { InputPredicateSchema } from '../inputs/inputPredicates.js';
 import { WidgetConnectedAccountPurposeBindingV1Schema } from '../widgets/widgetConnectedAccountPurposeBindingV1.js';
 import { WidgetSizeDeclarationV1Schema } from '../widgets/widgetPresentationV1.js';
 import { WidgetPublicSnapshotPresentationV1Schema } from '../widgets/widgetPublicSnapshotV1.js';
@@ -9,6 +24,11 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { PluginHostedHtmlSourceV1Schema } from '../plugins/contributions/ui/hostedHtmlSourceV1.js';
 import { PluginUiHostedHtmlRequestedCapabilitiesV1Schema } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { PluginUiWidgetAreaDeclarationsV1Schema } from '../plugins/contributions/ui/widgetAreas.js';
+import { PluginUiMachineServiceReadReferenceV1Schema, DaemonMachineServiceLogsResourceReadRequestSchema, DaemonMachineServiceLogsResourceWatchOpenRequestSchema,
+  DaemonMachineServiceLogsResourceWatchNextRequestSchema, DaemonMachineServiceLogsResourceWatchCloseRequestSchema,
+  DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS } from './machineServiceLogsResource.js';
+export { DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS, DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS,
+  DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS } from './machineServiceLogsResource.js';
 import {
   PluginSourceCustodyV1Schema,
   pluginSourceCustodyV1Equal,
@@ -23,6 +43,14 @@ import {
 import { PluginExecutionTargetV2Schema } from '../plugins/manifest/v2.js';
 import { PluginSkillLibraryContentV1Schema } from '../prompts/library/skills/skillReadV1.js';
 import { PluginWorkItemsContributionV1Schema } from '../plugins/contributions/workItems.js';
+import { PluginNotificationCategoryContributionV2Schema } from '../plugins/contributions/notifications.js';
+import { PluginSessionInboxResourceBindingV1Schema } from '../plugins/contributions/ui/sessionInbox.js';
+import { PluginCollectionListExtensionV1Schema } from '../plugins/contributions/ui/v2.js';
+import { DeploymentTargetContributionV1Schema } from '../plugins/contributions/deploymentTargets.js';
+import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
+import { HealthCheckKindContributionV1Schema } from '../plugins/contributions/healthCheckKinds.js';
+import { PluginStoreKindContributionV1Schema } from '../plugins/contributions/storeKinds.js';
+import { PluginBotTemplateContributionV1Schema } from '../plugins/contributions/botTemplates.js';
 
 import {
   DaemonPluginStructuredMessageActionExecuteRequestSchema,
@@ -45,6 +73,7 @@ import {
   createActionInputHintsSchemas,
 } from '../actions/actionInputHints.js';
 import { ActionOperationDeclarationV1Schema } from '../actions/operations/v1.js';
+import { ActionToolExposureSchema } from '../actions/metadata.js';
 import { ActionSessionTargetDeclarationV1Schema } from '../actions/sessionTargetV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema as CanonicalQualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
@@ -66,27 +95,32 @@ import {
   hasValidPluginConnectedAccountPurposeBindingsV2,
 } from '../plugins/actions/v2.js';
 import { PluginActionPresentUserAuthorizationFactsSchema } from '../plugins/actions/invocation.js';
-import { PluginDiagnosticRemediationV1Schema } from './pluginContributionIntrospection.js';
 import { PluginUiArtifactDigestV1Schema } from '../plugins/ui/artifactIntegrity.js';
 import { PluginUiHostMethodV1Schema } from '../plugins/ui/hostApiDefinition.js';
 import {
   PluginUiQualifiedActionReferenceV1Schema as CanonicalPluginUiQualifiedActionReferenceV1Schema,
 } from '../plugins/ui/hostApiRequests.js';
-import { PluginUiResourceSubscriptionEventV1Schema } from '../plugins/ui/subscriptions.js';
+import { PluginUiReadAuthorityReferenceV1Schema, PluginUiResourceSubscriptionEventV1Schema } from '../plugins/ui/subscriptions.js';
 import { PluginUiResolvedSemanticCommandV1Schema } from '../plugins/ui/semanticCommands.js';
 import {
   ComposerSurfaceRoleV1Schema,
 } from '../plugins/ui/composer.js';
 import {
   PluginAgentCapabilitiesV2Schema,
+  AgentSessionModeDescriptorSchema,
+  AgentStateRequestCoverageOptionsSchema,
   PluginAgentCatalogV2Schema,
   AgentUiProjectedDeclarationV1Schema,
   PluginResourceContextV1Schema,
   PluginDynamicResourceScopeV1Schema,
+  PluginDynamicResourceExecutionV1Schema,
   PluginResourceKindV2Schema,
   PluginWorkflowContributionV1Schema,
+  PluginSystemToolContributionV1Schema,
   PluginInputTypeContributionV1Schema,
   PluginAtmospherePictureContributionV1Schema,
+  PluginSoundContributionV1Schema,
+  PluginThemeContributionV1Schema,
   PluginRegistrySourceContributionV1Schema,
   PluginLanguageServerContributionV1Schema,
   PluginSkillContributionV1Schema,
@@ -144,6 +178,7 @@ import {
 import { PluginAgentCliMetadataSchema } from '../plugins/contributions/agentCliMetadata.js';
 import { PluginOptionalStringSchema } from '../plugins/_shared.js';
 import {
+  PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema,
   PluginBackendExternalSessionSourceDeclarationV1Schema,
 } from '../plugins/backendDefinitionV1.js';
 import {
@@ -158,6 +193,14 @@ import {
 } from '../plugins/contributions/composerReferenceProviders.js';
 import { PluginComposerAttachmentContributionV1Schema } from '../plugins/contributions/composerAttachments.js';
 import { MachineProvisionerContributionV1Schema } from '../plugins/contributions/machineProvisioners.js';
+import { AccessProviderContributionV1Schema } from '../plugins/contributions/accessProviders.js';
+import { BackupDestinationContributionV1Schema } from '../plugins/contributions/backupDestinations.js';
+import { MachineRecipeReferenceV1Schema } from '../machines/setup/machineRecipeV1.js';
+import { MachinePublishedMetadataV1Schema } from '../machines/machinePublishedContentV1.js';
+import { validateProjectedExecutionOrigin } from './projectedExecutionOrigin.js';
+import { PluginProjectedMachineRecipeEntryV1Schema, PluginProjectedMachineSetupPresetEntryV1Schema } from './machineSetupProjection.js';
+export { PluginProjectedMachineRecipeEntryV1Schema, PluginProjectedMachineSetupPresetEntryV1Schema,
+  type PluginProjectedMachineRecipeEntryV1, type PluginProjectedMachineSetupPresetEntryV1 } from './machineSetupProjection.js';
 import { PluginComposerControlContributionV1Schema } from '../plugins/contributions/composerControls.js';
 import { PluginComposerRegionContributionV1Schema } from '../plugins/contributions/composerRegions.js';
 import { OpenableContentViewerSelectorV1Schema } from '../plugins/openableContent.js';
@@ -183,10 +226,11 @@ import {
 import { ConnectedAccountUiProjectionEntryV1Schema } from '../connect/connectedAccountUiProjectionV1.js';
 import { AgentProviderRequirementsV1Schema } from '../providers/compatibility/v1.js';
 import { ProviderContributionV1Schema } from '../providers/contributions/v1.js';
-import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import {
   PluginContributionIntrospectionProjectionV1Schema,
   PluginDiagnosticRecordV1Schema,
+  mapPluginSourceToDiagnosticSource,
 } from './pluginContributionIntrospection.js';
 
 const QualifiedConnectedAccountRefSchema = lazyZodSchema(() => asProtocolZod(CanonicalQualifiedConnectedAccountRefSchema));
@@ -199,30 +243,6 @@ const PluginUiQualifiedActionReferenceV1Schema = lazyZodSchema(() => asProtocolZ
 const PluginUiRuntimeOccurrenceIdV1Schema = lazyZodSchema(() => asProtocolZod(
   CanonicalPluginUiRuntimeOccurrenceIdV1Schema,
 ));
-
-function validateProjectedExecutionOrigin(
-  executionOrigin: PluginMachineExecutionOriginV1 | undefined,
-  producer: Readonly<{ pluginId: string; sourceCustody?: z.infer<typeof PluginSourceCustodyV1Schema> }>,
-  context: z.core.$RefinementCtx,
-): void {
-  if (!executionOrigin) return;
-  const refKind = 'sourceRef' in executionOrigin ? 'sourceRef' : 'materializationRef';
-  if (getPluginMachineExecutionOriginRef(executionOrigin).pluginId !== producer.pluginId) {
-    context.addIssue({
-      code: "custom",
-      path: ['executionOrigin', refKind, 'pluginId'],
-      message: 'Projected execution origin must match its producer pluginId.',
-    });
-  }
-  if ('sourceRef' in executionOrigin && producer.sourceCustody
-    && !pluginSourceCustodyV1Equal(executionOrigin.sourceRef.sourceCustody, producer.sourceCustody)) {
-    context.addIssue({
-      code: "custom",
-      path: ['executionOrigin', 'sourceRef', 'sourceCustody'],
-      message: 'Projected source execution origin must match its producer source custody.',
-    });
-  }
-}
 
 const DaemonReactNativeHostRuntimeIdentityStringV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
@@ -291,9 +311,9 @@ export type DaemonContributionRegistryProjectionMountedTargetV1 = z.infer<
 const DaemonContributionRegistryProjectionClientContextV1Shape = {
   machineId: z.string().check(z.trim(), z.minLength(1)),
   /**
-   * The caller's display locale. A client reads exactly two translation
-   * bundles — its preferred locale merged over English — so naming the locale
-   * lets the daemon ship only those. Omitting it keeps the whole set.
+   * The caller's display locale. The UI selects Resource locales on demand;
+   * transitional inline bundles retain preferred-plus-English narrowing until
+   * I18NRES step 4 removes the final inline producer.
    */
   locale: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(64))),
   reactNativeHostRuntimeIdentity: z.optional(DaemonReactNativeHostRuntimeIdentityV1Schema),
@@ -319,20 +339,67 @@ function rejectMismatchedClientPlatforms(
   }
 }
 
-/** The machine-wide catalog read. It never carries a mounted target. */
+/** Full discovery and named exact reads share the current registry authority. */
 export const DaemonContributionRegistryProjectionDescribeRequestSchema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ...DaemonContributionRegistryProjectionClientContextV1Shape,
+    selection: z.literal('mountedActions'),
+    /** Current callers for the mounted target and its prepared children. */
+    callers: z.array(asProtocolZod(PluginUiTargetedContributionTargetV1Schema)).check(z.minLength(1)),
+    /** Qualified callees; their current execution placement and form hints are projected in place. */
+    actions: z.array(PluginContributionIdentityV1Schema),
+  }).check(z.superRefine(rejectMismatchedClientPlatforms)),
   z.strictObject({
     ...DaemonContributionRegistryProjectionClientContextV1Shape,
     selection: z.literal('skills'),
     skillIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   }).check(z.superRefine(rejectMismatchedClientPlatforms)),
+  z.strictObject({
+    ...DaemonContributionRegistryProjectionClientContextV1Shape,
+    selection: z.literal('mcpServer'),
+    mcpServer: PluginContributionIdentityV1Schema,
+  }).check(z.superRefine(rejectMismatchedClientPlatforms)),
+  z.strictObject({
+    ...DaemonContributionRegistryProjectionClientContextV1Shape,
+    selection: z.literal('workflowSource'),
+    workflowSource: PluginContributionIdentityV1Schema,
+  }).check(z.superRefine(rejectMismatchedClientPlatforms)),
   z.looseObject({
     ...DaemonContributionRegistryProjectionClientContextV1Shape,
+    /** Explicit offer: old Event readers must never receive an unknown authority-bearing binding. */
+    supportedEventObservationBindingVersions: z.optional(z.array(z.literal(1))),
+    /** Safely ignorable by older daemons: an unmatched witness returns the full response. */
+    knownProjectionDigest: z.optional(z.string()),
+    /** Opt-in digest-only manifest; older daemons safely return the full reply. */
+    deferredSections: z.optional(z.literal(true)),
+    /** Offer a reader that can reattach the selected Machine's binding values. */
+    sectionBindingOverlay: z.optional(z.literal(true)),
+    /** Demand for whole bodies that can fit beside the first digest manifest. */
+    sectionDemand: z.optional(z.array(z.string())),
+    /** Only used after a matching daemon advertised its digest manifest. */
+    sectionRead: z.optional(z.strictObject({ digest: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
+      offset: z.number().check(z.int(), z.minimum(0)),
+      includeDigests: z.optional(z.array(z.string().check(z.regex(/^[a-f0-9]{64}$/u)))) })),
     /** Named reads project only the catalog slice required by their caller. */
-    selection: z.optional(z.enum(['agents', 'settings', 'connectedAccountAdmission'])),
+    selection: z.optional(z.enum(['agents', 'settings', 'connectedAccountAdmission', 'workflowMaterialization', 'machineRecipes'])),
+    /** Omitted selects the family; an explicit empty selection reads no recipe bodies. */
+    recipeRefs: z.optional(z.readonly(z.array(MachineRecipeReferenceV1Schema))),
   }).check(z.superRefine((value, context) => {
     rejectMismatchedClientPlatforms(value, context);
+    if (value.recipeRefs !== undefined && value.selection !== 'machineRecipes') {
+      context.addIssue({ code: 'custom', path: ['recipeRefs'], message: 'Recipe refs require the machineRecipes selection' });
+    }
     if ('skillIds' in value) context.addIssue({ code: 'custom', path: ['skillIds'], message: 'Skill ids require the skills selection' });
+    if (value.selection !== undefined && value.knownProjectionDigest !== undefined) {
+      context.addIssue({ code: 'custom', path: ['knownProjectionDigest'], message: 'A projection digest requires full discovery' });
+    }
+    if ((value.selection !== undefined && value.deferredSections !== undefined)
+      || ((value.sectionRead !== undefined || value.sectionDemand !== undefined) && value.deferredSections !== true)) {
+      context.addIssue({ code: 'custom', message: 'Section reads require negotiated full discovery' });
+    }
+    if (value.sectionDemand !== undefined && value.sectionRead !== undefined) {
+      context.addIssue({ code: 'custom', message: 'Section demand belongs to the initial Describe' });
+    }
   })),
 ]));
 export type DaemonContributionRegistryProjectionDescribeRequest = z.infer<
@@ -345,7 +412,9 @@ export type DaemonContributionRegistryProjectionDescribeRequest = z.infer<
  * Event authoring consumes it, while the generic projection remains a broad
  * display catalog with no Event-store or setup-binding ownership.
  */
-export const DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.safeExtend(AutomationEligibleEventCatalogEntryV1Schema, {
+export const DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema: zMini.ZodMiniObject<(ReturnType<typeof zMini.safeExtend<typeof AutomationEligibleEventCatalogEntryV1Schema, {
+    setupSurface: z.ZodMiniOptional<z.ZodMiniLazy<typeof DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema>>;
+}>>)['shape'], zMini.core.$strict> = lazyZodSchema(() => (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.safeExtend(AutomationEligibleEventCatalogEntryV1Schema, {
   setupSurface: z.optional(z.lazy(
     () => DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema,
   )),
@@ -376,7 +445,7 @@ export type DaemonContributionRegistryProjectionAutomationEligibleEventV1 = z.in
   typeof DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema
 >;
 
-export const DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema = lazyZodSchema(() => z.array(
+export const DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema: z.ZodMiniArray<typeof DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema> = lazyZodSchema(() => z.array(
   DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
 ));
 export type DaemonContributionRegistryProjectionAutomationEligibleEventsV1 = z.infer<
@@ -394,6 +463,9 @@ export const DaemonPluginUiTargetedContributionsReadRequestSchema = lazyZodSchem
   pluginId: PluginIdSchema,
   /** Account targets request the Machine's actual source declarations without a Machine target occurrence. */
   readMode: z.optional(z.literal('sourceDeclarations')),
+  /** Select one source at the Machine query owner. Omit for targeted discovery. */
+  sourcePluginId: z.optional(PluginIdSchema),
+  knownSourceRevision: z.optional(z.string().check(z.minLength(1))),
 }).check(z.superRefine(rejectMismatchedClientPlatforms)));
 export type DaemonPluginUiTargetedContributionsReadRequest = z.infer<
   typeof DaemonPluginUiTargetedContributionsReadRequestSchema
@@ -412,6 +484,8 @@ export type DaemonPluginTargetedSourceDeclarationV1 = {
   };
   occurrenceId: string;
   sourceCustody: PluginSourceCustodyV1;
+  /** Actions on this occurrence whose authored result contract the Machine holds. */
+  actionResultContractIds?: string[];
 };
 export const DaemonPluginTargetedSourceDeclarationV1Schema: z.ZodMiniType<DaemonPluginTargetedSourceDeclarationV1> = lazyZodSchema(() => z.strictObject({
   manifest: z.strictObject({
@@ -425,39 +499,50 @@ export const DaemonPluginTargetedSourceDeclarationV1Schema: z.ZodMiniType<Daemon
   }),
   occurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
   sourceCustody: PluginSourceCustodyV1Schema,
-}));
+  actionResultContractIds: z.optional(z.array(PluginContributionLocalIdSchema)),
+}).check(z.superRefine((row, context) => {
+  if (!row.actionResultContractIds) return;
+  const actionIds = new Set(row.manifest.contributes.actions.map(action => action.id));
+  if (row.actionResultContractIds.some(id => !actionIds.delete(id))) {
+    context.addIssue({ code: 'custom', path: ['actionResultContractIds'], message: 'Result contracts must uniquely name Actions from this declaration.' });
+  }
+})));
 
 export type DaemonPluginUiTargetedContributionsReadResponse =
-  | { status: 'sourceDeclarations'; pluginId: string; sourceDeclarations: DaemonPluginTargetedSourceDeclarationV1[] }
+  | { status: 'sourceDeclarationsUnchanged'; pluginId: string; sourceRevision: string }
+  | { status: 'sourceDeclarations'; pluginId: string; sourceRevision?: string; sourceDeclarations: DaemonPluginTargetedSourceDeclarationV1[] }
   | { status: 'current'; targetedContributions: PluginUiTargetedContributionsV1; targetedSurfaceMounts: DaemonPluginUiTargetedSurfaceMountV1[];
       resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1 }
   | { status: 'unavailable'; code: string };
 
-export const DaemonPluginUiTargetedContributionsReadResponseSchema: z.ZodMiniType<DaemonPluginUiTargetedContributionsReadResponse> = lazyZodSchema(() => z.discriminatedUnion('status', [
+const DaemonPluginUiTargetedContributionsInlineReadResponseSchema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('current'),
+  targetedContributions: PluginUiTargetedContributionsV1Schema,
+  targetedSurfaceMounts: z.lazy(() => DaemonPluginUiTargetedSurfaceMountsV1Schema),
+  resourceDeclarationsByPluginId: z.optional(z.lazy(() => DaemonPluginUiResourceDeclarationsByPluginIdV1Schema)),
+}));
+
+export const DaemonPluginUiTargetedContributionsReadResponseSchema: z.ZodMiniType<DaemonPluginUiTargetedContributionsReadResponse> = lazyZodSchema(() => z.union([
   z.strictObject({
     status: z.literal('sourceDeclarations'),
     pluginId: PluginIdSchema,
+    sourceRevision: z.optional(z.string().check(z.minLength(1))),
     sourceDeclarations: z.array(DaemonPluginTargetedSourceDeclarationV1Schema),
   }).check(z.superRefine((response, context) => {
     const plugins = new Set<string>();
     response.sourceDeclarations.forEach((row, index) => {
       if (plugins.has(row.manifest.id)
-        || row.manifest.contributes.targetedPluginContributions.length === 0
+        || (row.manifest.id !== response.pluginId && row.manifest.contributes.targetedPluginContributions.length === 0)
         || row.manifest.contributes.targetedPluginContributions.some((entry) => entry.target.pluginId !== response.pluginId)) {
         context.addIssue({ code: 'custom', path: ['sourceDeclarations', index], message: 'Source declarations must uniquely address the requested target.' });
       }
       plugins.add(row.manifest.id);
     });
   })),
-  z.strictObject({
-    status: z.literal('current'),
-    /** Tagged with the target's current occurrence (`target.occurrenceId`). */
-    targetedContributions: PluginUiTargetedContributionsV1Schema,
-    /** Host-private selected embedded-Surface mounts for the same snapshot. */
-    targetedSurfaceMounts: z.lazy(() => DaemonPluginUiTargetedSurfaceMountsV1Schema),
-    /** Present plugin keys are complete, including {}; absent keys/field remain unknown. */
-    resourceDeclarationsByPluginId: z.optional(z.lazy(() => DaemonPluginUiResourceDeclarationsByPluginIdV1Schema)),
-  }),
+  z.strictObject({ status: z.literal('sourceDeclarationsUnchanged'), pluginId: PluginIdSchema,
+    sourceRevision: z.string().check(z.minLength(1)) }),
+  z.lazy(() => DaemonPluginUiTargetedContributionsSharedReadResponseSchema),
+  DaemonPluginUiTargetedContributionsInlineReadResponseSchema,
   z.strictObject({
     status: z.literal('unavailable'),
     code: z.string().check(z.trim(), z.minLength(1)),
@@ -622,26 +707,13 @@ export type DaemonPluginSecretDeleteRequest = z.infer<
 export const DaemonPluginSecretDeleteResponseSchema = DaemonPluginSecretStatusResponseSchema;
 export type DaemonPluginSecretDeleteResponse = DaemonPluginSecretStatusResponse;
 
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const CANONICAL_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
-
 function isCanonicalBase64(value: string): boolean {
-  if (!CANONICAL_BASE64_PATTERN.test(value)) return false;
-  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
-  if (padding === 0) return true;
-  const lastSextet = BASE64_ALPHABET.indexOf(value[value.length - padding - 1] ?? '');
-  return padding === 2 ? lastSextet % 16 === 0 : lastSextet % 4 === 0;
+  return readCanonicalPaddedBase64DecodedLength(value) !== null;
 }
 
 export const DaemonPluginStructuredMessageActionExecuteResponseSchema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), result: PluginJsonValueV2Schema }),
-  z.strictObject({
-    ok: z.literal(false),
-    code: z.string().check(z.trim(), z.minLength(1)),
-    retryable: z.optional(z.boolean()),
-    message: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    remediation: zMini.optional(PluginDiagnosticRemediationV1Schema),
-  }),
+  PluginActionFailureResponseV1Schema,
 ]));
 export type DaemonPluginStructuredMessageActionExecuteResponse = z.infer<
   typeof DaemonPluginStructuredMessageActionExecuteResponseSchema
@@ -662,11 +734,15 @@ export type DaemonPluginActionFormConnectedAccountOptionsResolveRequest = z.infe
   typeof DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema
 >;
 
-/** The form sees one safe display label plus the exact ref it may submit. */
-export const DaemonPluginActionFormConnectedAccountOptionSchema = lazyZodSchema(() => z.strictObject({
-  value: QualifiedConnectedAccountRefSchema,
+/** Native choices carry the exact declared sibling path; no credential material leaves the daemon. */
+export const DaemonPluginActionFormConnectedAccountOptionSchema = lazyZodSchema(() => z.union([z.strictObject({
+  value: ConnectedAccountActionFormSelectionV1Schema,
   label: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
-}));
+}), z.strictObject({
+  value: PluginContributionIdentityV1Schema,
+  label: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+  nativeServicePath: ActionInputPathSchema,
+})]));
 export type DaemonPluginActionFormConnectedAccountOption = z.infer<
   typeof DaemonPluginActionFormConnectedAccountOptionSchema
 >;
@@ -949,10 +1025,10 @@ export type DaemonPluginUiArtifactBytesReadResponse = z.infer<
 /**
  * Read one declared plugin resource for a mounted plugin UI surface (§3.6).
  *
- * `readResource` is the single snapshot authority for plugin UI: it returns the
- * admitted generation's verified bytes, and no subscription ever carries a
- * payload. A **packaged** resource is immutable within its generation, so this
- * request has no watch counterpart.
+ * `readResource` returns the admitted generation's verified initial or refreshed
+ * bytes. Non-replayable producers can continue with finite pages on their existing
+ * subscription. A **packaged** resource is immutable within its generation, so
+ * this request has no watch counterpart.
  *
  * The reference is caller-scoped. `callerPluginId` is host-stamped from the
  * mounted surface, never author-supplied, and the daemon binds the resource
@@ -960,22 +1036,24 @@ export type DaemonPluginUiArtifactBytesReadResponse = z.infer<
  * through the existing `plugin_resource_not_found` taxonomy rather than being
  * policed only on the UI side.
  */
-export const DaemonPluginUiResourceReadRequestSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiDeclaredResourceReadRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
-  expectedCallerOccurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
-  callerPluginId: z.string().check(z.trim(), z.minLength(1)),
-  resource: z.strictObject({
-    pluginId: z.string().check(z.trim(), z.minLength(1)),
-    localId: z.string().check(z.trim(), z.minLength(1)),
-  }),
-  /** Omission reaches the Resource owner, which rejects a required context typed. */
-  context: zMini.optional(PluginResourceContextV1Schema),
+  ...PluginUiDeclaredResourceBindingV1Schema.shape,
 }));
+export const DaemonPluginUiResourceReadRequestSchema = lazyZodSchema(() => z.union([
+  DaemonPluginUiDeclaredResourceReadRequestSchema,
+  DaemonMachineServiceLogsResourceReadRequestSchema,
+]));
 export type DaemonPluginUiResourceReadRequest = z.infer<
   typeof DaemonPluginUiResourceReadRequestSchema
 >;
 
 export const DaemonPluginUiResourceReadResponseSchema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    ok: z.literal(true), resource: PluginUiMachineServiceReadReferenceV1Schema,
+    ...PluginUiResourceContentV1Schema.shape, contentType: z.literal('application/json'),
+    bytesBase64: z.string().check(z.refine(isCanonicalBase64)),
+  }),
   z.strictObject({
     ok: z.literal(true),
     resource: z.strictObject({
@@ -983,8 +1061,8 @@ export const DaemonPluginUiResourceReadResponseSchema = lazyZodSchema(() => z.un
       localId: z.string().check(z.trim(), z.minLength(1)),
     }),
     kind: PluginResourceKindV2Schema,
+    ...PluginUiResourceContentV1Schema.shape,
     contentType: z.string().check(z.trim(), z.minLength(1)),
-    digest: PluginUiArtifactDigestV1Schema,
     bytesBase64: z.string().check(z.refine(isCanonicalBase64)),
   }),
   z.strictObject({
@@ -998,7 +1076,7 @@ export type DaemonPluginUiResourceReadResponse = z.infer<
 >;
 
 /**
- * Live resource invalidation transport for a mounted plugin UI surface
+ * Live Resource subscription transport for a mounted plugin UI surface
  * (§3.6, EU-4b).
  *
  * The app owns the connection: it opens one subscription, long-polls `next`,
@@ -1007,27 +1085,31 @@ export type DaemonPluginUiResourceReadResponse = z.infer<
  * already uses carries all three calls, exactly as the managed-service endpoint
  * read triple does for its stream.
  *
- * `next` never carries resource bytes. The event is the canonical bounded
- * invalidation signal (`PluginUiResourceSubscriptionEventV1`) and the observer
- * re-reads through `daemon.plugins.ui.resources.read`, which stays the single
- * snapshot authority.
+ * Rereadable Resources emit `invalidated`, then the observer obtains their
+ * current bytes through `daemon.plugins.ui.resources.read`. A non-replayable
+ * producer delivers finite Resource content through the generic `pages` arm
+ * on this same subscription. Its exact subscriber and disposal remain owned
+ * by the existing watch, without a replay registry or history cursor.
  *
- * `open` answers with the digest the daemon currently observes, so a late
- * mount, a reconnect or a replaced daemon-side subscription converges on
- * last-known-good plus one re-read instead of a silent stale view.
+ * An `open` digest lets rereadable Resources converge after reconnect through
+ * their canonical read. Reopened live pages remain an incomplete observation.
  */
-export const DaemonPluginUiResourceWatchOpenRequestSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiDeclaredResourceWatchOpenRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
-  expectedCallerOccurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
-  callerPluginId: z.string().check(z.trim(), z.minLength(1)),
+  ...PluginUiDeclaredResourceBindingV1Schema.shape,
   subscriptionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-  resource: z.strictObject({
-    pluginId: z.string().check(z.trim(), z.minLength(1)),
-    localId: z.string().check(z.trim(), z.minLength(1)),
-  }),
-  /** The watch owns this exact contextual binding until it is closed or retired. */
-  context: zMini.optional(PluginResourceContextV1Schema),
+  resource: z.union([PluginUiDeclaredResourceBindingV1Schema.shape.resource, PluginUiReadAuthorityReferenceV1Schema, z.strictObject({
+    /** Private observation of the same admitted Action ingress; never a second read. */
+    actionRead: DaemonPluginStructuredMessageActionExecuteRequestSchema,
+  })]),
 }));
+export const DaemonPluginUiResourceWatchOpenRequestSchema: z.ZodMiniUnion<readonly [
+    typeof DaemonPluginUiDeclaredResourceWatchOpenRequestSchema,
+    typeof DaemonMachineServiceLogsResourceWatchOpenRequestSchema,
+]> = lazyZodSchema(() => z.union([
+  DaemonPluginUiDeclaredResourceWatchOpenRequestSchema,
+  DaemonMachineServiceLogsResourceWatchOpenRequestSchema,
+]));
 export type DaemonPluginUiResourceWatchOpenRequest = z.infer<
   typeof DaemonPluginUiResourceWatchOpenRequestSchema
 >;
@@ -1048,7 +1130,7 @@ export const DaemonPluginUiResourceWatchOpenResponseSchema = lazyZodSchema(() =>
   z.strictObject({
     ok: z.literal(true),
     subscriptionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    digest: PluginUiArtifactDigestV1Schema,
+    digest: z.optional(PluginUiArtifactDigestV1Schema),
   }),
   DaemonPluginUiResourceWatchFailureSchema,
 ]));
@@ -1061,17 +1143,18 @@ export type DaemonPluginUiResourceWatchOpenResponse = z.infer<
  * both ends so a client cannot pin a daemon handler open indefinitely and a
  * degenerate value cannot turn the poll into a busy loop.
  */
-export const DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS = 1_000;
-export const DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS = 60_000;
-export const DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS = 25_000;
 
-export const DaemonPluginUiResourceWatchNextRequestSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiDeclaredResourceWatchNextRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
   expectedCallerOccurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
   callerPluginId: z.string().check(z.trim(), z.minLength(1)),
   subscriptionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   waitMs: z.optional(z.number().check(z.int(), z.minimum(DAEMON_PLUGIN_UI_RESOURCE_WATCH_MIN_WAIT_MS), z.maximum(DAEMON_PLUGIN_UI_RESOURCE_WATCH_MAX_WAIT_MS))),
 }));
+export const DaemonPluginUiResourceWatchNextRequestSchema = lazyZodSchema(() => z.union([
+  DaemonPluginUiDeclaredResourceWatchNextRequestSchema,
+  DaemonMachineServiceLogsResourceWatchNextRequestSchema,
+]));
 export type DaemonPluginUiResourceWatchNextRequest = z.infer<
   typeof DaemonPluginUiResourceWatchNextRequestSchema
 >;
@@ -1080,7 +1163,11 @@ export const DaemonPluginUiResourceWatchNextResponseSchema = lazyZodSchema(() =>
   z.strictObject({
     ok: z.literal(true),
     status: z.literal('event'),
-    event: PluginUiResourceSubscriptionEventV1Schema,
+    event: z.union([PluginUiResourceSubscriptionEventV1Schema, z.strictObject({
+      version: z.literal(1),
+      subscriptionId: z.string().check(z.trim(), z.minLength(1)),
+      kind: z.literal('readInvalidated'),
+    })]),
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -1092,11 +1179,15 @@ export type DaemonPluginUiResourceWatchNextResponse = z.infer<
   typeof DaemonPluginUiResourceWatchNextResponseSchema
 >;
 
-export const DaemonPluginUiResourceWatchCloseRequestSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiDeclaredResourceWatchCloseRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
   callerPluginId: z.string().check(z.trim(), z.minLength(1)),
   subscriptionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
 }));
+export const DaemonPluginUiResourceWatchCloseRequestSchema = lazyZodSchema(() => z.union([
+  DaemonPluginUiDeclaredResourceWatchCloseRequestSchema,
+  DaemonMachineServiceLogsResourceWatchCloseRequestSchema,
+]));
 export type DaemonPluginUiResourceWatchCloseRequest = z.infer<
   typeof DaemonPluginUiResourceWatchCloseRequestSchema
 >;
@@ -1108,36 +1199,6 @@ export const DaemonPluginUiResourceWatchCloseResponseSchema = lazyZodSchema(() =
 export type DaemonPluginUiResourceWatchCloseResponse = z.infer<
   typeof DaemonPluginUiResourceWatchCloseResponseSchema
 >;
-
-export const PluginProjectionSourceV2Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.string().check(z.trim(), z.minLength(1)),
-  locator: z.string().check(z.trim(), z.minLength(1)),
-}));
-export type PluginProjectionSourceV2 = z.infer<typeof PluginProjectionSourceV2Schema>;
-
-/**
- * The one catalog-facing fact for an optional portable plugin brand mark.
- *
- * It deliberately exposes the already-admitted Resource identity, dimensions,
- * and digest—not a path, URL, byte handle, or cache key. Consumers render a
- * neutral textual fallback for every non-available state.
- */
-export const PluginProjectionBrandAssetV2Schema = lazyZodSchema(() => z.union([
-  z.strictObject({
-    state: z.literal('available'),
-    resource: PluginContributionIdentityV1Schema,
-    monochrome: z.optional(z.boolean()),
-    width: z.number().check(z.int(), z.minimum(64), z.maximum(512)),
-    height: z.number().check(z.int(), z.minimum(64), z.maximum(512)),
-    digest: PluginUiArtifactDigestV1Schema,
-  }).check(z.refine((value) => value.width === value.height, {
-    message: 'A plugin brand asset must be square',
-  })),
-  z.strictObject({
-    state: z.enum(['missing', 'invalid', 'retired']),
-  }),
-]));
-export type PluginProjectionBrandAssetV2 = z.infer<typeof PluginProjectionBrandAssetV2Schema>;
 
 export const PluginProjectionInstalledPackageV2Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
@@ -1151,12 +1212,13 @@ export const PluginProjectionInstalledPackageV2Schema = lazyZodSchema(() => z.st
   occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
   /**
    * The current occurrence's source custody and whether it declares
-   * contribution points. A mount of a plugin without points needs no
-   * targeted read: its targeted-contribution snapshot is empty by definition.
+   * contribution points or daemon-targeted actions, so lightweight and
+   * warm-cached projections can determine Machine demand without full registries.
    */
   sourceCustody: zMini.optional(PluginSourceCustodyV1Schema),
   executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
   declaresContributionPoints: z.optional(z.boolean()),
+  declaresDaemonActions: z.optional(z.boolean()),
   executionTarget: zMini.optional(PluginExecutionTargetV2Schema),
   brand: z.optional(PluginProjectionBrandAssetV2Schema),
 }).check(z.superRefine((entry, context) => {
@@ -1195,6 +1257,7 @@ export const PluginProjectedAgentExternalSessionsV2Schema = lazyZodSchema(() => 
   generation: z.number().check(z.int(), z.nonnegative()),
   operations: PluginProjectedAgentExternalSessionsOperationsV2Schema,
   sources: z.array(PluginBackendExternalSessionSourceDeclarationV1Schema).check(z.minLength(1)),
+  writerSafety: z.optional(PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema),
 }));
 export type PluginProjectedAgentExternalSessionsV2 = z.infer<
   typeof PluginProjectedAgentExternalSessionsV2Schema
@@ -1243,6 +1306,8 @@ export const PluginProjectedAgentV2Schema = lazyZodSchema(() => z.strictObject({
   connectedServiceIds: z.optional(PluginProjectedAgentConnectedServiceIdsV2Schema),
   connectedAccounts: z.optional(PluginProjectedAgentConnectedAccountsV2Schema),
   providerRequirements: z.optional(AgentProviderRequirementsV1Schema),
+  sessionModeDescriptor: z.optional(AgentSessionModeDescriptorSchema),
+  requestCoverage: z.optional(AgentStateRequestCoverageOptionsSchema),
   providerOwnedEnvironmentKeys: z._default(PluginProjectedProviderOwnedEnvironmentKeysV2Schema, []),
   capabilities: zMini.optional(PluginAgentCapabilitiesV2Schema),
   cli: zMini.optional(PluginAgentCliMetadataSchema),
@@ -1288,7 +1353,9 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   description: zMini.optional(zMini.nullable(PluginLocalizedStringV2Schema)),
   icon: zMini.optional(PluginActionIconV2Schema),
   scopes: z.array(PluginActionScopeV2Schema).check(z.minLength(1)),
+  approvalScope: PluginActionContributionV2Schema.shape.approvalScope,
   surfaces: z.array(PluginActionSurfaceV2Schema).check(z.minLength(1)),
+  toolExposure: zMini.optional(ActionToolExposureSchema),
   execution: PluginActionExecutionV2Schema,
   operation: zMini.optional(ActionOperationDeclarationV1Schema),
   // The Action projection retains the producer-owned exact origin used by
@@ -1302,12 +1369,14 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   // `DaemonPluginActionSchemasReadRequestSchema`.
   inputHints: zMini.optional(PluginProjectedActionInputHintsV2Schema),
   sessionTarget: zMini.optional(ActionSessionTargetDeclarationV1Schema),
+  widgetMetric: PluginActionContributionV2Schema.shape.widgetMetric,
   /** Current declared purpose scope, shared by host setup and Action admission. */
   connectedAccountPurposes: z.optional(z.array(PluginProjectedConnectedAccountPurposeDeclarationV1Schema)),
   priority: z.optional(z.number().check(z.int())),
   dangerLevel: PluginActionDangerLevelV2Schema,
   confirmation: zMini.optional(PluginActionConfirmationV2Schema),
   confirmationWhen: zMini.optional(PluginActionConfirmationWhenV2Schema),
+  readOnly: zMini.optional(zMini.union([zMini.boolean(), InputPredicateSchema])),
   available: z.optional(z.boolean()),
   /**
    * Read-only canonical Action policy facts. This additive field is absent
@@ -1330,14 +1399,6 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
       message: 'Projected composer slash metadata requires the UI Action surface.',
     });
   }
-  if (value.dangerLevel === 'safe' && value.confirmation) {
-    context.addIssue({
-      code: "custom",
-      path: ['confirmation'],
-      message: 'Safe projected actions cannot request confirmation.',
-    });
-    return;
-  }
   if (!pluginActionRequiresConfirmationPresentation(value.surfaces, value.dangerLevel) || value.confirmation) return;
   context.addIssue({
     code: "custom",
@@ -1346,20 +1407,6 @@ export const PluginProjectedActionV2Schema = lazyZodSchema(() => (<T extends z.Z
   });
 })));
 export type PluginProjectedActionV2 = z.infer<typeof PluginProjectedActionV2Schema>;
-
-export const PluginProjectedToolV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginProjectedContributionBaseV2Schema, {
-  exposesToAgent: z._default(z.boolean(), false),
-})));
-export type PluginProjectedToolV2 = z.infer<typeof PluginProjectedToolV2Schema>;
-
-export const PluginProjectedCommandSurfaceV2Schema = lazyZodSchema(() => z.enum(['cli', 'agentSlash', 'commandPalette']));
-export type PluginProjectedCommandSurfaceV2 = z.infer<typeof PluginProjectedCommandSurfaceV2Schema>;
-
-export const PluginProjectedCommandV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PluginProjectedContributionBaseV2Schema, {
-  surfaces: z.array(PluginProjectedCommandSurfaceV2Schema).check(z.minLength(1)),
-  tokens: z._default(z.array(z.string().check(z.trim(), z.minLength(1))), []),
-})));
-export type PluginProjectedCommandV2 = z.infer<typeof PluginProjectedCommandV2Schema>;
 
 export const PluginProjectedConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   purpose: z.string().check(z.trim(), z.minLength(1)), serviceRefs: z.array(PluginContributionIdentityV1Schema).check(z.minLength(1)),
@@ -1377,6 +1424,11 @@ export const PluginProjectedResourceV2Schema = lazyZodSchema(() => z.strictObjec
   path: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Current declaration fact; absent older rows cannot serve contextual refresh. */
   scope: zMini.optional(PluginDynamicResourceScopeV1Schema),
+  /** Explicit producer placement; omitted historical projections remain Machine-owned. */
+  execution: zMini.optional(PluginDynamicResourceExecutionV1Schema),
+  /** Declared by this receiver's adopted compiled Account graph; not proof of activation/registration. */
+  accountRuntimeDeclared: zMini.optional(z.boolean()),
+  sessionInbox: zMini.optional(PluginSessionInboxResourceBindingV1Schema),
   /** Exact admitted Resource HostAccess, never a widget-owned credential choice. */
   connectedAccountPurposes: z.optional(z.array(PluginProjectedConnectedAccountPurposeDeclarationV1Schema)),
   digest: PluginOptionalStringSchema,
@@ -1439,6 +1491,7 @@ export const PluginProjectedSettingsFieldV2Schema = lazyZodSchema(() => z.strict
     'number',
     'json',
   ]),
+  required: z.optional(z.literal(true)),
   /** The declared secret owner; independent from the enclosing Settings scope. */
   secretCustody: zMini.nullable(PluginSecretCustodyV1Schema),
   /** Origin relation metadata; it is not a secret value or a second owner. */
@@ -1667,6 +1720,7 @@ function projectPluginSettingsFieldV2(params: Readonly<{
     valueSchema: params.field.schema,
     valueType,
     control,
+    ...(params.field.required === true ? { required: true } : {}),
     secretCustody,
     ...(managedServiceOrigin ? { managedServiceOrigin } : {}),
     displayKey,
@@ -1984,15 +2038,19 @@ const PROJECTED_OPENABLE_CONTENT_VIEWER_FIELDS = new Set([
   'executionOrigin',
 ]);
 
-const PluginProjectedSearchProviderEntryV1Schema = lazyZodSchema(() => z.strictObject({
+const PluginSearchProviderEntryShapeV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
   pluginId: PluginIdSchema,
-  occurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
   contributionKind: z.literal('searchProvider'),
   descriptorId: PluginContributionLocalIdSchema,
   identity: PluginContributionIdentityV1Schema,
   action: PluginContributionIdentityV1Schema,
-}).check(z.superRefine((value, context) => {
+}));
+
+function refineSearchProviderEntry(
+  value: z.infer<typeof PluginSearchProviderEntryShapeV1Schema>,
+  context: z.core.$RefinementCtx,
+): void {
   if (value.id !== `searchProvider:${value.pluginId}:${value.descriptorId}`) {
     context.addIssue({
       code: "custom",
@@ -2017,7 +2075,13 @@ const PluginProjectedSearchProviderEntryV1Schema = lazyZodSchema(() => z.strictO
       message: 'Projected search-provider Action must belong to the declaring plugin.',
     });
   }
-})));
+}
+
+const PluginDeclaredSearchProviderEntryV1Schema = lazyZodSchema(() =>
+  PluginSearchProviderEntryShapeV1Schema.check(z.superRefine(refineSearchProviderEntry)));
+const PluginProjectedSearchProviderEntryV1Schema = lazyZodSchema(() =>
+  z.extend(PluginSearchProviderEntryShapeV1Schema, { occurrenceId: PluginUiRuntimeOccurrenceIdV1Schema })
+    .check(z.superRefine(refineSearchProviderEntry)));
 
 const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(strictProjectedFamilyEntrySchema([
   'contributionKind',
@@ -2034,6 +2098,8 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   'generatedOwnerKind',
   'defaultLocale',
   'locales',
+  'resourceIdsByLocale',
+  // I18NRES step 4 removes inline bundles with the last inline producer.
   'bundles',
   'digest',
   'families',
@@ -2104,8 +2170,11 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   artifactSelectionOwner: z.optional(z.enum(['accountRelease', 'daemonProjection'])),
   command: zMini.optional(PluginUiResolvedSemanticCommandV1Schema),
   headerActions: z.optional(z.array(PluginProjectedUiHeaderActionV2Schema)),
+  resourceLinks: z.optional(z.array(PluginUiResourceLinkV1Schema)),
   binding: zMini.optional(PluginUiSurfaceBindingV1Schema),
   widgetAreas: zMini.optional(PluginUiWidgetAreaDeclarationsV1Schema),
+  routeAliases: zMini.optional(PluginUiAppPageRouteAliasesV1Schema),
+  failureActions: zMini.optional(PluginUiFailureActionsBindingV1Schema),
   inputs: zMini.optional(InputHintsSchema),
   inputSchema: zMini.optional(PluginJsonSchemaV2Schema),
   sessionInputPath: zMini.optional(InputPathSchema),
@@ -2115,6 +2184,7 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   publicPresentation: z.optional(WidgetPublicSnapshotPresentationV1Schema),
   container: zMini.optional(PluginUiContainerV1Schema),
   identity: zMini.optional(PluginContributionIdentityV1Schema),
+  listExtension: z.optional(PluginCollectionListExtensionV1Schema),
   viewer: zMini.optional(OpenableContentViewerSelectorV1Schema),
   destination: zMini.optional(PluginContributionIdentityV1Schema),
   // The canonical normalized renderer reference, reusing the targeted-Surface
@@ -2132,9 +2202,26 @@ function refineProjectedUiEntry(
   value: Omit<z.infer<typeof PluginProjectedUiGenericEntryShapeV2Schema>, 'occurrenceId'>,
   context: z.core.$RefinementCtx,
 ): void {
+  if (value.contributionKind === 'listExtension') {
+    const declaration = value.listExtension;
+    if (!declaration || !value.pluginId || value.identity?.pluginId !== value.pluginId
+      || value.identity.localId !== declaration.id || value.id !== `listExtension:${value.pluginId}:${declaration.id}`) {
+      context.addIssue({ code: 'custom', path: ['listExtension'], message: 'List extension identity must match its declaration.' });
+    }
+  } else if (value.listExtension !== undefined) {
+    context.addIssue({ code: 'custom', path: ['listExtension'], message: 'Only list-extension entries carry a list declaration.' });
+  }
   if (value.widgetAreas !== undefined && (value.contributionKind !== 'surfacePlacement'
     || value.binding?.kind !== 'destination' || value.binding.container !== 'appPage')) {
     context.addIssue({ code: 'custom', path: ['widgetAreas'], message: 'Widget areas require an app-page destination placement.' });
+  }
+  if (value.failureActions !== undefined && (value.contributionKind !== 'surfacePlacement'
+    || value.binding?.kind !== 'destination' || value.binding.container !== 'appPage' || value.binding.targetKind !== 'app')) {
+    context.addIssue({ code: 'custom', path: ['failureActions'], message: 'Failure Actions require an app-targeted app page.' });
+  }
+  if (value.routeAliases !== undefined && (value.contributionKind !== 'surfacePlacement'
+    || value.binding?.kind !== 'destination' || value.binding.container !== 'appPage' || value.binding.targetKind !== 'app')) {
+    context.addIssue({ code: 'custom', path: ['routeAliases'], message: 'Route aliases require an app-targeted app page.' });
   }
   const isWidget = value.contributionKind === 'surfacePlacement' && value.binding?.kind === 'inline' && value.binding.role === 'widget';
   if (value.publicPresentation !== undefined && !isWidget) {
@@ -2185,7 +2272,7 @@ function refineProjectedUiEntry(
     || value.viewer !== undefined
     || value.destination !== undefined;
   if (contributionKind !== 'openableContentViewer') {
-    if (hasViewerFields) {
+    if (hasViewerFields && contributionKind !== 'listExtension') {
       context.addIssue({
         code: "custom",
         path: ['contributionKind'],
@@ -2245,11 +2332,16 @@ function refineProjectedUiEntry(
 const PluginProjectedUiGenericEntryV2Schema = lazyZodSchema(() => PluginProjectedUiGenericEntryShapeV2Schema.check(zMini.superRefine(refineProjectedUiEntry)));
 
 /** Installed presentation declarations carry no process or execution authority. */
-export const PluginDeclaredUiEntryV1Schema = lazyZodSchema(() => zMini.omit(PluginProjectedUiGenericEntryShapeV2Schema, {
+const PluginDeclaredUiGenericEntryV1Schema: ReturnType<typeof zMini.omit<typeof PluginProjectedUiGenericEntryShapeV2Schema, { occurrenceId: true; executionOrigin: true }>> = lazyZodSchema(() => zMini.omit(PluginProjectedUiGenericEntryShapeV2Schema, {
   occurrenceId: true,
   executionOrigin: true,
 }).check(zMini.superRefine(refineProjectedUiEntry)));
-export type PluginDeclaredUiEntryV1 = z.infer<typeof PluginDeclaredUiEntryV1Schema>;
+export type PluginDeclaredUiEntryV1 = z.infer<typeof PluginDeclaredUiGenericEntryV1Schema>;
+// Preserve the descriptive record API; each family still parses through its closed arm.
+export const PluginDeclaredUiEntryV1Schema: z.ZodMiniType<PluginDeclaredUiEntryV1> = lazyZodSchema(() => z.union([
+  PluginDeclaredSearchProviderEntryV1Schema,
+  PluginDeclaredUiGenericEntryV1Schema,
+]));
 export const PluginDeclaredUiEntriesV1Schema = lazyZodSchema(() => z.record(z.string(), PluginDeclaredUiEntryV1Schema));
 export type PluginDeclaredUiEntriesV1 = z.infer<typeof PluginDeclaredUiEntriesV1Schema>;
 
@@ -2264,7 +2356,34 @@ const PluginProjectedUiEntryV2Schema = lazyZodSchema(() => z.union([
  * schema here and at the physical UI host; relational mount/currentness checks
  * remain with the consumers that own those lifetimes.
  */
-export const DaemonPluginUiTargetedSurfaceRendererRefV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const DaemonPluginUiTargetedSurfaceRendererRefV1Schema: z.ZodMiniDiscriminatedUnion<[
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"hostedHtml">;
+        contributionId: typeof PluginContributionLocalIdSchema;
+        source: typeof PluginHostedHtmlSourceV1Schema;
+        requiredHostMethods: z.ZodMiniArray<typeof PluginUiHostMethodV1Schema>;
+        requestedCapabilities: zMini.ZodMiniOptional<typeof PluginUiHostedHtmlRequestedCapabilitiesV1Schema>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"reactNative">;
+        contributionId: typeof PluginContributionLocalIdSchema;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"hostedWeb">;
+        contributionId: typeof PluginContributionLocalIdSchema;
+        source: z.ZodMiniObject<{
+            kind: z.ZodMiniLiteral<"artifact">;
+            artifact: typeof PluginContributionLocalIdSchema;
+        }, z.core.$strict>;
+        requiredHostMethods: z.ZodMiniArray<typeof PluginUiHostMethodV1Schema>;
+    }, z.core.$strict>,
+    z.ZodMiniObject<{
+        kind: z.ZodMiniLiteral<"declarative">;
+        contributionId: typeof PluginContributionLocalIdSchema;
+        model: zMini.ZodMiniOptional<typeof PluginDeclarativeProjectedModelV1Schema>;
+        documentSource: zMini.ZodMiniOptional<typeof PluginDeclarativeDocumentSourceV1Schema>;
+    }, z.core.$strict>,
+], "kind"> = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('hostedHtml'),
     contributionId: PluginContributionLocalIdSchema,
@@ -2315,7 +2434,12 @@ export type DaemonPluginUiTargetedSurfaceRendererAvailabilityV1 = z.infer<
  * physical target consumer receives this prepared candidate and never reruns
  * fallback selection from the provenance chain.
  */
-export const DaemonPluginUiTargetedSurfaceSelectedRendererV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiTargetedSurfaceSelectedRendererV1Schema: z.ZodMiniObject<{
+    identity: typeof PluginContributionIdentityV1Schema;
+    renderer: typeof DaemonPluginUiTargetedSurfaceRendererRefV1Schema;
+    availability: typeof DaemonPluginUiTargetedSurfaceRendererAvailabilityV1Schema;
+    artifactProjection: zMini.ZodMiniOptional<typeof PluginProjectedUiGenericEntryV2Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   identity: PluginContributionIdentityV1Schema,
   renderer: DaemonPluginUiTargetedSurfaceRendererRefV1Schema,
   availability: DaemonPluginUiTargetedSurfaceRendererAvailabilityV1Schema,
@@ -2331,7 +2455,16 @@ export type DaemonPluginUiTargetedSurfaceSelectedRendererV1 = z.infer<
  * setup. It is carried beside the setup Action and is neither a destination
  * nor targeted-contribution membership.
  */
-export const DaemonPluginUiEmbeddedSurfaceV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiEmbeddedSurfaceV1Schema: z.ZodMiniObject<{
+    contribution: typeof PluginContributionIdentityV1Schema;
+    occurrenceId: typeof PluginUiRuntimeOccurrenceIdV1Schema;
+    projectionGeneration: z.ZodMiniNumber<number>;
+    rendererChain: z.ZodMiniArray<typeof PluginContributionIdentityV1Schema>;
+    selectedRenderer: typeof DaemonPluginUiTargetedSurfaceSelectedRendererV1Schema;
+    executionOrigin: typeof PluginMachineExecutionOriginV1Schema;
+    resourceCapability: typeof PluginUiResourceBindingCapabilityV1Schema;
+    contributorTargetedContributions: typeof PluginUiTargetedContributionsV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   contribution: PluginContributionIdentityV1Schema,
   occurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
   projectionGeneration: z.number().check(z.int(), z.nonnegative()),
@@ -2346,7 +2479,7 @@ export const DaemonPluginUiEmbeddedSurfaceV1Schema = lazyZodSchema(() => z.stric
     sourceCustody: entry.contributorTargetedContributions.target.sourceCustody,
   }, context);
 })));
-export const DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema = DaemonPluginUiEmbeddedSurfaceV1Schema;
+export const DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema: typeof DaemonPluginUiEmbeddedSurfaceV1Schema = DaemonPluginUiEmbeddedSurfaceV1Schema;
 export type DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1 = z.infer<
   typeof DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1Schema
 >;
@@ -2357,7 +2490,17 @@ export type DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurf
  * only after revalidating every current-generation fence; it never selects a
  * renderer itself.
  */
-export const DaemonPluginUiComposerSurfaceCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiComposerSurfaceCatalogEntryV1Schema: z.ZodMiniObject<{
+    contribution: typeof PluginContributionIdentityV1Schema;
+    occurrenceId: typeof PluginUiRuntimeOccurrenceIdV1Schema;
+    projectionGeneration: z.ZodMiniNumber<number>;
+    role: typeof ComposerSurfaceRoleV1Schema;
+    rendererChain: z.ZodMiniArray<typeof PluginContributionIdentityV1Schema>;
+    selectedRenderer: typeof DaemonPluginUiTargetedSurfaceSelectedRendererV1Schema;
+    executionOrigin: typeof PluginMachineExecutionOriginV1Schema;
+    resourceCapability: typeof PluginUiResourceBindingCapabilityV1Schema;
+    contributorTargetedContributions: typeof PluginUiTargetedContributionsV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   contribution: PluginContributionIdentityV1Schema,
   occurrenceId: PluginUiRuntimeOccurrenceIdV1Schema,
   projectionGeneration: z.number().check(z.int(), z.nonnegative()),
@@ -2414,7 +2557,13 @@ export type DaemonPluginUiComposerSurfaceCatalogEntryV1 = z.infer<
  * Host-private target-filtered mount projection. It is emitted only from the
  * current admitted snapshot and is not an SDK authoring or Host API surface.
  */
-export const PluginUiTargetedSurfaceMountCoreV1Schema =
+export const PluginUiTargetedSurfaceMountCoreV1Schema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof DaemonPluginUiTargetedSurfaceMountIdentityV1Schema, {
+    inputSchema: typeof PluginJsonSchemaV2Schema;
+    rendererChain: z.ZodMiniArray<typeof PluginContributionIdentityV1Schema>;
+    selectedRenderer: typeof DaemonPluginUiTargetedSurfaceSelectedRendererV1Schema;
+    resourceCapability: typeof PluginUiResourceBindingCapabilityV1Schema;
+    contributorTargetedContributions: typeof PluginUiTargetedContributionsV1Schema;
+}>>)['shape'], z.core.$strict> =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(DaemonPluginUiTargetedSurfaceMountIdentityV1Schema, {
     inputSchema: PluginJsonSchemaV2Schema,
     /** Declaration-order provenance; consumers use selectedRenderer only. */
@@ -2489,7 +2638,9 @@ export type PluginUiTargetedSurfaceMountCoreV1 = z.infer<
 >;
 
 /** Machine transport adds its origin to the same strict admitted mount facts. */
-export const DaemonPluginUiTargetedSurfaceMountV1Schema = lazyZodSchema(() => z.safeExtend(
+export const DaemonPluginUiTargetedSurfaceMountV1Schema: ReturnType<typeof z.safeExtend<typeof PluginUiTargetedSurfaceMountCoreV1Schema, {
+    executionOrigin: typeof PluginMachineExecutionOriginV1Schema;
+}>> = lazyZodSchema(() => z.safeExtend(
   PluginUiTargetedSurfaceMountCoreV1Schema,
   { executionOrigin: PluginMachineExecutionOriginV1Schema },
 ).check(z.superRefine((mount, context) => {
@@ -2499,12 +2650,107 @@ export type DaemonPluginUiTargetedSurfaceMountV1 = z.infer<
   typeof DaemonPluginUiTargetedSurfaceMountV1Schema
 >;
 
-export const DaemonPluginUiTargetedSurfaceMountsV1Schema = lazyZodSchema(() => z.array(
+export const DaemonPluginUiTargetedSurfaceMountsV1Schema: z.ZodMiniArray<typeof DaemonPluginUiTargetedSurfaceMountV1Schema> = lazyZodSchema(() => z.array(
   DaemonPluginUiTargetedSurfaceMountV1Schema,
 ));
 export type DaemonPluginUiTargetedSurfaceMountsV1 = z.infer<
   typeof DaemonPluginUiTargetedSurfaceMountsV1Schema
 >;
+
+/** Bodies shared by exact domain identity within this one current reply. */
+type TargetedSurfaceInputContract = Pick<DaemonPluginUiTargetedSurfaceMountV1, 'point' | 'role' | 'inputSchema'>;
+type TargetedSurfaceSharedMount = Omit<DaemonPluginUiTargetedSurfaceMountV1, 'target' | 'inputSchema' | 'contributorTargetedContributions'>;
+export type DaemonPluginUiTargetedContributionsSharedReadResponse = {
+  status: 'current';
+  targetedContributions: PluginUiTargetedContributionsV1;
+  targetedSurfaceMounts: TargetedSurfaceSharedMount[];
+  targetedSurfaceMountBodies: {
+    inputContracts: TargetedSurfaceInputContract[];
+    contributorSnapshots: PluginUiTargetedContributionsV1[];
+  };
+  resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1;
+};
+
+function targetedSurfaceInputContractKey(contract: Pick<TargetedSurfaceInputContract, 'point' | 'role'>): string {
+  return JSON.stringify([contract.point.pointId, contract.point.protocol.id, contract.point.protocol.version, contract.role]);
+}
+
+function targetedSurfaceSnapshotKey(target: PluginUiTargetedContributionsV1['target']): string {
+  return JSON.stringify([target.pluginId, target.occurrenceId]);
+}
+
+/** Serializes only unique demanded bodies; selection and admission remain with the producer. */
+export function shareDaemonPluginUiTargetedContributionsReadResponse(
+  response: Extract<DaemonPluginUiTargetedContributionsReadResponse, { status: 'current' }>,
+): DaemonPluginUiTargetedContributionsSharedReadResponse {
+  const inputContracts = new Map<string, TargetedSurfaceInputContract>();
+  const contributorSnapshots = new Map<string, PluginUiTargetedContributionsV1>();
+  const targetKey = targetedSurfaceSnapshotKey(response.targetedContributions.target);
+  const mounts = response.targetedSurfaceMounts.map(({ target: _target, inputSchema, contributorTargetedContributions, ...mount }) => {
+    const inputKey = targetedSurfaceInputContractKey(mount);
+    if (!inputContracts.has(inputKey)) inputContracts.set(inputKey, { point: mount.point, role: mount.role, inputSchema });
+    const contributorKey = targetedSurfaceSnapshotKey(contributorTargetedContributions.target);
+    if (contributorKey !== targetKey && !contributorSnapshots.has(contributorKey)) {
+      contributorSnapshots.set(contributorKey, contributorTargetedContributions);
+    }
+    return mount;
+  });
+  return { ...response, targetedSurfaceMounts: mounts, targetedSurfaceMountBodies: {
+    inputContracts: [...inputContracts.values()], contributorSnapshots: [...contributorSnapshots.values()],
+  } };
+}
+
+const DaemonPluginUiTargetedContributionsSharedReadResponseSchema: z.ZodMiniType<Extract<DaemonPluginUiTargetedContributionsReadResponse, { status: 'current' }>> = lazyZodSchema(() => {
+  const wireSchema = z.strictObject({
+  status: z.literal('current'),
+  targetedContributions: PluginUiTargetedContributionsV1Schema,
+  targetedSurfaceMounts: z.array(z.strictObject({
+    ...DaemonPluginUiTargetedSurfaceMountIdentityV1Schema.shape,
+    // The shared target is the outer snapshot's identity.
+    target: z.optional(z.never()),
+    rendererChain: DaemonPluginUiTargetedSurfaceMountV1Schema.shape.rendererChain,
+    selectedRenderer: DaemonPluginUiTargetedSurfaceSelectedRendererV1Schema,
+    executionOrigin: PluginMachineExecutionOriginV1Schema,
+    resourceCapability: PluginUiResourceBindingCapabilityV1Schema,
+  })),
+  targetedSurfaceMountBodies: z.strictObject({
+    inputContracts: z.array(z.strictObject({
+      point: DaemonPluginUiTargetedSurfaceMountIdentityV1Schema.shape.point,
+      role: PluginContributionLocalIdSchema,
+      inputSchema: PluginJsonSchemaV2Schema,
+    })),
+    contributorSnapshots: z.array(PluginUiTargetedContributionsV1Schema),
+  }),
+  resourceDeclarationsByPluginId: z.optional(z.lazy(() => DaemonPluginUiResourceDeclarationsByPluginIdV1Schema)),
+  });
+  // Reconstructed fields remain untrusted until the complete inline schema admits them.
+  return z.pipe(z.pipe(wireSchema, z.transform((response: z.output<typeof wireSchema>, context): unknown => {
+  const { targetedSurfaceMountBodies: bodies, ...inline } = response;
+  const contracts = new Map(bodies.inputContracts.map(contract => [targetedSurfaceInputContractKey(contract), contract]));
+  const snapshots = new Map([response.targetedContributions, ...bodies.contributorSnapshots]
+    .map(snapshot => [targetedSurfaceSnapshotKey(snapshot.target), snapshot]));
+  if (contracts.size !== bodies.inputContracts.length || snapshots.size !== bodies.contributorSnapshots.length + 1) {
+    context.issues.push({ code: 'custom', input: response, message: 'Shared targeted Surface bodies must have unique exact identities.' });
+    return z.NEVER;
+  }
+  const usedContracts = new Set<string>();
+  const usedSnapshots = new Set<string>([targetedSurfaceSnapshotKey(response.targetedContributions.target)]);
+  const mounts = response.targetedSurfaceMounts.map(mount => {
+    const contractKey = targetedSurfaceInputContractKey(mount);
+    const snapshotKey = targetedSurfaceSnapshotKey(mount.contributor);
+    usedContracts.add(contractKey);
+    usedSnapshots.add(snapshotKey);
+    return { ...mount, target: response.targetedContributions.target,
+      inputSchema: contracts.get(contractKey)?.inputSchema,
+      contributorTargetedContributions: snapshots.get(snapshotKey) };
+  });
+  if (usedContracts.size !== contracts.size || usedSnapshots.size !== snapshots.size) {
+    context.issues.push({ code: 'custom', input: response, message: 'Shared targeted Surface bodies must match the demanded mounts.' });
+    return z.NEVER;
+  }
+  return { ...inline, targetedSurfaceMounts: mounts };
+})), DaemonPluginUiTargetedContributionsInlineReadResponseSchema);
+});
 
 function sameTargetedSurfaceProtocolV1(
   left: Readonly<{ id: string; version: number }>,
@@ -2602,6 +2848,13 @@ export const PluginProjectedSkillEntryV1Schema = lazyZodSchema(() => z.strictObj
 })));
 export type PluginProjectedSkillEntryV1 = z.infer<typeof PluginProjectedSkillEntryV1Schema>;
 
+export const PluginProjectedBotTemplateEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema,
+  pluginVersion: z.string().check(z.minLength(1)),
+  definition: PluginBotTemplateContributionV1Schema,
+}));
+export type PluginProjectedBotTemplateEntryV1 = z.infer<typeof PluginProjectedBotTemplateEntryV1Schema>;
+
 const PluginProjectedAtmospherePictureEntryV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)), occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
   executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
@@ -2612,7 +2865,37 @@ const PluginProjectedAtmospherePictureEntryV1Schema = lazyZodSchema(() => z.stri
   validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
 })));
 
-const PluginProjectedInputTypeEntryV1Schema = lazyZodSchema(() => z.strictObject({
+const PluginProjectedSoundEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
+  definition: PluginSoundContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Sound identity must match its descriptor' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Sound origin requires its serving occurrence' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+
+const PluginProjectedThemeEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)), occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
+  pluginName: z.optional(z.string()),
+  definition: PluginThemeContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Theme identity must match its descriptor' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Theme origin requires its serving occurrence' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+
+const PluginProjectedInputTypeEntryV1Schema: z.ZodMiniObject<{
+    id: z.ZodMiniString<string>;
+    pluginId: typeof PluginIdSchema;
+    pluginVersion: z.ZodMiniString<string>;
+    occurrenceId: zMini.ZodMiniOptional<typeof PluginUiRuntimeOccurrenceIdV1Schema>;
+    executionOrigin: zMini.ZodMiniOptional<typeof PluginMachineExecutionOriginV1Schema>;
+    definition: typeof PluginInputTypeContributionV1Schema;
+    pickerSurface: z.ZodMiniOptional<typeof DaemonPluginUiEmbeddedSurfaceV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)), occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
   executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema),
   definition: PluginInputTypeContributionV1Schema,
@@ -2645,6 +2928,64 @@ const PluginProjectedInputTypeEntryV1Schema = lazyZodSchema(() => z.strictObject
   }
 })));
 
+export const PluginProjectedDeploymentTargetEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: z.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: z.optional(PluginMachineExecutionOriginV1Schema),
+  definition: DeploymentTargetContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Deployment target identity must match its descriptor' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Deployment target origin requires its serving occurrence' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+export type PluginProjectedDeploymentTargetEntryV1 = z.infer<typeof PluginProjectedDeploymentTargetEntryV1Schema>;
+
+export const PluginProjectedSubjectKindEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: z.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: z.optional(PluginMachineExecutionOriginV1Schema),
+  definition: PluginSubjectKindContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId: entry.pluginId, localId: entry.definition.id }))) context.addIssue({ code: 'custom', path: ['id'], message: 'Subject kind identity must match its descriptor.' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Subject kind origin requires its serving occurrence.' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+export type PluginProjectedSubjectKindEntryV1 = z.infer<typeof PluginProjectedSubjectKindEntryV1Schema>;
+export const PluginProjectedHealthCheckKindEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: z.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: z.optional(PluginMachineExecutionOriginV1Schema),
+  definition: HealthCheckKindContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Health check kind identity must match its descriptor.' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Health check kind origin requires its serving occurrence.' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+export type PluginProjectedHealthCheckKindEntryV1 = z.infer<typeof PluginProjectedHealthCheckKindEntryV1Schema>;
+
+export const PluginProjectedStoreKindEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: z.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: z.optional(PluginMachineExecutionOriginV1Schema),
+  definition: PluginStoreKindContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Store kind identity must match its descriptor.' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Store kind origin requires its serving occurrence.' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+export type PluginProjectedStoreKindEntryV1 = z.infer<typeof PluginProjectedStoreKindEntryV1Schema>;
+
+const PluginProjectedBackupDestinationEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: z.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: z.optional(PluginMachineExecutionOriginV1Schema),
+  definition: BackupDestinationContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Destination identity must match its descriptor' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Destination origin requires its serving occurrence' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+
 export const PluginProjectedMachineProvisionerEntryV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)),
   pluginId: PluginIdSchema,
@@ -2664,6 +3005,17 @@ export const PluginProjectedMachineProvisionerEntryV1Schema = lazyZodSchema(() =
   validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
 })));
 export type PluginProjectedMachineProvisionerEntryV1 = z.infer<typeof PluginProjectedMachineProvisionerEntryV1Schema>;
+
+export const PluginProjectedAccessProviderEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  executionOrigin: zMini.optional(PluginMachineExecutionOriginV1Schema), definition: AccessProviderContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Access provider identity must match its descriptor.' });
+  if (entry.executionOrigin && !entry.occurrenceId) context.addIssue({ code: 'custom', path: ['occurrenceId'], message: 'Access provider origin requires its serving occurrence.' });
+  validateProjectedExecutionOrigin(entry.executionOrigin, entry, context);
+})));
+export type PluginProjectedAccessProviderEntryV1 = z.infer<typeof PluginProjectedAccessProviderEntryV1Schema>;
 
 export const PluginProjectedWorkItemsEntryV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)), occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
@@ -2688,16 +3040,46 @@ export const PluginProjectedDropTargetEntryV1Schema = lazyZodSchema(() => z.stri
 })));
 export type PluginProjectedDropTargetEntryV1 = z.infer<typeof PluginProjectedDropTargetEntryV1Schema>;
 
+export const PluginProjectedNotificationCategoryEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)), pluginId: PluginIdSchema, pluginVersion: z.string().check(z.minLength(1)),
+  occurrenceId: zMini.optional(PluginUiRuntimeOccurrenceIdV1Schema),
+  definition: PluginNotificationCategoryContributionV2Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'Notification category identity must match its descriptor' });
+})));
+export type PluginProjectedNotificationCategoryEntryV1 = z.infer<typeof PluginProjectedNotificationCategoryEntryV1Schema>;
+
+export const PluginProjectedSystemToolEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  ...PluginProjectedFamilyEntryBaseV2Shape,
+  pluginId: PluginIdSchema,
+  pluginVersion: z.optional(z.string().check(z.minLength(1))),
+  definition: PluginSystemToolContributionV1Schema,
+}).check(z.superRefine((entry, context) => {
+  if (entry.id !== `${entry.pluginId}/${entry.definition.id}`) context.addIssue({ code: 'custom', path: ['id'], message: 'System tool identity must match its declaration and producer' });
+})));
+export type PluginProjectedSystemToolEntryV1 = z.infer<typeof PluginProjectedSystemToolEntryV1Schema>;
+
 export const PluginProjectedFamilyEntryV2Schema: z.ZodMiniUnion<readonly [
+  typeof PluginProjectedSubjectKindEntryV1Schema,
+  typeof PluginProjectedSystemToolEntryV1Schema,
+  typeof PluginProjectedHealthCheckKindEntryV1Schema,
+  typeof PluginProjectedStoreKindEntryV1Schema,
+  typeof PluginProjectedMachineRecipeEntryV1Schema,
+  typeof PluginProjectedMachineSetupPresetEntryV1Schema,
+  typeof PluginProjectedNotificationCategoryEntryV1Schema,
   typeof PluginProjectedWorkItemsEntryV1Schema,
   typeof PluginProjectedMachineProvisionerEntryV1Schema,
+  typeof PluginProjectedAccessProviderEntryV1Schema,
   typeof PluginProjectedDragSourceEntryV1Schema,
   typeof PluginProjectedDropTargetEntryV1Schema,
   typeof PluginProjectedInputTypeEntryV1Schema,
   typeof PluginProjectedAtmospherePictureEntryV1Schema,
+  typeof PluginProjectedSoundEntryV1Schema,
+  typeof PluginProjectedThemeEntryV1Schema,
   typeof PluginProjectedRegistrySourceEntryV1Schema,
   typeof PluginProjectedLanguageServerEntryV1Schema,
   typeof PluginProjectedSkillEntryV1Schema,
+  typeof PluginProjectedBotTemplateEntryV1Schema,
   typeof PluginProjectedProviderEntryV2Schema,
   typeof PluginProjectedDefinitionEntryV2Schema,
   typeof PluginProjectedWorkflowEntryV1Schema,
@@ -2714,15 +3096,26 @@ export const PluginProjectedFamilyEntryV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedBrowserEntryV2Schema,
   typeof PluginProjectedUiEntryV2Schema,
 ]> = lazyZodSchema(() => z.union([
+  PluginProjectedSubjectKindEntryV1Schema,
+  PluginProjectedSystemToolEntryV1Schema,
+  PluginProjectedHealthCheckKindEntryV1Schema,
+  PluginProjectedStoreKindEntryV1Schema,
+  PluginProjectedMachineRecipeEntryV1Schema,
+  PluginProjectedMachineSetupPresetEntryV1Schema,
+  PluginProjectedNotificationCategoryEntryV1Schema,
   PluginProjectedWorkItemsEntryV1Schema,
   PluginProjectedMachineProvisionerEntryV1Schema,
+  PluginProjectedAccessProviderEntryV1Schema,
   PluginProjectedDragSourceEntryV1Schema,
   PluginProjectedDropTargetEntryV1Schema,
   PluginProjectedInputTypeEntryV1Schema,
   PluginProjectedAtmospherePictureEntryV1Schema,
+  PluginProjectedSoundEntryV1Schema,
+  PluginProjectedThemeEntryV1Schema,
   PluginProjectedRegistrySourceEntryV1Schema,
   PluginProjectedLanguageServerEntryV1Schema,
   PluginProjectedSkillEntryV1Schema,
+  PluginProjectedBotTemplateEntryV1Schema,
   PluginProjectedProviderEntryV2Schema,
   PluginProjectedDefinitionEntryV2Schema,
   PluginProjectedWorkflowEntryV1Schema,
@@ -2754,26 +3147,38 @@ function projectedFamilySchema<
   });
 }
 
+const PluginProjectedSystemToolsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('systemTools', PluginProjectedSystemToolEntryV1Schema));
 const PluginProjectedProvidersFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('providers', PluginProjectedProviderEntryV2Schema));
-const PluginProjectedConnectedAccountsFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('connectedAccounts', ConnectedAccountUiProjectionEntryV1Schema));
+const PluginProjectedConnectedAccountsFamilyV2Schema: ReturnType<typeof projectedFamilySchema<"connectedAccounts", typeof ConnectedAccountUiProjectionEntryV1Schema>> = lazyZodSchema(() => projectedFamilySchema('connectedAccounts', ConnectedAccountUiProjectionEntryV1Schema));
 const PluginProjectedScmHostingProvidersFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('scmHostingProviders', PluginProjectedScmHostingProviderEntryV2Schema));
 const PluginProjectedScmBackendsFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('scmBackends', PluginProjectedScmBackendEntryV2Schema));
 const PluginProjectedManagedDependenciesFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('managedDependencies', PluginProjectedManagedDependencyEntryV2Schema));
 const PluginProjectedMcpFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('mcp', PluginProjectedMcpEntryV2Schema));
 const PluginProjectedAccountCollectionsFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('accountCollections', PluginProjectedAccountCollectionEntryV1Schema));
-const PluginProjectedUiFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('pluginUi', PluginProjectedUiEntryV2Schema));
+const PluginProjectedUiFamilyV2Schema: ReturnType<typeof projectedFamilySchema<"pluginUi", typeof PluginProjectedUiEntryV2Schema>> = lazyZodSchema(() => projectedFamilySchema('pluginUi', PluginProjectedUiEntryV2Schema));
 const PluginProjectedBrowserFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('pluginBrowser', PluginProjectedBrowserEntryV2Schema));
-const PluginProjectedVoiceModelPacksFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('voiceModelPacks', PluginProjectedDefinitionEntryV2Schema));
 const PluginProjectedRolesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('roles', PluginProjectedDefinitionEntryV2Schema));
 const PluginProjectedWorkflowsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('workflows', PluginProjectedWorkflowEntryV1Schema));
-const PluginProjectedInputTypesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('inputTypes', PluginProjectedInputTypeEntryV1Schema));
+const PluginProjectedInputTypesFamilyV1Schema: ReturnType<typeof projectedFamilySchema<"inputTypes", typeof PluginProjectedInputTypeEntryV1Schema>> = lazyZodSchema(() => projectedFamilySchema('inputTypes', PluginProjectedInputTypeEntryV1Schema));
 const PluginProjectedAtmospherePicturesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('atmospherePictures', PluginProjectedAtmospherePictureEntryV1Schema));
+const PluginProjectedSoundsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('sounds', PluginProjectedSoundEntryV1Schema));
+const PluginProjectedThemesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('themes', PluginProjectedThemeEntryV1Schema));
 const PluginProjectedRegistrySourcesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('registrySources', PluginProjectedRegistrySourceEntryV1Schema));
+const PluginProjectedBackupDestinationsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('backupDestinations', PluginProjectedBackupDestinationEntryV1Schema));
+const PluginProjectedDeploymentTargetsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('deploymentTargets', PluginProjectedDeploymentTargetEntryV1Schema));
+const PluginProjectedSubjectKindsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('subjectKinds', PluginProjectedSubjectKindEntryV1Schema));
+const PluginProjectedHealthCheckKindsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('healthCheckKinds', PluginProjectedHealthCheckKindEntryV1Schema));
+const PluginProjectedStoreKindsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('storeKinds', PluginProjectedStoreKindEntryV1Schema));
+const PluginProjectedMachineRecipesFamilyV1Schema: ReturnType<typeof projectedFamilySchema<"machineRecipes", typeof PluginProjectedMachineRecipeEntryV1Schema>> = lazyZodSchema(() => projectedFamilySchema('machineRecipes', PluginProjectedMachineRecipeEntryV1Schema));
+const PluginProjectedMachineSetupPresetsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('machineSetupPresets', PluginProjectedMachineSetupPresetEntryV1Schema));
 const PluginProjectedLanguageServersFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('languageServers', PluginProjectedLanguageServerEntryV1Schema));
 const PluginProjectedSkillsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('skills', PluginProjectedSkillEntryV1Schema));
+const PluginProjectedBotTemplatesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('botTemplates', PluginProjectedBotTemplateEntryV1Schema));
 const PluginProjectedMachineProvisionersFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('machineProvisioners', PluginProjectedMachineProvisionerEntryV1Schema));
+const PluginProjectedAccessProvidersFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('accessProviders', PluginProjectedAccessProviderEntryV1Schema));
 const PluginProjectedDragSourcesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('dragSources', PluginProjectedDragSourceEntryV1Schema));
 const PluginProjectedWorkItemsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('workItems', PluginProjectedWorkItemsEntryV1Schema));
+const PluginProjectedNotificationCategoriesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('notificationCategories', PluginProjectedNotificationCategoryEntryV1Schema));
 const PluginProjectedDropTargetsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('dropTargets', PluginProjectedDropTargetEntryV1Schema));
 const PluginProjectedVoiceProvidersFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('voiceProviders', PluginProjectedVoiceProviderEntryV2Schema));
 const PluginProjectedComposerAttachmentsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('composerAttachments', PluginProjectedComposerAttachmentEntryV1Schema));
@@ -2781,6 +3186,10 @@ const PluginProjectedComposerControlsFamilyV1Schema = lazyZodSchema(() => projec
 const PluginProjectedComposerRegionsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('composerRegions', PluginProjectedComposerRegionEntryV1Schema));
 
 type PluginProjectedFamiliesByIdV2Shape = {
+  systemTools: z.ZodMiniOptional<typeof PluginProjectedSystemToolsFamilyV1Schema>;
+  machineRecipes: z.ZodMiniOptional<typeof PluginProjectedMachineRecipesFamilyV1Schema>;
+  machineSetupPresets: z.ZodMiniOptional<typeof PluginProjectedMachineSetupPresetsFamilyV1Schema>;
+  notificationCategories: z.ZodMiniOptional<typeof PluginProjectedNotificationCategoriesFamilyV1Schema>;
   providers: z.ZodMiniOptional<typeof PluginProjectedProvidersFamilyV2Schema>;
   connectedAccounts: z.ZodMiniOptional<typeof PluginProjectedConnectedAccountsFamilyV2Schema>;
   scmHostingProviders: z.ZodMiniOptional<typeof PluginProjectedScmHostingProvidersFamilyV2Schema>;
@@ -2790,15 +3199,23 @@ type PluginProjectedFamiliesByIdV2Shape = {
   accountCollections: z.ZodMiniOptional<typeof PluginProjectedAccountCollectionsFamilyV2Schema>;
   pluginUi: z.ZodMiniOptional<typeof PluginProjectedUiFamilyV2Schema>;
   pluginBrowser: z.ZodMiniOptional<typeof PluginProjectedBrowserFamilyV2Schema>;
-  voiceModelPacks: z.ZodMiniOptional<typeof PluginProjectedVoiceModelPacksFamilyV2Schema>;
   roles: z.ZodMiniOptional<typeof PluginProjectedRolesFamilyV1Schema>;
   workflows: z.ZodMiniOptional<typeof PluginProjectedWorkflowsFamilyV1Schema>;
   inputTypes: z.ZodMiniOptional<typeof PluginProjectedInputTypesFamilyV1Schema>;
   atmospherePictures: z.ZodMiniOptional<typeof PluginProjectedAtmospherePicturesFamilyV1Schema>;
+  sounds: z.ZodMiniOptional<typeof PluginProjectedSoundsFamilyV1Schema>;
+  themes: z.ZodMiniOptional<typeof PluginProjectedThemesFamilyV1Schema>;
   registrySources: z.ZodMiniOptional<typeof PluginProjectedRegistrySourcesFamilyV1Schema>;
+  backupDestinations: z.ZodMiniOptional<typeof PluginProjectedBackupDestinationsFamilyV1Schema>;
+  deploymentTargets: z.ZodMiniOptional<typeof PluginProjectedDeploymentTargetsFamilyV1Schema>;
+  subjectKinds: z.ZodMiniOptional<typeof PluginProjectedSubjectKindsFamilyV1Schema>;
+  healthCheckKinds: z.ZodMiniOptional<typeof PluginProjectedHealthCheckKindsFamilyV1Schema>;
+  storeKinds: z.ZodMiniOptional<typeof PluginProjectedStoreKindsFamilyV1Schema>;
   languageServers: z.ZodMiniOptional<typeof PluginProjectedLanguageServersFamilyV1Schema>;
   skills: z.ZodMiniOptional<typeof PluginProjectedSkillsFamilyV1Schema>;
+  botTemplates: z.ZodMiniOptional<typeof PluginProjectedBotTemplatesFamilyV1Schema>;
   machineProvisioners: z.ZodMiniOptional<typeof PluginProjectedMachineProvisionersFamilyV1Schema>;
+  accessProviders: z.ZodMiniOptional<typeof PluginProjectedAccessProvidersFamilyV1Schema>;
   dragSources: z.ZodMiniOptional<typeof PluginProjectedDragSourcesFamilyV1Schema>;
   workItems: z.ZodMiniOptional<typeof PluginProjectedWorkItemsFamilyV1Schema>;
   dropTargets: z.ZodMiniOptional<typeof PluginProjectedDropTargetsFamilyV1Schema>;
@@ -2811,6 +3228,10 @@ type PluginProjectedFamiliesByIdV2Shape = {
 const PluginProjectedFamiliesByIdV2Schema: z.ZodMiniDefault<
   z.ZodMiniObject<PluginProjectedFamiliesByIdV2Shape, z.core.$strict>
 > = lazyZodSchema(() => z._default(z.strictObject({
+  systemTools: z.optional(PluginProjectedSystemToolsFamilyV1Schema),
+  machineRecipes: z.optional(PluginProjectedMachineRecipesFamilyV1Schema),
+  machineSetupPresets: z.optional(PluginProjectedMachineSetupPresetsFamilyV1Schema),
+  notificationCategories: z.optional(PluginProjectedNotificationCategoriesFamilyV1Schema),
   providers: z.optional(PluginProjectedProvidersFamilyV2Schema),
   connectedAccounts: z.optional(PluginProjectedConnectedAccountsFamilyV2Schema),
   scmHostingProviders: z.optional(PluginProjectedScmHostingProvidersFamilyV2Schema),
@@ -2820,15 +3241,23 @@ const PluginProjectedFamiliesByIdV2Schema: z.ZodMiniDefault<
   accountCollections: z.optional(PluginProjectedAccountCollectionsFamilyV2Schema),
   pluginUi: z.optional(PluginProjectedUiFamilyV2Schema),
   pluginBrowser: z.optional(PluginProjectedBrowserFamilyV2Schema),
-  voiceModelPacks: z.optional(PluginProjectedVoiceModelPacksFamilyV2Schema),
   roles: z.optional(PluginProjectedRolesFamilyV1Schema),
   workflows: z.optional(PluginProjectedWorkflowsFamilyV1Schema),
   inputTypes: z.optional(PluginProjectedInputTypesFamilyV1Schema),
   atmospherePictures: z.optional(PluginProjectedAtmospherePicturesFamilyV1Schema),
+  sounds: z.optional(PluginProjectedSoundsFamilyV1Schema),
+  themes: z.optional(PluginProjectedThemesFamilyV1Schema),
   registrySources: z.optional(PluginProjectedRegistrySourcesFamilyV1Schema),
+  backupDestinations: z.optional(PluginProjectedBackupDestinationsFamilyV1Schema),
+  deploymentTargets: z.optional(PluginProjectedDeploymentTargetsFamilyV1Schema),
+  subjectKinds: z.optional(PluginProjectedSubjectKindsFamilyV1Schema),
+  healthCheckKinds: z.optional(PluginProjectedHealthCheckKindsFamilyV1Schema),
+  storeKinds: z.optional(PluginProjectedStoreKindsFamilyV1Schema),
   languageServers: z.optional(PluginProjectedLanguageServersFamilyV1Schema),
   skills: z.optional(PluginProjectedSkillsFamilyV1Schema),
+  botTemplates: z.optional(PluginProjectedBotTemplatesFamilyV1Schema),
   machineProvisioners: z.optional(PluginProjectedMachineProvisionersFamilyV1Schema),
+  accessProviders: z.optional(PluginProjectedAccessProvidersFamilyV1Schema),
   dragSources: z.optional(PluginProjectedDragSourcesFamilyV1Schema),
   workItems: z.optional(PluginProjectedWorkItemsFamilyV1Schema),
   dropTargets: z.optional(PluginProjectedDropTargetsFamilyV1Schema),
@@ -2840,6 +3269,10 @@ const PluginProjectedFamiliesByIdV2Schema: z.ZodMiniDefault<
 assertPluginProjectionFamilyIdsV2(Object.keys(PluginProjectedFamiliesByIdV2Schema._zod.def.innerType.shape));
 
 export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
+  typeof PluginProjectedSystemToolsFamilyV1Schema,
+  typeof PluginProjectedMachineRecipesFamilyV1Schema,
+  typeof PluginProjectedMachineSetupPresetsFamilyV1Schema,
+  typeof PluginProjectedNotificationCategoriesFamilyV1Schema,
   typeof PluginProjectedWorkItemsFamilyV1Schema,
   typeof PluginProjectedProvidersFamilyV2Schema,
   typeof PluginProjectedConnectedAccountsFamilyV2Schema,
@@ -2850,15 +3283,23 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedAccountCollectionsFamilyV2Schema,
   typeof PluginProjectedUiFamilyV2Schema,
   typeof PluginProjectedBrowserFamilyV2Schema,
-  typeof PluginProjectedVoiceModelPacksFamilyV2Schema,
   typeof PluginProjectedRolesFamilyV1Schema,
   typeof PluginProjectedWorkflowsFamilyV1Schema,
   typeof PluginProjectedInputTypesFamilyV1Schema,
   typeof PluginProjectedAtmospherePicturesFamilyV1Schema,
+  typeof PluginProjectedSoundsFamilyV1Schema,
+  typeof PluginProjectedThemesFamilyV1Schema,
   typeof PluginProjectedRegistrySourcesFamilyV1Schema,
+  typeof PluginProjectedBackupDestinationsFamilyV1Schema,
+  typeof PluginProjectedDeploymentTargetsFamilyV1Schema,
+  typeof PluginProjectedSubjectKindsFamilyV1Schema,
+  typeof PluginProjectedHealthCheckKindsFamilyV1Schema,
+  typeof PluginProjectedStoreKindsFamilyV1Schema,
   typeof PluginProjectedLanguageServersFamilyV1Schema,
   typeof PluginProjectedSkillsFamilyV1Schema,
+  typeof PluginProjectedBotTemplatesFamilyV1Schema,
   typeof PluginProjectedMachineProvisionersFamilyV1Schema,
+  typeof PluginProjectedAccessProvidersFamilyV1Schema,
   typeof PluginProjectedDragSourcesFamilyV1Schema,
   typeof PluginProjectedDropTargetsFamilyV1Schema,
   typeof PluginProjectedVoiceProvidersFamilyV2Schema,
@@ -2866,6 +3307,10 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedComposerControlsFamilyV1Schema,
   typeof PluginProjectedComposerRegionsFamilyV1Schema,
 ]> = lazyZodSchema(() => z.union([
+  PluginProjectedSystemToolsFamilyV1Schema,
+  PluginProjectedMachineRecipesFamilyV1Schema,
+  PluginProjectedMachineSetupPresetsFamilyV1Schema,
+  PluginProjectedNotificationCategoriesFamilyV1Schema,
   PluginProjectedWorkItemsFamilyV1Schema,
   PluginProjectedProvidersFamilyV2Schema,
   PluginProjectedConnectedAccountsFamilyV2Schema,
@@ -2876,15 +3321,23 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   PluginProjectedAccountCollectionsFamilyV2Schema,
   PluginProjectedUiFamilyV2Schema,
   PluginProjectedBrowserFamilyV2Schema,
-  PluginProjectedVoiceModelPacksFamilyV2Schema,
   PluginProjectedRolesFamilyV1Schema,
   PluginProjectedWorkflowsFamilyV1Schema,
   PluginProjectedInputTypesFamilyV1Schema,
   PluginProjectedAtmospherePicturesFamilyV1Schema,
+  PluginProjectedSoundsFamilyV1Schema,
+  PluginProjectedThemesFamilyV1Schema,
   PluginProjectedRegistrySourcesFamilyV1Schema,
+  PluginProjectedBackupDestinationsFamilyV1Schema,
+  PluginProjectedDeploymentTargetsFamilyV1Schema,
+  PluginProjectedSubjectKindsFamilyV1Schema,
+  PluginProjectedHealthCheckKindsFamilyV1Schema,
+  PluginProjectedStoreKindsFamilyV1Schema,
   PluginProjectedLanguageServersFamilyV1Schema,
   PluginProjectedSkillsFamilyV1Schema,
+  PluginProjectedBotTemplatesFamilyV1Schema,
   PluginProjectedMachineProvisionersFamilyV1Schema,
+  PluginProjectedAccessProvidersFamilyV1Schema,
   PluginProjectedDragSourcesFamilyV1Schema,
   PluginProjectedDropTargetsFamilyV1Schema,
   PluginProjectedVoiceProvidersFamilyV2Schema,
@@ -2900,8 +3353,6 @@ export const PluginProjectionV2Schema: z.ZodMiniObject<{
   installedPackagesById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectionInstalledPackageV2Schema>>;
   agentsById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectedAgentV2Schema>>;
   actionsById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectedActionV2Schema>>;
-  toolsById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectedToolV2Schema>>;
-  commandsById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectedCommandV2Schema>>;
   resourcesById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectedResourceV2Schema>>;
   settingsById: z.ZodMiniDefault<z.ZodMiniRecord<z.ZodMiniString<string>, typeof PluginProjectedSettingsV2Schema>>;
   familiesById: typeof PluginProjectedFamiliesByIdV2Schema;
@@ -2913,8 +3364,6 @@ export const PluginProjectionV2Schema: z.ZodMiniObject<{
   installedPackagesById: z._default(z.record(z.string(), PluginProjectionInstalledPackageV2Schema), {}),
   agentsById: z._default(z.record(z.string(), PluginProjectedAgentV2Schema), {}),
   actionsById: z._default(z.record(z.string(), PluginProjectedActionV2Schema), {}),
-  toolsById: z._default(z.record(z.string(), PluginProjectedToolV2Schema), {}),
-  commandsById: z._default(z.record(z.string(), PluginProjectedCommandV2Schema), {}),
   resourcesById: z._default(z.record(z.string(), PluginProjectedResourceV2Schema), {}),
   settingsById: z._default(z.record(z.string(), PluginProjectedSettingsV2Schema), {}),
   familiesById: PluginProjectedFamiliesByIdV2Schema,
@@ -2928,18 +3377,105 @@ export const PluginProjectionV2Schema: z.ZodMiniObject<{
 export type PluginProjectionV2 = z.infer<typeof PluginProjectionV2Schema>;
 
 /**
+ * Refuse invalid optional family entries, as the daemon family publisher does,
+ * without withdrawing unrelated contributions. Envelope and execution facts
+ * remain closed. Diagnostics describe the producing daemon's rejected entry;
+ * no field is coerced and an omitted entry grants no execution authority.
+ */
+function admitPluginProjectionV2(raw: unknown): ReturnType<typeof PluginProjectionV2Schema.safeParse> {
+  const record = (value: unknown): Record<string, unknown> | null => (
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown> : null
+  );
+  let projection = record(raw);
+  let families = record(projection?.familiesById);
+  // Older daemons can include Voice packs in general describe. Pack inventory
+  // has its own read now, so discard that predecessor family at this boundary.
+  if (projection && families && Object.hasOwn(families, 'voiceModelPacks')) {
+    const { voiceModelPacks: _legacyModelPacks, ...current } = families;
+    families = current;
+    projection = { ...projection, familiesById: families };
+  }
+  const parsed = PluginProjectionV2Schema.safeParse(projection ?? raw);
+  if (parsed.success) return parsed;
+  const packages = record(projection?.installedPackagesById);
+  if (!projection || !families || !packages) return parsed;
+  const failures = new Map<string, Map<string, string[][]>>();
+  for (const issue of parsed.error.issues) {
+    const [root, family, entriesKey, entryId, ...path] = issue.path;
+    // A malformed family envelope, package/custody row, or top-level authority
+    // cannot be interpreted as an isolated optional contribution failure.
+    if (root !== 'familiesById' || typeof family !== 'string'
+      || entriesKey !== 'entriesById' || typeof entryId !== 'string') return parsed;
+    const entries = failures.get(family) ?? new Map<string, string[][]>();
+    const paths = entries.get(entryId) ?? [];
+    paths.push(path.map(String));
+    entries.set(entryId, paths);
+    failures.set(family, entries);
+  }
+  const admittedFamilies = { ...families };
+  const diagnostics: PluginProjectionV2['diagnostics'] = [];
+  for (const [family, failuresById] of failures) {
+    const familyRecord = record(admittedFamilies[family]);
+    const entries = record(familyRecord?.entriesById);
+    if (!familyRecord || !entries) return parsed;
+    const admittedEntries = { ...entries };
+    for (const [entryId, paths] of failuresById) {
+      const entry = record(entries[entryId]);
+      const plugin = typeof entry?.pluginId === 'string' ? record(packages[entry.pluginId]) : null;
+      const source = record(plugin?.source);
+      if (!entry || !plugin || typeof source?.kind !== 'string') return parsed;
+      const diagnostic = PluginDiagnosticRecordV1Schema.safeParse({
+        version: 1,
+        id: `projection:${projection.generation}:${family}:${entryId}`,
+        plugin: { id: plugin.id, version: plugin.version ?? 'unknown',
+          source: mapPluginSourceToDiagnosticSource({ kind: source.kind }) },
+        data: { code: 'plugin_compatibility_projection_invalid', severity: 'error',
+          message: `Invalid contribution projection omitted: ${entryId}`, details: { family, entryId, paths } },
+        stage: 'normalization', host: 'daemon', platform: 'unknown',
+        ...(typeof entry.occurrenceId === 'string' ? { occurrenceId: entry.occurrenceId } : {}),
+        occurredAtMs: Date.now(), resolution: { state: 'current' },
+      });
+      if (!diagnostic.success) return parsed;
+      diagnostics.push(diagnostic.data);
+      delete admittedEntries[entryId];
+    }
+    admittedFamilies[family] = { ...familyRecord, entriesById: admittedEntries };
+  }
+  return PluginProjectionV2Schema.safeParse({ ...projection, familiesById: admittedFamilies,
+    diagnostics: [...(Array.isArray(projection.diagnostics) ? projection.diagnostics : []), ...diagnostics] });
+}
+
+const PluginProjectionV2ReadSchema: z.ZodMiniType<PluginProjectionV2> = lazyZodSchema(() => z.pipe(z.unknown(), z.transform((value, context) => {
+  const parsed = admitPluginProjectionV2(value);
+  if (parsed.success) return parsed.data;
+  parsed.error.issues.forEach((issue) => void context.issues.push({
+    ...issue, path: [...issue.path], input: context.value,
+  } as z.core.$ZodRawIssue));
+  return z.NEVER;
+})));
+
+/**
  * The machine-wide describe response. Declared after the projection schemas it
  * carries so the parsed projection is exactly `PluginProjectionV2`.
  */
+/** Published target identity only; never a native support or installed-state observation. */
+export const MachineRecipeReadTargetV1Schema = lazyZodSchema(() => z.pick(MachinePublishedMetadataV1Schema, { platform: true, arch: true }));
+export type MachineRecipeReadTargetV1 = z.infer<typeof MachineRecipeReadTargetV1Schema>;
+
 export const DaemonContributionRegistryProjectionDescribeResponseSchema: z.ZodMiniObject<{
   protocolVersion: z.ZodMiniLiteral<1>;
-  projection: typeof PluginProjectionV2Schema;
+  projectionDigest: z.ZodMiniOptional<z.ZodMiniString>;
+  projection: typeof PluginProjectionV2ReadSchema;
   composerSurfaceCatalog: z.ZodMiniOptional<z.ZodMiniArray<typeof DaemonPluginUiComposerSurfaceCatalogEntryV1Schema>>;
   automationEligibleEvents: z.ZodMiniOptional<typeof DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema>;
   pluginSkills: z.ZodMiniOptional<typeof PluginSkillLibraryContentV1Schema>;
+  machineRecipeTarget: z.ZodMiniOptional<typeof MachineRecipeReadTargetV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   protocolVersion: z.literal(1),
-  projection: PluginProjectionV2Schema,
+  /** Digest of the complete full response, excluding this field; absent on older daemons. */
+  projectionDigest: z.optional(z.string()),
+  projection: PluginProjectionV2ReadSchema,
   /**
    * Daemon-selected static Composer renderer facts. The UI joins each row to
    * its current live Composer/input/instance facts before producing a mount.
@@ -2949,9 +3485,32 @@ export const DaemonContributionRegistryProjectionDescribeResponseSchema: z.ZodMi
   automationEligibleEvents: z.optional(DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema),
   /** Addressed read-only content; executable placement and installation remain unchanged. */
   pluginSkills: z.optional(PluginSkillLibraryContentV1Schema),
+  machineRecipeTarget: z.optional(MachineRecipeReadTargetV1Schema),
 }));
 export type DaemonContributionRegistryProjectionDescribeResponse = z.infer<
   typeof DaemonContributionRegistryProjectionDescribeResponseSchema
 >;
 
+/** Returned only for an explicitly supplied matching full-discovery witness. */
+export const DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema = lazyZodSchema(() => z.strictObject({
+  protocolVersion: z.literal(1),
+  unchanged: z.literal(true),
+  projectionDigest: z.string(),
+}));
+export type DaemonContributionRegistryProjectionDescribeUnchangedResponse = z.infer<
+  typeof DaemonContributionRegistryProjectionDescribeUnchangedResponseSchema
+>;
+
 export type DaemonContributionRegistryProjection = PluginProjectionV2;
+export { DaemonContributionRegistryProjectionSectionsResponseSchema,
+  DAEMON_PROJECTION_SECTION_FRAME_BYTES, DAEMON_PROJECTION_SECTION_STALE_CODE, DaemonProjectionDeferredSectionsResponseSchema,
+  DaemonProjectionSectionBodyResponseSchema, buildDeferredDaemonProjectionSections, demandedDaemonProjectionSections, daemonProjectionSectionsCover,
+  DAEMON_PROJECTION_PLUGIN_SELECTABLE_SECTIONS, DAEMON_PROJECTION_SESSION_PLUGINS, daemonProjectionPluginSectionId,
+  readDaemonProjectionSectionPlugins, readDaemonProjectionSectionDemand, readDaemonProjectionSectionPartPlugin,
+  groupDaemonProjectionSectionDemand, isDaemonProjectionSectionPartDemanded,
+  type DaemonProjectionDeferredSectionsResponse,
+  computeDaemonProjectionSectionDigest, computeDaemonProjectionSectionDigestAsync, reassembleDaemonProjectionSections,
+  applyDaemonProjectionSectionBindings,
+  type DaemonProjectionSectionSha256, type DaemonProjectionSectionSha256Async,
+  type DaemonContributionRegistryProjectionSectionsResponse,
+} from './contributionRegistryProjectionSections.js';

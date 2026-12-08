@@ -62,7 +62,7 @@ describe("voice provider identity backfill operator (pglite db contract)", () =>
                     sessionId: null,
                     periodKey: "2026-07",
                     grantedBy: "subscription",
-                    elevenLabsAgentId: "agent_dev",
+                    reservedSeconds: 60,
                     providerId: "elevenlabs_agents",
                     providerConversationId: "conv_pglite_operator",
                     providerConversationKey: null,

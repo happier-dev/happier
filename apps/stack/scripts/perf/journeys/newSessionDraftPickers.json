@@ -1,0 +1,21 @@
+{
+  "id": "newSessionDraftPickers",
+  "intent": "Open New Session from the authenticated Home, select the exact enrolled Machine and selected Agent and model, enter a disposable draft, and observe enabled Send. Bind a ready Machine ID in a fresh draft fixture. Use the separately measured birth flow for submission to first reply.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if ('REPLACE_WITH_MACHINE_ID'.startsWith('REPLACE_' + 'WITH_')) throw new Error('Bind the disposable enrolled Machine'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["find", "role", "button", "click", "--name", "Start New Session", "--exact"] },
+    { "op": "browser", "args": ["wait", "[role=\"dialog\"] [data-testid=\"new-session-composer-input\"]"] },
+    { "op": "browser", "args": ["click", "[role=\"dialog\"] [data-testid=\"agent-input-machine-chip\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"new-session-machine-option:REPLACE_WITH_MACHINE_ID\"]:not([aria-disabled=\"true\"])"] },
+    { "op": "browser", "args": ["click", "[role=\"dialog\"] [data-testid=\"agent-input-agent-chip\"]"] },
+    { "op": "browser", "args": ["find", "role", "button", "click", "--name", "Claude. Selected.", "--exact"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"model-picker-overlay-selection-list\"] [aria-selected=\"true\"] [data-testid^=\"model-picker-overlay-option:\"]"] },
+    { "op": "browser", "args": ["press", "Escape"] },
+    { "op": "browser", "args": ["fill", "[role=\"dialog\"] [data-testid=\"new-session-composer-input\"]", "Perf disposable draft"] },
+    { "op": "browser", "args": ["wait", "[role=\"dialog\"] [data-testid=\"new-session-composer-send\"]:not(:disabled):not([aria-disabled=\"true\"])"] }
+  ]
+}

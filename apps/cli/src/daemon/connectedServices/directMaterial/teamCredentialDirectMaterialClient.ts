@@ -1,6 +1,11 @@
+import type { StoredCredentials } from '@/persistence';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import { computeTeamCredentialSourceMemberKeyV1, materializeTeamCredentialDirectMaterialV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialDirectMaterialExpected, TeamCredentialDirectMaterialPayloadV1, TeamCredentialDirectMaterialStoredV1, TeamCredentialDirectMaterialOpenRequestV1, TeamCredentialDirectMaterialMineResponseV1, TeamCredentialErrorCodeV1 } from '@happier-dev/protocol/teams';
 import {
+  type TeamCredentialOperationRequestHeaders,
   fetchTeamCredentialDirectMaterial,
   TeamCredentialDirectMaterialHttpContractError,
   TeamCredentialDirectMaterialHttpTransportError,
@@ -24,11 +29,13 @@ export type TeamCredentialDirectMaterialOperationFailure = Readonly<{
 /** Secret-free carrier for a canonical Team resource operation refusal. */
 export class TeamCredentialDirectMaterialOperationError extends Error {
   readonly code: TeamCredentialErrorCodeV1;
+  readonly failureCause?: ActionFailureCauseV1;
 
-  constructor(error: TeamCredentialDirectMaterialOperationFailure) {
+  constructor(error: TeamCredentialDirectMaterialOperationFailure, cause?: unknown) {
     super(error.error);
     this.name = 'TeamCredentialDirectMaterialOperationError';
     this.code = error.error;
+    if (cause !== undefined) this.failureCause = projectActionFailureCauseV1(cause);
   }
 }
 
@@ -54,6 +61,7 @@ export type TeamCredentialDirectMaterialClient = Readonly<{
   open(input: TeamCredentialDirectMaterialOpenRequestV1 & Readonly<{
     teamId?: string;
     signal?: AbortSignal;
+    resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
   }>): Promise<
     | Readonly<{ ok: true; payload: TeamCredentialDirectMaterialPayloadV1; admittedResource?: AdmittedResource }>
     | Readonly<{ ok: false; reason: TeamCredentialDirectMaterialUnavailableReason }>
@@ -70,6 +78,7 @@ export function createTeamCredentialDirectMaterialClient(dependencies: Readonly<
   fetchCurrent(input: TeamCredentialDirectMaterialOpenRequestV1 & Readonly<{
     teamId?: string;
     signal?: AbortSignal;
+    resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
   }>): Promise<CurrentMaterialRead>;
   readRecipientEncryptionMaterial(signal?: AbortSignal): Promise<RecipientEncryptionMaterial>;
 }>): TeamCredentialDirectMaterialClient {
@@ -120,6 +129,7 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
   token: string;
   teamId?: string;
   serverUrl?: string;
+  resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
   readRecipientEncryptionMaterial(signal?: AbortSignal): Promise<RecipientEncryptionMaterial>;
 }>): TeamCredentialDirectMaterialClient {
   return createTeamCredentialDirectMaterialClient({
@@ -130,6 +140,7 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
       try {
         const result = await fetchTeamCredentialDirectMaterial({
           token: params.token,
+          resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders ?? params.resolvePlatformOperationRequestHeaders,
           teamId,
           resourceId: input.resourceId,
           request: {
@@ -162,6 +173,27 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
         }
         throw error;
       }
+    },
+  });
+}
+
+/** Requester composition shared by purpose services and retained operation material. */
+export function createRequesterTeamCredentialDirectMaterialClient(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
+  readAccountEncryptionMode(signal?: AbortSignal): Promise<ConnectedServiceAccountEncryptionMode>;
+}>): TeamCredentialDirectMaterialClient {
+  return createHttpTeamCredentialDirectMaterialClient({ token: input.credentials.token,
+    get serverUrl() { return input.serverHttpBaseUrl; },
+    resolvePlatformOperationRequestHeaders: input.resolvePlatformOperationRequestHeaders,
+    readRecipientEncryptionMaterial: async signal => {
+      const mode = await input.readAccountEncryptionMode(signal);
+      if (mode === 'plain') return { mode: 'plain' };
+      if (mode !== 'e2ee') return { mode: 'e2ee_unavailable' };
+      const encryption = input.credentials.encryption;
+      if (!encryption) return { mode: 'e2ee_unavailable' };
+      return { mode: 'e2ee', secretKeyOrSeed: resolveAccountContentSecretKey(encryption) };
     },
   });
 }

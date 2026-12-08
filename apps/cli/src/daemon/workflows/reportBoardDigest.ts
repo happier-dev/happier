@@ -1,0 +1,65 @@
+import type { NotificationsNotifyMeInputV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { ReportSnapshotV1Schema, type ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { captureWidgetDeclarativeSnapshotV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
+import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
+
+export type BoardDigestPreparation =
+  | Readonly<{ kind: 'ready'; artifactId: string; notification: NotificationsNotifyMeInputV1 }>
+  | Readonly<{ kind: 'failure'; errorCode: string }>;
+
+export type BoardDigestPreparationRequest = Readonly<{
+  boardId: string;
+  channels?: readonly string[];
+  asOf: string;
+  readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
+  readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
+  readResource(input: Readonly<{ path: string; ref: WidgetInstanceRefV1; resource: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>):
+    Promise<Readonly<{ kind: 'success'; output: unknown }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
+  persistSnapshot(snapshot: ReportSnapshotV1): Promise<Readonly<{ kind: 'success'; artifactId: string }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
+  renderArtifact(artifactId: string, snapshot: ReportSnapshotV1): Promise<Readonly<{ kind: 'success'; html: string; attachments: NonNullable<NotificationsNotifyMeInputV1['attachments']> }>
+    | Readonly<{ kind: 'failure'; errorCode: string }>>;
+}>;
+
+function readDefinition(instance: NonNullable<WorkBoardV1['widgets']>[number]['instance'], readArtifact: BoardDigestPreparationRequest['readWidgetDefinition']) {
+  if (instance.definition.kind === 'inline') return Promise.resolve(instance.definition.definition);
+  if (instance.definition.kind === 'artifact') return readArtifact(instance.definition.artifactId);
+  return Promise.resolve(null);
+}
+
+/**
+ * The native Action's one consumed vertical: read a canonical Board revision, freeze all machine-readable
+ * declarative Widget results, persist one immutable snapshot, then obtain its Home-rendered delivery body.
+ */
+export async function prepareBoardDigest(request: BoardDigestPreparationRequest): Promise<BoardDigestPreparation> {
+  const access = await request.readBoardAccess(request.boardId);
+  if (!access) return { kind: 'failure', errorCode: 'board_not_found' };
+
+  const widgets: ReportSnapshotV1['widgets'] = [];
+  for (const placement of access.board.widgets ?? []) {
+    const definition = await readDefinition(placement.instance, request.readWidgetDefinition);
+    const title = placement.instance.displayName ?? definition?.name ?? 'Widget';
+    if (!definition) {
+      widgets.push({ kind: 'failure', ref: placement.ref, title, errorCode: 'widget_definition_unavailable' });
+      continue;
+    }
+    const captured = await captureWidgetDeclarativeSnapshotV1({ definition, instance: placement.instance, surface: placement.ref.surface,
+      groupBindings: access.board.context, asOf: request.asOf, provenance: [{ label: 'Machine digest' }], readResource: request.readResource });
+    widgets.push(captured.kind === 'snapshot'
+      ? { kind: 'snapshot', ref: placement.ref, title, preview: captured.preview }
+      : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode });
+  }
+  const snapshot = ReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, revision: access.revision }, asOf: request.asOf, widgets });
+  const persisted = await request.persistSnapshot(snapshot);
+  if (persisted.kind === 'failure') return persisted;
+  const rendered = await request.renderArtifact(persisted.artifactId, snapshot);
+  if (rendered.kind === 'failure') return rendered;
+  return { kind: 'ready', artifactId: persisted.artifactId, notification: {
+    title: `${access.board.name} digest`, message: `${access.board.name} digest is ready.`, html: rendered.html,
+    ...(request.channels ? { channels: [...request.channels] } : {}), attachments: rendered.attachments,
+  } };
+}

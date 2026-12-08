@@ -1,0 +1,79 @@
+{
+  "dbw-1206-machine-sqlite": {
+    "basis": "Authenticated Machine Worktree SQLite, with a selected target and visible catalogue. Shared Home boot and plugin-host traffic have separate owners. Endpoint bytes round the required fixture envelope to the next KiB.",
+    "responseBytes": "responseBodyWireBytes",
+    "operations": [
+      {
+        "id": "target-admission",
+        "consumer": "Workbench connection descriptor",
+        "reason": "security",
+        "why": "One proof for the mounted connection watch. On the finite fallback route, admit the single target snapshot dispatch.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
+            "count": 1,
+            "bytes": 6144
+          }
+        ]
+      },
+      {
+        "id": "target-snapshot",
+        "consumer": "Workbench connection descriptor",
+        "reason": "correctness",
+        "why": "Consume the initial descriptor from the live watch. Allow one finite read on the fallback route.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke",
+            "count": 1,
+            "bytes": 10240
+          }
+        ]
+      },
+      {
+        "id": "data-reads",
+        "consumer": "Workbench Data and Catalogue",
+        "reason": "feature",
+        "why": "The rail needs schemas and the expanded relation page. The grid needs structure and rows. Allow one exact header lookup when a catalogue page cannot supply the header.",
+        "rpc": [
+          {
+            "endpoint": "RPC daemon.plugins.structuredMessages.actions.execute",
+            "count": 5,
+            "bytes": 15360
+          }
+        ]
+      }
+    ]
+  },
+  "dbw-1206-environment-postgresql": {
+    "basis": "Authenticated Environment PostgreSQL, with a selected Data Target Link and visible catalogue. Shared Home placement and plugin-host traffic have separate owners. Endpoint bytes sum the necessary envelopes rounded to the next KiB.",
+    "responseBytes": "responseBodyWireBytes",
+    "operations": [
+      {
+        "id": "execution-admission",
+        "consumer": "Workbench Environment Action executions",
+        "reason": "security",
+        "why": "One proof per required invocation. Do not mint a follow-up descriptor proof after live watch admission. An exact fallback relation lookup carries its own proof.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke/execution-authorization",
+            "count": 6,
+            "bytes": 31744
+          }
+        ]
+      },
+      {
+        "id": "data-reads",
+        "consumer": "Workbench Data and Catalogue",
+        "reason": "feature",
+        "why": "Consume the target snapshot from live watch admission. A finite fallback can read it once. Schemas, the expanded relation catalogue, structure and the bounded row page each serve the visible Workbench. Allow one exact lookup when the catalogue lacks relation header fields.",
+        "http": [
+          {
+            "endpoint": "POST /v1/actions/action.invoke",
+            "count": 6,
+            "bytes": 82944
+          }
+        ]
+      }
+    ]
+  }
+}

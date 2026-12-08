@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  designAddedViewport,
+  designEditedViewport,
+  designMarkupHandoff,
+  designSocialLaunch,
+  designToggledViewports,
+  designThemeModesWithDark,
+} from './designWorkIntents.js';
+
+const light = {
+  id: 'light',
+  name: 'Light',
+  kind: 'light',
+  tokens: { '--sc-background': '#FBF8F3', '--sc-accent': '#E2603A' },
+} as const;
+
+describe('Add Dark mode', () => {
+  it('adds one Dark mode that starts from the light values, and nothing once a Dark mode exists', () => {
+    const modes = designThemeModesWithDark({ themeModes: [light] });
+    expect(modes).toEqual([
+      light,
+      { id: 'dark', name: 'Dark', kind: 'dark', tokens: light.tokens },
+    ]);
+    expect(designThemeModesWithDark({ themeModes: modes! })).toBeNull();
+    expect(
+      designThemeModesWithDark({
+        themeModes: [{ ...light, id: 'dark', kind: 'custom' }],
+      })?.at(-1)?.id,
+    ).toBe('dark-2');
+  });
+});
+
+describe('Formats', () => {
+  const story = { id: 'social-story-reel', name: 'Story and Reel cover', width: 1080, height: 1920 };
+  const custom = { id: 'poster', name: 'Poster', width: 1500, height: 2000 };
+
+  it('adds a preset, removes an unpinned size, and keeps a size a frame is drawn in and the last size', () => {
+    expect(designToggledViewports({ viewports: [custom], frames: {} }, story.id)).toEqual([custom, story]);
+    expect(designToggledViewports({ viewports: [custom, story], frames: {} }, story.id)).toEqual([custom]);
+    expect(designToggledViewports({ viewports: [custom], frames: {} }, custom.id)).toBeNull();
+    expect(designToggledViewports({ viewports: [custom, story], frames: { card: { viewportId: 'poster' } } }, custom.id)).toBeNull();
+    expect(designToggledViewports({ viewports: [custom], frames: {} }, 'unknown')).toBeNull();
+  });
+});
+
+describe('Custom sizes', () => {
+  const poster = { id: 'poster', name: 'Poster', width: 1500, height: 2000 };
+  const story = { id: 'social-story-reel', name: 'Story and Reel cover', width: 1080, height: 1920 };
+
+  it('adds a size with an id that is free, edits only custom sizes, and ignores an incomplete size', () => {
+    const work = { viewports: [poster, { ...poster, id: 'vp-1500x500' }], frames: {} };
+    expect(designAddedViewport({ name: ' Banner ', width: 1500, height: 500 })(work)?.at(-1)).toEqual({
+      id: 'vp-1500x500-2', name: 'Banner', width: 1500, height: 500 });
+    expect(designAddedViewport({ name: 'Banner', width: 0, height: 500 })(work)).toBeNull();
+    expect(designEditedViewport('poster', { name: 'Poster', width: 1600, height: 2000 })({ viewports: [poster], frames: {} }))
+      .toEqual([{ ...poster, width: 1600 }]);
+    expect(designEditedViewport('poster', poster)({ viewports: [poster], frames: {} })).toBeNull();
+    expect(designEditedViewport(story.id, { ...story, width: 1 })({ viewports: [story], frames: {} })).toBeNull();
+  });
+});
+
+describe('Draw → Send', () => {
+  it('sends the note and each marked area to the configured Session', () => {
+    const { actionId, input } = designMarkupHandoff({
+      title: 'Launch card',
+      artifactId: 'work-1',
+      note: ' Make the headline bigger ',
+      strokes: [
+        {
+          points: [
+            [10, 20],
+            [110, 60],
+          ],
+          width: 4,
+        },
+        { points: [], width: 4 },
+      ],
+    });
+    expect(actionId).toBe('session.input.handoff');
+    expect(input).toMatchObject({
+      v: 1,
+      sessionChoice: { kind: 'configured' },
+      delivery: 'configured',
+      input: {
+        text: 'Change "Launch card" (Design Work work-1): Make the headline bigger\nMarked areas (x,y width×height in design pixels): 10,20 100×40.',
+      },
+    });
+  });
+});
+
+describe('Send to Social', () => {
+  const revision = { headerVersion: 1, bodyVersion: 7 };
+  const capture = {
+    artifactRef: { serverId: 'home', artifactId: 'png-1', revision },
+    digest: 'c'.repeat(64),
+    byteSize: 1024,
+    mime: 'image/png',
+    placement: 'mounted',
+    width: 1080,
+    height: 1350,
+  };
+
+  it('hands Social each saved capture with its reported digest and alt text', () => {
+    expect(
+      designSocialLaunch([
+        { result: capture, altText: ' Launch card ' },
+        { result: { ...capture, byteSize: 2048 } },
+      ]),
+    ).toEqual({
+      compose: {
+        media: [
+          {
+            artifactId: 'png-1',
+            artifactRevision: revision,
+            sha256: 'c'.repeat(64),
+            mimeType: 'image/png',
+            size: 1024,
+            altText: 'Launch card',
+          },
+          {
+            artifactId: 'png-1',
+            artifactRevision: revision,
+            sha256: 'c'.repeat(64),
+            mimeType: 'image/png',
+            size: 2048,
+          },
+        ],
+      },
+    });
+  });
+
+  it('hands the post text typed before Design visual back with the images, and no text key without one', () => {
+    expect(designSocialLaunch([{ result: capture }], 'Lumen 1.43 ships today.')).toEqual({
+      compose: {
+        text: 'Lumen 1.43 ships today.',
+        media: [{ artifactId: 'png-1', artifactRevision: revision, sha256: 'c'.repeat(64), mimeType: 'image/png', size: 1024 }],
+      },
+    });
+    expect(designSocialLaunch([{ result: capture }], '  ')).not.toHaveProperty('compose.text');
+  });
+
+  it('hands over nothing when a capture has no saved Artifact or no digest', () => {
+    const { digest: _digest, ...undigested } = capture;
+    expect(designSocialLaunch([{ result: undigested }])).toBeNull();
+    expect(
+      designSocialLaunch([
+        { result: { ...capture, artifactRef: undefined, imageRef: {} } },
+      ]),
+    ).toBeNull();
+    expect(designSocialLaunch([])).toBeNull();
+  });
+});

@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import type { ActionId } from '@happier-dev/protocol';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveReviewEngineTarget } from '@/sync/domains/reviews/reviewEngineCatalog';
@@ -11,9 +12,9 @@ import { useMachinePresenceSummary } from '@/components/sessions/model/useMachin
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { useSettings } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -21,6 +22,8 @@ import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useDetachedExecutionRunProtocolSupport } from './useDetachedExecutionRunProtocolSupport';
 import { admitExecutionRunLaunchTarget, isExecutionRunSessionProfileReady } from './executionRunLaunchAdmission';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readAppliedModelSelection } from '@/sync/domains/models/describeEffectiveModelMode';
@@ -38,10 +41,10 @@ import { t } from '@/text';
 
 /** Exact Account, Session and Machine admission shared by every Run launcher presentation. */
 export function useExecutionRunLaunchContext(sessionId: string | null, serverId: string | null,
-    workspace?: Readonly<{ machineId: string; cwd: string }>) {
+    workspace?: Readonly<{ machineId: string; cwd: string }>, detachedProtocolRequired = sessionId === null) {
     const storedSession = useSessionViewShellSession(sessionId ?? '', serverId);
     const session = sessionId ? storedSession : null;
-    const activeSettings = useSettings();
+    const activeSettings = useSettingsValues(['backendEnabledByTargetKey', 'secrets', 'executionRunsNotifyParentOnCompletionDefault']);
     const activeSettingsScope = useAccountSettingsScope();
     const requestedServerIds = React.useMemo(() => [serverId], [serverId]);
     const accountBindings = useServerCredentialAccountScopeBindings(requestedServerIds);
@@ -51,6 +54,13 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const { snapshot: acpCatalog } = useAcpCatalog(accountBinding?.scope ?? null);
     const acpCatalogReady = acpCatalog?.catalog.status === 'ready' && !acpCatalog.stale;
     const acpCatalogSnapshot = acpCatalogReady ? acpCatalog.catalog : undefined;
+    const readExactSettings = React.useCallback(() => {
+        if (!accountBinding?.isCurrent()) return null;
+        const current = storage.getState();
+        if (current.settingsScope && areAccountSettingsScopesEqual(current.settingsScope, accountBinding.scope)) return current.settings;
+        const persisted = loadAccountSettings(accountBinding.scope);
+        return persisted.version === null ? null : settingsParse(persisted.settings);
+    }, [accountBinding]);
     const exactSettings = React.useMemo(() => {
         if (!accountBinding?.isCurrent()) return null;
         if (activeSettingsScope && areAccountSettingsScopesEqual(activeSettingsScope, accountBinding.scope)) return activeSettings;
@@ -73,7 +83,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         if (metadata?.sessionModelsV1?.activeSelectionV1 !== undefined) return {
             model: disposition.lastAppliedSelection, route: disposition.lastAppliedRouteSelection,
         };
-        // Older metadata carries only the last accepted turn's model; it cannot assert a Team source.
+        // Retained 0.2 metadata can carry only its legacy applied model; it cannot assert a Team source.
         const model = readAppliedModelSelection(target);
         return { model, route: model };
     }, [session, backendTarget, defaultBackend?.defaultAgentId]);
@@ -127,26 +137,35 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         machineId, serverId, accountScope: accountBinding?.scope ?? null, settings, enabled: session?.active === false });
     const sessionReachability = useSessionMachineReachability(sessionId ?? '', serverId);
     const machineReachable = sessionId ? sessionReachability.machineReachable : workspaceMachine.reachability === 'reachable';
-    const accountLifetime = React.useMemo(() => {
-        if (!accountBinding) return null;
-        const scope = createServerAccountScope(accountBinding.serverId, accountBinding.accountId);
-        return scope ? { scope, isCurrent: accountBinding.isCurrent, onRetire: accountBinding.onRetire } : null;
-    }, [accountBinding]);
+    const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId });
+    const detachedProtocol = useDetachedExecutionRunProtocolSupport(
+        detachedProtocolRequired && executionRunsEnabled === true && machineReachable ? machineId : null,
+        accountBinding?.scope ?? null,
+    );
+    const accountLifetime = accountBinding;
     const executorOptions = React.useMemo(() => ({ resolveServerIdForSessionId: () => serverId }), [serverId]);
     const executor = useMountedActionExecution(accountBinding?.scope, { executorOptions });
     const admitExactTarget = React.useCallback(async (requires: Readonly<{
         secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean;
     }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[]) => {
-        await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings, settings, accountLifetime,
+        const currentSettings = readExactSettings();
+        await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime,
             signal: executor.getSignal(),
             ...(workspace ? { cwd: workspace.cwd } : {}),
             machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, resumeCapabilityOptions,
-            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId });
-    }, [session, exactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, resumeCapabilityOptions, defaultBackend, settings, workspace?.cwd, executor.getSignal]);
+            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, detachedProtocolObservation: detachedProtocol });
+    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
+    // The start and unsaved authoring copy share the exact selected placement.
+    const prepareStartInput = React.useCallback((actionId: ActionId, input: Record<string, unknown>) => ({
+        ...input,
+        ...(sessionId !== null || actionId === 'execution.run.start' ? { sessionId } : {}),
+        ...(sessionId === null && actionId === 'review.start' ? { target: { kind: 'detached' } } : {}),
+        ...(sessionId === null && workspace ? { cwd: workspace.cwd } : {}),
+    }), [sessionId, workspace?.cwd]);
     const startAction = React.useCallback(async (actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
         launchOrigin?: ExecutionRunLaunchOrigin) => {
         const rawTargets = actionId === 'execution.run.start' ? [input.backendTarget]
-            : actionId === 'review.start' ? input.engineIds : input.backendTargetKeys;
+            : actionId === 'review.start' ? readReviewLauncherEngineIds(input) : input.backendTargetKeys;
         const runBackendTargets = Array.isArray(rawTargets) ? rawTargets.flatMap((value) => {
             if (actionId === 'execution.run.start') {
                 const target = PersistedBackendTargetRefV2Schema.safeParse(value);
@@ -160,19 +179,18 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
                 return [];
             }
         }) : [];
-        await admitExactTarget({ secretReferenceOverlay: input.secretReferenceOverlay !== undefined,
-            teamCredentialModel: input.teamCredentialModel !== undefined, roleBinding: input.roleId !== undefined }, readinessOperationId, runBackendTargets);
-        // `execution.run.start` names a rowless Run with an explicit null Session; the fan-out Actions (a detached
-        // review carries `target: { kind: 'detached' }`) take no Session key at all.
-        return executor.execute(actionId, { ...input, ...(sessionId !== null || actionId === 'execution.run.start' ? { sessionId } : {}),
-            ...(sessionId === null && workspace ? { cwd: workspace.cwd } : {}) },
+        const reviewers = actionId === 'review.start' ? readReviewLauncherReviewers(input) : [];
+        await admitExactTarget({ secretReferenceOverlay: input.secretReferenceOverlay !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.secretReferenceOverlay !== undefined),
+            teamCredentialModel: input.teamCredentialModel !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.teamCredentialModel !== undefined),
+            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets);
+        return executor.execute(actionId, prepareStartInput(actionId, input),
             { ...(sessionId ? { defaultSessionId: sessionId } : {}),
                 ...(machineId ? { executionRunTargetMachineId: machineId } : {}),
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
-    }, [admitExactTarget, executor.execute, machineId, sessionId, workspace?.machineId, workspace?.cwd]);
-    return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, admitExactTarget, startAction,
+    }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
+    return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
+        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, admitExactTarget, prepareStartInput, startAction,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

@@ -1,6 +1,7 @@
-type WorkspaceRepositoryDirectoryRevisionListener = () => void;
+type WorkspaceRepositoryDirectoryChange = Readonly<{ reason?: 'recovery'; directoryPath?: string }>;
+type WorkspaceRepositoryDirectoryRevisionListener = (change: WorkspaceRepositoryDirectoryChange) => void;
 
-const workspaceRepositoryDirectoryRevisions = new Map<string, number>();
+const workspaceRepositoryDirectoryRevisions = new Map<string, Readonly<{ revision: number; reason?: 'recovery' }>>();
 const workspaceRepositoryDirectoryListeners = new Map<string, Set<WorkspaceRepositoryDirectoryRevisionListener>>();
 
 function normalizeWorkspaceCacheKey(workspaceCacheKey: string | null | undefined): string {
@@ -10,7 +11,12 @@ function normalizeWorkspaceCacheKey(workspaceCacheKey: string | null | undefined
 export function getWorkspaceRepositoryDirectoryRevision(workspaceCacheKey: string | null | undefined): number {
     const key = normalizeWorkspaceCacheKey(workspaceCacheKey);
     if (!key) return 0;
-    return workspaceRepositoryDirectoryRevisions.get(key) ?? 0;
+    return workspaceRepositoryDirectoryRevisions.get(key)?.revision ?? 0;
+}
+
+export function isWorkspaceRepositoryDirectoryRecovery(workspaceCacheKey: string, revision: number): boolean {
+    const current = workspaceRepositoryDirectoryRevisions.get(workspaceCacheKey);
+    return current?.revision === revision && current.reason === 'recovery';
 }
 
 export function subscribeWorkspaceRepositoryDirectoryRevision(
@@ -37,17 +43,25 @@ export function subscribeWorkspaceRepositoryDirectoryRevision(
     };
 }
 
-export function markWorkspaceRepositoryDirectoryChanged(workspaceCacheKey: string | null | undefined): void {
+/** Every mounted tree re-reads: what it showed belonged to an Account that left. */
+export function markMountedWorkspaceRepositoryDirectoriesChanged(): void {
+    for (const key of [...workspaceRepositoryDirectoryListeners.keys()]) markWorkspaceRepositoryDirectoryChanged(key);
+}
+
+export function markWorkspaceRepositoryDirectoryChanged(
+    workspaceCacheKey: string | null | undefined,
+    change: WorkspaceRepositoryDirectoryChange = {},
+): void {
     const key = normalizeWorkspaceCacheKey(workspaceCacheKey);
     if (!key) return;
 
-    const currentRevision = workspaceRepositoryDirectoryRevisions.get(key) ?? 0;
+    const currentRevision = workspaceRepositoryDirectoryRevisions.get(key)?.revision ?? 0;
     const nextRevision = currentRevision >= Number.MAX_SAFE_INTEGER ? 1 : currentRevision + 1;
-    workspaceRepositoryDirectoryRevisions.set(key, nextRevision);
+    workspaceRepositoryDirectoryRevisions.set(key, { revision: nextRevision, reason: change.reason });
 
     const listeners = workspaceRepositoryDirectoryListeners.get(key);
     if (!listeners) return;
     for (const listener of Array.from(listeners)) {
-        listener();
+        listener(change);
     }
 }

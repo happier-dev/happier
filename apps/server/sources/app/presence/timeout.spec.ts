@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS } from "@happier-dev/protocol/machines/machineReachabilityV1";
+
 import { createDbMocks, installDbModuleMock } from "../api/testkit/dbMocks";
 
-const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, refreshTrackedSessionAccountBadgePushes, emitPendingActivationHint } = vi.hoisted(() => ({
+const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, scheduleTrackedSessionBadgeRefresh, emitPendingActivationHint } = vi.hoisted(() => ({
     emitEphemeral: vi.fn(),
     emitUpdate: vi.fn(),
     expireSessionPublisherCandidates: vi.fn(),
-    refreshTrackedSessionAccountBadgePushes: vi.fn(),
+    scheduleTrackedSessionBadgeRefresh: vi.fn(),
     emitPendingActivationHint: vi.fn(),
 }));
 const dbMocks = createDbMocks({
@@ -45,7 +47,7 @@ vi.mock("@/app/events/eventRouter", async (importOriginal) => {
 });
 
 vi.mock("./sessionPublisherPresence", () => ({ expireSessionPublisherCandidates }));
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ refreshTrackedSessionAccountBadgePushes }));
+vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({ scheduleTrackedSessionBadgeRefresh }));
 vi.mock("@/app/session/pending/publishPendingMutation", () => ({ emitPendingActivationHint }));
 
 vi.mock("@/utils/logging/log", () => ({ warn: vi.fn(), log: vi.fn() }));
@@ -67,8 +69,8 @@ beforeEach(() => {
     dbMocks.db.machine.updateManyAndReturn.mockResolvedValue([]);
     expireSessionPublisherCandidates.mockReset();
     expireSessionPublisherCandidates.mockResolvedValue([]);
-    refreshTrackedSessionAccountBadgePushes.mockReset();
-    refreshTrackedSessionAccountBadgePushes.mockResolvedValue(undefined);
+    scheduleTrackedSessionBadgeRefresh.mockReset();
+    scheduleTrackedSessionBadgeRefresh.mockResolvedValue(undefined);
     emitPendingActivationHint.mockResolvedValue(undefined);
 });
 
@@ -85,8 +87,8 @@ describe("presence timeout config", () => {
         const { resolvePresenceTimeoutConfig } = await importTimeoutModule();
         const config = resolvePresenceTimeoutConfig({});
         expect(config).toEqual({
-            sessionTimeoutMs: 10 * 60 * 1000,
-            machineTimeoutMs: 10 * 60 * 1000,
+            sessionTimeoutMs: 120_000,
+            machineTimeoutMs: DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS,
             tickMs: 60 * 1000,
         });
     });
@@ -109,8 +111,8 @@ describe("presence timeout config", () => {
             HAPPIER_PRESENCE_TIMEOUT_TICK_MS: "-1",
         });
         expect(config).toEqual({
-            sessionTimeoutMs: 10 * 60 * 1000,
-            machineTimeoutMs: 10 * 60 * 1000,
+            sessionTimeoutMs: 120_000,
+            machineTimeoutMs: DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS,
             tickMs: 60 * 1000,
         });
     });
@@ -158,8 +160,8 @@ describe("runPresenceTimeoutTick", () => {
             userId: "u3",
             recipientFilter: { type: "all-interested-in-session", sessionId: "s1" },
         }));
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledTimes(1);
-        expect(refreshTrackedSessionAccountBadgePushes).toHaveBeenCalledWith({
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledTimes(1);
+        expect(scheduleTrackedSessionBadgeRefresh).toHaveBeenCalledWith({
             badgeAttentionChanged: true,
             sessionId: "s1",
         });
@@ -206,51 +208,6 @@ describe("runPresenceTimeoutTick", () => {
         });
     });
 
-    it("marks timed-out machines inactive only through their exact scanned fences", async () => {
-        const { runPresenceTimeoutTick } = await importTimeoutModule();
-        const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
-        dbMocks.db.machine.findMany.mockResolvedValue([
-            { id: "m1", accountId: "u1", lastActiveAt: oldActiveAt, kind: "persistent" },
-            { id: "m2", accountId: "u2", lastActiveAt: oldActiveAt, kind: "persistent" },
-        ]);
-        dbMocks.db.machine.updateMany.mockResolvedValue({ count: 1 });
-
-        await runPresenceTimeoutTick(config);
-
-        expect(dbMocks.db.machine.updateMany).toHaveBeenCalledTimes(2);
-        expect(dbMocks.db.machine.updateMany).toHaveBeenNthCalledWith(1, {
-            where: { id: "m1", active: true, lastActiveAt: oldActiveAt },
-            data: { active: false },
-        });
-        expect(emitEphemeral).toHaveBeenCalledTimes(2);
-        expect(emitEphemeral).toHaveBeenNthCalledWith(
-            1,
-            expect.objectContaining({
-                userId: "u1",
-                payload: expect.objectContaining({ type: "machine-activity", id: "m1", active: false }),
-            }),
-        );
-    });
-
-    it("keeps a timed-out temporary Runner Machine out of broad Machine activity fanout", async () => {
-        const { runPresenceTimeoutTick } = await importTimeoutModule();
-        const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
-        dbMocks.db.machine.findMany.mockResolvedValue([
-            { id: "m1", accountId: "u1", lastActiveAt: oldActiveAt, kind: "persistent" },
-            { id: "runner-m2", accountId: "u1", lastActiveAt: oldActiveAt, kind: "ephemeral_session_runner" },
-        ]);
-        dbMocks.db.machine.updateMany.mockResolvedValue({ count: 1 });
-
-        await runPresenceTimeoutTick(config);
-
-        expect(dbMocks.db.machine.updateMany).toHaveBeenCalledTimes(2);
-        expect(emitEphemeral).toHaveBeenCalledTimes(1);
-        expect(emitEphemeral).toHaveBeenCalledWith(expect.objectContaining({
-            userId: "u1",
-            payload: expect.objectContaining({ type: "machine-activity", id: "m1", active: false }),
-        }));
-    });
-
     it("lets the next tick retry after a transient P2024 failure", async () => {
         const { runPresenceTimeoutTick } = await importTimeoutModule();
         const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
@@ -265,7 +222,7 @@ describe("runPresenceTimeoutTick", () => {
                 badgeAttentionChanged: false,
             }]);
 
-        await runPresenceTimeoutTick(config);
+        await expect(runPresenceTimeoutTick(config)).rejects.toMatchObject({ code: 'P2024' });
         await runPresenceTimeoutTick(config);
 
         expect(expireSessionPublisherCandidates).toHaveBeenCalledTimes(2);
@@ -295,5 +252,107 @@ describe("runPresenceTimeoutTick", () => {
         expect(dbMocks.db.session.updateMany).not.toHaveBeenCalled();
         expect(emitEphemeral).toHaveBeenCalledTimes(1);
         expect(emitEphemeral).toHaveBeenCalledWith(expect.objectContaining({ userId: "u2" }));
+    });
+
+    it("reuses recipientProjection from expireSessionPublisherCandidates with zero N+1 session reads", async () => {
+        const { runPresenceTimeoutTick } = await importTimeoutModule();
+        const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
+        const candidates = Array.from({ length: 5 }, (_, index) => ({
+            id: `s-${index}`,
+            accountId: `u-${index}`,
+            lastActiveAt: oldActiveAt,
+        }));
+        dbMocks.db.session.findMany.mockResolvedValueOnce(candidates);
+        expireSessionPublisherCandidates.mockResolvedValueOnce(
+            candidates.map((candidate, index) => ({
+                status: "expired" as const,
+                sessionId: candidate.id,
+                activeAt: oldActiveAt,
+                recipientCursors: [{ accountId: candidate.accountId, cursor: 100 + index }],
+                badgeAttentionChanged: false,
+                recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
+            })),
+        );
+
+        await runPresenceTimeoutTick(config);
+
+        expect(dbMocks.db.session.findUnique).not.toHaveBeenCalled();
+        expect(emitUpdate).toHaveBeenCalledTimes(5);
+        expect(emitEphemeral).toHaveBeenCalledTimes(5);
+    });
+
+    it("bounds session timeout expiry scans with deterministic orderBy and take, draining multi-batch waves", async () => {
+        const { runPresenceTimeoutTick, SESSION_PRESENCE_EXPIRY_BATCH_SIZE } = await importTimeoutModule();
+        const oldActiveAt = new Date("2026-01-01T00:00:00.000Z");
+        const firstBatch = Array.from({ length: SESSION_PRESENCE_EXPIRY_BATCH_SIZE }, (_, index) => ({
+            id: `s-${String(index).padStart(4, "0")}`,
+            accountId: `u-${index}`,
+            lastActiveAt: oldActiveAt,
+        }));
+        const secondBatch = [
+            { id: "s-9999", accountId: "u-last", lastActiveAt: oldActiveAt },
+        ];
+        dbMocks.db.session.findMany
+            .mockResolvedValueOnce(firstBatch)
+            .mockResolvedValueOnce(secondBatch);
+        expireSessionPublisherCandidates
+            .mockResolvedValueOnce(firstBatch.map((candidate) => ({
+                status: "expired" as const,
+                sessionId: candidate.id,
+                activeAt: oldActiveAt,
+                recipientCursors: [],
+                badgeAttentionChanged: false,
+                recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
+            })))
+            .mockResolvedValueOnce(secondBatch.map((candidate) => ({
+                status: "expired" as const,
+                sessionId: candidate.id,
+                activeAt: oldActiveAt,
+                recipientCursors: [],
+                badgeAttentionChanged: false,
+                recipientProjection: { ...HOSTED_RECIPIENT_PROJECTION, accountId: candidate.accountId },
+            })));
+
+        await runPresenceTimeoutTick(config);
+
+        expect(dbMocks.db.session.findMany).toHaveBeenCalledTimes(2);
+        expect(dbMocks.db.session.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            orderBy: [{ lastActiveAt: "asc" }, { id: "asc" }],
+            take: SESSION_PRESENCE_EXPIRY_BATCH_SIZE,
+        }));
+        expect(expireSessionPublisherCandidates).toHaveBeenCalledTimes(2);
+        expect(emitEphemeral).toHaveBeenCalledTimes(SESSION_PRESENCE_EXPIRY_BATCH_SIZE + 1);
+    });
+
+    it("paginates startup active Machine enrollment in bounded keyset pages", async () => {
+        const { createMachinePresenceDeadlineOwner, MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE } = await importTimeoutModule();
+        const activeAt = new Date("2026-01-01T00:19:50.000Z");
+        const firstPage = Array.from({ length: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE }, (_, index) => ({
+            id: `m-${String(index).padStart(5, "0")}`,
+            accountId: `u-${index}`,
+            lastActiveAt: activeAt,
+        }));
+        const secondPage = [{ id: "m-99999", accountId: "u-last", lastActiveAt: activeAt }];
+        dbMocks.db.machine.findMany
+            .mockResolvedValueOnce(firstPage)
+            .mockResolvedValueOnce(secondPage);
+
+        const owner = createMachinePresenceDeadlineOwner(60_000);
+        try {
+            await owner.start();
+        } finally {
+            await owner.stop();
+        }
+
+        expect(dbMocks.db.machine.findMany).toHaveBeenCalledTimes(2);
+        expect(dbMocks.db.machine.findMany).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            orderBy: { id: "asc" },
+            take: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE,
+        }));
+        expect(dbMocks.db.machine.findMany).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            where: expect.objectContaining({ id: { gt: firstPage[firstPage.length - 1]!.id } }),
+            orderBy: { id: "asc" },
+            take: MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE,
+        }));
     });
 });

@@ -1,8 +1,26 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
-import { readMachineIrohEndpointAuthorityV1, MachineOperationProtocolCapabilitiesV1StoredReadSchema, type MachineOperationProtocolCapabilityNameV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readMachineIrohEndpointAuthorityV1, type MachineOperationProtocolCapabilityNameV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 export type MachineAvailabilityState = "available" | "revoked" | "replaced" | "missing";
+
+export const MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC = {
+    reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+} as const satisfies MachineAvailabilityDiagnosticV1;
+
+/** The stored observation is written by the managed Machine provider owner. */
+export function readManagedMachineDisconnectedDiagnostic(observation: unknown): MachineAvailabilityDiagnosticV1 | undefined {
+    const power = observation && typeof observation === 'object' && 'power' in observation ? observation.power : undefined;
+    if (power !== 'stopped' && power !== 'suspended') return undefined;
+    return { ...MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC, reason: power === 'stopped' ? 'machine_stopped' : 'machine_suspended' };
+}
+
+/** For admissions that require the published online observation. */
+export function readMachineOnlineAvailabilityDiagnostic(machine: Readonly<{ active: boolean }>, requireOnline?: boolean): MachineAvailabilityDiagnosticV1 | undefined {
+    return requireOnline === true && !machine.active
+        ? MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC : undefined;
+}
 
 export function classifyMachineAvailabilityState(
     machine: Readonly<{ revokedAt: Date | null; replacedByMachineId: string | null }> | null,
@@ -24,6 +42,20 @@ export async function readMachineAvailabilityState(params: Readonly<{
     return classifyMachineAvailabilityState(machine);
 }
 
+export async function readMachineAvailabilityStates(params: Readonly<{
+    accountId: string;
+    machineIds: readonly string[];
+}>): Promise<ReadonlyMap<string, MachineAvailabilityState>> {
+    const uniqueIds = [...new Set(params.machineIds)];
+    if (uniqueIds.length === 0) return new Map();
+    const machines = await db.machine.findMany({
+        where: { accountId: params.accountId, id: { in: uniqueIds } },
+        select: { id: true, revokedAt: true, replacedByMachineId: true },
+    });
+    const byId = new Map(machines.map(machine => [machine.id, machine]));
+    return new Map(uniqueIds.map(id => [id, classifyMachineAvailabilityState(byId.get(id) ?? null)]));
+}
+
 /**
  * Reads the sole server-visible current daemon Iroh identity. The authenticated
  * Machine socket replaces this complete projection and the server assigns its
@@ -32,10 +64,31 @@ export async function readMachineAvailabilityState(params: Readonly<{
 export async function readAvailableMachineIrohEndpointAuthority(params: Readonly<{
     accountId: string;
     machineId: string;
+    installationId?: string;
+    requiredCapability?: MachineOperationProtocolCapabilityNameV1;
+}>): Promise<MachineIrohEndpointAuthorityV1 | null> {
+    return readCurrentMachineIrohEndpointAuthority(params);
+}
+
+/** Transport identity only: the receiving prepared job owns filesystem access. */
+export async function readAvailableMachineIrohTransportEndpointAuthority(params: Readonly<{
+    machineId: string;
+}>): Promise<MachineIrohEndpointAuthorityV1 | null> {
+    return readCurrentMachineIrohEndpointAuthority(params);
+}
+
+async function readCurrentMachineIrohEndpointAuthority(params: Readonly<{
+    accountId?: string;
+    machineId: string;
+    installationId?: string;
     requiredCapability?: MachineOperationProtocolCapabilityNameV1;
 }>): Promise<MachineIrohEndpointAuthorityV1 | null> {
     const machine = await db.machine.findFirst({
-        where: { accountId: params.accountId, id: params.machineId },
+        where: {
+            id: params.machineId,
+            ...(params.accountId === undefined ? {} : { accountId: params.accountId }),
+            ...(params.installationId === undefined ? {} : { installationId: params.installationId }),
+        },
         select: {
             revokedAt: true,
             replacedByMachineId: true,
@@ -43,14 +96,24 @@ export async function readAvailableMachineIrohEndpointAuthority(params: Readonly
             operationProtocolCapabilitiesRevision: true,
         },
     });
-    if (classifyMachineAvailabilityState(machine) !== "available" || machine === null) return null;
-    if (params.requiredCapability) {
-        const capabilities = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(machine.operationProtocolCapabilities);
-        if (!capabilities.success || !capabilities.data[params.requiredCapability]) return null;
-    }
+    return projectAvailableMachineIrohEndpointAuthority(machine, params.requiredCapability);
+}
+
+/** Project the Machine owner's endpoint from an already scoped storage read. */
+export function projectAvailableMachineIrohEndpointAuthority(
+    machine: Readonly<{
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+        operationProtocolCapabilities: unknown;
+        operationProtocolCapabilitiesRevision: number | null;
+    }> | null,
+    requiredCapability?: MachineOperationProtocolCapabilityNameV1,
+): MachineIrohEndpointAuthorityV1 | null {
+    if (machine === null || classifyMachineAvailabilityState(machine) !== "available") return null;
     return readMachineIrohEndpointAuthorityV1({
         capabilities: machine.operationProtocolCapabilities,
         revision: machine.operationProtocolCapabilitiesRevision,
+        requiredCapability,
     });
 }
 

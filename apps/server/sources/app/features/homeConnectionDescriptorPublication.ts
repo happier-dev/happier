@@ -1,11 +1,12 @@
 import { HomeConnectionDescriptorV1Schema, HomeConnectionEndpointV1Schema, type HomeConnectionDescriptorV1, type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
-import { type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
+import { IrohRelayUrlsV1Schema, type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import {
     getHomeIrohEndpointState,
     readHomeIrohEndpointLifecycleState,
     type HomeIrohEndpointState,
 } from "@/app/iroh/homeIrohEndpoint";
+import { readHomeIrohEndpointConfigFromEnv } from "@/app/iroh/homeIrohEndpointConfig";
 import {
     getOrCreateServerIdentityId,
     readCachedServerIdentityIdForHotPath,
@@ -55,7 +56,50 @@ export type HomeDescriptorPublicationFacts = Readonly<{
     minimumOuterRevisionExclusive: number | null;
     persistedOuterRevisionOwner: HomeConnectionDescriptorContinuity | null;
     iroh: HomeIrohEndpointState;
+    /** Home-configured Iroh relay URLs distributed as lowest-precedence defaults for Machines. */
+    machineRelayUrls?: readonly string[];
 }>;
+
+/**
+ * Resolves the Home's configured Iroh relay URLs for Machine distribution,
+ * independent of whether the Home's own Iroh acceptor is active. Invalid relay
+ * env configuration fails closed on `machineRelayUrls` only so ordinary HTTPS
+ * Home descriptor publication continues unaffected.
+ */
+function resolveConfiguredMachineRelayUrls(env: NodeJS.ProcessEnv): readonly string[] | undefined {
+    let relayConfig: ReturnType<typeof readHomeIrohEndpointConfigFromEnv>;
+    try {
+        relayConfig = readHomeIrohEndpointConfigFromEnv(env);
+    } catch (error) {
+        log(
+            {
+                module: "iroh",
+                level: "warn",
+                diagnostic: "home_machine_relay_urls_invalid",
+                detail: error instanceof Error ? error.message : undefined,
+            },
+            "Ignoring invalid Home Iroh relay configuration for machineRelayUrls publication",
+        );
+        return undefined;
+    }
+    if (relayConfig.relayPolicy !== "automatic" || relayConfig.relayUrls.length === 0) {
+        return undefined;
+    }
+    const sorted = [...relayConfig.relayUrls].sort();
+    const parsed = IrohRelayUrlsV1Schema.safeParse(sorted);
+    if (!parsed.success) {
+        log(
+            {
+                module: "iroh",
+                level: "warn",
+                diagnostic: "home_machine_relay_urls_invalid",
+            },
+            "Ignoring Home Iroh relay URLs that failed protocol descriptor validation",
+        );
+        return undefined;
+    }
+    return parsed.data;
+}
 
 type RevisionOwnerState = Readonly<{
     revision: number;
@@ -92,6 +136,16 @@ let supersededLocalCandidate: Readonly<{
  * memory and disk to a higher revision carrying stale facts.
  */
 let publicationTransactionChain: Promise<void> = Promise.resolve();
+let pendingPublicationTransactions = 0;
+
+function enqueuePublicationTransaction<T>(run: () => Promise<T>): Promise<T> {
+    pendingPublicationTransactions += 1;
+    const turn = publicationTransactionChain.then(run);
+    publicationTransactionChain = turn.then(() => undefined, () => undefined);
+    return turn.finally(() => {
+        pendingPublicationTransactions = Math.max(0, pendingPublicationTransactions - 1);
+    });
+}
 
 /** Test-only reset of the in-process monotonic revision owner. */
 export function resetHomeConnectionDescriptorRevisionOwnerForTests(): void {
@@ -101,6 +155,7 @@ export function resetHomeConnectionDescriptorRevisionOwnerForTests(): void {
     continuityPrimeInFlight = null;
     supersededLocalCandidate = null;
     publicationTransactionChain = Promise.resolve();
+    pendingPublicationTransactions = 0;
 }
 
 /**
@@ -161,12 +216,14 @@ export function composeHomeConnectionDescriptor(
     }
     const iroh = facts.iroh.status === "active" && facts.iroh.snapshot ? facts.iroh.snapshot : null;
     const priorEndpointId = revisionOwner?.irohEndpointId;
-    // Starting, stopping, unavailable, failure, and an initial uncomposed
-    // observation say nothing about explicit operator retirement. If the last
-    // published set carried Iroh, publish nothing and preserve client state.
-    // Only the explicit `retired` lifecycle state may remove it.
+    // An in-progress transition does not settle the carrier set. A settled
+    // optional-carrier failure does: publish the remaining ingress without
+    // retiring its pinned EndpointId, so ordinary Home access stays available
+    // and recovery can rejoin only the original native identity.
     if (!iroh
         && facts.iroh.status !== "retired"
+        && facts.iroh.status !== "unavailable"
+        && facts.iroh.status !== "failed"
         && contentKeyCarriesIrohEndpoint(revisionOwner?.contentKey)) {
         return undefined;
     }
@@ -191,10 +248,14 @@ export function composeHomeConnectionDescriptor(
     }
     if (endpoints.length === 0) return undefined;
 
+    const machineRelayUrls = facts.machineRelayUrls && facts.machineRelayUrls.length > 0
+        ? [...facts.machineRelayUrls].sort()
+        : undefined;
     const contentKey = createHomeConnectionDescriptorContentKey({
         homeServerIdentityId,
         canonicalServerUrl,
         endpoints,
+        ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
     const revision = nextMonotonicOuterRevision({
         contentKey,
@@ -207,6 +268,7 @@ export function composeHomeConnectionDescriptor(
         canonicalServerUrl,
         revision,
         endpoints,
+        ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
     if (!parsed.success) return undefined;
     // An explicit retirement retires the identity with the endpoint: it is never published again,
@@ -321,19 +383,43 @@ function sameContinuity(
  */
 export async function readHomeConnectionDescriptor(params: Readonly<{
     env?: NodeJS.ProcessEnv;
+    /** Optional live environment resolver evaluated inside the serialized publication turn. */
+    resolveEnv?: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     visibility: HomeConnectionDescriptorVisibility;
     tx?: Tx;
     /** Narrow injected Iroh lifecycle boundary; production reads the live owner. */
     resolveIrohEndpointState?: () => HomeIrohEndpointState | Promise<HomeIrohEndpointState>;
 }>): Promise<HomeConnectionDescriptorV1 | undefined> {
-    const turn = publicationTransactionChain.then(async () => {
+    return await enqueuePublicationTransaction(async () => {
         return await readHomeConnectionDescriptorTransaction(params, false);
     });
-    publicationTransactionChain = turn.then(() => undefined, () => undefined);
-    const descriptor = await turn;
-    if (descriptor && params.visibility === "authenticated") committedDescriptor = descriptor;
-    return descriptor;
+}
+
+function projectMatchingCommittedDescriptor(
+    continuity: HomeConnectionDescriptorContinuity,
+    identity: string,
+    canonicalServerUrl: string,
+): HomeConnectionDescriptorV1 | undefined {
+    if (!committedDescriptor
+        || committedDescriptor.revision !== continuity.revision
+        || committedDescriptor.homeServerIdentityId !== identity
+        || createHomeConnectionDescriptorContentKey({
+            homeServerIdentityId: committedDescriptor.homeServerIdentityId,
+            canonicalServerUrl: committedDescriptor.canonicalServerUrl,
+            endpoints: committedDescriptor.endpoints,
+            ...(committedDescriptor.machineRelayUrls ? { machineRelayUrls: committedDescriptor.machineRelayUrls } : {}),
+        }) !== continuity.contentKey) {
+        return undefined;
+    }
+    return projectComposedHomeConnectionDescriptor(committedDescriptor, {
+        homeServerIdentityId: identity,
+        canonicalServerUrl,
+        publicServerUrl: null,
+        minimumOuterRevisionExclusive: null,
+        persistedOuterRevisionOwner: continuity,
+        iroh: { status: "unavailable", snapshot: null, failureReason: null },
+    }, "public");
 }
 
 /**
@@ -350,7 +436,16 @@ export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
     let continuity: HomeConnectionDescriptorContinuity | null;
     try {
         continuity = await params.continuityStore.read();
-    } catch {
+    } catch (error) {
+        log(
+            {
+                module: "iroh",
+                level: "warn",
+                diagnostic: "home_connection_descriptor_continuity_read_failed",
+                detail: error instanceof Error ? error.message : undefined,
+            },
+            "Public Home connection descriptor omitted: continuity read failed",
+        );
         return undefined;
     }
     if (!continuity) return undefined;
@@ -358,23 +453,9 @@ export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
     const identity = readCachedServerIdentityIdForHotPath(env);
     const canonicalServerUrl = resolveConfiguredCanonicalServerUrl(env);
     if (!identity || !canonicalServerUrl) return undefined;
-    if (committedDescriptor
-        && committedDescriptor.revision === continuity.revision
-        && createHomeConnectionDescriptorContentKey({
-            homeServerIdentityId: committedDescriptor.homeServerIdentityId,
-            canonicalServerUrl: committedDescriptor.canonicalServerUrl,
-            endpoints: committedDescriptor.endpoints,
-        }) === continuity.contentKey
-        && committedDescriptor.homeServerIdentityId === identity) {
-        return projectComposedHomeConnectionDescriptor(committedDescriptor, {
-            homeServerIdentityId: identity,
-            canonicalServerUrl,
-            publicServerUrl: null,
-            minimumOuterRevisionExclusive: null,
-            persistedOuterRevisionOwner: continuity,
-            iroh: { status: "unavailable", snapshot: null, failureReason: null },
-        }, "public");
-    }
+    const cachedProjection = projectMatchingCommittedDescriptor(continuity, identity, canonicalServerUrl);
+    if (cachedProjection) return cachedProjection;
+
     const iroh = await (params.resolveIrohEndpointState ? params.resolveIrohEndpointState() : getHomeIrohEndpointState());
     const activeIroh = iroh.status === "active" && iroh.snapshot ? iroh.snapshot : null;
     const endpoints: HomeConnectionEndpointV1[] = [];
@@ -382,18 +463,71 @@ export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
     if (https) endpoints.push(https);
     if (activeIroh) endpoints.push({ kind: "iroh", ...activeIroh.endpoint });
     if (endpoints.length === 0) return undefined;
+    const machineRelayUrls = resolveConfiguredMachineRelayUrls(env);
     const contentKey = createHomeConnectionDescriptorContentKey({
         homeServerIdentityId: identity,
         canonicalServerUrl,
         endpoints,
+        ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
-    if (contentKey !== continuity.contentKey) return undefined;
+    if (contentKey !== continuity.contentKey) {
+        // Never write continuity from a public probe. If a server-owned publication
+        // is already in flight (for example, triggered by an active endpoint state
+        // change observed above), await its commit and project the committed result.
+        let awaitedInFlightPublication = false;
+        if (pendingPublicationTransactions > 0) {
+            awaitedInFlightPublication = true;
+            for (let attempt = 0; attempt < 2 && pendingPublicationTransactions > 0; attempt += 1) {
+                await publicationTransactionChain;
+            }
+            try {
+                const refreshedContinuity = await params.continuityStore.read();
+                if (refreshedContinuity) {
+                    const refreshedProjection = projectMatchingCommittedDescriptor(
+                        refreshedContinuity,
+                        identity,
+                        canonicalServerUrl,
+                    );
+                    if (refreshedProjection) return refreshedProjection;
+                    continuity = refreshedContinuity;
+                }
+            } catch (error) {
+                log(
+                    {
+                        module: "iroh",
+                        level: "warn",
+                        diagnostic: "home_connection_descriptor_continuity_read_failed",
+                        detail: error instanceof Error ? error.message : undefined,
+                    },
+                    "Public Home connection descriptor omitted: continuity re-read failed after in-flight publication",
+                );
+                return undefined;
+            }
+        }
+        log(
+            {
+                module: "iroh",
+                level: "warn",
+                diagnostic: "home_connection_descriptor_continuity_mismatch",
+                continuityRevision: continuity.revision,
+                continuityCarriesIroh: contentKeyCarriesIrohEndpoint(continuity.contentKey),
+                observedCarriesIroh: activeIroh !== null,
+                irohStatus: iroh.status,
+                hasCommittedDescriptor: committedDescriptor !== null,
+                committedRevision: committedDescriptor?.revision ?? null,
+                awaitedInFlightPublication,
+            },
+            "Public Home connection descriptor omitted: current endpoint facts do not match committed continuity",
+        );
+        return undefined;
+    }
     const parsed = HomeConnectionDescriptorV1Schema.safeParse({
         v: 1,
         homeServerIdentityId: identity,
         canonicalServerUrl,
         revision: continuity.revision,
         endpoints,
+        ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
     return parsed.success
         ? projectComposedHomeConnectionDescriptor(parsed.data, {
@@ -418,14 +552,12 @@ export async function readRequiredAuthenticatedHomeConnectionDescriptor(params: 
     tx?: Tx;
     resolveIrohEndpointState?: () => HomeIrohEndpointState | Promise<HomeIrohEndpointState>;
 }>): Promise<HomeConnectionDescriptorV1 | undefined> {
-    const turn = publicationTransactionChain.then(async () => {
+    return await enqueuePublicationTransaction(async () => {
         return await readHomeConnectionDescriptorTransaction({
             ...params,
             visibility: "authenticated",
         }, true);
     });
-    publicationTransactionChain = turn.then(() => undefined, () => undefined);
-    return await turn;
 }
 
 /**
@@ -456,9 +588,11 @@ export function readPreparedHomeCredentialDestination(params: Readonly<{
     const https = httpsEndpointFromIngress(resolveConfiguredPublicServerUrl(params.env) ?? null);
     if (https) endpoints.push(https);
     if (iroh.status === "active" && iroh.snapshot) endpoints.push({ kind: "iroh", ...iroh.snapshot.endpoint });
+    const machineRelayUrls = resolveConfiguredMachineRelayUrls(params.env);
     const descriptor = HomeConnectionDescriptorV1Schema.safeParse({
         v: 1, homeServerIdentityId: identity, canonicalServerUrl,
         revision: params.prepared.revision, endpoints,
+        ...(machineRelayUrls ? { machineRelayUrls } : {}),
     });
     return descriptor.success ? descriptor.data : undefined;
 }
@@ -484,14 +618,14 @@ export async function reserveRelocatedHomeConnectionDescriptor(params: Readonly<
         throw new HomeConnectionDescriptorPublicationUnavailableError();
     }
     // This explicit stopped relocation selects the destination's carrier set.
-    // A null endpoint allows only configured HTTPS ingress; ordinary lifecycle
-    // unavailability still cannot retire an incumbent Iroh publication.
+    // A null endpoint explicitly retires the native identity. Ordinary carrier
+    // failures only withdraw its route and keep the pinned identity recoverable.
     const iroh: HomeIrohEndpointState = params.irohEndpoint ? {
         status: "active",
         snapshot: { endpoint: params.irohEndpoint },
         failureReason: null,
     } : { status: "retired", snapshot: null, failureReason: null };
-    const turn = publicationTransactionChain.then(async () => await readHomeConnectionDescriptorTransaction({
+    const descriptor = await enqueuePublicationTransaction(async () => await readHomeConnectionDescriptorTransaction({
         env: params.env,
         continuityStore: params.continuityStore,
         visibility: "authenticated",
@@ -499,14 +633,28 @@ export async function reserveRelocatedHomeConnectionDescriptor(params: Readonly<
         publicationIdentity: { homeServerIdentityId, canonicalServerUrl },
         minimumOuterRevisionExclusive: params.minimumOuterRevisionExclusive,
     }, true));
-    publicationTransactionChain = turn.then(() => undefined, () => undefined);
-    const descriptor = await turn;
     if (!descriptor) throw new HomeConnectionDescriptorPublicationUnavailableError();
     return descriptor;
 }
 
+function commitDescriptorAndProject(
+    composed: HomeConnectionDescriptorV1,
+    committedRevision: number,
+    facts: HomeDescriptorPublicationFacts,
+    visibility: HomeConnectionDescriptorVisibility,
+): HomeConnectionDescriptorV1 | undefined {
+    const committed = committedRevision === composed.revision
+        ? composed
+        : { ...composed, revision: committedRevision };
+    if (committed.homeServerIdentityId === facts.homeServerIdentityId) {
+        committedDescriptor = committed;
+    }
+    return projectComposedHomeConnectionDescriptor(committed, facts, visibility);
+}
+
 async function readHomeConnectionDescriptorTransaction(params: Readonly<{
     env?: NodeJS.ProcessEnv;
+    resolveEnv?: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     visibility: HomeConnectionDescriptorVisibility;
     tx?: Tx;
@@ -514,7 +662,7 @@ async function readHomeConnectionDescriptorTransaction(params: Readonly<{
     publicationIdentity?: Readonly<{ homeServerIdentityId: string; canonicalServerUrl: string }>;
     minimumOuterRevisionExclusive?: number;
 }>, required: boolean): Promise<HomeConnectionDescriptorV1 | undefined> {
-    const env = params.env ?? process.env;
+    const env = params.resolveEnv ? await params.resolveEnv() : (params.env ?? process.env);
     const [iroh, prime] = await Promise.all([
         params.resolveIrohEndpointState ? params.resolveIrohEndpointState() : getHomeIrohEndpointState(),
         primeDescriptorContinuity(params.continuityStore, params.tx),
@@ -524,6 +672,7 @@ async function readHomeConnectionDescriptorTransaction(params: Readonly<{
         return undefined;
     }
 
+    const machineRelayUrls = resolveConfiguredMachineRelayUrls(env);
     const facts: HomeDescriptorPublicationFacts = {
         homeServerIdentityId: params.publicationIdentity?.homeServerIdentityId
             ?? readCachedServerIdentityIdForHotPath(env),
@@ -533,6 +682,7 @@ async function readHomeConnectionDescriptorTransaction(params: Readonly<{
         minimumOuterRevisionExclusive: params.minimumOuterRevisionExclusive ?? null,
         persistedOuterRevisionOwner: prime.persisted,
         iroh,
+        ...(machineRelayUrls ? { machineRelayUrls } : {}),
     };
     // The first transaction after restart has the same committed predecessor
     // in durable continuity even though the process-local frontier is empty.
@@ -573,14 +723,7 @@ async function readHomeConnectionDescriptorTransaction(params: Readonly<{
                     return undefined;
                 }
                 supersededLocalCandidate = null;
-                const externallyCommittedDescriptor = current.revision === composed.revision
-                    ? composed
-                    : { ...composed, revision: current.revision };
-                return projectComposedHomeConnectionDescriptor(
-                    externallyCommittedDescriptor,
-                    facts,
-                    params.visibility,
-                );
+                return commitDescriptorAndProject(composed, current.revision, facts, params.visibility);
             }
             const result = await params.continuityStore.write(candidateOwner, params.tx);
             continuityPrime = { status: "ready", persisted: result.continuity };
@@ -595,10 +738,7 @@ async function readHomeConnectionDescriptorTransaction(params: Readonly<{
             }
             revisionOwner = result.continuity;
             supersededLocalCandidate = null;
-            const committedDescriptor = result.continuity.revision === composed.revision
-                ? composed
-                : { ...composed, revision: result.continuity.revision };
-            return projectComposedHomeConnectionDescriptor(committedDescriptor, facts, params.visibility);
+            return commitDescriptorAndProject(composed, result.continuity.revision, facts, params.visibility);
         } catch (error) {
             if (error instanceof HomeConnectionDescriptorContinuityMalformedError) {
                 continuityPrime = { status: "unreadable" };
@@ -612,5 +752,6 @@ async function readHomeConnectionDescriptorTransaction(params: Readonly<{
         }
     }
     revisionOwner = candidateOwner;
+    if (!composed) committedDescriptor = null;
     return projectComposedHomeConnectionDescriptor(composed, facts, params.visibility);
 }

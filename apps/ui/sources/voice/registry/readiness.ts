@@ -2,10 +2,12 @@ import type {
   VoiceReadinessRequirement,
   VoiceReadinessRole,
   VoiceRuntimePlatform,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/capabilities';
 
 import { resolveVoiceDeviceSpeechRolePath } from '@/voice/settings/resolveVoiceProviderAvailability';
 import type { VoiceProviderLocalAvailability } from '@/voice/settings/voiceProviderLocalAvailability';
+import type { VoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
+import type { VoiceSelectedAgentRuntimeReadiness } from '@/voice/agent/projectVoiceAgentSelection';
 
 import {
   type VoiceProviderRegistry,
@@ -14,6 +16,7 @@ import {
 } from './providerRegistry';
 
 export type VoiceReadinessFact = 'ready' | 'missing' | 'installing' | 'incompatible' | 'unknown';
+export type VoiceServerFeatureReadinessFact = VoiceReadinessFact | 'policy_disabled';
 export type VoiceCredentialReadinessFact = VoiceReadinessFact | 'approval_required';
 export type VoiceProviderCredentialSourceKind = 'none' | 'savedSecret' | 'connectedAccount';
 export type VoiceSettingsReadinessFact =
@@ -26,22 +29,24 @@ export type VoiceSettingsReadinessFact =
 
 export type VoiceRoleReadinessFacts = Readonly<{
   settings: VoiceSettingsReadinessFact;
-  serverFeature?: VoiceReadinessFact;
+  serverFeature?: VoiceServerFeatureReadinessFact;
   executionMachine?: VoiceReadinessFact;
   credential?: VoiceCredentialReadinessFact;
   /** Canonical endpoint-policy fact, including exact-origin + selected-machine-bound consent. */
   endpoint?: VoiceReadinessFact;
-  runtime?: VoiceReadinessFact;
+  runtime?: VoiceSelectedAgentRuntimeReadiness;
   model?: VoiceReadinessFact;
 }>;
 
 export type VoiceRoleReadiness = Readonly<{
+  /** The same selected Agent and Machine used by Start; observation never acquires its runtime. */
+  selectedAgent?: Readonly<{ title: string; needsSignIn: boolean; machineLabel?: string | null; runtimeTarget: VoiceAttemptRecoveryRuntimeTarget | null }>;
   role: VoiceReadinessRole;
   providerId: string | null;
   status: 'ready' | 'needs_setup' | 'unavailable' | 'installing' | 'incompatible';
   code: string;
   reasonKey: string;
-  recoveryAction: 'none' | 'retry' | 'select_provider' | 'open_provider_settings' | 'select_execution_machine' | 'configure_credential' | 'review_credential_access' | 'configure_endpoint' | 'install_model' | 'switch_provider';
+  recoveryAction: 'open_features' | 'none' | 'retry' | 'select_provider' | 'open_provider_settings' | 'select_execution_machine' | 'configure_credential' | 'review_credential_access' | 'configure_endpoint' | 'install_model' | 'switch_provider';
 }>;
 
 export function projectHostedModeAvailabilityReadiness(input: Readonly<{
@@ -60,14 +65,9 @@ export function resolveVoiceProviderCredentialFact(input: Readonly<{
   projectedCredential: Pick<VoiceProviderCredentialReadinessProjection, 'status'> | null;
   hasAccountCredentialSlot: boolean;
   hasAccountCredentialReference: boolean;
-  accountCredentialApprovalRequired?: boolean;
 }>): VoiceCredentialReadinessFact {
   // Only an absent projection admits the external Account fallback. An explicit
   // unknown must remain unknown even when a last-known reference exists.
-  const usesExternalAccountCredentialFallback = input.sourceKind === 'external'
-    && input.hasAccountCredentialSlot && !input.projectedCredential;
-  if (input.sourceKind === 'external' && input.accountCredentialApprovalRequired
-    && (input.projectedCredential?.status === 'missing' || usesExternalAccountCredentialFallback)) return 'approval_required';
   if (input.projectedCredential) return input.projectedCredential.status;
   if (input.sourceKind !== 'external') return 'unknown';
   return input.hasAccountCredentialSlot ? input.hasAccountCredentialReference ? 'ready' : 'missing' : 'unknown';
@@ -126,15 +126,22 @@ const RECOVERY_BY_REQUIREMENT = {
   model: 'install_model',
 } as const satisfies Record<VoiceReadinessRequirement, VoiceRoleReadiness['recoveryAction']>;
 
-function projectRequirement(
+export function projectVoiceReadinessRequirement(
   role: VoiceReadinessRole,
   providerId: string,
   requirement: VoiceReadinessRequirement,
-  fact: VoiceCredentialReadinessFact | undefined,
+  fact: VoiceCredentialReadinessFact | VoiceServerFeatureReadinessFact | VoiceSelectedAgentRuntimeReadiness | undefined,
 ): VoiceRoleReadiness | null {
   if (fact === 'ready') return null;
+  if (requirement === 'server_feature' && fact === 'policy_disabled') {
+    return result(role, providerId, 'needs_setup', 'feature_policy_disabled', 'open_features');
+  }
   if (requirement === 'credential' && fact === 'approval_required') {
     return result(role, providerId, 'needs_setup', 'credential_approval_required', 'review_credential_access');
+  }
+  // This historical Machine fact means unreachable, not incompatible software.
+  if (requirement === 'execution_machine' && fact === 'incompatible') {
+    return result(role, providerId, 'unavailable', 'execution_machine_incompatible', 'select_execution_machine');
   }
   if (fact === 'installing') {
     return result(role, providerId, 'installing', `${requirement}_installing`, RECOVERY_BY_REQUIREMENT[requirement]);
@@ -148,21 +155,38 @@ function projectRequirement(
   if (fact === 'incompatible') {
     return result(role, providerId, 'incompatible', `${requirement}_incompatible`, RECOVERY_BY_REQUIREMENT[requirement]);
   }
-  return result(role, providerId, 'unavailable', `${requirement}_unknown`, requirement === 'execution_machine' ? 'retry' : RECOVERY_BY_REQUIREMENT[requirement]);
+  // A machine-side fact that could not be observed is checked again; switching provider does not answer it.
+  return result(role, providerId, 'unavailable', `${requirement}_unknown`,
+    requirement === 'execution_machine' || requirement === 'runtime' || requirement === 'model' ? 'retry' : RECOVERY_BY_REQUIREMENT[requirement]);
+}
+
+/** Settings and Start share the Machine requirement for plugin-delivered adapters. */
+export function resolveVoiceConversationAdapterMachineReadiness(input: Readonly<{
+  entry: VoiceProviderRegistryEntry | null;
+  role: VoiceReadinessRole;
+  executionMachine: VoiceReadinessFact | undefined;
+}>): VoiceRoleReadiness | null {
+  // The adapter-only admission path has no selected-mode requirements yet. Placement
+  // still comes from the same owner as the full Settings/readiness projection.
+  if (!input.entry || !projectVoiceProviderRequirements(input.entry, null, null, [])?.includes('execution_machine')) return null;
+  return projectVoiceReadinessRequirement(input.role, input.entry.providerId, 'execution_machine', input.executionMachine);
 }
 
 /** Sole owner for descriptor and selected-mode requirement projection. */
 export function projectVoiceProviderRequirements(
-  entry: Pick<VoiceProviderRegistryEntry, 'requirements' | 'requirementsByMode'>,
+  entry: Pick<VoiceProviderRegistryEntry, 'kind' | 'source' | 'requirements' | 'requirementsByMode'>,
   modeId: string | null | undefined,
   credentialSourceKind?: VoiceProviderCredentialSourceKind | null,
+  settingsRequirements?: readonly VoiceReadinessRequirement[],
 ): readonly VoiceReadinessRequirement[] | null {
-  const declaredRequirements = !entry.requirementsByMode
+  const declaredRequirements = settingsRequirements ?? (!entry.requirementsByMode
     ? entry.requirements
     : !modeId || !Object.prototype.hasOwnProperty.call(entry.requirementsByMode, modeId)
       ? null
-      : entry.requirementsByMode[modeId] ?? null;
-  if (!declaredRequirements || credentialSourceKind !== 'connectedAccount') {
+      : entry.requirementsByMode[modeId] ?? null);
+  const requiresMachine = credentialSourceKind === 'connectedAccount'
+    || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in');
+  if (!declaredRequirements || !requiresMachine) {
     return declaredRequirements;
   }
   return declaredRequirements.includes('execution_machine')
@@ -210,12 +234,9 @@ function resolveVoiceRoleReadinessInternal(
     }
     return result(input.role, input.providerId, 'needs_setup', `settings_${input.facts.settings}`, 'open_provider_settings');
   }
-  const declaredRequirements = input.settingsRequirements
-    ? input.credentialSourceKind === 'connectedAccount'
-      && !input.settingsRequirements.includes('execution_machine')
-      ? Object.freeze([...input.settingsRequirements, 'execution_machine' as const])
-      : input.settingsRequirements
-    : projectVoiceProviderRequirements(entry, input.modeId, input.credentialSourceKind);
+  const declaredRequirements = projectVoiceProviderRequirements(
+    entry, input.modeId, input.credentialSourceKind, input.settingsRequirements,
+  );
   if (!declaredRequirements) {
     return result(input.role, input.providerId, 'needs_setup', 'provider_mode_unknown', 'open_provider_settings');
   }
@@ -226,11 +247,11 @@ function resolveVoiceRoleReadinessInternal(
       ])))
     : declaredRequirements;
   for (const requirement of requirements) {
-    const projected = projectRequirement(
+    const projected = projectVoiceReadinessRequirement(
       input.role,
       input.providerId,
       requirement,
-      input.facts[FACT_FIELD_BY_REQUIREMENT[requirement]] as VoiceCredentialReadinessFact | undefined,
+      input.facts[FACT_FIELD_BY_REQUIREMENT[requirement]],
     );
     if (projected) return projected;
   }
@@ -262,7 +283,7 @@ export function resolveVoicePassiveSetupReadiness(
   const readiness = resolveVoiceRoleReadinessInternal(input, true);
   return input.passiveSetupUnavailable
     && readiness.code === 'runtime_unknown'
-    && readiness.recoveryAction === 'switch_provider'
+    && readiness.recoveryAction === 'retry'
     ? Object.freeze({ ...readiness, recoveryAction: 'none' as const })
     : readiness;
 }

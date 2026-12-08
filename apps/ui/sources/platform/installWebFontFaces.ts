@@ -1,5 +1,6 @@
 import { Asset } from 'expo-asset';
 
+import { WEB_VARIABLE_FACE_WEIGHTS, readBundledWebFontFaceWeights } from '@/constants/bundledFonts';
 import type { DefaultFontWeight } from '@/constants/Typography';
 
 const WEB_FONT_STYLE_ID = 'happier-web-font-faces';
@@ -38,31 +39,54 @@ function createFontFaceSource(uri: string): string {
     return format ? `url("${uri}") format("${format}")` : `url("${uri}")`;
 }
 
-function createFontFaceRule(fontFamily: string, uri: string): string {
-    return `@font-face{font-family:"${escapeCssString(fontFamily)}";src:${createFontFaceSource(uri)};font-display:swap;}`;
+function createFontFaceRule(fontFamily: string, uri: string, weight: number | undefined): string {
+    const weightDescriptor = weight === undefined ? '' : `font-weight:${weight};`;
+    return `@font-face{font-family:"${escapeCssString(fontFamily)}";src:${createFontFaceSource(uri)};${weightDescriptor}font-display:swap;}`;
 }
 
-export async function installWebFontFaces(fontMap: Readonly<Record<string, unknown>>): Promise<void> {
+/**
+ * Installs one face per family. A face drawn from a variable file declares its weight
+ * (`readBundledWebFontFaceWeights`), which clamps the weight it renders at.
+ */
+export async function installWebFontFaces(
+    fontMap: Readonly<Record<string, unknown>>,
+    faceWeights: Readonly<Record<string, number>> = readBundledWebFontFaceWeights(),
+): Promise<void> {
     if (typeof document === 'undefined') return;
     if (typeof document.getElementById !== 'function') return;
     if (typeof document.createElement !== 'function') return;
     if (!document.head) return;
+    if (document.getElementById(WEB_FONT_STYLE_ID)) return;
 
     const rules: string[] = [];
     const fontFamilies: string[] = [];
+    const facesByUri = new Map<string, string[]>();
     for (const [fontFamily, fontModule] of Object.entries(fontMap)) {
         try {
             const uri = resolveFontUri(fontModule);
             if (!uri) continue;
 
-            rules.push(createFontFaceRule(fontFamily, uri));
-            fontFamilies.push(fontFamily);
+            const families = facesByUri.get(uri) ?? [];
+            families.push(fontFamily);
+            facesByUri.set(uri, families);
         } catch {
             // A single unavailable asset is a definitive failure for that face; load the others.
         }
     }
 
-    if (rules.length === 0) return;
+    if (facesByUri.size === 0) return;
+
+    const sharedFaces = new Map<string, string[]>();
+    for (const [uri, families] of facesByUri) {
+        if (families.length > 1 && typeof FontFace !== 'undefined' && typeof document.fonts?.add === 'function') {
+            sharedFaces.set(uri, families);
+        } else {
+            for (const family of families) {
+                rules.push(createFontFaceRule(family, uri, faceWeights[family]));
+                fontFamilies.push(family);
+            }
+        }
+    }
 
     try {
         if (!document.getElementById(WEB_FONT_STYLE_ID)) {
@@ -81,9 +105,22 @@ export async function installWebFontFaces(fontMap: Readonly<Record<string, unkno
         if (!fontFaceSet || typeof fontFaceSet.load !== 'function') return;
 
         await Promise.allSettled(
-            fontFamilies.map(async (fontFamily) => {
+            [...sharedFaces].map(async ([uri, families]) => {
+                // Chromium acquires the same URL separately for weighted aliases. Share the
+                // bytes instead, preserving each family's existing clamped weight.
+                const response = await fetch(uri);
+                if (!response.ok) throw new Error(`Font acquisition failed: ${response.status}`);
+                const bytes = await response.arrayBuffer();
+                for (const family of families) {
+                    const face = new FontFace(family, bytes, {
+                        ...(faceWeights[family] === undefined ? {} : { weight: String(faceWeights[family]) }),
+                        display: 'swap',
+                    });
+                    fontFaceSet.add(face);
+                }
+            }).concat(fontFamilies.map(async (fontFamily) => {
                 await fontFaceSet.load(`1em "${escapeCssString(fontFamily)}"`);
-            }),
+            })),
         );
     } catch {
         // A missing or malformed FontFaceSet must not brick startup.
@@ -97,15 +134,16 @@ type RuntimeFaceWeight = DefaultFontWeight;
 
 /**
  * One alias family per default-family weight, each declaring the weight it stands for. A variable
- * font file renders each alias at its declared weight (the descriptor clamps the used weight); a
- * single-weight file renders its own weight everywhere.
+ * font file renders each alias at its declared weight (the descriptor clamps the used weight), the
+ * same weights the bundled variable Inter renders at; a single-weight file renders its own weight
+ * everywhere.
  */
 const RUNTIME_FACE_DESCRIPTORS: Readonly<Record<RuntimeFaceWeight, Readonly<{ weight: number; style: 'normal' | 'italic' }>>> = {
-    regular: { weight: 400, style: 'normal' },
-    italic: { weight: 400, style: 'italic' },
-    medium: { weight: 500, style: 'normal' },
-    semiBold: { weight: 600, style: 'normal' },
-    bold: { weight: 600, style: 'normal' },
+    regular: { weight: WEB_VARIABLE_FACE_WEIGHTS.regular, style: 'normal' },
+    italic: { weight: WEB_VARIABLE_FACE_WEIGHTS.italic, style: 'italic' },
+    medium: { weight: WEB_VARIABLE_FACE_WEIGHTS.medium, style: 'normal' },
+    semiBold: { weight: WEB_VARIABLE_FACE_WEIGHTS.semiBold, style: 'normal' },
+    bold: { weight: WEB_VARIABLE_FACE_WEIGHTS.bold, style: 'normal' },
 };
 
 export function runtimeWebFontFaceFamily(weight: RuntimeFaceWeight): string {

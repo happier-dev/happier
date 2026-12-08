@@ -7,8 +7,10 @@ import { Socket } from "socket.io";
 import * as privacyKit from "privacy-kit";
 import { createArtifact, deleteArtifact, updateArtifact } from "@/app/artifacts/artifactWriteService";
 import { readArtifactForCallerInTx } from "@/app/artifacts/artifactAccessService";
+import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
 import { ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 
 /**
  * Refuses a socket operation whose credential is no longer current and closes
@@ -99,11 +101,17 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
         };
         provenance?: string | null;
         provenanceDataEncryptionKey?: string | null;
-    }, callback: (response: any) => void) => {
+    } & Partial<ApprovalArtifactQueryHintsV1>, callback: (response: any) => void) => {
         try {
             websocketEventsCounter.inc({ event_type: 'artifact-update' });
 
             const { artifactId, header, body } = data;
+
+            if (!ApprovalArtifactQueryHintsV1Schema.safeParse({ approvalState: data.approvalState ?? null,
+                approvalSessionId: data.approvalSessionId ?? null }).success) {
+                callback?.({ result: 'error', message: 'Invalid parameters' });
+                return;
+            }
 
             if (data.kind !== undefined && !ArtifactStoredKindV1Schema.safeParse(data.kind).success) {
                 callback?.({ result: 'error', message: 'Invalid parameters' });
@@ -155,18 +163,25 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
             }
             const result = await updateArtifact({
                 actorUserId: userId,
+                authentication: readSessionAccessAuthenticationFromSocket(socket),
                 artifactId,
                 kind: data.kind,
+                approvalState: data.approvalState, approvalSessionId: data.approvalSessionId,
                 expectedHeaderVersion: data.expectedHeaderVersion,
                 header: header ? { bytes: privacyKit.decodeBase64(header.data), expectedVersion: header.expectedVersion } : undefined,
                 body: body ? { bytes: privacyKit.decodeBase64(body.data), expectedVersion: body.expectedVersion } : undefined,
                 provenance: data.provenance == null ? undefined : privacyKit.decodeBase64(data.provenance),
                 provenanceDataEncryptionKey: data.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(data.provenanceDataEncryptionKey),
+                writerAuthTokenKind: socket.data.authTokenKind,
             });
 
             if (!result.ok) {
                 if (result.error === 'quota_exceeded') {
                     callback?.({ result: 'error', error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
+                    return;
+                }
+                if (result.error === 'artifact_access_forbidden') {
+                    callback?.({ result: 'error', error: result.error });
                     return;
                 }
 
@@ -215,7 +230,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 ? { value: body.data, version: result.body.version }
                 : undefined;
 
-            for (const recipient of result.recipientUpdates) {
+            for (const recipient of result.legacySocketPublication ? result.recipientUpdates : []) {
                 eventRouter.emitUpdate({
                     userId: recipient.accountId,
                     payload: buildUpdateArtifactUpdate(artifactId, recipient.cursor.resolveCursor(), randomKeyNaked(12), headerUpdate, bodyUpdate, recipient),
@@ -248,11 +263,17 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
         dataEncryptionKey: string;
         provenance?: string | null;
         provenanceDataEncryptionKey?: string | null;
-    }, callback: (response: any) => void) => {
+    } & Partial<ApprovalArtifactQueryHintsV1>, callback: (response: any) => void) => {
         try {
             websocketEventsCounter.inc({ event_type: 'artifact-create' });
 
             const { id, header, body, dataEncryptionKey } = data;
+
+            if (!ApprovalArtifactQueryHintsV1Schema.safeParse({ approvalState: data.approvalState ?? null,
+                approvalSessionId: data.approvalSessionId ?? null }).success) {
+                callback?.({ result: 'error', message: 'Invalid parameters' });
+                return;
+            }
 
             if (data.kind !== undefined && !ArtifactStoredKindV1Schema.safeParse(data.kind).success) {
                 callback?.({ result: 'error', message: 'Invalid parameters' });
@@ -288,16 +309,22 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 actorUserId: userId,
                 artifactId: id,
                 kind: data.kind,
+                approvalState: data.approvalState, approvalSessionId: data.approvalSessionId,
                 header: privacyKit.decodeBase64(header),
                 body: privacyKit.decodeBase64(body),
                 dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
                 provenance: data.provenance == null ? undefined : privacyKit.decodeBase64(data.provenance),
                 provenanceDataEncryptionKey: data.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(data.provenanceDataEncryptionKey),
+                writerAuthTokenKind: socket.data.authTokenKind,
             });
 
             if (!result.ok) {
                 if (result.error === 'quota_exceeded') {
                     callback?.({ result: 'error', error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
+                    return;
+                }
+                if (result.error === 'artifact_access_forbidden') {
+                    callback?.({ result: 'error', error: result.error });
                     return;
                 }
 
@@ -314,7 +341,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 return;
             }
 
-            if (result.didWrite) {
+            if (result.didWrite && result.legacySocketPublication) {
                 const newArtifactPayload = buildNewArtifactUpdate(result.artifact, result.cursor.resolveCursor(), randomKeyNaked(12));
                 eventRouter.emitUpdate({
                     userId,
@@ -333,6 +360,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
 
             callback?.({
                 result: 'success',
+                created: result.didWrite,
                 artifact: {
                     id: result.artifact.id,
                     header: Buffer.from(result.artifact.header).toString('base64'),

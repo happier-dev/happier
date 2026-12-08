@@ -9,7 +9,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunSummaryV1, WorkflowRunInvocationIndexV1, WorkflowProgressEnvelopeV1, WorkflowRunEncryptionV1, ValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol';
 import type { WorkflowRunStorageOperation } from '@/daemon/workflows/workflowRunStorageClient';
-import { readSessionFollowWakeInvalidationGeneration, waitForSessionFollowWakeInvalidation } from '../follow/sessionFollowWakeSignal';
+import { processWideWorkflowOriginWake, type SessionFollowWakeSignal } from '../follow/sessionFollowWakeSignal';
 import type { HostContextOnlyInputPort, PreparedWorkerContextItem } from './hostContextOnlyInput';
 
 export type WorkflowOriginInputOptions = Readonly<{
@@ -17,10 +17,14 @@ export type WorkflowOriginInputOptions = Readonly<{
   originSessionId: string;
   machineId: string;
   storage: Readonly<{ execute: (operation: WorkflowRunStorageOperation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown> }>;
+  /** Undefined is the compatibility path for a Home without this runtime projection. */
+  readOriginBinding?: () => Promise<boolean | undefined>;
   resolveEncryption: (signal: AbortSignal) => Promise<ValidatedAutomationAccountEncryptionV1>;
   readDispatchFact: (localInputId: string, signal: AbortSignal) => Promise<'dispatched' | 'not_dispatched'>;
   onDispatchedInput: (input: Readonly<{ localInputId: string }>) => void;
   onError: (error: unknown) => void;
+  /** The origin Session's wake; defaults to process-wide invalidations only. */
+  deliveryWake?: SessionFollowWakeSignal['workflowOrigin'];
 }>;
 
 type OpenRow = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
@@ -34,9 +38,9 @@ function record(value: unknown): Readonly<Record<string, unknown>> {
 /** Origin consumption reads committed facts. It never takes publisher custody or writes Pending. */
 export function createWorkflowOriginContextInputPort(options: WorkflowOriginInputOptions): HostContextOnlyInputPort {
   const offers = new Map<string, Offer>();
-  const acceptedRevisions = new Map<string, number>();
   const pendingAcks = new Map<string, number>();
-  let observedWake = readSessionFollowWakeInvalidationGeneration();
+  const deliveryWake = options.deliveryWake ?? processWideWorkflowOriginWake;
+  let observedWake = deliveryWake.readGeneration();
   const execute = async (operation: WorkflowRunStorageOperation, signal?: AbortSignal) =>
     record(await options.storage.execute(operation, signal ? { signal } : {}));
   const requireEncryption = async (runId: string, signal: AbortSignal): Promise<WorkflowRunEncryptionV1> => {
@@ -124,6 +128,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
   const observeDispatch = async (localInputId: string, signal: AbortSignal) => {
     if (await options.readDispatchFact(localInputId, signal) !== 'dispatched') return false;
     options.onDispatchedInput({ localInputId });
+    offers.delete(localInputId);
     return true;
   };
   const flushAcks = async (signal: AbortSignal) => {
@@ -137,7 +142,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
       }
     }
   };
-  const updates = async (signal: AbortSignal): Promise<Readonly<{ workers: PreparedWorkerContextItem[]; steps: Array<{
+  const updates = async (signal: AbortSignal, reportError: (error: unknown) => void): Promise<Readonly<{ workers: PreparedWorkerContextItem[]; steps: Array<{
     localInputId: string; runId: string; row: OpenRow; accepted: WorkflowAcceptedSnapshotV1;
   }>; wakeWorker: PreparedWorkerContextItem | null }>> => {
     await flushAcks(signal);
@@ -176,7 +181,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
               invocationCursor = typeof rowPage.nextCursor === 'string' ? rowPage.nextCursor : undefined;
             } while (invocationCursor && !signal.aborted);
           }
-          if (run.originDeliveryAckRevision === null || run.revision <= Math.max(run.originDeliveryAckRevision, acceptedRevisions.get(run.id) ?? 0)) continue;
+          if (run.originDeliveryAckRevision === null || run.revision <= Math.max(run.originDeliveryAckRevision, pendingAcks.get(run.id) ?? 0)) continue;
           const finalResult = source.resultEnvelope == null ? undefined : openWorkflowFinalResultStoredEnvelopeV1({
             ...encryption.runCrypto, binding: { v: 1, purpose: 'final_result', accountId: options.accountId, runId: run.id },
             envelope: parseWorkflowStoredContentEnvelopeV1(source.resultEnvelope),
@@ -202,7 +207,6 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
                 && current.run.state === run.state && current.run.attentionRequired === run.attentionRequired;
             },
             acknowledgeAccepted: () => {
-              acceptedRevisions.set(run.id, Math.max(acceptedRevisions.get(run.id) ?? 0, run.revision));
               pendingAcks.set(run.id, Math.max(pendingAcks.get(run.id) ?? 0, run.revision));
             },
           } satisfies PreparedWorkerContextItem;
@@ -210,24 +214,48 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
           if (delivery.session.wake && !wakeWorker) wakeWorker = worker;
         } catch (error) {
           if (signal.aborted) throw error;
-          options.onError(error);
+          reportError(error);
         }
       }
       cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
     } while (cursor && !signal.aborted);
     return { workers, steps, wakeWorker };
   };
+  // Every Home change that can make origin delivery available (input becoming
+  // deliverable, terminal/attention transitions) commits a durable change on the
+  // origin Session, and that change wakes this Session's `followWake` (as do
+  // reconnect catch-up and feed gaps). A pull that found nothing deliverable and
+  // hit no error is therefore current until the next wake: later input passes and
+  // prompt preparations have nothing new to read.
+  let settledAtWake: number | null = null;
+  let bindingCheckedAtWake: number | null = null;
   const readUpdates = async (signal: AbortSignal) => {
+    const wake = deliveryWake.readGeneration();
+    if (settledAtWake === wake && pendingAcks.size === 0) return { workers: [], steps: [], wakeWorker: null };
+    settledAtWake = null;
+    let failed = false;
+    const onError = options.onError;
     try {
-      return await updates(signal);
+      if (bindingCheckedAtWake !== wake && pendingAcks.size === 0) {
+        const bound = await options.readOriginBinding?.();
+        if (signal.aborted) return { workers: [], steps: [], wakeWorker: null };
+        if (bound === false) {
+          settledAtWake = wake;
+          return { workers: [], steps: [], wakeWorker: null };
+        }
+        bindingCheckedAtWake = wake;
+      }
+      const pulled = await updates(signal, (error) => { failed = true; onError(error); });
+      if (!failed && pulled.workers.length === 0 && pulled.steps.length === 0 && pendingAcks.size === 0) settledAtWake = wake;
+      return pulled;
     } catch (error) {
-      if (!signal.aborted) options.onError(error);
+      if (!signal.aborted) onError(error);
       return { workers: [], steps: [], wakeWorker: null };
     }
   };
   return {
     take: async (signal) => {
-      observedWake = readSessionFollowWakeInvalidationGeneration();
+      observedWake = deliveryWake.readGeneration();
       const pulled = await readUpdates(signal);
       const step = pulled.steps[0];
       if (!step) {
@@ -248,14 +276,16 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
         workDepth: step.accepted.workDepth, acknowledgeAccepted: () => undefined,
       };
     },
-    waitForChange: async (signal) => await waitForSessionFollowWakeInvalidation(observedWake, signal),
+    waitForChange: async (signal) => await deliveryWake.waitForChange(observedWake, signal),
     isWorkflowStepDeliverable: async ({ localInputId }) => {
+      if (!offers.has(localInputId)) return false;
       const signal = new AbortController().signal;
       if (await observeDispatch(localInputId, signal)) return false;
       const current = await readOffer(localInputId, signal);
       return current !== null && current.run.state === 'running' && current.row.index.lifecycle === 'admitting';
     },
     reportWorkflowStepWithdrawn: async ({ localInputId }) => {
+      if (!offers.has(localInputId)) return;
       const signal = new AbortController().signal;
       if (await observeDispatch(localInputId, signal)) return;
       const current = await readOffer(localInputId, signal);

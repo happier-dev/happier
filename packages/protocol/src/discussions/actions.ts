@@ -1,10 +1,10 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
+import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
 export { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from './attachments.js';
 export type { DiscussionAttachmentReadInputV1, DiscussionAttachmentReadResultV1 } from './attachments.js';
 import { DiscussionSettingsV1Schema, DiscussionSettingsResponseV1Schema } from './settings.js';
 import { DiscussionSecondOpinionStartInputV1Schema, DiscussionSecondOpinionStartResultV1Schema } from './secondOpinionActions.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { refineDiscussionAccountActor } from './accountActorConsistency.js';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema } from './candidates.js';
 export { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema,
@@ -37,11 +37,13 @@ import {
 } from './models.js';
 import {
   DiscussionInitialParticipantsV1Schema,
+  DiscussionInitialSessionParticipantV1Schema,
   DiscussionInviteRequestV1Schema,
   DiscussionOwnerTransferRequestV1Schema,
   DiscussionParticipantRouteParamsV1Schema,
   DiscussionRemoveParticipantRequestV1Schema,
   DiscussionParticipantPolicySetRequestV1Schema,
+  DiscussionModelParticipantRefV1Schema,
   DiscussionParticipantsListResponseV1Schema,
   DiscussionInviteResponseV1Schema,
   DiscussionOwnedSessionV1Schema,
@@ -53,6 +55,9 @@ import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
 import { DiscussionAccountParticipantRefV1Schema } from './references.js';
 import { DiscussionMessageWriteV1Schema, DiscussionAttentionTypeV1Schema } from './api.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from './replyTargets.js';
+import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilterV1.js';
+import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { DiscussionMessageRefV1Schema } from './messageRefs.js';
 import {
   DiscussionAccessGrantSetRequestV1Schema,
@@ -79,7 +84,7 @@ const SequenceSchema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0
  * it reaches the storage route. A plaintext Action input is never registered as
  * the encrypted storage-route schema.
  */
-const DiscussionActionTitleSchema = DiscussionTitleV1Schema.shape.title;
+const DiscussionActionTitleSchema = lazyZodSchema(() => DiscussionTitleV1Schema.shape.title);
 
 function attachmentSourcesMatchContent(content: DiscussionMessageContentV1,
   sources: readonly DiscussionAttachmentSourceV1[] | undefined): boolean {
@@ -89,12 +94,23 @@ function attachmentSourcesMatchContent(content: DiscussionMessageContentV1,
   return references.length === sources.length && references.every(reference => ids.has(reference.blobId));
 }
 
+const requireMatchingPostAttachments = z.refine<Readonly<{
+  content: DiscussionMessageContentV1; attachmentSources?: readonly DiscussionAttachmentSourceV1[];
+}>>(value => attachmentSourcesMatchContent(value.content, value.attachmentSources), {
+  path: ['attachmentSources'], message: 'Attachment sources must match the message attachment leaves',
+});
+
+const requireValidReadingSelection = z.refine<Parameters<typeof isDiscussionMessagesSelectionValidV1>[0]>(isDiscussionMessagesSelectionValidV1,
+  'Exact message selection and history paging are mutually exclusive');
+
 // ---------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------
 
 export const DiscussionListInputV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionListQueryV1Schema, {
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(DISCUSSION_MAX_PAGE_SIZE_V1))),
+  anchorKinds: z.optional(DiscussionListAnchorKindsV1Schema),
+  anchorTask: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
 }));
 export type DiscussionListInputV1 = z.infer<typeof DiscussionListInputV1Schema>;
 
@@ -105,6 +121,13 @@ export const DiscussionSettingsSetInputV1Schema = lazyZodSchema(() => z.strictOb
   ...DiscussionGetInputV1Schema.shape, settings: DiscussionSettingsV1Schema,
 }));
 export type DiscussionGetInputV1 = z.infer<typeof DiscussionGetInputV1Schema>;
+
+const DiscussionTaskOperandV1Schema = lazyZodSchema(() => z.strictObject({
+  anchorTask: asProtocolZod(TriageEntryRefV1Schema),
+}));
+const DiscussionTargetedGetInputV1Schema = lazyZodSchema(() => z.union([
+  DiscussionGetInputV1Schema, DiscussionTaskOperandV1Schema,
+]));
 
 /** Correlation is protected current-runtime context, never authored Action input. */
 export const DiscussionPassInputV1Schema = DiscussionGetInputV1Schema;
@@ -118,8 +141,13 @@ export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   afterSeq: z.optional(SequenceSchema),
   throughSeq: z.optional(SequenceSchema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(DISCUSSION_MAX_PAGE_SIZE_V1))),
-}).check(z.refine(isDiscussionMessagesSelectionValidV1, 'Exact message selection and history paging are mutually exclusive')));
+}).check(requireValidReadingSelection));
 export type DiscussionReadInputV1 = z.infer<typeof DiscussionReadInputV1Schema>;
+const DiscussionTargetedReadInputV1Schema = lazyZodSchema(() => {
+  const { discussionId: _discussionId, ...selection } = DiscussionReadInputV1Schema.shape;
+  return z.union([DiscussionReadInputV1Schema, z.strictObject({ ...DiscussionTaskOperandV1Schema.shape, ...selection })
+    .check(requireValidReadingSelection)]);
+});
 
 const DiscussionSessionParticipantTargetV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('session'), sessionId: SessionTargetV1Schema,
@@ -130,7 +158,9 @@ export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject(
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   title: DiscussionActionTitleSchema,
   anchor: z.optional(DiscussionAnchorV1Schema),
-  participants: z.optional(z.array(z.union([DiscussionAccountParticipantRefV1Schema, DiscussionSessionParticipantTargetV1Schema])).check(
+  participants: z.optional(z.array(z.union([DiscussionAccountParticipantRefV1Schema, z.extend(DiscussionSessionParticipantTargetV1Schema, {
+    answerPolicy: DiscussionInitialSessionParticipantV1Schema.shape.answerPolicy,
+  })])).check(
     z.refine(participants => DiscussionInitialParticipantsV1Schema.safeParse(participants.filter(participant =>
       participant.kind === 'account' || typeof participant.sessionId === 'string')).success,
     { message: 'Discussion invitations must be deduplicated' }),
@@ -160,9 +190,7 @@ export const DiscussionPostInputV1Schema = lazyZodSchema(() => z.strictObject({
   mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
   mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,
   replyTarget: z.optional(DiscussionReplyTargetV1Schema),
-}).check(z.refine(value => attachmentSourcesMatchContent(value.content, value.attachmentSources), {
-  path: ['attachmentSources'], message: 'Attachment sources must match the message attachment leaves',
-})));
+}).check(requireMatchingPostAttachments));
 export type DiscussionPostInputV1 = z.infer<typeof DiscussionPostInputV1Schema>;
 
 /** Human replies use the same committed post writer; addressed turns are host-bound. */
@@ -170,6 +198,11 @@ export const DiscussionReplyInputV1Schema = lazyZodSchema(() => z.safeExtend(Dis
   replyTarget: DiscussionReplyTargetV1Schema,
 }));
 export type DiscussionReplyInputV1 = z.infer<typeof DiscussionReplyInputV1Schema>;
+
+const DiscussionTargetedPostInputV1Schema = lazyZodSchema(() => {
+  const { discussionId: _discussionId, ...message } = DiscussionPostInputV1Schema.shape;
+  return z.strictObject({ ...DiscussionTaskOperandV1Schema.shape, ...message }).check(requireMatchingPostAttachments);
+});
 
 export const DiscussionRenameInputV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema,
@@ -202,8 +235,10 @@ export const DiscussionParticipantRemoveInputV1Schema = lazyZodSchema(() => z.sa
 ));
 export type DiscussionParticipantRemoveInputV1 = z.infer<typeof DiscussionParticipantRemoveInputV1Schema>;
 
-export const DiscussionParticipantPolicySetInputV1Schema = lazyZodSchema(() => z.safeExtend(
-  DiscussionParticipantPolicySetRequestV1Schema, DiscussionGetInputV1Schema.shape,
+export const DiscussionParticipantPolicySetInputV1Schema = lazyZodSchema(() => z.extend(
+  DiscussionParticipantPolicySetRequestV1Schema, { ...DiscussionGetInputV1Schema.shape,
+    participant: z.union([DiscussionSessionParticipantTargetV1Schema, DiscussionModelParticipantRefV1Schema]),
+  },
 ));
 export type DiscussionParticipantPolicySetInputV1 = z.infer<typeof DiscussionParticipantPolicySetInputV1Schema>;
 
@@ -241,7 +276,7 @@ export type DiscussionAccessGrantRemoveInputV1 = z.infer<typeof DiscussionAccess
  * interpreting ciphertext as plaintext or silently dropping the discussion.
  */
 export const DiscussionOpenedSummaryV1Schema = lazyZodSchema(() => z.strictObject({
-  ...z.omit(DiscussionSummaryV1Schema, { titleContent: true }).shape,
+  ...z.omit(DiscussionSummaryV1Schema, { titleContent: true, taskKey: true }).shape,
   title: z.nullable(z.string()),
   firstMessage: z.optional(z.nullable(DiscussionOpenedMessageV1Schema)),
   latestMessage: z.strictObject({
@@ -279,6 +314,7 @@ export const DiscussionListResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...ResultEnvelopeShape,
   discussions: z.array(DiscussionOpenedSummaryV1Schema),
   nextCursor: z.nullable(z.string()),
+  hasArchived: z.optional(z.boolean()),
   /** At least one row on this page could not be opened for the caller. */
   incomplete: z.boolean(),
 }));
@@ -344,15 +380,17 @@ export type DiscussionInviteResultV1 = z.infer<typeof DiscussionInviteResultV1Sc
 
 export const DISCUSSION_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
   'discussion.list': DiscussionListInputV1Schema,
-  'discussion.get': DiscussionGetInputV1Schema,
+  'discussion.get': DiscussionTargetedGetInputV1Schema,
   'discussion.settings.get': DiscussionGetInputV1Schema,
   'discussion.settings.set': DiscussionSettingsSetInputV1Schema,
-  'discussion.read': DiscussionReadInputV1Schema,
+  'discussion.read': DiscussionTargetedReadInputV1Schema,
   'discussion.attachment.read': DiscussionAttachmentReadInputV1Schema,
+  'discussion.attachment.remove': DiscussionAttachmentReadRequestV1Schema,
   'discussion.create': DiscussionCreateInputV1Schema,
   'discussion.second_opinion.start': DiscussionSecondOpinionStartInputV1Schema,
-  'discussion.post': DiscussionPostInputV1Schema,
-  'discussion.reply': DiscussionReplyInputV1Schema,
+  'discussion.post': lazyZodSchema(() => z.union([DiscussionPostInputV1Schema, DiscussionTargetedPostInputV1Schema])),
+  'discussion.reply': lazyZodSchema(() => z.union([DiscussionReplyInputV1Schema,
+    z.safeExtend(DiscussionTargetedPostInputV1Schema, { replyTarget: DiscussionReplyTargetV1Schema })])),
   'discussion.pass': DiscussionPassInputV1Schema,
   'discussion.rename': DiscussionRenameInputV1Schema,
   'discussion.archive': DiscussionLifecycleInputV1Schema,
@@ -377,11 +415,12 @@ export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
   'discussion.settings.set': DiscussionSettingsResponseV1Schema,
   'discussion.read': DiscussionReadResultV1Schema,
   'discussion.attachment.read': DiscussionAttachmentReadResultV1Schema,
+  'discussion.attachment.remove': DiscussionAttachmentRemovedV1Schema,
   'discussion.create': DiscussionCreateResultV1Schema,
   'discussion.second_opinion.start': DiscussionSecondOpinionStartResultV1Schema,
   'discussion.post': DiscussionPostResultV1Schema,
   'discussion.reply': DiscussionPostResultV1Schema,
-  'discussion.pass': SessionMessageReplyMutationResultV1Schema,
+  'discussion.pass': lazyZodSchema(() => SessionMessageReplyMutationResultV1Schema),
   'discussion.rename': DiscussionDetailsResultV1Schema,
   'discussion.archive': DiscussionDetailsResultV1Schema,
   'discussion.restore': DiscussionDetailsResultV1Schema,

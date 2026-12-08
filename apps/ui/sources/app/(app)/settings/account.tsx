@@ -1,34 +1,31 @@
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import React, { useState } from 'react';
-import { Platform, View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ItemList } from '@/components/ui/lists/ItemList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useSettingMutable, useProfile } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Switch } from '@/components/ui/forms/Switch';
-import { useConnectAccount } from '@/hooks/auth/useConnectAccount';
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { checkAccountUsername, releaseAccountUsername, setAccountUsername } from '@/sync/api/account/apiUsername';
 import { setAccountName } from '@/sync/api/account/apiAccountName';
-import { storage } from '@/sync/domains/state/storageStore';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { isRunningOnMac } from '@/utils/platform/platform';
-import { isWebMobileLikeQrScannerHost } from '@/utils/platform/webMobileHeuristics';
-import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { Icon } from '@/components/ui/icons/Icon';
-import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
+import { accountErasureDeploymentRecovery, accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
+import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -39,8 +36,10 @@ import { resolveAccountIdentityFacts } from '@/components/settings/account/accou
 import { parseToken } from '@/utils/auth/parseToken';
 import { AccountSignInSecuritySection } from '@/components/settings/account/AccountSignInSecuritySection';
 import { useAccountSecurityProjection } from '@/components/settings/account/useAccountSecurityProjection';
+import { AccountDevicesSection } from '@/components/settings/account/AccountDevicesSection';
+import { AccountAddDeviceAction } from '@/components/settings/account/AccountAddDeviceAction';
+import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
-import { showHomePairingModal } from '@/components/auth/pairing/HomePairingModal';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { AccountDirectConnectionsSection } from '@/components/settings/connections/DirectConnectionSettings';
@@ -53,10 +52,8 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
-import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { ADD_HOME_RESTORE_PATH } from '@/auth/pairing/homeQrEntryIntent';
 
 export const WorkspaceRouteBody = React.memo(() => {
     const { theme } = useUnistyles();
@@ -64,15 +61,13 @@ export const WorkspaceRouteBody = React.memo(() => {
     const router = useRouter();
     const accountScope = useAccountSettingsScope();
     const accountExecution = useMountedActionExecution(accountScope);
-    const { width, height } = useWindowDimensions();
     const [accountDeletionPending, setAccountDeletionPending] = useState(false);
     const [analyticsOptOut, setAnalyticsOptOut] = useSettingMutable('analyticsOptOut');
     const [crashReportsOptOut, setCrashReportsOptOut] = useSettingMutable('crashReportsOptOut');
-    const { connectAccount, isLoading: isConnecting } = useConnectAccount();
     const profile = useProfile();
     const friendsIdentityReadiness = useFriendsIdentityReadiness();
     const friendsEnabled = useFriendsEnabled();
-    const applyProfile = storage((state) => state.applyProfile);
+    const applyProfile = useStorage((state) => state.applyProfile);
     const activeServer = useActiveServerSnapshot();
     // The Home's name, never its address; a sentence without one says "this Home".
     const activeHomeName = resolveHomeDisplayName(getServerProfileById(activeServer.serverId));
@@ -168,6 +163,50 @@ export const WorkspaceRouteBody = React.memo(() => {
         const outcome = await accountExecution.execute(actionId, { ...accountScope,
             ...(actionId === 'account.credentials.forgetAll' ? { scope: 'all-credentials' } : {}) });
         if (!outcome.ok && isActionApprovalDeclinedErrorCode(outcome.errorCode)) return;
+        if (!outcome.ok && actionId === 'account.delete') {
+            if (!accountExecution.isCurrent()) return;
+            const error = new HappyError(outcome.error, false, {
+                code: outcome.errorCode, details: outcome.details, failureCause: outcome.failureCause,
+            });
+            const deploymentRecovery = accountErasureDeploymentRecovery(error);
+            const binding = accountExecution.binding;
+            const environmentId = deploymentRecovery?.blocker.environmentId;
+            const targetLinkId = deploymentRecovery?.blocker.targetLinkId;
+            const signal = accountExecution.getSignal();
+            let environment: { projectSourceId: string; name?: string; targetName?: string; platform?: string } | undefined;
+            if (environmentId && binding) {
+                const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
+                const transport = createDeploymentReadTransport(binding);
+                if (targetLinkId) {
+                    const result = await transport.readEnvironmentTargetIdentity(binding.scope, environmentId, targetLinkId, { signal });
+                    if (result.ok) environment = result.value;
+                } else {
+                    const result = await transport.readEnvironmentNames(binding.scope, { environmentId }, { signal });
+                    if (result.ok) [environment] = result.value.items;
+                }
+                if (!accountExecution.isCurrent()) return;
+            }
+            let recovery: { label: string; onPress: () => void } | undefined;
+            if (environment && environmentId && binding && deploymentRecovery) {
+                const { nextAction, blocker } = deploymentRecovery;
+                const address = { environmentId, serverId: binding.scope.serverId, projectSourceId: environment.projectSourceId };
+                const detach = nextAction === 'detach_keep_running' && blocker.targetLinkId;
+                const viewDeployment = nextAction === 'wait_for_deployment';
+                if (detach || viewDeployment) {
+                    const href = buildDeploymentEnvironmentHref(detach
+                        ? { ...address, tab: 'settings', detachTargetLinkId: detach }
+                        : { ...address, tab: 'history', deploymentId: blocker.deploymentId });
+                    recovery = {
+                        label: t(detach ? 'homeGovernance.erasureDetachTarget' : 'homeGovernance.erasureViewDeployment'),
+                        onPress: () => { if (accountExecution.isCurrent()) router.push(href); },
+                    };
+                }
+            }
+            const notice = accountErasureFailureNotice(error, environment);
+            alertActionFailure({ title: notice.title, reason: notice.body, code: outcome.errorCode,
+                requestId: outcome.requestId, context: readSafeFailureDetails(outcome.details), recovery });
+            return;
+        }
         if (!outcome.ok) throw new HappyError(outcome.error, false, { code: outcome.errorCode, details: outcome.details });
     };
     const handleLogout = async () => {
@@ -193,11 +232,6 @@ export const WorkspaceRouteBody = React.memo(() => {
         finally { setAccountDeletionPending(false); }
     };
 
-    const isPhoneSizedWeb = Platform.OS === 'web' && isWebMobileLikeQrScannerHost({ width, height });
-    const showAddYourPhone = isRunningOnMac() || (Platform.OS === 'web' && !isPhoneSizedWeb);
-    // Only Link new device needs this device's scanner. Add another Home opens the
-    // shared add_home restore entry, which falls back to pasting a pairing link.
-    const showLinkNewDevice = canUseCurrentDeviceQrScanner();
     // The Account ID on this Home is the subject of the signed-in credential.
     const accountId = React.useMemo(() => {
         if (!auth.credentials) return null;
@@ -207,39 +241,22 @@ export const WorkspaceRouteBody = React.memo(() => {
             return null;
         }
     }, [auth.credentials]);
+    // A stable element: every mounted Devices cell reads it.
+    const addDevice = React.useMemo(() => <AccountAddDeviceAction />, []);
+    const onRelink = useAccountContentRelink(router, accountScope, accountId, auth.credentials);
     const identityMeta = resolveAccountIdentityFacts({ username: profile.username, homeName: activeHomeName, security });
-    const deviceTiles: SelectionTile<DeviceTileId>[] = [
-        ...(showAddYourPhone ? [{
-            id: 'addPhone' as const,
-            testID: 'settings-account-add-your-phone',
-            icon: 'device-mobile' as const,
-            title: t('settings.addYourPhone'),
-            subtitle: t('settings.addYourPhoneSubtitle'),
-        }] : []),
-        {
-            id: 'addHome',
-            testID: 'settings-account-add-home',
-            icon: 'house',
-            title: t('settingsAccount.addAnotherHome'),
-            subtitle: t('settingsAccount.addAnotherHomeSubtitle'),
-        },
-        ...(showLinkNewDevice ? [{
-            id: 'linkDevice' as const,
-            testID: 'settings-account-link-new-device',
-            icon: 'qr-code' as const,
-            title: t('settingsAccount.linkNewDevice'),
-            subtitle: isConnecting ? t('common.scanning') : t('settingsAccount.linkNewDeviceSubtitle'),
-            disabled: isConnecting,
-        }] : []),
-    ];
-    const openDeviceTile = (id: DeviceTileId) => {
-        // The QR opens over the page (lab I5): there is no tile here to grow in place.
-        if (id === 'addPhone') showHomePairingModal('phone');
-        else if (id === 'addHome') router.push(ADD_HOME_RESTORE_PATH);
-        else void connectAccount();
-    };
     return (
-        <ItemList style={{ paddingTop: 0 }}>
+        // One virtualized page: the sections above Devices are its header, the Devices sheet its rows (an Account can hold
+        // hundreds of sign-ins), the sections below its footer.
+        // No key on the list: the sign-ins owner keeps each Account scope's rows apart itself, and a key here would
+        // remount the whole page (and every operation in it) when the scope resolves.
+        <AccountDevicesSection
+            scope={accountScope}
+            addDevice={addDevice}
+            onRelink={onRelink}
+            onLogout={handleLogout}
+            style={ACCOUNT_LIST_STYLE}
+            header={<>
             <SettingsPageHeader
                 testID="settings-account-identity"
                 {...(displayName ? { title: displayName, alwaysShowTitle: true } : {})}
@@ -258,7 +275,6 @@ export const WorkspaceRouteBody = React.memo(() => {
                 actions={(
                     <RoundButton
                         testID="settings-account-edit-profile"
-                        size="small"
                         display="secondary"
                         title={profile.name ? t('settingsAccount.editProfile') : t('settingsAccount.addName')}
                         accessibilityHint={canSetUsername && !profile.username ? t('friends.username.required') : undefined}
@@ -368,15 +384,8 @@ export const WorkspaceRouteBody = React.memo(() => {
 
             <AccountServiceSettingsSection />
 
-            {/* On a narrow page the shared tile owner draws these actions as rows of one group. */}
-            <ItemGroup title={t('settingsAccount.devices')} surface="none">
-                <SelectionTiles
-                    variant="action"
-                    accessibilityLabel={t('settingsAccount.devices')}
-                    options={deviceTiles}
-                    onPress={openDeviceTile}
-                />
-            </ItemGroup>
+            </>}
+            footer={<>
 
             <AccountDirectConnectionsSection />
 
@@ -479,11 +488,13 @@ export const WorkspaceRouteBody = React.memo(() => {
                     onPress={handleDeleteAccount}
                 />
             </ItemGroup>
-        </ItemList>
+            </>}
+        />
     );
 });
 
-type DeviceTileId = 'addPhone' | 'addHome' | 'linkDevice';
+const ACCOUNT_LIST_STYLE = { paddingTop: 0 } as const;
+
 type ProfileDraft = Readonly<{ name: string; username: string }>;
 
 const accountStyles = StyleSheet.create((theme) => ({

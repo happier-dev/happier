@@ -1,5 +1,5 @@
-import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_TERMINAL_PRESENT_USER_POLICY_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountTerminalPresentUserPolicySetRequestV1Schema, AccountTerminalPresentUserPolicySetResponseV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
-import { TerminalPresentUserPolicySchema } from '@happier-dev/protocol/actions/invocationAuthority';
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { ACCOUNT_EMAIL_CHANGE_PATH_V1, ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, AccountEmailChangeCompleteRequestV1Schema, AccountEmailChangeRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, AccountPasswordMutationResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, PlainPasswordResetSubmitRequestV1Schema, PlainPasswordResetSubmitResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { createPasswordCredentialTargetDigestV1, createPasswordCredentialMutationDigestV1, type PasswordCredentialMutationV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { parseAccountPasswordCredentialV1, type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
@@ -23,7 +23,8 @@ import { consumePasswordMutationKeyChallengeInTx, issuePasswordMutationKeyChalle
 import { checkAccountRetainsLoginRouteForDecisions, readAccountLoginViabilityFactsAfterProviderRemovalInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { isEffectiveHomeAuthMethodActionEnabledInTx, resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { prepareE2eeAccountPasswordCredentialV1, preparePlainAccountPasswordCredentialV1, verifyPlainAccountPasswordCredentialV1 } from "@/app/auth/password/accountPasswordCredentialPreparation";
-import { isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
+import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "@/app/auth/password/e2eePasswordCredentialAccountBinding";
+import { replaceAccountPasswordCredentialAtRevisionInTx } from "@/app/auth/password/recoveryRotationPasswordCredential";
 import { PasswordHashOverloadedError } from "@/app/auth/password/passwordHashAdmission";
 import { linkIdentityInTx, ProviderAlreadyLinkedError, unlinkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
 import { countActiveHomeOwnersInTx } from "@/app/home/governance/homeCapabilities";
@@ -126,11 +127,16 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         if (!passwordHashWork.ok) return reply.code(503).send({ error: "password_hash_overloaded" });
         const prepared = passwordHashWork.value;
         if (prepared && !prepared.ok) return reply.code(400).send({ error: "invalid_request" });
-        const account = await db.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, publicKey: true } });
+        const account = await db.account.findUnique({
+            where: { id: request.userId },
+            select: { status: true, encryptionMode: true, publicKey: true, pqSigningPublicKey: true },
+        });
         if (!account || account.status !== "active") return reply.code(403).send({ error: "account-disabled" });
-        if (account.encryptionMode === "e2ee"
-            && prepared?.credential.kind === "e2ee_password_envelope"
-            && !isE2eePasswordCredentialBoundToAccount(prepared.credential, account.publicKey)) {
+        const e2eeEnvelope = prepared?.credential.kind === "e2ee_password_envelope" ? prepared.credential.envelope : null;
+        if (account.encryptionMode === "e2ee" && e2eeEnvelope
+            && !await inTx(tx => isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                accountId: request.userId, publicKey: account.publicKey, envelope: e2eeEnvelope,
+            }))) {
             return reply.code(409).send({ error: "credential_inconsistent" });
         }
         const passwordMutation = mutation({
@@ -145,11 +151,14 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             ? await issuePasswordMutationKeyChallengeV1({ env: requestHomeEnv, mutation: passwordMutation })
             : null;
         if (account.encryptionMode === "e2ee" && !challenge) return reply.code(503).send({ error: "challenge_unavailable" });
+        const proofPolicy = challenge && account.pqSigningPublicKey !== null
+            ? { proofSuite: "ml-dsa-65" as const }
+            : {};
         if (!prepared) {
             if (!challenge) return reply.code(400).send({ error: "invalid_request" });
-            return reply.send({ challenge });
+            return reply.send({ challenge, ...proofPolicy });
         }
-        return reply.send({ targetCredential: prepared.credential, ...(challenge ? { challenge } : {}) });
+        return reply.send({ targetCredential: prepared.credential, ...(challenge ? { challenge } : {}), ...proofPolicy });
     });
 
     app.post(NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, { attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.password.reset.submit") }, schema: { body: PlainPasswordResetSubmitRequestV1Schema, response: { 200: PlainPasswordResetSubmitResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {
@@ -207,14 +216,12 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
         if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
         const row = await db.account.findUnique({
             where: { id: request.userId },
-            select: { encryptionMode: true, publicKey: true, terminalPresentUserPolicy: true, AccountIdentity: { where: { provider: "email" }, select: { providerUserId: true } }, AccountPasswordCredential: { select: { revision: true, credential: true } } },
+            select: { encryptionMode: true, publicKey: true, ...(pqcWriterActivationEnabled ? { pqSigningPublicKey: true, xWingContentPublicKey: true } : {}), AccountIdentity: { where: { provider: "email" }, select: { providerUserId: true } }, AccountPasswordCredential: { select: { revision: true, credential: true } } },
         });
         if (!row) return reply.code(404).send({ error: "not_found" });
         if (row.encryptionMode !== "plain" && row.encryptionMode !== "e2ee") {
             return reply.code(409).send({ error: "credential_inconsistent" });
         }
-        const terminalPolicy = TerminalPresentUserPolicySchema.safeParse(row.terminalPresentUserPolicy);
-        if (!terminalPolicy.success) return reply.code(409).send({ error: "credential_inconsistent" });
         if (row.AccountPasswordCredential) {
             const parsed = parseAccountPasswordCredentialV1(row.encryptionMode, row.AccountPasswordCredential.credential);
             if (!parsed.ok || (parsed.mode === "e2ee"
@@ -222,38 +229,16 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
                 return reply.code(409).send({ error: "credential_inconsistent" });
             }
         }
-        return reply.send({ v: 1, encryptionMode: row.encryptionMode, terminalPresentUserPolicy: terminalPolicy.data, nativeEmail: row.AccountIdentity[0]?.providerUserId ?? null, password: row.AccountPasswordCredential ? { status: "enrolled", revision: row.AccountPasswordCredential.revision } : { status: "not_enrolled", revision: null } });
-    });
-
-    app.post(ACCOUNT_TERMINAL_PRESENT_USER_POLICY_PATH_V1, {
-        preHandler: authenticated,
-        attachValidation: true,
-        config: { connectionAuthFailureError: "invalid_token" },
-        schema: {
-            body: AccountTerminalPresentUserPolicySetRequestV1Schema,
-            response: { 200: AccountTerminalPresentUserPolicySetResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES },
-        },
-    }, async (request, reply) => {
-        if (request.validationError) return reply.code(400).send({ error: "invalid_request" });
-        const policy = request.body.policy;
-        const result = await inTx(async (tx) => {
-            await acquireAccountSessionOwnerMetadataFencesInTx(tx, [request.userId], "exclusive");
-            const account = await tx.account.findUnique({
-                where: { id: request.userId },
-                select: { status: true, terminalPresentUserPolicy: true },
-            });
-            if (!account) return "not_found" as const;
-            if (account.status !== "active") return "disabled" as const;
-            if (account.terminalPresentUserPolicy !== policy) {
-                await tx.account.update({ where: { id: request.userId }, data: { terminalPresentUserPolicy: policy } });
-                await markAccountChanged(tx, { accountId: request.userId, kind: "account", entityId: "self" });
-                afterTx(tx, () => eventRouter.disconnectAccountTerminalSockets(request.userId));
-            }
-            return "updated" as const;
+        const recoveryKeyRotation = pqcWriterActivationEnabled
+            && request.headers.accept === ACCOUNT_SECURITY_RECOVERY_ROTATION_ACCEPT_V1
+            && row.encryptionMode === 'e2ee' && row.pqSigningPublicKey
+            && row.xWingContentPublicKey && request.authAuthority === 'present_user' && request.authSignInId
+            ? { recoveryKeyRotation: 'available' as const } : {};
+        return reply.send({
+            v: 1, encryptionMode: row.encryptionMode, nativeEmail: row.AccountIdentity[0]?.providerUserId ?? null,
+            password: row.AccountPasswordCredential ? { status: "enrolled", revision: row.AccountPasswordCredential.revision } : { status: "not_enrolled", revision: null },
+            ...recoveryKeyRotation,
         });
-        if (result === "not_found") return reply.code(404).send({ error: "not_found" });
-        if (result === "disabled") return reply.code(403).send({ error: "account-disabled" });
-        return reply.send({ policy });
     });
 
     app.post(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, { preHandler: authenticated, attachValidation: true, config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.email.verify.requestAuthenticated"), connectionAuthFailureError: "invalid_token" }, schema: { body: AccountPasswordEnrollEmailRequestV1Schema, response: { 200: AccountEmailChangeRequestResponseV1Schema, ...ACCOUNT_SECURITY_ROUTE_ERROR_RESPONSES } } }, async (request, reply) => {
@@ -307,7 +292,9 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true, encryptionMode: true, publicKey: true } });
             if (!account || account.status !== "active" || account.encryptionMode !== body.kind) return "inconsistent" as const;
             if (body.kind === "e2ee"
-                && !isE2eePasswordCredentialBoundToAccount(body.targetCredential, account.publicKey)) return "inconsistent" as const;
+                && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                    accountId: request.userId, publicKey: account.publicKey, envelope: body.targetCredential.envelope,
+                })) return "inconsistent" as const;
             if (await tx.accountPasswordCredential.findUnique({ where: { accountId: request.userId } })) return "conflict" as const;
             if (await tx.accountIdentity.findUnique({ where: { accountId_provider: { accountId: request.userId, provider: "email" } } })) return "conflict" as const;
             const mailbox = await tx.accountEmail.findUnique({ where: { accountId_normalizedEmail: { accountId: request.userId, normalizedEmail: normalized.normalizedEmail } }, select: { accountId: true } });
@@ -360,7 +347,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (error instanceof ProviderAlreadyLinkedError || isPrismaUniqueConstraintError(error)) return "conflict" as const;
             throw error;
         });
-        if (outcome !== "ok") return reply.code(outcome === "reauthentication" ? 401 : 409).send({
+        if (outcome !== "ok") return reply.code(outcome === "reauthentication" ? 403 : 409).send({
             error: outcome === "reauthentication"
                 ? "reauthentication_required"
                 : outcome === "inconsistent"
@@ -384,7 +371,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (parsed.mode !== "plain") return reply.code(409).send({ error: "credential_inconsistent" });
             const passwordVerification = await runPasswordHashWork(async () => await verifyPlainAccountPasswordCredentialV1(parsed.credential, body.currentPassword));
             if (!passwordVerification.ok) return reply.code(503).send({ error: "password_hash_overloaded" });
-            if (!passwordVerification.value) return reply.code(401).send({ error: "authentication_failed" });
+            if (!passwordVerification.value) return reply.code(403).send({ error: "authentication_failed" });
         }
         const passwordHashWork = await runPasswordHashWork(async () => body.kind === "plain"
             ? await preparePlainAccountPasswordCredentialV1(body.newPassword)
@@ -403,20 +390,25 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (!current || current.status !== "active" || current.encryptionMode !== body.kind || current.AccountIdentity[0]?.providerUserId !== email || current.AccountIdentity[0]?.id !== snapshot.AccountIdentity[0]?.id || current.AccountPasswordCredential?.revision !== body.expectedCredentialRevision) return "conflict" as const;
             const parsedCurrent = parseAccountPasswordCredentialV1(current.encryptionMode, current.AccountPasswordCredential.credential);
             if (!parsedCurrent.ok || (parsedCurrent.mode === "e2ee"
-                && !isE2eePasswordCredentialBoundToAccount(parsedCurrent.credential, current.publicKey))) return "inconsistent" as const;
+                && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                    accountId: request.userId, publicKey: current.publicKey, envelope: parsedCurrent.credential.envelope,
+                }))) return "inconsistent" as const;
             if (body.kind === "e2ee"
                 && (prepared.credential.kind !== "e2ee_password_envelope"
-                    || !isE2eePasswordCredentialBoundToAccount(prepared.credential, current.publicKey))) return "inconsistent" as const;
+                    || !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                        accountId: request.userId, publicKey: current.publicKey, envelope: prepared.credential.envelope,
+                    }))) return "inconsistent" as const;
             if (body.kind === "e2ee" && !await consumePasswordMutationKeyChallengeInTx(tx, { mutation: passwordMutation, proof: body.proof, env: requestHomeEnv })) return "authentication" as const;
-            const changed = await tx.accountPasswordCredential.updateMany({ where: { accountId: request.userId, revision: body.expectedCredentialRevision }, data: { credential: prepared.credential, revision: { increment: 1 } } });
-            if (changed.count !== 1) throw new CredentialMutationConflict();
+            if (!await replaceAccountPasswordCredentialAtRevisionInTx(tx, {
+                accountId: request.userId, revision: body.expectedCredentialRevision, credential: prepared.credential,
+            })) throw new CredentialMutationConflict();
             await markAccountChanged(tx, { accountId: request.userId, kind: "account", entityId: "self" });
             return "ok" as const;
         }).catch((error) => {
             if (error instanceof CredentialMutationConflict) return "conflict" as const;
             throw error;
         });
-        if (outcome === "authentication") return reply.code(401).send({ error: "authentication_failed" });
+        if (outcome === "authentication") return reply.code(403).send({ error: "authentication_failed" });
         if (outcome !== "ok") return reply.code(409).send({ error: outcome === "inconsistent" ? "credential_inconsistent" : "credential_revision_conflict" });
         await sendNotice({ delivery: authEmailDelivery, resolveApplicationLinkTarget }, email, "password_changed");
         return reply.send({ v: 1, status: "updated" });
@@ -434,7 +426,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (parsed.mode !== "plain") return reply.code(409).send({ error: "credential_inconsistent" });
             const passwordVerification = await runPasswordHashWork(async () => await verifyPlainAccountPasswordCredentialV1(parsed.credential, body.currentPassword));
             if (!passwordVerification.ok) return reply.code(503).send({ error: "password_hash_overloaded" });
-            if (!passwordVerification.value) return reply.code(401).send({ error: "authentication_failed" });
+            if (!passwordVerification.value) return reply.code(403).send({ error: "authentication_failed" });
         }
         const email = snapshot.AccountIdentity[0]?.providerUserId ?? null;
         const passwordMutation = mutation({ action: "remove", accountId: request.userId, revision: body.expectedCredentialRevision, email, credential: null });
@@ -446,7 +438,9 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (!account || account.status !== "active" || account.encryptionMode !== body.kind || identity?.providerUserId !== email || identity?.id !== snapshot.AccountIdentity[0]?.id || !current || current.revision !== body.expectedCredentialRevision) return "conflict" as const;
             const parsedCurrent = parseAccountPasswordCredentialV1(account.encryptionMode, current.credential);
             if (!parsedCurrent.ok || (parsedCurrent.mode === "e2ee"
-                && !isE2eePasswordCredentialBoundToAccount(parsedCurrent.credential, account.publicKey))) return "inconsistent" as const;
+                && !await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                    accountId: request.userId, publicKey: account.publicKey, envelope: parsedCurrent.credential.envelope,
+                }))) return "inconsistent" as const;
             const methods = await resolveEffectiveHomeAuthMethodsInTx(tx, { env: requestHomeEnv });
             const facts = await readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, { accountId: request.userId, env: requestHomeEnv, excludedProviderId: "email", identityEligibility: "current" });
             if (methods.status !== "ready" || !facts) return "last_login_method" as const;
@@ -463,7 +457,7 @@ export function registerAccountSecurityRoutes(app: Fastify, params: Readonly<{
             if (error instanceof CredentialMutationConflict) return "conflict" as const;
             throw error;
         });
-        if (outcome === "authentication") return reply.code(401).send({ error: "authentication_failed" });
+        if (outcome === "authentication") return reply.code(403).send({ error: "authentication_failed" });
         if (outcome !== "ok") return reply.code(409).send({
             error: outcome === "conflict"
                 ? "credential_revision_conflict"

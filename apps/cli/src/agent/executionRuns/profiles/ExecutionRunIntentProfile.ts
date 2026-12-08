@@ -1,4 +1,5 @@
 import type {
+  ActionExecuteFailure,
   BackendTargetRefV1,
   ExecutionRunClass,
   ExecutionRunIntent,
@@ -8,10 +9,10 @@ import type {
   ExecutionRunResultContractV1,
   ReviewScmScopeV1,
   ConnectedServiceBindingsV2,
-  ProviderBoundModelRef,
 } from '@happier-dev/protocol';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ScmCommitMessageContext, ScmCommitMessageContextInput } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
-import type { CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
+import type { CapturedScmComparison, CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
 
 /**
  * Bounds the complete raw task result retained in memory and returned by the
@@ -20,6 +21,11 @@ import type { CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComp
 export const EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS = 512 * 1_024;
 
 export type ExecutionRunProfileStartParams = Readonly<{
+  /** Host-only original admission, excluded from provider inputs and retained state. */
+  executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
+  /** Host-stamped origin Session of the admitted Workflow that started this detached Run. */
+  workflowOriginSessionId?: string;
   sessionId: string | null;
   runId: string;
   callId: string;
@@ -27,11 +33,15 @@ export type ExecutionRunProfileStartParams = Readonly<{
   intent: ExecutionRunIntent;
   backendId: string;
   backendTarget: BackendTargetRefV1;
+  /** Host-only repository execution for this occurrence, never authored or persisted. */
+  scmComparisonOperations?: import('@/scm/comparisons/comparisonOperations').ScmComparisonOperations;
   /** Captured launch selection for same-Run profile continuations. */
   modelId?: string;
-  modelSelection?: ProviderBoundModelRef;
+  modelSelection?: PersonalSessionModelRef;
   connectedServices?: ConnectedServiceBindingsV2 | null;
   instructions: string;
+  /** Background for the opening bounded prompt only. */
+  sideQuestionReplaySeed?: string;
   intentInput?: unknown;
   resultContract?: ExecutionRunResultContractV1;
   permissionMode: string;
@@ -99,17 +109,23 @@ export type ExecutionRunProfileTurnCompleteParams = ExecutionRunProfileBoundedCo
   previousStructuredMeta?: ExecutionRunStructuredMeta;
 }>;
 
+export type ExecutionRunProfileActionCaller = Pick<
+  import('@happier-dev/protocol/actions/executor/types').ActionExecutorContext,
+  'surface' | 'authority' | 'actionCaller' | 'externalActionCredential' | 'externalActionExecutionAuthorization'
+  | 'rpcSessionAuthorization' | 'requesterWorkAttributionV1'
+>;
+
 export type ExecutionRunProfileActionParams = Readonly<{
+  caller?: ExecutionRunProfileActionCaller;
   start: ExecutionRunProfileStartParams;
   actionId: string;
   input?: unknown;
   structuredMeta?: ExecutionRunStructuredMeta | null;
 }>;
 
-export type ExecutionRunProfileActionResult = Readonly<{
+export type ExecutionRunProfileActionResult = Readonly<Partial<Omit<ActionExecuteFailure, 'ok'>> & {
   ok: boolean;
-  errorCode?: string;
-  error?: string;
+  promoteRun?: true;
   updatedToolResultOutput?: unknown;
   updatedToolResultMeta?: Record<string, unknown>;
   updatedStructuredMeta?: ExecutionRunStructuredMeta;
@@ -125,6 +141,10 @@ export type ExecutionRunProfileInvalidOutputRepairPromptParams = Readonly<{
 }>;
 
 export type ExecutionRunProfilePrepareStartParams = Readonly<{
+  /** Host-loaded evidence from this admission, never caller-authored intent input. */
+  capturedScmComparison?: CapturedScmComparison;
+  /** Requester settings captured by the host for named task admission. */
+  accountSettings?: NonNullable<import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunManagerStartParams['accountSettings']>;
   /** Trusted host scope, independent of caller-authored intent input. */
   sessionId?: string | null;
   request: {
@@ -135,6 +155,10 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
   cwd: string;
   /** Offered-model truth from the host probe, never caller-authored intent input. */
   contextWindowTokens?: number;
+  /** Effective runtime input budget after the prepared host prefix, in Unicode scalar values. */
+  maxInputUnicodeCharacters?: number;
+  /** Demands the exact prepared context only when this profile will size an input. */
+  resolveMaxInputUnicodeCharacters?: () => Promise<number | undefined>;
   /** Runner preparations reach SCM through their retained daemon snapshot. */
   resolveReviewScmScope?: (input: Readonly<{ cwd: string; intentInput?: unknown }>) => Promise<ReviewScmScopeV1>;
   loadScmCommitMessageContext?: (input: ScmCommitMessageContextInput) => Promise<ScmCommitMessageContext>;
@@ -143,27 +167,34 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
 
 export type ExecutionRunIntentProfile = Readonly<{
   intent: ExecutionRunIntent;
-  transcriptMaterialization: 'full' | 'none';
+  /** Completion-only profiles publish decoded answers without streaming the raw model output. */
+  transcriptMaterialization: 'full' | 'completion' | 'none';
   /**
    * Detached scope is an explicit profile capability. Existing Session-shaped
    * profiles retain their established Session semantics unless they opt in.
    */
   supportsDetached?: boolean;
   buildPrompt: (params: ExecutionRunProfileStartParams) => string;
+  /** Optional native response shaping; the ordinary prompt/repair contract still applies. */
+  buildNativeOutputSchema?: (params: Pick<ExecutionRunProfileStartParams, 'intentInput'>) =>
+    import('@happier-dev/protocol/plugins/contributions/jsonSchema').PluginJsonSchemaV2 | undefined;
   prepareStartParams?: (
     params: ExecutionRunProfilePrepareStartParams,
   ) => Promise<Readonly<Record<string, unknown>> | undefined> | Readonly<Record<string, unknown>> | undefined;
+  /** Refines captured input after context preparation; launch policy and lifecycle are already fixed. */
+  finalizeStartParams?: (
+    params: ExecutionRunProfilePrepareStartParams,
+  ) => Promise<Readonly<Pick<ExecutionRunStartRequest, 'instructions' | 'intentInput'>> | undefined>
+    | Readonly<Pick<ExecutionRunStartRequest, 'instructions' | 'intentInput'>> | undefined;
   onBoundedComplete: (params: ExecutionRunProfileBoundedCompleteParams) => ExecutionRunProfileBoundedCompleteResult;
   /** Publish an already prepared artifact after the retained runtime is established. */
   onStarted?: (params: ExecutionRunProfileBoundedCompleteParams) => ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;
   /** Bind output revisions through the existing input owner before any provider effect. */
   onBeforeRetainedInput?: (params: Readonly<{ start: ExecutionRunProfileStartParams; localId: string }>) => Promise<void>;
-  /** Publish progress only after the incumbent Pending owner confirms acceptance. */
-  onRetainedInputAdmitted?: (params: Readonly<{ start: ExecutionRunProfileStartParams; localId: string }>) =>
-    Promise<ExecutionRunProfileBoundedCompleteResult | null>;
   buildInitialInputContext?: (params: Readonly<{ start: ExecutionRunProfileStartParams; structuredMeta?: ExecutionRunStructuredMeta }>) => string;
   onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled';
-    finishedAtMs: number; structuredMeta?: ExecutionRunStructuredMeta }>) =>
+    finishedAtMs: number; structuredMeta?: ExecutionRunStructuredMeta;
+    diagnostic?: Readonly<{ code: string; message?: string }> }>) =>
     Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null |
     Promise<Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null>;
   /** Valid structured output from a retained turn. Ordinary prose returns null. */
@@ -172,6 +203,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   onTurnFailed?: (params: ExecutionRunProfileTurnCompleteParams & Readonly<{
     diagnostic: Readonly<{ code: string; message?: string }>;
   }>) => ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;
+  createSidechainStreamText?: () => (fullText: string, appendedFrom?: number) => string;
   computeSidechainStreamText?: (params: ExecutionRunProfileSidechainTextParams) => string;
   buildInvalidOutputRepairPrompt?: (params: ExecutionRunProfileInvalidOutputRepairPromptParams) => string;
   /**

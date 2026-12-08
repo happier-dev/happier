@@ -1,3 +1,4 @@
+import { petActivityPose } from '@/components/pets/activity/petActivityPose';
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -33,8 +34,8 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { useRuntimeActive } from '@/hooks/runtime/useRuntimeActive';
 import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
-import type { PetCompanionActivityState } from '@/components/pets/state/buildPetCompanionActivityState';
-import { useLocalSettings } from '@/sync/domains/state/storage';
+import type { PetCompanionActivityModel } from '@/components/pets/activity';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -45,6 +46,7 @@ import {
     getDesktopPetOverlayWindowState,
     listenDesktopPetOverlayNativeMouse,
     listenDesktopPetOverlayWindowState,
+    notifyDesktopPetOverlayPointerEnter,
     releaseDesktopPetOverlayDragVelocity,
     showMainWindowFromDesktopPetOverlay,
     startDesktopPetOverlayDragSession,
@@ -63,19 +65,19 @@ const CONTEXT_ACTION_SIZE_PX = 30;
 const PET_TRAY_SESSION_ID_ATTRIBUTE = 'data-pet-tray-session-id';
 
 export type DesktopPetOverlayRouteProps = Readonly<{
-    activityModel?: PetCompanionActivityState | null;
+    activityModel?: PetCompanionActivityModel | null;
     activitySource?: 'local' | 'native';
     nativeLayoutState?: DesktopPetOverlayNativeLayoutState | null;
     measurementElementResolver?: DesktopPetOverlayMeasurementElementResolver;
     onMeasuredLayoutChange?: (layout: DesktopPetOverlayMeasuredLayout) => void;
 }>;
 
-function isPetCompanionActivityState(value: unknown): value is PetCompanionActivityState {
+function isPetCompanionActivityModel(value: unknown): value is PetCompanionActivityModel {
     if (!value || typeof value !== 'object') return false;
-    const record = value as Partial<PetCompanionActivityState>;
+    const record = value as Partial<PetCompanionActivityModel>;
     return (
         typeof record.state === 'string'
-        && typeof record.reason === 'string'
+        && (record.state === 'needsYou' || record.state === 'working' || record.state === 'quiet')
         && (typeof record.sessionId === 'string' || record.sessionId === null)
         && Array.isArray(record.trayItems)
     );
@@ -179,21 +181,21 @@ export function DesktopPetOverlayRoute(props: DesktopPetOverlayRouteProps = {}):
 }
 
 type DesktopPetOverlayRouteContentProps = DesktopPetOverlayRouteProps & Readonly<{
-    activity: PetCompanionActivityState;
+    activity: PetCompanionActivityModel;
     onDismissTrayItem: (item: PetCompanionTrayItem) => void;
 }>;
 
-function readActivityFromWindowStatePayload(payload: unknown): PetCompanionActivityState | null {
+function readActivityFromWindowStatePayload(payload: unknown): PetCompanionActivityModel | null {
     if (!payload || typeof payload !== 'object') return null;
     const activity = (payload as { activity?: unknown }).activity;
-    return isPetCompanionActivityState(activity) ? activity : null;
+    return isPetCompanionActivityModel(activity) ? activity : null;
 }
 
 function useNativeDesktopPetOverlayWindowState(): Readonly<{
-    activity: PetCompanionActivityState | null;
+    activity: PetCompanionActivityModel | null;
     layout: DesktopPetOverlayNativeLayoutState | null;
 }> {
-    const [activity, setActivity] = React.useState<PetCompanionActivityState | null>(null);
+    const [activity, setActivity] = React.useState<PetCompanionActivityModel | null>(null);
     const [layout, setLayout] = React.useState<DesktopPetOverlayNativeLayoutState | null>(null);
 
     React.useEffect(() => {
@@ -231,12 +233,12 @@ function useNativeDesktopPetOverlayWindowState(): Readonly<{
 }
 
 function DesktopPetOverlayRouteWithNativeActivity(props: DesktopPetOverlayRouteProps): React.ReactElement {
-    const localSettings = useLocalSettings();
+    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const native = useNativeDesktopPetOverlayWindowState();
     const { dismissTrayItem } = usePetCompanionTrayDismissals();
     const geometry = React.useMemo(
-        () => resolveDesktopPetOverlayGeometry(localSettings.petsCompanionSizeScale),
-        [localSettings.petsCompanionSizeScale],
+        () => resolveDesktopPetOverlayGeometry(petsCompanionSizeScale),
+        [petsCompanionSizeScale],
     );
     const activity = props.activityModel ?? native.activity;
     if (!activity) {
@@ -308,7 +310,7 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         };
     }, [props.nativeLayoutState]);
     const selectedPetPackage = useSelectedPetPackage();
-    const localSettings = useLocalSettings();
+    const petsCompanionSizeScale = useLocalSetting('petsCompanionSizeScale');
     const activity = props.activity;
     const [trayOpen, setTrayOpen] = React.useState(false);
     const [nativeHoveredSessionId, setNativeHoveredSessionId] = React.useState<string | null>(null);
@@ -320,11 +322,11 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
     const trayItemCount = activity.trayItems.length;
     const actions = useDesktopPetOverlayActions();
     const petVisible = selectedPetPackage.enabled && selectedPetPackage.source !== null;
-    const spritesheetSource = usePetSpritesheetSourceResult(
+    const spritesheet = usePetSpritesheetSourceResult(
         selectedPetPackage.source,
         DEFAULT_BUILT_IN_PET_ID,
         { fallbackWhileLoading: false },
-    ).source;
+    );
     // Rust validates drag commands against an active pointer, so preserve IPC order across async Tauri invokes.
     const dragCommandQueueRef = React.useRef<Promise<void>>(Promise.resolve());
     const enqueueDragCommand = React.useCallback((command: () => Promise<void>) => {
@@ -334,8 +336,8 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
         dragCommandQueueRef.current = queuedCommand.catch(() => undefined);
     }, []);
     const geometry = React.useMemo(
-        () => resolveDesktopPetOverlayGeometry(localSettings.petsCompanionSizeScale),
-        [localSettings.petsCompanionSizeScale],
+        () => resolveDesktopPetOverlayGeometry(petsCompanionSizeScale),
+        [petsCompanionSizeScale],
     );
     const handleDragStart = React.useCallback((start: CompanionPointerDragStart) => {
         enqueueDragCommand(() => startDesktopPetOverlayDragSession({
@@ -499,16 +501,20 @@ function DesktopPetOverlayRouteContent(props: DesktopPetOverlayRouteContentProps
                 { width: windowSize.width, height: windowSize.height },
             ]}
             testID="desktop-pet-overlay-root"
+            onPointerEnter={() => {
+                fireAndForget(notifyDesktopPetOverlayPointerEnter(), { tag: 'DesktopPetOverlay.pointerEnter' });
+            }}
         >
             {petVisible ? (
                 <PetCompanionSurface
                     reducedMotion={reducedMotion}
                     active={runtimeActive}
-                    state={drag.dragState ?? activity.state}
+                    state={drag.dragState ?? petActivityPose[activity.state]}
                     stateStyle={mascotStyle}
                     hitboxTestID="desktop-pet-overlay-hitbox"
                     spriteTestID="desktop-pet-overlay-sprite"
-                    spritesheetSource={spritesheetSource}
+                    spritesheetSource={spritesheet.source}
+                    spriteVersionNumber={spritesheet.spriteVersionNumber}
                     scale={geometry.scale}
                     dragTargetRef={drag.dragTargetRef}
                     pointerHandlers={drag.pointerHandlers}

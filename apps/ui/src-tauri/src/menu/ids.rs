@@ -6,6 +6,7 @@
 
 /// Reveals the main window (recreating it in menu-bar mode).
 pub const SHOW_MAIN_WINDOW_MENU_ID: &str = "show-main-window";
+pub const NEW_WINDOW_MENU_ID: &str = "new-window";
 /// Quits the app through `app.exit`, the only quit that reaches the shutdown handoff. With the
 /// login-start setting on it leaves the tray and the background services running (R16 a).
 pub const QUIT_APP_MENU_ID: &str = "quit-app";
@@ -17,6 +18,12 @@ pub const OPEN_UPDATES_MENU_ID: &str = "open-updates";
 pub const OPEN_SETTINGS_MENU_ID: &str = "open-settings";
 /// The tray's "Start at login" check item — the one login-start setting (R16 b).
 pub const TOGGLE_START_AT_LOGIN_MENU_ID: &str = "toggle-start-at-login";
+pub const CAPTURE_SCREEN_MENU_ID: &str = "capture-screen";
+pub const RECORD_SCREEN_MENU_ID: &str = "record-screen";
+pub const RECORDING_ELAPSED_MENU_ID: &str = "recording-elapsed";
+pub const PAUSE_RECORDING_MENU_ID: &str = "pause-recording";
+pub const RESUME_RECORDING_MENU_ID: &str = "resume-recording";
+pub const STOP_RECORDING_MENU_ID: &str = "stop-recording";
 
 const SERVICE_MENU_ID_PREFIX: &str = "service:";
 
@@ -58,11 +65,17 @@ pub fn service_menu_id(action: ServiceMenuAction, relay_url: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopMenuAction {
     ShowMainWindow,
+    NewWindow,
     OpenUpdates,
     OpenSettings,
     QuitApp,
     StopServicesAndQuit,
     ToggleStartAtLogin,
+    CaptureScreen,
+    RecordScreen,
+    PauseRecording,
+    ResumeRecording,
+    StopRecording,
     Service {
         action: ServiceMenuAction,
         relay_url: String,
@@ -74,11 +87,17 @@ pub enum DesktopMenuAction {
 pub fn resolve_desktop_menu_action(menu_item_id: &str) -> Option<DesktopMenuAction> {
     match menu_item_id {
         SHOW_MAIN_WINDOW_MENU_ID => Some(DesktopMenuAction::ShowMainWindow),
+        NEW_WINDOW_MENU_ID => Some(DesktopMenuAction::NewWindow),
         OPEN_UPDATES_MENU_ID => Some(DesktopMenuAction::OpenUpdates),
         OPEN_SETTINGS_MENU_ID => Some(DesktopMenuAction::OpenSettings),
         QUIT_APP_MENU_ID => Some(DesktopMenuAction::QuitApp),
         STOP_SERVICES_AND_QUIT_MENU_ID => Some(DesktopMenuAction::StopServicesAndQuit),
         TOGGLE_START_AT_LOGIN_MENU_ID => Some(DesktopMenuAction::ToggleStartAtLogin),
+        CAPTURE_SCREEN_MENU_ID => Some(DesktopMenuAction::CaptureScreen),
+        RECORD_SCREEN_MENU_ID => Some(DesktopMenuAction::RecordScreen),
+        PAUSE_RECORDING_MENU_ID => Some(DesktopMenuAction::PauseRecording),
+        RESUME_RECORDING_MENU_ID => Some(DesktopMenuAction::ResumeRecording),
+        STOP_RECORDING_MENU_ID | RECORDING_ELAPSED_MENU_ID => Some(DesktopMenuAction::StopRecording),
         other => {
             let rest = other.strip_prefix(SERVICE_MENU_ID_PREFIX)?;
             let (action, relay_url) = rest.split_once(':')?;
@@ -119,6 +138,11 @@ mod tests {
             resolve_desktop_menu_action(SHOW_MAIN_WINDOW_MENU_ID),
             Some(DesktopMenuAction::ShowMainWindow)
         );
+    }
+
+    #[test]
+    fn new_window_is_an_owned_menu_intent() {
+        assert_eq!(resolve_desktop_menu_action("new-window"), Some(DesktopMenuAction::NewWindow));
     }
 
     #[test]

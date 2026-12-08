@@ -1,13 +1,15 @@
 import * as React from 'react';
-import type { FeaturesResponse } from '@happier-dev/protocol';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
-import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
+import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
-import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
+import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
+import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import {
     getCachedServerFeaturesSnapshot,
     getServerFeaturesSnapshot,
@@ -30,8 +32,9 @@ import {
     projectAuthenticationMethodCapabilities,
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useAccountServiceEntryOptions, type AccountServiceEntryOptions } from './useAccountServiceEntryOptions';
 
 type AuthEntryServerAvailability = 'loading' | 'ready' | 'legacy' | 'unavailable' | 'incompatible';
 
@@ -39,10 +42,14 @@ export type AuthEntryOptions = Readonly<{
     authenticationCatalog?: ProjectedAuthenticationCatalog;
     authenticationActions?: readonly HomeAuthenticationAction[];
     keyChallengeV2Available?: boolean;
+    /** The effective Home and this client both admit device pairing. */
+    homePairingAvailable?: boolean;
     /** Home named by selection or its serving web origin; absent for a generic fallback profile. */
     requestedHomeTarget?: HomeTargetInput;
     homeTarget?: HomeTargetInput;
     homeLabel?: string;
+    /** The Home's own name; absent while it has none (`homeLabel` then calls the current Home "This Home"). */
+    homeName?: string;
     /** Identity-bound receipt that this target is this device's managed Personal Home. */
     isPersonalHome?: true;
     homeTransport?: AccountDirectoryAuthTransport;
@@ -55,6 +62,7 @@ export type AuthEntryOptions = Readonly<{
      * Home usable and offers one retry rather than hiding it.
      */
     authEntryUnavailable: boolean;
+    authEntryRefusal?: HomeAuthEntryRefusal;
     serverUrlForCopy: string;
     showAuthActions: boolean;
     /** What the Home deletes, or that it could not be checked; never absent once the Home answered. */
@@ -62,17 +70,48 @@ export type AuthEntryOptions = Readonly<{
     retryServerCheck: () => void;
 }>;
 
+/** Welcome's one observation of the selected Home and its effective sign-in service. */
+export function useWelcomeAuthEntryOptions(): Readonly<{
+    authEntryOptions: AuthEntryOptions;
+    accountServiceEntry: AccountServiceEntryOptions;
+    showSelectedSignInService: () => void;
+}> {
+    const authEntryOptions = useAuthEntryOptions();
+    const requestedHomeUrl = authEntryOptions.requestedHomeTarget ? authEntryOptions.serverUrlForCopy : null;
+    const [serviceSelectionHome, setServiceSelectionHome] = React.useState<string | null>();
+    const selectedInWelcome = serviceSelectionHome === requestedHomeUrl;
+    const showSelectedSignInService = React.useCallback(() => setServiceSelectionHome(requestedHomeUrl), [requestedHomeUrl]);
+    const accountServiceEntry = useAccountServiceEntryOptions(!selectedInWelcome && authEntryOptions.requestedHomeTarget
+        ? {
+            kind: 'home',
+            target: authEntryOptions.requestedHomeTarget,
+            policy: authEntryOptions.signInServicePolicy,
+            selfService: {
+                endpointUrl: authEntryOptions.serverUrlForCopy,
+                expectedServerIdentityId: authEntryOptions.observedHomeServerIdentityId,
+                ...authEntryOptions.homeTransport,
+            },
+        }
+        : { kind: 'none' });
+    return {
+        authEntryOptions,
+        accountServiceEntry: selectedInWelcome ? { ...accountServiceEntry, selectedInWelcome: true } : accountServiceEntry,
+        showSelectedSignInService,
+    };
+}
+
 type ObservedAuthEntryOptions = Pick<
     AuthEntryOptions,
     | 'showAuthActions'
     | 'authEntryUnavailable'
+    | 'authEntryRefusal'
     | 'authenticationCatalog'
     | 'authenticationActions'
     | 'keyChallengeV2Available'
     | 'signInServicePolicy'
     | 'observedHomeServerIdentityId'
     | 'retentionDisclosure'
->;
+> & Readonly<{ pairingFeatures?: FeaturesResponse }>;
 
 function createUnobservedAuthEntryOptions(): ObservedAuthEntryOptions {
     return {
@@ -126,6 +165,7 @@ export function createUsableAuthEntryObservation(input: Readonly<{
                     execution: { kind: 'generated_key' },
                 }],
                 keyChallengeV2Available: false,
+                pairingFeatures: input.features ?? undefined,
                 signInServicePolicy: input.features?.signInService,
                 ...(observedHomeServerIdentityId ? { observedHomeServerIdentityId } : {}),
                 authEntryUnavailable: input.authEntryUnavailable,
@@ -142,6 +182,7 @@ export function createUsableAuthEntryObservation(input: Readonly<{
             // Auth-entry owns the live method/action list. The released feature
             // contract still owns key-challenge wire-version negotiation.
             keyChallengeV2Available: input.features?.capabilities?.auth?.keyChallenge?.v2 === true,
+            pairingFeatures: input.features ?? undefined,
             signInServicePolicy: input.entryProjection
                 ? input.entryProjection.signInService
                 : input.features?.signInService,
@@ -206,9 +247,11 @@ export function resolvePreferredProvisionProviderId(features: FeaturesResponse |
 
 export function useAuthEntryOptions(): AuthEntryOptions {
     const activeServerSnapshot = useActiveServerSnapshot();
+    const featureSettings = useFeatureLocalPolicySettings();
     const activeProfile = activeServerSnapshot.serverId
         ? getServerProfileById(activeServerSnapshot.serverId)
         : null;
+    const activeHomeName = resolveHomeDisplayName(activeProfile);
     const activeHomeCarrier = activeServerSnapshot.serverId ? getActiveServerHomeCarrier() : null;
     const enrollmentDescriptor = !activeServerSnapshot.runtimeOrigin && !activeHomeCarrier
         ? activeProfile?.homeConnectionDescriptor
@@ -240,6 +283,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     );
     const [serverCheckNonce, setServerCheckNonce] = React.useState(0);
     const [serverFeaturesRecoveryNonce, setServerFeaturesRecoveryNonce] = React.useState(0);
+    const retryAuthEntry = React.useRef<(() => void) | null>(null);
     const consumedForcedServerCheckNonceRef = React.useRef(0);
     const consumedRecoveredServerFeaturesSnapshotRef = React.useRef<ServerFeaturesSnapshot | null>(null);
     const [options, setOptions] = React.useState<ObservedAuthEntryOptions>(
@@ -283,10 +327,12 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         const retainedObservation = lastUsableObservationRef.current?.key === activeObservationKey
             ? lastUsableObservationRef.current.observation
             : cachedObservationRef.current;
-        const commitUsableObservation = (observation: UsableAuthEntryObservation) => {
+        const commitUsableObservation = (observation: UsableAuthEntryObservation, preserveRetention = false) => {
             if (!mounted) return;
             lastUsableObservationRef.current = { key: activeObservationKey, observation };
-            setOptions(observation.options);
+            setOptions((current) => preserveRetention
+                ? { ...observation.options, retentionDisclosure: current.retentionDisclosure }
+                : observation.options);
             setServerAvailability(observation.serverAvailability);
         };
         const commitRetainedUnavailable = (observation: UsableAuthEntryObservation) => {
@@ -295,10 +341,13 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 options: { ...observation.options, authEntryUnavailable: true },
             });
         };
-        const commitTerminalUnavailable = (availability: Extract<AuthEntryServerAvailability, 'unavailable' | 'incompatible'>) => {
+        const commitTerminalUnavailable = (
+            availability: Extract<AuthEntryServerAvailability, 'unavailable' | 'incompatible'>,
+            authEntryRefusal?: HomeAuthEntryRefusal,
+        ) => {
             if (!mounted) return;
             lastUsableObservationRef.current = null;
-            setOptions(createUnobservedAuthEntryOptions());
+            setOptions({ ...createUnobservedAuthEntryOptions(), authEntryRefusal });
             setServerAvailability(availability);
         };
         const forceServerCheck = serverCheckNonce > consumedForcedServerCheckNonceRef.current;
@@ -306,49 +355,53 @@ export function useAuthEntryOptions(): AuthEntryOptions {
             consumedForcedServerCheckNonceRef.current = serverCheckNonce;
         }
 
-        void (async () => {
+        async function readObservation(verifiedFeatures?: ServerFeaturesSnapshot) {
+            authEntryController?.abort('welcome-auth-entry-retry');
+            const controller = new AbortController();
+            authEntryController = controller;
             try {
-                if (retainedObservation) {
-                    commitUsableObservation(retainedObservation);
-                } else if (mounted) {
-                    setServerAvailability('loading');
-                    setOptions(createUnobservedAuthEntryOptions());
+                if (!verifiedFeatures) {
+                    if (retainedObservation) {
+                        commitUsableObservation(retainedObservation);
+                    } else if (mounted) {
+                        setServerAvailability('loading');
+                        setOptions(createUnobservedAuthEntryOptions());
+                    }
+
+                    // Sign-in owns an anonymous, mount-scoped enrollment carrier.
+                    // It does not publish or replace the authenticated active lease.
+                    if (enrollmentDescriptor) {
+                        const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+                        const resolved = await resolveHomeEnrollmentTransport(enrollmentDescriptor);
+                        if (!resolved.ok) {
+                            commitTerminalUnavailable('unavailable');
+                            return;
+                        }
+                        enrollmentTransport = resolved.transport;
+                        if (!mounted) {
+                            releaseEnrollmentTransport();
+                            return;
+                        }
+                    }
                 }
 
-                // Sign-in owns an anonymous, mount-scoped enrollment carrier.
-                // It does not publish or replace the authenticated active lease.
-                if (enrollmentDescriptor) {
-                    const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
-                    const resolved = await resolveHomeEnrollmentTransport(enrollmentDescriptor);
-                    if (!resolved.ok) {
-                        commitTerminalUnavailable('unavailable');
-                        return;
-                    }
-                    enrollmentTransport = resolved.transport;
-                    if (!mounted) {
-                        releaseEnrollmentTransport();
-                        return;
-                    }
-                }
-
-                authEntryController = new AbortController();
                 // Independent observations share the mount/target cancellation lifetime.
                 const [featuresSnapshot, authEntry] = await Promise.all([
-                        enrollmentTransport ? probeServerFeaturesAtUrl({
+                        verifiedFeatures ?? (enrollmentTransport ? probeServerFeaturesAtUrl({
                             endpointUrl: enrollmentTransport.canonicalServerUrl,
                             runtimeOrigin: enrollmentTransport.runtimeOrigin,
                             ...(enrollmentTransport.homeCarrier ? { homeCarrier: enrollmentTransport.homeCarrier } : {}),
                             serverId: enrollmentTransport.homeServerIdentityId,
                             force: forceServerCheck,
-                            signal: authEntryController.signal,
+                            signal: controller.signal,
                         }) : getServerFeaturesSnapshot({
-                            signal: authEntryController.signal,
+                            signal: controller.signal,
                             // A retry nonce grants one forced revalidation. Keeping force
                             // sticky after the retry succeeds would force unrelated cache recovery.
                             force: forceServerCheck,
-                        }),
+                        })),
                         fetchHomeAuthEntry({
-                            signal: authEntryController.signal,
+                            signal: controller.signal,
                             ...(enrollmentTransport ? {
                                 endpointUrl: enrollmentTransport.canonicalServerUrl,
                                 runtimeOrigin: enrollmentTransport.runtimeOrigin,
@@ -360,8 +413,18 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                                 ...(activeHomeCarrier ? { homeCarrier: activeHomeCarrier } : {}),
                                 serverId: activeServerSnapshot.serverId,
                             }),
+                        }).then((entry) => {
+                            // A failed entry read can already ask for Retry while the feature catalog is still in flight.
+                            // Let that catalog finish so a usable released fallback can still take over.
+                            if (entry.kind === 'unavailable' && !retainedObservation && !verifiedFeatures
+                                && !controller.signal.aborted) {
+                                commitTerminalUnavailable('unavailable');
+                            }
+                            return entry;
                         }),
                 ]);
+                if (!mounted || controller.signal.aborted) return;
+                retryAuthEntry.current = null;
 
                 if (featuresSnapshot.status === 'error') {
                     releaseEnrollmentTransport();
@@ -386,23 +449,26 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 if (authEntry.kind === 'incompatible'
                     || (authEntry.kind === 'ready' && authEntry.projection.state === 'update_required')) {
                     releaseEnrollmentTransport();
-                    commitTerminalUnavailable('incompatible');
+                    commitTerminalUnavailable('incompatible', readHomeAuthEntryRefusal(authEntry));
                     return;
                 }
                 if (authEntry.kind === 'ready' && authEntry.projection.state !== 'ready') {
                     releaseEnrollmentTransport();
                     // The Home answered and refused entry. That is its decision,
                     // not an outage to paper over with the feature catalog.
-                    commitTerminalUnavailable('unavailable');
+                    commitTerminalUnavailable('unavailable', readHomeAuthEntryRefusal(authEntry));
                     return;
                 }
                 // A failed live probe (outage or timeout of the request-scoped
                 // auth-entry route) never hides a Home the released feature
                 // contract already described: degrade to that catalog exactly
                 // like an older Home without auth entry and let Welcome show a
-                // notice with one retry. The `unavailable` availability is
-                // reserved for a failed feature probe.
+                // notice with one retry.
                 const authEntryUnavailable = authEntry.kind === 'unavailable';
+                if (authEntryUnavailable) {
+                    // Retry the failed read on this exact transport, retaining the accepted feature observation.
+                    retryAuthEntry.current = () => { void readObservation(featuresSnapshot); };
+                }
                 const features = featuresSnapshot.status === 'ready' ? featuresSnapshot.features : null;
                 const observation = createUsableAuthEntryObservation({
                     features,
@@ -413,44 +479,42 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                         : null,
                     authEntryUnavailable,
                 });
-                if (mounted && enrollmentTransport) {
+                if (!verifiedFeatures && enrollmentTransport) {
                     setEnrollmentRead({
                         serverId: activeServerSnapshot.serverId,
                         descriptor: enrollmentDescriptor,
                         transport: enrollmentTransport,
                     });
                 }
-                commitUsableObservation(observation);
-                if (observation.serverAvailability === 'ready' && mounted) {
-                    if (enrollmentTransport) {
-                        // This reader has no explicit transport seam. Do not ask a
-                        // different machine at the canonical loopback address.
-                        setOptions((current) => ({ ...current, retentionDisclosure: {
-                            kind: 'unreadable', retry: () => setServerCheckNonce((nonce) => nonce + 1),
-                        } }));
-                        return;
-                    }
+                commitUsableObservation(observation, !!verifiedFeatures);
+                // This disclosure reader has no enrollment transport. A canonical loopback
+                // address can belong to another machine, so leave the disclosure absent here.
+                if (!verifiedFeatures && observation.serverAvailability === 'ready' && !enrollmentTransport) {
                     // Sign-in never waits on this: the disclosure fills in beside the actions.
                     readRetentionDisclosure({
                         serverId: activeServerSnapshot.serverId,
                         force: false,
                         isCurrent: () => mounted,
                         apply: (retentionDisclosure) => setOptions((current) => (
-                            isSameRetentionDisclosure(current.retentionDisclosure ?? null, retentionDisclosure)
+                            !current.showAuthActions || isSameRetentionDisclosure(current.retentionDisclosure ?? null, retentionDisclosure)
                                 ? current
                                 : { ...current, retentionDisclosure }
                         )),
                     });
                 }
             } catch {
+                if (!mounted || controller.signal.aborted) return;
+                retryAuthEntry.current = null;
                 releaseEnrollmentTransport();
                 if (retainedObservation) commitRetainedUnavailable(retainedObservation);
                 else commitTerminalUnavailable('unavailable');
             }
-        })();
+        }
+        void readObservation();
 
         return () => {
             mounted = false;
+            retryAuthEntry.current = null;
             authEntryController?.abort('welcome-auth-entry-unmounted');
             releaseEnrollmentTransport();
         };
@@ -466,6 +530,14 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     const exactEnrollmentTransport = enrollmentRead?.serverId === activeServerSnapshot.serverId
         && enrollmentRead.descriptor === enrollmentDescriptor
         ? enrollmentRead.transport : null;
+    const { pairingFeatures, ...observedOptions } = options;
+    const exactPairingFeatures = lastUsableObservationRef.current?.key === activeObservationKey ? pairingFeatures : undefined;
+    const homePairingAvailable = React.useMemo(() => exactPairingFeatures !== undefined
+        && resolveRuntimeFeatureDecisionFromSnapshot({
+            featureId: 'auth.pairing.boundQrV2',
+            settings: featureSettings,
+            snapshot: { status: 'ready', features: exactPairingFeatures },
+        })?.state === 'enabled', [exactPairingFeatures, featureSettings]);
     return {
         serverAvailability,
         serverUrlForCopy,
@@ -475,6 +547,7 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 ? { requestedHomeTarget: { kind: 'saved_profile', profileRef: activeServerSnapshot.serverId } as const }
                 : {}),
             homeLabel: resolveHomeDisplayLabel(activeProfile, activeServerSnapshot.serverId),
+            ...(activeHomeName ? { homeName: activeHomeName } : {}),
             ...(isServerProfilePersonalHomeBootstrapCompleted(activeProfile)
                 ? { isPersonalHome: true as const }
                 : {}),
@@ -489,13 +562,15 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                         } }
                     : {}),
         } : {}),
-        ...options,
+        ...observedOptions,
+        homePairingAvailable,
         ...(enrollmentDescriptor && !exactEnrollmentTransport ? {
             showAuthActions: false,
             serverAvailability: serverAvailability === 'ready' || serverAvailability === 'legacy' ? 'loading' as const : serverAvailability,
         } : {}),
         retryServerCheck: React.useCallback(() => {
-            setServerCheckNonce((value) => value + 1);
+            if (retryAuthEntry.current) retryAuthEntry.current();
+            else setServerCheckNonce((value) => value + 1);
         }, []),
     };
 }

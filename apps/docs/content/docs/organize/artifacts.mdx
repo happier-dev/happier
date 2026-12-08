@@ -11,33 +11,40 @@ Workflows, Roles and launch profiles you reuse.
 
 This guide describes the **0.3 development version**, not a shipped release.
 The browser and history described here require a Home running the current 0.3
-Artifacts implementation and schema. Private HTML previews additionally require
-the Home's isolated HTTPS preview host. Public links can use the Home's HTTPS
+Artifacts implementation and schema. Private HTML opens in the app's opaque
+sandbox without an isolated preview host. Public links can use the Home's HTTPS
 hostname only when its owner enables the option described below. This is
 development-only behavior, not released availability.
 
 ## Browse and open
 
 Open **Artifacts** in the app navigation. Search matches titles; **Kind** narrows
-the collection, and **Sort** orders it by recently updated, recently created or
-title. Choose **Grid** for previews or **List** for a compact view. Happier
-remembers that choice on the device.
+the collection, and **Sort** orders it by recently updated, recently created,
+title or **Largest first**. Each artifact shows the space it takes on the Home:
+its current version, retained versions and files. An artifact the Home
+has not measured yet shows a dash and sorts last. Choose **Grid** for previews,
+**List** for a compact view, or **Folders** to browse your folder tree. Happier remembers that choice on the device.
 
 On a wide screen, a document opens beside the collection. On a phone, it opens
 as its own page. Prompts, Boards, Workflows, Roles and launch profiles open in
 their own surfaces, where their editing and use controls belong.
 
-HTML documents show a static card in the grid. Opening one loads its interactive
-preview on the isolated host, not inside the app's document origin. If the host
-or content is unavailable, the preview offers **Retry**. It does not make the
-document public.
+In a workspace with tabs, drag a document into the tab strip or onto a pane to
+open it in a tab. The restored workspace reopens the document at that location.
+
+HTML documents show a static card in the grid. Opening one reads the authorized
+content and renders its interactive preview in an opaque sandbox. If the content
+or frame is unavailable, the preview offers **Retry**. It does not make the
+document public or request a separate preview URL.
 
 In current 0.3 development source, agents create or publish HTML through the
 existing Artifact Actions using `ArtifactHtmlBundleV1`: an entrypoint and a map
 of relative files, each with a MIME type and base64 bytes. A one-file document
 uses the same bundle. Workspace file or directory acquisition uses the existing
-publication path, with confinement and symlink refusal; it is not a preview
-server. Private preview links carry access secrets, not the document bytes.
+publication path, with confinement and symlink refusal. A directory needs an
+HTML entrypoint; declaring `mime: text/html` stores the acquired files with the
+canonical HTML bundle MIME type. Private preview bytes pass directly to the
+sandbox; they do not travel in a navigation URL.
 
 The shared document owner resolves local HTML/CSS assets, classic scripts,
 modules and import maps, and runtime reads of declared bundle files. External
@@ -79,19 +86,43 @@ Choose **New document**, enter a title and content, then **Save**. Use **Edit**
 on the document to change it later. If you cancel with unsaved changes, Happier
 asks before discarding them.
 
+In a Session, ask an Agent with access to `artifact.create` to save a plan or
+report as a document. For a file in its workspace, it can use
+`artifact.publish_from_file`. Review any approval before the save proceeds.
+If you want others to see the result, grant access from the saved Artifact's
+**Share** controls or review a separate sharing request.
+
+To copy a file yourself, open **Files** in a Session or Project and choose
+**Save as Artifact…** from the file's menu. Check the title and audience, then
+choose **Save as Artifact**. The copy starts private, with the source Team
+available when Happier can verify it. For a folder, choose its HTML entry
+page to save the folder as one HTML Artifact. Saving leaves the workspace
+unchanged. If the copy succeeds and sharing fails, retry sharing from the
+save dialog or open the Artifact and share it there.
+
 ## Passage comments and proposed edits in development
 
 The unreleased 0.3 Actions can discuss prose Docs through a
 [Home Discussion](/accounts/session-sharing#home-discussions-03-development).
 They require current Doc access; posting also checks the Discussion's access
 and whether its audience may receive the passage. The Conversations feature
-must be enabled for comments and proposals. The page's passage-selection and
-review flow is still being built; these are Action contracts, not screen instructions.
+must be enabled for comments and proposals. Passage comments apply to prose
+Docs. Select the passage to start a thread. If the text changes, the thread
+keeps its original quote and can be reattached to a new selection.
 
 Use `doc.read` to read the current text and revision, `doc.comment.reply` to
 comment or reply, and `doc.edit.propose` to save a proposed change with its
 original passage, before/after text and reason. A proposal changes no Doc text.
+For an existing passage thread, pass its `discussionRef`, a retry `localId` and
+the replacement `after` text, with an optional `reason`. Happier reads the
+thread's stored passage and revision before requesting approval; the Agent does
+not need to calculate source offsets or repeat the quote.
 Quotes and proposals stay in the Discussion content; a link grants no access.
+
+In the 0.3 development UI, a proposal request waiting for approval appears in
+its originating passage thread as well as the Session. Choose **Review** to
+inspect it. Approving the request submits a suggestion; the Doc text changes
+only when an entitled person accepts that suggestion.
 
 Only a present person with current Discussion access and Doc edit permission
 can use `doc.edit.accept` or `doc.edit.decline`. Accept checks the complete
@@ -111,6 +142,11 @@ retention with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`, so an older version
 may no longer be available. A failed history read offers **Retry** rather than
 treating the failure as an empty history.
 
+In 0.3 development source, `artifact.revisions.trim` clears the saved versions
+of one Artifact you own. It keeps the current version and the file that version
+uses. The result reports the bytes freed and your updated Artifact usage.
+Agents ask for approval before clearing history.
+
 ## Share access
 
 Choose **Share** to manage access through the existing Account and Team sharing
@@ -124,7 +160,10 @@ The recipient must already have access. Granting Account or Team access does
 not make the artifact public. See [Sharing and Teams](/accounts/session-sharing) for
 the surrounding Account and Team model.
 
-Public links disclose stored content to anyone who has the link. In the
+Public links disclose stored content to anyone who has the link. For an
+eligible document, open **Share** and use **Public link**. You can set an
+expiration or open limit, require consent, review link activity, or turn the
+link off. In the
 **unreleased 0.3 development version**, an isolated share domain is preferred.
 When it is unavailable, the Home owner can enable **Allow public links on this
 hostname** in **Home administration → Reach**. This default-off setting needs a
@@ -132,34 +171,51 @@ configured HTTPS public address and a working public-link rate limiter. Public
 HTML uses the same restricted opaque sandbox on either host; it receives no
 Account credentials or authenticated app bridge. PDFs are download-only on the
 Home's hostname and can preview inline on an isolated share host. The setting
-does not make private HTML previews available on the main hostname or change
-which Artifact kinds may be published. See the
+does not control private HTML previews or change which Artifact kinds may be
+published. See the
 [public-link hosting prerequisites](/self-hosting/local-service-previews#stored-content-public-links-in-03-development).
 
 Before sharing network-enabled HTML, review the disclosure: it can send visible
 content elsewhere, reveal the viewer's IP address and load changing remote code
-or assets. The development sharing flow offers sharing with network off. For an
-Artifact link, this saves a no-network policy on the Artifact before creating
-the link, so private previews of that saved copy also use the narrowed policy.
-If the Artifact was copied from a Session visual, the source visual is unchanged.
-For a public Session share, network off applies only to viewers of that share
-and leaves the Session visuals unchanged. Public viewers never receive
-authenticated Actions or Resources.
+or assets. The development sharing flow offers sharing with network off. For
+both Artifact and Session links, this restricts the public viewer and leaves
+the saved document, its private previews and the source Session visual unchanged.
+Public viewers never receive authenticated Actions or Resources.
 
-If the policy save succeeds but link creation fails, the saved Artifact keeps
-the no-network policy. Retry link creation from its **Share** controls; you do
-not need to save another copy. If saving the policy requires approval, link
-creation cannot proceed until that save succeeds.
+If link creation fails, the saved Artifact stays unchanged. Retry from its
+**Share** controls; you do not need to save another copy. An unconfirmed
+network-off restriction is reported as an unknown outcome, not a usable link.
+
+## Download a copy
+
+Download supported document files to the device you are using. The
+`artifact.export` Action can also write a binary document to the invoking
+Session's workspace. Prompt documents download as Markdown. Existing
+workspace files require explicit approval to overwrite.
 
 ## Storage and failed saves
 
-When the operator sets an Account storage budget, the browser shows usage and
-the limit. Retained versions count toward storage too. Without a configured
-Account limit, the meter is hidden; a missing usage read is not proof that
-storage is unlimited.
+Without an Account storage budget, the Artifacts page shows how much your
+Account stores on the Home: artifacts, Discussion files, Pets and plugin data.
+Profile pictures, avatars and Team logos are not measured yet, so the page says
+the total is a minimum. The count line adds what your artifacts take, versions
+included.
+
+When the operator sets an Account storage budget, the page shows the artifacts'
+usage against that limit instead. Retained versions count toward it too. The
+budget covers artifacts only.
+
+Press the total, or the meter, to open [Settings → Storage](/accounts/storage)
+with Artifacts chosen: your biggest Artifacts, largest first, with a way to
+open or delete each one. When saving fails because the Account budget is full,
+the notice offers **See what's using space**, which opens the same view.
 
 A Home can also set a per-document budget. A save that exceeds either budget
-shows the size and limit and keeps your edits in the editor. For an Account
+shows the size and limit and keeps your edits in the editor. Starting in 0.3,
+approval records are excluded from Account usage and the Account budget so an
+agent can ask to delete an Artifact even when your Account is full. The
+per-document budget still applies to approval records. Consents, notices and
+deployment receipts still count toward both budgets. For an Account
 budget, remove artifacts you no longer need before retrying; for a document
 budget, reduce the content. Do not leave the editor until the save succeeds or
 you have copied the unsaved content somewhere safe.
@@ -171,6 +227,7 @@ Operators configure the Account budget with
 
 ## Related
 
+- [Storage](/accounts/storage)
 - [Sharing and Teams](/accounts/session-sharing)
 - [Encryption](/security/encryption)
 - [Search](/organize/search)

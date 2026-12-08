@@ -1,16 +1,18 @@
 import type { AutomationSessionLifecycleTriggerStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import type { AutomationRun as StoredAutomationRun } from '@prisma/client';
 
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { AutomationRunState as StoredAutomationRunState, prismaRuntime } from "@/storage/prisma";
+import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_SESSION_LIFECYCLE_TERMINAL_NO_RUN_ACTIONS } from "./automationSessionLifecycleTerminalTruth";
 import { decodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import {
-    projectAutomationRunState,
+    projectAutomationOccurrenceState,
     isTerminalAutomationRunState,
-    type AutomationListItem,
-    type AutomationRunState,
+    type AutomationTriggerSummarySource,
     type AutomationTriggerItem,
 } from "./automationTypes";
 
@@ -18,7 +20,11 @@ type SessionLifecycleTrigger = AutomationTriggerItem & Readonly<{
     kind: "sessionLifecycle";
 }>;
 
-function lifecycleTriggers(automations: readonly AutomationListItem[]) {
+type LifecycleStatusRun = Pick<StoredAutomationRun,
+    "id" | "state" | "triggerId" | "causeSessionLifecycleEvent" | "causeSourceSessionId" | "causeSourceTurnId"
+>;
+
+function lifecycleTriggers(automations: readonly AutomationTriggerSummarySource[]) {
     return automations.flatMap((automation) => automation.triggers.flatMap((trigger) => (
         trigger.kind === "sessionLifecycle"
             ? [{
@@ -35,17 +41,17 @@ function sourceKey(sessionId: string, turnId: string): string {
 }
 
 function admittedStatus(
-    run: Readonly<{ id: string; state: AutomationRunState }>,
+    run: LifecycleStatusRun,
 ): AutomationSessionLifecycleTriggerStatus {
     if (isTerminalAutomationRunState(run.state)) return { state: "finished", runId: run.id };
-    return run.state === "running"
+    return projectAutomationOccurrenceState(run.state) === "running"
         ? { state: "running", runId: run.id }
         : { state: "triggered", runId: run.id };
 }
 
 /** Batch-derived lifecycle status from the source facts, budget, and latest immutable Run. */
 export async function loadAutomationSessionLifecycleStatusProjections(params: Readonly<{
-    automations: readonly AutomationListItem[];
+    automations: readonly AutomationTriggerSummarySource[];
     tx?: Tx;
 }>): Promise<ReadonlyMap<string, ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus>>> {
     const client = params.tx ?? db;
@@ -57,9 +63,12 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
     const currentTurnCandidates = candidates.filter(({ stored }) => (
         stored.definition.policy.kind === "currentTurn"
     ));
-    const sourceSessionIds = [...new Set(candidates.map(({ stored }) => (
-        stored.definition.sourceSessionId
+    const sourceSessionIds = [...new Set(currentTurnCandidates.flatMap(({ stored }) => (
+        stored.definition.sourceSessionId ? [stored.definition.sourceSessionId] : []
     )))];
+    const id = workflowRunSqlIdentifier;
+    const applicableRunStates = Object.values(StoredAutomationRunState)
+        .filter((state) => projectAutomationOccurrenceState(state) !== null);
     const [sessionPages, turnPages, receiptPages, runPages] = await Promise.all([
         Promise.all(automationPortableQueryChunks({ values: sourceSessionIds, bindingsPerValue: 1 })
             .map((page) => client.session.findMany({
@@ -94,31 +103,29 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
             select: { id: true, sessionId: true, turnId: true, action: true },
             orderBy: [{ appliedAt: "asc" }, { id: "asc" }],
         }))),
-        Promise.all(automationPortableQueryChunks({ values: candidates, bindingsPerValue: 3 })
-            .map((page) => client.automationRun.findMany({
-                where: {
-                    causeKind: "trigger",
-                    causeTriggerKind: "sessionLifecycle",
-                    OR: page.map(({ trigger, stored }) => (
+        Promise.all(automationPortableQueryChunks({
+            values: candidates, bindingsPerValue: 3, fixedBindings: applicableRunStates.length,
+        }).map((page) => client.$queryRaw<LifecycleStatusRun[]>(prismaRuntime.sql`
+            SELECT ${id("id")}, ${id("state")}, ${id("triggerId")}, ${id("causeSessionLifecycleEvent")},
+                ${id("causeSourceSessionId")}, ${id("causeSourceTurnId")}
+            FROM (
+                SELECT r.${id("id")}, r.${id("state")}, r.${id("triggerId")}, r.${id("causeSessionLifecycleEvent")},
+                    r.${id("causeSourceSessionId")}, r.${id("causeSourceTurnId")},
+                    ROW_NUMBER() OVER (PARTITION BY r.${id("triggerId")}
+                        ORDER BY r.${id("createdAt")} DESC, r.${id("id")} DESC) AS ${id("lifecycleStatusRank")}
+                FROM ${id("AutomationRun")} r
+                WHERE r.${id("causeKind")} = 'trigger' AND r.${id("causeTriggerKind")} = 'sessionLifecycle'
+                    AND r.${id("state")} IN (${workflowRunSqlEnumList("AutomationRunState", applicableRunStates)})
+                    AND (${prismaRuntime.join(page.map(({ trigger, stored }) => (
                         stored.definition.policy.kind === "currentTurn"
-                            ? {
-                                triggerId: trigger.id,
-                                causeSourceSessionId: stored.definition.sourceSessionId,
-                                causeSourceTurnId: stored.definition.policy.sourceTurnId,
-                            }
-                            : { triggerId: trigger.id }
-                    )),
-                },
-                select: {
-                    id: true,
-                    state: true,
-                    triggerId: true,
-                    causeSessionLifecycleEvent: true,
-                    causeSourceSessionId: true,
-                    causeSourceTurnId: true,
-                },
-                orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            }))),
+                            ? prismaRuntime.sql`(r.${id("triggerId")} = ${trigger.id}
+                                AND r.${id("causeSourceSessionId")} = ${stored.definition.sourceSessionId}
+                                AND r.${id("causeSourceTurnId")} = ${stored.definition.policy.sourceTurnId})`
+                            : prismaRuntime.sql`r.${id("triggerId")} = ${trigger.id}`
+                    )), " OR ")})
+            ) ranked
+            WHERE ranked.${id("lifecycleStatusRank")} = 1
+        `))),
     ]);
 
     const existingSessions = new Set(sessionPages.flat().map((session) => session.id));
@@ -126,19 +133,9 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
         sourceKey(turn.sessionId, turn.turnId),
         turn.status,
     ]));
-    type LegacyLifecycleRun = Omit<(typeof runPages)[number][number], "state"> & Readonly<{
-        state: AutomationRunState;
-    }>;
-    const latestRunByTrigger = new Map<string, LegacyLifecycleRun>();
+    const latestRunByTrigger = new Map<string, LifecycleStatusRun>();
     for (const run of runPages.flat()) {
-        const state = projectAutomationRunState(run.state);
-        if (
-            state !== null
-            && run.triggerId !== null
-            && !latestRunByTrigger.has(run.triggerId)
-        ) {
-            latestRunByTrigger.set(run.triggerId, { ...run, state });
-        }
+        if (run.triggerId !== null) latestRunByTrigger.set(run.triggerId, run);
     }
     const receiptStatusBySource = new Map<string, AutomationSessionLifecycleTriggerStatus>();
     for (const receipt of receiptPages.flat()) {
@@ -159,9 +156,9 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
         // stored trigger revision cannot decide that: every trigger write
         // advances it, including the pause/resume and unrelated editor saves
         // that keep the registration and its produced Run. The canonical
-        // registration facts are the ones the trigger writer itself uses — a
-        // semantic edit restarts the occurrence budget and may reselect the
-        // Event set, while every other edit preserves both.
+        // registration facts are the ones the trigger writer itself uses.
+        // Selection and Event edits preserve the stored policy budget; only
+        // changing the policy starts a new budget.
         const boundRun = definition.policy.kind !== "currentTurn"
             ? latestRun
             : latestRun
@@ -175,12 +172,12 @@ export async function loadAutomationSessionLifecycleStatusProjections(params: Re
             perTrigger.set(trigger.id, admittedStatus(boundRun));
             continue;
         }
-        if (!existingSessions.has(definition.sourceSessionId)) {
+        if (definition.policy.kind === 'currentTurn' && !existingSessions.has(definition.sourceSessionId!)) {
             perTrigger.set(trigger.id, { state: "sourceUnavailable", runId: null });
             continue;
         }
         if (definition.policy.kind === "currentTurn") {
-            const key = sourceKey(definition.sourceSessionId, definition.policy.sourceTurnId);
+            const key = sourceKey(definition.sourceSessionId!, definition.policy.sourceTurnId);
             // An admitted Run for this exact source turn is the genuine
             // outcome of the occurrence the trigger selected. Terminal source
             // truth describes the turn, not the Run, so it must not replace a

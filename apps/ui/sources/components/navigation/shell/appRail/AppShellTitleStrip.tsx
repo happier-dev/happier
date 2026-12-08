@@ -1,12 +1,16 @@
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { sidebarWrapperPaint } from './sidebarPaint';
+import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { useDesktopWindowDragMouseProps } from '@/components/navigation/desktopWindowChrome/DesktopWindowDragRegion';
 import { ActionOperationActivityButton } from '@/components/inbox/actionOperations/ActionOperationActivityButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { HeaderLogo } from '@/components/ui/navigation/HeaderLogo';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -20,14 +24,16 @@ import {
 import { useDesktopSidebarHistoryNavigationAvailability } from '../desktopChrome/useDesktopSidebarHistoryNavigationAvailability';
 import { useResolvedDesktopWindowControls } from '../desktopChrome/useResolvedDesktopWindowControls';
 import { SidebarCollapseIcon, SidebarExpandIcon } from '../SidebarIcons';
-import { APP_RAIL_WIDTH_PX, APP_SHELL_TITLE_STRIP_HEIGHT_PX } from './appRailMetrics';
+import { APP_RAIL_WIDTH_PX, APP_SHELL_TITLE_STRIP_CONTROLS_START_PX, APP_SHELL_TITLE_STRIP_HEIGHT_PX } from './appRailMetrics';
 import { usePaneArrangement, usePaneArrangementAvailable } from '@/components/appShell/panes/arrangement/usePaneArrangement';
-import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX } from '@/components/appShell/panes/PaneActionRailContext';
+import { VOICE_TOP_BAR_PILL_HEIGHT } from '@/components/voice/presence/voicePresenceAnatomy';
 import { AppShellThemeToggle } from './AppShellThemeToggle';
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { WorkspaceTitleBar } from '@/components/appShell/workspace/titleBar/WorkspaceTitleBar';
 import { WORKSPACE_BAR_CONTROL_GAP_PX } from '@/components/appShell/workspace/titleBar/workspaceBarGeometry';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * The strip across the top of the window (lab `xrail-R1`): the window's own controls where the host
@@ -57,8 +63,8 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
     /** Interactive trailing chrome; its measured span is reserved from workspace tabs. */
     trailing?: React.ReactNode;
 }>) {
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const styles = stylesheet;
-    const { theme } = useUnistyles();
     const router = useRouter();
     const presentationActive = useLayoutPresentationActive();
     const presentationActiveRef = React.useRef(presentationActive);
@@ -106,21 +112,22 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
         const next = Math.round(x + width);
         setClusterEndPx((current) => (current === next ? current : next));
     }, []);
-    const glyphColor = theme.colors.chrome.header.foreground;
+    const backLabel = t('common.previous');
+    const forwardLabel = t('common.next');
     const toggleLabel = props.columnVisible ? t('common.collapse') : t('common.expand');
     return (
-        <View {...dragProps} testID="app-shell-title-strip" style={styles.strip} onLayout={onStripLayout}>
+        <View {...dragProps} testID="app-shell-title-strip" dataSet={themeSurfaceDataSet('sidebar', 'header', 'default')}
+            style={[styles.strip, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'sidebar', part: 'header' } : undefined)]} onLayout={onStripLayout}>
             <DesktopShellWindowControlsHost>{windowControls}</DesktopShellWindowControlsHost>
             <View style={styles.logoSlot}>
-                <Pressable
+                <HappierPressable
                     testID="app-shell-logo"
                     accessibilityRole="button"
                     accessibilityLabel={t('common.home')}
-                    hitSlop={8}
                     onPress={home}
                 >
                     <HeaderLogo size={20} />
-                </Pressable>
+                </HappierPressable>
             </View>
             <View style={styles.controls} onLayout={onClusterLayout}>
                 <IconButton
@@ -128,9 +135,11 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                     variant="plain"
                     size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
                     interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                    accessibilityLabel={t('common.previous')}
+                    accessibilityLabel={backLabel}
+                    tooltip={backLabel}
+                    shortcutCommandId="workspace.history.back"
                     disabled={!(props.navigation?.canGoBack ?? history.canNavigateBack)}
-                    icon={<Icon name="arrow-left" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={glyphColor} />}
+                    icon={<ChromeGlyph name="arrow-left" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
                     onPress={back}
                 />
                 <IconButton
@@ -138,9 +147,11 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                     variant="plain"
                     size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
                     interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
-                    accessibilityLabel={t('common.next')}
+                    accessibilityLabel={forwardLabel}
+                    tooltip={forwardLabel}
+                    shortcutCommandId="workspace.history.forward"
                     disabled={!(props.navigation?.canGoForward ?? history.canNavigateForward)}
-                    icon={<Icon name="arrow-right" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={glyphColor} />}
+                    icon={<ChromeGlyph name="arrow-right" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
                     onPress={forward}
                 />
                 {props.columnToggleAvailable ? (
@@ -150,24 +161,28 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
                         size={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
                         interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
                         accessibilityLabel={toggleLabel}
-                        tooltip={toggleLabel}
+                        // Named by its command, as Settings → Keyboard names it; the key is added by the tooltip owner.
+                        tooltip={t('settingsKeyboard.commands.shellColumnToggle')}
+                        shortcutCommandId="shell.column.toggle"
                         tooltipPlacement="bottom"
-                        icon={props.columnVisible
-                            ? <SidebarCollapseIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={glyphColor} />
-                            : <SidebarExpandIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={glyphColor} />}
+                        icon={<ChromeGlyph size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}>{ink => <View style={ink.style}>
+                            {props.columnVisible
+                                ? <SidebarCollapseIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={ink.color} />
+                                : <SidebarExpandIcon size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={ink.color} />}
+                        </View>}</ChromeGlyph>}
                         onPress={props.onToggleColumn}
                     />
                 ) : null}
-                <PaneArrangementToggle glyphColor={glyphColor} />
+                <PaneArrangementToggle />
                 <AppShellThemeToggle
                     buttonSize={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
                     interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
                     glyphSize={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}
-                    color={glyphColor}
                 />
                 <ActionOperationActivityButton
                     testID="app-shell-action-operations"
                     buttonSize={DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX}
+                    interactiveTargetGapPx={TITLE_STRIP_CONTROL_GAP_PX}
                     iconSize={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX}
                 />
             </View>
@@ -194,10 +209,9 @@ export const AppShellTitleStrip = React.memo(function AppShellTitleStrip(props: 
  * right of the column button, because both say how the window is laid out. Shown only where the
  * focused destination follows the arrangement; it is the group's last item, so nothing shifts.
  */
-const PaneArrangementToggle = React.memo(function PaneArrangementToggle(props: Readonly<{ glyphColor: string }>) {
+const PaneArrangementToggle = React.memo(function PaneArrangementToggle() {
     const available = usePaneArrangementAvailable();
     const { arrangement, toggle } = usePaneArrangement();
-    const shortcut = useKeyboardShortcutLabel('panes.arrangement.toggle');
     if (!available) return null;
     const editorFirst = arrangement === 'editor';
     const label = editorFirst ? t('settingsAppearance.paneArrangementSession') : t('settingsAppearance.paneArrangementEditor');
@@ -210,9 +224,10 @@ const PaneArrangementToggle = React.memo(function PaneArrangementToggle(props: R
             accessibilityLabel={t('settingsAppearance.paneArrangementEditor')}
             checked={editorFirst}
             selected={editorFirst}
-            tooltip={shortcut ? `${label} · ${shortcut}` : label}
+            tooltip={label}
+            shortcutCommandId="panes.arrangement.toggle"
             tooltipPlacement="bottom"
-            icon={<Icon name="square-split-horizontal" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} color={props.glyphColor} />}
+            icon={<ChromeGlyph name="square-split-horizontal" size={DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX} />}
             onPress={toggle}
         />
     );
@@ -221,18 +236,25 @@ const PaneArrangementToggle = React.memo(function PaneArrangementToggle(props: R
 /** The gap between the strip's controls: their hit areas split it, so neighbours never overlap. */
 const TITLE_STRIP_CONTROL_GAP_PX = 8;
 
-/** The strip's own end inset, after its trailing accessories. */
-const TITLE_STRIP_END_PADDING_PX = 12;
+/** Between the strip's own pieces: the logo's slot, the controls, the workspace tabs and the trailing accessories. */
+const TITLE_STRIP_GAP_PX = 4;
+
+/**
+ * The strip's own end inset, after its trailing accessories: its last control (Voice's 28 px mark) centres on the right
+ * rail's axis below it (owner, 2026-12-01).
+ */
+const TITLE_STRIP_END_PADDING_PX = PANE_ACTION_RAIL_CANVAS_AXIS_FROM_END_PX - VOICE_TOP_BAR_PILL_HEIGHT / 2;
 
 const stylesheet = StyleSheet.create(() => ({
     strip: {
+        backgroundColor: sidebarWrapperPaint().color,
         position: 'relative',
         height: APP_SHELL_TITLE_STRIP_HEIGHT_PX,
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
         paddingRight: TITLE_STRIP_END_PADDING_PX,
-        gap: 4,
+        gap: TITLE_STRIP_GAP_PX,
     },
     // Centred over the rail, so the logo heads the rail's column of icons.
     logoSlot: {
@@ -240,7 +262,9 @@ const stylesheet = StyleSheet.create(() => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    // The first control's glyph stands on the column's text edge below it (the shell grid).
     controls: {
+        marginLeft: APP_SHELL_TITLE_STRIP_CONTROLS_START_PX - APP_RAIL_WIDTH_PX - TITLE_STRIP_GAP_PX,
         flexDirection: 'row',
         alignItems: 'center',
         gap: TITLE_STRIP_CONTROL_GAP_PX,

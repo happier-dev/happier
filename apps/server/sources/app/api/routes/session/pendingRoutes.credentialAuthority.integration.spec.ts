@@ -2,14 +2,19 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from "@happier-dev/protocol";
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { isPermissionModeGrantedV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { SESSION_PERMISSION_MODES } from "@happier-dev/protocol/sessions/metadata/sessionPermissionModes";
 
 import { auth } from "@/app/auth/auth";
 import { createMaterializedEphemeralRunnerFixture } from "@/app/ephemeralRunner/materializedRunner.testkit";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { db } from "@/storage/db";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { sessionPendingRoutes } from "./pendingRoutes";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 function createApp() {
     const app = Fastify({ logger: false });
@@ -45,6 +50,40 @@ describe("Pending HTTP credential authority (integration)", () => {
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
 
+    it.each(["plain", "e2ee"] as const)("keeps owner %s enqueue in Pending for a stopped Session on an offline Machine", async (encryptionMode) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode } });
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: account.id, installationId: randomUUID(), active: false,
+            metadata: encryptionMode === "plain" ? encodePlainMachineStoredContent({}) : "{}",
+            ...(encryptionMode === "plain" ? { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") } : {}),
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const sessionId = randomUUID();
+        const target = { homeId: await getOrCreateServerIdentityId(), accountId: account.id, sessionId,
+            machineId: machine.id, installationId: machine.installationId! };
+        await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), metadata: "{}",
+            encryptionMode, active: false, runtimeMachineTarget: target } });
+        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId: machine.id, data: "fixture-access" } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const localId = randomUUID();
+        const payload = encryptionMode === "plain" ? content("Owner input") : { t: "encrypted", c: "fixture-ciphertext" };
+        const app = createApp();
+        try {
+            const response = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`, headers: headers(token),
+                payload: { localId, content: payload, requestedAction: { v: 1, kind: "enqueue" } } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ didWrite: true, pending: { localId } });
+            expect(await db.sessionPendingMessage.findMany({ where: { sessionId } })).toMatchObject([
+                { localId, content: payload, status: "queued", requestedAction: { v: 1, kind: "enqueue" },
+                    inputAdmissionReceipt: { issuer: "authenticatedAccount", admittedTarget: target } },
+            ]);
+            expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({
+                active: false, pendingCount: 1, pendingActivationRequestId: null,
+            });
+        } finally { await app.close(); }
+    });
+
     it("admits bound Runner mutations as shared-editor input, never owner activation", async () => {
         // The canonical route contract binds the ordinary runtime to its exact
         // Session; the Session owner, not a transport operation allowlist,
@@ -61,6 +100,11 @@ describe("Pending HTTP credential authority (integration)", () => {
                 where: { sessionId_localId: { sessionId: fixture.sessionId, localId } },
             })).inputAdmissionReceipt).toEqual({
                 v: 1, issuer: "authenticatedAccount", actorAccountId: fixture.accountId, sessionRelationship: "sharedEditor",
+                callerInputConstraints: {
+                    models: null,
+                    permissionModes: SESSION_PERMISSION_MODES.filter(mode =>
+                        !isPermissionModeGrantedV1({ models: null, permissionModes: ["yolo"] }, mode)),
+                },
             });
 
             const action = await app.inject({ method: "PATCH", url: `${base}/${localId}/action`, headers: headers(fixture.token),
@@ -135,9 +179,9 @@ describe("Pending HTTP credential authority (integration)", () => {
         if (caller === "shared editor") {
             const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
             await db.session.update({ where: { id: fixture.sessionId }, data: { currentStorageState: "hosted" } });
-            await db.sessionShare.create({ data: { sessionId: fixture.sessionId, sharedByUserId: fixture.accountId,
-                sharedWithUserId: editor.id, accessLevel: "edit", canApprovePermissions: false } });
-            mutationToken = await auth.createToken(editor.id, undefined, { kind: "account", authority: "present_user" });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: fixture.sessionId, createdByAccountId: fixture.accountId,
+                accountId: editor.id, accessLevel: "edit", canApprovePermissions: false } });
+            mutationToken = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
         }
         const app = createApp();
         const localId = randomUUID();
@@ -166,6 +210,33 @@ describe("Pending HTTP credential authority (integration)", () => {
         } finally { await app.close(); }
     });
 
+    it("decides Session access once for a granted PAT: no Session read beyond the present-user request", async () => {
+        const fixture = await createMaterializedEphemeralRunnerFixture();
+        const base = `/v2/sessions/${fixture.sessionId}/pending`;
+        const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+            actions: { families: [], ids: ["session.message.send"] },
+            targets: { sessions: [fixture.sessionId], machines: [] },
+        });
+        const pat = await auth.createApiToken({ accountId: fixture.accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(fixture.accountId, "Single decision"), grant });
+        const app = createApp();
+        const sessionReads = async (token: string) => {
+            const reads: string[] = [];
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === "Session" && request.action.startsWith("find")) reads.push(request.action);
+            } });
+            try {
+                const response = await app.inject({ method: "POST", url: base, headers: headers(token),
+                    payload: { localId: randomUUID(), content: content("Counted input") } });
+                expect(response.statusCode, response.body).toBe(200);
+            } finally { stop(); }
+            return reads.length;
+        };
+        try {
+            const presentUser = await sessionReads(fixture.accountToken);
+            expect(await sessionReads(pat.token)).toBe(presentUser);
+        } finally { await app.close(); }
+    });
+
     it("enforces PAT Action and target grants independently of Runner admission and rechecks revocation", async () => {
         const fixture = await createMaterializedEphemeralRunnerFixture();
         const base = `/v2/sessions/${fixture.sessionId}/pending`;
@@ -176,8 +247,8 @@ describe("Pending HTTP credential authority (integration)", () => {
             actions: { families: [], ids: ["session.message.send", "session.transcript.get"] },
             targets: { sessions: [fixture.sessionId], machines: [] },
         });
-        const allowedPat = await auth.createApiToken({ accountId: fixture.accountId, tokenId: randomUUID(), label: "Pending input", grant });
-        const deniedPat = await auth.createApiToken({ accountId: fixture.accountId, tokenId: randomUUID(), label: "Read only",
+        const allowedPat = await auth.createApiToken({ accountId: fixture.accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(fixture.accountId, "Pending input"), grant });
+        const deniedPat = await auth.createApiToken({ accountId: fixture.accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(fixture.accountId, "Read only"),
             grant: { ...grant, actions: { families: [], ids: ["session.transcript.get"] } } });
         const app = createApp();
         const localId = randomUUID();

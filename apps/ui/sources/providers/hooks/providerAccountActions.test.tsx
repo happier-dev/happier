@@ -7,7 +7,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import {
     DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
     PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
@@ -20,7 +20,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
@@ -87,7 +87,7 @@ describe('Account Provider UI actions without a machine', () => {
         expect(screen.findByTestId('settings.agents.detail.permissionMode')).toBeNull();
     });
 
-    it('writes favorites through the Account Action and refuses a retained writer after Account retirement', async () => {
+    it('writes favorites through the Account Action and restores them after restart with a saved device Home view', async () => {
         const opaque = { v: 99, futureWriterField: 'keep' };
         const { serverId, accountId } = await account.restore({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [],
             settings: { favoriteModelSelectionsV1: [opaque] } });
@@ -95,10 +95,11 @@ describe('Account Provider UI actions without a machine', () => {
         const { AccountSettingsV2UpdateRequestSchema } = await import('@happier-dev/protocol/account/settings/accountSettingsApiV2');
         let persisted: Record<string, unknown> = { favoriteModelSelectionsV1: [opaque] };
         let version = 1;
-        account.home.answer(serverId, '/v2/account/settings', {
+        const readSettings = {
             select: () => ({ body: { version, content: { t: 'plain', v: persisted } } }),
-        });
-        account.home.answer(serverId, 'POST /v2/account/settings', { select: input => {
+        };
+        account.home.answer(serverId, '/v2/account/settings', readSettings);
+        const writeSettings: Parameters<typeof account.home.answer>[2] = { select: input => {
             const request = AccountSettingsV2UpdateRequestSchema.parse(input);
             if (request.expectedVersion !== version) return { status: 409, body: {
                 success: false, error: 'version-mismatch', currentVersion: version, currentContent: { t: 'plain', v: persisted },
@@ -107,16 +108,38 @@ describe('Account Provider UI actions without a machine', () => {
             persisted = request.content.v;
             version += 1;
             return { body: { success: true, version } };
-        } });
-        const { useApplyFavoriteModelSelectionReplacementIntent } = await import('@/sync/store/settingsWriters');
+        } };
+        account.home.answer(serverId, 'POST /v2/account/settings', writeSettings);
+        const { useAccountSettingsScope, useApplyFavoriteModelSelectionReplacementIntent } = await import('@/sync/store/settingsWriters');
+        const { useCurrentFavoriteModelSelectionsV1Mutable } = await import('@/sync/store/hooks');
         const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
-        const { useAccountSettingsScope } = await import('@/sync/store/settingsWriters');
         const hook = await renderHook(() => ({ writer: useApplyFavoriteModelSelectionReplacementIntent(),
+            favorites: useCurrentFavoriteModelSelectionsV1Mutable(),
             ready: useMountedActionExecution(useAccountSettingsScope()).ready }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().ready).toBe(true));
-        const selection = { selection: { v: 1 as const, updatedAt: 5,
-            ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'favorite-model' } } };
-        await act(async () => { await hook.getCurrent().writer({ base: [], proposed: [selection] }); });
+        const { toggleFavoriteModelSelection } = await import('@/sync/domains/models/favoriteModelSelections');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const favorites = toggleFavoriteModelSelection({
+            favorites: hook.getCurrent().favorites[0],
+            backend: { backendTargetKey: agentTargetKey, builtInAgentId: 'codex' },
+            modelRef: { agentTargetKey, providerConnectionId: accountConnectionId, modelId: 'gpt-6.2-sol' },
+            modelLabel: 'GPT 6.2 Sol',
+            providerDisplaySnapshot: {
+                providerName: 'CLIProxyAPI',
+                connectionName: 'Work',
+                connectionRole: 'named',
+                connectionDisplayNameMode: 'custom',
+            },
+            reasoningEffort: 'high',
+            addedAtMs: 5,
+        });
+        const selection = favorites[0]!;
+        expect(selection).toMatchObject({
+            selection: { ref: { providerConnectionId: accountConnectionId, modelId: 'gpt-6.2-sol' } },
+            reasoningEffort: 'high',
+        });
+        await act(async () => { hook.getCurrent().favorites[1](favorites); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().favorites[0]).toEqual(favorites));
         const { storage } = await import('@/sync/domains/state/storage');
         expect(storage.getState().settings.currentFavoriteModelSelectionsV1).toEqual([selection]);
         const { readRetainedFavoriteModelSelectionsV1 } = await import('@/sync/domains/settings/sessionAuthoringSelectionPersistence');
@@ -126,6 +149,23 @@ describe('Account Provider UI actions without a machine', () => {
         expect(await createDefaultActionExecutor().execute('models.favorite.set', { selection, favorite: true },
             { serverId, expectedAccountId: accountId, surface: 'ui' }))
             .toEqual({ ok: true, result: { status: 'updated' } });
+        const [{ saveHomeViewState }, { createSettingsDomain }, { createStore }] = await Promise.all([
+            import('@/sync/domains/server/serverProfiles'), import('@/sync/store/domains/settings'), import('zustand/vanilla'),
+        ]);
+        await saveHomeViewState({ version: 1, groups: [], activeTargetKind: 'server', activeTargetId: serverId });
+        type StoreState = ReturnType<typeof storage.getState>;
+        const restarted = createStore<StoreState>()((set, get) => ({
+            ...storage.getState(),
+            ...createSettingsDomain<StoreState>({ set, get }),
+        }));
+        expect(restarted.getState().settings.currentFavoriteModelSelectionsV1).toEqual([selection]);
+        await restarted.getState().activateSettingsScope({ serverId, accountId });
+        expect(restarted.getState().settings.currentFavoriteModelSelectionsV1).toEqual([selection]);
+        await account.restore({ accountId: 'other-account', machines: [] });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().favorites[0]).toEqual([]));
+        await account.restore({ accountId, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, machines: [],
+            httpAnswers: { '/v2/account/settings': readSettings, 'POST /v2/account/settings': writeSettings } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().favorites[0]).toEqual([selection]));
         // Removal uses the same admitted favorite Action and preserves forward-version entries.
         await act(async () => { await hook.getCurrent().writer({ base: [selection], proposed: [] }); });
         expect(storage.getState().settings.currentFavoriteModelSelectionsV1).toEqual([]);
@@ -538,6 +578,43 @@ describe('Account Provider UI actions without a machine', () => {
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 
+    it('keeps the Models editor renderable when another client removes its last manual model', async () => {
+        const connectionId = 'toString';
+        const connection = { v: 1, id: connectionId, source: { kind: 'custom', template: customTemplate() },
+            role: 'named', displayName: 'Account source', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 };
+        const model = { id: 'my-model', addedAt: 1 };
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [connection],
+            manualModelsByConnectionId: { [connectionId]: [model] },
+        });
+        const scope = await account.restore({ catalog, machines: [] });
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+        });
+        const [{ useProviderConnectionModelsSection }, { refreshProviderCatalog }, { readProviderCatalogModel }] = await Promise.all([
+            import('@/components/settings/providers/models/useProviderConnectionModelsSection'),
+            import('@/sync/engine/settings/providerCatalogEngine'),
+            import('@/sync/store/settings/providerCatalogSnapshot'),
+        ]);
+        await refreshProviderCatalog(scope);
+        expect(readProviderCatalogModel(scope, connectionId, model.id)).toEqual(model);
+        const hook = await renderHook(() => useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
+            enabled: true, connectionId, machineId: null, serverId: scope.serverId,
+            connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
+                displayNameMode: 'custom', probeCapability: 'catalog' }, resolveCurrentTarget: () => null,
+        }));
+        await act(async () => { hook.getCurrent().onEditManualModel(connectionId, model.id); });
+        expect(hook.getCurrent().editingModel).toEqual(model);
+
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 2, content: { t: 'plain', v: {
+                ...catalog, manualModelsByConnectionId: {},
+            } } },
+        });
+        await act(async () => { await refreshProviderCatalog(scope); });
+        expect(hook.getCurrent().editingModel).toBeNull();
+    });
+
     it('preserves a manual-model draft after a no-machine revision conflict', async () => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_account', source: { kind: 'custom', template: customTemplate() },
@@ -647,14 +724,17 @@ describe('Account Provider UI actions without a machine', () => {
         expect(providerHarness.state.requests).toEqual([]);
     });
 
-    it.each(['revoked', 'missing'] as const)('does not disclose active Account sources or Agent titles through an inaccessible foreign Agent Home (%s)', async state => {
+    it.each(['revoked', 'missing', 'removed'] as const)('does not disclose active Account sources or Agent titles through an inaccessible foreign Agent Home (%s)', async state => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_private_active', source: { kind: 'custom', template: customTemplate() },
                 role: 'named', displayName: 'Private active Account source', displayNameMode: 'custom',
                 revision: 1, createdAt: 1, updatedAt: 1 }],
             manualModelsByConnectionId: { pc_private_active: [{ id: 'private-active-model', addedAt: 1 }] },
         });
-        const { serverId } = await account.restore({ catalog, serverIdentityId: 'srv_agent_active', machines: [] });
+        const activeMachine = createMachineFixture({ id: 'peer-machine', active: true, activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ displayName: 'Private active Home Machine' }) });
+        const { serverId } = await account.restore({ catalog, serverIdentityId: 'srv_agent_active',
+            machines: state === 'removed' ? [activeMachine] : [] });
         const { useProviderCatalogForServer } = await import('@/sync/store/useProviderCatalog');
         const admitted = await renderHook(() => useProviderCatalogForServer(serverId));
         await waitForHomeGovernance(() => expect(admitted.getCurrent()).toMatchObject({ status: 'ready', revision: 1 }));
@@ -669,8 +749,10 @@ describe('Account Provider UI actions without a machine', () => {
         await waitForHomeGovernance(() => expect(acp.getCurrent().snapshot?.catalog).toMatchObject({
             status: 'ready', record: acpRecord,
         }));
-        const peerId = await account.addHome({ name: 'Foreign Agent Home', serverUrl: 'https://foreign-agent-home.test',
-            accountId: 'peer-account', serverIdentityId: 'srv_agent_foreign', active: false });
+        const peer = { name: 'Foreign Agent Home',
+            serverUrl: state === 'removed' ? 'https://removed-agent-home.test' : 'https://foreign-agent-home.test',
+            accountId: 'peer-account', serverIdentityId: state === 'removed' ? 'srv_agent_removed' : 'srv_agent_foreign', active: false };
+        const peerId = state === 'removed' ? await account.home.addHome(peer) : await account.addHome(peer);
         const peerMachine = createMachineFixture({ id: 'peer-machine', active: true, activeAt: Date.now() });
         if (state === 'revoked') await account.publishMachines(peerId, [peerMachine]);
         await account.selectMachine(peerId, peerMachine.id, 'agents');
@@ -682,8 +764,8 @@ describe('Account Provider UI actions without a machine', () => {
             import('@/sync/domains/machines/administration/selectionPreferences'),
         ]);
         const selection = await renderHook(() => useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents));
-        expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: 'srv_agent_foreign', machineId: peerMachine.id });
-        expect(['offline', 'locked', 'missing', 'replaced', 'revoked']).toContain(selection.getCurrent().state.kind);
+        expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: peer.serverIdentityId, machineId: peerMachine.id });
+        await waitForHomeGovernance(() => expect(selection.getCurrent().state.kind).toBe(state === 'revoked' ? 'revoked' : 'missing'));
         expect(selection.getCurrent().selectedTargetServerMatchesActiveAccount).toBe(false);
         expect(selection.getCurrent().resolveExecutionTarget()).toBeNull();
         let settingsWrites = 0;
@@ -701,11 +783,26 @@ describe('Account Provider UI actions without a machine', () => {
         const { AgentModelsScreen } = await import('@/components/settings/agents/AgentModelsScreen');
         const agentTargetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: privateAgent.id, configuredBackendId: privateAgent.id });
         const screen = await renderScreen(<AgentModelsScreen agentTargetKey={agentTargetKey} runtimeAgentId={null} />);
+        if (state === 'removed') {
+            expect(selection.getCurrent().state).toMatchObject({ kind: 'missing', inventoryStatus: 'loading' });
+            expect(screen.getTextContent()).toContain('common.loading');
+            const { removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+            await act(async () => { await removeServerProfile(peerId); });
+            expect(selection.getCurrent().state).toMatchObject({ kind: 'missing', inventoryStatus: 'missingHome', snapshot: null });
+            expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: peer.serverIdentityId, machineId: peerMachine.id });
+            expect(selection.getCurrent().resolveExecutionTarget()).toBeNull();
+            expect(screen.getTextContent()).toContain('common.unavailable');
+            expect(screen.getTextContent()).not.toContain('common.loading');
+            expect(screen.getTextContent()).not.toContain('Private active Home Machine');
+        }
         expect(screen.findByTestId('settings.agents.models.header')).not.toBeNull();
         expect(screen.findByTestId('agent-models')).toBeNull();
         expect(screen.findByTestId('agent-models-source-visibility:pc_private_active')).toBeNull();
         expect(screen.getTextContent()).not.toContain('private-active-model');
         expect(screen.getTextContent()).not.toContain(privateAgent.title);
+        const unavailable = screen.findByTestId('agent-models.target-unavailable');
+        expect(unavailable).not.toBeNull();
+        if (state === 'revoked') expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.revoked');
         expect(account.catalogMutations).toEqual([]);
         expect(settingsWrites).toBe(0);
         expect(acpWrites).toBe(0);

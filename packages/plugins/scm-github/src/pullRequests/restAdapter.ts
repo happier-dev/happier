@@ -15,14 +15,17 @@ import type {
   ScmPullRequestState,
   ScmPullRequestSummary,
 } from '@happier-dev/plugin-sdk/scm';
-import { requestForgeJson as requestScmForgeJson } from '@happier-dev/plugin-sdk/scm/hosting';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { createGithubRequestHeaders } from '../observations/githubRequestHeaders.js';
-import { readGithubDecodedResponseFacts, readGithubRetryAfterMs } from '../observations/githubApiClient.js';
+import { readGithubDecodedResponseFacts, type GithubApiMethodV1 } from '../observations/githubApiClient.js';
+import { requestGithubAccountForgeJsonV1, requestGithubAccountForgeResponseV1 } from '../observations/githubForgeHttpFetcher.js';
 import {
   classifyGithubResponseFacts,
   isGithubInaccessibleResourceFailure,
+  type GithubResponseFailureV1,
 } from '../observations/githubResponseFailure.js';
+import { sendGithubGraphqlRequest } from '../triage/mutations/graphql.js';
 
 import { resolveGithubCheckoutReferenceFromPullRequest } from './checkoutReference.js';
 import {
@@ -31,7 +34,7 @@ import {
   createGithubNotFoundError,
   createGithubRateLimitedError,
 } from './errors.js';
-import { mapGithubPullRequest } from './mapping.js';
+import { mapGithubPullRequest, readGithubString } from './mapping.js';
 
 type GithubRestResponse = ScmForgeHttpResponse;
 
@@ -42,6 +45,7 @@ export type GithubRestTokenResolution =
     kind: 'available';
     token: string;
     profileKey?: string;
+    account?: ConnectedAccountRef;
   }>
   | Readonly<{
     kind: 'missing';
@@ -68,6 +72,16 @@ export type GithubRestPullRequestAdapter = Readonly<{
 
 const GITHUB_DOT_COM_HOST = 'github.com';
 
+const MERGED_COMMIT_QUERY = `query PullRequestMergeCommit($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { mergeCommit { oid } }
+  }
+}`;
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 async function defaultRuntimeTokenResolver(input: Parameters<GithubRestTokenResolver>[0]): Promise<GithubRestTokenResolution> {
   const resolver = input.runtimeServices?.resolveScmHostingTokenMaterialization;
   if (!resolver) {
@@ -86,6 +100,7 @@ async function defaultRuntimeTokenResolver(input: Parameters<GithubRestTokenReso
     kind: 'available',
     token: result.token,
     ...(result.profileKey ? { profileKey: result.profileKey } : {}),
+    ...(result.account ? { account: result.account } : {}),
   };
 }
 
@@ -121,8 +136,8 @@ function requireNameWithOwner(provider: ScmHostingProviderRef): string {
   return value.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
-function readNameWithOwnerSegments(provider: ScmHostingProviderRef): readonly [string, string] | null {
-  const value = provider.nameWithOwner?.trim();
+function readNameWithOwnerSegments(nameWithOwner: string | undefined): readonly [string, string] | null {
+  const value = nameWithOwner?.trim();
   if (!value) return null;
   const segments = value.split('/');
   if (segments.length !== 2 || !segments[0]?.trim() || !segments[1]?.trim()) return null;
@@ -142,7 +157,15 @@ function pullsUrl(input: ScmHostingProviderPullRequestListInput): string {
     state: mapGithubRestState(input.state),
   });
   if (input.base) params.set('base', input.base);
-  if (input.head) params.set('head', input.head);
+  if (input.head) {
+    if (input.head.includes(':')) {
+      params.set('head', input.head);
+    } else {
+      const repository = readNameWithOwnerSegments(input.headRepositoryNameWithOwner ?? input.provider.nameWithOwner);
+      if (!repository) throw createGithubCommandFailedError('GitHub head repository owner/name is unavailable');
+      params.set('head', `${repository[0]}:${input.head}`);
+    }
+  }
   return `${apiBaseUrl(input.provider)}/repos/${requireNameWithOwner(input.provider)}/pulls?${params.toString()}`;
 }
 
@@ -168,7 +191,7 @@ async function resolveToken(
   resolver: GithubRestTokenResolver,
   runtimeServices?: ScmHostingProviderRuntimeServices,
   signal?: AbortSignal,
-): Promise<Readonly<{ token: string; profileKey?: string }>> {
+): Promise<Readonly<{ token: string; profileKey?: string; account?: ConnectedAccountRef }>> {
   const host = resolveProviderHost(provider);
   if (!host) {
     throw createGithubAuthRequiredError('GitHub requires a valid HTTPS repository origin');
@@ -186,6 +209,7 @@ async function resolveToken(
   return {
     token: result.token.trim(),
     ...(result.profileKey ? { profileKey: result.profileKey } : {}),
+    ...(result.account ? { account: result.account } : {}),
   };
 }
 
@@ -196,6 +220,16 @@ async function resolveToken(
  * 0` — came to be reported as a credential failure that sends the owner to
  * reconnect a working account.
  */
+function mapGithubPullRequestFailure(failure: GithubResponseFailureV1, message: string): Error {
+  return failure.class === 'rateLimit'
+    ? createGithubRateLimitedError(failure.retryNotBeforeMs)
+    : failure.class === 'authentication' || failure.class === 'permission'
+      ? createGithubAuthRequiredError('GitHub pull request authentication failed')
+      : isGithubInaccessibleResourceFailure(failure)
+        ? createGithubNotFoundError()
+        : createGithubCommandFailedError(message);
+}
+
 function mapGithubRestError(context: ScmForgeHttpErrorContext): Error {
   const now = Date.now();
   const failure = classifyGithubResponseFacts(
@@ -208,14 +242,7 @@ function mapGithubRestError(context: ScmForgeHttpErrorContext): Error {
   );
   // A withheld permission stays an authentication repair here: the owner fixes it
   // by reconnecting an account whose scopes cover the operation.
-  const retryAfterMs = failure.class === 'rateLimit' ? readGithubRetryAfterMs(context.response.headers, now) : null;
-  const error = failure.class === 'rateLimit'
-    ? createGithubRateLimitedError(retryAfterMs === null ? undefined : now + retryAfterMs)
-    : failure.class === 'authentication' || failure.class === 'permission'
-      ? createGithubAuthRequiredError('GitHub REST authentication failed')
-      : isGithubInaccessibleResourceFailure(failure)
-        ? createGithubNotFoundError()
-        : createGithubCommandFailedError(`GitHub REST request failed with status ${context.status || context.statusText}`);
+  const error = mapGithubPullRequestFailure(failure, `GitHub REST request failed with status ${context.status || context.statusText}`);
   // A definite client rejection cannot have created a PR. Transport loss,
   // server errors and HTTP request timeout retain uncertain-effect semantics.
   return Object.assign(error, {
@@ -227,7 +254,7 @@ function readPullRequestNumberFromProviderUrl(provider: ScmHostingProviderRef, u
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== resolveProviderHost(provider)) return null;
-    const nameWithOwner = readNameWithOwnerSegments(provider);
+    const nameWithOwner = readNameWithOwnerSegments(provider.nameWithOwner);
     if (!nameWithOwner) return null;
     const segments = parsed.pathname.split('/').filter(Boolean);
     if (segments.length < 4) return null;
@@ -266,33 +293,85 @@ export function createGithubRestAdapter(params?: Readonly<{
   const fetcher = params?.fetcher ?? defaultFetcher;
   const tokenResolver = params?.resolveToken ?? defaultRuntimeTokenResolver;
   const profileKeyByProvider = new Map<string, string | null>();
+  const adapterLifetime = {};
+
+  async function resolveRequestAuth(
+    provider: ScmHostingProviderRef,
+    runtimeServices?: ScmHostingProviderRuntimeServices,
+    signal?: AbortSignal,
+  ) {
+    const auth = await resolveToken(provider, tokenResolver, runtimeServices, signal);
+    profileKeyByProvider.set(providerAuthProfileScopeKey(provider), auth.profileKey ?? null);
+    return auth;
+  }
 
   async function requestJson(
     provider: ScmHostingProviderRef,
     url: string,
-    init?: Omit<RequestInit, 'headers'>,
+    init?: Readonly<{ method?: GithubApiMethodV1; body?: string }>,
     runtimeServices?: ScmHostingProviderRuntimeServices,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    const auth = await resolveToken(provider, tokenResolver, runtimeServices, signal);
-    profileKeyByProvider.set(providerAuthProfileScopeKey(provider), auth.profileKey ?? null);
-    return requestScmForgeJson({
+    const auth = await resolveRequestAuth(provider, runtimeServices, signal);
+    return requestGithubAccountForgeJsonV1({
       url,
-      init: {
-        ...init,
-        ...(signal ? { signal } : {}),
-        headers: buildHeaders(auth.token),
-      },
+      ...init,
+      ...(signal ? { signal } : {}),
+      headers: buildHeaders(auth.token),
+      auth,
+      executionOrigin: new URL(apiBaseUrl(provider)).origin,
+      lifetime: adapterLifetime,
       fetcher,
       mapError: mapGithubRestError,
     });
+  }
+
+  async function readMergedCommitSha(input: ScmHostingProviderPullRequestGetInput, number: number): Promise<string | null> {
+    const repository = readNameWithOwnerSegments(input.provider.nameWithOwner);
+    if (repository === null) return null;
+    const auth = await resolveRequestAuth(input.provider, input.runtimeServices, input.signal);
+    const result = await sendGithubGraphqlRequest({
+      query: MERGED_COMMIT_QUERY,
+      variables: { owner: repository[0], name: repository[1], number },
+      apiBaseUrl: apiBaseUrl(input.provider),
+      readOnlyGraphql: true,
+    }, {
+      now: Date.now,
+      client: {
+        request: (request) => requestGithubAccountForgeResponseV1({
+          url: request.url,
+          method: request.method,
+          headers: { ...buildHeaders(auth.token), ...request.headers },
+          ...(request.body === undefined ? {} : { body: new TextDecoder().decode(request.body) }),
+          ...(input.signal ? { signal: input.signal } : {}),
+          readOnlyGraphql: request.readOnlyGraphql,
+          auth,
+          executionOrigin: new URL(apiBaseUrl(input.provider)).origin,
+          lifetime: adapterLifetime,
+          fetcher,
+        }),
+      },
+    });
+    if (!result.ok) {
+      input.signal?.throwIfAborted();
+      throw mapGithubPullRequestFailure(result.failure, 'GitHub merge commit read failed');
+    }
+    const rawRepository = result.data.repository;
+    const pullRequest = isRecord(rawRepository) ? rawRepository.pullRequest : null;
+    const mergeCommit = isRecord(pullRequest) ? pullRequest.mergeCommit : null;
+    return isRecord(mergeCommit) ? readGithubString(mergeCommit.oid) : null;
   }
 
   async function getPullRequest(input: ScmHostingProviderPullRequestGetInput): Promise<ScmPullRequestSummary | null> {
     const number = readReferenceNumber(input);
     if (number) {
       const raw = await requestJson(input.provider, pullUrl({ provider: input.provider, number }), { method: 'GET' }, input.runtimeServices, input.signal);
-      return mapGithubPullRequest(input.provider, raw);
+      const pullRequest = mapGithubPullRequest(input.provider, raw);
+      if (pullRequest?.state !== 'merged' || pullRequest.mergeCommitSha) return pullRequest;
+      // GitHub can report a merged REST PR with merge_commit_sha: null while
+      // GraphQL still exposes the authoritative mergeCommit (SWEEP-A1 PR1).
+      const mergeCommitSha = await readMergedCommitSha(input, number);
+      return mergeCommitSha === null ? pullRequest : { ...pullRequest, mergeCommitSha };
     }
     const reference = input.reference as Readonly<{ headBranch?: unknown }>;
     if (typeof reference.headBranch === 'string') {

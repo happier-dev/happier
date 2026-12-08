@@ -1,3 +1,4 @@
+import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import {
   type AgentExecutionRunOpenRequest,
   type AgentExecutionRunRuntime,
@@ -8,7 +9,7 @@ import {
   type AgentSessionRuntimeContext,
   createExecutionRunHostBackendFromConversationRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/plugin-sdk/sessions';
 
 import {
@@ -24,15 +25,12 @@ import {
   preparePiHappierToolsExtension,
   type PreparedPiHappierToolsExtension,
 } from '../tools/assets.js';
+import { readPiNoToolsRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export {
   piExternalSessionsContribution,
 } from '../externalSessions/contribution.js';
-
-function readPermissionMode(request: AgentSessionOpenRequest): string | undefined {
-  return request.configuration?.permissionIntent.value ?? undefined;
-}
 
 function readEnvironment(request: AgentSessionOpenRequest): Readonly<{
   values: Readonly<Record<string, string>>;
@@ -56,6 +54,31 @@ function resolvePiResumeSessionSelector(request: AgentSessionOpenRequest): strin
   return request.providerSessionId;
 }
 
+function initialConfigurationFailure(result: Readonly<{
+  status: string;
+  diagnostic?: Pick<PluginDiagnosticData, 'code' | 'message' | 'details'>;
+}>): PluginError {
+  const code = result.diagnostic?.code ?? result.status;
+  const detail = result.diagnostic?.message;
+  const message = redactBugReportSensitiveText(
+    `Pi rejected its initial configuration (${code})${detail ? `: ${detail}` : ''}`,
+  );
+  // Pi's set_model negative acknowledgement names a missing native catalog entry.
+  const modelUnavailable = code === 'pi_configuration_failed' && detail?.startsWith('Model not found: ') === true;
+  const startupCode = modelUnavailable ? 'agent_startup_model_reconciliation_failed' : 'agent_startup_failed';
+  return new PluginError({
+    code: startupCode, retryable: false, message,
+    details: { failureCause: readSessionRuntimeFailureCause(result.diagnostic, 'client_start') ?? { code: startupCode, phase: 'client_start',
+      failureReason: modelUnavailable ? 'model_selection_required' : 'unclassified_provider_error',
+      retryable: false, providerErrorCode: code, providerErrorMessage: message } },
+  });
+}
+
+function assertPiToolPolicySupported(configuration: AgentSessionOpenRequest['configuration']): void {
+  const refusal = readPiNoToolsRefusal(configuration);
+  if (refusal) throw new PluginError(refusal);
+}
+
 async function openPiSession(
   request: AgentSessionOpenRequest,
   context: AgentSessionRuntimeContext,
@@ -63,6 +86,8 @@ async function openPiSession(
   if (request.kind === 'fork') {
     throw new Error('Pi does not support native session fork');
   }
+  assertPiToolPolicySupported(request.configuration);
+  const permissionMode = resolvePiConfiguredPermissionMode(request.configuration);
   if (request.startupInstructions && !context.session.services.happierTools) {
     throw new PluginError({
       code: 'agent_session_startup_instructions_unsupported',
@@ -83,6 +108,7 @@ async function openPiSession(
     let runtime: AgentSessionRuntime | null = null;
     try {
       const preparedConnectedAccounts = preparePiQualifiedConnectedAccounts({
+        request,
         launchEnvironment: readEnvironment(request),
         context: { ...context, signal: lifecycle.signal },
       });
@@ -100,6 +126,7 @@ async function openPiSession(
           nativeBridgeResolution, 'Happier tools bridge resolution',
         ) : undefined;
         const toolPreparation = preparePiHappierToolsExtension({
+          permissionMode,
           ...(config ? { config } : { directory: request.cwd }),
           mcpServersStrictMode: request.mcpServersStrictMode,
           mcpServers: request.mcpServers, mcpToolPolicy: request.mcpToolPolicy });
@@ -120,14 +147,18 @@ async function openPiSession(
           logger: context.services.logger,
           cwd: request.cwd,
           env: prepared.launchEnvironment.values,
+          providerModelId: request.providerBinding?.model.id,
           unsetEnvKeys: prepared.launchEnvironment.unset,
-          permissionMode: readPermissionMode(request),
+          permissionMode,
           resumeSessionSelector: resolvePiResumeSessionSelector(request),
           resumeProviderSessionId: request.kind === 'resume' ? request.providerSessionId : null,
           sessionId: request.sessionId,
+          adoptsHeldAgent: context.session.services.adoptsHeldAgent === true,
+          ...(context.session.services.nativeLaunch ? { nativeLaunch: context.session.services.nativeLaunch } : {}),
           eagerStart: true,
           sessionOpenLifecycle: lifecycle,
           mcpServersStrictMode: request.mcpServersStrictMode,
+          mcpServerNames: Object.keys(request.mcpServers ?? {}),
           async publishCapabilityNotice(notice) {
             await context.session.services.transcripts.publishSessionEvent({
               type: 'message',
@@ -137,7 +168,7 @@ async function openPiSession(
           },
           ...(preparedTools ? { happierToolsExtension: preparedTools } : {}),
         }),
-        'provider runtime startup',
+        undefined, // The nested runtime owns the active startup phase.
         async (lateRuntime) => await lateRuntime.dispose('runtime_recovery'),
       );
       if (preparedTools) {
@@ -163,7 +194,9 @@ async function openPiSession(
           runtime ? undefined : preparedTools?.dispose(),
         ]);
       } catch (disposeError) {
-        throw new AggregateError([error, disposeError], 'Pi session preparation failed');
+        throw Object.assign(new AggregateError([error, disposeError], 'Pi session preparation failed', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
       }
       throw error;
     }
@@ -180,7 +213,9 @@ async function openPiSession(
       try {
         await runtime.dispose('runtime_recovery');
       } catch (disposeError) {
-        throw new AggregateError([error, disposeError], 'Pi initial session configuration failed');
+        throw Object.assign(new AggregateError([error, disposeError], 'Pi initial session configuration failed', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
       }
       throw error;
     }
@@ -188,16 +223,13 @@ async function openPiSession(
       lifecycle.remainingMs('session open completion');
       return runtime;
     }
-    const failureCode = 'diagnostic' in result
-      ? result.diagnostic.code
-      : result.status;
-    const failure = new Error(
-      `Pi rejected its initial session configuration (${failureCode})`,
-    );
+    const failure = initialConfigurationFailure(result);
     try {
       await runtime.dispose();
     } catch (disposeError) {
-      throw new AggregateError([failure, disposeError], failure.message);
+      throw Object.assign(new AggregateError([failure, disposeError], failure.message, { cause: failure }), {
+          failureCause: projectSessionRuntimeFailureCause(failure, 'client_start', 'agent.launch'),
+        });
     }
     throw failure;
   } finally {
@@ -212,6 +244,8 @@ async function openPiExecutionRun(
   if (request.kind === 'fork') {
     throw new Error('Pi does not support native execution-run fork');
   }
+  assertPiToolPolicySupported(request.configuration);
+  const permissionMode = resolvePiConfiguredPermissionMode(request.configuration);
   return await createExecutionRunHostBackendFromConversationRuntime({
     request,
     async openConversation() {
@@ -229,6 +263,7 @@ async function openPiExecutionRun(
       try {
         prepared = await lifecycle.waitFor(
           preparePiQualifiedConnectedAccounts({
+            request,
             launchEnvironment: request.launchEnvironment,
             context: { ...context, signal: lifecycle.signal },
           }),
@@ -240,6 +275,7 @@ async function openPiExecutionRun(
         }
         if (Object.keys(request.mcpServers ?? {}).length > 0) {
           preparedTools = await lifecycle.waitFor(preparePiHappierToolsExtension({
+            permissionMode,
             directory: request.cwd,
             mcpServersStrictMode: request.mcpServersStrictMode,
             mcpServers: request.mcpServers, mcpToolPolicy: request.mcpToolPolicy,
@@ -252,16 +288,19 @@ async function openPiExecutionRun(
             logger: context.services.logger,
             cwd: request.cwd,
             env: prepared.launchEnvironment.values,
+            providerModelId: request.providerBinding?.model.id,
             unsetEnvKeys: prepared.launchEnvironment.unset,
-            permissionMode: request.configuration?.permissionIntent.value ?? undefined,
+            permissionMode,
             resumeSessionSelector: request.kind === 'resume' ? request.checkpointId : null,
             resumeProviderSessionId: request.kind === 'resume' ? request.checkpointId : null,
+            ...(context.executionRun.services.nativeLaunch ? { nativeLaunch: context.executionRun.services.nativeLaunch } : {}),
             eagerStart: true,
             sessionOpenLifecycle: lifecycle,
             mcpServersStrictMode: request.mcpServersStrictMode,
+            mcpServerNames: Object.keys(request.mcpServers ?? {}),
             ...(preparedTools ? { happierToolsExtension: preparedTools } : {}),
           }),
-          'provider runtime startup',
+          undefined, // The nested runtime owns the active startup phase.
           async (lateRuntime) => await lateRuntime.dispose(),
         );
         if (preparedTools) {
@@ -279,9 +318,7 @@ async function openPiExecutionRun(
             'initial execution-run configuration',
           );
           if (result.status !== 'applied') {
-            await conversation.dispose();
-            const failureCode = 'diagnostic' in result ? result.diagnostic.code : result.status;
-            throw new Error(`Pi rejected its initial execution-run configuration (${failureCode})`);
+            throw initialConfigurationFailure(result);
           }
         }
         return conversation;
@@ -293,7 +330,9 @@ async function openPiExecutionRun(
             conversation ? undefined : preparedTools?.dispose(),
           ]);
         } catch (disposeError) {
-          throw new AggregateError([error, disposeError], 'Pi execution-run preparation failed');
+          throw Object.assign(new AggregateError([error, disposeError], 'Pi execution-run preparation failed', { cause: error }), {
+          failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
+        });
         }
         throw error;
       } finally {

@@ -11,6 +11,8 @@ import {
 } from '@happier-dev/protocol';
 
 import { decodeBase64, decrypt } from '@/api/encryption';
+import { tryOpenSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { buildSessionMetadataEnvelopeCreateFields } from './buildSessionMetadataEnvelopeCreateFields';
 import { logger } from '@/ui/logger';
@@ -47,6 +49,39 @@ const metadata = {
 };
 
 describe('buildSessionMetadataEnvelopeCreateFields', () => {
+  it.each(['plain', 'e2ee'] as const)('publishes only non-content timing beside a %s create tuple', storedContentMode => {
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      credentials, accountEncryptionMode: 'e2ee', metadata,
+      agentState: { requests: { privateRequestId: { tool: 'Private tool', turnId: 'turn-private', arguments: { secret: 'Private arguments' }, createdAt: 120 } },
+        completedRequests: { privateCompletionId: { tool: 'Private tool', arguments: {}, createdAt: 10, completedAt: 80, status: 'approved' } } },
+      ...(storedContentMode === 'plain' ? { storedContentMode } : { storedContentMode,
+        encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' as const }),
+    });
+    expect(Reflect.get(fields, 'usageTimingV1')).toEqual({ v: 1,
+      metadata: { v: 1, minMs: null, maxMs: null }, agentState: { v: 1, minMs: 10, maxMs: null } });
+    expect(JSON.stringify(Reflect.get(fields, 'usageTimingV1'))).not.toContain('Private');
+    expect(JSON.stringify(Reflect.get(fields, 'usageTimingV1'))).not.toContain('privateRequestId');
+    expect(fields.ownerMetadata.t).toBe('encrypted');
+  });
+
+  it('creates and opens a current layout-1 tuple with only post-rotation content custody', () => {
+    const recoveryLocator = new Uint8Array(32).fill(11);
+    const contentRoot = deriveAccountContentRootV2(credentials.encryption.secret);
+    const terminal = { token: 'paired-token', encryption: { type: 'rotatedContent' as const, contentRoot, recoveryLocator } };
+    const recovery = { ...credentials, encryption: { ...credentials.encryption, recoveryLocator } };
+    const currentness = { accountScopedWriteV2At: 12 };
+    for (const owner of [terminal, recovery]) {
+      const fields = buildSessionMetadataEnvelopeCreateFields({ credentials: owner, accountEncryptionMode: 'e2ee',
+        ...currentness, metadata, agentState: null, storedContentMode: 'e2ee',
+        encryptionKey: new Uint8Array(32).fill(19), encryptionVariant: 'dataKey' });
+      expect(fields.ownerMetadata).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+      expect(tryOpenSessionOwnerMetadata({ credentials: terminal, accountEncryptionMode: 'e2ee', rawSession: fields }))
+        .toMatchObject({ ownerMetadata: { workspace: { path: metadata.path } } });
+      expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: fields.displayProjectionV1?.owner,
+        material: { type: 'contentRoot', contentRoot } })).toMatchObject({ ok: true, display: { path: metadata.path } });
+    }
+  });
+
   it('creates the authoritative full tuple with withdrawn display when display sealing fails', () => {
     const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     vi.mocked(randomBytes).mockImplementationOnce(() => { throw new Error('display randomness unavailable'); });
@@ -99,9 +134,11 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     expect(projection).toMatchObject({ v: 1, sourceMetadataVersion: 0, metadataLayoutVersion: 1 });
     expect(projection.shared.t).toBe(sessionMode === 'plain' ? 'plain' : 'encrypted');
     expect(projection.owner?.t).toBe(accountMode === 'plain' ? 'plain' : 'encrypted');
+    expect(fields.ownerMetadata.t).toBe(accountMode === 'plain' ? 'plain' : 'encrypted');
     const sharedMetadata = SessionSharedMetadataV1Schema.parse(sessionMode === 'plain'
       ? JSON.parse(fields.sharedMetadata.ciphertext)
       : decrypt(sessionKey, 'dataKey', decodeBase64(fields.sharedMetadata.ciphertext)));
+    expect(sharedMetadata.summary).toEqual(metadata.summary);
     const openedOwner = openSessionOwnerMetadataEnvelopeV1({ accountMode, envelope: fields.ownerMetadata,
       material: { type: 'legacy', secret: credentials.encryption.secret } });
     if (!openedOwner.ok) throw new Error('Expected the actual create owner tuple to open');
@@ -209,27 +246,4 @@ describe('buildSessionMetadataEnvelopeCreateFields', () => {
     )).toEqual({ privateAgentState: 'owner-only' });
   });
 
-  it('selects the Account-owned envelope independently from Session stored-content mode', () => {
-    const accountPlainSessionE2ee = buildSessionMetadataEnvelopeCreateFields({
-      credentials,
-      accountEncryptionMode: 'plain',
-      metadata,
-      agentState: null,
-      storedContentMode: 'e2ee',
-      encryptionKey: credentials.encryption.secret,
-      encryptionVariant: 'legacy',
-    });
-    const accountE2eeSessionPlain = buildSessionMetadataEnvelopeCreateFields({
-      credentials,
-      accountEncryptionMode: 'e2ee',
-      metadata,
-      agentState: null,
-      storedContentMode: 'plain',
-    });
-
-    expect(accountPlainSessionE2ee.ownerMetadata.t).toBe('plain');
-    expect(accountE2eeSessionPlain.ownerMetadata.t).toBe('encrypted');
-    expect(JSON.parse(accountE2eeSessionPlain.sharedMetadata.ciphertext))
-      .toMatchObject({ v: 1, summary: metadata.summary });
-  });
 });

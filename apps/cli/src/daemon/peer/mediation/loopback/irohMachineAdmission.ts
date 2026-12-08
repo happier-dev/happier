@@ -1,3 +1,4 @@
+import { verifyProviderBrokerActionRouteGrantV3, verifyProviderBrokerQuotaRouteGrantV4 } from '../verifyProviderBrokerRouteGrantV1';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { IrohEndpointIdV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
@@ -64,10 +65,8 @@ export type PeerMediationLoopbackIrohMachineAdmissionOptions = Readonly<{
    * selects a destination.
    */
   resolveProviderBrokerApplicationTarget?: (input: Readonly<{
-    handshake: IrohProviderBrokerHandshake;
+    handshake: VerifiedIrohProviderBrokerHandshake;
     authenticatedRemoteEndpointId: string;
-    localEndpointId: string;
-    authority: IrohProviderBrokerHandshake['authority'];
     signal: AbortSignal;
   }>) => Readonly<{ port: number; localCapability?: string }> | null
     | Promise<Readonly<{ port: number; localCapability?: string }> | null>;
@@ -97,6 +96,47 @@ export type RegisterPeerMediationIrohMachineAdmissionRouteOptions = Readonly<{
  * acceptor could mistake for admission.
  */
 const IROH_MACHINE_ADMISSION_REJECT_STATUS = 403;
+
+/** Process-local proof that this exact handshake passed the carrier's grant verifier. */
+class VerifiedIrohProviderBrokerHandshake {
+  readonly #handshake: IrohProviderBrokerHandshake;
+
+  private constructor(handshake: IrohProviderBrokerHandshake) {
+    this.#handshake = handshake;
+  }
+
+  get value(): IrohProviderBrokerHandshake {
+    return this.#handshake;
+  }
+
+  static verify(handshake: IrohProviderBrokerHandshake, context: Readonly<{
+    trustRoots: readonly DirectRouteGrantTrustRoot[];
+    nowMs: number;
+    authenticatedRemoteEndpointId: string;
+  }>): VerifiedIrohProviderBrokerHandshake | null {
+    const verification = handshake.v === 4 ? verifyProviderBrokerQuotaRouteGrantV4({
+      ...context,
+      authority: handshake.authority,
+    }) : handshake.v === 3 ? verifyProviderBrokerActionRouteGrantV3({
+      ...context,
+      authority: handshake.authority,
+    }) : handshake.v === 2 ? verifyProviderBrokerRouteGrantV2({
+      ...context,
+      authority: handshake.authority,
+      enforceExpiry: false,
+      expected: providerBrokerRouteGrantExpectedBindingV2(handshake.authority),
+    }) : verifyProviderBrokerRouteGrantV1({
+      ...context,
+      authority: handshake.authority,
+      // Only model streams can use expired grants for claim release.
+      enforceExpiry: 'scope' in handshake.authority.payload,
+      expected: providerBrokerRouteGrantExpectedBindingV1(handshake.authority),
+    });
+    return verification.valid ? new VerifiedIrohProviderBrokerHandshake(handshake) : null;
+  }
+}
+
+export type { VerifiedIrohProviderBrokerHandshake };
 
 async function resolveWhileAdmissionRequestIsOpen<T>(
   request: FastifyRequest,
@@ -131,11 +171,21 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
     const parsedProviderBrokerHandshake = IrohProviderBrokerHandshakeSchema.safeParse(request.body);
     const isProviderBroker = parsedProviderBrokerHandshake.success;
     const refuse = (reason: 'transport_identity_invalid' | 'resolver_unavailable' | 'binding_invalid'
-      | 'grant_invalid' | 'target_unavailable' | 'target_failed' | 'request_aborted') => {
-      if (isProviderBroker) {
-        try { logger.warnLocalFile('[ProviderBroker] Machine stream admission refused', { reason }); }
-        catch { /* Preserve the admission refusal if logging is unavailable. */ }
-      }
+      | 'grant_invalid' | 'target_unavailable' | 'target_failed' | 'request_aborted', error?: unknown) => {
+      // Typed codes only: the refusal is otherwise silent on this side and
+      // surfaces to the initiator as a bare stream EOF.
+      const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code : undefined;
+      const workspaceSyncIngressRefusal = error && typeof error === 'object'
+        && 'workspaceSyncIngressRefusal' in error && typeof error.workspaceSyncIngressRefusal === 'string'
+        ? error.workspaceSyncIngressRefusal : undefined;
+      const flow = (request.body as { flow?: unknown } | null)?.flow;
+      try {
+        if (isProviderBroker) logger.warnLocalFile('[ProviderBroker] Machine stream admission refused', { reason });
+        else logger.warnLocalFile('[PeerMediation] Machine stream admission refused', {
+          reason, ...(typeof flow === 'string' ? { flow } : {}), ...(code ? { errorCode: code } : {}),
+          ...(workspaceSyncIngressRefusal ? { workspaceSyncIngressRefusal } : {}) });
+      } catch { /* Preserve the admission refusal if logging is unavailable. */ }
       return reply.code(IROH_MACHINE_ADMISSION_REJECT_STATUS).send();
     };
     // The Iroh transport supplies exactly one authenticated remote EndpointId. Node folds
@@ -177,7 +227,6 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         || !Number.isInteger(target.port)
         || target.port < 1
         || target.port > 65_535
-        || (finiteTransfer && target.localCapability !== undefined)
         || (target.localCapability !== undefined && !isFirstBytesLocalCapability(target.localCapability))
       ) return refuse('target_unavailable');
       let applicationTarget = target;
@@ -191,8 +240,8 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         applicationTarget = { port: proxy.port, localCapability: proxy.localCapability };
       }
       signal.throwIfAborted();
-      // Prepared finite transfers already own their listener admission. Other
-      // applications keep their supplied or proxy-owned first-bytes capability.
+      // Prepared finite transfers optionally supply their own capability when
+      // a publication binds its bytes to this exact verified carrier.
       const response = reply.code(204)
         .header(IROH_MACHINE_REMOTE_ENDPOINT_HEADER, authenticatedRemoteEndpointId)
         .header(IROH_MACHINE_APPLICATION_PORT_HEADER, String(applicationTarget.port));
@@ -221,10 +270,8 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
         ));
       }
       if (isProviderBroker) {
-        // The provider branch has no same-account `flow` or V2 proof. Its
-        // callback is the canonical resource/consumer verifier and target
-        // resolver; it must bind the transport identities before returning a
-        // local managed-provider target.
+        // The carrier binds and authenticates the grant. The application
+        // callback owns resource/consumer state and local target selection.
         const providerHandshake = parsedProviderBrokerHandshake.data;
         if (
           options.admission.role !== 'acceptor'
@@ -233,43 +280,34 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
           || providerHandshake.authority.payload.target.endpointId !== options.admission.localEndpointId
           || providerHandshake.authority.payload.initiator.endpointId !== authenticatedRemoteEndpointId
         ) return refuse('binding_invalid');
-        // The machine/1 transport identity check above is necessary but not
-        // sufficient: the Home-signed cross-account authority must also be
-        // authentic and bound to this exact transport. Reuse the broker grant
-        // verifier here; the callback owns the mutable resource/consumer
-        // decision and local application target selection. Expiry is also the
-        // callback's decision: an expired authority may still open a stream
-        // that can only release the exact claim it already holds (L10/04
-        // §5.6, L10/11 A3), which cannot be told apart before the request.
-        const verification = providerHandshake.v === 2 ? verifyProviderBrokerRouteGrantV2({
-          authority: providerHandshake.authority,
+        const handshake = VerifiedIrohProviderBrokerHandshake.verify(providerHandshake, {
           trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
           nowMs: options.nowMs(),
-          enforceExpiry: false,
-          expected: providerBrokerRouteGrantExpectedBindingV2(providerHandshake.authority),
-          authenticatedRemoteEndpointId,
-        }) : verifyProviderBrokerRouteGrantV1({
-          authority: providerHandshake.authority,
-          trustRoots: options.admission.resolveTrustRoots?.() ?? options.trustRoots,
-          nowMs: options.nowMs(),
-          enforceExpiry: false,
-          expected: providerBrokerRouteGrantExpectedBindingV1(providerHandshake.authority),
           authenticatedRemoteEndpointId,
         });
-        if (!verification.valid) return refuse('grant_invalid');
+        if (!handshake) return refuse('grant_invalid');
         return await admitApplicationTarget((signal) => (
           options.admission.resolveProviderBrokerApplicationTarget!({
-            handshake: providerHandshake,
+            handshake,
             authenticatedRemoteEndpointId,
-            localEndpointId: options.admission.localEndpointId,
-            authority: verification.authority,
             signal,
           })
         ));
       }
+      // Prepared transfers and Sync targets own IO. Their Home-signed actor
+      // can differ from the listener's custodian; the verifier still proves
+      // that actor, ephemeral key and the authenticated exact endpoints.
+      const preparedTargetActor = options.admission.role === 'acceptor' && parsedHandshake.success
+        && (parsedHandshake.data.flow === 'workspace_sync'
+          || parsedHandshake.data.flow === 'finite_transfer' && parsedHandshake.data.initiator.kind === 'account_client');
+      // Home admits A/B Machine access for this actor. B's inner TCP owner
+      // admits its exact local export before any destination is dialed.
+      const serviceExportActor = parsedHandshake.success && parsedHandshake.data.flow === 'tcp_tunnel'
+        && parsedHandshake.data.grant.payload.scope.kind === 'tcp_tunnel'
+        && parsedHandshake.data.grant.payload.scope.serviceExport !== undefined;
       const verified = verifyMachineCarrierHandshakeV1({
         handshake: request.body,
-        accountId: options.accountId,
+        accountId: preparedTargetActor || serviceExportActor ? parsedHandshake.data.grant.payload.accountId : options.accountId,
         machineId: options.machineId,
         localEndpointId: options.admission.localEndpointId,
         role: options.admission.role,
@@ -286,7 +324,7 @@ export function registerPeerMediationIrohMachineAdmissionRoute(
       ), verified.handshake.flow === 'finite_transfer');
     } catch (error) {
       return refuse(admissionSignal?.aborted || error instanceof Error && error.name === 'AbortError'
-        ? 'request_aborted' : 'target_failed');
+        ? 'request_aborted' : 'target_failed', error);
     }
   });
 }

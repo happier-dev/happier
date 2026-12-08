@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -9,6 +10,7 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionRepositoryMutationOutcome } from '@/sync/ops/discussions/discussionRepository';
@@ -22,15 +24,32 @@ import {
   prepareDiscussionContentForRecipients,
 } from './discussionComposerDocument';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { SessionDiscussionDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
 import {
   createSessionFixture,
+  createRootLayoutFeaturesResponse,
+  installBrowserClipboardBoundary,
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { registerSessionComposerPresentationTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/composerSnapshotProjection';
+import {
+  createArtifactStoreBoundary,
+  createPlainArtifactHttpFixture,
+} from '@/dev/testkit/harness/artifactStoreBoundary';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -83,6 +102,8 @@ const repositoryRestore = vi.hoisted(() =>
 );
 const dropdownProps = vi.hoisted(() => ({
   current: null as null | Record<string, unknown>,
+  /** Every mounted menu by its testID (a message's ⋯) or, untitled, by its item ids (the selection bar's ⋯). */
+  byKey: new Map<string, Record<string, unknown>>(),
 }));
 const composerProps = vi.hoisted(() => ({
   current: null as null | Record<string, unknown>,
@@ -94,21 +115,9 @@ const readParticipants = vi.hoisted(() => vi.fn());
 const transcriptProps = vi.hoisted(() => ({
   current: null as null | Record<string, unknown>,
 }));
+const repositoryLoadOlder = vi.hoisted(() => vi.fn());
 const observeVisibleMessageSeqs = vi.hoisted(() => vi.fn());
 const updateVisibleReadEligibility = vi.hoisted(() => vi.fn());
-const exactHomeBinding = vi.hoisted(() => ({
-  current: {
-    serverId: 'server-a',
-    accountId: 'viewer',
-    scope: { serverId: 'server-a', accountId: 'viewer' },
-    revision: 1,
-    isCurrent: (): boolean => true,
-    onRetire: () => ({ dispose: () => undefined }),
-  },
-}));
-const exactHomeBindings = vi.hoisted(() => ({
-  current: new Map<string, typeof exactHomeBinding.current>(),
-}));
 const draftState = vi.hoisted(() => ({
   title: '',
   text: '',
@@ -147,7 +156,7 @@ const draftState = vi.hoisted(() => ({
       passage: draftState.passage ?? options?.passage,
     }),
   captureSubmittedCurrentness: vi.fn(() => ({
-    scope: { serverId: 'server-a', accountId: 'viewer' },
+    scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
     address: { kind: 'newDiscussion' },
     currentness: { address: { kind: 'newDiscussion' }, mutationIds: {} },
   })),
@@ -160,21 +169,9 @@ const activity = vi.hoisted(() => ({
   subagents: [] as unknown[],
   readExecutionRunEntry: vi.fn((_runId: string) => null as unknown),
 }));
-const metadataWrites = vi.hoisted(() =>
-  vi.fn(
-    async (
-      _sessionId: string,
-      update: (metadata: unknown) => unknown,
-      options: unknown,
-    ) => ({
-      metadata: update({}),
-      options,
-    }),
-  ),
-);
 function openedMessage(
   message: Omit<DiscussionOpenedMessageV1, 'messageRef'>,
-  serverId = 'server-a',
+  serverId = 'srv_discussion_selection_a',
 ): DiscussionOpenedMessageV1 {
   if (message.content === null)
     throw new Error('The committed fixture requires opened content');
@@ -330,21 +327,18 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
   useFeatureEnabled: () => true,
 }));
 vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
-  useSessionCollaborationAvailability: () => 'available',
-}));
-vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-  useServerCredentialAccountScopeBindings: () => exactHomeBindings.current,
+  useSessionCollaborationAvailabilityState: () => 'available',
 }));
 vi.mock('@/hooks/session/useSessionAgentActivity', () => ({
   useSessionAgentActivityRoster: () => activity,
 }));
-vi.mock('@/sync/ops/discussions/useDiscussionRepositorySnapshot', () => ({
-  useDiscussionRepositorySnapshot: () => snapshot,
-}));
-vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', () => ({
-  getDiscussionRepository: (options: Record<string, unknown>) => {
+vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/ops/discussions/discussionRepositoryRegistry')>(),
+  getDiscussionRepository: (options: Parameters<typeof actualDiscussionRepositoryRegistry.getDiscussionRepository>[0]) => {
     repositoryOptions.current = options;
     return {
+      // Keep new repository decisions real instead of hand-copying internal predicates.
+      ...actualDiscussionRepositoryRegistry.getDiscussionRepository(options),
       scope: options.scope,
       mount: () => () => undefined,
       subscribe: () => () => undefined,
@@ -373,7 +367,7 @@ vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', () => ({
       restore: repositoryRestore,
       retry: repositoryRetry,
       acknowledgeObservedSuccess: vi.fn(),
-      loadOlderMessages: vi.fn(),
+      loadOlderMessages: repositoryLoadOlder,
     };
   },
 }));
@@ -397,27 +391,10 @@ vi.mock('react-native', async () => {
     },
   });
 });
-vi.mock('@/utils/ui/clipboard', () => ({ setClipboardStringSafe: clipboard }));
-vi.mock(
-  '@/components/sessions/presentation/sessionComposerPresentationTargets',
-  () => ({ requestRegisteredSessionComposerFocus: focusComposer }),
+vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard }));
+vi.mock('socket.io-client', async (importOriginal) =>
+  (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal),
 );
-vi.mock('@/sync/sync', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/sync/sync')>();
-  return {
-    ...actual,
-    sync: new Proxy(
-      {},
-      {
-        // Retain this suite's existing metadata-write double; cold acquisition uses the real owner.
-        get: (_target, key) =>
-          key === 'patchSessionMetadataWithRetry'
-            ? metadataWrites
-            : Reflect.get(actual.sync, key),
-      },
-    ),
-  };
-});
 // The real provider module (the Run… start modal reads its context snapshot); only handler registration is stubbed.
 vi.mock('@/keyboard/KeyboardShortcutProvider', async (importOriginal) => ({
   ...(await importOriginal<
@@ -451,7 +428,11 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
       trigger: (input: Record<string, unknown>) => React.ReactNode;
     },
   ) => {
-    dropdownProps.current = props;
+    const itemIds = ((props.items ?? []) as ReadonlyArray<{ id: string }>).map((item) => item.id);
+    const key = typeof props.testID === 'string' ? props.testID : itemIds.join('|');
+    dropdownProps.byKey.set(key, props);
+    // `current` stays the page's own menu (header ⋯), never a message's or the selection bar's.
+    if (!key.startsWith('session-discussion-message-menu-') && !itemIds.includes('send')) dropdownProps.current = props;
     return (
       <>
         {props.trigger({
@@ -489,31 +470,40 @@ vi.mock('@/components/discussions/useDiscussionDraft', () => ({
 vi.mock('@/components/sessions/shell/sessionViewStableSession', () => ({
   useSessionViewShellSession: () => shellSession.current,
 }));
-vi.mock('@/hooks/session/useSessionExecutionRunLaunchability', () => ({
+vi.mock('@/hooks/session/useSessionExecutionRunLaunchability', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/session/useSessionExecutionRunLaunchability')>()),
   useSessionExecutionRunLaunchability: () => ({
     canLaunchExecutionRuns: launchability.current,
     canShowExecutionRunLauncher: launchability.current,
+    launchUnavailableReason: launchability.current ? null : 'notEnabled',
     executionRunsBackends: {},
     executionRunsSupported: launchability.current,
-    sessionServerId: 'server-a',
+    sessionServerId: 'srv_discussion_selection_a',
   }),
 }));
 
-import { DiscussionDetailsView } from '@/components/discussions/DiscussionDetailsView';
+// Credential authority stays real; these fixtures replace Home HTTP, native storage and sockets.
+const selectionHomes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(selectionHomes);
+installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const actualDiscussionRepositoryRegistry = await vi.importActual<typeof import('@/sync/ops/discussions/discussionRepositoryRegistry')>('@/sync/ops/discussions/discussionRepositoryRegistry');
+const { DiscussionDetailsView } = await import('@/components/discussions/DiscussionDetailsView');
 let activeScope: Awaited<
   ReturnType<typeof activateStorageAccountScope>
 > | null = null;
+const draftHomeCleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
+  setScreenSharingPrivacyActive(false);
   await standardCleanup();
+  actualDiscussionRepositoryRegistry.clearDiscussionRepositoryRegistryForTests();
+  for (const dispose of draftHomeCleanup.splice(0).reverse()) await dispose();
+  (await import('@/sync/api/capabilities/serverFeaturesClient')).resetServerFeaturesClientForTests();
   activeScope?.dispose();
   activeScope = null;
+  await selectionHomes.reset();
 });
 
-import {
-  consumeInteractiveExecutionRunDraftNavigationIntent,
-  resetInteractiveExecutionRunDraftNavigationIntentsForTests,
-} from '@/components/sessions/runs/launcher/interactiveExecutionRunDraftNavigationIntent';
 
 async function press(
   screen: Awaited<ReturnType<typeof renderScreen>>,
@@ -528,13 +518,124 @@ async function press(
   });
 }
 
+/** Chooses one item of a mounted menu: a message's ⋯ by its id, or else the newest menu offering that item. */
+async function chooseMenuItem(itemId: string, menuTestID?: string) {
+  const menu = menuTestID
+    ? dropdownProps.byKey.get(menuTestID)
+    : [...dropdownProps.byKey.values()].reverse().find((candidate) =>
+      ((candidate.items ?? []) as ReadonlyArray<{ id: string }>).some((item) => item.id === itemId));
+  const item = ((menu?.items ?? []) as ReadonlyArray<{ id: string; disabled?: boolean }>).find((candidate) => candidate.id === itemId);
+  if (!menu || !item) throw new Error(`no menu item ${itemId}${menuTestID ? ` in ${menuTestID}` : ''}`);
+  await act(async () => {
+    await (menu.onSelect as (id: string) => unknown)(itemId);
+  });
+}
+
+/** Selects a message: its ⋯ Select starts selecting; once selecting, each row's own mark toggles it. */
+async function selectMessage(
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+  messageId: string,
+) {
+  const marks = screen.findAll((item) => item.props?.testID === `session-discussion-select-${messageId}` && typeof item.props.onPress === 'function');
+  if (marks.length > 0) {
+    await press(screen, `session-discussion-select-${messageId}`);
+    return;
+  }
+  await chooseMenuItem('select', `session-discussion-message-menu-${messageId}`);
+}
+
+/** Real Action/Account/draft owners; only the Home HTTP and input focus are external doubles. */
+async function prepareSelectionDraftHome(serverUrl = 'https://discussion-draft.test', sessionId = 'session-a', draftAppendEnabled = true) {
+  activeScope?.dispose();
+  activeScope = null;
+  await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+  let remoteDraft: SessionDraftRecordV2 | null = null;
+  let session: ReturnType<typeof createSessionFixture> | undefined;
+  const served = await serveActionHomes({
+    homes: [{ key: 'discussion', serverUrl, accountId: 'viewer', currentAccount: true,
+      settings: { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {
+        'session.draft.append': { enabled: draftAppendEnabled },
+      } }) } }],
+    route: request => {
+      if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+        return Response.json(createRootLayoutFeaturesResponse({ features: {
+          workflows: { enabled: false }, sessions: { drafts: { enabled: true } },
+        } }));
+      }
+      if (request.path === '/v2/account/session-drafts/read') {
+        return Response.json(remoteDraft ? { status: 'present', record: remoteDraft } : { status: 'absent' });
+      }
+      if (request.path === '/v2/account/session-drafts/list') return Response.json({ items: remoteDraft ? [remoteDraft] : [] });
+      if (/^\/v[12]\/account\/session-drafts\/mutate$/.test(request.path)) {
+        const input = SessionDraftMutateRequestV2Schema.parse(request.body);
+        remoteDraft = { address: input.address, content: input.content, revision: (remoteDraft?.revision ?? 0) + 1,
+          createdAt: 1, updatedAt: 2 };
+        return Response.json(SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record: remoteDraft }));
+      }
+      if (session && request.path === `/v2/sessions/${encodeURIComponent(sessionId)}`) {
+        return Response.json(createPlainSessionByIdResponseFixture(session));
+      }
+      if (session && request.path === `/v1/sessions/${encodeURIComponent(sessionId)}/turns`) {
+        return Response.json({ v: 1, sessionId, updatedAt: session.updatedAt, turns: [] });
+      }
+      return undefined;
+    },
+  });
+  draftHomeCleanup.push(served.dispose);
+  const serverId = served.homes.discussion!.id;
+  const scope = { serverId, accountId: 'viewer' };
+  const storage = getStorage();
+  storage.getState().activateProfileScope(scope);
+  await storage.getState().activateSettingsScope(scope);
+  storage.getState().clearSessionLocalStateScope();
+  storage.getState().activateSessionLocalStateScope(scope);
+  session = createSessionFixture({ id: sessionId, serverId });
+  shellSession.current = session;
+  storage.setState({ sessions: { [sessionId]: session }, sessionListRowsByServerId: { [serverId]: { [sessionId]: session } } });
+  storage.getState().applySettingsLocal({ transcriptBulkCopyFormat: 'markdown_labeled', transcriptMessageSendToSessionTemplate: '{{MESSAGES}}' });
+  writeExistingSessionDraft({ scope, sessionId, patch: { text: 'Existing draft' } });
+  const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
+  const originalMessages = snapshot.threads['discussion-a'].messages;
+  snapshot.threads['discussion-a'].messages = originalMessages.map(({ messageRef: _messageRef, ...message }) => openedMessage(message, serverId));
+  draftHomeCleanup.push(() => { snapshot.threads['discussion-a'].messages = originalMessages; });
+  const mountComposer = (targetServerId = serverId) => {
+    const unregister = registerSessionComposerPresentationTarget({ serverId: targetServerId, sessionId }, {
+      readRevision: () => owner.read().revision,
+      replace: (text, revision) => {
+        const result = owner.apply(revision, { text, references: [], attachments: [] });
+        return result.status === 'applied' ? result.revision : owner.read().revision;
+      },
+      readScope: () => scope,
+      readSnapshot: () => projectComposerDocumentSnapshot({ owner, attachmentCatalog: { entriesById: null },
+        presentation: { layout: 'wrap', focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+      commitDocument: ({ expectedRevision, mutation }) => owner.apply(expectedRevision, mutation),
+      commitDocumentEmitsChange: true,
+      focusComposer,
+    });
+    draftHomeCleanup.push(unregister);
+  };
+  return { serverId, scope, served, owner, mountComposer };
+}
+
 describe('DiscussionDetailsView selection', () => {
   beforeEach(async () => {
+    installBrowserClipboardBoundary(async value => { await clipboard(value); });
+    installHomeGovernanceBoundaries(selectionHomes);
+    // Saved Homes retain independent credential authority even when another Home is focused.
+    await selectionHomes.addHome({ name: 'Other Discussion Home', serverUrl: 'https://discussion-selection-b.test',
+      serverIdentityId: 'srv_discussion_selection_b', accountId: 'viewer-b', currentAccount: true, active: false });
+    await selectionHomes.addHome({ name: 'Discussion Home', serverUrl: 'https://discussion-selection-a.test',
+      serverIdentityId: 'srv_discussion_selection_a', accountId: 'viewer', currentAccount: true });
     activeScope = await activateStorageAccountScope(
-      { serverId: 'server-a', accountId: 'viewer' },
+      { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
       getStorage(),
     );
     const state = getStorage().getState();
+    // Selection/attribution remains readable when Workflows is unavailable; this suite has no Run HTTP transport.
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    if (!state.profileScope) throw new Error('Missing fixture Account scope');
+    primeServerFeaturesSnapshot({ serverId: state.profileScope.serverId, snapshot: { status: 'ready',
+      features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }) } });
     getStorage().setState({
       sessions: {},
       sessionListRowsByServerId: {},
@@ -563,15 +664,13 @@ describe('DiscussionDetailsView selection', () => {
       }),
     });
     pane.openDetailsTab.mockClear();
-    pane.closeDetails.mockClear();
+    pane.closeDetails.mockReset();
     pane.closeDetailsTab.mockClear();
     clipboard.mockClear();
-    focusComposer.mockClear();
+    focusComposer.mockReset().mockReturnValue(true);
     routerPush.mockClear();
     routerReplace.mockClear();
     deviceType.current = 'tablet';
-    resetInteractiveExecutionRunDraftNavigationIntentsForTests();
-    metadataWrites.mockClear();
     repositoryRetry.mockClear();
     repositoryAdoptPendingIntent.mockClear();
     repositoryCreate.mockClear();
@@ -580,25 +679,15 @@ describe('DiscussionDetailsView selection', () => {
     launchability.current = true;
     shellSession.current = createSessionFixture({
       id: 'session-a',
-      serverId: 'server-a',
+      serverId: 'srv_discussion_selection_a',
     });
     repositoryRename.mockClear();
     repositoryArchive.mockClear();
     repositoryRestore.mockClear();
     dropdownProps.current = null;
+    dropdownProps.byKey.clear();
     composerProps.current = null;
     repositoryOptions.current = null;
-    exactHomeBinding.current = {
-      serverId: 'server-a',
-      accountId: 'viewer',
-      scope: { serverId: 'server-a', accountId: 'viewer' },
-      revision: 1,
-      isCurrent: () => true,
-      onRetire: () => ({ dispose: () => undefined }),
-    };
-    exactHomeBindings.current = new Map([
-      [exactHomeBinding.current.serverId, exactHomeBinding.current],
-    ]);
     draftState.title = '';
     draftState.text = '';
     draftState.mentions = [];
@@ -655,14 +744,14 @@ describe('DiscussionDetailsView selection', () => {
         };
         const target = {
           kind: 'discussion' as const,
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         };
         let workspace = createWorkspaceState({
           id: 'discussion-tab',
           target: {
             kind: 'discussions',
-            params: { discussionId: 'discussion-a', serverId: 'server-a' },
+            params: { discussionId: 'discussion-a', serverId: 'srv_discussion_selection_a' },
           },
           pinned: false,
           preview: false,
@@ -680,7 +769,7 @@ describe('DiscussionDetailsView selection', () => {
         const navigation = createWorkspaceNavigationAdapter({
           getState: () => workspace,
           getCatalog: () => catalog,
-          getScope: () => ({ serverId: 'server-a', accountId: 'viewer' }),
+          getScope: () => ({ serverId: 'srv_discussion_selection_a', accountId: 'viewer' }),
           dispatch: (action) => {
             workspace = reduceWorkspaceState(workspace, action);
           },
@@ -744,13 +833,13 @@ describe('DiscussionDetailsView selection', () => {
         expect(readOpen()).toBeUndefined();
         const source = createSessionFixture({
           id: 'session-a',
-          serverId: 'server-a',
+          serverId: 'srv_discussion_selection_a',
           metadata: { name: 'Release review', path: '/project', host: 'host' },
         });
         await act(async () => {
           getStorage().setState({
             sessionListRowsByServerId: {
-              'server-a': {
+              'srv_discussion_selection_a': {
                 'session-a': buildSessionListRenderableFromSession(source),
               },
             },
@@ -767,14 +856,14 @@ describe('DiscussionDetailsView selection', () => {
         expect(opened.pathname).toBe(
           '/session/session-a/message/server%3Acommitted%2Fanswer',
         );
-        expect(opened.searchParams.get('serverId')).toBe('server-a');
+        expect(opened.searchParams.get('serverId')).toBe('srv_discussion_selection_a');
         const activeTab =
           workspace.tabs[
             workspace.groups[workspace.focusedGroupId].activeTabId
           ];
         expect(activeTab.target.params).toMatchObject({
           id: 'session-a',
-          serverId: 'server-a',
+          serverId: 'srv_discussion_selection_a',
           messageId: 'server:committed/answer',
         });
         const retainedOpen = readOpen()!;
@@ -782,7 +871,7 @@ describe('DiscussionDetailsView selection', () => {
         await act(async () => {
           getStorage().setState({
             sessionListRowsByServerId: {
-              'server-a': {
+              'srv_discussion_selection_a': {
                 'session-a': buildSessionListRenderableFromSession({
                   ...source,
                   metadata: null,
@@ -802,11 +891,11 @@ describe('DiscussionDetailsView selection', () => {
         await act(async () => {
           getStorage().setState({
             sessionListRowsByServerId: {
-              'server-b': {
+              'srv_discussion_selection_b': {
                 'session-a': buildSessionListRenderableFromSession(
                   createSessionFixture({
                     id: 'session-a',
-                    serverId: 'server-b',
+                    serverId: 'srv_discussion_selection_b',
                     metadata: {
                       name: 'Other Home secret',
                       path: '/other',
@@ -828,16 +917,23 @@ describe('DiscussionDetailsView selection', () => {
         await act(async () => {
           getStorage().setState({
             sessionListRowsByServerId: {
-              'server-a': {
+              'srv_discussion_selection_a': {
                 'session-a': buildSessionListRenderableFromSession(source),
               },
             },
           });
         });
-        // Retiring the captured Account cannot turn a retained header callback into a new Account's navigation.
-        exactHomeBinding.current.isCurrent = () => false;
+        // Retire actual credential authority; changing the focused Home does not retire an exact Home binding.
+        const openBeforeCredentialWithdrawal = readOpen()!;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         await act(async () => {
-          readOpen()!();
+          await TokenStorage.removeCredentialsForServerUrl('https://discussion-selection-a.test', {
+            serverId: 'srv_discussion_selection_a',
+          });
+        });
+        expect(readOpen()).toBeUndefined();
+        await act(async () => {
+          openBeforeCredentialWithdrawal();
         });
         expect(committedHrefs).toEqual([]);
       } finally {
@@ -867,7 +963,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -893,13 +989,13 @@ describe('DiscussionDetailsView selection', () => {
   it.each([
     [
       'a new conversation',
-      { kind: 'new' as const, address: { serverId: 'server-a' } },
+      { kind: 'new' as const, address: { serverId: 'srv_discussion_selection_a' } },
     ],
     [
       'an existing conversation',
       {
         kind: 'discussion' as const,
-        address: { serverId: 'server-a' },
+        address: { serverId: 'srv_discussion_selection_a' },
         discussionId: 'discussion-a',
       },
     ],
@@ -913,9 +1009,23 @@ describe('DiscussionDetailsView selection', () => {
     },
   );
 
+  // F11 (owner 2026-11-12): the rail stands beside a draft too, so the first send does not move the layout.
+  it('publishes People, Agents and Details panels in their draft state for a new Discussion beside its rail', async () => {
+    const { createDiscussionRightSidebarPanelsStore, DiscussionRightSidebarPanelsContext } = await import('./discussionRightSidebarPanels');
+    const store = createDiscussionRightSidebarPanelsStore();
+    await renderScreen(
+      <DiscussionRightSidebarPanelsContext.Provider value={store}>
+        <DiscussionDetailsView target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }} active />
+      </DiscussionRightSidebarPanelsContext.Provider>,
+    );
+    const panels = store.read();
+    expect(panels).not.toBeNull();
+    expect(Object.keys(panels ?? {}).sort()).toEqual(['discussionAgents', 'discussionDetails', 'discussionParticipants']);
+  });
+
   it('keeps a new Home Discussion usable when an optional source Session refuses input', async () => {
     draftState.text = 'Private draft I am still writing';
-    const target = { kind: 'new' as const, address: { serverId: 'server-a' } };
+    const target = { kind: 'new' as const, address: { serverId: 'srv_discussion_selection_a' } };
     const screen = await renderScreen(
       <DiscussionDetailsView target={target} active />,
     );
@@ -924,7 +1034,7 @@ describe('DiscussionDetailsView selection', () => {
     // Known refusal from the exact Session's own access projection.
     shellSession.current = createSessionFixture({
       id: 'session-a',
-      serverId: 'server-a',
+      serverId: 'srv_discussion_selection_a',
       accessLevel: 'view',
     });
     await screen.update(<DiscussionDetailsView target={target} active />);
@@ -941,7 +1051,7 @@ describe('DiscussionDetailsView selection', () => {
 
     shellSession.current = createSessionFixture({
       id: 'session-a',
-      serverId: 'server-a',
+      serverId: 'srv_discussion_selection_a',
       accessLevel: 'edit',
     });
     await screen.update(<DiscussionDetailsView target={target} active />);
@@ -955,7 +1065,7 @@ describe('DiscussionDetailsView selection', () => {
     shellSession.current = null;
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{ kind: 'new', address: { serverId: 'server-a' } }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
         active
       />,
     );
@@ -976,7 +1086,7 @@ describe('DiscussionDetailsView selection', () => {
     };
     const target = {
       kind: 'discussion' as const,
-      address: { serverId: 'server-a' },
+      address: { serverId: 'srv_discussion_selection_a' },
       discussionId: 'discussion-a',
     };
     try {
@@ -1007,16 +1117,53 @@ describe('DiscussionDetailsView selection', () => {
     }
   });
 
+  it('keeps the message and shows the removed file as a tombstone beside an available attachment', async () => {
+    const messages = snapshot.threads['discussion-a'].messages;
+    const message = messages[0]!;
+    const removedId = '762847e4-14cb-45c2-9e3a-06db902a417a';
+    const liveId = '63d77628-40c9-48c5-93f6-d197c2783ad5';
+    const file = (id: string, name: string) => ({
+      t: 'attachment' as const,
+      attachment: {
+        kind: 'file' as const, id, name,
+        file: { blobId: id, mime: 'text/plain', sizeBytes: 3, sha256: 'a'.repeat(64) },
+      },
+    });
+    messages[0] = {
+      ...message,
+      content: { v: 1, parts: [{ t: 'text', text: 'The message stays' }, file(removedId, 'old.txt'), file(liveId, 'kept.txt')] },
+      removedAttachments: [{ blobId: removedId, removedByAccountId: 'viewer' }],
+    };
+    try {
+      const screen = await renderScreen(
+        <DiscussionDetailsView target={{
+          kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a',
+        }} active />,
+      );
+      try {
+        const summary = screen.getTextContent();
+        expect(summary).toContain('The message stays');
+        expect(summary).toContain('old.txt');
+        expect(summary).toContain('kept.txt');
+        expect(summary).toContain('Attachment removed');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      messages[0] = message;
+    }
+  });
+
   it('shows the captured Doc passage in the real Doc-origin new Discussion draft', async () => {
     draftState.passage = captureDocPassageV1({
-      ref: { kind: 'doc', artifactId: 'runbook', serverId: 'server-a' },
+      ref: { kind: 'doc', artifactId: 'runbook', serverId: 'srv_discussion_selection_a' },
       revision: { headerVersion: 2, bodyVersion: 4 },
       source: 'Repeated passage. Selected passage.',
       range: { start: 18, end: 35 },
     });
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{ kind: 'new', address: { serverId: 'server-a' } }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
         active
       />,
     );
@@ -1034,7 +1181,7 @@ describe('DiscussionDetailsView selection', () => {
 
   it('shows the passage a thread is being re-attached to above its composer and lets the person drop it', async () => {
     draftState.passage = captureDocPassageV1({
-      ref: { kind: 'doc', artifactId: 'runbook', serverId: 'server-a' },
+      ref: { kind: 'doc', artifactId: 'runbook', serverId: 'srv_discussion_selection_a' },
       revision: { headerVersion: 2, bodyVersion: 5 },
       source: 'A reworded passage.',
       range: { start: 0, end: 19 },
@@ -1044,7 +1191,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1063,7 +1210,7 @@ describe('DiscussionDetailsView selection', () => {
     const ref = {
       kind: 'doc' as const,
       artifactId: 'runbook',
-      serverId: 'server-a',
+      serverId: 'srv_discussion_selection_a',
     };
     const passage = captureDocPassageV1({
       ref,
@@ -1097,7 +1244,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -1119,13 +1266,133 @@ describe('DiscussionDetailsView selection', () => {
     }
   });
 
+  it('cold-mounts an accepted receipt as moved on after the accepted Doc is edited again', async () => {
+    activeScope?.dispose();
+    activeScope = null;
+    const artifacts = createArtifactStoreBoundary({
+      ownerAccountId: () => 'viewer',
+      encryptionMode: 'plain',
+    });
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+      id: 'runbook',
+      title: 'Runbook',
+      isDecrypted: true,
+      header: { kind: 'markdown', title: 'Runbook' },
+      rawHeader: { kind: 'markdown', title: 'Runbook' },
+      body: 'A later normal edit.',
+      headerVersion: 2,
+      bodyVersion: 3,
+      seq: 3,
+      createdAt: 1,
+      updatedAt: 3,
+      access: 'owner',
+      storageMode: 'plain',
+    }, 'viewer'));
+    const served = await serveActionHomes({
+      homes: [{
+        key: 'discussion',
+        serverUrl: 'https://discussion-cold-accepted-receipt.test',
+        accountId: 'viewer',
+        currentAccount: true,
+      }],
+      route: async (request) => {
+        if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+          return Response.json(createRootLayoutFeaturesResponse());
+        }
+        return await artifacts.handle(`${request.path}${request.url.search}`, {
+          method: request.method,
+          headers: request.headers,
+          ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+          signal: request.signal,
+        }) ?? undefined;
+      },
+    });
+    const serverId = served.homes.discussion!.id;
+    const messages = snapshot.threads['discussion-a'].messages;
+    const originalMessages = [...messages];
+    const original = messages[1]!;
+    const acceptedRevision = { headerVersion: 1, bodyVersion: 2 };
+    const baseRevision = { headerVersion: 1, bodyVersion: 1 };
+    const acceptedDecision = DocEditDecisionResultV1Schema.parse({
+      proposalRef: {
+        kind: 'discussion',
+        discussion: { serverId, discussionId: 'discussion-a' },
+        messageId: original.id,
+      },
+      docEditProposalDispositionV1: {
+        state: 'accepted',
+        acceptedRevision,
+        decidedBy: { accountId: 'viewer', atMs: 2 },
+      },
+    });
+    const passage = captureDocPassageV1({
+      ref: { kind: 'doc', artifactId: 'runbook', serverId },
+      revision: baseRevision,
+      source: 'Before accepted edit.',
+      range: { start: 0, end: 21 },
+    });
+    const { messageRef: _messageRef, ...opened } = original;
+    void _messageRef;
+    const accepted = openedMessage({
+      ...opened,
+      content: DiscussionMessageContentV1Schema.parse({
+        kind: 'doc_edit_proposal',
+        proposal: {
+          target: passage,
+          baseRevision,
+          before: passage.quote,
+          after: 'After accepted edit.',
+          reason: 'Clarify.',
+        },
+      }),
+      docEditProposalDispositionV1: acceptedDecision.docEditProposalDispositionV1,
+    }, serverId);
+    snapshot.threads['discussion-a'].messages = [accepted];
+    getStorage().getState().deleteArtifact('runbook');
+    expect(getStorage().getState().artifacts.runbook).toBeUndefined();
+    try {
+      const screen = await renderScreen(
+        <DiscussionDetailsView
+          target={{
+            kind: 'discussion',
+            address: { serverId },
+            discussionId: 'discussion-a',
+          }}
+          active
+        />,
+      );
+      const firstMountUndo = screen.findByTestId(`discussion-proposal-${accepted.id}.undo`);
+      const item = (transcriptProps.current?.data as readonly { kind: string; message?: { id: string } }[])
+        .find((candidate) => candidate.kind === 'human_message' && candidate.message?.id === accepted.id);
+      if (!item) throw new Error('Expected the accepted proposal row');
+      await act(async () => {
+        (transcriptProps.current?.onViewableItemsChanged as (input: unknown) => void)({
+          viewableItems: [{ isViewable: true, item }],
+        });
+      });
+      await vi.waitFor(() => expect(served.requests.some((request) =>
+        request.method === 'GET' && request.path === '/v1/artifacts/runbook')).toBe(true));
+      await vi.waitFor(() => expect(
+        screen.findByTestId(`discussion-proposal-${accepted.id}.undoConflict`),
+      ).not.toBeNull());
+      expect(served.requests.filter((request) =>
+        request.method === 'GET' && request.path === '/v1/artifacts/runbook')).toHaveLength(1);
+      expect(firstMountUndo).toBeNull();
+      expect(screen.findByTestId(`discussion-proposal-${accepted.id}.undo`)).toBeNull();
+      expect(screen.findByTestId(`discussion-proposal-${accepted.id}.undoConflict.open`)).not.toBeNull();
+    } finally {
+      snapshot.threads['discussion-a'].messages = originalMessages;
+      await served.dispose();
+    }
+  });
+
   it.each(['doc_passage_comment', 'doc_edit_proposal'] as const)(
     'keeps the original passage basis visible for opened %s content',
     async (kind) => {
       const messages = snapshot.threads['discussion-a'].messages;
       const original = messages[0]!;
       const passage = captureDocPassageV1({
-        ref: { kind: 'doc', artifactId: 'runbook', serverId: 'server-a' },
+        ref: { kind: 'doc', artifactId: 'runbook', serverId: 'srv_discussion_selection_a' },
         revision: { headerVersion: 2, bodyVersion: 4 },
         source: 'The original passage.',
         range: { start: 0, end: 21 },
@@ -1157,7 +1424,7 @@ describe('DiscussionDetailsView selection', () => {
           <DiscussionDetailsView
             target={{
               kind: 'discussion',
-              address: { serverId: 'server-a' },
+              address: { serverId: 'srv_discussion_selection_a' },
               discussionId: 'discussion-a',
             }}
             active
@@ -1176,13 +1443,13 @@ describe('DiscussionDetailsView selection', () => {
   it('retains selected messages when its optional Session anchor disappears', async () => {
     const target = {
       kind: 'discussion' as const,
-      address: { serverId: 'server-a' },
+      address: { serverId: 'srv_discussion_selection_a' },
       discussionId: 'discussion-a',
     };
     const screen = await renderScreen(
       <DiscussionDetailsView target={target} active />,
     );
-    await press(screen, 'session-discussion-select-message-a');
+    await selectMessage(screen, 'message-a');
     expect(screen.findByTestId('transcript-selection-toolbar')).not.toBeNull();
 
     snapshot.threads['discussion-a'].summary.anchor = null;
@@ -1190,7 +1457,31 @@ describe('DiscussionDetailsView selection', () => {
     expect(composerProps.current?.disabled).toBe(false);
     await press(screen, 'transcript-selection-copy');
     expect(clipboard).toHaveBeenCalledWith('**Alice:**\n\nCheck this@Bob');
-    expect(metadataWrites).not.toHaveBeenCalled();
+    expect(pane.closeDetails).not.toHaveBeenCalled();
+  });
+
+  it('starts a thread with more history on the transcript\'s shared Load older continuation', async () => {
+    const thread = snapshot.threads['discussion-a'] as { hasMoreOlder: boolean };
+    thread.hasMoreOlder = true;
+    try {
+      await renderScreen(
+        <DiscussionDetailsView
+          target={{
+            kind: 'discussion',
+            address: { serverId: 'srv_discussion_selection_a' },
+            discussionId: 'discussion-a',
+          }}
+          active
+        />,
+      );
+      // The thread's visual top (the list header on the desktop's oldest-first list) is its first item.
+      const top = await renderScreen(<>{transcriptProps.current?.header as React.ReactNode}</>);
+      expect(top.findByTestId('transcript.olderLoad.continue')).toBeTruthy();
+      await top.pressByTestIdAsync('transcript.olderLoad.continue.action');
+      expect(repositoryLoadOlder).toHaveBeenCalledWith('discussion-a');
+    } finally {
+      thread.hasMoreOlder = false;
+    }
   });
 
   it('exposes the conversation title as the details heading', async () => {
@@ -1198,7 +1489,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1228,7 +1519,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -1275,22 +1566,22 @@ describe('DiscussionDetailsView selection', () => {
         expect.arrayContaining([
           expect.objectContaining({
             id: 'rename',
-            title: 'Rename conversation',
+            title: 'Rename Discussion',
           }),
           expect.objectContaining({
             id: 'archive',
-            title: 'Archive conversation',
+            title: 'Archive Discussion',
           }),
         ]),
       );
       expect(
         screen.tree.findAll(
-          (item) => item.props?.accessibilityLabel === 'Rename conversation',
+          (item) => item.props?.accessibilityLabel === 'Rename Discussion',
         ),
       ).toHaveLength(0);
       expect(
         screen.tree.findAll(
-          (item) => item.props?.accessibilityLabel === 'Archive conversation',
+          (item) => item.props?.accessibilityLabel === 'Archive Discussion',
         ),
       ).toHaveLength(0);
       await act(async () => {
@@ -1316,7 +1607,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1340,7 +1631,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(
       screen.findByTestId('session-discussion-rename-input')?.props.value,
     ).toBe('Still editing');
-    expect(screen.getTextContent()).toContain('Delivery unknown');
+    expect(screen.getTextContent()).toContain('Please try again');
     expect(screen.getTextContent()).not.toContain(
       'Conversations could not be loaded.',
     );
@@ -1364,23 +1655,14 @@ describe('DiscussionDetailsView selection', () => {
   });
 
   it('binds details repository lifetime to the exact Session Home rather than the active Home', async () => {
-    exactHomeBinding.current = {
-      serverId: 'server-b',
-      accountId: 'viewer-b',
-      scope: { serverId: 'server-b', accountId: 'viewer-b' },
-      revision: 4,
-      isCurrent: () => true,
-      onRetire: () => ({ dispose: () => undefined }),
-    };
-    exactHomeBindings.current = new Map([
-      [exactHomeBinding.current.serverId, exactHomeBinding.current],
-    ]);
-
+    const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const exactHome = await resolveServerCredentialAccountScope('srv_discussion_selection_b');
+    if (exactHome.kind !== 'bound') throw new Error('The saved Discussion Home must have real credentials');
     await renderScreen(
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-b' },
+          address: { serverId: 'srv_discussion_selection_b' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1389,18 +1671,24 @@ describe('DiscussionDetailsView selection', () => {
 
     expect(repositoryOptions.current).toEqual(
       expect.objectContaining({
-        scope: { serverId: 'server-b', accountId: 'viewer-b' },
-        address: { serverId: 'server-b' },
-        accountLifetime: exactHomeBinding.current,
+        scope: { serverId: 'srv_discussion_selection_b', accountId: 'viewer-b' },
+        address: { serverId: 'srv_discussion_selection_b' },
+        accountLifetime: expect.objectContaining({
+          scope: { serverId: 'srv_discussion_selection_b', accountId: 'viewer-b' },
+          credentialKey: exactHome.credentialKey,
+          isCurrent: expect.any(Function),
+          onRetire: expect.any(Function),
+        }),
       }),
     );
+    expect((repositoryOptions.current?.accountLifetime as { isCurrent(): boolean }).isCurrent()).toBe(true);
   });
 
   it('creates with an optional title derived from the first nonempty message line', async () => {
     draftState.text = '\n  Release status  \nPlease review';
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{ kind: 'new', address: { serverId: 'server-a' } }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
         active
       />,
     );
@@ -1422,7 +1710,7 @@ describe('DiscussionDetailsView selection', () => {
     draftState.mentions = [{ start: 0, end: 5, accountId: 'account-a' }];
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{ kind: 'new', address: { serverId: 'server-a' } }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
         active
       />,
     );
@@ -1444,7 +1732,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryCreate).not.toHaveBeenCalled();
     expect(
       screen.findByTestId('session-discussion-title-required')?.props.children,
-    ).toBe('Add a title to start this conversation.');
+    ).toBe('Add a title to start this Discussion.');
     expect((composerProps.current?.value as { text: string }).text).toBe(
       '@Alex',
     );
@@ -1462,7 +1750,7 @@ describe('DiscussionDetailsView selection', () => {
           runId: 'run-linked',
           launchOrigin: {
             kind: 'discussion',
-            serverId: 'server-a',
+            serverId: 'srv_discussion_selection_a',
             discussionId: 'discussion-a',
             messageIds: ['message-a'],
           },
@@ -1499,7 +1787,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1528,7 +1816,7 @@ describe('DiscussionDetailsView selection', () => {
           runId: 'run-linked',
           launchOrigin: {
             kind: 'discussion',
-            serverId: 'server-a',
+            serverId: 'srv_discussion_selection_a',
             discussionId: 'discussion-a',
             messageIds: ['message-a'],
           },
@@ -1565,7 +1853,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1581,7 +1869,7 @@ describe('DiscussionDetailsView selection', () => {
       ),
     ).toHaveLength(0);
 
-    await press(screen, 'session-discussion-select-message-agent');
+    await selectMessage(screen, 'message-agent');
     await press(screen, 'transcript-selection-copy');
     expect(clipboard).toHaveBeenCalledWith(
       '**Session participant · Via Agent:**\n\nAgent result',
@@ -1597,14 +1885,35 @@ describe('DiscussionDetailsView selection', () => {
           initialInstructions: '**Session participant · Via Agent:**\n\nAgent result',
           source: expect.objectContaining({
             kind: 'discussion',
-            serverId: 'server-a',
+            serverId: 'srv_discussion_selection_a',
             discussionId: 'discussion-a',
             messageIds: ['message-agent'],
           }),
         }),
       }),
-      { intent: 'preview' },
+      expect.objectContaining({ intent: 'preview' }),
     );
+  });
+
+  it('on a phone keeps no invisible action slot: the ⋯ ends the speaker line and holds Reply (UI refinements 21:36Z, F6)', async () => {
+    deviceType.current = 'phone';
+    const screen = await renderScreen(
+      <DiscussionDetailsView
+        target={{
+          kind: 'discussion',
+          address: { serverId: 'srv_discussion_selection_a' },
+          discussionId: 'discussion-a',
+        }}
+        active
+      />,
+    );
+    // The body takes the row's full width: nothing reserves the trailing column on a phone.
+    expect(screen.findByTestId('session-discussion-select-slot-message-a')).toBeNull();
+    expect(screen.findByTestId('session-discussion-reply-message-a')).toBeNull();
+    const more = screen.findByTestId('session-discussion-message-more-message-a');
+    expect(more).not.toBeNull();
+    const menu = dropdownProps.byKey.get('session-discussion-message-menu-message-a') as { items: ReadonlyArray<{ id: string }> } | undefined;
+    expect(menu?.items.map(item => item.id)).toContain('reply');
   });
 
   it('keeps the select mark out of the reading until a fine pointer hovers the row or selection mode starts', async () => {
@@ -1612,7 +1921,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1647,7 +1956,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(slotRevealed('message-a')).toBe(false);
 
     // Once selecting, every eligible row carries its mark.
-    await press(screen, 'session-discussion-select-message-a');
+    await selectMessage(screen, 'message-a');
     expect(slotRevealed('message-agent')).toBe(true);
   });
 
@@ -1656,14 +1965,20 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
       />,
     );
     expect(screen.findByTestId('save-memory-decision')).toBeNull();
-    await press(screen, 'session-discussion-save-decision-message-a');
+    // A message's actions are Reply plus one ⋯ (CR5): nothing else sits beside them on the row.
+    expect(screen.findByTestId('session-discussion-reply-message-a')).not.toBeNull();
+    expect(screen.findByTestId('session-discussion-save-decision-message-a')).toBeNull();
+    expect(screen.findByTestId('session-discussion-select-message-a')).toBeNull();
+    expect(((dropdownProps.byKey.get('session-discussion-message-menu-message-a')?.items ?? []) as ReadonlyArray<{ id: string }>)
+      .map((item) => item.id)).toEqual(['saveDecision', 'select']);
+    await chooseMenuItem('saveDecision', 'session-discussion-message-menu-message-a');
     expect(screen.findByTestId('save-memory-decision')).toBeTruthy();
     expect(
       screen.findByTestId('save-memory-decision.text')?.props.value,
@@ -1675,7 +1990,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1698,10 +2013,16 @@ describe('DiscussionDetailsView selection', () => {
         ?.props.children,
     ).toBe('Via Agent');
 
-    await press(screen, 'session-discussion-select-message-a');
+    await selectMessage(screen, 'message-a');
     await press(screen, 'transcript-selection-copy');
     expect(clipboard).toHaveBeenCalledWith('**Alice:**\n\nCheck this@Bob');
     expect(clipboard.mock.calls[0]?.[0]).not.toContain('account-private-123');
+
+    // One primary (Ask an agent) beside Copy; Send to session waits under the bar's ⋯ (CR5).
+    expect(screen.findByTestId('session-discussion-selection-ask-agent')).not.toBeNull();
+    expect(screen.findByTestId('transcript-selection-send')).toBeNull();
+    expect([...dropdownProps.byKey.values()].some((menu) => ((menu.items ?? []) as ReadonlyArray<{ id: string }>)
+      .some((item) => item.id === 'send'))).toBe(true);
 
     await press(screen, 'session-discussion-selection-ask-agent');
     expect(pane.openDetailsTab).toHaveBeenCalledWith(
@@ -1713,14 +2034,14 @@ describe('DiscussionDetailsView selection', () => {
           initialInstructions: '**Alice:**\n\nCheck this@Bob',
           source: expect.objectContaining({
             kind: 'discussion',
-            serverId: 'server-a',
+            serverId: 'srv_discussion_selection_a',
             discussionId: 'discussion-a',
             messageIds: ['message-a'],
             draftCorrelationId: expect.any(String),
           }),
         }),
       }),
-      { intent: 'preview' },
+      { intent: 'preview', start: true },
     );
   });
 
@@ -1729,7 +2050,7 @@ describe('DiscussionDetailsView selection', () => {
     // Account owner speaking.
     const titled = createSessionFixture({
       id: 'session-a',
-      serverId: 'server-a',
+      serverId: 'srv_discussion_selection_a',
     });
     getStorage().setState({
       sessions: {
@@ -1743,7 +2064,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -1757,6 +2078,15 @@ describe('DiscussionDetailsView selection', () => {
       screen.findByTestId('session-discussion-message-producer-message-agent')
         ?.props.children,
     ).toBe('Via Agent');
+
+    await act(async () => {
+      getStorage().getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'srv_discussion_selection_a': ['private'] } });
+      getStorage().getState().setSessionTagAssignmentsOptimistic('srv_discussion_selection_a', titled.id, ['private']);
+      setScreenSharingPrivacyActive(true);
+    });
+    expect(screen.findByTestId('session-discussion-message-actor-message-agent')?.props.children).toBe('Session participant');
+    await act(async () => setScreenSharingPrivacyActive(false));
+    expect(screen.findByTestId('session-discussion-message-actor-message-agent')?.props.children).toBe('Fresh reviewer 1');
 
     // Untitled no-folder Session: its Agent names it, never the generic "New chat".
     await act(async () => {
@@ -1799,7 +2129,7 @@ describe('DiscussionDetailsView selection', () => {
         sessionId: 'session-a',
         runId: 'run-w',
         replyReturn: {
-          serverId: 'server-a',
+          serverId: 'srv_discussion_selection_a',
           requestLocalId: 'request-w',
           outcome: 'answer',
           workflow: round,
@@ -1830,7 +2160,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -1891,7 +2221,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -1956,7 +2286,7 @@ describe('DiscussionDetailsView selection', () => {
     );
     const participant = createSessionFixture({
       id: 'private-participant-session',
-      serverId: 'server-b',
+      serverId: 'srv_discussion_selection_b',
     });
     const namedParticipant = {
       ...participant,
@@ -1968,7 +2298,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -1996,15 +2326,20 @@ describe('DiscussionDetailsView selection', () => {
         });
       });
       expect(routerPush).not.toHaveBeenCalled();
-      await press(screen, 'session-discussion-select-message-session-mention');
+      await selectMessage(screen, 'message-session-mention');
       await press(screen, 'transcript-selection-copy');
       expect(clipboard).not.toHaveBeenCalled();
 
       await act(async () => {
         getStorage().setState({
           sessions: {
-            [participant.id]: { ...namedParticipant, serverId: 'server-a' },
+            [participant.id]: namedParticipant,
           },
+          sessionListRowsByServerId: { 'srv_discussion_selection_a': {
+            [participant.id]: buildSessionListRenderableFromSession({ ...namedParticipant, serverId: 'srv_discussion_selection_a',
+              metadata: { ...namedParticipant.metadata!, name: undefined, path: '/same-folder',
+                summary: { text: 'Review agent', updatedAt: 1 } } }),
+          } },
         });
       });
       expect(
@@ -2016,6 +2351,15 @@ describe('DiscussionDetailsView selection', () => {
               'Ask [Review agent](happier-ref:session:private-participant-session)',
           ),
       ).toBe(true);
+      await act(async () => {
+        getStorage().getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { 'srv_discussion_selection_a': ['private'] } });
+        getStorage().getState().setSessionTagAssignmentsOptimistic('srv_discussion_selection_a', participant.id, ['private']);
+        setScreenSharingPrivacyActive(true);
+      });
+      expect(screen.findAllByType(MarkdownView).find(node => node.props.testID === 'session-discussion-message-content-message-session-mention')!
+        .props.inlineReferences.resolve('session:private-participant-session')).toMatchObject({ label: 'Session participant' });
+      expect(screen.findAllByType('EnrichedMarkdownText').some(node => typeof node.props.markdown === 'string' && node.props.markdown.includes('Review agent'))).toBe(false);
+      await act(async () => setScreenSharingPrivacyActive(false));
       await press(screen, 'transcript-selection-copy');
       expect(clipboard).toHaveBeenCalledWith('**Alice:**\n\nAsk @Review agent');
     } finally {
@@ -2024,27 +2368,26 @@ describe('DiscussionDetailsView selection', () => {
   });
 
   it('preserves selection and composer handoff state when Send to Session fails, then retries once', async () => {
-    metadataWrites
-      .mockRejectedValueOnce(new Error('temporary metadata write failure'))
-      .mockImplementationOnce(async (_sessionId, update, options) => ({
-        metadata: update({}),
-        options,
-      }));
+    const { serverId, owner, served, mountComposer } = await prepareSelectionDraftHome('https://discussion-draft.test', 'session-a', false);
+    mountComposer();
+    getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({
+      v: 1, actions: { 'session.draft.append': { enabled: false } },
+    }) });
     const screen = await renderScreen(
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId },
           discussionId: 'discussion-a',
         }}
         active
       />,
     );
 
-    await press(screen, 'session-discussion-select-message-a');
-    await press(screen, 'transcript-selection-send');
+    await selectMessage(screen, 'message-a');
+    await chooseMenuItem('send');
 
-    expect(metadataWrites).toHaveBeenCalledTimes(1);
+    expect(owner.read().document.text).toBe('Existing draft');
     expect(pane.closeDetails).not.toHaveBeenCalled();
     expect(routerReplace).not.toHaveBeenCalled();
     expect(focusComposer).not.toHaveBeenCalled();
@@ -2067,14 +2410,11 @@ describe('DiscussionDetailsView selection', () => {
       'The selected messages could not be added to the Session composer.',
     );
 
+    served.replaceAccountSettings('discussion', { settings: {}, version: 2 });
+    getStorage().getState().applySettingsLocal({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
     await press(screen, 'session-discussion-selection-handoff-retry');
 
-    expect(metadataWrites).toHaveBeenCalledTimes(2);
-    expect(metadataWrites).toHaveBeenLastCalledWith(
-      'session-a',
-      expect.any(Function),
-      { serverId: 'server-a' },
-    );
+    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
     expect(pane.closeDetails).toHaveBeenCalledTimes(1);
     expect(focusComposer).toHaveBeenCalledTimes(1);
     expect(routerReplace).not.toHaveBeenCalled();
@@ -2109,7 +2449,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -2146,7 +2486,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -2166,7 +2506,7 @@ describe('DiscussionDetailsView selection', () => {
     }
   });
 
-  it('fails closed instead of attaching a mismatched safe profile to another author id', async () => {
+  it('ignores a mismatched safe profile while retaining the same author’s valid evidence', async () => {
     type MutableActorMessage = Omit<
       (typeof snapshot.threads)['discussion-a']['messages'][number],
       'accountActor'
@@ -2190,16 +2530,18 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
         />,
       );
+      // The same author's other authenticated row still supplies Alice's safe
+      // profile; the mismatched actor cannot replace it with Mallory's profile.
       expect(
         screen.findByTestId('session-discussion-message-actor-message-a')?.props
           .children,
-      ).toBe('Collaborator');
+      ).toBe('Alice');
       expect(JSON.stringify(screen.tree.toJSON())).not.toContain('Mallory');
       expect(JSON.stringify(screen.tree.toJSON())).not.toContain(
         'different-private-account',
@@ -2209,115 +2551,82 @@ describe('DiscussionDetailsView selection', () => {
     }
   });
 
-  it('appends through the exact Home metadata owner, then reveals and focuses the primary composer', async () => {
+  it('appends through the exact Home draft owner, then reveals and focuses the primary composer', async () => {
+    const { serverId, scope, owner, served, mountComposer } = await prepareSelectionDraftHome();
+    mountComposer();
+    const expectCommittedDraft = () => {
+      expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+      const draft = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-a' });
+      expect(readSessionDiscussionSelectionSourceFromDraft(draft?.document)).toEqual({
+        kind: 'discussion', serverId, discussionId: 'discussion-a', messageIds: ['message-a'],
+      });
+    };
+    pane.closeDetails.mockImplementationOnce(expectCommittedDraft);
+    focusComposer.mockImplementationOnce(() => {
+      expectCommittedDraft();
+      return true;
+    });
     const screen = await renderScreen(
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId },
           discussionId: 'discussion-a',
         }}
         active
       />,
     );
 
-    await press(screen, 'session-discussion-select-message-a');
-    await press(screen, 'transcript-selection-send');
-
-    expect(metadataWrites).toHaveBeenCalledTimes(1);
-    expect(metadataWrites.mock.calls[0]?.[0]).toBe('session-a');
-    expect(metadataWrites.mock.calls[0]?.[2]).toEqual({ serverId: 'server-a' });
-    expect(metadataWrites.mock.results[0]?.value).toBeInstanceOf(Promise);
-    const written = await metadataWrites.mock.results[0]!.value;
-    expect(written.metadata).toEqual(
-      expect.objectContaining({
-        sessionInitialPromptV1: expect.objectContaining({
-          mode: 'append',
-          source: {
-            kind: 'discussion',
-            serverId: 'server-a',
-            discussionId: 'discussion-a',
-            messageIds: ['message-a'],
-          },
-        }),
-      }),
-    );
+    await selectMessage(screen, 'message-a');
+    await chooseMenuItem('send');
+    // The bar's ⋯ starts Send and returns; the append settles through the draft owner.
+    await act(async () => { await vi.waitFor(expectCommittedDraft); });
+    expect(served.httpRequests.filter(request => request.method === 'PATCH' && request.path.includes('/sessions/'))).toEqual([]);
+    expect(served.httpRequests.some(request => request.method === 'POST' && request.path.includes('/messages'))).toBe(false);
     expect(pane.closeDetails).toHaveBeenCalledTimes(1);
-    expect(focusComposer).toHaveBeenCalledWith({
-      serverId: 'server-a',
-      sessionId: 'session-a',
-    });
+    expect(focusComposer).toHaveBeenCalledTimes(1);
     expect(routerReplace).not.toHaveBeenCalled();
   });
 
   it('returns from the phone discussion route to the exact Session and focuses after its composer registers', async () => {
+    const { serverId, owner, mountComposer } = await prepareSelectionDraftHome('https://home.example.test:8443', 'session/a');
     deviceType.current = 'phone';
     snapshot.threads['discussion-a'].summary.anchor = {
       kind: 'session',
       sessionId: 'session/a',
     };
-    exactHomeBinding.current = {
-      ...exactHomeBinding.current,
-      serverId: 'https://home.example.test:8443',
-      scope: {
-        serverId: 'https://home.example.test:8443',
-        accountId: 'viewer',
-      },
-    };
-    exactHomeBindings.current = new Map([
-      [exactHomeBinding.current.serverId, exactHomeBinding.current],
-    ]);
-    const originalMessages = snapshot.threads['discussion-a'].messages;
-    activeScope?.dispose();
-    activeScope = await activateStorageAccountScope(
-      exactHomeBinding.current.scope,
-      getStorage(),
+    const screen = await renderScreen(
+      <DiscussionDetailsView
+        target={{
+          kind: 'discussion',
+          address: { serverId },
+          discussionId: 'discussion-a',
+        }}
+        active
+      />,
     );
-    shellSession.current = createSessionFixture({
-      id: 'session/a',
-      serverId: exactHomeBinding.current.serverId,
-    });
-    snapshot.threads['discussion-a'].messages = originalMessages.map(
-      ({ messageRef: _messageRef, ...message }) =>
-        openedMessage(message, exactHomeBinding.current.serverId),
+
+    await selectMessage(screen, 'message-a');
+    await chooseMenuItem('send');
+    await act(async () => { await vi.waitFor(() => expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member')); });
+
+    expect(owner.read().document.text).toBe('Existing draft\n\n**Alice:**\n\nCheck this@Former member');
+    expect(routerReplace).toHaveBeenCalledWith(
+      `/session/session%2Fa?serverId=${encodeURIComponent(serverId)}`,
     );
-    try {
-      const screen = await renderScreen(
-        <DiscussionDetailsView
-          target={{
-            kind: 'discussion',
-            address: { serverId: 'https://home.example.test:8443' },
-            discussionId: 'discussion-a',
-          }}
-          active
-        />,
-      );
-
-      await press(screen, 'session-discussion-select-message-a');
-      await press(screen, 'transcript-selection-send');
-
-      expect(metadataWrites.mock.calls[0]?.[0]).toBe('session/a');
-      expect(metadataWrites.mock.calls[0]?.[2]).toEqual({
-        serverId: 'https://home.example.test:8443',
-      });
-      expect(routerReplace).toHaveBeenCalledWith(
-        '/session/session%2Fa?serverId=https%3A%2F%2Fhome.example.test%3A8443',
-      );
-      expect(pane.closeDetails).not.toHaveBeenCalled();
-      expect(focusComposer).toHaveBeenCalledWith({
-        serverId: 'https://home.example.test:8443',
-        sessionId: 'session/a',
-      });
-    } finally {
-      snapshot.threads['discussion-a'].messages = originalMessages;
-    }
+    expect(pane.closeDetails).not.toHaveBeenCalled();
+    expect(focusComposer).not.toHaveBeenCalled();
+    mountComposer('https://other-home.example.test');
+    expect(focusComposer).not.toHaveBeenCalled();
+    mountComposer();
+    expect(focusComposer).toHaveBeenCalledTimes(1);
   });
 
-  it("authors the viewer's own unacknowledged message with their name, not as a generic collaborator", async () => {
+  it("authors the viewer's own unacknowledged message with the canonical self label", async () => {
     // The viewer's own signed-in profile, scoped to the exact Home the conversation lives on.
     const current = getStorage().getState().profile;
     getStorage().setState({
-      profileScope: { serverId: 'server-a', accountId: 'viewer' },
+      profileScope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
       profile: {
         ...current!,
         name: 'Maya Chen',
@@ -2335,7 +2644,7 @@ describe('DiscussionDetailsView selection', () => {
       content: { v: 1, parts: [{ t: 'text', text: 'Checklist reviewed' }] },
       mentionedAccountIds: [],
       draftSubmission: {
-        scope: { serverId: 'server-a', accountId: 'viewer' },
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
         address: { kind: 'discussion', discussionId: 'discussion-a' },
         currentness: { v: 1, fields: {} },
       },
@@ -2344,7 +2653,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2353,7 +2662,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(
       screen.findByTestId('session-discussion-message-actor-post-local-unknown')
         ?.props.children,
-    ).toBe('Maya Chen');
+    ).toBe('You');
   });
 
   it('presents a settled unknown outcome distinctly and retries the retained identity only on request', async () => {
@@ -2366,7 +2675,7 @@ describe('DiscussionDetailsView selection', () => {
       content: { v: 1, parts: [{ t: 'text', text: 'Uncertain message' }] },
       mentionedAccountIds: [],
       draftSubmission: {
-        scope: { serverId: 'server-a', accountId: 'viewer' },
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
         address: { kind: 'discussion', discussionId: 'discussion-a' },
         currentness: { v: 1, fields: {} },
       },
@@ -2375,7 +2684,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2400,7 +2709,7 @@ describe('DiscussionDetailsView selection', () => {
       screen.findByTestId('session-discussion-mutation-retry')?.props,
     ).toEqual(
       expect.objectContaining({
-        accessibilityRole: 'button',
+        role: 'button',
         accessibilityLabel: 'Try again',
       }),
     );
@@ -2417,7 +2726,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2463,7 +2772,7 @@ describe('DiscussionDetailsView selection', () => {
     });
     const session = createSessionFixture({
       id: 'review-session',
-      serverId: 'server-a',
+      serverId: 'srv_discussion_selection_a',
     });
     getStorage().setState({
       sessions: {
@@ -2478,7 +2787,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -2509,9 +2818,9 @@ describe('DiscussionDetailsView selection', () => {
         run!.props.onLinkPress({ url: 'happier-ref:session:review-session' });
       });
       expect(routerPush).toHaveBeenCalledWith(
-        '/session/review-session?serverId=server-a',
+        '/session/review-session?serverId=srv_discussion_selection_a',
       );
-      await press(screen, 'session-discussion-select-message-a');
+      await selectMessage(screen, 'message-a');
       await press(screen, 'transcript-selection-copy');
       expect(clipboard).toHaveBeenCalledWith(
         '**Alice:**\n\nAsk @Bob about @Auth fix',
@@ -2527,7 +2836,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2552,7 +2861,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -2589,7 +2898,7 @@ describe('DiscussionDetailsView selection', () => {
           <DiscussionDetailsView
             target={{
               kind: 'discussion',
-              address: { serverId: 'server-a' },
+              address: { serverId: 'srv_discussion_selection_a' },
               discussionId: 'discussion-a',
             }}
             active
@@ -2626,7 +2935,7 @@ describe('DiscussionDetailsView selection', () => {
       try {
         const screen = await renderScreen(
           <DiscussionDetailsView
-            target={{ kind: 'discussion', address: { serverId: 'server-a' }, discussionId: 'discussion-a' }}
+            target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
             active
           />,
         );
@@ -2665,7 +2974,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2675,13 +2984,15 @@ describe('DiscussionDetailsView selection', () => {
     expect(
       screen.findByTestId('session-discussion-message-content-message-a'),
     ).not.toBeNull();
-    expect(screen.getTextContent()).toContain('This conversation is archived.');
+    expect(screen.getTextContent()).toContain('This Discussion is archived.');
     expect(dropdownProps.current?.items).toEqual([
       expect.objectContaining({
         id: 'save-as-pattern',
         testID: 'discussion-save-as-pattern',
       }),
-      expect.objectContaining({ id: 'restore', title: 'Restore conversation' }),
+      expect.objectContaining({ id: 'restore', title: 'Restore Discussion' }),
+      // An archived Discussion still says what its files hold (storage-view lab scene 5 A).
+      expect.objectContaining({ id: 'storage', testID: 'discussion-storage' }),
     ]);
     expect(composerProps.current).toBeNull();
   });
@@ -2693,7 +3004,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2728,7 +3039,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2750,7 +3061,7 @@ describe('DiscussionDetailsView selection', () => {
       content: { v: 1, parts: [{ t: 'text', text: 'Optimistic' }] },
       mentionedAccountIds: [],
       draftSubmission: {
-        scope: { serverId: 'server-a', accountId: 'viewer' },
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
         address: { kind: 'discussion', discussionId: 'discussion-a' },
         currentness: {
           address: { kind: 'discussion', discussionId: 'discussion-a' },
@@ -2762,7 +3073,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2799,7 +3110,7 @@ describe('DiscussionDetailsView selection', () => {
     snapshot.threads['discussion-a'].summary.lastReadSeq = 0;
     const target = {
       kind: 'discussion' as const,
-      address: { serverId: 'server-a' },
+      address: { serverId: 'srv_discussion_selection_a' },
       discussionId: 'discussion-a',
     };
     const screen = await renderScreen(
@@ -2828,7 +3139,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -2860,7 +3171,7 @@ describe('DiscussionDetailsView selection', () => {
         <DiscussionDetailsView
           target={{
             kind: 'discussion',
-            address: { serverId: 'server-a' },
+            address: { serverId: 'srv_discussion_selection_a' },
             discussionId: 'discussion-a',
           }}
           active
@@ -2881,14 +3192,14 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
       />,
     );
 
-    await press(screen, 'session-discussion-select-message-a');
+    await selectMessage(screen, 'message-a');
     expect(
       screen.findByTestId('session-discussion-selection-ask-agent'),
     ).toBeNull();
@@ -2906,7 +3217,7 @@ describe('DiscussionDetailsView selection', () => {
       content: { v: 1, parts: [{ t: 'text', text: 'Refused message' }] },
       mentionedAccountIds: [],
       draftSubmission: {
-        scope: { serverId: 'server-a', accountId: 'viewer' },
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
         address: { kind: 'discussion', discussionId: 'discussion-a' },
         currentness: {
           address: { kind: 'discussion', discussionId: 'discussion-a' },
@@ -2923,7 +3234,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2951,7 +3262,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -2977,7 +3288,7 @@ describe('DiscussionDetailsView selection', () => {
       <DiscussionDetailsView
         target={{
           kind: 'discussion',
-          address: { serverId: 'server-a' },
+          address: { serverId: 'srv_discussion_selection_a' },
           discussionId: 'discussion-a',
         }}
         active
@@ -3018,7 +3329,7 @@ describe('DiscussionDetailsView selection', () => {
       },
       mentionedAccountIds: [],
       draftSubmission: {
-        scope: { serverId: 'server-a', accountId: 'viewer' },
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
         address: { kind: 'newDiscussion' },
         currentness: { address: { kind: 'newDiscussion' }, mutationIds: {} },
       },
@@ -3026,7 +3337,7 @@ describe('DiscussionDetailsView selection', () => {
     draftState.text = 'Refused opener';
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{ kind: 'new', address: { serverId: 'server-a' } }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
         active
       />,
     );
@@ -3053,45 +3364,53 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryDismiss).toHaveBeenCalledWith('create-local-failed');
   });
 
-  it('hands mobile Ask Agent to the qualified Run route without exposing selected text in history', async () => {
-    deviceType.current = 'phone';
+  it('keeps a retryable conversation creation failure in the composer banner seat', async () => {
+    (snapshot.mutations as Record<string, unknown>)['create-local-retry'] = {
+      kind: 'create',
+      localId: 'create-local-retry',
+      messageLocalId: 'create-message-retry',
+      status: 'failed',
+      errorCode: 'offline',
+      recovery: 'retry',
+      content: { v: 1, parts: [{ t: 'text', text: 'Keep this opener' }] },
+      mentionedAccountIds: [],
+      draftSubmission: {
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
+        address: { kind: 'newDiscussion' },
+        currentness: { address: { kind: 'newDiscussion' }, mutationIds: {} },
+      },
+    };
+    draftState.text = 'Keep this opener';
     const screen = await renderScreen(
       <DiscussionDetailsView
-        target={{
-          kind: 'discussion',
-          address: { serverId: 'server-a' },
-          discussionId: 'discussion-a',
-        }}
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
         active
       />,
     );
 
-    await press(screen, 'session-discussion-select-message-a');
-    await press(screen, 'session-discussion-selection-ask-agent');
+    const failure = screen.findAllByType(SurfaceStateCard).find((node) => node.props.testID === 'session-discussion-create-failure');
+    expect(failure?.props.title.toLowerCase()).toContain('offline');
+    expect(screen.findByTestId('session-discussion-create-retry')).not.toBeNull();
+    expect((composerProps.current?.value as { text: string }).text).toBe('Keep this opener');
+  });
 
-    expect(pane.openDetailsTab).not.toHaveBeenCalled();
-    const href = routerPush.mock.calls[0]?.[0] as string;
-    expect(href).toMatch(
-      /^\/session\/session-a\/runs\/new\?serverId=server-a&draftCorrelationId=/,
+  it('opens mobile Ask Agent in the same contextual Start with its source reference', async () => {
+    deviceType.current = 'phone';
+    const screen = await renderScreen(
+      <DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }}
+        active
+      />,
     );
-    expect(href).not.toContain('Check');
-    const correlationId = new URL(
-      `https://example.test${href}`,
-    ).searchParams.get('draftCorrelationId');
-    expect(
-      consumeInteractiveExecutionRunDraftNavigationIntent({
-        address: { serverId: 'server-a', sessionId: 'session-a' },
-        correlationId: correlationId ?? '',
+    await selectMessage(screen, 'message-a');
+    await press(screen, 'session-discussion-selection-ask-agent');
+    expect(routerPush).not.toHaveBeenCalled();
+    expect(pane.openDetailsTab).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'executionRunLauncher',
+      resource: expect.objectContaining({ kind: 'executionRunLauncher', mode: 'conversation',
+        source: { kind: 'discussion', serverId: 'srv_discussion_selection_a', discussionId: 'discussion-a',
+          messageIds: ['message-a'], draftCorrelationId: expect.any(String) },
       }),
-    ).toEqual({
-      initialText: '**Alice:**\n\nCheck this@Bob',
-      source: {
-        kind: 'discussion',
-        serverId: 'server-a',
-        discussionId: 'discussion-a',
-        messageIds: ['message-a'],
-        draftCorrelationId: correlationId,
-      },
-    });
+    }), { intent: 'preview', start: true });
   });
 });

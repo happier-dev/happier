@@ -2,10 +2,17 @@ import type {
   ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { GEMINI_API_KEY_ENV } from './service.js';
 
 const API_KEY_CREDENTIAL_KEY = 'apiKey';
 const SERVICE_ACCOUNT_CREDENTIAL_KEY = 'serviceAccountJson';
 const SERVICE_ACCOUNT_FILE_ID = 'google-service-account.json';
+/** Secret keys the service-account mode declares (`secretCredentialKeys` in the manifest). */
+export const SERVICE_ACCOUNT_PRIVATE_KEY_CREDENTIAL_KEY = 'serviceAccountPrivateKey';
+export const SERVICE_ACCOUNT_ESCAPED_PRIVATE_KEY_CREDENTIAL_KEY = 'serviceAccountPrivateKeyEscaped';
+export const GEMINI_SERVICE_ACCOUNT_SECRET_CREDENTIAL_KEYS = [
+  SERVICE_ACCOUNT_CREDENTIAL_KEY, SERVICE_ACCOUNT_PRIVATE_KEY_CREDENTIAL_KEY, SERVICE_ACCOUNT_ESCAPED_PRIVATE_KEY_CREDENTIAL_KEY,
+] as const;
 const GEMINI_API_ORIGIN = 'https://generativelanguage.googleapis.com';
 
 type ConnectedAccountCredentialReader =
@@ -16,6 +23,7 @@ type GeminiServiceAccount = Readonly<{
   client_id: string;
   client_email: string;
   project_id: string;
+  private_key: string;
 }> & Readonly<Record<string, unknown>>;
 
 function diagnostic(code: string, message: string) {
@@ -44,6 +52,7 @@ function parseServiceAccount(value: string): GeminiServiceAccount | null {
       client_id: parsed.client_id.trim(),
       client_email: parsed.client_email.trim(),
       project_id: parsed.project_id.trim(),
+      private_key: parsed.private_key,
     };
   } catch {
     return null;
@@ -63,7 +72,7 @@ async function readHealth(
 ): Promise<PluginConnectedAccountHealthResult> {
   if (modeId === 'api-key') {
     return await readCredential(credentials, API_KEY_CREDENTIAL_KEY)
-      ? { status: 'connected', displayName: 'Gemini API key', scopes: [] }
+      ? { status: 'connected', credentialKind: 'token', displayName: 'Gemini API key', scopes: [] }
       : {
           status: 'unavailable',
           diagnostic: diagnostic(
@@ -131,6 +140,7 @@ const geminiConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
           await context.attemptCredentials.set(API_KEY_CREDENTIAL_KEY, apiKey);
           return {
             status: 'connected',
+            credentialKind: 'token',
             ...(context.attempt.kind === 'reconnect'
               ? { accountId: context.attempt.account.accountId }
               : {}),
@@ -155,6 +165,13 @@ const geminiConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
           await context.attemptCredentials.set(
             SERVICE_ACCOUNT_CREDENTIAL_KEY,
             JSON.stringify(serviceAccount),
+          );
+          // The private key as a Session prints it, parsed or as it appears in the JSON file,
+          // under keys the descriptor declares secret.
+          await context.attemptCredentials.set(SERVICE_ACCOUNT_PRIVATE_KEY_CREDENTIAL_KEY, serviceAccount.private_key);
+          await context.attemptCredentials.set(
+            SERVICE_ACCOUNT_ESCAPED_PRIVATE_KEY_CREDENTIAL_KEY,
+            JSON.stringify(serviceAccount.private_key).slice(1, -1),
           );
           return {
             status: 'connected',
@@ -188,7 +205,7 @@ const geminiConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
       }
       if (request.kind === 'environment') {
         const env: Record<string, string> = {};
-        if (request.keys.includes('GEMINI_API_KEY')) env.GEMINI_API_KEY = apiKey;
+        if (request.keys.includes(GEMINI_API_KEY_ENV)) env[GEMINI_API_KEY_ENV] = apiKey;
         if (request.keys.includes('GOOGLE_API_KEY')) env.GOOGLE_API_KEY = apiKey;
         return { kind: 'environment', env };
       }
@@ -218,7 +235,10 @@ const geminiConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
         if (request.fileIds.includes(SERVICE_ACCOUNT_FILE_ID)) {
           files[SERVICE_ACCOUNT_FILE_ID] = new TextEncoder().encode(value);
         }
-        return { kind: 'files', files };
+        // The private key inside the delivered JSON, parsed and as the file spells it, for records
+        // saved before the declared private-key keys existed.
+        const secretValues = [value, serviceAccount.private_key, JSON.stringify(serviceAccount.private_key).slice(1, -1)];
+        return { kind: 'files', files, secretValues };
       }
       if (request.kind === 'environment') {
         const available: Readonly<Record<string, string>> = {

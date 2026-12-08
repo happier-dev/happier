@@ -1,0 +1,1 @@
+import "./hostedVoiceLeaseLifecycle.integration.spec";

@@ -1,11 +1,21 @@
+import { isDeepStrictEqual } from 'node:util';
 import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderRuntimeBindingBasisV1, SessionModelTransitionResultV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
-import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
-import type { SessionModelMutationExpectedV1, SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import type { CallerInputConstraintsV1, ModelSelectionApplyPolicy, ProviderBoundModelRef, ProviderRuntimeBindingBasisV1, SessionModelTransitionResultV1, SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import { areConnectedAccountSessionModelRefsEqual, SessionModelRefSchema, type ConnectedAccountSessionModelRefV2, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
+import { projectSessionModelTransitionRequestedSelectionV1, type SessionModelMutationExpectedV1, type SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import {
   isRuntimeConfigUpdateOutcomeApplied,
+  isRuntimeConfigUpdateOutcomeDeferred,
   type RuntimeConfigUpdateOutcomeV1,
 } from '@happier-dev/agents';
 
@@ -15,6 +25,10 @@ export type AuthorizedSessionModelTransitionTarget = Readonly<{
   providerBinding: AgentSessionProviderBinding | null;
   sessionBindingMetadata: SessionProviderBindingMetadataV1 | null;
   runtimeBindingBasis: ProviderRuntimeBindingBasisV1 | null;
+  /** Exact model route from the runtime's admitted Provider binding handoff. */
+  connectedAccountSelection?: ConnectedAccountSessionModelRefV2;
+  /** Custody actually opened by the native runtime, distinct from native auth. */
+  readAppliedTeamCredentialModel?: () => TeamCredentialProviderModelSelectionV1 | null | undefined;
   revalidateBeforeEffect: () => Promise<boolean>;
 }>;
 
@@ -32,15 +46,26 @@ export type SessionAppliedModelTransitionUnavailableReason =
   | 'runtime_model_drift'
   | 'prompt_admission_fenced'
   | 'runtime_effect_in_progress'
+  | 'runtime_model_unconfirmed'
   | 'active_target_changed';
 
 export type SessionModelTransitionApplyResult =
   | Readonly<{ status: 'applied' }>
+  | Readonly<{ status: 'deferred'; reason?: string }>
   | Readonly<{
-      status: 'failed' | 'unsupported' | 'unproven';
+      status: 'failed' | 'unsupported' | 'unproven' | 'requires_restart';
       reason?: string;
+      failureCause?: SessionRuntimeIssueV1['failureCause'];
       readbackAfterCompletion?: boolean;
     }>;
+
+/** The prompt loop owns reset bookkeeping; the coordinator owns its custody. */
+export type SessionModelTransitionRestart = Readonly<{
+  required: boolean;
+  run: () => Promise<void>;
+  /** The current native owner exposes whether replacement left any deliverable runtime. */
+  getRuntimeLifetimeSignal?: () => AbortSignal | null | undefined;
+}>;
 
 /**
  * Plugin- and runtime-authored transition prose crosses the daemon boundary
@@ -56,6 +81,14 @@ function projectSessionModelTransitionReason(
   return projectPluginFailureMessage(value);
 }
 
+function projectActiveModelPublicationFailureCause(error: unknown): SessionRuntimeIssueV1['failureCause'] {
+  const typedCause = readSessionRuntimeFailureCause(error, 'turn_start');
+  if (typedCause) return typedCause;
+  const cause = projectSessionRuntimeFailureCause(error, 'turn_start');
+  if (!cause || cause.httpStatus === undefined) return cause;
+  return { ...cause, retryable: classifyServerEndpointError(error).retryable };
+}
+
 export function mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult(
   outcome: RuntimeConfigUpdateOutcomeV1 | void | null,
 ): SessionModelTransitionApplyResult {
@@ -64,21 +97,37 @@ export function mapRuntimeConfigUpdateOutcomeToSessionModelTransitionApplyResult
       status: 'unproven',
       reason: 'runtime_model_transition_outcome_unproven',
       readbackAfterCompletion: true,
+      failureCause: classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', startupPhase: 'turn_start',
+      }).failureCause,
     };
+  }
+  if (isRuntimeConfigUpdateOutcomeDeferred(outcome)) {
+    return { status: 'deferred' };
   }
   if (isRuntimeConfigUpdateOutcomeApplied(outcome)) {
     return { status: 'applied' };
   }
   return {
-    status: outcome.status === 'unsupported' ? 'unsupported' : 'failed',
+    status: outcome.status === 'requires_restart' ? 'requires_restart' : outcome.status === 'unsupported' ? 'unsupported' : 'failed',
     reason: projectSessionModelTransitionReason(
       outcome.reason,
       'runtime_model_transition_not_applied',
     ),
+    failureCause: classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error', error: outcome.diagnostic, startupPhase: 'turn_start',
+    }).failureCause,
   };
 }
 
+export type HostedSessionModelTransitionResult = SessionModelTransitionResultV1 & Readonly<{
+  /** A completed native refusal can retire this exact prompt from Pending. */
+  promptInputRejectedBeforeDispatch?: true;
+}>;
+
 type Proposal = {
+  modelRef: SessionModelRef;
+  restartRuntime?: SessionModelTransitionRestart;
   callerInputConstraints?: CallerInputConstraintsV1;
   captureBefore?: boolean;
   expected?: SessionModelMutationExpectedV1;
@@ -86,8 +135,17 @@ type Proposal = {
   committedIntentUpdatedAt?: number;
   selection: ProviderBoundModelRef;
   source: 'command' | 'metadata' | 'prompt';
+  reuseInitialAdmission?: boolean;
   applyTiming?: 'immediate' | 'next_prompt';
-  runWithActiveSelection: ((
+  runWithActiveSelection: RunPromptWithActiveModelSelection | null;
+  effectStarted: boolean;
+  superseded: boolean;
+  resolve: (result: HostedSessionModelTransitionResult) => void;
+  reject: (error: unknown) => void;
+  promise: Promise<HostedSessionModelTransitionResult>;
+};
+
+export type RunPromptWithActiveModelSelection = (
     transferPromptAdmission: (opts: Readonly<{
       abortSignal: AbortSignal;
       dispatch: () => Promise<void>;
@@ -95,13 +153,8 @@ type Proposal = {
       | Readonly<{ status: 'dispatched'; value: void }>
       | Readonly<{ status: 'cancelled' }>
     >,
-  ) => Promise<void>) | null;
-  effectStarted: boolean;
-  superseded: boolean;
-  resolve: (result: SessionModelTransitionResultV1) => void;
-  reject: (error: unknown) => void;
-  promise: Promise<SessionModelTransitionResultV1>;
-};
+    routeModelChange?: Readonly<Pick<SessionRouteModelTransitionDividerV2, 'from' | 'to'>>,
+) => Promise<void>;
 
 function sameSelection(
   left: ProviderBoundModelRef,
@@ -112,11 +165,39 @@ function sameSelection(
     && left.modelId === right.modelId;
 }
 
+function readTeamRoute(target: AuthorizedSessionModelTransitionTarget) {
+  return target.readAppliedTeamCredentialModel ? target.readAppliedTeamCredentialModel() : null;
+}
+
+function readTransitionModelRef(target: AuthorizedSessionModelTransitionTarget): SessionModelRef {
+  const team = readTeamRoute(target);
+  if (!team) return target.connectedAccountSelection ?? target.selection;
+  const { kind: _kind, ...route } = team;
+  return { source: 'team_resource', ...route };
+}
+
+function sameTeamResourceBinding(
+  desired: Extract<SessionModelSelectionV2['ref'], { source: 'team_resource' }>,
+  applied: TeamCredentialProviderModelSelectionV1 | null | undefined,
+): boolean {
+  return applied != null
+    && desired.agentTargetKey === applied.agentTargetKey
+    && resolveRetainedTeamProviderBindingRevisionV1(desired, applied) !== null;
+}
+
+function sameTeamRoute(
+  left: AuthorizedSessionModelTransitionTarget,
+  right: AuthorizedSessionModelTransitionTarget,
+): boolean {
+  return JSON.stringify(readTeamRoute(left)) === JSON.stringify(readTeamRoute(right));
+}
+
 function sameAuthorizedTarget(
   left: AuthorizedSessionModelTransitionTarget,
   right: AuthorizedSessionModelTransitionTarget,
 ): boolean {
-  if (!sameSelection(left.selection, right.selection)) return false;
+  if (!sameSelection(left.selection, right.selection) || !sameTeamRoute(left, right)
+    || !areConnectedAccountSessionModelRefsEqual(left.connectedAccountSelection, right.connectedAccountSelection)) return false;
   if (left.selection.providerConnectionId === null) return true;
   return left.runtimeBindingBasis !== null
     && right.runtimeBindingBasis !== null
@@ -132,10 +213,12 @@ function samePublishedActiveFacts(
     providerBinding: left.providerBinding,
     sessionBindingMetadata: left.sessionBindingMetadata,
     runtimeBindingBasis: left.runtimeBindingBasis,
+    teamCredentialModel: readTeamRoute(left),
   }) === JSON.stringify({
     providerBinding: right.providerBinding,
     sessionBindingMetadata: right.sessionBindingMetadata,
     runtimeBindingBasis: right.runtimeBindingBasis,
+    teamCredentialModel: readTeamRoute(right),
   });
 }
 
@@ -143,6 +226,8 @@ function runtimeModelIdReadbackCanProveTarget(
   current: AuthorizedSessionModelTransitionTarget,
   candidate: AuthorizedSessionModelTransitionTarget,
 ): boolean {
+  if (!sameTeamRoute(current, candidate)
+    || !areConnectedAccountSessionModelRefsEqual(current.connectedAccountSelection, candidate.connectedAccountSelection)) return false;
   if (sameSelection(current.selection, candidate.selection)) {
     return samePublishedActiveFacts(current, candidate);
   }
@@ -192,6 +277,7 @@ function failure(
   activeSelection: ProviderBoundModelRef,
   requestedSelection: ProviderBoundModelRef,
   reason?: string,
+  failureCause?: SessionRuntimeIssueV1['failureCause'],
 ): Extract<SessionModelTransitionResultV1, { ok: false }> {
   return {
     ok: false,
@@ -199,6 +285,7 @@ function failure(
     activeSelection,
     requestedSelection,
     ...(reason ? { reason } : {}),
+    ...(failureCause ? { failureCause } : {}),
   };
 }
 
@@ -206,6 +293,7 @@ function reconciliationFailure(
   activeSelection: ProviderBoundModelRef | null,
   requestedSelection: ProviderBoundModelRef,
   reason?: string,
+  failureCause?: SessionRuntimeIssueV1['failureCause'],
 ): Extract<
   SessionModelTransitionResultV1,
   { ok: false; status: 'reconciliation_required' }
@@ -216,6 +304,7 @@ function reconciliationFailure(
     activeSelection,
     requestedSelection,
     ...(reason ? { reason } : {}),
+    ...(failureCause ? { failureCause } : {}),
   };
 }
 
@@ -230,6 +319,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   agentTargetKey: string;
   ownerScope?: SessionModelMutationScopeV1;
   initialActiveTarget: AuthorizedSessionModelTransitionTarget;
+  initialActiveTargetConfirmed: boolean;
+  /** Current durable source, distinct from the route still opened until restart. */
+  readModelSelectionIntent: () => SessionModelSelectionV2 | null;
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
   authorize: (
@@ -237,7 +329,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     callerInputConstraints?: CallerInputConstraintsV1,
   ) => Promise<AuthorizedSessionModelTransitionTarget>;
   publishIntent: (
-    selection: ProviderBoundModelRef,
+    selection: SessionModelRef,
     expected?: Readonly<{ selection: ProviderBoundModelRef; updatedAt: number }>,
     requiredBefore?: ProviderBoundModelRef,
   ) => Promise<Readonly<{ accepted: boolean; updatedAt: number }>>;
@@ -246,6 +338,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   ) => Promise<SessionModelTransitionApplyResult>;
   publishActive: (
     target: AuthorizedSessionModelTransitionTarget,
+    evidence?: 'runtime_apply' | 'runtime_readback' | null,
   ) => Promise<void>;
   revokeActiveSelectionProof: (
     selection: ProviderBoundModelRef,
@@ -268,12 +361,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   ) => () => void;
 }>): Readonly<{
   submit: (
-    selection: ProviderBoundModelRef,
+    selection: SessionModelRef,
     context: Readonly<{
       source: Proposal['source'];
+      /** Startup echo of the validated launch handoff; other metadata reauthorizes. */
+      reuseInitialAdmission?: boolean;
       applyTiming?: 'immediate' | 'next_prompt';
       callerInputConstraints?: CallerInputConstraintsV1;
       runWithActiveSelection?: NonNullable<Proposal['runWithActiveSelection']>;
+      restartRuntime?: SessionModelTransitionRestart;
       captureBefore?: boolean;
       expected?: SessionModelMutationExpectedV1;
     }>,
@@ -286,6 +382,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     target: AuthorizedSessionModelTransitionTarget,
   ) => Promise<void>;
   readActiveTarget: () => AuthorizedSessionModelTransitionTarget;
+  readEffectiveModelSelection: () => SessionModelRef;
+  isActivePromptModelSelection: (selection: SessionModelRef) => boolean;
+  readReplacementTarget: () => AuthorizedSessionModelTransitionTarget;
+  /** Pending command or Team model intent that needs the next prompt's transition custody. */
+  readArmedSelection: () => SessionModelRef | null;
   /** Restore applied intent through this same command queue; callers never guess the active route. */
   unarm: (callerInputConstraints?: CallerInputConstraintsV1) => Promise<SessionModelTransitionResultV1>;
   readAppliedTarget: () => Promise<SessionAppliedModelTransitionTarget>;
@@ -296,16 +397,19 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         localEffect: () => Promise<U>,
       ) => Promise<
         | Readonly<{ status: 'completed'; value: U }>
-        | Readonly<{ status: 'blocked' }>
+        | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
       >,
     ) => Promise<T>,
   ) => Promise<
     | Readonly<{ status: 'completed'; value: T }>
-    | Readonly<{ status: 'blocked' }>
+    | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
   >;
   dispose: () => Promise<void>;
 }> {
   let activeTarget = params.initialActiveTarget;
+  let runtimeReplacementTarget: AuthorizedSessionModelTransitionTarget | null = null;
+  let observedAppliedTarget = params.initialActiveTargetConfirmed === false
+    ? null : params.initialActiveTarget;
   let current: Proposal | null = null;
   let pending: Proposal | null = null;
   let pumpPromise: Promise<void> | null = null;
@@ -316,6 +420,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let reconciliationRequired = false;
   let reconciliationActiveSelection: ProviderBoundModelRef | null =
     activeTarget.selection;
+  let reconciliationPublicationRefusal: Readonly<{
+    reason: string;
+    failureCause: SessionRuntimeIssueV1['failureCause'];
+  }> | null = null;
   let reconciliationTargets: readonly AuthorizedSessionModelTransitionTarget[] =
     [];
   let runtimeObservedDriftModelId: string | null = null;
@@ -328,7 +436,37 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let stableActiveTargetEffect = false;
   let stableActiveTargetEffectSettled: Promise<void> | null = null;
   let publisherAuthorityUnavailable = false;
-  let armedSelection: ProviderBoundModelRef | null = null;
+  let armedSelection: SessionModelRef | null = null;
+  // An accepted configuration owns dispatch, but only runtime evidence owns
+  // Running. Retain its prior materialization basis for model-only readback.
+  let awaitingRuntimeConfirmation = params.initialActiveTargetConfirmed === false
+    ? { basis: params.initialActiveTarget }
+    : null;
+
+  const readReconciliationFailure = (selection: ProviderBoundModelRef) => reconciliationFailure(
+    reconciliationActiveSelection,
+    selection,
+    reconciliationPublicationRefusal?.reason,
+    reconciliationPublicationRefusal?.failureCause,
+  );
+
+  /**
+   * The runtime readback proof this owner last published, cleared by any other active-fact
+   * publication or revocation. A later readback of the same runtime model republishes nothing.
+   */
+  let publishedReadbackTarget: AuthorizedSessionModelTransitionTarget | null = null;
+  const publishActive = async (
+    target: AuthorizedSessionModelTransitionTarget,
+    evidence?: Parameters<typeof params.publishActive>[1],
+  ): Promise<void> => {
+    publishedReadbackTarget = null;
+    await (evidence === undefined ? params.publishActive(target) : params.publishActive(target, evidence));
+    if (evidence === 'runtime_readback') publishedReadbackTarget = target;
+  };
+  const revokeActiveSelectionProof = async (selection: ProviderBoundModelRef): Promise<void> => {
+    publishedReadbackTarget = null;
+    await params.revokeActiveSelectionProof(selection);
+  };
 
   const isCurrent = (): boolean =>
     !disposed
@@ -344,17 +482,23 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (runtimeObservedDriftModelId !== null) return 'runtime_model_drift';
     if (activeFenceEpochId !== null) return 'prompt_admission_fenced';
     if (current?.effectStarted === true) return 'runtime_effect_in_progress';
+    if (observedAppliedTarget === null) return 'runtime_model_unconfirmed';
     return null;
   };
 
   const readAppliedTarget = async (): Promise<SessionAppliedModelTransitionTarget> => {
     const reason = readAppliedTargetUnavailableReason();
     if (reason) return { status: 'unavailable', reason };
-    const target = activeTarget;
+    const target = observedAppliedTarget;
+    if (target === null) return { status: 'unavailable', reason: 'runtime_model_unconfirmed' };
+    if (!(await targetAuthorizationStillCurrent(target)).current) {
+      if (observedAppliedTarget === target) observedAppliedTarget = null;
+      return { status: 'unavailable', reason: 'runtime_model_unconfirmed' };
+    }
     const result = await runWithCurrentPublisherPermit(async (): Promise<SessionAppliedModelTransitionTarget> => {
       const reason = readAppliedTargetUnavailableReason();
       if (reason) return { status: 'unavailable', reason };
-      return activeTarget === target
+      return observedAppliedTarget === target
         ? { status: 'applied', target }
         : { status: 'unavailable', reason: 'active_target_changed' };
     });
@@ -368,11 +512,16 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     localEffect: () => Promise<T>,
   ): Promise<
     | Readonly<{ status: 'completed'; value: T }>
-    | Readonly<{ status: 'blocked' }>
+    | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
   > => {
     if (!isCurrent()) return { status: 'blocked' };
-    const current = await params.checkCurrentPublisherAuthority()
-      .catch(() => false);
+    let current: boolean;
+    try {
+      current = await params.checkCurrentPublisherAuthority();
+    } catch (error) {
+      publisherAuthorityUnavailable = true;
+      return { status: 'blocked', failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
+    }
     if (!current || !isCurrent()) {
       publisherAuthorityUnavailable = true;
       return { status: 'blocked' };
@@ -390,7 +539,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   ): Promise<T> => {
     const result = await runWithCurrentPublisherPermit(localEffect);
     if (result.status === 'blocked') {
-      throw new Error('session_publisher_authority_lost');
+      throw Object.assign(new Error('session_publisher_authority_lost'), {
+        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+      });
     }
     return result.value;
   };
@@ -424,17 +575,53 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           'runtime_apply_failed',
         ),
         readbackAfterCompletion: true,
+        failureCause: classifyPrimarySessionRuntimeIssue({
+          cause: 'session_error', error, startupPhase: 'turn_start',
+        }).failureCause,
       };
     }
   };
 
   const targetAuthorizationStillCurrent = async (
     target: AuthorizedSessionModelTransitionTarget,
-  ): Promise<boolean> => {
-    if (target.selection.providerConnectionId === null) return true;
-    if (typeof target.revalidateBeforeEffect !== 'function') return false;
-    return await target.revalidateBeforeEffect().catch(() => false);
+  ): Promise<Readonly<{ current: boolean; failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
+    if (target.selection.providerConnectionId === null && target.providerBinding === null) return { current: true };
+    if (typeof target.revalidateBeforeEffect !== 'function') return { current: false };
+    try {
+      return { current: await target.revalidateBeforeEffect() };
+    } catch (error) {
+      return { current: false, failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
+    }
   };
+
+  const publishConfiguredTarget = async (
+    target: AuthorizedSessionModelTransitionTarget,
+  ): Promise<void> => {
+    const basis = awaitingRuntimeConfirmation?.basis ?? activeTarget;
+    await publishActive(target, null);
+    if (!isCurrent()) throw new Error('session_publisher_authority_lost');
+    const authorization = await targetAuthorizationStillCurrent(target);
+    if (!authorization.current) {
+      throw Object.assign(new Error('provider_authorization_changed_during_publication'), { failureCause: authorization.failureCause });
+    }
+    if (!isCurrent()) throw new Error('session_publisher_authority_lost');
+    activeTarget = target;
+    awaitingRuntimeConfirmation = { basis };
+    if (observedAppliedTarget && (!runtimeModelIdReadbackCanProveTarget(basis, target)
+      || !runtimeModelIdReadbackCanProveTarget(basis, observedAppliedTarget))) {
+      observedAppliedTarget = null;
+    }
+    armedSelection = null;
+    readbackReconciliationRequested = true;
+  };
+
+  const successfulProposalResult = (
+    proposal: Proposal,
+    status: 'applied' | 'already_active',
+  ): SessionModelTransitionResultV1 => awaitingRuntimeConfirmation
+    ? { ok: true, status: 'armed', activeSelection: awaitingRuntimeConfirmation.basis.selection,
+        requestedSelection: proposal.selection }
+    : { ok: true, status, activeSelection: activeTarget.selection };
 
   const clearActiveFence = async (): Promise<void> => {
     if (!activeFenceEpochId) return;
@@ -536,6 +723,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
   const runPromptCustodyAfterSuccessfulTransition = async (
     proposal: Proposal,
+    previousModel?: SessionModelRef,
   ): Promise<'not_requested' | 'completed' | 'settled'> => {
     const runWithActiveSelection = proposal.runWithActiveSelection;
     if (!runWithActiveSelection) return 'not_requested';
@@ -594,6 +782,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return 'settled';
     }
     let transferInvoked = false;
+    const activeModel = previousModel && readTransitionModelRef(activeTarget);
+    const modelChange = previousModel && activeModel && !isDeepStrictEqual(previousModel, activeModel)
+      ? { from: previousModel, to: activeModel }
+      : undefined;
     try {
       await runWithActiveSelection(async (dispatchOpts) => {
         if (transferInvoked) {
@@ -610,7 +802,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             );
           });
           if (transfer.status === 'blocked') {
-            throw new Error('session_publisher_authority_lost');
+            throw Object.assign(new Error('session_publisher_authority_lost'), {
+              ...(transfer.failureCause ? { failureCause: transfer.failureCause } : {}),
+            });
           }
           return transfer.value;
         } finally {
@@ -623,7 +817,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             activeFenceEpochId = null;
           }
         }
-      });
+      }, modelChange);
     } catch (error) {
       if (!isCurrent()) {
         proposal.resolve(failure(
@@ -685,11 +879,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const recoverAppliedTargetFromRuntimeReadback = async (
     proposal: Proposal,
     target: AuthorizedSessionModelTransitionTarget,
-  ): Promise<boolean> => {
-    if (!params.readRuntimeModelId) return false;
+    failureCause?: SessionRuntimeIssueV1['failureCause'],
+  ): Promise<Readonly<{ recovered: boolean; failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
+    if (!params.readRuntimeModelId) return { recovered: false };
     const settleContradictoryReadback = async (
       reason: string,
-    ): Promise<boolean> => {
+    ): Promise<Readonly<{ recovered: boolean; failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
       reconciliationRequired = true;
       reconciliationActiveSelection = null;
       reconciliationTargets = [];
@@ -702,18 +897,17 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         null,
         proposal.selection,
         reason,
+        failureCause,
       ));
-      return true;
+      return { recovered: true };
     };
     const readbackObservationRevision = runtimeObservationRevision;
     let modelId: string | null;
     try {
       const rawModelId = await params.readRuntimeModelId();
-      modelId = typeof rawModelId === 'string' && rawModelId.trim().length > 0
-        ? rawModelId.trim()
-        : null;
-    } catch {
-      return false;
+      modelId = readNonBlankOpaqueIdentifier(rawModelId);
+    } catch (error) {
+      return { recovered: false, failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
     }
     if (!isCurrent()) {
       proposal.resolve(failure(
@@ -721,11 +915,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         activeTarget.selection,
         proposal.selection,
       ));
-      return true;
+      return { recovered: true };
     }
-    if (modelId !== target.selection.modelId) return false;
-    if (!runtimeModelIdReadbackCanProveTarget(activeTarget, target)) {
-      return false;
+    if (modelId !== target.selection.modelId) return { recovered: false };
+    if (!runtimeModelIdReadbackCanProveTarget(awaitingRuntimeConfirmation?.basis ?? activeTarget, target)) {
+      return { recovered: false };
     }
     if (
       runtimeObservedDriftModelId !== null
@@ -740,8 +934,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       );
     }
     const revalidationObservationRevision = runtimeObservationRevision;
-    if (!await targetAuthorizationStillCurrent(target)) {
-      return false;
+    const authorization = await targetAuthorizationStillCurrent(target);
+    if (!authorization.current) {
+      return { recovered: false, failureCause: authorization.failureCause };
     }
     if (!isCurrent()) {
       proposal.resolve(failure(
@@ -749,7 +944,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         activeTarget.selection,
         proposal.selection,
       ));
-      return true;
+      return { recovered: true };
     }
     if (
       runtimeObservedDriftModelId !== null
@@ -764,21 +959,23 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       );
     }
     try {
-      await params.publishActive(target);
+      await publishActive(target, 'runtime_readback');
       if (!isCurrent()) {
         proposal.resolve(failure(
           'owner_unavailable',
           activeTarget.selection,
           proposal.selection,
         ));
-        return true;
+        return { recovered: true };
       }
       if (runtimeObservedDriftModelId !== null || reconciliationRequired) {
         return await settleContradictoryReadback(
           'runtime_model_drift_observed_during_readback_publication',
         );
       }
-      if (!await targetAuthorizationStillCurrent(target)) {
+      const publicationAuthorization = await targetAuthorizationStillCurrent(target);
+      if (!publicationAuthorization.current) {
+        failureCause = publicationAuthorization.failureCause ?? failureCause;
         return await settleContradictoryReadback(
           'provider_authorization_changed_during_readback_publication',
         );
@@ -789,18 +986,21 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           activeTarget.selection,
           proposal.selection,
         ));
-        return true;
+        return { recovered: true };
       }
       if (runtimeObservedDriftModelId !== null || reconciliationRequired) {
         return await settleContradictoryReadback(
           'runtime_model_drift_observed_during_readback_publication_revalidation',
         );
       }
+      const previousModel = proposal.runWithActiveSelection ? readTransitionModelRef(activeTarget) : undefined;
       activeTarget = target;
+      observedAppliedTarget = target;
+      awaitingRuntimeConfirmation = null;
       armedSelection = null;
       const promptCustody =
-        await runPromptCustodyAfterSuccessfulTransition(proposal);
-      if (promptCustody === 'settled') return true;
+        await runPromptCustodyAfterSuccessfulTransition(proposal, previousModel);
+      if (promptCustody === 'settled') return { recovered: true };
       if (promptCustody === 'not_requested') {
         await clearActiveFenceUnlessPendingSuccessor();
       }
@@ -810,7 +1010,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           activeTarget.selection,
           proposal.selection,
         ));
-        return true;
+        return { recovered: true };
       }
       if (runtimeObservedDriftModelId !== null || reconciliationRequired) {
         return await settleContradictoryReadback(
@@ -822,27 +1022,24 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         status: 'applied',
         activeSelection: activeTarget.selection,
       });
-      return true;
-    } catch {
+      return { recovered: true };
+    } catch (error) {
       reconciliationRequired = true;
       reconciliationActiveSelection = target.selection;
       reconciliationTargets = [target];
-      proposal.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        proposal.selection,
-        'runtime_readback_publication_failed',
-      ));
-      return true;
+      reconciliationPublicationRefusal = {
+        reason: 'runtime_readback_publication_failed',
+        failureCause: projectActiveModelPublicationFailureCause(error) ?? failureCause,
+      };
+      proposal.resolve(readReconciliationFailure(proposal.selection));
+      return { recovered: true };
     }
   };
 
   const processProposal = async (proposal: Proposal): Promise<void> => {
     if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
     if (reconciliationRequired) {
-      proposal.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        proposal.selection,
-      ));
+      proposal.resolve(readReconciliationFailure(proposal.selection));
       return;
     }
     if (proposal.expected) {
@@ -861,9 +1058,76 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       await settleBeforeRuntimeEffect(proposal, failure('unsupported', activeTarget.selection, proposal.selection, 'exact_model_mutation_scope_unavailable'));
       return;
     }
+    if ((proposal.captureBefore || proposal.expected) && observedAppliedTarget === null) {
+      await settleBeforeRuntimeEffect(proposal, failure('unsupported', activeTarget.selection,
+        proposal.selection, 'exact_model_mutation_requires_confirmed_runtime'));
+      return;
+    }
     let target: AuthorizedSessionModelTransitionTarget;
+    // Preserve explicit V2 source identity through admission. Legacy tuples
+    // may retain the already opened Team source, but cannot select a new one.
+    const explicitModel = 'source' in proposal.modelRef ? { v: 2 as const, updatedAt: 0, ref: proposal.modelRef } : null;
+    const desiredModel = explicitModel ?? (proposal.source === 'prompt'
+      || (proposal.source === 'metadata' && proposal.reuseInitialAdmission === true)
+      ? params.readModelSelectionIntent() : null);
+    const connectedAccountSelection = desiredModel?.ref.source === 'connected_account' ? desiredModel.ref : null;
+    const carriesActiveConnectedAccountSelection = connectedAccountSelection !== null
+      && sameSelection(activeTarget.selection, proposal.selection)
+      && areConnectedAccountSessionModelRefsEqual(activeTarget.connectedAccountSelection, connectedAccountSelection);
+    const requiresConnectedAccountRestart = connectedAccountSelection !== null && !carriesActiveConnectedAccountSelection;
+    if (requiresConnectedAccountRestart && proposal.source === 'prompt') {
+      await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
+        proposal.selection, 'provider_binding_changed'));
+      return;
+    }
+    const activeTeam = readTeamRoute(activeTarget);
+    const requiresTeamReopen = explicitModel?.ref.source === 'team_resource'
+      && !sameTeamResourceBinding(explicitModel.ref, activeTeam);
+    let carriesActiveTeamSelection = false;
+    if (proposal.source === 'prompt'
+      && proposal.selection.providerConnectionId === null
+      && desiredModel?.ref.source === 'team_resource'
+      && desiredModel.ref.agentTargetKey === proposal.selection.agentTargetKey
+      && desiredModel.ref.modelId === proposal.selection.modelId) {
+      if (!explicitModel && (!sameTeamResourceBinding(desiredModel.ref, activeTeam)
+        || (!sameSelection(activeTarget.selection, proposal.selection)
+          && desiredModel.ref.deliveryMode !== 'brokered'))) {
+        // A newly selected Team source is waiting for restart. Its V1 prompt
+        // projection cannot authorize either the old source or native execution.
+        await settleBeforeRuntimeEffect(proposal, failure('restart_required', activeTarget.selection,
+          proposal.selection, 'team_resource_binding_changed'));
+        return;
+      }
+      carriesActiveTeamSelection = sameTeamResourceBinding(desiredModel.ref, activeTeam);
+    }
+    // Startup metadata echoes the Provider already admitted by the launch
+    // handoff. Runtime readback does not make that echo a new admission.
+    const carriesOpenedSelection = proposal.reuseInitialAdmission === true
+      && proposal.source === 'metadata'
+      && activeTarget === params.initialActiveTarget
+      && (activeTarget.providerBinding != null
+        || (desiredModel?.ref.source === 'team_resource'
+          && sameTeamResourceBinding(desiredModel.ref, activeTeam)))
+      && sameSelection(activeTarget.selection, proposal.selection)
+      && proposal.callerInputConstraints === undefined;
     try {
-      target = await params.authorize(proposal.selection, proposal.callerInputConstraints);
+      if (requiresConnectedAccountRestart) {
+        target = {
+          selection: proposal.selection, policy: 'restart_session', providerBinding: null,
+          sessionBindingMetadata: null, runtimeBindingBasis: null, revalidateBeforeEffect: async () => false,
+        };
+      } else {
+        target = carriesActiveConnectedAccountSelection
+          || (carriesActiveTeamSelection && sameSelection(activeTarget.selection, proposal.selection))
+          || carriesOpenedSelection ? activeTarget
+          : await params.authorize(proposal.selection, proposal.callerInputConstraints);
+      }
+      if ((carriesActiveTeamSelection && target !== activeTarget)
+        || requiresTeamReopen) {
+        // The broker materialization is model-bound even when the Agent can
+        // otherwise update native models live. Reopen it at this turn boundary.
+        target = { ...target, policy: 'restart_session', readAppliedTeamCredentialModel: activeTarget.readAppliedTeamCredentialModel };
+      }
     } catch (error) {
       if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
       await settleBeforeRuntimeEffect(proposal, failure(
@@ -874,6 +1138,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           error instanceof Error ? error.message : null,
           'model_transition_authorization_failed',
         ),
+        classifyPrimarySessionRuntimeIssue({
+          cause: 'session_error', error, startupPhase: 'turn_start',
+        }).failureCause,
       ));
       return;
     }
@@ -901,19 +1168,30 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     if (proposal.captureBefore) proposal.capturedBefore = activeTarget.selection;
 
+    const qualifiedTeamPrompt = carriesActiveTeamSelection && explicitModel?.ref.source === 'team_resource'
+      ? explicitModel.ref : null;
+    const retainedIntent = qualifiedTeamPrompt ? params.readModelSelectionIntent()?.ref : null;
+    const carriesRetainedTeamIntent = qualifiedTeamPrompt !== null
+      && retainedIntent?.source === 'team_resource'
+      && retainedIntent.modelId === qualifiedTeamPrompt.modelId
+      && sameTeamResourceBinding(retainedIntent, activeTeam)
+      && resolveRetainedTeamProviderBindingRevisionV1(qualifiedTeamPrompt, retainedIntent) !== null;
     // Metadata proposals are observations of an intent that already won the
-    // durable CAS. Republishing them would mint a newer timestamp and feed the
-    // metadata synchronizer back into this coordinator indefinitely.
-    if (proposal.source !== 'metadata') {
+    // durable CAS. A resumed prompt can also carry that intent and an already
+    // opened binding. Republishing it can send an older revision to Home as
+    // a new binding mutation.
+    if (proposal.source !== 'metadata'
+      && !(proposal.source === 'prompt' && carriesActiveConnectedAccountSelection)
+      && (!carriesActiveTeamSelection || (explicitModel !== null && !carriesRetainedTeamIntent))) {
       // A durable CAS that has started must finish, but it is not the runtime
       // effect boundary. A newer proposal may still supersede this one; the
       // newer CAS runs afterward so accepted intent order remains preserved.
       try {
         const publication = proposal.expected || proposal.capturedBefore
-          ? await params.publishIntent(proposal.selection,
+          ? await params.publishIntent(proposal.modelRef,
             proposal.expected ? { selection: proposal.expected.selection, updatedAt: proposal.expected.updatedAt } : undefined,
             proposal.capturedBefore)
-          : await params.publishIntent(proposal.selection);
+          : await params.publishIntent(proposal.modelRef);
         if (!publication.accepted) {
           await settleBeforeRuntimeEffect(proposal, failure(
             'superseded',
@@ -934,6 +1212,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             error instanceof Error ? error.message : null,
             'intent_publication_failed',
           ),
+          projectSessionRuntimeFailureCause(error, 'turn_start'),
         ));
         return;
       }
@@ -954,7 +1233,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     // current target even when it is already active so choosing it cancels any
     // previously persisted restart-required proposal.
     if (
-      sameAuthorizedTarget(activeTarget, target)
+      proposal.restartRuntime?.required !== true
+      && !requiresConnectedAccountRestart
+      && !requiresTeamReopen
+      && sameAuthorizedTarget(activeTarget, target)
       && samePublishedActiveFacts(activeTarget, target)
     ) {
       armedSelection = null;
@@ -962,41 +1244,38 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         await runPromptCustodyAfterSuccessfulTransition(proposal);
       if (promptCustody === 'settled') return;
       if (promptCustody === 'completed') {
-        proposal.resolve({
-          ok: true,
-          status: 'already_active',
-          activeSelection: activeTarget.selection,
-        });
+        proposal.resolve(successfulProposalResult(proposal, 'already_active'));
         return;
       }
-      await settleBeforeRuntimeEffect(proposal, {
-        ok: true,
-        status: 'already_active',
-        activeSelection: activeTarget.selection,
-      });
+      await settleBeforeRuntimeEffect(proposal, successfulProposalResult(proposal, 'already_active'));
       return;
     }
 
-    if (target.policy === 'restart_session') {
-      armedSelection = null;
+    if (target.policy === 'restart_session' && !proposal.restartRuntime) {
+      armedSelection = proposal.modelRef;
+      // The admitted selection itself needs a restart only when its Provider
+      // binding changed after admission (endpoint/credential/re-consent). Name
+      // that closed Provider refusal so callers present its restart recovery.
       await settleBeforeRuntimeEffect(proposal, failure(
         'restart_required',
         activeTarget.selection,
         proposal.selection,
+        requiresConnectedAccountRestart || sameSelection(activeTarget.selection, proposal.selection) ? 'provider_binding_changed' : undefined,
       ));
       return;
     }
 
     if (proposal.applyTiming === 'next_prompt'
-      || (proposal.source === 'metadata' && armedSelection && sameSelection(armedSelection, proposal.selection))) {
-      armedSelection = proposal.selection;
+      || (proposal.source === 'metadata' && armedSelection && isDeepStrictEqual(armedSelection, proposal.modelRef))) {
+      armedSelection = proposal.modelRef;
       await settleBeforeRuntimeEffect(proposal, { ok: true, status: 'armed',
         activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
       return;
     }
-    if (armedSelection && !sameSelection(armedSelection, proposal.selection)) armedSelection = null;
+    if (armedSelection && !isDeepStrictEqual(armedSelection, proposal.modelRef)) armedSelection = null;
 
     const previousTarget = activeTarget;
+    const previousModel = proposal.runWithActiveSelection ? readTransitionModelRef(previousTarget) : undefined;
     if (!activeFenceEpochId) {
       const epochId =
         `model-transition:${params.runId}:${++transitionOrdinal}`;
@@ -1019,11 +1298,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
 
-    if (target.selection.providerConnectionId !== null) {
+    // Restart-only targets have no materialized binding yet. The replacement
+    // factory admits that binding before apply/publication; checking the
+    // unopened target here would refuse every changed model before restart.
+    if (target.policy !== 'restart_session'
+      && (target.selection.providerConnectionId !== null || target.providerBinding !== null)) {
       const authorizationStillCurrent =
         await targetAuthorizationStillCurrent(target);
       if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
-      if (!authorizationStillCurrent) {
+      if (!authorizationStillCurrent.current) {
         try {
           await clearActiveFence();
         } catch {
@@ -1058,6 +1341,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           activeTarget.selection,
           proposal.selection,
           'provider_authorization_changed_before_effect',
+          authorizationStillCurrent.failureCause,
         ));
         return;
       }
@@ -1065,6 +1349,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
     if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
     let forwardEffectObservationRevision = runtimeObservationRevision;
+    let replacementLifetimeEnded = false;
     const permittedApply = await runWithCurrentPublisherPermit(async () => {
       // This immediate invocation is the runtime-effect boundary. From this
       // synchronous point onward, the operation must reconcile the effect it
@@ -1072,13 +1357,51 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       proposal.effectStarted = true;
       forwardEffectObservationRevision = runtimeObservationRevision;
       expectedRuntimeEffectModelId = target.selection.modelId;
-      return await safelyApply(target);
+      const restart = proposal.restartRuntime;
+      let applied: SessionModelTransitionApplyResult = target.policy === 'restart_session' || restart?.required === true
+        ? { status: 'requires_restart' as const }
+        : await safelyApply(target);
+      if (applied.status === 'requires_restart' && restart) {
+        runtimeReplacementTarget = target;
+        try {
+          await restart.run();
+          target = runtimeReplacementTarget;
+          applied = await safelyApply(target);
+        } catch (error) {
+          const lifetimeEnded = restart.getRuntimeLifetimeSignal?.()?.aborted === true;
+          applied = { status: 'unproven', readbackAfterCompletion: !lifetimeEnded,
+            reason: projectSessionModelTransitionReason(error instanceof Error ? error.message : null, 'runtime_apply_failed'),
+            failureCause: classifyPrimarySessionRuntimeIssue({
+              cause: 'session_error', error, startupPhase: 'turn_start',
+            }).failureCause };
+          if (lifetimeEnded) {
+            observedAppliedTarget = null;
+            awaitingRuntimeConfirmation = null;
+            try {
+              await revokeActiveSelectionProof(activeTarget.selection);
+              // Evidence from the retired runtime cannot prove a live apply or
+              // keep later input behind reconciliation. It must reopen first.
+              replacementLifetimeEnded = true;
+              runtimeObservedDriftModelId = null;
+              applied = { ...applied, status: 'failed' };
+            } catch {
+              // Keep the model fence when withdrawing old active proof fails;
+              // retain the original replacement cause for the failed prompt.
+            }
+          }
+        } finally {
+          runtimeReplacementTarget = null;
+        }
+      }
+      return applied;
     });
     if (permittedApply.status === 'blocked') {
       proposal.resolve(failure(
         'owner_unavailable',
         activeTarget.selection,
         proposal.selection,
+        undefined,
+        permittedApply.failureCause,
       ));
       return;
     }
@@ -1092,7 +1415,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     if (
-      applied.status !== 'applied'
+      !replacementLifetimeEnded
+      && applied.status !== 'applied'
+      && applied.status !== 'deferred'
       && applied.status !== 'unproven'
       && runtimeObservationRevision !== forwardEffectObservationRevision
       && latestRuntimeObservedModelId === target.selection.modelId
@@ -1105,6 +1430,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         null,
         proposal.selection,
         'runtime_effect_observed_after_failed_apply',
+        applied.failureCause,
       ));
       return;
     }
@@ -1113,16 +1439,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         null,
         proposal.selection,
         'runtime_model_drift_observed_during_transition',
+        'failureCause' in applied ? applied.failureCause : undefined,
       ));
       return;
     }
     if (applied.status === 'unproven') {
-      if (
-        applied.readbackAfterCompletion === true
-        && await recoverAppliedTargetFromRuntimeReadback(proposal, target)
-      ) {
-        return;
-      }
+      const readback = applied.readbackAfterCompletion === true
+        ? await recoverAppliedTargetFromRuntimeReadback(proposal, target, applied.failureCause)
+        : null;
+      if (readback?.recovered) return;
       reconciliationRequired = true;
       reconciliationActiveSelection = null;
       reconciliationTargets = [target];
@@ -1130,10 +1455,29 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationActiveSelection,
         proposal.selection,
         applied.reason ?? 'runtime_model_transition_outcome_unproven',
+        readback?.failureCause ?? applied.failureCause,
       ));
       return;
     }
-    if (applied.status !== 'applied') {
+    if (applied.status !== 'applied' && applied.status !== 'deferred') {
+      if (applied.status === 'requires_restart') armedSelection = proposal.modelRef;
+      let reason = applied.reason;
+      let failureCause = applied.failureCause;
+      const promptRefused = applied.status !== 'requires_restart' && proposal.source === 'prompt';
+      if (promptRefused && proposal.committedIntentUpdatedAt !== undefined
+        && (replacementLifetimeEnded || (armedSelection && isDeepStrictEqual(armedSelection, proposal.modelRef)))) {
+        try {
+          // This prompt consumed its failed choice. Restore the prior configured
+          // intent only while this proposal still owns the durable selection.
+          const restored = await params.publishIntent(activeTarget.selection, {
+            selection: proposal.selection, updatedAt: proposal.committedIntentUpdatedAt,
+          });
+          if (restored.accepted) armedSelection = null;
+        } catch (error) {
+          reason = 'intent_publication_failed';
+          failureCause = projectSessionRuntimeFailureCause(error, 'turn_start');
+        }
+      }
       try {
         await clearActiveFenceUnlessPendingSuccessor();
       } catch {
@@ -1152,6 +1496,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           reconciliationActiveSelection,
           proposal.selection,
           'prompt_fence_release_failed',
+          applied.failureCause,
         ));
         return;
       }
@@ -1163,17 +1508,19 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         ));
         return;
       }
-      proposal.resolve(failure(
-        'apply_failed',
+      const result = failure(
+        applied.status === 'requires_restart' ? 'restart_required' : 'apply_failed',
         activeTarget.selection,
         proposal.selection,
-        applied.reason,
-      ));
+        reason,
+        failureCause,
+      );
+      proposal.resolve(promptRefused ? { ...result, promptInputRejectedBeforeDispatch: true } : result);
       return;
     }
 
     try {
-      if (target.selection.providerConnectionId !== null) {
+      if (target.selection.providerConnectionId !== null || target.providerBinding !== null) {
         const authorizationStillCurrent =
           await targetAuthorizationStillCurrent(target);
         if (!isCurrent()) {
@@ -1184,14 +1531,18 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           ));
           return;
         }
-        if (!authorizationStillCurrent) {
-          throw new Error('provider_authorization_changed_before_publication');
+        if (!authorizationStillCurrent.current) {
+          throw Object.assign(new Error('provider_authorization_changed_before_publication'), { failureCause: authorizationStillCurrent.failureCause });
         }
       }
       if (runtimeObservedDriftModelId !== null) {
         throw new Error('runtime_model_drift_observed_before_publication');
       }
-      await params.publishActive(target);
+      if (applied.status === 'deferred') {
+        await publishConfiguredTarget(target);
+      } else {
+        await publishActive(target);
+      }
       if (!isCurrent()) {
         proposal.resolve(failure(
           'owner_unavailable',
@@ -1203,8 +1554,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       if (runtimeObservedDriftModelId !== null) {
         throw new Error('runtime_model_drift_observed_during_publication');
       }
-      if (!await targetAuthorizationStillCurrent(target)) {
-        throw new Error('provider_authorization_changed_during_publication');
+      if (applied.status === 'applied') {
+        const authorization = await targetAuthorizationStillCurrent(target);
+        if (!authorization.current) {
+          throw Object.assign(new Error('provider_authorization_changed_during_publication'), { failureCause: authorization.failureCause });
+        }
       }
       if (!isCurrent()) {
         proposal.resolve(failure(
@@ -1220,6 +1574,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         );
       }
       activeTarget = target;
+      if (applied.status === 'applied') {
+        observedAppliedTarget = target;
+        awaitingRuntimeConfirmation = null;
+      }
       armedSelection = null;
     } catch (error) {
       if (!isCurrent()) {
@@ -1230,240 +1588,30 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         ));
         return;
       }
-      if (!await targetAuthorizationStillCurrent(previousTarget)) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        reconciliationTargets = [target];
-        proposal.resolve(reconciliationFailure(
-          null,
-          proposal.selection,
-          'provider_authorization_changed_before_rollback',
-        ));
-        return;
+      // A failed publication cannot undo the Agent's accepted configuration.
+      // Keep its actual applied model; uncertain facts use the existing
+      // reconciliation result and prompt fence, never a second runtime switch.
+      activeTarget = target;
+      if (applied.status === 'applied') {
+        observedAppliedTarget = runtimeObservedDriftModelId === null ? target : null;
+        awaitingRuntimeConfirmation = null;
+      } else {
+        awaitingRuntimeConfirmation ??= { basis: previousTarget };
       }
-      if (!isCurrent()) {
-        proposal.resolve(failure(
-          'owner_unavailable',
-          activeTarget.selection,
-          proposal.selection,
-        ));
-        return;
-      }
-      const permittedRollback =
-        await runWithCurrentPublisherPermit(async () => {
-          expectedRuntimeEffectModelId = previousTarget.selection.modelId;
-          return await safelyApply(previousTarget);
-        });
-      if (permittedRollback.status === 'blocked') {
-        proposal.resolve(failure(
-          'owner_unavailable',
-          activeTarget.selection,
-          proposal.selection,
-        ));
-        return;
-      }
-      const rollback = permittedRollback.value;
-      if (!isCurrent()) {
-        proposal.resolve(failure(
-          'owner_unavailable',
-          activeTarget.selection,
-          proposal.selection,
-        ));
-        return;
-      }
-      if (rollback.status === 'applied') {
-        const rollbackConfirmationObservationRevision =
-          runtimeObservationRevision;
-        let confirmedRollbackModelId: string | null = null;
-        try {
-          if (!params.readRuntimeModelId) {
-            throw new Error('runtime_rollback_readback_unavailable');
-          }
-          const rawConfirmedRollbackModelId =
-            await params.readRuntimeModelId();
-          confirmedRollbackModelId =
-            typeof rawConfirmedRollbackModelId === 'string'
-            && rawConfirmedRollbackModelId.trim().length > 0
-              ? rawConfirmedRollbackModelId.trim()
-              : null;
-        } catch {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          reconciliationTargets = [target, previousTarget];
-          proposal.resolve(reconciliationFailure(
-            null,
-            proposal.selection,
-            'runtime_rollback_readback_unavailable',
-          ));
-          return;
-        }
-        if (!isCurrent()) {
-          proposal.resolve(failure(
-            'owner_unavailable',
-            activeTarget.selection,
-            proposal.selection,
-          ));
-          return;
-        }
-        if (
-          runtimeObservedDriftModelId !== null
-          || (
-            runtimeObservationRevision
-              !== rollbackConfirmationObservationRevision
-            && latestRuntimeObservedModelId
-              !== previousTarget.selection.modelId
-          )
-        ) {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          reconciliationTargets = [];
-          proposal.resolve(reconciliationFailure(
-            null,
-            proposal.selection,
-            'runtime_model_drift_observed_during_rollback',
-          ));
-          return;
-        }
-        if (
-          confirmedRollbackModelId !== previousTarget.selection.modelId
-        ) {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          reconciliationTargets = [target, previousTarget];
-          proposal.resolve(reconciliationFailure(
-            null,
-            proposal.selection,
-            'runtime_rollback_readback_mismatch',
-          ));
-          return;
-        }
-        if (!await targetAuthorizationStillCurrent(previousTarget)) {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          reconciliationTargets = [];
-          proposal.resolve(reconciliationFailure(
-            null,
-            proposal.selection,
-            'provider_authorization_changed_after_rollback',
-          ));
-          return;
-        }
-        if (!isCurrent()) {
-          proposal.resolve(failure(
-            'owner_unavailable',
-            activeTarget.selection,
-            proposal.selection,
-          ));
-          return;
-        }
-        if (runtimeObservedDriftModelId !== null) {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          reconciliationTargets = [];
-          proposal.resolve(reconciliationFailure(
-            null,
-            proposal.selection,
-            'runtime_model_drift_observed_during_rollback_revalidation',
-          ));
-          return;
-        }
-        try {
-          await params.publishActive(previousTarget);
-          if (!isCurrent()) {
-            proposal.resolve(failure(
-              'owner_unavailable',
-              activeTarget.selection,
-              proposal.selection,
-            ));
-            return;
-          }
-          if (runtimeObservedDriftModelId !== null) {
-            reconciliationRequired = true;
-            reconciliationActiveSelection = previousTarget.selection;
-            reconciliationTargets = [];
-            proposal.resolve(reconciliationFailure(
-              reconciliationActiveSelection,
-              proposal.selection,
-              'runtime_model_drift_observed_during_transition',
-            ));
-            return;
-          }
-          if (!await targetAuthorizationStillCurrent(previousTarget)) {
-            reconciliationRequired = true;
-            reconciliationActiveSelection = null;
-            reconciliationTargets = [];
-            proposal.resolve(reconciliationFailure(
-              null,
-              proposal.selection,
-              'provider_authorization_changed_during_rollback_publication',
-            ));
-            return;
-          }
-          if (!isCurrent()) {
-            proposal.resolve(failure(
-              'owner_unavailable',
-              activeTarget.selection,
-              proposal.selection,
-            ));
-            return;
-          }
-          if (runtimeObservedDriftModelId !== null) {
-            reconciliationRequired = true;
-            reconciliationActiveSelection = null;
-            reconciliationTargets = [];
-            proposal.resolve(reconciliationFailure(
-              null,
-              proposal.selection,
-              'runtime_model_drift_observed_during_rollback_revalidation',
-            ));
-            return;
-          }
-          await clearActiveFenceUnlessPendingSuccessor();
-          if (!isCurrent()) {
-            proposal.resolve(failure(
-              'owner_unavailable',
-              activeTarget.selection,
-              proposal.selection,
-            ));
-            return;
-          }
-          proposal.resolve(failure(
-            'publication_failed_rolled_back',
-            previousTarget.selection,
-            proposal.selection,
-            projectSessionModelTransitionReason(
-              error instanceof Error ? error.message : null,
-              'active_fact_publication_failed',
-            ),
-          ));
-          return;
-        } catch {
-          if (!isCurrent()) {
-            proposal.resolve(failure(
-              'owner_unavailable',
-              activeTarget.selection,
-              proposal.selection,
-            ));
-            return;
-          }
-          // The runtime is old again, but publication/fence reconciliation is
-          // still uncertain. Keep the exact admission fence closed.
-        }
-      }
+      armedSelection = null;
       reconciliationRequired = true;
-      reconciliationActiveSelection = rollback.status === 'applied'
-        ? previousTarget.selection
-        : null;
-      reconciliationTargets = rollback.status === 'applied'
-        ? [previousTarget]
-        : [target, previousTarget];
-      proposal.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        proposal.selection,
-        rollback.status === 'applied'
-          ? 'rollback_publication_failed'
-          : rollback.reason ?? 'runtime_rollback_failed',
-      ));
+      reconciliationActiveSelection = runtimeObservedDriftModelId !== null
+        ? null
+        : observedAppliedTarget?.selection ?? null;
+      reconciliationTargets = runtimeObservedDriftModelId !== null ? [] : [target];
+      reconciliationPublicationRefusal = {
+        reason: projectSessionModelTransitionReason(
+          error instanceof Error ? error.message : null,
+          'active_fact_publication_failed',
+        ),
+        failureCause: projectActiveModelPublicationFailureCause(error),
+      };
+      proposal.resolve(readReconciliationFailure(proposal.selection));
       return;
     }
 
@@ -1476,7 +1624,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     const promptCustody =
-      await runPromptCustodyAfterSuccessfulTransition(proposal);
+      await runPromptCustodyAfterSuccessfulTransition(proposal, previousModel);
     if (promptCustody === 'settled') return;
     try {
       if (promptCustody === 'not_requested') {
@@ -1522,18 +1670,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ));
       return;
     }
-    proposal.resolve({
-      ok: true,
-      status: 'applied',
-      activeSelection: activeTarget.selection,
-    });
+    proposal.resolve(successfulProposalResult(proposal, 'applied'));
   };
 
   const revokeActiveSelectionProofAfterUnresolvedDrift =
     async (): Promise<void> => {
       if (!isCurrent()) return;
       try {
-        await params.revokeActiveSelectionProof(activeTarget.selection);
+        await revokeActiveSelectionProof(activeTarget.selection);
       } catch {
         // The exact input fence stays closed when proof revocation cannot be
         // published by the current owner.
@@ -1541,6 +1685,83 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     };
 
   const reconcileFromRuntimeReadback = async (): Promise<void> => {
+    if ((awaitingRuntimeConfirmation || observedAppliedTarget === null)
+      && !reconciliationRequired && params.readRuntimeModelId && isCurrent()) {
+      const confirmation = awaitingRuntimeConfirmation;
+      const configuredTarget = activeTarget;
+      const basis = confirmation?.basis ?? configuredTarget;
+      const observationRevision = runtimeObservationRevision;
+      let observedModelId: string | null;
+      try {
+        const raw = await params.readRuntimeModelId();
+        observedModelId = readNonBlankOpaqueIdentifier(raw);
+      } catch {
+        return;
+      }
+      const observationStillCurrent = (): boolean => isCurrent()
+        && !reconciliationRequired
+        && activeTarget === configuredTarget
+        && awaitingRuntimeConfirmation === confirmation
+        && (runtimeObservationRevision === observationRevision
+          || latestRuntimeObservedModelId === observedModelId);
+      if (!observationStillCurrent()) return;
+      if (!observedModelId) {
+        observedAppliedTarget = null;
+        return;
+      }
+      if (!runtimeModelIdReadbackCanProveTarget(basis, configuredTarget)) return;
+      let target: AuthorizedSessionModelTransitionTarget;
+      try {
+        target = observedModelId === configuredTarget.selection.modelId
+          ? configuredTarget
+          : await params.authorize({ ...configuredTarget.selection, modelId: observedModelId });
+        if (configuredTarget.selection.providerConnectionId === null
+          && target.selection.providerConnectionId === null
+          && configuredTarget.readAppliedTeamCredentialModel) {
+          // Model-only readback observes the current runtime, not a request
+          // to replace its credential source with ordinary native auth.
+          target = { ...target, readAppliedTeamCredentialModel: configuredTarget.readAppliedTeamCredentialModel };
+        }
+      } catch {
+        return;
+      }
+      if (!sameSelection(target.selection, { ...configuredTarget.selection, modelId: observedModelId })
+        || !runtimeModelIdReadbackCanProveTarget(basis, target)
+        || !(await targetAuthorizationStillCurrent(configuredTarget)).current
+        || !(await targetAuthorizationStillCurrent(target)).current
+        || !observationStillCurrent()) return;
+      if (observedAppliedTarget && sameAuthorizedTarget(observedAppliedTarget, target)
+        && samePublishedActiveFacts(observedAppliedTarget, target)) target = observedAppliedTarget;
+      // The same runtime model was already proven and published by this owner, and no other
+      // publication has replaced that proof since: the readback changes no active facts.
+      const alreadyPublished = publishedReadbackTarget === target;
+      try {
+        if (!alreadyPublished) await requireCurrentPublisherPermit(async () => {
+          if (observationStillCurrent()) await publishActive(target, 'runtime_readback');
+        });
+        if (!(await targetAuthorizationStillCurrent(configuredTarget)).current
+          || !(await targetAuthorizationStillCurrent(target)).current
+          || !observationStillCurrent()) return;
+        observedAppliedTarget = target;
+        if (observedModelId === configuredTarget.selection.modelId) awaitingRuntimeConfirmation = null;
+      } catch (error) {
+        if (!observationStillCurrent()) return;
+        observedAppliedTarget = null;
+        reconciliationRequired = true;
+        reconciliationActiveSelection = target.selection;
+        reconciliationTargets = [target];
+        reconciliationPublicationRefusal = {
+          reason: 'runtime_readback_publication_failed',
+          failureCause: projectActiveModelPublicationFailureCause(error),
+        };
+        try {
+          await ensureActiveFence();
+        } catch {
+          reconciliationRequired = true;
+        }
+      }
+      return;
+    }
     if (
       !reconciliationRequired
       || !params.readRuntimeModelId
@@ -1551,9 +1772,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     let modelId: string | null;
     try {
       const rawModelId = await params.readRuntimeModelId();
-      modelId = typeof rawModelId === 'string' && rawModelId.trim().length > 0
-        ? rawModelId.trim()
-        : null;
+      modelId = readNonBlankOpaqueIdentifier(rawModelId);
     } catch {
       if (runtimeObservedDriftModelId !== null) {
         await revokeActiveSelectionProofAfterUnresolvedDrift();
@@ -1568,161 +1787,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
 
     if (runtimeObservedDriftModelId !== null) {
-      if (!activeFenceEpochId) {
-        const epochId =
-          `model-transition:${params.runId}:${++transitionOrdinal}`;
-        try {
-          await params.fencePromptAdmission(epochId);
-          if (!isCurrent()) return;
-          activeFenceEpochId = epochId;
-        } catch {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          await revokeActiveSelectionProofAfterUnresolvedDrift();
-          return;
-        }
-      }
-
-      let restorationTarget: AuthorizedSessionModelTransitionTarget;
+      // Runtime-origin drift is evidence, not permission to switch models.
+      // The model catalog keeps reporting the real model; revoke stale exact
+      // source proof and retain the existing explicit restart recovery.
       try {
-        restorationTarget = await params.authorize(activeTarget.selection);
+        await ensureActiveFence();
       } catch {
         reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
       }
-      if (
-        !sameSelection(restorationTarget.selection, activeTarget.selection)
-        || restorationTarget.policy !== 'live'
-        || !await targetAuthorizationStillCurrent(restorationTarget)
-        || !isCurrent()
-      ) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      const permittedRestoration =
-        await runWithCurrentPublisherPermit(async () => {
-          expectedRuntimeEffectModelId =
-            restorationTarget.selection.modelId;
-          return await safelyApply(restorationTarget);
-        });
-      if (permittedRestoration.status === 'blocked') {
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      const restorationOutcome = permittedRestoration.value;
-      if (restorationOutcome.status !== 'applied' || !isCurrent()) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      if (!await targetAuthorizationStillCurrent(restorationTarget)) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        reconciliationTargets = [];
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      if (!isCurrent()) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      const confirmationObservationRevision = runtimeObservationRevision;
-      let confirmedModelId: string | null;
-      try {
-        const rawConfirmedModelId = await params.readRuntimeModelId();
-        confirmedModelId =
-          typeof rawConfirmedModelId === 'string'
-          && rawConfirmedModelId.trim().length > 0
-            ? rawConfirmedModelId.trim()
-            : null;
-      } catch {
-        confirmedModelId = null;
-      }
-      if (
-        confirmedModelId !== restorationTarget.selection.modelId
-        || !isCurrent()
-      ) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        if (confirmedModelId) {
-          runtimeObservedDriftModelId = confirmedModelId;
-        }
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      if (
-        runtimeObservationRevision !== confirmationObservationRevision
-        && latestRuntimeObservedModelId !== confirmedModelId
-      ) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      if (!await targetAuthorizationStillCurrent(restorationTarget)) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        reconciliationTargets = [];
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      if (!isCurrent()) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      if (
-        runtimeObservationRevision !== confirmationObservationRevision
-        && latestRuntimeObservedModelId !== confirmedModelId
-      ) {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        await revokeActiveSelectionProofAfterUnresolvedDrift();
-        return;
-      }
-      runtimeObservedDriftModelId = null;
-      try {
-        await params.publishActive(restorationTarget);
-        if (!isCurrent()) return;
-        if (!await targetAuthorizationStillCurrent(restorationTarget)) {
-          reconciliationRequired = true;
-          reconciliationActiveSelection = null;
-          reconciliationTargets = [];
-          return;
-        }
-        if (!isCurrent()) return;
-        activeTarget = restorationTarget;
-        reconciliationActiveSelection = restorationTarget.selection;
-        if (runtimeObservedDriftModelId !== null) {
-          reconciliationRequired = true;
-          reconciliationTargets = [];
-          return;
-        }
-        reconciliationRequired = false;
-        reconciliationTargets = [];
-        await clearActiveFence();
-        if (!isCurrent()) return;
-        if (reconciliationRequired || runtimeObservedDriftModelId !== null) {
-          try {
-            await ensureActiveFence();
-          } catch {
-            reconciliationRequired = true;
-          }
-          return;
-        }
-      } catch {
-        reconciliationRequired = true;
-        reconciliationActiveSelection = restorationTarget.selection;
-        reconciliationTargets = [restorationTarget];
-      }
+      await revokeActiveSelectionProofAfterUnresolvedDrift();
       return;
     }
 
@@ -1732,15 +1805,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     );
     if (matchingTargets.length !== 1) return;
     const target = matchingTargets[0]!;
-    if (!runtimeModelIdReadbackCanProveTarget(activeTarget, target)) return;
-    if (!await targetAuthorizationStillCurrent(target)) {
+    if (!runtimeModelIdReadbackCanProveTarget(awaitingRuntimeConfirmation?.basis ?? activeTarget, target)) return;
+    if (!(await targetAuthorizationStillCurrent(target)).current) {
       return;
     }
     if (!isCurrent()) return;
     try {
-      await params.publishActive(target);
+      await publishActive(target);
       if (!isCurrent()) return;
-      if (!await targetAuthorizationStillCurrent(target)) {
+      if (!(await targetAuthorizationStillCurrent(target)).current) {
         reconciliationRequired = true;
         reconciliationActiveSelection = null;
         reconciliationTargets = [];
@@ -1748,6 +1821,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
       if (!isCurrent()) return;
       activeTarget = target;
+      observedAppliedTarget = target;
+      awaitingRuntimeConfirmation = null;
       reconciliationActiveSelection = target.selection;
       if (runtimeObservedDriftModelId !== null) {
         reconciliationRequired = true;
@@ -1756,6 +1831,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
       reconciliationRequired = false;
       reconciliationTargets = [];
+      reconciliationPublicationRefusal = null;
       await clearActiveFence();
       if (!isCurrent()) return;
       if (reconciliationRequired || runtimeObservedDriftModelId !== null) {
@@ -1806,12 +1882,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         localEffect: () => Promise<U>,
       ) => Promise<
         | Readonly<{ status: 'completed'; value: U }>
-        | Readonly<{ status: 'blocked' }>
+        | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
       >,
     ) => Promise<T>,
   ): Promise<
     | Readonly<{ status: 'completed'; value: T }>
-    | Readonly<{ status: 'blocked' }>
+    | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
   > => {
     if (
       !accepting
@@ -1832,16 +1908,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     });
     const target = activeTarget;
     try {
-      const current = await params.checkCurrentPublisherAuthority()
-        .catch(() => false);
-      if (!current || !isCurrent()) {
-        publisherAuthorityUnavailable = true;
-        return { status: 'blocked' };
-      }
-      return {
-        status: 'completed',
-        value: await effect(target, runWithCurrentPublisherPermit),
-      };
+      return await runWithCurrentPublisherPermit(async () => await effect(target, runWithCurrentPublisherPermit));
     } finally {
       stableActiveTargetEffect = false;
       settleStableEffect();
@@ -1853,6 +1920,15 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const admitReplacementTarget = async (
     target: AuthorizedSessionModelTransitionTarget,
   ): Promise<void> => {
+    if (runtimeReplacementTarget && accepting && isCurrent() && !reconciliationRequired && runtimeObservedDriftModelId === null) {
+      if (!sameSelection(runtimeReplacementTarget.selection, target.selection)) {
+        throw new Error('replacement_target_selection_mismatch');
+      }
+      // The current proposal already admitted this exact selection. Refresh
+      // its opened binding facts here; publish once the runtime apply proves it.
+      runtimeReplacementTarget = target;
+      return;
+    }
     if (
       !accepting
       || !isCurrent()
@@ -1872,10 +1948,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (samePublishedActiveFacts(activeTarget, target)) return;
 
     const publication = await runWithCurrentPublisherPermit(async () => {
-      await params.publishActive(target);
+      await publishConfiguredTarget(target);
     });
     if (publication.status === 'blocked') {
-      throw new Error('session_publisher_authority_lost');
+      throw Object.assign(new Error('session_publisher_authority_lost'), {
+        ...(publication.failureCause ? { failureCause: publication.failureCause } : {}),
+      });
     }
     if (!isCurrent()) {
       throw new Error('session_publisher_authority_lost');
@@ -1886,14 +1964,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   if (params.subscribeRuntimeModelChanges) {
     unsubscribeRuntimeModelChanges = params.subscribeRuntimeModelChanges((rawModelId) => {
       if (!accepting || !isCurrent()) return;
-      const modelId =
-        typeof rawModelId === 'string' && rawModelId.trim().length > 0
-          ? rawModelId.trim()
-          : null;
-      if (modelId) {
-        latestRuntimeObservedModelId = modelId;
-        runtimeObservationRevision += 1;
-      }
+      const modelId = readNonBlankOpaqueIdentifier(rawModelId);
+      latestRuntimeObservedModelId = modelId;
+      runtimeObservationRevision += 1;
+      if (observedAppliedTarget?.selection.modelId !== modelId) observedAppliedTarget = null;
       const matchesReconciliationTarget =
         modelId !== null
         && reconciliationRequired
@@ -1902,6 +1976,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         );
       if (
         modelId
+        && awaitingRuntimeConfirmation === null
         && modelId !== activeTarget.selection.modelId
         && modelId !== expectedRuntimeEffectModelId
         && !matchesReconciliationTarget
@@ -1910,6 +1985,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationRequired = true;
         reconciliationActiveSelection = null;
         reconciliationTargets = [];
+        reconciliationPublicationRefusal = null;
       }
       readbackReconciliationRequested = true;
       ensurePump();
@@ -1917,21 +1993,26 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   }
 
   const submit = (
-    rawSelection: ProviderBoundModelRef,
+    rawSelection: SessionModelRef,
     context: Readonly<{
       source: Proposal['source'];
+      reuseInitialAdmission?: boolean;
       applyTiming?: 'immediate' | 'next_prompt';
       callerInputConstraints?: CallerInputConstraintsV1;
       captureBefore?: boolean;
       expected?: SessionModelMutationExpectedV1;
       runWithActiveSelection?: NonNullable<Proposal['runWithActiveSelection']>;
+      restartRuntime?: SessionModelTransitionRestart;
     }>,
-  ): Promise<SessionModelTransitionResultV1> => {
-    const selection = ProviderBoundModelRefSchema.parse(rawSelection);
+  ): Promise<HostedSessionModelTransitionResult> => {
+    const modelRef = SessionModelRefSchema.parse(rawSelection);
+    const selection = projectSessionModelTransitionRequestedSelectionV1(modelRef);
     if (context.applyTiming === 'next_prompt' && (context.captureBefore || context.expected)) {
       return Promise.resolve(failure('unsupported', activeTarget.selection, selection, 'exact_model_mutation_requires_immediate_transition'));
     }
-    if (context.callerInputConstraints && !isModelRefGrantedV1(context.callerInputConstraints, selection)) {
+    const grantSelection = !('source' in modelRef) && sameSelection(activeTarget.selection, selection)
+      ? activeTarget.connectedAccountSelection ?? modelRef : modelRef;
+    if (context.callerInputConstraints && !isModelRefGrantedV1(context.callerInputConstraints, grantSelection)) {
       return Promise.resolve(failure('unsupported', activeTarget.selection, selection, 'model_not_granted'));
     }
     if (selection.agentTargetKey !== params.agentTargetKey) {
@@ -1961,10 +2042,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ));
     }
     if (reconciliationRequired) {
-      return Promise.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        selection,
-      ));
+      return Promise.resolve(readReconciliationFailure(selection));
     }
     // Owner-authored intent publication can synchronously echo through the
     // metadata observer before this proposal reaches its effect boundary.
@@ -1985,6 +2063,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (
       current
       && !current.superseded
+      && isDeepStrictEqual(current.modelRef, modelRef)
       && sameSelection(current.selection, selection)
       && mayCoalesce(current)
     ) {
@@ -1992,6 +2071,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     if (
       pending
+      && isDeepStrictEqual(pending.modelRef, modelRef)
       && sameSelection(pending.selection, selection)
       && mayCoalesce(pending)
     ) {
@@ -2005,20 +2085,23 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       current.superseded = true;
     }
 
-    let resolve!: (result: SessionModelTransitionResultV1) => void;
+    let resolve!: (result: HostedSessionModelTransitionResult) => void;
     let reject!: (error: unknown) => void;
-    const promise = new Promise<SessionModelTransitionResultV1>((settle, fail) => {
+    const promise = new Promise<HostedSessionModelTransitionResult>((settle, fail) => {
       resolve = settle;
       reject = fail;
     });
     const proposal: Proposal = {
+      modelRef,
       ...(context.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
       ...(context.captureBefore ? { captureBefore: true } : {}),
       ...(context.expected ? { expected: context.expected } : {}),
       selection,
       source: context.source,
+      ...(context.reuseInitialAdmission ? { reuseInitialAdmission: true } : {}),
       ...(context.applyTiming ? { applyTiming: context.applyTiming } : {}),
       runWithActiveSelection,
+      ...(context.source === 'prompt' && context.restartRuntime ? { restartRuntime: context.restartRuntime } : {}),
       effectStarted: false,
       superseded: false,
       resolve: (result) => {
@@ -2080,11 +2163,39 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
   return Object.freeze({
     submit,
-    unarm: (callerInputConstraints?: CallerInputConstraintsV1) => submit(activeTarget.selection, {
+    unarm: (callerInputConstraints?: CallerInputConstraintsV1) => submit(
+      awaitingRuntimeConfirmation?.basis.connectedAccountSelection ?? awaitingRuntimeConfirmation?.basis.selection
+        ?? activeTarget.connectedAccountSelection ?? activeTarget.selection, {
       source: 'command', ...(callerInputConstraints ? { callerInputConstraints } : {}),
     }),
     admitReplacementTarget,
     readActiveTarget: () => activeTarget,
+    readEffectiveModelSelection: () => activeTarget.connectedAccountSelection ?? activeTarget.selection,
+    isActivePromptModelSelection: selection => {
+      if (!sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))) return false;
+      if ('source' in selection && selection.source === 'connected_account') {
+        return areConnectedAccountSessionModelRefsEqual(selection, activeTarget.connectedAccountSelection);
+      }
+      const activeTeam = readTeamRoute(activeTarget);
+      if ('source' in selection && selection.source === 'team_resource') {
+        return activeTeam?.modelId === selection.modelId && sameTeamResourceBinding(selection, activeTeam);
+      }
+      // An unqualified model operand cannot stand in for an opened Team or Connected Account source.
+      return activeTeam == null && activeTarget.connectedAccountSelection === undefined;
+    },
+    readReplacementTarget: () => runtimeReplacementTarget ?? activeTarget,
+    readArmedSelection: () => {
+      if (armedSelection) return armedSelection;
+      const intent = params.readModelSelectionIntent();
+      if (intent?.ref.source === 'connected_account') {
+        return areConnectedAccountSessionModelRefsEqual(intent.ref, activeTarget.connectedAccountSelection) ? null : intent.ref;
+      }
+      if (intent?.ref.source !== 'team_resource') return null;
+      const selection = { agentTargetKey: intent.ref.agentTargetKey,
+        providerConnectionId: null, modelId: intent.ref.modelId };
+      return sameSelection(activeTarget.selection, selection)
+        && sameTeamResourceBinding(intent.ref, readTeamRoute(activeTarget)) ? null : selection;
+    },
     readAppliedTarget,
     runWithStableActiveTarget,
     dispose,

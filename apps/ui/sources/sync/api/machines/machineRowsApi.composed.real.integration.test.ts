@@ -6,6 +6,9 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { prepareMachineRows, readMachineRows, type PreparedMachineRows } from './machineRowsApi';
 import { fetchMachineRows } from '@/sync/engine/machines/syncMachines';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
+import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
+import { removeMachineAccessGrantInTx } from '../../../../../server/sources/app/machines/machineAccess';
+import { inTx } from '../../../../../server/sources/storage/inTx';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { db } from '../../../../../server/sources/storage/db';
 import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -22,6 +25,7 @@ describe('selected Machine reads through the real Home admission owner', () => {
         const foreign = await db.account.create({ data: { publicKey: null, encryptionMode: 'e2ee' } });
         const ids = Array.from({ length: 3 }, () => randomUUID());
         await db.machine.createMany({ data: ids.map((id, index) => ({ id, accountId: owner.id, metadata: 'opaque-encrypted-content',
+            active: false, daemonState: 'opaque-daemon-state', daemonStateVersion: 7,
             ...(index === 2 ? { kind: 'ephemeral_session_runner' as const } : {}) })) });
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
@@ -81,21 +85,30 @@ describe('selected Machine reads through the real Home admission owner', () => {
             await flushHookEffects();
             const beforeCensus = homes.requests.filter(request => request.path === '/v1/machines').length;
             gateCensus = true;
-            const census = () => fetchMachineRows({ credentials: second.credentials, request: second.request,
-                readTransport: second.readTransport });
+            const census = (daemonStateScope: 'active' | 'full' = 'full') => fetchMachineRows({ credentials: second.credentials, request: second.request,
+                readTransport: second.readTransport, daemonStateScope });
             const ordinary = Promise.all([census(), census()]);
             pending.push(ordinary);
             await censusEntered.promise;
             const fresh = fetchMachineRows({ credentials: second.credentials, request: second.request,
-                readTransport: second.readTransport, fresh: true });
+                readTransport: second.readTransport, fresh: true, daemonStateScope: 'full' });
             pending.push(fresh);
+            const compact = census('active');
+            pending.push(compact);
             await flushHookEffects();
-            expect(homes.requests.filter(request => request.path === '/v1/machines').length - beforeCensus).toBe(2);
+            expect(homes.requests.filter(request => request.path === '/v1/machines').length - beforeCensus).toBe(3);
             gateCensus = false;
             censusRelease.resolve();
             for (const rows of [...await ordinary, await fresh]) {
                 expect(rows.map(row => row.id).sort()).toEqual(ids.slice(0, 2).sort());
+                expect(rows).toEqual(expect.arrayContaining(ids.slice(0, 2).map(id => expect.objectContaining({
+                    id, daemonState: 'opaque-daemon-state', daemonStateVersion: 7,
+                }))));
             }
+            expect(await compact).toEqual(expect.arrayContaining(ids.slice(0, 2).map(id => expect.objectContaining({
+                id, active: false, metadata: 'opaque-encrypted-content', daemonState: null, daemonStateVersion: 7,
+            }))));
+            expect(admitted.get(ids[1]!)).toMatchObject({ daemonState: 'opaque-daemon-state', daemonStateVersion: 7 });
             await db.machine.update({ where: { id: ids[1]! }, data: { metadata: 'new-key-context', metadataVersion: 2, revokedAt: new Date(1234) } });
             const refreshed = await readMachineRows({ readTransport: second.readTransport, machineIds: [ids[1]!] });
             expect(refreshed.get(ids[1]!)).toMatchObject({ metadataVersion: 2, revokedAt: 1234 });
@@ -107,15 +120,20 @@ describe('selected Machine reads through the real Home admission owner', () => {
                 const refused = await readMachineRows({ readTransport: next.readTransport, machineIds: ids });
                 expect([...refused.values()]).toEqual([null, null, null]);
                 expect(requests()).toHaveLength(3);
-                await db.machineAccountGrant.create({ data: { machineId: ids[0]!, accountId: foreign.id,
-                    accessLevel: 'view', createdByAccountId: owner.id } });
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                    actorAccountId: owner.id, machineId: ids[0]!,
+                    principal: { kind: 'account', accountId: foreign.id }, level: 'view',
+                }))).toMatchObject({ kind: 'saved' });
                 // One absent member must not withdraw a different admitted Machine.
                 const pendingKey = await readMachineRows({ readTransport: next.readTransport, machineIds: ids.slice(0, 2) });
                 expect(pendingKey.get(ids[0]!)).toMatchObject({ metadata: null, daemonState: null, dataEncryptionKey: null,
                     access: { role: 'use', accessState: 'key_pending' } });
                 expect(pendingKey.has(ids[1]!)).toBe(true);
                 expect(pendingKey.get(ids[1]!)).toBeNull();
-                await db.machineAccountGrant.deleteMany({ where: { machineId: ids[0]!, accountId: foreign.id } });
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, {
+                    actorAccountId: owner.id, machineId: ids[0]!,
+                    principal: { kind: 'account', accountId: foreign.id },
+                }))).toMatchObject({ kind: 'removed' });
                 const withdrawn = await readMachineRows({ readTransport: next.readTransport, machineIds: [ids[0]!] });
                 expect(withdrawn.get(ids[0]!)).toBeNull();
                 expect(requests()).toHaveLength(5);

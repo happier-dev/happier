@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { act } from 'react-test-renderer';
 
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -11,8 +11,11 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { t } from '@/text';
+import { AuthProvider } from '@/auth/context/AuthContext';
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET } from '@/voice/settings/voiceSettingsRouteFocus';
 import { createVoiceProviderRegistry, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
-import { VoiceProviderContributionSchema } from '@happier-dev/protocol';
+import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
@@ -86,6 +89,29 @@ async function loadSection() {
 
 // Resolve the real registry/settings graph during collection rather than inside a timed interaction.
 const VoiceExecutionMachineSection = await loadSection();
+const { VoiceAdvancedSettingsScreen } = await import('@/voice/settings/screens/VoiceAdvancedSettingsScreen');
+
+it('reveals the one Voice machine field in Advanced when typed Voice recovery asks for a machine', async () => {
+  account.replaceVoice(localVoice('local_conversation'));
+  const writesBeforeRecovery = account.writes.length;
+  const target = VOICE_SETTINGS_EXECUTION_MACHINE_FOCUS_TARGET;
+  const screen = await renderSettingsView(
+    <AuthProvider initialCredentials={account.credentials}>
+      <DestinationInstanceHost tabId="voice-machine-recovery" ref={{ kind: 'settings', params: target.params }}
+        pathname={target.pathname} navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }} focused visible>
+        <VoiceAdvancedSettingsScreen />
+      </DestinationInstanceHost>
+    </AuthProvider>,
+  );
+  try {
+    // Lab v12 has no page-header chip: recovery lands on Advanced's Runs on field, revealed, without a write.
+    expect(screen.findByTestId('settings.voice.executionMachine.field')).toBeTruthy();
+    expect(screen.findByTestId('setting-reveal.voiceAdvanced.executionMachine')).toBeTruthy();
+    expect(account.writes.length - writesBeforeRecovery).toBe(0);
+  } finally {
+    await screen.unmount();
+  }
+});
 
 it('keeps the Advanced Voice computer available for model management when conversations are off', async () => {
   const voice: VoiceSettings = { ...voiceSettingsDefaults, providerId: null, dictation: {
@@ -93,9 +119,9 @@ it('keeps the Advanced Voice computer available for model management when conver
   } };
   const setVoice = vi.fn();
   const view = await renderSettingsView(<VoiceExecutionMachineSection voice={voice} setVoice={setVoice} intent="advanced" />);
-  const picker = view.tree.root.findAll((node) => node.type === DropdownMenu)[0];
+  const picker = view.tree.root.findAll((node) => node.type === SessionMachineField)[0];
   expect(picker).toBeDefined();
-  await act(async () => { picker!.props.onSelect('machine-1'); });
+  await act(async () => { picker!.props.onSelectMachine(createMachineFixture({ id: 'machine-1' })); });
   expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
     providerId: null, executionMachine: { mode: 'fixed', machineId: 'machine-1' },
   }));
@@ -184,6 +210,25 @@ function agentRealtimeRegistry(): VoiceProviderRegistry {
 }
 
 describe('VoiceExecutionMachineSection', () => {
+  it('does not render for Machine arrivals while no Machine control is needed, and mounts the control on demand', async () => {
+    const voice = { ...voiceSettingsDefaults, providerId: null };
+    const commits = vi.fn();
+    const view = await renderSettingsView(<React.Profiler id="execution-machine" onRender={commits}>
+      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />
+    </React.Profiler>);
+    try {
+      commits.mockClear();
+      await act(async () => storage.getState().applyMachines([createMachineFixture({ metadata: {
+        displayName: 'Renamed machine', host: 'renamed-host', platform: 'darwin',
+        happyCliVersion: '1', happyHomeDir: '/h', homeDir: '/u',
+      } })], true, { sourceServerId: account.scope.serverId }));
+      expect(commits).toHaveBeenCalledTimes(0);
+      await act(async () => view.update(<React.Profiler id="execution-machine" onRender={commits}>
+        <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />
+      </React.Profiler>));
+      expect(view.findAllByType(SessionMachineField)).toHaveLength(1);
+    } finally { await view.unmount(); }
+  });
   it('expires the mounted picker and selected target through the shared presence clock without a store write', async () => {
     const voice = localVoice('local_conversation');
     account.replaceVoice(voice);
@@ -197,18 +242,15 @@ describe('VoiceExecutionMachineSection', () => {
       return <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />;
     }
     const screen = await renderSettingsView(<Surface />);
-    const subtitle = () => screen.tree.root.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === 'machine-1')?.subtitle;
     expect(latest?.selectionKind).toBe('resolved');
-    expect(subtitle()).toBe(t('settingsVoice.local.executionMachine.onlineLabel'));
     const rows = storage.getState().machineListByServerId;
     await act(async () => { vi.advanceTimersByTime(60_001); });
     expect(storage.getState().machineListByServerId).toBe(rows);
     expect(latest?.selectionKind).toBe('selected_unreachable');
-    expect(subtitle()).toBe(t('settingsVoice.local.executionMachine.offlineLabel'));
     await screen.unmount();
   });
 
-  it.each(['section', 'chip'] as const)('updates the mounted %s without replacing Machine rows on withdrawal and re-observation', async (presentation) => {
+  it('retains the mounted field presence through transport withdrawal until activity updates', async () => {
     onTestFinished(clearMachineRequestReachabilityForTest);
     onTestFinished(() => { vi.useRealTimers(); });
     const voice = localVoice('local_conversation');
@@ -216,24 +258,21 @@ describe('VoiceExecutionMachineSection', () => {
     storage.getState().applyMachines([createMachineFixture({ active: true, activeAt: Date.now() })], true,
       { sourceServerId: account.scope.serverId, sourceAccountId: account.scope.accountId });
     const screen = await renderSettingsView(<VoiceExecutionMachineSection voice={voice} setVoice={() => {}}
-      intent="advanced" presentation={presentation} />);
-    const chip = () => screen.tree.root.findAll((node) => node.props.filter?.testID === 'settings.voice.executionMachine.chip')[0]!;
-    const read = () => presentation === 'section'
-      ? screen.tree.root.findByType(DropdownMenu).props.items.find((item: { id: string }) => item.id === 'machine-1')?.subtitle
-      : chip().props.filter.options.find((item: { id: string }) => item.id === 'machine-1')?.subtitle;
-    expect(read()).toBe(t('settingsVoice.local.executionMachine.onlineLabel'));
-    if (presentation === 'section') {
-      await act(async () => { screen.tree.root.findByType(DropdownMenu).props.onOpenChange(true); });
-    }
+      intent="advanced" />);
+    // The field names its Machine with the shared Machine mark, whose dot follows the Machine's reachability.
+    const mark = () => screen.tree.root.findAll((node) => typeof node.type === 'function'
+      && node.type.name === 'MachineFieldMark')[0]!;
+    const read = () => ({ reachable: 'online', unreachable: 'offline' } as Record<string, string>)[mark().props.reachability];
+    expect(read()).toBe('online');
     const rows = storage.getState().machineListByServerId;
     await act(async () => { withdrawMachinePresenceForScope(account.scope); });
     expect(storage.getState().machineListByServerId).toBe(rows);
-    expect(read()).toBe(t('common.unknown'));
-    if (presentation === 'chip') expect(chip().props.filter.presence).toBeUndefined();
+    // Transport withdrawal supplies no Machine activity fact; the existing activity remains authoritative.
+    expect(read()).toBe('online');
     await act(async () => { captureMachinePresenceObservation({ ...account.scope, accountId: 'other-account' })(['machine-1']); });
-    expect(read()).toBe(t('common.unknown'));
+    expect(read()).toBe('online');
     await act(async () => { captureMachinePresenceObservation(account.scope)(['machine-1']); });
-    expect(read()).toBe(t('settingsVoice.local.executionMachine.onlineLabel'));
+    expect(read()).toBe('online');
     const lastSeenAt = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(lastSeenAt + 60_002);
@@ -241,8 +280,7 @@ describe('VoiceExecutionMachineSection', () => {
       storage.getState().applyMachines([createMachineFixture({ active: false, activeAt: lastSeenAt + 1 })], true,
         { sourceServerId: account.scope.serverId, sourceAccountId: account.scope.accountId });
     });
-    expect(read()).toBe(t('settingsVoice.local.executionMachine.offlineLabel'));
-    if (presentation === 'chip') expect(chip().props.filter.presence).toBe('offline');
+    expect(read()).toBe('offline');
     await screen.unmount();
   });
 
@@ -259,22 +297,20 @@ describe('VoiceExecutionMachineSection', () => {
         <VoiceExecutionMachineSection voice={localVoice(providerId)} setVoice={() => {}} />,
       );
 
-      const dropdown = screen.findAll(
-        (node) => node.type === DropdownMenu
-          && node.props?.itemTrigger?.title === t('settingsVoice.pages.conversations.runsOn'),
+      const field = screen.findAll(
+        (node) => node.type === SessionMachineField
+          && node.props?.title === t('settingsVoice.pages.conversations.runsOn'),
       )[0];
 
-      expect(dropdown).toBeTruthy();
-      expect(dropdown?.props.selectedId).toBe('machine-1');
-      expect(dropdown?.props.items.map((item: any) => item.title)).toEqual([
-        t('settingsVoice.local.executionMachine.autoTitle'),
-        'Primary Mac',
-      ]);
+      expect(field).toBeTruthy();
+      expect(field?.props.machineId).toBe('machine-1');
+      // New Session's Machine picker lists the Machines; Automatic leads it.
+      expect(field?.props.defaultChoice.title).toBe(t('settingsVoice.local.executionMachine.autoTitle'));
     },
   );
 
   it.each(['dictation', 'advanced'] as const)(
-    'renders on the %s page for daemon-backed Dictation even when the conversation provider is machine-independent',
+    'renders on the %s page for daemon-backed Dictation with a realtime conversation provider',
     async (intent) => {
     const VoiceExecutionMachineSection = await loadSection();
     const voice = {
@@ -301,7 +337,7 @@ describe('VoiceExecutionMachineSection', () => {
       />,
     );
 
-      expect(screen.findAll((node) => node.type === DropdownMenu)).toHaveLength(1);
+      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
     },
   );
 
@@ -326,7 +362,7 @@ describe('VoiceExecutionMachineSection', () => {
       />,
     );
 
-    expect(screen.findAll((node) => node.type === DropdownMenu)).toHaveLength(0);
+    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(0);
   });
 
   it.each([
@@ -370,7 +406,7 @@ describe('VoiceExecutionMachineSection', () => {
         />,
       );
 
-      expect(screen.findAll((node) => node.type === DropdownMenu)).toHaveLength(1);
+      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
     },
   );
 
@@ -392,10 +428,10 @@ describe('VoiceExecutionMachineSection', () => {
         registry={agentRealtimeRegistry()}
       />,
     );
-    const dropdown = screen.findAll((node) => node.type === DropdownMenu)[0];
+    const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
     expect(dropdown).toBeTruthy();
-    dropdown?.props.onSelect('machine-1');
+    dropdown?.props.onSelectMachine(createMachineFixture({ id: 'machine-1' }));
     expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
       executionMachine: expect.objectContaining({ mode: 'fixed', machineId: 'machine-1' }),
     }));
@@ -410,9 +446,9 @@ describe('VoiceExecutionMachineSection', () => {
     const screen = await renderSettingsView(
       <VoiceExecutionMachineSection voice={voice} setVoice={setVoice} />,
     );
-    const dropdown = screen.findAll((node) => node.type === DropdownMenu)[0];
+    const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
-    dropdown?.props.onSelect('auto');
+    dropdown?.props.defaultChoice.onChoose();
     expect(useVoiceTargetStore.getState().autoTargetMachineByScope[accountSettingsScopeKeySuffix(scope)]).toBeNull();
 
     expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
@@ -423,13 +459,13 @@ describe('VoiceExecutionMachineSection', () => {
     }));
   });
 
-  it('labels the header chip with what it decides, beside the machine it names', async () => {
+  it('labels the field with what it decides, beside the machine it names', async () => {
     const voice = {
       ...localVoice('local_conversation'),
       executionMachine: { mode: 'fixed' as const, machineId: 'machine-1' },
     };
     const screen = await renderSettingsView(
-      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" presentation="chip" />,
+      <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />,
     );
 
     expect(screen.getTextContent()).toContain(t('settingsVoice.pages.conversations.runsOn'));
@@ -444,10 +480,10 @@ describe('VoiceExecutionMachineSection', () => {
     const screen = await renderSettingsView(
       <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />,
     );
-    const dropdown = screen.findAll((node) => node.type === DropdownMenu)[0];
+    const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
-    expect(dropdown?.props.itemTrigger.detailFormatter()).toBe(t('machine.unlistedMachine'));
-    expect(dropdown?.props.selectedId).toBe('missing-machine');
+    expect(dropdown?.props.machineName).toBe(t('machine.unlistedMachine'));
+    expect(dropdown?.props.machineId).toBe('missing-machine');
   });
 
   it('names the machine Automatic uses before any conversation has remembered one', async () => {
@@ -465,9 +501,9 @@ describe('VoiceExecutionMachineSection', () => {
     const screen = await renderSettingsView(
       <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} intent="advanced" />,
     );
-    const dropdown = screen.findAll((node) => node.type === DropdownMenu)[0];
+    const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
-    expect(dropdown?.props.itemTrigger.detailFormatter()).toBe(`${t('settingsVoice.local.executionMachine.autoTitle')} · Primary Mac`);
+    expect(dropdown?.props.defaultChoice.value).toBe(`${t('settingsVoice.local.executionMachine.autoTitle')} · Primary Mac`);
   });
 
   it('shows the sticky resolved machine in the Automatic selection', async () => {
@@ -480,9 +516,9 @@ describe('VoiceExecutionMachineSection', () => {
     const screen = await renderSettingsView(
       <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} />,
     );
-    const dropdown = screen.findAll((node) => node.type === DropdownMenu)[0];
+    const dropdown = screen.findAll((node) => node.type === SessionMachineField)[0];
 
-    expect(dropdown?.props.itemTrigger.detailFormatter()).toContain('Primary Mac');
+    expect(dropdown?.props.defaultChoice.value).toContain('Primary Mac');
   });
 
   it.each([
@@ -498,12 +534,13 @@ describe('VoiceExecutionMachineSection', () => {
       />,
     );
 
-    expect(screen.findAll((node) => node.type === DropdownMenu)).toHaveLength(expectedCount);
+    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(expectedCount);
   });
 
   it.each(['happier.voice.openai/realtime-openai', 'happier.voice.xai/realtime-grok'] as const)(
-    'does not render for the canonical credential-only %s BYO contribution',
+    'keeps the adapter Machine chooser reachable for %s with no usable Machine or saved credential source',
     async (providerId) => {
+      storage.getState().applyMachines([], true, { sourceServerId: account.scope.serverId, sourceAccountId: account.scope.accountId });
       const VoiceExecutionMachineSection = await loadSection();
       const screen = await renderSettingsView(
         <VoiceExecutionMachineSection
@@ -512,13 +549,13 @@ describe('VoiceExecutionMachineSection', () => {
         />,
       );
 
-      expect(screen.findAll((node) => node.type === DropdownMenu)).toHaveLength(0);
+      expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
     },
   );
 
   it.each([
     ['Connected Account', 'connectedAccount', 1],
-    ['SavedSecret', 'savedSecret', 0],
+    ['SavedSecret', 'savedSecret', 1],
   ] as const)('uses the selected %s source when projecting execution-machine visibility', async (_label, sourceKind, expectedCount) => {
     const { settingsParse } = await import('@/sync/domains/settings/settings');
     const {
@@ -571,22 +608,20 @@ describe('VoiceExecutionMachineSection', () => {
       const screen = await renderSettingsView(
         <VoiceExecutionMachineSection voice={selected.settings.voice} setVoice={setVoice} />,
       );
-      const dropdowns = screen.findAll((node) => node.type === DropdownMenu);
+      const dropdowns = screen.findAll((node) => node.type === SessionMachineField);
       expect(dropdowns).toHaveLength(expectedCount);
-      if (sourceKind === 'connectedAccount') {
-        const dropdown = dropdowns[0];
-        expect(dropdown).toBeTruthy();
-        dropdown?.props.onSelect('machine-1');
-        expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
-          executionMachine: expect.objectContaining({ mode: 'fixed', machineId: 'machine-1' }),
-        }));
-      }
+      const dropdown = dropdowns[0];
+      expect(dropdown).toBeTruthy();
+      dropdown?.props.onSelectMachine(createMachineFixture({ id: 'machine-1' }));
+      expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({
+        executionMachine: expect.objectContaining({ mode: 'fixed', machineId: 'machine-1' }),
+      }));
     } finally {
       storageBoundary.settings = null;
     }
   });
 
-  it('does not render for ElevenLabs credential or server-feature modes', async () => {
+  it('keeps the adapter Machine available for ElevenLabs credential and server-feature modes', async () => {
     const VoiceExecutionMachineSection = await loadSection();
     const envelope = voiceSettingsDefaults.providers['happier.voice.elevenlabs/realtime-elevenlabs'];
     const baseConfig = envelope?.config;
@@ -602,7 +637,7 @@ describe('VoiceExecutionMachineSection', () => {
             ...voiceSettingsDefaults.providers,
             'happier.voice.elevenlabs/realtime-elevenlabs': {
               schemaVersion: envelope?.schemaVersion ?? 2,
-              config: { ...config, billingMode },
+              config: { ...config, billingMode, agentId: 'agent-machine-picker' },
             },
           },
         }}
@@ -610,8 +645,8 @@ describe('VoiceExecutionMachineSection', () => {
       />,
     );
 
-    expect((await renderMode('byo')).findAll((node) => node.type === DropdownMenu)).toHaveLength(0);
-    expect((await renderMode('happier')).findAll((node) => node.type === DropdownMenu)).toHaveLength(0);
+    expect((await renderMode('byo')).findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
+    expect((await renderMode('happier')).findAll((node) => node.type === SessionMachineField)).toHaveLength(1);
   });
 
   it.each([
@@ -629,6 +664,6 @@ describe('VoiceExecutionMachineSection', () => {
       <VoiceExecutionMachineSection voice={voice} setVoice={() => {}} registry={modeRegistry()} />,
     );
 
-    expect(screen.findAll((node) => node.type === DropdownMenu)).toHaveLength(0);
+    expect(screen.findAll((node) => node.type === SessionMachineField)).toHaveLength(0);
   });
 });

@@ -8,16 +8,23 @@ type PresentationSource = Parameters<typeof resolveHomeEnrollmentPresentation>[0
 const DISPLAY_SOURCES: readonly PresentationSource[] = [
     ...(['generating', 'ready', 'adding', 'retryable_error', 'expired', 'invalid_request', 'update_required', 'succeeded'] as const)
         .map((phase) => ({ kind: 'trusted_home_display' as const, phase })),
-    ...(['generating', 'ready', 'adding', 'expired', 'invalid', 'update_required', 'succeeded'] as const)
+    ...(['generating', 'ready', 'adding', 'expired', 'invalid', 'pairing_disabled', 'code_generation_failed', 'succeeded'] as const)
         .map((phase) => ({ kind: 'requester_display' as const, phase })),
     { kind: 'requester_display', phase: 'retryable_error', partialCommit: false },
     { kind: 'requester_display', phase: 'retryable_error', partialCommit: true },
 ];
 const SCANNER_SOURCES: readonly PresentationSource[] = (['idle', 'requesting', 'securing'] as const)
     .map((phase) => ({ kind: 'scanner' as const, phase }));
-const TERMINAL_FAILURE_PHASES = new Set(['expired', 'invalid_request', 'update_required', 'partial_commit']);
+const TERMINAL_FAILURE_PHASES = new Set(['expired', 'invalid_request', 'update_required', 'partial_commit', 'pairing_disabled', 'code_generation_failed']);
 
 describe('resolveHomeEnrollmentPresentation', () => {
+    it('keeps invalid and expired links distinct from an unavailable sign-in method', () => {
+        const invalid = resolveHomeEnrollmentPresentation({ kind: 'scanner', phase: 'idle', result: 'invalid_request' });
+        const expired = resolveHomeEnrollmentPresentation({ kind: 'scanner', phase: 'idle', result: 'expired' });
+        expect(invalid).toMatchObject({ phase: 'invalid_request', primaryTranslationKey: 'terminal.invalidConnectionLinkDescription', activity: false });
+        expect(expired).toMatchObject({ phase: 'expired', primaryTranslationKey: 'connect.pairingQrExpired', activity: false });
+    });
+
     it('projects every surface phase onto the one semantic phase model', () => {
         const projected = [...DISPLAY_SOURCES, ...SCANNER_SOURCES].map((source) => [
             source, resolveHomeEnrollmentPresentation(source).phase,
@@ -45,17 +52,46 @@ describe('resolveHomeEnrollmentPresentation', () => {
         }
     });
 
-    it('offers a new QR only for an expired or invalid displayed code and no retry after a partial commit', () => {
+    it('offers a new QR only where one can work and no retry after a partial commit', () => {
         for (const source of DISPLAY_SOURCES) {
             const presentation = resolveHomeEnrollmentPresentation(source);
+            // An invalid request gets other sign-in options.
+            const invalidRequester = source.kind === 'requester_display' && source.phase === 'invalid';
             expect({ source, createNewQr: presentation.recoveryAction === 'create_new_qr' }).toEqual({
                 source,
-                createNewQr: presentation.phase === 'expired' || presentation.phase === 'invalid_request',
+                createNewQr: !invalidRequester
+                    && (presentation.phase === 'expired' || presentation.phase === 'invalid_request'),
             });
             if (presentation.phase === 'partial_commit') expect(presentation.recoveryAction).toBe('none');
         }
         expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'retryable_error', partialCommit: false }))
             .toMatchObject({ phase: 'retryable_error', recoveryAction: 'retry' });
+    });
+
+    it('distinguishes an invalid requester from unavailable QR sign-in', () => {
+        expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'invalid' })).toMatchObject({
+            phase: 'invalid_request',
+            primaryTranslationKey: 'errors.operationFailed',
+            recoveryAction: 'none',
+        });
+    });
+
+    it.each([
+        ['scanned', true, 'scan_new_code'],
+        ['scanned', false, 'scan_new_code'],
+        ['link', true, 'enter_new_link'],
+        ['link', false, 'scan_new_code'],
+    ] as const)('sends an expired %s code (link entry available: %s) to a new one, not back to the same one', (inviteOrigin, linkEntryAvailable, recoveryAction) => {
+        for (const direction of ['trusted_home_displays', 'requester_displays'] as const) {
+            expect(resolveHomeEnrollmentPresentation({
+                kind: 'scanner',
+                phase: 'idle',
+                direction,
+                result: 'expired',
+                inviteOrigin,
+                linkEntryAvailable,
+            })).toMatchObject({ phase: 'expired', recoveryAction });
+        }
     });
 
     it('keeps a terminal success authoritative over a later transient scanner phase', () => {
@@ -90,8 +126,8 @@ describe('resolveHomeEnrollmentPresentation', () => {
     // none may fall through to joiner/restore guidance.
     it.each([
         ['retryable_error', 'connect.requesterDeviceRetryBody', 'retry'],
-        ['wrong_target', 'connect.requesterDeviceWrongHomeBody', 'retry'],
-        ['expired', 'connect.requesterDeviceQrExpiredBody', 'retry'],
+        ['wrong_target', 'connect.requesterDeviceWrongHomeBody', 'scan_new_code'],
+        ['expired', 'connect.requesterDeviceQrExpiredBody', 'scan_new_code'],
         ['invalid_request', 'connect.requesterDeviceRequestInvalidBody', 'retry'],
     ] as const)('describes reverse-direction %s from the approving Home\'s perspective', (result, primaryTranslationKey, recoveryAction) => {
         const joinerPresentation = resolveHomeEnrollmentPresentation({
@@ -123,6 +159,22 @@ describe('resolveHomeEnrollmentPresentation', () => {
             recoveryAction: 'none',
             liveRegion: 'assertive',
         });
+    });
+
+    it('offers a new pasted link after a used link and retries only an eligible partial adoption', () => {
+        expect(resolveHomeEnrollmentPresentation({
+            kind: 'scanner',
+            phase: 'requesting',
+            result: 'already_requested',
+            inviteOrigin: 'link',
+            linkEntryAvailable: true,
+        }).recoveryAction).toBe('enter_new_link');
+        expect(resolveHomeEnrollmentPresentation({
+            kind: 'scanner',
+            phase: 'securing',
+            result: 'partial_commit',
+            canRetryRetainedHome: true,
+        }).recoveryAction).toBe('retry_retained_home');
     });
 });
 

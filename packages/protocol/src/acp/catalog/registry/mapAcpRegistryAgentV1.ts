@@ -3,6 +3,13 @@ import { deriveRegistrySourceIdV1 } from '../../../registries/registrySourcesV1.
 import { PinnedArchiveAssetsByPlatformSchema } from '../../../installables/sourceKind.js';
 import { AcpBackendDefinitionV1Schema, type AcpBackendDefinitionV1, type AcpBackendLaunchV1 } from '../settingsV1.js';
 
+/**
+ * The ACP Registry admits only single-colour icons: fill and stroke are `currentColor`, `none` or `inherit`
+ * (agentclientprotocol/registry CONTRIBUTING, "Icon Validation"). Its listings and the agents added from them are
+ * drawn in theme ink.
+ */
+export const ACP_REGISTRY_ICONS_MONOCHROME_V1 = true;
+
 /** One distribution choice for admission and previews; it never varies by machine. */
 export function selectAcpRegistryDistributionV1(distributions: AcpRegistryAgentV1['distributions']) {
   if (distributions.npm) return { kind: 'npm' as const, distribution: distributions.npm };
@@ -11,14 +18,18 @@ export function selectAcpRegistryDistributionV1(distributions: AcpRegistryAgentV
   return null;
 }
 
+/** Archive recognition shared by ACP mapping and platform-fit projection. */
+export function isAcpRegistryArchiveUrlV1(archiveUrl: string): boolean {
+  return /\.(?:zip|tar\.gz|tgz|tar\.xz|tar\.bz2|tbz2)$/i.test(new URL(archiveUrl).pathname);
+}
+
 /** The only ACP URL → archive/raw executable conversion, shared by mapping and platform fit. */
 export function mapAcpRegistryBinaryAssetsV1(
   binary: NonNullable<AcpRegistryAgentV1['distributions']['binary']>,
 ): ReturnType<typeof PinnedArchiveAssetsByPlatformSchema.safeParse> {
   return PinnedArchiveAssetsByPlatformSchema.safeParse(Object.fromEntries(Object.entries(binary).map(([platform, asset]) => [platform, {
     archiveUrl: asset.archiveUrl, ...(asset.sha256 ? { sha256: asset.sha256 } : {}),
-    // Upstream FORMAT.md also names .tbz2; both bzip2 aliases remain archives with unsupported extraction.
-    kind: /\.(?:zip|tar\.gz|tgz|tar\.xz|tar\.bz2|tbz2)$/i.test(new URL(asset.archiveUrl).pathname) ? 'archive' : 'executable',
+    kind: isAcpRegistryArchiveUrlV1(asset.archiveUrl) ? 'archive' : 'executable',
     executableSubpath: asset.command.replace(/\\/g, '/').replace(/^\.\//, ''), args: asset.args,
   }])));
 }

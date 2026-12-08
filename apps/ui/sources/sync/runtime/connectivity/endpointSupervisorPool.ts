@@ -1,5 +1,4 @@
 import type { ManagedConnectionState, ManagedEndpointSupervisor, ManagedEndpointSupervisorState, ManagedProbeReportScope } from '@happier-dev/connection-supervisor';
-import { AppState } from 'react-native';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -15,6 +14,7 @@ import {
     waitForServerReachable,
     type ServerReachabilityLease,
 } from './serverReachabilitySupervisorPool';
+import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type EndpointSupervisorKeyParams = Readonly<{
     serverId: string;
@@ -59,7 +59,7 @@ function registerRuntimeCleanupForTests(id: string, cleanup: () => Promise<void>
 }
 
 const entriesByKey = new Map<string, EndpointSupervisorPoolEntry>();
-let appStateSubscription: { remove: () => void } | null = null;
+let appStateSubscription: (() => void) | null = null;
 let visibilityDetach: (() => void) | null = null;
 
 function isAppActive(state: string): boolean {
@@ -81,10 +81,7 @@ function invalidateAllSupervisors(): void {
 function ensureAppStateSubscription(): void {
     if (appStateSubscription) return;
     try {
-        if (typeof AppState.addEventListener !== 'function') {
-            return;
-        }
-        appStateSubscription = AppState.addEventListener('change', (next: string) => {
+        appStateSubscription = subscribeAppStateChange((next: string) => {
             if (!isAppActive(next)) return;
             invalidateAllSupervisors();
         });
@@ -93,10 +90,11 @@ function ensureAppStateSubscription(): void {
     }
 }
 
-function ensureVisibilitySubscription(): void {
+function ensureForegroundSubscription(): void {
     if (visibilityDetach) return;
-    const doc = (globalThis as unknown as { document?: any }).document;
+    const doc = globalThis.document;
     if (!doc || typeof doc.addEventListener !== 'function' || typeof doc.removeEventListener !== 'function') {
+        ensureAppStateSubscription();
         return;
     }
 
@@ -123,7 +121,7 @@ function maybeDetachAppStateSubscription(): void {
     if (!appStateSubscription) return;
     if (entriesByKey.size > 0) return;
     try {
-        appStateSubscription.remove();
+        appStateSubscription();
     } catch {
         // ignore
     }
@@ -356,8 +354,7 @@ async function stopEntry(entry: EndpointSupervisorPoolEntry): Promise<void> {
 }
 
 export async function acquireEndpointSupervisor(params: AcquireEndpointSupervisorParams): Promise<EndpointSupervisorHandle> {
-    ensureAppStateSubscription();
-    ensureVisibilitySubscription();
+    ensureForegroundSubscription();
     const normalizedEndpoint = normalizeBaseUrl(params.endpoint);
     const key = buildKey({ serverId: params.serverId, endpoint: normalizedEndpoint });
     const tokenOverride = normalizeToken(params.tokenOverride);

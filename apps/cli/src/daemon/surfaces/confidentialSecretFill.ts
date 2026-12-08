@@ -1,19 +1,31 @@
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/protocol';
+import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
+import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { registerSensitiveDiagnosticValues, redactBugReportSensitiveText,
+  type SensitiveDiagnosticValuesLease } from '@happier-dev/protocol/bugs/reports/redaction';
+import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createSavedSecretMaterializerFromSnapshotV1, type SavedSecretResolutionFailureStatusV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretMaterializerV1, SavedSecretResolutionFailureStatusV1, SavedSecretResolutionV1 } from '@/settings/secrets/savedSecretCatalog';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionStatus } from "@/settings/secrets/hydrateSavedSecretCatalog";
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 
-/** A verified physical target retained only by the current confidential invocation. */
+/** A physical target retained only by the current invocation; delivery owns its final proof. */
 export type ConfidentialSecretFillTarget = Readonly<{
   /** Established only by the actual managed producer, never by public request data. */
   nativeObservation?: 'not_observable';
-  recheck(): Promise<boolean>;
   isSafe?(): Promise<boolean>;
-  fill(value: Uint8Array, signal?: AbortSignal, beforeDelivery?: () => Promise<boolean>): Promise<SecretFillSettlementV1>;
-  submit?(signal?: AbortSignal, beforeDelivery?: () => Promise<boolean>): Promise<NonNullable<Extract<SecretFillSettlementV1, { status: 'filled' }>['submit']>>;
+  fill(value: Uint8Array, signal?: AbortSignal): Promise<SecretFillSettlementV1>;
+  submit?(signal?: AbortSignal): Promise<NonNullable<Extract<SecretFillSettlementV1, { status: 'filled' }>['submit']>>;
   /** Cleanup does not release observation while the filled document can reveal material. */
   finish(): Promise<void>;
 }>;
@@ -27,20 +39,136 @@ const catalogRefusal: Record<SavedSecretResolutionFailureStatusV1, RefusalCode> 
   mode_incompatible: 'saved_secret_mode_incompatible', corrupt: 'saved_secret_corrupt',
 };
 
-/** The existing Saved Secret catalog is the material authority; the physical owner supplies its hold. */
-export function createConfidentialSecretFillExecutor(input: Readonly<{
+type ConfidentialMaterialOwner = Readonly<{
   expectedScopeKey: string;
-  /** Account whose existing snapshot/materializer this executor can consume. */
   expectedAccountId: string | null;
   serverId: string;
   machineId: string | (() => string | null);
   readHostIdentity?(signal?: AbortSignal): Promise<CurrentMachineExecutionOriginContext | null>;
   readAccountMode(signal?: AbortSignal): Promise<'plain' | 'e2ee'>;
+  secretSources?: TargetSecretSourcesV1;
+}>;
+
+/** Both private delivery forms consume exactly the same catalog/mode/revision decision. */
+function resolvePrivateChoice(materializer: SavedSecretMaterializerV1,
+  choice: PrivateSecretChoiceV1, mode: 'plain' | 'e2ee'):
+  Readonly<{ status: 'ready'; value: string }> | (Extract<SecretFillSettlementV1, { status: 'refused' }>
+    & Pick<Exclude<SavedSecretResolutionV1, { status: 'ready' }>, 'sourceFailure'>) {
+  if (choice.kind === 'once') return { status: 'ready', value: choice.value };
+  const inspection = materializer.inspect(choice.ref);
+  if (inspection.status !== 'ready') return { status: 'refused', code: catalogRefusal[inspection.status],
+    ...('sourceFailure' in inspection && inspection.sourceFailure ? { sourceFailure: inspection.sourceFailure } : {}) };
+  if (inspection.catalogFingerprint !== choice.fingerprint
+    || (choice.revision !== null && !materializer.matchesSharedResourceRevision(choice.ref, choice.revision))) {
+    return { status: 'refused', code: 'saved_secret_changed' };
+  }
+  if ((mode === 'plain' && inspection.storage === 'settings_encrypted')
+    || (mode === 'e2ee' && inspection.storage === 'settings_plain')) {
+    return { status: 'refused', code: 'saved_secret_mode_incompatible' };
+  }
+  const material = materializer.recheck(choice.ref, inspection.fingerprint);
+  return material.status === 'ready' ? { status: 'ready', value: material.value }
+    : { status: 'refused', code: catalogRefusal[material.status],
+      ...(material.sourceFailure ? { sourceFailure: material.sourceFailure } : {}) };
+}
+
+export type RequesterConfidentialActionInputsExecutor = (
+  args: Parameters<NonNullable<ActionExecutorDeps['confidentialActionInputs']>>[0],
+  operationContext?: SavedSecretOperationContextV1,
+) => Promise<ActionExecuteResult>;
+
+/** Materializes admitted secret leaves only in the real consumer's invocation memory. */
+export function createConfidentialActionInputsExecutor(input: ConfidentialMaterialOwner):
+  RequesterConfidentialActionInputsExecutor {
+  return async (args, requesterOperationContext) => {
+    const { continuation, context } = args;
+    const commandRequest = continuation.actionId === SECRET_REQUEST_ACTION_ID_V1;
+    const operationContext = commandRequest ? requesterOperationContext : undefined;
+    const references = continuation.choices.flatMap(({ choice }) => choice.kind === 'saved'
+      ? [{ ref: choice.ref, ...(choice.revision === null ? {} : { revision: choice.revision }) }] : []);
+    const failure = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
+    let privateInput: Record<string, unknown> = continuation.request;
+    const values: string[] = [];
+    let diagnosticLease: SensitiveDiagnosticValuesLease | undefined;
+    let issued = false;
+    try {
+      if (context.signal?.aborted) return failure('cancelled');
+      const ownerAccountId = operationContext ? readAccountIdFromToken(operationContext.credentials.token) : input.expectedAccountId;
+      if ((commandRequest || references.length > 0) && (!ownerAccountId || context.runtimeAccountId !== ownerAccountId)) {
+        return failure('saved_secret_forbidden');
+      }
+      const machineId = typeof input.machineId === 'function' ? input.machineId() : input.machineId;
+      if (continuation.machineId !== machineId) return failure('target_changed');
+      if (input.readHostIdentity) {
+        const identity = await input.readHostIdentity(context.signal);
+        if (!identity || identity.machineId !== machineId || identity.serverIdentityId !== context.serverIdentityId) {
+          return failure('target_changed');
+        }
+      } else if (continuation.serverId !== input.serverId) return failure('target_changed');
+      const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+      const mode = operationContext ? (await fetchAccountEncryptionCurrentness({
+        token: operationContext.credentials.token, credentials: operationContext.credentials,
+        serverBaseUrl: operationContext.serverHttpBaseUrl, signal: context.signal,
+      })).mode : await input.readAccountMode(context.signal);
+      if (mode !== continuation.accountEncryptionMode) return failure('saved_secret_mode_incompatible');
+      const expectedScopeKey = operationContext
+        ? resolveAccountSettingsScopeKeyForToken(operationContext.credentials.token) : input.expectedScopeKey;
+      let materializer: SavedSecretMaterializerV1 | undefined;
+      if (references.length > 0 || !commandRequest) {
+        const snapshot = references.length > 0
+          ? await refreshSavedSecretCatalogForOperation({ expectedScopeKey, references,
+              ...(operationContext ? { operationContext } : {}), ...(context.signal ? { signal: context.signal } : {}) })
+          : getActiveAccountSettingsSnapshot();
+        if (!snapshot || snapshot.scopeKey !== expectedScopeKey
+          || (!operationContext && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime)) return failure('approval_changed');
+        materializer = await acquireSavedSecretMaterializerForOperation({ snapshot, references,
+          ...(operationContext ? { operationContext } : input.secretSources ? { secretSources: input.secretSources } : {}),
+          ...(context.signal ? { signal: context.signal } : {}) });
+      }
+      if (context.signal?.aborted) return failure('cancelled');
+      for (const { path, choice } of continuation.choices) {
+        let value: string;
+        if (choice.kind === 'once') value = choice.value;
+        else {
+          if (!materializer) return failure('approval_changed');
+          const material = resolvePrivateChoice(materializer, choice, mode);
+          if (material.status !== 'ready') return material.sourceFailure
+            ? { ...failure(material.sourceFailure.code), details: { sourceFailure: material.sourceFailure } }
+            : failure(material.code);
+          value = material.value;
+        }
+        privateInput = writeInputPath(privateInput, path, value);
+        values.push(value);
+      }
+      diagnosticLease = registerSensitiveDiagnosticValues(values);
+      issued = true;
+      const result = await args.execute(privateInput);
+      // Preserve the protocol's envelope keys even when a selected short value
+      // matches one; all consumer data (including nested keys) is redacted.
+      const envelope = projectNativeJsonValueForTransport(result);
+      return ActionExecuteResultSchema.parse(Object.fromEntries(Object.entries(envelope ?? {})
+        .map(([key, value]) => [key, redactPluginInvocationResultData(value, redactBugReportSensitiveText)])));
+    } catch (error) {
+      if (!issued && error instanceof SavedSecretOperationAdmissionError) {
+        return failure(error.reason === 'reference_stale' ? 'saved_secret_changed'
+          : catalogRefusal[savedSecretOperationAdmissionStatus(error.reason)]);
+      }
+      return context.signal?.aborted ? failure('cancelled') : projectUnexpectedActionFailureV1(issued);
+    } finally {
+      privateInput = {};
+      for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
+      values.fill('');
+      diagnosticLease?.close();
+    }
+  };
+}
+
+/** The existing Saved Secret catalog is the material authority; the physical owner supplies its hold. */
+export function createConfidentialSecretFillExecutor(input: ConfidentialMaterialOwner & Readonly<{
   prepareTarget(args: Pick<ConfidentialFillArgs, 'actionId' | 'request' | 'context'>): Promise<ConfidentialSecretFillTarget | SecretFillSettlementV1>;
 }>): NonNullable<ActionExecutorDeps['confidentialSecretFill']> {
   return async (args) => {
     const machineId = typeof input.machineId === 'function' ? input.machineId() : input.machineId;
-    if (args.context.authority !== 'present_user') return refused('approval_required');
     // A personal reference is meaningful only in its deciding Account. Until a
     // requester-scoped catalog is supplied, never fall back to custodian material.
     if (args.choice.kind === 'saved'
@@ -73,7 +201,6 @@ export function createConfidentialSecretFillExecutor(input: Readonly<{
       if (!await hostIsCurrent()) return refused('target_changed');
       const mode = await input.readAccountMode(signal);
       if (mode !== args.accountEncryptionMode) return refused('saved_secret_mode_incompatible');
-      if (!currentSnapshot() || !await args.isCurrent()) return refused('approval_changed');
       const prepared = await input.prepareTarget({ actionId: args.actionId, request: args.request, context: args.context });
       if ('status' in prepared) return prepared;
       target = prepared;
@@ -81,60 +208,31 @@ export function createConfidentialSecretFillExecutor(input: Readonly<{
         return refused('observation_unavailable');
       }
       // Preparation has synchronously blocked and drained every unsafe observation before any material is resolved.
-      if (!currentSnapshot() || !await args.isCurrent() || !await target.recheck()) return refused('target_changed');
       if (args.choice.kind === 'saved') {
         await refreshSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
           references: [{ ref: args.choice.ref, ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }],
           ...(signal ? { signal } : {}) });
       }
       if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
-      if (!await args.isCurrent() || !await target.recheck()) return refused('target_changed');
-      if (await input.readAccountMode(signal) !== mode) return refused('saved_secret_mode_incompatible');
-      if (!await args.isCurrent()) return refused('approval_changed');
       const snapshot = currentSnapshot();
       if (!snapshot) return refused('approval_changed');
-      let value: string;
-      let savedMaterialFingerprint: string | null = null;
-      if (args.choice.kind === 'saved') {
-        const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot);
-        const inspection = materializer.inspect(args.choice.ref);
-        if (inspection.status !== 'ready') return refused(catalogRefusal[inspection.status]);
-        if (inspection.catalogFingerprint !== args.choice.fingerprint
-          || (args.choice.revision !== null && !materializer.matchesSharedResourceRevision(args.choice.ref, args.choice.revision))) {
-          return refused('saved_secret_changed');
-        }
-        if ((mode === 'plain' && inspection.storage === 'settings_encrypted')
-          || (mode === 'e2ee' && inspection.storage === 'settings_plain')) return refused('saved_secret_mode_incompatible');
-        savedMaterialFingerprint = inspection.fingerprint;
-        const material = materializer.recheck(args.choice.ref, savedMaterialFingerprint);
-        if (material.status !== 'ready') return refused(catalogRefusal[material.status]);
-        value = material.value;
-      } else value = args.choice.value;
-      bytes = Buffer.from(value, 'utf8');
-      value = '';
-      if (!currentSnapshot() || signal?.aborted) return { status: 'canceled', code: 'canceled' };
+      const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot,
+        ...(input.secretSources ? { secretSources: input.secretSources } : {}),
+        references: args.choice.kind === 'saved' ? [{ ref: args.choice.ref,
+          ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }] : [],
+        ...(signal ? { signal } : {}) });
+      const material = resolvePrivateChoice(materializer, args.choice, mode);
+      if (material.status !== 'ready') return refused(material.code);
+      bytes = Buffer.from(material.value, 'utf8');
+      if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
       issued = true;
-      const beforeDelivery = async () => {
-        if (signal?.aborted || await input.readAccountMode(signal) !== mode || !await args.isCurrent()) return false;
-        if (!await hostIsCurrent()) return false;
-        const latest = currentSnapshot();
-        if (!latest) return false;
-        if (args.choice.kind !== 'saved') return true;
-        const materializer = createSavedSecretMaterializerFromSnapshotV1(latest);
-        const inspection = materializer.inspect(args.choice.ref);
-        return inspection.status === 'ready' && inspection.catalogFingerprint === args.choice.fingerprint
-          && inspection.fingerprint === savedMaterialFingerprint
-          && (args.choice.revision === null || materializer.matchesSharedResourceRevision(args.choice.ref, args.choice.revision));
-      };
-      const filled = await target.fill(bytes, signal, beforeDelivery);
+      const filled = await target.fill(bytes, signal);
       if (filled.status !== 'filled' || !args.submit) return filled;
       try {
-        if (!args.request.submit || !target.submit || !currentSnapshot()
-          || !await args.isCurrent() || !await target.recheck()
-          || await input.readAccountMode(signal) !== mode) {
+        if (!args.request.submit || !target.submit || signal?.aborted) {
           return { ...filled, submit: { status: 'refused', code: 'submit_refused' } };
         }
-        return { ...filled, submit: await target.submit(signal, beforeDelivery) };
+        return { ...filled, submit: await target.submit(signal) };
       } catch {
         // A separately approved submit cannot erase the acknowledged fill. Its
         // unknown settlement is terminal too, never a reason to repeat either effect.

@@ -1,18 +1,25 @@
 import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
-import { deriveAccountScopedArtifactIdV1, resolveAccountScopedArtifactIdV1, type ArtifactIdScopeV1 } from '../artifacts/idScope.js';
+import type { ApprovalRequestConflictFieldV1 } from '../actions/actionExecutionResult.js';
+import { deriveAccountScopedArtifactIdV1, derivePrivateArtifactSourceIdV1, resolveAccountScopedArtifactIdV1, type ArtifactIdScopeV1 } from '../artifacts/idScope.js';
 import { encodeExternalActionResolvedTargetV1 } from '../actions/externalActionExecutionAuthorization.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { ManagedPowerInputV1Schema } from '../machines/managed/actionsV1.js';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1, type ApprovalArtifactHeaderV1 } from './approvalArtifactHeaderV1.js';
-import type { ApprovalRequest, ApprovalRequestV2 } from './approvalRequestV1.js';
+import { ApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, type ApprovalRequest, type CurrentApprovalRequest, type ApprovalRequestV2 } from './approvalRequestV1.js';
 import { settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
-import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
-import { targetActionApprovalSubjectsEqual } from './targetActionApprovalRequestTransition.js';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
+import { targetActionApprovalSubjectsEqual, settleTargetActionApprovalReplayInputs } from './targetActionApprovalRequestTransition.js';
+
+import { ApprovalRequestConflict, ApprovalRequestInvalid } from './creationErrors.js';
+
+export { ApprovalRequestConflict, ApprovalRequestInvalid } from './creationErrors.js';
 
 type StoredArtifact = Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown; access?: string }>;
-type CreationRequest = ApprovalRequest | TargetActionApprovalRequestV1;
+type CreationRequest = CurrentApprovalRequest | TargetActionApprovalRequestV1;
 type CapturedRequest = ApprovalRequestV2 | TargetActionApprovalRequestV1;
 
-function isTargetActionRequest(request: CreationRequest): request is TargetActionApprovalRequestV1 {
+function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
   return 'kind' in request && request.kind === 'plugin_target_action';
 }
 
@@ -21,25 +28,122 @@ function requestIdentity(request: CreationRequest): CapturedRequest | null {
   return request.executionOriginV1 ? request : null;
 }
 
-export class ApprovalRequestConflict extends Error {
-  readonly code = 'approval_request_conflict';
-  constructor() { super('approval_request_conflict'); }
+/** Identity of the installed policy's Ask, independent of the Sends that observe it. */
+export function deriveManagedStartApprovalRequestIdV1(input: Readonly<{
+  homeId: string; managedId: string; expectedRevision: number;
+}>): string {
+  return computeCanonicalDomainSeparatedHexDigest('happier.managed-machine.start-approval.v1',
+    [input.homeId, input.managedId, String(input.expectedRevision)]);
+}
+
+function isManagedStartPolicyRequest(request: CreationRequest): boolean {
+  if (isTargetActionRequest(request) || request.v !== 2 || request.actionId !== MANAGED_POWER_SET_ACTION_ID_V1
+    || request.approval?.flow !== 'blocking') return false;
+  const origin = request.executionOriginV1;
+  if (origin.authority !== 'account_automation' || origin.caller.kind !== 'host'
+    || origin.externalActionExecutionAuthorization || request.requesterConfirmation) return false;
+  const input = ManagedPowerInputV1Schema.safeParse(request.actionArgs);
+  return input.success && input.data.when === 'now' && (input.data.intent === 'start' || input.data.intent === 'resume')
+    && origin.requestId === deriveManagedStartApprovalRequestIdV1(input.data);
+}
+
+/** The next Ask, if a fresh Start attempt can follow this recorded refusal. */
+export function readManagedStartApprovalSuccessorSourceIdV1(artifactId: string,
+  request: Pick<ApprovalRequestV2, 'status' | 'execution'>): string | null {
+  return request.status === 'rejected' || request.status === 'canceled'
+    || (request.status === 'failed' && request.execution?.effectAttempted === false)
+    ? derivePrivateArtifactSourceIdV1(`managed-start-after:${artifactId}`, null) : null;
+}
+
+type PluginPublicationApprovalSubject = Readonly<{
+  home: string; accountId: string; machineId: string; pluginId: string; contributionLocalId: string;
+  actionId: RetainedPluginObligationActionId; localId: string; requestInputDigest: ApprovalRequestV2['requestInputDigest'];
+}>;
+/** Actions whose plugin caller retries one input-carried obligation (see `readRetainedPluginObligationKey`). */
+export const RETAINED_PLUGIN_OBLIGATION_ACTION_IDS = ['discussion.post', 'discussion.reply', 'automation.event.admit'] as const;
+type RetainedPluginObligationActionId = typeof RETAINED_PLUGIN_OBLIGATION_ACTION_IDS[number];
+function isRetainedPluginObligationActionId(actionId: string): actionId is RetainedPluginObligationActionId {
+  return (RETAINED_PLUGIN_OBLIGATION_ACTION_IDS as readonly string[]).includes(actionId);
+}
+
+/**
+ * The input-carried obligation key of an Action whose plugin caller retries
+ * one obligation: a Discussion publication's `localId`, or an Event
+ * occurrence (its event and occurrence id). Every other input still binds
+ * through the request input digest.
+ */
+function readRetainedPluginObligationKey(actionId: string, input: unknown): string | null {
+  if (!input || typeof input !== 'object') return null;
+  if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
+    // Attachment paths belong to this attempt's temporary files, not the retained obligation.
+    if ('attachmentSources' in input && Array.isArray(input.attachmentSources) && input.attachmentSources.length > 0) return null;
+    const localId = 'localId' in input ? input.localId : undefined;
+    return typeof localId === 'string' && localId.trim() ? localId : null;
+  }
+  if (actionId !== 'automation.event.admit') return null;
+  const eventRef = 'eventRef' in input ? input.eventRef : undefined;
+  const occurrenceId = 'occurrenceId' in input ? input.occurrenceId : undefined;
+  if (!eventRef || typeof eventRef !== 'object' || typeof occurrenceId !== 'string' || !occurrenceId) return null;
+  const pluginId = 'pluginId' in eventRef ? eventRef.pluginId : undefined;
+  const localId = 'localId' in eventRef ? eventRef.localId : undefined;
+  return typeof pluginId === 'string' && typeof localId === 'string'
+    ? JSON.stringify(['event_occurrence', pluginId, localId, occurrenceId]) : null;
+}
+
+/** A retained plugin obligation belongs to its input key, not its executable generation or attempt. */
+export function readPluginPublicationApprovalSubject(request: ApprovalRequest | TargetActionApprovalRequestV1): PluginPublicationApprovalSubject | null {
+  if (isTargetActionRequest(request) || request.v !== 2 || request.approval?.flow !== 'blocking') return null;
+  return readRetainedPluginObligationSubject(request);
+}
+
+function readRetainedPluginObligationSubject(request: Pick<Extract<ApprovalRequest, { v: 2 }>,
+  'actionId' | 'executionOriginV1' | 'actionArgs' | 'requestInputDigest' | 'settledReceiptV1'>): PluginPublicationApprovalSubject | null {
+  const actionId = request.actionId;
+  if (!isRetainedPluginObligationActionId(actionId)) return null;
+  const origin = request.executionOriginV1;
+  if (origin.surface !== 'plugin' || origin.authority !== 'account_automation' || origin.caller.kind !== 'plugin'
+    || !origin.accountId || !origin.machineId || !origin.caller.contributionLocalId
+    || origin.externalActionExecutionAuthorization || origin.discussionReplyReturn) return null;
+  const localId = request.settledReceiptV1
+    ? request.settledReceiptV1.pluginObligationKey ?? null
+    : readRetainedPluginObligationKey(actionId, request.actionArgs);
+  if (localId === null) return null;
+  return { home: origin.serverIdentityId ?? origin.serverId, accountId: origin.accountId, machineId: origin.machineId,
+    pluginId: origin.caller.pluginId, contributionLocalId: origin.caller.contributionLocalId,
+    actionId, localId, requestInputDigest: request.requestInputDigest };
 }
 
 /** Identity contains no Action operands, titles, or credential material. */
 function deriveApprovalRequestSourceId(request: CapturedRequest, accountId?: string | null): string {
   const origin = request.executionOriginV1;
-  if (!origin) throw new ApprovalRequestConflict();
+  if (!origin) throw new ApprovalRequestInvalid([{ code: 'custom', path: ['executionOriginV1'], message: 'Approval request identity requires its execution origin' }]);
+  return deriveApprovalRequestSourceIdForSubject(request, origin, readPluginPublicationApprovalSubject(request), accountId);
+}
+
+function deriveApprovalRequestSourceIdForSubject(request: CapturedRequest, origin: NonNullable<CapturedRequest['executionOriginV1']>,
+  publication: PluginPublicationApprovalSubject | null, accountId?: string | null): string {
   // Receipt execution placement, not the requesting Session or display header.
   const target = origin.target ?? (origin.machineId ? { kind: 'machine' as const, machineId: origin.machineId }
     : origin.sessionId ? { kind: 'session' as const, sessionId: origin.sessionId } : null);
+  return deriveApprovalRequestSourceIdFromIdentityV1({ homeId: origin.serverIdentityId ?? origin.serverId,
+    accountId: accountId ?? origin.accountId ?? '',
+    requesterId: request.requesterConfirmation?.requesterAccountId ?? origin.principalId ?? origin.accountId ?? '',
+    requestId: publication ? JSON.stringify(['plugin_publication', publication.pluginId, publication.contributionLocalId, publication.localId, publication.requestInputDigest]) : origin.requestId,
+    // The invocation that awaits this Ask names it: a contributed target Ask
+    // belongs to its `action.invoke` origin, as Home's Ask purpose and the
+    // original-Account observer derive it. Children carry derived request ids.
+    actionId: origin.actionId,
+    target });
+}
+
+/** Home and the Artifact creation owner share the same non-content identity. */
+export function deriveApprovalRequestSourceIdFromIdentityV1(input: Readonly<{
+  homeId: string; accountId: string; requesterId: string; requestId: string; actionId: string;
+  target: Parameters<typeof encodeExternalActionResolvedTargetV1>[0] | null;
+}>): string {
   const digest = computeCanonicalDomainSeparatedHexDigest('happier.approval.request-identity.v1', [
-    origin.serverIdentityId ?? origin.serverId,
-    accountId ?? origin.accountId ?? '',
-    request.requesterConfirmation?.requesterAccountId ?? origin.principalId ?? origin.accountId ?? '',
-    origin.requestId,
-    isTargetActionRequest(request) ? request.qualifiedActionId : request.actionId,
-    target ? encodeExternalActionResolvedTargetV1(target) : '',
+    input.homeId, input.accountId, input.requesterId, input.requestId, input.actionId,
+    input.target ? encodeExternalActionResolvedTargetV1(input.target) : '',
   ]);
   return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
@@ -55,42 +159,65 @@ function originSubject(executionOrigin: ApprovalRequestV2['executionOriginV1']) 
     ...(externalActionExecutionAuthorization ? { authorization: externalActionExecutionAuthorization.binding } : {}) };
 }
 
+function creationOriginSubject(request: ApprovalRequestV2) {
+  const origin = originSubject(request.executionOriginV1);
+  const publication = readPluginPublicationApprovalSubject(request);
+  if (!publication || origin.caller.kind !== 'plugin') return origin;
+  const { sourceCustody: _sourceCustody, ...caller } = origin.caller;
+  // Creation alone may transfer live custody. The stored origin and the later
+  // decision remain untouched; every other captured fact still compares exactly.
+  return { ...origin, requestId: publication.localId, caller };
+}
+
 /** Domain draft/install identity cannot substitute a captured request's operands. */
 export function assertApprovalRequestCreationBinding(request: ApprovalRequestV2, proposed: ApprovalRequestV2): void {
   // A terminal receipt no longer retains replay-only operands or its original
   // envelope. Compare the proposal through the same canonical settlement owner.
-  const subject = request.status === 'open' || request.status === 'approved' || request.status === 'executing'
-    ? proposed : settleApprovalRequestReplayInputs(proposed);
-  if (subject.v !== 2) throw new ApprovalRequestConflict();
-  if (request.actionId !== proposed.actionId
-    || request.requestInputDigest !== proposed.requestInputDigest
-    || !sameStrictJsonValue(request.actionArgs, subject.actionArgs)
-    || !sameStrictJsonValue(originSubject(request.executionOriginV1), originSubject(subject.executionOriginV1))
-    || !sameStrictJsonValue(request.requesterConfirmation ?? null, proposed.requesterConfirmation ?? null)
-    || !sameStrictJsonValue(request.createdBy, proposed.createdBy)) {
-    throw new ApprovalRequestConflict();
-  }
+  const pending = request.status === 'open' || request.status === 'approved' || request.status === 'executing';
+  const subject = pending ? proposed : settleApprovalRequestReplayInputs(proposed);
+  if (subject.v !== 2) throw new ApprovalRequestConflict(['v']);
+  // Report only field names: captured operands, origin proofs and credentials stay private.
+  const mismatches: ApprovalRequestConflictFieldV1[] = [];
+  if (request.actionId !== proposed.actionId) mismatches.push('actionId');
+  const expectedDigest = request.requestInputDigest === undefined ? proposed.requestInputDigest : subject.requestInputDigest;
+  if (request.requestInputDigest !== expectedDigest) mismatches.push('requestInputDigest');
+  if (request.deciderRequirement !== proposed.deciderRequirement) mismatches.push('deciderRequirement');
+  const sameArgs = (args: unknown) => sameStrictJsonValue(request.actionArgs, args, { omitUndefinedObjectMembers: true });
+  if (!sameArgs(subject.actionArgs) && (pending || !sameArgs(proposed.actionArgs)))
+    mismatches.push('actionArgs');
+  if (!sameStrictJsonValue(creationOriginSubject(request), creationOriginSubject(subject)))
+    mismatches.push('executionOriginV1');
+  if (!sameStrictJsonValue(request.requesterConfirmation ?? null, proposed.requesterConfirmation ?? null))
+    mismatches.push('requesterConfirmation');
+  if (!sameStrictJsonValue(request.createdBy, proposed.createdBy)) mismatches.push('createdBy');
+  if (mismatches.length > 0) throw new ApprovalRequestConflict(mismatches);
 }
 
 function rejoin(stored: StoredArtifact | null, proposed: CreationRequest): CreationRequest {
   const parsed = stored && typeof stored.body === 'string'
     ? approvalArtifactBodyMatchesHeaderV1(stored.header, stored.body) : null;
-  if (!parsed || stored?.access !== 'owner') throw new ApprovalRequestConflict();
+  if (!parsed || stored?.access !== 'owner') throw new ApprovalRequestInvalid([{ code: 'custom', path: [],
+    message: 'Approval creation requires a readable owned Artifact with a matching body and header' }]);
   if (isTargetActionRequest(proposed)) {
     const existing = parsed.family === 'target_action' ? parsed.request : null;
-    if (!existing?.executionOriginV1 || !proposed.executionOriginV1
-      || !sameStrictJsonValue(originSubject(existing.executionOriginV1), originSubject(proposed.executionOriginV1))
-      || !targetActionApprovalSubjectsEqual(existing, { ...proposed,
+    if (!existing?.executionOriginV1 || !proposed.executionOriginV1) throw new ApprovalRequestConflict();
+    const receipt = settleTargetActionApprovalReplayInputs(existing);
+    const subject = settleTargetActionApprovalReplayInputs(proposed, existing.status);
+    // Settlement preserves each origin's binding, erasing only its original envelope.
+    if (!sameStrictJsonValue(originSubject(receipt.executionOriginV1!), originSubject(subject.executionOriginV1!))
+      || !targetActionApprovalSubjectsEqual(receipt, { ...subject,
         createdAtMs: existing.createdAtMs, summary: existing.summary, detail: existing.detail,
+        inputFields: existing.inputFields,
         // Profile aliases are routing hints, not a second Home identity.
         ...(existing.replayPlacement && proposed.replayPlacement
           && existing.executionOriginV1.serverIdentityId
           && existing.executionOriginV1.serverIdentityId === proposed.executionOriginV1.serverIdentityId
           ? { replayPlacement: { ...proposed.replayPlacement, serverId: existing.replayPlacement.serverId } } : {}),
-        executionOriginV1: existing.executionOriginV1 })) throw new ApprovalRequestConflict();
+        executionOriginV1: receipt.executionOriginV1 })) throw new ApprovalRequestConflict();
     return existing;
   }
-  const request = parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+  const request = parsed?.family === 'built_in' && parsed.request.v === 2
+    && !isHistoricalPublishApprovalRequestV2(parsed.request) ? parsed.request : null;
   if (!request || proposed.v !== 2) throw new ApprovalRequestConflict();
   assertApprovalRequestCreationBinding(request, proposed);
   return request;
@@ -116,27 +243,47 @@ async function readExisting(read: (artifactId: string) => Promise<StoredArtifact
  * create is the atomic winner; its opened stored bytes bind every rejoin.
  * There is no inventory scan or process-local deduplication state.
  */
-type CreationInput<Request extends CreationRequest> = Readonly<{
+type CreationInput<Request extends ApprovalRequest | TargetActionApprovalRequestV1> = Readonly<{
   request: Request;
   accountId?: string | null;
   serverId?: string | null;
   newId: () => string;
   read: (artifactId: string) => Promise<StoredArtifact | null>;
+  readMany?: (artifactIds: readonly string[]) => Promise<readonly PromiseSettledResult<StoredArtifact | null>[]>;
   create: (artifactId: string, header: ApprovalArtifactHeaderV1, body: string, idScope?: ArtifactIdScopeV1) => Promise<StoredArtifact | void>;
 }>;
 
-export function createApprovalRequestArtifact(input: CreationInput<ApprovalRequest>): Promise<Readonly<{ artifactId: string; request: ApprovalRequest }>>;
+export function createApprovalRequestArtifact(input: CreationInput<ApprovalRequest>): Promise<Readonly<{ artifactId: string; request: CurrentApprovalRequest }>>;
 export function createApprovalRequestArtifact(input: CreationInput<TargetActionApprovalRequestV1>): Promise<Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>>;
-export async function createApprovalRequestArtifact(input: CreationInput<CreationRequest>): Promise<Readonly<{ artifactId: string; request: CreationRequest }>> {
-  const { request } = input;
+export async function createApprovalRequestArtifact(input: CreationInput<ApprovalRequest | TargetActionApprovalRequestV1>): Promise<Readonly<{ artifactId: string; request: CreationRequest }>> {
+  const parsed = isTargetActionRequest(input.request)
+    ? TargetActionApprovalRequestV1Schema.safeParse(input.request)
+    : ApprovalRequestSchema.safeParse(input.request);
+  if (!parsed.success) throw new ApprovalRequestInvalid(parsed.error.issues);
+  const request = parsed.data;
   const identity = requestIdentity(request);
-  const resolved = identity ? await resolveAccountScopedArtifactIdV1({
-    accountId: input.accountId ?? identity.executionOriginV1?.accountId ?? '',
-    sourceId: deriveApprovalRequestSourceId(identity, input.accountId),
-    read: artifactId => readExisting(input.read, artifactId),
+  const accountId = input.accountId ?? identity?.executionOriginV1?.accountId ?? '';
+  const identityReads = {
+    read: (artifactId: string) => readExisting(input.read, artifactId),
+    readMany: input.readMany,
+  };
+  let resolved = identity ? await resolveAccountScopedArtifactIdV1({
+    accountId, sourceId: deriveApprovalRequestSourceId(identity, input.accountId), ...identityReads,
   }) : { artifactId: input.newId(), idScope: undefined, artifact: null };
+  const managedStart = isManagedStartPolicyRequest(request);
+  while (resolved.artifact) {
+    const existing = rejoin(resolved.artifact, request);
+    // A fresh attempt after refusal can ask again. A Send already waiting
+    // on the same attempt consumes that refusal from the captured record.
+    const sourceId = managedStart && !isTargetActionRequest(existing) && existing.v === 2
+      && existing.updatedAtMs < request.createdAtMs
+      ? readManagedStartApprovalSuccessorSourceIdV1(resolved.artifactId, existing) : null;
+    if (!sourceId) {
+      return { artifactId: resolved.artifactId, request: existing };
+    }
+    resolved = await resolveAccountScopedArtifactIdV1({ accountId, sourceId, ...identityReads });
+  }
   const { artifactId, idScope } = resolved;
-  if (resolved.artifact) return { artifactId, request: rejoin(resolved.artifact, request) };
   let created: StoredArtifact | void = undefined;
   try {
     const header = isTargetActionRequest(request) ? buildTargetActionApprovalArtifactHeaderV1(request)

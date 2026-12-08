@@ -1,9 +1,9 @@
 import React from 'react';
 
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunStartRequestV1, type WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
     resolveWorkflowProblemPresentation,
@@ -16,11 +16,15 @@ import {
     type TransientCommandState,
 } from '@/hooks/ui/useTransientCommandAcknowledgement';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { resolveMachinePool } from '@/sync/ops/machinePools';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
@@ -46,6 +50,9 @@ export type WorkflowRunNowRequest = Readonly<{
     runId?: string;
     source: WorkflowRunStartRequestV1['source'];
     metadata?: WorkflowRunStartRequestV1['metadata'];
+    subject?: WorkflowRunStartRequestV1['subject'];
+    /** Immutable birth relationship for a Machine created for this task. */
+    managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
@@ -58,8 +65,11 @@ export type WorkflowRunNowRequest = Readonly<{
     onComplete?: WorkflowRunStartRequestV1['onComplete'];
     /** Exact committed Discussion question; admission derives its frontier. */
     origin?: WorkflowRunStartRequestV1['origin'];
-    /** Exact page-selected project, stamped as host context rather than Action input. */
-    project?: WorkflowProjectTargetV1;
+    /**
+     * Exact page-selected "Runs on", stamped as host context rather than Action input. A pool
+     * resolves to one Machine through the pool placement owner once, before admission.
+     */
+    project?: WorkflowRunsOnTargetV1;
     /**
      * The definition the person reviewed when the source names it only by
      * reference (a saved revision or a catalog entry). It is never sent; it is
@@ -100,6 +110,9 @@ export type WorkflowRunNowController = Readonly<{
      * surface's current values, so a review must show this one.
      */
     retainedRequest: WorkflowRunNowRetainedRequest | null;
+    /** Authored review custody; reads/writes do not publish Account-wide render updates. */
+    reviewedSetup: () => WorkflowReviewedSetup | null;
+    retainReviewedSetup: (setup: WorkflowReviewedSetup) => void;
     /**
      * Admits the reviewed draft and returns the exact admitted handle, so the
      * caller navigates to the Run the server settled rather than guessing it
@@ -117,13 +130,30 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string }>) {
+/** A pool "Runs on" picks its Machine once per Run id; a retry re-sends the retained request. */
+async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
+    lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>> {
+    const project = request.project;
+    if (project === undefined) return { ...request, project };
+    if (!('pool' in project)) return { ...request, project: resolveWorkflowProjectTargetMachineV1(project) };
+    const resolved = await resolveMachinePool(lifetime.scope.serverId,
+        { poolId: project.pool.poolId, requestKey: request.runId, purpose: 'session' },
+        { expectedAccountId: lifetime.scope.accountId });
+    if (resolved.kind !== 'resolved') {
+        throw new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable', rawDetails: { reason: resolved.reason } });
+    }
+    return { ...request, project: { machineId: resolved.machineId, directory: project.directory } };
+}
+
+function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>) {
     // Retain the exact transport snapshot, including permissive ingress data,
     // rather than the composer's mutable objects across an unknown outcome.
     const input = WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({
         runId: request.runId,
         source: request.source,
+        ...(request.subject === undefined ? {} : { subject: request.subject }),
         ...(request.metadata === undefined ? {} : { metadata: request.metadata }),
+        ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
         ...(request.roleOverrides === undefined ? {} : { roleOverrides: request.roleOverrides }),
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'
@@ -168,26 +198,56 @@ type PendingAdmission = {
     unresolved: boolean;
 };
 
+/** Data authored in Start; origin adapters and presentation lifetimes are acquired anew on mount. */
+export type WorkflowReviewedSetup = Readonly<{
+    source: WorkflowRunStartRequestV1['source'];
+    retainedDraft: string;
+    values: Readonly<Record<string, JsonValue | undefined>>;
+    rawTextValues: Readonly<Record<string, string>>;
+    roleOverrides?: Readonly<WorkflowRunStartRequestV1['roleOverrides']>;
+    visibleTeamId?: string;
+}>;
+
+type StartIntent = {
+    admission?: PendingAdmission;
+    reviewedSetup?: WorkflowReviewedSetup;
+};
+
 /**
  * Reviewed requests outlive a route, just as the shared transient-command guard
- * does. Only pending/unknown admission data stays here, until settlement or the
- * captured Account's retirement; this is neither a Run cache nor reload custody.
+ * does. Reviewed setup and pending/unknown admission data stay here until acceptance
+ * or the captured Account's retirement; this is neither a Run cache nor reload custody.
  */
 const admissionsByAccount = new Map<string, ReturnType<typeof createAdmissionState>>();
 
 function createAdmissionState() {
-    const byIntent = new Map<string, PendingAdmission>();
+    const byIntent = new Map<string, StartIntent>();
     const byRunId = new Map<string, PendingAdmission>();
     const refusals = new Map<string, WorkflowProblemPresentation>();
-    const listeners = new Set<() => void>();
-    let version = 0;
+    const listeners = new Map<string, Set<() => void>>();
+    const versions = new Map<string, number>();
+    const publish = (key: string) => {
+        versions.set(key, (versions.get(key) ?? 0) + 1);
+        for (const listener of listeners.get(key) ?? []) listener();
+    };
     return {
         byIntent, byRunId, refusals,
         activeLifetime: null as ActiveServerAccountScopeLifetime | null,
-        subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-        snapshot: () => version,
-        publish: () => { version++; for (const listener of listeners) listener(); },
-        clear: () => { byIntent.clear(); byRunId.clear(); refusals.clear(); version++; for (const listener of listeners) listener(); },
+        subscribe: (key: string, listener: () => void) => {
+            let current = listeners.get(key);
+            if (!current) { current = new Set(); listeners.set(key, current); }
+            current.add(listener);
+            return () => {
+                current.delete(listener);
+                if (current.size === 0) listeners.delete(key);
+            };
+        },
+        snapshot: (key: string) => versions.get(key) ?? 0,
+        publish,
+        clear: () => {
+            byIntent.clear(); byRunId.clear(); refusals.clear();
+            for (const key of listeners.keys()) publish(key);
+        },
     };
 }
 
@@ -240,7 +300,7 @@ async function reconcileWorkflowRunStart(
 ): Promise<WorkflowRunStartResultV1> {
     try {
         const detail = await callWorkflowAction({
-            actionId: 'workflow.run.get', input: { runId: request.input.runId },
+            actionId: 'workflow.run.get', input: { runId: request.input.runId, includeUsage: false },
             parseResult: (value) => WorkflowRunGetResultV1Schema.parse(value),
             fallbackMessage: 'Workflow admission outcome unavailable',
             accountLifetime: lifetime,
@@ -272,21 +332,28 @@ export function useWorkflowRunNowController(
     intentKey?: string,
 ): WorkflowRunNowController {
     const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
-    const command = useTransientCommandAcknowledgement<WorkflowRunStartResultV1>('workflow.runNow', lifetime);
     const instanceKey = React.useId();
     const key = intentKey ?? instanceKey;
     const state = lifetime?.isCurrent() ? admissionStateFor(lifetime) : EMPTY_ADMISSION_STATE;
-    React.useSyncExternalStore(state.subscribe, state.snapshot, state.snapshot);
+    const subscribe = React.useCallback((listener: () => void) => state.subscribe(key, listener), [key, state]);
+    const snapshot = React.useCallback(() => state.snapshot(key), [key, state]);
+    React.useSyncExternalStore(subscribe, snapshot, snapshot);
+    const pendingAdmission = state.byIntent.get(key)?.admission;
+    const pendingRunId = pendingAdmission?.runId ?? null;
+    const command = useTransientCommandAcknowledgement<WorkflowRunStartResultV1>('workflow.runNow', lifetime, pendingRunId);
     const clearRefusal = React.useCallback(() => {
-        if (state.refusals.delete(key)) state.publish();
+        if (state.refusals.delete(key)) state.publish(key);
     }, [key, state]);
     React.useEffect(() => () => {
         // A known refusal is presentation-local. Unknown custody remains
         // recoverable when this source is opened again under the same Account.
-        if (!state.byIntent.has(key)) state.refusals.delete(key);
-    }, [key, state]);
-    const pendingAdmission = state.byIntent.get(key);
-    const pendingRunId = pendingAdmission?.runId ?? null;
+        const intent = state.byIntent.get(key);
+        if (!intent?.admission) {
+            state.refusals.delete(key);
+            // Direct instance consumers have no remount identity to rejoin.
+            if (intentKey === undefined) state.byIntent.delete(key);
+        }
+    }, [intentKey, key, state]);
     const retained = pendingAdmission?.request;
     const retainedUnresolved = pendingAdmission?.unresolved === true;
     const retainedRequest = React.useMemo(() => projectRetainedRequest(retained, retainedUnresolved), [retained, retainedUnresolved]);
@@ -303,6 +370,13 @@ export function useWorkflowRunNowController(
     return React.useMemo(() => ({
         pendingRunId,
         retainedRequest,
+        reviewedSetup: () => state.byIntent.get(key)?.reviewedSetup ?? null,
+        retainReviewedSetup: (setup) => {
+            if (!lifetime?.isCurrent()) return;
+            const intent = state.byIntent.get(key) ?? {};
+            intent.reviewedSetup = setup;
+            state.byIntent.set(key, intent);
+        },
         stateFor: command.stateFor,
         isPending: (runId) => {
             const state = command.stateFor(runId);
@@ -322,16 +396,18 @@ export function useWorkflowRunNowController(
             if (requestLifetime === null || !requestLifetime.isCurrent()) return null;
             const requestState = admissionStateFor(requestLifetime);
             requestState.refusals.delete(key);
-            const admission = (intentKey !== undefined || request.runId === undefined ? requestState.byIntent.get(key) : undefined)
+            const intent = requestState.byIntent.get(key) ?? {};
+            const admission = (intentKey !== undefined || request.runId === undefined ? intent.admission : undefined)
                 ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId))
                 ?? { runId: request.runId ?? randomUUID(), request: null, unresolved: false };
-            requestState.byIntent.set(key, admission);
+            intent.admission = admission;
+            requestState.byIntent.set(key, intent);
             requestState.byRunId.set(admission.runId, admission);
-            requestState.publish();
+            requestState.publish(key);
             const runId = admission.runId;
             const canPresentRefusal = () => requestLifetime.isCurrent()
                 && request.isInvocationCurrent?.() !== false
-                && requestState.byIntent.get(key) === admission;
+                && requestState.byIntent.get(key)?.admission === admission;
             let didSubmit = false;
             let accepted = false;
             let submitted: PreparedWorkflowRunNowRequest | null = null;
@@ -339,13 +415,14 @@ export function useWorkflowRunNowController(
                 commandId: runId,
                 submit: async () => {
                     didSubmit = true;
-                    submitted = admission.request ?? prepareWorkflowRunNowRequest({
+                    submitted = admission.request ?? prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
                         ...('prepareRequest' in request ? await request.prepareRequest(runId) : request), runId,
-                    });
+                    }, requestLifetime));
                     if (admission.request !== submitted) {
                         admission.request = submitted;
-                        requestState.publish();
+                        requestState.publish(key);
                     }
+                    syncReliabilityTelemetry.record('ui.workflowRun.dispatch', { runId: submitted.input.runId });
                     try { return await startWorkflowRun(submitted, requestLifetime); }
                     catch (error) {
                         if (error instanceof WorkflowActionError && error.code === 'workflow_outcome_unresolved') {
@@ -363,7 +440,7 @@ export function useWorkflowRunNowController(
                         catch (error) {
                             if (canPresentRefusal() && requestState.byRunId.get(runId) === admission) {
                                 requestState.refusals.set(key, resolveWorkflowProblemPresentation(unresolvedAdmission()));
-                                requestState.publish();
+                                requestState.publish(key);
                             }
                             throw error;
                         }
@@ -388,10 +465,13 @@ export function useWorkflowRunNowController(
                     // The Automation formatter knows no workflow code, so every
                     // admission refusal — no access, a conflicting rejoin, a
                     // definition that needs repair — read as one generic sentence.
-                    const problem = resolveWorkflowProblemPresentation(admission.unresolved ? unresolvedAdmission() : error);
+                    const machineId = submitted?.context?.externalActionTarget?.machineId;
+                    const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
+                    const problem = resolveWorkflowProblemPresentation(admission.unresolved ? unresolvedAdmission() : error,
+                        undefined, { machineName: machine ? getMachineDisplayName(machine) : null });
                     if (request.refusal === 'inline') {
                         requestState.refusals.set(key, problem);
-                        requestState.publish();
+                        requestState.publish(key);
                     }
                     else await Modal.alert(problem.title, problem.message);
                 },
@@ -400,21 +480,25 @@ export function useWorkflowRunNowController(
             if (canPresentRefusal() && admission.unresolved && state === 'idle' && requestState.byRunId.get(runId) === admission
                 && requestState.refusals.get(key)?.code !== 'workflow_outcome_unresolved') {
                 requestState.refusals.set(key, resolveWorkflowProblemPresentation(unresolvedAdmission()));
-                requestState.publish();
+                requestState.publish(key);
             }
             // A duplicate press returns null while the first is still pending;
             // only acceptance, a definitive refusal or retired scope releases its id.
             if (didSubmit && !admission.unresolved && state !== 'submitting' && state !== 'reconciling') {
                 requestState.byRunId.delete(runId);
                 for (const [intent, pending] of requestState.byIntent) {
-                    if (pending === admission) {
-                        requestState.byIntent.delete(intent);
-                        if (accepted) requestState.refusals.delete(intent);
+                    if (pending.admission === admission) {
+                        delete pending.admission;
+                        if (accepted) {
+                            delete pending.reviewedSetup;
+                            requestState.refusals.delete(intent);
+                        }
+                        if (!pending.reviewedSetup) requestState.byIntent.delete(intent);
+                        requestState.publish(intent);
                     }
                 }
-                requestState.publish();
             }
             return result;
         },
-    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingRunId, refusal, retainedRequest]);
+    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingRunId, refusal, retainedRequest, state]);
 }

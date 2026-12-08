@@ -1,0 +1,264 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { checkArtifactStorageBudgetInTx } from "@/app/artifacts/artifactStorageService";
+import { readAccountBackupVaultInTx, writeVerifiedAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
+import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
+import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+
+import { billingRoutes } from "./registerBillingRoutes";
+
+const GB = 1_000_000_000;
+const BASE_STORAGE_BYTES = 500_000_000;
+const VAULT_100GB_PRODUCT_ID = "11111111-1111-4111-8111-111111111101";
+const VAULT_500GB_PRODUCT_ID = "11111111-1111-4111-8111-111111111105";
+const WEBHOOK_KEY = Buffer.from("backup-vault-webhook-key");
+const WEBHOOK_SECRET = `whsec_${WEBHOOK_KEY.toString("base64")}`;
+const CHECKOUT_URL = "https://buy.polar.sh/backup-vault-session";
+
+function signedWebhookHeaders(body: string, id = `msg_${randomUUID()}`) {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", WEBHOOK_KEY).update(`${id}.${timestamp}.${body}`).digest("base64");
+    return { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}` };
+}
+
+describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitlement, isolated from Artifact storage)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-backup-vault-" });
+    }, 120_000);
+
+    beforeEach(() => {
+        harness.resetEnv();
+    });
+
+    afterAll(async () => {
+        await harness?.close();
+    });
+
+    it("admits web checkout without a mailbox and reconciles monthly Backup Vault entitlement independently of Artifact storage", async () => {
+        const checkoutId = randomUUID();
+        let providerCheckout: Record<string, unknown> = {};
+        const subscriptions: Array<Record<string, unknown>> = [];
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
+                return Response.json({ url: CHECKOUT_URL });
+            }
+            if (url.pathname === `/v1/checkouts/${checkoutId}`) return Response.json(providerCheckout);
+            if (url.pathname === "/v1/subscriptions/") {
+                const ref = url.searchParams.get("metadata[reference_id]");
+                const items = subscriptions.filter(item => (item.metadata as { reference_id?: string } | undefined)?.reference_id === ref);
+                return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
+            }
+            if (url.pathname === "/v1/orders/") {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            return new Response("{}", { status: 404 });
+        });
+
+        const env = {
+            POLAR_ACCESS_TOKEN: "polar_oat_vault_test",
+            POLAR_WEBHOOK_SECRET: WEBHOOK_SECRET,
+            HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES: String(BASE_STORAGE_BYTES),
+            HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1),
+            HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({
+                v: 1,
+                tiers: [
+                    { id: "vault_100gb", storageBytes: 100 * GB, polarProductId: VAULT_100GB_PRODUCT_ID, amountMinor: 500, currency: "usd" },
+                    { id: "vault_500gb", storageBytes: 500 * GB, polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
+                ],
+            }),
+        };
+        Object.assign(process.env, env);
+        const vaultConfig = readBackupVaultConfig(env);
+        if (!vaultConfig.ok || !vaultConfig.config) throw new Error("expected valid vault config");
+
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl });
+        registerAccountPlanRoute(app);
+        try {
+            const account = await db.account.create({ data: { id: '91af2c4a-0fda-4a80-b770-1d42289634c0', publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+            const headers = { "x-test-user-id": account.id };
+            const webReturnUrl = "https://app.happier.dev/settings/plan";
+
+            // 1. Web-only checkout compliance (Apple 3.1.1) + SKU validation
+            const nativeRefusal = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "backup_vault:vault_100gb", returnUrl: "happier://settings/plan" },
+            });
+            expect(nativeRefusal.statusCode).toBe(400);
+            expect(nativeRefusal.json()).toEqual({ error: "web_checkout_required" });
+
+            expect((await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "backup_vault:vault_100gb", amountCents: 500, returnUrl: webReturnUrl },
+            })).statusCode).toBe(400);
+            expect((await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "backup_vault:vault_999gb", returnUrl: webReturnUrl },
+            })).statusCode).toBe(404);
+
+            const checkout = await app.inject({
+                method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "backup_vault:vault_100gb", returnUrl: webReturnUrl },
+            });
+            expect(checkout.statusCode, checkout.body).toBe(200);
+            expect(checkout.json()).toEqual({ url: CHECKOUT_URL });
+            expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
+                products: [VAULT_100GB_PRODUCT_ID],
+                external_customer_id: account.id,
+                metadata: { reference_id: account.id },
+                success_url: `${webReturnUrl}?vaultCheckoutId={CHECKOUT_ID}`,
+            });
+
+            const readCheckout = (userId = account.id) => app.inject({
+                method: 'GET', url: `/v1/billing/backup-vault/checkout/${checkoutId}`, headers: { 'x-test-user-id': userId },
+            });
+            providerCheckout = {
+                status: 'succeeded', product_id: VAULT_100GB_PRODUCT_ID,
+                external_customer_id: account.id, customer_email: 'Vault.Buyer@example.test',
+            };
+            const receipt = await readCheckout();
+            expect(receipt.statusCode, receipt.body).toBe(200);
+            expect(receipt.headers['cache-control']).toBe('no-store');
+            expect(receipt.json()).toEqual({ email: 'Vault.Buyer@example.test' });
+            expect(await db.accountEmail.count({ where: { accountId: account.id } })).toBe(0);
+
+            const other = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+            expect((await readCheckout(other.id)).statusCode).toBe(404);
+            providerCheckout.status = 'confirmed';
+            expect((await readCheckout()).statusCode).toBe(404);
+            providerCheckout.status = 'succeeded';
+            providerCheckout.product_id = randomUUID();
+            expect((await readCheckout()).statusCode).toBe(404);
+            providerCheckout.product_id = VAULT_100GB_PRODUCT_ID;
+            await db.accountEmail.create({ data: { accountId: account.id,
+                address: 'known@example.test', normalizedEmail: 'known@example.test' } });
+            expect((await readCheckout()).statusCode).toBe(404);
+
+            const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
+                method: "GET", url: "/v1/account/plan", headers,
+            })).json());
+            const readVault = () => inTx(tx => readAccountBackupVaultInTx(tx, account.id, vaultConfig.config));
+            const deliverWebhook = async () => {
+                const payload = JSON.stringify({ type: "subscription.updated", data: { metadata: { reference_id: account.id } } });
+                return await app.inject({ method: "POST", url: "/v1/billing/polar", payload, headers: signedWebhookHeaders(payload) });
+            };
+
+            // 2. Yearly and missing-interval Backup Vault subscriptions must NOT grant entitlement
+            subscriptions.push(
+                { id: "sub_vault_yearly", status: "active", product_id: VAULT_100GB_PRODUCT_ID, recurring_interval: "year", metadata: { reference_id: account.id } },
+                { id: "sub_vault_missing", status: "active", product_id: VAULT_100GB_PRODUCT_ID, metadata: { reference_id: account.id } },
+            );
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toBeNull();
+            subscriptions.length = 0;
+
+            // 3. Active monthly 100 GB Backup Vault grants dedicated vault entitlement WITHOUT inflating Artifact storage quota
+            const vault100 = {
+                id: "sub_vault_100", status: "active", product_id: VAULT_100GB_PRODUCT_ID,
+                recurring_interval: "month", metadata: { reference_id: account.id },
+            };
+            subscriptions.push(vault100);
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
+            const artifactOverBase = await inTx(tx => checkArtifactStorageBudgetInTx(tx, {
+                accountId: account.id, nextKind: "backup.snapshot", freshCreate: true, nextHeaderBytes: 0, nextBodyBytes: 10 * GB,
+            }));
+            expect(artifactOverBase).not.toBeNull();
+
+            // A provider-side product replacement can arrive before this Home knows its new ID.
+            vault100.product_id = "33333333-3333-4333-8333-333333333301";
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
+            const legacyGrant = {
+                productId: VAULT_100GB_PRODUCT_ID, tierId: "vault_100gb", storageBytes: 100 * GB,
+            } as const;
+            await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, account.id, legacyGrant));
+            const replacementProductId = "33333333-3333-4333-8333-333333333301";
+            vault100.product_id = replacementProductId;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toEqual(legacyGrant);
+            vault100.product_id = VAULT_100GB_PRODUCT_ID;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
+            // A catalog price/product change cannot revoke a previously verified, still-live Vault.
+            const originalVaultConfig = env.HAPPIER_BACKUP_VAULT__CONFIG;
+            env.HAPPIER_BACKUP_VAULT__CONFIG = JSON.stringify({
+                v: 1,
+                tiers: [
+                    { id: "vault_100gb", storageBytes: 100 * GB,
+                        polarProductId: "22222222-2222-4222-8222-222222222201", amountMinor: 600, currency: "usd" },
+                    { id: "vault_500gb", storageBytes: 500 * GB,
+                        polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
+                ],
+            });
+            const changedConfig = readBackupVaultConfig(env);
+            if (!changedConfig.ok || !changedConfig.config) throw new Error("expected changed vault config");
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, changedConfig.config))).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            // A declared legacy product also grants the original tier to a new subscriber.
+            env.HAPPIER_BACKUP_VAULT__CONFIG = JSON.stringify({
+                v: 1,
+                tiers: [
+                    { id: "vault_100gb", storageBytes: 100 * GB,
+                        polarProductId: "22222222-2222-4222-8222-222222222201",
+                        legacyPolarProductIds: [VAULT_100GB_PRODUCT_ID], amountMinor: 600, currency: "usd" },
+                    { id: "vault_500gb", storageBytes: 500 * GB,
+                        polarProductId: VAULT_500GB_PRODUCT_ID, amountMinor: 1500, currency: "usd" },
+                ],
+            });
+            const legacyConfig = readBackupVaultConfig(env);
+            if (!legacyConfig.ok || !legacyConfig.config) throw new Error("expected valid legacy vault config");
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await inTx(tx => readAccountBackupVaultInTx(tx, account.id, legacyConfig.config))).toEqual({
+                productId: VAULT_100GB_PRODUCT_ID, subscriptionId: 'sub_vault_100', tierId: "vault_100gb", storageBytes: 100 * GB,
+            });
+            env.HAPPIER_BACKUP_VAULT__CONFIG = originalVaultConfig;
+            expect((await deliverWebhook()).statusCode).toBe(200);
+
+            // 4. Upgrading to 500 GB (even while 100 GB is still live) picks the highest tier (500 GB)
+            const vault500 = {
+                id: "sub_vault_500", status: "active", product_id: VAULT_500GB_PRODUCT_ID,
+                recurring_interval: "month", metadata: { reference_id: account.id },
+            };
+            subscriptions.push(vault500);
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toEqual({
+                productId: VAULT_500GB_PRODUCT_ID, subscriptionId: 'sub_vault_500', tierId: "vault_500gb", storageBytes: 500 * GB,
+            });
+            expect((await readPlan()).limits.artifactStorageBytes).toBe(BASE_STORAGE_BYTES);
+
+            // 5. Canceling Backup Vault clears dedicated vault entitlement immediately
+            vault100.status = "canceled";
+            vault500.status = "canceled";
+            subscriptions.push({ id: "sub_unrelated_unknown", status: "active",
+                product_id: "55555555-5555-4555-8555-555555555501", recurring_interval: "month",
+                metadata: { reference_id: account.id } });
+            subscriptions.push({ id: "sub_plan_pro", status: "active",
+                product_id: "44444444-4444-4444-8444-444444444401", recurring_interval: "month",
+                metadata: { reference_id: account.id }, product: { metadata: { happier_kind: "pro" } } });
+            expect((await deliverWebhook()).statusCode).toBe(200);
+            expect(await readVault()).toBeNull();
+        } finally {
+            await app.close();
+        }
+    });
+});

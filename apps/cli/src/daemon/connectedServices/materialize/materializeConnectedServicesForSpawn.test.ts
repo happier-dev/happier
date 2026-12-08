@@ -1,10 +1,14 @@
+import { findCatalogEntry } from '@/agent/catalog/registry';
+import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from '@happier-dev/plugins-claude/agent/auth/services/runtime';
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { PassThrough, Readable } from 'node:stream';
+import * as nativeProcess from '@happier-dev/cli-common/process';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -14,10 +18,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...actual, readdir: vi.fn(actual.readdir) };
 });
 
-import { AccountSettingsSchema, buildConnectedServiceCredentialRecord, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
+// Isolate platform home lookup while preserving the real materializer and filesystem.
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, homedir: vi.fn(actual.homedir) };
+});
+
+import { AccountSettingsSchema, buildConnectedServiceCredentialRecord, buildQualifiedPluginContributionKey, QualifiedConnectedAccountListResponseV4Schema } from '@happier-dev/protocol';
 import * as nativeFilesystem from '@happier-dev/plugin-sdk/fs';
 import { resolveCodexRuntimeHomeEnvironment } from '../../../../../../packages/plugins/codex/src/agent/auth/services/state/sharing/files';
 import { ApiClient } from '@/api/api';
+import type { DaemonState } from '@/api/types';
+import { createProviderAccountSettingsController } from '@/daemon/lifecycle/providerAccountSettings';
+import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { reloadConfiguration } from '@/configuration';
 import { logger } from '@/utils/logger';
@@ -30,7 +43,19 @@ import { resolveExecutionRunConnectedServicesEnv } from '@/agent/runtime/bridges
 import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
 import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import type { AgentLaunchPayload } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { executeAgentLaunchPayload, publishAgentLaunchMaterials } from '@/daemon/agentIsolation/agentLaunchShim';
+import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
+import { createAgentIsolationSessionContext } from '@/daemon/agentIsolation/agentIsolationSessionContext';
+import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { loadEnabledBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { projectBuiltInAgents } from '@/plugins/projection/registry/builtIn/agents';
+import { BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS } from '@/plugins/projection/registry/sources/generatedBundledPlugins';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import {
   resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
@@ -46,10 +71,13 @@ import { resolveConnectedServiceMaterializedRootDir } from './resolveConnectedSe
 import { resolveConnectedServicesMaterializationBaseDir } from './resolveConnectedServicesMaterializationBaseDir';
 import { createConnectedServiceMaterializedHomeCleanupScheduler } from './cleanup/createConnectedServiceMaterializedHomeCleanupScheduler';
 import { resolveConnectedServiceHomeDir } from '../homes/resolveConnectedServiceHomeDir';
+import { resolveConnectedServiceNativeHomeTargetRoot } from './resolveConnectedServiceNativeHomeTarget';
 import { readConnectedServiceStateSharingManifest } from '../stateSharing/connectedServiceStateSharingManifest';
 import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { validateExternalSessionObservationWatchFileChanges } from '@/session/external/observationFileSetPathValidation';
 import { createExecutionRunConnectedServicesBridge } from '../runs/executionRunMaterialization';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '../requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { writeConnectedAccountRequestAuthCapabilityFile, verifyConnectedAccountRequestAuthCapabilityFile } from '../requestAuth/capabilityFile';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
 import { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
@@ -60,6 +88,8 @@ import {
 
 type MaterializeParams = Parameters<typeof materializeConnectedServicesForSpawnProduction>[0];
 
+let retentionPolicyForTest: { mode: 'days'; days: number } | null = null;
+
 let runtimeFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
 
 function isMaterializationPhase(fields: unknown, materializationKey: string, phase: string, status: string): boolean {
@@ -68,6 +98,385 @@ function isMaterializationPhase(fields: unknown, materializationKey: string, pha
     && 'phase' in fields && fields.phase === phase
     && 'status' in fields && fields.status === status;
 }
+
+it.each(['files', 'environment'] as const)('applies only the %s leaves produced for a selected Account credential mode', async mode => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-mode-materialization-'));
+  let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+  let bindingLease: { dispose(): void } | undefined;
+  try {
+    const native = join(root, 'native');
+    await mkdir(native);
+    await writeFile(join(native, '.credentials.json'), 'unmanaged-account-A');
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'claude', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const scope = declaration.fileMaterializationPurposes[0]!;
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+      // The Account-store boundary chooses the credential mode; host orchestration stays real.
+      materializeAccount: async ({ request }) => request.kind === 'environment'
+        ? { kind: 'environment', env: mode === 'environment' ? { TEST_SELECTED_API_KEY: 'selected-key-B' } : {} }
+        : { kind: 'files', files: mode === 'files' ? { '.credentials.json': Buffer.from('{"token":"selected-B"}') } : {} },
+    });
+    bindingLease = fixture.owner.activateSessionPurposeBindings({
+      sessionId: `mode-${mode}`, purposes: declaration.purposes, bindings: [fixture.binding],
+    });
+    result = await materializeConnectedServicesForSpawnProduction({
+      agentId: 'claude', materializationKey: `mode-${mode}`, purposeBindingSessionId: `mode-${mode}`,
+      activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+      connectedAccountsOwner: fixture.owner,
+      connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+      qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding], environmentUses: [
+        { purpose: scope.purpose, serviceRefs: scope.serviceRefs, environmentKey: 'TEST_SELECTED_API_KEY' },
+      ], environmentUnsetUses: [
+        { purpose: scope.purpose, serviceRefs: scope.serviceRefs, environmentKey: 'TEST_SELECTED_API_KEY' },
+      ] },
+      processEnv: { CLAUDE_CONFIG_DIR: native },
+      accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+        v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+      } },
+    });
+    expect(result).not.toBeNull();
+    if (mode === 'files') {
+      expect(result?.unsetEnvKeys).toContain('TEST_SELECTED_API_KEY');
+      expect(await readFile(join(result!.env.CLAUDE_CONFIG_DIR!, '.credentials.json'), 'utf8')).toBe('{"token":"selected-B"}');
+      expect(result?.env.TEST_SELECTED_API_KEY).toBeUndefined();
+    } else {
+      expect(result?.unsetEnvKeys ?? []).not.toContain('TEST_SELECTED_API_KEY');
+      expect(result?.env.TEST_SELECTED_API_KEY).toBe('selected-key-B');
+      expect(result?.env.CLAUDE_CONFIG_DIR).toBeUndefined();
+      expect(result?.env.HAPPIER_CLAUDE_NATIVE_CONFIG_DIR).toBeUndefined();
+      const descriptor = await runtimeFixture!.registry.contributes.agentDefinitionsById.get('claude')!.catalogEntry
+        .getConnectedServiceStateSharingDescriptor!();
+      if (!descriptor?.nativeHome) throw new Error('Native-home declaration missing');
+      const target = resolveConnectedServiceNativeHomeTargetRoot({ activeServerDir: join(root, 'server'),
+        agentId: 'claude', nativeHome: descriptor.nativeHome, target: fixture.binding.target });
+      await expect(lstat(target!)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(await readFile(join(native, '.credentials.json'), 'utf8')).toBe('unmanaged-account-A');
+  } finally {
+    bindingLease?.dispose();
+    await result?.cleanupOnExit?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])('refuses a selected Account with no usable leaves (unrelated usable Account=%s)', async withUnrelated => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-empty-mode-materialization-'));
+  let bindingLease: { dispose(): void } | undefined;
+  try {
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'claude', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const scope = declaration.fileMaterializationPurposes[0]!;
+    const otherPurpose = { consumer: scope.purpose.consumer, purpose: 'unrelated' };
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+      materializeAccount: async ({ account, request }) => request.kind === 'environment'
+        ? { kind: 'environment', env: account.accountId === 'unrelated-account' ? { TEST_UNRELATED_API_KEY: 'unrelated-key' } : {} }
+        : { kind: 'files', files: {} },
+    });
+    const bindings = [fixture.binding, ...(withUnrelated ? [{ purpose: otherPurpose, target: { kind: 'account' as const,
+      account: { service: scope.serviceRefs[0]!, accountId: 'unrelated-account' } } }] : [])];
+    await fixture.store.update(() => ({ v: 1, bindings }));
+    bindingLease = fixture.owner.activateSessionPurposeBindings({
+      sessionId: 'empty-mode', purposes: [...declaration.purposes, ...(withUnrelated ? [otherPurpose] : [])], bindings,
+    });
+    await expect(materializeConnectedServicesForSpawnProduction({
+      agentId: 'claude', materializationKey: 'empty-mode', purposeBindingSessionId: 'empty-mode',
+      activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+      connectedAccountsOwner: fixture.owner,
+      connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: bindings, requestAuthPurposeBindings: [] },
+      qualifiedPurposeBindingSnapshot: { ...declaration, bindings,
+        purposes: [...declaration.purposes, ...(withUnrelated ? [otherPurpose] : [])], environmentUses: [
+          { purpose: scope.purpose, serviceRefs: scope.serviceRefs, environmentKey: 'TEST_SELECTED_API_KEY' },
+          ...(withUnrelated ? [{ purpose: otherPurpose, serviceRefs: scope.serviceRefs, environmentKey: 'TEST_UNRELATED_API_KEY' }] : []),
+        ] },
+      processEnv: { CLAUDE_CONFIG_DIR: join(root, 'native') },
+    })).rejects.toThrow();
+  } finally {
+    bindingLease?.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('materializes native configuration from the supplied environment home', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'claude-environment-native-home-'));
+  const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
+  let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+  let bindingLease: { dispose(): void } | undefined;
+  try {
+    const suppliedHome = join(root, 'supplied-home');
+    const native = join(suppliedHome, '.claude');
+    await mkdir(native, { recursive: true });
+    await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 365, theme: 'light' }));
+    vi.mocked(homedir).mockReturnValue(join(root, 'platform-home'));
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'claude', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const scope = declaration.fileMaterializationPurposes[0]!;
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+      materializeAccount: async ({ request }) => request.kind === 'environment'
+        ? { kind: 'environment', env: { ANTHROPIC_OAUTH_TOKEN: 'selected' } }
+        : { kind: 'files', files: { '.credentials.json': Buffer.from('{"token":"selected"}') } },
+    });
+    bindingLease = fixture.owner.activateSessionPurposeBindings({
+      sessionId: 'environment-home', purposes: declaration.purposes, bindings: [fixture.binding],
+    });
+    result = await materializeConnectedServicesForSpawnProduction({
+      agentId: 'claude', materializationKey: 'environment-home', purposeBindingSessionId: 'environment-home',
+      connectedAccountsOwner: fixture.owner,
+      connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+      qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+      activeServerDir: root, baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+      processEnv: { HOME: suppliedHome, USERPROFILE: suppliedHome },
+      accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+        v: 1, defaults: { configMode: 'copied', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+      } },
+    });
+    expect(result?.env.HAPPIER_CLAUDE_NATIVE_CONFIG_DIR).toBe(native);
+    expect(JSON.parse(await readFile(join(result!.env.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf8')))
+      .toEqual({ cleanupPeriodDays: 365, theme: 'light' });
+  } finally {
+    vi.mocked(homedir).mockImplementation(actualOs.homedir);
+    bindingLease?.dispose();
+    await result?.cleanupOnExit?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['copied', 'isolated'] as const)('reapplies Agent Account settings after %s native configuration refresh', async configMode => {
+  const root = await mkdtemp(join(tmpdir(), 'claude-account-retention-materialize-'));
+  const materialized: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>[] = [];
+  retentionPolicyForTest = { mode: 'days', days: 365 };
+  let bindingLease: { dispose(): void } | undefined;
+  try {
+    const native = join(root, 'native');
+    await mkdir(native);
+    await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 7, theme: 'dark' }));
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'claude', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const scope = declaration.fileMaterializationPurposes[0]!;
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+      materializeAccount: async ({ request }) => request.kind === 'environment'
+        ? { kind: 'environment', env: { ANTHROPIC_OAUTH_TOKEN: 'selected' } }
+        : { kind: 'files', files: { '.credentials.json': Buffer.from('{"token":"selected"}') } },
+    });
+    bindingLease = fixture.owner.activateSessionPurposeBindings({
+      sessionId: 'retention-profile', purposes: declaration.purposes, bindings: [fixture.binding],
+    });
+    const refresh = async () => {
+      const result = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'claude', materializationKey: 'retention-profile', purposeBindingSessionId: 'retention-profile',
+        connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: {
+          kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [],
+        },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+        activeServerDir: root, baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+        processEnv: { CLAUDE_CONFIG_DIR: native },
+        accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode, stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+        } },
+      });
+      materialized.push(result);
+      expect(result?.producedConnectedAccountPurposes).toEqual(['model_upstream']);
+      expect(result?.env.CLAUDE_CONFIG_DIR).toBeTruthy();
+      return JSON.parse(await readFile(join(result!.env.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf8'));
+    };
+    if (configMode === 'isolated') {
+      // The Account database is the boundary. Bob's admitted scoped record
+      // must win over Alice's daemon record without reaching Alice's home.
+      const requester = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'claude', materializationKey: 'requester-retention',
+        activeServerDir: join(root, 'requester'), baseDir: join(root, 'requester-materialized'),
+        recordsByServiceId: new Map(), allowNativeAccountState: false,
+        processEnv: { CLAUDE_CONFIG_DIR: native },
+        accountPluginSettingsSource: {
+          recordAdapter: { bindOperation: async () => ({
+            readRecord: async () => ({ status: 'present', revision: 1,
+              values: { claudeSessionRetentionV1: { mode: 'days', days: 120 } } }),
+            writeRecord: async () => { throw new Error('Requester settings must be read-only'); },
+          }) },
+          readReleasedAccountSettings: () => null,
+        },
+      });
+      materialized.push(requester);
+      expect(JSON.parse(await readFile(join(requester!.env.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf8')))
+        .toMatchObject({ cleanupPeriodDays: 120 });
+      expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8')))
+        .toEqual({ cleanupPeriodDays: 7, theme: 'dark' });
+    }
+    expect(await refresh()).toMatchObject({ cleanupPeriodDays: 365 });
+    await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 14, theme: 'light' }));
+    expect(await refresh()).toMatchObject({ cleanupPeriodDays: 365 });
+    expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8'))).toEqual({ cleanupPeriodDays: 14, theme: 'light' });
+
+  } finally {
+    retentionPolicyForTest = null;
+    bindingLease?.dispose();
+    for (const result of materialized.reverse()) await result?.cleanupOnExit?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'linux')('persists the admitted Account policy in the actual member home without replacing member settings', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'claude-member-retention-'));
+  const agentHome = join(root, 'member');
+  const runtimeHome = join(agentHome, 'runtime', 'retained-session');
+  const memberConfig = join(runtimeHome, 'native-home', 'settings.json');
+  let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+  try {
+    await mkdir(join(runtimeHome, 'native-home'), { recursive: true, mode: 0o700 });
+    await writeFile(memberConfig, JSON.stringify({ cleanupPeriodDays: 14, theme: 'member' }), { mode: 0o600 });
+    const materializeAndLaunch = async (policy: { mode: 'days'; days: number } | { mode: 'providerDefault' } | null,
+      unavailable?: 'plugin' | 'version' | 'agent' | 'build') => {
+      result = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'claude', materializationKey: 'member-retention',
+        activeServerDir: join(root, 'requester'), baseDir: join(root, 'materialized'),
+        recordsByServiceId: new Map(), allowNativeAccountState: false, processEnv: {},
+        agentLaunchTarget: { runtimeHome },
+        accountPluginSettingsSource: {
+          recordAdapter: { bindOperation: async () => ({
+            readRecord: async () => ({ status: 'present', revision: 1, values: { claudeSessionRetentionV1: policy, undeclaredPrivateValue: 'must-not-cross' } }),
+            writeRecord: async () => { throw new Error('Launch must not rewrite Account preferences'); },
+          }) },
+          readReleasedAccountSettings: () => null,
+        },
+      });
+      const material = result?.agentLaunchMaterials;
+      if (!material) throw new Error('Member launch material unavailable');
+      const launch = createUnixAgentIdentityLaunch({
+        ...material, managedHappierBinaryPath: '/managed/happier', executable: process.execPath,
+        args: ['-e', 'process.stdout.write(require("node:fs").readFileSync(process.env.CLAUDE_CONFIG_DIR+"/settings.json","utf8"))'],
+        cwd: root, selectedEnvironmentKeys: ['CLAUDE_CONFIG_DIR'],
+      });
+      let frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble], { objectMode: false }));
+      const application = frame.accountSettingsApplication;
+      expect(application?.account).toEqual({ claudeSessionRetentionV1: policy });
+      if (application && unavailable) frame = { ...frame, accountSettingsApplication: { ...application,
+        ...(unavailable === 'plugin' ? { pluginId: 'happier.agent.unavailable' } : {}),
+        ...(unavailable === 'version' ? { pluginVersion: 'different-version' } : {}),
+        ...(unavailable === 'agent' ? { localAgentId: 'different-agent' } : {}),
+        ...(unavailable === 'build' ? { cliVersion: 'different-build' } : {}),
+      } };
+      const stdout = new PassThrough();
+      const chunks: Buffer[] = [];
+      stdout.on('data', chunk => { chunks.push(Buffer.from(chunk)); });
+      expect(await executeAgentLaunchPayload(frame, { agentHome, input: Readable.from([]), stdout, stderr: new PassThrough() }))
+        .toEqual({ code: 0, signal: null });
+      const observed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      // Retained user configuration survives selected credential cleanup.
+      expect(JSON.parse(await readFile(memberConfig, 'utf8'))).toEqual(observed);
+      await result?.cleanupOnExit?.();
+      result = null;
+      return observed;
+    };
+    expect(await materializeAndLaunch({ mode: 'days', days: 365 })).toEqual({ cleanupPeriodDays: 365, theme: 'member' });
+    expect(await materializeAndLaunch(null)).toEqual({ cleanupPeriodDays: 365, theme: 'member' });
+    expect(await materializeAndLaunch({ mode: 'providerDefault' })).toEqual({ theme: 'member' });
+    for (const unavailable of ['plugin', 'version', 'agent', 'build'] as const) {
+      expect(await materializeAndLaunch({ mode: 'days', days: 36500 }, unavailable)).toEqual({ theme: 'member' });
+    }
+  } finally {
+    await result?.cleanupOnExit?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('reapplies the latest Account preference after a delayed materialization completes and excludes foreign scopes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'claude-retention-completion-'));
+  const native = join(root, 'native');
+  const results: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>[] = [];
+  let releaseRead = () => {};
+  let markReadStarted = () => {};
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  const readStarted = new Promise<void>(resolve => { markReadStarted = resolve; });
+  let pending: Promise<Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>> | undefined;
+  let bindingLease: { dispose(): void } | undefined;
+  let state: DaemonState = { status: 'running', startedAt: 101 };
+  const errors: unknown[] = [];
+  const controller = createProviderAccountSettingsController({
+    scopeKey: 'completion-account', activeServerDir: root, materializationBaseDir: join(root, 'materialized'),
+    processEnv: { CLAUDE_CONFIG_DIR: native },
+    apiMachine: { updateDaemonState: async updater => {
+      state = updater(state);
+      return 'published';
+    } },
+    onError: error => { errors.push(error); },
+  });
+  const source = (days: number, delayed = false): NonNullable<MaterializeParams['accountPluginSettingsSource']> => ({
+    recordAdapter: { bindOperation: async () => ({
+      readRecord: async () => {
+        // Delay only the Account database response; all admitted settings,
+        // home materialization, editor and publication logic remain real.
+        if (delayed) { markReadStarted(); await readGate; }
+        return { status: 'present', revision: 1, values: { claudeSessionRetentionV1: { mode: 'days', days } } };
+      },
+      writeRecord: async () => { throw new Error('Materialization must not rewrite Account preferences'); },
+    }) },
+    readReleasedAccountSettings: () => null,
+  });
+  try {
+    await mkdir(native);
+    await writeFile(join(native, 'settings.json'), '{"cleanupPeriodDays":7}');
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'claude', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const scope = declaration.fileMaterializationPurposes[0]!;
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+      materializeAccount: async ({ request }) => request.kind === 'environment'
+        ? { kind: 'environment', env: { ANTHROPIC_OAUTH_TOKEN: 'selected' } }
+        : { kind: 'files', files: { '.credentials.json': Buffer.from('{"token":"selected"}') } },
+    });
+    bindingLease = fixture.owner.activateSessionPurposeBindings({
+      sessionId: 'completion-profile', purposes: declaration.purposes, bindings: [fixture.binding],
+    });
+    const materialize = (activeServerDir: string, accountPluginSettingsSource: NonNullable<MaterializeParams['accountPluginSettingsSource']>) =>
+      materializeConnectedServicesForSpawnProduction({
+        agentId: 'claude', materializationKey: 'completion-profile', purposeBindingSessionId: 'completion-profile',
+        connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+        activeServerDir, baseDir: join(activeServerDir, 'materialized'), recordsByServiceId: new Map(),
+        processEnv: { CLAUDE_CONFIG_DIR: native }, accountPluginSettingsSource,
+        accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+        } },
+      });
+    retentionPolicyForTest = { mode: 'days', days: 365 };
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'completion-account',
+      settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    await controller.refresh();
+    pending = materialize(root, source(365, true));
+    await readStarted;
+    retentionPolicyForTest = { mode: 'days', days: 36500 };
+    await controller.refresh();
+    releaseRead();
+    const completed = await pending;
+    results.push(completed);
+    expect(JSON.parse(await readFile(join(completed!.env.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(36500);
+    await writeFile(join(native, 'settings.json'), '{"cleanupPeriodDays":14}');
+    const foreign = await materialize(join(root, 'foreign-account'), source(120));
+    results.push(foreign);
+    expect(JSON.parse(await readFile(join(foreign!.env.CLAUDE_CONFIG_DIR!, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(120);
+    expect(JSON.parse(await readFile(join(native, 'settings.json'), 'utf8')).cleanupPeriodDays).toBe(14);
+    expect(errors).toEqual([]);
+  } finally {
+    releaseRead();
+    if (pending) await pending.catch(() => null);
+    await controller.stop();
+    resetActiveAccountSettingsSnapshotForTests();
+    retentionPolicyForTest = null;
+    bindingLease?.dispose();
+    for (const result of results.reverse()) await result?.cleanupOnExit?.();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('prepares an isolated requester Agent home without a Connected Account for Provider or API-key authentication', async () => {
   const baseDir = await mkdtemp(join(tmpdir(), 'requester-native-only-'));
@@ -95,6 +504,30 @@ it('prepares an isolated requester Agent home without a Connected Account for Pr
     expect(requesterVerifications).toBe(8);
     await materialized?.cleanupOnExit?.();
   } finally { await rm(baseDir, { recursive: true, force: true }); }
+});
+
+it('publishes the selected member native home when a Provider needs no native credential file', async () => {
+  const agentHome = await mkdtemp(join(tmpdir(), 'member-provider-home-'));
+  let materialized: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+  try {
+    materialized = await materializeConnectedServicesForSpawnProduction({
+      agentId: 'codex', materializationKey: 'provider-only', activeServerDir: agentHome,
+      baseDir: join(agentHome, 'daemon-staging'), recordsByServiceId: new Map(), allowNativeAccountState: false,
+      processEnv: {}, agentLaunchTarget: { runtimeHome: join(agentHome, 'session', 'codex') },
+      isAccountRuntimeCurrent: async () => true,
+    });
+    const material = materialized?.agentLaunchMaterials;
+    expect(material).toBeDefined();
+    if (!material) throw new Error('Expected member material');
+    expect(material.selectedMaterials).toEqual([]);
+    await publishAgentLaunchMaterials({ v: 1, executable: process.execPath, args: [], cwd: agentHome, ...material }, agentHome);
+    const nativeHome = await lstat(material.environment.CODEX_HOME!);
+    expect(nativeHome.isDirectory()).toBe(true);
+    if (process.platform !== 'win32') expect(nativeHome.mode & 0o777).toBe(0o700);
+  } finally {
+    await materialized?.cleanupOnExit?.();
+    await rm(agentHome, { recursive: true, force: true });
+  }
 });
 
 it.each([
@@ -138,16 +571,41 @@ it.each([
 });
 
 beforeAll(async () => {
+  const agentIds = ['claude', 'codex', 'gemini', 'opencode', 'pi', 'antigravity', 'fx'] as const;
+  const pluginIds = [...agentIds.map(localId => `happier.agent.${localId}`), 'happier.voice.openai'];
+  const bundled = loadEnabledBundledPluginLocatorResult({ pluginIds });
+  const projected = projectLoadedPluginContributes({
+    loadResult: {
+      loadedPlugins: bundled.loadedPlugins,
+      diagnosticsByPluginId: Object.fromEntries(bundled.pluginFailures.map(failure => [failure.pluginId, [failure.diagnostic]])),
+    },
+    provenance: 'first_party',
+    admittedGraph: bundled.admittedGraph,
+  });
+  const contributes = createResolvedContributionRegistry({
+    ...projected,
+    // These scenarios materialize already-resolved launches; dependency installation is outside this fixture.
+    managedDependencies: [],
+    agents: projectBuiltInAgents({
+      manifestAgents: projected.agents ?? [],
+      registrationBindings: BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS,
+    }),
+  });
   runtimeFixture = await createAdmittedPluginRuntimeFixture({
     controller: pluginReloadController,
     runtimeOptions: {
-      pluginIds: [
-        'happier.agent.claude',
-        'happier.agent.codex',
-        'happier.agent.gemini',
-        'happier.agent.opencode',
-        'happier.agent.pi',
-      ],
+      contributes,
+      // The Account database is the only substituted boundary; Agent admission,
+      // scoped settings validation, descriptor copies and the native editor stay real.
+      accountSettingsRecordAdapter: {
+        bindOperation: async () => ({
+          readRecord: async model => ({ status: 'present', revision: 1,
+            values: model.identity.pluginId === 'happier.agent.claude' && retentionPolicyForTest
+              ? { claudeSessionRetentionV1: retentionPolicyForTest } : {} }),
+          writeRecord: async () => { throw new Error('Materialization must not write Account preferences'); },
+        }),
+      },
+      pluginIds,
     },
   });
 });
@@ -207,6 +665,483 @@ const LEGACY_UNFENCED_ONE_SHOT_MATERIALIZATION_AUTHORITY = {
 } as const satisfies MaterializeParams['connectedAccountMaterializationAuthority'];
 
 describe('materializeConnectedServicesForSpawn', () => {
+  it.each(['claude', 'codex'] as const)('preserves selected Kimi credentials through %s materialization, isolation and engine preparation', async agentId => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-runner-key-route-'));
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+    let bindingLease: { dispose(): void } | undefined;
+    try {
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId, contributions: runtimeFixture!.registry.contributes,
+      })!;
+      const scope = declaration.authorizedPurposes.find(scope => scope.purpose.purpose === 'kimi-code-api-key')!;
+      const material = { KIMI_API_KEY: 'selected-kimi-secret', KIMI_CODE_BASE_URL: 'https://api.kimi.com/coding/v1',
+        KIMI_CODE_ANTHROPIC_BASE_URL: 'https://api.kimi.com/coding/' };
+      const fixture = createForegroundPurposeOwnerFixture({
+        consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+        // The credential-store boundary supplies the selected account's requested secret fields.
+        materializeAccount: async ({ request }) => {
+          if (request.kind !== 'environment') throw new Error('Expected a key account environment request');
+          return { kind: 'environment', env: Object.fromEntries(request.keys.flatMap(key =>
+            Object.hasOwn(material, key) ? [[key, material[key as keyof typeof material]]] : [])) };
+        },
+      });
+      bindingLease = fixture.owner.activateSessionPurposeBindings({
+        sessionId: 'runner-key-route', purposes: declaration.purposes, bindings: [fixture.binding],
+      });
+      result = await materializeConnectedServicesForSpawnProduction({
+        agentId, materializationKey: 'runner-key-route', purposeBindingSessionId: 'runner-key-route',
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+        connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+        processEnv: { ANTHROPIC_API_KEY: 'machine-secret', OPENAI_API_KEY: 'machine-secret', CLAUDE_CODE_OAUTH_TOKEN: 'machine-secret' },
+      });
+      expect(result?.producedConnectedAccountPurposes).toEqual(['kimi-code-api-key']);
+      const prepare = findCatalogEntry(agentId).prepareConnectedAccountLaunchEnvironment;
+      if (!prepare || !result) throw new Error('Runner account preparation missing');
+      const prepared = prepare({ purposes: result.producedConnectedAccountPurposes!, modelId: 'selected-model',
+        launchEnvironment: { values: result.env, unset: result.unsetEnvKeys ?? [] } });
+      const final = { ...prepared.launchEnvironment.values };
+      for (const name of prepared.launchEnvironment.unset) delete final[name];
+      expect(final[agentId === 'claude' ? 'ANTHROPIC_API_KEY' : 'HAPPIER_CODEX_PROVIDER_API_KEY']).toBe('selected-kimi-secret');
+      expect(prepared.materialization?.kind).toBe(agentId === 'claude' ? 'spawnEnv' : 'engineConfig');
+      expect(JSON.stringify(final)).not.toContain('machine-secret');
+      expect(prepared.purposes).toEqual(['kimi-code-api-key']);
+    } finally {
+      bindingLease?.dispose(); await result?.cleanupOnExit?.(); await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('projects the selected Claude access token and clears competing Machine credentials for engine runners', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-claude-runner-auth-'));
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+    let bindingLease: { dispose(): void } | undefined;
+    try {
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId: 'claude', contributions: runtimeFixture!.registry.contributes,
+      })!;
+      const scope = declaration.fileMaterializationPurposes[0]!;
+      const record = buildConnectedServiceCredentialRecord({ now: 10,
+        serviceId: 'claude-subscription', profileId: 'selected-account', kind: 'oauth', expiresAt: null,
+        oauth: { accessToken: 'selected-access', refreshToken: 'selected-refresh', idToken: null,
+          scope: 'user:inference user:profile user:sessions:claude_code', tokenType: null,
+          providerAccountId: 'selected-account', providerEmail: null },
+      });
+      const fixture = createForegroundPurposeOwnerFixture({
+        consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+        materializeAccount: async input => await materializeExactV021ConnectedServiceCredential({
+          registry: runtimeFixture!.registry, serviceId: record.serviceId, account: input.account,
+          record, request: input.request, signal: input.signal,
+        }),
+      });
+      bindingLease = fixture.owner.activateSessionPurposeBindings({
+        sessionId: 'claude-runner-auth', purposes: declaration.purposes, bindings: [fixture.binding],
+      });
+      result = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'claude', materializationKey: 'claude-runner-auth', purposeBindingSessionId: 'claude-runner-auth',
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+        connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+        processEnv: Object.fromEntries(CLAUDE_AUTH_ISOLATION_ENV_KEYS.map(key => [key, 'machine-account-secret'])),
+        accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+        } },
+      });
+      expect(result?.env.CLAUDE_CONFIG_DIR).toBeTruthy();
+      expect.soft(result?.env.ANTHROPIC_OAUTH_TOKEN).toBe('selected-access');
+      expect.soft(result?.unsetEnvKeys).toEqual(expect.arrayContaining(CLAUDE_AUTH_ISOLATION_ENV_KEYS.filter(key => key !== 'ANTHROPIC_OAUTH_TOKEN')));
+      expect(result?.unsetEnvKeys ?? []).not.toContain('ANTHROPIC_OAUTH_TOKEN');
+      expect(result?.sessionConnectedAccounts).toContainEqual(expect.objectContaining({ purpose: 'model_upstream',
+        account: fixture.binding.target.kind === 'account' ? fixture.binding.target.account : undefined }));
+      expect(JSON.stringify(result?.env)).not.toContain('machine-account-secret');
+      expect(JSON.stringify(result?.env)).not.toContain('selected-refresh');
+    } finally {
+      bindingLease?.dispose();
+      await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  it.each(['shared', 'isolated'] as const)('retains loadable FX native directories through %s home rematerialization', async stateMode => {
+    // nl1 FX 0.0.16 refuses ACP load with DurablePathUnsafe when session-files
+    // is linked, even with a valid v2 journal, lock and referenced blobs.
+    const root = await mkdtemp(join(tmpdir(), 'happier-fx-retained-native-'));
+    const results: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>[] = [];
+    try {
+      const native = join(root, 'native');
+      await mkdir(join(native, '.fx/session-files'), { recursive: true });
+      await writeFile(join(native, '.fx/session-files/retained-side-file'), 'native companion');
+      const record = buildConnectedServiceCredentialRecord({
+        now: Date.now(), serviceId: 'openai-codex', profileId: 'fx-connected', kind: 'oauth', expiresAt: Date.now() + 3600_000,
+        oauth: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: null,
+          scope: null, tokenType: null, providerAccountId: 'fixture-account', providerEmail: null },
+      });
+      const params: MaterializeParams = {
+        agentId: 'fx', materializationKey: 'fx-connected-session', activeServerDir: join(root, 'server'),
+        baseDir: join(root, 'materialized'), recordsByServiceId: new Map([['openai-codex', record]]),
+        processEnv: { HOME: native }, accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'isolated', stateMode }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+        } },
+      };
+      const first = await materializeConnectedServicesForSpawn(params);
+      results.push(first);
+      const home = first!.env.HOME!;
+      const sideFiles = join(home, '.fx/session-files');
+      if (stateMode === 'shared') {
+        expect((await lstat(sideFiles)).isSymbolicLink()).toBe(false);
+        // Reproduce the retained shared home from r1113m. Replacement must
+        // import companion bytes while removing this old native-unsafe link.
+        await rm(sideFiles, { recursive: true, force: true });
+        await symlink(join(native, '.fx/session-files'), sideFiles, process.platform === 'win32' ? 'junction' : 'dir');
+      } else {
+        // Native FX may create this optional folder during an isolated turn.
+        await mkdir(sideFiles, { recursive: true });
+        await writeFile(join(sideFiles, 'retained-side-file'), 'native companion');
+      }
+      const session = join(home, '.fx/sessions/v2/VlwVgOggC_xR');
+      await mkdir(join(session, 'blobs'), { recursive: true });
+      await writeFile(join(session, 'log.jsonl'), 'native journal after first turn');
+      await writeFile(join(session, 'lock'), '');
+      await writeFile(join(session, 'blobs', 'snapshot'), 'native blob');
+      await writeFile(join(home, '.fx/sessions/v2/index.jsonl'), 'native index');
+      await first!.cleanupOnExit?.();
+      const second = await materializeConnectedServicesForSpawn({ ...params, vendorResumeId: 'VlwVgOggC_xR' });
+      results.push(second);
+      expect(second!.env.HOME).toBe(home);
+      expect(await readFile(join(session, 'log.jsonl'), 'utf8')).toBe('native journal after first turn');
+      expect(await readFile(join(session, 'blobs', 'snapshot'), 'utf8')).toBe('native blob');
+      expect(await readFile(join(home, '.fx/sessions/v2/index.jsonl'), 'utf8')).toBe('native index');
+      expect((await lstat(join(home, '.fx/sessions'))).isSymbolicLink()).toBe(false);
+      expect((await lstat(sideFiles)).isSymbolicLink()).toBe(false);
+      expect(await readFile(join(sideFiles, 'retained-side-file'), 'utf8')).toBe('native companion');
+      expect(await readFile(join(session, 'lock'), 'utf8')).toBe('');
+      expect(await verifyResumeReachableThroughCatalog('fx', { targetMaterializedRoot: home, vendorResumeId: 'VlwVgOggC_xR' }))
+        .toMatchObject({ ok: true });
+      expect(existsSync(join(native, '.fx/sessions/v2/VlwVgOggC_xR'))).toBe(false);
+    } finally {
+      for (const result of results.reverse()) await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('retains Antigravity companion state while detaching a shared account home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-antigravity-retained-companions-'));
+    const results: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>>[] = [];
+    let bindingLease: { dispose(): void } | undefined;
+    try {
+      const id = 'retained-conversation';
+      const nativeHome = join(root, 'native');
+      const conversations = join(nativeHome, 'antigravity-acp', 'conversations');
+      const brain = join(nativeHome, 'antigravity-acp', 'brain');
+      await mkdir(conversations, { recursive: true });
+      await mkdir(brain, { recursive: true });
+      for (const session of [id, 'unrelated-conversation']) {
+        await writeFile(join(conversations, `${session}.db`), `${session} trajectory`);
+        await writeFile(join(conversations, `${session}.meta`), JSON.stringify({ id: session }));
+        await mkdir(join(brain, session));
+        await writeFile(join(brain, session, 'task.md'), `${session} task`);
+      }
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId: 'antigravity', contributions: runtimeFixture!.registry.contributes,
+      })!;
+      const scope = declaration.fileMaterializationPurposes[0]!;
+      const fixture = createForegroundPurposeOwnerFixture({
+        consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+        accountId: 'retained-profile',
+        materializeAccount: async ({ request }) => {
+          if (request.kind === 'environment') return { kind: 'environment', env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } };
+          if (request.kind === 'files') return { kind: 'files', files: {
+            'antigravity-cli/antigravity-oauth-token': Buffer.from('{"auth_method":"consumer","token":{"access_token":"fixture-access"}}'),
+          } };
+          throw new Error('Unexpected Antigravity materialization request');
+        },
+      });
+      bindingLease = fixture.owner.activateSessionPurposeBindings({
+        sessionId: 'retained-companions', purposes: declaration.purposes, bindings: [fixture.binding],
+      });
+      const prepare = async (stateMode: 'shared' | 'isolated') => {
+        const result = await materializeConnectedServicesForSpawnProduction({
+          agentId: 'antigravity', materializationKey: 'retained-companions', vendorResumeId: id,
+          purposeBindingSessionId: 'retained-companions', connectedAccountsOwner: fixture.owner,
+          connectedAccountMaterializationAuthority: {
+            kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [],
+          },
+          qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+          activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'),
+          recordsByServiceId: new Map(), processEnv: { GEMINI_HOME: nativeHome },
+          accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+            v: 1, defaults: { configMode: 'isolated', stateMode }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+          } },
+        });
+        results.push(result);
+        if (!result?.env.GEMINI_HOME) throw new Error('Antigravity native home unavailable');
+        return result.env.GEMINI_HOME;
+      };
+      const home = await prepare('shared');
+      expect((await lstat(join(home, 'antigravity-acp', 'conversations'))).isSymbolicLink()).toBe(true);
+      await results[0]?.cleanupOnExit?.();
+      expect(await prepare('isolated')).toBe(home);
+      expect((await lstat(join(home, 'antigravity-acp', 'conversations'))).isSymbolicLink()).toBe(false);
+      expect(await readFile(join(home, 'antigravity-acp', 'conversations', `${id}.db`), 'utf8')).toBe(`${id} trajectory`);
+      expect(JSON.parse(await readFile(join(home, 'antigravity-acp', 'conversations', `${id}.meta`), 'utf8'))).toEqual({ id });
+      expect(await readFile(join(home, 'antigravity-acp', 'brain', id, 'task.md'), 'utf8')).toBe(`${id} task`);
+      expect(existsSync(join(home, 'antigravity-acp', 'conversations', 'unrelated-conversation.db'))).toBe(false);
+      expect(existsSync(join(home, 'antigravity-acp', 'brain', 'unrelated-conversation'))).toBe(false);
+      expect(await verifyResumeReachableThroughCatalog('antigravity', { targetMaterializedRoot: home, vendorResumeId: id }))
+        .toMatchObject({ ok: true, resolvedPath: join(home, 'antigravity-acp', 'conversations', `${id}.db`) });
+    } finally {
+      bindingLease?.dispose();
+      for (const result of results.reverse()) await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])('tells the Antigravity runtime whether the person consented to account status (setting on: %s)', async enabled => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-antigravity-account-status-'));
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+    let bindingLease: { dispose(): void } | undefined;
+    try {
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId: 'antigravity', contributions: runtimeFixture!.registry.contributes,
+      })!;
+      const scope = declaration.fileMaterializationPurposes[0]!;
+      const fixture = createForegroundPurposeOwnerFixture({
+        consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!, purpose: scope.purpose.purpose,
+        accountId: 'status-profile',
+        materializeAccount: async ({ request }) => {
+          if (request.kind === 'environment') return { kind: 'environment', env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' } };
+          if (request.kind === 'files') return { kind: 'files', files: {
+            'antigravity-cli/antigravity-oauth-token': Buffer.from('{"auth_method":"consumer","token":{"access_token":"fixture-access"}}'),
+          } };
+          throw new Error('Unexpected Antigravity materialization request');
+        },
+      });
+      bindingLease = fixture.owner.activateSessionPurposeBindings({
+        sessionId: 'account-status', purposes: declaration.purposes, bindings: [fixture.binding],
+      });
+      result = await materializeConnectedServicesForSpawnProduction({
+        agentId: 'antigravity', materializationKey: 'account-status', purposeBindingSessionId: 'account-status',
+        connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [] },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
+        processEnv: { GEMINI_HOME: join(root, 'native') },
+        accountSettings: {
+          connectedServicesProviderStateSharingSettingsV1: {
+            v: 1, defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {} },
+          ...(enabled ? { connectedAccountStatusEnabledByTargetKey: { 'agent:happier.agent.antigravity/antigravity': true } } : {}),
+        },
+      });
+      const selection = result?.sessionConnectedAccounts?.find(candidate => candidate.purpose === 'model_upstream');
+      expect(selection).toBeDefined();
+      expect(selection?.accountStatusConsented).toBe(enabled ? true : undefined);
+    } finally {
+      bindingLease?.dispose();
+      await result?.cleanupOnExit?.();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves the live OpenCode request-auth capability through credential rematerialization', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-request-auth-rematerialization-'));
+    const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'opencode', contributions: runtimeFixture!.registry.contributes,
+    })!;
+    const use = declaration.requestAuthUses![0]!;
+    const scope = declaration.authorizedPurposes.find(candidate => candidate.purpose.purpose === use.purpose.purpose)!;
+    const fixture = createForegroundPurposeOwnerFixture({
+      consumer: use.purpose.consumer, purpose: use.purpose.purpose, service: scope.serviceRefs[0]!,
+      materializeAccount: async () => { throw new Error('Request auth must not materialize OAuth credential bytes'); },
+    });
+    const sessionId = 'live-opencode-request-auth';
+    const lease = fixture.owner.activateSessionPurposeBindings({
+      sessionId, purposes: declaration.purposes, bindings: [fixture.binding],
+    });
+    try {
+      const params: MaterializeParams = {
+        agentId: 'opencode', materializationKey: sessionId, purposeBindingSessionId: sessionId,
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'),
+        recordsByServiceId: new Map(), connectedAccountsOwner: fixture.owner, processEnv: {},
+        connectedAccountMaterializationAuthority: {
+          kind: 'qualified', purposeBindings: [fixture.binding], requestAuthPurposeBindings: [fixture.binding],
+        },
+        qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [fixture.binding] },
+      };
+      const first = await materializeConnectedServicesForSpawnProduction(params);
+      const materializedRootDir = first!.requestAuthMaterializedRoot!;
+      const descriptor = await writeConnectedAccountRequestAuthCapabilityFile({
+        rootDir: materializedRootDir, materializationId: sessionId,
+        subjectScopeDigest: 'a'.repeat(64), httpPort: 43123,
+      });
+      const refreshed = await materializeConnectedServicesForSpawnProduction(params);
+      expect(refreshed!.env.HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH).toBe(descriptor.path);
+      await expect(verifyConnectedAccountRequestAuthCapabilityFile({
+        ...descriptor, materializedRootDir,
+      })).resolves.toEqual(descriptor);
+      await refreshed!.cleanupOnExit!();
+      await expect(lstat(descriptor.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      lease.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { agentId: 'claude', environmentKey: 'CLAUDE_CONFIG_DIR', nativeFile: '.credentials.json', failsAccountSettingsRead: false },
+    { agentId: 'claude', environmentKey: 'CLAUDE_CONFIG_DIR', nativeFile: '.credentials.json', failsAccountSettingsRead: true },
+    { agentId: 'codex', environmentKey: 'CODEX_HOME', nativeFile: 'auth.json', failsAccountSettingsRead: false },
+  ] as const)('projects selected $agentId native-home and file-environment bytes without optional Account settings (failed read: $failsAccountSettingsRead)', async ({
+    agentId, environmentKey, nativeFile, failsAccountSettingsRead,
+  }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-agent-selected-frame-'));
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawnProduction>> = null;
+    let bindingLease: { dispose(): void } | undefined;
+    try {
+      const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId, contributions: runtimeFixture!.registry.contributes,
+      })!;
+      const scope = declaration.fileMaterializationPurposes[0]!;
+      const selectedNative = Buffer.from('{"selected":"native-home"}');
+      const selectedFile = Buffer.from([0, 255, 10, 128]);
+      const fileId = 'selected-file-environment';
+      const selectedEnvironmentKey = 'HAPPIER_TEST_SELECTED_ACCESS_TOKEN';
+      const fixture = createForegroundPurposeOwnerFixture({
+        consumer: scope.purpose.consumer, service: scope.serviceRefs[0]!,
+        purpose: scope.purpose.purpose,
+        // Genuine credential boundary; selection/currentness and both materializers stay real.
+        materializeAccount: async ({ request }) => {
+          if (request.kind === 'environment') return { kind: 'environment', env: {
+            [selectedEnvironmentKey]: 'selected-access-token',
+            HAPPIER_TEST_UNDECLARED_ACCESS_TOKEN: 'unselected-access-token',
+          } };
+          if (request.kind !== 'files') throw new Error('Unexpected selected Account materialization request');
+          return { kind: 'files', files: Object.fromEntries((request.fileIds ?? [nativeFile])
+            .filter(id => id === fileId || id === nativeFile).map(id => [
+            id, id === fileId ? selectedFile : selectedNative,
+          ])) };
+        },
+      });
+      const sessionId = `selected-frame-${agentId}`;
+      bindingLease = fixture.owner.activateSessionPurposeBindings({
+        sessionId, purposes: declaration.purposes, bindings: [fixture.binding],
+      });
+      const daemonHome = join(root, 'daemon-private');
+      await mkdir(daemonHome);
+      await writeFile(join(daemonHome, 'unselected-sentinel'), 'never-selected');
+      await writeFile(join(daemonHome, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 365 }));
+      // Prospective owner-local port: S0 supplies this only after launch admission.
+      // Its existing frame/publisher owns publication, refresh and lease cleanup.
+      const agentLaunchTarget: Pick<AgentLaunchPayload, 'runtimeHome'> = {
+        runtimeHome: join(root, 'agent-home', 'runtime', sessionId),
+      };
+      const params = {
+        agentId, materializationKey: sessionId, purposeBindingSessionId: sessionId,
+        activeServerDir: daemonHome, baseDir: join(daemonHome, 'materialized'),
+        recordsByServiceId: new Map(), connectedAccountsOwner: fixture.owner,
+        connectedAccountMaterializationAuthority: {
+          kind: 'qualified' as const, purposeBindings: [fixture.binding], requestAuthPurposeBindings: [],
+        },
+        qualifiedPurposeBindingSnapshot: {
+          ...declaration, bindings: [fixture.binding],
+          environmentUses: [{
+            purpose: scope.purpose, serviceRefs: scope.serviceRefs,
+            environmentKey: selectedEnvironmentKey,
+          }],
+          fileEnvironmentUses: [{
+            purpose: scope.purpose, serviceRefs: scope.serviceRefs, fileId,
+            environmentKey: 'SELECTED_AUTH_FILE',
+          }],
+        },
+        allowNativeAccountState: false,
+        ...(failsAccountSettingsRead ? { accountPluginSettingsSource: {
+          // Account storage is a boundary; a failed optional read must neither
+          // deny launch nor substitute the daemon Account's 365-day policy.
+          recordAdapter: { bindOperation: async () => ({
+            readRecord: async () => { throw new Error('Account storage unavailable'); },
+            writeRecord: async () => { throw new Error('Launch materialization is read-only'); },
+          }) },
+          readReleasedAccountSettings: () => null,
+        } } : {}),
+        processEnv: { [environmentKey]: daemonHome, HAPPIER_HOME_DIR: daemonHome,
+          HAPPIER_DAEMON_TOKEN: 'unselected-daemon-sentinel' },
+        agentLaunchTarget,
+      };
+      result = await materializeConnectedServicesForSpawnProduction(params);
+      expect(result).toMatchObject({
+        agentLaunchMaterials: {
+          runtimeHome: agentLaunchTarget.runtimeHome,
+          environment: {
+            [environmentKey]: join(agentLaunchTarget.runtimeHome, 'native-home'),
+            SELECTED_AUTH_FILE: join(agentLaunchTarget.runtimeHome, 'files', '0'),
+            [selectedEnvironmentKey]: 'selected-access-token',
+          },
+          selectedMaterials: expect.arrayContaining([
+            { relativePath: `native-home/${nativeFile}`, contentBase64: selectedNative.toString('base64') },
+            { relativePath: 'files/0', contentBase64: selectedFile.toString('base64') },
+          ]),
+        },
+      });
+      expect(JSON.stringify(result?.agentLaunchMaterials?.environment)).not.toContain(daemonHome);
+      expect(result?.agentLaunchMaterials?.environment).not.toHaveProperty('HAPPIER_HOME_DIR');
+      expect(result?.agentLaunchMaterials?.environment).not.toHaveProperty('HAPPIER_DAEMON_TOKEN');
+      expect(result?.agentLaunchMaterials?.environment).not.toHaveProperty('HAPPIER_TEST_UNDECLARED_ACCESS_TOKEN');
+      expect(JSON.stringify(result)).not.toContain('never-selected');
+      expect(JSON.parse(await readFile(join(daemonHome, 'settings.json'), 'utf8'))).toEqual({ cleanupPeriodDays: 365 });
+      const selectedHome = result?.env[environmentKey];
+      if (!selectedHome) throw new Error('Selected materialized home unavailable');
+      await expect(readFile(join(selectedHome, 'settings.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(result?.agentLaunchMaterials?.selectedMaterials).not.toContainEqual(expect.objectContaining({ relativePath: 'native-home/settings.json' }));
+      // The host projects bytes; only the existing Agent shim may publish at this destination.
+      expect(existsSync(agentLaunchTarget.runtimeHome)).toBe(false);
+      if (process.platform === 'linux') {
+        const material = result?.agentLaunchMaterials;
+        if (!material) throw new Error('The actual materializer must produce the selected launch bytes');
+        const registry = new ConnectedServiceRuntimeRegistry();
+        registry.registerTarget({ pid: process.pid, sessionId, agentId, materializationKey: sessionId, agentLaunchMaterials: material });
+        const transport = await prepareSessionMcpLocalTransport({ agentUid: process.getuid!() });
+        // The OS identity's home exists before launch; the shim still owns its runtime child.
+        await mkdir(join(root, 'agent-home'), { recursive: true });
+        // OS identity is a boundary. This source test does not claim cross-UID
+        // socket access, sudo readiness or a loaded native effective observation.
+        const identity = vi.spyOn(nativeProcess, 'execFileWithDeadline').mockResolvedValue({
+          stdout: `happier-agent:x:${process.getuid!() + 1}:1001::${join(root, 'agent-home')}:/usr/sbin/nologin\n`, stderr: '',
+        });
+        try {
+          const context = createAgentIsolationSessionContext({
+            machine: { read: () => ({ enabled: true,
+              status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [root] }) },
+            managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+            sessionRequester: { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' },
+            sessionRequesterHomeServerIdentityId: 'home', sessionCustodianAccountId: 'owner', hostHomeServerIdentityId: 'home',
+            providerEnvironmentKeys: params.qualifiedPurposeBindingSnapshot.environmentUses.map(use => use.environmentKey),
+            readMaterial: () => registry.getBySessionId(sessionId)?.agentLaunchMaterials,
+          });
+          const prepared = await context.prepareLaunch!({ requesterIdentity: context.requesterIdentity, sessionMcpContext: transport.localContext });
+          const launch = await authorizeResolvedProjectExecLaunchForHost({
+            launch: { command: '/agent', args: ['--stdio'], cwd: root, env: { HAPPIER_DAEMON_TOKEN: 'custodian-sentinel' } },
+            agentIsolation: prepared, agentNativeLaunch: true, signal: new AbortController().signal, assertCurrent() {},
+          });
+          try {
+            const payload = await readAgentLaunchFrame(Readable.from([Buffer.from(launch.stdinPreamble!)], { objectMode: false }));
+            expect(payload.runtimeHome).toBe(material.runtimeHome);
+            expect(payload.environment).toMatchObject(material.environment);
+            expect(payload.selectedMaterials).toEqual(expect.arrayContaining([...material.selectedMaterials]));
+            expect(JSON.stringify(payload)).not.toContain('custodian-sentinel');
+            registry.unregisterPid(process.pid);
+            await expect(authorizeResolvedProjectExecLaunchForHost({
+              launch: { command: '/agent', args: [], cwd: root, env: {} }, agentIsolation: prepared,
+              agentNativeLaunch: true, signal: new AbortController().signal, assertCurrent() {},
+            })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+          } finally { await launch.release(); }
+        } finally { identity.mockRestore(); await transport.retire(); }
+      }
+    } finally {
+      await result?.cleanupOnExit?.();
+      bindingLease?.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not project a selected account without a materialized credential use', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-unmaterialized-account-'));
     const declaration = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
@@ -504,12 +1439,6 @@ describe('materializeConnectedServicesForSpawn', () => {
         materializationKey: 'qualified-after-rotation', phase: 'native_home_credentials', status: 'completed',
         service: account.service,
       })]);
-      for (const phase of ['materialization_binding_before', 'materialization_invoke', 'materialization_binding_after']) {
-        expect(diagnostics).toContainEqual(['[CONNECTED ACCOUNT] Materialization phase', expect.objectContaining({
-          materializationKey: 'qualified-after-rotation', phase, status: 'completed', parentPhaseId: expect.any(String),
-          service: account.service,
-        })]);
-      }
       for (const [, fields] of diagnostics) {
         expect(Object.keys(fields!).sort()).toEqual(
           ['agentId', 'durationMs', 'materializationKey', 'phase', 'phaseId', 'status',
@@ -523,6 +1452,39 @@ describe('materializeConnectedServicesForSpawn', () => {
     } finally {
       log.mockRestore();
       for (const lease of leases) lease.dispose();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['shared', 'isolated'] as const)('projects Codex SQLite into the selected native home in %s state mode', async stateMode => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-native-sqlite-'));
+    let result: Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>> = null;
+    try {
+      const sourceHome = join(root, 'controller', '.codex');
+      await mkdir(sourceHome, { recursive: true });
+      const record = buildConnectedServiceCredentialRecord({
+        now: 10, serviceId: 'openai-codex', profileId: 'work', kind: 'oauth', expiresAt: 100000,
+        oauth: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: 'fixture-id',
+          scope: null, tokenType: null, providerAccountId: 'fixture-account', providerEmail: null },
+      });
+      const runtimeHome = join(root, 'selected-uid', 'codex');
+      result = await materializeConnectedServicesForSpawn({
+        agentId: 'codex', materializationKey: 'shared-uid-sqlite', activeServerDir: join(root, 'server'),
+        baseDir: join(root, 'materialized'), recordsByServiceId: new Map([['openai-codex', record]]),
+        processEnv: { HOME: join(root, 'controller'), CODEX_HOME: sourceHome, CODEX_SQLITE_HOME: sourceHome },
+        agentLaunchTarget: { runtimeHome },
+        accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+          v: 1, defaults: { configMode: 'isolated', stateMode }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+        } },
+      });
+      const nativeHome = join(runtimeHome, 'native-home');
+      expect(result?.agentLaunchMaterials?.environment).toMatchObject({
+        CODEX_HOME: nativeHome, CODEX_SQLITE_HOME: nativeHome,
+      });
+      // The same-UID projection retains the selected sharing policy.
+      expect(result?.env.CODEX_SQLITE_HOME).toBe(stateMode === 'shared' ? sourceHome : result?.env.CODEX_HOME);
+    } finally {
+      await result?.cleanupOnExit?.();
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -770,6 +1732,13 @@ describe('materializeConnectedServicesForSpawn', () => {
         agentId, contributions: runtimeFixture!.registry.contributes,
       });
       expect(declaration).not.toBeNull();
+      const catalogEntry = await runtimeFixture!.registry.acquireAgentCatalogEntry!(agentId);
+      const descriptor = await catalogEntry?.getConnectedServiceStateSharingDescriptor?.();
+      if (!descriptor) throw new Error('Expected declared native state sharing');
+      const linkedEntries = descriptor.state.entries.filter(entry =>
+        (entry.mode === 'linked' || entry.mode === 'linked_or_copied')
+        && (entry.createIfMissing === 'directory' || (entry.path === stateEntry && sourcePresent)));
+      const stateLinked = linkedEntries.some(entry => entry.path === stateEntry);
       // Keep the real account owner; this state-only fixture admits no account I/O.
       const unavailableAccountBoundary = async (): Promise<never> => {
         throw new Error('Credential-free state fixture must not access accounts');
@@ -786,7 +1755,7 @@ describe('materializeConnectedServicesForSpawn', () => {
         assertTargetAccountMaterializable: unavailableAccountBoundary,
       });
       const params: MaterializeParams = {
-        agentId, materializationKey: 'csm_linked-native-state', activeServerDir: root,
+        agentId, nativeHomeOnly: true, materializationKey: 'csm_linked-native-state', activeServerDir: root,
         baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
         connectedAccountMaterializationAuthority: {
           kind: 'qualified', purposeBindings: [], requestAuthPurposeBindings: [],
@@ -802,23 +1771,32 @@ describe('materializeConnectedServicesForSpawn', () => {
       const first = await materializeConnectedServicesForSpawnProduction(params);
       expect(first).not.toBeNull();
       const home = first!.env[environmentKey]!;
-      const expectedBinding = sourcePresent ? {
+      const expectedBinding = linkedEntries.length > 0 ? {
         agentId, pluginId: `happier.agent.${agentId}`,
         sourceCustody: runtimeFixture!.registry.readPluginSourceCustody!(`happier.agent.${agentId}`),
         nativeHomeRoot: await realpath(home),
-        entries: [{ entryPath: stateEntry, sourceEntryRoot: await realpath(join(nativeHome, stateEntry)),
-          materializedEntryPath: join(await realpath(home), stateEntry) }],
+        entries: await Promise.all(linkedEntries.map(async entry => ({
+          entryPath: entry.path, sourceEntryRoot: await realpath(join(nativeHome, entry.path)),
+          materializedEntryPath: join(await realpath(home), entry.path),
+        }))),
       } : undefined;
       expect(first!.materializedStateObservationBinding).toEqual(expectedBinding);
       const transcript = join(home, stateEntry, '-tmp', 's.jsonl');
       await mkdir(join(home, stateEntry, '-tmp'), { recursive: true });
       await writeFile(transcript, '{"sessionId":"s"}\n');
+      const observation = (file: string) => validateExternalSessionObservationWatchFileChanges({
+        requested: { files: [file] },
+        linkedSource: { source: { root: home }, remoteSessionId: 's', linkData: {} },
+        filesystemReadAllowedPaths: new Set([home]),
+        materializedStateObservationBinding: first!.materializedStateObservationBinding,
+      });
+      expect(observation(transcript)?.files).toEqual([await realpath(transcript)]);
       if (!sourcePresent) {
-        await expect(lstat(join(nativeHome, stateEntry))).rejects.toMatchObject({ code: 'ENOENT' });
         const foreignState = join(root, 'foreign-state');
         await mkdir(foreignState);
         await writeFile(join(foreignState, 'other.jsonl'), 'another account');
         await symlink(foreignState, join(home, stateEntry, 'foreign'), 'dir');
+        expect(observation(join(home, stateEntry, 'foreign', 'other.jsonl'))).toBeNull();
       }
 
       // The first launch remains live: refresh uses this same staged replacement owner.
@@ -826,10 +1804,10 @@ describe('materializeConnectedServicesForSpawn', () => {
       expect(refreshed!.env[environmentKey]).toBe(home);
       expect(refreshed!.materializedStateObservationBinding).toEqual(expectedBinding);
       expect(await readFile(transcript, 'utf8')).toBe('{"sessionId":"s"}\n');
-      expect((await lstat(join(home, stateEntry))).isSymbolicLink()).toBe(sourcePresent);
+      expect((await lstat(join(home, stateEntry))).isSymbolicLink()).toBe(stateLinked);
       const manifest = await readConnectedServiceStateSharingManifest(home);
-      expect(manifest.stateEntries.includes(stateEntry)).toBe(sourcePresent);
-      if (sourcePresent) {
+      expect(manifest.stateEntries.includes(stateEntry)).toBe(stateLinked);
+      if (stateLinked) {
         expect(await realpath(join(home, stateEntry))).toBe(await realpath(join(nativeHome, stateEntry)));
         await writeFile(join(nativeHome, stateEntry, '-tmp', 's.jsonl'), '{"sessionId":"s","turn":2}\n');
       } else {
@@ -845,6 +1823,36 @@ describe('materializeConnectedServicesForSpawn', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('does not rediscover an isolated conversation already in the durable native home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-unchanged-native-state-'));
+    try {
+      const record = buildConnectedServiceCredentialRecord({ now: 10,
+        serviceId: 'openai-codex', profileId: 'work', kind: 'oauth', expiresAt: 100000,
+        oauth: { accessToken: 'fixture-access', refreshToken: 'fixture-refresh', idToken: null,
+          scope: null, tokenType: null, providerAccountId: null, providerEmail: null },
+      });
+      const params: MaterializeParams = { agentId: 'codex', materializationKey: 'unchanged-state',
+        activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'),
+        recordsByServiceId: new Map([['openai-codex', record]]), processEnv: {},
+        accountSettings: { connectedServicesProviderStateSharingSettingsV1: { v: 1,
+          defaults: { configMode: 'isolated', stateMode: 'isolated' }, byAgentId: {}, acknowledgedRisksByAgentId: {},
+        } },
+      };
+      const first = await materializeConnectedServicesForSpawn(params);
+      const home = first!.env.CODEX_HOME!;
+      const vendorResumeId = '019fea40-8040-7d00-9b7e-9b8f3b5cfca8';
+      const rollout = join(home, 'sessions', `rollout-2026-09-07T12-00-00-${vendorResumeId}.jsonl`);
+      await mkdir(join(home, 'sessions'), { recursive: true });
+      await writeFile(rollout, JSON.stringify({ type: 'session_meta', payload: { id: vendorResumeId } }) + '\n');
+      vi.mocked(filesystem.readdir).mockClear();
+      const resumed = await materializeConnectedServicesForSpawn({ ...params, vendorResumeId });
+      expect(filesystem.readdir).not.toHaveBeenCalledWith(join(home, 'sessions'), expect.anything());
+      expect(await readFile(rollout, 'utf8')).toContain(vendorResumeId);
+      await resumed!.cleanupOnExit!();
+      await first!.cleanupOnExit!();
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('refuses to import local state through an aliased previous materialized home', async () => {
@@ -1102,7 +2110,7 @@ describe('materializeConnectedServicesForSpawn', () => {
         expect(resumed).toMatchObject({ ok: false, errorCode: 'provider_session_state_unavailable_for_resume' });
         if (resumed.ok) throw new Error('Missing conversation unexpectedly materialized');
         await expect(resolveExecutionRunConnectedServicesEnv({
-          runId: params.materializationKey, backendId: 'codex', backendSourceKind: 'built_in', cwd: root,
+          runId: params.materializationKey, backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in', cwd: root,
           resolvedSelection: { bindings, source: 'explicit', hadCredentials: true },
           deps: { runnerPid: process.pid, requestMaterialization: async () => resumed,
             release: async () => ({ ok: true, released: true }), readCredentials: async () => credentials,
@@ -1168,7 +2176,7 @@ describe('materializeConnectedServicesForSpawn', () => {
       // beyond the production orphan TTL, independently of the rollout's age.
       await utimes(join(baseDir, 'requester-accounts'), new Date(1_000), new Date(1_000));
       const restartedCleanup = createConnectedServiceMaterializedHomeCleanupScheduler({
-        baseDir, pidToTrackedSession: new Map(), nowMs: () => 8 * 24 * 60 * 60_000,
+        baseDir, trackedSessionsByKey: new Map(), nowMs: () => 8 * 24 * 60 * 60_000,
         orphanTtlMs: 7 * 24 * 60 * 60_000, getRetainedMaterializationKeys: async () => [],
       });
       await restartedCleanup.reconcile();
@@ -1780,6 +2788,8 @@ describe('materializeConnectedServicesForSpawn', () => {
       }))).mode & 0o777).toBe(0o700);
     }
     expect(result!.env.ANTHROPIC_API_KEY).toBe('sk-ant-123');
+    // Both the env-injected key and the file-written OAuth tokens are Session launch secrets.
+    expect(result!.secretValues).toEqual(expect.arrayContaining(['sk-ant-123', 'access', 'refresh']));
 
     const authPath = join(result!.env.PI_CODING_AGENT_DIR, 'auth.json');
     const auth = JSON.parse(await readFile(authPath, 'utf8'));
@@ -1913,6 +2923,28 @@ describe('materializeConnectedServicesForSpawn', () => {
         CLAUDE_CONFIG_DIR: sourceClaudeConfigDir,
       },
     } satisfies MaterializeParams;
+    // Register-then-write: a live Session's runner holds the credential before any file carries it.
+    const containsToken = async (dir: string): Promise<boolean> => {
+      for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory() ? await containsToken(path)
+          : entry.isFile() && (await readFile(path, 'utf8').catch(() => '')).includes('sk-ant-oat01-123')) return true;
+      }
+      return false;
+    };
+    const registrations: Array<Readonly<{ values: readonly string[]; alreadyWritten: boolean }>> = [];
+    const registeredBaseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-registered-test-'));
+    const registeredServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-registered-server-test-'));
+    const registeredResult = await materializeConnectedServicesForSpawn({ ...params, baseDir: registeredBaseDir,
+      activeServerDir: registeredServerDir,
+      registerSecretValues: async (values) => {
+        registrations.push({ values, alreadyWritten: await containsToken(registeredBaseDir) || await containsToken(registeredServerDir) });
+      } });
+    expect(registrations.length).toBeGreaterThan(0);
+    for (const registration of registrations) {
+      expect(registration).toEqual({ values: expect.arrayContaining(['sk-ant-oat01-123']), alreadyWritten: false });
+    }
+    registeredResult?.cleanupOnExit?.();
     const result = await materializeConnectedServicesForSpawn(params);
     expect(result).not.toBeNull();
     expect(JSON.parse(await readFile(join(result!.env.CLAUDE_CONFIG_DIR, '.credentials.json'), 'utf8'))).toEqual({
@@ -1923,6 +2955,8 @@ describe('materializeConnectedServicesForSpawn', () => {
     });
     expect(result!.env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
     expect(result!.env).not.toHaveProperty('CLAUDE_CODE_SETUP_TOKEN');
+    // The secretEntries credential written to the runtime home is a Session launch secret.
+    expect(result!.secretValues).toContain('sk-ant-oat01-123');
     const target = result!.env.CLAUDE_CONFIG_DIR;
     expect((await lstat(join(target, 'settings.json'))).isSymbolicLink()).toBe(true);
     expect((await lstat(join(target, '.credentials.json'))).isSymbolicLink()).toBe(false);

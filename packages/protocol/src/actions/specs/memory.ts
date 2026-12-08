@@ -1,9 +1,10 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { ExternalSessionsRpcErrorCodeSchema } from '../../sessions/external/rpcErrorCodes.js';
 import { MemorySearchQueryV1Schema, MemorySearchScopeSchema, MemoryDocumentSearchCoverageV1Schema, MemorySearchResultHitV1Schema, MemorySearchResultV1Schema } from '../../memory/memorySearch.js';
 import { MemoryWindowV1Schema, MemoryWindowRequestV1Schema } from '../../memory/memoryWindow.js';
-import { MemorySettingsV1Schema } from '../../memory/memorySettings.js';
+import { MemoryHintRunnerPatchRequestV1Schema, MemorySettingsV1Schema } from '../../memory/memorySettings.js';
 import { MemoryStatusV1Schema } from '../../memory/memoryStatus.js';
 import { ExternalSessionsSourceSchema, ExternalSessionCandidateV1Schema } from '../../sessions/external/daemonRpcV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
@@ -17,10 +18,14 @@ export const MemorySearchInputSchema = lazyZodSchema(() => z.looseObject({
 export const MemoryMachineInputSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1)),
 }));
-export const SearchSettingsSetInputSchema = lazyZodSchema(() => z.strictObject({
-  machineId: z.string().check(z.trim(), z.minLength(1)),
+const SearchSettingsReplaceInputSchema = lazyZodSchema(() => z.strictObject({
+  ...MemoryMachineInputSchema.shape,
   settings: MemorySettingsV1Schema,
 }));
+export const SearchSettingsSetInputSchema = lazyZodSchema(() => z.union([
+  SearchSettingsReplaceInputSchema,
+  z.strictObject({ ...MemoryMachineInputSchema.shape, ...MemoryHintRunnerPatchRequestV1Schema.shape }),
+]));
 export const SearchConversationsInputV1Schema = lazyZodSchema(() => z.strictObject({
   // Conversation fanout and Home search retain their existing scope contract.
   // Project memory is queried through one selected daemon's memory.search.
@@ -72,12 +77,13 @@ export const MemoryEnsureUpToDateOutputSchema = lazyZodSchema(() => z.looseObjec
   ok: z.boolean(),
 }));
 
-export const MEMORY_ACTION_SPECS = Object.freeze([
+function createMemoryActionSpecs() {
+  return Object.freeze([
   {
     id: 'memory.search', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'Search memory',
     sideEffectClass: 'read',
-    description: 'Search the selected daemon memory index by global, Session, or qualified Project scope. Project search requires explicit support from that daemon and never falls back to global search.',
+    description: 'Search the selected daemon memory index by global, Session, or qualified Project scope. In Voice, omit query.scope to search the bound Session’s Project. Supply global scope for cross-Session search. Project search requires explicit support from that daemon and never falls back to global search.',
     safety: 'safe',
     placements: ['voice_panel', 'command_palette'],
     prompting: { voiceHotPath: true },
@@ -115,7 +121,7 @@ export const MEMORY_ACTION_SPECS = Object.freeze([
       ],
     },
     examples: {
-      voice: { argsExample: '{"machineId":"{{machineId}}","query":{"v":1,"query":"openclaw","scope":{"type":"global"},"mode":"hints"}}' },
+      voice: { argsExample: '{"machineId":"{{machineId}}","query":{"v":1,"query":"openclaw","mode":"hints"}}' },
       mcp: { argsExample: '{"machineId":"{{machineId}}","query":{"v":1,"query":"openclaw","scope":{"type":"global"},"mode":"hints"}}' },
     },
     surfaces: {
@@ -128,6 +134,13 @@ export const MEMORY_ACTION_SPECS = Object.freeze([
       },
     outputSchema: MemorySearchResultV1Schema,
     inputSchema: MemorySearchInputSchema,
+    surfaceBindings: { voice: {
+      inputSchema: lazyZodSchema(() => z.looseObject({
+        ...MemorySearchInputSchema.shape,
+        // The App fills scope before the Action validates the complete query.
+        query: z.partial(z.looseObject(MemorySearchQueryV1Schema.shape), { scope: true }),
+      })),
+    } },
   } satisfies PreNormalizedActionSpec,
   {
     id: 'search.settings.get', approval: {result: 'required'}, title: 'Read Search settings',
@@ -140,14 +153,16 @@ export const MEMORY_ACTION_SPECS = Object.freeze([
   } satisfies PreNormalizedActionSpec,
   {
     id: 'search.settings.set', approval: {result: 'required'}, title: 'Save Search settings',
-    description: 'Save the canonical machine-local memory and conversation Search settings.',
+    description: 'Replace the machine-local memory and conversation Search settings, or patch the hint summarizer runner.',
     sideEffectClass: 'write', safety: 'safe', executionPlacement: 'machine', placements: [],
     bindings: { mcpToolName: 'search_settings_set', sdkMethod: 'conversationSearch.settings.set' },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     inputSchema: SearchSettingsSetInputSchema, outputSchema: MemorySettingsV1Schema,
+    surfaceBindings: { plugin: { inputSchema: SearchSettingsReplaceInputSchema } },
     inputHints: { title: 'Save Search settings', fields: [
       { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
-      { path: 'settings', title: 'Settings', widget: 'json', required: true },
+      { path: 'settings', title: 'Settings replacement', widget: 'json' },
+      { path: 'patch', title: 'Hint runner patch', widget: 'json' },
     ] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -253,4 +268,7 @@ export const MEMORY_ACTION_SPECS = Object.freeze([
     inputSchema: MemoryEnsureUpToDateInputSchema,
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const MEMORY_ACTION_SPECS: ReturnType<typeof createMemoryActionSpecs> = lazyActionSpecArray(createMemoryActionSpecs);
 

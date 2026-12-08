@@ -1,4 +1,5 @@
-import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions';
+import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';
+import { filterHappierFieldDraft } from './fieldValueDraft.js';
 
 type InputRecord = Readonly<Record<string, unknown>>;
 
@@ -10,7 +11,7 @@ type InputRecord = Readonly<Record<string, unknown>>;
  * the dependency direction: presentation never imports host/SDK transport.
  */
 export type HappierActionInputField = Pick<InputFieldHint, 'widget'>
-  & Partial<Pick<InputFieldHint, 'unit' | 'listSeparator' | 'inputType' | 'options' | 'optionsSourceId' | 'connectedAccountOptions'>>;
+  & Partial<Pick<InputFieldHint, 'unit' | 'listSeparator' | 'inputType' | 'options' | 'optionsSourceId' | 'connectedAccountOptions' | 'allowCustomValue'>>;
 
 export function readHappierActionInputPath(input: InputRecord, path: string): unknown {
   return readInputPath(input, path);
@@ -40,11 +41,18 @@ export type HappierActionFieldPresentation<OptionValue = unknown> =
       secure: boolean;
       multiline: boolean;
       keyboardType: 'default' | 'url' | 'numeric';
+      unitLabel?: string;
       parseText(text: string): unknown;
     }>;
 
 /** The most choices a fixed single choice shows as one segmented control. */
 export const HAPPIER_SEGMENTED_CHOICES_MAX = 4;
+/**
+ * The most steps a short ordinal scale (Low · Medium · High · XHigh · Max · Ultra, Codex's six) shows as one
+ * segmented row: more than the general cap, because ordered steps read as one scale (owner rulings 2026-11-04
+ * and 2026-11-05). A row too narrow for them still falls back to the field select, by measure.
+ */
+const HAPPIER_SEGMENTED_ORDINAL_CHOICES_MAX = 6;
 /**
  * The longest label a segment carries ("API equivalent"): longer ones would squeeze four segments past
  * a row's control column, so the choice stays a list ("long labels: bordered field select").
@@ -56,51 +64,62 @@ export const HAPPIER_SEGMENTED_LABEL_MAX_CHARS = 14;
  * widget setup, plugin Forms): two to four short choices that need no explanation are one segmented
  * control; more, long or explained ones and several values are the one compact choice field
  * (`'list'`: a field box naming the reading that opens its rows; DESIGN.md control table, lab
- * `dashboards` IN "Plain inputs").
+ * `dashboards` IN "Plain inputs"). `ordinal` marks the choices as steps of one ordered scale (thinking
+ * effort), which stays segmented up to five short steps.
  */
 export function resolveHappierChoiceControl(
   presentation: HappierActionFieldPresentation,
   options: readonly Readonly<{ label: string; description?: string }>[],
+  scale?: Readonly<{ ordinal?: boolean }>,
 ): 'segmented' | 'list' | null {
   if (presentation.kind !== 'select') return null;
   return !presentation.multiple
     && options.length >= 2
-    && options.length <= HAPPIER_SEGMENTED_CHOICES_MAX
+    && options.length <= (scale?.ordinal === true ? HAPPIER_SEGMENTED_ORDINAL_CHOICES_MAX : HAPPIER_SEGMENTED_CHOICES_MAX)
     && options.every((option) => option.description === undefined && option.label.length <= HAPPIER_SEGMENTED_LABEL_MAX_CHARS)
     ? 'segmented'
     : 'list';
 }
 
-function readTextList(field: HappierActionInputField, value: unknown): readonly string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => String(item ?? '').trim()).filter(Boolean);
+function readTextList(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || !value.every((item): item is string => typeof item === 'string')) return [];
+  return value.map((item) => item.trim()).filter(Boolean);
 }
 
 function parseNumericDraft(widget: 'number' | 'integer', text: string): number | string | undefined {
-  const trimmed = text.trim();
+  // A whole number keeps digits (and one leading minus) only, as every typed-in-place number field does.
+  const trimmed = widget === 'integer' ? filterHappierFieldDraft('integer', text.trim(), true) : text.trim();
   if (trimmed === '') return undefined;
   const complete = widget === 'integer'
     ? /^[+-]?\d+$/.test(trimmed)
     : /^[+-]?(?:\d+|\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed);
-  if (!complete) return text;
+  if (!complete) return widget === 'integer' ? trimmed : text;
   const parsed = Number(trimmed);
   return Number.isFinite(parsed) ? parsed : text;
 }
 
-/** A byte-size integer (`unit: 'bytes'`) is entered in GiB; this is the one place the value converts. */
 export const HAPPIER_BYTES_PER_GIB = 1024 ** 3;
 
-function displayBytesAsGib(value: unknown): string {
-  // Non-numbers are an in-progress or inadmissible entry, shown exactly as typed.
-  return typeof value === 'number' && Number.isFinite(value) ? String(value / HAPPIER_BYTES_PER_GIB) : String(value);
+/** Display units for stored integers; the field converts exactly once in each direction. */
+const scaledIntegerUnits = {
+  bytes: { unitLabel: 'GiB', scale: HAPPIER_BYTES_PER_GIB, pattern: /^\d+(\.\d+)?$/ },
+  milliseconds: { unitLabel: 'h', scale: 60 * 60 * 1000, pattern: /^(?:\d+|\d+\.\d+|\.\d+)(?:[eE][+-]?\d+)?$/ },
+} satisfies Record<NonNullable<HappierActionInputField['unit']>, { unitLabel: string; scale: number; pattern: RegExp }>;
+
+function displayScalarDraft(field: HappierActionInputField, value: unknown, scale: number): string {
+  // Numeric parsing keeps incomplete edits as text so the person can finish typing.
+  if (typeof value === 'string') return value;
+  if ((field.widget !== 'number' && field.widget !== 'integer') || typeof value !== 'number' || !Number.isFinite(value)) return '';
+  return String(value / scale);
 }
 
-function parseGibDraft(text: string): number | string | undefined {
+function parseScaledIntegerDraft(text: string, unit: { scale: number; pattern: RegExp }): number | string | undefined {
   const trimmed = text.trim();
   if (trimmed === '') return undefined;
-  // Fractional GiB land on whole bytes, so any value this field displays can be typed back.
-  const bytes = /^\d+(\.\d+)?$/.test(trimmed) ? Math.round(Number(trimmed) * HAPPIER_BYTES_PER_GIB) : NaN;
-  return Number.isSafeInteger(bytes) ? bytes : text;
+  if (!unit.pattern.test(trimmed)) return text;
+  // Fractional display values land on the nearest integer in the stored unit.
+  const stored = Math.round(Number(trimmed) * unit.scale);
+  return Number.isSafeInteger(stored) ? stored : text;
 }
 
 /**
@@ -133,27 +152,28 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
   const isJson = field.widget === 'json';
   const isList = field.widget === 'text_list';
   const newlineList = isList && field.listSeparator === 'newline';
-  const gib = field.widget === 'integer' && field.unit === 'bytes';
+  const unit = field.widget === 'integer' && field.unit ? scaledIntegerUnits[field.unit] : undefined;
   const display = isJson
-    ? value === undefined
+    ? value === undefined || Array.isArray(value) && value.length === 0
       ? ''
       : (() => { try { return JSON.stringify(value, null, 2); } catch { return ''; } })()
     : isList
-      ? readTextList(field, value).join(newlineList ? '\n' : ', ')
-      : value === undefined || value === null ? '' : gib ? displayBytesAsGib(value) : String(value);
+      ? readTextList(value).join(newlineList ? '\n' : ', ')
+      : displayScalarDraft(field, value, unit?.scale ?? 1);
 
   return {
     kind: 'text',
     value: display,
     secure: field.widget === 'secret',
     multiline: field.widget === 'textarea' || isJson || newlineList,
+    ...(unit ? { unitLabel: unit.unitLabel } : {}),
     keyboardType: field.widget === 'url'
       ? 'url'
       : field.widget === 'number' || field.widget === 'integer'
         ? 'numeric'
         : 'default',
     parseText(text: string): unknown {
-      if (gib) return parseGibDraft(text);
+      if (unit) return parseScaledIntegerDraft(text, unit);
       if (field.widget === 'number' || field.widget === 'integer') {
         return parseNumericDraft(field.widget, text);
       }
@@ -161,6 +181,7 @@ export function resolveHappierActionFieldPresentation<OptionValue = unknown>(
         return text.split(newlineList ? '\n' : ',').map((item) => item.trim()).filter(Boolean);
       }
       if (isJson) {
+        if (text.trim() === '' && Array.isArray(value)) return [];
         try { return JSON.parse(text); } catch { return text; }
       }
       return text;

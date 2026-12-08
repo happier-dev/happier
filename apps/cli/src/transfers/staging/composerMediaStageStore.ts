@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
-  copyFile,
   link,
   lstat,
   mkdir,
@@ -29,6 +28,7 @@ import {
   isSessionMediaImageMimeType,
   sessionMediaKindForMimeType,
   sniffSessionMediaMimeType,
+  hasSessionMediaVideoHeader,
   type SupportedSessionMediaMimeType,
 } from '@/session/media/mime';
 import { sanitizeSessionMediaFileName } from '@/session/media/names';
@@ -240,44 +240,20 @@ function readPositiveSafeInteger(value: number): number | null {
 }
 
 function normalizeSupportedMimeType(value: ComposerContentMimeTypeV1): SupportedSessionMediaMimeType {
-  return value as SupportedSessionMediaMimeType;
+  return value;
 }
 
-function isWebmHeader(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < 4) return false;
-  if (bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) {
-    return false;
+const COPY_VERIFY_CHUNK_BYTES = 64 * 1024;
+
+function matchesSniffedMime(prefix: Buffer, handle: ComposerContentHandleV1): boolean {
+  const mimeType = normalizeSupportedMimeType(handle.mimeType);
+  if (isSessionMediaImageMimeType(mimeType)) {
+    return sniffSessionMediaMimeType(prefix) === mimeType;
   }
-  return Buffer.from(bytes).includes(Buffer.from('webm', 'ascii'));
+  return handle.mediaKind === 'video' && hasSessionMediaVideoHeader(prefix, mimeType);
 }
 
-async function readPrefix(path: string, maxBytes: number): Promise<Buffer | null> {
-  const handle = await open(path, 'r').catch(() => null);
-  if (!handle) return null;
-  try {
-    const bytes = Buffer.alloc(Math.max(1, maxBytes));
-    const { bytesRead } = await handle.read(bytes, 0, bytes.byteLength, 0);
-    return bytes.subarray(0, bytesRead);
-  } catch {
-    return null;
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
-}
-
-async function hashFile(path: string): Promise<string | null> {
-  const hash = createHash('sha256');
-  try {
-    for await (const chunk of createReadStream(path)) {
-      hash.update(chunk);
-    }
-    return hash.digest('hex');
-  } catch {
-    return null;
-  }
-}
-
-/** Verifies staged bytes against their declared handle: size, digest and sniffed container. */
+/** Verifies staged bytes against their declared handle in one streaming pass (hash + MIME prefix). */
 async function verifyContentFile(input: Readonly<{
   path: string;
   handle: ComposerContentHandleV1;
@@ -286,16 +262,106 @@ async function verifyContentFile(input: Readonly<{
   if (!fileStat || !fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.size !== input.handle.sizeBytes) {
     return false;
   }
-  const actualSha256 = await hashFile(input.path);
-  if (!actualSha256 || actualSha256 !== input.handle.sha256.toLowerCase()) return false;
-
-  const prefix = await readPrefix(input.path, MIME_SNIFF_BYTES);
-  if (!prefix) return false;
-  const mimeType = normalizeSupportedMimeType(input.handle.mimeType);
-  if (isSessionMediaImageMimeType(mimeType)) {
-    return sniffSessionMediaMimeType(prefix) === mimeType;
+  const hash = createHash('sha256');
+  const prefixCapacity = Math.min(MIME_SNIFF_BYTES, Math.max(1, input.handle.sizeBytes));
+  const prefixBuffer = Buffer.allocUnsafe(prefixCapacity);
+  let prefixLength = 0;
+  let totalBytes = 0;
+  try {
+    for await (const rawChunk of createReadStream(input.path)) {
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      totalBytes += chunk.byteLength;
+      if (totalBytes > input.handle.sizeBytes) return false;
+      hash.update(chunk);
+      if (prefixLength < prefixCapacity) {
+        const toCopy = Math.min(prefixCapacity - prefixLength, chunk.byteLength);
+        chunk.copy(prefixBuffer, prefixLength, 0, toCopy);
+        prefixLength += toCopy;
+      }
+    }
+  } catch {
+    return false;
   }
-  return input.handle.mediaKind === 'video' && mimeType === 'video/webm' && isWebmHeader(prefix);
+  if (totalBytes !== input.handle.sizeBytes) return false;
+  if (hash.digest('hex') !== input.handle.sha256.toLowerCase()) return false;
+  return matchesSniffedMime(prefixBuffer.subarray(0, prefixLength), input.handle);
+}
+
+/**
+ * Copies source bytes into a freshly created private destination while simultaneously
+ * computing SHA-256, exact byte count, and MIME prefix in one pass.
+ * Validates the MIME header from the first read chunk before creating destination directories,
+ * and guarantees the exact bytes committed at destinationPath match handle without re-reading.
+ */
+async function copyAndVerifyContentFile(input: Readonly<{
+  sourcePath: string;
+  destinationPath: string;
+  prepareDestination?: () => Promise<void>;
+  handle: ComposerContentHandleV1;
+}>): Promise<'ok' | 'source_corrupt' | 'io_error'> {
+  const srcHandle = await open(input.sourcePath, 'r').catch(() => null);
+  if (!srcHandle) return 'source_corrupt';
+  let dstHandle: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    const hash = createHash('sha256');
+    const prefixCapacity = Math.min(MIME_SNIFF_BYTES, Math.max(1, input.handle.sizeBytes));
+    const prefixBuffer = Buffer.allocUnsafe(prefixCapacity);
+    let prefixLength = 0;
+    let totalBytes = 0;
+    const buffer = Buffer.allocUnsafe(Math.min(COPY_VERIFY_CHUNK_BYTES, Math.max(MIME_SNIFF_BYTES, input.handle.sizeBytes)));
+
+    // Read the first chunk before creating pending/completed directories so corrupt/mislabeled sources fail cleanly with zero writes.
+    const firstRead = await srcHandle.read(buffer, 0, buffer.byteLength, 0);
+    if (firstRead.bytesRead === 0) return 'source_corrupt';
+    totalBytes = firstRead.bytesRead;
+    if (totalBytes > input.handle.sizeBytes) return 'source_corrupt';
+    const firstSlice = buffer.subarray(0, firstRead.bytesRead);
+    const firstPrefixCopy = Math.min(prefixCapacity, firstRead.bytesRead);
+    firstSlice.copy(prefixBuffer, 0, 0, firstPrefixCopy);
+    prefixLength = firstPrefixCopy;
+    if (prefixLength >= prefixCapacity && !matchesSniffedMime(prefixBuffer.subarray(0, prefixLength), input.handle)) {
+      return 'source_corrupt';
+    }
+
+    if (input.prepareDestination) {
+      await input.prepareDestination();
+    }
+    dstHandle = await open(input.destinationPath, 'wx');
+    hash.update(firstSlice);
+    let written = 0;
+    while (written < firstSlice.byteLength) {
+      const res = await dstHandle.write(firstSlice, written, firstSlice.byteLength - written);
+      written += res.bytesWritten;
+    }
+
+    for (;;) {
+      const { bytesRead } = await srcHandle.read(buffer, 0, buffer.byteLength, totalBytes);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > input.handle.sizeBytes) return 'source_corrupt';
+      const slice = buffer.subarray(0, bytesRead);
+      hash.update(slice);
+      if (prefixLength < prefixCapacity) {
+        const toCopy = Math.min(prefixCapacity - prefixLength, bytesRead);
+        slice.copy(prefixBuffer, prefixLength, 0, toCopy);
+        prefixLength += toCopy;
+      }
+      written = 0;
+      while (written < bytesRead) {
+        const res = await dstHandle.write(slice, written, bytesRead - written);
+        written += res.bytesWritten;
+      }
+    }
+    if (totalBytes !== input.handle.sizeBytes) return 'source_corrupt';
+    if (hash.digest('hex') !== input.handle.sha256.toLowerCase()) return 'source_corrupt';
+    if (!matchesSniffedMime(prefixBuffer.subarray(0, prefixLength), input.handle)) return 'source_corrupt';
+    return 'ok';
+  } catch {
+    return 'io_error';
+  } finally {
+    await srcHandle.close().catch(() => undefined);
+    await dstHandle?.close().catch(() => undefined);
+  }
 }
 
 async function readBoundedManifest(path: string): Promise<ComposerMediaStageManifest | null> {
@@ -595,7 +661,16 @@ export function createComposerMediaStageStore(input: Readonly<{
     };
   };
 
-  const claim: ComposerMediaStageStore['claim'] = async (request) => {
+  type ReadyInspection = Extract<ComposerMediaStageInspection, { status: 'ready' }>;
+  const claimWithInspection = async (request: Readonly<{
+    handle: ComposerContentHandleV1;
+    executionTarget: SessionExecutionTargetV1;
+    owner: PluginContributionIdentityV1;
+    claimant: ComposerMediaStageClaimant;
+  }>): Promise<
+    | Readonly<{ status: 'claimed'; newlyAcquired: boolean; inspected: ReadyInspection }>
+    | Extract<ComposerMediaStageInspection, { status: 'unavailable' }>
+  > => {
     const claimant = readClaimant(request.claimant);
     if (!claimant) return unavailable('corrupt');
     const inspected = await inspectStage(request);
@@ -607,7 +682,7 @@ export function createComposerMediaStageStore(input: Readonly<{
     if (existing === 'unattachedRelease') return unavailable('claimedElsewhere');
     if (existing) {
       return sameClaimant(existing, claimant)
-        ? { status: 'claimed', newlyAcquired: false }
+        ? { status: 'claimed', newlyAcquired: false, inspected }
         : unavailable('claimedElsewhere');
     }
 
@@ -630,14 +705,22 @@ export function createComposerMediaStageStore(input: Readonly<{
     if (admitted === 'corrupt' || admitted === null) return unavailable('corrupt');
     if (admitted === 'unattachedRelease') return unavailable('claimedElsewhere');
     return sameClaimant(admitted, claimant)
-      ? { status: 'claimed', newlyAcquired }
+      ? { status: 'claimed', newlyAcquired, inspected }
       : unavailable('claimedElsewhere');
+  };
+
+  const claim: ComposerMediaStageStore['claim'] = async (request) => {
+    const result = await claimWithInspection(request);
+    return result.status === 'claimed'
+      ? { status: 'claimed', newlyAcquired: result.newlyAcquired }
+      : result;
   };
 
   const inspectForFinalization: ComposerMediaStageStore['inspectForFinalization'] = async (request) => {
     if (request.claimant) {
-      const claimed = await claim({ ...request, claimant: request.claimant });
+      const claimed = await claimWithInspection({ ...request, claimant: request.claimant });
       if (claimed.status !== 'claimed') return claimed;
+      return claimed.inspected;
     }
     return await inspectStage(request);
   };
@@ -690,13 +773,16 @@ export function createComposerMediaStageStore(input: Readonly<{
 
     // A retry rejoins the verified deterministic fork above even after the
     // mutable draft releases its original. Only a first capture needs source custody.
+    let sourceInspection: ComposerMediaStageInspection;
     if (sameClaimant(sourceClaimant, destinationClaimant)) {
-      const claimed = await claim({
+      const claimed = await claimWithInspection({
         handle: sourceHandle.data, executionTarget: request.executionTarget, owner: request.owner, claimant: sourceClaimant,
       });
       if (claimed.status !== 'claimed') return claimed;
+      sourceInspection = claimed.inspected;
+    } else {
+      sourceInspection = await inspectStage({ ...request, claimant: sourceClaimant });
     }
-    const sourceInspection = await inspectStage({ ...request, claimant: sourceClaimant });
     if (sourceInspection.status !== 'ready') return sourceInspection;
     const sourceClaim = await readStageClaim(stageDirectory(input.rootDirectory, sourceInspection.handle.id));
     if (sourceClaim === 'corrupt') return unavailable('corrupt');
@@ -710,8 +796,12 @@ export function createComposerMediaStageStore(input: Readonly<{
       await mkdir(completedDirectory, { recursive: true });
       await mkdir(pendingStageDirectory);
       const contentPath = join(pendingStageDirectory, CONTENT_FILE_NAME);
-      await copyFile(sourceInspection.filePath, contentPath);
-      if (!await verifyContentFile({ path: contentPath, handle: forkHandle })) {
+      const copied = await copyAndVerifyContentFile({
+        sourcePath: sourceInspection.filePath,
+        destinationPath: contentPath,
+        handle: forkHandle,
+      });
+      if (copied !== 'ok') {
         await rm(pendingStageDirectory, { recursive: true, force: true });
         return unavailable('corrupt');
       }
@@ -770,21 +860,37 @@ export function createComposerMediaStageStore(input: Readonly<{
       if (!handle || sessionMediaKindForMimeType(normalizeSupportedMimeType(handle.mimeType)) !== handle.mediaKind) {
         return failure('invalid_metadata', 'Invalid Composer media metadata');
       }
-      if (!await verifyContentFile({ path: request.tempPath, handle })) {
+      const tempStat = await lstat(request.tempPath).catch(() => null);
+      if (!tempStat || !tempStat.isFile() || tempStat.isSymbolicLink() || tempStat.size !== handle.sizeBytes) {
         return failure('source_corrupt', 'Composer media bytes do not match declared metadata');
       }
 
       const pendingStageDirectory = join(pendingDirectory, randomUUID());
       const destinationDirectory = stageDirectory(input.rootDirectory, handle.id);
+      let createdPendingStageDirectory = false;
       try {
-        await mkdir(pendingDirectory, { recursive: true });
-        await mkdir(completedDirectory, { recursive: true });
-        await mkdir(pendingStageDirectory);
         const contentPath = join(pendingStageDirectory, CONTENT_FILE_NAME);
-        await copyFile(request.tempPath, contentPath);
-        if (!await verifyContentFile({ path: contentPath, handle })) {
-          await rm(pendingStageDirectory, { recursive: true, force: true });
-          return failure('source_corrupt', 'Composer media bytes changed while being finalized');
+        const copied = await copyAndVerifyContentFile({
+          sourcePath: request.tempPath,
+          destinationPath: contentPath,
+          prepareDestination: async () => {
+            await mkdir(pendingDirectory, { recursive: true });
+            await mkdir(pendingStageDirectory);
+            createdPendingStageDirectory = true;
+          },
+          handle,
+        });
+        if (copied === 'source_corrupt') {
+          if (createdPendingStageDirectory) {
+            await rm(pendingStageDirectory, { recursive: true, force: true });
+          }
+          return failure('source_corrupt', 'Composer media bytes do not match declared metadata');
+        }
+        if (copied !== 'ok') {
+          if (createdPendingStageDirectory) {
+            await rm(pendingStageDirectory, { recursive: true, force: true });
+          }
+          return failure('stage_unavailable', 'Unable to finalize Composer media stage');
         }
         const manifest: ComposerMediaStageManifest = {
           v: MANIFEST_VERSION,
@@ -796,10 +902,13 @@ export function createComposerMediaStageStore(input: Readonly<{
           JSON.stringify(manifest),
           { encoding: 'utf8', flag: 'wx' },
         );
+        await mkdir(completedDirectory, { recursive: true });
         await rename(pendingStageDirectory, destinationDirectory);
         return { success: true, handle };
       } catch {
-        await rm(pendingStageDirectory, { recursive: true, force: true }).catch(() => undefined);
+        if (createdPendingStageDirectory) {
+          await rm(pendingStageDirectory, { recursive: true, force: true }).catch(() => undefined);
+        }
         return failure('stage_unavailable', 'Unable to finalize Composer media stage');
       }
     },
@@ -864,7 +973,7 @@ export function createActiveDaemonComposerMediaStageStore(input: Readonly<{
     rootDirectory: join(configuration.activeServerDir, 'composer-media-stages'),
     executionTarget: {
       serverId: configuration.activeServerId,
-      machineId: input.machineId,
+      get machineId() { return input.machineId; },
     },
   });
 }

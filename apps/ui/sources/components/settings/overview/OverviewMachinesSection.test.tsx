@@ -6,8 +6,11 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 vi.mock('react-native', async () => {
     const { createReactNativeAppStateEmitter, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -21,27 +24,96 @@ const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { OverviewMachinesSection } = await import('./OverviewMachinesSection');
-const { useMachineFleetModel } = await import('@/components/machines/widgets/MachineFleetWidget');
+const { useMachineFleetModel, MachineFleetWidget } = await import('@/components/machines/widgets/MachineFleetWidget');
+const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 let releaseInventoryRead: (() => void) | null = null;
 
-beforeEach(async () => {
-    const { serverId } = await account.restore();
-    await account.publishMachines(serverId, []);
-    const pending = createDeferred<void>();
-    releaseInventoryRead = pending.resolve;
-    // Hold unsolicited Sync census reads; the cases below exercise real store transitions.
-    account.home.answer(serverId, '/v1/machines', { respondAfter: pending.promise, body: [] });
-});
-afterEach(async () => {
-    releaseInventoryRead?.();
-    releaseInventoryRead = null;
-    standardCleanup();
-    clearMachineRequestReachabilityForTest();
-    await account.reset();
+describe('Settings › Overview Machines', () => {
+    it('leaves an ended creation out of the desktop Overview offline count', async () => {
+        const homeId = 'srv_overview_machines_home';
+        const archived: ManagedMachineV1 = {
+            id: 'archived-creation', homeId, custodianAccountId: 'account-a',
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Old build box', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' },
+            allocation: 'confirmed-absent', creationState: 'active', desired: 'delete', desiredWhen: 'now',
+            intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            enrolledMachineId: 'retained-enrollment', archivedAt: 1,
+        };
+        const homes = await serveAccountHomes({
+            homes: [{ key: 'a', serverUrl: 'https://overview-machines.test', serverIdentityId: homeId, accountId: 'account-a' }],
+            route: request => request.path === '/v1/machines/managed/actions/list'
+                ? Response.json({ machines: request.body && typeof request.body === 'object' && 'archived' in request.body ? [archived] : [] }) : undefined,
+        });
+        try {
+            await publishMachineInventoryForTest({ serverId: homes.homes.a!.id, accountId: 'account-a' },
+                ['current', 'retained-enrollment'].map(id => createMachineFixture({ id, active: false, activeAt: 1 })));
+            const screen = await renderScreen(<OverviewMachinesSection testID="overview" />);
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.oneOffline'));
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            await homes.dispose();
+        }
+    });
 });
 
-describe('Settings › Overview Machines', () => {
+describe('Machine fleet without managed inventory', () => {
+    beforeEach(async () => {
+        const { serverId } = await account.restore();
+        await account.publishMachines(serverId, []);
+        const pending = createDeferred<void>();
+        releaseInventoryRead = pending.resolve;
+        // Hold unsolicited Sync census reads; the cases below exercise real store transitions.
+        account.home.answer(serverId, '/v1/machines', { respondAfter: pending.promise, body: [] });
+    });
+    afterEach(async () => {
+        releaseInventoryRead?.();
+        releaseInventoryRead = null;
+        standardCleanup();
+        clearMachineRequestReachabilityForTest();
+        await account.reset();
+    });
+    it('keeps a Home-A fleet widget and its demand on A while Home B is focused', async () => {
+        const homeA = getActiveServerSnapshot().serverId;
+        const machines = (prefix: string) => ['one', 'two'].map(name => createMachineFixture({
+            id: `${prefix}-${name}`, active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, host: `${prefix}-${name}` },
+        }));
+        await account.publishMachines(homeA, machines('a'));
+        const homeB = await account.addHome({ name: 'Fleet B', serverUrl: 'https://fleet-b.test', accountId: 'account-b', active: true });
+        await account.publishMachines(homeB, machines('b'));
+        expect(getActiveServerSnapshot().serverId).toBe(homeB);
+        // The old hook accepts no arguments and ignores this owning Home at runtime; the RED stays type-safe.
+        const scopedFleet: (serverId?: string) => ReturnType<typeof useMachineFleetModel> = useMachineFleetModel;
+        const model = await renderHook(() => scopedFleet(homeA));
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        machineResourceStore.reset();
+        try {
+            await vi.waitFor(() => expect(model.getCurrent().fleet.map(entry => [entry.serverId, entry.machine.id]))
+                .toEqual([[homeA, 'a-one'], [homeA, 'a-two']]));
+            const censusRequests = () => account.home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/machines');
+            const beforeRefresh = censusRequests().length;
+            await act(async () => { model.getCurrent().refresh(); });
+            await vi.waitFor(() => expect(censusRequests().slice(beforeRefresh)
+                .map(request => request.serverId)).toEqual([homeA]));
+            screen = await renderScreen(<MachineFleetWidget serverId={homeA} input={{ metrics: ['cpu'] }} testID="fleet-a" />);
+            const readA = { serverId: homeA, expectedAccountId: 'account-a', machineId: 'a-one', view: 'summary' as const };
+            const readB = { serverId: homeB, expectedAccountId: 'account-b', machineId: 'b-one', view: 'summary' as const };
+            await vi.waitFor(() => expect(machineResourceStore.isRefreshing(readA)
+                || machineResourceStore.getState(readA).status !== 'loading').toBe(true));
+            expect(machineResourceStore.isRefreshing(readB)).toBe(false);
+            expect(machineResourceStore.getState(readB).status).toBe('loading');
+            expect(screen.findByTestId('fleet-a.machine.b-one')).toBeNull();
+            expect(getActiveServerSnapshot().serverId).toBe(homeB);
+        } finally {
+            await screen?.unmount();
+            await model.unmount();
+            machineResourceStore.reset();
+        }
+    });
     it('lists only the machines that need the person as rows, and counts the rest on the All machines row', async () => {
         const home = getActiveServerSnapshot().serverId;
         const memory = { key: 'memory', level: 'needs_you', since: Date.now() - 60_000, metric: 'memory',
@@ -59,7 +131,9 @@ describe('Settings › Overview Machines', () => {
         expect(screen.findByTestId('overview.machine.nl2')).toBeNull();
         expect(screen.findByTestId('overview.machine.studio')).toBeNull();
         expect(screen.findByTestId('overview.all')).toBeTruthy();
-        expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.othersCalm');
+        // The Overview summary owner's own sentence, never "N machines are calm".
+        expect(screen.getTextContent()).toContain('machineAttention.fleet.otherOnlineCalm');
+        expect(screen.getTextContent()).not.toContain('machines.widgets.body.fleet.othersCalm');
     });
 
     it('shows that it is reading, never "no machines", until the list has arrived', async () => {
@@ -128,7 +202,7 @@ describe('Settings › Overview Machines', () => {
         });
         expect(model.getCurrent()).toMatchObject({ status: 'error', settled: false, fleet: [{ machine: { id: 'retained' } }] });
         expect(screen.findByTestId('overview.freshness')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('machines.widgets.body.fleet.allCalm');
+        expect(screen.getTextContent()).not.toContain('machines.widgets.body.fleet.allCalm');
         releaseInventoryRead?.();
         await screen.pressByTestIdAsync('overview.retry');
         await vi.waitFor(() => expect(model.getCurrent()).toMatchObject({ status: 'idle', settled: true, fleet: [] }));

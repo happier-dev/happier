@@ -1,5 +1,6 @@
 import {
     accountDirectoryAuthClient,
+    type AccountDirectoryAuthMethodDiscoveryResult,
     type AccountDirectoryAuthMethodDiscovery,
     type AccountDirectoryAuthTransport,
 } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -11,6 +12,7 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 
 export type CheckAccountServiceEndpointResult =
+    | Extract<AccountDirectoryAuthMethodDiscoveryResult, { kind: 'organization_policy_locked' | 'organization_policy_invalid' }>
     | Readonly<{
         kind: 'verified';
         /** The selection to persist on "use": the observed address, identity and name. */
@@ -26,8 +28,7 @@ export type CheckAccountServiceEndpointResult =
 
 export type SelectAccountServiceEndpointResult =
     | Readonly<{ kind: 'selected' }>
-    | Extract<CheckAccountServiceEndpointResult, { kind: 'home_endpoint' }>
-    | Readonly<{ kind: 'invalid' | 'unsupported' | 'unavailable' }>;
+    | Exclude<CheckAccountServiceEndpointResult, { kind: 'verified' | 'home_endpoint' }>;
 
 /**
  * Checks what an entered sign-in service offers, without saving anything. Only a service that can
@@ -48,6 +49,7 @@ export async function checkAccountServiceEndpoint(
             ...transport,
             signal,
         });
+        if (discovery.kind === 'organization_policy_locked' || discovery.kind === 'organization_policy_invalid') return discovery;
         if (discovery.kind === 'not_account_service') {
             const homeServerIdentityId = discovery.serverIdentityId?.trim() ?? '';
             const homeUrl = normalizeAccountDirectoryEndpoint(
@@ -97,6 +99,7 @@ export async function selectAccountServiceEndpoint(
     options: AccountDirectoryAuthTransport & Readonly<{ signal: AbortSignal }>,
 ): Promise<SelectAccountServiceEndpointResult> {
     const checked = await checkAccountServiceEndpoint(entered, options);
+    if (checked.kind === 'home_endpoint') return { kind: 'unsupported' };
     if (checked.kind !== 'verified') return checked;
     if (options.signal.aborted) return { kind: 'unavailable' };
     try {

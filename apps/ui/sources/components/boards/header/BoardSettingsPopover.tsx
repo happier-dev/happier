@@ -63,7 +63,9 @@ export const BoardSettingsButton = React.memo(function BoardSettingsButton(props
                 iconName="dots-three"
                 variant="plain"
                 accessibilityLabel={t('boards.header.settings')}
-                tooltip={props.open ? undefined : t('boards.header.settings')}
+                tooltip={t('boards.header.settings')}
+                // Quieted, never removed: removing the tooltip changes the button's tree and remounts it (focus lost).
+                tooltipHidden={props.open}
                 onPress={() => onOpenChange(!props.open)}
             />
             {props.open ? (
@@ -84,7 +86,6 @@ export const BoardSettingsButton = React.memo(function BoardSettingsButton(props
                     {({ maxHeight, maxWidth, presentation }) => (
                         <View testID="board-settings.popover">
                             <FloatingOverlay
-                                role="panel"
                                 maxHeight={Math.min(maxHeight, POPOVER_MAX_HEIGHT_PX)}
                                 scrollEnabled={false}
                                 edgeFades={{ top: true, bottom: true, size: 18 }}
@@ -113,7 +114,7 @@ export const BoardSettingsButton = React.memo(function BoardSettingsButton(props
                                         close();
                                         // This exact Action was just confirmed here. Carry that fact to
                                         // canonical policy; explicit Ask-first still owns its approval.
-                                        const outcome = await props.dispatch({ kind: 'delete', boardId: props.board.id }, { actionId: 'boards.apply' });
+                                        const outcome = await props.dispatch({ kind: 'delete', boardId: props.board.id }, { confirmed: true });
                                         if (outcome.status === 'applied') props.onDeleted();
                                     }}
                                 />

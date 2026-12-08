@@ -1,11 +1,28 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { cmdSessionActionsExecute } from '@/cli/commands/session/actions/execute';
+import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import type { RpcHandler } from '@/api/rpc/types';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { readEmptyPlainArtifactListFixture, registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
 import Fastify from 'fastify';
-import { registerPlainArtifactRoutes } from './widgetApproval.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, createActionExecutor, encodePlainArtifactStoredContent, ExecutionRunGetResponseSchema, materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, validateWorkflowDefinition, WorkflowActionFailureV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunSummaryV1Schema, type ActionId } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -17,30 +34,51 @@ import * as installation from '@/daemon/identity/currentMachineInstallation';
 import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { configuration } from '@/configuration';
+import { bindRequesterSessionCredentialScope, readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
+import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { hashPrivateBearer } from '@/daemon/privateBearerFile';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority,
   removeAgentRuntimeDaemonServiceAuthorityIfOwned } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRecordV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { getActiveAccountSettingsSnapshot, readAccountRoleOverridesFromSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, readAccountRoleOverridesFromSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { prepareExternalActionRequesterAccountAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
+import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
+import { listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
+
+const workflowAccountPersonToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 0,
+  provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
 
 const processIdentity = vi.hoisted(() => vi.fn());
 // The runner's OS process identity and daemon HTTP are external boundaries.
-vi.mock('@/daemon/processIdentity', () => ({ readProcessIdentityByPid: processIdentity }));
+vi.mock('@/daemon/processIdentity', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/processIdentity')>(), readProcessIdentityByPid: processIdentity,
+}));
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn(), request: vi.fn() }));
 const signedRootAction = vi.hoisted(() => vi.fn());
@@ -58,9 +96,12 @@ vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
   callExactMachineRpc: machineRpc,
 }));
 
-vi.mock('axios', () => ({
-  default: { get: http.get, post: http.post, put: http.put, delete: http.delete, request: http.request, isAxiosError: (value: unknown) => Boolean(value && typeof value === 'object' && 'response' in value) },
-}));
+vi.mock('axios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default,
+    get: http.get, post: http.post, put: http.put, delete: http.delete, request: http.request,
+  } };
+});
 
 // The daemon control client is an authenticated HTTP boundary. Keep its
 // request schema and surrounding client logic real; observe only dispatch.
@@ -72,14 +113,22 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
 import { createCliActionDeps } from './createCliActionDeps';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { logger } from '@/ui/logger';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createWorkflowCoordinator, type WorkflowStepExecutor } from '@/daemon/workflows/coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
 afterAll(async () => {
@@ -87,6 +136,242 @@ afterAll(async () => {
 });
 
 describe('createCliActionDeps workflow boundary', () => {
+  it.each((['plain', 'e2ee'] as const).flatMap(mode => (['keyless', 'session', 'bare'] as const).flatMap(custody =>
+    (['get', 'invocation', 'automatic'] as const).filter(read => custody !== 'bare' || read !== 'automatic')
+      .map(read => ({ mode, custody, readInvocation: read === 'invocation', readAutomatic: read === 'automatic' })))))(
+    'opens signed requester Workflow content only with its admitted custody ($mode, $custody, invocation=$readInvocation, automatic=$readAutomatic)', async ({ mode, custody, readInvocation, readAutomatic }) => {
+    const channel = custody === 'session' ? await createRequesterCurrentnessSocketHarness() : null;
+    onTestFinished(async () => { await channel?.close(); });
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const recordId = '33333333-3333-4333-8333-333333333333';
+    const rootId = '44444444-4444-4444-8444-444444444444';
+    const actionId = readAutomatic ? 'machines.command.run' : readInvocation ? 'workflow.run.invocations.get' : 'workflow.run.get';
+    const machineId = 'machine-1';
+    const home = 'https://keyless-workflow-requester.test';
+    const identity = createMachineInstallationIdentityFixture();
+    const privateKey = Buffer.from(identity.privateKeyBase64, 'base64url');
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'keyless-requester-root', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, custodianAccountId: 'requester',
+      serverIdentityId: 'requester-home', machineId, installationId: identity.installationId,
+      actionId, requestId: 'requester-get', requestEnvelopeDigest: 'a'.repeat(43),
+      accountEncryptionMode: mode, target: { kind: 'machine', machineId,
+        ...(readAutomatic ? { project: { machineId, directory: '/repo' } } : {}) },
+      ...(custody === 'session' || readAutomatic ? { sessionActionOrigin: {
+        v: 1, caller: { kind: 'session', sessionId: 'discussion-session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'discussion-turn', callerPermissionMode: 'default', causalPermissionAuthority: null,
+        requestId: 'requester-get' }, sessionActionSource: { machineId, installationId: identity.installationId } } : {}),
+    } });
+    http.post.mockResolvedValue({ status: 200, data: { ok: true } });
+    let authorization = custody === 'bare' ? root : await projectExternalActionRequesterHttpAuthorization({ authorization: root,
+      serverId: 'requester-profile', serverIdentityId: 'requester-home', serverHttpBaseUrl: home,
+      target: root.binding.target, installationId: identity.installationId, privateKey, isCurrent: async () => true });
+    if (!authorization) throw new Error('signed_requester_projection_required');
+    // A keyless request must refuse even when the foreign receiver can decrypt;
+    // a Session request must use its own custody when the receiver cannot. A
+    // bare root (no custody, no projection) must never borrow the receiver's
+    // material, even when that material could open or seal the content.
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'installed-other-account' })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const,
+      secret: new Uint8Array(32).fill(custody === 'session' ? 19 : 20) } };
+    const requesterCredentials = { token: 'admitted-requester-account', encryption: mode === 'plain' ? null
+      : { type: 'legacy' as const, secret: new Uint8Array(32).fill(20) } };
+    const material = createAutomationAccountEncryptionMaterialSnapshotV1({ ...requesterCredentials,
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(20) } });
+    if (!material) throw new Error('installed_material_fixture_required');
+    const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
+    const witness = mode === 'plain' ? { mode, version: 1, contentKeyFingerprint: null }
+      : { mode, version: 1, contentKeyFingerprint };
+    const preparedKey = prepareWorkflowRunDataKeyV1({ accountId: 'requester',
+      encryption: mode === 'plain' ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
+        : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint }, material },
+      randomBytes: length => new Uint8Array(length).fill(23) });
+    const finalResult = { kind: 'happier.workflow-final-result.v1' as const,
+      result: { kind: 'text' as const, value: 'Check passed' }, producerInvocation: { recordId } };
+    const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+      ...(preparedKey.runCrypto.mode === 'e2ee'
+        ? { ...preparedKey.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(26) }
+        : preparedKey.runCrypto), binding: { v: 1, purpose: 'final_result', accountId: 'requester', runId }, finalResult,
+    }));
+    const definition = validateWorkflowDefinition({ version: 1, blocks: [
+      { kind: 'wait', id: 'review', document: { text: 'Requester review', references: [], attachments: [] } },
+    ] }).normalizedDefinition!;
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...(preparedKey.runCrypto.mode === 'e2ee'
+        ? { ...preparedKey.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(24) }
+        : preparedKey.runCrypto),
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'requester', runId },
+      acceptedSnapshot: { definition, authoredDefinition: definition, startedBy: 'user', workDepth: 0,
+        metadata: null, frozenChildren: {}, materializedLeaves: [], source: { kind: 'inline' }, inputs: {}, machineId,
+        executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      },
+    }));
+    const run = WorkflowRunSummaryV1Schema.parse({ id: runId, ownerAccountId: 'requester', sourceArtifactId: null,
+      visibleTeamId: null, origin: { kind: 'direct' }, state: readAutomatic ? 'succeeded' : 'cancelled', revision: 1, machineId,
+      workflowCustodyState: 'settled', originDeliveryAckRevision: null, attentionRequired: false, failureUnseen: false,
+      invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
+        inspectExecution: false, disabledReasons: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z' });
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'requester',
+      encryptionMode: mode, access: 'owner', dataEncryptionKey: preparedKey.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null,
+      callerDataEncryptionKey: preparedKey.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null,
+      recipients: [], visibleTeamId: null, ownerAccountCurrentness: witness });
+    const index = { id: recordId, runId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+      lifecycle: 'cancelled', createdAt: run.createdAt, updatedAt: run.updatedAt };
+    const progress = { kind: 'happier.workflow-progress.v1' as const, blockKind: 'wait' as const,
+      invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: recordId };
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...(preparedKey.runCrypto.mode === 'e2ee'
+        ? { ...preparedKey.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(25) }
+        : preparedKey.runCrypto),
+      binding: { v: 1, purpose: 'invocation_progress', accountId: 'requester', runId, recordId,
+        sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' }, progress,
+    }));
+    http.get.mockImplementation(async (url: string, options: { headers: Record<string, string> }) => {
+      expect(url).toBe(`${home}/v1/account/encryption/currentness`);
+      if (custody === 'session' && options.headers.Authorization === `Bearer ${requesterCredentials.token}`) {
+        return { status: 200, data: { ...witness, signingKeyFingerprint: mode === 'plain' ? null : 'a'.repeat(64), updatedAt: 1 } };
+      }
+      expect(options.headers).not.toHaveProperty('Authorization');
+      expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, root.token);
+      if (readAutomatic) expect(verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId,
+        target: root.binding.target, installationId: identity.installationId, requestId: root.binding.requestId,
+        method: 'GET', path: '/v1/account/encryption/currentness', publicKey: Buffer.from(identity.publicKeyBase64, 'base64url'),
+        signature: options.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]! })).toBe(true);
+      return { status: 200, data: { ...witness, signingKeyFingerprint: mode === 'plain' ? null : 'a'.repeat(64), updatedAt: 1 } };
+    });
+    http.post.mockImplementation(async (url: string, body: Record<string, unknown>, options: { headers: Record<string, string> }) => {
+      expect(url).toBe(`${home}/v3/automations/runs/workflow-storage`);
+      if (readAutomatic) {
+        if (options.headers.Authorization !== `Bearer ${requesterCredentials.token}`) {
+          throw Object.assign(new Error('credential_scope_denied'), { response: { status: 403, data: { error: 'credential_scope_denied' } } });
+        }
+        expect(options.headers).not.toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER);
+        if (body.operation === 'cancel') {
+          run.state = 'cancelled';
+          return { data: { run, intent: 'cancel_requested' } };
+        }
+        if (body.operation === 'wait') return { data: { observation: 'terminal', run, resultEnvelope, keyCensus } };
+      } else {
+        expect(options.headers).not.toHaveProperty('Authorization');
+        expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, root.token);
+      }
+      if (body.operation === 'get') return { data: { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+      if (readInvocation && body.operation === 'invocations.get') {
+        expect(body.invocationId).toBe(recordId);
+        return { data: { invocation: { index, contentEnvelope, parentRevision: 1 } } };
+      }
+      throw new Error(`unexpected_workflow_read:${String(body.operation)}`);
+    });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      serverId: 'requester-profile', serverIdentityId: 'requester-home',
+      serverHttpBaseUrl: readAutomatic ? 'https://installed-other-home.test' : home,
+      externalActionMachineRequestPrivateKey: privateKey, externalActionMachineInstallationId: identity.installationId,
+      resolveServerFeaturesSnapshot: () => enabledFeatures });
+    if (custody === 'session') {
+      // This is the same installed Session custody projection used by Discuss;
+      // its Account material differs from the receiver's installed Account.
+      authorization = await projectRequesterAccountActionAuthorization({ authorization,
+        serverIdentityId: 'requester-home', bootstrap: { credentials: requesterCredentials,
+          serverHttpBaseUrl: home, isCurrent: async () => true, getBoundSessionId: () => 'discussion-session',
+          attribution: { serverId: 'requester-profile', accountId: 'requester', machineId,
+            installationId: identity.installationId } } });
+      if (!authorization) throw new Error('session_custody_projection_required');
+    }
+    const context = { surface: 'cli' as const, externalActionTarget: root.binding.target, externalActionExecutionAuthorization: authorization };
+    const originalAuthorization = context.externalActionExecutionAuthorization;
+    const result = readAutomatic
+      ? deps.actionAutomations!.wait!({ run: { automationId: 'selected-automation', triggerId: 'selected-trigger', runId }, context })
+      : readInvocation
+      ? deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context })
+      : deps.workflowAction!({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context });
+    if (readAutomatic) {
+      const check = { automationId: 'selected-automation', triggerId: 'selected-trigger', runId };
+      if (custody === 'session') {
+        await expect(result).resolves.toMatchObject({ state: 'succeeded', finalResult, resultId: recordId });
+        run.state = 'running';
+        await deps.actionAutomations!.cancel!({ run: check, context });
+        expect(run.state).toBe('cancelled');
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'run_access_denied' });
+        await expect(deps.actionAutomations!.cancel!({ run: check, context })).rejects.toMatchObject({ code: 'run_access_denied' });
+      }
+      expect(context.externalActionExecutionAuthorization).toBe(originalAuthorization);
+      expect(originalAuthorization.binding.actionId).toBe('machines.command.run');
+      return;
+    }
+    if (custody === 'bare') {
+      await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+      return;
+    }
+    await expect(result).resolves.toMatchObject(mode === 'plain' || custody === 'session'
+      ? readInvocation ? { invocation: { index, progress } } : { run: { id: runId, ownerAccountId: 'requester' }, definition }
+      : { ok: false, errorCode: 'content_unavailable',
+          failureCause: { phase: 'workflow.run.encryption', errorCode: 'encryption_material_unavailable' } });
+  });
+
+  it('names an unusable E2EE currentness reading instead of an unknown Run encryption failure', async () => {
+    // C114 (BL4-CONFIRM-B 11-23): the person saw content_unavailable with
+    // errorClass UnknownThrownValue and no code at workflow.run.encryption.
+    const runId = '55555555-5555-4555-8555-555555555555';
+    const home = 'https://e2ee-currentness-invalid.test';
+    const credentials = { token: workflowAccountPersonToken,
+      encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(20) } };
+    // Home reports E2EE without a content key: the Account mode owner fails closed.
+    const currentness = { mode: 'e2ee', version: 1, signingKeyFingerprint: 'a'.repeat(64), contentKeyFingerprint: null, updatedAt: 1 };
+    const run = WorkflowRunSummaryV1Schema.parse({ id: runId, ownerAccountId: 'account-1', sourceArtifactId: null,
+      visibleTeamId: null, origin: { kind: 'direct' }, state: 'running', revision: 1, machineId: 'machine-1',
+      workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionRequired: false, failureUnseen: false,
+      invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
+        inspectExecution: false, disabledReasons: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z' });
+    const sealedKey = Buffer.alloc(105, 7).toString('base64');
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'account-1',
+      encryptionMode: 'e2ee', access: 'owner', dataEncryptionKey: sealedKey, callerDataEncryptionKey: sealedKey,
+      recipients: [], visibleTeamId: null, ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'b'.repeat(64) } });
+    http.get.mockImplementation(async (url: string) => {
+      expect(url).toBe(`${home}/v1/account/encryption/currentness`);
+      return { status: 200, data: currentness };
+    });
+    http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      expect(url).toBe(`${home}/v3/automations/runs/workflow-storage`);
+      if (body.operation === 'get') return { data: { run, acceptedEnvelope: 'sealed', checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+      throw new Error(`unexpected_workflow_read:${String(body.operation)}`);
+    });
+    const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      serverHttpBaseUrl: home, resolveServerFeaturesSnapshot: () => enabledFeatures });
+    await expect(deps.workflowAction!({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+      context: { surface: 'cli' } })).resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable',
+      failureCause: { phase: 'workflow.run.encryption', errorCode: 'account_encryption_currentness_invalid' } });
+  });
+
+  it.each(['plain', 'unknown'] as const)('keeps an admitted approval mode %s when Home mode changes before the Artifact write', async admittedAccountEncryptionMode => {
+    const credentials = { token: workflowAccountPersonToken, encryption: null, credentialProvenance: 'stored_session' as const };
+    const modeReads: string[] = [];
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption')) { modeReads.push(url); return { status: 200, data: { mode: 'e2ee', updatedAt: 2 } }; }
+      if (new URL(url).pathname.startsWith('/v1/artifacts/')) return { status: 404, data: { error: 'artifact_not_found' } };
+      throw new Error(`Unexpected admitted approval read ${url}`);
+    });
+    const writes: unknown[] = [];
+    http.post.mockImplementation(async (url: string, input: Record<string, unknown>) => {
+      if (new URL(url).pathname !== '/v1/artifacts') throw new Error(`Unexpected admitted approval write ${url}`);
+      writes.push(input);
+      return { status: 400, data: { error: 'artifact_account_mode_mismatch' } };
+    });
+    const params = { token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain' as const, ctx: null,
+      admittedAccountEncryptionMode };
+    const deps = createCliActionDeps(params);
+    await expect(deps.approvalsCreate!({ request: { v: 1, actionId: 'session.message.send', status: 'open',
+      summary: 'Approve a message', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli', sessionId: 's1' }, actionArgs: { sessionId: 's1', message: 'hello' } }, serverId: null }))
+      .rejects.toMatchObject({ code: admittedAccountEncryptionMode === 'plain'
+        ? 'artifact_account_mode_mismatch' : 'account_encryption_mode_unavailable' });
+    expect(modeReads).toEqual([]);
+    expect(writes).toEqual(admittedAccountEncryptionMode === 'plain'
+      ? [expect.objectContaining({ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER })] : []);
+  });
+
   it('refuses a missing daemon runtime before Workflow materialization or storage', async () => {
     expect(pluginReloadController.getState().activeRegistry).toBeNull();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
@@ -108,6 +393,358 @@ describe('createCliActionDeps workflow boundary', () => {
         reason: 'requester_runtime_unavailable', errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' } });
     expect(http.get.mock.calls.length + http.post.mock.calls.length + machineRpc.mock.calls.length).toBe(beforeHttp);
   });
+  it.each(['compiled_cli_missing_runtime', 'account_person', 'compiled_cli', 'compiled_cli_no_target', 'compiled_cli_missing_machine', 'bound_cli', 'standalone_mcp', 'standalone_mcp_unbound', 'standalone_mcp_ask', 'terminal_person', 'agent_process', 'session_custody', 'inherited_custody'] as const)(
+    'retains only a person CLI starter through credentialed daemon admission and stored Workflow materialization (%s)', async actor => {
+    const originalExitCode = process.exitCode;
+    // Private daemon control retains real loopback HTTP. Home serves the
+    // authenticated Automation index consulted before the terminal effect.
+    const nativeAxios = await vi.importActual<typeof import('axios')>('axios');
+    http.request.mockImplementation(async request => {
+      if (request.url === `${serverApiUrl}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
+        expect(request.method).toBe('GET');
+        return { status: 200, data: { v: 1, rows: [] } };
+      }
+      return nativeAxios.default.request(request);
+    });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    // Run the unbound receiver first, before the real daemon registry exists.
+    // Do not shut down the shared controller needed by the following cases.
+    if (actor !== 'compiled_cli_missing_runtime') {
+      const lease = await pluginReloadController.acquireRuntimeRegistry({
+        resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
+      });
+      await lease.release();
+    }
+    const authenticationKind = actor === 'terminal_person' ? 'terminal' as const : 'account' as const;
+    const authority = actor === 'terminal_person' ? 'account_automation' as const : 'present_user' as const;
+    const token = actor !== 'terminal_person' ? workflowAccountPersonToken
+      : `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 0,
+        provenance: { v: 1, kind: authenticationKind, authority } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const standaloneMcp = actor === 'standalone_mcp' || actor === 'standalone_mcp_unbound' || actor === 'standalone_mcp_ask';
+    const approvalHome = actor === 'standalone_mcp_ask' ? Fastify() : null;
+    const approvalArtifacts = approvalHome ? registerPlainArtifactRoutes(approvalHome, 'account-1') : null;
+    if (approvalHome) onTestFinished(() => approvalHome.close());
+    if (actor === 'standalone_mcp_ask') machineRpc.mockImplementation(async (request: { method: string }) => {
+      // The Machine catalog is a transport boundary. Any command invocation
+      // here is a failed Ask/no-effect assertion, not an executed fixture shell.
+      expect(request.method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+      return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, actionsById: {} } };
+    });
+    const identity = createMachineInstallationIdentityFixture();
+    const installationPrivateKey = Buffer.from(identity.privateKeyBase64, 'base64url');
+    const target = { kind: 'machine' as const, machineId: 'machine-1',
+      project: { machineId: 'machine-1', directory: tmpdir() } };
+    const serverId = 'workflow-starter-r4';
+    const originalServerId = configuration.activeServerId;
+    if (actor === 'inherited_custody' || actor === 'bound_cli' || standaloneMcp) Object.assign(configuration, { activeServerId: serverId });
+    const serverApiUrl = 'https://workflow-person.test';
+    // Authenticated features use fetch, not the Axios Account/storage boundary.
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (String(url) !== `${serverApiUrl}/v1/features/authenticated`) throw new Error('unexpected_feature_url');
+      return new Response(JSON.stringify(FeaturesResponseSchema.parse({ ...enabledFeatures.features,
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_person' } },
+      })), { status: 200 });
+    }));
+    const profile = await seedTestServerProfile({ id: serverId, homeId: 'srv_cli_person', serverUrl: serverApiUrl });
+    const sessionId = 'c123456789012345678901234';
+    const sessionProcess = actor === 'session_custody' || actor === 'inherited_custody';
+    let custodyPath: string | undefined;
+    if (sessionProcess) {
+      const attribution = { serverId, accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId };
+      if (actor === 'inherited_custody') {
+        const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir,
+          sessionId, attribution, credentials });
+        custodyPath = custody.path;
+        vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', custody.path);
+        vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', sessionId);
+      } else {
+        bindRequesterSessionCredentialScope(credentials, { serverId, serverHttpBaseUrl: serverApiUrl,
+          requesterSession: { sessionId, attribution } });
+      }
+    }
+    const receiver = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl,
+      serverIdentityId: 'srv_cli_person', machineId: 'machine-1', pluginActionExecutionOwner: 'current_process',
+      resolveServerFeaturesSnapshot: () => enabledFeatures });
+    const app = createDaemonControlApp({ machineId: 'machine-1', controlToken: 'workflow-starter-control',
+      getChildren: () => [], stopSession: async () => { throw new Error('Unexpected stop'); },
+      spawnSession: async () => { throw new Error('Unexpected spawn'); },
+      requestShutdown: () => { throw new Error('Unexpected shutdown'); }, onHappySessionWebhook: () => {},
+      externalActionApi: { currentServerId: serverId, currentAccountId: 'account-1', executor: receiver,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+        verifyPat: async () => { throw new Error('Unexpected PAT'); } },
+    });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const address = app.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing daemon address');
+    const publicationPath = join(configuration.serversDir, serverId, 'daemon.state.json');
+    await mkdir(join(configuration.serversDir, serverId), { recursive: true });
+    const profileCredentialPath = join(configuration.serversDir, serverId, 'access.key');
+    if (actor === 'inherited_custody') await writeFile(profileCredentialPath, JSON.stringify({ token }));
+    await writeFile(publicationPath, JSON.stringify({ pid: process.pid, httpPort: address.port,
+      machineId: 'machine-1', accountId: 'account-1', controlToken: 'workflow-starter-control',
+      startedAt: Date.now(), startedWithCliVersion: 'test' }));
+    // Real private HTTP client and daemon admission, with a fixture OS publication.
+    const control = await vi.importActual<typeof import('@/daemon/controlClient')>('@/daemon/controlClient');
+    signedRootAction.mockImplementation(control.requestDaemonSignedRootActionExecution);
+    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      installationId: identity.installationId, installationPublicKey: Buffer.from(identity.publicKeyBase64, 'base64url').toString('base64'),
+      access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+    const baseGet = http.get.getMockImplementation()!;
+    const daemonNetworkRequests: string[] = [];
+    let recordingDaemonStart = false;
+    http.get.mockImplementation(async (url: string) => {
+      if (recordingDaemonStart) daemonNetworkRequests.push(`GET ${new URL(url).pathname}`);
+      if (url.endsWith('/v1/features')) return { status: 200, data: FeaturesResponseSchema.parse({
+        ...enabledFeatures.features, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_person' } },
+      }) };
+      if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, share: null, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1',
+          path: actor === 'bound_cli' ? 'relative/repo' : target.project.directory,
+          ...(actor === 'bound_cli' ? { sessionWorkspaceLocationV1: { v: 1, machineId: 'machine-1',
+            agentPath: 'relative/repo', machinePath: target.project.directory } } : {}),
+        }),
+      }) } };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.endsWith('/v1/account/security')) return { status: 200, data: { v: 1, encryptionMode: 'plain',
+        nativeEmail: null, password: { status: 'not_enrolled', revision: null } } };
+      if (url.endsWith('/v1/machines')) return { status: 200, data: [machine] };
+      if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
+      if (approvalHome && new URL(url).pathname.startsWith('/v1/artifacts')) {
+        const requestUrl = new URL(url);
+        const response = await approvalHome.inject({ method: 'GET', url: requestUrl.pathname + requestUrl.search });
+        return { status: response.statusCode, data: response.json() };
+      }
+      if (url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
+      if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
+        status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+          content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
+      }) };
+      return baseGet(url);
+    });
+    const basePost = http.post.getMockImplementation()!;
+    const runId = '77777777-7777-4777-8777-777777777779';
+    const input = { runId, source: { kind: 'inline', definition: { version: 1, defaults: {},
+      blocks: actor === 'standalone_mcp_ask' ? [{ kind: 'action', id: 'command', actionId: 'machines.command.run', input: {
+        command: { kind: 'literal', value: 'printf MCP_COMMAND_REQUIRES_ASK' },
+      } }] : [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }],
+    } } };
+    const command = listCompiledActionCliCommands().find(value => value.actionId === 'workflow.run.start');
+    if (!command) throw new Error('workflow_run_cli_unavailable');
+    const output: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((...args: unknown[]) => {
+      output.push(String(args[0]));
+      const callback = args.find((value): value is () => void => typeof value === 'function');
+      callback?.();
+      return true;
+    });
+    let execution: unknown;
+    let admittedModeReads: number | undefined;
+    const handlers = new Map<string, RpcHandler>();
+    registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      machineId: 'machine-1', currentServerId: serverId, currentServerHttpBaseUrl: serverApiUrl,
+      resolveAccountId: async () => 'account-1', resolveInstallationId: () => identity.installationId,
+      externalActionMachineRequestPrivateKey: installationPrivateKey, verifyExecutionAuthorization: async () => true,
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor: receiver,
+      prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+        purpose: { kind: 'external_action' }, machineId: 'machine-1', installationId: identity.installationId,
+        installationPrivateKey, serverId, serverIdentityId: 'srv_cli_person',
+        serverHttpBaseUrl: serverApiUrl, isCurrent: async () => true,
+        createExecutor: admitted => {
+          admittedModeReads = http.get.mock.calls.filter(([url]) => String(url).endsWith('/account/encryption/currentness')).length;
+          return createCliActionExecutorFromCredentials({ credentials: admitted.credentials,
+          readCredentials: async () => await admitted.isCurrent() ? admitted.credentials : null,
+          serverId, serverApiUrl: admitted.serverHttpBaseUrl, serverIdentityId: 'srv_cli_person', machineId: 'machine-1',
+          externalActionMachineRequestPrivateKey: installationPrivateKey, externalActionMachineInstallationId: identity.installationId,
+          pluginActionExecutionOwner: 'current_process', resolveServerFeaturesSnapshot: () => enabledFeatures,
+          actionsSettingsProvider: { getActionsSettings: () => admitted.accountSettingsContext.settings.actionsSettingsV1,
+            getAccountSettings: () => admitted.accountSettingsContext.settings },
+          });
+        },
+      }),
+    });
+    http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      if (recordingDaemonStart) daemonNetworkRequests.push(`POST ${new URL(url).pathname}${body.operation ? `:${body.operation}` : ''}`);
+      if (approvalHome && new URL(url).pathname.startsWith('/v1/artifacts')) {
+        const response = await approvalHome.inject({ method: 'POST', url: new URL(url).pathname, payload: body });
+        return { status: response.statusCode, data: response.json() };
+      }
+      if (url.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
+      if (url.endsWith('/execution-authorization')) {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-cli-start', binding: {
+          accountId: 'account-1', custodianAccountId: 'account-1', authentication: { kind: authenticationKind, tokenEpoch: 0 },
+          accountEncryptionMode: 'plain', serverIdentityId: 'srv_cli_person', machineId: 'machine-1', installationId: identity.installationId,
+          actionId: 'workflow.run.start', requestId: request.envelope.requestId, target: request.envelope.target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        } }) };
+      }
+      if (url.endsWith('/v1/actions/workflow.run.start')) {
+        const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        const dispatch = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
+        if (!dispatch) throw new Error('Daemon Action ingress is not registered');
+        recordingDaemonStart = true;
+        const result = parseExternalActionDaemonDispatchResult(await dispatch({ actionId: 'workflow.run.start',
+          envelope: request.envelope, executionAuthorization: request.executionAuthorization,
+          principal: { accountId: 'account-1', authority, authentication: { kind: authenticationKind, tokenEpoch: 0 } },
+          placement: { machineId: 'machine-1', target: { kind: 'machine', machineId: 'machine-1' } },
+        }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal }));
+        recordingDaemonStart = false;
+        execution = result;
+        if (result?.kind !== 'response') throw new Error(`daemon_start_failed:${result?.kind}`);
+        return { status: 200, data: result.prepared.response };
+      }
+      return basePost(url, body);
+    });
+    try {
+      const deps = {
+        readCredentialsFn: actor === 'inherited_custody' ? readStoredCredentials : async () => credentials,
+        readCredentialsForServerIdFn: actor === 'inherited_custody' ? readStoredCredentialsForServerId : async () => credentials,
+        getServerProfileFn: async () => profile,
+        createServerFeaturesSnapshotStoreFn: () => ({ refresh: async () => enabledFeatures,
+          getSnapshot: () => enabledFeatures, isRefreshTransitionActive: () => false }),
+      };
+      const flags = ['--server-id', serverId, '--machine-id', target.machineId, '--project-directory', target.project.directory,
+        '--request-id', 'workflow-cli-person-start', '--input-json', JSON.stringify(input), '--json'];
+      if (actor.startsWith('compiled_cli')) {
+        const targetFlags = actor === 'compiled_cli_no_target' ? [] : [
+          ...(actor !== 'compiled_cli_missing_machine' ? ['--machine-id', target.machineId] : []),
+          '--project-directory', target.project.directory,
+        ];
+        await runCompiledActionCliCommand({ command, argv: [...command.path, '--server-id', serverId,
+          ...targetFlags, '--input-json', JSON.stringify(input), '--json'], deps });
+      } else if (actor === 'bound_cli') {
+        await runWithServerHttpBaseUrl(serverApiUrl, () => cmdSessionActionsExecute(['actions', 'execute', sessionId, 'workflow.run.start',
+          '--action-request-id', 'workflow-cli-person-start', '--input-json', JSON.stringify(input), '--json'],
+        { readCredentialsFn: async () => credentials }));
+      } else if (standaloneMcp) {
+        const { mcp } = runWithServerHttpBaseUrl(serverApiUrl, () => createExternalMcpServer({ credentials,
+          ...(actor === 'standalone_mcp_unbound' ? {} : { defaultSessionId: sessionId }),
+          machineId: target.machineId, serverFeaturesSnapshot: enabledFeatures,
+          daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken: 'workflow-starter-control' },
+        }));
+        const client = new Client({ name: 'workflow-mcp-daemon', version: '1' });
+        const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+        try {
+          await mcp.connect(serverTransport); await client.connect(clientTransport);
+          const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+            arguments: { actionId: 'workflow.run.start', input } }));
+          const content = result.content.find(item => item.type === 'text');
+          const payload: unknown = content?.type === 'text' ? JSON.parse(content.text) : null;
+          expect(result.isError, JSON.stringify(result)).toBe(actor === 'standalone_mcp_unbound');
+          output.push(JSON.stringify({ ok: true, data: payload }));
+        } finally {
+          await client.close(); await mcp.close();
+        }
+      } else if (actor === 'agent_process') {
+        await runCompiledActionCliCommand({ command, argv: [...command.path, '--server-id', serverId,
+          '--input-json', JSON.stringify(input), '--json'],
+          agentBridgeSessionId: 'c123456789012345678901234', deps });
+      } else {
+        await handleActionsCommand(['invoke', 'workflow.run.start', ...flags], deps);
+      }
+      if (sessionProcess) {
+        expect(JSON.parse(output.join('')), JSON.stringify({ output,
+          posts: http.post.mock.calls.map(([url]) => url) })).toMatchObject({ ok: false, error: { code: 'approval_requester_unavailable' } });
+        // A refusal cannot mint a starter: no accepted envelope or Run reaches storage.
+        expect(http.post.mock.calls.filter(([, body]) => body.operation === 'admit')).toEqual([]);
+        return;
+      }
+      if (actor === 'agent_process') {
+        // Session MCP owns transport selection; an explicit Home override is invalid.
+        expect(JSON.parse(output.join(''))).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+        expect(http.post.mock.calls.filter(([, body]) => body.operation === 'admit')).toEqual([]);
+        return;
+      }
+      if (actor === 'compiled_cli_no_target' || actor === 'compiled_cli_missing_machine' || actor === 'compiled_cli_missing_runtime') {
+        expect(JSON.parse(output.join(''))).toMatchObject({ ok: false, error: {
+          code: actor === 'compiled_cli_missing_machine' ? 'invalid_arguments'
+            : actor === 'compiled_cli_no_target' ? 'daemon_unavailable' : 'target_unavailable',
+        } });
+        expect(http.post.mock.calls.filter(([, body]) => body.operation === 'admit')).toEqual([]);
+        return;
+      }
+      const commandResult = JSON.parse(output.join(''));
+      if (actor === 'standalone_mcp_unbound') {
+        expect(commandResult, JSON.stringify({ execution, output })).toMatchObject({ ok: true,
+          data: { errorCode: 'target_unavailable', details: { reason: 'workspace_unavailable' } } });
+        expect(http.post.mock.calls.filter(([, body]) => body.operation === 'admit')).toEqual([]);
+        return;
+      }
+      if (actor === 'standalone_mcp_ask') {
+        expect(commandResult).toMatchObject({ ok: true, data: { kind: 'approval_request_created', actionId: 'workflow.run.start' } });
+        const artifactId: unknown = commandResult.data.artifactId;
+        if (typeof artifactId !== 'string') throw new Error('Missing retained Workflow approval');
+        expect(approvalArtifacts?.read(artifactId)).toBeDefined();
+        expect(http.post.mock.calls.filter(([, body]) => body.operation === 'admit')).toEqual([]);
+        return;
+      }
+      if (actor === 'account_person') {
+        // Saved-Home CLI approval observation opens the original request once
+        // when the Account stream connects, alongside Workflow admission.
+        const isApprovalRead = (request: string) => request.startsWith('GET /v1/artifacts/');
+        expect(daemonNetworkRequests.filter(isApprovalRead)).toEqual([
+          expect.stringMatching(/^GET \/v1\/artifacts\/[0-9a-f-]+$/),
+        ]);
+        expect(daemonNetworkRequests.filter(request => !isApprovalRead(request))).toEqual([
+          'GET /v1/account/profile', 'GET /v1/account/encryption/currentness', 'GET /v2/account/settings',
+          'POST /v1/actions/workflow.run.start/execution-authorization/verify',
+          'POST /v3/automations/runs/workflow-storage:get', 'POST /v3/automations/runs/workflow-storage:admit',
+        ]);
+      }
+      expect(commandResult, JSON.stringify({ execution, output })).toMatchObject({ ok: true });
+      expect(actor === 'bound_cli' ? commandResult.data.result : commandResult.data).toMatchObject({ admission: 'created' });
+      const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit')?.[1];
+      expect(admitted).toBeDefined();
+      if (actor === 'standalone_mcp') {
+        // Private signed-root MCP resolves its Account witness through
+        // workflowFamily, not the external Session RPC's requester factory.
+        expect(http.get.mock.calls.some(([url]) => String(url).endsWith('/account/encryption/currentness')),
+          JSON.stringify(http.get.mock.calls.map(([url]) => new URL(String(url)).pathname))).toBe(true);
+      } else {
+        expect(admittedModeReads).toBeDefined();
+        // Finite Account materialization consumes its retained admission witness.
+        // Session birth retains its separate Settings and custody bootstrap.
+        if (actor !== 'bound_cli') expect(http.get.mock.calls.filter(([url]) => String(url).endsWith('/account/encryption/currentness')))
+          .toHaveLength(admittedModeReads!);
+      }
+      const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope) });
+      if (accepted.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+      expect(accepted.content.workspaceTarget.project.directory).toBe(target.project.directory);
+      expect(accepted.content.origin?.actionPolicy).toMatchObject({ surface: actor === 'standalone_mcp' ? 'mcp' : 'cli' });
+      if (actor === 'standalone_mcp') {
+        expect(accepted.content.origin?.authenticatedStarterV1).toBeUndefined();
+        expect(accepted.content.origin?.originSessionId).toBeUndefined();
+        return;
+      }
+      expect(accepted.content.origin?.authenticatedStarterV1).toMatchObject({
+        requestRef: actor === 'compiled_cli' ? expect.any(String) : 'workflow-cli-person-start',
+        requester: { serverId: 'srv_cli_person', accountId: 'account-1' },
+      });
+      if (actor === 'compiled_cli') {
+        const request = http.post.mock.calls.map(([, body]) => ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body))
+          .find(parsed => parsed.success);
+        expect(request?.success).toBe(true);
+        if (request?.success) {
+          expect(request.data.envelope.target).toEqual(target);
+          expect(accepted.content.origin?.authenticatedStarterV1?.requestRef).toBe(request.data.envelope.requestId);
+        }
+      }
+      if (actor === 'bound_cli') expect(accepted.content.origin?.originSessionId).toBe(sessionId);
+    } finally {
+      process.exitCode = originalExitCode;
+      Object.assign(configuration, { activeServerId: originalServerId });
+      if (custodyPath) await rm(custodyPath);
+      if (actor === 'inherited_custody') await rm(profileCredentialPath);
+      await rm(publicationPath);
+      await app.close();
+      await channel.close();
+    }
+  });
 
   it.each([401, 403, 400])('keeps permanent feature HTTP %s refusal out of storage retry', async httpStatus => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
@@ -119,6 +756,26 @@ describe('createCliActionDeps workflow boundary', () => {
     }, { surface: 'cli' });
     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
   });
+  it.each([
+    { observation: { status: 'error', reason: 'network' }, reason: 'network', httpStatus: null },
+    { observation: { status: 'error', reason: 'response_status', httpStatus: 503 }, reason: 'response_status', httpStatus: 503 },
+    { observation: undefined, reason: 'missing', httpStatus: null },
+  ] as const)('attributes a $reason refusal of public invocation history to Home feature observation', async ({
+    observation, reason, httpStatus,
+  }) => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null,
+      credentialProvenance: 'stored_session' }, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      resolveServerFeaturesSnapshot: async () => observation });
+    const result = await createActionExecutor(deps).execute('workflow.run.invocations.list', {
+      runId: '77777777-7777-4777-8777-777777777778', includeContent: true,
+    }, { surface: 'cli' });
+
+    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: 'storage_unavailable',
+      failureCause: { phase: 'workflow.feature.availability', nativeErrorReason: reason, httpStatus } });
+    expect(http.post.mock.calls.some(([, body]) => body.operation === 'invocations.list')).toBe(false);
+  });
+
   it.each(['timeout', 'missing'] as const)('keeps a %s feature observation out of the content-unavailable arm', async reason => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null,
@@ -134,11 +791,13 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
   });
   it.each([
-    { surface: 'ui', authority: 'present_user', originless: false },
-    { surface: 'cli', authority: 'account_automation', originless: false },
-    { surface: 'voice', authority: 'account_automation', originless: false },
-    { surface: 'cli', authority: 'account_automation', originless: true },
-  ] as const)('freezes completion and origin selection for a $surface Panel (originless: $originless)', async ({ surface, authority, originless }) => {
+    { surface: 'ui', authority: 'present_user', originless: false, teamModel: false },
+    { surface: 'ui', authority: 'present_user', originless: false, teamModel: true },
+    { surface: 'agent', authority: 'account_automation', originless: false, teamModel: true },
+    { surface: 'cli', authority: 'account_automation', originless: false, teamModel: false },
+    { surface: 'voice', authority: 'account_automation', originless: false, teamModel: false },
+    { surface: 'cli', authority: 'account_automation', originless: true, teamModel: false },
+  ] as const)('freezes completion and origin selection for a $surface Panel (originless: $originless, Team model: $teamModel)', async ({ surface, authority, originless, teamModel }) => {
     const lease = await pluginReloadController.acquireRuntimeRegistry({
       resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
     });
@@ -146,49 +805,114 @@ describe('createCliActionDeps workflow boundary', () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
     const sessionId = 'c123456789012345678901234';
+    const sharedSessionId = 'c123456789012345678901235';
+    const identity = createMachineInstallationIdentityFixture();
+    const directory = tmpdir();
+    const homeUrl = 'https://panel-origin.test';
+    const teamModelRef = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'parent-model',
+      teamId: 'starter-team', resourceId: 'guest-muse-share', expectedResourceRevision: 7, deliveryMode: 'brokered' } as const;
+    const teamModelSelection = { v: 2, ref: { source: 'team_resource', ...teamModelRef }, updatedAt: 1 } as const;
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'origin-account' },
     } };
+    const approvalHome = Fastify();
+    registerAccountHomeHttp(approvalHome, { accountId: 'account-1', serverId: 'srv_panel_home' });
+    const approvalArtifacts = registerPlainArtifactRoutes(approvalHome, 'account-1');
+    onTestFinished(() => approvalHome.close());
+    const approvalHttp = async (method: 'GET' | 'POST', url: string, payload?: unknown) => {
+      const path = new URL(url);
+      const response = await approvalHome.inject({ method, url: path.pathname + path.search,
+        ...(payload === undefined ? {} : { payload: JSON.stringify(payload), headers: { 'content-type': 'application/json' } }) });
+      return { status: response.statusCode, data: response.json() };
+    };
     const baseGet = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption') || new URL(url).pathname.startsWith('/v1/artifacts')) {
+        return approvalHttp('GET', url);
+      }
+      if (url.endsWith('/v2/account/session-follow-preferences')) return { status: 200, data: {
+        ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1,
+        runReportPolicy: { preset: 'quiet' },
+      } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
       if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
-      if (url.includes('/v1/artifacts?')) return { status: 200, data: [] };
       if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
         status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
           content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
       }) };
-      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: tmpdir(),
-          flavor: 'codex', modelOverrideV1: { v: 1, modelId: 'parent-model', updatedAt: 1 }, connectedServices }),
-      }) } };
+      const requestedSessionId = [sessionId, sharedSessionId].find(id => url.endsWith(`/v2/sessions/${id}`));
+      if (requestedSessionId) return { status: 200, data: { session: {
+        ...createSessionNotificationContextFixture(requestedSessionId),
+        active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: directory,
+          flavor: 'codex', modelOverrideV1: { v: 1, modelId: 'parent-model', updatedAt: 1 }, connectedServices,
+          ...(teamModel ? { modelSelectionIntentV2: surface === 'agent'
+            ? { ...teamModelSelection, ref: { ...teamModelSelection.ref, resourceId: 'pending-share' } }
+            : teamModelSelection } : {}) }),
+        ...(requestedSessionId === sharedSessionId ? { effectiveAccess: {
+          v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'shared-session' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+        } } : {}),
+      } } };
       return baseGet(url);
     });
-    const deps = createCliActionDeps({ token, credentials, serverId: 'profile', serverHttpBaseUrl: 'https://panel-origin.test',
+    const basePost = http.post.getMockImplementation()!;
+    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) => {
+      if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) return { status: 200, data: { status: 'absent' } };
+      return new URL(url).pathname.startsWith('/v1/artifacts') ? approvalHttp('POST', url, body) : basePost(url, body);
+    });
+    http.request.mockImplementation(async ({ method, url }) => {
+      expect(method).toBe('GET');
+      expect(url).toBe(`${homeUrl}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`);
+      return { status: 200, data: { v: 1, rows: [] } };
+    });
+    // Roster discovery uses the direct read; credentialed capability detection
+    // crosses authenticated Machine RPC. Both boundaries observe the same Machine.
+    const observeMachine = async (method: string) => {
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+        protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { codex: {
+          id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        }, opencode: {
+          id: 'opencode', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+        } } },
+      };
+      if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
+        'cli.codex': { ok: true, data: { installed: true, version: '1', latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'unsupported' },
+          platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+        'cli.opencode': { ok: true, data: { installed: true, version: '1', latestVersion: null,
+          update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'unsupported' },
+          platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
+        'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true },
+          backends: { codex: { available: true }, opencode: { available: true } } } },
+      } };
+      throw new Error(`Unexpected Panel Machine RPC ${method}`);
+    };
+    machineRpc.mockImplementation(async ({ method, machineId }: { method: string; machineId: string }) => {
+      expect(machineId).toBe('machine-1');
+      return observeMachine(method);
+    });
+    const accountSettings = AccountSettingsSchema.parse({ sessionAgentSpawnPolicyV1: { allowModelOverride: false } });
+    if (surface === 'agent') setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettings,
+      rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: runWithServerHttpBaseUrl(homeUrl, () => resolveAccountSettingsScopeKeyForToken(token)),
+      promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: emptyPromptLibraryRecordV1('role-overrides') }],
+        tombstones: [], diagnostics: [] },
+    });
+    const deps = createCliActionDeps({ token, credentials, serverId: 'profile', serverHttpBaseUrl: homeUrl,
       serverIdentityId: 'srv_panel_home', resolveServerFeaturesSnapshot: () => enabledFeatures as never,
-      sessionId: 'cli-global', mode: 'plain', ctx: null,
-      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async method => {
-        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-          protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { codex: {
-            id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
-          }, opencode: {
-            id: 'opencode', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
-            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
-          } } },
-        };
-        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
-          'cli.codex': { ok: true, data: { installed: true, version: '1', latestVersion: null,
-            update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'unsupported' },
-            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
-          'cli.opencode': { ok: true, data: { installed: true, version: '1', latestVersion: null,
-            update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'unsupported' },
-            platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
-          'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true },
-            backends: { codex: { available: true }, opencode: { available: true } } } },
-        } };
-        throw new Error(`Unexpected Panel Machine RPC ${method}`);
-      } },
+      externalActionMachineRequestPrivateKey: Buffer.from(identity.privateKeyBase64, 'base64url'),
+      externalActionMachineInstallationId: identity.installationId,
+      sessionId: surface === 'agent' ? sessionId : 'cli-global', mode: 'plain', ctx: null,
+      ...(surface === 'agent' ? {
+        rawSession: { path: directory, machineId: 'machine-1' },
+        getCurrentSessionBackendTarget: () => ({ kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const }),
+        getCurrentAppliedChildSelection: async () => ({ status: 'applied' as const,
+          backendTarget: { kind: 'backend' as const, backendId: 'codex' }, modelId: teamModelRef.modelId,
+          teamCredentialModel: { kind: 'team_credential_provider_model' as const, ...teamModelRef }, connectedServices: null }),
+      } : {}),
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: observeMachine },
     });
     const executor = createActionExecutor(deps);
     signedRootAction.mockImplementation(async request => executor.execute(request.actionId, request.input, { surface: 'cli' }));
@@ -198,12 +922,18 @@ describe('createCliActionDeps workflow boundary', () => {
       { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
     ];
     const previousRoundContext = { document: 'Previous round evidence' };
-    const result = await executor.execute('workflow.run.start', {
+    const input = {
       runId: '77777777-7777-4777-8777-777777777778', source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' },
       inputs: { request: 'Plan the change', engines, previousRoundContext },
       roleOverrides: originless ? [{ roleId: 'planner', engine: { agentTargetKey: 'agent:happier.agent.opencode/opencode' } }] : [],
-    }, { surface, authority, serverId: 'profile', ...(originless ? {} : { defaultSessionId: sessionId }),
-      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: tmpdir() } } });
+    } satisfies Parameters<NonNullable<typeof deps.workflowAction>>[0]['input'];
+    const context: ActionExecutorContext = { surface, authority, serverId: 'profile', ...(originless ? {} : { defaultSessionId: sessionId }),
+      ...(surface === 'agent' ? { actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        callerPermissionMode: 'default',
+        sessionAgentSpawnPolicyV1: accountSettings.sessionAgentSpawnPolicyV1,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } } : {}),
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory } } };
+    const result = await runWithServerHttpBaseUrl(homeUrl, () => executor.execute('workflow.run.start', input, context));
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
     const admission = http.post.mock.calls.find(([, body]) => body.operation === 'admit')?.[1];
     expect(admission).toBeDefined();
@@ -221,7 +951,7 @@ describe('createCliActionDeps workflow boundary', () => {
         },
       })) } });
     const synthesis = accepted.content.materializedLeaves.find(leaf => leaf.blockId === 'synthesis');
-    expect(synthesis?.kind).toBe('step');
+    expect(synthesis).toMatchObject({ kind: 'step', executionTarget: { kind: 'detached_run' } });
     if (synthesis?.kind !== 'step') throw new Error('synthesis_step_unavailable');
     // The origin has Connected authentication but no Launch Profile. Its frozen
     // selection must survive strict stored-envelope serialization with that field absent.
@@ -231,9 +961,113 @@ describe('createCliActionDeps workflow boundary', () => {
     }
     if (!originless) expect(synthesis.selection).toMatchObject({
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: { ref: { modelId: 'parent-model' } }, connectedServices,
+      modelSelection: teamModel ? { v: 2, ref: teamModelSelection.ref } : { ref: { modelId: 'parent-model' } },
+      ...(teamModel ? {} : { connectedServices }),
     });
     if (!originless) return;
+    const pluginWaiver = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.run.start': ['plugin'] } });
+    const pluginActions = (boundSession?: string, actionsSettings = pluginWaiver,
+      signal = new AbortController().signal, approvalContext = context) => createPluginInvocationActionsService({
+      seed: {
+        plugin: { id: 'qa.coord-live4-public', version: '0.0.1' },
+        contribution: { id: 'invoke', qualifiedId: 'qa.coord-live4-public/invoke' },
+        occurrenceId: 'public-driver', sourceCustody: { kind: 'development', registeredRootId: 'public-driver' },
+        surface: 'ui', approvalContext,
+        ...(boundSession ? { session: { id: boundSession } } : {}),
+        signal, isOccurrenceCurrent: () => true,
+      },
+      actionExecutor: createActionExecutor({ ...deps, readActionsSettings: () => actionsSettings }),
+      invokeContributedAction: async () => { throw new Error('unexpected_contributed_action'); },
+    });
+    const pluginRunId = '77777777-7777-4777-8777-777777777779';
+    await expect(pluginActions().execute('workflow.run.start', { ...input, runId: pluginRunId }))
+      .resolves.toMatchObject({ admission: 'created' });
+    const pluginAdmission = http.post.mock.calls.find(([, body]) => body.operation === 'admit' && body.runId === pluginRunId)?.[1];
+    const pluginAccepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: pluginRunId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(pluginAdmission.acceptedEnvelope),
+    });
+    expect(pluginAccepted).toMatchObject({ kind: 'available', content: {
+      authorization: { principal: { kind: 'plugin', pluginId: 'qa.coord-live4-public', contributionLocalId: 'invoke' } },
+      workspaceTarget: accepted.content.workspaceTarget,
+      materializedLeaves: accepted.content.materializedLeaves,
+    } });
+    const sessionAddress = { serverId: 'profile', sessionId };
+    const hostedContext = (admittedSession = sessionAddress): ActionExecutorContext => ({
+      ...context, externalActionTarget: undefined,
+      sessionTargetsV1: { actionId: 'action.invoke', field: 'sessionId', selector: false, targets: [admittedSession] },
+    });
+    const addressRunId = '77777777-7777-4777-8777-777777777782';
+    const explicitRunId = '77777777-7777-4777-8777-777777777780';
+    const target = { kind: 'machine', machineId: 'machine-1' } as const;
+    const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'hosted-panel-root', binding: {
+      accountId: 'account-1', custodianAccountId: 'account-1', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'srv_panel_home', machineId: 'machine-1', installationId: identity.installationId,
+      actionId: 'action.invoke', requestId: 'hosted-panel', requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain', target,
+    } });
+    const authorization = await projectRequesterAccountActionAuthorization({
+      authorization: signedRoot, serverIdentityId: 'srv_panel_home',
+      bootstrap: { credentials, serverHttpBaseUrl: homeUrl, isCurrent: async () => true,
+        attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId } },
+    });
+    if (!authorization) throw new Error('hosted_panel_requester_custody_required');
+    const startHosted = (runId: string, host: ActionExecutorContext, address = sessionAddress) => {
+      const actions = pluginActions(undefined, pluginWaiver, undefined, host);
+      return actions.execute('workflow.run.start', { ...input, runId }, { sessionAddress: address });
+    };
+    const explicit = pluginActions(sessionId, pluginWaiver, undefined, context);
+    await expect.soft(startHosted(addressRunId, { ...hostedContext(), externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization, actionRequestId: signedRoot.binding.requestId,
+      mountedHostedUiEffect: true })).resolves.toMatchObject({ admission: 'created' });
+    await expect.soft(explicit.execute('workflow.run.start', { ...input, runId: explicitRunId }))
+      .resolves.toMatchObject({ admission: 'created' });
+    for (const runId of [addressRunId, explicitRunId]) {
+      const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit' && body.runId === runId)?.[1];
+      expect.soft(admitted).toBeDefined();
+      if (admitted) expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope),
+      })).toMatchObject({ kind: 'available', content: {
+        origin: { originSessionId: sessionId },
+        workspaceTarget: { project: { machineId: 'machine-1', directory } },
+        authorization: { principal: { kind: 'plugin', pluginId: 'qa.coord-live4-public', contributionLocalId: 'invoke' } },
+      } });
+    }
+    const deniedRunId = '77777777-7777-4777-8777-777777777783';
+    const sharedAddress = { ...sessionAddress, sessionId: sharedSessionId };
+    await expect(startHosted(deniedRunId, hostedContext(), sharedAddress))
+      .rejects.toMatchObject({ code: 'session_address_unsupported' });
+    expect.soft(await startHosted(deniedRunId, hostedContext(sharedAddress), sharedAddress).catch((error: unknown) => error))
+      .toMatchObject({ code: 'target_unavailable', data: { details: { reason: 'caller_workspace_unavailable' } } });
+    const unverifiedPlacement: ActionExecutorContext = { ...hostedContext(), externalActionTarget: {
+      kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory, workspaceRefId: 'unverified-checkout' },
+    } };
+    await expect.soft(startHosted(deniedRunId, unverifiedPlacement))
+      .rejects.toMatchObject({ code: 'target_unavailable', data: { details: { reason: 'workspace_unavailable' } } });
+    expect(http.post.mock.calls.some(([, body]) => body.operation === 'admit' && body.runId === deniedRunId)).toBe(false);
+    // The person's Require for plugin Starts still applies to an originless plugin Start before admission.
+    const unwaivedRunId = '77777777-7777-4777-8777-777777777781';
+    // A Session-less plugin still has its Home route and Machine origin for the person's required Ask.
+    const requiredSignal = new AbortController();
+    const unwaived = pluginActions(undefined, ActionsSettingsV1Schema.parse({ v: 1,
+      actions: { 'workflow.run.start': { approvalRequiredSurfaces: ['plugin'] } } }), requiredSignal.signal)
+      .execute('workflow.run.start', { ...input, runId: unwaivedRunId }).then(result => result, error => error);
+    try {
+      await vi.waitFor(() => expect(http.post.mock.calls.some(([url]) => new URL(url).pathname === '/v1/artifacts')).toBe(true));
+      const creation = http.post.mock.calls.find(([url]) => new URL(url).pathname === '/v1/artifacts')![1];
+      if (typeof creation.id !== 'string') throw new Error('approval_artifact_id_required');
+      const request = ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId: creation.id }));
+      expect(approvalArtifacts.read(creation.id)).toMatchObject({ ownerAccountId: 'account-1', encryptionMode: 'plain', access: 'owner' });
+      expect(request).toMatchObject({ status: 'open', actionId: 'workflow.run.start', requestedSurface: 'plugin',
+        actionArgs: { runId: unwaivedRunId }, executionOriginV1: {
+          serverId: 'profile', machineId: 'machine-1', surface: 'plugin', authority: 'account_automation',
+          caller: { kind: 'plugin', pluginId: 'qa.coord-live4-public', contributionLocalId: 'invoke' },
+        } });
+      expect(http.post.mock.calls.some(([, body]) => body.operation === 'admit' && body.runId === unwaivedRunId)).toBe(false);
+    } finally {
+      requiredSignal.abort();
+      await unwaived;
+    }
     expect(accepted.content.origin).toEqual({ kind: 'direct', actionPolicy: { surface, authority } });
     expect(synthesis.selection).toMatchObject({
       agentTarget: plannerTargets[1],
@@ -246,7 +1080,6 @@ describe('createCliActionDeps workflow boundary', () => {
     const plannerSteps: Parameters<WorkflowStepExecutor>[0][] = [];
     const synthesisSteps: Parameters<WorkflowStepExecutor>[0][] = [];
     const coordinator = createWorkflowCoordinator({ store,
-      isAcceptedAuthorizationCurrent: async () => true,
       resolveWorkspace: async () => ({ ok: true, workspace: accepted.content.workspaceTarget.project }),
       executeStep: async step => {
         if (step.step.id === 'synthesis') {
@@ -290,10 +1123,15 @@ describe('createCliActionDeps workflow boundary', () => {
       result: { document: 'Synthesized terminal evidence' }, resultContract: { kind: 'json' } });
   });
   it.each([
-    { pendingMaintenance: false, discussionOrigin: false },
-    { pendingMaintenance: true, discussionOrigin: false },
-    { pendingMaintenance: false, discussionOrigin: true },
-  ])('keeps fresh Workflow materialization in the admitted Account holder (maintenance pending: $pendingMaintenance, Discussion: $discussionOrigin)', async ({ pendingMaintenance, discussionOrigin }) => {
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'host' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'host_explicit_participant' },
+    { pendingMaintenance: true, discussionOrigin: false, caller: 'host' },
+    { pendingMaintenance: false, discussionOrigin: true, caller: 'host' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'host_without_mode' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'host_command' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'invalid_agent_causal' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'managed_project' },
+  ])('keeps fresh Workflow materialization in the admitted Account holder (caller: $caller, maintenance pending: $pendingMaintenance, Discussion: $discussionOrigin)', async ({ pendingMaintenance, discussionOrigin, caller }) => {
     // Real daemon publication with no SCM plugin: a plain directory is valid.
     const lease = await pluginReloadController.acquireRuntimeRegistry({
       resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
@@ -301,6 +1139,11 @@ describe('createCliActionDeps workflow boundary', () => {
     await lease.release();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const managedRef = caller === 'managed_project' ? {
+      v: 2 as const, kind: 'managed' as const, id: 'coder-checkout', serverId: 'srv_fresh_home', managedId: 'coder-guest',
+      controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/home/coder/qa-rws-repo', createdAtMs: 1,
+    } : undefined;
+    const guestStat = vi.fn(async () => localWorkspaceSource.stat(tmpdir()));
     const rawSettings = { workDepthLimit: 2 };
     const source = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
       settings: AccountSettingsSchema.parse(rawSettings), rawSettings, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 };
@@ -314,12 +1157,33 @@ describe('createCliActionDeps workflow boundary', () => {
     const maintenanceIssued = createDeferred<void>();
     let destinationsObserved = false;
     const post = http.post.getMockImplementation()!;
-    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) =>
-      url.endsWith('/v2/sessions/lookup-by-tags')
-        ? { status: 200, data: { sessions: [] } } : post(url, body));
+    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) => {
+      if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+      if (managedRef) {
+        const key = { kind: 'workspace-ref', serverId: managedRef.serverId, id: managedRef.id };
+        const row = ProjectAccountRowV1Schema.parse({ key, revision: 0, content: { t: 'plain', v: { key, value: managedRef } } });
+        if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)) {
+          return { status: 200, data: { status: 'listed', rows: [row], coverage: 'complete' } };
+        }
+        if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) {
+          expect(body).toEqual({ key });
+          return { status: 200, data: { status: 'present', row } };
+        }
+      }
+      return post(url, body);
+    });
     const get = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
+      if (caller === 'invalid_agent_causal' && path === '/v2/sessions/c123456789012345678901234'
+        || caller === 'host_explicit_participant' && (path === '/v2/sessions/c123456789012345678901234'
+          || path === '/v2/sessions/c123456789012345678901235')) {
+        return { status: 200, data: { session: createSessionRecordFixture({ id: path.split('/').at(-1)!,
+          encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: tmpdir(), permissionMode: 'default' }) }) } };
+      }
+      if (managedRef && path === '/v1/account/encryption') {
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      }
       if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
         return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
       }
@@ -330,7 +1194,7 @@ describe('createCliActionDeps workflow boundary', () => {
         }
         return { status: 200, data: { version: 1, content: { t: 'plain', v: rawSettings } } };
       }
-      if (url.includes('/v1/artifacts?')) return { status: 200, data: [] };
+      if (url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
       if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) {
         destinationsObserved = true;
         return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
@@ -370,26 +1234,84 @@ describe('createCliActionDeps workflow boundary', () => {
     }) } : enabledFeatures;
     const deps = createCliActionDeps({ token, credentials, savedSecretOperationContext: operationContext,
       serverId: 'profile', serverHttpBaseUrl: operationContext.serverHttpBaseUrl, resolveServerFeaturesSnapshot: () => features as never,
-      ...(discussionOrigin ? { serverIdentityId: 'srv_fresh_home' } : {}),
+      ...(discussionOrigin || managedRef ? { serverIdentityId: 'srv_fresh_home' } : {}),
+      ...(managedRef ? { restoreManagedWorkflowWorkspaceSource: async () => ({
+        ...localWorkspaceSource, id: 'managed-workflow-guest', kind: 'target' as const, stat: guestStat,
+      }) } : {}),
+      ...(caller === 'host_command' ? { machineActionDirectTargetTransport: {
+        machineId: 'machine-1', invoke: async (method: string) => {
+          if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            throw new Error(`Unexpected command admission Machine RPC ${method}`);
+          }
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, actionsById: {} } };
+        },
+      } } : {}),
       sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const context: ActionExecutorContext = { serverId: 'profile', surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, ...(caller === 'host_without_mode' || caller === 'host_command' ? {} : { callerPermissionMode: 'default' }),
+      ...(caller === 'host_explicit_participant' ? { defaultSessionId: 'c123456789012345678901234' } : {}),
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: {
+        machineId: 'machine-1', directory: managedRef?.rootPath ?? tmpdir(), ...(managedRef ? { workspaceRefId: managedRef.id } : {}),
+      } },
+      ...(caller === 'invalid_agent_causal' ? { surface: 'agent', authority: 'account_automation',
+        actionCaller: { kind: 'session', sessionId: 'c123456789012345678901234', starterDepth: 0, turnDepth: 0 },
+        // Null denotes an absent ceiling; malformed present authority must refuse before reads.
+        defaultSessionId: 'c123456789012345678901234', causalPermissionAuthority: {
+          kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'not-a-permission-mode' } } : {}),
+    };
     let admissionCompleted = false;
-    const admission = deps.workflowAction!({ actionId: 'workflow.run.start', input: {
+    const request = { actionId: 'workflow.run.start', input: {
       runId: '77777777-7777-4777-8777-777777777777', source: { kind: 'inline', definition: { version: 1,
-        defaults: { engine: { role: 'scout' } }, roles: [{ roleId: 'scout', runsAs: { kind: 'session' },
+        defaults: caller === 'host_explicit_participant' ? {} : { roleId: 'scout' },
+        ...(caller === 'host_explicit_participant' ? { inputs: [{ name: 'chosen', valueType: 'json' as const,
+          required: true, inputType: { hostType: 'agentParticipant' as const } }] } : {}),
+        roles: [{ roleId: 'scout', runsAs: { kind: 'session' },
           engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }],
-        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+        blocks: caller === 'host_command'
+          ? [{ kind: 'action', id: 'command', actionId: 'machines.command.run', input: {
+            command: { kind: 'literal', value: 'printf QA_RUNS_A_COMMAND_ADMISSION' },
+          } }]
+          : caller === 'host_explicit_participant'
+            ? [{ kind: 'step', id: 'review', execution: { participant: { kind: 'input', name: 'chosen' } },
+              document: { text: 'Review', references: [], attachments: [] } }]
+            : [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+      ...(caller === 'host_explicit_participant' ? { inputs: { chosen: { kind: 'session' as const,
+        session: { serverId: 'profile', sessionId: 'c123456789012345678901235' } } } } : {}),
       ...(discussionOrigin ? { origin: { kind: 'discussion' as const,
         discussion: { serverId: 'srv_fresh_home', discussionId: 'discussion-1' }, addressingMessageId: 'question-1' },
         onComplete: { kind: 'originating_discussion' as const } } : {}),
-    }, context: { serverId: 'profile', surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', externalActionTarget: { kind: 'machine', machineId: 'machine-1',
-      project: { machineId: 'machine-1', directory: tmpdir() } } } })
+    }, context } satisfies Parameters<NonNullable<typeof deps.workflowAction>>[0];
+    const admission = (caller === 'host_command' ? (async () => {
+      const prepared = await deps.prepareHostReviewedChildren!(request);
+      expect(prepared).toMatchObject({ children: [{ action: 'machines.command.run' }] });
+      if (!prepared || !('children' in prepared) || !prepared.executeAdmittedAction) {
+        throw new Error('Workflow command preparation unavailable');
+      }
+      const result = await prepared.executeAdmittedAction({ ...request,
+        execute: context => createActionExecutor(deps).execute(request.actionId, request.input, context),
+      });
+      return result.ok ? result.result : result;
+    })() : deps.workflowAction!(request))
       .then(result => { admissionCompleted = true; return result; });
+    if (caller === 'invalid_agent_causal') {
+      expect(await admission, JSON.stringify(await admission)).toMatchObject({ ok: false,
+        errorCode: 'run_access_denied' });
+      expect(http.get.mock.calls.filter(([url]) => String(url).includes('/sessions'))).toEqual([]);
+      expect(http.post.mock.calls.filter(([url, body]) => String(url).includes('/sessions')
+        || typeof body.operation === 'string')).toEqual([]);
+      return;
+    }
     try {
       if (pendingMaintenance) {
         await maintenanceIssued.promise;
         await vi.waitFor(() => expect(admissionCompleted).toBe(true));
       }
-      expect(await admission, JSON.stringify({ result: await admission, requests: http.request.mock.calls.map(([request]) =>
+      const result = await admission;
+      // A complete participant consumes only the origin availability observation,
+      // without a second read for unused origin defaults.
+      if (caller === 'host_explicit_participant') expect(http.get.mock.calls.filter(([url]) =>
+        new URL(String(url)).pathname === '/v2/sessions/c123456789012345678901234')).toHaveLength(1);
+      expect(result, JSON.stringify({ result, requests: http.request.mock.calls.map(([request]) =>
         ({ method: request.method, path: new URL(request.url).pathname })),
         gets: http.get.mock.calls.map(([url]) => url) })).toMatchObject({ admission: 'created' });
     } finally { maintenance.resolve(); await admission; }
@@ -397,7 +1319,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const captured = operationContext.readSnapshot();
     expect(captured).not.toBeNull();
     if (!captured) throw new Error('Workflow holder retired');
-    expect(readAccountRoleOverridesFromSnapshot(captured)).toMatchObject({ status: 'ready', overrides: {
+    if (caller !== 'host_explicit_participant') expect(readAccountRoleOverridesFromSnapshot(captured)).toMatchObject({ status: 'ready', overrides: {
       scout: { roleId: 'scout', instructionsOverride: 'Use the admitted Workflow Account.' },
     } });
     const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit')?.[1];
@@ -408,12 +1330,38 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     expect(accepted.kind).toBe('available');
     if (accepted.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
-    expect(accepted.content.materializedLeaves).toMatchObject([{ role: { roleId: 'scout',
-      instructions: 'Use the admitted Workflow Account.', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } } }]);
+    if (managedRef) {
+      const { id: workspaceId, serverId, controller, managedId, rootPath } = managedRef;
+      expect(guestStat).toHaveBeenCalledWith(rootPath);
+      expect(http.post.mock.calls.filter(([url]) => String(url).includes(PROJECT_ACCOUNT_ROWS_ROUTE_V1))
+        .map(([url]) => new URL(String(url)).pathname)).toEqual([`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`]);
+      expect(accepted.content.workspaceTarget).toMatchObject({
+        project: { machineId: controller.machineId, workspaceRefId: workspaceId, directory: rootPath, checkoutRootPath: rootPath },
+        sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', workspaceId, serverId, controller, managedId, rootPath } },
+      });
+    }
+    if (caller === 'host_command') {
+      expect(accepted.content.materializedLeaves).toMatchObject([{ blockId: 'command', kind: 'action',
+        actionInput: { command: 'printf QA_RUNS_A_COMMAND_ADMISSION' },
+        actionContract: { inputSchema: expect.any(Object), outputSchema: expect.any(Object) } }]);
+    } else if (caller === 'host_explicit_participant') {
+      expect(accepted.content.materializedLeaves).toMatchObject([{ blockId: 'review', participantBindings: {
+        selections: [{ participant: { kind: 'session', session: { serverId: 'profile',
+          sessionId: 'c123456789012345678901235' } } }],
+      } }]);
+    } else {
+      expect(accepted.content.materializedLeaves).toMatchObject([{ role: { roleId: 'scout',
+        instructions: 'Use the admitted Workflow Account.', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } } }]);
+    }
+    if (caller === 'host_without_mode') expect(accepted.content.authorization).toMatchObject({
+      principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
+    });
     // An originless Account start has no bound Session. Resolving cli-global
     // as a tag scans the Account's Session history and cannot supply defaults.
     expect(http.post.mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'))).toEqual([]);
-    expect(http.get.mock.calls.filter(([url]) => String(url).includes('/v2/sessions'))).toEqual([]);
+    expect(http.get.mock.calls.filter(([url]) => String(url).includes('/v2/sessions')).map(([url]) =>
+      new URL(String(url)).pathname)).toEqual(caller === 'host_explicit_participant'
+      ? ['/v2/sessions/c123456789012345678901235', '/v2/sessions/c123456789012345678901234'] : []);
     WorkflowActionOutputSchemasV1['workflow.run.start'].parse(await admission);
     if (discussionOrigin) {
       expect(admitted).toMatchObject({ origin: { kind: 'direct', discussion: {
@@ -431,7 +1379,7 @@ describe('createCliActionDeps workflow boundary', () => {
     let catalogRead = false;
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
-      if (url.includes('/v1/artifacts?')) return { status: 200, data: [] };
+      if (url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
       if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) {
         catalogRead = true;
         return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({ status: 'unavailable', reason: 'invalid-stored-content' }) };
@@ -440,10 +1388,11 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
       resolveServerFeaturesSnapshot: () => enabledFeatures as never, sessionId: 'cli-global', mode: 'plain', ctx: null });
-    const actions = createActionExecutor({ ...deps, isActionApprovalRequired: () => false });
+    const actions = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"wait": Object.keys(ActionSurfaceSchema.shape), "workflow.run.get": Object.keys(ActionSurfaceSchema.shape), "workflow.run.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps });
     const result = await actions.execute('workflow.run.start', {
       runId: '11111111-1111-4111-8111-111111111111', source: { kind: 'inline', definition: {
-        version: 1, defaults: consumed ? { engine: { role: 'scout' } } : {},
+        version: 1, defaults: consumed ? { roleId: 'scout' } : {},
         ...(consumed ? { roles: [{ roleId: 'scout', runsAs: { kind: 'session' },
           engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }] } : {}), blocks: [{ kind: 'wait', id: 'wait',
           document: { text: 'Continue', references: [], attachments: [] } }],
@@ -467,6 +1416,73 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     expect(events).toEqual([{ event: 'workflow_action_failure', errorCode: 'content_unavailable',
       originalCode: 'account_role_overrides_unavailable', httpStatus: null, operation: 'workflow.run.start', durationMs: expect.any(Number) }]);
+  });
+
+  it.each([
+    { kind: 'authorization', status: 403, code: 'discussion_read_denied' },
+    { kind: 'storage', status: 503, code: 'database_transaction_timeout' },
+    { kind: 'malformed_content', status: 200, code: null },
+    { kind: 'missing_content', status: 200, code: 'not_found' },
+  ])('preserves the Discussion owner cause through Workflow origin preparation ($kind)', async ({ kind, status, code }) => {
+    const lease = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
+    });
+    await lease.release();
+    const get = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
+      if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
+        status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+          content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
+      }) };
+      return get(url);
+    });
+    // Home HTTP is the boundary. Discussion decoding, committed-message reads,
+    // Workflow origin preparation and the public failure projector stay real.
+    http.request.mockImplementation(async (request: { url: string }) => {
+      if (status !== 200) return { status, data: code === 'database_transaction_timeout'
+        ? { error: code, statusCode: 503, transactionOutcome: 'rolled_back' } : { error: code } };
+      const message = { id: 'question-1', discussionId: 'discussion-1', localId: 'question-local', seq: 2,
+        authorAccountId: 'account-1', accountActor: { v: 1, accountId: 'account-1', profile: null },
+        producerV1: null, content: { t: 'plain', v: { v: 1, parts: [{ t: 'invalid-part' }] } },
+        mentionedAccountIds: [], createdAt: 1 };
+      if (new URL(request.url).pathname === '/v1/discussions/discussion-1') return { status: 200, data: { discussion: {
+        id: 'discussion-1', ownerAccountId: 'account-1', encryptionMode: 'plain', anchor: null,
+        access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: 'create-local',
+        titleContent: { t: 'plain', v: { v: 1, title: 'Review' } }, latestMessage: {
+          id: message.id, localId: message.localId, seq: message.seq, authorAccountId: message.authorAccountId,
+          accountActor: message.accountActor, producerV1: message.producerV1, createdAt: message.createdAt,
+        }, messageSeq: 2, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0, recentAuthorAccountIds: ['account-1'],
+        archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+          askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+      } } };
+      if (new URL(request.url).pathname === '/v1/discussions/discussion-1/messages') return { status: 200,
+        data: { messages: kind === 'missing_content' ? [] : [message], hasMoreOlder: false, messageSeq: 2 } };
+      throw new Error('unexpected_discussion_http');
+    });
+    const features = { ...enabledFeatures, features: FeaturesResponseSchema.parse({ ...enabledFeatures.features,
+      features: { ...enabledFeatures.features.features, sessions: { enabled: true, conversations: { enabled: true } },
+        sharing: { enabled: true, session: { enabled: true } } },
+    }) };
+    const deps = createCliActionDeps({ token: workflowAccountPersonToken,
+      credentials: { token: workflowAccountPersonToken, encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'profile', serverIdentityId: 'srv_masked_home', serverHttpBaseUrl: 'https://workflow-cause.example.invalid',
+      resolveServerFeaturesSnapshot: () => features, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const result = await deps.workflowAction!({ actionId: 'workflow.run.start', input: {
+      runId: '77777777-7777-4777-8777-777777777779', source: { kind: 'inline', definition: { version: 1,
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
+      origin: { kind: 'discussion', discussion: { serverId: 'srv_masked_home', discussionId: 'discussion-1' },
+        addressingMessageId: 'question-1' }, onComplete: { kind: 'originating_discussion' },
+    }, context: { serverId: 'profile', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      callerPermissionMode: 'default', externalActionTarget: { kind: 'machine', machineId: 'machine-1',
+        project: { machineId: 'machine-1', directory: tmpdir() } } } });
+    if (code === null) expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    else expect(result).toMatchObject({ ok: false,
+      errorCode: status === 403 ? 'run_access_denied' : status === 200 ? 'content_unavailable' : 'storage_unavailable',
+      failureCause: { errorCode: code } });
+    expect(http.request).toHaveBeenCalled();
+    expect(http.post.mock.calls.some(([, body]) => body.operation === 'admit')).toBe(false);
   });
 
   it('retains the original storage cause in one content-free daemon diagnostic', async () => {
@@ -513,8 +1529,16 @@ describe('createCliActionDeps workflow boundary', () => {
       throw new Error(`unexpected_get:${url}`);
     });
     http.post.mockReset().mockImplementation(async (_url: string, body: Readonly<Record<string, unknown>>) => {
-      if (body.operation === 'get') throw Object.assign(new Error('not found'), { response: { status: 404 } });
+      if (body.operation === 'get') {
+        if (body.prepareAdmission) return { data: { run: null, keyCensus: {
+          runId: body.runId, ownerAccountId: 'account-1', visibleTeamId: null, encryptionMode: 'plain', access: 'owner',
+          ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+          dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+        } } };
+        throw Object.assign(new Error('not found'), { response: { status: 404 } });
+      }
       if (body.operation === 'admit') return { data: { kind: 'created', run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+        attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
         id: body.runId, origin: { kind: 'direct', originSessionId: 'session-1' }, state: 'queued', revision: 0,
         machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
         availability: { pause: true, resumeBoundary: false,
@@ -523,6 +1547,188 @@ describe('createCliActionDeps workflow boundary', () => {
       } } };
       throw new Error(`unexpected_post:${String(body.operation)}`);
     });
+  });
+
+  it.each([false, true])('retains the private local person through the real CLI Workflow family and mapped workspace (private root: %s)', async privateRoot => runWithServerHttpBaseUrl('https://workflow-local.test', async () => {
+    const lease = await pluginReloadController.acquireRuntimeRegistry({
+      resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
+    });
+    await lease.release();
+    const sessionId = 'c123456789012345678901234';
+    const metadata = { machineId: 'machine-1', path: 'relative/repo',
+      sessionWorkspaceLocationV1: { v: 1, machineId: 'machine-1', agentPath: 'relative/repo', machinePath: tmpdir() } };
+    const get = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
+      if (url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
+      if (url.endsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return { status: 200, data: PromptLibraryRowsListResponseV1Schema.parse({
+        status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+          content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
+      }) };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify(metadata),
+      }) } };
+      return get(url);
+    });
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKeyForToken(workflowAccountPersonToken),
+      promptLibraryCatalog: { status: 'ready', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
+        record: PromptLibraryRecordV1Schema.parse(emptyPromptLibraryRecordV1(key)) })), tombstones: [], diagnostics: [] },
+    });
+    const { getActiveAccountSettingsSnapshotLifetimeToken } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const lifetimeBefore = getActiveAccountSettingsSnapshotLifetimeToken();
+    const credentialCurrent = vi.fn(async () => true);
+    const deps = createCliActionDeps({ token: workflowAccountPersonToken,
+      credentials: { token: workflowAccountPersonToken, encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://workflow-local.test', runtimeActionMachineId: 'machine-1',
+      externalActionMachineInstallationId: 'installation', isCredentialCurrent: credentialCurrent,
+      sessionId, rawSession: { machineId: metadata.machineId, path: metadata.path },
+      getCurrentSessionMetadata: () => metadata,
+      resolveServerFeaturesSnapshot: () => enabledFeatures, mode: 'plain', ctx: null });
+    const runId = '77777777-7777-4777-8777-777777777778';
+    const input = { runId, source: { kind: 'inline' as const, definition: { version: 1 as const, blocks: [
+      { kind: 'wait' as const, id: 'review', document: { text: 'Review', references: [], attachments: [] } },
+    ] } } };
+    const app = createDaemonControlApp({ machineId: 'machine-1', controlToken: 'private-token', getChildren: () => [],
+      stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {}, externalActionApi: {
+        currentServerId: 'profile', currentAccountId: 'account-1', verifyPat: async () => null,
+        resolveTarget: async ({ target }) => target ?? { kind: 'machine', machineId: 'machine-1' },
+        resolvePluginExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine-1' }),
+        resolveInstallationId: () => 'installation', executor: {
+          execute: async (actionId, input, context) => createActionExecutor(deps).execute(actionId, input, { ...context,
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.run.start': ['cli'] } }),
+          }),
+        },
+      } });
+    onTestFinished(() => app.close());
+    if (privateRoot) {
+    const response = await app.inject({ method: 'POST', url: '/actions/root/execute',
+      headers: { 'x-happier-daemon-token': 'private-token' }, payload: {
+      actionId: 'workflow.run.start', actionRequestId: 'private-local-workflow', input,
+      target: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: tmpdir() } } } });
+    expect(response.json(), response.body).toMatchObject({ ok: true, result: { admission: 'created' } });
+    }
+    else {
+      const result = await deps.workflowAction!({ actionId: 'workflow.run.start', input,
+        context: { surface: 'cli', authority: 'present_user', defaultSessionId: sessionId } });
+      expect(result, JSON.stringify(result)).toMatchObject({ admission: 'created' });
+    }
+    const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit')?.[1];
+    expect(admitted).toBeDefined();
+    const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope) });
+    expect(accepted, JSON.stringify({ nativeCurrentnessReads: credentialCurrent.mock.calls.length,
+      heldAccountLifetimeCurrent: lifetimeBefore === getActiveAccountSettingsSnapshotLifetimeToken() })).toMatchObject({ kind: 'available', content: {
+      ...(privateRoot ? { origin: { authenticatedStarterV1: { requestRef: 'private-local-workflow', requester: { serverId: 'home', accountId: 'account-1' } } } } : {}),
+      workspaceTarget: {
+      project: { machineId: 'machine-1', directory: tmpdir() },
+    } } });
+  }));
+
+  it('reaches Workflow storage through the public Session-bound CLI without fetching features twice', async () => {
+    const diagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const sessionId = 'c123456789012345678901234';
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
+    const receiver = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+      sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures }));
+    // The private daemon HTTP endpoint is the process boundary. Its Workflow
+    // executor and storage adapter stay real beneath the transport double.
+    signedRootAction.mockImplementation(async request => receiver.execute(request.actionId, request.input, { surface: 'cli' }));
+    const baseGet = http.get.getMockImplementation()!;
+    let featureReads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).endsWith('/v1/features/authenticated')) throw new Error('unexpected_feature_url');
+      featureReads += 1;
+      return new Response(JSON.stringify(enabledFeatures.features), { status: 200 });
+    }));
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+      if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
+      if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo' }),
+      }) } };
+      return baseGet(url);
+    });
+    const output = captureConsoleJsonOutput();
+    const exitCode = process.exitCode;
+    try {
+      await cmdSessionActionsExecute(['actions', 'execute', sessionId, 'workflow.run.get', '--input-json', JSON.stringify({
+        runId: '77777777-7777-4777-8777-777777777778',
+      }), '--json'], { readCredentialsFn: async () => credentials });
+      expect(output.json(), JSON.stringify({ diagnostics: diagnostics.mock.calls
+        .filter(([line]) => typeof line === 'string' && line.startsWith('{"event":"workflow_action_failure"')),
+        reads: http.get.mock.calls.map(([url]) => new URL(url).pathname),
+        operations: http.post.mock.calls.map(([, body]) => body.operation) }))
+        .toMatchObject({ ok: false, error: { code: 'run_not_found' } });
+      expect(featureReads).toBe(1);
+      expect(http.post.mock.calls.filter(([, body]) => body.operation === 'get')).toHaveLength(1);
+    } finally {
+      output.restore();
+      process.exitCode = exitCode;
+    }
+  });
+
+  it.each([false, true])('carries definition page trigger selection through the real CLI Automation adapter (omitted-filter control: %s)', async omitFilter => {
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const requests: Readonly<{ method: string; path: string; status: number }>[] = [];
+    const ids = ['11111111-1111-4111-8111-111111111181', '11111111-1111-4111-8111-111111111182'];
+    const definition = validateWorkflowDefinition({ version: 1, defaults: {}, blocks: [
+      { kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } },
+    ] }).normalizedDefinition!;
+    const app = Fastify();
+    registerAccountHomeHttp(app, { accountId: 'account-1', serverId: 'srv_summary' });
+    const artifacts = registerPlainArtifactRoutes(app, 'account-1');
+    for (const id of ids) artifacts.seed(id, encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1',
+      definitionId: id, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } }),
+    encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }));
+    const row = (id: string, workflowDefinitionId: string) => ({ id, workflowDefinitionId,
+      scopeSessionId: null, name: 'Triggers', description: null, enabled: true, targetType: null,
+      existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+      assignments: [], triggers: [] });
+    const rows = [...Array.from({ length: 2500 }, (_, index) => row(`unrelated-${index}`, 'builtin:unrelated')),
+      ...ids.map((id, index) => row(`selected-${index}`, id))];
+    let pages = 0, unrelatedRows = 0;
+    const read = (input: Record<string, unknown>) => {
+      const selected = omitFilter ? undefined : input.workflowDefinitionIds;
+      const filtered = rows.filter(value => input.workflowDefinitionId !== undefined
+        ? value.workflowDefinitionId === input.workflowDefinitionId
+        : Array.isArray(selected) ? selected.includes(value.workflowDefinitionId) : true);
+      const offset = Number(input.cursor ?? 0);
+      const page = filtered.slice(offset, offset + 100);
+      pages += 1;
+      unrelatedRows += page.filter(value => value.workflowDefinitionId === 'builtin:unrelated').length;
+      return { automations: page, nextCursor: offset + page.length < filtered.length ? String(offset + page.length) : null };
+    };
+    app.get('/v3/automations', async request => read(Object.fromEntries(new URL(request.url, 'http://fixture.test').searchParams)));
+    app.post('/v3/automations/query', async request => read(request.body as Record<string, unknown>));
+    const baseGet = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      const target = new URL(url);
+      const response = await app.inject({ method: 'GET', url: target.pathname + target.search });
+      requests.push({ method: 'GET', path: target.pathname + target.search, status: response.statusCode });
+      return response.statusCode === 404 ? baseGet(url) : { status: response.statusCode, data: response.json() };
+    });
+    http.post.mockImplementation(async (url: string, body: Record<string, unknown>) => {
+      const response = await app.inject({ method: 'POST', url: new URL(url).pathname, payload: body });
+      requests.push({ method: 'POST', path: new URL(url).pathname, status: response.statusCode });
+      return { status: response.statusCode, data: response.json() };
+    });
+    try {
+      const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+        resolveServerFeaturesSnapshot: () => enabledFeatures, sessionId: 'cli-global', mode: 'plain', ctx: null });
+      const result = await createActionExecutor(deps).execute('workflow.definition.list', { limit: 2 },
+        { surface: 'cli', authority: 'present_user' });
+      expect(result, JSON.stringify({ result, requests, diagnostics: diagnostic.mock.calls })).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error('Expected a readable definition page');
+      const page = WorkflowActionOutputSchemasV1['workflow.definition.list'].parse(result.result);
+      expect(page.definitions.map(value => value.definitionId)).toEqual([...ids].reverse());
+      expect({ pages, unrelatedRows }).toEqual(omitFilter
+        ? { pages: 26, unrelatedRows: 2500 } : { pages: 1, unrelatedRows: 0 });
+    } finally { await app.close(); }
   });
 
   it.each(['machine', 'exact'] as const)('lists a retained Run through Project-scoped CLI Action wiring (%s selection)', async selection => {
@@ -537,6 +1743,7 @@ describe('createCliActionDeps workflow boundary', () => {
     if (!accepted.ok) throw new Error(`snapshot_fixture_failed:${accepted.error.code}`);
     const snapshot = {
       run: WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+        attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
         id: runId, origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: project.machineId,
         workflowCustodyState: 'pending', originDeliveryAckRevision: null,
         availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
@@ -559,7 +1766,8 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
       resolveServerFeaturesSnapshot: () => enabledFeatures as never, sessionId: 'cli-global', mode: 'plain', ctx: null });
-    const actions = createActionExecutor({ ...deps, isActionApprovalRequired: () => false });
+    const actions = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"workflow.trigger.add": Object.keys(ActionSurfaceSchema.shape), "notifications.notify_me": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps });
     const context = { surface: 'cli' as const, authority: 'present_user' as const,
       externalActionTarget: { kind: 'machine' as const, machineId: project.machineId, project } };
     await expect(actions.execute('workflow.run.get', { runId }, context))
@@ -583,15 +1791,107 @@ describe('createCliActionDeps workflow boundary', () => {
     }
   });
 
-  it.each(['session', 'detached', 'wrong_run', 'invalid_response', 'transport_failure', 'wrong_machine'] as const)(
-    'arms an exact-output trigger through production Run observation (%s)', async (scenario) => {
+  it('saves a paused Session Automation in the mapped Machine workspace', async () => {
     const sessionId = 'c' + '2'.repeat(24);
-    const runId = 'run-observed';
+    const project = { machineId: 'machine-1', directory: '/machine/repo' };
+    let savedRow: ReturnType<typeof AutomationDefinitionDetailSchema.parse> | undefined;
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
+    const baseGet = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: false, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: project.machineId,
+          path: 'relative/repo', sessionWorkspaceLocationV1: { v: 1, machineId: project.machineId,
+            agentPath: 'relative/repo', machinePath: project.directory } }),
+      }) } };
+      if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
+        id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        metadata: JSON.stringify({ machineId: 'machine-1' }), metadataVersion: 1,
+        daemonState: '{}', daemonStateVersion: 1,
+        access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } } };
+      if (url.includes('/v3/automations?')) return { status: 200, data: { automations: [], nextCursor: null } };
+      return baseGet(url);
+    });
+    http.request.mockImplementation(async ({ data, method }: { data: unknown; method: string }) => {
+      if (method === 'GET') return { status: 200, data: savedRow };
+      if (method === 'PUT') {
+        if (!savedRow) throw new Error('trigger_was_not_saved');
+        const input = AutomationDefinitionReconcileRequestSchema.parse(data);
+        savedRow = { ...savedRow, templateVersion: savedRow.templateVersion + 1,
+          triggers: savedRow.triggers.filter(trigger => !input.removedTriggers?.some(item => item.triggerId === trigger.id)) };
+        return { status: 200, data: savedRow };
+      }
+      const input = AutomationDefinitionCreateRequestSchema.parse(data);
+      savedRow = AutomationDefinitionDetailSchema.parse({
+        id: input.automationId, name: input.name, description: input.description ?? null, enabled: input.enabled,
+        targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        workflowDefinitionId: null, scopeSessionId: sessionId, executionRecipe: input.executionRecipe,
+        assignments: input.assignments?.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true,
+          priority: assignment.priority ?? 0, updatedAt: 1 })) ?? [],
+        triggers: input.triggers.map(item => ({ ...item.trigger, id: item.triggerId, revision: 0,
+          createdAt: 1, updatedAt: 1, remainingOccurrences: 1, nextRunAt: null, triggerDefinitionEnvelope: null })),
+      });
+      return { status: 200, data: savedRow };
+    });
+    const deps = createCliActionDeps({ token: credentials.token, credentials,
+      resolveServerFeaturesSnapshot: () => enabledFeatures, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const executor = createActionExecutor({
+      ...deps,
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { ...context.actionsSettings?.approvalWaivedSurfaces,
+          'workflow.run.get': Object.keys(ActionSurfaceSchema.shape), 'workflow.trigger.add': ['cli'],
+        },
+      }),
+    });
+    const result = await executor.execute('workflow.trigger.add', {
+      lifetimeSession: { sessionId }, project, target: { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'action', id: 'notify',
+        actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Ready' } } }] } },
+      trigger: { kind: 'schedule', enabled: false,
+        schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } },
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { set: { project, triggers: [{ enabled: false }] } } });
+    if (!savedRow) throw new Error('trigger_was_not_saved');
+    const triggerId = savedRow.triggers[0]!.id;
+    const scheduledFor = 1;
+    const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const run = WorkflowRunSummaryV1Schema.parse({ id: runId, ownerAccountId: 'account-1',
+      sourceArtifactId: null, visibleTeamId: null, automationScopeSessionId: sessionId,
+      origin: { kind: 'automation', automationId: savedRow.id, originSessionId: 'watched-other-session',
+        cause: { kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'schedule',
+          occurrenceKey, occurredAt: scheduledFor, evidence: { scheduledFor } } },
+      state: 'running', revision: 1, machineId: project.machineId, workflowCustodyState: 'pending',
+      originDeliveryAckRevision: null, attentionRequired: false, failureUnseen: false,
+      invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true,
+        inspectExecution: false, disabledReasons: [] },
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
+    http.post.mockImplementation(async (_url: string, body: Readonly<Record<string, unknown>>) => {
+      if (body.operation === 'get' && body.runId === runId) return { data: { run } };
+      throw new Error('unexpected_cleanup_read');
+    });
+    await expect(executor.execute('workflow.trigger.remove', { automationId: savedRow.id, triggerId }, {
+      surface: 'agent', actionCaller: { kind: 'workflowRun', runId,
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+    })).resolves.toMatchObject({ ok: true, result: { set: { automationId: savedRow.id, triggers: [] } } });
+  });
+
+  it.each(['session', 'detached', 'workflow', 'wrong_run', 'invalid_response', 'transport_failure', 'wrong_machine'] as const)(
+    'arms a lifecycle trigger through production Run observation (%s)', async (scenario) => {
+    const sessionId = 'c' + '2'.repeat(24);
+    const runId = scenario === 'workflow' ? '11111111-1111-4111-8111-111111111111' : 'run-observed';
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
     const baseGet = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string) => {
       if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo' }),
       }) } };
+      if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
+        id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+        metadata: JSON.stringify({ machineId: 'machine-1' }), metadataVersion: 1,
+        daemonState: '{}', daemonStateVersion: 1,
+        access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+      } } };
       if (url.includes('/v3/automations?')) return { status: 200, data: { automations: [], nextCursor: null } };
       return baseGet(url);
     });
@@ -607,6 +1907,30 @@ describe('createCliActionDeps workflow boundary', () => {
     };
     sessionRpc.mockImplementation(observe);
     machineRpc.mockImplementation(observe);
+    const controller = new AbortController();
+    let observedSignal: AbortSignal | undefined;
+    if (scenario === 'workflow') {
+      const app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
+      onTestFinished(() => app.close());
+      // Mirror the real workflow-storage GET HTTP contract: transport cancellation is not stored input.
+      app.post('/v3/automations/runs/workflow-storage', { schema: { body: { type: 'object', additionalProperties: false,
+        required: ['operation', 'runId'], properties: { operation: { const: 'get' }, runId: { type: 'string' } },
+      } } }, async () => ({ run: WorkflowRunSummaryV1Schema.parse({
+        id: runId, ownerAccountId: 'account-1', sourceArtifactId: null, visibleTeamId: null,
+        origin: { kind: 'direct' }, state: 'queued', revision: 1, machineId: 'machine-1', workflowCustodyState: 'pending',
+        originDeliveryAckRevision: null, finishedAt: null,
+        attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
+        availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }) }));
+      http.post.mockImplementation(async (url: string, body: unknown, config: { signal?: AbortSignal }) => {
+        const response = await app.inject({ method: 'POST', url: new URL(url).pathname, payload: JSON.stringify(body),
+          headers: { 'content-type': 'application/json' } });
+        if (response.statusCode !== 200) throw Object.assign(new Error('invalid storage request'), { response: { status: response.statusCode } });
+        observedSignal = config.signal;
+        return { status: response.statusCode, data: response.json() };
+      });
+    }
     http.request.mockImplementation(async ({ data }: { data: unknown }) => {
       const input = AutomationDefinitionCreateRequestSchema.parse(data);
       return { status: 200, data: AutomationDefinitionDetailSchema.parse({
@@ -619,20 +1943,26 @@ describe('createCliActionDeps workflow boundary', () => {
           createdAt: 1, updatedAt: 1, remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: null })),
       }) };
     });
-    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+    const deps = createCliActionDeps({ token: credentials.token, credentials,
       resolveServerFeaturesSnapshot: () => enabledFeatures as never, sessionId: 'cli-global', mode: 'plain', ctx: null });
-    const actions = createActionExecutor({ ...deps, isActionApprovalRequired: () => false });
+    const actions = createActionExecutor({ ...deps });
     const result = await actions.execute('workflow.trigger.add', {
       project: { machineId: 'machine-1', directory: '/repo' },
       target: { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
         input: { message: { kind: 'literal', value: 'Walkthrough complete' } } }] } },
-      trigger: { kind: 'runLifecycle', enabled: true, condition: 'terminal', source: { kind: 'execution_run',
+      trigger: { kind: 'runLifecycle', enabled: true, condition: 'terminal', source: scenario === 'workflow' ? { kind: 'workflow_run', runId } : { kind: 'execution_run',
         machineId: scenario === 'wrong_machine' ? 'foreign-machine' : 'machine-1', runId,
         ...(scenario === 'detached' ? {} : { sessionId }), observation: { kind: 'scm_diff_summary', comparisonId: 'comparison',
           resultId: 'result', output: 'walkthrough', afterRevision: 0 } } },
-    }, { surface: 'ui', authority: 'present_user' });
-    if (scenario === 'session' || scenario === 'detached') {
-      expect(result).toMatchObject({ ok: true, result: { set: { health: 'available', triggers: [{ kind: 'runLifecycle',
+    }, { surface: 'ui', authority: 'present_user', signal: controller.signal });
+    if (scenario === 'workflow') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { set: { health: 'available',
+        triggers: [{ kind: 'runLifecycle', source: { kind: 'workflow_run', runId } }] } } });
+      expect(observedSignal?.aborted).toBe(false);
+      controller.abort();
+      expect(observedSignal?.aborted).toBe(true);
+    } else if (scenario === 'session' || scenario === 'detached') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { set: { health: 'available', triggers: [{ kind: 'runLifecycle',
         source: { runId, observation: { output: 'walkthrough', resultId: 'result' } } }] } } });
       expect(http.request).toHaveBeenCalled();
     } else {
@@ -650,13 +1980,30 @@ describe('createCliActionDeps workflow boundary', () => {
     { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: true, credentialedFactory: true },
     { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, missingBackend: true },
     { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, nullCallerPermission: true },
-  ])('starts or rejoins a Session Workflow with its exact installed signer ($hasSigner, Session channel: $viaSession, Machine routed: $machineRouted, fresh Wait: $freshWait, unavailable workspace: $unavailableWorkspace, missing backend: $missingBackend, null caller permission: $nullCallerPermission)', async ({ hasSigner, viaSession, machineRouted, freshWait, unavailableWorkspace, credentialedFactory, missingBackend, nullCallerPermission }) => {
+    { hasSigner: true, viaSession: true, machineRouted: true, freshWait: true, unavailableWorkspace: false, credentialedFactory: true, miswiredSelection: true },
+  ])('starts or rejoins a Session Workflow with its exact installed signer ($hasSigner, Session channel: $viaSession, Machine routed: $machineRouted, fresh Wait: $freshWait, unavailable workspace: $unavailableWorkspace, missing backend: $missingBackend, null caller permission: $nullCallerPermission)', async ({ hasSigner, viaSession, machineRouted, freshWait, unavailableWorkspace, credentialedFactory, missingBackend, nullCallerPermission, miswiredSelection }) => {
     const sessionId = 'c' + '1'.repeat(24);
+    const nativeSessionId = miswiredSelection ? 'foreign-selection-session' : sessionId;
+    const nativeRpc = new RpcHandlerManager({ scopePrefix: nativeSessionId, encryptionMode: 'plain' });
+    const nativeSession = createMutableApiSessionClientFixture({ sessionId: nativeSessionId });
+    const readAppliedChildSelection = async () => ({ status: 'applied' as const,
+      backendTarget: { kind: 'backend' as const, backendId: 'claude' },
+      modelId: 'applied-parent-model', connectedServices: null });
+    const nativeRegistration = registerExecutionRunHandlers(nativeRpc, { sessionId: nativeSessionId, cwd: '/repo', parentProvider: 'claude',
+      sendAcp: async () => {}, sessionInteractionHost: { session: nativeSession, machineId: 'machine-1',
+        readCurrentTurnId: () => 'turn-1',
+        permissionHandler: new ProviderEnforcedPermissionHandler(nativeSession, { logPrefix: 'workflow-selection-test' }),
+        readAppliedChildSelection,
+      } });
+    onTestFinished(() => nativeRegistration.dispose());
+    sessionRpc.mockImplementation(async request => nativeRpc.invokeLocal(
+      request.method.slice(`${sessionId}:`.length), request.request));
     const runId = '11111111-1111-4111-8111-111111111111';
     const directory = unavailableWorkspace ? '/missing-workflow-start-diag-workspace' : freshWait ? tmpdir() : '/repo';
     const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-    if (freshWait && !unavailableWorkspace) {
-      // Real daemon publication with no SCM plugin: a plain directory is valid.
+    {
+      // Every invocation owns its admitted runtime; filtered runs cannot borrow
+      // the registry left by an earlier, unrelated Workflow fixture.
       const lease = await pluginReloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
       });
@@ -668,9 +2015,9 @@ describe('createCliActionDeps workflow boundary', () => {
       publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64,
     } });
     const credentials = { token: viaSession
-      ? `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 0,
-        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`
-      : 'restricted-session-token', encryption: null };
+      ? workflowAccountPersonToken
+      : `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1', tokenEpoch: 0,
+        provenance: { v: 1, kind: 'account', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
     let target: ExternalActionTargetV1 = { kind: 'machine' as const, machineId: 'machine-1',
       ...(machineRouted ? {} : { project: { machineId: 'machine-1', directory: '/repo' } }) };
     // The Home-minted authorization is an external boundary fact; signing and
@@ -712,6 +2059,14 @@ describe('createCliActionDeps workflow boundary', () => {
       ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     });
     const authenticatedReads: string[] = [];
+    http.request.mockImplementation(async (request: { url: string; method: string; headers: Record<string, string> }) => {
+      expect(request).toMatchObject({
+        url: `https://session-home.test${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`,
+        method: 'GET',
+        headers: { Authorization: `Bearer ${credentials.token}` },
+      });
+      return { status: 200, data: { v: 1, rows: [] } };
+    });
     const get = http.get.getMockImplementation()!;
     http.get.mockImplementation(async (url: string, options: { headers: Record<string, string> }) => {
       if (url.endsWith('/v2/account/session-follow-preferences')) {
@@ -723,15 +2078,7 @@ describe('createCliActionDeps workflow boundary', () => {
         return { status: 200, data: { ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
           ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, runReportPolicy: { preset: 'quiet' } } };
       }
-      if (viaSession && url.includes('/v1/artifacts?')) {
-        const artifacts = Fastify();
-        registerPlainArtifactRoutes(artifacts, 'account-1');
-        try {
-          const requestUrl = new URL(url);
-          const response = await artifacts.inject({ method: 'GET', url: requestUrl.pathname + requestUrl.search });
-          return { status: response.statusCode, data: response.json() };
-        } finally { await artifacts.close(); }
-      }
+      if (viaSession && url.includes('/v1/artifacts?')) return readEmptyPlainArtifactListFixture(url, 'account-1');
       if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200,
         data: { session: createSessionRecordFixture({ id: sessionId, share: null, encryptionMode: 'plain',
           metadata: JSON.stringify({ path: directory, machineId: 'machine-1', ...(missingBackend ? {} : { flavor: 'claude' }) }) }) } };
@@ -798,7 +2145,10 @@ describe('createCliActionDeps workflow boundary', () => {
         Buffer.from(signatureBase64Url, 'base64url'), Buffer.from(identity.publicKeyBase64, 'base64url'))).toBe(true);
       authenticatedReads.push(String(body.operation));
       if (body.operation === 'run-key.census') return { data: keyCensus };
-      if (freshWait && body.operation === 'get') throw Object.assign(new Error('not found'), { response: { status: 404 } });
+      if (freshWait && body.operation === 'get') {
+        if (body.prepareAdmission) return { data: { run: null, keyCensus } };
+        throw Object.assign(new Error('not found'), { response: { status: 404 } });
+      }
       if (freshWait && body.operation === 'admit') {
         // Read real producer bytes through the coordinator's stored reader,
         // then validate the accepted value against the canonical strict schema.
@@ -812,7 +2162,12 @@ describe('createCliActionDeps workflow boundary', () => {
         } });
         if (accepted.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
         WorkflowAcceptedSnapshotV1Schema.parse(accepted.content);
+        // The same authenticated Account as the direct CLI case is acting
+        // inside a real admitted Agent Session here, not starting as a person.
+        expect(credentials.token).toBe(workflowAccountPersonToken);
+        expect(accepted.content.origin).not.toHaveProperty('authenticatedStarterV1');
         return { data: { kind: 'created', run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+          attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
           id: runId, origin, state: 'queued', revision: 0, machineId: 'machine-1', workflowCustodyState: 'pending',
           originDeliveryAckRevision: null,
           availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
@@ -820,6 +2175,7 @@ describe('createCliActionDeps workflow boundary', () => {
       }
       if (body.operation === 'get') return { data: { acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus,
         run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin, state: 'queued', revision: 0,
+          attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
           machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
           availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
           createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
@@ -837,11 +2193,19 @@ describe('createCliActionDeps workflow boundary', () => {
       serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://session-home.test',
       sessionId: machineRouted ? 'cli-global' : sessionId,
       ...(machineRouted ? {} : { rawSession: { path: '/repo', machineId: 'machine-1' } }),
+      ...(!machineRouted ? { getCurrentAppliedChildSelection: readAppliedChildSelection } : {}),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }),
       resolveServerFeaturesSnapshot: () => enabledFeatures as never, mode: 'plain', ctx: null,
       ...(hasSigner ? { externalActionMachineRequestPrivateKey: identity.privateKeyBase64,
         externalActionMachineInstallationId: identity.installationId } : {}),
     });
+    const selectionRpcCount = () => sessionRpc.mock.calls.filter(([request]) =>
+      request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`)).length;
+    if (machineRouted) {
+      await runWithServerHttpBaseUrl('https://session-home.test', () =>
+        deps.resolveAgentStartContext!(context, { purpose: 'session_scope' }));
+      expect(selectionRpcCount()).toBe(0);
+    }
     const input = WorkflowActionInputSchemasV1['workflow.run.start'].parse({
       runId, source: { kind: 'inline', definition }, executionTarget: { kind: 'session' }, onComplete: { kind: 'originating_session' },
     });
@@ -860,8 +2224,6 @@ describe('createCliActionDeps workflow boundary', () => {
           locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
           normalizedModulePath: '/immutable/acme/runtime.mjs', loadMode: 'immutable-js' }) };
       const capability = 'A'.repeat(43);
-      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: 31_001, capability });
-      vi.stubEnv('HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE', path);
       const daemon = createDaemonSessionAccountActionExecutor({ serverId: 'profile', serverHttpBaseUrl: 'https://session-home.test',
         token: credentials.token, credentials, machineId: 'machine-1',
         prepareExternalActionAuthorization: async ({ sessionActionOrigin, operation, workflowTarget, isCallerCurrent }) => {
@@ -889,21 +2251,42 @@ describe('createCliActionDeps workflow boundary', () => {
           resolveServerFeaturesSnapshot: () => enabledFeatures,
         }) : createActionExecutor(deps),
       });
-      const transportErrors: unknown[] = [];
-      vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+      type TransportBoundary = 'transport.header' | 'transport.request_parse' | 'transport.context'
+        | 'transport.daemon_execute' | 'transport.response_parse';
+      const transportErrors: Array<{ boundary: TransportBoundary;
+        failureCause: ReturnType<typeof projectActionFailureCauseV1> }> = [];
+      // The daemon client owns its Undici dispatcher. Exercise its real loopback
+      // HTTP boundary rather than intercepting the unrelated global fetch.
+      const control = Fastify();
+      control.post(AGENT_RUNTIME_DAEMON_SERVICES_PATH, async incoming => {
+        let boundary: TransportBoundary = 'transport.header';
         try {
-          const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
+          expect(incoming.headers['x-happier-daemon-token']).toBe(capability);
+          boundary = 'transport.request_parse';
+          const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(incoming.body);
+          boundary = 'transport.context';
           expect(request.context).toEqual({ token: capability, sessionId });
           if (request.operation.kind !== 'action.execute') throw new Error('unexpected daemon operation');
           const operation = request.operation;
           // Startup's withSessionAccountHome scopes the entire daemon call,
           // including the global executor's later caller metadata lookup.
+          boundary = 'transport.daemon_execute';
           const outcome = await runWithServerHttpBaseUrl('https://session-home.test', () => daemon(operation,
             { sessionId: request.context.sessionId, isCurrent: async () => true }));
-          return Response.json(AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true,
-            result: { kind: 'action.execution', requestId: operation.requestId, outcome } }));
-        } catch (error) { transportErrors.push(error); throw error; }
+          boundary = 'transport.response_parse';
+          return AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true,
+            result: { kind: 'action.execution', requestId: operation.requestId, outcome } });
+        } catch (error) {
+          transportErrors.push({ boundary, failureCause: projectActionFailureCauseV1(error, boundary) });
+          throw error;
+        }
       });
+      await control.listen({ host: '127.0.0.1', port: 0 });
+      onTestFinished(() => control.close());
+      const address = control.server.address();
+      if (!address || typeof address === 'string') throw new Error('missing_daemon_control_address');
+      await publishAgentRuntimeDaemonServiceAuthority({ ...authority, httpPort: address.port, capability });
+      vi.stubEnv('HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE', path);
       try {
         const session = createSessionAccountActionExecutor({
           base: createActionExecutor(createCliActionDeps({ token: '', sessionId, mode: 'plain', ctx: null })),
@@ -915,16 +2298,21 @@ describe('createCliActionDeps workflow boundary', () => {
           },
         });
         const response = await session.execute('workflow.run.start', input, { surface: 'agent', actionRequestId: 'request-1' });
-        expect(transportErrors).toEqual([]);
+        expect(transportErrors, JSON.stringify(transportErrors)).toEqual([]);
+        if (miswiredSelection) {
+          expect(response).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+            details: { reason: 'caller_agent_unavailable' } });
+          expect(authenticatedReads).not.toContain('admit');
+          return response;
+        }
         if (missingBackend) {
           expect(WorkflowActionFailureV1Schema.parse(response)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
-            details: { code: 'target_unavailable', reason: 'agent_start_context_unavailable' } });
+            details: { code: 'target_unavailable', reason: 'caller_agent_unavailable' } });
           expect(diagnostic.mock.calls).toContainEqual([expect.any(String), expect.objectContaining({
             reason: 'action_executor_refused', requestId: 'request-1', errorCode: 'target_unavailable',
-            refusalPhase: 'agent_start_context', refusalReason: 'caller_agent_unavailable',
-            elapsedSubphasesMs: expect.objectContaining({ cli_context: expect.any(Number),
-              caller_session: expect.any(Number), role_sources: expect.any(Number), agent_inventory: expect.any(Number) }),
+            refusalReason: 'caller_agent_unavailable',
           })]);
+          expect(sessionRpc).not.toHaveBeenCalled();
           expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/home-execution-proof|Bearer|\/repo/);
           expect(authenticatedReads).not.toContain('admit');
           return response;
@@ -943,15 +2331,18 @@ describe('createCliActionDeps workflow boundary', () => {
           return response;
         }
         expect(response).toEqual({ ok: true, result: expect.objectContaining({ admission: freshWait ? 'created' : 'existing' }) });
+        if (machineRouted) expect(selectionRpcCount()).toBe(1);
         if (!response.ok) return response;
         return WorkflowActionOutputSchemasV1['workflow.run.start'].parse(response.result);
       } finally {
         await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ ...authority, capabilityDigest: hashPrivateBearer(capability) });
       }
     })();
-    if (unavailableWorkspace || missingBackend) return;
+    if (unavailableWorkspace || missingBackend || miswiredSelection) return;
     if (!hasSigner) {
-      expect(result).toMatchObject({ ok: false, errorCode: 'not_authenticated' });
+      // Signed Account currentness is unavailable before storage without its
+      // signer; the encryption owner projects that as unavailable content.
+      expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
       expect(http.post).not.toHaveBeenCalled();
       return;
     }
@@ -970,6 +2361,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const timestamp = '2026-01-01T00:00:00.000Z';
     const sessionId = 'c' + 'a'.repeat(24);
     const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'interrupted', revision: 2,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
       availability: { pause: false, resumeBoundary: false,
          restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
@@ -1042,7 +2434,7 @@ describe('createCliActionDeps workflow boundary', () => {
         };
         if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: replyCustodyUnavailable ? 'unavailable' : 'none' } };
         if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: input } };
-        if (url.includes('/messages?')) return { status: 200, data: { messages: [input,
+        if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [input,
           { id: 'started', seq: 8, localId: null, createdAt: 2, content: { t: 'plain', v: { role: 'agent',
             content: { type: 'acp', data: { type: 'task_started', id: 'turn-1' } } } } },
           { id: 'settled', seq: 9, localId: null, createdAt: 2, content: { t: 'plain', v: { role: 'agent',
@@ -1070,7 +2462,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures as never });
     const inspected = await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} });
-    expect(inspected, JSON.stringify(inspected))
+    expect(inspected, JSON.stringify({ inspected, reads: http.get.mock.calls.map(([url]) => url) }))
       .toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'available' }, continueSameConversation: { kind: 'available' } } } });
     if (targetKind === 'session') {
       // An unreadable original obligation cannot borrow the later transcript's completion.
@@ -1129,7 +2521,10 @@ describe('createCliActionDeps workflow boundary', () => {
     const input = { artifactId: 'definition-1', principal: { kind: 'team', teamId: 'team-1' }, accessLevel: 'edit' };
     await expect(createActionExecutor(deps).execute('artifact.access.grants.set' as ActionId, input, {
       surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true,
-    })).resolves.toEqual({ ok: true, result: grants });
+    })).resolves.toEqual({
+      ok: true, result: grants,
+      automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }],
+    });
     expect(http.put).toHaveBeenCalledWith(expect.stringContaining('/v1/artifacts/definition-1/access/grants'), input, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token' }) }));
     expect(http.post).not.toHaveBeenCalled();
   });
@@ -1170,9 +2565,108 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(http.delete).not.toHaveBeenCalled();
   });
 
+  it.each(['workflow.run.invocations.list', 'workflow.run.cancel'] as const)(
+    'keeps an unqualified Account %s independent of its daemon relay while enforcing explicit restrictions', async actionId => {
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const run = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
+      id: runId, origin: { kind: 'direct' }, state: 'cancelled', revision: 1,
+      machineId: 'machine-remote', workflowCustodyState: 'settled', originDeliveryAckRevision: null,
+      availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
+        inspectExecution: false, disabledReasons: [] },
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:01.000Z',
+    });
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'account-1', encryptionMode: 'plain',
+      access: 'owner', dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+      ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
+    let accessible = true;
+    const operations: string[] = [];
+    // Only Home HTTP is substituted. Keep private root ingress, target resolution,
+    // Action execution, Workflow policy and storage serialization composed.
+    http.post.mockImplementation(async (_url: string, body: Record<string, unknown>) => {
+      operations.push(String(body.operation));
+      if (!accessible) throw Object.assign(new Error('forbidden'), { response: { status: 403 } });
+      if (body.operation === 'get') return { data: { run, acceptedEnvelope: 'opaque', checkpointEnvelope: null,
+        resultEnvelope: null, keyCensus } };
+      if (body.operation === 'invocations.list') return { data: { invocations: [], parentRevision: 1 } };
+      if (body.operation === 'cancel') return { data: { run, intent: 'cancelled' } };
+      throw new Error('unexpected_workflow_storage_operation');
+    });
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
+    const identity = createMachineInstallationIdentityFixture();
+    const privateKey = Buffer.from(identity.privateKeyBase64, 'base64url');
+    vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: 'machine-relay', identity: {
+      version: 1, installationId: identity.installationId, createdAt: 0,
+      publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64,
+    } });
+    const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
+    const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+      serverId: 'server-local', serverIdentityId: 'srv_workflow_home', serverHttpBaseUrl: 'https://workflow-home.test',
+      externalActionMachineRequestPrivateKey: privateKey, externalActionMachineInstallationId: identity.installationId,
+      sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures }));
+    const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine-relay',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'private-control-token',
+      externalActionApi: { currentServerId: 'server-local', currentAccountId: 'account-1', verifyPat: vi.fn(),
+        resolveTarget, executor,
+      } });
+    const invoke = (restricted = false) => app.inject({ method: 'POST', url: '/actions/root/execute',
+      headers: { 'x-happier-daemon-token': 'private-control-token' },
+      payload: { actionId, input: { runId, ...(actionId === 'workflow.run.cancel' ? { expectedRevision: 0 } : {}) },
+        ...(restricted ? { target: { kind: 'machine', machineId: 'machine-relay' } } : {}) } });
+    try {
+      const expected = actionId === 'workflow.run.cancel' ? { run: { id: runId, machineId: 'machine-remote' }, intent: 'cancelled' }
+        : { invocations: [], parentRevision: 1 };
+      const result = (await invoke()).json();
+      expect(result, JSON.stringify({ result, operations })).toMatchObject({ ok: true, result: expected });
+      expect(operations).toEqual([actionId === 'workflow.run.cancel' ? 'cancel' : 'invocations.list']);
+      operations.length = 0;
+      expect((await invoke(true)).json()).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+        details: { reason: 'target_binding_mismatch' } });
+      expect(operations).toEqual(['get']);
+      operations.length = 0;
+      const envelope = { v: 1 as const, input: { runId, ...(actionId === 'workflow.run.cancel' ? { expectedRevision: 0 } : {}) } };
+      const authentication = { kind: 'account' as const, tokenEpoch: 0 };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-workflow-scope', binding: {
+        accountId: 'account-1', authentication, custodianAccountId: 'account-1', accountEncryptionMode: 'plain',
+        serverIdentityId: 'srv_workflow_home', machineId: 'machine-relay', installationId: identity.installationId,
+        actionId, requestId: 'signed-workflow-request', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        target: { kind: 'machine', machineId: 'machine-relay' },
+      } });
+      // Home verification is the network boundary; exact signed target scope,
+      // installed request signing and the Workflow owner remain real.
+      expect(await executeExternalAction({ actionId, envelope,
+        principal: { accountId: 'account-1', authority: 'present_user', authentication },
+        currentMachineId: 'machine-relay', currentAccountId: 'account-1', currentServerId: 'server-local',
+        currentInstallationId: identity.installationId, executionAuthorization: authorization,
+        externalActionMachineRequestPrivateKey: privateKey, verifyExecutionAuthorization: async () => true,
+        resolveTarget, executor,
+      })).toMatchObject({ kind: 'response', response: { execution: { ok: false, errorCode: 'target_unavailable',
+        details: { reason: 'target_binding_mismatch' } } } });
+      expect(operations).toEqual(['get']);
+      operations.length = 0;
+      accessible = false;
+      expect((await invoke()).json()).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+      expect(operations).toEqual([actionId === 'workflow.run.cancel' ? 'cancel' : 'invocations.list']);
+    } finally { await app.close(); }
+  });
+
+  it('keeps malformed unqualified Account input at canonical Action validation', async () => {
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
+    await expect(executeExternalAction({ actionId: 'skills.read', envelope: { v: 1, input: {} },
+      principal: { authority: 'present_user' }, currentMachineId: 'machine-relay',
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+      executor: createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
+        sessionId: 'cli-global', mode: 'plain', ctx: null })),
+    })).resolves.toMatchObject({ kind: 'response', response: { execution: { ok: false, errorCode: 'invalid_parameters' } } });
+    expect(http.post).not.toHaveBeenCalled();
+  });
+
   it('records Account cancellation without resolving a local execution machine', async () => {
     const runId = '11111111-1111-4111-8111-111111111111';
     http.post.mockResolvedValue({ data: { run: { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       id: runId, origin: { kind: 'direct' }, state: 'cancelled', revision: 1,
       machineId: 'offline-machine', workflowCustodyState: 'settled', originDeliveryAckRevision: null,
       availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
@@ -1190,6 +2684,29 @@ describe('createCliActionDeps workflow boundary', () => {
     })).resolves.toMatchObject({ run: { id: runId, state: 'cancelled' }, intent: 'cancelled' });
     expect(http.post.mock.calls[0]?.[1]).toEqual({ operation: 'cancel', runId, expectedRevision: 0 });
     expect(http.get).not.toHaveBeenCalled();
+  });
+
+  it.each(['absent', 'transport_failed'] as const)('distinguishes an absent Workflow validation target from a failed inventory read (%s)', async observation => {
+    http.get.mockImplementation(async (url: string) => {
+      expect(url).toContain('/v1/machines');
+      if (observation === 'absent') return { status: 200, data: [] };
+      throw Object.assign(new Error('inventory transport failed'), { response: { status: 503 } });
+    });
+    const deps = createCliActionDeps({
+      token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'cli-global',
+      resolveServerFeaturesSnapshot: () => enabledFeatures as never,
+      mode: 'plain', ctx: null,
+    });
+    const result = await deps.workflowAction!({
+      actionId: 'workflow.validate',
+      input: { definition: { version: 1, blocks: [{ kind: 'wait', id: 'review',
+        document: { text: 'Review', references: [], attachments: [] } }] },
+        target: { machineId: 'missing-machine' } },
+      context: { surface: 'cli' },
+    });
+    expect(result).toMatchObject(observation === 'absent'
+      ? { valid: false, issues: [expect.objectContaining({ code: 'target_unavailable' })] }
+      : { ok: false, errorCode: 'storage_unavailable', failureCause: { httpStatus: 503 } });
   });
 
   it('does not fabricate Session ingress defaults for a non-Session caller', async () => {
@@ -1210,11 +2727,56 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(http.post).not.toHaveBeenCalled();
   });
 
+  it('defaults Session Workflow ingress to the admitted external Agent, never the metadata flavor', async () => {
+    const external = { kind: 'agent' as const, identity: { pluginId: 'acme.sample', localId: 'sample' } };
+    const deps = createCliActionDeps({
+      token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'session-1',
+      rawSession: { path: process.cwd(), machineId: 'machine-1' },
+      getCurrentSessionMetadata: () => ({ path: process.cwd(), machineId: 'machine-1', flavor: 'codex' }),
+      getCurrentSessionBackendTarget: () => external,
+      resolveServerFeaturesSnapshot: () => enabledFeatures as never,
+      mode: 'plain', ctx: null,
+    });
+
+    await expect(deps.workflowAction!({
+      actionId: 'workflow.validate',
+      input: { definition: { blocks: ['work'] } },
+      context: { surface: 'agent', defaultSessionId: 'session-1' },
+    })).resolves.toMatchObject({ valid: true, normalizedDefinition: { defaults: { agentTarget: external } } });
+    // A selector for a different Session never borrows the bound admitted identity.
+    await expect(deps.workflowAction!({
+      actionId: 'workflow.validate',
+      input: { definition: { blocks: ['work'] } },
+      context: { surface: 'agent', defaultSessionId: 'session-2' },
+    })).resolves.not.toMatchObject({ normalizedDefinition: { defaults: { agentTarget: external } } });
+  });
+
+  it('validates Workflow shorthand from a configured ACP Session with the exact definition', async () => {
+    const identity = { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' };
+    const backendTarget = { kind: 'agent' as const, identity, definitionId: 'qa-configured-acp' };
+    const deps = createCliActionDeps({
+      token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'session-1',
+      getCurrentSessionMetadata: () => ({ path: process.cwd(), machineId: 'machine-1', flavor: 'custom-acp' }),
+      getCurrentSessionBackendTarget: () => backendTarget,
+      resolveServerFeaturesSnapshot: () => enabledFeatures as never,
+      mode: 'plain', ctx: null,
+    });
+
+    await expect(deps.workflowAction!({
+      actionId: 'workflow.validate',
+      input: { definition: { blocks: ['work'] } },
+      context: { surface: 'agent', defaultSessionId: 'session-1', actionCaller: {
+        kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0,
+      } },
+    })).resolves.toMatchObject({ valid: true, normalizedDefinition: { defaults: { agentTarget: backendTarget } } });
+  });
+
   it('reports transport unavailable without promoting a session caller to signed-root authority', async () => {
     const deps = createCliActionDeps({
       token: 'token',
       sessionId: 'session-1',
       rawSession: { path: process.cwd(), machineId: 'machine-1' },
+      getCurrentSessionMetadata: () => ({ path: process.cwd(), machineId: 'machine-1' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
       mode: 'plain',
       ctx: null,
@@ -1232,7 +2794,7 @@ describe('createCliActionDeps workflow boundary', () => {
       errorCode: 'target_unavailable',
       error: 'target_unavailable',
     });
-    const executor = createActionExecutor({ ...deps, isActionApprovalRequired: () => false });
+    const executor = createActionExecutor({ ...deps });
     await expect(executor.execute('workflow.run.get', {
       runId: '33333333-3333-4333-8333-333333333333',
     }, {
@@ -1263,5 +2825,183 @@ describe('createCliActionDeps workflow boundary', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
     expect(http.get).not.toHaveBeenCalled();
     expect(http.post).not.toHaveBeenCalled();
+  });
+
+  it('resolves project from executionContext.defaultSessionId during automatic consent when externalActionTarget is a machine without a project', async () => {
+    const app = Fastify();
+    const features = registerAccountHomeHttp(app, { accountId: 'account-1', serverId: 'srv_consent' });
+    const artifacts = registerPlainArtifactRoutes(app, 'account-1');
+    const sourceSessionId = 'c123456789012345678901234';
+    const workflowId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const definition = validateWorkflowDefinition({ version: 1, defaults: {}, blocks: [
+      { kind: 'action', id: 'check', actionId: 'machines.command.run', input: { command: { kind: 'literal', value: 'echo ok' } } },
+    ] }).normalizedDefinition!;
+    artifacts.seed(
+      workflowId,
+      encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: workflowId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Profile check' } }),
+      encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }),
+    );
+    app.get(`/v2/sessions/${sourceSessionId}`, async () => ({
+      session: createSessionRecordFixture({
+        id: sourceSessionId,
+        encryptionMode: 'plain',
+        metadata: JSON.stringify({ machineId: 'machine-1', path: '/member/repo' }),
+      }),
+    }));
+    const createdBodies: Array<{ body?: unknown }> = [];
+    app.post('/v3/automations', async request => {
+      createdBodies.push({ body: request.body });
+      const parsed = AutomationDefinitionCreateRequestSchema.parse(request.body);
+      return AutomationDefinitionDetailSchema.parse({
+        id: parsed.automationId,
+        name: parsed.name,
+        description: parsed.description ?? null,
+        enabled: parsed.enabled,
+        targetType: null,
+        existingSessionId: null,
+        templateVersion: 1,
+        lastRunAt: null,
+        createdAt: 1,
+        updatedAt: 1,
+        workflowDefinitionId: parsed.workflowDefinitionId ?? null,
+        scopeSessionId: null,
+        executionRecipe: parsed.executionRecipe,
+        assignments: (parsed.assignments ?? []).map(assignment => ({
+          ...assignment,
+          enabled: assignment.enabled ?? true,
+          priority: assignment.priority ?? 0,
+          updatedAt: 1,
+        })),
+        triggers: (parsed.triggers ?? []).map(item => ({
+          ...item.trigger,
+          id: item.triggerId,
+          revision: 0,
+          createdAt: 1,
+          updatedAt: 1,
+          triggerDefinitionEnvelope: null,
+        })),
+      });
+    });
+    const baseGet = http.get.getMockImplementation();
+    const basePost = http.post.getMockImplementation();
+    const baseRequest = http.request.getMockImplementation();
+    const injectMockHttp = async (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, data?: unknown, headers?: Record<string, string>) => {
+      const parsedUrl = new URL(url);
+      const res = await app.inject({
+        method,
+        url: parsedUrl.pathname + parsedUrl.search,
+        ...(data === undefined ? {} : { payload: data as Record<string, unknown> }),
+        headers,
+      });
+      if (res.statusCode >= 400) throw Object.assign(new Error(`HTTP ${res.statusCode}`), { response: { status: res.statusCode, data: res.json() } });
+      return { status: res.statusCode, data: res.json() };
+    };
+    http.get.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.hostname === 'consent-home.test') {
+        return injectMockHttp('GET', url, undefined, config?.headers);
+      }
+      if (parsedUrl.pathname === `/v2/sessions/${sourceSessionId}`) {
+        return {
+          status: 200,
+          data: {
+            session: createSessionRecordFixture({
+              id: sourceSessionId,
+              active: true,
+              encryptionMode: 'plain',
+              metadata: JSON.stringify({ machineId: 'machine-1', path: '/member/repo' }),
+            }),
+          },
+        };
+      }
+      return baseGet ? baseGet(url, config as never) : { status: 404, data: {} };
+    });
+    http.post.mockImplementation(async (url: string, data?: unknown, config?: { headers?: Record<string, string> }) => {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.hostname === 'consent-home.test') {
+        return injectMockHttp('POST', url, data, config?.headers);
+      }
+      return basePost ? basePost(url, data, config as never) : { status: 404, data: {} };
+    });
+    http.request.mockImplementation(async (config: { method?: string; url: string; data?: unknown; headers?: Record<string, string> }) => {
+      const parsedUrl = new URL(config.url);
+      if (parsedUrl.hostname === 'consent-home.test') {
+        const method = String(config.method ?? 'GET').toUpperCase() as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+        const res = await app.inject({
+          method,
+          url: parsedUrl.pathname + parsedUrl.search,
+          ...(config.data === undefined ? {} : { payload: config.data as Record<string, unknown> }),
+          headers: config.headers,
+        });
+        return { status: res.statusCode, data: res.json() };
+      }
+      return baseRequest ? baseRequest(config as never) : { status: 404, data: {} };
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(features));
+    try {
+      const deps = createCliActionDeps({
+        token: workflowAccountPersonToken,
+        credentials: { token: workflowAccountPersonToken, encryption: null, credentialProvenance: 'stored_session' },
+        sessionId: 'cli-global',
+        mode: 'plain',
+        ctx: null,
+        serverId: 'consent-home',
+        serverIdentityId: 'srv_consent',
+        serverHttpBaseUrl: 'https://consent-home.test',
+        isCredentialCurrent: async () => true,
+        resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features }) as never,
+      });
+      const allowInput = {
+        selection: {
+          automationId: 'author-auto',
+          triggerId: 'author-trigger',
+          triggerRevision: 1,
+          workflowId,
+          workflowRevision: 1,
+          ownerAccountId: 'author-account',
+          actionIds: ['session.message.send'],
+          phase: 'before' as const,
+          mode: 'wait' as const,
+          onFailure: 'refuse' as const,
+          consent: { status: 'missing' as const },
+        },
+        context: {
+          surface: 'cli' as const,
+          authority: 'present_user' as const,
+          actionCaller: { kind: 'host' as const },
+          runtimeAccountId: 'account-1',
+          actionRequestId: 'consent-req-1',
+          serverId: 'consent-home',
+          serverIdentityId: 'srv_consent',
+        },
+        executionContext: {
+          surface: 'cli' as const,
+          authority: 'present_user' as const,
+          actionCaller: { kind: 'host' as const },
+          serverId: 'consent-home',
+          serverIdentityId: 'srv_consent',
+          defaultSessionId: sourceSessionId,
+          defaultSessionMachineId: 'machine-1',
+          externalActionTarget: { kind: 'machine' as const, machineId: 'machine-1' },
+        },
+        decisionInput: {
+          artifactId: 'approval-1',
+          decision: 'approve' as const,
+          triggerConsent: { automationId: 'author-auto', triggerId: 'author-trigger', decision: 'allow' as const },
+        },
+      };
+      const consent = await deps.actionAutomations!.allowConsent!(allowInput);
+      expect(consent).toMatchObject({ automationId: expect.any(String), triggerId: expect.any(String), ownerAccountId: 'account-1' });
+      expect(createdBodies).toHaveLength(1);
+      clearActiveAccountSettingsSnapshot();
+      await expect(deps.actionAutomations!.allowConsent!({
+        ...allowInput,
+        context: { ...allowInput.context, actionRequestId: 'consent-req-2' },
+      })).rejects.toThrow('approval_required');
+      expect(createdBodies).toHaveLength(1);
+    } finally {
+      fetchMock.mockRestore();
+      await app.close();
+    }
   });
 });

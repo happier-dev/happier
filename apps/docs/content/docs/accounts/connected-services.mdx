@@ -42,6 +42,12 @@ configured with the source, not by creating a Connected Account; an explicitly
 selected Connected Account still takes precedence. See
 [PRs & Issues](/code/prs-and-issues#use-a-machines-github-cli-login).
 
+The 0.3 development Credentials surface also offers machine-local npm registry
+profiles. They can reuse the selected machine's npm login, sign in through npm
+in a browser, or use a pasted token. They stay with that machine's npm profile
+owner rather than becoming an Account-wide Connected Account. See
+[npm registry sign-in](/plugins/packaging/install-trust#private-registries).
+
 ## Where you manage them
 
 In the app:
@@ -59,9 +65,42 @@ is left and when it resets. From there you can:
 - inspect an account's usage, the agents and pools that use it, and how it signed in
 - remove individual accounts (an account a pool uses is removed from the pool first)
 
+In 0.3 development, the daemon can permanently remove a deleted pool’s Agent
+home and the native session files stored there. Cleanup waits for active
+sessions and runs using that home to finish.
+
 In 0.3 development, service cards still expand sign-in in place. **Add account**
 opens the same flow in the account detail, retaining its machine choice and
 recovery steps rather than starting a different authentication flow.
+
+In 0.3 development, the Connect sheet shows a **Team** selector when a saved
+Vercel account offers several teams. Choose a team to change where that account
+works. The current team stays selected until the change succeeds. If the saved
+credential cannot access the chosen team, select **Reconnect** to sign in again;
+the existing team stays selected until then.
+
+In 0.3 development, a failed read of the services offered by your machines shows
+a reason and **Retry** on the page and in its **+** menu, including the sidebar
+menu. Saved accounts remain listed and selectable. Retry refreshes the service
+catalog; it does not create an account or repeat a sign-in.
+
+In unreleased 0.3 development, reopening an account with a pending sign-in shows
+one **Sign-in in progress** row. Choose **Continue** to reopen that attempt or
+**Cancel** to end it; opening the account page alone does not expand the form.
+
+For a token-based connection that supports verified reconnect, open the
+Connected Account and choose **Replace** or **Sign in again**. Happier checks
+the replacement token with the service before saving it. If the service refuses
+the token, Happier keeps the previous one. After Happier saves the verified token,
+the **Signed out** status clears.
+
+Some self-hosted services in unreleased 0.3 development source offer installation
+on a selected machine before sign-in. Review the Machine setup changes and run
+Apply; the same connection flow opens sign-in after installation succeeds.
+Choose the existing-deployment option if the service is already installed.
+An observed private-network HTTPS name may prefill the editable service URL.
+If Network has no usable name, enter the URL yourself. Passwords are entered
+only in the sign-in form.
 
 In the CLI:
 
@@ -70,10 +109,20 @@ In the CLI:
 - `happier connect claude ...`
 - `happier connect gemini`
 
+In 0.3 development, CLI Connect asks for required approval in the terminal.
+Confirm once to continue to configuration and sign-in fields, or pass `--yes`
+when starting the connection. Declining or closing input ends the request.
+
 The 0.3 development storage contract keeps personal labels and dismissal choices
 with your signed-in Account, while account and pool-member expansion choices
 stay on the device. These presentation choices do not change credentials, pool
 membership or which account an Agent uses.
+
+In 0.3 development, an account's rename popover offers **Use original name**
+while it has a personal label, and a pool's **⋯** menu offers **Use the pool's
+name** while a personal label hides the pool's own name. If you dismissed a pool
+suggestion under **How agents sign in**, **Show dismissed suggestions again**
+there brings it back.
 
 In 0.3 development, you can open a saved account's details and change its label
 without selecting a machine, including when a previously selected machine is
@@ -94,6 +143,114 @@ happens on the machine. Account-specific credentials and in-progress sign-in
 configuration remain machine operations. If a save's outcome is unknown, read
 the saved configuration before deciding whether to retry; do not assume it failed.
 
+In unreleased 0.3 development, a control-connection timeout while fetching model
+choices can report **Selected machine is unavailable** with **Retry**. Retry once the Machine
+and its Happier connection are reachable. This failure occurs before the Agent
+starts; it does not by itself mean the vendor rejected the account or that the
+connection needs signing in again.
+
+## Test a connection in 0.3 development
+
+Open a saved account and choose **Test connection**, either in its details or
+the **⋯** menu. Happier checks the selected account with a read-only service
+request that does not generate a response or spend inference usage. The result
+says whether the connection works, needs sign-in again, cannot reach the service,
+or has no supported test. An unsupported test stays visible with its reason.
+
+The CLI exposes the same operation through the
+`connectedServices.accounts.testConnection` Action. A successful test confirms
+the probed endpoint accepts the account; it does not guarantee access to every
+model or feature.
+
+```bash
+happier actions invoke connectedServices.accounts.testConnection --input-json '{"account":{"service":{"pluginId":"your-plugin-id","localId":"your-service-id"},"accountId":"your-account-id"}}' --json
+```
+
+Use the saved account's qualified identity. If the test requires a Machine,
+include `machineId` in the input with the Machine you selected. Importing a login
+from a Machine does not by itself require that Machine for later tests.
+
+Muse subscription accounts with an inference key use the models endpoint for
+this check. If an unsupported refresh marked the connection as needing sign-in,
+a successful **Test connection** on the Machine clears that status. For
+previously delivered access-only Muse logins, the connection
+test reports unsupported with a reason. Testing never acquires another
+credential to enable the check.
+
+## GitHub CLI import in 0.3 development
+
+In development builds, **Import GitHub CLI login** saves a machine's existing
+GitHub CLI login as a connected GitHub account in Happier. Choose **GitHub account**
+in Connected services, add an account, select that method and choose the machine
+where you signed in to `gh`. Continue through the normal approval flow.
+
+The credential goes through the existing connected-account storage and your
+Account's encryption mode. If the machine has no available GitHub CLI login,
+install `gh`, sign in there with `gh auth login`, then retry the import.
+
+Import confirms your GitHub identity once. Importing the same GitHub user on the
+same host again reuses its connected account. Older imported accounts gain their
+identity at their next successful health check. Overlapping Triage sources for
+that same user and host select a source automatically; different or unknown
+identities still ask you to choose. Existing duplicate accounts stay available
+until you remove them deliberately.
+
+## Muse accounts in 0.3 development
+
+The unreleased Muse integration is being validated with three connection methods:
+Meta device sign-in, an API key, and explicit import of a complete native login
+from the machine you choose. Device sign-in mints an inference key once while
+connecting. At session startup, OAuth-only launches refresh subscription usage
+once and may mint an inference key. Reading saved usage does not mint a key.
+
+Selected Muse accounts use a private native credential file. Device and imported
+logins retain their account identity. When the account has an API key, both model
+listing and Sessions also use that key so native contributor models remain
+available. Sessions in this key mode skip the unsupported native usage refresh.
+When you view stale Account allowance or choose **Refresh**, Happier uses a short
+isolated OAuth-only host for that Account. This takes about 2.3–2.8 seconds and
+mints one fresh key. Native rate limits defer the next attempt; unavailable usage
+shows **Unavailable**. OAuth-only Sessions keep subscription usage refresh.
+API-key accounts do not
+imply a subscription allowance. Native-default launches keep your
+original configuration location. Selected native accounts preserve settings and
+trust, and link other existing top-level configuration entries. New top-level
+configuration folders created during that session remain private to its home.
+
+Usage shows only supplied observations; missing allowance stays unknown. Choose
+contributor model variants in the model picker. Contributor selection is not an
+account setting. If credentials expire or are rejected, sign in again explicitly.
+Removing the saved account removes its managed native home after active sessions
+release it; it does not log out your original native Muse installation.
+
+In development builds, Muse Team sharing supports brokered delivery only.
+The credential stays on the sharer's Machine. Native delivery is unavailable
+because a rejected delivered token cannot be re-acquired through the existing
+Team delivery path. Signing in again does not enable native sharing.
+
+[Meta's terms](https://dev.meta.ai/legal/terms-of-service) restrict subscription
+credentials to its coding harness. A working key route does not establish
+equivalent billing, subscription benefits or data-use behavior.
+
+## Kimi accounts in 0.3 development
+
+The unreleased Kimi integration is being validated with regional device sign-in,
+a manual Kimi Code or Moonshot platform key, and explicit import of a Node Kimi
+login from the machine you choose. Import uses that installation's selected
+configuration and credential reference. An unsupported native format leaves
+device sign-in available as a separate choice.
+
+Selected native accounts keep refresh credentials with Happier's daemon. Sessions
+and finite runs receive current access material in a private configuration while
+sharing native session state. Changing accounts applies on the next launch or
+reconnect; a running session may need relaunch when its access expires. Your
+original native login is preserved. Installed-Node subscription acceptance is
+still awaiting release validation.
+
+Usage preserves supplied windows and resets, with extra-usage money shown
+separately. Missing identity or allowance remains unknown. A platform key does
+not imply a Kimi Code subscription, and manual keys have no OAuth refresh.
+
 ## Gateways in 0.3 development
 
 The unreleased gateway integration projects your managed Provider connections
@@ -103,6 +260,16 @@ chosen gateway assigns that vendor slot, and disabling it clears the slot only
 if it still belongs to that pool. Multiple gateways require an explicit choice.
 These operations use the existing approval policy and revision-checked
 connection update, rather than a separate pool-routing setting.
+
+The development gateway adds a **Muse account or pool** slot beside ChatGPT and
+Claude. Select its connected account or pool in the existing gateway draft;
+the gateway uses the account's inference key, while Connected services keeps
+ownership of authentication and refresh. A saved slot or a static model listing
+does not establish account entitlement or runtime readiness.
+
+The same development gateway offers **Gemini API key account or pool** for Gemini
+AI Studio keys. Select the API-key account or pool in the existing draft.
+Service-account and Vertex credentials remain unsupported by this gateway slot.
 
 The current 0.3 development add flow opens an unsaved gateway draft in Connected
 services, including when opened from a pool. Opening or discarding the draft
@@ -126,11 +293,13 @@ Account. Sign in with Google through the existing paste-code flow, label each
 account, and choose an account or pool for Antigravity. Gemini credentials are
 separate; connecting the same Google identity to both requires separate sign-ins.
 
-Selected-account launches keep token and authentication settings private while
-inheriting the configured skills, hooks and MCP settings. The default shared-state
-policy links only ACP conversation and artifact directories, so account changes
+Selected-account launches run the same `agy acp` as machine sign-in, in a private
+profile that holds only that account's token, while inheriting the configured
+skills, hooks, MCP settings and trusted workspaces. They need `agy` 1.5.18 or newer.
+The default shared-state policy links only the `agy` conversation, artifact and
+title directories, so switching between accounts or back to the machine's sign-in
 can use the same history. Choosing isolated state, or being unable to establish
-shared links, prevents cross-account resume before cutover. Account-selected discovery
+shared links, prevents cross-account resume. Account-selected discovery
 probes use temporary isolated conversation state without changing the saved sharing
 policy. With machine-local authentication, successful ACP discovery can leave empty
 conversations in the native history.
@@ -140,7 +309,7 @@ copies of the same conversation are preserved as separate files. Antigravity
 continues to load the native shared copy under the original conversation ID; the
 imported `.happier-import-*` copy is not automatically merged or selected.
 
-Each ACP process needs its own restart to consume changed credentials. Account
+Each `agy acp` process needs its own restart to consume changed credentials. Account
 usage comes from Google's selected-account quota response; the context indicator
 uses ACP turn usage. These are different measurements. Sign-in, refresh, quota
 attribution and A→B→A resume still require authenticated validation, including
@@ -150,9 +319,54 @@ OAuth client and Google's internal quota API, which Google can change or block.
 [Google's FAQ](https://www.antigravity.google/docs/faq/) says third-party access
 can lead to account suspension or termination, and consumer-plan account rotation
 is unsupported. This development integration does not establish Google approval
-or an exception for Happier's use of the official ACP server.
+or an exception for Happier's use of `agy`.
 
-See [Antigravity](/agents/antigravity) for the managed ACP/native CLI boundary.
+See [Antigravity](/agents/antigravity) for setup and what Happier can drive.
+
+### Read quota from an HTTP endpoint
+
+The HTTP quota source is available as a plugin in the 0.3 development checkout.
+On the machine that runs Happier, open the checkout and load the source:
+
+```bash
+happier plugins dev ./packages/plugin-sdk/examples/http-quota-source
+```
+
+In **Connect**, add an **HTTP quota source** account. Enter the endpoint URL.
+If the endpoint requires authentication, fill in **Bearer token**.
+If your Happier Account uses end-to-end encryption, Happier seals the configuration
+before sending it to the Home. On the connected account page, turn on **Read account usage**
+and confirm the request. Each configured source has its own consent for manual and
+scheduled reads. Use **Refresh** to request an observation and view its usage windows in Limits.
+
+The endpoint answers an HTTP GET with a version 1 JSON object:
+
+```json
+{
+  "v": 1,
+  "observedAtMs": 1767225600000,
+  "windows": [{
+    "id": "five-hour",
+    "label": "Five hours",
+    "unit": "requests",
+    "used": 40,
+    "limit": 100,
+    "resetsAtMs": 1767229200000,
+    "windowDurationMs": 18000000
+  }]
+}
+```
+
+Use Unix milliseconds for observation and reset times. Each window needs a
+distinct ID. Units are `count`, `tokens`, `credits`, `usd`, `requests` and
+`unknown`. Use `null` for an unknown allowance or reset time. Windows may
+include `remaining`, `remainingPct` (0–100), and `windowDurationMs`. An
+empty `windows` array represents an observation with no usage windows.
+
+Use an HTTP or HTTPS URL without embedded credentials. Happier refuses
+redirects. If the endpoint rejects the token with HTTP 401, update it in the
+Connected Account configuration. For HTTP 429 or 5xx, Happier keeps the source
+eligible for another read after backoff.
 
 ## Continuing after a usage limit in 0.3 development
 
@@ -163,9 +377,16 @@ enabled. Checks from an active session, the CLI and MCP use the same recovery
 attempt; changing how you check does not start a separate recovery loop.
 
 Happier manages the wait even when the Agent has no separate quota-check command.
-A reported reset time determines when it can try to continue; without a reliable
-reset time, Happier tries again using its recovery backoff. Temporary check
-failures keep the wait active.
+A reported reset or retry-after determines when it can try to continue. When
+Codex or Claude reports several exhausted windows, Happier waits for the last
+of those windows to reset. At the scheduled time Happier checks again if the
+Agent supports a quota check. Without reliable timing, the wait stays active
+until recovery is reported or you choose **Check now**. Temporary check failures
+keep the wait active without starting a periodic check loop.
+
+When several inactive sessions on one machine are due to check the same native
+service, connected profile, or connected group, Happier spaces their automatic
+checks about a second apart. You can still choose **Check now** at any time.
 
 Happier sends the configured continuation prompt, not a replay of your original
 request. Once the continuation is accepted into Pending, its normal queue and
@@ -188,13 +409,12 @@ session's relay; if that read is unavailable, retry after connectivity returns.
 
 In development builds, a terminal model-capacity failure such as Codex
 `server_overloaded` keeps the same session and selected model. Happier waits before
-retrying, with longer delays for consecutive capacity failures: the initial delay
-is about five seconds and the exponential schedule levels off at about five
-minutes. Each delay varies by up to 20% to spread retries across sessions. A
-provider-supplied retry time can extend the wait.
+retrying through its shared recovery scheduler. A provider-supplied Retry-After or
+reset time sets the earliest retry; when both are present, Happier honors both.
 
 Capacity retries have no attempt limit. A continuation being accepted or queued
-does not reset the delay; a successfully completed model turn does. Authentication
+still awaits the model's outcome; a successfully completed model turn settles the
+recovery. Authentication
 failures and exhausted subscription quota follow their separate recovery paths.
 Stopping retries or stopping the session takes precedence over automatic recovery.
 
@@ -221,19 +441,61 @@ a success notification, and replaying the same receipt does not send another one
 
 ## Choosing accounts on a swap
 
+In 0.3 development, automatic switching is on by default for new pools, with
+early switching at 15% quota remaining. Existing pools keep their saved settings.
+Open the pool's **Behavior** controls to turn automatic switching off. A switch
+still needs an eligible account and a reason allowed by the pool's policy.
+
+In 0.3 development, a confirmed reauthentication failure on a pool's active
+account triggers its existing automatic-switch policy. When automatic switching
+and auth-expiry switching are enabled, Happier moves to a healthy eligible
+account. Manual pools and explicit opt-outs keep their chosen account. An account
+that needs reauthentication stays ineligible until its health recovers.
+
+Opening a pool or Team model catalog reads the committed selection; it does not
+choose a backup itself. If no healthy eligible account remains, Happier keeps the
+reconnect reason. A normal pool rotation preserves the Team resource and model
+selection, so another model choice is not required solely because the account
+changed. This behavior is unreleased and still being validated.
+
 In development builds, **Expiring first** is the default selection strategy for
 new pools. When a swap is needed, Happier prefers an eligible account with enough
 fresh quota whose long usage allowance resets sooner or whose subscription ends
 sooner with renewal off. A renewing billing period is not a subscription expiry.
 
-The pool's existing early-switch threshold defines enough quota. If no account
-has that much left, selection falls back to the account with the most usable quota.
+The early-switch threshold defaults to 15% remaining and defines how much quota
+an account needs. If no account has that much left, selection falls back to the
+account with the most usable quota.
+The threshold is the percentage **remaining** on the pool's most constrained
+tracked allowance. If the five-hour window has 40% left and the weekly allowance
+has 8% left, the pool counts 8% remaining. Set the threshold to 10 to switch with
+about a tenth left, not 90.
+
+In 0.3 development, Codex and Claude subscription pools can apply a switch during
+a turn. The request already in flight finishes on the previous account; the next
+request uses the new account. Claude uses the pool's shared credential home, so
+switching does not require a session restart. Restart-only Agents keep their
+existing switching behavior.
+
 Stale, missing, or passed dates add no preference. Equal deadlines are resolved by
 remaining quota, then member order. A healthy active account stays active; this
 strategy does not schedule switches or restart sessions.
 
 Existing explicit **Least limited**, **In order**, and **Manual** choices are
 preserved. Change the selection strategy in the pool's Behavior section to opt in.
+
+In 0.3 development builds, Claude subscription and Anthropic API-key pools let
+Happier manage usage-limit recovery by default. In the pool's Behavior section,
+turn on **Let Claude wait for usage limits** to let Claude wait and continue after
+its native limit resets. The preference applies to newly launched Claude
+processes. Individual connected accounts and native login keep their normal
+behavior.
+
+## Multi-provider pools in 0.3 development
+
+Open **Settings → Credentials → Multi-provider pools** to order pools from different providers. Each step uses an existing single-provider pool. Add model equivalence rows to match the Agent, model, and optional effort used on each step. You can also choose a fallback model for a step without a match.
+
+Choose a pool when starting a session or set an Account default for new sessions. Each session keeps the order and mappings it started with. When its current provider reports a usage limit, Happier tries another eligible account on that provider first. If that pool has no eligible account, Happier can continue the same session on the next eligible provider under its current permission limits. The transcript reports a completed switch. Use **Switch back** to try an earlier step when you're ready. On a Machine you own, the account picker shows available steps from the session's saved order when recovery runs out of eligible providers. Editing the pool changes future sessions.
 
 ## Choosing which limits drive a pool
 
@@ -258,6 +520,14 @@ A supported account-scoped usage-limit error that actually fails the Agent's mai
 operation still follows the pool's configured switching rules and limits. Use
 separate pools when sessions need different quota filters; provider-enforced usage
 and spending limits still apply.
+
+Provider credits count as usable capacity. When an account's included limits are
+used up but the provider can still bill credits (Codex credits, Claude extra usage),
+the account shows its remaining credits and "Included limits used · credits available"
+instead of looking used up. Pools keep a session working on that account and prefer
+it only after every account that still has included quota. Happier never buys
+credits or changes whether your provider spends them; if the provider itself reports
+a usage limit, the pool switches as usual.
 
 Pool member capacity, usage rows, and session usage badges use the pool's selected
 allowances. Account-wide facts such as the plan, subscription identity, and reset
@@ -510,11 +780,11 @@ For each service you can:
 
 Quota / usage surfaces are behind the `connectedServices.quotas` feature gate.
 
-Current quota snapshots are available for:
-
-- `openai-codex`
-- `claude-subscription`
-- `gemini`
+In 0.3 development, active quota snapshots are available for Codex / ChatGPT,
+Claude subscriptions, Grok subscriptions, Kimi Code, Moonshot platform balances,
+Cursor subscriptions, and Antigravity. Gemini
+API-key accounts report unknown quota. Muse subscription usage comes from
+Session observations and on-demand OAuth-only Account allowance refresh.
 
 GitHub connected accounts do not currently expose quota meters in Happier.
 
@@ -522,8 +792,8 @@ They appear in:
 
 - the Connected services page, beside each account (what is left and when each window resets)
 - account detail pages
-- the **Usage** popover in the app's sidebar rail (hover for a one-line peek); the Usage icon shows a
-  red count only when an account needs a new sign-in, never for low limits
+- the **Usage** page, which opens when you select **Usage** in the sidebar rail. Hover over the
+  pinned icon to preview connected-account limits. A red count marks accounts that need a new sign-in.
 - a session banner above the composer when an account has 10% or less left and a usage reset can be
   applied (once per limit window, dismissible)
 - the new-session auth picker for connected profiles
@@ -547,10 +817,20 @@ redemption request. For subscription pools, automatic reset use must be explicit
 enabled and the grant must cover a currently exhausted allowance selected by the
 pool. A reset for another window cannot authorize automatic spending.
 
-If the provider's answer is uncertain, Happier holds further manual and automatic
-reset attempts for that account instead of retrying the debit with another key.
-Availability, expiry and grant quantities come from Claude. Applying a reset is
-irreversible and leaves the ordinary weekly reset schedule unchanged; see
+If Happier could not confirm a reset, the request may already have used a credit.
+Use **Check** to request fresh account usage and credit inventory. Checking never
+applies another reset. Seeing the grant still available cannot settle the outcome
+while the original request is running. After that request ends, a fresh read can
+confirm that the grant remains available or is no longer available. A missing
+grant may have been used or expired; its expiry time alone does not prove which.
+Until the daemon can settle the receipt, further manual and automatic resets for
+that account stay on hold in that daemon.
+
+The hold lives only in that daemon's memory. A restart, or using another Machine
+with the same Happier Account, loses that hold; approving another reset there can
+spend another of your own credits. Availability, expiry and grant quantities come
+from Claude. Applying a reset is irreversible and leaves the ordinary weekly reset
+schedule unchanged. See
 [Claude's limit-reset guidance](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset).
 
 This integration uses an undocumented provider endpoint. Read-only discovery was
@@ -569,20 +849,128 @@ allowance surfaces also require the quota support described above. Source
 discovery and capture need a connected, available machine with a supported
 accounting reader.
 
+### Views, widget inputs and copies
+
+Use the view switcher to choose a built-in view or create your own. The view's
+menu supports renaming, reordering and deleting your copies; Reset restores a
+preset, with Undo when the saved layout still permits it. An intentionally empty
+view stays empty. Selecting a tab changes the selection before its data finishes
+loading. Returning to a view can reuse its latest settled read while its
+inputs and access still match. If the read fails, still-authorized cards can
+remain with a failure notice. Use Retry to read the selected view. When
+accounting is present, **As of** reflects its latest successful read. **Details**
+can show an older retained read or source observation separately.
+
+Opening Usage from a Session starts with that Session's whole recorded period.
+You can choose a different period for the same Session.
+
+Page filters supply the scope and cost basis to following widgets. In a widget
+or group's Inputs, keep a field following the page or choose its own value to
+pin it. Each field can follow or pin independently. Widgets save their own
+metric and grouping where offered. Choose **Tokens** or **Cost** in the Usage
+toolbar to change how the page displays accounting for this visit. Usage links
+can carry the same choice. Changing it updates the URL and keeps the saved
+widget choices. A copy preserves relative period intent rather
+than freezing the time it was copied. Use **Add to** to place an independent copy
+on Home, a Project or a Session where that destination is available. Editing the
+copy does not edit its source. Style, Metric and Colour by choices depend on the
+selected widget; not every body offers every control.
+
+In current development source, chart marks and figures with hidden precision
+reveal their values on hover, keyboard focus or press. Fully displayed values and
+source-status text remain readable inline. These interactions use the same
+widget bodies on Usage, Home, Boards and Projects; loaded acceptance across the
+remaining widgets and platforms is still in progress.
+
+Cost calculations preserve decimal minor units through multiplication and
+aggregation before converting the result for display. Read the selected cost
+basis with the amount: reported cost, an API-equivalent estimate and a private
+tariff do not establish what a subscription billed.
+
+Choose **Sources → Your apps** to inspect token usage captured from an
+instrumented Environment with **App LLM cost** enabled. This is app activity.
+API-equivalent estimates use the signed-in viewer's model prices, so two people
+viewing the same Environment can see different estimates. See
+[View model usage from your apps](/extras/deploy-an-app#view-model-usage-from-your-apps).
+
+### Work evidence
+
+Open **Work** to inspect the project ledger, Session value and recorded outcomes.
+Follow a row's evidence into its Session, checkpoint, commit or pull request.
+Happier attributes work only where recorded evidence connects those steps;
+matching a repository name or time is not proof that an Agent caused a merge.
+Several Sessions can contribute to one pull request. Evidence linking one turn
+to several outcomes is ambiguous and stays unallocated, as does unlinked or
+conflicting evidence; amounts are not spread across known outcomes. Read
+coverage and cost kinds alongside the total: an unavailable amount is not zero
+or a bill.
+
+### Coach suggestions and Undo
+
+Open **Coach** and inspect a finding's **Why** evidence before changing anything.
+Findings depend on the selected query and the evidence actually available;
+insufficient evidence does not establish that a problem exists. Use Apply only
+when the finding offers a supported remedy. It uses the ordinary Action approval
+policy; a suggestion alone changes nothing. Where Undo is offered, it reverses
+that exact applied change and refuses to overwrite an intervening edit. Dismiss,
+snooze or restore a finding through its controls.
+
+A digest suggestion is opt-in: review its schedule and execution target to
+create an [Automation](/extras/automations). Reading Coach does not schedule it.
+A repository remedy that offers a new Session uses the existing Session-start
+flow and its approval policy rather than writing files from the finding itself.
+
+### Private recap images
+
+Choose Share on a recap widget to open the image composer. Select the period,
+whole usage or Happier-only usage, the fields to include, a style and an output
+format, then inspect the preview. Names and dollar amounts start off. Copy,
+Save and Share are separate device operations; composing a preview sends nothing
+to a public profile. A cancelled or unavailable delivery is not a successful
+export. Public-profile link, badge and card outputs appear only when the service
+supports [Public profiles](/accounts/public-profiles); they use the applied
+public edition and its consent rather than the private image's selections.
+
+For accounting data rather than an image, use the recap's summary, JSON or CSV
+export actions. They use the shown query and cost basis and keep unpriced amounts
+unavailable. The recap writes JSON and CSV downloads to local storage in chunks
+before handing them to the browser or device. A browser without file-backed
+storage supports downloads up to the browser's in-memory file limit.
+
+### Older servers and reset-bound starts
+
+If a detail operation needs a route absent from a 0.2 server, Usage shows a typed
+**needs a newer server** state for that operation. Readable accounting and other
+parts stay available; retrying cannot add the missing route. A same-query
+temporary failure can retain authorized values and offer Retry.
+
+A start held for an allowance reset keeps its original message. If your device
+misses that reset while asleep or offline, it sends at the next fresh comparable
+window once observed. Stale readings or a changed allowance, denominator or
+window keep it waiting. Cancel the held start through the existing Pending
+controls if you no longer want it; it does not become an immediate send.
+
 ### Capture usage from outside Happier
 
 Choose **Sources** in Usage. Happier discovers source metadata on your machines;
 finding a source does not grant permission to read its accounting records.
 Choose **Add** on the source you want to count, then read and confirm the
-disclosure for that Agent, machine and source folder. **Not now** dismisses the
-card without enabling capture. Continuing an outside session in Happier is a
-separate operation and does not grant capture consent.
+disclosure for that Agent, machine and source folder. **Not now** hides the
+card on your account without enabling capture. Open **Dismissed sources** on
+that machine and select **Restore** to return the source to the picker.
+In 0.3 development, when a server or network outage prevents Happier from
+checking your dismissal choices, Sources and Browse show a warning and keep
+the discovered sources visible.
+Continuing an outside session in Happier does not grant capture consent.
 
 Consented sources read existing accounting incrementally and capture subsequent
 changes in the background. Charts fill in as records arrive. Check the source's
 reading status and coverage: unreadable or unsupported history stays unknown,
 and a source still being read is not zero usage. Once accounting is durably
 captured, later cleanup of the Agent's original logs does not erase that history.
+In matching 0.3 app and Home builds, **Sources** still shows the Account's
+accepted import record count, coverage dates, and last receipt time while the
+machine is offline.
 
 Usage capture sends numbers, token categories, models, Agents and times to the
 Happier server, where they are queryable **even on an E2EE account**. Accounting
@@ -616,11 +1004,19 @@ window duration, moved resets, changed limits or changed plans can make a
 projection unavailable. Percentages from different allowances are not a single
 interchangeable pool balance.
 
+In the 0.3 development build, sidebar **Usage** and a Session's own sign-in
+also show the even-pace marker when the current reading includes usable window
+timing. A warning appears when the observed pace projects that the allowance
+will run out before reset. The allowance and reset remain visible when the
+pace estimate expires.
+
 An optional **Personal pace target** expresses how much of a window you aim to
 use. It is advice: it does not limit spending or switch accounts. Plan-fit
-history shows how recorded, comparable ended windows finished; partial history
-does not establish your complete past usage or how a different plan would have
-behaved.
+history shows how recorded, comparable ended windows finished. If there is
+too little evidence to assess a plan, its row or the shared note explains why.
+Partial history does not establish your complete past usage or how a different
+plan would have behaved. When every eligible pool member is blocked by exhausted
+quota and the selector knows when it can retry, Plans shows the next known retry.
 
 ### Routing hints in the model picker
 
@@ -658,6 +1054,16 @@ entered, reported-paid or list price; it is not a bill, paid savings or a foreca
 of the whole billing period. Read the price basis, dates and coverage before
 using it to judge plan fit. The billing control opens the provider's billing
 page; subscription changes remain with the provider.
+
+## Removing an account
+
+In 0.3 development builds, **Remove account** also deletes unused Saved Secrets
+created by that connection's setup form. Happier keeps secrets you selected from
+Saved Secrets, secrets another binding still uses and secrets shared with other
+people. Secrets from older connections may stay in Saved Secrets. If Happier
+cannot check which machine presets use a secret, it keeps the secret and explains
+why after removing the account. Check **Saved Secrets** before deleting any
+remaining key.
 
 ## Security model
 
@@ -724,24 +1130,25 @@ See:
 
 Most users should not need these. They are mainly for self-hosted deployments and drift reduction.
 
+For public browser sign-in by a plugin, [configure the public OAuth client on
+your Home](/self-hosting/env#public-oauth-clients). Native Codex and Claude
+subscription client ID overrides have their own Home settings.
+
 Global server exchange timeout:
 
 - `HAPPIER_CONNECTED_SERVICES_OAUTH_EXCHANGE_TIMEOUT_MS`
 
 OpenAI Codex OAuth:
 
-- `HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_OAUTH_CLIENT_ID`
 - `HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_OAUTH_TOKEN_URL`
 
 Gemini OAuth:
 
-- `HAPPIER_CONNECTED_SERVICES_GEMINI_OAUTH_CLIENT_ID`
 - `HAPPIER_CONNECTED_SERVICES_GEMINI_OAUTH_CLIENT_SECRET`
 - `HAPPIER_CONNECTED_SERVICES_GEMINI_OAUTH_TOKEN_URL`
 
 Claude subscription OAuth:
 
-- `HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID`
 - `HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL`
 
 Quota fetchers:

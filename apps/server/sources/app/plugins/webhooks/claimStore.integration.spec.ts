@@ -21,6 +21,8 @@ import {
 import { retargetPluginWebhookEndpointV1 } from "./endpointStore";
 import { purgeExpiredPluginWebhookDeliveriesV1 } from "./retention";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
+import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 
 const SERVER_IDENTITY_ID = "srv_webhookClaimStore1";
 const NOW = new Date("2026-08-10T00:00:00.000Z");
@@ -442,6 +444,37 @@ describe("plugin webhook claim/lease settlement", () => {
         });
     });
 
+    it("answers an empty claim with the installation's own next deadline, or none, instead of a fixed re-claim cadence", async () => {
+        // [p03redesign.F4] An idle daemon claims once and then waits for the
+        // Machine-socket wake; only work this installation already owns sets a deadline.
+        await seedDelivery();
+        const claimAt = (now: Date) => claimPluginWebhookDeliveryV1({
+            accountId: "account-claim",
+            machine: MACHINE_CLAIM,
+            now,
+            randomBytes: () => new Uint8Array(16).fill(4),
+        });
+        await db.pluginWebhookDelivery.update({
+            where: { id: "delivery-claim" },
+            data: { nextAttemptAt: new Date(NOW.getTime() + 90 * 60_000) },
+        });
+        await expect(claimAt(NOW)).resolves.toEqual({ kind: "none", retryAfterMs: 90 * 60_000 });
+
+        await db.pluginWebhookDelivery.update({
+            where: { id: "delivery-claim" },
+            data: {
+                state: "claimed", nextAttemptAt: NOW, leaseId: "lease-held",
+                claimedByMachineId: TARGET.materialization.machineId,
+                claimedByMachineInstallationId: TARGET.machineInstallationId,
+                leaseExpiresAt: new Date(NOW.getTime() + 45_000),
+            },
+        });
+        await expect(claimAt(NOW)).resolves.toEqual({ kind: "none", retryAfterMs: 45_000 });
+
+        await db.pluginWebhookDelivery.delete({ where: { id: "delivery-claim" } });
+        await expect(claimAt(NOW)).resolves.toEqual({ kind: "none", retryAfterMs: null });
+    });
+
     it("validates exact claimed correspondence while accepting same-lease renewals and rejecting reclaim", async () => {
         await seedDelivery();
         const claimed = await claimPluginWebhookDeliveryV1({
@@ -668,7 +701,7 @@ describe("plugin webhook claim/lease settlement", () => {
         })).resolves.toEqual({ kind: "settled", state: "succeeded" });
     });
 
-    it("rejects a claimed endpoint after its webhook contribution is retired from the current manifest", async () => {
+    it("keeps an admitted attempt after its webhook contribution is retired from the current manifest", async () => {
         await seedDelivery();
         const claimed = await claimPluginWebhookDeliveryV1({
             accountId: "account-claim",
@@ -716,11 +749,11 @@ describe("plugin webhook claim/lease settlement", () => {
             },
             serverIdentityId: SERVER_IDENTITY_ID,
             now: new Date(NOW.getTime() + 2_000),
-        }))).resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
+        }))).resolves.toMatchObject({ kind: "ready", target: TARGET });
     });
 
-    it("loses renewal and invocation authority when the Account disables the claimed plugin", async () => {
-        await seedDelivery();
+    it("finishes an admitted attempt after disable while refusing the next claim", async () => {
+        const queuedDelivery = await seedDelivery();
         const claimed = await claimPluginWebhookDeliveryV1({
             accountId: "account-claim",
             machine: MACHINE_CLAIM,
@@ -748,14 +781,17 @@ describe("plugin webhook claim/lease settlement", () => {
         });
         const lease = { leaseId: claimed.lease.leaseId, revision: started.revision };
 
-        await expect(renewPluginWebhookDeliveryV1({
+        const renewed = await renewPluginWebhookDeliveryV1({
             accountId: "account-claim",
             deliveryId: claimed.deliveryId,
             target: TARGET,
             lease,
             transition: "renew",
             now: new Date(NOW.getTime() + 2_000),
-        })).resolves.toEqual({ kind: "leaseLost" });
+        });
+        expect(renewed).toMatchObject({ kind: "renewed" });
+        if (renewed.kind !== "renewed") throw new Error("expected admitted attempt renewal");
+        const renewedLease = { leaseId: claimed.lease.leaseId, revision: renewed.revision };
         await expect(inTx(async (tx) => await validateCurrentPluginWebhookInvocationReferenceTxV1({
             tx,
             accountId: "account-claim",
@@ -764,11 +800,11 @@ describe("plugin webhook claim/lease settlement", () => {
                 deliveryId: claimed.deliveryId,
                 endpoint: claimed.endpoint,
                 target: TARGET,
-                lease,
+                lease: renewedLease,
             },
             serverIdentityId: SERVER_IDENTITY_ID,
             now: new Date(NOW.getTime() + 2_000),
-        }))).resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
+        }))).resolves.toMatchObject({ kind: "ready", target: TARGET });
 
         // The Action may already have produced an effect after executionStarted.
         // Exact custody, not mutable Account intent, therefore owns settlement.
@@ -776,10 +812,20 @@ describe("plugin webhook claim/lease settlement", () => {
             accountId: "account-claim",
             deliveryId: claimed.deliveryId,
             target: TARGET,
-            lease,
+            lease: renewedLease,
             disposition: "accepted",
             now: new Date(NOW.getTime() + 3_000),
         })).resolves.toEqual({ kind: "settled", state: "succeeded" });
+        await db.pluginWebhookDelivery.create({ data: {
+            ...queuedDelivery,
+            id: "delivery-next-after-disable",
+            deliveryIdentityDigest: "c".repeat(64),
+        } });
+        await expect(claimPluginWebhookDeliveryV1({
+            accountId: "account-claim", machine: MACHINE_CLAIM,
+            now: new Date(NOW.getTime() + 4_000),
+            randomBytes: () => new Uint8Array(16).fill(6),
+        })).resolves.toMatchObject({ kind: "none" });
     });
 
     it("recovers expired claims without charging pre-execution loss and dead-letters attempt exhaustion", async () => {
@@ -846,6 +892,60 @@ describe("plugin webhook claim/lease settlement", () => {
         expect(deadLetteredChange.cursor).toBeGreaterThan(requeuedChange.cursor);
         await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-claim" } }))
             .resolves.toMatchObject({ state: "dead_letter", lastErrorCode: "lease_expired", payloadBytes: 256n });
+    });
+
+    it("redelivers its own expired lease at the next claim without any recovery sweep", async () => {
+        await seedDelivery({
+            state: "claimed",
+            leaseExpiresAt: new Date(NOW.getTime() - 1),
+            executionStartedAt: null,
+        });
+
+        const claimed = await claimPluginWebhookDeliveryV1({
+            accountId: "account-claim",
+            machine: MACHINE_CLAIM,
+            now: NOW,
+            randomBytes: () => new Uint8Array(16).fill(9),
+        });
+
+        expect(claimed).toMatchObject({ kind: "delivery", deliveryId: "delivery-claim", attempt: 1 });
+        await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-claim" } }))
+            .resolves.toMatchObject({ state: "claimed", attemptCount: 0 });
+    });
+
+    it("reads an overdue queued delivery as dead-lettered without a sweep and never claims it", async () => {
+        await seedDelivery();
+        await db.pluginWebhookDelivery.update({
+            where: { id: "delivery-claim" },
+            data: { metadataDeleteAt: new Date(NOW.getTime() - 1) },
+        });
+
+        await expect(claimPluginWebhookDeliveryV1({
+            accountId: "account-claim",
+            machine: MACHINE_CLAIM,
+            now: NOW,
+            randomBytes: () => new Uint8Array(16).fill(10),
+        })).resolves.toMatchObject({ kind: "none" });
+
+        const status = await readPluginWebhookAccountStatusV1({
+            accountId: "account-claim",
+            input: { pageSize: 100, deadLetterPageSize: 100 },
+        });
+        expect(status.endpoints[0]?.queue).toMatchObject({ queued: 0, claimed: 0, deadLetter: 1 });
+        expect(status.deadLetters).toMatchObject([{ deliveryId: "delivery-claim", errorCode: "retention_expired" }]);
+    });
+
+    it("folds stranded-lease recovery and overdue aging into the hourly retention sweep", async () => {
+        await seedDelivery({
+            state: "claimed",
+            leaseExpiresAt: new Date(NOW.getTime() - 1),
+            executionStartedAt: null,
+        });
+
+        await runRetentionSweep({ policy: readRetentionPolicyFromEnv({}), now: NOW });
+
+        await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: "delivery-claim" } }))
+            .resolves.toMatchObject({ state: "queued", leaseId: null });
     });
 
     it("leaves ordinary backlog alone and ages only a target already proven offline", async () => {

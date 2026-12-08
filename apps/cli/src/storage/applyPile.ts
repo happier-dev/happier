@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import type { PileApplyResultV1, PileItemRefV1, StorageActorV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { StorageCategoryAdapter, StorageCleanupItem } from './categories/types';
 import type { PileReviewDeps } from './reviewPile';
 import type { createTrashStore } from './trash/trashStore';
-import { PileFactError, pileFactsExpect, readPileFacts, storageSizeFromMeasurement } from './reviewPile';
+import { PileFactError, pileFactsExpect, pileItemPaths, readPileFacts, storageSizeForPaths } from './reviewPile';
 import { readStoragePathIdentity } from './trash/removeStoragePath';
 import { storagePathsEqual as canonicalAbsolutePathsEqual } from './storagePath';
-import { pilePathContains } from './pileStore';
+import { minimalPileUnion } from './pileStore';
+import type { StorageWorktreeRemovalContext } from './worktrees/storageWorktreeOperations';
 
 export type PileApplyInput = Readonly<{
     items: readonly Readonly<{ ref: PileItemRefV1; expect: string }>[];
     mode: 'trash' | 'delete'; actor: StorageActorV1; custodianAccountId: string; emptyAfter?: boolean;
+    removalContext?: StorageWorktreeRemovalContext;
     assertCurrent?(): Promise<void>;
     assertCurrentAuthority(item: StorageCleanupItem): Promise<void>;
 }>;
@@ -25,13 +29,12 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
     const emptiedEntries = new Set<string>();
     const acted: string[] = [];
     const completedChildren = new Set<string>();
-    const reduced = input.items.filter((item, index) => !input.items.some((parent, parentIndex) => index !== parentIndex
-        && pilePathContains(parent.ref.path, item.ref.path)
-        && (!canonicalAbsolutePathsEqual(parent.ref.path, item.ref.path) || parentIndex < index)));
-    async function execute(checked: PileApplyInput['items'][number], ancestorBeforeEffect?: () => Promise<void>): Promise<boolean> {
+    const reduced = minimalPileUnion(input.items, item => item.ref.path);
+    async function execute(checked: PileApplyInput['items'][number], ancestorBeforeEffect?: () => Promise<void>,
+        preloadedFacts?: Awaited<ReturnType<typeof readPileFacts>>): Promise<boolean> {
         try {
-            await input.assertCurrent?.();
-            const reviewedFacts = await readPileFacts(checked.ref, deps);
+            if (!preloadedFacts) await input.assertCurrent?.();
+            const reviewedFacts = preloadedFacts ?? await readPileFacts(checked.ref, deps);
             if (reviewedFacts.classification.verdict === 'forbidden') throw new PileFactError('storage_forbidden', reviewedFacts.classification.reason);
             if (reviewedFacts.expect !== checked.expect) throw new PileFactError('changed_since_review');
             const recheck = async () => {
@@ -49,11 +52,13 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             // but their bytes and original back-references must remain inside that one payload.
             const separateChildren = reviewedFacts.item.retirementKind === 'main' || reviewedFacts.item.retirementKind === 'common'
                 ? [] : reviewedFacts.children;
+            let childAttempted = false;
             for (const child of [...separateChildren].sort((left, right) => right.ref.path.length - left.ref.path.length)) {
                 if (completedChildren.has(child.ref.itemId)) continue;
-                await recheck();
+                if (childAttempted) await recheck();
+                childAttempted = true;
                 const childFacts = await readPileFacts(child.ref, deps);
-                const completed = await execute({ ref: child.ref, expect: childFacts.expect }, async () => { await recheck(); });
+                const completed = await execute({ ref: child.ref, expect: childFacts.expect }, async () => { await recheck(); }, childFacts);
                 if (!completed) throw new PileFactError('facts_unavailable', { code: 'facts_unavailable', detail: { itemId: child.ref.itemId } });
             }
             // With no child effects there has been no wait since the admission
@@ -61,10 +66,11 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             // still takes fresh facts at each destructive owner boundary.
             const facts = separateChildren.length ? await recheck() : reviewedFacts;
             const adapter = await deps.resolveAdapter(facts.item);
-            const measured = await deps.measure({ paths: [facts.ref.path], measureSharedExtents: true });
-            const measurement = measured.perPath.find(value => canonicalAbsolutePathsEqual(value.path, facts.ref.path));
-            if (!measurement) throw new PileFactError('facts_unavailable');
-            const size = storageSizeFromMeasurement(measurement);
+            const paths = pileItemPaths(facts.item);
+            const measured = await deps.measure({ paths, measureSharedExtents: true });
+            if (paths.some(path => !measured.perPath.some(value => canonicalAbsolutePathsEqual(value.path, path))))
+                throw new PileFactError('facts_unavailable');
+            const size = storageSizeForPaths(measured.perPath);
             const beforeEffect = async () => {
                 await ancestorBeforeEffect?.();
                 const current = await recheck();
@@ -73,18 +79,17 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (input.mode === 'trash') {
                 const prepared = await deps.trashStore.prepare({ path: facts.ref.path, batchId: result.batchId, title: facts.item.title,
                     categoryId: facts.item.categoryId, identity: facts.identity, size, movedBy: input.actor, ownerData: adapter.ownerData,
-                    restorable: adapter.restorable, assertCurrentAuthority: input.assertCurrent });
+                    restorable: adapter.restorable, payloadIdentityLeaf: adapter.payloadIdentityLeaf });
                 const entry = await prepared.commit(async ({ payloadPath, beforeEffect: trashBeforeEffect }) => {
                     const composedBeforeEffect = async () => { await trashBeforeEffect?.(); await beforeEffect(); };
-                    await input.assertCurrent?.();
-                    await adapter.retire({ payloadPath, beforeEffect: composedBeforeEffect });
+                    await adapter.retire({ payloadPath, beforeEffect: composedBeforeEffect, removalContext: input.removalContext });
                 });
                 movedEntries.push({ entryId: entry.entryId, itemId: checked.ref.itemId, payloadPath: prepared.payloadPath,
                     bytes: entry.size.allocatedBytes, item: facts.item });
                 result.inTrashBytes += entry.size.allocatedBytes;
                 result.outcomes.push({ itemId: checked.ref.itemId, status: 'moved' });
             } else {
-                await input.assertCurrent?.(); await adapter.discard({ beforeEffect });
+                await adapter.discard({ beforeEffect, removalContext: input.removalContext });
                 try { await readStoragePathIdentity(facts.ref.path); throw new Error('Storage owner left the removed path behind'); }
                 catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
                 result.freedBytes += measured.totalExclusiveBytes;
@@ -95,12 +100,24 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             return true;
         } catch (error) {
             const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-            if (error instanceof PileFactError && code === 'storage_forbidden') {
+            const rpcCode = readRpcErrorCode(error);
+            if (rpcCode === 'workspace_root_in_use') {
+                result.outcomes.push({ itemId: checked.ref.itemId, status: 'refused',
+                    reason: { code: 'in_use', detail: { cause: rpcCode } } });
+            } else if (error instanceof PileFactError && code === 'storage_forbidden') {
                 result.outcomes.push({ itemId: checked.ref.itemId, status: 'refused', reason: error.reason });
-            } else if (code === 'changed_since_review' || code === 'missing' || code === 'ENOENT' || code === 'facts_unavailable' || code === 'unauthorized') {
+            } else if (code === 'changed_since_review' || code === 'missing' || code === 'ENOENT' || code === 'facts_unavailable' || code === 'unauthorized' || code === 'policy_unavailable') {
                 result.outcomes.push({ itemId: checked.ref.itemId, status: 'skipped', reason: error instanceof PileFactError && error.reason
                     ? error.reason : { code: code === 'ENOENT' ? 'missing' : code } });
-            } else result.outcomes.push({ itemId: checked.ref.itemId, status: 'failed', reason: { code: 'operation_failed' } });
+            } else {
+                const finite = readFiniteCommandFailureDetailsV1(rpcCode,
+                    typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
+                result.outcomes.push({ itemId: checked.ref.itemId, status: 'failed', reason: { code: 'operation_failed',
+                    ...(finite ? { detail: { cause: 'project_setup_step_failed', phase: finite.phase,
+                        ...(finite.step === undefined ? {} : { step: finite.step }),
+                        exitCode: finite.exitCode, signal: finite.signal } } : {}),
+                } });
+            }
             return false;
         }
     }
@@ -122,8 +139,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                 assertEntryAuthority: async entry => {
                     const moved = movedEntries.find(moved => moved.entryId === entry.entryId);
                     if (!moved) throw new PileFactError('facts_unavailable');
-                    // Keep the moved item's Session binding through the second
-                    // effect; refreshed Machine admission alone does not prove it.
+                    // The second effect still needs the moved item's admitted Session binding.
                     await input.assertCurrentAuthority(moved.item);
                 },
             });

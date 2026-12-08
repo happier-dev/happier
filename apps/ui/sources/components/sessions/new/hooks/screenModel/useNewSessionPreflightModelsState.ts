@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveCatalogAgentIdForBackendTarget } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { discoverMachineModels } from '@/sync/ops/modelDiscovery';
+import { discoverMachineModels, type UnavailableConfiguredDefaultModel } from '@/sync/ops/modelDiscovery';
 import {
     getModelOptionsForAgentTypeOrPreflight,
     type PreflightModelList,
@@ -13,6 +13,8 @@ import {
 import { buildDynamicModelProbeCacheKey } from '@/sync/domains/models/dynamicModelProbeCacheKey';
 import {
     dynamicModelProbeRetryAt,
+    findRetainedDynamicModelName,
+    hasDynamicModelProbeStaticFallbackFastRetry,
     isDynamicModelProbeCacheFresh,
     isDynamicModelProbePending,
     readDynamicModelProbeCache,
@@ -21,6 +23,7 @@ import {
 } from '@/sync/domains/models/dynamicModelProbeCache';
 import {
     buildNewSessionCapabilityProbeContextKey,
+    withoutNewSessionConfigOptionKeyParts,
     normalizeNewSessionCapabilityProbeContextCacheKeySuffixParts,
     type NewSessionCapabilityProbeContext,
 } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
@@ -28,20 +31,28 @@ import { NEW_SESSION_MODEL_PROBE_TIMEOUT_MS } from '@/components/sessions/new/mo
 import type { SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/createPersistentProbedResourceCache';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import { presentCapabilityInvokeFailure } from '@/components/capabilities/status/presentCapabilityInvokeFailure';
 
 export function useNewSessionPreflightModelsState(params: Readonly<{
     backendTarget: BackendTargetRefV2 | null | undefined;
+    /** The catalog owns identity when the operational target is a compatibility carrier. */
+    backendTargetKey?: string;
     providerConnectionId?: string | null;
     runtimeCarrierAgentId?: string | null;
     selectedMachineId: string | null;
     capabilityServerId: string;
     cwd?: string | null;
+    includeConfiguredDefaultModel?: boolean;
     probeContext?: NewSessionCapabilityProbeContext | null;
     selectedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     enabled?: boolean;
 }>): Readonly<{
+    /** Configuration discovery must use the same source as model discovery. */
+    usesNativeCatalog: boolean;
+    connectedAccountSelected: boolean;
     preflightModels: PreflightModelList | null;
     preflightModelsTargetKey: string | null;
+    unavailableConfiguredDefaultModel: UnavailableConfiguredDefaultModel | null;
     modelOptions: ReturnType<typeof getModelOptionsForAgentTypeOrPreflight>;
     probe: Readonly<{
         phase: 'idle' | 'loading' | 'refreshing';
@@ -49,12 +60,21 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         refreshedAt: number | null;
         spawnFailure: SpawnFailureV1 | null;
         reason?: ProbedResourceFailure['reason'];
+        errorCode?: string;
+        retryable?: boolean;
+        refreshErrorMessage?: string;
         requestDisposition?: ProbedResourceFailure['requestDisposition'];
+        failureCause?: ProbedResourceFailure['failureCause'];
         onRefresh?: () => void;
+        /** The catalog has not answered yet, so a model missing from it is not known to be unknown. */
+        namesPending: boolean;
+        retainedModelName?: (modelId: string) => string | null;
     }>;
 }> {
-    const presented = useLayoutPresentationActive();
-    const enabled = params.enabled !== false && presented;
+    // Presentation starts and stops probing by subscription: a retained host hidden and shown again does
+    // not render for it.
+    const presentation = useLayoutPresentationSignal();
+    const enabled = params.enabled !== false;
     const [preflightModels, setPreflightModels] = React.useState<PreflightModelList | null>(null);
     const [preflightModelsTargetKey, setPreflightModelsTargetKey] = React.useState<string | null>(null);
     const [probePhase, setProbePhase] = React.useState<'idle' | 'loading' | 'refreshing'>('idle');
@@ -65,9 +85,15 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const [refreshNonce, setRefreshNonce] = React.useState(0);
     const [retryNonce, setRetryNonce] = React.useState(0);
     const lastHandledRefreshNonceRef = React.useRef(0);
+    const [configuredModel, setConfiguredModel] = React.useState<Readonly<{
+        key: string;
+        model: UnavailableConfiguredDefaultModel;
+        observedAt: number;
+    }> | null>(null);
+    const includeConfiguredDefaultModelRef = React.useRef(params.includeConfiguredDefaultModel);
+    includeConfiguredDefaultModelRef.current = params.includeConfiguredDefaultModel;
     const preflightModelsRef = React.useRef<PreflightModelList | null>(null);
     const lastCacheKeyRef = React.useRef<string | null>(null);
-    const staticFallbackRetryRef = React.useRef<Readonly<{ scopeKey: string | null; attempts: number }> | null>(null);
 
     const onRefresh = React.useCallback(() => {
         setRefreshNonce((n) => n + 1);
@@ -76,8 +102,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const backendTarget = params.backendTarget ?? null;
     const backendTargetKey = React.useMemo(() => {
         if (!backendTarget) return null;
-        return resolveBackendTargetKeyV2(backendTarget);
-    }, [backendTarget]);
+        return params.backendTargetKey ?? resolveBackendTargetKeyV2(backendTarget);
+    }, [backendTarget, params.backendTargetKey]);
 
     // Team catalog rows are already provided by the recipient-safe catalog.
     // Native operation probes have no Session authority for either Team delivery
@@ -85,12 +111,14 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     const teamCatalogSelected = params.selectedTeamCredentialModel?.agentTargetKey === backendTargetKey
         || Object.values(params.probeContext?.capabilityParams?.connectedServices?.bindingsByServiceId ?? {})
             .some(selection => selection.source === 'team_resource');
+    const connectedAccountSelected = Object.values(params.probeContext?.capabilityParams?.connectedServices?.bindingsByServiceId ?? {})
+        .some(selection => selection.source === 'connected');
 
     const backendTargetForProbe = React.useMemo(() => {
         if (!backendTarget) return null;
         // Stabilize by semantic identity (backendTargetKey) so effects don't thrash on object identity churn.
         return readBackendTargetRefV2(backendTarget);
-    }, [backendTargetKey]);
+    }, [backendTargetKey, backendTarget?.backendId, backendTarget?.configuredBackendId, backendTarget?.sourceKind]);
 
     const agentType = React.useMemo<string | null>(() => {
         if (!backendTarget || teamCatalogSelected) return null;
@@ -136,7 +164,23 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         });
     }, [agentType, backendTargetKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
 
+    // The identity of the rows this hook holds. A config-only re-key reads again but keeps showing them.
+    const catalogScopeKey = React.useMemo(() => {
+        if (!backendTargetKey || !agentType) return null;
+        return buildDynamicModelProbeCacheKey({
+            machineId: params.selectedMachineId,
+            targetKey: backendTargetKey,
+            providerConnectionId: params.providerConnectionId ?? null,
+            serverId: params.capabilityServerId,
+            cwd: params.cwd ?? null,
+            extraKeySuffixParts: withoutNewSessionConfigOptionKeyParts(probeContextCacheKeySuffixParts),
+        });
+    }, [agentType, backendTargetKey, params.capabilityServerId, params.cwd, params.providerConnectionId, params.selectedMachineId, probeContextCacheKeySuffixParts]);
+
     React.useEffect(() => {
+        // Closing the picker ends probing. The launch still uses an observed default
+        // for this exact catalog until its identity or observation changes.
+        if (enabled) setConfiguredModel(null);
         const core = agentType ? getAgentCore(agentType) : null;
         if (!preflightModelsKey || !agentType || core?.model?.dynamicProbe === 'static-only' || core?.model?.supportsSelection === false) {
             setPreflightModels(null);
@@ -147,17 +191,17 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             setSpawnFailure(null);
             setFailure({});
             setRefreshedAt(null);
-            lastCacheKeyRef.current = preflightModelsKey;
+            lastCacheKeyRef.current = catalogScopeKey;
             return;
         }
 
-        let cancelled = false;
-        const controller = new AbortController();
         let retryTimeout: ReturnType<typeof setTimeout> | null = null;
         const cacheEntry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
-        const scopeStable = lastCacheKeyRef.current === preflightModelsKey;
-        lastCacheKeyRef.current = preflightModelsKey;
+        const scopeStable = lastCacheKeyRef.current === catalogScopeKey;
+        lastCacheKeyRef.current = catalogScopeKey;
+        let appliedEntry: DynamicModelProbeCacheEntry | null | undefined;
         const applyEntry = (entry: DynamicModelProbeCacheEntry | null) => {
+            appliedEntry = entry;
             if (entry?.kind === 'success') {
                 setPreflightModels(entry.value);
                 preflightModelsRef.current = entry.value;
@@ -166,7 +210,8 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             }
             setModelDiscoveryFailed(entry?.kind === 'error' || (entry?.kind === 'success' && entry.errorUpdatedAt !== undefined));
             setSpawnFailure(entry?.spawnFailure ?? null);
-            setFailure({ reason: entry?.reason, errorCode: entry?.errorCode, requestDisposition: entry?.requestDisposition });
+            setFailure({ reason: entry?.reason, errorCode: entry?.errorCode, retryable: entry?.retryable,
+                requestDisposition: entry?.requestDisposition, failureCause: entry?.failureCause });
         };
         if (cacheEntry?.kind === 'success') {
             applyEntry(cacheEntry);
@@ -183,74 +228,83 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         const scheduleRetry = (entry: DynamicModelProbeCacheEntry | null) => {
             if (retryTimeout) clearTimeout(retryTimeout);
             retryTimeout = null;
-            if (!enabled) return;
+            if (!enabled || !presentation.get()) return;
             const retryAt = dynamicModelProbeRetryAt(entry);
             if (retryAt === null) return;
-            const isStaticFallback = entry?.kind === 'success' && entry.staticFallback;
-            const state = staticFallbackRetryRef.current;
-            const attempts = state?.scopeKey === preflightModelsKey ? state.attempts : 0;
-            // Preserve the existing bounded fast retry lifecycle for failed static fallback.
-            if (isStaticFallback && attempts >= 2) return;
+            // The cache owns the fast-retry budget for every consumer of this catalog;
+            // a spent static fallback waits out the error backoff or an explicit refresh.
+            if (entry?.kind === 'success' && entry.staticFallback && !hasDynamicModelProbeStaticFallbackFastRetry(entry)) return;
             retryTimeout = setTimeout(() => {
-                if (isStaticFallback) staticFallbackRetryRef.current = { scopeKey: preflightModelsKey, attempts: attempts + 1 };
                 setRetryNonce((n) => n + 1);
             }, Math.max(0, retryAt - Date.now()));
         };
         if (!enabled) return;
-        let firstObserver = false;
-        const unsubscribe = subscribeDynamicModelProbeCache(preflightModelsKey, () => {
-            const entry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
-            applyEntry(entry);
-            if (dynamicModelProbeRetryAt(entry) === null) staticFallbackRetryRef.current = null;
-            scheduleRetry(entry);
-        }, () => { firstObserver = true; });
-        const force = refreshNonce !== lastHandledRefreshNonceRef.current;
-        lastHandledRefreshNonceRef.current = refreshNonce;
-        // A successful catalog is retained for immediate display, but a new demand
-        // interval still revalidates. Overlapping observers join the same probe;
-        // unavailable/unknown outcomes keep their existing retry/Action policy.
-        const revalidate = cacheEntry?.kind === 'success' && dynamicModelProbeRetryAt(cacheEntry) === null
-            && cacheEntry.reason !== 'outcomeUnknown' && (firstObserver || isDynamicModelProbePending(preflightModelsKey));
-        if (!force && !revalidate && isDynamicModelProbeCacheFresh(cacheEntry)) {
-            scheduleRetry(cacheEntry);
-        } else {
-            setProbePhase(preflightModelsRef.current ? 'refreshing' : 'loading');
-            const cwd = typeof params.cwd === 'string' ? params.cwd.trim() : '';
-            void discoverMachineModels({
-                cacheKey: preflightModelsKey,
-                agentType,
-                machineId: params.selectedMachineId!,
-                serverId: params.capabilityServerId,
-                backendTarget: backendTargetForProbe,
-                successMaxAgeMs: modelSuccessCacheMaxAgeMs,
-                timeoutMs: NEW_SESSION_MODEL_PROBE_TIMEOUT_MS,
-                bypassCache: force,
-                revalidate,
-                signal: controller.signal,
-                capabilityParams: {
-                    timeoutMs: NEW_SESSION_MODEL_PROBE_TIMEOUT_MS,
-                    ...probeContextCapabilityParams,
-                    ...(cwd ? { cwd } : {}),
-                },
-            }).then((entry) => {
-                if (cancelled) return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) {
+                setConfiguredModel(null);
+                return;
+            }
+            let cancelled = false;
+            const controller = new AbortController();
+            let firstObserver = false;
+            const unsubscribe = subscribeDynamicModelProbeCache(preflightModelsKey, () => {
+                const entry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
                 applyEntry(entry);
-                setProbePhase('idle');
-                if (dynamicModelProbeRetryAt(entry) === null) staticFallbackRetryRef.current = null;
                 scheduleRetry(entry);
-            }).catch(() => {
-                if (!cancelled) setProbePhase('idle');
-            });
-        }
-        return () => {
-            cancelled = true;
-            controller.abort();
-            unsubscribe();
-            if (retryTimeout) clearTimeout(retryTimeout);
-        };
-    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, params.capabilityServerId, params.cwd, params.selectedMachineId, refreshNonce, retryNonce, probeContextCapabilityParams]);
+            }, () => { firstObserver = true; });
+            const force = refreshNonce !== lastHandledRefreshNonceRef.current;
+            lastHandledRefreshNonceRef.current = refreshNonce;
+            // A successful catalog is retained for immediate display, but a new demand
+            // interval still revalidates. Overlapping observers join the same probe;
+            // unavailable/unknown outcomes keep their existing retry/Action policy.
+            const cacheEntry = readDynamicModelProbeCache(preflightModelsKey, modelSuccessCacheMaxAgeMs);
+            // A catalog that changed while hidden is shown as soon as the surface is presented again.
+            if (cacheEntry !== appliedEntry) applyEntry(cacheEntry);
+            const revalidate = cacheEntry?.kind === 'success' && dynamicModelProbeRetryAt(cacheEntry) === null
+                && cacheEntry.reason !== 'outcomeUnknown' && cacheEntry.retryable !== false
+                && (firstObserver || isDynamicModelProbePending(preflightModelsKey));
+            if (!force && !revalidate && isDynamicModelProbeCacheFresh(cacheEntry)) {
+                scheduleRetry(cacheEntry);
+            } else {
+                setProbePhase(preflightModelsRef.current ? 'refreshing' : 'loading');
+                const cwd = typeof params.cwd === 'string' ? params.cwd.trim() : '';
+                void discoverMachineModels({
+                    cacheKey: preflightModelsKey,
+                    agentType,
+                    machineId: params.selectedMachineId!,
+                    serverId: params.capabilityServerId,
+                    backendTarget: backendTargetForProbe,
+                    successMaxAgeMs: modelSuccessCacheMaxAgeMs,
+                    timeoutMs: NEW_SESSION_MODEL_PROBE_TIMEOUT_MS,
+                    bypassCache: force,
+                    revalidate,
+                    signal: controller.signal,
+                    capabilityParams: {
+                        timeoutMs: NEW_SESSION_MODEL_PROBE_TIMEOUT_MS,
+                        ...probeContextCapabilityParams,
+                        ...(cwd ? { cwd } : {}),
+                    },
+                }, includeConfiguredDefaultModelRef.current && cwd ? (model, observedAt) => {
+                    if (!cancelled) setConfiguredModel({ key: preflightModelsKey, model, observedAt });
+                } : undefined).then((entry) => {
+                    if (cancelled) return;
+                    applyEntry(entry);
+                    setProbePhase('idle');
+                    scheduleRetry(entry);
+                }).catch(() => {
+                    if (!cancelled) setProbePhase('idle');
+                });
+            }
+            return () => {
+                cancelled = true;
+                controller.abort();
+                unsubscribe();
+                if (retryTimeout) clearTimeout(retryTimeout);
+            };
+        });
+    }, [agentType, backendTargetForProbe, backendTargetKey, preflightModelsKey, modelSuccessCacheMaxAgeMs, enabled, presentation, params.capabilityServerId, params.cwd, params.selectedMachineId, refreshNonce, retryNonce, probeContextCapabilityParams]);
 
-    const hasCurrentIdentity = lastCacheKeyRef.current === preflightModelsKey;
+    const hasCurrentIdentity = lastCacheKeyRef.current === catalogScopeKey;
     // A remounted picker renders before its effect can adopt the retained
     // snapshot. Read that exact current key so the first frame keeps its rows.
     const retainedEntry = dynamicProbeEnabled && !hasCurrentIdentity && preflightModelsKey
@@ -265,21 +319,37 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             }
             return getModelOptionsForAgentTypeOrPreflight({
                 agentType,
+                connectedAccountSelected,
                 preflight: currentModels,
                 preflightTargetKey: currentModelsTargetKey,
                 currentTargetKey: backendTargetKey,
             });
         },
-        [agentType, backendTargetKey, currentModels, currentModelsTargetKey],
+        [agentType, backendTargetKey, connectedAccountSelected, currentModels, currentModelsTargetKey],
     );
 
+    const namesPending = dynamicProbeEnabled && !currentModels && !(hasCurrentIdentity && modelDiscoveryFailed);
+    const retainedModelName = React.useCallback((modelId: string) => (
+        preflightModelsKey ? findRetainedDynamicModelName(preflightModelsKey, modelId) : null
+    ), [preflightModelsKey]);
+
     const probe = React.useMemo(() => ({
+        namesPending,
+        ...(dynamicProbeEnabled ? { retainedModelName } : {}),
         phase: teamCatalogSelected ? 'idle' : probePhase,
         failed: hasCurrentIdentity && modelDiscoveryFailed,
         refreshedAt: hasCurrentIdentity ? refreshedAt : null,
         spawnFailure: hasCurrentIdentity ? spawnFailure : null,
         ...(hasCurrentIdentity ? failure : {}),
+        ...(hasCurrentIdentity && failure.errorCode ? { refreshErrorMessage: presentCapabilityInvokeFailure({
+            errorCode: failure.errorCode, retryable: failure.retryable,
+        }) } : {}),
         ...(dynamicProbeEnabled && preflightModelsKey && enabled ? { onRefresh } : {}),
-    }), [hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
-    return { preflightModels: currentModels, preflightModelsTargetKey: currentModels ? currentModelsTargetKey : null, modelOptions, probe };
+    }), [namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
+    const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
+        && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
+    return { usesNativeCatalog: !teamCatalogSelected, connectedAccountSelected, preflightModels: currentModels,
+        preflightModelsTargetKey: currentModels ? currentModelsTargetKey : null,
+        unavailableConfiguredDefaultModel, modelOptions, probe };
+
 }

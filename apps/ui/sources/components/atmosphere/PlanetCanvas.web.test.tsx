@@ -1,51 +1,49 @@
 import * as React from 'react';
-import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 // This drawing-only suite does not need the root barrel's Protocol fixtures.
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { PlanetCanvas } from './PlanetCanvas.web';
-import { homePlanetGeometry, homePlanetSceneOptions } from './homePlanetPlacement';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-it('keeps web digit redraws inside the drawing leaf at two-second cadence, preserving the scene while paused', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    // Browser fonts and the physical Canvas2D drawing surface are system boundaries.
+it('keeps one canvas per mark and frees its pixel buffer while hidden and when it unmounts', async () => {
+    // WebKit keeps a dropped canvas's pixel surface until a GC the JS heap has no pressure to run, so
+    // each Home visit grew the desktop app by the planet's full-size buffers (P03-DESKTOP-LONG).
     vi.stubGlobal('document', { documentElement: {}, fonts: { check: () => true } });
     vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
-    const frames: string[][] = [];
-    const context = { setTransform() {}, clearRect() { frames.push([]); }, beginPath() {}, arc() {}, fill() {},
-        fillText(text: string) { frames.at(-1)!.push(text); } };
+    const dot = vi.fn();
+    const context = { setTransform() {}, clearRect() {}, beginPath() {}, arc: dot, fill() {}, fillText() {},
+        measureText: () => ({ actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 12 }) };
+    // The physical drawing surfaces are the system boundary: count their pixels, not the drawing.
+    const surfaces: { width: number; height: number }[] = [];
+    const surface = (width = 0, height = 0) => {
+        const canvas = { width, height, getContext: () => context };
+        surfaces.push(canvas);
+        return canvas;
+    };
+    const pixels = () => surfaces.reduce((sum, canvas) => sum + canvas.width * canvas.height, 0);
+    let layers = 0;
+    Object.assign(document, { createElement: () => { layers += 1; return surface(); } });
     const pane = { width: 280, height: 240 };
-    const options = homePlanetSceneOptions(homePlanetGeometry('corner', pane), pane,
-        { theme: 'dark', style: 'balanced', digits: true });
-    const ready = vi.fn();
-    let parentRenders = 0;
-    function Scene({ paused = false }: { paused?: boolean }) {
-        parentRenders += 1;
-        return <PlanetCanvas {...pane} options={options} retype={{ paused }} onReady={ready} />;
-    }
-    const screen = await renderScreen(<Scene />, { createNodeMock: element => element.type === 'canvas'
-        ? { getContext: () => context } : null });
-    const mounted = parentRenders;
-    const outerProps = screen.findByType(PlanetCanvas).props;
-    ready.mockClear();
-    const rest = frames.at(-1)!;
-    for (let tick = 0; tick < 150; tick++) await act(async () => { vi.advanceTimersByTime(2000); });
-    expect(ready).toHaveBeenCalledTimes(150);
-    expect(parentRenders).toBe(mounted);
-    expect(screen.findByType(PlanetCanvas).props === outerProps).toBe(true);
-    expect(frames.slice(1).some(frame => JSON.stringify(frame) !== JSON.stringify(rest))).toBe(true);
-    await screen.update(<Scene paused />);
-    ready.mockClear();
-    await act(async () => { vi.advanceTimersByTime(6000); });
-    expect(ready).not.toHaveBeenCalled();
+    const Scene = ({ mode = 'visible', theme = 'dark' }: { mode?: 'visible' | 'hidden'; theme?: 'dark' | 'light' }) =>
+        <React.Activity mode={mode}><PlanetCanvas {...pane} mark={{ theme, size: pane.width }} /></React.Activity>;
+    const screen = await renderScreen(<Scene />,
+        { createNodeMock: element => {
+            const { width, height } = element.props;
+            return element.type === 'canvas' && typeof width === 'number' && typeof height === 'number' ? surface(width, height) : null;
+        } });
+    await screen.update(<Scene theme="light" />);
     await screen.update(<Scene />);
-    ready.mockClear();
-    await act(async () => { vi.advanceTimersByTime(1999); });
-    expect(ready).not.toHaveBeenCalled();
-    await act(async () => { vi.advanceTimersByTime(1); });
-    expect(ready).toHaveBeenCalledOnce();
+    expect(layers).toBe(0);
+    const shown = pixels();
+    expect(shown).toBeGreaterThan(0);
+    await screen.update(<Scene mode="hidden" />);
+    expect(pixels()).toBe(0);
+    dot.mockClear();
+    await screen.update(<Scene />);
+    expect(pixels()).toBe(shown);
+    expect(dot).toHaveBeenCalled();
+    expect(layers).toBe(0);
     await screen.unmount();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(pixels()).toBe(0);
 });

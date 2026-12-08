@@ -11,6 +11,13 @@ function flatten(nodes: readonly { id: string; route?: string; gate?: { featureI
 }
 
 describe('provider settings catalog', () => {
+    it('offers Background tasks from AI & Agents', () => {
+        const group = flatten(SETTINGS_PAGE_CATALOG).find(page => page.id === 'groupAiAndAgents');
+        expect(group?.children).toContainEqual(expect.objectContaining({
+            id: 'backgroundTasks', route: '/settings/background-tasks', keywordsKey: 'settingsBackgroundTasks.searchKeywords',
+        }));
+    });
+
     it('keeps Agents and Providers as distinct routes and gates only model providers', () => {
         const pages = flatten(SETTINGS_PAGE_CATALOG);
         expect(pages.find((page) => page.id === 'agents')).toMatchObject({ route: '/settings/agents' });

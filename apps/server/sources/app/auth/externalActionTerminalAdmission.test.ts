@@ -1,13 +1,28 @@
 import { describe, expect, it } from 'vitest';
 
-import { isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction } from './externalActionExecutionAuthorization';
+import { isOriginalAccountExecutionAction, isOriginalTerminalExecutionAction, readExternalActionSessionSpawnAdmission } from './externalActionExecutionAuthorization';
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+
+describe('Session authoring admission', () => {
+    it('preserves an omitted Agent for the ordinary receiving creation owner', () => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'managed-child',
+            input: { executionTarget: { serverId: 'home', machineId: 'guest' },
+                directory: { kind: 'managed' } } });
+        const admission = readExternalActionSessionSpawnAdmission(envelope, {
+            serverId: 'home', target: { kind: 'machine', machineId: 'guest' },
+        });
+        expect(admission).toMatchObject({ executionTarget: { serverId: 'home', machineId: 'guest' },
+            directory: { kind: 'managed' } });
+        expect(admission).not.toHaveProperty('agentTarget');
+    });
+});
 
 describe('paired terminal Action admission', () => {
-    it('admits input-placed Provider Machine roots without granting ordinary Account roots', () => {
+    it('admits catalog Account roots and input-placed Provider Machine roots', () => {
         expect(isOriginalAccountExecutionAction('providers.connections.describe')).toBe(true);
         expect(isOriginalAccountExecutionAction('providers.defaults.set')).toBe(true);
-        expect(isOriginalAccountExecutionAction('providers.connections.create_custom')).toBe(false);
-        expect(isOriginalAccountExecutionAction('teams.list')).toBe(false);
+        expect(isOriginalAccountExecutionAction('providers.connections.create_custom')).toBe(true);
+        expect(isOriginalAccountExecutionAction('teams.list')).toBe(true);
         expect(isOriginalAccountExecutionAction('scm.hostingRepository.resolveAddress')).toBe(true);
     });
     it.each(['session.fork', 'session.message.send', 'session.board.item.upsert'])(
@@ -17,9 +32,12 @@ describe('paired terminal Action admission', () => {
         },
     );
 
-    it('keeps Session permission decisions human-decided for original automation roots', () => {
-        expect(isOriginalAccountExecutionAction('session.permission.respond')).toBe(false);
-        expect(isOriginalTerminalExecutionAction('session.permission.respond')).toBe(false);
+    it('admits a Home-minted Session permission decision root and leaves the decision to its approval policy', () => {
+        // d22730f487e: a credentialed Home mint has no second presence floor; the
+        // receiving Action's approval policy decides, and external credentials stay
+        // refused by resolveCredentialActionAdmissionV1 (protocol invocationAuthority.test.ts).
+        expect(isOriginalAccountExecutionAction('session.permission.respond')).toBe(true);
+        expect(isOriginalTerminalExecutionAction('session.permission.respond')).toBe(true);
     });
 
     it.each(['search.conversations', 'ui.find', 'workspace.tabs.list'])(

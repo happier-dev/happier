@@ -1,16 +1,18 @@
 import * as React from 'react';
-import Fuse, { type FuseResult, type IFuseOptions } from 'fuse.js';
-import type { FeatureId } from '@happier-dev/protocol';
+import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
-import { storage } from '@/sync/domains/state/storage';
+import { useGlobalSearchParams, usePathname } from '@/components/appShell/workspace/destinationRoute';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { projectConversationLanguagePreference } from '@/voice/settings/language/conversationLanguage';
+import { usePluginKeyboardCommands } from '@/keyboard/usePluginKeyboardCommands';
 
 import { flattenSettingsPageCatalog } from '../pageCatalog';
 import { settingsRoutePathname } from '../routes';
-import { SETTINGS_PAGE_DECLARATIONS, getSettingsPageDeclarations } from '../settingsPageDeclarations';
+import { loadSettingsPagePresentation, readSettingsPagePresentation } from '../loadSettingsPagePresentation';
 import {
     buildSettingHref,
     collectDeclaredFeatureIds,
@@ -21,7 +23,8 @@ import {
     type SettingsPageDeclaration,
 } from '../settingDeclarations';
 import type { ResolvedSettingsPageNode, SettingsPageId, SettingsPageSearchResult } from '../types';
-import { SETTINGS_PAGE_FEATURE_IDS, useResolvedSettingsPageTree, useSettingsPageFeatureSnapshot } from './useResolvedSettingsPageIdentity';
+import { createSettingsCatalogSearch, readSettingRowSearchText } from './settingsCatalogSearch';
+import { SETTINGS_PAGE_FEATURE_IDS, useResolvedSettingsPageTree } from './useResolvedSettingsPageIdentity';
 
 export type ResolvedSettingsPageCatalog = Readonly<{
     tree: readonly ResolvedSettingsPageNode[];
@@ -39,26 +42,74 @@ type SettingsPageSearchDoc = Readonly<{
     setting?: SettingsPageSearchResult['setting'];
 }>;
 
+const rowAnchorsByDeclaration = new WeakMap<SettingsPageDeclaration, ReadonlySet<string>>();
+
+function readDeclarationRowAnchors(declaration: SettingsPageDeclaration): ReadonlySet<string> {
+    const cached = rowAnchorsByDeclaration.get(declaration);
+    if (cached) return cached;
+    const anchors = new Set<string>();
+    for (const section of Object.values(declaration.sectionRefs)) {
+        for (const anchor of section.settingAnchors) {
+            anchors.add(anchor);
+        }
+    }
+    rowAnchorsByDeclaration.set(declaration, anchors);
+    return anchors;
+}
+
+function areBooleanMapsEqual(
+    left: Readonly<Record<string, boolean>> | null,
+    right: Readonly<Record<string, boolean>>,
+): boolean {
+    if (!left) return false;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (const key of rightKeys) {
+        if (left[key] !== right[key]) return false;
+    }
+    return true;
+}
+
+type ResolvedDynamicSubpageRoutes = ReadonlyMap<SettingsPageDeclaration, string | null>;
+
+function areResolvedDynamicSubpageRoutesEqual(
+    left: ResolvedDynamicSubpageRoutes | null,
+    right: ResolvedDynamicSubpageRoutes,
+): boolean {
+    if (!left || left.size !== right.size) return false;
+    for (const [declaration, resolvedRoute] of right) {
+        if (!left.has(declaration) || left.get(declaration) !== resolvedRoute) return false;
+    }
+    return true;
+}
+
 function buildSettingDocs(params: Readonly<{
     pageId: SettingsPageId;
     pageRoute: string;
     pageTitle: string;
     features: Readonly<Record<string, boolean>>;
     host: SettingsHost;
-    routeContext?: SettingsRouteContext;
+    allowDynamicRoutes: boolean;
+    resolvedDynamicSubpageRoutes: ResolvedDynamicSubpageRoutes;
     declarations: readonly SettingsPageDeclaration[];
 }>): SettingsPageSearchDoc[] {
     const docs: SettingsPageSearchDoc[] = [];
     for (const declaration of params.declarations) {
-        if (declaration.pageId !== params.pageId) continue;
         // A sub-page's settings open its own route, under the catalog page in the result path.
-        const route = declaration.subpage?.route ?? params.pageRoute;
+        const subpageRoute = declaration.subpage?.route;
+        const route = typeof subpageRoute === 'function'
+            ? (params.allowDynamicRoutes ? (params.resolvedDynamicSubpageRoutes.get(declaration) ?? null) : null)
+            : (subpageRoute ?? params.pageRoute);
+        if (route === null) continue;
         const subpageTitle = declaration.subpage ? String(t(declaration.subpage.titleKey)) : null;
         const pagePath = subpageTitle ? [params.pageTitle, subpageTitle] : [params.pageTitle];
+        const rowAnchors = readDeclarationRowAnchors(declaration);
         for (const ref of Object.values(declaration.settings) as readonly SettingRef[]) {
+            if (!rowAnchors.has(ref.anchor)) continue;
             if (ref.featureId && params.features[ref.featureId] !== true) continue;
             if (!settingRendersOnHost(ref, params.host)) continue;
-            const href = buildSettingHref(route, ref, params.routeContext);
+            const href = buildSettingHref(route, ref);
             if (href === null) continue;
             docs.push(buildSettingDoc({ pageId: params.pageId, route: href, pagePath, ref }));
         }
@@ -73,17 +124,15 @@ function buildSettingDoc(params: Readonly<{
     ref: SettingRef;
 }>): SettingsPageSearchDoc {
     const { ref } = params;
-    const title = ref.title ?? String(t(ref.titleKey));
-    const sectionTitle = ref.sectionTitle ?? (ref.sectionTitleKey ? String(t(ref.sectionTitleKey)) : null);
+    const searchText = readSettingRowSearchText(ref);
+    const { title, pathTokens: [sectionTitle] } = searchText;
     const path = sectionTitle && sectionTitle !== title && !params.pagePath.includes(sectionTitle)
         ? [...params.pagePath, sectionTitle]
         : [...params.pagePath];
     return {
         id: params.pageId,
         route: params.route,
-        title,
-        subtitle: ref.description ?? (ref.descriptionKey ? String(t(ref.descriptionKey)) : ''),
-        keywords: (ref.keywordKeys ?? []).map((key) => String(t(key))),
+        ...searchText,
         pathTokens: path,
         setting: { anchor: ref.anchor, title, path },
     };
@@ -93,10 +142,16 @@ function buildSearchDocs(
     nodes: readonly ResolvedSettingsPageNode[],
     features: Readonly<Record<string, boolean>>,
     host: SettingsHost,
-    routeContext: SettingsRouteContext,
+    resolvedDynamicSubpageRoutes: ResolvedDynamicSubpageRoutes,
     scopedRouteAdmission: Readonly<{ teams: boolean; homeAdministration: boolean }>,
     declarations: readonly SettingsPageDeclaration[],
 ): SettingsPageSearchDoc[] {
+    const declarationsByPageId = new Map<SettingsPageId, SettingsPageDeclaration[]>();
+    for (const declaration of declarations) {
+        const list = declarationsByPageId.get(declaration.pageId);
+        if (list) list.push(declaration);
+        else declarationsByPageId.set(declaration.pageId, [declaration]);
+    }
     const out: SettingsPageSearchDoc[] = [];
     const visit = (items: readonly ResolvedSettingsPageNode[], ancestors: readonly string[]) => {
         for (const item of items) {
@@ -113,12 +168,22 @@ function buildSearchDocs(
                     keywords: item.keywords ?? [],
                     pathTokens: ancestors,
                 });
-                const scopedContext = (item.id === 'teams' && !scopedRouteAdmission.teams)
-                    || (item.id === 'homeAdministration' && !scopedRouteAdmission.homeAdministration)
-                    ? undefined
-                    : routeContext;
-                // A setting opens its own page, never the page's entry link.
-                out.push(...buildSettingDocs({ pageId: item.id, pageRoute: settingsRoutePathname(item.route), pageTitle: title, features, host, routeContext: scopedContext, declarations }));
+                const pageDeclarations = declarationsByPageId.get(item.id);
+                if (pageDeclarations) {
+                    const allowDynamicRoutes = !((item.id === 'teams' && !scopedRouteAdmission.teams)
+                        || (item.id === 'homeAdministration' && !scopedRouteAdmission.homeAdministration));
+                    // A setting opens its own page, never the page's entry link.
+                    out.push(...buildSettingDocs({
+                        pageId: item.id,
+                        pageRoute: settingsRoutePathname(item.route),
+                        pageTitle: title,
+                        features,
+                        host,
+                        allowDynamicRoutes,
+                        resolvedDynamicSubpageRoutes,
+                        declarations: pageDeclarations,
+                    }));
+                }
             }
 
             if (item.children) {
@@ -131,96 +196,144 @@ function buildSearchDocs(
     return out;
 }
 
-const PAGE_SEARCH_OPTIONS: IFuseOptions<SettingsPageSearchDoc> = {
-    includeScore: false,
-    includeMatches: true,
-    ignoreLocation: true,
-    // Title typo recovery allows a one-in-five edit error, not harbor -> behavior/abort.
-    threshold: 0.2,
-    keys: [
-        { name: 'title', weight: 0.6 },
-        { name: 'keywords', weight: 0.3 },
-        { name: 'pathTokens', weight: 0.2 },
-        { name: 'subtitle', weight: 0.1 },
-    ],
-};
+function areRouteParamsEqualIgnoringQuery(
+    left: Record<string, unknown> | null,
+    right: Record<string, unknown>,
+): boolean {
+    if (!left) return false;
+    if (left === right) return true;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    let leftCount = 0;
+    for (const key of leftKeys) {
+        if (key === 'q') continue;
+        leftCount += 1;
+        if (left[key] !== right[key]) return false;
+    }
+    let rightCount = 0;
+    for (const key of rightKeys) {
+        if (key === 'q') continue;
+        rightCount += 1;
+    }
+    return leftCount === rightCount;
+}
 
-/** A row's path (page › section) only breaks ties: its own label and words decide the match. */
-const SETTING_SEARCH_OPTIONS: IFuseOptions<SettingsPageSearchDoc> = {
-    ...PAGE_SEARCH_OPTIONS,
-    keys: [
-        { name: 'title', weight: 0.6 },
-        { name: 'keywords', weight: 0.3 },
-        { name: 'subtitle', weight: 0.1 },
-        { name: 'pathTokens', weight: 0.05 },
-    ],
-};
+const EMPTY_SEARCH_FEATURE_IDS: readonly FeatureId[] = [];
+const EMPTY_DECLARATIONS: readonly SettingsPageDeclaration[] = [];
 
-const SETTINGS_SEARCH_FEATURE_IDS: readonly FeatureId[] = collectDeclaredFeatureIds(SETTINGS_PAGE_DECLARATIONS)
-    .filter(featureId => !SETTINGS_PAGE_FEATURE_IDS.includes(featureId));
-
-export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog {
-    const { tree, activePageId, featureSnapshot: pageFeatures, host, routeContext, teamRouteAdmitted, homeRouteAdmitted } = useResolvedSettingsPageTree(true);
-    const searchFeatures = useSettingsPageFeatureSnapshot(SETTINGS_SEARCH_FEATURE_IDS);
-    const featureSnapshot = React.useMemo(() => ({ ...pageFeatures, ...searchFeatures }), [pageFeatures, searchFeatures]);
+export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & Readonly<{ searchRevision: number; presentationStatus: 'loading' | 'ready' | 'error' }> {
+    const [presentation, setPresentation] = React.useState(readSettingsPagePresentation);
+    const [presentationFailed, setPresentationFailed] = React.useState(false);
+    React.useEffect(() => {
+        if (presentation) return;
+        let active = true;
+        void loadSettingsPagePresentation().then(value => {
+            if (active) setPresentation(value);
+        }, error => {
+            console.warn('[settings] Search presentation could not be loaded.', error);
+            if (active) setPresentationFailed(true);
+        });
+        return () => { active = false; };
+    }, [presentation]);
+    const { tree, activePageId, featureSnapshot: pageFeatures, host, teamAdmittedServerIds, homeAdmittedServerIds } = useResolvedSettingsPageTree(true);
+    // Only the search index reads route params (route-function hrefs), so only its consumers follow them.
+    // Stabilize params ignoring search query `q` so typing in `/search` never rebuilds routeContext.
+    const pathname = usePathname();
+    const rawRouteParams = useGlobalSearchParams();
+    const prevRouteParamsRef = React.useRef<Record<string, unknown> | null>(null);
+    const routeParams = React.useMemo(() => {
+        const record = rawRouteParams as Record<string, unknown>;
+        if (areRouteParamsEqualIgnoringQuery(prevRouteParamsRef.current, record)) {
+            return prevRouteParamsRef.current!;
+        }
+        prevRouteParamsRef.current = record;
+        return record;
+    }, [rawRouteParams]);
+    const routeContext = React.useMemo<SettingsRouteContext>(() => ({ pathname: pathname ?? '/', params: routeParams }), [pathname, routeParams]);
+    const routeServerId = routeParams.serverId;
+    const teamRouteAdmitted = typeof routeServerId === 'string' && teamAdmittedServerIds.includes(routeServerId);
+    const homeRouteAdmitted = typeof routeServerId === 'string' && homeAdmittedServerIds.includes(routeServerId);
+    const searchFeatureIds = React.useMemo(() => presentation
+        ? collectDeclaredFeatureIds(presentation.SETTINGS_PAGE_DECLARATIONS).filter(featureId => !SETTINGS_PAGE_FEATURE_IDS.includes(featureId))
+        : EMPTY_SEARCH_FEATURE_IDS, [presentation]);
+    const searchDecisions = useFeatureDecisions(searchFeatureIds);
+    const prevFeatureSnapshotRef = React.useRef<Readonly<Record<string, boolean>> | null>(null);
+    const featureSnapshot = React.useMemo(() => {
+        const next: Record<string, boolean> = { ...pageFeatures };
+        for (const id of searchFeatureIds) {
+            next[id] = searchDecisions[id]?.state === 'enabled';
+        }
+        if (areBooleanMapsEqual(prevFeatureSnapshotRef.current, next)) {
+            return prevFeatureSnapshotRef.current!;
+        }
+        prevFeatureSnapshotRef.current = next;
+        return next;
+    }, [pageFeatures, searchFeatureIds, searchDecisions]);
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
+    const pluginKeyboardCommands = usePluginKeyboardCommands();
     const voiceDeclarationRevision = React.useSyncExternalStore(
         voiceSettingsDeclarationRegistry.subscribe ?? (() => () => {}),
         voiceSettingsDeclarationRegistry.getRevision ?? (() => 0),
         voiceSettingsDeclarationRegistry.getRevision ?? (() => 0),
     );
-    const voiceProviderId = storage((state) => state.settings.voice.providerId);
-    const voiceLanguageKind = storage((state) => projectConversationLanguagePreference(state.settings.voice, voiceSettingsDeclarationRegistry).kind);
-    const declarations = React.useMemo(() => getSettingsPageDeclarations(localizePluginText, storage.getState().settings), [localizePluginText, voiceDeclarationRevision, voiceProviderId, voiceLanguageKind]);
+    // A selector runs on every render and Store publish; share one subscription for voice settings
+    // and derive providerId + language kind only when voice settings or their registry change.
+    const voiceSettings = useStorage((state) => state.settings.voice, { settings: ['voice'] });
+    const voiceProviderId = voiceSettings.providerId;
+    const voiceLanguageKind = React.useMemo(() => projectConversationLanguagePreference(voiceSettings, voiceSettingsDeclarationRegistry).kind,
+        [voiceDeclarationRevision, voiceSettings]);
+    const declarations = React.useMemo(() => presentation?.getSettingsPageDeclarations(
+        localizePluginText, storage.getState().settings, pluginKeyboardCommands,
+    ) ?? EMPTY_DECLARATIONS, [presentation, localizePluginText, voiceDeclarationRevision, voiceProviderId, voiceLanguageKind, pluginKeyboardCommands]);
 
-    const searchDocs = React.useMemo(() => buildSearchDocs(tree, featureSnapshot, host, routeContext, {
+    // Only declarations with a function subpage route actually depend on routeContext.
+    // Stabilize their resolved href strings by value so typing in /search (?q=...) never
+    // rebuilds the entire settings search index when no setting destination changed.
+    const prevDynamicRoutesRef = React.useRef<ResolvedDynamicSubpageRoutes | null>(null);
+    const resolvedDynamicSubpageRoutes = React.useMemo<ResolvedDynamicSubpageRoutes>(() => {
+        const next = new Map<SettingsPageDeclaration, string | null>();
+        for (const declaration of declarations) {
+            const subpageRoute = declaration.subpage?.route;
+            if (typeof subpageRoute === 'function') {
+                next.set(declaration, subpageRoute(routeContext));
+            }
+        }
+        if (areResolvedDynamicSubpageRoutesEqual(prevDynamicRoutesRef.current, next)) {
+            return prevDynamicRoutesRef.current!;
+        }
+        prevDynamicRoutesRef.current = next;
+        return next;
+    }, [declarations, routeContext]);
+
+    const searchDocs = React.useMemo(() => buildSearchDocs(tree, featureSnapshot, host, resolvedDynamicSubpageRoutes, {
         teams: teamRouteAdmitted,
         homeAdministration: homeRouteAdmitted,
-    }, declarations), [declarations, featureSnapshot, homeRouteAdmitted, host, routeContext, teamRouteAdmitted, tree]);
+    }, declarations), [declarations, featureSnapshot, homeRouteAdmitted, host, resolvedDynamicSubpageRoutes, teamRouteAdmitted, tree]);
 
-    // Pages and rows rank in separate pools. One pool let a page with many declared rows lose to its
-    // own rows (every row's path names the page), so typing a page's name never offered the page.
-    const fuses = React.useMemo(() => ({
-        pages: new Fuse(searchDocs.filter((doc) => !doc.setting), PAGE_SEARCH_OPTIONS),
-        settings: new Fuse(searchDocs.filter((doc) => doc.setting), SETTING_SEARCH_OPTIONS),
-    }), [searchDocs]);
+    const search = React.useMemo(() => {
+        const find = createSettingsCatalogSearch(searchDocs, doc => Boolean(doc.setting));
+        return (query: string): readonly SettingsPageSearchResult[] => find(query).map(({ item, matchText }) => ({
+            id: item.id,
+            route: item.route,
+            ...(item.setting ? { setting: item.setting } : {}),
+            ...(matchText ? { matchText } : {}),
+        }));
+    }, [searchDocs]);
 
-    const search = React.useCallback((query: string): readonly SettingsPageSearchResult[] => {
-        const q = String(query ?? '').trim().toLowerCase();
-        if (!q) return [];
+    // Query dispatchers invalidate only when the catalog's actual search inputs change,
+    // not when this hook's result object is recreated by an unrelated render.
+    const searchIdentity = React.useRef({ search, revision: 0 });
+    if (searchIdentity.current.search !== search) {
+        searchIdentity.current = { search, revision: searchIdentity.current.revision + 1 };
+    }
 
-        // Literal evidence takes priority. Typo recovery may use only the displayed title,
-        // never fuzzy descriptions, keywords or locations ("harbor" -> "behavior").
-        const project = ({ item: doc, matches }: FuseResult<SettingsPageSearchDoc>, allowTitleTypo = false): SettingsPageSearchResult[] => {
-            const contains = (value: string) => value.toLowerCase().includes(q);
-            const visibleMatch = [doc.title, ...(doc.setting?.path ?? [])].some(contains);
-            const keyword = doc.keywords.find(contains);
-            const descriptionMatch = doc.subtitle.toLowerCase().indexOf(q);
-            // Prefer the explicit search word. Description-only matches begin at the hit,
-            // so a row clamp cannot hide the evidence behind a long lead or location.
-            const matchText = visibleMatch ? undefined : keyword ?? (descriptionMatch < 0 ? undefined
-                : `${descriptionMatch > 0 ? '…' : ''}${doc.subtitle.slice(descriptionMatch)}`);
-            if (!visibleMatch && !matchText && !(allowTitleTypo && matches?.some(match => match.key === 'title'))) return [];
-            return [{ id: doc.id, route: doc.route,
-                ...(doc.setting ? { setting: doc.setting } : {}),
-                ...(matchText ? { matchText } : {}) }];
-        };
-        // Pages stay first without hiding matching rows behind a shared result cap.
-        const matches = [
-            ...fuses.pages.search(q),
-            ...fuses.settings.search(q),
-        ];
-        const literalResults = matches.flatMap(result => project(result));
-        return literalResults.length > 0 ? literalResults : matches.flatMap(result => project(result, true));
-    }, [fuses]);
-
-    return {
+    const searchRevision = searchIdentity.current.revision;
+    const presentationStatus = presentation ? 'ready' : presentationFailed ? 'error' : 'loading';
+    return React.useMemo(() => ({
         tree,
         activePageId,
         search,
-    };
+        searchRevision,
+        presentationStatus,
+    }), [activePageId, presentationStatus, search, searchRevision, tree]);
 }
-
-export const __testables = {
-    flattenSettingsPageCatalog,
-};

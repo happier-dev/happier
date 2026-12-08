@@ -1,4 +1,8 @@
+import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { TokenStorage, homeAccountCredentialScope } from '@/auth/storage/tokenStorage';
 import type {
+    ScmComparisonCaptureInput,
     ScmBranchCheckoutRequest,
     ScmBranchCheckoutResponse,
     ScmBranchCreateRequest,
@@ -22,7 +26,7 @@ import type {
     ScmCommitUndoLastResponse,
     ScmDiffCommitRequest,
     ScmDiffCommitResponse,
-    ScmDiffFileRequest,
+    ScmLiveDiffFileRequest,
     ScmDiffFileResponse,
     ScmFileAtRevisionRequest,
     ScmFileReadResponse,
@@ -75,19 +79,26 @@ import type {
     ScmWorktreePruneResponse,
     ScmWorktreeRemoveRequest,
     ScmWorktreeRemoveResponse,
+    ScmWorkEvidenceReadRequest,
+    ScmWorkEvidenceReadResponse,
 } from '@happier-dev/protocol/scm';
 import { SCM_OPERATION_ERROR_CODES, ScmLogListResponseSchema, ScmHistoryEntriesResponseSchema } from '@happier-dev/protocol/scm';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
-import { getScmRpcSideEffectClass } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { getScmRpcSideEffectClass, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { scmFallbackError, type ScmRpcFailure } from './scmRpcFailure';
 import { runScmRpcWithAdmission, type ScmRpcTransportResult } from './scmRpcAdmission';
 import { invokeUiScmAction, normalizeUiScmFacadeResult } from './scmActionInvocation';
 export { assertScmResponse, scmFallbackError } from './scmRpcFailure';
 
 import { storage } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import type { ExactHomeMachineAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import {
     normalizeScmGitRepoPreferredBackend,
     resolveScmGitRepoPreferredBackendId,
@@ -96,10 +107,12 @@ import { getFirstPartyScmBackendLegacyLocalId } from '@/scm/registry/firstPartyS
 import { ScmChangeDiscardResponseSchema } from '@happier-dev/protocol/scm';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
 const SCM_DIFF_COMMIT_TIMEOUT_MS = 120_000;
 
 export type MachineScmCallOptions = Readonly<{
+    workspace?: WorkspaceScopeBase['workspace'];
     serverId?: string | null;
     accountId?: string | null;
     signal?: AbortSignal;
@@ -110,11 +123,46 @@ export type MachineScmCallOptions = Readonly<{
     onDispatched?: () => void;
 }>;
 
+/** Work reads return independent Session results; preserve transport failures for retention. */
+export async function machineScmWorkEvidenceRead(machineId: string, request: ScmWorkEvidenceReadRequest,
+    options: Pick<MachineScmCallOptions, 'serverId' | 'accountId' | 'signal'> & Readonly<{
+        exactHomeMachineAdmission?: ExactHomeMachineAdmission;
+    }>): Promise<ScmWorkEvidenceReadResponse> {
+    return machineRpcWithServerScope<ScmWorkEvidenceReadResponse, ScmWorkEvidenceReadRequest>({
+        machineId, method: RPC_METHODS.SCM_WORK_EVIDENCE_READ,
+        payload: withScmBackendPreference({ ...request, backendPreference: request.backendPreference }),
+        ...(options.serverId ? { serverId: options.serverId } : {}),
+        ...(options.accountId ? { accountId: options.accountId } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        exactHomeMachineAdmission: options.exactHomeMachineAdmission,
+        authorization: { kind: 'scm.workEvidence', sessionIds: request.sessions.map(session => session.sessionId) },
+    });
+}
+
 type MachineScmRpcRequest = Readonly<{
     cwd?: string;
     backendPreference?: unknown;
     results?: ScmDiffSummaryResultClearInput['results'];
+    projection?: ScmComparisonCaptureInput['projection'];
+    entriesPage?: ScmStatusSnapshotRequest['entriesPage'];
 }>;
+
+async function withRequesterGitIdentity<T extends MachineScmRpcRequest>(method: string, request: T, options?: MachineScmCallOptions): Promise<T> {
+    // Comparison and analysis schemas have closed operands without an author identity.
+    if (method.startsWith('scm.diffSummary.')) return request;
+    const state = storage.getState();
+    const serverId = resolveServerProfileScopeIdForIdentifier(options?.workspace?.serverId ?? options?.serverId ?? state.settingsScope?.serverId ?? '');
+    let accountId = options?.accountId ?? (state.settingsScope && areServerProfileIdentifiersEquivalent(serverId, state.settingsScope.serverId)
+        ? state.settingsScope.accountId : null);
+    if (!accountId) {
+        const profile = getServerProfileById(serverId);
+        const credentials = profile ? await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId }) : null;
+        accountId = homeAccountCredentialScope(serverId, credentials?.token)?.accountId ?? null;
+    }
+    const scope = createServerAccountScope(serverId, accountId);
+    const identity = scope ? readAccountSettingsForScope({ scope, focusedScope: state.settingsScope, focusedSettings: state.settings }).scmGitIdentity : null;
+    return identity ? { ...request, gitIdentity: identity } : request;
+}
 
 function resolveScmRpcTimeoutMs(method: string): number | undefined {
     if (method === RPC_METHODS.SCM_DIFF_COMMIT) {
@@ -154,18 +202,44 @@ export async function runMachineScmRpc<
     request: R,
     options?: MachineScmCallOptions,
 ): Promise<ScmRpcTransportResult<T>> {
-    const payload = method.startsWith('scm.diffSummary.') || requiresExplicitScmMachineTarget(method) ? request : withScmBackendPreference({
+    const workspace = options?.workspace;
+    if (workspace && !supportsManagedWorkspaceScmRpcMethod(method)) {
+        return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'The workspace does not support this SCM operation.' };
+    }
+    request = await withRequesterGitIdentity(method, request, options);
+    let payload: MachineScmRpcRequest = method.startsWith('scm.diffSummary.') || requiresExplicitScmMachineTarget(method) ? request : withScmBackendPreference({
         ...request,
         outcomeVersion: 1 as const,
         ...(method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { operationStateVersion: 1 as const } : {}),
     });
+    if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT && request.entriesPage) {
+        const machine = resolveServerScopedMachine(storage.getState(), options?.serverId, machineId);
+        if (!supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'scmStatusSnapshotPaging')) {
+            // Older daemons return the full list in one request. Preserve all other negotiated operands.
+            const { entriesPage: _entriesPage, ...unpagedPayload } = payload;
+            payload = unpagedPayload;
+        }
+    }
+    if (method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && request.projection?.limit !== undefined) {
+        const machine = resolveServerScopedMachine(storage.getState(), options?.serverId, machineId);
+        if (!supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'scmComparisonIndexPaging')) {
+            // Older capture handlers accept index/cursor/path but reject limit.
+            // Negotiate once before dispatch, preserving the pinned comparison.
+            const { limit: _limit, ...projection } = request.projection;
+            payload = { ...request, projection };
+        }
+    }
     return await runScmRpcWithAdmission<T>({
         method, request: payload,
+        describeScope: JSON.stringify([options?.workspace ?? null,
+            options?.serverId ?? storage.getState().settingsScope?.serverId,
+            options?.accountId ?? storage.getState().settingsScope?.accountId,
+            machineId, options?.authorization ?? null]),
         call: (rpcMethod, rpcPayload) => machineRpcWithServerScope<unknown, object>({
-            machineId,
+            machineId: workspace?.controller.machineId ?? machineId,
             method: rpcMethod,
-            payload: rpcPayload,
-            ...(options?.serverId ? { serverId: options.serverId } : {}),
+            payload: workspace ? ManagedWorkspaceScmRpcRequestV1Schema.parse({ v: 1, kind: 'targeted_action_rpc', target: workspace, input: rpcPayload }) : rpcPayload,
+            serverId: workspace?.serverId ?? options?.serverId ?? undefined,
             ...(options?.accountId ? { accountId: options.accountId } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
             ...(options?.authorization ? { authorization: options.authorization } : {}),
@@ -208,7 +282,7 @@ async function callMachineScmTransport<
         // Analysis/result Actions have their own closed domain responses. A failed
         // transport is an Action refusal, not a Git response for those schemas.
         return method.startsWith('scm.diffSummary.')
-            ? { ok: false, errorCode: failure.errorCode, error: failure.error }
+            ? readActionFailureEnvelope({ ...failure, ok: false, errorCode: failure.actionErrorCode ?? failure.errorCode })!
             : failure;
     }
 }
@@ -221,20 +295,23 @@ async function callMachineScm<T extends { success: boolean; error?: string; erro
 ): Promise<T | ScmRpcFailure> {
     // Passive snapshot/diff observations retain the transport's cancellation contract.
     // Intentional effects and PR draft preparation enter the shared Action owner.
-    if (getScmRpcSideEffectClass(method) === 'read' && method !== RPC_METHODS.SCM_PULL_REQUEST_OPEN_COMPOSE) {
+    const workspace = options?.workspace;
+    if ((workspace && !supportsManagedWorkspaceScmRpcMethod(method))
+        || (getScmRpcSideEffectClass(method) === 'read' && method !== RPC_METHODS.SCM_PULL_REQUEST_OPEN_COMPOSE)) {
         return normalizeUiScmFacadeResult<T>(await callMachineScmTransport<T, R>(machineId, method, request, options));
     }
+    request = await withRequesterGitIdentity(method, request, options);
     const actionId = ActionIdSchema.parse(method);
     const schema = getActionSpec(actionId).outputSchema;
     if (!schema) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'The SCM Action has no result contract.' };
-    const result: unknown = await invokeUiScmAction({ actionId, input: request, schema,
+    const result: unknown = await invokeUiScmAction({ actionId, input: workspace ? { ...request, workspace } : request, schema,
+        confirmed: options?.confirmedByPerson ? true : undefined,
         ...(options?.onDispatched ? { onDispatched: options.onDispatched } : {}),
         context: { externalActionTarget: { kind: 'machine', machineId },
             ...(options?.authorization?.kind === 'session.write' ? { defaultSessionId: options.authorization.sessionId } : {}),
             ...(options?.serverId ? { serverId: options.serverId } : {}),
             ...(options?.accountId ? { expectedAccountId: options.accountId } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
-            ...(options?.confirmedByPerson ? { presentUserConfirmation: { actionId } } : {}),
         } });
     return normalizeUiScmFacadeResult<T>(result);
 }
@@ -249,10 +326,10 @@ export async function machineScmStatusSnapshot(
 
 export async function machineScmDiffFile(
     machineId: string,
-    request: ScmDiffFileRequest,
+    request: ScmLiveDiffFileRequest,
     options?: MachineScmCallOptions,
 ): Promise<ScmDiffFileResponse | ScmRpcFailure> {
-    return await callMachineScm<ScmDiffFileResponse, ScmDiffFileRequest>(machineId, RPC_METHODS.SCM_DIFF_FILE, request, options);
+    return await callMachineScm<ScmDiffFileResponse, ScmLiveDiffFileRequest>(machineId, RPC_METHODS.SCM_DIFF_FILE, request, options);
 }
 
 export async function machineScmDiffCommit(
@@ -303,6 +380,13 @@ export async function machineScmCommitUndoLast(
     return await callMachineScm<ScmCommitUndoLastResponse, ScmCommitUndoLastRequest>(machineId, RPC_METHODS.SCM_COMMIT_UNDO_LAST, request, options);
 }
 
+function parseScmReadResponse<T extends { success: boolean }>(
+    response: T | ScmRpcFailure,
+    schema: Readonly<{ parse: (value: unknown) => T }>,
+): T | ScmRpcFailure {
+    return response.success === false ? response : schema.parse(response);
+}
+
 export async function machineScmLogList(
     machineId: string,
     request: ScmLogListRequest,
@@ -314,7 +398,7 @@ export async function machineScmLogList(
         request,
         options,
     );
-    return ScmLogListResponseSchema.parse(response);
+    return parseScmReadResponse(response, ScmLogListResponseSchema);
 }
 
 export async function machineScmHistoryEntries(
@@ -322,9 +406,9 @@ export async function machineScmHistoryEntries(
     request: ScmHistoryEntriesRequest,
     options?: MachineScmCallOptions,
 ): Promise<ScmHistoryEntriesResponse | ScmRpcFailure> {
-    return ScmHistoryEntriesResponseSchema.parse(await callMachineScm<ScmHistoryEntriesResponse, ScmHistoryEntriesRequest>(
+    return parseScmReadResponse(await callMachineScm<ScmHistoryEntriesResponse, ScmHistoryEntriesRequest>(
         machineId, RPC_METHODS.SCM_HISTORY_ENTRIES, request, options,
-    ));
+    ), ScmHistoryEntriesResponseSchema);
 }
 
 export async function machineScmCommitBackout(

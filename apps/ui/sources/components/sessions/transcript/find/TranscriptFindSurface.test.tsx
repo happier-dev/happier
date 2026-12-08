@@ -10,6 +10,7 @@ import { executeFindAction, registerFindActionRuntime } from '@/keyboard/findAct
 import { createFindSurfaceRegistry } from '@/keyboard/findSurfaceRegistry';
 import { NO_KEYBOARD_SHORTCUT_LABELS } from '@/keyboard/shortcutLabels';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { createReadOnlySessionTranscriptSource } from '../source/readOnlySessionTranscriptSource';
 import type { TranscriptJumpResult, TranscriptJumpTarget } from '../viewport/jump/transcriptJumpTargetTypes';
 import { TranscriptFindSurface } from './TranscriptFindSurface';
@@ -17,10 +18,46 @@ import { revealTranscriptFindMatch } from './revealTranscriptFindMatch';
 import { createTranscriptFindModel, type TranscriptFindCorpus } from './useTranscriptFind';
 import { buildChatListItems } from '../../chatListItems';
 import { OlderLoadRetryOverlay } from '../OlderLoadRetryOverlay';
+import { createTestSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
+import { loadMoreReviewRunComments, loadReviewRunComments, resetReviewRunCommentsForTests } from '@/sync/domains/reviews/comments/reviewRunComments';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 afterEach(standardCleanup);
+afterEach(resetReviewRunCommentsForTests);
+
+it('keeps Find coverage partial until the shared Review comment window is complete', async () => {
+    const scope = { serverId: 'find-review-home', accountId: 'reader' };
+    const target = { scope, sessionId: 'find-review-session', runId: 'find-review-run' };
+    const message: Message = { kind: 'agent-text', id: 'find-review-message', localId: null, createdAt: 1,
+        text: '', meta: { happier: { kind: 'review_findings.v2', payload: {
+            runRef: { runId: target.runId, callId: 'call', backendId: 'claude', retentionPolicy: 'resumable' },
+            summary: 'needle', overviewMarkdown: 'needle', generatedAtMs: 1, findings: [], questions: [], assumptions: [],
+        } } } };
+    const source = createTestSessionTranscriptSource({ sessionId: target.sessionId, serverId: scope.serverId,
+        messages: [message], authorship: { viewerScope: scope, hasOtherNamedCollaborator: false } });
+    const items = buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] });
+    let corpus: TranscriptFindCorpus = { messages: [message], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false } };
+    const model = createTranscriptFindModel({ readCorpus: () => corpus, loadPage: null,
+        jumpToTarget: async target => ({ status: 'scrolled', target }), reveal: async () => {} });
+    await loadReviewRunComments({ ...target, execute: async () => ({ items: [], cursor: null }) });
+    model.open(); model.setQuery('needle');
+    const screen = await renderScreen(<TranscriptFindSurface model={model} source={source}
+        sessionId={target.sessionId} serverId={scope.serverId} viewportRef={React.createRef()}
+        items={items} loadedMessages={[]} publishCorpus={next => { corpus = next; }} measureMessage={() => null} contentHeight={0}>
+        <View />
+    </TranscriptFindSurface>);
+    try {
+        expect(model.status).toMatchObject({ kind: 'results', coverage: 'complete' });
+        await act(async () => { await loadReviewRunComments({ ...target, execute: async () => ({ items: [], cursor: 'next' }) }); });
+        expect(model.status).toMatchObject({ kind: 'results', coverage: 'loaded' });
+        await act(async () => { await expect(loadMoreReviewRunComments({ ...target,
+            execute: async () => { throw new Error('offline'); } })).rejects.toThrow('review_run_comments_unavailable'); });
+        expect(model.status).toMatchObject({ kind: 'results', coverage: 'partialErrors' });
+        await act(async () => { await loadMoreReviewRunComments({ ...target, execute: async () => ({ items: [], cursor: null }) }); });
+        expect(model.status).toMatchObject({ kind: 'results', coverage: 'complete' });
+    } finally { await screen.unmount(); model.dispose(); }
+});
 
 describe('transcript Find surface registration', () => {
     it('withdraws addressed Find while retained ineligible and resumes its real controller when eligible again', async () => {
@@ -64,29 +101,41 @@ describe('transcript Find surface registration', () => {
         const release = registerFindActionRuntime(registry);
         const keyboard: KeyboardShortcutContextSnapshot = {
             registration: {
-                find: registry, refreshFindAvailability() {}, registerHandlers: () => () => {},
-                executeCommand: () => false, submitFindInput: () => false,
+                find: registry,
+                refreshFindAvailability() {},
+                registerHandlers: () => () => {},
+                registerGesture: () => () => {},
+                executeCommand: () => false,
+                isCommandAvailable: () => false,
+                submitFindInput: () => false,
+                inspectNextKey() {},
+                beginKeyRecording: () => () => {},
+                labels: { getState: () => NO_KEYBOARD_SHORTCUT_LABELS, subscribe: () => () => {} },
+                hintsShown: { getState: () => false, subscribe: () => () => {} },
             },
-            labels: NO_KEYBOARD_SHORTCUT_LABELS,
         };
         const viewportRef = React.createRef<React.ElementRef<typeof View>>();
         const publishCorpus = (next: TranscriptFindCorpus) => { corpus = next; };
         const measureMessage = () => null;
-        function SourceSurface({ focused }: Readonly<{ focused: boolean }>) {
+        function SourceSurface() {
             const ids = source.useMessageIdsOldestFirst();
             const byId = source.useMessagesById();
             const items = React.useMemo(() => buildChatListItems({
                 messageIdsOldestFirst: ids, messagesById: byId, pendingMessages: [],
             }), [ids, byId]);
             return <TranscriptFindSurface model={model} source={source} sessionId="session" serverId="home"
-                focused={focused} viewportRef={viewportRef} items={items} loadedMessages={[]}
+                viewportRef={viewportRef} items={items} loadedMessages={[]}
                 publishCorpus={publishCorpus} measureMessage={measureMessage} contentHeight={0}>
                 <View testID="retained-transcript" />
             </TranscriptFindSurface>;
         }
         const render = (eligible: boolean, focused = true) => <KeyboardShortcutContextBridge snapshot={keyboard}>
             <PluginSurfaceFocusEligibilityProvider active={eligible}>
-                <SourceSurface focused={focused} />
+                {/* The hosting tab's own focus, from its destination owner. */}
+                <DestinationInstanceHost tabId="transcript" ref={{ kind: 'project', params: { workspaceRefId: 'project-a' } }}
+                    pathname="/projects/project-a" focused={focused} visible navigation={{ push() {}, replace() {}, back() {} }}>
+                    <SourceSurface />
+                </DestinationInstanceHost>
             </PluginSurfaceFocusEligibilityProvider>
         </KeyboardShortcutContextBridge>;
         const execute = (input: unknown) => executeFindAction({
@@ -175,7 +224,7 @@ describe('transcript older-load failure notice beside Find', () => {
         const retryOlder = vi.fn();
         const viewportRef = React.createRef<React.ElementRef<typeof View>>();
         const screen = await renderScreen(<TranscriptFindSurface model={model} source={source} sessionId="session"
-            serverId="home" focused={false} viewportRef={viewportRef} items={[]} loadedMessages={[]}
+            serverId="home" viewportRef={viewportRef} items={[]} loadedMessages={[]}
             publishCorpus={() => {}} measureMessage={() => null} contentHeight={0}
             olderLoadFailed onRetryOlderLoad={retryOlder}>
             <OlderLoadRetryOverlay onRetry={retryOlder} />

@@ -17,6 +17,39 @@ function nativeSpec(id: string) {
 }
 
 describe('native computer Action contracts', () => {
+  it('keeps clipboard text private in live invocations on UI and automation surfaces', () => {
+    for (const id of ['computer.clipboard.read', 'computer.clipboard.write']) {
+      const spec = nativeSpec(id);
+      expect(spec.requiredAuthority).toBe('account_automation');
+      expect(spec.approvalInputCustody).toBe('live_only');
+      expect(spec.approvalResultCustody).toBe('live_only');
+      expect(spec.surfaces).toMatchObject({ ui: true, agent: true, mcp: true, api: true, plugin: true });
+    }
+  });
+  it('admits provider-bound input through the existing computer.input Action', () => {
+    const schema = nativeSpec('computer.input').inputSchema;
+    const input = { machineId: 'machine_1', target, captureId: 'capture_1', provider: 'agent-desktop' };
+    for (const operation of [
+      { kind: 'element', elementId: 'element_1', action: 'click' },
+      { kind: 'element', elementId: 'element_1', action: 'set_value', value: '' },
+      { kind: 'drag', fromX: 1, fromY: 2, toX: 3, toY: 4 },
+      { kind: 'wheel', x: 1, y: 2, deltaX: 0, deltaY: -20 },
+    ]) expect(schema.safeParse({ ...input, operation }).success).toBe(true);
+    expect(schema.safeParse({ ...input, operation: { kind: 'element', elementId: 'element_1', action: 'set_value' } }).success).toBe(false);
+    expect(schema.safeParse({ ...input, operation: { kind: 'element', elementId: 'element_1', action: 'click', value: 'unexpected' } }).success).toBe(false);
+    expect(schema.safeParse({ ...input, provider: 'unknown', operation: { kind: 'type', text: 'hello' } }).success).toBe(false);
+  });
+
+  it('preserves opaque native window ids and the producing provider on observations', () => {
+    const opaqueTarget = { ...target, windowId: 'atspi::bus:/window/1' };
+    expect(nativeSpec('computer.capture').inputSchema.safeParse({ machineId: 'machine_1', target: opaqueTarget, provider: 'agent-desktop' }).success).toBe(true);
+    const query = { status: 'queried', target: opaqueTarget, sourceId: 'source_1', provider: 'agent-desktop', captureId: 'capture_1',
+      accessibility: { status: 'complete', nodes: [{ id: 'element_1', role: 'button' }] } };
+    expect(nativeSpec('computer.query').outputSchema.safeParse(query).success).toBe(true);
+    const { provider: _provider, ...oldObservation } = query;
+    expect(nativeSpec('computer.query').outputSchema.safeParse(oldObservation).success).toBe(true);
+  });
+
   it('resolves omitted selection access to use while preserving explicit see and use', () => {
     const request = { machineId: 'machine_1', target };
     expect(resolveComputerAccess(ComputerTargetSelectRequestV1Schema.parse(request).access)).toBe('use');
@@ -139,6 +172,9 @@ describe('native computer Action contracts', () => {
     };
     const outputSchema = nativeSpec('computer.capture').outputSchema;
     expect(outputSchema.safeParse(output).success).toBe(true);
+    const { media: _media, ...capture } = output;
+    expect(outputSchema.safeParse({ ...capture, frame: { mimeType: 'image/png', base64: 'cG5n' } }).success).toBe(true);
+    expect(outputSchema.safeParse({ ...output, frame: { mimeType: 'image/png', base64: 'cG5n' } }).success).toBe(false);
     expect(outputSchema.safeParse({ ...output, media: { ...output.media, base64: 'unsafe' } }).success).toBe(false);
     const { file: _file, ...metadataOnly } = output.media;
     expect(outputSchema.safeParse({ ...output, media: metadataOnly }).success).toBe(false);

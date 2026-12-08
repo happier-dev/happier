@@ -1,16 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 import { peekTempData, storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { SessionAuthoringExecutionTargetV2Schema } from '@happier-dev/protocol';
+import { SessionAuthoringExecutionTargetV2Schema } from '@happier-dev/protocol/sessions/authoring/fieldCatalog';
 
 import {
     buildNewSessionPickerFallbackHref,
     pickNewSessionRouteParams,
     resolveNewSessionPickerReturnRouteKey,
     setNewSessionPickerReturnParams,
+    completeNewSessionPickerReturn,
 } from './setNewSessionPickerReturnParams';
 
 describe('pickNewSessionRouteParams', () => {
+    it('preserves the embedded host identity across nested picker routes', () => {
+        expect(pickNewSessionRouteParams({ newSessionHostDraftId: 'host-draft', unrelated: 'drop' }))
+            .toEqual({ newSessionHostDraftId: 'host-draft' });
+    });
     it('preserves a no-folder choice on the pushed folder picker round trip', () => {
         expect(pickNewSessionRouteParams({ directoryKind: 'managed', directory: undefined }))
             .toEqual({ directoryKind: 'managed' });
@@ -46,6 +51,30 @@ describe('buildNewSessionPickerFallbackHref', () => {
 });
 
 describe('resolveNewSessionPickerReturnRouteKey', () => {
+    it('does not mistake Add pages carrying the composer draft for the composer', () => {
+        expect(resolveNewSessionPickerReturnRouteKey({ index: 3, routes: [
+            { key: 'composer', name: 'new/index', params: { draftId: 'original' } },
+            { key: 'picker', name: 'new/pick/machine', params: { draftId: 'original' } },
+            { key: 'add', name: 'settings/machines/add', params: { draftId: 'original' } },
+            { key: 'pair', name: 'settings/machines/add', params: { draftId: 'original', path: 'pair' } },
+        ] })).toBe('composer');
+    });
+    it('applies the joined machine to the original route and unwinds the entire Add flow', () => {
+        const dispatch = vi.fn();
+        const replace = vi.fn();
+        completeNewSessionPickerReturn({ navigation: { dispatch, getState: () => ({ index: 3, routes: [
+            { key: 'home', name: 'index' },
+            { key: 'composer', name: 'new/index', params: { draftId: 'original' } },
+            { key: 'add', name: 'settings/machines/add', params: { draftId: 'original' } },
+            { key: 'pair', name: 'settings/machines/add', params: { draftId: 'original', path: 'pair' } },
+        ] }) }, router: { replace }, currentParams: { draftId: 'original' },
+            routeParams: { machineId: 'joined' } });
+        expect(dispatch.mock.calls).toEqual([
+            [{ type: 'SET_PARAMS', source: 'composer', payload: { params: { machineId: 'joined' } } }],
+            [{ type: 'POP', payload: { count: 2 } }],
+        ]);
+        expect(replace).not.toHaveBeenCalled();
+    });
     it('recognizes a route carrying only the exact new-session draft identity', () => {
         expect(resolveNewSessionPickerReturnRouteKey({
             index: 2,
@@ -123,7 +152,58 @@ describe('resolveNewSessionPickerReturnRouteKey', () => {
 });
 
 describe('setNewSessionPickerReturnParams', () => {
-    it('returns reviewed managed intent through the existing one-shot draft channel', () => {
+    it('preserves one allowlisted prompt offer through picker return without granting a permission mode', () => {
+        const replace = vi.fn();
+        const dispatch = vi.fn();
+        setNewSessionPickerReturnParams({
+            navigation: { dispatch, getState: () => undefined },
+            router: { replace },
+            currentParams: {
+                draftId: 'original', prompt: ' hello ', engine: 'codex', model: 'model-a',
+                modelId: 'alias-model', repo: 'org/repo', pr: '42', permissionMode: 'bypassPermissions',
+            },
+            routeParams: { machineId: 'chosen' },
+        });
+        expect(replace).toHaveBeenCalledWith({ pathname: '/new', params: {
+            draftId: 'original', prompt: ' hello ', engine: 'codex', model: 'model-a',
+            project: 'org/repo', pr: '42', machineId: 'chosen',
+        } });
+    });
+    it('returns a picker result to its live embedded host before considering a stacked /new route', () => {
+        const dispatch = vi.fn();
+        const replace = vi.fn();
+        const returnToHost = vi.fn(() => true);
+        const result = setNewSessionPickerReturnParams({
+            navigation: { dispatch, getState: () => ({ index: 1, routes: [
+                { key: 'old-new', name: '(app)/new/index' },
+                { key: 'picker', name: '(app)/new/pick/profile-edit' },
+            ] }) },
+            router: { replace },
+            currentParams: { newSessionHostDraftId: 'host-draft' },
+            routeParams: { profileId: 'saved-profile' },
+            returnToHost,
+        });
+        expect(result).toBe('dispatch');
+        expect(returnToHost).toHaveBeenCalledWith('host-draft', { profileId: 'saved-profile' });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(replace).not.toHaveBeenCalled();
+    });
+    it('retains the route fallback when the embedded draft is no longer hosted', () => {
+        const replace = vi.fn();
+        const returnToHost = vi.fn(() => false);
+        const result = setNewSessionPickerReturnParams({
+            navigation: { dispatch: vi.fn(), getState: () => ({ routes: [] }) },
+            router: { replace },
+            currentParams: { newSessionHostDraftId: 'retired-draft', draftId: 'retired-draft' },
+            routeParams: { profileId: 'saved-profile' },
+            returnToHost,
+        });
+        expect(result).toBe('replace');
+        expect(replace).toHaveBeenCalledWith({ pathname: '/new', params: {
+            newSessionHostDraftId: 'retired-draft', draftId: 'retired-draft', profileId: 'saved-profile',
+        } });
+    });
+    it.each([false, true])('returns reviewed managed intent through the existing one-shot draft channel (send: %s)', send => {
         const selection = createManagedMachineSelectionDraft({ selection: { kind: 'preset', homeId: 'srv_home', id: 'recipe', revision: 3 },
             receipt: { controller: { machineId: 'controller', installationId: 'installation' },
                 launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Work', choices: {} },
@@ -135,10 +215,10 @@ describe('setNewSessionPickerReturnParams', () => {
         setNewSessionPickerReturnParams({ navigation: { dispatch, getState: () => ({ index: 1, routes: [
             { key: 'composer', name: '(app)/new/index' }, { key: 'picker', name: '(app)/new/pick/machine' },
         ] }) }, router: { replace: vi.fn() }, currentParams: { dataId }, routeParams: { machineId: undefined, spawnServerId: 'home' },
-            managedMachineSelection: selection });
+            managedMachineSelection: selection, managedMachineUseOptions: { send } });
         const returnedDataId = dispatch.mock.calls[0][0].payload.params.dataId as string;
         expect(peekTempData<NewSessionData>(returnedDataId)).toEqual(expect.objectContaining({
-            prompt: 'Keep my prompt', executionTarget: null, managedMachineSelection: selection,
+            prompt: 'Keep my prompt', executionTarget: null, managedMachineSelection: selection, managedMachineUseOptions: { send },
         }));
         expect(peekTempData<NewSessionData>(returnedDataId)?.machineId).toBeUndefined();
         const temporaryTarget = SessionAuthoringExecutionTargetV2Schema.parse({
@@ -152,6 +232,7 @@ describe('setNewSessionPickerReturnParams', () => {
         expect(peekTempData<NewSessionData>(temporaryDataId)).toEqual(expect.objectContaining({
             prompt: 'Keep my prompt', executionTarget: temporaryTarget, managedMachineSelection: null,
         }));
+        expect(peekTempData<NewSessionData>(temporaryDataId)?.managedMachineUseOptions).toBeUndefined();
         setNewSessionPickerReturnParams({ navigation: { dispatch, getState: () => ({ index: 1, routes: [
             { key: 'composer', name: '(app)/new/index' }, { key: 'picker', name: '(app)/new/pick/machine' },
         ] }) }, router: { replace: vi.fn() }, currentParams: { dataId: returnedDataId }, routeParams: { machineId: 'chosen' },
@@ -538,5 +619,24 @@ describe('setNewSessionPickerReturnParams', () => {
                 machineId: 'm1',
             },
         });
+    });
+});
+
+describe('completeNewSessionPickerReturn to a docked composer from a pane', () => {
+    it('steps the pane back once when the picker lives in the pane history, not a navigator stack (#5)', () => {
+        // Live shape (13:33Z, 14:02Z): Add hosted in a workspace pane sees only the root stack.
+        const hostParams: Record<string, unknown> = { draftId: 'original' };
+        const dispatch = vi.fn();
+        const back = vi.fn();
+        const add = { draftId: 'original', newSessionHostDraftId: 'original' };
+        completeNewSessionPickerReturn({
+            navigation: { dispatch, getState: () => ({ index: 0, routes: [{ key: 'root', name: '__root' }] }) },
+            router: { replace: vi.fn(), back }, currentParams: add,
+            returnToHost: (id, patch) => { if (id !== 'original') return false; Object.assign(hostParams, patch); return true; },
+            routeParams: { machineId: 'joined', spawnServerId: 'home' },
+        });
+        expect(hostParams).toMatchObject({ machineId: 'joined', spawnServerId: 'home' });
+        expect(back).toHaveBeenCalledOnce();
+        expect(dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'POP' }));
     });
 });

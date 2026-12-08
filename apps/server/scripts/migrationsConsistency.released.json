@@ -1,6 +1,6 @@
 {
-  "tag": "server-v0.2.12",
-  "commit": "a357c65536ba89669422977d6f7daf9aa0d17e73",
+  "tag": "server-v0.2.28-preview.1",
+  "commit": "690e7b6040c3108d27ebfd71a800ac4ce4f23d5f",
   "providers": {
     "postgres": {
       "20250713002718_initial": "afe7b15d5c7580c37fb167a46b53841fe084c16833986be9ac7326a4483e67ff",
@@ -96,7 +96,21 @@
       "20260810200000_expand_session_turn_anchor_projection": "61b449cd41d001b34111f53d67857787490dfc095d2d7caaf94c9efef8ee4920",
       "20260816230000_add_manual_automation_triggers": "04b6ce09ffc355830b3d13d02d97bc1d08c44318514b935284f6cc43517064d2",
       "20260819120000_add_session_attention_standing": "d52698b47e9653195b61fdfee48ba7370e4a010e1e97395ca9d9abb1602f4a3b",
-      "20260902120000_add_pending_activation_authorization": "0b8cd58235e051555ea0e263c76329fe97a758fbd5dcb60c5e8c8232968f8b16"
+      "20260902120000_add_pending_activation_authorization": "0b8cd58235e051555ea0e263c76329fe97a758fbd5dcb60c5e8c8232968f8b16",
+      "20260907190000_add_session_attention_reminder": "403d9b8def226343f9b8513e4a4819c673e1b9f2f991f64262396da4a97ef208",
+      "20261017120000_add_auth_credential_reader_support": "38f485afae621a6d04f6eb97a5a021fde4166d85902b7679fc96e8f957eddaea",
+      "20261026150000_add_session_appearance": "b3330128c07c4898d359697cdf1055f054e3864a2dfcb087410d2800b7862933",
+      "20261122100000_add_android_action_presentation": "5310f834471bb674850a5e2a9594186096891c3a703d77234affce41e7ed31b6",
+      "20261126120000_add_account_plan_state": "231af293006efaf66181e1eb3a91a73e570080d8499a54eba23fa7cc01513247",
+      "20261126120000_add_session_cloud_copy_left_at": "20f25e546f84dde9a78199665748dbc1e41c7405200ef34b2fd46856e72b3212",
+      "20261126130000_add_supporter_record": "36e2b9904feacfdd76b62c1dd741261d2b6085d82a46a9c64469f2994d151460",
+      "20261127110000_add_supporter_public_profile": "aecc1d4a71bdba425d4191c96feca96cad98dbbfee55e4192cbb96cb3135d9ae",
+      "20261127130000_add_supporter_recurring_since": "2a7fab2bea87dd9d8e20426fc8db425d1e59b316b1776349df7ddf8a707a0b2e",
+      "20261127131000_add_supporter_discord_user_id": "86451e7c26dfe48d4a92bd0ce0908f386f1d51e10ea9c71e3481fad6abb9b07e",
+      "20261129160000_add_supporter_contributor": "9d5c4cacd63183972bb4d513f0916ca43d5273d7d5df46e37f8d8f6be32443e2",
+      "20261129170000_add_supporter_public_name_source": "0bec5bfa2e1d8063c2906f1f48d490360c6527c2c7ed72e96eeef677a802563e",
+      "20261130100000_separate_contributor_record": "9e1da8c1306787421a6f5cb131b59fcd4ff3339501168932bc624f582510cd31",
+      "20261201170000_add_contributor_code": "cceba780258cd42bfed2a2ce34ab0811c31aba9ecfb97213e67bdec191622235"
     },
     "mysql": {
       "20260202164738_baseline": "43acc0c69503fb04c0135cddd14cb256d53a2afc6bce02fb8fbbe56d2d393940",
@@ -149,7 +163,21 @@
       "20260810200000_expand_session_turn_anchor_projection": "27205c5b6ebdd75be9b41d66a9db30faffaa355d6cd8afd29817e29905e2c684",
       "20260816230000_add_manual_automation_triggers": "00017d5b436d73d86361ac00c60b8b125eeee280aba5b269fc4fb12b562c9007",
       "20260819120000_add_session_attention_standing": "59fd809b5b6e06f7967c507a4a43f0621123f2a51bc869bf2330d90824a078f2",
-      "20260902120000_add_pending_activation_authorization": "8eee9bbe73b27e7182eb92162f34b5157e8870975e030e46fa9555beee6637d2"
+      "20260902120000_add_pending_activation_authorization": "8eee9bbe73b27e7182eb92162f34b5157e8870975e030e46fa9555beee6637d2",
+      "20260907190000_add_session_attention_reminder": "67ad1551c8eaf56e12da86b0c1d48019b9a10335b809a87c016790c07f01ae95",
+      "20261017120000_add_auth_credential_reader_support": "dcc70a3965fad6661b22f4aaf1a7f77264639daecc1cc3654ddac341a52377ed",
+      "20261026150000_add_session_appearance": "5a54dcab835408281f17c60261ac365456e73dac563cf220deb99031354c9417",
+      "20261122100000_add_android_action_presentation": "46809077efab6bd845f37e9cd7bda26a9effb9d901bc7b53e03e87ea29df327b",
+      "20261126120000_add_account_plan_state": "d0fd50037a6ae5189e1882f57a64f3e0a591f5b376b53cd8d8c159cfb0764884",
+      "20261126120000_add_session_cloud_copy_left_at": "1a81a4684899dd8e2f8fa8f048c943a5263231cb377628f84368881fcf5b3b48",
+      "20261126130000_add_supporter_record": "3fe155a5573cb59e8fbda0c5384d16e1f15d15509e6d331de5e8e13bfc75c100",
+      "20261127110000_add_supporter_public_profile": "a79cada896c120198d9c1b962b61550c3ac6b83f3b7775506e41c9cb45675b3e",
+      "20261127130000_add_supporter_recurring_since": "67b12ac80fa7756cd0580c35513761d96ac216eb8003542e00edecea6157ba4d",
+      "20261127131000_add_supporter_discord_user_id": "9502ee1611062b49673f56c2ee4b1a3d78d9c624a9ae4ce977c1244c27a4b317",
+      "20261129160000_add_supporter_contributor": "e2b06fb9be3c5a2295a55c5967f24489d29b836980b7944d6e335ee32547a447",
+      "20261129170000_add_supporter_public_name_source": "cd7224aa64ae91205bb3177fe29d6e03a62b856125c0948b2c39513d877cdaf8",
+      "20261130100000_separate_contributor_record": "5e933f140f3a3aea4c53932525deb4f389f3a01c0238e2173884e85d3d5ed6aa",
+      "20261201170000_add_contributor_code": "caee804782ed56342bfeba7a6a888589444165b0824a99f7796fb5924c937b7e"
     },
     "sqlite": {
       "20260122190000_baseline": "d0dd6a34526966ce31e7db61bea10f0ef90bfd0a0a8af9eac99dcda07cf99654",
@@ -204,7 +232,21 @@
       "20260810200000_expand_session_turn_anchor_projection": "bdff283cb5b67b496dc4d08567a366f1003b197653171be4dc2a84bc1b1ed833",
       "20260816230000_add_manual_automation_triggers": "023a3b2d63ef4c40007818014b2666f8d4937091009c518920efbf71e59d3e9d",
       "20260819120000_add_session_attention_standing": "4b66804884cad73d8dda8dec35a876d649f4cca8e0be3953e983b22135e6970d",
-      "20260902120000_add_pending_activation_authorization": "0da507ac331cf53aa49fd61590a1f1ecd6689de44a1407931adfb59777e83aaf"
+      "20260902120000_add_pending_activation_authorization": "0da507ac331cf53aa49fd61590a1f1ecd6689de44a1407931adfb59777e83aaf",
+      "20260907190000_add_session_attention_reminder": "50eac4f35ea2b6ccac05857d68158994af51045485a3d7923ce7e230659656ff",
+      "20261017120000_add_auth_credential_reader_support": "38f485afae621a6d04f6eb97a5a021fde4166d85902b7679fc96e8f957eddaea",
+      "20261026150000_add_session_appearance": "df197d72b52201109ec3025d86b03b6cdd34272406793f94788e9c3b7206366d",
+      "20261122100000_add_android_action_presentation": "5310f834471bb674850a5e2a9594186096891c3a703d77234affce41e7ed31b6",
+      "20261126120000_add_account_plan_state": "3be9d97d62901e6e390ab195a8d7374a4f09ef607e65b46ef138291d9714aa4e",
+      "20261126120000_add_session_cloud_copy_left_at": "05b7b7d5e3def5a10184fbe07f6523471db0875650a4a8158aa5eedf9eee5879",
+      "20261126130000_add_supporter_record": "8ec5a103859e88de0d35f961209371e04fe435fae778a84ed8b7697734f77dea",
+      "20261127110000_add_supporter_public_profile": "aecc1d4a71bdba425d4191c96feca96cad98dbbfee55e4192cbb96cb3135d9ae",
+      "20261127130000_add_supporter_recurring_since": "700c56134266332f17434dc991602f9a171a471985e76a29bace590c26b609ee",
+      "20261127131000_add_supporter_discord_user_id": "86451e7c26dfe48d4a92bd0ce0908f386f1d51e10ea9c71e3481fad6abb9b07e",
+      "20261129160000_add_supporter_contributor": "9d5c4cacd63183972bb4d513f0916ca43d5273d7d5df46e37f8d8f6be32443e2",
+      "20261129170000_add_supporter_public_name_source": "0bec5bfa2e1d8063c2906f1f48d490360c6527c2c7ed72e96eeef677a802563e",
+      "20261130100000_separate_contributor_record": "abfed6fcc4dcc89b79ddcb7f927bae005802d66e0f85f7af23b46702ae986beb",
+      "20261201170000_add_contributor_code": "fcf11e29c591679ab5c58292af9153d5f71c8058029394c6508ccb4e69201a0c"
     }
   }
 }

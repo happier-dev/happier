@@ -14,17 +14,20 @@ import {
 import { resolveUploadRelativePath } from '@/sync/domains/transfers/uploadRelativePath';
 import { resolveLocalUploadSourceSizeBytes } from '@/sync/runtime/files/localUploadSourceReader';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { createNativeCacheFileSink, shareNativeCacheFile, type NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
-import { createWebDownloadFileSink, type WebDownloadFileSink } from './webDownloadFileSink';
+import { shareNativeCacheFile, type NativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileSink';
+import { type WebDownloadFileSink } from './webDownloadFileSink';
+import { createPlatformDownloadFileSink } from '@/sync/runtime/files/platformDownloadFileSink';
 import { resolveWebDownloadMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
 import { desktopHostKind, invokeDesktopHost } from '@/utils/platform/desktopHost';
-import { createDesktopDownloadFileSink, openInDefaultApp } from '@/sync/runtime/files/openInDefaultApp';
-import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
-import { sanitizeFileUriSegment } from '@/sync/runtime/files/fileUriPath';
+import { openInDefaultApp } from '@/sync/runtime/files/openInDefaultApp';
+import { canOpenFileInDefaultApp, opensInBrowserTab, saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
+import { openWebFileInTab } from '@/sync/runtime/files/openWebFileInTab';
+import { Modal } from '@/modal';
+import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { resolveWorkspaceFileDownloadSource, type WorkspaceFileCachedContent } from './workspaceFileDownloadSource';
 export type { WorkspaceFileCachedContent } from './workspaceFileDownloadSource';
 
@@ -332,6 +335,15 @@ async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEnt
 
 type NativeDownloadSink = NativeCacheFileSink;
 
+function offerBlockedWebFileTab(open: () => boolean): void {
+    Modal.alert(t('files.viewer.openInNewTabReady'), undefined, [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('files.viewer.openInNewTab'), onPress: () => {
+            if (!open()) Modal.alert(t('common.error'), t('files.viewer.openInNewTabBlocked'));
+        } },
+    ]);
+}
+
 export function useWorkspaceFileTransfers(params: Readonly<{
     workspaceScope: WorkspaceScopeBase | null;
     maxConcurrentUploads?: number;
@@ -355,7 +367,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
     } = params;
     const stableWorkspaceScope = React.useMemo(
         () => workspaceScope,
-        [workspaceScope?.machineId, workspaceScope?.rootPath, workspaceScope?.serverId],
+        [workspaceScope?.machineId, workspaceScope?.rootPath, workspaceScope?.serverId, workspaceScope?.workspace],
     );
     const [uploadState, setUploadState] = React.useState<WorkspaceUploadState>({ status: 'idle' });
     const [downloadState, setDownloadState] = React.useState<WorkspaceDownloadState>({ status: 'idle' });
@@ -612,6 +624,9 @@ export function useWorkspaceFileTransfers(params: Readonly<{
         const controller = new AbortController();
         const desktopOpening = Platform.OS === 'web' && desktopHostKind() === 'tauri' && input.action === 'open';
         const useWebSink = Platform.OS === 'web' && !desktopOpening;
+        // A browser tab shows the bytes with Happier's origin, so the open owner admits the kind first.
+        const tabMimeType = resolveFileViewerKind({ path: input.path }).mimeType;
+        const opensTab = useWebSink && input.action === 'open' && opensInBrowserTab() && canOpenFileInDefaultApp(tabMimeType);
         const operation = { controller, cancelable: true };
         downloadOperationRef.current = operation;
         const isCurrentDownload = (): boolean => (
@@ -742,33 +757,17 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                                 totalBytes: init.sizeBytes,
                             });
 
-                            if (useWebSink) {
-                                try {
-                                    webSinkRef.current = await createWebDownloadFileSink({
-                                        expectedSizeBytes: init.sizeBytes,
-                                        maxBytes: webDownloadMaxBytes,
-                                    });
-                                } catch (error) {
-                                    return {
-                                        success: false,
-                                        error: error instanceof Error ? error.message : 'Download sink unavailable',
-                                    };
-                                }
-                                return;
-                            }
-
-                            const sink = desktopOpening
-                                ? { ok: true as const, ...await createDesktopDownloadFileSink({
-                                    fileName: sanitizeFileUriSegment(init.name, 'download'), invoke: invokeDesktopHost,
-                                }) }
-                                : await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName: init.name || 'download' });
-                            if (!sink.ok) {
+                            try {
+                                const allocated = await createPlatformDownloadFileSink({ name: init.name, sizeBytes: init.sizeBytes,
+                                    desktopOpening, webMaxBytes: webDownloadMaxBytes });
+                                if (allocated.kind === 'web') webSinkRef.current = allocated.sink;
+                                else nativeSinkRef.current = allocated.sink;
+                            } catch (error) {
                                 return {
                                     success: false,
-                                    error: sink.error,
+                                    error: error instanceof Error ? error.message : 'Download sink unavailable',
                                 };
                             }
-                            nativeSinkRef.current = sink;
                         },
                         signal: controller.signal,
                         onProgress: updateProgress,
@@ -816,8 +815,14 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                         await cleanupWebSinkOnce();
                         return { ok: false, error: 'Download canceled', canceled: true };
                     }
-                    webSinkCleanupScheduled = true;
-                    downloadWebFile(file, res.name || 'download', cleanupWebSinkOnce);
+                    if (opensTab) {
+                        const shown = await openWebFileInTab(file, tabMimeType);
+                        // The press expired while the bytes arrived: offer the tab from a new press.
+                        if (!shown.opened) offerBlockedWebFileTab(shown.open);
+                    } else {
+                        webSinkCleanupScheduled = true;
+                        downloadWebFile(file, res.name || 'download', cleanupWebSinkOnce);
+                    }
                 } else if (nativeSinkRef.current) {
                     const action = input.action ?? 'save';
                     if (desktopOpening) {

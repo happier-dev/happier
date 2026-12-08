@@ -1,7 +1,29 @@
 import { describe, expect, it } from 'vitest';
 
-import { VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1 } from '../../voice/modelPacks/contributionV1.js';
+import { VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1 } from '../../modelPacks/contributionV1.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { computePluginManifestDigestV2 } from '../manifest/digest.js';
+import { PluginManifestV2Schema } from '../manifest/v2.js';
+import { computePluginUiArtifactSha256DigestV1 } from '../ui/artifactIntegrity.js';
 import { PluginContributesV2Schema } from './v2.js';
+
+function manifestWithModelPacks(modelPacks: readonly unknown[]) {
+  return PluginManifestV2Schema.parse({
+    schemaVersion: 2,
+    id: 'com.acme.models',
+    version: '1.0.0',
+    displayName: 'Acme Models',
+    engines: { happier: '^1.2.0' },
+    runtime: { apiVersion: 1 },
+    contributes: { modelPacks },
+  });
+}
+
+function legacyDeclarationDigest(manifest: ReturnType<typeof manifestWithModelPacks>) {
+  const { modelPacks, ...otherContributions } = manifest.contributes;
+  const legacy = { ...manifest, contributes: { ...otherContributions, voiceModelPacks: modelPacks } };
+  return computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(legacy)));
+}
 
 function validVoiceModelPack() {
   return {
@@ -82,10 +104,54 @@ function kokoroVoiceModelPackWithFileCount(fileCount: number) {
   };
 }
 
-describe('contributes.voiceModelPacks', () => {
+describe('contributes.modelPacks', () => {
+  it('accepts a pinned image pack with an explicit task and rejects missing or mismatched tasks', () => {
+    const source = validVoiceModelPack();
+    const paths = ['onnx/model_fp16.onnx', 'config.json', 'preprocessor_config.json'];
+    const pack = {
+      ...source,
+      task: 'background-removal',
+      manifest: {
+        ...source.manifest,
+        kind: 'transformers_onnx',
+        runtime: {
+          ...source.manifest.runtime,
+          family: 'transformers_onnx',
+          artifacts: {
+            model: { type: 'file', path: paths[0] },
+            config: { type: 'file', path: paths[1] },
+            processor: { type: 'file', path: paths[2] },
+          },
+        },
+        files: paths.map((path) => ({
+          path, url: `https://models.example.test/image/${path}`, sizeBytes: 123, sha256: 'a'.repeat(64),
+        })),
+      },
+    };
+    expect(PluginContributesV2Schema.parse({ modelPacks: [pack] })).toHaveProperty('modelPacks', [pack]);
+    const alternateConfig = { ...pack, manifest: { ...pack.manifest,
+      runtime: { ...pack.manifest.runtime, artifacts: { ...pack.manifest.runtime.artifacts,
+        config: { type: 'file', path: 'metadata/config.json' },
+      } },
+      files: pack.manifest.files.map(file => file.path === 'config.json' ? { ...file, path: 'metadata/config.json' } : file),
+    } };
+    expect(PluginContributesV2Schema.safeParse({ modelPacks: [alternateConfig] }).success).toBe(false);
+    expect(PluginContributesV2Schema.safeParse({ modelPacks: [{ ...pack, task: undefined }] }).success).toBe(false);
+    expect(PluginContributesV2Schema.safeParse({ modelPacks: [{ ...pack, task: 'text-to-speech' }] }).success).toBe(false);
+    const manifest = manifestWithModelPacks([pack]);
+    expect(computePluginManifestDigestV2(manifest)).not.toBe(legacyDeclarationDigest(manifest));
+  });
+
+  it.each([
+    { label: 'no model packs', packs: [] },
+    { label: 'a legacy Voice pack', packs: [validVoiceModelPack()] },
+  ])('preserves existing declaration identity with $label', ({ packs }) => {
+    const manifest = manifestWithModelPacks(packs);
+    expect(computePluginManifestDigestV2(manifest)).toBe(legacyDeclarationDigest(manifest));
+  });
   it('parses a declarative V1 model-pack contribution and defaults the family', () => {
-    expect(PluginContributesV2Schema.parse({}).voiceModelPacks).toEqual([]);
-    expect(PluginContributesV2Schema.parse({ voiceModelPacks: [validVoiceModelPack()] }).voiceModelPacks)
+    expect(PluginContributesV2Schema.parse({}).modelPacks).toEqual([]);
+    expect(PluginContributesV2Schema.parse({ modelPacks: [validVoiceModelPack()] }).modelPacks)
       .toEqual([validVoiceModelPack()]);
   });
 
@@ -103,10 +169,10 @@ describe('contributes.voiceModelPacks', () => {
     };
 
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [requiringAcceptance],
+      modelPacks: [requiringAcceptance],
     }).success).toBe(false);
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...requiringAcceptance,
         manifest: {
           ...requiringAcceptance.manifest,
@@ -123,7 +189,7 @@ describe('contributes.voiceModelPacks', () => {
     const contribution = validVoiceModelPack();
     const { tokens, ...artifacts } = contribution.manifest.runtime.artifacts;
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -146,7 +212,7 @@ describe('contributes.voiceModelPacks', () => {
   ])('rejects %s before a pack can be admitted', (_label, artifacts) => {
     const contribution = validVoiceModelPack();
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -159,7 +225,7 @@ describe('contributes.voiceModelPacks', () => {
   it('rejects non-canonical artifact paths that alias the same filesystem target', () => {
     const contribution = validVoiceModelPack();
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -183,7 +249,7 @@ describe('contributes.voiceModelPacks', () => {
   it('rejects a manifest where one file path is the parent directory of another role', () => {
     const contribution = validVoiceModelPack();
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -215,7 +281,7 @@ describe('contributes.voiceModelPacks', () => {
   ])('rejects filesystem-portability hazards before download: %s', (unsafePath) => {
     const contribution = validVoiceModelPack();
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -243,7 +309,7 @@ describe('contributes.voiceModelPacks', () => {
       tokens: { type: 'file' as const, path: 'tokens.txt' },
     };
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -260,7 +326,7 @@ describe('contributes.voiceModelPacks', () => {
 
     const decomposed = 'models/cafe\u0301.onnx';
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -284,7 +350,7 @@ describe('contributes.voiceModelPacks', () => {
     (unsafePath) => {
       const contribution = validVoiceModelPack();
       expect(PluginContributesV2Schema.safeParse({
-        voiceModelPacks: [{
+        modelPacks: [{
           ...contribution,
           manifest: {
             ...contribution.manifest,
@@ -335,9 +401,9 @@ describe('contributes.voiceModelPacks', () => {
         })),
       },
     };
-    expect(PluginContributesV2Schema.safeParse({ voiceModelPacks: [kokoro] }).success).toBe(true);
+    expect(PluginContributesV2Schema.safeParse({ modelPacks: [kokoro] }).success).toBe(true);
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...kokoro,
         manifest: {
           ...kokoro.manifest,
@@ -352,7 +418,7 @@ describe('contributes.voiceModelPacks', () => {
     }).success).toBe(false);
 
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...kokoro,
         manifest: {
           ...kokoro.manifest,
@@ -376,13 +442,13 @@ describe('contributes.voiceModelPacks', () => {
   it('admits the canonical 362-file Kokoro graph with bounded headroom and rejects limit + 1', () => {
     expect(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1).toBe(384);
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [kokoroVoiceModelPackWithFileCount(362)],
+      modelPacks: [kokoroVoiceModelPackWithFileCount(362)],
     }).success).toBe(true);
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [kokoroVoiceModelPackWithFileCount(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1)],
+      modelPacks: [kokoroVoiceModelPackWithFileCount(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1)],
     }).success).toBe(true);
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [kokoroVoiceModelPackWithFileCount(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1 + 1)],
+      modelPacks: [kokoroVoiceModelPackWithFileCount(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1 + 1)],
     }).success).toBe(false);
   });
 
@@ -395,7 +461,7 @@ describe('contributes.voiceModelPacks', () => {
       { type: 'file' as const, kind: 'notice' as const, path: 'THIRD_PARTY_NOTICES.txt' },
     ];
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -425,7 +491,7 @@ describe('contributes.voiceModelPacks', () => {
   ])('rejects unsafe support-artifact ownership: %s', (_label, supportArtifacts) => {
     const contribution = validVoiceModelPack();
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: { ...contribution.manifest, supportArtifacts },
       }],
@@ -435,7 +501,7 @@ describe('contributes.voiceModelPacks', () => {
   it('rejects parent-child overlap between support and runtime file owners', () => {
     const contribution = validVoiceModelPack();
     expect(PluginContributesV2Schema.safeParse({
-      voiceModelPacks: [{
+      modelPacks: [{
         ...contribution,
         manifest: {
           ...contribution.manifest,
@@ -547,6 +613,6 @@ describe('contributes.voiceModelPacks', () => {
     }],
     ['host defaults', { ...validVoiceModelPack(), defaultFor: 'stt_sherpa' }],
   ])('rejects %s', (_label, contribution) => {
-    expect(PluginContributesV2Schema.safeParse({ voiceModelPacks: [contribution] }).success).toBe(false);
+    expect(PluginContributesV2Schema.safeParse({ modelPacks: [contribution] }).success).toBe(false);
   });
 });

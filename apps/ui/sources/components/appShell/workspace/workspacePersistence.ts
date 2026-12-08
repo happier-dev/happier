@@ -1,6 +1,6 @@
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { SplitCanvasNode } from '../splitCanvas/model/splitCanvasTypes';
-import type { WorkspaceGroup, WorkspaceState, WorkspaceTab } from './workspaceState';
+import { hideBackgroundWorkspacePreviews, type WorkspaceGroup, type WorkspaceState, type WorkspaceTab } from './workspaceState';
 
 function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -27,7 +27,11 @@ function parseTab(value: unknown, id: string): WorkspaceTab | null {
     if (!candidate || candidate.id !== id || !target
         || typeof candidate.pinned !== 'boolean' || typeof candidate.preview !== 'boolean'
         || (candidate.pinned && candidate.preview)) return null;
-    return { id, target, pinned: candidate.pinned, preview: candidate.preview };
+    const presentation = candidate.presentation === undefined ? null : record(candidate.presentation);
+    if (candidate.presentation !== undefined && !nonempty(presentation?.windowId)) return null;
+    return { id, target, pinned: candidate.pinned, preview: candidate.preview,
+        ...(presentation ? { presentation: { windowId: presentation.windowId as string } } : {}),
+    };
 }
 
 function parseGroup(value: unknown, id: string): WorkspaceGroup | null {
@@ -35,13 +39,15 @@ function parseGroup(value: unknown, id: string): WorkspaceGroup | null {
     const tabIds = candidate?.tabIds;
     const mru = candidate?.mru;
     if (!candidate || candidate.id !== id || !Array.isArray(tabIds)
-        || tabIds.length === 0 || !tabIds.every(nonempty)
-        || new Set(tabIds).size !== tabIds.length
-        || !nonempty(candidate.activeTabId) || !tabIds.includes(candidate.activeTabId)
+        || tabIds.length === 0 || !tabIds.every(nonempty)) return null;
+    // Membership by set: a restored layout can hold a thousand tabs, and each check runs once per tab.
+    const members = new Set(tabIds);
+    if (members.size !== tabIds.length
+        || !nonempty(candidate.activeTabId) || !members.has(candidate.activeTabId)
         || !Array.isArray(mru) || !mru.every(nonempty)
         || new Set(mru).size !== mru.length
         || !mru.includes(candidate.activeTabId)
-        || mru.some((tabId: string) => !tabIds.includes(tabId))) return null;
+        || mru.some((tabId: string) => !members.has(tabId))) return null;
     return {
         id, tabIds, activeTabId: candidate.activeTabId,
         mru,
@@ -77,23 +83,21 @@ function parseNode(
 
 export function serializeWorkspaceLayout(state: WorkspaceState): Omit<WorkspaceState, 'recentlyClosed'> {
     const { recentlyClosed: _recentlyClosed, ...layout } = state;
-    return layout;
+    const groups = Object.fromEntries(Object.entries(layout.groups)
+        .map(([id, group]) => [id, hideBackgroundWorkspacePreviews(state, group)]));
+    const savedIds = new Set(Object.values(groups).flatMap(group => group.tabIds));
+    if (savedIds.size === Object.keys(layout.tabs).length) return layout;
+    return { ...layout, groups,
+        tabs: Object.fromEntries(Object.entries(layout.tabs).filter(([id]) => savedIds.has(id))),
+        fallbackTitlesByTabId: Object.fromEntries(Object.entries(layout.fallbackTitlesByTabId).filter(([id]) => savedIds.has(id))),
+        tabPairs: layout.tabPairs.map(pair => pair.filter(id => savedIds.has(id))).filter(pair => pair.length > 1),
+    };
 }
 
 export type WorkspaceLayoutScope = Readonly<{ serverId: string; accountId: string; windowId: string }>;
 
 export function workspaceLayoutScopeKey(scope: WorkspaceLayoutScope): string {
     return JSON.stringify([scope.serverId, scope.accountId, scope.windowId]);
-}
-
-export function readScopedWorkspaceLayout(layouts: Readonly<Record<string, unknown>>, scopeKey: string): WorkspaceState | null {
-    return Object.hasOwn(layouts, scopeKey) ? parseWorkspaceLayout(layouts[scopeKey]) : null;
-}
-
-export function writeScopedWorkspaceLayout(
-    layouts: Readonly<Record<string, unknown>>, scopeKey: string, state: WorkspaceState,
-): Readonly<Record<string, unknown>> {
-    return { ...layouts, [scopeKey]: serializeWorkspaceLayout(state) };
 }
 
 export function parseWorkspaceLayout(value: unknown): WorkspaceState | null {

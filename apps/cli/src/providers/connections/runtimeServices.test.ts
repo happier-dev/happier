@@ -1,11 +1,12 @@
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderConnectionV1Schema, ProviderContributionV1Schema, SavedSecretSchema, createProviderErrorV1 } from '@happier-dev/protocol';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderConnectionV1Schema, ProviderContributionV1Schema, SavedSecretSchema, createProviderErrorV1, createProviderDiscoveryCandidateIdV1 } from '@happier-dev/protocol';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { openProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { configuration } from '@/configuration';
@@ -14,7 +15,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
-import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -39,15 +40,18 @@ function mockProviderCatalogReadHttp(catalog: ProviderConnectionsCatalogV1) {
   });
 }
 
-function runtimeRegistry(
+async function runtimeRegistry(
   activateContributionsOnDemand: ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand'],
-): ResolvedExecutablePluginRuntimeRegistry {
+): Promise<ResolvedExecutablePluginRuntimeRegistry> {
   const managedOwner = createManagedServicesOwner({
     processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
     dependencies: createUnavailablePluginServices().managedServices.dependencies,
     resolveScope: () => null,
   });
+  const base = await resolveExecutablePluginRuntimeRegistry({ pluginIds: [], contributes: createResolvedContributionRegistry({}) });
+  onTestFinished(() => base.dispose());
   return {
+    ...base,
     declarationContributes: createResolvedContributionRegistry({}),
     claimReleaseLessDeclarations: async () => undefined,
     projectManagedServices: managedOwner,
@@ -60,6 +64,7 @@ function runtimeRegistry(
       uiRenderersV2: Object.freeze([]),
       uiTranslationsV2: Object.freeze([]),
       activationTargets: Object.freeze([]),
+      backupDestinations: Object.freeze([]),
       catalogEntriesById: Object.freeze({}),
       agentDefinitionsById: new Map(),
       voiceProviders: Object.freeze([]),
@@ -94,9 +99,285 @@ afterEach(async () => {
 });
 
 describe('runtime Provider connection composition', () => {
-  it('reobserves deletion without withdrawing admitted authority from overlapping descriptions', async () => {
-    const { setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const { readProviderSettingsForCli } = await import('@/providers/settings/read');
+  it.each(['providers.connections.describe', 'providers.models.list'] as const)(
+    'reads the admitted requester catalog instead of the worker custodian (%s)', async actionId => {
+      const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+      const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+      const { resolveProviderConnectionForMachine } = await import('@/providers/registry');
+      const { createRuntimeProviderServices } = await import('@/providers/probe/runtimeServices');
+      const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+      const { createCliProviderActionExecuteV1 } = await import('@/session/actions/cliActionDeps/createCliProviderActionDeps');
+      const requester = { token: 'requester-provider-read', encryption: null };
+      const custodian = { token: 'worker-custodian', encryption: null };
+      const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_requester', role: 'named',
+        displayName: 'Requester', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1,
+        source: { kind: 'custom', template: { v: 1, name: 'Requester',
+          endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://requester.example/v1',
+            capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+          catalog: { source: 'manual', manualModelPolicy: 'allowed' } } } });
+      const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+      const registry = { providersByContributionKey: new Map() };
+      const ungranted = { ...empty, connections: [connection], manualModelsByConnectionId: {
+        [connection.id]: [{ id: 'requester-model', addedAt: 1 }],
+      } };
+      const resolved = resolveProviderConnectionForMachine({ connectionId: connection.id, machineId: 'machine-a',
+        providerSettings: { ...ungranted, defaultsByAgentTargetKey: {} }, registry,
+        dnsEvidenceByEndpointUrl: new Map([['https://requester.example/v1', ['1.1.1.1']]]) });
+      if (resolved.status !== 'resolved') throw new Error('Expected custom Provider fixture');
+      const catalog = { ...ungranted, accountGrants: [{ v: 1 as const, connectionId: connection.id,
+        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] };
+      const snapshot = (credentials: StoredCredentials, providerCatalog: typeof empty) => ({ source: 'network' as const,
+        settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: providerCatalog } });
+      setActiveAccountSettingsSnapshot(snapshot(custodian, empty));
+      persistenceBoundary.readStoredCredentials.mockResolvedValue(custodian);
+      const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: requester,
+        serverHttpBaseUrl: 'https://requester-home.test', snapshot: snapshot(requester, catalog), isCurrent: async () => true });
+      mockProviderCatalogReadHttp(catalog);
+      const read = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, options) => {
+        expect(options?.headers).toMatchObject({ Authorization: `Bearer ${requester.token}` });
+        if (new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+        return read(url, options);
+      });
+      const runtime = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: configuration.happyHomeDir,
+        registry, featureGate: { isEnabled: () => true }, resolveAddresses: async () => ['1.1.1.1'] });
+      const execute = createCliProviderActionExecuteV1({ credentials: requester, operationContext,
+        serverId: 'requester-home', serverHttpBaseUrl: 'https://requester-home.test',
+        executeProviderForAccount: async request => {
+          if (request.actionId === 'providers.models.list') return runtime.models(request.input, undefined, {
+            getAccountSettingsSnapshot: operationContext.readSnapshot, savedSecretOperationContext: operationContext,
+            isAccountCurrent: () => operationContext.isCurrent(),
+          });
+          const connections = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials: requester, operationContext,
+            happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: id => id === 'providers' },
+            runtimeSummary: input => runtime.summary(input, {
+              getAccountSettingsSnapshot: operationContext.readSnapshot, savedSecretOperationContext: operationContext,
+              isAccountCurrent: () => operationContext.isCurrent(),
+            }), resolveRegistry: async () => registry, resolveAddresses: async () => ['1.1.1.1'],
+          });
+          if (request.actionId === 'providers.connections.enabled.set') {
+            return connections.mutateConnection({ ...request.input, machineId: 'machine-a' });
+          }
+          return connections.describeConnections({ ...request.input, machineId: request.input.machineId ?? 'machine-a' });
+        },
+        // The raw worker RPC refuses private custodian catalog reads. The
+        // admitted requester carrier must reach the real local Provider owner.
+        callMachineAction: async () => { throw Object.assign(new Error('Forbidden'), { rpcErrorCode: 'RPC_FORBIDDEN' }); },
+      });
+      const result = await execute({ actionId, input: { machineId: 'machine-a', connectionId: connection.id } },
+        { surface: 'cli', serverId: 'requester-home' });
+      expect(result, JSON.stringify(result)).toMatchObject(actionId === 'providers.connections.describe'
+        ? { ok: true, result: { status: 'success', connections: [{ connectionId: connection.id, authorized: true }] } }
+        : { ok: true, result: { status: 'success', connectionId: connection.id, models: [{ id: 'requester-model' }] } });
+    });
+  it.each(['reviewed', 'detected'] as const)('admits cold Saved Secret IDs at the catalog writer for %s authoring and Machine binding', async authoring => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+    const credentials: StoredCredentials = { token: 'provider-fresh-secret-binding', encryption: null };
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
+    const resourceId = 'new-provider-secret';
+    const ref = `happier:shared-secret:v1:${resourceId}`;
+    const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+    let catalog: ProviderConnectionsCatalogV1 = { ...empty, connections: [ProviderConnectionV1Schema.parse({
+      v: 1, id: 'pc_fresh_secret', role: 'named', displayName: 'Fresh secret', displayNameMode: 'custom',
+      revision: 0, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: {
+        v: 1, name: 'Fresh secret', endpointTemplates: [{ id: 'chat', protocol: 'openai-chat',
+          baseUrl: 'https://fresh-secret.example/v1', capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown',
+            statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        credential: { kind: 'apiKey', required: true, transports: [{ id: 'bearer', protocols: ['openai-chat'],
+          uses: ['runtime'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+      } },
+    })] };
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+      savedSecretResources: [], savedSecretCatalogState: 'temporarily_unavailable' });
+    mockProviderCatalogReadHttp(catalog);
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    let materialReads = 0;
+    let referenceReads = 0;
+    let materialAvailable = true;
+    let materialStatus = 200;
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+      if (path === '/v1/account/saved-secrets/resources') {
+        referenceReads++;
+        if (materialStatus !== 200) throw new Error('Home reference catalog unavailable');
+        return { status: 200, data: { resources: materialAvailable ? [{ ref, source: 'shared_resource',
+          relationship: 'owner', name: 'Fresh secret', kind: 'apiKey', ownerAccountId: 'owner', revision: 1,
+          materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        }] : [] } };
+      }
+      if (path === '/v1/account/saved-secrets/resources/materials') {
+        materialReads++;
+        return { status: materialStatus, data: { resources: materialAvailable ? [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+          entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Fresh secret', kind: 'apiKey',
+            ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+            content: { v: 1, name: 'Fresh secret', kind: 'apiKey', value: 'dummy-provider-value' } }),
+        }] : [] } };
+      }
+      return get(url, options);
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(new URL(String(url)).pathname).toBe('/v1/account/entity-rows/provider-connections');
+      const opened = openProviderConnectionsContentV1({ mode: 'plain', material: null,
+        content: (body as { content: unknown }).content });
+      if (opened.status !== 'opened') throw new Error('fixture_unopenable_provider_link');
+      catalog = opened.catalog;
+      return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+    });
+    const source = catalog.connections[0]!.source;
+    if (source.kind !== 'custom') throw new Error('Expected custom provider fixture');
+    const contributionKey = 'acme.cold/local';
+    const normalizedEndpointUrl = 'http://127.0.0.1:11434/v1';
+    const definition = ProviderContributionV1Schema.parse({ ...source.template, id: 'local', kind: 'local',
+      endpointTemplates: [{ ...source.template.endpointTemplates[0], baseUrl: undefined,
+        localUrlCandidates: [normalizedEndpointUrl] }],
+      discovery: { v: 1, listener: { executableBasenames: ['cold-provider'], defaultPorts: [11434] },
+        availabilityProbe: { endpointTemplateId: 'chat', path: '/models', parser: 'openai-models' } },
+    });
+    const candidateId = createProviderDiscoveryCandidateIdV1({ machineId: 'machine-a', contributionKey,
+      endpointTemplateId: 'chat', normalizedEndpointUrl });
+    const services = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials,
+      happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true },
+      runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_secret_unavailable') }),
+      resolveRegistry: async () => ({ providersByContributionKey: new Map([[contributionKey, {
+        provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'acme.cold',
+        identity: { pluginId: 'acme.cold', localId: 'local' }, definition,
+      }]]) }), resolveAddresses: async () => ['127.0.0.1'],
+      // OS listener observation is the boundary; discovery selection and authoring stay real.
+      discoveryCandidates: async () => [{ v: 1, machineId: 'machine-a', contributionKey, providerName: 'Cold local',
+        endpointTemplateId: 'chat', normalizedEndpointUrl, candidateId,
+        evidence: { kind: 'attributed_listener' }, ownership: 'adopted', connection: { status: 'enable_default' } }],
+    });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_created_cold');
+    if (authoring === 'detected') {
+      expect(await services.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', connectionId,
+        candidateId, displayName: null, savedSecretId: resourceId })).toMatchObject({ status: 'success' });
+      expect(catalog.machineGrants).toMatchObject([{ connectionId, machineId: 'machine-a' }]);
+    } else {
+      const preview = await services.service.previewCreateContribution({ machineId: 'machine-a', connectionId,
+        contributionKey, displayName: null, selectedCandidateId: candidateId });
+      expect(preview).toMatchObject({ status: 'success', authoringPreview: { status: 'resolved' } });
+      if (preview.status !== 'success' || preview.authoringPreview.status !== 'resolved') throw new Error('Expected authoring preview');
+      expect(await services.service.create({ action: 'createContribution', machineId: 'machine-a', connectionId,
+        contributionKey, displayName: null, savedSecretId: resourceId, enable: false,
+        authoringReview: { candidateId, fingerprint: preview.authoringPreview.fingerprint,
+          revision: preview.authoringPreview.revision },
+      })).toMatchObject({ status: 'success', created: true });
+    }
+    const createdBindings = catalog.secretBindingsByConnectionId[connectionId];
+    expect(createdBindings?.account?.apiKey ?? createdBindings?.byMachineId?.['machine-a']?.apiKey).toBe(ref);
+    expect(referenceReads).toBe(1);
+    await expect(services.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a',
+      connectionId: 'pc_fresh_secret', credentialSlotId: 'apiKey', savedSecretId: resourceId, scope: 'machine',
+    })).resolves.toMatchObject({ status: 'success', credential: { boundMachineIds: ['machine-a'] } });
+    expect(catalog.secretBindingsByConnectionId[ProviderConnectionIdSchema.parse('pc_fresh_secret')]?.byMachineId?.['machine-a']?.apiKey).toBe(ref);
+    expect(referenceReads).toBe(2);
+    expect(materialReads).toBe(0);
+    expect(post).toHaveBeenCalledTimes(2);
+    materialAvailable = false;
+    await expect(services.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a',
+      connectionId: 'pc_fresh_secret', credentialSlotId: 'apiKey',
+      savedSecretId: 'happier:shared-secret:v1:absent', scope: 'machine',
+    })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_secret_unavailable' } });
+    materialStatus = 503;
+    await expect(services.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a',
+      connectionId: 'pc_fresh_secret', credentialSlotId: 'apiKey',
+      savedSecretId: 'happier:shared-secret:v1:absent', scope: 'machine',
+    })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_secret_unavailable' } });
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['missing', 'ready'] as const)('isolates Home-current credential readiness per connection in Machine descriptions (%s)', async materialState => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { resolveProviderConnectionForMachine } = await import('@/providers/registry');
+    const { createRuntimeProviderServices } = await import('@/providers/probe/runtimeServices');
+    const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
+    const credentials: StoredCredentials = { token: 'provider-summary-refusal', encryption: null };
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_health', role: 'named',
+      displayName: 'Health', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1,
+      source: { kind: 'custom', template: { v: 1, name: 'Health', endpointTemplates: [{ id: 'chat', protocol: 'openai-chat',
+        baseUrl: 'https://health.example/v1', capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown',
+          statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [{ id: 'bearer',
+          protocols: ['openai-chat'], uses: ['probe'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] },
+        catalog: { source: 'probe', manualModelPolicy: 'allowed', probes: [{ endpointTemplateId: 'chat', path: '/models', parser: 'openai-models' }] },
+      } } });
+    const { defaultsByAgentTargetKey: _defaults, ...empty } = DEFAULT_PROVIDER_SETTINGS_V1;
+    const healthyConnection = ProviderConnectionV1Schema.parse({ ...connection, id: 'pc_healthy', displayName: 'Healthy' });
+    const ungranted = { ...empty, connections: [connection, healthyConnection] };
+    const registry = { providersByContributionKey: new Map() };
+    const accountGrants = ungranted.connections.map(row => {
+      const resolved = resolveProviderConnectionForMachine({ connectionId: row.id, machineId: 'machine-a',
+      providerSettings: { ...ungranted, defaultsByAgentTargetKey: {} }, registry,
+      dnsEvidenceByEndpointUrl: new Map([['https://health.example/v1', ['1.1.1.1']]]) });
+      if (resolved.status !== 'resolved') throw new Error('Expected real custom connection');
+      return { v: 1 as const, connectionId: row.id,
+        connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 };
+    });
+    const catalog = { ...ungranted, accountGrants,
+      secretBindingsByConnectionId: {
+        [connection.id]: { account: { apiKey: 'happier:shared-secret:v1:missing' }, byMachineId: {} },
+        [healthyConnection.id]: { account: { apiKey: 'happier:shared-secret:v1:healthy' }, byMachineId: {} },
+      } };
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+      savedSecretResources: [], savedSecretCatalogState: 'temporarily_unavailable' });
+    mockProviderCatalogReadHttp(catalog);
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      if (new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: {
+        resources: (materialState === 'missing' ? ['healthy'] : ['missing', 'healthy']).map(resourceId => ({ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+          entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'owner',
+            name: 'Provider key', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+            content: { v: 1, name: 'Provider key', kind: 'apiKey', value: 'dummy-provider-value' } }),
+        })),
+      } };
+      return get(url, options);
+    });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
+    const { createProviderProbeHttpClient } = await import('@/providers/probe/client');
+    const { createProviderRuntimeStateStore } = await import('@/providers/runtimeState/store');
+    const runtimeStore = createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId: 'machine-a' });
+    const readRuntimeState = vi.spyOn(runtimeStore, 'read');
+    const runtime = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: configuration.happyHomeDir,
+      runtimeStore, registry, featureGate: { isEnabled: () => true }, client: createProviderProbeHttpClient({
+        resolveAddresses: async () => ['1.1.1.1'], transport: async () => ({ status: 200,
+          headers: { 'content-type': 'application/json' }, body: Buffer.from('{"data":[{"id":"dummy-model"}]}') }),
+      }) });
+    const services = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials,
+      happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: id => id === 'providers' },
+      runtimeSummary: runtime.summary, resolveRegistry: async () => registry, resolveAddresses: async () => ['1.1.1.1'] });
+    const expected = materialState === 'ready'
+      ? { connectionId: connection.id, authorized: true, authorizationError: null }
+      : { connectionId: connection.id, authorized: false, runtime: { health: 'needs_attention' },
+        authorizationError: { code: 'provider_secret_missing', action: 'add_secret', retryable: false } };
+    await expect(services.describeConnections({ machineId: 'machine-a' })).resolves.toMatchObject({
+      status: 'success', connections: [expected,
+        { connectionId: healthyConnection.id, authorized: true, authorizationError: null }],
+    });
+    expect(readRuntimeState).toHaveBeenCalledTimes(1);
+    await expect(services.describeConnections({ machineId: 'machine-a', connectionId: connection.id })).resolves.toMatchObject({
+      status: 'success', connections: [expected],
+    });
+  });
+
+  it('reuses the settled catalog across descriptions and reopens it on a change signal', async () => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
     const credentials: StoredCredentials = { token: 'provider-describe-overlap', encryption: null };
     const { defaultsByAgentTargetKey: _defaults, ...catalog } = DEFAULT_PROVIDER_SETTINGS_V1;
     const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_deleted', role: 'named',
@@ -106,38 +387,27 @@ describe('runtime Provider connection composition', () => {
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       providerConnectionsCatalog: { status: 'ready', revision: 0, catalog: { ...catalog, connections: [connection] } } });
     persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
-    mockProviderCatalogReadHttp(catalog);
-    const get = vi.mocked(axios.get).getMockImplementation()!;
-    let releaseRow!: () => void;
-    let enterRow!: () => void;
-    const rowReleased = new Promise<void>(resolve => { releaseRow = resolve; });
-    const rowEntered = new Promise<void>(resolve => { enterRow = resolve; });
-    vi.mocked(axios.get).mockImplementation(async (url, options) => {
-      if (new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections') {
-        enterRow(); await rowReleased;
-      }
-      return get(url, options);
-    });
+    mockProviderCatalogReadHttp({ ...catalog, connections: [connection] });
+    const rowReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
+      new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections').length;
     const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
     const services = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials,
       happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true },
-      runtimeSummary: async () => ({ status: 'error' }), resolveRegistry: async () => ({ providersByContributionKey: new Map() }) });
-    const first = services.describeConnections({ machineId: 'machine-a', connectionId: connection.id });
-    await rowEntered;
-    const second = services.describeConnections({ machineId: 'machine-a', connectionId: connection.id });
-    try {
-      // A read is not a change notification. Native consumer currentness must
-      // still see the admitted row while this explicit reobservation waits.
-      expect(readProviderSettingsForCli(getActiveAccountSettingsSnapshot()!).settings.connections).toHaveLength(1);
-    } finally { releaseRow(); await Promise.all([first, second]); }
-    expect(await first).toMatchObject({ status: 'success', connections: [] });
-    expect(await second).toMatchObject({ status: 'success', connections: [] });
-    expect(readProviderSettingsForCli(getActiveAccountSettingsSnapshot()!).settings.connections).toEqual([]);
+      runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_secret_missing') }), resolveRegistry: async () => ({ providersByContributionKey: new Map() }) });
+    const describe = () => services.describeConnections({ machineId: 'machine-a', connectionId: connection.id });
+    for (let i = 0; i < 2; i++) {
+      await expect(describe()).resolves.toMatchObject({ status: 'success', connections: [{ connectionId: connection.id }] });
+    }
+    expect(rowReads()).toBe(0);
+    mockProviderCatalogReadHttp(catalog);
+    await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
+    await expect(describe()).resolves.toMatchObject({ status: 'success', connections: [] });
+    expect(rowReads()).toBe(1);
   });
 
   it('reads admitted gateway custody without activation and leaves unavailable authority unchecked', async () => {
     const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const activeRegistry = runtimeRegistry(async () => { throw new Error('Description cannot activate plugins'); });
+    const activeRegistry = await runtimeRegistry(async () => { throw new Error('Description cannot activate plugins'); });
     const { pluginReloadController: controller } = await import('@/plugins/runtime/reload/singleton');
     await controller.adoptPreparedRuntimeRegistry({ registry: activeRegistry, changedPluginIds: [], durableRevision: 1,
       runningSessionDisposition: 'retainRunningSessions' });
@@ -153,9 +423,9 @@ describe('runtime Provider connection composition', () => {
     const definition = ProviderContributionV1Schema.parse({ v: 1, id: 'gateway', name: 'Gateway', kind: 'aggregator',
       endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:9000/v1',
         capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
-      catalog: { source: 'manual', manualModelPolicy: 'allowed' }, managedRuntime: { kind: 'managed',
-        endpointTemplateIds: ['chat'], connectedAccounts: [{ purpose: 'upstream', required: false,
-          service: { pluginId: 'happier.connected-account.openai', localId: 'openai' } }] } });
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' }, connectedAccounts: [{ purpose: 'upstream', required: false,
+          service: { pluginId: 'happier.connected-account.openai', localId: 'openai' } }], managedRuntime: { kind: 'managed',
+        endpointTemplateIds: ['chat'],  } });
     const { createMachineSharedProviderGatewayResolver } = await import('@/daemon/machine/bootstrapMachineSyncRuntime');
     let accountId: string | null = 'current-account';
     const resolveSharedGateway = createMachineSharedProviderGatewayResolver({ machineId: 'machine-a',
@@ -163,7 +433,7 @@ describe('runtime Provider connection composition', () => {
     const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
     const services = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials,
       happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true }, resolveSharedGateway,
-      runtimeSummary: async () => ({ status: 'error' }),
+      runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_secret_missing') }),
       resolveRegistry: async () => ({ providersByContributionKey: new Map([['acme.gateway/gateway', {
         provenance: 'first_party' as const, source: { kind: 'bundled' as const }, pluginId: 'acme.gateway',
         identity: { pluginId: 'acme.gateway', localId: 'gateway' }, definition,
@@ -231,13 +501,30 @@ describe('runtime Provider connection composition', () => {
     expect(catalog.connections[0]?.displayName).toBe('Edited Account');
     expect(resolveAddresses).not.toHaveBeenCalled();
     expect(runtimeSummary).not.toHaveBeenCalled();
+
+    const source = catalog.connections[0]!.source;
+    if (source.kind !== 'custom') throw new Error('Expected custom Provider fixture');
+    const get = vi.mocked(axios.get);
+    const post = vi.mocked(axios.post);
+    get.mockClear();
+    post.mockClear();
+    await expect(services.mutateConnection({ action: 'createCustom', machineId: 'machine-a',
+      connectionId: ProviderConnectionIdSchema.parse('pc_new_account'), template: source.template,
+      savedSecretId: null, enable: false })).resolves.toMatchObject({ status: 'success', created: true,
+      connection: { connectionId: 'pc_new_account' } });
+    expect(get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections'))
+      .toHaveLength(2);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it.each(['none', 'row', 'history'] as const)('loads the Provider row through the admitted HTTP boundary without a Settings root (outage: %s)', async outage => {
     const { setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const credentials: StoredCredentials = { token: 'provider-runtime-row-test', encryption: null };
     setActiveAccountSettingsSnapshot({
-      source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      source: 'network', settings: AccountSettingsSchema.parse({}),
+      // A catalog-only snapshot still needs source/history inspection. A
+      // known empty root deliberately bypasses that optional maintenance.
+      ...(outage === 'history' ? {} : { rawSettings: {} }),
       settingsVersion: 4, loadedAtMs: 1, settingsSecretsReadKeys: [],
       scopeKey: resolveAccountSettingsScopeKey(credentials),
     });
@@ -262,8 +549,8 @@ describe('runtime Provider connection composition', () => {
         return { status: 200, data: { status: 'present', revision: rowRevision, content: { t: 'plain', v: catalog } } };
       }
       if (path === '/v2/account/settings') return { status: 200, data: { version: 4, content: { t: 'plain', v: {} } } };
-      if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-      if (path === '/v1/account/entity-rows/profiles/transfer' && outage === 'history') return { status: 503, data: {} };
+      // 80c169c430b6: empty history skips Profile authority; fail the history boundary itself.
+      if (path === '/v2/account/settings/history') return { status: outage === 'history' ? 503 : 200, data: { snapshots: [] } };
       const historyResponse = emptyAccountSettingsHistoryCaptureResponse(path);
       if (historyResponse) return historyResponse;
       throw new Error(`Unexpected Provider HTTP boundary: ${path}`);
@@ -294,10 +581,12 @@ describe('runtime Provider connection composition', () => {
     });
     expect(post).not.toHaveBeenCalled();
     if (outage === 'none') {
-      // A successful write from another client can precede the daemon's row hint.
+      const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
+      persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
       rowRevision += 1;
       catalog = { ...catalog, connections: catalog.connections.map(connection => ({ ...connection,
         revision: connection.revision + 1, displayName: 'Current Row Provider' })) };
+      await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
       expect(await services.describeConnections({ machineId: 'machine-a' })).toMatchObject({
         status: 'success', connections: [{ connectionId: 'pc_row', revision: 1, displayName: 'Current Row Provider' }],
       });
@@ -311,8 +600,8 @@ describe('runtime Provider connection composition', () => {
     const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const neverSettles = new Promise<never>(() => {});
     const activateContributionsOnDemand = vi.fn(() => neverSettles);
-    const activeRegistry = runtimeRegistry(activateContributionsOnDemand);
-    const replacementRegistry = runtimeRegistry(async () => []);
+    const activeRegistry = await runtimeRegistry(activateContributionsOnDemand);
+    const replacementRegistry = await runtimeRegistry(async () => []);
     const controller = createPluginReloadController();
     await controller.adoptPreparedRuntimeRegistry({
       registry: activeRegistry,
@@ -351,7 +640,7 @@ describe('runtime Provider connection composition', () => {
       featureGate: {
         isEnabled: (featureId) => featureId === 'providers',
       },
-      runtimeSummary: async () => ({ status: 'error' }),
+      runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_secret_missing') }),
       resolveRegistry: async () => ({ providersByContributionKey: new Map() }),
     });
     const timeout = Symbol('timeout');
@@ -438,7 +727,9 @@ describe('runtime Provider connection composition', () => {
       connectionId: ProviderConnectionIdSchema.parse('pc_gateway'),
     })).resolves.toEqual(outcome === 'applied' ? { status: 'success', connectionId: 'pc_gateway' } : {
       status: 'error', error: createProviderErrorV1(outcome === 'conflict'
-        ? 'provider_connection_changed' : 'provider_rpc_mutation_outcome_unknown', { machineId: 'machine-a' }),
+        // 832a9f96bd52: the Account owner carries the affected connection on conflicts.
+        ? 'provider_connection_changed' : 'provider_rpc_mutation_outcome_unknown', outcome === 'conflict'
+          ? { connectionId: 'pc_gateway' } : { machineId: 'machine-a' }),
     });
     expect(post).toHaveBeenCalledOnce();
     expect(new URL(String(post.mock.calls[0]?.[0])).pathname).toBe('/v1/account/entity-rows/provider-connections');

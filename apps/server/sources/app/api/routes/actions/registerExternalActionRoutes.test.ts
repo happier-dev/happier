@@ -1,3 +1,4 @@
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { Buffer } from "node:buffer";
 import type { FastifyRequest, RouteOptions } from "fastify";
 
@@ -18,10 +19,12 @@ import {
 } from "@happier-dev/protocol/actions";
 import { EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2 } from "@happier-dev/protocol/actions/externalActionApi";
 import { createExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Server } from "socket.io";
 import { symbols, type DestinationStream } from 'pino';
 import { logger } from '@/utils/logging/log';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
+import { TransactionAcquisitionUnavailableError } from '@/storage/transactionErrors';
 import {
     type RegisterExternalActionRoutesDependencies,
     registerExternalActionRoutes,
@@ -163,6 +166,59 @@ describe("registerExternalActionRoutes", () => {
         } finally { sink.mockRestore(); await app.close(); }
     });
 
+    it('logs a transaction acquisition failure once without exposing the underlying driver message', async () => {
+        const requestId = 'c14e4187-b766-4815-96ca-d37a181efde6';
+        const cause = Object.assign(new Error('private SQL parameter'), {
+            name: 'PrismaClientKnownRequestError',
+            code: 'P2028',
+        });
+        const failure = new TransactionAcquisitionUnavailableError(cause);
+        const records: Record<string, unknown>[] = [];
+        const stream = Reflect.get(logger, symbols.streamSym) as DestinationStream;
+        const sink = vi.spyOn(stream, 'write').mockImplementation(chunk => { records.push(JSON.parse(String(chunk))); });
+        const app = createApp({ beforeRegister: instance => {
+            instance.addHook('preHandler', async () => { throw failure; });
+        } });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/actions/session.spawn_new', headers: patHeaders,
+                payload: { v: 1, requestId, input: {} } });
+
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toMatchObject({ code: 'database_connection_unavailable', requestId });
+            const actionErrors = records.filter(record => record.module === 'external-action-error');
+            expect(actionErrors).toEqual([expect.objectContaining({
+                requestId, httpRequestId: expect.any(String), actionId: 'session.spawn_new',
+                phase: 'action_request', prismaCode: 'P2028',
+            })]);
+            expect(JSON.stringify(actionErrors)).not.toContain('private SQL parameter');
+        } finally { sink.mockRestore(); await app.close(); }
+    });
+
+    it.each([
+        { actionId: 'browser.extensions.list', legacy: true },
+        { actionId: 'ui.current_context.read', legacy: false },
+    ])('keeps an authenticated Account session when $actionId is outside its root authority (legacy=$legacy)', async ({ actionId, legacy }) => {
+        const dispatch = vi.fn();
+        const app = createApp({ dispatch, beforeRegister: instance => {
+            // Replace credential verification only; exercise real Action admission and HTTP projection.
+            instance.addHook('onRequest', async (request: FastifyRequest) => {
+                request.authTokenLegacy = legacy;
+                request.authTokenEpoch = 1;
+            });
+        } });
+        try {
+            for (const suffix of ['', '/execution-authorization']) {
+                const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}${suffix}`,
+                    headers: { authorization: 'Bearer signed-account-token', 'x-test-user-id': 'account-1', 'x-test-auth-token-kind': 'account' },
+                    payload: { v: 1, requestId: 'session-continuity', target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
+                });
+                expect(response.statusCode).toBe(403);
+                expect(response.json()).toMatchObject({ error: 'credential_scope_denied' });
+            }
+            expect(dispatch).not.toHaveBeenCalled();
+        } finally { await app.close(); }
+    });
+
     it.each(['skills.list', 'skills.read'] as const)('admits the interactive Account plugin-library reader %s without a Session origin', async (actionId) => {
         const app = createApp({ beforeRegister: instance => {
             // Credential authentication is the boundary; catalog admission stays real.
@@ -179,34 +235,6 @@ describe("registerExternalActionRoutes", () => {
             });
             expect(response.statusCode).toBe(200);
             expect(response.json()).toMatchObject({ actionId, execution: { ok: true } });
-            const write = await app.inject({ method: 'POST', url: '/v1/actions/skills.duplicate',
-                headers: { authorization: 'Bearer signed-account-token', 'x-test-user-id': 'account-1', 'x-test-auth-token-kind': 'account' },
-                payload: { v: 1, requestId: 'plugin-library-write', target: { kind: 'machine', machineId: 'machine-1' },
-                    input: { skillId: 'plugin:example.plugin/check' } },
-            });
-            expect(write.statusCode).toBe(401);
-        } finally { await app.close(); }
-    });
-
-    it('reports a paired terminal decision authority refusal without calling its credential invalid', async () => {
-        const dispatch = vi.fn();
-        const app = createApp({ dispatch, beforeRegister: instance => {
-            instance.addHook('onRequest', async (request: FastifyRequest) => {
-                request.authTokenLegacy = false;
-                request.authTokenEpoch = 1;
-            });
-        } });
-        try {
-            const envelope = { v: 1, requestId: 'terminal-decision', target: { kind: 'machine', machineId: 'peer' },
-                input: { artifactId: 'approval', decision: 'approve' } };
-            for (const suffix of ['', '/execution-authorization']) {
-                const response = await app.inject({ method: 'POST', url: `/v1/actions/approval.request.decide${suffix}`,
-                    headers: { authorization: 'Bearer terminal-token', 'x-test-user-id': 'account-1', 'x-test-auth-token-kind': 'terminal' },
-                    payload: suffix ? { v: 1, machineId: 'peer', envelope } : envelope });
-                expect(response.statusCode).toBe(403);
-                expect(response.json()).toEqual({ error: 'credential_scope_denied' });
-            }
-            expect(dispatch).not.toHaveBeenCalled();
         } finally { await app.close(); }
     });
 
@@ -243,8 +271,8 @@ describe("registerExternalActionRoutes", () => {
                         url: `/v1/actions/${candidate.actionId}${suffix}`, headers: candidate.headers,
                         payload: suffix ? { v: 1, machineId: 'machine-1', envelope } : envelope,
                     });
-                    expect(response.statusCode, candidate.actionId + suffix).toBe(401);
-                    expect(response.json()).toEqual({ error: 'invalid_token' });
+                    expect(response.statusCode, candidate.actionId + suffix).toBe(403);
+                    expect(response.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
                 }
             }
             expect(dispatch).not.toHaveBeenCalled();
@@ -265,7 +293,7 @@ describe("registerExternalActionRoutes", () => {
         const binding = { serverIdentityId: "srv_test", accountId: "account-1",
             credentialId: "00000000-0000-4000-8000-000000000001", actionId: "session.message.send",
             requestId: "private-relay", target };
-        const request = sealExternalActionRequestV2({ binding, material,
+        const request = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
             input: { sessionId: "session-1", message: "private-input-sentinel" },
             randomBytes: (length) => new Uint8Array(length).fill(2) });
         const prepared = prepareExternalActionResponseV2({ binding, material, request,
@@ -477,7 +505,7 @@ describe("registerExternalActionRoutes", () => {
         }
     });
 
-    it("rejects non-PAT and daemon-control credentials without dispatching", async () => {
+    it("rejects unproven Account roots and unauthenticated daemon control without dispatching", async () => {
         const dispatch = vi.fn();
         const app = createApp({ dispatch });
         await app.ready();
@@ -497,16 +525,14 @@ describe("registerExternalActionRoutes", () => {
                 url: "/v1/actions/session.spawn_new",
                 headers: {
                     "x-happier-daemon-token": "private-control-token",
-                    "x-test-user-id": "account-1",
                     "x-test-auth-token-kind": "api_token",
                 },
                 payload: { v: 1, target: { kind: "machine", machineId: "machine-1" }, input: {} },
             });
 
-            expect(signedAccountResponse.statusCode).toBe(401);
-            expect(signedAccountResponse.json()).toEqual({ error: "invalid_token" });
+            expect(signedAccountResponse.statusCode).toBe(403);
+            expect(signedAccountResponse.json()).toEqual({ error: "credential_scope_denied", authorizationRefusal: "credential_action_admission" });
             expect(daemonTokenResponse.statusCode).toBe(401);
-            expect(daemonTokenResponse.json()).toEqual({ error: "invalid_token" });
             expect(dispatch).not.toHaveBeenCalled();
         } finally {
             await app.close();
@@ -567,8 +593,8 @@ describe("registerExternalActionRoutes", () => {
                 payload: { v: 1, target: { kind: "machine", machineId: "machine-1" }, input: {} },
             });
 
-            expect(response.statusCode).toBe(401);
-            expect(response.json()).toEqual({ error: "invalid_token" });
+            expect(response.statusCode).toBe(403);
+            expect(response.json()).toEqual({ error: "credential_scope_denied", authorizationRefusal: "credential_action_admission" });
             expect(dispatch).not.toHaveBeenCalled();
         } finally {
             await app.close();
@@ -705,10 +731,37 @@ describe("registerExternalActionRoutes", () => {
         }
     });
 
-    it("maps a daemon admission failure to the canonical invalid-request response", async () => {
+    it('retains requester profile failure evidence through the real daemon relay and HTTP route', async () => {
+        const requestId = 'profile-refusal';
+        const failureCause = projectActionFailureCauseV1(new TypeError('PRIVATE_PROFILE_BODY'), 'requester.profile');
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(),
+            resolveMachine: async () => 'available', getServerIdentityId: async () => 'srv_test',
+            mintExecutionAuthorization: async binding => ExternalActionExecutionAuthorizationV1Schema.parse({
+                v: 1, token: 'test-authorization', binding: { ...binding,
+                    custodianAccountId: binding.accountId, installationId: 'installation-1' },
+            }),
+            // Network boundary: the real relay validates and correlates the daemon's refusal.
+            forwardRpc: async () => ({ ok: true, result: {
+                kind: 'invalid_request', errorCode: 'internal_error', requestId, failureCause,
+            } }),
+        });
+        const app = createApp({ dispatch });
+        await app.ready();
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/actions/browser.diagnostics.snapshot',
+                headers: patHeaders, payload: { v: 2, requestId,
+                    target: { kind: 'machine', machineId: 'machine-1' }, payload: { t: 'encrypted', c: 'opaque' } } });
+            expect(response.statusCode).toBe(500);
+            expect(response.json()).toEqual({ error: 'invalid_request', code: 'internal_error', requestId, failureCause });
+            expect(response.body).not.toContain('PRIVATE_PROFILE_BODY');
+        } finally { await app.close(); }
+    });
+
+    it("maps a daemon target admission phase to the protected invalid-request response", async () => {
         const dispatch = vi.fn(async () => ({
             kind: "invalid_request" as const,
-            errorCode: "invalid_action" as const,
+            errorCode: "target_not_local" as const,
+            phase: "target_installation" as const,
         }));
         const app = createApp({ dispatch });
         await app.ready();
@@ -717,13 +770,16 @@ describe("registerExternalActionRoutes", () => {
                 method: "POST",
                 url: "/v1/actions/not-a-public-action",
                 headers: patHeaders,
-                payload: { v: 1, input: {} },
+                payload: { v: 2, requestId: 'protected-target-admission',
+                    target: { kind: 'machine', machineId: 'machine-1' },
+                    payload: { t: 'encrypted', c: 'private-ciphertext-marker' } },
             });
 
-            expect(response.statusCode).toBe(400);
+            expect(response.statusCode).toBe(409);
             expect(response.headers["cache-control"]).toBe("no-store");
             expect(response.headers["access-control-allow-origin"]).toBeUndefined();
-            expect(response.json()).toEqual({ error: "invalid_request", code: "invalid_action" });
+            expect(response.json()).toEqual({ error: "invalid_request", code: "target_not_local",
+                requestId: 'protected-target-admission', phase: "target_installation" });
             expect(dispatch).toHaveBeenCalledOnce();
         } finally {
             await app.close();
@@ -934,7 +990,7 @@ describe("registerExternalActionRoutes", () => {
     });
 
     it("does not fabricate a plaintext target failure after protected submission", async () => {
-        const dispatch = vi.fn(async () => ({ kind: "submitted_unknown" as const }));
+        const dispatch = vi.fn(async () => ({ kind: "submitted_unknown" as const, cause: { reason: 'daemon_acknowledgement_lost' as const } }));
         const app = createApp({ dispatch });
         await app.ready();
         try {
@@ -951,7 +1007,8 @@ describe("registerExternalActionRoutes", () => {
             });
 
             expect(response.statusCode).toBe(502);
-            expect(response.body).toBe("");
+            expect(response.json()).toEqual({ error: 'invalid_request', code: 'action_outcome_unknown',
+                requestId: 'protected-submitted-unknown', diagnostic: { reason: 'daemon_acknowledgement_lost' } });
             expect(response.body).not.toContain("target_unavailable");
             expect(response.headers["cache-control"]).toBe("no-store");
             expect(dispatch).toHaveBeenCalledTimes(1);

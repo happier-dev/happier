@@ -1,5 +1,5 @@
-import { builtInSettingUiDeclaration, defineSettingsPage, settingsHosts, type SettingRef, type SettingsPageDeclaration } from '@/components/settings/catalog/settingDeclarations';
-import { voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding } from './voiceSettingBinding';
+import { builtInSettingUiDeclaration, defineSettingsPage, type SettingRef, type SettingsPageDeclaration } from '@/components/settings/catalog/settingDeclarations';
+import { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceSettingBinding, voiceGreetingBinding, voiceLocalConversationBinding, voiceAgentSelectionBinding, voiceAgentConnectedServicesBinding, voiceCustomAgentBinding, voiceConversationLanguageBinding } from './voiceSettingBinding';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectConversationLanguagePreference } from './language/conversationLanguage';
@@ -43,15 +43,15 @@ export const VOICE_DICTATION_SETTINGS = defineSettingsPage({
             titleKey: 'settingsVoice.dictation.title',
             settings: {
                 provider: { storage: voiceSettingBinding('dictation.stt.provider') },
+                sttBinding: { storage: voiceSettingBinding('dictation.sttBinding') },
                 language: { storage: voiceSettingBinding('dictation.language') },
                 sttAssetId: { storage: voiceSettingBinding('dictation.stt.localNeural.assetId') },
-                sttLanguage: { storage: voiceSettingBinding('dictation.stt.localNeural.language') },
                 sttExecution: { storage: voiceSettingBinding('dictation.stt.localNeural.execution') },
                 executionMachine: { storage: voiceExecutionMachineBinding },
                 sttPrepareModel: {  operation: voiceSettingsOperation('stt_prepare', 'dictation') },
                 sttCancelPrepare: { operation: voiceSettingsOperation('stt_cancel', 'dictation') },
                 sttRemoveModel: {  operation: voiceSettingsOperation('stt_remove', 'dictation') },
-                sttUpdateModel: { host: settingsHosts.native, operation: voiceSettingsOperation('stt_update', 'dictation') },
+                sttUpdateModel: { operation: voiceSettingsOperation('stt_update', 'dictation') },
                 readiness: {  operation: voiceSettingsOperation('readiness_inspect', 'dictation') },
             },
         },
@@ -65,12 +65,15 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
             titleKey: 'settingsVoice.providerSectionTitle',
             settings: {
                 provider: { storage: voiceSettingBinding('providerId') },
+                mode: { storage: voiceConversationsModeBinding },
+                personaId: { storage: voiceSettingBinding('personaId') },
                 greeting: { storage: voiceGreetingBinding },
             },
         },
-        approvals: {
-            titleKey: 'settingsVoice.pages.conversations.approvalsTitle',
+        duringConversation: {
+            titleKey: 'settingsVoice.pages.conversations.duringConversationTitle',
             settings: {
+                audibleWaitingCue: { storage: voiceSettingBinding('audibleWaitingCue') },
                 canApproveRequests: { storage: voiceSettingBinding('canApproveRequests') },
             },
         },
@@ -95,7 +98,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 sttPrepareModel: {  operation: voiceSettingsOperation('stt_prepare') },
                 sttCancelPrepare: { operation: voiceSettingsOperation('stt_cancel') },
                 sttRemoveModel: {  operation: voiceSettingsOperation('stt_remove') },
-                sttUpdateModel: { host: settingsHosts.native, operation: voiceSettingsOperation('stt_update') },
+                sttUpdateModel: { operation: voiceSettingsOperation('stt_update') },
                 ttsProvider: { storage: voiceLocalConversationBinding('tts.provider') },
                 autoSpeakReplies: { storage: voiceLocalConversationBinding('tts.autoSpeakReplies') },
                 bargeInEnabled: { storage: voiceLocalConversationBinding('tts.bargeInEnabled') },
@@ -106,7 +109,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 ttsPrepareModel: {  operation: voiceSettingsOperation('tts_prepare') },
                 ttsCancelPrepare: { operation: voiceSettingsOperation('tts_cancel') },
                 ttsRemoveModel: {  operation: voiceSettingsOperation('tts_remove') },
-                ttsUpdateModel: { host: settingsHosts.native, operation: voiceSettingsOperation('tts_update') },
+                ttsUpdateModel: { operation: voiceSettingsOperation('tts_update') },
                 ttsPreview: { operation: voiceSettingsOperation('tts_preview') },
                 ttsPreviewStop: { operation: voiceSettingsOperation('tts_preview_stop') },
                 ttsCatalog: { operation: voiceSettingsOperation('tts_catalog') },
@@ -114,7 +117,9 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 testTts: {   operation: voiceSettingsOperation('tts_test') },
                 readiness: {  operation: voiceSettingsOperation('readiness_inspect') },
                 agentSource: { storage: voiceLocalConversationBinding('agent.agentSource') },
-                agent: { storage: voiceAgentSelectionBinding },
+                agent: { storage: voiceAgentSelectionBinding, operation: voiceSettingsOperation('legacy_chat_import') },
+                connectedServices: { storage: voiceAgentConnectedServicesBinding },
+                effort: { storage: voiceAgentEffortBinding },
                 customAgent: { storage: voiceCustomAgentBinding },
                 permissionIntent: { storage: voiceLocalConversationBinding('agent.permissionIntent') },
                 chatModelSource: { storage: voiceLocalConversationBinding('agent.chatModelSource') },
@@ -122,15 +127,14 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
                 commitModelSource: { storage: voiceLocalConversationBinding('agent.commitModelSource') },
                 commitModelId: { storage: voiceLocalConversationBinding('agent.commitModelId') },
                 verbosity: { storage: voiceLocalConversationBinding('agent.verbosity') },
+                rootSessionPolicy: { storage: voiceLocalConversationBinding('agent.rootSessionPolicy') },
             },
         },
         agentLifecycle: {
-            titleKey: 'settingsVoice.local.conversation.rootSessionPolicy.title',
+            titleKey: 'settingsVoice.pages.conversations.advancedAgentTitle',
             settings: {
                 stayInVoiceHome: { storage: voiceLocalConversationBinding('agent.stayInVoiceHome') },
                 teleportEnabled: { storage: voiceLocalConversationBinding('agent.teleportEnabled') },
-                rootSessionPolicy: { storage: voiceLocalConversationBinding('agent.rootSessionPolicy') },
-                maxWarmRoots: { storage: voiceLocalConversationBinding('agent.maxWarmRoots') },
                 idleTtlSeconds: { storage: voiceLocalConversationBinding('agent.idleTtlSeconds') },
                 prewarmOnConnect: { storage: voiceLocalConversationBinding('agent.prewarmOnConnect') },
                 commitIsolation: { storage: voiceLocalConversationBinding('agent.commitIsolation') },
@@ -187,7 +191,7 @@ export const VOICE_PRIVACY_SETTINGS = defineSettingsPage({
         history: {
             titleKey: 'settingsVoice.history.sectionTitle',
             settings: {
-                voiceHistory: {},
+                voiceHistory: { operation: voiceSettingsOperation('history_inspect') },
                 privacyPolicy: { operation: voiceSettingsOperation('privacy_policy_open') },
             },
         },

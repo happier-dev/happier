@@ -1,5 +1,6 @@
 import {
   PluginError,
+  isPluginError,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
 import {
@@ -12,15 +13,12 @@ import {
   ConversationBindingV1Schema,
   conversationThreadRouterAllowedPrincipalIdsV1,
   ConversationConnectionIdV1Schema,
-  ConversationProviderConnectionStopInputV1Schema,
-  MAX_CONVERSATION_OBSERVATION_AGE_MS,
-  MIN_CONVERSATION_OBSERVATION_AGE_MS,
   conversationBindingInputModesForEndpointV1,
   isConversationBindingInputModeDeliverableV1,
+  isConversationBindingTargetKindKnownV1,
   type ConversationBindingInputModeV1,
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
-  type ConversationProviderConnectionStopInputV1,
   type ConversationRecommendedRecoveryV1,
 } from '@happier-dev/channels-protocol/v1';
 import { createProtocolStoredReadSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
@@ -34,17 +32,11 @@ import {
   type PersistedConversationProviderContributionSelection,
 } from './collections.js';
 import {
-  freezeConversationPendingOldTransportStop,
   ConversationConnectionTransportOriginV1Schema,
-  readConversationPendingEndpointRetargetIntent,
-  isConversationPendingEndpointRetarget,
-  owesOnlyConversationEndpointRetarget,
   transitionConversationConnection,
-  type ConversationCheckpointedPollInvocationBasisV1,
   type ConversationConnectionEnabledResultV1,
   type ConversationConnectionLifecycleStateV1,
   type ConversationConnectionTransportOriginV1,
-  type ConversationPendingOldTransportStopV1,
   type ConversationConnectionProviderReadinessV1,
 } from './connectionLifecycle.js';
 import {
@@ -55,7 +47,9 @@ import { readPersistedConversationConnectionPollFailure } from './connectionPoll
 import {
   revokeConversationBindingPrincipals,
   transitionConversationBinding,
+  conversationThreadRouterPolicyError,
   type ConversationBindingStateV1,
+  type ConversationBindingTransitionResultV1,
 } from './bindingTransition.js';
 import {
   CONVERSATION_NON_ADMISSION_REASONS,
@@ -63,6 +57,7 @@ import {
   type ConversationNonAdmissionReason,
 } from './commandPolicy.js';
 import { recommendConversationConnectionRecovery, recommendConversationBindingRecovery, recommendConversationIngressRecovery } from './recoveryRecommendation.js';
+import { channelStateSessionIdForTarget, withChannelStateDeleteFinalizationDueAt, withChannelStateSessionIdentity } from './collectionMigrations.js';
 
 const MANAGEMENT_SUMMARY_MAX_CODE_POINTS = 28;
 const storedBindingSchema = createProtocolStoredReadSchema(ConversationBindingV1Schema);
@@ -117,10 +112,11 @@ export type ConversationBindingManagementRow = Readonly<{
     label?: string;
   }>;
   target: Readonly<{
-    kind: 'session' | 'automation' | 'threadRouter';
+    kind: 'session' | 'automation' | 'threadRouter' | 'discussion';
     summary: string;
     /** Exact retained identity; summary is display-only and may be shortened. */
     sessionId?: string;
+    discussionId?: string;
   }>;
   inputMode: 'directMentionsOnly' | 'addressedMessages' | 'allAllowedMessages';
   deliveryMode: 'repliesOnly' | 'mirrorSession' | 'finalResult' | 'none';
@@ -171,7 +167,6 @@ export type ConversationConnectionManagementRow = Readonly<{
   authorityEpoch: number;
   enabled: boolean;
   deletionState: 'none' | 'pendingStopReconciliation' | 'finalizingDelete';
-  maximumObservationAgeMs: number;
   attention: Readonly<{
     historyGap: Readonly<{
       reportedAt: number;
@@ -224,17 +219,9 @@ export type ConversationIngressTerminalAttentionRow = Readonly<{
   reason?: ConversationNonAdmissionReason;
 }>;
 
-export type ConversationIngressOccurrenceConflictAttentionRow = Readonly<{
-  kind: 'occurrenceConflict';
-  censusId: string;
-  revision: number;
-  connectionId: string;
-}>;
-
 export type ConversationIngressAttentionRow =
   (ConversationIngressBlockedAttentionRow
-  | ConversationIngressTerminalAttentionRow
-  | ConversationIngressOccurrenceConflictAttentionRow) & Readonly<{ recommendedRecovery?: ConversationRecommendedRecoveryV1 | null }>;
+  | ConversationIngressTerminalAttentionRow) & Readonly<{ recommendedRecovery?: ConversationRecommendedRecoveryV1 | null }>;
 
 export type ConversationBindingEnablementResult = Readonly<{
   kind: 'updated' | 'unchanged';
@@ -321,98 +308,9 @@ function readPersistedProviderContributionSelection(
   return { contributionId };
 }
 
-function readPersistedCheckpointedPollInvocationBasis(
-  value: JsonValue | undefined,
-): ConversationCheckpointedPollInvocationBasisV1 {
-  if (!isChannelStateJsonRecord(value)) {
-    throw policyError(
-      'channels_connection_update_corrupt',
-      'Connection update target has an invalid predecessor checkpointed-poll invocation.',
-    );
-  }
-  const connectionRevision = ownChannelStateValue(value, 'connectionRevision');
-  const authorityEpoch = ownChannelStateValue(value, 'authorityEpoch');
-  if (typeof connectionRevision !== 'number'
-    || !Number.isSafeInteger(connectionRevision)
-    || connectionRevision < 1
-    || typeof authorityEpoch !== 'number'
-    || !Number.isSafeInteger(authorityEpoch)
-    || authorityEpoch < 1) {
-    throw policyError(
-      'channels_connection_update_corrupt',
-      'Connection update target has an invalid predecessor checkpointed-poll revision or authority epoch.',
-    );
-  }
-  return {
-    connectionRevision,
-    authorityEpoch,
-    transportOrigin: readPersistedTransportOrigin(ownChannelStateValue(value, 'transportOrigin')),
-  };
-}
-
-function readPersistedPendingOldTransportStop(
-  value: JsonValue | undefined,
-): ConversationPendingOldTransportStopV1 | null {
-  if (value === null) return null;
-  if (!isChannelStateJsonRecord(value)) {
-    throw policyError('channels_connection_update_corrupt', 'Connection update target has an invalid old-stop custody slot.');
-  }
-  if (value.kind === 'endpointRetarget') {
-    try { return readConversationPendingEndpointRetargetIntent(value); }
-    catch (cause) {
-      throw new PluginError({ code: 'channels_connection_update_corrupt', message: 'Connection update target has an invalid endpoint-retarget intent.' }, { cause });
-    }
-  }
-  const transportOrigin = readPersistedTransportOrigin(ownChannelStateValue(value, 'transportOrigin'));
-  const providerContributionSelection = readPersistedProviderContributionSelection(
-    ownChannelStateValue(value, 'providerContributionSelection'),
-  );
-  const stopRequest = ownChannelStateValue(value, 'stopRequest');
-  const predecessorCheckpointedPollInvocation = readPersistedCheckpointedPollInvocationBasis(
-    ownChannelStateValue(value, 'predecessorCheckpointedPollInvocation'),
-  );
-  const overlapSafety = ownChannelStateValue(value, 'overlapSafety');
-  const acceptedPossibleLoss = ownChannelStateValue(value, 'acceptedPossibleLoss');
-  const predecessorTransportKind = ownChannelStateValue(value, 'predecessorTransportKind');
-  const endpointRetarget = ownChannelStateValue(value, 'endpointRetarget');
-  if (stopRequest === undefined
-    || (overlapSafety !== 'safe'
-      && overlapSafety !== 'providerExclusive'
-      && overlapSafety !== 'destructive')
-    || typeof acceptedPossibleLoss !== 'boolean'
-    || (predecessorTransportKind !== 'checkpointedPull'
-      && predecessorTransportKind !== 'socket'
-      && predecessorTransportKind !== 'durablePush')
-    || endpointRetarget !== 'notRequired') {
-    throw policyError('channels_connection_update_corrupt', 'Connection update target has an incomplete old-stop custody slot.');
-  }
-  let parsedStopRequest: ConversationProviderConnectionStopInputV1;
-  try {
-    parsedStopRequest = ConversationProviderConnectionStopInputV1Schema.parse(stopRequest);
-  } catch (cause) {
-    throw new PluginError({
-      code: 'channels_connection_update_corrupt',
-      message: 'Connection update target has an invalid frozen stop request.',
-    }, { cause });
-  }
-  if (parsedStopRequest.reason === 'disable') {
-    throw policyError('channels_connection_update_corrupt', 'Connection update target retained an ordinary-disable stop request.');
-  }
-  return freezeConversationPendingOldTransportStop({
-    predecessorCheckpointedPollInvocation,
-    transportOrigin,
-    providerContributionSelection,
-    stopRequest: parsedStopRequest,
-    predecessorTransportKind,
-    endpointRetarget,
-    overlapSafety,
-    acceptedPossibleLoss,
-  });
-}
-
 /**
  * Account Collections validate the complete connection record before this
- * owner sees it. These checks only select the target row and narrow the six
+ * owner sees it. These checks only select the target row and narrow the
  * lifecycle fields that the shared transition is allowed to change; provider,
  * transport, pairing, and reservation authority remain opaque and retained.
  */
@@ -446,9 +344,6 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
   );
   const providerSetupInput = ownChannelStateValue(payload, 'providerSetupInput');
   const routingIdentityKey = ownChannelStateValue(payload, 'routingIdentityKey');
-  const pendingOldTransportStop = readPersistedPendingOldTransportStop(
-    ownChannelStateValue(payload, 'pendingOldTransportStop'),
-  );
   const historyGap = ownChannelStateValue(payload, 'historyGap');
   // Older retained V1 rows predate generic readiness attention. New writes
   // always materialize the canonical null/attention field, while readers
@@ -456,11 +351,6 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
   const providerReadiness = ownChannelStateValue(payload, 'providerReadiness') ?? null;
   const pollFailure = readPersistedConversationConnectionPollFailure(
     ownChannelStateValue(payload, 'pollFailure'),
-  );
-  const maximumObservationAgeMs = ownChannelStateValue(payload, 'maximumObservationAgeMs');
-  const observationAgeExpansionFloorOccurredAt = ownChannelStateValue(
-    payload,
-    'observationAgeExpansionFloorOccurredAt',
   );
   if (typeof configurationRevision !== 'number'
     || !Number.isSafeInteger(configurationRevision)
@@ -482,15 +372,7 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
     || historyGap === undefined
     || (historyGap !== null && !isChannelStateJsonRecord(historyGap))
     || (providerReadiness !== null && !isChannelStateJsonRecord(providerReadiness))
-    || pollFailure === undefined
-    || typeof maximumObservationAgeMs !== 'number'
-    || !Number.isSafeInteger(maximumObservationAgeMs)
-    || maximumObservationAgeMs < MIN_CONVERSATION_OBSERVATION_AGE_MS
-    || maximumObservationAgeMs > MAX_CONVERSATION_OBSERVATION_AGE_MS
-    || (observationAgeExpansionFloorOccurredAt !== undefined
-      && (typeof observationAgeExpansionFloorOccurredAt !== 'number'
-        || !Number.isSafeInteger(observationAgeExpansionFloorOccurredAt)
-        || observationAgeExpansionFloorOccurredAt < 0))) {
+    || pollFailure === undefined) {
     throw policyError('channels_connection_update_corrupt', 'Connection update target has an invalid lifecycle payload.');
   }
   return {
@@ -506,16 +388,36 @@ export function readConversationConnectionUpdateRow(input: Readonly<{
       enabled,
       deletionState,
       overlapSafety,
-      pendingOldTransportStop,
       // The Collection schema validates the exact history-gap variants. This
       // owner deliberately does not reparse provider evidence it cannot own.
       historyGap: historyGap as ConversationConnectionLifecycleStateV1['historyGap'],
       providerReadiness: providerReadiness as ConversationConnectionLifecycleStateV1['providerReadiness'],
       pollFailure,
-      maximumObservationAgeMs,
-      observationAgeExpansionFloorOccurredAt: observationAgeExpansionFloorOccurredAt ?? null,
     },
   };
+}
+
+function conversationConnectionConfigurationSubject(payload: ChannelStateJsonRecord): ChannelStateJsonRecord {
+  const { configurationRevision: _revision, providerReadiness: _readiness, pollFailure: _failure, ...subject } = payload;
+  return subject;
+}
+
+/** A native attach holds the full snapshot, so it can identify a notice-only revision. */
+export function isCurrentConversationConnectionForBinding(
+  current: ConversationConnectionUpdateRow,
+  expected: number | ConversationConnectionUpdateRow,
+): boolean {
+  if (typeof expected === 'number') return current.configurationRevision === expected;
+  if (current.configurationRevision === expected.configurationRevision) return true;
+  // A first poll can publish its history notice while attachment is in flight.
+  // Require one revision advance and the same configuration apart from the notice.
+  return current.configurationRevision === expected.configurationRevision + 1
+    && expected.lifecycle.historyGap === null
+    && current.lifecycle.historyGap !== null
+    && pluginJsonValuesEqual(
+      conversationConnectionConfigurationSubject(current.payload),
+      conversationConnectionConfigurationSubject({ ...expected.payload, historyGap: current.lifecycle.historyGap }),
+    );
 }
 
 /**
@@ -529,18 +431,19 @@ export function withConversationConnectionPayload(input: Readonly<{
   updatedAt?: number;
 }>): ConversationConnectionWriteValue {
   const current = readConversationConnectionUpdateRow({ row: input.row, connectionId: input.row.rowId });
-  const subject = (payload: ChannelStateJsonRecord) => Object.fromEntries(Object.entries(payload).filter(
-    ([key]) => key !== 'configurationRevision' && key !== 'providerReadiness' && key !== 'pollFailure',
-  ));
-  const changed = !pluginJsonValuesEqual(subject(current.payload), subject(input.payload));
+  const changed = !pluginJsonValuesEqual(
+    conversationConnectionConfigurationSubject(current.payload),
+    conversationConnectionConfigurationSubject(input.payload),
+  );
   if (changed && current.configurationRevision >= PLUGIN_COLLECTION_REVISION_MAX) {
     throw policyError('channels_connection_configuration_revision_exhausted', 'Connection configuration cannot advance further.');
   }
-  return {
+  const value = {
     ...input.row.value,
     [CHANNEL_STATE_FIELD.updatedAt]: input.updatedAt ?? Date.now(),
     payload: { ...input.payload, configurationRevision: current.configurationRevision + (changed ? 1 : 0) },
-  };
+  } satisfies ConversationConnectionWriteValue;
+  return { ...withChannelStateDeleteFinalizationDueAt(value), payload: value.payload };
 }
 
 /** Rebuilds the one retained connection row from the shared lifecycle state. */
@@ -559,14 +462,9 @@ export function withConversationConnectionLifecycle(input: Readonly<{
       enabled: input.lifecycle.enabled,
       deletionState: input.lifecycle.deletionState,
       overlapSafety: input.lifecycle.overlapSafety,
-      pendingOldTransportStop: input.lifecycle.pendingOldTransportStop,
       historyGap: input.lifecycle.historyGap,
       providerReadiness: input.lifecycle.providerReadiness,
       pollFailure: input.lifecycle.pollFailure,
-      maximumObservationAgeMs: input.lifecycle.maximumObservationAgeMs,
-      ...(input.lifecycle.observationAgeExpansionFloorOccurredAt === null
-        ? {}
-        : { observationAgeExpansionFloorOccurredAt: input.lifecycle.observationAgeExpansionFloorOccurredAt }),
     },
   });
 }
@@ -626,6 +524,28 @@ export function assertConversationBindingInputModeIsDeliverable(input: Readonly<
   });
 }
 
+/** Online and Account-local mutations persist the same validated resulting policy. */
+export function assertConversationBindingMutationCanPersist(
+  transition: ConversationBindingTransitionResultV1,
+  connectionPayload: ChannelStateJsonRecord,
+  operation: 'channels_binding_update' | 'channels_binding_set_enabled',
+): asserts transition is Exclude<ConversationBindingTransitionResultV1, Readonly<{ kind: 'rejected' }>> {
+  if (transition.kind === 'rejected') {
+    if (transition.code === 'authorityEpochExhausted') {
+      throw policyError(`${operation}_authority_epoch_exhausted`, 'Binding authority cannot advance further.');
+    }
+    throw policyError(`${operation}_corrupt`, 'Binding mutation could not preserve the canonical binding relation.');
+  }
+  if (transition.binding.enabled) {
+    assertConversationBindingInputModeIsDeliverable({
+      audience: transition.binding.endpoint.audience,
+      inputMode: transition.binding.inputMode,
+      sharedEndpointInputModes: readConversationConnectionSharedEndpointInputModes(connectionPayload),
+      operation,
+    });
+  }
+}
+
 /** The connection revision serializes only changes to enabled delivery demand. */
 export function hasConversationBindingDeliveryDemandChanged(
   current: ConversationBindingStateV1,
@@ -637,7 +557,7 @@ export function hasConversationBindingDeliveryDemandChanged(
     || current.inputMode !== next.inputMode;
 }
 
-function projectConversationConnectionManagementRow(
+export function projectConversationConnectionManagementRow(
   row: ChannelStateRow,
 ): ConversationConnectionManagementRow {
   let current: ConversationConnectionUpdateRow;
@@ -697,7 +617,6 @@ function projectConversationConnectionManagementRow(
     authorityEpoch: current.lifecycle.authorityEpoch,
     enabled: current.lifecycle.enabled,
     deletionState: current.lifecycle.deletionState,
-    maximumObservationAgeMs: current.lifecycle.maximumObservationAgeMs,
     attention: {
       historyGap,
       providerReadiness,
@@ -705,78 +624,16 @@ function projectConversationConnectionManagementRow(
       pollFailure,
       bestEffortBeforeDurableAdmission: selectedTransport === 'socket'
         && replayContinuity === 'sessionBound',
-      oldTransportStopUnconfirmed: current.lifecycle.pendingOldTransportStop !== null,
-      endpointRetargetOwed: owesOnlyConversationEndpointRetarget(
-        current.lifecycle.pendingOldTransportStop,
-      ),
-      acceptedPossibleLoss: current.lifecycle.pendingOldTransportStop !== null
-        && !isConversationPendingEndpointRetarget(current.lifecycle.pendingOldTransportStop)
-        && current.lifecycle.pendingOldTransportStop.acceptedPossibleLoss,
+      // Historical stop fields stay readable but have no lifecycle authority.
+      oldTransportStopUnconfirmed: false,
+      endpointRetargetOwed: false,
+      acceptedPossibleLoss: false,
     },
   };
   const recommendedRecovery = recommendConversationConnectionRecovery(result, ownChannelStateValue(current.payload, 'credentialRef'));
   return { ...result, ...(recommendedRecovery === null ? {} : { recommendedRecovery }) };
 }
 
-function projectConversationIngressConflictAttention(input: Readonly<{
-  row: ChannelStateRow;
-  connectionId: string;
-}>): Exclude<ConversationIngressConflictAttention, null> {
-  const value = input.row.value;
-  const payload = ownChannelStateValue(value, 'payload');
-  const id = ownChannelStateValue(value, CHANNEL_STATE_FIELD.id);
-  const recordKind = ownChannelStateValue(value, CHANNEL_STATE_FIELD.recordKind);
-  const connectionId = ownChannelStateValue(value, CHANNEL_STATE_FIELD.connectionId);
-  const bindingId = ownChannelStateValue(value, CHANNEL_STATE_FIELD.bindingId);
-  const attention = ownChannelStateValue(value, CHANNEL_STATE_FIELD.attention);
-  const conflict = isChannelStateJsonRecord(payload)
-    ? ownChannelStateValue(payload, 'conflict')
-    : undefined;
-  if (
-    id !== input.row.rowId
-    || recordKind !== CHANNEL_STATE_RECORD_KIND.ingressCensus
-    || connectionId !== input.connectionId
-    || (bindingId !== undefined && bindingId !== null)
-    || attention !== true
-    || !isChannelStateJsonRecord(conflict)
-    || conflict.kind !== 'occurrenceEvidenceMismatch'
-    || Object.keys(conflict).length !== 1
-    || !Number.isSafeInteger(input.row.revision)
-    || input.row.revision < 1
-  ) {
-    throw policyError(
-      'channels_connection_management_ingress_conflict_invalid',
-      'The Channels connection conflict index returned a non-canonical ingress census conflict.',
-    );
-  }
-  return { kind: 'occurrenceEvidenceMismatch' };
-}
-
-async function readConversationConnectionIngressConflictAttention(input: Readonly<{
-  collection: Pick<ChannelStateBindingCollection, 'query'>;
-  connectionId: string;
-  signal?: AbortSignal;
-  assertCurrent?: () => void;
-}>): Promise<ConversationIngressConflictAttention> {
-  assertCurrent(input, 'channels_connection_update');
-  const page = await input.collection.query({
-    index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-    prefix: [
-      input.connectionId,
-      null,
-      CHANNEL_STATE_RECORD_KIND.ingressCensus,
-      true,
-    ],
-    order: 'asc',
-    limit: 1,
-  }, input.signal === undefined ? undefined : { signal: input.signal });
-  assertCurrent(input, 'channels_connection_update');
-  if (page.rows.length === 0) return null;
-  return projectConversationIngressConflictAttention({
-    row: page.rows[0],
-    connectionId: input.connectionId,
-  });
-}
 
 /**
  * The sole direct-Account connection-index reader. Its bounded projection is
@@ -784,6 +641,7 @@ async function readConversationConnectionIngressConflictAttention(input: Readonl
  */
 export async function readConversationConnectionManagementRows(input: Readonly<{
   collection: Pick<ChannelStateBindingCollection, 'query'>;
+  connectionIds?: readonly string[];
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{ connections: readonly ConversationConnectionManagementRow[] }>> {
@@ -801,45 +659,42 @@ export async function readConversationConnectionManagementRows(input: Readonly<{
 /** Paged access to the same privacy-safe connection projection. */
 export async function readConversationConnectionManagementPage(input: Readonly<{
   collection: Pick<ChannelStateBindingCollection, 'query'>;
+  connectionId?: string;
+  connectionIds?: readonly string[];
   cursor?: string;
   limit?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{ connections: readonly ConversationConnectionManagementRow[]; nextCursor?: string }>> {
     assertCurrent(input, 'channels_connection_update');
+    if (input.connectionIds !== undefined && input.connectionIds.length === 0) {
+      return { connections: [] };
+    }
     const page = await input.collection.query({
-      index: CHANNEL_STATE_INDEX_ID.byKind,
-      prefix: [CHANNEL_STATE_RECORD_KIND.connection],
+      ...(input.connectionIds !== undefined
+        ? (input.connectionIds.length === 1
+          ? { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+            prefix: [input.connectionIds[0]!, null, CHANNEL_STATE_RECORD_KIND.connection] }
+          : { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+            prefixes: input.connectionIds.map(id => [id, null, CHANNEL_STATE_RECORD_KIND.connection]) })
+        : input.connectionId === undefined
+          ? { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection] }
+          : { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+            prefix: [input.connectionId, null, CHANNEL_STATE_RECORD_KIND.connection] }),
       order: 'asc',
       limit: input.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
     }, input.signal === undefined ? undefined : { signal: input.signal });
     assertCurrent(input, 'channels_connection_update');
-    const projected = await Promise.all(page.rows.map(async (row) => {
-      const connection = projectConversationConnectionManagementRow(row);
-      const ingressConflict = await readConversationConnectionIngressConflictAttention({
-        collection: input.collection,
-        connectionId: connection.connectionId,
-        signal: input.signal,
-        assertCurrent: input.assertCurrent,
-      });
-      const result: ConversationConnectionManagementRow = {
-        ...connection,
-        attention: {
-          ...connection.attention,
-          ingressConflict,
-        },
-      };
-      const recommendedRecovery = recommendConversationConnectionRecovery(result);
-      return { ...result, ...(recommendedRecovery === null ? {} : { recommendedRecovery }) };
-    }));
+    const projected = page.rows.map(projectConversationConnectionManagementRow);
     return { connections: projected, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) };
 }
 
 /**
  * Collections admit only a complete strict binding record. This selects its
  * canonical relation fields and delegates every persisted binding field to the
- * public Channels executable schema before the pure transition can reuse it.
+ * public Channels stored reader. Retained recipes are opaque data, not a new
+ * authoring request; routing relations still use the policy owner's validator.
  */
 export function readConversationBindingUpdateRow(input: Readonly<{
   row: ChannelStateRow;
@@ -861,6 +716,11 @@ export function readConversationBindingUpdateRow(input: Readonly<{
     || !ConversationConnectionIdV1Schema.safeParse(connectionId).success
     || !isChannelStateJsonRecord(payload)) {
     throw policyError('channels_binding_set_enabled_corrupt', 'Binding enablement target is not a canonical retained binding row.');
+  }
+  const target = ownChannelStateValue(payload, 'target');
+  const targetKind = isChannelStateJsonRecord(target) ? ownChannelStateValue(target, 'kind') : undefined;
+  if (typeof targetKind === 'string' && targetKind.length > 0 && !isConversationBindingTargetKindKnownV1(targetKind)) {
+    throw policyError('channels_binding_target_unavailable', 'This binding target is unavailable in this Channels version.');
   }
   try {
     const binding = storedBindingSchema.parse({
@@ -886,7 +746,7 @@ export function readConversationBindingUpdateRow(input: Readonly<{
         ? { ...binding, allowedPrincipalIds: conversationThreadRouterAllowedPrincipalIdsV1(binding.target) }
         : binding;
     if (normalized.target.kind === 'threadRouter'
-      && transitionConversationBinding({ current: normalized, requested: normalized }).kind === 'rejected') {
+      && conversationThreadRouterPolicyError({ target: normalized.target, allowedPrincipalIds: normalized.allowedPrincipalIds }) !== null) {
       throw policyError('channels_binding_set_enabled_corrupt', 'The persisted binding violates its authority relation.');
     }
     return { payload, binding: normalized };
@@ -977,7 +837,7 @@ export function withConversationBindingPolicy(input: Readonly<{
   binding: ConversationBindingStateV1;
   updatedAt: number;
 }>): ChannelStateJsonRecord {
-  return {
+  return withChannelStateDeleteFinalizationDueAt(withChannelStateSessionIdentity({
     ...input.row.value,
     [CHANNEL_STATE_FIELD.updatedAt]: input.updatedAt,
     payload: {
@@ -994,7 +854,47 @@ export function withConversationBindingPolicy(input: Readonly<{
       enabled: input.binding.enabled,
       deletionState: input.current.binding.deletionState,
     },
-  } satisfies ChannelStateJsonRecord;
+  } satisfies ChannelStateJsonRecord, input.binding.target));
+}
+
+/** Same exact predicate for Session reads and content-free Collection observation. */
+export function conversationSessionBindingSelection(sessionId: string) {
+  if (sessionId.trim().length === 0) throw policyError('channels_binding_session_target_input_invalid', 'A Session selector requires an exact host-stamped identity.');
+  return {
+    index: CHANNEL_STATE_INDEX_ID.bySessionKindBindingUpdateV1,
+    prefix: [sessionId, CHANNEL_STATE_RECORD_KIND.binding],
+    order: 'asc' as const,
+  };
+}
+
+export async function readConversationSessionBindingRows(input: Readonly<{
+  collection: Pick<ChannelStateBindingCollection, 'query'>;
+  sessionId: string;
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+}>): Promise<readonly ChannelStateRow[]> {
+  const rows: ChannelStateRow[] = [];
+  let cursor: string | undefined;
+  do {
+    assertCurrent(input);
+    // Index admission/readiness errors deliberately propagate; absence is never a fallback scan.
+    const page = await input.collection.query({ ...conversationSessionBindingSelection(input.sessionId),
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(cursor === undefined ? {} : { cursor }),
+    }, input.signal === undefined ? undefined : { signal: input.signal });
+    assertCurrent(input);
+    for (const candidate of page.rows) {
+      const row = asChannelStateRow(candidate);
+      if (row === undefined || row.value[CHANNEL_STATE_FIELD.sessionId] !== input.sessionId
+        || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.binding
+        || !isChannelStateJsonRecord(row.value.payload)
+        || channelStateSessionIdForTarget(row.value.payload.target) !== input.sessionId) {
+        throw policyError('channels_binding_session_target_row_invalid', 'The exact Session selector returned an invalid binding row.');
+      }
+      rows.push(row);
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return rows;
 }
 
 function boundedSummary(value: string): string {
@@ -1009,11 +909,17 @@ function readConversationBindingManagementCurrentRow(
   try {
     return readConversationBindingUpdateRow({ row, bindingId: row.rowId });
   } catch (cause) {
+    if (isPluginError(cause) && cause.code === 'channels_binding_target_unavailable') throw cause;
     throw new PluginError({
       code: 'channels_binding_management_row_invalid',
       message: 'The Channels binding index received an invalid binding row.',
     }, { cause });
   }
+}
+
+/** Full human endpoint name; list projections may shorten it, consent surfaces retain it. */
+export function readConversationBindingEndpointName(endpoint: Readonly<{ label?: string; parentLabel?: string }>): string | null {
+  return (endpoint.label ?? endpoint.parentLabel)?.trim() || null;
 }
 
 function projectConversationBindingManagementRow(
@@ -1022,11 +928,12 @@ function projectConversationBindingManagementRow(
 ): ConversationBindingManagementRow {
   const current: ConversationBindingUpdateRow = currentRow
     ?? readConversationBindingManagementCurrentRow(row);
-  const endpointLabel = current.binding.endpoint.label ?? current.binding.endpoint.parentLabel;
+  const endpointLabel = readConversationBindingEndpointName(current.binding.endpoint);
   const targetSummary = current.binding.target.kind === 'session'
     ? boundedSummary(current.binding.target.sessionId)
-    : current.binding.target.kind === 'automation' ? boundedSummary(current.binding.target.automationId) : 'threadRouter';
-  const deliveryMode = current.binding.target.kind === 'session'
+    : current.binding.target.kind === 'discussion' ? boundedSummary(current.binding.target.discussionId)
+      : current.binding.target.kind === 'automation' ? boundedSummary(current.binding.target.automationId) : 'threadRouter';
+  const deliveryMode = current.binding.target.kind === 'session' || current.binding.target.kind === 'discussion'
     ? current.binding.target.policy.deliveryMode
     : current.binding.target.kind === 'automation' ? current.binding.target.policy.resultDelivery : 'none';
   const approval: ConversationBindingManagementRow['approval'] = current.binding.target.kind !== 'session'
@@ -1044,12 +951,13 @@ function projectConversationBindingManagementRow(
     connectionId: current.binding.connectionId,
     endpoint: {
       audience: current.binding.endpoint.audience,
-      ...(endpointLabel === undefined ? {} : { label: boundedSummary(endpointLabel) }),
+      ...(endpointLabel === null ? {} : { label: boundedSummary(endpointLabel) }),
     },
     target: {
       kind: current.binding.target.kind,
       summary: targetSummary,
       ...(current.binding.target.kind === 'session' ? { sessionId: current.binding.target.sessionId } : {}),
+      ...(current.binding.target.kind === 'discussion' ? { discussionId: current.binding.target.discussionId } : {}),
     },
     inputMode: current.binding.inputMode,
     deliveryMode,
@@ -1057,6 +965,23 @@ function projectConversationBindingManagementRow(
     enabled: current.binding.enabled,
     deletionState: current.binding.deletionState,
   };
+}
+
+/** Exact destination names share the binding and connection owners. Presentation never grants delivery. */
+export async function readConversationDiscussionBindingDestination(input: Readonly<{
+  collection: Pick<ChannelStateBindingCollection, 'get'>;
+  bindingId: string;
+  discussionId: string;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ connectionName: string | null; conversationName: string | null }> | null> {
+  const row = asChannelStateRow(await input.collection.get(input.bindingId, { signal: input.signal }));
+  if (!row) return null;
+  const { binding } = readConversationBindingUpdateRow({ row, bindingId: input.bindingId });
+  if (binding.target.kind !== 'discussion' || binding.target.discussionId !== input.discussionId) return null;
+  const connectionRow = asChannelStateRow(await input.collection.get(binding.connectionId, { signal: input.signal }));
+  const connection = connectionRow ? projectConversationConnectionManagementRow(connectionRow) : null;
+  return { connectionName: connection?.integrationPrincipalLabel?.trim() || null,
+    conversationName: readConversationBindingEndpointName(binding.endpoint) };
 }
 
 /**
@@ -1103,8 +1028,11 @@ export async function readConversationBindingManagementPage(input: Readonly<{
     const bindings: ConversationBindingManagementRow[] = [];
     assertCurrent(input);
     const page = await input.collection.query({
-      index: CHANNEL_STATE_INDEX_ID.byKind,
-      prefix: [CHANNEL_STATE_RECORD_KIND.binding],
+      ...(input.sessionId !== undefined
+        ? conversationSessionBindingSelection(input.sessionId)
+        : input.connectionId !== undefined
+          ? { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1, prefix: [input.connectionId, CHANNEL_STATE_RECORD_KIND.binding] }
+          : { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.binding] }),
       order: 'asc',
       limit: input.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
@@ -1112,6 +1040,10 @@ export async function readConversationBindingManagementPage(input: Readonly<{
     assertCurrent(input);
     for (const row of page.rows) {
       const current = readConversationBindingManagementCurrentRow(row);
+      if (input.sessionId !== undefined && (row.value[CHANNEL_STATE_FIELD.sessionId] !== input.sessionId
+        || channelStateSessionIdForTarget(current.binding.target) !== input.sessionId)) {
+        throw policyError('channels_binding_management_row_invalid', 'The Session binding selector disagrees with its retained target.');
+      }
       if (input.connectionId !== undefined && current.binding.connectionId !== input.connectionId) continue;
       if (input.parentBindingId !== undefined && current.binding.parentBindingId !== input.parentBindingId) continue;
       if (input.sessionId !== undefined
@@ -1150,18 +1082,7 @@ export async function readConversationSessionBindingDeliveryTargets(input: Reado
     );
   }
   const targets: ConversationSessionBindingDeliveryTarget[] = [];
-  let cursor: string | undefined;
-  do {
-    assertCurrent(input);
-    const page = await input.collection.query({
-      index: CHANNEL_STATE_INDEX_ID.byKind,
-      prefix: [CHANNEL_STATE_RECORD_KIND.binding],
-      order: 'asc',
-      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-      ...(cursor === undefined ? {} : { cursor }),
-    }, input.signal === undefined ? undefined : { signal: input.signal });
-    assertCurrent(input);
-    for (const row of page.rows) {
+    for (const row of await readConversationSessionBindingRows(input)) {
       let current: ConversationBindingUpdateRow;
       try {
         current = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
@@ -1182,9 +1103,7 @@ export async function readConversationSessionBindingDeliveryTargets(input: Reado
         connectionId: current.binding.connectionId,
       }));
     }
-    if (page.nextCursor === undefined) return Object.freeze(targets);
-    cursor = page.nextCursor;
-  } while (true);
+  return Object.freeze(targets);
 }
 
 /**
@@ -1219,7 +1138,9 @@ export async function readConversationIngressAttentionPage(input: Readonly<{
     limit,
   }, input.signal === undefined ? undefined : { signal: input.signal });
   assertCurrent(input);
-  const obligations = page.rows.map((row): ConversationIngressAttentionRow => {
+  // Old persisted census latches remain readable but are no longer actionable.
+  const obligations = page.rows.filter(row => row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.ingressCensus)
+    .map((row): ConversationIngressAttentionRow => {
     const value = row.value;
     const payload = isChannelStateJsonRecord(value) ? ownChannelStateValue(value, 'payload') : undefined;
     const lifecycle = isChannelStateJsonRecord(payload) ? ownChannelStateValue(payload, 'lifecycle') : undefined;
@@ -1249,34 +1170,6 @@ export async function readConversationIngressAttentionPage(input: Readonly<{
     const attemptCount = isChannelStateJsonRecord(lifecycle)
       ? ownChannelStateValue(lifecycle, 'attemptCount')
       : undefined;
-    const conflict = isChannelStateJsonRecord(payload) ? ownChannelStateValue(payload, 'conflict') : undefined;
-    const isOccurrenceConflict = recordKind === CHANNEL_STATE_RECORD_KIND.ingressCensus
-      && attention === true
-      && (bindingId === undefined || bindingId === null)
-      && isChannelStateJsonRecord(conflict)
-      && conflict.kind === 'occurrenceEvidenceMismatch'
-      && Object.keys(conflict).length === 1;
-    if (recordKind === CHANNEL_STATE_RECORD_KIND.ingressCensus) {
-      if (
-        typeof id !== 'string'
-        || id !== row.rowId
-        || typeof connectionId !== 'string'
-        || !isOccurrenceConflict
-        || !Number.isSafeInteger(row.revision)
-        || row.revision < 1
-      ) {
-        throw policyError(
-          'channels_ingress_attention_row_invalid',
-          'The Channels ingress attention index returned a non-canonical occurrence conflict.',
-        );
-      }
-      return {
-        kind: 'occurrenceConflict',
-        censusId: id,
-        revision: row.revision,
-        connectionId,
-      };
-    }
     const isBlocked = terminal === false
       && dueAt === undefined
       && phase === 'blocked'
@@ -1301,8 +1194,8 @@ export async function readConversationIngressAttentionPage(input: Readonly<{
     // shape in the same attention union; a second Resource would create a
     // competing projection owner.
     const connectionOwned = bindingId === undefined
-      && sourceBindingRevision === null
-      && sourceBindingAuthorityEpoch === null
+      && (sourceBindingRevision === undefined || sourceBindingRevision === null)
+      && (sourceBindingAuthorityEpoch === undefined || sourceBindingAuthorityEpoch === null)
       && (target === null || (isChannelStateJsonRecord(target) && ownChannelStateValue(target, 'kind') === 'event'));
     const readTerminalAttentionPresentation = (): Pick<ConversationIngressTerminalAttentionRow, 'category' | 'reason'> => {
       // terminalIngressObligationValue pairs attention with a frozen
@@ -1430,13 +1323,6 @@ export async function mutateConversationConnectionLifecycleInAccountCollection(i
     if (transition.code === 'deleteInProgress') {
       throw policyError(`${input.operation}_delete_in_progress`, 'Connection lifecycle cannot change while deletion is in progress.');
     }
-    if (transition.code === 'oldTransportStopPending') {
-      throw policyError(
-        `${input.operation}_old_transport_stop_pending`,
-        'Connection lifecycle cannot change while its frozen old-stop custody is unresolved.',
-        true,
-      );
-    }
     if (transition.code === 'authorityEpochExhausted') {
       throw policyError(`${input.operation}_authority_epoch_exhausted`, 'Connection authority cannot advance further.');
     }
@@ -1494,7 +1380,6 @@ export async function updateConversationConnectionInAccountCollection(input: Rea
   connectionId: string;
   expectedRevision: number;
   enabled: boolean;
-  maximumObservationAgeMs: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
   now?: () => number;
@@ -1502,13 +1387,11 @@ export async function updateConversationConnectionInAccountCollection(input: Rea
   return await mutateConversationConnectionLifecycleInAccountCollection({
     ...input,
     operation: 'channels_connection_update',
-    transition: (current, now) => transitionConversationConnection({
+    transition: (current) => transitionConversationConnection({
       current,
       requested: {
         enabled: input.enabled,
-        maximumObservationAgeMs: input.maximumObservationAgeMs,
       },
-      now,
     }),
   });
 }
@@ -1563,7 +1446,7 @@ export async function commitConversationBindingMutation(input: Readonly<{
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<
-  | Readonly<{ kind: 'updated'; revision: number }>
+  | Readonly<{ kind: 'updated'; revision: number; connectionRevision: number }>
   | Readonly<{ kind: 'conflict' }>
   | Readonly<{ kind: 'invalidResult' }>
 > {
@@ -1600,9 +1483,12 @@ export async function commitConversationBindingMutation(input: Readonly<{
   const persisted = result.results.find((entry) => (
     entry.rowId === input.row.rowId && entry.deleted === false
   ));
-  return persisted === undefined
+  const connectionRevision = demandChanged
+    ? result.results.find(entry => entry.rowId === input.connectionRow.rowId && !entry.deleted)?.revision
+    : input.connectionRow.revision;
+  return persisted === undefined || connectionRevision === undefined
     ? { kind: 'invalidResult' }
-    : { kind: 'updated', revision: persisted.revision };
+    : { kind: 'updated', revision: persisted.revision, connectionRevision };
 }
 
 /**
@@ -1624,7 +1510,7 @@ function readAccountResolvableConversationBindingTarget(input: Readonly<{
   if (requested.kind !== 'session') {
     throw policyError(
       `${input.operation}_target_not_account_resolvable`,
-      'An Automation binding target can only be changed while its Automation owner is reachable.',
+      'A Workflow binding target can only be changed while its Workflow owner is reachable.',
     );
   }
   return requested;
@@ -1704,7 +1590,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
   ) {
     throw policyError(
       `${input.operation}_target_verification_required`,
-      'An Automation binding can be enabled only while its target owner is reachable for current verification.',
+      'A Workflow binding can be enabled only while its target owner is reachable for current verification.',
     );
   }
   const connectionRow = await input.collection.get(
@@ -1751,20 +1637,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
       enabled: input.enabled ?? current.binding.enabled,
     },
   });
-  if (transition.kind === 'rejected') {
-    if (transition.code === 'authorityEpochExhausted') {
-      throw policyError(`${input.operation}_authority_epoch_exhausted`, 'Binding authority cannot advance further.');
-    }
-    throw policyError(`${input.operation}_corrupt`, 'Binding mutation could not preserve the canonical binding relation.');
-  }
-  if (transition.binding.enabled) {
-    assertConversationBindingInputModeIsDeliverable({
-      audience: transition.binding.endpoint.audience,
-      inputMode: transition.binding.inputMode,
-      sharedEndpointInputModes: readConversationConnectionSharedEndpointInputModes(connection.payload),
-      operation: input.operation,
-    });
-  }
+  assertConversationBindingMutationCanPersist(transition, connection.payload, input.operation);
   if (transition.kind === 'unchanged') {
     return {
       kind: 'unchanged',

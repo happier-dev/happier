@@ -1,0 +1,5 @@
+{
+  "basis": "Cut 91 #262 owned small Provider Account. Settled Providers list stays visible for 300 seconds. Application state arrives by push. Transport keepalive is accounted separately and grants no application request, RPC, SQL or byte allowance.",
+  "responseBytes": "decodedBytes",
+  "operations": []
+}

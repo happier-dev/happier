@@ -21,6 +21,7 @@ import {
 import type { ResolvedProviderConnectionRecord } from '../registry/types';
 import { parseProviderCatalogResponse } from '../probe/parsers';
 import { DaemonProviderModelProjectionRowV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ProviderCatalogCompatibilityPresentation } from './types';
 import {
   assembleProviderConnectionCatalog,
@@ -239,7 +240,6 @@ function runtimeState(input: Readonly<{
     machineId: 'machine_a',
     endpointHealth: [],
     catalogs: [...(input.catalogs ?? [])],
-    installationChecks: [],
     modelLoadStates: [...(input.loads ?? [])],
   });
 }
@@ -560,13 +560,14 @@ describe('provider catalog host assembly', () => {
       catalogs: [firstCatalog, secondCatalog],
       modelVisibilityByRef: {},
     });
-    expect(projected.groups.flatMap((group) => group.rows).filter((row) => row.ref.modelId === 'same').map((row) => row.ref.providerConnectionId)).toEqual([
+    expect(projected.groups.flatMap((group) => group.rows).filter((row) => row.ref.modelId === 'same')
+      .map((row) => readSessionModelRefProviderConnectionId(row.ref))).toEqual([
       'pc_b',
       'pc_a',
     ]);
   });
 
-  it('honors the protocol maximum without adding a second host bound or sort', () => {
+  it('preserves models beyond the retired Protocol maximum without adding a host bound or sort', () => {
     const connection = resolvedConnection();
     const models = Array.from({ length: 4_998 }, (_, index) => ({ id: `model-${index}` }));
     const assembled = assembleProviderConnectionCatalog({
@@ -577,11 +578,11 @@ describe('provider catalog host assembly', () => {
     expect(assembled.rows).toHaveLength(5_000);
 
     const overLimitModels = Array.from({ length: 4_999 }, (_, index) => ({ id: `over-${index}` }));
-    expect(() => assembleProviderConnectionCatalog({
+    expect(assembleProviderConnectionCatalog({
       agentTargetKey: 'codex', connection, providerSettings: settings(connection),
       runtimeState: runtimeState({ catalogs: [catalogRecord({ models: overLimitModels })] }),
       catalogRuntimeKey: currentCatalogKey,
-    })).toThrowError('Merged provider catalog exceeds the per-connection model limit');
+    }).rows).toHaveLength(5_001);
   });
 });
 

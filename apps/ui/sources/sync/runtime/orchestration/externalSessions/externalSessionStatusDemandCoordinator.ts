@@ -27,13 +27,19 @@ const DEMAND_PRIORITY = {
     open: 2,
 } as const;
 
-function entryKey(entry: ExternalSessionStatusDemandViewportEntry): string {
-    return JSON.stringify([
-        entry.serverId,
-        entry.machineId,
-        entry.sessionId,
-        entry.linkGeneration,
-    ]);
+function entryKeyForServer(entry: ExternalSessionStatusDemandViewportEntry): string {
+    return `${entry.machineId.length}:${entry.machineId}|${entry.sessionId.length}:${entry.sessionId}|${entry.linkGeneration.length}:${entry.linkGeneration}`;
+}
+
+function hasViewportEntryForMachine(serverId: string, machineId: string): boolean {
+    for (const entries of viewports.values()) {
+        for (const entry of entries) {
+            if (entry.serverId === serverId && entry.machineId === machineId) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 function entriesForServer(serverId: string): ExternalSessionStatusDemandEntryV1[] {
@@ -41,7 +47,7 @@ function entriesForServer(serverId: string): ExternalSessionStatusDemandEntryV1[
     for (const entries of viewports.values()) {
         for (const entry of entries) {
             if (entry.serverId !== serverId) continue;
-            const key = entryKey(entry);
+            const key = entryKeyForServer(entry);
             const current = byLink.get(key);
             if (!current || DEMAND_PRIORITY[entry.demand] > DEMAND_PRIORITY[current.demand]) {
                 byLink.set(key, entry);
@@ -63,21 +69,26 @@ function entriesForServer(serverId: string): ExternalSessionStatusDemandEntryV1[
     return selected;
 }
 
-function reconcileServer(serverId: string): void {
+function reconcileServer(
+    serverId: string,
+    precomputedEntries?: readonly ExternalSessionStatusDemandEntryV1[],
+): void {
     const transport = transports.get(serverId);
     if (!transport) return;
-    const entries = entriesForServer(serverId);
-    transport.batcher.replace({
-        loaded: entries.filter((entry) => entry.demand === 'loaded'),
-        visible: entries.filter((entry) => entry.demand === 'visible'),
-        open: entries.filter((entry) => entry.demand === 'open'),
-    });
-}
-
-function reconcileAllServers(): void {
-    for (const serverId of transports.keys()) {
-        reconcileServer(serverId);
+    const entries = precomputedEntries ?? entriesForServer(serverId);
+    const loaded: ExternalSessionStatusDemandEntryV1[] = [];
+    const visible: ExternalSessionStatusDemandEntryV1[] = [];
+    const open: ExternalSessionStatusDemandEntryV1[] = [];
+    for (const entry of entries) {
+        if (entry.demand === 'open') {
+            open.push(entry);
+        } else if (entry.demand === 'visible') {
+            visible.push(entry);
+        } else {
+            loaded.push(entry);
+        }
     }
+    transport.batcher.replace({ loaded, visible, open });
 }
 
 export function registerExternalSessionStatusDemandTransport(
@@ -97,8 +108,9 @@ export function registerExternalSessionStatusDemandTransport(
         machineActiveById,
     };
     transports.set(normalizedServerId, registration);
-    if (entriesForServer(normalizedServerId).length > 0) {
-        reconcileServer(normalizedServerId);
+    const initialEntries = entriesForServer(normalizedServerId);
+    if (initialEntries.length > 0) {
+        reconcileServer(normalizedServerId, initialEntries);
     }
     return {
         resend: () => {
@@ -117,12 +129,14 @@ export function registerExternalSessionStatusDemandTransport(
             }
             const parsed = EphemeralUpdateSchema.safeParse(update);
             if (!parsed.success || parsed.data.type !== 'machine-activity') return;
-            const wasActive = machineActiveById.get(parsed.data.id) === true;
-            machineActiveById.set(parsed.data.id, parsed.data.active);
+            const machineId = parsed.data.id;
+            const wasActive = machineActiveById.get(machineId) === true;
+            machineActiveById.set(machineId, parsed.data.active);
             if (
                 parsed.data.active === true
                 && !wasActive
-                && entriesForServer(normalizedServerId).length > 0
+                && hasViewportEntryForMachine(normalizedServerId, machineId)
+                && entriesForServer(normalizedServerId).some((entry) => entry.machineId === machineId)
             ) {
                 batcher.resend();
             }
@@ -147,12 +161,24 @@ export function replaceExternalSessionStatusDemandViewport(
             `External session status-demand viewport exceeds ${EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1} entries`,
         );
     }
+    const previousEntries = viewports.get(normalizedViewportId);
     if (entries.length === 0) {
         viewports.delete(normalizedViewportId);
     } else {
         viewports.set(normalizedViewportId, entries);
     }
-    reconcileAllServers();
+    const affectedServerIds = new Set<string>();
+    if (previousEntries) {
+        for (const entry of previousEntries) {
+            affectedServerIds.add(entry.serverId);
+        }
+    }
+    for (const entry of entries) {
+        affectedServerIds.add(entry.serverId);
+    }
+    for (const serverId of affectedServerIds) {
+        reconcileServer(serverId);
+    }
 }
 
 export function resetExternalSessionStatusDemandCoordinatorForTests(): void {

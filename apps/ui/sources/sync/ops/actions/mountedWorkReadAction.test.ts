@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
-import { createActionExecutor, ActionsSettingsV1Schema, isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions';
+import { createActionExecutor, ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { projectWork } from '@/components/sessions/work/workProjection';
@@ -10,16 +10,23 @@ import { createActionOperationStore } from '@/sync/domains/actionOperations/acti
 import { createActionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { registerMountedWorkReadOwner, invokeMountedWorkRead } from './mountedWorkReadAction';
 import { registerMountedInboxReadOwner } from './mountedWorkReadAction';
-import { ApprovalRequestV2Schema, buildApprovalRequestArtifactHeaderV1, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
 import { createAutomationRunFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { workflowRunRowFromAutomationRun } from '@/sync/store/domains/workflowRuns';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
+import { createAccountNoticeInvestigation } from '@/hooks/inbox/accountNoticeInvestigation';
+import { createFrontDoorActionExecute as createFixtureActionExecute } from './frontDoorRuntimeActionExecutor';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { settingsParse } from '@/sync/domains/settings/settings';
+import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 
 it('acknowledges an exact Inbox address from voice through the production bulk-read owner', async () => {
     installDisconnectedServerSocketBoundary();
@@ -51,8 +58,16 @@ it('acknowledges an exact Inbox address from voice through the production bulk-r
     } finally { await disconnect(); await home.dispose(); }
 });
 
-it('reads approval and Automation rows from the canonical Inbox grouping without disclosing their private content', async () => {
-    const home = await serveSessionActionHome();
+it.each([false, true])('reads canonical Inbox rows with Voice approval delegation=%s without disclosing private content', async canApproveRequests => {
+    const settings = settingsParse({});
+    const configuredSettings = settingsParse({ ...settings, ...normalizeVoiceSettingsLocalDelta({
+        voice: { ...settings.voice, canApproveRequests },
+    }, settings) });
+    const home = await serveSessionActionHome({
+        homes: [{ key: 'session', serverUrl: 'https://session-actions.test', accountId: 'session-account', currentAccount: true,
+            settings: configuredSettings }],
+        route: () => undefined,
+    });
     const serverId = home.serverId;
     const run = createAutomationRunFixture({ id: 'weekly-run' });
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -66,17 +81,21 @@ it('reads approval and Automation rows from the canonical Inbox grouping without
         header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), sessions: ['step'],
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true };
     const groups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [],
-        automationRuns: [workflowRunRowFromAutomationRun(run)], automationServerId: serverId, openApprovals: [approval],
+        automationRuns: [workflowRunRowFromAutomationRun(run)], automationServerId: serverId, openApprovals: [readOpenApprovalInboxEntry(approval)!],
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
     const model: InboxModel = {
+        invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
         source: { isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
             ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
         ...createInboxAttentionFixture(serverId),
+        noticeInvestigation: createAccountNoticeInvestigation({ scope: { serverId, accountId: 'session-account' },
+            isCurrent: () => false, execute: createFixtureActionExecute() }),
         automationAttentionItems: [{ key: `automation-run:${run.id}`, run,
             route: `/workflows/runs/${run.id}?target=occurrence&automationId=${run.automationId}` }],
         openApprovals: [approval], openUsageNotices: [], friendRequests: [],
         sessionPresentation: { sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [] },
         workGroups: groups, targetBySessionAddress: new Map(), actionOperationEntries: [], pendingReadKeys: new Set(),
+        readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
         markAllPending: false, isLoading: false, hasPrimaryAttention: true, hasContent: true, showCaughtUp: false, spansHomes: false,
         dismissUsageNotice: async () => {}, markRead: async () => {}, resolveActionOperation: () => {},
         settle: async () => {}, setReminder: async () => {},
@@ -89,7 +108,13 @@ it('reads approval and Automation rows from the canonical Inbox grouping without
     const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
     const execute = createFrontDoorActionExecute();
     try {
-        const response = await execute('inbox.get', {}, context);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const version = (storage.getState().settingsVersion ?? 0) + 1;
+        home.replaceAccountSettings('session', { settings: configuredSettings, version });
+        storage.getState().applySettingsForScope({ serverId, accountId: 'session-account' }, configuredSettings, version);
+        expect(storage.getState().settings.voice.canApproveRequests).toBe(canApproveRequests);
+        const response = await execute('inbox.get', {}, { surface: 'voice', serverId });
+        expect(await execute('inbox.get', {}, { ...context, surface: 'ui' })).toEqual(response);
         expect(await execute('inbox.get', {}, { ...context, surface: 'cli' })).toEqual(response);
         expect(response.ok).toBe(true);
         if (!response.ok) throw new Error('Expected a readable mounted Inbox');
@@ -105,7 +130,9 @@ it('reads approval and Automation rows from the canonical Inbox grouping without
             context: { ...context, runtimeAccountId: 'different-account' } })).toEqual({ status: 'unavailable' });
         snapshot = { ...model, workGroups: [{ ...groups[0]!, root: { kind: 'automation', serverId: 'home-b',
             automationId: run.automationId, runId: run.id } }] };
-        expect(await execute('inbox.get', {}, context)).toMatchObject({ ok: true, result: { status: 'unavailable' } });
+        expect(await execute('inbox.get', {}, context)).toMatchObject({ ok: true, result: { status: 'ready', groups: [
+            { root: { kind: 'automation', serverId: 'home-b', automationId: run.automationId, runId: run.id } },
+        ] } });
         snapshot = model;
         current = false;
         expect(await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context })).toEqual({ status: 'unavailable' });
@@ -139,8 +166,7 @@ describe('mounted canonical Work reads', () => {
             const settings = ActionsSettingsV1Schema.parse({ v: 1,
                 actions: { 'session.work.get': { approvalRequiredSurfaces: ['voice'] } } });
             const approved = createActionExecutor(createActionExecutorBoundaryFixture({
-                appShellAction: invokeMountedWorkRead, isActionApprovalRequired: (id, context) =>
-                    isApprovalRequiredByActionsSettings(id, settings, context),
+                appShellAction: invokeMountedWorkRead, readActionsSettings: () => settings,
             }));
             const beforeApproval = reads;
             const voiceContext = { surface: 'voice' as const, authority: 'account_automation' as const,
@@ -173,7 +199,9 @@ describe('mounted canonical Work reads', () => {
             actionOperations: createActionOperationSelectors().selectForSession(operations.getSnapshot(),
                 { serverId: 'home-a', accountId: 'account-a', sessionId: 'lead' }),
             describeOperationStatus: () => 'Running',
-            managedRuns: [{ run: { id: 'run-a', state: 'running', workflowCustodyState: null }, title: 'Review', word: 'Running', needsAttention: true }],
+            managedRuns: [{ run: { id: 'run-a', state: 'running', workflowCustodyState: null,
+                attentionRequired: true, invocationAttentionRequired: true, failureUnseen: false },
+                title: 'Review', word: 'Running' }],
             ownTriggerRunIds: new Set(), describeAgentStatus: () => '', describeProgress: () => '',
         });
         const remove = registerMountedWorkReadOwner({

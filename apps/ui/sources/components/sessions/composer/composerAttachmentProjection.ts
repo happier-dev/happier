@@ -1,9 +1,11 @@
 import * as React from 'react';
 import {
-    type ComposerAttachmentViewV1,
-    type ComposerContentHandleV1,
+    type ComposerAttachmentViewV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import {
+    type ComposerContentHandleV1} from '@happier-dev/protocol/runtime/input/composerContentV1';
+import {
     type PluginProjectedComposerAttachmentEntryV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -148,6 +150,8 @@ export function projectComposerAttachmentRowItems(input: Readonly<{
             ? input.renderSurface?.({ attachment, catalog })
             : undefined;
         const removeAttachment = input.onRemove;
+        const typedLabel = attachment.presentation.typeLabel
+            ? `${attachment.presentation.typeLabel}: ${attachment.presentation.label}` : attachment.presentation.label;
         const onRemove = removeAttachment === undefined
             ? undefined
             : () => removeAttachment(attachment.instanceId);
@@ -159,8 +163,8 @@ export function projectComposerAttachmentRowItems(input: Readonly<{
             ...(interaction === undefined ? {} : interaction),
             ...(onRemove === undefined ? {} : { onRemove }),
             testID: `composer-attachment:${attachment.instanceId}`,
-            accessibilityLabel: `${attachment.presentation.typeLabel}: ${attachment.presentation.label}`,
-            removeAccessibilityLabel: `${t('common.remove')} ${attachment.presentation.typeLabel}: ${attachment.presentation.label}`,
+            accessibilityLabel: typedLabel,
+            removeAccessibilityLabel: `${t('common.remove')} ${typedLabel}`,
         });
         const icon = projectPluginAttachmentIcon(attachment.presentation.icon);
         return projected.kind === 'badge'

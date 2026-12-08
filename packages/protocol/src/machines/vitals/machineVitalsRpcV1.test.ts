@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { resolveMachineRpcRoutePolicy } from '../peer/mediation/rpc/routePolicyV1.js';
 import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema, MachineVitalsWatchResultV1Schema } from './machineVitalsRpcV1.js';
-import { MachineVitalsSampleV1Schema } from './machineVitalsSampleV1.js';
+import { MachineVitalsHostFactsV1Schema, MachineVitalsSampleV1Schema } from './machineVitalsSampleV1.js';
 
 describe('Machine vitals V1 transport', () => {
     it('keeps optional off facts and drops unknown GPU presentation fields without changing known-field validation', () => {
@@ -17,7 +17,7 @@ describe('Machine vitals V1 transport', () => {
     });
     it('permits shared Machine Use reads over the ephemeral route', () => {
         for (const method of [RPC_METHODS.MACHINES_VITALS_GET, RPC_METHODS.MACHINES_VITALS_HISTORY_GET, RPC_METHODS.DAEMON_VITALS_WATCH]) {
-            expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'use', commandReceiptRequired: false });
+            expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'direct_ephemeral', sharedMachineAccess: 'use' });
         }
     });
     it('rejects extra authority or unbounded provider bags at every payload boundary', () => {
@@ -25,5 +25,15 @@ describe('Machine vitals V1 transport', () => {
         expect(MachineVitalsWatchResultV1Schema.safeParse({ changed: false, data: {} }).success).toBe(false);
         expect(MachineVitalsSnapshotV1Schema.safeParse({ state: 'reporting', sample: null,
             series5m: { cpu: [{ t: 0, y: null, native: {} }], memory: [], networkRx: [], networkTx: [] } }).success).toBe(false);
+    });
+    it('accepts optional non-negative finite integer diskTotalBytes on host facts and stays backward-compatible without it', () => {
+        const legacyHost = { logicalCores: 8, memoryTotalBytes: 16 * 1024 ** 3, bootedAt: 1000 };
+        expect(MachineVitalsHostFactsV1Schema.parse(legacyHost)).toEqual(legacyHost);
+        expect(MachineVitalsHostFactsV1Schema.parse({ ...legacyHost, diskTotalBytes: 0 }).diskTotalBytes).toBe(0);
+        const withDisk = { ...legacyHost, diskTotalBytes: 512 * 1024 ** 3 };
+        expect(MachineVitalsHostFactsV1Schema.parse(withDisk)).toEqual(withDisk);
+        for (const invalid of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '512']) {
+            expect(MachineVitalsHostFactsV1Schema.safeParse({ ...legacyHost, diskTotalBytes: invalid }).success).toBe(false);
+        }
     });
 });

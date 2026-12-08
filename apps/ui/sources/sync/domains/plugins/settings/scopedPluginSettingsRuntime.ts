@@ -1,10 +1,16 @@
-import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { eraseAccountSettingsPluginSecretBindings } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { eraseAccountSettingsPluginSecretBindings, listUnreferencedPluginCreatedSecretResources, PLUGIN_SECRET_BINDINGS_SETTINGS_KEY } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginAccountSettingsMutationResponseV1Schema, PluginAccountSettingsReadResponseV1Schema, PluginAccountSettingsStorageUnavailableV1Schema, PluginAccountSettingsValuesV1Schema, PluginAccountSettingsValuesV1StoredSchema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { randomUUID } from '@/platform/randomUUID';
+import { createSavedSecretResource, deleteSavedSecretResource } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { withProfileAccount, readProfileTransferSourceInContext } from '@/sync/api/account/apiProfileCatalog';
+import { readSavedSecretCatalogInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -18,7 +24,8 @@ import {
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { serverFetch, type ExpectedActiveServerFetchBasis } from '@/sync/http/client';
+import { serverFetch, type ExpectedActiveServerFetchBasis, type ServerFetch } from '@/sync/http/client';
+import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import {
     machinePluginSecretDelete,
     machinePluginSecretSet,
@@ -53,7 +60,7 @@ import {
     type AccountPluginSecretSettingsSnapshot,
     type AccountPluginSecretSettingsWriteResult,
 } from './scopedPluginAccountSecretSettingsAdapter';
-import { watchActiveScopedPluginSettingsChanges } from './scopedPluginSettingsChangeWatch';
+import { publishAcknowledgedScopedPluginSettingsChange, watchActiveScopedPluginSettingsChanges } from './scopedPluginSettingsChangeWatch';
 import { createScopedPluginSettingsActionAdapter } from './scopedPluginSettingsActionAdapter';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -61,7 +68,9 @@ type ActiveAccountRequestContext = Readonly<{
     target: ScopedPluginSettingsAccountTarget;
     lifetime: ActiveServerAccountScopeLifetime;
     expectedActiveServer: ExpectedActiveServerFetchBasis;
+    request: ServerFetch;
     token: string;
+    credentials: AuthCredentials;
     encryption: NonNullable<typeof sync.encryption> | null;
 }>;
 
@@ -100,13 +109,26 @@ function captureActiveAccountRequestContext(
     ) {
         return null;
     }
-    return {
+    const expectedActiveServer = { serverId: snapshot.serverId, generation: snapshot.generation };
+    const request: ServerFetch = (path, init, options) => serverFetch(path, init, {
+        ...options, includeAuth: false, retry: 'none', expectedActiveServer,
+    });
+    const context: ActiveAccountRequestContext = {
         target,
         lifetime,
-        expectedActiveServer: { serverId: snapshot.serverId, generation: snapshot.generation },
+        expectedActiveServer,
+        request,
         token: credentials.token,
+        credentials,
         encryption: sync.encryption,
     };
+    bindAccountEncryptionObservation(request, captureAccountEncryptionObservationForHome({
+        serverId: snapshot.serverId,
+        endpointUrl: snapshot.serverUrl,
+        credentials,
+        isCurrent: () => isCurrent(context),
+    }));
+    return context;
 }
 
 function isCurrent(context: ActiveAccountRequestContext): boolean {
@@ -163,7 +185,20 @@ function createAccountPluginSecretSettingsBoundary(
     context: ActiveAccountRequestContext,
     signal?: AbortSignal,
 ): AccountPluginSecretSettingsBoundary {
+    const assertCurrent = () => {
+        signal?.throwIfAborted();
+        if (!isCurrent(context)) throw new Error('plugin_settings_target_not_current');
+    };
     return Object.freeze({
+        async createResource(input) {
+            assertCurrent();
+            const result = await createSavedSecretResource({ scope: context.lifetime.scope, name: input.name, kind: 'other', value: input.value,
+                accountGrants: [], teamGrants: [], groupGrants: [],
+                executeAdmittedMutation: async mutation => { assertCurrent(); return runTeamAction(mutation); } });
+            if (!result.ok) throw new Error('plugin_secret_resource_unavailable');
+            return result.resourceRef;
+        },
+        deleteResource: ref => deletePluginCreatedResource(context.lifetime.scope, ref, assertCurrent),
         readSnapshot({ target }) {
             return !signal?.aborted && isExactAccountTarget(target, context.target)
                 ? readAccountPluginSecretSettingsSnapshot(context)
@@ -218,6 +253,35 @@ function createAccountPluginSecretSettingsBoundary(
     });
 }
 
+async function deletePluginCreatedResource(scope: ServerAccountScope, reference: string, assertCurrent: () => void): Promise<void> {
+    const ref = parseSavedSecretRefV1(reference);
+    if (ref.kind !== 'shared_resource') return;
+    try {
+        assertCurrent();
+        await withProfileAccount(scope, undefined, async account => {
+            const catalog = await readSavedSecretCatalogInContext(account);
+            assertCurrent();
+            if (!catalog.ok) throw new Error('plugin_secret_resource_unavailable');
+            const resource = catalog.resources.find(row => 'resourceId' in row && row.resourceId === ref.resourceId);
+            if (!resource) return;
+            if (!('resourceId' in resource) || resource.entry.relationship !== 'owner' || resource.entry.revision === null) {
+                throw new Error('plugin_secret_resource_unavailable');
+            }
+            const source = await readProfileTransferSourceInContext(account);
+            assertCurrent();
+            const result = await deleteSavedSecretResource({ scope, resourceId: ref.resourceId, expectedRevision: resource.entry.revision,
+                expectedSettingsVersion: source.source.version,
+                executeAdmittedMutation: async mutation => { assertCurrent(); return runTeamAction(mutation); } });
+            if (!result.ok && result.reason !== 'in_use') throw new Error('plugin_secret_resource_cleanup_unavailable');
+        });
+    } catch (error) {
+        // A retired Account cannot authorize cleanup. Preserve the known
+        // binding/erase response and leave its private resource with the owner.
+        try { assertCurrent(); } catch { return; }
+        throw error;
+    }
+}
+
 /**
  * The single Settings/SavedSecret arm for a user-initiated plugin erase.
  * Callers provide only an already-selected Account target and plugin id; this
@@ -237,15 +301,20 @@ export async function eraseCurrentAccountPluginSecretBindings(input: Readonly<{
         try {
             account.assertCurrent();
             let changed = false;
+            let resourcesToDelete: readonly string[] = [];
             const result = await account.mutateRawSettings(raw => {
                 input.signal?.throwIfAborted();
                 account.assertCurrent();
                 const erased = eraseAccountSettingsPluginSecretBindings(raw, input.pluginId);
                 changed = erased.removedBindingCount > 0;
+                resourcesToDelete = listUnreferencedPluginCreatedSecretResources(raw, erased.settings);
                 return { ...erased.settings };
             }, { rebaseOnConflict: false, observeOutcome: true });
             if (result.status === 'conflict') return { status: 'conflict' };
             if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
+            for (const ref of resourcesToDelete) await deletePluginCreatedResource(account.accountLifetime.scope, ref, () => {
+                input.signal?.throwIfAborted(); account.assertCurrent();
+            });
             return { status: 'completed', changed };
         } catch {
             return { status: 'unavailable' };
@@ -271,11 +340,6 @@ const unavailableScopedPluginSettingsWatch: ScopedPluginSettingsWatch = Object.f
     dispose(): void {},
 });
 
-const accountPluginSecretSettingsAdapterOptions = Object.freeze({
-    createId: () => `plugin_secret_${randomUUID()}`,
-    now: () => Date.now(),
-});
-
 function createRuntimeAccountPluginSecretSettingsAdapter(
     input: ScopedPluginSettingsReadInput | ScopedPluginSettingsWriteInput,
 ): ScopedPluginSettingsAdapter {
@@ -286,7 +350,6 @@ function createRuntimeAccountPluginSecretSettingsAdapter(
         context
             ? createAccountPluginSecretSettingsBoundary(context)
             : unavailableAccountPluginSecretBoundary,
-        accountPluginSecretSettingsAdapterOptions,
     );
 }
 
@@ -311,7 +374,6 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
             return unavailableScopedPluginSettingsWatch;
         }
         let disposed = false;
-        let observedVersion = storage.getState().settingsVersion;
         let unsubscribe: (() => void) | null = null;
         let retirement: Readonly<{ dispose(): void }> | null = null;
         const dispose = () => {
@@ -326,24 +388,14 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
         try {
             unsubscribe = storage.subscribe((next) => {
                 if (disposed || !isCurrent(context)) return;
-                const nextVersion = next.settingsVersion;
-                if (nextVersion === observedVersion) return;
-                observedVersion = nextVersion;
-                if (
-                    !areAccountSettingsScopesEqual(next.settingsScope, context.lifetime.scope)
-                    || typeof nextVersion !== 'number'
-                    || !Number.isInteger(nextVersion)
-                    || nextVersion < 0
-                ) {
-                    return;
-                }
+                if (!areAccountSettingsScopesEqual(next.settingsScope, context.lifetime.scope)) return;
                 try {
                     input.onInvalidated();
                 } catch {
                     // A record subscriber cannot corrupt the canonical Account
                     // Settings store or its captured active lifetime.
                 }
-            });
+            }, { settings: ['secrets', PLUGIN_SECRET_BINDINGS_SETTINGS_KEY] });
         } catch {
             dispose();
             return unavailableScopedPluginSettingsWatch;
@@ -359,26 +411,16 @@ function requestHeaders(context: ActiveAccountRequestContext): Readonly<Record<s
     };
 }
 
+/** The canonical mode owner, including its downgrade pin; any refusal leaves the record unavailable. */
 async function readAccountEncryptionMode(
     context: ActiveAccountRequestContext,
+    usage: 'identity' | 'fresh-authority',
 ): Promise<'plain' | 'e2ee' | null> {
     if (!isCurrent(context)) return null;
-    const response = await serverFetch(
-        '/v1/account/encryption',
-        { method: 'GET', headers: requestHeaders(context) },
-        {
-            includeAuth: false,
-            retry: 'none',
-            expectedActiveServer: context.expectedActiveServer,
-        },
-    );
-    if (!isCurrent(context) || !response.ok) return null;
-    const body = await response.json().catch(() => null);
-    if (!isCurrent(context)) return null;
-    const parsed = AccountEncryptionModeResponseSchema.safeParse(body);
-    return parsed.success && (parsed.data.mode === 'plain' || parsed.data.mode === 'e2ee')
-        ? parsed.data.mode
-        : null;
+    const mode = await fetchAccountEncryptionMode(context.credentials, {
+        usage, request: context.request,
+    }).then(result => result.mode, () => null);
+    return isCurrent(context) ? mode : null;
 }
 
 async function readAccountRecord(
@@ -387,7 +429,7 @@ async function readAccountRecord(
 ): Promise<ScopedPluginSettingsAccountRecordRead> {
     if (!context) return { status: 'unavailable' };
     try {
-        const mode = await readAccountEncryptionMode(context);
+        const mode = await readAccountEncryptionMode(context, 'identity');
         if (!mode || !isCurrent(context)) return { status: 'unavailable' };
         const response = await serverFetch(
             `/v1/account/plugin-settings/${encodePluginId(input.pluginId)}`,
@@ -439,7 +481,7 @@ async function writeAccountRecord(input: Readonly<{
     try {
         const values = PluginAccountSettingsValuesV1Schema.safeParse({ v: 1, values: input.values });
         if (!values.success) return { status: 'unavailable' };
-        const mode = await readAccountEncryptionMode(context);
+        const mode = await readAccountEncryptionMode(context, 'fresh-authority');
         if (!mode || !isCurrent(context)) return { status: 'unavailable' };
         if (mode === 'e2ee' && !context.encryption) return { status: 'unavailable' };
         const content = mode === 'plain'
@@ -447,6 +489,7 @@ async function writeAccountRecord(input: Readonly<{
             : {
                 t: 'encrypted' as const,
                 c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
                     kind: 'plugin_declarative_settings',
                     material: { type: 'dataKey' as const, machineKey: context.encryption!.getContentPrivateKey() },
                     payload: values.data,
@@ -481,7 +524,12 @@ async function writeAccountRecord(input: Readonly<{
         }
         const responseBody = await response.json().catch(() => null);
         const parsed = PluginAccountSettingsMutationResponseV1Schema.safeParse(responseBody);
-        if (parsed.success) return parsed.data;
+        if (parsed.success) {
+            if (isCurrent(context)) publishAcknowledgedScopedPluginSettingsChange({
+                pluginId: input.pluginId, target: input.target, lifetime: context.lifetime,
+            });
+            return parsed.data;
+        }
         return { status: 'outcomeUnknown' };
     } catch {
         return issued

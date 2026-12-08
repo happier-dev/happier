@@ -1,24 +1,24 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { WorkflowOriginRunFold } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
-import type { TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
+import type {
+    TranscriptPlanStepUnitItem,
+    TranscriptToolGroupUnitItem,
+} from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import type { TranscriptWindowGapItem } from '@/components/sessions/transcript/viewport/window/transcriptTargetWindowTypes';
 import {
     groupedToolCallRowPaintDependsOnGroupExpansion,
 } from '@/components/sessions/transcript/toolCalls/units/groupedToolCallRowRenderDecision';
 import {
-    resolvePendingMessagesPresentation,
+    resolvePendingMessageRowsForTranscript,
     resolvePendingMessageContentPresentation,
     type PendingMessagePresentation,
 } from '@/components/sessions/pending/pendingMessageVisualState';
 import {
     resolvePluginTranscriptActivityHeightBearingPaint,
 } from '@/components/sessions/transcript/pluginTranscriptActivityPresentation';
-import { resolveSessionActionDraftHeightBearingPaint } from '@/components/sessions/actions/sessionActionDraftPresentation';
-import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import type { Message } from "@happier-dev/session-core/messages";
-import type { SessionActionDraft } from '@/sync/domains/sessionActions/sessionActionDraftTypes';
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 
 import type {
@@ -43,6 +43,7 @@ export type TranscriptRowShellItem =
         workflowRun?: WorkflowOriginRunFold;
     }
     | TranscriptToolGroupUnitItem
+    | TranscriptPlanStepUnitItem
     | TranscriptWindowGapItem;
 
 function isToolGroupUnitItem(item: TranscriptRowShellItem): item is TranscriptToolGroupUnitItem {
@@ -83,8 +84,9 @@ export function resolveTranscriptRowItemType(params: Readonly<{
     if (item.kind === 'pending-user-action') return 'pending-action';
     if (item.kind === 'external-session-operation') return 'pending-action';
     if (item.kind === 'plugin-transcript-activity') return 'pending-action';
-    if (item.kind === 'action-draft') return 'pending-action';
     if (item.kind === 'fork-divider') return 'fork-divider';
+    if (item.kind === 'transcript-marker') return 'transcript-marker';
+    if (item.kind === 'transcript-plan-step') return 'transcript-plan-step';
     if (item.kind === 'transcript-window-gap') return 'transcript-window-gap';
     if (item.kind === 'turn') {
         if (item.turn.content.some((content) => content.kind === 'tool_calls')) return 'turn:tool';
@@ -117,13 +119,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
     item: TranscriptRowShellItem;
     latestCommittedActivityKey: string | null;
     /**
-     * F-4: the option list an `action-draft` row's `select` / `multiselect` fields paint. The card
-     * resolves this from subscriptions it owns, and an OFFSCREEN row has no card — so the producer of
-     * the key has to carry it. `useTranscriptItemsPipeline` takes it from
-     * `useSessionActionFieldOptionsForRowHeight`, whose whole job is to be the narrowest derived value
-     * that answers this question. Rows other than `action-draft` never call it.
+     * Whether an agent reply's suggested-reply buttons are hidden because the user answered. The
+     * buttons collapse without a content write, so an offscreen row needs this to drop the height it
+     * was measured at while they showed.
      */
-    resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     sessionActive: boolean;
     widthBucket: string;
@@ -165,6 +165,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
                     getMessageById: params.getMessageById,
                     messageIds: [item.messageId],
                     resolveThinkingExpanded: params.resolveThinkingExpanded,
+                }),
+                buildSuggestedRepliesExpansionKey({
+                    getMessageById: params.getMessageById,
+                    messageIds: [item.messageId],
+                    resolveSuggestedRepliesAnswered: params.resolveSuggestedRepliesAnswered,
                 }),
             ].join('|'),
             rowState,
@@ -302,6 +307,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
                     messageIds,
                     resolveThinkingExpanded: params.resolveThinkingExpanded,
                 }),
+                buildSuggestedRepliesExpansionKey({
+                    getMessageById: params.getMessageById,
+                    messageIds,
+                    resolveSuggestedRepliesAnswered: params.resolveSuggestedRepliesAnswered,
+                }),
             ].join('|'),
             rowState: hasToolProgress
                 ? 'tool-progress'
@@ -327,20 +337,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
     // This is the same rule message rows already follow (`buildMessageShellStructuralKey`:
     // "Never serialize the message itself"); these shapes never got it.
     if (item.kind === 'pending-queue') {
-        // F-P2 (2026-08-10): HEIGHT-bearing presentation only, not visible-state. The J/D2 fix above
-        // stopped serializing the record and keyed on `getPendingMessageVisualState(...).kind`
-        // instead — but that kind is a STATUS, and the chrome it selects splits in two: the status
-        // chip paints one constant line on the action band (`pendingStatusRow`) whatever the state, so it
-        // cannot move the row, while `blockedDeliveryNotice` is in flow and varies. In THIS repository the chip is the only thing the
-        // other states select — the whole `queuedReason` vocabulary is painted INSIDE that chip — so
-        // a plain send (`saving → send_unconfirmed → queued → delivering`) moved this key several
-        // times with the painted box byte-identical, and every move deleted the row's measured size
-        // (Legend `validateItemSizeVersion`) and its reservation
-        // (`resetReservationForStructuralChange`). `resolvePendingMessageHeightBearingChrome` is the
-        // owner's own answer to "which in-flow notice does this row paint", the same rule F-P1 states
-        // for grouped tool rows; the block renders from that descriptor, so key and paint cannot
-        // drift. `deliveryBlockedPresentation.labelKey` stays because it decides the notice's own
-        // copy, hence its line count.
+        // HEIGHT-bearing presentation only, not visible-state. Delivery status selects only the row's one
+        // status line (`pendingStatusRow`: icon, label and, when blocked, the reason as truncating meta;
+        // CALM-1110), so no delivery state can move the row. Keying it would delete the row's measured size
+        // (Legend `validateItemSizeVersion`) and its reservation (`resetReservationForStructuralChange`)
+        // on every step of a send while the painted box never changed.
         //
         // Follow folding, attention and source actions come from the same presentation as the block.
         // Its local materialization can unfold a notice without a new item: that path reports a
@@ -349,11 +350,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
         // notice this row paints ONCE for the whole queue, derived from session capabilities rather
         // than from any pending record, so no per-message key can see it. The row's own `onLayout`
         // stays the measurement authority for it. Do not buy it back with a ticking field.
-        const presentation = resolvePendingMessagesPresentation(item.pendingMessages);
+        const pendingRows = resolvePendingMessageRowsForTranscript(item.pendingMessages, item.pendingQueueContexts);
         return {
             ...base,
             structuralKey: [
-                ...presentation.shownRows.map(buildPendingMessagePresentationKey),
+                ...pendingRows.map(buildPendingMessagePresentationKey),
                 ...item.discardedMessages.map((message) => buildDiscardedPendingMessagePresentationKey(message)),
             ].join('|'),
             expansionKey: 'tools:none|thinking:none',
@@ -372,22 +373,32 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
         };
     }
 
-    if (item.kind === 'action-draft') {
-        // F-P3 (2026-08-10): same rule as the pending row above — HEIGHT-bearing presentation only.
-        // See `buildActionDraftPresentationKey` for why `status` is deliberately absent.
-        return {
-            ...base,
-            structuralKey: buildActionDraftPresentationKey(item.draft, params.resolveActionDraftFieldOptions),
-            expansionKey: 'tools:none|thinking:none',
-            rowState: 'pending-action',
-        };
-    }
-
     if (item.kind === 'fork-divider') {
         return {
             ...base,
             structuralKey: `${item.parentSessionId}:${item.childSessionId}:${item.parentCutoffSeqInclusive}`,
             expansionKey: 'tools:none|thinking:none',
+            rowState: 'stable',
+        };
+    }
+
+    if (item.kind === 'transcript-marker') {
+        // One line of meta text; the duration changes words inside it, never its height. The spacing below a
+        // turn-end line depends on whether a changes card follows it.
+        return {
+            ...base,
+            structuralKey: item.marker.type === 'turn-end' ? `turn-end:${item.marker.joinsChanges ? 'changes' : 'closing'}` : item.marker.type,
+            expansionKey: 'tools:none|thinking:none',
+            rowState: 'stable',
+        };
+    }
+
+    if (item.kind === 'transcript-plan-step') {
+        // One fold row at the run pitch: its title is one line and its facts change words, never its height.
+        return {
+            ...base,
+            structuralKey: `${item.stepId}:${item.foldable ? 'foldable' : 'held'}`,
+            expansionKey: `step:${item.expanded ? 'open' : 'folded'}|thinking:none`,
             rowState: 'stable',
         };
     }
@@ -545,12 +556,10 @@ function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'text' | 
 function buildPendingMessagePresentationKey(
     presentation: PendingMessagePresentation,
 ): string {
-    const { message, visualState } = presentation;
+    const { message } = presentation;
     return [
         message.id,
         message.localId ?? '',
-        presentation.heightBearingChrome,
-        visualState.deliveryBlockedPresentation?.labelKey ?? '',
         presentation.followInput ? JSON.stringify(['follow', presentation.followSourceKey, presentation.count,
             presentation.needsYou, presentation.opensSourceSession])
             : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}`,
@@ -566,95 +575,6 @@ function buildDiscardedPendingMessagePresentationKey(message: DiscardedPendingMe
         message.discardedReason ? 'reason' : '',
         presentation.followInput ? JSON.stringify(['follow', presentation.followSourceKey, presentation.needsYou])
             : `${presentation.isHostInput ? 'host:' : ''}${buildPendingTextPresentationKey(message)}`,
-    ].join(':');
-}
-
-/**
- * A draft row paints an action form, so the row's height moves with WHICH fields that form paints and
- * with how much text each of them displays — both read off the painter,
- * `resolveSessionActionDraftHeightBearingPaint`, exactly as the pending row's chrome and the plugin
- * activity row's paint are.
- *
- * F-P3 (2026-08-10): `draft.status` is DELIBERATELY absent, for the same reason `visualState.kind`
- * left the pending row's key. `SessionActionDraftCard` reads `props.draft.status` in exactly three
- * places — `ActionInputFields.editable` (forwarded only to the field widgets' `disabled`), the cancel
- * button's `disabled`, and both buttons' `opacity`. None of them adds, removes, or reflows a box, so
- * `editing -> running` on every action start moved this key with the painted card byte-identical, and
- * every move deleted the row's measured size (Legend `validateItemSizeVersion`) and its reservation
- * (`resetReservationForStructuralChange`). That invariant is pinned at the owner by
- * `SessionActionDraftCard.test.tsx#paints byte-identical in-flow chrome for every draft status`.
- *
- * F-P6 (2026-08-11), the CONVERSE, found while auditing F-P3: what remained was still a PROXY over
- * the raw payload (top-level key count + summed top-level string lengths), and a proxy is blind the
- * other way. The card's visible field SET is a function of the input VALUES (`visibleWhen`), and
- * `review.start` drives all three of its conditional fields from an OBJECT (`base.kind`) or an ARRAY
- * (`engineIds`) — both scored as zero by that proxy — so a labelled text field appeared or vanished
- * with the key byte-identical, and the reconciler handed the taller frame the shorter row's floor.
- * Nested and array-valued text (`base.baseBranch`, `engines.coderabbit.configFiles`) was invisible
- * for the same reason. Keying the PAINT rather than the payload fixes all of it at once; the field
- * `disabled` flag stays out, because like `status` it only reaches an interaction state.
- *
- * V-1 (2026-08-11): F-P6 over-corrected. It keyed EVERY text field by extent, and most of them paint
- * a `multiline: false` field — one line tall for every value — so the key moved on every keystroke in
- * a `text` widget or a comma `text_list`, which the pre-F-P6 key did not do. The descriptor now names
- * each field's box (`textBox.maxLines`) and the bounded extent rule above does the rest: extent where
- * the box grows, a constant where it cannot.
- *
- * V-4 (2026-08-11): `errorLine` is now the line the card actually paints — `validationError ??
- * draft.error` — resolved by the descriptor. It is keyed by extent rather than presence because a
- * one-line failure and a pasted stack trace are different heights, and it is UNBOUNDED because the
- * card's notice `<Text>` carries no `numberOfLines`.
- *
- * F-4 (2026-08-11): the OPTION LIST of a `select` / `multiselect` is keyed too, and it is the last
- * height-bearing input this row had left outside the key. `ActionInputFields` hands the list to
- * `HappierSelect`, which maps it into a `gap`-stacked `View` — one `HappierPressable` ROW per option,
- * each at least `minimumTouchTarget` tall — so gaining or losing an option adds or removes a whole
- * row. And the list is a function of BOTH the SYNCED `backendEnabledByTargetKey` setting AND the
- * ASYNC machine-capabilities snapshot (`reviewEngineCatalog`'s `discoveredReviewOptions`), so either
- * another device or a capabilities RPC resolving can change it while this row is offscreen, where no
- * `onLayout` exists and the reconciler's floor is monotonic within one structuralKey.
- *
- * WHAT is keyed, and why not less: each option's LABEL and any caption, under the same
- * bounded-extent rule as every other painted line (the option's `HappierText` carries no
- * `numberOfLines`, so it is unbounded), in PAINT ORDER.
- *   - A bare COUNT is not enough: this repo's catalog lets the snapshot RENAME an option at an
- *     unchanged id (`resolveReviewEngineLabel` prefers `entry.title`), and a longer label can wrap an
- *     option row onto a second line.
- *   - An unordered SET of option VALUES is not enough either: it is blind to exactly that rename.
- *   - `disabled` is deliberately EXCLUDED. Like `draft.status` in F-P3 it reaches only the option's
- *     `opacity` and its press handler. Excluding it is also what lets
- *     `useSessionActionFieldOptionsForRowHeight` hold ONE resolver identity across capabilities churn
- *     that cannot repaint a row.
- * The residual is the corridor's usual one and is stated once above: two labels of the same length
- * and different glyph widths can wrap differently without moving the key.
- */
-function buildActionDraftPresentationKey(
-    draft: SessionActionDraft,
-    resolveFieldOptions: ResolveSessionActionFieldOptions,
-): string {
-    const paint = resolveSessionActionDraftHeightBearingPaint({
-        draft,
-        sessionId: draft.address.sessionId,
-        resolveFieldOptions,
-    });
-    return [
-        draft.id,
-        draft.actionId,
-        buildTextExtentPresentationKey(paint.errorLine, null),
-        paint.fields
-            .map((entry) => `${entry.field.path}@${entry.field.widget}${
-                entry.textBox === null ? '' : `=${buildPaintedLinePresentationKey(entry.textBox)}`
-            }${
-                entry.options === null
-                    ? ''
-                    : `#${JSON.stringify(entry.options.map((option) => [
-                        buildTextExtentPresentationKey(option.label, null),
-                        option.description
-                            ? buildTextExtentPresentationKey(option.description, null)
-                            : null,
-                    ]))}`
-            }`)
-            .join(','),
     ].join(':');
 }
 
@@ -932,8 +852,7 @@ function resolveMessageRowState(params: Readonly<{
         //
         // This is an ALLOWLIST because there is no per-row growth signal to intersect with instead:
         // no message carries a streaming flag (`messageTypes.ts`), and the session-level
-        // `session.thinking` toggles between chunks — `thinkingGraceUntil` exists precisely to
-        // debounce that flicker for the indicator — so gating on it would delete a genuinely growing
+        // `session.thinking` toggles between chunks, so gating on it would delete a genuinely growing
         // row's measurement on every flicker, which is the R2 defect returning. An agent reply that
         // has FINISHED but is still the tail of an active session therefore stays growing-classified
         // until the next message commits; that residual is stated in the remote-dev review
@@ -951,6 +870,18 @@ function buildToolExpansionKey(
     return toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id))
         ? `tools:expanded:${toolMessageIds.join(',')}`
         : `tools:collapsed:${toolMessageIds.length}:${toolMessageIds[0] ?? ''}:${toolMessageIds[toolMessageIds.length - 1] ?? ''}`;
+}
+
+function buildSuggestedRepliesExpansionKey(params: Readonly<{
+    getMessageById: (messageId: string) => Message | null;
+    messageIds: readonly string[];
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
+}>): string {
+    const answeredIds = params.messageIds.filter((messageId) => {
+        const message = params.getMessageById(messageId);
+        return message !== null && params.resolveSuggestedRepliesAnswered(message);
+    });
+    return answeredIds.length === 0 ? 'replies:none' : `replies:answered:${answeredIds.join(',')}`;
 }
 
 function buildThinkingExpansionKey(params: Readonly<{
@@ -972,4 +903,19 @@ function buildStableJsonSignature(value: unknown): string {
     } catch {
         return String(value);
     }
+}
+
+/**
+ * A run row's height includes the space it leaves before its neighbour, so that space is part of the row's
+ * measured-height identity: when a new row arrives under it, its cached height is not reused.
+ */
+export function withRunRowTrailingGap(
+    signature: TranscriptItemHeightValiditySignature,
+    trailingGapPx: number | undefined,
+    /** Drawn in an open fold's body: indented, so narrower, and its height is its own (`TranscriptFoldBody`). */
+    foldBody = false,
+): TranscriptItemHeightValiditySignature {
+    if (trailingGapPx === undefined && !foldBody) return signature;
+    const tail = trailingGapPx === undefined ? '' : `|tail:${trailingGapPx}`;
+    return { ...signature, structuralKey: `${signature.structuralKey}${tail}${foldBody ? '|body:fold' : ''}` };
 }

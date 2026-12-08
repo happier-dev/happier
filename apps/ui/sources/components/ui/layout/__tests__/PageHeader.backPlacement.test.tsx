@@ -77,6 +77,19 @@ describe('PageHeader back control placement', () => {
         expect(titleRow?.findAllByType('Summary' as never)).toHaveLength(0);
         expect(screen.root.findAllByType('Summary' as never)).toHaveLength(1);
     });
+    // Lab b6/390: an offline Machine keeps only "⋯"; on a narrow page it ends the Back line instead of a row of its own.
+    it('ends the Back line with "⋯" when it is the header\'s only control, and keeps it beside the title when Back sits in the gutter', async () => {
+        const screen = await renderScreen(<NavigationBackChromeProvider control={BackArrow}><PageHeader testID="page-header" title="build-box"
+            actionsPlacement="page" menu={React.createElement('Overflow')} /></NavigationBackChromeProvider>);
+        const onBackLine = () => screen.findHostByTestId('page-header-back-line')?.findAllByType('Overflow' as never).length ?? 0;
+        layoutPane(screen, 390);
+        expect(onBackLine()).toBe(1);
+        expect(screen.root.findAllByType('Overflow' as never)).toHaveLength(1);
+        layoutPane(screen, 1440);
+        expect(onBackLine()).toBe(0);
+        expect(screen.root.findAllByType('Overflow' as never)).toHaveLength(1);
+    });
+
     it('keeps back mounted (unseen) until the pane is measured, so no fallback arrow flashes', async () => {
         const screen = await renderHeader();
         expect(screen.root.findAllByType('BackArrow' as never)).toHaveLength(1);
@@ -102,6 +115,33 @@ describe('PageHeader back control placement', () => {
         );
         expect(gutterBacks(narrow)).toBe(0);
         expect(narrow.findHostByTestId('page-header-back-line')?.props.style).not.toContainEqual({ opacity: 0 });
+    });
+
+    it.each([
+        { content: 'free', splitWidth: 1440, frameWidth: PAGE_LIST_METRICS.columnMaxWidthPx.reading - 2 * PAGE_LIST_METRICS.sheetInsetPx },
+        { content: 'sections', splitWidth: 1007, frameWidth: 1007 - 272 - 2 * PAGE_LIST_METRICS.detailSideInsetPx },
+    ] as const)('keeps the first title offset when the $content page is narrower than the split detail', async ({ content, splitWidth, frameWidth }) => {
+        const { PageFrame } = await import('@/components/ui/layout/PageFrame');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const screen = await renderInCollectionLayout(
+            <ListPresentationProvider value="page">
+                <PageFrame content={content}>
+                    <NavigationBackChromeProvider control={BackArrow}>
+                        <PageHeader testID="page-header" title="Team member" />
+                    </NavigationBackChromeProvider>
+                </PageFrame>
+            </ListPresentationProvider>,
+            'split',
+            splitWidth,
+        );
+        const aboveTitleHeight = () => {
+            const style = screen.findHostByTestId('page-header-back-line')?.props.style?.[0];
+            return style ? style.height + style.marginBottom : 0;
+        };
+        const firstOffset = aboveTitleHeight();
+        layoutPane(screen, frameWidth);
+        expect(aboveTitleHeight()).toBe(PAGE_LIST_METRICS.backControlSizePx + PAGE_LIST_METRICS.pageHeaderLineGapPx);
+        expect(firstOffset).toBe(aboveTitleHeight());
     });
 
     it('keeps the title on the content edge and puts back in the gutter on wide panes', async () => {
@@ -148,3 +188,23 @@ describe('PageHeader back control placement', () => {
     });
 });
 
+
+describe('PageHeaderPlaceholder back control placement', () => {
+    it.each([390, 1440])('reserves the back line the arriving header draws at %i px', async (widthPx) => {
+        const { PageHeaderPlaceholder } = await import('@/components/ui/layout/PageHeader');
+        const lineOf = async (element: React.ReactElement) => {
+            const screen = await renderScreen(<NavigationBackChromeProvider control={BackArrow}>{element}</NavigationBackChromeProvider>);
+            layoutPane(screen, widthPx);
+            const placement = {
+                line: screen.root.findAll((node: ReactTestInstance) => typeof node.type === 'string' && node.props.testID === 'page-header-back-line').length,
+                gutter: gutterBacks(screen),
+            };
+            await screen.unmount();
+            return placement;
+        };
+        // An entity page's placeholder and the header that replaces it put Back in the same place.
+        expect(await lineOf(<PageHeaderPlaceholder testID="page-header" alwaysShowTitle />))
+            .toEqual(await lineOf(<PageHeader testID="page-header" title="Tomas Berg" alwaysShowTitle />));
+        expect(await lineOf(<PageHeaderPlaceholder testID="page-header" alwaysShowTitle />)).not.toEqual({ line: 0, gutter: 0 });
+    });
+});

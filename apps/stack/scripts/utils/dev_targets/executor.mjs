@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { readRetainedNamedQaCuts, RETAINED_QA_CUTS_ENV } from '../../stack/qa_green.mjs';
+import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveAdmissionCheckoutTree } from '../proc/admission_client.mjs';
 import { killProcessTree, runCaptureResult, spawnProc } from '../proc/proc.mjs';
 import {
   buildRemoteCancelCommand,
   buildRemoteExecCommand,
   buildSshWorkerArgs,
+  commandUsesHostMemoryFloor,
   resolvePackageCommandPolicy,
 } from './remote_commands.mjs';
 import {
@@ -17,7 +21,7 @@ import {
   resolveDevTargetSshConfigFile,
 } from './mutagen_runtime.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
-import { appendExecutionProvenance } from './execution_provenance.mjs';
+import { appendExecutionProvenance, readExecutionDurationP99 } from './execution_provenance.mjs';
 import { buildDevTargetControlLaunch } from './sync_project.mjs';
 import { classifyDevTargetSshDiagnostic, runDevTargetSshProcess } from './ssh_transport.mjs';
 
@@ -30,7 +34,7 @@ async function defaultRunCaptureResult({ command, args, env, streamLabel = '', s
   });
 }
 
-function defaultSpawnProcess({ label, command, args, env, tty, lifetimeStdin, onLine, silent, lineFilter, persistOutput }) {
+export function defaultSpawnProcess({ label, command, args, env, tty, lifetimeStdin, onLine, silent, lineFilter, persistOutput }) {
   return spawnProc(label, command, args, env, { onLine, silent, lineFilter, persistOutput, ...(tty ? { stdio: 'inherit' } : lifetimeStdin ? { ownedProcessGroup: true, stdio: ['pipe', 'pipe', 'pipe'] } : {}) });
 }
 
@@ -119,7 +123,7 @@ export async function prepareDevTargetSourceCommand(
 /** Read-only worker observation, independent of admission and sync readiness. */
 export async function inspectDevTargetAdmission({ target, env = process.env },
   { runCaptureResult: capture = defaultRunCaptureResult } = {}) {
-  if (target.platform === 'windows') return { state: 'unsupported', owners: [] };
+  if (target.platform === 'windows') return { state: 'unsupported' };
   const remoteCommand = buildRemoteExecCommand(target, {
     executionId: randomUUID(), commandArgs: ['node', './apps/stack/scripts/utils/proc/service_memory.mjs', '--admission-status'],
     environment: { HAPPIER_STACK_PM_CACHE_BASE_DIR: `${target.cliHomeDir.replace(/[\\/]+$/, '')}/cache` },
@@ -130,17 +134,39 @@ export async function inspectDevTargetAdmission({ target, env = process.env },
     }), env });
     if (!result?.ok) return { state: 'unavailable', error: result?.err || 'worker admission observation failed' };
     const progress = JSON.parse(result.out);
-    if (!['observed', 'unsupported'].includes(progress?.state) || !Array.isArray(progress.owners)
-      || progress.owners.some(owner => !Number.isSafeInteger(owner.pid) || owner.pid <= 1
-        || typeof owner.token !== 'string' || !/^\d+$/.test(owner.token)
-        || typeof owner.className !== 'string' || !/^[a-z][a-z-]*$/.test(owner.className)
-        || ![owner.ageSeconds, owner.cpuSeconds, owner.recentCpuPercent].every(value => value === null || (Number.isFinite(value) && value >= 0)))) {
+    if (progress?.state === 'unsupported') return { state: 'unsupported' };
+    const fields = ['activeCount', 'waitingCount', 'sampleCount', 'availableMemoryKiB', 'totalMemoryKiB',
+      'reservedMemoryKiB', 'unreservedMemoryKiB', 'achievableMemoryKiB', 'residentMemoryKiB', 'queuedMemoryKiB'];
+    if (progress?.state !== 'observed' || fields.some(field => !Number.isSafeInteger(progress[field]) || progress[field] < 0)) {
       return { state: 'unavailable', error: 'invalid worker admission observation' };
     }
     return progress;
   } catch (error) {
     return { state: 'unavailable', error: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** The broker pushes observations; transport lifetime/cancellation stays with
+ * the ordinary remote execution owner, independent of source readiness. */
+export async function watchDevTargetAdmission({ target, stackBaseDir, env = process.env, signal, onSample }) {
+  if (target.platform === 'windows') return { state: 'unsupported' };
+  const result = await runDevTargetCommand({
+    target, stackBaseDir, env, signal,
+    commandArgs: ['node', './apps/stack/scripts/utils/proc/service_memory.mjs', '--admission-watch'],
+    environment: { HAPPIER_STACK_PM_CACHE_BASE_DIR: `${target.cliHomeDir.replace(/[\\/]+$/, '')}/cache` },
+    sourceAdmission: 'skip', dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
+    silent: true, persistOutput: false,
+    onLine: ({ stream, line }) => {
+      if (stream !== 'stdout') return;
+      let sample;
+      try { sample = JSON.parse(line); } catch { return; }
+      onSample(sample);
+    },
+  });
+  if (result.code !== 0 && !signal?.aborted) {
+    throw Object.assign(new Error('Worker admission watch unavailable'), { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE' });
+  }
+  return result;
 }
 
 async function flushDevTarget(
@@ -176,7 +202,7 @@ async function flushDevTarget(
         { runCaptureResult: runCaptureResultImpl },
       );
       if (postFlushStatus.recovery === 'rescan' && !recoveryUsed) {
-        console.error(`[dev-targets] ${target.name} retrying transient problems through one fresh flush`);
+        console.error(`[dev-targets] ${target.name} rescanning reported problems through one fresh flush`);
         continue;
       }
       assertReadySyncStatus(postFlushStatus, { targetName: target.name });
@@ -205,12 +231,11 @@ export async function runDevTargetDependencyBootstrap(
     flush = false,
     silent,
     onLine,
+    signal,
     env = process.env,
   },
   { runCommand = runDevTargetCommand } = {},
 ) {
-  let ownershipRefused = false;
-  let ownershipDetail = '';
   const result = await runCommand({
     target,
     stackBaseDir,
@@ -227,23 +252,13 @@ export async function runDevTargetDependencyBootstrap(
     },
     dependencyAdmission: 'skip',
     provenance: 'skip',
-    onLine: event => {
-      if (event.stream === 'stderr') {
-        if (event.line.includes('HAPPIER_DEPENDENCY_METRO_RESTART_REQUIRED')) ownershipRefused = true;
-        if (event.line.startsWith('Error: Expo') || event.line.startsWith('Error: Cannot stop verified Expo')) ownershipDetail = event.line;
-      }
-      onLine?.(event);
-    },
+    onLine,
+    signal,
     syncAlreadyVerified,
     ...(flush ? { flush: true } : {}),
     ...(silent !== undefined ? { silent } : {}),
     env,
   });
-  if (result?.code !== 0 && ownershipRefused) {
-    const error = new Error(ownershipDetail || 'Stop the owning Stack once on this target, verify its recorded Expo process has exited, then start again.');
-    error.code = 'HAPPIER_DEPENDENCY_METRO_RESTART_REQUIRED';
-    return { ...result, error };
-  }
   return result;
 }
 
@@ -254,6 +269,7 @@ export async function runDevTargetWorkspacePreparation(
     cwd,
     validationKind = 'runtime',
     requiredTools = '',
+    preparationScope = '',
     defaultBuildMode = 'strict',
     syncAlreadyVerified = false,
     env = process.env,
@@ -268,6 +284,7 @@ export async function runDevTargetWorkspacePreparation(
       './apps/stack/scripts/utils/dev_targets/remote_validation_preparation.mjs',
       `--component-relative-dir=${cwd}`,
       `--validation-kind=${validationKind}`,
+      ...(preparationScope ? [`--preparation-scope=${preparationScope}`] : []),
       ...(requiredTools ? [`--required-tools=${requiredTools}`] : []),
       `--default-build-mode=${env.HAPPIER_WORKSPACE_BUILD_MODE ?? defaultBuildMode}`,
     ],
@@ -292,6 +309,7 @@ export async function runDevTargetCommand(
     flush = null,
     tty = false,
     controlStdin = false,
+    sourceAdmission = 'auto',
     dependencyAdmission = 'auto',
     admissionMode = 'wait',
     workspacePreparation = 'auto',
@@ -322,9 +340,17 @@ export async function runDevTargetCommand(
     cwd: resolve(sourceDir, cwd), repoRoot: sourceDir, env: { ...env, ...environment },
   });
   if (commandPolicy.placement === 'primary-only') {
+    if (commandPolicy.generator === '1') {
+      throw new Error('[dev-targets] tracked-source writer must execute on the authoritative primary checkout');
+    }
+    if (commandPolicy.commandClass === 'source-search') {
+      throw new Error('[dev-targets] source searches must execute on the authoritative primary checkout');
+    }
     throw new Error('[dev-targets] Git/index/worktree commands must execute on the authoritative primary checkout');
   }
-  const syncStatus = await prepareDevTargetSourceCommand(
+  // Runtime-state observations do not consume a fresh source snapshot. Keep
+  // their transport/cancellation without requiring mirror readiness or a flush.
+  const syncStatus = sourceAdmission === 'skip' ? { state: 'not-required' } : await prepareDevTargetSourceCommand(
     { target, stackBaseDir, syncAlreadyVerified, flush, env },
     { runCaptureResult: runCaptureResultImpl },
   );
@@ -358,6 +384,7 @@ export async function runDevTargetCommand(
       cwd: commandPolicy.component,
       validationKind,
       requiredTools: commandPolicy.requiredTools,
+      preparationScope: commandPolicy.preparationScope,
       defaultBuildMode,
       syncAlreadyVerified: true,
       env: { ...env, HAPPIER_WORKSPACE_BUILD_MODE: defaultBuildMode },
@@ -368,6 +395,10 @@ export async function runDevTargetCommand(
   const executionId = createExecutionId();
   signal?.throwIfAborted();
   const lifetimeStdin = target.platform !== 'windows' && !tty;
+  const durationP99 = commandPolicy.heavyClass
+    ? await readExecutionDurationP99(stackBaseDir, commandPolicy.commandClass, target.name) : null;
+  const sourceTree = target.platform !== 'windows' && (commandPolicy.heavyClass || commandPolicy.placementHeavyClass)
+    ? await resolveAdmissionCheckoutTree(sourceDir, { env, signal }) : '';
   const remoteCommand = buildRemoteExecCommand(target, {
     executionId,
     cwd,
@@ -383,7 +414,20 @@ export async function runDevTargetCommand(
       } : null,
       admissionClass: commandPolicy.heavyClass,
     }),
-    environment,
+    environment: {
+      ...environment,
+      [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
+        stacksRoot: resolveStacksStorageRoot(env), env,
+      })]),
+      ...(target.autoHostMemoryFloorKiB > 0 && commandUsesHostMemoryFloor(commandPolicy, commandArgs) ? {
+        HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(target.autoHostMemoryFloorKiB),
+      } : {}),
+      ...(sourceTree ? { HAPPIER_ADMISSION_SOURCE_TREE: sourceTree } : {}),
+      ...(durationP99 === null ? {} : {
+        HAPPIER_ADMISSION_DURATION_CLASS: commandPolicy.commandClass,
+        HAPPIER_ADMISSION_DURATION_P99_MS: String(durationP99),
+      }),
+    },
     admissionMode,
     lifetimeStdin,
     controlStdin,
@@ -398,6 +442,7 @@ export async function runDevTargetCommand(
   ];
   const admittedAt = now();
   let admissionDeclined = false;
+  let runMs;
   let child;
   let stopPromise = null;
   const completion = runDevTargetSshProcess({
@@ -418,7 +463,11 @@ export async function runDevTargetCommand(
       onLine?.({ stream, line });
       if (stream === 'stderr') {
         diagnosticReason ??= classifyDevTargetSshDiagnostic(line);
-        if ([`HSTACK_ADMISSION_BUSY:${executionId}`, `HSTACK_ADMISSION_DISK:${executionId}`].includes(line)) admissionDeclined = true;
+        if ([`HSTACK_ADMISSION_BUSY:${executionId}`, `HSTACK_ADMISSION_DISK:${executionId}`, `HSTACK_ADMISSION_CAPACITY:${executionId}`].includes(line)) admissionDeclined = true;
+        // Wall time below includes the worker queue; the admitted client reports run time.
+        const reportedRunMs = line.startsWith(`HSTACK_ADMISSION_RUN_MS:${executionId}:`)
+          ? Number(line.slice(`HSTACK_ADMISSION_RUN_MS:${executionId}:`.length)) : NaN;
+        if (Number.isSafeInteger(reportedRunMs) && reportedRunMs > 0) runMs = reportedRunMs;
       }
     } });
     const result = await child.completion;
@@ -448,6 +497,7 @@ export async function runDevTargetCommand(
               }),
               env,
             });
+            if (cancelResult?.err) process.stderr.write(cancelResult.err);
             if (!cancelResult?.ok) {
               const detail = String(cancelResult?.err ?? '').trim()
                 || cancelResult?.error?.message
@@ -497,6 +547,7 @@ export async function runDevTargetCommand(
       exitCode: result.code,
       signal: result.signal,
       durationMs: completedAt - admittedAt,
+      ...(runMs === undefined ? {} : { runMs }),
     });
     return admissionMode === 'try' && result.code === 75 && admissionDeclined
       ? { ...result, admissionUnavailable: true }

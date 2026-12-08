@@ -2,21 +2,63 @@ import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendTargetValue, resolveFanoutTeamCredentialModel, resolveFanoutConnectedServicesSelections, fanoutStarts, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
-import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
+import { EXECUTION_RUN_ACTION_PERMISSION_MODES, defaultExecutionRunPermissionMode } from '../../executionRunActionPermissionMode.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { normalizeId } from '../inputReading.js';
-import { completeActionResult } from '../resultProjection.js';
+import { completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
 import type { SubagentRefInputV1, SubagentStatusV1, SubagentLifecycleDetailV1 } from '../../../sessions/subagents/subagentRefV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult } from '../types.js';
+import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
+import type { SubagentReadOperand } from '../../specs/session/subagents.js';
+import { readLlmTaskPermissionModeV1, resolveLlmTaskRunnerV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
+import { parseBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
 
 
 
 export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'parsed' | 'ctx' | 'deps'> & Readonly<{
-  startExecutionRunWithSelection: (sessionId: Parameters<ActionExecutorDeps['executionRunStart']>[0], input: Parameters<ActionExecutorDeps['executionRunStart']>[1], opts: Parameters<ActionExecutorDeps['executionRunStart']>[2], context: ActionExecutorContext) => ReturnType<ActionExecutorDeps['executionRunStart']>;
+  startExecutionRunWithSelection: (sessionId: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[0], input: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1], opts: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2], context: ActionExecutorContext) => ReturnType<NonNullable<ActionExecutorDeps['executionRunStart']>>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, data, parsed, ctx, deps, startExecutionRunWithSelection } = inv;
+
+  if (actionId === SIDE_QUESTION_START_ACTION_ID) {
+    const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
+    if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
+    if (!deps.readSideQuestionLaunchPreferences) {
+      return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    }
+    const preferences = await deps.readSideQuestionLaunchPreferences(sessionId, ctx);
+    if ('ok' in preferences) return preferences;
+    const { runner, replay } = preferences;
+    const selection = 'mode' in runner ? null : resolveLlmTaskRunnerV1({ task: 'side_question', choice: runner, candidates: [] });
+    if (selection?.ok === false) {
+      return { ok: false, errorCode: selection.errorCode, error: selection.errorCode, details: selection };
+    }
+    const explicit = selection?.runner;
+    // An inherited runner follows the applied Session selection on its host.
+    const backendTarget = explicit ? parseBackendTargetKeyV2(explicit.modelSelection.agentTargetKey) : null;
+    if (explicit && !backendTarget) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const serverId = resolveServerIdForExecutionRunScope(deps, ctx, sessionId);
+    const options = buildExecutionRunCallOptions(ctx.authority, serverId, ctx.signal, undefined, preferences.machineId, undefined, undefined, ctx);
+    const result = await startExecutionRunWithSelection(sessionId, {
+      ...(backendTarget ? { backendTarget } : {}),
+      intent: 'side_question',
+      instructions: data.question,
+      launchOrigin: { kind: 'session' },
+      runClass: 'bounded',
+      retentionPolicy: 'resumable',
+      ioMode: 'streaming',
+      permissionMode: readLlmTaskPermissionModeV1('side_question', runner.permissionMode),
+      ...(explicit ? {
+        modelSelection: explicit.modelSelection,
+        connectedServices: explicit.connectedServices,
+        sessionConfigOptionOverrides: explicit.sessionConfigOptionOverrides,
+      } : {}),
+      replay,
+    }, options, ctx);
+    return completeExecutionRunServiceActionResult('execution.run.start', result);
+  }
 
       if (actionId === 'subagents.plan.start' || actionId === 'subagents.delegate.start' || actionId === 'voice_agent.start') {
         const detached = actionId === 'subagents.plan.start' && readRecord(data.target).kind === 'detached';
@@ -61,7 +103,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
         if (intent === 'voice_agent' && teamCredentialModel.selection) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
-        const permissionModeDefault = intent === 'delegate' ? 'workspace_write' : 'read_only';
+        const permissionModeDefault = defaultExecutionRunPermissionMode(intent);
         const requestedPermissionMode = data.permissionMode;
         const executionRunPermission = resolveAgentExecutionRunPermission(
           ctx,
@@ -111,10 +153,12 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           const {
             teamCredentialSessionBindingConsent: _teamCredentialSessionBindingConsent,
             secretReferenceOverlay: _secretReferenceOverlay,
+            approvalProfileId: _approvalProfileId,
             ...runIntentInput
           } = data;
           const results = await fanoutStarts({
             keys: backendTargetKeys,
+            recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
             startOne: async (backendTargetKey) => {
               const targetSelection = connectedSelections.selections.get(backendTargetKey)!;
               const connectedServices = targetSelection.bindings;
@@ -133,6 +177,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   ...(intent === 'voice_agent' && typeof data.chatModelId === 'string' ? { chatModelId: data.chatModelId } : {}),
                   ...(intent === 'voice_agent' && typeof data.commitModelId === 'string' ? { commitModelId: data.commitModelId } : {}),
                   permissionMode,
+                  ...(data.approvalProfileId !== undefined ? { approvalProfileId: data.approvalProfileId } : {}),
                   retentionPolicy: data.retentionPolicy ?? 'ephemeral',
                   runClass: data.runClass ?? 'bounded',
                   ioMode: data.ioMode ?? 'request_response',
@@ -187,30 +232,24 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
 export async function dispatchAgentsSubagents2(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'data' | 'ctx' | 'parsed'>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, data, ctx, parsed } = inv;
 
-        if (actionId === 'sessions.subagents.list') {
+        if (actionId === SESSION_SUBAGENTS_LIST_ACTION_ID) {
           if (!deps.subagentsList) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:sessions.subagents.list' };
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }
-          const parentSessionId = normalizeId(data.parentSessionId) || normalizeId(ctx.defaultSessionId);
+          const parentSessionId = resolveSessionIdFromInput(parsed.data, ctx);
+          if (!parentSessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
           const res = await deps.subagentsList({
-            ...(parentSessionId ? { parentSessionId } : {}),
-            ...(Object.prototype.hasOwnProperty.call(data, 'groupId')
-              ? { groupId: normalizeId(data.groupId) || null }
-              : {}),
-            ...(typeof data.limit === 'number' ? { limit: data.limit } : {}),
-          });
+            parentSessionId,
+            ...(typeof data.beforeSeq === 'number' ? { beforeSeq: data.beforeSeq } : {}),
+          }, ctx);
           return completeActionResult(res);
         }
 
-        if (actionId === 'sessions.subagents.get') {
+        if (actionId === SESSION_SUBAGENTS_GET_ACTION_ID) {
           if (!deps.subagentsGet) {
-            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:sessions.subagents.get' };
+            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           }
-          const parentSessionId = normalizeId(data.parentSessionId) || normalizeId(ctx.defaultSessionId);
-          const res = await deps.subagentsGet({
-            id: String(data.id),
-            ...(parentSessionId ? { parentSessionId } : {}),
-          });
+          const res = await deps.subagentsGet(parsed.data as SubagentReadOperand, ctx);
           return completeActionResult(res);
         }
 

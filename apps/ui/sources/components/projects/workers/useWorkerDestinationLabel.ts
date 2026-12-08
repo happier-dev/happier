@@ -1,5 +1,9 @@
 import * as React from 'react';
-import type { ProjectExecutionChoiceV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
+import type {
+  ProjectExecutionChoiceV1,
+  WorkerDestinationV1,
+  WorkspaceWorkerPreferenceV1,
+} from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useServerScopedMachine } from '@/sync/store/hooks';
@@ -12,6 +16,54 @@ export type WorkerDestinationLabel = Readonly<{
   /** The saved destination no longer resolves on a settled projection: explicit repair, no silent substitute. */
   missing: boolean;
 }>;
+
+/**
+ * Formats the default destination summary for WorkspaceWorkerSettings per-script rows without
+ * interpolating an empty string while loading or when the saved destination is missing.
+ */
+export function formatWorkerDefaultDestinationSummary(
+  destination: WorkerDestinationV1 | undefined,
+  label: WorkerDestinationLabel,
+): string {
+  if (!destination) return t('projectWorkers.primary');
+  if (label.missing) return t('projectWorkers.destinationMissing');
+  const resolvedName = label.name?.trim() ?? '';
+  if (!resolvedName) return t('projectWorkers.loading');
+  return destination.kind === 'pool'
+    ? t(
+        destination.selection === 'ask'
+          ? 'projectWorkers.poolAsk'
+          : 'projectWorkers.poolAutomatic',
+        { pool: resolvedName },
+      )
+    : resolvedName;
+}
+
+/**
+ * Formats the Scripts › Workers summary row subtitle without interpolating an empty string while
+ * the pool/machine label is loading or when the saved destination is missing.
+ */
+export function formatWorkersScriptsRowSummary(
+  preference: WorkspaceWorkerPreferenceV1 | null,
+  label: WorkerDestinationLabel,
+): string {
+  if (!preference) return t('projectWorkers.loading');
+  const destination = preference.destination;
+  if (!preference.enabled || !destination) return t('projectWorkers.scriptsRowOff');
+  if (label.missing) return t('projectWorkers.destinationMissing');
+  const resolvedName = label.name?.trim() ?? '';
+  if (!resolvedName) return t('projectWorkers.loading');
+  return t('projectWorkers.scriptsRowOn', {
+    destination: destination.kind === 'pool'
+      ? t(
+          destination.selection === 'ask'
+            ? 'projectWorkers.scriptsRowAsk'
+            : 'projectWorkers.scriptsRowAutomatic',
+          { pool: resolvedName },
+        )
+      : resolvedName,
+  });
+}
 
 /**
  * Names a saved or chosen Project execution choice from the canonical Machine and Pool projections.

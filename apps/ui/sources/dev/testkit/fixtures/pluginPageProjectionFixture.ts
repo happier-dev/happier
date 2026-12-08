@@ -6,7 +6,7 @@ export function createPluginPagePlacementFixture(input: Readonly<{
     pluginId: string;
     localId: string;
     title: string;
-    targetKind?: 'app' | 'project';
+    targetKind?: PluginUiSurfacePlacementProjection['binding']['targetKind'];
     availability?: PluginUiSurfacePlacementProjection['availability'];
 }>): PluginUiSurfacePlacementProjection {
     const rendererId = `${input.localId}-renderer`;

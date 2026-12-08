@@ -1,26 +1,19 @@
+import { triageListSourceSchemasV1 } from './listSourceSchemaInstances.js';
 import {
     defineProtocolLiteral,
-    defineProtocolNumber,
     defineProtocolObject,
+    defineProtocolString,
     defineProtocolUnion,
+    type ProtocolComposableSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 
-import {
-    MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1,
-    TRIAGE_SOURCE_FAILURE_CLASSES_V1,
-} from './bounds.js';
 import { TriageIdentifierV1ProtocolSchema } from './identity.js';
-import { defineTriageSingleLineStringV1 } from './strings.js';
 
 /** @internal Relative-only closed failure classification. */
-export const TriageSourceFailureClassV1ProtocolSchema = defineProtocolUnion([
-    defineProtocolLiteral(TRIAGE_SOURCE_FAILURE_CLASSES_V1[0]),
-    defineProtocolLiteral(TRIAGE_SOURCE_FAILURE_CLASSES_V1[1]),
-    defineProtocolLiteral(TRIAGE_SOURCE_FAILURE_CLASSES_V1[2]),
-    defineProtocolLiteral(TRIAGE_SOURCE_FAILURE_CLASSES_V1[3]),
-    defineProtocolLiteral(TRIAGE_SOURCE_FAILURE_CLASSES_V1[4]),
-    defineProtocolLiteral(TRIAGE_SOURCE_FAILURE_CLASSES_V1[5]),
-]);
+export const { TriageSourceFailureClassV1ProtocolSchema } = triageListSourceSchemasV1;
+
+/** The requested entry is outside the scope of its configured source binding. */
+export const TRIAGE_SOURCE_SCOPE_OUTSIDE_BINDING_CODE_V1 = 'scope-outside-binding';
 
 /**
  * One bounded, non-secret source failure.
@@ -36,10 +29,33 @@ export const TriageSourceFailureClassV1ProtocolSchema = defineProtocolUnion([
  * the aggregate that honours it, so a skewed or rewritten header is bounded once
  * for every source rather than in each of them, differently.
  */
-export const TriageSourceFailureV1Schema = defineProtocolObject({
-    class: TriageSourceFailureClassV1ProtocolSchema,
-    code: TriageIdentifierV1ProtocolSchema,
-    detail: defineTriageSingleLineStringV1(MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1).optional(),
-    retryNotBeforeMs: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
-}, { policy: 'closed' });
+export const { TriageSourceFailureV1Schema } = triageListSourceSchemasV1;
 export type TriageSourceFailureV1 = ReturnType<typeof TriageSourceFailureV1Schema.parse>;
+
+/** Invocation diagnostics only; arbitrary exception messages/data never cross this wire. */
+export const { TriageListInvocationErrorV1Schema } = triageListSourceSchemasV1;
+export type TriageListInvocationErrorV1 = ReturnType<typeof TriageListInvocationErrorV1Schema.parse>;
+
+
+/** One failure/read envelope for the domain-versioned protocol subpaths. */
+export const TriageReadUnavailableV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('unavailable'), failure: TriageSourceFailureV1Schema,
+}, { policy: 'closed' });
+
+export function defineTriageValueResultV1<T>(value: ProtocolComposableSchema<T>) {
+    return defineProtocolUnion([
+        defineProtocolObject({ kind: defineProtocolLiteral('value'), value }, { policy: 'closed' }),
+        TriageReadUnavailableV1Schema,
+    ]);
+}
+
+export function defineTriageConditionalReadV1<T, TSuccessFields extends Readonly<Record<string, ProtocolComposableSchema<unknown>>> = Record<never, never>>(
+    value: ProtocolComposableSchema<T>, successFields?: TSuccessFields,
+) {
+    const validator = defineProtocolString().optional();
+    return defineProtocolUnion([
+        defineProtocolObject({ ...successFields, kind: defineProtocolLiteral('value'), value, validator }, { policy: 'closed' }),
+        defineProtocolObject({ ...successFields, kind: defineProtocolLiteral('notModified'), validator }, { policy: 'closed' }),
+        TriageReadUnavailableV1Schema,
+    ]);
+}

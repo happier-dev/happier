@@ -196,18 +196,21 @@ it.each([
     else expect(f.channel.clients.every(client => client.connected)).toBe(true);
     f.releaseRow.resolve();
     const result = await settled;
-    if (change === 'mode') expect(result).toEqual({ value: { status: 'unavailable', reason: 'account-mode-mismatch' } });
+    if (change === 'mode') expect(result).toMatchObject({ error: { code: 'account_mode_downgrade_unverified', canTryAgain: false } });
     else expect(result).toMatchObject({ error: { code: 'account_encryption_currentness_unavailable' } });
   } finally { await f.close(); }
 });
 
-it.each(['mode', 'epoch'] as const)('refuses early ready publication after committed %s while the private response is held', async change => {
+it.each([
+  ['mode', undefined], ['epoch', undefined], ['mode', false], ['epoch', false],
+] as const)('refuses early ready publication after committed %s while the private response is held (maintainSource=%s)', async (change, maintainSource) => {
   const f = await catalogAuthorityFixture();
   try {
     await f.warm();
     f.holdRow();
     const published: unknown[] = [];
-    const read = f.store.readCatalog('configurations', async catalog => { published.push(catalog); });
+    const read = f.store.readCatalog('configurations', async catalog => { published.push(catalog); },
+      maintainSource === false ? { maintainSource } : undefined);
     const settled = read.then(value => ({ value }), error => ({ error }));
     await f.rowRequested.promise;
     f.change(change);

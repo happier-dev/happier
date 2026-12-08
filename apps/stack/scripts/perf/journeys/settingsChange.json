@@ -1,0 +1,57 @@
+{
+  "id": "settingsChange",
+  "intent": "U04 write only on a disposable E2EE Account. Set Animated numbers off through its real switch and wait for the canonical committed settings receipt, separately from route open and readback. Preparation restores on if needed.",
+  "prepare": [
+    {
+      "op": "open",
+      "path": "/settings/appearance/motion?happier_hmr=0"
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "(() => { const e = document.querySelector(\"#setting-appearance\\\\.animatedNumbers [role=\\\"switch\\\"]\"); return !!e && e.getClientRects().length > 0 && e.getAttribute(\"aria-disabled\") !== \"true\" && !e.disabled; })()"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "eval",
+        "(() => { const e=document.querySelector(\"#setting-appearance\\\\.animatedNumbers [role=\\\"switch\\\"]\"); globalThis.__uisysPreparationStart = e.getAttribute(\"aria-checked\") === \"false\" ? Date.now() : null; if(globalThis.__uisysPreparationStart !== null) e.click(); return true; })()"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "document.querySelector(\"#setting-appearance\\\\.animatedNumbers [role=\\\"switch\\\"]\")?.getAttribute(\"aria-checked\") === \"true\" && (globalThis.__uisysPreparationStart === null || globalThis.__HAPPIER_SYNC_RELIABILITY__?.recentEvents().some(e => e.name === \"ui.accountSettings.mutation_applied\" && e.atMs >= globalThis.__uisysPreparationStart) === true)"
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "browser",
+      "args": [
+        "eval",
+        "globalThis.__uisysPreferenceStart = Date.now(); true"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "click",
+        "#setting-appearance\\.animatedNumbers [role=\"switch\"]"
+      ]
+    },
+    {
+      "op": "browser",
+      "args": [
+        "wait",
+        "--fn",
+        "document.querySelector(\"#setting-appearance\\\\.animatedNumbers [role=\\\"switch\\\"]\")?.getAttribute(\"aria-checked\") === \"false\" && globalThis.__HAPPIER_SYNC_RELIABILITY__?.recentEvents().some(e => e.name === \"ui.accountSettings.mutation_applied\" && e.atMs >= globalThis.__uisysPreferenceStart) === true"
+      ]
+    }
+  ]
+}

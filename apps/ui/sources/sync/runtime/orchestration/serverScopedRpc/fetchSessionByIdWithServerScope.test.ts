@@ -1,9 +1,13 @@
 import {
-    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    computeAccountEncryptionMigrateKeyFingerprintV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import {
+    computeAccountEncryptionMigrateKeyFingerprintV1} from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import {
     createAccountScopedCryptoMaterialSnapshotV1,
     deriveAccountMachineKeyFromRecoverySecret,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openSessionOwnerDisplayEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -45,6 +49,18 @@ const runtimeFetchSpy = vi.hoisted(() => vi.fn());
 const fetchAccountEncryptionCurrentnessSpy = vi.hoisted(() => vi.fn());
 const getCachedServerFeaturesSnapshotSpy = vi.hoisted(() => vi.fn());
 
+// Counts each full Account proof; the real derivation still runs beneath it.
+const accountProofs = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@happier-dev/protocol/crypto/accountScopedCipher', async importOriginal => {
+    const actual = await importOriginal<typeof import('@happier-dev/protocol/crypto/accountScopedCipher')>();
+    return { ...actual, createAccountScopedCryptoMaterialSnapshotV1: (
+        ...args: Parameters<typeof actual.createAccountScopedCryptoMaterialSnapshotV1>
+    ) => {
+        accountProofs.count += 1;
+        return actual.createAccountScopedCryptoMaterialSnapshotV1(...args);
+    } };
+});
+
 vi.mock('./resolveServerAccountRequestContext', () => ({
     resolveServerAccountRequestContext: (params: unknown) => resolveContextSpy(params),
 }));
@@ -55,11 +71,14 @@ vi.mock('@/sync/engine/sessions/sessionById', () => ({
 
 vi.mock('@/utils/system/runtimeFetch', () => ({
     runtimeFetch: (...args: unknown[]) => runtimeFetchSpy(...args),
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
 }));
 
 vi.mock('@/sync/api/account/apiAccountEncryptionMode', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/api/account/apiAccountEncryptionMode')>(),
     fetchAccountEncryptionCurrentness: (...args: unknown[]) =>
+        fetchAccountEncryptionCurrentnessSpy(...args),
+    fetchOperationAccountEncryptionIdentity: (...args: unknown[]) =>
         fetchAccountEncryptionCurrentnessSpy(...args),
     subscribeAccountEncryptionModeCacheInvalidation: () => () => {},
 }));
@@ -371,6 +390,88 @@ describe('fetchSessionByIdWithServerScope', () => {
             includeTurnsProjection: false,
         }));
         expect(fetchAccountEncryptionCurrentnessSpy).not.toHaveBeenCalled();
+    });
+
+    it('proves Account material once for one mutation snapshot read and its writer', async () => {
+        resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 5000 });
+        fetchAndApplySessionByIdSpy.mockResolvedValue({
+            ok: true,
+            session: { id: 'session-1', encryptionMode: 'e2ee' },
+            metadataTupleMutationSnapshot: {
+                mode: 'owner', metadataLayoutVersion: 1, metadataVersion: 3,
+                sharedMetadataCiphertext: 'shared-current',
+                ownerMetadataEnvelope: { t: 'encrypted', c: 'owner-current' },
+                agentStateVersion: 4, agentStateCiphertext: null,
+                displayProjectionV1: { v: 1, shared: { t: 'plain', v: {} }, owner: { t: 'plain', v: {} } },
+                value: { metadata: {}, sharedMetadata: { v: 1 }, ownerMetadata: { v: 1 }, agentState: null },
+            },
+        });
+        accountProofs.count = 0;
+        const result = await fetchMutationSnapshotForTest({
+            sessionId: 'session-1',
+            activeCredentials: { token: 'active-token', secret: Buffer.from(ACCOUNT_SECRET).toString('base64url') },
+            activeEncryption: { getSessionEncryption: vi.fn(() => ({
+                encryptRaw: vi.fn(async () => 'encrypted-payload'),
+                decryptAgentState: vi.fn(async () => null),
+                decryptMetadata: vi.fn(async () => null),
+            })) } as any,
+            sessionDataKeys: new Map(),
+            activeRequest: vi.fn(),
+            applySessions: vi.fn(),
+            log: { log: vi.fn() },
+        });
+
+        expect(result.metadataTupleWriterContext?.ownerMigrationCurrentness).toEqual({
+            expectedAccountEncryptionMode: 'e2ee',
+            expectedAccountContentPublicKeyFingerprint: ACCOUNT_CONTENT_PUBLIC_KEY_FINGERPRINT,
+        });
+        expect(result.metadataTupleWriterContext?.encodeOwnerMetadata({ v: 1 }).t).toBe('encrypted');
+        expect(accountProofs.count).toBe(1);
+    });
+
+    it.each(['initial', 'rotated'] as const)('writes current owner tuple material after activation (%s)', async (profile) => {
+        resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 5000 });
+        const rotating = profile === 'rotated';
+        const contentRoot = deriveAccountContentRootV2(rotating ? new Uint8Array(32).fill(19) : ACCOUNT_SECRET);
+        const rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(contentRoot);
+        fetchAccountEncryptionCurrentnessSpy.mockResolvedValue({
+            mode: 'e2ee', version: 1, contentKeyFingerprint: ACCOUNT_MIGRATION_CONTENT_KEY_FINGERPRINT,
+            accountScopedWriteV2At: 1, ...(rotating ? { rotatedContentKeyFingerprint } : {}),
+        });
+        fetchAndApplySessionByIdSpy.mockResolvedValue({
+            ok: true, session: { id: 'current-session', encryptionMode: 'e2ee' },
+            metadataTupleMutationSnapshot: {
+                mode: 'owner', metadataLayoutVersion: 1, metadataVersion: 3,
+                sharedMetadataCiphertext: 'existing', ownerMetadataEnvelope: { t: 'encrypted', c: 'existing' },
+                agentStateVersion: 4, agentStateCiphertext: null,
+                value: { metadata: {}, sharedMetadata: { v: 1 }, ownerMetadata: { v: 1 }, agentState: null },
+            },
+        });
+        const borrowRoot = vi.fn(async (fingerprint: string) =>
+            rotating && fingerprint === rotatedContentKeyFingerprint ? contentRoot : undefined);
+        const result = await fetchMutationSnapshotForTest({
+            sessionId: 'current-session',
+            activeCredentials: { token: 'active-token', secret: Buffer.from(ACCOUNT_SECRET).toString('base64url') },
+            activeEncryption: {
+                borrowAdmittedRotatedContentRoot: borrowRoot,
+                getSessionEncryption: () => ({ encryptRaw: async () => 'encrypted-payload',
+                    decryptAgentState: async () => null, decryptMetadata: async () => null }),
+            } as Parameters<typeof fetchMutationSnapshotForTest>[0]['activeEncryption'],
+            sessionDataKeys: new Map(), activeRequest: vi.fn(), applySessions: vi.fn(), log: { log: vi.fn() },
+        });
+        const writer = result.metadataTupleWriterContext;
+        if (!writer) throw new Error('Expected the authorized current tuple writer');
+        const ownerMetadata = { v: 1 as const, workspace: { path: '/current/private' } };
+        const ownerDisplay = { v: 1 as const, path: '/current/private' };
+        const metadataEnvelope = writer.encodeOwnerMetadata(ownerMetadata);
+        const displayEnvelope = writer.encodeOwnerDisplay(ownerDisplay);
+        expect(metadataEnvelope).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+        expect(displayEnvelope).toMatchObject({ t: 'encrypted', c: expect.stringMatching(/^pqc2:/) });
+        const material = { type: 'contentRoot' as const, contentRoot };
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: metadataEnvelope, material })).toMatchObject({ ok: true });
+        expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: displayEnvelope, material })).toMatchObject({ ok: true });
+        expect(fetchAccountEncryptionCurrentnessSpy).toHaveBeenCalledTimes(1);
+        expect(borrowRoot).toHaveBeenCalledTimes(rotating ? 1 : 0);
     });
 
     it('returns an ephemeral tuple writer context only for an explicit mutation snapshot read', async () => {

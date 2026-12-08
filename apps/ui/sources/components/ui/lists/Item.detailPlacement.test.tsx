@@ -26,7 +26,7 @@ afterEach(() => {
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 type Node = ReturnType<Screen['findAll']>[number];
 
-async function renderDetailRow(detail: string, title = 'Advanced', withIcon = false) {
+async function renderDetailRow(detail: string, title = 'Advanced', withIcon = false, subtitle?: string) {
   const { Item } = await import('./Item');
   const { ListPresentationProvider } = await import('./listPresentation');
   return renderScreen(
@@ -34,6 +34,7 @@ async function renderDetailRow(detail: string, title = 'Advanced', withIcon = fa
       <Item
         title={title}
         detail={detail}
+        {...(subtitle ? { subtitle } : {})}
         {...(withIcon ? { icon: <span />, showChevron: true } : {})}
         detailTestID="detail"
         onPress={() => {}}
@@ -150,6 +151,49 @@ describe('Item page row detail placement', () => {
     const screen = await renderDetailRow('Service identity · diagnostics', 'Advanced', true);
     await layout(screen, { row: 356, detail: 190, title: 65, titleText: 'Advanced' });
     expect(sharesTitleColumn(screen, visibleDetail(screen))).toBe(true);
+  });
+
+  it('moves a description beneath a short label on a phone row: only a short value sits beside a label (L13)', async () => {
+    // Session Info › "Fork…  Native, replay or configure" on a 402 phone: the label is short, but the detail is
+    // a sentence that takes most of the line, so it reads as the row's description, beneath its title.
+    const screen = await renderDetailRow('Service identity · diagnostics', 'Fork', true);
+    await layout(screen, { row: 366, detail: 176, title: 34, titleText: 'Fork' });
+    expect(sharesTitleColumn(screen, visibleDetail(screen), 'Fork')).toBe(true);
+  });
+
+  it('places a described row\'s value under its label, before the description, on a phone row', async () => {
+    // Approval page at 390 (design owner, 2026-11-26 11:24Z): "Delivery · Not sent" beside a four-line description.
+    // The value is the answer and the description explains it, so a described row's value goes directly under the
+    // label on a phone, however short the label and the value: the row's shape decides, not a fit measurement.
+    const description = 'The message stays here until its Machine is back online.';
+    const screen = await renderDetailRow('0.2.10', 'Delivery', false, description);
+    await layout(screen, { row: 358, detail: 44, title: 60, titleText: 'Delivery' });
+    const detail = visibleDetail(screen);
+    expect(sharesTitleColumn(screen, detail, 'Delivery')).toBe(true);
+    const column = screen.findAll((node) => typeof node.type === 'string'
+      && node.findAll((child: Node) => child === detail).length > 0
+      && node.findAll((child: Node) => child.props?.children === description).length > 0)[0]!;
+    const order = column.findAll((node: Node) => node === detail || node.props?.children === description);
+    expect(order[0]).toBe(detail);
+  });
+
+  it('keeps a moved value\'s ink but not its trailing alignment', async () => {
+    // The approval page's "Status · Failed" is rose beside its label; under it on a phone it must stay rose.
+    const { Item } = await import('./Item');
+    const { ListPresentationProvider } = await import('./listPresentation');
+    const screen = await renderScreen(
+      <ListPresentationProvider value="page">
+        <Item title="Status" detail="0.2.10" subtitle="The machine didn't accept the request."
+          detailStyle={{ color: 'rgb(190, 18, 60)', textAlign: 'right' }} detailTestID="detail" />
+      </ListPresentationProvider>,
+    );
+    await layout(screen, { row: 358, detail: 44, title: 44, titleText: 'Status' });
+    const detail = visibleDetail(screen);
+    expect(sharesTitleColumn(screen, detail, 'Status')).toBe(true);
+    const { StyleSheet } = await import('react-native');
+    const style = StyleSheet.flatten(detail.props.style) as { color?: string; textAlign?: string };
+    expect(style.color).toBe('rgb(190, 18, 60)');
+    expect(style.textAlign).not.toBe('right');
   });
 
   it('keeps a summary trailing on a wide row', async () => {

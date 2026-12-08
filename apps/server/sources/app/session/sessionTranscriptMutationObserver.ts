@@ -1,7 +1,18 @@
 import { afterTx, type Tx } from '@/storage/inTx';
 
+export type SessionTranscriptMutationMessage = Readonly<{
+    id: string;
+    sessionId: string;
+    seq: number;
+    createdAtMs: number;
+    updatedAtMs?: number;
+    role?: string | null;
+    content: unknown;
+}>;
+
 export type SessionTranscriptMutation =
-    | Readonly<{ kind: 'upsert'; message: Readonly<{ id: string; sessionId: string; seq: number; createdAtMs: number; updatedAtMs?: number; role?: string | null; content: unknown }> }>
+    | Readonly<{ kind: 'upsert'; message: SessionTranscriptMutationMessage }>
+    | Readonly<{ kind: 'upsert-many'; sessionId: string; messages: readonly SessionTranscriptMutationMessage[] }>
     | Readonly<{ kind: 'remove-messages'; messageIds: readonly string[] }>
     | Readonly<{ kind: 'remove-session'; sessionId: string }>;
 

@@ -15,7 +15,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
 
-import { decodeGitlabConfiguration } from './configuration.js';
+import { decodeGitlabConfiguration, type GitlabConfigurationRecord } from './configuration.js';
 import { GITLAB_CONNECTED_ACCOUNT_PURPOSE } from './contribution.js';
 import {
   authorizeGitlabInvocation,
@@ -42,6 +42,7 @@ export type GitlabConfiguredInstanceResolution =
   | Readonly<{
     kind: 'resolved';
     origin: GitlabConfiguredOrigin;
+    configuration: GitlabConfigurationRecord;
     instance: GitlabConnectedInstanceAuthority;
   }>
   | Readonly<{ kind: 'failed'; failure: GitlabFailure }>;
@@ -71,7 +72,8 @@ export function resolveGitlabConfiguredInstance(
     };
   }
 
-  if (decodeGitlabConfiguration(instance.configuration) === null) {
+  const configuration = decodeGitlabConfiguration(instance.configuration);
+  if (configuration === null) {
     return {
       kind: 'failed',
       failure: {
@@ -85,7 +87,7 @@ export function resolveGitlabConfiguredInstance(
   const admission = admitGitlabV1Deployment(instance.localInstanceKey);
   return admission.kind === 'rejected'
     ? { kind: 'failed', failure: admission.failure }
-    : { kind: 'resolved', origin: admission.origin, instance: { ...instance, binding: instance.binding } };
+    : { kind: 'resolved', origin: admission.origin, configuration, instance: { ...instance, binding: instance.binding } };
 }
 
 function isSameAccount(
@@ -103,7 +105,7 @@ function isSameAccount(
  * neither can distinguish two GitLab deployments mounted below the same host.
  */
 async function confirmGitlabConfiguredBaseIsCurrent(input: Readonly<{
-  instance: GitlabConnectedInstanceAuthority;
+  instance: Pick<GitlabConnectedInstanceAuthority, 'binding'>;
   origin: GitlabConfiguredOrigin;
   connectedAccounts: GitlabConnectedAccounts;
   signal: AbortSignal;
@@ -155,14 +157,25 @@ async function confirmGitlabConfiguredBaseIsCurrent(input: Readonly<{
 }
 
 export async function authorizeGitlabConfiguredInstance(input: Readonly<{
+  requestId?: string;
   instance: GitlabInstanceAuthority;
   connectedAccounts: GitlabConnectedAccounts;
   signal: AbortSignal;
 }>): Promise<GitlabConfiguredInvocationResult> {
   const resolution = resolveGitlabConfiguredInstance(input.instance);
   if (resolution.kind === 'failed') return resolution;
-  const { origin, instance } = resolution;
+  return authorizeGitlabBoundAccount({ ...input, origin: resolution.origin, instance: resolution.instance });
+}
 
+/** Exact-account/base authorization shared by Triage and repository Event setup. */
+export async function authorizeGitlabBoundAccount(input: Readonly<{
+  requestId?: string;
+  instance: Pick<GitlabConnectedInstanceAuthority, 'binding'>;
+  origin: GitlabConfiguredOrigin;
+  connectedAccounts: GitlabConnectedAccounts;
+  signal: AbortSignal;
+}>): Promise<GitlabConfiguredInvocationResult> {
+  const { origin, instance } = input;
   const stale = await confirmGitlabConfiguredBaseIsCurrent({
     instance,
     origin,
@@ -172,6 +185,7 @@ export async function authorizeGitlabConfiguredInstance(input: Readonly<{
   if (stale !== null) return { kind: 'failed', failure: stale };
 
   const authorization = await authorizeGitlabInvocation({
+    ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
     connectedAccounts: input.connectedAccounts,
     purpose: instance.binding.purpose,
     account: instance.binding.account,

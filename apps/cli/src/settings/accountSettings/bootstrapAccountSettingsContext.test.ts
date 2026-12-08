@@ -21,11 +21,22 @@ import type { Credentials, StoredCredentials, TokenOnlyCredentials } from '@/per
 import * as persistence from '@/persistence';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 
-import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from './bootstrapAccountSettingsContext';
+import {
+  bootstrapAccountSettingsContext,
+  resetAccountSettingsRefreshBackoff,
+  AccountSettingsV2RequestError,
+  resetInMemoryAccountSettingsContextForTests,
+  type AccountSettingsContext,
+} from './bootstrapAccountSettingsContext';
 import { beginActivePromptLibraryCatalogRefresh, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, setActiveAccountSettingsSnapshot } from './activeAccountSettingsSnapshot';
 import { createAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { resolveAccountSettingsCachePath, writeAccountSettingsCacheAtomic } from './accountSettingsCache';
 import { createDeferred } from '@/testkit/async/deferred';
+import { runAddedHostedSession, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { __resetApplyAccountSettingsToProcessEnvStateForTests } from '@/settings/applyAccountSettingsToProcessEnv';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
+import { parseExplicitSpawnEnvKeysFromProcessEnv } from '@/daemon/spawn/spawnExplicitEnvKeysMarker';
 
 function createCredentialsStub(): Credentials {
   return {
@@ -78,6 +89,168 @@ describe('bootstrapAccountSettingsContext', () => {
     resetInMemoryAccountSettingsContextForTests();
   });
 
+  it('uses each hosted Session bootstrap mode instead of the host mode', async () => {
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
+    const fetchFromServer = vi.fn(async () => ({ settingsContent: { t: 'plain' as const, v: { themePreference: 'dark' } }, settingsVersion: 1 }));
+    const observe = (mode: 'auto' | 'never') => runAddedHostedSession({
+      environment: { NODE_ENV: 'test', HAPPIER_ACCOUNT_SETTINGS_MODE: mode }, workingDirectory: `/session/${mode}`, end() {},
+    }, async () => {
+      await Promise.resolve();
+      return bootstrapAccountSettingsContext({ credentials: createTokenOnlyCredentialsStub(), publication: 'invocation',
+        refresh: 'force', deps: { resolveCachePath: () => '/tmp/hosted-settings-mode.cache',
+          readCache: async () => null, writeCache: async () => {}, fetchFromServer } });
+    });
+    try {
+      const [automatic, disabled] = await Promise.all([observe('auto'), observe('never')]);
+      expect(automatic.source).toBe('network');
+      expect(automatic.settings.themePreference).toBe('dark');
+      expect(disabled.source).toBe('none');
+      expect(fetchFromServer).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('uses each hosted Session cache freshness policy', async () => {
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
+    vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_TTL_MS', '0');
+    const credentials = createCredentialsStub();
+    const settingsContent = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+      material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: {},
+      randomBytes: length => new Uint8Array(length).fill(1) }) };
+    const observe = (ttlMs: number) => runAddedHostedSession({ environment: {
+      NODE_ENV: 'test', HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACCOUNT_SETTINGS_TTL_MS: String(ttlMs),
+    }, workingDirectory: `/session/ttl-${ttlMs}`, end() {} }, async () => {
+      await Promise.resolve();
+      return bootstrapAccountSettingsContext({ credentials, publication: 'invocation', expectedAccountEncryptionMode: 'e2ee', nowMs: 2_000,
+        deps: { resolveCachePath: () => '/tmp/hosted-settings-ttl.cache',
+          readCache: async () => ({ version: 2 as const, cachedAt: 1_000, settingsContent, settingsVersion: 1 }),
+          writeCache: async () => {}, fetchFromServer: async () => ({ settingsContent, settingsVersion: 1 }) } });
+    });
+    try {
+      const [fresh, stale] = await Promise.all([observe(5_000), observe(100)]);
+      expect(fresh.source).toBe('cache');
+      expect(stale.source).toBe('network');
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('projects refreshed Account defaults into each hosted Session while preserving explicit overrides and host defaults', async () => {
+    const keys = ['HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY', 'HAPPIER_ACTIONS_SETTINGS_V1',
+      'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON'] as const;
+    const previous = keys.map(key => [key, process.env[key]] as const);
+    for (const key of keys) delete process.env[key];
+    __resetApplyAccountSettingsToProcessEnvStateForTests();
+    Object.assign(mutableConfigurationForTest(), { clientEncryptionRequirement: 'follow_account' });
+    const credentials = createTokenOnlyCredentialsStub();
+    const target = 'agent:happier.agent.codex/codex';
+    const rawSettings = (enabled: boolean) => ({ scmIncludeCoAuthoredBy: enabled,
+      actionsSettingsV1: { v: 1, actions: { 'review.start': { enabled, disabledSurfaces: [], disabledPlacements: [] } } },
+      backendCliSourcePreferenceByTargetKey: { [target]: enabled ? 'managed-first' : 'system-first' } });
+    let settingsVersion = 1;
+    let settings: Record<string, unknown> = rawSettings(true);
+    // Persistent cache and server reads are system boundaries; publication and projection stay real.
+    const fetchFromServer = vi.fn(async () => ({
+      settingsContent: { t: 'plain' as const, v: settings }, settingsVersion,
+    }));
+    const bootstrap = () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force',
+      honorAccountSettingsModeEnv: false, deps: { resolveCachePath: () => '/tmp/hosted-account-settings.cache',
+        readCache: async () => null, writeCache: async () => {}, fetchFromServer } });
+    const readProjection = () => keys.map(key => sessionProcessEnvironment()[key]);
+    const expectedProjection = (context: AccountSettingsContext) => [
+      context.settings.scmIncludeCoAuthoredBy ? '1' : '0', undefined,
+      JSON.stringify(context.settings.backendCliSourcePreferenceByTargetKey),
+    ];
+    const defaultsEnvironment = { ...process.env };
+    const explicitValues = ['0', JSON.stringify(rawSettings(false).actionsSettingsV1),
+      JSON.stringify(rawSettings(false).backendCliSourcePreferenceByTargetKey)];
+    const explicitEnvironment = { ...process.env, ...Object.fromEntries(keys.map((key, index) => [key, explicitValues[index]])) };
+    try {
+      await runAddedHostedSession({ environment: defaultsEnvironment, workingDirectory: '/session/defaults', end() {} }, async () => {
+        const first = await bootstrap();
+        expect(readProjection()).toEqual(expectedProjection(first));
+        expect(getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1).toEqual(first.settings.actionsSettingsV1);
+        await runAddedHostedSession({ environment: explicitEnvironment, workingDirectory: '/session/explicit', end() {} }, async () => {
+          await bootstrap();
+          expect(readProjection()).toEqual(explicitValues);
+        });
+        settingsVersion = 2;
+        settings = rawSettings(false);
+        const refreshed = await bootstrap();
+        expect(readProjection()).toEqual(expectedProjection(refreshed));
+        settingsVersion = 3;
+        settings = {};
+        await bootstrap();
+        expect(readProjection()).toEqual([undefined, undefined, undefined]);
+      });
+      expect(keys.map(key => explicitEnvironment[key])).toEqual(explicitValues);
+      expect(keys.map(key => process.env[key])).toEqual([undefined, undefined, undefined]);
+      settingsVersion = 4;
+      settings = rawSettings(true);
+      const host = await bootstrap();
+      expect(keys.map(key => process.env[key])).toEqual(expectedProjection(host));
+      const capturedHostValues = keys.map(key => process.env[key]);
+      const prepareChild = async (explicit: boolean, unsetScm = false) => {
+        const resolved = await resolveSpawnChildEnvironment({ options: { directory: '.' },
+          profileEnvironmentVariables: explicit
+            ? Object.fromEntries(keys.flatMap(key => typeof process.env[key] === 'string' ? [[key, process.env[key]]] : [])) : {},
+          ...(unsetScm ? { providerEnvironmentOverlay: [{ source: 'provider' as const, name: keys[0], value: null }] } : {}),
+          processEnv: process.env, daemonSpawnHooks: null, connectedServiceAuth: null,
+          logDebug() {}, logInfo() {}, logWarn() {},
+        });
+        if (!resolved.ok) throw new Error(`Spawn environment refused: ${resolved.errorMessage}`);
+        return buildSpawnChildProcessEnv({ processEnv: process.env, extraEnv: resolved.extraEnvForChild,
+          unsetEnvKeys: resolved.unsetEnvKeys });
+      };
+      const inheritedChild = await prepareChild(false);
+      const authoredChild = await prepareChild(true);
+      const authoredUnsetChild = await prepareChild(true, true);
+      // The daemon launches a separate host process: only the admitted environment
+      // crosses that boundary, never this process's projection bookkeeping.
+      __resetApplyAccountSettingsToProcessEnvStateForTests();
+      settingsVersion = 5;
+      settings = rawSettings(false);
+      await runAddedHostedSession({ environment: inheritedChild, workingDirectory: '/session/inherited', end() {} }, async () => {
+        const inherited = await bootstrap();
+        expect(readProjection()).toEqual(expectedProjection(inherited));
+        await runAddedHostedSession({ environment: authoredChild, workingDirectory: '/session/authored', end() {} }, async () => {
+          await bootstrap();
+          expect(readProjection()).toEqual(capturedHostValues);
+        });
+        await runAddedHostedSession({ environment: authoredUnsetChild, workingDirectory: '/session/unset', end() {} }, async () => {
+          await bootstrap();
+          expect(readProjection()).toEqual([undefined, ...capturedHostValues.slice(1)]);
+        });
+        settingsVersion = 6;
+        settings = rawSettings(true);
+        const refreshed = await bootstrap();
+        expect(readProjection()).toEqual(expectedProjection(refreshed));
+      });
+      expect(keys.map(key => process.env[key])).toEqual(capturedHostValues);
+      // A shell value in the fresh host remains deliberate, even when it equals
+      // an earlier Account default from the daemon process.
+      process.env[keys[0]] = '1';
+      const shellActionsOverride = JSON.stringify(rawSettings(true).actionsSettingsV1);
+      process.env[keys[1]] = shellActionsOverride;
+      settingsVersion = 7;
+      settings = rawSettings(false);
+      await bootstrap();
+      const shellOverrideChild = await prepareChild(false);
+      expect(parseExplicitSpawnEnvKeysFromProcessEnv(shellOverrideChild)).toContain(keys[1]);
+      settingsVersion = 8;
+      await runAddedHostedSession({ environment: shellOverrideChild, workingDirectory: '/session/shell', end() {} }, async () => {
+        await bootstrap();
+        expect(sessionProcessEnvironment()[keys[0]]).toBe('1');
+        expect(sessionProcessEnvironment()[keys[1]]).toBe(shellActionsOverride);
+      });
+      // One admitted forced bootstrap performs one server read, with no Session fan-out.
+      expect(fetchFromServer).toHaveBeenCalledTimes(11);
+    } finally {
+      __resetApplyAccountSettingsToProcessEnvStateForTests();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it('shares requester reads across different version floors but checks each publication and cancellation independently', async () => {
     Object.assign(mutableConfigurationForTest(), { clientEncryptionRequirement: 'follow_account' });
     const response = createDeferred<{ status: number; data: { version: number; content: { t: 'plain'; v: object } } }>();
@@ -95,7 +268,8 @@ describe('bootstrapAccountSettingsContext', () => {
       bootstrapAccountSettingsContext({ ...options, shouldCommit: () => current }),
     ]);
     await expect.poll(() => logs.mock.calls.filter(([label, fact]) => label === '[accountSettings] Bootstrap phase'
-      && fact?.phase === 'cache_read' && fact?.status === 'completed').length).toBe(4);
+      && fact && typeof fact === 'object' && 'phase' in fact && fact.phase === 'cache_read'
+      && 'status' in fact && fact.status === 'completed').length).toBe(4);
     cancelled.abort();
     current = false;
     response.resolve({ status: 200, data: { version: 2, content: { t: 'plain', v: {} } } });
@@ -149,7 +323,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
       const raw = contents[revision++]!;
       const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+        : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: raw,
           randomBytes: length => new Uint8Array(length).fill(revision) }) };
       return { status: 200, data: { version: revision, content } };
@@ -218,22 +392,103 @@ describe('bootstrapAccountSettingsContext', () => {
       minSettingsVersion: 2 })).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_STALE' });
     get.mockRejectedValue(new Error('Settings service unavailable'));
     await bootstrapAccountSettingsContext({ ...options, nowMs: 4_001 });
+    // A failed refresh backs off; the next ordinary read inside that window serves the cache.
     await bootstrapAccountSettingsContext({ ...options, nowMs: 4_100 });
-    expect(get).toHaveBeenCalledTimes(7);
+    expect(get).toHaveBeenCalledTimes(6);
     expect(getActiveAccountSettingsSnapshot()).toBe(catalogSnapshot);
   });
 
-  it('preserves a required network failure without a Settings floor while ordinary bootstrap retains cache fallback', async () => {
-    Object.assign(mutableConfigurationForTest(), { clientEncryptionRequirement: 'follow_account' });
-    const failure = Object.assign(new Error('Settings Home unavailable'), { response: { status: 503 } });
-    vi.spyOn(axios, 'get').mockRejectedValue(failure);
-    const options = { credentials: createTokenOnlyCredentialsStub(), refresh: 'force' as const,
-      deps: { resolveCachePath: () => '/tmp/happier-settings-network-required',
-        readCache: async () => ({ version: 2 as const, cachedAt: 0, settingsVersion: 7,
-          settingsContent: null }),
-        writeCache: async () => {}, applySideEffects: () => {} } };
-    await expect(bootstrapAccountSettingsContext({ ...options, allowCacheFallback: false })).rejects.toBe(failure);
-    expect(await bootstrapAccountSettingsContext(options)).toMatchObject({ source: 'cache', settingsVersion: 7 });
+  it.each(['fast', 'blocking'] as const)('starts from encrypted disk Settings with Home offline in %s mode', async mode => {
+    const failure = new Error('Settings Home unavailable');
+    const get = vi.spyOn(axios, 'get').mockRejectedValue(failure);
+    const dir = await mkdtemp(join(tmpdir(), 'account-settings-offline-cache-'));
+    const path = join(dir, 'account.settings.cache.json');
+    try {
+      await writeAccountSettingsCacheAtomic(path, {
+        version: 2, cachedAt: 1_000_000, settingsVersion: 7,
+        settingsContent: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) },
+      });
+      const options = { credentials: createCredentialsStub(), mode, refresh: 'force' as const,
+        nowMs: 1_000_000, deps: { resolveCachePath: () => path } };
+      if (mode === 'blocking') {
+        await expect(bootstrapAccountSettingsContext({ ...options, allowCacheFallback: false })).rejects.toBe(failure);
+        get.mockClear();
+      }
+      const result = await bootstrapAccountSettingsContext(options);
+      expect(result).toMatchObject({ source: 'cache', settingsVersion: 7, settings: { themePreference: 'light' } });
+      if (mode === 'fast') await expect(result.whenRefreshed).resolves.toMatchObject({ source: 'cache', settingsVersion: 7 });
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('makes no Home requests on a fresh encrypted disk cache fast start', async () => {
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      switch (new URL(url).pathname) {
+        case '/v1/account/encryption':
+          return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        case '/v2/account/settings':
+          return { status: 200, data: { version: 8, content: {
+            t: 'encrypted', c: sealSettings({ themePreference: 'dark' }),
+          } } };
+        default:
+          throw new Error('Unexpected Home request');
+      }
+    });
+    const dir = await mkdtemp(join(tmpdir(), 'account-settings-fast-cache-'));
+    const path = join(dir, 'account.settings.cache.json');
+    try {
+      await writeAccountSettingsCacheAtomic(path, {
+        version: 2, cachedAt: 1_000_000, settingsVersion: 7,
+        settingsContent: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) },
+      });
+      const options = { credentials: createCredentialsStub(), mode: 'fast' as const,
+        nowMs: 1_000_000, ttlMs: 60_000, deps: { resolveCachePath: () => path } };
+      await expect(bootstrapAccountSettingsContext(options)).resolves.toMatchObject({
+        source: 'cache', settingsVersion: 7, settings: { themePreference: 'light' }, whenRefreshed: null,
+      });
+      expect(get).toHaveBeenCalledTimes(0);
+      await expect(bootstrapAccountSettingsContext({ ...options, mode: 'blocking', refresh: 'force' })).resolves.toMatchObject({
+        source: 'network', settingsVersion: 8, settings: { themePreference: 'dark' },
+      });
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('revalidates expired encrypted disk Settings once across ordinary invocations', async () => {
+    const settingsContent = { t: 'encrypted' as const, c: sealSettings({ themePreference: 'dark' }) };
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { version: 7, content: settingsContent } });
+    const dir = await mkdtemp(join(tmpdir(), 'account-settings-invocation-cache-'));
+    const path = join(dir, 'account.settings.cache.json');
+    try {
+      await writeAccountSettingsCacheAtomic(path, { version: 2, cachedAt: 1_000, settingsVersion: 7, settingsContent });
+      const options = { credentials: createCredentialsStub(), publication: 'invocation' as const,
+        expectedAccountEncryptionMode: 'e2ee' as const, ttlMs: 100, deps: { resolveCachePath: () => path } };
+      const incumbent = getActiveAccountSettingsSnapshot();
+      await expect(bootstrapAccountSettingsContext({ ...options, nowMs: 2_000 })).resolves.toMatchObject({
+        source: 'network', settingsVersion: 7, settings: { themePreference: 'dark' },
+      });
+      await expect(bootstrapAccountSettingsContext({ ...options, nowMs: 2_001 })).resolves.toMatchObject({
+        source: 'cache', settingsVersion: 7, settings: { themePreference: 'dark' },
+      });
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+      expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
+      get.mockResolvedValueOnce({ status: 200, data: { version: 8,
+        content: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) } } });
+      await expect(runWithServerHttpBaseUrl('https://other-home.example', () =>
+        bootstrapAccountSettingsContext({ ...options, nowMs: 2_002 }))).resolves.toMatchObject({
+        source: 'network', settingsVersion: 8, settings: { themePreference: 'light' },
+      });
+      expect(get.mock.calls[1]?.[0]).toBe('https://other-home.example/v2/account/settings');
+      await expect(bootstrapAccountSettingsContext({ ...options, nowMs: 2_003 })).resolves.toMatchObject({
+        source: 'cache', settingsVersion: 7, settings: { themePreference: 'dark' },
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([{ mode: 'plain' as const, custodian: true }, { mode: 'e2ee' as const, custodian: true },
@@ -246,7 +501,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const credentials = mode === 'plain' ? createTokenOnlyCredentialsStub('bob') : createCredentialsStubWithToken('bob');
     const raw = { actionsSettingsV1: {} };
     const content = mode === 'plain' ? { t: 'plain' as const, v: raw }
-      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+      : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(1) }, payload: raw,
         randomBytes: length => new Uint8Array(length).fill(7) }) };
     const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { content, version: 9 } });
@@ -283,6 +538,7 @@ describe('bootstrapAccountSettingsContext', () => {
     agentId: 'codex', contributions: readCurrentContributionRegistry(),
   })?.authorizedPurposes.find((scope) => scope.serviceRefs[0]?.localId === 'openai-codex');
   const sealSettings = (raw: unknown) => sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: 'account_settings', material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
     payload: raw, randomBytes: length => new Uint8Array(length).fill(7),
   });
@@ -325,7 +581,7 @@ describe('bootstrapAccountSettingsContext', () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 
-  it.each(['network', 'encrypted network', 'cache'] as const)('keeps valid omitted qualified defaults from %s', async (source) => {
+  it.each(['network', 'cache'] as const)('keeps valid omitted qualified defaults from %s', async (source) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-qualified-default-bootstrap-'));
     Object.assign(mutableConfigurationForTest(), { activeServerDir: directory, clientEncryptionRequirement: 'follow_account' });
     try {
@@ -346,6 +602,7 @@ describe('bootstrapAccountSettingsContext', () => {
       // only Home HTTP and the stored bearer are substituted.
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
           mode: 'e2ee', version: 1, signingKeyFingerprint: null,
           contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(crypto.contentPublicKeyFingerprint), updatedAt: 1,
@@ -355,8 +612,7 @@ describe('bootstrapAccountSettingsContext', () => {
         };
         if (path === '/v2/account/settings') {
           if (source === 'cache') throw new Error('offline');
-          return { status: 200, data: { version: 2, content: source === 'encrypted network'
-            ? { t: 'encrypted', c: sealSettings({}) } : { t: 'plain', v: {} } } };
+          return { status: 200, data: { version: 2, content: { t: 'encrypted', c: sealSettings({}) } } };
         }
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
         throw new Error(`Unexpected defaults Home read: ${path}`);
@@ -372,7 +628,7 @@ describe('bootstrapAccountSettingsContext', () => {
   it('rejects plaintext settings before publishing when the environment requires E2EE', async () => {
     Object.assign(mutableConfigurationForTest(), { clientEncryptionRequirement: 'require_e2ee' });
     await expect(bootstrapAccountSettingsContext({
-      credentials: createCredentialsStub(),
+      credentials: createTokenOnlyCredentialsStub(),
       mode: 'blocking',
       refresh: 'force',
       nowMs: 1_000_000,
@@ -393,7 +649,7 @@ describe('bootstrapAccountSettingsContext', () => {
 
   it('rejects plaintext settings that carry a synced E2EE requirement', async () => {
     await expect(bootstrapAccountSettingsContext({
-      credentials: createCredentialsStub(),
+      credentials: createTokenOnlyCredentialsStub(),
       mode: 'blocking',
       refresh: 'force',
       nowMs: 1_000_000,
@@ -417,6 +673,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const res1 = await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -439,6 +696,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const res2 = await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs: nowMs + 1_000,
       ttlMs: 60_000,
@@ -467,6 +725,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const res1 = await bootstrapAccountSettingsContext({
       credentials: { ...createCredentialsStub(), token: 'token-a' },
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -489,6 +748,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const res2 = await bootstrapAccountSettingsContext({
       credentials: { ...createCredentialsStub(), token: 'token-b' },
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs: nowMs + 1_000,
       ttlMs: 60_000,
@@ -516,6 +776,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const res = await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -547,6 +808,7 @@ describe('bootstrapAccountSettingsContext', () => {
     await bootstrapAccountSettingsContext({
       credentials: createCredentialsStubWithToken(tokenA),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -568,6 +830,7 @@ describe('bootstrapAccountSettingsContext', () => {
     await bootstrapAccountSettingsContext({
       credentials: createCredentialsStubWithToken(tokenB),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -590,13 +853,14 @@ describe('bootstrapAccountSettingsContext', () => {
     expect(resolveCachePath).toHaveBeenCalledWith(expect.objectContaining({ token: tokenB }));
   });
 
-  it('does not synthesize a generic Codex setting or schema-v6 migration during bootstrap', async () => {
+  it('does not synthesize a generic Codex setting during bootstrap', async () => {
     const nowMs = 1_000_000;
     const applySideEffects = vi.fn();
 
     await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -617,7 +881,6 @@ describe('bootstrapAccountSettingsContext', () => {
 
     expect(applySideEffects).toHaveBeenCalledOnce();
     const appliedSettings = applySideEffects.mock.calls[0]?.[0].settings;
-    expect(appliedSettings?.schemaVersion).toBe(5);
     expect(appliedSettings).not.toHaveProperty('codexBackendMode');
   });
 
@@ -627,6 +890,7 @@ describe('bootstrapAccountSettingsContext', () => {
     await expect(bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -657,6 +921,7 @@ describe('bootstrapAccountSettingsContext', () => {
     await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -683,6 +948,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const result = await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'blocking',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs: nowMs + 10,
       ttlMs: 60_000,
@@ -972,6 +1238,7 @@ describe('bootstrapAccountSettingsContext', () => {
     const res = await bootstrapAccountSettingsContext({
       credentials: createCredentialsStub(),
       mode: 'fast',
+      expectedAccountEncryptionMode: 'e2ee',
       refresh: 'auto',
       nowMs,
       ttlMs: 60_000,
@@ -999,7 +1266,7 @@ describe('bootstrapAccountSettingsContext', () => {
   it('supports plaintext settings content envelopes (v2) without decrypting', async () => {
     const nowMs = 1_000_000;
     const res = await bootstrapAccountSettingsContext({
-      credentials: createCredentialsStub(),
+      credentials: createTokenOnlyCredentialsStub(),
       mode: 'blocking',
       refresh: 'force',
       nowMs,
@@ -1022,7 +1289,21 @@ describe('bootstrapAccountSettingsContext', () => {
     expect((res.settings as any).notificationsSettingsV1?.pushEnabled).toBe(false);
   });
 
-  it('loads plain v2 settings with token-only credentials without writing a raw durable cache', async () => {
+  it('starts a keyless Plain Account with one Home Settings read and no durable cache write', async () => {
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      switch (new URL(url).pathname) {
+        case '/v1/account/encryption':
+          return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        case '/v2/account/settings':
+          return {
+            status: 200, data: { version: 13, content: {
+              t: 'plain', v: { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' },
+            } },
+          };
+        default:
+          throw new Error('Unexpected Home request');
+      }
+    });
     const writeCache = vi.fn(async () => {});
     const decryptCiphertext = vi.fn(async () => {
       throw new Error('unexpected decryptCiphertext');
@@ -1036,13 +1317,6 @@ describe('bootstrapAccountSettingsContext', () => {
       deps: {
         resolveCachePath: () => '/tmp/server/account.settings.cache.json',
         readCache: async () => null,
-        fetchFromServer: async () => ({
-          settingsContent: {
-            t: 'plain',
-            v: { sessionPendingQueueDeliveryTiming: 'after_runtime_idle' },
-          },
-          settingsVersion: 13,
-        }),
         decryptCiphertext,
         writeCache,
         applySideEffects: () => {},
@@ -1057,6 +1331,125 @@ describe('bootstrapAccountSettingsContext', () => {
     expect(result.settings.sessionPendingQueueDeliveryTiming).toBe('after_runtime_idle');
     expect(decryptCiphertext).not.toHaveBeenCalled();
     expect(writeCache).not.toHaveBeenCalled();
+    expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('reads Home Settings for a %s Account when an old encrypted cache has no keys', async mode => {
+    const dir = await mkdtemp(join(tmpdir(), 'account-settings-mode-cache-'));
+    const path = join(dir, 'account.settings.cache.json');
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      switch (new URL(url).pathname) {
+        case '/v1/account/encryption':
+          return { status: 200, data: { mode, updatedAt: 1 } };
+        case '/v2/account/settings':
+          return { status: 200, data: { version: 14, content: mode === 'plain'
+            ? { t: 'plain', v: { themePreference: 'dark' } }
+            : { t: 'encrypted', c: sealSettings({ themePreference: 'dark' }) } } };
+        default:
+          throw new Error('Unexpected Home request');
+      }
+    });
+    try {
+      await writeAccountSettingsCacheAtomic(path, {
+        version: 2, cachedAt: 1_000_000, settingsContent: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) },
+        settingsVersion: 13,
+      });
+      const result = bootstrapAccountSettingsContext({
+        credentials: createTokenOnlyCredentialsStub(), mode: 'fast', nowMs: 1_000_000, ttlMs: 60_000,
+        deps: { resolveCachePath: () => path },
+      });
+      if (mode === 'plain') {
+        await expect(result).resolves.toMatchObject({
+          source: 'network', settingsVersion: 14, settings: { themePreference: 'dark' }, whenRefreshed: null,
+        });
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE' });
+        expect(getActiveAccountSettingsSnapshot()).toBeNull();
+      }
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['encrypted', 'absent'] as const)('refuses an unadmitted Plain Settings response with active custody and %s disk cache', async cache => {
+    const dir = await mkdtemp(join(tmpdir(), 'account-settings-active-custody-'));
+    const path = join(dir, 'account.settings.cache.json');
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: { version: 14, content: { t: 'plain', v: { themePreference: 'dark' } } },
+    });
+    try {
+      if (cache === 'encrypted') {
+        await writeAccountSettingsCacheAtomic(path, {
+          version: 2, cachedAt: 1_000_000, settingsContent: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) },
+          settingsVersion: 13,
+        });
+      }
+      const failure = await bootstrapAccountSettingsContext({
+        credentials: createCredentialsStub(), mode: 'blocking', refresh: 'force', nowMs: 1_000_000,
+        deps: { resolveCachePath: () => path },
+      }).then(() => undefined, (error: unknown) => error);
+      expect.soft(getActiveAccountSettingsSnapshot() === null).toBe(true);
+      expect(failure).toMatchObject({ code: 'account_mode_downgrade_unverified' });
+      expect(get.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/v2/account/settings']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['token-only', 'historical'] as const)(
+    'starts a later hosted Session on Plain Home Settings after E2EE conversion with %s credentials',
+    async custody => {
+      const dir = await mkdtemp(join(tmpdir(), 'account-settings-host-conversion-'));
+      const path = join(dir, 'account.settings.cache.json');
+      const token = `test.${Buffer.from(JSON.stringify({ sub: 'converted-account' })).toString('base64url')}.test`;
+      const encryptedCredentials = createCredentialsStubWithToken(token);
+      let mode: 'e2ee' | 'plain' = 'e2ee';
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        switch (new URL(url).pathname) {
+          case '/v1/account/encryption':
+            return { status: 200, data: { mode, updatedAt: 1 } };
+          case '/v2/account/settings':
+            return { status: 200, data: mode === 'e2ee'
+              ? { version: 13, content: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) } }
+              : { version: 14, content: { t: 'plain', v: { themePreference: 'dark' } } } };
+          default:
+            throw new Error('Unexpected Home request');
+        }
+      });
+      const start = (credentials: StoredCredentials, mode: 'blocking' | 'fast') => runAddedHostedSession({
+        environment: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto' }, workingDirectory: dir, end() {},
+      }, () => bootstrapAccountSettingsContext({
+        credentials, mode, nowMs: 1_000_000, ttlMs: 60_000, deps: { resolveCachePath: () => path },
+      }));
+      try {
+        await expect(start(encryptedCredentials, 'blocking')).resolves.toMatchObject({
+          source: 'network', settingsVersion: 13, settings: { themePreference: 'light' },
+        });
+        mode = 'plain';
+        const recoveredCredentials = custody === 'historical'
+          ? { ...encryptedCredentials, accountE2eeCustody: 'historical' as const }
+          : createTokenOnlyCredentialsStub(token);
+        await expect(start(recoveredCredentials, 'fast')).resolves.toMatchObject({
+          source: 'network', settingsVersion: 14, settings: { themePreference: 'dark' }, whenRefreshed: null,
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    { mode: 'plain', content: { t: 'encrypted', c: sealSettings({ themePreference: 'light' }) } },
+    { mode: 'e2ee', content: { t: 'plain', v: { themePreference: 'light' } } },
+  ] as const)('refuses a mismatched Home envelope for an admitted $mode Account', async ({ mode, content }) => {
+    const credentials = mode === 'plain' ? createTokenOnlyCredentialsStub() : createCredentialsStub();
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { version: 14, content } });
+    await expect(bootstrapAccountSettingsContext({
+      credentials, expectedAccountEncryptionMode: mode, mode: 'blocking', refresh: 'force',
+      deps: { readCache: async () => null },
+    })).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_CONTENT_INVALID' });
+    expect(getActiveAccountSettingsSnapshot()).toBeNull();
   });
 
   it('reports retained encrypted settings as unavailable for token-only credentials', async () => {
@@ -1177,7 +1570,7 @@ describe('bootstrapAccountSettingsContext', () => {
     } as any);
 
     const res = await bootstrapAccountSettingsContext({
-      credentials: createCredentialsStub(),
+      credentials: createTokenOnlyCredentialsStub('t'),
       mode: 'blocking',
       refresh: 'force',
       nowMs: 1_000_000,
@@ -1242,5 +1635,111 @@ describe('bootstrapAccountSettingsContext', () => {
       'http://127.0.0.1:3005/v1/account/settings',
       expect.any(Object),
     );
+  });
+
+  describe('when the server keeps failing', () => {
+    const cachePath = '/tmp/server/account.settings.cache.json';
+    const ttlMs = 60_000;
+    const t0 = 1_000_000;
+
+    function createFailingServer() {
+      let failing = false;
+      const attemptsAtMs: number[] = [];
+      let clock = t0;
+      const fetchFromServer = vi.fn(async () => {
+        attemptsAtMs.push(clock);
+        if (failing) throw new Error('Failed to fetch /v2/account/settings (502)');
+        return { settingsContent: { t: 'encrypted' as const, c: 'cipher' }, settingsVersion: 5 };
+      });
+      const read = (nowMs: number, refresh: 'auto' | 'force' = 'auto') => {
+        clock = nowMs;
+        return bootstrapAccountSettingsContext({
+          credentials: createCredentialsStub(),
+          mode: 'blocking',
+          expectedAccountEncryptionMode: 'e2ee',
+          refresh,
+          nowMs,
+          ttlMs,
+          deps: {
+            resolveCachePath: () => cachePath,
+            readCache: async () => ({ version: 2, cachedAt: t0, settingsContent: { t: 'encrypted', c: 'cipher' }, settingsVersion: 5 }),
+            writeCache: async () => {},
+            decryptCiphertext: async () => ({ schemaVersion: 6 }),
+            fetchFromServer,
+            applySideEffects: () => {},
+          },
+        });
+      };
+      return { fetchFromServer, attemptsAtMs, read, fail: (value: boolean) => { failing = value; } };
+    }
+
+    it('backs off growing intervals instead of re-reading on every 1 s call, and resets on success', async () => {
+      const server = createFailingServer();
+      await server.read(t0);
+      server.fail(true);
+      const firstStaleMs = t0 + ttlMs + 1;
+      for (let second = 0; second < 120; second++) {
+        const result = await server.read(firstStaleMs + second * 1_000);
+        expect(result.settingsVersion).toBe(5);
+      }
+      expect(server.attemptsAtMs[0]).toBe(firstStaleMs);
+      const failedAttempts = [...server.attemptsAtMs];
+      expect(failedAttempts.length).toBeGreaterThan(2);
+      expect(failedAttempts.length).toBeLessThanOrEqual(8);
+      const gaps = failedAttempts.slice(1).map((at, index) => at - failedAttempts[index]!);
+      expect(gaps.at(-1)!).toBeGreaterThanOrEqual(16_000);
+
+      server.fail(false);
+      const recoveredAtMs = firstStaleMs + 400_000;
+      const beforeRecovery = server.attemptsAtMs.length;
+      expect((await server.read(recoveredAtMs)).settingsVersion).toBe(5);
+      expect(server.attemptsAtMs.length).toBe(beforeRecovery + 1);
+      server.fail(true);
+      const before = server.attemptsAtMs.length;
+      await server.read(recoveredAtMs + ttlMs + 1);
+      await server.read(recoveredAtMs + ttlMs + 1 + 2_000);
+      expect(server.attemptsAtMs.length - before).toBe(2);
+    });
+
+    it('waits at least the server\'s Retry-After before reading again', async () => {
+      const server = createFailingServer();
+      await server.read(t0);
+      server.fetchFromServer.mockImplementationOnce(async () => {
+        throw new AccountSettingsV2RequestError(503, { retryAfterMs: 300_000 });
+      });
+      const staleMs = t0 + ttlMs + 1;
+      for (let second = 0; second < 120; second++) await server.read(staleMs + second * 1_000);
+      // The cache is fresh at t0, so the one read is the failing one; nothing more inside Retry-After.
+      expect(server.fetchFromServer).toHaveBeenCalledTimes(1);
+      await server.read(staleMs + 300_000);
+      expect(server.fetchFromServer).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not re-read a healthy server on every call after an equal-version refresh', async () => {
+      const server = createFailingServer();
+      await server.read(t0);
+      const staleMs = t0 + ttlMs + 1;
+      for (let second = 0; second < 30; second++) await server.read(staleMs + second * 1_000);
+      expect(server.attemptsAtMs).toEqual([staleMs]);
+    });
+
+    it('lets a forced refresh or a reconnect reset try the server at once during backoff', async () => {
+      const server = createFailingServer();
+      await server.read(t0);
+      server.fail(true);
+      const staleMs = t0 + ttlMs + 1;
+      await server.read(staleMs);
+      const backedOff = server.attemptsAtMs.length;
+      await server.read(staleMs + 100);
+      expect(server.attemptsAtMs.length).toBe(backedOff);
+      const lastMs = staleMs;
+
+      await server.read(lastMs + 200, 'force');
+      expect(server.attemptsAtMs.length).toBe(backedOff + 1);
+
+      resetAccountSettingsRefreshBackoff();
+      await server.read(lastMs + 300);
+      expect(server.attemptsAtMs.length).toBe(backedOff + 2);
+    });
   });
 });

@@ -2,177 +2,136 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue, PluginJsonValueV2 } from '../../identity.js';
+import type { ActionDtoShape_04e536c90e20a18a, ActionDtoShape_075b2603cbc4a72f, ActionDtoShape_0de21da4479caadb, ActionDtoShape_107987b54ce4c274, ActionDtoShape_2fa1b73bf6d2473e, ActionDtoShape_39c4227db2b73075, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ef720c2dc43a3ff, ActionDtoShape_a996694cf5cc36ac, ActionDtoShape_ced0351403049665, ActionDtoShape_ee35e0cc99bde877 } from './pluginActionDtoShapes.generated.js';
 
 export type AutomationEventsActionInputById = {
     readonly "automation.event.sources.list": {
         transport: {
             kind: 'checkpointedPull';
         } | {
-            kind: 'socket';
-        } | {
             kind: 'durablePush';
+        } | {
+            kind: 'socket';
+        };
+        definition?: undefined | ActionDtoShape_107987b54ce4c274;
+        source?: undefined | {
+            eventRef: ActionDtoShape_ced0351403049665;
+            sourceContractVersion: number;
+            sourceInstanceId?: string | undefined;
+            sourceInstanceIds?: string[] | undefined;
         };
         pageSize?: number | undefined;
         cursor?: string | undefined;
         knownRevision?: string | undefined;
-        checkpointRetirementCandidates?: {
-            automationId: string;
-            triggerId: string;
-            triggerRevision: number;
-            eventRef: {
-                pluginId: string;
-                localId: string;
-            };
-            sourceSelectorId: string;
-            sourceContractVersion: number;
-        }[] | undefined;
+        catalogRefresh?: undefined | {
+            kind: 'refresh';
+        } | {
+            kind: 'retry';
+            retryAt: number;
+        };
+        checkpointRetirementCandidates?: ActionDtoShape_075b2603cbc4a72f;
     };
     readonly "automation.event.admit": {
-        definitions: {
-            automationId: string;
-            triggerId: string;
-            triggerRevision: number;
-            sourceSelectorId: string;
-        }[];
-        eventRef: {
-            pluginId: string;
-            localId: string;
-        };
+        definitions: ActionDtoShape_107987b54ce4c274[];
+        eventRef: ActionDtoShape_ced0351403049665;
         occurrenceId: string;
         occurredAt: number;
         observationReceivedAt: number;
         payload: JsonValue;
+        subjectContexts?: undefined | {
+            role: 'context' | 'operand';
+            subject: ActionDtoShape_4e5d879adecaf759;
+        }[];
+        sourceInstanceId?: string | undefined;
+        originRunId?: string | undefined;
     };
     readonly "automation.event.source.status.report": {
-        kind: 'source';
-        automationId: string;
-        triggerId: string;
-        triggerRevision: number;
-        eventRef: {
-            pluginId: string;
-            localId: string;
-        };
-        sourceSelectorId: string;
-        state: 'uninitialized' | 'baselined' | 'observing' | 'backingOff' | 'attention';
-        code: 'none' | 'credentialMissing' | 'credentialRevoked' | 'rateLimited' | 'historyGap' | 'capacityBlocked' | 'definitionStale' | 'sourceContractIncompatible' | 'admissionUnavailable';
-        nextRetryAt: number | null;
-        observedDelta: number;
-        admittedDelta: number;
-        skippedDelta: number;
-        lastObservedAt?: number | null | undefined;
-        lastDispositionAt?: number | null | undefined;
-    } | {
         kind: 'catalogReconciliation';
         scope: {
             kind: 'checkpointedPull';
         } | {
-            kind: 'socket';
-        } | {
             kind: 'durablePush';
             webhookEndpointId: string;
+        } | {
+            kind: 'socket';
         };
         observedRevision: string;
-        adoptedRevision: string | null;
-        state: 'current' | 'reconciling' | 'reconciliationLate';
-        scanStartedAt: number | null;
-        nextRetryAt: number | null;
+        adoptedRevision: null | string;
+        state: 'current' | 'reconciling';
+        scanStartedAt: null | number;
+        nextRetryAt: null | number;
+    } | {
+        kind: 'source';
+        automationId: string;
+        triggerId: string;
+        triggerRevision: number;
+        eventRef: ActionDtoShape_ced0351403049665;
+        sourceSelectorId: string;
+        state: 'attention' | 'backingOff' | 'baselined' | 'observing' | 'uninitialized';
+        code: string;
+        nextRetryAt: null | number;
+        observedDelta: number;
+        admittedDelta: number;
+        skippedDelta: number;
+        lastObservedAt?: null | number | undefined;
+        lastDispositionAt?: null | number | undefined;
     };
 };
 export type AutomationEventsActionResultById = {
     readonly "automation.event.sources.list": {
+        kind: 'cursorStale';
+        currentRevision: string;
+    } | {
         kind: 'page';
         revision: string;
         definitions: {
             automationId: string;
             triggerId: string;
             triggerRevision: number;
-            eventRef: {
-                pluginId: string;
-                localId: string;
-            };
+            eventRef: ActionDtoShape_ced0351403049665;
             sourceInstanceId: string;
             sourceSelectorId: string;
             sourceContractVersion: number;
             sourceConfig: PluginJsonValueV2;
-            observationTransport: {
-                kind: 'checkpointedPull';
-                watcherMaterializationRef: {
-                    machineId: string;
-                    materializationId: string;
-                    pluginId: string;
-                };
-            } | {
-                kind: 'socket';
-                watcherMaterializationRef: {
-                    machineId: string;
-                    materializationId: string;
-                    pluginId: string;
-                };
-            } | {
+            observationTransport: ActionDtoShape_2fa1b73bf6d2473e | {
                 kind: 'durablePush';
                 webhookEndpointId: string;
-                endpointMaterializationRef: {
-                    machineId: string;
-                    materializationId: string;
-                    pluginId: string;
-                };
+                endpointMaterializationRef: ActionDtoShape_0de21da4479caadb;
                 observationStartsAt: number;
+            } | ActionDtoShape_a996694cf5cc36ac;
+            filter: ActionDtoShape_5e22a1995f03822f;
+            maximumObservationAgeMs: null | number;
+            deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
+            subject?: ActionDtoShape_04e536c90e20a18a;
+            observationOnly?: undefined | {
+                kind: 'observationOnly';
             };
-            filter: {
-                v: 1;
-                all: ({
-                    op: 'eq';
-                    field: string;
-                    value: string | number | boolean | null;
-                } | {
-                    op: 'in';
-                    field: string;
-                    values: (string | number | boolean | null)[];
-                })[];
-            } | null;
-            maximumObservationAgeMs: number | null;
         }[];
-        nextCursor: string | null;
+        nextCursor: null | string;
     } | {
         kind: 'unchanged';
         revision: string;
-        checkpointRetirements?: {
-            automationId: string;
-            triggerId: string;
-            triggerRevision: number;
-            eventRef: {
-                pluginId: string;
-                localId: string;
-            };
-            sourceSelectorId: string;
-            sourceContractVersion: number;
-        }[] | undefined;
-    } | {
-        kind: 'cursorStale';
-        currentRevision: string;
+        checkpointRetirements?: ActionDtoShape_075b2603cbc4a72f;
     };
     readonly "automation.event.admit": {
-        results: ({
-            kind: 'admitted';
-            runId: string;
-            checkpointSafe: true;
+        results: (ActionDtoShape_5ef720c2dc43a3ff | {
+            kind: 'blocked';
+            reason: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'capacity' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'intent_changed' | 'invalid_request' | 'managed_not_found' | 'managed_power_required' | 'noEnabledAssignment' | 'occurrenceConflict' | 'permission_denied' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'team_seat_required' | 'temporarilyUnavailable';
+            checkpointSafe: false;
         } | {
-            kind: 'rejoined';
-            runId: string;
-            checkpointSafe: true;
-        } | {
-            kind: 'skipped';
-            reason: 'filtered' | 'beforeObservationStart' | 'outsideFreshness' | 'definitionRetired' | 'occurrenceRejected';
+            kind: 'observed';
             checkpointSafe: true;
         } | {
             kind: 'refreshDefinition';
             reason: 'definitionStale' | 'observationTargetChanged';
             checkpointSafe: false;
-        } | {
-            kind: 'blocked';
-            reason: 'capacity' | 'temporarilyUnavailable' | 'occurrenceConflict' | 'noEnabledAssignment';
-            checkpointSafe: false;
+        } | ActionDtoShape_39c4227db2b73075 | {
+            kind: 'skipped';
+            reason: 'beforeObservationStart' | 'bot_paused' | 'definitionRetired' | 'filtered' | 'occurrenceRejected' | 'outsideFreshness';
+            checkpointSafe: true;
         })[];
     };
-    readonly "automation.event.source.status.report": Record<string, never>;
+    readonly "automation.event.source.status.report": {
+        [x: string]: never;
+    };
 };

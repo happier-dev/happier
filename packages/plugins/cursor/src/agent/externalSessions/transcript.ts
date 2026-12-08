@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
+
+const CURSOR_WITNESS_BOUNDARY_BYTES = 4096;
 
 /** Cursor's captured role/content dialect has no record-version tag. */
 export function decodeCursorNativeRecord(data: unknown, offset: number, fallbackTime: number): Readonly<{
@@ -27,6 +28,23 @@ export function decodeCursorNativeRecord(data: unknown, offset: number, fallback
       : { role: 'agent', content: { type: 'acp', agentId: 'cursor', data: { type: 'message', message: text } } } } };
 }
 
+async function readExactSlice(
+  handle: Awaited<ReturnType<typeof open>>,
+  position: number,
+  length: number,
+  signal: AbortSignal,
+): Promise<Buffer> {
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    signal.throwIfAborted();
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, position + offset);
+    if (bytesRead === 0) throw new Error('Cursor source changed while reading');
+    offset += bytesRead;
+  }
+  return buffer;
+}
+
 export type CursorFileWitness = Readonly<{ identity: string; size: number; modified: string; prefix: string }>;
 export async function cursorFileWitness(path: string, end: number | undefined, signal: AbortSignal, previous?: CursorFileWitness): Promise<CursorFileWitness> {
   signal.throwIfAborted();
@@ -37,21 +55,29 @@ export async function cursorFileWitness(path: string, end: number | undefined, s
   const identity = `${info.dev}:${info.ino}:${info.birthtimeNs}`;
   const modified = `${info.mtimeNs}:${info.ctimeNs}`;
   // Filesystem identity plus nanosecond modification evidence can reuse this
-  // very cursor's integrity witness. An append/edit still verifies its prefix.
+  // very cursor's integrity witness. An append/edit still verifies its boundary witness.
   if (previous?.identity === identity && previous.modified === modified && previous.size === size) return previous;
   const hash = createHash('sha256');
-  let read = 0;
   if (size > 0) {
-    const stream = createReadStream(path, { start: 0, end: size - 1, signal });
-    try { for await (const chunk of stream) { signal.throwIfAborted(); hash.update(chunk); read += chunk.length; } }
-    finally { stream.destroy(); }
+    const handle = await open(path, 'r');
+    try {
+      if (size <= CURSOR_WITNESS_BOUNDARY_BYTES * 2) {
+        hash.update(await readExactSlice(handle, 0, size, signal));
+      } else {
+        hash.update(await readExactSlice(handle, 0, CURSOR_WITNESS_BOUNDARY_BYTES, signal));
+        hash.update(`:${size}:`);
+        hash.update(await readExactSlice(handle, size - CURSOR_WITNESS_BOUNDARY_BYTES, CURSOR_WITNESS_BOUNDARY_BYTES, signal));
+      }
+    } finally {
+      await handle.close();
+    }
   }
-  if (read !== size) throw new Error('Cursor source changed while reading');
   return { identity, size, modified, prefix: hash.digest('base64url') };
 }
 
 export type CursorTranscriptCursor = Readonly<{
   v: 1; kind: 'cursorTranscript'; homeDir: string; id: string; position: number; witness: CursorFileWitness;
+  filePath?: string; metadataPath?: string;
 }>;
 export const encodeCursor = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 export function decodeTranscriptCursor(raw: string): CursorTranscriptCursor | null {
@@ -60,10 +86,14 @@ export function decodeTranscriptCursor(raw: string): CursorTranscriptCursor | nu
     if (!isRecord(data) || data.v !== 1 || data.kind !== 'cursorTranscript' || typeof data.homeDir !== 'string'
       || typeof data.id !== 'string' || typeof data.position !== 'number' || !Number.isSafeInteger(data.position) || data.position < 0
       || !isRecord(data.witness)) return null;
+    if (data.filePath !== undefined && (typeof data.filePath !== 'string' || !data.filePath)) return null;
+    if (data.metadataPath !== undefined && (typeof data.metadataPath !== 'string' || !data.metadataPath)) return null;
     const w = data.witness;
     if (typeof w.identity !== 'string' || typeof w.size !== 'number' || !Number.isSafeInteger(w.size) || w.size < 0
       || typeof w.prefix !== 'string' || typeof w.modified !== 'string' || data.position > w.size) return null;
     return { v: 1, kind: 'cursorTranscript', homeDir: data.homeDir, id: data.id, position: data.position,
-      witness: { identity: w.identity, size: w.size, prefix: w.prefix, modified: w.modified } };
+      witness: { identity: w.identity, size: w.size, prefix: w.prefix, modified: w.modified },
+      ...(typeof data.filePath === 'string' ? { filePath: data.filePath } : {}),
+      ...(typeof data.metadataPath === 'string' ? { metadataPath: data.metadataPath } : {}) };
   } catch { return null; }
 }

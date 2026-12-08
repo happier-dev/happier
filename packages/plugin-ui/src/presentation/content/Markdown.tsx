@@ -9,9 +9,13 @@ import type { HappierRenderableImageSource } from './renderableImage.js';
 export type MarkdownInlineReference = Readonly<{
   label: string;
   foreground: string;
+  /** Label ink when a reference uses its foreground for a severity mark. */
+  textForeground?: string;
   background: string;
   severity?: ReviewFinding['severity'];
   glyph?: HappierIconName;
+  /** An Agent the reference names (an `@Session` chip's target): its mark leads in the glyph's ink, else `glyph`. */
+  agentId?: string;
   /** Resolved by the caller; Markdown never fetches a reference thumbnail. */
   thumbnail?: HappierRenderableImageSource;
 }>;

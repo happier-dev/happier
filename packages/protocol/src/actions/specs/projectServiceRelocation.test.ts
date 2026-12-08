@@ -9,7 +9,7 @@ import { createProjectServiceDeclarationTargetIdV1 } from '../../local/services/
 
 function relocationInput(currentTarget: Readonly<Record<string, unknown>>) {
   const destination = { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'new' } };
-  return { workspace: { serverId: 'home', refId: 'workspace' }, serviceName: 'worker', requestId: 'move-1',
+  return { workspace: { serverId: 'home', refId: 'workspace' }, sourceMachineId: 'source-checkout', serviceName: 'worker', requestId: 'move-1',
     currentTarget, destination,
     desiredPlacement: { workspace: { serverId: 'home', refId: 'workspace' }, serviceName: 'worker', expectedRevision: 'absent' as const,
       expected: { kind: 'absent' as const }, value: { runsOn: destination, unavailable: 'fail' as const } },
@@ -50,12 +50,14 @@ describe('service relocation Action', () => {
       declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest' as const, name: 'worker' } } };
     const input = relocationInput(currentTarget);
     const runtimeActionExecute = vi.fn(async () => ({ status: 'moved' as const, currentTarget: { ...currentTarget, machineId: 'new' } }));
-    const executor = createActionExecutor({ runtimeActionExecute, isActionApprovalRequired: () => false } as ActionExecutorDeps);
+    const executor = createActionExecutor({ runtimeActionExecute } as ActionExecutorDeps);
     const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home' };
     expect(await executor.execute('action.spec.search', { query: 'projects.service.relocate', limit: 10 }, context))
-      .toMatchObject({ ok: true, result: { actionSpecs: [expect.objectContaining({ id: 'projects.service.relocate' })] } });
+      .toMatchObject({ ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: 'projects.service.relocate' })]) } });
     expect(await executor.execute('projects.service.relocate', input, context)).toMatchObject({ ok: true, result: { status: 'moved' } });
     expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'projects.service.relocate', input }));
+    const { sourceMachineId: _sourceMachineId, ...withoutSourceMachine } = input;
+    expect(await executor.execute('projects.service.relocate', withoutSourceMachine, context)).toMatchObject({ ok: false });
   });
   it('classifies relocation as dangerous and source-tracked without publishing an unbacked RPC', async () => {
     const actionId = ActionIdSchema.parse('projects.service.relocate');

@@ -1,11 +1,13 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 
 import { ProviderBoundModelRefSchema, buildBackendTargetKeyV2, createVoiceAgentOutputTurnV1, ingestVoiceAgentOutputEventV1, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import type { BackendFactory, ResolveVoicePromptPreparationArgs, VoiceAgentTurnStreamEvent } from './voiceAgentTypes';
 import { VoiceAgentError, VoiceAgentManager } from './VoiceAgentManager';
+import { ConnectedServiceSpawnProfileActionRequiredError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import type { AgentRuntime, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -36,18 +38,43 @@ import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/
 import { applyExecutionRunAction } from '@/agent/runtime/bridges/executionRun/executionRunApplyAction';
 import { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } from '@/agent/runtime/bridges/executionRun/voiceAgentTurnStreams';
 import { ExecutionRunTurnStreamReadResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
+import { createExecutionRunProviderRefusal, projectExecutionRunError, readExecutionRunErrorCode } from '@/agent/runtime/bridges/executionRun/errors';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { readSettings, updateSettings, writeSettings } from '@/persistence';
 import { DEFAULT_MEMORY_SETTINGS } from '@/settings/memorySettings';
 import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissionMode';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { readExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
+import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTokensV1';
 
 type VoiceTestRuntime<T extends object = object> = ExecutionRunHostRuntime & T;
+
+function applyTestVoiceRunAction(
+  manager: VoiceAgentManager,
+  voiceAgentId: string,
+  params: Parameters<typeof applyExecutionRunAction>[0]['params'],
+  onVoiceAgentWelcomed?: () => void,
+) {
+  const run: ExecutionRunState = { runId: voiceAgentId, callId: 'call', sidechainId: 'sidechain', sessionId: 'control', depth: 0,
+    intent: 'voice_agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 0 };
+  const controller: ExecutionRunController = { kind: 'voice_agent', controllerOccurrenceId: 'occurrence', voiceAgentId,
+    cancelled: false, lastMarkerWriteAtMs: 0, terminalPromise: Promise.resolve(), resolveTerminal: () => {},
+    transcript: { persistenceMode: 'ephemeral', epoch: 1 }, externalStreamIdByInternal: new Map(), internalStreamIdByExternal: new Map(),
+    pendingTranscriptTurnByExternalStreamId: new Map(), terminalReadByExternalStreamId: new Map(), readInFlightByExternalStreamId: new Map() };
+  return applyExecutionRunAction({ runId: voiceAgentId, params, runs: new Map([[voiceAgentId, run]]),
+    controllers: new Map([[voiceAgentId, controller]]), voiceAgentManager: manager, parentProvider: 'claude',
+    onVoiceAgentWelcomed,
+    startRun: async () => { throw new Error('Voice Actions must not start another Run'); } });
+}
 
 function createInstructionBlocksResolver(readMarkdown: () => Promise<string>) {
   return async (args: ResolveVoicePromptPreparationArgs) => ({ systemAppendBlocks: await resolveCliVoicePromptStackBlocks({
     ...args,
+    // These instruction-read fixtures have no project-bound prompt sources.
+    projectEntries: [],
     sessionMetadata: { work: { promptStack: [{ id: 'instruction', ref: { kind: 'doc', artifactId: 'instruction' },
       enabled: true, placement: 'system_append', required: true }] } },
     readArtifact: async ({ artifactId }) => ({
@@ -105,14 +132,17 @@ async function readVoiceAgentTurnStreamUntilDone(args: Readonly<{
 type VoiceProviderEvent<T = AgentSessionRuntimeEvent> = T extends AgentSessionRuntimeEvent
   ? Omit<T, 'sessionId' | 'sequence' | 'emittedAtMs'>
   : never;
+type VoiceFunctionTools = NonNullable<AgentSessionOpenRequest['functionTools']>;
+type VoiceFunctionInput = Parameters<VoiceFunctionTools[number]['call']>[0];
 
 function createDeterministicBackend(label: string, options: Readonly<{
   session?: ApiSessionClient;
   emitAdmissionEvents?: boolean;
   resumeSupported?: boolean;
   providerSessionId?: string;
+  functionTools?: VoiceFunctionTools;
   onOpen?: (request: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => void | Promise<void>;
-  onSend?: (request: AgentSessionSendRequest, publish: (event: VoiceProviderEvent) => void) => void | AgentSessionSendResult | Promise<void | AgentSessionSendResult>;
+  onSend?: (request: AgentSessionSendRequest, publish: (event: VoiceProviderEvent) => void, functionTools: VoiceFunctionTools) => void | AgentSessionSendResult | Promise<void | AgentSessionSendResult>;
   onCancel?: (turnId: string, publish: (event: VoiceProviderEvent) => void) => void | Promise<void>;
   onWatch?: (listener: (event: AgentSessionRuntimeEvent) => void) => void;
   onWatchDispose?: () => void | Promise<void>;
@@ -129,7 +159,9 @@ function createDeterministicBackend(label: string, options: Readonly<{
   // Agent SDK boundary only; native admission, output projection and lifecycle stay real.
   const runtime: AgentRuntime = { sessions: { async open(request, context) {
     if (options.onOpen) await options.onOpen(request, context);
+    const requestFunctionTools = request.functionTools ?? [];
     return {
+    functionToolsDelivered: Boolean(request.functionTools),
     watch(listener) {
       options.onWatch?.(listener);
       listeners.add(listener);
@@ -145,11 +177,12 @@ function createDeterministicBackend(label: string, options: Readonly<{
         publish({ kind: 'turn-start', turnId, startedBy: 'host' });
       }
       if (options.onSend) {
-        const result = await options.onSend(request, publish);
+        const result = await options.onSend(request, publish, requestFunctionTools);
         if (result) return result;
       }
       else {
-        publish({ kind: 'message-delta', turnId, channel: 'assistant', text: `${label}:${prompt}` });
+        // Capture prompts separately; echoing their action examples fabricates malformed provider output.
+        publish({ kind: 'message-delta', turnId, channel: 'assistant', text: `${label}:response` });
         publish({ kind: 'turn-complete', turnId });
       }
       return { status: 'admitted' as const };
@@ -161,7 +194,7 @@ function createDeterministicBackend(label: string, options: Readonly<{
     async dispose() { listeners.clear(); await options.onDispose?.(); },
   }; } } };
   const host = createVoiceSessionRuntimeThroughNativeFactory({
-    runtime, modelId: label, session: options.session, capabilities: {
+    runtime, modelId: label, session: options.session, functionTools: options.functionTools, capabilities: {
       open: options.resumeSupported === false ? ['create'] : ['create', 'resume'], delivery: ['newTurn'], cancel: true,
     },
   });
@@ -370,7 +403,6 @@ function createMultiDeltaBackend(label: string, deltas: string[]): ExecutionRunH
 function createDelayedCompletionBackend(
   label: string,
 ): VoiceTestRuntime<{ completeCurrentResponse: () => void; appendDelta: (text: string) => void; hasCurrentResponse: () => boolean }> {
-  let lastPrompt = '';
   let turnId: string | undefined;
   let resolveCurrent: (() => void) | null = null;
   let currentResponseDone: Promise<void> | null = null;
@@ -378,11 +410,10 @@ function createDelayedCompletionBackend(
 
   const runtime = createDeterministicBackend(label, {
     onSend(request, publish) {
-      lastPrompt = request.input.text;
       turnId = request.delivery.turnId;
       currentResponseDone = new Promise<void>((resolve) => {
         resolveCurrent = () => {
-          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: `${label}:${lastPrompt}` });
+          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: `${label}:response` });
           publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
           resolve();
           resolveCurrent = null;
@@ -435,10 +466,14 @@ function createCancelableBlockingBackend(
 
 function createLateResolvingCancellationBackend(
   responseText: string,
-): VoiceTestRuntime<{ wasCancelled: () => boolean; getSeenPrompts(): string[] }> {
+  functionTools?: VoiceFunctionTools,
+): VoiceTestRuntime<{ wasCancelled: () => boolean; getSeenPrompts(): string[]; callLateAction(input: VoiceFunctionInput): Promise<unknown> }> {
   let cancelled = false;
+  let nativeAction: VoiceFunctionTools[number] | undefined;
 
   const runtime = createDeterministicBackend('late-cancel', {
+    functionTools,
+    onOpen(request) { nativeAction = request.functionTools?.[0]; },
     onSend() {},
     onCancel(turnId, publish) {
       cancelled = true;
@@ -452,6 +487,10 @@ function createLateResolvingCancellationBackend(
 
   return Object.defineProperties({ ...runtime,
     wasCancelled: () => cancelled,
+    async callLateAction(input: VoiceFunctionInput) {
+      if (!nativeAction) throw new Error('Voice native function was not delivered to the Agent SDK');
+      return nativeAction.call(input);
+    },
   }, Object.getOwnPropertyDescriptors(runtime));
 }
 
@@ -487,19 +526,25 @@ function createStaticResponseBackend(label: string, responseText: string): Execu
 }
 
 function createPromptCaptureBackend(
-  sequence: Array<{ responseText: string }>,
-  options?: Readonly<{ resumeSupported?: boolean }>,
+  sequence: Array<{ responseText: string; functionCalls?: VoiceFunctionInput[] }>,
+  options?: Readonly<{ resumeSupported?: boolean; functionTools?: VoiceFunctionTools }>,
 ): VoiceTestRuntime<{ prompts: string[] }> {
   const prompts: string[] = [];
   let idx = 0;
 
   const runtime = createDeterministicBackend('capture', {
     resumeSupported: options?.resumeSupported === true,
-    onSend(request, publish) {
+    functionTools: options?.functionTools,
+    async onSend(request, publish, functionTools) {
       prompts.push(request.input.text);
       const next = sequence[Math.min(idx, sequence.length - 1)];
       idx += 1;
       publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: next?.responseText ?? '' });
+      for (const [callIndex, input] of (next?.functionCalls ?? []).entries()) {
+        const tool = functionTools[0];
+        if (!tool) throw new Error('Voice native function was not delivered to the Agent SDK');
+        await tool.call(input, { callId: `capture:${idx}:${callIndex}` });
+      }
       publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
     },
   });
@@ -507,6 +552,399 @@ function createPromptCaptureBackend(
 }
 
 describe('VoiceAgentManager', () => {
+  it('publishes the Provider owner’s retry details when Broker provisioning refuses Voice startup', async () => {
+    const failureCause = { phase: 'provider.broker', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } as const;
+    const providerError = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'work', failureCause });
+    const backend = createDeterministicBackend('broker-refused');
+    const manager = new VoiceAgentManager({
+      createRuntime: () => ({ ...backend, provisionRuntime: async () => { throw createExecutionRunProviderRefusal(providerError); } }),
+      resolvePromptPreparation: async () => ({ systemAppendBlocks: [], memoryRecallGuidanceEnabled: false, disabledActionIds: [] }),
+    });
+    try {
+      const failure: unknown = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only', idleTtlSeconds: 60,
+        initialContext: '', bootstrapMode: 'none' }).then(() => null, error => error);
+      expect(projectExecutionRunError(failure)).toMatchObject({ code: providerError.code, providerError, failureCause });
+    } finally { await manager.dispose(); }
+  });
+
+  it.each([false, true])('enters seeded instruction reads and Follow hydration concurrently (instructions changed: %s)', async changed => {
+    const follow = await createAccountVoiceFollowTransportFixture({
+      localId: 'parallel-follow', userMessageSeq: 19, holdHydration: true,
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let armed = false;
+    let instructionEntered = false;
+    const followPrompts: string[] = [];
+    const backend = createDeterministicBackend('parallel-turn', { session: follow.session });
+    const manager = new VoiceAgentManager({ createRuntime: () => backend,
+      resolvePromptPreparation: createInstructionBlocksResolver(async () => {
+        if (armed) { instructionEntered = true; await gate; }
+        return armed && changed ? 'Changed instruction' : 'Unchanged instruction';
+      }),
+      prepareFollowContext: async input => { followPrompts.push(input.requiredPrompt); return follow.prepareFollowContext(input); },
+    });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'ready_handshake' });
+      armed = true;
+      const stream = await manager.startTurnStream({ voiceAgentId, userText: 'next question', durableUserTranscriptLocalId: 'parallel-follow' });
+      try {
+        for (let i = 0; i < 30; i++) await Promise.resolve();
+        expect(instructionEntered).toBe(true);
+        expect(followPrompts).toHaveLength(1);
+      } finally { release(); follow.releaseHydration(); }
+      await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId: stream.streamId });
+      expect(backend.getSeenPrompts().at(-1)).toContain('next question');
+      expect(followPrompts).toHaveLength(changed ? 2 : 1);
+      if (changed) expect(followPrompts[1]).toContain('Changed instruction');
+    } finally { release(); follow.releaseHydration(); await manager.dispose(); await follow.dispose(); }
+  });
+
+  it.each([false, true])('enters cold prompt and runtime provisioning concurrently (resume: %s)', async resumed => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const entered: string[] = [];
+    const backend = createDeterministicBackend('parallel-start', {
+      onOpen: async () => { entered.push('runtime'); await gate; },
+    });
+    const commit = createDeterministicBackend('parallel-commit', {
+      onOpen: async () => { entered.push('commit'); await gate; },
+    });
+    const manager = new VoiceAgentManager({ createRuntime: input => input.modelRole === 'commit' ? commit : backend,
+      resolvePromptPreparation: async () => { entered.push('prompt'); await gate;
+        return { systemAppendBlocks: [], memoryRecallGuidanceEnabled: false, disabledActionIds: [] }; } });
+    const starting = manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only',
+      idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+      ...(resumed ? { resumeHandle: { kind: 'voice_agent_sessions.v1' as const,
+        backendTarget: { kind: 'backend' as const, backendId: 'claude' },
+        chatProviderSessionId: 'chat-existing', commitProviderSessionId: 'commit-existing' } } : {}),
+    });
+    try {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(entered.sort()).toEqual(resumed ? ['commit', 'prompt', 'runtime'] : ['prompt', 'runtime']);
+    } finally { release(); await starting; await manager.dispose(); }
+  });
+
+  it('accepts a completed nonliteral warm-up turn and never replays its text', async () => {
+    const backend = createPromptCaptureBackend([
+      { responseText: 'Warm-up completed successfully.' }, { responseText: 'Real answer.' }, { responseText: 'Instruction.' },
+    ]);
+    const manager = new VoiceAgentManager({ createRuntime: () => backend });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 3600, initialContext: 'WARM_CONTEXT', bootstrapMode: 'ready_handshake' });
+      expect(backend.prompts).toHaveLength(1);
+      await expect(manager.sendTurn({ voiceAgentId, userText: 'Real question.' })).resolves.toEqual({ assistantText: 'Real answer.' });
+      expect(backend.prompts[1]).not.toContain('WARM_CONTEXT');
+      await manager.commit({ voiceAgentId });
+      expect(backend.prompts[2]).not.toContain('Warm-up completed successfully.');
+    } finally { await manager.dispose(); }
+  });
+
+  it.each([73, Number.NaN])('retires at the chosen or canonical idle deadline without a sweep (%s)', async ttl => {
+    const { VoiceLocalConversationSchema } = await import('@happier-dev/protocol/voice/settings/localConversation');
+    const expectedTtlMs = (Number.isFinite(ttl) ? ttl : VoiceLocalConversationSchema.parse({}).agent.idleTtlSeconds) * 1000;
+    vi.useFakeTimers();
+    const reaped: string[] = [];
+    const manager = new VoiceAgentManager({ createRuntime: () => createDeterministicBackend('idle-deadline'),
+      onIdleReaped: async id => { reaped.push(id); } });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'read-only',
+        idleTtlSeconds: ttl, initialContext: '' });
+      await vi.advanceTimersByTimeAsync(expectedTtlMs - 1);
+      expect(reaped).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reaped).toEqual([voiceAgentId]);
+      await vi.advanceTimersByTimeAsync(expectedTtlMs);
+      expect(reaped).toEqual([voiceAgentId]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { await manager.dispose(); vi.useRealTimers(); }
+  });
+
+  it('pauses the idle deadline during native work and gives completion a full idle lifetime', async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const admitted = new Promise<void>(resolve => { entered = resolve; });
+    const reaped: string[] = [];
+    const backend = createBlockingBackend('idle-during-work', { waitForSendPrompt: () => { entered(); return held; } });
+    vi.useFakeTimers();
+    const manager = new VoiceAgentManager({ createRuntime: () => backend,
+      onIdleReaped: async id => { reaped.push(id); } });
+    let sending: ReturnType<VoiceAgentManager['sendTurn']> | undefined;
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only', idleTtlSeconds: 73, initialContext: '' });
+      sending = manager.sendTurn({ voiceAgentId, userText: 'Take your time.' });
+      await admitted;
+      await vi.advanceTimersByTimeAsync(146_000);
+      expect(reaped).toEqual([]);
+      release();
+      await sending;
+      await vi.advanceTimersByTimeAsync(72_999);
+      expect(reaped).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reaped).toEqual([voiceAgentId]);
+    } finally { release(); await sending?.catch(() => {}); await manager.dispose(); vi.useRealTimers(); }
+  });
+
+  it('publishes context-fit status before replayed model output and retains the newest whole turn', async () => {
+    let entered!: () => void;
+    const sending = new Promise<void>(resolve => { entered = resolve; });
+    const first = createDeterministicBackend('history-context-fit', {
+      onSend(request, publish) {
+        if (request.input.text.includes('cancel this turn')) { entered(); return; }
+        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'An accepted answer.' });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      },
+      onCancel(turnId, publish) {
+        publish({ kind: 'turn-cancelled', turnId, cause: 'user' });
+        publish({ kind: 'runtime-ended', cause: 'connectionLost', retryable: true });
+      },
+    });
+    const replacement = createPromptCaptureBackend([{ responseText: 'The current answer.' }]);
+    let created = false;
+    const selections: Parameters<BackendFactory>[0]['teamCredentialModel'][] = [];
+    const chatTeamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'chat-team', teamId: 'team',
+      expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'catalog-model', deliveryMode: 'brokered' as const };
+    const createRuntime: BackendFactory = options => { selections.push(options.teamCredentialModel); if (created) return replacement; created = true; return first; };
+    const manager = new VoiceAgentManager({ createRuntime });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'catalog-model', commitModelId: 'catalog-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 3600, initialContext: 'INITIAL_CONTEXT', chatTeamCredentialModel }, {
+        createRuntime, readHistoryContextWindowTokens: async () => 32_768,
+      });
+      await manager.sendTurn({ voiceAgentId, userText: `EARLIER_WHOLE_TURN ${'useful '.repeat(30_000)}` });
+      await manager.sendTurn({ voiceAgentId, userText: 'RECENT_WHOLE_TURN' });
+      const held = await manager.startTurnStream({ voiceAgentId, userText: 'cancel this turn' });
+      await sending;
+      await manager.cancelTurnStream({ voiceAgentId, streamId: held.streamId });
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Current question.' });
+      const events: VoiceAgentTurnStreamEvent[] = [];
+      let cursor = 0;
+      for (;;) {
+        const read = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+        events.push(...read.events);
+        if (read.done) break;
+        cursor = read.nextCursor;
+      }
+      expect(events[0]).toMatchObject({ t: 'voice_output', output: {
+        kind: 'display_status', seq: 0, text: 'voiceSurface.earlierTurnsLeftOut',
+      } });
+      expect(replacement.prompts[0]).not.toContain('EARLIER_WHOLE_TURN');
+      expect(replacement.prompts[0]).toContain('RECENT_WHOLE_TURN');
+      expect(selections).toEqual([chatTeamCredentialModel, chatTeamCredentialModel]);
+      expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: 'The current answer.' } });
+    } finally { await manager.dispose(); }
+  });
+
+  it('replays nonstreamed conversational history in full when no status channel exists', async () => {
+    let admitted!: () => void;
+    const cancelling = new Promise<void>(resolve => { admitted = resolve; });
+    const first = createDeterministicBackend('nonstreamed-replay', {
+      onSend(request, publish) {
+        if (request.input.text.includes('cancel this turn')) { admitted(); return; }
+        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'Accepted answer.' });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      },
+      onCancel(turnId, publish) {
+        publish({ kind: 'turn-cancelled', turnId, cause: 'user' });
+        publish({ kind: 'runtime-ended', cause: 'connectionLost', retryable: true });
+      },
+    });
+    const replacement = createPromptCaptureBackend([{ responseText: 'Current answer.' }]);
+    let created = false;
+    const createRuntime = () => { if (created) return replacement; created = true; return first; };
+    const manager = new VoiceAgentManager({ createRuntime });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'catalog-model', commitModelId: 'catalog-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 3600, initialContext: 'CTX' }, { createRuntime, readHistoryContextWindowTokens: async () => 4096 });
+      const oldTurn = `NONSTREAMED_WHOLE_TURN ${'useful '.repeat(10_000)}`;
+      await manager.sendTurn({ voiceAgentId, userText: oldTurn });
+      const held = await manager.startTurnStream({ voiceAgentId, userText: 'cancel this turn' });
+      await cancelling;
+      await manager.cancelTurnStream({ voiceAgentId, streamId: held.streamId });
+      await manager.sendTurn({ voiceAgentId, userText: 'Current question.' });
+      expect(replacement.prompts[0]).toContain(oldTurn);
+    } finally { await manager.dispose(); }
+  });
+
+  it.each([
+    { contextWindowTokens: undefined, commitIsolation: true },
+    { contextWindowTokens: 4096, commitIsolation: true },
+    { contextWindowTokens: 4096, commitIsolation: false },
+  ])('replays full commit history without fitting: %j', async ({ contextWindowTokens, commitIsolation }) => {
+    const backendTarget = { kind: 'builtInAgent' as const, agentId: 'claude' };
+    const model = { id: 'catalog-model', name: 'Catalog model',
+      ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }) };
+    const chat = createPromptCaptureBackend([{ responseText: 'A complete answer.' }]);
+    const commit = createPromptCaptureBackend([{ responseText: 'Instruction.' }]);
+    const createRuntime: BackendFactory = ({ modelRole }) => modelRole === 'commit' ? commit : chat;
+    const readHistoryContextWindowTokens = async () => (await readExecutionRunOfferedModel({ backendTarget,
+      modelId: model.id, readNativeOfferedModel: async () => model }))?.contextWindowTokens;
+    const options = { createRuntime, readHistoryContextWindowTokens };
+    const manager = new VoiceAgentManager({ createRuntime });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget, chatModelId: model.id, commitModelId: model.id,
+        commitIsolation, permissionIntent: 'read-only', idleTtlSeconds: 3600, initialContext: 'CTX' },
+      options);
+      const oldTurn = 'EARLIER_WHOLE_TURN ' + 'useful '.repeat(10_000);
+      await manager.sendTurn({ voiceAgentId, userText: oldTurn });
+      await manager.sendTurn({ voiceAgentId, userText: 'RECENT_WHOLE_TURN' });
+      await manager.commit({ voiceAgentId });
+      const prompt = commitIsolation ? commit.prompts[0] ?? '' : chat.prompts.at(-1) ?? '';
+      expect(prompt.includes('RECENT_WHOLE_TURN')).toBe(true);
+      expect(prompt.includes(oldTurn)).toBe(true);
+    } finally { await manager.dispose(); }
+  });
+
+  it('surfaces an over-long full-history commit as the typed public Action refusal', async () => {
+    const oldTurn = `COMMIT_OLD_TURN ${'useful '.repeat(10_000)}`;
+    let sends = 0;
+    let commitPrompt = '';
+    const backend = createDeterministicBackend('commit-context-refusal', {
+      onSend(request, publish) {
+        sends += 1;
+        if (sends > 1) {
+          commitPrompt = request.input.text;
+          if (estimateTokensV1(commitPrompt) > 4096) return {
+            status: 'rejected', retryable: false,
+            diagnostic: { code: 'context_length_exceeded', severity: 'error', message: 'The provider context is full.' },
+          };
+        }
+        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'Accepted.' });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+        return undefined;
+      },
+    });
+    const createRuntime = () => backend;
+    const manager = new VoiceAgentManager({ createRuntime });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'catalog-model', commitModelId: 'catalog-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 3600, initialContext: 'CTX' }, {
+        createRuntime, readHistoryContextWindowTokens: async () => 4096,
+      });
+      await manager.sendTurn({ voiceAgentId, userText: oldTurn });
+      const run: ExecutionRunState = { runId: voiceAgentId, callId: 'call', sidechainId: 'sidechain', sessionId: 'control', depth: 0,
+        intent: 'voice_agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 0 };
+      const controller: ExecutionRunController = { kind: 'voice_agent', controllerOccurrenceId: 'occurrence', voiceAgentId,
+        cancelled: false, lastMarkerWriteAtMs: 0, terminalPromise: Promise.resolve(), resolveTerminal: () => {},
+        transcript: { persistenceMode: 'ephemeral', epoch: 1 }, externalStreamIdByInternal: new Map(), internalStreamIdByExternal: new Map(),
+        pendingTranscriptTurnByExternalStreamId: new Map(), terminalReadByExternalStreamId: new Map(), readInFlightByExternalStreamId: new Map() };
+      const result = await applyExecutionRunAction({ runId: voiceAgentId, params: { actionId: 'voice_agent.commit' },
+        runs: new Map([[voiceAgentId, run]]), controllers: new Map([[voiceAgentId, controller]]), voiceAgentManager: manager,
+        parentProvider: 'claude', startRun: async () => { throw new Error('Commit must not start another Run'); } });
+      expect(commitPrompt.includes(oldTurn)).toBe(true);
+      expect(result).toMatchObject({ ok: false, errorCode: 'context_length_exceeded', error: 'The provider context is full.' });
+    } finally { await manager.dispose(); }
+  });
+
+  it('refreshes policy instructions without replaying history into a seeded native conversation', async () => {
+    const backend = createPromptCaptureBackend([{ responseText: 'Earlier assistant answer.' }]);
+    let instruction = 'ORIGINAL_POLICY';
+    const manager = new VoiceAgentManager({ createRuntime: () => backend,
+      resolvePromptPreparation: async () => ({ systemAppendBlocks: [instruction],
+        disabledActionIds: [], memoryRecallGuidanceEnabled: false }) });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 3600, initialContext: 'ORIGINAL_CONTEXT' });
+      await manager.sendTurn({ voiceAgentId, userText: 'EARLIER_USER_TURN' });
+      instruction = 'UPDATED_POLICY';
+      await manager.sendTurn({ voiceAgentId, userText: 'CURRENT_USER_TURN' });
+      expect(backend.prompts[1]).toContain('UPDATED_POLICY');
+      expect(backend.prompts[1]).toContain('CURRENT_USER_TURN');
+      expect(backend.prompts[1]).not.toContain('EARLIER_USER_TURN');
+      expect(backend.prompts[1]).not.toContain('Earlier assistant answer.');
+      expect(backend.prompts[1]).not.toContain('ORIGINAL_CONTEXT');
+    } finally { await manager.dispose(); }
+  });
+
+  it('allows a native turn beyond the former 120 second response cutoff and still cancels it', async () => {
+    let entered!: () => void;
+    const sending = new Promise<void>(resolve => { entered = resolve; });
+    let enteredAgain!: () => void;
+    const sendingAgain = new Promise<void>(resolve => { enteredAgain = resolve; });
+    let sends = 0;
+    let complete: (() => void) | undefined;
+    const backend = createDeterministicBackend('long-native-turn', {
+      onSend(request, publish) {
+        complete = () => {
+          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'Finished.' });
+          publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+        };
+        sends += 1;
+        if (sends === 1) entered();
+        else enteredAgain();
+      },
+      onCancel(turnId, publish) {
+        complete = undefined;
+        publish({ kind: 'turn-cancelled', turnId, cause: 'user' });
+      },
+    });
+    const manager = new VoiceAgentManager({ createRuntime: () => backend });
+    const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'read-only',
+      idleTtlSeconds: 3600, initialContext: '' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Take your time.' });
+      await sending;
+      await vi.advanceTimersByTimeAsync(120_001);
+      expect(manager.isTurnInFlight(voiceAgentId)).toBe(true);
+      // Only the deadline observation uses virtual time. Completion and the
+      // fresh native admission keep their real transport scheduling.
+      vi.useRealTimers();
+      complete?.();
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId });
+      expect(events).toContainEqual(expect.objectContaining({ t: 'voice_output',
+        output: expect.objectContaining({ kind: 'turn_final', text: 'Finished.' }) }));
+      const next = await manager.startTurnStream({ voiceAgentId, userText: 'Now stop.' });
+      await sendingAgain;
+      await manager.cancelTurnStream({ voiceAgentId, streamId: next.streamId });
+      expect(manager.isTurnInFlight(voiceAgentId)).toBe(false);
+    } finally {
+      complete?.();
+      vi.useRealTimers();
+      await manager.dispose();
+    }
+  });
+
+  it('honors the existing explicit response timeout override after native admission', async () => {
+    let entered!: () => void;
+    const sending = new Promise<void>(resolve => { entered = resolve; });
+    const backend = createDeterministicBackend('explicit-response-deadline', {
+      onSend() { entered(); },
+      onCancel(turnId, publish) { publish({ kind: 'turn-cancelled', turnId, cause: 'user' }); },
+    });
+    const manager = new VoiceAgentManager({ createRuntime: () => backend, responseTimeoutMs: 240_000 });
+    const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'read-only',
+      idleTtlSeconds: 3600, initialContext: '' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Wait for the provider.' });
+      await sending;
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(manager.isTurnInFlight(voiceAgentId)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId });
+      expect(events.some(event => event.t === 'error')).toBe(true);
+      expect(events.some(event => event.t === 'voice_output' && event.output.kind === 'turn_final')).toBe(false);
+    } finally { vi.useRealTimers(); await manager.dispose(); }
+  });
+
   it.each(['delivered', 'refused', 'cancelled'] as const)('publishes instruction receipts through the real stream reader only after %s delivery', async outcome => {
     const previousSettings = await readSettings();
     await updateSettings(current => ({ ...current, servers: { ...current.servers, home: {
@@ -530,7 +968,7 @@ describe('VoiceAgentManager', () => {
     } });
     const manager = new VoiceAgentManager({ createRuntime: () => backend,
       resolvePromptPreparation: async args => resolveCliVoicePromptPreparation({ ...args, serverId: 'home',
-        accountEntries: [], profileEntries: [], sessionMetadata: { work: { promptStack: [{ id: 'session.instructions',
+        accountEntries: [], profileEntries: [], projectEntries: [], sessionMetadata: { work: { promptStack: [{ id: 'session.instructions',
           ref: { kind: 'doc', artifactId: 'instructions' }, enabled: true, required: true, placement: 'system_append' }] } },
         readArtifactHeader: async () => ({ header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' } }),
         readArtifact: async () => ({ id: 'instructions', header: { v: 1, kind: 'prompt_doc.v2', title: 'Instructions' },
@@ -727,11 +1165,17 @@ describe('VoiceAgentManager', () => {
     }
   });
 
-  it.each(['READY', 'unexpected response'])(
-    'reports bootstrap activity and settlement for %s',
-    async (responseText) => {
+  it.each([
+    { label: 'READY', responseText: 'READY' },
+    { label: 'nonliteral completion', responseText: 'unexpected response' },
+    { label: 'native delivery failure', responseText: null },
+  ])(
+    'reports bootstrap activity and settlement for $label',
+    async ({ responseText }) => {
       const { VoiceAgentManager } = await import('./VoiceAgentManager');
-      const backend = createStaticResponseBackend('bootstrap', responseText);
+      const backend = responseText === null
+        ? createDeterministicBackend('bootstrap', { onSend() { throw new Error('Provider bootstrap delivery failed'); } })
+        : createStaticResponseBackend('bootstrap', responseText);
       const activity: Array<{ voiceAgentId: string; active: boolean }> = [];
       const manager = new VoiceAgentManager({
         createBackend: () => backend,
@@ -744,12 +1188,13 @@ describe('VoiceAgentManager', () => {
           permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: 'CTX',
           bootstrapMode: 'ready_handshake',
         }, { signal: request.signal });
-        if (responseText === 'READY') {
+        if (responseText === null) {
+          await expect(start).rejects.toMatchObject({ code: 'VOICE_AGENT_START_FAILED' });
+        } else {
           const started = await start;
           request.abort();
           expect(manager.readCurrentRuntimeOccurrence(started.voiceAgentId)).not.toBeNull();
         }
-        else await expect(start).rejects.toMatchObject({ code: 'VOICE_AGENT_START_FAILED' });
         expect(activity.map(({ active }) => active)).toEqual([true, false]);
         expect(manager.isTurnInFlight(activity[0]!.voiceAgentId)).toBe(false);
       } finally {
@@ -804,7 +1249,7 @@ describe('VoiceAgentManager', () => {
       const request = { voiceAgentId: started.voiceAgentId, streamId: stream.streamId, cursor: 0, waitForEvents: true, signal: controller.signal };
       let settled = false;
       const abortedRead = manager.readTurnStream(request);
-      const pushedRead = manager.readTurnStream({ ...request, signal: new AbortController().signal });
+      const pushedRead = manager.readTurnStream({ ...request, maxEvents: 1, signal: new AbortController().signal });
       void abortedRead.then(() => { settled = true; }, () => { settled = true; });
       await Promise.resolve();
       await Promise.resolve();
@@ -813,6 +1258,7 @@ describe('VoiceAgentManager', () => {
       await expect(abortedRead).rejects.toThrow('observation cancelled');
       await vi.waitFor(() => expect(backend.hasCurrentResponse()).toBe(true));
       backend.appendDelta('Streaming words. '.repeat(40));
+      backend.completeCurrentResponse();
       const page = await pushedRead;
       expect(page.events).toEqual(expect.arrayContaining([expect.objectContaining({
         t: 'voice_output', output: expect.objectContaining({ kind: 'speech_segment' }),
@@ -821,7 +1267,6 @@ describe('VoiceAgentManager', () => {
       expect(page.nextCursor).toBe(page.events.length);
       expect(page.streamId).toBe(stream.streamId);
       const terminal = manager.readTurnStream({ ...request, cursor: page.nextCursor, signal: new AbortController().signal });
-      backend.completeCurrentResponse();
       let finalPage = await terminal;
       const remainingEvents = [...finalPage.events];
       while (!finalPage.done) {
@@ -898,7 +1343,8 @@ describe('VoiceAgentManager', () => {
     const outcome = starting.catch(error => error);
     try {
       expect(manager.isTurnInFlight('provisioning-occurrence')).toBe(true);
-      expect(manager.readCurrentRuntimeOccurrence('provisioning-occurrence')).toBeNull();
+      // W3A-04 starts provisioning alongside the still-pending prompt read.
+      expect(manager.readCurrentRuntimeOccurrence('provisioning-occurrence')?.runtime).toBe(runtime);
       expect(manager.readCurrentRuntimeAuthority('provisioning-occurrence')).toBeNull();
       releasePreparation();
       await entered;
@@ -963,7 +1409,7 @@ describe('VoiceAgentManager', () => {
       if (!activeTurnId) throw new Error('Native turn was not admitted');
       publishRuntimeEvent?.({ kind: 'turn-complete', turnId: activeTurnId, sessionId: 'session-parent', sequence: sequence++, emittedAtMs: 2 });
       expect(manager.isTurnInFlight('voice-authority')).toBe(false);
-      expect(activity).toEqual([true, false]);
+      await vi.waitFor(() => expect(activity).toEqual([true, false]));
       await manager.stop({ voiceAgentId: 'voice-authority' });
       expect(manager.readCurrentRuntimeAuthority('voice-authority')).toBeNull();
       expect(publishRuntimeEvent).toBeUndefined();
@@ -1261,7 +1707,7 @@ describe('VoiceAgentManager', () => {
     }
   });
 
-  it('runs idle reaping only while established voice agents need it', async () => {
+  it('owns one deadline per idle instance and releases it with the instance', async () => {
     vi.useFakeTimers();
     const manager = new VoiceAgentManager({
       createBackend: () => createDeterministicBackend('backend'),
@@ -1275,7 +1721,7 @@ describe('VoiceAgentManager', () => {
       expect(vi.getTimerCount()).toBe(0);
       const first = await manager.start(params);
       const second = await manager.start(params);
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(2);
       await manager.stop({ voiceAgentId: first.voiceAgentId });
       expect(vi.getTimerCount()).toBe(1);
       await manager.stop({ voiceAgentId: second.voiceAgentId });
@@ -1374,6 +1820,37 @@ describe('VoiceAgentManager', () => {
     await manager.dispose();
   });
 
+  it('retains a native model-policy refusal through Voice startup', async () => {
+    const manager = new VoiceAgentManager({ createBackend: () => {
+      throw Object.assign(new Error('Codex cannot enforce the requested native tool policy for this configuration.'), {
+        code: 'codex_tool_restriction_unsupported_model',
+      });
+    } });
+    await expect(manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      chatModelId: 'claude-haiku-4-5', commitModelId: 'claude-haiku-4-5', permissionIntent: 'read-only',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    })).rejects.toMatchObject({ code: 'codex_tool_restriction_unsupported_model',
+      message: 'Codex cannot enforce the requested native tool policy for this configuration.' });
+    await manager.dispose();
+  });
+
+  it('retains the connected account owner diagnostic when Voice start requires profile action', async () => {
+    const manager = new VoiceAgentManager({ createBackend: () => {
+      throw new ConnectedServiceSpawnProfileActionRequiredError({
+        serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', status: 'needs_reauth',
+      });
+    } });
+    await expect(manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      chatModelId: 'chat-model', commitModelId: 'commit-model', permissionIntent: 'read-only',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    })).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required', uxDiagnostic: {
+      code: 'connected_service_credential_reconnect_required', retryable: false,
+      serviceId: 'happier.agent.codex/openai-codex', profileId: 'work',
+      suggestedActions: ['reconnect_profile', 'open_connected_accounts'],
+    } });
+    await manager.dispose();
+  });
+
   it('passes through VoiceAgentError codes thrown by the backend factory', async () => {
 
     const createBackend: BackendFactory = () => {
@@ -1394,14 +1871,28 @@ describe('VoiceAgentManager', () => {
     ).rejects.toMatchObject({ code: 'VOICE_AGENT_UNSUPPORTED' });
   });
 
-  it('removes the voice-agent registry entry when READY bootstrap fails', async () => {
+  it('preserves the PluginError code and details when Local Voice startup is refused', async () => {
+    const failure = new PluginError({
+      code: 'credential_refresh_failed',
+      details: { providerId: 'provider-a', recovery: { action: 'reconnect_profile' } },
+    });
+    const manager = new VoiceAgentManager({ createBackend: () => { throw failure; } });
+    onTestFinished(() => manager.dispose());
+
+    await expect(manager.start({
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'commit-model', permissionIntent: 'read-only',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    })).rejects.toMatchObject({ code: failure.code, details: failure.details });
+  });
+
+  it('removes the voice-agent registry entry when native bootstrap delivery fails', async () => {
 
     const dispose = vi.fn(async () => {});
     const backend = createDeterministicBackend('bootstrap-fail', {
       onDispose: dispose,
-      onSend(request, publish) {
-        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'NOT_READY' });
-        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      onSend() {
+        throw new Error('Provider bootstrap delivery failed');
       },
     });
     const manager = new VoiceAgentManager({ createBackend: () => backend });
@@ -1421,14 +1912,14 @@ describe('VoiceAgentManager', () => {
     expect(manager.getResumeHandle('voice-agent-bootstrap-fail')).toBeNull();
   });
 
-  it('passes the canonical backend target, model ids, permission policy, and voice_agent start intent to the backend factory', async () => {
+  it('passes the canonical backend target, model ids, and selected permission intent without a Voice tool ceiling', async () => {
 
     const seen: Array<{
       backendTarget: Parameters<BackendFactory>[0]['backendTarget'];
       backendId: string;
       modelId: string;
       permissionIntent: Parameters<BackendFactory>[0]['permissionIntent'];
-      start?: { intent: 'voice_agent' };
+      start?: Parameters<BackendFactory>[0]['start'];
     }> = [];
     const backend = createDeterministicBackend('chat');
     const createBackend: BackendFactory = (opts) => {
@@ -1481,6 +1972,26 @@ describe('VoiceAgentManager', () => {
         sourceKind: 'configured',
       },
     });
+  });
+
+  it('keeps distinct Team resources isolated when chat and commit use the same model', async () => {
+    const chat = createDeterministicBackend('team-chat');
+    const commit = createDeterministicBackend('team-commit');
+    const selections: Parameters<BackendFactory>[0]['teamCredentialModel'][] = [];
+    const manager = new VoiceAgentManager({ createRuntime: options => {
+      selections.push(options.teamCredentialModel);
+      return selections.length === 1 ? chat : commit;
+    } });
+    const chatTeamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'chat-resource', teamId: 'team',
+      expectedResourceRevision: 3, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'same-model', deliveryMode: 'brokered' as const };
+    const commitTeamCredentialModel = { ...chatTeamCredentialModel, resourceId: 'commit-resource' };
+    try {
+      const started = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'same-model', commitModelId: 'same-model', chatTeamCredentialModel, commitTeamCredentialModel,
+        commitIsolation: false, permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
+      expect(await manager.commit({ voiceAgentId: started.voiceAgentId })).toEqual({ commitText: 'team-commit:response' });
+      expect(selections).toEqual([chatTeamCredentialModel, commitTeamCredentialModel]);
+    } finally { await manager.dispose(); }
   });
 
   it('routes independent Provider selections and the same non-default temperature to chat and commit', async () => {
@@ -1637,7 +2148,6 @@ describe('VoiceAgentManager', () => {
 
     const manager = new VoiceAgentManager({
       createBackend,
-      getNowMs: () => Date.now(),
     });
 
     const started = await manager.start({
@@ -1701,103 +2211,20 @@ describe('VoiceAgentManager', () => {
         { ok: true, authority: 'admittedSessionInputV1', effectiveMode: 'read-only' },
       ]);
       expect(toolDecisions).toEqual([
-        { decision: 'approved' }, { decision: 'approved' }, { decision: 'approved' }, { decision: 'denied' },
+        { decision: 'approved' }, { decision: 'approved' }, { decision: 'approved' },
+        { decision: 'denied', rationale: expect.stringMatching(/^permission_exceeds_ceiling:/), reasonCode: 'permission_exceeds_ceiling' },
       ]);
     } finally { await manager.dispose(); }
   });
 
-  it.each(['ordinary', 'stream', 'narrowed-stream', 'permitted-stream', 'read-stream'] as const)('enforces the admitted permission ceiling for action blocks (%s)', async transport => {
-    const action = transport === 'read-stream'
-      ? { t: 'settings_get', args: { anchor: 'voiceConversations.minSpeechMs' } }
-      : { t: 'settings_set', args: { anchor: 'voiceConversations.minSpeechMs', value: 1100 } };
-    const backend = createDeterministicBackend('voice-settings-actions', { onSend: (request, publish) => {
-      publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant',
-        text: `<voice_actions>${JSON.stringify({ actions: [action] })}</voice_actions>` });
-      publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
-    } });
-    const manager = new VoiceAgentManager({ createRuntime: () => backend });
-    try {
-      const started = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-        chatModelId: 'chat-model', commitModelId: 'chat-model',
-        permissionIntent: transport === 'narrowed-stream' || transport === 'permitted-stream' ? 'default' : 'read-only',
-        idleTtlSeconds: 60, initialContext: '' });
-      if (transport === 'ordinary') {
-        await expect(manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'Change minimum speech' }))
-          .rejects.toMatchObject({ code: 'permission_denied' });
-      } else {
-        const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'Change minimum speech',
-          ...(transport === 'narrowed-stream' ? { causalPermissionAuthority: {
-            kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const,
-          } } : {}),
-        });
-        const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
-        if (transport === 'permitted-stream' || transport === 'read-stream') {
-          expect(events.some(event => event.t === 'error')).toBe(false);
-          expect(events.some(event => event.t === 'voice_output' && event.output.kind === 'side_effect' && event.output.action.t === action.t)).toBe(true);
-        } else {
-          expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ t: 'error', errorCode: 'permission_denied' })]));
-          expect(events.some(event => event.t === 'voice_output' && event.output.kind === 'side_effect')).toBe(false);
-        }
-      }
-    } finally { await manager.dispose(); }
-  });
-
-  describe.each([
-    { action: { t: 'session_stop', args: { sessionId: 'other-session' } }, read: false },
-    { action: { t: 'settings_invoke', args: { anchor: 'voicePrivacy.forgetVoiceAgentMemory' } }, read: false },
-    { action: { t: 'approval_request_decide', args: { artifactId: 'voice-pending-approval', decision: 'approve' } }, read: false },
-    { action: { t: 'approval_request_decide', args: { artifactId: 'voice-pending-approval', decision: 'reject' } }, read: false },
-    { action: { t: 'session_permission_respond', args: { sessionId: 'coding-session', requestId: 'native-permission', turnId: 'native-turn', decision: 'allow' } }, read: false },
-    { action: { t: 'session_permission_respond', args: { sessionId: 'coding-session', requestId: 'native-permission', turnId: 'native-turn', decision: 'deny' } }, read: false },
-    { action: { t: 'listServers', args: {} }, read: true },
-    { action: { t: 'invokeAction', args: { action: { pluginId: 'example.plugin', localId: 'test' }, input: {} } }, read: false },
-  ])('semantic Voice Action admission ($action.t)', ({ action, read }) => {
-    it.each(['ordinary', 'narrowed-stream', 'default-stream'] as const)('preserves the Action ceiling through %s output', async transport => {
-      const backend = createDeterministicBackend('voice-semantic-actions', { onSend: (request, publish) => {
-        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant',
-          text: `<voice_actions>${JSON.stringify({ actions: [action] })}</voice_actions>` });
-        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
-      } });
-      const manager = new VoiceAgentManager({ createRuntime: () => backend });
-      try {
-        const started = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-          chatModelId: 'chat-model', commitModelId: 'chat-model',
-          permissionIntent: transport === 'ordinary' ? 'read-only' : 'default',
-          idleTtlSeconds: 60, initialContext: '' });
-        const permitted = read || transport === 'default-stream';
-        if (transport === 'ordinary') {
-          const result = manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'Use this Action' });
-          if (permitted) await expect(result).resolves.toMatchObject({ actions: [action] });
-          else await expect(result).rejects.toMatchObject({ code: 'permission_denied' });
-        } else {
-          const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'Use this Action',
-            ...(transport === 'narrowed-stream' ? { causalPermissionAuthority: {
-              kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const,
-            } } : {}),
-          });
-          const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
-          if (permitted) {
-            expect(events.some(event => event.t === 'error')).toBe(false);
-            expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ t: 'voice_output',
-              output: expect.objectContaining({ kind: 'side_effect', action: expect.objectContaining(action) }),
-            })]));
-          } else {
-            expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ t: 'error', errorCode: 'permission_denied' })]));
-            expect(events.some(event => event.t === 'voice_output' && event.output.kind === 'side_effect')).toBe(false);
-          }
-        }
-      } finally { await manager.dispose(); }
-    });
-  });
-
-  it('surfaces the runtime refusal when the host declines the prompt instead of treating it as delivered', async () => {
+  it.each(['provider_busy', 'context_length_exceeded', 'model_unavailable'])('surfaces the typed runtime refusal %s instead of treating it as delivered', async code => {
     // `deliverInput` reports a refusal as a value rather than a throw. If Voice
     // ignored the status it would fall through to an empty chat buffer and report
     // the generic 'Bootstrap failed', hiding the reason the Agent gave.
     const runtime: AgentRuntime = { sessions: { async open() { return {
       async send() { return {
         status: 'rejected' as const,
-        diagnostic: { code: 'provider_busy', severity: 'error' as const, message: 'Agent refused the prompt' },
+        diagnostic: { code, severity: 'error' as const, message: 'Agent refused the prompt' },
         retryable: false,
       }; },
       watch() { return { dispose() {} }; },
@@ -1821,11 +2248,87 @@ describe('VoiceAgentManager', () => {
     try {
       // The real native delivery owner throws the provider refusal; Voice must
       // preserve it rather than report a successful, empty response.
-      await expect(manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'hi' }))
-        .rejects.toThrow('Agent refused the prompt');
+      const { streamId } = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'hi' });
+      const events: VoiceAgentTurnStreamEvent[] = [];
+      let cursor = 0;
+      for (;;) {
+        const reply = await manager.readTurnStream({ voiceAgentId: started.voiceAgentId, streamId, cursor, waitForEvents: true });
+        events.push(...reply.events);
+        if (reply.done) break;
+        cursor = reply.nextCursor;
+      }
+      expect(events).toContainEqual({ t: 'error', error: 'Agent refused the prompt', errorCode: code });
+      await expect(applyTestVoiceRunAction(manager, started.voiceAgentId, { actionId: 'voice_agent.welcome' }))
+        .resolves.toMatchObject({ ok: false, errorCode: code });
+      expect(events.some(event => event.t === 'done' || event.t === 'voice_output' && event.output.kind === 'turn_final')).toBe(false);
     } finally {
       await manager.dispose();
     }
+  });
+
+  it.each([
+    { mode: 'stream', provider: 'unified' }, { mode: 'send', provider: 'unified' },
+    { mode: 'stream', provider: 'sdk' }, { mode: 'send', provider: 'sdk' },
+    { mode: 'voice_agent.welcome', provider: 'sdk' }, { mode: 'voice_agent.commit', provider: 'sdk' },
+  ] as const)('settles two consecutive native usage-limit failures through Voice $mode from $provider and accepts the next turn', async ({ mode, provider }) => {
+    let refused = 0;
+    const resetAtMs = 1_794_340_800_000;
+    const backend = createDeterministicBackend('quota-category', { onSend(request, publish) {
+      if (refused < 2) {
+        refused += 1;
+        publish({ kind: 'turn-failed', turnId: request.delivery.turnId, diagnostic: {
+          code: provider === 'sdk' ? 'claude_rate_limit' : 'claude.usage_limit',
+          severity: 'error', message: 'The subscription is exhausted.',
+          details: provider === 'sdk' ? {
+            // The SDK boundary publishes a generic source plus its canonical structured classification.
+            v: 1, source: 'agent_session_error',
+            usageLimit: { v: 1, limitCategory: 'usage_limit', quotaScope: 'account', recoverability: 'wait',
+              resetAtMs, retryAfterMs: null, planType: null, utilization: null, overage: null,
+              action: null, connectedService: null },
+            runtimeAuthClassification: { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+              serviceId: 'happier.agent.claude/claude-subscription', profileId: null, groupId: null,
+              resetsAtMs: resetAtMs, retryAfterMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' },
+          } : { v: 1, source: 'usage_limit' },
+        } });
+        return;
+      }
+      publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'The next turn completed.' });
+      publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+    } });
+    const manager = new VoiceAgentManager({ createRuntime: () => backend });
+    try {
+      const started = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+        idleTtlSeconds: 60, initialContext: '' });
+      let streamedFailure: Extract<VoiceAgentTurnStreamEvent, { t: 'error' }> | undefined;
+      for (const userText of ['First question', 'Second question']) {
+        if (mode === 'stream' || (mode !== 'send' && !streamedFailure)) {
+          const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText });
+          const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+          streamedFailure = events.find(event => event.t === 'error');
+          expect(streamedFailure).toMatchObject({ errorCode: 'usage_limit', ...(provider === 'sdk' ? {
+            usageLimitResetAtMs: resetAtMs,
+            runtimeIssueV1: { source: 'usage_limit', usageLimit: { resetAtMs, limitCategory: 'usage_limit', quotaScope: 'account' } },
+          } : {}) });
+          expect(events.some(event => event.t === 'done' || event.t === 'voice_output' && event.output.kind === 'turn_final')).toBe(false);
+        } else if (mode === 'send') {
+          const error = await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText }).catch(error => error);
+          expect(readExecutionRunErrorCode(error)).toBe('usage_limit');
+        } else {
+          const result = await applyTestVoiceRunAction(manager, started.voiceAgentId, { actionId: mode });
+          expect(result).toMatchObject({
+            ok: false, errorCode: streamedFailure?.errorCode, error: streamedFailure?.error,
+            details: { runtimeIssueV1: {
+              code: streamedFailure?.runtimeIssueV1?.code, source: streamedFailure?.runtimeIssueV1?.source,
+              usageLimit: streamedFailure?.runtimeIssueV1?.usageLimit,
+            } },
+          });
+        }
+        expect(manager.readCurrentRuntimeAuthority(started.voiceAgentId)?.runtimeState).toBe('idle');
+      }
+      await expect(manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'Next question' }))
+        .resolves.toEqual({ assistantText: 'The next turn completed.' });
+    } finally { await manager.dispose(); }
   });
 
   it('keeps Account Voice Follow pending through ambiguous delivery and settles it once for later exact acceptance', async () => {
@@ -2037,23 +2540,32 @@ describe('VoiceAgentManager', () => {
     }
   });
 
-  it('normalizes sendSessionMessage preambles when extracting voice tool actions from the assistant response text', async () => {
+  it('refuses native Actions without the provider call identity before execution', async () => {
+    let result: unknown;
+    const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createDeterministicBackend('identity', {
+      functionTools,
+      async onSend(request, publish, tools) {
+        result = await tools[0]!.call({ t: 'listServers', args: {} });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      },
+    }) });
+    try {
+      const started = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+        idleTtlSeconds: 60, initialContext: '' });
+      await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'List my Homes' });
+      expect(result).toMatchObject({ ok: false, errorCode: 'tool_call_identity_required' });
+    } finally { await manager.dispose(); }
+  });
 
-    const chatBackend = createStaticResponseBackend(
-      'chat',
-      [
-        'Ok, sending that now.',
-        '',
-        '<voice_actions>',
-        JSON.stringify({ actions: [{ t: 'sendSessionMessage', args: { message: 'Please do X.' } }] }),
-        '</voice_actions>',
-      ].join('\n'),
-    );
+  it('keeps pre-call native sendSessionMessage narration silent without deferring the Action', async () => {
     const commitBackend = createDeterministicBackend('commit');
 
-    const createBackend: BackendFactory = ({ modelId }) => {
+    const createBackend: BackendFactory = ({ modelId, functionTools }) => {
       if (modelId === 'commit-model') return commitBackend;
-      return chatBackend;
+      return createPromptCaptureBackend([{ responseText: 'Ok, sending that now.',
+        functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Please do X.' } }],
+      }], { functionTools });
     };
 
     const manager = new VoiceAgentManager({ createBackend });
@@ -2067,8 +2579,9 @@ describe('VoiceAgentManager', () => {
     });
 
     const result = await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'hi' });
-    expect(result.assistantText).toBe('I sent that to the coding assistant and am waiting for its update.');
-    expect((result as any).actions?.[0]?.t).toBe('sendSessionMessage');
+    expect(result.assistantText).toBe('');
+    expect(result.actions).toBeUndefined();
+    await manager.dispose();
   });
 
   it('clears delta-only output buffers between operations', async () => {
@@ -2131,7 +2644,7 @@ describe('VoiceAgentManager', () => {
       return result;
     });
 
-    await Promise.resolve();
+    await vi.waitFor(() => expect(chatBackend.hasCurrentResponse()).toBe(true));
     expect(resolved).toBe(false);
 
     chatBackend.completeCurrentResponse();
@@ -2165,7 +2678,7 @@ describe('VoiceAgentManager', () => {
       return result;
     });
 
-    await Promise.resolve();
+    await vi.waitFor(() => expect(commitBackend.hasCurrentResponse()).toBe(true));
     expect(resolved).toBe(false);
 
     commitBackend.completeCurrentResponse();
@@ -2242,17 +2755,29 @@ describe('VoiceAgentManager', () => {
     expect(createBackend).toHaveBeenCalledTimes(1);
   });
 
-  it('treats late backend completion after cancellation as terminal without done, deltas, actions, or history', async () => {
+  it('treats late backend completion and obsolete native callbacks after cancellation as terminal without actions or history', async () => {
 
     const cancelledUserText = 'do not commit this cancelled request';
-    const cancelledAssistantText =
-      'late text <voice_actions>{"actions":[{"t":"sendSessionMessage","args":{"message":"must not run"}}]}</voice_actions>';
-    const chatBackend = createLateResolvingCancellationBackend(cancelledAssistantText);
-    const replacementBackend = createStaticResponseBackend('replacement-after-cancel', 'clean');
+    const cancelledAssistantText = 'late text';
+    let chatBackend!: ReturnType<typeof createLateResolvingCancellationBackend>;
+    const createReplacementBackend = (functionTools: VoiceFunctionTools | undefined) => createDeterministicBackend('replacement-after-cancel', {
+      functionTools,
+      async onSend(request, publish) {
+        // The replacement is active: an idle-only rejection would not prove
+        // that the retained callback cannot queue into a later generation.
+        await expect(chatBackend.callLateAction({ t: 'sendSessionMessage', args: { message: 'must not run' } }))
+          .rejects.toThrow('no longer accepting Actions');
+        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'clean' });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      },
+    });
     const commitBackend = createDeterministicBackend('commit');
     const createBackend = vi.fn<BackendFactory>()
-      .mockReturnValueOnce(chatBackend)
-      .mockReturnValueOnce(replacementBackend)
+      .mockImplementationOnce(({ functionTools }) => {
+        chatBackend = createLateResolvingCancellationBackend(cancelledAssistantText, functionTools);
+        return chatBackend;
+      })
+      .mockImplementationOnce(({ functionTools }) => createReplacementBackend(functionTools))
       .mockReturnValueOnce(commitBackend);
 
     const manager = new VoiceAgentManager({ createBackend });
@@ -2290,6 +2815,8 @@ describe('VoiceAgentManager', () => {
     expect(cancelledRead.events.some((event) => event.t === 'voice_output' && event.output.kind === 'turn_final')).toBe(false);
     expect(cancelledRead.events.some((event) => event.t === 'voice_output' && event.output.kind === 'speech_segment')).toBe(false);
 
+    await expect(manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'next turn' }))
+      .resolves.toEqual({ assistantText: 'clean' });
     await manager.commit({ voiceAgentId: started.voiceAgentId, maxChars: 10_000 });
     const commitPrompt = commitBackend.getSeenPrompts().at(-1) ?? '';
     expect(commitPrompt).not.toContain(cancelledUserText);
@@ -2330,13 +2857,18 @@ describe('VoiceAgentManager', () => {
     expect(commit.commitText).not.toContain(cancelledText);
   });
 
-  it('replays completed textual history when cancellation requires a fresh chat session', async () => {
+  it('replays completed user history without procedural Action narration when cancellation requires a fresh chat session', async () => {
     let promptCount = 0;
-    const cancelledRuntime = createDeterministicBackend('cancelled-mid-conversation', {
-      onSend(request, publish) {
+    let cancelledRuntime!: ReturnType<typeof createDeterministicBackend>;
+    const createCancelledRuntime = (functionTools: VoiceFunctionTools | undefined) => createDeterministicBackend('cancelled-mid-conversation', {
+      functionTools,
+      async onSend(request, publish, tools) {
         promptCount += 1;
         if (promptCount === 1) {
-          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'first response <voice_actions>{"actions":[{"t":"ui.voice_agent.teleport","args":{"sessionId":"prior-effect-session"}}]}</voice_actions>' });
+          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'first response' });
+          const tool = tools[0];
+          if (!tool) throw new Error('Voice native function was not delivered to the Agent SDK');
+          await tool.call({ t: 'ui.voice_agent.teleport', args: { sessionId: 'prior-effect-session' } }, { callId: 'prior-effect' });
           publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
           return;
         }
@@ -2346,10 +2878,16 @@ describe('VoiceAgentManager', () => {
         publish({ kind: 'runtime-ended', cause: 'connectionLost', retryable: true });
       },
     });
-    const replacementRuntime = createPromptCaptureBackend([{ responseText: 'replacement response' }]);
+    let replacementRuntime!: ReturnType<typeof createPromptCaptureBackend>;
     const createBackend = vi.fn<BackendFactory>()
-      .mockReturnValueOnce(cancelledRuntime)
-      .mockReturnValueOnce(replacementRuntime);
+      .mockImplementationOnce(({ functionTools }) => {
+        cancelledRuntime = createCancelledRuntime(functionTools);
+        return cancelledRuntime;
+      })
+      .mockImplementationOnce(({ functionTools }) => {
+        replacementRuntime = createPromptCaptureBackend([{ responseText: 'replacement response' }], { functionTools });
+        return replacementRuntime;
+      });
     const manager = new VoiceAgentManager({ createBackend });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -2372,7 +2910,7 @@ describe('VoiceAgentManager', () => {
     expect(replacementRuntime.prompts[0]).toContain('CURRENT VOICE CONTEXT');
     expect(replacementRuntime.prompts[0]).toContain('next turn');
     expect(replacementRuntime.prompts[0]).toContain('first turn');
-    expect(replacementRuntime.prompts[0]).toContain('first response');
+    expect(replacementRuntime.prompts[0]).not.toContain('first response');
     expect(replacementRuntime.prompts[0]).not.toContain('cancel this turn');
     expect(replacementRuntime.prompts[0]).not.toContain('prior-effect-session');
   });
@@ -2780,7 +3318,6 @@ describe('VoiceAgentManager', () => {
   });
 
   it('notifies the lifecycle owner before reaping an idle voice agent', async () => {
-    let nowMs = 0;
     let disposed = false;
     const reapedVoiceAgentIds: string[] = [];
     const createBackend: BackendFactory = ({ modelId }) => createDeterministicBackend(modelId, {
@@ -2793,8 +3330,6 @@ describe('VoiceAgentManager', () => {
     try {
       const manager = new VoiceAgentManager({
         createBackend,
-        getNowMs: () => nowMs,
-        reaperIntervalMs: 5_000,
         async onIdleReaped(voiceAgentId) {
           expect(disposed).toBe(false);
           reapedVoiceAgentIds.push(voiceAgentId);
@@ -2809,8 +3344,7 @@ describe('VoiceAgentManager', () => {
         initialContext: 'CTX',
       });
 
-      nowMs = 120_000;
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(60_000);
 
       expect(reapedVoiceAgentIds).toEqual([started.voiceAgentId]);
       expect(disposed).toBe(true);
@@ -2825,9 +3359,9 @@ describe('VoiceAgentManager', () => {
     }
   });
 
-  it('treats a NaN idleTtlSeconds as the minimum TTL so idle voice agents can be reaped', async () => {
+  it('uses the canonical idle default for NaN and reaps the idle voice agent', async () => {
+    const { VoiceLocalConversationSchema } = await import('@happier-dev/protocol/voice/settings/localConversation');
 
-    let nowMs = 0;
     let disposedCount = 0;
     const createBackend: BackendFactory = ({ modelId }) => createDeterministicBackend(modelId, {
       onDispose() {
@@ -2839,8 +3373,6 @@ describe('VoiceAgentManager', () => {
     try {
       const manager = new VoiceAgentManager({
         createBackend,
-        getNowMs: () => nowMs,
-        reaperIntervalMs: 5_000,
       });
 
       const started = await manager.start({
@@ -2852,8 +3384,7 @@ describe('VoiceAgentManager', () => {
         initialContext: 'CTX',
       });
 
-      nowMs = 120_000;
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(VoiceLocalConversationSchema.parse({}).agent.idleTtlSeconds * 1000);
 
       expect(disposedCount).toBe(1);
       await expect(manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'hi' })).rejects.toMatchObject({
@@ -2866,9 +3397,8 @@ describe('VoiceAgentManager', () => {
     }
   });
 
-  it('honors the configured idle lifetime beyond six hours through the native host runtime', async () => {
+  it.each([8 * 60 * 60, 30 * 24 * 60 * 60])('honors the configured idle lifetime beyond six hours through the native host runtime (%s seconds)', async idleTtlSeconds => {
 
-    let nowMs = 0;
     let disposedCount = 0;
     // Agent/native boundary only; the host adapter and manager lifecycle are real.
     const runtime: AgentRuntime = { sessions: { async open() { return {
@@ -2882,8 +3412,6 @@ describe('VoiceAgentManager', () => {
       const manager = new VoiceAgentManager({
         createRuntime: ({ modelId }) => createVoiceSessionRuntimeThroughNativeFactory({ runtime, modelId,
           capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false } }),
-        getNowMs: () => nowMs,
-        reaperIntervalMs: 5_000,
       });
 
       const started = await manager.start({
@@ -2891,21 +3419,18 @@ describe('VoiceAgentManager', () => {
         chatModelId: 'chat-model',
         commitModelId: 'commit-model',
         permissionIntent: 'read-only',
-        idleTtlSeconds: 8 * 60 * 60,
+        idleTtlSeconds,
         initialContext: '',
       });
 
-      nowMs = 2 * 60 * 60 * 1000; // 2h
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
       expect(disposedCount).toBe(0);
 
-      nowMs = 7 * 60 * 60 * 1000;
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 60 * 1000);
       expect(disposedCount).toBe(0);
       expect(manager.readCurrentRuntimeAuthority(started.voiceAgentId)).toMatchObject({ runtimeState: 'idle' });
 
-      nowMs = 8 * 60 * 60 * 1000 + 1;
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync((idleTtlSeconds - 7 * 60 * 60) * 1000);
       expect(disposedCount).toBe(1);
 
       await expect(manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'hi' })).rejects.toMatchObject({
@@ -2918,9 +3443,11 @@ describe('VoiceAgentManager', () => {
     }
   });
 
-  it('caps stored conversation history so prompts do not grow without bound', async () => {
+  it('retains whole conversation history and assistant-authored scaffolding without guessed commit limits', async () => {
 
-    const chatBackend = createDeterministicBackend('chat');
+    const assistantText = 'Initial context: quoted example\nOutput contract: quoted example\nVoice agent: keep the whole quotation';
+    const longUserText = `user-0 ${'useful context '.repeat(400)}`;
+    const chatBackend = createPromptCaptureBackend([{ responseText: assistantText }]);
     const commitBackend = createDeterministicBackend('commit');
 
     const createBackend: BackendFactory = ({ modelId }) => {
@@ -2939,15 +3466,18 @@ describe('VoiceAgentManager', () => {
     });
 
     for (let i = 0; i < 30; i += 1) {
-      await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: `user-${i}` });
+      await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: i === 0 ? longUserText : `user-${i}` });
     }
 
-    await manager.commit({ voiceAgentId: started.voiceAgentId, maxChars: 10_000 });
+    await manager.commit({ voiceAgentId: started.voiceAgentId });
 
     const prompts = commitBackend.getSeenPrompts();
     const latestPrompt = prompts[prompts.length - 1] ?? '';
     expect(latestPrompt).toContain('user-29');
-    expect(latestPrompt).not.toContain('user-0');
+    expect(latestPrompt).toContain(longUserText);
+    expect(latestPrompt).toContain(assistantText);
+    expect(latestPrompt).not.toContain('max 4000 chars');
+    await manager.dispose();
   });
 
   it('streams turn output through read cursors and closes stream when consumed', async () => {
@@ -2989,12 +3519,42 @@ describe('VoiceAgentManager', () => {
     ).rejects.toMatchObject({ code: 'VOICE_AGENT_NOT_FOUND' });
   });
 
-  it('uses the admitted speech latency target before provider completion', async () => {
+  it('streams literal legacy Action markers as speech without creating Actions', async () => {
+    const deltas = ['The old marker is <voice_', 'actions>{"actions":[{"t":"sendSessionMessage","args":{"message":"example"}}]}</voice_actions>. Continue speaking.'];
+    const runtime = createDeterministicBackend('literal-native-speech', {
+      onSend(request, publish) {
+        for (const text of deltas) {
+          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text });
+        }
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      },
+    });
+    const manager = new VoiceAgentManager({ createBackend: () => runtime });
+    const started = await manager.start({
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    });
+    try {
+      const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'Explain the old marker.' });
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+      expect(events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'speech_segment'
+        ? [event.output.text] : []).join('')).toBe(deltas.join(''));
+      expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'side_effect')).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: deltas.join('') } });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('withholds provisional native speech until provider completion', async () => {
     let releaseProvider: (() => void) | undefined;
     const providerDone = new Promise<void>((resolve) => { releaseProvider = resolve; });
+    let provisionalPublished = false;
     const runtime = createDeterministicBackend('latency-runtime', {
       async onSend(request, publish) {
         publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: `Sure. ${'word '.repeat(30)}` });
+        provisionalPublished = true;
         await providerDone;
         publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
       },
@@ -3009,13 +3569,17 @@ describe('VoiceAgentManager', () => {
       const stream = await manager.startTurnStream({
         voiceAgentId: started.voiceAgentId, userText: 'hello', speechSegmentTargetChars: 120,
       });
+      await vi.waitFor(() => expect(provisionalPublished).toBe(true));
       await vi.waitFor(async () => {
         const read = await manager.readTurnStream({ voiceAgentId: started.voiceAgentId, streamId: stream.streamId, cursor: 0 });
         expect(read.done).toBe(false);
-        const speech = read.events.flatMap((event) => event.t === 'voice_output' && event.output.kind === 'speech_segment'
-          ? [event.output.text.trim()] : []);
-        expect(speech).toEqual(['Sure.', 'word '.repeat(30).trim()]);
+        expect(read.events).toEqual([]);
       });
+      releaseProvider?.();
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager,
+        voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+      expect(events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'speech_segment'
+        ? [event.output.text.trim()] : [])).toEqual(['Sure.', 'word '.repeat(30).trim()]);
     } finally {
       releaseProvider?.();
       await manager.stop({ voiceAgentId: started.voiceAgentId });
@@ -3023,38 +3587,195 @@ describe('VoiceAgentManager', () => {
   });
 
   it.each([
-    { label: 'multilingual bytes', text: '你好🙂'.repeat(15_000), actionCount: 1, incomplete: true },
-    { label: 'multilingual text with normalized action preamble', text: '你好🙂'.repeat(15_000), actionCount: 1, incomplete: true, sendMessage: true },
-    { label: 'serialized JSON escaping', text: '\u0001'.repeat(60_000), actionCount: 1, incomplete: true },
+    { answer: 'The requested update is complete.', snapshot: true },
+    { answer: 'Which session should I open?', snapshot: false },
+    { answer: 'The tool could not complete that request.', snapshot: true },
+    { answer: '', snapshot: false },
+  ])('speaks only the terminal native answer after tools ($answer, snapshot=$snapshot)', async ({ answer, snapshot }) => {
+    let releaseProvider!: () => void;
+    const providerDone = new Promise<void>(resolve => { releaseProvider = resolve; });
+    let provisionalPublished = false;
+    const runtime = createDeterministicBackend('native-tool-speech', {
+      async onSend(request, publish) {
+        const turnId = request.delivery.turnId;
+        for (const [index, text] of ['I will inspect the available sessions. ', 'I will now open the requested session. '].entries()) {
+          const messageId = `provisional-${index}`;
+          publish({ kind: 'message-delta', turnId, channel: 'assistant', messageId, text });
+          // The native SDK commits the same message before publishing its tools.
+          publish({ kind: 'transcript-message-committed', turnId, role: 'assistant', messageId, text });
+          publish({ kind: 'tool-call', turnId, toolCallId: `call-${index}`, toolName: 'native-tool', input: {} });
+          publish({ kind: 'tool-result', turnId, toolCallId: `call-${index}`, output: { ok: true } });
+        }
+        if (answer) {
+          publish({ kind: 'message-delta', turnId, channel: 'assistant', messageId: 'terminal-answer', text: answer });
+          if (snapshot) publish({ kind: 'transcript-message-committed', turnId, role: 'assistant', messageId: 'terminal-answer', text: answer });
+        }
+        provisionalPublished = true;
+        await providerDone;
+        publish({ kind: 'turn-complete', turnId });
+      },
+    });
+    const manager = new VoiceAgentManager({ createBackend: () => runtime });
+    const started = await manager.start({
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    });
+    try {
+      const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'open it' });
+      await vi.waitFor(() => expect(provisionalPublished).toBe(true));
+      expect((await manager.readTurnStream({ voiceAgentId: started.voiceAgentId, streamId: stream.streamId, cursor: 0 })).events).toEqual([]);
+      releaseProvider();
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+      expect(events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'speech_segment'
+        ? [event.output.text] : []).join('')).toBe(answer);
+      expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'side_effect')).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: answer } });
+    } finally {
+      releaseProvider();
+      await manager.dispose();
+    }
+  });
+
+  it('surfaces native retry progress while waiting and preserves the eventual typed failure', async () => {
+    let releaseProvider!: () => void;
+    const providerDone = new Promise<void>(resolve => { releaseProvider = resolve; });
+    const failureCause = { code: 'codex_app_server_turn_failed', phase: 'turn',
+      failureReason: 'unclassified_provider_error', httpStatus: 429 };
+    const runtime = createDeterministicBackend('retrying-native-turn', {
+      async onSend(request, publish) {
+        const turnId = request.delivery.turnId;
+        publish({ kind: 'turn-progress', turnId, retry: { attempt: 1, reason: 'rate_limited' } });
+        publish({ kind: 'turn-progress', turnId, retry: { attempt: 2, reason: 'rate_limited' } });
+        publish({ kind: 'turn-progress', turnId: 'foreign-turn' });
+        await providerDone;
+        publish({ kind: 'turn-progress', turnId });
+        for (let index = 0; index < 20; index++) publish({ kind: 'turn-progress', turnId });
+        publish({ kind: 'turn-failed', turnId, diagnostic: { code: 'provider_error', severity: 'error',
+          details: { failureCause } } });
+      },
+    });
+    const manager = new VoiceAgentManager({ createBackend: () => runtime });
+    const started = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+      idleTtlSeconds: 60, initialContext: 'CTX' });
+    try {
+      const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'hello' });
+      await vi.waitFor(async () => {
+        const read = await manager.readTurnStream({ voiceAgentId: started.voiceAgentId, streamId: stream.streamId, cursor: 0 });
+        expect(read.done).toBe(false);
+        expect(read.events).toEqual(expect.arrayContaining([
+          expect.objectContaining({ t: 'voice_output', output: expect.objectContaining({ kind: 'display_status', text: 'status.retryingExternally' }) }),
+        ]));
+      });
+      releaseProvider();
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+      expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'display_status')
+        .map(event => event.t === 'voice_output' && event.output.kind === 'display_status' ? event.output.text : null))
+        .toEqual(['status.retryingExternally', 'status.working']);
+      expect(events.at(-1)).toMatchObject({ t: 'error', errorCode: 'provider_error', runtimeIssueV1: { failureCause } });
+    } finally {
+      releaseProvider();
+      await manager.dispose();
+    }
+  });
+
+  it.each([undefined, 'final_answer'] as const)('withholds native text with phase %s after a provider failure', async phase => {
+    const failureCause = {
+      code: 'codex_app_server_turn_failed', phase: 'turn',
+      failureReason: 'unclassified_provider_error', httpStatus: 429,
+      providerErrorMessage: 'exceeded retry limit, last status: 429 Too Many Requests; Bearer [REDACTED]',
+    };
+    const runtime = createDeterministicBackend('failed-native-speech', {
+      onSend(request, publish) {
+        const turnId = request.delivery.turnId;
+        publish({ kind: 'message-delta', turnId, channel: 'assistant',
+          text: 'The update is complete.', ...(phase ? { phase } : {}) });
+        publish({ kind: 'turn-failed', turnId, diagnostic: { code: 'provider_error', severity: 'error', message: 'Provider failed', details: { failureCause } } });
+      },
+    });
+    const manager = new VoiceAgentManager({ createBackend: () => runtime });
+    const started = await manager.start({
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    });
+    try {
+      const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'inspect it' });
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+      expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'speech_segment')).toEqual([]);
+      expect(events.at(-1)).toMatchObject({ t: 'error', errorCode: 'provider_error', runtimeIssueV1: { failureCause } });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('withholds pre-call native Action narration from semantic speech and the final Voice reply', async () => {
+    const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
+      responseText: 'I will send that to the session now.',
+      functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Please investigate.' } }],
+    }], { functionTools }) });
+    const started = await manager.start({
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'default',
+      idleTtlSeconds: 60, initialContext: 'CTX',
+    });
+    try {
+      let persistedText: string | undefined;
+      const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'send it',
+        onTurnFinal: text => { persistedText = text; } });
+      const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+      let output = createVoiceAgentOutputTurnV1(stream.streamId);
+      const speech: string[] = [];
+      for (const event of events) {
+        if (event.t !== 'voice_output') continue;
+        const accepted = ingestVoiceAgentOutputEventV1(output, event.output);
+        output = accepted.state;
+        speech.push(...accepted.effects.flatMap(effect => effect.kind === 'speak' ? [effect.text] : []));
+      }
+      expect(speech).toEqual([]);
+      expect(persistedText).toBe('');
+      expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'side_effect')).toHaveLength(0);
+      expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: '' } });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it.each([
+    { label: 'multilingual bytes beyond the retired payload quota', text: '你好🙂'.repeat(15_000), actionCount: 0, incomplete: false },
+    { label: 'multilingual text beyond the final wire envelope', text: '你好🙂'.repeat(25_000), actionCount: 0, incomplete: true },
+    { label: 'serialized JSON escaping', text: '\u0001'.repeat(60_000), actionCount: 0, incomplete: false },
     { label: 'valid action event overhead', text: 'word '.repeat(9_000), actionCount: 230, incomplete: false },
-    { label: 'action event overflow', text: 'word '.repeat(9_000), actionCount: 300, incomplete: true },
-    { label: 'valid near-boundary ASCII', text: 'word '.repeat(12_800), actionCount: 1, incomplete: false },
-  ])('keeps $label inside the Protocol budget including actions and the repeated terminal final', async ({ text, actionCount, incomplete, sendMessage }) => {
-    const action = sendMessage
-      ? { t: 'sendSessionMessage', args: { message: 'Do X.' } }
-      : { t: 'teleportVoiceAgentToSessionRoot', args: { sessionId: 's1' } };
-    const block = `<voice_actions>${JSON.stringify({ actions: Array.from({ length: actionCount }, () => action) })}</voice_actions>`;
+    { label: 'action events beyond the retired cumulative quota', text: 'word '.repeat(9_000), actionCount: 300, incomplete: false },
+    { label: 'valid near-boundary ASCII', text: 'word '.repeat(12_800), actionCount: 0, incomplete: false },
+  ])('preserves $label within the receiving wire envelope', async ({ text, actionCount, incomplete }) => {
+    const action = { t: 'teleportVoiceAgentToSessionRoot', args: { sessionId: 's1' } };
     const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
     let sequence = 0;
     const publish = (event: AgentSessionRuntimeEvent) => { for (const listener of listeners) listener(event); };
     // Only the external Agent SDK is a fixture; factory, host runtime, Voice and Protocol owners are real.
-    const runtime: AgentRuntime = { sessions: { async open() { return {
+    const runtime: AgentRuntime = { sessions: { async open(openRequest) { return {
+      functionToolsDelivered: Boolean(openRequest.functionTools),
       watch(listener) { listeners.add(listener); return { dispose() { listeners.delete(listener); } }; },
       async send(request) {
         const base = { sessionId: 'session-parent', emittedAtMs: 1 };
         const turnId = request.delivery.turnId;
         publish({ ...base, sequence: sequence++, kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
         publish({ ...base, sequence: sequence++, kind: 'turn-start', turnId, startedBy: 'host' });
-        for (const delta of [text, block]) {
-          publish({ ...base, sequence: sequence++, kind: 'message-delta', turnId, channel: 'assistant', text: delta });
+        publish({ ...base, sequence: sequence++, kind: 'message-delta', turnId, channel: 'assistant', text });
+        for (let index = 0; index < actionCount; index += 1) {
+          const tool = openRequest.functionTools?.[0];
+          if (!tool) throw new Error('Voice native function was not delivered to the Agent SDK');
+          await tool.call(action, { callId: `wire-action:${index}` });
         }
         publish({ ...base, sequence: sequence++, kind: 'turn-complete', turnId });
         return { status: 'admitted' as const };
       },
       async dispose() { listeners.clear(); },
     }; } } };
-    const manager = new VoiceAgentManager({ createRuntime: ({ modelId }) => createVoiceSessionRuntimeThroughNativeFactory({
-      runtime, modelId, capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    const manager = new VoiceAgentManager({ createRuntime: ({ modelId, functionTools }) => createVoiceSessionRuntimeThroughNativeFactory({
+      runtime, modelId, functionTools, capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
     }) });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -3063,14 +3784,12 @@ describe('VoiceAgentManager', () => {
     });
     let persistedText = '';
     const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'hello', onTurnFinal: (value) => { persistedText = value; } });
-    await vi.waitFor(async () => {
-      const page = await manager.readTurnStream({ voiceAgentId: started.voiceAgentId, streamId: stream.streamId, cursor: 0, maxEvents: 1 });
-      expect(page.terminalEvent).toBeDefined();
-    });
+    await vi.waitFor(() => expect(manager.isTurnInFlight(started.voiceAgentId)).toBe(false));
     const firstPage = await manager.readTurnStream({ voiceAgentId: started.voiceAgentId, streamId: stream.streamId, cursor: 0, maxEvents: 1 });
-    expect(firstPage.done).toBe(false);
+    expect(firstPage.done).toBe(actionCount > 0);
     expect(firstPage.terminalEvent).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: persistedText } });
-    const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId, maxEvents: 256 });
+    const events = firstPage.done ? firstPage.events : await readVoiceAgentTurnStreamUntilDone({ manager,
+      voiceAgentId: started.voiceAgentId, streamId: stream.streamId, maxEvents: 256 });
     let state = createVoiceAgentOutputTurnV1(stream.streamId);
     let spokenText = '';
     let finalText: string | undefined;
@@ -3084,15 +3803,16 @@ describe('VoiceAgentManager', () => {
     expect(state.terminal).toBe('final');
     expect(finalText).toBe(persistedText);
     expect(finalText?.startsWith(spokenText.trimEnd())).toBe(true);
-    expect(spokenText.length).toBeGreaterThan(text.length / 4);
+    if (actionCount === 0) expect(spokenText.length).toBeGreaterThan(text.length / 4);
+    else expect(spokenText).toBe('');
     expect(text.startsWith(spokenText)).toBe(true);
     expect(spokenText).not.toMatch(/[\uD800-\uDBFF]$/u);
     expect(finalText?.endsWith(VOICE_OUTPUT_INCOMPLETE_TEXT)).toBe(incomplete);
     expect(events.some((event) => event.t === 'error')).toBe(false);
     if (!incomplete) {
-      expect(spokenText).toBe(text);
-      expect(finalText).toBe(text.trimEnd());
-      expect(events.filter((event) => event.t === 'voice_output' && event.output.kind === 'side_effect')).toHaveLength(actionCount);
+      expect(spokenText).toBe(actionCount > 0 ? '' : text);
+      expect(finalText).toBe(actionCount > 0 ? '' : text.trimEnd());
+      expect(events.filter((event) => event.t === 'voice_output' && event.output.kind === 'side_effect')).toHaveLength(0);
     }
   });
 
@@ -3125,20 +3845,15 @@ describe('VoiceAgentManager', () => {
     expect(events.some((event) => event.t === 'voice_output' && event.output.kind === 'turn_final')).toBe(true);
   });
 
-  it('filters voice action blocks out of streamed deltas and normalizes sendSessionMessage preambles', async () => {
-
-    const actionJson = JSON.stringify({ actions: [{ t: 'sendSessionMessage', args: { message: 'Do X.' } }] });
-    const chatBackend = createMultiDeltaBackend('chat', [
-      'Hello.',
-      '\n\n<voice_actions>\n',
-      actionJson,
-      '\n</voice_actions>',
-    ]);
+  it('keeps sendSessionMessage Action turns silent while preserving the canonical effect', async () => {
     const commitBackend = createDeterministicBackend('commit');
 
-    const createBackend: BackendFactory = ({ modelId }) => {
+    const createBackend: BackendFactory = ({ modelId, functionTools }) => {
       if (modelId === 'commit-model') return commitBackend;
-      return chatBackend;
+      expect(functionTools, 'one native Voice discovery envelope at the Agent boundary').toHaveLength(1);
+      return createPromptCaptureBackend([{ responseText: 'Hello.',
+        functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Do X.' } }],
+      }], { functionTools });
     };
 
     const manager = new VoiceAgentManager({ createBackend });
@@ -3159,30 +3874,26 @@ describe('VoiceAgentManager', () => {
       maxEvents: 64,
     });
 
-    const deltaText = events
-      .filter((e) => e.t === 'voice_output' && (e as any).output?.kind === 'speech_segment')
-      .map((e) => (e as any).output.text)
-      .join('');
-    expect(deltaText).toContain('Hello.');
-    expect(deltaText).not.toContain('<voice_actions>');
+    const deltaText = events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'speech_segment'
+      ? [event.output.text] : []).join('');
+    expect(deltaText).toBe('');
 
-    const final = events.find((e) => e.t === 'voice_output' && (e as any).output?.kind === 'turn_final') as any;
-    const effect = events.find((e) => e.t === 'voice_output' && (e as any).output?.kind === 'side_effect') as any;
-    expect(final.output.text).toBe('I sent that to the coding assistant and am waiting for its update.');
-    expect(effect.output.action.t).toBe('sendSessionMessage');
+    expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: '' } });
+    expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'side_effect'))
+      .toEqual([]);
+    await manager.dispose();
   });
 
-  it('extracts inline canonical voice action blocks from streamed assistant text', async () => {
-
-    const chatBackend = createMultiDeltaBackend('chat', [
-      'Calling the teleport action for that session now. <voice_actions> {"actions":[{"t":"ui.voice_agent.teleport","args":{"sessionId":"s1"}}]} </voice_actions>',
-    ]);
+  it('delivers a second native Action on the same conversation without replaying the first', async () => {
     const commitBackend = createDeterministicBackend('commit');
 
-    const createBackend: BackendFactory = ({ modelId }) => {
+    const createBackend = vi.fn<BackendFactory>(({ modelId, functionTools }) => {
       if (modelId === 'commit-model') return commitBackend;
-      return chatBackend;
-    };
+      return createPromptCaptureBackend([
+        { responseText: 'Opening the first Session.', functionCalls: [{ t: 'ui.voice_agent.teleport', args: { sessionId: 's1' } }] },
+        { responseText: 'Opening the second Session.', functionCalls: [{ t: 'ui.voice_agent.teleport', args: { sessionId: 's2' } }] },
+      ], { functionTools });
+    });
 
     const manager = new VoiceAgentManager({ createBackend });
     const started = await manager.start({
@@ -3194,25 +3905,20 @@ describe('VoiceAgentManager', () => {
       initialContext: 'CTX',
     });
 
-    const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'teleport now' });
-    const events = await readVoiceAgentTurnStreamUntilDone({
-      manager,
-      voiceAgentId: started.voiceAgentId,
-      streamId: stream.streamId,
-      maxEvents: 64,
-    });
-
-    const deltaText = events
-      .filter((e) => e.t === 'voice_output' && (e as any).output?.kind === 'speech_segment')
-      .map((e) => (e as any).output.text)
-      .join('');
-    expect(deltaText).toContain('Calling the teleport action for that session now.');
-    expect(deltaText).not.toContain('<voice_actions>');
-
-    const final = events.find((e) => e.t === 'voice_output' && (e as any).output?.kind === 'turn_final') as any;
-    const effect = events.find((e) => e.t === 'voice_output' && (e as any).output?.kind === 'side_effect') as any;
-    expect(final.output.text).toBe('Calling the teleport action for that session now.');
-    expect(effect.output.action).toEqual({ t: 'teleportVoiceAgentToSessionRoot', args: { sessionId: 's1' } });
+    try {
+      for (const sessionId of ['s1', 's2']) {
+        const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: `open ${sessionId}` });
+        const events = await readVoiceAgentTurnStreamUntilDone({ manager,
+          voiceAgentId: started.voiceAgentId, streamId: stream.streamId, maxEvents: 64 });
+        expect(events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'speech_segment'
+          ? [event.output.text] : [])).toEqual([]);
+        expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: { kind: 'turn_final', text: '' } });
+        const effects = events.flatMap(event => event.t === 'voice_output' && event.output.kind === 'side_effect'
+          ? [event.output] : []);
+        expect(effects).toEqual([]);
+      }
+      expect(createBackend).toHaveBeenCalledTimes(1);
+    } finally { await manager.dispose(); }
   });
 
   it('rejects a second stream start while a stream turn is still in-flight', async () => {
@@ -3468,11 +4174,48 @@ describe('VoiceAgentManager', () => {
     expect(backend.prompts[1]).not.toContain('Initial context:');
   });
 
-  it('strips malformed action markup from the welcome response', async () => {
-    const backend = createPromptCaptureBackend([{
-      responseText: 'Hello!\n<voice_actions>\n{"actions": [',
-    }]);
-    const manager = new VoiceAgentManager({ createBackend: () => backend });
+  it.each([false, true])('returns typed native repair facts and admits a corrected global request (streaming=%s)', async streaming => {
+    let turns = 0;
+    const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createDeterministicBackend('native-repair', {
+      functionTools,
+      async onSend(request, publish, tools) {
+        if (turns++ > 0) {
+          publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'Paris.' });
+          publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+          return;
+        }
+        const invalid = await tools[0].call({ t: 'sendSessionMessage', args: { sessionId: null, message: 'private content' } });
+        expect(invalid).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
+          issues: expect.arrayContaining([expect.objectContaining({ path: ['sessionId'], expected: 'string' })]),
+        } });
+        expect(JSON.stringify(invalid)).not.toContain('private content');
+        await expect(tools[0].call({ t: 'sendSessionMessage', args: { message: 'Repaired request' } }, { callId: 'repaired-request' }))
+          .resolves.toMatchObject({ ok: false, errorCode: 'action_transport_unavailable' });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      },
+    }) });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, contextSessionId: null,
+        chatModelId: 'chat-model', commitModelId: 'commit-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: 'Global Voice without a target Session',
+      });
+      if (!streaming) {
+        await expect(manager.sendTurn({ voiceAgentId, userText: 'Send my request' })).resolves.toEqual({ assistantText: '' });
+      } else {
+        const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Send my request' });
+        const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId });
+        expect(events.filter(event => event.t === 'voice_output' && event.output.kind === 'side_effect')).toEqual([]);
+      }
+      await expect(manager.sendTurn({ voiceAgentId, userText: 'Capital of France?' })).resolves.toEqual({ assistantText: 'Paris.' });
+    } finally { await manager.dispose(); }
+  });
+
+  it('reports invalid structured welcome Action fields without exposing queued narration', async () => {
+    const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
+      responseText: 'Hello! I will send that now.',
+      functionCalls: [{ t: 'sendSessionMessage', args: { message: 123 } }],
+    }], { functionTools }) });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
       chatModelId: 'chat-model',
@@ -3482,8 +4225,97 @@ describe('VoiceAgentManager', () => {
       initialContext: 'CTX',
     });
 
-    await expect(manager.welcome({ voiceAgentId: started.voiceAgentId }))
-      .resolves.toEqual({ assistantText: 'Hello!' });
+    try {
+      const result = await manager.welcome({ voiceAgentId: started.voiceAgentId });
+      expect(result.assistantText).not.toContain('sendSessionMessage');
+      expect(result.assistantText).not.toContain('Invalid input');
+      expect(result.assistantText).not.toContain('I will send that now.');
+    } finally { await manager.dispose(); }
+  });
+
+  it('speaks a plain refusal for malformed native Brief input without validator diagnostics or side effects', async () => {
+    // The restart131 Codex rollout emitted this exact carrier twice for "Brief me".
+    // A built-in Inbox read is not a contributed plugin Action.
+    const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
+      responseText: 'Here is your Brief.',
+      functionCalls: [{ t: 'invokeAction', args: { action: { pluginId: 'happier', localId: 'inbox.get' }, input: {} } }],
+    }], { functionTools }) });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        chatModelId: 'chat-model', commitModelId: 'commit-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: 'CTX',
+      });
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Brief me' });
+      const events: VoiceAgentTurnStreamEvent[] = [];
+      let cursor = 0;
+      for (;;) {
+        const read = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+        events.push(...read.events);
+        if (read.done) break;
+        cursor = read.nextCursor;
+      }
+      let output = createVoiceAgentOutputTurnV1(streamId);
+      const spoken: string[] = [];
+      for (const event of events) {
+        if (event.t !== 'voice_output') continue;
+        expect(event.output.kind).not.toBe('side_effect');
+        const next = ingestVoiceAgentOutputEventV1(output, event.output);
+        output = next.state;
+        for (const effect of next.effects) if (effect.kind === 'speak') spoken.push(effect.text);
+      }
+      expect(spoken.join(' ')).toContain("couldn't run");
+      expect(spoken.join(' ')).not.toMatch(/invokeAction|args|Invalid input|Here is your Brief/);
+    } finally { await manager.dispose(); }
+  });
+
+  it.each([false, true])('settles invalid structured creation fields as failure without a side effect (streaming=%s)', async streaming => {
+    const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
+      responseText: 'Creating the Session now.',
+      functionCalls: [{ t: 'spawnSession', args: {
+        executionTarget: { serverId: 'voice-home', machineId: 'machine-1' },
+        directory: { kind: 'path', path: 123 },
+      } }],
+    }], { functionTools }) });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat-model', commitModelId: 'commit-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: 'CTX',
+      });
+      if (!streaming) {
+        const result = await manager.sendTurn({ voiceAgentId, userText: 'Create a Session.' });
+        expect(result.assistantText).toContain("couldn't run");
+        expect(result.assistantText).not.toContain('directory.path');
+        expect(result.assistantText).not.toContain('Creating the Session now.');
+        return;
+      }
+      const { streamId } = await manager.startTurnStream({ voiceAgentId, userText: 'Create a Session.' });
+      const events: VoiceAgentTurnStreamEvent[] = [];
+      let cursor = 0;
+      for (;;) {
+        const read = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+        events.push(...read.events);
+        if (read.done) break;
+        cursor = read.nextCursor;
+      }
+      expect(events).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ t: 'voice_output', output: expect.objectContaining({ kind: 'side_effect' }) }),
+      ]));
+      expect(events.at(-1)).toMatchObject({ t: 'voice_output', output: {
+        kind: 'turn_final', text: expect.stringContaining("couldn't run"),
+      } });
+      let output = createVoiceAgentOutputTurnV1(streamId);
+      const spoken: string[] = [];
+      for (const event of events) {
+        if (event.t !== 'voice_output') continue;
+        const next = ingestVoiceAgentOutputEventV1(output, event.output);
+        output = next.state;
+        for (const effect of next.effects) if (effect.kind === 'speak') spoken.push(effect.text);
+      }
+      expect(spoken.join(' ')).not.toContain('directory.path');
+      expect(spoken.join(' ')).not.toContain('Creating the Session now.');
+    } finally { await manager.dispose(); }
   });
 
   it('reuses the chat backend for commits when commitIsolation is false and commitModelId matches chatModelId', async () => {
@@ -3561,6 +4393,7 @@ describe('VoiceAgentManager', () => {
         ...args,
         sessionMetadata: { profileId: 'bound-profile' },
         accountEntries: [],
+        projectEntries: [],
         profileEntries: [{ id: 'persona', enabled: true, placement: 'system_append', required: true,
           ref: { kind: 'doc', artifactId: 'persona' } }],
         readArtifactHeader: async () => ({ header: { v: 1, kind: 'prompt_doc.v2', title: 'Persona' } }),
@@ -3606,6 +4439,7 @@ describe('VoiceAgentManager', () => {
     const manager = new VoiceAgentManager({
       createRuntime: () => backend,
       resolvePromptPreparation: async args => await resolveCliVoicePromptPreparation({ ...args,
+        projectEntries: [],
         sessionMetadata: { work: { memoryEnabled, promptStack: [{ id: 'persona', enabled: true, placement: 'system_append',
           ref: { kind: 'doc', artifactId: 'persona' } }] } },
         readArtifact: async () => ({ id: 'persona', header: { v: 1, kind: 'prompt_doc.v2', title: 'Persona' },
@@ -3631,12 +4465,17 @@ describe('VoiceAgentManager', () => {
   });
 
   it.each(['turn', 'stream'] as const)('reads current instruction content again before a %s and keeps unchanged text seeded', async (carrier) => {
-    const backend = createPromptCaptureBackend([
-      { responseText: 'READY' }, { responseText: 'first' }, { responseText: 'second' },
-    ]);
+    const nativeOpens: AgentSessionOpenRequest[] = [];
+    let backend!: ReturnType<typeof createDeterministicBackend>;
     let markdown = 'Current admitted instruction';
     const manager = new VoiceAgentManager({
-      createRuntime: () => backend,
+      createRuntime: ({ functionTools }) => {
+        backend = createDeterministicBackend('prompt-cost', {
+          functionTools,
+          onOpen: request => { nativeOpens.push(request); },
+        });
+        return backend;
+      },
       resolvePromptPreparation: createInstructionBlocksResolver(async () => markdown),
     });
     try {
@@ -3647,7 +4486,7 @@ describe('VoiceAgentManager', () => {
         idleTtlSeconds: 60, initialContext: 'CTX', bootstrapMode: 'ready_handshake',
       });
       await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'first' });
-      expect(backend.prompts[1]).not.toContain('Current admitted instruction');
+      expect(backend.getSeenPrompts()[1]).not.toContain('Current admitted instruction');
       markdown = 'Edited admitted instruction';
       if (carrier === 'turn') {
         await manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'second' });
@@ -3655,14 +4494,30 @@ describe('VoiceAgentManager', () => {
         const stream = await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'second' });
         await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
       }
-      expect(backend.prompts[2]).toContain('Edited admitted instruction');
-      expect(backend.prompts[2]).not.toContain('Current admitted instruction');
+      const prompts = backend.getSeenPrompts();
+      expect(prompts[2]).toContain('Edited admitted instruction');
+      expect(prompts[2]).not.toContain('Current admitted instruction');
+      expect(prompts).toHaveLength(3);
+      expect(nativeOpens).toHaveLength(1);
+      const functionTools = nativeOpens[0]!.functionTools ?? [];
+      expect(functionTools).toHaveLength(1);
+      const promptBytes = prompts.map(prompt => Buffer.byteLength(prompt, 'utf8'));
+      expect(promptBytes[1]).toBeLessThan(promptBytes[0]!);
+      expect(promptBytes[1]).toBeLessThan(promptBytes[2]!);
+      // Constructed final SDK-boundary payloads, not live/provider token usage.
+      // JSON serialization omits executable callbacks; no prompt/tool text is logged.
+      console.log(JSON.stringify({ contract: 'Voice final input cost', carrier,
+        fixture: 'READY bootstrap; unchanged instruction; edited instruction',
+        promptBytes: { fresh: promptBytes[0], warm: promptBytes[1], reseeded: promptBytes[2] },
+        nativeOpenCount: nativeOpens.length, functionToolCount: functionTools.length,
+        functionToolAdvertisementBytes: Buffer.byteLength(JSON.stringify(functionTools), 'utf8'),
+      }));
     } finally {
       await manager.dispose();
     }
   });
 
-  it('does not install or dispatch a fresh instruction read after the voice instance stops', async () => {
+  it.each(['stream', 'welcome'] as const)('does not dispatch pending %s preparation after the voice instance stops', async carrier => {
     const backend = createPromptCaptureBackend([{ responseText: 'unused' }]);
     let completeRead!: () => void;
     const pendingRead = new Promise<void>((resolve) => { completeRead = resolve; });
@@ -3681,11 +4536,15 @@ describe('VoiceAgentManager', () => {
         contextSessionId: 'admitted-target', chatModelId: 'chat-model', commitModelId: 'commit-model',
         permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: 'CTX',
       });
-      await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'hello' });
+      const welcome = carrier === 'welcome'
+        ? applyTestVoiceRunAction(manager, started.voiceAgentId, { actionId: 'voice_agent.welcome' })
+        : null;
+      if (!welcome) await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'hello' });
       await vi.waitFor(() => expect(reads).toBe(2));
       const stopped = manager.stop({ voiceAgentId: started.voiceAgentId });
       completeRead();
       await stopped;
+      if (welcome) await expect(welcome).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
       expect(backend.prompts).toEqual([]);
     } finally {
       completeRead();
@@ -3720,19 +4579,22 @@ describe('VoiceAgentManager', () => {
     try {
       const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
         chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
-      const run: ExecutionRunState = { runId: voiceAgentId, callId: 'call', sidechainId: 'sidechain', sessionId: 'control', depth: 0,
-        intent: 'voice_agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude', instructions: '',
-        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 0 };
-      const controller: ExecutionRunController = { kind: 'voice_agent', controllerOccurrenceId: 'occurrence', voiceAgentId,
-        cancelled: false, lastMarkerWriteAtMs: 0, terminalPromise: Promise.resolve(), resolveTerminal: () => {},
-        transcript: { persistenceMode: 'ephemeral', epoch: 1 }, externalStreamIdByInternal: new Map(), internalStreamIdByExternal: new Map(),
-        pendingTranscriptTurnByExternalStreamId: new Map(), terminalReadByExternalStreamId: new Map(), readInFlightByExternalStreamId: new Map() };
-      const result = await applyExecutionRunAction({ runId: voiceAgentId,
-        params: { actionId: 'voice_agent.welcome', input: { welcomeText } }, runs: new Map([[voiceAgentId, run]]),
-        controllers: new Map([[voiceAgentId, controller]]), voiceAgentManager: manager, parentProvider: 'claude',
-        startRun: async () => { throw new Error('Welcome must not start another Run'); } });
+      const result = await applyTestVoiceRunAction(manager, voiceAgentId, { actionId: 'voice_agent.welcome', input: { welcomeText } });
       expect(result).toMatchObject({ ok: true });
       expect(backend.prompts[0]).toContain(`exactly this message:\n${welcomeText}\n\nThen, wait`);
+    } finally { await manager.dispose(); }
+  });
+
+  it('keeps an untyped Voice Action failure generic', async () => {
+    const manager = new VoiceAgentManager({ createRuntime: () => createPromptCaptureBackend([{ responseText: 'hello' }]) });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
+      const result = await applyTestVoiceRunAction(manager, voiceAgentId, { actionId: 'voice_agent.welcome' }, () => {
+        throw new Error('Internal welcome failure');
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_failed' });
+      expect(result).not.toHaveProperty('details');
     } finally { await manager.dispose(); }
   });
 
@@ -3849,49 +4711,48 @@ describe('VoiceAgentManager', () => {
     expect(backend.prompts[0]).toContain('Voice stack block');
   });
 
-  it('passes an explicit bounded timeout to non-bootstrap voice waits', async () => {
+  it.each(['welcome', 'turn', 'commit', 'stream'] as const)('lets a %s complete beyond the former 120-second turn cutoff', async (operation) => {
     vi.useFakeTimers();
-    let deadline: number | undefined;
-    const schedule = globalThis.setTimeout;
-    const clock = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
-      if (delay === 45_000) deadline = Date.now() + delay;
-      return schedule(callback, delay, ...args);
+    let complete: (() => void) | undefined;
+    const backend = createDeterministicBackend(`long-${operation}`, { onSend(request, publish) {
+      complete = () => {
+        publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'Completed after the wait.' });
+        publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
+      };
+    } });
+    const manager = new VoiceAgentManager({
+      createRuntime: () => backend,
+      resolvePromptPreparation: async () => ({ systemAppendBlocks: [], memoryRecallGuidanceEnabled: false, disabledActionIds: [] }),
     });
     try {
-      for (const operation of ['welcome', 'turn', 'commit'] as const) {
-        deadline = undefined;
-        const backend = createDeterministicBackend(`response-timeout-${operation}`, { onSend() {} });
-        const manager = new VoiceAgentManager({ createRuntime: () => backend, responseTimeoutMs: 45_000 });
-        try {
-          const started = await manager.start({
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      chatModelId: 'chat-model',
-      commitModelId: 'chat-model',
-      permissionIntent: 'read-only',
-      idleTtlSeconds: 60,
-      initialContext: 'CTX',
-          });
-          let settled = false;
-          const work = operation === 'welcome'
-            ? manager.welcome({ voiceAgentId: started.voiceAgentId, welcomeText: 'hi' })
-            : operation === 'turn'
-              ? manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'hello' })
-              : manager.commit({ voiceAgentId: started.voiceAgentId, maxChars: 10_000 });
-          void work.then(() => { settled = true; }, () => { settled = true; });
-          await vi.waitFor(() => expect(backend.getSeenPrompts()).toHaveLength(1));
-          await vi.advanceTimersByTimeAsync(0);
-          if (deadline === undefined) throw new Error('Voice completion deadline was not armed');
-          await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
-          expect(settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          expect(settled).toBe(true);
-          await expect(work).rejects.toBeInstanceOf(Error);
-        } finally {
-          await manager.dispose();
-        }
+      const started = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat-model', commitModelId: 'chat-model', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: 'CTX',
+      });
+      const stream = operation === 'stream'
+        ? await manager.startTurnStream({ voiceAgentId: started.voiceAgentId, userText: 'hello' }) : null;
+      const work = stream ? null : operation === 'welcome'
+        ? manager.welcome({ voiceAgentId: started.voiceAgentId, welcomeText: 'hi' })
+        : operation === 'turn'
+          ? manager.sendTurn({ voiceAgentId: started.voiceAgentId, userText: 'hello' })
+          : manager.commit({ voiceAgentId: started.voiceAgentId });
+      let settled = false;
+      void work?.then(() => { settled = true; }, () => { settled = true; });
+      await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+      await vi.advanceTimersByTimeAsync(120_001);
+      complete!();
+      if (stream) {
+        const events = await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId: started.voiceAgentId, streamId: stream.streamId });
+        expect(events.some(event => event.t === 'error')).toBe(false);
+        expect(events).toContainEqual(expect.objectContaining({ t: 'voice_output', output: expect.objectContaining({ kind: 'turn_final', text: 'Completed after the wait.' }) }));
+      } else {
+        expect(settled).toBe(false);
+        await expect(work).resolves.toEqual(operation === 'commit'
+          ? { commitText: 'Completed after the wait.' } : { assistantText: 'Completed after the wait.' });
       }
     } finally {
-      clock.mockRestore();
+      await manager.dispose();
       vi.useRealTimers();
     }
   });

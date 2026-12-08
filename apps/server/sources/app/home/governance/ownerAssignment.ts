@@ -67,7 +67,7 @@ export async function claimHomeOwnerInTx(
     // because the fanout would otherwise see the owner this transaction just
     // created and mark it a second time.
     await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: "self" });
-    await publishHomeGovernanceChangedInTx(tx, { excludeAccountIds: [target.accountId] });
+    await publishHomeGovernanceChangedInTx(tx, { facet: "roster", excludeAccountIds: [target.accountId] });
     return { status: "claimed", ownerAccountId: target.accountId };
 }
 

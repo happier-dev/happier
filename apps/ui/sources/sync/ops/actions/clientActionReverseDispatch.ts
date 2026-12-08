@@ -1,35 +1,69 @@
 import {
     UiActionDispatchRequestV1Schema,
     parseClientActionDispatchResult,
+    withoutClientActionInput,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, requiresRequesterAppReview } from '@happier-dev/protocol/actions/actionSpecs';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectKnownAccountAuthorityRetirementReceipt } from '@happier-dev/protocol/actions/accountAuthorityRetirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createDefaultActionExecutor } from './defaultActionExecutor';
+import { createActionConfirmationPresenter } from './actionConfirmationPresenter';
+import {
+    createLazyDefaultActionExecutor as createDefaultActionExecutor,
+    withDefaultActionExecuteContext,
+} from './lazyDefaultActionExecutor';
+import type { InboundMachineRpcContext } from '@/sync/api/session/apiSocket';
 
-/** Only the server-authenticated exact Machine may enter this admitted continuation. */
+/** The server authenticates the App or exact Machine continuing its admitted Action. */
 export function createUiClientActionReverseHandler(binding: Readonly<{
     serverId: string;
     accountId: string;
+    /** Existing Machine carrier for the admitted continuation. */
+    machineId?: string;
     isCurrent(): boolean;
-    canExecute?(): boolean;
+    canExecute?(sessionId?: string): boolean;
 }>) {
     const failure = (errorCode: string) => ({ v: 1 as const, execution: { ok: false as const, errorCode, error: errorCode } });
-    return async (raw: unknown, context?: Readonly<{ signal: AbortSignal }>) => {
+    return async (raw: unknown, context?: InboundMachineRpcContext) => {
         const request = UiActionDispatchRequestV1Schema.safeParse(raw);
         if (!request.success) return failure('invalid_action_input');
-        if (!binding.isCurrent() || binding.canExecute?.() === false || !context || context.signal.aborted) return failure('target_unavailable');
+        if (!binding.isCurrent() || binding.canExecute?.(request.data.sessionId) === false || !context || context.signal.aborted) return failure('target_unavailable');
         const { actionId, input, context: admitted } = request.data;
         const spec = getActionSpec(actionId);
         const readOnly = spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none';
-        const executor = createDefaultActionExecutor({ admittedClientActionId: actionId });
+        const parentRequestId = admitted.actionRequestId;
+        const accepted: { effect?: () => Promise<void> } = {};
+        const executor = createDefaultActionExecutor({ admittedClientActionId: actionId,
+            ...(context.afterResponse ? { afterClientActionResponse: effect => { accepted.effect = effect; } } : {}),
+            ...(binding.machineId && parentRequestId
+                ? { admittedClientActionParent: { machineId: binding.machineId, requestId: parentRequestId } } : {}) });
         try {
-            const execution = await executor.execute(actionId, input, {
+            const invocation = {
                 ...admitted,
                 serverId: binding.serverId,
                 expectedAccountId: binding.accountId,
                 signal: context.signal,
-            });
+            };
+            const execution = spec.approvalPolicy?.requesterAppReview
+                ? await (async () => {
+                    const personAtCli = admitted.surface === 'cli' && isPresentUserHostInvocation(admitted);
+                    if (!requiresRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface)
+                        || (admitted.authority !== 'account_automation' && !personAtCli) || admitted.externalActionCredential) {
+                        return failure('admission_unavailable').execution;
+                    }
+                    // The Machine can propose an exact input. Only a press on the
+                    // requester's captured App can originate the reviewed effects.
+                    const ownInvocation = { surface: 'ui' as const, serverId: binding.serverId,
+                        expectedAccountId: binding.accountId, signal: context.signal };
+                    const reviewedInput = withoutClientActionInput(input);
+                    return await withDefaultActionExecuteContext(undefined, ownInvocation, async (ownExecutor, account) => {
+                        const local = { ...ownInvocation, runtimeAccountId: account.accountId, serverIdentityId: account.serverIdentityId };
+                        const confirmed = await createActionConfirmationPresenter(account)({ actionId, input: reviewedInput, context: local });
+                        if (context.signal.aborted || !binding.isCurrent()) return failure('cancelled').execution;
+                        return confirmed ? ownExecutor.executeConfirmed(actionId, reviewedInput, local)
+                            : failure('approval_canceled').execution;
+                    }, actionId);
+                })() : await executor.execute(actionId, input, invocation);
             // Retirement cannot disclose the old Account's data. Only a declared,
             // validated self-retirement keeps its already-known status-only receipt.
             let safeExecution = execution;
@@ -41,6 +75,7 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                 safeExecution = receipt;
             }
             const result = parseClientActionDispatchResult(actionId, { v: 1, execution: safeExecution });
+            if (result?.ok && accepted.effect) context.afterResponse?.(accepted.effect);
             return result ? { v: 1 as const, execution: result } : failure('invalid_action_output');
         } catch (error) {
             // Preserve the known receipt classification, but don't erase the

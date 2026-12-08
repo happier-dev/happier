@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
@@ -14,6 +14,9 @@ export type SessionReadBatchRequestV1 = {
   includeSnapshot: boolean;
   includeTurns?: boolean;
   includeMessages: boolean;
+  latestMessageOnly?: true;
+  /** Positional forward frontier for each Session in a messages-only batch. */
+  messageAfterSeqs?: number[];
 };
 
 /** The application HTTP body limit owns request size; there is no competing id cap. */
@@ -25,10 +28,18 @@ export const SessionReadBatchRequestV1Schema: z.ZodMiniType<SessionReadBatchRequ
   /** Omission keeps the full snapshot contract; context-only readers explicitly omit turns. */
   includeTurns: z.optional(z.boolean()),
   includeMessages: z._default(z.boolean(), false),
+  latestMessageOnly: z.optional(z.literal(true)),
+  messageAfterSeqs: z.optional(z.array(z.number().check(z.int(), z.minimum(0)))),
 }).check(z.refine(value => value.includeSnapshot || value.includeMessages, {
   message: 'At least one Session read part is required',
 })).check(z.refine(value => value.includeTurns !== true || value.includeSnapshot, {
   message: 'Session turns require a snapshot demand',
+})).check(z.refine(value => !value.latestMessageOnly || (value.includeMessages && !value.includeSnapshot), {
+  message: 'Latest-message demand requires a messages-only batch',
+})).check(z.refine(value => value.messageAfterSeqs === undefined || (value.includeMessages && !value.includeSnapshot
+  && !value.latestMessageOnly && value.messageAfterSeqs.length === value.sessionIds.length
+  && new Set(value.sessionIds).size === value.sessionIds.length), {
+  message: 'Forward message demand requires one frontier per Session in a messages-only batch',
 })).check(z.refine(value => value.underSessionId === undefined
   || (value.includeSnapshot && value.includeTurns === false && !value.includeMessages), {
   message: 'Managed-subtree demand requires snapshot-only reads without turns',
@@ -37,6 +48,17 @@ type SessionReadFailureV1 = {
   status: 400 | 401 | 403 | 404 | 409 | 426 | 429 | 500 | 503;
   body: { error: string; code?: string } | AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1;
 };
+
+/** Read the Home's structured cause while excluding human-readable error text. */
+export function readSessionReadBatchFailureCodeV1(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  if ('code' in body && typeof body.code === 'string') return body.code;
+  if ('error' in body && typeof body.error === 'string' && /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(body.error)) {
+    return body.error;
+  }
+  return undefined;
+}
+
 const SessionReadFailureV1Schema: z.ZodMiniType<SessionReadFailureV1> = lazyZodSchema(() => z.strictObject({
   status: z.union([z.literal(400), z.literal(401), z.literal(403), z.literal(404),
     z.literal(409), z.literal(426), z.literal(429), z.literal(500), z.literal(503)]),
@@ -51,10 +73,10 @@ export type SessionReadBatchDetailV1 = { status: 200; body: V2SessionByIdRespons
 export type SessionReadBatchTurnsV1 = { status: 200; body: SessionTurnsProjectionV1 } | SessionReadFailureV1;
 export type SessionReadBatchMessagesV1 = { status: 200; body: SessionMessagesPageV1 } | SessionReadFailureV1;
 
-export const SessionReadBatchDetailV1Schema: z.ZodMiniType<SessionReadBatchDetailV1> = lazyZodSchema(() => z.union([
+export const SessionReadBatchDetailV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal(200), body: V2SessionByIdResponseSchema }),
   SessionReadFailureV1Schema,
-]));
+])) satisfies z.ZodMiniType<SessionReadBatchDetailV1>;
 export const SessionReadBatchTurnsV1Schema: z.ZodMiniType<SessionReadBatchTurnsV1> = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal(200), body: SessionTurnsProjectionV1Schema }),
   SessionReadFailureV1Schema,
@@ -73,12 +95,21 @@ export type SessionReadBatchResultV1 = {
 export type SessionReadBatchResponseV1 = { results: SessionReadBatchResultV1[] };
 
 /** Components retain single-read admission failures; clients open their normal envelopes. */
-export const SessionReadBatchResultV1Schema: z.ZodMiniType<SessionReadBatchResultV1> = lazyZodSchema(() => z.strictObject({
+// Bound declaration emission while preserving object identity for safeExtend consumers.
+export const SessionReadBatchResultV1Schema: z.ZodMiniObject<{
+  sessionId: z.ZodMiniString<string>;
+  detail: z.ZodMiniOptional<typeof SessionReadBatchDetailV1Schema>;
+  turns: z.ZodMiniOptional<typeof SessionReadBatchTurnsV1Schema>;
+  messages: z.ZodMiniOptional<typeof SessionReadBatchMessagesV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   detail: z.optional(SessionReadBatchDetailV1Schema),
   turns: z.optional(SessionReadBatchTurnsV1Schema),
   messages: z.optional(SessionReadBatchMessagesV1Schema),
-}));
-export const SessionReadBatchResponseV1Schema: z.ZodMiniType<SessionReadBatchResponseV1> = lazyZodSchema(() => z.strictObject({
+})) satisfies z.ZodMiniType<SessionReadBatchResultV1>;
+export const SessionReadBatchResponseV1Schema: z.ZodMiniObject<{
+  results: z.ZodMiniArray<typeof SessionReadBatchResultV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   results: z.array(SessionReadBatchResultV1Schema),
-}));
+})) satisfies z.ZodMiniType<SessionReadBatchResponseV1>;
+

@@ -5,13 +5,22 @@ export { McpServerCatalogMutationV1Schema, McpServerCatalogSnapshotV1Schema } fr
 export type { McpServerCatalogMutationV1, McpServerCatalogSnapshotV1, McpServerCatalogUnavailableReasonV1, McpServerCatalogSourceCleanupV1,
   McpServerCatalogScopeV1, McpServerCatalogMutationResponseV1 } from "./catalogSchemasV1.js";
 import type { AccountScopedCryptoMaterial } from '../../crypto/accountScopedCipher.js';
+import { resolveCatalogRowInitializationV1 } from '../../account/settings/catalogRowInitialization.js';
 import { projectStoredMcpServerCatalogV1, openMcpServerCatalogContentV1, type McpServerCatalogV1, type McpServerCatalogRowReadResponseV1, type McpServerCatalogRowMutationResponseV1, McpServerCatalogV1Schema } from './serverRowsV1.js';
-import { isMcpPluginItemIdV1, type McpServersSettingsV1 } from './settingsV1.js';
+import { isMcpPluginItemIdV1, McpServerCatalogEntryV1Schema, type McpServersSettingsV1 } from './settingsV1.js';
 import { applyReachRulesChangeV1, resolveCreateReachV1, type ReachRulesWriteContextV1 } from '../../reach/reachRulesChangeV1.js';
 export type McpServerCatalogWriteContextV1 = ReachRulesWriteContextV1 & Readonly<{ pluginItemIds?: readonly string[] }>;
 
 export { listMcpServerCatalogSavedSecretRefsV1, rewriteMcpServerCatalogSavedSecretRefsV1,
   remapMcpServerCatalogSavedSecretReferencesV1 } from './serverRowsV1.js';
+
+/** Catalog-authored imports and copies share one collision-free name vocabulary. */
+export function uniqueMcpServerNameV1(baseName: string, servers: readonly Readonly<{ name: string }>[]): string {
+  const names = new Set(servers.map(server => server.name));
+  let name = baseName;
+  for (let index = 2; names.has(name) || !McpServerCatalogEntryV1Schema.shape.name.safeParse(name).success; index += 1) name = `${baseName}_${index}`;
+  return name;
+}
 
 
 /** Definitions and their bindings share one validation and one durable row CAS. */
@@ -57,16 +66,32 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
     const serverIds = [...new Set(change.serverIds)];
     if (change.change.kind === 'replace' && serverIds.length !== 1) throw new Error('replace_needs_one_item');
     const ids = new Set(serverIds);
+    const existingServerIds = new Set(catalog.servers.map(server => server.id));
+    const bindingsByServer = new Map<string, McpServerCatalogV1['bindings'][number][]>();
+    const untouchedBindings: McpServerCatalogV1['bindings'][number][] = [];
+    for (const rule of catalog.bindings) {
+      const { serverId } = rule;
+      if (ids.has(serverId)) {
+        let list = bindingsByServer.get(serverId);
+        if (!list) { list = []; bindingsByServer.set(serverId, list); }
+        list.push(rule);
+      } else {
+        untouchedBindings.push(rule);
+      }
+    }
     const next = serverIds.flatMap(serverId => {
-      if (!catalog.servers.some(server => server.id === serverId) && !admittedPluginItem(serverId)) throw new Error(`Server not found: ${serverId}`);
-      return applyReachRulesChangeV1(catalog.bindings.filter(rule => rule.serverId === serverId), change.change, ctx).map(rule => ({ ...rule, serverId }));
+      if (!existingServerIds.has(serverId) && !admittedPluginItem(serverId)) throw new Error(`Server not found: ${serverId}`);
+      return applyReachRulesChangeV1(bindingsByServer.get(serverId) ?? [], change.change, ctx).map(rule => ({ ...rule, serverId }));
     });
-    return McpServerCatalogV1Schema.parse({ ...catalog, bindings: [...catalog.bindings.filter(rule => !ids.has(rule.serverId)), ...next] });
+    return McpServerCatalogV1Schema.parse({ ...catalog, bindings: [...untouchedBindings, ...next] });
   }
   if (change.kind === 'tools-snapshot') {
     const server = catalog.servers.find(entry => entry.id === change.serverId && !isMcpPluginItemIdV1(entry.id));
     if (!server && !admittedPluginItem(change.serverId)) throw new Error(`Server not found: ${change.serverId}`);
-    if (server) return applyMcpServerCatalogMutationV1(catalog, { kind: 'server-update', entry: { ...server, toolsSnapshot: change.snapshot } }, ctx);
+    if (server) return McpServerCatalogV1Schema.parse({ ...catalog,
+      servers: catalog.servers.map(entry => entry.id === server.id ? { ...entry, toolsSnapshot: change.snapshot,
+        updatedAt: Math.max(entry.updatedAt, ctx?.nowMs ?? 0, entry.updatedAt + 1) } : entry),
+    });
     return McpServerCatalogV1Schema.parse({ ...catalog, pluginServers: { ...catalog.pluginServers,
       [change.serverId]: { ...catalog.pluginServers?.[change.serverId], toolsSnapshot: change.snapshot },
     } });
@@ -80,7 +105,10 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
       if (setting === 'inherit') overrides.delete(name);
       else overrides.set(name, setting);
     }
-    const tools = { default: change.settings.default ?? settings?.tools?.default ?? 'ask', overrides: Object.fromEntries(overrides) };
+    const loading = change.settings.loading ?? settings?.tools?.loading;
+    const tools = { default: change.settings.default ?? settings?.tools?.default ?? 'ask', overrides: Object.fromEntries(overrides),
+      ...(loading === undefined ? {} : { loading }),
+    };
     if (!server) return McpServerCatalogV1Schema.parse({ ...catalog,
       pluginServers: { ...catalog.pluginServers, [change.serverId]: { ...settings, tools } } });
     return McpServerCatalogV1Schema.parse({ ...catalog,
@@ -116,16 +144,34 @@ export async function commitMcpServerCatalogMutationV1(input: Readonly<{
   writeCatalog(value: Readonly<{ catalog: McpServerCatalogV1; expectedRevision: number }>): Promise<McpServerCatalogRowMutationResponseV1>;
 }>): Promise<McpServerCatalogMutationResponseV1> {
   let catalog: McpServerCatalogV1;
-  let change: McpServerCatalogMutationV1;
   try {
-    change = McpServerCatalogMutationV1Schema.parse(input.change);
-    catalog = applyMcpServerCatalogMutationV1(input.catalog, change, input.ctx);
+    catalog = applyMcpServerCatalogMutationV1(input.catalog, input.change, input.ctx);
   } catch (error) {
     throw Object.assign(new Error('MCP catalog mutation is invalid'), { code: 'invalid-mutation', cause: error });
   }
-  const rulesFor = (value: McpServerCatalogV1, serverId: string) => value.bindings.filter(rule => rule.serverId === serverId).map(({ serverId: _serverId, ...rule }) => rule);
-  const items = change.kind === 'rules-change' ? [...new Set(change.serverIds)].map(serverId => ({ serverId,
-    rules: rulesFor(catalog, serverId), previous: rulesFor(input.catalog, serverId) })) : undefined;
+  const items = input.change.kind === 'rules-change' ? (() => {
+    const serverIds = [...new Set(input.change.serverIds)];
+    const idSet = new Set(serverIds);
+    const nextByServer = new Map<string, Array<Omit<McpServerCatalogV1['bindings'][number], 'serverId'>>>();
+    const prevByServer = new Map<string, Array<Omit<McpServerCatalogV1['bindings'][number], 'serverId'>>>();
+    for (const { serverId, ...rule } of catalog.bindings) {
+      if (!idSet.has(serverId)) continue;
+      let list = nextByServer.get(serverId);
+      if (!list) { list = []; nextByServer.set(serverId, list); }
+      list.push(rule);
+    }
+    for (const { serverId, ...rule } of input.catalog.bindings) {
+      if (!idSet.has(serverId)) continue;
+      let list = prevByServer.get(serverId);
+      if (!list) { list = []; prevByServer.set(serverId, list); }
+      list.push(rule);
+    }
+    return serverIds.map(serverId => ({
+      serverId,
+      rules: nextByServer.get(serverId) ?? [],
+      previous: prevByServer.get(serverId) ?? [],
+    }));
+  })() : undefined;
   const result = await input.writeCatalog({ catalog, expectedRevision: input.revision });
   return result.status === 'updated' && items ? { ...result, items } : result;
 }
@@ -243,10 +289,15 @@ export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServe
       if (typeof source.raw.mcpServersStrictMode !== 'boolean') return { status: 'unavailable', reason: 'source-version-conflict' };
     }
     if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-    let receipt: McpServerCatalogRowMutationResponseV1 | undefined;
-    try { receipt = await transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version }); }
-    catch { /* A lost receipt needs actual authority readback, not another initialization. */ }
-    catalog = await readDestination(input);
+    const initialized = await resolveCatalogRowInitializationV1({
+      initialize: () => transfer.initializeCatalog({ catalog: retained.catalog, expectedRevision: 'absent', sourceSettingsVersion: source.version }),
+      onUpdated: revision => ({ status: 'ready' as const, catalog: retained.catalog, authority: 'active' as const, revision, diagnostics: [] as const }),
+      reread: () => readDestination(input),
+      isAborted: () => Boolean(input.signal?.aborted),
+      onAborted: () => ({ status: 'unavailable' as const, reason: 'cancelled' as const }),
+    });
+    catalog = initialized.value;
+    const receipt = initialized.receipt;
     if (catalog.status === 'absent') return { status: 'unavailable', reason: receipt?.status === 'settings-conflict' ? 'source-version-conflict' : 'authority-not-confirmed' };
     if (catalog.status !== 'ready') return catalog;
     await input.onReadyBeforeCleanup?.(catalog);
@@ -260,12 +311,11 @@ export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServe
   const raw = { ...policy.raw };
   delete raw.mcpServersSettingsV1;
   if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'cancelled' } };
-  if (Object.hasOwn(source.raw, 'mcpServersSettingsV1')) {
-    try {
-      const result = await transfer.replaceSource({ raw, expectedVersion: source.version });
-      if (result.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: result.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
-    } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' } }; }
-  }
+  if (!Object.hasOwn(source.raw, 'mcpServersSettingsV1')) return { ...catalog, cleanup: { status: 'complete' } };
+  try {
+    const result = await transfer.replaceSource({ raw, expectedVersion: source.version });
+    if (result.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: result.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
+  } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' } }; }
   // This runs after source cleanup so its newly-created previous snapshot is
   // sanitized too. The shared history owner rechecks typed destination proof.
   if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { it } from 'vitest';
 
 // This composes the complete daemon in a separate cold source-loader process.
-it('leaves archive and HTML parser graphs unloaded until demand in a fresh daemon composition', async () => {
+it('loads optional archive, HTML, Machine Security and Railpack code on first demand', async () => {
     const privateHome = await mkdtemp(join(tmpdir(), 'happier-idle-daemon-graph-'));
     try {
         await promisify(execFile)(process.execPath, [

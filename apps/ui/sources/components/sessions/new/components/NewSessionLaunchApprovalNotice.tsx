@@ -9,16 +9,18 @@ export type NewSessionLaunchApprovalNoticeState = Readonly<{
     onOpen: () => void;
 }>;
 
-/** Sits where a launch failure would, above the composer that still holds the draft. */
+/** Explains what waits on the draft that still holds the launch. */
 export function NewSessionLaunchApprovalNotice(props: Readonly<{
     approval: NewSessionLaunchApprovalNoticeState | null | undefined;
+    presentation?: 'banner' | 'line';
 }>): React.ReactElement | null {
     if (!props.approval) return null;
     return (
         <ActionApprovalPendingNotice
             testID="new-session-launch-approval"
-            presentation="banner"
-            message={props.approval.summary ?? t('newSession.launchApprovalTitle')}
+            presentation={props.presentation ?? 'banner'}
+            message={props.presentation === 'line' ? t('approvals.waitingForYou') : props.approval.summary ?? t('newSession.launchApprovalTitle')}
+            summary={props.presentation === 'line' ? props.approval.summary : undefined}
             description={t('newSession.launchApprovalBody')}
             onOpenApproval={props.approval.onOpen}
         />

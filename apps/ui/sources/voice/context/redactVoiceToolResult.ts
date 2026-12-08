@@ -1,8 +1,17 @@
-import { redactVoicePathLikeData } from '@/voice/shared/redactVoicePathLikeData';
+import { SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
+import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1, SessionAwarenessProjectionV1Schema, type SessionOperationalReasonV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionActivityCompatibilityResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiHostApiErrorCodeV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { ActionAutomationNoticeV1Schema, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { VoiceAttemptFailureKindSchema, VoiceAttemptRecoveryActionSchema } from '@happier-dev/protocol/voice/attemptPresentation';
+import { ConnectedServiceCredentialHealthStatusV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import {
   isInventoryPrivacyVoiceToolName,
   isRecentMessagesPrivacyVoiceToolName,
@@ -29,9 +38,10 @@ export type VoiceToolResultRedactionPrefs = Readonly<{
  * reach the provider. The human-summary resolver treats `title ?? label ?? name` as equivalent
  * session-summary text, so the raw-channel key-set mirrors that title-equivalent set — otherwise a
  * tool result carrying a session under a `label`/`name` key would survive `shareSessionSummary=false`
- * on the raw `VOICE_TOOL_RESULTS_JSON` channel (X-L2).
+ * on the raw `VOICE_TOOL_RESULTS_JSON` channel (X-L2). Retained human summaries
+ * follow the same rule when sharing is withdrawn before delivery.
  */
-const SESSION_SUMMARY_KEYS: ReadonlySet<string> = new Set(['title', 'label', 'name', 'currentWork']);
+const SESSION_SUMMARY_KEYS: ReadonlySet<string> = new Set(['title', 'label', 'name', 'currentWork', 'summary']);
 
 /**
  * Current-UI presentation is admitted and privacy-qualified by the current
@@ -40,13 +50,58 @@ const SESSION_SUMMARY_KEYS: ReadonlySet<string> = new Set(['title', 'label', 'na
  * the unrelated session-summary preference. Keep this classification at the
  * one result-redaction owner. Admitted inventory labels name Agents/models,
  * rather than Sessions, and follow the independent inventory permission.
- * Other tools still treat these keys as session-summary aliases.
+ * Settings and Action declarations also carry catalog labels, never Session
+ * summaries. Projected Account request presentation follows its independent
+ * request-sharing permission. Other tools treat these keys as session summaries.
  */
 const CURRENT_UI_CONTEXT_READ_TOOL_NAME = String(
   getActionSpec('ui.current_context.read').bindings?.voiceClientToolName ?? '',
 ).trim();
-const AGENT_CATALOG_LABEL_TOOL_NAMES: ReadonlySet<string> = new Set(
-  (['agents.backends.list', 'agents.models.list'] as const).flatMap(id => [
+const SPAWN_SESSION_TOOL_NAME = getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1).bindings?.voiceClientToolName;
+const WORKFLOW_RUN_START_TOOL_NAME = getActionSpec(WORKFLOW_RUN_START_ACTION_ID_V1).bindings?.voiceClientToolName;
+const MODEL_LIST_ACTION_ID = 'agents.models.list';
+const MODEL_LIST_TOOL_NAME = getActionSpec(MODEL_LIST_ACTION_ID).bindings?.voiceClientToolName;
+const OPTIONS_ACTION_ID = 'action.options.resolve';
+const OPTIONS_TOOL_NAME = getActionSpec(OPTIONS_ACTION_ID).bindings?.voiceClientToolName;
+const CONNECTED_SERVICES_TOOL_NAME = getActionSpec(SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1).bindings?.voiceClientToolName;
+
+// Options can delegate to an inventory producer even though the lookup Action
+// itself also serves static and non-inventory choices.
+const MODEL_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
+  'agents.models.available',
+  'teams.credential_models.available',
+]);
+const CONNECTED_SERVICES_OPTIONS_SOURCE_ID = 'sessions.spawn.connected_services.available';
+const INVENTORY_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
+  ...MODEL_OPTIONS_SOURCE_IDS,
+  'agents.backends.enabled',
+  'agents.config_options.available',
+  'agents.session_modes.available',
+  'execution.backends.enabled',
+  'host-input:machine',
+  'host-input:workspace',
+  'machines.volumes.available',
+  'review.engines.available',
+  CONNECTED_SERVICES_OPTIONS_SOURCE_ID,
+  SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID,
+  'sessions.spawn.capabilities.preview',
+  'sessions.spawn.machines.available',
+  'sessions.spawn.mcp_servers.preview',
+  'sessions.spawn.paths.recent',
+  'sessions.spawn.profiles.available',
+  'sessions.spawn.servers.available',
+  'usage.filters.machines',
+  'usage.filters.projects',
+]);
+
+const SETTINGS_LIST_TOOL_NAME = String(getActionSpec(SETTINGS_LIST_ACTION_ID_V1).bindings?.voiceClientToolName ?? '').trim();
+const DECLARATION_LABEL_TOOL_NAMES: ReadonlySet<string> = new Set(
+  (['agents.backends.list', 'settings.list'] as const).flatMap(id => [
+    id, getActionSpec(id).bindings?.voiceClientToolName ?? '',
+  ]).filter(Boolean),
+);
+const ACTION_CATALOG_TOOL_NAMES: ReadonlySet<string> = new Set(
+  (['action.spec.search', 'action.spec.get'] as const).flatMap(id => [
     id, getActionSpec(id).bindings?.voiceClientToolName ?? '',
   ]).filter(Boolean),
 );
@@ -200,6 +255,8 @@ function redactVoiceToolResultValueWithClassification(
   value: unknown,
   prefs: VoiceToolResultRedactionPrefs,
   preservePresentationLabels: boolean,
+  preserveSchemaFieldPaths = false,
+  catalogMetadata?: 'settingsDeclarations',
 ): unknown {
   const resolvedPrefs: VoiceToolResultRedactionPrefs = {
     shareFilePaths: prefs?.shareFilePaths === true,
@@ -207,13 +264,13 @@ function redactVoiceToolResultValueWithClassification(
     sharePermissionRequests: prefs?.sharePermissionRequests === true,
   };
   const stripped = stripGatedKeys(value, resolvedPrefs, 0, preservePresentationLabels);
-  return resolvedPrefs.shareFilePaths ? stripped : redactVoicePathLikeData(stripped);
+  return resolvedPrefs.shareFilePaths ? stripped : redactVoicePathLikeData(stripped, {
+    preserveSchemaFieldPaths, catalogMetadata,
+  });
 }
 
-function projectActionResultForProvider(value: unknown): Readonly<{
-  ok: boolean;
-  errorCode?: string;
-  errorMessage?: string;
+function projectActionResultForProvider(value: unknown): Readonly<{ ok: true }> | Readonly<{
+  ok: false; errorCode: string; errorMessage: string;
 }> {
   const result = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>>
@@ -246,11 +303,16 @@ function projectAccountRequestForProvider(value: unknown): unknown {
   const record = value as Readonly<Record<string, unknown>>;
   const request = record.request;
   if (!request || typeof request !== 'object' || Array.isArray(request)) return value;
-  const { status, actionId, summary } = request as Readonly<Record<string, unknown>>;
+  const { status, actionId, qualifiedActionId, summary } = request as Readonly<Record<string, unknown>>;
   // Request sharing admits its presentation and state. Voice still forces
   // raw tool-argument redaction, including previews and stored effect results.
-  return { ...record, request: { status, actionId, summary } };
+  return { ...record, request: { status, summary,
+    ...(actionId === undefined ? {} : { actionId }),
+    ...(qualifiedActionId === undefined ? {} : { qualifiedActionId }),
+  } };
 }
+
+const voicePrivacyRefusalMessage = 'Current Voice privacy settings withhold the data this tool needs. Tell the person why the tool cannot complete the request. Do not retry.';
 
 export function isVoiceToolResultBlockedByPrivacy(
   toolName: string,
@@ -262,6 +324,148 @@ export function isVoiceToolResultBlockedByPrivacy(
   return false;
 }
 
+function readResultRecord(value: unknown): Readonly<Record<string, unknown>> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : {};
+}
+
+function isSpeakableLabel(label: unknown, prefs: VoiceToolResultRedactionPrefs): label is string {
+  // A scrubbed label is not a usable retry operand. Omit it rather than reading back a path token.
+  return typeof label === 'string' && label.trim().length > 0
+    && (prefs.shareFilePaths === true || redactVoicePathLikeString(label) === label);
+}
+
+function projectModelChoices(value: unknown, prefs: VoiceToolResultRedactionPrefs) {
+  if (prefs.shareDeviceInventory !== true || !Array.isArray(value)) return [];
+  const options = value.flatMap(option => {
+    const parsed = ActionInputOptionSchema.safeParse(option);
+    return parsed.success ? [parsed.data] : [];
+  });
+  // Local effect custody retains the provider projection and projects again
+  // at delivery, where the person may have withdrawn file-path sharing.
+  const choices = options.length > 0 ? projectSpokenSpawnModelChoices(options) : value.flatMap(option => {
+    const { label, needsModelPicker, ...privateFields } = readResultRecord(option);
+    if (typeof label !== 'string' || Object.keys(privateFields).length > 0) return [];
+    return [needsModelPicker === true ? { label, needsModelPicker: true as const } : { label }];
+  });
+  return choices.filter(({ label }) => isSpeakableLabel(label, prefs));
+}
+
+function projectModelPaging(result: Readonly<Record<string, unknown>>) {
+  const hasMore = typeof result.nextCursor === 'string' && result.nextCursor.length > 0
+    ? true
+    : result.hasMore;
+  const totalCount = result.totalCount;
+  return {
+    ...(typeof hasMore === 'boolean' ? { hasMore } : {}),
+    ...(typeof totalCount === 'number' && Number.isSafeInteger(totalCount) && totalCount >= 0 ? { totalCount } : {}),
+  };
+}
+
+function projectConnectedServiceLabel(label: unknown, id: string, prefs: VoiceToolResultRedactionPrefs) {
+  return isSpeakableLabel(label, prefs) && label !== id && !label.includes('@') ? { label } : {};
+}
+
+function projectConnectedServicesList(value: unknown, prefs: VoiceToolResultRedactionPrefs): unknown {
+  const result = readResultRecord(value);
+  if (result.ok === false) {
+    const code = result.errorCode;
+    if (code === 'unknown_agent' || code === 'action_home_not_found') {
+      return projectActionFailureForAgentV1({ ok: false, errorCode: code, error: code }, {
+        actionId: SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
+      });
+    }
+    const hostCode = PluginUiHostApiErrorCodeV1Schema.safeParse(code);
+    const errorCode = hostCode.success ? hostCode.data : 'action_failed';
+    return { ok: false, errorCode, error: errorCode };
+  }
+  const supportedServiceIds = Array.isArray(result.supportedServiceIds)
+    ? result.supportedServiceIds.filter((id): id is string => typeof id === 'string' && !id.includes('@'))
+    : [];
+  // The existing launch resolver still requires a qualified profile or group
+  // selector. Membership, provider identity, and other presentation fields
+  // are irrelevant to that selection.
+  const projectOptions = (options: unknown, idKey: 'profileId' | 'groupId') => {
+    const byService = readResultRecord(options);
+    return Object.fromEntries(supportedServiceIds.flatMap(serviceId => {
+      const rows = byService[serviceId];
+      if (!Array.isArray(rows)) return [];
+      return [[serviceId, rows.flatMap(row => {
+        const record = readResultRecord(row);
+        const id = record[idKey];
+        if (typeof id !== 'string' || !id || id.includes('@')
+          || (prefs.shareFilePaths !== true && redactVoicePathLikeString(id) !== id)) return [];
+        const status = record.status;
+        const knownStatus = idKey === 'profileId'
+          ? status === 'unsupported_kind' || ConnectedServiceCredentialHealthStatusV1Schema.safeParse(status).success
+          : status === 'ready' || status === 'needs_members' || status === 'exhausted';
+        return [{
+          [idKey]: id,
+          ...projectConnectedServiceLabel(record.label, id, prefs),
+          ...(knownStatus ? { status } : {}),
+        }];
+      })]];
+    }));
+  };
+  return {
+    ...(result.ok === true ? { ok: true } : {}),
+    supportedServiceIds,
+    profileOptionsByServiceId: projectOptions(result.profileOptionsByServiceId, 'profileId'),
+    groupOptionsByServiceId: projectOptions(result.groupOptionsByServiceId, 'groupId'),
+  };
+}
+
+function projectModelList(value: unknown, prefs: VoiceToolResultRedactionPrefs): unknown {
+  const result = readResultRecord(value);
+  if (result.ok === false) {
+    const errorCode = typeof result.errorCode === 'string' ? result.errorCode : 'action_failed';
+    return redactVoiceToolResultValue({ ok: false, errorCode, error: errorCode }, prefs);
+  }
+  const status = result.ok === true ? { ok: true } : {};
+  if (result.source === 'auto' || result.source === 'explicit') {
+    return { ...status, source: result.source,
+      ...(isSpeakableLabel(result.title, prefs) ? { title: result.title } : {}) };
+  }
+  const labels = (rows: unknown, key: 'label' | 'title') => Array.isArray(rows) ? rows.flatMap(row => {
+    const label = readResultRecord(row)[key];
+    return isSpeakableLabel(label, prefs) ? [{ [key]: label }] : [];
+  }) : [];
+  const catalog = readResultRecord(result.scmDiffSummaryCatalog);
+  return {
+    ...status,
+    items: labels(result.items, 'label'),
+    ...projectModelPaging(result),
+    ...(result.scmDiffSummaryCatalog === undefined ? {} : {
+      scmDiffSummaryCatalog: { profiles: labels(catalog.profiles, 'title'), automaticProfiles: labels(catalog.automaticProfiles, 'title'),
+        ...(catalog.unavailableReason === 'account_metadata_unavailable' ? { unavailableReason: catalog.unavailableReason } : {}) },
+    }),
+    ...(result.source === 'preflight' || result.source === 'static' || result.source === 'dynamic' || result.source === 'unavailable'
+      ? { source: result.source } : {}),
+    ...(typeof result.supportsFreeform === 'boolean' ? { supportsFreeform: result.supportsFreeform } : {}),
+    ...(result.unavailable === true ? { unavailable: true } : {}),
+    ...(result.refreshError === true ? { refreshError: true } : {}),
+  };
+}
+
+/** Voice status carries person-facing failure copy. The provider only needs closed recovery facts. */
+function projectVoiceAttemptForProvider(value: unknown): unknown {
+  const result = readResultRecord(value);
+  const voice = readResultRecord(result.voice);
+  if (voice.presentation === undefined) return value;
+
+  const presentation = readResultRecord(voice.presentation);
+  const kind = VoiceAttemptFailureKindSchema.safeParse(presentation.failureKind);
+  const action = VoiceAttemptRecoveryActionSchema.safeParse(readResultRecord(presentation.recovery).action);
+  const controls = [
+    'attemptId', 'surfaceState', 'live', 'muted', 'canStart', 'canStop', 'canMute',
+    'canCommitInput', 'canDismissFailedAttempt', 'canDismissEnded',
+  ] as const;
+  return { ...result, voice: { ...voice, presentation: {
+    ...Object.fromEntries(controls.filter(key => presentation[key] !== undefined).map(key => [key, presentation[key]])),
+    failureKind: kind.success ? kind.data : null,
+    recovery: action.success ? { action: action.data } : null,
+  } } };
+}
+
 export function redactVoiceToolResultForProvider(
   toolName: string,
   value: unknown,
@@ -271,16 +475,88 @@ export function redactVoiceToolResultForProvider(
     return {
       ok: false,
       errorCode: 'privacy_disabled',
-      errorMessage: 'privacy_disabled',
+      errorMessage: voicePrivacyRefusalMessage,
     };
   }
   if (ACTION_RESULT_TOOL_NAMES.has(toolName)) {
     return projectActionResultForProvider(value);
   }
+  let resultRecord = readResultRecord(value);
+  const workflowStart = toolName === WORKFLOW_RUN_START_TOOL_NAME || toolName === WORKFLOW_RUN_START_ACTION_ID_V1;
+  if (resultRecord.ok === false && (resultRecord.errorCode === 'action_disabled'
+    || workflowStart && resultRecord.errorCode === 'invalid_input')) {
+    const key = typeof resultRecord.error === 'string' ? 'error' : 'errorMessage';
+    const error = resultRecord[key];
+    const projected = projectActionFailureForAgentV1({
+      ok: false, errorCode: resultRecord.errorCode,
+      error: typeof error === 'string' ? error : resultRecord.errorCode, details: resultRecord.details,
+    }, { actionId: workflowStart ? WORKFLOW_RUN_START_ACTION_ID_V1 : undefined });
+    if (projected.error !== error) {
+      resultRecord = { ...resultRecord, [key]: projected.error };
+      value = resultRecord;
+    }
+  }
+  if (Object.hasOwn(resultRecord, 'voiceApprovalGuidance')) {
+    const { voiceApprovalGuidance, ...body } = resultRecord;
+    const guidance = readVoiceApprovalGuidance(voiceApprovalGuidance);
+    value = guidance && body.ok === true ? { ...body, voiceApprovalGuidance: guidance } : body;
+  }
+  const optionsLookup = toolName === OPTIONS_TOOL_NAME || toolName === OPTIONS_ACTION_ID;
+  if (optionsLookup || toolName === SPAWN_SESSION_TOOL_NAME || toolName === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+    const result = readResultRecord(value);
+    const { errorCode } = result;
+    // Direct delivery uses errorMessage and wrapped Actions use error. Both
+    // carry the same failure code and details; neither error string is allowed out.
+    if (result.ok === false && (errorCode === 'provider_model_ambiguous' || errorCode === 'provider_model_not_found')) {
+      return { ok: false, errorCode, error: errorCode, details: {
+        candidates: projectModelChoices(readResultRecord(result.details).candidates, prefs),
+      } };
+    }
+    if (optionsLookup) {
+      const { optionsSourceId } = result;
+      const source = typeof optionsSourceId === 'string' ? optionsSourceId : '';
+      const spawnModelField = result.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && result.fieldPath === 'modelSelection';
+      if (prefs?.shareDeviceInventory !== true && (INVENTORY_OPTIONS_SOURCE_IDS.has(source) || spawnModelField)) {
+        return { ok: false, errorCode: 'privacy_disabled', errorMessage: voicePrivacyRefusalMessage };
+      }
+      const modelSource = MODEL_OPTIONS_SOURCE_IDS.has(source);
+      if (modelSource || spawnModelField) {
+        return {
+          ...(result.ok === true ? { ok: true } : {}),
+          ...(modelSource ? { optionsSourceId } : { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, fieldPath: 'modelSelection' }),
+          options: projectModelChoices(result.options, prefs),
+          ...projectModelPaging(result),
+        };
+      }
+      if (source === CONNECTED_SERVICES_OPTIONS_SOURCE_ID) {
+        // This producer flattens a profile into a selector and may use the
+        // provider email as the option label when no authored label exists.
+        return {
+          ...(result.ok === true ? { ok: true } : {}),
+          optionsSourceId: source,
+          options: Array.isArray(result.options) ? result.options.flatMap(option => {
+            const { value, label } = readResultRecord(option);
+            if (typeof value !== 'string' || value.includes('@')) return [];
+            const fallbackLabel = value.replace(':profile:', ':');
+            return [{ value, ...projectConnectedServiceLabel(label, fallbackLabel, prefs) }];
+          }) : [],
+        };
+      }
+    }
+  }
+  if (toolName === CONNECTED_SERVICES_TOOL_NAME || toolName === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1) {
+    return projectConnectedServicesList(value, prefs);
+  }
+  if (toolName === MODEL_LIST_TOOL_NAME || toolName === MODEL_LIST_ACTION_ID) {
+    return projectModelList(value, prefs);
+  }
   return redactVoiceToolResultValueWithClassification(
-    ACCOUNT_REQUEST_READ_TOOL_NAMES.has(toolName) ? projectAccountRequestForProvider(value) : value,
+    ACCOUNT_REQUEST_READ_TOOL_NAMES.has(toolName) ? projectAccountRequestForProvider(value) : projectVoiceAttemptForProvider(value),
     prefs,
-    toolName === CURRENT_UI_CONTEXT_READ_TOOL_NAME || AGENT_CATALOG_LABEL_TOOL_NAMES.has(toolName),
+    toolName === CURRENT_UI_CONTEXT_READ_TOOL_NAME || DECLARATION_LABEL_TOOL_NAMES.has(toolName)
+      || ACTION_CATALOG_TOOL_NAMES.has(toolName) || ACCOUNT_REQUEST_READ_TOOL_NAMES.has(toolName),
+    ACTION_CATALOG_TOOL_NAMES.has(toolName),
+    toolName === SETTINGS_LIST_TOOL_NAME || toolName === SETTINGS_LIST_ACTION_ID_V1 ? 'settingsDeclarations' : undefined,
   );
 }
 
@@ -293,10 +569,27 @@ export function redactVoiceActionExecutionResultForProvider(
   const record = value && typeof value === 'object' && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>> : null;
   if (isVoiceToolResultBlockedByPrivacy(toolName, prefs)) {
-    return { ok: false, errorCode: 'privacy_disabled', error: 'privacy_disabled' };
+    return { ok: false, errorCode: 'privacy_disabled', error: voicePrivacyRefusalMessage };
+  }
+  if (ACTION_RESULT_TOOL_NAMES.has(toolName)) {
+    const projected = projectActionResultForProvider(value);
+    return projected.ok ? { ok: true, result: projected }
+      : { ok: false, errorCode: projected.errorCode, error: projected.errorCode };
   }
   if (record?.ok === true) {
-    return { ok: true, result: redactVoiceToolResultForProvider(toolName, record.result, prefs) };
+    const result = redactVoiceToolResultForProvider(toolName, record.result, prefs);
+    const body = readResultRecord(result);
+    if (body.errorCode === 'privacy_disabled') {
+      return { ok: false, errorCode: 'privacy_disabled', error: voicePrivacyRefusalMessage };
+    }
+    const voiceApprovalGuidance = readVoiceApprovalGuidance(record.voiceApprovalGuidance);
+    // A skipped or unchecked Automation is the person's to hear; only the typed notice passes.
+    const automationNotices = Array.isArray(record.automationNotices) ? record.automationNotices.flatMap(notice => {
+      const parsed = ActionAutomationNoticeV1Schema.safeParse(notice);
+      return parsed.success ? [parsed.data] : [];
+    }) : [];
+    return { ok: true, result: voiceApprovalGuidance ? { ...body, voiceApprovalGuidance } : result,
+      ...(automationNotices.length ? { automationNotices } : {}) };
   }
   return redactVoiceToolResultForProvider(toolName, value, prefs);
 }

@@ -2,33 +2,21 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
+import type { ActionDtoShape_68e32215229391a8, ActionDtoShape_7ca625e638d2d7de } from './pluginActionDtoShapes.generated.js';
 
 export type CurrentUiContextActionInputById = {
-    readonly "ui.current_context.read": Record<string, never>;
+    readonly "ui.current_context.read": ActionDtoShape_68e32215229391a8;
     readonly "ui.current_context.command.invoke": {
         commandId: string;
+        input?: unknown;
+    } & {
+        clientId?: string | undefined;
     };
 };
 export type CurrentUiContextActionResultById = {
-    readonly "ui.current_context.read": {
-        navigation: {
-            area: string;
-            screen: string;
-            title?: string | undefined;
-            presentation?: 'screen' | 'modal' | 'pane' | undefined;
-        };
-        commands: {
-            id: string;
-            title: string;
-            description?: string | undefined;
-        }[];
-        entity?: {
-            kind: string;
-            label: string;
-            summary?: string | undefined;
-            reference?: JsonValue | undefined;
-        } | undefined;
-        detail?: JsonValue | undefined;
+    readonly "ui.current_context.read": ActionDtoShape_7ca625e638d2d7de;
+    readonly "ui.current_context.command.invoke": {
+        value: JsonValue;
+        commandTitle?: string | undefined;
     };
-    readonly "ui.current_context.command.invoke": JsonValue;
 };

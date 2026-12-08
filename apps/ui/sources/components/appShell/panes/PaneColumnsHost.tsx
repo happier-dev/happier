@@ -3,14 +3,14 @@ import { PaneRegionProvider } from './paneRegion';
 import * as React from 'react';
 import { Animated, Platform, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { AppShellMaterialPlane, useAppShellCanvasCoat } from '@/components/navigation/shell/appShellMaterialPlane';
 
 import { MultiPaneHostWithBottom } from '@/components/ui/panels/MultiPaneHostWithBottom';
-import { resolvePaneLayout, type ResolvePaneLayoutInput, type ResolvedPaneLayout, type PaneArrangement } from '@/components/ui/panels/paneBreakpoints';
+import { resolveDestinationListYields, resolvePaneLayout, type ResolvePaneLayoutInput, type ResolvedPaneLayout, type PaneArrangement } from '@/components/ui/panels/paneBreakpoints';
 import { resolveBottomPaneLayout } from '@/components/ui/panels/resolveBottomPaneLayout';
 import type { FocusReturnMutableRef } from '@/keyboard/focusReturn';
-import { getStorage, useLocalSetting } from '@/sync/domains/state/storage';
-import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
+import { useLocalSetting } from '@/sync/domains/state/storage';
+import { paneGeometryDefaults, usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeometryUiState';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { AppPaneScopeLayoutProvider, type AppPaneScopeLayoutState } from './hooks/useAppPaneScopeLayout';
@@ -18,18 +18,21 @@ import { applyMainHiddenLayoutOverride } from './layout/applyMainHiddenLayoutOve
 import {
     PANE_SIZING_DEFAULTS,
     resolveDockedPaneSizing,
+    resolveDetailsDockPreferredPx,
+    resolveRightDockPreferredPx,
 } from './layout/paneSizing';
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveMultiPaneDeviceType } from './layout/resolveMultiPaneDeviceType';
 import { useReportSessionCockpitActionRailRect } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { PaneActionRailContext, PANE_ACTION_RAIL_WIDTH, type RightPaneHiddenByDetails } from './PaneActionRailContext';
 import { captureArrangementTravelStart, playArrangementTravel, type ArrangementTravelStart } from './arrangement/arrangementTravel';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import type { RightPanePlacement } from './rightPanePlacement';
+import type { RightPanePlacement, RightPaneSurface } from './rightPanePlacement';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { AppShellTailContext, AppShellTailSlot, useAppShellTail } from '@/components/navigation/shell/appShellTail';
-import { appShellColumnPlaneColor } from '@/components/navigation/shell/appRail/appShellColumnSurface';
-import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
-import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useDestinationFocusSignal, type DestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { ScreenBackdropBoundary } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
 /**
  * The one pane primitive: a main column plus the side columns every destination shares — the
@@ -43,6 +46,8 @@ export type PaneColumnsHostProps = Readonly<{
     main: React.ReactNode;
     /** The rendered right sidebar, or null when it has nothing to show. */
     rightPane?: React.ReactNode | null;
+    rightSurfaces?: readonly RightPaneSurface[];
+    onCloseMainSurface?: () => void;
     /** The rendered details pane, or null when it has nothing to show. */
     detailsPane?: React.ReactNode | null;
     bottomPane?: React.ReactNode | null;
@@ -56,6 +61,8 @@ export type PaneColumnsHostProps = Readonly<{
     detailsOpen?: boolean;
     /** A destination's selected content survives losing the optional side-panel presentation. */
     destinationOwnsDetails?: boolean;
+    /** The open details float over a page that keeps its width, position and presses. */
+    detailsOverPage?: boolean;
     bottomOpen?: boolean;
     /** The open neighbours take the retained main column's place. */
     mainHidden?: boolean;
@@ -77,6 +84,11 @@ export type PaneColumnsHostProps = Readonly<{
      * main minimum.
      */
     mainMinWidthPx?: number;
+    /**
+     * The details column's width in this destination until the person drags it (an item opened beside its list reads
+     * in the larger share). Without it the column opens at the app-wide stored width.
+     */
+    detailsPreferredWidthPx?: number;
     onCloseRight?: () => void;
     onCloseDetails?: () => void;
     onCloseBottom?: () => void;
@@ -93,9 +105,14 @@ export type PaneColumnsHostProps = Readonly<{
 const NOOP = () => {};
 const EMPTY_EDITOR = <></>;
 
+/** Whether this page is the only one on screen; a tab's own write (a Session side tab) does not change it. */
+const selectSoleScope = (workspace: WorkspaceNavigationContextValue | null) => !workspace?.active
+    || workspace.state.maximizedGroupId !== null || workspace.state.root.kind === 'leaf';
+
 export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneColumnsHostProps) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const railCoat = useAppShellCanvasCoat();
     const deviceType = useDeviceType();
     const multiPaneDeviceType = resolveMultiPaneDeviceType({ platform: Platform.OS, deviceType });
     const { width: windowWidthPx, height: windowHeightPx } = useWindowDimensions();
@@ -118,18 +135,20 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
 
     const arrangement = props.arrangement === 'editor' && multiPaneEnabled && multiPaneDeviceType !== 'phone' ? 'editor' : 'session';
     const mirrored = arrangement === 'editor';
-    // The shell's right panel position (calm-shell R4-2). With `canvas`, this page's docked right column
-    // and its rail stand in the shell's tail, beside the page sheet: only for the one page on screen at
+    // The shell's tail (calm-shell R4-2, R11-1): this page's rail stands there, on the canvas beside the page
+    // sheet, and with the `canvas` placement its docked right column too; only for the one page on screen at
     // the trailing edge (not Editor first, not one pane of a split). The layout keeps budgeting the
-    // width the sheet has when the tail is empty, so both placements resolve the same columns.
+    // width the sheet has when the tail is empty, so every placement resolves the same columns.
     const shellTail = useAppShellTail();
-    const workspace = useOptionalWorkspaceNavigation();
-    const destinationFocused = useDestinationFocus();
-    const soleScope = !workspace?.active || workspace.state.maximizedGroupId !== null || workspace.state.root.kind === 'leaf';
-    const canvasTail = shellTail?.placement === 'canvas' && Platform.OS === 'web' && !mirrored && soleScope ? shellTail : null;
-    const hostWidthPx = canvasTail?.containerWidthPx ?? measuredHostWidthPx;
-    const rightTail = React.useMemo(() => (canvasTail ? { host: canvasTail.rightHost, hidden: !destinationFocused } : undefined),
-        [canvasTail, destinationFocused]);
+    // The tail slots draw this page's rail and docked column only while it is focused; they read that
+    // themselves by subscription, so a tab switch renders the slots, not this host.
+    const destinationFocus = useDestinationFocusSignal();
+    const soleScope = useOptionalWorkspaceNavigation(selectSoleScope);
+    const railTail = shellTail?.railOnCanvas === true && Platform.OS === 'web' && !mirrored && soleScope ? shellTail : null;
+    const canvasTail = railTail?.placement === 'canvas' ? railTail : null;
+    const hostWidthPx = railTail?.containerWidthPx ?? measuredHostWidthPx;
+    const rightTail = React.useMemo(() => (canvasTail ? { host: canvasTail.rightHost, focus: destinationFocus } : undefined),
+        [canvasTail, destinationFocus]);
     // The swap travels (lab FL): read the columns where they are before the new order commits, then
     // slide each from there once it has.
     const reducedMotion = useReducedMotionPreference();
@@ -164,7 +183,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const beforeMainDrawerOpenRef = React.useRef(props.onBeforeMainDrawerOpen);
     beforeMainDrawerOpenRef.current = props.onBeforeMainDrawerOpen;
     const [sessionDragWidthPx, setSessionDragWidthPx] = React.useState<number | null>(null);
-    const sessionColumnWidthPx = useLocalSetting('sessionColumnWidthPx');
+    const sessionColumnWidthPx = usePaneGeometry('sessionColumnWidthPx');
     const mainPresentationRef = React.useRef<'docked' | 'overlay'>('docked');
     const drawerControls = React.useMemo(() => ({ open: () => {
         if (mainPresentationRef.current !== 'overlay' || mainDrawerOpenRef.current) return;
@@ -174,21 +193,28 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     }, close: () => { mainDrawerOpenRef.current = false; setMainDrawerOpen(false); } }), []);
     React.useLayoutEffect(() => { if (!mirrored) drawerControls.close(); }, [drawerControls, mirrored]);
     React.useEffect(() => { props.onMainDrawerControlsChange?.(drawerControls); return () => props.onMainDrawerControlsChange?.(null); }, [drawerControls, props.onMainDrawerControlsChange]);
-    const rightPaneWidthPx = useLocalSetting('rightPaneWidthPx');
-    const detailsPaneWidthPx = useLocalSetting('detailsPaneWidthPx');
-    const bottomPaneHeightPx = useLocalSetting('bottomPaneHeightPx');
+    const rightPaneWidthPx = usePaneGeometry('rightPaneWidthPx');
+    const detailsPaneWidthPx = usePaneGeometry('detailsPaneWidthPx');
+    const bottomPaneHeightPx = usePaneGeometry('bottomPaneHeightPx');
 
     const rightPane = props.rightPane ?? null;
     const detailsPane = props.detailsPane ?? (mirrored ? props.emptyEditorPane ?? EMPTY_EDITOR : null);
     const bottomPane = props.bottomPane ?? null;
     // A pane presented over the session column takes no column of its own.
-    const rightInMain = props.rightPlacement === 'main' && mirrored && rightPane !== null;
+    const rightInMain = props.rightSurfaces === undefined && props.rightPlacement === 'main' && mirrored && rightPane !== null;
     const rightOpen = (props.rightOpen ?? rightPane !== null) && !rightInMain;
     const detailsOpen = mirrored || (props.detailsOpen ?? detailsPane !== null);
     const bottomOpen = props.bottomOpen ?? bottomPane !== null;
     const requestedMainHidden = props.mainHidden === true && (rightOpen || detailsOpen);
     // Resolve the optional rail's layout first; destination-only content takes the whole host.
-    const panelContainerWidthPx = Math.max(0, hostWidthPx - (props.actionRail != null ? PANE_ACTION_RAIL_WIDTH : 0));
+    const [railReportsVacant, setRailVacant] = React.useState(false);
+    // Treat the rail as vacant only when More has another home, so panels and Customize stay reachable.
+    const railVacant = railReportsVacant && railTail?.railMoreHost != null;
+    // Details can acquire a companion after its first paint. Its rail keeps the same slot while
+    // vacant, so neither the split width nor the dock/overlay decision changes when the icon arrives.
+    const collapseVacantRail = railVacant && !detailsOpen;
+    const railWidthPx = props.actionRail != null && !collapseVacantRail ? PANE_ACTION_RAIL_WIDTH : 0;
+    const dockContainerWidthPx = Math.max(0, hostWidthPx - railWidthPx);
     const mainMinPx = requestedMainHidden ? 0 : (props.mainMinWidthPx ?? PANE_SIZING_DEFAULTS.mainMinPx);
     // With both side panes docked the canonical main column may run a little narrower; a caller's
     // own minimum is the content's real floor and holds in every layout.
@@ -198,8 +224,21 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const right = PANE_SIZING_DEFAULTS.right;
     const details = PANE_SIZING_DEFAULTS.details;
 
-    const storedEffectiveRightDockWidthPx = Math.max(right.minPx, rightPaneWidthPx ?? right.defaultPx);
-    const storedEffectiveDetailsDockWidthPx = Math.max(details.minPx, detailsPaneWidthPx ?? details.minPx);
+    // The main column's reading width: an undragged right pane takes the canvas a wide window leaves beyond it.
+    const mainReadingWidthPx = useLayoutMaxWidth('conversation');
+    const storedEffectiveDetailsDockWidthPx = Math.max(details.minPx, resolveDetailsDockPreferredPx({
+        storedPx: detailsPaneWidthPx ?? details.minPx,
+        storedDefaultPx: paneGeometryDefaults.detailsPaneWidthPx,
+        destinationPreferredPx: props.detailsPreferredWidthPx,
+        budgetMaxPx: dockContainerWidthPx - mainMinPx,
+    }));
+    const storedEffectiveRightDockWidthPx = Math.max(right.minPx, resolveRightDockPreferredPx({
+        storedPx: rightPaneWidthPx ?? right.defaultPx,
+        storedDefaultPx: paneGeometryDefaults.rightPaneWidthPx,
+        containerWidthPx: dockContainerWidthPx,
+        mainReadingWidthPx,
+        besidePx: detailsOpen ? storedEffectiveDetailsDockWidthPx : 0,
+    }));
     const effectiveRightDockWidthPx = rightDragWidthPx ?? storedEffectiveRightDockWidthPx;
     const effectiveDetailsDockWidthPx = detailsDragWidthPx ?? storedEffectiveDetailsDockWidthPx;
     const rightPreferredPxForLayout = effectiveRightDockWidthPx;
@@ -211,25 +250,27 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         bottomMinHeightPx: PANE_SIZING_DEFAULTS.bottom.minPx,
         preferredHeightPx: bottomPreferredPxForLayout,
     });
-    // A pane that opts into the overlay-at-threshold behavior becomes an overlay once its preferred
-    // width (stored or mid-drag) would leave the main content narrower than its minimum. A pane
-    // that does not opt in stays docked and is clamped at that budget instead.
+    // A side pane that opts into the overlay-at-threshold behavior becomes an overlay once its preferred
+    // width would leave the main content narrower than its minimum. A pane that does not opt in stays
+    // docked and is clamped at that budget instead. (Details decides per open, below.)
     const singlePaneBudgetMaxPx = React.useMemo(() => {
         const clamp = (value: number, minPx: number, maxPx: number) => Math.min(maxPx, Math.max(minPx, value));
-        return {
-            rightMax: clamp(panelContainerWidthPx - mainMinPx, right.minPx, right.maxPx),
-            detailsMax: clamp(panelContainerWidthPx - mainMinPx, details.minPx, details.maxPx),
-        };
-    }, [panelContainerWidthPx, details.maxPx, details.minPx, mainMinPx, right.maxPx, right.minPx]);
+        return { rightMax: clamp(dockContainerWidthPx - mainMinPx, right.minPx, right.maxPx) };
+    }, [dockContainerWidthPx, mainMinPx, right.maxPx, right.minPx]);
     const rightPrefersOverlay = right.overlayWhenWiderThanBudget
         && (rightDragWidthPx != null || storedEffectiveRightDockWidthPx > singlePaneBudgetMaxPx.rightMax + 1);
+    // One decision per open (UI refinements 2026-11-18): Details docks whenever its minimum fits beside main with the
+    // rail reserved, its stored width clamped to that budget; a stored width never floats it. A person pulling the pane
+    // past the budget floats it for the rest of this open, and pulling it back under docks it again.
+    const [detailsPulledPastBudget, setDetailsPulledPastBudget] = React.useState(false);
+    if (!detailsOpen && detailsPulledPastBudget) setDetailsPulledPastBudget(false);
     const detailsPrefersOverlay = details.overlayWhenWiderThanBudget
-        && (detailsDragWidthPx != null || storedEffectiveDetailsDockWidthPx > singlePaneBudgetMaxPx.detailsMax + 1);
+        && (detailsDragWidthPx != null || detailsPulledPastBudget);
 
     const paneLayoutInput = {
         arrangement,
         sessionWidthPx: sessionDragWidthPx ?? sessionColumnWidthPx ?? PANE_SIZING_DEFAULTS.session.defaultPx,
-        containerWidthPx: panelContainerWidthPx,
+        containerWidthPx: dockContainerWidthPx,
         deviceType: multiPaneDeviceType,
         multiPaneEnabled,
         rightOpen,
@@ -237,6 +278,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         destinationOwnsDetails: props.destinationOwnsDetails,
         rightPreferOverlayWhenPreferredDoesNotFit: rightPrefersOverlay,
         detailsPreferOverlayWhenPreferredDoesNotFit: detailsPrefersOverlay,
+        detailsOverPage: props.detailsOverPage,
         detailsOpenedFrom: props.detailsOpenedFrom ?? null,
         mainMinPx,
         mainMinPxThreePane,
@@ -248,7 +290,9 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const baseLayout = resolvePaneLayout(paneLayoutInput);
     mainPresentationRef.current = baseLayout.main;
     const destinationDetailOnly = baseLayout.kind === 'single' && baseLayout.details === 'overlay';
-    const mainHidden = (props.resolveMainHidden?.(baseLayout) ?? requestedMainHidden) && !destinationDetailOnly;
+    // A page's list steps aside when its detail and the detail's companion cannot both dock beside it.
+    const mainHidden = ((props.resolveMainHidden?.(baseLayout) ?? requestedMainHidden)
+        || resolveDestinationListYields(baseLayout, paneLayoutInput)) && !destinationDetailOnly;
     const { kind, main: mainPresentation, right: rightPresentation, details: detailsPresentation } = applyMainHiddenLayoutOverride({
         arrangement,
         mainHidden,
@@ -264,7 +308,9 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         right: rightPresentation,
         details: detailsPresentation,
     }), [detailsPresentation, kind, mainPresentation, rightPresentation]);
-    const showActionRail = props.actionRail != null && !destinationDetailOnly;
+    // The rail stays mounted while vacant, so it can say when it has an action again.
+    const mountActionRail = props.actionRail != null && !destinationDetailOnly;
+    const showActionRail = mountActionRail && !railVacant;
     // A floating companion (the Voice Orb) keeps clear of the rail: its window rectangle is published.
     const railColumnRef = React.useRef<View | null>(null);
     const reportRailRectValue = useReportSessionCockpitActionRailRect(showActionRail);
@@ -273,7 +319,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
             reportRailRectValue(width > 0 && height > 0 ? { x, y, width, height } : null);
         });
     }, [reportRailRectValue]);
-    const containerWidthPx = destinationDetailOnly ? Math.max(0, hostWidthPx) : panelContainerWidthPx;
+    const containerWidthPx = destinationDetailOnly ? Math.max(0, hostWidthPx) : dockContainerWidthPx;
     const effectiveBottomPresentation = destinationDetailOnly ? 'hidden' : resolvedBottomLayout.presentation;
 
     const bottomStoredMaxHeightPxForSizing =
@@ -325,9 +371,10 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
             - (resolvedLayout.details === 'docked' && Boolean(detailsPane) ? dockSizing.detailsWidthPx : 0),
     );
 
+    // On a phone an overlay fills its region whatever width it asks for, so it has no edge to drag.
+    const prefersFullScreenOverlay = deviceType === 'phone';
     const baseSizing = React.useMemo(() => {
         const overlayRegionWidthPx = mirrored ? dockSizing.detailsWidthPx : mainRegionWidthPx;
-        const prefersFullScreenOverlay = deviceType === 'phone';
         const clampOverlayWidth = (value: number, minPx: number) => {
             if (destinationDetailOnly) return containerWidthPx;
             if (prefersFullScreenOverlay) return Math.max(minPx, overlayRegionWidthPx);
@@ -356,7 +403,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 : details.maxPx;
         return { rightWidthPx, detailsWidthPx, rightMaxWidthPx, detailsMaxWidthPx };
     }, [
-        deviceType,
+        prefersFullScreenOverlay,
         mirrored,
         destinationDetailOnly,
         containerWidthPx,
@@ -386,7 +433,8 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         // A docked pane never grows past its budget, even mid-drag: widening it past that point is
         // the overlay decision (see `onDragDetailsDockWidthPx`), never a wider docked column that
         // would crowd the columns around this host. An overlay can be resized up to the available
-        // main-region width.
+        // main-region width (a details overlay dragged back under its budget docks again), except a
+        // phone overlay, whose width is the region's.
         const overlayMainRegionWidthPx = Math.max(
             0,
             containerWidthPx
@@ -394,10 +442,16 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 - (resolvedLayout.details === 'docked' ? detailsWidthPx : 0),
         );
         if (resolvedLayout.details === 'overlay') {
-            detailsMaxWidthPx = Math.max(detailsMaxWidthPx, overlayMainRegionWidthPx);
+            if (prefersFullScreenOverlay) {
+                detailsMinWidthPx = detailsWidthPx;
+                detailsMaxWidthPx = detailsWidthPx;
+            } else detailsMaxWidthPx = Math.max(detailsMaxWidthPx, overlayMainRegionWidthPx);
         }
         if (resolvedLayout.right === 'overlay') {
-            rightMaxWidthPx = Math.max(rightMaxWidthPx, overlayMainRegionWidthPx);
+            if (prefersFullScreenOverlay) {
+                rightMinWidthPx = rightWidthPx;
+                rightMaxWidthPx = rightWidthPx;
+            } else rightMaxWidthPx = Math.max(rightMaxWidthPx, overlayMainRegionWidthPx);
         }
 
         if (mainHidden && !mirrored) {
@@ -435,6 +489,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         destinationDetailOnly,
         mainHidden,
         mirrored,
+        prefersFullScreenOverlay,
         resolvedLayout.details,
         resolvedLayout.right,
         right.minPx,
@@ -442,10 +497,10 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     ]);
 
     const onCommitRightDockWidthPx = React.useCallback((nextWidthPx: number) => {
-        getStorage().getState().applyLocalSettings({ rightPaneWidthPx: nextWidthPx }, { source: 'ui' });
+        writePaneGeometry('rightPaneWidthPx', nextWidthPx);
     }, [containerWidthPx]);
     const onCommitDetailsDockWidthPx = React.useCallback((nextWidthPx: number) => {
-        getStorage().getState().applyLocalSettings({ detailsPaneWidthPx: nextWidthPx }, { source: 'ui' });
+        writePaneGeometry('detailsPaneWidthPx', nextWidthPx);
     }, [containerWidthPx]);
     // The docked budget is what main's minimum leaves (minus a docked neighbour). A pull past it
     // (`exceededMaxPx`) carries the attempted width, which is what flips the layout to an overlay for a
@@ -454,7 +509,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     detailsDockBudgetRef.current = {
         budgetPx: Math.max(
             details.minPx,
-            containerWidthPx - mainMinPx - (resolvedLayout.right === 'docked' && rightPane ? effectivePaneSizing.rightWidthPx : 0),
+            dockContainerWidthPx - mainMinPx - (resolvedLayout.right === 'docked' && rightPane ? effectivePaneSizing.rightWidthPx : 0),
         ),
         docked: resolvedLayout.details === 'docked',
     };
@@ -467,7 +522,10 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
             const pulled = lastDetailsDragWidthRef.current;
             lastDetailsDragWidthRef.current = null;
             setDetailsDragWidthPx(null);
-            if (pulled != null && pulled > detailsDockBudgetRef.current.budgetPx + 1) onCommitDetailsDockWidthPx(pulled);
+            if (pulled == null) return;
+            const pastBudget = details.overlayWhenWiderThanBudget && pulled > detailsDockBudgetRef.current.budgetPx + 1;
+            setDetailsPulledPastBudget(pastBudget);
+            if (pastBudget) onCommitDetailsDockWidthPx(pulled);
             return;
         }
         const width = details.overlayWhenWiderThanBudget && detailsDockBudgetRef.current.docked && meta?.exceededMaxPx === true
@@ -477,22 +535,22 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         setDetailsDragWidthPx(width);
     }, [details.overlayWhenWiderThanBudget, onCommitDetailsDockWidthPx]);
     const onCommitBottomDockHeightPx = React.useCallback((nextHeightPx: number) => {
-        getStorage().getState().applyLocalSettings({ bottomPaneHeightPx: nextHeightPx }, { source: 'ui' });
+        writePaneGeometry('bottomPaneHeightPx', nextHeightPx);
     }, [containerHeightPx]);
     const onResetRightDockWidthPx = React.useCallback(() => {
-        getStorage().getState().applyLocalSettings({ rightPaneWidthPx: localSettingsDefaults.rightPaneWidthPx }, { source: 'ui' });
+        writePaneGeometry('rightPaneWidthPx', paneGeometryDefaults.rightPaneWidthPx);
     }, []);
     const onResetDetailsDockWidthPx = React.useCallback(() => {
-        getStorage().getState().applyLocalSettings({ detailsPaneWidthPx: localSettingsDefaults.detailsPaneWidthPx }, { source: 'ui' });
+        writePaneGeometry('detailsPaneWidthPx', paneGeometryDefaults.detailsPaneWidthPx);
     }, []);
     const onResetMainDockWidthPx = React.useCallback(() => {
-        getStorage().getState().applyLocalSettings({ sessionColumnWidthPx: localSettingsDefaults.sessionColumnWidthPx }, { source: 'ui' });
+        writePaneGeometry('sessionColumnWidthPx', paneGeometryDefaults.sessionColumnWidthPx);
     }, []);
     const onResetBottomDockHeightPx = React.useCallback(() => {
-        getStorage().getState().applyLocalSettings({ bottomPaneHeightPx: localSettingsDefaults.bottomPaneHeightPx }, { source: 'ui' });
+        writePaneGeometry('bottomPaneHeightPx', paneGeometryDefaults.bottomPaneHeightPx);
     }, []);
     const onCommitMainDockWidthPx = React.useCallback((widthPx: number) => {
-        getStorage().getState().applyLocalSettings({ sessionColumnWidthPx: widthPx }, { source: 'ui' });
+        writePaneGeometry('sessionColumnWidthPx', widthPx);
     }, []);
     const onCloseMain = React.useCallback(() => {
         drawerControls.close(); props.onSetMainHidden?.(true);
@@ -512,12 +570,23 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         : paneLayoutInput.detailsOpenedFrom === 'main' && !rightHiddenWithDetails({ ...paneLayoutInput, detailsOpenedFrom: null })
             ? 'folded'
             : true;
+    const railOnCanvas = railTail !== null;
+    // Focus reaches the rail only through the vacant ⋯ host it chooses: a tab switch that leaves that host
+    // unchanged keeps the rail's context, so its consumers (the whole action rail) do not render.
+    // Only a vacant rail follows focus here (its ⋯ moves to the title bar of the focused page).
+    const destinationFocusedWhileVacant = React.useSyncExternalStore(
+        railVacant ? destinationFocus.subscribe : subscribeToNothing,
+        () => railVacant && destinationFocus.get(), () => railVacant && destinationFocus.get());
+    const vacantMoreHost = destinationFocusedWhileVacant ? railTail?.railMoreHost ?? null : null;
     const railContext = React.useMemo(() => ({
         visible: showActionRail,
         mirrored,
+        onCanvas: railOnCanvas,
+        onVacantChange: setRailVacant,
+        vacantMoreHost,
         contentWidthPx: containerWidthPx,
         rightPaneHiddenByDetails,
-    }), [showActionRail, mirrored, containerWidthPx, rightPaneHiddenByDetails]);
+    }), [showActionRail, mirrored, railOnCanvas, containerWidthPx, rightPaneHiddenByDetails, vacantMoreHost]);
     const detailsAvailable = resolvePaneLayout({ ...paneLayoutInput, rightOpen: true, detailsOpen: true }).details === 'docked';
     const layoutContext = React.useMemo<AppPaneScopeLayoutState>(() => ({
         arrangement, mainHidden, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
@@ -549,19 +618,28 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         [props.main],
     );
     const regionRightPane = React.useMemo(
-        () => (rightPane ? <PaneRegionProvider region={rightInMain ? 'main' : 'side'}>{rightPane}</PaneRegionProvider> : null),
+        () => (rightPane ? <ScreenBackdropBoundary><PaneRegionProvider region={rightInMain ? 'main' : 'side'}>{rightPane}</PaneRegionProvider></ScreenBackdropBoundary> : null),
         [rightInMain, rightPane],
     );
+    const regionRightSurfaces = React.useMemo(() => props.rightSurfaces?.map(surface => ({
+        ...surface,
+        content: <ScreenBackdropBoundary><PaneRegionProvider region={surface.placement === 'main' ? 'main' : 'side'}>{surface.content}</PaneRegionProvider></ScreenBackdropBoundary>,
+    })), [props.rightSurfaces]);
     const regionDetailsPane = React.useMemo(
-        () => (detailsPane ? <PaneRegionProvider region="details">{detailsPane}</PaneRegionProvider> : null),
+        () => (detailsPane ? <ScreenBackdropBoundary><PaneRegionProvider region="details">{detailsPane}</PaneRegionProvider></ScreenBackdropBoundary> : null),
         [detailsPane],
     );
 
+    const isolatedBottomPane = React.useMemo(
+        () => bottomPane == null ? null : <ScreenBackdropBoundary>{bottomPane}</ScreenBackdropBoundary>,
+        [bottomPane],
+    );
     const columnsContent = (
         <>
             <MultiPaneHostWithBottom
                 main={regionMain}
                 hideMain={mainHidden || (resolvedLayout.main === 'overlay' && !mainDrawerOpen)}
+                mainOwnsDetails={props.destinationOwnsDetails}
                 mirrored={mirrored}
                 detailsClosable={!mirrored}
                 mainDrawerOpen={mainDrawerOpen}
@@ -577,11 +655,16 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 onResetBottomDockHeightPx={onResetBottomDockHeightPx}
                 onCloseMain={onCloseMain}
                 rightPane={regionRightPane}
+                rightSurfaces={regionRightSurfaces}
+                onCloseMainSurface={props.onCloseMainSurface}
                 rightInMain={rightInMain}
                 detailsPane={regionDetailsPane}
                 // A drawer beside the docked side column only quiets main (lab FB1), however Details was opened
                 // (the side list, a cold file link); a drawer alone over main shades it.
                 detailsScrim={!mirrored && resolvedLayout.right === 'docked' ? 'soft' : 'standard'}
+                detailsOverPage={props.detailsOverPage}
+                // A phone's overlay pane takes the whole region, as a details-only destination does (`dockSizing`).
+                overlayFillsRegion={prefersFullScreenOverlay || destinationDetailOnly}
                 layout={resolvedLayout}
                 rightDockWidthPx={effectivePaneSizing.rightWidthPx}
                 detailsDockWidthPx={effectivePaneSizing.detailsWidthPx}
@@ -595,7 +678,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 onCommitDetailsDockWidthPx={onCommitDetailsDockWidthPx}
                 onDragRightDockWidthPx={setRightDragWidthPx}
                 onDragDetailsDockWidthPx={onDragDetailsDockWidthPx}
-                bottomPane={bottomPane}
+                bottomPane={isolatedBottomPane}
                 bottomPresentation={effectiveBottomPresentation}
                 bottomDockHeightPx={effectiveBottomDockHeightPx}
                 bottomDockMinHeightPx={PANE_SIZING_DEFAULTS.bottom.minPx}
@@ -606,24 +689,26 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 rightOverlayFocusReturnRef={props.rightOverlayFocusReturnRef}
                 detailsOverlayFocusReturnRef={props.detailsOverlayFocusReturnRef}
                 rightTail={rightTail}
+                rightDivider={railTail?.divider ?? 'line'}
                 bottomOverlayFocusReturnRef={props.bottomOverlayFocusReturnRef}
             />
-            {showActionRail ? (
-                <RailTailSlot tail={rightTail} host={canvasTail?.railHost ?? null}>
+            {mountActionRail ? (
+                <RailTailSlot focus={railTail ? destinationFocus : undefined} host={railTail?.railHost ?? null}>
                 <View
                     ref={railColumnRef}
                     testID="pane-action-rail-column"
                     onLayout={reportRailRect}
-                    style={styles.railColumn}
+                    style={[styles.railColumn, collapseVacantRail ? styles.railColumnVacant : null]}
                 >
-                    {/* The rail and its side column are one surface (OR-2): it takes the column's material, so a page's
-                        atmosphere (a Project's planet and band) stays on the page and never shows through the rail. On
-                        the canvas both stand on the navigation plane instead. */}
-                    <GlassSurface surfaceGroup={canvasTail ? 'sidebar' : 'content'}
-                        solidColor={canvasTail ? appShellColumnPlaneColor(theme.colors) : theme.colors.surface.base}
-                        finishRole={null} nested style={styles.railSurface}>
+                    {/* On the canvas the rail paints nothing of its own: it coats the canvas around its panel's tab
+                        (R11-1/R11-2). Inside a page (native, Editor first, a split pane) it stands on the same chrome coat
+                        as the app rail, never on a content plate (owner 2026-11-11, desktop #25a). */}
+                    {railTail ? null : <AppShellMaterialPlane group={railCoat.group} color={railCoat.color}
+                        translucentColor={railCoat.translucentColor} style={StyleSheet.absoluteFillObject} />}
+                    {/* One parent in every placement, so a placement change never remounts the rail. */}
+                    <View style={styles.railSurface}>
                         <PaneRegionProvider region="main">{props.actionRail}</PaneRegionProvider>
-                    </GlassSurface>
+                    </View>
                 </View>
                 </RailTailSlot>
             ) : null}
@@ -665,13 +750,16 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
 });
 
 function RailTailSlot(props: Readonly<{
-    tail: Readonly<{ hidden: boolean }> | undefined;
+    focus: DestinationFocusSignal | undefined;
     host: HTMLElement | null;
     children: React.ReactElement;
 }>): React.ReactNode {
-    if (!props.tail) return props.children;
-    return <AppShellTailSlot host={props.host} hidden={props.tail.hidden}>{props.children}</AppShellTailSlot>;
+    const focused = React.useSyncExternalStore(props.focus?.subscribe ?? subscribeToNothing,
+        () => props.focus?.get() ?? null, () => props.focus?.get() ?? null);
+    return <AppShellTailSlot host={props.host} hidden={focused === null ? undefined : !focused}>{props.children}</AppShellTailSlot>;
 }
+
+const subscribeToNothing = () => () => {};
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: {
@@ -689,5 +777,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexShrink: 0,
         alignSelf: 'stretch',
     },
+    railColumnVacant: { display: 'none' },
     railSurface: { flex: 1, minHeight: 0 },
 }));

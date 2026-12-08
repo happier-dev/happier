@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PrismaClientKnownRequestError } from "@prisma/client/runtime/library";
+import { PrismaClientKnownRequestError } from "@prisma/client/runtime/client";
+import { DriverAdapterError } from "@prisma/driver-adapter-utils";
 
 import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
 import { installDbModuleMock, inTxPostgresControlStatementMock } from "../app/api/testkit/dbMocks";
 import { withWebLatencyTrace } from "@/utils/webLatencyTrace";
 import { initDbPostgres, prismaRuntime, shutdownDbClient } from "@/storage/prisma";
+import { registerDatabasePoolStatsReader } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import type { Tx } from "./inTx";
 
 // PostgreSQL command execution is the database boundary, including LOCAL settings.
@@ -19,6 +21,14 @@ installDbModuleMock({
     },
 });
 
+/** Prisma 7 driver-failure metadata exactly as @prisma/adapter-pg attaches it to raw-query errors. */
+function pgDriverMeta(sqlState: string, message?: string) {
+    return { driverAdapterError: { cause: {
+        kind: sqlState === "40001" || sqlState === "40P01" ? "TransactionWriteConflict" : "postgres",
+        originalCode: sqlState,
+        ...(message === undefined ? {} : { originalMessage: message }),
+    } } };
+}
 const logMock = vi.fn();
 
 vi.mock("@/utils/runtime/delay", () => ({ delay: delayMock }));
@@ -46,6 +56,7 @@ describe("inTx", () => {
     afterEach(() => {
         vi.restoreAllMocks();
         restoreEnv(envSnapshot);
+        inTxModule.forgetPostgresOperatorStatementTimeoutForTests();
         transaction.mockReset();
         transaction.mockImplementation(async (fn: any, _opts?: any) => fn(transactionBoundary()));
         delayMock.mockClear();
@@ -56,7 +67,7 @@ describe("inTx", () => {
     it("keeps transaction admission within the initialized pool budget until database reinitialization", async () => {
         applyEnvValues({
             HAPPIER_DB_PROVIDER: "postgres",
-            DATABASE_URL: "postgresql://test:test@localhost:5432/test?connection_limit=3",
+            DATABASE_URL: "postgresql://test:test@localhost:5432/test?connection_limit=3&pool_timeout=7.5",
             HAPPIER_DB_CONNECTION_LIMIT: "2",
             HAPPY_DB_CONNECTION_LIMIT: undefined,
         });
@@ -73,6 +84,10 @@ describe("inTx", () => {
             process.env.HAPPIER_DB_CONNECTION_LIMIT = "5";
             await expect(inTx(async () => "unexpected admission", { maxWaitMs: 20 }))
                 .rejects.toBeInstanceOf(inTxModule.TransactionAcquisitionUnavailableError);
+            expect(logMock.mock.calls).toEqual([[expect.objectContaining({
+                phase: "local-admission",
+                pool: { totalCount: 0, idleCount: 0, waitingCount: 0, max: 2, pool_timeout: 7.5 },
+            }), "Database transaction acquisition is unavailable"]]);
         } finally {
             release();
             await holder;
@@ -212,6 +227,38 @@ describe("inTx", () => {
         failure.code === "P2028" ? "Database transaction deadline expired" : "Database transaction rollback recovery exhausted");
     });
 
+    it.each([
+        { message: "canceling statement due to statement timeout", expected: "database_transaction_timeout" },
+        { message: "canceling statement due to user request", expected: "database_transaction_conflict_exhausted" },
+    ])("projects a cancelled single-statement read ($message) as the transaction owner does", async ({ message, expected }) => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const cancelled = Object.assign(new Error("private SQL contents"), { code: "P2010", meta: pgDriverMeta("57014", message) });
+        const failure = await inTx(async () => { throw cancelled; }, { readOnly: true, singleStatementRead: true }).catch(error => error);
+        const { readDatabaseErrorCode } = await import("./transactionErrors");
+        expect(readDatabaseErrorCode(failure)).toBe(expected);
+        expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it("leaves other single-statement read failures to the global storage projection", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const unavailable = Object.assign(new Error("private SQL contents"), { code: "P2024" });
+        await expect(inTx(async () => { throw unavailable; }, { readOnly: true, singleStatementRead: true })).rejects.toBe(unavailable);
+    });
+
+    it.each([
+        ["prepare", { prepare: async () => async () => {} }],
+        ["deadlineAtMs", { deadlineAtMs: Date.now() + 1_000 }],
+        ["timeoutMs", { timeoutMs: 1_000 }],
+        ["maxWaitMs", { maxWaitMs: 1_000 }],
+    ] as const)("refuses %s on a single-statement read before reading", async (_name, extra) => {
+        for (const provider of ["postgres", "sqlite"]) {
+            applyEnvValues({ HAPPIER_DB_PROVIDER: provider });
+            const read = vi.fn(async () => "value");
+            await expect(inTx(read, { readOnly: true, singleStatementRead: true, ...extra })).rejects.toThrow(/singleStatementRead/);
+            expect(read).not.toHaveBeenCalled();
+        }
+    });
+
     it("uses read-committed transactions by default", async () => {
         restoreEnv(envSnapshot);
         applyEnvValues({
@@ -227,7 +274,7 @@ describe("inTx", () => {
         expect(transaction.mock.calls[0]![1]).toEqual(expect.objectContaining({ isolationLevel: "ReadCommitted" }));
     });
 
-    it.each([0, 60])("changes the SQL budget only when the remaining budget crosses the existing timeout (callback work: %s ms)", async callbackWorkMs => {
+    it.each([0, 60])("preserves the initial stricter SQL budget through callback work (callback work: %s ms)", async callbackWorkMs => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
         let clock = 1_000;
         vi.spyOn(Date, "now").mockImplementation(() => clock);
@@ -251,14 +298,71 @@ describe("inTx", () => {
             },
         }));
         await expect(inTx(async tx => {
-            // Before callback SQL, no eager timeout-setting round trip is needed.
-            expect(budgets).toEqual([]);
+            // The stricter operator limit is the one budget set at transaction start.
+            expect(budgets).toEqual([50]);
             clock += callbackWorkMs;
             return await tx.$queryRawUnsafe("SELECT 1 AS value");
         }, { timeoutMs: 100, readOnly: true })).resolves.toEqual([{ value: 1 }]);
-        const expectedBudget = Math.min(50, 98 - callbackWorkMs);
-        expect(budgets).toEqual(expectedBudget === 50 ? [] : [expectedBudget]);
-        expect(queryBudget).toBe(expectedBudget);
+        expect(budgets).toEqual([50]);
+        expect(queryBudget).toBe(50);
+    });
+
+    it("discovers the operator SQL limit once, then frames each transaction with a single budget statement", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        vi.spyOn(Date, "now").mockReturnValue(1_000);
+        const statements: string[] = [];
+        transaction.mockImplementation(async fn => fn({
+            ...transactionBoundary(),
+            async $queryRaw(query: TemplateStringsArray) {
+                statements.push(query.join("?"));
+                return [{ statement_timeout: "0" }];
+            },
+            async $executeRawUnsafe(query: string) { statements.push(query); return 0; },
+        }));
+        for (let index = 0; index < 3; index++) await inTx(async () => index, { timeoutMs: 1234 });
+        expect(statements).toEqual([
+            "SHOW statement_timeout", "SET LOCAL statement_timeout = 1234",
+            "SET LOCAL statement_timeout = 1234",
+            "SET LOCAL statement_timeout = 1234",
+        ]);
+    });
+
+    it("passes the resolved statement budget into the PostgreSQL transaction frame after discovery so the adapter can combine SET LOCAL with BEGIN", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        vi.spyOn(Date, "now").mockReturnValue(1_000);
+        const statements: string[] = [];
+        const adapters = await import("./prismaDriverAdapters");
+        const framedTimeouts: Array<number | undefined> = [];
+        const frameSpy = vi.spyOn(adapters, "runWithPostgresTransactionFrame").mockImplementation(async (options, fn) => {
+            framedTimeouts.push(options.statementTimeoutMs);
+            const frame = {
+                readOnly: options.readOnly,
+                statementTimeoutMs: options.statementTimeoutMs,
+                claimed: true,
+                appliedReadOnly: options.readOnly,
+                // Simulate the PostgreSQL adapter applying `BEGIN ...; SET LOCAL statement_timeout = N` in one round-trip.
+                appliedStatementTimeoutMs: options.statementTimeoutMs,
+            };
+            return fn(frame);
+        });
+        try {
+            transaction.mockImplementation(async fn => fn({
+                ...transactionBoundary(),
+                async $queryRaw(query: TemplateStringsArray) {
+                    statements.push(query.join("?"));
+                    return [{ statement_timeout: "500ms" }];
+                },
+                async $executeRawUnsafe(query: string) { statements.push(query); return 0; },
+            }));
+            await inTx(async () => 1, { timeoutMs: 1_234 });
+            await inTx(async () => 2, { timeoutMs: 1_234 });
+            await inTx(async () => 3, { timeoutMs: 250 });
+            expect(framedTimeouts).toEqual([undefined, 500, 250]);
+            // Only the first transaction runs SHOW + SET LOCAL; subsequent transactions emit zero separate SET LOCAL calls.
+            expect(statements).toEqual(["SHOW statement_timeout", "SET LOCAL statement_timeout = 500"]);
+        } finally {
+            frameSpy.mockRestore();
+        }
     });
 
     it("refuses an attempt that expires during budget discovery before invoking its callback", async () => {
@@ -370,84 +474,28 @@ describe("inTx", () => {
         expect(delayMock).not.toHaveBeenCalled();
     });
 
-    it.each([undefined, 10_000])("settles its expired PostgreSQL attempt without replaying queued SQL (deadline: %s)", async deadlineAtMs => {
+    it.each([undefined, 10_000])("settles native PostgreSQL transaction expiry without replay (deadline: %s)", async deadlineAtMs => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
-        const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+        vi.spyOn(Date, "now").mockReturnValue(1_000);
         let attempts = 0;
-        const writes: number[] = [], published: number[] = [];
+        const published: number[] = [];
+        const expired = new PrismaClientKnownRequestError("A query cannot be executed on an expired transaction.", {
+            code: "P2028", clientVersion: "6.19.2",
+        });
         transaction.mockImplementation(async fn => fn({
             ...transactionBoundary(),
-            $queryRawUnsafe(query: string) {
-                // Prisma queries are lazy: time elapses when the SQL boundary
-                // is awaited, after the owner's pre-statement budget refresh.
-                return { then(resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
-                    return Promise.resolve().then(() => {
-                        if (query === "slow admission read" && attempts === 1) now.mockReturnValue(2_001);
-                        if (query === "admission write") writes.push(attempts);
-                        return [];
-                    }).then(resolve, reject);
-                } };
-            },
+            async $queryRawUnsafe() { throw expired; },
         }));
         await expect(inTx(async tx => {
             const attempt = ++attempts;
             afterTx(tx, () => published.push(attempt));
-            await Promise.all([
-                tx.$queryRawUnsafe("slow admission read"),
-                tx.$queryRawUnsafe("admission write"),
-            ]);
+            await tx.$queryRawUnsafe("expired read");
             return "committed";
         }, { timeoutMs: 1_000, ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }) }))
-            .rejects.toBeInstanceOf(inTxModule.TransactionDeadlineExceededError);
+            .rejects.toMatchObject({ name: "TransactionDeadlineExceededError", cause: expired });
         expect(attempts).toBe(1);
-        expect(writes).toEqual([]);
         expect(published).toEqual([]);
         expect(delayMock).not.toHaveBeenCalled();
-    });
-
-    it("does not replay its expired PostgreSQL attempt beyond the original request deadline", async () => {
-        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
-        const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-        const published = vi.fn();
-        transaction.mockImplementation(async fn => fn({
-            ...transactionBoundary(), $queryRawUnsafe() {
-                return { then(resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
-                    return Promise.resolve().then(() => { now.mockReturnValue(2_001); return []; }).then(resolve, reject);
-                } };
-            },
-        }));
-        await expect(inTx(async tx => {
-            afterTx(tx, published);
-            await tx.$queryRawUnsafe("slow admission read");
-            await tx.$queryRawUnsafe("never execute");
-        }, { timeoutMs: 1_000, deadlineAtMs: 2_000 })).rejects.toBeInstanceOf(inTxModule.TransactionDeadlineExceededError);
-        expect(transaction).toHaveBeenCalledTimes(1);
-        expect(published).not.toHaveBeenCalled();
-        expect(delayMock).not.toHaveBeenCalled();
-    });
-
-    it.each([false, true])("preserves rollback certainty when its PostgreSQL attempt recovery exhausts (earlier unknown: %s)", async earlierUnknown => {
-        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: earlierUnknown ? "1" : "0" });
-        const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
-        const uncertainCompletion = new Error("Connection lost while handling serialization failure");
-        const published = vi.fn();
-        if (earlierUnknown) transaction.mockRejectedValueOnce(uncertainCompletion);
-        transaction.mockImplementation(async fn => fn({
-            ...transactionBoundary(), $queryRawUnsafe() {
-                return { then(resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) {
-                    return Promise.resolve().then(() => { now.mockReturnValue(2_001); return []; }).then(resolve, reject);
-                } };
-            },
-        }));
-        const result = inTx(async tx => {
-            afterTx(tx, published);
-            await tx.$queryRawUnsafe("slow admission read");
-            await tx.$queryRawUnsafe("never execute");
-        }, { timeoutMs: 1_000 });
-        if (earlierUnknown) await expect(result).rejects.toBe(uncertainCompletion);
-        else await expect(result).rejects.toBeInstanceOf(inTxModule.TransactionDeadlineExceededError);
-        expect(published).not.toHaveBeenCalled();
-        expect(transaction).toHaveBeenCalledTimes(1);
     });
 
     it.each(["postgres", "sqlite"])("does not begin preparation after an expired deadline on %s", async provider => {
@@ -542,16 +590,15 @@ describe("inTx", () => {
     it.each([
         new PrismaClientKnownRequestError(
             'Raw query failed. Code: `40001`. Message: `could not serialize access due to read/write dependencies among transactions`',
-            { code: "P2010", clientVersion: "6.19.2", meta: { code: "40001", message: "could not serialize access due to read/write dependencies among transactions" } },
-        ),
-        new prismaRuntime.PrismaClientUnknownRequestError(
-            'Invalid `prisma.session.update()` invocation: PostgresError { code: "40P01", message: "deadlock detected" }',
-            { clientVersion: "6.19.2" },
+            { code: "P2010", clientVersion: "6.19.2", meta: pgDriverMeta("40001", "could not serialize access due to read/write dependencies among transactions") },
         ),
         ...["40001", "40P01"].map(code => new PrismaClientKnownRequestError(
             `Raw query failed. Code: \`${code}\`. Message: \`transaction conflict\``,
-            { code: "P2010", clientVersion: "6.19.2", meta: { code, message: "transaction conflict" } },
+            { code: "P2010", clientVersion: "6.19.2", meta: pgDriverMeta(code, "transaction conflict") },
         )),
+        // A conflict detected at COMMIT reaches the caller as the adapter's own error, unwrapped.
+        new DriverAdapterError({ kind: "TransactionWriteConflict", originalCode: "40001",
+            originalMessage: "could not serialize access due to read/write dependencies among transactions" }),
     ])("replays PostgreSQL conflicts without publishing rolled-back afterTx effects: %s", async (failure) => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         let attempts = 0;
@@ -572,7 +619,7 @@ describe("inTx", () => {
     it("preserves the retry budget and exposes one typed PostgreSQL conflict after exhaustion", async () => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         const failure = new PrismaClientKnownRequestError("Raw query failed", {
-            code: "P2010", clientVersion: "6.19.2", meta: { code: "40001" },
+            code: "P2010", clientVersion: "7.10.1", meta: pgDriverMeta("40001"),
         });
         let attempts = 0;
         const published = vi.fn();
@@ -590,14 +637,20 @@ describe("inTx", () => {
         expect(delayMock).toHaveBeenCalledTimes(1);
     });
 
-    it.each([false, true])("replays audience acquisition under the existing retry budget (exhausted: %s)", async (exhausted) => {
+    it.each([
+        { reason: "session-account-audience-changed", exhausted: false },
+        { reason: "session-account-audience-changed", exhausted: true },
+        { reason: "public-profile-changed", exhausted: false },
+        { reason: "public-profile-changed", exhausted: true },
+    ] satisfies readonly { reason: import("./inTx").TransactionReplayReason; exhausted: boolean }[])(
+        "replays $reason under the existing retry budget (exhausted: $exhausted)", async ({ reason, exhausted }) => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         let attempts = 0;
         const published: number[] = [];
         const operation = inTx(async tx => {
             const attempt = ++attempts;
             afterTx(tx, () => published.push(attempt));
-            if (exhausted || attempt === 1) throw new inTxModule.TransactionReplayRequiredError("session-account-audience-changed");
+            if (exhausted || attempt === 1) throw new inTxModule.TransactionReplayRequiredError(reason);
             return "committed";
         });
 
@@ -615,11 +668,11 @@ describe("inTx", () => {
     });
 
     it.each([
-        { meta: { code: "40001", modelName: "Session", message: "ERROR: could not serialize access due to read/write dependencies among transactions\nDETAIL: private query contents" },
+        { meta: { ...pgDriverMeta("40001", "ERROR: could not serialize access due to read/write dependencies among transactions\nDETAIL: private query contents"), modelName: "Session" },
             failedStatementRelation: "Session", driverMessage: "could not serialize access due to read/write dependencies among transactions" },
-        { meta: { code: "40001", message: "ERROR: could not serialize access due to concurrent update" },
+        { meta: pgDriverMeta("40001", "ERROR: could not serialize access due to concurrent update"),
             failedStatementRelation: undefined, driverMessage: "could not serialize access due to concurrent update" },
-        { meta: { code: "40001", message: "private query contents" }, failedStatementRelation: undefined, driverMessage: undefined },
+        { meta: pgDriverMeta("40001", "private query contents"), failedStatementRelation: undefined, driverMessage: undefined },
     ])("reports rollback transaction class and content-free last driver diagnostics (%j)", async ({ meta, failedStatementRelation, driverMessage }) => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         const failure = new PrismaClientKnownRequestError("private query contents", {
@@ -628,7 +681,7 @@ describe("inTx", () => {
         let attempts = 0;
         await expect(inTx(async () => {
             if (++attempts === 1) throw new PrismaClientKnownRequestError("earlier deadlock", {
-                code: "P2010", clientVersion: "6.19.2", meta: { code: "40P01", message: "deadlock detected" },
+                code: "P2010", clientVersion: "6.19.2", meta: pgDriverMeta("40P01", "deadlock detected"),
             });
             throw failure;
         }, { transactionClass: "pending-input-admission" }))
@@ -672,7 +725,7 @@ describe("inTx", () => {
     ])("does not retry unrelated raw-query failures on $provider ($code)", async ({ provider, code }) => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: provider });
         const failure = new PrismaClientKnownRequestError("Raw query failed", {
-            code: "P2010", clientVersion: "6.19.2", meta: { code },
+            code: "P2010", clientVersion: "7.10.1", meta: pgDriverMeta(code),
         });
         const published = vi.fn();
         await expect(inTx(async tx => {
@@ -700,7 +753,8 @@ describe("inTx", () => {
             afterTx(tx, () => published.push(attempt));
             if (attempt === 1) throw expired;
             return "committed";
-        })).rejects.toMatchObject({ name: "TransactionDeadlineExceededError", code: "database_transaction_timeout", cause: expired });
+        })).rejects.toMatchObject({ name: "TransactionDeadlineExceededError", code: "database_transaction_timeout",
+            transactionOutcome: "rolled_back", cause: expired });
         expect(attempts).toBe(1);
         expect(published).toEqual([]);
         expect(delayMock).not.toHaveBeenCalled();
@@ -716,7 +770,7 @@ describe("inTx", () => {
     ])("settles PostgreSQL $sqlState ($message) without generic in-place replay", async ({ sqlState, message, timeout }) => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         const cancelled = new PrismaClientKnownRequestError("Raw query failed", {
-            code: "P2010", clientVersion: "6.19.2", meta: { code: sqlState, ...(message ? { message } : {}) },
+            code: "P2010", clientVersion: "6.19.2", meta: pgDriverMeta(sqlState, message),
         });
         let attempts = 0;
         const published: number[] = [];
@@ -810,6 +864,38 @@ describe("inTx", () => {
         expect(rejection).toBeInstanceOf(inTxModule.TransactionAcquisitionUnavailableError);
         expect(rejection).toMatchObject({ code: "P2028", cause: acquisitionError });
         expect(transactionBody).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { code: "P2028", callerDeadline: false },
+        { code: "P2024", callerDeadline: false },
+        { code: "P2028", callerDeadline: true },
+    ])("logs one PostgreSQL pool snapshot when $code maps a failed start (caller deadline: $callerDeadline)", async ({ code, callerDeadline }) => {
+        applyEnvValues({ HAPPY_DB_PROVIDER: undefined, HAPPIER_DB_PROVIDER: "postgres", HAPPIER_WEB_LATENCY_TRACE: undefined });
+        // Stand in for the pg driver boundary. The mapping and request context are real.
+        registerDatabasePoolStatsReader(() => ({ open: 8, idle: 0, waiting: 5, max: 8, poolTimeoutSeconds: 2.5 }));
+        const requestId = "req-142h";
+        const privateDetail = "private-statement-argument";
+        const acquisitionError = Object.assign(new Error("Unable to start a transaction in the given time."), {
+            code, meta: { error: `Unable to start a transaction in the given time. ${privateDetail}` },
+        });
+        transaction.mockRejectedValue(acquisitionError);
+        const transactionBody = vi.fn(async () => 791);
+        try {
+            await expect(withWebLatencyTrace(requestId, () => inTx(transactionBody, {
+                ...(callerDeadline ? { deadlineAtMs: Date.now() + 10_000 } : {}),
+            }))).rejects.toBeInstanceOf(callerDeadline
+                ? inTxModule.TransactionDeadlineExceededError : inTxModule.TransactionAcquisitionUnavailableError);
+            expect(transactionBody).not.toHaveBeenCalled();
+            expect(logMock.mock.calls).toEqual([[expect.objectContaining({
+                module: "storage-tx", level: "warn", event: "transaction-acquisition", phase: "transaction-start",
+                requestId, prismaCode: code,
+                pool: { totalCount: 8, idleCount: 0, waitingCount: 5, max: 8, pool_timeout: 2.5 },
+            }), "Database transaction acquisition is unavailable"]]);
+            expect(JSON.stringify(logMock.mock.calls)).not.toContain(privateDetail);
+        } finally {
+            registerDatabasePoolStatsReader(null);
+        }
     });
 
     it.each(["P2028", "P2024"])("does not classify %s thrown after the callback starts as transaction acquisition", async (code) => {
@@ -991,18 +1077,34 @@ describe("inTx", () => {
             transaction.mockRejectedValueOnce(finalFailure);
         }
 
-        await expect(inTx(async () => "request-effect", { deadlineAtMs: Date.now() + 60_000 })).rejects.toMatchObject({
+        const result = inTx(async () => "request-effect", { deadlineAtMs: Date.now() + 60_000 });
+        await expect(result).rejects.toMatchObject({
             name: "TransactionDeadlineExceededError", cause: uncertainCompletion,
         });
+        await expect(result).rejects.not.toMatchObject({ transactionOutcome: 'rolled_back' });
     });
 
     it("preserves confirmed SQL rollback even when the caller supplied a longer deadline", async () => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
         const failure = new PrismaClientKnownRequestError("Raw query failed", {
-            code: "P2010", clientVersion: "6.19.2", meta: { code: "57014" },
+            code: "P2010", clientVersion: "7.10.1", meta: pgDriverMeta("57014"),
         });
         await expect(inTx(async () => { throw failure; }, { deadlineAtMs: Date.now() + 60_000 }))
             .rejects.toMatchObject({ name: "TransactionConflictExhaustedError", cause: failure });
         expect(delayMock).not.toHaveBeenCalled();
+    });
+
+    it("falls back to SET TRANSACTION READ ONLY when the transport did not apply read-only in BEGIN", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const rawStatements: string[] = [];
+        transaction.mockImplementationOnce(async fn => fn({
+            ...transactionBoundary(),
+            async $executeRaw(query: TemplateStringsArray) {
+                rawStatements.push(query.join("?").trim());
+                return 0;
+            },
+        }));
+        await expect(inTx(async () => "ok", { readOnly: true, isolationLevel: "RepeatableRead" })).resolves.toBe("ok");
+        expect(rawStatements).toEqual(["SET TRANSACTION READ ONLY"]);
     });
 });

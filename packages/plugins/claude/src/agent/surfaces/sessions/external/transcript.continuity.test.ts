@@ -153,6 +153,34 @@ async function rewriteInPlace(path: string, position: number, replacement: strin
 }
 
 describe('Claude external transcript continuity evidence', () => {
+    it('carries the open REPL across pages and clears it when the Script result arrives', async () => {
+        const fixture = await createTranscript(1, 0);
+        let cursor = await mintTailCursor(fixture);
+        const append = (type: 'assistant' | 'user', uuid: string, block: Record<string, unknown>) =>
+            appendFile(fixture.transcriptPath, JSON.stringify({ type, uuid, message: { role: type, content: [block] } }) + '\n');
+        const page = async () => {
+            const result = await readAfterClaudeExternalSessionTranscript({
+                source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+                cursor, maxBytes: 64 * 1024, maxItems: 1, projection: 'terminal',
+            });
+            expect(result.nextCursor).toBeTypeOf('string');
+            cursor = result.nextCursor!;
+            return result.items.map(item => item.raw.content);
+        };
+        await append('assistant', 'script', { type: 'tool_use', id: 'repl_outer', name: 'REPL', input: { code: 'await tools.Read({});' } });
+        expect(await page()).toMatchObject([{ data: { name: 'Script', callId: 'repl_outer' } }]);
+        await append('assistant', 'child', { type: 'tool_use', id: 'toolu_cc_inner', name: 'Read', input: {} });
+        expect(await page()).toMatchObject([{ data: { callId: 'toolu_cc_inner', sidechainId: 'repl_outer' } }]);
+        await append('user', 'child-result', { type: 'tool_result', tool_use_id: 'toolu_cc_inner', content: 'ok' });
+        expect(await page()).toMatchObject([{ data: { callId: 'toolu_cc_inner', sidechainId: 'repl_outer' } }]);
+        await append('user', 'script-result', { type: 'tool_result', tool_use_id: 'repl_outer', content: 'done' });
+        expect(await page()).toMatchObject([{ data: { callId: 'repl_outer', output: { output: 'done' } } }]);
+        await append('assistant', 'later', { type: 'tool_use', id: 'repl_later', name: 'Read', input: {} });
+        expect(await page()).toEqual([expect.objectContaining({
+            data: expect.not.objectContaining({ sidechainId: expect.anything() }),
+        })]);
+    });
+
     it('keeps current-tail and small append work bounded independently of native history size', async () => {
         const fixture = await createTranscript(16_000, 1024);
         const cursor = await mintTailCursor(fixture);
@@ -298,23 +326,23 @@ describe('Claude external transcript continuity evidence', () => {
         expect(advanced.readAfterOutcome).toBeUndefined();
     });
 
-    it.each([false, true])('reports an oversized valid UTF-8 row as incomplete with newer row=%s', async (withNewerRow) => {
+    it.each([false, true])('reports a typed refusal for an oversized valid UTF-8 row with newer row=%s', async (withNewerRow) => {
         const fixture = await createTranscript(0, 0);
         await writeFile(fixture.transcriptPath, JSON.stringify({ type: 'assistant', uuid: 'oversized',
             message: { content: [{ type: 'text', text: 'answer' }] }, pad: '🙂'.repeat(2_100_000) }) + '\n');
         if (withNewerRow) await appendFile(fixture.transcriptPath, transcriptLine(1, 40));
         const request = { source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
             direction: 'older' as const, projection: 'terminal' as const, maxBytes: 64 * 1024, maxItems: 10 };
-        const initial = await pageClaudeExternalSessionTranscript(request);
         if (withNewerRow) {
+            const initial = await pageClaudeExternalSessionTranscript(request);
             expect(initial.items.length).toBeGreaterThan(0);
             expect(initial).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+            await expect(pageClaudeExternalSessionTranscript({ ...request, cursor: initial.nextCursor! }))
+                .rejects.toMatchObject({ code: 'JSONL_RECORD_TOO_LARGE' });
+        } else {
+            await expect(pageClaudeExternalSessionTranscript(request))
+                .rejects.toMatchObject({ code: 'JSONL_RECORD_TOO_LARGE' });
         }
-        const page = withNewerRow
-            ? await pageClaudeExternalSessionTranscript({ ...request, cursor: initial.nextCursor! })
-            : initial;
-        expect(page).toMatchObject({ items: [], truncated: true, hasMore: false, nextCursor: null });
-        expect(page.tailCursor).toEqual(expect.any(String));
     });
 
     it.each([false, true])('reports bounded continuation with result budgeting %s', async (withBudget) => {
@@ -356,6 +384,28 @@ describe('Claude external transcript continuity evidence', () => {
             ...(withBudget ? { resultBudget: { fits: () => true } } : {}) });
         expect(older.truncated).not.toBe(true);
         expect(older.items).toHaveLength(5);
+    });
+
+    it('identifies a complete malformed history record while keeping valid unknown types benign', async () => {
+        const fixture = await createTranscript(1, 40);
+        const first = transcriptLine(0, 40);
+        const cursor = await mintTailCursor(fixture);
+        const malformed = '{"type":"user","message":{"content":}}\n';
+        const unknown = '{"type":"future-native-message"}\n';
+        await appendFile(fixture.transcriptPath, malformed + unknown);
+        const required = { code: 'malformed_source_json', severity: 'required', count: 1, positions: [Buffer.byteLength(first)] };
+        const live = await readAfter(fixture, cursor);
+        expect(live.items).toHaveLength(2);
+        expect(live.diagnostics).toContainEqual(required);
+        const older = await pageClaudeExternalSessionTranscript({
+            source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            direction: 'older', maxBytes: 64 * 1024, maxItems: 10, resultBudget: { fits: () => true },
+        });
+        expect(older.items).toHaveLength(3);
+        expect(older.diagnostics).toEqual(expect.arrayContaining([
+            required,
+            { code: 'external_sessions_transcript_unsupported_record', severity: 'benign', count: 1, positions: [] },
+        ]));
     });
 
     it('continues across an append', async () => {
@@ -441,4 +491,22 @@ describe('Claude external transcript continuity evidence', () => {
         const outcome = await readAfter(fixture, replacementCursor);
         expect(outcome.readAfterOutcome).toBe('source_replaced');
     });
+});
+
+
+it('preserves UUID-free credential_org through historical and appended ordered source observations', async () => {
+  const fixture = await createTranscript(0, 0);
+  const row = {type: 'attachment', attachment: {type: 'credential_org', organizationUuid: 'native-org'}, sessionId: fixture.remoteSessionId, timestamp: 1000};
+  await writeFile(fixture.transcriptPath, JSON.stringify(row) + '\n');
+  const input = {source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId, projection: 'terminal' as const, maxItems: 10, maxBytes: 65536};
+  const initial = await pageClaudeExternalSessionTranscript({...input, direction: 'older'});
+  expect(initial.items).toMatchObject([{raw: {role: 'source_observation', content: row}}]);
+  if (!initial.tailCursor) throw new Error('Missing terminal source tail cursor');
+  const appended = {...row, timestamp: 2000};
+  await appendFile(fixture.transcriptPath, JSON.stringify(appended) + '\n');
+  const live = await readAfterClaudeExternalSessionTranscript({...input, cursor: initial.tailCursor});
+  expect(live.items).toMatchObject([{raw: {role: 'source_observation', content: appended}}]);
+  expect(initial.items[0]?.id).not.toEqual(live.items[0]?.id);
+  if (!live.nextCursor) throw new Error('Missing advanced source cursor');
+  expect((await readAfterClaudeExternalSessionTranscript({...input, cursor: live.nextCursor})).items).toEqual([]);
 });

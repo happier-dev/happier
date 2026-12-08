@@ -1,19 +1,29 @@
 import './utils/env/env.mjs';
+import { join } from 'node:path';
+import { readStackRuntimeStateFile } from './utils/stack/runtime_state.mjs';
+import { loadDevTargetsConfig } from './utils/dev_targets/config.mjs';
+import { resolveObservedDevTargetService } from './utils/dev_targets/service_placement.mjs';
+import { resolveRemoteStackStatePaths } from './utils/dev_targets/remote_commands.mjs';
+import { runDevTargetCommand } from './utils/dev_targets/executor.mjs';
+import { ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
-import { run } from './utils/proc/proc.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { isSandboxed, sandboxAllowsGlobalSideEffects } from './utils/env/sandbox.mjs';
 import { resolveStackServerEndpoint } from './utils/server/urls.mjs';
 import { getStackName, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { banner, bullets, cmd as cmdFmt, kv, ok, sectionTitle } from './utils/ui/layout.mjs';
 import { cyan, dim, green } from './utils/ui/ansi.mjs';
+import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
 import {
-  runTailscaleServeEnable as runSharedTailscaleServeEnable,
-  runTailscaleServeReset as runSharedTailscaleServeReset,
-  runTailscaleServeStatus as runSharedTailscaleServeStatus,
-  tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
-} from '@happier-dev/cli-common/tailscale';
-import { resolveRelayAccessConfiguredCanonicalPublicServerUrl } from '@happier-dev/cli-common/relayAccess';
+  getServeConfig, tailscaleServeHttpsUrlForInternalServerUrl,
+  tailscaleServeHttpsUrl, tailscaleServeStatus, tailscaleServeEnable, tailscaleServeReset,
+} from './utils/net/tailscale_serve.mjs';
+
+export { resolvePublicServerUrl } from './utils/server/public_server_url.mjs';
+export {
+  tailscaleServeHttpsUrlForInternalServerUrl, tailscaleServeHttpsUrl, tailscaleServeStatus,
+  tailscaleServeEnable, tailscaleServeReset, maybeEnableTailscaleServe, maybeResetTailscaleServe,
+} from './utils/net/tailscale_serve.mjs';
 
 /**
  * Manage Tailscale Serve for exposing the local UI/API over HTTPS (secure context).
@@ -21,7 +31,7 @@ import { resolveRelayAccessConfiguredCanonicalPublicServerUrl } from '@happier-d
  * This wraps:
  * - `tailscale serve --bg http://127.0.0.1:3005`
  * - `tailscale serve status`
- * - `tailscale serve reset`
+ * - listener/path-scoped `tailscale serve ... off`
  *
  * Commands:
  * - status
@@ -29,257 +39,6 @@ import { resolveRelayAccessConfiguredCanonicalPublicServerUrl } from '@happier-d
  * - disable (alias: reset)
  * - url (print the HTTPS URL for the current configured upstream)
  */
-
-function getServeConfig(internalServerUrl) {
-  const upstream = process.env.HAPPIER_STACK_TAILSCALE_UPSTREAM?.trim()
-    ? process.env.HAPPIER_STACK_TAILSCALE_UPSTREAM.trim()
-    : internalServerUrl;
-  const servePath = process.env.HAPPIER_STACK_TAILSCALE_SERVE_PATH?.trim()
-    ? process.env.HAPPIER_STACK_TAILSCALE_SERVE_PATH.trim()
-    : '/';
-  return { upstream, servePath };
-}
-
-export async function tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl) {
-  try {
-    const status = await tailscaleServeStatus();
-    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, internalServerUrl);
-  } catch {
-    return null;
-  }
-}
-
-function assertTailscaleAllowed(action) {
-  if (isSandboxed() && !sandboxAllowsGlobalSideEffects()) {
-    throw new Error(
-      `[local] tailscale ${action} is disabled in sandbox mode.\n` +
-        `Reason: Tailscale Serve is global machine state and sandbox runs must be isolated.\n` +
-        `If you really want this, set: HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL=1`
-    );
-  }
-}
-
-function parseTimeoutMs(raw, defaultMs) {
-  const s = (raw ?? '').trim();
-  if (!s) return defaultMs;
-  const n = Number(s);
-  // Allow 0 to disable timeouts for user-triggered commands.
-  if (!Number.isFinite(n)) return defaultMs;
-  return n > 0 ? n : 0;
-}
-
-function tailscaleProbeTimeoutMs() {
-  return parseTimeoutMs(process.env.HAPPIER_STACK_TAILSCALE_CMD_TIMEOUT_MS, 2500);
-}
-
-function tailscaleUserEnableTimeoutMs() {
-  return parseTimeoutMs(process.env.HAPPIER_STACK_TAILSCALE_ENABLE_TIMEOUT_MS, 30000);
-}
-
-function tailscaleAutoEnableTimeoutMs() {
-  return parseTimeoutMs(process.env.HAPPIER_STACK_TAILSCALE_ENABLE_TIMEOUT_MS_AUTO, tailscaleProbeTimeoutMs());
-}
-
-function tailscaleUserResetTimeoutMs() {
-  return parseTimeoutMs(process.env.HAPPIER_STACK_TAILSCALE_RESET_TIMEOUT_MS, 15000);
-}
-
-export async function tailscaleServeHttpsUrl({ internalServerUrl } = {}) {
-  try {
-    const status = await tailscaleServeStatus();
-    const comparableInternalServerUrl =
-      String(internalServerUrl ?? '').trim() ||
-      (await resolveStackServerEndpoint()).internalServerUrl;
-    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, comparableInternalServerUrl);
-  } catch {
-    return null;
-  }
-}
-
-export async function tailscaleServeStatus() {
-  assertTailscaleAllowed('status');
-  return await runSharedTailscaleServeStatus({
-    env: process.env,
-    timeoutMs: tailscaleProbeTimeoutMs(),
-  });
-}
-
-export async function tailscaleServeEnable({ internalServerUrl, timeoutMs } = {}) {
-  assertTailscaleAllowed('enable');
-  const { upstream, servePath } = getServeConfig(internalServerUrl);
-  const result = await runSharedTailscaleServeEnable({
-    env: process.env,
-    servePath,
-    timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : tailscaleUserEnableTimeoutMs(),
-    upstreamUrl: upstream,
-  });
-  const httpsUrl =
-    result.httpsUrl ||
-    (result.approvalUrl ? null : await tailscaleServeHttpsUrlForInternalServerUrl(upstream));
-
-  if (result.approvalUrl) {
-    try {
-      await run('open', [result.approvalUrl]);
-    } catch {
-      // ignore (headless / restricted environment)
-    }
-  }
-
-  return {
-    enableUrl: result.approvalUrl,
-    httpsUrl,
-    status: result.rawStatus,
-  };
-}
-
-export async function tailscaleServeReset({ timeoutMs } = {}) {
-  assertTailscaleAllowed('reset');
-  await runSharedTailscaleServeReset({
-    env: process.env,
-    timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : tailscaleUserResetTimeoutMs(),
-  });
-}
-
-export async function maybeEnableTailscaleServe({ internalServerUrl }) {
-  if (isSandboxed() && !sandboxAllowsGlobalSideEffects()) {
-    return null;
-  }
-  const enabled = (process.env.HAPPIER_STACK_TAILSCALE_SERVE ?? '0') === '1';
-  if (!enabled) {
-    return null;
-  }
-  try {
-    // This is called from automation; it must not hang for long.
-    return await tailscaleServeEnable({ internalServerUrl, timeoutMs: tailscaleAutoEnableTimeoutMs() });
-  } catch (e) {
-    throw new Error(`[local] failed to enable tailscale serve (is Tailscale running/authenticated?): ${e instanceof Error ? e.message : String(e)}`);
-  }
-}
-
-export async function maybeResetTailscaleServe() {
-  if (isSandboxed() && !sandboxAllowsGlobalSideEffects()) {
-    return;
-  }
-  const enabled = (process.env.HAPPIER_STACK_TAILSCALE_SERVE ?? '0') === '1';
-  const resetOnExit = (process.env.HAPPIER_STACK_TAILSCALE_RESET_ON_EXIT ?? '0') === '1';
-  if (!enabled || !resetOnExit) {
-    return;
-  }
-  try {
-    // Shutdown path: never block for long.
-    await tailscaleServeReset({ timeoutMs: tailscaleProbeTimeoutMs() });
-  } catch {
-    // ignore
-  }
-}
-
-async function sleep(ms) {
-  await new Promise((r) => setTimeout(r, ms));
-}
-
-/**
- * Resolve the best public server URL to present to users / generate links.
- *
- * Priority:
- * 1) explicit public URL override (if non-default)
- * 2) persisted relay-access config with a canonical public URL
- * 3) if enabled, prefer existing https://*.ts.net from tailscale serve status
- * 4) fallback to defaultPublicUrl
- *
- * If HAPPIER_STACK_TAILSCALE_SERVE=1, this can also try to enable serve and wait briefly for Tailscale to come up.
- */
-export async function resolvePublicServerUrl({
-  internalServerUrl,
-  defaultPublicUrl,
-  envPublicUrl,
-  allowEnable = true,
-  stackName = 'main',
-  env = process.env,
-}) {
-  const preferTailscalePublicUrl = (env.HAPPIER_STACK_TAILSCALE_PREFER_PUBLIC_URL ?? '1') !== '0';
-  const normalizedEnvPublicUrl = String(envPublicUrl ?? '').trim();
-  const envPublicUrlIsLocalDefault =
-    !!normalizedEnvPublicUrl &&
-    (normalizedEnvPublicUrl === defaultPublicUrl || normalizedEnvPublicUrl === internalServerUrl);
-  const relayAccessPublicUrl =
-    (!normalizedEnvPublicUrl || envPublicUrlIsLocalDefault)
-      ? await resolveRelayAccessConfiguredCanonicalPublicServerUrl(env, {
-        upstreamUrl: internalServerUrl,
-        allowTailscaleProviders: preferTailscalePublicUrl,
-      })
-      : null;
-  const effectiveEnvPublicUrl =
-    (!normalizedEnvPublicUrl || envPublicUrlIsLocalDefault)
-      ? (relayAccessPublicUrl || normalizedEnvPublicUrl || '')
-      : normalizedEnvPublicUrl;
-  const userExplicitlySetPublicUrl =
-    !!effectiveEnvPublicUrl && effectiveEnvPublicUrl !== defaultPublicUrl && effectiveEnvPublicUrl !== internalServerUrl;
-
-  if (userExplicitlySetPublicUrl || !preferTailscalePublicUrl) {
-    return {
-      publicServerUrl: effectiveEnvPublicUrl || defaultPublicUrl,
-      source: relayAccessPublicUrl ? 'relay-access' : 'env',
-    };
-  }
-
-  // Non-main stacks:
-  // - Never auto-enable (global machine state) by default.
-  // - If the caller explicitly allows it AND Tailscale Serve is already configured for this stack's
-  //   internal URL, prefer the HTTPS URL (safe: status must match the internal URL).
-  if (stackName && stackName !== 'main') {
-    if (allowEnable) {
-      const existing = await tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl);
-      if (existing) {
-        return { publicServerUrl: existing, source: 'tailscale-status' };
-      }
-    }
-    return {
-      publicServerUrl: effectiveEnvPublicUrl || defaultPublicUrl,
-      source: effectiveEnvPublicUrl ? (relayAccessPublicUrl ? 'relay-access' : 'env') : 'default',
-    };
-  }
-
-  // If serve is already configured, use its HTTPS URL if present.
-  const existing = await tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl);
-  if (existing) {
-    return { publicServerUrl: existing, source: 'tailscale-status' };
-  }
-
-  const enableServe = (env.HAPPIER_STACK_TAILSCALE_SERVE ?? '0') === '1';
-  if (!enableServe || !allowEnable) {
-    return {
-      publicServerUrl: effectiveEnvPublicUrl || defaultPublicUrl,
-      source: effectiveEnvPublicUrl ? (relayAccessPublicUrl ? 'relay-access' : 'env') : 'default',
-    };
-  }
-
-  // Try enabling serve (best-effort); then wait a bit for Tailscale to be ready/configured.
-  try {
-    const res = await tailscaleServeEnable({ internalServerUrl, timeoutMs: tailscaleAutoEnableTimeoutMs() });
-    if (res?.httpsUrl) {
-      return { publicServerUrl: res.httpsUrl, source: 'tailscale-enable' };
-    }
-  } catch {
-    // ignore and fall back to waiting/polling
-  }
-
-  const waitMs = env.HAPPIER_STACK_TAILSCALE_WAIT_MS?.trim()
-    ? Number(env.HAPPIER_STACK_TAILSCALE_WAIT_MS.trim())
-    : 15000;
-  const deadline = Date.now() + (Number.isFinite(waitMs) ? waitMs : 15000);
-  while (Date.now() < deadline) {
-    const url = await tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl);
-    if (url) {
-      return { publicServerUrl: url, source: 'tailscale-wait' };
-    }
-    await sleep(500);
-  }
-
-  return {
-    publicServerUrl: effectiveEnvPublicUrl || defaultPublicUrl,
-    source: effectiveEnvPublicUrl ? (relayAccessPublicUrl ? 'relay-access' : 'env') : 'default',
-  };
-}
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -293,10 +52,10 @@ async function main() {
   const wantsHelpFlag = wantsHelp(helpScopeArgv, { flags });
   const usageByCmd = new Map([
     ['status', 'hstack tailscale status [--json]'],
-    ['enable', 'hstack tailscale enable [--json]'],
-    ['disable', 'hstack tailscale disable [--json]'],
-    ['url', 'hstack tailscale url [--json]'],
-    ['reset', 'hstack tailscale reset [--json]'],
+    ['enable', 'hstack tailscale enable [--https-port=<n>] [--json]'],
+    ['disable', 'hstack tailscale disable [--https-port=<n>] [--json]'],
+    ['url', 'hstack tailscale url [--https-port=<n>] [--json]'],
+    ['reset', 'hstack tailscale reset [--https-port=<n>] [--json]'],
   ]);
 
   if (wantsHelpFlag && cmd !== 'help') {
@@ -322,9 +81,9 @@ async function main() {
         sectionTitle('Usage'),
         bullets([
           `${dim('status:')} ${cmdFmt('hstack tailscale status')} ${dim('[--json]')}`,
-          `${dim('enable:')} ${cmdFmt('hstack tailscale enable')} ${dim('[--json]')}`,
-          `${dim('disable:')} ${cmdFmt('hstack tailscale disable')} ${dim('[--json]')}`,
-          `${dim('url:')} ${cmdFmt('hstack tailscale url')} ${dim('[--json]')}`,
+          `${dim('enable:')} ${cmdFmt('hstack tailscale enable')} ${dim('[--https-port=<n>] [--json]')}`,
+          `${dim('disable:')} ${cmdFmt('hstack tailscale disable')} ${dim('[--https-port=<n>] [--json]')}`,
+          `${dim('url:')} ${cmdFmt('hstack tailscale url')} ${dim('[--https-port=<n>] [--json]')}`,
         ]),
         '',
         sectionTitle('Notes'),
@@ -336,11 +95,61 @@ async function main() {
         '',
         sectionTitle('Legacy / advanced'),
         bullets([
-          `${dim('low-level:')} ${dim('node scripts/tailscale.mjs enable --upstream=<url> --path=/ [--json]')}`,
+          `${dim('low-level:')} ${dim('node scripts/tailscale.mjs enable --upstream=<url> --path=/ [--https-port=<n>] [--json]')}`,
         ]),
       ].join('\n'),
     });
     return;
+  }
+
+  const stackName = getStackName(process.env);
+  const { baseDir, envPath: retainedEnvPath } = resolveStackEnvPath(stackName, process.env);
+  const envPath = process.env.HAPPIER_STACK_ENV_FILE || retainedEnvPath;
+  if (process.env.HAPPIER_DEV_TARGET_EXECUTION !== '1') {
+    const runtimeState = await readStackRuntimeStateFile(
+      process.env.HAPPIER_STACK_RUNTIME_STATE_PATH || join(baseDir, 'stack.runtime.json'));
+    const { config } = await loadDevTargetsConfig({ stackName });
+    const placed = resolveObservedDevTargetService({ config, runtimeState, service: 'server' });
+    if (placed) {
+      if (isSandboxed() && !sandboxAllowsGlobalSideEffects()) {
+        throw new Error('[tailscale] remote commands are disabled in sandbox mode. Set HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL=1 to allow them.');
+      }
+      const paths = resolveRemoteStackStatePaths(placed.target, { stackName, runtimeMode: placed.runtimeMode });
+      const output = [];
+      const result = await runDevTargetCommand({
+        target: placed.target, stackBaseDir: baseDir,
+        commandArgs: ['node', 'apps/stack/scripts/stack.mjs', `tailscale:${cmd}`, paths.stackName, ...argv.slice(1).filter(arg => arg !== '--json'), '--json'],
+        environment: {
+          HAPPIER_DEV_TARGET_EXECUTION: '1',
+          HAPPIER_STACK_REPO_DIR: placed.target.repoDir,
+          HAPPIER_STACK_HOME_DIR: placed.target.cliHomeDir,
+          HAPPIER_STACK_STORAGE_DIR: paths.stackStorageDir,
+          ...(process.env.HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL
+            ? { HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: process.env.HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL } : {}),
+        },
+        silent: true,
+        onLine: ({ stream, line }) => {
+          if (stream === 'stdout') output.push(line);
+          else process.stderr.write(line + '\n');
+        },
+      });
+      const text = output.join('\n');
+      if (!text.trim()) {
+        process.exitCode = result.code || 1;
+        return;
+      }
+      const data = JSON.parse(text);
+      if (result.code === 0 && cmd === 'enable' && data.httpsUrl) {
+        await ensureEnvFileUpdated({ envPath,
+          updates: [{ key: 'HAPPIER_PUBLIC_SERVER_URL', value: data.httpsUrl }] });
+      }
+      printResult({ json, data,
+        text: cmd === 'url' ? data.url : cmd === 'status' ? data.status
+          : data.failure ? data.failure.remediation || data.failure.code
+          : `[tailscale ${cmd}] ${stackName}: ${data.httpsUrl || data.enableUrl || 'ok'}` });
+      process.exitCode = result.code;
+      return;
+    }
   }
 
   const { internalServerUrl } = await resolveStackServerEndpoint();
@@ -350,6 +159,10 @@ async function main() {
   if (flags.has('--path') || kv.get('--path')) {
     process.env.HAPPIER_STACK_TAILSCALE_SERVE_PATH = kv.get('--path') ?? '/';
   }
+  const serveOptions = {
+    internalServerUrl,
+    ...(kv.has('--https-port') ? { httpsPort: Number(kv.get('--https-port')) } : {}),
+  };
 
   switch (cmd) {
     case 'status': {
@@ -365,7 +178,7 @@ async function main() {
       return;
     }
     case 'url': {
-      const url = await tailscaleServeHttpsUrl({ internalServerUrl });
+      const url = await tailscaleServeHttpsUrl(serveOptions);
       if (!url) {
         throw new Error('[tailscale] no https:// URL found in `tailscale serve status` output');
       }
@@ -383,7 +196,7 @@ async function main() {
       const stackName = getStackName(process.env);
       const envPath = (process.env.HAPPIER_STACK_ENV_FILE ?? '').toString().trim() || resolveStackEnvPath(stackName, process.env).envPath;
       const { upstream } = getServeConfig(internalServerUrl);
-      const res = await tailscaleServeEnable({ internalServerUrl });
+      const res = await tailscaleServeEnable(serveOptions);
       if (res?.enableUrl && !res?.httpsUrl) {
         printResult({
           json,
@@ -421,7 +234,7 @@ async function main() {
             'If you really want this, set: HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL=1'
         );
       }
-      await tailscaleServeReset();
+      await tailscaleServeReset(serveOptions);
       printResult({ json, data: { ok: true }, text: `${green('✓')} tailscale serve reset` });
       return;
     }
@@ -432,7 +245,10 @@ async function main() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch((err) => {
-    console.error('[tailscale] failed:', err);
-    process.exit(1);
+    if (err instanceof TailscaleCommandError && err.failure) {
+      printResult({ json: wantsJson(process.argv.slice(2)), data: { ok: false, failure: err.failure },
+        text: `[tailscale] failed: ${err.message}` });
+    } else console.error('[tailscale] failed:', err instanceof Error ? err.message : String(err));
+    process.exitCode = 1;
   });
 }

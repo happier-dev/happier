@@ -1,6 +1,7 @@
 import type { ClientConnection } from "@/app/events/eventRouter";
 import { log } from "@/utils/logging/log";
 import type { Socket } from "socket.io";
+import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
 
 import { applyReleasedUiV021SessionEnd } from "./applyReleasedUiV021SessionEnd";
 
@@ -32,6 +33,8 @@ export function registerReleasedUiV021SessionEndSocketEvent(params: Readonly<{
                 sessionId: sid,
                 observedAt,
                 connection: params.connection,
+                poolTransport: { io: params.socket.nsp.server,
+                    forwardRpcForUser: createServerRpcForwarder({ io: params.socket.nsp.server }) },
             });
         })().catch((error) => {
             log(

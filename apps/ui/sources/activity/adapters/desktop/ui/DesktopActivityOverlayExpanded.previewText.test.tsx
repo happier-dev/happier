@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { invokeTestInstanceHandler, renderScreen as renderWithProviders } from '@/dev/testkit';
 import { activityInstanceKey } from '@/sync/domains/session/sessionAddress';
 
 import type { DesktopActivityOverlayUiModel } from './shared/desktopActivityOverlayUiModel';
@@ -11,6 +12,33 @@ import {
     resolveDesktopActivityOverlayCardInstanceTestID,
     resolveDesktopActivityOverlayCardKindTestID,
 } from './shared/desktopActivityOverlaySelectors.mjs';
+
+// react-test-renderer supplies host refs through createNodeMock. Only the browser's physical
+// measurement boundary is simulated: the production Legend recycler and its layout path run intact.
+beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    });
+});
+afterEach(() => vi.unstubAllGlobals());
+function createViewportNode(element: Readonly<{ type: React.ReactElement['type']; props: Record<string, unknown> }>) {
+    const node = document.createElement(element.type === 'canvas' ? 'canvas' : 'div');
+    // Canvas rasterization is the same genuine graphics boundary as the DOM viewport suite.
+    if (node instanceof HTMLCanvasElement) node.getContext = () => null;
+    const style = element.props.style as React.CSSProperties | undefined;
+    const height = style?.overflowY === 'auto' || style?.overflow === 'auto' ? 400 : 48;
+    node.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 800, bottom: height,
+        width: 800, height, toJSON: () => ({}) });
+    Object.defineProperties(node, { clientWidth: { value: 800 }, clientHeight: { value: height },
+        scrollHeight: { value: height } });
+    node.scrollTo = () => {};
+    return node;
+}
+function renderScreen(element: React.ReactElement) {
+    return renderWithProviders(element, { createNodeMock: createViewportNode });
+}
 
 type ExpandedCard = NonNullable<DesktopActivityOverlayUiModel['expanded']['cards']>[number];
 type SessionOverviewCard = Extract<ExpandedCard, { kind: 'session_overview' }>;
@@ -32,6 +60,16 @@ vi.mock('react', async (importActual) => {
         ),
     };
 });
+
+// The Agent mark reads the machine-scoped Agent catalog (plugins, sync scope); this render test only needs
+// its presence, so it draws a named leaf instead of loading that graph.
+vi.mock('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon', () => ({
+    SessionAgentCatalogIdentityIcon: (props: Record<string, unknown>) => React.createElement('SessionAgentCatalogIdentityIcon', props),
+}));
+
+// Bot faces draw through Skia (a native graphics boundary): the canonical testkit mock, as the route tests use.
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -69,11 +107,15 @@ vi.mock('@/text', async () => {
 });
 
 describe('DesktopActivityOverlayExpanded', () => {
+    // The panel's first import transforms its whole graph (cards, Bot rows, menus) once; later imports reuse it.
+    beforeAll(async () => { await import('./DesktopActivityOverlayExpanded'); }, 240_000);
+
     function createCollapsedModel(overrides: Partial<DesktopActivityOverlayUiModel['collapsed']> = {}): DesktopActivityOverlayUiModel['collapsed'] {
         return {
             title: 'Primary session',
             statusText: 'Needs attention',
             defaultTarget: 'open-primary-session',
+            activity: 'needsYou',
             sessionCount: 1,
             primaryCardKind: 'session_overview',
             ...overrides,
@@ -208,8 +250,9 @@ describe('DesktopActivityOverlayExpanded', () => {
     function createModel(overrides: Partial<DesktopActivityOverlayUiModel> = {}): DesktopActivityOverlayUiModel {
         return {
             visible: true,
-            isExpanded: true,
             generatedAt: 1,
+            faces: { faces: [], overflowCount: 0 },
+            conversation: null,
             collapsed: createCollapsedModel(),
             expanded: {
                 title: 'Sessions',
@@ -224,10 +267,6 @@ describe('DesktopActivityOverlayExpanded', () => {
                     },
                 ],
                 cards: [createSessionOverviewCard()],
-            },
-            window: {
-                collapsed: { width: 340, height: 72 },
-                expanded: { width: 420, height: 220 },
             },
             ...overrides,
         };
@@ -257,7 +296,8 @@ describe('DesktopActivityOverlayExpanded', () => {
                 onOpenSession={() => {}}
             />,
         );
-        const scroll = screen.findByTestId('desktop-activity-overlay-expanded-scroll');
+        const scroll = screen.findAllByTestId('desktop-activity-overlay-expanded-scroll')
+            .find(node => typeof node.props.onContentSizeChange === 'function') ?? null;
 
         await act(async () => {
             invokeTestInstanceHandler(scroll, 'onLayout', {
@@ -316,6 +356,7 @@ describe('DesktopActivityOverlayExpanded', () => {
                         title: 'No active sessions',
                         statusText: null,
                         defaultTarget: 'open-inbox',
+                        activity: 'needsYou',
                         sessionCount: null,
                         primaryCardKind: 'idle_state',
                     }),
@@ -336,7 +377,7 @@ describe('DesktopActivityOverlayExpanded', () => {
         );
 
         expect(screen.getTextContent()).toContain('No active sessions');
-        expect(screen.getTextContent()).toContain('will wake up when new activity arrives');
+        expect(screen.getTextContent()).not.toContain('will wake up when new activity arrives');
         expect(screen.findByTestId('desktop-activity-overlay-card-idle-idle')).toBeTruthy();
     });
 
@@ -362,6 +403,7 @@ describe('DesktopActivityOverlayExpanded', () => {
                             title: 'No active sessions',
                             statusText: null,
                             defaultTarget: 'open-inbox',
+                            activity: 'needsYou',
                             sessionCount: null,
                             primaryCardKind: 'idle_state',
                         }),
@@ -401,6 +443,7 @@ describe('DesktopActivityOverlayExpanded', () => {
                         title: 'Permission required',
                         statusText: '1 request',
                         defaultTarget: 'open-session:session-1',
+                        activity: 'needsYou',
                         sessionCount: 1,
                         primaryCardKind: 'permission_request',
                     }),
@@ -422,7 +465,7 @@ describe('DesktopActivityOverlayExpanded', () => {
         const allowAction = screen.findByTestId(
             resolveDesktopActivityOverlayCardActionInstanceTestID(createPermissionRequestCard().id, 'allow'),
         );
-        expect(allowAction?.props.accessibilityRole).toBe('button');
+        // The shared button owns its role; the island names the decision.
         expect(allowAction?.props.accessibilityLabel).toBe('Allow');
 
         screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(createPermissionRequestCard().id, 'allow'));
@@ -433,16 +476,19 @@ describe('DesktopActivityOverlayExpanded', () => {
         }));
     });
 
-    it('renders low-risk always-allow permission actions and high-risk review-only actions', async () => {
+    it('renders the Session permission choices regardless of risk and opens through the asker header', async () => {
         const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const onOpenSession = vi.fn();
 
+        // Desktop notch owner rulings 13–14: the asker header opens the Session; its owner decides every choice.
         const screen = await renderScreen(
             <DesktopActivityOverlayExpanded
                 visualMode="floating_overlay"
                 model={createModel({
                     expanded: {
                         title: 'Actions',
-                        rows: [],
+                        rows: [{ sessionId: 'session-1', serverId: 'server-1', title: 'Session One',
+                            subtitle: null, statusText: null, previewText: null }],
                         cards: [
                             createPermissionRequestCard({
                                 requestId: 'permission-low',
@@ -464,6 +510,13 @@ describe('DesktopActivityOverlayExpanded', () => {
                                 toolLabel: 'Bash',
                                 actions: [
                                     {
+                                        id: 'allow',
+                                        label: 'Allow',
+                                        actionIdentifier: 'approve-permission',
+                                        data: { requestId: 'permission-high', sessionId: 'session-1', serverId: 'server-1', decision: 'allow' },
+                                        tone: 'primary',
+                                    },
+                                    {
                                         id: 'deny',
                                         label: 'Deny',
                                         actionIdentifier: 'deny-permission',
@@ -482,7 +535,7 @@ describe('DesktopActivityOverlayExpanded', () => {
                         ],
                     },
                 })}
-                onOpenSession={() => {}}
+                onOpenSession={onOpenSession}
             />,
         );
 
@@ -494,11 +547,17 @@ describe('DesktopActivityOverlayExpanded', () => {
         expect(screen.findByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(
             createPermissionRequestCard({ requestId: 'permission-high' }).id,
             'allow',
-        ))).toBeNull();
+        ))).toBeTruthy();
+        expect(screen.findByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(
+            createPermissionRequestCard({ requestId: 'permission-high' }).id,
+            'deny',
+        ))).toBeTruthy();
         expect(screen.findByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(
             createPermissionRequestCard({ requestId: 'permission-high' }).id,
             'open',
-        ))).toBeTruthy();
+        ))).toBeNull();
+        screen.pressByTestId('desktop-activity-overlay-session-row-session-1');
+        expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('session-1', 'server-1');
     });
 
     it('renders direct user-question choices from the card model', async () => {
@@ -513,6 +572,7 @@ describe('DesktopActivityOverlayExpanded', () => {
                         title: 'Claude asks',
                         statusText: 'Choose an answer',
                         defaultTarget: 'open-session:session-1',
+                        activity: 'needsYou',
                         sessionCount: 1,
                         primaryCardKind: 'user_question',
                     }),
@@ -538,17 +598,17 @@ describe('DesktopActivityOverlayExpanded', () => {
         }));
     });
 
-    it('renders numbered user-question chips with inline other input', async () => {
+    it('offers Other as a choice that opens its own answer field', async () => {
         const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
         const onAction = vi.fn();
         const questionCard = createUserQuestionCard({
             actions: [
                 {
                     id: 'option-1-production',
-                    label: '1. Production',
+                    label: 'Production',
                     actionIdentifier: 'answer-user-question',
                     data: { requestId: 'question-1', sessionId: 'session-1', serverId: 'server-1', answers: ['production'] },
-                    tone: 'primary',
+                    tone: 'secondary',
                 },
                 {
                     id: 'other',
@@ -575,16 +635,26 @@ describe('DesktopActivityOverlayExpanded', () => {
                 onAction={onAction}
             />,
         );
+        const otherInput = `desktop-activity-overlay-question-other-input-${questionCard.id}`;
 
-        expect(screen.getTextContent()).toContain('1. Production');
-        expect(screen.findByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(questionCard.id, 'other'))).toBeTruthy();
-        expect(screen.findByTestId(`desktop-activity-overlay-question-other-input-${questionCard.id}`)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Production');
+        // The free answer waits behind its choice: no empty field under every question.
+        expect(screen.findByTestId(otherInput)).toBeNull();
 
         await act(async () => {
-            screen.changeTextByTestId(`desktop-activity-overlay-question-other-input-${questionCard.id}`, 'Canary');
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(questionCard.id, 'other'));
         });
-        screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(questionCard.id, 'other'));
+        expect(screen.findByTestId(otherInput)).toBeTruthy();
+        expect(onAction).not.toHaveBeenCalled();
 
+        await act(async () => {
+            screen.changeTextByTestId(otherInput, 'Canary');
+        });
+        await act(async () => {
+            screen.pressByTestId(`desktop-activity-overlay-question-other-send-${questionCard.id}`);
+        });
+
+        expect(onAction).toHaveBeenCalledTimes(1);
         expect(onAction).toHaveBeenCalledWith(expect.objectContaining({
             actionIdentifier: 'session.user_action.answer',
             data: expect.objectContaining({
@@ -594,6 +664,254 @@ describe('DesktopActivityOverlayExpanded', () => {
                 answers: [{ question: 'Which deployment target?', answer: 'Canary' }],
             }),
         }));
+    });
+
+    it('heads each ask with its Session and lists the other Sessions after it, once each', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const asking = {
+            sessionId: 'session-2',
+            serverId: 'server-1',
+            title: 'Fix the token refresh race',
+            subtitle: null,
+            statusText: 'Needs you',
+            previewText: null,
+            tone: 'attention' as const,
+            agentId: 'claude',
+            machineId: null,
+        };
+        const working = { ...asking, sessionId: 'session-3', title: 'Speed up the Session list', statusText: 'Working', tone: 'neutral' as const };
+        const questionCard = createUserQuestionCard({ sessionId: 'session-2', session: asking });
+
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({
+                    expanded: {
+                        title: 'Sessions',
+                        rows: [asking, working],
+                        cards: [questionCard],
+                    },
+                })}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        expect(screen.findAllHostsByTestId('desktop-activity-overlay-session-row-session-2')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('desktop-activity-overlay-session-row-session-3')).toHaveLength(1);
+        const text = screen.getTextContent();
+        expect(text.indexOf('Fix the token refresh race')).toBeGreaterThanOrEqual(0);
+        expect(text.indexOf('Fix the token refresh race')).toBeLessThan(text.indexOf('Which deployment target?'));
+        expect(text.indexOf('Which deployment target?')).toBeLessThan(text.indexOf('Speed up the Session list'));
+    });
+
+    it('keeps who is asking in view: one header per Session, its context line rather than its preview, and the count of its asks', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const asking = {
+            sessionId: 'session-2',
+            serverId: 'server-1',
+            title: 'Review and steward PR #828',
+            subtitle: 'happier · devbox',
+            statusText: 'Needs you',
+            previewText: 'Looking at the review comments',
+            tone: 'attention' as const,
+            agentId: 'codex',
+            machineId: null,
+        };
+        const permission = createPermissionRequestCard({ requestId: 'bash-1', sessionId: 'session-2', session: asking });
+        const question = createUserQuestionCard({ sessionId: 'session-2', session: asking });
+
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Sessions', rows: [asking], cards: [permission, question] } })}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        expect(screen.findAllHostsByTestId('desktop-activity-overlay-session-row-session-2')).toHaveLength(1);
+        const text = screen.getTextContent();
+        expect(text).toContain('happier · devbox');
+        expect(text).not.toContain('Looking at the review comments');
+        expect(screen.findByTestId('desktop-activity-overlay-session-row-session-2-ask-count')).toBeTruthy();
+    });
+
+    it('heads a Bot that asks with where it runs instead of its activity line, and no count for a single ask', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const face = {
+            serverId: 'server-1',
+            accountId: 'account-1',
+            sessionId: 'session-4',
+            face: { seed: 'session-4', face: null },
+            name: 'Flake hunter',
+            activity: 'needsYou' as const,
+            currentLine: 'Wants to edit .github/quarantine.json',
+            meaningfulActivityAt: 0,
+            live: true,
+            agentId: 'claude',
+            machineId: null,
+        };
+        const row = {
+            sessionId: 'session-4',
+            serverId: 'server-1',
+            title: 'Flake hunter',
+            subtitle: 'happier · devbox',
+            statusText: 'Needs you',
+            previewText: null,
+        };
+
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Sessions', rows: [row], cards: [createPermissionRequestCard({ sessionId: 'session-4' })] } })}
+                bots={{ faces: [face], handlers: { onOpen: () => {}, onOpenIn: () => {} } }}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        const text = screen.getTextContent();
+        expect(text).toContain('happier · devbox');
+        expect(text).not.toContain('Wants to edit .github/quarantine.json');
+        expect(screen.findByTestId('desktop-activity-overlay-bot-row-session-4-ask-count')).toBeNull();
+    });
+
+    it('answers a decision in place: the chosen action replaces the buttons until the ask leaves', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const card = createPermissionRequestCard();
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards: [card] } })}
+                onOpenSession={() => {}}
+                onAction={() => ({ ok: true })}
+            />,
+        );
+
+        await act(async () => {
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'allow'));
+        });
+
+        expect(screen.findByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'allow'))).toBeNull();
+        expect(screen.findByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'deny'))).toBeNull();
+        expect(screen.findByTestId(`desktop-activity-overlay-card-answered-${card.id}`)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Allow');
+    });
+
+    it('leads a waiting Session row with its ask, its name stepping down to the whisper (no state word)', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const asking = { sessionId: 'session-1', serverId: 'server-1', title: 'Fix settings modal remount', subtitle: 'happier',
+            statusText: 'Action required', previewText: null, tone: 'attention' as const,
+            askHeadline: 'Allow a test run in happier?', askSinceMs: Date.now() - 30_000 };
+        const other = { sessionId: 'session-2', serverId: 'server-1', title: 'Docs pass', subtitle: 'happier/docs',
+            statusText: 'Working', previewText: null, tone: 'neutral' as const };
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Sessions', rows: [asking, other],
+                    cards: [{ id: 'multi-session-list', kind: 'multi_session_list', title: 'Sessions', rows: [asking, other] }] } })}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        const row = 'desktop-activity-overlay-session-row-session-1';
+        expect(screen.getTextContent()).toContain('Allow a test run in happier?');
+        expect(screen.findByTestId(`${row}-whisper`)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Fix settings modal remount · happier');
+        expect(screen.getTextContent()).not.toContain('Action required');
+        expect(screen.findByTestId(`${row}-wait`)).toBeTruthy();
+    });
+
+    it('says a settled refusal as a refusal: a cross and the outcome, never a check beside the choice', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const base = createPermissionRequestCard();
+        const card = createPermissionRequestCard({
+            actions: base.actions!.map((action) => action.id === 'deny' ? { ...action, label: 'Reject', choiceKind: 'deny' as const }
+                : action.id === 'allow' ? { ...action, choiceKind: 'approve' as const } : action),
+        });
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards: [card] } })}
+                onOpenSession={() => {}}
+                onAction={() => ({ ok: true })}
+            />,
+        );
+
+        await act(async () => {
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'deny'));
+        });
+
+        const answered = `desktop-activity-overlay-card-answered-${card.id}`;
+        expect(screen.findByTestId(`${answered}-glyph`)?.props.name).toBe('x');
+        expect(screen.findByTestId(answered)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Denied');
+        expect(screen.getTextContent()).not.toContain('Reject');
+    });
+
+    it('stops the wait once a choice is pressed: the ask no longer waits on the person', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const card = createPermissionRequestCard({ askSinceMs: Date.now() - 48_000 });
+        const testID = resolveDesktopActivityOverlayCardInstanceTestID(card);
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards: [card] } })}
+                onOpenSession={() => {}}
+                // It sends and never settles.
+                onAction={() => new Promise(() => {})}
+            />,
+        );
+        expect(screen.findByTestId(`${testID}-wait`)).toBeTruthy();
+        expect(screen.findByTestId(`${testID}-wait-stopped`)).toBeNull();
+
+        await act(async () => {
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'allow'));
+        });
+
+        expect(screen.findByTestId(`${testID}-wait-stopped`)).toBeTruthy();
+    });
+
+    it('keeps the reply out of the open list: it lives in the pinned conversation', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel()}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        expect(screen.findByTestId('desktop-activity-overlay-quick-reply-input')).toBeNull();
+    });
+
+    it('has no title row: the pin stands over the panel, adding no height above the content', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const onNaturalHeight = vi.fn();
+        const element = (pin: { pinned: boolean; onToggle: () => void } | null) => (
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel()}
+                pin={pin}
+                onNaturalHeight={onNaturalHeight}
+                onOpenSession={() => {}}
+            />
+        );
+        const screen = await renderScreen(element(null));
+        const scroll = () => screen.findAllByTestId('desktop-activity-overlay-expanded-scroll')
+            .find(node => typeof node.props.onContentSizeChange === 'function');
+        const measure = async () => {
+            await act(async () => {
+                (scroll()!.props.onContentSizeChange as (width: number, height: number) => void)(440, 200);
+            });
+            return onNaturalHeight.mock.calls.at(-1)?.[0] as number;
+        };
+        const withoutPin = await measure();
+
+        await screen.update(element({ pinned: false, onToggle: () => {} }));
+        const withPin = await measure();
+
+        expect(screen.findByTestId('desktop-activity-overlay-pin')).toBeTruthy();
+        expect(screen.findByTestId('desktop-activity-overlay-expanded-header')).toBeNull();
+        expect(withPin).toBe(withoutPin);
     });
 
     it('renders completion-state card content without unsupported-kind crash', async () => {
@@ -609,6 +927,7 @@ describe('DesktopActivityOverlayExpanded', () => {
                             title: 'Turn complete',
                             statusText: 'Ready to review',
                             defaultTarget: 'open-session:session-1',
+                            activity: 'needsYou',
                             sessionCount: 1,
                             primaryCardKind: 'completion_state',
                         }),
@@ -681,6 +1000,41 @@ describe('DesktopActivityOverlayExpanded', () => {
         expect(screen.findByTestId('desktop-activity-overlay-completion-turn')).toBeNull();
         expect(screen.findByTestId('desktop-activity-overlay-completion-subagent')).toBeTruthy();
         expect(screen.findByTestId('desktop-activity-overlay-completion-tool')).toBeTruthy();
+    });
+
+    it('falls back to the Session list instead of an empty panel once the last completion leaves', async () => {
+        vi.useFakeTimers();
+        const { act } = await import('react-test-renderer');
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="floating_overlay"
+                model={createModel({
+                    expanded: {
+                        title: 'Sessions',
+                        rows: [{
+                            sessionId: 'session-1',
+                            serverId: 'server-1',
+                            title: 'Fix checkout flow',
+                            subtitle: 'happier/app',
+                            statusText: 'Finished',
+                            previewText: null,
+                        }],
+                        cards: [createCompletionStateCard({ autoDismissMs: 15000, sticky: false })],
+                    },
+                })}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+        });
+
+        expect(screen.findByTestId('desktop-activity-overlay-completion-turn')).toBeNull();
+        expect(screen.findByTestId('desktop-activity-overlay-session-row-session-1')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Fix checkout flow');
     });
 
     it('does not hide a different qualified completion when one completion is dismissed', async () => {

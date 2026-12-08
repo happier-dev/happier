@@ -1,5 +1,5 @@
-import type { ActionId } from '../actionIds.js';
-import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
+import { SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
 import { resolveActionAgentStartContextV1 } from './agentStartAdmission.js';
@@ -7,11 +7,51 @@ import { readActionCallerLedSubtreeSessionIds, readActionCallerLedSubtreeSession
 import { readSessionManagerSessionIdV1 } from '../../sessions/follow/sessionManagerV1.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
 import { isWorkflowSessionScopeTargetV1 } from '../../workflows/workflowSessionScopeV1.js';
-import { resolveActionWorkflowSessionScopeV1 } from './workflowSessionScope.js';
+import { isWorkflowReviewSessionScopeAction, resolveActionWorkflowSessionScopeV1 } from './workflowSessionScope.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
+import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
+import { DiscussionDetailsResultV1Schema, DiscussionReadResultV1Schema } from '../../discussions/actions.js';
+import { isSessionBoardActionIdV1 } from '../../sessions/board/actionIds.js';
+
+/** An addressed source read consumes current Discussion disclosure admission, never its anchor alone. */
+async function admitsAddressedDiscussionSourceRead(
+  actionId: ActionId,
+  input: Readonly<Record<string, unknown>>,
+  context: ActionExecutorContext,
+  discussionAction: ActionExecutorDeps['discussionAction'],
+): Promise<boolean> {
+  if (actionId !== 'session.transcript.get' || !discussionAction
+    || context.actionCaller?.kind !== 'session') return false;
+  const source = SessionInputSourceSessionV1Schema.safeParse(context.sessionInputSource);
+  if (!source.success || !source.data.sourceInputId || !source.data.discussionAddressing
+    || source.data.sourceSessionId !== context.defaultSessionId
+    || source.data.sourceSessionId !== context.actionCaller.sessionId
+    || source.data.discussionAddressing.participantSessionId !== source.data.sourceSessionId) return false;
+  const addressing = source.data.discussionAddressing;
+  const sameHome = (serverId: string) => areServerProfileIdentifiersEquivalent(serverId, context.serverId,
+    id => id === context.serverId || id === context.serverIdentityId ? context.serverIdentityId : null);
+  try {
+    const details = DiscussionDetailsResultV1Schema.safeParse(await discussionAction({ actionId: 'discussion.get',
+      input: { discussionId: addressing.discussionId }, context, ...(context.signal ? { signal: context.signal } : {}) }));
+    if (!details.success || !sameHome(details.data.serverId) || details.data.discussion.id !== addressing.discussionId) return false;
+    const anchor = details.data.discussion.anchor;
+    // The admitted ordinary Session grant covers its transcript, not only the
+    // quoted message. A Session-only navigation anchor still supplies no source authority.
+    if (anchor?.kind !== 'session' || anchor.sessionId !== input.sessionId || !anchor.messageId) return false;
+    // The exact question read rechecks grants, keys and the complete source →
+    // runtime audience at the existing server owner. A metadata link is not proof.
+    const read = DiscussionReadResultV1Schema.safeParse(await discussionAction({ actionId: 'discussion.read',
+      input: { discussionId: addressing.discussionId, messageId: addressing.messageId, throughSeq: addressing.throughSeq },
+      context, ...(context.signal ? { signal: context.signal } : {}) }));
+    return read.success && sameHome(read.data.serverId) && read.data.discussionId === addressing.discussionId
+      && !read.data.incomplete && read.data.messageSeq <= addressing.throughSeq && read.data.messages.length === 1
+      && read.data.messages[0]?.id === addressing.messageId && read.data.messages[0].seq <= addressing.throughSeq
+      && read.data.messages[0].content !== null;
+  } catch { return false; }
+}
 
 /** Content-free causes owned by the current-Session scope guard, never authority. */
 export const ActionCurrentSessionScopeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -70,21 +110,22 @@ export function resolveActionSessionListAccessFailure(
  * remain a convenience for unconstrained human/API callers. The Agent surface
  * is intrinsically bound to its current Session; other autonomous surfaces use
  * the host-only `sessionListAccess` fact to declare the same restricted corpus.
- * Reads, registered Session field setters and stop/archive/unarchive use the
+ * Reads, registered Session field setters and stop/archive/unarchive/turn cancel use the
  * same host Session caller and server-proved led subtree as start admission.
  * Headless Resume additionally requires the caller to be the target's direct manager.
- * Other mutations remain current-Session-only. A Workflow caller additionally
- * admits its accepted typed reviewSession after a fresh exact access check.
+ * Other mutations remain current-Session-only. Workflow Review retains its
+ * admitted Review corpus. Other Workflow Actions use the starter's scope.
  */
 export async function resolveActionCurrentSessionScopeFailure(
   actionId: ActionId,
   input: unknown,
   context: ActionExecutorContext | undefined,
   contextualDefaults: ActionContextualDefaults | undefined,
-  deps: Pick<ActionExecutorDeps, 'resolveAgentStartContext' | 'sessionList' | 'workflowAction' | 'resolveSessionReference' | 'resolveServerProfileScopeId'>,
+  deps: Pick<ActionExecutorDeps, 'resolveAgentStartContext' | 'sessionList' | 'sessionRead' | 'workflowAction' | 'resolveSessionReference' | 'resolveServerProfileScopeId' | 'discussionAction'>,
   retainCallerContext?: (resolved: AgentStartContextV1) => void,
   /** Dispatch wrappers supply the resolved Action's current effect facts. */
   scopeSideEffectClass?: ActionSpec['sideEffectClass'],
+  workflowSessionScope?: Awaited<ReturnType<typeof resolveActionWorkflowSessionScopeV1>>,
 ): Promise<ActionExecuteFailure | null> {
   if (contextualDefaults?.sessionId !== 'current_session') return null;
   // Agent-originated cross-Session message delivery is authorized by the
@@ -93,11 +134,17 @@ export async function resolveActionCurrentSessionScopeFailure(
   // with the generic contextual-default guard. External MCP/plugin surfaces
   // remain bound when their host declares current-Session-only list access.
   if (actionId === 'session.message.send' && context?.surface === 'agent') return null;
-  if (!isAutonomousSessionListSurface(context?.surface)) return null;
-  if (context?.surface !== 'agent'
-    && context?.sessionListAccess !== 'current_session'
-    && context?.sessionListAccess !== 'led_subtree'
-    && context?.sessionListAccess !== 'unavailable') return null;
+  if (!context) return null;
+  const workflow = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller : undefined;
+  const reviewScope = workflow && (workflowSessionScope !== undefined || isWorkflowReviewSessionScopeAction(actionId));
+  const starter = reviewScope ? undefined : workflow?.authorization?.principal;
+  if (starter?.kind === 'host' || starter?.kind === 'api') return null;
+  const surface = starter?.kind === 'plugin' ? 'plugin' : context.surface;
+  if (!isAutonomousSessionListSurface(surface)) return null;
+  const sessionListAccess = context.sessionListAccess
+    ?? (starter?.kind === 'plugin' && context.defaultSessionId ? 'current_session' : undefined);
+  if (surface !== 'agent' && sessionListAccess !== 'current_session'
+    && sessionListAccess !== 'led_subtree' && sessionListAccess !== 'unavailable') return null;
 
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const inputRecord = input as Readonly<Record<string, unknown>>;
@@ -109,7 +156,8 @@ export async function resolveActionCurrentSessionScopeFailure(
   if (!Object.prototype.hasOwnProperty.call(inputRecord, 'sessionId')) return null;
   if (typeof inputRecord.sessionId !== 'string') return null;
 
-  const defaultSessionId = context.defaultSessionId?.trim() ?? '';
+  const starterSessionId = starter?.kind === 'session' ? starter.sessionId : undefined;
+  const defaultSessionId = (starterSessionId ?? context.defaultSessionId)?.trim() ?? '';
   const refuse = (cause: ActionCurrentSessionScopeFailureDetailsV1['cause']): ActionExecuteFailure => ({
     ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}`, details: { cause },
   });
@@ -119,14 +167,15 @@ export async function resolveActionCurrentSessionScopeFailure(
     // the verified author, including when Archive delegates an active Stop.
     if (ledLifecycleAction && context.actionCaller?.kind === 'session') {
       const resolved = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
-      if (resolved?.caller.kind === 'session' && resolved.caller.sessionId === defaultSessionId) retainCallerContext?.(resolved);
+      if (resolved && !('ok' in resolved) && resolved.caller.kind === 'session' && resolved.caller.sessionId === defaultSessionId) retainCallerContext?.(resolved);
     }
     return null;
   }
-  if (context.actionCaller?.kind === 'workflowRun') {
+  if (reviewScope || (workflow && !starter)) {
     // Accepted admission witnesses and the exact invocation frame own this
     // corpus. A typed field alone, including one in a sibling, grants nothing.
-    const scope = await resolveActionWorkflowSessionScopeV1(actionId, context, deps);
+    const scope = workflowSessionScope === undefined
+      ? await resolveActionWorkflowSessionScopeV1(actionId, context, deps) : workflowSessionScope;
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     if (!scope) return refuse('session_scope_unavailable');
     if (!isWorkflowSessionScopeTargetV1({ scope, sessionId: targetSessionId })) return refuse('action_scope_restricted');
@@ -141,29 +190,42 @@ export async function resolveActionCurrentSessionScopeFailure(
     }
     return null;
   }
+  // Compact's contextual safety admission owns own-versus-other approval.
+  // A current-Session default is selection, not a restriction on this control.
+  if (actionId === 'session.compact' && surface === 'agent') return null;
+  // Own-Session destinations already passed above. Copy may read any authorized
+  // source. Led-subtree reads do not expand the caller's Board write scope.
+  if (isSessionBoardActionIdV1(actionId) && inputRecord.copySource !== undefined) {
+    return sessionListAccess === 'current_session' || sessionListAccess === 'led_subtree'
+      ? refuse('current_session_only') : null;
+  }
   if (!defaultSessionId) {
     return refuse('default_session_unavailable');
   }
 
-  const sideEffectClass = scopeSideEffectClass ?? getActionSpec(actionId).sideEffectClass;
-  if (context.sessionListAccess === 'current_session' && sideEffectClass !== 'read') {
+  const sideEffectClass = scopeSideEffectClass ?? (await import('../actionSpecs.js')).getActionSpec(actionId).sideEffectClass;
+  if (sessionListAccess === 'current_session' && sideEffectClass !== 'read') {
     return refuse('current_session_only');
   }
-  if (context.sessionListAccess === 'unavailable') return refuse('session_scope_unavailable');
+  if (sessionListAccess === 'unavailable') return refuse('session_scope_unavailable');
+  // Turn cancel uses the same corpus at executor admission. The installed
+  // lifecycle HTTP predicate also selects native archive/unarchive routes.
   if (sideEffectClass !== 'read' && !isSessionStateFieldActionId(actionId)
-    && !ledLifecycleAction && !headlessResume) {
+    && !ledLifecycleAction && actionId !== SESSION_TURN_CANCEL_ACTION_ID_V1 && !headlessResume) {
     return refuse('action_scope_restricted');
   }
-  const resolved = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
-  if (!resolved) return refuse('caller_context_unavailable');
-  if (resolved.caller.kind !== 'session' || resolved.caller.sessionId !== defaultSessionId) {
-    return refuse('caller_identity_mismatch');
+  if (!starterSessionId) {
+    const resolved = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
+    if (!resolved || 'ok' in resolved) return refuse('caller_context_unavailable');
+    if (resolved.caller.kind !== 'session' || resolved.caller.sessionId !== defaultSessionId) return refuse('caller_identity_mismatch');
+    // Retain identity facts only within the execution owner's current invocation.
+    if (ledLifecycleAction) retainCallerContext?.(resolved);
   }
-  // Retain identity facts only within the execution owner's current invocation.
-  // The Home membership observation below still runs at every effect fence.
-  if (ledLifecycleAction) retainCallerContext?.(resolved);
+  if (await admitsAddressedDiscussionSourceRead(actionId, inputRecord, context, deps.discussionAction)) return null;
+  if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+  const scopeContext = starterSessionId ? { ...context, defaultSessionId } : context;
   if (headlessResume) {
-    const rows = await readActionCallerLedSubtreeSessions(deps, context);
+    const rows = await readActionCallerLedSubtreeSessions(deps, scopeContext, undefined, [targetSessionId]);
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const row = rows?.get(targetSessionId);
     if (!rows) return refuse('subtree_observation_unavailable');
@@ -172,7 +234,7 @@ export async function resolveActionCurrentSessionScopeFailure(
   }
   // Observe membership through the same canonical reader used by start
   // admission, retaining failure separately from a successful empty subtree.
-  const ids = await readActionCallerLedSubtreeSessionIds(deps, context);
+  const ids = await readActionCallerLedSubtreeSessionIds(deps, scopeContext, undefined, [targetSessionId]);
   if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
   if (!ids) return ledLifecycleAction
     ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',

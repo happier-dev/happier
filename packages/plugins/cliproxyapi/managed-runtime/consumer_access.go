@@ -8,14 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
-	cliproxy "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/gorilla/websocket"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
 
 const ConsumerAccessSettlementPath = "/_happier/consumer-access/settle"
@@ -23,9 +24,25 @@ const ConsumerAccessSettlementPath = "/_happier/consumer-access/settle"
 // Consumer access is a private projection of the host's existing admitted
 // request-auth subjects, not credential material or a second subject selector.
 type consumerAccess struct {
-	Token          string             `json:"token"`
-	CapabilityPath string             `json:"capabilityPath"`
-	Purposes       []QualifiedPurpose `json:"purposes"`
+	Token          string               `json:"token"`
+	CapabilityPath string               `json:"capabilityPath"`
+	Purposes       []QualifiedPurpose   `json:"purposes"`
+	ModelCatalogs  []sourceModelCatalog `json:"modelCatalogs,omitempty"`
+	AuthFacts      []sourceAuthFacts    `json:"authFacts,omitempty"`
+}
+
+type sourceAuthFacts struct {
+	Purpose QualifiedPurpose `json:"purpose"`
+	Facts   map[string]any   `json:"facts"`
+}
+
+func (a consumerAccess) authFacts(purpose QualifiedPurpose) (map[string]any, bool) {
+	for _, source := range a.AuthFacts {
+		if source.Purpose == purpose {
+			return source.Facts, true
+		}
+	}
+	return nil, false
 }
 
 type consumerAccessDocument struct {
@@ -45,11 +62,7 @@ func validConsumerToken(token string) bool {
 	return err == nil && len(decoded) == 32 && base64.RawURLEncoding.EncodeToString(decoded) == token
 }
 
-func readConsumerAccess(path string) ([]consumerAccess, error) {
-	data, err := readPrivateFile(path, 0)
-	if err != nil {
-		return nil, err
-	}
+func decodeConsumerAccess(data []byte) ([]consumerAccess, error) {
 	var document consumerAccessDocument
 	if err := decodeStrictJSON(data, &document); err != nil || document.V != 1 || document.Consumers == nil {
 		return nil, fmt.Errorf("consumer access document is invalid")
@@ -74,6 +87,19 @@ func readConsumerAccess(path string) ([]consumerAccess, error) {
 			}
 			purposes[purpose] = struct{}{}
 		}
+		if err := consumer.validateModelCatalogs(); err != nil {
+			return nil, err
+		}
+		factsSeen := make(map[QualifiedPurpose]struct{}, len(consumer.AuthFacts))
+		for _, source := range consumer.AuthFacts {
+			if !consumer.admits(source.Purpose) || validateRequestAuthFacts(source.Facts) != nil {
+				return nil, fmt.Errorf("consumer auth facts are invalid")
+			}
+			if _, duplicate := factsSeen[source.Purpose]; duplicate {
+				return nil, fmt.Errorf("consumer auth facts purpose is duplicated")
+			}
+			factsSeen[source.Purpose] = struct{}{}
+		}
 	}
 	return document.Consumers, nil
 }
@@ -96,28 +122,11 @@ func (a consumerAccess) admits(purpose QualifiedPurpose) bool {
 	return false
 }
 
-func (s consumerRequestScope) current() (consumerAccess, error) {
-	consumers, err := readConsumerAccess(s.path)
-	if err != nil {
-		return consumerAccess{}, fmt.Errorf("consumer access is unavailable")
-	}
-	current, ok := findConsumer(consumers, s.access.Token)
-	if !ok || current.CapabilityPath != s.access.CapabilityPath || len(current.Purposes) != len(s.access.Purposes) {
-		return consumerAccess{}, fmt.Errorf("consumer access is no longer admitted")
-	}
-	for _, purpose := range s.access.Purposes {
-		if !current.admits(purpose) {
-			return consumerAccess{}, fmt.Errorf("consumer access is no longer admitted")
-		}
-	}
-	return current, nil
-}
-
 func requestConsumerScope(ctx context.Context) (consumerRequestScope, bool) {
 	if scope, ok := ctx.Value(consumerRequestScopeKey{}).(consumerRequestScope); ok {
 		return scope, true
 	}
-	// Pinned SDK v7.2.95 creates its execution context separately and carries
+	// Pinned SDK v8.0.61 creates its execution context separately and carries
 	// the original request in this documented-by-source gin context slot.
 	if c, ok := ctx.Value("gin").(*gin.Context); ok && c != nil && c.Request != nil {
 		scope, ok := c.Request.Context().Value(consumerRequestScopeKey{}).(consumerRequestScope)
@@ -127,8 +136,9 @@ func requestConsumerScope(ctx context.Context) (consumerRequestScope, bool) {
 }
 
 type consumerInflightRequest struct {
-	cancel context.CancelFunc
-	done   chan struct{}
+	cancel    context.CancelFunc
+	done      chan struct{}
+	openEnded bool
 }
 
 type consumerAccessOwner struct {
@@ -137,11 +147,46 @@ type consumerAccessOwner struct {
 	entries        []AuthEntry
 	mu             sync.Mutex
 	inflight       map[string]map[*consumerInflightRequest]struct{}
+	models         *consumerModelRegistrations
+	// Protected by mu, which also orders admission with settlement.
+	accessSnapshot privateFileSnapshot
+	consumerAccess []consumerAccess
 }
 
-func newConsumerAccessOwner(config Config) *consumerAccessOwner {
+func newConsumerAccessOwner(config Config, manager *coreauth.Manager) *consumerAccessOwner {
 	return &consumerAccessOwner{path: config.ConsumerAccessPath, physicalBearer: config.DownstreamBearer, entries: config.AuthEntries,
+		models:   &consumerModelRegistrations{entries: config.AuthEntries, manager: manager, registered: make(map[string]consumerModelRegistration)},
 		inflight: make(map[string]map[*consumerInflightRequest]struct{})}
+}
+
+// The host publishes its census by atomic replacement. Inspect the live path
+// on every admission or settlement so replacement withdraws the old authority.
+func (o *consumerAccessOwner) readConsumerAccess() ([]consumerAccess, error) {
+	snapshot, err := inspectPrivateFile(o.path)
+	if err == nil && o.accessSnapshot.path != nil &&
+		os.SameFile(snapshot.parent, o.accessSnapshot.parent) &&
+		os.SameFile(snapshot.path, o.accessSnapshot.path) &&
+		snapshot.path.ModTime().Equal(o.accessSnapshot.path.ModTime()) &&
+		snapshot.path.Size() == o.accessSnapshot.path.Size() {
+		return o.consumerAccess, nil
+	}
+
+	o.accessSnapshot = privateFileSnapshot{}
+	o.consumerAccess = nil
+	if err != nil {
+		return nil, err
+	}
+	data, err := readInspectedPrivateFile(o.path, snapshot, 0)
+	if err != nil {
+		return nil, err
+	}
+	consumers, err := decodeConsumerAccess(data)
+	if err != nil {
+		return nil, err
+	}
+	o.accessSnapshot = snapshot
+	o.consumerAccess = consumers
+	return consumers, nil
 }
 
 func exactBearer(request *http.Request) (string, bool) {
@@ -175,7 +220,7 @@ func (o *consumerAccessOwner) middleware() gin.HandlerFunc {
 		// Admission and settlement share this lock so a request cannot enroll
 		// after a released consumer has been observed fully settled.
 		o.mu.Lock()
-		consumers, err := readConsumerAccess(o.path)
+		consumers, err := o.readConsumerAccess()
 		if err != nil {
 			o.mu.Unlock()
 			c.AbortWithStatus(http.StatusServiceUnavailable)
@@ -187,8 +232,14 @@ func (o *consumerAccessOwner) middleware() gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
+		if err := o.models.install(access); err != nil {
+			o.mu.Unlock()
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 		ctx, cancel := context.WithCancel(c.Request.Context())
-		active := &consumerInflightRequest{cancel: cancel, done: make(chan struct{})}
+		active := &consumerInflightRequest{cancel: cancel, done: make(chan struct{}),
+			openEnded: c.Request.Method == http.MethodGet && websocket.IsWebSocketUpgrade(c.Request)}
 		if o.inflight[token] == nil {
 			o.inflight[token] = make(map[*consumerInflightRequest]struct{})
 		}
@@ -207,34 +258,7 @@ func (o *consumerAccessOwner) middleware() gin.HandlerFunc {
 		ctx = context.WithValue(ctx, consumerRequestScopeKey{}, consumerRequestScope{path: o.path, access: access})
 		c.Request = c.Request.WithContext(ctx)
 		if c.Request.Method == http.MethodGet && c.Request.URL.Path == "/v1/models" {
-			models := make([]map[string]any, 0)
-			for _, model := range cliproxy.GlobalModelRegistry().GetAvailableModels("openai") {
-				id, ok := model["id"].(string)
-				if !ok {
-					continue
-				}
-				purposes := make([]QualifiedPurpose, 0)
-				for _, entry := range o.entries {
-					if access.admits(entry.Purpose) && cliproxy.GlobalModelRegistry().ClientSupportsModel(entry.ID, id) {
-						purposes = append(purposes, entry.Purpose)
-					}
-				}
-				if len(purposes) == 0 {
-					continue
-				}
-				// Keep the SDK's OpenAI projection and add only the configured,
-				// consumer-admitted slots that actually serve this exact model.
-				// Protocol is a downstream translation, never vendor identity.
-				row := make(map[string]any)
-				for _, key := range []string{"id", "object", "created", "owned_by"} {
-					if value, present := model[key]; present {
-						row[key] = value
-					}
-				}
-				row["happier_connected_account_purposes"] = purposes
-				models = append(models, row)
-			}
-			c.AbortWithStatusJSON(http.StatusOK, gin.H{"object": "list", "data": models})
+			c.AbortWithStatusJSON(http.StatusOK, gin.H{"object": "list", "data": consumerModelList(access, o.entries)})
 			return
 		}
 		// The SDK's static API-key parser remains intact. Only authenticated
@@ -262,7 +286,7 @@ func (o *consumerAccessOwner) settle(c *gin.Context) {
 		return
 	}
 	o.mu.Lock()
-	consumers, err := readConsumerAccess(o.path)
+	consumers, err := o.readConsumerAccess()
 	if err != nil {
 		o.mu.Unlock()
 		c.AbortWithStatus(http.StatusServiceUnavailable)
@@ -276,7 +300,11 @@ func (o *consumerAccessOwner) settle(c *gin.Context) {
 	pending := make([]*consumerInflightRequest, 0, len(o.inflight[input.Token]))
 	for active := range o.inflight[input.Token] {
 		pending = append(pending, active)
-		active.cancel()
+		// Generated SSE is finite admitted work. Only an open-ended
+		// interactive connection closes when the consumer is withdrawn.
+		if active.openEnded {
+			active.cancel()
+		}
 	}
 	o.mu.Unlock()
 	for _, active := range pending {
@@ -287,6 +315,9 @@ func (o *consumerAccessOwner) settle(c *gin.Context) {
 			return
 		}
 	}
+	o.mu.Lock()
+	o.models.release(input.Token)
+	o.mu.Unlock()
 	c.AbortWithStatusJSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -302,17 +333,14 @@ func (s *consumerAdmissionSelector) Pick(ctx context.Context, provider, model st
 	if !ok {
 		return nil, fmt.Errorf("consumer access is required")
 	}
-	access, err := scope.current()
-	if err != nil {
-		return nil, err
-	}
+	access := scope.access
 	admitted := make([]*coreauth.Auth, 0, len(auths))
 	for _, auth := range auths {
 		if auth == nil {
 			continue
 		}
-		entry, ok := s.entries[auth.ID]
-		if ok && entry.Provider == Provider(auth.Provider) && access.admits(entry.Purpose) {
+		entry, ok := managedEntryForAuth(s.entries, auth)
+		if ok && entry.Provider == Provider(auth.Provider) && consumerAdmitsAuth(access, entry, auth) {
 			admitted = append(admitted, auth)
 		}
 	}

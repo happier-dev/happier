@@ -1,107 +1,193 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
-import axios from 'axios';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema,
+import { PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityUiArtifactReadActionInputV1Schema, PluginAvailabilityUiArtifactReadActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE,
-    resolvePluginAccountExecutionSelectionV1, createPluginAccountBundledSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1, snapshotPluginReleaseFactsV1,
+    PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
+    resolvePluginAccountExecutionSelectionV1, createPluginAccountBundledSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
     type PluginAvailabilityIntentReadActionOutputV1, type PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
-import { createPluginUiArtifactArchiveV1, decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1,
-    type PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui';
+import { createPluginUiArtifactArchiveV1, decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui/artifactArchive';
+import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import {
+    assertIntentPage, postAvailability, readCurrentAccountPluginIntent, readNamedAccountPluginIntentReads,
+    type AccountReadBinding, type AccountPluginDeclarationCensus,
+} from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { StoredCredentials } from '@/persistence';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
-import { normalizeParsedPluginManifestV2 } from '@/plugins/manifest/normalize';
 import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/install/ui/generatedArtifacts';
-import { createMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { PluginActivationSource } from './activationSources';
-import { collectActivationTargets, type ActivationTarget } from './lifecycle/activation/targets';
 import type { PluginDaemonModuleNamespace } from './types';
 import { bindPluginRuntimeSourceAuthority, resolvePluginSourceCustody } from './sourceAuthority';
-import { loadPluginModule } from './loadPluginModule';
-import type { BundledActivationSourceSelectionOptions } from './bundledActivationSource';
-import type { ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
+import { isImmutablePluginModuleLoaded, loadPluginModule } from './loadPluginModule';
+import type { createBundledActivationSourceResolver } from './bundledActivationSource';
+import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
+import { resolveBundledPluginEnablement, withAccountPluginProjectScopes } from '@/plugins/projection/registry/builtIn/enablement';
+import { resolveUnavailableAgentPluginsByBackendId } from '@/plugins/projection/registry/builtIn/snapshot';
+import { PluginDiagnosticError } from './moduleFailure';
+import { projectAccountContributionRegistry } from './accountContributionProjection';
+import { publishAccountPluginArtifactFiles } from './publishAccountPluginArtifactFiles';
 
 type AccountBundledSelection = Parameters<typeof resolvePluginAccountExecutionSelectionV1>[0]['bundled'];
-type AccountReadBinding = Readonly<{ credentials: StoredCredentials; serverUrl: string; signal?: AbortSignal }>;
 
-async function postAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
-    input.signal?.throwIfAborted();
-    const response = await axios.post(`${input.serverUrl.replace(/\/+$/, '')}${path}`, body, {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}` },
-        timeout: 0, ...(input.signal ? { signal: input.signal } : {}),
-    });
-    input.signal?.throwIfAborted();
-    return response.data;
+function accountArtifactUnavailable(message: string): PluginDiagnosticError {
+    return new PluginDiagnosticError({ code: 'plugin_account_execution_artifact_unavailable', message });
 }
 
-function snapshotIntentRead(pluginId: string, response: PluginAvailabilityIntentReadActionOutputV1): PluginAvailabilityIntentReadActionOutputV1 {
-    if ((response.intent && response.intent.pluginId !== pluginId)
-        || (response.release && response.release.ref.pluginId !== pluginId)
-        || response.uiArtifacts.some(link => link.release.pluginId !== pluginId)
-        || response.packageAssets.some(link => link.release.pluginId !== pluginId)) {
-        throw new Error('plugin_account_execution_identity_mismatch');
+function missingHostedAccountArtifact(read: PluginAvailabilityIntentReadActionOutputV1): PluginDiagnosticError {
+    if (!read.hostingCapability.enabled) {
+        return accountArtifactUnavailable('Ask your Happier Home administrator to enable plugin artifact hosting, then try again.');
     }
-    return Object.freeze({ ...response,
-        release: response.release ? snapshotPluginReleaseFactsV1(response.release) : null,
-    });
+    if (read.intent?.offlineUiHosting !== 'enabled') {
+        return accountArtifactUnavailable('Enable artifact hosting for this plugin in Plugins, then try again.');
+    }
+    return accountArtifactUnavailable('Connect a Machine with the selected plugin version installed and trusted. Wait for artifact hosting to finish, then try again.');
 }
 
-async function readIntent(input: AccountReadBinding & Readonly<{ pluginId: string }>) {
-    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await postAvailability(input,
-        PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId }));
-    return snapshotIntentRead(input.pluginId, response);
+/** Preserves the Account selection and hosting contract while changing only enablement. */
+export async function setCurrentAccountPluginEnabled(input: AccountReadBinding & Readonly<{
+    pluginId: string; enabled: boolean;
+    managedResourceDispositions?: import('@happier-dev/protocol/machines/managed/managedDependencyV1').ManagedResourceDispositionV1[];
+}>) {
+    const { intent } = await readCurrentAccountPluginIntent({ ...input, omitDeclarations: true });
+    const body = PluginAvailabilityIntentSetActionInputV1Schema.parse({
+        pluginId: input.pluginId, enabled: input.enabled,
+        desiredVersion: intent?.desiredVersion ?? null,
+        offlineUiHosting: intent?.offlineUiHosting ?? 'disabled',
+        writableCollections: intent?.writableCollections ?? [], expectedRevision: intent?.revision ?? null,
+        ...(input.managedResourceDispositions ? { managedResourceDispositions: input.managedResourceDispositions } : {}),
+    });
+    return PluginAvailabilityIntentSetActionOutputV1Schema.parse(await postAvailability(input,
+        PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.set'], body));
+}
+
+/**
+ * The Account intent census: every Account intent (Account releases this
+ * Machine does not declare) plus the caller-known ids, paged to completion.
+ */
+async function readCurrentAccountPluginIntentCensus(input: AccountReadBinding & Readonly<{
+    pluginIds: readonly string[]; isCurrent?: () => boolean;
+}>) {
+    const knownPluginIds = [...new Set(input.pluginIds)].sort();
+    const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
+    let cursor: string | undefined;
+    do {
+        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
+            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
+                knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
+                ...(cursor ? { cursor } : {}),
+                // Execution selection consumes intent and release facts, never declaration bodies.
+                omitDeclarations: true,
+            }));
+        assertIntentPage(input, page, reads);
+        if (page.nextCursor && cursor && page.nextCursor <= cursor) throw new Error('plugin_account_execution_invalid_cursor');
+        cursor = page.nextCursor ?? undefined;
+    } while (cursor);
+    if (knownPluginIds.some(pluginId => !reads.has(pluginId))) throw new Error('plugin_account_execution_unavailable');
+    return reads;
+}
+
+/** Account intent is default-on; an unavailable census never becomes an enabled fact. */
+export async function readCurrentAccountPluginEnablements(input: AccountReadBinding & Readonly<{
+    pluginIds: readonly string[];
+}>): Promise<ReadonlyMap<string, boolean>> {
+    const intents = await readCurrentAccountPluginEnablementIntents(input);
+    return new Map(input.pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
+}
+
+/** Exact admitted intent facts for Machine and Session contribution availability. */
+export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
+    pluginIds: readonly string[];
+    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
+}>) {
+    const reads = await readNamedAccountPluginIntentReads({ ...input,
+        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
+    input.onDeclarationCensus?.({
+        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+        serverUrl: input.serverUrl,
+        reads,
+    });
+    return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
 /** One strict Account read for provenance consumers; it owns no cache or occurrence. */
 export async function readCurrentAccountPluginExecutionSelection(input: AccountReadBinding & Readonly<{
     pluginId: string; bundled?: AccountBundledSelection;
 }>): Promise<PluginAccountExecutionSelectionV1> {
-    return resolvePluginAccountExecutionSelectionV1({ pluginId: input.pluginId, intentRead: await readIntent(input),
+    const intentRead = await readCurrentAccountPluginIntent({ ...input, omitDeclarations: true });
+    const selection = resolvePluginAccountExecutionSelectionV1({ pluginId: input.pluginId, intentRead,
         ...(input.bundled ? { bundled: input.bundled } : {}) });
+    // Only the policy owner's no-selection result needs host bundled facts.
+    if (input.bundled || selection.kind === 'available' || selection.code !== 'plugin_account_execution_unavailable') return selection;
+    const declaration = loadCurrentBundledPluginLocatorResult({ pluginIds: [input.pluginId] }).loadedPlugins
+        .find(plugin => plugin.pluginId === input.pluginId);
+    if (!declaration) return selection;
+    return resolvePluginAccountExecutionSelectionV1({ pluginId: input.pluginId, intentRead,
+        bundled: createPluginAccountBundledSelectionV1({
+            packageName: declaration.sourceSpec.locator, manifest: declaration.manifest,
+        }) });
+}
+
+/** Cold discovery uses Account custody without loading or activating a daemon module. */
+export async function readCurrentAccountPluginExecutionDeclarations(input: AccountReadBinding & Readonly<{
+    family: 'machineProvisioners' | 'connectedAccountDescriptors'; pluginId?: string;
+}>): Promise<Readonly<{ kind: 'available'; declarations: readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[] }>
+    | Extract<PluginAccountExecutionSelectionV1, { kind: 'unavailable' }>> {
+    const bundled = loadCurrentBundledPluginLocatorResult(input.pluginId ? { pluginIds: [input.pluginId] } : undefined).loadedPlugins
+        .filter(plugin => input.pluginId !== undefined || (plugin.manifest.contributes[input.family]?.length ?? 0) > 0);
+    const bundledById = new Map(bundled.map(plugin => [plugin.pluginId, createPluginAccountBundledSelectionV1({
+        packageName: plugin.sourceSpec.locator, manifest: plugin.manifest,
+    })]));
+    if (input.pluginId !== undefined) {
+        const selection = await readCurrentAccountPluginExecutionSelection({ ...input,
+            pluginId: input.pluginId, bundled: bundledById.get(input.pluginId) });
+        return selection.kind === 'available' ? { kind: 'available', declarations: [selection] } : selection;
+    }
+    const reads = await readCurrentAccountPluginIntentCensus({ ...input, pluginIds: [...bundledById.keys()] });
+    const declarations = [...reads].flatMap(([pluginId, intentRead]) => {
+        const selection = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead, bundled: bundledById.get(pluginId) });
+        return selection.kind === 'available' && (selection.manifest.contributes[input.family]?.length ?? 0) > 0 ? [selection] : [];
+    });
+    return { kind: 'available', declarations };
 }
 
 /** Mounted callers use the authenticated runtime's Account, independently of the Machine plugin source. */
 export async function readCurrentMountedAccountPluginExecutionSelection(input: Readonly<{
     pluginId: string;
-    registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes'>;
     runtime: Readonly<{ credentials: StoredCredentials; serverHttpBaseUrl: string; isCurrent(): Promise<boolean> }>;
     signal?: AbortSignal;
 }>): Promise<PluginAccountExecutionSelectionV1> {
     const unavailable = { kind: 'unavailable' as const, code: 'plugin_account_execution_unavailable' as const };
     if (!await input.runtime.isCurrent()) return unavailable;
-    const declaration = input.registry.contributes.pluginDeclarations?.find(plugin =>
-        plugin.pluginId === input.pluginId && plugin.sourceSpec.kind === 'bundled');
-    const bundled = declaration ? createPluginAccountBundledSelectionV1({
-        packageName: declaration.sourceSpec.locator, manifest: declaration.manifest,
-    }) : undefined;
     const selection = await readCurrentAccountPluginExecutionSelection({ pluginId: input.pluginId, credentials: input.runtime.credentials,
-        serverUrl: input.runtime.serverHttpBaseUrl, ...(bundled ? { bundled } : {}), ...(input.signal ? { signal: input.signal } : {}) });
+        serverUrl: input.runtime.serverHttpBaseUrl, ...(input.signal ? { signal: input.signal } : {}) });
     return await input.runtime.isCurrent() ? selection : unavailable;
 }
 
 export type AccountPluginActivationSourcesInput = Readonly<{
     contributes: ResolvedContributionRegistry;
+    machineEnabledById?: Readonly<Record<string, boolean>>;
     paths: PluginStorePaths;
     credentials: StoredCredentials;
     serverUrl: string;
     isCurrent: () => boolean;
     isCredentialCurrent?: () => boolean | Promise<boolean>;
-    resolveBundledActivationSource: (target: ActivationTarget, options?: BundledActivationSourceSelectionOptions) => PluginActivationSource<PluginDaemonModuleNamespace> | null;
+    resolveBundledActivationSource: ReturnType<typeof createBundledActivationSourceResolver>;
     signal?: AbortSignal;
 }>;
 
 export type AccountPluginActivationSources = Readonly<{
-    contributes: ResolvedContributionRegistry;
+    contributes: ReturnType<typeof projectAccountContributionRegistry>;
     sourcesByPluginId: ReadonlyMap<string, PluginActivationSource<PluginDaemonModuleNamespace>>;
     isCurrent: (pluginId: string) => boolean;
+    /** False is confirmed retirement; cancellation and unavailable custody reads reject. */
     revalidate: (pluginId: string, signal?: AbortSignal) => Promise<boolean>;
     /** Captured strict census outcome; execution still revalidates custody. */
     readSelection: (pluginId: string) => PluginAccountExecutionSelectionV1 | null;
@@ -110,24 +196,14 @@ export type AccountPluginActivationSources = Readonly<{
 /** Supplies Account custody to the existing registry and module evaluator. */
 export async function resolveAccountPluginActivationSources(input: AccountPluginActivationSourcesInput): Promise<AccountPluginActivationSources> {
     const bundledDeclarations = (input.contributes.pluginDeclarations ?? []).filter(plugin => plugin.sourceSpec.kind === 'bundled');
-    const knownPluginIds = bundledDeclarations.map(plugin => plugin.pluginId).sort();
-    const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
-    let cursor: string | undefined;
-    do {
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
-            PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
-                knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
-                ...(cursor ? { cursor } : {}),
-            }));
-        if (!input.isCurrent()) throw new Error('plugin_account_execution_retired');
-        for (const entry of page.intentReads) {
-            const response = snapshotIntentRead(entry.pluginId, entry.response);
-            if (reads.has(entry.pluginId)) throw new Error('plugin_account_execution_duplicate_read');
-            reads.set(entry.pluginId, response);
-        }
-        if (page.nextCursor && cursor && page.nextCursor <= cursor) throw new Error('plugin_account_execution_invalid_cursor');
-        cursor = page.nextCursor ?? undefined;
-    } while (cursor);
+    const bundledPluginIds = bundledDeclarations.map(plugin => plugin.pluginId).sort();
+    const reads = await readCurrentAccountPluginIntentCensus({ ...input, pluginIds: bundledPluginIds });
+    const accountScopeKey = runWithServerHttpBaseUrl(input.serverUrl, () => resolveAccountSettingsScopeKey(input.credentials));
+    const enablement = resolveBundledPluginEnablement({ pluginIds: [...reads.keys()],
+        accountEnabledById: new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent?.enabled ?? true])),
+        machineEnabledById: input.machineEnabledById,
+    });
+    const pluginEnablementById = withAccountPluginProjectScopes(enablement, [...reads].map(([pluginId, read]) => [pluginId, read.intent] as const));
 
     const sourcesByPluginId = new Map<string, PluginActivationSource<PluginDaemonModuleNamespace>>();
     const selected = new Map<string, Readonly<{ selection: PluginAccountExecutionSelectionV1;
@@ -135,6 +211,8 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
     const retired = new Set<string>();
     const isCurrent = (pluginId: string) => input.isCurrent() && sourcesByPluginId.has(pluginId) && !retired.has(pluginId);
     const revalidate = async (pluginId: string, signal?: AbortSignal): Promise<boolean> => {
+        const admissionSignal = signal ?? input.signal;
+        admissionSignal?.throwIfAborted();
         if (!isCurrent(pluginId)) return false;
         const admitted = selected.get(pluginId)!;
         try {
@@ -142,7 +220,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                 retired.add(pluginId);
                 return false;
             }
-            const read = await readIntent({ ...input, pluginId, ...(signal ? { signal } : {}) });
+            const read = await readCurrentAccountPluginIntent({ ...input, pluginId, omitDeclarations: true, ...(signal ? { signal } : {}) });
             const next = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read,
                 ...(admitted.bundled ? { bundled: admitted.bundled } : {}) });
             if (await input.isCredentialCurrent?.() === false || !isCurrent(pluginId) || next.kind !== 'available'
@@ -151,30 +229,32 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                 return false;
             }
             return true;
-        } catch { retired.add(pluginId); return false; }
+        } catch (error) {
+            admissionSignal?.throwIfAborted();
+            if (isPluginError(error)) throw error;
+            // A failed read refuses this admission without asserting retirement
+            // or retaining transport content that may contain credentials.
+            throw new PluginError({ code: 'plugin_account_execution_unavailable',
+                message: 'Account execution custody is unavailable',
+                failureCause: projectActionFailureCauseV1(error, 'plugin.account_execution.revalidate') });
+        }
     };
-    const external: LoadedPlugin[] = [];
-    const bundled: LoadedPlugin[] = [];
+    const declarations: { declaration: LoadedPlugin; custodyId: string }[] = [];
     for (const [pluginId, read] of reads) {
         const hostDeclaration = bundledDeclarations.find(plugin => plugin.pluginId === pluginId);
-        const hostAccountAction = hostDeclaration?.manifest.contributes.actions.find(action => action.execution.target === 'account');
-        const hostTarget = hostDeclaration ? { pluginId, manifest: hostDeclaration.manifest,
-            manifestPath: hostDeclaration.manifestPath, sourceSpec: hostDeclaration.sourceSpec,
-            pluginRootPath: hostDeclaration.pluginRootPath,
-            daemonEntryPath: hostDeclaration.daemonEntryPath, devDaemonEntryPath: hostDeclaration.devDaemonEntryPath,
-            ...(hostAccountAction?.execution.target === 'account' ? { account: hostAccountAction.execution.account } : {}),
-            provenance: 'first_party' as const, source: { kind: 'bundled' as const } } : null;
-        let accountSelection = resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read });
-        let hostSource: PluginActivationSource<PluginDaemonModuleNamespace> | null = null;
+        let accountSelection: PluginAccountExecutionSelectionV1 = pluginEnablementById[pluginId]?.enabled === false
+            ? { kind: 'unavailable', code: 'plugin_disabled' }
+            : resolvePluginAccountExecutionSelectionV1({ pluginId, intentRead: read });
+        let hostSource: ReturnType<AccountPluginActivationSourcesInput['resolveBundledActivationSource']> = null;
         let bundledSelection: AccountBundledSelection;
         // An explicit Account override is authoritative independently of the
         // optional host bundle. Only the shared selector's no-selection result
         // needs the existing bundled declaration/root owner.
-        if (accountSelection.kind === 'unavailable' && accountSelection.code === 'plugin_account_execution_unavailable' && hostTarget) {
-            hostSource = input.resolveBundledActivationSource(hostTarget, { realm: 'account' });
+        if (accountSelection.kind === 'unavailable' && accountSelection.code === 'plugin_account_execution_unavailable' && hostDeclaration) {
+            hostSource = input.resolveBundledActivationSource(hostDeclaration, { realm: 'account' });
             const hostCustody = hostSource?.sourceAuthority?.kind === 'bundled_first_party'
                 ? resolvePluginSourceCustody(hostSource.sourceAuthority) : null;
-            if (hostDeclaration && hostCustody) {
+            if (hostCustody) {
                 bundledSelection = createPluginAccountBundledSelectionV1({
                     packageName: hostDeclaration.sourceSpec.locator,
                     manifest: hostDeclaration.manifest, sourceCustody: hostCustody,
@@ -187,7 +267,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
         const selection = accountSelection;
         selected.set(pluginId, { selection, read, ...(bundledSelection ? { bundled: bundledSelection } : {}) });
         if (selection.kind !== 'available') continue;
-        const manifest = normalizeParsedPluginManifestV2(selection.manifest);
+        const manifest = selection.manifest;
         const root = selection.release ? join(input.paths.cacheDir, 'account-artifacts', selection.release.archiveDigestSha256.slice(7), pluginId)
             : hostSource?.sourceAuthority?.kind === 'bundled_first_party' ? hostSource.sourceAuthority.resolvedRoot : null;
         if (!root) continue;
@@ -201,21 +281,38 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             sourceSpec: { kind: 'archive', locator: `account-release:${pluginId}@${manifest.version}`, resolvedPath: root,
                 resolvedVersion: manifest.version, trustPolicy: 'prompt', installPolicy: 'copy' },
             generatedUiArtifactsManifest: { version: 2, entries: [...graphs.values()] } } : { ...hostDeclaration!, manifest };
-        (selection.release ? external : bundled).push(declaration);
+        declarations.push({ declaration, custodyId: selection.custodyId });
         const sourceAuthority = bindPluginRuntimeSourceAuthority({ custody: selection.sourceCustody, resolvedRoot: root });
         sourcesByPluginId.set(pluginId, { kind: 'bundled', moduleId: selection.custodyId, sourceAuthority,
             load: async () => { throw new Error('Account execution requires its declared artifact'); },
+            // Module loading belongs to the request that admitted this Account
+            // custody (the census above, plus the Action/Resource admission).
             resolveRelativeModule: async artifactId => {
-                if (!(await revalidate(pluginId, input.signal))) throw new Error('plugin_account_execution_retired');
+                if (!isCurrent(pluginId)) throw new Error('plugin_account_execution_retired');
+                if (hostSource?.isAccountRootCurrent?.() === false) {
+                    throw accountArtifactUnavailable('The bundled Account plugin root changed. Retry with the current plugin files.');
+                }
                 const graph = graphs.get(artifactId);
-                if (!graph || graph.tier !== 'reactNative') throw new Error('plugin_account_execution_artifact_unavailable');
-                let entryPath: string;
-                if (selection.release) {
-                    const release = selection.release;
-                    const slot = release.uiSlots.find(slot => slot.artifactId === artifactId && slot.platform === 'web' && slot.tier === 'reactNative');
-                    const link = slot ? read.uiArtifacts.find(link => link.release.version === release.ref.version
-                        && isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, link)) : null;
-                    if (!slot || !link) throw new Error('plugin_account_execution_artifact_unavailable');
+                const release = selection.release;
+                if (!graph || graph.tier !== 'reactNative') {
+                    throw accountArtifactUnavailable(release
+                        ? 'Install a plugin package that includes its Account runtime, then select that version in Plugins.'
+                        : 'Update Happier to install the bundled plugin’s Account runtime, then try again.');
+                }
+                const slot = release?.uiSlots.find(slot => slot.artifactId === artifactId && slot.platform === 'web' && slot.tier === 'reactNative');
+                const link = release && slot ? read.uiArtifacts.find(link => link.release.version === release.ref.version
+                    && isPluginUiReleaseSlotCompatibleWithArtifactLinkV1(slot, link)) : null;
+                if (release && !slot) {
+                    throw accountArtifactUnavailable('Install a plugin package that includes its Account runtime, then select that version in Plugins.');
+                }
+                if (release && !link) throw missingHostedAccountArtifact(read);
+                const artifactRoot = resolve(root, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH);
+                const entryPath = resolve(release ? root : artifactRoot, graph.entry);
+                const cacheKey = JSON.stringify([accountScopeKey, selection.custodyId]);
+                // This call's census decided use above. The custody identity pins the
+                // content, so a module already held in process needs no bytes again.
+                const held = isImmutablePluginModuleLoaded({ entryPath, cacheKey });
+                if (!held && release && slot && link) {
                     const response = PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse(await postAvailability(input,
                         PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'],
                         PluginAvailabilityUiArtifactReadActionInputV1Schema.parse({ release: release.ref,
@@ -225,45 +322,29 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                     }
                     const artifact = await runWithServerHttpBaseUrl(input.serverUrl, () => createCredentialedAccountArtifactStore(input.credentials)
                         .openStoredEnvelope(response.artifact, { signal: input.signal }));
-                    if (typeof artifact.body !== 'string') throw new Error('plugin_account_execution_artifact_unavailable');
+                    if (typeof artifact.body !== 'string') throw new Error('plugin_account_execution_artifact_invalid');
                     const opened = openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
                         header: artifact.header, body: decodePluginUiArtifactArchiveBodyV1(artifact.body) });
                     if (!opened || createCanonicalJsonSigningInput(opened.artifactGraph) !== createCanonicalJsonSigningInput(graph)) {
                         throw new Error('plugin_account_execution_artifact_invalid');
                     }
-                    for (const [relativePath, bytes] of opened.files) {
-                        const path = join(root, relativePath);
-                        await mkdir(dirname(path), { recursive: true });
-                        try { await writeFile(path, bytes, { flag: 'wx' }); }
-                        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-                        if (!Buffer.from(await readFile(path)).equals(Buffer.from(bytes))) throw new Error('plugin_account_execution_cache_invalid');
-                    }
-                    entryPath = resolve(root, graph.entry);
-                } else {
+                    await publishAccountPluginArtifactFiles(root, opened.files);
+                } else if (!held) {
                     if (hostSource?.kind === 'bundled') await hostSource.prepare?.();
-                    const artifactRoot = resolve(root, GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH);
                     const files = await Promise.all(graph.files.map(async file => ({ relativePath: file.relativePath,
                         bytes: await readFile(resolve(artifactRoot, file.relativePath)) })));
                     if (!createPluginUiArtifactArchiveV1({ pluginId, artifactGraph: graph, files })) {
                         throw new Error('plugin_account_execution_artifact_invalid');
                     }
-                    entryPath = resolve(artifactRoot, graph.entry);
                 }
-                if (!(await revalidate(pluginId, input.signal))) throw new Error('plugin_account_execution_retired');
-                const accountScopeKey = runWithServerHttpBaseUrl(input.serverUrl, () => resolveAccountSettingsScopeKey(input.credentials));
-                const module = await loadPluginModule({ source: { kind: 'file_backed', entryPath, sourceAuthority },
-                    cacheKey: JSON.stringify([accountScopeKey, selection.custodyId]) });
-                if (!isCurrent(pluginId)) throw new Error('plugin_account_execution_retired');
+                const module = await loadPluginModule({ source: { kind: 'file_backed', entryPath, sourceAuthority,
+                    portableHostModules: graph.executable.hostModules }, cacheKey });
                 return { module, normalizedModulePath: entryPath, loadMode: 'immutable-js' };
             } });
     }
-    const contributes = createMergedContributionRegistry(projectLoadedPluginContributes({ provenance: 'external',
-        loadResult: { loadedPlugins: external, diagnosticsByPluginId: {} } }), projectLoadedPluginContributes({ provenance: 'first_party',
-        loadResult: { loadedPlugins: bundled, diagnosticsByPluginId: {} } }));
-    const activationTargets = collectActivationTargets(contributes, 'account');
-    // Agents and Resources have only a Machine/daemon execution host. Keep
-    // their declarations in the selected manifest without synthesizing an
-    // executable Agent runtime or demanding an Account Resource registration.
-    return { contributes: { ...contributes, agents: [], resources: [], activationTargets }, sourcesByPluginId, isCurrent, revalidate,
+    const contributes = projectAccountContributionRegistry({ host: input.contributes, accountScopeKey, selected: declarations });
+    return { contributes: { ...contributes, pluginEnablementById,
+        unavailableAgentPluginsByBackendId: resolveUnavailableAgentPluginsByBackendId(pluginEnablementById),
+    }, sourcesByPluginId, isCurrent, revalidate,
         readSelection: pluginId => selected.get(pluginId)?.selection ?? null };
 }

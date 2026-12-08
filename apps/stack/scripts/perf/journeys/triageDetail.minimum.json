@@ -1,0 +1,71 @@
+{
+  "basis": "Triage PR detail route (/plugins/happier.triage/triage/e%2C...%2C137) on a warm authenticated document with visible list + opened PR detail (exact detail read and workflow runs; PR preview badge reuses the covering list Environments projection with zero extra GET /v1/deployments/environments); static code-split chunks and host-owned plugin bootstrap excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "corpus-collections",
+      "consumer": "Triage shell, pinned section, and linked-session pills (source-instances, user-marks, session-links)",
+      "reason": "feature",
+      "why": "Read each Triage Account collection (configured sources, pinned entries, session links) once on route open.",
+      "http": [
+        { "endpoint": "POST /v1/plugins/data/query", "count": 3, "bytes": 20480 }
+      ]
+    },
+    {
+      "id": "durable-views-and-actions",
+      "consumer": "Triage saved views and configured actions (accountDurableState)",
+      "reason": "feature",
+      "why": "Read Account-scoped saved views and triage actions once per Account lifetime.",
+      "http": [
+        { "endpoint": "GET /v1/account/plugin-storage/happier.triage", "count": 1, "bytes": 8192 }
+      ]
+    },
+    {
+      "id": "builtin-reviews",
+      "consumer": "Triage built-in Reviews source (reviews/source.ts)",
+      "reason": "feature",
+      "why": "List built-in Reviews and hydrate their summary artifacts once for the visible beside list.",
+      "http": [
+        { "endpoint": "POST /v1/reviews/list", "count": 1, "bytes": 32768 },
+        { "endpoint": "POST /v1/artifacts/read", "count": 1, "bytes": 65536 }
+      ]
+    },
+    {
+      "id": "builtin-internal-tasks",
+      "consumer": "Triage built-in internal Tasks source (readPassInternalTaskList / tasks.internal.list)",
+      "reason": "feature",
+      "why": "Read the Account's internal tasks and batched label-colors + manual order KV keys once per pass.",
+      "http": [
+        { "endpoint": "GET /v1/tasks", "count": 1, "bytes": 8192 },
+        { "endpoint": "POST /v1/kv/bulk", "count": 1, "bytes": 2048 }
+      ]
+    },
+    {
+      "id": "pr-preview-badges",
+      "consumer": "Triage PR preview badges and opened PR detail (TriagePreviewBadgesProvider + DeploymentReadControllerV1)",
+      "reason": "feature",
+      "why": "Read matching preview deployment environments once for the repo and reuse the covering projection for the opened PR detail.",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "live-external-source-and-detail",
+      "consumer": "Triage beside list scan and opened PR detail pane (entries/list-v1 + entries/read-detail-v1)",
+      "reason": "feature",
+      "why": "Invoke one admitted list scan for the beside list and one exact detail read for the opened pull request.",
+      "http": [
+        { "endpoint": "POST /v1/actions/action.invoke", "count": 2, "bytes": 131072 }
+      ]
+    },
+    {
+      "id": "pr-workflow-runs",
+      "consumer": "Triage detail workflow runs host (WorkflowSubjectRunsHost)",
+      "reason": "feature",
+      "why": "Read workflow runs linked to the opened pull request subject once.",
+      "http": [
+        { "endpoint": "POST /v3/automations/runs/workflow-storage", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

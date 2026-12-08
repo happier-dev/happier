@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type ReviewCommentV1 } from '@happier-dev/protocol';
+import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1} from '@happier-dev/protocol/reviews/comments/content';
+import { type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
@@ -50,6 +51,19 @@ describe('review comments UI actions', () => {
         await homes.reset();
         vi.restoreAllMocks();
         webLocks.restore();
+    });
+
+    it('cancels a retired list demand through the real Action HTTP owner', async () => {
+        homes.answer(homeId, '/v1/reviews/comments?projectId=project-1&states=open&includeHistory=false&limit=50&stored=true', {
+            body: { items: [], cursor: null },
+        });
+        const { createReviewCommentsHttpActionExecutor } = await import('./api');
+        const { createReviewCommentsActions } = await import('./actions');
+        const controller = new AbortController();
+        controller.abort();
+        const actions = createReviewCommentsActions({ execute: createReviewCommentsHttpActionExecutor() });
+        await expect(actions.list({ projectId: 'project-1', states: ['open'] }, { signal: controller.signal }))
+            .rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('executes durable comment operations through their real Action HTTP owner', async () => {

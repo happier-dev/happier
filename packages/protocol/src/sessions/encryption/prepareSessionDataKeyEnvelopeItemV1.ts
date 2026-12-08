@@ -37,6 +37,8 @@ export function prepareResourceDataKeyEnvelopeItemV1(params: Readonly<{
   return { kind: 'prepared', entry: {
     recipientAccountId: item.recipientAccountId,
     encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: params.resourceDataKey,
       recipientPublicKey: verified.contentPublicKey,
       randomBytes: params.randomBytes,

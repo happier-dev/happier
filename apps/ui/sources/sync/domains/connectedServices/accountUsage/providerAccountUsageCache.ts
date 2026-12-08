@@ -1,13 +1,15 @@
-import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
+import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolveProviderAccountUsageSnapshotState } from './providerAccountUsageSelectors';
+import { resolveProviderAccountUsageReadState, type ProviderAccountUsageEmptyRead } from './providerAccountUsageSelectors';
 
 export type ProviderAccountUsageCacheEntry = Readonly<{
     snapshot: ProviderAccountUsageSnapshotV1 | null;
+    sources?: readonly QualifiedConnectedServiceUsageSourceV4[];
     nextFetchAtMs: number;
-    consecutiveErrors: number;
     loading: boolean;
     hadError: boolean;
+    emptyRead?: ProviderAccountUsageEmptyRead;
 }>;
 
 export type ProviderAccountUsageCacheState = Readonly<{
@@ -20,21 +22,22 @@ let providerAccountUsageCacheState: ProviderAccountUsageCacheState = {
 // Equal data can age into a different presentation at the existing observer's deadline.
 let publishedAtMs = Date.now();
 
-const providerAccountUsageCacheListeners = new Set<() => void>();
+type UsageCachePublication = 'account-observation';
+const providerAccountUsageCacheListeners = new Set<(publication?: UsageCachePublication) => void>();
 type RetainedUsageEntry = { count: number; observerCount: number; disposeObservation: (() => void) | null };
 const providerAccountUsageCacheRetainCounts = new Map<string, Map<string, RetainedUsageEntry>>();
 
-function publishProviderAccountUsageCacheState(next: ProviderAccountUsageCacheState): void {
+function publishProviderAccountUsageCacheState(next: ProviderAccountUsageCacheState, publication?: UsageCachePublication): void {
     providerAccountUsageCacheState = next;
     publishedAtMs = Date.now();
-    for (const listener of providerAccountUsageCacheListeners) listener();
+    for (const listener of providerAccountUsageCacheListeners) listener(publication);
 }
 
 export function getProviderAccountUsageCacheState(): ProviderAccountUsageCacheState {
     return providerAccountUsageCacheState;
 }
 
-export function subscribeProviderAccountUsageCache(listener: () => void): () => void {
+export function subscribeProviderAccountUsageCache(listener: (publication?: UsageCachePublication) => void): () => void {
     providerAccountUsageCacheListeners.add(listener);
     return () => {
         providerAccountUsageCacheListeners.delete(listener);
@@ -113,6 +116,7 @@ export function updateProviderAccountUsageCacheEntries(
     updater: (
         entries: Record<string, ProviderAccountUsageCacheEntry>,
     ) => Record<string, ProviderAccountUsageCacheEntry>,
+    publication?: UsageCachePublication,
 ): void {
     if (!credentialScope) return;
     const currentEntries = providerAccountUsageCacheState.entriesByCredentialScope[credentialScope] ?? {};
@@ -128,13 +132,18 @@ export function updateProviderAccountUsageCacheEntries(
     let unchanged = Object.keys(currentEntries).length === Object.keys(incomingEntries).length;
     for (const [recordId, incoming] of Object.entries(incomingEntries)) {
         const previous = currentEntries[recordId];
-        const next = previous && incoming.snapshot !== previous.snapshot
+        const snapshot = previous && incoming.snapshot !== previous.snapshot
             && sameStrictJsonValue(previous.snapshot, incoming.snapshot)
-            ? { ...incoming, snapshot: previous.snapshot }
-            : incoming;
+            ? previous.snapshot : incoming.snapshot;
+        const sources = previous && incoming.sources !== previous.sources
+            && sameStrictJsonValue(previous.sources, incoming.sources)
+            ? previous.sources : incoming.sources;
+        const next = snapshot === incoming.snapshot && sources === incoming.sources
+            ? incoming
+            : { ...incoming, snapshot, sources };
         const equal = previous && previous.snapshot === next.snapshot && sameStrictJsonValue(previous, next)
-            && resolveProviderAccountUsageSnapshotState({ ...previous, nowMs: publishedAtMs })
-                === resolveProviderAccountUsageSnapshotState({ ...next, nowMs });
+            && resolveProviderAccountUsageReadState({ ...previous, nowMs: publishedAtMs })
+                === resolveProviderAccountUsageReadState({ ...next, nowMs });
         nextEntries[recordId] = equal ? previous : next === previous ? { ...next } : next;
         if (nextEntries[recordId] !== previous) unchanged = false;
     }
@@ -143,5 +152,5 @@ export function updateProviderAccountUsageCacheEntries(
         || scopes.length === 1 && scopes[0] === credentialScope)) return;
     publishProviderAccountUsageCacheState({
         entriesByCredentialScope: { [credentialScope]: nextEntries },
-    });
+    }, publication);
 }

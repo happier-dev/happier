@@ -2,7 +2,8 @@ import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime
 import { resolveTranscriptBodySemanticEvent } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
-import { readTranscriptPeerSenderV1 } from '@happier-dev/protocol';
+import { readTranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
+import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 
 import type { CommittedTranscriptAdmission } from '@/api/session/transcriptPort';
 
@@ -12,7 +13,12 @@ export type ExternalSessionTerminalRuntimeEventProjectionResult =
   | Readonly<{ projected: true }>
   | Readonly<{ projected: false; reason: string }>;
 
-export type ExternalSessionTerminalFollowProjectionAdmission = CommittedTranscriptAdmission;
+export type ExternalSessionTerminalFollowProjectionAdmission = CommittedTranscriptAdmission & Readonly<{
+  /** The follow owner captured fresh catch-up before its source admission settled. */
+  replay?: true;
+  /** A bound runtime already supplies the live tools and their turn identities. */
+  runtimeOwnsLiveToolEvents?: true;
+}>;
 
 export type ExternalSessionTerminalFollowProjector = (
   event: HostExternalTranscriptFollowEvent,
@@ -37,18 +43,20 @@ function parseRuntimeTranscriptEvent(value: unknown): AgentSessionRuntimeEvent {
 
 function toRuntimeTranscriptEvent(params: Readonly<{
   sessionId: string;
-  agentId: string;
   item: HostExternalTranscriptItem;
   phase?: 'initial_replay';
+  runtimeOwnsLiveToolEvents?: true;
   sequence: number;
 }>): AgentSessionRuntimeEvent | null {
   if (
-    params.item.timestampMs === undefined
-    || !Number.isSafeInteger(params.item.timestampMs)
-    || params.item.timestampMs < 0
+    params.item.timestampMs !== undefined
+    && (!Number.isSafeInteger(params.item.timestampMs) || params.item.timestampMs < 0)
   ) {
     throw new Error('external_session_terminal_transcript_item_invalid');
   }
+  // A runtime event always has a host emission time; an absent native creation
+  // time must not prevent terminal-follow publication or become a source fact.
+  const emittedAtMs = params.item.timestampMs ?? Date.now();
   // The top-level Protocol sidechain carrier wins; a sidechain id nested in
   // the provider's semantic body remains the fallback so pre-existing
   // producers keep projecting their subagent identity. The transport schema
@@ -81,14 +89,16 @@ function toRuntimeTranscriptEvent(params: Readonly<{
     if (!params.item.localId || params.item.localId.trim().length === 0) {
       throw new Error('external_session_terminal_transcript_item_invalid');
     }
+    const nativeContent = asRecord(raw.meta)?.nativeContent;
     return parseRuntimeTranscriptEvent({
       kind: 'transcript-message-committed',
       sequence: params.sequence,
       sessionId: params.sessionId,
-      emittedAtMs: params.item.timestampMs,
+      emittedAtMs,
       messageId: params.item.localId,
       role: 'user',
       text: content.text,
+      ...(nativeContent !== undefined ? { nativeContent } : {}),
       ...(itemSidechainId !== undefined
         ? { sidechainId: itemSidechainId }
         : {}),
@@ -118,11 +128,12 @@ function toRuntimeTranscriptEvent(params: Readonly<{
   const effectiveSidechainId = itemSidechainId
     ?? (Object.hasOwn(body, 'sidechainId') ? body.sidechainId : undefined);
   if (body.type === 'tool-call') {
+    if (params.runtimeOwnsLiveToolEvents) return null;
     return parseRuntimeTranscriptEvent({
       kind: 'tool-call',
       sequence: params.sequence,
       sessionId: params.sessionId,
-      emittedAtMs: params.item.timestampMs,
+      emittedAtMs,
       turnId: body.callId,
       toolCallId: body.callId,
       toolName: body.name,
@@ -133,11 +144,12 @@ function toRuntimeTranscriptEvent(params: Readonly<{
     });
   }
   if (body.type === 'tool-result' || body.type === 'tool-call-result') {
+    if (params.runtimeOwnsLiveToolEvents) return null;
     return parseRuntimeTranscriptEvent({
       kind: 'tool-result',
       sequence: params.sequence,
       sessionId: params.sessionId,
-      emittedAtMs: params.item.timestampMs,
+      emittedAtMs,
       turnId: body.callId,
       toolCallId: body.callId,
       output: body.output,
@@ -161,7 +173,7 @@ function toRuntimeTranscriptEvent(params: Readonly<{
     kind: 'transcript-message-committed',
     sequence: params.sequence,
     sessionId: params.sessionId,
-    emittedAtMs: params.item.timestampMs,
+    emittedAtMs,
     messageId: params.item.localId ?? params.item.id,
     role: body.type === 'message' ? 'assistant' : 'reasoning',
     text,
@@ -176,9 +188,20 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
   sessionId: string;
   agentId: string;
   observeSourceTranscript?: AgentSessionRuntime['observeSourceTranscript'];
+  materializeTranscriptMedia?(request: Readonly<{
+    source: ExternalSessionsSource;
+    remoteSessionId: string;
+    itemId: string;
+    sourceMessageId: string;
+    toolCallId: string;
+    cursor: string;
+    signal?: AbortSignal;
+    deadlineAtMs?: number;
+  }>): Promise<void>;
   projectRuntimeEvent(
     event: AgentSessionRuntimeEvent,
     admission?: ExternalSessionTerminalFollowProjectionAdmission,
+    sourceReplayLocalId?: string,
   ): Promise<ExternalSessionTerminalRuntimeEventProjectionResult>;
 }>): ExternalSessionTerminalFollowProjector {
   let sequence = 0;
@@ -200,19 +223,31 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
       }
       const runtimeEvent = toRuntimeTranscriptEvent({
         sessionId: params.sessionId,
-        agentId: params.agentId,
         item,
         sequence: sequence + 1,
+        runtimeOwnsLiveToolEvents: admission?.runtimeOwnsLiveToolEvents,
         ...(event.phase ? { phase: event.phase } : {}),
       });
       if (!runtimeEvent) continue;
       const result = await params.projectRuntimeEvent(runtimeEvent, admission
         ? { ...admission, requireDelivery: true }
-        : undefined);
+        : undefined, event.phase === 'initial_replay' || admission?.replay
+          ? item.localId ?? item.id : undefined);
       if (!result.projected) {
         throw new Error('external_session_terminal_transcript_projection_rejected');
       }
       sequence = runtimeEvent.sequence;
+      if (item.toolResultMedia) {
+        if (!event.providerSessionId || !event.source || !params.materializeTranscriptMedia) {
+          throw new Error('external_session_transcript_media_unavailable');
+        }
+        admission?.signal.throwIfAborted();
+        await params.materializeTranscriptMedia({
+          source: event.source, remoteSessionId: event.providerSessionId,
+          itemId: item.id, ...item.toolResultMedia, cursor: event.nextCursor,
+          ...(admission ? { signal: admission.signal, deadlineAtMs: admission.deadlineAtMs } : {}),
+        });
+      }
     }
   };
 }

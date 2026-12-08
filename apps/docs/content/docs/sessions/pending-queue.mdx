@@ -3,174 +3,102 @@ title: Pending queue
 description: Queue messages while the agent is busy, offline, or not ready yet — and edit/reorder them before they run.
 ---
 
+Queue messages while an agent is busy, offline, or switching from local terminal control—and edit, reorder, or remove them before they run.
+
 ## What is the pending queue?
 
-The pending queue lets you **store messages for a session** without sending them to the agent immediately.
+The pending queue stores messages for a session without sending them to the agent immediately. Pending messages are:
 
-Pending messages are:
+- **Session-wide:** anyone with edit access to a shared session can see and manage them.
+- **Ordered:** you control the order they will be processed.
+- **Editable:** you can edit, remove, or reorder them before they run.
+- **Stored with the session:** pending content uses the same storage mode as the session transcript (encrypted by default, or plaintext on plaintext deployments).
 
-- **Session-wide**: anyone with edit access to a shared session can see and manage them.
-- **Ordered**: you control the order they will be processed.
-- **Editable**: you can edit, remove, or reorder them before they run.
-- **Stored with the session**: pending content uses the same storage mode as the session transcript (encrypted by default, plaintext on deployments that use plaintext storage).
+Pending messages **do not affect unread** indicators; instead, the session shows a separate **pending count badge**.
 
-Pending messages **do not affect “unread”** indicators. Instead, you’ll see a separate **pending count badge**.
+## Where you'll see it
 
-<Callout type="info">
-  Offline composer activation is currently available in development builds and is not yet a released contract.
-</Callout>
+- **Session list badge:** sessions with pending messages show a pending count badge (such as `3` or `99+`).
+- **Session view:** a **Pending (N)** indicator appears in the session view. Tap it to open the **Pending messages** sheet.
 
-## Where you’ll see it
+## Managing pending messages
 
-### Session list badge
+Open **Pending messages** from the session view indicator. For each queued message you can:
 
-In the session list, sessions with pending messages show a **pending count** badge (for example `3` or `99+`).
-
-### In the session view
-
-When a session has pending messages, a **“Pending (N)”** indicator appears in the session view. Tap it to open the **Pending messages** sheet.
-
-For a resumable inactive Happier session, the composer remains available even when its target machine or daemon is offline. The session still shows **offline**; sending persists the message in Pending instead of implying that the Agent is already reachable.
-
-A banner above the composer distinguishes four durable states:
-
-- waiting for the offline machine and its daemon to return,
-- waiting for a reachable daemon to start the session,
-- kept queued without a start request, or
-- a terminal start failure that needs an explicit retry.
-
-Depending on the state, the banner offers **Retry**, **Resume**, or **Process when online**, plus **Keep queued** and **Auto-resume options**. A terminal failure is not retried on every reconnect; choose **Retry** or **Resume** when you want another attempt.
-
-In unreleased 0.3 development source, queued Follow updates appear as source
-notices. Several queued or delivering updates from one source share one notice
-with a count; a **needs you** update takes precedence. Blocked or failed updates
-stay separate. This changes the display, not the underlying queue or delivery.
-Quiet Follow context waits for the next real input, so resuming an idle session
-does not by itself consume every queued update.
-
-## Managing pending messages (UI)
-
-Open **Pending messages** from the session view indicator.
-
-### Pending messages actions
-
-For each pending message you can:
-
-- **Move up / Move down**: changes the order the agent will process messages.
-- **Edit**: update the message text before it runs.
-- **Remove**: deletes the pending message (it won’t be processed).
-- **Send now**: stops the current turn and sends the message immediately.
+- **Move up / Move down:** change the order the agent processes messages.
+- **Edit:** update the message text before it runs.
+- **Remove:** delete the pending message so it will not run.
+- **Send now:** stop the current turn and send the message immediately.
 
 ### Discarded messages
 
-Sometimes messages end up in the **Discarded messages** section (for example, when switching a session from remote to local and the pending queue must not be processed).
-
-From Discarded messages you can:
-
-- **Re-queue**: move the message back into the pending queue.
-- **Remove**: permanently delete it.
-- **Send now**: send it immediately.
+Messages can move to **Discarded messages** when a session switches from remote to local control and the queue must not run automatically. From **Discarded messages**, you can **Re-queue**, **Remove**, or **Send now**.
 
 ## Message sending settings
 
-Go to **Settings → Session → Message sending**.
+Open **Settings → Sessions → Composer and sending**. Under **While the agent is working**, pick what happens when you send while the agent is busy:
+
+- **Steer (default):** the agent reads your message right away and keeps working. If the session does not support steering, the message waits in Pending until the turn ends.
+- **Queue:** the message stays in Pending (where you can edit, reorder, or remove it) and runs when the turn finishes. Use **Steer now** on a row to add one message to the current turn anyway.
+- **Interrupt:** Happier stops the current turn, then sends your message.
+
+Happier uses Pending when a message needs to wait, including when the session is offline, resuming, or the agent is still getting ready. With **Steer**, a message may appear in Pending briefly. Override the setting for a single message from the send button's menu (long-press or right-click).
 
 ### Automatic resume after sending
 
-This account preference controls future sends to resumable inactive sessions:
+Under **Inactive sessions**, choose how future sends behave for resumable inactive sessions:
 
-- **Now or when machine returns:** Happier queues the message and parks a request for the daemon on that session's exact machine. If the machine is offline, the request waits for daemon availability.
-- **Only if machine is online (default):** Happier makes one resume attempt when you send and only if the exact machine is currently reachable. If the machine is unavailable or the attempt races with a disconnect, the message stays queued and does not authorize a later automatic start.
-- **Never automatically:** Happier queues the message without requesting a session start. Use **Resume** from the composer banner when you are ready.
+- **When possible:** queues the message and a start request for that session's exact machine. If it is offline, the request waits for its daemon to return.
+- **If online (default):** attempts to resume if the exact machine is reachable. Otherwise, the message stays queued without a later automatic start.
+- **Never:** queues the message without requesting a start. Use **Resume** from the composer banner when ready.
 
-Changing the preference affects future sends only. It does not create or cancel a request for input already queued. For a manually queued offline message, **Process when online** authorizes automatic processing for that exact message without changing the account preference.
-
-### Queue in agent (current)
-
-Default behavior when everything is online:
-
-- your message is written to the transcript immediately
-- the agent processes it when ready
-
-Safety fallback:
-
-- if the session is **offline**, **resuming**, or the agent is **not ready yet**, Happier may store the message in the **pending queue first** to avoid losing it.
-- if the session is currently under **local control** during an attach/local-control flow, Happier queues the message until the session is ready to resume remote processing.
-
-### Interrupt & send
-
-Aborts the current turn (if any), then sends your message immediately.
-
-If the session needs to resume (or is offline), Happier may store the message in the **pending queue first** and then deliver it once the agent is ready.
-
-### Pending until ready
-
-Stores your message in the session’s pending queue and lets the agent pull it when ready.
-
-This is the best option when you want to:
-
-- queue up multiple messages and control their order,
-- keep messages editable until the agent starts processing them,
-- avoid losing a message when the agent is offline or not ready yet.
+Changing this preference affects future sends only. For a manually queued offline message, **Process when online** authorizes automatic processing for that message without changing your account preference.
 
 ## Local-control sessions
 
-Local control means the provider TUI is active in your terminal. Remote control means Happier is driving the same provider session in the background for the app.
+Local control means the agent's terminal UI is active in your terminal; remote control means Happier is driving the same agent session in the background for the app.
 
-For **Claude**, local control is exclusive. While the provider TUI owns the session, Happier does not inject app messages directly into that terminal process. Instead:
-
-- the app stores the message in the session pending queue,
-- the local Happier process watches for pending messages,
-- if no local turn is running, Happier can switch the session back to remote processing and deliver the queued message,
-- if a local turn is still running, Happier waits for that turn to finish, abort, or exit before switching back to remote.
-
-This avoids interrupting an in-progress local Claude turn. Without this wait, sending an app message into a busy terminal TUI could cancel or corrupt the current provider turn.
-
-For **OpenCode**, and for App Server sessions using Codex CLI 0.131.0 or newer on macOS or Linux, local control is shared. The provider TUI and Happier app stay connected to the same provider session, so app messages do not need the exclusive-control handoff path merely because a TUI is attached. Earlier Codex versions and Windows do not expose terminal attachment in 0.3.
+- **Claude (exclusive local control):** while the terminal UI owns the session, Happier stores app messages in Pending and waits for any active local turn to finish, abort, or exit before switching back to remote processing and delivering the queued message. This prevents interrupting or corrupting a live terminal turn.
+- **OpenCode and Codex App Server (shared local control):** for OpenCode, and for App Server sessions using Codex CLI 0.131.0 or newer on macOS or Linux, the terminal UI and Happier app stay connected to the same agent session without needing an exclusive handoff. Earlier Codex versions and Windows do not expose terminal attachment in 0.3.
 
 You can always review queued messages from the **Pending messages** sheet before they run.
 
-## Mixed-version behavior (server / agent compatibility)
+## Compatibility and fallback
 
-The pending queue feature requires support from both:
+Pending queues require support from both the **server** (pending queue endpoints and updates) and the **agent/CLI** (to deliver queued messages into the session). If either side does not support pending queues, the app falls back to normal message sending without pending queue actions.
 
-- the **server** (pending queue endpoints + updates), and
-- the **agent/CLI** that processes sessions (must know how to materialize pending into the transcript).
+Unattended offline activation also requires matching server and target-machine daemon support; older or mixed components keep the existing direct-wake fallback, and Happier never uses this path to take over Direct or external sessions.
 
-If your setup doesn’t support pending queues, the app will fall back to the normal message sending behavior and you won’t be able to rely on pending queue actions.
+## Offline composer and Execution Run queues (0.3 development)
 
-Modern unattended activation additionally requires server Pending Input V2 support and activation capability from the session's exact target machine. Older or mixed components retain the existing direct-wake fallback. Happier does not use this path to take over Direct or otherwise external sessions.
+<Callout type="info">
+  The behaviors in this section are in the unreleased 0.3 development checkout and are not yet released contracts.
+</Callout>
 
-### Messages for an execution run (0.3 development)
+### Offline composer activation and Follow notices
 
-An interactive Execution Run inside a Session uses the same Pending queue as
-the main conversation, but with one exact Run recipient. Its rows, count, and
-actions are shown in that Run's conversation; they do not inflate the main
-Session's pending count or block another Run's queue.
+For a resumable inactive Happier session, the composer stays available even while its machine or daemon is offline. The session still shows **offline**, and sending saves the message in Pending. A banner above the composer distinguishes four states—waiting for the offline machine/daemon to return, waiting for a reachable daemon to start the session, kept queued without a start request, or a terminal start failure needing an explicit retry—and offers **Retry**, **Resume**, or **Process when online**, plus **Keep queued** and **Auto-resume options**. A terminal failure is not retried automatically on reconnect.
 
-Targeted delivery requires the server and the Session's exact daemon to
-positively support the current target-aware admission contract. If either side
-is older or incomplete, Happier refuses that targeted send with an update-
-required result before creating a row. It never retries the message without its
-recipient and never delivers it to the main conversation.
+Queued Follow updates appear as grouped source notices (with a **needs you** update taking precedence, while blocked or failed updates stay separate). Quiet Follow context waits for the next real input rather than being consumed merely by resuming an idle session.
 
-After a disconnect or restart, Happier may restore a Run that the daemon can
-prove is resumable. A target proven terminal or permanently unavailable becomes
-blocked on that Run, while a target that cannot yet be classified stays queued.
-Use the visible retry or recovery action after checking the Run state; do not
-submit the same uncertain message under a new identity.
+### Messages for an Execution Run
 
-When a caller sends and waits, the wait belongs to that exact accepted turn.
-A timeout stops only the observation, not the Run. If Happier cannot prove the
-turn's outcome, it reports **Outcome unknown** rather than treating parent
-Session idle or the Run's eventual terminal state as success.
+An interactive Execution Run inside a session uses the same Pending queue scoped to that exact Run. Its rows, count, and actions appear in the Run's conversation without inflating the main session's pending count or blocking another Run.
 
-This is a Developer Preview contract in the current 0.3 source, not a released
-availability claim.
+Targeted delivery requires both the server and the session's daemon to support targeted Run queues; if either is older, Happier refuses the send with an update-required error before creating a row and never delivers it to the main conversation.
+
+After a disconnect or restart, Happier may restore a Run the daemon can prove is resumable; a permanently ended target becomes blocked while an unclassified target stays queued. Use the visible retry or recovery action after checking the Run state rather than resending under a new message. When a caller sends and waits, a timeout stops only the wait—not the Run—and reports **Outcome unknown** if the turn's outcome cannot be proven.
 
 ## Tips
 
-- If you’re queuing multiple thoughts, use **Move up / Move down** to ensure the agent processes them in the intended order.
-- If you decide something is no longer relevant, **Remove** it before it runs.
-- If you need something handled immediately, **Send now** is the fastest path.
-- During local to remote switching, a short queued or waiting state is normal and helps avoid losing messages or interrupting an active local turn.
+- Use **Move up / Move down** when queuing several thoughts so the agent handles them in order.
+- **Remove** anything that is no longer relevant before it runs, or use **Send now** for urgent input.
+- A brief queued or waiting state during local-to-remote switching is normal and prevents interrupting an active local turn.
+
+## Related
+
+- [Steering & interrupting](/sessions/steering)
+- [Inbox and approvals](/sessions/inbox-and-approvals)
+- [Attach to a running session](/sessions/attach-to-session)
+- [Session settings](/sessions/session-settings)
+- [Resume inactive sessions](/sessions/session-resume)

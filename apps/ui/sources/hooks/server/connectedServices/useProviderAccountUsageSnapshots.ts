@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useShallow } from 'zustand/react/shallow';
 
 import { getCurrentAuth, useAuth } from '@/auth/context/AuthContext';
@@ -7,8 +8,8 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
-    getProviderAccountUsageSnapshotPlain,
-    getProviderAccountUsageSnapshotSealed,
+    getAddressedProviderAccountUsageRecord,
+    openAddressedProviderAccountUsageRecord,
 } from '@/sync/api/account/apiProviderAccountUsage';
 import {
     getProviderAccountUsageCacheState,
@@ -18,15 +19,12 @@ import {
     type ProviderAccountUsageCacheEntry,
     type ProviderAccountUsageCacheState,
 } from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageCache';
-import { openProviderAccountUsageSnapshot } from '@/sync/domains/connectedServices/accountUsage/openProviderAccountUsageSnapshot';
-import { getUsageProjectionNextReadAtMs, observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
-import {
-    buildProviderAccountUsageScopeKey,
-    readProviderAccountUsageSnapshotForMode,
-} from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageLoadRoute';
+import { observeUsageProjection } from '@/sync/api/account/usageQueryInvalidation';
+import { buildProviderAccountUsageScopeKey } from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageLoadRoute';
 import {
     normalizeProviderAccountUsageRecordIds,
-    resolveProviderAccountUsageSnapshotState,
+    resolveProviderAccountUsageReadState,
+    type ProviderAccountUsageReadState,
 } from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageSelectors';
 import type {
     ExpectedActiveServerFetchBasis,
@@ -35,63 +33,24 @@ import { HappyError } from '@/utils/errors/errors';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-import type {
-    ProviderAccountUsageRecordId,
-    ProviderAccountUsageSnapshotV1,
-    ProviderAccountUsageStateV1,
-} from '@happier-dev/protocol';
+import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { useCredentialScopedAccountModeResolver, type CredentialScopedAccountMode } from './useCredentialScopedAccountModeResolver';
 
 export type ProviderAccountUsageSnapshotsFetchPolicy = 'poll' | 'cache_only';
 
-const noSubscription = () => () => {};
 
 export type ProviderAccountUsageSnapshotsResult = Readonly<{
     snapshotsByRecordId: Readonly<Record<string, ProviderAccountUsageSnapshotV1 | null>>;
+    sourcesByRecordId: Readonly<Record<string, readonly QualifiedConnectedServiceUsageSourceV4[]>>;
     loadingByRecordId: Readonly<Record<string, boolean>>;
-    stateByRecordId: Readonly<Record<string, ProviderAccountUsageStateV1>>;
+    stateByRecordId: Readonly<Record<string, ProviderAccountUsageReadState>>;
 }>;
 
 function buildRecordIdsSignature(recordIds: ReadonlyArray<string>): string {
     return normalizeProviderAccountUsageRecordIds(recordIds).join('\u0001');
 }
 
-async function readProviderAccountUsageSnapshot(params: Readonly<{
-    credentials: NonNullable<ReturnType<typeof useAuth>['credentials']>;
-    mode: CredentialScopedAccountMode;
-    recordId: ProviderAccountUsageRecordId;
-    signal: AbortSignal;
-    serverBasis: ExpectedActiveServerFetchBasis;
-}>): Promise<ProviderAccountUsageSnapshotV1 | null> {
-    return await readProviderAccountUsageSnapshotForMode({
-        mode: params.mode,
-        readPlain: () => getProviderAccountUsageSnapshotPlain(
-            params.credentials,
-            { recordId: params.recordId },
-            {
-                signal: params.signal,
-                expectedActiveServer: params.serverBasis,
-                retry: 'none',
-            },
-        ),
-        readSealed: () => getProviderAccountUsageSnapshotSealed(
-            params.credentials,
-            { recordId: params.recordId },
-            {
-                signal: params.signal,
-                expectedActiveServer: params.serverBasis,
-                retry: 'none',
-            },
-        ),
-        openSealed: (response) => {
-            const snapshot = openProviderAccountUsageSnapshot(
-                params.credentials,
-                response.content,
-            );
-            return snapshot?.recordId === params.recordId ? snapshot : null;
-        },
-    });
-}
 /** The existing cache retain owner shares one acquisition per credential-scoped record. */
 function createUsageRowObserver(input: Readonly<{
     credentials: NonNullable<ReturnType<typeof useAuth>['credentials']>;
@@ -128,46 +87,59 @@ function createUsageRowObserver(input: Readonly<{
         let reading: Promise<void> | null = null;
         const readEntry = () => getProviderAccountUsageCacheState().entriesByCredentialScope[input.credentialScope]?.[recordId];
         const current = () => !disposed && input.isCurrent();
+        const presentationDeadline = (snapshot: ProviderAccountUsageSnapshotV1 | null | undefined) =>
+            resolveConnectedServiceQuotaFreshUntilMs(snapshot?.observedAtMs, snapshot?.staleAfterMs) ?? undefined;
+        const retained = readEntry();
+        const nowMs = Date.now();
+        const retainedState = retained && resolveProviderAccountUsageReadState({ ...retained, nowMs });
         const observation = observeUsageProjection({
             serverId: input.serverBasis.serverId,
+            initialReadCompleted: retained !== undefined && !retained.loading
+                && (retainedState === 'loaded_data' || retainedState === 'loaded_empty')
+                && retained.nextFetchAtMs > nowMs && (presentationDeadline(retained.snapshot) ?? 0) > nowMs,
+            readRecordId: () => recordId,
             busy: () => reading !== null || !current(),
             nextReadAtMs: () => readEntry()?.nextFetchAtMs ?? Number.POSITIVE_INFINITY,
-            presentationDeadlineMs: () => {
-                const snapshot = readEntry()?.snapshot;
-                return snapshot ? snapshot.fetchedAtMs + snapshot.staleAfterMs + 1 : undefined;
-            },
+            presentationDeadlineMs: () => presentationDeadline(readEntry()?.snapshot),
             publish: () => { if (current()) updateProviderAccountUsageCacheEntries(input.credentialScope, entries => entries); },
-            read() {
+            read(addressedRecordId) {
                 if (reading) return reading;
                 if (!current()) return Promise.resolve();
                 const previous = readEntry();
                 enqueue({ recordId, current, entry: { snapshot: previous?.snapshot ?? null,
-                        nextFetchAtMs: previous?.nextFetchAtMs ?? 0, consecutiveErrors: previous?.consecutiveErrors ?? 0,
-                        loading: true, hadError: previous?.hadError ?? false } });
+                        sources: previous?.sources,
+                        nextFetchAtMs: 0,
+                        loading: true, hadError: previous?.hadError ?? false, emptyRead: previous?.emptyRead } });
                 const requestController = new AbortController();
                 controller = requestController;
                 reading = (async () => {
                     let entry: Outcome['entry'];
                     try {
-                        const mode = await input.resolveAccountMode();
+                        const readRecord = () => getAddressedProviderAccountUsageRecord(input.credentials, recordId, {
+                            signal: requestController.signal, expectedActiveServer: input.serverBasis,
+                        });
+                        // Acquire the raw record and Account mode together. Only open it after both settle.
+                        const [record, mode] = await Promise.all([readRecord(), input.resolveAccountMode()]);
                         if (!current()) return;
-                        const opened = await readProviderAccountUsageSnapshot({ ...input, mode, recordId,
-                            signal: requestController.signal });
-                        entry = { snapshot: opened, nextFetchAtMs: getUsageProjectionNextReadAtMs({ consecutiveErrors: 0 }),
-                            consecutiveErrors: 0, loading: false, hadError: false };
+                        const opened = record ? openAddressedProviderAccountUsageRecord(input.credentials, recordId, mode, record) : null;
+                        entry = { snapshot: opened, sources: record?.sources, nextFetchAtMs: Number.POSITIVE_INFINITY,
+                            loading: false, hadError: false, emptyRead: opened ? undefined : 'missing' };
                     } catch (error) {
                         if (!current()) return;
                         const denied = error instanceof HappyError && (error.status === 401 || error.status === 403);
-                        const consecutiveErrors = (previous?.consecutiveErrors ?? 0) + 1;
                         entry = { snapshot: denied ? null : previous?.snapshot ?? null,
-                            nextFetchAtMs: getUsageProjectionNextReadAtMs({ consecutiveErrors }),
-                            consecutiveErrors, loading: false, hadError: !denied && Boolean(previous?.snapshot) };
+                            sources: denied ? undefined : previous?.sources,
+                            nextFetchAtMs: Number.POSITIVE_INFINITY,
+                            loading: false, hadError: !denied, emptyRead: denied ? 'denied' : undefined };
                     } finally {
                         reading = null;
                         controller = null;
                     }
                     if (!current()) return;
-                    enqueue({ recordId, entry, current });
+                    if (addressedRecordId) {
+                        updateProviderAccountUsageCacheEntries(input.credentialScope,
+                            entries => ({ ...entries, [recordId]: entry }), 'account-observation');
+                    } else enqueue({ recordId, entry, current });
                 })();
                 return reading;
             },
@@ -182,9 +154,20 @@ function createUsageRowObserver(input: Readonly<{
 
 export function useProviderAccountUsageSnapshots(
     recordIds: ReadonlyArray<string>,
-    options: Readonly<{ fetchPolicy?: ProviderAccountUsageSnapshotsFetchPolicy }> = {},
+    options: Readonly<{
+        fetchPolicy?: ProviderAccountUsageSnapshotsFetchPolicy;
+        /** Sessions with a connected binding select by the sources admitted with each reading. */
+        includeSources?: boolean;
+        /**
+         * Whether this reader presents in-flight revalidation (`loadingByRecordId`). Only such readers
+         * render for a loading flip; every other reader renders only for a usage, error or row change.
+         */
+        loading?: boolean;
+    }> = {},
 ): ProviderAccountUsageSnapshotsResult {
-    const presented = useLayoutPresentationActive();
+    // Presentation starts and stops this reader's cache subscription and its fetch observer by
+    // subscription: a retained host hidden and shown again does not render for it.
+    const presentation = useLayoutPresentationSignal();
     const auth = useAuth();
     const credentials = auth.credentials;
     const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
@@ -203,15 +186,36 @@ export function useProviderAccountUsageSnapshots(
     activeCredentialScopeRef.current = credentialScope;
     const recordIdsSignature = React.useMemo(() => buildRecordIdsSignature(recordIds), [recordIds]);
     const normalizedRecordIds = React.useMemo(() => normalizeProviderAccountUsageRecordIds(recordIds), [recordIdsSignature]);
+    const presentsLoading = options.loading === true;
+    const includeSources = options.includeSources === true;
+    // Select presentation facts, not cache rows: a row object also changes for scheduling
+    // (`nextFetchAtMs`) and in-flight activity that this reader may not present.
     const selectEntries = useShallow((state: ProviderAccountUsageCacheState) => {
         const entries = state.entriesByCredentialScope[credentialScope];
-        const selected: Record<string, ProviderAccountUsageCacheEntry | undefined> = {};
-        for (const recordId of normalizedRecordIds) selected[recordId] = entries?.[recordId];
+        const selected: Record<string, unknown> = {};
+        // Equal data ages into a different presentation at its deadline; the owner publishes then.
+        const nowMs = Date.now();
+        for (const recordId of normalizedRecordIds) {
+            const entry = entries?.[recordId];
+            selected[`${recordId}\u0000snapshot`] = entry?.snapshot ?? null;
+            if (includeSources) selected[`${recordId}\u0000sources`] = entry?.sources;
+            selected[`${recordId}\u0000state`] = resolveProviderAccountUsageReadState({
+                snapshot: entry?.snapshot ?? null, loading: entry?.loading ?? false, hadError: entry?.hadError ?? false,
+                emptyRead: entry?.emptyRead, nowMs,
+            });
+            if (presentsLoading) selected[`${recordId}\u0000loading`] = entry?.loading ?? false;
+        }
         return selected;
     });
     const readSelectedEntries = () => selectEntries(getProviderAccountUsageCacheState());
+    const subscribeWhilePresented = React.useCallback((listener: () => void) => followSignal(presentation, (presented) => {
+        if (!presented) return;
+        // Catch up with what changed while hidden, then follow the cache.
+        listener();
+        return subscribeProviderAccountUsageCache(listener);
+    }), [presentation]);
     const cacheByRecordId = React.useSyncExternalStore(
-        presented ? subscribeProviderAccountUsageCache : noSubscription,
+        subscribeWhilePresented,
         readSelectedEntries,
         readSelectedEntries,
     );
@@ -222,7 +226,7 @@ export function useProviderAccountUsageSnapshots(
         credentialScope, normalizedRecordIds,
     ), [credentialScope, normalizedRecordIds]);
 
-    React.useEffect(() => retainProviderAccountUsageCacheEntries(
+    React.useEffect(() => followSignal(presentation, (presented) => retainProviderAccountUsageCacheEntries(
         credentialScope,
         normalizedRecordIds,
         presented && fetchPolicy !== 'cache_only' && quotasEnabled && credentials && activeServer.serverId
@@ -238,36 +242,36 @@ export function useProviderAccountUsageSnapshots(
                 },
                 serverBasis: { serverId: activeServer.serverId, generation: activeServer.generation } })
             : undefined,
-    ), [credentialScope, normalizedRecordIds, fetchPolicy, quotasEnabled, credentials, presented,
+    )), [credentialScope, normalizedRecordIds, fetchPolicy, quotasEnabled, credentials, presentation,
         activeServer.serverId, activeServer.generation, resolveAccountMode]);
 
     return React.useMemo(() => {
         if (!quotasEnabled) {
             return {
                 snapshotsByRecordId: {},
+                sourcesByRecordId: {},
                 loadingByRecordId: {},
                 stateByRecordId: {},
             } satisfies ProviderAccountUsageSnapshotsResult;
         }
 
-        const nowMs = Date.now();
         const snapshotsByRecordId: Record<string, ProviderAccountUsageSnapshotV1 | null> = {};
+        const sourcesByRecordId: Record<string, readonly QualifiedConnectedServiceUsageSourceV4[]> = {};
         const loadingByRecordId: Record<string, boolean> = {};
-        const stateByRecordId: Record<string, ProviderAccountUsageStateV1> = {};
+        const stateByRecordId: Record<string, ProviderAccountUsageReadState> = {};
         for (const recordId of normalizedRecordIds) {
-            const cached = cacheByRecordId[recordId];
-            snapshotsByRecordId[recordId] = cached?.snapshot ?? null;
-            loadingByRecordId[recordId] = cached?.loading ?? false;
-            stateByRecordId[recordId] = resolveProviderAccountUsageSnapshotState({
-                snapshot: cached?.snapshot ?? null,
-                loading: cached?.loading ?? false,
-                hadError: cached?.hadError ?? false,
-                nowMs,
-            });
+            const snapshot = (cacheByRecordId[`${recordId}\u0000snapshot`] ?? null) as ProviderAccountUsageSnapshotV1 | null;
+            const loading = cacheByRecordId[`${recordId}\u0000loading`] === true;
+            snapshotsByRecordId[recordId] = snapshot;
+            const sources = cacheByRecordId[`${recordId}\u0000sources`] as readonly QualifiedConnectedServiceUsageSourceV4[] | undefined;
+            if (sources) sourcesByRecordId[recordId] = sources;
+            loadingByRecordId[recordId] = loading;
+            stateByRecordId[recordId] = cacheByRecordId[`${recordId}\u0000state`] as ProviderAccountUsageReadState;
         }
 
         return {
             snapshotsByRecordId,
+            sourcesByRecordId,
             loadingByRecordId,
             stateByRecordId,
         } satisfies ProviderAccountUsageSnapshotsResult;

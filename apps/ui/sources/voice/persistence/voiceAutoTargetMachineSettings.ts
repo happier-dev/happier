@@ -9,6 +9,11 @@ type VoiceTargetSettingsState = Readonly<{
     settingsScope?: AccountSettingsScope | null;
 }>;
 
+/** Choosing Automatic starts a fresh device-local selection after the account choice is applied. */
+export function clearVoiceAutoTargetMachineChoice(scope: AccountSettingsScope | null | undefined): void {
+    if (scope) useVoiceTargetStore.getState().rememberAutoTargetMachine(scope, null);
+}
+
 export function readVoiceAutoTargetMachineId(state: VoiceTargetSettingsState): string | null {
     const target = readVoiceExecutionMachineSettings(state?.settings?.voice);
     if (target?.mode !== 'auto') return null;

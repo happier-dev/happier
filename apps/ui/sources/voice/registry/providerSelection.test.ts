@@ -1,6 +1,8 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { describe, expect, it } from 'vitest';
-import { PluginContributesV2Schema } from '@happier-dev/protocol';
+import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 
+import { applyVoiceConversationsMode, resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from './defaultRegistry';
 import { createVoiceProviderRegistry } from './providerRegistry';
@@ -11,19 +13,51 @@ import {
 } from './providerSelection';
 
 const ELEVENLABS_PROVIDER_ID = 'happier.voice.elevenlabs/realtime-elevenlabs';
+const OPENAI_PROVIDER_ID = 'happier.voice.openai/realtime-openai';
 const CODEX_PROVIDER_ID = 'happier.agent.codex/realtime-codex';
 
 describe('voice registry provider selection', () => {
+  it('can select paid Happier Voice and linked dictation with OpenAI disabled', () => {
+    const registry = createDefaultVoiceProviderRegistry({ enabledPluginIds: new Set() });
+    const defaults = voiceSettingsParse({});
+    const settings = { ...defaults, dictation: { ...defaults.dictation, sttBinding: 'same_as_local' as const } };
+    const rows = projectVoiceProviderSelectionRows(settings, registry);
+    expect(rows.map(row => row.titleKey)).toContain('settingsVoice.mode.happier');
+    const hosted = applyVoiceConversationsMode(settings, registry, 'hosted');
+    expect(hosted).not.toBeNull();
+    expect(resolveSelectedVoiceProviderTitleKey(hosted!, registry)).toBe('settingsVoice.mode.happier');
+    expect(resolveVoiceDictationSttSource(hosted!, registry)).toBe('hosted');
+    expect(registry.get(OPENAI_PROVIDER_ID)).toBeNull();
+    expect(selectVoiceProviderOption(settings, registry, OPENAI_PROVIDER_ID, 'byo')).toBeNull();
+  });
+
+  it('reopens a saved paid conversation without reinterpreting a BYOK or future OpenAI envelope', () => {
+    const defaults = voiceSettingsParse({}).providers[OPENAI_PROVIDER_ID]!;
+    const read = (billingMode: string, schemaVersion: number) => voiceSettingsParse({
+      providerId: OPENAI_PROVIDER_ID,
+      providers: { [OPENAI_PROVIDER_ID]: {
+        schemaVersion, config: { ...defaults.config as object, billingMode, voice: 'cedar' },
+      } },
+    });
+    const paid = read('happier', 1);
+    expect(paid.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    expect(paid.providers[HAPPIER_HOSTED_VOICE_PROVIDER_ID]?.config).toMatchObject({ voice: 'cedar' });
+    expect(voiceSettingsParse(paid)).toEqual(paid);
+    expect(read('byo', 1).providerId).toBe(OPENAI_PROVIDER_ID);
+    expect(read('happier', 2).providerId).toBe(OPENAI_PROVIDER_ID);
+  });
+
   it('projects deterministic provider-owned selection rows', () => {
     const settings = voiceSettingsParse({ providerId: null });
     const rows = projectVoiceProviderSelectionRows(settings, createDefaultVoiceProviderRegistry());
     // Lab C1: Local voice (Happier's own, nothing leaves your computers) leads the gallery.
     expect(rows.map((row) => `${row.providerId}:${row.optionId}`)).toEqual([
       'local_conversation:local',
-      'happier.voice.elevenlabs/realtime-elevenlabs:happier',
+      `${HAPPIER_HOSTED_VOICE_PROVIDER_ID}:happier`,
       'happier.voice.elevenlabs/realtime-elevenlabs:byo',
       'happier.voice.openai/realtime-openai:byo',
       'happier.voice.xai/realtime-grok:byo',
+      'happier.voice.openai/realtime-openai:custom',
       'happier.agent.codex/realtime-codex:experimental',
     ]);
     expect(rows.map((row) => row.titleKey)).toEqual([
@@ -32,6 +66,7 @@ describe('voice registry provider selection', () => {
       'settingsVoice.mode.byo',
       'settingsVoice.mode.openaiRealtime',
       'settingsVoice.mode.grokRealtime',
+      'settingsVoice.mode.openaiRealtimeCustom',
       'settingsVoice.mode.codexRealtime',
     ]);
   });
@@ -255,13 +290,11 @@ describe('voice registry provider selection', () => {
     expect(resolveSelectedVoiceProviderTitleKey(settings, disabled)).toBeNull();
 
     const enabled = createDefaultVoiceProviderRegistry();
-    const defaults = enabled.get(ELEVENLABS_PROVIDER_ID)?.providerSettings?.defaultConfig;
-    if (!defaults) throw new Error('expected ElevenLabs provider defaults');
-    const withConfig = (billingMode: string) => voiceSettingsParse({
-      providerId: ELEVENLABS_PROVIDER_ID,
-      providers: { [ELEVENLABS_PROVIDER_ID]: { schemaVersion: 2, config: { ...defaults, billingMode } } },
-    });
-    expect(resolveSelectedVoiceProviderTitleKey(withConfig('happier'), enabled)).toBe('settingsVoice.mode.happier');
-    expect(resolveSelectedVoiceProviderTitleKey(withConfig('unsupported'), enabled)).toBeNull();
+    const hosted = applyVoiceConversationsMode(settings, enabled, 'hosted');
+    expect(hosted?.providerId).toBe(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+    expect(resolveSelectedVoiceProviderTitleKey(hosted!, enabled)).toBe('settingsVoice.mode.happier');
+    const byo = selectVoiceProviderOption(hosted!, enabled, OPENAI_PROVIDER_ID, 'byo');
+    expect(byo).toMatchObject({ providers: { [OPENAI_PROVIDER_ID]: { config: { billingMode: 'byo' } } } });
+    expect(resolveSelectedVoiceProviderTitleKey(byo!, enabled)).toBe('settingsVoice.mode.openaiRealtime');
   });
 });

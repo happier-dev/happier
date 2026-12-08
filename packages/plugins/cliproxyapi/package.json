@@ -8,11 +8,11 @@
   "files": [
     "assets",
     "dist",
-    ".happier-plugin",
+    ".happier-plugin", ".happier-plugin-build",
     "package.json"
   ],
   "scripts": {
-    "catalog:generate": "go -C ./managed-runtime run ./tools/catalog",
+    "catalog:generate": "node --experimental-strip-types ./tools/catalog/generate.mjs",
     "managed-runtime:build": "go -C ./managed-runtime run ./tools/build",
     "tsc": "node ../../../scripts/workspaces/runTypeScriptCli.mjs",
     "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
@@ -39,6 +39,7 @@
     "@happier-dev/plugin-sdk": "0.0.0"
   },
   "devDependencies": {
+    "@happier-dev/plugins-grok": "0.0.0",
     "@happier-dev/protocol": "0.0.0",
     "@types/node": "^22.15.3",
     "typescript": "^5.9.2",

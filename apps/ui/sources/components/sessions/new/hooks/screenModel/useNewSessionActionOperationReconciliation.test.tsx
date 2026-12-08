@@ -2,11 +2,13 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { acquireSpawnAttemptCustody, readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 
 const clearNewSessionDraftMock = vi.hoisted(() => vi.fn());
 const clearCapturedDraftMock = vi.hoisted(() => vi.fn(async () => undefined));
@@ -75,7 +77,8 @@ vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
 
 import { useNewSessionActionOperationReconciliation } from './useNewSessionActionOperationReconciliation';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { buildApprovalRequestArtifactHeaderV1, type ApprovalRequestV2 } from '@happier-dev/protocol';
+import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 const draftScope = { serverId: 'server-a', accountId: 'account-a' } as const;
 
@@ -101,14 +104,14 @@ function operation(
         ...(state === 'succeeded'
             ? {
                 settledAt: 3,
-                result: {
+                result: projectSessionSpawnNewActionResultV1({
                     type: 'success',
                     disposition: 'created',
                     sessionId: 'session-created',
                     executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
                     organizationPlacement: { folderId: null, tagIds: [] },
                     initialInput: { status: 'notRequested' },
-                },
+                }),
             }
             : {}),
         ...(state === 'failed'
@@ -179,6 +182,9 @@ describe('useNewSessionActionOperationReconciliation', () => {
     it.each(['failed', 'cancelled'] as const)(
         'preserves the persisted form and rotates identity after %s so retry is a fresh execution',
         async (state) => {
+            await expect(acquireSpawnAttemptCustody({ scope: draftScope, machineId: 'machine-a',
+                targetFingerprint: 'retained-after-reload', userAttemptId: 'request-1', submissionState: 'submitted' }))
+                .resolves.toMatchObject({ status: 'acquired' });
             mergeOperations([operation(state)]);
             const resetLaunchRequestId = vi.fn();
             const disableDraftPersistence = vi.fn();
@@ -197,6 +203,7 @@ describe('useNewSessionActionOperationReconciliation', () => {
             }));
 
             await vi.waitFor(() => expect(resetLaunchRequestId).toHaveBeenCalledWith(null));
+            await vi.waitFor(() => expect(readSpawnAttemptCustodyState(draftScope)).toEqual({ status: 'missing' }));
             expect(disableDraftPersistence).not.toHaveBeenCalled();
             expect(clearNewSessionDraftMock).not.toHaveBeenCalled();
             expect(router.replace).not.toHaveBeenCalled();
@@ -212,7 +219,7 @@ describe('useNewSessionActionOperationReconciliation', () => {
         },
     );
 
-    it('projects the accepted first turn on the source Home, routes once, then clears the scoped draft after terminal success', async () => {
+    it('clears the scoped draft on terminal success before projecting and opening the Session', async () => {
         const presentationOrder: string[] = [];
         clearCapturedDraftMock.mockImplementationOnce(async () => {
             presentationOrder.push('clear');
@@ -221,14 +228,14 @@ describe('useNewSessionActionOperationReconciliation', () => {
             presentationOrder.push('project');
         });
         mergeOperations([operation('succeeded', {
-            result: {
+            result: projectSessionSpawnNewActionResultV1({
                 type: 'success',
                 disposition: 'created',
                 sessionId: 'session-created',
                 executionTarget: { serverId: 'server-b', machineId: 'machine-a' },
                 organizationPlacement: { folderId: null, tagIds: [] },
                 initialInput: { status: 'accepted', localId: 'local-first-turn' },
-            },
+            }),
         })]);
         const disableDraftPersistence = vi.fn();
         const resetLaunchRequestId = vi.fn();
@@ -249,10 +256,6 @@ describe('useNewSessionActionOperationReconciliation', () => {
         }));
 
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
-        expect(ensureSessionVisibleForMessageRouteMock).toHaveBeenCalledWith(
-            'session-created',
-            { forceRefresh: true, serverId: 'server-a' },
-        );
         expect(disableDraftPersistence).toHaveBeenCalledTimes(1);
         expect(clearCapturedDraftMock).toHaveBeenCalledWith({
             scope: draftScope,
@@ -279,14 +282,14 @@ describe('useNewSessionActionOperationReconciliation', () => {
                 deliveryStatus: 'accepted',
             }),
         );
-        expect(presentationOrder).toEqual(['project', 'route', 'clear']);
+        expect(presentationOrder).toEqual(['clear', 'project', 'route']);
         expect(resetLaunchRequestId).not.toHaveBeenCalled();
 
         act(() => mergeOperations([operation('succeeded', { revision: 3 })]));
         expect(router.replace).toHaveBeenCalledTimes(1);
     });
 
-    it('does not clear or route terminal success before bounded route readiness is proven', async () => {
+    it('clears the successful launch draft even when the Session is not yet available to open', async () => {
         vi.useFakeTimers();
         try {
             storageState.sessions = {};
@@ -306,9 +309,9 @@ describe('useNewSessionActionOperationReconciliation', () => {
             }));
 
             await vi.advanceTimersByTimeAsync(10_000);
-            expect(ensureSessionVisibleForMessageRouteMock.mock.calls.length).toBeGreaterThan(1);
-            expect(disableDraftPersistence).not.toHaveBeenCalled();
-            expect(clearNewSessionDraftMock).not.toHaveBeenCalled();
+            expect(ensureSessionVisibleForMessageRouteMock).toHaveBeenCalled();
+            expect(disableDraftPersistence).toHaveBeenCalledOnce();
+            expect(clearCapturedDraftMock).toHaveBeenCalledOnce();
             expect(router.replace).not.toHaveBeenCalled();
         } finally {
             vi.useRealTimers();
@@ -346,14 +349,14 @@ describe('useNewSessionActionOperationReconciliation', () => {
         });
 
         expect(router.replace).not.toHaveBeenCalled();
-        expect(disableDraftPersistence).not.toHaveBeenCalled();
-        expect(clearCapturedDraftMock).not.toHaveBeenCalled();
+        expect(disableDraftPersistence).toHaveBeenCalledOnce();
+        expect(clearCapturedDraftMock).toHaveBeenCalledOnce();
         expect(presentationAcknowledgeRequestMock).not.toHaveBeenCalled();
     });
 
-    it('preserves an outcome-unknown first turn instead of projecting it as accepted', async () => {
+    it('preserves an outcome-unknown first turn before consuming the draft even when the Session cannot open yet', async () => {
         mergeOperations([operation('succeeded', {
-            result: {
+            result: projectSessionSpawnNewActionResultV1({
                 type: 'success',
                 disposition: 'created',
                 sessionId: 'session-created',
@@ -364,8 +367,12 @@ describe('useNewSessionActionOperationReconciliation', () => {
                     localId: 'local-outcome-unknown',
                     code: 'ack_timeout',
                 },
-            },
+            }),
         })]);
+        ensureSessionVisibleForMessageRouteMock.mockResolvedValue({ kind: 'missing' });
+        const draftSettlementOrder: string[] = [];
+        preserveCreatedDraftMock.mockImplementationOnce(() => { draftSettlementOrder.push('preserve'); });
+        clearCapturedDraftMock.mockImplementationOnce(async () => { draftSettlementOrder.push('clear'); });
         const router = { replace: vi.fn() };
 
         await renderHook(() => useNewSessionActionOperationReconciliation({
@@ -378,13 +385,15 @@ describe('useNewSessionActionOperationReconciliation', () => {
             router,
         }));
 
-        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(clearCapturedDraftMock).toHaveBeenCalledOnce());
+        expect(draftSettlementOrder).toEqual(['preserve', 'clear']);
         expect(preserveCreatedDraftMock).toHaveBeenCalledWith({
             scope: { serverId: 'server-a', accountId: 'account-a' },
             sessionId: 'session-created',
             draftText: 'Persisted first turn',
         });
         expect(upsertPendingMessageMock).not.toHaveBeenCalled();
+        expect(router.replace).not.toHaveBeenCalled();
     });
 
     it('ignores a colliding request from another account', async () => {
@@ -442,14 +451,14 @@ describe('useNewSessionActionOperationReconciliation', () => {
     });
 
     describe('approval of the launch', () => {
-        const spawnSuccess = {
+        const spawnSuccess = projectSessionSpawnNewActionResultV1({
             type: 'success',
             disposition: 'created',
             sessionId: 'session-created',
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
             organizationPlacement: { folderId: null, tagIds: [] },
             initialInput: { status: 'notRequested' },
-        } as const;
+        } as const);
 
         function approvalArtifact(status: 'open' | 'executed' | 'rejected' | 'canceled', requestId = 'request-1') {
             const request: ApprovalRequestV2 = {

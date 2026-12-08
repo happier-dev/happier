@@ -1,5 +1,6 @@
 import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
 import { ACCOUNT_SECURITY_SETTINGS } from '@/components/settings/account/accountSecuritySettings';
+import { PLAN_FUNDING_SETTINGS } from '@/components/settings/plans/planFundingSettings';
 import { API_TOKEN_SETTINGS } from '@/components/settings/apiTokens/apiTokensSettings';
 import { EMBED_SETTINGS } from '@/components/settings/embeds/embedsSettings';
 // Named, not spread: a test that imports Appearance first reaches this list through an import cycle
@@ -9,7 +10,8 @@ import {
     APPEARANCE_WIDGETS_SETTINGS, APPEARANCE_MOTION_SETTINGS, APPEARANCE_MACHINE_SUMMARY_SETTINGS,
 } from '@/components/settings/appearance/appearanceSettings';
 import { THEMES_SETTINGS } from '@/components/settings/appearance/themeProfiles/themesSettings';
-import { SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
+import { SESSION_SECTIONS_SETTINGS, SESSION_SETTINGS } from '@/components/settings/session/sessionSettings';
+import { COLLECTION_SPACE_SETTINGS } from '@/components/settings/session/collectionSpaceSettings';
 import { SESSION_RUNTIME_SETTINGS } from '@/components/settings/session/sessionRuntimeSettings';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
 import { NEW_SESSION_WIZARD_SETTINGS } from '@/components/settings/session/newSessionWizardSettings';
@@ -21,7 +23,9 @@ import { MACHINES_DEFAULTS_SETTINGS } from '@/components/settings/machines/machi
 import { MACHINES_INDEX_SETTINGS } from '@/components/settings/machines/machinesIndexSettings';
 import { MACHINES_THIS_COMPUTER_SETTINGS } from '@/components/settings/machines/machinesThisComputerSettings';
 import { REMOTE_HOSTS_ACCESS_SETTINGS, REMOTE_HOSTS_SETTINGS } from '@/components/settings/remoteHosts/remoteHostsSettings';
-import { KEYBOARD_SETTINGS } from '@/components/settings/keyboard/keyboardSettings';
+import { KEYBOARD_SETTINGS, getPluginKeyboardSettingsDeclarations } from '@/components/settings/keyboard/keyboardSettings';
+import { readPluginKeyboardCommands } from '@/keyboard/pluginCommands';
+import type { KeyboardCommand } from '@/keyboard/types';
 import { PETS_SETTINGS } from '@/components/settings/pets/petsSettings';
 import { FEATURES_SETTINGS } from '@/components/settings/features/featuresSettings';
 import { LANGUAGE_SETTINGS } from '@/components/settings/language/languageSettings';
@@ -30,8 +34,7 @@ import { SUB_AGENT_SETTINGS } from '@/components/settings/subAgent/subAgentSetti
 import { PROFILES_SETTINGS } from '@/components/settings/profiles/profilesSettings';
 import { PROVIDERS_SETTINGS, PROVIDER_DETAIL_SETTINGS, PROVIDER_GATEWAY_SETTINGS } from '@/components/settings/providers/providersSettings';
 import { AGENT_SETTINGS } from '@/components/settings/agents/agentsSettings';
-import { DELEGATION_SETTINGS } from '@/components/settings/delegation/delegationSettings';
-import { MCP_FOUND_DESTINATION_SETTINGS, MCP_FOUND_SETTINGS } from '@/components/settings/mcpServers/mcpSettings';
+import { MCP_FOUND_DESTINATION_SETTINGS } from '@/components/settings/mcpServers/mcpSettings';
 import { SKILLS_SETTINGS } from '@/components/settings/skills/skillsSettings';
 import { PLUGINS_SETTINGS } from '@/components/settings/plugins/pluginsSettings';
 import { PROMPTS_CONTEXT_SETTINGS } from '@/components/settings/prompts/context/promptsContextSettings';
@@ -51,6 +54,7 @@ import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/noti
 import { NOTIFICATIONS_PUSH_SETTINGS } from '@/components/settings/notifications/notificationsPushSettings';
 import { DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
 import { ATTACHMENTS_SETTINGS } from '@/components/settings/attachments/attachmentsSettings';
+import { DEPLOYMENTS_SETTINGS } from '@/components/settings/deployments/deploymentsSettings';
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
 import { USAGE_SETTINGS } from '@/components/settings/usage/usageSettings';
 import { WORKFLOW_RUN_SETTINGS } from '@/components/automations/settings/workflowRunSettings';
@@ -63,7 +67,8 @@ import {
     TEAM_GITHUB_APP_SETTINGS,
     TEAM_MANAGED_OIDC_SETTINGS,
 } from '@/components/settings/identity/identitySettings';
-import { CONNECTED_SERVICES_SETTINGS, CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS } from '@/components/settings/connectedServices/connectedServicesSettings';
+import { CONNECTED_SERVICES_SETTINGS } from '@/components/settings/connectedServices/connectedServicesSettings';
+import { MULTI_PROVIDER_POOL_SETTINGS } from '@/components/settings/connectedServices/multiProviderPoolSettings';
 import { TEAM_AUTHENTICATION_SETTINGS, TEAM_IDENTITY_CONNECTION_SETTINGS, HOME_IDENTITY_CONNECTION_SETTINGS, TEAM_WORKOS_SETUP_SETTINGS, HOME_WORKOS_SETUP_SETTINGS } from '@/components/settings/teams/identity/teamAuthenticationSettings';
 import { DIRECTORY_SETTINGS, DIRECTORY_SOURCE_SETTINGS } from '@/components/settings/teams/identity/directorySettings';
 import { HOME_AUTHENTICATION_SETTINGS } from '@/components/settings/home/governance/homeAuthenticationSettings';
@@ -93,6 +98,7 @@ import type { Settings } from '@/sync/domains/settings/settings';
  * the catalog only offers a page's settings while the page itself is visible (feature gates apply).
  */
 export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
+    DEPLOYMENTS_SETTINGS,
     OVERVIEW_SETTINGS,
     USAGE_SETTINGS,
     WORKFLOW_RUN_SETTINGS,
@@ -121,6 +127,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     HOME_WORKOS_SETUP_SETTINGS,
     ACCOUNT_SETTINGS,
     ACCOUNT_SECURITY_SETTINGS,
+    PLAN_FUNDING_SETTINGS,
     API_TOKEN_SETTINGS,
     EMBED_SETTINGS,
     APPEARANCE_PAGE_SETTINGS,
@@ -131,6 +138,8 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     APPEARANCE_MACHINE_SUMMARY_SETTINGS,
     THEMES_SETTINGS,
     SESSION_SETTINGS,
+    SESSION_SECTIONS_SETTINGS,
+    ...COLLECTION_SPACE_SETTINGS,
     COORDINATION_SETTINGS,
     SESSION_RUNTIME_SETTINGS,
     SESSION_PROVIDER_LIMITS_SETTINGS,
@@ -154,9 +163,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     PROVIDER_DETAIL_SETTINGS,
     PROVIDER_GATEWAY_SETTINGS,
     AGENT_SETTINGS,
-    DELEGATION_SETTINGS,
     MCP_FOUND_DESTINATION_SETTINGS,
-    MCP_FOUND_SETTINGS,
     ...SKILLS_SETTINGS,
     PLUGINS_SETTINGS,
     MEMORY_SETTINGS,
@@ -179,7 +186,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     DIAGNOSIS_SETTINGS,
     ATTACHMENTS_SETTINGS,
     CONNECTED_SERVICES_SETTINGS,
-    CONNECTED_SERVICES_USAGE_GAUGE_SETTINGS,
+    MULTI_PROVIDER_POOL_SETTINGS,
     VOICE_DICTATION_SETTINGS,
     VOICE_CONVERSATIONS_SETTINGS,
     VOICE_PRIVACY_SETTINGS,
@@ -187,7 +194,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
 ];
 
 /** Static host declarations plus fields from the one currently admitted Voice registry. */
-export function getSettingsPageDeclarations(localize?: PluginLocalizedTextResolver, settings?: Pick<Settings, 'voice'>): readonly SettingsPageDeclaration[] {
+export function getSettingsPageDeclarations(localize?: PluginLocalizedTextResolver, settings?: Pick<Settings, 'voice'>, keyboardCommands: readonly KeyboardCommand[] = readPluginKeyboardCommands(localize)): readonly SettingsPageDeclaration[] {
     const host = settings ? projectVoiceSettingsPageDeclarations(SETTINGS_PAGE_DECLARATIONS, settings.voice, voiceSettingsDeclarationRegistry) : SETTINGS_PAGE_DECLARATIONS;
-    return [...host, ...getVoiceContributedSettingsDeclarations(undefined, localize)];
+    return [...host, ...getVoiceContributedSettingsDeclarations(undefined, localize), ...getPluginKeyboardSettingsDeclarations(keyboardCommands)];
 }

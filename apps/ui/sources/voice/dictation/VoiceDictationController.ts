@@ -1,6 +1,13 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
+
+import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import type {
     LocalVoiceCaptureOwner,
     LocalVoiceCaptureProvider,
+    StopLocalVoiceCaptureResult,
 } from '@/voice/runtime/input/LocalVoiceCaptureOwner';
 import {
     resolveVoiceDictationSttCapturePlan,
@@ -26,34 +33,21 @@ import type {
 } from '@happier-dev/audio-stream-native';
 
 export const VOICE_DICTATION_LIMITS = Object.freeze({
-    // Dictation is one utterance, not a conversational session. One minute is
-    // deliberately below the retained speech-carrier/session ceilings while
-    // remaining generous for a composer entry.
-    captureDurationMs: 60_000,
-    // Provider transports own shorter per-hop timeouts where applicable. This
-    // owner-level deadline bounds complete finalization, beginning when the
-    // recorder is asked to stop so it cannot wait forever for a final artifact.
-    transcriptionDeadlineMs: 30_000,
-    // A one-minute utterance is comfortably below this composer bound. Count
-    // Unicode code points so every accepted scalar has the same advertised
-    // 8,000-character capacity regardless of its UTF-8 representation.
-    transcriptCharacters: 8_000,
     // This is the smallest current recorded-audio carrier ceiling: both bundled
     // speech and OpenAI-compatible daemon uploads reject payloads above 8 MiB.
     recordedAudioBytes: 8 * 1024 * 1024,
 });
 
-const TRANSCRIPTION_DEADLINE = Symbol('voice_dictation_transcription_deadline');
+const TRANSCRIPTION_CANCELLED = Symbol('voice_dictation_transcription_cancelled');
 
 export type VoiceDictationFailureReason =
     | 'capture_failed'
     | 'provider_unavailable'
-    | 'capture_start_deadline_exceeded'
-    | 'capture_duration_exceeded'
-    | 'transcription_deadline_exceeded'
-    | 'transcript_character_limit_exceeded'
+    | 'voice_balance_depleted'
+    | 'voice_lease_expired'
     | 'transcription_credentials_required'
     | 'transcription_machine_unavailable'
+    | 'transcription_model_not_installed'
     | 'transcription_transfer_failed'
     | 'transcription_failed'
     | 'recorded_audio_size_unavailable'
@@ -64,6 +58,8 @@ export type VoiceDictationFailure = Readonly<{
     sessionId: string;
     kind: VoiceMachineErrorKind;
     reason: VoiceDictationFailureReason;
+    /** Present while a failed recording is retained; true once capture teardown settles. */
+    canRetry?: boolean;
 }>;
 
 export type VoiceDictationCaptureError = Readonly<{
@@ -85,13 +81,17 @@ function resolveDictationTranscriptionFailureReason(
         ? 'stt_credential_unavailable'
         : resolveRecordedAudioTranscriptionFailureReason(error);
     switch (reason) {
+        case 'stt_feature_disabled':
+        case 'stt_provider_unavailable':
+            return 'provider_unavailable';
         case 'stt_credential_unavailable':
             return 'transcription_credentials_required';
         case 'stt_machine_unavailable':
         case 'stt_machine_unreachable':
         case 'stt_runtime_unavailable':
-        case 'stt_model_not_installed':
             return 'transcription_machine_unavailable';
+        case 'stt_model_not_installed':
+            return 'transcription_model_not_installed';
         case 'stt_transfer_failed':
             return 'transcription_transfer_failed';
         default:
@@ -101,7 +101,7 @@ function resolveDictationTranscriptionFailureReason(
 
 export type VoiceDictationToggleResult =
     | Readonly<{ kind: 'started' }>
-    | Readonly<{ kind: 'completed'; text: string | null }>
+    | Readonly<{ kind: 'completed'; text: string | null; cleanupFailure?: VoiceDictationCleanupFailure }>
     | Readonly<{ kind: 'cancelled' }>;
 
 export type VoiceDictationTarget = Readonly<{
@@ -111,24 +111,30 @@ export type VoiceDictationTarget = Readonly<{
     transcriptionSessionId: string | null;
 }>;
 
-type DictationCaptureOwner = Pick<
-    LocalVoiceCaptureOwner,
-    'startCapture' | 'stopCapture' | 'stopSession'
->;
+type DictationCaptureProvider = LocalVoiceCaptureProvider | 'hosted';
+export type DictationCaptureOwner = Readonly<{
+    startCapture(args: Omit<Parameters<LocalVoiceCaptureOwner['startCapture']>[0], 'provider'> & Readonly<{
+        provider: DictationCaptureProvider;
+        transcriptionSessionId?: string | null;
+    }>): Promise<void>;
+    stopCapture(args: { sessionId: string; provider: DictationCaptureProvider }): Promise<
+        StopLocalVoiceCaptureResult | Readonly<{ provider: 'hosted'; text: string | null }>
+    >;
+    stopSession: LocalVoiceCaptureOwner['stopSession'];
+}>;
 
 type ActiveDictation = {
     generation: number;
     sessionId: string;
     transcriptionSessionId: string | null;
-    provider: LocalVoiceCaptureProvider;
+    provider: DictationCaptureProvider;
     executionMachineId: string | null;
     settings: any;
     abortController: AbortController;
     phase: 'starting' | 'listening' | 'transcribing';
     cancelled: boolean;
     failed: boolean;
-    captureTimer: ReturnType<typeof setTimeout> | null;
-    transcriptionTimer: ReturnType<typeof setTimeout> | null;
+    retryableRecording: boolean;
     stopCapturePromise: Promise<Awaited<ReturnType<DictationCaptureOwner['stopCapture']>>> | null;
     stopCaptureSettled: boolean;
     stopSessionPromise: Promise<void> | null;
@@ -137,13 +143,34 @@ type ActiveDictation = {
     cleanupPromise: Promise<void> | null;
 };
 
+type VoiceDictationCleanupFailure = Readonly<{
+    errorCode?: string;
+    failureCause?: ActionFailureCauseV1;
+    providerError?: ProviderErrorV1;
+}>;
+
+export type VoiceDictationCleanupResult = string | VoiceDictationCleanupFailure | null;
+
+export type FinalizedDictationCleanup = (input: Readonly<{
+    text: string;
+    sessionId: string | null;
+    executionMachineId: string | null;
+    signal: AbortSignal;
+    invocation?: ActionExecutorContext;
+}>) => Promise<VoiceDictationCleanupResult> | null;
+
 export type VoiceDictationController = Readonly<{
     cancel: (sessionId?: string | null) => Promise<void>;
+    discard: (sessionId: string) => Promise<void>;
+    retry: (sessionId: string, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
     dismissFailure: (failureId: number) => void;
     getSnapshot: () => VoiceDictationSnapshot;
+    getPartialTranscript: (sessionId: string) => string | null;
+    subscribePartialTranscript: (sessionId: string, listener: () => void) => () => void;
+    reportPartialTranscript: (partial: Readonly<{ controlSessionId: string; transcript: string }>) => void;
     reportCaptureError: (error: VoiceDictationCaptureError) => void;
     subscribe: (listener: () => void) => () => void;
-    toggle: (target: string | VoiceDictationTarget) => Promise<VoiceDictationToggleResult>;
+    toggle: (target: string | VoiceDictationTarget, invocation?: ActionExecutorContext) => Promise<VoiceDictationToggleResult>;
 }>;
 
 export function createVoiceDictationController(deps: Readonly<{
@@ -151,17 +178,17 @@ export function createVoiceDictationController(deps: Readonly<{
     getSettings: () => any;
     nativeAudioSessionCoordinator?: VoiceAudioSessionCoordinator | null;
     resolveExecutionMachineId?: () => string | null;
+    cleanupFinalizedText?: FinalizedDictationCleanup;
     transcribeRecordedAudio: (
         params: RecordedAudioTranscriptionRequest,
     ) => Promise<string | null>;
     measureRecordedAudioBytes: (uri: string) => Promise<number | null>;
     deleteRecordedAudio: (uri: string) => Promise<void>;
-    setTimer?: (task: () => void, waitMs: number) => ReturnType<typeof setTimeout>;
-    clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
 }>): VoiceDictationController {
     const listeners = new Set<() => void>();
-    const setTimer = deps.setTimer ?? ((task, waitMs) => setTimeout(task, waitMs));
-    const clearTimer = deps.clearTimer ?? ((timer) => clearTimeout(timer));
+    const partialListeners = new Map<string, Set<() => void>>();
+    let partialSessionId: string | null = null;
+    let partialTranscript: string | null = null;
     let snapshot: VoiceDictationSnapshot = {
         sessionId: null,
         status: 'idle',
@@ -172,32 +199,22 @@ export function createVoiceDictationController(deps: Readonly<{
     let nativeLifecycleWork = Promise.resolve();
 
     const publish = (next: VoiceDictationSnapshot): void => {
+        if (partialSessionId !== null && (next.status === 'idle' || next.sessionId !== partialSessionId)) {
+            const previousSessionId = partialSessionId;
+            partialSessionId = null;
+            partialTranscript = null;
+            partialListeners.get(previousSessionId)?.forEach(listener => listener());
+        }
         if (
             snapshot.sessionId === next.sessionId
             && snapshot.status === next.status
             && snapshot.failure?.id === next.failure?.id
+            && snapshot.failure?.canRetry === next.failure?.canRetry
         ) {
             return;
         }
         snapshot = next;
         listeners.forEach((listener) => listener());
-    };
-
-    const clearCaptureTimer = (attempt: ActiveDictation): void => {
-        if (attempt.captureTimer === null) return;
-        clearTimer(attempt.captureTimer);
-        attempt.captureTimer = null;
-    };
-
-    const clearTranscriptionTimer = (attempt: ActiveDictation): void => {
-        if (attempt.transcriptionTimer === null) return;
-        clearTimer(attempt.transcriptionTimer);
-        attempt.transcriptionTimer = null;
-    };
-
-    const clearAttemptTimers = (attempt: ActiveDictation): void => {
-        clearCaptureTimer(attempt);
-        clearTranscriptionTimer(attempt);
     };
 
     const stopCapture = (
@@ -222,8 +239,8 @@ export function createVoiceDictationController(deps: Readonly<{
             .then(async () => {
                 // Terminal capture ownership is independent from artifact
                 // finalization. The recorder may yield its URI later; its
-                // attempt-local cleanup remains fenced below while session and
-                // product admission are released immediately.
+                // attempt-local cleanup remains fenced below while the capture
+                // owner retires physical input and releases product admission.
                 await deps.captureOwner.stopSession(attempt.sessionId);
             })
             .catch(() => {});
@@ -257,24 +274,28 @@ export function createVoiceDictationController(deps: Readonly<{
             // bounded failure only while no replacement has become current.
             active = null;
             if (attempt.stopCaptureSettled) {
-                const cleanupResult = await artifactCleanup;
-                if (
-                    cleanupResult.kind === 'failed'
-                    && latestAttemptGeneration === attempt.generation
-                    && active === null
-                    && !snapshot.failure
-                ) {
-                    publish({
-                        sessionId: null,
-                        status: 'idle',
-                        failure: {
-                            id: nextFailureId++,
-                            sessionId: attempt.sessionId,
-                            kind: 'provider_error',
-                            reason: 'capture_failed',
-                        },
-                    });
-                }
+                const artifactSettled = artifactCleanup.then(cleanupResult => {
+                    if (
+                        cleanupResult.kind === 'failed'
+                        && latestAttemptGeneration === attempt.generation
+                        && active === null
+                        && !snapshot.failure
+                    ) {
+                        publish({
+                            sessionId: null,
+                            status: 'idle',
+                            failure: {
+                                id: nextFailureId++,
+                                sessionId: attempt.sessionId,
+                                kind: 'provider_error',
+                                reason: 'capture_failed',
+                            },
+                        });
+                    }
+                });
+                // A retry already waiting for physical teardown must not also
+                // wait for the retired recording's independent file deletion.
+                if (!attempt.cancelled) await artifactSettled;
             } else {
                 void artifactCleanup;
             }
@@ -292,10 +313,11 @@ export function createVoiceDictationController(deps: Readonly<{
             kind: VoiceMachineErrorKind;
             reason: VoiceDictationFailureReason;
         }>,
+        retainRecording = false,
     ): boolean => {
         if (attempt.cancelled || attempt.failed) return false;
         attempt.failed = true;
-        clearAttemptTimers(attempt);
+        attempt.retryableRecording = retainRecording;
         attempt.abortController.abort();
         if (active === attempt) {
             publish({
@@ -305,43 +327,11 @@ export function createVoiceDictationController(deps: Readonly<{
                     id: nextFailureId++,
                     sessionId: attempt.sessionId,
                     ...failure,
+                    ...(retainRecording ? { canRetry: false } : {}),
                 },
             });
         }
         return true;
-    };
-
-    const settleFailedCapture = async (attempt: ActiveDictation): Promise<void> => {
-        try {
-            if (attempt.phase !== 'starting') {
-                await stopCapture(attempt);
-            }
-        } catch {
-            // The typed bound failure is already authoritative; teardown below
-            // must still settle even when provider stop/finalization rejects.
-        } finally {
-            await cleanup(attempt);
-        }
-    };
-
-    const armCaptureDurationBound = (attempt: ActiveDictation): void => {
-        clearCaptureTimer(attempt);
-        attempt.captureTimer = setTimer(() => {
-            attempt.captureTimer = null;
-            if (
-                active !== attempt
-                || (attempt.phase !== 'starting' && attempt.phase !== 'listening')
-                || !failAttempt(attempt, {
-                    kind: 'stt_timeout',
-                    reason: attempt.phase === 'starting'
-                        ? 'capture_start_deadline_exceeded'
-                        : 'capture_duration_exceeded',
-                })
-            ) {
-                return;
-            }
-            void settleFailedCapture(attempt);
-        }, VOICE_DICTATION_LIMITS.captureDurationMs + 1);
     };
 
     const startCaptureUntilAbort = (
@@ -375,43 +365,28 @@ export function createVoiceDictationController(deps: Readonly<{
         })
     );
 
-    const transcribeWithDeadline = <T,>(
+    const transcribeUntilCancelled = <T,>(
         attempt: ActiveDictation,
         request: () => Promise<T>,
-    ): Promise<T | typeof TRANSCRIPTION_DEADLINE> => (
+    ): Promise<T | typeof TRANSCRIPTION_CANCELLED> => (
         new Promise((resolve, reject) => {
             let settled = false;
             const onAbort = (): void => {
-                settle(TRANSCRIPTION_DEADLINE);
+                settle(TRANSCRIPTION_CANCELLED);
             };
             const settle = (
-                value: T | typeof TRANSCRIPTION_DEADLINE,
+                value: T | typeof TRANSCRIPTION_CANCELLED,
             ): void => {
                 if (settled) return;
                 settled = true;
                 attempt.abortController.signal.removeEventListener('abort', onAbort);
-                clearTranscriptionTimer(attempt);
                 resolve(value);
             };
             attempt.abortController.signal.addEventListener('abort', onAbort, { once: true });
-            attempt.transcriptionTimer = setTimer(() => {
-                attempt.transcriptionTimer = null;
-                if (
-                    active === attempt
-                    && attempt.phase === 'transcribing'
-                ) {
-                    settle(TRANSCRIPTION_DEADLINE);
-                    failAttempt(attempt, {
-                        kind: 'stt_timeout',
-                        reason: 'transcription_deadline_exceeded',
-                    });
-                }
-            }, VOICE_DICTATION_LIMITS.transcriptionDeadlineMs + 1);
             request().then(settle, (error) => {
                 if (settled) return;
                 settled = true;
                 attempt.abortController.signal.removeEventListener('abort', onAbort);
-                clearTranscriptionTimer(attempt);
                 reject(error);
             });
             if (attempt.abortController.signal.aborted) {
@@ -422,15 +397,15 @@ export function createVoiceDictationController(deps: Readonly<{
 
     const finishAttempt = async (
         attempt: ActiveDictation,
+        invocation?: ActionExecutorContext,
     ): Promise<VoiceDictationToggleResult> => {
-        clearCaptureTimer(attempt);
         attempt.phase = 'transcribing';
         publish({
             sessionId: attempt.sessionId,
             status: 'transcribing',
         });
         try {
-            const result = await transcribeWithDeadline(attempt, async () => {
+            const result = await transcribeUntilCancelled(attempt, async () => {
                 const stopped = await stopCapture(attempt);
                 if (
                     attempt.cancelled
@@ -456,14 +431,14 @@ export function createVoiceDictationController(deps: Readonly<{
                             failAttempt(attempt, {
                                 kind: 'provider_error',
                                 reason: 'recorded_audio_size_unavailable',
-                            });
+                            }, true);
                             return { kind: 'cancelled' } as const;
                         }
                         if (sizeBytes > VOICE_DICTATION_LIMITS.recordedAudioBytes) {
                             failAttempt(attempt, {
                                 kind: 'provider_error',
                                 reason: 'recorded_audio_limit_exceeded',
-                            });
+                            }, true);
                             return { kind: 'cancelled' } as const;
                         }
                         try {
@@ -479,7 +454,7 @@ export function createVoiceDictationController(deps: Readonly<{
                             failAttempt(attempt, {
                                 kind: 'provider_error',
                                 reason: resolveDictationTranscriptionFailureReason(error),
-                            });
+                            }, true);
                             return { kind: 'cancelled' } as const;
                         }
                     }
@@ -493,19 +468,25 @@ export function createVoiceDictationController(deps: Readonly<{
                 ) {
                     return { kind: 'cancelled' } as const;
                 }
-                const text = typeof rawText === 'string' && rawText.trim()
-                    ? rawText.trim()
-                    : null;
-                if (text && Array.from(text).length > VOICE_DICTATION_LIMITS.transcriptCharacters) {
-                    failAttempt(attempt, {
-                        kind: 'provider_error',
-                        reason: 'transcript_character_limit_exceeded',
-                    });
-                    return { kind: 'cancelled' } as const;
+                const text = normalizeRecognizedTranscriptText(rawText);
+                if (text && deps.cleanupFinalizedText) {
+                    try {
+                        const cleanup = deps.cleanupFinalizedText({ text, sessionId: attempt.transcriptionSessionId,
+                            executionMachineId: attempt.executionMachineId, signal: attempt.abortController.signal, invocation });
+                        if (cleanup) {
+                            void stopSessionAfterCapture(attempt);
+                            const cleaned = await cleanup;
+                            return cleaned !== null && typeof cleaned !== 'string'
+                                ? { kind: 'completed', text, cleanupFailure: cleaned } as const
+                                : { kind: 'completed', text: cleaned?.trim() || text } as const;
+                        }
+                    } catch {
+                        // The finalized original is still usable if the optional Run fails.
+                    }
                 }
                 return { kind: 'completed', text } as const;
             });
-            if (result === TRANSCRIPTION_DEADLINE) {
+            if (result === TRANSCRIPTION_CANCELLED) {
                 return { kind: 'cancelled' };
             }
             if (
@@ -526,20 +507,28 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             throw error;
         } finally {
-            clearAttemptTimers(attempt);
-            if (attempt.failed && !attempt.stopCaptureSettled) {
-                // A capture provider may still be finalizing a late URI. Its
-                // attempt-owned cleanup retains that URI/session work without
-                // keeping this timeout/cancel result pending indefinitely.
-                cleanupInBackground(attempt);
+            if (attempt.retryableRecording && !attempt.cancelled) {
+                // Release microphone admission, retaining only this attempt's
+                // recording and cleanup owner for deliberate Retry or Discard.
+                await stopSessionAfterCapture(attempt);
+                if (active === attempt && attempt.failed && snapshot.failure) {
+                    publish({ sessionId: null, status: 'idle', failure: { ...snapshot.failure, canRetry: true } });
+                }
             } else {
-                await cleanup(attempt);
-            }
-            if (
-                snapshot.sessionId === attempt.sessionId
-                && snapshot.failure?.sessionId !== attempt.sessionId
-            ) {
-                publish({ sessionId: null, status: 'idle' });
+                if ((attempt.failed || attempt.cancelled) && !attempt.stopCaptureSettled) {
+                    // A capture provider may still be finalizing a late URI. Its
+                    // attempt-owned cleanup retains that URI/session work without
+                    // keeping this cancellation result pending indefinitely.
+                    cleanupInBackground(attempt);
+                } else {
+                    await cleanup(attempt);
+                }
+                if (
+                    snapshot.sessionId === attempt.sessionId
+                    && snapshot.failure?.sessionId !== attempt.sessionId
+                ) {
+                    publish({ sessionId: null, status: 'idle' });
+                }
             }
         }
     };
@@ -568,7 +557,6 @@ export function createVoiceDictationController(deps: Readonly<{
             return;
         }
         attempt.cancelled = true;
-        clearAttemptTimers(attempt);
         attempt.abortController.abort();
         if (active === attempt) {
             publish({ sessionId: null, status: 'idle' });
@@ -602,11 +590,11 @@ export function createVoiceDictationController(deps: Readonly<{
         // The coordinator already rejects stale native generations. Retain the
         // exact active attempt so queued cleanup cannot terminate a later retry.
         const attempt = active;
-        if (!attempt) return;
+        if (!attempt || attempt.failed) return;
         nativeLifecycleWork = nativeLifecycleWork
             .catch(() => undefined)
             .then(async () => {
-                if (active !== attempt) return;
+                if (active !== attempt || attempt.failed) return;
                 await cancel(attempt.sessionId);
             });
     });
@@ -630,8 +618,7 @@ export function createVoiceDictationController(deps: Readonly<{
             phase: 'starting',
             cancelled: false,
             failed: false,
-            captureTimer: null,
-            transcriptionTimer: null,
+            retryableRecording: false,
             stopCapturePromise: null,
             stopCaptureSettled: false,
             stopSessionPromise: null,
@@ -641,11 +628,11 @@ export function createVoiceDictationController(deps: Readonly<{
         };
         active = attempt;
         publish({ sessionId, status: 'starting' });
-        armCaptureDurationBound(attempt);
         try {
             const captureStart = deps.captureOwner.startCapture({
                 sessionId,
                 provider: plan.provider,
+                ...(plan.provider === 'hosted' ? { transcriptionSessionId } : {}),
                 capturePurpose: 'dictation',
                 handsFree: false,
                 ...(plan.localNeuralExecution
@@ -667,7 +654,6 @@ export function createVoiceDictationController(deps: Readonly<{
             }
             attempt.phase = 'listening';
             publish({ sessionId, status: 'listening' });
-            armCaptureDurationBound(attempt);
             return { kind: 'started' };
         } catch (error) {
             if (
@@ -699,8 +685,23 @@ export function createVoiceDictationController(deps: Readonly<{
 
     return {
         cancel,
+        discard: (sessionId) => cancel(sessionId, { awaitTeardown: true }),
+        retry: async (sessionId, invocation) => {
+            const attempt = active;
+            if (!attempt || attempt.sessionId !== sessionId.trim() || !attempt.failed || snapshot.failure?.canRetry !== true) {
+                return { kind: 'cancelled' };
+            }
+            attempt.failed = false;
+            attempt.retryableRecording = false;
+            attempt.abortController = new AbortController();
+            return await finishAttempt(attempt, invocation);
+        },
         dismissFailure: (failureId) => {
             if (snapshot.failure?.id !== failureId) return;
+            if (active?.retryableRecording) {
+                void cancel(active.sessionId);
+                return;
+            }
             publish({ sessionId: null, status: 'idle' });
         },
         getSnapshot: () => snapshot,
@@ -710,13 +711,31 @@ export function createVoiceDictationController(deps: Readonly<{
             if (!attempt || !sessionId || attempt.sessionId !== sessionId) {
                 return;
             }
-            failAttempt(attempt, {
+            if (!failAttempt(attempt, {
                 kind: error.kind,
-                reason: error.kind === 'provider_error'
+                reason: isHostedVoiceStopCause(error.reason) ? error.reason : error.kind === 'provider_error'
                     ? 'provider_unavailable'
                     : 'capture_failed',
-            });
+            })) return;
             void cleanup(attempt);
+        },
+        getPartialTranscript: sessionId => partialSessionId === sessionId ? partialTranscript : null,
+        subscribePartialTranscript: (sessionId, listener) => {
+            const subscribers = partialListeners.get(sessionId) ?? new Set<() => void>();
+            partialListeners.set(sessionId, subscribers);
+            subscribers.add(listener);
+            return () => {
+                subscribers.delete(listener);
+                if (subscribers.size === 0) partialListeners.delete(sessionId);
+            };
+        },
+        reportPartialTranscript: ({ controlSessionId, transcript }) => {
+            if (!active || active.sessionId !== controlSessionId || active.cancelled || active.failed) return;
+            const text = normalizeRecognizedTranscriptText(transcript);
+            if (partialSessionId === controlSessionId && partialTranscript === text) return;
+            partialSessionId = controlSessionId;
+            partialTranscript = text;
+            partialListeners.get(controlSessionId)?.forEach(listener => listener());
         },
         subscribe: (listener) => {
             listeners.add(listener);
@@ -724,7 +743,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 listeners.delete(listener);
             };
         },
-        toggle: async (requestedTarget) => {
+        toggle: async (requestedTarget, invocation) => {
             const sessionId = (typeof requestedTarget === 'string'
                 ? requestedTarget
                 : requestedTarget.controlId).trim();
@@ -754,7 +773,7 @@ export function createVoiceDictationController(deps: Readonly<{
                 return await start(sessionId, transcriptionSessionId);
             }
             if (attempt.failed) {
-                cleanupInBackground(attempt);
+                if (!attempt.retryableRecording) cleanupInBackground(attempt);
                 return { kind: 'cancelled' };
             }
             if (attempt.sessionId !== sessionId) {
@@ -762,7 +781,14 @@ export function createVoiceDictationController(deps: Readonly<{
                 return await start(sessionId, transcriptionSessionId);
             }
             if (snapshot.status === 'listening') {
-                return await finishAttempt(attempt);
+                return await finishAttempt(attempt, invocation);
+            }
+            if (snapshot.status === 'transcribing') {
+                await cancel(sessionId, { awaitTeardown: true });
+                // Teardown releases capture admission; a concurrent fresh attempt
+                // may already own it when this waiter resumes.
+                if (active !== null) return { kind: 'cancelled' };
+                return await start(sessionId, transcriptionSessionId);
             }
             await cancel(sessionId);
             return { kind: 'cancelled' };

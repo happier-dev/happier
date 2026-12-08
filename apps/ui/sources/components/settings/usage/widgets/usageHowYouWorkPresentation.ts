@@ -1,10 +1,11 @@
-import type { HeatmapProps, IntervalTimelineInterval } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataValue, type HeatmapProps, type IntervalTimelineInterval, type UsagePortraitLabels } from '@happier-dev/plugin-ui/presentation';
 import { isUsageNightHour } from '@happier-dev/protocol/usage/usageWorkIntervals';
 import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getPreferredLanguage, t } from '@/text';
 import { formatUsageDuration as formatSharedUsageDuration, formatUsageDurationCompact as formatSharedUsageDurationCompact,
-  type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
+  formatUsageUtcOffset, type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
 export { formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
 
 /**
@@ -21,7 +22,7 @@ export function formatUsageClockMinutes(minutes: number): string {
   return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
 }
 
-/** "3 h 12 min", "18 min", "40 s": a measured duration. A measured nothing reads "0 min", never blank. */
+/** "3 h 12 min", "18 min", "40 s": a measured duration. A measured nothing reads "0 s", never blank. */
 const durationLabels: UsageDurationLabels = {
   seconds: seconds => t('usage.board.howYouWork.durationSeconds', { seconds }),
   minutes: minutes => t('usage.board.howYouWork.durationMinutes', { minutes }),
@@ -30,6 +31,31 @@ const durationLabels: UsageDurationLabels = {
 
 export function formatUsageDuration(ms: number): string {
   return formatSharedUsageDuration(ms, durationLabels);
+}
+
+/**
+ * The exact reading behind a compact duration (Details and its accessible name): hours, minutes and the seconds with
+ * the milliseconds the compact figure rounds away ("6 h 7 min 29.004 s"), never a bare count of seconds
+ * ("22,049.004 s", sweep 1110 N7).
+ */
+export function formatUsageDurationExact(ms: number): string {
+  const totalSeconds = ms / 1000;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds - hours * 3600) / 60);
+  const seconds = Math.round((totalSeconds - hours * 3600 - minutes * 60) * 1000) / 1000;
+  const secondsText = t('usage.board.howYouWork.durationSeconds', { seconds: formatHappierDataValue(seconds, getPreferredLanguage()) });
+  if (hours > 0) return `${t('usage.board.howYouWork.durationHours', { hours, minutes })} ${secondsText}`;
+  if (minutes > 0) return `${t('usage.board.howYouWork.durationMinutes', { minutes })} ${secondsText}`;
+  return secondsText;
+}
+
+/** Ask the duration formatter which measured amount its visible units retain, without parsing localized text. */
+export function isUsageDurationFullyVisible(ms: number): boolean {
+  return formatSharedUsageDuration(ms, {
+    seconds: seconds => String(seconds * 1000),
+    minutes: minutes => String(minutes * MINUTE_MS),
+    hours: (hours, minutes) => String((hours * 60 + minutes) * MINUTE_MS),
+  }) === String(ms);
 }
 
 const HOUR_MS = 60 * MINUTE_MS;
@@ -42,7 +68,7 @@ const DAY_MS = 24 * HOUR_MS;
  */
 export function formatUsageLookbackPeriod(ms: number): string {
   const unit = (value: number, name: 'day' | 'hour') =>
-    new Intl.NumberFormat(getPreferredLanguage(), { style: 'unit', unit: name, unitDisplay: 'long' }).format(value);
+    formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: name, unitDisplay: 'long' });
   return ms >= DAY_MS ? unit(Math.ceil(ms / DAY_MS), 'day') : unit(Math.max(1, Math.ceil(ms / HOUR_MS)), 'hour');
 }
 
@@ -233,6 +259,30 @@ export function readUsageAnsweringShares(
     unknown: counts.unknown,
     shares,
   };
+}
+
+/** The night window as the Night shift hero names it ("23:00–07:00 UTC+1"), on the query's own clock. */
+export function formatUsageNightWindow(night: Readonly<{ startHour: number; endHour: number }>, timeZoneOffsetMinutes: number): string {
+    return t('usage.board.howYouWork.nightWindow', { start: formatUsageClockHour(night.startHour), end: formatUsageClockHour(night.endHour),
+        offset: formatUsageUtcOffset(timeZoneOffsetMinutes) });
+}
+export function formatUsageClockHour(hour: number): string {
+    return `${String(hour).padStart(2, '0')}:00`;
+}
+
+/** Your planet's row names and figure wording, shared by its body and its first read. */
+export function usagePlanetLabels(streakLowerBound = false): UsagePortraitLabels {
+  return { rows: { light: t('usage.board.charts.planetLight'), halo: t('usage.board.charts.planetHalo'), trail: t('usage.board.charts.planetTrail') },
+    activeDays: (active, of) => t('usage.board.charts.daysOf', { count: active, total: of }), peak: (count) => t('usage.board.charts.upToAtOnce', { count }),
+    streak: (days) => streakLowerBound
+      ? days === 0 ? t('usage.board.charts.notRecorded')
+        : `${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: days })}`
+      : t('usage.board.charts.dayStreak', { count: days }), notShared: t('usage.board.charts.notRecorded'),
+    lightNote: t('usage.board.charts.planetLightNote'), lightRest: t('usage.board.charts.planetLightRest'), haloNote: t('usage.board.charts.planetHaloNote'),
+    haloRest: t('usage.board.charts.planetHaloRest'), trailNote: (best) => best === null ? t('usage.board.charts.planetTrailNoteNoBest')
+      : streakLowerBound ? `${t('usage.board.charts.recordStreak')} · ${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: best })}`
+      : t('usage.board.charts.planetTrailNote', { count: best }),
+    trailRest: t('usage.board.charts.planetTrailRest') };
 }
 
 /** The night window's hours in clock order from its start ("23, 0, 1 … 6"). */

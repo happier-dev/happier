@@ -9,7 +9,8 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { getHistoricalBuiltInAiLaunchProfileV1 } from '@happier-dev/protocol/profiles/historicalCompatibilityV1';
 import { buildLegacyProfileMigrationContext } from '../migrations/buildContext';
 import { readLegacyProfileMigrationContributionMap } from '../migrations/coordinator';
-import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretListOutputV1Schema,
+  SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileRecordV1Schema, ProfileProviderConversionMutationV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { LegacyProfileReviewedMappingV1Schema } from '@happier-dev/protocol/providers/migrations/legacyProfilesV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -138,6 +139,13 @@ function installMigrationAccount(input: Readonly<{
     inventory: state.rows.map(row => ({ kind: 'account_row', id: row.id, revision: row.revision })),
   } } } : { status: 'absent' as const };
   const guard = state.rows.length > 0 ? 9 : 'absent';
+  const savedSecretResources = ['secret-a', 'secret-private'].map(resourceId => ({
+    resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+    storedContent: { t: 'plain', v: { v: 1, name: 'Private credential', kind: 'apiKey', value: 'fixture-only-value' } },
+    entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', name: 'Private credential',
+      ownerAccountId: 'migration-account', kind: 'apiKey', encryptionMode: 'plain', revision: resourceId === 'secret-a' ? 3 : 6, materialStatus: 'ready',
+      capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+  }));
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(state.raw), rawSettings: state.raw,
     settingsVersion: state.version, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials()) });
   vi.mocked(axios.get).mockImplementation(async url => {
@@ -168,13 +176,9 @@ function installMigrationAccount(input: Readonly<{
     if (path.endsWith('/authoring-memory/lastUsedProfile')) return { status: 200, data: {
       status: 'present', revision: state.memoryRevision, content: { t: 'plain', v: state.selected },
     } };
-    if (path.endsWith('/saved-secrets/resources/materials')) return { status: 200, data: { resources: ['secret-a', 'secret-private'].map(resourceId => ({
-      resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-      storedContent: { t: 'plain', v: { v: 1, name: 'Private credential', kind: 'apiKey', value: 'fixture-only-value' } },
-      entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', name: 'Private credential',
-        ownerAccountId: 'migration-account', kind: 'apiKey', encryptionMode: 'plain', revision: resourceId === 'secret-a' ? 3 : 6, materialStatus: 'ready',
-        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
-    })) } };
+    if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.list']) return { status: 200,
+      data: SharedSavedSecretListOutputV1Schema.parse({ resources: savedSecretResources.map(resource => resource.entry) }) };
+    if (path.endsWith('/saved-secrets/resources/materials')) return { status: 200, data: { resources: savedSecretResources } };
     throw new Error(`Unexpected migration Account read: ${path}`);
   });
   const commit = (mutation: Conversion) => {

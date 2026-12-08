@@ -1,6 +1,5 @@
 import { PEER_MACHINE_RPC_DIRECT_PATH_V2, PeerMachineRpcDirectResponseV2Schema, type PeerMachineRpcDirectRequestV2, type PeerMachineRpcDirectResponseV2 } from '@happier-dev/protocol/machines/peer/mediation/rpc/directV2';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
-import { createPeerMachineRpcRequestHashV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/commandReceiptV1';
 import { isMachineRpcDirectRoutePolicy, resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy, type MachineRpcRelayFallbackDecision, type MachineRpcRoutePolicyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import type { SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
@@ -8,6 +7,7 @@ import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { isReadOnlyMachineRpcMethod } from '@happier-dev/protocol/actions/actionSpecs';
+import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { markRpcRequestDisposition, readRpcRequestDisposition } from '@happier-dev/sync-client';
 
 import { createMachineRpcPeerFallbackReceipt, type MachineRpcPeerFallbackReceipt } from './fallback';
@@ -25,6 +25,10 @@ export type MachineRpcDirectRouteResolution =
         proof: PeerRouteEphemeralProofV2;
         /** Captured by the production authority owner, never decoded from a grant. */
         readBinding?: AdmittedMachineRpcReadBinding;
+        /** True only when a warm read-only route skipped the per-call OPTIONS readiness probe. */
+        skippedWarmReadOnlyProbe?: boolean;
+        /** Evicts the cached warm grant and records reachability failure when a warm direct call fails. */
+        onWarmDirectFailure?: () => void;
     }>
     | Readonly<{
         kind: 'fallback';
@@ -247,14 +251,6 @@ export async function machineRpcWithPeerMediationRoute<R, A>(
         endpointFingerprint: route.endpoint.endpointFingerprint,
     });
 
-    const replayKey = requestId;
-    const requestHash = policy.commandReceiptRequired ? createPeerMachineRpcRequestHashV1({
-        method: params.method,
-        params: params.payload,
-        grantId: route.grant.payload.grantId,
-        endpointFingerprint: route.endpoint.endpointFingerprint,
-        replayKey,
-    }) : undefined;
     const directRequest: PeerMachineRpcDirectRequestV2 = {
             v: 2,
             requestId,
@@ -265,17 +261,6 @@ export async function machineRpcWithPeerMediationRoute<R, A>(
             routeKind: 'loopback_direct',
             flowKind: 'machine_rpc',
             endpointFingerprint: route.endpoint.endpointFingerprint,
-            ...(policy.commandReceiptRequired
-                ? {
-                    commandReceipt: {
-                        v: 1 as const,
-                        issuer: 'ui' as const,
-                        issuedAtMs: Date.now(),
-                        requestHash: requestHash!,
-                        replayKey,
-                    },
-                }
-                : {}),
         };
     const sendDirect = async (signal: AbortSignal | undefined, onIssued: () => void): Promise<R> => {
         let dispatched = false;
@@ -332,29 +317,44 @@ export async function machineRpcWithPeerMediationRoute<R, A>(
         return params.decodeResult ? params.decodeResult(result) : result;
     } catch (error) {
         if (error instanceof MachineRpcDirectIdentityError && isReadOnlyMachineRpcMethod(params.method) && !params.signal?.aborted) {
+            route.onWarmDirectFailure?.();
             readBinding?.assertCurrent();
             issued = false;
             params.onDirectRefused?.();
             return await useServerFallback<R, A>(params, error.reasonCode, requestId);
         }
-        if (!(error instanceof DirectReadRefusedError)) throw error;
-        // Rejected physical reads do not traverse the owner's fulfilled-result
-        // fence. Retirement must also prevent a refused read starting relay work.
-        readBinding?.assertCurrent();
-        const directResponse = error.response;
-        issued = false;
-        params.onDirectRefused?.();
-        return await useServerFallback<R, A>(
-            params,
-            directResponse.reasonCode,
-            directResponse.requestId,
-            createMachineRpcPeerFallbackReceipt({
-                method: params.method,
-                requestId: directResponse.requestId,
-                reasonCode: directResponse.reasonCode,
-                receipt: directResponse.receipt,
-            }),
-        );
+        if (error instanceof DirectReadRefusedError) {
+            route.onWarmDirectFailure?.();
+            // Rejected physical reads do not traverse the owner's fulfilled-result
+            // fence. Retirement must also prevent a refused read starting relay work.
+            readBinding?.assertCurrent();
+            const directResponse = error.response;
+            issued = false;
+            params.onDirectRefused?.();
+            return await useServerFallback<R, A>(
+                params,
+                directResponse.reasonCode,
+                directResponse.requestId,
+                createMachineRpcPeerFallbackReceipt({
+                    method: params.method,
+                    requestId: directResponse.requestId,
+                    reasonCode: directResponse.reasonCode,
+                    receipt: directResponse.receipt,
+                }),
+            );
+        }
+        if (route.skippedWarmReadOnlyProbe === true
+            && isReadOnlyMachineRpcMethod(params.method)
+            && !params.signal?.aborted
+            && !(error instanceof CredentialRequestRedirectError)
+            && !confidential) {
+            route.onWarmDirectFailure?.();
+            readBinding?.assertCurrent();
+            issued = false;
+            params.onDirectRefused?.();
+            return await useServerFallback<R, A>(params, 'topology_unavailable', requestId);
+        }
+        throw error;
     }
 
     } catch (error) {

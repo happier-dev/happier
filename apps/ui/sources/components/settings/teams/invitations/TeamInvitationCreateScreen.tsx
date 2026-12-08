@@ -6,20 +6,19 @@ import type {
 } from '@happier-dev/protocol/teams';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
-import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
+import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { randomUUID } from '@/platform/randomUUID';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import {
     createTeamInvitation,
     reissueTeamInvitation,
 } from '@/sync/ops/teams/teamInvitationOperations';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { homeAdministrationEmailPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
@@ -29,47 +28,34 @@ import { askAdministratorsText } from '../collection/teamsCreateGuidanceText';
 import { useEligibleProviderRecoveryViewer } from '../identity/eligibleProviderAvailability';
 import { teamRoleLabel } from '../teamLabels';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
-import { historyConsequence, historyLabel } from '../teamPolicyPresentation';
-import { TeamLinkDelivery } from '../TeamLinkDelivery';
-
-const ADMISSIBLE_ROLES: readonly TeamInvitationAdmissibleRoleV1[] = Object.freeze([
-    'admin',
-    'member',
-    'guest',
-]);
-
-type Delivery = 'link' | 'email';
-const DELIVERIES: readonly Delivery[] = Object.freeze(['link', 'email']);
-const HISTORY_CHOICES: readonly SessionHistoryAccessV1[] = Object.freeze(['from_membership', 'all_existing']);
-
-/** What a person invited with this role receives, said under the role choice. */
-function invitationRoleHelp(role: TeamInvitationAdmissibleRoleV1): string {
-    switch (role) {
-        case 'admin':
-            return t('teams.roleHelp.admin');
-        case 'member':
-            return t('teams.roleHelp.member');
-        case 'guest':
-            return t('teams.roleHelp.guest');
-    }
-}
+import { teamSignInFailureAction } from '../useTeamReadFailureAction';
+import { openTeamSeatsCheckout } from '../seats/TeamSeatsSection';
+import {
+    TeamInvitationDraftBody,
+    TeamInvitationDraftFooter,
+    TeamInvitationReadyBody,
+    TeamInvitationReadyFooter,
+    teamInvitationReadyFacts,
+    teamInvitationSheetChrome,
+    type TeamInvitationDelivery,
+} from './TeamInvitationSheet';
 
 /**
- * The one invitation form: delivery, role, history access and the confined bearer. The Team's own
- * invitation page and the Home console's Invite people dialog both render it.
+ * The one invitation form: delivery, role, history access and the confined bearer, drawn as a one-step flow sheet
+ * (`TeamInvitationSheet`). The Home console's and a Team's Invite people dialog render it and give it their frame.
  */
 export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: Readonly<{
     context: TeamSectionContext;
     onDone?: () => void;
-    /** Told when the form becomes the issued invitation and back, so a dialog can retitle itself. */
-    onIssuedChange?: (issued: boolean) => void;
+    /** The dialog's frame: the form titles it, says its facts and puts its actions in the footer. */
+    setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
     const { context } = props;
     const router = useRouter();
     // Who can set up email: a Home owner fixes it on the Home's Email page; anyone else is told whom to ask.
     const fixer = useEligibleProviderRecoveryViewer(context.scope);
     const ownsHome = fixer.viewerHomeRole === 'owner';
-    const [delivery, setDelivery] = React.useState<Delivery>('link');
+    const [delivery, setDelivery] = React.useState<TeamInvitationDelivery>('link');
     const [email, setEmail] = React.useState('');
     const [role, setRole] = React.useState<TeamInvitationAdmissibleRoleV1>('member');
     const [historyAccess, setHistoryAccess] = React.useState<SessionHistoryAccessV1>(
@@ -77,18 +63,28 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     );
     const [submitting, setSubmitting] = React.useState(false);
     const [retryingDelivery, setRetryingDelivery] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [checkoutPending, setCheckoutPending] = React.useState(false);
+    const [checkoutError, setCheckoutError] = React.useState<string | null>(null);
+    const [failure, setFailure] = React.useState<HomeDomainFailure<string> | null>(null);
     /**
      * The one confined delivery of the raw bearer. It lives in this screen's
      * memory only: it is never persisted, never placed in a snapshot, and cannot
      * be recovered from the invitation list afterwards.
      */
     const [issued, setIssued] = React.useState<TeamInvitationCreateResultV1 | null>(null);
-    const { onIssuedChange } = props;
     const isIssued = issued !== null;
-    React.useEffect(() => {
-        onIssuedChange?.(isIssued);
-    }, [isIssued, onIssuedChange]);
+    const error = failure ? teamMutationFailureLabel(failure) : null;
+    const canBuySeats = failure?.code === 'team_seats_required'
+        && context.team.capabilities.manageOwners && context.canMutate && supportsHostedCheckout();
+    const buySeats = async () => {
+        if (checkoutPending) return;
+        setCheckoutPending(true);
+        setCheckoutError(await openTeamSeatsCheckout(context));
+        setCheckoutPending(false);
+    };
+    const signInRecovery = !isIssued && failure && error
+        ? teamSignInFailureAction(failure, context.address, (href) => router.push(href), 'team-invite-refusal')
+        : undefined;
 
     /**
      * Whether this Home can currently mail an invitation at all.
@@ -121,7 +117,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
      * possible while this sheet is open, the sheet falls back to the link rather
      * than keeping a hidden email intent that would be submitted and refused.
      */
-    const effectiveDelivery: Delivery = emailAvailable ? delivery : 'link';
+    const effectiveDelivery: TeamInvitationDelivery = emailAvailable ? delivery : 'link';
 
     /**
      * This form's mount lifetime, and the whole custody of a bearer it asks for.
@@ -154,7 +150,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const startAnother = () => {
         if (deliveryRetryInFlightRef.current) return;
         setIssued(null);
-        setError(null);
+        setFailure(null);
         setDelivery('link');
         setEmail('');
         setRole('member');
@@ -181,7 +177,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         if (submitInFlightRef.current) return;
         submitInFlightRef.current = true;
         setSubmitting(true);
-        setError(null);
+        setFailure(null);
         let outcome: Awaited<ReturnType<typeof createTeamInvitation>>;
         try {
             outcome = await createTeamInvitation({
@@ -200,7 +196,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         } catch {
             submitInFlightRef.current = false;
             if (bearerLifetime.current.signal.aborted) return;
-            setError(t('teams.errors.generic'));
+            setFailure({ kind: 'unknown', code: null, retryable: false });
             setSubmitting(false);
             return;
         }
@@ -214,7 +210,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         // operation this Home does not have is an update fact about the Home,
         // never relabelled as a mail-delivery problem, and an answer that was
         // lost says so rather than claiming no invitation exists.
-        setError(teamMutationFailureLabel(outcome.failure));
+        setFailure(outcome.failure);
     }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail]);
 
     const reissueIssuedInvitation = React.useCallback(async () => {
@@ -227,7 +223,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         deliveryRetryIdentity.current = retryIdentity;
 
         setRetryingDelivery(true);
-        setError(null);
+        setFailure(null);
         let outcome: Awaited<ReturnType<typeof reissueTeamInvitation>>;
         try {
             outcome = await reissueTeamInvitation({
@@ -247,7 +243,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         } catch {
             deliveryRetryInFlightRef.current = false;
             if (bearerLifetime.current.signal.aborted) return;
-            setError(t('teams.errors.generic'));
+            setFailure({ kind: 'unknown', code: null, retryable: false });
             setRetryingDelivery(false);
             return;
         }
@@ -262,271 +258,105 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         // operation this Home does not have is an update fact about the Home,
         // never relabelled as a mail-delivery problem, and an answer that was
         // lost says so rather than claiming no invitation exists.
-        setError(teamMutationFailureLabel(outcome.failure));
+        setFailure(outcome.failure);
     }, [context, issued]);
+
+    const team = context.team.name;
+    const deliveryResult = issued?.invitation.lastEmailDelivery ?? null;
+    const emailBound = issued ? issued.invitation.recipientEmailMask !== null : false;
+    const canRetryEmail = emailBound && deliveryResult?.status !== 'sent';
+    const readyFacts = issued ? teamInvitationReadyFacts({
+        sent: deliveryResult?.status === 'sent',
+        recipientMask: issued.invitation.recipientEmailMask,
+        expires: formatCalendarDate(issued.invitation.expiresAt, getPreferredLanguage()),
+    }) : '';
+    const footer = !canManageInvitations ? null : issued ? (
+        <TeamInvitationReadyFooter busy={retryingDelivery} onAnother={startAnother} onDone={done} />
+    ) : (
+        <TeamInvitationDraftFooter
+            note={effectiveDelivery === 'email'
+                ? t('teams.invitations.emailNotice')
+                : !linkUnavailable
+                ? t('teams.invitations.linkNotice', { role: teamRoleLabel(role) })
+                : null}
+            status={(canBuySeats && checkoutError) || error}
+            onCancel={props.onDone}
+            busy={submitting}
+            secondary={canBuySeats ? (
+                <RoundButton testID="team-invite-checkout" display="secondary" title={t('teams.seats.checkout')}
+                    loading={checkoutPending} onPress={() => void buySeats()} />
+            ) : null}
+            signIn={signInRecovery ?? null}
+            submit={{ disabled: !canSubmit, onPress: () => void submit() }}
+        />
+    );
+    const chrome = React.useMemo(() => !canManageInvitations ? null : teamInvitationSheetChrome(issued ? {
+        step: 'ready',
+        title: t('teams.invitations.readyTitle'),
+        subtitle: readyFacts,
+        ...(deliveryResult?.status === 'sent' ? { subtitleTestID: 'team-invite-delivery-sent' } : {}),
+        footer,
+    } : {
+        step: 'draft',
+        title: t('teams.invitations.inviteTitle', { team }),
+        subtitle: t('teams.invitations.inviteLead'),
+        footer,
+    }), [canManageInvitations, deliveryResult?.status, footer, issued, readyFacts, team]);
+    useModalCardChrome(props.setChrome, chrome);
 
     if (!canManageInvitations) {
         return (
-            <ItemGroup>
-                <SurfaceStateCard
-                    testID="team-invite-forbidden"
-                    kind="denied"
-                    size="line"
-                    title={t('teams.denied.title')}
-                />
-            </ItemGroup>
+            <SurfaceStateCard
+                testID="team-invite-forbidden"
+                kind="denied"
+                size="line"
+                title={t('teams.denied.title')}
+            />
         );
     }
 
-    if (issued) {
-        const joinUrl = issued.joinUrl;
-        const deliveryResult = issued.invitation.lastEmailDelivery;
-        const emailBound = issued.invitation.recipientEmailMask !== null;
-        const canRetryEmail = emailBound && deliveryResult?.status !== 'sent';
-        return (
-            <>
-                {/* The bearer's fate is reported from the Home's own facts. A
-                    missing link is not proof of a delivered email: it also
-                    happens for an egress-restricted caller, and a mailed
-                    invitation can have failed at the mail boundary. */}
-                {deliveryResult !== null || canRetryEmail ? (
-                    <AttentionBanner
-                        testID={deliveryResult?.status === 'sent'
-                            ? 'team-invite-delivery-sent'
-                            : 'team-invite-delivery-failed'}
-                        tone={deliveryResult?.status === 'sent' ? 'neutral' : 'warning'}
-                        title={deliveryResult?.status === 'sent'
-                            ? t('teams.invitations.deliverySent')
-                            : t('teams.invitations.deliveryFailed')}
-                        description={error ?? undefined}
-                        action={canRetryEmail ? {
-                            label: t('teams.invitations.deliveryRetry'),
-                            onPress: () => void reissueIssuedInvitation(),
-                            loading: retryingDelivery,
-                            disabled: !context.canMutate || retryingDelivery,
-                            testID: 'team-invite-retry-delivery',
-                        } : null}
-                    />
-                ) : null}
-
-                {joinUrl === null && !emailBound && linkUnavailable ? (
-                    <ItemGroup description={error ?? t('teams.invitations.linkUnavailableBody')}>
-                        <Item
-                            testID="team-invite-link-unavailable"
-                            title={t('teams.invitations.linkUnavailableRow')}
-                            mode="info"
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-                ) : joinUrl === null && !emailBound ? (
-                    <ItemGroup description={error ?? t('teams.invitations.bearerUnavailable')}>
-                        <Item
-                            testID="team-invite-bearer-unavailable"
-                            title={deliveryResult === null
-                                ? t('teams.invitations.deliveryUnknown')
-                                : t('teams.invitations.linkRow')}
-                            showChevron={false}
-                        />
-                        {/* The bearer is not stored, so there is nothing to copy.
-                            Reissue atomically retires it before handing over a
-                            replacement; a second create would leave two live
-                            invitations for one manager intent. */}
-                        <Item
-                            testID="team-invite-create-new-link"
-                            title={t('teams.invitations.reissue')}
-                            loading={retryingDelivery}
-                            disabled={!context.canMutate || retryingDelivery}
-                            onPress={() => void reissueIssuedInvitation()}
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-                ) : joinUrl !== null ? (
-                    <TeamLinkDelivery
-                        url={joinUrl}
-                        testIDPrefix="team-invite"
-                        copyLabel={t('teams.invitations.copyLink')}
-                        shareLabel={t('teams.invitations.shareLink')}
-                        qrAccessibilityLabel={t('teams.invitations.qrLabel')}
-                        description={t('teams.invitations.linkNotice', {
-                            team: context.team.name,
-                            role: teamRoleLabel(role),
-                        })}
-                    />
-                ) : null}
-                {/* The same closing row as the form's: the way on at the far edge, Done as the one primary. */}
-                <ItemGroup surface="none">
-                    <SectionButtonRow
-                        trailing={(
-                            <>
-                                <RoundButton
-                                    testID="team-invite-another"
-                                    size="small"
-                                    display="secondary"
-                                    title={t('teams.invitations.inviteAnother')}
-                                    disabled={retryingDelivery}
-                                    onPress={startAnother}
-                                />
-                                <RoundButton
-                                    testID="team-invite-done"
-                                    size="small"
-                                    title={t('common.done')}
-                                    disabled={retryingDelivery}
-                                    onPress={done}
-                                />
-                            </>
-                        )}
-                    >
-                        {null}
-                    </SectionButtonRow>
-                </ItemGroup>
-            </>
-        );
-    }
-
-    // One sheet, one decision per row (lab `tsInvites-I`): how it is sent, the address when it is
-    // mailed, the role and the history it opens. Each choice of two to four short options is the
-    // shared segmented row, and the chosen option says what it means beneath its label.
-    const historyOptions = HISTORY_CHOICES.map((option) => ({
-        id: option,
-        label: historyLabel(option),
-        description: historyConsequence(option, context.team.name),
-    }));
-    return (
-        <>
-            {linkUnavailable && !emailAvailable ? (
-                // No join target means no link and no mail: the sheet says the
-                // invitation will exist but has no way to reach anyone yet,
-                // instead of promising a link this Home cannot render.
-                <ItemGroup description={t('teams.invitations.linkUnavailableBody')}>
-                    <Item
-                        testID="team-invite-link-unavailable-notice"
-                        title={t('teams.invitations.linkUnavailableRow')}
-                        mode="info"
-                        showChevron={false}
-                    />
-                </ItemGroup>
-            ) : null}
-
-            <ItemGroup>
-                {/* With no mail boundary there is only one way to invite, and a
-                    chooser with a single option is noise. The transferable link
-                    stays fully usable either way — email is the part that becomes
-                    unavailable, never the invitation, and the row says why. */}
-                {emailAvailable ? (
-                    <SegmentedChoiceItem<Delivery>
-                        testID="team-invite-delivery"
-                        testIDPrefix="team-invite-delivery"
-                        title={t('teams.invitations.sendAs')}
-                        options={DELIVERIES.map((option) => ({
-                            id: option,
-                            label: option === 'email' ? t('teams.invitations.byEmail') : t('teams.invitations.byLink'),
-                        }))}
-                        value={delivery}
-                        onChange={setDelivery}
-                    />
-                ) : emailDelivery === 'unavailable' && !linkUnavailable ? (
-                    // The Home answered that it cannot mail an invitation. Silently
-                    // dropping the option would leave a manager looking for it, so
-                    // the row says the link is the way and why.
-                    <Item
-                        testID="team-invite-delivery-link-only"
-                        title={t('teams.invitations.sendAs')}
-                        subtitle={`${t('teams.invitations.emailUnavailable')} ${ownsHome
-                            ? t('teams.invitations.emailSetUpOwner')
-                            : askAdministratorsText(fixer.administratorNames ?? [])}`}
-                        subtitleLines={0}
-                        detail={t('teams.invitations.byLink')}
-                        {...(ownsHome
-                            ? { onPress: () => router.push(homeAdministrationEmailPath(context.scope.serverId)) }
-                            : { mode: 'info' as const, showChevron: false })}
-                    />
-                ) : null}
-
-                {effectiveDelivery === 'email' ? (
-                    <Item
-                        title={t('teams.invitations.emailLabel')}
-                        accessoryLayout="adaptive"
-                        showChevron={false}
-                        rightElement={(
-                            <FieldTextInput
-                                testID="team-invite-email"
-                                value={email}
-                                onChangeText={setEmail}
-                                placeholder={t('teams.invitations.emailPlaceholder')}
-                                accessibilityLabel={t('teams.invitations.emailLabel')}
-                                keyboardType="email-address"
-                                autoCapitalize="none"
-                                autoFocus
-                            />
-                        )}
-                    />
-                ) : null}
-
-                <SegmentedChoiceItem<TeamInvitationAdmissibleRoleV1>
-                    testID="team-invite-role"
-                    testIDPrefix="team-invite-role"
-                    title={t('teams.members.roleLabel')}
-                    subtitleLines={0}
-                    options={ADMISSIBLE_ROLES.map((candidate) => ({
-                        id: candidate,
-                        label: teamRoleLabel(candidate),
-                        description: invitationRoleHelp(candidate),
-                    }))}
-                    value={role}
-                    onChange={setRole}
-                />
-
-                {/* A guest never receives Team-principal access, so the server
-                    withholds the history choice for it rather than promising access
-                    the role does not carry. */}
-                {historyChoiceAvailable ? (
-                    <SegmentedChoiceItem<SessionHistoryAccessV1>
-                        testID="team-invite-history"
-                        testIDPrefix="team-invite-history"
-                        title={t('teams.history.label')}
-                        subtitleLines={0}
-                        options={historyOptions}
-                        value={historyAccess}
-                        onChange={setHistoryAccess}
-                    />
-                ) : null}
-            </ItemGroup>
-
-            <ItemGroup surface="none">
-                <SectionButtonRow
-                    footnote={error ?? (effectiveDelivery === 'link'
-                        ? t('teams.invitations.linkNotice', {
-                            team: context.team.name,
-                            role: teamRoleLabel(role),
-                        })
-                        : null)}
-                    footnoteTone={error ? 'danger' : 'secondary'}
-                    trailing={(
-                        <>
-                            {props.onDone ? (
-                                <RoundButton
-                                    testID="team-invite-cancel"
-                                    size="small"
-                                    display="secondary"
-                                    title={t('common.cancel')}
-                                    disabled={submitting}
-                                    onPress={props.onDone}
-                                />
-                            ) : null}
-                            <RoundButton
-                                testID="team-invite-submit"
-                                size="small"
-                                title={t('teams.invitations.create')}
-                                loading={submitting}
-                                disabled={!canSubmit}
-                                onPress={() => void submit()}
-                            />
-                        </>
-                    )}
-                >
-                    {null}
-                </SectionButtonRow>
-            </ItemGroup>
-        </>
+    const body = issued ? (
+        <TeamInvitationReadyBody
+            role={role}
+            joinUrl={issued.joinUrl}
+            emailBound={emailBound}
+            linkUnavailable={linkUnavailable}
+            deliveryFailure={deliveryResult?.status !== 'sent' && (deliveryResult !== null || canRetryEmail) ? {
+                description: error,
+                retry: canRetryEmail ? {
+                    busy: retryingDelivery,
+                    disabled: !context.canMutate || retryingDelivery,
+                    onPress: () => void reissueIssuedInvitation(),
+                } : null,
+            } : null}
+            error={error}
+            deliveryKnown={deliveryResult !== null}
+            reissue={{
+                busy: retryingDelivery,
+                disabled: !context.canMutate || retryingDelivery,
+                onPress: () => void reissueIssuedInvitation(),
+            }}
+        />
+    ) : (
+        <TeamInvitationDraftBody
+            email={emailAvailable ? { kind: 'choice' }
+                : emailDelivery === 'unavailable' ? {
+                    kind: 'unavailable',
+                    setUp: ownsHome ? {
+                        label: t('teams.invitations.emailSetUpOwner'),
+                        onPress: () => router.push(homeAdministrationEmailPath(context.scope.serverId)),
+                    } : null,
+                    ask: ownsHome ? null : askAdministratorsText(fixer.administratorNames ?? []),
+                } : { kind: 'none' }}
+            linkUnavailable={linkUnavailable}
+            delivery={delivery}
+            onDelivery={setDelivery}
+            address={email}
+            onAddress={setEmail}
+            role={role}
+            onRole={setRole}
+            history={historyChoiceAvailable ? { value: historyAccess, onChange: setHistoryAccess } : null}
+        />
     );
+    return body;
 });

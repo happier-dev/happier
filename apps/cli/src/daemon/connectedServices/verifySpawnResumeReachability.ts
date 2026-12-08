@@ -1,6 +1,8 @@
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { verifyResumeReachabilityByAgent } from '@/daemon/connectedServices/verifyResumeReachabilityByAgent';
 import type { VerifyResumeReachableResult } from '@/daemon/connectedServices/verifyResumeReachableTypes';
+import { logger } from '@/utils/logger';
+
 import { resolveConnectedServiceTargetMaterializedRoot } from './materialize/resolveConnectedServiceTargetMaterializedRoot';
 
 /**
@@ -18,6 +20,9 @@ export async function verifySpawnResumeReachability(params: Readonly<{
   agentId: CatalogAgentId;
   vendorResumeId: string;
   materializedEnv: Readonly<Record<string, string>>;
+  cwd?: string | null;
+  signal?: AbortSignal;
+  candidatePersistedSessionFile?: string | null;
   runtimeDescriptorV1?: Parameters<typeof verifyResumeReachabilityByAgent>[0]['input']['runtimeDescriptorV1'];
 }>): Promise<VerifyResumeReachableResult | Readonly<{ ok: false; reason: string }>> {
   const targetMaterializedRoot = resolveConnectedServiceTargetMaterializedRoot({
@@ -25,12 +30,20 @@ export async function verifySpawnResumeReachability(params: Readonly<{
     targetMaterializedEnv: params.materializedEnv,
   }) ?? '';
 
-  return await verifyResumeReachabilityByAgent({
+  const startedAt = performance.now();
+  const result = await verifyResumeReachabilityByAgent({
     agentId: params.agentId,
     input: {
       targetMaterializedRoot,
       vendorResumeId: params.vendorResumeId,
+      candidatePersistedSessionFile: params.candidatePersistedSessionFile,
+      ...(params.cwd ? { nativeInspection: { cwd: params.cwd, environment: params.materializedEnv, signal: params.signal } } : {}),
       ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
     },
   });
+  logger.infoFile('[DAEMON RUN] Connected-services preparation phase', {
+    phase: 'resume_reachability',
+    durationMs: Math.round(performance.now() - startedAt),
+  });
+  return result;
 }

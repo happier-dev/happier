@@ -30,6 +30,23 @@ const unavailableIosResource: SimulatorDeviceResourceV1 = {
 };
 
 describe('createSimulatorCaptureRegistryReconciler', () => {
+    it('keeps the admitted capture occurrence alive across unchanged discovery reads', async () => {
+        const { createSimulatorCaptureRegistryReconciler } = await import('./captureRegistration');
+        const registry = createMachineLiveStreamCaptureRegistry();
+        const reconciler = createSimulatorCaptureRegistryReconciler({
+            registry, createAdapter: () => unavailableMachineLiveStreamCaptureAdapter,
+        });
+        reconciler.reconcile({ resources: [availableIosResource], refreshState: 'idle' });
+        const original = registry.list()[0]!;
+        reconciler.reconcile({ resources: [structuredClone(availableIosResource)], refreshState: 'idle' });
+        expect(original.retirementSignal?.aborted).toBe(false);
+        expect(registry.list()[0]?.sourceOccurrenceId).toBe(original.sourceOccurrenceId);
+        reconciler.reconcile({ resources: [{ ...availableIosResource, displayName: 'Renamed device' }], refreshState: 'idle' });
+        expect(original.retirementSignal?.aborted).toBe(true);
+        expect(registry.list()[0]?.sourceOccurrenceId).not.toBe(original.sourceOccurrenceId);
+        reconciler.stop();
+        expect(registry.list()).toEqual([]);
+    });
     it('registers available simulator resources as PMS capture sources keyed by source id', async () => {
         const mod = await import('./captureRegistration').catch(() => null);
 
@@ -42,7 +59,7 @@ describe('createSimulatorCaptureRegistryReconciler', () => {
             createAdapter: () => unavailableMachineLiveStreamCaptureAdapter,
         });
 
-        expect(reconciler.reconcile([availableIosResource])).toEqual({
+        expect(reconciler.reconcile({ resources: [availableIosResource], refreshState: 'idle' })).toEqual({
             registered: ['ios-simulator:A1B2-C3D4:screen'],
             unregistered: [],
             diagnostics: [],
@@ -56,7 +73,7 @@ describe('createSimulatorCaptureRegistryReconciler', () => {
                     sourceKind: 'simulator',
                     supportedCodecs: ['image.mjpeg'],
                     inputMode: 'exclusive',
-                    sidebands: ['capture_health'],
+                    sidebands: ['capture_health', 'logs'],
                     health: { status: 'available' },
                 },
             },
@@ -75,8 +92,8 @@ describe('createSimulatorCaptureRegistryReconciler', () => {
             createAdapter: () => unavailableMachineLiveStreamCaptureAdapter,
         });
 
-        reconciler.reconcile([availableIosResource]);
-        expect(reconciler.reconcile([unavailableIosResource])).toEqual({
+        reconciler.reconcile({ resources: [availableIosResource], refreshState: 'idle' });
+        expect(reconciler.reconcile({ resources: [unavailableIosResource], refreshState: 'idle' })).toEqual({
             registered: [],
             unregistered: ['ios-simulator:A1B2-C3D4:screen'],
             diagnostics: [],
@@ -102,7 +119,7 @@ describe('createSimulatorCaptureRegistryReconciler', () => {
             createAdapter,
         });
 
-        expect(reconciler.reconcile([availableIosResource])).toEqual({
+        expect(reconciler.reconcile({ resources: [availableIosResource], refreshState: 'idle' })).toEqual({
             registered: [],
             unregistered: [],
             diagnostics: [expect.objectContaining({
@@ -132,7 +149,7 @@ describe('createSimulatorCaptureRegistryReconciler', () => {
             createAdapter,
         });
 
-        expect(reconciler.reconcile([availableIosResource])).toEqual({
+        expect(reconciler.reconcile({ resources: [availableIosResource], refreshState: 'idle' })).toEqual({
             registered: ['ios-simulator:A1B2-C3D4:screen'],
             unregistered: [],
             diagnostics: [],
@@ -140,7 +157,7 @@ describe('createSimulatorCaptureRegistryReconciler', () => {
 
         failAdapterCreation = true;
 
-        expect(reconciler.reconcile([availableIosResource])).toEqual({
+        expect(reconciler.reconcile({ resources: [{ ...availableIosResource, displayName: 'Changed device' }], refreshState: 'idle' })).toEqual({
             registered: [],
             unregistered: ['ios-simulator:A1B2-C3D4:screen'],
             diagnostics: [expect.objectContaining({

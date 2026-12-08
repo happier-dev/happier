@@ -22,7 +22,7 @@ import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readK
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { buildAccountTextPrefixFilter } from "@/app/account/accountTextPrefixFilter";
-import { buildSessionAccessCollaborationAccountWhere } from "@/app/session/access/sessionAccessGrantEligibility";
+import { buildShareEligibleAccountWhere } from "@/app/teams/shareEligibility";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
@@ -172,7 +172,7 @@ export async function userRoutes(app: Fastify) {
                     : { username: textPrefix }),
                 AND: [
                     ...(purpose === "collaboration"
-                        ? [buildSessionAccessCollaborationAccountWhere(request.userId)]
+                        ? [buildShareEligibleAccountWhere(request.userId)]
                         : []),
                     ...(after
                         ? after.kind === "id" ? [{ id: { gt: after.id } }] : [{ OR: [
@@ -202,23 +202,28 @@ export async function userRoutes(app: Fastify) {
         const users = rows.slice(0, 10);
         const last = rows.length > 10 ? users[users.length - 1] : undefined;
 
-        // One provider presentation load for the whole search result.
-        const presentation = await describeIdentityPresentation(
-            users.flatMap((user) => toSocialIdentities(user.AccountIdentity)),
+        // One provider presentation load and one batched relationship lookup for the whole search page.
+        const identitiesByUser = users.map((user) => toSocialIdentities(user.AccountIdentity));
+        const [presentation, relationships] = users.length === 0
+            ? [new Map(), []]
+            : await Promise.all([
+                describeIdentityPresentation(identitiesByUser.flat()),
+                db.userRelationship.findMany({
+                    where: {
+                        fromUserId: request.userId,
+                        toUserId: { in: users.map((user) => user.id) },
+                    },
+                    select: { toUserId: true, status: true },
+                }),
+            ]);
+        const relationshipStatusByUserId = new Map<string, RelationshipStatusType>(
+            relationships.map((row) => [row.toUserId, row.status]),
         );
 
-        // Resolve relationship status for each user
-        const userProfiles = await Promise.all(users.map(async (user) => {
-            const relationship = await db.userRelationship.findFirst({
-                where: {
-                    fromUserId: request.userId,
-                    toUserId: user.id
-                }
-            });
-            const status: RelationshipStatusType = relationship?.status || RelationshipStatus.none;
-            const identities = toSocialIdentities(user.AccountIdentity);
-            return buildUserProfile(user as any, status, identities, presentation);
-        }));
+        const userProfiles = users.map((user, index) => {
+            const status: RelationshipStatusType = relationshipStatusByUserId.get(user.id) ?? RelationshipStatus.none;
+            return buildUserProfile(user as any, status, identitiesByUser[index]!, presentation);
+        });
 
         return reply.send({
             users: userProfiles,

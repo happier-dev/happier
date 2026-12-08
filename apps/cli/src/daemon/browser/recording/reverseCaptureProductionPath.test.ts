@@ -1,9 +1,16 @@
 import {
   UiBrowserRecordingCaptureFrameRequestV1Schema,
   UiBrowserRecordingCaptureFrameResponseV1Schema,
+  type UiBrowserRecordingCaptureFrameRequestV1,
   type UiBrowserRecordingCaptureFrameResponseV1,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { ApiMachineClient } from '@/api/apiMachine';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { registerDaemonBrowserRecordingHandlers } from '@/rpc/handlers/daemonBrowserRecording';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createDesktopReverseBrowserRecordingCaptureUiCall } from './reverseChannel/desktopReverseCaptureUiCall';
 
 import { createBrowserRecordingNativeViewCaptureCommand } from './adapters/nativeViewCommand';
 import { createDesktopBrowserRecordingNativeViewCaptureTransport } from './adapters/nativeViewTransport';
@@ -17,7 +24,7 @@ import { createBrowserRecordingDaemonRuntime } from './runtime';
  * PRODUCTION-PATH CROSS-BOUNDARY ACCEPTANCE (W2C-BA-1) — the desktop reverse capture channel.
  *
  * Proves the FULL desktop recording chain crosses the cross-process daemon->UI reverse RPC boundary:
- *   daemon recording producer -> nativeViewTransport (daemon-owned outputPath + byte cap) ->
+ *   daemon recording producer -> nativeViewTransport (daemon-owned outputPath) ->
  *   reverse invoke -> callUi (the daemon<->UI session RPC seam) -> UI handler ->
  *   `desktop_browser_capture_recording_frame` -> reference-only frame.
  *
@@ -38,13 +45,12 @@ const WORKING_DIRECTORY = '/tmp/happier-native-view-reverse-production-path';
 function uiCallThatRunsCaptureDesktopBrowserRecordingFrame(
   nativeCapture: (request: {
     outputPath: string;
-    maxBytes: number;
   }) => Promise<UiBrowserRecordingCaptureFrameResponseV1['result']>,
-): ReverseDesktopBrowserRecordingCaptureUiCall {
-  return async (request) => {
+) {
+  return async (request: UiBrowserRecordingCaptureFrameRequestV1) => {
     // The daemon serialized a contract-valid request across the boundary.
     UiBrowserRecordingCaptureFrameRequestV1Schema.parse(request);
-    const result = await nativeCapture({ outputPath: request.outputPath, maxBytes: request.maxBytes });
+    const result = await nativeCapture({ outputPath: request.outputPath });
     return UiBrowserRecordingCaptureFrameResponseV1Schema.parse({ protocolVersion: 1, result });
   };
 }
@@ -54,10 +60,7 @@ function buildRuntime(
   options: Readonly<{ captureSourceAvailable?: boolean }> = {},
 ) {
   const transport = createDesktopBrowserRecordingNativeViewCaptureTransport({
-    workingDirectory: WORKING_DIRECTORY,
-    outputDirectory: `${WORKING_DIRECTORY}/out`,
     randomId: () => 'capture_1',
-    ensureDirectory: async () => undefined,
     deleteFile: async () => undefined,
     invokeRecordingFrameCapture: createReverseDesktopBrowserRecordingNativeViewCaptureInvoke({ callUi }),
   });
@@ -73,8 +76,6 @@ function buildRuntime(
         supportedCaptureKinds: ['nativeViewCapture'],
         supportedMimeTypes: ['image/png'],
         supportedAdapterKinds: ['externalUrl'],
-        maxDurationMs: 30_000,
-        maxBytes: 16_000_000,
         maxFps: 12,
         audioSupported: false,
         cursorOverlaySupported: false,
@@ -120,15 +121,64 @@ describe('nativeViewCapture reverse channel production path (W2C-BA-1)', () => {
     try {
       const started = await runtime.routes.startRecording(startInput());
       expect(started.status).toBe('started');
-      // The reverse channel actually crossed to the UI half once, carrying the daemon byte cap.
+      // The reverse channel crosses to the UI half once with no cap operand.
       expect(callUi).toHaveBeenCalledTimes(1);
       expect(nativeCapture).toHaveBeenCalledTimes(1);
-      expect(callUi.mock.calls[0]?.[0]).toMatchObject({ maxBytes: 16_000_000 });
+      expect(callUi.mock.calls[0]?.[0]).not.toHaveProperty('maxBytes');
       const outputPath = callUi.mock.calls[0]?.[0].outputPath;
       expect(outputPath).toMatch(/^browser_recording_.+\.capture_1\.native-view\.png$/);
       expect(outputPath).not.toMatch(/^[/\\]|^[A-Za-z]:[\\/]/);
     } finally {
-      runtime.stop();
+      await runtime.stop();
+    }
+  });
+
+  it('allows the owning Account and refuses an unrelated or unattributed Account before sending a frame RPC', async () => {
+    const machineId = 'test-machine';
+    const token = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
+    const client = new ApiMachineClient(token, {
+      id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0,
+      daemonState: null, daemonStateVersion: 0,
+    });
+    const capture = vi.fn(uiCallThatRunsCaptureDesktopBrowserRecordingFrame(async ({ outputPath }) => ({
+      ok: true, frame: { mimeType: 'image/png', width: 8, height: 6, sizeBytes: 32, path: outputPath },
+    })));
+    Reflect.set(client, 'socket', createApiSessionSocketStub({
+      connected: true,
+      emitWithAck: async (_event, payload) => ({
+        ok: true,
+        result: await capture(UiBrowserRecordingCaptureFrameRequestV1Schema.parse(
+          (payload as { params: unknown }).params,
+        )),
+      }),
+    }));
+    const runtime = buildRuntime(createDesktopReverseBrowserRecordingCaptureUiCall({
+      getMachineClient: () => client,
+    }), { captureSourceAvailable: true });
+    const handlers = new Map<string, RpcHandler>();
+    registerDaemonBrowserRecordingHandlers({
+      registerHandler: (method, handler) => { handlers.set(method, handler); },
+    }, { browserRecording: runtime.routes });
+    const signal = new AbortController().signal;
+    const admission = (actorAccountId: string): RpcHandlerContext => ({
+      signal,
+      machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId,
+        installationId: 'test-installation', role: 'manage', encryptionMode: 'plain' },
+    });
+    const start = (viewId: string, context: RpcHandlerContext) =>
+      handlers.get(RPC_METHODS.DAEMON_BROWSER_RECORDING_START)!({
+        protocolVersion: 1, machineId, input: { ...startInput(), viewId },
+      }, context);
+    try {
+      await expect(start('owner_view', admission('owner'))).resolves.toMatchObject({ result: { status: 'started' } });
+      expect(capture).toHaveBeenCalledTimes(1);
+
+      const unavailable = { result: { status: 'unavailable', reason: { code: 'RPC_CLIENT_NOT_AVAILABLE' } } };
+      await expect.soft(start('member_view', admission('member'))).resolves.toMatchObject(unavailable);
+      await expect.soft(start('unattributed_view', { signal })).resolves.toMatchObject(unavailable);
+      expect(capture).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.stop();
     }
   });
 
@@ -144,11 +194,11 @@ describe('nativeViewCapture reverse channel production path (W2C-BA-1)', () => {
       });
       expect(callUi).not.toHaveBeenCalled();
     } finally {
-      runtime.stop();
+      await runtime.stop();
     }
   });
 
-  it('rejects an over-cap reverse capture so nothing oversized is persisted (daemon-side defense-in-depth)', async () => {
+  it('starts a valid reverse capture beyond the former byte default', async () => {
     const callUi = uiCallThatRunsCaptureDesktopBrowserRecordingFrame(async ({ outputPath }) => ({
       ok: true as const,
       frame: { mimeType: 'image/png', width: 4_000, height: 4_000, sizeBytes: 32_000_000, path: outputPath },
@@ -156,11 +206,10 @@ describe('nativeViewCapture reverse channel production path (W2C-BA-1)', () => {
     const runtime = buildRuntime(callUi, { captureSourceAvailable: true });
     try {
       await expect(runtime.routes.startRecording(startInput())).resolves.toMatchObject({
-        status: 'unavailable',
-        reason: { code: 'browser_recording_capture_unavailable' },
+        status: 'started',
       });
     } finally {
-      runtime.stop();
+      await runtime.stop();
     }
   });
 });

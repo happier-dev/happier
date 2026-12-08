@@ -1,0 +1,216 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+
+import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
+import { t } from '@/text';
+import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchApprovalNotice';
+import { ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
+import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
+import type { SessionIsolationOutcome } from './sessionIsolationOutcome';
+
+export function SessionIsolationOutcomeLine(
+  props: Readonly<{
+    serverId: string | null;
+    outcome: SessionIsolationOutcome;
+    /** Bottom-anchored composers keep one meta line of clearance as the outcome changes. */
+    reserveSpace?: boolean;
+    onOverrideChange?: (value: 'directly' | undefined) => void;
+    projectFiles?: Readonly<{
+      /** The folder whose files go in; absent before one is chosen. */
+      source: SessionProjectFilesSourceV1 | undefined;
+      override: SessionProjectFilesV1 | undefined;
+      onChange: (value: SessionProjectFilesV1 | undefined) => void;
+    }>;
+    testID?: string;
+  }>,
+): React.ReactElement | null {
+  const content = props.outcome.speaks ? <SessionIsolationOutcomeContent {...props} outcome={props.outcome} /> : null;
+  return props.reserveSpace
+    ? <View testID="session-isolation-outcome-slot" style={styles.slot}>{content}</View>
+    : content;
+}
+
+function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof SessionIsolationOutcomeLine>, 'outcome'> & Readonly<{
+  outcome: Extract<SessionIsolationOutcome, { speaks: true }>;
+}>): React.ReactElement {
+  const { outcome } = props;
+  const testID = props.testID ?? 'session-isolation-outcome';
+  const presetId = outcome.kind === 'sandbox' || outcome.kind === 'newMachine' ? outcome.presetId : undefined;
+  const presetServerId = presetId ? props.serverId ?? '' : '';
+  const { state: { value: preset } } = useMachinePreset(presetServerId, presetId ?? '');
+  if (outcome.kind === 'approval') return <NewSessionLaunchApprovalNotice approval={outcome.approval} presentation="line" />;
+  if (outcome.kind === 'absent') return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
+  if (outcome.kind === 'remote') {
+    const { remote, description } = outcome;
+    const mark = remote.placement === 'in_place' && !remote.isSsh && remote.providerPluginId
+      ? <RemoteWorkspaceProviderMark pluginId={remote.providerPluginId} size={OUTCOME_MARK_SIZE} fallbackGlyph={description.glyph} />
+      : undefined;
+    return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} text={description.text} link={null} />;
+  }
+  const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
+    link: Readonly<{ label: string; onPress: () => void }> | null) => {
+    const effective = projectFiles ? projectFiles.override ?? preset?.projectFiles : undefined;
+    return (
+      <OutcomeRow
+        testID={testID}
+        lead={projectFiles ? (
+          <ProjectFilesOutcomeChoice
+            testID={`${testID}.project-files`}
+            source={projectFiles.source}
+            presetDefault={preset?.projectFiles}
+            override={projectFiles.override}
+            onChange={projectFiles.onChange}
+            preset={preset && props.serverId ? { serverId: props.serverId, id: preset.id, name: preset.name } : null}
+          />
+        ) : undefined}
+        // The sandbox's own mark, as the Isolation page draws it; a preset not read yet takes the generic one.
+        mark={preset && props.serverId ? <ManagedPresetMark serverId={props.serverId} preset={preset} size={OUTCOME_MARK_SIZE} /> : undefined}
+        glyph="cube"
+        text={text(effective?.kind === 'sync' && effective.mode === 'keep_both_in_sync')}
+        link={link}
+      />
+    );
+  };
+  const name = preset?.name ?? t('machineDetailPage.isolation.summary.unnamed');
+  switch (outcome.kind) {
+    case 'newMachine':
+      return sandboxRow(props.projectFiles, (both) => t(both ? 'machineDetailPage.projectFiles.withNew'
+        : 'machineDetailPage.projectFiles.intoNew', { name }), null);
+    case 'offline':
+      return <OutcomeRow testID={testID} glyph="cloud-slash"
+        text={t('machineDetailPage.isolation.outcome.offline', { machine: outcome.machine })} link={null} />;
+    case 'directOnce':
+      return <OutcomeRow testID={testID} glyph="desktop"
+        text={t('machineDetailPage.isolation.outcome.directlyOnce', { machine: outcome.machine })}
+        link={props.onOverrideChange ? {
+          label: t('machineDetailPage.isolation.outcome.useSandbox'),
+          onPress: () => props.onOverrideChange?.(undefined),
+        } : null} />;
+    case 'unavailable':
+      return <OutcomeRow testID={testID} glyph="warning" warning
+        text={outcome.reason === 'machine_isolation_sandbox_unavailable'
+          ? t('machineDetailPage.isolation.outcome.unavailable', { machine: outcome.machine })
+          : outcome.reason === 'invalid' ? t('machineDetailPage.isolation.invalid')
+            : t('machineDetailPage.isolation.unreadable', { machine: outcome.machine })}
+        link={null} />;
+    case 'shared':
+      return <OutcomeRow testID={testID} glyph="users"
+        text={formatRequesterRunsOn(outcome.sharedMachine.owner, outcome.sharedMachine.machine)} link={null} />;
+    case 'worktree':
+      return <OutcomeRow testID={testID} glyph="git-branch" link={null} text={`${t(outcome.worktree.kind === 'new'
+        ? 'newSession.checkout.newWorktree' : 'newSession.checkout.existingWorktree')} · ${outcome.worktree.name}`} />;
+  }
+  const { fresh, machine } = outcome;
+  return sandboxRow(props.projectFiles, (both) => props.projectFiles
+    ? t(fresh ? (both ? 'machineDetailPage.projectFiles.withFresh' : 'machineDetailPage.projectFiles.intoFresh')
+      : (both ? 'machineDetailPage.projectFiles.withKept' : 'machineDetailPage.projectFiles.intoKept'), { name, machine })
+    : t(fresh ? 'machineDetailPage.isolation.outcome.fresh' : 'machineDetailPage.isolation.outcome.kept', { name, machine }),
+  props.onOverrideChange
+    ? {
+        label: t('machineDetailPage.isolation.outcome.runDirectlyOnce'),
+        onPress: () => props.onOverrideChange?.('directly'),
+      }
+    : null);
+}
+
+/** The meta line's mark: one step under the row mark, the size of the line's own glyphs. */
+const OUTCOME_MARK_SIZE = 14;
+
+/**
+ * The composer's outcome line anatomy (lab sbx-outcome): one quiet meta sentence under the composer saying what
+ * Send will do, with its mark and an optional link. Shared by the isolation outcome and bulk compose.
+ */
+export function OutcomeRow(
+  props: Readonly<{
+    testID: string;
+    text: React.ReactNode;
+    /** A control that reads as the sentence's first words (the Project files verb phrase). */
+    lead?: React.ReactNode;
+    glyph: IconName;
+    mark?: React.ReactNode;
+    warning?: boolean;
+    link: Readonly<{ label: string; onPress: () => void }> | null;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  return (
+    <View
+      testID={props.testID}
+      style={styles.row}
+      accessibilityLiveRegion="polite"
+    >
+      <View style={styles.mark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {props.mark ?? <Icon name={props.glyph} size={OUTCOME_MARK_SIZE}
+          color={props.warning ? theme.colors.state.warning.foreground : theme.colors.text.secondary} />}
+      </View>
+      {/* The mark keeps its column; the sentence wraps in its own column and the link keeps the line's end (lab
+          sbx-outcome: sentence left, action right, on a phone too), so a narrow field (a workflow's Machine) never
+          drops the sentence under a lone mark or the action onto a line of its own. */}
+      <View style={styles.body}>
+        <View style={styles.sentence}>
+          {props.lead}
+          {/* After a verb phrase the sentence keeps one line (lab sbx-outcome phone). Alone it wraps whole: a status
+              sentence (an offline Machine's) is never cut mid-sentence (WF-ACCEPT-1118B item 7). */}
+          <Text style={props.warning ? styles.warning : styles.text} {...(props.lead ? { numberOfLines: 1 } : {})}
+            {...(typeof props.text === 'string' ? { accessibilityLabel: props.text } : {})}>
+            {props.text}
+          </Text>
+        </View>
+        {props.link ? (
+          <View style={styles.link}>
+            <TextLinkButton
+              testID={`${props.testID}.link`}
+              label={props.link.label}
+              onPress={props.link.onPress}
+              tone="quiet"
+              size="meta"
+            />
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  slot: { minHeight: Typography.variant('meta').lineHeight + theme.space.s8 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    columnGap: theme.space.s8,
+    marginTop: theme.space.s8,
+  },
+  body: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    columnGap: theme.space.s8,
+  },
+  // The sentence takes what the link leaves and wraps; the link is one line (the shared link never wraps), so it
+  // keeps its words whole at the line's end.
+  sentence: {
+    flexShrink: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: theme.space.s8,
+    rowGap: theme.space.s2,
+  },
+  link: { flexShrink: 0 },
+  mark: { height: Typography.variant('meta').lineHeight, justifyContent: 'center' },
+  text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+  warning: {
+    ...Typography.variant('meta'),
+    color: theme.colors.state.warning.textForeground,
+  },
+}));

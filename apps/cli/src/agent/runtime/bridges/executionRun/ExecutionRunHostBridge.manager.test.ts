@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ExecutionRunPublicState } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,13 +45,19 @@ import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voi
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { configuration } from '@/configuration';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { createMutableApiSessionClientFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture, type MutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
@@ -64,7 +71,12 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { ReviewCommentCreateRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { TaskProfile } from '@/agent/executionRuns/profiles/task/TaskProfile';
+import { buildExecutionRunSessionPromptContext } from './ExecutionRunHostBridge';
 import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
+import { registerSessionTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 type TestRuntimeFactoryInput = Parameters<typeof import('./runtime/create').createExecutionRunRuntime>[0];
 type NativePromptRuntimeFactory = (opts: TestRuntimeFactoryInput) => ExecutionRunHostRuntime;
@@ -198,15 +210,18 @@ afterAll(async () => {
   }
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   runtimeFactoryRef.current = null;
   createExecutionRunRuntimeMock.mockClear();
   dispatchBridgeLifecycleHookEvent.mockClear();
+  await seedTestServerProfile({ id: configuration.activeServerId, homeId: 'srv_manager_fixture',
+    serverUrl: configuration.apiServerUrl });
   admitDefaultVoiceAccountFixture();
   // Review completion persists findings through the real service and signed
   // transport. Only Home's HTTP response and the installation key are fixtures.
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const path = new URL(String(url)).pathname;
+    if (path.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], String(url), body);
     if (path !== '/v1/reviews/comments') throw new Error(`Unexpected manager Account write: ${path}`);
     const { authorIntent, clientMutationId, eventEnvelope, ...input } = ReviewCommentCreateRequestV1Schema.parse(body);
     const comment = ReviewCommentV1Schema.parse({ ...input,
@@ -237,14 +252,12 @@ function admitDefaultVoiceAccountFixture() {
   // This HTTP boundary represents their ordinary, plain Account Sessions.
   const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
     if (!path.startsWith('/v2/sessions/')) throw new Error(`Unexpected manager Account read: ${path}`);
     const id = path.slice('/v2/sessions/'.length);
-    return { status: 200, data: { session: { id, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
-      archivedAt: null, encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
-      pendingCount: 0, pendingVersion: 0, share: null, dataEncryptionKey: null, metadata: '{}' } } };
+    return { status: 200, data: { session: createSessionRecordFixture({ id, encryptionMode: 'plain',
+      metadata: JSON.stringify(createTestMetadata({ machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd })) }) } };
   });
   restoreDefaultVoiceAccountHttp = () => http.mockRestore();
 }
@@ -259,32 +272,50 @@ afterEach(async () => {
   clearActiveAccountSettingsSnapshot();
 });
 
+const sharedLaunchSecret = {
+  resourceId: 'shared-key',
+  ownerAccountId: 'owner-account',
+  displayName: 'Shared key',
+  kind: 'apiKey',
+  encryptionMode: 'plain',
+  revision: 7,
+} as const;
+
 it.each([
   {
     name: 'missing',
     requestedRevision: 1,
     resources: [],
-    expectedCode: 'provider_binding_changed',
+    expectedCode: 'provider_secret_missing',
+    expectedReason: 'reference_forbidden',
+  },
+  {
+    name: 'withdrawn',
+    requestedRevision: 6,
+    resources: [{ ...sharedLaunchSecret, materialStatus: 'access_removed' as const, storedContent: null }],
+    expectedCode: 'provider_secret_missing',
+    expectedReason: 'reference_forbidden',
   },
   {
     name: 'stale',
     requestedRevision: 6,
     resources: [{
-      resourceId: 'shared-key',
-      ownerAccountId: 'owner-account',
-      displayName: 'Shared key',
-      kind: 'apiKey' as const,
-      encryptionMode: 'plain' as const,
-      revision: 7,
-      materialStatus: 'access_removed' as const,
-      storedContent: null,
+      ...sharedLaunchSecret,
+      materialStatus: 'ready' as const,
+      storedContent: sealSavedSecretResourceStoredContentV1({
+        resourceId: sharedLaunchSecret.resourceId,
+        mode: 'plain',
+        content: { v: 1, name: sharedLaunchSecret.displayName, kind: 'apiKey', value: 'fixture-value' },
+      }),
     }],
     expectedCode: 'provider_binding_changed',
+    expectedReason: 'reference_stale',
   },
 ])('rejects a $name launch secret reference before creating any Run effect', async ({
   requestedRevision,
   resources,
   expectedCode,
+  expectedReason,
 }) => {
   const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime());
   const sendAcp = vi.fn(async () => {});
@@ -325,7 +356,10 @@ it.each([
     },
   })).rejects.toMatchObject({
     code: expectedCode,
-    details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+    details: {
+      executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+      providerError: { code: expectedCode, savedSecretReason: expectedReason },
+    },
   });
 
   expect(createRuntime).not.toHaveBeenCalled();
@@ -372,7 +406,8 @@ it('denies a Run before effects when operation refresh observes a missed shared 
     },
   })).rejects.toMatchObject({
     code: 'provider_binding_changed',
-    details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
+    details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+      providerError: { code: 'provider_binding_changed', savedSecretReason: 'reference_stale' } },
   });
   expect(createRuntime).not.toHaveBeenCalled();
   expect((manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.size).toBe(0);
@@ -510,15 +545,73 @@ function createExecutionRunManager(
   });
 }
 
-it('refuses attached omission before Run effects when the applied parent is unavailable', async () => {
+it('stamps generated retained initial input with host admission that has a deterministic prompt envelope', async () => {
+  const host = createManagerParentHost();
+  let generatedAdmission: unknown;
+  let generatedText: string | undefined;
+  let preparedBudget: number | undefined;
+  const limit = 2_000;
+  const skillPrefix = 'skill 😀\n\n';
+  const profileCatalog = buildExecutionRunProfileCatalog();
+  const preparedTask = { ...TaskProfile, finalizeStartParams: async (input: Parameters<NonNullable<typeof TaskProfile.finalizeStartParams>>[0]) => {
+    preparedBudget = await input.resolveMaxInputUnicodeCharacters?.() ?? input.maxInputUnicodeCharacters;
+    return { instructions: input.request.instructions, intentInput: input.request.intentInput };
+  } };
+  const manager = createExecutionRunManager({
+    parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {},
+    createRuntime: () => ({ ...createTestExecutionRunHostRuntime(),
+      prepareInputBudget: async () => limit - Array.from(skillPrefix).length,
+      interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true } } }),
+    resolveExecutionRunProfileCatalog: () => ({
+      profileCatalog: { ...profileCatalog, builtInProfilesByIntent: new Map(profileCatalog.builtInProfilesByIntent).set('task', preparedTask) },
+      engineRegistry: defaultExecutionRunManagerEngineRegistry,
+    }),
+    sessionInteractionHost: { ...host, session: Object.assign(host.session, {
+      enqueueSessionUserMessageWithDisposition: async (input: Parameters<NonNullable<typeof host.session.enqueueSessionUserMessageWithDisposition>>[0]) => {
+        generatedAdmission = input.inputAdmission;
+        generatedText = input.text;
+        return { status: 'accepted' as const, localId: input.localId };
+      },
+    }) },
+  });
+  try {
+    const started = await manager.start({ sessionId: host.session.sessionId, intent: 'task',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }, instructions: 'Generated input.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' });
+    expect(generatedText).toBe('Generated input.');
+    expect(generatedAdmission).toMatchObject({ request: { producer: 'sessionAction', caller: { kind: 'host' } },
+      provenance: { kind: 'host', producer: 'sessionAction' } });
+    const admission = generatedAdmission as { request: unknown; provenance: unknown };
+    expect(SessionInputRequestV1Schema.parse(admission.request).producer).toBe('sessionAction');
+    const provenance = SessionMessageProvenanceV1Schema.parse(admission.provenance);
+    expect(renderSessionInputContextBlockV1({ provenance })).toContain('source_kind="sessionAction"');
+    const envelope = renderSessionInputContextPromptV1({
+      provenanceBlock: renderSessionInputContextBlockV1({ provenance }),
+      sessionRunContext: buildExecutionRunSessionPromptContext({ sessionId: host.session.sessionId, supportedReadActions: [] }),
+      transformedUserText: 'a',
+    });
+    expect(preparedBudget).toBe(limit - Array.from(skillPrefix).length - (Array.from(envelope).length - 1));
+    await manager.stop(started.runId);
+  } finally { await manager.dispose(); }
+});
+
+it.each([
+  { intent: 'agent' },
+  { intent: 'scm_diff_summary', modelId: 'chosen-model' },
+] as const)('refuses attached $intent before Run effects when the applied parent is unavailable', async choice => {
   const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime());
+  const resolveAccountSettings = vi.fn(async () => accountSettingsParse({}));
   const manager = createExecutionRunManager({
     parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
     sessionInteractionHost: createManagerParentHost('parent_session_1', { status: 'unavailable' }),
+    resolveAccountSettings,
   });
   try {
     await expect(manager.start({
-      sessionId: 'parent_session_1', intent: 'agent',
+      sessionId: 'parent_session_1', ...choice,
+      ...(choice.intent === 'scm_diff_summary' ? {
+        intentInput: { cwd: defaultExecutionRunManagerTestCwd, source: { kind: 'workingTree' }, outputs: ['summary'] },
+      } : {}),
       backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     })).rejects.toMatchObject({
@@ -526,6 +619,7 @@ it('refuses attached omission before Run effects when the applied parent is unav
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
     });
     expect(createRuntime).not.toHaveBeenCalled();
+    expect(resolveAccountSettings).not.toHaveBeenCalled();
   } finally {
     await manager.dispose();
   }
@@ -679,7 +773,7 @@ function createPromptRuntime(
     async open(request) {
       sessionId = request.sessionId;
       await opts.onProvisionRuntime?.(request.kind === 'resume' ? { resumeRuntimeId: request.providerSessionId } : {});
-      return externalSession;
+      return { ...externalSession, functionToolsDelivered: Boolean(request.functionTools?.length) };
     },
     executionRunContextV1: {
       async openConversation(request) {
@@ -1056,7 +1150,8 @@ describe('ExecutionRunManager (review intent)', () => {
       sessionId: 'parent-session', sidechainId: 'sidechain-a', intent: 'review',
     } as unknown as ExecutionRunState);
     internals.controllers.set('run-a', {
-      kind: 'backend', cancelled: false, pendingInputAcceptance: Promise.resolve('accepted'),
+      kind: 'backend', backend: createTestExecutionRunHostRuntime(),
+      cancelled: false, pendingInputAcceptance: Promise.resolve('accepted'),
       currentInputTurn: {
         turnId: 'turn-a', inputIds: ['input-a', 'input-b'], state: 'active',
       },
@@ -1067,7 +1162,7 @@ describe('ExecutionRunManager (review intent)', () => {
       localId: 'turn-a:task_complete',
       meta: { runtimeTurnId: 'turn-a' },
       provenance: { kind: 'non_dependent', source: 'external' } as const,
-      // This transcript-only fixture owns its OS publication lifetime; it does not provision a Run backend.
+      // This transcript-only fixture owns its publication lifetime without provisioning the fixture backend.
       admission: { signal: new AbortController().signal },
     };
     await target.enqueueUserTextMessageCommitted?.('Native child input', { ...opts, localId: 'child-user' });
@@ -1312,6 +1407,52 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(manager.get(started.runId)?.status, JSON.stringify(manager.get(started.runId)?.error)).toBe('succeeded');
   });
 
+  it('publishes transcript facts during a held turn without repeating Run state', async () => {
+    let finishTurn!: () => void;
+    const turn = new Promise<void>(resolve => { finishTurn = resolve; });
+    let beginTurn!: () => void;
+    const began = new Promise<void>(resolve => { beginTurn = resolve; });
+    const publication = vi.fn();
+    const facts: ACPMessageData[] = [];
+    const runtime = createTestExecutionRunHostRuntime({
+      onSendPrompt: async () => { beginTurn(); },
+      onWaitForTurnCompletion: () => turn,
+    });
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => runtime,
+      sendAcp: async (_provider, body) => { facts.push(body); },
+      onPublicStateUpdated: publication,
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Hold the turn', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response',
+      });
+      await began;
+      expect(manager.getPublic(started.runId)?.turnInFlight).toBe(true);
+      const initialPublications = publication.mock.calls.length;
+      for (const data of ['first output', 'second output']) {
+        const settled = manager.waitForRunStateChange(started.runId, AbortSignal.timeout(1000));
+        runtime.emitMessage({ type: 'terminal-output', data } as AgentMessage);
+        await vi.waitFor(() => expect(facts).toContainEqual(expect.objectContaining({ type: 'terminal-output', data })));
+        await settled;
+      }
+      expect(facts.filter(fact => (fact as { type: string }).type === 'terminal-output')).toHaveLength(2);
+      expect(publication.mock.calls.slice(initialPublications).map(([run]) => run.turnInFlight)).toEqual([true]);
+      runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Ok', findings: [] }) });
+      finishTurn();
+      await manager.waitForTerminal(started.runId);
+      expect(publication.mock.lastCall?.[0].status).toBe('succeeded');
+    } finally {
+      finishTurn();
+      await manager.dispose();
+    }
+  });
+
   it('forwards terminal output + file edits into the run sidechain transcript', async () => {
     const sent: Array<{ provider: string; body: unknown; meta?: Record<string, unknown> }> = [];
 
@@ -1464,11 +1605,47 @@ describe('ExecutionRunManager (review intent)', () => {
     const followUpRunId = String((followUp as any).result?.runId ?? '');
     expect(followUpRunId).not.toBe('');
     await manager.waitForTerminal(followUpRunId);
+    expect(manager.get(followUpRunId)?.status, JSON.stringify(manager.get(followUpRunId)?.error)).toBe('succeeded');
 
     expect(loadSessionCalls).toEqual([providerSessionId]);
     expect(prompts.at(-1)).toContain('Please clarify why this matters.');
     expect(manager.getStructuredMeta(followUpRunId)?.kind).toBe('review_follow_up.v1');
     expect((manager.getStructuredMeta(followUpRunId) as any)?.payload?.requestMarkdown).toBe('Please clarify why this matters.');
+  });
+
+  it('keeps a reviewer launch secret masked in its Run scope for every follow-up round that borrows its runtime', async () => {
+    // Each launch (start and resume) materializes this value, as the exec owner registers Project secrets.
+    const secret = 'review-launch-secret-value';
+    const prompts: string[] = [];
+    const runtime = createPromptRuntime((promptRuntime, _sessionId, prompt) => {
+      prompts.push(prompt);
+      promptRuntime.emitMessage(prompts.length === 1
+        ? { type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_secret' } } as AgentMessage
+        : { type: 'model-output', fullText: JSON.stringify({ answerMarkdown: `Round ${prompts.length} used ${secret}.`,
+          updatedFindings: [], questions: [], assumptions: [] }) });
+      if (prompts.length === 1) promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Initial.',
+        overviewMarkdown: 'Overview.', findings: [{ id: 'f1', title: 'Example', severity: 'low', category: 'style', summary: 'One.' }],
+        questions: [], assumptions: [] }) });
+    }, { resumeSupported: true, onProvisionRuntime: async () => { registerSessionTranscriptSecret(secret); } });
+    const manager = createExecutionRunManager({ parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
+      createRuntime: () => runtime, sendAcp: async () => {}, getNowMs: () => 1_700_000_000_000 });
+    // No hosted Session scope exists in this process, as in the daemon: the Run's own store is the only scope.
+    // (A detached Review also persists findings through Review records, which this fixture serves only for a Session.)
+    const started = await manager.start({ sessionId: 'parent_session_1', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }, instructions: 'Review this repo.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming' });
+    await manager.waitForTerminal(started.runId);
+    expect(manager.get(started.runId)?.status, JSON.stringify(manager.get(started.runId)?.error)).toBe('succeeded');
+    for (const round of [1, 2]) {
+      const followUp = await manager.applyAction(started.runId, { actionId: 'review.follow_up',
+        input: { findingIds: ['f1'], messageMarkdown: `Round ${round}?` } });
+      expect(followUp.ok, JSON.stringify(followUp)).toBe(true);
+      const childId = String((followUp as { result?: { runId?: string } }).result?.runId ?? '');
+      await manager.waitForTerminal(childId);
+      const stored = JSON.stringify([manager.get(childId), manager.getStructuredMeta(childId)]);
+      expect(stored, `round ${round}`).not.toContain(secret);
+      expect(stored, `round ${round}`).toContain(TRANSCRIPT_SECRET_REDACTED);
+    }
   });
 
   it('refuses review follow-up while running and after cancellation', async () => {
@@ -2506,7 +2683,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
-  it('retains a provider-undelivered permission response target for replay', async () => {
+  it('keeps a provider-undelivered permission request pending until a retry is delivered', async () => {
     let agentState: AgentState = {
       requests: Object.create(null),
       completedRequests: Object.create(null),
@@ -2521,10 +2698,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       },
       logPrefix: '[ExecutionRunPermissionUndeliveredTest]',
     });
-    const providerDelivery = vi.fn(async () => ({
-      delivered: false as const,
-      reason: 'unknown_request' as const,
-    }));
+    const providerDelivery = vi.fn()
+      .mockResolvedValueOnce({ delivered: false, reason: 'unknown_request' })
+      .mockResolvedValueOnce({ delivered: true });
     const sendAcp = vi.fn(async (_provider: unknown, _body: ACPMessageData) => {});
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
@@ -2578,16 +2754,19 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         responseTarget,
       });
 
-      await expect(permissionStore.completeRequest({
-        requestId,
-        status: 'approved',
-        decision: 'approved',
-      })).resolves.toBe(true);
-
-      await vi.waitFor(() => expect(providerDelivery).toHaveBeenCalledOnce());
-      expect(permissionStore.readCompletedResponseTarget(requestId)).toMatchObject({ responseTarget });
+      const answer = { requestId, status: 'approved', decision: 'approved' } as const;
+      await expect(permissionStore.completeRequest(answer)).resolves.toBe(false);
+      expect(providerDelivery).toHaveBeenCalledExactlyOnceWith(providerRequestId, true);
+      expect(permissionStore.readOutstandingRequest(requestId)).toMatchObject({ responseTarget });
+      expect(agentState.completedRequests?.[requestId]).toBeUndefined();
       expect(manager.get(run.runId)?.status).toBe('running');
       expect(sendAcp.mock.calls.some(([, body]) => body.type === 'permission-response')).toBe(false);
+
+      await expect(permissionStore.completeRequest(answer)).resolves.toBe(true);
+      expect(permissionStore.readOutstandingRequest(requestId)).toBeNull();
+      expect(agentState.completedRequests?.[requestId]).toMatchObject({ status: 'approved' });
+      expect(permissionStore.readCompletedResponseTarget(requestId)).toBeNull();
+      expect(providerDelivery).toHaveBeenCalledTimes(2);
     } finally {
       await manager.dispose();
     }
@@ -2608,7 +2787,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         sessionId: 'parent_session_1',
         intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
-        instructions: 'first',
+        instructions: '',
         permissionMode: 'default',
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
@@ -2620,6 +2799,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       };
       const retired = internals.controllers.get(started.runId);
       if (!retired || retired.kind !== 'backend') throw new Error('expected backend controller');
+      await retired.provisioningPromise;
+      expect(manager.get(started.runId)?.status).toBe('running');
       const respondToPermission = vi.fn()
         .mockResolvedValueOnce({ delivered: false as const, reason: 'unknown_request' as const })
         .mockResolvedValue({ delivered: true as const });
@@ -2642,7 +2823,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
           backendId: run.backendId,
           runtimeKind: 'acp',
           providerRequestId: 'provider-request-reused',
-          controllerOccurrenceId: 'occurrence-retired',
+          controllerOccurrenceId: retired.controllerOccurrenceId,
         } as never,
       })).resolves.toMatchObject({
         ok: false,
@@ -2668,6 +2849,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       })).resolves.toMatchObject({
         ok: false,
         errorCode: 'execution_run_permission_not_delivered',
+        delivery: { delivered: false, reason: 'unknown_request' },
       });
       expect(sendAcp).not.toHaveBeenCalled();
 
@@ -3246,12 +3428,14 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
-  it('surfaces transcript persistence in public state for voice_agent runs', async () => {
+  it('publishes one ready Voice Run with both the transcript and the resume handle', async () => {
+    const publicStates: ExecutionRunPublicState[] = [];
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
       cwd: process.cwd(),
-      createRuntime: () => createPromptEchoRuntime(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
       sendAcp: async () => {},
+      onPublicStateUpdated: run => publicStates.push(run),
       getNowMs: () => 1_700_000_000_000,
     });
 
@@ -3268,10 +3452,134 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       transcript: { persistenceMode: 'persistent', epoch: 3 },
     });
 
-    expect((manager.getPublic(started.runId) as any)?.transcript).toMatchObject({
-      persistenceMode: 'persistent',
-      epoch: 3,
+    const publications = publicStates.filter(run => run.runId === started.runId);
+    expect(publications).toContainEqual(expect.objectContaining({ status: 'running', turnInFlight: true }));
+    const ready = publications.filter(run => run.lifecycle?.state === 'current' && run.turnInFlight === false);
+    expect(ready).toEqual([expect.objectContaining({
+      transcript: { persistenceMode: 'persistent', epoch: 3 },
+      resumeHandle: expect.objectContaining({ kind: 'provider_session.v1', providerSessionId: expect.any(String) }),
+    })]);
+    expect(ready[0]).toEqual(manager.getPublic(started.runId));
+    expect(started.voiceReady).toEqual({ resumeHandle: ready[0]?.resumeHandle });
+  });
+
+  it('consults Home report policy only for Runs that may report to the parent', async () => {
+    const unavailable = Object.assign(new Error('Home report policy is unavailable'), { code: 'execution_run_not_allowed' });
+    const resolveRunReportPolicy = vi.fn(async () => { throw unavailable; });
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+      resolveRunReportPolicy,
+      getNowMs: () => 1_700_000_000_000,
     });
+    const request = {
+      sessionId: 'parent_session_1',
+      intent: 'voice_agent',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+      permissionMode: 'read_only',
+      retentionPolicy: 'resumable',
+      runClass: 'long_lived',
+      ioMode: 'streaming',
+      chatModelId: 'chat',
+      commitModelId: 'commit',
+    } as const;
+    try {
+      await expect(manager.start(request)).resolves.toMatchObject({ runId: expect.any(String) });
+      expect(resolveRunReportPolicy).not.toHaveBeenCalled();
+      await expect(manager.start({ ...request, notifyParentOnCompletion: true })).rejects.toMatchObject({
+        code: 'execution_run_not_allowed',
+      });
+      expect(resolveRunReportPolicy).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('returns Voice readiness only to the exact admitted present-user Start', async () => {
+    const sessionId = 'parent_session_1';
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+    });
+    const { executionRunStart } = createExecutionRunRpcActionDeps({
+      manager,
+      context: { sessionId, cwd: process.cwd(), getServerFeaturesSnapshot: () => ({ status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }),
+      }) },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const invocation = { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' } as const;
+    const request = {
+      intent: 'voice_agent',
+      backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }),
+      instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      chatModelId: 'chat', commitModelId: 'commit', transcript: { persistenceMode: 'persistent', epoch: 3 },
+      actionInvocation: invocation,
+    } as const;
+    const context = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    try {
+      // Exercise the already-verified private RPC boundary with and without the exact signed Action scope.
+      for (const actionId of ['execution.run.start', 'execution.run.ensure', undefined] as const) {
+        const authorization = actionId ? ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1, token: 'verified-private-rpc-fixture', binding: { serverIdentityId: 'home', accountId: 'alice', custodianAccountId: 'alice',
+            authentication: { kind: 'account', tokenEpoch: 0 }, installationId: 'installation', machineId: 'machine', actionId,
+            requestId: `voice-${actionId}`, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } },
+        }) : undefined;
+        const started = await executionRunStart!(sessionId, request, { ...context, externalActionExecutionAuthorization: authorization });
+        expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+        if (!started || typeof started !== 'object' || !('runId' in started) || typeof started.runId !== 'string') {
+          throw new Error('Missing started Run');
+        }
+        const live = manager.getPublic(started.runId);
+        expect(live?.resumeHandle).toMatchObject({ kind: 'provider_session.v1' });
+        if (actionId === 'execution.run.start') expect(started).toMatchObject({ voiceReady: { resumeHandle: live?.resumeHandle } });
+        else expect(started).not.toHaveProperty('voiceReady');
+        await manager.stop(started.runId);
+      }
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('publishes the ready ephemeral Voice Run from its existing retained checkpoint', async () => {
+    let readinessCheckpoint: ReturnType<typeof readRetainedExecutionRunRecord> | undefined;
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+      onPublicStateUpdated: run => {
+        if (run.lifecycle?.state === 'current' && run.turnInFlight === false) {
+          readinessCheckpoint ??= readRetainedExecutionRunRecord(run.runId);
+        }
+      },
+      getNowMs: () => 1_700_000_000_000,
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1',
+        intent: 'voice_agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral',
+        runClass: 'long_lived',
+        ioMode: 'streaming',
+        chatModelId: 'chat',
+        commitModelId: 'commit',
+        transcript: { persistenceMode: 'ephemeral', epoch: 4 },
+      });
+      expect((await readinessCheckpoint)?.state).toMatchObject({
+        runId: started.runId,
+        voiceAgentConfig: { transcript: { persistenceMode: 'ephemeral', epoch: 4 } },
+      });
+    } finally {
+      await manager.dispose();
+    }
   });
 
   it('applies voice_agent prepareStartParams before starting replay-backed runs', async () => {
@@ -3418,7 +3726,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         ioMode: 'streaming',
       });
 
-      await expect(manager.stop(started.runId)).resolves.toEqual({ ok: true });
+      await expect(manager.stop(started.runId)).resolves.toEqual({ ok: true, status: 'cancelled' });
       await disposalStartedPromise;
       const resume = manager.ensure(started.runId, { resume: true });
 
@@ -3559,7 +3867,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
 
       const resume = manager.ensure(started.runId, { resume: true });
       await resumeProvisionStartedPromise;
-      await expect(manager.stop(started.runId)).resolves.toEqual({ ok: true });
+      await expect(manager.stop(started.runId)).resolves.toEqual({ ok: true, status: 'cancelled' });
       const updatesAfterStop = publicStates.length;
       releaseResumeProvision();
 
@@ -3602,10 +3910,12 @@ describe('ExecutionRunManager (long-lived runs)', () => {
 
       expect(manager.get(started.runId)?.status).toBe('running');
 
+      nowMs = 59_999;
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(manager.get(started.runId)?.status).toBe('running');
+
       nowMs = 60_001;
-      await vi.advanceTimersByTimeAsync(30_000);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2);
 
       expect(manager.get(started.runId)?.status).toBe('cancelled');
       expect(manager.getPublic(started.runId)).toMatchObject({
@@ -3657,6 +3967,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     });
     // Selected Artifact headers use the narrow batch read; bodies are still ordinary GETs.
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (new URL(String(url)).pathname.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse([], String(url), body);
       if (new URL(String(url)).pathname !== '/v1/artifacts/read') throw new Error(`Unexpected Account write: ${String(url)}`);
       const input = ArtifactReadHeadersBatchInputV1Schema.parse(body);
       return { status: 200, data: ArtifactReadHeadersBatchResponseV1Schema.parse({ projection: 'headers',
@@ -3666,8 +3977,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       const address = new URL(String(url));
       expect(new URL(normalizeServerHttpBaseUrl(String(url))).origin).toBe(new URL(normalizeServerHttpBaseUrl(serverUrl)).origin);
       const path = address.pathname;
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       if (path === '/v1/artifacts') return { status: 200, data: ['rpc-account-doc', 'rpc-profile-doc', 'rpc-session-doc'].map(id => artifactHeader(id)) };
       if (path.startsWith('/v2/sessions/')) {
@@ -3677,9 +3987,9 @@ describe('ExecutionRunManager (long-lived runs)', () => {
             transcriptMode: 'synthetic', targetSessionId: 'rpc-target', updatedAt: 1 } }
           : id === 'rpc-target' ? { profileId: 'rpc-target-profile', work: { promptStack: [entry('rpc-session-doc')] } }
             : (() => { throw new Error(`Unexpected target: ${id}`); })();
-        return { status: 200, data: { session: { id, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
-          archivedAt: null, encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
-          pendingCount: 0, pendingVersion: 0, share: null, dataEncryptionKey: null, metadata: JSON.stringify(metadata) } } };
+        return { status: 200, data: { session: createSessionRecordFixture({ id, encryptionMode: 'plain',
+          metadata: JSON.stringify(createTestMetadata({ machineId: 'manager-fixture-machine',
+            path: defaultExecutionRunManagerTestCwd, ...metadata })) }) } };
       }
       if (path.startsWith('/v1/artifacts/')) {
         const id = path.slice('/v1/artifacts/'.length);
@@ -3741,17 +4051,17 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     const hidden = buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true });
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 0,
-        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       const id = path.slice('/v2/sessions/'.length);
       const metadata = id === 'history-session' ? { ...hidden, profileId: 'wrong-history-profile', voiceConversationBindingV1: {
         v: 1, adapterId: 'local', controlSessionId: 'voice-global', transcriptMode: 'synthetic', targetSessionId: 'attached-target', updatedAt: 1,
       } } : id === 'attached-target' ? { work: { promptStack: [{ id: 'target-doc', enabled: true,
         ref: { kind: 'doc', artifactId: 'target-doc' }, placement: 'system_append', required: true }] } }
         : (() => { throw new Error(`Unexpected qualified Voice Session: ${path}`); })();
-      return { status: 200, data: { session: { id, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
-        archivedAt: null, encryptionMode: 'plain', metadataVersion: 0, agentState: null, agentStateVersion: 0,
-        pendingCount: 0, pendingVersion: 0, share: null, dataEncryptionKey: null, metadata: JSON.stringify(metadata) } } };
+      return { status: 200, data: { session: createSessionRecordFixture({ id, encryptionMode: 'plain',
+        metadata: JSON.stringify(createTestMetadata({ machineId: 'manager-fixture-machine',
+          path: defaultExecutionRunManagerTestCwd, ...metadata })) }) } };
     });
     const manager = createExecutionRunManager({ parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(),
       sendAcp: async () => {}, createRuntime: () => createPromptRuntime((runtime, _id, prompt) => {
@@ -3927,7 +4237,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     let entered = false;
     let disposed = false;
     let sequence = 0;
-    const externalRuntime: AgentRuntime = { sessions: { async open() { return {
+    const externalRuntime: AgentRuntime = { sessions: { async open(request) { return {
+      functionToolsDelivered: Boolean(request.functionTools?.length),
       watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
       async send(request) {
         listener?.({ kind: 'input-accepted', sessionId: 'session-parent', sequence: sequence++, emittedAtMs: 1,
@@ -3981,7 +4292,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         .toMatchObject({ status: 'failed', error: { code: 'VOICE_AGENT_START_FAILED' } });
       expect(disposed).toBe(true);
       expect(rpc.getInFlightRequestCount()).toBe(0);
-      expect(captured.manager?.listPublicForRequest({}, sessionId).some(run => run.status === 'running')).toBe(false);
+      expect(captured.manager?.listPublicForRequest({}, sessionId)?.some(run => run.status === 'running')).toBe(false);
     } finally {
       await native?.dispose();
       await captured.manager?.dispose();

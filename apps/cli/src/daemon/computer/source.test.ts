@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ComputerControlStatusResponseV1Schema, type MachineLiveStreamFrameV1 } from '@happier-dev/protocol';
-import { native, target, captureResult } from './driver/nativeComputerBoundary.testkit';
+import { ComputerActionResultV1Schema, ComputerControlStatusResponseV1Schema, type MachineLiveStreamFrameV1 } from '@happier-dev/protocol';
+import { backgroundTextRefusalResult, native, target, captureResult } from './driver/nativeComputerBoundary.testkit';
 import { createComputerCaptureSource } from './source';
 
 // Source, driver, native codec and input recovery stay real beneath the shared stdio boundary.
@@ -18,6 +18,134 @@ function deferred<T>() {
 }
 
 describe.skipIf(process.platform !== 'linux')('computer source status projection', () => {
+  it('grounds viewer clicks without collecting a discarded accessibility tree', async () => {
+    native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation()
+      : { structuredContent: { effect: 'unverifiable' } });
+    const source = createComputerCaptureSource({ sessionId: 'viewer-vision', target, executablePath: '/managed/cua-driver' });
+    const stream = await source.adapter.start({ streamId: 'vision', streamFamily: 'screen', sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId: 'vision', streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0, offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }), emitReceipt: () => {} });
+    if (!stream.ok) throw new Error(stream.reasonCode);
+    try {
+      stream.session.applySidebandControl?.({ v: 1, streamId: 'vision', sourceId: source.sourceId, eventId: 'click', kind: 'tap', x: 0.5, y: 0.5 });
+      await vi.waitFor(() => expect(native.tools.some(tool => tool.name === 'click')).toBe(true));
+      expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_accessibility_tree === true)).toHaveLength(0);
+      const agentCapture = await source.observe();
+      expect(agentCapture.accessibility.nodes).toHaveLength(1);
+      expect(native.tools.filter(tool => tool.name === 'get_window_state' && tool.arguments.include_accessibility_tree === true)).toHaveLength(1);
+    } finally { await stream.session.stop(); await source.close(); }
+  });
+  it.each(['first', 'subsequent'] as const)('preserves safe native capture refusals and hides unknown errors on the %s frame', async phase => {
+    for (const failure of ['capture_permission_denied', 'capture_permission_unknown', 'target_mismatch', 'target_not_found', 'capture_unavailable', 'driver_unavailable', 'driver_result_invalid', 'unknown-code', 'exception']) {
+      let failCapture = phase === 'first';
+      native.call.mockImplementation(async ({ name }) => {
+        if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
+        if (!failCapture) return observation();
+        if (failure === 'exception') throw new Error('private native exception');
+        return { isError: true, structuredContent: { code: failure, detail: 'private native detail' } };
+      });
+      const source = createComputerCaptureSource({ sessionId: 'capture-refusal', target, executablePath: '/managed/cua-driver' });
+      const receipt = deferred<string>();
+      // The real stdio codec classifies a lost native reply as driver_unavailable.
+      const expected = failure === 'unknown-code' ? 'capture_source_unavailable'
+        : failure === 'exception' ? 'driver_unavailable' : failure;
+      const stream = await source.adapter.start({ streamId: 'capture-refusal', streamFamily: 'screen', sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+        startRequest: { v: 1, streamId: 'capture-refusal', streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+          routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+        startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0, offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }),
+        emitReceipt(value) { if (value.reasonCode) receipt.resolve(value.reasonCode); } });
+      try {
+        if (phase === 'first') expect(stream).toMatchObject({ ok: false, reasonCode: expected });
+        else {
+          if (!stream.ok) throw new Error(stream.reasonCode);
+          failCapture = true;
+          stream.session.applySidebandControl?.({ v: 1, streamId: 'capture-refusal', sourceId: source.sourceId,
+            eventId: 'next-frame', kind: 'request_keyframe' });
+          expect(await receipt.promise).toBe(expected);
+        }
+      } finally {
+        if (stream.ok) await stream.session.stop();
+        await source.close();
+      }
+    }
+  });
+  it.each(['native', 'transport'] as const)('retains a native text refusal cause only when available for an interrupted agent action: %s', async failure => {
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'get_window_state') return observation();
+      if (failure === 'transport') throw new Error('Lost native acknowledgement');
+      return backgroundTextRefusalResult();
+    });
+    const source = createComputerCaptureSource({ sessionId: 'agent-text-refusal', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const result = ComputerActionResultV1Schema.parse(await source.input(capture.captureId, { kind: 'type', text: 'a' }, 'agent'));
+      expect(result).toMatchObject({ status: 'interrupted', completion: 'unknown' });
+      if (failure === 'native') expect(result).toHaveProperty('code', 'background_unavailable');
+      else expect(result).not.toHaveProperty('code');
+      expect(source.status()).toMatchObject({ uncertain: true });
+    } finally { await source.close(); }
+  });
+  it('retains a native text refusal cause in the human receipt without allowing later input', async () => {
+    native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation() : backgroundTextRefusalResult());
+    const source = createComputerCaptureSource({ sessionId: 'viewer-text-refusal', target, executablePath: '/managed/cua-driver' });
+    const first = deferred<string>();
+    const later = deferred<string>();
+    const failures: string[] = [];
+    const stream = await source.adapter.start({ streamId: 'text-refusal', streamFamily: 'screen', sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId: 'text-refusal', streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0, offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }),
+      emitReceipt(receipt) {
+        if (!receipt.reasonCode) return;
+        failures.push(receipt.reasonCode);
+        (failures.length === 1 ? first : later).resolve(receipt.reasonCode);
+      } });
+    if (!stream.ok) throw new Error(stream.reasonCode);
+    try {
+      await source.observe();
+      expect(stream.session.applySidebandControl?.({ v: 1, streamId: 'text-refusal', sourceId: source.sourceId,
+        eventId: 'text', kind: 'keyboard_text', text: 'a' })).toEqual({ ok: true });
+      expect(await first.promise).toBe('background_unavailable');
+      expect(source.status()).toMatchObject({ controller: 'human', uncertain: true });
+      expect(stream.session.applySidebandControl?.({ v: 1, streamId: 'text-refusal', sourceId: source.sourceId,
+        eventId: 'later-key', kind: 'keyboard_key', key: 'Return' })).toEqual({ ok: true });
+      expect(await later.promise).toBe('human_input_interruption_uncertain');
+      expect(native.tools.filter(tool => tool.name === 'press_key')).toEqual([]);
+    } finally { await stream.session.stop(); await source.close(); }
+  });
+  it('preserves viewer key modifiers through the real source and pinned native driver', async () => {
+    native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation()
+      : name === 'check_permissions' ? { structuredContent: { x11: true, xsend_event: true } }
+        : { structuredContent: { effect: 'unverifiable' } });
+    const source = createComputerCaptureSource({ sessionId: 'viewer-modifiers', target, executablePath: '/managed/cua-driver' });
+    const stream = await source.adapter.start({ streamId: 'modifiers', streamFamily: 'screen', sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId: 'modifiers', streamFamily: 'screen', sourceId: source.sourceId, codecId: 'image.frame.v1',
+        routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0, offerFrame: () => ({ ok: true }), applyControl: () => ({ ok: true }), emitReceipt: () => {} });
+    if (!stream.ok) throw new Error(stream.reasonCode);
+    try {
+      await source.interrupt();
+      stream.session.applySidebandControl?.({ v: 1, streamId: 'modifiers', sourceId: source.sourceId, eventId: 'key', kind: 'keyboard_key', key: 'Tab', modifiers: ['control', 'shift'] });
+      await vi.waitFor(() => expect(native.tools.find(tool => tool.name === 'press_key')?.arguments)
+        .toMatchObject({ key: 'Tab', modifiers: ['control', 'shift'] }));
+    } finally { await stream.session.stop(); await source.close(); }
+  });
+  it('binds an element snapshot to its immutable provider and refuses another snapshot before native input', async () => {
+    native.call.mockImplementation(async ({ name }) => name === 'get_window_state' ? observation()
+      : { structuredContent: { x11: true, xsend_event: true } });
+    const source = createComputerCaptureSource({ sessionId: 'provider-snapshot', target, provider: 'cua', executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      expect(source.provider).toBe('cua');
+      expect(capture).toMatchObject({ provider: 'cua' });
+      const workBefore = native.tools.length;
+      expect(await source.input('another-provider-capture', { kind: 'element', elementId: '0', action: 'click' }, 'agent'))
+        .toMatchObject({ status: 'failed', code: 'computer_element_stale', provider: 'cua' });
+      expect(native.tools.slice(workBefore)).toEqual([]);
+    } finally { await source.close(); }
+  });
+
   it('keeps retired status readable without starting a native process or claiming fresh grants', async () => {
     native.call.mockResolvedValue({ structuredContent: { x11: true, xsend_event: true } });
     const source = createComputerCaptureSource({ sessionId: 'retired-status', target, executablePath: '/managed/cua-driver' });
@@ -68,7 +196,7 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       if (name === 'get_window_state') {
         const result = observation();
         // Moving after the fresh viewer observation refuses before the physical effect.
-        if (kind === 'stale' && args.include_screenshot === false) result.structuredContent.window_bounds.x = 1;
+        if (kind === 'stale' && args.display_only === true) result.structuredContent.window_bounds.x = 1;
         return result;
       }
       if (name === 'click') { physicalInputs += 1; throw new Error('Lost native acknowledgement'); }

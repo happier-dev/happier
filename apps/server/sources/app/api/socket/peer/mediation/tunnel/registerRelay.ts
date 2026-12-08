@@ -1,4 +1,3 @@
-import { decodePeerApplicationEncryptedFrameV1 } from '@happier-dev/protocol/machines/peer/mediation/peerApplicationEncryptionV1';
 import { decodePeerTcpTunnelBinaryFrameV2, encodePeerTcpTunnelBinaryFrameV2, type PeerTcpTunnelBinaryFrameHeaderV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v2';
 import { PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2, type PeerTcpTunnelEncoding } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, PeerTcpTunnelRelayEnvelopeSchema, PeerTcpTunnelRelayEnvelopeV1Schema, type PeerTcpTunnelRelayBinaryEnvelopeV2, type PeerTcpTunnelRelayEnvelope, type PeerTcpTunnelRelayEnvelopeV1, type PeerTcpTunnelRelayParticipantV1 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
@@ -7,8 +6,9 @@ import { isLiteralLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@h
 import { verifyPeerTcpTunnelRelayAuthorizationV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorization';
 import { type PeerTcpTunnelRelayAuthorizationPayloadV2, type PeerTcpTunnelRelayAuthorizationTrustRootV1 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorizationSchemas';
 
-import { getSocketRooms } from '../../../../socketRooms';
+import { getProtectedSocketRooms, getSocketRooms } from '../../../../socketRooms';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
+import { eventRouter } from '@/app/events/eventRouter';
 import { log } from '@/utils/logging/log';
 import { resolvePeerTcpTunnelRelayCaps, type PeerTcpTunnelRelayCaps } from './relayCaps';
 import {
@@ -47,7 +47,6 @@ type RelayMeteringCaps = Readonly<{
 type AuthorizedRelayState = Readonly<{
     flowKind: PeerTcpTunnelRelayAuthorizationPayloadV2['flowKind'];
     meteringCaps: RelayMeteringCaps;
-    installationId?: string;
 }>;
 
 const registeredSockets = new WeakSet<object>();
@@ -57,10 +56,6 @@ const authorizedTunnelKeys = new Set<TunnelKey>();
 const bytesByTunnelKey = new Map<TunnelKey, Readonly<{ in: number; out: number }>>();
 const encodingByTunnelKey = new Map<TunnelKey, PeerTcpTunnelEncoding>();
 const authorizationStateByTunnelKey = new Map<TunnelKey, AuthorizedRelayState>();
-const voiceApplicationProtectionByTunnelKey = new Map<TunnelKey, {
-    encryptedApplicationFrames: number;
-    unprotectedApplicationFrames: number;
-}>();
 const observabilityIdentityByTunnelKey = new Map<TunnelKey, {
     tunnelId: string;
     machineId?: string;
@@ -108,7 +103,7 @@ function participantRoom(input: Readonly<{
         const tunnelUserSocketId = userSocketIdByTunnelKey.get(tunnelKey);
         if (tunnelUserSocketId) return tunnelUserSocketId;
     }
-    return getSocketRooms({
+    return getProtectedSocketRooms({
         userId,
         clientType: 'user-scoped',
     })[0] ?? `user:${userId}`;
@@ -126,7 +121,6 @@ function participantMachineId(envelope: PeerTcpTunnelRelayEnvelope): string | un
 
 function validateOpenFramePolicy(input: Readonly<{
     envelope: PeerTcpTunnelRelayEnvelopeV1;
-    caps: PeerTcpTunnelRelayCaps;
 }>): string | null {
     const frame = input.envelope.frame;
     if (frame.kind !== 'open') return null;
@@ -138,8 +132,8 @@ function validateOpenFramePolicy(input: Readonly<{
         return frame.open.destination === undefined ? null : 'destination_host_not_allowed';
     }
     if (!frame.open.destination || !isLiteralLoopbackHostname(frame.open.destination.host)) return 'destination_host_not_allowed';
-    if (frame.open.relayAuthorization?.payload.flowKind !== 'voice_media'
-        && !input.caps.allowedPorts.includes(frame.open.destination.port)) return 'destination_port_not_allowed';
+    // Destination admission belongs to grant minting. The signed destination is
+    // verified below; replaying the operator list here would reject admitted Services.
     return null;
 }
 
@@ -500,7 +494,6 @@ function clearTunnelState(tunnelKey: TunnelKey): void {
     tunnelLastActivityAtByKey.delete(tunnelKey);
     encodingByTunnelKey.delete(tunnelKey);
     authorizationStateByTunnelKey.delete(tunnelKey);
-    voiceApplicationProtectionByTunnelKey.delete(tunnelKey);
     observabilityIdentityByTunnelKey.delete(tunnelKey);
     userSocketIdByTunnelKey.delete(tunnelKey);
     substreamsByTunnelKey.delete(tunnelKey);
@@ -525,7 +518,8 @@ function applyBinarySubstreamCaps(input: Readonly<{
         || (input.allowDataFirst && input.header.kind === 'data' && !active.has(substreamId));
     if (admitsSubstream) {
         if (active.has(substreamId)) return 'frame_invalid';
-        if (active.size >= input.caps.substreams.maxConcurrentSubstreams) return 'relay_cap_exceeded';
+        if (input.caps.substreams.maxConcurrentSubstreams !== undefined
+            && active.size >= input.caps.substreams.maxConcurrentSubstreams) return 'relay_cap_exceeded';
         active.add(substreamId);
     } else if (!active.has(substreamId)) {
         return 'frame_invalid';
@@ -603,8 +597,6 @@ export function registerPeerTcpTunnelRelaySocketHandler(
 
     const caps = resolvePeerTcpTunnelRelayCaps(ctx);
     const readMachineAdmission = ctx.readMachineAdmission ?? ((machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }));
-    const pendingCurrentnessByTunnelKey = new Map<TunnelKey, Promise<string | null>>();
-    const currentnessTailByTunnelKey = new Map<TunnelKey, Promise<string | null>>();
     async function readCurrentInstallation(machineId: string, expectedInstallationId?: string, tunnelId?: string): Promise<string | null> {
         const startedAt = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? performance.now() : null;
         let installationId: string | null = null;
@@ -631,22 +623,6 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                 }, '[peer-relay-machine-read]'); } catch { /* Diagnostic only. */ }
             }
         }
-    }
-    async function readOrderedCurrentInstallation(tunnelKey: TunnelKey, machineId: string, expectedInstallationId?: string): Promise<string | null> {
-        const pending = pendingCurrentnessByTunnelKey.get(tunnelKey);
-        if (pending) return await pending;
-        const previous = currentnessTailByTunnelKey.get(tunnelKey);
-        const current = (previous ?? Promise.resolve()).then(() => {
-            // All members of this batch arrived before its fresh read began.
-            // Arrivals during that read queue the next read; no completed or
-            // already-running admission result can authorize a later frame.
-            pendingCurrentnessByTunnelKey.delete(tunnelKey);
-            return readCurrentInstallation(machineId, expectedInstallationId, observabilityIdentityByTunnelKey.get(tunnelKey)?.tunnelId);
-        });
-        pendingCurrentnessByTunnelKey.set(tunnelKey, current);
-        currentnessTailByTunnelKey.set(tunnelKey, current);
-        try { return await current; }
-        finally { if (currentnessTailByTunnelKey.get(tunnelKey) === current) currentnessTailByTunnelKey.delete(tunnelKey); }
     }
     const isServerRoutedFlowEnabled = (
         flowKind: PeerTcpTunnelRelayAuthorizationPayloadV2['flowKind'],
@@ -776,7 +752,6 @@ export function registerPeerTcpTunnelRelaySocketHandler(
         const bytes = bytesByTunnelKey.get(input.tunnelKey);
         const carrierEncoding = encodingByTunnelKey.get(input.tunnelKey);
         const signedFlowKind = authorizationStateByTunnelKey.get(input.tunnelKey)?.flowKind;
-        const voiceProtection = voiceApplicationProtectionByTunnelKey.get(input.tunnelKey);
         clearTunnelState(input.tunnelKey);
         emitObservability({
             ...(input.envelope ? { envelope: input.envelope } : {}),
@@ -789,13 +764,6 @@ export function registerPeerTcpTunnelRelaySocketHandler(
             metadata: {
                 ...(carrierEncoding ? { carrierEncoding } : {}),
                 ...(signedFlowKind ? { signedFlowKind } : {}),
-                ...(voiceProtection ? {
-                    encryptedApplicationFrames: voiceProtection.encryptedApplicationFrames,
-                    unprotectedApplicationFrames: voiceProtection.unprotectedApplicationFrames,
-                    allApplicationFramesEncrypted:
-                        voiceProtection.encryptedApplicationFrames > 0
-                        && voiceProtection.unprotectedApplicationFrames === 0,
-                } : {}),
                 cleanupSettled: true,
             },
         });
@@ -832,6 +800,7 @@ export function registerPeerTcpTunnelRelaySocketHandler(
     }
 
     type PendingOpen = {
+        machineId: string;
         ready: Promise<void>;
         resolveReady(): void;
         cancelledReason: 'relay_cap_exceeded' | 'relay_socket_disconnected' | 'route_unavailable' | null;
@@ -839,6 +808,32 @@ export function registerPeerTcpTunnelRelaySocketHandler(
     };
     const pendingOpenByTunnelKey = new Map<TunnelKey, PendingOpen>();
     let ownerSocketDisconnected = false;
+
+    // A tunnel is admitted once at OPEN; relayed frames consume that admission.
+    // The Machine owners (revoke, replacement, installation change, Account erase)
+    // publish the withdrawal after commit, locally and cluster-wide. An admission
+    // still reading is refused at its post-read check; an open tunnel closes now.
+    const releaseMachineAccessLoss = eventRouter.onMachineAccessLoss((loss) => {
+        if (loss.accountId !== userId) return;
+        for (const pending of pendingOpenByTunnelKey.values()) {
+            if (pending.machineId === loss.machineId) pending.cancelledReason ??= 'route_unavailable';
+        }
+        for (const tunnelKey of [...socketTunnelKeys]) {
+            const identity = observabilityIdentityByTunnelKey.get(tunnelKey);
+            if (identity?.machineId !== loss.machineId || !authorizedTunnelKeys.has(tunnelKey)) continue;
+            const ownerSocketId = userSocketIdByTunnelKey.get(tunnelKey);
+            const envelope: PeerTcpTunnelRelayEnvelopeV1 = {
+                v: 1,
+                scopeUserId: userId,
+                sender: { kind: 'user', ...(ownerSocketId ? { socketId: ownerSocketId } : {}) },
+                recipient: { kind: 'machine', machineId: loss.machineId },
+                frame: { v: 1, kind: 'abort', tunnelId: identity.tunnelId, reasonCode: 'route_unavailable' },
+            };
+            emitAbort({ io: ctx.io, userId, envelope, tunnelId: identity.tunnelId, reasonCode: 'route_unavailable',
+                tunnelKey, senderSocketId: ownerSocketId, notifyAttachedMachine: true });
+            clearTunnelWithClosedReceipt({ tunnelKey, envelope, tunnelId: identity.tunnelId, reasonCode: 'route_unavailable' });
+        }
+    });
 
     function settleMachineDisconnect(input: Readonly<{
         tunnelKey: TunnelKey;
@@ -956,9 +951,6 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                     && !decodedBinary.header.substreamId
                     && (decodedBinary.header.kind === 'close' || decodedBinary.header.kind === 'abort');
 
-        const machineId = participantMachineId(envelope);
-        let currentInstallationId: string | null = null;
-
         if (envelope.sender.kind === 'machine' && socket.id && ingress === "socket") {
             const routeResult = ctx.coordinator.routeMachineEnvelope({
                 tunnelKey,
@@ -980,10 +972,11 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                     ? 0
                     : envelope.frame.byteLength;
                 // Bound the admission buffer, including empty/control-frame headers, by existing child credit capacity.
-                const maxQueuedBytes = PEER_TCP_TUNNEL_MAX_WINDOW_BYTES * caps.substreams.maxConcurrentSubstreams;
+                const maxConcurrentSubstreams = caps.substreams.maxConcurrentSubstreams;
                 pending.queuedBytes += queuedBytes;
                 if (
-                    pending.queuedBytes > maxQueuedBytes
+                    maxConcurrentSubstreams !== undefined
+                    && pending.queuedBytes > PEER_TCP_TUNNEL_MAX_WINDOW_BYTES * maxConcurrentSubstreams
                 ) {
                     pending.cancelledReason = 'relay_cap_exceeded';
                     emitAbort({
@@ -1002,24 +995,16 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                 pending.queuedBytes -= queuedBytes;
                 if (pending.cancelledReason || ownerSocketDisconnected) return;
             }
-            currentInstallationId = machineId ? await readOrderedCurrentInstallation(tunnelKey, machineId, authorizationStateByTunnelKey.get(tunnelKey)?.installationId) : null;
             if (admissionStartedAt !== null) {
                 try { log({ module: 'peer-relay', event: 'peer-relay-frame-admission', tunnelId,
                     sender: envelope.sender.kind, kind: decodedBinary?.ok ? decodedBinary.header.kind : undefined,
                     substreamId: decodedBinary?.ok ? decodedBinary.header.substreamId : undefined,
                     sequence: decodedBinary?.ok ? decodedBinary.header.sequence : undefined,
-                    elapsedMs: performance.now() - admissionStartedAt, admitted: currentInstallationId !== null,
+                    elapsedMs: performance.now() - admissionStartedAt, admitted: authorizedTunnelKeys.has(tunnelKey),
                     pendingOpen: pending !== undefined,
                 }, '[peer-relay-frame-admission]'); } catch { /* Diagnostic only. */ }
             }
-            if (!currentInstallationId || (envelope.sender.kind === 'machine' && ingress === 'socket'
-                && socket.data?.verifiedMachineInstallationId !== currentInstallationId)) {
-                emitAbort({ io: ctx.io, userId, envelope, tunnelId, reasonCode: 'route_unavailable', tunnelKey, senderSocketId: socket.id, notifyAttachedMachine: true });
-                clearTunnelState(tunnelKey);
-                emitSocketError(socket, 'Server-routed peer tunnel Machine admission is no longer current');
-                return;
-            }
-            now = ctx.nowMs?.() ?? Date.now();
+            if (pending) now = ctx.nowMs?.() ?? Date.now();
         }
 
         // Production socket composition provides a flow map and therefore waits
@@ -1045,7 +1030,7 @@ export function registerPeerTcpTunnelRelaySocketHandler(
             return;
         }
 
-        const policyDenyReason = envelope.v === 1 ? validateOpenFramePolicy({ envelope, caps }) : null;
+        const policyDenyReason = envelope.v === 1 ? validateOpenFramePolicy({ envelope }) : null;
         if (policyDenyReason) {
             emitObservability({ envelope, tunnelId, kind: 'flow.denied', reasonCode: policyDenyReason });
             emitAbort({ io: ctx.io, userId, envelope, reasonCode: policyDenyReason, tunnelKey, senderSocketId: socket.id });
@@ -1106,6 +1091,7 @@ export function registerPeerTcpTunnelRelaySocketHandler(
         if (
             !socketTunnelKeys.has(tunnelKey)
             && !pendingOpenByTunnelKey.has(tunnelKey)
+            && caps.maxActiveTunnelsPerSocket !== undefined
             && socketTunnelKeys.size + pendingOpenCount >= caps.maxActiveTunnelsPerSocket
         ) {
             emitObservability({ envelope, tunnelId, kind: 'cap.exceeded', reasonCode: 'relay_cap_exceeded' });
@@ -1183,13 +1169,14 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                 resolveReady = resolve;
             });
             const pending: PendingOpen = {
+                machineId: payload.targetMachineId,
                 ready,
                 resolveReady,
                 cancelledReason: null,
                 queuedBytes: 0,
             };
             pendingOpenByTunnelKey.set(tunnelKey, pending);
-            currentInstallationId = await readCurrentInstallation(payload.targetMachineId);
+            const currentInstallationId = await readCurrentInstallation(payload.targetMachineId);
             if (!currentInstallationId || ownerSocketDisconnected || pending.cancelledReason) {
                 pendingOpenByTunnelKey.delete(tunnelKey);
                 pending.cancelledReason ??= 'route_unavailable';
@@ -1252,7 +1239,7 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                 return;
             }
             coordinatorByTunnelKey.set(tunnelKey, ctx.coordinator);
-            authorizationStateByTunnelKey.set(tunnelKey, { ...authorizationState, installationId: currentInstallationId });
+            authorizationStateByTunnelKey.set(tunnelKey, authorizationState);
         }
 
         const lastActivityAt = tunnelLastActivityAtByKey.get(tunnelKey) ?? now;
@@ -1392,33 +1379,9 @@ export function registerPeerTcpTunnelRelaySocketHandler(
                 tunnelId,
                 ...(machineId ? { machineId } : {}),
             });
-            if (authorizationState.flowKind === 'voice_media') {
-                voiceApplicationProtectionByTunnelKey.set(tunnelKey, {
-                    encryptedApplicationFrames: 0,
-                    unprotectedApplicationFrames: 0,
-                });
-            }
             if (envelope.sender.kind === 'user' && socket.id) {
                 userSocketIdByTunnelKey.set(tunnelKey, socket.id);
             }
-        }
-        if (
-            envelope.v === 2
-            && decodedBinary?.ok === true
-            && decodedBinary.header.kind === 'data'
-            && decodedBinary.header.substreamId
-            && decodedBinary.payloadBytes > 0
-            && authorizationState.flowKind === 'voice_media'
-        ) {
-            const current = voiceApplicationProtectionByTunnelKey.get(tunnelKey) ?? {
-                encryptedApplicationFrames: 0,
-                unprotectedApplicationFrames: 0,
-            };
-            const encrypted = decodePeerApplicationEncryptedFrameV1(decodedBinary.payload) !== null;
-            voiceApplicationProtectionByTunnelKey.set(tunnelKey, {
-                encryptedApplicationFrames: current.encryptedApplicationFrames + (encrypted ? 1 : 0),
-                unprotectedApplicationFrames: current.unprotectedApplicationFrames + (encrypted ? 0 : 1),
-            });
         }
         bytesByTunnelKey.set(tunnelKey, nextBytes);
         tunnelLastActivityAtByKey.set(tunnelKey, now);
@@ -1476,6 +1439,7 @@ export function registerPeerTcpTunnelRelaySocketHandler(
 
     socket.on('disconnect', () => {
         ownerSocketDisconnected = true;
+        releaseMachineAccessLoss();
         for (const pending of pendingOpenByTunnelKey.values()) {
             pending.cancelledReason = 'relay_socket_disconnected';
         }

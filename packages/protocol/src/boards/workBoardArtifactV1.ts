@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WidgetGridSizeV1Schema, WidgetSizeFootprintV1Schema, getWidgetSizeFootprintV1 } from '../widgets/widgetPresentationV1.js';
 import {
@@ -43,11 +43,18 @@ export type WorkBoardArtifactV1 = Readonly<{
     access?: ArtifactCallerAccessV1;
     /** Actual grant census from the admitted Artifact transport, including owner reads. */
     shared?: boolean;
+    /** From the same census: someone besides the owner can change it. Missing counts as true. */
+    othersCanWrite?: boolean;
 }>;
 export type WorkBoardArtifactSummaryV1 = Readonly<{
     id: string; name: string; pinnedInSessions: boolean;
     /** Header projection, used solely to mount the existing Inbox boundary. */
     source: Readonly<{ sections: readonly ('needs_you')[] }>;
+    /**
+     * What the saved layout holds, from the header's `previewLayout` (no body read): widgets placed, items picked by
+     * hand, and whether a filter adds more. `null` when the header carries no readable layout.
+     */
+    counts: Readonly<{ widgets: number; picked: number; filtered: boolean }> | null;
 }>;
 export type WorkBoardArtifactTransportV1 = Readonly<{
     read(artifactId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<WorkBoardArtifactV1 | null>;
@@ -57,9 +64,9 @@ export type WorkBoardArtifactTransportV1 = Readonly<{
             bodyVersion?: number; ownerAccountId?: string; access?: ArtifactCallerAccessV1 }>[];
         nextCursor?: string;
     }>>;
-    create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1; signal?: AbortSignal }>): Promise<unknown>;
+    create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; signal?: AbortSignal }>): Promise<unknown>;
     update(input: Readonly<{ artifactId: string; expectedRevision: WorkBoardArtifactRevisionV1;
-        header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1; signal?: AbortSignal }>): Promise<
+        header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; signal?: AbortSignal }>): Promise<
         Readonly<{ ok: true; revision: WorkBoardArtifactRevisionV1 }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
     delete(artifactId: string, options?: Readonly<{ signal?: AbortSignal; expectedRevision?: WorkBoardArtifactRevisionV1 }>): Promise<
         Readonly<{ ok: true; revision?: never }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
@@ -81,8 +88,12 @@ export function buildWorkBoardArtifactHeaderV1(board: WorkBoardV1): Readonly<Rec
 export function readWorkBoardArtifactSummaryV1(artifactId: string, header: Readonly<Record<string, unknown>>): WorkBoardArtifactSummaryV1 | null {
     if (header.kind !== WORK_BOARD_ARTIFACT_KIND_V1 || header.v !== 1 || typeof header.title !== 'string'
         || typeof header.pinnedInSessions !== 'boolean' || typeof header.readsNeedsYou !== 'boolean') return null;
+    const layout = WorkBoardPreviewLayoutV1Schema.safeParse(header.previewLayout);
     return { id: artifactId, name: header.title, pinnedInSessions: header.pinnedInSessions,
-        source: { sections: header.readsNeedsYou ? ['needs_you'] : [] } };
+        source: { sections: header.readsNeedsYou ? ['needs_you'] : [] },
+        counts: layout.success
+            ? { widgets: layout.data.widgets.length, picked: layout.data.source.pickedCount, filtered: layout.data.source.hasFilter }
+            : null };
 }
 
 function readBody(artifact: Pick<WorkBoardArtifactV1, 'artifactId' | 'header' | 'body'>): unknown {
@@ -104,19 +115,22 @@ export type WorkBoardArtifactPortV1 = Readonly<{
     read(signal?: AbortSignal): Promise<WorkBoardsV1>;
     list(signal?: AbortSignal): Promise<readonly WorkBoardArtifactSummaryV1[]>;
     readBoard(boardId: string, signal?: AbortSignal): Promise<WorkBoardV1 | null>;
-    readBoardAccess(boardId: string, signal?: AbortSignal): Promise<Readonly<{ board: WorkBoardV1; canEdit: boolean; isShared: boolean; ownerAccountId?: string }> | null>;
+    readBoardAccess(boardId: string, signal?: AbortSignal): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1; canEdit: boolean; isShared: boolean; othersCanWrite: boolean; ownerAccountId?: string }> | null>;
     apply(intent: WorkBoardIntentV1, signal?: AbortSignal, context?: ActionExecutorContext): Promise<WorkBoardsV1>;
 }>;
 
 function boardAccess(artifact: WorkBoardArtifactV1) {
     const canEdit = artifact.access === 'owner' || artifact.access === 'edit' || artifact.access === 'admin';
-    return { canEdit, isShared: artifact.shared === true || artifact.access === 'view' || artifact.access === 'edit' || artifact.access === 'admin' };
+    return { canEdit, isShared: artifact.shared === true || artifact.access === 'view' || artifact.access === 'edit' || artifact.access === 'admin',
+        othersCanWrite: artifact.access !== 'owner' || artifact.othersCanWrite !== false };
 }
 
 /** The only persisted Board edit path: one Artifact, pure semantic replay on its current CAS winner. */
 export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransportV1, options: Readonly<{
     shouldContinue?: () => boolean;
-    onBoard?: (boardId: string, board: WorkBoardV1 | null, revision?: WorkBoardArtifactRevisionV1) => void;
+    /** `access` is the read's own grant fact, delivered with the body it describes. */
+    onBoard?: (boardId: string, board: WorkBoardV1 | null, revision?: WorkBoardArtifactRevisionV1,
+        access?: Readonly<{ canEdit: boolean; isShared: boolean; othersCanWrite: boolean }>) => void;
 }> = {}): WorkBoardArtifactPortV1 {
     const check = (signal?: AbortSignal) => {
         signal?.throwIfAborted();
@@ -156,7 +170,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
         const artifact = await fetch(id, signal);
         if (!artifact) { options.onBoard?.(id, null); return null; }
         const board = readWorkBoardArtifactV1(artifact);
-        options.onBoard?.(id, board, artifact.revision);
+        options.onBoard?.(id, board, artifact.revision, boardAccess(artifact));
         return board;
     };
     return {
@@ -166,7 +180,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
             if (!artifact) return null;
             const board = readWorkBoardArtifactV1(artifact);
             if (!board) throw new WorkBoardMutationErrorV1('invalid_board_record');
-            return { board, ...boardAccess(artifact), ...(artifact.ownerAccountId ? { ownerAccountId: artifact.ownerAccountId } : {}) };
+            return { board, revision: artifact.revision, ...boardAccess(artifact), ...(artifact.ownerAccountId ? { ownerAccountId: artifact.ownerAccountId } : {}) };
         },
         async read(signal) {
             const boards: WorkBoardV1[] = [];
@@ -180,7 +194,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                 }
                 if (!artifact) continue;
                 const board = readWorkBoardArtifactV1(artifact);
-                if (board) { boards.push(board); options.onBoard?.(board.id, board, artifact.revision); }
+                if (board) { boards.push(board); options.onBoard?.(board.id, board, artifact.revision, boardAccess(artifact)); }
                 else {
                     unreadable.push(readBody(artifact));
                     options.onBoard?.(artifact.artifactId, null, artifact.revision);
@@ -219,7 +233,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
                     : await transport.delete(id, { expectedRevision: artifact.revision, signal });
                 check(signal);
                 if (result.ok) {
-                    options.onBoard?.(id, next, result.revision);
+                    options.onBoard?.(id, next, result.revision, boardAccess(artifact));
                     return applied.boards;
                 }
                 if (result.errorCode !== 'version_mismatch') {

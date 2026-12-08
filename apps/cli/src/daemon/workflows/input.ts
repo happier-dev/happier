@@ -1,17 +1,27 @@
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
-import type { WorkflowSessionContextV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
+import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
 import type { DiscussionPromptAuthorV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
+import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext } from './workflowPromptContext';
+import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
+import { deriveMetricSeriesRange, evaluateMetricAnomaly, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
-export type WorkflowJsonValue = Extract<WorkflowValueReference, { kind: 'literal' }>['value'];
+export { isWorkflowJsonObject } from './workflowValues';
+export type { WorkflowJsonValue } from './workflowValues';
 
 export type WorkflowInputResolutionErrorCode =
   | 'missing_reference'
+  | 'referenced_step_did_not_run'
   | 'invalid_reference_scope'
   | 'invalid_condition'
   | 'invalid_input'
@@ -30,14 +40,10 @@ export class WorkflowInputResolutionError extends Error {
   }
 }
 
-export function isWorkflowJsonObject(value: unknown): value is Readonly<Record<string, WorkflowJsonValue>> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 /**
  * Projects one immutable Automation occurrence into the named-input seed.
  *
- * Schedule/session/Run-lifecycle evidence already belongs to the bounded Run
+ * Schedule/session/Run-lifecycle/Action evidence already belongs to the bounded Run
  * cause. Plugin and Conversation payloads remain opaque to the server and are
  * opened only by the assigned daemon. This adapter deliberately does not
  * merge the two sources or infer fields from current trigger state.
@@ -54,19 +60,28 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   }
   if (params.cause.kind === 'trigger' && params.cause.triggerKind === 'schedule') {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return { scheduledFor: params.cause.evidence.scheduledFor, triggerId: params.cause.triggerId, ...fingerprintEvidence };
+    return { scheduledFor: params.cause.evidence.scheduledFor, triggerId: params.cause.triggerId,
+      ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey };
   }
   if (params.cause.kind === 'trigger'
-    && (params.cause.triggerKind === 'sessionLifecycle' || params.cause.triggerKind === 'runLifecycle')) {
+    && (params.cause.triggerKind === 'sessionLifecycle' || params.cause.triggerKind === 'runLifecycle'
+      || params.cause.triggerKind === 'action')) {
     if (params.openedEvidence !== null) throw new WorkflowInputResolutionError('invalid_input');
-    return { ...params.cause.evidence, triggerId: params.cause.triggerId, ...fingerprintEvidence };
+    return { ...params.cause.evidence, triggerId: params.cause.triggerId, ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey };
   }
   if (!isWorkflowJsonObject(params.openedEvidence)) {
     throw new WorkflowInputResolutionError('invalid_input');
   }
+  let evidence = params.openedEvidence;
+  if (params.cause.kind === 'conversation' && evidence.kind === 'conversation') {
+    const occurrence = AutomationConversationOccurrenceEvidenceV1Schema.safeParse(evidence);
+    if (!occurrence.success || !isWorkflowJsonObject(occurrence.data.input)) throw new WorkflowInputResolutionError('invalid_input');
+    evidence = occurrence.data.input;
+  }
+  if (!isWorkflowJsonObject(evidence)) throw new WorkflowInputResolutionError('invalid_input');
   return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
-    ? { ...params.openedEvidence, triggerId: params.cause.triggerId!, ...fingerprintEvidence }
-    : { ...params.openedEvidence, ...fingerprintEvidence };
+    ? { ...evidence, triggerId: params.cause.triggerId!, ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey }
+    : { ...evidence, ...fingerprintEvidence, occurrenceKey: params.cause.occurrenceKey };
 }
 
 function matchesDeclaredInputType(value: WorkflowJsonValue, valueType: WorkflowDefinitionV1['inputs'][number]['valueType']): boolean {
@@ -108,6 +123,8 @@ export function bindAutomationWorkflowInputs(params: Readonly<{
 
 export type WorkflowValueResolutionRuntime = Readonly<{
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
+  metricSeriesAnchorMs?: number;
+  triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{
     index: number;
@@ -134,6 +151,8 @@ export type WorkflowValueResolutionRuntime = Readonly<{
   ) => Promise<number>;
   resolveSessionContext?: (recentTurns: number) => Promise<WorkflowSessionContextV1>;
   resolveSessionContextField?: (field: 'usage.tokensUsed' | 'goal.tokenBudget') => Promise<number>;
+  /** Captures only demanded sources for one condition; the next evaluation starts fresh. */
+  createSessionContextFieldResolver?: () => NonNullable<WorkflowValueResolutionRuntime['resolveSessionContextField']>;
   /** C3 supplies authorized content and its frontier; Workflow never reads history itself. */
   resolveDiscussionContext?: (scope: Extract<WorkflowValueReference, { kind: 'discussion_context' }>['scope']) => Promise<WorkflowJsonValue>;
 }>;
@@ -160,11 +179,49 @@ export function selectWorkflowResultPath(
   return selected;
 }
 
+/**
+ * Resolve each authored field through the value owner, preserving its object or list shape.
+ * Text with values inside resolves only the values it uses, encoded as the frozen field type
+ * declares (`readWorkflowActionFieldTextEncodingV1`); without that decision it fails closed.
+ */
+export async function resolveWorkflowActionFieldBinding(
+  binding: WorkflowActionFieldBindingV1,
+  runtime: WorkflowValueResolutionRuntime,
+  originSessionId?: string,
+  textEncoding?: WorkflowActionTextEncodingV1,
+): Promise<WorkflowJsonValue> {
+  const resolve = async (reference: WorkflowActionValueReferenceV1): Promise<WorkflowJsonValue> =>
+    reference.kind === 'origin_session_id' ? originSessionId ?? null : await resolveWorkflowValueReference(reference, runtime);
+  if (binding.kind === 'text') {
+    if (textEncoding === undefined) throw new WorkflowInputResolutionError('invalid_input');
+    const values = new Map<number, WorkflowJsonValue | undefined>();
+    for (const index of listWorkflowActionTextInputIndexesV1(binding.document)) {
+      const reference = binding.input[index];
+      if (reference === undefined) throw new WorkflowInputResolutionError('missing_reference');
+      try {
+        values.set(index, await resolve(reference));
+      } catch (error) {
+        if (reference.kind !== 'trigger_event' || !(error instanceof WorkflowInputResolutionError) || error.code !== 'missing_reference') throw error;
+      }
+    }
+    const rendered = renderWorkflowActionTextV1(binding.document, textEncoding, index => values.get(index));
+    if (!rendered.ok) throw new WorkflowInputResolutionError('invalid_input');
+    return rendered.value;
+  }
+  if (binding.kind === 'list') return await Promise.all(binding.items.map(resolve));
+  if (binding.kind === 'object') return Object.fromEntries(await Promise.all(Object.entries(binding.fields)
+    .map(async ([field, reference]) => [field, await resolve(reference)] as const)));
+  return await resolve(binding);
+}
+
 export async function resolveWorkflowValueReference(
   reference: WorkflowValueReference,
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<WorkflowJsonValue> {
   switch (reference.kind) {
+    case 'metric_series_range':
+      if (runtime.metricSeriesAnchorMs === undefined) throw new WorkflowInputResolutionError('invalid_reference_scope');
+      return deriveMetricSeriesRange(runtime.metricSeriesAnchorMs, reference.granularity, reference.seasonality);
     case 'literal':
       return reference.value;
     case 'discussion_context': {
@@ -184,6 +241,12 @@ export async function resolveWorkflowValueReference(
         throw new WorkflowInputResolutionError('missing_reference');
       }
       return selectWorkflowResultPath(runtime.inputs[reference.name]!, reference.path ?? [], 'missing_reference');
+    }
+    case 'trigger_event': {
+      const sealed = runtime.triggerEventValues?.find(value => sameStrictJsonValue(value.event, reference.event)
+        && sameStrictJsonValue(value.path, reference.path));
+      if (!sealed) throw new WorkflowInputResolutionError('missing_reference');
+      return sealed.value;
     }
     case 'result': {
       if (runtime.resolveResultPath) return await runtime.resolveResultPath(reference.producer, reference.path);
@@ -214,12 +277,17 @@ async function referenceExists(
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<boolean> {
   try {
+    // Result scope is required; its optional leaf may legitimately be absent.
+    if (reference.kind === 'result') {
+      const result = await runtime.resolveResult(reference.producer);
+      return readWorkflowValuePathV1(result, reference.path) !== undefined;
+    }
     await resolveWorkflowValueReference(reference, runtime);
     return true;
   } catch (error) {
     if (error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') return false;
     if (error instanceof WorkflowInputResolutionError && (error.code === 'workflow_session_context_unavailable'
-      || error.code === 'workflow_discussion_context_unavailable')) throw error;
+      || error.code === 'workflow_discussion_context_unavailable' || error.code === 'referenced_step_did_not_run')) throw error;
     if (error instanceof WorkflowInputResolutionError) {
       throw new WorkflowInputResolutionError('invalid_condition');
     }
@@ -234,9 +302,10 @@ async function resolveConditionValue(
   try {
     return await resolveWorkflowValueReference(reference, runtime);
   } catch (error) {
-    if (reference.kind === 'session_context_field' && error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') return undefined;
+    if ((reference.kind === 'session_context_field' || reference.kind === 'trigger_event')
+      && error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') return undefined;
     if (error instanceof WorkflowInputResolutionError && (error.code === 'workflow_session_context_unavailable'
-      || error.code === 'workflow_discussion_context_unavailable')) throw error;
+      || error.code === 'workflow_discussion_context_unavailable' || error.code === 'referenced_step_did_not_run')) throw error;
     if (error instanceof WorkflowInputResolutionError) {
       throw new WorkflowInputResolutionError('invalid_condition');
     }
@@ -245,6 +314,19 @@ async function resolveConditionValue(
 }
 
 export async function evaluateWorkflowCondition(
+  condition: WorkflowCondition,
+  runtime: WorkflowValueResolutionRuntime,
+): Promise<boolean> {
+  return evaluateCapturedWorkflowCondition(condition, captureWorkflowConditionRuntime(runtime));
+}
+
+function captureWorkflowConditionRuntime(runtime: WorkflowValueResolutionRuntime): WorkflowValueResolutionRuntime {
+  return runtime.createSessionContextFieldResolver
+    ? { ...runtime, resolveSessionContextField: runtime.createSessionContextFieldResolver() }
+    : runtime;
+}
+
+async function evaluateCapturedWorkflowCondition(
   condition: WorkflowCondition,
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<boolean> {
@@ -295,6 +377,9 @@ async function evaluateWorkflowConditionLeaf(
   switch (condition.kind) {
     case 'exists':
       return await referenceExists(condition.value, runtime);
+    case 'anomaly': {
+      return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
+    }
     case 'compare': {
       const left = await resolveConditionValue(condition.left, runtime);
       const right = await resolveConditionValue(condition.right, runtime);
@@ -319,20 +404,37 @@ async function evaluateWorkflowConditionLeaf(
   }
 }
 
+/** The notification leaf consumes this typed result and its exact observed period. */
+export async function evaluateWorkflowAnomalyCondition(
+  condition: Extract<WorkflowCondition, { kind: 'anomaly' }>,
+  runtime: WorkflowValueResolutionRuntime,
+): Promise<Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }>> {
+  const source = await resolveConditionValue(condition.series, runtime);
+  const series = WorkflowMetricSeriesV1Schema.safeParse(source);
+  if (!series.success) throw new WorkflowInputResolutionError('invalid_condition');
+  const periodTo = series.data.periods.at(-1)?.period.to;
+  if (!series.data.provenance.completeness.complete || series.data.truncatedTail || series.data.missingPeriods?.some(period =>
+    periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
+  return { evaluation: evaluateMetricAnomaly(series.data.periods, condition, series.data.incompleteCurrentPeriod), periodTo };
+}
+
 /** Uses ordinary short-circuit semantics and retains only the top-level winning arm. */
 export async function evaluateWorkflowStopCondition(
   condition: WorkflowCondition,
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<Readonly<{ matched: boolean; arm?: number }>> {
-  if (condition.kind !== 'any') return { matched: await evaluateWorkflowCondition(condition, runtime) };
+  const captured = captureWorkflowConditionRuntime(runtime);
+  if (condition.kind !== 'any') return { matched: await evaluateCapturedWorkflowCondition(condition, captured) };
   for (const [arm, child] of condition.conditions.entries()) {
-    if (await evaluateWorkflowCondition(child, runtime)) return { matched: true, arm };
+    if (await evaluateCapturedWorkflowCondition(child, captured)) return { matched: true, arm };
   }
   return { matched: false };
 }
 
 export type MaterializedWorkflowStepInput = Readonly<{
   text: string;
+  /** Full leaf-rendered prompt frozen at its original admission. */
+  renderedText?: string;
   displayText?: string;
   references: WorkflowStepComposerDocument['references'];
   attachments: WorkflowStepComposerDocument['attachments'];
@@ -343,18 +445,28 @@ export type MaterializedWorkflowStepInput = Readonly<{
 export async function materializeWorkflowStepInput(params: Readonly<{
   document: WorkflowStepComposerDocument;
   references: readonly WorkflowValueReference[];
+  retainedInput?: WorkflowAuthoredInputV1;
   runtime: WorkflowValueResolutionRuntime;
   reviewContext?: Readonly<{ runId: string; invocationRecordId: string; contentRevision: string }>;
   /** Immutable Automation origin, carried only for prompt presentation. */
   automationCause?: AutomationRunCause;
 }>): Promise<MaterializedWorkflowStepInput> {
+  const retained = params.retainedInput;
+  if (retained?.renderedText !== undefined) {
+    return {
+      text: retained.renderedText, renderedText: retained.renderedText,
+      displayText: retained.document.displayText ?? retained.document.text,
+      references: retained.document.references.filter(mention => mention.kind !== MENTION_KIND_V1.workflowInput),
+      attachments: retained.document.attachments,
+      values: retained.input,
+    };
+  }
   const values: WorkflowJsonValue[] = [];
   const tokens = new Map<number, string>();
   for (const mention of params.document.references) {
     if (mention.kind !== MENTION_KIND_V1.workflowInput) continue;
-    const opaque = readMentionRefOpaqueForKindV1(MENTION_KIND_V1.workflowInput, mention.ref);
-    if (opaque === null || !/^\d+$/.test(opaque)) continue;
-    const index = Number(opaque);
+    const index = readWorkflowStepInputIndexV1(mention.ref);
+    if (index === null) continue;
     if (!tokens.has(index)) tokens.set(index, mention.token);
   }
   const resolvedInputs: { token?: string; reference: WorkflowValueReference; value: WorkflowJsonValue }[] = [];
@@ -369,7 +481,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       const token = tokens.get(index);
       resolvedInputs.push({ ...(token === undefined ? {} : { token }), reference, value });
     } catch (error) {
-      if (reference.kind === 'result' && reference.optional === true
+      if ((reference.kind === 'trigger_event' || (reference.kind === 'result' && reference.optional === true))
         && error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') continue;
       throw error;
     }
@@ -424,7 +536,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   }
   return {
     text,
-    ...(params.document.displayText === undefined ? {} : { displayText: params.document.displayText }),
+    displayText: params.document.displayText ?? params.document.text,
     references: params.document.references.filter((mention) => mention.kind !== MENTION_KIND_V1.workflowInput),
     attachments: params.document.attachments,
     values,

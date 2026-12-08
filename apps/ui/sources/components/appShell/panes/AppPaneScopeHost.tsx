@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
     createPluginSurfacePaneLaunchStore,
@@ -13,45 +14,56 @@ import {
     type PluginSurfaceDestinationNavigationBinding,
     type PluginSurfacePaneLaunchStore,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
-import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
+import type { PluginSurfaceOpenHandler, PluginSurfaceOpenOutcome } from '@/components/plugins/surfaces/openPluginSurface';
+import { resolvePluginSurfaceDestinationLabel } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/PluginReactNativeUnavailable';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
+import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
+import { ModalPaneBoundaryView } from '@/components/ui/panels/ModalPaneBoundary';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useDestinationFocus } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useAppPaneContext } from './AppPaneProvider';
+import { AppPaneContext } from './AppPaneContext';
 import { PaneColumnsHost } from './PaneColumnsHost';
 import { usePaneArrangement } from './arrangement/usePaneArrangement';
-import { useOptionalAppPaneScopeLayout } from './hooks/useAppPaneScopeLayout';
-import { PaneMainColumnContext, type PaneMainColumnDescriptor, type PaneMainColumnState } from './mainColumn/usePaneMainColumn';
+import type { PaneMainColumnDescriptor, PaneMainColumnState } from './mainColumn/usePaneMainColumn';
+import { AppPaneScopeControls } from './AppPaneScopeControls';
 import { RightSidebarActionsContext, type RightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
-import { RightPanePlacementReporterContext, type RightPanePlacement } from './rightPanePlacement';
-import { registerShellColumnActionOwner, notifyShellColumnActionOwnersChanged, type ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
-import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
+import { RightPanePlacementReporterContext, type RightPanePresentation } from './rightPanePlacement';
 import type { ResolvedPaneLayout } from '@/components/ui/panels/paneBreakpoints';
 import { resolvePluginUiRuntimeFormFactor } from './layout/resolveMultiPaneDeviceType';
 import {
     resolveSelectedPaneDestination,
     type PaneDestinationRuntimeAdmission,
 } from './model/resolveSelectedPaneDestination';
-import type { SelectedPaneDestinationV1 } from './model/selectedPaneDestination';
-import type { InitialRightPaneState } from './model/appPaneReducer';
+import { areSelectedPaneDestinationsEqual, isSelectedPaneSlotVisible, readSelectedPaneDestinationSlot, selectedPaneDestinationTabKey, type SelectedPaneDestinationV1 } from './model/selectedPaneDestination';
+import { useOpenPaneDestinationWindow, usePaneDestinationWindowActions } from './useOpenPaneDestinationWindow';
+import { PaneHeader } from './PaneHeader';
+import { PaneHeaderActions } from './PaneHeaderActions';
+import { PluginDetailsPaneOverlay } from './details/surfaces/PluginDetailsPaneOverlay';
 import {
     PluginDetailsDestinationLaunchScope,
     usePluginDetailsDestinationNavigationOwners,
 } from './details/surfaces/pluginDetailsDestination';
 import { useAppPaneScope } from './hooks/useAppPaneScope';
 import { useAppPaneActionRailVisible } from './hooks/useAppPaneActionRailVisible';
+import { useOptionalAppPaneScopeLayout } from './hooks/useAppPaneScopeLayout';
+import { PluginSideColumnPluginContext } from '@/components/plugins/surfaces/pluginSurfaceMachineChip';
 import type {
     PaneBuiltinAdapter,
     PaneDriver,
     PaneRightSidebarAdapter,
     PaneSurfaceScope,
 } from './types';
-import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { PluginUiProjectionModel, PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
+import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { selectPluginDestinationSurfacePlacements } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { DetailsTabLifetimeScope, detailsTabNavigationKey } from './details/workspace/detailsTabLifetime';
+import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 /**
  * A destination-owned details pane (the route owns its selection, e.g. the Plugins page's open
@@ -61,12 +73,21 @@ export type AppPaneDestinationDetails = Readonly<{
     pane: React.ReactNode;
     /** The pane asks to close (its close button, Escape, a tap on the overlay scrim). */
     onClose: () => void;
+    /**
+     * A companion beside the page's own content (the workflow editor's settings, agent or step
+     * options), not the detail of a list: the page never steps aside for it. When it cannot dock
+     * beside another open side pane, that pane folds to the rail while the companion shows.
+     */
+    companion?: true;
+    /** Opened over the page rather than beside it: the page stays where it is and stays live underneath. */
+    overPage?: true;
 }>;
 
 export type AppPaneScopeHostProps = Readonly<{
     scopeId: string;
+    /** A destination window mounts the addressed body without its parent or sibling bodies. */
+    selectedPaneTabKey?: string;
     /** A creation default, never an instruction to reopen an existing scope. */
-    initialRight?: InitialRightPaneState;
     main: React.ReactNode;
     /** Hosts without a named main column never offer the hide control. */
     mainColumn?: PaneMainColumnDescriptor;
@@ -77,6 +98,7 @@ export type AppPaneScopeHostProps = Readonly<{
     onMainColumnControlsChange?: (controls: PaneMainColumnState | null) => void;
     /** The main content's own minimum width before a pane becomes an overlay. */
     mainMinWidthPx?: number;
+    detailsPreferredWidthPx?: number;
     /**
      * Installs one scope-local context boundary around main and every pane after
      * measured layout is available. It owns no pane state and must return the
@@ -97,101 +119,22 @@ export type AppPaneScopeHostProps = Readonly<{
     onPluginSurfaceNavigationBindingChange?: (
         binding: PluginSurfaceDestinationNavigationBinding | undefined,
     ) => void;
-    /** Direct scope adapters are for hosts without a registered PaneDriver. */
+    /** Direct scope adapters are published by this host as its PaneDriver. */
     surfaceScope?: PaneSurfaceScope;
+    /** Primary pages are Account-described; companion panes keep their scoped projection. */
+    pageDestinationPlacements?: readonly PluginUiSurfacePlacementProjection[];
+    destinationPolicyContext?: PluginUiPolicyEvaluationContext;
     rightPaneBuiltinAdapter?: PaneBuiltinAdapter;
     rightSidebarAdapter?: PaneRightSidebarAdapter;
     bottomPaneBuiltinAdapter?: PaneBuiltinAdapter;
-}> & (
-    | Readonly<{
-        detailsPaneBuiltinAdapter?: PaneBuiltinAdapter;
-        detailsPaneEnabled?: boolean;
-        destinationDetails?: undefined;
-    }>
-    | Readonly<{
-        /** Present (even `null`, closed): the destination owns the details pane. */
-        destinationDetails: AppPaneDestinationDetails | null;
-        detailsPaneBuiltinAdapter?: never;
-        detailsPaneEnabled?: never;
-    }>
-);
-
-/** Measured host controls: no second pane state or layout resolver. */
-function AppPaneScopeControls(props: Readonly<{
-    scopeId: string;
-    focused: boolean;
-    descriptor?: PaneMainColumnDescriptor;
-    rightOpen: boolean;
-    detailsOpen: boolean;
-    sideAvailable: boolean;
-    arrangementHonoured: boolean;
-    onControlsChange?: (controls: PaneMainColumnState | null) => void;
-    setHidden: (hidden: boolean) => void;
-    setSideVisible: (visible: boolean) => void;
-    sideActions: React.MutableRefObject<RightSidebarActions | null>;
-    children: React.ReactNode;
-}>) {
-    const layout = useOptionalAppPaneScopeLayout();
-    const folded = layout?.layout.main === 'overlay';
-    const hidden = layout?.mainHidden === true || (folded && !layout?.mainDrawerOpen);
-    const canHide = props.descriptor !== undefined && layout != null
-        && layout.layout.kind !== 'single' && (props.rightOpen || layout.effectiveDetailsOpen || props.detailsOpen);
-    const labels = React.useMemo(() => ({
-        hideLabel: props.descriptor?.hideLabel ?? '',
-        showLabel: props.descriptor?.showLabel ?? '',
-    }), [props.descriptor?.hideLabel, props.descriptor?.showLabel]);
-    // An intent can open Details and hide main in one batch, before canHide has rendered again.
-    // Availability controls entry points; the measured host alone resolves effective visibility.
-    const setHidden = props.setHidden;
-    const toggle = React.useCallback(() => setHidden(!hidden), [hidden, setHidden]);
-    const value = React.useMemo<PaneMainColumnState | null>(() => props.descriptor === undefined ? null : ({
-        hidden, canHide, folded, labels, identity: props.descriptor.identity, setHidden, toggle,
-    }), [canHide, folded, hidden, labels, props.descriptor?.identity, setHidden, toggle]);
-    const current = React.useRef({ value, props, layout });
-    current.current = { value, props, layout };
-    React.useLayoutEffect(() => {
-        props.onControlsChange?.(value);
-        return () => props.onControlsChange?.(null);
-    }, [props.onControlsChange, value]);
-    const arrangementAvailable = props.arrangementHonoured && layout?.multiPaneEnabled === true && layout.deviceType !== 'phone';
-    React.useEffect(() => {
-        if (props.focused) notifyShellColumnActionOwnersChanged();
-    }, [arrangementAvailable, props.focused]);
-    React.useEffect(() => {
-        if (!props.focused) return;
-        const unregisterMain = registerShellColumnActionOwner('main', (): ShellColumnActionOwner => {
-            const { value, props, layout } = current.current;
-            return {
-                present: true,
-                visible: value?.hidden !== true,
-                available: value?.canHide === true,
-                label: value?.hidden ? value.labels.showLabel : value?.labels.hideLabel,
-                arrangementAvailable: props.arrangementHonoured && layout?.multiPaneEnabled === true && layout.deviceType !== 'phone',
-                setVisible: visible => value?.setHidden(!visible),
-            };
-        });
-        const unregisterSide = registerShellColumnActionOwner('side', (): ShellColumnActionOwner => {
-            const { props, layout } = current.current;
-            return {
-                present: true,
-                visible: props.rightOpen,
-                available: props.sideAvailable && layout?.multiPaneEnabled === true && layout.deviceType !== 'phone',
-                ...(props.sideActions.current ?? {}),
-                setVisible: props.setSideVisible,
-            };
-        });
-        return () => { unregisterMain(); unregisterSide(); };
-    }, [props.focused, props.scopeId]);
-    useKeyboardShortcutHandlers(React.useMemo(() => !props.focused ? {} : ({
-        'panes.main.toggle': () => { if (!canHide) return false; toggle(); return true; },
-        'panes.side.toggle': () => {
-            if (!props.sideAvailable || !layout?.multiPaneEnabled || layout.deviceType === 'phone') return false;
-            props.setSideVisible(!props.rightOpen);
-            return true;
-        },
-    }), [canHide, layout?.deviceType, layout?.multiPaneEnabled, props.focused, props.rightOpen, props.setSideVisible, props.sideAvailable, toggle]));
-    return <PaneMainColumnContext.Provider value={value}>{props.children}</PaneMainColumnContext.Provider>;
-}
+    detailsPaneBuiltinAdapter?: PaneBuiltinAdapter;
+    detailsPaneEnabled?: boolean;
+    /**
+     * Present (even `null`, closed): the destination owns the physical details column.
+     * Undefined resumes the retained builtin workspace without clearing its selection.
+     */
+    destinationDetails?: AppPaneDestinationDetails | null;
+}>;
 
 type PaneSelectionResolution = ReturnType<typeof resolveSelectedPaneDestination>;
 type AvailablePaneSelection = Extract<PaneSelectionResolution, Readonly<{ kind: 'available' }>>;
@@ -205,65 +148,13 @@ type ResolvedPaneAdapter = Readonly<{
     detailsPaneEnabled?: boolean;
 }>;
 
-function hasDirectPaneAdapter(props: AppPaneScopeHostProps): boolean {
+function hasDirectPaneAdapter(props: ResolvedPaneAdapter): boolean {
     return props.surfaceScope !== undefined
         || props.rightPaneBuiltinAdapter !== undefined
         || props.rightSidebarAdapter !== undefined
         || props.detailsPaneBuiltinAdapter !== undefined
         || props.bottomPaneBuiltinAdapter !== undefined
-        || props.detailsPaneEnabled !== undefined
-        || props.destinationDetails !== undefined;
-}
-
-/**
- * AppPane resolves exactly one adapter source. Direct props are normalized
- * once for direct-adapter hosts; a registered driver is likewise
- * normalized once. Supplying both is an authority collision and therefore
- * leaves the scope unresolved rather than granting either source precedence.
- */
-function resolvePaneAdapter(
-    driver: PaneDriver | null,
-    props: AppPaneScopeHostProps,
-): ResolvedPaneAdapter | null {
-    const hasDirectAdapter = hasDirectPaneAdapter(props);
-    if (driver && hasDirectAdapter) return null;
-
-    if (driver) {
-        return {
-            ...(driver.surfaceScope === undefined ? {} : { surfaceScope: driver.surfaceScope }),
-            ...(driver.rightPaneBuiltinAdapter === undefined
-                ? {}
-                : { rightPaneBuiltinAdapter: driver.rightPaneBuiltinAdapter }),
-            ...(driver.rightSidebarAdapter === undefined
-                ? {}
-                : { rightSidebarAdapter: driver.rightSidebarAdapter }),
-            ...(driver.detailsPaneBuiltinAdapter === undefined
-                ? {}
-                : { detailsPaneBuiltinAdapter: driver.detailsPaneBuiltinAdapter }),
-            ...(driver.bottomPaneBuiltinAdapter === undefined
-                ? {}
-                : { bottomPaneBuiltinAdapter: driver.bottomPaneBuiltinAdapter }),
-            ...(driver.detailsPaneEnabled === undefined ? {} : { detailsPaneEnabled: driver.detailsPaneEnabled }),
-        };
-    }
-
-    if (!hasDirectAdapter) return null;
-    return {
-        ...(props.surfaceScope === undefined ? {} : { surfaceScope: props.surfaceScope }),
-        ...(props.rightPaneBuiltinAdapter === undefined
-            ? {}
-            : { rightPaneBuiltinAdapter: props.rightPaneBuiltinAdapter }),
-        ...(props.rightSidebarAdapter === undefined
-            ? {}
-            : { rightSidebarAdapter: props.rightSidebarAdapter }),
-        ...(props.detailsPaneBuiltinAdapter === undefined
-            ? {}
-            : { detailsPaneBuiltinAdapter: props.detailsPaneBuiltinAdapter }),
-        ...(props.bottomPaneBuiltinAdapter === undefined
-            ? {}
-            : { bottomPaneBuiltinAdapter: props.bottomPaneBuiltinAdapter }),
-        ...(props.detailsPaneEnabled === undefined ? {} : { detailsPaneEnabled: props.detailsPaneEnabled }),
-    };
+        || props.detailsPaneEnabled !== undefined;
 }
 
 function renderBuiltinPane(input: Readonly<{
@@ -310,6 +201,7 @@ function resolveScopedPaneDestination(input: Readonly<{
  * delivers the ephemeral input to that one mounted binding.
  */
 function PluginAppPaneSurface(props: Readonly<{
+    scopeId: string;
     selection: AvailablePaneSelection;
     container: 'rightPane' | 'bottomPane';
     paneProjection: PluginUiProjectionModel | null;
@@ -320,6 +212,12 @@ function PluginAppPaneSurface(props: Readonly<{
     scopedLaunchFacts: PluginSurfaceScopedLaunchFacts;
     runtimeAdmission: PaneDestinationRuntimeAdmission;
 }>): React.ReactElement {
+    const openActions = usePaneDestinationWindowActions(props.scopeId, props.container === 'rightPane' ? 'right' : 'bottom');
+    const menuActions = React.useMemo(() => openActions.presentationItems.map(item => ({
+        id: item.id, title: item.title, icon: item.icon, onPress: () => { openActions.select(item.id); },
+    })), [openActions]);
+    const localize = usePluginLocalizedTextResolver({ projection: props.paneProjection });
+    const title = resolvePluginSurfaceDestinationLabel(props.selection.placement, localize);
     const launch = usePluginSurfacePaneLaunch({
         store: props.store,
         placement: props.selection.placement,
@@ -331,7 +229,11 @@ function PluginAppPaneSurface(props: Readonly<{
         ...(props.selection.instanceKey === undefined ? {} : { instanceKey: props.selection.instanceKey }),
     });
     return (
+        <DetailsTabLifetimeScope scopeId={props.scopeId} tabKey={selectedPaneDestinationTabKey(props.container === 'rightPane' ? 'right' : 'bottom')}>
         <PluginSurfaceFocusEligibilityProvider active>
+            <View style={{ flex: 1, minHeight: 0 }}>
+            <PaneHeader title={title} testID={`plugin-${props.container}-header`}
+                actions={<PaneHeaderActions published={null} title={title} paneMenuActions={menuActions} testID={`plugin-${props.container}`} />} />
             <PluginSurfacePlacementHost
                 placement={props.selection.placement}
                 pluginUiProjection={props.paneProjection}
@@ -340,6 +242,8 @@ function PluginAppPaneSurface(props: Readonly<{
                 sessionId={props.paneSurfaceScope.targetKind === 'session' ? props.paneSurfaceScope.sessionId : undefined}
                 agentId={props.paneSurfaceScope.targetKind === 'session' ? props.paneSurfaceScope.agentId : undefined}
                 projectId={props.paneSurfaceScope.targetKind === 'project' ? props.paneSurfaceScope.projectId : undefined}
+                projectContext={props.paneSurfaceScope.targetKind === 'project' ? props.paneSurfaceScope.projectContext : undefined}
+                policyContext={props.paneSurfaceScope.targetKind === 'project' ? props.paneSurfaceScope.policyContext : undefined}
                 platform={props.paneSurfaceScope.platform}
                 formFactor={props.runtimeAdmission.formFactor}
                 projectionInteractionEnabled={props.paneSurfaceScope.projectionPhase === 'current'
@@ -348,62 +252,89 @@ function PluginAppPaneSurface(props: Readonly<{
                 launchInput={launch?.input}
                 mountInstanceKey={props.selection.instanceKey}
             />
+            </View>
         </PluginSurfaceFocusEligibilityProvider>
+        </DetailsTabLifetimeScope>
+    );
+}
+
+/**
+ * Tells the Details column which plugin the side column shows while it is on screen, so a Details surface of that
+ * plugin leaves the Run-on chip to it (`pluginSurfacePageOwnsMachineChip`). A leaf, so a resize re-renders only it.
+ */
+function DetailsBesideSideColumn(props: Readonly<{ pluginId: string | null; children: React.ReactNode }>) {
+    const sideOnScreen = useOptionalAppPaneScopeLayout()?.layout.right !== 'hidden';
+    return (
+        <PluginSideColumnPluginContext.Provider value={sideOnScreen ? props.pluginId : null}>
+            {props.children}
+        </PluginSideColumnPluginContext.Provider>
     );
 }
 
 const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Readonly<{ paneAdapter: ResolvedPaneAdapter | null }>) => {
     const enclosingNavigationBinding = usePluginSurfaceDestinationNavigationBinding();
-    const { dispatch, right, bottom, detailsOpen, detailsOpenedFrom, mainHidden, overlayFocusReturnOwner } = useAppPaneContext(value => ({
+    const { dispatch, getReadState, right, bottom, detailsOverlay, detailsOpen, detailsOverlayOpen, detailsOpenedFrom, mainHidden, overlayFocusReturnOwner } = useAppPaneContext(value => ({
         dispatch: value.dispatch,
+        getReadState: value.getReadState,
         right: value.state.scopes[props.scopeId]?.right,
         bottom: value.state.scopes[props.scopeId]?.bottom,
-        detailsOpen: value.state.scopes[props.scopeId]?.details.isOpen === true,
+        detailsOverlay: value.state.scopes[props.scopeId]?.details.overlay,
+        detailsOpen: value.detailsStartScopeId !== props.scopeId && value.state.scopes[props.scopeId]?.details.isOpen === true,
+        detailsOverlayOpen: value.detailsStartScopeId !== props.scopeId && value.state.scopes[props.scopeId]?.details.isOpen === true
+            && value.state.scopes[props.scopeId]?.details.overlay != null
+            && !value.state.scopes[props.scopeId]?.details.overlay?.presentation,
         detailsOpenedFrom: value.state.scopes[props.scopeId]?.details.openedFrom ?? null,
         mainHidden: value.state.scopes[props.scopeId]?.mainHidden === true,
         overlayFocusReturnOwner: value.overlayFocusReturnOwner,
     }));
     const pane = useAppPaneScope(props.scopeId, () => null);
+    const openPaneWindow = useOpenPaneDestinationWindow();
     const deviceType = useDeviceType();
     const appProjection = useAppShellPluginUiProjection(value => right?.selectedDestination?.kind === 'plugin'
         ? value.pluginUiProjection : null);
-    const screenFocused = useDestinationFocus();
+    // Focus only starts and stops this scope's activation and reconciliation: followed by subscription,
+    // so a tab switch does not render the pane scope.
+    const screenFocus = useDestinationFocusSignal();
     // Activation reads the current creation input; resizing or changing preferences
     // must not activate the scope again. The reducer ignores it for retained scopes.
-    const initialRightRef = React.useRef(props.initialRight);
-    initialRightRef.current = props.initialRight;
 
     // The page on screen owns the active scope; a page left behind (still mounted under the one on
     // screen) releases it, so "the current page's right sidebar" always names the page the user sees.
-    React.useEffect(() => {
+    React.useEffect(() => followSignal(screenFocus, (screenFocused) => {
         if (!screenFocused) return;
-        dispatch({ type: 'activateScope', scopeId: props.scopeId, initialRight: initialRightRef.current });
+        dispatch({ type: 'activateScope', scopeId: props.scopeId });
         return () => dispatch({ type: 'releaseScope', scopeId: props.scopeId });
-    }, [dispatch, props.scopeId, screenFocused]);
+    }), [dispatch, props.scopeId, screenFocus]);
 
-    const rightOpen = Boolean(right?.isOpen);
-    const bottomOpen = Boolean(bottom?.isOpen);
+    const rightOpen = isSelectedPaneSlotVisible(right, 'right', props.selectedPaneTabKey);
+    const bottomOpen = isSelectedPaneSlotVisible(bottom, 'bottom', props.selectedPaneTabKey);
     const paneAdapter = props.paneAdapter;
     const showActionRail = useAppPaneActionRailVisible(props.scopeId, paneAdapter?.rightSidebarAdapter ?? null);
     const detailsPaneEnabled = paneAdapter?.detailsPaneEnabled !== false;
     const preference = usePaneArrangement();
-    const arrangement = props.arrangement === 'honour' && deviceType !== 'phone' ? preference.arrangement : 'session';
+    // A phone (native, and phone-width web) lays the page out alone: it follows no arrangement and has no side
+    // panel beside it, so neither is offered there (REREVIEW-C-1207 #4). The multi-pane layout's own device type
+    // stays `tablet` on all web for its overlay mode; this is the page's form factor.
+    const besidePage = deviceType !== 'phone';
+    const arrangementHonoured = props.arrangement === 'honour' && besidePage;
+    const arrangement = arrangementHonoured ? preference.arrangement : 'session';
     const destinationDetails = props.destinationDetails;
     const destinationOwnsDetails = destinationDetails !== undefined;
-    const effectiveDetailsOpen = arrangement === 'editor' || (destinationOwnsDetails
+    const presentDetailsOverlay = detailsPaneEnabled && detailsOverlayOpen;
+    const effectiveDetailsOpen = props.selectedPaneTabKey === undefined && (arrangement === 'editor' || presentDetailsOverlay || (destinationOwnsDetails
         ? destinationDetails !== null
-        : detailsPaneEnabled ? detailsOpen : false);
+        : detailsPaneEnabled ? detailsOpen : false));
     const mainHiddenPreference = mainHidden;
     const resolveMainHidden = React.useCallback((layout: ResolvedPaneLayout) => (
         props.mainColumn !== undefined && mainHiddenPreference && layout.kind !== 'single'
         && (rightOpen || effectiveDetailsOpen)
     ), [effectiveDetailsOpen, mainHiddenPreference, props.mainColumn, rightOpen]);
-    React.useEffect(() => {
+    React.useEffect(() => followSignal(screenFocus, (screenFocused) => {
         // Route-owned details cannot be seen by the reducer. Reconcile them here with every host.
-        if (screenFocused && mainHiddenPreference && !rightOpen && !effectiveDetailsOpen) {
+        if (props.selectedPaneTabKey === undefined && screenFocused && mainHiddenPreference && !rightOpen && !effectiveDetailsOpen) {
             dispatch({ type: 'setMainHidden', scopeId: props.scopeId, hidden: false });
         }
-    }, [dispatch, effectiveDetailsOpen, mainHiddenPreference, props.scopeId, rightOpen, screenFocused]);
+    }), [dispatch, effectiveDetailsOpen, mainHiddenPreference, props.scopeId, props.selectedPaneTabKey, rightOpen, screenFocus]);
     const drawerControls = React.useRef<Readonly<{ open(): void; close(): void }> | null>(null);
     const receiveDrawerControls = React.useCallback((controls: typeof drawerControls.current) => {
         drawerControls.current = controls;
@@ -417,7 +348,10 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     }, [dispatch, props.scopeId]);
     const sideActions = React.useRef<RightSidebarActions | null>(null);
     // The open tab's catalog owner reports where it presents (lab AR1 EFv); the columns follow it.
-    const [rightPlacement, setRightPlacement] = React.useState<RightPanePlacement>('side');
+    const [rightPresentation, setRightPresentation] = React.useState<RightPanePresentation>('side');
+    const rightPlacement = typeof rightPresentation === 'string' ? rightPresentation : 'side';
+    const rightSurfaces = typeof rightPresentation === 'string' ? undefined : rightPresentation.surfaces;
+    const presentedRightOpen = rightOpen && (typeof rightPresentation === 'string' || rightPresentation.sideVisible);
     const setSideVisible = React.useCallback((visible: boolean) => {
         dispatch({ type: visible ? 'openRight' : 'closeRight', scopeId: props.scopeId });
     }, [dispatch, props.scopeId]);
@@ -464,6 +398,11 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     const rightSidebarAdapter = paneAdapter?.rightSidebarAdapter ?? null;
     const detailsPaneBuiltinAdapter = paneAdapter?.detailsPaneBuiltinAdapter ?? null;
     const bottomPaneBuiltinAdapter = paneAdapter?.bottomPaneBuiltinAdapter ?? null;
+    const openDetailsOverlay = React.useCallback<NonNullable<typeof pane.openDetailsOverlay>>((request) => {
+        // Selection cannot be accepted by a host that has no Details presenter.
+        if (!detailsPaneEnabled || !detailsPaneBuiltinAdapter) return false;
+        return pane.openDetailsOverlay?.(request) ?? false;
+    }, [detailsPaneBuiltinAdapter, detailsPaneEnabled, pane.openDetailsOverlay]);
 
     // The shared Account lifetime is the only retirement source for the
     // AppPane-private handoff. It carries no pane state and is never persisted.
@@ -490,28 +429,39 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     }, [accountLifetime, paneLaunchStore]);
     React.useEffect(() => () => { paneLaunchStore.retire(); }, [paneLaunchStore]);
 
-    const openPaneDestination = React.useCallback((resolution: Parameters<typeof stagePluginSurfacePaneLaunch>[0]['resolution']) => {
-        if (!stagePluginSurfacePaneLaunch({ store: paneLaunchStore, resolution })) {
-            return { ok: false as const, code: 'unavailable' as const, reason: 'plugin_surface_open_origin_unavailable' };
-        }
+    const openPaneDestination = React.useCallback(async (resolution: Parameters<typeof stagePluginSurfacePaneLaunch>[0]['resolution'], window = false): Promise<PluginSurfaceOpenOutcome> => {
+        const slot = resolution.placement.binding.container === 'rightPane' ? 'right'
+            : resolution.placement.binding.container === 'bottomPane' ? 'bottom' : null;
+        let outcome: PluginSurfaceOpenOutcome = { ok: false, code: 'unavailable', reason: 'plugin_surface_open_destination_owner_unavailable' };
+        if (!slot) return outcome;
         const destination = {
             kind: 'plugin' as const,
             destination: resolution.placement.binding.destination,
             ...(resolution.request.instanceKey === undefined ? {} : { instanceKey: resolution.request.instanceKey }),
         };
-        if (resolution.placement.binding.container === 'rightPane') {
-            dispatch({ type: 'selectRightDestination', scopeId: props.scopeId, destination });
-            return { ok: true as const };
+        const open = async () => {
+            if (!stagePluginSurfacePaneLaunch({ store: paneLaunchStore, resolution })) {
+                outcome = { ok: false, code: 'unavailable', reason: 'plugin_surface_open_origin_unavailable' };
+                return;
+            }
+            const select = () => dispatch({ type: slot === 'right' ? 'selectRightDestination' : 'selectBottomDestination', scopeId: props.scopeId, destination });
+            if (window || getReadState().scopes[props.scopeId]?.[slot].presentation) {
+                outcome = await openPaneWindow(props.scopeId, selectedPaneDestinationTabKey(slot), select);
+                return;
+            }
+            select();
+            outcome = { ok: true };
+        };
+        if (areSelectedPaneDestinationsEqual(getReadState().scopes[props.scopeId]?.[slot].selectedDestination ?? null, destination)) {
+            await open();
+        } else {
+            await runGuardedTabNavigation([detailsTabNavigationKey(props.scopeId, selectedPaneDestinationTabKey(slot))], open);
         }
-        if (resolution.placement.binding.container === 'bottomPane') {
-            dispatch({ type: 'selectBottomDestination', scopeId: props.scopeId, destination });
-            return { ok: true as const };
-        }
-        // The resolver's handler map below never names another container. Do
-        // not turn this defensive branch into a hidden pane/sidebar fallback.
-        paneLaunchStore.retire();
-        return { ok: false as const, code: 'unavailable' as const, reason: 'plugin_surface_open_destination_owner_unavailable' };
-    }, [dispatch, paneLaunchStore, props.scopeId]);
+        return outcome;
+    }, [dispatch, getReadState, openPaneWindow, paneLaunchStore, props.scopeId]);
+    const openPaneDestinationInWindow = React.useCallback((resolution: Parameters<typeof stagePluginSurfacePaneLaunch>[0]['resolution']) => (
+        openPaneDestination(resolution, true)
+    ), [openPaneDestination]);
     const detailsDestinationMount = React.useMemo(() => {
         if (paneSurfaceScope?.targetKind === 'session') {
             return {
@@ -529,6 +479,8 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         if (paneSurfaceScope?.targetKind === 'project') {
             return {
                 projectId: paneSurfaceScope.projectId,
+                projectContext: paneSurfaceScope.projectContext,
+                policyContext: paneSurfaceScope.policyContext,
                 machineId: paneSurfaceScope.machineId,
                 serverId: paneSurfaceScope.serverId,
                 platform: paneSurfaceScope.platform,
@@ -545,38 +497,61 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             projectionInteractionEnabled: false,
         };
     }, [paneSurfaceScope, runtimeAdmission.formFactor]);
+    const openDetailsTabWindow = React.useCallback((tab: Parameters<typeof pane.openDetailsTab>[0]) => (
+        openPaneWindow(props.scopeId, tab.key, () => pane.openDetailsTab(tab))
+    ), [openPaneWindow, pane.openDetailsTab, props.scopeId]);
+    const openDetailsOverlayWindow = React.useCallback((overlay: Parameters<typeof openDetailsOverlay>[0]) => (
+        openPaneWindow(props.scopeId, selectedPaneDestinationTabKey('detailsOverlay'), () => { openDetailsOverlay(overlay); })
+    ), [openDetailsOverlay, openPaneWindow, props.scopeId]);
+    const openPluginDetailsTab = React.useCallback((tab: Parameters<typeof pane.openDetailsTab>[0], options?: Parameters<typeof pane.openDetailsTab>[1]) => {
+        if (getReadState().scopes[props.scopeId]?.details.tabsByKey[tab.key]?.presentation) return openDetailsTabWindow(tab);
+        pane.openDetailsTab(tab, options);
+    }, [getReadState, openDetailsTabWindow, pane.openDetailsTab, props.scopeId]);
+    const openPluginDetailsOverlay = React.useCallback((overlay: Parameters<typeof openDetailsOverlay>[0]) => {
+        if (getReadState().scopes[props.scopeId]?.details.overlay?.presentation) return openDetailsOverlayWindow(overlay);
+        return openDetailsOverlay(overlay);
+    }, [getReadState, openDetailsOverlay, openDetailsOverlayWindow, props.scopeId]);
     const detailsDestinationOwners = usePluginDetailsDestinationNavigationOwners({
         targetKind: paneSurfaceScope?.targetKind ?? 'session',
         projection: paneProjection,
         mount: detailsDestinationMount,
-        openTab: pane.openDetailsTab,
-        openOverlay: pane.openDetailsOverlay,
+        openTab: openPluginDetailsTab,
+        openOverlay: openPluginDetailsOverlay,
+        openTabWindow: openDetailsTabWindow,
+        openOverlayWindow: openDetailsOverlayWindow,
     });
+    const destinationPlacements = React.useMemo(() => {
+        const placements = paneProjection ? selectPluginDestinationSurfacePlacements(paneProjection) : [];
+        return props.pageDestinationPlacements === undefined ? placements
+            : [...placements.filter(placement => placement.binding.container !== 'appPage'), ...props.pageDestinationPlacements];
+    }, [paneProjection, props.pageDestinationPlacements]);
     const targetNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
-        placements: paneProjection ? selectPluginDestinationSurfacePlacements(paneProjection) : [],
+        projection: paneProjection,
+        placements: destinationPlacements,
         targetKind: paneSurfaceScope?.targetKind ?? 'session',
         accountLifetime,
         scopedLaunchFacts,
         runtimeAdmission,
+        policyContext: props.destinationPolicyContext ?? (paneSurfaceScope?.targetKind === 'project' ? paneSurfaceScope.policyContext : undefined),
         enclosingOpenSurface: enclosingNavigationBinding?.openSurface,
     });
     const paneNavigationBinding = paneSurfaceScope ? targetNavigationBinding : null;
     const rightPaneOwner = React.useMemo(() => paneSurfaceScope
-        ? { container: 'rightPane' as const, handler: openPaneDestination }
+        ? { container: 'rightPane' as const, handler: openPaneDestination, openWindow: openPaneDestinationInWindow }
         : null,
-    [openPaneDestination, paneSurfaceScope]);
+    [openPaneDestination, openPaneDestinationInWindow, paneSurfaceScope]);
     const bottomPaneOwner = React.useMemo(() => paneSurfaceScope
-        ? { container: 'bottomPane' as const, handler: openPaneDestination }
+        ? { container: 'bottomPane' as const, handler: openPaneDestination, openWindow: openPaneDestinationInWindow }
         : null,
-    [openPaneDestination, paneSurfaceScope]);
+    [openPaneDestination, openPaneDestinationInWindow, paneSurfaceScope]);
     const detailsTabOwner = React.useMemo(() => (
         paneSurfaceScope && detailsDestinationOwners
-            ? { container: 'detailsTab' as const, handler: detailsDestinationOwners.detailsTab }
+            ? { container: 'detailsTab' as const, handler: detailsDestinationOwners.detailsTab, openWindow: detailsDestinationOwners.detailsTabWindow }
             : null
     ), [detailsDestinationOwners, paneSurfaceScope]);
     const detailsPaneOwner = React.useMemo(() => (
         paneSurfaceScope && detailsDestinationOwners
-            ? { container: 'detailsPane' as const, handler: detailsDestinationOwners.detailsPane }
+            ? { container: 'detailsPane' as const, handler: detailsDestinationOwners.detailsPane, openWindow: detailsDestinationOwners.detailsPaneWindow }
             : null
     ), [detailsDestinationOwners, paneSurfaceScope]);
     useRegisterPluginSurfaceDestinationNavigationOwner(rightPaneOwner, paneNavigationBinding);
@@ -598,7 +573,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         // live and has no selection/persistence authority of its own.
         let isLive = false;
         return {
-            handler: (async (request) => {
+            handler: (async (request, sourceAccount, openerRegion) => {
                 if (!isLive) {
                     return {
                         ok: false as const,
@@ -606,7 +581,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                         reason: 'plugin_surface_open_destination_owner_unavailable',
                     };
                 }
-                return openSurface(request);
+                return openSurface(request, sourceAccount, openerRegion);
             }) satisfies PluginSurfaceOpenHandler,
             publish: () => { isLive = true; },
             retire: () => { isLive = false; },
@@ -642,6 +617,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         container: 'rightPane' | 'bottomPane',
     ) => paneSurfaceScope ? (
         <PluginAppPaneSurface
+            scopeId={props.scopeId}
             selection={selection}
             container={container}
             paneProjection={paneProjection}
@@ -660,6 +636,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         pluginBinding,
         runtimeAdmission,
         scopedLaunchFacts,
+        props.scopeId,
     ]);
 
     // `MultiPaneHost` uses pane node presence as the logical "open" signal. Keep the
@@ -695,13 +672,28 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                 ? <PaneLoadingFallback />
                     : rightSelection.kind === 'unavailable'
                     ? <PluginReactNativeUnavailable diagnostics={[rightSelection.reason]} />
+                    // Open with nothing chosen and no typed default: the scope's sidebar draws its own
+                    // chooser, so an open side is never an invisible column (a Hide beside it went blank).
                     : renderBuiltinPane({
                         adapter: rightPaneBuiltinAdapter,
                         selectedDestination: right?.selectedDestination,
                         scopeId: props.scopeId,
-                    });
-    const detailsPane = destinationOwnsDetails
-        ? destinationDetails?.pane ?? null
+                    }) ?? (right?.selectedDestination == null && rightPaneBuiltinAdapter === null
+                        ? rightSidebarAdapter?.render({ scopeId: props.scopeId }) ?? null
+                        : null);
+    const detailsPane = props.selectedPaneTabKey !== undefined ? null : destinationOwnsDetails
+        ? destinationDetails === null && !presentDetailsOverlay ? null : (
+            <>
+                <RetainedPanelSurface isActive={!presentDetailsOverlay}>
+                    <ModalPaneBoundaryView suppressDescendantPaneBoundaries={presentDetailsOverlay} style={{ flex: 1 }}>
+                        {destinationDetails?.pane}
+                    </ModalPaneBoundaryView>
+                </RetainedPanelSurface>
+                <RetainedPanelSurface isActive={presentDetailsOverlay}>
+                    {renderBuiltinPane({ adapter: detailsPaneBuiltinAdapter, selectedDestination: null, scopeId: props.scopeId })}
+                </RetainedPanelSurface>
+            </>
+        )
         : effectiveDetailsOpen
             ? renderBuiltinPane({
                 adapter: detailsPaneBuiltinAdapter,
@@ -709,6 +701,9 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                 scopeId: props.scopeId,
             })
             : null;
+    const sideColumnPluginId = presentedRightOpen && right?.selectedDestination?.kind === 'plugin'
+        && (rightSidebarSelection.kind === 'available' || rightSelection.kind === 'available')
+        ? right.selectedDestination.destination.pluginId : null;
     const bottomPane = !bottomOpen
         ? null
         : bottomSelection.kind === 'available'
@@ -724,36 +719,40 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                     });
 
     const onCloseRight = React.useCallback(() => {
-        dispatch({ type: 'closeRight', scopeId: props.scopeId });
-    }, [dispatch, props.scopeId]);
+        pane.closeRight();
+    }, [pane.closeRight]);
 
     const closeDestinationDetails = destinationDetails?.onClose;
     const onCloseDetails = React.useCallback(() => {
+        if (destinationOwnsDetails && presentDetailsOverlay) {
+            pane.closeDetailsOverlay?.();
+            return;
+        }
         if (destinationOwnsDetails) {
             closeDestinationDetails?.();
             return;
         }
-        dispatch({ type: 'closeDetails', scopeId: props.scopeId });
-    }, [closeDestinationDetails, destinationOwnsDetails, dispatch, props.scopeId]);
+        pane.closeDetails();
+    }, [closeDestinationDetails, destinationOwnsDetails, pane.closeDetails, pane.closeDetailsOverlay, presentDetailsOverlay]);
 
     const onCloseBottom = React.useCallback(() => {
-        dispatch({ type: 'closeBottom', scopeId: props.scopeId });
-    }, [dispatch, props.scopeId]);
+        pane.closeBottom();
+    }, [pane.closeBottom]);
 
     const wrapScopeContent = props.wrapScopeContent;
     const wrapContent = React.useCallback((content: React.ReactElement) => (
         // A scope without a target of its own (the App's pages) keeps the enclosing app-target binding.
         <PluginSurfaceDestinationNavigationBindingProvider binding={paneNavigationBinding ?? enclosingNavigationBinding}>
             <RightSidebarActionsContext.Provider value={sideActions}>
-            <RightPanePlacementReporterContext.Provider value={setRightPlacement}>
+            <RightPanePlacementReporterContext.Provider value={setRightPresentation}>
                 <AppPaneScopeControls
                     scopeId={props.scopeId}
-                    focused={screenFocused}
+                    surfaceScope={paneSurfaceScope}
                     descriptor={props.mainColumn}
-                    rightOpen={rightOpen}
+                    rightOpen={presentedRightOpen}
                     detailsOpen={effectiveDetailsOpen}
-                    sideAvailable={(rightSidebarAdapter !== null && rightSidebarAdapter.available !== false) || rightPaneBuiltinAdapter !== null}
-                    arrangementHonoured={props.arrangement === 'honour'}
+                    sideAvailable={besidePage && ((rightSidebarAdapter !== null && rightSidebarAdapter.available !== false) || rightPaneBuiltinAdapter !== null)}
+                    arrangementHonoured={arrangementHonoured}
                     onControlsChange={props.onMainColumnControlsChange}
                     setHidden={setMainHidden}
                     setSideVisible={setSideVisible}
@@ -764,22 +763,39 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             </RightPanePlacementReporterContext.Provider>
             </RightSidebarActionsContext.Provider>
         </PluginSurfaceDestinationNavigationBindingProvider>
-    ), [effectiveDetailsOpen, enclosingNavigationBinding, paneNavigationBinding, props.arrangement, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
-        rightOpen, rightPaneBuiltinAdapter, rightSidebarAdapter, screenFocused, setMainHidden, setSideVisible, wrapScopeContent]);
+    ), [effectiveDetailsOpen, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.arrangement, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
+        presentedRightOpen, rightPaneBuiltinAdapter, rightSidebarAdapter, setMainHidden, setSideVisible, wrapScopeContent]);
+
+    if (props.selectedPaneTabKey !== undefined) {
+        const selectedSlot = readSelectedPaneDestinationSlot(props.selectedPaneTabKey);
+        const selected = selectedSlot === 'right' ? rightPane : selectedSlot === 'bottom' ? bottomPane
+            : selectedSlot === 'detailsOverlay' && detailsOverlay && paneSurfaceScope
+                ? <PluginDetailsPaneOverlay targetKind={paneSurfaceScope.targetKind} projection={paneProjection}
+                    mount={detailsDestinationMount} overlay={detailsOverlay} />
+                : <PaneLoadingFallback />;
+        return wrapContent(<>{selected}</>);
+    }
 
     return (
         <PaneColumnsHost
             main={props.main}
             mainAccessibilityLabel={props.mainColumn?.showLabel}
             mainMinWidthPx={props.mainMinWidthPx}
-            rightPane={rightPane}
-            detailsPane={detailsPane}
+            detailsPreferredWidthPx={props.detailsPreferredWidthPx}
+            rightPane={presentedRightOpen ? rightPane : null}
+            rightSurfaces={rightSurfaces}
+            onCloseMainSurface={typeof rightPresentation === 'string' ? undefined : rightPresentation.onCloseMainSurface}
+            detailsPane={detailsPane
+                ? <DetailsBesideSideColumn pluginId={sideColumnPluginId}>{detailsPane}</DetailsBesideSideColumn>
+                : null}
             bottomPane={bottomPane}
-            rightOpen={rightOpen}
+            rightOpen={presentedRightOpen}
             rightPlacement={rightOpen ? rightPlacement : 'side'}
             detailsOpen={effectiveDetailsOpen}
-            destinationOwnsDetails={destinationOwnsDetails}
-            detailsOpenedFrom={detailsOpenedFrom}
+            destinationOwnsDetails={destinationOwnsDetails && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
+            detailsOverPage={destinationDetails?.overPage}
+            // A companion docks beside the page it was opened from; a side pane that no longer fits folds to the rail.
+            detailsOpenedFrom={destinationDetails?.companion === true ? 'main' : detailsOpenedFrom}
             bottomOpen={bottomOpen}
             arrangement={arrangement}
             mainHidden={props.mainColumn !== undefined && mainHiddenPreference}
@@ -808,12 +824,61 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
  * remains the sole selection/layout owner.
  */
 export const AppPaneScopeHost = React.memo((props: AppPaneScopeHostProps) => {
-    const driver = useAppPaneContext(value => value.getDriver(props.scopeId));
-    const paneAdapter = React.useMemo(() => resolvePaneAdapter(driver, props), [driver, props]);
+    const resourceNavigationRef = React.useRef<PluginSurfaceDestinationNavigationBinding | undefined>(undefined);
+    const directProps = React.useRef(props);
+    directProps.current = props;
+    const registeredDirectDriver = React.useRef<PaneDriver | null>(null);
+    const subscription = React.useContext(AppPaneContext);
+    const { driver, getDriver, registerDriver } = useAppPaneContext(value => {
+        const driver = value.getDriver(props.scopeId);
+        // Selected destination hosts also observe adapter changes on the stable driver.
+        return { ...(driver === registeredDirectDriver.current ? null : driver),
+            driver, getDriver: value.getDriver, registerDriver: value.registerDriver };
+    });
+    // Editing a route changes render closures, not the lifetime of its pane driver.
+    const hasDirectAdapter = hasDirectPaneAdapter(props);
+    const directDriver = React.useMemo<PaneDriver | null>(() => hasDirectAdapter ? {
+        scopeId: props.scopeId,
+        get surfaceScope() { return directProps.current.surfaceScope; },
+        get resourceNavigation() { return resourceNavigationRef.current; },
+        get rightPaneBuiltinAdapter() { return directProps.current.rightPaneBuiltinAdapter; },
+        get rightSidebarAdapter() { return directProps.current.rightSidebarAdapter; },
+        get detailsPaneBuiltinAdapter() { return directProps.current.detailsPaneBuiltinAdapter; },
+        get bottomPaneBuiltinAdapter() { return directProps.current.bottomPaneBuiltinAdapter; },
+        get detailsPaneEnabled() { return directProps.current.detailsPaneEnabled; },
+    } : null, [props.scopeId, hasDirectAdapter]);
+    const externalDriver = driver === registeredDirectDriver.current ? null : driver;
+    React.useEffect(() => {
+        if (!directDriver) return;
+        // A child can register its driver earlier in this same effect flush.
+        const incumbent = getDriver(directDriver.scopeId);
+        if (incumbent && incumbent !== registeredDirectDriver.current) return;
+        // The physical host and Start sheet consume the same registered adapter.
+        // Remember our registration so an updated direct adapter retains its body.
+        registeredDirectDriver.current = directDriver;
+        const retire = registerDriver(directDriver);
+        return () => {
+            retire();
+            registeredDirectDriver.current = null;
+        };
+    }, [directDriver, externalDriver, getDriver, registerDriver]);
+    React.useLayoutEffect(() => {
+        if (directDriver) subscription?.notifyDriverUpdated(directDriver);
+    }, [directDriver, subscription, props.surfaceScope, props.rightPaneBuiltinAdapter,
+        props.rightSidebarAdapter, props.detailsPaneBuiltinAdapter, props.bottomPaneBuiltinAdapter,
+        props.detailsPaneEnabled]);
+    // An independently registered driver and direct props remain an authority
+    // collision; the host never picks one of two competing producers.
+    const paneAdapter: ResolvedPaneAdapter | null = externalDriver && directDriver ? null : externalDriver ?? directDriver;
     const surfaceScope = paneAdapter?.surfaceScope;
+    const publishResourceNavigation = React.useCallback((binding: PluginSurfaceDestinationNavigationBinding | undefined) => {
+        resourceNavigationRef.current = binding;
+        props.onPluginSurfaceNavigationBindingChange?.(binding);
+    }, [props.onPluginSurfaceNavigationBindingChange]);
     return <PluginDetailsDestinationLaunchScope accountLifetime={surfaceScope !== undefined
         ? surfaceScope.accountLifetime ?? null
         : undefined}>
-        <AppPaneScopeHostContent {...props} paneAdapter={paneAdapter} />
+        <AppPaneScopeHostContent {...props} paneAdapter={paneAdapter}
+            onPluginSurfaceNavigationBindingChange={publishResourceNavigation} />
     </PluginDetailsDestinationLaunchScope>;
 });

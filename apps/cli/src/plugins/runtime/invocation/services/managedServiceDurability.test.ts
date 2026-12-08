@@ -7,6 +7,7 @@ import * as processBoundary from '@happier-dev/cli-common/process';
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
 import { storageLogRoots } from '@/utils/logs/logRetention';
+import { normalizeManagedServiceSpec } from './managedServiceSpecNormalization';
 
 import type {
     ManagedServiceEndpointProjectionInputV1,
@@ -250,6 +251,30 @@ describe('managed server durability owner', () => {
         expect(await readdir(join(root, 'logs'))).toEqual([]);
     });
 
+    it('retains the authored number of durable logs beyond the former fifty-log ceiling', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-managed-log-retention-'));
+        const owner = createManagedServiceDurabilityOwner({ rootDir: root });
+        const spec = normalizeManagedServiceSpec({
+            id: 'logged',
+            mode: { kind: 'spawn', launch: { executable: { kind: 'systemTool', id: 'fixture.server' } }, endpoint: { kind: 'none' } },
+            durableLog: { enabled: true, keepCount: 51 },
+        });
+        try {
+            for (let index = 0; index < 52; index += 1) {
+                const capture = await owner.openLog({
+                    instanceId: `instance-${index}`, serverId: spec.id,
+                    keepCount: spec.durableLog!.keepCount, secretValues: [], nowMs: 1_000 + index,
+                });
+                capture.write('stdout', `useful-log-${index}\n`);
+                await capture.close();
+            }
+            const logs = (await readdir(join(root, 'logs'))).filter(name => name.endsWith('.log')).sort();
+            expect(logs).toHaveLength(51);
+            expect(await readFile(join(root, 'logs', logs[0]!), 'utf8')).toContain('useful-log-1');
+            expect(await readFile(join(root, 'logs', logs.at(-1)!), 'utf8')).toContain('useful-log-51');
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it('exempts only open captures and protected current managed-instance logs across durability owners', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-managed-current-logs-'));
         const runner = createManagedServiceDurabilityOwner({ rootDir: root });
@@ -383,6 +408,35 @@ describe('managed server durability owner', () => {
         expect(text).toContain('[REDACTED]');
         expect(text.replaceAll('[stdout] ', '').replaceAll('[stderr] ', ''))
             .not.toContain('token-secret');
+    });
+
+    it('keeps interleaved per-pipe secrets masked while preserving useful binary durable output', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-managed-interleaved-secret-'));
+        const owner = createManagedServiceDurabilityOwner({ rootDir: root });
+        const secret = 'token-猫-secret';
+        const capture = await owner.openLog({ instanceId: 'interleaved', serverId: 'sidecar',
+            keepCount: 2, secretValues: [secret], nowMs: 1_000 });
+        try {
+            const bytes = Buffer.from(secret);
+            capture.write('stdout', Buffer.concat([Buffer.from([255, 0]), Buffer.from('ready '), bytes.subarray(0, 8)]));
+            capture.write('stderr', Buffer.from([254, 0, 78, 10]));
+            capture.write('stdout', Buffer.concat([bytes.subarray(8), Buffer.from(' done\n')]));
+            await capture.close();
+            // Latin1 preserves every persisted byte while separating the durable
+            // writer's tags, so neither a decoder nor the labels hide a leak.
+            const text = (await readFile(capture.path)).toString('latin1');
+            const tags = [...text.matchAll(/\[(stdout|stderr)\] /gu)];
+            const output = { stdout: '', stderr: '' };
+            for (let index = 0; index < tags.length; index++) {
+                const tag = tags[index]!;
+                output[tag[1] as 'stdout' | 'stderr'] += text.slice(tag.index! + tag[0].length, tags[index + 1]?.index);
+            }
+            expect({ exposed: Buffer.from(output.stdout, 'latin1').includes(bytes),
+                stdoutBytes: Buffer.from(output.stdout, 'latin1').equals(Buffer.concat([
+                    Buffer.from([255, 0]), Buffer.from('ready [REDACTED] done\n'),
+                ])), stderrBytes: Buffer.from(output.stderr, 'latin1').equals(Buffer.from([254, 0, 78, 10])),
+            }).toEqual({ exposed: false, stdoutBytes: true, stderrBytes: true });
+        } finally { await capture.close(); await rm(root, { recursive: true, force: true }); }
     });
 
     it('requires exact session, plugin, instance, and token scope before projection release', async () => {
@@ -1015,21 +1069,6 @@ describe('managed server durability owner', () => {
         })).resolves.toEqual([]);
         expect(terminateProcessTree).not.toHaveBeenCalled();
         expect(await readdir(join(root, 'endpoint-projections'))).toHaveLength(1);
-    });
-
-    it('keeps the live-process probe contract when the process identity is unavailable', async () => {
-        const readProcessIdentityByPidFn = vi.fn(async () => null);
-
-        await expect(observeManagedServiceProcessStartIdentity(42, {
-            readProcessIdentityByPidFn,
-            signalProcessFn: () => {
-                throw Object.assign(new Error('process not found'), { code: 'ESRCH' });
-            },
-        })).resolves.toBeNull();
-        await expect(observeManagedServiceProcessStartIdentity(42, {
-            readProcessIdentityByPidFn,
-            signalProcessFn: () => undefined,
-        })).rejects.toThrow('observation is unavailable');
     });
 
     it('keeps predecessor Windows projections fenced without atomic process-tree containment', async () => {

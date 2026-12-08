@@ -18,6 +18,24 @@ function readProtocolSchema<TValue = unknown>(name: string, entrypoint: object =
 }
 
 describe('SCM repository clone protocol contracts', () => {
+  it('admits an exact commit or use-time latest stable on main for a fresh clone', () => {
+    const request = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'octocat/Hello-World' }, destinationParentPath: '/parent',
+      destinationDirectoryName: 'checkout', protocol: 'https', confirmed: true, authorizationToken: 'clone-repository' };
+    const initialCheckout = { branch: 'main', commit: '1'.repeat(40) };
+    expect(scm.ScmRepositoryCloneInputSchema.safeParse({ ...request, initialCheckout }).success).toBe(true);
+    expect(scm.ScmRepositoryCloneInputSchema.safeParse({ ...request, initialCheckout: { ...initialCheckout, branch: null } }).success).toBe(true);
+    expect(scm.ScmRepositoryCloneInputSchema.safeParse({ ...request, initialCheckout: { branch: 'main', revision: 'latest-stable' } }).success).toBe(true);
+    for (const invalid of [
+      { branch: null, revision: 'latest-stable' },
+      { branch: 'main', revision: 'latest-stable', commit: '1'.repeat(40) },
+      { ...initialCheckout, commit: 'main' },
+      { ...initialCheckout, commit: 'v1.0.0' },
+      { ...initialCheckout, branch: 'feature' },
+      { ...initialCheckout, force: true },
+    ]) expect(scm.ScmRepositoryCloneInputSchema.safeParse({ ...request, initialCheckout: invalid }).success).toBe(false);
+  });
+
   it('admits a saved Source locator without pretending its visibility has been discovered', () => {
     const selector = scm.ScmCredentialFreeRepositorySelectorV1Schema.parse({
       provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -27,6 +45,10 @@ describe('SCM repository clone protocol contracts', () => {
       destinationDirectoryName: 'checkout', confirmed: true, authorizationToken: 'clone-repository' });
     expect(parsed.repository.visibility).toBeUndefined();
     expect(parsed.provider.urlSafety).toEqual({ allowedSchemes: ['https:'] });
+    expect(scm.ScmRepositoryCloneInputSchema.safeParse({ ...parsed,
+      initialCheckout: { branch: 'feature/project-files' } }).success).toBe(true);
+    expect(scm.ScmRepositoryCloneInputSchema.safeParse({ ...parsed,
+      initialCheckout: { branch: '--upload-pack=unsafe' } }).success).toBe(false);
   });
   it('requires an explicit destination parent, safe child name, protocol preference, and user authorization', () => {
     const schema = readProtocolSchema<protocol.ScmRepositoryCloneInput>(

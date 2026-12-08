@@ -1,29 +1,36 @@
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpcErrors';
 import { UiContributedActionExecuteResponseV1Schema, type UiContributedActionExecuteRequestV1, type UiContributedActionExecuteResponseV1 } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import { clientActionAmbiguous } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { SocketRpcAnsweringClientV1, SocketRpcAnsweringClientCandidateV1 } from '@happier-dev/protocol/socketRpc';
+import type { MountedAccountPluginExecutionSelectionResolver } from '../mountedPluginInvocationCaller';
+import type { ClientContributedActionExecutor } from './executeContributedAction';
 
 type ClientActionMachineRpc = Readonly<{
+  resolveAccountPluginExecutionSelection?(pluginId: string, signal: AbortSignal | undefined, principalAccountId: string):
+    ReturnType<MountedAccountPluginExecutionSelectionResolver>;
   callConnectedClientRpc(
     method: string,
     params: unknown,
-    options: Readonly<{ timeoutMs: null; signal?: AbortSignal; answeringClient?: SocketRpcAnsweringClientV1; onIssued(): void }>,
+    options: Readonly<{ timeoutMs: null; signal?: AbortSignal; answeringClient?: SocketRpcAnsweringClientV1; onIssued(): void;
+      principalAccountId: string | undefined }>,
   ): Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode?: string; error?: string; answeringClients?: readonly SocketRpcAnsweringClientCandidateV1[] }>>;
 }>;
 
-function unavailable(clientId?: string): UiContributedActionExecuteResponseV1 {
+function unavailable(clientId?: string, cause?: unknown): UiContributedActionExecuteResponseV1 {
   return {
     ok: false, errorCode: clientId ? 'client_not_available' : 'plugin_action_client_target_unavailable',
     error: clientId ? 'The selected clientId is not eligible or is disconnected' : 'No answering UI client is available',
     actionHandlerInvocation: 'notStarted',
+    ...(cause === undefined ? {} : { data: { failureCause: projectActionFailureCauseV1(cause, 'plugin_action.client_rpc') } }),
   };
 }
 
 /** Uses the existing machine socket once; an uncertain effect is never retried. */
 export function createClientActionMachineRpcExecutor(
   getMachineClient: () => ClientActionMachineRpc | null | undefined,
-): (request: UiContributedActionExecuteRequestV1, options: Readonly<{ signal?: AbortSignal; clientId?: string }>) => Promise<UiContributedActionExecuteResponseV1> {
+): (request: UiContributedActionExecuteRequestV1, options: Parameters<ClientContributedActionExecutor>[1]) => Promise<UiContributedActionExecuteResponseV1> {
   return async (request, options) => {
     const client = getMachineClient();
     // Positive reconnect advertisements cannot prove absence. The authenticated
@@ -32,15 +39,30 @@ export function createClientActionMachineRpcExecutor(
       return unavailable(options.clientId);
     }
     let issued = false;
-    const unknownOutcome = (): UiContributedActionExecuteResponseV1 => ({
+    const unknownOutcome = (cause?: unknown): UiContributedActionExecuteResponseV1 => ({
       ok: false, errorCode: 'plugin_action_outcome_unknown',
       error: 'The answering UI Action outcome is unknown',
+      ...(cause === undefined ? {} : { data: { failureCause: projectActionFailureCauseV1(cause, 'plugin_action.client_rpc') } }),
     });
     try {
+      const selection = options.selectAccountClientCustody && options.principalAccountId
+        ? await client.resolveAccountPluginExecutionSelection?.(request.action.pluginId, options.signal, options.principalAccountId)
+        : undefined;
+      if (selection?.kind === 'unavailable' && selection.code !== 'plugin_account_execution_unavailable') {
+        return { ok: false, errorCode: selection.code, error: selection.code, actionHandlerInvocation: 'notStarted' };
+      }
+      // AppShell selects the Account declaration when both sources publish a
+      // Client Action. Explicitly captured Machine occurrences are sent verbatim.
+      const accountAction = selection?.kind === 'available'
+        && selection.manifest.contributes.actions.find(action => action.id === request.action.localId);
+      const outbound = selection?.kind === 'available' && accountAction && accountAction.execution.target === 'client'
+        ? { ...request, expectedContributorOccurrenceId: selection.custodyId }
+        : request;
       const response = await client.callConnectedClientRpc(
-        RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE, request,
+        RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE, outbound,
         { timeoutMs: null, ...(options.signal ? { signal: options.signal } : {}),
           answeringClient: { requireSingle: true, ...(options.clientId ? { clientId: options.clientId } : {}) },
+          principalAccountId: options.principalAccountId,
           onIssued: () => { issued = true; } },
       );
       if (!response.ok) {
@@ -57,13 +79,13 @@ export function createClientActionMachineRpcExecutor(
         return !issued || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
           || response.errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
           || response.errorCode === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
-          ? unavailable(options.clientId) : unknownOutcome();
+          ? unavailable(options.clientId, { code: response.errorCode }) : unknownOutcome({ code: response.errorCode });
       }
-      if (isRpcMethodNotFoundResult(response.result)) return unavailable(options.clientId);
+      if (isRpcMethodNotFoundResult(response.result)) return unavailable(options.clientId, response.result);
       const parsed = UiContributedActionExecuteResponseV1Schema.safeParse(response.result);
       return parsed.success ? parsed.data : unknownOutcome();
-    } catch {
-      return issued ? unknownOutcome() : unavailable(options.clientId);
+    } catch (error) {
+      return issued ? unknownOutcome(error) : unavailable(options.clientId, error);
     }
   };
 }

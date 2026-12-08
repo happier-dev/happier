@@ -14,13 +14,14 @@ import {
     useModalPaneBoundary,
 } from '@/components/ui/panels/ModalPaneBoundary';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { closeMountedDetailsTabs, detailsTabNavigationKey, DetailsTabLifetimeScope } from './detailsTabLifetime';
+import { selectedPaneDestinationTabKey } from '../../model/selectedPaneDestination';
 import { Text } from '@/components/ui/text/Text';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { t } from '@/text';
 import type {
     SplitCanvasAction,
     SplitCanvasLeafNode,
-    SplitCanvasState,
 } from '@/components/appShell/splitCanvas/model/splitCanvasTypes';
 import { buildDetailsWorkspaceStateView } from './detailsWorkspaceSelectors';
 import {
@@ -42,6 +43,7 @@ import type {
 import { DetailsTabGroupPanel, type DetailsTabGroupPanelProps } from './DetailsTabGroupPanel';
 import type { DetailsTabPresentation } from './DetailsTabStrip';
 import { runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { CurrentUiContextWorkspaceBoundary } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 
 const stylesheet = StyleSheet.create((theme) => ({
     root: {
@@ -108,7 +110,6 @@ export type DetailsSplitWorkspaceProps = Readonly<{
     pane: AppPaneScopeApi;
     paddingTop?: number;
     headerPaddingTop?: number;
-    forceEmptyState?: boolean;
     testIds?: DetailsTabGroupPanelProps['testIds'];
     resolveTabIconName?: ((tab: DetailsTabState) => string | null | undefined) | null;
     resolveTabPresentation?: ((tab: DetailsTabState) => DetailsTabPresentation | null | undefined) | null;
@@ -116,7 +117,11 @@ export type DetailsSplitWorkspaceProps = Readonly<{
     renderHeaderLeadingActions?: (() => React.ReactNode) | null;
     /** Launchers for another tab; they ride on the strip only (see `DetailsTabGroupPanel`). */
     renderStripActions?: (() => React.ReactNode) | null;
+    /** What must stay reachable (Track, a pending approval, the pane's toggles); it travels with the pane's controls (see `DetailsTabGroupPanel`). */
+    renderLiveActions?: (() => React.ReactNode) | null;
     renderHeaderActions?: (() => React.ReactNode) | null;
+    /** Closing the pane's last tab ends the pane's presentation (see `DetailsTabGroupPanel`). */
+    closeLastTab?: (() => void) | null;
     renderEmptyState?: (() => React.ReactNode) | null;
     /**
      * The current scope adapter renders an exact qualified `detailsPane`
@@ -127,22 +132,6 @@ export type DetailsSplitWorkspaceProps = Readonly<{
 }>;
 
 type DetailsLeafPayload = { groupId: string };
-
-const TypedSplitCanvasHost = SplitCanvasHost as unknown as React.ComponentType<Readonly<{
-    state: SplitCanvasState<DetailsLeafPayload>;
-    dispatch: (action: SplitCanvasAction<DetailsLeafPayload>) => void;
-    renderLeaf: (input: Readonly<{
-        leaf: SplitCanvasLeafNode<DetailsLeafPayload>;
-        isFocused: boolean;
-        isMaximized: boolean;
-    }>) => React.ReactNode;
-    renderLeafLabel?: (leaf: SplitCanvasLeafNode<DetailsLeafPayload>) => string;
-    onRequestSplitLeaf?: (input: Readonly<{
-        leafId: string;
-        direction: 'left' | 'right' | 'up' | 'down';
-    }>) => void;
-    keyboardEnabled?: boolean;
-}>>;
 
 function isDetailsStateView(value: unknown): value is PaneDetailsStateView {
     return !!value && typeof value === 'object' && Array.isArray((value as PaneDetailsStateView).groups);
@@ -219,7 +208,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     const materialColor = useHappierMaterialColorResolver();
     const backgroundColor = materialColor(theme.colors.surface.base, 'transparent');
     const details = getDetailsView(props.pane);
-    const overlay = details.overlay ?? null;
+    const overlay = details.overlay?.presentation ? null : details.overlay ?? null;
     const localOpeningFocusReturnRef = React.useRef<FocusReturnTarget>(null);
     const openingFocusReturnRef = props.pane.detailsOverlayFocusReturnRef ?? localOpeningFocusReturnRef;
     const groupsById = React.useMemo(
@@ -248,7 +237,6 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                     group={group}
                     paddingTop={props.paddingTop}
                     headerPaddingTop={props.headerPaddingTop}
-                    forceEmptyState={props.forceEmptyState}
                     testIds={groupPanelTestIds}
                     resolveTabIconName={props.resolveTabIconName}
                     resolveTabPresentation={props.resolveTabPresentation}
@@ -259,7 +247,9 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                     renderTabContent={props.renderTabContent}
                     renderHeaderLeadingActions={isFocused ? props.renderHeaderLeadingActions : null}
                     renderStripActions={isFocused ? props.renderStripActions : null}
+                    renderLiveActions={isFocused ? props.renderLiveActions : null}
                     renderHeaderActions={isFocused ? props.renderHeaderActions : null}
+                    closeLastTab={details.groups.length === 1 ? props.closeLastTab : null}
                     renderEmptyState={props.renderEmptyState}
                     collapseSingleTabStrip={details.groups.length === 1}
                 />
@@ -268,7 +258,6 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     }, [
         details.groups.length,
         details.maximizedGroupId,
-        props.forceEmptyState,
         groupPanelTestIds,
         props.headerPaddingTop,
         props.paddingTop,
@@ -279,6 +268,8 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         props.renderHeaderActions,
         props.renderHeaderLeadingActions,
         props.renderStripActions,
+        props.renderLiveActions,
+        props.closeLastTab,
         props.renderTabContent,
         props.resolveTabIconName,
         props.resolveTabPresentation,
@@ -294,7 +285,6 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
             group={emptyGroup}
             paddingTop={props.paddingTop}
             headerPaddingTop={props.headerPaddingTop}
-            forceEmptyState={props.forceEmptyState}
             testIds={groupPanelTestIds}
             resolveTabIconName={props.resolveTabIconName}
             resolveTabPresentation={props.resolveTabPresentation}
@@ -302,6 +292,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
             renderTabContent={props.renderTabContent}
             renderHeaderLeadingActions={props.renderHeaderLeadingActions}
             renderStripActions={props.renderStripActions}
+            renderLiveActions={props.renderLiveActions}
             renderHeaderActions={props.renderHeaderActions}
             renderEmptyState={props.renderEmptyState}
         />
@@ -309,7 +300,6 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         emptyGroup,
         props.sessionId,
         props.serverId,
-        props.forceEmptyState,
         groupPanelTestIds,
         props.headerPaddingTop,
         props.paddingTop,
@@ -318,6 +308,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         props.renderHeaderActions,
         props.renderHeaderLeadingActions,
         props.renderStripActions,
+        props.renderLiveActions,
         props.renderTabContent,
         props.resolveTabIconName,
         props.resolveTabPresentation,
@@ -344,12 +335,12 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                     props.pane.focusDetailsGroup?.(action.leafId);
                 }
                 return;
-            case 'closeLeaf':
-                void runGuardedTabNavigation(
-                    getOwnDetailsWorkspaceRecordEntry(groupsById, action.leafId)?.tabKeys ?? [],
-                    () => props.pane.closeDetailsGroup?.(action.leafId),
-                );
+            case 'closeLeaf': {
+                const keys = (getOwnDetailsWorkspaceRecordEntry(groupsById, action.leafId)?.tabKeys ?? [])
+                    .map(key => detailsTabNavigationKey(props.pane.scopeId, key));
+                void runGuardedTabNavigation(keys, () => closeMountedDetailsTabs(keys, () => props.pane.closeDetailsGroup?.(action.leafId)));
                 return;
+            }
             case 'toggleMaximizeLeaf':
                 props.pane.setMaximizedDetailsGroup?.(
                     details.maximizedGroupId === action.leafId ? null : action.leafId,
@@ -386,7 +377,9 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
 
     const renderDetailsLeafLabel = React.useCallback((leaf: SplitCanvasLeafNode<DetailsLeafPayload>) => {
         const groupId = readDetailsWorkspaceGroupId(leaf);
-        return getOwnDetailsWorkspaceRecordEntry(groupsById, groupId)?.tabs.at(-1)?.title ?? groupId;
+        const group = getOwnDetailsWorkspaceRecordEntry(groupsById, groupId);
+        // The pane is named by the tab it shows, not by the group's last tab.
+        return (group?.tabs.find(tab => tab.key === group.activeTabKey) ?? group?.tabs.at(-1))?.title ?? groupId;
     }, [groupsById]);
 
     const handleReturnToWorkspace = React.useCallback(() => {
@@ -415,7 +408,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         escapeEnabled: overlay !== null,
     });
     const renderWorkspace = details.root ? (
-        <TypedSplitCanvasHost
+        <SplitCanvasHost<DetailsLeafPayload>
             keyboardEnabled
             state={splitCanvasState}
             dispatch={dispatch}
@@ -425,7 +418,9 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
         />
     ) : renderEmptyWorkspace();
     const overlayContent = overlay && props.renderOverlay
-        ? props.renderOverlay(overlay)
+        ? <DetailsTabLifetimeScope scopeId={props.pane.scopeId} tabKey={selectedPaneDestinationTabKey('detailsOverlay')}>
+            {props.renderOverlay(overlay)}
+        </DetailsTabLifetimeScope>
         : overlay
             ? (
                 <SurfaceStateCard
@@ -439,6 +434,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
     return (
         // Pane-states lab 0: states in a details tab take the details step; a phone host keeps its own.
         <SurfaceStateSizeProvider size={phone || enclosingStateSize === 'phone' ? 'phone' : 'details'}>
+        <CurrentUiContextWorkspaceBoundary>
         <View testID={props.testIds?.root} style={[styles.root, { backgroundColor }]}>
             <ModalPaneBoundaryView
                 ref={detailsModalBoundary.setUnderlayFocusRef}
@@ -504,6 +500,7 @@ export const DetailsSplitWorkspace = React.memo((props: DetailsSplitWorkspacePro
                 </ModalPaneBoundaryView>
             ) : null}
         </View>
+        </CurrentUiContextWorkspaceBoundary>
         </SurfaceStateSizeProvider>
     );
 });

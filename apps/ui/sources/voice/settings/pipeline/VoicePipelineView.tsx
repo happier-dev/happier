@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -7,7 +8,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import type { VoiceSettingsPipeline, VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
 
-import { VoicePipelineCard, type VoicePipelineStep } from './VoicePipelineCard';
+import { VoicePipelineCard, VoicePipelineReadinessFacts, type VoicePipelineStep } from './VoicePipelineCard';
 import { presentVoicePipeline } from './presentVoicePipeline';
 import { translateVoiceReadiness } from '../panels/voiceProviderReadinessPresentation';
 import { recoverVoiceSettingsReadiness } from '../voiceSettingsRecovery';
@@ -46,11 +47,18 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
     onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction']) => void;
     onPress?: () => void;
     layout?: 'auto' | 'rows';
+    /**
+     * `card` (default): the steps and their readiness. `readiness`: only the open facts and their actions, for a
+     * chosen mode or engine row that already names its steps.
+     */
+    presentation?: 'card' | 'readiness';
     testID?: string;
     /** The pipeline's own rows (its setup check and result), drawn inside the card under the steps. */
     children?: React.ReactNode;
 }>) {
     const { onRecoveryAction } = props;
+    const router = useRouter();
+    const navigate = React.useCallback((href: unknown) => router.push(href as Parameters<typeof router.push>[0]), [router]);
     const presentation = React.useMemo(
         () => presentVoicePipeline(props.pipeline, translateVoiceReadiness, props.cardReadiness ?? null, props.title),
         [props.cardReadiness, props.pipeline, props.title],
@@ -68,30 +76,44 @@ export const VoicePipelineView = React.memo(function VoicePipelineView(props: Re
                 message: step.readiness.message,
                 progress: step.readiness.progress,
                 action: step.readiness.recoveryAction && step.readiness.actionLabel
-                    && (step.readiness.recoveryAction === 'retry' || onRecoveryAction)
+                    && (step.readiness.recoveryAction === 'retry' || step.readiness.selectedAgent?.runtimeTarget || onRecoveryAction)
                     ? {
                         label: step.readiness.actionLabel,
-                        onPress: () => recoverVoiceSettingsReadiness(step.readiness!.recoveryAction!, onRecoveryAction),
+                        onPress: () => recoverVoiceSettingsReadiness(step.readiness!.recoveryAction!, onRecoveryAction,
+                            { selectedAgent: step.readiness!.selectedAgent, navigate }),
                         testID: `${props.testID ?? 'settings.voice.pipeline'}.${step.key}.recover`,
                     }
                     : undefined,
             }
             : null,
-    })), [onRecoveryAction, presentation.steps, props.testID]);
+    })), [navigate, onRecoveryAction, presentation.steps, props.testID]);
     const card = presentation.card;
     const serviceReadiness = React.useMemo(() => (card ? {
         tone: card.tone,
         message: card.message,
         progress: card.progress,
-        action: card.recoveryAction && card.actionLabel && (card.recoveryAction === 'retry' || onRecoveryAction)
+        action: card.recoveryAction && card.actionLabel && (card.recoveryAction === 'retry' || card.selectedAgent?.runtimeTarget || onRecoveryAction)
             ? {
                 label: card.actionLabel,
-                onPress: () => recoverVoiceSettingsReadiness(card.recoveryAction!, onRecoveryAction),
+                onPress: () => recoverVoiceSettingsReadiness(card.recoveryAction!, onRecoveryAction,
+                    { selectedAgent: card.selectedAgent, navigate }),
                 testID: `${props.testID ?? 'settings.voice.pipeline'}.recover`,
             }
             : undefined,
-    } : null), [card, onRecoveryAction, props.testID]);
+    } : null), [card, navigate, onRecoveryAction, props.testID]);
     const statusText = props.purpose ? `${presentation.statusWord} · ${props.purpose}` : presentation.statusWord;
+    if (props.presentation === 'readiness') {
+        return (
+            <VoicePipelineReadinessFacts
+                status={{ tone: presentation.tone, text: statusText }}
+                steps={steps}
+                serviceReadiness={serviceReadiness}
+                testID={props.testID}
+            >
+                {props.children}
+            </VoicePipelineReadinessFacts>
+        );
+    }
     return (
         <VoicePipelineCard
             title={props.title}

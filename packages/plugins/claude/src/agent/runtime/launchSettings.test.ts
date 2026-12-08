@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -10,6 +10,159 @@ import {
 } from './launchSettings.js';
 
 describe('resolveClaudeNativeLaunchSettings', () => {
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('disables only the sandbox for %s launches', interactionKind => {
+    const args = resolveClaudeLaunchSettingsOverlayArgs({ args: ['--settings', JSON.stringify({
+      sandbox: { enabled: true, excludedCommands: ['trusted-tool'] }, permissions: { defaultMode: 'default' },
+    })], interactionKind, permissionMode: 'default', launchSettings: {}, nativeSandbox: 'off' });
+    const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
+    expect(settings.sandbox).toEqual({ enabled: false, excludedCommands: ['trusted-tool'] });
+    expect(settings.permissions.defaultMode).toBe('default');
+  });
+  it('reads explicit settings files relative to the actual child working directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-relative-settings-'));
+    try {
+      await writeFile(join(root, 'relative-settings.json'), JSON.stringify({ theme: 'session-file' }));
+      const args = resolveClaudeLaunchSettingsOverlayArgs({
+        args: ['--settings', 'relative-settings.json'], cwd: root,
+        interactionKind: 'interactive_terminal', permissionMode: null, launchSettings: {},
+      });
+      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}').theme).toBe('session-file');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('keeps an explicit settings file as a file when no launch overlay is required', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-settings-noop-'));
+    try {
+      const path = join(root, 'settings.json');
+      await writeFile(path, JSON.stringify({ env: { PRIVATE_FILE_VALUE: 'file-only' } }));
+      expect(resolveClaudeLaunchSettingsOverlayArgs({
+        args: ['--settings', path], interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {},
+      })).toEqual(['--settings', path]);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('rejects malformed explicit user settings instead of silently replacing them', () => {
+    expect(() => resolveClaudeLaunchSettingsOverlayArgs({
+      args: ['--settings', '{broken'], interactionKind: 'interactive_terminal',
+      permissionMode: 'default', launchSettings: {},
+    })).toThrow(expect.objectContaining({ message: 'Unable to read Claude launch settings', cause: expect.objectContaining({ code: 'ENOENT' }), failureCause: expect.objectContaining({ phase: 'client_start', actionCause: expect.objectContaining({ errorCode: 'ENOENT' }) }) }));
+  });
+
+  it.each([{ rawDays: 1, sameHome: false, expected: 365 }, { rawDays: 1000, sameHome: false, expected: 1000 }, { rawDays: 1, sameHome: true, expected: 1 }])('respects the actual raw retention choice $rawDays (same home=$sameHome)', async ({ rawDays, sameHome, expected }) => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-raw-retention-'));
+    const native = join(root, 'native'); const active = sameHome ? native : join(root, 'account');
+    try {
+      await mkdir(join(native, 'projects'), { recursive: true });
+      await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 365 }));
+      if (!sameHome) {
+        await mkdir(active);
+        await symlink(join(native, 'projects'), join(active, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
+        await writeFile(join(active, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 365 }));
+      }
+      const args = resolveClaudeLaunchSettingsOverlayArgs({ args: ['--settings', JSON.stringify({ cleanupPeriodDays: rawDays })],
+        interactionKind: 'noninteractive_sdk', permissionMode: 'default', launchSettings: {},
+        launchEnv: { CLAUDE_CONFIG_DIR: active, HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: native } });
+      expect(JSON.parse(args[args.indexOf('--settings') + 1]).cleanupPeriodDays).toBe(expected);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    { nativeDays: 365, activeDays: undefined, shared: true, invalid: false, expected: 365 },
+    { nativeDays: 365, activeDays: 7, shared: true, invalid: false, expected: 365 },
+    { nativeDays: 7, activeDays: undefined, shared: true, invalid: false, expected: undefined },
+    { nativeDays: 7, activeDays: 1, shared: true, invalid: false, expected: 7 },
+    { nativeDays: 7, activeDays: 365, shared: true, invalid: false, expected: undefined },
+    { nativeDays: undefined, activeDays: 7, shared: true, invalid: false, expected: undefined },
+    { nativeDays: undefined, activeDays: undefined, shared: true, invalid: false, expected: undefined },
+    { nativeDays: 365, activeDays: 7, shared: false, invalid: false, expected: undefined },
+    { nativeDays: 365, activeDays: undefined, shared: true, invalid: true, expected: undefined },
+  ])('protects only an explicitly longer native period ($nativeDays/$activeDays shared=$shared invalid=$invalid)', async ({ nativeDays, activeDays, shared, invalid, expected }) => {
+    const root = await mkdtemp(join(tmpdir(), 'claude-shared-retention-'));
+    const native = join(root, 'custom-native');
+    const active = join(root, 'connected');
+    try {
+      await mkdir(join(native, 'projects'), { recursive: true });
+      await mkdir(active);
+      if (shared) await symlink(join(native, 'projects'), join(active, 'projects'), process.platform === 'win32' ? 'junction' : 'dir');
+      else await mkdir(join(active, 'projects'));
+      if (nativeDays !== undefined) await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: nativeDays }));
+      if (invalid || activeDays !== undefined) await writeFile(join(active, 'settings.json'), invalid ? '{broken' : JSON.stringify({ cleanupPeriodDays: activeDays }));
+      for (const interactionKind of ['interactive_terminal', 'noninteractive_sdk'] as const) {
+        const userSettings = { env: { KEEP: 'yes' } };
+        const args = resolveClaudeLaunchSettingsOverlayArgs({
+          args: ['--settings', JSON.stringify(userSettings)], interactionKind,
+          permissionMode: 'default', launchSettings: {},
+          launchEnv: { CLAUDE_CONFIG_DIR: active, HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: native },
+        });
+        expect(args.filter(arg => arg === '--settings')).toHaveLength(1);
+        const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+        expect(settings.cleanupPeriodDays).toBe(expected);
+        expect(settings.env).toEqual(userSettings.env);
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
+    'merges the pool waiting preference into one launch overlay for %s without changing native launches',
+    (interactionKind) => {
+      for (const serviceId of ['happier.agent.claude/claude-subscription', 'happier.agent.claude/anthropic']) {
+        for (const preference of [undefined, false, true]) {
+          const args = resolveClaudeLaunchSettingsOverlayArgs({
+            args: ['--settings', JSON.stringify({ env: { KEEP: 'yes' } })], interactionKind,
+            permissionMode: 'default', launchSettings: { ultracode: true },
+            launchEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+              kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'first', fallbackProfileId: 'first',
+              generation: 1, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+              policy: preference === undefined ? { v: 2 } : { v: 2, nativeUsageLimitContinuation: preference },
+            }]) },
+          });
+          expect(args.filter(arg => arg === '--settings')).toHaveLength(1);
+          expect(JSON.parse(args[args.indexOf('--settings') + 1])).toMatchObject({
+            autoContinueAtUsageLimit: preference === true, ultracode: true, env: { KEEP: 'yes' },
+          });
+        }
+      }
+      const nativeArgs = resolveClaudeLaunchSettingsOverlayArgs({ args: [], interactionKind,
+        permissionMode: 'default', launchSettings: {}, launchEnv: {} });
+      const nativeSettings = nativeArgs.includes('--settings') ? JSON.parse(nativeArgs[nativeArgs.indexOf('--settings') + 1]) : {};
+      expect(nativeSettings).not.toHaveProperty('autoContinueAtUsageLimit');
+    },
+  );
+  it.each(['inline', 'equals', 'file'] as const)('maps the resolved idle preference through one %s settings overlay', async (form) => {
+    const directory = await mkdtemp(join(tmpdir(), 'claude-idle-settings-'));
+    const settingsPath = join(directory, 'settings.json');
+    const base = { idleCompaction: 'previous', env: { KEEP: 'yes' }, permissions: { deny: ['WebFetch'] } };
+    await writeFile(settingsPath, JSON.stringify(base));
+    try {
+      for (const enabled of [true, false]) {
+        const inputArgs = form === 'file' ? ['--settings', settingsPath]
+          : form === 'equals' ? [`--settings=${JSON.stringify(base)}`] : ['--settings', JSON.stringify(base)];
+        const args = resolveClaudeLaunchSettingsOverlayArgs({ args: inputArgs,
+          interactionKind: 'interactive_terminal', permissionMode: 'default', launchSettings: {},
+          idleCompaction: { enabled, minContextTokens: 75_000 },
+        });
+        expect(args.filter(arg => arg === '--settings' || arg.startsWith('--settings='))).toHaveLength(1);
+        expect(JSON.parse(args[args.indexOf('--settings') + 1])).toMatchObject({
+          idleCompaction: enabled, env: { KEEP: 'yes' }, permissions: { deny: ['WebFetch'] },
+        });
+      }
+      expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual(base);
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+
+  it.each([undefined, 75_000, 200_000, 350_000])('delivers the resolved minimum %s without applying a native clamp', async (minContextTokens) => {
+    const result = await resolveClaudeNativeLaunchSettings({
+      settings: { get: () => null, snapshot: async () => ({ values: {} }) },
+      launchEnv: { KEEP: 'yes', CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: 'existing' },
+      includeAdvancedOptions: false, idleCompaction: { enabled: true, ...(minContextTokens === undefined ? {} : { minContextTokens }) },
+    });
+    expect(result.launchEnv).toEqual({
+      KEEP: 'yes',
+      CLAUDE_CODE_ENTRYPOINT: 'happier',
+      CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: minContextTokens === undefined ? 'existing' : String(minContextTokens),
+    });
+  });
+
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
     'projects MCP Off and Ask into the existing overlay without irrevocable Allow for %s',
     (interactionKind) => {
@@ -47,40 +200,43 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       });
     },
   );
-  it.each([false, true])('uses opt-in Happier attribution for terminal and SDK launch settings (%s)', async (includeAdvancedOptions) => {
-    for (const value of [undefined, false, 'true', true]) {
+  it.each([false, true])('defaults terminal and SDK launches to Happier attribution unless disabled (%s)', async (includeAdvancedOptions) => {
+    for (const value of [undefined, false, 'false', true]) {
       const launchEnv = { EXISTING_ENV: 'kept' };
       const result = await resolveClaudeNativeLaunchSettings({
         settings: {
-          get: (key) => key === 'claudeCodeIncludeInNativeHistory' ? value : undefined,
-          snapshot: async () => ({ values: {} }),
+          get: vi.fn(),
+          snapshot: async () => ({ values: { claudeCodeIncludeInNativeHistory: value } }),
         },
         launchEnv,
         includeAdvancedOptions,
       });
-      expect(result.launchEnv).toEqual(value === true
-        ? { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' } : launchEnv);
+      expect(result.launchEnv).toEqual(value === false
+        ? launchEnv : { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' });
       expect(launchEnv).toEqual({ EXISTING_ENV: 'kept' });
     }
   });
 
   it.each([null, 'https://external.example.test'])(
-    'extracts only helper pins from the existing managed launch environment for %s',
+    'protects admitted routing for %s and pins managed helper models',
     async (normalizedUrl) => {
       const result = await resolveClaudeNativeLaunchSettings({
         settings: { get: () => null, snapshot: async () => ({ values: {} }) },
         launchEnv: {
           ANTHROPIC_DEFAULT_HAIKU_MODEL: 'managed-helper',
-          ANTHROPIC_AUTH_TOKEN: 'never-copy-to-settings',
+          ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
         },
         includeAdvancedOptions: false,
         providerBinding: {
           upstream: { protocol: 'anthropic', normalizedUrl, credential: 'apiKey' },
         },
       });
-      expect(result.helperModelEnv).toEqual(normalizedUrl === null
-        ? { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'managed-helper' }
-        : undefined);
+      expect(result.providerSettingsEnv).toMatchObject({
+        ANTHROPIC_AUTH_TOKEN: 'selected-provider-token',
+        ANTHROPIC_API_KEY: '',
+      });
+      expect(result.providerSettingsEnv?.ANTHROPIC_DEFAULT_HAIKU_MODEL)
+        .toBe(normalizedUrl === null ? 'managed-helper' : undefined);
     },
   );
 
@@ -88,7 +244,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     'keeps managed helper pins in one scoped settings overlay without changing definitions for %s',
     (interactionKind) => {
       const definitions = { reviewer: { description: 'Review changes', model: 'explicit-full-model-id', prompt: 'Review carefully' } };
-      const helperModelEnv = {
+      const providerSettingsEnv = {
         ANTHROPIC_DEFAULT_HAIKU_MODEL: 'selected-model',
         ANTHROPIC_DEFAULT_SONNET_MODEL: 'explicit-default',
         ANTHROPIC_DEFAULT_OPUS_MODEL: 'selected-model',
@@ -100,11 +256,11 @@ describe('resolveClaudeNativeLaunchSettings', () => {
         interactionKind,
         permissionMode: 'default',
         launchSettings: {},
-        helperModelEnv,
+        providerSettingsEnv,
       });
       expect(args.filter((arg) => arg === '--settings')).toHaveLength(1);
       const settings = JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
-      expect(settings.env).toEqual({ ...helperModelEnv, UNRELATED: 'preserved' });
+      expect(settings.env).toEqual({ ...providerSettingsEnv, UNRELATED: 'preserved' });
       expect(JSON.parse(args[args.indexOf('--agents') + 1] ?? '{}')).toEqual(definitions);
     },
   );
@@ -256,26 +412,27 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     });
   });
 
-  it('restores released same-key account values into the native Claude launch', async () => {
-    const get = vi.fn(async (key: string) => {
-      if (key === 'claudeCodeExperimentalAgentTeamsEnabled') return true;
-      if (key === 'claudeRemoteSettingSourcesV2') return ['project'];
-      if (key === 'claudeRemoteAdvancedOptionsJson') {
-        return JSON.stringify({
+  it('restores released same-key account values into the native Claude launch with one snapshot read', async () => {
+    const get = vi.fn();
+    const snapshot = vi.fn(async () => ({
+      values: {
+        claudeCodeExperimentalAgentTeamsEnabled: true,
+        claudeRemoteSettingSourcesV2: ['project'],
+        claudeRemoteAdvancedOptionsJson: JSON.stringify({
           plugins: [{ type: 'local', path: '/tmp/plugin' }],
           maxTurns: 999,
-        });
-      }
-      return null;
-    });
+        }),
+      },
+    }));
 
     await expect(resolveClaudeNativeLaunchSettings({
-      settings: { get, snapshot: async () => ({ values: { claudeRemoteSettingSourcesV2: ['project'] } }) },
+      settings: { get, snapshot },
       launchEnv: { EXISTING_ENV: 'kept' },
       includeAdvancedOptions: true,
     })).resolves.toEqual({
       launchEnv: {
         EXISTING_ENV: 'kept',
+        CLAUDE_CODE_ENTRYPOINT: 'happier',
         CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: '1',
       },
       advancedOptions: {
@@ -283,8 +440,8 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       },
       settingSources: ['project'],
     });
-    expect(get).toHaveBeenCalledWith('claudeCodeExperimentalAgentTeamsEnabled');
-    expect(get).toHaveBeenCalledWith('claudeRemoteAdvancedOptionsJson');
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('preserves an explicitly empty settings-source selection', async () => {
@@ -309,7 +466,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     })).resolves.toMatchObject({ settingSources: [] });
   });
 
-  it('leaves explicit launch state unchanged when settings are absent or malformed', async () => {
+  it('preserves caller launch state alongside defaults for absent or malformed settings', async () => {
     const launchEnv = {
       EXISTING_ENV: 'kept',
       CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: 'caller-owned',
@@ -319,7 +476,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       launchEnv,
       includeAdvancedOptions: false,
     })).resolves.toEqual({
-      launchEnv,
+      launchEnv: { ...launchEnv, CLAUDE_CODE_ENTRYPOINT: 'happier' },
       advancedOptions: {},
       settingSources: ['user', 'project', 'local'],
     });

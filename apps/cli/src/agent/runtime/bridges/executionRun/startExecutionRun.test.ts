@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The publication fixture imports fs; load it before replacing that OS boundary.
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
+  import('@/plugins/projection/registry/builtIn/locators.testkit')
+));
 import { accountSettingsParse, BUILT_IN_ROLES_V1, resolveRoleSelectionV1, ProviderBoundModelRefSchema } from '@happier-dev/protocol';
 import { tmpdir } from 'node:os';
 import { mkdtemp } from 'node:fs/promises';
@@ -48,6 +53,7 @@ import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { bindRequesterSessionCredentialScope, readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
 import { configuration } from '@/configuration';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
@@ -56,6 +62,9 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { createScmBackendRegistry } from '@/scm/registry';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { runWithScmCommandRunner } from '@/scm/runtime';
+import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
 
 const TEST_BACKEND_ID = `${'summary'}.${'backend'}` as never;
 
@@ -99,7 +108,6 @@ function readOfferedSummaryModelId(): string {
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
   return createBundledPluginPublicationFsFixture(actual);
 });
 
@@ -163,6 +171,88 @@ function publishEmptyAccountRoleOverrides(): void {
 }
 
 describe('startExecutionRun', () => {
+  it.each([
+    ['parent_session_1', true, 1],
+    ['parent_session_1', false, 0],
+    [null, false, 0],
+    [null, true, 0],
+  ] as const)('publishes one accepted Work conversation marker and result (session=%s, Work=%s)', async (sessionId, workOrigin, expectedMarkers) => {
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const sent: ACPMessageData[] = [];
+    const runtime = createProvisioningRuntime();
+    let runtimeCreations = 0;
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+    const sendAcp: StartExecutionRunArgs['sendAcp'] = async (_provider, body) => { sent.push(body); };
+    const enqueueMarkerWrite = async () => {};
+    try {
+      const args = {
+        params: {
+          sessionId, intent: 'agent' as const,
+          requesterWorkAttributionV1: { serverId: 'home', accountId: 'requester-account', machineId: 'machine', installationId: 'installation' },
+          actionRequestId: 'work-conversation-start',
+          ...(workOrigin ? { launchOrigin: { kind: 'session' as const, sessionId: 'parent_session_1', draftCorrelationId: 'work-draft' } } : {}),
+          backendTarget: { kind: 'builtInAgent' as const, agentId: TEST_BACKEND_ID },
+          instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable' as const,
+          runClass: 'long_lived' as const, ioMode: 'streaming' as const,
+        },
+        parentProvider: TEST_BACKEND_ID, sendAcp, streamedTranscriptSession: null,
+        createRuntime: () => { expect(readScmAccountScope()).toBe('requester-account'); runtimeCreations += 1; return runtime; }, getNowMs: () => 1_700_000_000_000,
+        budgetRegistry: null, runs, controllers, enqueueMarkerWrite,
+        writeActivityMarker: async () => {}, finishRun: async () => {}, executeBoundedRun: async () => {},
+        send: async () => ({ ok: true as const }), voiceAgentManager,
+      } satisfies StartExecutionRunArgs;
+      const accepted = await runWithScmAccountScope('machine-account', () => startExecutionRun(args));
+      expect(await startExecutionRun(args)).toEqual(accepted);
+      expect(runtimeCreations).toBe(1);
+      expect(sent.filter(body => body.type === 'tool-call')).toEqual(expectedMarkers ? [expect.objectContaining({
+        type: 'tool-call', name: 'SubAgentRun', callId: accepted.callId,
+        input: expect.objectContaining({ runId: accepted.runId, launchOrigin: args.params.launchOrigin }),
+      })] : []);
+      await finishExecutionRun({ runId: accepted.runId, next: { status: 'succeeded', summary: 'Done', finishedAtMs: 1_700_000_000_001 },
+        toolResult: { output: { runId: accepted.runId, summary: 'Done' } }, runs, controllers, budgetRegistry: null,
+        parentProvider: TEST_BACKEND_ID, sendAcp, enqueueMarkerWrite, terminalMarkerWritePromises: new Map() });
+      expect(sent.filter(body => body.type === 'tool-result')).toHaveLength(expectedMarkers);
+      expect(sent).toHaveLength(expectedMarkers * 2);
+    } finally {
+      await runtime.dispose();
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it.each(['marker-failure', 'stopped-before-runtime'] as const)('releases native preparation when start ends before runtime ownership (%s)', async outcome => {
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
+    // Native preparation is an OS resource boundary. No runtime exists yet to
+    // own its cleanup when retention fails or the admitted Run stops early.
+    let nativeResourceHeld = false;
+    let disposals = 0;
+    try {
+      await startExecutionRun({
+        params: { sessionId: 'parent-session', intent: 'agent',
+          backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: '',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+          projectLaunchContext: { isCurrent: () => true, resolveRuntime: async () => null,
+            prepareNativeOperation: async () => { nativeResourceHeld = true; return undefined; },
+            disposeNativeOperation: async () => { nativeResourceHeld = false; disposals += 1; } } },
+        parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: () => { throw new Error('An early-ended start must not create a runtime'); },
+        getNowMs: () => 1, budgetRegistry: null, runs, controllers,
+        enqueueMarkerWrite: async () => {},
+        writeActivityMarker: async runId => {
+          if (outcome === 'marker-failure') throw new Error('Retention write failed');
+          runs.set(runId, { ...runs.get(runId)!, status: 'cancelled' });
+        },
+        finishRun: async (runId, next) => { runs.set(runId, { ...runs.get(runId)!, ...next }); },
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      expect(nativeResourceHeld).toBe(false);
+      expect(disposals).toBe(1);
+      expect(controllers.size).toBe(0);
+    } finally { await voiceAgentManager.dispose(); }
+  });
+
   beforeEach(() => {
     vi.stubEnv('HAPPIER_CLAUDE_PATH', process.execPath);
     vi.stubEnv('HAPPIER_CLAUDE_DYNAMIC_MODEL_PROBE_ENABLED', '0');
@@ -286,6 +376,31 @@ describe('startExecutionRun', () => {
       if (previous) setActiveAccountSettingsSnapshot(previous); else clearActiveAccountSettingsSnapshot();
     }
   });
+  it.each([
+    { backendTarget: { kind: 'builtInAgent', agentId: 'claude' } },
+    { backendTarget: { kind: 'configuredAcpBackend', backendId: 'voice-bot' } },
+    { backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, contributions: { agentDefinitionsById: new Map() } },
+  ] as const)('admits Voice without requiring native function delivery ($backendTarget.kind)', async options => {
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const createRuntime = vi.fn(() => { throw new Error('Provider boundary unavailable'); });
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    try {
+      const started = await startExecutionRun({
+        params: { sessionId: 'parent_session_1', intent: 'voice_agent', backendTarget: options.backendTarget,
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' },
+        ...('contributions' in options ? { contributions: options.contributions } : {}),
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers,
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      expect(started).toMatchObject({ runId: expect.any(String) });
+      expect(runs.size).toBe(1);
+      expect(createRuntime).toHaveBeenCalled();
+    } finally { await voiceAgentManager.dispose(); }
+  });
+
   it.each(['delegate', 'voice_agent'] as const)('prepares the Account Launch Profile for a no-role %s run', async intent => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
@@ -519,10 +634,36 @@ describe('startExecutionRun', () => {
       }
     },
   );
+  it('keeps the connected account action-required reason across the Voice Run runtime factory', async () => {
+    const { ConnectedServiceSpawnProfileActionRequiredError } = await import('@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn');
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const createRuntime = () => { throw new ConnectedServiceSpawnProfileActionRequiredError({
+      serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', status: 'needs_reauth',
+    }); };
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'voice-chat' };
+    let terminalError: ExecutionRunState['error'];
+    try {
+      await startExecutionRun({
+        params: { sessionId: 'parent_session_1', intent: 'voice_agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          modelSelection: selection, connectedServices: null, intentInput: { commitModelSelection: selection },
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none' },
+        parentProvider: 'codex', sendAcp: async () => {}, streamedTranscriptSession: null, createRuntime,
+        getNowMs: () => 1, budgetRegistry: null, runs, controllers, enqueueMarkerWrite: async () => {},
+        writeActivityMarker: async () => {}, finishRun: async (_id, patch) => { terminalError = patch.error; },
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      }).catch(() => undefined);
+      await vi.waitFor(() => expect(terminalError).toMatchObject({ code: 'connected_service_credential_reconnect_required', uxDiagnostic: {
+        serviceId: 'happier.agent.codex/openai-codex', profileId: 'work', retryable: false,
+      } }));
+    } finally { await voiceAgentManager.dispose(); }
+  });
+
   it.each([true, false])('joins parent startup only for an omitted Voice role (explicit commit: %s)', async explicitCommit => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
-    const createRuntime = () => createProvisioningRuntime();
+    const createRuntime = vi.fn(() => createProvisioningRuntime());
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
     const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
     const chatSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'voice-chat' };
@@ -532,7 +673,8 @@ describe('startExecutionRun', () => {
     const startupWaits: boolean[] = [];
     const starting = startExecutionRun({
       params: { sessionId: 'parent_session_1', intent: 'voice_agent', backendTarget,
-        modelSelection: chatSelection, ...(explicitCommit ? { intentInput: { commitModelSelection: commitSelection } } : {}),
+        modelSelection: chatSelection, connectedServices: null,
+        ...(explicitCommit ? { intentInput: { commitModelSelection: commitSelection } } : {}),
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
         bootstrapMode: 'none' },
       childSelectionContext: { lifecycle: 'attached', readAppliedParentSelection: async options => {
@@ -559,6 +701,9 @@ describe('startExecutionRun', () => {
       expect(runs.get(started.runId)?.voiceAgentConfig).toMatchObject({
         chatModelId: 'voice-chat', commitModelId: explicitCommit ? 'voice-commit' : 'parent-model',
       });
+      expect(createRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        modelId: 'voice-chat', modelSelectionSource: 'explicit',
+      }));
     } finally {
       releaseInstallation();
       await starting.catch(() => undefined);
@@ -566,26 +711,37 @@ describe('startExecutionRun', () => {
     }
   });
 
-  it('refuses unsupported inherited Team Voice custody before publishing a Run', async () => {
+  it.each(['brokered', 'direct'] as const)('starts admitted Team Voice roles through the runtime factory (%s)', async deliveryMode => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
-    const createRuntime = () => createProvisioningRuntime();
+    const createRuntime = vi.fn((_options: Parameters<Parameters<typeof startExecutionRun>[0]['createRuntime']>[0]) => createProvisioningRuntime());
     const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 2, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', deliveryMode };
     try {
-      await expect(startExecutionRun({
+      const started = await startExecutionRun({
         params: { sessionId: 'parent_session_1', intent: 'voice_agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' },
+          ...(deliveryMode === 'direct' ? { teamCredentialModel, chatModelId: teamCredentialModel.modelId,
+            commitModelId: teamCredentialModel.modelId, intentInput: { commitTeamCredentialModel: teamCredentialModel } } : {}),
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', commitIsolation: true },
         childSelectionContext: { lifecycle: 'attached', readAppliedParentSelection: () => ({
           status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, modelId: 'team-model', connectedServices: null,
-          teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
-            expectedResourceRevision: 2, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', deliveryMode: 'brokered' },
+          teamCredentialModel,
         }) },
         parentProvider: 'codex', sendAcp: async () => {}, streamedTranscriptSession: null, createRuntime,
         getNowMs: () => 1, budgetRegistry: null, runs, controllers, enqueueMarkerWrite: async () => {},
         writeActivityMarker: async () => {}, finishRun: async () => {}, executeBoundedRun: async () => {},
         send: async () => ({ ok: true }), voiceAgentManager,
-      })).rejects.toMatchObject({ code: 'execution_run_child_choice_required' });
-      expect(runs.size).toBe(0);
+      });
+      await voiceAgentManager.commit({ voiceAgentId: started.runId });
+      expect(runs.get(started.runId)?.voiceAgentConfig).toMatchObject({
+        chatTeamCredentialModel: { resourceId: 'resource', modelId: 'team-model', deliveryMode },
+        commitTeamCredentialModel: { resourceId: 'resource', modelId: 'team-model', deliveryMode },
+      });
+      expect(createRuntime).toHaveBeenCalledTimes(2);
+      for (const [options] of createRuntime.mock.calls) expect(options).toMatchObject({
+        teamCredentialModel: { resourceId: 'resource', modelId: 'team-model', deliveryMode },
+      });
     } finally { await voiceAgentManager.dispose(); }
   });
   it('admits an attached child from applied parent route and retains it independently of later parent changes', async () => {
@@ -637,6 +793,35 @@ describe('startExecutionRun', () => {
       vi.unstubAllEnvs();
       reloadConfiguration();
       await removeTempDir(markerDirectory);
+    }
+  });
+
+  it('starts an Account-default child without asking its parent for credential custody', async () => {
+    const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+    const accountDefault = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'account-default' };
+    const readAppliedParentSelection = vi.fn(() => ({ status: 'unavailable', reason: 'direct_custody' } as const));
+    const runs = new Map<string, ExecutionRunState>();
+    const controllers = new Map<string, ExecutionRunController>();
+    const createRuntime = () => createProvisioningRuntime();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    try {
+      const started = await startExecutionRun({
+        params: { sessionId: 'parent_session_1', intent: 'delegate', backendTarget, childSelection: 'agentDefault',
+          accountSettings: accountSettingsParse({ providerDefaultModelSelectionsByAgentTargetKeyV1: {
+            [accountDefault.agentTargetKey]: { v: 1, updatedAt: 1, ref: accountDefault },
+          } }),
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+        childSelectionContext: { lifecycle: 'attached', readAppliedParentSelection },
+        parentProvider: 'claude', sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers,
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+      });
+      expect(readAppliedParentSelection).not.toHaveBeenCalled();
+      expect(started.resolvedSelection).toMatchObject({ source: 'explicit', modelSelection: accountDefault });
+    } finally {
+      await Promise.all([...controllers.values()].flatMap(controller => controller.kind === 'backend' ? [controller.backend.dispose()] : []));
+      await voiceAgentManager.dispose();
     }
   });
 
@@ -703,7 +888,7 @@ describe('startExecutionRun', () => {
       expect(runs.get(started.runId)?.status).toBe('running');
       expect(await stopExecutionRun({ runId: started.runId, runs, controllers, getNowMs: common.getNowMs, voiceAgentManager,
         finishRun: async (id, next) => { runs.set(id, { ...runs.get(id)!, ...next }); },
-        onPublicStateUpdated: common.onPublicStateUpdated })).toEqual({ ok: true });
+        onPublicStateUpdated: common.onPublicStateUpdated })).toEqual({ ok: true, status: 'cancelled' });
       expect(publicStates.at(-1)?.status).toBe('cancelled');
       if (retentionPolicy === 'resumable') {
         expect(await resumeBackendControllerForResumableRun({ ...common, runId: started.runId,
@@ -775,18 +960,24 @@ describe('startExecutionRun', () => {
     const createRuntime = vi.fn<StartExecutionRunArgs['createRuntime']>(() => createProvisioningRuntime());
     const executeBoundedRun = vi.fn<StartExecutionRunArgs['executeBoundedRun']>(async () => {});
     const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('unused'); } });
+    const scmDirectories: string[] = [];
     try {
-      const started = await startExecutionRun({
+      // The incumbent SCM process port is the OS boundary; all Role preparation stays real.
+      const started = await runWithScmCommandRunner(async input => {
+        scmDirectories.push(input.cwd);
+        return { success: false, stdout: '', stderr: 'Not a repository', exitCode: 1 };
+      }, () => runAddedHostedSession({ environment: {}, workingDirectory: tmpdir(), end: () => {} }, () => startExecutionRun({
         params: { sessionId: 'parent_session_1', intent: 'task', roleId: 'second_opinion', resolvedRole: role.selection,
           promptCredentials: { token: 'synthetic-account-token', encryption: null },
           backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID }, instructions: 'Assess this change.',
-          cwd: tmpdir(), accountSettings: {}, permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
+          accountSettings: {}, permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
         resolveAccountSettingsSnapshot: async () => { throw new Error('An accepted Role must not demand later Account authority'); },
         parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
         createRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
         enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {}, executeBoundedRun,
         send: async () => ({ ok: true }), voiceAgentManager,
-      });
+      })));
+      expect(scmDirectories).toEqual([tmpdir(), tmpdir()]);
       const run = runs.get(started.runId)!;
       expect(run.instructions).toContain(BUILT_IN_ROLES_V1.second_opinion.instructions);
       expect(run.instructions).toContain('<happier_role');
@@ -1027,7 +1218,7 @@ describe('startExecutionRun', () => {
     const createRuntime = vi.fn(() => createProvisioningRuntime());
     const onPublicStateUpdated = vi.fn();
     const finishRun = vi.fn(async () => {});
-    const budgetRegistry = new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null });
+    const budgetRegistry = new ExecutionBudgetRegistry();
     let preparing!: () => void;
     let releasePreparation!: () => void;
     const enteredPreparation = new Promise<void>(resolve => { preparing = resolve; });
@@ -1117,8 +1308,8 @@ describe('startExecutionRun', () => {
     const voiceAgentManager = {
       async start(params: { voiceAgentId: string }, options: { createRuntime: (input: Record<string, unknown>) => unknown }) {
         options.createRuntime({
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-          backendId: 'claude',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          backendId: 'codex',
           modelId: 'default',
           permissionIntent: 'default',
           start: { intent: 'voice_agent' },
@@ -1132,7 +1323,7 @@ describe('startExecutionRun', () => {
       params: {
         sessionId: 'session_voice',
         intent: 'voice_agent',
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         permissionMode: 'default',
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
@@ -1411,7 +1602,47 @@ describe('startExecutionRun', () => {
     }
   });
 
-  it('prepares a workspace-native saved comparison through the real detached diff-summary Run profile', async () => {
+  describe('Machine policy launch limits', () => {
+    const originalPolicy = configuration.organizationPolicy;
+    afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy }); });
+
+    it.each([
+      { name: 'a yolo Run above a default ceiling', limits: { permissionCeiling: 'default' }, agentId: 'claude',
+        permissionMode: 'yolo', code: 'permission_exceeds_ceiling', path: 'limits.permissionCeiling' },
+      { name: 'a Run of an Agent the Machine does not allow', limits: { allowedAgents: ['codex'] }, agentId: 'claude',
+        permissionMode: 'read_only', code: 'policy_denied_field', path: 'limits.allowedAgents' },
+    ])('refuses $name before creating it', async ({ limits, agentId, permissionMode, code, path }) => {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 3, organization: 'Example', limits,
+      })) });
+      const runs = new Map<string, ExecutionRunState>();
+      const controllers = new Map<string, ExecutionRunController>();
+      const createRuntime = vi.fn(() => createProvisioningRuntime());
+      const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice is unused'); } });
+      try {
+        for (const params of [
+          { sessionId: null, runClass: 'bounded' as const },
+          { sessionId: 'parent-session', runClass: 'long_lived' as const },
+        ]) {
+          await expect(startExecutionRun({
+            params: { ...params, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId },
+              instructions: 'Edit the file.', permissionMode, retentionPolicy: 'ephemeral', ioMode: 'request_response' },
+            parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null, createRuntime,
+            getNowMs: () => 1_700_000_000_000, budgetRegistry: null, runs, controllers,
+            enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+            executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+          })).rejects.toMatchObject({ code, policyPath: path,
+            details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } });
+        }
+        expect(runs.size).toBe(0);
+        expect(createRuntime).not.toHaveBeenCalled();
+      } finally {
+        await voiceAgentManager.dispose();
+      }
+    });
+  });
+
+  it('prepares a workspace-native saved comparison through the real detached diff-summary Run profile', () => runWithScmAccountScope('requester-account', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-detached-summary-start-' });
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
@@ -1441,140 +1672,17 @@ describe('startExecutionRun', () => {
       const prepared = runs.get(result.runId)!;
       expect(prepared.sessionId).toBeNull();
       const intentInput = prepared.intentInput as { resultId: string; comparison: { id: string } };
-      expect(await scmDiffSummaryResultStore.readStoredScope({ cwd: fixture.rootPath, resultId: intentInput.resultId }))
-        .toEqual({ cwd: fixture.rootPath });
-      expect(await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath, resultId: intentInput.resultId }))
-        .toMatchObject({ success: true, result: { output: { comparison: { id: intentInput.comparison.id } } } });
+      const stored = await scmDiffSummaryResultStore.readStoredScope({ cwd: fixture.rootPath, resultId: intentInput.resultId });
+      if (!stored) throw new Error('Expected the detached saved comparison');
+      const { result: savedResult, ...scope } = stored;
+      expect(scope).toEqual({ cwd: fixture.rootPath });
+      expect(savedResult).toMatchObject({ output: { comparison: { id: intentInput.comparison.id } } });
     } finally {
       await runtime.dispose();
       await voiceAgentManager.dispose();
       await removeTempDir(fixture.rootPath);
     }
-  });
-
-  it('finishes cached SCM diff-summary runs without creating a backend runtime', async () => {
-    const comparison = ScmComparisonSchema.parse({
-      id: 'turnCheckpoint:turn_1:checkpoint.diff_computed',
-      source: { kind: 'turnCheckpoint' },
-      repository: { rootPath: tmpdir() },
-      endpoints: {},
-      inventory: { state: 'complete', reasons: [], files: [] },
-    });
-    const metadata = {
-      source: comparison.source,
-      sourceKey: comparison.id,
-      checkpointReceiptId: 'checkpoint.diff_computed',
-    };
-    const runs = new Map<string, ExecutionRunState>();
-    const controllers = new Map<string, ExecutionRunController>();
-    let resolveFinishAdmission!: () => void;
-    const finishAdmission = new Promise<void>((resolve) => {
-      resolveFinishAdmission = resolve;
-    });
-    const finishRun = vi.fn(async (runId: string, next, toolResult, structuredMeta?: ExecutionRunStructuredMeta) => {
-      await finishAdmission;
-      const current = runs.get(runId);
-      if (!current) return;
-      runs.set(runId, {
-        ...current,
-        ...next,
-        latestToolResult: toolResult.output,
-        ...(structuredMeta ? { structuredMeta } : {}),
-      });
-    });
-    const voiceAgentManager = new VoiceAgentManager({
-      createRuntime: () => {
-        throw new Error('voice runtime should not be used by scm_diff_summary runs');
-      },
-    });
-
-    try {
-      const createRuntime = vi.fn(() => createProvisioningRuntime());
-      const startPromise = startExecutionRun({
-        params: {
-          sessionId: 'session_1',
-          intent: 'scm_diff_summary',
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-          instructions: 'SCM diff summary cache hit; no generation required.',
-          modelId: readOfferedSummaryModelId(),
-          intentInput: {
-            comparison,
-            metadata,
-            outputs: ['summary'],
-            cachedOutput: {
-              success: true,
-              summaryMarkdown: '## Summary\n\nCached checkpoint.',
-              sourceKey: comparison.id,
-              checkpointReceiptId: 'checkpoint.diff_computed',
-              comparison,
-              metadata,
-              requestedOutputs: ['summary'],
-              outputs: { summary: { state: 'complete', value: { summaryMarkdown: '## Summary\n\nCached checkpoint.' } } },
-              analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
-            },
-          },
-          permissionMode: 'read_only',
-          retentionPolicy: 'ephemeral',
-          runClass: 'bounded',
-          ioMode: 'streaming',
-        },
-        finalizeStartParamsForRuntime: async params => {
-          const patch = await ScmDiffSummaryProfile.finalizeStartParams?.({ sessionId: params.sessionId,
-            request: params as unknown as Parameters<NonNullable<typeof ScmDiffSummaryProfile.finalizeStartParams>>[0]['request'],
-            cwd: tmpdir() });
-          return { ...params, ...patch };
-        },
-        parentProvider: TEST_BACKEND_ID,
-        sendAcp: async () => {},
-        streamedTranscriptSession: null,
-        createRuntime,
-        getNowMs: () => 1_700_000_000_000,
-        budgetRegistry: null,
-        runs,
-        controllers,
-        enqueueMarkerWrite: async () => {},
-        writeActivityMarker: async () => {},
-        finishRun,
-        executeBoundedRun: async () => {
-          throw new Error('cached diff summary should not execute bounded generation');
-        },
-        send: async () => ({ ok: true }),
-        voiceAgentManager,
-      });
-
-      let startSettled = false;
-      void startPromise.then(() => {
-        startSettled = true;
-      });
-      await vi.waitFor(() => {
-        expect(createRuntime).not.toHaveBeenCalled();
-        expect(finishRun).toHaveBeenCalledOnce();
-      });
-      expect(startSettled).toBe(false);
-
-      resolveFinishAdmission();
-      const started = await startPromise;
-
-      expect(createRuntime).not.toHaveBeenCalled();
-      expect(finishRun).toHaveBeenCalledTimes(1);
-      expect(runs.get(started.runId)).toMatchObject({
-        status: 'succeeded',
-        latestToolResult: {
-          success: true,
-          summaryMarkdown: '## Summary\n\nCached checkpoint.',
-        },
-        structuredMeta: {
-          kind: 'scm_diff_summary.v1',
-          payload: {
-            success: true,
-            summaryMarkdown: '## Summary\n\nCached checkpoint.',
-          },
-        },
-      });
-    } finally {
-      await voiceAgentManager.dispose();
-    }
-  });
+  }));
 
   it('starts fresh SCM diff-summary generation when cache bypass is requested', async () => {
     const runs = new Map<string, ExecutionRunState>();
@@ -1597,17 +1705,6 @@ describe('startExecutionRun', () => {
           modelId: readOfferedSummaryModelId(),
           intentInput: {
             cachePolicy: { mode: 'bypass' },
-            cachedOutput: {
-              success: true,
-              summaryMarkdown: '## Summary\n\nStale cached checkpoint.',
-              sourceKey: 'turnCheckpoint:turn_1:checkpoint.diff_computed',
-              checkpointReceiptId: 'checkpoint.diff_computed',
-              metadata: {
-                source: { kind: 'turnCheckpoint' },
-                sourceKey: 'turnCheckpoint:turn_1:checkpoint.diff_computed',
-                checkpointReceiptId: 'checkpoint.diff_computed',
-              },
-            },
           },
           permissionMode: 'read_only',
           retentionPolicy: 'ephemeral',
@@ -1741,11 +1838,8 @@ describe('startExecutionRun', () => {
     }
   });
 
-  it('charges scm_commit_message execution runs to the shared one-shot budget', async () => {
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: null,
-      maxConcurrentOneShotTasks: 1,
-    });
+  it('tracks concurrent scm_commit_message execution runs as one-shot custody', async () => {
+    const budgetRegistry = new ExecutionBudgetRegistry();
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
     const voiceAgentManager = new VoiceAgentManager({
@@ -1788,9 +1882,8 @@ describe('startExecutionRun', () => {
         oneShotTasks: 1,
       });
 
-      await expect(startExecutionRun(startArgs)).rejects.toMatchObject({
-        code: 'execution_run_budget_exceeded',
-      });
+      expect((await startExecutionRun(startArgs)).runId).toMatch(/^run_/);
+      expect(budgetRegistry.getInFlightSnapshot()).toEqual({ executionRuns: 0, oneShotTasks: 2 });
     } finally {
       for (const runId of runs.keys()) {
         budgetRegistry.releaseExecutionRun(runId);
@@ -1800,10 +1893,7 @@ describe('startExecutionRun', () => {
   });
 
   it('releases the acquired execution budget when runtime creation fails before controller registration', async () => {
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: 1,
-      maxConcurrentOneShotTasks: null,
-    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
     const voiceAgentManager = new VoiceAgentManager({
@@ -1858,10 +1948,7 @@ describe('startExecutionRun', () => {
   });
 
   it('returns the accepted handle, then releases capacity when asynchronous resume support inspection fails', async () => {
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: 1,
-      maxConcurrentOneShotTasks: null,
-    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
     const finishRun = vi.fn(async (runId: string, next) => {
@@ -2422,7 +2509,7 @@ describe('startExecutionRun', () => {
         voiceAgentManager,
         getNowMs: () => 1_700_000_000_001,
         finishRun,
-      })).resolves.toEqual({ ok: true });
+      })).resolves.toEqual({ ok: true, status: 'cancelled' });
       resolveProvision();
 
       await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith('late_child_session'));
@@ -2465,7 +2552,7 @@ describe('startExecutionRun', () => {
         params: {
           sessionId: 'session_1',
           intent: 'voice_agent',
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
           permissionMode: 'read_only',
           retentionPolicy: 'resumable',
           runClass: 'long_lived',
@@ -2498,7 +2585,7 @@ describe('startExecutionRun', () => {
         voiceAgentManager,
         getNowMs: () => 1_700_000_000_001,
         finishRun,
-      })).resolves.toEqual({ ok: true });
+      })).resolves.toEqual({ ok: true, status: 'cancelled' });
       await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
       expect(runs.get(runId)?.status).toBe('cancelled');
 
@@ -2547,7 +2634,7 @@ describe('startExecutionRun', () => {
         params: {
           sessionId: 'session_1',
           intent: 'voice_agent',
-          backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
           permissionMode: 'read_only',
           retentionPolicy: 'resumable',
           runClass: 'long_lived',
@@ -2581,7 +2668,7 @@ describe('startExecutionRun', () => {
         voiceAgentManager,
         getNowMs: () => 1_700_000_000_001,
         finishRun,
-      })).resolves.toEqual({ ok: true });
+      })).resolves.toEqual({ ok: true, status: 'cancelled' });
       await vi.waitFor(() => expect(dispose).toHaveBeenCalledTimes(1));
       expect(runs.get(runId)?.status).toBe('cancelled');
 
@@ -2658,7 +2745,7 @@ describe('startExecutionRun', () => {
         voiceAgentManager,
         getNowMs: () => 1_700_000_000_001,
         finishRun,
-      })).resolves.toEqual({ ok: true });
+      })).resolves.toEqual({ ok: true, status: 'cancelled' });
       resolveProvision();
 
       await expect(startPromise).resolves.toMatchObject({ runId });
@@ -2745,7 +2832,7 @@ describe('startExecutionRun', () => {
       resolveResumeSupport();
       await startPromise;
 
-      expect(stopResult).toEqual({ ok: true });
+      expect(stopResult).toEqual({ ok: true, status: 'cancelled' });
       expect(executeBoundedRun).not.toHaveBeenCalled();
       expect(dispose).toHaveBeenCalled();
       expect(runs.get(runId)?.status).toBe('cancelled');
@@ -2820,7 +2907,7 @@ describe('startExecutionRun', () => {
       resolveTranscript();
       await startPromise;
 
-      expect(stopResult).toEqual({ ok: true });
+      expect(stopResult).toEqual({ ok: true, status: 'cancelled' });
       expect(createRuntime).not.toHaveBeenCalled();
       expect(runs.get(runId)?.status).toBe('cancelled');
     } finally {

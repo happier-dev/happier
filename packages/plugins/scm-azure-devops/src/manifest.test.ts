@@ -13,11 +13,18 @@ import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from './triage/detailActions.js
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS } from './triage/actions.js';
 
 describe('Azure DevOps network authority', () => {
+  it.each([AZURE_DEVOPS_TRIAGE_ACTION_IDS.prepareReviewWorkspace, AZURE_DEVOPS_TRIAGE_ACTION_IDS.verifyReviewWorkspace])(
+    'keeps workspace source %s observable until its typed result settles', id => {
+      const action = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === id);
+      expect(action).toMatchObject({ execution: { target: 'daemon' },
+        operation: { version: 1, visibility: 'activity', progress: 'reported' } });
+    },
+  );
   it('discovers configured deployments using only account metadata and routes triage through their account origin', () => {
     const discovery = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === AZURE_DEVOPS_TRIAGE_ACTION_IDS.listInstances);
     expect(discovery?.hostAccess).toEqual([AZURE_DEVOPS_TRIAGE_PURPOSE]);
     for (const action of PLUGIN_MANIFEST.contributes.actions) {
-      expect(action.hostAccess, action.id).not.toContain(AZURE_DEVOPS_NETWORK_HOST_ACCESS_ID);
+      expect(action.hostAccess ?? [], action.id).not.toContain(AZURE_DEVOPS_NETWORK_HOST_ACCESS_ID);
     }
   });
   it('grants exactly the verbs its declared Actions consume, and no others', () => {
@@ -85,8 +92,7 @@ describe('Azure DevOps pull-request write declarations', () => {
 
   it('exposes every write to agents with host confirmation by default', () => {
     for (const declaration of declarations) {
-      expect(declaration.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli']);
-      expect(declaration.surfaces).not.toContain('plugin');
+      expect(declaration.surfaces).toEqual(['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(declaration.dangerLevel).not.toBe('safe');
       expect(declaration.confirmation?.title).toEqual({
         key: expect.any(String),
@@ -98,7 +104,7 @@ describe('Azure DevOps pull-request write declarations', () => {
   it('exposes native detail reads to agents through the same configured-account owner', () => {
     for (const id of Object.values(AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS)) {
       const declaration = PLUGIN_MANIFEST.contributes.actions.find((action) => action.id === id);
-      expect(declaration?.surfaces, id).toEqual(['ui', 'agent', 'mcp', 'cli']);
+      expect(declaration?.surfaces, id).toEqual(['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(declaration?.dangerLevel, id).toBe('safe');
       expect(declaration?.connectedAccountPurposeBindings, id)
         .toEqual([{ path: 'instance.binding.account', purpose: AZURE_DEVOPS_TRIAGE_PURPOSE }]);

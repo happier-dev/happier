@@ -7,6 +7,8 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 import { buildCustomProviderTemplate, createCustomProviderDraft, type CustomProviderDraft } from '@/providers/authoring/state';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { CustomProviderAuthoringView } from './CustomProviderAuthoringView';
+import { ProviderErrorItems } from '../ProviderErrorItems';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 
@@ -14,25 +16,27 @@ function Editor(props: Readonly<{
     initial: CustomProviderDraft;
     onSave: (draft: CustomProviderDraft) => void;
     onDiscard?: () => void;
+    probeError?: ProviderErrorV1 | null;
 }>) {
     const [draft, setDraft] = React.useState(props.initial);
     const fieldRef = React.useRef(null);
     return <CustomProviderAuthoringView model={{
         machineId: 'machine-a', currentMachineName: 'Mac', draft,
-        presets: [], presetOpen: false, credentialStyles: [], credentialOpen: false,
+        presets: [], presetOpen: false,
         invalidField: null, localEndpoint: null, enableAfterSaving: false,
         draftRequiresApiKey: draft.advanced ? draft.endpoints.some(endpoint => endpoint.enabled && endpoint.requiresApiKey) : draft.requiresApiKey,
-        secretSelected: false, savedSecretSelectionEnabled: true, pastedKey: '',
-        manualModelsError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
-        error: null, probeError: null, secondaryTextColor: '#777',
+        secretSelected: false, savedSecretSelectionEnabled: true,
+        manualModelsError: null, contextWindowError: null, draftHasProbe: true, probeState: 'idle', savePending: false,
+        error: null, probeError: props.probeError ?? null, secondaryTextColor: '#777',
         nameFieldRef: fieldRef, baseUrlFieldRef: fieldRef, manualModelsFieldRef: fieldRef,
     }} actions={{
-        onPresetOpenChange: () => {}, onCredentialOpenChange: () => {}, onPresetSelect: () => {},
-        onCredentialStyleSelect: () => {}, onDraftChange: setDraft,
+        onPresetOpenChange: () => {}, onPresetSelect: () => {},
+        onDraftChange: setDraft,
         onNameChange: name => setDraft(current => ({ ...current, name })),
         onBaseUrlChange: baseUrl => setDraft(current => ({ ...current, baseUrl })),
         onManualModelsChange: manualModelsText => setDraft(current => ({ ...current, manualModelsText })),
-        onEnableAfterSavingChange: () => {}, onPickSecret: () => {}, onPastedKeyChange: () => {}, onReviewConnection: () => {},
+        onContextWindowChange: manualContextWindowText => setDraft(current => ({ ...current, manualContextWindowText })),
+        onEnableAfterSavingChange: () => {}, onPickSecret: () => {}, onReviewConnection: () => {},
         onTest: () => {}, onSave: () => props.onSave(draft), onDiscard: props.onDiscard ?? (() => {}),
     }} />;
 }
@@ -53,6 +57,23 @@ describe('custom provider authoring', () => {
             catalog: expect.objectContaining({ probes: [expect.objectContaining({ path: '/our-models' })] }),
         }));
         expect(save.mock.results[0]?.value.credential).toBeUndefined();
+    });
+
+    it('asks for the key in the details; its header format is set per endpoint in Advanced', async () => {
+        const screen = await renderScreen(<Editor initial={{ ...createCustomProviderDraft('openai-chat'), name: 'Gateway' }} onSave={() => {}} />);
+        expect(screen.findHostByTestId('settings-provider-authoring-api-key')).not.toBeNull();
+        expect(screen.findHostByTestId('settings-provider-authoring-credential-style')).toBeNull();
+        expect(screen.findHostByTestId('settings-provider-authoring-credential-header')).toBeNull();
+        await act(async () => screen.findByTestId('settings-provider-authoring-advanced')!.props.onValueChange(true));
+        expect(screen.findHostByTestId('settings-provider-authoring-api-key')).not.toBeNull();
+    });
+
+    it('shows a failed Test as an inline status row in the form, not a page-sized centred card', async () => {
+        const screen = await renderScreen(<Editor initial={{ ...createCustomProviderDraft('openai-chat'), name: 'Gateway' }}
+            onSave={() => {}} probeError={createProviderErrorV1('provider_endpoint_unreachable', {})} />);
+        const failure = screen.findAllByType(ProviderErrorItems);
+        expect(failure).toHaveLength(1);
+        expect(failure[0]!.props.layout).toBe('inline');
     });
 
     it('keeps Save and Cancel directly available in phone navigation', async () => {

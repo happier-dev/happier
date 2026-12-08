@@ -1,0 +1,194 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import type { UpdateItem } from './items/updateItem';
+import type { UpdatesGroup } from './buildMachineUpdateGroups';
+import { createUpdatesAction, registerUpdatesActionOwner } from './updatesActionRuntime';
+
+const scope = { serverId: 'srv_updates_runtime', accountId: 'alice' } as const;
+
+function createAccountStub(): LazyActionAccountContext {
+    return {
+        serverId: scope.serverId,
+        accountId: scope.accountId,
+        accountLifetime: {
+            scope,
+            isCurrent: () => true,
+            onRetire: () => ({ dispose: () => {} }),
+        },
+        assertCurrent: () => {},
+    } as unknown as LazyActionAccountContext;
+}
+
+const cliItem: UpdateItem = {
+    id: 'studio:happier-cli',
+    subject: { kind: 'happier-cli' },
+    machineId: 'studio',
+    title: 'Happier CLI',
+    currentVersion: '1.0.0',
+    latestVersion: '1.1.0',
+    state: 'available',
+    progressPercent: null,
+    step: null,
+    managedBy: 'happier',
+    action: { kind: 'run', verb: 'update' },
+    failure: null,
+    skipped: false,
+};
+
+const agentItem: UpdateItem = {
+    ...cliItem,
+    id: 'studio:agent-cli:claude',
+    subject: { kind: 'agent-cli', agentId: 'claude' },
+    title: 'Claude Code',
+};
+
+const installableItem: UpdateItem = {
+    ...cliItem,
+    id: 'studio:installable:gh',
+    subject: { kind: 'installable', key: 'gh' },
+    title: 'GitHub CLI',
+};
+
+const homeAppItem: UpdateItem = {
+    ...cliItem,
+    id: 'app:happier',
+    subject: { kind: 'app' },
+    machineId: null,
+    title: 'Happier',
+};
+
+const unregisters: Array<() => void> = [];
+afterEach(() => {
+    while (unregisters.length > 0) unregisters.pop()?.();
+});
+
+describe('createUpdatesAction', () => {
+    it('preserves Action context and routes non-managed remote CLI, agent CLI, and installable rows through executeChild', async () => {
+        const executeItemSpy = vi.fn(async () => {});
+        const groups: UpdatesGroup[] = [
+            { id: 'app', kind: 'app', machineId: null, machineName: null, online: true, lastSeenAt: null, items: [homeAppItem] },
+            { id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true, lastSeenAt: null, items: [cliItem, agentItem, installableItem] },
+        ];
+        unregisters.push(registerUpdatesActionOwner(() => ({
+            scope,
+            groups,
+            check: async () => {},
+            executeItem: executeItemSpy,
+        })));
+
+        const executeChild = vi.fn(async (_parentId, childId) => {
+            if (childId === MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1) return { ok: true as const, result: { status: 'accepted' } };
+            if (childId === 'machines.agents.install') return { ok: true as const, result: { ok: true, jobId: 'job-1' } };
+            if (childId === 'machines.capabilities.install') return { ok: true as const, result: { supported: true, response: { ok: true } } };
+            return { ok: false as const, errorCode: 'unexpected_child', error: 'unexpected_child' };
+        });
+
+        const controller = new AbortController();
+        const context: ActionExecutorContext = {
+            surface: 'agent',
+            authority: 'account_automation',
+            serverId: scope.serverId,
+            runtimeAccountId: scope.accountId,
+            actionCaller: { kind: 'session', sessionId: 'sess-42' },
+            signal: controller.signal,
+        };
+        const action = createUpdatesAction(createAccountStub(), executeChild);
+
+        const cliResult = await action({
+            actionId: 'machines.cli.update',
+            input: { target: { kind: 'machine', machineId: 'studio' } },
+            context,
+        });
+        expect(cliResult).toEqual({ status: 'requested' });
+        expect(executeChild).toHaveBeenCalledWith(
+            'machines.cli.update',
+            MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
+            { serverId: scope.serverId, machineId: 'studio' },
+            expect.objectContaining({
+                actionCaller: { kind: 'session', sessionId: 'sess-42' },
+                runtimeAccountId: scope.accountId,
+                signal: controller.signal,
+            }),
+        );
+
+        executeChild.mockClear();
+        const batchResult = await action({
+            actionId: 'updates.batch.start',
+            input: { groupId: 'machine:studio', itemIds: [cliItem.id, agentItem.id, installableItem.id] },
+            context,
+        });
+        expect(batchResult).toEqual({ status: 'requested' });
+        expect(executeChild.mock.calls.map(([parentId, childId, childInput]) => [parentId, childId, childInput])).toEqual([
+            ['updates.batch.start', 'machines.capabilities.install', { serverId: scope.serverId, machineId: 'studio', capabilityId: 'dep.gh', method: 'upgrade' }],
+            ['updates.batch.start', 'machines.agents.install', { machineId: 'studio', agentId: 'claude', intent: 'update', consent: { vendorRecipe: true } }],
+            ['updates.batch.start', MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, { serverId: scope.serverId, machineId: 'studio' }],
+        ]);
+        for (const [, , , childContext] of executeChild.mock.calls) {
+            expect(childContext).toMatchObject({
+                actionCaller: { kind: 'session', sessionId: 'sess-42' },
+                runtimeAccountId: scope.accountId,
+                signal: controller.signal,
+            });
+        }
+        expect(executeItemSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not silently fall back from home-wide Updates actions to a single-Machine tab owner', async () => {
+        const checkSpy = vi.fn(async () => {});
+        const executeItemSpy = vi.fn(async () => {});
+        const singleMachineGroups: UpdatesGroup[] = [
+            { id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio', online: true, lastSeenAt: null, items: [cliItem] },
+        ];
+        unregisters.push(registerUpdatesActionOwner(() => ({
+            scope,
+            machineOnly: true,
+            groups: singleMachineGroups,
+            check: checkSpy,
+            executeItem: executeItemSpy,
+        })));
+
+        const executeChild = vi.fn(async () => ({ ok: true as const, result: { status: 'accepted' } }));
+        const context: ActionExecutorContext = {
+            surface: 'ui',
+            authority: 'present_user',
+            serverId: scope.serverId,
+            runtimeAccountId: scope.accountId,
+        };
+        const action = createUpdatesAction(createAccountStub(), executeChild);
+
+        expect(await action({ actionId: 'updates.get', input: {}, context })).toMatchObject({
+            ok: false,
+            errorCode: 'update_target_unavailable',
+        });
+        expect(await action({ actionId: 'updates.check', input: {}, context })).toMatchObject({
+            ok: false,
+            errorCode: 'update_target_unavailable',
+        });
+        expect(await action({
+            actionId: 'updates.batch.start',
+            input: { groupId: 'machine:studio', itemIds: [cliItem.id] },
+            context,
+        })).toMatchObject({
+            ok: false,
+            errorCode: 'update_target_unavailable',
+        });
+        expect(checkSpy).not.toHaveBeenCalled();
+        expect(executeChild).not.toHaveBeenCalled();
+        expect(executeItemSpy).not.toHaveBeenCalled();
+
+        // Targeted single-Machine CLI update still works via the mounted Machine tab owner.
+        expect(await action({
+            actionId: 'machines.cli.update',
+            input: { target: { kind: 'machine', machineId: 'studio' } },
+            context,
+        })).toEqual({ status: 'requested' });
+        expect(executeChild).toHaveBeenCalledWith(
+            'machines.cli.update',
+            MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
+            { serverId: scope.serverId, machineId: 'studio' },
+            context,
+        );
+    });
+});

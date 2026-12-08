@@ -1,21 +1,39 @@
 import { buildTrustedHostSessionInputAdmissionV1, PluginSessionInputSourceV1Schema, SessionInputCausalPermissionAuthorityV1Schema, SessionInputRequestV1Schema, SessionInputRequestV2Schema, SessionInputWorkflowV2Schema, SessionInputSourceSessionV1Schema, SessionMessageProvenanceV2Schema, requiresAuthenticatedMachineAdmissionForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ActionPluginCaller, ActionCaller, ActionSurfaces, ExternalActionExecutionAuthorizationV1, PluginInvocationSurfaceV1, PluginSessionInputSourceV1, SessionInputCausalPermissionAuthorityV1, SessionInputRequestV1, SessionInputRequestV2, SessionInputRequest, SessionInputSourceAuthorityV1, SessionInputWorkflowV2, SessionMessageProvenanceV1, SessionMessageProvenanceV2 } from '@happier-dev/protocol';
 
 export { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-/** Protected input keeps live Session custody; an inactive Session resumes through its Machine. */
+export function rejectMissingOrArchivedSessionInputV1() {
+  return rejectUnavailableSessionInputV1('session.message.target_lookup', buildUnavailableSessionInputTargetFailureV1());
+}
+
+export function supportsAccountPendingForCliSessionInput(
+  input: Parameters<typeof supportsAccountPendingForSessionInput>[0],
+): boolean {
+  // Legacy CLI --wait observes the turn after admission. Home still admits
+  // the original prompt with the same authenticated Account as a no-wait send.
+  return supportsAccountPendingForSessionInput({
+    ...input,
+    wait: input.request?.v === 1 && input.request.producer === 'cli' ? undefined : input.wait,
+  });
+}
+
+/** Private host invocation uses the Machine seal; other live input keeps Session custody. */
 export function resolveProtectedSessionInputActionTarget(input: Readonly<{
   sessionId: string;
   machineId: string;
   active: boolean;
+  privateInvocation?: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').ExternalActionRequesterInvocationV1;
 }>): import('@happier-dev/protocol').ExternalActionTargetV1 {
-  return input.active
+  return input.active && !input.privateInvocation
     ? { kind: 'session', sessionId: input.sessionId }
     : { kind: 'machine', machineId: input.machineId };
 }
@@ -29,12 +47,17 @@ export function resolveSessionInputTargetMachineId(params: Readonly<{
   const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(
     params.decryptedMetadata?.sessionCreationCorrespondenceV1,
   );
-  const observedMachineId = correspondence.success
-    ? correspondence.data.recipe.execution.machineId
-    : typeof params.rawSession.machineId === 'string'
-      ? params.rawSession.machineId.trim()
-      : typeof params.decryptedMetadata?.machineId === 'string'
-        ? params.decryptedMetadata.machineId.trim()
+  // Creation correspondence describes birth, not the Machine serving a resumed Session.
+  // Home's routing hint names a shared Session's Machine to a recipient holding a grant on it.
+  const binding = params.rawSession.computerMachineBinding;
+  const sharedMachineId = binding && typeof binding === 'object' ? Reflect.get(binding, 'machineId') : undefined;
+  const observedMachineId = typeof params.rawSession.machineId === 'string'
+    ? params.rawSession.machineId.trim()
+    : typeof sharedMachineId === 'string' ? sharedMachineId.trim()
+    : typeof params.decryptedMetadata?.machineId === 'string'
+      ? params.decryptedMetadata.machineId.trim()
+      : correspondence.success
+        ? correspondence.data.recipe.execution.machineId
         : '';
   const suppliedMachineId = params.targetMachineId?.trim() ?? '';
   if (observedMachineId && suppliedMachineId && observedMachineId !== suppliedMachineId) return null;
@@ -110,6 +133,7 @@ export function buildPluginSessionInputAdmissionV1(params: Readonly<{
         ? {
             sourceRef: source.sourceRef,
             sourceRevisionOrEpoch: source.sourceRevisionOrEpoch,
+            ...(source.displayNameSnapshot === undefined ? {} : { displayNameSnapshot: source.displayNameSnapshot }),
             ...(source.externalActor && source.contentProvenance
               ? {
                   externalActor: source.externalActor,
@@ -316,20 +340,42 @@ export function buildAgentRuntimeFirstInputAdmissionV1(): Readonly<{
   });
 }
 
+/**
+ * Sole host-caller admission for a person's typed input reaching this host as an Action. The app reaches the
+ * Machine over `rpc`, a transport rather than a modality; there the Home-stamped `present_user` authority on an
+ * original (non-descendant) request is what says a person sent their own words, so it is the Happier app's input.
+ * Unattended Accounts and descendants of another request keep host provenance; settlement still alone decides
+ * the Account relationship from the authenticated receipt.
+ */
+export function buildHostCallerSessionInputAdmissionV1(params: Readonly<{
+  surface?: keyof ActionSurfaces | null;
+  authority?: ActionExecutorContext['authority'];
+  descendant: boolean;
+}>): ReturnType<typeof buildTrustedHostSessionInputAdmissionV1> {
+  return buildTrustedHostSessionInputAdmissionV1(
+    params.surface === 'rpc' && params.authority === 'present_user' && !params.descendant ? 'ui' : params.surface);
+}
+
 /** Host-private admission for a spawn handoff whose durable local id is already sealed. */
 export function buildSessionSpawnInitialInputAdmissionForLocalIdV1(params: Readonly<{
   actionCaller: ActionCaller;
   callerSurface?: keyof ActionSurfaces | null;
+  callerAuthority?: ActionExecutorContext['authority'];
   localId: string;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>): Readonly<{
   localId: string;
+  executionAuthority?: 'present_user';
   inputAdmission: Readonly<{
     provenance: SessionMessageProvenanceV1;
     request: SessionInputRequestV1;
   }>;
 }> {
   const localId = params.localId;
+  // Only an original human host invocation may establish a new requester.
+  // Descendant input retains its admitted cause, never the host credential.
+  const originalPresentUser = params.actionCaller.kind === 'host' && params.callerAuthority === 'present_user'
+    && !params.actionRequestAttributionV1;
 
   const inputAdmission = params.actionCaller.kind === 'automationRun'
     ? buildAutomationSessionInputAdmissionV1({
@@ -338,9 +384,11 @@ export function buildSessionSpawnInitialInputAdmissionForLocalIdV1(params: Reado
       })
     : params.actionCaller.kind === 'plugin'
       ? buildPluginSessionInputAdmissionV1({ caller: params.actionCaller, surface: params.callerSurface })
-      : buildTrustedHostSessionInputAdmissionV1(params.callerSurface);
+      : buildHostCallerSessionInputAdmissionV1({ surface: params.callerSurface, authority: params.callerAuthority,
+          descendant: !originalPresentUser });
   return Object.freeze({
     localId,
+    ...(originalPresentUser ? { executionAuthority: 'present_user' as const } : {}),
     inputAdmission: params.actionRequestAttributionV1
       ? { ...inputAdmission, request: { ...inputAdmission.request,
           actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) } }

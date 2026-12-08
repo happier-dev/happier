@@ -13,6 +13,199 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { PluginProtocolClientHandle } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 describe('Claude SDK turn failure diagnostics', () => {
+    it('settles a bound Provider turn on Claude Code 2.1.336’s first structured HTTP 401 retry event', async () => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const sessionId = 'flash-auth-session';
+        const turnId = 'flash-auth-turn';
+        const native = createClaudeNativeSessionRuntimeFromOperations(createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: sessionId, permissionMode: 'default',
+            initialModelId: 'deepseek-v4-flash', providerModel: { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+        }), { kind: 'create', sessionId, cwd: '/tmp/claude-diagnostics' }, {
+            services: { exec: exec.service }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            } },
+        } as unknown as AgentSessionRuntimeContext);
+        const terminal: AgentSessionRuntimeEvent[] = [];
+        native.watch(event => {
+            if (event.kind === 'turn-failed' || event.kind === 'turn-complete') terminal.push(event);
+        });
+        try {
+            await expect(native.send({ inputIds: ['flash-input'], input: { text: 'prompt' },
+                delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
+
+            await exec.emit({ type: 'system', subtype: 'api_retry', error: 'authentication_failed',
+                error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 });
+
+            // The process remains open and emits no result. Only the structured 401 can settle this turn.
+            await vi.waitFor(() => expect(terminal).toEqual([
+                expect.objectContaining({ kind: 'turn-failed', turnId, diagnostic: expect.objectContaining({
+                    code: 'claude_authentication_failed',
+                    details: expect.objectContaining({
+                        source: 'auth_error',
+                        failureCause: expect.objectContaining({
+                            phase: 'authentication', failureReason: 'authentication_required',
+                            httpStatus: 401, providerErrorCode: 'authentication_failed',
+                        }),
+                    }),
+                }) }),
+            ]));
+        } finally { await native.dispose(); }
+    });
+
+    it('keeps an unnamed SDK rate rejection out of account quota and allowance recovery', async () => {
+        const exec = createSdkExecFixture();
+        const snapshots: unknown[] = [];
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+            exec: exec.service,
+            accountUsage: { async recordSnapshot(input) { snapshots.push(input.snapshot); return { status: 'recorded' }; } },
+        });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-unnamed-rejection', launchEnv: {}, happierSessionId: 'rate-rejection', permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        try {
+            operations.beginProviderTurn('rate-rejection-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            await exec.emit({ type: 'assistant', error: 'rate_limit_error', isApiErrorMessage: true, apiErrorStatus: 429,
+                headers: { 'Retry-After': '2' }, message: { role: 'assistant', content: [{ type: 'text', text: 'Too many requests' }] } });
+            await completion;
+            expect(snapshots).toEqual([]);
+            expect(issues).toEqual([expect.objectContaining({ source: 'agent_status_error',
+                usageLimit: expect.objectContaining({ limitCategory: 'rate_limit', quotaScope: 'unknown', utilization: null, resetAtMs: null, retryAfterMs: 2000 }) })]);
+            expect(issues[0]).not.toHaveProperty('usageLimit.allWindows');
+        } finally { await operations.disposeProviderSession(); }
+    });
+    it.each([true, false])('publishes a safe MCP startup failure when the process exits (prompt acknowledged: %s)', async acknowledgePrompts => {
+        const exec = createSdkExecFixture({ acknowledgePrompts });
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        const path = '/tmp/claude-fixture/payload.json';
+        const code = 'plugin_mcp_preparation_unavailable';
+        try {
+            operations.beginProviderTurn('mcp-startup-turn');
+            const submission = operations.sendProviderTurnPrompt('prompt');
+            await vi.waitFor(() => expect(exec.written).toContainEqual(expect.objectContaining({ type: 'user' })));
+            if (acknowledgePrompts) await expect(submission).resolves.toMatchObject({ kind: 'accepted' });
+            await exec.exitWith({ exitCode: 1, signal: null,
+                stderr: `Error: Invalid MCP configuration:\nMCP config file not found: ${path}` });
+            const outcome = await submission;
+            if (!acknowledgePrompts) expect(outcome).toMatchObject({ kind: 'effect_may_have_occurred', code });
+            await vi.waitFor(() => expect(issues).toHaveLength(1));
+            expect(JSON.stringify({ outcome, issues })).not.toContain(path);
+            expect(issues[0]).toMatchObject({ code, failureCause: { phase: 'client_start' } });
+        } finally {
+            await operations.disposeProviderSession();
+        }
+    });
+
+    it.each(['assistant', 'result'] as const)('retains measured request windows through %s and sidechain failures, then clears them on the next request', async (kind) => {
+        const exec = createSdkExecFixture();
+        const snapshots: unknown[] = [];
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+            exec: exec.service,
+            accountUsage: { async recordSnapshot(input) { snapshots.push(input.snapshot); return { status: 'recorded' }; } },
+        });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-window-evidence', launchEnv: {}, happierSessionId: 'window-session', permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        const failure = (sidechain = false) => ({
+            ...(kind === 'assistant' || sidechain
+                ? { type: 'assistant', error: 'rate_limit_error', isApiErrorMessage: true,
+                    message: { role: 'assistant', content: [{ type: 'text', text: 'Usage limit reached' }] } }
+                : { type: 'result', subtype: 'error_during_execution', is_error: true, apiErrorStatus: 429,
+                    error: 'rate_limit_error', errors: ['Usage limit reached'] }),
+            ...(sidechain ? { parent_tool_use_id: 'quota-child' } : {}),
+            quotaLimits: { providerLimitId: 'five_hour', utilization: 95, resetAtMs: 1_790_378_600_000 },
+        });
+        try {
+            operations.beginProviderTurn('window-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            await exec.emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour',
+                unifiedWindows: { five_hour: { utilization: 1 }, seven_day: { utilization: 0.2, resetsAt: 1_790_378_500 }, seven_day_fable: { utilization: 0.612 } } } });
+            await exec.emit({ type: 'rate_limit_event', isReplay: true, rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour',
+                unifiedWindows: { five_hour: { utilization: 0.12 }, seven_day: { utilization: 0.99 } } } });
+            await exec.emit(failure(true));
+            await vi.waitFor(() => expect(snapshots).toHaveLength(2));
+            expect(issues).toEqual([]);
+            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            await exec.emit(failure());
+            await completion;
+            await vi.waitFor(() => expect(snapshots).toHaveLength(3));
+            expect(snapshots.slice(1)).toEqual([expect.objectContaining({ meters: [
+                expect.objectContaining({ meterId: 'five_hour', utilizationPct: 100, resetAtMs: 1_790_378_600_000 }),
+                expect.objectContaining({ meterId: 'seven_day', utilizationPct: 20, resetAtMs: 1_790_378_500_000 }),
+                expect.objectContaining({ meterId: 'seven_day_fable', utilizationPct: 61.2 }),
+            ] }), expect.objectContaining({ meters: [
+                expect.objectContaining({ meterId: 'five_hour', utilizationPct: 100, resetAtMs: 1_790_378_600_000 }),
+                expect.objectContaining({ meterId: 'seven_day', utilizationPct: 20, resetAtMs: 1_790_378_500_000 }),
+                expect.objectContaining({ meterId: 'seven_day_fable', utilizationPct: 61.2 }),
+            ] })]);
+            expect(issues).toEqual([expect.objectContaining({ usageLimit: expect.objectContaining({
+                utilization: 100, resetAtMs: 1_790_378_600_000,
+                allWindows: [
+                    expect.objectContaining({ meterId: 'five_hour', scope: '5-hour', remainingPct: 0, resetAtMs: 1_790_378_600_000 }),
+                    expect.objectContaining({ meterId: 'seven_day', scope: 'Weekly', remainingPct: 80, resetAtMs: 1_790_378_500_000 }),
+                    expect.objectContaining({ meterId: 'seven_day_fable', scope: 'Weekly (Fable)', remainingPct: 38.8 }),
+                ],
+            }) })]);
+            operations.beginProviderTurn('next-window-turn');
+            await operations.sendProviderTurnPrompt('next prompt');
+            const nextCompletion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            await exec.processes.at(-1)!.emit(failure());
+            await nextCompletion;
+            expect(issues.at(-1)).toMatchObject({ usageLimit: { utilization: 95, allWindows: [
+                expect.objectContaining({ meterId: 'five_hour', remainingPct: 5 }),
+            ] } });
+        } finally { await operations.disposeProviderSession(); }
+    });
+
+    it.each(['primary-assistant', 'primary-result', 'availability', 'sidechain'] as const)(
+        'keeps %s quota evidence eligible only until a primary SDK failure owns recovery', async (kind) => {
+            const exec = createSdkExecFixture();
+            const observations: unknown[] = [];
+            const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+                exec: exec.service,
+                accountUsage: { async recordSnapshot(input) { observations.push(input); return { status: 'recorded' }; } },
+            });
+            const operations = createClaudeAgentSdkTurnOperations({
+                ctx, directory: '/tmp/claude-quota', launchEnv: {}, happierSessionId: 'quota-session', permissionMode: 'default',
+            });
+            try {
+                operations.beginProviderTurn('quota-turn');
+                await operations.sendProviderTurnPrompt('prompt');
+                await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
+                const primary = kind.startsWith('primary-');
+                const failure = primary ? expect(operations.waitForProviderTurnCompletion()).rejects.toThrow() : null;
+                await exec.emit(kind === 'availability'
+                    ? { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', utilization: 1 } }
+                    : kind === 'primary-result'
+                        ? { type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'native-quota',
+                            apiErrorStatus: 429, error: 'rate_limit_error', errors: ['Usage limit reached'] }
+                        : { type: 'assistant', error: 'rate_limit_error', isApiErrorMessage: true,
+                            ...(kind === 'sidechain' ? { parent_tool_use_id: 'sidechain-tool' } : {}),
+                            message: { role: 'assistant', content: [{ type: 'text', text: 'Usage limit reached' }] } });
+                await vi.waitFor(() => expect(observations).toHaveLength(1));
+                if (primary) {
+                    await failure;
+                    expect(observations[0]).toHaveProperty('policyDisposition', 'evidence_only');
+                } else {
+                    expect(observations[0]).not.toHaveProperty('policyDisposition');
+                    await exec.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native-quota', result: 'done' });
+                    await operations.waitForProviderTurnCompletion();
+                }
+            } finally { await operations.disposeProviderSession(); }
+        },
+    );
+
     it('retains the admitted Anthropic service through a real native Execution Run failure', async () => {
         const sdk = createSdkExecFixture();
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
@@ -31,7 +224,8 @@ describe('Claude SDK turn failure diagnostics', () => {
                 };
                 return { client: { async write(value) { await handle.client.writeRecord(value); },
                     subscribe(listener) { return { dispose: handle.client.subscribe(listener) }; }, dispose: () => handle.dispose() },
-                    process: { write: data => handle.process.writeStdin(data), closeStdin: async () => {}, wait,
+                    process: { write: data => handle.process.writeStdin(data), closeStdin: async () => {}, async waitForExit() { return (await this.wait()).termination; },
+                    wait,
                         onOutput: () => ({ dispose() {} }), dispose: () => handle.dispose() }, wait, dispose: () => handle.dispose(),
                 } satisfies PluginProtocolClientHandle<'jsonStream'>;
             } },
@@ -65,11 +259,46 @@ describe('Claude SDK turn failure diagnostics', () => {
         } finally { await execution.dispose(); }
     });
 
+    it('settles consecutive RUN89 weekly limit assistant rows before any tool or result', async () => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {},
+            happierSessionId: 'weekly-limit-session', permissionMode: 'default',
+        });
+        const native = createClaudeNativeSessionRuntimeFromOperations(operations,
+            { kind: 'create', sessionId: 'weekly-limit-session', cwd: '/tmp/claude-diagnostics' },
+            { services: { exec: exec.service }, session: { services: {
+                activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+            } } } as unknown as AgentSessionRuntimeContext);
+        const events: AgentSessionRuntimeEvent[] = [];
+        native.watch(event => events.push(event));
+        try {
+            for (const attempt of [1, 2]) {
+                const turnId = `weekly-turn-${attempt}`;
+                await expect(native.send({ inputIds: [`weekly-input-${attempt}`], input: { text: 'prompt' },
+                    delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
+                await exec.processes.at(-1)!.emit({ type: 'assistant', uuid: `weekly-assistant-${attempt}`, isApiErrorMessage: true,
+                    isSidechain: false, error: 'rate_limit', message: { role: 'assistant', stop_reason: 'stop_sequence',
+                        content: [{ type: 'text', text: "You've hit your weekly limit · resets Nov 9, 4pm (Europe/Amsterdam)" }] } });
+                await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-failed' && event.turnId === turnId)).toEqual([
+                    expect.objectContaining({ turnId, diagnostic: expect.objectContaining({
+                        code: 'claude_rate_limit', details: expect.objectContaining({ source: 'agent_session_error',
+                            runtimeAuthClassification: expect.objectContaining({ kind: 'usage_limit', limitCategory: 'usage_limit',
+                                serviceId: 'happier.agent.claude/claude-subscription', source: 'structured_provider_error' }),
+                            usageLimit: expect.objectContaining({ limitCategory: 'usage_limit' }) }),
+                    }) }),
+                ]));
+                expect(events.filter(event => event.kind === 'turn-complete' || event.kind === 'tool-call')).toEqual([]);
+            }
+        } finally { await native.dispose('session_closed'); }
+    });
+
     it.each([
         { category: 'capacity', status: 529, error: 'overloaded_error', quotaScope: 'provider', serviceId: 'happier.agent.claude/claude-subscription' },
-        { category: 'rate_limit', status: 429, error: 'rate_limit_error', quotaScope: 'account', serviceId: 'happier.agent.claude/claude-subscription' },
+        { category: 'rate_limit', status: 429, error: 'rate_limit_error', quotaScope: 'unknown', serviceId: 'happier.agent.claude/claude-subscription' },
         { category: 'capacity', status: 529, error: 'overloaded_error', quotaScope: 'provider', serviceId: 'happier.agent.claude/anthropic' },
-        { category: 'rate_limit', status: 429, error: 'rate_limit_error', quotaScope: 'account', serviceId: 'happier.agent.claude/anthropic' },
+        { category: 'rate_limit', status: 429, error: 'rate_limit_error', quotaScope: 'unknown', serviceId: 'happier.agent.claude/anthropic' },
     ] as const)('retains sanitized $category evidence for $serviceId through the SDK and native runtime', async ({ category, status, error, quotaScope, serviceId }) => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
@@ -190,4 +419,61 @@ describe('Claude SDK turn failure diagnostics', () => {
             await operations.disposeProviderSession();
         }
     });
+});
+
+
+it.each(['proven', 'unavailable', 'profile', 'rekey'] as const)('retains the dispatched native identity through a home switch and chronological organization evidence (%s)', async (identityMode) => {
+  const exec = createSdkExecFixture();
+  const base = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {exec: exec.service});
+  let accountId = 'issued-account';
+  let profileId = 'issued-profile';
+  let generation = 4;
+  const readFiles = vi.fn(async (_fileIds: readonly string[]) => {
+    if (identityMode === 'unavailable' && _fileIds.includes('.happier-claude-connected-service-home.json')) throw new Error('synthetic metadata unavailable');
+    return {
+    '.claude.json': new TextEncoder().encode(JSON.stringify({oauthAccount: {accountUuid: accountId, organizationUuid: 'issued-org'}})),
+    '.happier-claude-connected-service-home.json': new TextEncoder().encode(JSON.stringify({v: 1, serviceId: 'claude-subscription',
+      credentialProfileId: profileId, credentialCreatedAt: 1, groupId: 'pool', generation, credentialRevision: 'csr_abcdefghijklmnopqrstuv'})),
+  }; });
+  const ctx = {...base, agentRuntime: {...base.agentRuntime, nativeHome: {readFiles}}};
+  const launchEnv = {HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([identityMode === 'profile'
+    ? {kind: 'profile', serviceId: 'claude-subscription', profileId: 'launch-profile', credentialRevision: 'csr_abcdefghijklmnopqrstuv'}
+    : {kind: 'group', serviceId: 'claude-subscription', groupId: 'pool', activeProfileId: 'launch-profile', fallbackProfileId: 'launch-profile', generation: 3, credentialRevision: 'csr_abcdefghijklmnopqrstuv'}])};
+  const operations = createClaudeAgentSdkTurnOperations({ctx, directory: '/tmp/issued-test', launchEnv, happierSessionId: 'issued-session', permissionMode: 'default'});
+  const context = {services: {exec: exec.service}, session: {services: {activeInput: {bind: () => ({dispose() {}})}, models: {bind: () => ({dispose() {}})}}}} as unknown as AgentSessionRuntimeContext;
+  const native = createClaudeNativeSessionRuntimeFromOperations(operations, {kind: 'create', sessionId: 'issued-session', cwd: '/tmp/issued-test', launchEnvironment: {values: launchEnv, unset: []}}, context);
+  const events: AgentSessionRuntimeEvent[] = [];
+  native.watch(event => events.push(event));
+  const observe = async (organizationUuid: string, timestamp: number, phase?: 'initial_replay', extra = {}) => native.observeSourceTranscript?.({
+    providerSessionId: 'native-issued', sourceId: 'source-issued', phase,
+    row: {type: 'attachment', attachment: {type: 'credential_org', organizationUuid}, sessionId: 'native-issued', timestamp, ...extra},
+  });
+  try {
+    await observe('proof-org', 1000, 'initial_replay');
+    expect(events.filter(event => event.kind === 'connected-account-identity-observed')).toEqual([]);
+    expect(readFiles).not.toHaveBeenCalled();
+    await native.send({inputIds: ['issued-input'], input: {text: 'prompt'}, delivery: {kind: 'newTurn', turnId: 'issued-turn'}});
+    await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
+    expect(readFiles).toHaveBeenCalledWith(['.claude.json', '.credentials.json', '.happier-claude-connected-service-home.json']);
+    accountId = 'later-account'; profileId = 'later-profile'; generation = 5;
+    await observe('future-org', 3000);
+    await observe('foreign-org', 1500, undefined, {sessionId: 'foreign'});
+    await observe('sidechain-org', 1600, undefined, {isSidechain: true});
+    await observe('future-org', 4000);
+    expect(events.filter(event => event.kind === 'connected-account-identity-observed')).toMatchObject(identityMode === 'profile' ? [] : [
+      {nativeSessionId: 'native-issued', providerOrganizationId: 'future-org'},
+      {nativeSessionId: 'native-issued', providerOrganizationId: 'future-org'},
+    ]);
+    expect(readFiles.mock.calls.filter(([files]) => files.includes('.happier-claude-connected-service-home.json'))).toHaveLength(1);
+    if (identityMode === 'rekey') await exec.emit({type: 'system', subtype: 'init', session_id: 'native-next'});
+    const reportedOrganizationId = identityMode === 'rekey' ? null : 'proof-org';
+    await exec.emit({type: 'assistant', timestamp: 2000, error: 'rate_limit_error', isApiErrorMessage: true,
+      message: {role: 'assistant', content: [{type: 'text', text: 'Usage limit reached'}]}});
+    await exec.emit({type: 'result', subtype: 'error_during_execution', is_error: true, session_id: identityMode === 'rekey' ? 'native-next' : 'native-issued', errors: ['Usage limit reached']});
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({kind: 'turn-failed', diagnostic: expect.objectContaining({details: expect.objectContaining({
+      runtimeAuthClassification: expect.objectContaining(identityMode !== 'unavailable' ? {profileId: 'issued-profile', groupGeneration: 4,
+        sourceProviderAccountId: 'issued-account', sourceProviderOrganizationId: 'issued-org', providerReportedOrganizationId: reportedOrganizationId} : {profileId: null, sourceProviderAccountId: null, sourceProviderOrganizationId: null, providerReportedOrganizationId: reportedOrganizationId}),
+    })})})));
+    expect(readFiles.mock.calls.filter(([files]) => files.includes('.happier-claude-connected-service-home.json'))).toHaveLength(1);
+  } finally {await native.dispose('session_closed');}
 });

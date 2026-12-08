@@ -37,6 +37,30 @@ function request(
 }
 
 describe('createPluginSurfaceHostApi', () => {
+    it('correlates a mounted Action refusal with the request that received it', async () => {
+        const hostApi = createPluginSurfaceHostApi({
+            surfaceContext,
+            handlers: { executeAction: () => createPluginSurfaceHostApiError(
+                'stale_surface', ['plugin_action_generation_retired'],
+            ) },
+        });
+        const invocation = request('executeAction');
+        const logger = vi.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+            await expect(settlePluginSurfaceHostApiRequest(invocation,
+                () => hostApi.handleRequest(invocation))).resolves.toMatchObject({
+                kind: 'error',
+                payload: { code: 'stale_surface', requestId: invocation.requestId },
+            });
+            expect(logger.mock.calls.filter(([line]) => line.startsWith('[Plugin Action] refusal '))).toEqual([[
+                expect.stringContaining(JSON.stringify({ requestId: invocation.requestId, code: 'stale_surface', stage: 'host_settlement' })),
+            ]]);
+        } finally {
+            logger.mockRestore();
+            hostApi.dispose?.();
+        }
+    });
+
     it('holds a pending installed-plugin call until connection settlement, without polling or repeating its effect', async () => {
         let connecting = true;
         let available = false;
@@ -133,7 +157,7 @@ describe('createPluginSurfaceHostApi', () => {
         expect(createPluginSurfaceHostApiPluginErrorData('timeout', ['host_timeout'])).toEqual({
             name: 'PluginError',
             code: 'timeout',
-            retryable: true,
+            retryable: false,
             diagnostics: [{ code: 'host_timeout', severity: 'error' }],
         });
         expect(createPluginSurfaceHostApiPluginErrorData('denied')).toEqual({
@@ -233,7 +257,7 @@ describe('createPluginSurfaceHostApi', () => {
             handlers: { writeClipboard: async () => ({ copied: true }) },
         });
 
-        expect(hostApi.installedMethods).toEqual(['context', 'writeClipboard']);
+        expect(hostApi.installedMethods).toEqual(['presentActionFailure', 'context', 'writeClipboard']);
         await expect(hostApi.handleRequest(request('writeClipboard'))).resolves.toEqual({ copied: true });
     });
 
@@ -251,8 +275,8 @@ describe('createPluginSurfaceHostApi', () => {
             },
         });
 
-        expect(hostApi.installedMethods).toEqual(['context']);
-        expect(hostApi.admissionMethods).toEqual(['context', 'readResource']);
+        expect(hostApi.installedMethods).toEqual(['presentActionFailure', 'context']);
+        expect(hostApi.admissionMethods).toEqual(['presentActionFailure', 'context', 'readResource']);
         methodReads.length = 0;
         expect(hostApi.handleRequest(request('context'))).toMatchObject({ pluginId: surfaceContext.pluginId });
         expect(methodReads).toEqual(['context']);
@@ -270,7 +294,7 @@ describe('createPluginSurfaceHostApi', () => {
         expect(methodReads).toEqual([]);
     });
 
-    it('answers a transiently narrowed method as retryably unavailable, not unsupported', async () => {
+    it('keeps a narrowed method structurally supported without guessing replay safety', async () => {
         let daemonReachable = false;
         const hostApi = createPluginSurfaceHostApi({
             surfaceContext,
@@ -290,7 +314,8 @@ describe('createPluginSurfaceHostApi', () => {
             diagnostics: ['host_api_method_unavailable:watchResource'],
             message: 'Studio Mac is unavailable',
         });
-        expect(createPluginSurfaceHostApiPluginErrorData('unavailable').retryable).toBe(true);
+        expect(createPluginSurfaceHostApiPluginErrorData('unavailable').retryable).toBe(false);
+        expect(createPluginSurfaceHostApiPluginErrorData('unavailable', [], undefined, { retryable: true }).retryable).toBe(true);
 
         // A method with no installed handler stays permanently unsupported.
         expect(hostApi.handleRequest(request('openSurface'))).toEqual({

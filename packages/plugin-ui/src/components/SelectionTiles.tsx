@@ -10,6 +10,7 @@ import {
   type HappierSelectionTilesColors,
   type HappierSelectionTilesGlyphRenderer,
   type HappierSelectionTilesTextRenderer,
+  type HappierSingleSelectionTilesProps,
 } from '../presentation/form/SelectionTiles.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HappierText } from '../presentation/text/Text.js';
@@ -39,6 +40,8 @@ export type SelectionTilesOption<T extends string = string> = Readonly<{
    */
   preview?: ReactNode;
   previewEdge?: 'solid' | 'dashed';
+  /** Card tiles: the leading choice can take a full row above the remaining grid. */
+  span?: HappierSelectionTileOption<T, IconName>['span'];
   disabled?: boolean;
 }>;
 
@@ -60,9 +63,15 @@ type SelectionTilesBaseProps<T extends string> = Readonly<{
   maximumColumns?: number;
   minimumTileWidth?: number;
   subtitleLines?: number;
+  /** Card tiles: place a description below the title row, with its preview above. */
+  descriptionPlacement?: HappierSingleSelectionTilesProps<T, IconName>['descriptionPlacement'];
   /** Only action tiles start operations; choice variants do not accept an action callback. */
   onPress?: undefined;
   renderOptionFooter?: (input: Readonly<{ option: SelectionTilesOption<T>; selected: boolean; disabled: boolean }>) => ReactNode;
+  /** Visual tiles: quiet operations beside the choice, revealed on hover or selection. */
+  renderOptionAccessory?: (input: Readonly<{ option: SelectionTilesOption<T>; selected: boolean; revealed: boolean }>) => ReactNode;
+  /** Visual: `page` draws only the lines of tiles near the page's window, for options that scale with the person's data. */
+  scroll?: 'page';
   /** The group's accessible name: the setting it chooses. */
   accessibilityLabel: string;
   accessibilityLabelKey?: string;
@@ -122,7 +131,7 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>):
   const typography = useOptionalHappierUiTypography();
   // The tiles' type scale is the shared owner's; this adapter adds the host's face per weight
   // and the theme's colours, exactly as Happier core's tile adapter does.
-  const renderText = useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, alignment }) => {
+  const renderText = useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, ellipsizeMode }) => {
     const tileText = resolveHappierSelectionTileText(role, { selected, compact });
     const color = role === 'visualSublabel'
       ? theme.colors.mutedText
@@ -132,10 +141,10 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>):
     return (
       <HappierText
         numberOfLines={numberOfLines}
+        {...(ellipsizeMode ? { ellipsizeMode } : null)}
         style={[
           resolveHappierTextStepStyle(resolveHappierTypeScale(tileText.role, Platform.OS, tileText.emphasis), typography),
-          role === 'visualLabel' || role === 'visualSublabel' ? { textAlign: alignment ?? 'center' } : null,
-          role === 'visualSublabel' ? { marginTop: -4 } : null,
+          role === 'visualLabel' || role === 'visualSublabel' ? { textAlign: 'center' as const } : null,
           { color },
         ]}
       >
@@ -179,7 +188,10 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>):
     maximumColumns: props.maximumColumns,
     minimumTileWidth: props.minimumTileWidth,
     subtitleLines: props.subtitleLines,
+    descriptionPlacement: props.descriptionPlacement,
     renderOptionFooter: props.renderOptionFooter,
+    renderOptionAccessory: props.renderOptionAccessory,
+    scroll: props.scroll,
     accessibilityLabel: resolveAuthorText(translate, props.accessibilityLabel, props.accessibilityLabelKey) ?? props.accessibilityLabel,
     ...(props.testID === undefined ? {} : { testIdPrefix: props.testID }),
     colors,

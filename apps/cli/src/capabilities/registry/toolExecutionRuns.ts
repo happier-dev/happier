@@ -1,10 +1,8 @@
 import type { Capability } from '../service';
 import { resolveCliFeatureDecision } from '../../features/featureDecisionService';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import {
-  listExecutionRunProfileContributionDescriptors,
-  listExecutionRunSupportedIntents,
-} from '../../agent/executionRuns/profiles/intentRegistry';
+import { listExecutionRunSupportedIntents } from '../../agent/executionRuns/profiles/intentRegistry';
+import { projectExecutionRunProfileDescriptors } from '../../agent/executionRuns/profiles/projectExecutionRunProfileDescriptors';
 import { resolveCliEngineRegistry } from '../../agent/runtime/registry/engineRegistry';
 import type { ResolvedAgentContribution } from '../../plugins/projection/registry/types';
 import { readAgentExecutionRunCapabilities } from '../../plugins/projection/registry/agentContributionDefinition';
@@ -12,10 +10,6 @@ import { readAgentSessionCapabilities } from '../../plugins/projection/registry/
 import { selectReviewEngineAgentIds } from '../../session/actions/inventory/buildReviewEngineInventoryItems';
 import { buildConfiguredAcpBackendInventoryItems } from '../../session/actions/inventory/buildAgentBackendInventoryItems';
 import { getActiveAccountSettingsSnapshot } from '../../settings/accountSettings/activeAccountSettingsSnapshot';
-import {
-  evaluateContributionAvailability,
-  resolveInvocationContributionPolicyFacts,
-} from '../../plugins/runtime/policy/evaluate';
 
 function resolveExecutionRunBackendAvailability(params: Readonly<{
   agentContribution?: ResolvedAgentContribution;
@@ -33,10 +27,26 @@ function resolveExecutionRunBackendAvailability(params: Readonly<{
   return false;
 }
 
+const executionRunProtocol = Object.freeze({
+  version: 2,
+  features: Object.freeze({
+    detachedScope: true,
+    startAndWait: true,
+    exactInputResults: true,
+    runScopedAgentBindings: true,
+    secretReferenceOverlay: true,
+  }),
+});
+
 export const executionRunsCapability: Capability = {
-  descriptor: { id: 'tool.executionRuns', kind: 'tool', title: 'Execution runs' },
+  effects: { detect: ['private_read'] },
+  get descriptor() {
+    return { id: 'tool.executionRuns' as const, kind: 'tool' as const, title: 'Execution runs',
+      protocol: { ...executionRunProtocol,
+        available: resolveCliFeatureDecision({ featureId: 'execution.runs' }).state === 'enabled' } };
+  },
   detect: async ({ context, request }) => {
-    const gate = resolveCliFeatureDecision({ featureId: 'execution.runs', env: process.env });
+    const gate = resolveCliFeatureDecision({ featureId: 'execution.runs' });
     if (gate.state !== 'enabled') {
       return {
         available: false,
@@ -46,36 +56,13 @@ export const executionRunsCapability: Capability = {
         disabledReason: gate.blockerCode,
       };
     }
-    const voiceAgentDecision = resolveCliFeatureDecision({ featureId: 'voice.agent', env: process.env });
+    const voiceAgentDecision = resolveCliFeatureDecision({ featureId: 'voice.agent' });
     const voiceAgentEnabled = voiceAgentDecision.state === 'enabled';
 
     const cliEngineRegistry = await resolveCliEngineRegistry();
     const executionRunProfileCatalog = await cliEngineRegistry.resolveExecutionRunProfileCatalog();
     const sessionId = typeof request.params?.sessionId === 'string' ? request.params.sessionId.trim() : '';
-    const executionRunProfiles = listExecutionRunProfileContributionDescriptors(executionRunProfileCatalog)
-      .flatMap((profile) => {
-        const compatibleAgentIds = profile.compatibleAgents.map((reference) => (
-          typeof reference === 'string' ? reference : reference.localId
-        ));
-        const decision = profile.availability
-          ? evaluateContributionAvailability({
-              availability: profile.availability,
-              facts: resolveInvocationContributionPolicyFacts({
-                ...(sessionId ? { sessionId } : {}),
-                facts: {
-                  ...(compatibleAgentIds[0] ? { 'session.agentId': compatibleAgentIds[0] } : {}),
-                },
-              }),
-            })
-          : { outcome: 'visible' as const, code: 'plugin_contribution_visible' };
-        if (decision.outcome === 'hidden') return [];
-        return [{
-          ...profile,
-          compatibleAgents: compatibleAgentIds,
-          available: decision.outcome === 'visible',
-          ...(decision.outcome === 'visible' ? {} : { unavailableCode: decision.code }),
-        }];
-      });
+    const executionRunProfiles = projectExecutionRunProfileDescriptors(executionRunProfileCatalog, sessionId);
     const activatableIntents = listExecutionRunSupportedIntents();
     const intents = voiceAgentEnabled
       ? activatableIntents
@@ -123,16 +110,18 @@ export const executionRunsCapability: Capability = {
           },
         ] as const;
       }),
-      ...configuredBackends.map((backend) => [
-        backend.targetKey,
-        {
-          available: backend.enabled,
-          intents: backend.enabled ? intents : intents.filter((intent) => intent !== 'review'),
-          reviewScopes: backend.enabled ? ['worktree', 'paths'] : [],
-          supportsVendorResume: false,
-          title: backend.label,
-        },
-      ] as const),
+      ...configuredBackends.map((backend) => {
+        return [
+          backend.targetKey,
+          {
+            available: backend.enabled,
+            intents: backend.enabled ? intents : intents.filter((intent) => intent !== 'review'),
+            reviewScopes: backend.enabled ? ['worktree', 'paths'] : [],
+            supportsVendorResume: false,
+            title: backend.label,
+          },
+        ] as const;
+      }),
     ]) as Record<string, { available: boolean; intents: readonly string[]; supportsVendorResume: boolean }>;
 
     return {
@@ -140,14 +129,8 @@ export const executionRunsCapability: Capability = {
       // V2 is a capability-local contract. Callers must observe these exact
       // facts from their selected daemon before they send detached scope or
       // start-and-wait fields; the outer capabilities protocol remains V1.
-      protocolVersion: 2,
-      features: {
-        detachedScope: true,
-        startAndWait: true,
-        exactInputResults: true,
-        runScopedAgentBindings: true,
-        secretReferenceOverlay: true,
-      },
+      protocolVersion: executionRunProtocol.version,
+      features: executionRunProtocol.features,
       intents,
       ...(voiceAgentEnabled
         ? {}

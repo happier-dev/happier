@@ -1,7 +1,8 @@
 import type {
-    BrowserProfileV1,
+    BrowserProfileV1} from '@happier-dev/protocol/browser/profile/v1';
+import type {
     BrowserRenderEngineKindV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/browser/adapters/kinds';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import * as React from 'react';
 import { useBrowserStreamedPicture } from '@/components/browser/streamed/BrowserStreamedSurfaceScope';
@@ -14,7 +15,7 @@ import { BrowserLocalPreviewElsewhere, BrowserLocalPreviewPublicLinkControls } f
 import { resolveBrowserAdapterUnavailableReason } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserAutomationControlService } from '@/sync/domains/browser/automation';
 import { INJECTED_PAGE_AUTOMATION_ACTIONS } from '@happier-dev/peer-mediation/browser/collector/actions';
-import { resolveHostedPluginBrowserPolicyUnavailableReason } from '@/sync/domains/browser/policy/evaluate';
+import { resolveBrowserTargetProfileUnavailableReason } from '@/sync/domains/browser/policy/evaluate';
 import type {
     BrowserControlCommandEffect,
     BrowserControlViewState,
@@ -42,7 +43,7 @@ import { SimulatorPreviewTarget } from './adapters/SimulatorPreviewTarget';
 import type {
     BrowserAutomationEngineBridgeConfig,
     BrowserDiagnosticsEngineBridgeConfig,
-    BrowserEndedPreviewRecovery,
+    BrowserFrameRecovery,
     BrowserFrameNavigationCommand,
 } from './frame/types';
 import type { BrowserSurfaceLifecycleState } from './surfaces/browserSurfaceLifecycle';
@@ -258,6 +259,17 @@ function resolveFrameNavigationCommand(
     } as const;
 }
 
+/** The page's host as a browser names it in its own dialogs ("localhost:5173 says"); null for no web origin. */
+function readBrowserPageHost(url: string | null): string | null {
+    if (!url) return null;
+    try {
+        const parsed = new URL(url);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.host : null;
+    } catch {
+        return null;
+    }
+}
+
 /** The agent's streamed browser, named for its agent (the identity leaf reads the session). */
 function StreamedBrowserView(props: Readonly<{
     runtime: BrowserStreamedSurfaceRuntime | null;
@@ -265,27 +277,29 @@ function StreamedBrowserView(props: Readonly<{
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onOpenPageHere?: () => void;
     onClosePage?: () => void;
+    pageHost: string | null;
+    humanInControl: boolean;
     testID: string;
 }>): React.ReactElement {
     const identity = useBrowserSessionAgentIdentity(props.agent);
     const runtime = useBrowserStreamedPicture(props.runtime);
-    return <BrowserStreamedTarget runtime={runtime} agentName={identity.name} onPageRectChange={props.onPageRectChange}
-        onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} testID={props.testID} />;
+    return <BrowserStreamedTarget runtime={runtime} agentName={identity.name} agentless={identity.agentless} onPageRectChange={props.onPageRectChange}
+        onOpenPageHere={props.onOpenPageHere} onClosePage={props.onClosePage} pageHost={props.pageHost}
+        humanInControl={props.humanInControl} testID={props.testID} />;
 }
 
-function buildViewLifecycleEmitter(input: Readonly<{
-    view: BrowserControlViewState;
+function useViewLifecycleEmitter(input: Readonly<{
+    view: BrowserControlViewState | null;
     onViewLifecycle?: (target: BrowserViewLifecycleTarget, signal: BrowserViewLifecycleSignal) => void;
 }>): BrowserViewLifecycleEmitter | undefined {
+    const browserSessionId = input.view?.browserSessionId;
+    const viewId = input.view?.viewId;
     const onViewLifecycle = input.onViewLifecycle;
-    if (!onViewLifecycle) {
-        return undefined;
-    }
-    const target: BrowserViewLifecycleTarget = {
-        browserSessionId: input.view.browserSessionId,
-        viewId: input.view.viewId,
-    };
-    return (signal) => onViewLifecycle(target, signal);
+    return React.useMemo(() => {
+        if (!onViewLifecycle || !browserSessionId || !viewId) return undefined;
+        const target: BrowserViewLifecycleTarget = { browserSessionId, viewId };
+        return (signal: BrowserViewLifecycleSignal) => onViewLifecycle(target, signal);
+    }, [browserSessionId, onViewLifecycle, viewId]);
 }
 
 /** Target access stays mounted while its snapshot and navigation projection change. */
@@ -293,18 +307,25 @@ function LocalPreviewView(props: Readonly<{
     view: BrowserControlViewState;
     target: Extract<BrowserControlViewState['target'], { kind: 'localServicePreview' }>;
     preview: LocalServicePreviewRow | null;
+    previewSnapshotComplete: boolean;
     serverId?: string | null;
     profileId?: string | null;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    occlusionProbe?: () => boolean;
     diagnostics?: BrowserDiagnosticsEngineBridgeConfig;
     automation?: BrowserAutomationEngineBridgeConfig;
     navigationKey?: string;
     navigationCommand?: BrowserFrameNavigationCommand;
     onLifecycle?: BrowserViewLifecycleEmitter;
-    endedPreview?: BrowserEndedPreviewRecovery;
+    recovery?: BrowserFrameRecovery;
     testID: string;
 }>): React.ReactElement {
     const { view, preview, target, testID } = props;
+    // Only an observed registration followed by authoritative absence is revocation.
+    // Cold/disabled feeds and target-only Home admission do not establish absence.
+    const observedRegistration = React.useRef(Boolean(preview));
+    if (preview) observedRegistration.current = true;
+    const ended = observedRegistration.current && props.previewSnapshotComplete && !preview;
     const noServerRoute = preview?.accessUnavailableReasonCode === 'preview_private_route_unavailable';
     const lifecycleAllowsLease = props.lifecycleState !== 'suspended'
         && props.lifecycleState !== 'closed' && props.lifecycleState !== 'orphaned';
@@ -316,12 +337,27 @@ function LocalPreviewView(props: Readonly<{
         previewId: preview?.previewId ?? target.targetId,
         machineId: preview?.resource.machineId ?? target.machineId,
         serverId: props.serverId,
-        enabled: lifecycleAllowsLease && (view.engineKind === 'webIframe' || view.engineKind === 'nativeWebView' || view.engineKind === 'desktopWebView'),
+        enabled: !ended && lifecycleAllowsLease && (view.engineKind === 'webIframe' || view.engineKind === 'nativeWebView' || view.engineKind === 'desktopWebView'),
         nativeDirectEnabled,
         fallbackUrl: noServerRoute ? null : preview?.accessUrl ?? null,
+        serviceAddressLabel: target.display?.addressLabel,
         requestedUrl: noServerRoute && !preview?.nativeDirect ? null : view.pendingUrl ?? view.currentUrl,
         initialPath: preview ? preview.resource.initialPath.pathname + preview.resource.initialPath.search : undefined,
+        viewFailed: view.loadingState === 'failed',
+        reloadCommandId: props.navigationKey
+            ?? (props.navigationCommand?.kind === 'reload' ? props.navigationCommand.commandId : undefined),
     });
+    const onLifecycle = props.onLifecycle;
+    const reasonCode = ended ? 'preview_ended' : access.reasonCode;
+    // The Home has no private preview route: its registration said so, or its access refusal does.
+    const privateRouteUnavailable = noServerRoute || access.reasonCode === 'preview_private_route_unavailable';
+    // A view that settled as unreachable shows Can't reach in place of the page, even while its access
+    // URL remains: a native engine paints over anything drawn beside it, and Try again reloads it.
+    const transportUnavailable = view.loadingState === 'failed' && view.lastError === 'preview_transport_unavailable';
+    const hasAccessRefusal = access.reasonCode === 'destination_port_not_allowed' || access.reasonCode === 'preview_ended';
+    React.useEffect(() => {
+        if (reasonCode) onLifecycle?.({ kind: 'loadFailed', errorCode: reasonCode });
+    }, [reasonCode, onLifecycle]);
     const title = view.title ?? target.display?.title ?? preview?.resource.display?.title
         ?? target.display?.addressLabel ?? target.targetId;
     const nativeOrigin = access.localOrigin && access.url?.startsWith(`${access.localOrigin}/`) ? access.localOrigin : null;
@@ -329,23 +365,28 @@ function LocalPreviewView(props: Readonly<{
         ? { ...props.diagnostics, sourceOrigin: nativeOrigin } : props.diagnostics, [nativeOrigin, props.diagnostics]);
     const automation = React.useMemo(() => nativeOrigin && props.automation
         ? { ...props.automation, sourceOrigin: nativeOrigin } : props.automation, [nativeOrigin, props.automation]);
+    // Ended and Can't reach settle the view as failed; an unopened page has its card instead.
+    const pageShown = !ended && !hasAccessRefusal && (privateRouteUnavailable || (Boolean(access.url) && view.loadingState !== 'failed'));
     return <View testID={testID} style={stylesheet.root}>
-        {access.acquiring ? <BrowserFrameLoading testID={testID} host={title} /> : access.url ? <LocalPreviewTarget
+        {ended ? <BrowserFrameUnavailable testID={testID} reasonCode="preview_ended" recovery={props.recovery} />
+            : transportUnavailable ? <BrowserFrameUnavailable testID={testID} reasonCode="preview_transport_unavailable" recovery={props.recovery} />
+            : access.acquiring ? <BrowserFrameLoading testID={testID} host={title} /> : access.url ? <LocalPreviewTarget
             title={title}
             url={access.url}
             view={view}
             profileId={props.profileId}
             lifecycleState={props.lifecycleState}
+            occlusionProbe={props.occlusionProbe}
             testID={`${testID}-frame`}
             navigationKey={props.navigationKey}
             navigationCommand={props.navigationCommand}
             diagnostics={diagnostics}
             automation={automation}
             onLifecycle={props.onLifecycle}
-            endedPreview={props.endedPreview}
-        /> : noServerRoute ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} />
-                : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} endedPreview={props.endedPreview} />}
-        <BrowserLocalPreviewPublicLinkControls target={target} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
+            recovery={props.recovery}
+        /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} serverId={props.serverId} />
+                : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} port={access.port} recovery={props.recovery} />}
+        <BrowserLocalPreviewPublicLinkControls target={target} pageShown={pageShown} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
     </View>;
 }
 
@@ -357,6 +398,8 @@ export function BrowserViewHost(props: Readonly<{
      */
     onViewLifecycle?: (target: BrowserViewLifecycleTarget, signal: BrowserViewLifecycleSignal) => void;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    /** The app draws over the page: a native child view would otherwise paint above that drawing. */
+    occlusionProbe?: () => boolean;
     navigationEffect?: BrowserControlCommandEffect | null;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
@@ -381,19 +424,19 @@ export function BrowserViewHost(props: Readonly<{
     onStreamedPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     onOpenStreamedPageHere?: () => void;
     onClosePage?: () => void;
-    /** The ended relay preview's recovery, resolved by the shell (see `BrowserEndedPreviewRecovery`). */
-    endedPreview?: BrowserEndedPreviewRecovery;
+    /** The ended relay preview's recovery, resolved by the shell (see `BrowserFrameRecovery`). */
+    recovery?: BrowserFrameRecovery;
     onOpenInSystemBrowser?: () => void;
     nowMs?: () => number;
     testID?: string;
 }>): React.ReactElement {
     const testID = props.testID ?? 'browser-view-host';
     const view = props.view;
+    const onViewLifecycle = useViewLifecycleEmitter({ view, onViewLifecycle: props.onViewLifecycle });
     if (!view) {
         return <BrowserFrameUnavailable testID={testID} />;
     }
     const renderKind = resolveBrowserViewRenderKind(view);
-    const onViewLifecycle = buildViewLifecycleEmitter({ view, onViewLifecycle: props.onViewLifecycle });
     const navigationEffect = resolveClientLocalNavigationEffect({
         view,
         navigationEffect: props.navigationEffect,
@@ -418,20 +461,23 @@ export function BrowserViewHost(props: Readonly<{
             view={view}
             target={view.target}
             preview={localPreview}
+            previewSnapshotComplete={props.localServicePreviewState?.generatedAt != null
+                && props.localServicePreviewState.refreshState === 'idle'}
             serverId={props.localServicePreviewServerId}
             profileId={props.browserProfile?.profileId}
             lifecycleState={props.lifecycleState}
+            occlusionProbe={props.occlusionProbe}
             testID={testID}
             navigationKey={frameNavigationKey}
             navigationCommand={frameNavigationCommand}
             diagnostics={diagnosticsBridge}
             automation={automationBridge}
             onLifecycle={onViewLifecycle}
-            endedPreview={props.endedPreview}
+            recovery={props.recovery}
         />;
     }
     if (renderKind === 'hostedPlugin' && view.target.kind === 'hostedPluginWeb') {
-        const policyUnavailableReason = resolveHostedPluginBrowserPolicyUnavailableReason({
+        const policyUnavailableReason = resolveBrowserTargetProfileUnavailableReason({
             target: view.target,
             profile: props.browserProfile,
         });
@@ -467,6 +513,7 @@ export function BrowserViewHost(props: Readonly<{
                 navigationCommand={frameNavigationCommand}
                 onLifecycle={onViewLifecycle}
                 lifecycleState={props.lifecycleState}
+                occlusionProbe={props.occlusionProbe}
                 nowMs={props.nowMs}
                 reasonCode={resolveBrowserViewUnavailableReasonCode(view)}
             />
@@ -481,6 +528,8 @@ export function BrowserViewHost(props: Readonly<{
                     onPageRectChange={props.onStreamedPageRectChange}
                     onOpenPageHere={props.onOpenStreamedPageHere}
                     onClosePage={props.onClosePage}
+                    pageHost={readBrowserPageHost(view?.currentUrl ?? null)}
+                    humanInControl={view?.automationController?.controller === 'human'}
                     testID={`${testID}-streamed`}
                 />
             </View>

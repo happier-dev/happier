@@ -5,6 +5,12 @@ import {
   createDirectRouteGrantSigningInputV2,
   type DirectRouteGrantRequestV2,
 } from '@happier-dev/protocol';
+import {
+  IROH_MACHINE_ADMISSION_PATH,
+  IROH_MACHINE_APPLICATION_PORT_HEADER,
+  IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
+} from '@happier-dev/iroh-native/node';
+import { createPeerMediationLoopbackApp } from '../mediation/loopback/server';
 import { createWorkspaceMachineCarrierTunnelOpen } from './workspaceMachineCarrierTunnelOpen';
 
 function base64url(bytes: Uint8Array): string {
@@ -12,6 +18,106 @@ function base64url(bytes: Uint8Array): string {
 }
 
 describe('createWorkspaceMachineCarrierTunnelOpen', () => {
+  it('opens a reverse seed with the admitted writer account and refuses another account at ingress', async () => {
+    const signingKeyPair = tweetnacl.sign.keyPair();
+    const localEndpointId = 'a'.repeat(64);
+    const targetEndpointId = 'b'.repeat(64);
+    const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
+    const endpoint = { endpointId: targetEndpointId, directAddresses: ['10.0.0.2:7777'] };
+    const app = createPeerMediationLoopbackApp({
+      nowMs: () => 2_000,
+      expected: {
+        accountId: 'writer-account', machineId: 'machine-target',
+        flowKind: 'bounded_transfer', routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint',
+      },
+      trustRoots,
+      irohMachineAdmission: {
+        localEndpointId: targetEndpointId,
+        role: 'acceptor',
+        allowedFlows: ['finite_transfer'],
+        resolveApplicationTarget: () => ({ port: 48123 }),
+      },
+    });
+    const openTunnel = vi.fn(async (request: Parameters<
+      Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0]['runtime']['openTunnel']
+    >[0]) => {
+      // Replace the native dial with the receiving daemon's real admission route.
+      const response = await app.inject({
+        method: 'POST',
+        url: IROH_MACHINE_ADMISSION_PATH,
+        headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: localEndpointId },
+        payload: request.handshake,
+      });
+      const port = response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()];
+      if (response.statusCode !== 204) {
+        expect(port).toBeUndefined();
+        throw Object.assign(new Error('Carrier admission refused'), { status: response.statusCode });
+      }
+      return {
+        localPort: Number(port),
+        localCapability: 'd'.repeat(64),
+        remoteEndpointId: targetEndpointId,
+        observedPath: 'direct' as const,
+        close: async () => undefined,
+      };
+    });
+    const readTargetMachine = vi.fn(async () => null);
+    const mintGrant = vi.fn();
+    const open = createWorkspaceMachineCarrierTunnelOpen({
+      accountId: 'installed-account',
+      localMachineId: 'machine-source',
+      runtime: { available: true, endpoint: { endpointId: localEndpointId }, openTunnel } as never,
+      resolveTrustRoots: () => trustRoots,
+      readTargetMachine,
+      mintGrant,
+      nowMs: () => 2_000,
+    });
+    const openPreparedTransfer = (accountId: string) => open({
+      flow: 'file_transfer',
+      sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target',
+      async prepareAdmittedFiniteTransfer(ephemeralPublicKeyBase64Url) {
+        const payload = {
+          v: 2 as const,
+          grantId: 'prepared-seed',
+          accountId,
+          machineId: 'machine-target',
+          routeKind: 'iroh_peer' as const,
+          flowKind: 'bounded_transfer' as const,
+          endpointFingerprint: targetEndpointId,
+          scope: { kind: 'bounded_transfer' as const, mode: 'carrier' as const },
+          iat: 1_000,
+          exp: 301_000,
+          aud: 'happier-daemon-route-grant' as const,
+          proofKind: 'ephemeral_ed25519' as const,
+          ephemeralPublicKeyBase64Url,
+          iroh: {
+            initiator: { kind: 'machine' as const, machineId: 'machine-source', endpointId: localEndpointId },
+            target: { machineId: 'machine-target', endpointId: targetEndpointId },
+            operationKind: 'finite_transfer' as const,
+          },
+        };
+        return { endpoint, grant: { payload, signature: {
+          keyId: 'key-1',
+          alg: 'Ed25519' as const,
+          valueBase64Url: base64url(tweetnacl.sign.detached(
+            Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
+            signingKeyPair.secretKey,
+          )),
+        } } };
+      },
+    });
+
+    try {
+      await expect(openPreparedTransfer('writer-account')).resolves.toMatchObject({ localPort: 48123 });
+      await expect(openPreparedTransfer('foreign-account')).rejects.toMatchObject({ status: 403 });
+      expect(readTargetMachine).not.toHaveBeenCalled();
+      expect(mintGrant).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
   it('uses current capability authority despite stale diagnostic state and returns only the native tunnel lifecycle', async () => {
     const signingKeyPair = tweetnacl.sign.keyPair();
     const localEndpointId = 'a'.repeat(64);
@@ -83,7 +189,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       flowKind: 'machine_rpc',
       routeKind: 'iroh_peer',
       endpointFingerprint: targetEndpointId,
-      scope: expect.objectContaining({ rpcScopeId: 'operation-1', maxCalls: 1 }),
+      scope: expect.objectContaining({ rpcScopeId: 'operation-1', highRiskSingleUseMethods: ['workspace.sync'] }),
       iroh: {
         initiator: { kind: 'machine', machineId: 'machine-source', endpointId: localEndpointId },
         target: { machineId: 'machine-target', endpointId: targetEndpointId },
@@ -126,6 +232,82 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       observedPath: 'direct',
       close,
     });
+    await open({ operationId: 'operation-2', sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target', flow: 'workspace_sync' });
+    expect(mintGrant).toHaveBeenCalledTimes(3);
+    expect(mintGrant).toHaveBeenLastCalledWith(expect.objectContaining({
+      scope: expect.objectContaining({ rpcScopeId: 'operation-2', allowedMethods: ['workspace.sync'],
+        highRiskSingleUseMethods: ['workspace.sync'] }),
+    }));
+    expect(mintGrant.mock.calls[1]?.[0].scope).toEqual({ kind: 'bounded_transfer', mode: 'carrier' });
+  });
+
+  it('consumes server-returned targetEndpoint from POST /route-grants to avoid a 2nd readTargetMachine GET', async () => {
+    const signingKeyPair = tweetnacl.sign.keyPair();
+    const localEndpointId = 'a'.repeat(64);
+    const targetEndpointId = 'b'.repeat(64);
+    const target = {
+      id: 'machine-target',
+      operationProtocolCapabilitiesRevision: 7,
+      operationProtocolCapabilities: { irohMachineEndpoint: {
+        protocolVersions: [1], endpointId: targetEndpointId, directAddresses: ['10.0.0.2:7777'],
+      } },
+    };
+    const readTargetMachine = vi.fn(async () => target);
+    const mintGrant = vi.fn(async (request: DirectRouteGrantRequestV2) => {
+      const { kind, ttlMs: _ttlMs, ...binding } = request;
+      const payload = {
+        ...binding,
+        grantId: 'grant-1',
+        accountId: 'account-1',
+        iat: 1_000,
+        exp: 301_000,
+        aud: 'happier-daemon-route-grant' as const,
+        proofKind: kind,
+      };
+      return {
+        grant: {
+          payload,
+          signature: {
+            keyId: 'key-1',
+            alg: 'Ed25519' as const,
+            valueBase64Url: base64url(tweetnacl.sign.detached(
+              Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
+              signingKeyPair.secretKey,
+            )),
+          },
+        },
+        targetEndpoint: {
+          endpointId: targetEndpointId,
+          directAddresses: ['10.0.0.2:8888'],
+        },
+      };
+    });
+    const openTunnel = vi.fn(async () => ({
+      localPort: 48123,
+      localCapability: 'd'.repeat(64),
+      remoteEndpointId: targetEndpointId,
+      observedPath: 'direct' as const,
+      close: async () => undefined,
+    }));
+    const open = createWorkspaceMachineCarrierTunnelOpen({
+      accountId: 'account-1',
+      localMachineId: 'machine-source',
+      runtime: { available: true, endpoint: { endpointId: localEndpointId }, openTunnel } as never,
+      resolveTrustRoots: () => [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }],
+      readTargetMachine,
+      mintGrant,
+      nowMs: () => 2_000,
+    });
+
+    await expect(open({
+      operationId: 'operation-1', sourceMachineId: 'machine-source', targetMachineId: 'machine-target', flow: 'workspace_sync',
+    })).resolves.toMatchObject({ localPort: 48123, observedPath: 'direct' });
+    expect(readTargetMachine).toHaveBeenCalledTimes(1);
+    expect(openTunnel).toHaveBeenCalledWith(
+      expect.anything(),
+      { endpointId: targetEndpointId, directAddresses: ['10.0.0.2:8888'] },
+    );
   });
 
   it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {

@@ -1,0 +1,979 @@
+{
+  "schemaVersion": 1,
+  "apps": [
+    {
+      "itemId": "telemetry-collector",
+      "app": {
+        "schemaVersion": 1,
+        "title": "Telemetry collector",
+        "description": "A Happier daemon that receives telemetry from deployed apps. Enrollment connects it to your Home automatically.",
+        "category": "observability",
+        "compose": {
+          "document": "{\"services\":{\"collector\":{\"image\":\"happierdev/dev-box:preview\",\"restart\":\"unless-stopped\",\"command\":[\"sh\",\"-c\",\"if [ -x \\\"$${HAPPIER_HOME_DIR}/cli/current/happier\\\" ]; then exec \\\"$${HAPPIER_HOME_DIR}/cli/current/happier\\\" \\\"$$@\\\"; fi; trap 'kill $$! 2>/dev/null || true; exit 0' TERM INT; while :; do sleep 60 & wait $$!; done\",\"happier\",\"daemon\",\"start-sync\"],\"environment\":{\"HOME\":\"/home/happier\",\"HAPPIER_HOME_DIR\":\"/home/happier/.happier\",\"HAPPIER_SERVER_URL\":\"${HAPPIER_SERVER_URL}\",\"HAPPIER_PUBLIC_RELEASE_CHANNEL\":\"stable\",\"HAPPIER_RELEASE_RING\":\"stable\",\"HAPPIER_DAEMON_WAIT_FOR_AUTH\":\"1\",\"HAPPIER_DEPLOYED_TELEMETRY_PORT\":\"4318\"},\"volumes\":[\"collector-home:/home/happier\"]}},\"volumes\":{\"collector-home\":{}}}",
+          "profiles": [],
+          "services": ["collector"],
+          "primaryService": "collector"
+        },
+        "variables": [
+          {
+            "key": "HAPPIER_SERVER_URL",
+            "label": "Home URL",
+            "help": "The Home URL reachable from the collector container.",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "sites": [{ "service": "collector", "path": ["environment", "HAPPIER_SERVER_URL"] }]
+          }
+        ],
+        "generatedSecrets": [],
+        "domains": [{ "key": "TELEMETRY", "service": "collector", "containerPort": 4318, "protocol": "http", "required": false }],
+        "volumes": [{ "id": "collector-home", "service": "collector", "target": "/home/happier", "persistent": true, "backup": false }]
+      }
+    },
+    {
+      "itemId": "postgresql",
+      "app": {
+        "schemaVersion": 1,
+        "title": "PostgreSQL",
+        "description": "A PostgreSQL database with internal connectivity and logical backups.",
+        "category": "database",
+        "documentationUrl": "https://www.postgresql.org/docs/17/",
+        "compose": {
+          "document": "{\"services\":{\"database\":{\"image\":\"postgres:17\",\"environment\":{\"POSTGRES_USER\":\"${DB_USER}\",\"POSTGRES_PASSWORD\":\"${DB_PASSWORD}\",\"POSTGRES_DB\":\"${DB_NAME}\"},\"ports\":[{\"target\":5432,\"host_ip\":\"127.0.0.1\",\"protocol\":\"tcp\"}],\"volumes\":[\"postgres-data:/var/lib/postgresql/data\"],\"healthcheck\":{\"test\":[\"CMD-SHELL\",\"pg_isready -U \\\"$$POSTGRES_USER\\\" -d \\\"$$POSTGRES_DB\\\"\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}},\"pgbouncer\":{\"image\":\"edoburu/pgbouncer:v1.25.2-p0\",\"environment\":{\"DATABASE_URL\":\"postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}\",\"AUTH_TYPE\":\"scram-sha-256\",\"POOL_MODE\":\"transaction\",\"MAX_PREPARED_STATEMENTS\":\"200\"},\"depends_on\":{\"database\":{\"condition\":\"service_healthy\"}}}},\"volumes\":{\"postgres-data\":{}}}",
+          "profiles": [],
+          "services": [
+            "database"
+          ],
+          "primaryService": "database"
+        },
+        "variables": [
+          {
+            "key": "DB_USER",
+            "label": "Database user",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "happier",
+            "sites": [
+              {
+                "service": "database",
+                "path": [
+                  "environment",
+                  "POSTGRES_USER"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "DB_NAME",
+            "label": "Database name",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "app",
+            "sites": [
+              {
+                "service": "database",
+                "path": [
+                  "environment",
+                  "POSTGRES_DB"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "DB_PASSWORD",
+            "label": "Database password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "database",
+                "path": [
+                  "environment",
+                  "POSTGRES_PASSWORD"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "DB_HOST",
+            "label": "Database host",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "database",
+            "sites": []
+          },
+          {
+            "key": "DB_PORT",
+            "label": "Database port",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "5432",
+            "sites": []
+          }
+        ],
+        "generatedSecrets": [
+          {
+            "key": "DB_PASSWORD",
+            "purpose": "database-password",
+            "label": "Database password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          }
+        ],
+        "domains": [],
+        "volumes": [
+          {
+            "id": "postgres-data",
+            "service": "database",
+            "target": "/var/lib/postgresql/data",
+            "persistent": true,
+            "backup": true,
+            "consistency": "logicalDump"
+          }
+        ],
+        "health": [
+          {
+            "service": "database",
+            "participates": true
+          }
+        ],
+        "data": {
+          "engine": "postgres",
+          "version": "17",
+          "service": "database",
+          "port": 5432,
+          "variables": {
+            "username": "DB_USER",
+            "password": "DB_PASSWORD",
+            "database": "DB_NAME",
+            "host": "DB_HOST",
+            "port": "DB_PORT"
+          },
+          "logicalBackup": {
+            "adapter": "postgres-v1",
+            "database": "DB_NAME",
+            "username": "DB_USER"
+          }
+        },
+        "exports": {
+          "DATABASE_URL": {
+            "service": "database",
+            "port": 5432,
+            "scheme": "postgres",
+            "defaultExposure": "internal",
+            "env": {
+              "DATABASE_URL": "postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}"
+            }
+          },
+          "DIRECT_URL": {
+            "service": "database",
+            "port": 5432,
+            "scheme": "postgres",
+            "defaultExposure": "internal",
+            "env": {
+              "DIRECT_URL": "postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}"
+            }
+          }
+        },
+        "companions": [
+          {
+            "id": "pgbouncer",
+            "title": "Add PgBouncer",
+            "description": "Pools app connections in transaction mode. Session features (SET, LISTEN, advisory locks, WITH HOLD cursors, SQL PREPARE) and startup migrations need DIRECT_URL.",
+            "services": [
+              "pgbouncer"
+            ],
+            "exports": {
+              "DATABASE_URL": {
+                "service": "pgbouncer",
+                "port": 5432,
+                "scheme": "postgres",
+                "defaultExposure": "internal",
+                "env": {
+                  "DATABASE_URL": "postgres://${DB_USER}:${DB_PASSWORD}@pgbouncer:5432/${DB_NAME}"
+                }
+              }
+            }
+          }
+        ],
+        "loginFields": {
+          "username": "DB_USER",
+          "password": "DB_PASSWORD"
+        }
+      }
+    },
+    {
+      "itemId": "mysql",
+      "app": {
+        "schemaVersion": 1,
+        "title": "MySQL",
+        "description": "A MySQL database with internal connectivity, logical backups, and verified restore to a fresh private service.",
+        "category": "database",
+        "documentationUrl": "https://dev.mysql.com/doc/refman/8.4/en/",
+        "compose": {
+          "document": "services:\n  mysql:\n    image: mysql:8.4\n    environment:\n      MYSQL_USER: ${MYSQL_APP_USER}\n      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD}\n      MYSQL_DATABASE: ${MYSQL_APP_DATABASE}\n      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}\n    volumes:\n      - mysql-data:/var/lib/mysql\n    healthcheck:\n      test: [CMD-SHELL, 'mysqladmin ping -h 127.0.0.1 -u\"$$MYSQL_USER\" -p\"$$MYSQL_PASSWORD\" --silent']\n      interval: 10s\n      timeout: 5s\n      start_period: 1m\n      retries: 5\nvolumes:\n  mysql-data: {}\n",
+          "profiles": [],
+          "services": [
+            "mysql"
+          ],
+          "primaryService": "mysql"
+        },
+        "variables": [
+          {
+            "key": "MYSQL_APP_USER",
+            "label": "Database user",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "happier",
+            "sites": [
+              {
+                "service": "mysql",
+                "path": [
+                  "environment",
+                  "MYSQL_USER"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MYSQL_APP_DATABASE",
+            "label": "Database name",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "app",
+            "sites": [
+              {
+                "service": "mysql",
+                "path": [
+                  "environment",
+                  "MYSQL_DATABASE"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MYSQL_APP_PASSWORD",
+            "label": "Database password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "mysql",
+                "path": [
+                  "environment",
+                  "MYSQL_PASSWORD"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MYSQL_ROOT_PASSWORD",
+            "label": "Root password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "mysql",
+                "path": [
+                  "environment",
+                  "MYSQL_ROOT_PASSWORD"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [
+          {
+            "key": "MYSQL_APP_PASSWORD",
+            "purpose": "database-password",
+            "label": "Database password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          },
+          {
+            "key": "MYSQL_ROOT_PASSWORD",
+            "purpose": "database-root-password",
+            "label": "Root password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          }
+        ],
+        "domains": [],
+        "volumes": [
+          {
+            "id": "mysql-data",
+            "service": "mysql",
+            "target": "/var/lib/mysql",
+            "persistent": true,
+            "backup": false
+          }
+        ],
+        "health": [
+          {
+            "service": "mysql",
+            "participates": true
+          }
+        ],
+        "data": {
+          "engine": "mysql",
+          "version": "8.4",
+          "service": "mysql",
+          "port": 3306,
+          "logicalBackup": { "adapter": "mysql-v1", "database": "MYSQL_APP_DATABASE" },
+          "variables": {
+            "username": "MYSQL_APP_USER",
+            "password": "MYSQL_APP_PASSWORD",
+            "database": "MYSQL_APP_DATABASE"
+          }
+        },
+        "exports": {
+          "MYSQL_URL": {
+            "service": "mysql",
+            "port": 3306,
+            "scheme": "mysql",
+            "defaultExposure": "internal",
+            "env": {
+              "MYSQL_URL": "mysql://${MYSQL_APP_USER}:${MYSQL_APP_PASSWORD}@mysql:3306/${MYSQL_APP_DATABASE}"
+            }
+          }
+        },
+        "loginFields": {
+          "username": "MYSQL_APP_USER",
+          "password": "MYSQL_APP_PASSWORD"
+        }
+      }
+    },
+    {
+      "itemId": "redis",
+      "app": {
+        "schemaVersion": 1,
+        "title": "Redis",
+        "description": "A Redis cache with internal connectivity and a saved password.",
+        "category": "database",
+        "documentationUrl": "https://redis.io/docs/latest/",
+        "compose": {
+          "document": "services:\n  redis:\n    image: redis:7\n    environment:\n      REDIS_PASSWORD: ${REDIS_PASSWORD}\n    command: [sh, -c, 'exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes']\n    volumes:\n      - redis-data:/data\n    healthcheck:\n      test: [CMD-SHELL, 'redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG']\n      interval: 10s\n      timeout: 5s\n      retries: 5\nvolumes:\n  redis-data: {}\n",
+          "profiles": [],
+          "services": [
+            "redis"
+          ],
+          "primaryService": "redis"
+        },
+        "variables": [
+          {
+            "key": "REDIS_PASSWORD",
+            "label": "Redis password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "redis",
+                "path": [
+                  "environment",
+                  "REDIS_PASSWORD"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [
+          {
+            "key": "REDIS_PASSWORD",
+            "purpose": "cache-password",
+            "label": "Redis password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          }
+        ],
+        "domains": [],
+        "volumes": [
+          {
+            "id": "redis-data",
+            "service": "redis",
+            "target": "/data",
+            "persistent": true,
+            "backup": false
+          }
+        ],
+        "health": [
+          {
+            "service": "redis",
+            "participates": true
+          }
+        ],
+        "data": {
+          "engine": "redis",
+          "version": "7",
+          "service": "redis",
+          "port": 6379,
+          "variables": {
+            "password": "REDIS_PASSWORD"
+          }
+        },
+        "exports": {
+          "REDIS_URL": {
+            "service": "redis",
+            "port": 6379,
+            "scheme": "redis",
+            "defaultExposure": "internal",
+            "env": {
+              "REDIS_URL": "redis://:${REDIS_PASSWORD}@redis:6379"
+            }
+          }
+        },
+        "loginFields": {
+          "password": "REDIS_PASSWORD"
+        }
+      }
+    },
+    {
+      "itemId": "pgweb",
+      "app": {
+        "schemaVersion": 1,
+        "title": "pgweb",
+        "description": "Browse PostgreSQL through a private console. Connect a database and add a private route before opening it. Console queries use the connected database account’s permissions.",
+        "category": "administration-tool",
+        "documentationUrl": "https://github.com/sosedoff/pgweb/tree/v0.16.2",
+        "compose": {
+          "document": "services:\n  pgweb:\n    image: sosedoff/pgweb:0.16.2\n    environment:\n      PGWEB_DATABASE_URL: ${CONSOLE_DATABASE_URL}\n    restart: unless-stopped\n    healthcheck:\n      test: [CMD, curl, --fail, --silent, http://127.0.0.1:8081/]\n",
+          "profiles": [],
+          "services": [
+            "pgweb"
+          ],
+          "primaryService": "pgweb"
+        },
+        "variables": [
+          {
+            "key": "CONSOLE_DATABASE_URL",
+            "label": "PostgreSQL connection",
+            "help": "Choose the Saved Secret containing the connection URL for this console. The connected database account determines what the console can change.",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "pgweb",
+                "path": [
+                  "environment",
+                  "PGWEB_DATABASE_URL"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [],
+        "domains": [],
+        "volumes": [],
+        "health": [
+          {
+            "service": "pgweb",
+            "participates": true
+          }
+        ],
+        "exports": {
+          "PGWEB_CONSOLE": {
+            "service": "pgweb",
+            "port": 8081,
+            "scheme": "http",
+            "defaultExposure": "privateNetwork"
+          }
+        }
+      }
+    },
+    {
+      "itemId": "adminer",
+      "app": {
+        "schemaVersion": 1,
+        "title": "Adminer",
+        "description": "Manage PostgreSQL or MySQL through a private console. Add a private route, then sign in with the database account you want to use.",
+        "category": "administration-tool",
+        "documentationUrl": "https://hub.docker.com/_/adminer/",
+        "compose": {
+          "document": "services:\n  adminer:\n    image: adminer:5.5.1-standalone\n    environment:\n      ADMINER_DEFAULT_SERVER: ${CONSOLE_DATABASE_HOST}\n    restart: unless-stopped\n    healthcheck:\n      test: [CMD, php, -r, \"exit(@file_get_contents('http://127.0.0.1:8080/') === false ? 1 : 0);\"]\n",
+          "profiles": [],
+          "services": [
+            "adminer"
+          ],
+          "primaryService": "adminer"
+        },
+        "variables": [
+          {
+            "key": "CONSOLE_DATABASE_HOST",
+            "label": "Database host",
+            "help": "Use the database service name in this Environment, or select its host export. Sign in to Adminer with your chosen database account.",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "sites": [
+              {
+                "service": "adminer",
+                "path": [
+                  "environment",
+                  "ADMINER_DEFAULT_SERVER"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [],
+        "domains": [],
+        "volumes": [],
+        "health": [
+          {
+            "service": "adminer",
+            "participates": true
+          }
+        ],
+        "exports": {
+          "ADMINER_CONSOLE": {
+            "service": "adminer",
+            "port": 8080,
+            "scheme": "http",
+            "defaultExposure": "privateNetwork"
+          }
+        }
+      }
+    },
+    {
+      "itemId": "mariadb",
+      "app": {
+        "schemaVersion": 1,
+        "title": "MariaDB",
+        "description": "A MariaDB database with internal connectivity, logical backups, and verified restore to a fresh private service.",
+        "category": "database",
+        "documentationUrl": "https://mariadb.com/docs/server",
+        "compose": {
+          "document": "{\"services\":{\"mariadb\":{\"image\":\"mariadb:11.8\",\"environment\":{\"MARIADB_USER\":\"${MARIADB_APP_USER}\",\"MARIADB_PASSWORD\":\"${MARIADB_APP_PASSWORD}\",\"MARIADB_DATABASE\":\"${MARIADB_APP_DATABASE}\",\"MARIADB_ROOT_PASSWORD\":\"${MARIADB_ROOT_PASSWORD}\"},\"volumes\":[\"mariadb-data:/var/lib/mysql\"],\"healthcheck\":{\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5,\"test\":[\"CMD\",\"healthcheck.sh\",\"--connect\",\"--innodb_initialized\"]}}},\"volumes\":{\"mariadb-data\":{}}}",
+          "profiles": [],
+          "services": [
+            "mariadb"
+          ],
+          "primaryService": "mariadb"
+        },
+        "variables": [
+          {
+            "key": "MARIADB_APP_USER",
+            "label": "Database user",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "happier",
+            "sites": [
+              {
+                "service": "mariadb",
+                "path": [
+                  "environment",
+                  "MARIADB_USER"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MARIADB_APP_DATABASE",
+            "label": "Database name",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "app",
+            "sites": [
+              {
+                "service": "mariadb",
+                "path": [
+                  "environment",
+                  "MARIADB_DATABASE"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MARIADB_APP_PASSWORD",
+            "label": "Database password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "mariadb",
+                "path": [
+                  "environment",
+                  "MARIADB_PASSWORD"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MARIADB_ROOT_PASSWORD",
+            "label": "Root password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "mariadb",
+                "path": [
+                  "environment",
+                  "MARIADB_ROOT_PASSWORD"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [
+          {
+            "key": "MARIADB_APP_PASSWORD",
+            "purpose": "database-password",
+            "label": "Database password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          },
+          {
+            "key": "MARIADB_ROOT_PASSWORD",
+            "purpose": "database-root-password",
+            "label": "Root password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          }
+        ],
+        "domains": [],
+        "volumes": [
+          {
+            "id": "mariadb-data",
+            "service": "mariadb",
+            "target": "/var/lib/mysql",
+            "persistent": true,
+            "backup": false
+          }
+        ],
+        "health": [
+          {
+            "service": "mariadb",
+            "participates": true
+          }
+        ],
+        "data": {
+          "engine": "mariadb",
+          "version": "11.8",
+          "service": "mariadb",
+          "port": 3306,
+          "logicalBackup": { "adapter": "mysql-v1", "database": "MARIADB_APP_DATABASE" },
+          "variables": {
+            "username": "MARIADB_APP_USER",
+            "password": "MARIADB_APP_PASSWORD",
+            "database": "MARIADB_APP_DATABASE"
+          }
+        },
+        "exports": {
+          "MARIADB_URL": {
+            "service": "mariadb",
+            "port": 3306,
+            "scheme": "mysql",
+            "defaultExposure": "internal",
+            "env": {
+              "MARIADB_URL": "mysql://${MARIADB_APP_USER}:${MARIADB_APP_PASSWORD}@mariadb:3306/${MARIADB_APP_DATABASE}"
+            }
+          }
+        },
+        "loginFields": {
+          "username": "MARIADB_APP_USER",
+          "password": "MARIADB_APP_PASSWORD"
+        }
+      }
+    },
+    {
+      "itemId": "mongodb",
+      "app": {
+        "schemaVersion": 1,
+        "title": "MongoDB",
+        "description": "A MongoDB database with a generated administrator login, internal connectivity, and logical backup and restore.",
+        "category": "database",
+        "documentationUrl": "https://www.mongodb.com/docs/v8.0/",
+        "compose": {
+          "document": "{\"services\":{\"mongodb\":{\"image\":\"mongo:8.0\",\"environment\":{\"MONGO_INITDB_ROOT_USERNAME\":\"${MONGO_USER}\",\"MONGO_INITDB_ROOT_PASSWORD\":\"${MONGO_PASSWORD}\",\"MONGO_INITDB_DATABASE\":\"${MONGO_DATABASE}\"},\"volumes\":[\"mongodb-data:/data/db\",\"mongodb-config:/data/configdb\"],\"healthcheck\":{\"test\":[\"CMD\",\"mongosh\",\"--quiet\",\"--eval\",\"quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}}},\"volumes\":{\"mongodb-data\":{},\"mongodb-config\":{}}}",
+          "profiles": [],
+          "services": [
+            "mongodb"
+          ],
+          "primaryService": "mongodb"
+        },
+        "variables": [
+          {
+            "key": "MONGO_USER",
+            "label": "Administrator username",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "happier",
+            "sites": [
+              {
+                "service": "mongodb",
+                "path": [
+                  "environment",
+                  "MONGO_INITDB_ROOT_USERNAME"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MONGO_DATABASE",
+            "label": "Database name",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "default": "app",
+            "sites": [
+              {
+                "service": "mongodb",
+                "path": [
+                  "environment",
+                  "MONGO_INITDB_DATABASE"
+                ]
+              }
+            ]
+          },
+          {
+            "key": "MONGO_PASSWORD",
+            "label": "Administrator password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "mongodb",
+                "path": [
+                  "environment",
+                  "MONGO_INITDB_ROOT_PASSWORD"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [
+          {
+            "key": "MONGO_PASSWORD",
+            "purpose": "database-password",
+            "label": "Administrator password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          }
+        ],
+        "domains": [],
+        "volumes": [
+          {
+            "id": "mongodb-data",
+            "service": "mongodb",
+            "target": "/data/db",
+            "persistent": true,
+            "backup": false
+          },
+          {
+            "id": "mongodb-config",
+            "service": "mongodb",
+            "target": "/data/configdb",
+            "persistent": true,
+            "backup": false
+          }
+        ],
+        "health": [
+          {
+            "service": "mongodb",
+            "participates": true
+          }
+        ],
+        "data": {
+          "engine": "mongo",
+          "version": "8.0",
+          "service": "mongodb",
+          "port": 27017,
+          "logicalBackup": { "adapter": "mongo-v1", "database": "MONGO_DATABASE" },
+          "variables": {
+            "username": "MONGO_USER",
+            "password": "MONGO_PASSWORD",
+            "database": "MONGO_DATABASE"
+          }
+        },
+        "exports": {
+          "DATABASE_URL": {
+            "service": "mongodb",
+            "port": 27017,
+            "scheme": "mongodb",
+            "defaultExposure": "internal",
+            "env": {
+              "DATABASE_URL": "mongodb://${MONGO_USER}:${MONGO_PASSWORD}@mongodb:27017/${MONGO_DATABASE}?authSource=admin"
+            }
+          }
+        },
+        "loginFields": {
+          "username": "MONGO_USER",
+          "password": "MONGO_PASSWORD"
+        }
+      }
+    },
+    {
+      "itemId": "uptime-kuma",
+      "app": {
+        "schemaVersion": 1,
+        "title": "Uptime Kuma",
+        "description": "Happier manages the app's deployment from its Environment. Create the first administrator on a trusted address, then manage monitors and access in Uptime Kuma. Happier health checks stay separate.",
+        "category": "observability",
+        "documentationUrl": "https://github.com/louislam/uptime-kuma#installation",
+        "compose": {
+          "document": "{\"services\":{\"uptime-kuma\":{\"image\":\"louislam/uptime-kuma:2.5.13@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e\",\"restart\":\"unless-stopped\",\"volumes\":[\"kuma-data:/app/data\"]}},\"volumes\":{\"kuma-data\":{}}}",
+          "profiles": [],
+          "services": [
+            "uptime-kuma"
+          ],
+          "primaryService": "uptime-kuma"
+        },
+        "variables": [],
+        "generatedSecrets": [],
+        "domains": [
+          {
+            "key": "UPTIME_KUMA",
+            "service": "uptime-kuma",
+            "containerPort": 3001,
+            "protocol": "http",
+            "required": true
+          }
+        ],
+        "volumes": [
+          {
+            "id": "kuma-data",
+            "service": "uptime-kuma",
+            "target": "/app/data",
+            "persistent": true,
+            "backup": false
+          }
+        ],
+        "firstRunSetup": true
+      }
+    },
+    {
+      "itemId": "coder",
+      "app": {
+        "schemaVersion": 1,
+        "title": "Coder",
+        "description": "A self-hosted Coder server with PostgreSQL and Docker workspace provisioning on this Linux host. Complete first-user setup in Coder.",
+        "category": "development",
+        "documentationUrl": "https://coder.com/docs/install/server/docker",
+        "compose": {
+          "document": "{\"services\":{\"coder\":{\"image\":\"ghcr.io/coder/coder:v2.39.0\",\"restart\":\"unless-stopped\",\"environment\":{\"CODER_HTTP_ADDRESS\":\"0.0.0.0:7080\",\"CODER_ACCESS_URL\":\"${CODER_ACCESS_URL}\",\"CODER_PG_CONNECTION_URL\":\"postgresql://coder:${DB_PASSWORD}@database:5432/coder?sslmode=disable\"},\"group_add\":[\"${DOCKER_GID}\"],\"volumes\":[\"/var/run/docker.sock:/var/run/docker.sock\"],\"depends_on\":{\"database\":{\"condition\":\"service_healthy\"}}},\"database\":{\"image\":\"postgres:17\",\"restart\":\"unless-stopped\",\"environment\":{\"POSTGRES_USER\":\"coder\",\"POSTGRES_DB\":\"coder\",\"POSTGRES_PASSWORD\":\"${DB_PASSWORD}\"},\"volumes\":[\"coder-postgres:/var/lib/postgresql/data\"],\"healthcheck\":{\"test\":[\"CMD-SHELL\",\"pg_isready -U coder -d coder\"],\"interval\":\"10s\",\"timeout\":\"5s\",\"retries\":5}}},\"volumes\":{\"coder-postgres\":{}}}",
+          "profiles": [],
+          "services": [
+            "coder",
+            "database"
+          ],
+          "primaryService": "coder"
+        },
+        "variables": [
+          {
+            "key": "CODER_ACCESS_URL",
+            "label": "Coder URL",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "sites": [
+              {
+                "service": "coder",
+                "path": [
+                  "environment",
+                  "CODER_ACCESS_URL"
+                ]
+              }
+            ],
+            "valueFrom": {
+              "kind": "domainUrl",
+              "domainKey": "CODER"
+            }
+          },
+          {
+            "key": "DOCKER_GID",
+            "label": "Docker socket group ID",
+            "required": true,
+            "valueKind": "string",
+            "secret": false,
+            "sites": [
+              {
+                "service": "coder",
+                "path": [
+                  "group_add",
+                  "0"
+                ]
+              }
+            ],
+            "help": "Numeric group owning /var/run/docker.sock on the Linux host (stat -c %g /var/run/docker.sock)."
+          },
+          {
+            "key": "DB_PASSWORD",
+            "label": "Database password",
+            "required": true,
+            "valueKind": "string",
+            "secret": true,
+            "sites": [
+              {
+                "service": "database",
+                "path": [
+                  "environment",
+                  "POSTGRES_PASSWORD"
+                ]
+              },
+              {
+                "service": "coder",
+                "path": [
+                  "environment",
+                  "CODER_PG_CONNECTION_URL"
+                ]
+              }
+            ]
+          }
+        ],
+        "generatedSecrets": [
+          {
+            "key": "DB_PASSWORD",
+            "purpose": "database-password",
+            "label": "Database password",
+            "profile": {
+              "kind": "base64url-32-bytes"
+            }
+          }
+        ],
+        "domains": [
+          {
+            "key": "CODER",
+            "service": "coder",
+            "containerPort": 7080,
+            "protocol": "http",
+            "required": true
+          }
+        ],
+        "volumes": [
+          {
+            "id": "coder-postgres",
+            "service": "database",
+            "target": "/var/lib/postgresql/data",
+            "persistent": true,
+            "backup": false,
+            "description": "Back up PostgreSQL using its native tools before upgrades. Workspace volumes are managed separately by Coder templates."
+          }
+        ],
+        "firstRunSetup": true
+      }
+    }
+  ]
+}

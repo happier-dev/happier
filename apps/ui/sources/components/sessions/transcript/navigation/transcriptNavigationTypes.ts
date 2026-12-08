@@ -3,6 +3,7 @@ import type {
     TranscriptJumpScope,
     TranscriptJumpTarget,
 } from '../viewport/jump/transcriptJumpTargetTypes';
+import type { TranscriptTurnEndFact } from '../markers/transcriptMarkers';
 
 export type TranscriptNavigationRole = 'user' | 'assistant' | 'tool' | 'system' | 'unknown';
 
@@ -28,6 +29,8 @@ export type TranscriptNavigationTurnFacts = Readonly<{
     toolCount: number;
     failedCount: number;
     approvals: readonly TranscriptNavigationTurnApproval[];
+    questionCount?: number;
+    hasPendingQuestion?: true;
     /** A tool of this turn is still running. */
     running: boolean;
     /** The turn's last tool failed: the turn ended in failure rather than recovering from one. */
@@ -40,6 +43,7 @@ export type TranscriptNavigationTurnFacts = Readonly<{
 export type TranscriptNavigationToolFacts = Readonly<{
     state: 'running' | 'completed' | 'error' | 'unavailable';
     permission: TranscriptNavigationApprovalOutcome | null;
+    question?: true;
     label: string | null;
     completedAtMs: number | null;
 }>;
@@ -70,6 +74,8 @@ export type TranscriptNavigationEntry = Readonly<{
      * only role and text): unknown is never shown as zero.
      */
     facts?: TranscriptNavigationTurnFacts | null;
+    /** Recorded lifecycle duration, available independently of the message window. */
+    settledDurationMs?: number;
 }>;
 
 /**
@@ -86,6 +92,8 @@ export type TranscriptNavigationLoadedMessage = Readonly<{
     text: string | null;
     createdAtMs: number | null;
     loaded?: boolean;
+    /** Ancestor context has its own sequence space. */
+    isForeignContext?: boolean;
     /** Present on loaded tool rows only. */
     tool?: TranscriptNavigationToolFacts | null;
     /**
@@ -114,6 +122,7 @@ export type DeriveTranscriptNavigationEntriesParams = Readonly<{
     /** Rows recovered from the remote history page; merged with `loadedMessages` by row identity. */
     remoteMessages: readonly TranscriptNavigationLoadedMessage[];
     pins: readonly TranscriptNavigationPin[];
+    turnEnds?: readonly TranscriptTurnEndFact[];
     previousEntries?: readonly TranscriptNavigationEntry[] | null;
 }>;
 

@@ -21,17 +21,20 @@ import {
     type WorkflowItemExecutionMode,
     type WorkflowMaxIterationsV1,
     type WorkflowRepetition,
+    workflowInputToFieldHint,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
-import { formatWorkflowConditionSentence, resolveWorkflowConditionHeadline, WorkflowConditionEditor } from './WorkflowConditionEditor';
-import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl } from './WorkflowContainerBody';
+import { formatWorkflowConditionSentence, resolveWorkflowConditionProse } from '../presentation/workflowConditionPresentation';
+import { WorkflowConditionEditor } from './WorkflowConditionEditor';
+import { WorkflowContainerBody, WorkflowContainerLane, WorkflowContainerOptionsControl, WorkflowSpineSegment } from './WorkflowContainerBody';
 import { failurePolicyLabel, WorkflowFailurePolicyControl, WorkflowMaxConcurrentControl } from './WorkflowGroupEditor';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { WorkflowNumberField } from './WorkflowNumberField';
-import { formatWorkflowValueReference, WorkflowReferenceSentence, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
-import { workflowEditorStyles } from './workflowEditorStyles';
+import { formatWorkflowFieldLabel, formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
+import { WorkflowReferenceSentence, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
+import { useWorkflowDocumentGridStyles, workflowEditorStyles } from './workflowEditorStyles';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 
 type LoopBlock = Extract<WorkflowBlock, Readonly<{ kind: 'loop' }>>;
@@ -50,6 +53,14 @@ const HISTORY_LABEL_KEYS = {
 } as const;
 
 /** The canonical starting repetition for a mode; switching to the current mode keeps it. */
+/**
+ * Whether a loop's last lane ends on its own steps: an "Until" round and an "evaluate" continuation lane both end
+ * with the turn line (`footer` below), so their lane's closing is not its end inserter.
+ */
+export function workflowLoopEndsOnItsSteps(repetition: WorkflowRepetition): boolean {
+    return repetition.kind !== 'until' && repetition.kind !== 'evaluate';
+}
+
 export function repetitionForMode(
     kind: WorkflowRepetition['kind'],
     current: WorkflowRepetition,
@@ -118,6 +129,21 @@ export function formatWorkflowLoopSentence(draft: WorkflowEditorDraft, block: Lo
         case 'evaluate':
             return t('workflows.page.inspector.repeatUntilDecided');
     }
+}
+
+/**
+ * The round guard as a reader says it: a number, or the run input that supplies it, read by its
+ * default when it has one ("At most 4 rounds") and otherwise by its title. A cleared field says
+ * nothing while the validator asks for a number.
+ */
+function formatWorkflowRoundLimit(draft: WorkflowEditorDraft, maxIterations: WorkflowMaxIterationsV1): string | null {
+    if (typeof maxIterations !== 'number') {
+        const input = draft.inputs.find((candidate) => candidate.name === maxIterations.name);
+        if (typeof input?.default === 'number' && Number.isFinite(input.default)) return t('workflows.loop.atMostRounds', { count: input.default });
+        const name = input === undefined ? maxIterations.name : formatWorkflowFieldLabel(input.name, workflowInputToFieldHint(input).title);
+        return t('workflows.loop.atMostRoundsInput', { name });
+    }
+    return Number.isFinite(maxIterations) ? t('workflows.loop.atMostRounds', { count: maxIterations }) : null;
 }
 
 /**
@@ -317,11 +343,13 @@ export function WorkflowLoopOptions(props: Readonly<{
 
 /**
  * Repeat in the document (lab `editor-E1`): the heading carries the repeat
- * mark and the loop read as one sentence ("For each issue in ↵ Gather changes ·
- * issues · 6 at a time") with its references as tokens and its literals as
- * words; the trailing select opens the loop's options. The body hangs from the
- * loop's rail (the same recursive block list), and for "until a step says
- * stop", the deciding step sits in its own "After each round" lane.
+ * mark and, for a loop over a count or a list, the loop read as one sentence
+ * ("For each issue in ↵ Gather changes · issues · 6 at a time") with its
+ * references as tokens and its literals as words; the trailing select opens the
+ * loop's options. The body hangs from the loop's rail (the same recursive block
+ * list), and for "until a step says stop", the deciding step sits in its own
+ * "After each round" lane. A loop that stops on a rule says so where the round
+ * ends (lab round 1106 F1): "Again until … · at most 5 rounds" closes its last lane.
  */
 export function WorkflowLoopEditor(props: Readonly<{
     draft: WorkflowEditorDraft;
@@ -341,51 +369,82 @@ export function WorkflowLoopEditor(props: Readonly<{
     renderContinuation?: () => React.ReactNode;
     testIDPrefix: string;
 }>): React.ReactElement {
+    const grid = useWorkflowDocumentGridStyles();
     const { block, testIDPrefix } = props;
+    const { theme } = useUnistyles();
     const displayName = workflowBlockReferenceLabel(block);
     const idPrefix = `${testIDPrefix}-loop-${block.id}`;
     const repetition = block.repetition;
     const stopWhen = repetition.kind === 'until' ? repetition.stopWhen : null;
     const sentence = formatWorkflowLoopSentence(props.draft, block);
-    const stopHeadline = stopWhen === null ? null : resolveWorkflowConditionHeadline(props.draft, stopWhen);
+    // The stop rule reads whole where the round ends, one sentence with every arm (owner 2026-11-15).
+    const stopHeadline = stopWhen === null ? null : resolveWorkflowConditionProse(props.draft, stopWhen);
+    const unnamed = resolveWorkflowUnnamedHeading(block);
+    const roundRule = repetition.kind === 'until' ? t('workflows.loop.repeatsUntil', { condition: stopHeadline?.sentence ?? '' })
+        : repetition.kind === 'evaluate' ? t('workflows.loop.repeatsUntilDecided') : null;
+    const roundLimit = repetition.kind === 'until' || repetition.kind === 'evaluate' ? formatWorkflowRoundLimit(props.draft, repetition.maxIterations) : null;
+    const turnSentence = roundRule === null ? null : roundLimit === null ? roundRule : `${roundRule} ${roundLimit}`;
+    const turn = turnSentence === null ? null : (
+        <View testID={`${idPrefix}-turn`} style={grid.laneTurn}>
+            <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+                style={workflowEditorStyles.laneTurnMark}>
+                <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.xxs} color={theme.colors.text.tertiary} />
+            </View>
+            <Text testID={`${idPrefix}-sentence`} accessibilityLabel={turnSentence} style={workflowEditorStyles.metaText}>
+                <WorkflowReferenceSentence draft={props.draft} sentence={turnSentence} references={stopHeadline?.references ?? []} />
+            </Text>
+        </View>
+    );
+    // A rule that closes the lane does not also lead the heading: an unnamed loop's heading is its kind.
+    const headingMeta = turnSentence === null ? (
+        <Text testID={`${idPrefix}-sentence`} accessibilityLabel={sentence}>
+            <WorkflowReferenceSentence draft={props.draft} sentence={sentence}
+                references={repetition.kind === 'count' ? [repetition.count] : repetition.kind === 'items' ? [repetition.items] : []} />
+        </Text>
+    ) : unnamed === 'sentence' ? t('workflows.editor.addLoop') : undefined;
 
+    const optionsControl = (
+        <WorkflowContainerOptionsControl
+            {...(repetition.kind === 'items' ? { label: failurePolicyLabel(repetition.failurePolicy) } : {})}
+            optionsLabel={t('workflows.page.inspector.options')}
+            {...(props.onOpenOptions === undefined ? {} : { onOpenOptions: props.onOpenOptions })}
+            testID={`${idPrefix}-summary`}
+        />
+    );
     return (
         <View testID={idPrefix} style={workflowEditorStyles.blockBody}>
             <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
-                kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.sm} />}
+                kindMark={<Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.xxs} />}
                 ordinal={props.ordinal}
                 selected={props.selected}
-                unnamed={resolveWorkflowUnnamedHeading(block)}
+                unnamed={unnamed}
                 {...(props.focusRegistration === undefined ? {} : { focusRegistration: props.focusRegistration })}
                 displayName={displayName}
-                meta={<Text testID={`${idPrefix}-sentence`} accessibilityLabel={sentence}>
-                    <WorkflowReferenceSentence draft={props.draft}
-                        sentence={stopHeadline === null ? sentence
-                            : t('workflows.page.inspector.repeatUntil', { condition: stopHeadline.sentence })}
-                        references={repetition.kind === 'count' ? [repetition.count]
-                            : repetition.kind === 'items' ? [repetition.items]
-                                : stopHeadline?.references ?? []} />
-                </Text>}
-                trailing={<WorkflowContainerOptionsControl
-                    {...(repetition.kind === 'items' ? { label: failurePolicyLabel(repetition.failurePolicy) } : {})}
-                    optionsLabel={t('workflows.page.inspector.options')}
-                    {...(props.onOpenOptions === undefined ? {} : { onOpenOptions: props.onOpenOptions })}
-                    testID={`${idPrefix}-summary`}
-                />}
+                meta={headingMeta}
+                // A control with words wraps with the sentence; a bare caret keeps the heading's fixed slot,
+                // so it never sits alone on a line (owner 2026-11-06, as the If does).
+                {...(repetition.kind === 'items' ? { trailing: optionsControl } : {})}
                 actions={props.actions}
-                accessory={props.headingAccessory}
+                accessory={repetition.kind === 'items' ? props.headingAccessory : <>{props.headingAccessory}{optionsControl}</>}
                 onSelect={props.onSelect}
                 testID={`${idPrefix}-label`}
                 actionsTestID={`${idPrefix}-actions`}
             />
 
             <WorkflowContainerBody>
-                {props.renderBody()}
+                {/* Each round is a lane that forks off the flow and joins back (lab round 1106 F1). */}
+                <WorkflowContainerLane label={roundRule === null ? t('workflows.editor.loopBody') : t('workflows.loop.eachRound')}
+                    labelTestID={`${idPrefix}-body-label`} footer={repetition.kind === 'until' ? turn : undefined}>
+                    {props.renderBody()}
+                </WorkflowContainerLane>
                 {repetition.kind === 'evaluate' ? (
-                    <WorkflowContainerLane label={t('workflows.editor.continuation')} labelTestID={`${idPrefix}-continuation-label`}>
+                    <WorkflowContainerLane label={t('workflows.editor.continuation')} labelTestID={`${idPrefix}-continuation-label`} footer={turn}>
                         {/* The deciding step sits on its lane's grid like a listed block: ordinal in the gutter. */}
-                        <View style={workflowEditorStyles.blockColumn}>{props.renderContinuation?.()}</View>
+                        <View>
+                            <WorkflowSpineSegment reach="end" />
+                            <View style={grid.blockColumn}>{props.renderContinuation?.()}</View>
+                        </View>
                     </WorkflowContainerLane>
                 ) : null}
             </WorkflowContainerBody>

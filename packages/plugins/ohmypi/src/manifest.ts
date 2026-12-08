@@ -1,9 +1,11 @@
+import { OH_MY_PI_PROVIDER_BINDING_ADAPTER, OH_MY_PI_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { resolveSessionFileStoreLaunchEnvironment } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
-import { OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES } from './agent/auth/services/accountPurposes.js';
+import { OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES, ohMyPiPurposeEnvironmentKeys, ohMyPiPurposeOwnedEnvironmentKeys } from './agent/auth/services/accountPurposes.js';
 import { ohMyPiConnectedServiceStateSharingDescriptor } from './agent/connectedServices/stateSharing.js';
 import { verifyResumeReachableOhMyPi } from './agent/connectedServices/reachability.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
@@ -20,15 +22,9 @@ import {
 import { OH_MY_PI_SYSTEM_TOOL_ID } from './agent/systemTool.js';
 import { OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1 } from './agent/sessionFileStoreDescriptor.js';
 import { OH_MY_PI_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
-import { OH_MY_PI_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
 
-const OH_MY_PI_AUTH_ENV_KEYS = [
-  'OPENAI_CODEX_OAUTH_TOKEN',
-  'OPENAI_API_KEY',
-  'ANTHROPIC_OAUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'GEMINI_API_KEY',
-] as const;
+
+const OH_MY_PI_AUTH_ENV_KEYS = [...new Set(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.flatMap(row => row.nativeRoutes.map(route => route.launchEnvironmentKey)))];
 
 const resolveOhMyPiDaemonSpawnPrerequisitesHook: HookHandler = (event, context) =>
   resolveOhMyPiDaemonSpawnPrerequisites(event, context);
@@ -42,8 +38,8 @@ export const OH_MY_PI_PLUGIN = definePlugin({
   id: 'happier.agent.ohmypi',
   version: '0.0.0',
   displayName: 'Oh My Pi',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  description: 'Oh My Pi coding agent.',
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'ohmypi-process',
@@ -51,7 +47,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
       reason: 'Launch the user-installed Oh My Pi CLI through the host execution service.',
       scope: {
         executables: [{ kind: 'systemTool', id: OH_MY_PI_SYSTEM_TOOL_ID }],
-        envKeys: [...OH_MY_PI_AUTH_ENV_KEYS, 'PI_CODING_AGENT_DIR'],
+        envKeys: [...OH_MY_PI_PROVIDER_OWNED_ENV_KEYS, 'PI_CODING_AGENT_DIR'],
       },
     }],
     optional: [],
@@ -93,17 +89,38 @@ export const OH_MY_PI_PLUGIN = definePlugin({
             loginLaunches: [],
           },
         },
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         primary: 'sessions',
         catalog: {
+          agentCliSystemTool: { toolId: OH_MY_PI_SYSTEM_TOOL_ID },
           vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume },
         },
-        connectedAccounts: OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.map(({ purpose, service, credentialKinds }) => ({
-          purpose,
-          service,
+        connectedAccounts: OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.map((row) => ({
+          purpose: row.purpose,
+          service: row.service,
           required: false,
-          materializationKinds: ['environment' as const],
-          credentialKinds: [...credentialKinds],
+          materializationKinds: ['environment' as const, ...(row.fileCredential ? ['files' as const] : [])],
+          credentialKinds: [...row.credentialKinds],
         })),
+        providerRequirements: {
+          supportsReasoningEffort: true,
+          acceptsProtocols: ['openai-responses'],
+          required: { streaming: true, toolRoundTrips: true },
+          credentialSupport: {
+            supportsNoAuth: false,
+            apiKeyTransports: [{ protocol: 'openai-responses', destination: {
+              kind: 'httpHeader', names: ['authorization'], formats: ['bearer'],
+            } }],
+          },
+          authIsolation: {
+            suppressConnectedServiceIds: [...new Set(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.map(row => buildQualifiedPluginContributionKey(row.service)))],
+            ownedEnvKeys: [...OH_MY_PI_PROVIDER_OWNED_ENV_KEYS],
+          },
+          materialization: 'configFile',
+          // ACP Resume restores the stored model, and the Provider launch registers only its selected model.
+          applyPolicy: 'unsupported',
+          supportsFreeformModelIds: true,
+        },
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: {
             delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
@@ -158,7 +175,22 @@ export const OH_MY_PI_PLUGIN = definePlugin({
         },
       },
       factory: createOhMyPiAgentRuntime,
+      providerBinding: OH_MY_PI_PROVIDER_BINDING_ADAPTER,
       connectedAccountLaunch: {
+        switchContinuity: {
+          continuityMode: 'restart_shared_state_required',
+          supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'],
+        },
+        fileEnvironmentUses: OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.flatMap(row => row.fileCredential
+          ? [{ purpose: row.purpose, ...row.fileCredential }] : []),
+        environmentUnsetUses: OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.flatMap(row => ohMyPiPurposeOwnedEnvironmentKeys(row).map(environmentKey => ({
+          purpose: row.purpose, environmentKey,
+        }))),
+        // Regional bases are consumed by native configuration preparation, not host env delivery.
+        environmentUses: OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.flatMap(row => ohMyPiPurposeEnvironmentKeys(row)
+          .filter(key => !row.nativeRoutes.some(route => key === route.nativeBaseEnvironmentKey)).map(environmentKey => ({
+          purpose: row.purpose, environmentKey,
+        }))),
         stateSharingDescriptor: ohMyPiConnectedServiceStateSharingDescriptor,
         continuity: {
           generationApplicationScope: 'per_session_runtime',
@@ -174,6 +206,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
             product: OH_MY_PI_SESSION_FILE_STORE_DESCRIPTOR_V1,
             settings: input.pluginSettings.account ?? {},
             env: input.environment,
+            cwd: input.parsed.directory,
           });
           return {
             ok: true,
@@ -201,11 +234,7 @@ export const OH_MY_PI_PLUGIN = definePlugin({
     'resolve-prerequisites': {
       declaration: {
         on: 'agent.resolvePrerequisites',
-        hookApiVersion: 1,
-        category: 'decision',
-        scope: 'agent',
         filters: { agentId: 'ohMyPi' },
-        executionKind: 'decide',
       },
       handler: resolveOhMyPiDaemonSpawnPrerequisitesHook,
     },
@@ -213,7 +242,34 @@ export const OH_MY_PI_PLUGIN = definePlugin({
   settings: {
     [OH_MY_PI_AGENT_SETTINGS_CONTRIBUTION_ID]: OH_MY_PI_AGENT_SETTINGS_DECLARATION,
   },
-  ui: { translations: OH_MY_PI_UI_TRANSLATION_BUNDLES },
+  ui: { translations: [
+    { locale: "en", resourceId: "i18n-en" },
+    { locale: "de", resourceId: "i18n-de" },
+    { locale: "ru", resourceId: "i18n-ru" },
+    { locale: "pl", resourceId: "i18n-pl" },
+    { locale: "es", resourceId: "i18n-es" },
+    { locale: "fr", resourceId: "i18n-fr" },
+    { locale: "it", resourceId: "i18n-it" },
+    { locale: "pt", resourceId: "i18n-pt" },
+    { locale: "ca", resourceId: "i18n-ca" },
+    { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+    { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+    { locale: "ja", resourceId: "i18n-ja" },
+  ] },
+  resources: {
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
+  },
 });
 
 export const PLUGIN_MANIFEST = OH_MY_PI_PLUGIN.manifest;

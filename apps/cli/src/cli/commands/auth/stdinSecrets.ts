@@ -1,14 +1,10 @@
 import type { Readable } from 'node:stream';
 
-const AUTH_SECRET_FLAGS = Object.freeze({
-  password: '--password',
-  currentPassword: '--current-password',
-  newPassword: '--new-password',
-  recoveryKey: '--key',
-  invitationToken: '--invitation-token',
-  verificationToken: '--verification-token',
-  resetToken: '--token',
-} satisfies Readonly<Record<string, string>>);
+import { SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS } from '@/auth/cliApiToken';
+
+const AUTH_SECRET_FLAGS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
+  SENSITIVE_CLI_VALUE_FLAG_DEFINITIONS.flatMap(entry => 'stdinField' in entry ? [[entry.stdinField, entry.flag]] : []),
+));
 
 export class AuthSecretsStdinError extends Error {}
 
@@ -16,9 +12,17 @@ export async function expandAuthSecretsFromStdin(
   args: readonly string[],
   input: Readable = process.stdin,
 ): Promise<string[]> {
-  const occurrences = args.filter((arg) => arg === '--secrets-json-stdin').length;
-  if (occurrences === 0) return [...args];
-  if (occurrences !== 1) throw new AuthSecretsStdinError('Use --secrets-json-stdin only once.');
+  const jsonFlag = '--secrets-json-stdin';
+  const recoveryKeyFlag = '--recovery-key-stdin';
+  const jsonCount = args.filter((arg) => arg === jsonFlag).length;
+  const recoveryKeyCount = args.filter((arg) => arg === recoveryKeyFlag).length;
+  if (!jsonCount && !recoveryKeyCount) return [...args];
+  if (jsonCount + recoveryKeyCount !== 1) throw new AuthSecretsStdinError('Use one auth secrets stdin option.');
+  if (recoveryKeyCount) {
+    if (args.some((arg) => arg === '--recovery-key' || arg.startsWith('--recovery-key='))) {
+      throw new AuthSecretsStdinError('Do not combine --recovery-key with --recovery-key-stdin.');
+    }
+  }
 
   const chunks: Buffer[] = [];
   for await (const chunk of input) {
@@ -26,9 +30,14 @@ export async function expandAuthSecretsFromStdin(
     chunks.push(bytes);
   }
 
+  const entered = Buffer.concat(chunks).toString('utf8');
+  if (recoveryKeyCount) {
+    return [...args.filter((arg) => arg !== recoveryKeyFlag), '--recovery-key', entered];
+  }
+
   let value: unknown;
   try {
-    value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    value = JSON.parse(entered);
   } catch {
     throw new AuthSecretsStdinError('Auth secrets stdin must be valid JSON.');
   }
@@ -43,7 +52,7 @@ export async function expandAuthSecretsFromStdin(
 
   const output = args.filter((arg) => arg !== '--secrets-json-stdin');
   for (const [key, secret] of Object.entries(record.secrets as Record<string, unknown>)) {
-    const flag = AUTH_SECRET_FLAGS[key as keyof typeof AUTH_SECRET_FLAGS];
+    const flag = AUTH_SECRET_FLAGS[key];
     if (!flag || typeof secret !== 'string' || secret.length === 0) {
       throw new AuthSecretsStdinError(`Invalid auth secret field: ${key}.`);
     }

@@ -1,0 +1,952 @@
+import * as React from 'react';
+import { Pressable, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import {
+  StackedSeriesChart,
+  type HappierSeries,
+  type StackedSeriesChartProps,
+} from '@happier-dev/plugin-ui/presentation';
+
+import { resolveRateCeiling } from '@/components/machines/vitals/machineVitalsPresentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+import {
+  formatProductChange,
+  formatProductPoints,
+  formatProductValue,
+  formatProductWindow,
+} from './productAnalyticsFormat';
+import {
+  clusterProductDeployMarkers,
+  isProductRateMetric,
+  type ProductDeployImpact,
+  type ProductDeployMarker,
+  type ProductMarkerCluster,
+  type ProductMetricId,
+  type ProductTrendBucket,
+} from './productAnalyticsModel';
+
+type Plot = Parameters<
+  NonNullable<StackedSeriesChartProps['renderPlotOverlay']>
+>[0];
+export type ProductChartForm = 'line' | 'bar';
+
+/** The deploy rail above the plot: tags never cover data (BRIEF §12 "dedicated 28 px rail"). */
+const RAIL_PX = 28;
+const TAG_SLOT_PX = 96;
+/** The air between two neighbouring deploy tags in the rail. */
+const TAG_GAP_PX = 4;
+const NO_TAG_WIDTHS: Readonly<Record<string, number>> = Object.freeze({});
+/** Press reach around a hairline (BRIEF §4 "≤ 10 px"). */
+const HAIRLINE_REACH_PX = 10;
+const READOUT_WIDTH_PX = 188;
+export const PRODUCT_PLOT_HEIGHT_PX = 236;
+export const PRODUCT_PLOT_HEIGHT_PHONE_PX = 196;
+
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+
+/** Where a time falls on the plot, between the bucket centres around it. */
+function xAtTime(
+  plot: Plot,
+  ats: readonly number[],
+  at: number,
+): number | null {
+  if (ats.length === 0) return null;
+  if (at <= ats[0]!) return plot.centers[0] ?? null;
+  for (let index = 1; index < ats.length; index += 1) {
+    if (at <= ats[index]!) {
+      const span = ats[index]! - ats[index - 1]!;
+      const fraction = span > 0 ? (at - ats[index - 1]!) / span : 0;
+      return (
+        plot.centers[index - 1]! +
+        fraction * (plot.centers[index]! - plot.centers[index - 1]!)
+      );
+    }
+  }
+  return plot.centers[plot.centers.length - 1] ?? null;
+}
+
+/** Day ticks for multi-day windows, clock ticks inside a day; the last tick is "now". */
+function axisTicksFor(
+  ats: readonly number[],
+  locale: string,
+  now: string,
+  phone: boolean,
+) {
+  if (ats.length < 2) return undefined;
+  const span = ats[ats.length - 1]! - ats[0]!;
+  const ticks: { label: string; bucket: number }[] = [];
+  const step =
+    span > 2 * DAY_MS
+      ? DAY_MS *
+        (phone && span > 10 * DAY_MS
+          ? 4
+          : phone
+            ? 2
+            : span > 10 * DAY_MS
+              ? 4
+              : 1)
+      : span > 2 * HOUR_MS
+        ? HOUR_MS * (phone ? 8 : 4)
+        : 10 * 60_000 * (phone ? 2 : 1);
+  let next = Math.ceil(ats[0]! / step) * step;
+  ats.forEach((at, bucket) => {
+    if (at >= next && bucket < ats.length - 2) {
+      ticks.push({
+        bucket,
+        label: formatWithCachedDateTimeFormatter(
+          at,
+          locale,
+          step >= DAY_MS
+            ? { weekday: 'short', day: 'numeric' }
+            : { hour: 'numeric', minute: '2-digit' },
+        ),
+      });
+      next = at + step;
+    }
+  });
+  ticks.push({ bucket: ats.length - 1, label: now });
+  return ticks;
+}
+
+/**
+ * The trend card's chart (BRIEF §3, §6, §12): the selected metric over the window with an optional previous-period
+ * overlay, deploy hairlines with their tags in a rail above the plot (clustered within 44 px), a magnetic scrub readout,
+ * and, while deploy impact is open, the two equal windows from `telemetry.regressions.compare` with their averages.
+ */
+export function ProductTrendChart(
+  props: Readonly<{
+    metric: ProductMetricId;
+    trend: readonly ProductTrendBucket[];
+    markers: readonly ProductDeployMarker[];
+    form: ProductChartForm;
+    onFormChange: (form: ProductChartForm) => void;
+    vsPrevious: boolean;
+    onVsPreviousChange: (on: boolean) => void;
+    impact: Extract<ProductDeployImpact, { kind: 'compared' }> | null;
+    onPressCluster: (cluster: ProductMarkerCluster) => void;
+    onCloseImpact: () => void;
+    /** The trend stops at the collector's last event; the rest of the window is a hatched gap, never zero. */
+    offlineSince: number | null;
+    locale: string;
+    phone: boolean;
+    testID: string;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const chartTheme = usePluginUiTheme(theme);
+  const { metric, trend, locale, impact } = props;
+  const label = t(
+    `deploymentTelemetry.product.metrics.${impact ? 'conversionRate' : metric}`,
+  );
+  const bucketMs = trend.length > 1 ? trend[1]!.at - trend[0]!.at : HOUR_MS;
+  const bucketWord =
+    bucketMs >= DAY_MS
+      ? t('deploymentTelemetry.product.bucket.day')
+      : bucketMs >= HOUR_MS
+        ? t('deploymentTelemetry.product.bucket.hour')
+        : t('deploymentTelemetry.product.bucket.minute');
+  const ats = React.useMemo(
+    () =>
+      impact
+        ? impact.trend.map((point) => point.at)
+        : trend.map((bucket) => bucket.at),
+    [impact, trend],
+  );
+  const series = React.useMemo<readonly HappierSeries[]>(() => {
+    if (impact) {
+      return [
+        {
+          id: 'conversionRate',
+          label,
+          fillOpacity: 0.12,
+          points: impact.trend.map((point) => ({
+            id: String(point.at),
+            x: point.at,
+            y: point.value,
+          })),
+        },
+      ];
+    }
+    const cut = props.offlineSince;
+    const current: HappierSeries = {
+      id: metric,
+      label,
+      fillOpacity: props.form === 'line' ? 0.12 : undefined,
+      points: trend.map((bucket) => ({
+        id: String(bucket.at),
+        x: bucket.at,
+        y: cut !== null && bucket.at > cut ? null : bucket.values[metric],
+      })),
+    };
+    if (!props.vsPrevious) return [current];
+    return [
+      current,
+      {
+        id: `${metric}:previous`,
+        label: t('deploymentTelemetry.product.comparePrevious'),
+        overlay: true,
+        lineStyle: 'dashed',
+        color: theme.colors.text.tertiary,
+        points: trend.map((bucket) => ({
+          id: String(bucket.at),
+          x: bucket.at,
+          y: cut !== null && bucket.at > cut ? null : bucket.previous[metric],
+        })),
+      },
+    ];
+  }, [
+    impact,
+    label,
+    metric,
+    trend,
+    props.form,
+    props.vsPrevious,
+    props.offlineSince,
+    theme.colors.text.tertiary,
+  ]);
+  const rate = impact ? true : isProductRateMetric(metric);
+  // A round ceiling above the peak: the scale reads in whole steps (0 · 5,000 · 10,000) and the line's peak keeps
+  // headroom under the deploy rail (BRIEF §12 chart). An all-zero window keeps the owner's baseline only.
+  const domain = React.useMemo(() => {
+    let peak = 0;
+    for (const entry of series)
+      for (const point of entry.points)
+        if (point.y !== null && point.y > peak) peak = point.y;
+    return peak > 0 ? { min: 0, max: resolveRateCeiling(peak) } : undefined;
+  }, [series]);
+  const format = React.useCallback(
+    (value: number) =>
+      formatProductValue(impact ? 'conversionRate' : metric, value, locale),
+    [impact, metric, locale],
+  );
+  const nowWord = t('deploymentTelemetry.product.impact.now');
+  const axisTicks = React.useMemo(() => {
+    if (!impact) return axisTicksFor(ats, locale, nowWord, props.phone);
+    const boundary = ats.findIndex((at) => at >= impact.after.at);
+    const clock = (at: number) =>
+      formatWithCachedDateTimeFormatter(at, locale, {
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+    return [
+      { bucket: 0, label: clock(ats[0]!) },
+      ...(boundary > 0
+        ? [
+            {
+              bucket: boundary,
+              label: `${clock(impact.after.at)} · ${t('deploymentTelemetry.product.impact.deploy')}`,
+            },
+          ]
+        : []),
+      {
+        bucket: ats.length - 1,
+        label: `${clock(ats[ats.length - 1]!)} ${nowWord}`,
+      },
+    ];
+  }, [impact, ats, locale, nowWord, props.phone]);
+  const plotHeight = props.phone
+    ? PRODUCT_PLOT_HEIGHT_PHONE_PX
+    : PRODUCT_PLOT_HEIGHT_PX;
+  const glyphInk = theme.colors.text.secondary;
+  const formTabs = React.useMemo(
+    () => [
+      {
+        id: 'line' as const,
+        label: t('deploymentTelemetry.product.chartLine'),
+        icon: <Icon name="chart-line" size={ICON_SIZE.sm} color={glyphInk} />,
+      },
+      {
+        id: 'bar' as const,
+        label: t('deploymentTelemetry.product.chartBar'),
+        icon: <Icon name="chart-bar" size={ICON_SIZE.sm} color={glyphInk} />,
+      },
+    ],
+    [glyphInk],
+  );
+  const renderOverlay = React.useCallback(
+    (plot: Plot) =>
+      impact ? (
+        <ImpactOverlay
+          plot={plot}
+          ats={ats}
+          impact={impact}
+          locale={locale}
+          onClose={props.onCloseImpact}
+          testID={`${props.testID}.impact`}
+        />
+      ) : (
+        <TrendOverlay
+          plot={plot}
+          ats={ats}
+          trend={trend}
+          markers={props.markers}
+          metric={metric}
+          locale={locale}
+          rate={rate}
+          vsPrevious={props.vsPrevious}
+          onPressCluster={props.onPressCluster}
+          testID={props.testID}
+        />
+      ),
+    [
+      impact,
+      ats,
+      trend,
+      props.markers,
+      metric,
+      locale,
+      rate,
+      props.vsPrevious,
+      props.onPressCluster,
+      props.onCloseImpact,
+      props.testID,
+    ],
+  );
+  return (
+    <View style={styles.card} testID={props.testID}>
+      <View style={styles.head}>
+        <View style={styles.legend}>
+          <View
+            style={[styles.swatch, { backgroundColor: theme.colors.text.link }]}
+          />
+          <Text variant="meta" style={styles.quiet} numberOfLines={1}>
+            {impact
+              ? `${label} · ${t('deploymentTelemetry.product.impact.eachWindow', { window: formatProductWindow(impact.windowMs, locale) })}`
+              : t('deploymentTelemetry.product.perBucket', {
+                  metric: label,
+                  bucket: bucketWord,
+                })}
+          </Text>
+          {impact ? (
+            <>
+              <View style={[styles.swatch, styles.swatchDashed]} />
+              <Text variant="meta" style={styles.quiet}>
+                {t('deploymentTelemetry.product.impact.windowAverage')}
+              </Text>
+            </>
+          ) : props.markers.length > 0 ? (
+            <>
+              <View style={styles.hairlineKey} />
+              <Text variant="meta" style={styles.quiet}>
+                {t('deploymentTelemetry.product.deploy')}
+              </Text>
+            </>
+          ) : null}
+        </View>
+        {/* Both controls hold their slot in compare mode so nothing reflows (BRIEF §12 chart header). */}
+        <View
+          style={[styles.controls, impact ? styles.hidden : null]}
+          pointerEvents={impact ? 'none' : 'auto'}
+          aria-hidden={impact ? true : undefined}
+        >
+          <Pressable
+            testID={`${props.testID}.vs-previous`}
+            role="switch"
+            aria-checked={props.vsPrevious}
+            accessibilityState={{ checked: props.vsPrevious }}
+            onPress={() => props.onVsPreviousChange(!props.vsPrevious)}
+            style={[styles.toggle, props.vsPrevious ? styles.toggleOn : null]}
+          >
+            <View style={[styles.swatch, styles.swatchDashed]} />
+            <Text
+              variant="meta"
+              emphasis={props.vsPrevious ? 'semiBold' : undefined}
+              style={props.vsPrevious ? styles.ink : styles.quiet}
+            >
+              {t('deploymentTelemetry.product.comparePrevious')}
+            </Text>
+          </Pressable>
+          <SegmentedTabBar<ProductChartForm>
+            role="radiogroup"
+            accessibilityLabel={t('deploymentTelemetry.product.chartForm')}
+            testIDPrefix={`${props.testID}.form`}
+            segmentSizing="content"
+            compact
+            activeTabId={props.form}
+            tabs={formTabs}
+            onSelectTab={props.onFormChange}
+          />
+        </View>
+      </View>
+      <View style={styles.plot}>
+        <StackedSeriesChart
+          key={impact ? 'impact' : `${metric}:${props.form}`}
+          theme={chartTheme}
+          label={label}
+          series={series}
+          variant={impact ? 'area' : props.form === 'bar' ? 'bar' : 'area'}
+          size="full"
+          viewportHeight={plotHeight}
+          showLegend={false}
+          showReadout={false}
+          showGrid
+          showScaleValues
+          scaleGutter={44}
+          minimumMaximum={rate ? 0.01 : 1}
+          domain={domain}
+          valueFormatter={format}
+          formattedReadings
+          coordinateFormatter={(x) =>
+            formatWithCachedDateTimeFormatter(
+              x,
+              locale,
+              bucketMs >= DAY_MS
+                ? { weekday: 'short', month: 'short', day: 'numeric' }
+                : { weekday: 'short', hour: 'numeric', minute: '2-digit' },
+            )
+          }
+          axisTicks={axisTicks}
+          renderPlotOverlay={renderOverlay}
+          testID={`${props.testID}.chart`}
+        />
+      </View>
+    </View>
+  );
+}
+
+/** The release live at a time: the newest receipt settled at or before it. */
+function releaseAt(
+  markers: readonly ProductDeployMarker[],
+  at: number,
+): ProductDeployMarker | null {
+  let found: ProductDeployMarker | null = null;
+  for (const marker of markers)
+    if (marker.at <= at && (!found || marker.at >= found.at)) found = marker;
+  return found;
+}
+
+function TrendOverlay(
+  props: Readonly<{
+    plot: Plot;
+    ats: readonly number[];
+    trend: readonly ProductTrendBucket[];
+    markers: readonly ProductDeployMarker[];
+    metric: ProductMetricId;
+    locale: string;
+    rate: boolean;
+    vsPrevious: boolean;
+    onPressCluster: (cluster: ProductMarkerCluster) => void;
+    testID: string;
+  }>,
+) {
+  const { plot, ats } = props;
+  const clusters = React.useMemo(
+    () =>
+      clusterProductDeployMarkers(
+        props.markers.flatMap((marker) => {
+          const x = xAtTime(plot, ats, marker.at);
+          return x === null || marker.at < ats[0]! ? [] : [{ marker, x }];
+        }),
+      ),
+    [props.markers, plot, ats],
+  );
+  // Tags wider than the cluster threshold would overlap a close neighbour (a phone, a long `×n`): each tag's drawn
+  // width is measured once, then tags are set right to left so a tag rides inward from its hairline rather than
+  // covering the next one (BRIEF §6 "tags near an edge align inward").
+  const [tagWidths, setTagWidths] = React.useState<Readonly<Record<string, number>>>(NO_TAG_WIDTHS);
+  const tagCenters = React.useMemo(() => {
+    const centers = clusters.map((cluster) => cluster.x);
+    let limit = Infinity;
+    for (let index = clusters.length - 1; index >= 0; index -= 1) {
+      const width = tagWidths[clusters[index]!.id];
+      if (width === undefined) {
+        limit = Infinity;
+        continue;
+      }
+      const left = Math.min(
+        Math.max(0, Math.min(plot.width - width, centers[index]! - width / 2)),
+        limit - TAG_GAP_PX - width,
+      );
+      centers[index] = left + width / 2;
+      limit = left;
+    }
+    return centers;
+  }, [clusters, tagWidths, plot.width]);
+  const selectedIndex =
+    plot.selectedBucketId === null
+      ? -1
+      : plot.buckets.findIndex((bucket) => bucket.id === plot.selectedBucketId);
+  const selected = selectedIndex >= 0 ? props.trend[selectedIndex] : undefined;
+  return (
+    <View pointerEvents="box-none" style={styles.fill}>
+      {clusters.map((cluster, index) => (
+        <React.Fragment key={cluster.id}>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.hairline,
+              cluster.live ? styles.hairlineLive : null,
+              { left: cluster.x, height: plot.height },
+            ]}
+            testID={`${props.testID}.marker.${cluster.newest.version}`}
+          />
+          <Pressable
+            testID={`${props.testID}.tag.${cluster.newest.version}`}
+            accessibilityRole="button"
+            accessibilityLabel={
+              cluster.live
+                ? t('deploymentTelemetry.product.impact.compare', {
+                    version: cluster.newest.version,
+                  })
+                : cluster.newest.version
+            }
+            onPress={() => props.onPressCluster(cluster)}
+            style={[
+              styles.tagSlot,
+              {
+                left:
+                  tagWidths[cluster.id] === undefined
+                    ? Math.max(
+                        -HAIRLINE_REACH_PX,
+                        Math.min(
+                          plot.width - TAG_SLOT_PX + HAIRLINE_REACH_PX,
+                          cluster.x - TAG_SLOT_PX / 2,
+                        ),
+                      )
+                    : tagCenters[index]! - TAG_SLOT_PX / 2,
+              },
+            ]}
+          >
+            {({ hovered }: Readonly<{ hovered?: boolean }>) => (
+              <View
+                style={[styles.tag, hovered ? styles.tagHover : null]}
+                onLayout={(event) => {
+                  const width = Math.round(event.nativeEvent.layout.width);
+                  setTagWidths((current) =>
+                    current[cluster.id] === width
+                      ? current
+                      : { ...current, [cluster.id]: width },
+                  );
+                }}
+              >
+                {cluster.live ? <View style={styles.liveDot} /> : null}
+                <Text variant="micro" style={styles.tagText} numberOfLines={1}>
+                  {cluster.newest.version}
+                  {cluster.markers.length > 1
+                    ? ` ×${cluster.markers.length}`
+                    : ''}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+          {/* The hairline itself is pressable within its reach, under the data's own press layer. */}
+          <Pressable
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            tabIndex={-1}
+            onPress={() => props.onPressCluster(cluster)}
+            style={[
+              styles.hairlineReach,
+              { left: cluster.x - HAIRLINE_REACH_PX, height: plot.height },
+            ]}
+          />
+        </React.Fragment>
+      ))}
+      {selected && selectedIndex >= 0 ? (
+        <ScrubReadout
+          x={plot.centers[selectedIndex]!}
+          width={plot.width}
+          height={plot.height}
+          time={plot.buckets[selectedIndex]!.label}
+          bucket={selected}
+          metric={props.metric}
+          locale={props.locale}
+          rate={props.rate}
+          vsPrevious={props.vsPrevious}
+          release={releaseAt(props.markers, selected.at)}
+          testID={`${props.testID}.readout`}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function ScrubReadout(
+  props: Readonly<{
+    x: number;
+    width: number;
+    height: number;
+    time: string;
+    bucket: ProductTrendBucket;
+    metric: ProductMetricId;
+    locale: string;
+    rate: boolean;
+    vsPrevious: boolean;
+    release: ProductDeployMarker | null;
+    testID: string;
+  }>,
+) {
+  const value = props.bucket.values[props.metric];
+  const previous = props.bucket.previous[props.metric];
+  const change =
+    value === null || previous === null
+      ? null
+      : props.rate
+        ? value - previous
+        : previous === 0
+          ? null
+          : (value - previous) / previous;
+  // The readout flips to the beam's other side near an edge and stays inside the plot.
+  const left =
+    props.x + 12 + READOUT_WIDTH_PX > props.width
+      ? Math.max(0, props.x - 12 - READOUT_WIDTH_PX)
+      : props.x + 12;
+  return (
+    <>
+      <View
+        pointerEvents="none"
+        style={[styles.beam, { left: props.x, height: props.height }]}
+      />
+      <View
+        pointerEvents="none"
+        style={[styles.readout, { left }]}
+        testID={props.testID}
+      >
+        <Text variant="micro" style={styles.quiet}>
+          {props.time}
+        </Text>
+        <Text variant="label" emphasis="semiBold" style={styles.tabular}>
+          {formatProductValue(props.metric, value, props.locale)}
+        </Text>
+        {change !== null ? (
+          <Text variant="micro" style={styles.quiet}>
+            {`${props.rate ? formatProductPoints(change, props.locale) : formatProductChange(change, props.locale)} ${t('deploymentTelemetry.product.comparePrevious')}`}
+          </Text>
+        ) : null}
+        {props.release ? (
+          <Text variant="micro" style={styles.mono} numberOfLines={1}>
+            {t('deploymentTelemetry.product.releaseLive', {
+              version: props.release.commit
+                ? `${props.release.version} · ${props.release.commit.slice(0, 6)}`
+                : props.release.version,
+            })}
+          </Text>
+        ) : null}
+      </View>
+    </>
+  );
+}
+
+function ImpactOverlay(
+  props: Readonly<{
+    plot: Plot;
+    ats: readonly number[];
+    impact: Extract<ProductDeployImpact, { kind: 'compared' }>;
+    locale: string;
+    onClose: () => void;
+    testID: string;
+  }>,
+) {
+  const { plot, impact, locale } = props;
+  const boundaryX = xAtTime(plot, props.ats, impact.after.at) ?? plot.width / 2;
+  const conversion = impact.metrics.find(
+    (entry) => entry.id === 'conversionRate',
+  );
+  const values = impact.trend
+    .map((point) => point.value)
+    .filter((value): value is number => value !== null);
+  const max = Math.max(
+    ...values,
+    conversion?.before ?? 0,
+    conversion?.after ?? 0,
+  );
+  const min = Math.min(0, ...values);
+  const yOf = (value: number) =>
+    plot.height - ((value - min) / Math.max(1e-9, max - min)) * plot.height;
+  const regressed =
+    conversion !== undefined && conversion.after < conversion.before;
+  const clock = (at: number) =>
+    formatWithCachedDateTimeFormatter(at, locale, {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  const start = props.ats[0] ?? impact.after.at;
+  const end = props.ats[props.ats.length - 1] ?? impact.after.at;
+  return (
+    <View pointerEvents="box-none" style={styles.fill}>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.window,
+          { left: 0, width: boundaryX, height: plot.height },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.window,
+          regressed ? styles.windowRegressed : null,
+          {
+            left: boundaryX,
+            width: plot.width - boundaryX,
+            height: plot.height,
+          },
+        ]}
+      />
+      <View
+        pointerEvents="none"
+        style={[
+          styles.hairline,
+          styles.hairlineSelected,
+          { left: boundaryX, height: plot.height },
+        ]}
+      />
+      {conversion ? (
+        <>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.average,
+              { left: 0, width: boundaryX, top: yOf(conversion.before) },
+            ]}
+          />
+          <Text
+            variant="micro"
+            style={[
+              styles.averageLabel,
+              {
+                right: plot.width - boundaryX + 4,
+                top: yOf(conversion.before) - 16,
+              },
+            ]}
+          >
+            {t('deploymentTelemetry.product.impact.beforeAverage', {
+              value: formatProductValue(
+                'conversionRate',
+                conversion.before,
+                locale,
+              ),
+            })}
+          </Text>
+          <View
+            pointerEvents="none"
+            style={[
+              styles.average,
+              regressed ? styles.averageRegressed : null,
+              {
+                left: boundaryX,
+                width: plot.width - boundaryX,
+                top: yOf(conversion.after),
+              },
+            ]}
+          />
+          <Text
+            variant="micro"
+            style={[
+              styles.averageLabel,
+              regressed ? styles.warning : null,
+              { right: 4, top: yOf(conversion.after) - 16 },
+            ]}
+          >
+            {t('deploymentTelemetry.product.impact.afterAverage', {
+              value: formatProductValue(
+                'conversionRate',
+                conversion.after,
+                locale,
+              ),
+            })}
+          </Text>
+        </>
+      ) : null}
+      <Text
+        variant="micro"
+        style={[styles.windowLabel, { left: 8 }]}
+        numberOfLines={1}
+      >
+        {`${t('deploymentTelemetry.product.impact.before')} · ${impact.before.version} · ${clock(start)}–${clock(impact.after.at)}`}
+      </Text>
+      <Text
+        variant="micro"
+        style={[styles.windowLabel, { right: 8, textAlign: 'right' }]}
+        numberOfLines={1}
+      >
+        {`${t('deploymentTelemetry.product.impact.after')} · ${impact.after.version} · ${clock(impact.after.at)}–${clock(end)}`}
+      </Text>
+      {/* The anchor chip rides the hairline; × (or Esc, or pressing it again) reverses the comparison. */}
+      <View
+        style={[
+          styles.anchor,
+          { left: Math.max(0, Math.min(plot.width - 236, boundaryX - 118)) },
+        ]}
+        testID={`${props.testID}.anchor`}
+      >
+        <View style={styles.liveDot} />
+        <Text variant="micro" style={styles.mono} numberOfLines={1}>
+          {impact.after.commit
+            ? `${impact.after.version} · ${impact.after.commit.slice(0, 6)}`
+            : impact.after.version}
+        </Text>
+        <IconButton
+          testID={`${props.testID}.close`}
+          iconName="x"
+          variant="plain"
+          size={ICON_SIZE.sm}
+          accessibilityLabel={t(
+            'deploymentTelemetry.product.impact.backToTrend',
+          )}
+          onPress={props.onClose}
+        />
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  card: { gap: theme.space.s8 },
+  fill: { position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 },
+  head: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s12,
+    flexWrap: 'wrap',
+  },
+  legend: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    flexShrink: 1,
+  },
+  swatch: { width: 12, height: 2, borderRadius: 1 },
+  swatchDashed: {
+    borderTopWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: theme.colors.text.tertiary,
+    height: 0,
+  },
+  hairlineKey: {
+    width: 1,
+    height: 10,
+    backgroundColor: theme.colors.text.tertiary,
+  },
+  quiet: { color: theme.colors.text.secondary },
+  ink: { color: theme.colors.text.primary },
+  warning: { color: theme.colors.state.warning.textForeground },
+  tabular: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+  mono: { ...Typography.mono(), color: theme.colors.text.secondary },
+  controls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  hidden: { opacity: 0 },
+  toggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    paddingHorizontal: theme.space.s8,
+    minHeight: 28,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.default,
+  },
+  toggleOn: { backgroundColor: theme.colors.surface.selected },
+  // The rail is reserved above the plot so tags never meet the data or the top scale label.
+  plot: { paddingTop: RAIL_PX },
+  hairline: {
+    position: 'absolute',
+    top: 0,
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: theme.colors.text.tertiary,
+    opacity: 0.5,
+  },
+  hairlineLive: { opacity: 0.8 },
+  hairlineSelected: {
+    backgroundColor: theme.colors.text.primary,
+    opacity: 1,
+    width: 1,
+  },
+  hairlineReach: { position: 'absolute', top: 0, width: HAIRLINE_REACH_PX * 2 },
+  tagSlot: {
+    position: 'absolute',
+    top: -RAIL_PX,
+    width: TAG_SLOT_PX,
+    height: RAIL_PX - 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s4,
+    paddingHorizontal: theme.space.s6,
+    minHeight: 20,
+    borderRadius: theme.borderRadius.xl,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.default,
+    backgroundColor: theme.colors.surface.base,
+  },
+  tagHover: { borderColor: theme.colors.border.strong },
+  tagText: {
+    ...Typography.mono(),
+    color: theme.colors.text.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.colors.state.success.foreground,
+  },
+  beam: {
+    position: 'absolute',
+    top: 0,
+    width: 1,
+    backgroundColor: theme.colors.text.secondary,
+    opacity: 0.35,
+  },
+  readout: {
+    position: 'absolute',
+    top: theme.space.s8,
+    width: READOUT_WIDTH_PX,
+    gap: theme.space.s2,
+    padding: theme.space.s8,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface.elevated,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.surface,
+  },
+  window: {
+    position: 'absolute',
+    top: 0,
+    backgroundColor: theme.colors.text.primary,
+    opacity: 0.03,
+  },
+  windowRegressed: {
+    backgroundColor: theme.colors.state.warning.foreground,
+    opacity: 0.06,
+  },
+  average: {
+    position: 'absolute',
+    height: 0,
+    borderTopWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: theme.colors.text.secondary,
+  },
+  averageRegressed: { borderColor: theme.colors.state.warning.foreground },
+  averageLabel: { position: 'absolute', color: theme.colors.text.secondary },
+  windowLabel: {
+    position: 'absolute',
+    bottom: theme.space.s6,
+    color: theme.colors.text.secondary,
+  },
+  anchor: {
+    position: 'absolute',
+    top: -RAIL_PX,
+    width: 236,
+    height: RAIL_PX - 2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.space.s6,
+    borderRadius: theme.borderRadius.xl,
+    backgroundColor: theme.colors.surface.elevated,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border.surface,
+  },
+}));

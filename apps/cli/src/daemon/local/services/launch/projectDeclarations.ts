@@ -1,49 +1,91 @@
-import { createHash } from 'node:crypto';
+import { recordFailureCause } from '@/diagnostics/recordFailureCause';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { logger } from '@/ui/logger';
+import { composeProjectLaunchEnvironment, prepareProjectLaunchEnvironment, type PreparedProjectLaunchInput } from '@/workspaces/projectSetup/projectLaunchEnvironment';
+import type { ProjectDotenvPreparation } from '@/workspaces/projectSetup/projectDotenv';
+import { createProjectRuntimeDotenvPreparation, isProjectCheckoutReadAsMember, withProjectMemberWorkspaceSource } from '@/workspaces/projectSetup/projectSetupReadiness';
+import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
+import { getHostWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DaemonLocalServiceLauncherStartRequestV1, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import type { ProjectCommandSourceV1, ProjectExecutionInputV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { readProjectFiniteIngressRefusal, readProjectRuntimeRequesterRefusal, readProjectRuntimeCurrentnessRefusal, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { resolveProjectRequesterSecretEnvironment } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { readProjectFiniteIngressRefusal, readProjectRuntimeAdmissionRefusal, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
+import { resolveProjectRequesterSecretInputs } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
+import { startProjectSetupAutostartServices } from '@/workspaces/projectSetup/projectSetupAutostart';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
-import { prepareProjectSetup, readProjectActionApprovalSettings, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
-import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { prepareProjectSetup, type PreparedProjectSetupCommand, type PreparedProjectSetupPlan, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
 import { authorizePreparedProjectCommand, createProjectNativeInvocationCustody, executeProjectSetup, projectBaseEnvironment, publishProjectFiniteAdmission, type ProjectSetupExecutionInput, type ProjectSetupExecutionOutcome, type ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { readProjectExecutionInputs, resolveProjectNativeCommand } from '@/workspaces/projectSetup/projectNativeResolution';
 import { readProjectDefinitionFileBytes } from '@/workspaces/projectSetup/nativeDefinitionFiles';
+import { readLiteralCommandExecutedFiles, type LiteralCommandFileFactV1 } from '@/workspaces/projectSetup/literalCommandFiles';
 import { resolveProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
-import { validatePath } from '@/rpc/handlers/pathSecurity';
-import { buildProjectManagedServiceStartRequest, type ProjectManagedServiceSupervisionInput, type createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { validateWorkspacePath } from '@/rpc/handlers/pathSecurity';
+import { buildProjectManagedServiceStartRequest, type ProjectManagedServiceSupervisionInput, type ProjectManagedServiceHandle, type EnvironmentProjectManagedServiceHandle, type createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
+import type { DeploymentServiceExportV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { Disposable } from '@happier-dev/plugin-sdk';
+import type { ManagedServiceNativeLogReadV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
+import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogWatchV1 } from '@happier-dev/plugin-sdk/managed-services';
+import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
+import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
+import type { MachineNativeEffectKey } from './machineNativeEffectAdmission';
 import { discoverLocalServiceRunTargets } from './runTargets';
 import type { LocalServiceLauncherStartExecutionOutcome, LocalServiceLauncherStartResolution } from './start';
-import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceNativePrerequisiteV1Schema, LocalServiceEstablishmentFailureV1Schema,
+import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceNativePrerequisiteV1Schema, LocalServiceEstablishmentFailureV1Schema, LocalServiceStartFailureDetailsV1Schema,
     LocalServiceStartApprovalReviewV1Schema, type LocalServiceStartApprovalReviewV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { stopProjectManagedService, type RestartProjectManagedService } from '../actions/executor';
+import { PROJECT_SERVICE_RESTART_START_ROLE, stopProjectManagedService, type PrepareRestartProjectManagedService, type RestartProjectManagedService } from '../actions/executor';
 import { createProjectServiceDeclarationTargetIdV1, LocalServiceManagedServiceActionTargetV1Schema, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import { SessionTerminalViewTargetV1Schema } from '@happier-dev/protocol/terminal';
 import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspaceSyncPreparation';
 import type { ProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
-import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { workspaceAddressFromRefV1, projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { assertProjectReceivingPlacement } from '@/workspaces/execution/projectReceivingPlacement';
 import { isProjectNativeProcessUncertain, preserveUnconfirmedNativeProcess, type ProjectNativeAdapterLeaseV1, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
-import { ProjectNativeEnvironmentUncertainError } from '@/workspaces/environment/produceProjectNativeEnvironment';
+import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { ProjectNativeEffectCaptureForHost } from '@/plugins/runtime/invocation/services/exec';
-import { assertNativeComposeAvailable, createNativeComposeLifecycle, NativeComposePrerequisiteError } from './nativeComposeLifecycle';
+import { assertNativeComposeAvailable, createNativeComposeLifecycle, NativeComposePrerequisiteError, type NativeComposeObservationIo, type NativeComposeActivatedProject } from './nativeComposeLifecycle';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { logger } from '@/ui/logger';
+import { WorktreePortsUnavailableV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 
 type ActionContext = RuntimeActionExecuteArgs['context'];
 type CanonicalPoolRead = RuntimeActionExecuteArgs['executeCanonicalAction'];
+type AdmittedReview = Readonly<{
+    runtime: ProjectFiniteActionRuntime;
+    request: DaemonLocalServiceLauncherStartRequestV1 & Required<Pick<DaemonLocalServiceLauncherStartRequestV1, 'workspace' | 'declaration'>>;
+    ingress: RpcHandlerContext & Required<Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
+    context: NonNullable<ActionContext>;
+    originalEnvironment: Readonly<NodeJS.ProcessEnv>;
+    /** One Start invocation shares its selected files across remeasurements. */
+    dotenvPreparations?: Map<string, ProjectDotenvPreparation>;
+    runtimeEnvironments?: Map<string, Readonly<Record<string, string>>>;
+    /** The requester native operation that the containing setup or launch already holds. */
+    memberOperation?: MemberOperation;
+}>;
+type MemberOperation = Awaited<ReturnType<NonNullable<ProjectFiniteActionRuntime['nativeOperationRuntime']>['prepareNativeOperation']>>;
 type SupportedServiceCommand = Exclude<PreparedProjectSetupCommand, { kind: 'pluginNativeReference' }>;
-type SelectedDeclaration = Readonly<{ targetId: string; reviewedEffectDigest: string }>;
+type SelectedDeclaration = Readonly<{
+    targetId: string;
+    reviewedEffectDigest: string;
+    workspace: NonNullable<DaemonLocalServiceLauncherStartRequestV1['workspace']>;
+    declaration: ProjectServiceDeclarationRefV1;
+    runtime: ProjectFiniteActionRuntime;
+    source?: SourceReview;
+    localComposeReview?: Review;
+}>;
 type PluginRuntimeLease = Readonly<{
-    registry: Readonly<{ projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject'> }>;
+    registry: Readonly<{ projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject'> }>
+        & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'prepareServiceLaunchEnvironments'>>;
     release(): Promise<void>;
 }>;
 export type ProjectServiceDeclarationStarterInput = Readonly<{
@@ -51,6 +93,60 @@ export type ProjectServiceDeclarationStarterInput = Readonly<{
     resolveRuntime(ingress: RpcHandlerContext): Promise<ProjectFiniteActionRuntime | null>;
     acquirePluginRuntime(): Promise<PluginRuntimeLease>;
 }>;
+
+/** One already-activated project produces N observations, never N native starts. */
+export async function produceEnvironmentProjectServices(input: Readonly<{
+    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject'>;
+    serverId: string;
+    release: DeploymentSourceMaterializationV1;
+    appliedServiceExports?: readonly DeploymentServiceExportV1[];
+    specIdentity: string;
+    signal?: AbortSignal;
+    isCurrent(): boolean;
+    /** Cold first-use recovery; never supersedes a live producer observation. */
+    recovery?: true;
+    nativeEffects: Readonly<{ keys: readonly MachineNativeEffectKey[]; settleNative?: () => Promise<void> }>;
+    io: NativeComposeObservationIo;
+    project: Pick<NativeComposeActivatedProject, 'composeArgs' | 'services' | 'nativeIdsForService' | 'authorizeServiceObserver'> & Readonly<{
+        /** Cold observation cannot reconstruct the secret-bearing activation render. */
+        nativeFactsForService(composeService: string): ReturnType<NativeComposeActivatedProject['nativeFactsForService']> | undefined;
+    }>;
+}>): Promise<readonly EnvironmentProjectManagedServiceHandle[]> {
+    const handles: EnvironmentProjectManagedServiceHandle[] = [];
+    const nativeProject = input.nativeEffects.keys.find(key => key.kind === 'composeProject');
+    for (const composeService of input.project.services) {
+        input.signal?.throwIfAborted();
+        await input.release.assertCurrent();
+        const native = createNativeComposeLifecycle({ args: input.project.composeArgs, io: input.io,
+            retainLaunch: () => input.project.authorizeServiceObserver(),
+            engineId: nativeProject?.dockerEndpoint,
+            environment: { composeService, containerIds: input.project.nativeIdsForService(composeService), facts: input.project.nativeFactsForService(composeService) } });
+        const launch = input.project.authorizeServiceObserver();
+        let released: Promise<void> | undefined;
+        const releaseObservation = () => released ??= Promise.resolve().then(() => launch.release());
+        let transferred = false;
+        try {
+            native.bindLaunch(launch);
+            const handle = await input.owner.superviseProject({ kind: 'environment', serverId: input.serverId,
+                machineId: input.release.machineId, environmentId: input.release.environmentId,
+                environmentInstanceId: input.release.environmentInstanceId, deploymentId: input.release.deploymentId,
+                release: input.release, composeService, serviceId: `${input.release.environmentInstanceId}/${composeService}`,
+                appliedServiceExports: input.appliedServiceExports,
+                // A restore can replace containers within one deployment receipt.
+                // The supervisor must replace that observation, while an unchanged
+                // native member keeps its existing observer and service generation.
+                specIdentity: JSON.stringify([input.specIdentity, [...input.project.nativeIdsForService(composeService)].sort()]),
+                signal: input.signal, isCurrent: input.isCurrent, ...(input.recovery ? { recovery: true as const } : {}),
+                nativeEffects: input.nativeEffects, releaseObservation,
+                processSpec: { mode: { kind: 'native', builtinLifecycle: native.lifecycle } },
+            });
+            if (handle.kind !== 'environment') throw new Error('environment_service_witness_mismatch');
+            transferred = true;
+            handles.push(handle);
+        } finally { if (!transferred) await releaseObservation(); }
+    }
+    return handles;
+}
 
 type Review = Readonly<{
     kind: 'target';
@@ -87,27 +183,36 @@ type SourceReview = Readonly<{
     reviewedEffectDigest: string;
 }>;
 class ServiceStartRefusal extends Error {
-    constructor(readonly code: string, readonly review?: Readonly<{ reviewedEffect: JsonValue; reviewedEffectDigest: string }>) { super(code); }
+    constructor(readonly code: string, readonly review?: Readonly<{ reviewedEffect: JsonValue; reviewedEffectDigest: string }>,
+        readonly childFailure?: ActionExecuteFailure) { super(code); }
 }
 const digest = (value: unknown) => createHash('sha256').update(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(value))).digest('hex');
 const codeOf = (error: unknown) => error instanceof ServiceStartRefusal ? error.code
     : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_service_start_unavailable';
-const refusal = (error: unknown): Extract<LocalServiceLauncherStartResolution<SelectedDeclaration>, { ok: false }> => {
-    const details = isPluginError(error) && error.details && typeof error.details === 'object'
-        && !Array.isArray(error.details) ? error.details : undefined;
-    const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(isPluginError(error) && error.code === 'native_tool_unavailable'
-        && details && 'prerequisite' in details ? details.prerequisite : undefined);
-    const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(isPluginError(error)
-        && error.code === 'plugin_managed_service_establishment_failed'
-        && details && 'establishmentFailure' in details ? details.establishmentFailure : undefined);
-    return { ok: false, reasonCode: codeOf(error), ...(error instanceof ServiceStartRefusal && error.review ? error.review : {}),
+const refusal = (error: unknown, nativeCompose = false): Extract<LocalServiceLauncherStartResolution<SelectedDeclaration>, { ok: false }> => {
+    const childFailure = error instanceof ServiceStartRefusal ? error.childFailure : undefined;
+    const details = readRecord(childFailure?.details ?? (isPluginError(error) ? error.details : undefined));
+    const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(childFailure || (isPluginError(error) && error.code === 'native_tool_unavailable')
+        ? details.prerequisite : undefined);
+    const runtimeFailure = WorktreePortsUnavailableV1Schema.safeParse(error && typeof error === 'object' && 'runtimeFailure' in error ? error.runtimeFailure : undefined);
+    const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(runtimeFailure.success
+        ? { cause: 'runtime_unavailable', reason: runtimeFailure.data.reason,
+            ...(runtimeFailure.data.causeCode ? { causeCode: runtimeFailure.data.causeCode } : {}) }
+        : childFailure || (isPluginError(error) && error.code === 'plugin_managed_service_establishment_failed')
+            ? details.establishmentFailure : undefined);
+    const reasonCode = !childFailure && failure.success && failure.data.cause === 'port_in_use'
+        ? (nativeCompose ? 'deployment_port_in_use' : 'project_service_start_unavailable') : codeOf(error);
+    return { ok: false, reasonCode,
+        failureCause: childFailure?.failureCause ?? projectActionFailureCauseV1(error, 'service.launch.supervision', { allowUnknownErrorCode: true }),
+        ...(error instanceof ServiceStartRefusal && error.review ? error.review : {}),
         ...(failure.success ? { establishmentFailure: failure.data } : {}),
         ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}) };
 };
-function literalServiceCommand(source: Extract<ProjectCommandSourceV1, { kind: 'command' }>, root: string, os: string): Extract<SupportedServiceCommand, { kind: 'literal' }> {
+async function literalServiceCommand(source: Extract<ProjectCommandSourceV1, { kind: 'command' }>, root: string, os: string): Promise<Extract<SupportedServiceCommand, { kind: 'literal' }>> {
     if (source.platforms && !source.platforms.some(platform => platform === os)) throw new ServiceStartRefusal('project_service_platform_unsupported');
     if (source.command.includes('\0')) throw new ServiceStartRefusal('project_command_invalid');
-    const cwd = validatePath((source.cwd ?? '.').replaceAll('\\', '/'), root);
+    // The current workspace source answers for a member-private checkout.
+    const cwd = await validateWorkspacePath((source.cwd ?? '.').replaceAll('\\', '/'), root);
     if (!cwd.valid || !cwd.resolvedPath) throw new ServiceStartRefusal('outside_root');
     return { kind: 'literal', source, cwd: cwd.resolvedPath };
 }
@@ -115,17 +220,35 @@ function literalServiceCommand(source: Extract<ProjectCommandSourceV1, { kind: '
 /** Effect dependency of the canonical, approved launcher Action; not an alternate dispatcher. */
 export function createProjectServiceDeclarationStarter(input: ProjectServiceDeclarationStarterInput) {
     const platformFor = (runtime: ProjectFiniteActionRuntime) => ({ os: (runtime.platform ?? process.platform) === 'win32' ? 'windows' : runtime.platform ?? process.platform, arch: runtime.arch ?? process.arch });
+    /** A Separate-users requester's setup and Service run as its member user: each holds one
+     * requester native operation, released only after its own process custody settles. */
+    async function prepareMemberOperation(runtime: ProjectFiniteActionRuntime, ingress: RpcHandlerContext, signal: AbortSignal): Promise<MemberOperation | undefined> {
+        if (!isProjectCheckoutReadAsMember(runtime)) return undefined;
+        const requesterIdentity = runtime.requesterIdentity;
+        if (requesterIdentity?.kind !== 'isolated' || !runtime.nativeOperationRuntime) throw new ServiceStartRefusal('agent_isolation_unavailable');
+        const material = Object.freeze({ materializationKey: randomUUID(), environment: Object.freeze({}), selectedMaterials: Object.freeze([]) });
+        return await runtime.nativeOperationRuntime.prepareNativeOperation({ requesterIdentity, ingress, signal, readMaterial: () => material });
+    }
+    /** Runs an admitted setup or launch under its member operation: execution custody plus the checkout reads it makes. */
+    function withMemberExecution<T>(reviewed: Review, inputs: AdmittedReview, signal: AbortSignal, member: MemberOperation,
+        execute: (custody: Pick<ProjectSetupExecutionInput, 'agentIsolation' | 'requesterIdentity' | 'nativeExecutionIdentity'>) => Promise<T>): Promise<T> {
+        const custody = { agentIsolation: member.agentIsolation, requesterIdentity: reviewed.runtime.requesterIdentity,
+            ...(member.memberIdentity ? { nativeExecutionIdentity: member.memberIdentity } : {}) };
+        return withProjectMemberWorkspaceSource({ runtime: reviewed.runtime, ingress: inputs.ingress, context: { ...inputs.context, signal },
+            workspace: workspaceAddressFromRefV1(reviewed.plan.workspace), accepted: reviewed.plan.workspace, native: member,
+            read: () => execute(custody) });
+    }
     async function readPlacement(runtime: ProjectFiniteActionRuntime, request: DaemonLocalServiceLauncherStartRequestV1,
         ingress: RpcHandlerContext, context: ActionContext, workspaceRefId: string,
-        assertCurrent: () => Promise<void>,
+        assertNotCancelled: () => void,
         phase: <T>(name: string, read: () => T | Promise<T>) => Promise<T>) {
         const config = await phase('placement_context', () => runtime.resolveWorkspaceExecutionConfig(context, ingress, 'localServices.launcher.start'));
-        await assertCurrent();
+        assertNotCancelled();
         if (!config?.getService || !request.declaration) throw new ServiceStartRefusal('project_service_placement_unavailable');
         const selection = request.declaration.selection;
         const placement = await phase('placement_read', () => config.getService!({ workspace: { serverId: runtime.serverId, refId: workspaceRefId },
             serviceName: selection.kind === 'manifest' ? selection.name : request.targetId }));
-        await assertCurrent();
+        assertNotCancelled();
         if (placement.status !== 'ready') throw new ServiceStartRefusal(`project_service_placement_${placement.status}`);
         return placement;
     }
@@ -135,10 +258,31 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         if (resolved.status === 'refused') throw new ServiceStartRefusal(resolved.reason);
         return { placement, choice: resolved.choice };
     }
-    async function review(nativeInvocations: Set<ProjectNativeEffectCaptureForHost>, request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext,
+    async function admitRequest(request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext): Promise<AdmittedReview> {
+        if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) throw new ServiceStartRefusal('machine_admission_required');
+        if (!context) throw new ServiceStartRefusal('project_service_action_context_unavailable');
+        if (!request.workspace || !request.declaration) throw new ServiceStartRefusal('launcher_start_declaration_unavailable');
+        const constrained = readProjectFiniteIngressRefusal(ingress);
+        if (constrained) throw new ServiceStartRefusal(constrained.errorCode);
+        const runtime = await input.resolveRuntime(ingress);
+        if (!runtime) throw new ServiceStartRefusal('project_service_runtime_unavailable');
+        const admission = ingress.machineAdmission;
+        if (admission.machineId !== runtime.machineId || request.machineId !== runtime.machineId
+            || !await isServerProfileHomeIdentity(runtime.serverId, request.workspace.serverId)
+            || context.serverId && context.serverId !== runtime.serverId
+                && context.serverId !== request.workspace.serverId) throw new ServiceStartRefusal('target_mismatch');
+        const signal = context.signal ? AbortSignal.any([ingress.signal, context.signal]) : ingress.signal;
+        if (!runtime.isCurrent) throw new ServiceStartRefusal('project_requester_credentials_unavailable');
+        const refusal = await readProjectRuntimeAdmissionRefusal(runtime, { ...ingress, signal });
+        if (refusal) throw new ServiceStartRefusal(refusal.errorCode);
+        return { runtime, originalEnvironment: Object.freeze({ ...(runtime.hostEnvironment ?? process.env) }),
+            request: { ...request, workspace: request.workspace, declaration: request.declaration },
+            ingress: { ...ingress, machineAdmission: admission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
+    }
+    async function review(nativeInvocations: Set<ProjectNativeEffectCaptureForHost>, { runtime: authorityRuntime, request, ingress, context, dotenvPreparations, runtimeEnvironments, originalEnvironment, memberOperation }: AdmittedReview,
         afterCopy = false, executeCanonicalAction?: CanonicalPoolRead,
         nativeCustody?: Pick<ReturnType<typeof createProjectNativeInvocationCustody>, 'retain'>,
-        approvalPreparation = false, copiedSource?: SourceReview): Promise<Review | SourceReview> {
+        approvalPreparation = false, copiedSource?: SourceReview, admittedLaunch = false): Promise<Review | SourceReview> {
         const phase = async <T>(name: string, read: () => T | Promise<T>): Promise<T> => {
             const startedAt = performance.now();
             let status: 'completed' | 'failed' = 'failed';
@@ -147,73 +291,53 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 requestId: context?.actionRequestId, machineId: request.machineId, targetId: request.targetId,
                 afterCopy, approvalPreparation, durationMs: Math.round(performance.now() - startedAt) }); }
         };
-        if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) throw new ServiceStartRefusal('machine_admission_required');
-        if (!context) throw new ServiceStartRefusal('project_service_action_context_unavailable');
-        if (!request.workspace || !request.declaration) throw new ServiceStartRefusal('launcher_start_declaration_unavailable');
         const approval = context.nativeServiceStartApproval;
         if (approval && !sameStrictJsonValue(approval.request, request)) throw new ServiceStartRefusal('project_service_effect_changed');
-        const constrained = readProjectFiniteIngressRefusal(ingress);
-        if (constrained) throw new ServiceStartRefusal(constrained.errorCode);
-        const authorityRuntime = await phase('runtime', () => input.resolveRuntime(ingress));
-        if (!authorityRuntime) throw new ServiceStartRefusal('project_service_runtime_unavailable');
         const runtime = { ...authorityRuntime, serverId: request.workspace.serverId };
         const admission = ingress.machineAdmission;
-        if (admission.machineId !== runtime.machineId || request.machineId !== runtime.machineId
-            || !await phase('home_identity', () => isServerProfileHomeIdentity(authorityRuntime.serverId, request.workspace!.serverId))
-            || context.serverId && context.serverId !== authorityRuntime.serverId
-                && context.serverId !== request.workspace.serverId) throw new ServiceStartRefusal('target_mismatch');
-        const requesterRefusal = await phase('requester', () => readProjectRuntimeRequesterRefusal(authorityRuntime, ingress));
-        if (requesterRefusal) throw new ServiceStartRefusal(requesterRefusal.errorCode);
         const signal = context.signal ? AbortSignal.any([ingress.signal, context.signal]) : ingress.signal;
-        const assertCurrent = async (freshAdmission = false) => {
+        const assertNotCancelled = () => {
             if (signal.aborted) throw new ServiceStartRefusal('cancelled');
-            if (!runtime.isCurrent) throw new ServiceStartRefusal('project_requester_credentials_unavailable');
-            const requester = await phase('requester_currentness_before', () => readProjectRuntimeCurrentnessRefusal(runtime, signal));
-            if (requester) throw new ServiceStartRefusal(requester.errorCode);
-            // These independent reads authorize no effects. Keep requester
-            // currentness around both, and wait for both before using any data.
-            const [admitted, eligibility] = await Promise.all([
-                freshAdmission ? phase('machine_admission', () => ingress.verifyMachineAdmissionCurrent!()) : true,
-                phase('service_eligibility', () => runtime.workerAdmission.observeServiceEligibility(undefined, { includeLoad: false })),
-            ]);
-            if (!admitted) throw new ServiceStartRefusal('machine_admission_changed');
-            if (!eligibility.eligible) throw new ServiceStartRefusal(eligibility.reason ?? 'project_service_admission_unavailable');
-            const fresh = await phase('requester_currentness_after', () => readProjectRuntimeCurrentnessRefusal(runtime, signal));
-            if (fresh) throw new ServiceStartRefusal(fresh.errorCode);
         };
-        // Fresh authority brackets each review. Intermediate passive reads keep
-        // local requester custody, cancellation and service eligibility checks.
-        await assertCurrent(true);
+        // Admission belongs to the request. Effect reviews retain local cancellation;
+        // each Home call and the native resource owner enforce their own boundary.
+        assertNotCancelled();
         let association = await phase('source_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: request.workspace!, ...projectRuntimeAccountRowsInput(runtime),
             serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
-        await assertCurrent();
+        assertNotCancelled();
         if (request.declaration.workspaceRefId !== association.workspace.id || request.workspaceId && request.workspaceId !== association.workspace.id) throw new ServiceStartRefusal('wrong_workspace');
         const sourceAssociation = association;
         const assertPlacement = async (choice: Extract<ProjectServiceStartChoice, { status: 'resolved' }>['choice']) => {
             await assertProjectReceivingPlacement({ choice, sourceMachineId: sourceAssociation.workspace.machineId,
                 receivingMachineId: runtime.machineId, ...(executeCanonicalAction ? { readPool: async poolId => {
-                    await assertCurrent();
+                    assertNotCancelled();
                     const result = await executeCanonicalAction('machines.pools.get', { poolId });
-                    await assertCurrent();
+                    assertNotCancelled();
                     return result;
                 } } : {}) });
         };
+        // A Separate-users requester's local checkout is private to its member user: every
+        // checkout read of this review goes through the one member workspace source owner.
+        const reviewAccepted = async (): Promise<Review | SourceReview> => {
         let worker: SourceReview | undefined;
+        let localDefinition: Awaited<ReturnType<typeof readProjectEffectiveDefinition>> | undefined;
         if (association.workspace.machineId !== runtime.machineId) {
             if (!runtime.inspectSourceProjectManifest) throw new ServiceStartRefusal('project_source_declaration_unavailable');
             // These are independent passive reads. Placement stays current;
             // portability comes from SOURCE, never destination-authored policy.
             const [snapshot, sourcePlacement] = await Promise.all([
-                // After this invocation's clean copy, TARGET bytes must match
-                // its approved SOURCE basis. Re-fetching SOURCE cannot establish
+                // Retain this request's one SOURCE review. TARGET bytes after
+                // copy must match that basis; a later SOURCE read cannot prove
                 // the bytes that the destination will actually execute.
-                afterCopy && copiedSource ? copiedSource.snapshot
-                    : phase('source_manifest', () => runtime.inspectSourceProjectManifest!({ source: sourceAssociation.workspace, signal })),
-                phase('source_placement', () => readPlacement(runtime, request, ingress, context, sourceAssociation.workspace.id, assertCurrent, phase)),
+                copiedSource ? copiedSource.snapshot
+                    : phase('source_manifest', () => runtime.inspectSourceProjectManifest!({ source: sourceAssociation.workspace, signal,
+                        ...(request.declaration!.selection.kind === 'manifest'
+                            ? { command: { usage: 'service', name: request.declaration!.selection.name } } : {}) })),
+                phase('source_placement', () => readPlacement(runtime, request, ingress, context, sourceAssociation.workspace.id, assertNotCancelled, phase)),
             ]);
-            await assertCurrent();
+            assertNotCancelled();
             if (snapshot.document?.status === 'invalid') throw new ServiceStartRefusal('invalid_manifest');
-            const manifest = snapshot.document?.manifest;
+            const manifest = snapshot.effectiveDefinition?.effectiveManifest ?? snapshot.document?.manifest;
             const selection = request.declaration.selection;
             const service = selection.kind === 'manifest' ? manifest?.services?.[selection.name] : undefined;
             if (selection.kind === 'manifest' && !service) throw new ServiceStartRefusal('project_service_not_found');
@@ -223,14 +347,14 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             if (!manifest || !service) throw new ServiceStartRefusal('project_service_not_found');
             const eligibility = await phase('source_memory_eligibility', () => runtime.workerAdmission.observeServiceEligibility(manifest?.workspace?.memoryDemand, { includeLoad: false }));
             if (!eligibility.eligible) throw new ServiceStartRefusal(eligibility.reason ?? 'project_service_admission_unavailable');
-            await assertCurrent();
+            assertNotCancelled();
             if (!runtime.resolveWorkerTarget || !runtime.prepareDequeue) throw new ServiceStartRefusal('workspace_sync_source_unavailable');
             const basis = await phase('worker_target', () => runtime.resolveWorkerTarget!({ source: association.workspace, signal }));
-            await assertCurrent();
+            assertNotCancelled();
             if (basis.target.machineId !== runtime.machineId || digest(workspaceAddressFromRefV1(basis.source)) !== digest(workspaceAddressFromRefV1(association.workspace))
                 || basis.source.projectKey !== association.workspace.projectKey
                 || basis.target.projectKey !== association.workspace.projectKey) throw new ServiceStartRefusal('project_workspace_changed');
-            const literalHost = service.source.kind === 'command' && (!manifest.environment || manifest.environment.kind === 'host');
+            const literalHost = service.source.kind === 'command' && (!manifest.toolchain || manifest.toolchain.kind === 'host');
             const executionFiles = new Map<string, string>();
             if (service.source.kind !== 'command') {
                 const command = snapshot.commands?.find(entry => entry.usage === 'service'
@@ -238,19 +362,24 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (!command?.executionInputs?.length) throw new ServiceStartRefusal('project_source_declaration_unavailable');
                 for (const fact of command.executionInputs) executionFiles.set(fact.file, fact.hash);
             }
-            if (manifest.environment && manifest.environment.kind !== 'host') {
-                if (!snapshot.environmentExecutionInputs?.length) throw new ServiceStartRefusal('project_source_declaration_unavailable');
-                for (const fact of snapshot.environmentExecutionInputs) executionFiles.set(fact.file, fact.hash);
+            if (manifest.toolchain && manifest.toolchain.kind !== 'host') {
+                if (!snapshot.toolchainExecutionInputs?.length) throw new ServiceStartRefusal('project_source_declaration_unavailable');
+                for (const fact of snapshot.toolchainExecutionInputs) executionFiles.set(fact.file, fact.hash);
+            }
+            if (literalHost) {
+                // SOURCE read the non-ignored scripts the command runs; the copy must carry these bytes.
+                if (!snapshot.commandExecutedFiles) throw new ServiceStartRefusal('project_source_declaration_unavailable');
+                for (const fact of snapshot.commandExecutedFiles) executionFiles.set(fact.file, fact.hash);
             }
             const executionInputs = [...executionFiles].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([file, hash]) => ({ file, hash }));
             const serviceEffect = literalHost && service.source.kind === 'command'
-                ? { command: literalServiceCommand(service.source, basis.target.rootPath, platformFor(runtime).os),
-                    environment: { kind: 'host' }, configEnvironment: runtime.configEnvironment ?? {}, platform: platformFor(runtime) }
+                ? { command: await literalServiceCommand(service.source, basis.target.rootPath, platformFor(runtime).os),
+                    toolchain: { kind: 'host' }, configEnvironment: runtime.configEnvironment ?? {}, platform: platformFor(runtime) }
                 : undefined;
             const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: 'service', declaration: request.declaration,
                 source: { ...workspaceAddressFromRefV1(association.workspace), projectKey: association.workspace.projectKey },
                 target: { ...workspaceAddressFromRefV1(basis.target), projectKey: basis.target.projectKey }, manifest, fileBasis: snapshot.basis, serviceEffect,
-                ...(!literalHost ? { executionInputs } : {}),
+                ...(!literalHost || executionInputs.length ? { executionInputs } : {}),
                 route: basis.relationships.map(({ relationshipId, controllerMachineId, alphaWorkspaceRefId, betaWorkspaceRefId }) => ({ relationshipId, controllerMachineId, alphaWorkspaceRefId, betaWorkspaceRefId })),
                 placement: placement.placement, choice, configEnvironment: runtime.configEnvironment ?? {}, platform: platformFor(runtime) });
             worker = { kind: 'source', runtime, basis, snapshot, manifest, choice, signal, reviewedEffect, reviewedEffectDigest: digest(reviewedEffect),
@@ -259,7 +388,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             // The ordinary launcher can review a literal SOURCE effect before transfer.
             // Durable approval additionally requires the actual target's preparation facts.
             if (!afterCopy && literalHost && !approval) {
-                await assertCurrent(true);
+                assertNotCancelled();
                 return worker;
             }
             // Native command/toolchain review needs the actual destination's installed
@@ -267,42 +396,75 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             // neither native evaluation nor Service launch happens during this review.
             if (!afterCopy && !approval) {
                 await phase('clean_preparation', () => runtime.prepareDequeue!({ workspace: basis.source, choice, basis, signal }));
-                await assertCurrent();
+                assertNotCancelled();
             }
             association = await phase('target_workspace', () => resolveProjectSetupAcceptedWorkspace({ address: { serverId: basis.target.serverId, machineId: basis.target.machineId,
                 workspaceId: basis.target.id, rootPath: basis.target.rootPath }, ...projectRuntimeAccountRowsInput(runtime),
                 serverId: runtime.serverId, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
-            await assertCurrent();
+            assertNotCancelled();
             const copiedInputs = await phase('copied_inputs', () => readProjectExecutionInputs(association.workspace.rootPath, executionInputs.map(fact => fact.file)));
-            await assertCurrent();
+            assertNotCancelled();
             if (!copiedInputs || digest(copiedInputs) !== digest(executionInputs)) throw new ServiceStartRefusal('project_service_effect_changed');
         } else {
-            const currentTargets = await phase('local_declarations', () => discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [association.workspace] }));
-            await assertCurrent();
-            if (!currentTargets.some(target => 'declaration' in target && target.id === request.targetId && digest(target.declaration) === digest(request.declaration))) throw new ServiceStartRefusal('launcher_target_unknown');
+            const selectedDefinition = await phase('local_manifest', () => readProjectEffectiveDefinition({ root: association.workspace.rootPath,
+                account: projectRuntimeAccountRowsInput(runtime), project: association.project,
+                serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal }));
+            localDefinition = selectedDefinition;
+            const currentTargets = await phase('local_declarations', () => discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [association.workspace],
+                effectiveDefinitions: new Map([[association.workspace, selectedDefinition.effectiveDefinition]]) }));
+            assertNotCancelled();
+            if (!currentTargets.targets.some(target => 'declaration' in target && target.id === request.targetId && digest(target.declaration) === digest(request.declaration))) throw new ServiceStartRefusal('launcher_target_unknown');
         }
-        const secretEnvironment = await phase('requester_environment', () => resolveProjectRequesterSecretEnvironment(runtime, undefined, signal));
+        const definition = localDefinition ?? await phase('local_manifest', () => readProjectEffectiveDefinition({ root: association.workspace.rootPath,
+            account: projectRuntimeAccountRowsInput(runtime), project: association.project,
+            serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal,
+            ...(worker ? { repositorySnapshot: worker.snapshot } : {}) }));
+        const manifest = worker?.manifest ?? definition.effectiveDefinition.effectiveManifest;
+        const { environmentBindings, secretEnvironment } = await phase('requester_environment', () => resolveProjectRequesterSecretInputs(runtime, {
+            project: sourceAssociation.project, requirements: manifest?.environmentVariables ?? [],
+        }, signal));
         if (approval && !sameStrictJsonValue(approval.target, workspaceAddressFromRefV1(association.workspace))) {
             throw new ServiceStartRefusal('project_service_effect_changed');
         }
+        const dotenvKey = JSON.stringify([association.workspace.machineId, association.workspace.rootPath]);
+        let dotenvPreparation = dotenvPreparations?.get(dotenvKey);
+        if (!dotenvPreparation) {
+            dotenvPreparation = createProjectRuntimeDotenvPreparation({ runtime, ingress, workspace: association.workspace,
+                context, originalEnvironment });
+            dotenvPreparations?.set(dotenvKey, dotenvPreparation);
+        }
+        const selection = request.declaration.selection;
+        let runtimeEnvironment = admittedLaunch ? runtimeEnvironments?.get(dotenvKey) : undefined;
+        if (admittedLaunch && runtimeEnvironment === undefined) {
+            const runtimeBindings = await prepareProjectWorktreeRuntime({ workspace: association.workspace, manifest,
+                ...(selection.kind === 'manifest' ? { serviceName: selection.name } : {}), signal });
+            if (runtimeBindings.kind !== 'ready') throw Object.assign(new Error(runtimeBindings.code), {
+                code: runtimeBindings.code, runtimeFailure: runtimeBindings });
+            runtimeEnvironment = runtimeBindings.runtimeEnvironment;
+            runtimeEnvironments?.set(dotenvKey, runtimeEnvironment);
+        }
         const preparation: ProjectSetupPreparationInput = { workspace: association.workspace, projectAssociation: association,
+            acceptedSetup: definition.acceptedSetup,
+            ...(runtimeEnvironment ? { runtimeEnvironment } : {}),
+            requesterIdentity: runtime.requesterIdentity,
             approvalContext: context,
             requester: { ...projectRuntimeAccountRowsInput(runtime), serverHttpBaseUrl: runtime.serverHttpBaseUrl }, purpose: 'setup',
             platform: platformFor(runtime),
             nativeIo: runtime.nativeIo, signal,
-            ...(approval?.setup?.required ? { effectDecision: { authority: 'present_user' as const,
+            dotenvPreparation,
+            originalEnvironment,
+            ...(approval?.setup?.required ? { effectDecision: {
                 project: approval.setup.project, reviewedEffectDigest: approval.setup.reviewedEffectDigest } } : {}),
             retainNativeInvocation: production => nativeCustody ? nativeCustody.retain(production) : nativeInvocations.add(production),
             ...(runtime.successHomeDir ? { successHomeDir: runtime.successHomeDir } : {}),
+            ...(environmentBindings ? { environmentBindings } : {}),
             ...(secretEnvironment ? { secretEnvironment } : {}),
             ...(runtime.configEnvironment ? { configEnvironment: runtime.configEnvironment } : {}),
             ...(runtime.plugins ? { plugins: runtime.plugins } : {}),
         };
-        // Preparation may produce a selected native environment. Keep its fresh
-        // authority fence even though the surrounding reads are passive.
-        await assertCurrent(true);
+        assertNotCancelled();
         const prepared = await phase('setup_review', () => prepareProjectSetup(preparation));
-        await assertCurrent();
+        assertNotCancelled();
         if (prepared.kind === 'refused') throw new ServiceStartRefusal(prepared.code);
         const plan = prepared.plan;
         if (approval?.setup && (approval.setup.reviewedEffectDigest !== plan.reviewedEffectDigest
@@ -311,19 +473,17 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         }
         const eligibility = await phase('target_memory_eligibility', () => runtime.workerAdmission.observeServiceEligibility(plan.manifest?.workspace?.memoryDemand, { includeLoad: false }));
         if (!eligibility.eligible) throw new ServiceStartRefusal(eligibility.reason ?? 'project_service_admission_unavailable');
-        await assertCurrent();
+        assertNotCancelled();
         if (worker && (digest(plan.fileBasis) !== digest(worker.snapshot.basis) || digest(plan.manifest) !== digest(worker.manifest))) throw new ServiceStartRefusal('project_service_effect_changed');
-        const selection = request.declaration.selection;
         const service = selection.kind === 'manifest' ? plan.manifest?.services?.[selection.name] : undefined;
         const source: ProjectCommandSourceV1 | undefined = selection.kind === 'native' ? selection.source : service?.source;
         if (!source) throw new ServiceStartRefusal('project_service_not_found');
         const { placement, choice } = await phase('target_placement', async () => readChoice(
-            await readPlacement(runtime, request, ingress, context, sourceAssociation.workspace.id, assertCurrent, phase), request, service));
+            await readPlacement(runtime, request, ingress, context, sourceAssociation.workspace.id, assertNotCancelled, phase), request, service));
         if (worker && digest({ placement: placement.placement, choice }) !== worker.placementEffectDigest) throw new ServiceStartRefusal('project_service_effect_changed');
         await phase('target_receiving_placement', () => assertPlacement(choice));
         if (prepared.kind === 'pendingApproval' && !approvalPreparation && (!worker || !worker.serviceEffectDigest)) {
-            // This refusal discloses a review, so it is also a result boundary.
-            await assertCurrent(true);
+            assertNotCancelled();
             throw new ServiceStartRefusal(prepared.code, {
                 reviewedEffect: projectNativeJsonValueForTransport(prepared.plan.reviewedEffect), reviewedEffectDigest: prepared.plan.reviewedEffectDigest,
             });
@@ -332,14 +492,18 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         let nativeLifecycleLease: ProjectNativeAdapterLeaseV1 | undefined;
         let builtinNative: Review['builtinNative'];
         let releaseNativeLifecycle: Review['releaseNativeLifecycle'];
-        let processMode: Review['processMode'] = service?.port
-            ? { kind: 'managedSpawn', port: service.port, endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } }
+        const assignedPort = service?.runtime && (service.runtime.primary || service.runtime.portSlot !== undefined)
+            ? Number(projectBaseEnvironment({ hostEnvironment: runtime.hostEnvironment }, plan).PORT) : undefined;
+        const servicePort = assignedPort !== undefined && Number.isInteger(assignedPort) && assignedPort > 0 && assignedPort <= 65_535
+            ? assignedPort : service?.port;
+        let processMode: Review['processMode'] = servicePort
+            ? { kind: 'managedSpawn', port: servicePort, onPortCollision: 'fail', endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } }
             : { kind: 'managedSpawn', endpointNone: true,
                 endpointDetection: { kind: 'detectAfterLaunch', minimumConfidence: 'high' } };
         if (source.kind === 'command') {
-            command = literalServiceCommand(source, association.workspace.rootPath, preparation.platform.os);
+            command = await literalServiceCommand(source, association.workspace.rootPath, preparation.platform.os);
         } else {
-            await assertCurrent(true);
+            assertNotCancelled();
             let production: ProjectNativeAdapterProductionV1 | undefined;
             if (source.kind === 'pluginNative') {
                 if (!runtime.plugins) throw new ServiceStartRefusal('native_service_instance_unavailable');
@@ -347,7 +511,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (selected.kind === 'refused') throw new ServiceStartRefusal(selected.code);
                 nativeLifecycleLease = selected.lease;
                 const acquired = selected.lease.acquireProduction({ root: association.workspace.rootPath,
-                    environment: preparation.configEnvironment, signal });
+                    environment: projectBaseEnvironment({ hostEnvironment: runtime.hostEnvironment }, plan), signal });
                 if (acquired.kind !== 'ready') throw new ServiceStartRefusal(acquired.code);
                 production = acquired.production;
                 preparation.retainNativeInvocation!(production);
@@ -355,7 +519,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             const resolved = await phase('native_command', () => resolveProjectNativeCommand({ root: association.workspace.rootPath, source, usage: 'service', io: runtime.nativeIo, signal,
                 serviceScope: digest({ serverId: runtime.serverId, accountId: admission.actorAccountId }),
                 ...(production ? { plugin: { lease: production } } : {}) }));
-            await assertCurrent(true);
+            assertNotCancelled();
             if (resolved.kind === 'refused') {
                 if (source.kind === 'native' && source.tool === 'compose' && resolved.code === 'native_tool_unavailable') {
                     throw new NativeComposePrerequisiteError('not_installed');
@@ -367,12 +531,15 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (source.tool === 'compose') {
                     // A toolchain may select a different Docker endpoint. Its
                     // engine prerequisite belongs to the final produced environment.
-                    if (plan.environment.kind === 'host'
+                    if (!(admittedLaunch && prepared.kind === 'notRequired' && !worker && !isProjectCheckoutReadAsMember(runtime))
+                        && plan.toolchain.kind === 'host'
                         && !plan.manifest?.environmentVariables?.some(requirement => requirement.kind !== 'config')) {
                         await phase('native_prerequisite', () => assertNativeComposeAvailable({ io: runtime.environmentIo, command: resolved.command,
                             prefix: resolved.args.slice(0, resolved.args.length - resolved.reviewInvocation.args.length), cwd: resolved.cwd,
-                            env: { ...projectBaseEnvironment({ hostEnvironment: runtime.hostEnvironment }, plan), ...resolved.environmentOverlay }, signal }));
-                        await assertCurrent();
+                            env: composeProjectLaunchEnvironment({ originalEnvironment: plan.preparedLaunchInput.environment,
+                                requirements: plan.manifest?.environmentVariables ?? [], invocationEnvironment: resolved.environmentOverlay,
+                                platform: runtime.platform }).environment, signal }));
+                        assertNotCancelled();
                     }
                     builtinNative = createNativeComposeLifecycle({ args: resolved.reviewInvocation.args, io: runtime.environmentIo });
                     processMode = { kind: 'native', builtinLifecycle: builtinNative.lifecycle };
@@ -387,7 +554,8 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 command = { kind: 'pluginNative', source, resolution: resolved.command, lease: production };
                 const instance = resolved.command.nativeInstance;
                 if (instance) {
-                const lifecycleInput = { root: association.workspace.rootPath, environment: preparation.configEnvironment };
+                const lifecycleInput = { root: association.workspace.rootPath,
+                    environment: projectBaseEnvironment({ hostEnvironment: runtime.hostEnvironment }, plan) };
                 const captured = nativeLifecycleLease.captureNativeServiceLifecycle(instance, lifecycleInput);
                 if (captured.kind !== 'ready') throw new ServiceStartRefusal(captured.code);
                 releaseNativeLifecycle = captured.release;
@@ -402,12 +570,29 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     if (recovery.kind !== 'ready') throw new ServiceStartRefusal(recovery.code);
                     return recovery;
                 };
+                function logs(candidate: ManagedServiceNativeInstanceV1, options: ManagedServiceNativeLogReadV1): Promise<ManagedServiceNativeLogResultV1>;
+                function logs(candidate: ManagedServiceNativeInstanceV1, options: ManagedServiceNativeLogWatchV1): Promise<Disposable>;
+                async function logs(candidate: ManagedServiceNativeInstanceV1,
+                    options: ManagedServiceNativeLogReadV1 | ManagedServiceNativeLogWatchV1): Promise<ManagedServiceNativeLogResultV1 | Disposable> {
+                    const current = await resolveCurrentLifecycle();
+                    if (options.kind === 'read' || !current.lifecycle.logs) {
+                        try {
+                            if (options.kind === 'read') return await current.lifecycle.logs?.(candidate, options)
+                                ?? { kind: 'unavailable', reason: 'unsupported' };
+                            options.emit({ kind: 'unavailable', reason: 'unsupported' });
+                            return { dispose() {} };
+                        } finally { await current.release(); }
+                    }
+                    try {
+                        const subscription = await current.lifecycle.logs(candidate, options);
+                        return { async dispose() {
+                            try { await subscription.dispose(); }
+                            finally { await current.release(); }
+                        } };
+                    } catch (error) { await current.release(); throw error; }
+                }
                 processMode = { kind: 'native', instance, lifecycle: {
-                    async logs(candidate, options) {
-                        const current = await resolveCurrentLifecycle();
-                        try { return await current.lifecycle.logs?.(candidate, options) ?? ''; }
-                        finally { await current.release(); }
-                    },
+                    logs,
                     async inspect(candidate, options) {
                         const current = await resolveCurrentLifecycle();
                         try { return await current.lifecycle.inspect(candidate, options); }
@@ -417,8 +602,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         if (admittedLease.isCurrent()) return captured.lifecycle.stop(candidate, options);
                         let current: Awaited<ReturnType<typeof resolveCurrentLifecycle>>;
                         try { current = await resolveCurrentLifecycle(); }
-                        catch {
+                        catch (error) {
                             // The retired capture retains only exact-resource Stop, never inspection.
+                            recordFailureCause(error, 'service.lifecycle.current');
                             return captured.lifecycle.stop(candidate, options);
                         }
                         // Recovery observes the incumbent resource before replacement/control retry.
@@ -427,15 +613,27 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                             if (observation.phase === 'stopped') return { status: 'stopped' };
                             if (observation.phase !== 'running') return { status: 'termination_incomplete' };
                             return await current.lifecycle.stop(candidate, options);
-                        } catch { return { status: 'termination_incomplete' }; }
+                        } catch (error) {
+                            logger.warnLocalFile('[local-service] Stop recovery failed', projectActionFailureCauseV1(error, 'project_service.stop.recover', { allowUnknownErrorCode: false }));
+                            return { status: 'termination_incomplete' };
+                        }
                         finally { await current.release(); }
                     },
                 } };
                 }
             } else throw new ServiceStartRefusal('native_adapter_result_invalid');
         }
-        if (worker?.serviceEffectDigest && digest({ command, environment: plan.environment, configEnvironment: preparation.configEnvironment ?? {},
+        if (worker?.serviceEffectDigest && digest({ command, toolchain: plan.toolchain, configEnvironment: preparation.configEnvironment ?? {},
             platform: preparation.platform }) !== worker.serviceEffectDigest) throw new ServiceStartRefusal('project_service_effect_changed');
+        let executedFiles: LiteralCommandFileFactV1[] = [];
+        // A worker literal Start's reviewed effect is SOURCE's (its executed files arrive as executionInputs).
+        if (command.kind === 'literal' && !worker?.serviceEffectDigest) {
+            const literal = command;
+            const executed = await phase('native_definition', () => readLiteralCommandExecutedFiles(association.workspace.rootPath, literal.cwd, literal.source.command));
+            assertNotCancelled();
+            if (executed.kind === 'refused') throw new ServiceStartRefusal(executed.code);
+            executedFiles = executed.files;
+        }
         const files: Array<{ file: string; digest: string }> = [];
         if (command.kind !== 'literal') {
             const nativeFiles = new Set([command.source.file, ...command.resolution.reviewInputs.map(fact => fact.file)]);
@@ -447,7 +645,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             }
             for (const file of nativeFiles) {
                 const read = await phase('native_definition', () => readProjectDefinitionFileBytes(association.workspace.rootPath, file));
-                await assertCurrent();
+                assertNotCancelled();
                 if (read.kind !== 'read') throw new ServiceStartRefusal(read.kind === 'refused' ? read.code : 'native_configuration_missing');
                 if (command.resolution.reviewInputs.some(fact => fact.file === file && fact.content !== read.bytes.toString('utf8'))) throw new ServiceStartRefusal('project_service_effect_changed');
                 files.push({ file, digest: createHash('sha256').update(read.bytes).digest('hex') });
@@ -457,21 +655,22 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             const local = relative(association.workspace.rootPath, value);
             return isAbsolute(value) && local !== '..' && !local.startsWith('../') && !local.startsWith('..\\') && !isAbsolute(local) ? local.replaceAll('\\', '/') || '.' : value;
         };
-        const resolvedCommand = command.kind === 'literal' ? { source: command.source, cwd: portablePath(command.cwd) }
+        const resolvedCommand = command.kind === 'literal' ? { source: command.source, cwd: portablePath(command.cwd), ...(executedFiles.length ? { files: executedFiles } : {}) }
             : command.kind === 'pluginNative' ? { source: command.source, executable: command.resolution.executable,
                 args: command.resolution.args.map(portablePath), cwd: portablePath(command.resolution.cwd),
                 adapterVersion: command.lease.pluginVersion, nativeInstance: command.resolution.nativeInstance,
-                nativeCommandEnvironment: command.resolution.environmentApplied }
+                nativeCommandToolchain: command.resolution.toolchainApplied }
             : { source: command.source, executable: portablePath(command.resolution.command),
                 args: command.resolution.args.map(portablePath), cwd: portablePath(command.resolution.cwd),
                 toolchain: command.resolution.toolchain, environmentOverlay: command.resolution.environmentOverlay,
-                nativeCommandEnvironment: command.resolution.nativeCommandEnvironment };
+                ...(command.resolution.executedFiles ? { executedFiles: command.resolution.executedFiles } : {}),
+                nativeCommandToolchain: command.resolution.nativeCommandToolchain };
         const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: 'service', declaration: request.declaration,
             service, command: resolvedCommand, files: files.sort((a, b) => a.file.localeCompare(b.file)), setupEffectDigest: plan.reviewedEffectDigest,
             placement: placement.placement, choice, configEnvironment: plan.configEnvironment, platform: preparation.platform,
             ...(worker && !worker.serviceEffectDigest ? { sourceReview: worker.reviewedEffect } : {}) });
         const declaration = { ...request.declaration, workspaceRefId: association.workspace.id };
-        await assertCurrent(true);
+        assertNotCancelled();
         return { kind: 'target', runtime, preparation, plan, declaration,
             ...(worker ? { source: worker } : {}),
             serviceId: createProjectServiceDeclarationTargetIdV1(association.workspace, declaration.selection),
@@ -481,50 +680,57 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             command, processMode, ...(nativeLifecycleLease ? { nativeLifecycleLease } : {}), ...(builtinNative ? { builtinNative } : {}), ...(releaseNativeLifecycle ? { releaseNativeLifecycle } : {}),
             reviewedEffect: worker?.serviceEffectDigest ? worker.reviewedEffect : reviewedEffect,
             reviewedEffectDigest: worker?.serviceEffectDigest ? worker.reviewedEffectDigest : digest(reviewedEffect) };
+        };
+        if (association.workspace.machineId !== runtime.machineId || !isProjectCheckoutReadAsMember(runtime)) return await reviewAccepted();
+        return await withProjectMemberWorkspaceSource({ runtime, ingress, context: { ...context, signal },
+            workspace: workspaceAddressFromRefV1(association.workspace), accepted: association.workspace,
+            ...(memberOperation ? { native: memberOperation } : {}), read: reviewAccepted });
     }
 
-    async function reviewTarget(nativeInvocations: Set<ProjectNativeEffectCaptureForHost>, request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead,
+    async function reviewTarget(nativeInvocations: Set<ProjectNativeEffectCaptureForHost>, reviewInputs: AdmittedReview, executeCanonicalAction?: CanonicalPoolRead,
         nativeCustody?: Pick<ReturnType<typeof createProjectNativeInvocationCustody>, 'retain'>, copiedSource?: SourceReview): Promise<Review> {
-        const result = await review(nativeInvocations, request, ingress, context, true, executeCanonicalAction, nativeCustody, false, copiedSource);
+        const result = await review(nativeInvocations, reviewInputs, true, executeCanonicalAction, nativeCustody, false, copiedSource, true);
         if (result.kind !== 'target') throw new ServiceStartRefusal('project_service_effect_changed');
         return result;
     }
 
-    async function resolveStartTargetForAction(actionId: 'localServices.launcher.start' | 'localServices.actions.restartManaged', request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead): Promise<LocalServiceLauncherStartResolution<SelectedDeclaration>> {
+    async function resolveStartTarget(request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead): Promise<LocalServiceLauncherStartResolution<SelectedDeclaration>> {
         const nativeInvocations = new Set<ProjectNativeEffectCaptureForHost>();
         let uncertain = false;
         try {
-            const current = await review(nativeInvocations, request, ingress, context, false, executeCanonicalAction);
-            const settings = readProjectActionApprovalSettings(current.kind === 'target' ? current.preparation : {
-                approvalContext: context, requester: { ...projectRuntimeAccountRowsInput(current.runtime), serverHttpBaseUrl: current.runtime.serverHttpBaseUrl },
-                secretEnvironment: current.runtime.secretEnvironment,
-            });
+            const reviewInputs = await admitRequest(request, ingress, context);
+            const { runtime } = reviewInputs;
+            const current = await review(nativeInvocations, reviewInputs, false, executeCanonicalAction);
             const expectedEffectDigest = context?.nativeServiceStartApproval?.reviewedEffectDigest ?? request.expectedEffectDigest;
-            if (expectedEffectDigest !== undefined ? expectedEffectDigest !== current.reviewedEffectDigest
-                : resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings, context, input: request }).required) return {
-                ok: false, reasonCode: expectedEffectDigest ? 'project_service_effect_changed' : 'project_service_effect_review_required',
+            if (expectedEffectDigest !== undefined && expectedEffectDigest !== current.reviewedEffectDigest) return {
+                ok: false, reasonCode: 'project_service_effect_changed',
                 reviewedEffect: current.reviewedEffect, reviewedEffectDigest: current.reviewedEffectDigest,
             };
-            return { ok: true, declaration: { targetId: request.targetId, reviewedEffectDigest: current.reviewedEffectDigest } };
+            const destination = current.kind === 'target' ? current.plan.workspace : current.basis.target;
+            return { ok: true, declaration: { targetId: request.targetId, reviewedEffectDigest: current.reviewedEffectDigest, runtime,
+                ...(current.kind === 'target' && current.setupNotRequired && current.builtinNative && !current.source
+                    && current.plan.toolchain.kind === 'host' && !isProjectCheckoutReadAsMember(current.runtime)
+                    ? { localComposeReview: current } : {}),
+                ...(current.kind === 'source' ? { source: current } : current.source ? { source: current.source } : {}),
+                workspace: workspaceAddressFromRefV1(destination),
+                declaration: current.kind === 'target' ? current.declaration : { ...request.declaration!, workspaceRefId: destination.id } } };
         } catch (error) {
-            uncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError;
+            uncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
             if (uncertain) throw error;
             return refusal(error);
         } finally { if (!uncertain) await Promise.all([...nativeInvocations].map(production => production.release())); }
     }
-
-    const resolveStartTarget = (request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead) =>
-        resolveStartTargetForAction('localServices.launcher.start', request, ingress, context, executeCanonicalAction);
 
     async function prepareStartApproval(request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext,
         context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead): Promise<LocalServiceStartApprovalReviewV1 | ActionExecuteFailure> {
         const nativeInvocations = new Set<ProjectNativeEffectCaptureForHost>();
         let uncertain = false;
         try {
-            const current = await review(nativeInvocations, request, ingress, context, true, executeCanonicalAction, undefined, true);
+            const reviewInputs = await admitRequest(request, ingress, context);
+            const current = await review(nativeInvocations, reviewInputs, true, executeCanonicalAction, undefined, true);
             if (current.kind !== 'target') throw new ServiceStartRefusal('project_service_effect_review_required');
             if (request.expectedEffectDigest && request.expectedEffectDigest !== current.reviewedEffectDigest) {
-                throw new ServiceStartRefusal('project_service_effect_changed');
+                throw new ServiceStartRefusal('project_service_effect_changed', current);
             }
             return LocalServiceStartApprovalReviewV1Schema.parse({ request,
                 target: workspaceAddressFromRefV1(current.plan.workspace),
@@ -533,9 +739,11 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     reviewedEffect: projectNativeJsonValueForTransport(current.plan.reviewedEffect),
                     reviewedEffectDigest: current.plan.reviewedEffectDigest } });
         } catch (error) {
-            uncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError;
+            uncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
             if (uncertain) throw error;
-            return { ok: false, errorCode: codeOf(error), error: codeOf(error) };
+            const { ok, reasonCode, failureCause, ...details } = refusal(error);
+            return { ok, errorCode: reasonCode, error: reasonCode, failureCause,
+                ...(Object.keys(details).length ? { details } : {}) };
         } finally { if (!uncertain) await Promise.all([...nativeInvocations].map(production => production.release())); }
     }
 
@@ -544,57 +752,84 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
         if (!ingress || !context || !workspace || !declaration) {
             return executeManagedDeclaration(selected, request, ingress, context, executeCanonicalAction);
         }
-        const runtime = await input.resolveRuntime(ingress);
-        if (!runtime) return { status: 'denied', reasonCode: 'project_service_runtime_unavailable' };
+        const runtime = selected.runtime;
         if (ingress.signal.aborted || context.signal?.aborted) return { status: 'denied', reasonCode: 'cancelled' };
         let outcome: LocalServiceLauncherStartExecutionOutcome | undefined;
         let uncertainError: unknown;
         // The native receiver owns Start observation for UI, approved CLI and Move.
         // Finite setup keeps its own review/output custody beneath this Service operation.
-        const observed = await runtime.operationRuntime.observeExecution({ actionId: 'localServices.launcher.start', input: request,
-            rpcContext: ingress, ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}),
-            execute: async operation => {
-                // Once admitted, the operation owns preparation and launch. A lost
-                // browser ACK ends observation, not the user's accepted Service.
-                // Keep live Machine authority and an enclosing Move's cancellation.
-                const parentSignal = context.operationCancellation
-                    || ingress.callerInputAuthorization?.binding.actionId === 'projects.service.relocate'
-                    ? context.signal ?? ingress.signal : undefined;
-                const acceptedSignal = parentSignal ? AbortSignal.any([operation.signal, parentSignal]) : operation.signal;
-                const acceptedIngress: RpcHandlerContext = { ...ingress, signal: acceptedSignal,
-                    verifyMachineAdmissionCurrent: ingress.verifyMachineAuthorityCurrent ?? ingress.verifyMachineAdmissionCurrent };
-                operation.operationOwnerUpdate.update({ state: 'running', domainRef: { kind: 'projectService', purpose: 'start',
-                    sourceWorkspace: { serverId: workspace.serverId, refId: workspace.workspaceId }, workspace, declaration } });
-                operation.operationProgress.update({ phase: 'preparing', label: 'Preparing service' });
-                try {
-                    outcome = await executeManagedDeclaration(selected, request, acceptedIngress, { ...context, ...operation,
-                        signal: acceptedSignal, verifyMachineAdmissionCurrent: acceptedIngress.verifyMachineAdmissionCurrent }, executeCanonicalAction);
-                    return outcome.status === 'succeeded' ? { ok: true, result: outcome }
-                        : { ok: false, errorCode: outcome.reasonCode, error: outcome.reasonCode };
-                } catch (error) {
-                    if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError) {
-                        uncertainError = error;
-                        return { ok: false, errorCode: 'outcome_uncertain', error: 'outcome_uncertain' };
-                    }
-                    throw error;
+        const execute: Parameters<typeof runtime.operationRuntime.observeExecution>[0]['execute'] = async operation => {
+            // Once admitted, the operation owns preparation and launch. A lost
+            // browser ACK ends observation, not the user's accepted Service.
+            // Keep the operation's cancellation and an enclosing Move's cancellation.
+            const parentSignal = context.operationCancellation
+                || ingress.callerInputAuthorization?.binding.actionId === 'projects.service.relocate'
+                ? context.signal ?? ingress.signal : undefined;
+            const acceptedSignal = parentSignal ? AbortSignal.any([operation.signal, parentSignal]) : operation.signal;
+            const acceptedIngress: RpcHandlerContext = { ...ingress, signal: acceptedSignal };
+            operation.operationOwnerUpdate.update({ state: 'running', domainRef: { kind: 'projectService', purpose: 'start',
+                sourceWorkspace: { serverId: workspace.serverId, refId: workspace.workspaceId },
+                workspace: selected.workspace, declaration: selected.declaration } });
+            operation.operationProgress.update({ phase: 'preparing', label: 'Preparing service' });
+            try {
+                outcome = await executeManagedDeclaration(selected, request, acceptedIngress, { ...context, ...operation,
+                    signal: acceptedSignal, verifyMachineAdmissionCurrent: acceptedIngress.verifyMachineAdmissionCurrent }, executeCanonicalAction);
+                return outcome.status === 'succeeded' ? { ok: true, result: outcome }
+                    : { ok: false, errorCode: outcome.reasonCode, error: outcome.reasonCode,
+                        ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
+                        ...(outcome.establishmentFailure ? { details: { establishmentFailure: outcome.establishmentFailure } } : {}) };
+            } catch (error) {
+                if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) {
+                    uncertainError = error;
+                    return { ok: false, errorCode: 'outcome_uncertain', error: 'outcome_uncertain' };
                 }
-            } });
+                throw error;
+            }
+        };
+        // The same request owner may already have admitted this installed
+        // invocation before confirmation policy. Its acceptance and sibling
+        // lifecycle ports come from that owner, not from serialized input.
+        const observed = context.operationAcceptance?.actionId === 'localServices.launcher.start'
+            ? await execute({ ...context, actionRequestId: context.actionRequestId ?? undefined, resumeActionRequest: context.resumeActionRequest === true ? true : undefined, signal: context.signal ?? ingress.signal,
+                operationProgress: context.operationProgress!, operationOwnerUpdate: context.operationOwnerUpdate! })
+            : await runtime.operationRuntime.observeExecution({ actionId: 'localServices.launcher.start', input: request,
+                rpcContext: ingress, ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}), execute });
         if (uncertainError) throw uncertainError;
         if (outcome) return outcome;
-        if (!observed.ok) return { status: 'failed', reasonCode: observed.errorCode };
-        const target = LocalServiceManagedServiceActionTargetV1Schema.safeParse(observed.result && typeof observed.result === 'object'
-            && 'currentTarget' in observed.result ? observed.result.currentTarget : undefined);
-        return { status: 'succeeded', ...(target.success ? { currentTarget: target.data } : {}) };
+        if (!observed.ok) {
+            const details = LocalServiceStartFailureDetailsV1Schema.safeParse(observed.details);
+            return { status: 'failed', reasonCode: observed.errorCode,
+                ...(observed.failureCause ? { failureCause: observed.failureCause } : {}),
+                ...(details.success ? details.data : {}) };
+        }
+        const result = observed.result && typeof observed.result === 'object' ? observed.result : {};
+        const target = LocalServiceManagedServiceActionTargetV1Schema.safeParse('currentTarget' in result ? result.currentTarget : undefined);
+        const terminal = SessionTerminalViewTargetV1Schema.safeParse('terminalView' in result ? result.terminalView : undefined);
+        return { status: 'succeeded', ...(target.success ? { currentTarget: target.data } : {}),
+            ...(terminal.success ? { terminalView: terminal.data } : {}) };
     }
 
     async function executeManagedDeclaration(selected: SelectedDeclaration, request: DaemonLocalServiceLauncherStartRequestV1, ingress?: RpcHandlerContext, context?: ActionContext, executeCanonicalAction?: CanonicalPoolRead): Promise<LocalServiceLauncherStartExecutionOutcome> {
         let lease: PluginRuntimeLease | undefined;
+        let nativeCompose = false;
         const nativeInvocations = new Set<ProjectNativeEffectCaptureForHost>();
         let uncertain = false;
         try {
             if (selected.targetId !== request.targetId || request.expectedEffectDigest !== undefined
                 && selected.reviewedEffectDigest !== request.expectedEffectDigest) throw new ServiceStartRefusal('project_service_effect_changed');
-            const initial = await review(nativeInvocations, request, ingress, context, false, executeCanonicalAction);
+            if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) throw new ServiceStartRefusal('machine_admission_required');
+            if (!context) throw new ServiceStartRefusal('project_service_action_context_unavailable');
+            if (!request.workspace || !request.declaration) throw new ServiceStartRefusal('launcher_start_declaration_unavailable');
+            const reviewInputs: AdmittedReview = { runtime: selected.runtime, dotenvPreparations: new Map(), runtimeEnvironments: new Map(),
+                originalEnvironment: Object.freeze({ ...(selected.runtime.hostEnvironment ?? process.env) }),
+                request: { ...request, workspace: request.workspace, declaration: request.declaration },
+                ingress: { ...ingress, machineAdmission: ingress.machineAdmission, verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent }, context };
+            // Local Compose without finite setup can consume selection until the
+            // final launch review. That review still compares current source and
+            // placement before producing the Exec tuple under operation custody.
+            const initial = selected.localComposeReview
+                ? { ...selected.localComposeReview, preparation: { ...selected.localComposeReview.preparation, signal: context.signal ?? ingress.signal } }
+                : await review(nativeInvocations, reviewInputs, false, executeCanonicalAction, undefined, false, selected.source, true);
             const initialSource = initial.kind === 'source' ? initial : initial.source;
             // Without durable approval, a native TARGET review has already made
             // its causal copy to inspect native facts. Retain that SOURCE basis
@@ -604,7 +839,6 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 if (fresh.reviewedEffectDigest !== selected.reviewedEffectDigest) throw new ServiceStartRefusal('project_service_effect_changed', fresh);
             };
             unchanged(initial);
-            if (!ingress || !context || !request.declaration) throw new ServiceStartRefusal('machine_admission_required');
             const prepareCopy = async (signal: AbortSignal) => {
                 const source = initialSource;
                 if (!source) return;
@@ -615,7 +849,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             };
             if (needsCopy) await prepareCopy(initial.kind === 'source' ? initial.signal : initial.preparation.signal!);
             context.operationProgress?.update({ phase: 'preparing', label: 'Preparing service' });
-            let current = initial.kind === 'source' || needsCopy ? await reviewTarget(nativeInvocations, request, ingress, context, executeCanonicalAction, undefined, initialSource) : initial;
+            let current = initial.kind === 'source' || needsCopy ? await reviewTarget(nativeInvocations, reviewInputs, executeCanonicalAction, undefined, initialSource) : initial;
             unchanged(current);
             let setupInput: ProjectSetupExecutionInput | undefined;
             let finishSetup!: (outcome: ProjectSetupExecutionOutcome) => void;
@@ -627,7 +861,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     const operationSignal = AbortSignal.any([current.preparation.signal!, operation.signal]);
                     const buildSetupInput = (): ProjectSetupExecutionInput => ({ preparation: { ...current.preparation, signal: operationSignal }, requesterAccountId: current.runtime.accountId,
                         operation, terminalSessions: current.runtime.terminalSessions, environmentIo: current.runtime.environmentIo,
-                        terminalCustody: { serverId: current.runtime.serverId, requesterAccountId: current.runtime.accountId,
+                        terminalCustody: { serverId: selected.runtime.serverId, requesterAccountId: current.runtime.accountId,
                             machineId: current.runtime.machineId, installationId: ingress.machineAdmission!.installationId,
                             workspaceRefId: current.plan.workspace.id, projectKey: current.plan.workspace.projectKey!, rootPath: current.plan.workspace.rootPath },
                         ...(current.runtime.platform ? { platform: current.runtime.platform } : {}),
@@ -661,18 +895,23 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         onQueue: ahead => operation.operationProgress.update({ phase: 'queued', current: ahead, total: ahead + 1 }),
                         onUnknown: error => operation.operationOwnerUpdate.update({ observation: { kind: 'outcome_uncertain', code: codeOf(error) } }),
                         run: async reservation => {
+                            let member: MemberOperation | undefined;
+                            let memberSettled = true;
                             try {
-                                current = await reviewTarget(nativeInvocations, request, ingress, context, executeCanonicalAction, undefined, initialSource);
+                            try {
+                                member = await prepareMemberOperation(current.runtime, ingress, operationSignal);
+                                const setupInputs: AdmittedReview = member ? { ...reviewInputs, memberOperation: member } : reviewInputs;
+                                current = await reviewTarget(nativeInvocations, setupInputs, executeCanonicalAction, undefined, initialSource);
                                 unchanged(current);
                                 while (current.setupReview) {
                                     if (!operation.operationReview) throw new ServiceStartRefusal(current.setupReview.code, current.setupReview);
                                     reservation.phase('setup');
                                     await operation.operationReview.waitForResume({ kind: 'pendingApproval', ...current.setupReview });
                                     // Resume the SAME accepted setup, under the original exact Sync basis and current source effect.
-                                    const fresh = await review(nativeInvocations, request, ingress, context, false, executeCanonicalAction);
+                                    const fresh = await review(nativeInvocations, setupInputs, false, executeCanonicalAction);
                                     unchanged(fresh);
                                     if (needsCopy) await prepareCopy(operationSignal);
-                                    current = await reviewTarget(nativeInvocations, request, ingress, context, executeCanonicalAction, undefined, initialSource);
+                                    current = await reviewTarget(nativeInvocations, setupInputs, executeCanonicalAction, undefined, initialSource);
                                     unchanged(current);
                                 }
                             } catch (error) {
@@ -682,10 +921,24 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                                 return outcome;
                             }
                             reservation.phase('setup');
-                            setupInput = buildSetupInput();
-                            const outcome = await executeProjectSetup(setupInput);
+                            const admittedSetup = setupInput = buildSetupInput();
+                            let outcome: ProjectSetupExecutionOutcome;
+                            let entered = false;
+                            try {
+                                outcome = member ? await withMemberExecution(current, reviewInputs, operationSignal, member, custody => {
+                                    entered = true;
+                                    return executeProjectSetup({ ...admittedSetup, ...custody });
+                                }) : await executeProjectSetup(admittedSetup);
+                            } catch (error) {
+                                // The member source refuses before any checkout read or setup effect.
+                                if (entered) { memberSettled = false; throw error; }
+                                outcome = { kind: 'no_launch', result: { ok: false, errorCode: codeOf(error), error: codeOf(error) } };
+                            }
+                            memberSettled = outcome.kind !== 'outcome_uncertain';
+                            if (outcome.setupSettlement) current.runtime.publishSetupSettlement?.(outcome.setupSettlement);
                             finishSetup(outcome);
                             return outcome;
+                            } finally { if (memberSettled) await member?.dispose(); }
                         },
                     });
                     if (!setupInput) finishSetup({ kind: 'no_launch', result: admitted.ok
@@ -697,42 +950,104 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             if (outcome.kind === 'outcome_uncertain') { uncertain = true; throw new ServiceStartRefusal('outcome_uncertain'); }
             if (!outcome.result.ok) throw new ServiceStartRefusal(outcome.result.errorCode);
             if (!setupInput) throw new ServiceStartRefusal('project_setup_operation_unavailable');
-            current = await reviewTarget(nativeInvocations, request, ingress, context, executeCanonicalAction, undefined, initialSource);
-            unchanged(current);
+            const autostartFailure = await startProjectSetupAutostartServices({ outcome, manifest: current.plan.manifest,
+                context, callerInputAuthorization: ingress.callerInputAuthorization,
+                parent: { actionId: 'localServices.launcher.start', input: projectNativeJsonValueForTransport(request) as Record<string, JsonValue> },
+                ...(request.declaration.selection.kind === 'manifest' ? { excludeServiceName: request.declaration.selection.name } : {}) });
+            if (autostartFailure) throw new ServiceStartRefusal(autostartFailure.errorCode, undefined, autostartFailure);
+            if (!selected.localComposeReview) {
+                current = await reviewTarget(nativeInvocations, reviewInputs, executeCanonicalAction, undefined, initialSource);
+                unchanged(current);
+            }
             if (current.setupReview) throw new ServiceStartRefusal(current.setupReview.code, current.setupReview);
             lease = await input.acquirePluginRuntime();
             const registry = lease.registry;
             // Project custody belongs to the stable daemon owner, not the registry projection
             // which supplied its port. Exact selected environment leases retain their own lifetime;
-            // requester access loss is retired by the same owner's D19 cleanup.
-            const isCurrent = () => (!current.plan.environmentAdapterLease || current.plan.environmentAdapterLease.isCurrent())
+            // admitted requester work keeps that custody until its natural boundary.
+            const isCurrent = () => (!current.plan.toolchainAdapterLease || current.plan.toolchainAdapterLease.isCurrent())
                 && (!current.nativeLifecycleLease || current.nativeLifecycleLease.isCurrent());
             if (!isCurrent()) throw new ServiceStartRefusal('native_adapter_retired');
             const builtinNative = current.builtinNative;
+            nativeCompose = builtinNative !== undefined;
             const releaseNativeLifecycle = current.releaseNativeLifecycle;
+            const selectedService = current.declaration.selection.kind === 'manifest'
+                ? current.plan.manifest?.services?.[current.declaration.selection.name] : undefined;
+            const interactive = current.command.kind === 'literal' && selectedService?.runtime?.terminal === true;
+            const spawnManagedService = current.runtime.terminalSessions.spawnManagedService;
+            if (interactive && !spawnManagedService) throw new ServiceStartRefusal('terminal_unavailable');
             context.operationProgress?.update({ phase: 'starting', label: 'Starting service' });
-            const handle = await registry.projectManagedServices.superviseProject({ workspace: current.plan.workspace, declaration: current.declaration,
+            const handle = await registry.projectManagedServices.superviseProject({ kind: 'workspace', workspace: current.plan.workspace, declaration: current.declaration,
+                ...(current.command.kind === 'native' ? { nativeTool: current.command.source.tool } : {}),
                 cwd: current.command.kind === 'literal' ? current.command.cwd : current.command.resolution.cwd,
                 requester: { serverId: current.runtime.serverId, accountId: ingress.machineAdmission!.actorAccountId,
                     machineId: ingress.machineAdmission!.machineId, installationId: ingress.machineAdmission!.installationId },
                 serviceId: current.serviceId, execution: current.execution,
+                ...(interactive ? { interactive: true as const } : {}),
                 specIdentity: selected.reviewedEffectDigest, signal: current.preparation.signal, isCurrent,
-                processSpec: { mode: current.processMode },
+                processSpec: { mode: current.processMode, ...(interactive && spawnManagedService ? { interactiveTerminal: {
+                    sessions: { spawnManagedService }, terminalKey: current.serviceId, custody: {
+                        // Terminal custody retains the admitted daemon profile; review's
+                        // runtime uses the portable Home identity for workspace reads.
+                        serverId: selected.runtime.serverId, machineId: ingress.machineAdmission!.machineId,
+                        requesterAccountId: ingress.machineAdmission!.actorAccountId, installationId: ingress.machineAdmission!.installationId,
+                        workspaceRefId: current.plan.workspace.id, rootPath: current.plan.workspace.rootPath,
+                        projectKey: projectWorkspaceRefV1(current.plan.workspace).projectKey,
+                    },
+                } } : {}) },
                 authorizeLaunch: async ({ signal }) => {
                     const launchInvocations = new Set<ProjectNativeEffectCaptureForHost>();
                     const nativeCustody = createProjectNativeInvocationCustody({ signal }, launchInvocations);
                     let launchUncertain = false;
                     let retained = false;
+                    let preparedLaunchInput: PreparedProjectLaunchInput | undefined;
+                    let member: MemberOperation | undefined;
                     try {
-                    current = await reviewTarget(launchInvocations, request, ingress, context, executeCanonicalAction, nativeCustody, initialSource);
+                    member = await prepareMemberOperation(current.runtime, ingress, signal);
+                    current = await reviewTarget(launchInvocations, member ? { ...reviewInputs, memberOperation: member } : reviewInputs,
+                        executeCanonicalAction, nativeCustody, initialSource);
                     unchanged(current);
                     if (current.setupReview) throw new ServiceStartRefusal(current.setupReview.code, current.setupReview);
                     if (!isCurrent()) throw new ServiceStartRefusal('native_adapter_retired');
-                    const launch = await authorizePreparedProjectCommand({ ...setupInput!, preparation: current.preparation }, current.plan, current.command, signal);
+                    const launchMember = member;
+                    const authorizeAdmittedLaunch = async (custody: Partial<Pick<ProjectSetupExecutionInput, 'agentIsolation' | 'requesterIdentity' | 'nativeExecutionIdentity'>> = {}) => {
+                    const selection = current.declaration.selection;
+                    const runtimeInputs = await prepareProjectWorktreeRuntime({ workspace: current.plan.workspace,
+                        manifest: current.plan.manifest, signal,
+                        ...(selection.kind === 'manifest' ? { serviceName: selection.name } : {}) });
+                    if (runtimeInputs.kind !== 'ready') throw Object.assign(new Error(runtimeInputs.code), {
+                        code: runtimeInputs.code, runtimeFailure: runtimeInputs });
+                    const listenerRootPath = current.plan.workspace.rootPath;
+                    const preparedEnvironment = await prepareProjectLaunchEnvironment({ workspace: current.plan.workspace,
+                        requirements: current.plan.manifest?.environmentVariables ?? [],
+                        originalEnvironment: current.plan.preparedLaunchInput.originalEnvironment,
+                        projectEnvironment: current.plan.configEnvironment, runtimeEnvironment: runtimeInputs.runtimeEnvironment,
+                        dotenvPreparation: current.plan.dotenvPreparation, platform: current.runtime.platform,
+                        ...(registry.prepareServiceLaunchEnvironments ? { service: {
+                            project: current.plan.project, serviceId: current.serviceId,
+                            serviceName: selection.kind === 'manifest' ? selection.name : selection.source.target,
+                            requester: { accountId: ingress.machineAdmission!.actorAccountId,
+                                installationId: ingress.machineAdmission!.installationId },
+                            executionPlacement: { mode: current.processMode.kind === 'native' ? 'native' as const : 'spawn' as const,
+                                machineId: current.plan.workspace.machineId,
+                                // The admitted Docker engine can run outside the daemon's network namespace.
+                                ...(builtinNative ? { hostLoopback: 'unverified' as const } : {}) },
+                            assignedPorts: runtimeInputs.assignment.listenerPorts,
+                            requestListenerPorts: listenerKeys => getHostWorktreePortsOwner().assign({
+                                rootPath: listenerRootPath, listenerKeys, signal }),
+                            prepareServiceLaunchEnvironments: environmentInput => registry.prepareServiceLaunchEnvironments!({
+                                ...environmentInput, workspace: current.plan.workspace },
+                                { machineAdmission: ingress.machineAdmission, signal }),
+                        } } : {}),
+                    });
+                    if (preparedEnvironment.kind !== 'prepared') throw new ServiceStartRefusal(preparedEnvironment.code);
+                    preparedLaunchInput = preparedEnvironment.launchInput;
+                    return await authorizePreparedProjectCommand({ ...setupInput!, preparation: current.preparation, ...custody },
+                        { ...current.plan, preparedLaunchInput }, current.command, signal);
+                    };
+                    const launch = launchMember ? await withMemberExecution(current, reviewInputs, signal, launchMember, authorizeAdmittedLaunch)
+                        : await authorizeAdmittedLaunch();
                     try {
-                        const fresh = await reviewTarget(launchInvocations, request, ingress, context, executeCanonicalAction, nativeCustody, initialSource);
-                        unchanged(fresh);
-                        if (fresh.setupReview) throw new ServiceStartRefusal(fresh.setupReview.code, fresh.setupReview);
                         if (!isCurrent() || signal.aborted) throw new ServiceStartRefusal('cancelled');
                         builtinNative?.bindLaunch(launch);
                         await builtinNative?.assertAvailable(signal);
@@ -740,24 +1055,31 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                         // its existing cleanup proves the owned process tree settled.
                         retained = true;
                         return { ...launch,
+                            launchEnvironmentDiagnostics: preparedLaunchInput.serviceDiagnostics,
+                            ...(preparedLaunchInput.portSource ? { portSource: preparedLaunchInput.portSource } : {}),
                             ...(current.command.kind === 'native' && current.command.source.tool === 'flox'
                                 ? { waitForGracefulRootExitBeforeTreeStop: true as const } : {}),
                             async release() {
                             try { await launch.release(); }
-                            finally { try { await releaseNativeLifecycle?.(); }
-                                finally { await nativeCustody.release({ waitForSettlement: false }); nativeCustody.dispose(); } }
+                            finally { try { await preparedLaunchInput?.releaseServiceEnvironment?.(); }
+                                finally { try { await releaseNativeLifecycle?.(); }
+                                finally { try { await nativeCustody.release({ waitForSettlement: false }); nativeCustody.dispose(); }
+                                finally { await launchMember?.dispose(); } } } }
                         } };
                     } catch (error) {
-                        if (!isProjectNativeProcessUncertain(error) && !(error instanceof ProjectNativeEnvironmentUncertainError)) await launch.release();
+                        if (!isProjectNativeProcessUncertain(error) && !(error instanceof ProjectNativeToolchainUncertainError)) await launch.release();
                         throw error;
                     }
                     } catch (error) {
-                        launchUncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError;
+                        launchUncertain = isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
                         if (launchUncertain) uncertain = true;
                         throw error;
                     } finally { if (!launchUncertain && !retained) {
-                        await nativeCustody.release();
-                        nativeCustody.dispose();
+                        try {
+                            await preparedLaunchInput?.releaseServiceEnvironment?.();
+                            await nativeCustody.release();
+                            nativeCustody.dispose();
+                        } finally { await member?.dispose(); }
                     } }
                 },
             });
@@ -766,37 +1088,50 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             context.operationOwnerUpdate?.update({ domainRef: { kind: 'projectService', purpose: 'start',
                 sourceWorkspace: { serverId: request.workspace!.serverId, refId: request.workspace!.workspaceId },
                 workspace: workspaceAddressFromRefV1(handle.workspace), declaration: handle.declaration, currentTarget } });
-            return { status: 'succeeded', currentTarget };
-        } catch (error) { uncertain ||= isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError;
-            if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeEnvironmentUncertainError) throw error;
-            const denied = refusal(error); return { status: 'denied', reasonCode: denied.reasonCode,
+            return { status: 'succeeded', currentTarget, ...(handle.terminalView ? { terminalView: handle.terminalView } : {}) };
+        } catch (error) { uncertain ||= isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError;
+            if (isProjectNativeProcessUncertain(error) || error instanceof ProjectNativeToolchainUncertainError) throw error;
+            const denied = refusal(error, nativeCompose); return { status: 'denied', reasonCode: denied.reasonCode,
+            ...(denied.failureCause ? { failureCause: denied.failureCause } : {}),
             ...(denied.establishmentFailure ? { establishmentFailure: denied.establishmentFailure } : {}),
             ...(denied.prerequisite ? { prerequisite: denied.prerequisite } : {}),
             ...(denied.reviewedEffect !== undefined ? { reviewedEffect: denied.reviewedEffect } : {}),
             ...(denied.reviewedEffectDigest ? { reviewedEffectDigest: denied.reviewedEffectDigest } : {}) }; }
         finally { if (!uncertain) await Promise.all([...nativeInvocations].map(production => production.release())); await lease?.release(); }
     }
-    const restartManagedService: RestartProjectManagedService = async (request, handle, execution) => {
-        if (!execution.prepareStartAction) return { status: 'denied', reasonCode: 'managed_service_restart_admission_required' };
+    const prepareRestartManagedService: PrepareRestartProjectManagedService = async (request, handle, execution) => {
+        if (handle.kind !== 'workspace') return { status: 'denied', reasonCode: 'workspace_service_required' };
         const start: DaemonLocalServiceLauncherStartRequestV1 = {
             ...buildProjectManagedServiceStartRequest(handle),
             ...(request.expectedEffectDigest ? { expectedEffectDigest: request.expectedEffectDigest } : {}),
             ...(request.choice ? { choice: request.choice } : {}),
         };
         // Fresh source/effect/placement review precedes disruption. Stop never authorizes replacement.
-        const selected = await resolveStartTargetForAction('localServices.actions.restartManaged', start, execution.ingress, execution.actionContext);
-        if (!selected.ok) return { status: 'denied', reasonCode: selected.reasonCode,
-            ...(selected.reviewedEffect !== undefined ? { reviewedEffect: selected.reviewedEffect } : {}),
-            ...(selected.reviewedEffectDigest ? { reviewedEffectDigest: selected.reviewedEffectDigest } : {}) };
-        // Start's required-result Action preparation settles its independent approval policy before
-        // disruption. Its one-shot invocation still revalidates current admission when run.
-        const prepared = await execution.prepareStartAction({ ...start, expectedEffectDigest: selected.declaration.reviewedEffectDigest }, execution.actionContext);
-        if (prepared.kind === 'ready') {
-            const signals = [execution.ingress?.signal, execution.actionContext.signal].filter((signal): signal is AbortSignal => signal !== undefined);
-            const stopped = await stopProjectManagedService(handle, signals.length ? AbortSignal.any(signals) : undefined);
-            if (stopped.status !== 'succeeded') return stopped;
+        const preparedReview = await prepareStartApproval(start, execution.ingress, execution.actionContext);
+        if ('ok' in preparedReview) {
+            const details = preparedReview.details && typeof preparedReview.details === 'object' ? preparedReview.details : undefined;
+            return { status: 'denied', reasonCode: preparedReview.errorCode,
+                ...(details && 'reviewedEffect' in details ? { reviewedEffect: projectNativeJsonValueForTransport(details.reviewedEffect) } : {}),
+                ...(details && 'reviewedEffectDigest' in details && typeof details.reviewedEffectDigest === 'string'
+                    ? { reviewedEffectDigest: details.reviewedEffectDigest } : {}) };
         }
-        const result = prepared.kind === 'settled' ? prepared.result : await prepared.invocation.run();
+        const childInput = { ...start, expectedEffectDigest: preparedReview.reviewedEffectDigest };
+        const review = { ...preparedReview, request: childInput };
+        return { children: [{ action: 'localServices.launcher.start', role: PROJECT_SERVICE_RESTART_START_ROLE,
+            input: projectNativeJsonValueForTransport(childInput) }],
+            approvalPreview: projectNativeJsonValueForTransport({ serviceStartReview: review }),
+            prepareExecutionContext: async context => ({ ...context, nativeServiceStartApproval: review }) };
+    };
+    const restartManagedService: RestartProjectManagedService = async (_request, handle, execution) => {
+        if (handle.kind !== 'workspace') return { status: 'denied', reasonCode: 'workspace_service_required' };
+        const child = execution.actionContext.hostReviewedChild;
+        const review = execution.actionContext.nativeServiceStartApproval;
+        if (!child || !review) return { status: 'denied', reasonCode: 'managed_service_restart_admission_required' };
+        const signals = [execution.ingress?.signal, execution.actionContext.signal].filter((signal): signal is AbortSignal => signal !== undefined);
+        const stopped = await stopProjectManagedService(handle, signals.length ? AbortSignal.any(signals) : undefined);
+        if (stopped.status !== 'succeeded') return stopped;
+        const result = await child.invoke({ action: 'localServices.launcher.start', role: PROJECT_SERVICE_RESTART_START_ROLE,
+            input: projectNativeJsonValueForTransport(review.request) });
         if (!result.ok) return { status: 'denied', reasonCode: result.errorCode };
         const parsed = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(result.result);
         if (!parsed.success) return { status: 'failed', reasonCode: 'managed_service_restart_result_unavailable' };
@@ -805,5 +1140,5 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             ...(parsed.data.reviewedEffect !== undefined ? { reviewedEffect: parsed.data.reviewedEffect } : {}),
             ...(parsed.data.reviewedEffectDigest ? { reviewedEffectDigest: parsed.data.reviewedEffectDigest } : {}) };
     };
-    return { resolveStartTarget, startManagedDeclaration, restartManagedService, prepareStartApproval };
+    return { resolveStartTarget, startManagedDeclaration, prepareRestartManagedService, restartManagedService, prepareStartApproval };
 }

@@ -14,6 +14,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createLocalServicesDaemonFeatureGate } from '../featureGate';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
+import { classifyProcessRole } from '@/processes/classification/classifyProcessRole';
 
 const MACHINE_ID = 'machine-a';
 
@@ -97,6 +98,7 @@ describe('createLocalServiceLauncherLeafRoutes', () => {
     });
 
     it('reuses Session previews through the real Action, launcher feed, preview admission and history owners', async () => {
+        const accountId = 'account-1';
         const inventoryRegistry = createLocalServiceInventoryRegistry();
         inventoryRegistry.replaceSnapshot({
             v: 1, machineId: MACHINE_ID, generatedAt: 1_000, refreshState: 'idle', diagnostics: [],
@@ -106,13 +108,14 @@ describe('createLocalServiceLauncherLeafRoutes', () => {
                 endpoint: { scheme: 'http', host: '127.0.0.1', port: 5173, probeState: 'ready', probedAt: 1_000 },
                 port: 5173, protocol: 'tcp', detectedAt: 1_000, lastSeenAt: 1_000,
                 state: 'listening', source: 'detected', labels: [], diagnostics: [],
+                classification: classifyProcessRole({ command: 'node ./node_modules/vite/bin/vite.js' }),
                 confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high',
             }],
         });
         const previewRegistry = createLocalServicePreviewRegistry();
         let admission = 0;
         const previewRoutes = createLocalServicePreviewRoutes({
-            machineId: MACHINE_ID, accountId: 'account-1', inventoryRegistry, registry: previewRegistry,
+            machineId: MACHINE_ID, accountId, inventoryRegistry, registry: previewRegistry,
             server: {
                 token: 'daemon-token', serverBaseUrl: 'https://home.example.test',
                 // Only the server HTTP boundary is substituted; feed, binding and registration are real.
@@ -125,7 +128,7 @@ describe('createLocalServiceLauncherLeafRoutes', () => {
                 },
             },
         });
-        const feed = createLocalServiceLauncherFeed({ machineId: MACHINE_ID, inventoryRegistry, previewRegistry });
+        const feed = createLocalServiceLauncherFeed({ machineId: MACHINE_ID, accountId, inventoryRegistry, previewRegistry });
         const target = (await feed.getSnapshot()).targets.find(candidate => candidate.sourceClass?.kind === 'inventory_entry');
         if (!target) throw new Error('Expected canonical inventory launch target');
         const history = createLocalServiceLauncherHistoryStore();
@@ -217,6 +220,7 @@ describe('createLocalServiceLauncherLeafRoutes', () => {
                 address: { kind: 'loopback', host: '127.0.0.1', family: 'ipv4' },
                 port: 5173, protocol: 'tcp', detectedAt: 1_000, lastSeenAt: 1_000,
                 state: 'listening', source: 'detected', labels: [], diagnostics: [],
+                classification: classifyProcessRole({ command: 'node ./node_modules/vite/bin/vite.js' }),
                 confidence: 'high', processOwnershipConfidence: 'high', workspaceAssociationConfidence: 'high',
             }],
         });
@@ -264,6 +268,7 @@ describe('createLocalServiceLauncherLeafRoutes', () => {
                 address: { kind: 'loopback' as const, host: '127.0.0.1', family: 'ipv4' as const },
                 port: 5173 + index, protocol: 'tcp' as const, detectedAt: 1_000, lastSeenAt: 1_000,
                 state: 'listening' as const, source: 'detected' as const, labels: [], diagnostics: [],
+                classification: classifyProcessRole({ command: 'node ./node_modules/vite/bin/vite.js' }),
                 confidence: 'high' as const, processOwnershipConfidence: 'high' as const, workspaceAssociationConfidence: 'high' as const,
                 provenance: { workspace: { path: root, association: 'cwd_containment' as const } },
             })),

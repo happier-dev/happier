@@ -1,15 +1,19 @@
 import type { AgentProviderBindingAdapter } from './providerBinding.js';
+import type { AgentLaunchEnvironment, AgentSessionProviderBinding } from './session.js';
 import type {
   AgentTerminalSessionStateUpdate,
   AttachSessionMetadata,
   RuntimeDescriptorV1,
 } from './projections.js';
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import type { AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import type { JsonValue } from '../identity.js';
 import type { PluginJsonRpcClient } from '../services/io.js';
 import type { ManagedServiceHandle, ManagedServiceSpec } from '../managed-services/contract.js';
 import type { AgentConnectedAccountContinuityV1 } from './connectedAccountContinuity.js';
 import type { ConnectedAccountsService } from '../services/connectedAccounts.js';
+import type { AgentSessionModelOption, AgentSessionModelsSnapshot } from './context.js';
+import type { AgentAcpRuntimeOptions } from './acp.js';
 
 /**
  * Secret-free connected-service selection supplied to an Agent daemon spawn
@@ -246,6 +250,15 @@ export type AgentCliSessionCommandPluginSettingsV1 = Readonly<Partial<Record<
   Readonly<Record<string, JsonValue>>
 >>>;
 
+/** Account intent applied to host-known native and materialized homes. */
+export type AgentAccountSettingsContributionV1 = Readonly<{
+  settingLocalIds: readonly string[];
+  apply(input: Readonly<{
+    pluginSettings: AgentCliSessionCommandPluginSettingsV1;
+    targets: readonly Readonly<{ id: string; directory: string }>[];
+  }>): Promise<JsonValue>;
+}>;
+
 export type AgentCliSessionCommandBuildInputV1 = Readonly<{
   isExplicitCliSubcommand: boolean;
   parsed: AgentCliSessionCommandParsedArgsV1;
@@ -334,6 +347,14 @@ export type AgentCliAuthCommandResultV1 = Readonly<{
  * interprets its own bounded probe results.
  */
 export type AgentCliAuthContributionV1 = Readonly<{
+  /**
+   * Where a terminal sign-in or sign-out is observable on disk, and on which platforms that holds.
+   * The host reads only stat metadata of these home-relative paths (never contents) and remembers a
+   * signed-out or unknown answer until they change. Omit a platform where the sign-in can live only
+   * in an OS credential store (macOS Keychain, Windows Credential Manager, Secret Service): the host
+   * then checks on every read. Declare only what the Agent's own documentation states.
+   */
+  signInState?: Readonly<{ paths: readonly string[]; platforms: readonly ('darwin' | 'linux' | 'win32')[] }>;
   detectAuthStatus(input: Readonly<{
     runDeclaredSystemToolCommand(input: Readonly<{
       toolId: string;
@@ -351,8 +372,10 @@ export type AgentCliAuthContributionV1 = Readonly<{
 export type AgentConnectedAccountStateSharingDescriptorEntryV1 = Readonly<{
   path: string;
   mode: 'linked' | 'copied' | 'linked_or_copied' | 'env_redirect' | 'force_copied';
-  /** Establish a native shared directory on first launch; isolated mode never creates it. */
-  createIfMissing?: 'directory';
+  /** Establish native shared state on first launch; isolated mode never creates it. Existing files are not truncated. */
+  createIfMissing?: 'directory' | 'file';
+  /** Keep this directory physical because the Agent rejects symlinked session storage. */
+  requiresRealDirectory?: boolean;
   envVar?: string;
   allowHardLinkFallback?: boolean;
   secret?: boolean;
@@ -363,6 +386,14 @@ export type AgentConnectedAccountStateSharingDescriptorTransformV1 = Readonly<{
   kind: 'rewrite_toml';
   spec: Readonly<{
     setStringValues: Readonly<Record<string, string>>;
+    /** Delete nested keys; a `*` segment matches each existing key at that table. */
+    removeKeyPaths?: readonly (readonly string[])[];
+    /** Project an explicit materialized environment fact into a nested string value. */
+    setStringValuesFromEnvironment?: readonly Readonly<{
+      path: readonly string[];
+      environmentKey: string;
+      values: Readonly<Record<string, string>>;
+    }>[];
     /**
      * Retain entries from a profile-owned TOML table during rematerialization.
      * Matching keys begin with the promoted path of a declared config entry,
@@ -389,9 +420,19 @@ export type AgentConnectedAccountStateSharingDynamicEntryPatternV1 = Readonly<{
 /** Native source and optional bound-account home layout consumed by the host. */
 export type AgentConnectedAccountNativeHomeV1 = Readonly<{
   environmentKey: string;
+  /** Ordered native configuration aliases, after environmentKey. */
+  fallbackEnvironmentKeys?: readonly string[];
+  /** Preserve the original native home when the active environment selects a materialized home. */
+  sourceEnvironmentKey?: string;
   defaultRelativePath: string;
+  /** Selected purpose IDs that need a private home even when credentials arrive through environment or request auth. */
+  purposes?: readonly string[];
   /** Opts native credential-bound account/group launches into the host's durable home lifecycle. */
   materializedDirectoryName?: string;
+  /** Link existing top-level native entries into the private root, except Agent-owned entries. */
+  materializedRootOverlay?: Readonly<{
+    privateEntries: readonly string[];
+  }>;
   /** Group homes share state by default; account-bound agents opt into the selected member's home. */
   groupHome?: 'group' | 'selectedAccount';
   /** Agent-owned connected-service history location in the existing runtime descriptor. */
@@ -489,6 +530,17 @@ export type AgentConnectedAccountSwitchContinuityV1 = Readonly<{
  * and static state-sharing classification.
  */
 export type AgentConnectedAccountLaunchContributionV1 = Readonly<{
+  /** Reuses the native Agent's translation when an engine drives its selected account. */
+  prepareEnvironment?: (input: Readonly<{
+    purposes: readonly string[];
+    launchEnvironment: AgentLaunchEnvironment;
+    modelId?: string;
+  }>) => Readonly<{
+    /** Only this Agent's model-source purposes; unrelated tool accounts are excluded. */
+    purposes: readonly string[];
+    launchEnvironment: AgentLaunchEnvironment;
+    materialization?: AgentSessionProviderBinding['materialization'];
+  }>;
   requestAuthUses?: readonly AgentConnectedAccountRequestAuthUseV1[];
   fileEnvironmentUses?: readonly AgentConnectedAccountFileEnvironmentUseV1[];
   environmentUses?: readonly AgentConnectedAccountEnvironmentUseV1[];
@@ -520,6 +572,8 @@ export type AgentPreflightExecutableSelectorV1 =
 
 export type AgentPreflightSessionControlsCommandV1 = AgentPreflightExecutableSelectorV1 & Readonly<{
   args: readonly string[];
+  /** Static native launch values, selected through the same declared environment policy. */
+  environment?: Readonly<Record<string, string>>;
   /** Static native protocol input; the host writes UTF-8 and closes stdin. */
   stdin?: string;
   /** Host materializes prepared arguments; the declared tool and environment policy remain authoritative. */
@@ -573,6 +627,8 @@ export type AgentPreflightSessionControlsProbeInputV1 = Readonly<{
   nonblankEnvironment?: Readonly<Record<string, boolean>>;
   /** Persisted non-secret settings for the owning Agent, kept account/daemon qualified. */
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  /** Desired native configuration for this temporary Session; values retain their native scalar type. */
+  configOptionOverrides?: Readonly<Record<string, AgentSessionModelOption['currentValue']>>;
 }>;
 
 /**
@@ -584,6 +640,8 @@ export type AgentPreflightSessionControlsProbeContextV1 =
     /** Host-selected working directory used by the declared preflight process. */
     cwd: string;
     bypassCache?: boolean;
+    /** Also read a native configured default, for this explicitly selected working directory. */
+    includeConfiguredDefaultModel?: boolean;
     signal: AbortSignal;
     runDeclaredSystemToolCommand(input: Readonly<{
       toolId: string;
@@ -600,10 +658,18 @@ export type AgentPreflightSessionControlsProbeContextV1 =
     probeDeclaredAcpSessionControls?(input: AgentPreflightExecutableSelectorV1 & Readonly<{
       args: readonly string[];
       authenticationMethodId?: string;
+      modelConfigOptionId?: string;
+      configOptionOverrides?: Readonly<Record<string, AgentSessionModelOption['currentValue']>>;
     }>): Promise<Readonly<{
       models: readonly unknown[] | null;
       modes: readonly unknown[] | null;
       configOptions: unknown;
+      currentModelId?: string;
+      modelConfigOptionId?: string;
+      observedAt?: number;
+      refreshError?: boolean;
+      refreshErrorMessage?: string;
+      failureCause?: AgentModelsProbeObservation['failureCause'];
     }>>;
     /** Resolves only a manifest-declared system tool; no executable or process handle is exposed. */
     resolveDeclaredSystemTool(input: Readonly<{ toolId: string }>): Promise<Readonly<{ executablePath: string }>>;
@@ -643,6 +709,12 @@ export type AgentPreflightSessionControlsModelsV1 = Readonly<{
  * enforcement, dispatch, and result projection.
  */
 export type AgentPreflightSessionControlsContributionV1 = Readonly<{
+  /** Runtime turn-input limit in Unicode scalar values, independent of model
+   * catalog evidence. Null means this runtime has no known limit.
+   */
+  resolveMaxInputUnicodeCharacters?: (
+    input: Pick<AgentPreflightSessionControlsProbeInputV1, 'accountSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride'>,
+  ) => number | null;
   /** Installed/enabled native plugin roots for Found only, never native masking.
    * A known download path may resolve its recorded project scope for revalidation.
    */
@@ -658,6 +730,12 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     layout: 'collection' | 'skill';
     status: 'ok' | 'failed';
   }>[]>;
+  /** Effective native settings sources, interpreted only by the owning Agent.
+   * Receives non-secret Settings; native files, environment and credentials remain host-owned.
+   */
+  resolveNativeCatalogSettingSources?: (input: Readonly<{
+    pluginSettings: AgentCliSessionCommandPluginSettingsV1;
+  }>) => readonly string[] | Promise<readonly string[]>;
   /** Extra launch directories whose project skill roots this Agent will load.
    * The host scans them using the Agent's declared nativeRoots.project patterns.
    */
@@ -671,11 +749,17 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
    */
   prepareLaunchEnvironment?: (input: Readonly<{
     environment: Readonly<Record<string, string>>;
+    /** The caller's current model selection; omission means no model has been chosen. */
+    modelId?: string;
     connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'watch'>;
     signal: AbortSignal;
   }>) => Promise<Readonly<{
     environment: Readonly<Record<string, string>>;
     unset?: readonly string[];
+    /** Native command overrides, containing only public configuration and environment references. */
+    commandArgsSuffix?: readonly string[];
+    /** Reuse the runtime model publisher's account eligibility fact for preflight. */
+    catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
     dispose(): void | Promise<void>;
   }>>;
   resolveProbeVariant?: (
@@ -689,6 +773,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     kind: 'acp';
     command: AgentPreflightSessionControlsCommandV1;
     authenticationMethodId?: string;
+    /** Reuse the native Session mode policy when inspecting a temporary ACP Session. */
+    resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
     /** Provider-owned selection from the native handshake and host-selected probe facts. */
     selectAuthentication?(input: Readonly<{
       initializeResult: JsonValue;
@@ -699,6 +785,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
   jsonRpcCommands?: readonly AgentPreflightSessionControlsCommandV1[];
   /** Static tool, argv, and private launch-environment policy for managed preflight servers. */
   managedServiceCommands?: readonly Extract<AgentPreflightSessionControlsCommandV1, { toolId: string }>[];
+  /** The Agent can read its effective configured default with its live model catalog. */
+  observesConfiguredDefaultModel?: true;
   probeModels?: (
     context: AgentPreflightSessionControlsProbeContextV1,
   ) => Promise<unknown | null> | unknown | null;
@@ -803,6 +891,7 @@ export type AgentRuntimeRegistrationOptions = Readonly<{
   cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
   cliAuth?: AgentCliAuthContributionV1;
   connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
+  accountSettings?: AgentAccountSettingsContributionV1;
   preflightSessionControls?: AgentPreflightSessionControlsContributionV1;
   terminalPromptSubmitVerification?: AgentTerminalPromptSubmitVerificationPolicyV1;
   sessionStartup?: AgentSessionStartupContributionV1;

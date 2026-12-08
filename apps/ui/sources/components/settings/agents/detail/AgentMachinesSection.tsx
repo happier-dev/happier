@@ -12,6 +12,9 @@ import {
 } from '@/components/capabilities/detail/CapabilityMachineTruth';
 import { AgentSetupForm } from '@/components/machines/agents/AgentSetupForm';
 import { MachineAgentStatusLine } from '@/components/machines/agents/MachineAgentStatusLine';
+import { canPerformMachineAgentAction } from '@/components/machines/agents/machineAgentPresentation';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachineAgentRowActions } from '@/components/machines/agents/useMachineAgentRowActions';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -22,6 +25,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { AgentMachineActionButtons } from './AgentMachineActionButtons';
 import {
   buildAgentMachineRows,
+  countAgentMachineRowsToShow,
   listAgentMachines,
   type AgentMachineAction,
   type AgentMachineRow,
@@ -124,54 +128,72 @@ export function AgentMachinesSection(
     [pickerRows, selectTarget, selectedMachineId],
   );
 
-  const truthRows = rows.map((row): CapabilityMachineTruthRow => ({
-    machineId: row.machine.machineId,
-    machineName: row.machine.name,
-    namePending: row.machine.namePending,
-    deviceIcon: 'desktop',
-    ...(row.machine.os ? { os: row.machine.os } : {}),
-    who: (
-      <AgentMachineWho
-        row={row}
-        testID={`${props.testID}:machine:${row.machine.machineId}:who`}
-      />
-    ),
-    offline: !row.machine.online,
-    ...(row.actions.length > 0
-      ? {
-          actions: (
-            <AgentMachineRowActions
-              serverId={serverId}
-              machine={row.machine}
-              agent={row.agent}
-              actions={row.actions}
-              onOpenForm={() => onExpandedMachineChange(row.machine.machineId)}
-              onCheckAgain={() => {
-                void refreshMachine(row.machine.machineId);
-              }}
-              testID={`${props.testID}:machine:${row.machine.machineId}`}
-            />
-          ),
-        }
-      : {}),
-    ...(row.expandable
-      ? {
-          detail: (
-            <AgentSetupForm
-              testID={`${props.testID}:machine:${row.machine.machineId}:setup`}
-              serverId={serverId}
-              machineId={row.machine.machineId}
-              machineName={row.machine.sentenceName}
-              agentId={props.agentId}
-              {...(props.definitionId
-                ? { definitionId: props.definitionId }
-                : {})}
-              layout="full"
-            />
-          ),
-        }
-      : {}),
-  }));
+  // One cause says itself once: when several machines could not be checked, the section offers one Try again
+  // for them and the rows keep only their status, instead of a wall of identical buttons.
+  const failedMachineIds = rows
+    .filter((row) => row.actions.some((action) => action.kind === 'checkAgain'))
+    .map((row) => row.machine.machineId);
+  const retryTogether = failedMachineIds.length > 1;
+  const retryAll = React.useCallback(() => {
+    for (const machineId of failedMachineIds) void refreshMachine(machineId);
+  }, [failedMachineIds, refreshMachine]);
+
+  const truthRows = rows.map((sourceRow): CapabilityMachineTruthRow => {
+    // An open row's form is its sign-in, so the row's own Sign in would only repeat it.
+    const open = sourceRow.machine.machineId === expandedMachineId;
+    const row = retryTogether || open
+      ? { ...sourceRow, actions: sourceRow.actions.filter((action) =>
+          !(retryTogether && action.kind === 'checkAgain') && !(open && action.kind === 'signIn')) }
+      : sourceRow;
+    return {
+      machineId: row.machine.machineId,
+      machineName: row.machine.name,
+      namePending: row.machine.namePending,
+      deviceIcon: 'desktop',
+      ...(row.machine.os ? { os: row.machine.os } : {}),
+      who: (
+        <AgentMachineWho
+          row={row}
+          testID={`${props.testID}:machine:${row.machine.machineId}:who`}
+        />
+      ),
+      offline: !row.machine.online,
+      ...(row.actions.length > 0
+        ? {
+            actions: (
+              <AgentMachineRowActions
+                serverId={serverId}
+                machine={row.machine}
+                agent={row.agent}
+                actions={row.actions}
+                onOpenForm={() => onExpandedMachineChange(row.machine.machineId)}
+                onCheckAgain={() => {
+                  void refreshMachine(row.machine.machineId);
+                }}
+                testID={`${props.testID}:machine:${row.machine.machineId}`}
+              />
+            ),
+          }
+        : {}),
+      ...(row.expandable
+        ? {
+            detail: (
+              <AgentSetupForm
+                testID={`${props.testID}:machine:${row.machine.machineId}:setup`}
+                serverId={serverId}
+                machineId={row.machine.machineId}
+                machineName={row.machine.sentenceName}
+                agentId={props.agentId}
+                {...(props.definitionId
+                  ? { definitionId: props.definitionId }
+                  : {})}
+                layout="full"
+              />
+            ),
+          }
+        : {}),
+    };
+  });
 
   // An agent no machine knows (no CLI to install, e.g. an auxiliary-only Agent) has nothing per machine.
   const knownNowhere =
@@ -191,15 +213,14 @@ export function AgentMachinesSection(
     <CapabilityMachineTruth
       testID={props.testID}
       presentation="list"
-      // Offline machines that never reported this agent say nothing useful: they wait behind "N more".
-      visibleCount={Math.min(
-        8,
-        rows.filter((row) => row.machine.online || row.agent !== null).length,
-      )}
+      visibleCount={Math.min(8, countAgentMachineRowsToShow(rows))}
       description={t('settingsAgents.detailPage.machinesDescription', {
         agent: props.agentTitle,
       })}
       rows={truthRows}
+      {...(retryTogether
+        ? { sectionAction: { label: t('machineAgents.actionRetry'), onPress: retryAll } }
+        : {})}
       summary=""
       expandedMachineId={expandedMachineId}
       onExpandedMachineChange={onExpandedMachineChange}
@@ -208,7 +229,7 @@ export function AgentMachinesSection(
 }
 
 /** Version, then the one status line; an install made outside Happier says so instead of offering Remove. */
-function AgentMachineWho(
+export function AgentMachineWho(
   props: Readonly<{ row: AgentMachineRow; testID: string }>,
 ) {
   const { row } = props;
@@ -216,7 +237,8 @@ function AgentMachineWho(
     <View style={styles.who} testID={props.testID}>
       {row.version ? <Text style={styles.version}>{row.version}</Text> : null}
       <View style={styles.status}>
-        <MachineAgentStatusLine status={row.status} />
+        {/* An offline machine sits behind the section's one offline row: it keeps only what it last reported. */}
+        <MachineAgentStatusLine status={row.status} machineOfflineSaid={!row.machine.online} />
       </View>
       {row.installedOutsideHappier ? (
         <Text
@@ -241,6 +263,9 @@ function AgentMachineRowActions(
   }>,
 ) {
   const { agent, onOpenForm, onCheckAgain } = props;
+  const canManage = useServerScopedMachine(props.serverId, props.machine.machineId, canManageMachine);
+  const actions = props.actions.filter(action => action.kind === 'checkAgain'
+    || (agent !== null && canPerformMachineAgentAction(agent, action.kind, canManage)));
   const run = useMachineAgentRowActions({
     serverId: props.serverId,
     machineId: props.machine.machineId,
@@ -256,7 +281,7 @@ function AgentMachineRowActions(
   );
   return (
     <AgentMachineActionButtons
-      actions={props.actions}
+      actions={actions}
       machineName={props.machine.sentenceName}
       onAction={onAction}
       testID={props.testID}

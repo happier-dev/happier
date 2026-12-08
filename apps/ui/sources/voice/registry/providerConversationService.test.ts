@@ -1,10 +1,11 @@
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
-  SessionMetadataTuplePatchV1Schema,
+  SessionMetadataTuplePatchV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
   SessionLookupByTagsResponseV2Schema,
   SessionLookupByTagsRequestV2Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createDeferred, createSessionFixture } from '@/dev/testkit';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
@@ -43,6 +44,7 @@ async function installProviderPersistence(seeds: readonly Readonly<{
   const attempts: Array<readonly [string, string | null]> = [];
   const commits: Array<readonly [string, string | null]> = [];
   let beforePatch: (() => Promise<void>) | null = null;
+  let refuseClearFor: string | null = null;
   account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname === '/v2/sessions/lookup-by-tags') {
@@ -66,6 +68,11 @@ async function installProviderPersistence(seeds: readonly Readonly<{
       attempted = [decodeURIComponent(url.pathname.slice('/v2/sessions/'.length)),
         readVoiceProviderConversationMetadata(metadata, providerId)?.conversationId ?? null];
       attempts.push(attempted);
+      if (attempted[0] === refuseClearFor && attempted[1] === null) {
+        refuseClearFor = null;
+        return Response.json({ error: 'Session metadata privacy upgrade required',
+          code: 'metadata_privacy_upgrade_required' }, { status: 409 });
+      }
       const barrier = beforePatch;
       beforePatch = null;
       await barrier?.();
@@ -75,6 +82,15 @@ async function installProviderPersistence(seeds: readonly Readonly<{
     return response;
   }));
   storage.setState({ sessions });
+  // The HTTP boundary serves current owner tuples. Hydrate those tuples before
+  // observing provider mutations, so a legacy seed's privacy upgrade cannot
+  // consume the write barrier or the injected failure under test.
+  const { sync } = await import('@/sync/syncEngine');
+  for (const session of Object.values(sessions)) {
+    await sync.ensureSessionVisibleForMessageRoute(session.id, {
+      forceRefresh: true, hydrateMessages: false, serverId: account.scope.serverId,
+    });
+  }
   voiceSessionBindingStore.setState({ runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {} });
   const lease = createBundledConversationRuntimeHostLease();
   onTestFinished(() => lease.revoke());
@@ -84,10 +100,14 @@ async function installProviderPersistence(seeds: readonly Readonly<{
       requestedTargetSessionAddress: { serverId: account.scope.serverId, sessionId: session.id },
     });
   }
+  // Binding admission persists its own metadata before the tested provider
+  // attempt begins; measure mutations from that settled boundary.
+  attempts.length = 0;
+  commits.length = 0;
   const factory = getProviderConversationServiceFactory(lease.host, providerId);
   return {
     host: lease.host, factory, attempts, commits,
-    rejectNextPatch: sessionHttp.rejectNextPatch,
+    refuseNextClear(sessionId: string) { refuseClearFor = sessionId; },
     beforeNextPatch(barrier: () => Promise<void>) { beforePatch = barrier; },
     read(sessionId: string) {
       return readVoiceProviderConversationMetadata(
@@ -168,8 +188,8 @@ describe('provider conversation service', () => {
   it('keeps a failed forget invalidated until an explicit retry succeeds', async () => {
     const fixture = await installProviderPersistence([{ sessionId: 'session-1', conversationId: 'conv-old' }]);
     const attempt = fixture.factory.createAttempt('session-1');
-    fixture.rejectNextPatch('session-1');
-    await expect(attempt.forget()).rejects.toThrow();
+    fixture.refuseNextClear('session-1');
+    await expect(attempt.forget()).rejects.toMatchObject({ code: 'metadata_privacy_upgrade_required' });
     expect(fixture.read('session-1')).toBe('conv-old');
     await attempt.write('conv-late');
     await attempt.forget();

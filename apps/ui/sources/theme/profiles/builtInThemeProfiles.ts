@@ -3,6 +3,9 @@ import { createBuiltInProfile } from './builtInThemeProfileFactory';
 import { classicDarkProfile } from './classicDarkThemeProfile';
 import { pitchDarkProfile, premiumDarkProfile, sunsetDarkProfile, tokyoNightProfile } from './builtInDarkThemeProfiles';
 import type { BuiltInThemeProfileDefinition, BuiltInThemeProfilePresetId } from './themeProfileTypes';
+import type { ThemeLibraryEntry, ThemeProfileDocument, ThemeProfileV1 } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectThemeLibraryEntry, projectThemeProfileDocumentPresentation } from './themeProfilePresentation';
 
 export const BUILT_IN_THEME_PROFILES: readonly BuiltInThemeProfileDefinition[] = [
     {
@@ -69,7 +72,7 @@ export const BUILT_IN_THEME_PROFILES: readonly BuiltInThemeProfileDefinition[] =
                 'chrome.header.foreground': '#E4E3E8',
                 'text.primary': '#E4E3E8',
                 'text.secondary': '#898892',
-                'text.tertiary': '#5D5C66',
+                'text.tertiary': '#7C7B85',
                 'text.link': '#F3D88B',
                 'text.destructive': '#E07070',
                 'text.placeholder': '#55545E',
@@ -100,11 +103,9 @@ export const BUILT_IN_THEME_PROFILES: readonly BuiltInThemeProfileDefinition[] =
                 'control.input.background': '#0D0E14',
                 'control.input.foreground': '#E4E3E8',
                 'control.input.placeholder': '#55545E',
-                'control.switch.track.active': '#8E5B26',
                 'control.switch.track.inactive': '#191C28',
-                'control.switch.thumb.active': '#E8C46F',
+                'control.switch.thumb.off': '#E8C46F',
                 'control.switch.thumb.inactive': '#898892',
-                'control.radio.active': '#E8C46F',
                 'control.radio.inactive': '#5D5C66',
                 'control.segmentedControl.trackBackground': '#0D0E14',
                 'control.segmentedControl.activeBackground': '#141620',
@@ -191,7 +192,7 @@ export const BUILT_IN_THEME_PROFILES: readonly BuiltInThemeProfileDefinition[] =
                 'border.strong': 'rgba(0,0,0,0.14)',
                 'text.primary': '#111114',
                 'text.secondary': '#5A5A5F',
-                'text.tertiary': '#7A7A80',
+                'text.tertiary': '#6E6E73',
                 'state.active.background': 'rgba(10,132,255,0.08)',
                 'state.active.border': 'rgba(10,132,255,0.40)',
                 'state.active.foreground': '#111114',
@@ -210,6 +211,26 @@ export const getBuiltInThemeProfileDefinition = (presetId: BuiltInThemeProfilePr
     BUILT_IN_THEME_PROFILES.find((definition) => definition.presetId === presetId)
 );
 
-export const isBuiltInThemeProfilePresetId = (value: string | null | undefined): value is BuiltInThemeProfilePresetId => (
-    typeof value === 'string' && BUILT_IN_THEME_PROFILES.some((definition) => definition.presetId === value)
-);
+export { isBuiltInThemeProfilePresetId } from '@happier-dev/protocol/account/settings/themeProfiles';
+
+const builtInDocuments = new WeakMap<BuiltInThemeProfileDefinition, ThemeProfileDocument>();
+
+/** Built-ins are authored profiles; the custom import boundary reserves their ids. */
+export function getBuiltInThemeProfileDocument(presetId: BuiltInThemeProfilePresetId): ThemeProfileDocument | null {
+    const definition = getBuiltInThemeProfileDefinition(presetId);
+    if (!definition) return null;
+    const existing = builtInDocuments.get(definition);
+    if (existing) return existing;
+    const profile: ThemeProfileV1 = { ...definition.profile, source: { kind: 'built-in', presetId } };
+    const raw = projectNativeJsonValueForTransport(profile);
+    if (!isJsonObject(raw)) throw new TypeError('Built-in theme must be an object');
+    const document = projectThemeProfileDocumentPresentation({ profile, raw, compatibility: { status: 'supported', unsupportedPaths: [] } });
+    builtInDocuments.set(definition, document);
+    return document;
+}
+
+let builtInLibraryEntries: readonly ThemeLibraryEntry[] | undefined;
+/** Built-in miniatures are demanded only by the library. */
+export function getBuiltInThemeLibraryEntries(): readonly ThemeLibraryEntry[] {
+    return builtInLibraryEntries ??= BUILT_IN_THEME_PROFILES.map(definition => projectThemeLibraryEntry(getBuiltInThemeProfileDocument(definition.presetId)!));
+}

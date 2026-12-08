@@ -10,9 +10,16 @@ const createHighlighterSpy = vi.fn(async (..._args: any[]) => ({
     codeToTokens: codeToTokensSpy,
 }));
 
-vi.mock('shiki', () => ({
+vi.mock('shiki/langs', () => ({
     bundledLanguages: { javascript: {}, js: {}, text: {}, typescript: {}, ts: {} },
-    createHighlighter: (...args: any[]) => createHighlighterSpy(...args),
+}));
+
+// Grammar assets are Metro bundle files (`*.json.bundle`) that only the app bundler loads; the
+// highlighter factory below is the mocked engine, so it never reads them.
+vi.mock('./loadShikiLanguages', () => ({ loadShikiLanguages: async () => ({}) }));
+
+vi.mock('shiki/core', () => ({
+    createBundledHighlighter: () => createHighlighterSpy,
 }));
 
 function makeColors(keyword: string) {

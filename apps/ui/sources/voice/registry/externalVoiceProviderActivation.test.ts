@@ -4,13 +4,15 @@ import * as React from 'react';
 import type { VoiceSettingsActionContext } from '@happier-dev/plugin-sdk/voice';
 import type { PluginSettingsActionInput } from '@happier-dev/plugin-sdk/settings';
 import {
-  PluginContributesV2Schema,
+  PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import {
   VoiceProviderContributionSchema,
-  createRecipientContractDigestV1,
-  createVoiceProviderRecipientContractFromCredentialsV1,
-  type VoiceProviderContribution,
+  type VoiceProviderContribution} from '@happier-dev/protocol/plugins/contributions/voice';
+import {
+  createVoiceProviderRecipientContractFromCredentialsV1} from '@happier-dev/protocol/plugins/recipientContractV1';
+import {
   AgentSessionRealtimeInspectResultV1Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/agentSession';
 
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
 import { createPluginUiExecutableModuleHost } from '@/components/plugins/reactNative/executableModuleHost';
@@ -83,8 +85,6 @@ const declaration = requireConversationDeclaration(PluginContributesV2Schema.par
         cancelResponse: true,
         bargeIn: false,
         clearInput: true,
-        resumption: 'resume',
-        replay: 'stable_ids',
         exactMessage: true,
         interruptionPolicy: 'provider_immediate',
       },
@@ -171,7 +171,7 @@ describe('external Voice provider activation', () => {
       voiceProviders: [{
         ...declaration,
         id: 'provision-effect-tools',
-        capabilities: { ...declaration.capabilities, tools: { effectCalls: 'stable_ids' } },
+        capabilities: { ...declaration.capabilities,  },
         settings: {
           schemaVersion: 1,
           fields: [{ id: 'agentId', title: 'Agent ID', schema: { type: 'string', maxLength: 256 }, default: '', presentation: { control: 'text' } }],
@@ -600,6 +600,7 @@ describe('external Voice provider activation', () => {
   it('rejects broad host-controller registration from an external plugin at commit', async () => {
     const hostLease = createBundledConversationRuntimeHostLease();
     onTestFinished(() => hostLease.revoke());
+    const registrationsBeforeCommit = listExternalVoiceProviderRegistrations();
     const scope = createExternalVoiceProviderActivationScope({
       pluginId: identity.pluginId, occurrenceId: 'acme-synthetic-voice-activation-occurrence', declarations: [declaration], hostPlatform: 'web',
     });
@@ -610,7 +611,8 @@ describe('external Voice provider activation', () => {
         adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false,
       }),
     }]);
-    await expect(scope.commit()).rejects.toThrow(/registered an invalid .*runtime/u);
+    await expect(scope.commit()).rejects.toBeInstanceOf(Error);
+    expect(listExternalVoiceProviderRegistrations()).toEqual(registrationsBeforeCommit);
     await scope.unwind();
   });
 
@@ -675,14 +677,12 @@ describe('external Voice provider activation', () => {
   it('withdraws external adapter authority synchronously when its Voice runtime host is replaced', async () => {
     const firstHost = createBundledConversationRuntimeHostLease();
     const capturedDispose = vi.fn(async () => {});
-    const replacementDispose = vi.fn(async () => {});
     const runtime = { ...createProviderLeaf(), dispose: capturedDispose };
     const scope = createExternalVoiceProviderActivationScope({
       pluginId: identity.pluginId, occurrenceId: 'acme-synthetic-voice-activation-occurrence', declarations: [declaration], hostPlatform: 'web',
     });
     scope.api.voiceProviders.register('conversation', runtime);
     await scope.commit();
-    runtime.dispose = replacementDispose;
     const providerId = 'acme.synthetic-voice/conversation';
     expect(getVoiceAdapterRegistry().get(providerId)).not.toBeNull();
 
@@ -691,7 +691,6 @@ describe('external Voice provider activation', () => {
 
     await scope.unwind();
     expect(capturedDispose).toHaveBeenCalledOnce();
-    expect(replacementDispose).not.toHaveBeenCalled();
     firstHost.revoke();
     replacementHost.revoke();
   });
@@ -720,45 +719,6 @@ describe('external Voice provider activation', () => {
       .filter((entry) => entry.pluginId === identity.pluginId)
       .map((entry) => entry.localId)
       .sort()).toEqual(['conversation', 'conversation-b']);
-  });
-
-  it('uses the commit-time Voice runtime snapshot after author code mutates its object', async () => {
-    const capturedListCatalog = vi.fn(async () => Object.freeze([{ id: 'captured' }]));
-    const replacementListCatalog = vi.fn(async () => Object.freeze([{ id: 'replacement' }]));
-    const settingsOperations = {
-      listCatalog: capturedListCatalog,
-    };
-    const runtime = {
-      ...createProviderLeaf(),
-      settingsOperations,
-    };
-    const hostLease = createBundledConversationRuntimeHostLease();
-    const scope = createExternalVoiceProviderActivationScope({
-      pluginId: identity.pluginId,
-      occurrenceId: 'acme-synthetic-voice-activation-occurrence',
-      declarations: [declaration],
-      hostPlatform: 'web',
-    });
-    onTestFinished(async () => {
-      await scope.unwind();
-      hostLease.revoke();
-    });
-
-    scope.api.voiceProviders.register(declaration.id, runtime);
-    await scope.commit();
-    settingsOperations.listCatalog = replacementListCatalog;
-
-    const registration = listExternalVoiceProviderRegistrations()
-      .find((entry) => entry.pluginId === identity.pluginId && entry.localId === declaration.id);
-    const result = await registration?.settingsOperations?.listCatalog?.({
-      catalog: 'models',
-      providerConfig: {},
-      signal: new AbortController().signal,
-    });
-
-    expect(result).toEqual([{ id: 'captured' }]);
-    expect(capturedListCatalog).toHaveBeenCalledOnce();
-    expect(replacementListCatalog).not.toHaveBeenCalled();
   });
 
   it('projects one bounded provider-owned settings descriptor through the exact qualified Voice envelope', async () => {
@@ -1125,7 +1085,6 @@ describe('external Voice provider activation', () => {
         scope: 'account',
         kind: 'apiKey',
         recipientContract,
-        recipientContractDigest: createRecipientContractDigestV1(recipientContract),
       });
     expect(registrations.find((entry) => entry.localId === undeclaredSlot.id)?.descriptor?.accountCredentialSlot)
       .toBeUndefined();
@@ -1145,48 +1104,6 @@ describe('external Voice provider activation', () => {
       declarations: [mismatchedDeclaration as typeof credentialDeclaration],
       hostPlatform: 'web',
     })).toThrow(/invalid_external_voice_provider_declaration/u);
-  });
-
-  it('disposes already-constructed providers when a later shared-module provider cannot be constructed', async () => {
-    const incompatibleDeclaration = requireConversationDeclaration(PluginContributesV2Schema.parse({
-      voiceProviders: [{
-        ...declaration,
-        id: 'conversation-b',
-        title: 'Synthetic Conversation B',
-        capabilities: {
-          ...declaration.capabilities,
-          turn: { ...declaration.capabilities.turn, resumption: 'none' },
-        },
-      }],
-    }).voiceProviders[0]!);
-    const firstDispose = vi.fn(async () => {});
-    const secondDispose = vi.fn(async () => {});
-    const hostLease = createBundledConversationRuntimeHostLease();
-    const scope = createExternalVoiceProviderActivationScope({
-      pluginId: identity.pluginId,
-      occurrenceId: 'acme-synthetic-voice-activation-occurrence',
-      declarations: [declaration, incompatibleDeclaration],
-      hostPlatform: 'web',
-    });
-    onTestFinished(async () => {
-      await scope.unwind();
-      hostLease.revoke();
-    });
-
-    scope.api.voiceProviders.register(declaration.id, { ...createProviderLeaf(), dispose: firstDispose });
-    scope.api.voiceProviders.register(incompatibleDeclaration.id, {
-      ...createProviderLeaf(),
-      dispose: secondDispose,
-    });
-
-    await expect(Promise.resolve().then(() => scope.commit()))
-      .rejects.toThrow(/voice_provider_resumption_registration_mismatch/u);
-    await scope.unwind();
-    await scope.unwind();
-    expect(firstDispose).toHaveBeenCalledTimes(1);
-    expect(secondDispose).toHaveBeenCalledTimes(1);
-    expect(listExternalVoiceProviderRegistrations()
-      .some((entry) => entry.pluginId === identity.pluginId)).toBe(false);
   });
 
   it('unwinds a committed contribution when an external registration listener throws', async () => {
@@ -1234,12 +1151,12 @@ describe('external Voice provider activation', () => {
     if (!request) throw new Error('Account HTTP boundary missing');
     account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
       if (new URL(String(input)).pathname === '/v2/sessions/lookup-by-tags') {
-        const { SessionLookupByTagsRequestV2Schema } = await import('@happier-dev/protocol');
+        const { SessionLookupByTagsRequestV2Schema} = await import('@happier-dev/protocol/sessions/control/contract');
         expect(SessionLookupByTagsRequestV2Schema.parse(JSON.parse(String(init?.body))).tags)
           .toEqual([VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG]);
         const detail = sessionHttp.handle(new URL(`/v2/sessions/${history.id}`, String(input)));
         if (!detail) throw new Error('Missing History HTTP record');
-        const { SessionLookupByTagsResponseV2Schema } = await import('@happier-dev/protocol');
+        const { SessionLookupByTagsResponseV2Schema} = await import('@happier-dev/protocol/sessions/control/contract');
         return Response.json(SessionLookupByTagsResponseV2Schema.parse({ sessions: [(await detail.json()).session] }));
       }
       return sessionHttp.handle(input, init) ?? request(input, init);

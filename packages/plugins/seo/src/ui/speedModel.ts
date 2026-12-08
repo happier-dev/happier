@@ -1,0 +1,392 @@
+/**
+ * The Speed tab's view model: three sources of Core Web Vitals kept apart (Real users from Happier Analytics, Chrome
+ * users from CrUX, Lab runs from Local Chrome or PageSpeed Insights) on one time axis, and the lab run detail. A lab
+ * run has no real taps, so it never reports INP: Total blocking time is the lab's stand-in (Plan 03 Speed contract).
+ */
+import {
+  measured,
+  unknown,
+  SOURCE_NAMES,
+  SOURCE_SETUP,
+  type SeoMeasure,
+  type SeoOptional,
+} from './sources.js';
+
+export type SeoCwvMetric = 'lcp' | 'inp' | 'cls' | 'ttfb';
+export type SeoLabMetric = 'lcp' | 'tbt' | 'cls' | 'fcp' | 'si' | 'ttfb';
+export type SeoSpeedBand = 'good' | 'needsImprovement' | 'poor';
+
+/** Good-up-to and poor-from thresholds at p75 (web.dev / Lighthouse scoring). Units: ms, CLS unitless. */
+const THRESHOLDS: Readonly<
+  Record<SeoCwvMetric | SeoLabMetric, readonly [number, number]>
+> = {
+  lcp: [2500, 4000],
+  inp: [200, 500],
+  cls: [0.1, 0.25],
+  ttfb: [800, 1800],
+  tbt: [200, 600],
+  fcp: [1800, 3000],
+  si: [3400, 5800],
+};
+
+export const METRIC_NAMES: Readonly<
+  Record<SeoCwvMetric | SeoLabMetric, string>
+> = {
+  lcp: 'LCP',
+  inp: 'INP',
+  cls: 'CLS',
+  ttfb: 'TTFB',
+  tbt: 'TBT',
+  fcp: 'FCP',
+  si: 'SI',
+};
+
+export function speedBand(
+  metric: SeoCwvMetric | SeoLabMetric,
+  value: number,
+): SeoSpeedBand {
+  const [good, poor] = THRESHOLDS[metric];
+  return value <= good ? 'good' : value > poor ? 'poor' : 'needsImprovement';
+}
+
+export function formatSpeed(
+  metric: SeoCwvMetric | SeoLabMetric,
+  value: number,
+): string {
+  if (metric === 'cls') return value.toFixed(2);
+  if (metric === 'inp' || metric === 'tbt' || value < 1000)
+    return `${Math.round(value)} ms`;
+  return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1).replace(/0$/u, '')} s`;
+}
+
+const BAND_WORDS: Readonly<Record<SeoSpeedBand, string>> = {
+  good: 'Good',
+  needsImprovement: 'Needs improvement',
+  poor: 'Poor',
+};
+
+/** The band word and its threshold in words: the value pill's tooltip, never a second line under the pill. */
+export function bandTip(
+  metric: SeoCwvMetric | SeoLabMetric,
+  band: SeoSpeedBand,
+): string {
+  const [good, poor] = THRESHOLDS[metric].map((value) =>
+    formatSpeed(metric, value),
+  );
+  const range =
+    band === 'good'
+      ? `p75 at or under ${good}`
+      : band === 'poor'
+        ? `p75 over ${poor}`
+        : `p75 between ${good} and ${poor}`;
+  return `${BAND_WORDS[band]} · ${range}`;
+}
+
+/** CrUX History periods and lab runs as `cwv/read` returns them. */
+export type SeoCwvField = Readonly<{
+  start: string;
+  end: string;
+  lcp: number | null;
+  inp: number | null;
+  cls: number | null;
+  ttfb: number | null;
+}>;
+export type SeoLabRun = Readonly<{
+  id: string;
+  url: string;
+  source: 'psi' | 'local';
+  strategy: string;
+  deployId: string | null;
+  /** The deploy's commit when the run was linked to one. */
+  commitSha?: string | null;
+  observedAt: number;
+  metrics: Readonly<
+    Partial<Record<SeoLabMetric, number | null>> & { score?: number | null }
+  >;
+  lcpElement?: string | null;
+  diagnostics?: readonly Readonly<{ id: string; savingsMs: number }>[];
+  diff?: Readonly<{
+    previousDeployId: string | null;
+    previousRunId: string;
+    metrics: Readonly<Record<string, number | null>>;
+  }> | null;
+}>;
+export type SeoCwvRead = Readonly<{
+  field: readonly SeoCwvField[];
+  lab: readonly SeoLabRun[];
+}>;
+/** Happier Analytics `events/web-vitals` rows (Telemetry owns the p75 over settled samples). */
+export type SeoRumRow = Readonly<{
+  at: number;
+  metric: 'LCP' | 'INP' | 'CLS' | 'TTFB' | 'FCP';
+  p75: number;
+  samples: number;
+}>;
+
+export type SeoSpeedFact = Readonly<{
+  icon: 'refresh' | 'globe' | 'waiting' | 'pulse';
+  text: string;
+}>;
+export type SeoSpeedPoint = Readonly<{ at: number; value: number | null }>;
+export type SeoSpeedLane = Readonly<{
+  id: 'rum' | 'crux' | 'lab';
+  title: string;
+  source: string;
+  /** What the lane plots for the chosen metric: the lab plots TBT where the others plot INP. */
+  metric: SeoCwvMetric | SeoLabMetric;
+  value: SeoMeasure;
+  valueText: string;
+  band: SeoSpeedBand | null;
+  tip: string | null;
+  facts: readonly SeoSpeedFact[];
+  points: readonly SeoSpeedPoint[];
+  /** A source that cannot answer keeps its lane and says why in place; the other lanes are untouched. */
+  unavailable: Readonly<{ line: string; action: string }> | null;
+  /** The lane's on-demand pull while it has data (Chrome users: a fresh CrUX read); null when it has none. */
+  refresh: string | null;
+  running: Readonly<{ run: number; of: number }> | null;
+}>;
+
+const DAY = 86_400_000;
+const RUM_METRIC = {
+  lcp: 'LCP',
+  inp: 'INP',
+  cls: 'CLS',
+  ttfb: 'TTFB',
+} as const;
+/** The lab's stand-in for each field metric: INP has none in a lab, so blocking time stands in. */
+export const LAB_STAND_IN: Readonly<Record<SeoCwvMetric, SeoLabMetric>> = {
+  lcp: 'lcp',
+  inp: 'tbt',
+  cls: 'cls',
+  ttfb: 'ttfb',
+};
+
+function laneValue(metric: SeoCwvMetric | SeoLabMetric, value: SeoMeasure) {
+  if (value.kind !== 'measured')
+    return { valueText: '—', band: null, tip: null };
+  const band = speedBand(metric, value.value);
+  return {
+    valueText: formatSpeed(metric, value.value),
+    band,
+    tip: bandTip(metric, band),
+  };
+}
+
+function ago(at: number, now: number): string {
+  const days = Math.floor((now - at) / DAY);
+  if (days <= 0) return 'Today';
+  if (days < 7) return `${days} day${days === 1 ? '' : 's'} ago`;
+  const weeks = Math.round(days / 7);
+  return `${weeks} week${weeks === 1 ? '' : 's'} behind`;
+}
+
+export function speedLanes(
+  input: Readonly<{
+    metric: SeoCwvMetric;
+    rum: SeoOptional<readonly SeoRumRow[]>;
+    cwv: SeoOptional<SeoCwvRead>;
+    running: Readonly<{ run: number; of: number }> | null;
+    now: number;
+  }>,
+): readonly SeoSpeedLane[] {
+  const { metric, now } = input;
+  const rumRows =
+    input.rum.kind === 'ready'
+      ? input.rum.value
+          .filter((row) => row.metric === RUM_METRIC[metric])
+          .sort((a, b) => a.at - b.at)
+      : [];
+  const rumLast = rumRows.at(-1);
+  const rumValue =
+    input.rum.kind === 'unavailable'
+      ? unknown('analytics', input.rum.reason)
+      : measured(rumLast?.p75, 'analytics');
+  const samples = rumRows.reduce((total, row) => total + row.samples, 0);
+  const rum: SeoSpeedLane = {
+    id: 'rum',
+    title: 'Real users',
+    source: SOURCE_NAMES.analytics,
+    metric,
+    value: rumValue,
+    ...laneValue(metric, rumValue),
+    facts: [
+      { icon: 'refresh', text: 'p75 · daily' },
+      ...(samples
+        ? [
+            {
+              icon: 'globe' as const,
+              text: `${samples.toLocaleString('en-US')} visits`,
+            },
+          ]
+        : []),
+    ],
+    points: rumRows.map((row) => ({ at: row.at, value: row.p75 })),
+    unavailable:
+      input.rum.kind === 'unavailable' ? SOURCE_SETUP.analytics : null,
+    refresh: null,
+    running: null,
+  };
+
+  const field =
+    input.cwv.kind === 'ready'
+      ? [...input.cwv.value.field].sort((a, b) => a.end.localeCompare(b.end))
+      : [];
+  const fieldLast = field.at(-1);
+  const cruxValue =
+    input.cwv.kind === 'unavailable'
+      ? unknown('crux', input.cwv.reason)
+      : measured(fieldLast?.[metric], 'crux');
+  const crux: SeoSpeedLane = {
+    id: 'crux',
+    title: 'Chrome users',
+    source: SOURCE_NAMES.crux,
+    metric,
+    value: cruxValue,
+    ...laneValue(metric, cruxValue),
+    facts: [
+      { icon: 'refresh', text: '28-day p75' },
+      ...(fieldLast
+        ? [
+            {
+              icon: 'waiting' as const,
+              text: ago(Date.parse(fieldLast.end), now),
+            },
+          ]
+        : []),
+    ],
+    points: field.map((period) => ({
+      at: Date.parse(period.end),
+      value: period[metric],
+    })),
+    unavailable:
+      input.cwv.kind === 'ready' && field.length === 0
+        ? SOURCE_SETUP.crux
+        : null,
+    refresh: field.length ? SOURCE_SETUP.crux.action : null,
+    running: null,
+  };
+
+  const labMetric = LAB_STAND_IN[metric];
+  const runs =
+    input.cwv.kind === 'ready'
+      ? [...input.cwv.value.lab].sort((a, b) => a.observedAt - b.observedAt)
+      : [];
+  const labLast = runs.at(-1);
+  const labValue = measured(
+    labLast?.metrics[labMetric],
+    labLast?.source === 'local' ? 'lab' : 'psi',
+  );
+  const lab: SeoSpeedLane = {
+    id: 'lab',
+    title: 'Lab runs',
+    source: labLast?.source === 'psi' ? SOURCE_NAMES.psi : SOURCE_NAMES.lab,
+    metric: labMetric,
+    value: labValue,
+    ...laneValue(labMetric, labValue),
+    facts: input.running
+        ? [{
+            icon: 'pulse',
+            text: input.running.of > 1 ? `Running now · run ${input.running.run} of ${input.running.of}` : 'Running now',
+          }]
+        : labLast ? [
+            { icon: 'pulse', text: labMetric === 'tbt' ? 'Blocking time stands in for INP' : labRunLabel(labLast.source) },
+            { icon: 'waiting', text: ago(labLast.observedAt, now) },
+          ] : [],
+    points: runs.map((run) => ({
+      at: run.observedAt,
+      value: run.metrics[labMetric] ?? null,
+    })),
+    unavailable: null,
+    refresh: null,
+    running: input.running,
+  };
+  return [rum, crux, lab];
+}
+
+export type SeoLabFact = Readonly<{
+  metric: SeoLabMetric;
+  label: string;
+  value: string;
+  band: SeoSpeedBand | null;
+}>;
+
+const LAB_GRID: readonly SeoLabMetric[] = [
+  'lcp',
+  'tbt',
+  'cls',
+  'fcp',
+  'si',
+  'ttfb',
+];
+const LAB_LABELS: Readonly<Record<SeoLabMetric, string>> = {
+  lcp: 'Largest contentful paint',
+  tbt: 'Total blocking time',
+  cls: 'Cumulative layout shift',
+  fcp: 'First contentful paint',
+  si: 'Speed index',
+  ttfb: 'Time to first byte',
+};
+
+/** The lab grid: LCP, TBT, CLS, FCP, SI, TTFB. There is deliberately no INP cell; a metric the run lacks reads a dash. */
+export function labFacts(run: SeoLabRun): readonly SeoLabFact[] {
+  return LAB_GRID.map((metric) => {
+    const value = run.metrics[metric];
+    return typeof value === 'number'
+      ? {
+          metric,
+          label: LAB_LABELS[metric],
+          value: formatSpeed(metric, value),
+          band: speedBand(metric, value),
+        }
+      : { metric, label: LAB_LABELS[metric], value: '—', band: null };
+  });
+}
+
+/** How many passes a run is: Local Chrome keeps the median of three, PageSpeed Insights runs once. */
+export const labRunLabel = (source: SeoLabRun['source']) =>
+  source === 'psi' ? '1 PageSpeed run' : '3-run median';
+
+/** The run row's one comparison: how blocking time moved since the run before this deploy; null without one. */
+export function labDeployDelta(
+  run: SeoLabRun,
+): Readonly<{ text: string; worse: boolean }> | null {
+  const delta = run.diff?.metrics.tbt;
+  if (typeof delta !== 'number') return null;
+  const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
+  return {
+    text: `${sign}${formatSpeed('tbt', Math.abs(delta))} since last deploy`,
+    worse: delta > 0,
+  };
+}
+
+export const LAB_INP_NOTE =
+  "A lab run has no real taps, so it can't measure INP. Total blocking time is the lab's stand-in. INP comes from real users.";
+
+export type SeoLabDiffRow = Readonly<{
+  metric: SeoLabMetric;
+  label: string;
+  before: string;
+  after: string;
+  worse: boolean;
+}>;
+
+/** Since the last deploy: each lab metric both runs measured. Worse is higher for every lab metric. */
+export function labDiffRows(run: SeoLabRun): readonly SeoLabDiffRow[] {
+  const diff = run.diff;
+  if (!diff) return [];
+  return LAB_GRID.flatMap((metric) => {
+    const after = run.metrics[metric];
+    const delta = diff.metrics[metric];
+    if (typeof after !== 'number' || typeof delta !== 'number') return [];
+    return [
+      {
+        metric,
+        label: LAB_LABELS[metric],
+        before: formatSpeed(metric, after - delta),
+        after: formatSpeed(metric, after),
+        worse: delta > 0,
+      },
+    ];
+  });
+}

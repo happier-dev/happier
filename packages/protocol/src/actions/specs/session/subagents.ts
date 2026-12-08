@@ -1,24 +1,63 @@
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
+import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
 import { PlanStartInputSchema, DelegateStartInputSchema, VoiceAgentStartInputSchema } from '../executionRuns.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { planStartCompletion } from '../executionRunCompletion.js';
+import { z } from '../../../zodRuntimePolicy.js';
+import { delegateStartCompletion, planStartCompletion } from '../executionRunCompletion.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_INPUTS, EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION } from '../../executionRunActionPermissionMode.js';
 import { SubagentLifecycleDetailV1Schema, SubagentRefInputV1Schema, SubagentRefV1Schema, SubagentStatusV1Schema } from '../../../sessions/subagents/subagentRefV1.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
+import { readRecord } from '../../../inputs/inputRecords.js';
+import { resolveExecutionRunMachineRuntimeDemand } from '../../executor/sessionScope.js';
+import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID, SIDE_QUESTION_START_ACTION_ID } from '../../actionIds.js';
+import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
+import { AgentActivityStatusV1Schema } from '../../../sessions/work/agentActivity/agentActivityStatusV1.js';
 
+const transcriptBeforeSeq = () => z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER));
+const subagentId = () => z.string().check(z.trim(), z.minLength(1));
+
+const SubagentReadOperandSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: subagentId(),
+  entryId: subagentId(),
+  toolId: subagentId(),
+  beforeSeq: z.optional(transcriptBeforeSeq()),
+}));
+export type SubagentReadOperand = z.infer<typeof SubagentReadOperandSchema>;
 
 export const SubagentListInputSchema = lazyZodSchema(() => z.looseObject({
-  parentSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  groupId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
-  limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(100))),
+  sessionId: z.optional(subagentId()),
+  beforeSeq: z.optional(transcriptBeforeSeq()),
 }));
 
-export const SubagentGetInputSchema = lazyZodSchema(() => z.looseObject({
-  id: z.string().check(z.trim(), z.minLength(1)),
-  parentSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+export const SubagentGetInputSchema = SubagentReadOperandSchema;
+
+const SubagentRosterRowSchema = lazyZodSchema(() => z.object({
+  id: subagentId(),
+  status: AgentActivityStatusV1Schema,
+  title: z.string(),
+  startedAtMs: z.nullable(z.number()),
+  endedAtMs: z.nullable(z.number()),
+  parentId: z.nullable(z.string()),
+  operand: SubagentReadOperandSchema,
 }));
+const SubagentListOutputSchema = lazyZodSchema(() => z.object({
+  rows: z.array(SubagentRosterRowSchema),
+  nextBeforeSeq: z.nullable(transcriptBeforeSeq()),
+}));
+const SubagentGetOutputSchema = lazyZodSchema(() => z.nullable(z.extend(SubagentRosterRowSchema, {
+  detail: z.nullable(z.object({
+    sidechainId: z.nullable(z.string()),
+    tool: z.object({
+      name: z.string(),
+      input: StrictJsonValueSchema,
+      result: z.optional(StrictJsonValueSchema),
+    }),
+    messages: z.array(StrictJsonValueSchema),
+    nextBeforeSeq: z.nullable(transcriptBeforeSeq()),
+  })),
+})));
 
 export const SubagentWatchInputSchema = lazyZodSchema(() => z.looseObject({
   parentSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -46,14 +85,36 @@ export const SubagentWatchSnapshotOutputSchema = lazyZodSchema(() => z.looseObje
   subagents: z.array(SubagentRefV1Schema),
 }));
 
-export const SUBAGENT_ACTION_SPECS = Object.freeze([
+function createSubagentActionSpecs() {
+  return Object.freeze([
+  {
+    id: SIDE_QUESTION_START_ACTION_ID,
+    executionPlacement: 'session',
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
+    title: 'Ask a side question',
+    description: 'Ask about this Session without interrupting the main conversation.',
+    sideEffectClass: 'write',
+    safety: 'safe',
+    approval: { result: 'none' },
+    placements: ['slash_command', 'agent_input_chips'],
+    slash: { tokens: ['/btw'] },
+    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    inputSchema: lazyZodSchema(() => z.strictObject({
+      sessionId: subagentId(),
+      question: z.string().check(z.trim(), z.minLength(1)),
+    })),
+    outputSchema: ExecutionRunStartResponseSchema,
+  } satisfies PreNormalizedActionSpec,
   {
     id: 'subagents.plan.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
+    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
+      readRecord(readRecord(input).target).kind === 'detached' ? { sessionId: null } : input, context),
     title: 'Start plan run',
     sideEffectClass: 'external',
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
-    prompting: { voiceHotPath: true },
     slash: { tokens: ['/h.plan'] },
     bindings: { voiceClientToolName: 'startPlan', mcpToolName: 'subagents_plan_start' },
     inputHints: {
@@ -136,11 +197,13 @@ export const SUBAGENT_ACTION_SPECS = Object.freeze([
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'subagents.delegate.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
+    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start delegate run',
     sideEffectClass: 'external',
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
-    prompting: { voiceHotPath: true },
     slash: { tokens: ['/h.delegate'] },
     bindings: { voiceClientToolName: 'startDelegate', mcpToolName: 'subagents_delegate_start' },
     inputHints: {
@@ -226,9 +289,13 @@ export const SUBAGENT_ACTION_SPECS = Object.freeze([
 	      },
 	    outputSchema: StrictJsonValueSchema,
 	    inputSchema: DelegateStartInputSchema,
+	    completion: delegateStartCompletion,
 	  } satisfies PreNormalizedActionSpec,
   {
     id: 'voice_agent.start', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
+    approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start voice agent run',
     sideEffectClass: 'external',
     safety: 'safe',
@@ -286,56 +353,61 @@ export const SUBAGENT_ACTION_SPECS = Object.freeze([
     inputSchema: VoiceAgentStartInputSchema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.subagents.list', executionPlacement: 'session', approval: {result: 'required'},
+    id: SESSION_SUBAGENTS_LIST_ACTION_ID, executionPlacement: 'session', approval: {result: 'required'},
     title: 'List session subagents',
-    description: 'Return bounded provider-neutral subagent projections for a session.',
+    description: 'List published child activity and children from one parent Session transcript page. Pass nextBeforeSeq as beforeSeq to find older children.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_LIST },
     sideEffectClass: 'read',
+    contextualDefaults: { sessionId: 'current_session' },
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
     surfaces: {
       ui: false,
       voice: false,
-      agent: false,
+      agent: true,
       mcp: false,
       cli: false,
       rpc: true,
     },
-    outputSchema: lazyZodSchema(() => z.array(SubagentRefV1Schema)),
+    outputSchema: SubagentListOutputSchema,
     inputSchema: SubagentListInputSchema,
     inputHints: {
       title: 'List session subagents',
-      description: 'Reads a bounded provider-neutral subagent projection snapshot.',
+      description: 'Each row includes the operand for reading that child.',
       fields: [
-        { path: 'parentSessionId', title: 'Parent session id', widget: 'text' },
-        { path: 'groupId', title: 'Group id', widget: 'text' },
-        { path: 'limit', title: 'Limit', widget: 'text' },
+        { path: 'sessionId', title: 'Parent session id', widget: 'text' },
+        { path: 'beforeSeq', title: 'Earlier transcript cursor', widget: 'text' },
       ],
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'sessions.subagents.get', executionPlacement: 'session', approval: {result: 'required'},
+    id: SESSION_SUBAGENTS_GET_ACTION_ID, executionPlacement: 'session', approval: {result: 'required'},
     title: 'Get session subagent',
-    description: 'Return one provider-neutral subagent projection by id.',
+    description: 'Read one Session child using the operand returned by list, even when the child has no Session id. Use the returned sidechain id and cursor to read earlier messages through the Session transcript Action.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: RPC_METHODS.SESSIONS_SUBAGENTS_GET },
     sideEffectClass: 'read',
+    contextualDefaults: { sessionId: 'current_session' },
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
     surfaces: {
       ui: false,
       voice: false,
-      agent: false,
+      agent: true,
       mcp: false,
       cli: false,
       rpc: true,
     },
-    outputSchema: lazyZodSchema(() => z.nullable(SubagentRefV1Schema)),
+    outputSchema: SubagentGetOutputSchema,
     inputSchema: SubagentGetInputSchema,
     inputHints: {
       title: 'Get session subagent',
       fields: [
-        { path: 'id', title: 'Subagent id', widget: 'text', required: true },
-        { path: 'parentSessionId', title: 'Parent session id', widget: 'text' },
+        { path: 'sessionId', title: 'Parent session id', widget: 'text', required: true },
+        { path: 'entryId', title: 'Roster entry id', widget: 'text', required: true },
+        { path: 'toolId', title: 'Child tool id', widget: 'text', required: true },
+        { path: 'beforeSeq', title: 'Roster cursor', widget: 'text' },
       ],
     },
   } satisfies PreNormalizedActionSpec,
@@ -452,4 +524,7 @@ export const SUBAGENT_ACTION_SPECS = Object.freeze([
     },
   } satisfies PreNormalizedActionSpec,
 ] as const);
+}
+
+export const SUBAGENT_ACTION_SPECS: ReturnType<typeof createSubagentActionSpecs> = lazyActionSpecArray(createSubagentActionSpecs);
 

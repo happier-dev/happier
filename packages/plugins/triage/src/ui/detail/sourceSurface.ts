@@ -18,8 +18,10 @@ import {
   admitTriageSourceDescriptorV1,
   type TriageEntryRefV1,
   type TriageSourceDescriptorV1,
+  type TriageSourceKindGlyphV1,
   type TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
+import { renderSourceQualifiedId } from '../../corpus/identity/components.js';
 
 /**
  * The optional source-owned local materialization role of the V1 contract
@@ -27,7 +29,7 @@ import {
  * unbound cannot prepare a review workspace, which is a fact the header states
  * before a press rather than after one.
  */
-const TRIAGE_PREPARE_REVIEW_WORKSPACE_ROLE_V1 = 'prepareReviewWorkspace';
+export const TRIAGE_PREPARE_REVIEW_WORKSPACE_ROLE_V1 = 'prepareReviewWorkspace';
 const TRIAGE_GET_SOURCE_ENTRY_ROLE_V1 = 'get';
 
 /**
@@ -91,6 +93,11 @@ function findTriageSourceContributionV1(
     : selectTargetedContribution(targetedContributions, triageSourceSelectorV1(source));
 }
 
+const SOURCE_DESCRIPTOR_CACHE = new WeakMap<
+  NonNullable<SurfaceContext['targetedContributions']>,
+  Map<string, TriageSourceDescriptorV1 | null>
+>();
+
 /**
  * The source descriptor from this mount's exact host-stamped snapshot.
  *
@@ -103,10 +110,42 @@ export function resolveTriageSourceDescriptorV1(
   targetedContributions: SurfaceContext['targetedContributions'],
   source: TriageEntryRefV1['source'],
 ): TriageSourceDescriptorV1 | null {
+  if (targetedContributions === undefined) return null;
+  let bySource = SOURCE_DESCRIPTOR_CACHE.get(targetedContributions);
+  if (bySource === undefined) {
+    bySource = new Map();
+    SOURCE_DESCRIPTOR_CACHE.set(targetedContributions, bySource);
+  }
+  const key = renderSourceQualifiedId(source);
+  if (bySource.has(key)) return bySource.get(key) ?? null;
   const contribution = findTriageSourceContributionV1(targetedContributions, source);
-  if (contribution === undefined) return null;
+  if (contribution === undefined) {
+    bySource.set(key, null);
+    return null;
+  }
   const admitted = admitTriageSourceDescriptorV1(contribution.descriptor);
-  return admitted.ok ? admitted.descriptor : null;
+  const descriptor = admitted.ok ? admitted.descriptor : null;
+  bySource.set(key, descriptor);
+  return descriptor;
+}
+
+export type TriageSourceDescriptorReaderV1 = (
+  source: TriageEntryRefV1['source'],
+) => TriageSourceDescriptorV1 | null;
+
+/** Admit the current source vocabulary once; row projections consume its typed result. */
+export function projectTriageSourceDescriptorsV1(
+  targetedContributions: SurfaceContext['targetedContributions'],
+): TriageSourceDescriptorReaderV1 {
+  const descriptors = new Map<string, TriageSourceDescriptorV1 | null>();
+  const point = targetedContributions?.points.find(candidate => candidate.pointId === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1);
+  const protocol = point?.protocols.find(candidate => candidate.protocol.id === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1
+    && candidate.protocol.version === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1);
+  for (const contribution of protocol?.contributions ?? []) {
+    const source = { pluginId: contribution.contributor.pluginId, localId: contribution.contributor.contributionId };
+    descriptors.set(renderSourceQualifiedId(source), resolveTriageSourceDescriptorV1(targetedContributions, source));
+  }
+  return source => descriptors.get(renderSourceQualifiedId(source)) ?? null;
 }
 
 export function resolveTriageSourceDetailContributionV1(
@@ -173,7 +212,7 @@ export function resolveTriageSourcePrepareReviewWorkspaceOperationV1(
 export function resolveTriageSourceTaskOperationV1(
   targetedContributions: SurfaceContext['targetedContributions'],
   source: TriageEntryRefV1['source'],
-  role: 'create' | 'edit' | 'transition' | 'readSessionLinks',
+  role: 'listCreationPlaces' | 'create' | 'edit' | 'transition' | 'readSessionLinks',
 ) : PluginUiTargetedContributionOperationV1 | undefined {
   if (targetedContributions === undefined) return undefined;
   return selectTargetedContributionOperation(targetedContributions, { ...triageSourceSelectorV1(source), role });
@@ -189,8 +228,24 @@ export function resolveTriageSourceWorkflowSubjectV1(
   targetedContributions: SurfaceContext['targetedContributions'],
   entryRef: TriageEntryRefV1,
 ): TriageSourceWorkflowSubjectV1 | null {
+  return projectTriageSourceWorkflowSubjectV1(resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source), entryRef.kindId);
+}
+
+/** The mark the source declares for this kind, if it declares one. */
+export function resolveTriageSourceKindGlyphV1(
+  targetedContributions: SurfaceContext['targetedContributions'],
+  entryRef: TriageEntryRefV1,
+): TriageSourceKindGlyphV1 | null {
   return resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)
-    ?.kinds.find((kind) => kind.id === entryRef.kindId)?.workflowSubject ?? null;
+    ?.kinds.find(kind => kind.id === entryRef.kindId)?.glyph ?? null;
+}
+
+/** The descriptor's subject is shared by portable and mounted consumers. */
+export function projectTriageSourceWorkflowSubjectV1(
+  descriptor: TriageSourceDescriptorV1 | null | undefined,
+  kindId: string,
+): TriageSourceWorkflowSubjectV1 | null {
+  return descriptor?.kinds.find(kind => kind.id === kindId)?.workflowSubject ?? null;
 }
 
 /** The same lookup, read from the mount's own host-stamped surface context. */

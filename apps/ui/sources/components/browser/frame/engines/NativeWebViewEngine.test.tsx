@@ -32,6 +32,18 @@ vi.mock('react-native-webview', () => ({
 }));
 
 describe('NativeWebViewEngine', () => {
+    it('keeps a local preview document address when its native load finishes', async () => {
+        const { LocalPreviewTarget } = await import('../../adapters/LocalPreviewTarget.native');
+        const lifecycle = vi.fn();
+        const screen = await renderScreen(<LocalPreviewTarget title="Preview" url="https://preview.example.test/"
+            testID="preview" onLifecycle={lifecycle} />);
+        const navigate = lastWebViewProps?.onNavigationStateChange as (state: unknown) => void;
+        const loadEnd = lastWebViewProps?.onLoadEnd as (event: unknown) => void;
+        await act(async () => navigate({ url: 'https://preview.example.test/a', loading: false, canGoBack: true, canGoForward: false }));
+        await act(async () => loadEnd({ nativeEvent: { url: 'https://preview.example.test/a' } }));
+        expect(lifecycle).toHaveBeenLastCalledWith({ kind: 'loadFinished' });
+        await screen.unmount();
+    });
     it.each(['unmount', 'source replacement', 'navigation'] as const)('does not inject a pending reply after %s', async (retirement) => {
         clearWebViewRefOnUnmount = true;
         const { NativeWebViewEngine } = await import('./NativeWebViewEngine');
@@ -104,6 +116,26 @@ describe('NativeWebViewEngine', () => {
         lastWebViewProps = null;
         injectJavaScriptSpy = vi.fn();
         clearWebViewRefOnUnmount = false;
+    });
+
+    it('allows external pages and cross-origin redirects with the browser wildcard', async () => {
+        const { NativeWebViewEngine } = await import('./NativeWebViewEngine');
+        const onBlockedNavigation = vi.fn();
+        await renderScreen(<NativeWebViewEngine title="Browser" url="https://google.com" testID="external-frame" originWhitelist={['*']} onBlockedNavigation={onBlockedNavigation} />);
+        const guard = lastWebViewProps?.onShouldStartLoadWithRequest as (request: { url: string }) => boolean;
+        for (const url of ['https://google.com', 'https://www.google.com/', 'https://example.com/', 'http://example.com/']) {
+            expect(guard({ url }), url).toBe(true);
+        }
+        expect(onBlockedNavigation).not.toHaveBeenCalled();
+    });
+
+    it('keeps non-web schemes blocked with the external browser wildcard', async () => {
+        const { NativeWebViewEngine } = await import('./NativeWebViewEngine');
+        await renderScreen(<NativeWebViewEngine title="Browser" url="https://example.com" testID="external-frame" originWhitelist={['*']} />);
+        const guard = lastWebViewProps?.onShouldStartLoadWithRequest as (request: { url: string }) => boolean;
+        for (const url of ['file:///private/item', 'javascript:alert(1)', 'data:text/html,unsafe', 'about:blank', 'invalid']) {
+            expect(guard({ url }), url).toBe(false);
+        }
     });
 
     it('applies an origin allowlist and blocks navigation outside the allowlist', async () => {
@@ -456,7 +488,7 @@ describe('NativeWebViewEngine', () => {
                         navigationGeneration: 5,
                         tier: 'injectedPage',
                         expression: '({ ok: true })',
-                        timeoutMs: 2_000,
+
                         objectGroupId: 'group_1',
                         diagnosticsInteractionEnabled: true,
                     },

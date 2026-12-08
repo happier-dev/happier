@@ -61,7 +61,21 @@ describe('complete opened Profile catalog', () => {
         },
       },
     };
-    const catalog = await loadProfileCatalogV1(input);
+    type Catalog = Awaited<ReturnType<typeof loadProfileCatalogV1>>;
+    let publish!: (catalog: Catalog) => void;
+    let release!: () => void;
+    const projection = new Promise<Catalog>(resolve => { publish = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const read = loadProfileCatalogV1({ ...input, skillMigration: {
+      ...input.skillMigration,
+      beforeWrite: async (catalog: Catalog) => { publish(catalog); await held; return true; },
+    } });
+    try {
+      const interim = await Promise.race([projection, read]);
+      expect(writes).toBe(0);
+      expect(interim).toMatchObject({ status: 'partial', records: [{ revision: 4, record: { id: 'profile' } }] });
+    } finally { release(); await read; }
+    const catalog = await read;
     expect(catalog).toMatchObject({ status: 'ready', records: [{ revision: 5, record: { skillSeeds: ['existing', 'skill'] } }] });
     expect(stored.promptStack.map(entry => entry.id)).toEqual(retainedStack.map(entry => entry.id));
     expect((await loadProfileCatalogV1(input)).status).toBe('ready');
@@ -170,6 +184,42 @@ describe('complete opened Profile catalog', () => {
     expect(await loadProfileCatalogV1({ ...input, readTransfer: async () => ({ status: 'deleted', revision: 3 }) }))
       .toEqual({ status: 'unavailable', reason: 'reference-conflict' });
   });
+
+  it('starts both trailing reads together for an active Profile catalog', async () => {
+    const control = { status: 'present' as const, revision: 2, content: { t: 'plain' as const, v: {
+      v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 4, migratedLogicalRevision: 1, inventory: [],
+    } } };
+    const guardStarted = Promise.withResolvers<void>();
+    const finishGuard = Promise.withResolvers<void>();
+    let enumerated = false;
+    let transferStartedAfterEnumeration = false;
+    const loading = loadProfileCatalogV1({
+      mode: 'plain', material: null,
+      readPage: async () => {
+        enumerated = true;
+        return { status: 'listed', rows: [], nextCursor: null, complete: true, diagnostics: [],
+          referenceGuardRevision: 1, transferControl: control };
+      },
+      readReferenceGuard: async () => {
+        guardStarted.resolve();
+        await finishGuard.promise;
+        return { status: 'ready', revision: 1 };
+      },
+      readTransfer: async () => {
+        transferStartedAfterEnumeration = enumerated;
+        return control;
+      },
+      readSource: async () => { throw new Error('stale_source_must_not_be_disclosed'); },
+    });
+    await guardStarted.promise;
+    try {
+      expect(transferStartedAfterEnumeration).toBe(true);
+    } finally {
+      finishGuard.resolve();
+      expect(await loading).toMatchObject({ status: 'ready', authority: 'active', controlRevision: 2 });
+    }
+  });
+
   it('distinguishes authenticated absent transfer authority from an active empty catalog', async () => {
     const result = await loadProfileCatalogV1({ mode: 'plain', material: null,
       readPage: async () => ({ status: 'listed', rows: [], nextCursor: null, complete: true,
@@ -197,6 +247,28 @@ describe('complete opened Profile catalog', () => {
     if (result.status !== 'ready') throw new Error('expected complete inventory');
     expect(result.records).toHaveLength(257);
     expect(result.records[256]).toMatchObject({ record: { id: 'profile-256' }, revision: 3 });
+  });
+
+  it('fences one census cut once: after the legacy source read when one follows, otherwise after enumeration', async () => {
+    let guardReads = 0;
+    let transferReads = 0;
+    let guardRevision = 4;
+    let transfer: ProfileTransferRowReadResponseV1 = { status: 'absent' };
+    const input = { mode: 'plain' as const, material: null,
+      readPage: async () => ({ status: 'listed' as const, rows: [], nextCursor: null, complete: true,
+        diagnostics: [], referenceGuardRevision: 4, transferControl: { status: 'absent' as const } }),
+      readReferenceGuard: async () => { guardReads++; return { status: 'ready' as const, revision: guardRevision }; },
+      readTransfer: async () => { transferReads++; return transfer; },
+      readSource: async () => ({}),
+    };
+    expect(await loadProfileCatalogV1(input)).toMatchObject({ status: 'ready', referenceGuardRevision: 4 });
+    expect({ guardReads, transferReads }).toEqual({ guardReads: 1, transferReads: 1 });
+    // A row or control change anywhere after the census cut is still refused.
+    expect(await loadProfileCatalogV1({ ...input, readSource: async () => { guardRevision = 5; return {}; } }))
+      .toEqual({ status: 'unavailable', reason: 'reference-conflict' });
+    guardRevision = 4;
+    expect(await loadProfileCatalogV1({ ...input, readSource: async () => { transfer = { status: 'deleted', revision: 1 }; return {}; } }))
+      .toEqual({ status: 'unavailable', reason: 'reference-conflict' });
   });
 
   it('refuses a phantom insertion after enumeration instead of admitting an incomplete reference census', async () => {

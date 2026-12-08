@@ -15,6 +15,9 @@ import { executeFindAction } from '@/keyboard/findActionRuntime';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { useMarkdownEditMode, type MarkdownEditModeState } from './useMarkdownEditMode';
 import { storage } from '@/sync/domains/state/storageStore';
+import { createEditorDocumentHistory } from '@/components/ui/code/editor/editorDocumentHistory';
+import { CodeEditor } from '@/components/ui/code/editor/CodeEditor.web';
+import { buildMarkdownFormattingCommands } from '@/components/ui/markdown/editorChrome/markdownFormattingCommands';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,7 +53,87 @@ vi.mock('@tiptap/react', async (importOriginal) => {
 });
 
 describe('rich markdown ready-panel boundary (web)', () => {
-    it('switches Rich to Raw and back through the real mode owner without a phantom draft', async () => {
+    it.each(['framed', 'canvas'] as const)('opens the slash menu in the %s rich editor after reseeding', async (presentation) => {
+        engine.ready = true;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const editorRef = { current: null as TextEditorHandle | null };
+        const onChange = vi.fn();
+        const render = (resetKey: string) => <RichMarkdownEditorPanel
+            resetKey={resetKey} value="" editorRef={editorRef} onChange={onChange}
+            presentation={presentation} hideFooterToolbar
+        />;
+        try {
+            await act(async () => root.render(render('initial')));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const previous = engine.current;
+            await act(async () => root.render(render('new-draft')));
+            const editor = engine.current!;
+            expect(editor).not.toBe(previous);
+            // jsdom lacks caret geometry. The real engine still detects the slash and routes its keys.
+            vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ left: 20, right: 20, top: 50, bottom: 70 });
+            await act(async () => { editor.commands.insertContentAt(1, '/'); });
+            expect(document.querySelector('[data-testid="markdown-slash-menu:surface"]')).not.toBeNull();
+            await act(async () => {
+                editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            });
+            expect(document.querySelector('[data-testid="markdown-slash-menu:surface"]')).toBeNull();
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
+    it('uses the full-document history for a raw frontmatter edit and subsequent rich body edits', async () => {
+        engine.ready = true;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const original = '---\ntitle: Before\n---\n# Body\n';
+        const draft = original.replace('Before', 'After');
+        const history = createEditorDocumentHistory();
+        history.record(original, draft);
+        const editorRef = { current: null as TextEditorHandle | null };
+        let text = draft;
+        function Field() {
+            return <RichMarkdownEditorPanel editorRef={editorRef} resetKey="full-document-history" value={draft} history={history}
+                onChange={(next, change) => { if (!change) history.record(text, next); text = next; }} changeDebounceMs={500} hideFooterToolbar />;
+        }
+        try {
+            await act(async () => root.render(<Field />));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect('undo' in engine.current!.commands).toBe(false);
+            await act(async () => {
+                container.querySelector('.ProseMirror')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+            });
+            expect(text).toBe(original);
+            expect(editorRef.current?.getValue()).toBe(original);
+            await act(async () => root.render(<Field />));
+            expect(editorRef.current?.getValue()).toBe(original);
+            const editor = engine.current!;
+            await act(async () => { editor.commands.insertContentAt(1, 'Updated '); });
+            await act(async () => { await editorRef.current?.flushPendingChange(); });
+            const edited = text;
+            expect(edited).toContain('Updated');
+            await act(async () => { editorRef.current?.runCommand?.('undo'); });
+            expect(text).toBe(original);
+            await act(async () => { editorRef.current?.runCommand?.('redo'); });
+            expect(text).toBe(edited);
+            await act(async () => { editor.commands.insertContentAt(1, 'Pending '); });
+            const pending = '---\ntitle: Before\n---\n' + editor.getMarkdown();
+            const replacement = '---\ntitle: Replacement\n---\n# New body\n';
+            await act(async () => { editorRef.current?.runCommand?.({ replaceDocument: replacement }); });
+            expect(text).toBe(replacement);
+            await act(async () => { editorRef.current?.runCommand?.('undo'); });
+            expect(text).toBe(pending);
+            await act(async () => { editorRef.current?.runCommand?.('undo'); });
+            expect(text).toBe(edited);
+            await act(async () => { editorRef.current?.runCommand?.('undo'); });
+            expect(text).toBe(original);
+        } finally { await act(async () => root.unmount()); container.remove(); }
+    });
+    it('retains one full-document history through real Raw and Rich mode switches', async () => {
         engine.ready = true;
         const originalSettings = storage.getState().settings;
         storage.setState({ settings: { ...originalSettings, experiments: true, markdownDefaultEditMode: 'rich',
@@ -58,38 +141,56 @@ describe('rich markdown ready-panel boundary (web)', () => {
         const container = document.createElement('div');
         document.body.appendChild(container);
         const root = createRoot(container);
-        const initial = '# Guide\n\n- one\n- two\n';
+        const initial = '---\ntitle: Before\n---\n# Guide\n\n- one\n- two\n';
+        const history = createEditorDocumentHistory();
+        const editorRef = { current: null as TextEditorHandle | null };
         let mode: MarkdownEditModeState | null = null;
         let text = initial;
+        const onChange = (next: string, change?: { history: 'undo' | 'redo' }) => {
+            if (!change) history.record(text, next);
+            text = next;
+        };
         function Field() {
-            const [value, setValue] = React.useState(initial);
-            text = value;
-            const editorRef = React.useRef<TextEditorHandle | null>(null);
-            mode = useMarkdownEditMode({ value, language: 'markdown', baseResetKey: 'mode', editorHandleRef: editorRef, onValueChange: setValue });
+            // File hosts keep the seed stable; the mounted surface owns live bytes.
+            mode = useMarkdownEditMode({ value: initial, language: 'markdown', baseResetKey: 'mode', editorHandleRef: editorRef, onValueChange: onChange });
             return mode.showRich ? <RichMarkdownEditorPanel editorRef={editorRef} resetKey={mode.resetKey}
-                value={mode.seedText} onChange={setValue} hideFooterToolbar /> : null;
+                value={mode.seedText} onChange={onChange} history={history} changeDebounceMs={500} hideFooterToolbar />
+                : <CodeEditor ref={handle => { editorRef.current = handle; }} resetKey={mode.resetKey}
+                    value={mode.seedText} language="markdown" onChange={onChange} history={history} />;
         }
         const currentMode = () => { if (!mode) throw new Error('Mode owner not mounted'); return mode; };
         try {
-            await act(async () => root.render(<Field />));
+            await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}><Field /></KeyboardShortcutProvider>));
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(currentMode().showRich).toBe(true);
             await act(async () => { await currentMode().onToggle('raw'); });
             expect(text).toBe(initial);
             expect(currentMode().markdownEditMode).toBe('raw');
+            expect(container.querySelector('textarea')).not.toBeNull();
+            const raw = initial.replace('Before', 'Raw');
+            await act(async () => { editorRef.current!.runCommand!({ replaceDocument: raw }); });
+            expect(text).toBe(raw);
             await act(async () => { await currentMode().onToggle('rich'); });
             await act(async () => { await vi.dynamicImportSettled(); });
-            expect(text).toBe(initial);
+            expect(text).toBe(raw);
             expect(currentMode().showRich).toBe(true);
             const editor = engine.current!;
-            let lastTextEnd = 0;
-            editor.state.doc.descendants((node, position) => { if (node.isText) lastTextEnd = position + node.nodeSize; });
-            await act(async () => { editor.commands.insertContentAt(lastTextEnd, ' '); });
-            const edited = editor.getMarkdown();
-            expect(edited.trimEnd()).toBe(initial.trimEnd());
+            await act(async () => { editor.commands.insertContentAt(1, 'Rich '); });
+            const edited = '---\ntitle: Raw\n---\n' + editor.getMarkdown();
             await act(async () => { await currentMode().onToggle('raw'); });
             expect(text).toBe(edited);
-            expect(text).not.toBe(initial);
+            expect(container.querySelector('textarea')?.value).toBe(edited);
+            await act(async () => { editorRef.current!.runCommand!('undo'); });
+            expect(text).toBe(raw);
+            await act(async () => { editorRef.current!.runCommand!('undo'); });
+            expect(text).toBe(initial);
+            await act(async () => { editorRef.current!.runCommand!('redo'); });
+            expect(text).toBe(raw);
+            await act(async () => { await currentMode().onToggle('rich'); });
+            await act(async () => { await vi.dynamicImportSettled(); });
+            await act(async () => { editorRef.current!.runCommand!('redo'); });
+            expect(text).toBe(edited);
+            expect(editorRef.current!.getValue()).toBe(edited);
         } finally {
             await act(async () => root.unmount()); container.remove(); storage.setState({ settings: originalSettings });
         }
@@ -106,7 +207,7 @@ describe('rich markdown ready-panel boundary (web)', () => {
         const onChange = vi.fn();
         const value = '# Retries\n\nRetry **now**. Retry now.\n';
         try {
-            await act(async () => root.render(<KeyboardShortcutProvider handlers={{}} enabledWhenDisabledCommandIds={['find.open']}>
+            await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}>
                 <PluginSurfaceFocusEligibilityProvider active><Probe /><CodeEditorWithFind
                     editorRef={editorRef} resetKey="rich-find" value={value} language="markdown" onChange={onChange} surfaceId="rich:file"
                     renderEditor={publish => <RichMarkdownEditorPanel editorRef={editorRef} onEditorHandleChange={publish}
@@ -189,9 +290,11 @@ describe('rich markdown ready-panel boundary (web)', () => {
         const root = createRoot(container);
         const editorRef: React.MutableRefObject<CodeEditorHandle | null> = { current: null };
         const onChange = vi.fn();
+        const readyValues: string[] = [];
+        const onReady = () => { readyValues.push(editorRef.current?.getValue() ?? 'missing-handle'); };
         try {
             await act(async () => {
-                root.render(<RichMarkdownEditorPanel resetKey="deferred" value="**Seed**" editorRef={editorRef} onChange={onChange} />);
+                root.render(<RichMarkdownEditorPanel resetKey="deferred" value="**Seed**" editorRef={editorRef} onChange={onChange} onReady={onReady} />);
             });
             // Commit the Suspense render before waiting for its lazy imports.
             await act(async () => {
@@ -200,6 +303,7 @@ describe('rich markdown ready-panel boundary (web)', () => {
             expect(engine.sawNull).toBe(true);
             expect(container.querySelector('[data-testid="file-details-rich-editor-toolbar:bold"]')?.getAttribute('aria-pressed')).toBe('true');
             expect(editorRef.current?.getValue()).toContain('**Seed**');
+            expect(readyValues).toEqual(['**Seed**']);
             expect(onChange).not.toHaveBeenCalled();
         } finally {
             await act(async () => root.unmount());
@@ -315,5 +419,41 @@ describe('rich markdown ready-panel boundary (web)', () => {
         }
         expect(editorRef.current).toBeNull();
         expect(controller).toBeNull();
+    });
+
+    it('formats a text selection from the selection bubble, which reads the toolbar\'s command list', async () => {
+        engine.ready = true;
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        const editorRef = { current: null as TextEditorHandle | null };
+        const onChange = vi.fn();
+        const bubbleKey = (id: string) => document.querySelector<HTMLElement>(`[data-testid="markdown-selection-bubble:${id}"]`);
+        try {
+            await act(async () => root.render(<RichMarkdownEditorPanel resetKey="bubble" value="Hello world" editorRef={editorRef}
+                onChange={onChange} presentation="canvas" selectionBubble changeDebounceMs={0} />));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const editor = engine.current!;
+            // jsdom lacks selection geometry; the real engine still owns the selection and its commands.
+            vi.spyOn(editor.view, 'coordsAtPos').mockReturnValue({ left: 20, right: 60, top: 50, bottom: 70 });
+            expect(bubbleKey('surface'), 'a collapsed caret shows no bubble').toBeNull();
+
+            await act(async () => { editor.commands.setTextSelection({ from: 1, to: 6 }); });
+            expect(bubbleKey('surface')).not.toBeNull();
+            const marks = buildMarkdownFormattingCommands().filter((entry) => entry.group === 'mark');
+            expect(marks.length).toBeGreaterThan(0);
+            for (const mark of marks) expect(bubbleKey(mark.id), `the bubble offers ${mark.id} from the shared list`).not.toBeNull();
+
+            await act(async () => { bubbleKey('bold')!.click(); });
+            await act(async () => { await editorRef.current?.flushPendingChange(); });
+            expect(onChange.mock.calls.at(-1)?.[0]).toBe('**Hello** world');
+
+            await act(async () => { editor.commands.setTextSelection(3); });
+            // The popover plays its exit before it unmounts.
+            await vi.waitFor(() => expect(bubbleKey('surface'), 'collapsing the selection closes the bubble').toBeNull());
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
     });
 });

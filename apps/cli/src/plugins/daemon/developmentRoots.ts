@@ -7,8 +7,7 @@ import { z } from 'zod/mini';
 import type { PluginDevelopmentControlResultV1, PluginDevelopmentPhaseV1, PluginDevelopmentStatusV1 } from '@happier-dev/protocol/capabilities';
 
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
-import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
-import { resolveBundledActivationSourceRepoRoot } from '@/plugins/runtime/bundledActivationSource';
+import { readBundledDevelopmentPluginIdAtRoot } from '@/plugins/runtime/bundledActivationSource';
 import { defaultCanImportFirstPartyPluginSource, isExecutingFirstPartySourceRuntime } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { isSupportedPluginAuthorSourceExtension } from '@/plugins/runtime/loadPluginModule';
 import {
@@ -58,12 +57,15 @@ export type PendingWorkspaceProjectTrust = Readonly<{
   pluginRoot: string;
 }>;
 
+type InteractiveDevelopmentPreparation = Readonly<{ signal?: AbortSignal }>;
+
 type DevelopmentSubmissionResult = Readonly<{
   kind: string;
   pluginId?: string;
   occurrenceId?: string;
   code?: string;
   message?: string;
+  details?: import('@/plugins/validation/diagnostics/types').PluginCompatibilityDiagnostic['details'];
   uiArtifactDigest?: string;
 }>;
 
@@ -114,6 +116,28 @@ type DevelopmentSourceState = {
   resolvedRoot: string;
   admitted: boolean;
 };
+
+const DEV_ROOT_RECONCILE_CONCURRENCY = 8;
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await fn(items[index]!);
+    }
+  }));
+  return results;
+}
 
 const EMPTY_PERSISTED_STATE: PersistedDevelopmentRoots = Object.freeze({
   version: 1,
@@ -183,7 +207,7 @@ function defaultStartSourceObserver(
 
 export type DaemonPluginDevelopmentRootsOwner = Readonly<{
   initialize(): Promise<void>;
-  control(request: DaemonPluginDevelopmentControlRequest): Promise<DaemonPluginDevelopmentControlResult>;
+  control(request: DaemonPluginDevelopmentControlRequest, signal?: AbortSignal): Promise<DaemonPluginDevelopmentControlResult>;
   readStatus(): DaemonPluginDevelopmentStatus;
   /** Projects an adopted observation, including one that awaited installation approval. */
   recordSourceCommit(commit: DevelopmentSourceCommit): void;
@@ -212,7 +236,7 @@ export type DaemonPluginDevelopmentRootsOwner = Readonly<{
  */
 export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
   happyHomeDir: string;
-  submitObservation(observation: DaemonPluginDevelopmentSubmission): Promise<DevelopmentSubmissionResult>;
+  submitObservation(observation: DaemonPluginDevelopmentSubmission, preparation?: InteractiveDevelopmentPreparation): Promise<DevelopmentSubmissionResult>;
   hasPendingSourceChange?: (rootPath: string) => boolean;
   startCollectionObserver?: (
     rootPath: string,
@@ -242,15 +266,8 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
   const startSourceObserver = params.startSourceObserver ?? defaultStartSourceObserver;
   const roots = new Map<string, DevelopmentRootState>();
   const sources = new Map<string, DevelopmentSourceState>();
-  // Product-build membership admits only these exact first-party checkout roots
-  // when the bundled loader selects source mode; packaged custody stays separate.
-  const bundledRepoRoot = resolveBundledActivationSourceRepoRoot(import.meta.url);
   const frozenSourceRuntime = isExecutingFirstPartySourceRuntime(import.meta.url)
     && !defaultCanImportFirstPartyPluginSource();
-  const firstPartySourcePluginIds = new Map<string, string>(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map((metadata) => [
-    resolve(bundledRepoRoot, 'packages', 'plugins', metadata.pluginPackageId),
-    metadata.pluginId,
-  ]));
   const pluginStatusBySource = new Map<string, DaemonPluginDevelopmentStatus['plugins'][number]>();
   const observedRevisionBySource = new Map<string, number>();
   const pendingProjectTrustByProjectRoot = new Map<string, PendingWorkspaceProjectTrust>();
@@ -323,6 +340,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
   const deliverObservation = async (
     sourceRootPath: string,
     observation: DaemonPluginDevelopmentObservation,
+    preparation?: InteractiveDevelopmentPreparation,
   ): Promise<'adopted' | 'retained'> => {
     const source = sources.get(sourceRootPath);
     const observedRevision = (observedRevisionBySource.get(sourceRootPath) ?? 0) + 1;
@@ -395,54 +413,69 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
       ...(prior?.occurrenceId ? { occurrenceId: prior.occurrenceId } : {}),
       ...(prior?.uiArtifactDigest ? { uiArtifactDigest: prior.uiArtifactDigest } : {}),
     }));
-    try {
-      const result = await params.submitObservation(Object.freeze({
-        ...observation,
-        request: Object.freeze({
-          ...observation.request,
+    while (true) {
+      try {
+        const result = await params.submitObservation(Object.freeze({
+          ...observation,
+          request: Object.freeze({
+            ...observation.request,
+            ...(prior?.pluginId ? { pluginId: prior.pluginId } : {}),
+            observedRevision,
+          }),
+        }), preparation);
+        if (observedRevisionBySource.get(sourceRootPath) !== observedRevision) return 'retained';
+        if (result.kind === 'failed' && result.code === 'plugin_dev_conflict') {
+          // This refusal proves a real registry commit advanced the prepared
+          // base. Re-enter the same preparation owner once for that refusal;
+          // an unchanged base cannot produce another stale-base refusal.
+          const current = pluginStatusBySource.get(sourceRootPath)!;
+          pluginStatusBySource.set(sourceRootPath, Object.freeze({
+            ...current,
+            phase: 'compiling',
+            diagnostic: Object.freeze({ code: result.code, message: result.message }),
+          }));
+          continue;
+        }
+        if (result.kind === 'committed') {
+          recordSourceCommit({ sourceRootPath, observedRevision,
+            ...(result.pluginId ? { pluginId: result.pluginId } : {}),
+            ...(result.occurrenceId ? { occurrenceId: result.occurrenceId } : {}),
+            ...(result.uiArtifactDigest ? { uiArtifactDigest: result.uiArtifactDigest } : {}),
+          });
+          return 'adopted';
+        }
+        pluginStatusBySource.set(sourceRootPath, Object.freeze({
+          sourceRootPath,
+          ...(result.pluginId ? { pluginId: result.pluginId } : prior?.pluginId ? { pluginId: prior.pluginId } : {}),
+          phase: prior?.phase === 'active' || prior?.phase === 'retained_incumbent'
+            ? 'retained_incumbent'
+            : 'unavailable',
+          ...(prior?.occurrenceId ? { occurrenceId: prior.occurrenceId } : {}),
+          ...(prior?.uiArtifactDigest ? { uiArtifactDigest: prior.uiArtifactDigest } : {}),
+          diagnostic: Object.freeze({
+            code: result.code ?? `plugin_dev_${result.kind}`,
+            ...(result.message ? { message: result.message } : {}),
+            ...(result.details === undefined ? {} : { details: result.details }),
+          }),
+        }));
+        return 'retained';
+      } catch (error) {
+        if (observedRevisionBySource.get(sourceRootPath) !== observedRevision) return 'retained';
+        pluginStatusBySource.set(sourceRootPath, Object.freeze({
+          sourceRootPath,
           ...(prior?.pluginId ? { pluginId: prior.pluginId } : {}),
-          observedRevision,
-        }),
-      }));
-      if (observedRevisionBySource.get(sourceRootPath) !== observedRevision) return 'retained';
-      if (result.kind === 'committed') {
-        recordSourceCommit({ sourceRootPath, observedRevision,
-          ...(result.pluginId ? { pluginId: result.pluginId } : {}),
-          ...(result.occurrenceId ? { occurrenceId: result.occurrenceId } : {}),
-          ...(result.uiArtifactDigest ? { uiArtifactDigest: result.uiArtifactDigest } : {}),
-        });
-        return 'adopted';
+          phase: prior?.phase === 'active' || prior?.phase === 'retained_incumbent'
+            ? 'retained_incumbent'
+            : 'unavailable',
+          ...(prior?.occurrenceId ? { occurrenceId: prior.occurrenceId } : {}),
+          ...(prior?.uiArtifactDigest ? { uiArtifactDigest: prior.uiArtifactDigest } : {}),
+          diagnostic: Object.freeze({
+            code: 'plugin_dev_observation_submission_failed',
+            message: error instanceof Error ? error.message : 'Development candidate submission failed',
+          }),
+        }));
+        return 'retained';
       }
-      pluginStatusBySource.set(sourceRootPath, Object.freeze({
-        sourceRootPath,
-        ...(result.pluginId ? { pluginId: result.pluginId } : prior?.pluginId ? { pluginId: prior.pluginId } : {}),
-        phase: prior?.phase === 'active' || prior?.phase === 'retained_incumbent'
-          ? 'retained_incumbent'
-          : 'unavailable',
-        ...(prior?.occurrenceId ? { occurrenceId: prior.occurrenceId } : {}),
-        ...(prior?.uiArtifactDigest ? { uiArtifactDigest: prior.uiArtifactDigest } : {}),
-        diagnostic: Object.freeze({
-          code: result.code ?? `plugin_dev_${result.kind}`,
-          ...(result.message ? { message: result.message } : {}),
-        }),
-      }));
-      return 'retained';
-    } catch (error) {
-      if (observedRevisionBySource.get(sourceRootPath) !== observedRevision) return 'retained';
-      pluginStatusBySource.set(sourceRootPath, Object.freeze({
-        sourceRootPath,
-        ...(prior?.pluginId ? { pluginId: prior.pluginId } : {}),
-        phase: prior?.phase === 'active' || prior?.phase === 'retained_incumbent'
-          ? 'retained_incumbent'
-          : 'unavailable',
-        ...(prior?.occurrenceId ? { occurrenceId: prior.occurrenceId } : {}),
-        ...(prior?.uiArtifactDigest ? { uiArtifactDigest: prior.uiArtifactDigest } : {}),
-        diagnostic: Object.freeze({
-          code: 'plugin_dev_observation_submission_failed',
-          message: error instanceof Error ? error.message : 'Development candidate submission failed',
-        }),
-      }));
-      return 'retained';
     }
   };
 
@@ -450,10 +483,12 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     ownerRoot: string,
     sourcePath: string,
     sdkRegistryOrigin?: string,
+    initialPreparation?: InteractiveDevelopmentPreparation,
   ): Promise<void> => {
     const canonicalSource = await realpath(sourcePath);
     const existing = sources.get(canonicalSource);
-    if (existing) {
+    // Bundled custody has no observer until the first explicit/collection owner.
+    if (existing && existing.owners.size > 0) {
       existing.owners.add(ownerRoot);
       return;
     }
@@ -475,12 +510,15 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     try {
       handle = await startSourceObserver(
         canonicalSource,
-        async (observation) => await deliverObservation(canonicalSource, observation),
+        async (observation) => await deliverObservation(canonicalSource, observation, initialPreparation),
         sdkRegistryOrigin,
       );
     } catch (error) {
       if (sources.get(canonicalSource) === source) sources.delete(canonicalSource);
       throw error;
+    } finally {
+      // Only the first refresh belongs to the initiating request.
+      initialPreparation = undefined;
     }
     if (sources.get(canonicalSource) !== source) {
       handle.stop();
@@ -586,7 +624,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     }
   };
 
-  const reconcileCollection = async (rootPath: string): Promise<void> => {
+  const reconcileCollection = async (rootPath: string, preparation?: InteractiveDevelopmentPreparation): Promise<void> => {
     const root = roots.get(rootPath);
     if (!root || stopped) return;
     if (root.reconciling) {
@@ -599,19 +637,36 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         root.reconcileAgain = false;
         const discoveredCandidates = new Set(await listCollectionCandidates(rootPath));
         const nextCandidates = new Set(root.candidates);
+        const toRemove = [...root.candidates].filter((candidate) => !discoveredCandidates.has(candidate));
         let removalFailed = false;
-        for (const candidate of root.candidates) {
-          if (discoveredCandidates.has(candidate)) continue;
-          if (await removeSourceOwner({ ownerRoot: rootPath, sourcePath: candidate })) {
-            nextCandidates.delete(candidate);
-          } else {
-            removalFailed = true;
+        if (toRemove.length > 0) {
+          const removedResults = await mapBounded(
+            toRemove,
+            DEV_ROOT_RECONCILE_CONCURRENCY,
+            async (candidate) => ({
+              candidate,
+              removed: await removeSourceOwner({ ownerRoot: rootPath, sourcePath: candidate }),
+            }),
+          );
+          for (const { candidate, removed } of removedResults) {
+            if (removed) {
+              nextCandidates.delete(candidate);
+            } else {
+              removalFailed = true;
+            }
           }
         }
         if (!removalFailed) {
-          for (const candidate of discoveredCandidates) {
-            if (!nextCandidates.has(candidate)) await attachSource(rootPath, candidate);
-            nextCandidates.add(candidate);
+          const toAttach = [...discoveredCandidates].filter((candidate) => !nextCandidates.has(candidate));
+          if (toAttach.length > 0) {
+            await mapBounded(
+              toAttach,
+              DEV_ROOT_RECONCILE_CONCURRENCY,
+              async (candidate) => {
+                await attachSource(rootPath, candidate, undefined, preparation);
+                nextCandidates.add(candidate);
+              },
+            );
           }
         }
         root.candidates = nextCandidates;
@@ -626,6 +681,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     rootPath: string,
     trustBoundaryRoot: string,
     persisted: boolean,
+    preparation?: InteractiveDevelopmentPreparation,
   ): Promise<void> => {
     const canonicalRoot = await realpath(rootPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return resolve(rootPath);
@@ -646,14 +702,14 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
       reconcileAgain: false,
     };
     roots.set(canonicalRoot, state);
-    await reconcileCollection(canonicalRoot);
+    await reconcileCollection(canonicalRoot, preparation);
     if (stopped) return;
     state.observer = await startCollectionObserver(canonicalRoot, () => {
       void reconcileCollection(canonicalRoot);
     });
   };
 
-  const registerExplicit = async (rootPath: string, sdkRegistryOrigin?: string): Promise<string> => {
+  const registerExplicit = async (rootPath: string, sdkRegistryOrigin?: string, preparation?: InteractiveDevelopmentPreparation): Promise<string> => {
     const canonicalRoot = await realpath(resolve(rootPath));
     const registered = roots.get(canonicalRoot);
     if (!registered) {
@@ -668,11 +724,11 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         reconciling: false,
         reconcileAgain: false,
       });
-      await attachSource(canonicalRoot, canonicalRoot, sdkRegistryOrigin);
+      await attachSource(canonicalRoot, canonicalRoot, sdkRegistryOrigin, preparation);
     } else if (registered.kind === 'explicit' && registered.sdkRegistryOrigin !== sdkRegistryOrigin) {
       throw new Error('Unregister the plugin development root before changing its SDK registry');
     } else {
-      await invalidate(canonicalRoot);
+      await invalidate(canonicalRoot, preparation);
     }
     const existingRegistration = persistedState.explicitRoots.find((entry) => entry.rootPath === canonicalRoot);
     if (!existingRegistration || existingRegistration.sdkRegistryOrigin !== sdkRegistryOrigin) {
@@ -744,7 +800,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     return { kind: 'status', status: readStatus() };
   };
 
-  const invalidate = async (rootPath: string): Promise<void> => {
+  const invalidate = async (rootPath: string, preparation?: InteractiveDevelopmentPreparation): Promise<void> => {
     const canonicalRoot = await realpath(resolve(rootPath));
     if (params.hasPendingSourceChange?.(canonicalRoot)) return;
     const source = sources.get(canonicalRoot);
@@ -753,19 +809,22 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
       return;
     }
     if (source) {
+      // An observer can stop watching while its submitted candidate still
+      // owns this source. Let that apply settle before replacing the observer.
+      await source.handle?.stop();
+      if (sources.get(canonicalRoot) !== source) return;
       const owners = [...source.owners];
-      source.handle?.stop();
       sources.delete(canonicalRoot);
-      await attachSource(owners[0] ?? canonicalRoot, canonicalRoot, roots.get(canonicalRoot)?.sdkRegistryOrigin);
+      await attachSource(owners[0] ?? canonicalRoot, canonicalRoot, roots.get(canonicalRoot)?.sdkRegistryOrigin, preparation);
       for (const owner of owners.slice(1)) sources.get(canonicalRoot)?.owners.add(owner);
       return;
     }
     const explicitRoot = roots.get(canonicalRoot);
     if (explicitRoot?.kind === 'explicit') {
-      await attachSource(canonicalRoot, canonicalRoot, explicitRoot.sdkRegistryOrigin);
+      await attachSource(canonicalRoot, canonicalRoot, explicitRoot.sdkRegistryOrigin, preparation);
       return;
     }
-    if (roots.get(canonicalRoot)?.collection) await reconcileCollection(canonicalRoot);
+    if (roots.get(canonicalRoot)?.collection) await reconcileCollection(canonicalRoot, preparation);
   };
 
   return Object.freeze({
@@ -782,14 +841,15 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         }
       }
     },
-    async control(request) {
+    async control(request, signal) {
+      const preparation = { signal };
       if (request.kind === 'status') return { kind: 'status', status: readStatus() };
       try {
         if (request.kind === 'registerExplicit' || request.kind === 'invalidate' || request.kind === 'reload') {
           const canonicalRoot = request.kind === 'registerExplicit'
-            ? await registerExplicit(request.rootPath, request.sdkRegistryOrigin)
+            ? await registerExplicit(request.rootPath, request.sdkRegistryOrigin, preparation)
             : await realpath(resolve(request.rootPath));
-          if (request.kind !== 'registerExplicit') await invalidate(canonicalRoot);
+          if (request.kind !== 'registerExplicit') await invalidate(canonicalRoot, preparation);
           const plugin = pluginStatusBySource.get(canonicalRoot);
           if (plugin?.diagnostic
             && (plugin.phase === 'unavailable' || plugin.phase === 'retained_incumbent')) {
@@ -797,6 +857,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
               kind: 'failed',
               code: plugin.diagnostic.code,
               message: plugin.diagnostic.message ?? 'Plugin development preparation failed',
+              ...(plugin.diagnostic.details === undefined ? {} : { details: plugin.diagnostic.details }),
               status: readStatus(),
             };
           }
@@ -838,7 +899,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
           await persist();
         }
         clearPendingProjectTrust(projectRoot);
-        await registerCollection('workspace', canonicalPluginRoot, projectRoot, true);
+        await registerCollection('workspace', canonicalPluginRoot, projectRoot, true, preparation);
         return { kind: 'status', status: readStatus() };
       } catch (error) {
         return {
@@ -863,7 +924,7 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
     },
     resolveDevelopmentSourceAuthority(input) {
       const registeredRootId = resolve(input.rootPath);
-      const firstPartyPluginId = firstPartySourcePluginIds.get(registeredRootId);
+      const firstPartyPluginId = readBundledDevelopmentPluginIdAtRoot(registeredRootId);
       if (firstPartyPluginId && firstPartyPluginId !== input.pluginId) return null;
       if (firstPartyPluginId && !sources.has(registeredRootId)) {
         try {

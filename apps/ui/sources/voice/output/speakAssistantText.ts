@@ -1,7 +1,7 @@
 import { toSpeechText } from '@happier-dev/protocol/voice/speechText';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
-import { speakWithLocalTtsProvider } from '@/voice/backends/tts/runtime';
+import { prepareWithLocalTtsProvider, speakWithLocalTtsProvider } from '@/voice/backends/tts/runtime';
 import { parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettings } from '@/voice/local/localVoiceSettings';
 
 type AssistantSpeechParams = {
@@ -13,6 +13,14 @@ type AssistantSpeechParams = {
   onSpeaking: () => void;
   onTtsFailed?: (error: VoiceMachineError) => void;
 };
+
+/** Prepare protocol speech without claiming the physical latest-wins target. */
+export function prepareAssistantSpeech(params: AssistantSpeechParams) {
+  const { config } = resolveLocalVoiceAdapterSettings(params.settings);
+  return prepareWithLocalTtsProvider({ ...params, text: params.text.trim(),
+    tts: parseLocalVoiceTtsSettings(config?.tts),
+  });
+}
 
 /** Complete assistant text enters the shared Markdown speech policy exactly once. */
 export async function speakAssistantText(params: AssistantSpeechParams): Promise<void> {

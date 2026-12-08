@@ -1,12 +1,14 @@
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
 import { HappierResizeHandle } from '../layout/resize/HappierResizeHandle.js';
+import { HappierPageBarFrameProvider } from '../layout/pageBarFrame.js';
 import { useResizableListDetailGeometry, type HappierCollectionRailSizingProps } from './useResizableListDetailGeometry.js';
 
 import type { HappierLayoutChangeEvent, HappierStyleProp } from '../portableTypes.js';
 import {
   HappierCollectionDetailWidthContext,
   HappierCollectionLayoutContext,
+  HappierListPanePushesContext,
   resolveHappierCollectionLayoutState,
 } from './collectionLayout.js';
 import {
@@ -47,6 +49,8 @@ export type HappierListDetailLayoutProps = HappierCollectionRailSizingProps & Re
 
 const fillStyle: ViewStyle = { flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' };
 const hiddenStyle: ViewStyle = { display: 'none' };
+/** The divider's drawn width; the handle grows its own target to the pointer floor around it. */
+const SEAM_HANDLE_WIDTH_PX = 10;
 
 /**
  * The Collection's `split` geometry: a measured composition, not a selection or navigation owner.
@@ -75,23 +79,29 @@ export function HappierListDetailLayout({
   labels,
   ...sizing
 }: HappierListDetailLayoutProps): ReactElement {
+  const viewportRef = useRef<View>(null);
   const [availableWidth, setAvailableWidth] = useState<number | null>(null);
+  // RNW's onLayout follows ResizeObserver. Read the same layout width before the first paint.
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const width = (viewportRef.current as (View & Pick<HTMLElement, 'offsetWidth'>) | null)?.offsetWidth;
+    if (width) setAvailableWidth(width);
+  }, []);
   const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
-    const width = event.nativeEvent.layout.width;
-    setAvailableWidth((current) => current === width ? current : width);
+    setAvailableWidth(event.nativeEvent.layout.width);
   }, []);
   const { layout, resize } = useResizableListDetailGeometry({
     ...sizing, availableWidth, minListWidth, minDetailWidth, preferredListRatio, gap,
   });
-  const collectionLayout = useMemo(() => resolveHappierCollectionLayoutState(layout), [layout]);
   const idle = !detailActive && idleDetail !== undefined && idleDetail !== null && layout?.mode === 'split';
+  const collectionLayout = useMemo(() => resolveHappierCollectionLayoutState(layout, detailActive || idle), [detailActive, idle, layout]);
   const split = (detailActive || idle) && layout?.mode === 'split' ? layout : null;
   const listVisible = !detailActive || split !== null || stackedPane === 'list';
   const detailVisible = idle || (detailActive && (split !== null || stackedPane === 'detail'));
 
   return (
     <HappierCollectionLayoutContext.Provider value={collectionLayout}>
-      <View testID={testID} onLayout={onLayout} style={[fillStyle, { flexDirection: 'row', gap }, style]}>
+      <View ref={viewportRef} testID={testID} onLayout={onLayout} style={[fillStyle, { flexDirection: 'row', gap }, style]}>
         <View
           testID={listTestID}
           aria-hidden={!listVisible || undefined}
@@ -99,17 +109,25 @@ export function HappierListDetailLayout({
           importantForAccessibility={listVisible ? 'auto' : 'no-hide-descendants'}
           style={[fillStyle, listStyle, { flex: split?.listRatio ?? 1 }, !listVisible && hiddenStyle]}
         >
-          {typeof list === 'function' ? list(layout) : list}
-          {split && resize.canResize && labels ? <HappierResizeHandle
-            axis="x" edge="end" labels={{ label: labels.resize, hint: labels.resizeHint, value: labels.resizeValue }}
-            testID={testID ? `${testID}-resize-handle` : undefined}
-            interactionProps={Platform.OS === 'web' ? resize.webHandleProps : resize.panHandlers}
-            accessibilityHandleProps={resize.accessibilityHandleProps}
-            showIndicator={false}
-            active={resize.dragging}
-            style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 10, zIndex: 1000 }}
-          /> : null}
+          {/* Each pane is the frame its own bottom bar floats over (a rail's selection bar stands under the rail). */}
+          <HappierListPanePushesContext.Provider value={layout?.mode === 'stacked'}><HappierPageBarFrameProvider>
+            {typeof list === 'function' ? list(layout) : list}
+          </HappierPageBarFrameProvider></HappierListPanePushesContext.Provider>
         </View>
+        {split && resize.canResize && labels && availableWidth !== null ? <HappierResizeHandle
+          // It resizes the list's trailing edge and its target reaches past that seam over the detail, so it sits in this
+          // row, outside the list pane's clip, and after the list in focus order.
+          axis="x" edge="end" labels={{ label: labels.resize, hint: labels.resizeHint, value: labels.resizeValue }}
+          testID={testID ? `${testID}-resize-handle` : undefined}
+          interactionProps={Platform.OS === 'web' ? resize.webHandleProps : resize.panHandlers}
+          accessibilityHandleProps={resize.accessibilityHandleProps}
+          showIndicator={false}
+          active={resize.dragging}
+          style={{
+            position: 'absolute', top: 0, bottom: 0, width: SEAM_HANDLE_WIDTH_PX, zIndex: 1000,
+            left: (availableWidth - gap) * split.listRatio - SEAM_HANDLE_WIDTH_PX,
+          }}
+        /> : null}
         <View
           testID={detailTestID}
           aria-hidden={!detailVisible || undefined}
@@ -117,9 +135,9 @@ export function HappierListDetailLayout({
           importantForAccessibility={detailVisible ? 'auto' : 'no-hide-descendants'}
           style={[fillStyle, detailStyle, { flex: split ? 1 - split.listRatio : 1 }, !detailVisible && hiddenStyle]}
         >
-          <HappierCollectionDetailWidthContext.Provider value={layout?.mode === 'split' ? layout.detailWidthPx : null}>
+          <HappierCollectionDetailWidthContext.Provider value={layout?.mode === 'split' ? layout.detailWidthPx : null}><HappierPageBarFrameProvider>
             {idle ? idleDetail : detail}
-          </HappierCollectionDetailWidthContext.Provider>
+          </HappierPageBarFrameProvider></HappierCollectionDetailWidthContext.Provider>
         </View>
       </View>
     </HappierCollectionLayoutContext.Provider>

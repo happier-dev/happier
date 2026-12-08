@@ -1,12 +1,13 @@
-import { verifySparseSessionListing } from "./sparseListing.test-support";
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { verifySparseSessionListing, verifySessionListExclusions } from "./sparseListing.test-support";
 import { verifyFolderSessionListing } from "./folderListing.test-support";
+import { verifySessionSpaceMembershipListing } from "./spaceMembership.test-support";
 import { randomUUID } from "node:crypto";
 import { cpus } from "node:os";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
-import { withSqliteReadSnapshot } from "@/storage/prisma";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import {
     createSessionListScopeWhere,
@@ -61,6 +62,10 @@ describe("Session listing predicate composition (SQLite)", () => {
     afterAll(async () => { await harness?.close(); });
     afterEach(() => vi.unstubAllEnvs());
 
+    it('excludes tags and applicable audiences before paging without widening access', verifySessionListExclusions);
+
+    it('unions saved Space membership before pagination and preserves manual members through smart misses', verifySessionSpaceMembershipListing);
+
     it('lists document revisions without selecting or disclosing full documents', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
@@ -102,7 +107,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
         } });
         const { sealEncryptedDataKeyEnvelopeV1 } = await import("@happier-dev/protocol");
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes });
         for (let index = 0; index < 3; index += 1) {
             await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}",
@@ -138,7 +143,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
         } });
         const { sealEncryptedDataKeyEnvelopeV1 } = await import("@happier-dev/protocol");
-        const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+        const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
             recipientPublicKey: binding.contentPublicKey, randomBytes: tweetnacl.randomBytes });
         for (let index = 0; index < 6; index += 1) {
             await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: "{}",
@@ -187,44 +192,55 @@ describe("Session listing predicate composition (SQLite)", () => {
         } });
         const shared = await create(randomUUID());
         const foreign = await create(randomUUID());
-        await db.sessionShare.create({ data: {
-            sessionId: shared.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: shared.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view",
         } });
         return { viewer, owner, shared, foreign };
     }
 
-    it('filters a revoked Session from its captured page without admitting a replacement row', async () => {
+    it('finishes its captured Session page and observes revocation and replacement on the next request', async () => {
         const { viewer, owner, shared } = await fixture();
-        const input = { userId: viewer.id, authentication, orderBy: V2_SESSION_LIST_ORDER_BY, take: 1 };
-        expect((await findV2SessionListRows(input)).map(row => row.id)).toEqual([shared.id]);
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.session;
-        const original = delegate.findMany.bind(delegate);
+        const anchor = await db.session.create({ data: { accountId: viewer.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', meaningfulActivityAt: new Date(3_000) } });
+        const read = async (cursor?: string) => SessionListQueryResponseV1Schema.parse(await listSessionsForAccount({
+            userId: viewer.id, authentication, rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
+            source: { kind: 'query', query: { v: 1, storage: 'active', scope: 'all_accessible', includeInactive: true,
+                attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+                includeAttention: false, limit: 1, cursor } },
+        }));
+        const first = await read();
+        expect(first.sessions.map(row => row.id)).toEqual([anchor.id]);
+        const cursor = first.nextCursor;
+        if (!cursor) throw new Error('Expected a continuation before the shared Session');
         let enter!: () => void;
         let resume!: () => void;
         const reached = new Promise<void>(resolve => { enter = resolve; });
         const release = new Promise<void>(resolve => { resume = resolve; });
         let paused = false;
-        Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                const rows = await original(...args);
-                if (!paused && args[0]?.select?.metadataVersion) { paused = true; enter(); await release; }
-                return rows;
-            } });
-        const response = findV2SessionListRows(input);
+        const stop = observeSqliteRequests({ after: async (request, rows) => {
+            if (paused || !request.transactionId || request.model !== 'Session' || request.action !== 'findMany'
+                || !Array.isArray(rows) || !rows.some(row => row?.id === shared.id)) return;
+            paused = true;
+            enter();
+            await release;
+        } });
+        const response = read(cursor);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
-            await db.sessionShare.delete({ where: { sessionId_sharedWithUserId: { sessionId: shared.id, sharedWithUserId: viewer.id } } });
+            await db.sessionGrant.delete({ where: { principalKind: 'account', sessionId_accountId: { sessionId: shared.id, accountId: viewer.id } } });
             // A concurrently admitted row must not replace or broaden the captured page.
-            const replacement = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-            await db.sessionShare.create({ data: { sessionId: replacement.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: 'view' } });
+            const replacement = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+                metadata: '{"v":1}', encryptionMode: 'plain', metadataLayoutVersion: 1,
+                ownerMetadata: '{"t":"plain","v":{"v":1}}', meaningfulActivityAt: new Date(1_000) } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: replacement.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' } });
             resume();
             const result = await response;
-            expect((await findV2SessionListRows(input)).map(row => row.id)).toEqual([replacement.id]);
-            expect(result).toEqual([]);
+            expect(result.sessions.map(row => row.id)).toEqual([shared.id]);
+            expect((await read(cursor)).sessions.map(row => row.id)).toEqual([replacement.id]);
         } finally {
-            resume(); await response;
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+            resume();
+            stop();
+            await response;
         }
     });
 
@@ -289,7 +305,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}',
             meaningfulActivityAt: new Date(2_000),
         } });
-        await db.sessionTeamGrant.create({ data: { sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
+        await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date() } });
 
         const rows = await findV2SessionListRows({
             userId: viewer.id,
@@ -319,8 +335,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                     includeInactive: true,
                     scope: "assigned_to_me",
                     attention: "any",
-                    audiences: [],
-                    tagIds: [],
+                    audiences: { include: [], exclude: [] },
+                    tagIds: { include: [], exclude: [] },
                     limit: 1,
                 },
             },
@@ -371,8 +387,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                     includeInactive: true,
                     scope: "my_work",
                     attention: "any",
-                    audiences: [],
-                    tagIds: [],
+                    audiences: { include: [], exclude: [] },
+                    tagIds: { include: [], exclude: [] },
                     attentionCursor: encodeV2SessionListCursorV1(sessions[0].id),
                     limit: 1,
                 },
@@ -401,8 +417,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                     includeInactive: true,
                     scope: "my_work",
                     attention: "any",
-                    audiences: [],
-                    tagIds: [],
+                    audiences: { include: [], exclude: [] },
+                    tagIds: { include: [], exclude: [] },
                     attentionCursor: page.attentionNextCursor ?? undefined,
                     limit: 1,
                 },
@@ -423,8 +439,8 @@ describe("Session listing predicate composition (SQLite)", () => {
         await db.teamMembership.create({
             data: { teamId: team.id, accountId: viewer.id, role: "member" },
         });
-        await db.sessionTeamGrant.create({
-            data: {
+        await db.sessionGrant.create({
+            data: { principalKind: 'team',
                 sessionId: shared.id,
                 teamId: team.id,
                 accessLevel: "view",
@@ -471,28 +487,23 @@ describe("Session listing predicate composition (SQLite)", () => {
             "sessionAttentionStanding",
             "discussion",
             "discussionMessage",
-            "sessionGroupGrant",
             "sessionMessage",
             "sessionPin",
-            "sessionShare",
+            "sessionGrant",
             "sessionTagAssignment",
-            "sessionTeamGrant",
             "teamGroupMembership",
             "teamMembership",
         ] as const;
         const transactionReads = new Set<string>();
-        let snapshotClient: unknown;
+        let snapshotTransactionId: string | undefined;
         const restoreObserver = observeSqliteRequests({
             before: (request) => {
-                if (request.action === "executeRaw" && request.args && typeof request.args === "object"
-                    && "query" in request.args && request.args.query === "BEGIN DEFERRED;") {
-                    snapshotClient = request.client;
-                }
                 const model = request.model && request.model[0]!.toLowerCase() + request.model.slice(1);
                 if (model && modelNames.some(name => name === model) && readMethods.has(request.action)) {
-                    if (request.client !== snapshotClient) {
+                    if (!request.transactionId || (snapshotTransactionId !== undefined && request.transactionId !== snapshotTransactionId)) {
                         throw new Error(`Strict Session listing escaped its read snapshot through ${model}.${request.action}`);
                     }
+                    snapshotTransactionId ??= request.transactionId;
                     transactionReads.add(`${model}.${request.action}`);
                 }
             },
@@ -510,8 +521,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                         includeInactive: true,
                         scope: "assigned_to_me",
                         attention: "needs_my_attention",
-                        audiences: [{ kind: "team", teamId: team.id }],
-                        tagIds: [tag.id],
+                        audiences: { include: [{ kind: "team", teamId: team.id }], exclude: [] },
+                        tagIds: { include: [tag.id], exclude: [] },
                         limit: 1,
                     },
                 },
@@ -524,7 +535,7 @@ describe("Session listing predicate composition (SQLite)", () => {
                 "account.findUnique",
                 "session.findMany",
                 "discussion.findMany",
-                "sessionShare.findMany",
+                "sessionGrant.findMany",
                 "teamMembership.findMany",
             ]));
         } finally {
@@ -540,8 +551,8 @@ describe("Session listing predicate composition (SQLite)", () => {
             includeInactive: true,
             scope: "all_accessible" as const,
             attention: "any" as const,
-            audiences: [],
-            tagIds: [],
+            audiences: { include: [], exclude: [] },
+            tagIds: { include: [], exclude: [] },
             limit: 50,
         };
         const ownerPage = SessionListQueryResponseV1Schema.parse(await listSessionsForAccount({
@@ -600,16 +611,16 @@ describe("Session listing predicate composition (SQLite)", () => {
                     meaningfulActivityAt,
                 },
             });
-            await db.sessionShare.create({
-                data: {
+            await db.sessionGrant.create({
+                data: { principalKind: 'account',
                     sessionId: session.id,
-                    sharedByUserId: owner.id,
-                    sharedWithUserId: viewer.id,
+                    createdByAccountId: owner.id,
+                    accountId: viewer.id,
                     accessLevel: "view",
                 },
             });
-            await db.sessionTeamGrant.create({
-                data: {
+            await db.sessionGrant.create({
+                data: { principalKind: 'team',
                     sessionId: session.id,
                     teamId: team.id,
                     accessLevel: "view",
@@ -629,7 +640,7 @@ describe("Session listing predicate composition (SQLite)", () => {
         const sparseMatch = await createMatch(new Date(1_000));
         const continuationMatch = await createMatch(new Date(500));
         const outsideAudience = await createMatch(new Date(1_500));
-        await db.sessionTeamGrant.deleteMany({ where: { sessionId: outsideAudience.id } });
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: outsideAudience.id } });
         await db.session.createMany({
             data: Array.from({ length: 205 }, (_, index) => ({
                 accountId: viewer.id,
@@ -647,8 +658,8 @@ describe("Session listing predicate composition (SQLite)", () => {
             includeInactive: true,
             scope: "assigned_to_me" as const,
             attention: "any" as const,
-            audiences: [{ kind: "team" as const, teamId: team.id }],
-            tagIds: [tag.id],
+            audiences: { include: [{ kind: "team" as const, teamId: team.id }], exclude: [] },
+            tagIds: { include: [tag.id], exclude: [] },
             limit: 1,
         };
         const first = SessionListQueryResponseV1Schema.parse(await listSessionsForAccount({
@@ -725,7 +736,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             sessionId: session.id,
             lastViewedSessionSeq: 4,
         } });
-        await db.sessionTeamGrant.create({ data: {
+        await db.sessionGrant.create({ data: { principalKind: 'team',
             sessionId: session.id,
             teamId: team.id,
             accessLevel: "view",
@@ -766,8 +777,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                 includeInactive: true,
                 scope: "all_accessible",
                 attention: "needs_my_attention",
-                audiences: [],
-                tagIds: [],
+                audiences: { include: [], exclude: [] },
+                tagIds: { include: [], exclude: [] },
                 limit: 50,
             } },
             rowRepresentabilityWhere: {},
@@ -813,8 +824,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                 includeInactive: false,
                 scope: "all_accessible",
                 attention: "any",
-                audiences: [],
-                tagIds: [],
+                audiences: { include: [], exclude: [] },
+                tagIds: { include: [], exclude: [] },
                 limit: 50,
             } },
             rowRepresentabilityWhere: {},
@@ -862,8 +873,8 @@ describe("Session listing predicate composition (SQLite)", () => {
                 includeInactive: false,
                 scope: "all_accessible",
                 attention: "any",
-                audiences: [],
-                tagIds: [],
+                audiences: { include: [], exclude: [] },
+                tagIds: { include: [], exclude: [] },
                 limit: 50,
             } },
             rowRepresentabilityWhere: {},
@@ -878,12 +889,13 @@ describe("Session listing predicate composition (SQLite)", () => {
         expect(page.sessions.map(session => session.id)).toEqual([hosted.id]);
     });
 
-    it("admits tracked discussion unread and mentions to attention and badge, and stays quiet otherwise", async () => {
+    it("keeps Session attention tracked and counts unread Discussions independently without duplicating counted anchors", async () => {
         const { viewer, owner, shared, foreign } = await fixture();
-        await db.sessionShare.create({ data: {
-            sessionId: foreign.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: foreign.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view",
         } });
-        // Tracking is Follow, not access: only `shared` may ever be loud.
+        // Only `shared` contributes Session attention. Each granted Discussion
+        // has its own private unread state, independently of Session Follow.
         await db.accountSessionFollow.create({ data: {
             sessionId: shared.id, accountId: viewer.id, following: true, followPolicy: JSON.stringify({ preset: "important" }),
         } });
@@ -924,19 +936,21 @@ describe("Session listing predicate composition (SQLite)", () => {
         const where = { id: { in: [shared.id, foreign.id] } };
         const page = await createV2SessionAttentionPage({ authentication,  userId: viewer.id, where, candidateLimit: 50 });
         expect(page.rows.map((row) => row.id)).toEqual([shared.id]);
-        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(1);
+        // The tracked anchor and its Discussion count once; the Discussion on
+        // the browsed Session contributes independently.
+        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(2);
         const projection = await loadSessionViewerProjection({ authentication,  accountId: viewer.id, sessionId: shared.id });
         expect(projection?.attention.reasons).toEqual(["mentioned", "unread_discussion"]);
         expect(projection?.relevance.reasons).toEqual(
             ["shared_directly_with_me", "mentioned_in_discussion", "followed_by_me"],
         );
 
-        // Losing access ends the pressure while the Follow and both private
-        // cursors survive: revocation must be a query-time exclusion, never a
-        // deletion of personal state that a later re-share could not restore.
-        await db.sessionShare.deleteMany({ where: { sessionId: shared.id, sharedWithUserId: viewer.id } });
+        // Losing Session access removes its attention row, while both granted
+        // Discussions remain unread. Follow and private cursors survive so a
+        // later Session re-share can restore its attention without losing state.
+        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: shared.id, accountId: viewer.id } });
         expect((await createV2SessionAttentionPage({ authentication,  userId: viewer.id, where, candidateLimit: 50 })).rows).toEqual([]);
-        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(0);
+        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(2);
         expect(await loadSessionViewerProjection({ authentication,  accountId: viewer.id, sessionId: shared.id })).toBeNull();
         expect((await loadDiscussionAttentionForAccounts({
             accountIds: [viewer.id], sessionIds: [shared.id],
@@ -944,16 +958,16 @@ describe("Session listing predicate composition (SQLite)", () => {
         expect(await db.discussionReadState.count({
             where: { accountId: viewer.id, discussionId: tracked.id },
         })).toBe(1);
-        await db.sessionShare.create({ data: {
-            sessionId: shared.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: "edit",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: shared.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "edit",
         } });
-        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(1);
+        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(2);
 
-        // Archiving the conversation removes the pressure without touching the
-        // cursor, and the badge agrees with the list in the same breath.
+        // Archiving the tracked Discussion clears that Session's attention;
+        // the independently granted Discussion on the browsed Session remains.
         await db.discussion.update({ where: { id: tracked.id }, data: { archivedAt: new Date() } });
         expect((await createV2SessionAttentionPage({ authentication,  userId: viewer.id, where, candidateLimit: 50 })).rows).toEqual([]);
-        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(0);
+        expect((await computeAccountActivityBadgeCounts([viewer.id])).get(viewer.id)).toBe(1);
     });
 
     it("agrees on viewer attention for Follow, capabilities, manual standing and finite publication", async () => {
@@ -984,7 +998,7 @@ describe("Session listing predicate composition (SQLite)", () => {
             sessionIds.push(session.id);
             if (value.expected) expected.push(session.id);
             if (value.expectedBadge ?? value.expected) expectedBadge.push(session.id);
-            await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: "view" } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view" } });
             await db.accountSessionFollow.create({ data: { sessionId: session.id, accountId: viewer.id, following: value.follows !== false, followPolicy: JSON.stringify({ preset: "important" }) } });
             await db.accountSessionReadState.create({ data: { sessionId: session.id, accountId: viewer.id, lastViewedSessionSeq: value.cursor ?? 0 } });
             if (value.standing) await db.sessionAttentionStanding.create({ data: { sessionId: session.id, accountId: viewer.id, standing: true } });
@@ -1120,8 +1134,7 @@ describe("Session listing predicate composition (SQLite)", () => {
         const groupName = randomUUID();
         const group = await db.teamGroup.create({ data: {
             teamId: team.id,
-            name: groupName,
-            nameKey: groupName,
+            name: storedPlainPrivateLabel(groupName),
         } });
         await db.teamGroupMembership.create({ data: {
             teamId: team.id,
@@ -1137,18 +1150,18 @@ describe("Session listing predicate composition (SQLite)", () => {
                 metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}',
                 meaningfulActivityAt: new Date(10_000 + index),
             } });
-            await db.sessionShare.create({ data: {
-                sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: "view",
+            await db.sessionGrant.create({ data: { principalKind: 'account',
+                sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view",
             } });
             sessionIds.push(session.id);
         }
         const effectiveAt = new Date("2026-09-01T12:00:00.000Z");
-        await db.sessionTeamGrant.createMany({ data: sessionIds
+        await db.sessionGrant.createMany({ data: (sessionIds
             .filter((_, index) => index % 2 === 0)
-            .map((sessionId) => ({ sessionId, teamId: team.id, accessLevel: "view", effectiveAt })) });
-        await db.sessionGroupGrant.createMany({ data: sessionIds
+            .map((sessionId) => ({ sessionId, teamId: team.id, accessLevel: "view", effectiveAt }))).map(data => ({ ...data, principalKind: 'team' as const })) });
+        await db.sessionGrant.createMany({ data: (sessionIds
             .filter((_, index) => index % 2 === 1)
-            .map((sessionId) => ({ sessionId, teamGroupId: group.id, accessLevel: "view", effectiveAt })) });
+            .map((sessionId) => ({ sessionId, teamGroupId: group.id, accessLevel: "view", effectiveAt }))).map(data => ({ ...data, principalKind: 'group' as const })) });
 
         const measurePage = async (limit: number) => {
             const counts = new Map<string, number>();
@@ -1194,9 +1207,7 @@ describe("Session listing predicate composition (SQLite)", () => {
         // reads into one query per Session (or even one per distinct owner).
         expect(twoHundred.counts.get("account.findMany") ?? 0).toBeLessThan(owners.length);
         expect(twoHundred.counts.get("discussionMessage.findMany") ?? 0).toBeLessThan(owners.length);
-        expect(twoHundred.counts.get("sessionShare.findMany")).toBe(1);
-        expect(twoHundred.counts.get("sessionTeamGrant.findMany")).toBe(1);
-        expect(twoHundred.counts.get("sessionGroupGrant.findMany")).toBe(1);
+        expect(twoHundred.counts.get("sessionGrant.findMany")).toBe(1);
         // Awareness is transcript-free: no preview read and no message decrypt.
         expect([...twoHundred.counts.keys()].filter((key) => key.startsWith("sessionMessage."))).toEqual([]);
 
@@ -1214,8 +1225,8 @@ describe("Session listing predicate composition (SQLite)", () => {
     it("applies the same base before ordinary, pin and attention limits", async () => {
         const { viewer, owner, shared, foreign } = await fixture();
         // Both rows are readable; only one belongs to this base selection.
-        await db.sessionShare.create({ data: {
-            sessionId: foreign.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id, accessLevel: "view",
+        await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: foreign.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: "view",
         } });
         await db.session.updateMany({ where: { id: { in: [shared.id, foreign.id] } }, data: {
             pendingPermissionRequestCount: 1,
@@ -1241,5 +1252,71 @@ describe("Session listing predicate composition (SQLite)", () => {
         const attention = await createV2SessionAttentionPage({ authentication,  userId: viewer.id, where, candidateLimit: 1 });
         expect(attention.rows).toEqual([]);
         expect(attention.attentionHasNext).toBe(false);
+    });
+
+    it("omits pinned expansion when includePinned is false while keeping mixed NULL/non-NULL meaningfulActivityAt cursor order", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const createRow = (opts: { createdAt: number; meaningfulActivityAt: number | null }) => db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{"v":1}', encryptionMode: "plain",
+            metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}',
+            createdAt: new Date(opts.createdAt),
+            meaningfulActivityAt: opts.meaningfulActivityAt === null ? null : new Date(opts.meaningfulActivityAt),
+        } });
+        const pinnedOldest = await createRow({ createdAt: 1_000, meaningfulActivityAt: 1_000 });
+        const pinnedOlder = await createRow({ createdAt: 2_000, meaningfulActivityAt: 2_000 });
+        const middle = await createRow({ createdAt: 3_000, meaningfulActivityAt: 3_000 });
+        const recentNullActivity = await createRow({ createdAt: 4_000, meaningfulActivityAt: null });
+        const newest = await createRow({ createdAt: 5_000, meaningfulActivityAt: 5_000 });
+        await db.sessionPin.createMany({ data: [
+            { accountId: owner.id, sessionId: pinnedOldest.id, sortKey: "0001" },
+            { accountId: owner.id, sessionId: pinnedOlder.id, sortKey: "0002" },
+        ] });
+
+        // Default preserves UI pinned expansion ahead of pageRows.
+        const defaultPage = await listSessionsForAccount({
+            userId: owner.id, authentication,
+            source: { kind: "legacy", storage: "active", limit: 2 },
+            rowRepresentabilityWhere: {},
+            timing: createV2SessionListServerTiming({ headers: {} }),
+        });
+        expect(defaultPage?.sessions.map((row) => row.id)).toEqual([
+            pinnedOldest.id, pinnedOlder.id, newest.id, recentNullActivity.id,
+        ]);
+
+        // includePinned: false skips pin lookup and returns exact effective-activity pages across mixed NULL/non-NULL rows.
+        let pinReads = 0;
+        const stop = observeSqliteRequests({ before: (request) => {
+            if (request.model === "SessionPin") pinReads += 1;
+        } });
+        try {
+            const page1 = await listSessionsForAccount({
+                userId: owner.id, authentication,
+                source: { kind: "legacy", storage: "active", limit: 2, includePinned: false },
+                rowRepresentabilityWhere: {},
+                timing: createV2SessionListServerTiming({ headers: {} }),
+            });
+            expect(pinReads).toBe(0);
+            expect(page1?.sessions.map((row) => row.id)).toEqual([newest.id, recentNullActivity.id]);
+            expect(page1?.hasNext).toBe(true);
+            expect(page1?.nextCursor).toBeTruthy();
+
+            const page2 = await listSessionsForAccount({
+                userId: owner.id, authentication,
+                source: { kind: "legacy", storage: "active", limit: 2, cursor: page1!.nextCursor!, includePinned: false },
+                rowRepresentabilityWhere: {},
+                timing: createV2SessionListServerTiming({ headers: {} }),
+            });
+            expect(page2?.sessions.map((row) => row.id)).toEqual([middle.id, pinnedOlder.id]);
+            expect(page2?.hasNext).toBe(true);
+
+            const page3 = await listSessionsForAccount({
+                userId: owner.id, authentication,
+                source: { kind: "legacy", storage: "active", limit: 2, cursor: page2!.nextCursor!, includePinned: false },
+                rowRepresentabilityWhere: {},
+                timing: createV2SessionListServerTiming({ headers: {} }),
+            });
+            expect(page3?.sessions.map((row) => row.id)).toEqual([pinnedOldest.id]);
+            expect(page3?.hasNext).toBe(false);
+        } finally { stop(); }
     });
 });

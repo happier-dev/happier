@@ -142,7 +142,7 @@ describe('Remote host Account catalog (SQLite integration)', () => {
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey,
                     content: { v: 1, name: 'SSH credential', kind: 'password', value }, randomBytes: length => new Uint8Array(length).fill(8) }),
                 keyEnvelopes: [{ recipientAccountId: owner.id,
-                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: binding.contentPublicKey,
+                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey,
                         randomBytes: length => new Uint8Array(length).fill(9) })).toString('base64'),
                     recipientContentPublicKeyFingerprint: verified.contentPublicKeyFingerprint }] });
         };

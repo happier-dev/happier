@@ -1,6 +1,8 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { encodeSessionOwnerMetadataEnvelopeV1, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentOwnerPatchV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { UsageSessionTimingV1Schema, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { SessionRecipientCursor } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
@@ -14,13 +16,14 @@ import type {
 } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import {
     clearSessionRuntimeActivityProjectionInTx,
-    clearSessionSourceRuntimeRequestProjectionsInTx,
+    clearSessionSourceRuntimeProjectionsInTx,
     doesStoredSessionDisplayMatchTupleWrite,
     loadSessionOwnerMutationContextInTx,
     patchSessionInTx,
     updateSessionMetadataEnvelopeTupleInTx,
 } from "@/app/session/sessionWriteService";
 import { inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
+import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 
 /**
  * Same-Session cross-Agent transition — the narrow current-view transaction.
@@ -57,6 +60,7 @@ export type SessionAgentTransitionCurrentViewWriteV1 =
         metadataCiphertext: string;
         expectedAgentStateVersion: number;
         agentStateCiphertext: null;
+        usageTimingV1?: UsageSessionTimingV1;
       }
     | {
         kind: "envelope_tuple_v1";
@@ -119,7 +123,8 @@ function validateCurrentViewInput(
             && currentView.metadataCiphertext.length > 0
             && isNonNegativeInteger(currentView.expectedMetadataVersion)
             && isNonNegativeInteger(currentView.expectedAgentStateVersion)
-            && currentView.agentStateCiphertext === null;
+            && currentView.agentStateCiphertext === null
+            && (currentView.usageTimingV1 === undefined || UsageSessionTimingV1Schema.safeParse(currentView.usageTimingV1).success);
     }
     return currentView.ownerPatch?.mode === "owner_inactive_model_intent";
 }
@@ -211,6 +216,10 @@ export async function commitSessionAgentCurrentViewInTx(
         return { ok: false, error: "invalid-params" };
     }
 
+    // Cutover clears the previous Agent's native authority along with its view.
+    await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [params.actorUserId],
+        { includeLifecyclePublications: true });
+
     // Owner access is proven here as well as inside each layout owner, because
     // the exact-retry short-circuit below returns before reaching them.
     const access = await loadSessionOwnerMutationContextInTx(tx, {
@@ -224,7 +233,7 @@ export async function commitSessionAgentCurrentViewInTx(
 
     const current = await tx.session.findUnique({
         where: { id: params.sessionId },
-        select: {
+        select: withSessionContentSelect({
             archivedAt: true,
             metadataLayoutVersion: true,
             metadataVersion: true,
@@ -233,8 +242,9 @@ export async function commitSessionAgentCurrentViewInTx(
             displayProjectionV1: true,
             agentStateVersion: true,
             agentState: true,
-        },
-    });
+            latestTurnStatusObservedAt: true,
+        }),
+    }).then(decodeSessionStoredContent);
     if (!current) return { ok: false, error: "session-not-found" };
 
     // The exact-current-view retry check runs BEFORE the inactive and archive
@@ -281,6 +291,7 @@ export async function commitSessionAgentCurrentViewInTx(
     if (params.currentView.kind === "legacy_v0") {
         const currentView = params.currentView;
         const patched = await patchSessionInTx(tx, {
+            publishCurrentView: true,
             actorUserId: params.actorUserId,
             sessionId: params.sessionId,
             metadata: {
@@ -292,6 +303,7 @@ export async function commitSessionAgentCurrentViewInTx(
                 expectedVersion: params.currentView.expectedAgentStateVersion,
             },
             sessionExpectation: { kind: "inactive_model_intent" },
+            usageTimingV1: currentView.usageTimingV1,
         }, { requireUnarchivedSession: true });
         if (!patched.ok) {
             return { ok: false, error: toCommitError(patched.error) };
@@ -300,14 +312,15 @@ export async function commitSessionAgentCurrentViewInTx(
             tx,
             sessionId: params.sessionId,
         });
-        await clearSessionSourceRuntimeRequestProjectionsInTx({
+        const primaryTurnProjection = await clearSessionSourceRuntimeProjectionsInTx({
             tx,
             sessionId: params.sessionId,
+            previousTurnStatusObservedAt: current.latestTurnStatusObservedAt,
         });
         await writeTargetTeamCredentialBindingsInTx(tx, params);
         const patchedRow = await tx.session.findUnique({
             where: { id: params.sessionId },
-            select: {
+            select: withSessionContentSelect({
                 accountId: true,
                 metadata: true,
                 metadataVersion: true,
@@ -315,8 +328,8 @@ export async function commitSessionAgentCurrentViewInTx(
                 ownerMetadata: true,
                 agentState: true,
                 agentStateVersion: true,
-            },
-        });
+            }),
+        }).then(decodeSessionStoredContent);
         return transactionResult<CommitSessionAgentCurrentViewResult>(() => ({
             ok: true,
             currentView: {
@@ -333,6 +346,7 @@ export async function commitSessionAgentCurrentViewInTx(
             publication: patchedRow
                 ? {
                     kind: "legacy_v0",
+                    runtimeProjection: primaryTurnProjection,
                     sessionOwnerId: params.actorUserId,
                     session: patchedRow,
                   }
@@ -344,7 +358,7 @@ export async function commitSessionAgentCurrentViewInTx(
         ...params.currentView.ownerPatch,
         actorUserId: params.actorUserId,
         sessionId: params.sessionId,
-    }, { requireUnarchivedSession: true });
+    }, { requireUnarchivedSession: true }, { publishCurrentView: true });
     if (!tuple.ok) {
         return { ok: false, error: toCommitError(tuple.error) };
     }
@@ -352,9 +366,10 @@ export async function commitSessionAgentCurrentViewInTx(
         tx,
         sessionId: params.sessionId,
     });
-    await clearSessionSourceRuntimeRequestProjectionsInTx({
+    const primaryTurnProjection = await clearSessionSourceRuntimeProjectionsInTx({
         tx,
         sessionId: params.sessionId,
+        previousTurnStatusObservedAt: current.latestTurnStatusObservedAt,
     });
     await writeTargetTeamCredentialBindingsInTx(tx, params);
     return transactionResult<CommitSessionAgentCurrentViewResult>(() => ({
@@ -369,6 +384,7 @@ export async function commitSessionAgentCurrentViewInTx(
         // envelope must be the one this write committed.
         publication: {
             kind: "envelope_tuple_v1",
+            runtimeProjection: primaryTurnProjection,
             sessionOwnerId: tuple.sessionOwnerId,
             ownerAccountMode: tuple.ownerAccountMode,
             sharedMetadata: tuple.sharedMetadata,
@@ -387,12 +403,12 @@ async function writeTargetTeamCredentialBindingsInTx(
     tx: Tx,
     params: CommitSessionAgentCurrentViewParams,
 ): Promise<void> {
-    if (!params.teamCredentialBindings) return;
     const written = await writeSessionTeamCredentialBindingsInTx(tx, {
         sessionId: params.sessionId,
         accountId: params.actorUserId,
-        intents: params.teamCredentialBindings.intents,
-        authentication: params.teamCredentialBindings.authentication,
+        intents: params.teamCredentialBindings?.intents ?? [],
+        authentication: params.teamCredentialBindings?.authentication,
+        replaceExisting: true,
     });
     if (!written.ok) throw new SessionTeamCredentialBindingError(written.reason);
 }

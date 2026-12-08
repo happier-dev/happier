@@ -5,7 +5,7 @@ import type {
 } from '@happier-dev/channels-protocol/v1';
 import { createConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 
-import { createDiscordChannelEndpointId } from './discordPluginConstants.js';
+import { createDiscordChannelEndpointId, createDiscordUserPrincipalId } from './discordPluginConstants.js';
 
 export type DiscordChannelAddress = Readonly<{
   kind: 'direct' | 'shared' | 'thread';
@@ -31,6 +31,7 @@ type DiscordInboundMessageRoutingEvidence = Readonly<{
   endpoint: ConversationResolvedEndpointV1;
   actor: Readonly<{
     principalId: string | null;
+    label?: string;
     kind: 'human' | 'integration' | 'bot' | 'unknown';
     isIntegrationSelf: boolean;
   }>;
@@ -54,7 +55,7 @@ export type DiscordInboundMessageEvidence = DiscordInboundMessageRoutingEvidence
 
 export type DiscordRoutableNonAdmissionEvidence = DiscordInboundMessageRoutingEvidence & Readonly<{
   kind: 'routableNonAdmission';
-  reason: 'messageTooLarge' | 'unsupportedContent' | 'unsupportedEdit';
+  reason: 'unsupportedContent' | 'unsupportedEdit';
 }>;
 
 export type DiscordMessageParseResult =
@@ -63,7 +64,6 @@ export type DiscordMessageParseResult =
   | Readonly<{
       kind: 'notIngress';
       reason:
-        | 'delete'
         | 'invalidPayload';
     }>;
 
@@ -227,14 +227,18 @@ function readActor(payload: JsonRecord, context: DiscordMessageParseContext): Di
     };
   }
   if (!authorId) return { principalId: null, kind: 'unknown', isIntegrationSelf: false };
+  const member = isRecord(payload.member) ? payload.member : null;
+  const label = readNonEmptyString(member?.nick) ?? readNonEmptyString(author?.global_name) ?? readNonEmptyString(author?.username);
+  const presentation = label === null ? {} : { label: label.normalize('NFC') };
   if (author?.bot === true) {
     return {
-      principalId: `discord:user:${authorId}`,
+      principalId: createDiscordUserPrincipalId(authorId),
+      ...presentation,
       kind: 'bot',
       isIntegrationSelf: authorId === context.botUserId,
     };
   }
-  return { principalId: `discord:user:${authorId}`, kind: 'human', isIntegrationSelf: false };
+  return { principalId: createDiscordUserPrincipalId(authorId), ...presentation, kind: 'human', isIntegrationSelf: false };
 }
 
 function endpointForChannel(channel: DiscordChannelAddress): ConversationResolvedEndpointV1 | null {
@@ -284,12 +288,11 @@ function isAllowedWithoutMessageContent(
 }
 
 export function parseDiscordMessageDispatch(input: Readonly<{
-  event: 'MESSAGE_CREATE' | 'MESSAGE_UPDATE' | 'MESSAGE_DELETE';
+  event: 'MESSAGE_CREATE' | 'MESSAGE_UPDATE';
   payload: unknown;
   channel: DiscordChannelAddress;
   context: DiscordMessageParseContext;
 }>): DiscordMessageParseResult {
-  if (input.event === 'MESSAGE_DELETE') return { kind: 'notIngress', reason: 'delete' };
   if (!isRecord(input.payload)) return { kind: 'notIngress', reason: 'invalidPayload' };
 
   const payload = input.payload;
@@ -366,11 +369,24 @@ export function parseDiscordMessageDispatch(input: Readonly<{
     return { ...routingEvidence, kind: 'routableNonAdmission', reason: 'unsupportedContent' };
   }
 
+  // Discord leaves its addressing markup in content. Decode a leading mention
+  // of this bot here so all commands still use the shared Channels classifier.
+  let text = content;
+  if (contentProvenance === 'original' && addressingEvidence === 'directIntegrationMention') {
+    const addressed = content.trimStart();
+    for (const mention of [`<@${input.context.botUserId}>`, `<@!${input.context.botUserId}>`]) {
+      if (addressed.startsWith(mention) && /\s/u.test(addressed.charAt(mention.length))) {
+        text = addressed.slice(mention.length).trimStart();
+        break;
+      }
+    }
+  }
+
   return {
     ...routingEvidence,
     kind: 'message',
     message: {
-      text: content,
+      text,
       ...(attachments.length === 0 ? {} : { attachments: attachments.map(attachment => ({
         attachmentId: createConversationAttachmentIdV1('discord', [input.channel.channelId, messageId, attachment.id]),
         name: attachment.name,

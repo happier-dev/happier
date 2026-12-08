@@ -3,15 +3,19 @@ import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import type {
-    ConnectedServiceBindingsV2,
-    PluginContributionIdentityV1,
+    ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
+import type {
+    PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import type {
     PluginProjectedAgentConnectedAccountPurposeV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { SessionAuthoringChipDescriptorTrigger } from './SessionAuthoringFieldSelectTrigger';
 import { useNewSessionConnectedServices } from '@/components/sessions/new/modules/useNewSessionConnectedServices';
+import { getConnectedServicesAuthActionChipPlacement } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { CONNECTED_SERVICES_BINDINGS_KEY } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -31,23 +35,37 @@ import type { SessionAuthoringConnectedServicesContext } from './sessionAuthorin
  * overlay controller would otherwise own.
  */
 
-export function SessionAuthoringConnectedServicesField(props: Readonly<{
+export type SessionAuthoringConnectedServicesChipParams = Readonly<{
     agentId: string;
     agentIdentity: PluginContributionIdentityV1 | null;
     connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
+    unavailableNativeSignInServiceIds?: readonly string[];
     context: SessionAuthoringConnectedServicesContext;
     value: ConnectedServiceBindingsV2 | null | undefined;
     onChange: (value: ConnectedServiceBindingsV2 | null) => void;
-    chipRenderContext: AgentInputExtraActionChipRenderContext;
-    testID: string;
-}>): React.ReactElement | null {
+    /**
+     * A Composer aimed at several Sessions whose routes differ: the chip says this instead of the route, and its
+     * popover chooses no row (Mixed means nothing is chosen) until the person picks one.
+     */
+    mixedLabel?: string;
+    /**
+     * Whether the value is an edit the person made here (the chip then rides the row). Defaults to any authored
+     * value; a Composer that shows its targets' current value passes only its own pending edit.
+     */
+    pending?: boolean;
+}>;
+
+/**
+ * The controlled "Runs through" chip descriptor for an authoring value: the incumbent New Session owner adapted to
+ * a value-in, `onChange`-out contract. A form hosts it through `SessionAuthoringConnectedServicesField`; a Composer
+ * passes it to `AgentInput`, whose overlay owner then hosts its popover.
+ */
+export function useSessionAuthoringConnectedServicesChip(props: SessionAuthoringConnectedServicesChipParams) {
     const { onChange } = props;
     const router = useRouter();
     const settings = useSettingsSelector((settings) => ({
         connectedServicesDefaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId,
-        connectedServicesDefaultAuthByAgentIdV1: settings.connectedServicesDefaultAuthByAgentIdV1,
-        connectedServicesAdditionalDefaultAuthByAgentIdV1: settings.connectedServicesAdditionalDefaultAuthByAgentIdV1,
-    }));
+    }), ["connectedServicesDefaultProfileByServiceId"]);
 
     /**
      * Only an omitted value inherits: the owner then seeds its preview from the
@@ -94,26 +112,23 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     const credentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', credentialResourcesFeatureScope);
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
         serverId,
-        // Workflow/default authoring has no execution Machine yet.
-        machineId: null,
+        machineId: props.context.machineId ?? null,
         enabled: credentialResourcesEnabled,
     });
     const teamCredentialResources = teamCredentialCatalog.resources;
 
     const { connectedServicesBindingsPayload, connectedServicesAuthChip } = useNewSessionConnectedServices({
+        placementId: getConnectedServicesAuthActionChipPlacement({ scoped: true }).id,
+        placementPending: props.pending ?? props.value !== undefined,
+        ...(props.mixedLabel === undefined ? {} : { mixedLabel: props.mixedLabel }),
         agentCore,
         defaultAuthAgentId: props.agentId,
         defaultAuthConsumer: props.agentIdentity,
         connectedAccounts: props.connectedAccounts,
+        unavailableNativeSignInServiceIds: props.unavailableNativeSignInServiceIds,
         agentOptionState,
         settings: {
             connectedServicesDefaultProfileByServiceId: settings.connectedServicesDefaultProfileByServiceId ?? {},
-            ...(settings.connectedServicesDefaultAuthByAgentIdV1 === undefined
-                ? {}
-                : { connectedServicesDefaultAuthByAgentIdV1: settings.connectedServicesDefaultAuthByAgentIdV1 }),
-            ...(settings.connectedServicesAdditionalDefaultAuthByAgentIdV1 === undefined
-                ? {}
-                : { connectedServicesAdditionalDefaultAuthByAgentIdV1: settings.connectedServicesAdditionalDefaultAuthByAgentIdV1 }),
         },
         targetServerId: serverId,
         // Choosing native for every service is an authored "use no connected
@@ -122,7 +137,8 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
         // restore inheritance.
         emitWhenAllNative: true,
         teamCredentialResources,
-        teamCredentialResourceCurrentKeys: teamCredentialCatalog.currentResourceKeys,
+        teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
+        teamCredentialResourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
         teamNameById: teamCredentialCatalog.teamNameById,
         router,
         setAgentOptionStateForCurrentAgent,
@@ -137,6 +153,24 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
         onChange(connectedServicesBindingsPayload);
     }, [connectedServicesBindingsPayload, onChange]);
 
+    return connectedServicesAuthChip;
+}
+
+export function SessionAuthoringConnectedServicesField(props: Readonly<{
+    agentId: string;
+    agentIdentity: PluginContributionIdentityV1 | null;
+    connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
+    context: SessionAuthoringConnectedServicesContext;
+    value: ConnectedServiceBindingsV2 | null | undefined;
+    onChange: (value: ConnectedServiceBindingsV2 | null) => void;
+    mixedLabel?: string;
+    chipRenderContext: AgentInputExtraActionChipRenderContext;
+    /** `select`: the bordered field select of the `selects` presentation; the composer chip otherwise. */
+    trigger?: 'chip' | 'select';
+    testID: string;
+}>): React.ReactElement | null {
+    const connectedServicesAuthChip = useSessionAuthoringConnectedServicesChip(props);
+
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const renderContext = React.useMemo<AgentInputExtraActionChipRenderContext>(() => ({
@@ -148,8 +182,10 @@ export function SessionAuthoringConnectedServicesField(props: Readonly<{
     if (connectedServicesAuthChip === null) return null;
     const popover = connectedServicesAuthChip.collapsedContentPopover;
     return (
-        <View testID={props.testID} style={{ alignSelf: 'flex-start' }}>
-            {connectedServicesAuthChip.render(renderContext)}
+        // Never wider than its row: a long account name ellipsizes inside the field (WF-ACCEPT-1118B item 1, Auth).
+        <View testID={props.testID} style={{ alignSelf: 'flex-start', maxWidth: '100%' }}>
+            <SessionAuthoringChipDescriptorTrigger chip={connectedServicesAuthChip} renderContext={renderContext} trigger={props.trigger}
+                anchorRef={anchorRef} open={open} onToggle={() => setOpen((current) => !current)} testID={props.testID} />
             {popover === undefined ? null : (
                 <AgentInputContentPopover
                     open={open}

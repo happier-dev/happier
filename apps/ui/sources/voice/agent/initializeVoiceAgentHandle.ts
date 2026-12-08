@@ -5,14 +5,19 @@ import {
     storage,
 } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
+import { registerVoiceRunActionReverseHandler } from './voiceRunActionReverseHandler';
 import {
-    ConnectedServiceBindingsV2Schema,
-    type BackendTargetRefV1,
-    type ExecutionRunPublicState,
+    ConnectedServiceBindingsV2Schema} from '@happier-dev/protocol/connect/connected-service-bindings';
+import {
+    type BackendTargetRefV1} from '@happier-dev/protocol/backends/targets/backendTargetRef';
+import {
+    type ExecutionRunPublicState} from '@happier-dev/protocol/execution/runs/responseSchemas';
+import {
     type ProviderBoundModelRef,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/providers/selection/v1';
 import { resolveDaemonVoiceAgentModelIds } from '@/voice/agent/resolveDaemonVoiceAgentModels';
 import { ensureVoiceAgentInstallablesBackground } from '@/voice/agent/ensureVoiceAgentInstallablesBackground';
+import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
 import { resolveVoiceAgentInitialContexts } from '@/voice/agent/resolveVoiceAgentInitialContexts';
 import type {
     VoiceAgentClient,
@@ -20,17 +25,19 @@ import type {
     VoiceAgentStartParams,
 } from '@/voice/agent/types';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
-import { ensureVoiceConversationSessionId } from '@/voice/persistence/voiceConversationSession';
+import { takeVoiceCarrierPreparation } from '@/voice/binding/voiceConversationBindingRuntime';
+import { ensureVoiceConversationRuntime, ensureVoiceConversationSessionId, resolveVoiceConversationBackendTarget } from '@/voice/persistence/voiceConversationSession';
 import {
     doesVoiceAgentRunMetadataMatchBackendTarget,
-    readVoiceAgentRunMetadataFromSession,
 } from '@/voice/persistence/voiceAgentRunMetadata';
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
+import { resolveBackendTargetOperationalAgentId } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveDisabledVoiceActionIdsFromState } from '@/voice/tools/resolveDisabledVoiceActionIds';
 import {
     DEFAULT_AGENT_ID,
 } from '@/agents/catalog/catalog';
-import { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
+import { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunStop,
+    type SessionExecutionRunGetResult, type SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
 import { assertDaemonVoiceAgentRuntimeSupported } from '@/voice/agent/assertDaemonVoiceAgentRuntimeSupported';
 import { recoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/recoverUnavailableGlobalVoiceAutoMachine';
 import { applyRecoveredGlobalVoiceMachineDecision } from '@/voice/agent/applyRecoveredGlobalVoiceMachineDecision';
@@ -40,7 +47,7 @@ import {
 } from '@/voice/agent/voiceAgentRecoveryReplayState';
 import { shouldRecoverUnavailableGlobalVoiceAutoMachine } from '@/voice/agent/shouldRecoverUnavailableGlobalVoiceAutoMachine';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
-import { readPersistedVoiceConversationRuntimePublication } from '@/voice/binding/voiceConversationBindingPersistence';
+import { readPersistedVoiceConversationRuntimeState, type PersistedVoiceConversationRuntimeState } from '@/voice/binding/voiceConversationBindingPersistence';
 import {
     assertActiveDaemonTargetSession,
     clearVoiceAgentRunMetadata,
@@ -49,8 +56,6 @@ import {
     resolveBoundTargetSessionAddress,
     resolvePersistedDaemonConversationSessionId,
     resolveVoiceRunMetadataSessionId,
-    resolveVoiceAgentSessionFromState,
-    type VoiceAgentSessionState,
 } from '@/voice/agent/voiceAgentRunState';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
@@ -60,23 +65,40 @@ import { sessionAddressKey, normalizeSessionAddress, type SessionAddress } from 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { resolveVoiceSessionModelSelection } from '@/voice/agent/resolveVoiceSessionModelSelection';
+import { projectSessionModelSelectionV2ToV1 } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { resolveOperationalBackendTargetForAgentSelection } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveVoiceConfiguredAgentTarget, resolveVoiceExecutionAgentCatalogEntry } from '@/voice/agent/resolveVoiceConfiguredAgentTarget';
+import { requireVoiceSessionAgentSelection, resolveVoiceSessionAgentSelection } from '@/voice/agent/resolveVoiceSessionAgentSelection';
 import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
+import { projectVoiceAgentConnectedServices } from '@happier-dev/protocol/voice/settings/localConversation';
 import { readPersistentVoiceTranscriptEpoch } from '@/voice/persistence/voiceTranscriptMemory';
-import { createRpcCallError } from '@/sync/runtime/rpcErrors';
+import { createRpcCallError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
+import { buildVoiceAgentRunMetadataV1 } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+function throwIfVoiceCarrierEncryptionUnavailable(result: SessionExecutionRunGetResult | SessionExecutionRunListResult | null): void {
+    const code = result && 'errorCode' in result ? result.errorCode : undefined;
+    if (code === 'scoped_session_encryption_unavailable' || code === 'session_encryption_not_found') {
+        // Run reads return typed refusals as values. An unreadable carrier is
+        // not an absent Run and cannot authorize a fresh Start or attachment.
+        throw createRpcCallError({ error: code, errorCode: code });
+    }
+}
 
 type InitializeVoiceAgentHandleParams = Readonly<{
     sessionId: string;
     signal?: AbortSignal;
+    admittedSessionAgentTarget?: BackendTargetRefV1;
+    admittedAgentSource?: 'session' | 'agent';
     getDaemonVoiceAgentClient: (scope: ServerAccountScope) => VoiceAgentClient;
     getCleanupSignal?: () => AbortSignal | undefined;
-    setDeferredTargetSessionContext: (sessionId: string, update: string) => void;
+    setDeferredTargetSessionContext: (sessionId: string, project: () => string) => void;
     onPreparedInstructionsFor?: (target: SessionAddress) => void;
 }>;
 
@@ -86,31 +108,12 @@ type VoiceAgentBootstrapConfig = Readonly<{
     initialContext: string;
 }>;
 
-function shouldUseImmediateVoiceWelcome(settings: any, agentCfg: any): boolean {
-    const localConversation = readLocalConversationSettingsFromAccountSettings(settings);
-    const welcome = voiceSettingsParse(settings?.voice).welcome;
-    const canAutoSpeakLocalVoiceReplies =
-        localConversation.tts.autoSpeakReplies !== false;
-    return (
-        canAutoSpeakLocalVoiceReplies
-        && welcome.enabled === true
-        && welcome.mode !== 'on_first_turn'
-    );
-}
-
 function resolveVoiceAgentBootstrapConfig(args: Readonly<{
-    settings: any;
-    agentCfg: any;
-    backend: 'daemon';
     initialContext: string;
 }>): VoiceAgentBootstrapConfig {
     return {
-        bootstrapMode:
-            args.backend === 'daemon'
-            && args.agentCfg?.prewarmOnConnect === true
-            && !shouldUseImmediateVoiceWelcome(args.settings, args.agentCfg)
-                ? 'ready_handshake'
-                : 'none',
+        // The first real turn seeds instructions; a discarded handshake delays Start.
+        bootstrapMode: 'none',
         disabledActionIds: resolveDisabledVoiceActionIdsFromState(storage.getState() as any),
         initialContext: args.initialContext,
     };
@@ -159,16 +162,44 @@ function resolveVoiceSessionConnectedServices(
         : ConnectedServiceBindingsV2Schema.parse(connectedServices);
 }
 
-export async function initializeVoiceAgentHandle({
-    sessionId,
-    signal,
-    getDaemonVoiceAgentClient,
-    getCleanupSignal,
-    setDeferredTargetSessionContext,
-    onPreparedInstructionsFor,
-}: InitializeVoiceAgentHandleParams): Promise<VoiceAgentHandle> {
+export async function initializeVoiceAgentHandle(params: InitializeVoiceAgentHandleParams): Promise<VoiceAgentHandle> {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) throw new Error('voice_agent_account_scope_unavailable');
+    let sharedActionAccountPromise: Promise<LazyActionAccountContext> | undefined;
+    const getSharedActionAccount = () => {
+        if (!sharedActionAccountPromise) {
+            sharedActionAccountPromise = import('@/sync/ops/actions/actionAccountContext')
+                .then(({ captureLazyActionAccountContext }) =>
+                    captureLazyActionAccountContext(accountLifetime.scope.serverId, params.signal),
+                )
+                .catch(error => {
+                    sharedActionAccountPromise = undefined;
+                    throw error;
+                });
+        }
+        return sharedActionAccountPromise;
+    };
+    try {
+        return await initializeVoiceAgentHandleWithAccount(params, accountLifetime, getSharedActionAccount);
+    } finally {
+        if (sharedActionAccountPromise) void sharedActionAccountPromise.then(account => account.dispose(), () => {});
+    }
+}
+
+async function initializeVoiceAgentHandleWithAccount(
+    {
+        sessionId,
+        signal,
+        admittedSessionAgentTarget,
+        admittedAgentSource,
+        getDaemonVoiceAgentClient,
+        getCleanupSignal,
+        setDeferredTargetSessionContext,
+        onPreparedInstructionsFor,
+    }: InitializeVoiceAgentHandleParams,
+    accountLifetime: ServerAccountScopeLifetime,
+    getSharedActionAccount: () => Promise<LazyActionAccountContext>,
+): Promise<VoiceAgentHandle> {
     const assertAccountCurrent = () => {
         signal?.throwIfAborted();
         if (!accountLifetime.isCurrent()) throw new Error('voice_agent_account_scope_retired');
@@ -190,11 +221,11 @@ export async function initializeVoiceAgentHandle({
     }
     const providerChat = providerChatState?.status === 'configured' ? providerChatState : null;
     const backend = 'daemon' as const;
-    const permissionIntent = (agentCfg?.permissionIntent ?? 'read-only') as PermissionIntent;
-    const idleTtlSeconds = Number(agentCfg?.idleTtlSeconds ?? 300);
+    const permissionIntent = agentCfg.permissionIntent;
+    const idleTtlSeconds = agentCfg.idleTtlSeconds;
     const verbosity = (agentCfg?.verbosity ?? 'short') as 'short' | 'balanced';
     const admittedVoice = voiceSettingsParse(settings.voice);
-    const agentSource = providerChat
+    const agentSource = admittedSessionAgentTarget ? (admittedAgentSource ?? 'session') : providerChat
         ? 'agent' as const
         : (agentCfg?.agentSource ?? 'session') as 'session' | 'agent';
     const agentId = agentSource === 'agent' ? (agentCfg?.agentId ?? DEFAULT_AGENT_ID) : null;
@@ -217,8 +248,6 @@ export async function initializeVoiceAgentHandle({
     const transcriptCfg = agentCfg?.transcript ?? null;
     const configuredTranscriptPersistenceMode =
         transcriptCfg?.persistenceMode === 'persistent' ? 'persistent' : 'ephemeral';
-    const transcriptEpoch = await readPersistentVoiceTranscriptEpoch({ accountLifetime, signal });
-    assertAccountCurrent();
     const resolveTranscriptConfig = (backend: 'daemon') => {
         if (backend === 'daemon') {
             return { persistenceMode: 'persistent' as const, epoch: transcriptEpoch };
@@ -229,10 +258,7 @@ export async function initializeVoiceAgentHandle({
         return undefined;
     };
 
-    const resolveDaemonSessionFromState = (target: SessionAddress | string): VoiceAgentSessionState | null => (
-        resolveVoiceAgentSessionFromState(target)
-    );
-
+    const carrierPreparation = takeVoiceCarrierPreparation(sessionId);
     const hydratedSessions = new Set<string>();
     const ensureSessionContextReady = async (
         target: SessionAddress | string | null,
@@ -255,6 +281,9 @@ export async function initializeVoiceAgentHandle({
         await Promise.resolve(
             sync.ensureSessionVisibleForMessageRoute(normalizedSessionId, {
                 ...options,
+                // This preparation owns the awaited refresh below. Letting
+                // route hydration also kick its initial queue reads it twice.
+                hydrateMessages: false,
                 ...(serverId ? { serverId } : {}),
             }),
         ).catch(() => {});
@@ -262,16 +291,6 @@ export async function initializeVoiceAgentHandle({
             && (!serverId || areServerProfileIdentifiersEquivalent(serverId, getActiveServerSnapshot().serverId))) {
             await Promise.resolve(sync.refreshSessionMessages(normalizedSessionId)).catch(() => {});
         }
-    };
-
-    // The configured voice models are the one model fact that does not depend on
-    // reading the target Session's Agent. They answer both cases where no Session
-    // Agent fact exists: no Session in state, and a Session whose Agent identity
-    // is unreadable.
-    const resolveConfiguredModelIds = () => {
-        const chatModelId = String(agentCfg?.chatModelId ?? 'default');
-        const commitModelId = String(agentCfg?.commitModelId ?? chatModelId);
-        return { chatModelId, commitModelId };
     };
 
     const throwVoiceAgentSelectionUnavailable = (): never => {
@@ -292,13 +311,11 @@ export async function initializeVoiceAgentHandle({
             };
         }
 
-        const session = resolveDaemonSessionFromState(targetAddress ?? daemonSessionId);
-        if (!session) return resolveConfiguredModelIds();
-
         return resolveDaemonVoiceAgentModelIds({
             metadata: readVoiceSessionOwnerMetadataFromState(storage.getState(), targetAddress ?? daemonSessionId),
+            admittedAgentTarget: admittedBackendTarget,
             agent: agentCfg ?? {},
-        }) ?? resolveConfiguredModelIds();
+        }) ?? throwVoiceAgentSelectionUnavailable();
     };
 
     const boundTargetSessionAddress = resolveBoundTargetSessionAddress(sessionId);
@@ -321,33 +338,33 @@ export async function initializeVoiceAgentHandle({
     const daemonTargetSessionId = normalizeNonEmptyString(
         boundTargetSessionId ?? (isGlobalVoiceAgent ? null : sessionId),
     );
-    if (daemonTargetSessionId) {
-        await ensureSessionContextReady(
-            boundTargetSessionAddress?.sessionId === daemonTargetSessionId
-                ? boundTargetSessionAddress
-                : daemonTargetSessionId,
-            { forceRefresh: true },
-        );
-        if (agentSource === 'session') {
-            const targetBackend = resolveSessionActionDefaultBackend({ session: { metadata:
-                readVoiceSessionOwnerMetadataFromState(storage.getState(), boundTargetSessionAddress ?? daemonTargetSessionId),
-            } });
-            if (!targetBackend) throwVoiceAgentSelectionUnavailable();
-        }
-        // Keep the bound target's Home: capability is answered by that Home's daemon projection.
-        await assertActiveDaemonTargetSession(
-            boundTargetSessionAddress?.sessionId === daemonTargetSessionId
-                ? boundTargetSessionAddress
-                : daemonTargetSessionId,
-            signal,
-        );
-    } else if (boundTargetSessionId) {
-        await ensureSessionContextReady(boundTargetSessionId);
-    }
-    // The carrier supplies owner metadata, not client-authored context. Its
-    // retained conversation is replayed by the daemon through resolveReplaySeedRequest.
-    // Only a real coding target above needs client transcript hydration.
-    await ensureSessionContextReady(boundConversationSessionId, { forceRefresh: true, hydrateMessages: false });
+    assertAccountCurrent();
+    const [epochRead, targetReady, carrierReady, runtimeSupported] = await Promise.allSettled([
+        getSharedActionAccount().then(accountContext =>
+            readPersistentVoiceTranscriptEpoch({ accountLifetime, signal, accountContext })),
+        (async () => {
+            if (daemonTargetSessionId) {
+                const target = boundTargetSessionAddress?.sessionId === daemonTargetSessionId
+                    ? boundTargetSessionAddress
+                    : daemonTargetSessionId;
+                await ensureSessionContextReady(target, { forceRefresh: true });
+                // Keep the bound target's Home: capability is answered by that Home's daemon projection.
+                await assertActiveDaemonTargetSession(target, signal);
+            } else if (boundTargetSessionId) {
+                await ensureSessionContextReady(boundTargetSessionId);
+            }
+        })(),
+        // The carrier supplies owner metadata; daemon replay owns its transcript.
+        carrierPreparation?.hydratedInCurrentAttempt ? Promise.resolve()
+            : ensureSessionContextReady(boundConversationSessionId, { forceRefresh: !carrierPreparation?.newlyCreated, hydrateMessages: false }),
+        assertDaemonVoiceAgentRuntimeSupported(),
+    ]);
+    // Independent reads overlap, while refusals retain their original precedence.
+    if (epochRead.status === 'rejected') throw epochRead.reason;
+    const transcriptEpoch = epochRead.value;
+    assertAccountCurrent();
+    if (targetReady.status === 'rejected') throw targetReady.reason;
+    if (carrierReady.status === 'rejected') throw carrierReady.reason;
 
     const {
         bootstrapInitialContext,
@@ -361,11 +378,11 @@ export async function initializeVoiceAgentHandle({
     if (daemonTargetSessionId == null) {
         await assertActiveDaemonTargetSession(sessionId, signal);
     }
-    await assertDaemonVoiceAgentRuntimeSupported();
+    if (runtimeSupported.status === 'rejected') throw runtimeSupported.reason;
 
     let daemonConversationSessionId =
         backend === 'daemon' && isGlobalVoiceAgent
-            ? normalizeNonEmptyString(globalConversationSessionId ?? boundConversationSessionId)
+            ? normalizeNonEmptyString(boundConversationSessionId ?? globalConversationSessionId)
             : null;
 
     if (backend === 'daemon' && isGlobalVoiceAgent && !daemonConversationSessionId) {
@@ -386,7 +403,7 @@ export async function initializeVoiceAgentHandle({
         throw Object.assign(new Error('voice_agent_requires_session'), { code: 'VOICE_AGENT_REQUIRES_SESSION' });
     }
 
-    if (backend === 'daemon') {
+    if (backend === 'daemon' && !carrierPreparation?.hydratedInCurrentAttempt) {
         await ensureSessionContextReady(daemonConversationSessionId, { forceRefresh: true, hydrateMessages: false });
     }
 
@@ -436,33 +453,62 @@ export async function initializeVoiceAgentHandle({
 
     // Session inheritance consumes the canonical Session backend reader, including
     // configured ACP definitions. Only the explicit fixed source reads the saved Agent.
-    const resolveDaemonBackendTarget = (
-        daemonSessionId: string,
-        targetAddress?: SessionAddress | null,
-    ): BackendTargetRefV1 | null => {
-        if (agentSource === 'agent') {
-            return { kind: 'builtInAgent', agentId: String(agentId ?? '').trim() || DEFAULT_AGENT_ID };
-        }
-        const selected = resolveSessionActionDefaultBackend({ session: { metadata:
-            readVoiceSessionOwnerMetadataFromState(storage.getState(), targetAddress ?? daemonSessionId),
-        } });
-        const target = resolveSessionActionDefaultTarget(selected);
-        const operational = target ? resolveOperationalBackendTargetForAgentSelection({
-            backendTarget: target,
-            selectedEntry: selected?.defaultAgentId ? { agentId: selected.defaultAgentId } : null,
-        }) : null;
-        return operational ? convertBackendTargetRefV2ToV1(operational) : null;
-    };
+    // Start admits this fact before capture; text-only entry points admit here.
+    // Recovery consumes the admitted Agent rather than reading a different one.
+    let admittedBackendTarget: BackendTargetRefV1;
+    const homeCarrierMetadata = readVoiceSessionOwnerMetadataFromState(
+        storage.getState(), daemonConversationSessionId ?? rpcSessionId,
+    );
+    const homeDefaultBackendTarget = !admittedSessionAgentTarget && isGlobalVoiceAgent && agentSource === 'session' && !boundTargetSessionAddress
+        && isVoiceConversationSystemSessionMetadata(homeCarrierMetadata)
+        ? convertBackendTargetRefV2ToV1(await resolveVoiceConversationBackendTarget(
+            storage.getState(),
+            homeCarrierMetadata?.machineId ?? throwVoiceAgentSelectionUnavailable(),
+            signal,
+        ))
+        : null;
+    if (admittedSessionAgentTarget) {
+        admittedBackendTarget = admittedSessionAgentTarget;
+    } else if (agentSource === 'agent') {
+        const resolved = await resolveVoiceConfiguredAgentTarget({
+            machineId: readVoiceSessionOwnerMetadataFromState(
+                storage.getState(), rpcSessionId,
+            )?.machineId,
+            accountScope: accountLifetime.scope,
+            signal,
+            selection: {
+                agentId: String(agentId ?? '').trim() || DEFAULT_AGENT_ID,
+                agentTargetKey: agentCfg?.agentTargetKey ?? null,
+                agentIdentity: agentCfg?.agentIdentity ?? null,
+            },
+        });
+        if (!resolved.ok) throw createRpcCallError({ errorCode: resolved.errorCode, error: resolved.errorCode });
+        admittedBackendTarget = convertBackendTargetRefV2ToV1(resolved.backendTarget);
+    } else {
+        admittedBackendTarget = admittedSessionAgentTarget ?? homeDefaultBackendTarget ?? requireVoiceSessionAgentSelection(resolveVoiceSessionAgentSelection(
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), boundTargetSessionAddress ?? rpcSessionId),
+        ));
+    }
     let chatModelId: string | undefined;
     let commitModelId: string | undefined;
     let chatModelSelection: ProviderBoundModelRef | undefined;
     let commitModelSelection: ProviderBoundModelRef | undefined;
+    let chatTeamCredentialModel: VoiceAgentStartParams['chatTeamCredentialModel'];
+    let commitTeamCredentialModel: VoiceAgentStartParams['commitTeamCredentialModel'];
     let connectedServices: VoiceAgentStartParams['connectedServices'];
     let resolvedAgentId: string | null = null;
     let resolvedBackendTarget: BackendTargetRefV1 | null = null;
+    const refreshRefusedAgent = async (failureCode: string | null | undefined) => {
+        if (!resolvedBackendTarget) return;
+        const machineId = readVoiceSessionOwnerMetadataFromState(storage.getState(), {
+            serverId: accountLifetime.scope.serverId, sessionId: rpcSessionId,
+        })?.machineId;
+        if (machineId) await refreshMachineAgentsAfterLaunchRefusal({ accountLifetime, machineId,
+            target: readBackendTargetRefV2(resolvedBackendTarget), failureCode, signal });
+    };
     let runMetadataSessionId: string | null = null;
-    let persistedRuntimePublication: ReturnType<typeof readPersistedVoiceConversationRuntimePublication> = null;
-    let persistedRunMeta: ReturnType<typeof readVoiceAgentRunMetadataFromSession> = null;
+    let persistedRuntimePublication: PersistedVoiceConversationRuntimeState['runtimePublication'] | null = null;
+    let persistedRunMeta: PersistedVoiceConversationRuntimeState['runMetadata'] = null;
     let existingRunId: VoiceAgentStartParams['existingRunId'] = null;
     let retainedRunState: ExecutionRunPublicState | null = null;
     let startResumeHandle: VoiceAgentStartParams['resumeHandle'] = null;
@@ -477,11 +523,12 @@ export async function initializeVoiceAgentHandle({
         && runtimePublicationSupportsTranscriptSource();
 
     const refreshPersistedRunState = (metadataSessionId: string | null) => {
-        persistedRuntimePublication = readPersistedVoiceConversationRuntimePublication({
+        const persisted = readPersistedVoiceConversationRuntimeState({
             managedSessionId: sessionId,
             conversationSessionId: metadataSessionId ?? daemonConversationSessionId,
         });
-        persistedRunMeta = metadataSessionId ? readVoiceAgentRunMetadataFromSession({ sessionId: metadataSessionId }) : null;
+        persistedRuntimePublication = persisted?.runtimePublication ?? null;
+        persistedRunMeta = persisted?.runMetadata ?? null;
         const allowPersistedRunIdReuse =
             configuredTranscriptPersistenceMode !== 'persistent' || shouldUseProviderResume();
         const matchesResolvedBackend =
@@ -519,6 +566,10 @@ export async function initializeVoiceAgentHandle({
         ({ chatModelId, commitModelId } = resolveModelIds(nextBackend, nextRpcSessionId, targetAddress));
         chatModelSelection = undefined;
         commitModelSelection = undefined;
+        chatTeamCredentialModel = undefined;
+        commitTeamCredentialModel = undefined;
+        let chatChoice = agentCfg.chatModelSource === 'custom' ? agentCfg.chatModelSelection : null;
+        let commitChoice = agentCfg.commitModelSource === 'custom' ? agentCfg.commitModelSelection : null;
         if (nextBackend !== 'daemon') {
             resolvedAgentId = String(agentId ?? '').trim() || null;
             connectedServices = undefined;
@@ -534,35 +585,73 @@ export async function initializeVoiceAgentHandle({
             storage.getState(),
             targetAddress ?? nextRpcSessionId,
         );
-        resolvedBackendTarget = resolveDaemonBackendTarget(nextRpcSessionId, targetAddress);
-        resolvedAgentId = resolvedBackendTarget?.kind === 'builtInAgent' ? resolvedBackendTarget.agentId : null;
-        // Session-sourced starts follow their bound coding root. A fixed Agent
-        // follows only its exact Voice carrier's admitted credential choice;
-        // without one, the daemon resolves the Account default.
+        resolvedBackendTarget = admittedBackendTarget;
+        const operationalTarget = resolvedBackendTarget ? readBackendTargetRefV2(resolvedBackendTarget) : null;
+        resolvedAgentId = operationalTarget ? resolveBackendTargetOperationalAgentId({
+            backendTarget: operationalTarget,
+            selectedEntry: resolvedBackendTarget?.kind === 'builtInAgent' ? { agentId: resolvedBackendTarget.agentId } : null,
+        }) : null;
+        // Session-sourced starts follow their coding root. A fixed Agent uses
+        // its saved choice, then its exact carrier's admitted choice, otherwise
+        // the daemon's Account default.
         connectedServices = resolvedAgentId && resolvedBackendTarget && (agentSource === 'session'
             || isVoiceConversationSystemSessionMetadata(sessionOwnerMetadata))
             ? resolveVoiceSessionConnectedServices(sessionOwnerMetadata, resolvedBackendTarget)
             : undefined;
-        if (agentSource === 'session' && resolvedAgentId && targetAddress
+        if (agentSource === 'agent' && operationalTarget) {
+            const bindings = agentCfg.connectedServices === undefined ? connectedServices : agentCfg.connectedServices;
+            let connectedAccounts;
+            if (bindings && Object.keys(bindings.bindingsByServiceId).length > 0) {
+                const catalog = await resolveVoiceExecutionAgentCatalogEntry({
+                    backendTarget: operationalTarget,
+                    machineId: readVoiceSessionOwnerMetadataFromState(storage.getState(), nextRpcSessionId)?.machineId,
+                    serverId: accountLifetime.scope.serverId, signal,
+                });
+                assertAccountCurrent();
+                connectedAccounts = catalog?.entry.identity ? catalog.entry.connectedAccounts : undefined;
+            }
+            connectedServices = projectVoiceAgentConnectedServices({ connectedServices: bindings }, connectedAccounts);
+        }
+        if (agentSource === 'session' && resolvedAgentId && operationalTarget && targetAddress
             && targetAddress.sessionId !== nextRpcSessionId
             && (agentCfg.chatModelSource === 'session' || agentCfg.commitModelSource === 'session')) {
-            const selection = (await resolveVoiceSessionModelSelection({
+            const sessionSelection = await resolveVoiceSessionModelSelection({
                 sessionAddress: targetAddress,
                 signal,
                 agentId: resolvedAgentId,
-                agentTargetKey: buildAgentUniverseBackendTargetKey(resolvedAgentId),
-            }))?.ref;
+                agentTargetKey: buildBackendTargetKeyV2(operationalTarget),
+            });
+            let selection: NonNullable<typeof chatChoice> | undefined;
+            if (sessionSelection?.v === 2) {
+                if (sessionSelection.ref.source === 'team_resource') {
+                    const { source: _source, ...ref } = sessionSelection.ref;
+                    selection = { kind: 'team_credential_provider_model', ...ref };
+                } else {
+                    selection = projectSessionModelSelectionV2ToV1(sessionSelection)?.ref;
+                }
+            } else {
+                selection = sessionSelection?.ref;
+            }
             assertAccountCurrent();
             if (!selection) return throwVoiceAgentSelectionUnavailable();
             if (agentCfg.chatModelSource === 'session') {
-                chatModelSelection = selection;
-                chatModelId = selection.modelId;
+                chatChoice = selection;
             }
             if (agentCfg.commitModelSource === 'session'
-                || (agentCfg.commitModelSource === 'chat' && chatModelSelection)) {
-                commitModelSelection = selection;
-                commitModelId = selection.modelId;
+                || (agentCfg.commitModelSource === 'chat' && chatChoice)) {
+                commitChoice = selection;
             }
+        }
+        if (agentCfg.commitModelSource === 'chat') commitChoice = chatChoice;
+        if (chatChoice) {
+            chatModelId = chatChoice.modelId;
+            if ('kind' in chatChoice) chatTeamCredentialModel = chatChoice;
+            else chatModelSelection = chatChoice;
+        }
+        if (commitChoice) {
+            commitModelId = commitChoice.modelId;
+            if ('kind' in commitChoice) commitTeamCredentialModel = commitChoice;
+            else commitModelSelection = commitChoice;
         }
         runMetadataSessionId =
             resolveVoiceRunMetadataSessionId(sessionId, nextBackend, daemonConversationSessionId);
@@ -570,21 +659,14 @@ export async function initializeVoiceAgentHandle({
     };
     await refreshStartState(backend, rpcSessionId);
     assertAccountCurrent();
-    if (backend === 'daemon' && agentSource === 'session' && !resolvedBackendTarget) {
-        throwVoiceAgentSelectionUnavailable();
-    }
-    const ensureInstallablesForCurrentStartState = async () => {
-        await ensureVoiceAgentInstallablesBackground({
+    const ensureInstallablesForCurrentStartState = () => {
+        fireAndForget(ensureVoiceAgentInstallablesBackground({
             agentId: backend === 'daemon' ? resolvedAgentId : null,
             sessionId: rpcSessionId,
             signal,
-        });
+        }), { tag: 'initializeVoiceAgentHandle.installables', logError: false });
     };
-    await ensureInstallablesForCurrentStartState();
     const bootstrap = resolveVoiceAgentBootstrapConfig({
-        settings,
-        agentCfg,
-        backend,
         initialContext: effectiveInitialContext,
     });
 
@@ -601,15 +683,10 @@ export async function initializeVoiceAgentHandle({
         };
         let welcomeText: string | undefined;
         if (admittedVoice.welcome.enabled && admittedVoice.welcome.templateId !== null) {
-            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
             assertWelcomeInputsCurrent();
-            const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId);
-            try {
-                assertWelcomeInputsCurrent();
-                welcomeText = await resolveSelectedVoiceWelcomeText({ ...options, accountContext: account });
-            } finally {
-                account.dispose();
-            }
+            const account = await getSharedActionAccount();
+            assertWelcomeInputsCurrent();
+            welcomeText = await resolveSelectedVoiceWelcomeText({ ...options, accountContext: account, signal });
         } else {
             welcomeText = await resolveSelectedVoiceWelcomeText(options);
         }
@@ -633,6 +710,25 @@ export async function initializeVoiceAgentHandle({
         bootstrap,
     });
     const buildStartTranscript = (nextBackend: 'daemon') => resolveTranscriptConfig(nextBackend);
+    const persistCurrentRunMetadata = async (
+        runId: string,
+        resumeHandle: VoiceAgentStartParams['resumeHandle'],
+    ) => {
+        if (!runMetadataSessionId || !resolvedBackendTarget) return;
+        const next = buildVoiceAgentRunMetadataV1({
+            runId,
+            backendTarget: resolvedBackendTarget,
+            resumeHandle: resumeHandle ?? null,
+            updatedAtMs: Date.now(),
+            welcomedEpoch: persistedRunMeta?.welcomedEpoch,
+            previous: persistedRunMeta,
+        });
+        if (next === persistedRunMeta) return;
+        await persistVoiceAgentRunMetadata(runMetadataSessionId, {
+            accountLifetime, runId, backendTarget: resolvedBackendTarget, resumeHandle,
+        });
+        persistedRunMeta = next;
+    };
 
     const started = await (async () => {
         const ensureExistingGlobalDaemonRunHasPersistentTranscript = async () => {
@@ -641,6 +737,7 @@ export async function initializeVoiceAgentHandle({
                 runId: existingRunId,
                 includeStructured: false,
             }, runOptions).catch(() => null);
+            throwIfVoiceCarrierEncryptionUnavailable(existingRunGet);
             if (existingRunGet && 'run' in existingRunGet && hasPersistentTranscript(existingRunGet.run)) {
                 retainedRunState = existingRunGet.run;
                 return;
@@ -655,6 +752,7 @@ export async function initializeVoiceAgentHandle({
         const reconcileExistingDaemonRuns = async () => {
             if (backend !== 'daemon' || !runMetadataSessionId || !resolvedBackendTarget) return;
             const listed = await sessionExecutionRunList(rpcSessionId, {}, runOptions);
+            throwIfVoiceCarrierEncryptionUnavailable(listed);
             if (!('runs' in listed)) return;
 
             const matchingRuns = listed.runs
@@ -670,11 +768,17 @@ export async function initializeVoiceAgentHandle({
             if (matchingRuns.length === 0) return;
 
             const adoptedRun = matchingRuns[0]!;
-            const adoptedRunGet = await sessionExecutionRunGet(rpcSessionId, {
-                runId: adoptedRun.runId,
-                includeStructured: false,
-            }, runOptions);
-            const adoptedRunState = 'run' in adoptedRunGet ? adoptedRunGet.run : null;
+            let adoptedRunState = retainedRunState?.runId === adoptedRun.runId && retainedRunState.status === 'running'
+                ? retainedRunState
+                : null;
+            if (!adoptedRunState) {
+                const adoptedRunGet = await sessionExecutionRunGet(rpcSessionId, {
+                    runId: adoptedRun.runId,
+                    includeStructured: false,
+                }, runOptions);
+                throwIfVoiceCarrierEncryptionUnavailable(adoptedRunGet);
+                adoptedRunState = 'run' in adoptedRunGet ? adoptedRunGet.run : null;
+            }
             if (requiresPersistentHiddenVoiceTranscript() && !hasPersistentTranscript(adoptedRunState)) {
                 for (const matchingRun of matchingRuns) {
                     await sessionExecutionRunStop(rpcSessionId, { runId: matchingRun.runId }, runOptions).catch(() => {});
@@ -703,14 +807,7 @@ export async function initializeVoiceAgentHandle({
             retainedRunState = adoptedRunState ?? adoptedRun;
             const adoptedResumeHandle = adoptedRunState?.resumeHandle ?? adoptedRun.resumeHandle ?? null;
             startResumeHandle = shouldUseProviderResume() ? adoptedResumeHandle : null;
-            if (resolvedBackendTarget) {
-                await persistVoiceAgentRunMetadata(runMetadataSessionId, {
-                    accountLifetime,
-                    runId: adoptedRun.runId,
-                    backendTarget: resolvedBackendTarget,
-                    resumeHandle: adoptedResumeHandle,
-                });
-            }
+            await persistCurrentRunMetadata(adoptedRun.runId, adoptedResumeHandle);
 
             const duplicateRuns = matchingRuns.slice(1);
             for (const duplicateRun of duplicateRuns) {
@@ -731,7 +828,12 @@ export async function initializeVoiceAgentHandle({
                 commitModelId,
                 ...(chatModelSelection ? { chatModelSelection } : {}),
                 ...(commitModelSelection ? { commitModelSelection } : {}),
+                ...(chatTeamCredentialModel ? { chatTeamCredentialModel } : {}),
+                ...(commitTeamCredentialModel ? { commitTeamCredentialModel } : {}),
                 ...(connectedServices ? { connectedServices } : {}),
+                ...(agentCfg.sessionConfigOptionOverrides
+                    ? { sessionConfigOptionOverrides: agentCfg.sessionConfigOptionOverrides }
+                    : {}),
                 ...(providerChat
                     ? {
                         chatModelSelection: providerChat.chat,
@@ -758,7 +860,12 @@ export async function initializeVoiceAgentHandle({
                 : undefined;
             voicePolicy = retainedPolicy ?? await resolveFreshVoicePolicy();
             assertWelcomeInputsCurrent();
-            return client.start(buildStartParams(overrides));
+            try {
+                return await client.start(buildStartParams(overrides));
+            } catch (error) {
+                await refreshRefusedAgent(readRpcErrorCode(error));
+                throw error;
+            }
         };
 
         const startDaemonForCurrentSession = async () => {
@@ -790,9 +897,21 @@ export async function initializeVoiceAgentHandle({
         let attemptedGlobalMachineRecovery = false;
         try {
             await ensureExistingGlobalDaemonRunHasPersistentTranscript();
-            await reconcileExistingDaemonRuns();
+            if (!carrierPreparation?.newlyCreated) await reconcileExistingDaemonRuns();
             return await startDaemonForCurrentSession();
-        } catch (error) {
+        } catch (initialError) {
+            let error = initialError;
+            const code = readRpcErrorCode(error);
+            if (code === 'RPC_METHOD_NOT_AVAILABLE' || code === 'execution_run_not_found') {
+                try {
+                    await ensureVoiceConversationRuntime({ sessionId: rpcSessionId, accountLifetime, signal, forceResume: true });
+                    await ensureExistingGlobalDaemonRunHasPersistentTranscript();
+                    await reconcileExistingDaemonRuns();
+                    return await startDaemonForCurrentSession();
+                } catch (recoveryError) {
+                    error = recoveryError;
+                }
+            }
             if (
                 !attemptedGlobalMachineRecovery
                 && backend === 'daemon'
@@ -807,10 +926,6 @@ export async function initializeVoiceAgentHandle({
                     daemonConversationSessionId = await ensureVoiceConversationSessionId(signal);
                     await refreshStartState('daemon', daemonConversationSessionId ?? sessionId);
                     assertAccountCurrent();
-                    if (agentSource === 'session' && !resolvedBackendTarget) {
-                        throwVoiceAgentSelectionUnavailable();
-                    }
-                    await ensureInstallablesForCurrentStartState();
                     await ensureExistingGlobalDaemonRunHasPersistentTranscript();
                     await reconcileExistingDaemonRuns();
                     return await startDaemonForCurrentSession();
@@ -820,30 +935,37 @@ export async function initializeVoiceAgentHandle({
         }
     })();
 
+    ensureInstallablesForCurrentStartState();
+
     if (runMetadataSessionId && resolvedBackendTarget) {
-        // A policy snapshot is needed even if persisting the optional resume
-        // pointer fails. A prior adoption read can still prove the same Run.
-        const getRes = await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
-        if (getRes && 'run' in getRes) {
-            retainedRunState = getRes.run;
-            // A Run receipt establishes identity, not successful preparation.
-            // Keep the exact startup failure instead of returning a handle
-            // whose first stream would replace it with "Not running".
-            if (retainedRunState.runId === started.voiceAgentId && retainedRunState.status === 'failed') {
-                throw createRpcCallError({
-                    error: retainedRunState.error?.message ?? 'Execution Run startup failed',
-                    errorCode: retainedRunState.error?.code ?? 'execution_run_failed',
-                });
+        let resumeHandle = started.voiceReady?.resumeHandle ?? null;
+        if (!started.voiceReady) {
+            // Adoption and older hosts can return an identity-only receipt.
+            const retainedStartedRun = retainedRunState as ExecutionRunPublicState | null;
+            const getRes = retainedStartedRun?.runId === started.voiceAgentId && retainedStartedRun.status === 'running'
+                ? { run: retainedStartedRun }
+                : await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
+            throwIfVoiceCarrierEncryptionUnavailable(getRes);
+            if (getRes && 'run' in getRes) {
+                retainedRunState = getRes.run;
+                resumeHandle = retainedRunState.resumeHandle ?? null;
+                if (retainedRunState.runId === started.voiceAgentId && retainedRunState.status === 'failed') {
+                    const failure = retainedRunState.error;
+                    await refreshRefusedAgent(failure?.code);
+                    throw Object.assign(createRpcCallError({
+                        error: failure?.message ?? 'Execution Run startup failed',
+                        errorCode: failure?.code ?? 'execution_run_failed',
+                        failureCause: failure?.failureCause,
+                    }), {
+                        providerError: failure?.providerError,
+                        runtimeIssueV1: failure?.runtimeIssueV1,
+                        uxDiagnostic: failure?.uxDiagnostic,
+                    });
+                }
             }
         }
         try {
-            const resumeHandle = getRes && 'run' in getRes ? getRes.run.resumeHandle ?? null : null;
-            await persistVoiceAgentRunMetadata(runMetadataSessionId, {
-                accountLifetime,
-                runId: started.voiceAgentId,
-                backendTarget: resolvedBackendTarget,
-                resumeHandle,
-            });
+            await persistCurrentRunMetadata(started.voiceAgentId, resumeHandle);
         } catch {
             // best-effort; persistence should not block voice usage
         }
@@ -869,7 +991,7 @@ export async function initializeVoiceAgentHandle({
         });
     }
 
-    if (deferredTargetSessionContext.trim().length > 0) {
+    if (deferredTargetSessionContext) {
         setDeferredTargetSessionContext(sessionId, deferredTargetSessionContext);
     }
 
@@ -877,20 +999,28 @@ export async function initializeVoiceAgentHandle({
 
     if (started.preparedInstructionsFor) onPreparedInstructionsFor?.(started.preparedInstructionsFor);
 
-    return {
+    const handle: VoiceAgentHandle = {
         accountLifetime,
         transcriptEpoch,
         signal,
+        actionInvocation: started.actionInvocation,
+        toolTurnContext: {},
         // A fresh fallback start uses its new admission. Only this exact
         // retained Run can override the current Account preference snapshot.
-        voicePolicy: retainedRunState?.runId === started.voiceAgentId
+        voicePolicy: started.voiceReady?.voicePolicy ?? (retainedRunState?.runId === started.voiceAgentId
             ? retainedRunState.voicePolicy ?? voicePolicy
-            : voicePolicy,
+            : voicePolicy),
         metadataSessionId: runMetadataSessionId,
         client,
         voiceAgentId: started.voiceAgentId,
         backend,
         rpcSessionId,
         agentBackendId: backend === 'daemon' ? resolvedAgentId : null,
+        ...(resolvedBackendTarget ? { agentBackendTarget: resolvedBackendTarget } : {}),
     };
+    const machineId = readVoiceSessionOwnerMetadataFromState(storage.getState(), {
+        serverId: accountLifetime.scope.serverId, sessionId: rpcSessionId,
+    })?.machineId;
+    if (machineId) registerVoiceRunActionReverseHandler(handle, sessionId, machineId);
+    return handle;
 }

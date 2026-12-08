@@ -1,6 +1,9 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2 } from '@happier-dev/protocol/sessions/control/contract';
+import { resolveSessionIdPrefixScanMaxPages } from './sessionIdPrefixScanBudget';
 
 import type { StoredCredentials } from '@/persistence';
+import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   fetchSessionById,
@@ -11,11 +14,14 @@ import {
   type RawSessionRecord,
 } from '@/session/transport/http/sessionsHttp';
 
+const SESSION_PREFIX_LOOKUP_ORIGIN = {
+  owner: 'session-lookup', purpose: 'resolve-session-id-prefix',
+  callSite: 'session/query/resolveSessionId.ts#resolveSessionIdOrPrefix',
+} satisfies RequestOriginDeclaration;
+
 export type ResolveSessionIdResult =
   | { ok: true; sessionId: string; rawSession?: RawSessionRecord }
   | { ok: false; code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'unsupported'; candidates?: string[] };
-
-type AccountEncryptionModeSource = 'plain' | 'e2ee' | (() => Promise<'plain' | 'e2ee'>);
 
 function normalizeIdOrPrefix(value: string): string {
   return value.trim();
@@ -45,9 +51,7 @@ export async function resolveSessionIdOrPrefixFromSessionList(params: Readonly<{
   if (!input) return { ok: false, code: 'session_not_found' };
   if (isFullSessionId(input)) return { ok: true, sessionId: input };
 
-  const maxPagesRaw = (process.env.HAPPIER_SESSION_ID_PREFIX_SCAN_MAX_PAGES ?? '').trim();
-  const maxPagesParsed = maxPagesRaw ? Number.parseInt(maxPagesRaw, 10) : NaN;
-  const maxPages = Number.isFinite(maxPagesParsed) && maxPagesParsed > 0 ? Math.min(50, maxPagesParsed) : 10;
+  const maxPages = resolveSessionIdPrefixScanMaxPages();
   const prefixMatches = new Set<string>();
   const tagMatches = new Set<string>();
 
@@ -97,24 +101,26 @@ export async function resolveSessionIdOrPrefixFromSessionList(params: Readonly<{
 }
 
 export async function resolveSessionIdOrPrefix(params: Readonly<{
+  reason: SessionSnapshotRefreshReason;
   credentials: StoredCredentials;
   idOrPrefix: string;
+  /** Host-known exact target, not an interactive tag/prefix selector. */
+  exact?: true;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET' | 'POST'; path: string; body?: unknown;
   }>) => Readonly<Record<string, string>> | null;
   signal?: AbortSignal;
   /** Snapshot already bound to this exact Home; absence preserves released detail semantics. */
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-  /** Persisted mode or its pending exact-Home read; only legacy metadata lookup consumes it. */
-  accountEncryptionMode?: AccountEncryptionModeSource;
 }>): Promise<ResolveSessionIdResult> {
   params.signal?.throwIfAborted();
   const input = normalizeIdOrPrefix(params.idOrPrefix);
   if (!input) return { ok: false, code: 'session_not_found' };
 
   // Prefer exact matches for long inputs, while retaining fallback tag and prefix resolution.
-  if (input.length >= 12) {
+  if (params.exact || input.length >= 12) {
     const exact = await fetchSessionById({
+      reason: params.reason,
       token: params.credentials.token,
       sessionId: input,
       ...(params.resolveAuthorizationHeaders
@@ -126,6 +132,7 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
     if (exact) {
       return { ok: true, sessionId: input, rawSession: exact };
     }
+    if (params.exact) return { ok: false, code: 'session_not_found' };
   }
 
   const indexedTagLookup = input.length <= SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2
@@ -158,9 +165,7 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
   }
   if (indexedTagLookup?.state === 'unavailable') return { ok: false, code: 'unsupported' };
 
-  const maxPagesRaw = (process.env.HAPPIER_SESSION_ID_PREFIX_SCAN_MAX_PAGES ?? '').trim();
-  const maxPagesParsed = maxPagesRaw ? Number.parseInt(maxPagesRaw, 10) : NaN;
-  const maxPages = Number.isFinite(maxPagesParsed) && maxPagesParsed > 0 ? Math.min(50, maxPagesParsed) : 10;
+  const maxPages = resolveSessionIdPrefixScanMaxPages();
 
   let cursor: string | undefined;
   const prefixMatches = new Set<string>();
@@ -188,6 +193,7 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
       const page: Awaited<ReturnType<typeof fetchSessionListQueryPage>>
         | Awaited<ReturnType<typeof fetchSessionListPage>> = useCurrentAccessQuery
         ? await fetchSessionListQueryPage({
+            requestOrigin: SESSION_PREFIX_LOOKUP_ORIGIN,
             token: params.credentials.token,
             query: {
               v: 1,
@@ -195,8 +201,8 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
               includeInactive: true,
               scope: 'all_accessible',
               attention: 'any',
-              audiences: [],
-              tagIds: [],
+              audiences: { include: [], exclude: [] },
+              tagIds: { include: [], exclude: [] },
               limit: 200,
               ...(cursor ? { cursor } : {}),
             },
@@ -206,6 +212,7 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
             ...(params.signal ? { signal: params.signal } : {}),
           })
         : await fetchSessionListPage({
+            requestOrigin: SESSION_PREFIX_LOOKUP_ORIGIN,
             token: params.credentials.token,
             cursor,
             limit: 200,

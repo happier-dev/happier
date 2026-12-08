@@ -27,6 +27,30 @@ async function touchOld(path: string, mtimeMs: number): Promise<void> {
 }
 
 describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
+  it('cleans abandoned attempts without reading Session retention when no identity homes exist', async () => {
+    const root = await createTempDir('happier-attempt-only-cleanup-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const attempt = join(baseDir, '.attempts', 'stale-attempt');
+      await mkdir(attempt, { recursive: true });
+      await touchOld(attempt, 1_000);
+      const readRetained = vi.fn(async () => ['other-session-home']);
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        isolationBaseDir: join(root, 'isolation'),
+        nowMs: () => 10_000,
+        attemptTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: readRetained,
+      });
+      await scheduler.reconcile();
+      await expectMissing(attempt);
+      expect(readRetained).not.toHaveBeenCalled();
+      await scheduler.cleanupPendingMaterializedHomes();
+      expect(readRetained).not.toHaveBeenCalled();
+    } finally { await removeTempDir(root); }
+  });
+
   it('does not apply custodian Session deletion authority to the requester Account namespace', async () => {
     const root = await createTempDir('happier-requester-home-cleanup-');
     try {
@@ -181,58 +205,65 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     }
   });
 
-  it('retries failed deletes and then stops retrying an abandoned root in the same daemon', async () => {
+  it('reclaims an eligible root after more than three failed reconciliation passes', async () => {
     const root = await createTempDir('happier-materialized-home-cleanup-retry-');
     try {
       const baseDir = join(root, 'materialized');
       const orphanRoot = await createIdentityRoot(baseDir, 'busy-orphan', 'codex');
       await touchOld(orphanRoot, 1_000);
-      const removePath = vi.fn(async () => {
-        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      let failures = 4;
+      const removePath = vi.fn<typeof rm>(async (path, options) => {
+        if (failures-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        await rm(path, options);
       });
       const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
         baseDir,
         nowMs: () => 10_000,
         orphanTtlMs: 1_000,
         attemptTtlMs: 1_000,
-        maxCleanupRetries: 2,
         removePath,
         getLiveMaterializationKeys: () => [],
         getRetainedMaterializationKeys: async () => [],
       });
 
-      await expect(scheduler.reconcile()).rejects.toMatchObject({ code: 'EBUSY' });
-      await expect(scheduler.reconcile()).rejects.toMatchObject({ code: 'EBUSY' });
+      for (let pass = 0; pass < 4; pass += 1) {
+        await expect(scheduler.reconcile()).rejects.toMatchObject({ code: 'EBUSY' });
+      }
       await expect(scheduler.reconcile()).resolves.toEqual([
         expect.objectContaining({
           path: orphanRoot,
-          cleaned: false,
-          abandoned: true,
+          cleaned: true,
           targetKind: 'identity_root',
         }),
       ]);
 
-      expect(removePath).toHaveBeenCalledTimes(2);
-      await expectExists(orphanRoot);
+      expect(removePath).toHaveBeenCalledTimes(5);
+      await expectMissing(orphanRoot);
+      await expect(scheduler.reconcile()).resolves.toEqual([]);
+      expect(removePath).toHaveBeenCalledTimes(5);
     } finally {
       await removeTempDir(root);
     }
   });
 
-  it('bounds hung path cleanup attempts and then stops retrying the root in the same daemon', async () => {
+  it('reports the default five-second timeout while the underlying deletion can still complete', async () => {
     const root = await createTempDir('happier-materialized-home-cleanup-timeout-');
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let deletion: Promise<void> | undefined;
     try {
       const baseDir = join(root, 'materialized');
       const orphanRoot = await createIdentityRoot(baseDir, 'hung-orphan', 'codex');
       await touchOld(orphanRoot, 1_000);
-      const removePath = vi.fn(() => new Promise<never>(() => undefined));
+      const removePath = vi.fn<typeof rm>((path, options) => {
+        deletion = held.then(async () => { await rm(path, options); });
+        return deletion;
+      });
       const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
         baseDir,
         nowMs: () => 10_000,
         orphanTtlMs: 1_000,
         attemptTtlMs: 1_000,
-        maxCleanupRetries: 2,
-        fileOperationTimeoutMs: 25,
         removePath,
         getLiveMaterializationKeys: () => [],
         getRetainedMaterializationKeys: async () => [],
@@ -242,26 +273,17 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
         code: 'ETIMEDOUT',
         operation: 'rm',
         path: orphanRoot,
+        timeoutMs: 5_000,
       });
-
-      await expect(scheduler.reconcile()).rejects.toMatchObject({
-        code: 'ETIMEDOUT',
-        operation: 'rm',
-        path: orphanRoot,
-      });
-
-      await expect(scheduler.reconcile()).resolves.toEqual([
-        expect.objectContaining({
-          path: orphanRoot,
-          cleaned: false,
-          abandoned: true,
-          targetKind: 'identity_root',
-        }),
-      ]);
-
-      expect(removePath).toHaveBeenCalledTimes(2);
       await expectExists(orphanRoot);
+      release();
+      await deletion;
+      await expectMissing(orphanRoot);
+      await expect(scheduler.reconcile()).resolves.toEqual([]);
+      expect(removePath).toHaveBeenCalledTimes(1);
     } finally {
+      release();
+      await deletion;
       await removeTempDir(root);
     }
   });
@@ -334,14 +356,15 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
     }
   });
 
-  it('applies the injected retained-home sanitizer to each retained materialized home', async () => {
+  it('sanitizes only stopped retained homes at daemon start, never a live home or on an exit tick', async () => {
     const root = await createTempDir('happier-materialized-home-cleanup-retained-sanitizer-');
     try {
       const baseDir = join(root, 'materialized');
-      const materializationKey = 'live-home';
-      const liveRoot = await createIdentityRoot(baseDir, materializationKey, 'claude');
-      const retainedKey = 'retained-home';
-      const retainedRoot = await createIdentityRoot(baseDir, retainedKey, 'claude');
+      const liveRoot = await createIdentityRoot(baseDir, 'live-home', 'claude');
+      const retainedRoot = await createIdentityRoot(baseDir, 'retained-home', 'claude');
+      const requesterNamespace = join(baseDir, 'requester-accounts', 'account-guest');
+      const stoppedGuestRoot = await createIdentityRoot(requesterNamespace, 'csm_guest-stopped');
+      const liveGuestRoot = await createIdentityRoot(requesterNamespace, 'csm_guest-live');
 
       const sanitizedHomeRoots: string[] = [];
       const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
@@ -349,15 +372,79 @@ describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
         nowMs: () => 10_000,
         orphanTtlMs: 1_000,
         attemptTtlMs: 1_000,
-        getLiveMaterializationKeys: () => [materializationKey],
-        getRetainedMaterializationKeys: async () => [retainedKey],
+        getLiveMaterializationKeys: () => ['live-home', 'csm_guest-live'],
+        getRetainedMaterializationKeys: async () => ['retained-home'],
         sanitizeRetainedMaterializedHome: async (homeRootDir) => {
           sanitizedHomeRoots.push(homeRootDir);
         },
       });
 
       await expect(scheduler.reconcile()).resolves.toEqual([]);
-      expect(sanitizedHomeRoots.sort()).toEqual([liveRoot, retainedRoot].sort());
+      expect(sanitizedHomeRoots.sort()).toEqual([retainedRoot, stoppedGuestRoot].sort());
+      for (const path of [liveRoot, retainedRoot, stoppedGuestRoot, liveGuestRoot]) await expectExists(path);
+      sanitizedHomeRoots.length = 0;
+      // A runner exit sanitizes only the home it just stopped (exit owner), never the whole store.
+      await expect(scheduler.cleanupPendingMaterializedHomes()).resolves.toEqual([]);
+      expect(sanitizedHomeRoots).toEqual([]);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it.each(['identity-root', 'requester-accounts'] as const)('never sanitizes through a symlinked %s at daemon start', async link => {
+    const root = await createTempDir('happier-materialized-home-cleanup-sanitizer-link-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const outside = join(root, 'outside');
+      await mkdir(join(outside, 'account-guest', normalizeMaterializationKeyForPath('csm_guest'), 'codex'), { recursive: true });
+      await mkdir(baseDir, { recursive: true });
+      if (link === 'identity-root') {
+        await symlink(outside, join(baseDir, normalizeMaterializationKeyForPath('retained-home')), 'dir');
+      } else {
+        await symlink(outside, join(baseDir, 'requester-accounts'), 'dir');
+      }
+      const sanitizedHomeRoots: string[] = [];
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000_000,
+        attemptTtlMs: 1_000_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: async () => ['retained-home'],
+        sanitizeRetainedMaterializedHome: async (homeRootDir) => {
+          sanitizedHomeRoots.push(homeRootDir);
+        },
+      });
+      await scheduler.reconcile();
+      expect(sanitizedHomeRoots).toEqual([]);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it('does not sanitize a home whose Session became live after the start pass read its live set', async () => {
+    const root = await createTempDir('happier-materialized-home-cleanup-resumed-');
+    try {
+      const baseDir = join(root, 'materialized');
+      await createIdentityRoot(baseDir, 'resumed-home');
+      const guestRoot = await createIdentityRoot(join(baseDir, 'requester-accounts', 'account-guest'), 'csm_guest-resumed');
+      let liveReads = 0;
+      const sanitizedHomeRoots: string[] = [];
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        nowMs: () => 10_000,
+        orphanTtlMs: 1_000_000,
+        attemptTtlMs: 1_000_000,
+        // Both Sessions resume right after the pass took its first live set.
+        getLiveMaterializationKeys: () => (liveReads++ === 0 ? [] : ['resumed-home', 'csm_guest-resumed']),
+        getRetainedMaterializationKeys: async () => ['resumed-home'],
+        sanitizeRetainedMaterializedHome: async (homeRootDir) => {
+          sanitizedHomeRoots.push(homeRootDir);
+        },
+      });
+      await scheduler.reconcile();
+      expect(sanitizedHomeRoots).toEqual([]);
+      await expectExists(guestRoot);
     } finally {
       await removeTempDir(root);
     }

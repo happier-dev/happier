@@ -14,6 +14,7 @@ import {
     type KeybindingCaptureEvent,
 } from '@/keyboard/bindings';
 import type { KeyboardPlatform } from '@/keyboard/types';
+import { KeyboardShortcutContextBridge, useKeyboardShortcutRecording, type KeyboardShortcutContextSnapshot } from '@/keyboard/KeyboardShortcutProvider';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
@@ -24,6 +25,7 @@ export type KeyboardShortcutCapturePromptModalProps = CustomModalInjectedProps &
     placeholder?: string;
     defaultValue?: string;
     platform: KeyboardPlatform;
+    keyboardContext?: KeyboardShortcutContextSnapshot;
     onResolve: (value: string | null) => void;
 }>;
 
@@ -43,6 +45,12 @@ function stopCapturedShortcutEvent(event: KeybindingCaptureEvent) {
 }
 
 export function KeyboardShortcutCapturePromptModal(props: KeyboardShortcutCapturePromptModalProps) {
+    const content = <KeyboardShortcutCapturePromptContent {...props} />;
+    return props.keyboardContext ? <KeyboardShortcutContextBridge snapshot={props.keyboardContext}>{content}</KeyboardShortcutContextBridge> : content;
+}
+
+function KeyboardShortcutCapturePromptContent(props: KeyboardShortcutCapturePromptModalProps) {
+    useKeyboardShortcutRecording();
     const { theme } = useUnistyles();
     const [value, setValue] = React.useState(props.defaultValue ?? '');
     const didResolveRef = React.useRef(false);
@@ -61,11 +69,24 @@ export function KeyboardShortcutCapturePromptModal(props: KeyboardShortcutCaptur
     }, [props]);
 
     const captureShortcut = React.useCallback((event: KeybindingCaptureEvent) => {
+        if ((event.key ?? event.nativeEvent?.key) === 'Escape') {
+            stopCapturedShortcutEvent(event);
+            resolveAndClose(null);
+            return;
+        }
         const nextValue = formatKeybindingCaptureEvent(event, props.platform);
         if (nextValue == null) return;
         stopCapturedShortcutEvent(event);
         setValue(nextValue);
-    }, [props.platform]);
+    }, [props.platform, resolveAndClose]);
+
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+        const recorderWindow = window;
+        const cancel = () => resolveAndClose(null);
+        recorderWindow.addEventListener('blur', cancel);
+        return () => recorderWindow.removeEventListener('blur', cancel);
+    }, [resolveAndClose]);
 
     // The capture field is the shared field box; only its key handling is this dialog's own.
     const fieldColors = resolveFieldBoxColors(theme);

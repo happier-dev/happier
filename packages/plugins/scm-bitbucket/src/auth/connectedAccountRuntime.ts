@@ -1,3 +1,4 @@
+import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 /**
  * The `bitbucket-account` Connected Account runtime.
  *
@@ -155,15 +156,6 @@ async function confirmBitbucketAccount(
       ),
     };
   }
-  if (response.status === 403) {
-    return {
-      status: 'rejected',
-      diagnostic: diagnostic(
-        BITBUCKET_ACCOUNT_FAILURE_CODES.insufficientPermission,
-        'This Bitbucket API token cannot read its own account.',
-      ),
-    };
-  }
   if (response.status === 429) {
     return {
       status: 'unavailable',
@@ -173,7 +165,8 @@ async function confirmBitbucketAccount(
       ),
     };
   }
-  if (response.status === 404 || response.status >= 500) {
+  // A 403 alone does not establish that the credential is invalid or missing a scope.
+  if (response.status === 403 || response.status === 404 || response.status >= 500) {
     return {
       status: 'unavailable',
       diagnostic: diagnostic(
@@ -273,7 +266,7 @@ function isAllowedBitbucketOrigin(origin: string): boolean {
   }
 }
 
-const bitbucketConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
+export const bitbucketPortableAuthentication = Object.freeze({
   authentication: {
     modes: {
       manual: {
@@ -281,17 +274,6 @@ const bitbucketConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime 
         complete: completeManualConnection,
       },
     },
-  },
-  async refresh(context, options) {
-    // A pasted API token has no refresh exchange. Reporting current health is the honest answer
-    // rather than a rotation it never has.
-    return readHealth(context, options);
-  },
-  async revoke() {
-    return { status: 'remoteUnsupported' as const };
-  },
-  async status(context, options) {
-    return readHealth(context, options);
   },
   async materialize(request, context, options) {
     if (request.kind !== 'httpHeaders') {
@@ -311,7 +293,22 @@ const bitbucketConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime 
       kind: 'httpHeaders' as const,
       headers: { Authorization: encodeBitbucketBasicAuthorization(stored) },
     };
+  }
+} satisfies ConnectedAccountPortableRuntime);
+
+const bitbucketConnectedAccountRuntimeDefinition: PluginConnectedAccountRuntime = {
+  ...bitbucketPortableAuthentication,
+  async refresh(context, options) {
+    // A pasted API token has no refresh exchange. Reporting current health is the honest answer
+    // rather than a rotation it never has.
+    return readHealth(context, options);
   },
+  async revoke() {
+    return { status: 'remoteUnsupported' as const };
+  },
+  async status(context, options) {
+    return readHealth(context, options);
+  }
 };
 
 export const bitbucketConnectedAccountRuntime = Object.freeze(

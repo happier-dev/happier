@@ -33,19 +33,20 @@ test('hosted collection consumes the same public pipeline command as the maintai
   assert.ok(source.includes("execFileSync(process.execPath, [path.join(root, 'scripts/pipeline/run.mjs'), 'perf-validate', ...args]"), 'hosted collection must consume the public pipeline entrypoint');
 });
 
-test('performance workflow admits fork PR labels and hot paths with no write authority', async () => {
+test('performance workflow runs only on schedule or manual dispatch with no write authority', async () => {
   const source = await workflow('performance.yml');
   assert.ok(source.on.schedule.length);
-  assert.ok(source.on.pull_request.types.includes('labeled'));
+  assert.deepEqual(Object.keys(source.on).sort(), ['schedule', 'workflow_dispatch']);
   assert.equal(source.on.pull_request_target, undefined);
   assert.deepEqual(source.permissions, { contents: 'read', actions: 'read' });
-  assert.deepEqual(source.on.push.branches, ['dev', 'main']);
-  assert.equal(source.jobs.performance['runs-on'], 'ubuntu-latest');
+  assert.equal(source.concurrency?.['cancel-in-progress'], false);
+  assert.match(String(source.concurrency?.group ?? ''), /github\.ref/);
+  assert.equal(source.jobs.performance['runs-on'], 'ubuntu-24.04');
   assert.equal(source.jobs.performance['continue-on-error'], true);
   const checkout = source.jobs.performance.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
   assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with['fetch-depth'], 0);
-  assert.match(checkout.with.ref, /pull_request\.head\.sha/);
+  assert.equal(checkout.with.ref, '${{ github.sha }}');
   const run = source.jobs.performance.steps.find((step) => step.name === 'Run performance comparison');
   assert.equal(run.run, 'node scripts/pipeline/perf/run-workflow.mjs');
   assert.equal(run.env?.GH_TOKEN, '${{ github.token }}');
@@ -73,7 +74,7 @@ test('informational release metrics run beside publication without becoming a re
   assert.equal(nightly.jobs.verify_source_ci.needs.includes('performance'), false);
   assert.equal(nightly.jobs.performance.uses, './.github/workflows/performance-release.yml');
   const perf = await workflow('performance-release.yml');
-  assert.equal(perf.jobs.performance['runs-on'], 'ubuntu-latest');
+  assert.equal(perf.jobs.performance['runs-on'], 'ubuntu-24.04');
   assert.equal(perf.jobs.performance['continue-on-error'], true);
   assert.deepEqual(perf.permissions, { contents: 'read' });
   assert.equal(perf.jobs.performance.steps.find((step) => step.name === 'Run release performance check').run, 'node scripts/pipeline/perf/run-workflow.mjs --release');

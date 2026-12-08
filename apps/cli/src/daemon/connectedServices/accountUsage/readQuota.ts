@@ -1,15 +1,20 @@
 import { ConnectedServiceQuotaGetInputV1Schema, openProviderAccountUsageRecordV4, openProviderAccountUsageHistoryPageV4, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
-import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4 } from '@/api/client/qualifiedConnectedAccountApi';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { PendingResetStartsReadInputV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { evaluatePendingResetStartReadinessV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import { readPendingResetStartsForSource } from '@/api/session/pendingQueueV2Transport';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { ProviderAccountUsageWaitingWorkV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { openProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { readQualifiedProviderAccountUsageDaySummariesV4 } from '@/api/client/qualifiedConnectedAccountApi';
 
 export type ProviderAccountUsageReadOptions = Readonly<{
   credentials: StoredCredentials;
@@ -19,40 +24,89 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   nowMs?: number;
   targets?: UsagePacingTargetsV1;
   assertCurrent?: () => void | Promise<void>;
+  /** Usage needs a published source to distinguish absence from an unobserved record. */
+  requirePublishedQuotaSource?: true;
+  expectedCredentialIncarnation?: string;
+  head?: QualifiedProviderAccountUsageHeadV4;
   /** Reset admission needs B evidence, without an Account-wide Pending read. */
   includePendingWork?: boolean;
   authorizeRequest?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
   authorizePendingReadRequest?: (request: Readonly<{ method: 'POST'; path: string; body: PendingResetStartsReadInputV1 }>) => Readonly<Record<string, string>> | null;
 }>;
+
+function resolveQuotaReadMaterial({ accountMode, credentials }: ProviderAccountUsageReadOptions): AccountScopedCryptoMaterial | undefined {
+  if (accountMode === 'plain') return undefined;
+  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+  if (!material) throw new AccountEncryptionMaterialUnavailableError();
+  return material;
+}
+
 export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuotaGetInputV1, options: ProviderAccountUsageReadOptions): Promise<ConnectedServiceQuotaGetResultV1> {
   const request = ConnectedServiceQuotaGetInputV1Schema.parse(input);
   await options.assertCurrent?.();
-  const transport = { token: options.credentials.token, signal: options.signal, authorizeRequest: options.authorizeRequest };
-  const resolution = await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: request.source });
+  const transport = { token: options.credentials.token, signal: options.signal, authorizeRequest: options.authorizeRequest,
+    requestPurpose: 'connected-accounts:quota-qualification' as const };
+  const resolution = options.head ? options.head.resolution : await resolveQualifiedProviderAccountUsageSourceV4({ ...transport, source: request.source,
+    expectedCredentialIncarnation: options.expectedCredentialIncarnation });
   await options.assertCurrent?.();
-  const material = options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined;
-  const record = resolution ? await readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
+  if (!resolution && options.requirePublishedQuotaSource) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported', error: 'unsupported' });
+  }
+  const material = resolveQuotaReadMaterial(options);
+  const recordRead = options.head ? options.head.record : resolution ? readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
+  const range = request.projection?.range ?? request.history?.range;
+  const historyRead = range && resolution ? Promise.all([
+    (async () => {
+      const recordId = resolution.recordId;
+      const readPage = async (history: NonNullable<ConnectedServiceQuotaGetInputV1['history']>) => {
+        const page = await readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, history } });
+        await options.assertCurrent?.();
+        if (!page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        return openProviderAccountUsageHistoryPageV4({ recordId, accountMode: options.accountMode, material, page });
+      };
+      if (request.history) return readPage(request.history);
+      // The exact projection consumes all accepted observations in its range.
+      // Use the ordinary history transport, without publishing a stored projection.
+      const demand = { range, pageSize: 100 };
+      const history = await readPage(demand);
+      while (history.nextCursor) {
+        const next = await readPage({ ...demand, cursor: history.nextCursor });
+        for (const entry of next.entries) history.entries.push(entry);
+        history.nextCursor = next.nextCursor;
+      }
+      return history;
+    })(),
+    readQualifiedProviderAccountUsageDaySummariesV4({ ...transport, query: { recordId: resolution.recordId, range } }),
+  ]).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })) : null;
+  const pendingRead = options.includePendingWork === false ? null
+    : readPendingResetStartsForSource({ token: options.credentials.token, source: request.source,
+      signal: options.signal, authorizeRequest: options.authorizePendingReadRequest })
+      .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
+  const record = await recordRead;
   await options.assertCurrent?.();
   const enteredMonthlyPrice = record ? await options.readEnteredMonthlyPrice?.() : undefined;
   await options.assertCurrent?.();
   const current = record && resolution ? openProviderAccountUsageRecordV4({ recordId: resolution.recordId, enteredMonthlyPrice, accountMode: options.accountMode, material, record }) : null;
   if (current && resolution && current.recordKey.accountSubjectId !== resolution.providerAccountId) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
-  const page = request.history && resolution ? await readQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId: resolution.recordId, history: request.history } }) : null;
+  const history = await historyRead;
+  if (history?.ok === false) throw history.error;
+  const [page, summaryRead] = history?.value ?? [null, null];
   await options.assertCurrent?.();
-  if (request.history && resolution && !page) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-  const { nowMs, waitingWork } = options.includePendingWork === false
-    ? { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined }
-    : await readWaitingWork(request, current, options);
-  return projectProviderAccountUsageQuotaReadV1({ input: request, current, ...(request.history ? { history: page && resolution ? openProviderAccountUsageHistoryPageV4({ recordId: resolution.recordId, accountMode: options.accountMode, material, page }) : { entries: [], nextCursor: null } } : {}), nowMs, targets: options.targets, waitingWork });
+  const { nowMs, waitingWork } = pendingRead
+    ? await readWaitingWork(await pendingRead, current, options)
+    : { nowMs: options.nowMs ?? Date.now(), waitingWork: undefined };
+  const daySummaries = range && resolution ? (summaryRead?.summaries ?? []).map(summary => openProviderAccountUsageDaySummaryV1({ recordId: resolution.recordId,
+    dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material, content: summary.payload.content })) : undefined;
+  return projectProviderAccountUsageQuotaReadV1({ input: request, current, daySummaries,
+    history: page ?? (request.history ? { entries: [], nextCursor: null } : undefined),
+    nowMs, targets: options.targets, waitingWork });
 }
 
-async function readWaitingWork(input: ConnectedServiceQuotaGetInputV1, current: ProviderAccountUsageSnapshotV1 | null, options: ProviderAccountUsageReadOptions): Promise<{ nowMs: number; waitingWork: ProviderAccountUsageWaitingWorkV1 }> {
+async function readWaitingWork(pendingRead: { ok: true; value: Awaited<ReturnType<typeof readPendingResetStartsForSource>> }
+  | { ok: false; error: unknown }, current: ProviderAccountUsageSnapshotV1 | null, options: ProviderAccountUsageReadOptions): Promise<{ nowMs: number; waitingWork: ProviderAccountUsageWaitingWorkV1 }> {
   const finish = (waitingWork: ProviderAccountUsageWaitingWorkV1, nowMs = options.nowMs ?? Date.now()) => ({ nowMs, waitingWork });
-  await options.assertCurrent?.();
-  let pending;
-  try {
-    pending = await readPendingResetStartsForSource({ token: options.credentials.token, source: input.source, signal: options.signal, authorizeRequest: options.authorizePendingReadRequest });
-  } catch (error) {
+  if (!pendingRead.ok) {
+    const { error } = pendingRead;
     if (options.signal?.aborted || axios.isCancel(error)) throw error;
     await options.assertCurrent?.();
     const status = axios.isAxiosError(error) ? error.response?.status : undefined;
@@ -60,6 +114,7 @@ async function readWaitingWork(input: ConnectedServiceQuotaGetInputV1, current: 
     return finish({ status: 'unavailable', reason: status === 404 || status === 405 ? 'unsupported' : admissionUnavailable || status === 401 || status === 403 ? 'authority_unavailable' : 'read_failed' });
   }
   await options.assertCurrent?.();
+  const pending = pendingRead.value;
   const witnessedEntries = await Promise.all(pending.entries.map(async entry => {
     const witness = entry.authorityCurrent ? await readProviderAccountUsageHistoryWitnessV4({ recordId: entry.reset.recordId, witness: entry.reset.witness }, options) : null;
     return { entry, witness };
@@ -78,10 +133,11 @@ async function readWaitingWork(input: ConnectedServiceQuotaGetInputV1, current: 
 
 export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{ recordId: ProviderAccountUsageRecordId; witness: ProviderAccountUsageHistoryWitnessV1 }>, options: ProviderAccountUsageReadOptions) {
   await options.assertCurrent?.();
-  const page = await readQualifiedProviderAccountUsageHistoryV4({ token: options.credentials.token, query: input, signal: options.signal, authorizeRequest: options.authorizeRequest });
+  const page = await readQualifiedProviderAccountUsageHistoryV4({ token: options.credentials.token, query: input, signal: options.signal, authorizeRequest: options.authorizeRequest,
+    requestPurpose: 'connected-accounts:quota-qualification' });
   await options.assertCurrent?.();
   if (!page) return null;
-  const opened = openProviderAccountUsageHistoryPageV4({ recordId: input.recordId, accountMode: options.accountMode, material: options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined, page });
+  const opened = openProviderAccountUsageHistoryPageV4({ recordId: input.recordId, accountMode: options.accountMode, material: resolveQuotaReadMaterial(options), page });
   const entry = opened.entries.find(entry => entry.id === input.witness.id && entry.observedAtMs === input.witness.observedAtMs);
   if (!entry && opened.entries.length) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   return entry?.snapshot ?? null;

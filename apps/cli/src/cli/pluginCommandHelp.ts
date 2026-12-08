@@ -68,9 +68,13 @@ export async function renderPluginCommandHelp(params: Readonly<{
   ].join('\n');
 }
 
-export async function resolveReadOnlyPluginCommandHelp(args: readonly string[], happyHomeDir: string): Promise<string | null> {
+export async function resolveReadOnlyPluginCommandHelp(
+  args: readonly string[],
+  happyHomeDir: string,
+  admitted?: Awaited<ReturnType<typeof import('./rootHelp').resolveReadOnlyHelpDeclarations>>,
+): Promise<string | null> {
   const { resolveReadOnlyHelpDeclarations, resolveReadOnlyCommandActionInputRegistry } = await import('./rootHelp');
-  const declarations = await resolveReadOnlyHelpDeclarations(happyHomeDir);
+  const declarations = admitted ?? await resolveReadOnlyHelpDeclarations(happyHomeDir);
   const root = args[0] ?? '';
   if (!declarations.projection.roots.includes(root)) return null;
   const path = readPluginCommandPath(args);

@@ -1,3 +1,4 @@
+import { SectionLeadingColumnProvider } from '@/components/ui/lists/sectionLeadingColumn';
 import {
     HAPPIER_PAGE_METRICS,
     HAPPIER_WORK_PANE_METRICS,
@@ -7,18 +8,22 @@ import {
     happierPageTextMetrics,
     useHappierPageSection,
 } from '@happier-dev/plugin-ui/presentation';
+import { useSessionInfoDisclosureCommands } from '@/components/sessions/info/useSessionInfoDisclosureCommands';
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { ExpandableItem, ExpandableItemCaret } from '@/components/ui/lists/ExpandableItem';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Item } from '@/components/ui/lists/Item';
+import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { usePageRowLeadingSpanPx } from '@/components/ui/lists/listPresentation';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
-import { useWorkTheme, WORK_HOST } from '@/components/work/map/WorkMapView';
+import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -56,6 +61,12 @@ export type WorkSectionProps = Readonly<{
     icon?: IconName;
     /** `setup` placement: the closed row's value ("Release reviewer", "On", "5 on"); defaults to the count. */
     summary?: string;
+    /**
+     * `setup` placement: whether the row opens when this device remembers no choice. Omitted, the Setup
+     * owner's default applies (Instructions open); a section with nothing to read yet passes `false`, so it
+     * stays a closed value row ("Add") that opens on its create flow (lab csinfo I2min).
+     */
+    setupDefaultExpanded?: boolean;
     children?: React.ReactNode;
 }>;
 
@@ -88,7 +99,7 @@ export const WorkSection = React.memo((props: WorkSectionProps) => {
  * changes its own entry by the section's key.
  */
 export type WorkSectionSetupDisclosure = Readonly<{
-    isExpanded: (sectionKey: string) => boolean;
+    isExpanded: (sectionKey: string, sectionDefault?: boolean) => boolean;
     setExpanded: (sectionKey: string, expanded: boolean) => void;
 }>;
 
@@ -112,16 +123,26 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
     const disclosure = React.useContext(WorkSectionSetupDisclosureContext);
     const sectionKey = readSetupSectionKey(props);
     const [localExpanded, setLocalExpanded] = React.useState(false);
-    const expanded = disclosure ? disclosure.isExpanded(sectionKey) : localExpanded;
+    const expanded = disclosure ? disclosure.isExpanded(sectionKey, props.setupDefaultExpanded) : localExpanded;
     const onExpandedChange = React.useCallback((next: boolean) => {
         if (disclosure) disclosure.setExpanded(sectionKey, next);
         else setLocalExpanded(next);
     }, [disclosure, sectionKey]);
+    // The row publishes its own disclosure to Agents, with the state it actually shows.
+    useSessionInfoDisclosureCommands([{
+        key: sectionKey, title: props.title, expanded, onExpandedChange, available: disclosure !== null,
+    }]);
     const value = props.loading ? undefined : (props.summary ?? readCountText(props) ?? undefined);
+    // The closed row is a one-line sheet row like Role beside it, so it parts by spacing (the one list-row rule);
+    // an open section's body is parted from the next row, and the sheet's last row draws none.
+    const rowPosition = useItemGroupRowPosition();
+    const leadingSpanPx = usePageRowLeadingSpanPx();
+    const setupBodyStyle = React.useMemo(() => [stylesheet.setupBody, { paddingLeft: leadingSpanPx }], [leadingSpanPx]);
     return (
         <View nativeID={props.nativeID} collapsable={false}>
             <ExpandableItem
                 testID={props.testID}
+                showDivider={expanded && rowPosition?.isLast !== true}
                 expanded={expanded}
                 onExpandedChange={onExpandedChange}
                 header={({ expanded: open, headerProps }) => (
@@ -130,19 +151,32 @@ function WorkSectionAsSetupRow(props: WorkSectionProps) {
                         testID={`${props.testID}:row`}
                         title={props.title}
                         icon={props.icon ? <Icon name={props.icon} /> : undefined}
-                        detail={open ? undefined : value}
+                        // The value stays while open (lab csinfo I2 "Release reviewer ⌄"), beside the quiet operations.
+                        detail={value}
                         showChevron={false}
+                        // While open, the section's own operations ("+", search) are controls of their own:
+                        // they sit beside the row's press target, never inside it (no button in a button).
+                        // The caret stays a pointer target for closing; the row itself is the one toggle that
+                        // assistive tech and the keyboard reach.
+                        rightElementOutsidePressable={open && Boolean(props.action)}
                         rightElement={(
                             <View style={stylesheet.setupTrailing}>
                                 {open && props.action ? props.action : null}
-                                <ExpandableItemCaret expanded={open} />
+                                {open && props.action ? (
+                                    <Pressable accessible={false} focusable={false} onPress={() => onExpandedChange(false)}>
+                                        <DisclosureCaret expanded={open} />
+                                    </Pressable>
+                                ) : <DisclosureCaret expanded={open} />}
                             </View>
                         )}
                     />
                 )}
             >
-                <View style={stylesheet.setupBody}>
-                    {props.loading ? <SkeletonRows testID={`${props.testID}-loading`} rows={2} accessibilityLabel={props.title} /> : props.children}
+                <View style={setupBodyStyle}>
+                    {/* The body is its own section: its rows reserve no glyph column of the row above. */}
+                    <SectionLeadingColumnProvider>
+                        {props.loading ? <SkeletonRows testID={`${props.testID}-loading`} rows={2} accessibilityLabel={props.title} /> : props.children}
+                    </SectionLeadingColumnProvider>
                 </View>
             </ExpandableItem>
         </View>
@@ -210,23 +244,24 @@ const WorkSectionOnPane = React.memo((props: WorkSectionProps) => {
             {props.children}
         </HappierWorkSection>
     );
-    // A configuration section's rows are configuration-page rows (core `Item` reads the page anatomy from
-    // the list presentation). The scope opens outside the section's sheet, which supplies the inset.
-    return anatomy === 'page' ? <ListPresentationProvider value="page">{section}</ListPresentationProvider> : section;
+    // A configuration section's rows are the side pane's inspector rows (core `Item` reads the page anatomy and the
+    // inspector density from here), as Session Info's are. The scope opens outside the section's sheet, which
+    // supplies the inset.
+    return anatomy === 'page' ? <SidePaneInspectorSections>{section}</SidePaneInspectorSections> : section;
 });
 
 /**
  * The Work pane's flat sheet: rows laid on the pane (no sheet, edge or radius), on the Work list's own
  * inset and with no hairlines between them (lab `convo-W8/W9`). A page section's body, and the top
- * value rows (Role, Goal) that open the tab. Its rows are configuration-page rows, like a page
- * section's.
+ * value rows (Role, Goal) that open the tab. Its rows are the side pane's inspector rows, like a page
+ * section's and Session Info's.
  */
 export function WorkFlatSheet(props: Readonly<{ testID?: string; children?: React.ReactNode }>) {
     const theme = useWorkTheme();
     return (
-        <ListPresentationProvider value="page">
+        <SidePaneInspectorSections>
             <HappierWorkFlatSheet testID={props.testID} theme={theme}>{props.children}</HappierWorkFlatSheet>
-        </ListPresentationProvider>
+        </SidePaneInspectorSections>
     );
 }
 
@@ -276,9 +311,8 @@ function useWorkSectionBlockInset(): Readonly<{ paddingHorizontal: number; paddi
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
-    // A Setup row's body starts on the row's text edge, past the glyph column.
+    // A Setup row's body starts on the row's text edge, past the glyph column (`usePageRowLeadingSpanPx`).
     setupBody: {
-        paddingLeft: HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
         paddingBottom: theme.space.s8,
     },
     setupTrailing: {

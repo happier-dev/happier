@@ -1,29 +1,174 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, access, chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { runInNewContext } from 'node:vm';
 import { run } from '../utils/proc/proc.mjs';
-import { exportSourceWebUi } from './build_source_web_ui.mjs';
+import { exportSourceWebUi, withSourceWebUiInputs } from './build_source_web_ui.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
 import { prepareFiniteSourceWebFixture, relocateSourceOwnerImports } from '../testkit/core/source_web_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, holdNativeAdmissionFixtureMemory, installNativeAdmissionFixture } from '../testkit/core/native_admission_fixture.mjs';
 import { captureSourceWebBuildInputs, readWorkspacePackages, setBundleReadOnly, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { ensureExpoWorkspacePrepared, hasUsableExpoWorkspaceLastGreen, withExpoPreparationEnv } from '../utils/expo/command.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
+import { sourceBuildNodeArgs } from '../utils/proc/runSourceBuildCommand.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
 import { recordStackRuntimeStart, readStackRuntimeStateFile } from '../utils/stack/runtime_state.mjs';
+import { resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
-import { withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, resolveDependencyRefreshLockPath, resolveDependencyRefreshMarkerPath, withDependencyRefreshLock } from '../utils/proc/dependency_refresh.mjs';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../utils/dev_targets/remote_commands.mjs';
+import { isJsonOwnerFileLockActive } from '../utils/proc/jsonOwnerFileLock.mjs';
+import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
+import { resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
+import { resolveSourceTreeRevision, writeSourceRevisionArchive } from './source_revision_tree.mjs';
+import { mountCapturedWorkspaceDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { readSourceComponentBuildInputs } from '../utils/fs/workspaceBuildInputs.mjs';
+
+for (const mode of ['fixed', 'old', 'still-broken', 'unnamed']) {
+  test(`web producer capture retry: ${mode}`, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'web-capture-retry-' });
+    const repoDir = fixture.path('repo');
+    const { uiInput } = await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
+    let attempts = 0;
+    const build = withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'),
+      env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' } }, async ({ uiProjectDir }) => {
+        attempts++;
+        if (attempts === 1 || mode === 'still-broken') {
+          if (mode !== 'old') await writeFile(uiInput, 'export const repaired = true;');
+          throw Object.assign(new Error('fixture compiler failure'), { code: 'source_runtime_producer_failed',
+            ...(mode === 'unnamed' ? {} : { firstFailingModule: join(uiProjectDir, 'sources/app/_layout.tsx') }) });
+        }
+        return await readFile(join(uiProjectDir, 'sources/app/_layout.tsx'), 'utf8');
+      });
+    if (mode === 'fixed') assert.equal(await build, 'export const repaired = true;');
+    else await assert.rejects(build, { code: 'source_runtime_producer_failed' });
+    assert.equal(attempts, ['fixed', 'still-broken'].includes(mode) ? 2 : 1);
+  });
+}
+
+test('a descriptor-only export preserves the typed unavailable revision archive refusal', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-revision-install-' });
+  const repoDir = fixture.path('repo');
+  await mkdir(join(repoDir, 'apps/ui'), { recursive: true });
+  await mkdir(join(repoDir, 'node_modules'));
+  await writeFile(join(repoDir, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+  await writeFile(join(repoDir, 'apps/ui/package.json'), JSON.stringify({ name: '@happier-dev/ui' }));
+  await writeFile(join(repoDir, 'pnpm-workspace.yaml'), 'packages: [apps/*]\n');
+  await writeFile(join(repoDir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  await writeFile(join(repoDir, '.gitignore'), 'node_modules\n');
+  const git = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  git('init', '--quiet');
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'selected');
+  const identity = await resolveSourceRevisionIdentity({ repoDir, rev: 'HEAD', overlay: [] });
+  const descriptorPath = await writeSourceRevisionDescriptor({ repoDir, identity, outputDir: fixture.path('descriptor'), components: ['expo'] });
+  const env = { ...process.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
+  const marker = resolveDependencyRefreshMarkerPath(repoDir);
+  const capture = output => captureSourceWebBuildInputs({ repoDir, outputDir: fixture.path(output),
+    revision: { descriptorPath }, env });
+  const lockfile = join(repoDir, 'pnpm-lock.yaml');
+  await writeFile(lockfile, (await readFile(lockfile, 'utf8')) + '\n# another lane\n');
+  await writeFile(marker, JSON.stringify({ version: 7, identity: installIdentity }));
+  assert.equal((await capture('matching')).revision.revision, identity.revision);
+  const changed = await inspectDependencyRefresh({ installDir: repoDir, env });
+  assert.notEqual(changed.installIdentity, installIdentity);
+  await writeFile(marker, JSON.stringify({ version: 7, identity: changed.installIdentity }));
+  await rm(join(repoDir, '.git'), { recursive: true });
+  // Stub capacity admission only. Run the actual producer child, stderr
+  // transport, refusal mapper, and public export entry point.
+  const launcher = fixture.path('launcher.sh');
+  await writeFile(launcher, '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n');
+  const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
+  const publicOwner = fixture.path('export-owner.mjs');
+  const source = (await readFile(sourceUrl, 'utf8'))
+    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(launcher));
+  await writeFile(publicOwner, relocateSourceOwnerImports(source, sourceUrl));
+  const { exportSourceWebUi: exportShared } = await import(pathToFileURL(publicOwner));
+  const stackBaseDir = fixture.path('stacks/producer');
+  const pending = await beginPendingSourceStart({ stackBaseDir });
+  t.after(() => pending.dispose());
+  await assert.rejects(exportShared({ repoDir, baseDir: fixture.path('state'), stackBaseDir, pending,
+    revision: { revision: identity.revision }, sourceRevision: { descriptorPath },
+    env: { ...buildNativeAdmissionFixtureEnv(env), HAPPIER_STACK_STACK: 'producer',
+      HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } }),
+  { code: 'HAPPIER_SOURCE_REVISION_DEPENDENCIES_MISMATCH', phase: 'source-producer', sourceStack: 'producer' });
+});
+
+test('a clean source tree provides the installed Pierre worker and WASM to Expo public export', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-pierre-worker-' });
+  const repoDir = fixture.path('repo');
+  await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
+  const uiDir = join(repoDir, 'apps/ui');
+  const uiPackagePath = join(uiDir, 'package.json');
+  const uiPackage = JSON.parse(await readFile(uiPackagePath, 'utf8'));
+  const version = '7.8.9';
+  uiPackage.dependencies['@pierre/diffs'] = version;
+  await writeFile(uiPackagePath, JSON.stringify(uiPackage));
+
+  // The installed package is the external boundary. The tree has no postinstall outputs.
+  const scope = join(uiDir, 'node_modules/@pierre');
+  await rm(scope, { recursive: true, force: true });
+  const dist = join(scope, 'diffs/dist/worker');
+  await mkdir(dist, { recursive: true });
+  await writeFile(join(scope, 'diffs/package.json'), JSON.stringify({ name: '@pierre/diffs', version,
+    main: 'dist/worker/worker-portable.js' }));
+  await writeFile(join(dist, 'worker-portable.js'), 'import("./wasm-package.js");\n');
+  const wasmContents = 'export const packageWasm = true;\n';
+  await writeFile(join(dist, 'wasm-package.js'), wasmContents);
+  const publicDir = join(uiDir, 'public');
+  for (const name of await readdir(publicDir)) {
+    if (name.startsWith('pierre-diff-worker')) await rm(join(publicDir, name));
+  }
+
+  const worker = `pierre-diff-worker.${version}.js`;
+  const wasm = `pierre-diff-worker-wasm.${version}.js`;
+  await withSourceWebUiInputs({ repoDir, baseDir: fixture.path('state'),
+    tree: { dir: repoDir, revision: { revision: 'a'.repeat(40) } } }, async ({ uiProjectDir }) => {
+    const expoPublicDir = join(uiProjectDir, 'public');
+    assert.ok((await readFile(join(expoPublicDir, worker), 'utf8')).includes(`import("./${wasm}")`));
+    assert.equal(await readFile(join(expoPublicDir, wasm), 'utf8'), wasmContents);
+  });
+  await assert.rejects(access(join(publicDir, worker)), { code: 'ENOENT' });
+});
+
+test('dependency publication web export discards a spanned candidate and returns only the rebuild', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-dependency-publication-' });
+  const repoDir = fixture.path('repo');
+  await prepareFiniteSourceWebFixture({ sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir });
+  const env = { ...process.env, EXPO_PUBLIC_DEBUG: '0' };
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'before', completedGeneration: 'before' }));
+  let attempts = 0;
+  const scratch = [];
+  const built = await exportSourceWebUi({ repoDir, baseDir: fixture.path('state'), outputDir: fixture.path('export'), env,
+    runImpl: async (_command, args, { env: exportEnv }) => {
+      scratch.push(exportEnv.TMPDIR);
+      await writeFile(join(exportEnv.TMPDIR, 'metro-scratch'), 'regenerable');
+      const attempt = ++attempts;
+      const web = args[args.indexOf('--output-dir') + 1];
+      await mkdir(web);
+      await writeFile(join(web, 'index.html'), '<script src="./app.js"></script>');
+      await writeFile(join(web, 'app.js'), `globalThis.pass = ${attempt};`);
+      if (attempt === 1) await writeFile(generationPath, JSON.stringify({ generation: 'after-writer', completedGeneration: 'after-writer' }));
+    } });
+  assert.equal(attempts, 2);
+  assert.notEqual(scratch[0], scratch[1]);
+  for (const directory of scratch) await assert.rejects(access(directory), { code: 'ENOENT' });
+  assert.equal(await readFile(join(built.uiDir, 'app.js'), 'utf8'), 'globalThis.pass = 2;');
+});
 
 test('relocated source owners resolve multiline runtime imports', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-relocated-source-owner-' });
@@ -107,7 +252,7 @@ test('unchanged source export failure is terminal despite a Metro source diagnos
   assert.equal(attempts, 1);
 });
 
-test('source export retries a failed attempt only after authored input bytes changed', async t => {
+test('source export retries a failed attempt after its named captured input changed', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-web-changed-failure-' });
   const repoDir = fixture.path('repo');
   const { uiInput } = await prepareFiniteSourceWebFixture({
@@ -123,7 +268,8 @@ test('source export retries a failed attempt only after authored input bytes cha
       if (++attempts === 1) {
         deadline = setTimeout(() => cancellation.abort(), 180000);
         await writeFile(uiInput, 'export const changed = true;');
-        throw Object.assign(new Error('Metro export failed while inputs moved'), { code: 1 });
+        throw Object.assign(new Error('Metro export failed while inputs moved'), { code: 1,
+          firstFailingModule: join(cwd, 'sources/app/_layout.tsx') });
       }
       assert.equal(await readFile(join(cwd, 'sources/app/_layout.tsx'), 'utf8'), 'export const changed = true;');
       const web = args[args.indexOf('--output-dir') + 1];
@@ -161,15 +307,406 @@ test('stack web source reload preserves other roles when the served export is un
   await assert.rejects(access(join(baseDir, 'runtime/artifacts')), { code: 'ENOENT' });
 });
 
+test('QA Stacks adopt the one shared web export the repository producer builds and never start their own', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-producer-adoption-', registerCleanup: false });
+  let pending;
+  let activeExport;
+  const cancellation = new AbortController();
+  t.after(async () => {
+    cancellation.abort();
+    try { await activeExport?.catch(() => {}); await pending?.dispose(); }
+    finally { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); }
+  });
+  const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
+  const repoDir = fixture.path('repo');
+  const { uiInput } = await prepareFiniteSourceWebFixture({
+    sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
+  });
+  const stackBaseDir = fixture.path('stacks/consumer');
+  const producerBaseDir = fixture.path('stacks/producer');
+  const counter = fixture.path('exports.json');
+  const expo = fixture.path(process.platform === 'win32' ? 'expo.cmd' : 'expo');
+  await writeFile(expo, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${fixture.path('expo.mjs')}" %*\r\n`
+    : `#!/bin/sh\nexec '${process.execPath}' '${fixture.path('expo.mjs')}' "$@"\n`);
+  await chmod(expo, 0o755);
+  await writeFile(fixture.path('expo.mjs'), `
+import {mkdir,readFile,writeFile} from 'node:fs/promises';import {join} from 'node:path';
+const prior=JSON.parse(await readFile(${JSON.stringify(counter)},'utf8').catch(()=>'[]'));
+prior.push({stack:process.env.HAPPIER_STACK_STACK,cwd:process.cwd(),config:process.env.EXPO_APP_LOCAL_CONFIG_PATH});
+await writeFile(${JSON.stringify(counter)},JSON.stringify(prior));
+const web=process.argv[process.argv.indexOf('--output-dir')+1];await mkdir(web,{recursive:true});
+await writeFile(join(web,'index.html'),'<script src="./app.js"></script>');await writeFile(join(web,'app.js'),'globalThis.ready=true;');
+`);
+  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
+  const commandBoundary = fixture.path('expo-command.mjs');
+  await writeFile(commandBoundary, `export {prepareExpoCommandEnv} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};export async function resolveExpoBin(){return ${JSON.stringify(expo)}}`);
+  const publicOwner = fixture.path('source-web.mjs');
+  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
+  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
+  if (adapter) await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
+    new Map([['./workspace_build_admission.mjs', null]])));
+  await writeFile(publicOwner, relocateSourceOwnerImports((await readFile(sourceUrl, 'utf8'))
+    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
+  sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
+    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])])));
+  const { exportSourceWebUi: exportShared } = await import(pathToFileURL(publicOwner));
+  const workerLog = fixture.path('workers.jsonl');
+  const handoffLog = fixture.path('worker-handoff.json');
+  const observationHook = fixture.path('observe-worker.mjs');
+  await writeFile(observationHook, `import {appendFileSync,readFileSync,writeFileSync} from 'node:fs';import {resolve} from 'node:path';
+if(resolve(process.argv[1]??'')===${JSON.stringify(publicOwner)}){
+  appendFileSync(${JSON.stringify(workerLog)},JSON.stringify({stack:process.env.HAPPIER_STACK_STACK})+'\\n');
+  const write=process.stdout.write;
+  process.stdout.write=function(chunk,...args){
+    let built;try{built=JSON.parse(String(chunk))}catch{}
+    if(built?.uiDir)writeFileSync(${JSON.stringify(handoffLog)},readFileSync(${JSON.stringify(join(producerBaseDir, 'source-runtime/start.pending.json'))},'utf8'));
+    return write.call(this,chunk,...args);
+  };
+}`);
+  // Observe the real OS process environment before compiler preparation. This
+  // assertion remains decisive even when unrelated source cannot compile.
+  const workerWatch = watch(fixture.root);
+  t.after(() => workerWatch.close());
+  const workerStarted = new Promise((resolve, reject) => {
+    workerWatch.on('error', reject);
+    workerWatch.on('change', async (_event, name) => {
+      if (name !== 'workers.jsonl') return;
+      try {
+        const first = (await readFile(workerLog, 'utf8')).split('\n').find(Boolean);
+        if (first) resolve(JSON.parse(first));
+      } catch (error) { reject(error); }
+    });
+  });
+  pending = await beginPendingSourceStart({ stackBaseDir });
+  const producerPending = await beginPendingSourceStart({ stackBaseDir: producerBaseDir });
+  t.after(() => producerPending.dispose());
+  const config = fixture.path('app.local.cjs');
+  await writeFile(config, 'module.exports = {};');
+  const options = { repoDir, stackBaseDir, pending, signal: cancellation.signal,
+    baseDir: fixture.path('consumer-state'), outputDir: fixture.path('private-bypass'),
+    env: { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+      HAPPIER_STACK_STACK: 'consumer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+      HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), EXPO_APP_LOCAL_CONFIG_PATH: config,
+      NODE_OPTIONS: [buildNativeAdmissionFixtureEnv().NODE_OPTIONS, `--import=${pathToFileURL(observationHook).href}`].filter(Boolean).join(' ') } };
+  const producer = { ...options, stackBaseDir: producerBaseDir, pending: producerPending,
+    baseDir: fixture.path('producer-state'), env: { ...options.env, HAPPIER_STACK_STACK: 'producer' } };
+  const exports = async () => JSON.parse(await readFile(counter, 'utf8').catch(() => '[]'));
+  // Owner 2026-11-13/11-14: a consumer Stack never starts an export; without a
+  // shared one it uses live Expo (the caller's borrowed fallback).
+  assert.equal(await exportShared(options), null, 'a QA Stack does not build its own web export');
+  assert.equal((await exports()).length, 0);
+  activeExport = exportShared(producer);
+  void activeExport.catch(() => {});
+  const worker = await Promise.race([workerStarted, activeExport.then(() => { throw new Error('export completed without an observed worker'); })]);
+  assert.equal(worker.stack, 'producer', 'shared export compiler processes execute as the repository producer');
+  const first = await activeExport;
+  const handoff = JSON.parse(await readFile(handoffLog, 'utf8'));
+  assert.ok(handoff.preparationDirs?.includes(dirname(first.uiDir)),
+    'the producer pins completed output in its pending request before returning it');
+  assert.equal((await exports())[0].stack, 'producer', 'an executable app config must not bypass producer authority');
+  assert.equal((await exports())[0].config, config, 'the actual config variation remains part of the producer request');
+  // Every QA Stack adopts that one export, across source edits, with no compiler.
+  assert.equal((await exportShared(options)).uiDir, first.uiDir);
+  await writeFile(uiInput, 'export const changed = true;');
+  assert.equal((await exportShared(options)).uiDir, first.uiDir, 'source edits adopt the completed shared export');
+  assert.equal((await exports()).length, 1, 'QA adoption launches no compiler');
+  await t.test('last-green web adoption bypasses busy producer and fingerprint leases', async () => {
+    const bundleRoot = fixture.path('stacks/source-bundles');
+    const record = JSON.parse(await readFile(join(first.uiDir, '../source-bundle.json'), 'utf8'));
+    await withWorkspaceBundleLock(() => withWorkspaceBundleLock(async () => {
+      const adopted = await exportShared({ ...options, requireLastGreen: true,
+        env: { ...options.env, HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: '0' } });
+      assert.equal(adopted.uiDir, first.uiDir);
+      assert.equal((await exports()).length, 1, 'adoption must not launch another Expo producer');
+    }, { lockPath: join(bundleRoot, `build-${record.reuseFingerprint}.lock`), env: options.env, signal: cancellation.signal }),
+    { lockPath: join(bundleRoot, 'build-producer.lock'), env: options.env, signal: cancellation.signal });
+  });
+  const legacyUiDir = fixture.path('legacy-serving');
+  await mkdir(legacyUiDir);
+  await writeFile(join(legacyUiDir, 'app.js'), 'globalThis.old=true;');
+  const replaced = await exportShared({ ...options, replaceUiDir: legacyUiDir });
+  assert.equal(replaced.uiDir, legacyUiDir, 'an older loaded Stack retains its private serving path');
+  assert.equal(replaced.exportDir, undefined);
+  assert.equal(await readFile(join(legacyUiDir, 'app.js'), 'utf8'), await readFile(join(first.uiDir, 'app.js'), 'utf8'));
+  assert.equal((await exports()).length, 1, 'legacy serving replacement copies the completed producer export without compiling');
+  // A boundary newer than the shared export is never met by a QA Stack's own build.
+  const sourceCapturedAfter = new Date().toISOString();
+  assert.equal(await exportShared({ ...options, sourceCapturedAfter }), null);
+  assert.equal((await exports()).length, 1);
+  // The producer refreshes the one shared export once; every QA Stack adopts it.
+  activeExport = Promise.all([exportShared({ ...producer, sourceCapturedAfter }), exportShared({ ...producer, sourceCapturedAfter })]);
+  const refreshed = await activeExport;
+  assert.equal(refreshed[0].uiDir, refreshed[1].uiDir, 'concurrent producer freshness requests join one product');
+  assert.equal((await exports()).length, 2, 'only the repository producer exports the newer capture, once');
+  assert.equal((await exportShared({ ...options, sourceCapturedAfter })).uiDir, refreshed[0].uiDir);
+  const markerPath = resolveDependencyRefreshMarkerPath(repoDir);
+  const marker = JSON.parse(await readFile(markerPath, 'utf8').catch(() => '{}'));
+  await writeFile(markerPath, JSON.stringify({ ...marker, identity: 'new-dependency-publication' }));
+  assert.equal(await exportShared(options), null, 'a changed dependency publication cannot reuse the old export, and QA does not rebuild');
+  assert.equal((await exports()).length, 2);
+});
+
+test('revision web publication checks its consumed installation across checkout drift', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-producer-revisions-', registerCleanup: false });
+  const pendings = [];
+  const cancellation = new AbortController();
+  t.after(async () => {
+    cancellation.abort();
+    try { for (const pending of pendings) await pending.dispose(); }
+    finally { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); }
+  });
+  const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
+  const repoDir = fixture.path('repo');
+  const { uiInput } = await prepareFiniteSourceWebFixture({
+    sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
+  });
+  const git = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  await writeFile(join(repoDir, '.gitignore'), 'node_modules\n');
+  git('init', '--quiet');
+  const commit = message => { git('add', '-A'); git('commit', '--quiet', '--allow-empty', '-m', message); return git('rev-parse', 'HEAD'); };
+  const counter = fixture.path('exports.json');
+  const expo = fixture.path(process.platform === 'win32' ? 'expo.cmd' : 'expo');
+  await writeFile(expo, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${fixture.path('expo.mjs')}" %*\r\n`
+    : `#!/bin/sh\nexec '${process.execPath}' '${fixture.path('expo.mjs')}' "$@"\n`);
+  await chmod(expo, 0o755);
+  // Expo is the external compiler boundary: count runs and copy the captured UI input into the bundle.
+  await writeFile(fixture.path('expo.mjs'), `
+import {copyFile,mkdir,readFile,writeFile} from 'node:fs/promises';import {join} from 'node:path';
+const prior=JSON.parse(await readFile(${JSON.stringify(counter)},'utf8').catch(()=>'[]'));
+prior.push({stack:process.env.HAPPIER_STACK_STACK});await writeFile(${JSON.stringify(counter)},JSON.stringify(prior));
+const web=process.argv[process.argv.indexOf('--output-dir')+1];await mkdir(web,{recursive:true});
+// Like Expo, copy the project's public index.html into the output, then rewrite it.
+await copyFile(join(process.cwd(),'public/index.html'),join(web,'index.html')).catch(error=>{if(error.code!=='ENOENT')throw error});
+await writeFile(join(web,'index.html'),'<script src="./app.js"></script>');
+await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/app/_layout.tsx'),'utf8'));
+if(process.env.FIXTURE_DRIFT_GENERATION) await writeFile(process.env.FIXTURE_DRIFT_GENERATION,JSON.stringify({generation:String(prior.length),completedGeneration:String(prior.length)}));
+`);
+  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
+  const commandBoundary = fixture.path('expo-command.mjs');
+  await writeFile(commandBoundary, `export {prepareExpoCommandEnv} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};export async function resolveExpoBin(){return ${JSON.stringify(expo)}}`);
+  const publicOwner = fixture.path('source-web.mjs');
+  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
+  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
+  if (adapter) {
+    await mkdir(dirname(adapter), { recursive: true });
+    await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
+      new Map([['./workspace_build_admission.mjs', null]])));
+  }
+  await writeFile(publicOwner, relocateSourceOwnerImports((await readFile(sourceUrl, 'utf8'))
+    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
+  sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
+    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])])));
+  const { exportSourceWebUi: exportShared, prepareSourceQaWebUi, publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import(pathToFileURL(publicOwner));
+  const env = { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    // The fixture borrows the host's installed dependencies; pnpm installation is outside this contract.
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
+  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({ version: 7, identity: installIdentity }));
+  const producerBaseDir = fixture.path('stacks/producer');
+  const generationPath = `${resolveDependencyRefreshLockPath(repoDir, env)}.generation`;
+  await mkdir(dirname(generationPath), { recursive: true });
+  await writeFile(generationPath, JSON.stringify({ generation: 'before', completedGeneration: 'before' }));
+  const { prepareRevisionInstall, sourceRevisionTreesRoot } = await import('./source_revision_install.mjs');
+  const { workspaceDirs } = await readSourceComponentBuildInputs({ repoDir, component: 'expo' });
+  const installed = await prepareRevisionInstall({ repoDir, baseDir: repoDir,
+    treesRoot: sourceRevisionTreesRoot(producerBaseDir), workspaceDirs, env });
+  const selected = commit('revision on its own installation');
+  const publish = async (rev, mirror) => publishProducerSourceWebUi({ repoDir, stackBaseDir: producerBaseDir,
+    revision: { revision: rev }, sourceRevision: { rev }, signal: cancellation.signal,
+    uiInputDigest: await readSourceWebRevisionInputDigest({ repoDir, revision: rev }),
+    env: { ...env, HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_SOURCE_MIRROR: mirror,
+      FIXTURE_DRIFT_GENERATION: generationPath } });
+  // Same dependency identity, but a mirror uses the revision's completed installation.
+  const own = await publish(selected, '1');
+  assert.equal(own.exported, true);
+  assert.equal(own.built.dependencyRootDir, installed.dir);
+  assert.equal(await readFile(join(own.built.uiDir, 'app.js'), 'utf8'), await readFile(uiInput, 'utf8'));
+  const record = JSON.parse(await readFile(join(dirname(own.built.uiDir), 'source-bundle.json'), 'utf8'));
+  assert.equal(record.dependencyRootDir, installed.dir);
+  // A controller reusing its checkout still rejects a mutation during every attempt.
+  await writeFile(uiInput, 'export const checkoutDrift = true;');
+  const checkout = commit('revision borrowing checkout installation');
+  await assert.rejects(publish(checkout, '0'), { reason: 'BUILD_INPUTS_CHANGED' });
+});
+
+test('the repository producer publishes one shared web export per changed UI revision and QA Stacks adopt it for their revision', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-web-producer-revisions-', registerCleanup: false });
+  const pendings = [];
+  const cancellation = new AbortController();
+  t.after(async () => {
+    cancellation.abort();
+    try { for (const pending of pendings) await pending.dispose(); }
+    finally { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); }
+  });
+  const sourceUrl = new URL('./build_source_web_ui.mjs', import.meta.url);
+  const repoDir = fixture.path('repo');
+  const { uiInput } = await prepareFiniteSourceWebFixture({
+    sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
+  });
+  const git = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
+  await writeFile(join(repoDir, '.gitignore'), 'node_modules\n');
+  git('init', '--quiet');
+  const commit = message => { git('add', '-A'); git('commit', '--quiet', '--allow-empty', '-m', message); return git('rev-parse', 'HEAD'); };
+  const counter = fixture.path('exports.json');
+  const expo = fixture.path(process.platform === 'win32' ? 'expo.cmd' : 'expo');
+  await writeFile(expo, process.platform === 'win32'
+    ? `@echo off\r\n"${process.execPath}" "${fixture.path('expo.mjs')}" %*\r\n`
+    : `#!/bin/sh\nexec '${process.execPath}' '${fixture.path('expo.mjs')}' "$@"\n`);
+  await chmod(expo, 0o755);
+  // Expo is the external compiler boundary: count runs and copy the captured UI input into the bundle.
+  await writeFile(fixture.path('expo.mjs'), `
+import {copyFile,mkdir,readFile,writeFile} from 'node:fs/promises';import {join} from 'node:path';
+const prior=JSON.parse(await readFile(${JSON.stringify(counter)},'utf8').catch(()=>'[]'));
+prior.push({stack:process.env.HAPPIER_STACK_STACK});await writeFile(${JSON.stringify(counter)},JSON.stringify(prior));
+const web=process.argv[process.argv.indexOf('--output-dir')+1];await mkdir(web,{recursive:true});
+// Like Expo, copy the project's public index.html into the output, then rewrite it.
+await copyFile(join(process.cwd(),'public/index.html'),join(web,'index.html')).catch(error=>{if(error.code!=='ENOENT')throw error});
+await writeFile(join(web,'index.html'),'<script src="./app.js"></script>');
+await writeFile(join(web,'app.js'),await readFile(join(process.cwd(),'sources/app/_layout.tsx'),'utf8'));
+`);
+  const native = process.platform === 'linux' ? await installNativeAdmissionFixture({ root: fixture.root }) : null;
+  const commandBoundary = fixture.path('expo-command.mjs');
+  await writeFile(commandBoundary, `export {prepareExpoCommandEnv} from ${JSON.stringify(new URL('../utils/expo/command.mjs', import.meta.url).href)};export async function resolveExpoBin(){return ${JSON.stringify(expo)}}`);
+  const publicOwner = fixture.path('source-web.mjs');
+  const adapterSource = new URL('../utils/proc/runSourceBuildCommand.mjs', import.meta.url);
+  const adapter = native && fixture.path('native-owner/apps/stack/scripts/utils/proc/runSourceBuildCommand.mjs');
+  if (adapter) {
+    await mkdir(dirname(adapter), { recursive: true });
+    await writeFile(adapter, relocateSourceOwnerImports(await readFile(adapterSource, 'utf8'), adapterSource,
+      new Map([['./workspace_build_admission.mjs', null]])));
+  }
+  await writeFile(publicOwner, relocateSourceOwnerImports((await readFile(sourceUrl, 'utf8'))
+    .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
+  sourceUrl, new Map([['../utils/expo/command.mjs', pathToFileURL(commandBoundary)],
+    ...(adapter ? [['../utils/proc/runSourceBuildCommand.mjs', pathToFileURL(adapter)]] : [])])));
+  const { exportSourceWebUi: exportShared, prepareSourceQaWebUi, publishProducerSourceWebUi, readSourceWebRevisionInputDigest } = await import(pathToFileURL(publicOwner));
+  const env = { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer', HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    // The fixture borrows the host's installed dependencies; pnpm installation is outside this contract.
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: repoDir, env });
+  await writeFile(resolveDependencyRefreshMarkerPath(repoDir), JSON.stringify({ version: 7, identity: installIdentity }));
+  const producerBaseDir = fixture.path('stacks/producer');
+  const exports = async () => JSON.parse(await readFile(counter, 'utf8').catch(() => '[]')).length;
+  const publish = async rev => publishProducerSourceWebUi({ repoDir, stackBaseDir: producerBaseDir, revision: { revision: rev },
+    uiInputDigest: await readSourceWebRevisionInputDigest({ repoDir, revision: rev }), sourceRevision: { rev },
+    env: { ...env, HAPPIER_STACK_STACK: 'producer' }, signal: cancellation.signal, logger: { error() {} } });
+  const adopt = async rev => {
+    const stackBaseDir = fixture.path(`stacks/consumer-${pendings.length}`);
+    const pending = await beginPendingSourceStart({ stackBaseDir });
+    pendings.push(pending);
+    return await exportShared({ repoDir, stackBaseDir, pending, reuseOnly: true, signal: cancellation.signal,
+      baseDir: fixture.path(`consumer-state-${pendings.length}`), revision: { revision: rev, overlayDigest: null },
+      // Orchestrator decision under the 11-13 ruling: a QA Stack's own UI build
+      // options never fork the shared export; it adopts its revision's export.
+      env: { ...env, HAPPIER_STACK_STACK: `consumer-${pendings.length}`, HAPPIER_UI_QA_STACK_VARIANT: `stack-${pendings.length}` } });
+  };
+  const first = commit('first');
+  assert.equal(await adopt(first), null, 'a QA Stack builds nothing before the producer publishes');
+  assert.equal(await exports(), 0);
+  const published = await publish(first);
+  assert.equal(published.exported, true);
+  assert.equal(await exports(), 1, 'a new HEAD exports once');
+  // A HEAD advance that changes no UI input publishes nothing; its QA Stacks adopt the same bytes.
+  await mkdir(join(repoDir, 'docs'), { recursive: true });
+  await writeFile(join(repoDir, 'docs/note.md'), 'not a UI input\n');
+  const unchanged = commit('docs only');
+  assert.equal(await readSourceWebRevisionInputDigest({ repoDir, revision: unchanged }),
+    await readSourceWebRevisionInputDigest({ repoDir, revision: first }));
+  assert.equal((await publish(unchanged)).exported, false);
+  assert.equal(await exports(), 1, 'an unchanged UI input publishes no export');
+  const adoptedUnchanged = await adopt(unchanged);
+  assert.equal(adoptedUnchanged.uiDir, published.built.uiDir, 'a QA Stack on the unchanged revision adopts the existing export');
+  assert.equal(adoptedUnchanged.sourceCapture.revision, first, 'the adopted export names the revision it was built from');
+  // A HEAD advance that changes a UI input exports once; each QA Stack adopts its own revision's export.
+  await writeFile(uiInput, 'export const admissionInput = "changed-ui-input";');
+  const changed = commit('ui change');
+  assert.equal((await publish(changed)).exported, true);
+  assert.equal((await publish(changed)).exported, false, 'a repeated HEAD notification publishes nothing');
+  assert.equal(await exports(), 2, 'one export per changed UI revision');
+  const adoptedChanged = await adopt(changed);
+  assert.notEqual(adoptedChanged.uiDir, published.built.uiDir);
+  assert.match(await readFile(join(adoptedChanged.uiDir, 'app.js'), 'utf8'), /changed-ui-input/);
+  assert.equal((await adopt(unchanged)).uiDir, published.built.uiDir, 'an older revision keeps adopting its own export');
+  assert.equal(await exports(), 2, 'QA adoption launches no compiler');
+  // `--ui=export` on a QA Stack whose revision the producer has not exported yet
+  // (Usage r182, servers-deploy #167, 2026-11-16) requests that revision's
+  // producer-owned export once; later Stacks on the revision adopt it.
+  await writeFile(uiInput, 'export const admissionInput = "requested-before-publication";');
+  const requested = commit('ui change the producer has not reached');
+  const requestExport = async () => {
+    const stackBaseDir = fixture.path(`stacks/consumer-${pendings.length}`);
+    const pending = await beginPendingSourceStart({ stackBaseDir });
+    pendings.push(pending);
+    return await exportShared({ repoDir, stackBaseDir, pending, reuseOnly: false, signal: cancellation.signal,
+      baseDir: fixture.path(`consumer-state-${pendings.length}`), revision: { revision: requested, overlayDigest: null },
+      env: { ...env, HAPPIER_STACK_STACK: `consumer-${pendings.length}` } });
+  };
+  const exported = await requestExport();
+  assert.match(await readFile(join(exported.uiDir, 'app.js'), 'utf8'), /requested-before-publication/);
+  assert.equal(await exports(), 3, 'an explicit request exports its revision once');
+  assert.equal(JSON.parse(await readFile(counter, 'utf8')).at(-1).stack, 'producer', 'the export runs as the repository producer');
+  assert.equal((await requestExport()).uiDir, exported.uiDir, 'a second explicit request adopts it');
+  assert.equal((await adopt(requested)).uiDir, exported.uiDir, 'default Stacks on that revision adopt it');
+  assert.equal((await publish(requested)).exported, false, 'the producer does not export that revision again');
+  assert.equal(await exports(), 3);
+  // A QA Stack on a source tree requests its revision's export. The request carries
+  // the revision description made before the admission wait, and the checkout keeps
+  // moving (commits and edits) during that wait (INFRA-RESPONDER-3, 2026-11-16 19:20Z:
+  // "capture differs from <rev> at 1424 path(s)"). The export reads the Stack's
+  // revision tree (the revision's archive on its installation), so it builds that revision.
+  await writeFile(uiInput, 'export const admissionInput = "tree-revision";');
+  const treeRevision = commit('ui change served from a revision tree');
+  const described = await resolveSourceTreeRevision({ repoDir, treesRoot: fixture.path('trees'), rev: treeRevision,
+    overlay: [], outputDir: fixture.path('tree-descriptors') });
+  const treeDir = fixture.path('stacks/tree-consumer/source-runtime/tree-server-0a0b0c0d');
+  await mkdir(treeDir, { recursive: true });
+  const archive = await writeSourceRevisionArchive({ repoDir, revision: treeRevision, outputPath: fixture.path('tree.tar.gz') });
+  execFileSync('tar', ['-xzf', archive, '-C', treeDir]);
+  await mountCapturedWorkspaceDependencies({ sourceDir: repoDir, captureDir: treeDir,
+    workspaceDirs: (await readSourceComponentBuildInputs({ repoDir, component: 'expo' })).workspaceDirs });
+  // A tree's files are its base's read-only inodes.
+  await setBundleReadOnly(treeDir, true);
+  await writeFile(uiInput, 'export const admissionInput = "committed-during-the-wait";');
+  commit('another lane commits while the export waits');
+  await writeFile(uiInput, 'export const admissionInput = "edited-during-the-wait";');
+  const treeConsumer = fixture.path('stacks/tree-consumer');
+  const treePending = await beginPendingSourceStart({ stackBaseDir: treeConsumer });
+  pendings.push(treePending);
+  const fromTree = await exportShared({ repoDir, stackBaseDir: treeConsumer, pending: treePending, reuseOnly: false,
+    signal: cancellation.signal, baseDir: fixture.path('tree-consumer-state'), revision: { revision: treeRevision, overlayDigest: null },
+    sourceRevision: { descriptorPath: described.descriptorPath, treeDir }, env: { ...env, HAPPIER_STACK_STACK: 'tree-consumer' } });
+  assert.match(await readFile(join(fromTree.uiDir, 'app.js'), 'utf8'), /tree-revision/, 'the export holds the revision tree bytes');
+  assert.equal(fromTree.sourceCapture.revision, treeRevision);
+  assert.equal(await exports(), 4, 'the moving checkout refuses nothing: one export for the revision');
+  const adoptTreeExport = async overlayDigest => {
+    const stackBaseDir = fixture.path(`stacks/tree-adopter-${pendings.length}`);
+    const pending = await beginPendingSourceStart({ stackBaseDir });
+    pendings.push(pending);
+    return await prepareSourceQaWebUi({ mode: 'auto', repoDir, stackBaseDir, pending,
+      baseDir: fixture.path(`adopter-state-${pendings.length}`), requireLastGreen: true,
+      revision: { revision: treeRevision, overlayDigest }, signal: cancellation.signal,
+      env: { ...env, HAPPIER_STACK_STACK: `tree-adopter-${pendings.length}` } });
+  };
+  const adoptedTree = await adoptTreeExport(null);
+  assert.equal(adoptedTree.mode, 'export', 'a second Stack adopts the completed pinned-tree export by default');
+  assert.equal(adoptedTree.built.uiDir, fromTree.uiDir, 'the consumer serves the producer directory');
+  assert.equal((await lstat(adoptedTree.built.uiDir)).mode & 0o222, 0, 'the published directory is read-only');
+  const differentOverlay = await adoptTreeExport('a'.repeat(64));
+  assert.deepEqual(differentOverlay, { mode: 'borrowed', built: null }, 'a different overlay cannot adopt the unoverlaid export');
+  assert.equal(await exports(), 4, 'neither adoption attempt starts a per-Stack export');
+});
+
 test('source stacks reuse completed web bytes while debug options and damaged exports require construction', async context => {
   const fixture = await createTempFixture(context, { prefix: 'happier-completed-source-web-', registerCleanup: false });
   let pending;
   let otherPending;
   context.after(async () => {
-    await otherPending?.dispose();
-    await pending?.dispose();
-    await setBundleReadOnly(fixture.root, false);
-    await fixture.cleanup();
+    try { await otherPending?.dispose(); await pending?.dispose(); }
+    finally { await setBundleReadOnly(fixture.root, false); await fixture.cleanup(); }
   });
   const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
   const repoDir = fixture.path('repo');
@@ -188,6 +725,7 @@ import {access,mkdir,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 const count=Number(await readFile(${JSON.stringify(counter)},'utf8').catch(()=>0))+1;
 await writeFile(${JSON.stringify(counter)},String(count));
+await writeFile(${JSON.stringify(fixture.path('export-owner'))},process.env.HAPPIER_STACK_STACK ?? '');
 await access(join(process.cwd(),'sources/app/_layout.tsx'));
 if(process.env.EXPO_PUBLIC_FEATURES==='different') throw new Error('ENOSPC: test export boundary');
 const web=process.argv[process.argv.indexOf('--output-dir')+1];
@@ -221,15 +759,24 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   await writeFile(publicOwner, relocateSourceOwnerImports(sourceOwnerText
     .replace("fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url))", JSON.stringify(native?.launcher ?? fileURLToPath(new URL('../../bin/hstack-exec', sourceUrl)))),
   sourceUrl, sourceBoundaries));
-  const { exportSourceWebUi: exportShared, publishSourceWebUi: selectShared } = await import(pathToFileURL(publicOwner));
+  const { exportSourceWebUi: exportShared, publishSourceWebUi: selectShared, prepareSourceQaWebUi } = await import(pathToFileURL(publicOwner));
   pending = await beginPendingSourceStart({ stackBaseDir });
   const exports = async () => Number(await readFile(counter, 'utf8'));
   const env = { ...(native ? buildNativeAdmissionFixtureEnv() : process.env), EXPO_PUBLIC_DEBUG: '0',
-    GOMAXPROCS: '2', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '' };
+    // The fixture mounts installed tooling and authors tiny manifests. Package
+    // installation is an external boundary outside this export/reuse test.
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+    GOMAXPROCS: '2', HAPPIER_STACK_EXPO_EXPORT_MAX_WORKERS: '',
+    HAPPIER_STACK_STACK: 'consumer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks') };
   const options = { repoDir, stackBaseDir, pending, baseDir: fixture.path('state'),
     env };
   const otherStackBaseDir = fixture.path('stacks/independent');
   otherPending = await beginPendingSourceStart({ stackBaseDir: otherStackBaseDir });
+  const mode = resolveSourceQaUiMode({ consumerStackName: 'consumer', producerStackName: 'producer' });
+  assert.equal(mode, 'auto', 'QA default defers publication selection to the serving host');
+  const qaUiOptions = { ...options, mode };
+  assert.equal((await prepareSourceQaWebUi(qaUiOptions)).mode, 'borrowed', 'missing publication falls back without building');
   const completed = await Promise.allSettled([
     exportShared({ ...options, outputDir: fixture.path('first') }),
     exportShared({ ...options, stackBaseDir: otherStackBaseDir, pending: otherPending, baseDir: fixture.path('independent-state') }),
@@ -238,14 +785,68 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
     if (result.status === 'rejected') throw result.reason;
     return result.value;
   });
-  const repeat = await exportShared({ ...options, outputDir: fixture.path('second'),
-    env: { ...env, GOMAXPROCS: '3' } });
+  assert.equal(await readFile(fixture.path('export-owner'), 'utf8'), 'producer',
+    'QA requests export work from the repository producer on this execution host');
+  const selectedUi = await prepareSourceQaWebUi(qaUiOptions);
+  assert.equal(selectedUi.mode, 'export', 'matching completed export is the QA default');
+  assert.equal(selectedUi.built.uiDir, first.uiDir);
+  assert.equal((await prepareSourceQaWebUi({ ...qaUiOptions, mode: 'borrowed' })).mode, 'borrowed');
+  assert.equal(await exports(), 1, 'UI provider selection never builds');
+  const bundleRoot = fixture.path('stacks/source-bundles');
+  const publicationLock = join(bundleRoot, 'publication.lock');
+  const completedRecord = JSON.parse(await readFile(join(first.uiDir, '../source-bundle.json'), 'utf8'));
+  for (let index = 0; index < 128; index += 1) {
+    const directory = join(bundleRoot, `web-unrelated-${index}`);
+    await mkdir(directory);
+    await writeFile(join(directory, 'source-bundle.json'), JSON.stringify({ ...completedRecord, buildOptions: 'unrelated' }));
+  }
+  const filesystem = (await import('node:fs/promises')).default;
+  const originalRead = filesystem.readFile;
+  const originalReaddir = filesystem.readdir;
+  const originalLstat = filesystem.lstat;
+  let inventoryReads = 0;
+  let completionReads = 0;
+  let verificationUnderPublication = 0;
+  filesystem.readFile = async (path, ...args) => {
+    if (String(path).endsWith('source-bundle.json')) completionReads += 1;
+    return await originalRead(path, ...args);
+  };
+  filesystem.readdir = async (path, ...args) => {
+    if (resolve(String(path)) === bundleRoot) inventoryReads += 1;
+    return await originalReaddir(path, ...args);
+  };
+  filesystem.lstat = async (path, ...args) => {
+    const absolute = resolve(String(path));
+    if ((absolute.startsWith(repoDir) || absolute.startsWith(first.uiDir)) && isJsonOwnerFileLockActive(publicationLock)) {
+      verificationUnderPublication += 1;
+    }
+    return await originalLstat(path, ...args);
+  };
+  syncBuiltinESMExports();
+  let repeat;
+  try {
+    repeat = await exportShared({ ...options, outputDir: fixture.path('second'), env: { ...env, GOMAXPROCS: '3' } });
+    context.diagnostic(`web retained=128 inventoryReads=${inventoryReads} completionReads=${completionReads} verificationUnderPublication=${verificationUnderPublication}`);
+    assert.equal(inventoryReads, 0, 'warm web lookup must not scan retained bundle directories');
+    assert.ok(completionReads <= 2, 'warm web lookup reads only its chosen completion');
+    assert.equal(verificationUnderPublication, 0, 'source and output digest verification run outside publication custody');
+  } finally {
+    filesystem.readFile = originalRead;
+    filesystem.readdir = originalReaddir;
+    filesystem.lstat = originalLstat;
+    syncBuiltinESMExports();
+  }
   assert.equal(await exports(), 1, 'changing the executor CPU budget must reuse unchanged completed bytes');
   assert.equal(repeat.uiDir, first.uiDir, 'restart selects the completed export without copying or mutating it');
   assert.equal(other.uiDir, first.uiDir, 'independent Stack homes share account-free completed bytes');
   const withoutBudget = await exportShared({ ...options, env: { ...env, GOMAXPROCS: '' } });
   assert.equal(withoutBudget.uiDir, first.uiDir, 'pre-admission lookup must reuse bytes without a CPU budget');
   assert.equal(await exports(), 1);
+  const disabledMaps = await exportShared({ ...options,
+    env: { ...env, HAPPIER_UI_EXPORT_SOURCE_MAPS: '0' } });
+  assert.equal(disabledMaps.uiDir, first.uiDir,
+    'remote diagnostic defaults must reuse the same export as omitted source maps');
+  assert.equal(await exports(), 1, 'disabled diagnostic defaults must not rebuild matching UI inputs');
   const sourceMaps = await exportShared({ ...options, outputDir: fixture.path('source-maps'),
     env: { ...env, HAPPIER_UI_EXPORT_SOURCE_MAPS: '1' } });
   assert.notEqual(sourceMaps.uiDir, first.uiDir, 'semantic source-map options must invalidate completed bytes');
@@ -287,11 +888,19 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   assert.equal(await exports(), 6);
   const member = join(repoDir, 'apps/ui/sources/completedWebMembership.ts');
   await writeFile(member, 'export const added = true;');
+  assert.equal((await prepareSourceQaWebUi(qaUiOptions)).mode, 'borrowed', 'changed UI inputs cannot default to a stale publication');
+  assert.equal(await exports(), 6, 'missing matching publication must not build in a QA consumer');
   const changed = await exportShared(options);
-  assert.notEqual(changed.uiDir, repaired.uiDir, 'new authored membership invalidates a completed export');
+  assert.equal(changed.uiDir, repaired.uiDir, 'moving source must adopt the latest completed capture without a QA compiler');
+  assert.equal(await exports(), 6);
+  const sourceCapturedAfter = new Date().toISOString();
+  const refreshed = await exportShared({ ...options, sourceCapturedAfter });
+  assert.notEqual(refreshed.uiDir, repaired.uiDir, 'an explicit freshness request waits for a newer producer capture');
+  assert.ok(Date.parse(refreshed.sourceCapture.capturedAt) >= Date.parse(sourceCapturedAfter));
   assert.equal(await exports(), 7);
+  assert.equal((await prepareSourceQaWebUi(qaUiOptions)).built.uiDir, refreshed.uiDir, 'newly matching publication restores default export adoption');
   await rm(member);
-  assert.equal((await exportShared(options)).uiDir, repaired.uiDir, 'Undo adopts matching captured bytes');
+  assert.equal((await exportShared(options)).uiDir, refreshed.uiDir, 'Undo still adopts the latest completed capture');
   assert.equal(await exports(), 7);
   const fault = fixture.path('completion-fault.mjs');
   // Fail only the real output-completion rename; no cache/publication logic
@@ -304,7 +913,7 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
   await assert.rejects(exportShared({ ...options, env: { ...options.env, EXPO_PUBLIC_FEATURES: 'publication-failure',
     NODE_OPTIONS: [options.env.NODE_OPTIONS, `--import=${pathToFileURL(fault).href}`].filter(Boolean).join(' ') } }), /ENOSPC at web completion/);
   assert.equal(await readFile(join(firstServing, 'app.js'), 'utf8'), servingBytes);
-  assert.equal((await exportShared(options)).uiDir, repaired.uiDir, 'failed completion keeps reusable incumbent bytes');
+  assert.equal((await exportShared(options)).uiDir, refreshed.uiDir, 'failed completion keeps reusable incumbent bytes');
   assert.equal(await exports(), 8);
 
   const privateExport = await exportShared({ ...options, stackBaseDir: undefined, pending: undefined,
@@ -321,8 +930,7 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
     env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_STACK_HOME_DIR: fixture.path('home') },
     // Installation is the package-manager boundary. Capture, SDK preparation,
     // finite admission, Expo execution and artifact publication remain real.
-    ensureDepsInstalledImpl: async (_dir, _label, options) => await options.onDependenciesReady(),
-    runUiPostinstallImpl: () => {} });
+    ensureDepsInstalledImpl: async () => {} });
   assert.equal(await exports(), 10);
   assert.match(await readFile(join(artifact.artifactDir, 'payload/app.js'), 'utf8'), /"0"/);
   assert.deepEqual(await readdir(fixture.path('artifacts/web')), ['finite']);
@@ -351,7 +959,7 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
       const asset=request.url==='/'?'index.html':'app.js';
       try {response.setHeader('content-type',asset.endsWith('.js')?'text/javascript':'text/html');response.end(await readFile(join(process.env.HAPPIER_SERVER_UI_DIR,asset)));}
       catch {response.statusCode=404;response.end();}
-    }).listen(Number(process.env.PORT),process.env.HOST);
+    }).listen(Number(process.env.PORT),process.env.HOST, () => console.log('API ready on port http://localhost:' + process.env.PORT));
   `);
   const runtimePath = fixture.path('native-owner/apps/stack/scripts/build/build_source_runtime.mjs');
   await mkdir(dirname(runtimePath), { recursive: true });
@@ -365,10 +973,10 @@ await writeFile(join(web,'app.js'),'globalThis.debug = '+JSON.stringify(process.
     new Map([['../../build/build_source_runtime.mjs', pathToFileURL(runtimePath)],
       ['../../build/build_source_web_ui.mjs', pathToFileURL(publicOwner)]])));
   const { prepareSourceRuntimeReload } = await import(pathToFileURL(reloadPath));
-  const reload = () => prepareSourceRuntimeReload({ stackName: 'independent', stackBaseDir: otherStackBaseDir,
-    repoDir, args: ['--no-daemon', '--ui=export'], onHost: true,
+  const reload = sourceCapturedAfter => prepareSourceRuntimeReload({ stackName: 'independent', stackBaseDir: otherStackBaseDir,
+    repoDir, args: ['--no-daemon', '--ui=export', ...(sourceCapturedAfter ? [`--source-after=${sourceCapturedAfter}`] : [])], onHost: true,
     env: { ...env, HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light', HAPPIER_DB_PROVIDER: 'sqlite' } });
-  const firstReload = await reload();
+  const firstReload = await reload(new Date().toISOString());
   const selectedServerPath = join(otherStackBaseDir, 'source-runtime/selected-server.json');
   const firstServer = await readFile(selectedServerPath, 'utf8');
   const firstReloadExports = await exports();
@@ -507,7 +1115,9 @@ test('source exports reuse transforms across captures and refresh changed module
         delete requireFromCapture.cache[configPath];
         const config = requireFromCapture(configPath);
         config.cacheStores = [new ObservedFileStore({ root: fixture.path('transforms') })];
-        config.maxWorkers = 1;
+        // Real exports own a fresh compiler process. Metro's single-worker
+        // in-process adapter retains Babel configuration from earlier fixtures.
+        config.maxWorkers = 2;
         const transformer = new Transformer(config, { getOrComputeSha1: async file => {
           const content = await readFile(file);
           return { sha1: createHash('sha1').update(content).digest('hex'), content };
@@ -566,8 +1176,10 @@ test('shared source publication retains serving, selected and pending web export
   const servingLink = join(stackBaseDir, 'source-runtime/ui');
   await mkdir(dirname(servingLink), { recursive: true });
   await symlink(serving.uiDir, servingLink, process.platform === 'win32' ? 'junction' : 'dir');
+  // Selections pin while the serving Stack's own owner process runs.
+  const { ownerPid } = await startRunningStackOwner(t, stackBaseDir);
   await recordStackRuntimeStart(join(stackBaseDir, 'stack.runtime.json'), {
-    stackName: 'serving', ownerPid: process.pid, runtimeMode: 'source-snapshot', sourceUi: 'export',
+    stackName: 'serving', ownerPid, runtimeMode: 'source-snapshot', sourceUi: 'export',
     sourceUiLaunch: { uiDir: servingLink },
   });
   const preparationDir = join(store, 'preparing/source-runtime/bundle-reload');
@@ -646,6 +1258,19 @@ test('cold Expo source preparation needs no workspace dist build or materializat
   const sharedInventory = join(repoDir, 'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js');
   await writeFile(sharedInventory, '// another consumer owns this inventory\n');
   const env = { ...process.env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: fixture.path('consumer-a/inventory.js') };
+  // A copied checkout must enter through its real source-tool authority, just
+  // like live Expo. Importing its preflight into this unrelated test process
+  // bypasses that entry and asks an intentionally absent dist to own imports.
+  const preflight = join(repoDir, 'apps/stack/scripts/cold_preflight.mjs');
+  await writeFile(preflight, String.raw`
+  import assert from 'node:assert/strict';
+  import { access, readFile, rm, writeFile } from 'node:fs/promises';
+  import { join } from 'node:path';
+  import { ensureExpoWorkspacePrepared, hasUsableExpoWorkspaceLastGreen, withExpoPreparationEnv }
+    from ${JSON.stringify(pathToFileURL(join(repoDir, 'apps/stack/scripts/utils/expo/command.mjs')).href)};
+  const repoDir = ${JSON.stringify(repoDir)};
+  const sharedInventory = ${JSON.stringify(sharedInventory)};
+  const env = process.env;
   const result = await withExpoPreparationEnv(env, async preparationEnv => {
     const result = await ensureExpoWorkspacePrepared({ projectDir: join(repoDir, 'apps/ui'), env: preparationEnv });
     assert.equal(preparationEnv.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, result.outputPath);
@@ -658,11 +1283,18 @@ test('cold Expo source preparation needs no workspace dist build or materializat
   assert.match(inventory, /happier\.triage/);
   for (const [, assetPath] of inventory.matchAll(/require\(("(?:[^"\\]|\\.)*")\)/g)) await access(JSON.parse(assetPath));
   const other = await ensureExpoWorkspacePrepared({ projectDir: join(repoDir, 'apps/ui'),
-    env: { ...env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: fixture.path('consumer-b/inventory.js') } });
+    env: { ...env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: ${JSON.stringify(fixture.path('consumer-b/inventory.js'))} } });
   assert.notEqual(other.outputPath, result.outputPath);
   assert.equal(await readFile(result.outputPath, 'utf8'), inventory);
   for (const [, assetPath] of inventory.matchAll(/require\(("(?:[^"\\]|\\.)*")\)/g)) await access(JSON.parse(assetPath));
   assert.equal(await hasUsableExpoWorkspaceLastGreen({ projectDir: join(repoDir, 'apps/ui'), env }), true);
+  // Asset-only refresh must not even evaluate the Plugin UI compiler. Keep the
+  // real Stack child, source-asset generators and publication beneath this.
+  await writeFile(join(repoDir, 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'),
+    'throw new Error("asset-only refresh evaluated the Plugin UI compiler");');
+  const { prepareUiSourcePluginInventory } = await import(${JSON.stringify(pathToFileURL(join(repoDir, 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs')).href)});
+  await prepareUiSourcePluginInventory({ uiPackageDir: join(repoDir, 'apps/ui'), env, preparePlugins: false });
+  assert.equal(await readFile(result.outputPath, 'utf8'), inventory, 'asset-only preparation retains last-green plugin bytes');
   const asset = inventory.match(/require\(("(?:[^"\\]|\\.)*")\)/);
   assert.ok(asset);
   await rm(JSON.parse(asset[1]));
@@ -670,6 +1302,9 @@ test('cold Expo source preparation needs no workspace dist build or materializat
     'real source inventory admission includes its published assets');
   await assert.rejects(access(join(repoDir, 'packages/plugin-sdk/dist')), { code: 'ENOENT' });
   await assert.rejects(access(join(repoDir, '.project/tmp/cli-source-dev-shared-deps-sync.json')), { code: 'ENOENT' });
+  `);
+  const result = await runNodeCapture(sourceBuildNodeArgs({ repoDir, scriptPath: preflight }), { cwd: repoDir, env });
+  assert.equal(result.code, 0, result.stderr);
 });
 
 test('source web export retains captured UI and workspace inputs across live additions, removals and edits', async context => {
@@ -708,6 +1343,50 @@ test('source web export retains captured UI and workspace inputs across live add
       await writeFile(join(web, 'app.js'), 'globalThis.captured = true;');
     } });
   assert.equal(await readFile(join(result.uiDir, 'app.js'), 'utf8'), 'globalThis.captured = true;');
+  assert.match(result.sourceCapture?.inputIdentity ?? '', /^[a-f0-9]{64}$/);
+  assert.ok(Number.isFinite(Date.parse(result.sourceCapture?.capturedAt)));
+});
+
+test('finite source export retains reused plugin assets inside its private Metro root', async context => {
+  const fixture = await createTempFixture(context, { prefix: 'happier-web-retained-crawl-root-' });
+  const repoDir = fixture.path('source');
+  const { pluginInput } = await prepareFiniteSourceWebFixture({
+    sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
+  });
+  let producerInventory;
+  const finishExport = async args => {
+    const web = args[args.indexOf('--output-dir') + 1];
+    await mkdir(web);
+    await writeFile(join(web, 'index.html'), '<script src="./app.js"></script>');
+    await writeFile(join(web, 'app.js'), 'globalThis.ready = true;');
+  };
+  await exportSourceWebUi({ repoDir, baseDir: fixture.path('producer'), outputDir: fixture.path('first'),
+    env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
+    runImpl: async (_command, args, { env }) => {
+      producerInventory = await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
+      await finishExport(args);
+    } });
+  const projection = join(repoDir, 'apps/ui/sources/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts.js');
+  await mkdir(dirname(projection), { recursive: true });
+  await writeFile(projection, producerInventory);
+  // An unavailable new compilation must retain the genuine last-green graph,
+  // but its producer's directory is not a private export's Metro watch root.
+  await writeFile(pluginInput, 'export const broken = ;');
+  await exportSourceWebUi({ repoDir, baseDir: fixture.path('consumer'), outputDir: fixture.path('second'),
+    env: { ...process.env, EXPO_PUBLIC_DEBUG: '0' },
+    runImpl: async (_command, args, { env }) => {
+      const inventory = await readFile(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY, 'utf8');
+      const artifacts = runInNewContext(`${inventory.replaceAll('export const ', 'const ')}\nBUNDLED_PLUGIN_UI_APP_ARTIFACTS`, { require: path => path });
+      const retained = artifacts.find(artifact => artifact.pluginId === 'happier.admission-fixture');
+      assert.ok(retained, 'last-green UI must remain admitted');
+      for (const file of retained.files) {
+        await access(file.asset);
+        const suffix = relative(dirname(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY), file.asset);
+        assert.ok(!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('../') && !suffix.startsWith('..\\'),
+          'retained assets must be inside the consumer inventory watch root');
+      }
+      await finishExport(args);
+    } });
 });
 
 test('source web export uses fresh private source projections and one-shot origin-relative Expo output', async (context) => {
@@ -814,6 +1493,7 @@ test('source web export admits its complete finite capture before consumption an
     const lowMemoryObserved = fixture.path('low-memory-observed');
     const executed = fixture.path('expo-executed');
     await writeFile(available, '5242880');
+    const pressure = await holdNativeAdmissionFixtureMemory(context, native, { totalKiB: 16777216, availableKiB: 5242880 });
     await mkdir(fixture.path('bin'));
     await writeFile(fixture.path('bin/awk'), `#!/bin/sh
 case "$*" in
@@ -911,9 +1591,10 @@ export async function resolveExpoBin() {
       'finite capture must wait for host memory before reading installed bytes');
     await observedPressure;
     await assert.rejects(access(executed), { code: 'ENOENT' });
-    assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), [], 'no capacity is reserved while queued');
+    assert.deepEqual(await readdir(join(native.admissionRoot, 'owners')), [pressure.ownerPath.split('/').at(-1)],
+      'the queued export has no reservation beyond the live pressure holder');
     await withDependencyRefreshLock({ installDir: repoDir, env, signal: context.signal }, async () => {});
-    await writeFile(available, '16777216');
+    await pressure.release(() => writeFile(available, '16777216'));
     await pending;
     const observed = JSON.parse(await readFile(executed, 'utf8'));
     assert.ok(resolveHeavyweightMemoryFloorKiB(observed.className) > resolveHeavyweightMemoryFloorKiB('validation'),

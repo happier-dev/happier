@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 
-import { PluginUiExecuteActionRequestV1Schema, PluginUiHostApiSurfaceContextV1Schema, PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_METHODS_V1, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiSurfaceContextV1Schema, PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { getActionSpec } from '@happier-dev/protocol';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import {
     type PluginUiHostApiSurfaceContextV1,
     type PluginUiHostApiWireEnvelopeV1,
@@ -15,12 +17,391 @@ import { isPluginError } from '../errors.js';
 import type { PluginReference } from '../identity.js';
 import type { ComposerContentHandleV1, SurfaceContext } from './hostApi.js';
 import { createSurfaceContextFixture } from './surfaceContext.fixture.js';
+import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 
 const surface: SurfaceContext = createSurfaceContextFixture();
 
 const identity = { instanceId: 'mount-1', mountNonce: 'nonce-1' } as const;
 
+it('correlates a malformed selector draft before sending a hosted request', async () => {
+    let receive: ((message: unknown) => void) | undefined;
+    const send = vi.fn((message: PluginUiHostApiWireEnvelopeV1) => {
+        if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['selectActionInput'] });
+    });
+    const api = await createPluginUiHostApiClientFromTransport({
+        identity,
+        createRequestId: () => 'selection-refusal',
+        transport: {
+            send,
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+        },
+    });
+    send.mockClear();
+
+    // @ts-expect-error A plugin running unchecked JavaScript can supply an array.
+    await expect(api.selectActionInput({ hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' }, draft: [] }))
+        .rejects.toMatchObject({ code: 'invalid_payload', details: { field: 'draft', requestId: 'selection-refusal' } });
+    expect(send).not.toHaveBeenCalled();
+});
+
+describe('Host API negotiation admission', () => {
+    it('retains an explicitly requested base generation and refuses a silent default downgrade', async () => {
+        const create = (apiRange?: string) => {
+            let receive: ((message: unknown) => void) | undefined;
+            return createPluginUiHostApiClientFromTransport({ identity, ...(apiRange ? { apiRange } : {}), transport: {
+                subscribe(listener) { receive = listener; return { dispose() {} }; },
+                send(message) {
+                    if (message.kind === 'negotiate') receive?.({ wireVersion: 1, identity, kind: 'negotiated',
+                        apiVersion: '1.0.0', methods: ['context'] });
+                },
+            } });
+        };
+        const base = await create('^1.0.0');
+        expect(base.version().apiVersion).toBe('1.0.0');
+        await expect(base.actionControl({ action: 'projects.compute.exec', presentation: { title: 'Run' } },
+            { prepare: () => ({ input: null }), onSettled() {} })).rejects.toMatchObject({ code: 'unsupported_method' });
+        await expect(create()).rejects.toMatchObject({ code: 'incompatible_api_version' });
+    });
+
+    it('settles a malformed addressed negotiation instead of waiting for an absent version', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        await expect(createPluginUiHostApiClientFromTransport({ identity, negotiationTimeoutMs: 25, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, identity, kind: 'negotiated',
+                    apiVersion: '1.1.0', methods: ['context', 'future-unknown-method'] });
+            },
+        } })).rejects.toMatchObject({ code: 'invalid_negotiation' });
+    });
+});
+
+describe('host Action refusal evidence', () => {
+    it('restores the authored cause beside details and remediation from a host refusal', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const failure = { name: 'PluginError' as const, code: 'credential_scope_denied',
+            details: { requestId: 'authored-request', itemId: 'review-7' },
+            failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: null, httpStatus: null },
+            remediation: { kind: 'openSettings', path: '/settings/accounts' } } as const;
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['executeAction'] });
+                if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'error', identity,
+                    requestId: message.requestId, method: message.method, error: failure });
+            },
+        } });
+        await expect(api.executeAction('discussion.read', { discussionId: 'discussion-1', throughSeq: 0 }))
+            .rejects.toMatchObject({ code: failure.code, data: failure });
+    });
+
+    it.each([true, false])('preserves canonical pre-dispatch evidence without inferring from code (marked=%s)', async marked => {
+        let receive: ((message: unknown) => void) | undefined;
+        const failure = marked
+            ? createPluginActionHandlerNotStartedError({ code: 'permission_denied' })
+            : new Error('permission_denied');
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['executeAction'] });
+                if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'error', identity,
+                    requestId: message.requestId, method: message.method, error: { name: 'PluginError',
+                        code: 'permission_denied', ...(failure instanceof Error && 'actionHandlerInvocation' in failure
+                            ? { actionHandlerInvocation: failure.actionHandlerInvocation } : {}) } });
+            },
+        } });
+        const result = api.executeAction('discussion.read', { discussionId: 'discussion-1', throughSeq: 0 });
+        if (marked) await expect(result).rejects.toMatchObject({
+            code: 'permission_denied', data: { actionHandlerInvocation: 'notStarted' }, actionHandlerInvocation: 'notStarted',
+        });
+        else {
+            let thrown: unknown;
+            try { await result; } catch (error) { thrown = error; }
+            expect(thrown).toMatchObject({ code: 'permission_denied' });
+            expect(thrown).not.toHaveProperty('actionHandlerInvocation');
+        }
+    });
+});
+
+describe('qualified Machine display name', () => {
+    it('negotiates the exact read and validates disclosure', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        let result: unknown = { status: 'ready', displayName: 'Studio' };
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                if (message.kind === 'request') { requests.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
+                    requestId: message.requestId, method: message.method, result }); }
+            },
+        } });
+        const request = { serverId: 'home-a', machineId: 'machine-1' };
+        await expect(api.readMachineDisplayName(request)).resolves.toEqual(result);
+        expect(requests).toEqual([expect.objectContaining({ method: 'readMachineDisplayName', payload: request })]);
+        result = { status: 'unavailable' };
+        await expect(api.readMachineDisplayName(request)).resolves.toEqual(result);
+        result = { status: 'ready', displayName: 'Studio', metadata: { homeDir: '/private' } };
+        await expect(api.readMachineDisplayName(request)).rejects.toMatchObject({ code: 'invalid_payload' });
+        await expect(api.readMachineDisplayName({ ...request, accountId: 'forged' } as never))
+            .rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(requests).toHaveLength(3);
+        const cancelled = new AbortController(); cancelled.abort();
+        await expect(api.readMachineDisplayName(request, { signal: cancelled.signal })).rejects.toMatchObject({ code: 'aborted' });
+    });
+    it('refuses an older host that does not advertise the Machine read', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context'] });
+                if (message.kind === 'request') requests.push(message);
+            },
+        } });
+        await expect(api.readMachineDisplayName({ serverId: 'home', machineId: 'machine' }))
+            .rejects.toMatchObject({ code: 'unsupported_method' });
+        expect(requests).toEqual([]);
+    });
+});
+
+describe('managed Machine configuration handoff', () => {
+    it.each([true, false])('requires advertised support and carries only the provisioner (advertised=%s)', async advertised => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: advertised ? ['openManagedMachineConfiguration'] : ['context'] });
+                if (message.kind === 'request') {
+                    requests.push(message);
+                    receive?.({ wireVersion: 1, kind: 'result', identity,
+                        requestId: message.requestId, method: message.method, result: null });
+                }
+            },
+        } });
+        const request = { provisioner: { pluginId: 'com.acme.compute', localId: 'sandbox' } };
+        if (advertised) {
+            await expect(api.openManagedMachineConfiguration(request)).resolves.toBeUndefined();
+            expect(requests).toEqual([expect.objectContaining({ method: 'openManagedMachineConfiguration', payload: request })]);
+            const spoofed = { ...request, serverId: 'other-home', machineId: 'other-controller', href: '/arbitrary' };
+            await expect(api.openManagedMachineConfiguration(spoofed)).rejects.toMatchObject({ code: 'invalid_payload' });
+            expect(requests).toHaveLength(1);
+        } else {
+            await expect(api.openManagedMachineConfiguration(request)).rejects.toMatchObject({ code: 'unsupported_method' });
+            expect(requests).toEqual([]);
+        }
+    });
+});
+
+describe('exact Session Action addressing', () => {
+    it('preserves a caller request identity for exact operation observation', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['executeAction', 'openNewSession'] });
+                if (message.kind === 'request') { sent.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
+                    requestId: message.requestId, method: message.method, result: null }); }
+            },
+        } });
+        await api.executeAction('plugins.reload', { pluginId: 'com.acme.fixture' }, { requestId: 'exact-operation-request' });
+        expect(sent).toEqual([expect.objectContaining({ requestId: 'exact-operation-request' })]);
+        await expect(api.executeAction('plugins.reload', { pluginId: 'com.acme.fixture' }, { requestId: '' }))
+            .rejects.toMatchObject({ code: 'invalid_request_id' });
+        await api.openNewSession({}, { requestId: 'exact-authoring-request' });
+        expect(sent.at(-1)).toMatchObject({ method: 'openNewSession', requestId: 'exact-authoring-request' });
+    });
+
+    it('serializes the reviewed address separately from strict Action input on the hosted wire', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                if (message.kind === 'request') { sent.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
+                    requestId: message.requestId, method: message.method, result: { status: 'accepted' } }); }
+            },
+        } });
+        const input = { sessionId: 'reviewed', message: 'Repair', idempotencyKey: 'reviewed-message' };
+        const sessionAddress = { serverId: 'reviewed-home', sessionId: 'reviewed' };
+        await api.executeAction('session.message.send', input, { sessionAddress });
+        expect(sent).toEqual([expect.objectContaining({ method: 'executeAction', payload: {
+            action: 'session.message.send', input, sessionAddress,
+        } })]);
+    });
+});
+
+describe('host-owned contributed file download', () => {
+    it('transports strict Action input without author destination authority and validates settlement', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+        let result: unknown = { success: false, status: 'unknown', error: 'Acknowledgement unavailable', errorCode: 'indeterminate' };
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                if (message.kind === 'request') { sent.push(message); receive?.({ wireVersion: 1, kind: 'result', identity,
+                    requestId: message.requestId, method: message.method, result }); }
+            },
+        } });
+        const request = { action: { pluginId: 'com.acme.source', localId: 'download' }, input: { artifactId: 'original' } };
+        await expect(api.downloadFile(request)).resolves.toEqual(result);
+        expect(sent).toEqual([expect.objectContaining({ method: 'downloadFile', payload: request })]);
+        await expect(api.downloadFile({ ...request, destination: { path: '/tmp/other' } } as never)).rejects.toMatchObject({ code: 'invalid_payload' });
+        await expect(api.downloadFile({ ...request, input: { destination: { destinationId: 'forged' } } })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(sent).toHaveLength(1);
+        result = { success: true, status: 'completed', url: 'https://not-a-receipt.test' };
+        await expect(api.downloadFile(request)).rejects.toMatchObject({ code: 'invalid_payload' });
+        const cancellation = new AbortController(); cancellation.abort();
+        await expect(api.downloadFile(request, { signal: cancellation.signal })).rejects.toMatchObject({ code: 'aborted' });
+        expect(sent).toHaveLength(2);
+    });
+});
+
+describe('exact Session input reveal', () => {
+    it.each([true, false])('uses negotiated exact-input navigation and refuses unsupported or author routing authority: %s', async supported => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: supported ? PLUGIN_UI_HOST_METHODS_V1 : ['context'] });
+                if (message.kind === 'request') { requests.push(message); receive?.({ wireVersion: 1,
+                    kind: 'result', identity, requestId: message.requestId, method: message.method, result: null }); }
+            },
+        } });
+        const input = { sessionId: 'exact-session', localId: '  opaque/local:input  ' };
+        if (!supported) {
+            await expect(api.revealSessionInput(input)).rejects.toMatchObject({ code: 'unsupported_method' });
+            expect(requests).toEqual([]);
+            return;
+        }
+        await expect(api.revealSessionInput(input)).resolves.toBeUndefined();
+        expect(requests).toEqual([expect.objectContaining({ method: 'revealSessionInput', payload: input })]);
+        await expect(api.revealSessionInput({ ...input, serverId: 'author-home' } as never)).rejects.toMatchObject({ code: 'invalid_payload' });
+        await expect(api.revealSessionInput({ ...input, localId: ' ' })).rejects.toMatchObject({ code: 'invalid_payload' });
+        const cancelled = new AbortController(); cancelled.abort();
+        await expect(api.revealSessionInput(input, { signal: cancelled.signal })).rejects.toMatchObject({ code: 'aborted' });
+        expect(requests).toHaveLength(1);
+    });
+});
+
+describe('Side Chat presentation', () => {
+    it.each([true, false])('opens the exact Session only when the host advertises Side Chat (%s)', async supported => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const apiVersion = supported ? PLUGIN_UI_HOST_API_VERSION_V1 : '1.4.0';
+        const api = await createPluginUiHostApiClientFromTransport({ identity, apiRange: apiVersion, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion, methods: supported ? ['openSideChat'] : ['openNewSession'] });
+                if (message.kind === 'request') {
+                    requests.push(message);
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+                        method: message.method, result: null });
+                }
+            },
+        } });
+        const target = { kind: 'existing', serverId: 'home', sessionId: 'session' } as const;
+        if (!supported) {
+            await expect(api.openSideChat(target)).rejects.toMatchObject({ code: 'unsupported_method' });
+            expect(requests).toEqual([]);
+            return;
+        }
+        await expect(api.openSideChat(target)).resolves.toBeUndefined();
+        await expect(api.openSideChat({ ...target, sessionId: '' })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(requests).toEqual([expect.objectContaining({ method: 'openSideChat', payload: target })]);
+    });
+});
+
+describe('Automation Event authoring navigation', () => {
+    it.each([[true, true], [true, false], [false, true], [false, false]])('opens a complete or partial editor seed without executing setup and rejects unknown routing fields: %s/%s', async (knownAccount, knownMachine) => {
+        let receive: ((message: unknown) => void) | undefined;
+        const requests: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: PLUGIN_UI_HOST_METHODS_V1 });
+                if (message.kind === 'request') {
+                    requests.push(message);
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+                        method: message.method, result: null });
+                }
+            },
+        } });
+        const seed = { eventRef: { pluginId: 'com.acme.source', localId: 'deployment-review' },
+            ...(knownMachine ? { monitoringMachineId: 'machine-1' } : {}), ...(knownAccount ? { connectedAccount: {
+                service: { pluginId: 'com.acme.source', localId: 'account' }, accountId: 'account-1',
+            } } : {}), setupInput: { repository: 'acme/widgets' } };
+        await expect(api.openAutomationEvent(seed)).resolves.toBeUndefined();
+        expect(requests).toEqual([expect.objectContaining({ method: 'openAutomationEvent', payload: seed })]);
+        await expect(api.openAutomationEvent({ ...seed, href: '/elsewhere' } as never))
+            .rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(requests).toHaveLength(1);
+    });
+});
+
 describe('linked Session activity over the hosted transport', () => {
+    it('sends explicit activity demand on Session reads and watches without changing default requests', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const payloads: unknown[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['readSession', 'watchSession'] });
+                if (message.kind === 'request' || message.kind === 'subscribe') {
+                    payloads.push(message.payload);
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+                        method: message.method, result: null });
+                }
+            },
+        } });
+        await api.readSession('linked', { includeActivity: false });
+        const watch = await api.watchSession('linked', () => {}, { includeActivity: false });
+        await api.readSession('linked');
+        expect(payloads).toEqual([
+            { sessionId: 'linked', includeActivity: false },
+            { sessionId: 'linked', includeActivity: false },
+            { sessionId: 'linked' },
+        ]);
+        watch.dispose();
+    });
+
+    it('returns only a chosen exact Session address from the no-invoke native picker', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const methods: string[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['selectActionInput'] });
+                if (message.kind === 'request') {
+                    methods.push(message.method);
+                    expect(message.payload).toEqual({ hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' } });
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId,
+                        method: message.method, result: { kind: 'sessionAddress', session: { serverId: 'home', sessionId: 'chosen' } } });
+                }
+            },
+        } });
+        expect(await api.selectActionInput({ hostAction: { action: 'session.transcript.get', projection: 'sessionAddress' } }))
+            .toEqual({ kind: 'sessionAddress', session: { serverId: 'home', sessionId: 'chosen' } });
+        expect(methods).toEqual(['selectActionInput']);
+    });
     it('carries activity and unread and rejects an unrecognized nested disclosure', async () => {
         let receive: ((message: unknown) => void) | undefined;
         let extra: Record<string, unknown> = {};
@@ -28,7 +409,7 @@ describe('linked Session activity over the hosted transport', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: '1.0.0', methods: ['readSession'],  });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['readSession'],  });
                 if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'result', identity,
                     requestId: message.requestId, method: message.method, result: {
                         sessionId: 'linked', lifecycle: 'active', runtime: 'idle', operational: 'none',
@@ -51,7 +432,7 @@ describe('caller-owned Action admission over the hosted transport', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: '1.0.0', methods: ['admitAction'],  });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['admitAction'],  });
                 if (message.kind === 'request') {
                     expect(PluginUiExecuteActionRequestV1Schema.parse(message.payload)).toEqual({ action: 'save', input: { id: 'view-a' } });
                     receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId, method: message.method,
@@ -109,7 +490,7 @@ describe('plugin UI domain client transport adapter', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: '1.0.0', methods: ['executeAction'],  });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['executeAction'],  });
                 if (message.kind !== 'request') return;
                 const request = PluginUiExecuteActionRequestV1Schema.parse(message.payload);
                 const action = request.action;
@@ -143,7 +524,7 @@ describe('plugin UI domain client transport adapter', () => {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: '1.0.0', methods: ['readResource'],  });
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['readResource'],  });
                 if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'result', identity,
                     requestId: message.requestId, method: message.method,
                     result: JSON.stringify(message.payload) === JSON.stringify({ resource: reference })
@@ -164,7 +545,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                        apiVersion: '1.0.0', methods: ['widgetArea'],  });
+                        apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['widgetArea'],  });
                     else if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'result', identity,
                         requestId: message.requestId, method: message.method,
                         result: { ok: false, errorCode: 'widget_area_not_declared', error: 'widget_area_not_declared' } });
@@ -183,7 +564,7 @@ describe('plugin UI domain client transport adapter', () => {
         const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
             subscribe(listener) { receive = listener; return { dispose() {} }; },
             send(message) {
-                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['readEntityDragItem', 'updateEntityDragDrop'],  });
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['readEntityDragItem', 'updateEntityDragDrop'],  });
                 if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId, method: message.method, result: message.method === 'readEntityDragItem' ? null : { accepted: true } });
             },
         } });
@@ -205,7 +586,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose() {} }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                        apiVersion: '1.0.0', methods: ['readStoredImage'],  });
+                        apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['readStoredImage'],  });
                     else if (message.kind === 'request' && message.method === 'readStoredImage') {
                         reads += 1;
                         requests.push(message.payload);
@@ -226,7 +607,16 @@ describe('plugin UI domain client transport adapter', () => {
         await expect(api.readStoredImage(ref)).rejects.toMatchObject({ code: 'invalid_payload' });
     });
 
-    it('forwards openNewSession as one strict flat request', async () => {
+    it.each([
+        { serverId: 'home', workspaceId: 'checkout', machineId: 'controller', rootPath: '/repo', kind: undefined },
+        { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'checkout', rootPath: '/repo',
+            managedId: 'guest', controller: { machineId: 'controller', installationId: 'installation' } },
+    ] as const)('forwards openNewSession with a wire-safe Project origin ($kind)', async (workspace) => {
+        const origin = { kind: 'project', accountId: 'account-a', page: 'overview', workspace } as const;
+        const expectedWorkspace = workspace.kind === undefined
+            ? { serverId: 'home', workspaceId: 'checkout', machineId: 'controller', rootPath: '/repo' }
+            : workspace;
+        const expectedPayload = { prompt: 'Repair CI', origin: { ...origin, workspace: expectedWorkspace } };
         const sent: PluginUiHostApiWireEnvelopeV1[] = [];
         let receive: ((message: unknown) => void) | undefined;
         const controller = new AbortController();
@@ -246,11 +636,10 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['openNewSession'],
                         });
                     } else if (message.kind === 'request' && message.method === 'openNewSession') {
-                        expect(message.payload).toEqual({ prompt: 'Repair CI' });
                         receive?.({
                             wireVersion: 1,
                             kind: 'result',
@@ -265,14 +654,18 @@ describe('plugin UI domain client transport adapter', () => {
         });
 
         await expect(api.openNewSession(
-            { prompt: 'Repair CI' },
+            { prompt: 'Repair CI', origin: { ...origin, layoutId: undefined } },
             { signal: controller.signal },
         )).resolves.toBeUndefined();
         expect(sent).toContainEqual(expect.objectContaining({
             kind: 'request',
             method: 'openNewSession',
-            payload: { prompt: 'Repair CI' },
         }));
+        const request = sent.find(message => message.kind === 'request' && message.method === 'openNewSession');
+        const payload = request?.kind === 'request' ? request.payload : undefined;
+        expect(payload).toEqual(expectedPayload);
+        expect(payload).not.toHaveProperty('origin.layoutId');
+        if (workspace.kind === undefined) expect(payload).not.toHaveProperty('origin.workspace.kind');
         await expect(api.openNewSession({ prompt: { text: 'retired' } } as never))
             .rejects.toMatchObject({ code: 'invalid_payload' });
     });
@@ -287,7 +680,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['confirm'],
                     });
                     if (message.kind === 'request' && message.method === 'confirm') receive?.({
@@ -322,7 +715,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['openNewSession'],
                         });
                     } else if (message.kind === 'request') {
@@ -359,17 +752,25 @@ describe('plugin UI domain client transport adapter', () => {
         }));
     });
 
-    it('keeps the Protocol surface context mutually assignable through direct and watched reads', async () => {
-        const protocolSurface: PluginUiHostApiSurfaceContextV1 = createSurfaceContextFixture({
+    it.each([
+        { kind: 'app' },
+        { kind: 'machine', serverId: 'addressed-home', machineId: 'addressed-machine' },
+        { kind: 'project', projectKey: 'logical-project',
+            checkout: { id: 'checkout', serverId: 'home', machineId: 'machine', rootPath: '/repo',
+                createdAtMs: 1, label: null, lastOpenedAtMs: null },
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' }, branch: 'main' },
+    ] satisfies readonly PluginUiHostApiSurfaceContextV1['target'][])(
+        'keeps the $kind Protocol surface context assignable to the SDK through direct and watched reads', async (target) => {
+        const protocolSurface = PluginUiHostApiSurfaceContextV1Schema.parse(createSurfaceContextFixture({
             mount: {
                 kind: 'destination',
                 destination: { pluginId: 'com.acme.fixture', localId: 'inbox' },
                 container: 'appPage',
             },
-            target: { kind: 'app' },
+            target,
             page: { columnVisible: true },
             requesterExecutionReady: false,
-        });
+        }));
         const sdkSurface: SurfaceContext = protocolSurface;
         let receive: ((message: unknown) => void) | undefined;
         let requestSequence = 0;
@@ -389,7 +790,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context', 'watchContext'],
                         });
                     }
@@ -459,7 +860,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['publishCurrentUiContext'],
                         });
                     }
@@ -538,7 +939,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: [
                                 'activeComposer',
                                 'readComposer',
@@ -676,7 +1077,7 @@ describe('plugin UI domain client transport adapter', () => {
             send(message) {
                 sent.push(message);
                 if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                    apiVersion: '1.0.0', methods: ['readComposer', 'watchComposer', 'applyComposer', 'focusComposer',
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['readComposer', 'watchComposer', 'applyComposer', 'focusComposer',
                         'setComposerDecorations', 'acquireComposerInputLock', 'pickComposerMedia'],  });
                 if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'result', identity,
                     requestId: message.requestId, method: message.method,
@@ -729,7 +1130,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['pickComposerMedia', 'inspectComposerContent', 'releaseComposerContent'],
                         });
                         return;
@@ -797,7 +1198,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: [],
                         });
                     }
@@ -825,7 +1226,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context', 'executeAction', 'readResource', 'watchContext', 'watchResource', 'openSurface', 'diagnostic', 'readClipboard', 'writeClipboard', 'openExternalLink'],
                         });
                     }
@@ -849,14 +1250,14 @@ describe('plugin UI domain client transport adapter', () => {
 
         const api = await clientPromise;
         expect(api.version()).toEqual({
-            apiVersion: '1.0.0',
+            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
             wireVersion: 1,
             methods: expect.arrayContaining(['executeAction', 'watchContext']),
         });
         expect(api.version().methods).toEqual(
             ['context', 'executeAction', 'readResource', 'watchContext', 'watchResource', 'openSurface', 'diagnostic', 'readClipboard', 'writeClipboard', 'openExternalLink'],
         );
-        expect(api.version().apiVersion).toBe('1.0.0');
+        expect(api.version().apiVersion).toBe(PLUGIN_UI_HOST_API_VERSION_V1);
         expect(sent[0]).toMatchObject({ kind: 'negotiate', identity });
     });
 
@@ -873,7 +1274,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context'],
                         });
                     }
@@ -943,7 +1344,7 @@ describe('plugin UI domain client transport adapter', () => {
                         wireVersion: 1,
                         kind: 'negotiated',
                         identity,
-                        apiVersion: '1.0.0',
+                        apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context', 'watchContext'],
                     });
                     if (message.kind === 'request' && message.method === 'context') receive?.({
@@ -1077,7 +1478,7 @@ describe('plugin UI domain client transport adapter', () => {
         const api = await createPluginUiHostApiClientFromTransport({
             authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
             identity,
-            apiRange: '^1.0.0',
+            apiRange: PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1,
             transport: {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
@@ -1087,7 +1488,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context', 'selectActionInput', 'executeAction'],
                         });
                     }
@@ -1256,8 +1657,8 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
-                            methods: ['selectActionInput', 'executeAction'],
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
+                            methods: ['selectActionInput', 'executeAction', 'watchResource'],
                         });
                     }
                     if (message.kind === 'request') {
@@ -1324,6 +1725,22 @@ describe('plugin UI domain client transport adapter', () => {
         // carries a schema-valid value; the mounted host decides whether its
         // exact operation/result pair is currently active.
         const deepEqualSecond = structuredClone(second);
+        const sourceWatchPending = api.watchResource(
+            { pluginId: 'com.acme.provider', localId: 'changes' },
+            () => undefined,
+            { input: second.input, selectedActionInput: { operation, result: deepEqualSecond } },
+        );
+        const sourceWatch = sent.find((message) => message.kind === 'subscribe' && message.method === 'watchResource');
+        expect(sourceWatch).toMatchObject({
+            kind: 'subscribe', method: 'watchResource',
+            payload: { resource: { pluginId: 'com.acme.provider', localId: 'changes' }, input: second.input },
+            targetedOperation: operation, selectedActionInput: selectedResults[1],
+        });
+        if (sourceWatch?.kind !== 'subscribe') throw new Error('expected source watch');
+        receive?.({ wireVersion: 1, kind: 'result', identity, requestId: sourceWatch.requestId,
+            method: sourceWatch.method, result: { subscriptionId: sourceWatch.subscriptionId } });
+        const sourceSubscription = await sourceWatchPending;
+        sourceSubscription.dispose();
         await api.executeAction(outerAction, outerInput, {
             selectedActionInput: { operation, result: deepEqualSecond },
         });
@@ -1419,7 +1836,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['selectActionInput'],
                         });
                     }
@@ -1486,7 +1903,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context', 'selectActionInput'],
                         });
                     }
@@ -1516,16 +1933,23 @@ describe('plugin UI domain client transport adapter', () => {
         expect('action' in selected).toBe(false);
     });
 
-    it('returns review credential selection without creating an executable Action', async () => {
-        const selectedInput = {
+    it.each(['executionRunLaunch', 'composition'] as const)('returns Review %s selection without creating an executable Action', async (projection) => {
+        const credentials = {
             secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'personal-secret' } } },
         };
-        const request = {
-            hostAction: { action: 'review.start' as const, projection: 'executionRunLaunch' as const },
+        const selectedInput = projection === 'composition' ? ReviewStartInputSchema.parse({
+            reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer-account' }, required: true }],
+            instructions: 'Review this change', then: 'report', ...credentials,
+        }) : credentials;
+        const kind = projection === 'composition' ? 'reviewComposition' : 'executionRunLaunch';
+        const seed = {
             sessionId: 'session-1',
             serverId: 'server-1',
-            draft: { engineIds: ['reviewer'], instructions: 'Review this change' },
+            draft: { reviewers: [{ kind: 'engine' as const, engineId: 'reviewer' }], instructions: 'Review this change' },
         };
+        const request = projection === 'composition'
+            ? { ...seed, hostAction: { action: 'review.start' as const, projection } }
+            : { ...seed, hostAction: { action: 'review.start' as const, projection } };
         let receive: ((message: unknown) => void) | undefined;
         const sent: PluginUiHostApiWireEnvelopeV1[] = [];
         const api = await createPluginUiHostApiClientFromTransport({
@@ -1535,7 +1959,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') {
-                        receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['selectActionInput'],  });
+                        receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['selectActionInput'],  });
                     }
                     if (message.kind === 'request' && message.method === 'selectActionInput') {
                         queueMicrotask(() => receive?.({
@@ -1544,7 +1968,7 @@ describe('plugin UI domain client transport adapter', () => {
                             identity,
                             requestId: message.requestId,
                             method: message.method,
-                            result: { kind: 'executionRunLaunch', input: selectedInput },
+                            result: { kind, input: selectedInput },
                         }));
                     }
                 },
@@ -1555,7 +1979,7 @@ describe('plugin UI domain client transport adapter', () => {
             },
         });
         const selected = await api.selectActionInput(request);
-        expect(selected).toEqual({ kind: 'executionRunLaunch', input: selectedInput });
+        expect(selected).toEqual({ kind, input: selectedInput });
         expect(sent.filter((message) => message.kind === 'request'))
             .toEqual([expect.objectContaining({ method: 'selectActionInput', payload: request })]);
         expect('action' in selected).toBe(false);
@@ -1575,7 +1999,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['executeAction'],
                         });
                     }
@@ -1623,7 +2047,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['executeAction'],
                         });
                     }
@@ -1674,7 +2098,7 @@ describe('plugin UI domain client transport adapter', () => {
                                 wireVersion: 1,
                                 kind: 'negotiated',
                                 identity,
-                                apiVersion: '1.0.0',
+                                apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                                 methods: ['context'],
                             });
                         }
@@ -1726,7 +2150,7 @@ describe('plugin UI domain client transport adapter', () => {
                                 wireVersion: 1,
                                 kind: 'negotiated',
                                 identity,
-                                apiVersion: '1.0.0',
+                                apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                                 methods: ['context'],
                             });
                         }
@@ -1783,7 +2207,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context', 'executeAction'],
                         });
                     }
@@ -1806,7 +2230,7 @@ describe('plugin UI domain client transport adapter', () => {
         });
         receive?.({ wireVersion: 1, kind: 'disconnected', identity, reason: 'daemon_offline' });
 
-        await expect(action).rejects.toMatchObject({ code: 'daemon_offline' });
+        await expect(action).rejects.toMatchObject({ code: 'daemon_offline', details: { layer: 'transport', phase: 'settlement' }, retryable: false });
         await expect(api.context()).rejects.toBeInstanceOf(PluginUiHostApiClientError);
         expect(transportDisposals).toBe(1);
     });
@@ -1828,7 +2252,7 @@ describe('plugin UI domain client transport adapter', () => {
                             wireVersion: 1,
                             kind: 'negotiated',
                             identity,
-                            apiVersion: '1.0.0',
+                            apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['context', 'watchContext'],
                         });
                     }
@@ -1884,7 +2308,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context', 'watchContext'],
                     });
                 },
@@ -1939,7 +2363,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context', 'watchContext'],
                     });
                 },
@@ -1982,7 +2406,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context', 'watchContext'],
                     });
                 },
@@ -2023,7 +2447,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context', 'watchContext', 'diagnostic'],
                     });
                 },
@@ -2106,7 +2530,7 @@ describe('plugin UI domain client transport adapter', () => {
         void pending.then((value) => settlements.push(value), (error: unknown) => settlements.push(error));
         await vi.advanceTimersByTimeAsync(30_001);
         expect(settlements).toEqual([]);
-        receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['context'],  });
+        receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context'],  });
         const api = await pending;
         await expect(api.context()).resolves.toEqual(surface);
         cancellation.abort();
@@ -2161,7 +2585,7 @@ describe('plugin UI domain client transport adapter', () => {
         const error = pending.catch((cause: unknown) => cause);
         cancellation.abort();
         await expect(error).resolves.toMatchObject({ code: 'aborted' });
-        receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['context'],  });
+        receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context'],  });
         expect(disposal).toHaveBeenCalledOnce();
         expect(disconnected.mock.calls).toEqual([['aborted']]);
     });
@@ -2178,7 +2602,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['executeAction'],
                     });
                 },
@@ -2204,7 +2628,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['executeAction'],
                     });
                 },
@@ -2228,7 +2652,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) {
                     receive = listener;
                     queueMicrotask(() => listener({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context'],
                     }));
                     return { dispose: () => { transportDisposals += 1; } };
@@ -2241,7 +2665,7 @@ describe('plugin UI domain client transport adapter', () => {
                 },
             },
         });
-        expect(api.version().apiVersion).toBe('1.0.0');
+        expect(api.version().apiVersion).toBe(PLUGIN_UI_HOST_API_VERSION_V1);
         await expect(api.context()).rejects.toMatchObject({ code: 'invalid_payload' });
         expect(transportDisposals).toBe(0);
     });
@@ -2260,7 +2684,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['selectActionInput'],
                     });
                 },
@@ -2299,7 +2723,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['executeAction'],
                     });
                 },
@@ -2369,7 +2793,7 @@ describe('plugin UI domain client transport adapter', () => {
                     sent.push(message);
                     if (message.kind === 'negotiate') {
                         receive?.({
-                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['openNewSession', 'executeAction', 'applyComposer', 'confirm', 'readResource', 'openSurface'],
                         });
                     }
@@ -2406,7 +2830,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['executeAction'],
                     });
                 },
@@ -2460,7 +2884,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['executeAction', 'readClipboard'],
                     });
                 },
@@ -2488,7 +2912,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['context'],
                     });
                 },
@@ -2522,7 +2946,7 @@ describe('plugin UI domain client transport adapter', () => {
                     sent.push(message);
                     if (message.kind === 'negotiate') {
                         receive?.({
-                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['openSurface'],
                         });
                         return;
@@ -2540,6 +2964,7 @@ describe('plugin UI domain client transport adapter', () => {
         await api.openSurface('detail', { itemId: 'item-7' }, {
             subPath: 'nested/detail',
             instanceKey: 'detail-7',
+            presentation: 'window',
         });
         expect(sent.at(-1)).toMatchObject({
             kind: 'request',
@@ -2549,6 +2974,7 @@ describe('plugin UI domain client transport adapter', () => {
                 input: { itemId: 'item-7' },
                 subPath: 'nested/detail',
                 instanceKey: 'detail-7',
+                presentation: 'window',
             },
         });
 
@@ -2587,7 +3013,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['openSurface'],
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['openSurface'],
                     });
                     if (message.kind === 'request') receive?.({
                         wireVersion: 1, kind: 'result', identity, requestId: message.requestId, method: message.method, result: null,
@@ -2606,6 +3032,9 @@ describe('plugin UI domain client transport adapter', () => {
     it('opens Connected Accounts through semantic service identity without exposing a host route', async () => {
         const sent: PluginUiHostApiWireEnvelopeV1[] = [];
         let receive: ((message: unknown) => void) | undefined;
+        let result: unknown = { kind: 'selected', account: {
+            service: { pluginId: 'happier.scm.github', localId: 'github-account' }, accountId: 'github:work',
+        } };
         const api = await createPluginUiHostApiClientFromTransport({
             authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
             identity,
@@ -2615,7 +3044,7 @@ describe('plugin UI domain client transport adapter', () => {
                     sent.push(message);
                     if (message.kind === 'negotiate') {
                         receive?.({
-                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['openConnectedAccounts'],
                         });
                         return;
@@ -2623,17 +3052,17 @@ describe('plugin UI domain client transport adapter', () => {
                     if (message.kind === 'request') {
                         receive?.({
                             wireVersion: 1, kind: 'result', identity,
-                            requestId: message.requestId, method: message.method, result: null,
+                            requestId: message.requestId, method: message.method, result,
                         });
                     }
                 },
             },
         });
 
-        await api.openConnectedAccounts({
+        await expect(api.openConnectedAccounts({
             service: { pluginId: 'happier.scm.github', localId: 'github-account' },
             accountId: 'github:work',
-        });
+        })).resolves.toEqual(result);
         expect(sent.at(-1)).toMatchObject({
             kind: 'request',
             method: 'openConnectedAccounts',
@@ -2646,6 +3075,20 @@ describe('plugin UI domain client transport adapter', () => {
 
         await expect(api.openConnectedAccounts({ accountId: 'unqualified' } as never))
             .rejects.toMatchObject({ code: 'invalid_payload' });
+        result = { kind: 'dismissed' };
+        await expect(api.openConnectedAccounts()).resolves.toEqual(result);
+        result = { kind: 'connected', account: { service: { pluginId: 'happier.scm.github', localId: 'github-account' }, accountId: 'github:new' } };
+        await expect(api.openConnectedAccounts()).resolves.toEqual(result);
+        result = { kind: 'selected', account: { service: { pluginId: 'happier.scm.github', localId: 'github-account' }, accountId: 'github:work', token: 'forbidden' } };
+        await expect(api.openConnectedAccounts()).rejects.toMatchObject({ code: 'invalid_payload' });
+        result = { kind: 'selected', account: { service: { pluginId: 'happier.scm.github', localId: 'github-account', token: 'forbidden' }, accountId: 'github:work' } };
+        await expect(api.openConnectedAccounts()).rejects.toMatchObject({ code: 'invalid_payload' });
+        result = { kind: 'dismissed', token: 'forbidden' };
+        await expect(api.openConnectedAccounts()).rejects.toMatchObject({ code: 'invalid_payload' });
+        result = null;
+        await expect(api.openConnectedAccounts()).resolves.toBeUndefined();
+        result = undefined;
+        await expect(api.openConnectedAccounts()).resolves.toBeUndefined();
     });
 
     it('replaces the page location through the host and renders the location the host settled on', async () => {
@@ -2660,7 +3103,7 @@ describe('plugin UI domain client transport adapter', () => {
                     sent.push(message);
                     if (message.kind === 'negotiate') {
                         receive?.({
-                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['replacePageLocation'],
                         });
                         return;
@@ -2710,7 +3153,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     if (message.kind === 'negotiate') {
                         receive?.({
-                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                             methods: ['replacePageLocation'],
                         });
                         return;
@@ -2737,7 +3180,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: [],
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: [],
                     });
                 },
             },
@@ -2770,8 +3213,8 @@ describe('plugin UI domain client transport adapter', () => {
             transport: {
                 subscribe(listener) {
                     queueMicrotask(() => {
-                        listener({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['context'],  });
-                        listener({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0', methods: ['context'],  });
+                        listener({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context'],  });
+                        listener({ wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context'],  });
                     });
                     return { dispose: () => undefined };
                 },
@@ -2794,7 +3237,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['statOpenableContent', 'readOpenableContent'],
                     });
                 },
@@ -2856,7 +3299,7 @@ describe('plugin UI domain client transport adapter', () => {
                 subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
                 send(message) {
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['readResource'],
                     });
                 },
@@ -2870,7 +3313,7 @@ describe('plugin UI domain client transport adapter', () => {
         await expect(resource).rejects.toMatchObject({ code: 'invalid_payload' });
     });
 
-    it('retains only an exact resource-watch admission digest from the host acknowledgement', async () => {
+    it('retains content and digest only from the exact resource-watch acknowledgement', async () => {
         let receive: ((message: unknown) => void) | undefined;
         let requestNumber = 0;
         let subscriptionNumber = 0;
@@ -2888,7 +3331,7 @@ describe('plugin UI domain client transport adapter', () => {
                         wireVersion: 1,
                         kind: 'negotiated',
                         identity,
-                        apiVersion: '1.0.0',
+                        apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['watchResource'],
                     });
                 },
@@ -2916,13 +3359,27 @@ describe('plugin UI domain client transport adapter', () => {
 
         const digest = `sha256:${'a'.repeat(64)}`;
         const admitted = await establish((subscriptionId) => ({ subscriptionId, digest }));
-        expect(admitted).toMatchObject({ admittedDigest: digest });
+        expect(admitted).toMatchObject({ admittedDigest: digest, subscriptionId: 'resource-watch-subscription-1' });
 
         // A host result is only a baseline for the subscription it actually
         // admitted. Keeping either of these would let an unrelated/malformed
         // acknowledgement suppress the Resource store's required resync.
         const mismatched = await establish(() => ({ subscriptionId: 'another-watch', digest }));
         expect(mismatched).not.toHaveProperty('admittedDigest');
+        const contentDigest = 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a';
+        const initialContent = { contentType: 'application/json', digest: contentDigest, bytesBase64: 'e30=' };
+        const snapshot = await establish((subscriptionId) => ({ subscriptionId, digest: contentDigest, initialContent }));
+        expect(snapshot).toMatchObject({
+            admittedDigest: contentDigest,
+            initialSnapshot: { contentType: 'application/json', digest: contentDigest, bytes: Uint8Array.of(123, 125) },
+        });
+        expect(admitted).not.toHaveProperty('initialSnapshot');
+        const corrupt = await establish((subscriptionId) => ({
+            subscriptionId, digest: contentDigest, initialContent: { ...initialContent, bytesBase64: 'ZXJyb3I=' },
+        }));
+        expect(corrupt).not.toHaveProperty('initialSnapshot');
+        snapshot.dispose();
+        corrupt.dispose();
         const malformed = await establish((subscriptionId) => ({ subscriptionId, digest: 'not-a-digest' }));
         expect(malformed).not.toHaveProperty('admittedDigest');
 
@@ -2947,7 +3404,7 @@ describe('plugin UI domain client transport adapter', () => {
                     // This mount installed `readResource` only, which is what
                     // makes the `unsupported_method` control below decisive.
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['readResource'],
                     });
                 },
@@ -2985,7 +3442,7 @@ describe('plugin UI domain client transport adapter', () => {
                 send(message) {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
-                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: '1.0.0',
+                        wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
                         methods: ['watchContext'],
                     });
                 },
@@ -2994,5 +3451,76 @@ describe('plugin UI domain client transport adapter', () => {
         void api.watchContext(() => undefined).catch(() => undefined);
         await expect(api.watchContext(() => undefined)).rejects.toMatchObject({ code: 'duplicate_subscription_id' });
         expect(sent.filter((message) => message.kind === 'subscribe')).toHaveLength(1);
+    });
+});
+
+describe('finite Resource pages delivery', () => {
+    it('decodes ordered watch pages without rereading and keeps the subscription alive until disposal', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity,
+            createRequestId: () => `pages-request-${sent.length}`,
+            createSubscriptionId: () => 'pages-subscription',
+            transport: {
+                subscribe(listener) { receive = listener; return { dispose() {} }; },
+                send(message) {
+                    sent.push(message);
+                    if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                        apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['watchResource'] });
+                    if (message.kind === 'subscribe') receive?.({ wireVersion: 1, kind: 'result', identity,
+                        requestId: message.requestId, method: message.method, result: { subscriptionId: message.subscriptionId } });
+                },
+            },
+        });
+        const events: unknown[] = [];
+        const watch = await api.watchResource('runtime-output', event => events.push(event));
+        const content = (bytesBase64: string, digit: string) => ({ contentType: 'text/plain', bytesBase64,
+            digest: `sha256:${digit.repeat(64)}` });
+        const deliver = (event: unknown) => receive?.({ wireVersion: 1, identity, kind: 'subscription',
+            subscriptionId: 'pages-subscription', event });
+        deliver({ version: 1, subscriptionId: 'pages-subscription', kind: 'pages',
+            pages: [content('Zmlyc3Q=', 'a'), content('c2Vjb25k', 'b')] });
+        deliver({ version: 1, subscriptionId: 'pages-subscription', kind: 'pages', pages: [content('dGhpcmQ=', 'c')] });
+        expect(events).toEqual([
+            { version: 1, subscriptionId: 'pages-subscription', kind: 'pages', pages: [
+                { contentType: 'text/plain', digest: `sha256:${'a'.repeat(64)}`, bytes: new TextEncoder().encode('first') },
+                { contentType: 'text/plain', digest: `sha256:${'b'.repeat(64)}`, bytes: new TextEncoder().encode('second') },
+            ] },
+            { version: 1, subscriptionId: 'pages-subscription', kind: 'pages', pages: [
+                { contentType: 'text/plain', digest: `sha256:${'c'.repeat(64)}`, bytes: new TextEncoder().encode('third') },
+            ] },
+        ]);
+        expect(sent.filter(message => message.kind === 'request')).toEqual([]);
+        await watch.dispose();
+        expect(sent.at(-1)).toMatchObject({ kind: 'disposeHostResource', subscriptionId: 'pages-subscription' });
+    });
+});
+
+
+describe('selected Resource input', () => {
+    it('carries the same selected operand through watch admission and snapshot read', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                sent.push(message);
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['watchResource', 'readResource'] });
+                if (message.kind === 'subscribe') receive?.({ wireVersion: 1, kind: 'result', identity,
+                    requestId: message.requestId, method: message.method, result: { subscriptionId: message.subscriptionId } });
+                if (message.kind === 'request') receive?.({ wireVersion: 1, kind: 'result', identity,
+                    requestId: message.requestId, method: message.method, result: { contentType: 'application/json',
+                        digest: `sha256:${'a'.repeat(64)}`, bytesBase64: 'e30=' } });
+            },
+        } });
+        const input = { operation: 'describe', target: { kind: 'manual', id: 'selected' } };
+        const watch = await api.watchResource('connection', () => {}, { input });
+        await api.readResource('connection', { input });
+        expect(sent.filter(message => message.kind === 'subscribe' || message.kind === 'request')
+            .map(message => message.payload)).toEqual([
+                { resource: 'connection', input }, { resource: 'connection', input },
+            ]);
+        watch.dispose();
     });
 });

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
-import { PluginContributesV2Schema, type VoiceRealtimeJsonValue } from '@happier-dev/protocol';
+import { PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type {
   BundledRetiringDirectMediaTranscriptDrain,
   BundledRealtimeProviderRuntimeHost,
@@ -273,10 +275,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       expect(runtimeBinding).toBeDefined();
 
       callbacks.get(2)!.onControl({ id: 'b-final', item: 'b-final', text: 'replacement B is still live' });
-      const textTurn = adapter.sendTextTurn!({
-        controlSessionId, conversationSessionId: controlSessionId, text: 'continue on B',
-        localId: 'replacement-b-text', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {},
-      });
+      const textTurn = adapter.prepareTextTurn!({ controlSessionId, conversationSessionId: controlSessionId, text: 'continue on B' })({ localId: 'replacement-b-text', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
       await Promise.race([replacementTextSent.promise, textTurn]);
       expect(providerControls).toContainEqual({
         attemptId: 2, event: { type: 'input_text', text: 'continue on B' },
@@ -410,10 +409,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
       expect(browser.micSession.setMuted).not.toHaveBeenCalled();
       expect(browser.captures).toEqual([]);
-      await expect(adapter.sendTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'unsupported typed turn', localId: 'provider-managed-unsupported',
-        deliveryCommand: 'interrupt_and_send', onAccepted: async () => {},
-      })).rejects.toThrow('voice_text_turn_unsupported');
+      await expect(adapter.prepareTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'unsupported typed turn' })({ localId: 'provider-managed-unsupported', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} })).rejects.toThrow('voice_text_turn_unsupported');
       expect(controls).toEqual([]);
       const coordinator = getSharedVoiceAudioSessionCoordinator();
       if (!coordinator) throw new Error('Expected the real native audio coordinator');
@@ -582,7 +578,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       presentHostedLeaseNotice: vi.fn(),
       presentAttemptDiagnostic: vi.fn(),
       clearAttemptStatus: vi.fn(),
-      createToolBarrier: vi.fn(() => ({ run: vi.fn(async () => ({ status: 'submitted' as const })), detach: vi.fn(), cancel: vi.fn(), dispose: vi.fn() })),
+      createToolBarrier: vi.fn(() => ({ run: vi.fn(async () => ({ status: 'submitted' as const, results: [] })), cancel: vi.fn(() => false), dispose: vi.fn() })),
       voiceHooks: { onStarted: vi.fn(() => ''), onStopped: vi.fn() },
       createMachineError: vi.fn((input) => ({
         ...input, phase: 'runtime' as const, retryPolicy: 'user_action' as const,
@@ -596,7 +592,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
         id: 'realtime_sdk',
         turnControls: {
           cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false,
-          stopSession: false, resumption: 'none', replay: 'none', exactMessage: true,
+          stopSession: false, resumption: 'none', exactMessage: true,
         },
         prepare: vi.fn(async () => ({ kind: 'declined' as const, code: 'unused' })),
         decodeControl: vi.fn(() => []),
@@ -618,14 +614,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       sourceId: 'realtime_sdk:voice-global',
     });
     expect(providerManagedInputWriter.close).not.toHaveBeenCalled();
-    await expect(runtime.adapter.sendTextTurn?.({
-      controlSessionId: 'voice-global',
-      conversationSessionId: 'voice-global',
-      text: 'unsupported typed turn',
-      localId: 'voice-local-unsupported',
-      deliveryCommand: 'interrupt_and_send',
-      onAccepted: async () => {},
-    })).rejects.toThrow('voice_text_turn_unsupported');
+    await expect(runtime.adapter.prepareTextTurn?.({ controlSessionId: 'voice-global', conversationSessionId: 'voice-global', text: 'unsupported typed turn' })({ localId: 'voice-local-unsupported', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} })).rejects.toThrow('voice_text_turn_unsupported');
 
     await expect(runtime.adapter.resolveConversationBinding?.({
       controlSessionId: 'codex-session',
@@ -880,14 +869,14 @@ describe('createBundledRealtimeProviderRuntime', () => {
     const declaration = PluginContributesV2Schema.parse({ voiceProviders: [{
       id: localId, title: 'Public media factory SDK', kind: 'conversation', platforms: ['web'],
       roles: ['conversation_stt', 'conversation_tts', 'realtime_conversation'],
-      capabilities: { turn: { cancelResponse: false, bargeIn: false, resumption: 'resume' } },
+      capabilities: { turn: { cancelResponse: false, bargeIn: false, } },
       client: { artifactId: 'media-factory-client', exportName: 'activate' },
     }] }).voiceProviders[0]!;
     if (declaration.kind !== 'conversation') throw new Error('Expected conversation declaration');
     const preflightDeclarations = (['client_two_stage', 'provider_immediate'] as const).map(interruptionPolicy => {
       const parsed = PluginContributesV2Schema.parse({ voiceProviders: [{ ...declaration,
         id: interruptionPolicy.replaceAll('_', '-'), roles: [...declaration.roles, 'turn_control'],
-        capabilities: { turn: { cancelResponse: true, bargeIn: true, resumption: 'resume', interruptionPolicy } },
+        capabilities: { turn: { cancelResponse: true, bargeIn: true, interruptionPolicy } },
       }] }).voiceProviders[0]!;
       if (parsed.kind !== 'conversation') throw new Error('Expected conversation policy declaration');
       return parsed;
@@ -1028,6 +1017,27 @@ describe('createBundledRealtimeProviderRuntime', () => {
       await waitForTestEvent(subscribeControlSends, () => sentControls.length, count => count > 0);
       expect(sentControls).toEqual([{ kind: 'context', text: 'later context' }]);
       sentControls.length = 0;
+      const contextChannel = adapter.resolveContextChannel?.(storage.getState().settings);
+      if (!contextChannel) throw new Error('Expected the connected public provider context channel');
+      expect(contextChannel.hostAuthoredContext).toBe('session_context');
+      const hiddenBriefContext = 'INBOX BRIEF\n{"items":[{"summary":"A session needs attention"}]}';
+      contextChannel.sendTextMessage('Brief me', hiddenBriefContext);
+      await waitForTestEvent(subscribeControlSends, () => sentControls,
+        events => events.some(event => isControlRecord(event) && event.kind === 'response'));
+      expect(sentControls).toEqual([
+        { kind: 'context', text: hiddenBriefContext },
+        { kind: 'input_text', text: 'Brief me' },
+        { kind: 'response' },
+      ]);
+      sentControls.length = 0;
+      contextChannel.sendTextMessage('An ordinary typed message');
+      await waitForTestEvent(subscribeControlSends, () => sentControls,
+        events => events.some(event => isControlRecord(event) && event.kind === 'response'));
+      expect(sentControls).toEqual([
+        { kind: 'input_text', text: 'An ordinary typed message' },
+        { kind: 'response' },
+      ]);
+      sentControls.length = 0;
       const acknowledgeTranscript = environment.transcriptRequest.getMockImplementation();
       if (!acknowledgeTranscript) throw new Error('Expected the canonical transcript HTTP boundary');
       environment.transcriptRequest.mockImplementation(async (input, init) => {
@@ -1039,25 +1049,19 @@ describe('createBundledRealtimeProviderRuntime', () => {
       sdkCallbacks.at(-1)!.onControl({ type: 'final', id: 'before-typed-final', item: 'before-typed-final', text: 'Settled before typed acceptance' });
       await previousTranscriptStarted.promise;
       let firstAccepted = false;
-      const firstTurn = adapter.sendTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'first overlapping turn', localId: 'public-first-turn', deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => {
+      const firstTurn = adapter.prepareTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'first overlapping turn' })({ localId: 'public-first-turn', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {
           firstAccepted = true;
           acceptanceStarted.resolve();
           await releaseAcceptance.promise;
           sentControls.push({ kind: 'pending_settled', localId: 'public-first-turn' });
-        },
-      });
+        } });
       await waitForTestEvent(subscribeControlSends, () => sentControls.length, count => count > 0);
       expect(sentControls).toEqual([{ kind: 'input_text', text: 'first overlapping turn' }]);
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       expect(firstAccepted).toBe(false);
       releasePreviousTranscript.resolve();
       await acceptanceStarted.promise;
-      const secondTurn = adapter.sendTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'second overlapping turn', localId: 'public-second-turn', deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => { sentControls.push({ kind: 'pending_settled', localId: 'public-second-turn' }); },
-      });
+      const secondTurn = adapter.prepareTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'second overlapping turn' })({ localId: 'public-second-turn', deliveryCommand: 'interrupt_and_send', onAccepted: async () => { sentControls.push({ kind: 'pending_settled', localId: 'public-second-turn' }); } });
       await Promise.resolve();
       expect(sentControls).toEqual([{ kind: 'input_text', text: 'first overlapping turn' }]);
       releaseAcceptance.resolve();
@@ -1078,14 +1082,9 @@ describe('createBundledRealtimeProviderRuntime', () => {
         stoppedAcceptanceStarted.resolve();
         await releaseStoppedAcceptance.promise;
       });
-      const admittedTurn = adapter.sendTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'accepted before Stop', localId: 'public-admitted-stop', deliveryCommand: 'interrupt_and_send', onAccepted: acceptedBeforeStop,
-      });
+      const admittedTurn = adapter.prepareTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'accepted before Stop' })({ localId: 'public-admitted-stop', deliveryCommand: 'interrupt_and_send', onAccepted: acceptedBeforeStop });
       await stoppedAcceptanceStarted.promise;
-      const queuedTurn = adapter.sendTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'must not revive after Stop', localId: 'public-queued-stop', deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => { sentControls.push({ kind: 'stale_pending_settled' }); },
-      });
+      const queuedTurn = adapter.prepareTextTurn!({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'must not revive after Stop' })({ localId: 'public-queued-stop', deliveryCommand: 'interrupt_and_send', onAccepted: async () => { sentControls.push({ kind: 'stale_pending_settled' }); } });
       // Attach rejection observation before Stop aborts the queued delivery.
       let queuedSettled = false;
       void queuedTurn.catch(() => { queuedSettled = true; });
@@ -1098,9 +1097,12 @@ describe('createBundledRealtimeProviderRuntime', () => {
       expect(acceptedBeforeStop).toHaveBeenCalledOnce();
       expect(sentControls).toEqual([{ kind: 'input_text', text: 'accepted before Stop' }]);
       const closeCount = closedConnections.length;
+      const constructionCount = constructionInputs.length;
       failConstruction = true;
-      await expect(adapter.start({ sessionId: controlSessionId, requestedTargetSessionAddress: null }))
-        .rejects.toMatchObject({ code: 'provider_connection_creation_failed' });
+      const constructionError = await adapter.start({ sessionId: controlSessionId, requestedTargetSessionAddress: null })
+        .then(() => null, (error: unknown) => error);
+      expect(constructionError).toMatchObject({ code: 'provider_connection_creation_failed' });
+      expect(constructionInputs).toHaveLength(constructionCount + 1);
       expect(closedConnections.slice(closeCount)).toEqual([
         { code: 'error', detail: 'voice_connection_creation_failed' },
       ]);
@@ -1264,21 +1266,17 @@ describe('createBundledRealtimeProviderRuntime', () => {
     try {
       await scope.commit();
       const adapter = getExternalVoiceProviderRegistration(providerId)?.adapter;
-      if (!adapter?.sendTextTurn) throw new Error('Expected the registered typed-delivery owner');
+      if (!adapter?.prepareTextTurn) throw new Error('Expected the registered typed-delivery owner');
       registerVoiceAdapters([adapter]);
       await environment.configureVoice({ ...environment.persistedAccountSettings.voice, providerId,
         providers: { [providerId]: { schemaVersion: 1, config: {} } } });
       const controlSessionId = hostLease.host.globalVoiceSessionId;
       await adapter.start({ sessionId: controlSessionId, requestedTargetSessionAddress: null, initialContext: '' });
-      await adapter.sendTextTurn({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'supported input', localId: 'typed-supported', deliveryCommand: 'interrupt_and_send',
-        onAccepted: async () => { controls.push({ kind: 'pending_settled' }); } });
+      await adapter.prepareTextTurn({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'supported input' })({ localId: 'typed-supported', deliveryCommand: 'interrupt_and_send', onAccepted: async () => { controls.push({ kind: 'pending_settled' }); } });
       expect(controls).toEqual([{ kind: 'input_text', text: 'supported input' }, { kind: 'pending_settled' }, { kind: 'response' }]);
       const accepted = vi.fn(async () => {});
       rejectNativeSend = true;
-      await expect(adapter.sendTextTurn({ controlSessionId, conversationSessionId: environment.historySessionId,
-        text: 'must not be accepted', localId: 'typed-rejected', deliveryCommand: 'interrupt_and_send', onAccepted: accepted,
-      })).rejects.toMatchObject({ message: 'voice_service_unavailable' });
+      await expect(adapter.prepareTextTurn({ controlSessionId, conversationSessionId: environment.historySessionId, text: 'must not be accepted' })({ localId: 'typed-rejected', deliveryCommand: 'interrupt_and_send', onAccepted: accepted })).rejects.toMatchObject({ message: 'voice_service_unavailable' });
       expect(accepted).not.toHaveBeenCalled();
       expect(controls).toHaveLength(3);
     } finally { await scope.unwind(); hostLease.revoke(); await environment.dispose(); }
@@ -1482,7 +1480,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       clearAttemptStatus: vi.fn(),
       createToolBarrier: vi.fn((input: Parameters<BundledRealtimeProviderRuntimeHost['createToolBarrier']>[0]) => {
         barrierInput = input;
-        return { run: vi.fn(async () => ({ status: 'submitted' as const })), detach: vi.fn(), cancel: vi.fn(), dispose: vi.fn() };
+        return { run: vi.fn(async () => ({ status: 'submitted' as const, results: [] })), cancel: vi.fn(() => false), dispose: vi.fn() };
       }),
       voiceHooks: currentUiVoiceHooks,
       createMachineError: vi.fn((input) => ({
@@ -1504,14 +1502,12 @@ describe('createBundledRealtimeProviderRuntime', () => {
       execution: { kind: 'direct_media' },
       protocol: {
         id: 'realtime_example',
-        toolEffectCalls: 'stable_ids' as const,
         turnControls: {
           cancelResponse: 'immediate' as const,
           truncatePlayback: 'unsupported' as const,
           clearInput: true,
           stopSession: true,
           resumption: 'none' as const,
-          replay: 'none' as const,
           exactMessage: true,
         },
         prepare, decodeControl: vi.fn(), encodeTurnControl: vi.fn(),
@@ -2105,10 +2101,9 @@ describe('createBundledRealtimeProviderRuntime', () => {
     }>).createToolBarrier;
     createToolBarrier({ controlSessionId: 'session-1', attemptId: 3 });
     const barrier = barrierInput!;
-    expect(barrier).toMatchObject({ effectCalls: 'stable_ids' });
     const signal = new AbortController().signal;
     await barrier.submitResults('response-1', [], signal);
-    await barrier.continueResponse('response-1', signal);
+    await barrier.continueResponse('response-1', signal, 'synthetic');
     expect(sentEvents).toEqual([
       { type: 'tool.output' },
       'playback-drained',
@@ -2116,14 +2111,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
     ]);
 
     sentEvents.length = 0;
-    await expect(runtime.adapter.sendTextTurn!({
-      controlSessionId: 'session-1',
-      conversationSessionId: 'session-1',
-      text: 'stale carrier text',
-      localId: 'voice-local-stale',
-      deliveryCommand: 'interrupt_and_send',
-      onAccepted: async () => {},
-    })).rejects.toMatchObject({
+    await expect(runtime.adapter.prepareTextTurn!({ controlSessionId: 'session-1', conversationSessionId: 'session-1', text: 'stale carrier text' })({ localId: 'voice-local-stale', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} })).rejects.toMatchObject({
       message: 'voice_transcript_carrier_changed',
       code: 'VOICE_TEXT_TURN_REJECTED_BEFORE_EFFECT',
       pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
@@ -2388,7 +2376,8 @@ describe('createBundledRealtimeProviderRuntime', () => {
     }
   });
 
-  it('names real persistence, carrier and retired-owner transcript refusals without disclosing authoritative words', async () => {
+  it.each([429, 503])('retains the carrier rebind cause %i while naming real transcript refusals without authoritative words', async (status) => {
+    const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private carrier response'), { status }), 'voice.transcript.rebind');
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const hostLease = createBundledConversationRuntimeHostLease();
     const pluginId = 'conformance.voice.transcript-refusal';
@@ -2480,7 +2469,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       if (attemptId === null) throw new Error('Expected the real owned attempt identity');
       storage.getState().deleteSession(globalCarrier, target.serverId);
       environment.sessionHttp.replaceSession(globalCarrier);
-      environment.historySessionPost = async () => new Response('{}', { status: 503 });
+      environment.historySessionPost = async () => { throw Object.assign(new TypeError('private carrier response'), { failureCause }); };
       log.clear();
       observation.sdk!.onControl({ id: 'global-rebind-refused-one' });
       await waitForTestEvent(notify => log.onChange(notify), () => transcriptDrops().length, count => count === 1);
@@ -2489,6 +2478,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       await new Promise<void>(resolve => setTimeout(resolve, 0));
       expect(transcriptDrops()).toHaveLength(1);
       expect(transcriptDrops()[0]).toContain('transcript_carrier_rebind_failed');
+      expect(JSON.parse(transcriptDrops()[0]!.slice(transcriptDrops()[0]!.indexOf('{')))).toMatchObject({ failureCause });
       expect(transcriptDrops()[0]).not.toContain(privateWords);
       expect(readStoredSessionMessages(storage.getState(), globalCarrier)).toEqual([]);
       await adapter.stop({ sessionId: controlSessionId });
@@ -2502,8 +2492,8 @@ describe('createBundledRealtimeProviderRuntime', () => {
       expect(transcriptDrops()[0]).not.toContain(privateWords);
 
       environment.historySessionPost = async init => environment.sessionHttp.createSessionFromPost('refusal-generation-carrier', init);
-      // The genuine 503 above revoked verified Home transport. Recover through
-      // its real readiness owner before asking a new Voice attempt to connect.
+      // Recover verified Home transport through its real readiness owner before
+      // asking a new Voice attempt to connect after the failed carrier request.
       const { invalidateServerReachabilitySupervisor, peekServerReachabilityState, subscribeServerReachabilityState } =
         await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
       const home = environment.accountConnection.home;
@@ -2642,7 +2632,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       presentAttemptDiagnostic: vi.fn(),
       clearAttemptStatus: vi.fn(),
       createToolBarrier: vi.fn(() => ({
-        run: vi.fn(async () => ({ status: 'submitted' as const })), detach: vi.fn(), cancel: vi.fn(), dispose: vi.fn(),
+        run: vi.fn(async () => ({ status: 'submitted' as const, results: [] })), cancel: vi.fn(() => false), dispose: vi.fn(),
       })),
       voiceHooks: { onStarted: vi.fn(() => ''), onStopped },
       createMachineError: vi.fn((input) => ({
@@ -2662,7 +2652,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
         turnControls: {
           cancelResponse: 'immediate' as const, truncatePlayback: 'unsupported' as const,
           clearInput: true, stopSession: true, resumption: 'none' as const,
-          replay: 'none' as const, exactMessage: true,
+          exactMessage: true,
         },
         prepare: vi.fn(), decodeControl: vi.fn(), encodeTurnControl: vi.fn(),
       },

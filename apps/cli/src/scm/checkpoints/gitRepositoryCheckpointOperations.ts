@@ -1,4 +1,8 @@
+import { resolveGitIndexPath } from '@happier-dev/cli-common/scm/gitTemporaryIndex';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { resolveRepositoryCheckpointAvailability } from './availability';
+import { runWithScmCommandOperation } from '../commandOperation';
+import type { ScmExecResult } from '../runtime';
 import {
     buildRepositoryCheckpointRef,
 } from './refs';
@@ -13,8 +17,18 @@ import type {
 import {
     classifyGitCheckpointCommandFailure,
     createGitCheckpointTemporaryIndex,
+    GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS,
     runGitCheckpointCommand,
+    type GitCheckpointTemporaryIndex,
 } from './gitCheckpointCommands';
+import {
+    hasIgnoreOrAttributeRuleChangeBetweenTrees,
+    isTempIndexStatUnchanged,
+    persistCheckpointIndexCacheBestEffort,
+    readTempIndexStatIdentity,
+    tryPublishLooseCheckpointCommitAndRef,
+    trySeedTemporaryIndexFromCheckpointCache,
+} from './gitCheckpointIndexCache';
 
 export { diffGitRepositoryCheckpoints } from './gitRepositoryCheckpointDiff';
 
@@ -83,6 +97,10 @@ function buildCheckpointCommitMessage(input: RepositoryCheckpointCaptureRequest)
 export async function captureGitRepositoryCheckpoint(
     input: RepositoryCheckpointCaptureRequest,
 ): Promise<RepositoryCheckpointCaptureResult> {
+    return runWithScmCommandOperation(input.context.signal, () => captureCheckpoint(input));
+}
+
+async function captureCheckpoint(input: RepositoryCheckpointCaptureRequest): Promise<RepositoryCheckpointCaptureResult> {
     const checkpointRefError = validateCheckpointRef(input);
     if (checkpointRefError) return captureFailure(checkpointRefError);
 
@@ -97,52 +115,195 @@ export async function captureGitRepositoryCheckpoint(
         };
     }
 
-    const temporaryIndex = await createGitCheckpointTemporaryIndex({ cwd: availability.repoRoot });
-    if (!temporaryIndex.success) {
-        return {
-            success: false,
-            kind: 'unavailable',
-            reason: temporaryIndex.reason,
-            error: temporaryIndex.error,
-            receipts: [],
-        };
+    let sourceIndexPath = input.context.checkpointGitPaths?.index;
+    if (!sourceIndexPath) {
+        const resolved = await resolveGitIndexPath({
+            cwd: availability.repoRoot,
+            runGit: runGitCheckpointCommand,
+            fromCommandPath: currentWorkspaceSource().commandPaths?.fromCommandPath,
+        });
+        if (!resolved.success) {
+            const failure = resolved.commandResult
+                ? classifyGitCheckpointCommandFailure(resolved.commandResult, resolved.error)
+                : { reason: 'command_failed' as const, error: resolved.error };
+            return {
+                success: false,
+                kind: 'unavailable',
+                reason: failure.reason,
+                error: failure.error,
+                receipts: [],
+            };
+        }
+        sourceIndexPath = resolved.indexPath;
     }
 
+    type StagedCheckpointTree = Readonly<{
+        tempIndex: GitCheckpointTemporaryIndex;
+        treeSha: string;
+        addStartedAtMs: number;
+        cachedAnchorTreeSha: string | null;
+        indexUnchangedFromCache: boolean;
+    }>;
+
+    const stageAndWriteTree = async (allowCachedIndex: boolean): Promise<
+        | Readonly<{ success: true; staged: StagedCheckpointTree }>
+        | Readonly<{ success: false; result: RepositoryCheckpointCaptureResult }>
+    > => {
+        const cachedSeed = allowCachedIndex
+            ? await trySeedTemporaryIndexFromCheckpointCache({
+                repoRoot: availability.repoRoot,
+                sourceIndexPath,
+            })
+            : null;
+        let tempIndex: GitCheckpointTemporaryIndex;
+        if (cachedSeed) {
+            tempIndex = cachedSeed.tempIndex;
+        } else {
+            const temporaryIndex = await createGitCheckpointTemporaryIndex({
+                cwd: availability.repoRoot,
+                indexPath: sourceIndexPath,
+            });
+            if (!temporaryIndex.success) {
+                return {
+                    success: false,
+                    result: {
+                        success: false,
+                        kind: 'unavailable',
+                        reason: temporaryIndex.reason,
+                        error: temporaryIndex.error,
+                        receipts: [],
+                    },
+                };
+            }
+            tempIndex = temporaryIndex.tempIndex;
+        }
+
+        let retained = false;
+        try {
+            const preAddStat = cachedSeed
+                ? await readTempIndexStatIdentity(tempIndex.indexPath)
+                : null;
+            const addStartedAtMs = Date.now();
+            const stageAll = await runGitCheckpointCommand({
+                cwd: availability.repoRoot,
+                args: [...GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, '-c', 'core.looseCompression=1', 'add', '-A', '--', '.'],
+                env: tempIndex.env,
+            });
+            if (!stageAll.success) {
+                return { success: false, result: captureCommandFailure(stageAll, 'Failed to stage checkpoint contents') };
+            }
+
+            // If `git add` left the cache-seeded temporary index untouched (same inode,
+            // size, mtime, ctime), its tree OID is provably the verified `anchorTreeSha`.
+            let treeSha: string;
+            let indexUnchangedFromCache = false;
+            if (cachedSeed && preAddStat) {
+                const postAddStat = await readTempIndexStatIdentity(tempIndex.indexPath);
+                if (isTempIndexStatUnchanged(preAddStat, postAddStat)) {
+                    treeSha = cachedSeed.anchorTreeSha;
+                    indexUnchangedFromCache = true;
+                } else {
+                    const writeTree = await runGitCheckpointCommand({
+                        cwd: availability.repoRoot,
+                        args: [...GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, 'write-tree'],
+                        env: tempIndex.env,
+                    });
+                    if (!writeTree.success) {
+                        return { success: false, result: captureCommandFailure(writeTree, 'Failed to write checkpoint tree') };
+                    }
+                    treeSha = writeTree.stdout.trim();
+                }
+            } else {
+                const writeTree = await runGitCheckpointCommand({
+                    cwd: availability.repoRoot,
+                    args: [...GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS, 'write-tree'],
+                    env: tempIndex.env,
+                });
+                if (!writeTree.success) {
+                    return { success: false, result: captureCommandFailure(writeTree, 'Failed to write checkpoint tree') };
+                }
+                treeSha = writeTree.stdout.trim();
+            }
+            if (!treeSha) return { success: false, result: captureFailure('Failed to write checkpoint tree') };
+
+            retained = true;
+            return {
+                success: true,
+                staged: {
+                    tempIndex,
+                    treeSha,
+                    addStartedAtMs,
+                    cachedAnchorTreeSha: cachedSeed?.anchorTreeSha ?? null,
+                    indexUnchangedFromCache,
+                },
+            };
+        } finally {
+            if (!retained) await tempIndex.cleanup();
+        }
+    };
+
+    let stagedAttempt = await stageAndWriteTree(true);
+    if (!stagedAttempt.success) return stagedAttempt.result;
+
+    let staged = stagedAttempt.staged;
     try {
-        const stageAll = await runGitCheckpointCommand({
-            cwd: availability.repoRoot,
-            args: ['add', '-A', '--', '.'],
-            env: temporaryIndex.tempIndex.env,
-        });
-        if (!stageAll.success) return captureCommandFailure(stageAll, 'Failed to stage checkpoint contents');
+        if (
+            staged.cachedAnchorTreeSha !== null
+            && await hasIgnoreOrAttributeRuleChangeBetweenTrees({
+                repoRoot: availability.repoRoot,
+                previousTreeSha: staged.cachedAnchorTreeSha,
+                nextTreeSha: staged.treeSha,
+            })
+        ) {
+            await staged.tempIndex.cleanup();
+            stagedAttempt = await stageAndWriteTree(false);
+            if (!stagedAttempt.success) return stagedAttempt.result;
+            staged = stagedAttempt.staged;
+        }
 
-        const writeTree = await runGitCheckpointCommand({
-            cwd: availability.repoRoot,
-            args: ['write-tree'],
-            env: temporaryIndex.tempIndex.env,
+        const { treeSha, addStartedAtMs } = staged;
+        const commitMessage = buildCheckpointCommitMessage(input);
+        let commitSha = await tryPublishLooseCheckpointCommitAndRef({
+            sourceIndexPath,
+            treeSha,
+            message: commitMessage,
+            ref: input.checkpointRef.ref,
+            authorName: CHECKPOINT_COMMIT_AUTHOR_ENV.GIT_AUTHOR_NAME,
+            authorEmail: CHECKPOINT_COMMIT_AUTHOR_ENV.GIT_AUTHOR_EMAIL,
+            committerName: CHECKPOINT_COMMIT_AUTHOR_ENV.GIT_COMMITTER_NAME,
+            committerEmail: CHECKPOINT_COMMIT_AUTHOR_ENV.GIT_COMMITTER_EMAIL,
         });
-        if (!writeTree.success) return captureCommandFailure(writeTree, 'Failed to write checkpoint tree');
-        const treeSha = writeTree.stdout.trim();
-        if (!treeSha) return captureFailure('Failed to write checkpoint tree');
+        if (!commitSha) {
+            const commitTree = await runGitCheckpointCommand({
+                cwd: availability.repoRoot,
+                args: ['commit-tree', treeSha],
+                stdin: commitMessage,
+                env: {
+                    ...staged.tempIndex.env,
+                    ...CHECKPOINT_COMMIT_AUTHOR_ENV,
+                },
+            });
+            if (!commitTree.success) return captureCommandFailure(commitTree, 'Failed to create checkpoint commit');
+            commitSha = commitTree.stdout.trim();
+            if (!commitSha) return captureFailure('Failed to create checkpoint commit');
 
-        const commitTree = await runGitCheckpointCommand({
-            cwd: availability.repoRoot,
-            args: ['commit-tree', treeSha],
-            stdin: buildCheckpointCommitMessage(input),
-            env: {
-                ...temporaryIndex.tempIndex.env,
-                ...CHECKPOINT_COMMIT_AUTHOR_ENV,
-            },
-        });
-        if (!commitTree.success) return captureCommandFailure(commitTree, 'Failed to create checkpoint commit');
-        const commitSha = commitTree.stdout.trim();
-        if (!commitSha) return captureFailure('Failed to create checkpoint commit');
+            const updateRef = await runGitCheckpointCommand({
+                cwd: availability.repoRoot,
+                args: ['update-ref', input.checkpointRef.ref, commitSha],
+            });
+            if (!updateRef.success) return captureCommandFailure(updateRef, 'Failed to update checkpoint ref');
+        }
 
-        const updateRef = await runGitCheckpointCommand({
-            cwd: availability.repoRoot,
-            args: ['update-ref', input.checkpointRef.ref, commitSha],
+        await persistCheckpointIndexCacheBestEffort({
+            repoRoot: availability.repoRoot,
+            sourceIndexPath,
+            tempIndexPath: staged.tempIndex.indexPath,
+            addStartedAtMs,
+            anchorRef: input.checkpointRef.ref,
+            anchorCommitSha: commitSha,
+            anchorTreeSha: treeSha,
+            reuseUnchangedCacheIndex: staged.indexUnchangedFromCache,
         });
-        if (!updateRef.success) return captureCommandFailure(updateRef, 'Failed to update checkpoint ref');
 
         return {
             success: true,
@@ -169,7 +330,7 @@ export async function captureGitRepositoryCheckpoint(
             ],
         };
     } finally {
-        temporaryIndex.tempIndex.cleanup();
+        await staged.tempIndex.cleanup();
     }
 }
 
@@ -215,10 +376,12 @@ export async function aliasGitRepositoryCheckpoint(
         };
     }
 
-    const source = await runGitCheckpointCommand({
-        cwd: availability.repoRoot,
-        args: ['rev-parse', '--verify', `${input.sourceRef.ref}^{commit}`],
-    });
+    const source: ScmExecResult = input.sourceCommitSha
+        ? { success: true, stdout: input.sourceCommitSha, stderr: '', exitCode: 0 }
+        : await runGitCheckpointCommand({
+            cwd: availability.repoRoot,
+            args: ['rev-parse', '--verify', `${input.sourceRef.ref}^{commit}`],
+        });
     if (!source.success) {
         const stderr = source.stderr.trim();
         if (/\b(needed a single revision|unknown revision|not a valid object name|bad revision)\b/i.test(stderr)) {

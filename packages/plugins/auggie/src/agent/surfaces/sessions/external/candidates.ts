@@ -1,12 +1,15 @@
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
-import { isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { AuggieSourceError, decode, encode, fingerprint, readSession, record, sessionIds, type AuggieStore } from './source.js';
-import { auggieSearchText, projectAuggieTranscript } from './transcript.js';
+import { AuggieSourceError, auggieStampKey, decode, encode, fingerprint, readSessionStamp,
+  readSessionWithStamp, record, sessionIds, type AuggieFileStamp, type AuggieSession, type AuggieStore } from './source.js';
+import { auggieSearchText, extractAuggieMetadata, projectAuggieTranscript } from './transcript.js';
+
+const CONCURRENCY_LIMIT = 16;
 
 type Scan = { source: string; query: string; target: string; threads: boolean; after: string; partial: boolean;
   pending?: { id: string; revision: string; progress: ExternalSessionContentSearchPageProgress } };
+
 function parseScan(cursor: string, base: Pick<Scan, 'source' | 'query' | 'target' | 'threads'>): Scan {
   const v = decode(cursor);
   if (!v || v.source !== base.source || v.query !== base.query || v.target !== base.target || v.threads !== base.threads
@@ -27,62 +30,152 @@ function parseScan(cursor: string, base: Pick<Scan, 'source' | 'query' | 'target
   }
   return result;
 }
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, idx: number) => Promise<R>,
+  signal: AbortSignal,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < items.length) {
+      signal.throwIfAborted();
+      const idx = next++;
+      results[idx] = await fn(items[idx]!, idx);
+    }
+  }));
+  return results;
+}
+
 export async function listAuggieCandidates(store: AuggieStore, request: AgentExternalSessionsListCandidatesRequest): Promise<AgentExternalSessionsListCandidatesResult> {
   const base = { source: fingerprint(store.root), query: request.searchTerm ?? '', target: request.searchTarget ?? 'metadata', threads: request.includeThreads === true };
   const scan: Scan = request.cursor ? parseScan(request.cursor, base) : { ...base, after: '', partial: false };
-  const ids = await sessionIds(store, request.signal); const candidates: AgentExternalSessionCandidate[] = [];
-  if (scan.pending && !ids.includes(scan.pending.id)) throw new AuggieSourceError('source_invalid');
-  const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
+  const allIds = await sessionIds(store, request.signal);
+  const candidates: AgentExternalSessionCandidate[] = [];
+  if (scan.pending && !allIds.includes(scan.pending.id)) throw new AuggieSourceError('source_invalid');
+  const deadlineAtMs = request.scanDeadlineAtMs ?? request.deadlineAtMs;
+  const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs });
   let nextCursor: string | null = null;
-  for (const id of ids) {
-    if (scan.pending ? id < scan.pending.id : id <= scan.after) continue;
+
+  const remainingIds = allIds.filter(id => scan.pending ? id >= scan.pending.id : id > scan.after);
+  const lowerQuery = base.query.toLowerCase();
+  const isContent = base.target === 'content';
+
+  // Running byte-budget accumulator: O(1) per candidate instead of O(C^2) JSON.stringify
+  const baseEnvelopeBytes = Buffer.byteLength(
+    JSON.stringify({ ok: true, value: { candidates: [], nextCursor: '', contentCoverage: 'partial' } }),
+    'utf8',
+  );
+  let candidatesPayloadBytes = 0;
+
+  type ReadOutcome =
+    | { kind: 'ok'; session: AuggieSession; stamp: AuggieFileStamp }
+    | { kind: 'unsupported' };
+
+  const batchLimit = isContent && deadlineAtMs !== undefined ? 1 : CONCURRENCY_LIMIT;
+
+  for (let batchStart = 0; batchStart < remainingIds.length; batchStart += batchLimit) {
     request.signal.throwIfAborted();
-    let session;
-    try { session = await readSession(store, id, request.signal); }
-    catch (error) {
-      if (!(error instanceof AuggieSourceError && error.code === 'unsupported')) throw error;
-      scan.partial = true; scan.after = id; delete scan.pending; continue;
-    }
-    if (session.parentId && !base.threads) { scan.after = id; delete scan.pending; continue; }
-    const projection = projectAuggieTranscript(session, request.signal);
-    let candidate: AgentExternalSessionCandidate = { remoteSessionId: id, createdAtMs: session.createdAtMs, updatedAtMs: session.updatedAtMs,
-      messageCount: projection.items.length, ...(session.title ? { title: session.title } : {}), ...(projection.cwd ? { cwd: projection.cwd } : {}),
-      ...(session.parentId ? { thread: { kind: 'subagent', parentRemoteSessionId: session.parentId } } : {}) };
-    if (base.target === 'content') {
-      const revision = fingerprint(session);
-      if (scan.pending && (scan.pending.id !== id || scan.pending.revision !== revision)) throw new AuggieSourceError('source_invalid');
-      const progress = scan.pending?.progress ?? { complete: false, itemCount: 0, match: null };
-      scan.pending = { id, revision, progress };
+    const batchIds = remainingIds.slice(batchStart, batchStart + batchLimit);
+    const loaded = await mapBounded<string, ReadOutcome>(batchIds, batchLimit, async id => {
       try {
-        const result = await searchExternalSessionContent({ query: base.query, control, pageProgress: progress,
-          decode: async (match, cursor) => {
-            const end = cursor === undefined ? projection.items.length : Number(cursor);
-            if (!Number.isSafeInteger(end) || end < 0 || end > projection.items.length) throw new AuggieSourceError('source_invalid');
-            const item = projection.items[end - 1];
-            if (!item) return { records: [], partial: false };
-            const body = projection.unsupportedIds.has(item.id) ? null : auggieSearchText(item); const snippet = body === null ? null : match(body);
-            return { records: [{ id: item.id, ...(snippet !== null ? { snippet } : {}) }], partial: false,
-              nextCursor: end > 1 ? String(end - 1) : null };
-          } });
-        if (fingerprint(await readSession(store, id, request.signal)) !== revision) throw new AuggieSourceError('source_invalid');
-        scan.partial ||= result.partial || projection.partial;
-        if (!result.match) { scan.after = id; delete scan.pending; continue; }
-        candidate = { ...candidate, match: result.match };
+        const { session, stamp } = await readSessionWithStamp(store, id, request.signal);
+        return { kind: 'ok', session, stamp };
       } catch (error) {
-        if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
-        nextCursor = encode(scan); break;
+        if (error instanceof AuggieSourceError && error.code === 'unsupported') return { kind: 'unsupported' };
+        throw error;
       }
-    } else if (base.query && !`${session.title ?? ''}\n${projection.cwd ?? ''}\n${id}`.toLowerCase().includes(base.query.toLowerCase())) {
-      scan.after = id; delete scan.pending; continue;
+    }, request.signal);
+
+    let stopped = false;
+    for (let i = 0; i < batchIds.length; i += 1) {
+      const id = batchIds[i]!;
+      const outcome = loaded[i]!;
+      const globalIdx = batchStart + i;
+      if (outcome.kind === 'unsupported') {
+        scan.partial = true; scan.after = id; delete scan.pending;
+        continue;
+      }
+      const { session, stamp } = outcome;
+      if (session.parentId && !base.threads) { scan.after = id; delete scan.pending; continue; }
+
+      let candidate: AgentExternalSessionCandidate;
+      if (isContent) {
+        const projection = projectAuggieTranscript(session, request.signal);
+        candidate = {
+          remoteSessionId: id, createdAtMs: session.createdAtMs, updatedAtMs: session.updatedAtMs,
+          messageCount: projection.items.length, ...(session.title ? { title: session.title } : {}),
+          ...(projection.cwd ? { cwd: projection.cwd } : {}),
+          ...(session.parentId ? { thread: { kind: 'subagent', parentRemoteSessionId: session.parentId } } : {}),
+        };
+        const revision = auggieStampKey(stamp);
+        if (scan.pending && (scan.pending.id !== id || scan.pending.revision !== revision)) throw new AuggieSourceError('source_invalid');
+        const progress = scan.pending?.progress ?? { complete: false, itemCount: 0, match: null };
+        scan.pending = { id, revision, progress };
+        try {
+          const result = await searchExternalSessionContent({
+            query: base.query, control, pageProgress: progress,
+            decode: async (match, cursor) => {
+              const end = cursor === undefined ? projection.items.length : Number(cursor);
+              if (!Number.isSafeInteger(end) || end < 0 || end > projection.items.length) throw new AuggieSourceError('source_invalid');
+              const item = projection.items[end - 1];
+              if (!item) return { records: [], partial: false };
+              const body = projection.unsupportedIds.has(item.id) ? null : auggieSearchText(item);
+              const snippet = body === null ? null : match(body);
+              return { records: [{ id: item.id, ...(snippet !== null ? { snippet } : {}) }], partial: false,
+                nextCursor: end > 1 ? String(end - 1) : null };
+            },
+          });
+          // Verify file did not mutate during search via O(1) lstat instead of 2nd full readFile + SHA-256!
+          const afterCheck = await readSessionStamp(store, id);
+          if (auggieStampKey(afterCheck.stamp) !== revision) throw new AuggieSourceError('source_invalid');
+          scan.partial ||= result.partial || projection.partial;
+          if (!result.match) { scan.after = id; delete scan.pending; continue; }
+          candidate = { ...candidate, match: result.match };
+        } catch (error) {
+          if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
+          nextCursor = encode(scan);
+          stopped = true;
+          break;
+        }
+      } else {
+        // Lightweight metadata-only pass (0 ACP item allocations, 0 text joins)
+        const meta = extractAuggieMetadata(session, request.signal);
+        if (lowerQuery && !`${session.title ?? ''}\n${meta.cwd ?? ''}\n${id}`.toLowerCase().includes(lowerQuery)) {
+          scan.after = id; delete scan.pending; continue;
+        }
+        candidate = {
+          remoteSessionId: id, createdAtMs: session.createdAtMs, updatedAtMs: session.updatedAtMs,
+          messageCount: meta.messageCount, ...(session.title ? { title: session.title } : {}),
+          ...(meta.cwd ? { cwd: meta.cwd } : {}),
+          ...(session.parentId ? { thread: { kind: 'subagent', parentRemoteSessionId: session.parentId } } : {}),
+        };
+      }
+
+      const candidateBytes = Buffer.byteLength(JSON.stringify(candidate), 'utf8');
+      const nextCursorLen = Buffer.byteLength(encode(scan), 'utf8');
+      const projectedBytes = baseEnvelopeBytes + nextCursorLen + candidatesPayloadBytes + (candidates.length > 0 ? 1 : 0) + candidateBytes;
+      if (request.maxSerializedBytes !== undefined && projectedBytes > request.maxSerializedBytes) {
+        if (candidates.length === 0) throw new AuggieSourceError('agent_error');
+        nextCursor = encode(scan);
+        stopped = true;
+        break;
+      }
+      candidatesPayloadBytes += (candidates.length > 0 ? 1 : 0) + candidateBytes;
+      candidates.push(candidate);
+      scan.after = id; delete scan.pending;
+      if (candidates.length >= request.maxItems) {
+        if (globalIdx + 1 < remainingIds.length) nextCursor = encode(scan);
+        stopped = true;
+        break;
+      }
     }
-    const proposed = { candidates: [...candidates, candidate], nextCursor: encode(scan), contentCoverage: 'partial' };
-    if (!isAgentExternalSessionsResultWithinByteBudget({ ok: true, value: proposed }, request.maxSerializedBytes)) {
-      if (candidates.length === 0) throw new AuggieSourceError('agent_error');
-      nextCursor = encode(scan); break;
-    }
-    candidates.push(candidate); scan.after = id; delete scan.pending;
-    if (candidates.length >= request.maxItems) { if (ids.some(next => next > id)) nextCursor = encode(scan); break; }
+    if (stopped) break;
   }
-  return { candidates, nextCursor, ...(base.target === 'content' ? { contentCoverage: scan.partial || nextCursor ? 'partial' : 'complete' } : {}),
+
+  return { candidates, nextCursor, ...(isContent ? { contentCoverage: scan.partial || nextCursor ? 'partial' : 'complete' } : {}),
     ...(scan.partial || nextCursor ? { searchIncomplete: true } : {}) };
 }

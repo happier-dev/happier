@@ -1,4 +1,7 @@
-import { z } from 'zod/mini';
+import { SessionForkDisplayV1Schema } from './sessionForkV1.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { SessionLifecycleStateReasonSchema } from '../control/sessionLifecycleStateReason.js';
+export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from '../control/sessionLifecycleStateReason.js';
 
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { getAccountScopedBlobKindByte, readAccountScopedCiphertextKindByte } from '../../crypto/accountScopedCipherEnvelope.js';
@@ -9,13 +12,15 @@ import { createSessionTerminalControlServiceabilityV1Schema } from './terminalMe
 import { ExternalSessionsAgentIdSchema } from '../external/sourceCatalog.js';
 import { LinkedExternalSessionQualifiedIdentityV1Schema } from '../external/linkedSessionMetadata.js';
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
+import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 export { SessionUsageLimitRecoveryDisplayV1Schema, type SessionUsageLimitRecoveryDisplayV1 } from '../state/valueSchemas/usageLimitRecovery.js';
-import { SessionWorkDisplayV1Schema } from '../work/state/sessionWorkStatePrimary.js';
+import { SessionStatusProgressV1Schema, SessionWorkDisplayV1Schema } from '../work/state/sessionWorkStatePrimary.js';
 import { SessionAgentActivityEntryV1Schema } from '../work/agentActivity/agentActivityEntryV1.js';
 import { SessionAgentActivityHeadlineV1Schema } from '../work/agentActivity/agentActivityHeadlineV1.js';
 import { SessionWorkflowActivityHeadlineV1Schema, SessionWorkflowRunHeadlineV1Schema } from '../work/workflow/sessionWorkflowActivityHeadlineV1.js';
 import { SessionSharedAgentPresentationV1Schema, SessionOwnerWorkspaceV1Schema, SessionOwnerCursorsV1Schema } from './sessionMetadataPresentationSchemasV1.js';
 import { SessionBotV1Schema } from '../identity/sessionBotV1.js';
+import { SessionBotFaceV1Schema } from '../identity/sessionBotFaceV1.js';
 import { ExternalSessionOperationSharedPresentationV1Schema } from '../external/operationV1.js';
 import { SessionGuardStateV1Schema } from '../../machines/guard/sessionGuardStateV1.js';
 import { ExternalAgentObservationSnapshotV1Schema } from '../external/externalAgentObservationV1.js';
@@ -24,14 +29,37 @@ export const SESSION_OWNER_DISPLAY_ACCOUNT_SCOPED_KIND = 'session_owner_display'
 export const SESSION_SHARED_DISPLAY_PURPOSE_V1 = 'session_shared_display' as const;
 export const SESSION_OWNER_DISPLAY_PURPOSE_V1 = 'session_owner_display' as const;
 
+const sessionAuthoredDisplayShape = () => ({
+  statusReason: z.optional(z.nullable(z.string())),
+  statusReasonSetAt: z.optional(z.number().check(z.int(), z.positive())),
+  statusProgress: z.optional(SessionStatusProgressV1Schema),
+});
+const SessionAuthoredDisplayReadSchema = lazyZodSchema(() => z.object(sessionAuthoredDisplayShape()));
+
+/** Read authored status from either retained owner work metadata or its compact display leaf. */
+export function readSessionAuthoredDisplayV1(work: unknown) {
+  const parsed = SessionAuthoredDisplayReadSchema.safeParse(work);
+  if (!parsed.success) return undefined;
+  const value = parsed.data;
+  return value.statusReason !== undefined || value.statusProgress !== undefined ? value : undefined;
+}
+
+/** Content-free explanation attached to the existing Session lifecycle. */
+export const MACHINE_DELETED_SESSION_LIFECYCLE_REASON = 'machine_deleted' as const;
+export const MachineDeletedSessionLifecycleReasonSchema = z.literal(MACHINE_DELETED_SESSION_LIFECYCLE_REASON);
+export type MachineDeletedSessionLifecycleReason = z.infer<typeof MachineDeletedSessionLifecycleReasonSchema>;
+
 /** Closed recipient-safe display facts. Request ledgers and private metadata never enter this leaf. */
 export const SessionSharedDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   summaryText: z.optional(z.string()),
   agentPresentation: z.optional(SessionSharedAgentPresentationV1Schema),
   bot: z.optional(SessionBotV1Schema),
+  botFace: z.optional(SessionBotFaceV1Schema),
   externalSessionOperationPresentationV1: z.optional(ExternalSessionOperationSharedPresentationV1Schema),
+  lifecycleStateReason: z.optional(SessionLifecycleStateReasonSchema),
   sessionGuardStateV1: z.optional(SessionGuardStateV1Schema),
+  sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
 }));
 export type SessionSharedDisplayV1 = z.infer<typeof SessionSharedDisplayV1Schema>;
 
@@ -78,20 +106,18 @@ export const SessionOwnerDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   readStateV1: SessionOwnerCursorsV1Schema.shape.readStateV1,
   externalSessionAttentionV1: SessionOwnerCursorsV1Schema.shape.externalSessionAttentionV1,
   lifecycleState: z.optional(z.string().check(z.maxLength(2_000))),
+  imageInputSupported: z.optional(z.boolean()),
   terminalControlServiceabilityV1: z.optional(z.strictObject({
     ...z.pick(createSessionTerminalControlServiceabilityV1Schema(z), { v: true, state: true, observedAt: true, reason: true }).shape,
   })),
   sessionUsageLimitRecoveryV1: z.optional(SessionUsageLimitRecoveryDisplayV1Schema),
   workDisplay: z.optional(SessionWorkDisplayV1Schema),
-  work: z.optional(z.strictObject({ statusReason: z.optional(z.nullable(z.string())) })),
+  work: z.optional(z.strictObject(sessionAuthoredDisplayShape())),
   sessionAgentActivityHeadlineV1: z.optional(AgentActivityDisplayV1Schema),
   sessionWorkflowActivityHeadlineV1: z.optional(WorkflowActivityDisplayV1Schema),
-  forkV1: z.optional(z.strictObject({
-    v: z.literal(1), parentSessionId: asProtocolZod(SessionIdSchema),
-    parentCutoffSeqInclusive: z.number().check(z.int(), z.nonnegative()),
-    createdAtMs: z.number().check(z.int(), z.nonnegative()), strategy: z.string(),
-  })),
+  forkV1: z.optional(SessionForkDisplayV1Schema),
   hiddenSystemSession: z.optional(z.boolean()),
+  systemSessionKind: z.optional(z.literal('voice_custody')),
 }));
 export type SessionOwnerDisplayV1 = z.infer<typeof SessionOwnerDisplayV1Schema>;
 

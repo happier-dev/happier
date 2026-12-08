@@ -1,14 +1,22 @@
+import type { AccountErasureResponseV1 } from '@happier-dev/protocol/auth/accountErasure';
+import type { AccountErasureDeploymentBlockerV1 } from '@happier-dev/protocol/home/governance';
+import { readAccountErasureProviderResourceBlockerV1 } from '@happier-dev/deployments';
 import type { AuthCredentialLifecycleResult } from '@/auth/context/AuthContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { AccountErasureManagedResourcesReviewRequiredError, type DeleteCurrentAccountOptions } from '@/sync/api/account/deleteCurrentAccount';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
 import { removeRunnerCreatorCustodyForAccount } from '@/sync/domains/ephemeralRunner/runnerCreatorDraftRemoval';
 
+export type AccountDeletionLifecycleResult = AuthCredentialLifecycleResult & Readonly<{
+    erasure: AccountErasureResponseV1 | null;
+}>;
+
 export class AccountDeletedLocalCleanupError extends Error {
-    readonly retryLocalCleanup: () => Promise<AuthCredentialLifecycleResult>;
+    readonly retryLocalCleanup: () => Promise<AccountDeletionLifecycleResult>;
 
     constructor(
-        retryLocalCleanup: () => Promise<AuthCredentialLifecycleResult>,
+        retryLocalCleanup: () => Promise<AccountDeletionLifecycleResult>,
+        readonly erasure: AccountErasureResponseV1,
         options?: ErrorOptions,
     ) {
         super('account_deleted_local_cleanup_failed', options);
@@ -19,41 +27,56 @@ export class AccountDeletedLocalCleanupError extends Error {
 
 export async function completeAccountDeletion(params: Readonly<{
     target: ServerAccountScopeLifetime;
-    deleteCurrentAccount(options?: DeleteCurrentAccountOptions): Promise<Readonly<{ status: 'deleted' }>>;
-    logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void> }>): Promise<AuthCredentialLifecycleResult>;
+    deleteCurrentAccount(options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1>;
+    detachAbsentDeploymentTargets?: (blocker: AccountErasureDeploymentBlockerV1) => Promise<Readonly<{ detachedCount: number }>>;
+    logout(options?: Readonly<{ beforeMutation?: () => void | Promise<void>; localOnly?: true }>): Promise<AuthCredentialLifecycleResult>;
     replace(path: '/'): void | Promise<void>;
     confirmManagedResourceRemoval?: boolean;
-}>): Promise<AuthCredentialLifecycleResult> {
-    let confirmed = false;
+}>): Promise<AccountDeletionLifecycleResult> {
+    let erasure: AccountErasureResponseV1 | null = null;
     const abortError = () => {
         const error = new Error('account_deletion_canceled');
         error.name = 'AbortError';
         return error;
     };
-    const attempt = async (deleteRemotely: boolean): Promise<AuthCredentialLifecycleResult> => {
-        const abort = new AbortController();
-        const retirement = deleteRemotely ? params.target.onRetire(() => abort.abort()) : null;
+    const attempt = async (deleteRemotely: boolean): Promise<AccountDeletionLifecycleResult> => {
         try {
             if (deleteRemotely && !params.target.isCurrent()) throw abortError();
-            return await params.logout({
+            const lifecycle = await params.logout({
+                localOnly: true,
                 beforeMutation: async () => {
                     if (deleteRemotely) {
                         let managedResourceDispositions: DeleteCurrentAccountOptions['managedResourceDispositions'];
+                        let retriedAbsentDeploymentTargets = false;
                         while (true) {
-                            if (!params.target.isCurrent() || abort.signal.aborted) throw abortError();
+                            if (!params.target.isCurrent()) throw abortError();
                             try {
-                                await params.deleteCurrentAccount({ signal: abort.signal,
+                                erasure = await params.deleteCurrentAccount({
                                     ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
                                 });
-                                confirmed = true;
                                 break;
                             } catch (cause) {
-                                if (!(cause instanceof AccountErasureManagedResourcesReviewRequiredError)) throw cause;
-                                if (!params.target.isCurrent() || abort.signal.aborted) throw abortError();
-                                const reviewed = await reviewManagedResourceRemoval(cause.resources, undefined,
-                                    { confirmationRequired: params.confirmManagedResourceRemoval !== false });
-                                if (!reviewed || !params.target.isCurrent() || abort.signal.aborted) throw abortError();
-                                managedResourceDispositions = reviewed;
+                                if (cause instanceof AccountErasureManagedResourcesReviewRequiredError) {
+                                    if (!params.target.isCurrent()) throw abortError();
+                                    const reviewed = await reviewManagedResourceRemoval(cause.resources, undefined,
+                                        { confirmationRequired: params.confirmManagedResourceRemoval !== false });
+                                    if (!reviewed || !params.target.isCurrent()) throw abortError();
+                                    managedResourceDispositions = reviewed;
+                                    continue;
+                                }
+                                if (!retriedAbsentDeploymentTargets && params.detachAbsentDeploymentTargets) {
+                                    const blocker = readAccountErasureProviderResourceBlockerV1(cause);
+                                    if (blocker) {
+                                        if (!params.target.isCurrent()) throw abortError();
+                                        const detached = await params.detachAbsentDeploymentTargets(blocker).catch(() => ({ detachedCount: 0 }));
+                                        if (!params.target.isCurrent()) throw abortError();
+                                        if (detached.detachedCount > 0) {
+                                            retriedAbsentDeploymentTargets = true;
+                                            continue;
+                                        }
+                                    }
+                                }
+                                throw cause;
                             }
                         }
                     }
@@ -61,10 +84,11 @@ export async function completeAccountDeletion(params: Readonly<{
                     await params.replace('/');
                 },
             });
+            return { ...lifecycle, erasure };
         } catch (cause) {
-            if (confirmed) throw new AccountDeletedLocalCleanupError(() => attempt(false), { cause });
+            if (erasure) throw new AccountDeletedLocalCleanupError(() => attempt(false), erasure, { cause });
             throw cause;
-        } finally { retirement?.dispose(); }
+        }
     };
     return await attempt(true);
 }

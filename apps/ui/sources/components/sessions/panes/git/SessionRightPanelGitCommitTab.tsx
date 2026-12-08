@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { usePaneContentInsetPx } from '@/components/ui/lists/listPresentation';
 import { Platform, View, type ViewStyle } from 'react-native';
+import { indexPathsByFileName } from '@/components/ui/path/InlineRepoPathLabel';
 import {
     type CheckpointOverlapObservation,
     type SessionChangeAttribution,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/changes/types';
 import { useChangedFileRowLayout } from '@/components/workspaces/scm/changes/useChangedFileRowLayout';
 import { activeReviewFileKeyForSession, useActiveReviewFilePath } from '@/components/workspaces/scm/review/activeReviewFile';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
@@ -47,13 +50,20 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { ScrollEdgeIndicators } from '@/components/ui/scroll/ScrollEdgeIndicators';
 import { createAdvancedDebounce } from '@/utils/timing/debounce';
 import { filterDirectoryLikeScmFileStatuses } from '@/scm/isDirectoryLikeScmFileStatus';
+import { sumChangedLines } from '@/components/sessions/sourceControl/status/statusSummary';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import type { AgentId } from '@/agents/catalog/catalog';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { useSessionScmGitIdentity } from '@/hooks/session/sourceControl/useSessionScmGitIdentity';
+import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
+import { useMountedRef } from '@/hooks/ui/useMountedRef';
+import { GitIdentitySetting } from '@/components/settings/sourceControl/GitIdentitySetting';
 
 /** A selected commit proposal over the list (lab WT4-C2): its exact paths, split-file notes and number. */
 export type GitProposalHighlight = Readonly<{
@@ -67,6 +77,8 @@ export type SessionRightPanelGitCommitTabProps = Readonly<{
     sessionId: string;
     serverId?: string;
     sessionPath: string | null;
+    gitIdentityHostingServices?: readonly PluginContributionIdentityV1[];
+    active?: boolean;
     backendLabel: string;
     commitActionLabel: string;
     scmSnapshot: ScmWorkingSnapshot | null;
@@ -115,7 +127,7 @@ export type SessionRightPanelGitCommitTabProps = Readonly<{
     commitDraftMessage: string;
     onCommitDraftMessageChange: (value: string) => void;
     /** Resolves with the commit's outcome when it is awaited (the success moment plays on `ok`). */
-    onCommitFromMessage: (message: string) => Promise<Readonly<{ ok: boolean }>> | void | undefined;
+    onCommitFromMessage: ScmCommitComposerCardProps['onCommitFromMessage'];
     commitMessageGeneratorEnabled: boolean;
     onGenerateCommitMessageSuggestion: () => Promise<
         | { ok: true; message: string }
@@ -186,17 +198,8 @@ function resolveRepositoryName(rootPath: string | null | undefined): string | nu
     return segments[segments.length - 1] ?? null;
 }
 
-function sumChangedLines(files: readonly ScmFileStatus[]): { added: number; removed: number } {
-    let added = 0;
-    let removed = 0;
-    for (const file of files) {
-        added += Number.isFinite(file.linesAdded) ? Math.max(0, file.linesAdded) : 0;
-        removed += Number.isFinite(file.linesRemoved) ? Math.max(0, file.linesRemoved) : 0;
-    }
-    return { added, removed };
-}
-
 export const SessionRightPanelGitCommitTab = React.memo((props: SessionRightPanelGitCommitTabProps) => {
+    const materialColor = useHappierMaterialColorResolver();
     const showCommitComposer = props.showCommitComposer !== false;
     const keyboardBottomInset = useKeyboardHeight();
     // Lab G1: the commit card names where it commits ("Commit to v0.3") and sums what is selected.
@@ -322,11 +325,16 @@ export const SessionRightPanelGitCommitTab = React.memo((props: SessionRightPane
                     style={{
                         borderTopWidth: Platform.select({ ios: 0.33, default: 1 }),
                         borderTopColor: props.theme.colors.border.default,
-                        backgroundColor: props.theme.colors.surface.base,
+                        backgroundColor: materialColor(props.theme.colors.surface.base, 'transparent'),
                         marginBottom: keyboardBottomInset > 0 ? keyboardBottomInset : undefined,
                     }}
                 >
                     <CommitComposerFooter
+                        sessionId={props.sessionId}
+                        serverId={props.serverId}
+                        sessionPath={props.sessionPath}
+                        active={props.active}
+                        gitIdentityHostingServices={props.gitIdentityHostingServices}
                         theme={props.theme}
                         commitActionLabel={commitActionLabel}
                         selectionSummary={selectionSummary}
@@ -395,10 +403,10 @@ const CommitFlightChip = React.memo(function CommitFlightChip(props: Readonly<{
             <Text style={{ ...Typography.variant('meta'), color: colors.text.secondary,  }}>
                 {t('sessionGitPane.commit.selection', { count: props.chip.fileCount })}
             </Text>
-            <Text style={{ ...Typography.variant('meta', 'semiBold'), fontVariant: ['tabular-nums'], color: colors.state?.success?.foreground,  }}>
+            <Text style={{ ...Typography.variant('meta', 'semiBold'), fontVariant: ['tabular-nums'], color: colors.state?.success?.textForeground,  }}>
                 {`+${formatExactCount(props.chip.added)}`}
             </Text>
-            <Text style={{ ...Typography.variant('meta', 'semiBold'), fontVariant: ['tabular-nums'], color: colors.state?.danger?.foreground,  }}>
+            <Text style={{ ...Typography.variant('meta', 'semiBold'), fontVariant: ['tabular-nums'], color: colors.state?.danger?.textForeground,  }}>
                 {`\u2212${formatExactCount(props.chip.removed)}`}
             </Text>
         </View>
@@ -406,6 +414,11 @@ const CommitFlightChip = React.memo(function CommitFlightChip(props: Readonly<{
 });
 
 const CommitComposerFooter = React.memo((props: Readonly<{
+    sessionId: string;
+    serverId?: string;
+    sessionPath: string | null;
+    active?: boolean;
+    gitIdentityHostingServices?: readonly PluginContributionIdentityV1[];
     theme: any;
     commitActionLabel: string;
     externalDraftMessage: string;
@@ -414,7 +427,7 @@ const CommitComposerFooter = React.memo((props: Readonly<{
     status: string | null;
     commitAllowed: boolean;
     commitBlockedMessage: string | null;
-    onCommitFromMessage: (message: string) => unknown;
+    onCommitFromMessage: ScmCommitComposerCardProps['onCommitFromMessage'];
     commitMessageGeneratorEnabled: boolean;
     onGenerateCommitMessageSuggestion: () => Promise<
         | { ok: true; message: string }
@@ -431,6 +444,18 @@ const CommitComposerFooter = React.memo((props: Readonly<{
     onEnterSelectionMode?: () => void;
     onExitSelectionMode?: () => void;
 }>) => {
+    const accountScope = useActiveServerAccountScope(props.serverId);
+    const gitIdentity = useSessionScmGitIdentity({ sessionId: props.sessionId, serverId: props.serverId,
+        accountId: accountScope?.accountId, sessionPath: props.sessionPath, enabled: props.active !== false });
+    const hostingAccount = useProfile(profile => props.active !== false && accountScope
+        ? profile.connectedAccountsV4.find(account => props.gitIdentityHostingServices?.some(service => (
+            service.pluginId === account.ref.service.pluginId
+            && service.localId === account.ref.service.localId)
+        )) : undefined, ['connectedAccountsV4']);
+    const identityContextKey = JSON.stringify([accountScope?.serverId, accountScope?.accountId, props.serverId, props.sessionId, props.sessionPath]);
+    const currentIdentityContext = React.useRef(identityContextKey);
+    currentIdentityContext.current = identityContextKey;
+    const mountedRef = useMountedRef();
     const [localDraftMessage, setLocalDraftMessage] = React.useState(() => String(props.externalDraftMessage ?? ''));
     const dirtyRef = React.useRef(false);
 
@@ -461,9 +486,10 @@ const CommitComposerFooter = React.memo((props: Readonly<{
         // Persist any pending draft immediately before committing.
         debouncedPersist.flush();
         dirtyRef.current = false;
-        props.onCommitFromMessage(message);
+        return props.onCommitFromMessage(message);
     }, [debouncedPersist, props]);
 
+    const canCommitAfterIdentitySave = props.commitAllowed && !props.busy && localDraftMessage.trim().length > 0;
     return (
         <ScmCommitComposerCard
             theme={props.theme}
@@ -475,6 +501,14 @@ const CommitComposerFooter = React.memo((props: Readonly<{
             commitAllowed={props.commitAllowed}
             commitBlockedMessage={props.commitBlockedMessage}
             onCommitFromMessage={onCommitFromMessage}
+            gitIdentity={{ resolution: gitIdentity.resolution, requireIdentity: gitIdentity.requireIdentity,
+                repair: onSaved => <GitIdentitySetting key={identityContextKey} presentation="commit" serverId={props.serverId}
+                    initialValue={{ name: hostingAccount?.displayName ?? '', email: hostingAccount?.providerIdentity?.email ?? '' }}
+                    saveLabel={canCommitAfterIdentitySave ? t('settingsSourceControl.gitIdentity.saveAndCommit') : t('common.save')}
+                    onSaved={async () => {
+                        await gitIdentity.refresh();
+                        if (mountedRef.current && currentIdentityContext.current === identityContextKey) await onSaved();
+                    }} /> }}
             commitMessageGeneratorEnabled={props.commitMessageGeneratorEnabled}
             onGenerateCommitMessageSuggestion={props.onGenerateCommitMessageSuggestion}
             onCancelCommitMessageSuggestion={props.onCancelCommitMessageSuggestion}
@@ -605,12 +639,15 @@ function resolveChangedFilesScopeDescriptions(params: Readonly<{
 }
 
 const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
+    const materialColor = useHappierMaterialColorResolver();
+    // The pane's text edge: the scope row starts under the pane title, its rows' marks and section labels.
+    const contentInsetPx = usePaneContentInsetPx();
     const themeBorderDefault = props.theme.colors.border?.default ?? props.theme.colors.divider;
     const themeSurfaceBase = props.theme.colors.surface?.base ?? props.theme.colors.surface;
     const themeTextPrimary = props.theme.colors.text?.primary ?? props.theme.colors.text;
     const themeTextSecondary = props.theme.colors.text?.secondary ?? props.theme.colors.textSecondary;
-    const themeSuccess = props.theme.colors.state?.success?.foreground ?? themeTextSecondary;
-    const themeDanger = props.theme.colors.state?.danger?.foreground ?? themeTextSecondary;
+    const themeSuccess = props.theme.colors.state?.success?.textForeground ?? themeTextSecondary;
+    const themeDanger = props.theme.colors.state?.danger?.textForeground ?? themeTextSecondary;
     const selectedMode = props.changedFilesViewMode === 'selected';
     const [collapsedGroups, setCollapsedGroups] = React.useState<ReadonlySet<CommitGroupItem['id']>>(() => new Set(props.completedOperationId ? ['session', 'elsewhere'] : props.phone ? ['elsewhere'] : []));
     React.useEffect(() => {
@@ -699,15 +736,7 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
     );
     // Duplicate names get their nearest distinguishing folder (lab G1): each row is handed only the
     // paths that share its name, so the work stays linear in the list.
-    const pathsByFileName = React.useMemo(() => {
-        const byName = new Map<string, string[]>();
-        for (const file of listedFiles) {
-            const paths = byName.get(file.fileName);
-            if (paths) paths.push(file.fullPath);
-            else byName.set(file.fileName, [file.fullPath]);
-        }
-        return byName;
-    }, [listedFiles]);
+    const pathsByFileName = React.useMemo(() => indexPathsByFileName(listedFiles), [listedFiles]);
     const scopedLineTotals = React.useMemo(() => sumChangedLines(listedFiles), [listedFiles]);
     const virtualizedStatsColumnWidth = React.useMemo(
         () => resolveScmChangeStatsColumnWidth(listedFiles),
@@ -783,10 +812,13 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
             <>
                 <View
                     style={{
-                        paddingHorizontal: 12,
+                        // The scope starts on the pane's text edge; the trailing icon buttons end where the pane
+                        // header's ⋯ does (its trailing half inset), so the row keeps its width for the scope.
+                        paddingLeft: contentInsetPx,
+                        paddingRight: contentInsetPx / 2,
                         paddingTop: 4,
                         paddingBottom: 6,
-                        backgroundColor: themeSurfaceBase,
+                        backgroundColor: materialColor(themeSurfaceBase, 'transparent'),
                     }}
                 >
                     <View
@@ -871,6 +903,7 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
             </>
         );
     }, [
+        contentInsetPx,
         showsFinishedState,
         props.scopeAccessory,
         hasChangedFilesViewSelector,
@@ -887,6 +920,7 @@ const CommitChangesSurface = React.memo((props: CommitChangesSurfaceProps) => {
         props.showTurnViewToggle,
         themeBorderDefault,
         themeSurfaceBase,
+        materialColor,
         themeTextPrimary,
         themeTextSecondary,
         scopedChangedFilesDescriptions,
@@ -1194,6 +1228,7 @@ const ChangeGroupHeaderRow = React.memo((props: Readonly<{
     agentId: AgentId | null;
 }>) => {
     const { group, onToggleGroupSelection } = props;
+    const contentInsetPx = usePaneContentInsetPx();
     let selected = 0;
     for (const file of group.files) {
         if (props.selectedPathSet.has(file.fullPath)) selected += 1;
@@ -1210,7 +1245,7 @@ const ChangeGroupHeaderRow = React.memo((props: Readonly<{
         <View
             testID={`scm-change-group:${group.id}`}
             accessibilityRole="header"
-            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: canToggle ? 8 : 12, paddingRight: 12, paddingTop: 10, paddingBottom: 4 }}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: canToggle ? contentInsetPx - 4 : contentInsetPx, paddingRight: contentInsetPx, paddingTop: 10, paddingBottom: 4 }}
         >
             <IconButton
                 testID={`scm-change-group-collapse:${group.id}`}
@@ -1218,7 +1253,7 @@ const ChangeGroupHeaderRow = React.memo((props: Readonly<{
                 size={24}
                 accessibilityLabel={group.title}
                 expanded={!props.collapsed}
-                icon={<Icon name={props.collapsed ? 'caret-right' : 'caret-down'} size={12} color={textSecondary} />}
+                icon={<DisclosureCaret expanded={!props.collapsed} size={12} />}
                 onPress={props.onToggleCollapsed}
             />
             {canToggle ? (
@@ -1242,7 +1277,7 @@ const ChangeGroupHeaderRow = React.memo((props: Readonly<{
                 {formatExactCount(group.files.length)}
             </Text>
             {proposalCount > 0 && props.proposalHighlight ? (
-                <Text testID={`scm-change-group-proposal:${group.id}`} style={{ marginLeft: 'auto', ...Typography.variant('meta', 'semiBold'), color: props.theme.colors.state.active.foreground, fontVariant: ['tabular-nums'],  }}>
+                <Text testID={`scm-change-group-proposal:${group.id}`} style={{ marginLeft: 'auto', ...Typography.variant('meta', 'semiBold'), color: props.theme.colors.state.active.textForeground, fontVariant: ['tabular-nums'],  }}>
                     {t('commitProposal.gitPane.inCommit', { count: proposalCount, number: props.proposalHighlight.groupNumber })}
                 </Text>
             ) : null}

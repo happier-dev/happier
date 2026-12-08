@@ -21,27 +21,7 @@ test('CLI native builders install the complete cross-target optional native pack
   assert.doesNotMatch(String(install?.with?.args ?? ''), /(?:^|\s)--ignore-platform(?:\s|$)/);
 });
 
-test('fresh Darwin finalizers explicitly build the trusted archive runtime before extraction', async () => {
-  for (const workflowName of [
-    'publish-cli-binaries.yml',
-    'publish-hstack-binaries.yml',
-    'publish-server-runtime.yml',
-  ]) {
-    const { workflow } = await loadWorkflow(workflowName);
-    const steps = workflow.jobs?.finalize_darwin?.steps ?? [];
-    const buildIndex = steps.findIndex((step) => step.name === 'Build trusted release archive runtime');
-    const extractionIndex = steps.findIndex((step) => String(step.run ?? '').includes('node-archive.mjs'));
-    const installStep = steps.find((step) => String(step.name ?? '').includes('Install'));
-    assert.ok(buildIndex >= 0, `${workflowName} must explicitly build @happier-dev/release-runtime`);
-    assert.ok(extractionIndex > buildIndex, `${workflowName} must build release-runtime before extraction`);
-    assert.match(String(steps[buildIndex].run ?? ''), /pnpm --filter @happier-dev\/release-runtime run build/);
-    assert.match(
-      String(installStep?.with?.args ?? ''),
-      /(?:^|\s)--ignore-scripts(?:\s|$)/,
-      `${workflowName} must suppress lifecycle scripts before explicitly building trusted release-runtime`,
-    );
-  }
-});
+// release_tooling_dependencies.workflow.contract.test.mjs proves every finalizer installs and builds release-runtime first.
 
 for (const product of [
   {
@@ -66,17 +46,8 @@ for (const product of [
     const publish = jobs.finalize_publish;
 
     assert.ok(darwin, `${product.id} must have one Darwin finalization matrix`);
-    assert.deepEqual(
-      darwin.strategy.matrix.include.map(({ platform_key, runner, target }) => ({
-        platform_key,
-        runner,
-        target,
-      })),
-      [
-        { platform_key: 'darwin-x64', runner: 'macos-15-intel', target: 'darwin-x64' },
-        { platform_key: 'darwin-arm64', runner: 'macos-15', target: 'darwin-arm64' },
-      ],
-    );
+    assert.equal(darwin['runs-on'], 'macos-15');
+    assert.equal(darwin.strategy, undefined);
     assert.equal(darwin.environment, 'release-shared');
     const source = JSON.stringify(darwin);
     assert.match(source, /\.\/\.github\/actions\/setup-apple-codesigning/);
@@ -97,7 +68,7 @@ for (const product of [
     assert.match(source, /--expected-payload/);
     assert.match(source, /--identity/);
     assert.match(source, /--out/);
-    assert.match(source, new RegExp(`matrix\\.platform_key.*?${product.evidenceSuffix}\\.json`, 's'));
+    assert.match(source, new RegExp(`darwin-arm64.*?${product.evidenceSuffix}\\.json`, 's'));
     assert.match(source, /--verify-evidence/);
     assert.match(source, /actions\/upload-artifact/);
 
@@ -153,13 +124,9 @@ test('Apple certificate import and identity resolution have one reusable workflo
 test('every exact re-extracted finalized CLI product executes through the canonical smoke on its native signing runner', async () => {
   const { workflow } = await loadWorkflow('publish-cli-binaries.yml');
   const finalize = workflow.jobs?.finalize_darwin;
-  const buildStep = finalize?.steps?.find((step) => step.name === 'Build trusted release archive runtime');
+  const buildStep = finalize?.steps?.find((step) => step.uses === './.github/actions/install-signing-dependencies');
   const signingStep = finalize?.steps?.find((step) => String(step.name ?? '').includes('Sign, notarize'));
-  assert.match(
-    String(buildStep?.run ?? ''),
-    /ensureWorkspacePackagesBuiltCli\.mjs @happier-dev\/cli-common/,
-    'the clean finalizer must build the canonical smoke verifier dependency before importing it',
-  );
+  assert.ok(buildStep, 'the isolated installer supplies the canonical archive smoke closure');
   assert.ok(signingStep, 'missing CLI Darwin finalization step');
   const source = String(signingStep.run ?? '');
   const verifyEvidenceIndex = source.indexOf('--verify-evidence');

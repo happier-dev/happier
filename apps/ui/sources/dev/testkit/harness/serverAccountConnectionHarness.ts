@@ -1,8 +1,10 @@
 import { vi } from 'vitest';
+import { parseToken } from '@/utils/auth/parseToken';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
-import type { SessionSystemRecordStored } from '@happier-dev/protocol';
+import type { SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { assertBoundaryImportOrder, recordBoundaryImportOriginal } from './assertBoundaryImportOrder';
@@ -41,6 +43,17 @@ export function createSessionSystemRecordHttpFixture(params: Readonly<{
                 && candidate.address.kind === parsed.searchParams.get('kind') && candidate.address.localId === localId);
             return Response.json({ record: record ?? null });
         }
+        if (parsed.pathname === `${prefix}/system-records`) {
+            // The host list route: one complete page of the matching records, or their count.
+            const query = parsed.searchParams;
+            const matching = params.records.filter(candidate => candidate.address.owner === query.get('owner')
+                && candidate.address.namespace === query.get('namespace')
+                && (!query.has('kind') || candidate.address.kind === query.get('kind'))
+                && (!query.has('localId') || candidate.address.localId === query.get('localId')));
+            return Response.json(query.get('projection') === 'count'
+                ? { count: matching.length }
+                : { records: matching, nextCursor: null, hasNext: false });
+        }
         return new Response('{}', { status: 404 });
     };
     // Session reads arrive on the batch wire; it composes the same single-Session facts.
@@ -57,33 +70,100 @@ export function createServerAccountConnectionProbeHttpResponse(pathname: string)
 
 /** Deliver the external SDK's successful dial through its real registered listeners. */
 export function configureConnectedServerSocketBoundary(socket: Socket): void {
+    connectServerSocketBoundary(socket, {});
+}
+
+/** Connect without the subscribed Account currentness snapshot, as a Home that predates it does. */
+export function configureConnectedServerSocketBoundaryWithoutInitialCurrentness(socket: Socket): void {
+    connectServerSocketBoundary(socket, { initialCurrentness: false });
+}
+
+function connectServerSocketBoundary(socket: Socket, options: Readonly<{ initialCurrentness?: false }>): void {
     socket.connected = false;
     socket.connect = vi.fn<typeof socket.connect>(() => {
         if (!socket.connected) {
             socket.connected = true;
             for (const listener of socket.listeners('connect')) listener();
+            const scope = socketInitialScopes.get(socket);
+            const auth = socket.auth;
+            if (options.initialCurrentness !== false && typeof auth === 'object' && typeof auth.token === 'string'
+                && auth.clientType === 'user-scoped' && auth.clientPurpose === 'sync') {
+                const token = auth.token;
+                queueMicrotask(() => {
+                    if (!socket.connected) return;
+                    const witness = scope && socketInitialCurrentness
+                        ? socketInitialCurrentness(scope, token) ?? null
+                        : null;
+                    const update = UpdateContainerSchema.parse({ id: 'connect-currentness', seq: 1, createdAt: 1,
+                        body: { t: 'update-account', id: parseToken(token), encryptionCurrentness: witness } });
+                    for (const listener of socket.listeners('update')) listener(update);
+                    for (const listener of socket.listenersAny()) listener('update', update);
+                });
+            }
         }
         return socket;
     });
 }
 
+const socketInitialScopes = new WeakMap<Socket, string>();
+let socketInitialCurrentness: ((serverUrl: string, token: string) => unknown) | undefined;
+/** Socket and HTTP fixtures consume the same Home-owned Account fact. */
+export function setSocketInitialCurrentnessBoundary(read: (serverUrl: string, token: string) => unknown): void {
+    socketInitialCurrentness = read;
+}
+
 type SocketResponder = Readonly<{ configure: ConfigureSocketBoundary }>;
+type SocketIoClientFactory = (...args: Parameters<typeof import('socket.io-client').io>) => Socket;
 const socketBoundary = vi.hoisted(() => ({
     configure: undefined as ConfigureSocketBoundary | undefined,
     responders: new Map<string, SocketResponder>(),
+    realOrigins: new Set<string>(),
+    /** The suite-wide dormant registration stays real until a suite installs this boundary. */
+    installed: false,
+    /** A fixture that serves every dial from its own stub sockets (session operations). */
+    factory: undefined as SocketIoClientFactory | undefined,
 }));
 let currentRuntimeFetchBoundary: object | undefined;
+
+/** Keep Account restoration real while a composed test owns an actual loopback Socket.IO server. */
+export function allowRealServerSocketBoundary(serverUrl: string): Readonly<{ dispose(): void }> {
+    const origin = new URL(serverUrl).origin;
+    socketBoundary.realOrigins.add(origin);
+    return { dispose() { socketBoundary.realOrigins.delete(origin); } };
+}
 
 function socketResponderKey(serverUrl: string, token: string): string {
     return JSON.stringify([new URL(serverUrl).href.replace(/\/+$/, ''), token]);
 }
 
 /** Also reusable by cross-package suites whose host imports Socket before the UI harness. */
-export async function createSocketIoClientBoundary(importOriginal: <T>() => Promise<T>) {
+export async function createSocketIoClientBoundary(importOriginal: <T>() => Promise<T>): Promise<typeof import('socket.io-client')> {
+    return await createSocketIoClientModuleBoundary(importOriginal, () => true);
+}
+
+/**
+ * The UI Vitest setup registers this for every suite before any test file import,
+ * so a consumer that loads the SDK statically (for example through the
+ * `@happier-dev/sync-client` barrel) still reaches the boundary a suite installs
+ * later. Until `installDisconnectedServerSocketBoundary` runs, the SDK stays real.
+ */
+export async function createDormantSocketIoClientBoundary(importOriginal: <T>() => Promise<T>): Promise<typeof import('socket.io-client')> {
+    return await createSocketIoClientModuleBoundary(importOriginal, () => socketBoundary.installed);
+}
+
+async function createSocketIoClientModuleBoundary(
+    importOriginal: <T>() => Promise<T>,
+    isInstalled: () => boolean,
+): Promise<typeof import('socket.io-client')> {
     const actual = await importOriginal<typeof import('socket.io-client')>();
     recordBoundaryImportOriginal(actual);
     const createSocket = (...args: Parameters<typeof actual.io>) => {
+        if (socketBoundary.factory) return socketBoundary.factory(...args);
         const socket = actual.io(...args);
+        if (!isInstalled()) return socket;
+        if (typeof args[0] === 'string') socketInitialScopes.set(socket, args[0]);
+        if (socketBoundary.realOrigins.size > 0 && typeof args[0] === 'string'
+            && socketBoundary.realOrigins.has(new URL(args[0]).origin)) return socket;
         // Capture the physical transport principal before a fixture configures
         // SDK methods. A later Home must never become this socket's authority.
         const auth = socket.auth;
@@ -135,10 +215,10 @@ export async function createSocketIoClientBoundary(importOriginal: <T>() => Prom
  * Keep the real Socket and Sync owners; only the external transport is replaced.
  *
  * Install only when requested: importing this harness through a barrel must not
- * replace another suite's Socket.IO boundary. A test that statically imports a
- * transport owner also registers the boundary itself, hoisted above every import:
- * `vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal))`.
- * This call then only configures it.
+ * replace another suite's Socket.IO boundary. The UI Vitest setup already
+ * registers the dormant boundary before every test file import, so transport
+ * owners imported statically reach it once this call activates it. A suite's own
+ * `vi.mock('socket.io-client', …)` still replaces that registration.
  * An optional Home/auth scope owns one external responder. Matching retained
  * physical sockets resolve its replacement at request time; other principals
  * retain their own responder. Disposal never removes a later replacement.
@@ -148,6 +228,7 @@ export function installDisconnectedServerSocketBoundary(configure?: ConfigureSoc
     token: string;
 }>): Readonly<{ dispose(): void }> {
     assertBoundaryImportOrder('installDisconnectedServerSocketBoundary', ['socket.io-client']);
+    socketBoundary.installed = true;
     const responder = configure && scope ? Object.freeze({ configure }) : null;
     const key = scope ? socketResponderKey(scope.serverUrl, scope.token) : null;
     if (responder && key) socketBoundary.responders.set(key, responder);
@@ -158,9 +239,21 @@ export function installDisconnectedServerSocketBoundary(configure?: ConfigureSoc
     } };
 }
 
+/** Serve every Socket.IO dial from a fixture's own stub sockets until disposed. */
+export function installSocketIoClientFactoryBoundary(factory: SocketIoClientFactory): Readonly<{ dispose(): void }> {
+    assertBoundaryImportOrder('installSocketIoClientFactoryBoundary', ['socket.io-client']);
+    socketBoundary.factory = factory;
+    vi.doMock('socket.io-client', createDormantSocketIoClientBoundary);
+    return { dispose() {
+        if (socketBoundary.factory === factory) socketBoundary.factory = undefined;
+    } };
+}
+
 /** Apply a real Account lifetime before a test installs its domain data or fake clock. */
 export async function restoreServerAccountForTest(params: Readonly<{
     serverUrl: string;
+    /** Configure a saved Home before activation, including descriptor and carrier fixtures. */
+    prepareHome?: (home: Readonly<{ id: string; serverUrl: string }>) => Promise<void>;
     /** Advertised Home identity, established before its Account lifetime starts. */
     serverIdentityId?: string;
     accountId?: string;
@@ -170,6 +263,10 @@ export async function restoreServerAccountForTest(params: Readonly<{
     credentialScope?: 'restored-home';
     /** Warm Account replacement uses the real serialized switch, not cold restore. */
     activation?: 'switch';
+    /** `request` answers readiness probes too, so a test can take the whole Home down. */
+    requestOwnsReachabilityProbes?: true;
+    /** As at boot, the transport phase runs in the background and its failure keeps this lifetime. */
+    retainFailedColdRestore?: true;
     /** Explicit external Homes that may receive captured cleanup after replacement. */
     additionalRequestOrigins?: readonly string[];
     /** Cold Socket SDK responder owned by this exact restored Home/auth principal. */
@@ -200,7 +297,7 @@ export async function restoreServerAccountForTest(params: Readonly<{
         if (!requestOrigins.has(requestUrl.origin)) {
             throw new Error(`Unexpected test Home request origin: ${requestUrl.origin}`);
         }
-        const probe = createServerAccountConnectionProbeHttpResponse(requestUrl.pathname);
+        const probe = params.requestOwnsReachabilityProbes ? null : createServerAccountConnectionProbeHttpResponse(requestUrl.pathname);
         if (probe) return probe;
         return await params.request?.(url, init) ?? undefined;
     }, { preferExactSnapshot: true });
@@ -212,6 +309,7 @@ export async function restoreServerAccountForTest(params: Readonly<{
         if (!identifiedHome) throw new Error('Test Home identity could not be established');
         home = identifiedHome;
     }
+    await params.prepareHome?.(home);
     const credentials = params.credentials ?? { token: `e30.${Buffer.from(JSON.stringify({ sub: params.accountId ?? 'account-a' })).toString('base64url')}.signature` };
     const { canonicalizeServerUrl } = await import('@/sync/domains/server/url/serverUrlCanonical');
     const restoredHomeUrl = canonicalizeServerUrl(home.serverUrl);
@@ -227,6 +325,7 @@ export async function restoreServerAccountForTest(params: Readonly<{
     try {
         await setActiveServer({ serverId: home.id });
         if (params.activation === 'switch') await switchConnectionToActiveServer();
+        else if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(credentials).catch(() => undefined);
         else await restoreConnectionToActiveServer(credentials);
     } catch (error) {
         socketResponder?.dispose();

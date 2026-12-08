@@ -57,6 +57,18 @@ function activeGrant(request: PluginPermissionGrantRequestV1): PluginPermissionG
     };
 }
 
+function withActiveLookups(store: Omit<PluginPermissionGrantStore, "findActiveGrant" | "findPendingRequest">): PluginPermissionGrantStore {
+    return {
+        ...store,
+        async findActiveGrant(identity) {
+            return (await store.list({ ...identity, limit: 1 })).grants[0] ?? null;
+        },
+        async findPendingRequest(identity) {
+            return (await store.list({ ...identity, limit: 1 })).pendingRequests[0] ?? null;
+        },
+    };
+}
+
 describe("plugin permission grant operations", () => {
     it("resolves an exact caller-owned grant outside the bounded newest-grants page", async () => {
         const request = pendingRequest();
@@ -73,7 +85,7 @@ describe("plugin permission grant operations", () => {
             updatedAt: index + 2,
         }));
         let broadListCount = 0;
-        const store: PluginPermissionGrantStore = {
+        const store = withActiveLookups({
             async list() {
                 broadListCount += 1;
                 return { grants: newestGrants, pendingRequests: [] };
@@ -85,7 +97,7 @@ describe("plugin permission grant operations", () => {
             async resolvePendingRequestWithExistingGrant() {},
             async revokeGrant() {},
             async dismissPendingRequest() {},
-        };
+        });
         const operations = createPluginPermissionGrantOperations(store);
         const input = PluginPermissionGrantListActionInputV1Schema.parse({
             pluginId: request.pluginId,
@@ -122,7 +134,7 @@ describe("plugin permission grant operations", () => {
             updatedAt: 3,
         };
         let terminalWriteCount = 0;
-        const store: PluginPermissionGrantStore = {
+        const store = withActiveLookups({
             async list() { return { grants: [], pendingRequests: [] }; },
             async getRequest({ requestId }) {
                 return requestId === dismissedRequest.id ? dismissedRequest : grantedRequest;
@@ -135,7 +147,7 @@ describe("plugin permission grant operations", () => {
             async resolvePendingRequestWithExistingGrant() { terminalWriteCount += 1; },
             async revokeGrant() {},
             async dismissPendingRequest() { terminalWriteCount += 1; },
-        };
+        });
         const operations = createPluginPermissionGrantOperations(store);
 
         await expect(operations.grant({
@@ -161,7 +173,7 @@ describe("plugin permission grant operations", () => {
             updatedAt: 3,
         };
         let revokeWriteCount = 0;
-        const store: PluginPermissionGrantStore = {
+        const store = withActiveLookups({
             async list() { return { grants: [], pendingRequests: [] }; },
             async getRequest() { return null; },
             async getGrant({ grantId }) {
@@ -172,7 +184,7 @@ describe("plugin permission grant operations", () => {
             async resolvePendingRequestWithExistingGrant() {},
             async revokeGrant() { revokeWriteCount += 1; },
             async dismissPendingRequest() {},
-        };
+        });
         const operations = createPluginPermissionGrantOperations(store);
 
         await expect(operations.revoke({
@@ -194,7 +206,7 @@ describe("plugin permission grant operations", () => {
             updatedAt: 4,
         };
         let stored = active;
-        const store: PluginPermissionGrantStore = {
+        const store = withActiveLookups({
             async list() { return { grants: [], pendingRequests: [] }; },
             async getRequest() { return null; },
             async getGrant({ grantId }) {
@@ -208,7 +220,7 @@ describe("plugin permission grant operations", () => {
                 throw new Error("concurrent revoke won");
             },
             async dismissPendingRequest() {},
-        };
+        });
         const operations = createPluginPermissionGrantOperations(store);
 
         await expect(operations.revoke({
@@ -221,7 +233,7 @@ describe("plugin permission grant operations", () => {
     it("reuses the exact pending request without appending another requested audit", async () => {
         const existing = pendingRequest();
         let createPendingRequestCount = 0;
-        const store: PluginPermissionGrantStore = {
+        const store = withActiveLookups({
             async list(params) {
                 return {
                     grants: [],
@@ -250,7 +262,7 @@ describe("plugin permission grant operations", () => {
             async resolvePendingRequestWithExistingGrant() {},
             async revokeGrant() {},
             async dismissPendingRequest() {},
-        };
+        });
         const operations = createPluginPermissionGrantOperations(
             store,
             {
@@ -290,7 +302,7 @@ describe("plugin permission grant operations", () => {
         const request = pendingRequest();
         let grant: PluginPermissionGrantV1 | null = null;
         let resolvedRequest: PluginPermissionGrantRequestV1 | null = null;
-        const store: PluginPermissionGrantStore = {
+        const store = withActiveLookups({
             async list(params) {
                 return {
                     grants: grant
@@ -318,7 +330,7 @@ describe("plugin permission grant operations", () => {
             },
             async revokeGrant() {},
             async dismissPendingRequest() {},
-        };
+        });
         const operations = createPluginPermissionGrantOperations(
             store,
             {
@@ -355,7 +367,7 @@ describe("plugin permission grant operations", () => {
         const pluginIds = [CODERABBIT_PLUGIN_ID, "acme.reviewbot"] as const;
         for (const pluginId of pluginIds) {
             const observedAuthorityRequests: unknown[] = [];
-            const store: PluginPermissionGrantStore = {
+            const store = withActiveLookups({
                 async list() { return { grants: [], pendingRequests: [] }; },
                 async getRequest() { return null; },
                 async getGrant() { return null; },
@@ -364,7 +376,7 @@ describe("plugin permission grant operations", () => {
                 async resolvePendingRequestWithExistingGrant() {},
                 async revokeGrant() {},
                 async dismissPendingRequest() {},
-            };
+            });
             const operations = createPluginPermissionGrantOperations(
                 store,
                 { now: () => 3, createId: (prefix) => `${prefix}-1` },

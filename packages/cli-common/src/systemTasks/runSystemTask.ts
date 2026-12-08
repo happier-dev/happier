@@ -1,16 +1,29 @@
 import { SYSTEM_TASK_PROTOCOL_VERSION, SystemTaskEventSchema, SystemTaskJsonValueSchema, SystemTaskResultSchema, SystemTaskSpecSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskEvent, SystemTaskResult } from '@happier-dev/protocol';
+import type { ManagedMachineFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { redactSensitiveSystemTaskJsonValue } from './interactiveTaskKinds.js';
+import { TailscaleCommandError } from '../tailscale/commandError.js';
 
 export class SystemTaskExecutionError extends Error {
   readonly code: string;
+  readonly details?: ManagedMachineFailureDetailsV1;
 
-  constructor(code: string, message: string) {
-    super(message);
+  constructor(code: string, message: string, options?: ErrorOptions & Readonly<{ details?: ManagedMachineFailureDetailsV1 }>) {
+    super(message, options);
     this.name = 'SystemTaskExecutionError';
     this.code = code;
+    this.details = options?.details;
   }
+}
+
+/** Preserve known producer causes in both task execution transports. */
+export function readKnownSystemTaskFailure(error: unknown): Readonly<{ code: string; message: string }> | null {
+  if (error instanceof SystemTaskExecutionError) return error;
+  if (error instanceof TailscaleCommandError && error.failure) {
+    return { code: error.failure.code, message: error.message };
+  }
+  return null;
 }
 
 export type SystemTaskExecutionRunner = (params: unknown, context: Readonly<{
@@ -19,6 +32,8 @@ export type SystemTaskExecutionRunner = (params: unknown, context: Readonly<{
   now: () => number;
   /** Live producer callbacks use the same validation/redaction path as yielded events. */
   emit: (event: unknown) => void;
+  /** Host transport for the next answer after a prompt event is published. */
+  readPromptAnswer?: () => Promise<unknown>;
 }>) => AsyncGenerator<unknown, unknown, void>;
 
 export type SystemTaskRegistryEntry = Readonly<{
@@ -50,6 +65,7 @@ export async function executeSystemTask({
   signal = undefined,
   now = Date.now,
   emitEvent,
+  readPromptAnswer,
 }: Readonly<{
   spec: unknown;
   taskId: string;
@@ -57,6 +73,7 @@ export async function executeSystemTask({
   signal?: AbortSignal;
   now?: () => number;
   emitEvent?: (event: SystemTaskEvent) => void;
+  readPromptAnswer?: () => Promise<unknown>;
 }>): Promise<SystemTaskResult> {
   const effectiveSignal = signal ?? new AbortController().signal;
   const parsedSpec = SystemTaskSpecSchema.safeParse(spec);
@@ -73,6 +90,7 @@ export async function executeSystemTask({
     taskId,
     signal: effectiveSignal,
     now,
+    readPromptAnswer,
     emit: (rawEvent) => {
       if (effectiveSignal.aborted) return;
       const event = buildEvent({ taskId, tsMs: now(), rawEvent });
@@ -114,8 +132,9 @@ export async function executeSystemTask({
     if (effectiveSignal.aborted || isAbortLikeError(error)) {
       return buildFailureResult(taskId, 'cancelled', 'System task execution was cancelled.');
     }
-    if (error instanceof SystemTaskExecutionError) {
-      return buildFailureResult(taskId, error.code, error.message);
+    const knownFailure = readKnownSystemTaskFailure(error);
+    if (knownFailure) {
+      return buildFailureResult(taskId, knownFailure.code, knownFailure.message);
     }
     const message = error instanceof Error && error.message.trim()
       ? error.message.trim()

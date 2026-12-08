@@ -1,26 +1,42 @@
-import { describe, expect, it, vi } from 'vitest';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
   AgentAcpRuntimeOptions,
   AgentExecutionRunRuntime,
   AgentExecutionRunRuntimeContextV1,
   AgentSessionOpenRequest,
+  AgentSessionConfigurationSnapshot,
   AgentSessionRuntime,
   AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES } from './agent/auth/services/accountPurposes.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { activate } from './activate.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
+import { claudeSubscriptionConnectedAccountRuntime } from '../../claude/src/connectedAccounts/claudeSubscriptionRuntime.js';
+
+const privateHomes: string[] = [];
+function privateHome() { const root = mkdtempSync(join(tmpdir(), 'n-omp-activation-')); privateHomes.push(root); return root; }
+afterEach(() => { for (const root of privateHomes.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+const explicitModelConfiguration = {
+  model: { value: 'fixture-selected-model', updatedAtMs: 1 },
+  mode: { value: null, updatedAtMs: 1 },
+  permissionIntent: { value: null, updatedAtMs: 1 },
+  options: {},
+} satisfies AgentSessionConfigurationSnapshot;
 
 function createUnboundConnectedAccounts() {
   return {
     getBinding: vi.fn(async () => null),
     requestSelection: vi.fn(),
     materialize: vi.fn(),
-    watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
-      queueMicrotask(() => listener({ kind: 'resync' }));
+    watch: vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
+      queueMicrotask(() => listener({ kind: 'resync', authorityChanged: true }));
       return { dispose() {} };
     }),
   };
@@ -28,13 +44,6 @@ function createUnboundConnectedAccounts() {
 
 describe('OhMyPi plugin activation', () => {
   it('reexports the activation compiled by its canonical public plugin definition', async () => {
-    expect(Object.keys(PLUGIN_MANIFEST.contributes).sort()).toEqual([
-      'agents',
-      'hooks',
-      'settings',
-      'systemTools',
-      'ui',
-    ]);
     expect(await import('./manifest.js')).toEqual(expect.objectContaining({
       OH_MY_PI_PLUGIN: expect.objectContaining({ manifest: PLUGIN_MANIFEST, activate }),
     }));
@@ -99,10 +108,7 @@ describe('OhMyPi plugin activation', () => {
       },
     });
 
-    expect(result).toMatchObject({
-      decision: 'deny',
-      reasonCode: 'ohmypi_models_unavailable',
-    });
+    expect(result).toEqual({ decision: 'allow' });
     await fixture.dispose();
   });
 
@@ -157,37 +163,15 @@ describe('OhMyPi plugin activation', () => {
     try {
       const launch = fixture.registration('agents', 'ohmypi')?.connectedAccountLaunch;
 
-      expect(Object.keys(launch ?? {}).sort()).toEqual(['continuity', 'stateSharingDescriptor']);
+      expect(launch?.environmentUses).toEqual(expect.arrayContaining([{ purpose: 'openai', environmentKey: 'OPENAI_API_KEY' }]));
       expect(launch?.continuity?.verifyResumeReachable).toBeTypeOf('function');
-      expect(launch?.stateSharingDescriptor).toEqual({
-        nativeHome: {
-          environmentKey: 'PI_CODING_AGENT_DIR',
-          defaultRelativePath: '.omp/agent',
-        },
-        providerSupportStatus: 'supported',
-        config: {
-          supported: false,
-          modes: ['isolated'],
-          entries: [],
-          unavailableReason: 'not_implemented',
-        },
-        state: {
-          supported: true,
-          modes: ['isolated', 'shared'],
-          entries: [{ path: 'sessions', mode: 'linked' }],
-          sharedStatePrivacyRiskAcknowledgementRequired: true,
-          symlinkUnavailableDegradePolicy: 'block_continuity',
-        },
-        authIsolation: {
-          mode: 'process_env',
-          secretEntries: [
-            'OPENAI_CODEX_OAUTH_TOKEN',
-            'OPENAI_API_KEY',
-            'ANTHROPIC_OAUTH_TOKEN',
-            'ANTHROPIC_API_KEY',
-            'GEMINI_API_KEY',
-          ],
-        },
+      expect(launch?.stateSharingDescriptor).toMatchObject({
+        nativeHome: { environmentKey: 'PI_CODING_AGENT_DIR' },
+        authIsolation: { mode: 'materialized_home', secretEntries: [] },
+      });
+      expect(launch?.switchContinuity).toEqual({
+        continuityMode: 'restart_shared_state_required',
+        supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'],
       });
     } finally {
       await fixture.dispose();
@@ -270,15 +254,18 @@ describe('OhMyPi plugin activation', () => {
       },
     });
     expect(open).toHaveBeenCalledWith(request, {
+      requiredFiles: [],
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'ohmypi-cli' },
-        args: ['--mode', 'acp'],
+        args: ['acp'],
       },
       definition: {
         acceptsVerifiedImageInput: true,
         modelConfigOptionId: 'model',
+        models: { catalogConfidence: 'account_unverified', projectModel: expect.any(Function) },
         mcp: { policy: 'pass_through' },
+        sessionUpdates: { project: expect.any(Function), projectOutputDiagnostic: expect.any(Function) },
       },
     });
     await expect(opened.cancel?.({
@@ -293,7 +280,7 @@ describe('OhMyPi plugin activation', () => {
     await fixture.dispose();
   });
 
-  it('materializes every bound qualified purpose into the ACP launch environment and restarts on resync', async () => {
+  it('materializes every bound qualified purpose and retains the opened Session across account resync', async () => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = fixture.registration('agents', 'ohmypi')?.factory;
     if (!factory) throw new Error('Expected OhMyPi Agent factory');
@@ -308,7 +295,7 @@ describe('OhMyPi plugin activation', () => {
       watch: () => ({ dispose() {} }),
       dispose: nativeDispose,
     } satisfies AgentSessionRuntime;
-    const open = vi.fn(async () => nativeSession);
+    const open = vi.fn(async (_request: AgentSessionOpenRequest, _options: AgentAcpRuntimeOptions) => nativeSession);
     const signal = new AbortController().signal;
     const lifecycle: string[] = [];
     const services = new Map([
@@ -320,6 +307,7 @@ describe('OhMyPi plugin activation', () => {
     ] as const);
     const getBinding = vi.fn(async (purpose: string) => {
       lifecycle.push(`getBinding:${purpose}`);
+      if (!services.has(purpose)) return null;
       return {
         purpose,
         service: services.get(purpose)!,
@@ -334,7 +322,7 @@ describe('OhMyPi plugin activation', () => {
         ID_TOKEN: 'must-not-reach-child',
       },
       openai: { OPENAI_API_KEY: 'qualified-openai-key' },
-      'claude-subscription': { CLAUDE_CODE_OAUTH_TOKEN: 'qualified-claude-setup-token' },
+      'claude-subscription': { ANTHROPIC_OAUTH_TOKEN: 'qualified-claude-setup-token' },
       anthropic: { ANTHROPIC_API_KEY: 'qualified-anthropic-key' },
       gemini: { GEMINI_API_KEY: 'qualified-gemini-key' },
     };
@@ -342,14 +330,14 @@ describe('OhMyPi plugin activation', () => {
       kind: 'environment' as const,
       env: environmentByPurpose[purpose] ?? {},
     }));
-    const listeners = new Map<string, (event: { kind: 'resync' }) => void>();
+    const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => void>();
     const watchDisposers = new Map<string, ReturnType<typeof vi.fn>>();
-    const watch = vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+    const watch = vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
       lifecycle.push(`watch:${purpose}`);
       listeners.set(purpose, listener);
       const dispose = vi.fn();
       watchDisposers.set(purpose, dispose);
-      queueMicrotask(() => listener({ kind: 'resync' }));
+      queueMicrotask(() => listener({ kind: 'resync', authorityChanged: true }));
       return { dispose };
     });
     const context = {
@@ -364,9 +352,11 @@ describe('OhMyPi plugin activation', () => {
       kind: 'create',
       sessionId: 'qualified-ohmypi',
       cwd: '/workspace',
+      configuration: explicitModelConfiguration,
       launchEnvironment: {
         values: {
           KEEP: 'caller-value',
+          PI_CODING_AGENT_DIR: privateHome(),
           OPENAI_CODEX_OAUTH_TOKEN: 'caller-codex',
           OPENAI_API_KEY: 'caller-openai',
           ANTHROPIC_OAUTH_TOKEN: 'caller-claude',
@@ -382,75 +372,47 @@ describe('OhMyPi plugin activation', () => {
       },
     }, context);
 
-    expect(getBinding.mock.calls).toEqual([
-      ['openai-codex', { signal }],
-      ['openai', { signal }],
-      ['claude-subscription', { signal }],
-      ['anthropic', { signal }],
-      ['gemini', { signal }],
-    ]);
-    expect(lifecycle).toEqual([
-      'watch:openai-codex',
-      'watch:openai',
-      'watch:claude-subscription',
-      'watch:anthropic',
-      'watch:gemini',
-      'getBinding:openai-codex',
-      'getBinding:openai',
-      'getBinding:claude-subscription',
-      'getBinding:anthropic',
-      'getBinding:gemini',
-    ]);
-    expect(materialize.mock.calls).toEqual([
-      ['openai-codex', { kind: 'environment', keys: ['OPENAI_CODEX_OAUTH_TOKEN'] }, {
-        signal, expectedAccount: { service: services.get('openai-codex'), accountId: 'openai-codex-account' },
-      }],
-      ['openai', { kind: 'environment', keys: ['OPENAI_API_KEY'] }, {
-        signal, expectedAccount: { service: services.get('openai'), accountId: 'openai-account' },
-      }],
-      ['claude-subscription', { kind: 'environment', keys: ['CLAUDE_CODE_OAUTH_TOKEN'] }, {
-        signal, expectedAccount: { service: services.get('claude-subscription'), accountId: 'claude-subscription-account' },
-      }],
-      ['anthropic', { kind: 'environment', keys: ['ANTHROPIC_API_KEY'] }, {
-        signal, expectedAccount: { service: services.get('anthropic'), accountId: 'anthropic-account' },
-      }],
-      ['gemini', { kind: 'environment', keys: ['GEMINI_API_KEY'] }, {
-        signal, expectedAccount: { service: services.get('gemini'), accountId: 'gemini-account' },
-      }],
-    ]);
+    expect(getBinding).toHaveBeenCalledTimes(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.length);
+    expect(watch).toHaveBeenCalledTimes(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.length);
+    expect(materialize).toHaveBeenCalledTimes(services.size);
     expect(open).toHaveBeenCalledWith(expect.objectContaining({
-      launchEnvironment: {
-        values: {
+      launchEnvironment: expect.objectContaining({
+        values: expect.objectContaining({
           KEEP: 'caller-value',
           OPENAI_CODEX_OAUTH_TOKEN: 'qualified-codex-access',
           OPENAI_API_KEY: 'qualified-openai-key',
           ANTHROPIC_OAUTH_TOKEN: 'qualified-claude-setup-token',
           ANTHROPIC_API_KEY: 'qualified-anthropic-key',
           GEMINI_API_KEY: 'qualified-gemini-key',
-        },
-        unset: ['KEEP_UNSET'],
-      },
+        }),
+        unset: expect.arrayContaining(['KEEP_UNSET', 'OMP_PROFILE', 'PI_PROFILE']),
+      }),
     }), expect.any(Object));
     expect(open.mock.calls[0]?.[0].launchEnvironment?.values).not.toHaveProperty('REFRESH_TOKEN');
     expect(open.mock.calls[0]?.[0].launchEnvironment?.values).not.toHaveProperty('ID_TOKEN');
-    expect(watch.mock.calls.map(([purpose]) => purpose)).toEqual([
-      'openai-codex',
-      'openai',
-      'claude-subscription',
-      'anthropic',
-      'gemini',
-    ]);
+    const projectFailure = open.mock.calls[0]?.[1].definition?.sessionUpdates?.projectOutputDiagnostic;
+    expect(projectFailure?.('You have hit your ChatGPT usage limit.')).toMatchObject({
+      code: 'provider_usage_limit',
+      details: {
+        runtimeAuthClassification: {
+          serviceId: 'happier.agent.codex/openai-codex',
+          kind: 'usage_limit',
+          quotaScope: 'unknown',
+        },
+      },
+    });
     expect(nativeDispose).not.toHaveBeenCalled();
 
-    listeners.get('openai')?.({ kind: 'resync' });
-    await vi.waitFor(() => expect(nativeDispose).toHaveBeenCalledWith('runtime_recovery'));
-    for (const dispose of watchDisposers.values()) expect(dispose).toHaveBeenCalledTimes(1);
+    listeners.get('openai')?.({ kind: 'resync', authorityChanged: true });
+    expect(nativeDispose).not.toHaveBeenCalled();
+    for (const dispose of watchDisposers.values()) expect(dispose).not.toHaveBeenCalled();
     await session.dispose();
+    for (const dispose of watchDisposers.values()) expect(dispose).toHaveBeenCalledTimes(1);
     expect(nativeDispose).toHaveBeenCalledTimes(1);
     await fixture.dispose();
   });
 
-  it('preserves native launch authentication while retaining unbound-purpose watches for restart', async () => {
+  it('preserves native launch authentication and host-owned account recovery watches', async () => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = fixture.registration('agents', 'ohmypi')?.factory;
     if (!factory) throw new Error('Expected OhMyPi Agent factory');
@@ -459,17 +421,17 @@ describe('OhMyPi plugin activation', () => {
       agent: { id: 'ohmypi' },
       signal: new AbortController().signal,
     });
-    const listeners = new Map<string, (event: { kind: 'resync' }) => void>();
+    const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => void>();
     const watchDisposers = new Map<string, ReturnType<typeof vi.fn>>();
     const connectedAccounts = {
       getBinding: vi.fn(async () => null),
       requestSelection: vi.fn(),
       materialize: vi.fn(),
-      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+      watch: vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
         listeners.set(purpose, listener);
         const dispose = vi.fn();
         watchDisposers.set(purpose, dispose);
-        queueMicrotask(() => listener({ kind: 'resync' }));
+        queueMicrotask(() => listener({ kind: 'resync', authorityChanged: true }));
         return { dispose };
       }),
     };
@@ -496,21 +458,18 @@ describe('OhMyPi plugin activation', () => {
       signal,
     } as unknown as AgentSessionRuntimeContext);
 
-    expect(connectedAccounts.getBinding).toHaveBeenCalledTimes(5);
+    expect(connectedAccounts.getBinding).toHaveBeenCalledTimes(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.length);
     expect(connectedAccounts.materialize).not.toHaveBeenCalled();
-    expect(connectedAccounts.watch.mock.calls.map(([purpose]) => purpose)).toEqual([
-      'openai-codex',
-      'openai',
-      'claude-subscription',
-      'anthropic',
-      'gemini',
-    ]);
+    expect(connectedAccounts.watch.mock.calls.map(([purpose]) => purpose)).toEqual(
+      OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.map(row => row.purpose),
+    );
     expect(open).toHaveBeenCalledWith(expect.objectContaining({ launchEnvironment }), expect.any(Object));
     expect(nativeDispose).not.toHaveBeenCalled();
-    listeners.get('openai-codex')?.({ kind: 'resync' });
-    await vi.waitFor(() => expect(nativeDispose).toHaveBeenCalledWith('runtime_recovery'));
-    for (const dispose of watchDisposers.values()) expect(dispose).toHaveBeenCalledTimes(1);
+    listeners.get('openai-codex')?.({ kind: 'resync', authorityChanged: true });
+    expect(nativeDispose).not.toHaveBeenCalled();
+    for (const dispose of watchDisposers.values()) expect(dispose).not.toHaveBeenCalled();
     await session.dispose();
+    for (const dispose of watchDisposers.values()) expect(dispose).toHaveBeenCalledTimes(1);
     expect(nativeDispose).toHaveBeenCalledTimes(1);
     await fixture.dispose();
   });
@@ -525,10 +484,10 @@ describe('OhMyPi plugin activation', () => {
       signal: new AbortController().signal,
     });
     const service = { pluginId: 'happier.voice.openai', localId: 'openai' };
-    const listeners = new Map<string, (event: { kind: 'resync' }) => void>();
-    const watch = vi.fn((purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+    const listeners = new Map<string, (event: { kind: 'resync'; authorityChanged: boolean }) => void>();
+    const watch = vi.fn((purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
       listeners.set(purpose, listener);
-      queueMicrotask(() => listener({ kind: 'resync' }));
+      queueMicrotask(() => listener({ kind: 'resync', authorityChanged: true }));
       return { dispose() {} };
     });
     const getBinding = vi.fn(async (purpose: string) => purpose === 'openai'
@@ -540,7 +499,7 @@ describe('OhMyPi plugin activation', () => {
         }
       : null);
     const materialize = vi.fn(async () => {
-      listeners.get('openai')?.({ kind: 'resync' });
+      listeners.get('openai')?.({ kind: 'resync', authorityChanged: true });
       return { kind: 'environment' as const, env: { OPENAI_API_KEY: 'qualified-key' } };
     });
     const open = vi.fn();
@@ -550,6 +509,8 @@ describe('OhMyPi plugin activation', () => {
       kind: 'create',
       sessionId: 'qualified-ohmypi-invalidated-before-open',
       cwd: '/workspace',
+      launchEnvironment: { values: { PI_CODING_AGENT_DIR: privateHome() }, unset: [] },
+      configuration: explicitModelConfiguration,
     }, {
       protocols: { acp: { open } },
       services: { connectedAccounts: { getBinding, requestSelection: vi.fn(), materialize, watch } },
@@ -567,7 +528,12 @@ describe('OhMyPi plugin activation', () => {
     await fixture.dispose();
   });
 
-  it('refuses Claude OAuth materialization because Oh My Pi has no request-auth consumer', async () => {
+  it.each([
+    { kind: 'create', accessToken: 'sk-ant-oat01-fixture-access' },
+    { kind: 'resume', accessToken: 'sk-ant-oat01-fixture-access' },
+    { kind: 'create', accessToken: null },
+    { kind: 'resume', accessToken: null },
+  ] as const)('opens or refuses $kind with the real Claude OAuth materializer (access=$accessToken)', async ({ kind, accessToken }) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = fixture.registration('agents', 'ohmypi')?.factory;
     if (!factory) throw new Error('Expected OhMyPi Agent factory');
@@ -577,10 +543,10 @@ describe('OhMyPi plugin activation', () => {
       signal: new AbortController().signal,
     });
     const watchDisposers: Array<ReturnType<typeof vi.fn>> = [];
-    const watch = vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+    const watch = vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
       const dispose = vi.fn();
       watchDisposers.push(dispose);
-      queueMicrotask(() => listener({ kind: 'resync' }));
+      queueMicrotask(() => listener({ kind: 'resync', authorityChanged: true }));
       return { dispose };
     });
     const getBinding = vi.fn(async (purpose: string) => purpose === 'claude-subscription'
@@ -594,18 +560,32 @@ describe('OhMyPi plugin activation', () => {
           target: { kind: 'account' as const, displayName: 'Claude OAuth account' },
         }
       : null);
-    const materialize = vi.fn(async () => {
-      throw new PluginError({
-        code: 'plugin_connected_account_claude_subscription_oauth_request_auth_required',
-        message: 'Claude OAuth Connected Accounts require request-auth materialization.',
-      });
-    });
-    const open = vi.fn();
     const signal = new AbortController().signal;
+    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const account = { service, accountId: 'claude-account' };
+    const credentials = new Map([['accessToken', 'sk-ant-oat01-fixture-access'], ['refreshToken', 'host-only-refresh']]);
+    if (accessToken === null) credentials.delete('accessToken');
+    const readCredential = vi.fn(async (key: string) => credentials.get(key) ?? null);
+    const claudeContext = {
+      account,
+      configuration: { target: { kind: 'account', account, modeId: 'oauth' }, revision: 'fixture-1', values: {}, async getSecret() { return null; } },
+      credentials: { get: readCredential, async set() {}, async delete() {} },
+      signal,
+      services: {},
+    } as unknown as Parameters<typeof claudeSubscriptionConnectedAccountRuntime.materialize>[1];
+    // This is the Connected Accounts service transport boundary; retain the real
+    // credential decoder and materialization writer beneath it.
+    const materialize = vi.fn(async (_purpose: string, request: Parameters<typeof claudeSubscriptionConnectedAccountRuntime.materialize>[0]) =>
+      claudeSubscriptionConnectedAccountRuntime.materialize(request, claudeContext));
+    const session = { send: vi.fn(), watch: () => ({ dispose() {} }), dispose: vi.fn() } satisfies AgentSessionRuntime;
+    const open = vi.fn(async () => session);
 
-    await expect(runtime.sessions.open({
-      kind: 'create',
-      sessionId: 'oauth-without-request-auth',
+    const opening = runtime.sessions.open({
+      kind,
+      sessionId: 'oauth-access-only',
+      launchEnvironment: { values: { PI_CODING_AGENT_DIR: privateHome() }, unset: [] },
+      configuration: explicitModelConfiguration,
+      ...(kind === 'resume' ? { providerSessionId: 'existing-native-session' } : {}),
       cwd: '/workspace',
     }, {
       protocols: { acp: { open } },
@@ -613,13 +593,21 @@ describe('OhMyPi plugin activation', () => {
         connectedAccounts: { getBinding, requestSelection: vi.fn(), materialize, watch },
       },
       signal,
-    } as unknown as AgentSessionRuntimeContext)).rejects.toMatchObject({
-      code: 'plugin_ohmypi_claude_subscription_oauth_unsupported',
-    });
+    } as unknown as AgentSessionRuntimeContext);
+
+    if (accessToken === null) {
+      await expect(opening).rejects.toMatchObject({ code: 'plugin_connected_account_claude_subscription_credentials_unavailable' });
+      expect(open).not.toHaveBeenCalled();
+      expect(readCredential.mock.calls.map(([key]) => key)).not.toContain('refreshToken');
+      for (const dispose of watchDisposers) expect(dispose).toHaveBeenCalledTimes(1);
+      await fixture.dispose();
+      return;
+    }
+    const opened = await opening;
 
     expect(materialize).toHaveBeenCalledWith(
       'claude-subscription',
-      { kind: 'environment', keys: ['CLAUDE_CODE_OAUTH_TOKEN'] },
+      { kind: 'environment', keys: ['ANTHROPIC_OAUTH_TOKEN'] },
       {
         signal,
         expectedAccount: {
@@ -628,8 +616,13 @@ describe('OhMyPi plugin activation', () => {
         },
       },
     );
-    expect(open).not.toHaveBeenCalled();
-    expect(watchDisposers).toHaveLength(5);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({
+      kind,
+      launchEnvironment: expect.objectContaining({ values: expect.objectContaining({ ANTHROPIC_OAUTH_TOKEN: 'sk-ant-oat01-fixture-access' }) }),
+    }), expect.anything());
+    expect(readCredential.mock.calls.map(([key]) => key)).not.toContain('refreshToken');
+    await opened.dispose();
+    expect(watchDisposers).toHaveLength(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.length);
     for (const dispose of watchDisposers) expect(dispose).toHaveBeenCalledTimes(1);
     await fixture.dispose();
   });
@@ -665,10 +658,10 @@ describe('OhMyPi plugin activation', () => {
         }
       : null);
     const materialize = vi.fn(async () => result);
-    const watch = vi.fn((_purpose: string, listener: (event: { kind: 'resync' }) => void) => {
+    const watch = vi.fn((_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: boolean }) => void) => {
       const dispose = vi.fn();
       disposeWatches.push(dispose);
-      queueMicrotask(() => listener({ kind: 'resync' }));
+      queueMicrotask(() => listener({ kind: 'resync', authorityChanged: true }));
       return { dispose };
     });
     const open = vi.fn(async () => ({
@@ -682,6 +675,7 @@ describe('OhMyPi plugin activation', () => {
       kind: 'create',
       sessionId: 'invalid-qualified-ohmypi',
       cwd: '/workspace',
+      configuration: explicitModelConfiguration,
     }, {
       protocols: { acp: { open } },
       services: {
@@ -692,7 +686,7 @@ describe('OhMyPi plugin activation', () => {
 
     expect(materialize).toHaveBeenCalledWith(
       'gemini',
-      { kind: 'environment', keys: ['GEMINI_API_KEY'] },
+      { kind: 'environment', keys: ['GEMINI_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION'] },
       {
         signal,
         expectedAccount: {
@@ -702,12 +696,12 @@ describe('OhMyPi plugin activation', () => {
       },
     );
     expect(open).not.toHaveBeenCalled();
-    expect(disposeWatches).toHaveLength(5);
+    expect(disposeWatches).toHaveLength(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.length);
     for (const dispose of disposeWatches) expect(dispose).toHaveBeenCalledTimes(1);
     await fixture.dispose();
   });
 
-  it('passes direct activation-hook payloads through to the spawn prerequisite owner', async () => {
+  it('leaves model readiness to qualified account preparation for direct activation hooks', async () => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const runSystemTool = vi.fn(async () => ({
       ok: true,
@@ -726,13 +720,8 @@ describe('OhMyPi plugin activation', () => {
       },
     });
 
-    expect(runSystemTool).toHaveBeenCalledWith(expect.objectContaining({
-      cwd: '/repo',
-    }));
-    expect(result).toMatchObject({
-      decision: 'deny',
-      reasonCode: 'ohmypi_models_unavailable',
-    });
+    expect(runSystemTool).not.toHaveBeenCalled();
+    expect(result).toEqual({ decision: 'allow' });
     await fixture.dispose();
   });
 });

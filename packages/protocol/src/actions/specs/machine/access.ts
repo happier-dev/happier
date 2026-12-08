@@ -1,7 +1,8 @@
-import { MACHINE_ACCESS_ACTION_IDS } from './accessActionIdsV1.js';
+import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
+import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_HTTP_ACTION_IDS } from './accessActionIdsV1.js';
 export { MACHINE_ACCESS_ACTION_IDS, MACHINE_WORK_SUMMARY_ACTION_IDS } from './accessActionIdsV1.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import {
   MachineAccessGrantsListInputV1Schema, MachineAccessGrantsListResultV1Schema,
   MachineAccessGrantSetInputV1Schema, MachineAccessGrantRemoveInputV1Schema,
@@ -10,12 +11,15 @@ import {
   MachineAccessGrantsListResponseV1Schema,
 } from '../../../machines/machineAccessV1.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
+import { actionInputServerId } from '../definition.js';
 import { MachineWorkSummaryGetInputV1Schema, MachineWorkSummaryGetResultV1Schema } from '../../../machines/machineWorkSummaryV1.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { RPC_METHODS } from '../../../rpc/methods.js';
 import { presentMachineAuthorityV1 } from '../../../machines/machineAuthorityV1.js';
 export type MachineAccessActionId = typeof MACHINE_ACCESS_ACTION_IDS[number];
 export const MachineAccessActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_ACCESS_ACTION_IDS));
+export type MachineAccessHttpActionId = typeof MACHINE_ACCESS_HTTP_ACTION_IDS[number];
+export const MachineAccessHttpActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_ACCESS_HTTP_ACTION_IDS));
 
 export function machineAccessTrustedOsDisclosure(machineId: string): string {
   return `The owner of ${machineId} can inspect keys and selected credential material delivered there, including after members have separate operating-system users. Until member separation is observed effective, members and the owner's isolated Agent share an Agent user and can copy selected credentials, Direct-delivered keys and readable Session context. Enabled or pending setup is not proof of separation. Can manage includes trusted administration that can defeat isolation. Use a dedicated team machine and trust its administrators.`;
@@ -56,13 +60,16 @@ const surfaces = { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc
 const accessPath = '/v1/machines/:machineId/access';
 const disclosure = machineAccessTrustedOsDisclosure('this machine');
 
-export const MACHINE_ACCESS_ACTION_SPECS = [
+function createMachineAccessActionSpecs() {
+  return [
   {
     id: 'machines.work.summary.get', approval: {result: 'required'}, title: 'Read machine work summary',
+    originalExecution: { requesterCredentials: 'none' },
     description: 'Read current requester identities and numeric work counts as the custodian or someone with current Manage access. No work titles, identifiers, paths or content are returned.',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [], surfaces,
     bindings: { mcpToolName: 'machines_work_summary_get', voiceClientToolName: 'getMachineWorkSummary', rpcMethod: RPC_METHODS.MACHINES_WORK_SUMMARY_GET },
     inputSchema: MachineWorkSummaryGetInputV1Schema, outputSchema: asProtocolZod(MachineWorkSummaryGetResultV1Schema),
+    invocationServerIdForInput: actionInputServerId(MachineWorkSummaryGetInputV1Schema, input => input.serverId),
     inputHints: { fields: targetFields },
   },
   {
@@ -112,3 +119,6 @@ export const MACHINE_ACCESS_ACTION_SPECS = [
     inputHints: { fields: targetFields },
   },
 ] as const satisfies readonly PreNormalizedActionSpec[];
+}
+
+export const MACHINE_ACCESS_ACTION_SPECS: ReturnType<typeof createMachineAccessActionSpecs> = lazyActionSpecArray(createMachineAccessActionSpecs);

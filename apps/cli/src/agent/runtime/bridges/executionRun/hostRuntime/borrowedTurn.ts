@@ -15,9 +15,19 @@ export function borrowExecutionRunRuntimeTurn(
     };
     return wrapExecutionRunHostRuntime({
         readPermissionCapability: () => runtime.permissionCapability,
+        readPendingPermissionRequests: () => runtime.readPendingPermissionRequests?.bind(runtime),
         readInteraction: () => runtime.interaction,
+        readExecuteAction: () => runtime.executeAction?.bind(runtime),
+        readToolNormalizationSource: () => runtime.toolNormalizationSource,
         readResumeSupport: opts => runtime.readResumeSupport(opts),
+        readPrepareInputBudget: () => runtime.prepareInputBudget ? async () => {
+            assertCurrent();
+            const budget = await runtime.prepareInputBudget!();
+            assertCurrent();
+            return budget;
+        } : undefined,
         readProviderSessionId: () => runtime.readProviderSessionId?.bind(runtime),
+        readModelContextWindowTokens: () => runtime.readModelContextWindowTokens?.bind(runtime),
         readCanContinueAfterCancellation: () => runtime.canContinueAfterCancellation?.bind(runtime),
         async provisionRuntime() {
             assertCurrent();

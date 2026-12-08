@@ -1,14 +1,26 @@
 import type { TranslationKeyNoParams } from '@/text';
+import type { DerivedKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
+import type { SESSION_ACTION_METADATA } from '@happier-dev/protocol/sessions/actions/sessionActionMetadata';
+import type { PANE_FOCUS_KEYBOARD_COMMAND_METADATA } from '@happier-dev/protocol/actions/settings/paneFocusKeyboardCommandMetadata';
+import type { RIGHT_SIDEBAR_DESTINATION_METADATA } from '@happier-dev/protocol/actions/settings/rightSidebarDestinationMetadata';
 
 export type KeyboardPlatform = 'macos' | 'ios' | 'windows' | 'linux' | 'android' | 'web';
 
 export type KeyboardCommandId =
+    | `app.destination:${string}`
+    | 'project.script.pick'
+    | 'project.script.runLast'
+    | DerivedKeyboardCommandId
     | 'code.goToDefinition'
     | 'code.findReferences'
+    | 'code.goToTypeDefinition' | 'code.goToImplementation' | 'code.peekReferences'
+    | 'code.suggest' | 'code.signatureHelp' | 'code.format' | 'code.formatSelection' | 'code.organizeImports'
+    | 'code.expandSelection' | 'code.shrinkSelection'
     | 'code.showInfo'
     | 'code.problem.next'
     | 'code.problem.previous'
     | 'code.showProblems'
+    | 'code.checkProjectProblems'
     | 'code.restart'
     | 'code.rename'
     | 'code.quickFix'
@@ -19,12 +31,25 @@ export type KeyboardCommandId =
     | 'media.fit'
     | 'media.actualSize'
     | 'media.playPause'
+    | 'media.annotate'
+    | 'screenCapture.chooseSession'
+    | 'screenCapture.copy'
+    | 'screenCapture.recording.playPause'
+    | 'annotation.select' | 'annotation.arrow' | 'annotation.rectangle' | 'annotation.text' | 'annotation.blur'
+    | 'annotation.undo' | 'annotation.redo'
+    | 'annotation.ellipse' | 'annotation.freehand' | 'annotation.highlighter' | 'annotation.step' | 'annotation.element' | 'annotation.crop'
+    | 'annotation.delete' | 'annotation.duplicate' | 'annotation.nextMark' | 'annotation.previousMark'
+    | 'annotation.cropApply'
+    | `annotation.nudge${'Left' | 'Right' | 'Up' | 'Down'}${'' | 'Large'}`
     | 'shell.column.toggle'
+    | `session.panel.${(typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['id']}.open`
+    | 'sessionList.source.toggle'
     | 'panes.main.toggle'
     | 'panes.side.toggle'
     | 'panes.arrangement.toggle'
     | 'panes.region.next'
     | 'panes.region.previous'
+    | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['id']
     | 'review.change.next'
     | 'review.change.previous'
     | 'review.change.keep'
@@ -47,6 +72,7 @@ export type KeyboardCommandId =
     | 'composer.sendImmediate'
     | 'composer.sendPending'
     | 'composer.sendInterrupt'
+    | 'composer.sendAlternateAfterSend'
     | 'voice.toggle'
     | 'commandPalette.open'
     | 'search.textInFiles'
@@ -59,13 +85,19 @@ export type KeyboardCommandId =
     | 'find.previous'
     | 'mode.cycle'
     | 'permission.cycle'
+    | 'permission.open'
+    | 'session.model.choose'
+    | 'composer.attachFile'
     | 'shortcutsHelp.open'
     | 'inbox.item.next'
     | 'inbox.item.previous'
     | 'inbox.item.open'
     | 'inbox.item.close'
+    | 'inbox.item.settle' | 'inbox.item.snooze' | 'inbox.item.read.toggle' | 'inbox.item.archive'
+    | `sessions.triage.${'settle' | 'snooze' | 'toggleRead' | 'archive' | 'open'}`
     | 'session.new'
     | 'session.pending.next'
+    | 'workspace.recent.next' | 'workspace.recent.previous' | 'workspace.recent.open'
     | 'session.mru.next'
     | 'session.mru.previous'
     | 'sessions.row.moveDown'
@@ -90,16 +122,26 @@ export type KeyboardCommandId =
     | 'workspace.splitDown'
     | 'workspace.splitRight'
     | 'workspace.toggleMaximize'
+    | 'workspace.history.back'
+    | 'workspace.history.forward'
+    | 'workspace.tab.next'
+    | 'workspace.tab.previous'
     | 'workspace.tab.new'
     | 'workspace.tab.close'
     | 'workspace.tab.closeAll'
     | 'workspace.tab.reopen'
     | `workspace.tab.select${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+    | 'sideChat.switcher.open'
     | 'terminal.jump'
     | 'terminal.toggle'
     | 'terminal.newShell'
     | 'terminal.split'
     | 'settings.open'
+    | 'transcript.message.focusLast'
+    | 'transcript.message.next'
+    | 'transcript.message.previous'
+    | 'transcript.message.exit'
+    | `transcript.message.${'copy' | 'pin' | 'select' | 'fork' | 'rollback' | 'readAloud' | 'savePrompt' | 'saveDecision' | 'discuss' | 'secondOpinion' | 'makeRepeatable'}`
     | 'transcript.selection.cancel'
     | 'transcript.selection.copy'
     | 'transcript.selection.selectAll'
@@ -109,6 +151,7 @@ export type KeyboardCommandId =
     | 'transcript.scroll.pageUp'
     | 'transcript.scroll.top'
     | 'workflow.run'
+    | 'database.console.run'
     | 'workflow.new'
     | 'workflow.createWithAgent'
     | 'workflow.save'
@@ -116,19 +159,38 @@ export type KeyboardCommandId =
     | 'files.editor.change.next'
     | 'files.editor.change.previous';
 
-export type KeyboardCommandSettingsTitleKey = Extract<
+type SessionKeyboardCommandTitleKey = Extract<
+    (typeof SESSION_ACTION_METADATA)[keyof typeof SESSION_ACTION_METADATA]['titleKey'],
+    TranslationKeyNoParams
+>;
+
+export type KeyboardCommandSettingsTitleKey = SessionKeyboardCommandTitleKey | (typeof RIGHT_SIDEBAR_DESTINATION_METADATA)[number]['titleKey'] | (typeof PANE_FOCUS_KEYBOARD_COMMAND_METADATA)[number]['titleKey'] | 'settingsKeyboard.groupApp' | Extract<
     TranslationKeyNoParams,
+    | 'sideChat.openSwitcher'
+    | 'settingsKeyboard.runScript'
+    | 'settingsKeyboard.runLastScript'
     | 'actionPresentation.titles.code_definition_get'
     | 'actionPresentation.titles.code_references_list'
     | 'actionPresentation.titles.code_hover_get'
     | 'actionPresentation.titles.code_diagnostics_list'
+    | 'files.pane.intelligence.checkWholeProject'
     | 'actionPresentation.titles.code_restart'
     | 'files.pane.menu.renameSymbol'
     | 'files.pane.menu.quickFix'
+    | `files.pane.menu.${'goToTypeDefinition' | 'goToImplementation' | 'peekReferences' | 'suggest' | 'signatureHelp' | 'formatDocument' | 'formatSelection' | 'organizeImports' | 'expandSelection' | 'shrinkSelection'}`
     | 'settingsKeyboard.commands.codeProblemNext'
     | 'settingsKeyboard.commands.codeProblemPrevious'
-    | `settingsKeyboard.commands.media${'Previous' | 'Next' | 'ZoomIn' | 'ZoomOut' | 'Fit' | 'ActualSize' | 'PlayPause'}`
+    | `settingsKeyboard.commands.media${'Previous' | 'Next' | 'ZoomIn' | 'ZoomOut' | 'Fit' | 'ActualSize' | 'PlayPause' | 'Annotate'}`
+    | 'screenCapture.window.copy'
+    | 'screenCapture.window.chooseSession'
+    | `settingsKeyboard.commands.annotation${'Select' | 'Arrow' | 'Rectangle' | 'Text' | 'Blur' | 'Undo' | 'Redo' | 'Ellipse' | 'Freehand' | 'Highlighter' | 'Step' | 'Element' | 'Crop' | 'Delete' | 'Duplicate' | 'NextMark' | 'PreviousMark' | 'Nudge'}`
     | 'settingsKeyboard.commands.shellColumnToggle'
+    | 'session.rightPanel.tabs.git'
+    | 'files.toolbar.review'
+    | 'common.files'
+    | 'session.transcriptNavigation.title'
+    | 'sessionWork.title'
+    | 'settingsKeyboard.commands.sessionListSourceToggle'
     | 'settingsKeyboard.commands.panesMainToggle'
     | 'settingsKeyboard.commands.panesSideToggle'
     | 'settingsKeyboard.commands.panesArrangementToggle'
@@ -146,6 +208,11 @@ export type KeyboardCommandSettingsTitleKey = Extract<
     | 'settingsKeyboard.commands.filesTrackToggle'
     | 'settingsKeyboard.commands.fileBlameToggle'
     | 'workflows.newWorkflow'
+    | 'workflows.start.workflow'
+    | 'inbox.work.rows.settle'
+    | 'inbox.work.rows.toggleRead'
+    | 'sessionInfo.archiveSession'
+    | 'sessionsList.reminders.title'
     | 'common.next'
     | 'common.previous'
     | 'common.open'
@@ -162,6 +229,7 @@ export type KeyboardCommandSettingsTitleKey = Extract<
     | 'settingsKeyboard.commands.composerSendImmediate'
     | 'settingsKeyboard.commands.composerSendPending'
     | 'settingsKeyboard.commands.composerSendInterrupt'
+    | 'settingsKeyboard.commands.composerSendAlternateAfterSend'
     | 'settingsKeyboard.commands.voiceToggle'
     | 'settingsKeyboard.commands.commandPaletteOpen'
     | 'settingsKeyboard.commands.searchTextInFiles'
@@ -174,9 +242,13 @@ export type KeyboardCommandSettingsTitleKey = Extract<
     | 'settingsKeyboard.commands.findPrevious'
     | 'settingsKeyboard.commands.modeCycle'
     | 'settingsKeyboard.commands.permissionCycle'
+    | 'settingsKeyboard.commands.permissionOpen'
+    | 'settingsKeyboard.commands.sessionModelChoose'
+    | 'settingsKeyboard.commands.composerAttachFile'
     | 'settingsKeyboard.commands.shortcutsHelpOpen'
     | 'settingsKeyboard.commands.sessionNew'
     | 'settingsKeyboard.commands.sessionPendingNext'
+    | 'settingsKeyboard.commands.recentPlacesOpen' | 'settingsKeyboard.commands.recentPlacesNext' | 'settingsKeyboard.commands.recentPlacesPrevious'
     | 'settingsKeyboard.commands.sessionMruNext'
     | 'settingsKeyboard.commands.sessionMruPrevious'
     | 'settingsKeyboard.commands.sessionsRowMoveDown'
@@ -202,6 +274,7 @@ export type KeyboardCommandSettingsTitleKey = Extract<
     | 'settingsKeyboard.commands.splitCanvasSplitRight'
     | 'settingsKeyboard.commands.splitCanvasToggleMaximize'
     | 'settingsKeyboard.commands.settingsOpen'
+    | `settingsKeyboard.commands.transcriptMessage${'FocusLast' | 'Next' | 'Previous' | 'Exit' | 'Copy' | 'Pin' | 'Select' | 'Fork' | 'Rollback' | 'ReadAloud' | 'SavePrompt' | 'SaveDecision' | 'Discuss' | 'SecondOpinion' | 'MakeRepeatable'}`
     | 'settingsKeyboard.commands.transcriptSelectionCancel'
     | 'settingsKeyboard.commands.transcriptSelectionCopy'
     | 'settingsKeyboard.commands.transcriptSelectionSelectAll'
@@ -211,8 +284,13 @@ export type KeyboardCommandSettingsTitleKey = Extract<
     | 'settingsKeyboard.commands.transcriptScrollPageUp'
     | 'settingsKeyboard.commands.transcriptScrollTop'
     | 'settingsKeyboard.commands.workflowRun'
+    | 'settingsKeyboard.commands.databaseConsoleRun'
     | 'settingsKeyboard.commands.workflowSave'
     | 'settingsKeyboard.commands.filesEditorSave'
+    | 'settingsKeyboard.commands.workspaceHistoryBack'
+    | 'settingsKeyboard.commands.workspaceHistoryForward'
+    | 'settingsKeyboard.commands.workspaceTabNext'
+    | 'settingsKeyboard.commands.workspaceTabPrevious'
     | 'settingsKeyboard.commands.workspaceTabNew'
     | 'settingsKeyboard.commands.workspaceTabClose'
     | 'settingsKeyboard.commands.workspaceTabCloseAll'
@@ -226,6 +304,7 @@ export type KeyboardCommandSettingsTitleKey = Extract<
 
 export type KeyboardContext = Readonly<{
     isEditableTarget: boolean;
+    isComposerTarget?: boolean;
     isInteractiveTarget?: boolean;
     isComposing: boolean;
     findInputFocused?: boolean;
@@ -234,6 +313,7 @@ export type KeyboardContext = Readonly<{
 export type NormalizedKeyboardEvent = Readonly<{
     key: string;
     code: string;
+    altGraphKey?: boolean;
     altKey: boolean;
     ctrlKey: boolean;
     metaKey: boolean;
@@ -245,16 +325,8 @@ export type NormalizedKeyboardEvent = Readonly<{
 export type KeyboardSurface = 'native' | 'web';
 export type KeyboardWebHost = 'browser' | 'desktop';
 
-export type KeybindingRule = Readonly<{
-    binding: string;
-    platforms?: readonly KeyboardPlatform[];
-    blockedSurfaces?: readonly KeyboardSurface[];
-    /** Select a web host without changing existing browser shortcut policies. */
-    webHost?: KeyboardWebHost;
-    allowInEditable?: boolean;
-    nativeConsumable?: boolean;
-    conflictScope?: string;
-}>;
+export type { KeybindingRule } from '@happier-dev/protocol/actions/settings/keyboardPreferenceMutations';
+import type { KeybindingRule } from '@happier-dev/protocol/actions/settings/keyboardPreferenceMutations';
 
 export type ParsedKeybindingRule = KeybindingRule & Readonly<{
     key?: string;
@@ -269,7 +341,17 @@ export type ParsedKeybindingRule = KeybindingRule & Readonly<{
 export type KeyboardCommand = Readonly<{
     id: KeyboardCommandId;
     settingsTitleKey: KeyboardCommandSettingsTitleKey;
+    /** Catalog Actions already own their display title; do not translate an Action id. */
+    settingsTitle?: string;
+    /** Catalog availability is descriptive; only offered destinations register an activation handler. */
+    available?: boolean;
+    /** A registered focused editor owns these keys, independent of app-wide shortcut opt-ins. */
+    singleKeyScope?: 'focused';
     allowInEditable?: boolean;
+    /** Held-key navigation advances on each repeat; other commands fire once per press. */
+    allowRepeat?: boolean;
+    /** Consume an explicitly configured chord through the existing native keyboard bridge. */
+    nativeConsumable?: boolean;
     defaultBinding?: KeybindingRule;
     defaultBindings?: readonly KeybindingRule[];
     when?: (context: KeyboardContext) => boolean;

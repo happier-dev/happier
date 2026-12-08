@@ -56,7 +56,7 @@ describe('connected metadata Account catalogs (SQLite)', () => {
         } finally { await app.close(); }
     });
 
-    it('validates exact owned presentation and adoption subjects without copying credential metadata', async () => {
+    it('stores account-local labels for unknown subjects while requiring own adoption targets', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 4 } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
         const service = { pluginId: 'test.connected', localId: 'service' };
@@ -76,15 +76,9 @@ describe('connected metadata Account catalogs (SQLite)', () => {
         const presentation = { t: 'plain', v: { v: 1, entries: [
             { v: 1, subject: { kind: 'account', account: connectedRef }, label: 'Personal account' },
             { v: 1, subject: { kind: 'group', service, groupId: 'pool-exact' }, label: 'Personal pool' },
+            { v: 1, subject: { kind: 'account', account: { ...connectedRef, service: { ...service, localId: 'missing' } } }, label: 'Unknown account' },
         ] } };
         try {
-            const missing = await app.inject({ method: 'POST', url: `${base}/presentation`, headers, payload: {
-                expectedRevision: 'absent', sourceSettingsVersion: 4, content: { t: 'plain', v: { v: 1, entries: [
-                    { v: 1, subject: { kind: 'account', account: { ...connectedRef, service: { ...service, localId: 'other' } } }, label: 'Wrong service' },
-                ] } },
-            } });
-            expect(missing.json()).toEqual({ status: 'invalid-stored-content', reason: 'subject-not-owned' });
-            expect(await db.userKVStore.count({ where: { accountId: account.id } })).toBe(0);
             expect((await app.inject({ method: 'POST', url: `${base}/presentation`, headers, payload: {
                 expectedRevision: 'absent', sourceSettingsVersion: 4, content: presentation,
             } })).json()).toMatchObject({ status: 'updated', revision: 0 });

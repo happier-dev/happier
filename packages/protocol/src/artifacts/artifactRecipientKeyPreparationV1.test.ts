@@ -20,7 +20,7 @@ describe('Artifact key-holder preparation', () => {
     const contentKey = { status: 'available' as const, accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signature) };
     const base = { contentKey, contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
     const dataKey = randomBytes(32);
-    const existingEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: contentPublic, randomBytes }));
+    const existingEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
     const result = prepareArtifactRecipientKeyEnvelopesV1({ dataKey, randomBytes, recipients: [
       { ...base, recipientAccountId: 'missing' },
       { ...base, recipientAccountId: 'rotated', encryptedDataKey: existingEnvelope, recipientContentPublicKeyFingerprint: `content-public-key-sha256:${'0'.repeat(64)}` },
@@ -73,7 +73,7 @@ describe('Artifact key-holder preparation', () => {
     const recipient = { contentKey: { status: 'available' as const, accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'), contentPublicKey: encodeBase64(contentPublic), contentPublicKeySignature: encodeBase64(signature) },
       contentPublicKeyFingerprint: fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null };
     const dataKey = randomBytes(32);
-    const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: contentPublic, randomBytes }));
+    const currentEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
     let preparedIds: string[] = [];
     let commits = 0;
     const census: ArtifactAccessRecipientCensusResponseV1 = { artifactId: 'artifact', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'e2ee',

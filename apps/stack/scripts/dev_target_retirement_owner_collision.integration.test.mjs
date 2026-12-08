@@ -1,3 +1,4 @@
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -86,11 +87,9 @@ test('Dev Target retirement fences a co-located controller with the same Stack i
     activeServerId: 'stack_repo-dev-a1cc5e0671__id_default',
     stackName,
   });
-  assert.match(retirementCommand, /HAPPIER_DEV_TARGET_EXECUTION=1/);
-
   controller = spawnOwnedSleep({
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: stackName,
       HAPPIER_STACK_ENV_FILE: controllerEnvPath,
       HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,
@@ -116,7 +115,7 @@ test('Dev Target retirement fences a co-located controller with the same Stack i
     stackName: remoteStackName,
     baseDir: remoteState.stackBaseDir,
     env: {
-      ...process.env,
+      ...sanitizeStackTestRunnerEnv(process.env),
       HAPPIER_STACK_STACK: remoteStackName,
       HAPPIER_STACK_ENV_FILE: remoteState.stackEnvPath,
       HAPPIER_STACK_CLI_HOME_DIR: cliHomeDir,

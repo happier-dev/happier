@@ -4,12 +4,21 @@ import {
     bindApiSessionSocketSequenceMock,
     createApiSessionSocketStub,
 } from '@/testkit/backends/apiSessionSocketHarness';
+import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import type { DaemonState, Machine, MachineMetadata } from './types';
 
 import { ApiMachineClient } from './apiMachine';
 import { encodeBase64, encrypt } from './encryption';
 import { AccountProfileResponseSchema, decodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, RPC_METHODS } from '@happier-dev/protocol';
 import { createClientActionMachineRpcExecutor } from '@/plugins/runtime/invocation/actions/clientActionMachineRpc';
+import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/automation/reverseDispatch';
+import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
+import { createBrowserRecordingNativeViewCaptureAdapter } from '@/daemon/browser/recording/adapters/nativeView';
+import { createBrowserRecordingNativeViewCaptureCommand } from '@/daemon/browser/recording/adapters/nativeViewCommand';
+import { createDesktopBrowserRecordingNativeViewCaptureTransport } from '@/daemon/browser/recording/adapters/nativeViewTransport';
+import { createReverseDesktopBrowserRecordingNativeViewCaptureInvoke } from '@/daemon/browser/recording/adapters/reverseCaptureInvoke';
+import { createDesktopReverseBrowserRecordingCaptureUiCall } from '@/daemon/browser/recording/reverseChannel/desktopReverseCaptureUiCall';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 const ioMock = vi.hoisted(() => vi.fn());
@@ -56,6 +65,7 @@ vi.mock('@/utils/time', async (importOriginal) => ({
 vi.mock('@/ui/logger', () => ({
     logger: {
         debug: () => undefined,
+        info: () => undefined,
         warn: () => undefined,
         debugLargeJson: () => undefined,
     },
@@ -102,16 +112,47 @@ function encryptForMachine(machine: Machine, value: unknown): string {
     return encodeBase64(encrypt(machine.encryptionKey, machine.encryptionVariant, value));
 }
 
+const ownerToken = `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`;
+
 describe('ApiMachineClient daemon quiescence admission', () => {
+    it('sends no reverse client RPC for another Account through any daemon route into its own Apps', async () => {
+        // MACH-PRINCIPAL-AUDIT-1116 A-R4 / SEC 1116C: the Machine socket reaches the daemon
+        // Account's Apps; a hosted member's client, plugin or App-view Action never uses them.
+        const emitted: string[] = [];
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (_event, payload) => {
+            emitted.push(String((payload as { method?: unknown }).method));
+            return { ok: true, result: { v: 1, execution: { ok: true, result: {} } } };
+        } });
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
+        Reflect.set(client, 'socket', socket);
+        const plugin = createClientActionMachineRpcExecutor(() => client);
+        const browser = createBrowserAutomationReverseDispatcher({ getMachineClient: () => client });
+        const presenter = createClientActionReverseDispatcher(() => client);
+        const contributed = { v: 1 as const, action: { pluginId: 'example.plugin', localId: 'open' }, input: null,
+            surface: 'agent' as const, expectedContributorOccurrenceId: 'example.plugin:1' };
+        const context = (accountId: string) => ({ surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: accountId,
+            defaultSessionId: 'hosted-session' });
+        const view = { browserSessionId: 'browser', viewId: 'app-view', actionKind: 'snapshot' };
+        expect(await plugin(contributed, { principalAccountId: 'member' })).toMatchObject({ ok: false, actionHandlerInvocation: 'notStarted' });
+        expect(await browser({ actionId: 'browser.automation.snapshot', input: view, context: context('member') } as never)).toMatchObject({ ok: false });
+        // Typed client absence (inbox.get settles as status 'unavailable'), never a delivery.
+    expect(await presenter({ actionId: 'inbox.get', input: {}, context: context('member') })).toEqual({ ok: true, result: { status: 'unavailable' } });
+        expect(emitted).toEqual([]);
+        await plugin(contributed, { principalAccountId: 'owner' });
+        await browser({ actionId: 'browser.automation.snapshot', input: view, context: context('owner') } as never);
+        await presenter({ actionId: 'inbox.get', input: {}, context: context('owner') });
+        expect(emitted).toHaveLength(3);
+    });
+
     it('keeps a received client receipt when the socket disconnects immediately afterwards', async () => {
         const receipt = { v: 1, execution: { ok: true, result: { status: 'opened' } } };
         const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async () => {
             socket.connected = false;
             return { ok: true, result: receipt };
         } });
-        const client = new ApiMachineClient('token', createPlainMachine());
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
         Reflect.set(client, 'socket', socket);
-        expect(await client.callConnectedClientRpc('ui.navigation', {}, { timeoutMs: null }))
+        expect(await client.callConnectedClientRpc('ui.navigation', {}, { timeoutMs: null, principalAccountId: 'owner' }))
             .toEqual({ ok: true, result: receipt });
     });
 
@@ -158,7 +199,7 @@ describe('ApiMachineClient daemon quiescence admission', () => {
                 return new Promise<unknown>(() => {});
             },
         });
-        const client = new ApiMachineClient('token', createPlainMachine());
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
         Reflect.set(client, 'socket', socket);
         const advertisedMethods: unknown = Reflect.get(client, 'connectedClientRpcMethods');
         if (!(advertisedMethods instanceof Set)) throw new Error('Missing machine RPC advertisement fixture');
@@ -168,12 +209,14 @@ describe('ApiMachineClient daemon quiescence admission', () => {
         const pending = execute({
             v: 1, action: { pluginId: 'acme.client', localId: 'run' }, input: {},
             surface: 'agent', expectedContributorOccurrenceId: 'acme.client:1',
-        }, {}).then((result) => { outcome = result; return result; });
-        await issued;
+        }, { principalAccountId: 'owner' }).then((result) => { outcome = result; return result; });
+        expect(await Promise.race([issued.then(() => 'issued'), pending])).toBe('issued');
         socket.trigger(SOCKET_RPC_EVENTS.UNREGISTERED, { method: `machine-plain-1:${RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE}` });
         await vi.waitFor(() => expect(outcome).toMatchObject({ ok: false, errorCode: 'plugin_action_outcome_unknown' }));
         expect(await pending).not.toHaveProperty('actionHandlerInvocation');
-        expect(socket.timeout).not.toHaveBeenCalled();
+        expect(socket.timeout).not.toHaveBeenCalledWith(expect.any(Number));
+        expect(socket.emitWithAck).toHaveBeenCalledTimes(1);
+        expect(socket.emitWithAck.mock.calls[0]?.[1]).toHaveProperty('timeoutMs', null);
         expect(socket.getHandlers(SOCKET_RPC_EVENTS.UNREGISTERED)).toHaveLength(0);
     });
 
@@ -255,16 +298,48 @@ describe('ApiMachineClient daemon quiescence admission', () => {
                 return { ok: true, result: { hello: 'daemon' } };
             },
         });
-        const client = new ApiMachineClient('token', createPlainMachine());
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
         Reflect.set(client, 'socket', socket);
 
         await expect(client.callConnectedClientRpc(
             'ui.demo',
             { hello: 'ui' },
+            { principalAccountId: 'owner' },
         )).resolves.toEqual({
             ok: true,
             result: { hello: 'daemon' },
         });
+    });
+
+    it.each([
+        [RPC_ERROR_CODES.FORBIDDEN, RPC_ERROR_CODES.FORBIDDEN],
+        [RPC_ERROR_CODES.METHOD_NOT_FOUND, 'desktop_browser_recording_capture_ui_unavailable'],
+        [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'desktop_browser_recording_capture_ui_unavailable'],
+    ])('retains recording reverse RPC refusal %s at native capture admission', async (errorCode, expectedCode) => {
+        // The socket ACK is the external boundary; the Machine RPC, reverse
+        // transport, capture command and native adapter all run their real code.
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAck: () => ({
+            ok: false, error: 'Reverse capture refused', errorCode,
+        }) });
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
+        Reflect.set(client, 'socket', socket);
+        const adapter = createBrowserRecordingNativeViewCaptureAdapter({
+            captureCommand: createBrowserRecordingNativeViewCaptureCommand({
+                transport: createDesktopBrowserRecordingNativeViewCaptureTransport({
+                    invokeRecordingFrameCapture: createReverseDesktopBrowserRecordingNativeViewCaptureInvoke({
+                        callUi: createDesktopReverseBrowserRecordingCaptureUiCall({ getMachineClient: () => client }),
+                    }),
+                }),
+            }),
+        });
+        await expect(adapter.start({ principalAccountId: 'owner', recording: {
+            v: 1, recordingId: 'recording_reverse_rpc', browserSessionId: 'browser_session_1', viewId: 'view_1',
+            profileId: 'profile_1', targetKind: 'streamedBrowser', adapterKind: 'localPreview',
+            renderEngineKind: 'desktopWebView', captureKind: 'nativeViewCapture', fidelity: 'nativeCallback',
+            startedAtMs: 1000, status: 'starting', navigationGenerationStart: 1, durationMs: 0,
+            byteSize: 0, frameCount: 0, fps: 1, mimeType: 'image/png', retentionClass: 'preSend',
+            redactionLevel: 'metadataOnly', policyState: 'allowed', actionChapters: [], relatedReferences: [],
+        } })).resolves.toMatchObject({ status: 'unavailable', reason: { code: expectedCode } });
     });
 
     it('carries exact answering-client routing and its answering address through the Machine socket', async () => {
@@ -273,11 +348,25 @@ describe('ApiMachineClient daemon quiescence admission', () => {
                 answeringClient: { clientId: 'app-b', requireSingle: true }, params: { hello: 'ui' } });
             return { ok: true, result: { status: 'applied' }, answeringClientId: 'app-b' };
         } });
-        const client = new ApiMachineClient('token', createPlainMachine());
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
         Reflect.set(client, 'socket', socket);
         expect(await client.callConnectedClientRpc(RPC_METHODS.UI_ACTION_EXECUTE, { hello: 'ui' },
-            { answeringClient: { clientId: 'app-b', requireSingle: true } }))
+            { answeringClient: { clientId: 'app-b', requireSingle: true }, principalAccountId: 'owner' }))
             .toEqual({ ok: true, result: { status: 'applied' }, answeringClientId: 'app-b' });
+    });
+
+    it('preserves strictly admitted candidate clients from an ambiguous relay ACK', async () => {
+        const answeringClients = [{ id: 'app-a', deviceLabel: null,
+            state: { computer: true, focused: false, lastFocusedAt: 10 } }, { id: 'app-b', deviceLabel: null }];
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAck: () => ({
+            ok: false, error: 'Choose a client', errorCode: 'RPC_CLIENT_AMBIGUOUS', answeringClients,
+        }) });
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
+        Reflect.set(client, 'socket', socket);
+        expect(await client.callConnectedClientRpc(RPC_METHODS.UI_ACTION_EXECUTE, {},
+            { answeringClient: { requireSingle: true }, principalAccountId: 'owner' })).toMatchObject({
+            ok: false, errorCode: 'RPC_CLIENT_AMBIGUOUS', answeringClients,
+        });
     });
 
     it('forwards invoking cancellation to the issued connected-client RPC', async () => {
@@ -288,10 +377,10 @@ describe('ApiMachineClient daemon quiescence admission', () => {
             connected: true,
             emitWithAck: () => { issued(); return new Promise(resolve => { settle = () => resolve({ ok: true, result: {} }); }); },
         });
-        const client = new ApiMachineClient('token', createPlainMachine());
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
         Reflect.set(client, 'socket', socket);
         const abort = new AbortController();
-        const running = client.callConnectedClientRpc('ui.demo', {}, { signal: abort.signal });
+        const running = client.callConnectedClientRpc('ui.demo', {}, { signal: abort.signal, principalAccountId: 'owner' });
         await sent;
         abort.abort();
         try {
@@ -311,13 +400,13 @@ describe('ApiMachineClient daemon quiescence admission', () => {
                 return new Promise<unknown>((_resolve, reject) => { rejectAcknowledgement = reject; });
             },
         });
-        const client = new ApiMachineClient('token', createPlainMachine());
+        const client = new ApiMachineClient(ownerToken, createPlainMachine());
         Reflect.set(client, 'socket', socket);
 
         const pending = client.callConnectedClientRpc(
             'ui.demo',
             { hello: 'ui' },
-            { timeoutMs: null },
+            { timeoutMs: null, principalAccountId: 'owner' },
         );
         await issued;
         socket.connected = false;
@@ -400,6 +489,7 @@ describe('ApiMachineClient daemon quiescence admission', () => {
                     };
                 }
                 if (event === 'machine-update-state') {
+                    if (attempt === 1) quiescing = true;
                     return {
                         result: attempt === 1 ? 'version-mismatch' : 'success',
                         version: attempt,
@@ -440,7 +530,6 @@ describe('ApiMachineClient daemon quiescence admission', () => {
 
         quiescing = false;
         const daemonStateHandler = vi.fn(() => ({ status: 'running' as const, pid: 123 }));
-        backoffMock.mockImplementationOnce(runWithOneRetry);
         const daemonStateOutcome = await client.updateDaemonState(daemonStateHandler);
         expect(daemonStateOutcome).toBe('suppressed');
         expect(daemonStateHandler).toHaveBeenCalledTimes(1);
@@ -481,8 +570,14 @@ describe('ApiMachineClient daemon quiescence admission', () => {
             return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'account-1' }) };
         });
         let quiescing = false;
+        const acknowledgeRegistration: NonNullable<Parameters<typeof createApiSessionSocketStub>[0]>['emit'] = (event, [registration], socket) => {
+            if (event === SOCKET_RPC_EVENTS.REGISTER) {
+                queueMicrotask(() => socket.trigger(SOCKET_RPC_EVENTS.REGISTERED, registration));
+            }
+        };
         const firstSocket = createApiSessionSocketStub({
             id: 'machine-socket-1',
+            emit: acknowledgeRegistration,
             disconnectReason: 'transport close',
             emitWithAck: (event, payload) => {
                 if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { v: 1, result: 'success', revision: 1 };
@@ -498,6 +593,7 @@ describe('ApiMachineClient daemon quiescence admission', () => {
         });
         const secondSocket = createApiSessionSocketStub({
             id: 'machine-socket-2',
+            emit: acknowledgeRegistration,
             disconnectReason: 'transport close',
             emitWithAck: (event, payload) => {
                 if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { v: 1, result: 'success', revision: 2 };
@@ -520,10 +616,16 @@ describe('ApiMachineClient daemon quiescence admission', () => {
             { isDaemonQuiescing: () => quiescing },
         );
         client.onConnectedServicesProjection(async () => {});
+        const sessionsRole = await activateSessionsRoleForMachineClient(client, client.setRPCHandlers({
+            spawnSession: async () => { throw new Error('This fixture does not spawn a Session'); },
+            stopSession: async () => true,
+            requestShutdown() {},
+        }));
 
         try {
             client.connect({ onConnect });
             await vi.waitFor(() => expect(onConnect).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true));
             expect(firstSocket.emitWithAck).toHaveBeenCalledWith(
                 'machine-update-state',
                 expect.any(Object),
@@ -532,6 +634,7 @@ describe('ApiMachineClient daemon quiescence admission', () => {
             quiescing = true;
             firstSocket.disconnect();
             await vi.waitFor(() => expect(onConnect).toHaveBeenCalledTimes(2));
+            await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true));
 
             expect(secondSocket.emitWithAck).not.toHaveBeenCalledWith(
                 'machine-update-state',
@@ -542,7 +645,7 @@ describe('ApiMachineClient daemon quiescence admission', () => {
             };
             expect(socketOptions.auth).not.toHaveProperty('isDaemonQuiescing');
         } finally {
-            await client.shutdown();
+            try { await sessionsRole.stop(); } finally { await client.shutdown(); }
         }
     }, 5_000);
 });

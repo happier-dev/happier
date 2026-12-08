@@ -1,21 +1,27 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamInvitationRowFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const setClipboardStringSafeMock = vi.hoisted(() => vi.fn(async () => true));
+const setClipboardStringSafeMock = vi.hoisted(() => vi.fn(async (_value: string) => true));
 const shareTextSafeMock = vi.hoisted(() => vi.fn(async () => 'shared' as const));
 const sharingAvailableMock = vi.hoisted(() => ({ current: true }));
+const routerPush = vi.hoisted(() => vi.fn());
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     router: async () => ({
-        useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
+        useRouter: () => ({ push: routerPush, back: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -24,7 +30,7 @@ installSettingsViewCommonModuleMocks({
 // The clipboard and the share sheet are the two genuine platform boundaries on
 // this screen; everything below them — the Action transport, the strict result
 // schemas and the confined-bearer rules — stays real.
-vi.mock('@/utils/ui/clipboard', () => ({ setClipboardStringSafe: setClipboardStringSafeMock }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: setClipboardStringSafeMock }));
 vi.mock('@/utils/ui/shareText', () => ({
     isTextSharingAvailable: () => sharingAvailableMock.current,
     shareTextSafe: shareTextSafeMock,
@@ -32,6 +38,10 @@ vi.mock('@/utils/ui/shareText', () => ({
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Load real surfaces after boundary installation, outside any case's deadline.
+const { TeamInvitationForm } = await import('./TeamInvitationCreateScreen');
+const { TeamSection } = await import('../TeamSection');
+const { HomeInvitePeopleDialog } = await import('../../home/governance/HomeInvitePeopleDialog');
 
 const TEAM_GET_PATH = '/v1/teams/get';
 const INVITATION_CREATE_PATH = '/v1/teams/invitations/create';
@@ -40,12 +50,12 @@ const INVITATION_LIST_PATH = '/v1/teams/invitations/list';
 
 async function renderCreateScreen(serverId: string) {
     // The form has no page of its own: it mounts inside the Team shell, as the Invite people dialog mounts it.
-    const { TeamInvitationForm } = await import('./TeamInvitationCreateScreen');
-    const { TeamSection } = await import('../TeamSection');
     return renderScreen(
-        <TeamSection serverId={serverId} teamId="team-1">
-            {(context) => <TeamInvitationForm context={context} />}
-        </TeamSection>,
+        <ModalChromeHost>{(setChrome) => (
+                <TeamSection serverId={serverId} teamId="team-1">
+                    {(context) => <TeamInvitationForm context={context} setChrome={setChrome} />}
+                </TeamSection>
+            )}</ModalChromeHost>,
     );
 }
 
@@ -91,9 +101,11 @@ beforeEach(async () => {
     await harness.selectHomes([]);
     setClipboardStringSafeMock.mockReset();
     setClipboardStringSafeMock.mockResolvedValue(true);
+    installBrowserClipboardBoundary(async (value) => { await setClipboardStringSafeMock(value); });
     shareTextSafeMock.mockReset();
     shareTextSafeMock.mockResolvedValue('shared');
     sharingAvailableMock.current = true;
+    routerPush.mockClear();
 });
 
 afterEach(() => {
@@ -101,14 +113,80 @@ afterEach(() => {
 });
 
 describe('TeamInvitationCreateScreen', () => {
+    it.each([
+        { code: 'team_authentication_required', details: undefined, label: 'teams.errors.authenticationRequired', path: '/teams/team-1/sign-in' },
+        { code: 'team_forbidden', details: { reason: 'legacy_home_credential' }, label: 'teams.errors.signInOutdated', path: '/settings/account' },
+    ] as const)('keeps the invitation draft and routes sign-in after a $code refusal', async ({ code, details, label, path }) => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATION_CREATE_PATH, {
+            status: teamErrorHttpStatusV1(code),
+            body: { error: code, ...(details ? { details } : {}) },
+        });
+        const screen = await renderCreateScreen(serverId);
+        await waitForTestId(screen, 'team-invite-submit');
+        await screen.pressByTestIdAsync('team-invite-submit');
+
+        await vi.waitFor(() => expect(screen.getTextContent(), screen.getTextContent()).toContain(label));
+        expect(screen.getTextContent().split(label)).toHaveLength(2);
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-invite-submit');
+        await screen.pressByTestIdAsync('team-invite-refusal-sign-in');
+        expect(new URL(routerPush.mock.lastCall?.[0] ?? '', 'https://app.example').pathname).toBe(path);
+        expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
+    });
+
+    it('opens the Team owner’s hosted checkout after a seats-required refusal', async () => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'web';
+        const open = vi.fn();
+        vi.stubGlobal('open', open);
+        try {
+            const serverId = await addManagedHome();
+            harness.answer(serverId, TEAM_GET_PATH, {
+                body: teamSummaryFixture({
+                    capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageOwners: true }),
+                }),
+            });
+            harness.answer(serverId, INVITATION_CREATE_PATH, {
+                status: teamErrorHttpStatusV1('team_seats_required'),
+                body: { error: 'team_seats_required', details: { current: 3, free: 3 } },
+            });
+            const checkoutPath = '/v1/teams/team-1/billing/checkout';
+            const url = 'https://checkout.example/team';
+            harness.answer(serverId, `POST ${checkoutPath}`, { body: { url } });
+
+            const onClose = vi.fn();
+            const screen = await renderScreen(
+                <ModalChromeHost>{(setChrome) => (
+                    <HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={onClose} setChrome={setChrome} />
+                )}</ModalChromeHost>,
+            );
+            await waitForTestId(screen, 'team-invite-submit');
+            expect(screen.findByTestId('team-invite-checkout')).toBeNull();
+            await screen.pressByTestIdAsync('team-invite-submit');
+            await waitForTestId(screen, 'team-invite-checkout');
+            expect(screen.findByTestId('team-invite-status')).toBeTruthy();
+            expect(harness.requestsFor(checkoutPath)).toHaveLength(0);
+
+            await screen.pressByTestIdAsync('team-invite-checkout');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer'));
+            expect(harness.requestsFor(checkoutPath)).toHaveLength(1);
+            expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);
+            expect(onClose).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('team-invite-cancel');
+            expect(onClose).toHaveBeenCalledOnce();
+        } finally {
+            Platform.OS = previousPlatform;
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('starts a fresh invitation and finishes through the fixed-Team dialog close callback', async () => {
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATION_CREATE_PATH, {
             body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://home-a.example/join/first-bearer' },
         });
-        const { HomeInvitePeopleDialog } = await import('../../home/governance/HomeInvitePeopleDialog');
         const onClose = vi.fn();
-        const screen = await renderScreen(<HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={onClose} />);
+        const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={onClose} setChrome={setChrome} />}</ModalChromeHost>);
         await waitForTestId(screen, 'team-invite-submit');
         screen.pressByTestId('team-invite-role:guest');
         await screen.pressByTestIdAsync('team-invite-submit');
@@ -133,9 +211,8 @@ describe('TeamInvitationCreateScreen', () => {
         harness.answer(serverId, INVITATION_CREATE_PATH, {
             body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://home-a.example/join/ready-bearer' },
         });
-        const { HomeInvitePeopleDialog } = await import('../../home/governance/HomeInvitePeopleDialog');
         const titles: unknown[] = [];
-        const screen = await renderScreen(<HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={vi.fn()} setChrome={(chrome) => { titles.push(chrome?.title); }} />);
+        const screen = await renderScreen(<ModalChromeHost onChrome={(chrome) => { titles.push(chrome?.title); }}>{(setChrome) => <HomeInvitePeopleDialog serverId={serverId} teamId="team-1" onClose={vi.fn()} setChrome={setChrome} />}</ModalChromeHost>);
         await waitForTestId(screen, 'team-invite-submit');
         expect(titles.at(-1)).toBe('teams.invitations.inviteTitle(team=Platform)');
         await screen.pressByTestIdAsync('team-invite-submit');
@@ -205,8 +282,20 @@ describe('TeamInvitationCreateScreen', () => {
         // The consequence belongs beside the button that creates the secret,
         // not only on the screen that already hands it over.
         expect(screen.getTextContent())
-            .toContain('teams.invitations.linkNotice(team=Platform,role=teams.role.member)');
+            .toContain('teams.invitations.linkNotice(role=teams.role.member)');
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(0);
+    });
+
+    // JOURNEYS-A-ACCEPT-1204 fix 6: an emailed invitation's footer says what the person receives, as a link's says what it gives away.
+    it('says what the person gets when the invitation goes by email', async () => {
+        const serverId = await addManagedHome();
+
+        const screen = await renderCreateScreen(serverId);
+        await waitForTestId(screen, 'team-invite-submit');
+        act(() => screen.pressByTestId('team-invite-delivery:email'));
+
+        expect(screen.getTextContent()).toContain('teams.invitations.emailNotice');
+        expect(screen.getTextContent()).not.toContain('teams.invitations.linkNotice');
     });
 
     it('says there is no shareable link at all, before and after creating, when this Home publishes no join target', async () => {
@@ -229,7 +318,7 @@ describe('TeamInvitationCreateScreen', () => {
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         // Reissuing cannot produce a link this Home is unable to render, so the
         // "shown once, create a new one" story is not told here.
-        expect(ids).not.toContain('team-invite-create-new-link');
+        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
         expect(ids).not.toContain('team-invite-bearer-unavailable');
         expect(screen.getTextContent()).not.toContain('teams.invitations.bearerUnavailable');
         expect(screen.getTextContent()).toContain('teams.invitations.linkUnavailableBody');
@@ -246,7 +335,7 @@ describe('TeamInvitationCreateScreen', () => {
         expect(ids).not.toContain('team-invite-delivery:email');
         expect(screen.getTextContent()).toContain('teams.invitations.emailUnavailable');
         // It names who can set email up (lab tsInvites-N), rather than only saying no.
-        expect(screen.getTextContent()).toMatch(/teams\.authentication\.add\.ask(Named|Unnamed)/);
+        expect(screen.getTextContent(), screen.getTextContent()).toMatch(/teams\.authentication\.add\.ask(Named|Unnamed)/);
     });
 
     it('offers copy, share and a QR for the one confined link delivery', async () => {
@@ -344,7 +433,7 @@ describe('TeamInvitationCreateScreen', () => {
         expect(ids).not.toContain('team-invite-share-link');
         expect(ids).not.toContain('team-invite-qr');
         expect(ids).toContain('team-invite-retry-delivery');
-        expect(ids).not.toContain('team-invite-create-new-link');
+        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
 
         harness.answer(serverId, INVITATION_REISSUE_PATH, {
             body: {
@@ -390,7 +479,7 @@ describe('TeamInvitationCreateScreen', () => {
 
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).not.toContain('team-invite-bearer-unavailable');
-        expect(ids).not.toContain('team-invite-create-new-link');
+        expect(ids).not.toContain('team-invite-bearer-unavailable:action');
         expect(ids).not.toContain('team-invite-retry-delivery');
         expect(ids).not.toContain('team-invite-copy-link');
     });
@@ -455,7 +544,7 @@ describe('TeamInvitationCreateScreen', () => {
 
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).not.toContain('team-invite-copy-link');
-        expect(ids).toContain('team-invite-create-new-link');
+        expect(ids).toContain('team-invite-bearer-unavailable:action');
 
         harness.answer(serverId, INVITATION_REISSUE_PATH, {
             body: {
@@ -464,7 +553,7 @@ describe('TeamInvitationCreateScreen', () => {
                 joinUrl: 'https://home-a.example/join/token-2',
             },
         });
-        await screen.pressByTestIdAsync('team-invite-create-new-link');
+        await screen.pressByTestIdAsync('team-invite-bearer-unavailable:action');
         await waitForTestId(screen, 'team-invite-copy-link');
 
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1);

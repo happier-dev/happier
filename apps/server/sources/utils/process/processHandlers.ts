@@ -1,4 +1,5 @@
 import { log } from '@/utils/logging/log';
+import { redactServerLogValue } from '@/utils/logging/redactServerLogValue';
 import { initiateShutdown } from './shutdown';
 import * as Sentry from '@sentry/node';
 
@@ -54,7 +55,7 @@ async function handleFatal(type: 'uncaughtException' | 'unhandledRejection', rea
                 level: 'warn',
                 suppressed: true,
                 fatalType: type,
-                reason: String(reason),
+                error: reason,
                 ...(promise ? { promise: String(promise) } : {}),
             },
             'Suppressed fatal event (already handling a fatal)',
@@ -63,20 +64,16 @@ async function handleFatal(type: 'uncaughtException' | 'unhandledRejection', rea
     }
     fatalInProgress = true;
 
-    const errorMsg = reason instanceof Error ? reason.message : String(reason);
-    const errorStack = reason instanceof Error ? reason.stack : undefined;
-    const errorName = reason instanceof Error ? reason.name : undefined;
+    const fatalMessage = type === 'uncaughtException' ? 'Uncaught Exception' : 'Unhandled Rejection';
 
     log(
         {
             module: 'process-error',
             level: 'error',
-            stack: errorStack,
-            name: errorName,
-            reason: String(reason),
+            error: reason,
             ...(promise ? { promise: String(promise) } : {}),
         },
-        type === 'uncaughtException' ? `Uncaught Exception: ${errorMsg}` : `Unhandled Rejection: ${errorMsg}`,
+        fatalMessage,
     );
 
     try {
@@ -89,18 +86,15 @@ async function handleFatal(type: 'uncaughtException' | 'unhandledRejection', rea
         // ignore Sentry failures during fatal error handling
     }
 
-    if (type === 'uncaughtException') {
-        console.error('Uncaught Exception:', reason);
-    } else {
-        console.error('Unhandled Rejection at:', promise, 'reason:', reason);
-    }
+    // Keep an emergency stderr diagnostic when the configured log level is silent.
+    console.error(fatalMessage, redactServerLogValue(reason));
 
     process.exitCode = 1;
 
     try {
         await initiateShutdown(`fatal:${type}`);
     } catch (e) {
-        console.error('Fatal shutdown handler failure:', e);
+        console.error('Fatal shutdown handler failure:', redactServerLogValue(e));
     }
 
     // In tests we never want to hard-exit the runner.

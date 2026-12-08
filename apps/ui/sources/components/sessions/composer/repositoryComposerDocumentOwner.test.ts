@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import {
     getSessionDraftSnapshot,
@@ -22,6 +25,35 @@ afterEach(() => {
 });
 
 describe('repositoryComposerDocumentOwner', () => {
+    it('settles accepted fields after its view closes but never after the captured Account retires', async () => {
+        const fixture = await activateStorageAccountScope(scope, getStorage());
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected the active Account lifetime');
+            let presented = true;
+            const owner = createRepositoryComposerDocumentOwner({
+                scope, scopeLifetime: lifetime, ref: { kind: 'session', sessionId: 'accepted-after-navigation' },
+                isCurrent: () => presented && lifetime.isCurrent(),
+            });
+            owner.replaceDocument({ text: 'accepted input', structuredInputMentions: [], composerAttachments: [] });
+            const accepted = owner.captureCurrentness();
+            presented = false;
+            expect(owner.apply(owner.read().revision, { text: 'stale view edit', references: [], attachments: [] }))
+                .toEqual({ status: 'composerUnavailable' });
+            expect(owner.clearAccepted(accepted).changed).toBe(true);
+            expect(composerValue(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'accepted-after-navigation' }), 'text') ?? '').toBe('');
+
+            presented = true;
+            owner.replaceDocument({ text: 'owned by the captured Account', structuredInputMentions: [], composerAttachments: [] });
+            const retiredAcceptance = owner.captureCurrentness();
+            fixture.dispose();
+            expect(owner.clearAccepted(retiredAcceptance).changed).toBe(false);
+            expect(composerValue(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'accepted-after-navigation' }), 'text'))
+                .toBe('owned by the captured Account');
+        } finally {
+            fixture.dispose();
+        }
+    });
     it('hydrates legacy positioned tokens into inline text without losing later occurrences', () => {
         const sessionId = 'legacy-positioned';
         writeExistingSessionDraft({ scope, sessionId, patch: {
@@ -438,7 +470,7 @@ describe('repositoryComposerDocumentOwner Session revision', () => {
             .toBe('newer');
     });
 
-    it('keeps the New Session composer revision host-private and instance-local', () => {
+    it('preserves the New Session revision across presentation owners and refuses an older edit', () => {
         const ref = { kind: 'newSession', instanceId: 'draft-revision-a' } as const;
         writeNewSessionDraft({
             scope,
@@ -448,9 +480,13 @@ describe('repositoryComposerDocumentOwner Session revision', () => {
         });
 
         const owner = createRepositoryComposerDocumentOwner({ scope, ref });
-
-        expect(owner.read().revision).toBe(0);
-        expect(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId: ref.instanceId })?.revision)
-            .toBeGreaterThan(0);
+        const before = owner.read();
+        owner.replaceDocument({ ...before.document, text: 'newer unsent input' });
+        const current = owner.read();
+        const remounted = createRepositoryComposerDocumentOwner({ scope, ref });
+        expect(remounted.read()).toEqual(current);
+        expect(remounted.apply(before.revision, { text: 'stale', references: [], attachments: [] }))
+            .toEqual({ status: 'conflict', currentRevision: current.revision });
+        expect(remounted.read().document.text).toBe('newer unsent input');
     });
 });

@@ -1,11 +1,10 @@
 import type { CliActionDepsParams } from './types';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionExecuteFailure } from '@happier-dev/protocol';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { decideUserPluginChange, requestUserPluginChange } from '@/plugins/daemon/changeClient';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
-import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import type { executePluginSettingsAdministrationAction } from '@/plugins/settings/administration';
 import type { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
@@ -13,13 +12,19 @@ import type { createMarketplaceIndexService } from '@/plugins/store/marketplace/
 import { createPluginPermissionGrantActionExecutor } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantActionExecutor';
 import { createPluginWebhookActionExecutor } from '@/plugins/runtime/webhooks/pluginWebhookActionExecutor';
 import type { executePluginExternalSessionAction } from '../externalSessions/pluginExternalSessionActionExecutor';
+
+export function pluginInstallUsesAccountRegistry(source: Readonly<Record<string, unknown>>): boolean {
+  return source.kind === 'marketplace' || source.kind === 'gitCatalog';
+}
 export type CliPluginAdministrationActionDeps = Pick<ActionExecutorDeps, 'pluginsDevLoopAction' | 'pluginSettingsAdministrationAction' | 'pluginPermissionGrantAction' | 'pluginWebhookAction' | 'pluginSessionHookManagementAction' | 'externalSessionAction'> & Readonly<{
-  pluginChangeServices: Readonly<{ requestUserPluginChange?: typeof requestUserPluginChange; decideUserPluginChange?: typeof decideUserPluginChange }>;
   pluginInstallApprovalChangeServices: Readonly<{ requestUserPluginChange?: typeof requestUserPluginChange }>;
   resolvePluginInstallWorkspaceRoot: (input: unknown, signal?: AbortSignal) => Promise<string | undefined>;
+  resolvePluginInstallRegistry: (context: ActionExecutorContext) => Promise<
+    Readonly<{ ok: true; registry: ReturnType<typeof createCliRegistryHostV1> | null }> | ActionExecuteFailure
+  >;
 }>;
 export function createCliPluginAdministrationActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'externalSessionPluginAdmissionOwner' | 'happyHomeDir' | 'pluginChangeService' | 'revalidatePluginActionCallerMaterialization' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'externalSessionPluginAdmissionOwner' | 'happyHomeDir' | 'isCredentialCurrent' | 'pluginChangeService' | 'revalidatePluginActionCallerMaterialization' | 'savedSecretOperationContext' | 'serverHttpBaseUrl'>,
   { approvalsStore, notSupported, readRecord, resolveCurrentSessionValue }: Readonly<{
     approvalsStore: ReturnType<typeof createCliApprovalsArtifactStore> | null;
     notSupported: () => never;
@@ -28,13 +33,26 @@ export function createCliPluginAdministrationActionDeps(
   }>,
 ): CliPluginAdministrationActionDeps {
   const pluginChangeService = params.pluginChangeService;
+  const settingsRequest = ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => ({
+    actionId, input, context, happyHomeDir: params.happyHomeDir, signal: context.signal,
+    ...(params.credentials ? { account: { credentials: params.credentials,
+      serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+      ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
+    } } : {}),
+  });
+  const decideChange: NonNullable<NonNullable<Parameters<typeof decideUserPluginChange>[1]>['decideChange']> | undefined =
+    pluginChangeService ? (decision, options) => pluginChangeService.decidePluginChange(decision, options?.signal) : undefined;
   const pluginChangeServices = pluginChangeService ? {
+    ...(pluginChangeService.readPluginList ? {
+      readPluginList: pluginChangeService.readPluginList,
+      listPendingPluginChanges: pluginChangeService.listPendingPluginChanges,
+    } : {}),
     requestUserPluginChange: async (input: Parameters<typeof requestUserPluginChange>[0]) => {
       const { requestUserPluginChange } = await import("@/plugins/daemon/changeClient");
       return requestUserPluginChange(input, {
       ensureDaemon: async () => undefined,
       requestChange: pluginChangeService.requestPluginChange,
-      decideChange: pluginChangeService.decidePluginChange,
+      decideChange,
     });
     },
     decideUserPluginChange: async (input: Parameters<typeof decideUserPluginChange>[0]) => {
@@ -42,7 +60,7 @@ export function createCliPluginAdministrationActionDeps(
       return decideUserPluginChange(input, {
       ensureDaemon: async () => undefined,
       readStatus: pluginChangeService.statusPluginChange,
-      decideChange: pluginChangeService.decidePluginChange,
+      decideChange,
     });
     },
   } : {};
@@ -56,7 +74,7 @@ export function createCliPluginAdministrationActionDeps(
       requestChange: (request: Parameters<DaemonPluginChangeService['requestPluginChange']>[0],
         options?: Parameters<DaemonPluginChangeService['requestPluginChange']>[1]) =>
         pluginChangeService.requestPluginChange(request, { ...options, retainReview: true }),
-      decideChange: pluginChangeService.decidePluginChange,
+      decideChange,
     });
     },
   } : {};
@@ -66,9 +84,25 @@ export function createCliPluginAdministrationActionDeps(
     const source = readRecord(request.source);
     // Remote candidates and installed updates have no Session-relative trust
     // decision. Global callers must not look up a synthetic bound Session.
-    if (source.kind === 'marketplace' || source.kind === 'installed'
+    if (pluginInstallUsesAccountRegistry(source) || source.kind === 'installed' || source.kind === 'git'
       || request.kind === 'npm' || request.kind === 'archive') return undefined;
     return await resolveCurrentSessionValue('path', signal) ?? undefined;
+  };
+  const resolvePluginInstallRegistry: CliPluginAdministrationActionDeps['resolvePluginInstallRegistry'] = async context => {
+    if (!params.credentials || !approvalsStore) return { ok: true, registry: null };
+    const requesterAccountId = context.externalActionCredential?.accountId
+      ?? context.externalActionExecutionAuthorization?.binding.accountId;
+    if (requesterAccountId && requesterAccountId !== readAccountIdFromToken(params.credentials.token)) {
+      // Machine control does not grant access to the custodian's Account catalog,
+      // including existence checks performed while building an approval preview.
+      return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+    }
+    const { createCliRegistryHostV1 } = await import('@/registries/createCliRegistryHost');
+    const createRegistry = () => createCliRegistryHostV1({ credentials: params.credentials,
+      port: approvalsStore.promptLibraryStore.organization, signal: context.signal,
+      operationContext: params.savedSecretOperationContext });
+    return { ok: true, registry: params.serverHttpBaseUrl
+      ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, createRegistry) : createRegistry() };
   };
   const pluginPermissionGrantAction = params.credentials
     ? createPluginPermissionGrantActionExecutor({
@@ -88,34 +122,28 @@ export function createCliPluginAdministrationActionDeps(
     : null;
   return {
 pluginsDevLoopAction: async ({ actionId, input, context }) => {
-      const marketplaceInstall = actionId === 'plugins.install' && input !== null && typeof input === 'object'
-        && 'source' in input && input.source !== null && typeof input.source === 'object'
-        && 'kind' in input.source && input.source.kind === 'marketplace';
-      if (marketplaceInstall) {
-        if (!params.credentials || !approvalsStore) return notSupported();
+      const accountEnablement = (actionId === 'plugins.enable' || actionId === 'plugins.disable') && readRecord(input).scope === 'account';
+      if (accountEnablement) {
+        if (!params.credentials) return notSupported();
         const requesterAccountId = context.externalActionCredential?.accountId
           ?? context.externalActionExecutionAuthorization?.binding.accountId;
         if (requesterAccountId && requesterAccountId !== readAccountIdFromToken(params.credentials.token)) {
-          // Machine placement grants no custody of a foreign requester's private
-          // source catalog. The incumbent Action admission failure stays explicit.
-          return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+          return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };
         }
       }
+      const approvedInstallReview = actionId === 'plugins.install'
+        ? context.approvedActionReplay?.pluginInstallReview : undefined;
+      if (actionId === 'plugins.install' && context.presentUserApproval?.artifactId && !approvedInstallReview) {
+        return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      }
+      const marketplaceInstall = actionId === 'plugins.install' && !approvedInstallReview
+        && pluginInstallUsesAccountRegistry(readRecord(readRecord(input).source));
+      if (marketplaceInstall && (!params.credentials || !approvalsStore)) return notSupported();
       const operation = async () => {
-        const [{ createCliRegistryHostV1 }, { executePluginDevLoopAction }, { createMarketplaceIndexService }] = await Promise.all([import("@/registries/createCliRegistryHost"), import("@/plugins/devLoop/actions"), import("@/plugins/store/marketplace/service")]);
-        const registry = marketplaceInstall && params.credentials && approvalsStore
-          ? createCliRegistryHostV1({ credentials: params.credentials,
-            port: approvalsStore.promptLibraryStore.organization, signal: context.signal,
-            operationContext: params.savedSecretOperationContext }) : null;
-        const approvedInstallReview = actionId === 'plugins.install' && context.presentUserApproval && approvalsStore
-          ? readPluginInstallApprovalPendingReview(readRecord(await approvalsStore.approvalsGet({
-              artifactId: context.presentUserApproval.artifactId,
-              serverId: null,
-            })).preview)
-          : null;
-        if (actionId === 'plugins.install' && context.presentUserApproval && !approvedInstallReview) {
-          return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
-        }
+        const registryResult = marketplaceInstall ? await resolvePluginInstallRegistry(context) : null;
+        if (registryResult && !registryResult.ok) return registryResult;
+        const registry = registryResult?.registry ?? null;
+        const [{ executePluginDevLoopAction }, { createMarketplaceIndexService }] = await Promise.all([import("@/plugins/devLoop/actions"), import("@/plugins/store/marketplace/service")]);
         return await executePluginDevLoopAction({ actionId, input,
           happyHomeDir: params.happyHomeDir,
           workspaceRoot: actionId === 'plugins.install'
@@ -126,37 +154,23 @@ pluginsDevLoopAction: async ({ actionId, input, context }) => {
           context,
         }, {
           ...pluginChangeServices,
+          ...(accountEnablement && params.credentials ? { account: { credentials: params.credentials,
+            serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() } } : {}),
           ...(actionId === 'plugins.install' ? { installEffectAdmitted: true as const } : {}),
           ...(registry ? { marketplaceIndexService: createMarketplaceIndexService({ happyHomeDir: params.happyHomeDir,
-            readRegistrySources: registry.readSources }) } : {}),
+            registryHost: registry }) } : {}),
           ...(approvedInstallReview ? { approvedInstallReview } : {}),
         });
       };
       return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
     },
-pluginSettingsAdministrationAction: Object.assign(async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
+    pluginSettingsAdministrationAction: Object.assign(async (request: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
       const { executePluginSettingsAdministrationAction } = await import("@/plugins/settings/administration");
-      return (
-      await executePluginSettingsAdministrationAction({
-        actionId,
-        input,
-        happyHomeDir: params.happyHomeDir,
-        ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}),
-        ...(context.signal ? { signal: context.signal } : {}),
-      })
-    );
+      return await executePluginSettingsAdministrationAction(settingsRequest(request));
     }, {
-      admitInput: async ({ actionId, input, context }: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
+      admitInput: async (request: Parameters<NonNullable<ActionExecutorDeps['pluginSettingsAdministrationAction']>>[0]) => {
         const { executePluginSettingsAdministrationAction } = await import("@/plugins/settings/administration");
-        return (
-        await executePluginSettingsAdministrationAction.admitInput({
-          actionId,
-          input,
-          happyHomeDir: params.happyHomeDir,
-          ...(context.actionCaller ? { actionCaller: context.actionCaller } : {}),
-          ...(context.signal ? { signal: context.signal } : {}),
-        })
-      );
+        return await executePluginSettingsAdministrationAction.admitInput(settingsRequest(request));
       },
     }),
 pluginPermissionGrantAction: async (args) => pluginPermissionGrantAction
@@ -180,6 +194,7 @@ pluginSessionHookManagementAction: async (args) => {
         args.input,
         {
           surface: 'action',
+          ...(args.context ? { context: args.context } : {}),
           ...(args.signal ? { signal: args.signal } : {}),
         },
       );
@@ -199,8 +214,8 @@ externalSessionAction: async (args) => {
         )
       : { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     },
-pluginChangeServices,
 pluginInstallApprovalChangeServices,
-resolvePluginInstallWorkspaceRoot
+resolvePluginInstallWorkspaceRoot,
+resolvePluginInstallRegistry
   };
 }

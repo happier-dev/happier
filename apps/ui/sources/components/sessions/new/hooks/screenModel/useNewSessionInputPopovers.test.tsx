@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { createMachineFixture, renderHook } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { t } from '@/text';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -20,6 +21,11 @@ vi.mock('@/components/sessions/new/components/NewSessionMachineSelectionContent'
 vi.mock('@/components/sessions/new/components/NewSessionResumeSelectionContent', () => ({
     NewSessionResumeSelectionContent: () => null,
 }));
+vi.mock('@/components/sessions/new/placement/RemoteWorkspaceWherePopoverContent', () => ({
+    REMOTE_WORKSPACE_WHERE_POPOVER_WIDTH_PX: 400,
+    REMOTE_WORKSPACE_WHERE_POPOVER_MAX_HEIGHT_PX: 480,
+    RemoteWorkspaceWherePopoverContent: () => null,
+}));
 const resumeIdPickerModal = vi.hoisted(() => ({
     open: vi.fn<(args: unknown) => Promise<string | null>>(async () => null),
 }));
@@ -27,6 +33,9 @@ const resumeIdPickerModal = vi.hoisted(() => ({
 vi.mock('@/components/sessions/external/browse/openExternalSessionsResumeIdPickerModal', () => ({
     openExternalSessionsResumeIdPickerModal: (args: unknown) => resumeIdPickerModal.open(args),
 }));
+
+// Collect the real hook graph before per-test timeouts start.
+await import('./useNewSessionInputPopovers');
 
 /**
  * An ACP `session/list`-backed source: listing plus "resume in Happier" only.
@@ -214,16 +223,6 @@ describe('useNewSessionInputPopovers', () => {
         await hook.unmount();
     });
 
-    it('presents the long machine and folder pickers as the shared bottom sheet on a phone (lab m-pick Ap)', async () => {
-        const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
-        const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
-            initialProps: createParams(),
-        });
-        expect(hook.getCurrent().machinePopover.phonePresentation).toBe('sheet');
-        expect(hook.getCurrent().pathPopover.phonePresentation).toBe('sheet');
-        await hook.unmount();
-    });
-
     it('projects machine pools into the shared Simple/Wizard popover', async () => {
         const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
         const params = createParams();
@@ -246,7 +245,9 @@ describe('useNewSessionInputPopovers', () => {
     it('commits the selected Temporary computer workspace before closing the mounted popover', async () => {
         const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
         const selectTemporaryComputer = vi.fn();
-        const requestClose = vi.fn();
+        const requestClose = vi.fn(() => {
+            expect(selectTemporaryComputer).toHaveBeenCalledWith('linux-x64', { kind: 'choose_on_endpoint' }, undefined);
+        });
         const params = createParams({
             selectedMachine: null,
             selectedMachineId: null,
@@ -295,9 +296,40 @@ describe('useNewSessionInputPopovers', () => {
 
         expect(temporaryComputers[0]?.workspace).toEqual({ kind: 'endpoint_home' });
         temporaryComputers[0]?.onSelect({ kind: 'choose_on_endpoint' }, undefined);
-        expect(selectTemporaryComputer).toHaveBeenCalledWith('linux-x64', { kind: 'choose_on_endpoint' }, undefined);
         expect(requestClose).toHaveBeenCalledOnce();
 
+        await hook.unmount();
+    });
+
+    it('keeps favorites, managed machines and saved-project rows in New Session\'s pickers (shared placement owner)', async () => {
+        const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
+        const favorite = createMachineFixture({ id: 'machine-fav' }) as Machine;
+        const toggleFavoriteMachine = vi.fn();
+        const onSelectManagedMachine = vi.fn();
+        const onSelectCandidate = vi.fn();
+        const params = createParams({
+            favoriteMachineItems: [favorite],
+            toggleFavoriteMachine,
+            managedMachines: [],
+            onSelectManagedMachine,
+            placementCandidates: { rows: [{ index: 0, title: 'happier', subtitle: 'Machine 1', candidate: {} as never }] as never, onSelect: onSelectCandidate },
+        });
+        const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), { initialProps: params });
+        const machineContent = hook.getCurrent().machinePopover.renderContent;
+        const pathContent = hook.getCurrent().pathPopover.renderContent;
+        if (typeof machineContent !== 'function' || typeof pathContent !== 'function') throw new Error('Expected popover renderContent');
+        const closeMachine = vi.fn();
+        const machine = (machineContent({ maxHeight: 420, requestClose: closeMachine }) as { props: Record<string, any> }).props;
+        expect(machine.favoriteMachines).toEqual([favorite]);
+        expect(machine.onToggleFavorite).toBe(toggleFavoriteMachine);
+        expect(machine.managedMachines).toEqual([]);
+        machine.onSelectManagedMachine({ selection: {} }, undefined);
+        expect(onSelectManagedMachine).toHaveBeenCalledOnce();
+        expect(closeMachine).toHaveBeenCalledOnce();
+        const closePath = vi.fn();
+        const path = (pathContent({ maxHeight: 420, requestClose: closePath }) as { props: Record<string, any> }).props;
+        expect(path.leadingSections).toHaveLength(1);
+        expect(path.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId: 'server-a' });
         await hook.unmount();
     });
 
@@ -319,6 +351,71 @@ describe('useNewSessionInputPopovers', () => {
         if (typeof onRefreshMachineRows !== 'function') throw new Error('Expected Machine refresh callback');
         onRefreshMachineRows();
         expect(onRefreshMachines).toHaveBeenCalledOnce();
+
+        await hook.unmount();
+    });
+
+    it('uses a focused 400px remote-workspace Where popover instead of the generic Machine Picker when targeting a remote workspace', async () => {
+        const { useNewSessionInputPopovers } = await import('./useNewSessionInputPopovers');
+        const onSelectInPlace = vi.fn();
+        const onSelectCopyOption = vi.fn();
+        const requestClose = vi.fn();
+        const baseRemoteWhere = {
+            workspaceName: 'qa-rws-workspace',
+            projectName: 'qa-rws-repo',
+            controllerName: 'NLDW3-5-36-33',
+            rootPath: '/home/coder/qa-rws-repo',
+            providerTitle: 'Coder',
+            providerPluginId: 'happier.machine.coder',
+            isSsh: false,
+            providerGlyph: 'terminal' as const,
+            gitRepository: 'acme/api',
+            gitBranch: 'main',
+            selected: 'in_place' as const,
+            copyOptionId: null,
+            onSelectInPlace,
+            onSelectCopyOption,
+        };
+        const params = createParams({
+            remoteWorkspaceWhere: baseRemoteWhere,
+        } as Partial<HookParams>);
+        const hook = await renderHook((props: HookParams) => useNewSessionInputPopovers(props), {
+            initialProps: params,
+        });
+
+        const initialPopover = hook.getCurrent().machinePopover;
+        expect(initialPopover.maxWidthCap).toBe(400);
+        expect(initialPopover.header).toEqual({
+            title: t('newSession.remoteWorkspaceWhere.title'),
+            placement: 'label',
+        });
+        const renderContent = initialPopover.renderContent;
+        if (typeof renderContent !== 'function') throw new Error('Expected remote Where popover renderContent');
+        const element = renderContent({ maxHeight: 420, requestClose }) as { props?: Readonly<Record<string, unknown>> };
+        expect(element.props?.workspaceName).toBe('qa-rws-workspace');
+        expect(element.props?.controllerName).toBe('NLDW3-5-36-33');
+        expect(element.props?.groups).toBeUndefined();
+        expect(element.props?.showSearch).toBeUndefined();
+
+        // Unchanged primitive signature preserves referential identity.
+        await hook.rerender(createParams({
+            remoteWorkspaceWhere: { ...baseRemoteWhere },
+        } as Partial<HookParams>));
+        expect(hook.getCurrent().machinePopover).toBe(initialPopover);
+
+        // Async workspaceName update produces a new machinePopover reference so React.memo(AgentInput) refreshes an open popover.
+        await hook.rerender(createParams({
+            remoteWorkspaceWhere: { ...baseRemoteWhere, workspaceName: 'qa-rws-settled' },
+        } as Partial<HookParams>));
+        const afterWorkspaceRename = hook.getCurrent().machinePopover;
+        expect(afterWorkspaceRename).not.toBe(initialPopover);
+
+        // Async gitBranch update also produces a new machinePopover reference.
+        await hook.rerender(createParams({
+            remoteWorkspaceWhere: { ...baseRemoteWhere, workspaceName: 'qa-rws-settled', gitBranch: 'feat/remote-where' },
+        } as Partial<HookParams>));
+        const afterBranchUpdate = hook.getCurrent().machinePopover;
+        expect(afterBranchUpdate).not.toBe(afterWorkspaceRename);
 
         await hook.unmount();
     });

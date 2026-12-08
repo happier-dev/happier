@@ -1,5 +1,4 @@
-import type { ApprovalRequest } from '@happier-dev/protocol';
-import { getAgentCore } from '@/agents/catalog/catalog';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -52,19 +51,37 @@ export function describeUnnamedApprovalSession(
  * The surface a request arrived through, read once for every approval surface: a current built-in
  * request records it on its immutable execution origin, an older one as its requested surface, and
  * any other family on its creator. The host stamps the agent surface on a Workflow Run's own Action,
- * so that caller reads as the Run, never as an agent that was not involved.
+ * so a Workflow Run caller reads as the Run in both families, never as an agent that was not involved.
  */
 export function readApprovalRequesterSurface(
-  request: ApprovalRequest | Readonly<{ createdBy: Readonly<{ surface?: string }> }> | null,
+  request: ApprovalRequest | Readonly<{
+    createdBy: Readonly<{ surface?: string }>;
+    executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string }> }>;
+  }> | null,
   builtIn: boolean,
 ): string {
   if (!request) return '';
+  // The immutable caller decides first: a contributed Action a Workflow dispatched is the Run's (R21-D2).
+  if ('executionOriginV1' in request && request.executionOriginV1?.caller?.kind === 'workflowRun') return 'workflow_run';
   if (!builtIn) return request.createdBy.surface ?? '';
   const approval = request as ApprovalRequest;
   if (approval.v !== 2) return approval.requestedSurface ?? '';
-  return approval.executionOriginV1.caller.kind === 'workflowRun'
-    ? 'workflow_run'
-    : approval.executionOriginV1.surface;
+  return approval.executionOriginV1.surface;
+}
+
+/**
+ * Happier Guard asked: its Left behind Ask is created by the daemon's host on the system surface (no plugin, no
+ * agent). It may still name the Session whose work it concerns; that Session did not ask.
+ */
+export function isHappierGuardApproval(
+  request: ApprovalRequest | Readonly<{ createdBy: Readonly<{ surface?: string }> }> | null,
+  builtIn: boolean,
+): boolean {
+  if (!request || !builtIn) return false;
+  const approval = request as ApprovalRequest;
+  return approval.v === 2 && approval.createdBy.surface === 'system' && !approval.createdBy.pluginId
+    && approval.actionId === 'machines.processes.leftBehind.cleanUp'
+    && approval.executionOriginV1.caller.kind === 'host';
 }
 
 /**
@@ -80,6 +97,22 @@ export function describeUnnamedApprovalRequester(
     : describeUnnamedApprovalSession(homeName);
 }
 
+/**
+ * Whether the person reading a request is the one who asked it: their own press in the app or on the command
+ * line, under their Account, with no Agent asking for them. They withdraw it (Cancel request); anyone who did not
+ * ask answers it (Deny). One way to say no, decided here for every surface that offers one (R19-D6).
+ */
+export function isApprovalAskedByViewer(input: Readonly<{
+  surface: string;
+  agentId?: string | null;
+  requesterAccountId?: string | null;
+  viewerAccountId?: string | null;
+}>): boolean {
+  const surface = input.surface.trim();
+  return (surface === 'ui' || surface === 'cli') && !input.agentId?.trim()
+    && Boolean(input.requesterAccountId) && input.requesterAccountId === input.viewerAccountId;
+}
+
 const ORIGIN_LABEL_KEYS = {
   voice: 'detailPages.approval.origin.voice',
   agent: 'detailPages.approval.origin.agent',
@@ -92,6 +125,16 @@ const ORIGIN_LABEL_KEYS = {
   workflow_run: 'detailPages.approval.origin.workflowRun',
   system: 'detailPages.approval.origin.system',
 } as const;
+
+/**
+ * Origins whose words name who asked ("Asked by Happier", "Asked by a Workflow Run"). The others (the app, the
+ * command line, voice, a connected tool, the API) say only how a person or Agent asked, never who.
+ */
+const ORIGINS_NAMING_REQUESTER: ReadonlySet<string> = new Set(['system', 'agent', 'session_agent', 'plugin', 'workflow_run']);
+
+export function approvalOriginNamesRequester(surface: string | null | undefined): boolean {
+  return ORIGINS_NAMING_REQUESTER.has(surface?.trim() ?? '');
+}
 
 /** How the request arrived, in words; an origin this build does not know says nothing. */
 export function describeApprovalOrigin(
@@ -110,6 +153,5 @@ export function describeApprovalAgent(
 ): string | null {
   const id = agentId?.trim();
   if (!id) return null;
-  const core = getAgentCore(id as Parameters<typeof getAgentCore>[0]);
-  return core ? t(core.displayNameKey) : formatAgentLikeIdForDisplay(id);
+  return formatAgentLikeIdForDisplay(id);
 }

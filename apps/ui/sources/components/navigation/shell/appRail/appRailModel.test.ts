@@ -1,15 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
 import type { SessionOrganizationMoveInput } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
 import { treeRowId } from '@/components/sessions/shell/drop-resolution/treeRowId';
 
-import type { PluginAppPage } from '@/components/appShell/plugins/pluginAppPages';
+import type { PluginPage } from '@/components/plugins/pages/pluginPages';
 import {
+    hrefForDestinationRef,
     isCompactAppDestinationInvokable,
     isCompactAppDestinationVisible,
     resolveCompactAppDestinations,
+    resolveDestinationRefFromHref,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createSessionFixture } from '@/dev/testkit';
 import { buildSessionOrganizationProjection, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
+import { resolveNavigationPlacements } from '@/sync/domains/settings/navigationPlacement';
 
 import {
     buildAppRailEntries,
@@ -26,12 +30,14 @@ vi.mock('@/text', async () => {
 
 function page(
     localId: string,
-    placement?: PluginAppPage['requestedPlacement'],
+    placement?: PluginPage['requestedPlacement'],
     rankHint?: number,
-    extra: Partial<PluginAppPage> = {},
-): PluginAppPage {
+    extra: Partial<PluginPage> = {},
+): PluginPage {
     return {
         ...extra,
+        target: { kind: 'app' },
+        visible: true,
         id: `plugin:acme.${localId}:${localId}`,
         pluginId: `acme.${localId}`,
         descriptorId: localId,
@@ -42,16 +48,16 @@ function page(
         disabledReason: null,
         ...(placement === undefined ? {} : { requestedPlacement: placement }),
         ...(rankHint === undefined ? {} : { rankHint }),
-        placement: {} as PluginAppPage['placement'],
+        placement: {} as PluginPage['placement'],
         routePath: `/plugins/acme.${localId}/${localId}`,
-    } as PluginAppPage;
+    } as PluginPage;
 }
 
 const SESSIONS_COLUMN = { kind: 'column', column: 'sessions' } as const;
 
-function catalog(pages: readonly PluginAppPage[], externalSessions = true) {
+function catalog(pages: readonly PluginPage[], externalSessions = true) {
     return resolveCompactAppDestinations({
-        builtins: { externalSessions, inbox: true, workflows: true, friends: false },
+        builtins: { externalSessions, search: true, inbox: true, workflows: true, friends: false, bots: true },
         pages,
     });
 }
@@ -62,13 +68,58 @@ describe('app rail model', () => {
     it('puts rail destinations in their region, and a column destination in its column instead of on the rail', () => {
         const rail = buildAppRailEntries(catalog([page('triage', undefined, 1), page('notes', SESSIONS_COLUMN), page('board', { kind: 'rail' }, 0)]));
 
-        expect(ids(rail.app)).toEqual(['sessions', 'search', 'inbox', 'projects', 'workflows', 'boards', 'artifacts', 'bots']);
+        expect(ids(rail.app)).toEqual(['sessions', 'search', 'inbox', 'projects', 'workflows', 'bots', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews']);
         // Plugins anchors its region, then plugin pages by rank.
         expect(ids(rail.plugins)).toEqual(['plugins', 'plugin:acme.board:board', 'plugin:acme.triage:triage']);
         expect(ids(rail.account)).toEqual(['settings']);
         // Browse external sessions and the notes page belong to the Sessions column, not the rail.
         expect(ids([...rail.app, ...rail.plugins, ...rail.account])).not.toContain('browseExistingSessions');
         expect(ids([...rail.app, ...rail.plugins, ...rail.account])).not.toContain('plugin:acme.notes:notes');
+    });
+
+    it('keeps a contextual plugin page off the rail until the person pins it, and lists it to pin (owner Q3)', () => {
+        const entries = buildAppRailEntries(catalog([page('review'), page('board', { kind: 'rail' })]), { includeHidden: true });
+        const items = buildAppRailPlacementItems(entries, false);
+        const placementOf = (id: string) => items.find(item => item.id === id)?.defaultPlacement;
+        expect(placementOf('plugin:acme.review:review')).toBe('hidden');
+        expect(placementOf('plugin:acme.board:board')).toBe('overflow');
+        expect(ids(resolveNavigationPlacements(items).pinned)).not.toContain('plugin:acme.review:review');
+        const pinned = resolveNavigationPlacements(items, { orderedIds: [], placements: { 'plugin:acme.review:review': 'pinned' } });
+        expect(ids(pinned.pinned)).toContain('plugin:acme.review:review');
+    });
+
+    it('offers the Channels manifest destination in overflow by default and honors a saved placement', () => {
+        const view = channelsManifest.contributes?.ui?.views?.find(candidate => candidate.container === 'appPage');
+        if (!view) throw new Error('The Channels manifest must declare an app page');
+        const id = `plugin:${channelsManifest.id}:${view.id}`;
+        const channels = {
+            ...page(view.id, view.placement),
+            id,
+            pluginId: channelsManifest.id,
+            routePath: `/plugins/${channelsManifest.id}/${view.id}`,
+        };
+        const items = buildAppRailPlacementItems(buildAppRailEntries(catalog([channels]), { includeHidden: true }), false);
+        expect(resolveNavigationPlacements(items).effectivePlacements[id]).toBe('overflow');
+
+        for (const placement of ['pinned', 'hidden'] as const) {
+            const saved = resolveNavigationPlacements(items, { orderedIds: [], placements: { [id]: placement } });
+            expect(saved.effectivePlacements[id]).toBe(placement);
+        }
+    });
+
+    it('pins only the work essentials, Settings and Account on a fresh rail; the rest waits in More (owner 2026-11-10)', () => {
+        const entries = buildAppRailEntries(catalog([page('board', { kind: 'rail' })]), { includeHidden: true });
+        const items = buildAppRailPlacementItems(entries, true);
+        const fresh = resolveNavigationPlacements(items);
+        expect(ids(fresh.pinned)).toEqual(['sessions', 'search', 'inbox', 'projects', 'workflows',
+            'app-rail-updates', 'settings', 'app-rail-account']);
+        expect(ids(fresh.overflow)).toEqual(expect.arrayContaining(['bots', 'deployments', 'monitoring', 'boards', 'artifacts', 'plugins',
+            'plugin:acme.board:board', 'app-rail-usage', 'app-rail-machines']));
+        // Only defaults change: the person's own choice still wins.
+        const customized = resolveNavigationPlacements(items, { orderedIds: [], placements: { bots: 'pinned', deployments: 'pinned', inbox: 'overflow' } });
+        expect(ids(customized.pinned)).toContain('bots');
+        expect(ids(customized.pinned)).toContain('deployments');
+        expect(ids(customized.pinned)).not.toContain('inbox');
     });
 
     it('lists Machines once on the rail and in its customizer (its footer control), while the palette can open it', () => {
@@ -102,6 +153,7 @@ describe('app rail model', () => {
                 rowsBySessionId: Object.fromEntries(homeRows.map(row => [row.session.id, row.session])),
                 organization: buildSessionOrganizationProjection({
                     schemaVersionByServerId: {}, snapshotVersionByServerId: {},
+                    appearancesBySessionKey: {}, sessionAppearancesSupportedByServerId: {},
                     pinsBySessionKey: Object.fromEntries(homeRows.map(row => [buildSessionOrganizationSessionKey(serverId, row.session.id), row.pin])),
                     foldersByFolderKey: {}, folderAssignmentsBySessionKey: {}, tagsByTagKey: {}, tagAssignmentsBySessionKey: {},
                     attentionStandingsBySessionKey: {}, orderEntriesByScopeKey: {}, labelsByLabelKey: {},
@@ -113,6 +165,11 @@ describe('app rail model', () => {
         expect(entries.bots.map(entry => [entry.serverId, entry.sessionId])).toEqual([
             ['home-a', 'first'], ['home-a', 'second'], ['home-b', 'first'],
         ]);
+        const off = buildAppRailEntries(resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: true, inbox: true, workflows: true, friends: false, bots: false,
+        } }), { botHomes: botHomes(rows) });
+        expect(off.app.some(entry => entry.id === 'bots')).toBe(false);
+        expect(off.bots).toEqual(entries.bots);
         const promoted = buildAppRailEntries(catalog([]), { botHomes: botHomes(rows.map(row => row.session.id === 'ordinary'
             ? { ...row, session: bot('ordinary') } : row)) });
         expect(promoted.bots.map(entry => entry.sessionId)).toContain('ordinary');
@@ -137,6 +194,10 @@ describe('app rail model', () => {
         // Projects stands its column beside every project page and the index.
         expect(at('/projects')).toEqual(['projects', 'projects', 'projects']);
         expect(at('/projects/ws-1/code')).toEqual(['projects', 'projects', 'projects']);
+        // Services owns its whole subtree: a Check's page is a Services page, on a direct load too (G6A 11-18).
+        expect(at('/projects/deployments')).toEqual(['deployments', 'deployments', 'services']);
+        expect(at('/projects/deployments/check')).toEqual(['deployments', 'deployments', 'services']);
+        expect(at('/deployments/source-1')).toEqual(['deployments', 'deployments', 'services']);
         // Workflows stands its column beside the library, the editor and every run (FIN 04 §3.1).
         expect(at('/workflows')).toEqual(['workflows', 'workflows', 'workflows']);
         expect(at('/workflows/runs/run-1')).toEqual(['workflows', 'workflows', 'workflows']);
@@ -159,8 +220,27 @@ describe('app rail model', () => {
         expect(at('/artifacts/artifact-1')).toEqual(['artifacts', 'artifacts', 'none']);
     });
 
+    it('keeps a cold app-page route out of the Store and addressable while the plugin catalog is pending', () => {
+        const pending = catalog([]);
+        const declared = page('triage');
+        const ready = catalog([declared]);
+        const href = `${declared.routePath}/entries/example%3A1?view=mine`;
+        const cold = resolveAppShellLocation(pending, href);
+        expect(cold.column).toEqual({ kind: 'none' });
+        expect(resolveAppShellLocation(ready, href).column).toBe(cold.column);
+        expect(resolveAppShellLocation(pending, '/plugins/listing').column).toEqual({ kind: 'builtin', id: 'plugins' });
+
+        const target = resolveDestinationRefFromHref(pending, href);
+        expect(target).toEqual({
+            kind: declared.id,
+            params: { pluginId: declared.pluginId, localId: declared.localId, subPath: 'entries/example:1', view: 'mine' },
+        });
+        expect(target).toEqual(resolveDestinationRefFromHref(ready, href));
+        expect(hrefForDestinationRef(pending, target!)).toBe(href);
+    });
+
     it("stands a plugin page's own column beside it, and peeks it from its rail icon", () => {
-        const withColumn = page('triage', undefined, undefined, { columnPlacement: {} as PluginAppPage['placement'] });
+        const withColumn = page('triage', undefined, undefined, { columnPlacement: {} as PluginPage['placement'] });
         const destinations = catalog([withColumn, page('notes')]);
         const location = resolveAppShellLocation(destinations, '/plugins/acme.triage/triage/views/mine');
         expect(location.railEntryId).toBe('plugin:acme.triage:triage');
@@ -174,7 +254,7 @@ describe('app rail model', () => {
     });
 
     it('reserves and peeks no column for an unavailable plugin page, whose column renderer mounts nothing', () => {
-        const disabled = { ...page('triage', undefined, undefined, { columnPlacement: {} as PluginAppPage['placement'] }), disabledReason: 'plugin_disabled' } as PluginAppPage;
+        const disabled = { ...page('triage', undefined, undefined, { columnPlacement: {} as PluginPage['placement'] }), disabledReason: 'plugin_disabled' } as PluginPage;
         const destinations = catalog([disabled]);
         expect(resolveAppShellLocation(destinations, '/plugins/acme.triage/triage').column).toEqual({ kind: 'none' });
         const entry = buildAppRailEntries(destinations).plugins.find((candidate) => candidate.id === 'plugin:acme.triage:triage');
@@ -216,4 +296,41 @@ it('keys rail moves by the resulting shared pin position, including list-only pi
     const sharedPins = ['a', 'list-only', 'b', 'moving'];
     expect(resolveAppRailBotDropDestinationKey?.(move('a', 'reorder-after'), sharedPins))
         .not.toBe(resolveAppRailBotDropDestinationKey?.(move('b', 'reorder-before'), sharedPins));
+});
+
+
+it('offers the existing deployments destination in overflow and preserves a deliberate pin', () => {
+    const destinations = catalog([]);
+    const entries = buildAppRailEntries(destinations);
+    const item = buildAppRailPlacementItems(entries, false).find(item => item.id === 'deployments');
+    expect(item).toMatchObject({ entry: { routePath: '/projects/deployments', signal: 'deploymentAttentionCount' } });
+    expect(ids(resolveNavigationPlacements(buildAppRailPlacementItems(entries, false)).overflow)).toContain('deployments');
+    const pinned = resolveNavigationPlacements(buildAppRailPlacementItems(entries, false),
+        { orderedIds: [], placements: { deployments: 'pinned' } });
+    expect(ids(pinned.pinned)).toContain('deployments');
+    expect(destinations.find(destination => destination.id === 'projects')).toMatchObject({ signal: 'deploymentAttentionCount' });
+});
+
+it('offers Monitoring in the Library band right after Services, opening its own page', () => {
+    const destinations = catalog([]);
+    const rail = buildAppRailEntries(destinations);
+    const order = ids(rail.app);
+    expect(order.indexOf('monitoring')).toBe(order.indexOf('deployments') + 1);
+    expect(rail.app.find(entry => entry.id === 'monitoring')).toMatchObject({ routePath: '/monitoring', activation: 'navigate' });
+});
+
+// Owner 11-28 (servers IA, rail C): a destination joins the rail the first time the person has something there.
+it('lets Deployments, Monitoring and Machines join the rail once the person has something there; their own placement wins', () => {
+    const entries = buildAppRailEntries(catalog([]), { includeHidden: true });
+    const fresh = resolveNavigationPlacements(buildAppRailPlacementItems(entries, false));
+    expect(ids(fresh.overflow)).toEqual(expect.arrayContaining(['deployments', 'monitoring', 'app-rail-machines']));
+    const arrived = buildAppRailPlacementItems(entries, false, new Set(['deployments', 'monitoring', 'app-rail-machines']));
+    const joined = resolveNavigationPlacements(arrived);
+    expect(ids(joined.pinned)).toEqual(expect.arrayContaining(['deployments', 'monitoring', 'app-rail-machines']));
+    // Nothing else moves: Usage, Boards and the rest still wait in More.
+    expect(ids(joined.overflow)).toEqual(expect.arrayContaining(['app-rail-usage', 'boards', 'artifacts']));
+    const chosen = resolveNavigationPlacements(arrived, { orderedIds: [], placements: { deployments: 'overflow', monitoring: 'hidden' } });
+    expect(ids(chosen.overflow)).toContain('deployments');
+    expect(ids(chosen.hidden)).toContain('monitoring');
+    expect(ids(chosen.pinned)).toContain('app-rail-machines');
 });

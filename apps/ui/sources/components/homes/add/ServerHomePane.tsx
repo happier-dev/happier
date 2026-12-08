@@ -1,7 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { PERSONAL_HOME_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import { PersonalHomeCreateOutputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
+import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
 
+import { OrganizationPolicyFieldNotice } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
+import { useRequestPersonalHomeBootstrap } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 import { RelayHostLocalChecklistStep } from '@/components/onboarding/checklists/relayHostLocal/RelayHostLocalChecklistStep';
 import { RemoteSshChecklistStep } from '@/components/onboarding/checklists/remoteSsh/RemoteSshChecklistStep';
 import { HOMES_ADD_SETTINGS } from '@/components/settings/server/serverSettings';
@@ -9,30 +14,77 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { canSetUpPersonalHomeOverSsh } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { t } from '@/text';
 
-import { PaneHeader } from '../journeys/alreadyUse/journeyPaneKit';
+import { StepFieldHelp } from '@/components/onboarding/unauthShell/StepFormParts';
 
-type Where = 'thisComputer' | 'ssh';
+import type { JourneyPanePrimary } from '../journeys/alreadyUse/journeyPaneKit';
+import type { ServerHomePlace } from './addHomeFlowModel';
 
-type PrimaryAction = Readonly<{
-    label: string;
-    disabled: boolean;
-    onPress: (() => void) | (() => Promise<void>);
-}>;
+type Where = ServerHomePlace;
+const BOTH_PLACES: readonly ServerHomePlace[] = Object.freeze(['thisComputer', 'ssh']);
+const THIS_COMPUTER: readonly ServerHomePlace[] = Object.freeze(['thisComputer']);
+const SSH_ONLY: readonly ServerHomePlace[] = Object.freeze(['ssh']);
+const NO_PLACE: readonly ServerHomePlace[] = Object.freeze([]);
+
+/**
+ * Where this computer may set a Home up. Admission owns whether it can host one here (the Personal Home bootstrap);
+ * when it can't, SSH is the only place left, so the choice between two places goes away rather than leading to a
+ * dead button.
+ */
+export function useServerHomePlaces(): readonly ServerHomePlace[] {
+    const here = useRequestPersonalHomeBootstrap() != null;
+    const overSsh = canSetUpPersonalHomeOverSsh();
+    return here && overSsh ? BOTH_PLACES : here ? THIS_COMPUTER : overSsh ? SSH_ONLY : NO_PLACE;
+}
 
 /**
  * "Set up a Home on a server" (desktop app): run a Home on this computer or on a server over SSH, with
- * the existing relay-host runners (their steps, prompts and system tasks). Each runner offers its next
- * action; this pane shows it under the steps. When the Home answers, its address continues in
- * "Connect to a Home directly", so it is saved through the one connect operation.
+ * the Personal Home bootstrap or the SSH host runner. Local setup opens the full bootstrap on Home;
+ * SSH setup continues in "Connect to a Home directly" when the remote Home answers.
  */
 export function ServerHomePane(props: Readonly<{
     testID: string;
     onHomeReady: (address: string) => void;
+    /** The place, chosen by the host (the Add a Home sheet's row); absent, the pane offers both places it admits. */
+    where?: ServerHomePlace;
+    /** A host with its own footer draws the step's primary there; the pane then draws none. */
+    onPrimaryChange?: (primary: JourneyPanePrimary | null) => void;
+    /** A host that draws the head takes an SSH set-up's step heading here, once it leaves its first form. */
+    onSetupHeadingChange?: (heading: Readonly<{ title: string; subtitle: string }> | null) => void;
+    /** A host's Back for an SSH set-up's later forms (its checks step back to the connection form). */
+    onSetupBackChange?: (back: Readonly<{ hidden?: boolean; onPress?: () => void }> | null) => void;
 }>) {
-    const [where, setWhere] = React.useState<Where>('thisComputer');
-    const [primary, setPrimary] = React.useState<PrimaryAction | null>(null);
+    const bootstrap = useRequestPersonalHomeBootstrap();
+    const places = useServerHomePlaces();
+    const canCreateHere = places.includes('thisComputer');
+    const { executeValue, ready, requiresAction, runSignedOutDraft } = useLocalRuntimeActionExecution();
+    const startLocal = React.useCallback(async () => {
+        if (!requiresAction && bootstrap) {
+            await runSignedOutDraft(async () => bootstrap());
+            return;
+        }
+        await executeValue(PERSONAL_HOME_CREATE_ACTION_ID_V1, { method: 'this_computer' }, { confirmed: true });
+    }, [bootstrap, executeValue, requiresAction, runSignedOutDraft]);
+    const startSsh = React.useCallback<NonNullable<React.ComponentProps<typeof RemoteSshChecklistStep>['startPersonalHome']>>(async (
+        input, personalHomeSshDraftSecrets,
+    ) => {
+        const outcome = PersonalHomeCreateOutputSchema.parse(await executeValue(PERSONAL_HOME_CREATE_ACTION_ID_V1, input, {
+            confirmed: true, executorOptions: { personalHomeSshDraftSecrets },
+        }));
+        if (outcome.status !== 'task_started') throw new Error('personal_home_setup_unavailable');
+        return outcome.taskId;
+    }, [executeValue]);
+    const canCreateOverSsh = places.includes('ssh');
+    const [chosen, setWhere] = React.useState<Where>('thisComputer');
+    const placed = props.where !== undefined;
+    const where: Where = props.where ?? (canCreateHere && canCreateOverSsh ? chosen : canCreateHere ? 'thisComputer' : 'ssh');
+    const [ownPrimary, setOwnPrimary] = React.useState<JourneyPanePrimary | null>(null);
+    const { onPrimaryChange } = props;
+    // The checklists publish their primary; the host's footer takes it when there is one, else the pane draws it.
+    const setPrimary = onPrimaryChange ?? setOwnPrimary;
+    const primary = onPrimaryChange ? null : ownPrimary;
     const tabs = React.useMemo((): ReadonlyArray<SegmentedTab<Where>> => [
         { id: 'thisComputer', label: t('addFlows.pathThisComputerTitle') },
         { id: 'ssh', label: t('addFlows.pathSshTitle') },
@@ -43,37 +95,42 @@ export function ServerHomePane(props: Readonly<{
     return (
         <SettingAnchor setting={HOMES_ADD_SETTINGS.settings.createPersonalHome}>
             <View testID={props.testID} style={styles.pane}>
-                <PaneHeader title={t('homesJourneys.addServerHome')} lead={t('homesJourneys.addServerHomeSubtitle')} />
-                <SegmentedTabBar
-                    tabs={tabs}
-                    activeTabId={where}
-                    onSelectTab={(next) => { setPrimary(null); setWhere(next); }}
-                    testIDPrefix={`${props.testID}.where`}
-                    segmentSizing="content"
-                    role="radiogroup"
-                />
+                {/* The chosen path card already names this pane; the pane opens on where it runs. */}
+                {placed ? null : canCreateHere && canCreateOverSsh ? (
+                    <SegmentedTabBar
+                        tabs={tabs}
+                        activeTabId={where}
+                        onSelectTab={(next) => { setPrimary(null); setWhere(next); }}
+                        testIDPrefix={`${props.testID}.where`}
+                        segmentSizing="content"
+                        role="radiogroup"
+                    />
+                ) : !canCreateHere ? <OrganizationPolicyFieldNotice field="personalHome" /> : null}
+                {/* A placed pane's row already says what the place means. */}
+                {placed ? null : <StepFieldHelp>
+                    {where === 'thisComputer' ? t('setupOnboarding.personalHomeOfferSubtitle') : t('homesJourneys.addServerHomeSubtitle')}
+                </StepFieldHelp>}
                 {where === 'thisComputer' ? (
                     <RelayHostLocalChecklistStep
                         testID={`${props.testID}.thisComputer`}
+                        onStart={ready ? startLocal : null}
                         onWizardPrimaryChange={setPrimary}
-                        onRequestAdvance={(status) => {
-                            const address = status?.relayUrl?.trim();
-                            if (address) onHomeReady(address);
-                        }}
                     />
-                ) : (
+                ) : canCreateOverSsh ? (
                     <RemoteSshChecklistStep
                         testID={`${props.testID}.ssh`}
                         mode="remoteRelayHost"
                         relayUrl={getActiveServerSnapshot().serverUrl ?? ''}
                         initialInstallRelayRuntime
+                        startPersonalHome={requiresAction ? startSsh : undefined}
                         onWizardPrimaryChange={setPrimary}
+                        onHeadingChange={props.onSetupHeadingChange}
+                        onWizardBackChange={props.onSetupBackChange}
                         onCompleted={(payload) => {
-                            const address = payload.relayRuntimeUrl?.trim();
-                            if (address) onHomeReady(address);
+                            if (payload.relayRuntimeUrl) onHomeReady(payload.relayRuntimeUrl);
                         }}
                     />
-                )}
+                ) : null}
                 {primary ? (
                     <View style={styles.actions}>
                         <RoundButton
@@ -90,9 +147,9 @@ export function ServerHomePane(props: Readonly<{
     );
 }
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
     pane: {
-        gap: 14,
+        gap: theme.space.s16,
         minWidth: 0,
     },
     actions: {

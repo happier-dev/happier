@@ -3,14 +3,17 @@ import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import type { ActionId, ActionsSettingsV1, FeatureId, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
+import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { AgentSessionNativeToolDescriptor } from '@happier-dev/plugin-sdk/agents/runtime';
 import { z } from 'zod/mini';
 
 import { projectSessionBoundActionToolInputSchema } from './actionToolContext';
-import { listBuiltInHappierTools } from './listBuiltInHappierTools';
+import { isBuiltInHappierToolAdmitted, listBuiltInHappierTools } from './listBuiltInHappierTools';
+import { createSessionActionSettingsView } from '@/settings/actionsSettingsProvider';
 import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
+import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 
 function projectJsonSchema(schema: unknown) {
@@ -23,49 +26,59 @@ function projectJsonSchema(schema: unknown) {
   return AgentRuntimeJsonValueV1Schema.parse(objectSchema);
 }
 
-function isSessionAgentChangeTitleToolAvailableWithSettings(params: Readonly<{
+function isSessionAgentToolAvailableWithSettings(params: Readonly<{
+  toolName: string;
   accountSettings: Readonly<Record<string, unknown>>;
   profileId?: string | null;
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
   actionsSettings: ActionsSettingsV1;
+  surface?: 'agent' | 'voice';
 }>): boolean {
-  if (params.codingPromptBehavior === null || (params.codingPromptBehavior ?? resolveEffectiveCodingPromptBehaviorV1({
+  if (params.toolName === 'change_title' && (params.codingPromptBehavior === null || (params.codingPromptBehavior ?? resolveEffectiveCodingPromptBehaviorV1({
     settings: params.accountSettings,
     profileId: params.profileId ?? null,
-  })).sessionTitleUpdates === 'disabled') {
+  })).sessionTitleUpdates === 'disabled')) {
     return false;
   }
   const actionsSettings = params.actionsSettings;
   const isActionEnabled = (actionId: ActionId) => isActionEnabledByActionsSettings(
     actionId,
     actionsSettings,
-    { surface: 'agent', placement: null },
+    { surface: params.surface ?? 'agent', placement: null },
   );
-  return listBuiltInHappierTools({
-    surface: 'agent',
+  return isBuiltInHappierToolAdmitted(params.toolName, {
+    surface: params.surface ?? 'agent',
     actionsSettings,
     isActionEnabled,
-  }).some((tool) => tool.name === 'change_title');
+  });
 }
 
-export function isSessionAgentChangeTitleToolAvailable(params: Readonly<{
+export function isSessionAgentToolAvailable(params: Readonly<{
+  toolName: string;
   accountSettings: Readonly<Record<string, unknown>>;
   profileId?: string | null;
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
 }>): boolean {
-  return isSessionAgentChangeTitleToolAvailableWithSettings({
+  return isSessionAgentToolAvailableWithSettings({
     ...params,
     actionsSettings: resolveActionsSettingsWithEnvironmentOverride(params.accountSettings),
   });
 }
 
+export function isSessionAgentChangeTitleToolAvailable(params: Omit<Parameters<typeof isSessionAgentToolAvailable>[0], 'toolName'>): boolean {
+  return isSessionAgentToolAvailable({ ...params, toolName: 'change_title' });
+}
+
 export function resolveSessionNativeToolDescriptors(params: Readonly<{
+  surface?: 'agent' | 'voice';
   accountSettings: Readonly<Record<string, unknown>>;
   profileId?: string | null;
   codingPromptBehavior?: CodingPromptBehaviorV1 | null;
   sessionId: string;
+  happierToolsEnabled?: boolean;
   sessionMachineId?: string | null;
   sessionRootPath?: string | null;
+  sessionWorkspace?: WorkspaceAddressV1 | null;
   memoryRecallGuidanceEnabled: boolean;
   /** Resolved from current host Session metadata, never Agent arguments. */
   sessionMemoryEnabled?: boolean;
@@ -74,27 +87,39 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
   /** Exact external Action tools admitted by the daemon catalog owner. */
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): readonly AgentSessionNativeToolDescriptor[] {
-  const actionsSettings = resolveActionsSettingsWithEnvironmentOverride(params.accountSettings);
+  const accountActionsSettings = resolveActionsSettingsWithEnvironmentOverride(params.accountSettings);
+  const actionsSettings = createSessionActionSettingsView({ getActionsSettings: () => accountActionsSettings },
+    () => null, params.surface).getActionsSettings();
   const isActionEnabled = (actionId: ActionId) => isActionEnabledByActionsSettings(
     actionId,
     actionsSettings,
-    { surface: 'agent', placement: null },
+    { surface: params.surface ?? 'agent', placement: null },
   );
-  const titleUpdatesEnabled = isSessionAgentChangeTitleToolAvailableWithSettings({
+  const titleUpdatesEnabled = isSessionAgentToolAvailableWithSettings({
+    toolName: 'change_title',
     accountSettings: params.accountSettings,
     profileId: params.profileId,
     codingPromptBehavior: params.codingPromptBehavior,
     actionsSettings,
+    surface: params.surface,
   });
+  const surface = params.surface ?? 'agent';
+  const requiredDirectActionIds = mergeRequiredDirectActionIds(
+    params.memoryRecallGuidanceEnabled ? MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS : [],
+    resolveProjectComputeDirectActionIds({
+      surface,
+      sessionRootPath: params.sessionRootPath ?? null,
+      sessionWorkspace: params.sessionWorkspace ?? null,
+    }),
+  ) ?? [];
   const tools = listBuiltInHappierTools({
-    surface: 'agent',
+    surface,
+    happierToolsEnabled: params.happierToolsEnabled,
     actionsSettings,
     isActionEnabled,
-    sessionMemoryEnabled: params.sessionMemoryEnabled === true,
+    sessionMemoryEnabled: params.surface === 'voice' ? undefined : params.sessionMemoryEnabled === true,
     isServerFeatureEnabled: params.isServerFeatureEnabled ?? (() => false),
-    requiredDirectActionIds: params.memoryRecallGuidanceEnabled
-      ? MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS
-      : [],
+    requiredDirectActionIds,
     pluginToolCatalog: params.pluginToolCatalog,
   });
 
@@ -109,6 +134,7 @@ export function resolveSessionNativeToolDescriptors(params: Readonly<{
             defaultSessionId: params.sessionId,
             defaultSessionMachineId: params.sessionMachineId ?? null,
             defaultSessionRootPath: params.sessionRootPath ?? null,
+            defaultSessionWorkspace: params.sessionWorkspace ?? null,
           },
         })
       : tool.inputSchema;

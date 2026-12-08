@@ -30,83 +30,42 @@ const storagePartition = {
     updatedAt: 1_000,
 } as const;
 
-const permissionGrant = {
-    id: 'grant_1',
-    profileId: 'profile_1',
-    browserSessionId: 'browser_session_1',
-    origin: 'https://preview.happier.test',
-    permission: 'clipboard',
-    state: 'allowed',
-    scope: 'session',
-    updatedAt: 1_000,
-} as const;
-
 describe('BrowserProfileStatus', () => {
-    it('renders management actions as unavailable when no product owner callback exists', async () => {
-        const screen = await renderScreen(
-            <BrowserProfileStatus
-                model={{
-                    profile,
-                    storagePartition,
-                    activePermissionGrantCount: 1,
-                    management: {
-                        availableProfiles: [profile],
-                        permissionGrants: [permissionGrant],
-                        storagePartitions: [storagePartition],
-                    },
-                }}
-                testID="browser-profile"
-            />,
-        );
-
-        expect(screen.findByTestId('browser-profile-profile-create-unavailable')?.props.accessibilityState).toMatchObject({
-            disabled: true,
-        });
-        expect(screen.findByTestId('browser-profile-profile-select-profile_1-unavailable')?.props.accessibilityState).toMatchObject({
-            disabled: true,
-        });
-        expect(screen.findByTestId('browser-profile-permission-revoke-grant_1-unavailable')?.props.accessibilityState).toMatchObject({
-            disabled: true,
-        });
-        expect(screen.findByTestId('browser-profile-storage-clear-partition_1-unavailable')?.props.accessibilityState).toMatchObject({
-            disabled: true,
-        });
+    it('names the profile first and says what it keeps, without dormant management controls when no Machine source exists', async () => {
+        const screen = await renderScreen(<BrowserProfileStatus model={{ profile, storagePartition,
+            activePermissionGrantCount: 1 }} testID="browser-profile" />);
+        const identity = screen.findByTestId('browser-profile-identity');
+        expect(identity).toBeTruthy();
+        const text = screen.getTextContent();
+        expect(text).toContain('Session preview');
+        expect(text).toContain('browserShell.profile.storage.session');
+        expect(text).toContain('browserShell.profile.permissions.active');
+        expect(screen.findByTestId('browser-profile-management')).toBeFalsy();
     });
 
-    it('enables profile, permission, and storage actions only when owner callbacks are supplied', async () => {
-        const onCreateProfile = vi.fn();
-        const onSelectProfile = vi.fn();
-        const onRevokePermissionGrant = vi.fn();
-        const onClearStoragePartition = vi.fn();
+    it('names an unnamed profile by its kind', async () => {
+        const { displayName: _name, ...unnamed } = profile;
+        const screen = await renderScreen(<BrowserProfileStatus model={{ profile: unnamed, storagePartition: null }} testID="browser-profile" />);
+        const text = screen.getTextContent();
+        expect(text).toContain('browserShell.profile.name.session');
+        expect(text).toContain('browserShell.profile.storage.unavailable');
+    });
 
-        const screen = await renderScreen(
-            <BrowserProfileStatus
-                model={{
-                    profile,
-                    storagePartition,
-                    activePermissionGrantCount: 1,
-                    management: {
-                        availableProfiles: [profile],
-                        permissionGrants: [permissionGrant],
-                        storagePartitions: [storagePartition],
-                        onCreateProfile,
-                        onSelectProfile,
-                        onRevokePermissionGrant,
-                        onClearStoragePartition,
-                    },
-                }}
-                testID="browser-profile"
-            />,
-        );
+    it.each([undefined, 'allowed'] as const)('keeps an unobserved permission count unavailable with state %s', async (permissionState) => {
+        const screen = await renderScreen(<BrowserProfileStatus model={{ profile, permissionState }} />);
+        const text = screen.getTextContent();
+        expect(text).toContain('common.unavailable');
+        expect(text).not.toContain('browserShell.profile.permissions.none');
+    });
 
-        screen.pressByTestId('browser-profile-profile-create');
-        screen.pressByTestId('browser-profile-profile-select-profile_1');
-        screen.pressByTestId('browser-profile-permission-revoke-grant_1');
-        screen.pressByTestId('browser-profile-storage-clear-partition_1');
+    it('shows no site permissions only for an observed zero count', async () => {
+        const screen = await renderScreen(<BrowserProfileStatus model={{ profile, storagePartition,
+            activePermissionGrantCount: 0 }} />);
+        expect(screen.getTextContent()).toContain('browserShell.profile.permissions.none');
+    });
 
-        expect(onCreateProfile).toHaveBeenCalledTimes(1);
-        expect(onSelectProfile).toHaveBeenCalledWith('profile_1');
-        expect(onRevokePermissionGrant).toHaveBeenCalledWith('grant_1');
-        expect(onClearStoragePartition).toHaveBeenCalledWith('partition_1');
+    it.each(['denied', 'prompt'] as const)('preserves an observed %s permission policy without a grant count', async (permissionState) => {
+        const screen = await renderScreen(<BrowserProfileStatus model={{ profile, permissionState }} />);
+        expect(screen.getTextContent()).toContain(`browserShell.profile.permissions.${permissionState}`);
     });
 });

@@ -332,7 +332,7 @@ const WEBSITE_PRIMARY_FEATURES: ReadonlyArray<Omit<Feature, 'availability' | 'ti
         eyebrow: 'App, voice, CLI, MCP',
         // THE CARD THE PAGE WAS MISSING. Everything else on this page describes a
         // screen. This describes the thing under all the screens: one registry of
-        // 75 actions (packages/protocol/src/actions/actionIds.ts, ACTION_IDS) and
+        // Actions (packages/protocol/src/actions/actionIds.ts, ACTION_IDS) and
         // one executor (actionExecutor.ts), which every surface calls.
         //
         // "REGISTRY" IS A DESCRIPTION, NOT A NAME, and it is lowercase for that
@@ -583,7 +583,7 @@ export const GRID_FEATURES: ReadonlyArray<GridFeature> = [
         id: 'themes',
         availability: 'shipped',
         title: 'Make it yours.',
-        body: 'Build, import, and share custom color themes. Clone a preset and preview live as you edit.',
+        body: 'Build, import, and share custom color themes. Clone a preset and preview live as you edit. In 0.3 development, layer your own Custom CSS over any theme.',
     },
     {
         id: 'imageGen',

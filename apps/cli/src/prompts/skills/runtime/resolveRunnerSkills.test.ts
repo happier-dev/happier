@@ -4,7 +4,6 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CLAUDE_PLUGIN } from '@happier-dev/plugins-claude/manifest';
 import { projectAgentPreflightSessionControlsCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
-import { setImmediate } from 'node:timers/promises';
 import retained from '../../../../../../packages/protocol/fixtures/0.2-retained-skill-path.json';
 import retainedFrontmatter from '../../../../../../packages/protocol/fixtures/0.2-retained-skill-frontmatter.json';
 import { PromptBundleBodyV1Schema, readSkillBundleContentV1, validatePromptBundleBodyV1AgainstSchemaId } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
@@ -17,6 +16,11 @@ import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createSkillStore } from '../store/skillStore';
 import { resolveRunnerSkills, type ResolveRunnerSkillsInput } from './resolveRunnerSkills';
 import { prepareGeminiNativeMcpShaping } from '../../../../../../packages/plugins/gemini/src/agent/mcp/shaping';
@@ -63,6 +67,9 @@ const bundle = (artifactId: string, name: string): AccountArtifact & AccountArti
     { path: 'references/note.md', contentKind: 'utf8', contentBase64: Buffer.from('Supporting file').toString('base64'), retainedAnnotation: 'read-only extension' },
   ] }),
 });
+// These delivery scenarios isolate Account skills; built-in defaults have dedicated coverage.
+const coreOff = { id: 'test-core-off', skillId: 'happier:happier', target: { t: 'allMachines' as const },
+  enabled: false, createdAt: 1, updatedAt: 1 };
 async function fixture(platform?: NodeJS.Platform) {
   const home = await mkdtemp(join(tmpdir(), 'happier-p3b-runner-')); dirs.push(home);
   const directory = join(home, 'project'); await mkdir(directory);
@@ -81,13 +88,71 @@ async function fixture(platform?: NodeJS.Platform) {
     credentials: { token: 'token', encryption: null }, sessionMetadata: {}, agentHasActionChannel: true,
     contributes: { catalogEntriesById: { test: { skills: { delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported' } } } },
     accountSnapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'skill-rules', value: { v: 1, rules: [
+      promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: { key: 'skill-rules', value: { v: 1, rules: [coreOff,
         { id: 'everywhere', skillId: 'library', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
       ] } } }], tombstones: [], diagnostics: [] } },
   };
   return { home, directory, input, artifacts, store, readIds };
 }
 describe('runner skill resolution', () => {
+  it('delivers first-party skills according to each concurrent hosted Session policy', async () => {
+    vi.stubEnv('HAPPIER_BUILD_FEATURES_DENY', '');
+    const actualFetch = globalThis.fetch;
+    const featureHttp = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+      const href = url instanceof Request ? url.url : String(url);
+      return new URL(href).pathname === '/v1/features'
+        ? Promise.resolve(Response.json({ features: { workflows: { enabled: true }, deployments: { enabled: true } }, capabilities: {} }))
+        : actualFetch(url, init);
+    });
+    resetServerFeaturesClientForTests();
+    onTestFinished(() => { featureHttp.mockRestore(); vi.unstubAllEnvs(); resetServerFeaturesClientForTests(); });
+    const read = async (deny: string) => {
+      const f = await fixture();
+      return runAddedHostedSession({
+        environment: { HAPPIER_BUILD_FEATURES_DENY: deny }, workingDirectory: f.directory, end: () => {},
+      }, async () => {
+        await Promise.resolve();
+        const result = await resolveRunnerSkills({ ...f.input,
+          accountSnapshot: { ...f.input.accountSnapshot!, settings: accountSettingsParse({ featureToggles: { automations: true, deployments: true } }) },
+        }, {
+          artifacts: f.artifacts, ensureSessionDir: request => f.store.ensureSkillSessionDir(request),
+        });
+        return result.delivery?.items.map(item => item.skillId);
+      });
+    };
+    expect(await Promise.all([read('workflows,deployments'), read('')])).toEqual([
+      ['library'], ['library', 'happier:deploy', 'happier:workflows'],
+    ]);
+  });
+
+  it('delivers feature-admitted built-ins for an existing Account and retains its explicit opt-out', async () => {
+    const f = await fixture();
+    const actualFetch = globalThis.fetch;
+    let featureReads = 0;
+    const featureHttp = vi.spyOn(globalThis, 'fetch').mockImplementation((url, init) => {
+      const href = url instanceof Request ? url.url : String(url);
+      if (new URL(href).pathname !== '/v1/features') return actualFetch(url, init);
+      featureReads++;
+      return Promise.resolve(new Response(JSON.stringify({ features: { automations: { enabled: true }, workflows: { enabled: true }, deployments: { enabled: true } }, capabilities: {} })));
+    });
+    resetServerFeaturesClientForTests();
+    try {
+      const transports = { artifacts: f.artifacts, ensureSessionDir: (request: Parameters<typeof f.store.ensureSkillSessionDir>[0]) => f.store.ensureSkillSessionDir(request) };
+      const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, settings: accountSettingsParse({ featureToggles: { automations: true, deployments: true } }) } };
+      const enabled = await resolveRunnerSkills(input, transports);
+      expect(enabled.delivery?.items.map(item => item.skillId)).toEqual(['library', 'happier:deploy', 'happier:workflows']);
+      const optedOut = await resolveRunnerSkills({ ...input, accountSnapshot: { ...input.accountSnapshot,
+        settings: accountSettingsParse({ featureToggles: { automations: false, deployments: false } }) },
+        sessionMetadata: { skillSelectionV1: { v: 1, forceIncludeSkillIds: ['happier:deploy', 'happier:workflows'], forceExcludeSkillIds: [], excludeNativeSkillNames: [] } },
+      }, transports);
+      expect(optedOut.delivery?.items.map(item => item.skillId)).toEqual(['library']);
+      expect(featureReads).toBe(1); // Both guides and the next plan share the Home feature owner.
+      expect(input.accountSnapshot.promptLibraryCatalog).toEqual(f.input.accountSnapshot!.promptLibraryCatalog);
+    } finally {
+      featureHttp.mockRestore();
+      resetServerFeaturesClientForTests();
+    }
+  });
   it('uses the daemon copy path for Agents whose plugin scanner rejects links', async () => {
     const f = await fixture();
     const input = { ...f.input, contributes: { catalogEntriesById: { test: {
@@ -112,7 +177,7 @@ describe('runner skill resolution', () => {
     const nativeRoot = join(f.home, '.native');
     await mkdir(nativeRoot);
     const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, promptLibraryCatalog: {
-      status: 'ready' as const, rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [] } } }],
+      status: 'ready' as const, rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff] } } }],
       tombstones: [], diagnostics: [],
     } }, contributes: { catalogEntriesById: { test: {
       skills: { ...f.input.contributes!.catalogEntriesById.test!.skills!, nativeRoots: { user: [['.native']] } },
@@ -220,7 +285,7 @@ describe('runner skill resolution', () => {
         writeRecord: async () => { throw new Error('No reach write requested'); } },
       readRegistryItem: registry.readRegistryItem, readRegistrySource: registry.readRegistrySource,
       fetchRegistrySkillFiles: registry.filesForPointer, readLinkSkills: registry.readLinkSkills, fetchLinkSkillFiles: registry.fetchLinkSkillFiles,
-      includeInSession: async () => ({ ok: true }) });
+      includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }) });
     const imported = kind === 'upload' ? { kind, files: sourceFiles.map(file => ({ path: file.path, contentKind: 'utf8', contentBase64: file.bytes.toString('base64') })) }
       : kind === 'link' || kind === 'folder-link' ? { kind: 'link', url: kind === 'folder-link' ? `${source.url}/tree/${commit}/skills/a` : source.url }
         : { kind, sourceId: source.id, itemId: 'a', version: commit };
@@ -364,6 +429,27 @@ describe('runner skill resolution', () => {
     expect(result.delivery?.items).toContainEqual(expect.objectContaining({ skillId, name: 'check' }));
     expect(await readFile(join(result.delivery!.skillsRoot, 'check', 'SKILL.md'), 'utf8')).toContain('Plugin instructions');
   });
+  it('uses the retained requester skill-rules revision before reading any skill content', async () => {
+    const f = await fixture();
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'skills-requester' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const serverHttpBaseUrl = 'https://requester-skills.test';
+    const original = f.input.accountSnapshot!;
+    const catalog = original.promptLibraryCatalog!;
+    if (catalog.status !== 'ready') throw new Error('Expected ready skill rules');
+    const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(credentials.token));
+    const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createInvocationSavedSecretOperationContextV1({
+      credentials, serverHttpBaseUrl, snapshot: { ...original, scopeKey, promptLibraryCatalog: { ...catalog,
+        rows: [{ revision: 2, record: { key: 'skill-rules', value: { v: 1, rules: [coreOff] } } }] } },
+      isCurrent: async () => true,
+    }));
+    const result = await resolveRunnerSkills({ ...f.input, credentials,
+      accountSnapshot: { ...original, scopeKey: 'retired-account-scope' }, operationContext },
+      { artifacts: f.artifacts });
+    expect(result.reach?.catalog?.revision).toBe(2);
+    expect(f.readIds).toEqual([]);
+  });
+
   it('reads independent selected skills concurrently before authenticated folder delivery, preserving conflicts and failures', async () => {
     const f = await fixture();
     const older = { ...bundle('older', 'shared'), updatedAt: 1 };
@@ -371,6 +457,8 @@ describe('runner skill resolution', () => {
     const broken = bundle('broken', 'broken');
     const off = bundle('off', 'off');
     const started: string[] = [];
+    let allReadsStarted!: () => void;
+    const readsStarted = new Promise<void>(resolve => { allReadsStarted = resolve; });
     let releasing = false;
     const pending = new Map<string, { resolve: (artifact: AccountArtifact | null) => void; reject: (error: Error) => void }>();
     // Artifact reads are the persistence boundary. Selection, content decoding,
@@ -380,13 +468,14 @@ describe('runner skill resolution', () => {
       read: id => {
         if (releasing) return Promise.resolve(null);
         started.push(id);
+        if (started.length === 3) allReadsStarted();
         return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); });
       },
     };
     const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
       rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const,
-        rules: ['older', 'newer', 'broken', 'off'].map(skillId => ({ id: `on-${skillId}`, skillId,
-          target: { t: 'allMachines' as const }, enabled: skillId !== 'off', createdAt: 1, updatedAt: 1 })),
+        rules: [coreOff, ...['older', 'newer', 'broken', 'off'].map(skillId => ({ id: `on-${skillId}`, skillId,
+          target: { t: 'allMachines' as const }, enabled: skillId !== 'off', createdAt: 1, updatedAt: 1 }))],
       } } }], tombstones: [], diagnostics: [] } } };
     const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine',
       stopSession: async () => ({ status: 'not_found' }), spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
@@ -395,7 +484,7 @@ describe('runner skill resolution', () => {
     const work = resolveRunnerSkills(input, { artifacts, ensureSessionDir: content => ensureSkillSessionDirHttp(content,
       { target: { pid: process.pid, httpPort: Number(new URL(url).port), controlToken: 'parallel-test' } }) });
     try {
-      await setImmediate();
+      await readsStarted;
       expect(started).toEqual(['older', 'newer', 'broken']);
       pending.get('newer')!.resolve(newer);
       pending.get('broken')!.reject(new Error('Artifact transport unavailable'));
@@ -437,9 +526,9 @@ describe('runner skill resolution', () => {
     const artifacts: SkillArtifactStore = { list: async () => ({ items: [retainedArtifact, healthy, legacyArtifact], coverage: 'complete' }),
       read: async id => id === 'library' ? retainedArtifact : id === 'legacy' ? legacyArtifact : healthy };
     const input = { ...f.input, accountSnapshot: { ...f.input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
-      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: ['library', 'healthy', 'legacy'].map(skillId => ({
+      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff, ...['library', 'healthy', 'legacy'].map(skillId => ({
         id: `everywhere-${skillId}`, skillId, target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1,
-      })) } } }], tombstones: [], diagnostics: [] } } };
+      }))] } } }], tombstones: [], diagnostics: [] } } };
     const opened = readSkillBundleContentV1(retainedArtifact);
     expect(opened?.frontmatter.name).toBe('retained');
     expect(validatePromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: 'skills.skill_md_v1', body: PromptBundleBodyV1Schema.parse(retained.body) }))
@@ -520,7 +609,7 @@ describe('runner skill resolution', () => {
         ruleWriteContext: () => ({ nowMs: 1, newId: () => 'unused' }),
         readCatalog: async () => ({ catalog: input.accountSnapshot!.promptLibraryCatalog! }),
         writeRecord: async () => { throw new Error('Rules write unavailable'); } },
-      includeInSession: async () => ({ ok: true }),
+      includeInSession: async () => ({ ok: true, state: 'on', previous: 'inherit', applyTiming: { t: 'next_turn' } }),
     });
     const selectedInput = { ...input, sessionMetadata: { skillSelectionV1: {
       v: 1, forceIncludeSkillIds: ['library'], forceExcludeSkillIds: [], excludeNativeSkillNames: [],
@@ -550,7 +639,7 @@ describe('runner skill resolution', () => {
     const skills = { items: [{ skillId: 'library', name: 'sample' }], rules: [{ id: 'folder', skillId: 'library',
       target: { t: 'workspace' as const, machineId: 'machine', workspaceRoot: linked }, enabled: true, createdAt: 1, updatedAt: 1 }] };
     const accountSnapshot = { ...input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
-      rows: [{ revision: 2 as const, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: skills.rules } } }], tombstones: [], diagnostics: [] } };
+      rows: [{ revision: 2 as const, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff, ...skills.rules] } } }], tombstones: [], diagnostics: [] } };
     const { resolveSessionCapabilitiesForDirectory } = await import('@/mcp/servers/resolveSessionCapabilitiesForDirectory');
     const mcp = { v: 1 as const, strictMode: false, servers: [{ id: 'server', name: 'server', transport: 'http' as const,
       remote: { url: 'https://example.test/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1 }],
@@ -571,7 +660,7 @@ describe('runner skill resolution', () => {
       v: 1, forceIncludeSkillIds: demand === 'session' ? ['library', 'excluded'] : ['excluded'],
       forceExcludeSkillIds: ['excluded'], excludeNativeSkillNames: [],
     } }, ...(demand === 'session' ? { accountSnapshot: { ...input.accountSnapshot!, promptLibraryCatalog: { status: 'ready' as const,
-      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [] } } }],
+      rows: [{ revision: 1, record: { key: 'skill-rules' as const, value: { v: 1 as const, rules: [coreOff] } } }],
       tombstones: [], diagnostics: [] } } } : {}) };
     const result = await resolveRunnerSkills(selectedInput, { artifacts: { ...artifacts,
       list: async () => { throw new Error('Unrelated Account inventory unavailable'); } },

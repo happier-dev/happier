@@ -132,26 +132,49 @@ function buildEnrichedSegment(source: LocatedMarkdownBlockSource, nextSegmentKey
     };
 }
 
-export function splitMarkdownRenderSegments(params: Readonly<{
-    markdown: string;
-    streamingMode: 'static' | 'streaming';
-    streamingRepair?: 'sync' | 'prepared';
-    splitEnrichedSourceRanges?: boolean;
-    imagesEnabled?: boolean;
-}>): MarkdownRenderSegment[] {
-    if (params.streamingMode === 'static' && params.splitEnrichedSourceRanges !== true && !params.imagesEnabled) {
-        const cached = readStaticSegmentCache(params.markdown);
-        if (cached) return cached;
-    }
+type SegmentSplitMetadata = Readonly<{
+    renderMarkdown: string;
+    hasReferenceDefinitions: boolean;
+    splitEnrichedSourceRanges: boolean;
+    imagesEnabled: boolean;
+}>;
 
-    const repairedMarkdown = params.streamingMode === 'streaming' && params.streamingRepair !== 'prepared'
-        ? preprocessStreamingMarkdown(params.markdown)
-        : params.markdown;
-    const renderMarkdown = normalizeLooseListContinuations(repairedMarkdown);
-    const locatedSources = locateSources(renderMarkdown, splitMarkdownIntoBlockSources(renderMarkdown));
+// Track metadata on both the segment array and its tail segment object so incremental reuse
+// survives `reuseUnchangedMarkdownRenderSegments` wrapping the segments in a new array.
+const segmentSplitMetadata = new WeakMap<object, SegmentSplitMetadata>();
+
+const LINK_REFERENCE_DEFINITION_PATTERN = /(?:^|\n)[ \t]{0,3}\[[^\]\n]+\]:/;
+const TAIL_CONTINUATION_START_PATTERN = /^[ \t]|^(?:={1,}|-{1,})[ \t]*(?:\n|$)/;
+
+function recordSegmentSplitMetadata(
+    segments: readonly MarkdownRenderSegment[],
+    meta: SegmentSplitMetadata,
+): void {
+    segmentSplitMetadata.set(segments, meta);
+    const tail = segments[segments.length - 1];
+    if (tail) segmentSplitMetadata.set(tail, meta);
+}
+
+function readSegmentSplitMetadata(
+    segments: readonly MarkdownRenderSegment[] | undefined,
+): SegmentSplitMetadata | undefined {
+    if (!segments || segments.length === 0) return undefined;
+    return segmentSplitMetadata.get(segments)
+        ?? segmentSplitMetadata.get(segments[segments.length - 1]!);
+}
+
+function buildSegmentsFromSources(params: Readonly<{
+    renderMarkdown: string;
+    locatedSources: readonly LocatedMarkdownBlockSource[];
+    splitEnrichedSourceRanges: boolean;
+    imagesEnabled: boolean;
+    previousSegments?: readonly MarkdownRenderSegment[];
+    baseOrdinal: number;
+    previousOffset: number;
+}>): DraftMarkdownRenderSegment[] {
     const segments: DraftMarkdownRenderSegment[] = [];
     let pendingEnrichedSources: LocatedMarkdownBlockSource[] = [];
-    let segmentOrdinal = 0;
+    let segmentOrdinal = params.baseOrdinal;
     const nextSegmentKey = () => {
         const key = `segment:${segmentOrdinal}`;
         segmentOrdinal++;
@@ -159,7 +182,7 @@ export function splitMarkdownRenderSegments(params: Readonly<{
     };
 
     const flushPendingEnrichedSources = () => {
-        const group = buildGroup(renderMarkdown, pendingEnrichedSources);
+        const group = buildGroup(params.renderMarkdown, pendingEnrichedSources);
         pendingEnrichedSources = [];
         if (!group) return;
 
@@ -175,9 +198,9 @@ export function splitMarkdownRenderSegments(params: Readonly<{
         });
     };
 
-    for (const source of locatedSources) {
+    for (const source of params.locatedSources) {
         if (!isSpecialSource(source, params.imagesEnabled)) {
-            if (params.splitEnrichedSourceRanges === true) {
+            if (params.splitEnrichedSourceRanges) {
                 flushPendingEnrichedSources();
                 segments.push(buildEnrichedSegment(source, nextSegmentKey));
                 continue;
@@ -197,9 +220,17 @@ export function splitMarkdownRenderSegments(params: Readonly<{
                 sourceRange: source.sourceRange,
                 markdown: source.source,
                 container: source.container,
+                referenceDefinitions: source.referenceDefinitions,
             });
             continue;
         }
+        // Closed fences and parsed tables depend only on their own source.
+        const previous = params.previousSegments?.[params.previousOffset + segments.length];
+        const settledBlock = !source.incompleteKind
+            && previous?.type === 'special-block' && previous.markdown === source.source
+            && (source.blockType === 'FencedCode'
+                || (source.blockType === 'Table' && previous.blocks[0]?.type === 'table'))
+            ? previous : undefined;
         segments.push({
             type: 'special-block',
             key: nextSegmentKey(),
@@ -208,13 +239,160 @@ export function splitMarkdownRenderSegments(params: Readonly<{
             sourceHash: source.sourceHash,
             sourceRange: source.sourceRange,
             markdown: source.source,
-            blocks: params.imagesEnabled && source.imageBlock ? [source.imageBlock] : parseMarkdownBlockSource(source),
+            blocks: settledBlock?.blocks ?? (params.imagesEnabled && source.imageBlock
+                ? [source.imageBlock]
+                : parseMarkdownBlockSource(source)),
         });
     }
 
     flushPendingEnrichedSources();
+    return segments;
+}
+
+function tryIncrementalStreamingSplit(params: Readonly<{
+    renderMarkdown: string;
+    previousSegments: readonly MarkdownRenderSegment[];
+    splitEnrichedSourceRanges: boolean;
+    imagesEnabled: boolean;
+}>): MarkdownRenderSegment[] | null {
+    const { renderMarkdown, previousSegments, splitEnrichedSourceRanges, imagesEnabled } = params;
+    if (previousSegments.length < 2) return null;
+    const prevMeta = readSegmentSplitMetadata(previousSegments);
+    if (!prevMeta
+        || prevMeta.hasReferenceDefinitions
+        || prevMeta.splitEnrichedSourceRanges !== splitEnrichedSourceRanges
+        || prevMeta.imagesEnabled !== imagesEnabled) {
+        return null;
+    }
+    if (renderMarkdown.length < prevMeta.renderMarkdown.length
+        || !renderMarkdown.startsWith(prevMeta.renderMarkdown)) {
+        return null;
+    }
+
+    const lastPrev = previousSegments[previousSegments.length - 1]!;
+    const beforeLastPrev = previousSegments[previousSegments.length - 2]!;
+    if (beforeLastPrev.type === 'container-block') return null;
+
+    const splitOffset = lastPrev.sourceStart;
+    const beforeLastEnd = beforeLastPrev.sourceStart + beforeLastPrev.sourceLength;
+    if (splitOffset <= 0 || splitOffset > prevMeta.renderMarkdown.length || beforeLastEnd >= splitOffset) {
+        return null;
+    }
+    const separator = renderMarkdown.slice(beforeLastEnd, splitOffset);
+    const hasCleanBoundary = beforeLastPrev.type === 'special-block'
+        ? separator.includes('\n')
+        : separator.includes('\n\n');
+    if (!hasCleanBoundary) return null;
+
+    const tailMarkdown = renderMarkdown.slice(splitOffset);
+    if (TAIL_CONTINUATION_START_PATTERN.test(tailMarkdown)
+        || LINK_REFERENCE_DEFINITION_PATTERN.test(tailMarkdown)) {
+        return null;
+    }
+
+    const tailBlockSources = splitMarkdownIntoBlockSources(tailMarkdown);
+    if (tailBlockSources.some((source) => source.referenceDefinitions.length > 0)) {
+        return null;
+    }
+
+    const lineOffset = lastPrev.sourceRange.startLine - 1;
+    const tailLocated = locateSources(tailMarkdown, tailBlockSources).map((source) => ({
+        ...source,
+        sourceStart: source.sourceStart + splitOffset,
+        sourceRange: {
+            startLine: source.sourceRange.startLine + lineOffset,
+            endLine: source.sourceRange.endLine + lineOffset,
+        },
+    }));
+
+    const prefixCount = previousSegments.length - 1;
+    const tailDrafts = buildSegmentsFromSources({
+        renderMarkdown,
+        locatedSources: tailLocated,
+        splitEnrichedSourceRanges,
+        imagesEnabled,
+        previousSegments,
+        baseOrdinal: prefixCount,
+        previousOffset: prefixCount,
+    });
+    if (tailDrafts.length === 0) return null;
+
+    // Adjacent enriched segments merge when splitEnrichedSourceRanges is off: fall back to a full parse if
+    // the new tail begins as enriched prose right after an enriched prefix segment.
+    if (!splitEnrichedSourceRanges
+        && beforeLastPrev.type === 'enriched-markdown'
+        && tailDrafts[0]!.type === 'enriched-markdown') {
+        return null;
+    }
+
+    const tailSegments = tailDrafts.map((segment, index) => ({
+        ...segment,
+        first: false,
+        last: index === tailDrafts.length - 1,
+    } as MarkdownRenderSegment));
+    const result = [...previousSegments.slice(0, prefixCount), ...tailSegments];
+    recordSegmentSplitMetadata(result, {
+        renderMarkdown,
+        hasReferenceDefinitions: false,
+        splitEnrichedSourceRanges,
+        imagesEnabled,
+    });
+    return result;
+}
+
+export function splitMarkdownRenderSegments(params: Readonly<{
+    markdown: string;
+    streamingMode: 'static' | 'streaming';
+    streamingRepair?: 'sync' | 'prepared';
+    splitEnrichedSourceRanges?: boolean;
+    imagesEnabled?: boolean;
+    previousSegments?: readonly MarkdownRenderSegment[];
+}>): MarkdownRenderSegment[] {
+    const splitEnrichedSourceRanges = params.splitEnrichedSourceRanges === true;
+    const imagesEnabled = Boolean(params.imagesEnabled);
+    if (params.streamingMode === 'static' && !splitEnrichedSourceRanges && !imagesEnabled) {
+        const cached = readStaticSegmentCache(params.markdown);
+        if (cached) return cached;
+    }
+
+    const repairedMarkdown = params.streamingMode === 'streaming' && params.streamingRepair !== 'prepared'
+        ? preprocessStreamingMarkdown(params.markdown)
+        : params.markdown;
+    const renderMarkdown = normalizeLooseListContinuations(repairedMarkdown);
+
+    if (params.streamingMode === 'streaming' && params.previousSegments) {
+        const incremental = tryIncrementalStreamingSplit({
+            renderMarkdown,
+            previousSegments: params.previousSegments,
+            splitEnrichedSourceRanges,
+            imagesEnabled,
+        });
+        if (incremental) return incremental;
+    }
+
+    const blockSources = splitMarkdownIntoBlockSources(renderMarkdown);
+    const hasReferenceDefinitions = blockSources.some((source) => source.referenceDefinitions.length > 0);
+    const locatedSources = locateSources(renderMarkdown, blockSources);
+    const segments = buildSegmentsFromSources({
+        renderMarkdown,
+        locatedSources,
+        splitEnrichedSourceRanges,
+        imagesEnabled,
+        previousSegments: params.previousSegments,
+        baseOrdinal: 0,
+        previousOffset: 0,
+    });
+
     const result = applyFirstLast(segments);
-    if (params.streamingMode === 'static' && params.splitEnrichedSourceRanges !== true && !params.imagesEnabled) {
+    if (params.streamingMode === 'streaming') {
+        recordSegmentSplitMetadata(result, {
+            renderMarkdown,
+            hasReferenceDefinitions,
+            splitEnrichedSourceRanges,
+            imagesEnabled,
+        });
+    }
+    if (params.streamingMode === 'static' && !splitEnrichedSourceRanges && !imagesEnabled) {
         writeStaticSegmentCache(params.markdown, result);
     }
     return result;

@@ -12,6 +12,7 @@ import {
   selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
+import { describeFleetDescription } from '@/components/machines/summary/machineResourceSentences';
 import {
   describeRest,
   useMachineFleetModel,
@@ -34,7 +35,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 export const OverviewMachinesSection = React.memo(
   function OverviewMachinesSection(props: Readonly<{ testID: string }>) {
     const { theme } = useUnistyles();
-    const { status, settled, refresh, fleet, needs } = useMachineFleetModel();
+    const { homeLabel, status, settled, refresh, fleet, machineCount, presence, needs, reportingCount, onlineCount } = useMachineFleetModel();
     const door = useMachinesDoor();
     const router = useRouter();
     const open = React.useCallback(
@@ -49,25 +50,21 @@ export const OverviewMachinesSection = React.memo(
       () => new Map(fleet.map((entry) => [entry.key, entry])),
       [fleet],
     );
-    const needKeys = React.useMemo(
-      () => new Set(needs.map((entry) => entry.key)),
-      [needs],
-    );
-    const calm = fleet.filter(
-      (entry) => entry.online && !needKeys.has(entry.key),
-    );
-    const offline = fleet.filter((entry) => !entry.online);
+    const offline = presence.offline;
     const failed = status === 'error' || status === 'signedOut';
-    const reading = !failed && !settled && fleet.length === 0;
-    const summary = reading || (failed && fleet.length === 0)
+    const reading = !failed && !settled && machineCount === 0;
+    const summary = reading || (failed && machineCount === 0)
       ? null
-      : settled && fleet.length === 0
+      : settled && machineCount === 0
           ? t('machines.widgets.body.fleet.noMachines')
-          : describeRest(calm, offline, needs.length);
+          // The Overview's own sentence for the machines online ("Nothing on the 2 machines online needs you."), then
+          // who is offline; never a count of "calm" machines (RU2).
+          : [describeFleetDescription({ subjects: needs, reportingCount, onlineCount, nowMs: Date.now() }),
+              describeRest([], offline, 0)].filter(Boolean).join(' ') || null;
     const tone = resolveMachineAttentionWordColor(theme.colors);
     return (
-      <ItemGroup title={t('machines.widgets.machine_fleet')}>
-        {fleet.length > 0 && (failed || status === 'loading') ? (
+      <ItemGroup title={t('machines.widgets.machine_fleet')} description={homeLabel}>
+        {machineCount > 0 && (failed || status === 'loading') ? (
           <SurfaceFreshnessLine testID={`${props.testID}.freshness`} busy={status === 'loading'}
             reason={t(status === 'loading' ? 'machines.widgets.body.common.loading' : 'machines.widgets.body.common.readFailed')}
             action={failed ? { testID: `${props.testID}.retry`, label: t('common.retry'), onPress: refresh } : undefined} />
@@ -105,13 +102,13 @@ export const OverviewMachinesSection = React.memo(
           );
         })}
         {reading ? <SurfaceStateCard testID={`${props.testID}.loading`} kind="loading" size="line"
-          title={t('machines.widgets.body.common.loading')} /> : failed && fleet.length === 0 ? (
+          title={t('machines.widgets.body.common.loading')} /> : failed && machineCount === 0 ? (
           <SurfaceStateCard testID={`${props.testID}.error`} kind="error" size="line"
             title={t('machines.widgets.body.common.readFailed')} action={{ testID: `${props.testID}.retry`, label: t('common.retry'), onPress: refresh }} />
         ) : <Item
           testID={`${props.testID}.all`}
           title={
-            settled && fleet.length === 0
+            settled && machineCount === 0
               ? t('machines.widgets.body.fleet.addMachine')
               : t('machines.widgets.body.activity.allMachines')
           }

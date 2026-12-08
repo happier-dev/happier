@@ -1,4 +1,9 @@
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { ThemeMiniatureData } from '@/theme/profiles/themeProfileTypes';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { KeyboardCommandId } from '@/keyboard/types';
+import type { KeyboardActionInvocation } from '@/keyboard/runtime';
 
 /**
  * One admitted command produced by `buildCommandPaletteCommands`. It is the
@@ -9,6 +14,8 @@ export interface Command {
     id: string;
     /** Commands already governed by an Action keep that Action's caller policy. */
     actionSpecId?: string;
+    /** A command with an Action can supply its ordinary child invocation for automation. */
+    invokeAction?: (context: ActionExecutorContext) => Promise<ActionExecuteResult>;
     /** Construction-owned semantic used by Search to avoid duplicate empty-state recents. */
     kind?: 'recentSession';
     /** Intentionally useful before the user has entered a Search query. */
@@ -16,9 +23,20 @@ export interface Command {
     title: string;
     subtitle?: string;
     icon?: IconName;
-    /** A product mark drawn in place of `icon` by the Search surface (keeps the mark's art out of the catalog's eager graph). */
-    mark?: 'askHappier';
+    /**
+     * A product mark drawn in place of `icon` by the Search surface (keeps the mark's art out of the catalog's eager
+     * graph): Ask Happier's mark, or a theme's own miniature from its compact library header (⌘K Change theme).
+     */
+    mark?: 'askHappier' | Readonly<{ kind: 'theme'; miniature: ThemeMiniatureData }>;
     shortcut?: string;
     category?: string;
-    action: () => void | Promise<void>;
+    /** Active-screen grouping used only before typing; query matching keeps ordinary categories. */
+    contextCategory?: string;
+    /** The shared SelectionList opens this group and acquires its commands on demand. */
+    loadCommands?: () => Promise<readonly Command[]>;
+    /** The same Action form with editable contextual targets. */
+    chooseTarget?: () => void | Promise<void>;
+    /** Canonical keyboard command identity for the shared shortcut editor. */
+    shortcutCommandId?: KeyboardCommandId;
+    action: (invocation?: KeyboardActionInvocation) => void | Promise<void>;
 }

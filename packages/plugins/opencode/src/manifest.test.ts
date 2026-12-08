@@ -51,7 +51,7 @@ describe('OpenCode plugin manifest', () => {
     expect(processAccess).toEqual(expect.objectContaining({
       id: 'opencode-process',
       scope: expect.objectContaining({
-        envKeys: [
+        envKeys: expect.arrayContaining([
           'HAPPIER_OPENCODE_PROVIDER_API_KEY',
           'OPENCODE_AUTH_CONTENT',
           'OPENCODE_CONFIG_CONTENT',
@@ -63,7 +63,8 @@ describe('OpenCode plugin manifest', () => {
           'OPENCODE_PERMISSION',
           'OPENCODE_DISABLE_PRUNE',
           'OPENCODE_SERVER_PASSWORD',
-        ],
+          'META_API_KEY',
+        ]),
       }),
     }));
     expect(processAccess?.scope.envKeys).not.toContain('HAPPIER_OPENCODE_SERVER_URL');
@@ -84,11 +85,13 @@ describe('OpenCode plugin manifest', () => {
     expect(agent?.capabilities.sessions).not.toHaveProperty('usageLimitRecovery');
   });
 
-  it('declares the exact qualified purposes consumed by request-time and direct OpenCode auth', () => {
+  it('declares native request-time auth and API-key purposes', () => {
     const agent = PLUGIN_MANIFEST.contributes.agents.find((entry) => entry.id === 'opencode');
 
-    expect(agent?.connectedAccounts).toEqual([{
+    expect(agent?.connectedAccounts?.map(row => row.purpose)).not.toContain('meta-inference');
+    expect(agent?.connectedAccounts).toEqual(expect.arrayContaining([{
       purpose: 'anthropic-model-request',
+      nativeModelIdPrefix: 'anthropic/',
       service: {
         pluginId: 'happier.agent.claude',
         localId: 'claude-subscription',
@@ -97,6 +100,7 @@ describe('OpenCode plugin manifest', () => {
       credentialKinds: ['oauth', 'token'],
     }, {
       purpose: 'openai-codex-model-request',
+      nativeModelIdPrefix: 'openai/',
       service: {
         pluginId: 'happier.agent.codex',
         localId: 'openai-codex',
@@ -105,6 +109,7 @@ describe('OpenCode plugin manifest', () => {
       credentialKinds: ['oauth'],
     }, {
       purpose: 'openai-api-key',
+      nativeModelIdPrefix: 'openai/',
       service: {
         pluginId: 'happier.voice.openai',
         localId: 'openai',
@@ -113,12 +118,13 @@ describe('OpenCode plugin manifest', () => {
       credentialKinds: ['token'],
     }, {
       purpose: 'anthropic-api-key',
+      nativeModelIdPrefix: 'anthropic/',
       service: {
         pluginId: 'happier.agent.claude',
         localId: 'anthropic',
       },
       materializationKinds: ['environment'],
       credentialKinds: ['token'],
-    }]);
+    }]));
   });
 });

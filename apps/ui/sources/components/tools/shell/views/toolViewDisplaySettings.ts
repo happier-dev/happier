@@ -1,5 +1,6 @@
 import type { Settings } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
+import { useTranscriptSetting } from '@/components/sessions/transcript/density/useTranscriptDensity';
 
 /**
  * The account settings that decide how a tool call looks in the transcript (card and feed row). The
@@ -22,7 +23,8 @@ export type ToolCardDisplaySettings = Omit<ToolViewDisplaySettings, 'toolViewTim
 
 export function useToolCardDisplaySettings(): ToolCardDisplaySettings {
     return {
-        toolViewDetailLevelDefault: useSetting('toolViewDetailLevelDefault'),
+        // Read through this device's transcript density (#996): Compact draws each call at its title.
+        toolViewDetailLevelDefault: useTranscriptSetting('toolViewDetailLevelDefault'),
         toolViewDetailLevelDefaultLocalControl: useSetting('toolViewDetailLevelDefaultLocalControl'),
         toolViewDetailLevelByToolName: useSetting('toolViewDetailLevelByToolName'),
         toolViewExpandedDetailLevelDefault: useSetting('toolViewExpandedDetailLevelDefault'),

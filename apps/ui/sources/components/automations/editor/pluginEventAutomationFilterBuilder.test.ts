@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AutomationEventFilterV1Schema } from '@happier-dev/protocol/automations/automationEventFilterV1';
 
 import {
     readPluginEventAutomationFilterClauses,
@@ -6,6 +7,16 @@ import {
 } from './pluginEventAutomationFilterBuilder';
 
 describe('Plugin Event Automation filter builder', () => {
+    it('rejects unfinished JSON instead of saving it as a null comparison', () => {
+        for (const valueText of ['', '{', 'tru']) {
+            expect(readPluginEventAutomationFilterDraft([
+                { id: 'changes', field: '/changedFiles', op: 'eq', valueText },
+            ])).toEqual({ valid: false, filter: null });
+        }
+        expect(readPluginEventAutomationFilterDraft([
+            { id: 'profile', field: '/launchProfileId', op: 'eq', valueText: 'null' },
+        ])).toEqual({ valid: true, filter: { v: 1, all: [{ op: 'eq', field: '/launchProfileId', value: null }] } });
+    });
     it('constructs the one Protocol filter grammar from bounded scalar clause controls', () => {
         expect(readPluginEventAutomationFilterDraft([
             { id: 'one', field: '/action', op: 'eq', valueText: '"opened"' },
@@ -58,5 +69,20 @@ describe('Plugin Event Automation filter builder', () => {
             },
         });
         expect(readPluginEventAutomationFilterDraft([])).toEqual({ valid: true, filter: null });
+    });
+
+    it('preserves ordered numeric and lossless decimal operands when editing a saved filter', () => {
+        const filter = AutomationEventFilterV1Schema.parse({
+            v: 1,
+            all: [
+                { op: 'gt', field: '/counter', value: '9007199254740993.000000000000000002' },
+                { op: 'gte', field: '/count', value: 10 },
+                { op: 'lt', field: '/counter', value: '1e99999999999999999999' },
+                { op: 'lte', field: '/count', value: 12 },
+            ],
+        });
+        const clauses = readPluginEventAutomationFilterClauses(filter);
+
+        expect(readPluginEventAutomationFilterDraft(clauses)).toEqual({ valid: true, filter });
     });
 });

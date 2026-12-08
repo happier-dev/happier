@@ -5,6 +5,7 @@ import {
   SettingAnchor,
   SettingRow,
 } from '@/components/settings/shell/SettingRow';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -20,6 +21,9 @@ import {
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from './homeAdministrationContext';
+import { TeamMemberDefaultsSection } from '@/components/settings/teams/defaults/TeamMemberDefaultsSection';
+import { MemberDefaultsSummaryRow } from '@/components/settings/teams/defaults/MemberDefaultsSummaryRow';
+import { homeAdministrationMemberDefaultsPath } from './homeAdministrationRoutes';
 import {
   homeGovernanceFailureNotice,
   teamCreationPolicyDescription,
@@ -262,6 +266,43 @@ export const TeamCreationPolicyEditor = React.memo(
     );
   },
 );
+
+/** Home-wide Session preselects; the Team editor owns the shared form rows. */
+export const HomeSessionDefaultsSection = React.memo(function HomeSessionDefaultsSection(
+  props: Readonly<{ context: HomeAdministrationContext }>,
+) {
+  const editable = props.context.projection.capabilities.manageTeamCreationPolicy;
+  return (
+    <TeamMemberDefaultsSection
+      home
+      context={props.context}
+      scope={{ kind: 'team' }}
+      access={editable ? { editable: true } : { editable: false, reason: 'team' }}
+      writable={props.context.mutationsAvailable}
+      homeDefaults={props.context.projection.policy.sessionDefaults ?? null}
+      testID="home-session-defaults"
+    />
+  );
+});
+
+/**
+ * "Defaults for members" on the Teams page: one destination row that says what is set and opens
+ * the editor, so the Machine and per-Agent rows never stand between the page and its Teams.
+ */
+export const HomeMemberDefaultsRow = React.memo(function HomeMemberDefaultsRow(
+  props: Readonly<{ context: HomeAdministrationContext }>,
+) {
+  const router = useRouter();
+  const serverId = props.context.scope.serverId;
+  return (
+    <MemberDefaultsSummaryRow
+      testID="home-session-defaults-open"
+      sectionTitle={t('teams.settings.sessionDefaultsSection')}
+      defaults={props.context.projection.policy.sessionDefaults ?? {}}
+      onPress={() => router.push(homeAdministrationMemberDefaultsPath(serverId) as never)}
+    />
+  );
+});
 
 function teamCreationPolicyShortLabel(policy: TeamCreationPolicyV1): string {
   switch (policy) {

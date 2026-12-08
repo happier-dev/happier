@@ -12,6 +12,7 @@ import {
 import {
   ACTION_SPECS,
   MACHINE_RPC_ROUTE_POLICIES,
+  resolveMachineRpcRoutePolicy,
   type MachineRpcRoutePolicyV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -333,6 +334,20 @@ export function validateRpcActionCoverage(
         method: normalizedAlias,
       });
     }
+  }
+
+  const actionSpecsById = new Map(actionSpecs.map((spec) => [spec.id, spec]));
+  for (const exception of actionSpecRpcExceptions) {
+    if (exception.reason !== 'custom_context_extraction' || !exception.actionId) continue;
+    const method = normalizeMethod(exception.method);
+    if (!registeredMethodSet.has(method) || actionBoundByMethod.has(method)) continue;
+    const spec = actionSpecsById.get(exception.actionId);
+    if (!spec) continue;
+    // Custom handlers keep their wire ABI outside generic Action registration.
+    // Require agreement with Protocol's route owner independently of the policy rows under test.
+    const policy = resolveMachineRpcRoutePolicy(method);
+    if (policy.rpcClassification !== 'action_spec_bound' || policy.actionSpecId !== spec.id) continue;
+    registerActionBoundMethod({ actionBoundByMethod, registeredMethodSet, errors, spec, method });
   }
 
   const internalOnlyMethods = new Set<string>();

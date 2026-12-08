@@ -11,13 +11,13 @@ import type { callExactMachineRpc, callMachineRpc } from '@/session/transport/rp
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 export function createCliMemoryActionDeps(
-  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'serverHttpBaseUrl'>,
+  params: Pick<CliActionDepsParams, 'credentials' | 'machineActionDirectTargetTransport' | 'resolveServerFeaturesSnapshot' | 'serverHttpBaseUrl'>,
   { callMachineAction, isMachineActionServerScopeCurrent, notSupported }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isMachineActionServerScopeCurrent: CliMachineActionServerScopeCurrent;
     notSupported: () => never;
   }>,
-): Pick<ActionExecutorDeps, 'daemonMemorySettingsGet' | 'daemonMemorySettingsSet' | 'daemonMemoryStatus' | 'daemonMemoryClearIndex' | 'daemonMemorySearch' | 'daemonMemoryGetWindow' | 'daemonMemoryEnsureUpToDate'> {
+): Pick<ActionExecutorDeps, 'daemonMemorySettingsGet' | 'daemonMemorySettingsSet' | 'daemonMemoryStatus' | 'daemonMemoryClearIndex' | 'daemonMemorySearch' | 'daemonMemoryGetWindow' | 'daemonMemoryEnsureUpToDate'> & Required<Pick<ActionExecutorDeps, 'daemonMemorySearch' | 'daemonMemoryEnsureUpToDate' | 'daemonMemoryGetWindow'>> {
   return {
 
     daemonMemorySettingsGet: async ({ machineId, context, serverId, signal }) => {
@@ -26,11 +26,11 @@ export function createCliMemoryActionDeps(
         request: {}, context, effectActionId: 'search.settings.get', authority: context.authority, exactMachine: true,
         ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}) }));
     },
-    daemonMemorySettingsSet: async ({ machineId, settings, context, serverId, signal }) => {
+    daemonMemorySettingsSet: async ({ machineId, request, context, serverId, signal }) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return notSupported();
-      return MemorySettingsV1Schema.parse(await callMachineAction({ machineId, method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
-        request: settings, context, effectActionId: 'search.settings.set', authority: context.authority, exactMachine: true,
-        ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}) }));
+      return await callMachineAction({ machineId, method: RPC_METHODS.DAEMON_MEMORY_SETTINGS_SET,
+        request, context, effectActionId: 'search.settings.set', authority: context.authority, exactMachine: true,
+        ...(serverId ? { serverId } : {}), ...(signal ? { signal } : {}) });
     },
     daemonMemoryStatus: async ({ machineId, context, serverId, signal }) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return notSupported();
@@ -81,6 +81,7 @@ export function createCliMemoryActionDeps(
       const sessionIds = [...new Set(result.hits.flatMap((hit) =>
         isMemorySessionSearchHitV1(hit) ? [hit.sessionId] : [],
       ))];
+      const serverFeaturesSnapshot = sessionIds.length ? await params.resolveServerFeaturesSnapshot?.() : undefined;
       const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
       await Promise.all(sessionIds.map(async (sessionId) => {
         try {
@@ -88,6 +89,7 @@ export function createCliMemoryActionDeps(
             reason: 'session-action',
             token: credentials.token,
             sessionId,
+            serverFeaturesSnapshot,
             ...(exactScopeRequired ? { serverUrl } : {}),
             ...(signal ? { signal } : {}),
           });
@@ -132,6 +134,7 @@ export function createCliMemoryActionDeps(
         reason: 'session-action',
         token: params.credentials.token,
         sessionId,
+        serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
         ...(signal ? { signal } : {}),
       });
       const visibleThroughSeq = session?.seq;

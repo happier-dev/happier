@@ -7,6 +7,8 @@ import {
     buildMachineSummaryInstruments,
     fitMachineSummaryMetrics,
     normalizeMachineSummaryMetrics,
+    resolveMachineAttentionWordColor,
+    resolveMachineResourceToneColor,
 } from './machineSummaryStripModel';
 import { t } from '@/text';
 
@@ -24,6 +26,15 @@ function summary(overrides: Partial<MachineResourceSummaryV1> = {}): MachineReso
     };
 }
 
+describe('one severity for a machine that needs you (DESIGN.md: amber is attention, rose is failure only)', () => {
+    const colors = { text: { primary: 'ink' }, state: { attention: { textForeground: 'amber' }, danger: { textForeground: 'rose' } } };
+    it('draws a needs-you meter in the same attention amber as its word and dot, never rose', () => {
+        expect(resolveMachineResourceToneColor('crit', colors)).toBe(resolveMachineAttentionWordColor(colors));
+        expect(resolveMachineResourceToneColor('warn', colors)).toBe('amber');
+        expect(resolveMachineResourceToneColor('calm', colors)).toBe('ink');
+    });
+});
+
 describe('the Machine summary value convention', () => {
     it('accepts omitted provenance and drops unknown memory presentation fields while validating known values', () => {
         const legacy = summary();
@@ -33,10 +44,11 @@ describe('the Machine summary value convention', () => {
         expect(MachineResourceSummaryV1Schema.safeParse({ ...legacy, memory: { ...legacy.memory, totalBytes: -1 } }).success).toBe(false);
     });
     it.each([
-        { capacity: 8 * GB, expected: [0.5, null, 0.75, 0, 1] },
+        // The first sample stands alone before a gap: a sparkline leaves it out rather than draw a stray dot.
+        { capacity: 8 * GB, expected: [null, null, 0.25, 1, 0] },
         { capacity: 0, expected: [null, null, null, null, null] },
         { capacity: null, expected: [null, null, null, null, null] },
-    ])('projects daemon byte samples into a free-memory line with capacity $capacity', ({ capacity, expected }) => {
+    ])('projects daemon byte samples into an in-use memory line with capacity $capacity (OWNER-UI-1115B B1)', ({ capacity, expected }) => {
         const memory: MachineVitalsSampleV1['memory'] = capacity === null
             ? { reported: false, reason: 'unavailable' }
             : { reported: true, totalBytes: capacity, availableBytes: 6 * GB, usedBytes: 2 * GB,
@@ -64,11 +76,11 @@ describe('the Machine summary value convention', () => {
     it('says CPU in use and memory and disk free, while meters fill by what is used', () => {
         const instruments = buildMachineSummaryInstruments(summary());
         expect(instruments.cpu.figure).toBe('12%');
-        expect(instruments.memory.figure).toBe('71 GB');
+        expect(instruments.memory.figure).toBe('71\u00A0GiB');
         expect(instruments.memory.used).toBeCloseTo(57 / 128);
-        expect(instruments.disk.figure).toBe('442 GB');
+        expect(instruments.disk.figure).toBe('442\u00A0GB');
         expect(instruments.disk.used).toBeCloseTo(582 / 994);
-        expect(instruments.memory.exact).toContain('71 GB');
+        expect(instruments.memory.exact).toContain('71\u00A0GiB');
     });
 
     it('shows nothing for a metric the machine did not measure, never zero', () => {
@@ -78,17 +90,24 @@ describe('the Machine summary value convention', () => {
         expect(instruments.cpu.exact).toBeNull();
     });
 
-    it('says the pressure word in tone when memory is not calm', () => {
+    it('says how much memory is in use, in tone, when memory is not calm; the pressure word stays in its exact reading (OWNER-UI-1115B B1)', () => {
         const instruments = buildMachineSummaryInstruments(summary({
             memory: { availableBytes: 0.2 * GB, totalBytes: 4 * GB, pressure: 'critical', tone: 'crit', series: line([0.25 / 4 * 100, 0.2 / 4 * 100]) },
         }));
         expect(instruments.memory.tone).toBe('crit');
-        expect(instruments.memory.figure).toBe(t('machineSummary.pressure.critical'));
+        expect(instruments.memory.figure).toBe('95%');
+        expect(instruments.memory.exact).toContain(t('machineSummary.pressure.critical'));
+        // The line reads like CPU's and the meters' fill: in use, so tight memory draws high, never along the floor.
+        expect(instruments.memory.line).toEqual([0.9375, 0.95]);
     });
 
+    it('draws no stray dots: a sample cut off by gaps on both sides is left out of the sparkline (owner bar 11-16)', () => {
+        const gappy = buildMachineSummaryInstruments(summary({ cpu: { busyPct: 80, tone: 'calm', series: line([80, null, 40, null, 40, 80]) } })).cpu.line;
+        expect(gappy).toEqual([null, null, null, null, 0.5, 1]);
+    });
     it('keeps a 2 → 3 % CPU wiggle flat: the line scales to its peak, never below 40 %', () => {
         const flat = buildMachineSummaryInstruments(summary()).cpu.line;
-        expect(Math.max(...flat.map(value => value ?? 0))).toBeLessThanOrEqual(3 / 40 + 1e-9);
+        expect(flat).toEqual([0.05, 0.075, 0.05, 0.075]);
         const busy = buildMachineSummaryInstruments(summary({ cpu: { busyPct: 80, tone: 'calm', series: line([20, 80]) } })).cpu.line;
         expect(busy).toEqual([0.25, 1]);
     });

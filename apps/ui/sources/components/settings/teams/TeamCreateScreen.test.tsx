@@ -19,6 +19,7 @@ vi.mock('@react-navigation/native', async () => {
 });
 
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
     router: async () => ({
         useRouter: () => ({ push: vi.fn(), replace: routerReplace, back: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
@@ -44,6 +45,8 @@ vi.mock('expo-file-system', () => ({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
+// Load the real screen after its boundaries are installed, outside any case's deadline.
+const { TeamCreateScreen } = await import('./TeamCreateScreen');
 
 const ELIGIBILITY_PATH = '/v1/home/governance/eligibility/get';
 const GOVERNANCE_PATH = '/v1/home/governance/get';
@@ -52,7 +55,6 @@ const TEAM_LOGO_SET_PATH = '/v1/teams/logo/set';
 const HOME_ACCOUNT_SEARCH_PATH = '/v1/home/accounts/search';
 
 async function renderCreate(administrationServerId?: string) {
-    const { TeamCreateScreen } = await import('./TeamCreateScreen');
     return renderScreen(<TeamCreateScreen administrationServerId={administrationServerId} />);
 }
 
@@ -88,6 +90,57 @@ afterEach(() => {
 });
 
 describe('TeamCreateScreen', () => {
+    it('retries the same Cloud Team creation only after the person accepts its specific Terms prompt', async () => {
+        const home = await harness.addHome({ name: 'Cloud', serverUrl: 'https://api.happier.dev',
+            accountId: 'member-cloud', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        harness.answer(home, TEAM_CREATE_PATH, { select: input => {
+            const body = input as { termsAcceptance?: { version: string } };
+            return body.termsAcceptance?.version === '2026-12-06'
+                ? { body: teamSummaryFixture({ id: 'team-cloud', name: 'Cloud team' }) }
+                : { status: 403, body: { error: 'terms_acceptance_required' } };
+        } });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockImplementationOnce((config) => {
+            queueMicrotask(() => (config.props as { onDecision: (accepted: boolean) => void }).onDecision(true));
+            return 'terms-modal';
+        });
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-submit')).not.toBeNull());
+        act(() => screen.changeTextByTestId('teams-create-name', 'Cloud team'));
+        await screen.pressByTestIdAsync('teams-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(2));
+        const [first, retry] = harness.requestsFor(TEAM_CREATE_PATH);
+        expect(first?.input).not.toHaveProperty('termsAcceptance');
+        expect(retry?.input).toMatchObject({ requestKey: (first?.input as { requestKey: string }).requestKey,
+            termsAcceptance: { version: '2026-12-06' } });
+    });
+
+    it('keeps the creation draft silently when its native approval is declined', async () => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        await harness.requireUiApproval(home, 'teams.create');
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-name')).not.toBeNull());
+        act(() => {
+            screen.changeTextByTestId('teams-create-name', 'Platform');
+            screen.changeTextByTestId('teams-create-description', 'Shared dev boxes');
+        });
+        await screen.pressByTestIdAsync('teams-create-submit');
+        expect(screen.findByTestId('teams-create-name')?.props.value).toBe('Platform');
+        expect(screen.findByTestId('teams-create-description')?.props.value).toBe('Shared dev boxes');
+        expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(false);
+        expect(screen.getTextContent()).not.toContain('teams.errors.forbidden');
+        expect(screen.getTextContent()).not.toContain('teams.errors.generic');
+        expect(screen.getTextContent()).not.toContain('voiceSurface.actionCanceled');
+        expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(0);
+        expect(routerReplace).not.toHaveBeenCalled();
+    });
+
     it('UX keeps the draft monogram preview the same while the name and description are typed', async () => {
         const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true });
         await harness.selectHomes([home]);
@@ -265,7 +318,8 @@ describe('TeamCreateScreen', () => {
         });
 
         expect(harness.requestsFor(GOVERNANCE_PATH)).toHaveLength(1);
-        expect(harness.requestsFor(ELIGIBILITY_PATH)).toHaveLength(0);
+        // The one eligibility read is the Home's admission of that governance read.
+        expect(harness.requestsFor(ELIGIBILITY_PATH)).toHaveLength(1);
         expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(true);
     });
 
@@ -338,6 +392,30 @@ describe('TeamCreateScreen', () => {
         expect(screen.getTextContent()).toContain('teams.errors.loadFailed');
         expect(screen.getTextContent()).not.toContain('teams.unavailable.offline');
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('teams-create-managed-only');
+    });
+
+    it.each([
+        { status: 404, code: 'home_account_not_found', message: 'homeGovernance.errorAccountNotFound', retry: false },
+        { status: 400, code: 'invalid_home_input', message: 'homeGovernance.invalidRead', retry: false },
+        { status: 503, code: 'unavailable', message: 'teams.unavailable.offline', retry: true },
+    ])('presents the Team creation eligibility answer $code', async ({ status, code, message, retry }) => {
+        const home = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'member-a', teamsEnabled: true,
+        });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { status, body: { error: code } });
+
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-unavailable')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(message);
+        expect(screen.findByTestId('teams-create-unavailable-action') !== null).toBe(retry);
+        if (retry) {
+            harness.answer(home, ELIGIBILITY_PATH, { body: {
+                teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false,
+            } });
+            await screen.pressByTestIdAsync('teams-create-unavailable-action');
+            await vi.waitFor(() => expect(screen.findByTestId('teams-create-name')).not.toBeNull());
+        }
     });
 
     it('says a Home has Teams turned off rather than that creation is administered', async () => {
@@ -422,7 +500,9 @@ describe('TeamCreateScreen', () => {
         harness.answer(home, ELIGIBILITY_PATH, {
             body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false },
         });
-        harness.answer(home, TEAM_CREATE_PATH, { status: 400, body: { error: 'invalid_team_input' } });
+        harness.answer(home, TEAM_CREATE_PATH, {
+            status: 400, body: { error: 'invalid_team_input', details: { field: 'initialOwnerAccountId', reason: 'required' } },
+        });
 
         const screen = await renderCreate();
         await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-create-submit'));
@@ -441,6 +521,75 @@ describe('TeamCreateScreen', () => {
         await vi.waitFor(() => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('teams-create-owner-search');
         });
+        expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(TEAM_CREATE_PATH)[0]?.input).not.toHaveProperty('initialOwnerAccountId');
+        expect(screen.findByTestId('teams-create-name')?.props.value).toBe('Platform');
+        expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(true);
+    });
+
+    it.each([
+        ['account_ineligible', 'teams.create.initialOwnerIneligible'],
+        ['account_not_found', 'homeGovernance.errorAccountNotFound'],
+    ] as const)('keeps a named first-owner refusal (%s) distinct without refreshing the unchanged creation policy', async (reason, message) => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'admin-a', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, {
+            body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: true },
+        });
+        harness.answer(home, HOME_ACCOUNT_SEARCH_PATH, {
+            body: { accounts: [homeAccountPickerRowFixture('owner-grace', 'Grace')] },
+        });
+        harness.answer(home, TEAM_CREATE_PATH, {
+            status: 400, body: { error: 'invalid_team_input', details: { field: 'initialOwnerAccountId', reason } },
+        });
+
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-owner-search')).not.toBeNull());
+        act(() => {
+            screen.changeTextByTestId('teams-create-name', 'Platform');
+            screen.changeTextByTestId('teams-create-owner-search', 'Grace');
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-owner:owner-grace')).not.toBeNull());
+        await screen.pressByTestIdAsync('teams-create-owner:owner-grace');
+        const eligibilityReads = harness.requestsFor(ELIGIBILITY_PATH).length;
+        await screen.pressByTestIdAsync('teams-create-submit');
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
+        expect(screen.getTextContent()).not.toContain('teams.create.initialOwnerRequired');
+        expect(screen.getTextContent()).not.toContain('teams.errors.invalidName');
+        expect(harness.requestsFor(TEAM_CREATE_PATH)).toHaveLength(1);
+        expect(harness.requestsFor(TEAM_CREATE_PATH)[0]?.input).toMatchObject({ initialOwnerAccountId: 'owner-grace' });
+        expect(harness.requestsFor(ELIGIBILITY_PATH)).toHaveLength(eligibilityReads);
+        expect(screen.findByTestId('teams-create-name')?.props.value).toBe('Platform');
+        expect(screen.findByTestId('teams-create-submit')?.props.disabled).toBe(true);
+    });
+
+    it.each([
+        { title: 'empty name', status: 400, body: { error: 'invalid_team_input', details: { field: 'name', reason: 'empty' } }, message: 'teams.errors.invalidName' },
+        { title: 'name', status: 400, body: { error: 'invalid_team_input', details: { field: 'name', reason: 'too_long' } }, message: 'teams.errors.invalidName' },
+        { title: 'name characters', status: 400, body: { error: 'invalid_team_input', details: { field: 'name', reason: 'control_characters' } }, message: 'teams.errors.invalidNameCharacters' },
+        { title: 'description', status: 400, body: { error: 'invalid_team_input', details: { field: 'description', reason: 'too_long' } }, message: 'teams.errors.invalidDescription' },
+        { title: 'description characters', status: 400, body: { error: 'invalid_team_input', details: { field: 'description', reason: 'control_characters' } }, message: 'teams.errors.invalidDescriptionCharacters' },
+        { title: 'form details', status: 400, body: { error: 'invalid_team_input' }, message: 'teams.errors.invalidTeamDetails' },
+        { title: 'the previous create request', status: 409, body: { error: 'team_conflict' }, message: 'teams.errors.createRequestConflict' },
+        { title: 'Teams turned off', status: 404, body: { error: 'teams_unavailable' }, message: 'teams.unavailable.disabled' },
+        { title: 'sign-in unavailable', status: 503, body: { error: 'team_authentication_unavailable' }, message: 'teams.credentials.externalApi.authenticationUnavailable' },
+    ])('explains a refusal about $title without asking for a first owner', async ({ status, body, message }) => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'admin-a', teamsEnabled: true });
+        await harness.selectHomes([home]);
+        harness.answer(home, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: true, createTeamForChosenAccount: false } });
+        harness.answer(home, TEAM_CREATE_PATH, { status, body });
+
+        const screen = await renderCreate();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-create-submit')).not.toBeNull());
+        act(() => screen.changeTextByTestId('teams-create-name', 'Platform'));
+        const eligibilityReads = harness.requestsFor(ELIGIBILITY_PATH).length;
+        await screen.pressByTestIdAsync('teams-create-submit');
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(message));
+        expect(screen.getTextContent()).not.toContain('teams.create.initialOwnerRequired');
+        expect(screen.findByTestId('teams-create-owner-search')).toBeNull();
+        expect(harness.requestsFor(ELIGIBILITY_PATH)).toHaveLength(eligibilityReads);
     });
 
     it('exposes Home and initial-owner choices as labeled radio groups with checked state', async () => {

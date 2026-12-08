@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { Session } from 'node:inspector';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
@@ -49,3 +54,42 @@ it('renders provider help without loading authenticated operation dependencies',
     output.restore();
   }
 });
+
+it('refuses disabled providers without loading admitted provider operations', async () => {
+  const repo = resolve(import.meta.dirname, '../../../../..');
+  const privateHome = await mkdtemp(join(tmpdir(), 'happier-provider-cli-graph-'));
+  const entry = new URL('./providers.ts', import.meta.url).href;
+  const script = `
+    import { registerHooks } from 'node:module';
+    const names = ['createResolvedContributionRegistry.ts', 'runtimeServices.ts', 'createCliActionExecutorFromCredentials.ts'];
+    const loaded = [];
+    registerHooks({ load(url, context, next) {
+      if (names.some(name => url.endsWith('/' + name))) loaded.push(url);
+      return next(url, context);
+    }});
+    globalThis.fetch = async () => Response.json({
+      features: { providers: { enabled: false } }, capabilities: {},
+    });
+    const { handleProvidersCliCommand } = await import(${JSON.stringify(entry)});
+    await handleProvidersCliCommand({
+      args: ['providers', 'list', '--json'],
+      rawArgv: ['happier', 'providers', 'list', '--json'],
+      terminalRuntime: null,
+    });
+    const exitCode = process.exitCode;
+    process.exitCode = 0;
+    console.log(JSON.stringify({ loaded, exitCode }));
+  `;
+  try {
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'), '--input-type=module', '-e', script,
+    ], { env: {
+      ...process.env, HAPPIER_HOME_DIR: privateHome, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json'),
+    } });
+    const [envelope, census] = stdout.trim().split('\n');
+    expect(JSON.parse(envelope!)).toMatchObject({ ok: false, error: { code: 'provider_feature_disabled' } });
+    expect(JSON.parse(census!)).toEqual({ loaded: [], exitCode: 1 });
+  } finally {
+    await rm(privateHome, { recursive: true, force: true });
+  }
+}, 120_000);

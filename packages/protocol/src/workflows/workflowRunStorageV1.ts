@@ -1,3 +1,5 @@
+export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
+
 /**
  * The storage owner admits these reads and durable intents through ordinary
  * Account credentials. All other operations require the exact worker publisher;
@@ -6,6 +8,7 @@
 export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boolean {
   switch (operation) {
     case 'get':
+    case 'read_state.set':
     case 'wait':
     case 'list':
     case 'summaries':
@@ -17,6 +20,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
     case 'invocations.current':
     case 'invocations.publish_draft':
     case 'invocations.complete_review':
+    case 'invocations.recover':
     case 'run-key.census':
     case 'run-key.commit':
     case 'pause':
@@ -28,3 +32,12 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
       return true;
   }
 }
+/** Storage operations sent by workflow owners and workers. */
+export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
+  operation:
+    | 'admit' | 'accepted-snapshot.resolve' | 'initialize' | 'get' | 'wait' | 'pause' | 'resume' | 'cancel' | 'delete' | 'read_state.set' | 'list' | 'summaries' | 'recovery.list'
+    | 'invocations.list' | 'invocations.admit' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
+    | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
+    | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
+}>;
+

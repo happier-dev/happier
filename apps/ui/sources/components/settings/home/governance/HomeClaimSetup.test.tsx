@@ -1,4 +1,6 @@
+import { SystemTaskResultSchema } from '@happier-dev/protocol/system/tasks/spec';
 import * as React from 'react';
+import { HomeGovernanceClaimResultV1Schema } from '@happier-dev/protocol/home/governance';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -38,6 +40,8 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
 // executor, the governance engine and the local runtime controller below the screen are real.
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+const { HomeClaimSetup } = await import('./HomeClaimSetup');
+await import('@/sync/ops/actions/defaultActionExecutor');
 
 const CLAIM_PATH = '/v1/home/governance/claim';
 const GOVERNANCE_PATH = '/v1/home/governance/get';
@@ -63,7 +67,7 @@ function createDesktopBridge(purpose: Readonly<Record<string, unknown>> | null) 
             async subscribe(taskId, listenerSet) {
                 listeners.set(taskId, listenerSet.onResult);
                 if (taskId.endsWith('relay.runtime.status.v1')) {
-                    listenerSet.onResult({
+                    listenerSet.onResult(SystemTaskResultSchema.parse({
                         protocolVersion: 1,
                         taskId,
                         ok: true,
@@ -77,7 +81,7 @@ function createDesktopBridge(purpose: Readonly<Record<string, unknown>> | null) 
                             anonymousSignupEnabled: false,
                             service: { active: true, enabled: true },
                         },
-                    });
+                    }));
                 }
                 return () => { listeners.delete(taskId); };
             },
@@ -99,7 +103,6 @@ function createDesktopBridge(purpose: Readonly<Record<string, unknown>> | null) 
 }
 
 async function renderClaim(serverId: string, runner?: SystemTaskRunner) {
-    const { HomeClaimSetup } = await import('./HomeClaimSetup');
     const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
     // The scope names the Home the way the credential binding does: by its identity once it has one.
     const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
@@ -131,7 +134,7 @@ afterEach(() => {
 describe('HomeClaimSetup with a one-time code', () => {
     it('keeps Claim disabled until the text can be a code, then claims with the canonical code and re-reads the Home', async () => {
         const serverId = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'owner' });
-        harness.answer(serverId, CLAIM_PATH, { body: { status: 'claimed' } });
+        harness.answer(serverId, CLAIM_PATH, { body: HomeGovernanceClaimResultV1Schema.parse({ status: 'claimed' }) });
         harness.answer(serverId, GOVERNANCE_PATH, { body: homeGovernanceProjectionFixture() });
         const screen = await renderClaim(serverId);
 
@@ -212,7 +215,11 @@ describe('HomeClaimSetup on the hosting desktop', () => {
         expect(screen.getTextContent()).not.toContain('homeGovernance.claim.hostFailed');
     });
 
-    it('says the claim did not happen when the command refuses the Account, and still re-reads the Home', async () => {
+    it.each([
+        { result: { status: 'target_inactive' }, message: 'homeGovernance.claim.hostAccountInactive' },
+        { result: { status: 'target_not_found' }, message: 'homeGovernance.errorAccountNotFound' },
+        { result: { status: 'already_owned', activeOwnerCount: 1 }, message: 'homeGovernance.claim.hostAlreadyOwned' },
+    ])('explains $result.status without repeating the local claim and still re-reads the Home', async ({ result, message }) => {
         const serverId = await addPersonalHome();
         harness.answer(serverId, GOVERNANCE_PATH, { status: 409, body: { error: 'home_governance_setup_required' } });
         const desktop = createDesktopBridge({ kind: 'personal-home', canonicalServerUrl: PERSONAL_HOME_URL });
@@ -229,10 +236,12 @@ describe('HomeClaimSetup on the hosting desktop', () => {
             intent: 'initial_claim',
             homeServerIdentityId: 'srv_personal_home_1',
             targetAccountId: 'owner',
-            result: { status: 'target_inactive' },
+            result,
         });
 
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.claim.hostFailed'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(message));
+        expect(screen.findByTestId('home-claim-host-make-owner')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('common.retry');
         await waitForHomeGovernance(() => expect(harness.requestsFor(GOVERNANCE_PATH).length).toBeGreaterThan(0));
     });
 

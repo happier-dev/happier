@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import type { PluginMachineMaterializationRefV1 } from '../availability/materializationRefV1.js';
 
 import {
   PluginPermissionGrantDismissRequestActionInputV1Schema,
@@ -24,6 +25,18 @@ export const PLUGIN_PERMISSION_GRANT_ACTION_IDS_V1 = Object.freeze([
 
 export const PluginPermissionGrantActionIdV1Schema = lazyZodSchema(() => z.enum(PLUGIN_PERMISSION_GRANT_ACTION_IDS_V1));
 export type PluginPermissionGrantActionIdV1 = z.infer<typeof PluginPermissionGrantActionIdV1Schema>;
+
+export function isPluginPermissionGrantRequestActionV1(actionId: string): actionId is 'plugins.permissions.grants.request' {
+  return actionId === 'plugins.permissions.grants.request';
+}
+
+/** Bind the retained publisher identity to the existing signed approval input. */
+export function bindPluginPermissionGrantCallerToApprovalInputV1(
+  input: unknown,
+  materialization: PluginMachineMaterializationRefV1 | undefined,
+): unknown {
+  return materialization === undefined ? input : { input, pluginPermissionGrantCallerMaterializationV1: materialization };
+}
 
 export const PluginPermissionGrantActionInputSchemasV1 = Object.freeze({
   'plugins.permissions.grants.list': PluginPermissionGrantListActionInputV1Schema,

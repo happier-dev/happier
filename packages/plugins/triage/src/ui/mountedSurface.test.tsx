@@ -1,22 +1,34 @@
+import { useTriagePinnedEntries } from './marks/useTriagePinnedEntries.js';
+import { useTriageConfiguredSources } from './configuration/useTriageConfiguredSources.js';
+import { setTriageEntryPinned } from '../actions/userMarks.js';
+import { removeConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 // @vitest-environment jsdom
+import { URL as NodeURL } from 'node:url';
+import { readPluginTranslationResources } from '../../../../../scripts/testing/readPluginTranslationResources.js';
+
 import * as React from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { act } from 'react';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
+import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
+import { defineUiSurface, formatHappierAsOfTime, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import type { PluginUiContextEnrichmentV1, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiContextEnrichmentV1, PluginUiUpdateEntityDragDropRequestV1, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
     TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
+    TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+    TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1,
     TriageConfiguredSourceInstanceV1Schema,
+    TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1,
+    TriageReadFixPullRequestsInputV1Schema,
     type TriageConfiguredSourceInstanceV1,
     type TriageScanInputV1,
     type TriageScanResultV1,
     type TriageSourceScanObservationV1,
 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     listTriageEntries,
@@ -28,17 +40,26 @@ import {
     TriageListEntriesInputV1Schema,
 } from '../actions/listEntriesProtocol.js';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
+import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1 } from '../actions/sessionLinksProtocol.js';
+import { createTestkitSourceSessionRelations, readTestkitSourceSessionLinks } from '../sessions/testkit/entrySessionTestkit.test-support.js';
+import { linkEntryToSession } from '../sessions/entrySessionLinks.js';
 import { readTriageActionsForSurface } from '../actions/actionsCatalog.js';
 import {
     TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1,
     TriageReadActionsInputV1Schema,
 } from '../actions/actionsCatalogProtocol.js';
-import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDetailProtocol.js';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema } from '../actions/entryDetailProtocol.js';
+import { readTriageEntryDetail } from '../actions/readEntryDetail.js';
+import { readTriageFixPullRequests } from '../actions/fixPullRequests.js';
+import { createTriageReobserveEntryActionHandler } from '../actions/reobserveEntry.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../actions/reobserveEntryProtocol.js';
+import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
-import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
+import { administerTriageSavedView, readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import {
     TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1,
     TriageReadSavedViewsInputV1Schema,
+    TriageAdministerSavedViewInputV1Schema,
 } from '../actions/savedViewsProtocol.js';
 import { listTriagePinnedEntries } from '../actions/userMarks.js';
 import {
@@ -46,31 +67,45 @@ import {
     TriageListPinnedEntriesInputV1Schema,
 } from '../actions/userMarksProtocol.js';
 import { renderSurface as renderPickerSurface } from '../composer/entryPicker.js';
+import { buildTriageEntryDetailLaunchInput, parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import type { CorpusSourceInstanceRowV1 } from '../corpus/collections/rows.js';
-import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { createTestkitCorpusCollections, selectTestkitConfiguredSources } from '../corpus/testkit/corpusCollections.test-support.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
-import { TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
+import { mutateTriageSavedViews, TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 } from '../settings/savedViews.js';
 import {
     testkitLocator,
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
-import { refreshTriageListWindow } from './window/mountedWindow.js';
+import { loadMoreTriageListWindow, readTriageListWindowReadOwner, readTriageListWindowSnapshot, refreshTriageListWindow, subscribeToTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
-import { TriageListShell } from './shell/root.js';
-import { TRIAGE_UI_TRANSLATIONS } from './translations.js';
-import { filterFacetOption } from './shell/toolbarMenus.test-support.js';
-import { TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
+import { TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
+import { TRIAGE_SHELL_LIST_REGION_TEST_ID_V1, TriageListShell } from './shell/root.js';
+import type { PluginUiDataClient, PluginUiCollectionQuerySnapshot } from '@happier-dev/plugin-ui/data';
+import { CORPUS_SOURCE_INSTANCES_COLLECTION, CORPUS_SESSION_LINKS_COLLECTION, CORPUS_USER_MARKS_COLLECTION } from '../corpus/collections/definitions.js';
+import { closeFilters, filterFacetOption, pressFilterFacetOption, pressToolbarMenuItem } from './shell/toolbarMenus.test-support.js';
+import { TriageMountedUiInputV1Schema, type TriageMountedUiOperationV1 } from '../actions/mountedUiProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
+import { activate, createTriageMountedUiActionHandler } from '../actions/mountedUi.js';
+import { PLUGIN_MANIFEST } from '../manifest.js';
+import { TriageResourceSurface } from './resourceSurface.js';
+import { createTriageResolveResourceActionHandler } from '../actions/resolveResource.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionInputV1Schema } from '../actions/resolveResourceProtocol.js';
+import { internalTaskStateV1 } from '../internalTasks/source.js';
+import { readTaskOriginError, readTaskOriginReview } from '../corpus/marks/setPinned.js';
+import { TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TriageReadTaskOriginReviewInputV1Schema } from '../actions/taskReviewProtocol.js';
+import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1, TriageReadTaskOriginErrorInputV1Schema } from '../actions/taskOriginProtocol.js';
 import {
     buildTriageRouteSubPathV1,
     parseTriageRouteSubPathV1,
     TRIAGE_ROUTE_DEFAULT_LENS_V1,
 } from './navigation/location.js';
+
+const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new NodeURL('../../', import.meta.url));
 
 /** The New task draft's first line (lab `tasks-create`). */
 const DRAFT_PURPOSE = 'Where does it belong? It\u2019s created there and stays there.';
@@ -150,11 +185,12 @@ function presentObservation(input: Readonly<{
     entryId: string;
     title: string;
     sourceUpdatedAtMs: number;
+    kindId?: string;
     involvement?: readonly 'reviewRequested'[];
 }>): TriageSourceScanObservationV1 {
     return {
         kind: 'present',
-        localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: input.entryId },
+        localRef: { kindId: input.kindId ?? 'pull-request', collisionScope: 'example/repository', entryId: input.entryId },
         locator: testkitLocator(),
         snapshot: testkitSnapshot({ title: input.title }),
         viewer: testkitViewer(input.involvement ? { involvement: input.involvement } : {}),
@@ -162,14 +198,38 @@ function presentObservation(input: Readonly<{
     };
 }
 
-function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
+function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; completedTask?: boolean; sourceBUnavailable?: boolean;
+    unlinkedTaskOnFirstPage?: boolean;
+    taskSourceB?: boolean;
+    sourceSettings?: boolean;
+    /** Derived from the existing 1,000-row store fixture, not an observed F cardinality. */
+    mixedFailureScale?: boolean;
+    /** Source A answers one complete page that asks nothing of the reader. */
+    quietFirstPage?: boolean; singleSource?: boolean; coldSourceAdmission?: boolean }> = {}) {
     const { collections, control } = createTestkitCorpusCollections();
-    control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 1, LABEL_A)));
-    control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_B, INSTANCE_B, 2, LABEL_B)));
+    control.sourceInstances.seed(toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 1,
+        options.mixedFailureScale ? 'GitHub workspace' : LABEL_A)));
+    if (!options.singleSource) control.sourceInstances.seed(toCorpusStoredValue(instanceRow('b', SOURCE_B, INSTANCE_B, 2,
+        options.mixedFailureScale ? 'Bitbucket workspace' : LABEL_B)));
+    const acmeSource = { pluginId: 'happier.third.acme', localId: 'issues' };
+    const acmeInstance = '33333333-3333-4333-8333-333333333333';
+    if (options.mixedFailureScale || options.coldSourceAdmission) control.sourceInstances.seed(toCorpusStoredValue(
+        instanceRow('c', acmeSource, acmeInstance, 3, 'Acme workspace')));
 
     const scans = new Map<object, ScanFn>();
     const scanCalls = { count: 0 };
-    const state = { sourceAFails: false, sourceBFails: false };
+    const state = { sourceAFails: false, sourceBFails: false, accountReadsUnavailable: false,
+        sourceARetryNotBeforeMs: null as number | null,
+        sessionLinksUnavailable: false, savedViewsUnavailable: false, pinsUnavailable: false,
+        fixPullRequestsUnavailable: false, resourceUnavailable: false, entryReadUnavailable: false,
+        sessionRead: 'ready' as 'ready' | 'missing' | 'failed' | 'pending', sessionReads: 0,
+        sessionReadOverrides: new Map<string, 'ready' | 'missing' | 'failed'>(),
+        scanGate: null as Promise<void> | null,
+        scanBGate: null as Promise<void> | null,
+        sourceBActivating: options.coldSourceAdmission === true,
+        readExactEntryTitle: null as ((entryId: string) => Promise<string>) | null,
+        /** The host refusing one connection's list invocation (an offline Machine, a broken transport). */
+        listInvocationFailure: null as ((sourceInstanceId: string) => PluginError | null) | null };
 
     function admittedSource(
         source: Readonly<{ pluginId: string; localId: string }>,
@@ -195,18 +255,34 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
                 v: 1,
                 purpose: 'triage-source',
                 displayName: 'Example forge',
-                kinds: options.tasks ? [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true }]
-                    : [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' }],
+                ...(options.sourceSettings ? { settingsPageId: 'settings' } : {}),
+                kinds: (options.tasks || (options.taskSourceB && source === SOURCE_B)
+                    ? [{ id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true }]
+                    : [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' }]).map(kind => ({
+                        ...kind, ...(options.details ? { detailTabs: [{ kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity' }] } : {}),
+                    })),
             },
-            operations: { listInstances: {}, scan: handle, get: {} },
+            operations: { listInstances: {}, scan: handle, get: {}, resolveResource: {} },
             surfaces: { detail: {} },
         } as unknown as TriageAdmittedSourceV1;
     }
 
     const scanA: ScanFn = async (input) => {
         scanCalls.count += 1;
+        await state.scanGate;
+        if (state.sourceARetryNotBeforeMs !== null) {
+            return { kind: 'failed', failure: { class: 'rateLimit', code: 'sentry-rate-limited',
+                retryNotBeforeMs: state.sourceARetryNotBeforeMs } };
+        }
         if (state.sourceAFails) {
             return { kind: 'failed', failure: { class: 'transient', code: 'provider-busy' } };
+        }
+        if (input.page.kind === 'initial' && options.quietFirstPage) {
+            return {
+                kind: 'complete',
+                observations: [presentObservation({ entryId: '1', title: 'Replace the duplicated normalizer', sourceUpdatedAtMs: 3_000 })],
+                evidence: { kind: 'walkFinished' },
+            };
         }
         if (input.page.kind === 'initial') {
             return {
@@ -216,7 +292,9 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
                     title: 'Replace the duplicated normalizer',
                     sourceUpdatedAtMs: 3_000,
                     involvement: ['reviewRequested'],
-                })],
+                }), ...(options.unlinkedTaskOnFirstPage ? [presentObservation({
+                    entryId: 'unlinked', title: 'Unlinked maintenance task', sourceUpdatedAtMs: 2_000,
+                })] : [])],
                 evidence: { kind: 'partial', reason: 'more-pages' },
                 continuation: { v: 1, token: 'page-2' },
             };
@@ -230,23 +308,45 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
 
     const scanB: ScanFn = async () => {
         scanCalls.count += 1;
+        await state.scanGate;
+        await state.scanBGate;
         if (state.sourceBFails) {
             return { kind: 'failed', failure: { class: 'transient', code: 'provider-busy' } };
         }
         return {
             kind: 'complete',
-            observations: [presentObservation({ entryId: '3', title: 'Middle change', sourceUpdatedAtMs: 2_000 })],
+            observations: [presentObservation({ entryId: '3', title: 'Middle change', sourceUpdatedAtMs: 2_000,
+                ...(options.taskSourceB ? { kindId: 'issue' } : {}) })],
             evidence: { kind: 'walkFinished' },
         };
     };
 
-    const admitted = [admittedSource(SOURCE_A, scanA), admittedSource(SOURCE_B, scanB)];
+    const admitted = [admittedSource(SOURCE_A, scanA), ...(options.singleSource || options.sourceBUnavailable ? [] : [admittedSource(SOURCE_B, scanB)]),
+        ...(options.mixedFailureScale ? [admittedSource(acmeSource, async input => {
+            const { offset, limit } = input.page.kind === 'initial'
+                ? { offset: 0, limit: input.page.limit }
+                : JSON.parse(input.page.continuation.token) as { offset: number; limit: number };
+            const count = Math.min(limit, 1_000 - offset);
+            const observations = Array.from({ length: count }, (_, index) => presentObservation({
+                entryId: `acme-${offset + index}`, title: `Acme issue ${offset + index}`,
+                sourceUpdatedAtMs: 1_900 - offset - index,
+            }));
+            return offset + count === 1_000
+                ? { kind: 'complete', observations, evidence: { kind: 'walkFinished' } }
+                : { kind: 'page', observations, evidence: { kind: 'partial', reason: 'more-pages' },
+                    continuation: { v: 1, token: JSON.stringify({ offset: offset + count, limit }) } };
+        })] : [])];
     const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) => {
         const scan = scans.get(operation as unknown as object);
         if (scan === undefined) throw new Error('No admitted scan handle for this operation.');
         const result = await scan(input);
         return !options.tasks || result.kind === 'failed' ? result : { ...result,
-            observations: result.observations.map(row => ({ ...row, localRef: { ...row.localRef, kindId: 'issue' } })),
+            observations: result.observations.map(row => ({ ...row, localRef: { ...row.localRef, kindId: 'issue' },
+                ...(options.completedTask && row.kind === 'present' && row.localRef.entryId === '3' ? {
+                    snapshot: testkitSnapshot({ title: 'Completed maintenance',
+                        state: internalTaskStateV1('completed'), completedAtMs: Date.now() }),
+                } : {}),
+            })),
         };
     };
 
@@ -254,6 +354,7 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
     const unroutedActions: string[] = [];
     const publishedContexts: (PluginUiContextEnrichmentV1 | null)[] = [];
     const settledLocations: string[] = [];
+    const surfaceOpens: PluginUiTestkitOpenSurfaceInput[] = [];
     const accountKv = createTestkitAccountKv();
 
     /**
@@ -263,9 +364,76 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
      */
     async function executeAction(request: Readonly<{ action: unknown; input: unknown }>) {
         actionCalls.push(String(request.action));
+        // The host's backend/project catalogs are outside this plugin's process.
+        // This fixture has no execution backend or project; its detail reads remain real.
+        if (request.action === 'agents.backends.list' || request.action === 'projects.list') {
+            throw new PluginError({ code: 'unavailable', retryable: false });
+        }
+        if (request.action === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1) {
+            const input = TriageReadTaskOriginErrorInputV1Schema.parse(request.input);
+            return { v: 1, originError: await readTaskOriginError({ entryRef: input.entryRef, collections }) };
+        }
+        if (request.action === TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1) {
+            const input = TriageReadTaskOriginReviewInputV1Schema.parse(request.input);
+            return { v: 1, originReview: await readTaskOriginReview({ entryRef: input.entryRef, collections }) };
+        }
+        if (String(request.action) === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) {
+            return await createTriageResolveResourceActionHandler()(TriageResolveResourceActionInputV1Schema.parse(request.input), {
+                signal: new AbortController().signal, services: {
+                    storage: { account: { collection: () => collections.sourceInstances } },
+                    targetedContributions: { observeForSelf: () => ({ readCurrent: async () => ({ contributions: admitted }), dispose() {} }) },
+                    actions: { executeAdmittedTargetedOperation: async () => state.resourceUnavailable ? { kind: 'unavailable' } : {
+                        kind: 'resolved', localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: '1' }, locator: testkitLocator(),
+                    } },
+                },
+            } as unknown as TriageDataActionContext);
+        }
+        if (options.details && String(request.action) === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
+            if (state.entryReadUnavailable) throw new PluginError({ code: 'server_unavailable', retryable: true });
+            const input = TriageReobserveEntryInputV1Schema.parse(request.input);
+            // Genuine host transports: Account storage, registry and the fixture source's exact get.
+            const context = { surface: 'ui', signal: new AbortController().signal, services: {
+                storage: { account: { collection: () => collections.sourceInstances } },
+                targetedContributions: { observeForSelf: () => ({
+                    readCurrent: async () => ({ contributions: admitted }), dispose() {},
+                }) },
+                actions: { executeAdmittedTargetedOperation: async () => {
+                    const title = await state.readExactEntryTitle?.(input.entryRef.entryId) ?? 'Replace the duplicated normalizer';
+                    return {
+                        ...presentObservation({ entryId: input.entryRef.entryId, title, sourceUpdatedAtMs: 3_000 }),
+                        localRef: { kindId: input.entryRef.kindId, collisionScope: input.entryRef.collisionScope, entryId: input.entryRef.entryId },
+                    };
+                } },
+            } } as unknown as TriageDataActionContext;
+            return await createTriageReobserveEntryActionHandler()(input, context);
+        }
+        if (options.details && String(request.action) === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+            return await readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(request.input), {
+                sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
+            });
+        }
+        if (options.details && String(request.action) === TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1) {
+            if (state.fixPullRequestsUnavailable) throw new PluginError({ code: 'server_unavailable', retryable: true });
+            return await readTriageFixPullRequests(TriageReadFixPullRequestsInputV1Schema.parse(request.input), {
+                collections, nowMs: () => Date.now(),
+                sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
+                projection: {
+                    workflowSubjectOf: ref => admitted.find(source => source.contributor.pluginId === ref.source.pluginId
+                        && source.contributor.contributionId === ref.source.localId)?.descriptor.kinds.find(kind => kind.id === ref.kindId)?.workflowSubject ?? null,
+                    presentationOf: async () => null,
+                },
+            });
+        }
+        if (String(request.action) === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1) {
+            if (state.sessionLinksUnavailable) throw new Error('Account Session links unavailable');
+            return readTestkitSourceSessionLinks(request.input, { collections, contributions: admitted });
+        }
         // The shell also reads the reader's durable pins. It is a different
         // Collection and a different Action, and it reaches no source at all.
         if (String(request.action) === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) {
+            if (state.pinsUnavailable) throw new PluginError({
+                code: 'server_unavailable', retryable: true, details: { requestId: 'pins-read-request' },
+            });
             return await listTriagePinnedEntries(
                 TriageListPinnedEntriesInputV1Schema.parse(request.input),
                 { collections, nowMs: () => Date.now() },
@@ -274,6 +442,7 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
         // The shell also reads the reader's saved views. It is Account
         // Account KV rather than a Collection, and it reaches no source either.
         if (String(request.action) === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) {
+            if (state.savedViewsUnavailable) throw new PluginError({ code: 'server_unavailable', retryable: true });
             return await readTriageSavedViewsForSurface(
                 TriageReadSavedViewsInputV1Schema.parse(request.input),
                 { catalog: accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1), mintViewId: () => 'unused' },
@@ -296,22 +465,43 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
             unroutedActions.push(String(request.action));
             throw new Error(`unrouted Action: ${String(request.action)}`);
         }
+        if (state.accountReadsUnavailable) throw new PluginError({ code: 'server_unavailable', retryable: true });
         const parsed = TriageListEntriesInputV1Schema.parse(request.input);
-        return await listTriageEntries(parsed, {
+        const refused = parsed.sources.kind === 'selected' && parsed.sources.sourceInstances.length === 1
+            ? state.listInvocationFailure?.(parsed.sources.sourceInstances.map(source => source.sourceInstanceId)[0]!) ?? null : null;
+        if (refused !== null) throw refused;
+        // This harness admits only its fixture external sources. TASK-NOSRC also
+        // enumerates the built-in source for allConfigured; selecting the
+        // harness inventory avoids inventing an unavailable personal source.
+        return await listTriageEntries({ ...parsed, sources: parsed.sources.kind === 'allConfigured'
+            ? await selectTestkitConfiguredSources([INSTANCE_A, ...(options.singleSource ? [] : [INSTANCE_B]),
+                ...(options.mixedFailureScale || options.coldSourceAdmission ? [acmeInstance] : [])], collections.sourceInstances) : parsed.sources }, {
             sourceInstances: collections.sourceInstances,
-            readAdmittedSources: async () => admitted,
+            readSourceSnapshot: async () => ({ contributions: state.sourceBActivating
+                ? admitted.filter(source => source.contributor.pluginId !== SOURCE_B.pluginId || source.contributor.contributionId !== SOURCE_B.localId)
+                : admitted }),
             executeScan,
             taskOnly,
             nowMs: () => Date.now(),
         });
     }
 
+    const collectionReadCounts = new Map<string, number>();
+    const kvReadCount = { count: 0 };
+    const kvObservers = new Map<string, Set<() => void>>();
     return {
+        kvReadCount,
+        collectionReadCounts,
+        kvObservers,
+        collections,
         actionCalls,
         executeAction,
         ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
         publishedContexts,
         settledLocations,
+        surfaceOpens,
+        accountKv,
+        admitted,
         scanCalls,
         state,
         unroutedActions,
@@ -321,35 +511,123 @@ function createHarness(options: Readonly<{ tasks?: boolean }> = {}) {
 const mounted: PluginUiTestkit[] = [];
 const scopeByHost = new WeakMap<object, PluginUiEphemeralSharedScope>();
 
+function sourceContextFixture(harness: ReturnType<typeof createHarness>) {
+    return createSurfaceContextFixture({ targetedContributions: {
+        target: { pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'triage-generation',
+            sourceCustody: { kind: 'development', registeredRootId: 'triage-root' } },
+        points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocols: [{ protocol: {
+            id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+        }, contributions: harness.admitted.map(source => ({ contributor: source.contributor,
+            protocol: source.protocol, descriptor: source.descriptor, operations: [], surfaces: source.descriptor.kinds.some(kind => kind.detailTabs !== undefined) ? [{
+                point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: source.protocol },
+                contributor: source.contributor, role: TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1, presentation: 'content' as const,
+            }] : [] })) }] }],
+    } });
+}
+
 async function mountSurface(
     surface: RenderSurface,
     harness: ReturnType<typeof createHarness>,
     instanceId: string,
     context: Parameters<typeof createSurfaceContextFixture>[0] = {},
-    options: Readonly<{ subPath?: string }> = {},
+    options: Readonly<{ subPath?: string; tasksDestination?: boolean; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; recordSurfaceOpens?: boolean; directAccountData?: boolean;
+        dragDropRequests?: PluginUiUpdateEntityDragDropRequestV1[]; notifications?: string[] }> = {},
 ): Promise<PluginUiTestkit> {
     // Mounting starts the window's first cycle, so the whole mount is driven
     // inside `act` — otherwise the render the cycle causes lands after the
     // helper returns and React reports an unacted update.
     let fixture!: PluginUiTestkit;
+    const emptyQuery: PluginUiCollectionQuerySnapshot = { rows: [], hasMore: false, status: 'ready' };
+    // Host Account-data boundary: use the same seeded collection stores as the real Action handlers.
+    const dataClient = {
+        collection: (definition: Readonly<{ id: string }>) => {
+            const collection = definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION.id ? harness.collections.sourceInstances
+                : definition.id === CORPUS_SESSION_LINKS_COLLECTION.id ? harness.collections.sessionLinks
+                : definition.id === CORPUS_USER_MARKS_COLLECTION.id ? harness.collections.userMarks : null;
+            if (collection) return { ...collection, query: (...args: Parameters<typeof collection.query>) => {
+                harness.collectionReadCounts.set(definition.id, (harness.collectionReadCounts.get(definition.id) ?? 0) + 1);
+                if (harness.state.accountReadsUnavailable) throw new PluginError({ code: 'plugin_account_storage_unavailable' });
+                return collection.query(...args);
+            } };
+            throw new Error(`Unexpected fixture collection ${definition.id}`);
+        },
+        accountKv: { ...harness.accountKv.kv, get: (...args: Parameters<typeof harness.accountKv.kv.get>) => {
+            harness.kvReadCount.count++;
+            if (harness.state.accountReadsUnavailable) throw new PluginError({ code: 'plugin_account_storage_unavailable' });
+            return harness.accountKv.kv.get(...args);
+        } },
+        watchAccountData: (selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: () => void) => {
+            const listeners = harness.kvObservers.get(JSON.stringify(selection)) ?? new Set<() => void>();
+            harness.kvObservers.set(JSON.stringify(selection), listeners);
+            listeners.add(listener);
+            return Promise.resolve({ dispose: () => { listeners.delete(listener); } });
+        },
+        // These scenarios seed no marks or Session links; their Data query boundary is genuinely empty.
+        openCollectionQuery: async () => ({ getSnapshot: () => emptyQuery, subscribe: () => () => {},
+            refresh: async () => {}, loadMore: async () => {}, dispose: () => {} }),
+    } as unknown as PluginUiDataClient;
+    const mountSurface: RenderSurface = options.directAccountData ? context => {
+        const entry = surface(context);
+        if (!entry || (typeof entry.type !== 'function' && typeof entry.type !== 'object') || entry.type === null) {
+            throw new Error('Missing hosted surface entry');
+        }
+        expect(Reflect.get(entry.type, Symbol.for('happier.pluginUi.privateSurfaceEntryProvider.v1'))).toBe(true);
+        // The real host supplies Account data by cloning this marker-checked entry across the SDK React boundary.
+        return React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
+    } : surface;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId, mountNonce: 'fixture-mount-185' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
-            surface,
-            surfaceContext: createSurfaceContextFixture(context),
+            ...(options.launchInput === undefined ? {} : { launchInput: options.launchInput }),
+            surface: mountSurface,
+            surfaceContext: createSurfaceContextFixture({
+                ...context,
+                ...(options.tasksDestination ? {
+                    mount: { kind: 'destination', destination: { pluginId: 'happier.triage', localId: TRIAGE_TASKS_PAGE_LOCAL_ID_V1 }, container: 'appPage' },
+                } : {}),
+            }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({
                 ephemeralSharedScope: harness.ephemeralSharedScope,
+                sessions: true,
                 overlays: true,
             }),
             handlers: {
+                notify: async ({ message }) => { options.notifications?.push(message); },
+                ...(options.dragDropRequests === undefined ? {} : {
+                    updateEntityDragDrop: async ({ request }: Readonly<{ request: PluginUiUpdateEntityDragDropRequestV1 }>) => {
+                        options.dragDropRequests?.push(request);
+                        return { accepted: true };
+                    },
+                    watchEntityDragDrop: async () => ({ dispose() {} }),
+                }),
+                ...(options.recordSurfaceOpens ? { openSurface: (request: PluginUiTestkitOpenSurfaceInput) => {
+                    harness.surfaceOpens.push(request);
+                } } : {}),
+                readSession: ({ sessionId }) => {
+                    harness.state.sessionReads += 1;
+                    const outcome = harness.state.sessionReadOverrides.get(sessionId) ?? harness.state.sessionRead;
+                    if (outcome === 'failed') throw new PluginError({ code: 'server_unavailable', retryable: true });
+                    if (outcome === 'pending') return new Promise<never>(() => {});
+                    return outcome === 'missing' ? null : {
+                        sessionId, lifecycle: 'active', runtime: 'idle', operational: 'ready', pendingPermissions: [],
+                        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
+                    };
+                },
+                watchSession: () => {},
                 publishCurrentUiContext: ({ enrichment }) => {
                     harness.publishedContexts.push(enrichment);
                 },
-                executeAction: async ({ action, input }) => (
-                    await harness.executeAction({ action, input })
-                ),
+                executeAction: async ({ action, input }) => {
+                    if (action === 'ui/mounted-v1') return await createTriageMountedUiActionHandler()(TriageMountedUiInputV1Schema.parse(input), {
+                        plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                        contribution: { id: 'ui/mounted-v1', qualifiedId: `${PLUGIN_MANIFEST.id}/actions/ui/mounted-v1` },
+                        invocationSurface: 'ui', signal: new AbortController().signal,
+                        ui: fixture.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+                    });
+                    return await harness.executeAction({ action, input });
+                },
                 // Lens edits are route-owned. These cases exercise list/window
                 // projection, so let the host settle their canonical location;
                 // rejection/rollback is covered at the mounted route boundary.
@@ -365,7 +643,7 @@ async function mountSurface(
     return fixture;
 }
 
-/** Settle the cycle the mount already started; `flush` joins it rather than adding one. */
+/** Wait for the mount's existing cycle; only an explicit manual demand starts another read. */
 async function settleWindow(
     trigger: 'view' | 'manual',
     fixture: PluginUiTestkit,
@@ -373,14 +651,39 @@ async function settleWindow(
     const scope = scopeByHost.get(fixture.context.hostApi);
     if (scope === undefined) throw new Error('mounted surface lost its host-owned scope');
     await act(async () => {
-        await refreshTriageListWindow(trigger, fixture.context.hostApi, scope);
+        if (trigger === 'manual') {
+            await refreshTriageListWindow(trigger, fixture.context.hostApi, scope);
+            return;
+        }
+        const idle = () => readTriageListWindowSnapshot(fixture.context.hostApi, scope).pending === 'idle';
+        if (idle()) return;
+        await new Promise<void>(resolve => {
+            let unsubscribe = () => {};
+            const settle = () => {
+                if (!idle()) return;
+                unsubscribe();
+                resolve();
+            };
+            unsubscribe = subscribeToTriageListWindow(fixture.context.hostApi, settle, scope);
+            settle();
+        });
     });
+}
+
+function sourceStatusName(element: Element): string {
+    return element.getAttribute('aria-label') ?? element.textContent ?? '';
 }
 
 async function visibleTexts(fixture: PluginUiTestkit, contents: readonly string[]): Promise<void> {
     for (const content of contents) {
         await expect(fixture.getByText(content)).resolves.toEqual({ content });
     }
+}
+
+/** A source-local read leaves its next provider page for explicit user demand. */
+async function loadRemainingPage(fixture: PluginUiTestkit): Promise<void> {
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Load more' })); });
+    await settleWindow('view', fixture);
 }
 
 function createRetirableShellSurface(): Readonly<{
@@ -424,7 +727,694 @@ const SOURCE_REACHING_ACTIONS: ReadonlySet<string> = new Set([
     TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
 ]);
 
+async function executePublishedPresentationCommand(
+    shell: PluginUiTestkit,
+    harness: ReturnType<typeof createHarness>,
+    matches: (operation: TriageMountedUiOperationV1, title: string) => boolean,
+): Promise<void> {
+    const command = harness.publishedContexts.at(-1)?.commands?.find(entry => {
+        if (entry.command.kind !== 'executeAction') return false;
+        const parsed = TriageMountedUiInputV1Schema.safeParse(entry.command.input);
+        return parsed.success && matches(parsed.data.operation, entry.title);
+    });
+    if (command?.command.kind !== 'executeAction') throw new Error('Missing mounted presentation command');
+    const input = command.command.input;
+    await act(async () => { expect(await shell.context.hostApi.executeAction('ui/mounted-v1', input)).toEqual({ status: 'applied' }); });
+}
+
 describe('the mounted PRs & Issues surface', () => {
+    it('selects the same applicable bulk action through the menu and mounted command', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'mounted-bulk-action', sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        const command = harness.publishedContexts.at(-1)?.commands?.find(entry => entry.command.kind === 'executeAction');
+        if (command?.command.kind !== 'executeAction') throw new Error('Missing mounted address');
+        const { mountId } = TriageMountedUiInputV1Schema.parse(command.command.input);
+        const row = readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope).window?.rows[0];
+        if (row === undefined) throw new Error('Missing selectable entry');
+        await act(async () => {
+            expect(await shell.context.hostApi.executeAction('ui/mounted-v1', { mountId, operation: {
+                kind: 'setSelection', entryRefs: [row.entryRef],
+            } })).toEqual({ status: 'applied' });
+        });
+        await executePublishedPresentationCommand(shell, harness, (operation, title) => operation.kind === 'selectBulkAction' && title === 'Action: Fix');
+        await expect(shell.getByRole('button', { name: 'Action: Fix' })).resolves.toBeDefined();
+        await pressToolbarMenuItem(shell, 'Action', 'menuitemradio', 'Ask');
+        await expect(shell.getByRole('button', { name: 'Action: Ask' })).resolves.toBeDefined();
+        const choices = harness.publishedContexts.at(-1)?.commands?.filter(entry => entry.command.kind === 'executeAction'
+            && TriageMountedUiInputV1Schema.safeParse(entry.command.input).success
+            && TriageMountedUiInputV1Schema.parse(entry.command.input).operation.kind === 'selectBulkAction');
+        expect(choices?.some(entry => entry.title === 'Action: Investigate')).toBe(false);
+        await executePublishedPresentationCommand(shell, harness, (operation, title) => operation.kind === 'selectBulkAction' && title === 'Action: Fix');
+        await expect(shell.getByRole('button', { name: 'Action: Fix' })).resolves.toBeDefined();
+    });
+
+    it.each(['ui', 'agent'] as const)('opens outside-source Review through source management (%s)', async route => {
+        const harness = createHarness({ sourceBUnavailable: true });
+        const shell = await mountSurface(renderShellSurface, harness, `outside-review-${route}`);
+        await settleWindow('view', shell);
+        const command = harness.publishedContexts.at(-1)?.commands?.find(entry => entry.command.kind === 'executeAction');
+        if (command?.command.kind !== 'executeAction') throw new Error('Missing mounted address');
+        const { mountId } = TriageMountedUiInputV1Schema.parse(command.command.input);
+        await act(async () => {
+            expect(await shell.context.hostApi.executeAction('ui/mounted-v1', { mountId, operation: {
+                kind: 'setLens', query: '', order: 'smart',
+                filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, sources: [{ source: SOURCE_A, sourceInstanceId: INSTANCE_A }] },
+            } })).toEqual({ status: 'applied' });
+        });
+        await settleWindow('view', shell);
+        const review = await shell.getByRole('button', { name: '1 source needs attention' });
+        if (route === 'ui') await act(async () => { await shell.press(review); });
+        else await executePublishedPresentationCommand(shell, harness, (operation, title) => operation.kind === 'setSourceManagementOpen' && title === 'Review');
+        await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
+    });
+
+    it.each(['ui', 'agent'] as const)('closes the launched configured-action editor (%s)', async route => {
+        const harness = createHarness();
+        const surface = defineUiSurface(() => <TriageListShell actionEditor={{ v: 1, kind: 'actionEditor' }} />);
+        const shell = await mountSurface(surface, harness, `close-editor-${route}`);
+        await settleWindow('view', shell);
+        await expect(shell.getByRole('button', { name: 'Add an action' })).resolves.toBeDefined();
+        if (route === 'ui') await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Done' })); });
+        else await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'closeActionEditor');
+        await expect(shell.queryByRole('button', { name: 'Add an action' })).resolves.toBeUndefined();
+    });
+
+    it('shares the Add source menu and source-owned settings launch', async () => {
+        const harness = createHarness({ sourceSettings: true });
+        const shell = await mountSurface(renderShellSurface, harness, 'mounted-add-source', sourceContextFixture(harness), { recordSurfaceOpens: true, directAccountData: true });
+        await settleWindow('view', shell);
+        await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'setSourceManagementOpen');
+        await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'setAddSourceOpen');
+        const choices = await shell.getAllByRole('menuitem', { name: 'Example forge' });
+        expect(choices).toHaveLength(2);
+        await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'setAddSourceOpen');
+        await expect(shell.queryByRole('menuitem', { name: 'Example forge' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Add a source' })); });
+        await act(async () => { await shell.press((await shell.getAllByRole('menuitem', { name: 'Example forge' }))[0]!); });
+        expect(harness.surfaceOpens).toHaveLength(1);
+        await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'configureSource' && operation.sourceId === `${SOURCE_A.pluginId}/settings`);
+        expect(harness.surfaceOpens).toHaveLength(2);
+        expect(harness.surfaceOpens[1]).toEqual(harness.surfaceOpens[0]);
+    });
+
+    it('shares source management and organize state between published commands and controls', async () => {
+        const harness = createHarness({ mixedFailureScale: true });
+        const shell = await mountSurface(renderShellSurface, harness, 'mounted-presentation');
+        await settleWindow('view', shell);
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        await act(async () => {
+            while ((snapshot().window?.rows.length ?? 0) < 1_000) {
+                const before = snapshot().window?.rows.length ?? 0;
+                expect(snapshot().loadMore).toEqual({ kind: 'available' });
+                await loadMoreTriageListWindow(shell.context.hostApi, harness.ephemeralSharedScope);
+                expect(snapshot().window?.rows.length).toBeGreaterThan(before);
+            }
+        });
+        expect(snapshot().window?.rows.length).toBeGreaterThanOrEqual(1_000);
+        const invoke = async (kind: string) => {
+            const command = harness.publishedContexts.at(-1)?.commands?.find(entry => {
+                if (entry.command.kind !== 'executeAction') return false;
+                const parsed = TriageMountedUiInputV1Schema.safeParse(entry.command.input);
+                return parsed.success && parsed.data.operation.kind === kind;
+            });
+            expect(command, `Missing mounted ${kind}`).toBeDefined();
+            if (command?.command.kind !== 'executeAction') throw new Error(`Missing mounted ${kind}`);
+            const input = command.command.input;
+            await act(async () => { expect(await shell.context.hostApi.executeAction('ui/mounted-v1', input)).toEqual({ status: 'applied' }); });
+        };
+        const before = { scans: harness.scanCalls.count, writes: harness.accountKv.setCallCount() };
+        await invoke('setSourceManagementOpen');
+        await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Close' })); });
+        await expect(shell.queryByText('Configured sources')).resolves.toBeUndefined();
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
+        await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
+        await invoke('setSourceManagementOpen');
+        await expect(shell.queryByText('Configured sources')).resolves.toBeUndefined();
+        await invoke('setOrganizing');
+        await expect(shell.getByRole('button', { name: 'Done' })).resolves.toBeDefined();
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Done' })); });
+        await expect(shell.queryByRole('button', { name: 'Done' })).resolves.toBeUndefined();
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Organize list');
+        await expect(shell.getByRole('button', { name: 'Done' })).resolves.toBeDefined();
+        await invoke('setOrganizing');
+        await expect(shell.queryByRole('button', { name: 'Done' })).resolves.toBeUndefined();
+        expect(harness.scanCalls.count).toBe(before.scans);
+        expect(harness.accountKv.setCallCount()).toBe(before.writes);
+    }, 120_000);
+
+    it('opens the configured-action editor through the same launch for control and mounted command', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'mounted-editor', {}, { recordSurfaceOpens: true });
+        await settleWindow('view', shell);
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Configure actions');
+        expect(harness.surfaceOpens).toHaveLength(1);
+        const command = harness.publishedContexts.at(-1)?.commands?.find(entry => entry.command.kind === 'executeAction'
+            && TriageMountedUiInputV1Schema.parse(entry.command.input).operation.kind === 'openActionEditor');
+        expect(command).toBeDefined();
+        if (command?.command.kind !== 'executeAction') throw new Error('Missing editor command');
+        const input = command.command.input;
+        await act(async () => { expect(await shell.context.hostApi.executeAction('ui/mounted-v1', input)).toEqual({ status: 'applied' }); });
+        expect(harness.surfaceOpens).toHaveLength(2);
+        expect(harness.surfaceOpens[1]).toEqual(harness.surfaceOpens[0]);
+    });
+
+    it.each([
+        ['resolve', 'ui'], ['read', 'ui'], ['resolve', 'agent'], ['read', 'agent'],
+    ] as const)('recovers an unavailable resource through its Retry (%s, %s)', async (failure, surface) => {
+        const harness = createHarness({ details: true });
+        harness.state.resourceUnavailable = failure === 'resolve';
+        harness.state.entryReadUnavailable = failure === 'read';
+        const resource = { kind: 'pullRequest' as const, url: 'https://github.com/example/repository/pull/1' };
+        const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
+        const page = await mountSurface(resourceSurface, harness, `resource-${failure}`, sourceContextFixture(harness));
+        await expect(page.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Open source' })).resolves.toBeDefined();
+        if (failure === 'read') {
+            await act(async () => { await page.press(await page.getByRole('button', { name: 'Details' })); });
+            expect(document.body.textContent).toContain('server_unavailable');
+        }
+        harness.state.resourceUnavailable = false;
+        harness.state.entryReadUnavailable = false;
+        const retry = harness.publishedContexts.at(-1)?.commands?.find(command => command.command.kind === 'executeAction'
+            && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === 'refresh');
+        if (retry?.command.kind !== 'executeAction') throw new Error('Missing resource Retry command');
+        await act(async () => {
+            if (surface === 'ui') await page.press(await page.getByRole('button', { name: 'Retry' }));
+            else expect(await createTriageMountedUiActionHandler()(TriageMountedUiInputV1Schema.parse(retry.command.input), {
+                plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                contribution: { id: 'ui/mounted-v1', qualifiedId: `${PLUGIN_MANIFEST.id}/actions/ui/mounted-v1` },
+                invocationSurface: surface, signal: new AbortController().signal,
+                ui: page.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+            })).toEqual({ status: 'applied' });
+        });
+        await expect(page.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Open source' })).resolves.toBeUndefined();
+        expect(harness.actionCalls.filter(action => action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1)).toHaveLength(2);
+        expect(harness.scanCalls.count).toBe(0);
+        expect(harness.unroutedActions).toEqual([]);
+    });
+
+    it('returns from an addressed resource to PRs & Issues through the mounted close command', async () => {
+        const harness = createHarness({ details: true });
+        const resource = { kind: 'pullRequest' as const, url: 'https://github.com/example/repository/pull/1' };
+        const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
+        const page = await mountSurface(resourceSurface, harness, 'resource-close', sourceContextFixture(harness), { recordSurfaceOpens: true });
+        await expect(page.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+
+        const close = harness.publishedContexts.at(-1)?.commands?.find(command => command.command.kind === 'executeAction'
+            && TriageMountedUiInputV1Schema.parse(command.command.input).operation.kind === 'closeDetail');
+        expect(close).toBeDefined();
+        if (close?.command.kind !== 'executeAction') throw new Error('Missing resource close command');
+        const command = close.command;
+        await act(async () => {
+            const input = TriageMountedUiInputV1Schema.parse(command.input);
+            expect(await createTriageMountedUiActionHandler()(input, {
+                plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                contribution: { id: 'ui/mounted-v1', qualifiedId: PLUGIN_MANIFEST.id + '/actions/ui/mounted-v1' },
+                invocationSurface: 'agent', signal: new AbortController().signal,
+                ui: page.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+            })).toEqual({ status: 'applied' });
+        });
+        expect(harness.surfaceOpens).toEqual([expect.objectContaining({
+            view: { pluginId: PLUGIN_MANIFEST.id, localId: 'triage' },
+        })]);
+    });
+
+    it.each(['ui', 'agent', 'refresh'] as const)('recovers failed fix PR links through the same mounted read (%s)', async surface => {
+        const harness = createHarness({ tasks: true, details: true });
+        harness.state.fixPullRequestsUnavailable = true;
+        const shell = await mountSurface(renderShellSurface, harness, `fix-pr-retry-${surface}`, sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        await act(async () => {
+            await shell.press(await shell.getByRole('button', { name: 'Replace the duplicated normalizer' }));
+        });
+        await expect(shell.getByText('Fix pull request links could not be read.')).resolves.toBeDefined();
+        const retryCommand = harness.publishedContexts.at(-1)?.commands?.find(command => {
+            if (command.command.kind !== 'executeAction') return false;
+            const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+            return parsed.success && parsed.data.operation.kind === 'retryFixPullRequests';
+        });
+        expect(retryCommand).toBeDefined();
+        if (retryCommand?.command.kind !== 'executeAction') throw new Error('Missing fix-PR Retry command');
+        const scansBeforeRetry = harness.scanCalls.count;
+        const readsBeforeRetry = harness.actionCalls.filter(action => action === TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1).length;
+        harness.state.fixPullRequestsUnavailable = false;
+        await act(async () => {
+            if (surface === 'ui') await shell.press(await shell.getByRole('button', { name: 'Retry: Fix pull request' }));
+            else expect(await createTriageMountedUiActionHandler()(surface === 'refresh'
+                ? { ...TriageMountedUiInputV1Schema.parse(retryCommand.command.input), operation: { kind: 'refresh' } }
+                : TriageMountedUiInputV1Schema.parse(retryCommand.command.input), {
+                plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                contribution: { id: 'ui/mounted-v1', qualifiedId: `${PLUGIN_MANIFEST.id}/actions/ui/mounted-v1` },
+                invocationSurface: 'agent', signal: new AbortController().signal,
+                ui: shell.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+            })).toEqual({ status: 'applied' });
+        });
+        await expect(shell.queryByText('Fix pull request links could not be read.')).resolves.toBeUndefined();
+        if (surface !== 'refresh') expect(harness.scanCalls.count).toBe(scansBeforeRetry);
+        expect(harness.actionCalls.filter(action => action === TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1)).toHaveLength(readsBeforeRetry + 1);
+        expect(harness.unroutedActions).toEqual([]);
+    });
+
+    it.each(['ui', 'agent'] as const)('recovers failed pins and saved views through the same mounted Retry (%s)', async surface => {
+        const harness = createHarness();
+        harness.state.savedViewsUnavailable = true;
+        harness.state.pinsUnavailable = true;
+        const notifications: string[] = [];
+        const shell = await mountSurface(renderShellSurface, harness, `account-retry-${surface}`, sourceContextFixture(harness), { notifications });
+        await settleWindow('view', shell);
+        await expect(shell.getByText('Happier cannot reach your account right now, so pins and saved views cannot be changed.')).resolves.toBeDefined();
+        expect(notifications).toEqual([]);
+        expect(document.body.textContent).not.toContain('server_unavailable');
+        expect(document.body.textContent).not.toContain('pins-read-request');
+        await shell.press(await shell.getByRole('button', { name: 'Details' }));
+        expect(document.body.textContent).toContain('server_unavailable');
+        expect(document.body.textContent).toContain('pins-read-request');
+        const retryCommand = harness.publishedContexts.at(-1)?.commands?.find(command => {
+            if (command.command.kind !== 'executeAction') return false;
+            const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+            return parsed.success && parsed.data.operation.kind === 'retryAccountData';
+        });
+        expect(retryCommand).toBeDefined();
+        if (retryCommand?.command.kind !== 'executeAction') throw new Error('Missing Account-data Retry command');
+        const scansBeforeRetry = harness.scanCalls.count;
+        harness.state.savedViewsUnavailable = false;
+        harness.state.pinsUnavailable = false;
+        await act(async () => {
+            if (surface === 'ui') await shell.press(await shell.getByRole('button', { name: 'Retry' }));
+            else expect(await createTriageMountedUiActionHandler()(TriageMountedUiInputV1Schema.parse(retryCommand.command.input), {
+                plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                contribution: { id: 'ui/mounted-v1', qualifiedId: `${PLUGIN_MANIFEST.id}/actions/ui/mounted-v1` },
+                invocationSurface: surface, signal: new AbortController().signal,
+                ui: shell.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+            })).toEqual({ status: 'applied' });
+        });
+        await expect(shell.queryByText('Happier cannot reach your account right now, so pins and saved views cannot be changed.')).resolves.toBeUndefined();
+        expect(harness.scanCalls.count).toBe(scansBeforeRetry);
+        expect(harness.unroutedActions).toEqual([]);
+    });
+
+    it('projects pins and sources deleted elsewhere on their existing collection changes without extra reads', async () => {
+        const harness = createHarness();
+        const ref = { source: SOURCE_A, kindId: 'pull-request', collisionScope: 'example/repository', entryId: 'external-pin' };
+        await setTriageEntryPinned({ v: 1, pinned: true, entryRef: ref, displayAtMark: { title: 'External pin', scopeLabel: 'Example' } },
+            { collections: harness.collections, nowMs: () => 1 });
+        let pins: ReturnType<typeof useTriagePinnedEntries> | undefined;
+        let sources: ReturnType<typeof useTriageConfiguredSources> | undefined;
+        const surface = defineUiSurface(() => { pins = useTriagePinnedEntries(); sources = useTriageConfiguredSources(); return <></>; });
+        await mountSurface(surface, harness, 'external-deletions', {}, { directAccountData: true });
+        expect(pins?.pins).toHaveLength(1);
+        expect(sources?.sources.some(source => source.sourceInstanceId === INSTANCE_A)).toBe(true);
+        await setTriageEntryPinned({ v: 1, pinned: false, entryRef: ref }, { collections: harness.collections, nowMs: () => 2 });
+        expect(await removeConfiguredSourceInstance({ collections: harness.collections, sourceInstanceId: INSTANCE_A,
+            signal: new AbortController().signal })).toMatchObject({ kind: 'removed' });
+        const before = new Map(harness.collectionReadCounts);
+        await act(async () => {
+            for (const collectionId of [CORPUS_USER_MARKS_COLLECTION.id, CORPUS_SOURCE_INSTANCES_COLLECTION.id]) {
+                for (const listener of harness.kvObservers.get(JSON.stringify({ kind: 'collection', collectionId })) ?? []) listener();
+            }
+        });
+        expect.soft(pins?.pins).toHaveLength(0);
+        expect.soft(sources?.sources.some(source => source.sourceInstanceId === INSTANCE_A)).toBe(false);
+        expect(sources?.sources.some(source => source.sourceInstanceId === INSTANCE_B)).toBe(true);
+        for (const id of [CORPUS_USER_MARKS_COLLECTION.id, CORPUS_SOURCE_INSTANCES_COLLECTION.id]) {
+            expect((harness.collectionReadCounts.get(id) ?? 0) - (before.get(id) ?? 0)).toBe(1);
+        }
+    });
+
+    it('clears a selected view on one external KV change with one catalog read and no writes', async () => {
+        const harness = createHarness();
+        const viewId = '00000001-0000-4000-8000-000000000000';
+        const catalog = harness.accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1);
+        const created = await administerTriageSavedView(TriageAdministerSavedViewInputV1Schema.parse({
+            v: 1, kind: 'create', expectedRevision: 'absent', label: 'External deletion', query: 'normalizer',
+            filters: TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, order: 'newest',
+            smartPolicy: TRIAGE_ROUTE_DEFAULT_LENS_V1.smartPolicy,
+        }), { catalog, mintViewId: () => viewId });
+        expect(created.status).toBe('applied');
+        const shell = await mountSurface(renderShellSurface, harness, 'pushed-view-delete', sourceContextFixture(harness), {
+            directAccountData: true, subPath: `?sv=${viewId}`,
+        });
+        await settleWindow('view', shell);
+        // Select through the mounted public Action, as an actual reader would.
+        const detail = harness.publishedContexts.at(-1)?.detail;
+        if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error('Missing context');
+        const address = detail.mountedAction;
+        if (!address || typeof address !== 'object' || Array.isArray(address)) throw new Error('Missing mount');
+        await act(async () => {
+            expect(await shell.context.hostApi.executeAction('ui/mounted-v1', {
+                mountId: address.mountId, operation: { kind: 'selectSavedView', viewId },
+            })).toEqual({ status: 'applied' });
+        });
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.selectedViewId).toBe(viewId);
+        // Spy at the persistent KV boundary; the projection must need only one read.
+        const readsBefore = harness.kvReadCount.count;
+        await act(async () => {
+            expect((await administerTriageSavedView(TriageAdministerSavedViewInputV1Schema.parse({
+                v: 1, kind: 'delete', viewId, expectedRevision: harness.accountKv.revision(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1),
+            }), { catalog, mintViewId: () => viewId })).status).toBe('applied');
+        });
+        const before = { reads: harness.kvReadCount.count, writes: harness.accountKv.setCallCount() };
+        await act(async () => {
+            for (const listener of harness.kvObservers.get(JSON.stringify({ kind: 'kv', key: TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1 })) ?? []) listener();
+        });
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.selectedViewId).toBeNull();
+        expect(harness.kvReadCount.count - before.reads).toBe(1);
+        expect(harness.accountKv.setCallCount()).toBe(before.writes);
+        expect(readsBefore).toBeGreaterThan(0);
+    });
+
+    it('selects an externally created saved view through the mounted Action using the current Account catalog', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'external-saved-view', sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        const catalogReads = () => harness.actionCalls.filter(action => action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1).length;
+        const initialReads = catalogReads();
+        expect(initialReads).toBeGreaterThan(0);
+        const detail = harness.publishedContexts.at(-1)?.detail;
+        if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error('Expected current list context');
+        const address = detail.mountedAction;
+        if (!address || typeof address !== 'object' || Array.isArray(address) || typeof address.mountId !== 'string') {
+            throw new Error('Expected mounted list Action address');
+        }
+        const mountId = address.mountId;
+        const select = async (viewId: string | null) => await shell.context.hostApi.executeAction('ui/mounted-v1', {
+            mountId, operation: { kind: 'selectSavedView', viewId },
+        });
+        const viewId = '00000001-0000-4000-8000-000000000000';
+        const externalWrite = async (kind: 'create' | 'update' | 'delete', query = 'normalizer') => {
+            const input = { v: 1, kind, expectedRevision: harness.accountKv.revision(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1),
+                ...(kind === 'create' ? {} : { viewId }),
+                ...(kind === 'delete' ? {} : { label: 'External view', query,
+                    filters: TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, order: 'newest',
+                    smartPolicy: TRIAGE_ROUTE_DEFAULT_LENS_V1.smartPolicy }) };
+            return await administerTriageSavedView(TriageAdministerSavedViewInputV1Schema.parse(input), {
+                catalog: harness.accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1), mintViewId: () => viewId,
+            });
+        };
+        expect((await externalWrite('create')).status).toBe('applied');
+        const writesAfterCreate = harness.accountKv.setCallCount();
+        // An external write is not a local subscription event. Selection is
+        // the explicit demand; merely retaining the mount starts no new read.
+        expect(catalogReads()).toBe(initialReads);
+        await act(async () => { expect(await select(viewId)).toEqual({ status: 'applied' }); });
+        await settleWindow('view', shell);
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ selectedViewId: viewId, query: 'normalizer' });
+        expect(catalogReads() - initialReads).toBe(1);
+        expect(harness.accountKv.setCallCount()).toBe(writesAfterCreate);
+
+        expect((await externalWrite('update', 'Older')).status).toBe('applied');
+        const readsBeforeUpdate = catalogReads();
+        const writesAfterUpdate = harness.accountKv.setCallCount();
+        await act(async () => { expect(await select(viewId)).toEqual({ status: 'applied' }); });
+        await settleWindow('view', shell);
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ selectedViewId: viewId, query: 'Older' });
+        expect(catalogReads() - readsBeforeUpdate).toBe(1);
+        expect(harness.accountKv.setCallCount()).toBe(writesAfterUpdate);
+
+        harness.state.savedViewsUnavailable = true;
+        const beforeFailedRead = { reads: catalogReads(), locations: harness.settledLocations.length };
+        await act(async () => { expect(await select(viewId)).toEqual({ status: 'unavailable' }); });
+        expect(catalogReads() - beforeFailedRead.reads).toBe(1);
+        expect(harness.settledLocations).toHaveLength(beforeFailedRead.locations);
+        expect(harness.accountKv.setCallCount()).toBe(writesAfterUpdate);
+        harness.state.savedViewsUnavailable = false;
+
+        expect((await externalWrite('delete')).status).toBe('applied');
+        const readsBeforeDelete = catalogReads();
+        await act(async () => { expect(await select(viewId)).toEqual({ status: 'unavailable' }); });
+        expect(catalogReads() - readsBeforeDelete).toBe(1);
+        // The one authoritative projection update retires its missing selection;
+        // no second explicit clear from the surface or agent is needed.
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.selectedViewId).toBeNull();
+        const readsBeforeClear = catalogReads();
+        await act(async () => { expect(await select(null)).toEqual({ status: 'applied' }); });
+        expect(catalogReads()).toBe(readsBeforeClear);
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.selectedViewId).toBeNull();
+    });
+
+    it('reaches assignable status columns through the Tasks page View chooser and returns to its list', async () => {
+        const harness = createHarness({ tasks: true });
+        const dragDropRequests: PluginUiUpdateEntityDragDropRequestV1[] = [];
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-status-board', sourceContextFixture(harness), {
+            subPath: 'tasks,everyone', dragDropRequests,
+        });
+        await settleWindow('view', shell);
+        const stage = document.querySelector('[data-testid="triage-shell-fill:stage"]');
+        expect(stage).not.toBeNull();
+        // RNW's native layout event is the existing Collection harness's platform boundary.
+        const onLayout: unknown = Reflect.get(stage!, '__reactLayoutHandler');
+        if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+        await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 1000 } } }); });
+        expect(document.querySelector('[data-testid="triage-shell-fill:column:started"]')).toBeNull();
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'Board');
+        await vi.waitFor(() => {
+            expect(document.querySelector('[data-testid="triage-shell-fill:column:started"]')).not.toBeNull();
+            expect(document.querySelector('[data-testid="triage-shell-fill:column:completed"]')).not.toBeNull();
+        });
+        const targets = dragDropRequests.filter(request => request.kind === 'mountTarget').filter(request => request.targetId === 'task-status');
+        expect(targets).toHaveLength(5);
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'List');
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-shell-fill:column:started"]')).toBeNull());
+        for (const target of targets) expect(dragDropRequests).toContainEqual({ kind: 'unmount', mountId: target.mountId });
+        await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'switchView' && operation.view === 'board');
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-shell-fill:column:started"]')).not.toBeNull());
+        await executePublishedPresentationCommand(shell, harness, operation => operation.kind === 'switchView' && operation.view === 'list');
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-shell-fill:column:started"]')).toBeNull());
+    });
+
+    it.each([false, true])('offers both Q1 views on the same lens and keeps the legacy Tasks entrance navigable (legacy=%s)', async legacy => {
+        const harness = createHarness({ tasks: true });
+        const entryRef = { source: SOURCE_A, kindId: 'issue', collisionScope: 'example/repository', entryId: '1' };
+        const savedViewId = '00000001-0000-4000-8000-000000000000';
+        const lens = { ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: 'normalizer', selectedViewId: savedViewId,
+            selection: entryRef, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'everyone' as const } };
+        const created = await mutateTriageSavedViews({
+            catalog: harness.accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1), mintViewId: () => savedViewId,
+        }, { kind: 'create', expectedRevision: harness.accountKv.revision(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1),
+            label: 'Maintenance', query: lens.query, filters: lens.filters, order: lens.order, smartPolicy: lens.smartPolicy });
+        expect(created.status).toBe('applied');
+        const launch = buildTriageEntryDetailLaunchInput({ entryRef,
+            sourceInstance: { source: SOURCE_A, sourceInstanceId: INSTANCE_A },
+            originComposer: { kind: 'pendingMessage', sessionId: 'session-1', localId: 'pending-1' } });
+        const writesBeforeSwitch = harness.accountKv.setCallCount();
+        const shell = await mountSurface(renderShellSurface, harness, `q1-${legacy}`,
+            sourceContextFixture(harness), { tasksDestination: legacy, subPath: buildTriageRouteSubPathV1(lens), launchInput: launch, recordSurfaceOpens: true });
+        await settleWindow('view', shell);
+        const commands = harness.publishedContexts.at(-1)?.commands ?? [];
+        const prs = commands.find(command => command.title === 'PRs & Issues');
+        expect(commands.some(command => command.title === 'Tasks')).toBe(true);
+        expect(prs?.command.kind).toBe('executeAction');
+        if (prs?.command.kind !== 'executeAction') throw new Error('Missing PRs & Issues view command');
+        const input = TriageMountedUiInputV1Schema.parse(prs.command.input);
+        await act(async () => {
+            expect(await invokeTriageMountedUiAction(harness.ephemeralSharedScope, input.mountId, input.operation,
+                new AbortController().signal)).toEqual({ status: 'applied' });
+        });
+        const expected = { ...lens, filters: TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, selectionSourceInstanceId: INSTANCE_A };
+        if (legacy) {
+            expect(harness.surfaceOpens).toEqual([expect.objectContaining({
+                view: { pluginId: 'happier.triage', localId: 'triage' }, subPath: buildTriageRouteSubPathV1(expected),
+                input: launch,
+            })]);
+            expect(parseTriageEntryDetailLaunchInput(harness.surfaceOpens[0]?.input)).toEqual({ status: 'valid', input: launch });
+        }
+        else expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toEqual(expected);
+        expect(harness.accountKv.setCallCount()).toBe(writesBeforeSwitch);
+    });
+
+    it('switches between Tasks and PRs & Issues from the page’s own view switch, without saved-view writes', async () => {
+        const harness = createHarness({ tasks: true });
+        const writesBefore = harness.accountKv.setCallCount();
+        const shell = await mountSurface(renderShellSurface, harness, 'q1-switch', sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'Tasks' })); });
+        await vi.waitFor(() => expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.filters.tasks).toBe('mine'));
+        await vi.waitFor(async () => expect(await shell.getByRole('radio', { name: 'Tasks', state: { checked: true } })).toBeDefined());
+        await act(async () => { await shell.press(await shell.getByRole('radio', { name: 'PRs & Issues' })); });
+        await vi.waitFor(() => expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))?.filters.tasks).toBeUndefined());
+        expect(harness.accountKv.setCallCount()).toBe(writesBefore);
+    });
+
+    it.each([false, true])('settles unavailable admission without a loading or confirmed-empty claim (Tasks=%s)', async tasks => {
+        const harness = createHarness({ tasks });
+        const context = { ...sourceContextFixture(harness), requesterExecutionReady: false,
+            machineConnectionPending: false, machineExecutionReady: false };
+        const shell = await mountSurface(renderShellSurface, harness, `unavailable-list-${tasks}`, context,
+            tasks ? { subPath: 'tasks,everyone' } : {});
+        await expect(shell.queryByText('Reading your sources…')).resolves.toBeUndefined();
+        await expect(shell.queryByText('Nothing needs you')).resolves.toBeUndefined();
+        await expect(shell.queryByText('No tasks here')).resolves.toBeUndefined();
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
+        expect(harness.scanCalls.count).toBe(0);
+        await act(async () => { await shell.updateSurface({ ...context, requesterExecutionReady: true }); });
+        await settleWindow('view', shell);
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+    });
+
+    it('reads linked Session activity without a note pushing the list down', async () => {
+        const harness = createHarness();
+        await linkEntryToSession({ collections: harness.collections,
+            entryRef: { source: SOURCE_A, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '1' },
+            sessionId: 'pending-linked-session', display: { locator: testkitLocator(), scopeLabel: LABEL_A }, nowMs: 1 });
+        harness.state.sessionRead = 'pending';
+        const shell = await mountSurface(renderShellSurface, harness, 'linked-session-pending', sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        expect(harness.state.sessionReads).toBeGreaterThan(0);
+        await expect(shell.queryByText('Reading linked Session activity…')).resolves.toBeUndefined();
+    });
+
+    it.each([
+        { initialRead: 'missing', tasks: false, surface: 'ui' },
+        { initialRead: 'failed', tasks: false, surface: 'ui' },
+        { initialRead: 'failed', tasks: false, surface: 'agent' },
+        { initialRead: 'missing', tasks: true, surface: 'ui' },
+    ] as const)('keeps terminal linked Sessions visible without Retry ($initialRead, Tasks=$tasks, $surface)', async ({ initialRead, tasks, surface }) => {
+        const harness = createHarness({ tasks });
+        const entryRef = { source: SOURCE_A, kindId: tasks ? 'issue' : 'pull-request', collisionScope: 'example/repository', entryId: '1' };
+        await linkEntryToSession({ collections: harness.collections,
+            entryRef,
+            sessionId: 'retained-linked-session', display: { locator: testkitLocator(), scopeLabel: LABEL_A }, nowMs: 1 });
+        if (initialRead === 'failed') {
+            await linkEntryToSession({ collections: harness.collections,
+                entryRef,
+                sessionId: 'known-missing-session', display: { locator: testkitLocator(), scopeLabel: LABEL_A }, nowMs: 2 });
+            harness.state.sessionReadOverrides.set('known-missing-session', 'missing');
+        }
+        harness.state.sessionRead = initialRead;
+        const shell = await mountSurface(renderShellSurface, harness, `linked-session-${initialRead}-${tasks}`, sourceContextFixture(harness),
+            tasks ? { subPath: 'tasks,agents' } : {});
+        await settleWindow('view', shell);
+        if (initialRead === 'failed') {
+            await expect(shell.getByText('Some linked Session activity could not be read.')).resolves.toBeDefined();
+            harness.state.sessionRead = 'ready';
+            await act(async () => {
+                if (surface === 'ui') await shell.press(await shell.getByRole('button', { name: 'Retry' }));
+                else {
+                    const command = harness.publishedContexts.at(-1)?.commands?.find(command => {
+                        if (command.command.kind !== 'executeAction') return false;
+                        const parsed = TriageMountedUiInputV1Schema.safeParse(command.command.input);
+                        return parsed.success && parsed.data.operation.kind === 'retrySessionActivity';
+                    });
+                    expect(command).toBeDefined();
+                    if (command?.command.kind !== 'executeAction') throw new Error('Missing linked-Session Retry command');
+                    expect(await createTriageMountedUiActionHandler()(TriageMountedUiInputV1Schema.parse(command.command.input), {
+                        plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                        contribution: { id: 'ui/mounted-v1', qualifiedId: `${PLUGIN_MANIFEST.id}/actions/ui/mounted-v1` },
+                        invocationSurface: surface, signal: new AbortController().signal,
+                        ui: shell.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+                    })).toEqual({ status: 'applied' });
+                }
+            });
+        }
+        await expect(shell.getByText('Some linked Sessions are unavailable.')).resolves.toBeDefined();
+        await expect(shell.queryByText('Some linked Session activity could not be read.')).resolves.toBeUndefined();
+        await expect(shell.queryByText('Reading linked Session activity…')).resolves.toBeUndefined();
+        await expect(shell.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        expect(harness.state.sessionReads).toBe(initialRead === 'failed' ? 4 : 1);
+    });
+
+    it('does not reread relations for reordered rows with unchanged membership and selected sources', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'relation-demand-producer');
+        await settleWindow('view', shell);
+        await loadRemainingPage(shell);
+        const relationReads = () => harness.actionCalls.filter(action => action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1).length;
+        const initialReads = relationReads();
+        expect(initialReads).toBeGreaterThan(0);
+        const detail = harness.publishedContexts.at(-1)?.detail;
+        if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error('Expected current list context');
+        const address = detail.mountedAction;
+        if (!address || typeof address !== 'object' || Array.isArray(address) || typeof address.mountId !== 'string') {
+            throw new Error('Expected mounted list Action address');
+        }
+        const mountId = address.mountId;
+        const scansBefore = harness.scanCalls.count;
+        await act(async () => {
+            expect(await invokeTriageMountedUiAction(harness.ephemeralSharedScope, mountId, {
+                kind: 'setLens', query: '', filters: TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, order: 'oldest',
+            }, new AbortController().signal)).toEqual({ status: 'applied' });
+        });
+        await settleWindow('view', shell);
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Older change', 'Middle change']);
+        expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ order: 'oldest' });
+        // A named-order edit projects the retained rows, without a provider
+        // acquisition or another relationship demand (263c6dea36b).
+        expect(harness.scanCalls.count).toBe(scansBefore);
+        expect(relationReads()).toBe(initialReads);
+        // Explicit Refresh still acquires fresh relationships once.
+        await settleWindow('manual', shell);
+        expect(relationReads() - initialReads).toBe(1);
+    });
+
+    it('shares Tasks Done disclosure between the published mounted Action and human Show/Hide without reads or writes', async () => {
+        const harness = createHarness({ tasks: true, completedTask: true });
+        const tasksContext = sourceContextFixture(harness);
+        const shell = await mountSurface(renderShellSurface, harness, 'tasks-disclosure', tasksContext, { subPath: 'tasks,everyone' });
+        await settleWindow('view', shell);
+        const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === 'ui/mounted-v1');
+        if (declaration?.execution.target !== 'client') throw new Error('Missing mounted client Action');
+        const client = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST,
+            target: { ...declaration.execution.client, platform: 'web' }, activate });
+        try {
+            const handler = client.registration('actions', declaration.id);
+            if (!handler) throw new Error('Missing mounted registration');
+            const disclosureCommand = () => harness.publishedContexts.at(-1)?.commands?.find(entry => {
+                if (entry.command.kind !== 'executeAction') return false;
+                const parsed = TriageMountedUiInputV1Schema.safeParse(entry.command.input);
+                return parsed.success && parsed.data.operation.kind === 'setGroupExpanded';
+            });
+            const invoke = async (input?: unknown) => {
+                const command = disclosureCommand();
+                expect(command).toBeDefined();
+                if (command?.command.kind !== 'executeAction') throw new Error('Missing group disclosure command');
+                return await handler(input ?? command.command.input, {
+                    plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                    contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+                    invocationSurface: 'agent', signal: new AbortController().signal,
+                    ui: shell.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+                });
+            };
+            const before = { scans: harness.scanCalls.count, reads: harness.actionCalls.length };
+            const initial = disclosureCommand();
+            expect(initial?.command.kind).toBe('executeAction');
+            if (initial?.command.kind !== 'executeAction') throw new Error('Missing initial disclosure');
+            const show = TriageMountedUiInputV1Schema.parse(initial.command.input);
+            await expect(shell.queryByText('Completed maintenance')).resolves.toBeUndefined();
+            await act(async () => { expect(await invoke()).toEqual({ status: 'applied' }); });
+            await expect(shell.getByText('Completed maintenance')).resolves.toBeDefined();
+            // Replaying an explicit set does not toggle the group back shut.
+            await act(async () => { expect(await invoke(show)).toEqual({ status: 'applied' }); });
+            await expect(shell.getByText('Completed maintenance')).resolves.toBeDefined();
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Hide, Done' })); });
+            await expect(shell.queryByText('Completed maintenance')).resolves.toBeUndefined();
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Show, Done' })); });
+            await expect(shell.getByText('Completed maintenance')).resolves.toBeDefined();
+            await act(async () => { expect(await invoke()).toEqual({ status: 'applied' }); });
+            await expect(shell.queryByText('Completed maintenance')).resolves.toBeUndefined();
+            expect(harness.scanCalls.count).toBe(before.scans);
+            expect(harness.actionCalls).toHaveLength(before.reads);
+            expect(harness.accountKv.setCallCount()).toBe(0);
+            // LIST-R2 publishes the opening view for the host's page title.
+            expect(harness.settledLocations).toEqual(['tasks,everyone']);
+            // A current mount without the Tasks lens has no such control or authority.
+            await act(async () => { expect(await invoke({ mountId: show.mountId, operation: {
+                kind: 'setLens', query: '', filters: TRIAGE_ROUTE_DEFAULT_LENS_V1.filters,
+                order: 'smart', smartPolicy: TRIAGE_ROUTE_DEFAULT_LENS_V1.smartPolicy,
+            } })).toEqual({ status: 'applied' }); });
+            expect(disclosureCommand()).toBeUndefined();
+            expect(await handler(show, {
+                plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+                invocationSurface: 'agent', signal: new AbortController().signal,
+                ui: shell.context.hostApi, ephemeralSharedScope: harness.ephemeralSharedScope,
+            })).toEqual({ status: 'unavailable' });
+        } finally { await client.dispose(); }
+    });
     it('opens New task as a draft in the detail\'s place without a second list mount or a provider write', async () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'tasks-create-entry', {}, { subPath: 'tasks,everyone' });
@@ -435,11 +1425,39 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.getByText(DRAFT_PURPOSE)).resolves.toEqual({ content: DRAFT_PURPOSE });
         expect(harness.actionCalls.filter((id) => id === 'tasks/create-v1')).toEqual([]);
     });
+    it.each(['everyone', 'agents'] as const)('keeps linked tasks in Agents beside an unadmitted source from %s', async audience => {
+        const harness = createHarness({ tasks: true, sourceBUnavailable: true, unlinkedTaskOnFirstPage: true });
+        const entryRef = { source: SOURCE_A, kindId: 'issue', collisionScope: 'example/repository', entryId: '1' };
+        await linkEntryToSession({ collections: harness.collections, entryRef,
+            sessionId: 'agents-linked-session', display: { locator: testkitLocator(), scopeLabel: LABEL_A }, nowMs: 1 });
+        const shell = await mountSurface(renderShellSurface, harness, `agents-with-degraded-source-${audience}`, sourceContextFixture(harness),
+            { subPath: `tasks,${audience}` });
+        await settleWindow('view', shell);
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        // This linked Session reports its completed turn through the Task row's Agent state.
+        expect(document.body.textContent).toContain('Finished');
+        const relationReads = harness.actionCalls.filter(action => action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1).length;
+        if (audience === 'everyone') {
+            await expect(shell.getByText('Unlinked maintenance task')).resolves.toBeDefined();
+            await pressFilterFacetOption(shell, 'Whose', 'Agents');
+            await closeFilters(shell);
+            await settleWindow('view', shell);
+        }
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+        expect(document.body.textContent).toContain('Finished');
+        await expect(shell.queryByText('Unlinked maintenance task')).resolves.toBeUndefined();
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
+        expect([...document.querySelectorAll('[role="status"]')]
+            .some(node => node.textContent?.includes(`${LABEL_B} could not be read`))).toBe(false);
+        expect(harness.actionCalls.filter(action => action === TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1))
+            .toHaveLength(relationReads);
+    });
     it('does not mistake an unreadable Session-link index for an empty Agents lens', async () => {
         const harness = createHarness({ tasks: true });
+        harness.state.sessionLinksUnavailable = true;
         const shell = await mountSurface(renderShellSurface, harness, 'tasks-agents-unavailable', {}, { subPath: 'tasks,agents' });
         await settleWindow('view', shell);
-        // This host fixture has no Account Collection transport: no link read can establish absence.
+        // An Account transport refusal cannot establish that the Agents lens is empty.
         await expect(shell.getByText('Some linked Session activity could not be read.'))
             .resolves.toEqual({ content: 'Some linked Session activity could not be read.' });
         await expect(shell.getByText('Nothing needs you')).rejects.toBeDefined();
@@ -448,6 +1466,7 @@ describe('the mounted PRs & Issues surface', () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-smart-parity');
         await settleWindow('view', shell);
+        await loadRemainingPage(shell);
         const detail = harness.publishedContexts.at(-1)?.detail;
         if (!detail || typeof detail !== 'object' || Array.isArray(detail)) throw new Error('Missing current UI context');
         const address = detail.mountedAction;
@@ -466,7 +1485,15 @@ describe('the mounted PRs & Issues surface', () => {
                 expect(await invokeTriageMountedUiAction(harness.ephemeralSharedScope, input.mountId, input.operation,
                     new AbortController().signal)).toEqual({ status: 'applied' });
             });
-            expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ order: 'smart', smartPolicy, filters });
+            await settleWindow('view', shell);
+            if (readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope).loadMore?.kind === 'available') {
+                await loadRemainingPage(shell);
+            }
+            // Shared routes carry source identity; configured-instance
+            // narrowing remains local (999bafadf14e).
+            expect(parseTriageRouteSubPathV1(harness.settledLocations.at(-1))).toMatchObject({ order: 'smart', smartPolicy,
+                filters: { ...filters, sources: [{ source: SOURCE_A }],
+                    scopes: [{ source: SOURCE_A, unitId: 'unit-a', collisionScope: 'example/repository' }] } });
             await visibleTexts(shell, ['Replace the duplicated normalizer', 'Older change']);
             await expect(shell.queryByText('Middle change')).resolves.toBeUndefined();
         }
@@ -488,32 +1515,137 @@ describe('the mounted PRs & Issues surface', () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list', {
             locale: 'fr',
-            translations: TRIAGE_UI_TRANSLATIONS.fr,
+            translations: PACKAGED_UI_TRANSLATIONS.fr,
         });
         await settleWindow('view', shell);
 
         // Refresh is the toolbar's icon control: its translated words are its name.
         await expect(shell.getByRole('button', {
-            name: TRIAGE_UI_TRANSLATIONS.fr['plugins.triage.surface.refresh'],
+            name: PACKAGED_UI_TRANSLATIONS.fr['plugins.triage.surface.refresh'],
         })).resolves.toBeDefined();
         await expect(shell.queryByRole('button', { name: 'Refresh' })).resolves.toBeUndefined();
     });
 
+    it('releases retained list watches and reads current sources when presented again', async () => {
+        const harness = createHarness();
+        let active = true;
+        const shell = await mountSurface(context => renderShellSurface({ ...context, activity: { active } }),
+            harness, 'retained-list', {}, { directAccountData: true });
+        await settleWindow('view', shell);
+        const scope = harness.ephemeralSharedScope;
+        const watchCount = () => [...harness.kvObservers.values()].reduce((sum, listeners) => sum + listeners.size, 0);
+        const sourceChanged = () => {
+            const key = JSON.stringify({ kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id });
+            for (const listener of harness.kvObservers.get(key) ?? []) listener();
+        };
+        expect(watchCount()).toBeGreaterThan(0);
+        expect(readTriageListWindowSnapshot(shell.context.hostApi, scope).configuredSources
+            .some(row => row.sourceInstanceId === INSTANCE_A)).toBe(true);
+
+        active = false;
+        await act(async () => { await shell.updateSurface(shell.context.surface); });
+        expect.soft(watchCount()).toBe(0);
+        const reads = harness.collectionReadCounts.get(CORPUS_SOURCE_INSTANCES_COLLECTION.id);
+        const actions = harness.actionCalls.length;
+        expect(await removeConfiguredSourceInstance({ collections: harness.collections, sourceInstanceId: INSTANCE_A,
+            signal: new AbortController().signal })).toMatchObject({ kind: 'removed' });
+        await act(async () => { sourceChanged(); });
+        expect.soft(harness.collectionReadCounts.get(CORPUS_SOURCE_INSTANCES_COLLECTION.id)).toBe(reads);
+        expect.soft(harness.actionCalls.length - actions).toBe(0);
+
+        active = true;
+        await act(async () => { await shell.updateSurface(shell.context.surface); });
+        await settleWindow('view', shell);
+        expect(watchCount()).toBeGreaterThan(0);
+        expect(readTriageListWindowSnapshot(shell.context.hostApi, scope).configuredSources
+            .some(row => row.sourceInstanceId === INSTANCE_A)).toBe(false);
+    });
+
+    it('reads the configured-source Collection once on open and once per pushed revision', async () => {
+        const harness = createHarness({ quietFirstPage: true });
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-source-query-count', {}, { directAccountData: true });
+        await settleWindow('view', shell);
+        const queries = () => harness.collectionReadCounts.get(CORPUS_SOURCE_INSTANCES_COLLECTION.id);
+        const configuredSource = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope)
+            .configuredSources.find(source => source.sourceInstanceId === INSTANCE_A);
+        const source = configuredSource();
+        expect(source).toBeDefined();
+        expect(queries()).toBe(1);
+
+        const original = await harness.collections.sourceInstances.get(source!.configurationRowId);
+        expect(original).not.toBeNull();
+        await harness.collections.sourceInstances.put(
+            toCorpusStoredValue(instanceRow('a', SOURCE_A, INSTANCE_A, 3, 'acme/updated')),
+            { expectedRevision: original!.revision },
+        );
+        await act(async () => {
+            const selection = { kind: 'collection', collectionId: CORPUS_SOURCE_INSTANCES_COLLECTION.id };
+            for (const listener of harness.kvObservers.get(JSON.stringify(selection)) ?? []) listener();
+        });
+        await settleWindow('view', shell);
+        expect(configuredSource()?.configurationRevision).toBe(original!.revision + 1);
+        expect(queries()).toBe(2);
+    });
+
     it('opens Tasks with one row-producing list pass, without an initial default-lens pass', async () => {
         const harness = createHarness({ tasks: true });
-        const tasksSurface = defineUiSurface(() => <TriageListShell tasksPage />);
-        await mountSurface(tasksSurface, harness, 'triage-tasks');
-        // The two configured lanes need three provider pages in ONE pass.
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-tasks', {}, { tasksDestination: true });
+        await settleWindow('view', shell);
+        // Each source settles its own first page; continuation needs Load more.
         // Binding the initial lens is not another page-view producer.
-        expect(harness.scanCalls.count).toBe(3);
+        expect(harness.scanCalls.count).toBe(2);
         expect(harness.actionCalls.filter(action => action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1)).toHaveLength(0);
-        expect(harness.actionCalls.filter(action => action === TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(2);
+        // One inventory read, then one independently settling Action per source.
+        expect(harness.actionCalls.filter(action => action === TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1)).toHaveLength(3);
+        expect(readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope).passes).toBe(1);
+    });
+
+    it('keeps the sheet and healthy rows while source admission and a late read settle', async () => {
+        const harness = createHarness({ coldSourceAdmission: true, quietFirstPage: true });
+        const resolving = { ...sourceContextFixture(harness), requesterExecutionReady: true,
+            machineConnectionPending: true, machineExecutionReady: false };
+        const shell = await mountSurface(renderShellSurface, harness, 'cold-source-admission', resolving);
+        const list = () => document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
+        const region = list();
+        expect(region).not.toBeNull();
+        await settleWindow('view', shell);
+        await visibleTexts(shell, ['Replace the duplicated normalizer']);
+        expect.soft(list()).toBe(region);
+        expect.soft(region?.textContent).toContain('Reading your sources…');
+        expect.soft(document.body.textContent).not.toContain('Not installed or enabled on this machine.');
+        expect.soft(document.body.textContent).not.toContain('could not be read');
+
+        let release!: () => void;
+        harness.state.scanBGate = new Promise<void>(resolve => { release = resolve; });
+        harness.state.sourceBActivating = false;
+        await act(async () => {
+            await shell.updateSurface({ ...resolving, machineConnectionPending: false, machineExecutionReady: true });
+        });
+        await vi.waitFor(() => expect(harness.scanCalls.count).toBe(2));
+        await visibleTexts(shell, ['Replace the duplicated normalizer']);
+        expect(list()).toBe(region);
+        expect.soft(region?.textContent).toContain('Reading your sources…');
+        expect(document.body.textContent).not.toContain(`${LABEL_B} could not be read`);
+        expect(document.body.textContent).not.toContain('Middle change');
+
+        await act(async () => { release(); });
+        await settleWindow('view', shell);
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+        expect(list()).toBe(region);
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Not installed or enabled on this machine.');
+        expect(document.body.textContent).not.toContain(`${LABEL_B} could not be read`);
     });
 
     it('renders one window assembled from every configured source', async () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
         await settleWindow('view', shell);
+
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+        await expect(shell.queryByText('Older change')).resolves.toBeUndefined();
+        expect(harness.scanCalls.count).toBe(2);
+        await loadRemainingPage(shell);
 
         await visibleTexts(shell, [
             'Replace the duplicated normalizer',
@@ -529,9 +1661,9 @@ describe('the mounted PRs & Issues surface', () => {
         // pages and source B one, all through a single Action invocation family.
         expect(harness.scanCalls.count).toBe(3);
         expect(harness.actionCalls).toContain(TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1);
-        // Everything else the mount asked for is durable reader state — the
-        // pins, the saved views, the configured actions — and none of them
-        // touches a source.
+        // The relation join reads the demanded entries through their canonical
+        // owner. These fixture sources declare corpus-owned relations, so this
+        // and the pins, saved views and configured actions reach no provider.
         //
         // The property is asserted rather than a fixed set: enumerating the
         // exact ids made this fail every time the product legitimately gained a
@@ -553,6 +1685,7 @@ describe('the mounted PRs & Issues surface', () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
         await settleWindow('view', shell);
+        await loadRemainingPage(shell);
         const scansAfterList = harness.scanCalls.count;
 
         const picker = await mountSurface(renderPickerSurface, harness, 'triage-entry-picker');
@@ -576,6 +1709,7 @@ describe('the mounted PRs & Issues surface', () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
         await settleWindow('view', shell);
+        await loadRemainingPage(shell);
 
         harness.state.sourceBFails = true;
         await settleWindow('manual', shell);
@@ -587,22 +1721,274 @@ describe('the mounted PRs & Issues surface', () => {
             'Replace the duplicated normalizer',
             'Middle change',
             'Older change',
-            // `REQ-01`. Source A answered and source B did not, so the reader is
-            // told *which connection* to go and fix. "Some sources could not be
-            // read" is health without attribution: with two connections
-            // configured it leaves the reader guessing, and with six it is
-            // useless.
-            `${LABEL_B} could not be read`,
-            'Could not be reached just now.',
         ]);
+        await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
         await expect(shell.queryByText('Up to date')).resolves.toBeUndefined();
-        // One cause, one voice: the notice names the connection and why, so the toolbar does not repeat it as
-        // "Showing the last known list".
-        await expect(shell.queryByText('Showing the last known list')).resolves.toBeUndefined();
         // The healthy connection is never named as a failure, and the published
         // closed classification stays a machine word.
         await expect(shell.queryByText(`${LABEL_A} could not be read`)).resolves.toBeUndefined();
         await expect(shell.queryByText('transient')).resolves.toBeUndefined();
+    });
+
+    it('shows the derived 1,000-row mixed-source list when GitHub rejects and Bitbucket recovers', async () => {
+        const harness = createHarness({ mixedFailureScale: true });
+        harness.state.listInvocationFailure = sourceInstanceId => sourceInstanceId === INSTANCE_A
+            ? new PluginError({ code: 'connected_service_credential_reconnect_required', retryable: false }) : null;
+        harness.state.sourceBFails = true;
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-mixed-failure-scale', sourceContextFixture(harness));
+        await settleWindow('view', shell);
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+
+        // D20's observed cardinality is unknown. This extends the existing
+        // 1,000-row owner fixture through the actual mounted list, not a claim
+        // that the live Account had this many entries.
+        await visibleTexts(shell, ['Acme issue 0']);
+        expect(snapshot().pending).toBe('idle');
+        await expect(shell.getByRole('button', { name: '2 sources need attention' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('GitHub workspace');
+        expect(document.body.textContent).not.toContain('Bitbucket workspace');
+        await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
+
+        harness.state.sourceBFails = false;
+        await settleWindow('manual', shell);
+        await visibleTexts(shell, ['Acme issue 0', 'Middle change']);
+        // Exercise the visible continuation affordance, then fill the scale
+        // fixture through that same window owner in one React update batch.
+        // Rendering every intermediate continuation depth is not the scale contract.
+        await loadRemainingPage(shell);
+        await act(async () => {
+            while ((snapshot().window?.rows.length ?? 0) < 1_001) {
+                const before = snapshot().window?.rows.length ?? 0;
+                expect(snapshot().loadMore).toEqual({ kind: 'available' });
+                await loadMoreTriageListWindow(shell.context.hostApi, harness.ephemeralSharedScope);
+                expect(snapshot().window?.rows.length).toBeGreaterThan(before);
+            }
+        });
+
+        expect(snapshot().pending).toBe('idle');
+        expect(snapshot().window?.rows).toHaveLength(1_001);
+        await visibleTexts(shell, ['Acme issue 0', 'Middle change']);
+        const warning = document.querySelector('[data-testid="triage-toolbar"] [aria-label="1 source needs attention"]');
+        expect(warning).toBeDefined();
+        expect(warning?.textContent).not.toContain('Bitbucket workspace');
+        await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
+    }, 120_000);
+
+    it('lets the host band speak alone while the Run on Machine cannot answer', async () => {
+        // While the host names the Machine outage, the list's own notice and Refreshing step aside.
+        const harness = createHarness();
+        const context = sourceContextFixture(harness);
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-host-outage', context);
+        await settleWindow('view', shell);
+        harness.state.sourceBFails = true;
+        await settleWindow('manual', shell);
+        const attention = { name: '1 source needs attention' };
+        await expect(shell.getByRole('button', attention)).resolves.toBeDefined();
+        await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
+        await expect(shell.queryByRole('button', attention)).resolves.toBeUndefined();
+        await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
+        expect(document.body.textContent).toContain('Replace the duplicated normalizer');
+    });
+
+    it('keeps the retained rows’ age and geometry while the host band says the source Machine cannot answer', async () => {
+        // QB-25(a): retained rows stay, visibly stale, with their real observation time. The host band names the
+        // outage; the toolbar keeps the read's age in its usual place, so nothing above the rows comes or goes.
+        const harness = createHarness();
+        const context = sourceContextFixture(harness);
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-warm-outage-age', context);
+        await settleWindow('view', shell);
+        await expect(shell.getByText('Updated just now')).resolves.toBeDefined();
+        const rows = () => [...document.querySelectorAll<HTMLElement>('[role="row"]')];
+        const rowsBefore = rows();
+        expect(rowsBefore.length).toBeGreaterThan(0);
+        await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
+        await expect(shell.getByText('Updated just now')).resolves.toBeDefined();
+        expect(rows()).toEqual(rowsBefore);
+        rows().forEach((row, index) => expect(row).toBe(rowsBefore[index]));
+        // A refresh that fails during the outage keeps the same age, not a second voice for the cause.
+        harness.state.sourceBFails = true;
+        await settleWindow('manual', shell);
+        await expect(shell.getByText('Updated just now')).resolves.toBeDefined();
+        await expect(shell.queryByText('Showing the last known list')).resolves.toBeUndefined();
+        await visibleTexts(shell, ['Replace the duplicated normalizer']);
+    });
+
+    it('says a cold mount cannot reach a machine, in the list’s place, while the host band names the outage', async () => {
+        // QB-25(b): nothing materialized on this mount and the Run on Machine cannot answer. The list region says
+        // the one reachability line rather than a generic per-connection read failure; durable items stay.
+        const harness = createHarness();
+        harness.state.listInvocationFailure = () => new PluginError({ code: 'unavailable', retryable: true,
+            diagnostics: [{ code: 'plugin_action_machine_required', severity: 'error' }] });
+        const context = { ...sourceContextFixture(harness), requesterExecutionReady: true,
+            machineConnectionPending: false, machineExecutionReady: false };
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-cold-outage', context);
+        await settleWindow('view', shell);
+        const listRegion = document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
+        expect(listRegion).not.toBeNull();
+        expect(listRegion?.textContent).toContain('Your sources could not be reached');
+        const statusLines = [...document.querySelectorAll('[role="status"]')].map(node => node.textContent ?? '');
+        expect(statusLines.some(line => line.includes('could not be read') || line.includes('could not be reached.')), JSON.stringify(statusLines)).toBe(false);
+        // The host band carries the outage's one Retry; the page's Refresh stays.
+        expect((await shell.getAllByRole('button')).filter(button => button.name === 'Retry')).toHaveLength(0);
+        await expect(shell.getByRole('button', { name: 'Refresh' })).resolves.toBeDefined();
+        await expect(shell.queryByText('Nothing needs you')).resolves.toBeUndefined();
+    });
+
+    it('shows one source attention status beside the rows during a shared Machine outage', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list', sourceContextFixture(harness), { directAccountData: true });
+        await settleWindow('view', shell);
+        await loadRemainingPage(shell);
+
+        // The retained list shows one source status. Source management carries the original Machine cause.
+        const offline = 'This operation is unavailable on MacBook Pro. Reconnect it or choose another machine with Run on.';
+        harness.state.listInvocationFailure = () => new PluginError({ code: 'unavailable', message: offline,
+            retryable: true, diagnostics: [{ code: 'plugin_action_machine_required', severity: 'error' }] });
+        await settleWindow('manual', shell);
+
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+        const manage = await shell.getByRole('button', { name: '2 sources need attention' });
+        await expect(shell.queryByText('Some sources could not be read')).resolves.toBeUndefined();
+        await expect(shell.queryByText('Could not be reached just now.')).resolves.toBeUndefined();
+        // The result recovery opens the same source management with the original diagnostics.
+        await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
+        await act(async () => { await shell.press(manage); });
+        for (const label of [LABEL_A, LABEL_B]) {
+            let row = document.querySelector<HTMLElement>(`[aria-label="More actions for ${label}"]`);
+            while (row !== null && !row.textContent?.includes(label)) row = row.parentElement;
+            expect(row?.textContent).toContain(offline);
+            await pressToolbarMenuItem(shell, `More actions for ${label}`, 'menuitem', 'Details');
+            expect(document.body.textContent).toContain('For support: unavailable');
+            await pressToolbarMenuItem(shell, `More actions for ${label}`, 'menuitem', 'Hide details');
+        }
+    });
+
+    it('shows a confirmed Machine outage while another source is still reading', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-pending-outage',
+            sourceContextFixture(harness), { directAccountData: true });
+        await settleWindow('view', shell);
+        await loadRemainingPage(shell);
+
+        const offline = 'This operation is unavailable on MacBook Pro. Reconnect it or choose another machine with Run on.';
+        harness.state.listInvocationFailure = sourceInstanceId => sourceInstanceId === INSTANCE_A
+            ? new PluginError({ code: 'unavailable', message: offline, retryable: true,
+                diagnostics: [{ code: 'plugin_action_machine_required', severity: 'error' }] }) : null;
+        let release!: () => void;
+        harness.state.scanBGate = new Promise<void>(resolve => { release = resolve; });
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        let refresh!: Promise<unknown>;
+        try {
+            await act(async () => {
+                refresh = refreshTriageListWindow('manual', shell.context.hostApi, harness.ephemeralSharedScope);
+                await vi.waitFor(() => expect(snapshot().unreadableSources?.some(source =>
+                    source.sourceInstanceId === INSTANCE_A && source.code === 'unavailable')).toBe(true));
+            });
+            expect(snapshot().pending).not.toBe('idle');
+            await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+            await expect(shell.getByRole('button', { name: '1 source needs attention' })).resolves.toBeDefined();
+        } finally {
+            await act(async () => { release(); await refresh; });
+        }
+    });
+
+    it('shows a healthy connection’s last read beside an unreadable sibling in Manage sources', async () => {
+        const harness = createHarness();
+        harness.state.listInvocationFailure = sourceInstanceId => sourceInstanceId === INSTANCE_A
+            ? new PluginError({ code: 'unavailable', message: 'This connection could not be read.', retryable: true })
+            : null;
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-per-source-freshness',
+            sourceContextFixture(harness), { directAccountData: true });
+        await settleWindow('view', shell);
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
+
+        const sourceRow = (label: string) => {
+            let row = document.querySelector<HTMLElement>(`[aria-label="More actions for ${label}"]`);
+            while (row !== null && !row.textContent?.includes(label)) row = row.parentElement;
+            return row;
+        };
+        expect(sourceRow(LABEL_A)?.textContent).toContain('Not read');
+        expect(sourceRow(LABEL_B)?.textContent).toContain('Last read');
+    });
+
+    it('keeps different connection causes in Manage sources behind the compact failure line', async () => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list', sourceContextFixture(harness), { directAccountData: true });
+        await settleWindow('view', shell);
+        await loadRemainingPage(shell);
+
+        const offlineA = 'This operation is unavailable on MacBook Pro. Reconnect it or choose another machine with Run on.';
+        const offlineB = 'This operation is unavailable on Studio Mac. Reconnect it or choose another machine with Run on.';
+        harness.state.listInvocationFailure = (sourceInstanceId) => new PluginError({ code: 'unavailable',
+            message: sourceInstanceId === INSTANCE_A ? offlineA : offlineB, retryable: true,
+            diagnostics: [{ code: 'plugin_action_machine_required', severity: 'error' }] });
+        await settleWindow('manual', shell);
+
+        const warning = document.querySelector('[data-testid="triage-toolbar"] [aria-label="2 sources need attention"]');
+        expect(warning).toBeDefined();
+        expect(warning?.textContent).not.toContain(offlineA);
+        expect(warning?.textContent).not.toContain(offlineB);
+        await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
+        // Each connection owns its cause in its health row; technical codes
+        // remain behind that row's own Details menu.
+        for (const [label, reason, otherReason] of [[LABEL_A, offlineA, offlineB], [LABEL_B, offlineB, offlineA]]) {
+            // Find the row from its own accessible menu and title, preserving
+            // attribution without depending on a fixed DOM nesting depth.
+            let row = document.querySelector<HTMLElement>(`[aria-label="More actions for ${label}"]`);
+            while (row !== null && !row.textContent?.includes(label)) row = row.parentElement;
+            expect(row?.textContent).toContain(reason);
+            expect(row?.textContent).not.toContain(otherReason);
+            await pressToolbarMenuItem(shell, `More actions for ${label}`, 'menuitem', 'Details');
+            expect(document.body.textContent).toContain('For support: unavailable');
+            await pressToolbarMenuItem(shell, `More actions for ${label}`, 'menuitem', 'Hide details');
+        }
+    });
+
+    it.each(['ui', 'agent'] as const)('discloses and hides the same source diagnostic (%s)', async route => {
+        const harness = createHarness();
+        const shell = await mountSurface(renderShellSurface, harness, `mounted-diagnostic-${route}`, {}, { directAccountData: true });
+        await settleWindow('view', shell);
+        harness.state.listInvocationFailure = sourceInstanceId => new PluginError({
+            code: sourceInstanceId === INSTANCE_A ? 'unavailable' : 'server_unavailable', retryable: true,
+        });
+        await settleWindow('manual', shell);
+        await pressToolbarMenuItem(shell, 'View', 'menuitem', 'Manage sources');
+        const diagnostic = 'For support: unavailable';
+        expect(document.body.textContent).not.toContain(diagnostic);
+        for (const expanded of [true, false]) {
+            if (route === 'ui') {
+                await pressToolbarMenuItem(shell, `More actions for ${LABEL_A}`, 'menuitem', expanded ? 'Details' : 'Hide details');
+            } else {
+                const command = harness.publishedContexts.at(-1)?.commands?.find(entry => {
+                    if (entry.command.kind !== 'executeAction') return false;
+                    const parsed = TriageMountedUiInputV1Schema.safeParse(entry.command.input);
+                    return parsed.success && parsed.data.operation.kind === 'setSourceDiagnosticExpanded'
+                        && parsed.data.operation.sourceInstanceId === INSTANCE_A && parsed.data.operation.expanded === expanded;
+                });
+                if (command?.command.kind !== 'executeAction') throw new Error('Missing source diagnostic command');
+                const input = command.command.input;
+                await act(async () => { expect(await shell.context.hostApi.executeAction('ui/mounted-v1', input)).toEqual({ status: 'applied' }); });
+            }
+            expect(document.body.textContent?.includes(diagnostic)).toBe(expanded);
+            expect(document.body.textContent).not.toContain('For support: server_unavailable');
+        }
+    });
+
+    it.each([false, true])('offers source management on the source recovery status (Tasks=%s)', async (tasks) => {
+        const harness = createHarness({ tasks, sourceBUnavailable: true });
+        const shell = await mountSurface(renderShellSurface, harness, `source-warning-${tasks}`, sourceContextFixture(harness),
+            { directAccountData: true, tasksDestination: tasks, ...(tasks ? { subPath: 'tasks,everyone' } : {}) });
+        await settleWindow('view', shell);
+        // The same review opens the source's details on either view.
+        const warningText = '1 source needs attention';
+        expect(document.querySelector('[role="alert"]')?.textContent ?? '').not.toContain(`${LABEL_B} could not be read`);
+        const manage = await shell.getByRole('button', { name: warningText });
+        await act(async () => { await shell.press(manage); });
+        await expect(shell.getByText('Configured sources')).resolves.toBeDefined();
+        expect(document.body.textContent).toContain(LABEL_B);
+        expect(document.body.textContent).toContain('Not installed or enabled on this machine.');
+        await expect(shell.queryByRole('button', { name: warningText })).resolves.toBeUndefined();
     });
 
     it('never claims a last known list when no source has listed anything', async () => {
@@ -612,11 +1998,105 @@ describe('the mounted PRs & Issues surface', () => {
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
         await settleWindow('view', shell);
 
-        // Nothing was ever listed, so the body's own failure state is the whole answer. A toolbar line saying
-        // the reader is looking at "the last known list" over zero rows would be false, and a second voice for
-        // one cause.
-        await visibleTexts(shell, ['Some sources could not be read']);
+        const listRegion = document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
+        expect(listRegion).not.toBeNull();
+        expect(listRegion?.textContent).toContain('could not be read');
         await expect(shell.queryByText('Showing the last known list')).resolves.toBeUndefined();
+        // The empty result explains the source failures and offers the same Retry before the first successful read.
+        await expect(shell.getByRole('button', { name: '2 sources need attention' })).resolves.toBeDefined();
+        const retry = await shell.getByRole('button', { name: 'Retry' });
+        harness.state.sourceAFails = false;
+        harness.state.sourceBFails = false;
+        await act(async () => { await shell.press(retry); });
+        await settleWindow('view', shell);
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+    });
+
+    it('shows one cold outage when both authorities are unavailable and folds sources on readmission', async () => {
+        const harness = createHarness({ quietFirstPage: true });
+        harness.state.accountReadsUnavailable = true;
+        const offline = { ...sourceContextFixture(harness), requesterExecutionReady: true,
+            machineConnectionPending: false, machineExecutionReady: false };
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-all-authorities-offline', offline,
+            { directAccountData: true });
+        await settleWindow('view', shell);
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        const readOwner = () => readTriageListWindowReadOwner(shell.context.hostApi, harness.ephemeralSharedScope);
+        const listReads = () => harness.actionCalls.filter(action => action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1).length;
+        const owner = readOwner();
+        expect(owner).not.toBeNull();
+        expect(snapshot()).toMatchObject({ pending: 'idle', error: { code: 'server_unavailable' } });
+        expect(snapshot().window).toBeUndefined();
+        expect(harness.scanCalls.count).toBe(0);
+        expect(harness.collectionReadCounts.get(CORPUS_USER_MARKS_COLLECTION.id)).toBeGreaterThan(0);
+        expect(harness.kvReadCount.count).toBeGreaterThan(0);
+        await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
+        await expect(shell.getByText('Happier could not reach your sources or your saved views just now. Try again in a moment.'))
+            .resolves.toBeDefined();
+        await expect(shell.queryByText('Reading your sources…')).resolves.toBeUndefined();
+        await expect(shell.queryByText('Nothing needs you')).resolves.toBeUndefined();
+        const retries = (await shell.getAllByRole('button')).filter(button => button.name === 'Retry');
+        expect.soft(retries).toHaveLength(1);
+        await expect.soft(shell.queryByText('Happier cannot reach your account right now, so pins and saved views cannot be changed.'))
+            .resolves.toBeUndefined();
+        // The outage's one Retry re-reads the Account as well as the list.
+        const accountReadsBeforeRetry = harness.kvReadCount.count;
+        await act(async () => { await shell.press(retries[0]!); });
+        await settleWindow('view', shell);
+        expect(harness.kvReadCount.count).toBeGreaterThan(accountReadsBeforeRetry);
+
+        const attemptsWhileOffline = listReads();
+        const disconnected = { ...offline, requesterExecutionReady: false };
+        await act(async () => { await shell.updateSurface(disconnected); });
+        harness.state.accountReadsUnavailable = false;
+        // Connectivity alone supplies no materialization demand. The same host
+        // admission fact may republish before it actually changes.
+        await act(async () => { await shell.updateSurface({ ...disconnected }); });
+        expect(listReads()).toBe(attemptsWhileOffline);
+        expect(snapshot().window).toBeUndefined();
+
+        const reconnected = { ...offline, machineExecutionReady: true };
+        await act(async () => { await shell.updateSurface(reconnected); });
+        await settleWindow('view', shell);
+        expect(readOwner()).toBe(owner);
+        expect(snapshot().window).toMatchObject({ coverage: 'complete', rows: [expect.anything(), expect.anything()] });
+        expect(harness.scanCalls.count).toBe(2);
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+        await expect(shell.queryByText('The list could not be read')).resolves.toBeUndefined();
+        expect(document.body.textContent).not.toContain('Happier cannot reach your account');
+        const attemptsAfterReconnect = listReads();
+        await act(async () => { await shell.updateSurface({ ...reconnected }); });
+        expect(listReads()).toBe(attemptsAfterReconnect);
+        expect(harness.accountKv.setCallCount()).toBe(0);
+    });
+
+    it.each([false, true])('keeps a cold settled failure answered in the list body (initially unavailable=%s)', async initiallyUnavailable => {
+        const harness = createHarness();
+        harness.state.listInvocationFailure = () => new PluginError({
+            code: 'unavailable', retryable: true,
+        });
+        const context = { ...sourceContextFixture(harness), requesterExecutionReady: true,
+            machineConnectionPending: false, machineExecutionReady: !initiallyUnavailable };
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-list-cold-readiness', context);
+        await settleWindow('view', shell);
+        const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+        expect(snapshot().pending).toBe('idle');
+        expect(snapshot().window?.rows).toHaveLength(0);
+        const failureLines = () => [...document.querySelectorAll<HTMLElement>('[role="status"]')]
+            .map(sourceStatusName);
+        if (!initiallyUnavailable) {
+            expect(failureLines()).toEqual([expect.stringContaining('could not be read')]);
+            await expect(shell.getByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        }
+
+        // Dropping the only body would leave D20's toolbar and column headers with no answer about the settled
+        // failure. With the Run on Machine unable to answer and nothing read on this mount, that answer is
+        // reachability state 5 (QB-25(b)): no machine can be reached. The host band holds the outage's Retry.
+        await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
+        expect(snapshot().pending).toBe('idle');
+        expect(snapshot().window?.rows).toHaveLength(0);
+        expect(failureLines()).toEqual([expect.stringContaining('Your sources could not be reached')]);
+        await expect(shell.getByRole('button', { name: 'Refresh' })).resolves.toBeDefined();
     });
 
     it('keeps serving the picker after the page that opened the window unmounts', async () => {
@@ -653,34 +2133,50 @@ describe('the mounted PRs & Issues surface', () => {
     });
 
     it('narrows the list from the rail and says so instead of claiming nothing needs you', async () => {
-        const harness = createHarness();
+        const harness = createHarness({ quietFirstPage: true });
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
         await settleWindow('view', shell);
         await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
 
         // One press of one facet, through the shared public option control:
         // rail -> reducer -> window lens -> rows. Every hop is real here.
-        await act(async () => {
-            await shell.press(await filterFacetOption(shell, 'Source', { name: LABEL_B }));
-        });
+        const sourceOption = await filterFacetOption(shell, 'Source', { name: `Example forge · ${LABEL_B}` });
+        await act(async () => { await shell.press(sourceOption); });
         await act(async () => { await Promise.resolve(); });
+        await closeFilters(shell);
 
         await visibleTexts(shell, ['Middle change']);
         await expect(shell.queryByText('Replace the duplicated normalizer')).resolves.toBeUndefined();
 
         // And the honest empty state when a facet matches nothing: the sources
         // all answered, so the healthy claim is available and false.
-        await act(async () => {
-            await shell.press(await filterFacetOption(shell, 'State', { name: 'Done' }));
-        });
+        const doneOption = await filterFacetOption(shell, 'State', { name: 'Done' });
+        await act(async () => { await shell.press(doneOption); });
         await act(async () => { await Promise.resolve(); });
+        await closeFilters(shell);
 
         await expect(shell.getByText('Nothing matches these filters')).resolves.toBeDefined();
         await expect(shell.queryByText('Nothing needs you')).resolves.toBeUndefined();
     });
 
+    it('keeps an empty Needs you in a complete list with one quiet line, and drops the claim once a facet narrows it', async () => {
+        const harness = createHarness({ quietFirstPage: true });
+        const shell = await mountSurface(renderShellSurface, harness, 'quiet-needs-you');
+        await settleWindow('view', shell);
+        await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
+        expect(document.body.textContent).toContain('Needs you');
+        await expect(shell.getByText('Nothing needs you right now.')).resolves.toBeDefined();
+
+        const sourceOption = await filterFacetOption(shell, 'Source', { name: `Example forge · ${LABEL_B}` });
+        await act(async () => { await shell.press(sourceOption); });
+        await act(async () => { await Promise.resolve(); });
+        await closeFilters(shell);
+        await visibleTexts(shell, ['Middle change']);
+        await expect(shell.queryByText('Nothing needs you right now.')).resolves.toBeUndefined();
+    });
+
     it('names the search rather than a filter when a query is what emptied the list', async () => {
-        const harness = createHarness();
+        const harness = createHarness({ quietFirstPage: true });
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list', {}, {
             subPath: 'q,unmatchable-token',
         });
@@ -695,23 +2191,135 @@ describe('the mounted PRs & Issues surface', () => {
         await expect(shell.queryByText('Nothing needs you')).resolves.toBeUndefined();
     });
 
+    it('keeps mounted rows through a provider throttle and reads once on the first eligible Refresh (QB-24)', async () => {
+        const harness = createHarness({ quietFirstPage: true, singleSource: true });
+        const now = vi.spyOn(Date, 'now');
+        try {
+            const shell = await mountSurface(renderShellSurface, harness, 'triage-list-provider-throttle',
+                sourceContextFixture(harness), { directAccountData: true });
+            await settleWindow('view', shell);
+            const title = 'Replace the duplicated normalizer';
+            await visibleTexts(shell, [title]);
+            expect(harness.scanCalls.count).toBe(1);
+
+            const arrival = Date.now();
+            now.mockReturnValue(arrival);
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const deadline = arrival + 120_000;
+            harness.state.sourceARetryNotBeforeMs = deadline;
+            const refresh = () => shell.getByRole('button', { name: 'Refresh' });
+            await act(async () => { await shell.press(await refresh()); });
+            await settleWindow('view', shell);
+            expect(harness.scanCalls.count).toBe(2);
+            const snapshot = () => readTriageListWindowSnapshot(shell.context.hostApi, harness.ephemeralSharedScope);
+            expect(snapshot().refreshBlocked).toEqual({ reason: 'sourceRetryDeadline', nextEligibleAtMs: deadline });
+            await expect(shell.getByText('Waiting before the next read')).resolves.toBeDefined();
+            const time = formatHappierAsOfTime(deadline, arrival, shell.context.surface.locale);
+            expect(document.body.textContent).toContain(`Try again at ${time}.`);
+            await visibleTexts(shell, [title]);
+            expect((await refresh()).state?.disabled).toBe(true);
+
+            now.mockReturnValue(deadline - 1);
+            await settleWindow('manual', shell);
+            expect(harness.scanCalls.count).toBe(2);
+            await visibleTexts(shell, [title]);
+
+            now.mockReturnValue(deadline);
+            harness.state.sourceARetryNotBeforeMs = null;
+            await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+            expect(harness.scanCalls.count).toBe(2);
+            expect((await refresh()).state?.disabled).not.toBe(true);
+            await act(async () => { await shell.press(await refresh()); });
+            await settleWindow('view', shell);
+            expect(harness.scanCalls.count).toBe(3);
+            await expect(shell.queryByText('Waiting before the next read')).resolves.toBeUndefined();
+            await visibleTexts(shell, [title]);
+        } finally {
+            vi.useRealTimers();
+            now.mockRestore();
+        }
+    });
+
     it('reads the provider again only when the reader asks', async () => {
         const harness = createHarness();
         const shell = await mountSurface(renderShellSurface, harness, 'triage-list');
         await settleWindow('view', shell);
         const afterMount = harness.scanCalls.count;
 
-        // View demand inside the one shared minimum interval joins instead of
-        // multiplying. Nothing in this surface repeats on its own: there is no
-        // timer, interval or poller to wait out.
+        // Settling the mounted view is not another named read demand. The wait
+        // observes its push state; it cannot manufacture a second provider pass.
         await settleWindow('view', shell);
         expect(harness.scanCalls.count).toBe(afterMount);
 
         await shell.press(await shell.getByRole('button', { name: 'Refresh' }));
-        await settleWindow('manual', shell);
+        await settleWindow('view', shell);
 
         // Explicit Refresh is the user asking, and the user is never paced.
-        expect(harness.scanCalls.count).toBeGreaterThan(afterMount);
+        expect(harness.scanCalls.count).toBe(afterMount + 2);
+    });
+
+    it('keeps the current rows, selection and search after a superseded route read settles (QB-82)', async () => {
+        const harness = createHarness({ details: true, quietFirstPage: true, taskSourceB: true });
+        const entryA = { source: SOURCE_A, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '1' };
+        const entryB = { ...entryA, source: SOURCE_B, kindId: 'issue', entryId: '49' };
+        const routeA = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: 'normalizer', selection: entryA });
+        const routeB = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: 'late-response', selection: entryB,
+            filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, states: ['closed'], tasks: 'mine' } });
+        const started = Promise.withResolvers<void>();
+        const response = Promise.withResolvers<string>();
+        const returned = Promise.withResolvers<void>();
+        harness.state.readExactEntryTitle = async entryId => {
+            if (entryId !== entryB.entryId) return 'Replace the duplicated normalizer';
+            started.resolve();
+            const title = await response.promise;
+            returned.resolve();
+            return title;
+        };
+
+        const shell = await mountSurface(renderShellSurface, harness, 'triage-late-route',
+            sourceContextFixture(harness), { subPath: routeA });
+        try {
+            await settleWindow('view', shell);
+            const stage = document.querySelector('[data-testid="triage-shell-fill:stage"]');
+            const onLayout: unknown = stage === null ? null : Reflect.get(stage, '__reactLayoutHandler');
+            if (typeof onLayout !== 'function') throw new Error('Missing RNW Collection layout boundary');
+            await act(async () => { onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 1000 } } }); });
+            const expectA = async () => {
+                const list = document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
+                expect(list?.textContent).toContain('Replace the duplicated normalizer');
+                expect(list?.textContent).not.toContain('Middle change');
+                expect(document.body.textContent).not.toContain('Late provider result for entry 49');
+                expect((await shell.getByRole('textbox')).value).toBe('normalizer');
+                expect(await shell.getByRole('radio', { name: 'PRs & Issues', state: { checked: true } })).toBeDefined();
+                expect(harness.publishedContexts.at(-1)?.entity?.reference).toEqual(entryA);
+            };
+            await expectA();
+
+            await act(async () => { await shell.updatePageLocation(routeB); });
+            await settleWindow('view', shell);
+            await started.promise;
+            expect((await shell.getByRole('textbox')).value).toBe('late-response');
+            expect(await shell.getByRole('radio', { name: 'Tasks', state: { checked: true } })).toBeDefined();
+            expect(harness.publishedContexts.at(-1)?.entity?.reference).toEqual(entryB);
+            await act(async () => { await shell.updatePageLocation(routeA); });
+            await settleWindow('view', shell);
+            await expectA();
+
+            const contextCount = harness.publishedContexts.length;
+            await act(async () => {
+                response.resolve('Late provider result for entry 49');
+                await returned.promise;
+            });
+            await expectA();
+            expect(harness.settledLocations).not.toContain(buildTriageRouteSubPathV1({
+                ...TRIAGE_ROUTE_DEFAULT_LENS_V1, query: 'normalizer',
+            }));
+            expect(harness.publishedContexts.slice(contextCount)).not.toContainEqual(
+                expect.objectContaining({ entity: expect.objectContaining({ reference: entryB }) }),
+            );
+        } finally {
+            response.resolve('Late provider result for entry 49');
+        }
     });
 
     it('publishes A, replaces it with B, and clears the mount on disposal', async () => {

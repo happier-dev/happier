@@ -109,14 +109,19 @@ export async function validateCanonicalPersonalHomeLayout(
       throw new Error('Unsafe Personal Home data root: destructive target overlaps a filesystem, user-home, install, config, or log root');
     }
   }
-  if (!isWithin(layout.dataDir, layout.databasePath, platform) || !isWithin(layout.dataDir, layout.masterSecretPath, platform)) {
+  if (
+    !isWithin(layout.dataDir, layout.databasePath, platform)
+    || !isWithin(layout.dataDir, layout.masterSecretPath, platform)
+    || !isWithin(layout.dataDir, layout.storageKeyringPath, platform)
+    || !isWithin(layout.dataDir, layout.authKeyringPath, platform)
+  ) {
     throw new Error('Personal Home database and master secret must remain inside the canonical data root');
   }
   const roots = [layout.publicFilesDir, layout.privateFilesDir].map(canonical);
   if (comparable(roots[0]!) === comparable(roots[1]!) || isWithin(roots[0]!, roots[1]!, platform) || isWithin(roots[1]!, roots[0]!, platform)) {
     throw new Error('Personal Home public and private file roots must not overlap');
   }
-  const reserved = [layout.databasePath, layout.masterSecretPath, layout.backupsDir, layout.derivedDataDir, api.join(layout.dataDir, 'runtime'), layout.configDir];
+  const reserved = [layout.databasePath, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath, layout.backupsDir, layout.derivedDataDir, api.join(layout.dataDir, 'runtime'), layout.configDir];
   for (const root of roots) {
     if (comparable(root) === comparable(layout.dataDir) || comparable(root) === comparable(layout.installRoot) || comparable(root) === comparable(layout.configDir)) throw new Error('Unsafe Personal Home file root');
     for (const path of reserved) if (isWithin(root, path, platform) || isWithin(path, root, platform)) throw new Error('Personal Home file root overlaps runtime, credentials, backups, or derived data');
@@ -248,14 +253,25 @@ export async function readCanonicalPersonalHomeIdentity(layout: PersonalHomeRunt
   return readPersonalHomeIdentityFromSqlite(databasePath, await readInstalledMigrationCatalog(layout));
 }
 
-export async function readPersonalHomeSanitizedConfiguration(layout: PersonalHomeRuntimeLayout): Promise<Record<string, unknown>> {
+export async function readPersonalHomeSanitizedConfiguration(
+  layout: PersonalHomeRuntimeLayout,
+  options: Readonly<{ closingBootstrapAt?: string }> = {},
+): Promise<Record<string, unknown>> {
   const env = parseEnvText(await readFile(join(layout.configDir, 'server.env'), 'utf8'));
   const result: Record<string, unknown> = {};
   for (const [field, envKey] of Object.entries(PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS)) {
     const value = env[envKey];
     if (field === 'anonymousSignupPhase') {
-      if (value !== undefined && value !== '0') throw new Error('Personal Home anonymous signup must be disabled before backup');
-      if (value === '0') result[field] = 'loopback-bootstrap-then-disabled';
+      // The installer's recovery snapshot records the closed policy even if the interrupted
+      // runtime still has its temporary signup listener enabled. Exported backups require closure.
+      const closingLoopbackBootstrap = value === '1'
+        && options.closingBootstrapAt !== undefined
+        && env.HAPPIER_CANONICAL_SERVER_URL === options.closingBootstrapAt
+        && env.HAPPIER_SERVER_HOST === '127.0.0.1';
+      if (value !== undefined && value !== '0' && !closingLoopbackBootstrap) {
+        throw new Error('Personal Home anonymous signup must be disabled before backup');
+      }
+      if (value !== undefined) result[field] = 'loopback-bootstrap-then-disabled';
     } else if (field === 'homeDeviceApprovalRequired') {
       result[field] = resolveHomeDeviceApprovalRequiredFromEnv(env);
     } else if (typeof value === 'string' && value) result[field] = value;

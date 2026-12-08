@@ -1,26 +1,34 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, type MutableRefObject, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { View } from 'react-native';
+import { usePropertyCommit } from './propertyCommit.js';
+import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
+import { Avatar } from './Avatar.js';
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { Platform, View } from 'react-native';
 
 import {
   useOptionalPluginUiPresentationHost,
   useOptionalPluginUiPopoverScrollSource,
   type PluginUiPopoverContentControls,
   type PluginUiPopoverPresentation,
+  type PluginUiMenuPresentation,
 } from '../presentationHost/context.js';
 import { HappierPressable, type HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { HappierScrollArea, HappierStack } from '../presentation/layout/Layout.js';
 import { HappierText } from '../presentation/text/Text.js';
-import { HappierBadge } from '../presentation/content/Foundation.js';
+import { useHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
+import { HappierBadge, HappierDivider } from '../presentation/content/Foundation.js';
 import {
   HAPPIER_MENU_ROW_METRICS,
+  HAPPIER_MENU_ROW_SHAPE,
   HAPPIER_MENU_ROW_TEXT,
+  matchesHappierMenuQuery,
   resolveHappierMenuContent,
   resolveHappierMenuRadioGroups,
   useHappierMenuInteraction,
   type HappierMenuEntry,
 } from '../presentation/interaction/Menu.js';
-import type { HappierTextVariant, HappierTone } from '../presentation/semantics.js';
-import { HAPPIER_PRESS_FEEDBACK_V1, happierPressTransitionStyle } from '../presentation/interaction/pressFeedback.js';
+import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierMarkColor, type HappierMarkColor, type HappierTextVariant, type HappierTone } from '../presentation/semantics.js';
+import { HappierStatusDot } from '../presentation/status/StatusDot.js';
+import { HAPPIER_PRESS_FEEDBACK_V1, happierInteractionTransitionStyle } from '../presentation/interaction/pressFeedback.js';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { settleHappierRaisedEdge } from '../presentation/layout/raisedEdge.js';
 import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_ICON_BUTTON_WELL_SIZE, resolveHappierIconButtonChrome } from '../presentation/interaction/iconButtonChrome.js';
@@ -29,19 +37,26 @@ import {
   HappierFieldBoxTrigger,
   resolveHappierFieldBoxLabel,
 } from '../presentation/form/FieldBox.js';
+import { HappierFieldBoxFact } from '../presentation/form/FieldBoxFact.js';
+import { HappierTextField } from '../presentation/form/Fields.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
-import { useButtonFace } from './Button.js';
+import { useButtonFace, usePluginIconButtonColors } from './Button.js';
 import { ComposerStatusBadge, type ComposerStatusBadgeProps } from './ComposerStatusBadge.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { TaskStatusGlyph, type TaskStatusCategory } from './TaskStatusGlyph.js';
-import { OverlayFieldTriggerContext } from './overlayFieldTrigger.js';
+import { OverlayFieldTriggerContext, PopoverTriggerShortcutContext } from './overlayFieldTrigger.js';
 import { Surface } from './Surface.js';
 import type { HappierFloatingRole } from '../presentation/layout/Surface.js';
 import { SURFACE_PADDING_BY_SIZE } from './surfacePadding.js';
 import { HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL } from '../presentation/layout/pageChrome.js';
-import { usePluginTheme } from './PluginUiProvider.js';
+import { HappierTitleRowControlContext } from '../presentation/layout/shellTitleRow.js';
+import { HappierFloatingSurfaceContext } from '../presentation/layout/floatingSurface.js';
+import { resolveVerticalScrollEdgeMaskStyle } from '../presentation/layout/scrollEdgeMask.js';
+import type { HappierLayoutChangeEvent, HappierScrollEvent } from '../presentation/portableTypes.js';
+import { COLLECTION_ADD_MENU_SEARCH_THRESHOLD } from '../presentation/collection/CollectionAddMenu.js';
+import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
 export type PopoverProps = Readonly<{
   open: boolean;
@@ -54,9 +69,11 @@ export type PopoverProps = Readonly<{
    * expanded state for its trigger.
    */
   trigger: string;
+  /** A composed control (for example a selection bar) owns activation while this chooser stays mounted. */
+  triggerHidden?: boolean;
   /** Bounded semantic typography for the text inside Popover's owned trigger. */
   triggerTextVariant?: HappierTextVariant;
-  /** Bounded semantic colour for the text inside Popover's owned trigger. */
+  /** Bounded semantic colour for the text inside Popover's owned trigger, or the glyph of an icon-only one. */
   triggerTextTone?: HappierTone;
   /**
    * `text` (the default) draws the trigger as plain text. `control` draws it as
@@ -68,9 +85,19 @@ export type PopoverProps = Readonly<{
    * object on their row. `status` is a quiet status line that opens its own explanation (a pull request's
    * merge readiness beside Merge): optional `triggerMarks`, the words, a quieter `triggerDetail` clause and a
    * caret, on the plain button's hover fill. `composerStatus` reuses the composer's status badge
-   * inside this same owned trigger.
+   * inside this same owned trigger. `segment` is one part of a composed control (a filter token's property, operator
+   * or value): its words, after `triggerIcon` when given, with no caret; the hover and open fill mark it as a trigger.
    */
-  triggerAppearance?: 'text' | 'control' | 'primary' | 'well' | 'status' | 'composerStatus';
+  triggerAppearance?: 'text' | 'control' | 'primary' | 'well' | 'status' | 'composerStatus' | 'segment';
+  /** A primary trigger's button size, and an icon-only trigger's glyph size; the default is the page's. */
+  triggerSize?: 'normal' | 'small';
+  /** The side a primary trigger shares with its Button in a split button (Fix | ⌄). */
+  triggerJoinedEdge?: 'start' | 'end';
+  /**
+   * `text` only: what the trigger shows when its words alone don't show the value (a property's label chips).
+   * `trigger` and `triggerAccessibilityLabel` still name it.
+   */
+  triggerContent?: ReactNode;
   /** `composerStatus` only: the badge's existing semantic tone and emphasis. */
   triggerComposerStatus?: Pick<ComposerStatusBadgeProps, 'tone' | 'emphasis'>;
   /**
@@ -92,6 +119,11 @@ export type PopoverProps = Readonly<{
    * decoration; `triggerAccessibilityLabel` names the control ("Change status, In Review").
    */
   triggerTaskStatus?: TaskStatusCategory;
+  /**
+   * An identity mark (a source's brand mark) leading a labelled appearance's words, as a `Button`'s icon does
+   * ("[mark] Happier tasks"). Decoration: `trigger` and `triggerAccessibilityLabel` name the control.
+   */
+  triggerMark?: ReactNode;
   triggerAccessibilityLabel: string;
   /** `status` only: the quieter clause after the words, on the same line ("1 approval needed"). */
   triggerDetail?: string;
@@ -101,14 +133,18 @@ export type PopoverProps = Readonly<{
    * opened content carry the meaning.
    */
   triggerMarks?: readonly HappierTone[];
-  /** On a phone, the host's bottom sheet titled `title` (with `footer` pinned under the content) instead of an anchored popover. */
-  sheet?: Readonly<{ title: string; footer?: ReactNode }>;
+  /**
+   * On a phone, the host's bottom sheet titled `title` (with `footer` pinned under the content) instead of an anchored
+   * popover. `header: 'none'` is for content that leads with its own title (a filter editor's "Filter · Clear"): the
+   * sheet then draws no title band and `title` only names it.
+   */
+  sheet?: PopoverSheet;
   /** Accessible name for the non-menu dialog surface; defaults to the trigger label. */
   contentAccessibilityLabel?: string;
   /**
-   * What the floating layer is: `menu` (the default) is a small popover that keeps the host's light
-   * coat; `panel` is a large anchored panel (a form, a picker with search, a detail view) that takes
-   * the host's heavy dialog coat so its words stay legible over the page. The host owns the paint.
+   * Accepted for compatibility and no longer changes the paint: every anchored popover, menu and panel is the host's
+   * menu glass (owner, 2026-11-11), legible through its blur and the host's solved coat. Dialogs carry their own
+   * material. The host owns the paint.
    */
   floatingRole?: HappierFloatingRole;
   children?: ReactNode;
@@ -134,7 +170,11 @@ type PopoverPresentationProps = PopoverProps & Readonly<{
   renderContent?: (controls: PluginUiPopoverContentControls) => ReactNode;
   /** Private: how many choices are in force, drawn as a count on a `well` trigger. */
   triggerCount?: number;
+  menu?: PluginUiMenuPresentation;
 }>;
+
+/** A divider between a menu's sections runs edge to edge, with the menu's section padding on each side. */
+const menuSectionDividerStyle = { marginVertical: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx } as const;
 
 /** A group heading starts on the rows' own text edge, with the menu's row rhythm above it. */
 const groupLabelStyle = {
@@ -150,6 +190,11 @@ const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6,
 const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 } as const;
 const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
+const segmentAnchorStyle = { flexShrink: 1, minWidth: 0 } as const;
+/** A composed control's part: as tall as a quiet token, its words and glyph on one line. */
+const segmentTriggerStyle = {
+  flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 26, paddingHorizontal: 8, minWidth: 0, flexShrink: 1,
+} as const;
 
 /** Met reads as quiet ink and still-waiting as a faint slot; only trouble takes a colour. */
 function resolveStatusMarkColor(tone: HappierTone, colors: ReturnType<typeof usePluginTheme>['colors']): string {
@@ -174,18 +219,23 @@ function PopoverPresentation({
   open,
   onOpenChange,
   trigger,
+  triggerHidden = false,
   triggerTextVariant = 'meta',
   triggerTextTone = 'neutral',
   triggerAppearance = 'text',
+  triggerSize = 'normal',
+  triggerJoinedEdge,
   triggerComposerStatus,
   triggerDisclosure = false,
   triggerIcon,
   triggerTaskStatus,
+  triggerMark,
   triggerAccessibilityLabel,
   triggerDetail,
   triggerMarks,
+  triggerContent,
   contentAccessibilityLabel: requestedContentAccessibilityLabel,
-  floatingRole,
+  floatingRole: _floatingRole,
   children,
   placement,
   disabled,
@@ -199,6 +249,7 @@ function PopoverPresentation({
   renderContent,
   sheet,
   triggerCount,
+  menu,
 }: PopoverPresentationProps): ReactElement {
   // TypeScript callers cannot supply an element, and this keeps the same
   // one-owner contract for untyped/plugin-bundle callers before React Native
@@ -210,8 +261,15 @@ function PopoverPresentation({
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
   const fieldTrigger = useContext(OverlayFieldTriggerContext);
+  // A field trigger's value takes the host's regular face, as `HappierChoiceField`'s and a text field's do.
+  const fieldValueFace = useHappierTypeRoleStyle('meta', theme).fontFamily;
+  const shortcut = useContext(PopoverTriggerShortcutContext);
+  const triggerShortcut = Platform.OS === 'web' ? shortcut : null;
+  const renderTriggerTooltip = host?.renderPassiveControlTooltip;
   const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
   const anchorRef = useRef<View | null>(null);
+  // A field's choices hang from its drawn box, not from the wider row around it (as `HappierChoiceField`'s do).
+  const fieldBoxRef = useRef<View | null>(null);
   const ownedFocusReturnRef = useRef<View | null>(null);
   const focusReturnRef = requestedFocusReturnRef ?? ownedFocusReturnRef;
   const toggle = useCallback(() => onOpenChange(triggerMode === 'context' ? true : !open), [onOpenChange, open, triggerMode]);
@@ -223,47 +281,57 @@ function PopoverPresentation({
   const hasGlyph = triggerIcon !== undefined || triggerTaskStatus !== undefined;
   const iconOnly = hasGlyph && (triggerAppearance === 'text' || triggerAppearance === 'well');
   const well = iconOnly && triggerAppearance === 'well';
+  // A plain icon trigger in a row of one control size (a column header) takes that row's square and glyph.
+  const titleRowControl = useContext(HappierTitleRowControlContext);
+  const rowControl = iconOnly && !well && triggerSize !== 'small' ? titleRowControl : null;
   // A labelled trigger is a Button's face, glyph and all: the view's primary, or the small secondary
   // of a toolbar's control row. Both hooks run on every render, whichever appearance draws.
-  const primaryFace = useButtonFace('primary', 'normal', disabled === true);
-  const controlFace = useButtonFace('secondary', 'small', disabled === true);
+  const primaryFace = useButtonFace('primary', triggerSize, disabled === true, triggerJoinedEdge);
+  const controlFace = useButtonFace('secondary', 'small', disabled === true, triggerJoinedEdge);
   const statusFace = useButtonFace('plain', 'small', disabled === true);
   const statusTrigger = !fieldTrigger && !iconOnly && triggerAppearance === 'status';
+  const segmentTrigger = !fieldTrigger && triggerAppearance === 'segment';
   const buttonFace = fieldTrigger ? null
     : triggerAppearance === 'primary' ? primaryFace
       : triggerAppearance === 'control' ? controlFace
         : statusTrigger ? statusFace : null;
+  const iconColors = usePluginIconButtonColors();
   const iconChrome = (state: HappierPressableStyleState) => resolveHappierIconButtonChrome({
-    size: well ? HAPPIER_ICON_BUTTON_WELL_SIZE : HAPPIER_ICON_BUTTON_SIZE, variant: well ? 'well' : 'plain',
+    size: well ? HAPPIER_ICON_BUTTON_WELL_SIZE : rowControl?.sizePx ?? HAPPIER_ICON_BUTTON_SIZE, variant: well ? 'well' : 'plain',
     selected: state.selected,
     hovered: state.hovered, pressed: state.pressed, focused: state.focused, disabled: state.disabled,
-    colors: { background: theme.colors.control, border: theme.colors.border,
-      hover: theme.colors.control, pressed: theme.colors.control,
-      selected: theme.colors.control, focus: theme.colors.focus },
+    colors: iconColors,
   });
   const hasContent = renderContent !== undefined || children !== undefined;
   const isMenuPresentation = presentation !== 'popover';
   const shouldAutoFocusOnOpen = hasContent || autoFocusOnOpen;
   const content = useCallback((controls: PluginUiPopoverContentControls) => {
-    const renderedChildren = renderContent ? renderContent(controls) : children;
+    const renderedChildren = renderContent ? renderContent({ ...controls, anchorRef }) : children;
     if (renderedChildren === undefined || renderedChildren === null) return null;
     // The host's phone sheet is the surface: it titles, scrolls and pins the footer itself.
     if (controls.presentation === 'sheet') {
       return (
         <OverlayFieldTriggerContext.Provider value={null}>
           <HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider value={null}>
-            <View style={sheetRowsInsetStyle}>{renderedChildren}</View>
+            <HappierFloatingSurfaceContext.Provider value>
+              <PopoverTriggerShortcutContext.Provider value={null}>
+                <View style={isMenuPresentation ? sheetRowsInsetStyle : sheetContentInsetStyle}>{renderedChildren}</View>
+              </PopoverTriggerShortcutContext.Provider>
+            </HappierFloatingSurfaceContext.Provider>
           </HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider>
         </OverlayFieldTriggerContext.Provider>
       );
     }
     const contentBody = (
       <OverlayFieldTriggerContext.Provider value={null}>
-        <FloatingScrollSurface maxHeight={controls.maxHeight} floatingRole={floatingRole}>
-          {renderedChildren}
-          {/* Anchored (a wide viewport, or a host without a sheet): the sheet's footer ends the same surface. */}
-          {sheet?.footer == null ? null : <View style={anchoredSheetFooterStyle}>{sheet.footer}</View>}
-        </FloatingScrollSurface>
+        {/* Anchored (a wide viewport, or a host without a sheet): the sheet's footer is pinned at the surface's end
+            under the scrolling content, as the phone sheet pins it (D11, Plugin platform ruling 11-26). */}
+        <PopoverTriggerShortcutContext.Provider value={null}>
+          <FloatingScrollSurface maxHeight={controls.maxHeight} menu={isMenuPresentation}
+            {...(sheet?.footer == null ? {} : { footer: sheet.footer })}>
+            {renderedChildren}
+          </FloatingScrollSurface>
+        </PopoverTriggerShortcutContext.Provider>
       </OverlayFieldTriggerContext.Provider>
     );
     return isMenuPresentation
@@ -277,11 +345,16 @@ function PopoverPresentation({
           {contentBody}
         </View>
       );
-  }, [children, contentAccessibilityLabel, floatingRole, isMenuPresentation, renderContent, sheet]);
+  }, [children, contentAccessibilityLabel, isMenuPresentation, renderContent, sheet]);
 
+  // Words (or an identity block) with a caret read as text: they start on their column's edge, never centred across
+  // the column the way a bare control would be. Where the column aligns its content (an end-aligned header) it hugs.
+  const textDisclosure = triggerDisclosure && !iconOnly && !buttonFace && !fieldTrigger && !statusTrigger;
   return (
-    <View ref={anchorRef} collapsable={false}>
-      <HappierPressable
+    // A segment gives way inside the composed control that holds it (a token's value), so its words truncate there.
+    <View ref={anchorRef} collapsable={false} style={segmentTrigger ? segmentAnchorStyle : undefined}>
+      {triggerHidden ? null : <HappierPressable
+        themeSurface={buttonFace ? { surface: 'button', part: 'root' } : undefined}
         controlRef={(node) => {
           if (requestedFocusReturnRef === undefined) ownedFocusReturnRef.current = node as View | null;
         }}
@@ -292,12 +365,23 @@ function PopoverPresentation({
         selected={open}
         expanded={open}
         hasPopup={isMenuPresentation ? 'menu' : hasContent ? 'dialog' : undefined}
+        keyboardShortcuts={triggerShortcut ?? undefined}
+        overlay={triggerShortcut === null || renderTriggerTooltip === undefined ? undefined : (state) =>
+          open || state.pressed || (!state.hovered && !state.focused) ? null : renderTriggerTooltip({
+            anchorRef, label: triggerAccessibilityLabel ?? trigger, shortcut: triggerShortcut,
+            activationKey: `${state.hovered}:${state.focused}`,
+            hovered: state.hovered, focused: state.focused,
+          })}
         accessibilityLabel={triggerAccessibilityLabel}
         accessibilityRole="button"
         tabIndex={triggerTabIndex}
         testID={testID}
-        style={(state) => buttonFace ? buttonFace.style(state) : ({
-          alignItems: 'center',
+        style={(state) => buttonFace ? buttonFace.style(state) : segmentTrigger ? ({
+          ...segmentTriggerStyle,
+          backgroundColor: state.hovered || state.pressed || open ? theme.colors.control : 'transparent',
+          ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus, placement: 'inset' }),
+        }) : ({
+          alignItems: textDisclosure ? 'flex-start' : 'center',
           justifyContent: 'center',
           // Like Happier's page field trigger: it hugs its choice beside a label, and under a label
           // on a narrow row it takes the row's width up to the field box's own maximum.
@@ -305,18 +389,27 @@ function PopoverPresentation({
           ...(fieldTrigger ? { alignSelf: 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
           ...(!fieldTrigger && iconOnly ? iconChrome(state).frame : {}),
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
-          ...happierPressTransitionStyle(state.pressed, ['opacity']),
+          ...happierInteractionTransitionStyle(state, ['opacity']),
         })}
       >
-        {fieldTrigger ? (state) => {
+        {segmentTrigger ? (
+          <>
+            {triggerIcon === undefined ? null : <Icon name={triggerIcon} size="small" tone={triggerTextTone} />}
+            {triggerContent ?? <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1} style={statusWordsStyle}>
+              {trigger}
+            </HappierText>}
+          </>
+        ) : fieldTrigger ? (state) => {
           // The field box shows the choice; the row title names the field.
           const label = resolveHappierFieldBoxLabel({
             value: fieldTrigger.value,
             placeholder: fieldTrigger.placeholder,
             colors: { valueColor: theme.colors.text, placeholderColor: palette.placeholder },
+            ...(fieldValueFace === undefined ? {} : { face: fieldValueFace }),
           });
           return (
             <HappierFieldBoxTrigger
+              boxRef={fieldBoxRef}
               span="column"
               colors={{
                 borderColor: palette.controlBorder,
@@ -324,7 +417,13 @@ function PopoverPresentation({
                 backgroundColor: palette.fieldBackground,
                 edge: settleHappierRaisedEdge(palette.controlEdge, { focused: state.focused }),
               }}
-              trailing={<HappierFieldBoxChevron open={open} color={theme.colors.secondaryText} />}
+              leading={fieldTrigger.leading}
+              trailing={<>
+                {fieldTrigger.fact ? (
+                  <HappierFieldBoxFact fact={fieldTrigger.fact} theme={theme} {...(testID === undefined ? {} : { testID: `${testID}.fact` })} />
+                ) : null}
+                <HappierFieldBoxChevron open={open} color={theme.colors.secondaryText} />
+              </>}
             >
               <HappierText accessible={false} numberOfLines={1} style={label.style}>{label.text}</HappierText>
             </HappierFieldBoxTrigger>
@@ -343,7 +442,9 @@ function PopoverPresentation({
           <View style={iconChrome(state).surface}>
             {triggerTaskStatus !== undefined
               ? <TaskStatusGlyph category={triggerTaskStatus} />
-              : triggerIcon === undefined ? null : <Icon name={triggerIcon} size="medium" tone="neutral" />}
+              : triggerIcon === undefined ? null : rowControl !== null
+                ? <PluginUiIconGlyph name={triggerIcon} size={rowControl.glyphPx} tone={triggerTextTone} />
+                : <Icon name={triggerIcon} size={triggerSize === 'small' ? 'small' : 'medium'} tone={triggerTextTone} />}
             {well && triggerCount !== undefined && triggerCount > 0 ? (
               <HappierBadge
                 shape="capsule"
@@ -381,33 +482,40 @@ function PopoverPresentation({
         }) : buttonFace ? (state) => buttonFace.renderContent(state, {
           // The glyph in the button's own ink, at a Button's leading-icon size.
           ...(triggerTaskStatus !== undefined ? { icon: <TaskStatusGlyph category={triggerTaskStatus} /> }
+            : triggerMark !== undefined ? { icon: triggerMark }
             : triggerIcon === undefined ? {} : {
               icon: <PluginUiIconGlyph name={triggerIcon} size={resolveHappierIconSize('small')} color={buttonFace.foreground} />,
             }),
-          children: trigger,
+          children: triggerContent ?? trigger,
         }) : triggerDisclosure && !iconOnly ? (
           <View style={disclosureTriggerStyle}>
-            <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1}>
-              {trigger}
-            </HappierText>
+            {/* Composed content (an identity block) keeps the disclosure caret beside it, as plain words do. */}
+            {triggerContent ?? (
+              <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1}>
+                {trigger}
+              </HappierText>
+            )}
             <HappierFieldBoxChevron open={open} color={theme.colors.secondaryText} />
           </View>
-        ) : (
+        ) : triggerContent !== undefined ? triggerContent : (
           <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1}>
             {trigger}
           </HappierText>
         )}
-      </HappierPressable>
+      </HappierPressable>}
       {host && open
         ? host.renderPopover({
             open,
-            anchorRef: anchorRef as React.RefObject<unknown>,
+            anchorRef: (fieldTrigger ? fieldBoxRef : anchorRef) as React.RefObject<unknown>,
             ...(followScrollRef ? { followScrollRef } : {}),
             focusReturnRef,
             initialFocusRef,
             placement: placement ?? 'auto',
             presentation,
-            width: fieldTrigger ? 'anchor' : 'content',
+            ...(menu === undefined ? {} : { menu }),
+            // A field states its menu's width from the rows it owns (plain choices keep the box's width); other menus
+            // open at their content's width.
+            width: fieldTrigger?.menuWidth ?? 'content',
             autoFocusOnOpen: shouldAutoFocusOnOpen,
             ...(sheet === undefined ? {} : { sheet }),
             onRequestClose: () => onOpenChange(false),
@@ -423,14 +531,29 @@ export function Popover(props: PopoverProps): ReactElement {
 }
 
 type MenuItemBase = Readonly<{
+  /** Executed by the host menu on selection; no raw onSelect execution fallback. */
+  action?: PluginUiActionBinding<string>;
   id: string;
   label: string;
   /** A consequential operation uses the theme's danger tone. */
   destructive?: boolean;
   /** Identity glyph owned by the existing public icon catalog. */
   icon?: IconName;
+  /** A task status's own glyph (`TaskStatusGlyph`) in place of `icon`: a status menu names each state by its mark. */
+  taskStatus?: TaskStatusCategory;
+  /** A colour this item names (a label colour menu), drawn as its swatch in place of `icon`. */
+  swatch?: HappierMarkColor;
+  /** The person this item names, drawn as their `Avatar` in place of `icon`. The label stays its accessible name. */
+  person?: string;
   /** Supporting identity or consequence, kept separate from the action label. */
   subtitle?: string;
+  /** A short quiet fact at the row's end (a designation such as "#877"), part of the row's accessible name. */
+  meta?: string;
+  /**
+   * What choosing this row costs ("Free", "+$4/mo"), at the row's end in the label role and ink, level with the label.
+   * Part of the row's accessible name; a row shows a price or a `meta` fact, not both.
+   */
+  price?: string;
   disabled?: boolean;
 }>;
 
@@ -439,20 +562,40 @@ export type MenuItem = MenuItemBase & (
       kind?: 'action';
       checked?: never;
       radioGroupId?: never;
+      /** Nested choices use the host's shared submenu: hover/Right on desktop, an in-sheet push on phones. */
+      submenu?: MenuSubmenu;
     }>
   | Readonly<{
       kind: 'checkbox';
       /** Checkbox rows always publish an explicit checked state. */
       checked: boolean;
       radioGroupId?: never;
+      submenu?: never;
     }>
   | Readonly<{
       kind: 'radio';
       radioGroupId: string;
       /** Radio checks derive only from MenuProps.radioGroups. */
       checked?: never;
+      submenu?: never;
     }>
 );
+
+/**
+ * A row's nested menu. `search` gives it its own field ("Status…"); `emptyLabel` says what an empty list means
+ * ("No labels yet"); `onOpen` is the intent signal that it is being presented (load what its rows need, keep the
+ * last-known rows meanwhile). `content` draws a form in the submenu's surface instead of rows (an absolute date).
+ */
+export type MenuSubmenu = Readonly<{
+  items: readonly MenuItem[];
+  /** Ordinary leaf choices read when this submenu is active. Selection uses the menu's onSelect. */
+  readChoices?: () => readonly (MenuItem & Readonly<{ action?: never; submenu?: never; radioGroupId?: never }>)[];
+  title?: string;
+  search?: Readonly<{ placeholder: string }>;
+  emptyLabel?: string;
+  onOpen?: () => void;
+  content?: (controls: Readonly<{ close: () => void; maxHeight: number }>) => ReactNode;
+}>;
 
 /** The one controlled selected id for a public radio-menu group. */
 export type MenuRadioGroup = Readonly<{
@@ -465,6 +608,11 @@ export type MenuRadioGroup = Readonly<{
 export type MenuGroup = Readonly<{
   id: string;
   accessibilityLabel: string;
+  /**
+   * Draw this group's name as its heading (true) or keep it unheaded (false), whatever the menu's `showGroupLabels`
+   * says: a chooser heads its first section ("One of your machines") and lets a single named choice stand alone.
+   */
+  showLabel?: boolean;
   items: readonly MenuItem[];
 }>;
 
@@ -515,7 +663,12 @@ export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuCo
   radioGroups?: readonly MenuRadioGroup[];
   /** Draws each named group's heading above its rows (a Filters menu of labelled checkbox groups). */
   showGroupLabels?: boolean;
-  onSelect(id: string): void;
+  /**
+   * A controlled query that finds rows by label and supporting text; absent menus have no search field. `when: 'long'`
+   * shows the field only once the menu's rows no longer fit at a glance (the shared add-menu threshold).
+   */
+  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long'; placeholder?: string }>;
+  onSelect(id: string, selection?: Pick<PluginUiPopoverContentControls, 'anchorRef'>): void;
 }>;
 
 type MenuPresentationKind = 'menu' | 'dropdown' | 'context';
@@ -528,7 +681,10 @@ type MenuRowsProps = Readonly<{
   open: boolean;
   triggerAccessibilityLabel: string;
   controls: PluginUiPopoverContentControls;
+  getPreparationSignal?(): AbortSignal;
   initialFocusRef: MutableRefObject<View | null>;
+  search?: MenuProps['search'];
+  testID?: string;
   /** Chooser sections have visible headings as well as their semantic group names. */
   showGroupLabels?: boolean;
   /**
@@ -546,20 +702,37 @@ function MenuRows({
   open,
   triggerAccessibilityLabel,
   controls,
+  getPreparationSignal,
   initialFocusRef,
+  search,
+  testID,
   showGroupLabels = false,
   restingHighlight = true,
 }: MenuRowsProps): ReactElement {
   const theme = usePluginTheme();
-  const content = useMemo(
+  const translate = usePluginTranslation();
+  const sourceContent = useMemo(
     () => resolveHappierMenuContent({ items: ungroupedItems, groups }),
     [groups, ungroupedItems],
   );
-  const { items } = content;
   const resolvedRadioGroups = useMemo(
-    () => resolveHappierMenuRadioGroups({ items, radioGroups }),
-    [items, radioGroups],
+    () => resolveHappierMenuRadioGroups({ items: sourceContent.items, radioGroups }),
+    [sourceContent.items, radioGroups],
   );
+  const query = search?.value;
+  const content = useMemo(() => {
+    if (query === undefined || query.trim() === '') return sourceContent;
+    const matches = (item: MenuItem) => matchesHappierMenuQuery({
+      label: item.label,
+      ...(item.subtitle === undefined ? {} : { description: item.subtitle }),
+      query,
+    });
+    return resolveHappierMenuContent({
+      items: ungroupedItems.filter(matches),
+      groups: groups.map(group => ({ ...group, items: group.items.filter(matches) })).filter(group => group.items.length > 0),
+    });
+  }, [groups, query, sourceContent, ungroupedItems]);
+  const { items } = content;
   const ungroupedRenderEntries = useMemo(
     () => createMenuRenderEntries(content.ungroupedEntries, resolvedRadioGroups),
     [content.ungroupedEntries, resolvedRadioGroups],
@@ -592,20 +765,28 @@ function MenuRows({
     getItemLabel,
     onKeyboardSelectionChange: focusItem,
   });
-  const onItemKey = useCallback((key: string, currentIndex: number) => {
-    return handleKeyPress(key, (item) => {
+  const selectItem = useCallback((item: MenuItem) => {
+    if (item.action) {
+      const commit = controls.commitActionBinding;
+      if (commit === undefined) return;
+      const signal = getPreparationSignal?.();
+      void commit(item.action, item.id, signal === undefined ? undefined : { signal });
+    } else {
       onSelect(item.id);
-      // Toggling a checkbox row is one of several choices, so the menu stays
-      // open for the next; an action or a radio choice completes the menu.
-      if (item.kind !== 'checkbox') controls.requestClose('selection');
-    }, currentIndex);
-  }, [controls, handleKeyPress, onSelect]);
+    }
+    // Toggling a checkbox row is one of several choices, so the menu stays
+    // open for the next; an action or a radio choice completes the menu.
+    if (item.kind !== 'checkbox') controls.requestClose('selection');
+  }, [controls, getPreparationSignal, onSelect]);
+  const onItemKey = useCallback((key: string, currentIndex: number) => {
+    return handleKeyPress(key, selectItem, currentIndex);
+  }, [handleKeyPress, selectItem]);
   const activeItemId = items[selectedIndex]?.id;
   const registerItemRef = useCallback((id: string, node: View | null) => {
     if (node) itemRefs.current.set(id, node);
     else itemRefs.current.delete(id);
-    if (id === activeItemId) initialFocusRef.current = node;
-  }, [activeItemId, initialFocusRef]);
+    if (search === undefined && id === activeItemId) initialFocusRef.current = node;
+  }, [activeItemId, initialFocusRef, search]);
   // The one menu row type (`HAPPIER_MENU_ROW_TEXT`), in the host's face, as core's own menus draw it.
   const typography = useOptionalHappierUiTypography();
   const labelTextStyle = useMemo(() => resolveHappierTextStepStyle(HAPPIER_MENU_ROW_TEXT.label, typography), [typography]);
@@ -621,6 +802,7 @@ function MenuRows({
     return (
       <HappierPressable
         key={item.id}
+        themeSurface={{ surface: 'menu', part: 'row' }}
         controlRef={(node) => registerItemRef(item.id, node as View | null)}
         accessibilityRole={item.kind === 'checkbox'
           ? 'checkbox'
@@ -632,10 +814,10 @@ function MenuRows({
           : item.kind === 'radio'
             ? 'menuitemradio'
             : undefined}
-        accessibilityLabel={item.subtitle ? `${item.label} · ${item.subtitle}` : item.label}
+        accessibilityLabel={item.action?.accessibilityLabel ?? [item.label, item.subtitle, item.price ?? item.meta].filter(Boolean).join(' · ')}
         checked={checked}
         highlighted={restingHighlight && index === selectedIndex}
-        disabled={item.disabled}
+        disabled={item.disabled || (item.action !== undefined && controls.commitActionBinding === undefined)}
         tabIndex={!item.disabled && index === selectedIndex ? 0 : -1}
         onKeyDown={(key) => onItemKey(key, index)}
         // Rows touch their neighbours and span the clipping menu surface: the row is its own hit area.
@@ -643,14 +825,13 @@ function MenuRows({
         onPress={() => {
           if (item.disabled) return;
           setSelectedIndex(index);
-          onSelect(item.id);
-          if (item.kind !== 'checkbox') controls.requestClose('selection');
+          selectItem(item);
         }}
         style={(state) => ({
           minHeight: HAPPIER_MENU_ROW_METRICS.minHeightPx,
           paddingVertical: HAPPIER_MENU_ROW_METRICS.paddingVerticalPx,
-          paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
-          borderRadius: HAPPIER_MENU_ROW_METRICS.radiusPx,
+          // The menu's edge-to-edge highlight, words on the menu's text edge.
+          ...HAPPIER_MENU_ROW_SHAPE,
           borderWidth: 0,
           borderColor: 'transparent',
           // Inset: menu rows span the floating surface, whose scroll area clips anything outside it.
@@ -663,11 +844,24 @@ function MenuRows({
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle : 1,
         })}
       >
-        {item.icon ? <Icon name={item.icon} size="small" tone={item.destructive ? 'danger' : 'secondary'} /> : null}
+        {item.taskStatus !== undefined ? <TaskStatusGlyph category={item.taskStatus} />
+          : item.person !== undefined ? (
+            <View aria-hidden importantForAccessibility="no-hide-descendants">
+              <Avatar name={item.person} size="small" testID="menu-item-face" />
+            </View>
+          )
+          : item.swatch !== undefined ? (
+            <View style={{ width: resolveHappierIconSize('small'), alignItems: 'center' }}>
+              <HappierStatusDot color={resolveHappierMarkColor(theme, item.swatch)} />
+            </View>
+          )
+          : item.icon ? <Icon name={item.icon} size="small" tone={item.destructive ? 'danger' : 'secondary'} /> : null}
         <View style={{ flex: 1, flexShrink: 1 }}>
           <HappierText tone={item.destructive ? 'danger' : 'neutral'} style={labelTextStyle}>{item.label}</HappierText>
           {item.subtitle ? <HappierText tone="secondary" style={subtitleTextStyle}>{item.subtitle}</HappierText> : null}
         </View>
+        {item.price ? <HappierText variant="label" tone="neutral" numberOfLines={1}>{item.price}</HappierText>
+          : item.meta ? <HappierText tone="secondary" style={subtitleTextStyle} numberOfLines={1}>{item.meta}</HappierText> : null}
         {/* The checked state is drawn, not only announced. */}
         {checked === true ? <Icon name="check" size="small" tone="accent" /> : null}
       </HappierPressable>
@@ -686,21 +880,29 @@ function MenuRows({
     )
     : renderItem(entry.entry));
 
-  return (
+  const menu = (
     <View
       role="menu"
       accessibilityRole="menu"
       accessibilityLabel={triggerAccessibilityLabel}
     >
+      {search !== undefined && items.length === 0 ? (
+        <HappierText tone="secondary" style={menuTextEdgeStyle}>{translate('happier.plugin-ui.select.noMatches', 'No matches')}</HappierText>
+      ) : null}
       {renderEntries(ungroupedRenderEntries)}
-      {content.groups.map((group) => (
+      {content.groups.map((group, index) => (
         <View
           key={`menu-group:${group.id}`}
           role="group"
           accessibilityLabel={group.accessibilityLabel}
           aria-label={group.accessibilityLabel}
         >
-          {showGroupLabels ? (
+          {/* A section after other rows is parted from them edge to edge, so its rows never read as more of the ones
+              above (R16-D6: "Fix this deploy" under "Edit action…" read as a fourth Investigate choice). */}
+          {index > 0 || ungroupedRenderEntries.length > 0 ? (
+            <HappierDivider color={theme.colors.divider} style={menuSectionDividerStyle} />
+          ) : null}
+          {(group.showLabel ?? showGroupLabels) ? (
             <HappierText variant="micro" tone="secondary" style={groupLabelStyle}>{group.accessibilityLabel}</HappierText>
           ) : null}
           {renderEntries(createMenuRenderEntries(group.entries, resolvedRadioGroups))}
@@ -708,20 +910,62 @@ function MenuRows({
       ))}
     </View>
   );
+  if (search === undefined) return menu;
+  const searchLabel = search.placeholder ?? translate('happier.plugin-ui.select.search', 'Search');
+  return (
+    <HappierStack gap={theme.spacing.small}>
+      <View style={menuTextEdgeStyle}><HappierTextField
+        label={searchLabel}
+        placeholder={searchLabel}
+        value={search.value}
+        onChangeText={search.onValueChange}
+        appearance="search"
+        autoCapitalize="none"
+        autoCorrect={false}
+        theme={theme}
+        controlRef={(node) => { initialFocusRef.current = node as View | null; }}
+        onEscape={() => { controls.requestClose('escape'); return true; }}
+        {...(testID === undefined ? {} : { testID: `${testID}.search` })}
+      /></View>
+      {menu}
+    </HappierStack>
+  );
 }
+
+/** A phone bottom sheet's title (said in a band unless `header` is `none`) and its pinned footer. */
+export type PopoverSheet = Readonly<{ title: string; footer?: ReactNode; header?: 'none' }>;
 
 type MenuSheetProps = Readonly<{
   /** The phone sheet's title and its pinned footer; choices then apply in place and never close it. */
-  sheet?: Readonly<{ title: string; footer?: ReactNode }>;
+  sheet?: PopoverSheet;
   /** How many choices are in force, drawn on a `well` trigger. */
   triggerCount?: number;
 }>;
 
+
+/** A menu's rows with each Action binding settling through the menu's commit (read at settle time). */
+function bindMenuActionItems(
+  items: readonly MenuItem[],
+  commit: Readonly<{ current: (apply: () => unknown) => Promise<boolean> }>,
+): MenuItem[] {
+  return items.map((item): MenuItem => {
+    const binding = item.action;
+    const bound: MenuItem = binding ? { ...item, action: { ...binding,
+      onSettled: execution => commit.current(async () => await binding.onSettled(execution) ?? execution),
+    } } : item;
+    if (bound.submenu) return { ...bound, submenu: { ...bound.submenu, items: bindMenuActionItems(bound.submenu.items, commit) } };
+    return bound;
+  });
+}
+
+const EMPTY_MENU_INPUTS = [] as const;
+
 function MenuPresentation({
-  items: ungroupedItems = [],
-  groups = [],
-  radioGroups = [],
+  items: ungroupedItems = EMPTY_MENU_INPUTS,
+  groups = EMPTY_MENU_INPUTS,
+  radioGroups = EMPTY_MENU_INPUTS,
   showGroupLabels = false,
+  search: requestedSearch,
   onSelect,
   onOpenChange,
   kind,
@@ -729,29 +973,54 @@ function MenuPresentation({
   triggerCount,
   ...popover
 }: MenuProps & MenuSheetProps & Readonly<{ kind: MenuPresentationKind }>): ReactElement {
+  const write = usePropertyCommit();
+  const preparationLifetime = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => {
+    preparationLifetime.current?.abort();
+    preparationLifetime.current = null;
+  }, []);
+  const getPreparationSignal = useCallback(() => {
+    preparationLifetime.current ??= new AbortController();
+    return preparationLifetime.current.signal;
+  }, []);
+  // Rows bound to an Action settle through this menu's one commit. The binding reads the latest commit, so unchanged
+  // rows keep their bound copies across renders (a search keystroke re-describes nothing; round-6 re-hunt P3 #4).
+  const commitRef = useRef(write.commit);
+  commitRef.current = write.commit;
+  const boundItems = useMemo(() => bindMenuActionItems(ungroupedItems, commitRef), [ungroupedItems]);
+  const boundGroups = useMemo(() => groups.map(group => ({ ...group, items: bindMenuActionItems(group.items, commitRef) })), [groups]);
   const initialFocusRef = useRef<View | null>(null);
   const placement = kind === 'dropdown' && popover.placement === undefined
     ? 'bottom'
     : popover.placement;
   const triggerMode: OverlayTriggerMode = kind === 'context' ? 'context' : 'toggle';
+  const rowCount = ungroupedItems.length + groups.reduce((count, group) => count + group.items.length, 0);
+  const search = requestedSearch?.when === 'long' && rowCount <= COLLECTION_ADD_MENU_SEARCH_THRESHOLD ? undefined : requestedSearch;
 
   return (
-    <PopoverPresentation
+    <><PopoverPresentation
       {...popover}
       placement={placement}
       onOpenChange={onOpenChange}
       autoFocusOnOpen
       triggerMode={triggerMode}
+      // One menu owner: a host draws every menu (its material, rows, search, keyboard and phone panel) from these
+      // semantic rows. The package's own rows below are only for a host without a menu.
+      menu={{ items: boundItems, groups: boundGroups, radioGroups, showGroupLabels, search, onSelect,
+        accessibilityLabel: popover.triggerAccessibilityLabel, keepOpen: sheet !== undefined, getPreparationSignal }}
       presentation={kind}
       initialFocusRef={initialFocusRef}
       {...(sheet === undefined ? {} : { sheet })}
       {...(triggerCount === undefined ? {} : { triggerCount })}
       renderContent={(controls) => (
         <MenuRows
-          ungroupedItems={ungroupedItems}
-          groups={groups}
+          ungroupedItems={boundItems}
+          getPreparationSignal={getPreparationSignal}
+          groups={boundGroups}
           radioGroups={radioGroups}
-          onSelect={onSelect}
+          {...(search === undefined ? {} : { search })}
+          {...(popover.testID === undefined ? {} : { testID: popover.testID })}
+          onSelect={id => onSelect(id, { anchorRef: controls.anchorRef })}
           open={popover.open}
           triggerAccessibilityLabel={popover.triggerAccessibilityLabel}
           // A sheet of choices applies each one where it is touched: only Escape (or its own footer) closes it.
@@ -766,24 +1035,39 @@ function MenuPresentation({
           restingHighlight={controls.presentation !== 'sheet'}
         />
       )}
-    />
+    />{write.notice}</>
   );
 }
 
 const FLOATING_SURFACE_INSET = SURFACE_PADDING_BY_SIZE.small;
-/** In the host's phone sheet, menu rows put their words on the sheet title's edge, the highlight inset from the sheet's. */
-const sheetRowsInsetStyle = {
-  paddingHorizontal: SURFACE_PADDING_BY_SIZE.medium.horizontal - HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
-} as const;
-/** An anchored sheet's footer sits on the menu rows' own edge, a row's rhythm below them. */
+/** In the host's phone sheet, menu rows take the menu's own inset highlight like every menu. */
+const sheetRowsInsetStyle = {} as const;
+/** Other content keeps the anchored popover's content edge in the phone sheet, so its words line up with the title. */
+const sheetContentInsetStyle = { paddingHorizontal: FLOATING_SURFACE_INSET.horizontal } as const;
+/**
+ * An anchored sheet's footer, pinned under the scroller: a row's rhythm above it, on the content's own edge (a
+ * menu's rows run edge to edge, other content stands on the floating inset), and the surface's inset below it.
+ */
 const anchoredSheetFooterStyle = {
   flexDirection: 'row',
   justifyContent: 'flex-end',
   alignItems: 'center',
   gap: 8,
-  paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
+  flexShrink: 0,
   paddingTop: HAPPIER_MENU_ROW_METRICS.paddingVerticalPx,
 } as const;
+const anchoredMenuFooterStyle = {
+  ...anchoredSheetFooterStyle,
+  paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
+  paddingBottom: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
+} as const;
+const anchoredContentFooterStyle = {
+  ...anchoredSheetFooterStyle,
+  paddingHorizontal: FLOATING_SURFACE_INSET.horizontal + HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
+  paddingBottom: FLOATING_SURFACE_INSET.vertical,
+} as const;
+/** With a pinned footer the scroller takes what the footer leaves of the height cap. */
+const pinnedScrollStyle = { flexShrink: 1, minHeight: 0 } as const;
 /** A count rides the round trigger's upper corner, clear of the glyph. */
 const TRIGGER_COUNT_PADDING_X = 5;
 const triggerCountStyle = {
@@ -798,13 +1082,19 @@ const FLOATING_SURFACE_SCROLL_INSET = Object.freeze({
   paddingHorizontal: FLOATING_SURFACE_INSET.horizontal,
   paddingVertical: FLOATING_SURFACE_INSET.vertical,
 });
+/** A menu keeps its breathing room top and bottom; its rows run edge to edge at the sides (HAPPIER_MENU_ROW_SHAPE). */
+const FLOATING_MENU_SCROLL_INSET = Object.freeze({
+  paddingVertical: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
+});
+/** Words that are not a row (a search field, "No matches") stand on the rows' text edge. */
+const menuTextEdgeStyle = { paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx } as const;
 
 /**
  * A floating layer's one surface: the rimmed Surface keeps its whole edge at the height cap and the
  * content scrolls inside it, so a long menu never ends in a flat cut. Floating content stands outside
  * the page column, so the page's sheet edge does not inset it either.
  */
-function FloatingScrollSurface(props: Readonly<{ maxHeight: number; floatingRole?: HappierFloatingRole; children: ReactNode }>): ReactElement {
+function FloatingScrollSurface(props: Readonly<{ maxHeight: number; menu?: boolean; children: ReactNode; footer?: ReactNode }>): ReactElement {
   // The Surface's 1px border on each side sits outside the scroller.
   const scrollMaxHeight = Math.max(0, props.maxHeight - 2);
   const theme = usePluginTheme();
@@ -813,13 +1103,73 @@ function FloatingScrollSurface(props: Readonly<{ maxHeight: number; floatingRole
   return (
     <HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider value={null}>
       <View style={[{ borderRadius: theme.radii.panel }, lift ?? null]}>
-        <Surface padding="none" materialRole="floating" floatingRole={props.floatingRole}>
-          <HappierScrollArea style={{ maxHeight: scrollMaxHeight }} contentContainerStyle={FLOATING_SURFACE_SCROLL_INSET}>
-            <HappierStack gap={4}>{props.children}</HappierStack>
-          </HappierScrollArea>
+        <Surface padding="none" materialRole="floating" themeSurface={props.menu ? { surface: 'menu', part: 'root' } : undefined}>
+          {props.footer == null ? (
+            <HappierScrollArea style={{ maxHeight: scrollMaxHeight }} contentContainerStyle={props.menu ? FLOATING_MENU_SCROLL_INSET : FLOATING_SURFACE_SCROLL_INSET}>
+              <HappierFloatingSurfaceContext.Provider value>
+                <HappierStack gap={4}>{props.children}</HappierStack>
+              </HappierFloatingSurfaceContext.Provider>
+            </HappierScrollArea>
+          ) : (
+            <View style={{ maxHeight: scrollMaxHeight }}>
+              <PinnedFooterScroller menu={props.menu === true}>{props.children}</PinnedFooterScroller>
+              <HappierFloatingSurfaceContext.Provider value>
+                <View style={props.menu ? anchoredMenuFooterStyle : anchoredContentFooterStyle}>{props.footer}</View>
+              </HappierFloatingSurfaceContext.Provider>
+            </View>
+          )}
         </Surface>
       </View>
     </HAPPIER_PAGE_CHROME_CONTEXT_INTERNAL.Provider>
+  );
+}
+
+/** One figure of a platform scroll event (React Native and React Native Web both report these). */
+function scrollEventMetric(event: unknown, key: 'contentOffset' | 'contentSize' | 'layoutMeasurement', axis: 'y' | 'height'): number | null {
+  const group = typeof event === 'object' && event !== null ? (event as Readonly<Record<string, unknown>>)[key] : undefined;
+  const value = typeof group === 'object' && group !== null ? (group as Readonly<Record<string, unknown>>)[axis] : undefined;
+  return typeof value === 'number' ? value : null;
+}
+
+/**
+ * The scroller above a pinned footer: while content continues below it, its bottom edge fades into the footer through
+ * the shared scroll-edge mask; at the end it stands whole. Only the "more below" fact is state, so scrolling within
+ * the content re-renders nothing.
+ */
+function PinnedFooterScroller(props: Readonly<{ menu: boolean; children: ReactNode }>): ReactElement {
+  const measure = useRef({ offset: 0, viewport: 0, content: 0 });
+  const [moreBelow, setMoreBelow] = useState(false);
+  const settle = () => {
+    const { offset, viewport, content } = measure.current;
+    setMoreBelow(viewport > 0 && offset + viewport < content - 1);
+  };
+  const onScroll = (event: HappierScrollEvent) => {
+    const offset = scrollEventMetric(event.nativeEvent, 'contentOffset', 'y');
+    const content = scrollEventMetric(event.nativeEvent, 'contentSize', 'height');
+    const viewport = scrollEventMetric(event.nativeEvent, 'layoutMeasurement', 'height');
+    measure.current = {
+      offset: offset ?? measure.current.offset,
+      content: content ?? measure.current.content,
+      viewport: viewport ?? measure.current.viewport,
+    };
+    settle();
+  };
+  const mask = resolveVerticalScrollEdgeMaskStyle({ top: false, bottom: moreBelow, left: false, right: false });
+  return (
+    <HappierScrollArea style={mask ? [pinnedScrollStyle, mask] : pinnedScrollStyle} scrollEventThrottle={16} onScroll={onScroll}
+      onLayout={(event: HappierLayoutChangeEvent) => { measure.current.viewport = event.nativeEvent.layout.height; settle(); }}
+      contentContainerStyle={props.menu ? FLOATING_MENU_SCROLL_INSET : FLOATING_SURFACE_SCROLL_INSET}>
+      {/* The scroll range is the content plus the scroller's own inset above and below it. */}
+      <View onLayout={(event: HappierLayoutChangeEvent) => {
+        measure.current.content = event.nativeEvent.layout.height
+          + 2 * (props.menu ? HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx : FLOATING_SURFACE_INSET.vertical);
+        settle();
+      }}>
+        <HappierFloatingSurfaceContext.Provider value>
+          <HappierStack gap={4}>{props.children}</HappierStack>
+        </HappierFloatingSurfaceContext.Provider>
+      </View>
+    </HappierScrollArea>
   );
 }
 
@@ -880,20 +1230,47 @@ export function Menu(props: MenuProps): ReactElement {
   return <MenuPresentation {...props} kind="menu" />;
 }
 
-export type SheetMenuProps = MenuProps & Readonly<{
+/** What a sheet's own content is told: how to close it, the height it has, and whether it is the phone sheet. */
+export type SheetMenuContentControls = Readonly<{ close: () => void; maxHeight: number; sheet: boolean }>;
+
+type SheetMenuShared = Readonly<{
   /** The phone sheet's title and the controls pinned under its rows (a quiet Clear, one primary that closes). */
-  sheet: Readonly<{ title: string; footer?: ReactNode }>;
+  sheet: PopoverSheet;
   /** How many choices are in force, drawn as a count on a `well` trigger. */
   triggerCount?: number;
 }>;
 
+export type SheetMenuProps =
+  | (MenuProps & SheetMenuShared & Readonly<{ content?: never }>)
+  | (Omit<PopoverProps, 'children' | 'floatingRole' | 'sheet'> & SheetMenuShared & Readonly<{
+      /**
+       * The content slot: a form drawn in place of menu rows (`CollectionToolbar`'s folded Filters opens a page's
+       * condition editor here). It applies its own edits and closes the sheet itself through `close`.
+       */
+      content: (controls: SheetMenuContentControls) => ReactNode;
+    }>);
+
 /**
- * A menu of several choices (checkbox and radio groups) that a phone presents as the host's bottom sheet —
- * titled, the rows applying as they are touched, the footer pinned under them — and a wider viewport anchors
- * like any menu, the footer ending its surface. `CollectionToolbar`'s folded Filters is one.
+ * A menu of several choices (checkbox and radio groups), or one form in its content slot, that a phone presents as
+ * the host's bottom sheet — titled, the rows applying as they are touched, the footer pinned under them — and a
+ * wider viewport anchors like any menu, the footer ending its surface. `CollectionToolbar`'s folded Filters is one.
  */
 export function SheetMenu(props: SheetMenuProps): ReactElement {
-  return <MenuPresentation {...props} kind="menu" />;
+  if (props.content === undefined) return <MenuPresentation {...props} kind="menu" />;
+  const { content, onOpenChange, ...popover } = props;
+  return (
+    <PopoverPresentation
+      {...popover}
+      onOpenChange={onOpenChange}
+      // Anchored (a wide viewport), a form hangs below its trigger, as a dropdown does, never over it.
+      placement={popover.placement ?? 'bottom'}
+      renderContent={(controls) => content({
+        close: () => onOpenChange(false),
+        maxHeight: controls.maxHeight,
+        sheet: controls.presentation === 'sheet',
+      })}
+    />
+  );
 }
 
 /** Dropdowns use the same selection owner but prefer a below-trigger presentation. */

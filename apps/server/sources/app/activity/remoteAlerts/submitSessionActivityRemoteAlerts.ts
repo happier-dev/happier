@@ -1,11 +1,11 @@
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertV2Schema, resolveActivityRemoteAlertEventForPersonalEventV2, type ActivityRemoteAlertCommittedMessageV2, type ActivityRemoteAlertEventV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
-import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema } from '@happier-dev/protocol/push/sessionChangedWake';
+import { SESSION_CHANGED_WAKE_TYPE, SessionChangedWakeV1Schema, type SessionChangedWakeV1 } from '@happier-dev/protocol/push/sessionChangedWake';
 import { resolveAccountRemoteAlertPolicyCurrentness, resolveRemoteAlertPolicyDecision } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
-import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId } from '@happier-dev/protocol/push/pushNotificationActions';
-import { shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
+import { resolveExpoNotificationSoundName, resolvePushNotificationAndroidChannelId, resolvePushNotificationAndroidChannelKind } from '@happier-dev/protocol/push/pushNotificationActions';
+import { resolveAttentionPushSoundId, shouldMuteMobileAlertsForComputerFocus } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import { resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { PersonalFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import type { FollowEventV1, ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { resolveFollowDeliveryV1, type FollowEventV1, type ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 import { listSessionPersonalEventRecipients } from "@/app/session/personal/eventEligibility";
 import { acceptAccountSessionFollowOnceDelivery } from '@/app/session/follow/accountFollowService';
@@ -15,7 +15,8 @@ import { hasExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/has
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { eventRouter } from '@/app/events/eventRouter';
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isSessionPersonalStalledOccurrenceCurrent } from '@/app/session/personal/publishPersonalEvent';
 import type { SessionFollowStalledOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { log } from "@/utils/logging/log";
@@ -106,6 +107,9 @@ export type SubmitSessionActivityRemoteAlertsParams = Readonly<{
     onceOccurrence?: PersonalFollowOnceOccurrenceV1;
     /** Terminal success supplements the existing ready producer only for an armed one-shot. */
     onceOnly?: boolean;
+    /** The canonical Session readiness owner admitted this committed Finished marker. */
+    settledFinished?: true;
+    finishedOccurrence?: NonNullable<SessionChangedWakeV1['finished']>['occurrence'];
     /** Request-owner projection, including continue mode and current handler. */
     followEvent?: FollowEventV1;
     /** Only the committed presence owner supplies this exact in-flight Turn/fence. */
@@ -161,18 +165,41 @@ export async function submitSessionActivityRemoteAlerts(
     const alertEvent = disposition.kind === 'alert' ? disposition.event.type === 'source_unavailable' && params.stalledOccurrence
         ? { ...disposition.event, stalledOccurrence: params.stalledOccurrence } : disposition.event : null;
 
-    const session = await db.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true, agentStateVersion: true } });
-    if (!session) return [];
-
     const acceptedOnceAccountIds = new Set(params.acceptedOnceAccountIds ?? []);
 
+    const readDevices = async (accountIds: readonly string[]) => {
+        const uniqueIds = [...new Set(accountIds)];
+        if (uniqueIds.length === 0) return [];
+        const rows = [];
+        for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await db.accountPushToken.findMany({
+                where: { accountId: { in: [...chunk] } },
+                select: { accountId: true, token: true, remoteAlerts: true },
+            }));
+        }
+        return rows;
+    };
+    // Without a one-shot Follow occurrence a recipient's only effect here is a
+    // push to its devices, so Accounts without one are not evaluated at all.
+    const narrowed: { devices?: Awaited<ReturnType<typeof readDevices>> } = {};
     const recipients = await listSessionPersonalEventRecipients({
         sessionId: params.sessionId,
         event: params.event,
         onceOccurrence: params.onceOccurrence,
         followEvent: params.followEvent,
+        settledFinished: params.settledFinished,
         targetAccountIds: [...new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds])],
-    });
+    }, alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
+        narrowCandidates: async accountIds => {
+            const devices = await readDevices(accountIds);
+            narrowed.devices = devices;
+            return [...new Set(devices.map(device => device.accountId))];
+        },
+    } : undefined);
+    // Every transcript line submits here; most reach nobody, so the Session is read only for recipients.
+    if (recipients.length === 0) return [];
+    const session = await db.session.findUnique({ where: { id: params.sessionId }, select: { accountId: true, agentStateVersion: true } });
+    if (!session) return [];
     const richOwnerSenderOwnsDelivery = alertEvent !== null && await resolveRichOwnerSenderResponsibility({
         sessionId: params.sessionId,
         sessionOwnerAccountId: session.accountId,
@@ -182,17 +209,21 @@ export async function submitSessionActivityRemoteAlerts(
     const excluded = new Set(params.excludeAccountIds ?? []);
     const followByAccountId = new Map<string, ResolveFollowDeliveryV1Params>();
     const candidates: string[] = [];
-    for (const recipient of recipients) {
+    const finishedRecipients = new Set<string>();
+    const finishedOccurrence = params.finishedOccurrence;
+    const eligible = recipients.filter(({ accountId }) => accountId !== params.sourceAccountId && !excluded.has(accountId));
+    // Each claim is Account-private and still acquires its own publication lock.
+    // The storage owner admits concurrent transactions within its pool capacity.
+    const claims = await Promise.all(eligible.flatMap(({ accountId, once }) => once && !acceptedOnceAccountIds.has(accountId)
+        ? [acceptAccountSessionFollowOnceDelivery({ accountId, sessionId: params.sessionId, ...once })
+            .then(accepted => [accountId, accepted] as const)]
+        : []));
+    const claimsByAccount = new Map(claims);
+    for (const recipient of eligible) {
         const accountId = recipient.accountId;
-        if (accountId === params.sourceAccountId || excluded.has(accountId)) continue;
         let follow = recipient.follow;
-        let acceptedOnce = acceptedOnceAccountIds.has(accountId);
-        if (recipient.once && !acceptedOnce) {
-            acceptedOnce = await acceptAccountSessionFollowOnceDelivery({
-                accountId, sessionId: params.sessionId, ...recipient.once,
-            });
-            if (!acceptedOnce && recipient.reason === 'follow_once') continue;
-        }
+        const acceptedOnce = acceptedOnceAccountIds.has(accountId) || claimsByAccount.get(accountId) === true;
+        if (recipient.once && !acceptedOnce && recipient.reason === 'follow_once') continue;
         if (acceptedOnce) {
             const event = params.followEvent ?? follow?.event ?? resolveSessionPersonalFollowEventV1(params.event);
             if (event) follow = { event, policies: [...(follow?.policies ?? []), { preset: 'everything' }] };
@@ -202,47 +233,74 @@ export async function submitSessionActivityRemoteAlerts(
                 && session.agentStateVersion !== params.onceOccurrence.agentStateVersion) continue;
         }
         if (params.onceOnly && !acceptedOnce) continue;
+        if (finishedOccurrence && follow && resolveFollowDeliveryV1(follow).person.push) {
+            finishedRecipients.add(accountId);
+        }
         // The rich sender owns only its supported ongoing topics. It does not
         // perform the Account-private one-shot CAS or deliver that override.
-        if (richOwnerSenderOwnsDelivery && accountId === session.accountId && !acceptedOnce) continue;
+        if (richOwnerSenderOwnsDelivery && accountId === session.accountId && !acceptedOnce
+            && follow?.settledSessionPerson !== 'offline_manager_pass_up') continue;
         if (follow) followByAccountId.set(accountId, { ...follow, event: params.followEvent ?? follow.event });
         candidates.push(accountId);
     }
+    if (finishedOccurrence) await Promise.all([...finishedRecipients].map(async accountId => {
+        try {
+            await eventRouter.emitEphemeral({
+                userId: accountId,
+                payload: { type: 'session-personal-event', sessionId: params.sessionId, event: 'ready',
+                    eventId: String(finishedOccurrence.messageSeq), occurrence: finishedOccurrence },
+                recipientFilter: { type: 'all-interested-in-session', sessionId: params.sessionId },
+            });
+        } catch (error) {
+            log({ module: 'activity-remote-alerts', level: 'warn' }, 'failed to publish settled Finished', error);
+        }
+    }));
     if (!alertEvent || candidates.length === 0) return [];
 
     const policyEvent = ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1[alertEvent.type];
     const now = params.now ?? new Date();
     const serverId = await getOrCreateServerIdentityId(process.env);
-    const accounts = await db.account.findMany({
-        where: { id: { in: candidates } },
-        select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
-    });
-    const tokens = await db.accountPushToken.findMany({
-        where: { accountId: { in: candidates } },
-        select: { accountId: true, token: true, remoteAlerts: true },
-    });
+    const accounts = [];
+    for (const chunk of portableQueryChunks({ values: [...new Set(candidates)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        accounts.push(...await db.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
+        }));
+    }
+    const candidateSet = new Set(candidates);
+    const tokens = narrowed.devices
+        ? narrowed.devices.filter(device => candidateSet.has(device.accountId))
+        : await readDevices(candidates);
 
     const deliveries: AccountPushDelivery[] = [];
     const alerted = new Set<string>();
     const alertedTokens = new Set<string>();
     const mutedTokens = new Set<string>();
-    for (const account of accounts) {
-        // An absent or stale projection means the recipient's current policy is
-        // unknown here, so this leg stays unavailable rather than guessing.
-        const currentness = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
-        if (currentness.status !== "current") continue;
-        const muteMobileAlerts = currentness.policy.mutePhoneWhenComputerFocused === true
-            && shouldMuteMobileAlertsForComputerFocus({
-                mutePhoneWhenComputerFocused: currentness.policy.mutePhoneWhenComputerFocused,
-                computerFocused: await eventRouter.hasFocusedComputerUi(account.id),
-            });
-        for (const token of tokens.filter((row) => row.accountId === account.id)) {
+    const tokensByAccount = new Map<string, typeof tokens>();
+    for (const token of tokens) {
+        const devices = tokensByAccount.get(token.accountId);
+        if (devices) devices.push(token);
+        else tokensByAccount.set(token.accountId, [token]);
+    }
+    const policies = accounts.flatMap(account => {
+        // An absent or stale projection cannot authorize this delivery leg.
+        const current = resolveAccountRemoteAlertPolicyCurrentness(account.remoteAlertPolicy, account.settingsVersion);
+        const devices = tokensByAccount.get(account.id);
+        return current.status === 'current' && devices ? [{ account, policy: current.policy, devices }] : [];
+    });
+    const focused = await eventRouter.hasFocusedComputerUiForAccounts(policies
+        .filter(({ policy }) => policy.mutePhoneWhenComputerFocused === true).map(({ account }) => account.id));
+    for (const { account, policy, devices } of policies) {
+        const muteMobileAlerts = shouldMuteMobileAlertsForComputerFocus({
+            mutePhoneWhenComputerFocused: policy.mutePhoneWhenComputerFocused, computerFocused: focused.has(account.id),
+        });
+        for (const token of devices) {
             if (muteMobileAlerts) {
                 mutedTokens.add(token.token);
                 continue;
             }
             const decision = resolveRemoteAlertPolicyDecision({
-                accountPolicy: currentness.policy,
+                accountPolicy: policy,
                 devicePolicy: token.remoteAlerts,
                 event: policyEvent,
                 now,
@@ -251,9 +309,7 @@ export async function submitSessionActivityRemoteAlerts(
                     : params.event === 'source_unavailable' ? 'update' : undefined,
             });
             if (!decision || decision.delivery === "suppress") continue;
-            const soundId = decision.delivery === "silent" || decision.sound.kind === "none" || decision.sound.kind === "custom"
-                ? "none"
-                : decision.sound.id;
+            const soundId = resolveAttentionPushSoundId(decision);
             const sound = resolveExpoNotificationSoundName(soundId);
             const data = ActivityRemoteAlertV2Schema.parse({
                 type: "activity_alert", v: 2,
@@ -270,9 +326,7 @@ export async function submitSessionActivityRemoteAlerts(
                     body: resolveRemoteAlertFallbackBody(alertEvent, params.assignmentAutoFollowed),
                     ...(sound === null ? {} : { sound }),
                     channelId: resolvePushNotificationAndroidChannelId({
-                        kind: alertEvent.type === "permission_request"
-                            ? "permission"
-                            : alertEvent.type === "user_action_request" ? "user_action" : "ready",
+                        kind: resolvePushNotificationAndroidChannelKind(policyEvent),
                         soundId,
                     }),
                     priority: decision.delivery === "silent" ? "normal" : "high",
@@ -310,7 +364,9 @@ export async function submitSessionActivityRemoteAlerts(
                 // it as a plain data message. It is best effort by platform
                 // contract and never renders anything by itself.
                 _contentAvailable: true,
-                data: mutedTokens.has(token.token) ? { ...wakeData, alert: 'muted' } : wakeData,
+                data: mutedTokens.has(token.token) ? { ...wakeData, alert: 'muted' }
+                    : finishedOccurrence && finishedRecipients.has(token.accountId)
+                        ? { ...wakeData, finished: { accountId: token.accountId, occurrence: finishedOccurrence } } : wakeData,
             },
         });
     }
@@ -356,7 +412,7 @@ async function resolveRichOwnerSenderResponsibility(params: Readonly<{
             && REPORTED_RICH_OWNER_SEMANTIC_ALERT_EVENTS.has(params.alertEventType))) return false;
     const authority = composition.publisherAuthority;
     if (authority.sessionId !== params.sessionId || authority.accountId !== params.sessionOwnerAccountId) return false;
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         if (!await hasExactCurrentPublisherAuthorityInTx(
             tx,
             authority,

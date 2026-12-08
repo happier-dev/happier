@@ -1,4 +1,5 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isBrowserDiagnosticsInteractionActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrowserDiagnosticsSnapshotV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
 import type { BrowserDiagnosticsDaemonStore } from './store';
@@ -32,7 +33,7 @@ export type BrowserDiagnosticsActionRouteFailure = Readonly<{
  * environments without a live sidecar it is simply absent and the verbs fail closed.
  */
 export type BrowserDiagnosticsInteractionTransport = Readonly<{
-  dispatch(actionId: RuntimeActionIdV1, input: unknown): Promise<unknown>;
+  dispatch(actionId: RuntimeActionIdV1, input: unknown, browserSessionId: string): Promise<unknown>;
   releaseObjectGroupsForView?(
     input: Readonly<{ browserSessionId: string; viewId: string }>,
   ): void | Promise<void>;
@@ -42,16 +43,6 @@ export type BrowserDiagnosticsInteractionTransport = Readonly<{
 export type BrowserDiagnosticsActionRoutes = Readonly<{
   dispatch(actionId: RuntimeActionIdV1, input: unknown): Promise<unknown>;
 }>;
-
-const INTERACTION_ACTION_IDS = new Set<RuntimeActionIdV1>([
-  'browser.diagnostics.pause',
-  'browser.diagnostics.resume',
-  'browser.diagnostics.eval',
-  'browser.diagnostics.getProperties',
-  'browser.diagnostics.releaseObjectGroup',
-  'browser.diagnostics.elementPicker.start',
-  'browser.diagnostics.elementPicker.cancel',
-]);
 
 const invalidParameters: BrowserDiagnosticsActionRouteFailure = {
   ok: false,
@@ -105,17 +96,13 @@ export function createBrowserDiagnosticsActionRoutes(input: Readonly<{
         store.clearView({ browserSessionId: parsed.browserSessionId, viewId: parsed.viewId });
         return { ok: true } as const;
       }
-      if (INTERACTION_ACTION_IDS.has(actionId)) {
+      if (isBrowserDiagnosticsInteractionActionIdV1(actionId)) {
         if (!interaction) return disabled('browser_diagnostics_route_unavailable');
         const parsed = getActionSpec(actionId).inputSchema.safeParse(rawInput ?? {});
         if (!parsed.success) return invalidParameters;
-        // Action routing owns the Browser Session; injected/CDP engine requests keep their
-        // original closed schemas and derive their page from the registered view binding.
-        if (actionId !== 'browser.diagnostics.pause' && actionId !== 'browser.diagnostics.resume') {
-          const { browserSessionId: _browserSessionId, ...engineInput } = parsed.data as Record<string, unknown>;
-          return await interaction.dispatch(actionId, engineInput);
-        }
-        return await interaction.dispatch(actionId, parsed.data);
+        // Keep the Action's Session identity beside the closed engine request.
+        const { browserSessionId, ...engineInput } = parsed.data as Record<string, unknown> & { browserSessionId: string };
+        return await interaction.dispatch(actionId, engineInput, browserSessionId);
       }
       return invalidParameters;
     },

@@ -6,8 +6,8 @@ import { CompositionStrip } from '@happier-dev/plugin-ui/presentation';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { StorageVolumeRow } from './StorageVolumes';
-import type { StorageVolume } from './storageViewModel';
+import { StorageVolumeRow, StorageVolumes } from './StorageVolumes';
+import type { StorageSummary, StorageVolume } from './storageViewModel';
 
 afterEach(() => {
     standardCleanup();
@@ -74,4 +74,26 @@ it('shows sampled reclaimable capacity quietly in the bar, preserving the free-n
     const { availableIncludingPurgeableBytes: _known, ...unknown } = volume;
     await screen.update(<StorageVolumeRow volume={unknown} compact={false} />);
     expect(bar().segments.some((segment: { id: string }) => segment.id === 'purgeable')).toBe(false);
+});
+
+it('keeps the owner\'s system partitions out of the disk section and says why a disk cannot be cleaned', async () => {
+    const disk = (volumeId: string, mountPath: string, cleanup?: StorageVolume['cleanup'], happierBytes = 0): StorageVolume => ({ volume: { volumeId, mountPath, label: mountPath },
+        totalBytes: 1_000_000, freeBytes: 500_000, happierBytes, pileBytes: 0, trashBytes: 0, ...(cleanup ? { cleanup } : {}) });
+    const summary = { volumes: [
+        disk('root', '/', { kind: 'available' }, 40_960),
+        disk('boot', '/boot', { kind: 'unavailable', reason: 'system_partition' }),
+        disk('efi', '/boot/efi', { kind: 'unavailable', reason: 'system_partition' }),
+        disk('data', '/srv/data', { kind: 'unavailable', reason: 'permission_denied' }),
+        disk('ro', '/mnt/ro', { kind: 'unavailable', reason: 'read_only' }),
+        disk('old', '/mnt/old'),
+    ] } as unknown as StorageSummary;
+    const screen = await renderScreen(<StorageVolumes summary={summary} compact={false} />);
+    for (const id of ['root', 'data', 'ro', 'old']) expect(screen.findAllHostsByTestId(`machine-storage-volume-${id}`)).not.toHaveLength(0);
+    expect(screen.findAllHostsByTestId('machine-storage-volume-boot')).toHaveLength(0);
+    expect(screen.findAllHostsByTestId('machine-storage-volume-efi')).toHaveLength(0);
+    expect(screen.findAllHostsByTestId('machine-storage-volume-data-cleanup')).not.toHaveLength(0);
+    expect(screen.getTextContent()).toContain(t('machineStorage.volumes.cleanupUnavailable.permission_denied'));
+    expect(screen.getTextContent()).toContain(t('machineStorage.volumes.cleanupUnavailable.read_only'));
+    expect(screen.findAllHostsByTestId('machine-storage-volume-root-cleanup')).toHaveLength(0);
+    expect(screen.findAllHostsByTestId('machine-storage-volume-old-cleanup')).toHaveLength(0);
 });

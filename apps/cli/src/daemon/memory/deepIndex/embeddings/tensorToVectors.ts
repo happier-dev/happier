@@ -1,5 +1,5 @@
-type FeatureExtractionTensorLike = {
-  tolist?: () => any;
+export type FeatureExtractionTensorLike = {
+  tolist?: () => unknown;
   data?: unknown;
   dims?: unknown;
 };

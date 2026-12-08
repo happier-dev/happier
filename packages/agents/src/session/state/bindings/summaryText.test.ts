@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionMetadata } from '@happier-dev/protocol';
+import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 
 import {
   createSummaryTextMetadataUpdater,
@@ -8,6 +9,17 @@ import {
 import { createSessionStateFieldMetadataUpdater } from './publishField.js';
 
 describe('summaryTextBinding', () => {
+  it('clears background title ownership when the person renames the Session', () => {
+    const automatic = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Automatic title', updatedAt: 10, source: 'background_task',
+    })({});
+    expect(automatic).toEqual({ summary: { text: 'Automatic title', updatedAt: 10, source: 'background_task' } });
+    const renamed = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'My title', updatedAt: 11,
+    })(automatic);
+    expect(renamed).toEqual({ summary: { text: 'My title', updatedAt: 11 } });
+  });
+
   it('seeds a native title once and preserves an explicit title without publishing timestamp-only changes', () => {
     const nativeTitle = createSessionStateFieldMetadataUpdater('display.title', {
       title: 'Request to Reply OK', updatedAt: 200, staleBehavior: 'drop', preserveExistingValue: true,
@@ -23,6 +35,36 @@ describe('summaryTextBinding', () => {
     });
     expect(laterNativeTitle(renamed)).toBe(renamed);
     expect(renamed).toEqual({ summary: { text: 'My chosen title', updatedAt: 300 } });
+  });
+
+  it('preserves occupied canonical titles, including empty text, during native initialization', () => {
+    const nativeTitle = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Fresh Agent title', updatedAt: 200, staleBehavior: 'drop', preserveExistingValue: true,
+    });
+    for (const text of ['', '   ']) {
+      const metadata = { summary: { text, updatedAt: 1 } };
+      expect(nativeTitle(metadata)).toBe(metadata);
+    }
+  });
+
+  it('preserves a legacy Session name when a native Agent initializes its title', () => {
+    const metadata: SessionMetadata = { name: 'Legacy title' };
+    const nativeTitle = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Fresh Agent title', updatedAt: 200, staleBehavior: 'drop', preserveExistingValue: true,
+    });
+    expect(nativeTitle(metadata)).toBe(metadata);
+    expect(createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Requested rename', updatedAt: 201,
+    })(metadata)).toMatchObject({ summary: { text: 'Requested rename' } });
+  });
+
+  it('can seed a native title over an already stored Happier prompt echo', () => {
+    const text = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+    const metadata = { summary: { text, updatedAt: 10 } };
+    const nativeTitle = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Fresh Agent title', updatedAt: 20, staleBehavior: 'drop', preserveExistingValue: true,
+    });
+    expect(nativeTitle(metadata)).toEqual({ summary: { text: 'Fresh Agent title', updatedAt: 20 } });
   });
 
   describe.each(['binding', 'metadata updater'] as const)('zero-time title arbitration through %s', (entryPoint) => {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { ProviderRuntimeBindingBasisV1Schema, SessionProviderBindingMetadataV1Schema, resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
+import { ProviderRuntimeBindingBasisV1Schema, SessionProviderBindingMetadataV1Schema, resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { RunnerDaemonManagedProviderBootstrapV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -25,8 +25,8 @@ it('attests the current development Gateway source for a peer without acquiring 
         contributionKey: `${identity.pluginId}/${identity.localId}`,
         deployment: { kind: 'managedLocal', gatewayPlacement: { kind: 'machine', machineId: 'hub' },
           implementationIdentity: identity,
-          managedRuntime: resolveProviderManagedRuntimeDeclarationV1({ implementationIdentity: identity,
-            managedRuntime: contribution.definition.managedRuntime }),
+          managedRuntime: resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity: identity,
+            definition: { ...contribution.definition, managedRuntime: contribution.definition.managedRuntime } }),
           purposeBindings: { v: 1, bindings: [{ purpose: { consumer: identity, purpose: 'openai-upstream' },
             target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
               accountId: 'fixture-account' } } }] },
@@ -52,6 +52,8 @@ it('attests the current development Gateway source for a peer without acquiring 
         isCurrent: async scope =>
           runtime.isCurrent() && scope.occurrenceId === runtime.activationOccurrenceId
             && pluginSourceCustodyV1Equal(scope.sourceCustody, runtime.sourceCustody),
+        // Admission revalidation is the caller's live-authority boundary; this fixture keeps it current.
+        revalidateAdmission: async () => true,
         // Home/carrier transport must not be opened just to attest the source.
         openBroker: async (): Promise<never> => { throw new Error('Unexpected broker effect during preparation'); },
         installConsumerCleanup: () => {}, cleanup: async () => {}, readSupervisionLaunchAuthority: () => null,
@@ -61,6 +63,29 @@ it('attests the current development Gateway source for a peer without acquiring 
       expect(RunnerDaemonManagedProviderBootstrapV1Schema.parse(projection.bootstrap)).toMatchObject({
         custody: 'daemonShared', requestAuth: null, scope: { sourceCustody: runtime.sourceCustody },
       });
+      // One admission opens the broker. Access reads check the live selection
+      // without re-admitting the broker; withdrawal cleans up on the next read.
+      let selectionCurrent = true;
+      let admissionChecks = 0;
+      let currentnessReads = 0;
+      let cleanups = 0;
+      const opened = await createRemoteManagedProviderSessionProjection({ ...input,
+        revalidateAdmission: async () => { admissionChecks += 1; return selectionCurrent; },
+        isCurrent: async () => { currentnessReads += 1; return selectionCurrent; },
+        openBroker: async () => ({ isCurrent: () => true, cleanup: async () => {},
+          readHttpBinding: async () => ({ endpointUrl: 'http://127.0.0.1:1/gateway' }) }) as never,
+        cleanup: async () => { cleanups += 1; },
+      });
+      await opened.readSharedGatewayAccess();
+      expect(currentnessReads).toBe(1);
+      await opened.readSharedGatewayAccess();
+      await opened.readSharedGatewayAccess();
+      selectionCurrent = false;
+      await expect(opened.readSharedGatewayAccess())
+        .rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
+      expect(admissionChecks).toBe(1);
+      expect(currentnessReads).toBe(4);
+      expect(cleanups).toBe(1);
       // A missing broker binding is a wiring defect even with current source.
       await expect(createRemoteManagedProviderSessionProjection({ ...input, openBroker: undefined }))
         .rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });

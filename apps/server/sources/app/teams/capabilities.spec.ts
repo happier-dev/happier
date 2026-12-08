@@ -157,7 +157,7 @@ describe("Team capability resolver", () => {
         };
         const team = {
             id: "team", name: "Team", description: null, logo: null,
-            sessionCreationPolicy: "private_default" as const, externalSharingPolicy: "allowed" as const,
+            sessionCreationPolicy: "private_default" as const, reviewCreationPolicy: "private_default" as const, externalSharingPolicy: "allowed" as const,
             defaultSessionHistoryAccess: "from_membership" as const, admissionMode: "invite_only" as const,
             authenticationPolicy: null, archivedAt: null, directorySources: [source],
         };
@@ -203,7 +203,7 @@ describe("Team capability resolver", () => {
             name: "Team",
             description: null,
             logo: null,
-            sessionCreationPolicy: "private_default",
+            sessionCreationPolicy: "private_default", reviewCreationPolicy: "private_default",
             externalSharingPolicy: "allowed",
             defaultSessionHistoryAccess: "from_membership",
             admissionMode: "invite_only",
@@ -241,13 +241,6 @@ describe("Team capability resolver", () => {
     it("does not turn Home ownership into Team membership or authentication authority", () => {
         expect(granted(resolveTeamCapabilitiesV1(viewer({ homeAuthority: homeOwnerAuthority }))))
             .toEqual(["archiveTeam", "manageSettings", "viewTeam"]);
-    });
-
-    it("never lets Home authority imply membership or a viewer role", () => {
-        // Governance only: the projection carries no Team role for an administrator.
-        const capabilities = resolveTeamCapabilitiesV1(viewer({ homeAuthority: homeOwnerAuthority }));
-        expect(capabilities.viewTeam).toBe(true);
-        expect(granted(capabilities)).not.toContain("restoreTeam");
     });
 
     it("makes an archived Team read-only except restore", () => {

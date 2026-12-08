@@ -7,6 +7,7 @@ import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  installWebLayoutBridge,
   measureWebLayout,
   type WebLayoutRect,
 } from '@/dev/testkit/render/measureWebLayout';
@@ -70,27 +71,25 @@ const sameLine = (a: WebLayoutRect, b: WebLayoutRect) =>
   Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2) <= 3;
 
 describe("a phone header's wrapped facts, as a browser lays them out", () => {
-  it("starts the second line at the title's edge and never leads a line with a separator", async () => {
+  it("starts every line on the title's text edge and never opens or closes a line with a separator", async () => {
+    // The facts start where the title's text starts (labs cshead H1, ideas-1118 PR header); no ruling puts them right.
     const layout = await measureLargeLine(300);
     const column = layout.rect('column');
     const clip = layout.rect('header.subtitle');
     const crumb = layout.textRects('assets')[0]!;
     const facts = FACTS.map((fact) => layout.textRects(fact)[0]!);
-    // The crumb opens the one row at the title's edge, and the facts wrap beneath it.
-    expect(crumb.left).toBeCloseTo(column.left, 0);
+    const words = [crumb, ...facts];
     expect(sameLine(crumb, facts[0]!)).toBe(true);
     const wrapped = facts.filter((fact) => !sameLine(fact, crumb));
     expect(wrapped.length).toBeGreaterThan(0);
-    // The wrapped line starts where the title does, not under the crumb.
-    expect(Math.min(...wrapped.map((fact) => fact.left))).toBeCloseTo(
-      column.left,
-      0,
-    );
+    // Each line starts at the column's left edge (the title's text edge).
+    for (const line of [[crumb, ...facts.filter((fact) => sameLine(fact, crumb))], wrapped]) {
+      expect(Math.min(...line.map((word) => word.left))).toBeCloseTo(column.left, 0);
+    }
     // Every separator a reader can see sits between two facts on its own line.
-    const words = [crumb, ...facts];
     const visibleDots = layout
       .textRects('·')
-      .filter((dot) => dot.right > clip.left + 0.5);
+      .filter((dot) => dot.left < clip.right - 0.5 && dot.right > clip.left + 0.5);
     expect(visibleDots.length).toBe(FACTS.length - 1);
     for (const dot of visibleDots) {
       expect(
@@ -116,8 +115,10 @@ describe("a phone header's wrapped facts, as a browser lays them out", () => {
     expect(
       layout
         .textRects('·')
-        .filter((dot) => dot.right > layout.rect('header.subtitle').left + 0.5),
+        .filter((dot) => dot.left < layout.rect('header.subtitle').right - 0.5 && dot.right > layout.rect('header.subtitle').left + 0.5),
     ).toHaveLength(FACTS.length);
+    // One line, starting at the column's left edge (the title's text edge).
+    expect(crumb.left).toBeCloseTo(layout.rect('column').left, 0);
   });
 
   it('wraps the final fact\'s own trailing words with it, never floating them beside the facts', async () => {
@@ -130,5 +131,116 @@ describe("a phone header's wrapped facts, as a browser lays them out", () => {
     expect(sameLine(byline, last)).toBe(true);
     expect(byline.left).toBeGreaterThanOrEqual(last.right - 0.5);
     expect(byline.right).toBeLessThanOrEqual(clip.right + 0.5);
+  });
+  it('keeps a band line\'s trailing controls inside the column when large text makes them wider than its room', async () => {
+    // A desktop step header's hold navigation (R171-2): at a large minimum font its words and buttons outgrow the band.
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    const { Text } = await import('@/components/ui/text/Text');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 320 }}>
+          <PaneHeaderLineView
+            testID="header"
+            line={{ segments: ['First review hold'] }}
+            lineTrailing={
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 12 }}>
+                <Text style={{ fontSize: 24 }}>1 of 2</Text>
+                <Text numberOfLines={1} style={{ fontSize: 24, flexShrink: 1, minWidth: 0 }}>Next: Second review hold · Second</Text>
+                <View testID="previous" style={{ width: 36, height: 26 }} />
+                <View testID="next" style={{ width: 36, height: 26 }} />
+              </View>
+            }
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: 400, height: 300 }, texts: ['1 of 2'] });
+    const column = layout.rect('column');
+    for (const id of ['previous', 'next']) expect(layout.rect(id).right).toBeLessThanOrEqual(column.right + 0.5);
+  });
+  it('keeps a glyph that leads the facts apart from the first fact', async () => {
+    // A phone pane's live line led by a machine glyph ("Previews from MacBook Pro"): the glyph and its
+    // first fact read as one item, but never touch.
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 360 }}>
+          <PaneHeaderLineView
+            large
+            testID="header"
+            line={{
+              leading: <View testID="mark" style={{ width: 13, height: 13 }} />,
+              segments: ['Previews from MacBook Pro'],
+            }}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 400, height: 300 },
+      texts: ['Previews from MacBook Pro'],
+    });
+    const mark = layout.rect('mark');
+    const fact = layout.textRects('Previews from MacBook Pro')[0]!;
+    expect(sameLine(mark, fact)).toBe(true);
+    expect(fact.left - mark.right).toBeGreaterThanOrEqual(4);
+    expect(fact.left - mark.right).toBeLessThanOrEqual(8);
+  });
+  // Round 2 decision 15 (lab r2detail): a detail's source mark leads its facts at the meta glyph size with the one
+  // glyph → label gap every row and label uses, beside the list and on the phone's large header alike.
+  it.each([false, true])('sets a source mark the glyph gap from its first fact (large header: %s)', async (large) => {
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    const { HAPPIER_COLLECTION_LIST_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 683 }}>
+          <PaneHeaderLineView large={large} testID="header"
+            line={{ leading: <View testID="mark" style={{ width: 16, height: 16 }} />, segments: ['Happier tasks', 'You opened last month'] }} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, { viewport: { width: 700, height: 300 }, texts: ['Happier tasks'] });
+    const mark = layout.rect('mark');
+    const fact = layout.textRects('Happier tasks')[0]!;
+    expect(sameLine(mark, fact)).toBe(true);
+    expect(Math.abs(fact.left - mark.right - HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap)).toBeLessThanOrEqual(0.5);
+  });
+  it.each([false, true])('keeps whole lines of facts when the browser enlarges text (large header: %s)', async (large) => {
+    // A phone sheet header at Chrome's minimum font size 24 (DARK-1109-L1, row 32): the clip follows
+    // the line the browser lays out, so its facts are never cut through the middle of a line.
+    installWebLayoutBridge();
+    const { PaneHeaderLineView } = await import('./PaneHeader');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="column" style={{ width: 360 }}>
+          <PaneHeaderLineView large={large} testID="header" line={{ segments: FACTS }} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 400, height: 300 },
+      texts: [...FACTS],
+      minimumFontSize: 24,
+      settle: (replay) => act(replay),
+    });
+    const clip = layout.rect('header.subtitle');
+    const first = layout.textRects(FACTS[0])[0]!;
+    expect(first.fontSize).toBeGreaterThanOrEqual(24);
+    expect(first.height, 'the fact keeps a line taller than its glyphs').toBeGreaterThanOrEqual(24);
+    expect(clip.height, 'the clip holds the fact\'s whole line').toBeGreaterThanOrEqual(first.height - 0.5);
+    const lines = clip.height / first.height;
+    expect(Math.abs(lines - Math.round(lines)), 'the clip ends between lines, never through one').toBeLessThan(0.05);
   });
 });

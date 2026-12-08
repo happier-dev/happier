@@ -1,0 +1,1649 @@
+/**
+ * Fill: a parameterised Work as a form. Single fills one row and previews every format with it; Bulk takes rows from a
+ * CSV or JSON file, previews one slide per row and refuses a row the way `template/apply` will. Both preview through
+ * `applyDesignParameters` (the owner `template/apply` runs), so what is drawn is what Create makes.
+ */
+import {
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+
+import {
+  applyDesignParameters,
+  type DesignParameterMedia,
+} from '../../artifacts/designParameters.js';
+import { DESIGN_RASTER_MIME_TYPES } from '../../artifacts/designMediaImport.js';
+import type {
+  DesignParameterV1,
+  DesignWorkV1,
+} from '../../artifacts/designWorkV1.js';
+import type { DesignFontFace } from '../../render/renderDesignFrame.js';
+import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
+import {
+  designBulkMapping,
+  designBulkRow,
+  parseDesignBulkRows,
+  type DesignBulkMapping,
+  type DesignBulkRecord,
+  type DesignBulkRow,
+  type DesignParameterValue,
+  type DesignBulkSource,
+} from './designBulkRows.js';
+import { DesignColorWell } from './designColorControls.js';
+import { DesignLiveRange, DesignSheet, DesignTouchTopBar } from './designEditorParts.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
+import { DesignSwitch, Segmented } from './designEffectControls.js';
+import { Field } from './designField.js';
+import { DesignIcon } from './designIcons.js';
+import { DesignMenu } from './DesignMenu.js';
+import { useDesignRowWindow } from './designRowWindow.js';
+import { designViewports } from './designWorkProjection.js';
+
+/** One `template/apply` call: the new Work's title, its rows and, for Bulk, the one format each row becomes. */
+export type DesignFillCreateRequest = Readonly<{
+  title: string;
+  rows: readonly DesignBulkRow[];
+  frameIds?: readonly string[];
+}>;
+/** What the mount gives Fill: the Work's packaged media (images the parameters point at) and Create. */
+export type DesignFillControls = Readonly<{
+  media?: DesignParameterMedia;
+  onCreate(request: DesignFillCreateRequest): Promise<void>;
+}>;
+
+type AppliedFrame = Readonly<{ sourceFrameId: string; frameId: string }>;
+type Applied =
+  | Readonly<{
+      ok: true;
+      work: DesignWorkV1;
+      media?: DesignParameterMedia;
+      frames: readonly AppliedFrame[];
+    }>
+  | Readonly<{ ok: false; key: string; reason: string }>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+/** One row through the owner; its refusal carries the parameter and the reason it gave. */
+function applyRow(
+  work: DesignWorkV1,
+  media: DesignParameterMedia | undefined,
+  row: DesignBulkRow,
+  frameIds?: readonly string[],
+): Applied {
+  try {
+    const [result] = applyDesignParameters(work, media, {
+      rows: [row],
+      ...(frameIds ? { frameIds: [...frameIds] } : {}),
+    });
+    return {
+      ok: true,
+      work: result!.work,
+      ...(result!.media ? { media: result!.media } : {}),
+      frames: result!.frames,
+    };
+  } catch (error) {
+    if (
+      isPluginError(error) &&
+      error.code === 'design_template_invalid_values' &&
+      isRecord(error.details)
+    ) {
+      const { key, reason } = error.details;
+      return {
+        ok: false,
+        key: typeof key === 'string' ? key : '',
+        reason: typeof reason === 'string' ? reason : error.message,
+      };
+    }
+    return {
+      ok: false,
+      key: '',
+      reason:
+        error instanceof Error ? error.message : 'This row cannot be applied.',
+    };
+  }
+}
+
+const sourceFrames = (work: DesignWorkV1): readonly AppliedFrame[] =>
+  Object.keys(work.frames).map((frameId) => ({
+    sourceFrameId: frameId,
+    frameId,
+  }));
+
+function viewportOf(work: DesignWorkV1, frameId: string) {
+  const viewports = designViewports(work);
+  return (
+    viewports.find(
+      (viewport) => viewport.id === work.frames[frameId]?.viewportId,
+    ) ??
+    viewports[0] ?? { id: 'default', name: 'Desktop', width: 1280, height: 720 }
+  );
+}
+
+/** The value a control shows when the row leaves it to the template. */
+function defaultOf(parameter: DesignParameterV1): DesignParameterValue | undefined {
+  if (parameter.kind === 'image')
+    return parameter.defaultAssetId === undefined
+      ? undefined
+      : { kind: 'asset', assetId: parameter.defaultAssetId };
+  return parameter.kind === 'mode'
+    ? parameter.defaultModeId
+    : parameter.defaultValue;
+}
+
+/** A text value for the new Work's title: the row's first non-empty text parameter. */
+function rowTitle(
+  parameters: readonly DesignParameterV1[],
+  values: Readonly<Record<string, DesignParameterValue>>,
+) {
+  for (const parameter of parameters) {
+    if (parameter.kind !== 'text') continue;
+    const value = values[parameter.key] ?? parameter.defaultValue;
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+const count = (n: number, one: string, many: string) =>
+  `${n} ${n === 1 ? one : many}`;
+
+/* ───────── previews ───────── */
+
+function FramePreview(props: {
+  applied: Readonly<{ work: DesignWorkV1 }>;
+  frameId: string;
+  modeId: string | null;
+  width: number;
+  resolveAsset?: (assetId: string) => string | null;
+  fonts?: readonly DesignFontFace[];
+}) {
+  const viewport = viewportOf(props.applied.work, props.frameId);
+  const height = Math.round((props.width * viewport.height) / viewport.width);
+  return (
+    <div className="dcf-frb" style={{ width: props.width, height }}>
+      <DesignFramePreview
+        work={props.applied.work}
+        frameId={props.frameId}
+        modeId={
+          props.applied.work.frames[props.frameId]?.modeId ?? props.modeId
+        }
+        height={height}
+        {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
+        {...(props.fonts ? { fonts: props.fonts } : {})}
+      />
+    </div>
+  );
+}
+
+/** A format's on-screen width: as large as fits a 480 × 270 box, so a story and a banner read at one height. */
+function formatWidth(
+  work: DesignWorkV1,
+  frameId: string,
+  box = { width: 480, height: 270 },
+) {
+  const viewport = viewportOf(work, frameId);
+  return Math.round(
+    viewport.width *
+      Math.min(box.width / viewport.width, box.height / viewport.height),
+  );
+}
+
+/* ───────── Single: one field per parameter, in its kind's control ───────── */
+
+function ParameterField(props: {
+  parameter: DesignParameterV1;
+  work: DesignWorkV1;
+  value: DesignParameterValue | undefined;
+  error?: string;
+  fileName?: string;
+  resolveAsset?: (assetId: string) => string | null;
+  onValue: (value: DesignParameterValue) => void;
+  onImage: (file: File) => void;
+}) {
+  const { parameter, value } = props;
+  const label = parameter.label;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const optional =
+    parameter.kind === 'text' && !parameter.required ? <em>Optional</em> : null;
+  const error = props.error ? (
+    <p className="dcf-err" role="alert">
+      {props.error}
+    </p>
+  ) : null;
+  switch (parameter.kind) {
+    case 'text': {
+      const text = typeof value === 'string' ? value : '';
+      return (
+        <div className="dcf-fld">
+          <span className="l">
+            {label}
+            {optional}
+          </span>
+          {parameter.multiline ? (
+            <textarea
+              className="dcf-in"
+              rows={2}
+              aria-label={label}
+              aria-invalid={Boolean(props.error)}
+              value={text}
+              onChange={(event) => props.onValue(event.target.value)}
+            />
+          ) : (
+            <input
+              className="dcf-in"
+              aria-label={label}
+              aria-invalid={Boolean(props.error)}
+              value={text}
+              autoComplete="off"
+              onChange={(event) => props.onValue(event.target.value)}
+            />
+          )}
+          {error}
+        </div>
+      );
+    }
+    case 'boolean':
+      return (
+        <div className="dcf-fld">
+          <div className="dcf-swr">
+            <span>{label}</span>
+            <DesignSwitch
+              name={label}
+              on={value === true}
+              onFlip={() => props.onValue(value !== true)}
+            />
+          </div>
+          {error}
+        </div>
+      );
+    case 'enum':
+    case 'mode': {
+      const options: ReadonlyArray<readonly [string, string]> =
+        parameter.kind === 'enum'
+          ? parameter.options.map((option) => [option, option] as const)
+          : props.work.themeModes.map((mode) => [mode.id, mode.name] as const);
+      const current = typeof value === 'string' ? value : undefined;
+      // Two to four short options stay visible; more, or long ones, open a menu.
+      const segmented =
+        options.length <= 4 && options.every(([, text]) => text.length <= 12);
+      return (
+        <div className="dcf-fld">
+          <span className="l">{label}</span>
+          {segmented ? (
+            <Segmented
+              name={label}
+              value={current}
+              options={options}
+              onPick={props.onValue}
+            />
+          ) : (
+            <DesignMenu
+              label={label}
+              triggerLabel={`${label}: ${options.find(([id]) => id === current)?.[1] ?? 'None'}`}
+              triggerClassName="dce-f dce-fmtpick"
+              menuClassName="dce-fmtmenu"
+              trigger={
+                <>
+                  <span className="v">
+                    {options.find(([id]) => id === current)?.[1] ?? 'None'}
+                  </span>
+                  <DesignIcon name="chevD" size={12} />
+                </>
+              }
+            >
+              {(close) =>
+                options.map(([id, text]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={id === current}
+                    className={`dce-mi2${id === current ? ' on' : ''}`}
+                    onClick={() => {
+                      close();
+                      props.onValue(id);
+                    }}
+                  >
+                    {text}
+                  </button>
+                ))
+              }
+            </DesignMenu>
+          )}
+          {error}
+        </div>
+      );
+    }
+    case 'color': {
+      const colour = typeof value === 'string' ? value : '';
+      return (
+        <div className="dcf-fld">
+          <span className="l">{label}</span>
+          {parameter.swatches?.length ? (
+            <div className="dcf-acc" role="radiogroup" aria-label={label}>
+              {parameter.swatches.map((swatch) => (
+                <button
+                  key={swatch}
+                  type="button"
+                  role="radio"
+                  aria-checked={swatch === colour}
+                  aria-label={swatch}
+                  title={swatch}
+                  className={swatch === colour ? 'on' : ''}
+                  style={{ background: swatch }}
+                  onClick={() => props.onValue(swatch)}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="dce-fpick">
+              <DesignColorWell
+                name={label}
+                colour={colour || null}
+                onPick={props.onValue}
+              />
+              <Field
+                lead={null}
+                label={label}
+                value={colour}
+                onCommit={props.onValue}
+              />
+            </div>
+          )}
+          {error}
+        </div>
+      );
+    }
+    case 'range':
+      return (
+        <div className="dcf-fld">
+          <span className="l">
+            {label}
+            {parameter.unit ? <em>{parameter.unit}</em> : null}
+          </span>
+          <div className="dcf-rng">
+            <DesignLiveRange
+              label={label}
+              value={typeof value === 'number' ? value : parameter.min}
+              min={parameter.min}
+              max={parameter.max}
+              step={parameter.step ?? 1}
+              unit=""
+              onPreview={() => {}}
+              onCommit={(next) => props.onValue(Number(next))}
+            />
+          </div>
+          {error}
+        </div>
+      );
+    case 'image': {
+      const inline =
+        isRecord(value) &&
+        value.kind === 'base64' &&
+        typeof value.mime === 'string' &&
+        typeof value.data === 'string'
+          ? `data:${value.mime};base64,${value.data}`
+          : null;
+      const assetId =
+        isRecord(value) &&
+        value.kind === 'asset' &&
+        typeof value.assetId === 'string'
+          ? value.assetId
+          : null;
+      const thumb =
+        inline ?? (assetId ? (props.resolveAsset?.(assetId) ?? null) : null);
+      return (
+        <div className="dcf-fld">
+          <span className="l">{label}</span>
+          <div className="dcf-pick">
+            {thumb ? (
+              <img src={thumb} alt="" />
+            ) : (
+              <span className="ph">
+                <DesignIcon name="image" />
+              </span>
+            )}
+            <span className="x">
+              <b>
+                {props.fileName ?? (thumb ? 'Template image' : 'No image')}
+              </b>
+              <span>
+                {props.fileName
+                  ? 'Replaces it everywhere'
+                  : 'In every format'}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="dce-btn secondary"
+              onClick={() => fileInput.current?.click()}
+            >
+              Replace
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              hidden
+              accept={DESIGN_RASTER_MIME_TYPES.join(',')}
+              aria-label={`Replace ${label}`}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) props.onImage(file);
+              }}
+            />
+          </div>
+          {error}
+        </div>
+      );
+    }
+  }
+}
+
+/* ───────── Bulk: the rows source, the column mapping, the rows ───────── */
+
+type BulkEntry = Readonly<{ row: DesignBulkRow; applied: Applied }>;
+type BulkFailureEntry = Extract<Applied, { ok: false }>;
+type BulkState = Readonly<{
+  source: DesignBulkSource;
+  text: string;
+  baseRecords: readonly DesignBulkRecord[];
+  editedRecords: ReadonlyMap<number, DesignBulkRecord>;
+  mapping: DesignBulkMapping;
+}>;
+type BulkComputed = Readonly<{
+  baseEntries: readonly BulkEntry[];
+  failedByIndex: ReadonlyMap<number, BulkFailureEntry>;
+}>;
+type BulkOverrides = Readonly<{
+  base: BulkComputed;
+  editedEntries: ReadonlyMap<number, BulkEntry>;
+  failedByIndex: ReadonlyMap<number, BulkFailureEntry>;
+}>;
+
+const EMPTY_BULK_COMPUTED: BulkComputed = {
+  baseEntries: [],
+  failedByIndex: new Map(),
+};
+
+function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined) {
+  const parameters = useMemo(() => work.parameters ?? [], [work]);
+  const [bulk, setBulk] = useState<BulkState | null>(null);
+  const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
+  const [frameId, setFrameId] = useState(
+    () => Object.keys(work.frames)[0] ?? '',
+  );
+  const format = work.frames[frameId]
+    ? frameId
+    : (Object.keys(work.frames)[0] ?? '');
+  const frameIds = useMemo(() => [format], [format]);
+  const editedRecordsRef = useRef<ReadonlyMap<number, DesignBulkRecord>>(
+    new Map(),
+  );
+  editedRecordsRef.current = bulk?.editedRecords ?? editedRecordsRef.current;
+
+  // Recompute base entries only when the loaded source, column mapping, format, work, or media changes.
+  const baseComputed = useMemo<BulkComputed>(() => {
+    if (!bulk) return EMPTY_BULK_COMPUTED;
+    const baseEntries: BulkEntry[] = new Array(bulk.baseRecords.length);
+    const failedByIndex = new Map<number, BulkFailureEntry>();
+    for (let index = 0; index < bulk.baseRecords.length; index++) {
+      const record =
+        editedRecordsRef.current.get(index) ?? bulk.baseRecords[index]!;
+      const row = designBulkRow(record, bulk.mapping, work);
+      const applied = applyRow(work, media, row, frameIds);
+      baseEntries[index] = { row, applied };
+      if (!applied.ok) failedByIndex.set(index, applied);
+    }
+    return { baseEntries, failedByIndex };
+  }, [bulk?.baseRecords, bulk?.mapping, work, media, frameIds]); // eslint-disable-line react-hooks/exhaustive-deps -- editedRecords are patched incrementally in `edit`
+
+  const activeOverrides = overrides?.base === baseComputed ? overrides : null;
+  const editedEntries = activeOverrides?.editedEntries;
+  const failedByIndex =
+    activeOverrides?.failedByIndex ?? baseComputed.failedByIndex;
+  const length = bulk?.baseRecords.length ?? 0;
+
+  const recordAt = (index: number): DesignBulkRecord | undefined =>
+    bulk
+      ? (bulk.editedRecords.get(index) ?? bulk.baseRecords[index])
+      : undefined;
+  const entryAt = (index: number): BulkEntry | undefined =>
+    editedEntries?.get(index) ?? baseComputed.baseEntries[index];
+
+  const load = (text: string, name: string) => {
+    const source = parseDesignBulkRows(text, name);
+    const emptyEdits = new Map<number, DesignBulkRecord>();
+    editedRecordsRef.current = emptyEdits;
+    setOverrides(null);
+    setBulk({
+      source,
+      text,
+      baseRecords: source.records,
+      editedRecords: emptyEdits,
+      mapping: designBulkMapping(source.columns, parameters),
+    });
+  };
+  const edit = (index: number, column: string, value: string) => {
+    if (!bulk) return;
+    const previous = bulk.editedRecords.get(index) ?? bulk.baseRecords[index];
+    if (!previous) return;
+    const nextRecord: DesignBulkRecord = { ...previous, [column]: value };
+    const nextEditedRecords = new Map(bulk.editedRecords);
+    nextEditedRecords.set(index, nextRecord);
+    editedRecordsRef.current = nextEditedRecords;
+    const row = designBulkRow(nextRecord, bulk.mapping, work);
+    const applied = applyRow(work, media, row, frameIds);
+    const nextEditedEntries = new Map(activeOverrides?.editedEntries);
+    nextEditedEntries.set(index, { row, applied });
+    const nextFailedByIndex = new Map(failedByIndex);
+    if (applied.ok) nextFailedByIndex.delete(index);
+    else nextFailedByIndex.set(index, applied);
+    setBulk((current) =>
+      current ? { ...current, editedRecords: nextEditedRecords } : current,
+    );
+    setOverrides({
+      base: baseComputed,
+      editedEntries: nextEditedEntries,
+      failedByIndex: nextFailedByIndex,
+    });
+  };
+  const map = (column: string, key: string | null) => {
+    setOverrides(null);
+    setBulk(
+      (current) =>
+        current && {
+          ...current,
+          mapping: Object.fromEntries(
+            Object.entries(current.mapping).map(([name, mapped]) => [
+              name,
+              name === column
+                ? key
+                : key !== null && mapped === key
+                  ? null
+                  : mapped,
+            ]),
+          ),
+        },
+    );
+  };
+  const collectRows = () =>
+    Array.from({ length }, (_, index) => entryAt(index)!.row);
+  return {
+    parameters,
+    bulk,
+    length,
+    recordAt,
+    entryAt,
+    failedByIndex,
+    collectRows,
+    format,
+    setFormat: setFrameId,
+    load,
+    edit,
+    map,
+  };
+}
+
+function BulkSourceCard(props: {
+  bulk: BulkState | null;
+  onLoad: (text: string, name: string) => void;
+  compact?: boolean;
+}) {
+  const [pasting, setPasting] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [problem, setProblem] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const load = (text: string, name: string) => {
+    try {
+      props.onLoad(text, name);
+      setProblem(null);
+      setPasting(false);
+      setDraft('');
+    } catch (error) {
+      setProblem(
+        error instanceof Error
+          ? error.message
+          : 'These rows could not be read.',
+      );
+    }
+  };
+  const { bulk } = props;
+  const actions = (
+    <div className="acts">
+      <button
+        type="button"
+        className="dce-btn secondary"
+        onClick={() => fileInput.current?.click()}
+      >
+        <DesignIcon name="file" />
+        {bulk ? 'Replace file' : 'Choose file'}
+      </button>
+      <button
+        type="button"
+        className="dce-btn ghost"
+        onClick={() => setPasting(true)}
+      >
+        Paste rows
+      </button>
+      <input
+        ref={fileInput}
+        type="file"
+        hidden
+        accept=".csv,.json,text/csv,application/json"
+        aria-label="Choose a rows file"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) void file.text().then((text) => load(text, file.name));
+        }}
+      />
+    </div>
+  );
+  return (
+    <div className="dcf-src">
+      {bulk ? (
+        <div className="h">
+          <DesignIcon name="list" />
+          <b>{bulk.source.name}</b>
+          <span>
+            {count(bulk.source.records.length, 'row', 'rows')} ·{' '}
+            {count(bulk.source.columns.length, 'column', 'columns')}
+          </span>
+        </div>
+      ) : (
+        <div className="intro">
+          <b>Rows from a file</b>
+          <span>
+            A CSV or JSON file, one row per slide. Columns match parameters by
+            name.
+          </span>
+        </div>
+      )}
+      {pasting ? (
+        <>
+          <textarea
+            className="dcf-in mono"
+            rows={5}
+            aria-label="Rows to paste"
+            placeholder={'headline,subhead\nLaunch week,Faster builds'}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <div className="acts">
+            <button
+              type="button"
+              className="dce-btn secondary"
+              disabled={!draft.trim()}
+              onClick={() => load(draft, 'Pasted rows')}
+            >
+              Use rows
+            </button>
+            <button
+              type="button"
+              className="dce-btn ghost"
+              onClick={() => {
+                setPasting(false);
+                setProblem(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          {bulk && !props.compact ? (
+            <pre>{bulk.text.split(/\r?\n/u).slice(0, 4).join('\n')}</pre>
+          ) : null}
+          {actions}
+        </>
+      )}
+      {problem ? <p className="dcf-err">{problem}</p> : null}
+    </div>
+  );
+}
+
+function BulkMapping(props: {
+  bulk: BulkState;
+  parameters: readonly DesignParameterV1[];
+  onMap: (column: string, key: string | null) => void;
+}) {
+  const byKey = new Map(
+    props.parameters.map((parameter) => [parameter.key, parameter]),
+  );
+  const columns = Object.entries(props.bulk.mapping);
+  const used = columns.filter(([, key]) => key !== null).length;
+  const mapped = new Set(
+    columns.flatMap(([, key]) => (key === null ? [] : [key])),
+  );
+  const fromTemplate = props.parameters
+    .filter((parameter) => !mapped.has(parameter.key))
+    .map((parameter) => parameter.label);
+  return (
+    <>
+      <div className="dcf-fld">
+        <span className="l">
+          Columns → parameters
+          <em>
+            {used} of {columns.length} used
+          </em>
+        </span>
+        <div className="dcf-map">
+          {columns.map(([column, key]) => {
+            const parameter = key === null ? undefined : byKey.get(key);
+            return (
+              <div key={column} className="r">
+                <span className="mono c">{column}</span>
+                <DesignIcon name="chevR" size={12} />
+                <DesignMenu
+                  label={`Parameter for ${column}`}
+                  triggerClassName={`dcf-mapv${parameter ? '' : ' none'}`}
+                  menuClassName="dce-fmtmenu"
+                  trigger={
+                    <>
+                      <span className="v">
+                        {parameter?.label ?? 'Not used'}
+                      </span>
+                      <DesignIcon name="chevD" size={12} />
+                    </>
+                  }
+                >
+                  {(close) => [
+                    <button
+                      key=""
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={!parameter}
+                      className={`dce-mi2${parameter ? '' : ' on'}`}
+                      onClick={() => {
+                        close();
+                        props.onMap(column, null);
+                      }}
+                    >
+                      Not used
+                    </button>,
+                    ...props.parameters.map((option) => (
+                      <button
+                        key={option.key}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={option.key === key}
+                        className={`dce-mi2${option.key === key ? ' on' : ''}`}
+                        onClick={() => {
+                          close();
+                          props.onMap(column, option.key);
+                        }}
+                      >
+                        <span className="t">{option.label}</span>
+                        <span className="c mono">{option.key}</span>
+                      </button>
+                    )),
+                  ]}
+                </DesignMenu>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {fromTemplate.length ? (
+        <p className="dcf-cap">
+          <DesignIcon name="info" size={13} />
+          {fromTemplate.length > 3
+            ? `${fromTemplate.slice(0, 3).join(', ')} and ${fromTemplate.length - 3} more`
+            : fromTemplate.join(', ')}{' '}
+          {fromTemplate.length === 1 ? 'comes' : 'come'} from the template for
+          every row.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function bulkFailure(
+  failedByIndex: ReadonlyMap<number, BulkFailureEntry>,
+  parameters: readonly DesignParameterV1[],
+) {
+  if (failedByIndex.size === 0) return { failedCount: 0, message: null };
+  let firstIndex = Number.POSITIVE_INFINITY;
+  let first: BulkFailureEntry | undefined;
+  for (const [index, entry] of failedByIndex) {
+    if (index < firstIndex) {
+      firstIndex = index;
+      first = entry;
+    }
+  }
+  if (!first) return { failedCount: 0, message: null };
+  const label = parameters.find(
+    (parameter) => parameter.key === first.key,
+  )?.label;
+  const message = `Row ${firstIndex + 1}${label ? ` · ${label}` : ''}: ${first.reason}`;
+  return {
+    failedCount: failedByIndex.size,
+    message:
+      failedByIndex.size > 1
+        ? `${message} ${count(failedByIndex.size - 1, 'more row needs', 'more rows need')} a fix.`
+        : message,
+  };
+}
+
+const SLIDE_WIDTH = { studio: 186, touch: 150 } as const;
+const SLIDE_GAP = 30;
+const ROW_HEIGHT = 42;
+const PHONE_ROW_HEIGHT = 52;
+
+/** The slides, one per row, windowed along the strip. */
+function BulkStrip(props: {
+  work: DesignWorkV1;
+  format: string;
+  length: number;
+  entryAt: (index: number) => BulkEntry | undefined;
+  selected: number;
+  onSelect: (index: number) => void;
+  width: number;
+  modeId: string | null;
+  resolveAsset?: (assetId: string) => string | null;
+  fonts?: readonly DesignFontFace[];
+  className: string;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const extent = props.width + SLIDE_GAP;
+  const { range, onScroll } = useDesignRowWindow(scrollRef, extent, 'x');
+  const viewport = viewportOf(props.work, props.format);
+  const height = Math.round((props.width * viewport.height) / viewport.width);
+  const end = Math.min(props.length, range.start + range.count);
+  const visible: ReactNode[] = [];
+  for (let index = range.start; index < end; index++) {
+    const entry = props.entryAt(index);
+    if (!entry) continue;
+    const applied = entry.applied.ok ? entry.applied : null;
+    visible.push(
+      <button
+        key={index}
+        type="button"
+        className={`dcf-slide${index === props.selected ? ' on' : ''}${applied ? '' : ' err'}`}
+        style={{ left: index * extent, width: props.width }}
+        aria-label={`Slide ${index + 1}`}
+        aria-pressed={index === props.selected}
+        onClick={() => props.onSelect(index)}
+      >
+        <span className="cap">
+          <b>Slide {index + 1}</b>
+          <span>
+            {viewport.width} × {viewport.height}
+          </span>
+        </span>
+        <FramePreview
+          applied={applied ?? { work: props.work }}
+          frameId={applied?.frames[0]?.frameId ?? props.format}
+          modeId={props.modeId}
+          width={props.width}
+          {...(props.resolveAsset
+            ? { resolveAsset: props.resolveAsset }
+            : {})}
+          {...(props.fonts ? { fonts: props.fonts } : {})}
+        />
+      </button>,
+    );
+  }
+  return (
+    <div
+      ref={scrollRef}
+      className={`dcf-strip ${props.className}`}
+      onScroll={onScroll}
+      aria-label="Slides"
+    >
+      <div
+        className="win"
+        style={{ width: props.length * extent, height: height + 28 }}
+      >
+        {visible}
+      </div>
+    </div>
+  );
+}
+
+/** The rows table, windowed: a cell press edits it in place; Enter or leaving it writes the row. */
+function BulkTable(props: {
+  bulk: BulkState;
+  length: number;
+  recordAt: (index: number) => DesignBulkRecord | undefined;
+  entryAt: (index: number) => BulkEntry | undefined;
+  parameters: readonly DesignParameterV1[];
+  selected: number;
+  onSelect: (index: number) => void;
+  onEdit: (index: number, column: string, value: string) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const { range, onScroll } = useDesignRowWindow(scrollRef, ROW_HEIGHT);
+  const [editing, setEditing] = useState<{
+    index: number;
+    column: string;
+    draft: string;
+  } | null>(null);
+  const byKey = new Map(
+    props.parameters.map((parameter) => [parameter.key, parameter]),
+  );
+  const columns = Object.entries(props.bulk.mapping).flatMap(
+    ([column, key]) => {
+      const parameter = key === null ? undefined : byKey.get(key);
+      return parameter ? [{ column, parameter }] : [];
+    },
+  );
+  const template = {
+    gridTemplateColumns: `34px repeat(${columns.length}, minmax(0, 1fr))`,
+  };
+  // Enter and the blur that follows it are one commit: the ref is cleared by whichever arrives first.
+  const open = useRef(editing);
+  open.current = editing;
+  const commit = () => {
+    const current = open.current;
+    if (!current) return;
+    open.current = null;
+    setEditing(null);
+    const record = props.recordAt(current.index);
+    if (record && (record[current.column] ?? '') !== current.draft)
+      props.onEdit(current.index, current.column, current.draft);
+  };
+  const end = Math.min(props.length, range.start + range.count);
+  const visibleRows: ReactNode[] = [];
+  for (let index = range.start; index < end; index++) {
+    const record = props.recordAt(index);
+    if (!record) continue;
+    const entry = props.entryAt(index);
+    const failed = entry && !entry.applied.ok ? entry.applied : null;
+    visibleRows.push(
+      <div
+        key={index}
+        role="row"
+        className={`dcf-tr${index === props.selected ? ' on' : ''}${failed ? ' err' : ''}`}
+        style={{
+          ...template,
+          top: index * ROW_HEIGHT,
+          height: ROW_HEIGHT,
+        }}
+        onClick={() => props.onSelect(index)}
+      >
+        <span role="cell" className="n">
+          {index + 1}
+        </span>
+        {columns.map(({ column, parameter }) => {
+          const name = `Row ${index + 1} ${column}`;
+          const raw = record[column];
+          const text =
+            raw === undefined || raw === null
+              ? ''
+              : typeof raw === 'string'
+                ? raw
+                : JSON.stringify(raw);
+          if (editing?.index === index && editing.column === column) {
+            return (
+              <span key={column} role="cell">
+                <input
+                  className="dcf-cell"
+                  aria-label={name}
+                  value={editing.draft}
+                  autoFocus
+                  onChange={(event) =>
+                    setEditing({
+                      ...editing,
+                      draft: event.target.value,
+                    })
+                  }
+                  onBlur={commit}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') commit();
+                    if (event.key === 'Escape') {
+                      open.current = null;
+                      setEditing(null);
+                    }
+                  }}
+                />
+              </span>
+            );
+          }
+          const missing = failed?.key === parameter.key && !text.trim();
+          return (
+            <span key={column} role="cell">
+              <button
+                type="button"
+                className={`dcf-cellv${missing ? ' miss' : ''}`}
+                aria-label={name}
+                onClick={() =>
+                  setEditing({ index, column, draft: text })
+                }
+              >
+                {parameter.kind === 'color' && text ? (
+                  <i className="sw" style={{ background: text }} />
+                ) : null}
+                {missing
+                  ? `Missing ${parameter.label.toLowerCase()}`
+                  : text || '—'}
+              </button>
+            </span>
+          );
+        })}
+      </div>,
+    );
+  }
+  return (
+    <div className="dcf-grid" role="table" aria-label="Rows">
+      <div className="gh">
+        <b>Rows</b>
+        <span>
+          {count(props.length, 'row', 'rows')} · press a cell to
+          edit
+        </span>
+      </div>
+      <div className="dcf-th" role="row" style={template}>
+        <span role="columnheader" />
+        {columns.map(({ column, parameter }) => (
+          <span key={column} role="columnheader">
+            {column}
+            {'required' in parameter && parameter.required ? (
+              <i aria-label="required">*</i>
+            ) : null}
+          </span>
+        ))}
+      </div>
+      <div
+        ref={scrollRef}
+        className="dcf-rows"
+        role="rowgroup"
+        onScroll={onScroll}
+      >
+        <div
+          className="win"
+          style={{ height: props.length * ROW_HEIGHT }}
+        >
+          {visibleRows}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The phone's rows: number, first text and second text, windowed; a press picks the slide. */
+function BulkPhoneRows(props: {
+  length: number;
+  entryAt: (index: number) => BulkEntry | undefined;
+  parameters: readonly DesignParameterV1[];
+  selected: number;
+  onSelect: (index: number) => void;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const { range, onScroll } = useDesignRowWindow(scrollRef, PHONE_ROW_HEIGHT);
+  const texts = props.parameters.filter(
+    (parameter) => parameter.kind === 'text',
+  );
+  const end = Math.min(props.length, range.start + range.count);
+  const visible: ReactNode[] = [];
+  for (let index = range.start; index < end; index++) {
+    const entry = props.entryAt(index);
+    if (!entry) continue;
+    const failed = entry.applied.ok ? null : entry.applied;
+    const [first, second] = texts
+      .map((parameter) => entry.row.values[parameter.key])
+      .map((value) => (typeof value === 'string' ? value : ''));
+    const missing = failed
+      ? props.parameters.find((parameter) => parameter.key === failed.key)
+          ?.label
+      : undefined;
+    visible.push(
+      <button
+        key={index}
+        type="button"
+        role="listitem"
+        className={`dcf-prow${index === props.selected ? ' on' : ''}${failed ? ' err' : ''}`}
+        style={{
+          top: index * PHONE_ROW_HEIGHT,
+          height: PHONE_ROW_HEIGHT,
+        }}
+        onClick={() => props.onSelect(index)}
+      >
+        <span className="n">{index + 1}</span>
+        <span className="x">
+          <b>
+            {failed && missing && !first
+              ? `${missing} missing`
+              : first || '—'}
+          </b>
+          <span>{second}</span>
+        </span>
+      </button>,
+    );
+  }
+  return (
+    <div
+      ref={scrollRef}
+      className="dcf-rows dcf-prows"
+      role="list"
+      aria-label="Rows"
+      onScroll={onScroll}
+    >
+      <div
+        className="win"
+        style={{ height: props.length * PHONE_ROW_HEIGHT }}
+      >
+        {visible}
+      </div>
+    </div>
+  );
+}
+
+/* ───────── the Fill surface ───────── */
+
+export function DesignFill(props: {
+  work: DesignWorkV1;
+  title: string;
+  controls: DesignFillControls;
+  chrome: 'studio' | 'touch';
+  /** The editor's theme mode, for a frame whose row sets none. */
+  modeId: string | null;
+  resolveAsset?: (assetId: string) => string | null;
+  fonts?: readonly DesignFontFace[];
+  /** The Fill | Design switch the editor owns; the phone draws it in its top bar. */
+  modeSwitch: ReactNode;
+  /** The phone's Back returns to Design. */
+  onBack: () => void;
+}) {
+  const { work, controls } = props;
+  const media = controls.media;
+  const [kind, setKind] = useState<'single' | 'bulk'>('single');
+  const [values, setValues] = useState<Readonly<Record<string, DesignParameterValue>>>({});
+  const [fileNames, setFileNames] = useState<Readonly<Record<string, string>>>(
+    {},
+  );
+  const [creating, setCreating] = useState(false);
+  const [selected, setSelected] = useState(0);
+  const bulk = useBulk(work, media);
+  const parameters = bulk.parameters;
+
+  // Single: the typed row through the owner, deferred so typing stays ahead of the preview.
+  const deferred = useDeferredValue(values);
+  const single = useMemo(
+    () => applyRow(work, media, { values: { ...deferred } }),
+    [work, media, deferred],
+  );
+  const lastGood = useRef<Extract<Applied, { ok: true }> | null>(null);
+  if (single.ok) lastGood.current = single;
+  const shown = single.ok ? single : lastGood.current;
+  const shownMedia = shown?.media;
+  const resolveAsset = useMemo(
+    () =>
+      shownMedia && shownMedia !== media
+        ? designImageResolver(() => shownMedia.assets)
+        : props.resolveAsset,
+    [shownMedia, media, props.resolveAsset],
+  );
+
+  const failure = useMemo(
+    () => bulkFailure(bulk.failedByIndex, parameters),
+    [bulk.failedByIndex, parameters],
+  );
+  const create = (request: DesignFillCreateRequest) => {
+    setCreating(true);
+    void controls.onCreate(request).finally(() => setCreating(false));
+  };
+  const createSingle = () => {
+    const title = rowTitle(parameters, values);
+    create({
+      title: title ?? props.title,
+      rows: [{ ...(title ? { title } : {}), values: { ...values } }],
+    });
+  };
+  const createBulk = () =>
+    create({
+      title: props.title,
+      rows: bulk.collectRows(),
+      frameIds: [bulk.format],
+    });
+  const replaceImage = (key: string, file: File) => {
+    void file.arrayBuffer().then((bytes) => {
+      setValues((current) => ({
+        ...current,
+        [key]: {
+          kind: 'base64',
+          mime: file.type,
+          data: encodeBase64(new Uint8Array(bytes)),
+        },
+      }));
+      setFileNames((current) => ({ ...current, [key]: file.name }));
+    });
+  };
+
+  const phone = props.chrome === 'touch';
+  const kindSwitch = (
+    <Segmented
+      name="Single or Bulk"
+      value={kind}
+      options={[
+        ['single', 'Single'],
+        ['bulk', 'Bulk'],
+      ]}
+      onPick={setKind}
+    />
+  );
+  const fields = parameters.map((parameter) => (
+    <ParameterField
+      key={parameter.key}
+      parameter={parameter}
+      work={work}
+      value={values[parameter.key] ?? defaultOf(parameter)}
+      {...(!single.ok && single.key === parameter.key
+        ? { error: single.reason }
+        : {})}
+      {...(fileNames[parameter.key]
+        ? { fileName: fileNames[parameter.key] }
+        : {})}
+      {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
+      onValue={(value) =>
+        setValues((current) => ({ ...current, [parameter.key]: value }))
+      }
+      onImage={(file) => replaceImage(parameter.key, file)}
+    />
+  ));
+  // A refusal that names no parameter (a frame the template cannot fill) is said once, above Create.
+  const singleProblem =
+    !single.ok && !parameters.some((parameter) => parameter.key === single.key)
+      ? single.reason
+      : null;
+  const createDesign = (
+    <button
+      type="button"
+      className="dce-btn primary"
+      disabled={!single.ok || creating}
+      onClick={createSingle}
+    >
+      {creating ? 'Creating…' : 'Create design'}
+    </button>
+  );
+  const slides = bulk.length;
+  const createSlides = (
+    <button
+      type="button"
+      className="dce-btn primary"
+      disabled={!slides || failure.failedCount > 0 || creating}
+      onClick={createBulk}
+    >
+      {creating ? 'Creating…' : slides
+          ? `Create ${count(slides, 'slide', 'slides')}`
+          : 'Create slides'}
+    </button>
+  );
+  const frames = shown?.frames ?? sourceFrames(work);
+  const preview = shown ?? { work };
+  const formats = Object.keys(work.frames);
+  const formatPicker =
+    formats.length > 1 ? (
+      <div className="dcf-fld">
+        <span className="l">Format</span>
+        <DesignMenu
+          label="Format"
+          triggerLabel={`Format: ${work.nodes[bulk.format]?.title ?? 'Frame'}`}
+          triggerClassName="dce-f dce-fmtpick"
+          menuClassName="dce-fmtmenu"
+          trigger={
+            <>
+              <span className="v">
+                {work.nodes[bulk.format]?.title ?? 'Frame'}
+              </span>
+              <DesignIcon name="chevD" size={12} />
+            </>
+          }
+        >
+          {(close) =>
+            formats.map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={id === bulk.format}
+                className={`dce-mi2${id === bulk.format ? ' on' : ''}`}
+                onClick={() => {
+                  close();
+                  bulk.setFormat(id);
+                }}
+              >
+                <span className="t">{work.nodes[id]?.title ?? 'Frame'}</span>
+                <span className="c">
+                  {viewportOf(work, id).width} × {viewportOf(work, id).height}
+                </span>
+              </button>
+            ))
+          }
+        </DesignMenu>
+      </div>
+    ) : null;
+  const bulkError = failure.message ? (
+    <p className="dcf-err line" role="alert">
+      <DesignIcon name="warn" size={14} />
+      {failure.message}
+    </p>
+  ) : null;
+  const stripProps = {
+    work,
+    format: bulk.format,
+    length: bulk.length,
+    entryAt: bulk.entryAt,
+    selected,
+    onSelect: setSelected,
+    modeId: props.modeId,
+    ...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {}),
+    ...(props.fonts ? { fonts: props.fonts } : {}),
+  };
+
+  if (phone) {
+    return (
+      <div className="dcf dcf-phone">
+        <DesignStylesheet css={DESIGN_FILL_CSS} />
+        <DesignTouchTopBar title={props.title} center={props.modeSwitch} onBack={props.onBack} />
+        {kind === 'single' ? (
+          <>
+            <div className="dcf-swipe" aria-label="Formats">
+              {frames.map((frame) => (
+                <figure key={frame.sourceFrameId} className="cell">
+                  <FramePreview
+                    applied={preview}
+                    frameId={frame.frameId}
+                    modeId={props.modeId}
+                    width={Math.min(
+                      350,
+                      formatWidth(work, frame.sourceFrameId, {
+                        width: 350,
+                        height: 216,
+                      }),
+                    )}
+                    {...(resolveAsset ? { resolveAsset } : {})}
+                    {...(props.fonts ? { fonts: props.fonts } : {})}
+                  />
+                  <figcaption>
+                    <b>{work.nodes[frame.sourceFrameId]?.title ?? 'Frame'}</b> ·{' '}
+                    {viewportOf(work, frame.sourceFrameId).width} ×{' '}
+                    {viewportOf(work, frame.sourceFrameId).height}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+            <DesignSheet label="Fill parameters" detent="medium">
+              <div className="dce-sheethead">
+                <b>Fill parameters</b>
+                <span className="dce-none">
+                  {count(frames.length, 'format', 'formats')}
+                </span>
+              </div>
+              <div className="dcf-body">
+                {kindSwitch}
+                {fields}
+                {singleProblem ? (
+                  <p className="dcf-err" role="alert">
+                    {singleProblem}
+                  </p>
+                ) : null}
+              </div>
+              <div className="dcf-foot">{createDesign}</div>
+            </DesignSheet>
+          </>
+        ) : (
+          <>
+            {bulk.bulk ? (
+              <BulkStrip
+                {...stripProps}
+                width={SLIDE_WIDTH.touch}
+                className="phone"
+              />
+            ) : null}
+            <DesignSheet label="Rows" detent="large">
+              <div className="dce-sheethead">
+                <b>Rows</b>
+                {bulk.bulk ? (
+                  <span className="dce-none">{bulk.bulk.source.name}</span>
+                ) : null}
+              </div>
+              <div className="dcf-body fixed">
+                {kindSwitch}
+                {bulkError}
+                {bulk.bulk ? (
+                  <BulkPhoneRows
+                    length={bulk.length}
+                    entryAt={bulk.entryAt}
+                    parameters={parameters}
+                    selected={selected}
+                    onSelect={setSelected}
+                  />
+                ) : null}
+                <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} compact />
+              </div>
+              <div className="dcf-foot">{createSlides}</div>
+            </DesignSheet>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="dce-main dcf">
+      <DesignStylesheet css={DESIGN_FILL_CSS} />
+      <aside
+        className="dcf-pane"
+        aria-label={kind === 'single' ? 'Fill parameters' : 'Bulk rows'}
+      >
+        <div className="dcf-body">
+          {kindSwitch}
+          {kind === 'single' ? (
+            <>
+              <div className="dcf-head">
+                <b>Fill parameters</b>
+                <span>
+                  {count(parameters.length, 'parameter', 'parameters')} · every
+                  format updates live
+                </span>
+              </div>
+              {fields}
+            </>
+          ) : (
+            <>
+              <BulkSourceCard bulk={bulk.bulk} onLoad={bulk.load} />
+              {formatPicker}
+              {bulk.bulk ? (
+                <BulkMapping
+                  bulk={bulk.bulk}
+                  parameters={parameters}
+                  onMap={bulk.map}
+                />
+              ) : null}
+            </>
+          )}
+        </div>
+        <footer className="dcf-foot">
+          {kind === 'single' ? (
+            <>
+              {singleProblem ? (
+                <p className="dcf-err line" role="alert">
+                  {singleProblem}
+                </p>
+              ) : null}
+              {createDesign}
+            </>
+          ) : (
+            <>
+              {bulkError}
+              {createSlides}
+            </>
+          )}
+        </footer>
+      </aside>
+      {kind === 'single' ? (
+        <div className="dce-canvas dcf-stage">
+          <div className="dcf-frames">
+            {frames.map((frame) => {
+              const viewport = viewportOf(work, frame.sourceFrameId);
+              return (
+                <figure key={frame.sourceFrameId} className="dcf-fr">
+                  <figcaption>
+                    <b>{work.nodes[frame.sourceFrameId]?.title ?? 'Frame'}</b>
+                    <span>
+                      {viewport.width} × {viewport.height}
+                    </span>
+                  </figcaption>
+                  <FramePreview
+                    applied={preview}
+                    frameId={frame.frameId}
+                    modeId={props.modeId}
+                    width={formatWidth(work, frame.sourceFrameId)}
+                    {...(resolveAsset ? { resolveAsset } : {})}
+                    {...(props.fonts ? { fonts: props.fonts } : {})}
+                  />
+                </figure>
+              );
+            })}
+          </div>
+        </div>
+      ) : bulk.bulk ? (
+        <div className="dcf-bulkstage">
+          <BulkStrip
+            {...stripProps}
+            width={SLIDE_WIDTH.studio}
+            className="dce-canvas"
+          />
+          <BulkTable
+            bulk={bulk.bulk}
+            length={bulk.length}
+            recordAt={bulk.recordAt}
+            entryAt={bulk.entryAt}
+            parameters={parameters}
+            selected={selected}
+            onSelect={setSelected}
+            onEdit={bulk.edit}
+          />
+        </div>
+      ) : (
+        <div className="dce-canvas dcf-stage">
+          <div className="dce-canvas-empty">
+            <b>One slide per row</b>
+            <span>
+              Choose a CSV or JSON file, or paste rows, to see every slide here.
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Fill's own layout; controls, fields and sheets come from the editor's stylesheet (`--dce-*`). */
+const DESIGN_FILL_CSS = `
+.dcf.dce-main{min-height:0}
+.dcf-pane{flex:none;width:316px;display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--dce-divider);background:var(--dce-base)}
+.dcf-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:14px;padding:16px 16px 20px;scrollbar-width:thin}
+.dcf-head{display:flex;flex-direction:column;gap:2px;margin-top:2px}
+.dcf-head b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
+.dcf-head span,.dcf-cap{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dcf-fld{display:flex;flex-direction:column;gap:6px;min-width:0}
+.dcf-fld > .l{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-medium);color:var(--dce-text2)}
+.dcf-fld > .l em{font-style:normal;font-weight:var(--dce-regular);color:var(--dce-text3);font-variant-numeric:tabular-nums}
+.dcf-in{width:100%;min-height:var(--dce-control-h);padding:7px 12px;border:1px solid var(--dce-border);border-radius:var(--dce-control-r);background:var(--dce-base);color:var(--dce-text);font:inherit;font-size:var(--dce-label-size);line-height:var(--dce-label-line);resize:vertical;user-select:text;outline:none}
+.dcf-in.mono{font-family:var(--dce-mono);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
+.dcf-in:focus{box-shadow:0 0 0 var(--dce-focus-w) color-mix(in srgb,var(--dce-sel) 45%,transparent);border-color:var(--dce-sel)}
+.dcf-in[aria-invalid=true]{border-color:var(--happier-plugin-color-red,#FF3B30)}
+.dcf-err{display:flex;align-items:center;gap:6px;margin:0;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--happier-plugin-color-red,#FF3B30)}
+.dcf-foot .dcf-err.line{flex-basis:100%}
+.dcf-err svg{flex:none}
+.dcf-swr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:var(--dce-control-h);font-size:var(--dce-label-size)}
+.dcf-acc{display:flex;gap:10px;padding:2px}
+.dcf-acc button{width:26px;height:26px;border-radius:13px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 16%,transparent)}
+.dcf-acc button.on{box-shadow:0 0 0 2px var(--dce-base),0 0 0 3.5px var(--dce-text)}
+.dcf-rng{display:flex;align-items:center;gap:10px}
+.dcf-rng .dce-range{flex:1}
+.dcf-rng .v{min-width:36px;text-align:right;color:var(--dce-text2);font-size:var(--dce-meta-size)}
+.dcf-pick{display:flex;align-items:center;gap:12px;padding:8px;border:1px solid var(--dce-border);border-radius:var(--dce-control-r)}
+.dcf-pick img,.dcf-pick .ph{width:64px;height:40px;flex:none;border-radius:6px;object-fit:cover;background:var(--dce-field);display:grid;place-items:center;color:var(--dce-text3)}
+.dcf-pick .x{flex:1;min-width:0;display:flex;flex-direction:column}
+.dcf-pick .x b{font-size:var(--dce-body-size);font-weight:var(--dce-medium);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcf-pick .x span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dcf-foot{flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--dce-divider)}
+.dcf-foot .dce-btn.primary{flex:1;justify-content:center}
+.dcf-stage{overflow:auto;touch-action:auto}
+.dcf-frames{display:flex;flex-wrap:wrap;align-items:flex-start;gap:48px 40px;padding:48px 36px}
+.dcf-fr{margin:0;display:flex;flex-direction:column;gap:6px}
+.dcf-fr figcaption,.dcf-slide .cap{display:flex;align-items:baseline;gap:6px;font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text3);white-space:nowrap}
+.dcf-fr figcaption b,.dcf-slide .cap b{font-weight:var(--dce-semi);color:var(--dce-text)}
+.dcf-frb{border-radius:3px;overflow:hidden;background:#fff;box-shadow:0 0 0 1px color-mix(in srgb,var(--dce-text) 9%,transparent),0 1px 3px rgba(0,0,0,.05)}
+.dcf-src{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--dce-border);border-radius:12px}
+.dcf-src .h{display:flex;align-items:center;gap:8px;min-width:0}
+.dcf-src .h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:var(--dce-semi)}
+.dcf-src .h span{font-size:var(--dce-meta-size);color:var(--dce-text2);white-space:nowrap}
+.dcf-src .intro{display:flex;flex-direction:column;gap:2px}
+.dcf-src .intro b{font-weight:var(--dce-semi)}
+.dcf-src .intro span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);color:var(--dce-text2)}
+.dcf-src pre{margin:0;padding:8px 10px;border-radius:8px;background:var(--dce-field);font-family:var(--dce-mono);font-size:var(--dce-micro-size);line-height:17px;color:var(--dce-text2);white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.dcf-src .acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dcf-map{display:flex;flex-direction:column}
+.dcf-map .r{display:grid;grid-template-columns:minmax(0,96px) 16px minmax(0,1fr);align-items:center;gap:6px;min-height:32px}
+.dcf-map .c{font-size:var(--dce-meta-size);color:var(--dce-text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcf-map .r > svg{color:var(--dce-text3)}
+.dcf-map .dce-crumbw{min-width:0}
+.dcf-mapv{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:28px;padding:0 6px;border-radius:8px;color:var(--dce-text)}
+.dcf-mapv .v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcf-mapv svg{color:var(--dce-text3);flex:none}
+.dcf-mapv:hover,.dcf-mapv[aria-expanded=true]{background:var(--dce-row-sel)}
+.dcf-mapv.none .v{padding:1px 8px;border-radius:999px;background:var(--dce-field);color:var(--dce-text2);font-size:var(--dce-meta-size)}
+.dcf-cap{display:flex;gap:6px;margin:0}
+.dcf-cap svg{flex:none;margin-top:3px;color:var(--dce-text3)}
+.dcf-bulkstage{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.dcf-strip{position:relative;flex:1;min-height:0;overflow-x:auto;overflow-y:hidden;touch-action:auto}
+.dcf-strip .win{position:relative;margin:48px 64px}
+.dcf-slide{position:absolute;top:0;display:flex;flex-direction:column;gap:6px;text-align:left}
+.dcf-slide .dcf-frb{transition:box-shadow 120ms var(--dce-ease)}
+.dcf-slide.on .dcf-frb{box-shadow:0 0 0 2px var(--dce-sel)}
+.dcf-slide.err .dcf-frb{box-shadow:0 0 0 2px var(--happier-plugin-color-red,#FF3B30)}
+.dcf-grid{flex:none;height:300px;display:flex;flex-direction:column;border-top:1px solid var(--dce-divider);background:var(--dce-base)}
+.dcf-grid .gh{display:flex;align-items:baseline;gap:8px;padding:14px 16px 8px}
+.dcf-grid .gh b{font-weight:var(--dce-semi)}
+.dcf-grid .gh span{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dcf-th,.dcf-tr{display:grid;align-items:center;gap:12px;padding:0 16px}
+.dcf-th{height:30px;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-meta-size);color:var(--dce-text2);font-weight:var(--dce-medium)}
+.dcf-th i{font-style:normal;color:var(--dce-text3);margin-left:3px}
+.dcf-rows{position:relative;flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin}
+.dcf-rows .win{position:relative}
+.dcf-tr{position:absolute;left:0;right:0;border-bottom:1px solid var(--dce-divider);font-size:var(--dce-body-size)}
+.dcf-tr .n{color:var(--dce-text3);font-variant-numeric:tabular-nums;text-align:right}
+.dcf-tr.on{background:color-mix(in srgb,var(--dce-sel) 10%,transparent)}
+.dcf-tr.err{background:color-mix(in srgb,var(--happier-plugin-color-red,#FF3B30) 8%,transparent)}
+.dcf-tr [role=cell]{min-width:0}
+.dcf-cellv{display:flex;align-items:center;gap:6px;width:100%;height:30px;padding:0 6px;margin-left:-6px;border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dce-text)}
+.dcf-cellv:hover{background:var(--dce-row-sel)}
+.dcf-cellv.miss{color:var(--happier-plugin-color-red,#FF3B30);font-style:italic}
+.dcf-cellv .sw{width:10px;height:10px;border-radius:5px;flex:none}
+.dcf-cell{width:100%;height:30px;padding:0 6px;margin-left:-6px;border:0;border-radius:6px;background:var(--dce-base);box-shadow:inset 0 0 0 1.5px var(--dce-sel);font:inherit;color:var(--dce-text);outline:none;user-select:text}
+/* phone */
+.dcf-phone{position:absolute;inset:0;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px}
+.dcf-swipe{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 80px);display:flex;gap:16px;padding:0 20px;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
+.dcf-swipe .cell{margin:0;flex:none;display:flex;flex-direction:column;align-items:center;gap:10px;scroll-snap-align:center}
+.dcf-swipe figcaption{font-size:var(--dce-meta-size);color:var(--dce-text2)}
+.dcf-swipe figcaption b{color:var(--dce-text);font-weight:var(--dce-semi)}
+.dcf-strip.phone{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 68px);height:240px;flex:none}
+.dcf-strip.phone .win{margin:12px 20px}
+.dcf-strip.phone .cap{display:none}
+.dcf-phone .dce-sheet .dcf-body{padding:0 0 12px;gap:12px}
+.dcf-phone .dce-sheet .dcf-body.fixed{overflow:hidden}
+.dcf-phone .dce-sheethead span{font-size:var(--dce-meta-size)}
+.dcf-phone .dce-sheet .dcf-foot{margin:0 -16px;padding:12px 16px calc(env(safe-area-inset-bottom,0px) + 12px)}
+.dcf-phone .dcf-in{font-size:16px}
+.dcf-prows{flex:1;min-height:120px;margin:0 -16px}
+.dcf-prow{position:absolute;left:0;right:0;display:flex;align-items:center;gap:12px;padding:0 16px;text-align:left}
+.dcf-prow + .dcf-prow{border-top:1px solid var(--dce-divider)}
+.dcf-prow .n{width:16px;color:var(--dce-text3);font-variant-numeric:tabular-nums;text-align:right}
+.dcf-prow .x{flex:1;min-width:0;display:flex;flex-direction:column}
+.dcf-prow .x b{font-size:var(--dce-label-size);font-weight:var(--dce-medium);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcf-prow .x span{font-size:var(--dce-meta-size);color:var(--dce-text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcf-prow.on{background:color-mix(in srgb,var(--dce-sel) 10%,transparent)}
+.dcf-prow.err .x b{color:var(--happier-plugin-color-red,#FF3B30)}
+@media (prefers-reduced-motion:reduce){.dcf-slide .dcf-frb{transition:none}}
+`;

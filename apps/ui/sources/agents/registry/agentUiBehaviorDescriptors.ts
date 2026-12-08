@@ -13,18 +13,17 @@ import {
     SESSION_CONFIG_OPTION_OVERRIDES_KEY,
 } from '@happier-dev/agents';
 import { mergeSpawnConfigOptionAliases, type SpawnConfigOptionValue } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
-import type { AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import { AgentUiAccountingSourcePresentationV1Schema, AgentUiConnectedServicesV1Schema, type AgentUiSettingReferenceV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 
 import type {
     AgentSessionComposerNonSteerablePayloadContext,
     AgentSessionComposerNonSteerableReason,
-    AgentPermissionFooterBehavior,
     AgentResumeExperiments,
     AgentTranscriptStorageMode,
     AgentUiBehavior,
 } from './registryUiBehavior';
-import type { PermissionPromptProtocol } from './registryCore';
 import { createBooleanOptionActionChip } from './agentUiBehavior/booleanOptionActionChip';
+import type { BooleanOptionActionChipDefinition } from './agentUiBehavior/booleanOptionChipPlacement';
 import {
     createUiProjectionDiagnostic,
     isRecord,
@@ -35,7 +34,7 @@ import {
 import {
     createDescriptorAdapterBehavior,
 } from './agentUiBehaviorDescriptorAdapters';
-import { readAgentUiSetting } from './agentUiSettingLookup';
+import { getAgentUiSettingAccountKeys, readAgentUiSetting } from './agentUiSettingLookup';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
@@ -168,6 +167,8 @@ type NormalizedContextWindowModelRule = Readonly<{
 }>;
 
 export type PluginUiBehaviorDescriptor = Readonly<{
+    accountingSourcePresentation?: readonly unknown[];
+    connectedServices?: Readonly<{ poolSettings?: readonly unknown[] }>;
     /**
      * Opt-in to the host's attached-terminal viewer. Serviceability is a host
      * fact the daemon publishes for whichever Agent runs inside a terminal
@@ -187,14 +188,6 @@ export type PluginUiBehaviorDescriptor = Readonly<{
     }>;
     guidance?: Readonly<{
         includeInSessionGettingStartedCliExamples?: boolean;
-    }>;
-    permissions?: Readonly<{
-        /**
-         * Which permission-prompt conversation this Agent speaks. It selects the
-         * footer's action model, not only its wording.
-         */
-        promptProtocol?: PermissionPromptProtocol;
-        footer?: Partial<AgentPermissionFooterBehavior>;
     }>;
     askUserQuestion?: Readonly<{
         dialogs?: readonly Readonly<{
@@ -302,12 +295,13 @@ type AgentExperimentSwitchDescriptor = Readonly<{
 
 type SessionExtrasDescriptor = Readonly<{
     providerId: string;
-    outputKey: string;
+    outputKey?: string;
     values: readonly string[];
     /** Qualified setting holding this Agent's configured mode. */
     settingKey?: AgentUiSettingReferenceV1;
     /** Retired spellings the setting can still hold. */
     aliases?: Readonly<Record<string, string>>;
+    booleanValues?: Readonly<{ true: string; false: string }>;
     /** Mode used when the setting is unset or unreadable. */
     defaultValue?: string;
 }>;
@@ -403,6 +397,14 @@ function normalizeContextWindowBumpTokens(value: readonly number[] | undefined):
     )).sort((left, right) => left - right);
 }
 
+function getConditionAccountSettingKeys(condition: DescriptorCondition | undefined): readonly string[] {
+    if (!condition) return [];
+    if ('all' in condition) return condition.all.flatMap(getConditionAccountSettingKeys);
+    if ('any' in condition) return condition.any.flatMap(getConditionAccountSettingKeys);
+    return condition.kind === 'settingEquals' || condition.kind === 'settingTrue'
+        ? getAgentUiSettingAccountKeys(condition.settingKey) : [];
+}
+
 function evaluateDescriptorCondition(
     condition: DescriptorCondition | undefined,
     ctx: Readonly<{
@@ -443,24 +445,28 @@ function readSessionExtrasDescriptor(
     const providerId = agentId;
     const outputKey = readString(value.outputKey);
     const values = readStringArray(value.values);
-    if (!providerId || !outputKey || values.length === 0) {
+    if (!providerId || values.length === 0) {
         diagnostics.push(createUiProjectionDiagnostic(
             'A16X1_MALFORMED_DESCRIPTOR',
             'payload.sessionExtras',
-            'Session extras descriptors require an output key and allowed values.',
+            'Session extras descriptors require allowed values.',
         ));
         return null;
     }
 
     const settingKey = readAgentUiSettingReference(value.settingKey);
     const aliases = readDescriptorStringRecord(value.aliases);
+    const trueValue = isRecord(value.booleanValues) ? readString(value.booleanValues.true) : null;
+    const falseValue = isRecord(value.booleanValues) ? readString(value.booleanValues.false) : null;
+    const booleanValues = trueValue && falseValue ? { true: trueValue, false: falseValue } : undefined;
     const defaultValue = readString(value.defaultValue);
     return {
         providerId,
-        outputKey,
+        ...(outputKey ? { outputKey } : {}),
         values,
         ...(settingKey ? { settingKey } : {}),
         ...(aliases ? { aliases } : {}),
+        ...(booleanValues ? { booleanValues } : {}),
         ...(defaultValue ? { defaultValue } : {}),
     };
 }
@@ -498,10 +504,10 @@ function readDeclaredSettingsMode(
     settings: Settings | Readonly<Record<string, unknown>>,
 ): string | null {
     if (!descriptor.settingKey) return null;
-    const declared = normalizeDescriptorValue(
-        readAgentUiSetting(settings, descriptor.settingKey),
-        descriptor.aliases,
-    );
+    const value = readAgentUiSetting(settings, descriptor.settingKey);
+    const declared = typeof value === 'boolean' && descriptor.booleanValues
+        ? descriptor.booleanValues[value ? 'true' : 'false']
+        : normalizeDescriptorValue(value, descriptor.aliases);
     return normalizeSessionExtraMode(descriptor, declared)
         ?? normalizeSessionExtraMode(descriptor, descriptor.defaultValue);
 }
@@ -514,7 +520,7 @@ function createSessionExtrasPayloadBehavior(
 
     return {
         buildSpawnSessionExtras: ({ agentId, settings, sessionConfigOptionOverrides, updatedAt }) => {
-            if (agentId !== descriptor.providerId) return {};
+            if (agentId !== descriptor.providerId || !descriptor.outputKey) return {};
             const mode = resolveSettingsMode(settings);
             if (!mode) return {};
             return {
@@ -532,6 +538,7 @@ function createSessionExtrasNewSessionBehavior(
     descriptor: SessionExtrasDescriptor,
 ): NonNullable<AgentUiBehavior['newSession']> {
     return {
+        configuredRuntimeSettingKeys: getAgentUiSettingAccountKeys(descriptor.settingKey),
         resolveConfiguredRuntimeKind: ({ agentId, settings }) => (
             agentId === descriptor.providerId ? readDeclaredSettingsMode(descriptor, settings) : null
         ),
@@ -1097,10 +1104,11 @@ function createContextWindowBehaviorFromDescriptor(
 function hasNoExecuteBehaviorFields(value: Readonly<Record<string, unknown>>): boolean {
     const components = isRecord(value.components) ? value.components : null;
     const hasComponentSlots = Array.isArray(components?.slots) && components.slots.length > 0;
-    return value.guidance != null
+    return value.accountingSourcePresentation != null
+        || value.connectedServices != null
+        || value.guidance != null
         || value.attachedSessionTerminal != null
         || value.pendingDelivery != null
-        || value.permissions != null
         || value.workState != null
         || value.resume != null
         || value.sessionComposer != null
@@ -1115,6 +1123,9 @@ function hasNoExecuteBehaviorFields(value: Readonly<Record<string, unknown>>): b
 
 function mergeDescriptorBehavior(a: AgentUiBehavior, b: AgentUiBehavior): AgentUiBehavior {
     return {
+        ...(a.accountingSourcePresentation || b.accountingSourcePresentation
+            ? { accountingSourcePresentation: b.accountingSourcePresentation ?? a.accountingSourcePresentation } : {}),
+        ...(a.connectedServices || b.connectedServices ? { connectedServices: b.connectedServices ?? a.connectedServices } : {}),
         ...(a.guidance || b.guidance ? { guidance: { ...(a.guidance ?? {}), ...(b.guidance ?? {}) } } : {}),
         ...(a.attachedSessionTerminal || b.attachedSessionTerminal
             ? {
@@ -1126,17 +1137,6 @@ function mergeDescriptorBehavior(a: AgentUiBehavior, b: AgentUiBehavior): AgentU
             : {}),
         ...(a.pendingDelivery || b.pendingDelivery
             ? { pendingDelivery: { ...(a.pendingDelivery ?? {}), ...(b.pendingDelivery ?? {}) } }
-            : {}),
-        ...(a.permissions || b.permissions
-            ? {
-                permissions: {
-                    ...(a.permissions ?? {}),
-                    ...(b.permissions ?? {}),
-                    ...(a.permissions?.footer || b.permissions?.footer
-                        ? { footer: { ...(a.permissions?.footer ?? {}), ...(b.permissions?.footer ?? {}) } }
-                        : {}),
-                },
-            }
             : {}),
         ...(b.askUserQuestion
             ? { askUserQuestion: b.askUserQuestion }
@@ -1374,21 +1374,27 @@ function createNewSessionActionChipsBehaviorFromComponents(
     const slots = readComponentSlots(components)
         .filter((slot) => slot.slot === 'newSession.agentInputExtraActionChips');
     if (slots.length === 0) return undefined;
+    const definitions = slots.flatMap((slot): readonly BooleanOptionActionChipDefinition[] => {
+        const chip = readBooleanOptionChipDescriptor(slot, diagnostics);
+        if (!chip) return [];
+        return [{
+            key: readString(slot.id) ?? chip.optionStateKey,
+            optionStateKey: chip.optionStateKey,
+            iconName: chip.iconName,
+            onLabelKey: chip.onLabelKey,
+            offLabelKey: chip.offLabelKey,
+        }];
+    });
 
     return {
+        agentInputExtraActionChipDefinitions: definitions,
         getAgentInputExtraActionChips: ({ agentOptionState, setAgentOptionState }) => {
             const chips: AgentInputExtraActionChip[] = [];
-            for (const slot of slots) {
-                const chipDescriptor = readBooleanOptionChipDescriptor(slot, diagnostics);
-                if (!chipDescriptor) continue;
+            for (const definition of definitions) {
                 chips.push(createBooleanOptionActionChip({
-                    key: readString(slot.id) ?? chipDescriptor.optionStateKey,
-                    optionStateKey: chipDescriptor.optionStateKey,
-                    iconName: chipDescriptor.iconName,
-                    onLabelKey: chipDescriptor.onLabelKey,
-                    offLabelKey: chipDescriptor.offLabelKey,
-                    value: agentOptionState?.[chipDescriptor.optionStateKey] === true,
-                    setValue: (value) => setAgentOptionState(chipDescriptor.optionStateKey, value),
+                    ...definition,
+                    value: agentOptionState?.[definition.optionStateKey] === true,
+                    setValue: (value) => setAgentOptionState(definition.optionStateKey, value),
                 }));
             }
             return chips;
@@ -1424,38 +1430,6 @@ function createPendingDeliveryBehavior(
         ...(declared.interruptAndRun === true ? { interruptAndRun: true } : {}),
     };
     return Object.keys(behavior).length > 0 ? behavior : null;
-}
-
-const PERMISSION_PROMPT_PROTOCOLS = ['claude', 'codexDecision'] as const satisfies readonly PermissionPromptProtocol[];
-
-/**
- * The declared half of permission-prompt handling.
- *
- * `promptProtocol` selects which conversation the footer runs — button set,
- * handlers and terminal-decision reading — so an unreadable value is refused
- * fail-closed and the neutral default applies, rather than an Agent silently
- * impersonating another Agent family's action model.
- */
-function createPermissionsBehavior(
-    descriptor: PluginUiBehaviorDescriptor,
-    diagnostics: UiProjectionDiagnostic[],
-): AgentUiBehavior['permissions'] | undefined {
-    const declared = descriptor.permissions;
-    if (!declared) return undefined;
-    const rawProtocol = declared.promptProtocol;
-    const promptProtocol = PERMISSION_PROMPT_PROTOCOLS.find((entry) => entry === rawProtocol) ?? null;
-    if (rawProtocol !== undefined && !promptProtocol) {
-        diagnostics.push(createUiProjectionDiagnostic(
-            'A16X1_MALFORMED_DESCRIPTOR',
-            'permissions.promptProtocol',
-            `Unsupported permission prompt protocol '${String(rawProtocol)}'.`,
-        ));
-    }
-    const { promptProtocol: _declaredProtocol, ...rest } = declared;
-    return {
-        ...rest,
-        ...(promptProtocol ? { promptProtocol } : {}),
-    };
 }
 
 /**
@@ -1598,6 +1572,32 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
     resolvePluginTranslation?: (pluginId: string, key: string) => string | null,
 ): AgentUiBehavior {
     const relevantInstallableDepKeys = readStringArray(descriptor.newSession?.relevantInstallableDepKeys);
+    const accountingSources = descriptor.accountingSourcePresentation === undefined
+        ? null : AgentUiAccountingSourcePresentationV1Schema.safeParse(descriptor.accountingSourcePresentation);
+    if (accountingSources && !accountingSources.success) {
+        diagnostics.push(createUiProjectionDiagnostic(
+            'A16X1_MALFORMED_DESCRIPTOR', 'accountingSourcePresentation',
+            'Accounting sources require source IDs and localized titles.',
+        ));
+    }
+    const accountingSourcePresentation = accountingSources?.success ? accountingSources.data.map(row => {
+        const translatedTitle = typeof row.title === 'string' ? null : resolvePluginTranslation?.(pluginId, row.title.key);
+        return { ...row, ...(translatedTitle ? { translatedTitle } : {}) };
+    }) : [];
+    const connectedServices = descriptor.connectedServices === undefined
+        ? null : AgentUiConnectedServicesV1Schema.safeParse(descriptor.connectedServices);
+    if (connectedServices && !connectedServices.success) {
+        diagnostics.push(createUiProjectionDiagnostic(
+            'A16X1_MALFORMED_DESCRIPTOR',
+            'connectedServices',
+            'Pool settings require supported boolean policy fields and service declarations.',
+        ));
+    }
+    const poolSettings = connectedServices?.success ? connectedServices.data.poolSettings.map((entry) => {
+        const title = resolvePluginTranslation?.(pluginId, entry.titleKey);
+        const subtitle = resolvePluginTranslation?.(pluginId, entry.subtitleKey);
+        return { ...entry, pluginId, ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}) };
+    }) : [];
     const conditionalRelevantInstallableDeps = (descriptor.newSession?.relevantInstallableDeps ?? [])
         .flatMap((entry) => {
             const keys = readStringArray(entry.keys);
@@ -1617,7 +1617,6 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
         agentOptions,
         sessionExtrasDescriptor,
     );
-    const permissions = createPermissionsBehavior(descriptor, diagnostics);
     const askUserQuestion = createAskUserQuestionBehavior(descriptor, diagnostics);
     const workState = createWorkStateBehavior(descriptor, agentId, diagnostics);
     const sessionSubagents = createSessionSubagentsBehaviorFromComponents(
@@ -1651,7 +1650,13 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
             return acc;
         }, []);
 
+    const availabilitySettingKeys = [...new Set([
+        ...conditionalRelevantInstallableDeps.flatMap(entry => getConditionAccountSettingKeys(entry.when)),
+        ...experimentSwitches.flatMap(entry => entry.when
+            ? getConditionAccountSettingKeys(entry.when) : getAgentUiSettingAccountKeys(entry.settingKey)),
+    ])];
     const newSessionBehavior: NonNullable<AgentUiBehavior['newSession']> = {
+        ...(availabilitySettingKeys.length > 0 ? { availabilitySettingKeys } : {}),
         ...(relevantInstallableDepKeys.length > 0 || conditionalRelevantInstallableDeps.length > 0
             ? {
                 getRelevantInstallableDepKeys: (ctx) => {
@@ -1665,7 +1670,7 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
             }
             : {}),
         ...(transcriptStorageModes.size > 0
-            ? { supportsTranscriptStorageMode: ({ storageMode }) => transcriptStorageModes.has(storageMode) }
+            ? { transcriptStorageSettingKeys: [], supportsTranscriptStorageMode: ({ storageMode }) => transcriptStorageModes.has(storageMode) }
             : {}),
         ...(typeof descriptor.newSession?.canSelectWithoutDetectedCli === 'boolean'
             ? { canSelectWithoutDetectedCli: () => descriptor.newSession?.canSelectWithoutDetectedCli === true }
@@ -1676,12 +1681,13 @@ function createAgentUiBehaviorFromBehaviorDescriptor(
     };
 
     const baseBehavior: AgentUiBehavior = {
+        ...(accountingSourcePresentation.length > 0 ? { accountingSourcePresentation } : {}),
+        ...(poolSettings.length > 0 ? { connectedServices: { poolSettings } } : {}),
         ...(descriptor.attachedSessionTerminal?.supported === true
             ? { attachedSessionTerminal: { supported: true } }
             : {}),
         ...(pendingDelivery ? { pendingDelivery } : {}),
         ...(descriptor.guidance ? { guidance: { ...descriptor.guidance } } : {}),
-        ...(permissions ? { permissions } : {}),
         ...(askUserQuestion ? { askUserQuestion } : {}),
         ...(workState ? { workState } : {}),
         ...(experimentSwitches.length > 0

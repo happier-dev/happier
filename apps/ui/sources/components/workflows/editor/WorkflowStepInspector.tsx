@@ -1,89 +1,29 @@
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
-import { View } from 'react-native';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 
 import {
     type WorkflowStep,
-    type WorkflowStepExecutionSelection,
-    type WorkflowEngineSelectionV1,
-    type WorkflowSessionAuthoringSelection,
+    WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRoleV1 } from '@happier-dev/protocol';
+import { workflowSelectionChoosesEngineV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { withoutWorkflowAuthoringEngine } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 
-import {
-    SESSION_AUTHORING_CONTROL_FIELD_IDS,
-    findSessionAuthoringAgentTargetOption,
-    resolveSessionAuthoringFieldTitle,
-    type SessionAuthoringControlFacts,
-    type SessionAuthoringFieldId,
-} from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import {
-    resolveEffectiveWorkflowStepExecution,
-    resolveWorkflowStepFieldInheritance,
-} from '@/sync/domains/workflows/workflowAuthoring';
-import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
 import { WorkflowNumberField } from './WorkflowNumberField';
+import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { workflowEditorStyles } from './workflowEditorStyles';
 
 /**
- * The selected step's settings, shown in the wide inspector or the phone
- * focused-detail presentation. Both use this one composition and the same
- * selected-step owner, so switching layout never changes what can be authored.
- *
- * Value editing is delegated to `renderFieldControl`, which the host fills from
- * the shared Session-authoring controls. This module owns the part that is
- * workflow-specific: whether a field is inherited or explicitly overridden, and
- * the reset that returns it to the workflow default. An override equal to the
- * current default stays visibly explicit.
+ * A step's own options beside the workflow's: which Session fields form its engine, whether the step
+ * chooses its own, the way back to the workflow's, and its deadline.
  */
-
-const styles = StyleSheet.create((theme) => ({
-    root: {
-        gap: 0,
-    },
-    /**
-     * A field's name, its state and its reset on one line while they fit; in a narrow popover the
-     * reset wraps beneath rather than squeezing each into a two-line column (DESIGN-13, live).
-     */
-    fieldRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        columnGap: theme.space.s8,
-        rowGap: 0,
-        paddingVertical: theme.space.s4,
-    },
-    fieldName: {
-        ...Typography.variant('label', 'regular'),
-        color: theme.colors.text.primary,
-    },
-    inheritance: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        justifyContent: 'flex-end',
-        columnGap: theme.space.s8,
-    },
-    inheritedBadge: {
-        ...Typography.variant('micro'),
-        color: theme.colors.text.tertiary,
-    },
-    overrideBadge: {
-        ...Typography.variant('micro', 'semiBold'),
-        color: theme.colors.text.secondary,
-    },
-    resetAction: {
-        ...Typography.variant('meta', 'semiBold'),
-        color: theme.colors.button.secondary.tint,
-    },
-}));
 
 /**
  * A step's result-wait deadline: the exact value the author types, in the unit
@@ -94,172 +34,79 @@ export function WorkflowStepTimeoutField(props: Readonly<{
     onChange: (timeoutMs: number | undefined) => void;
     testIDPrefix: string;
 }>): React.ReactElement {
-    return (
-        <View>
-            <WorkflowNumberField
-                label={t('workflows.editor.timeoutTitle')}
-                value={props.timeoutMs}
-                onChange={props.onChange}
-                placeholder={t('workflows.editor.noDeadline')}
-                testID={`${props.testIDPrefix}-timeout`}
-            />
-            <Text style={styles.inheritedBadge}>{t('workflows.editor.timeoutExplain')}</Text>
-        </View>
-    );
+    // One row on the options' label track: the field on the control column at the shared field width (the same row as
+    // Workspace beside it), its placeholder the one "No deadline", the unit after a set number; what it means is the
+    // field's hint, not a paragraph in the row (WF-ACCEPT-1118B item 1, WF-ACCEPT-1119 item 1).
+    return renderWorkflowCardFieldRow('timeout', t('workflows.editor.timeoutTitle'), (
+        <WorkflowNumberField
+            presentation="track"
+            label={t('workflows.editor.timeoutTitle')}
+            value={props.timeoutMs}
+            onChange={props.onChange}
+            placeholder={t('workflows.editor.noDeadline')}
+            {...(props.timeoutMs === undefined ? {} : { suffix: t('workflows.editor.timeoutUnit') })}
+            accessibilityHint={t('workflows.editor.timeoutExplain')}
+            testID={`${props.testIDPrefix}-timeout`}
+        />
+    ));
 }
 
-export type WorkflowStepInspectorFieldId = SessionAuthoringFieldId;
+/** The Agent and model arm, set as one choice (the engine); the step's other Session fields sit beside it. */
+export const WORKFLOW_ENGINE_FIELD_IDS = Object.freeze(['agentTarget', 'modelSelection', 'acpSessionModeId', 'sessionConfigOptionOverrides'] as const satisfies readonly SessionAuthoringFieldId[]);
+export const WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE = Object.freeze(WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS.filter(
+    (field) => !(WORKFLOW_ENGINE_FIELD_IDS as readonly string[]).includes(field)));
 
-/** A field's inheritance state ("Workflow defaults" / "Changed for this step") and its reset. */
-function WorkflowFieldInheritance(props: Readonly<{
-    fieldId: string;
-    inheritance: 'inherited' | 'override';
-    onReset: () => void;
-}>): React.ReactElement | null {
-    const { theme } = useUnistyles();
-    // An inherited field says nothing of its own: its group names "Workflow defaults" once.
-    if (props.inheritance === 'inherited') return null;
-    return (
-        <View style={styles.inheritance}>
-            <Text
-                testID={`${props.fieldId}-state`}
-                style={styles.overrideBadge}
-            >
-                {t('workflows.page.changedForStep')}
-            </Text>
-            <HappierPressable
-                testID={`${props.fieldId}-reset`}
-                accessibilityRole="button"
-                accessibilityLabel={t('workflows.editor.useWorkflowDefault')}
-                onPress={props.onReset}
-                style={(state) => [
-                    workflowEditorStyles.actionTarget,
-                    state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
-                ]}
-            >
-                <Text style={styles.resetAction}>
-                    {t('workflows.editor.useWorkflowDefault')}
-                </Text>
-            </HappierPressable>
-        </View>
-    );
+/** Whether a step chooses its own engine (role, Agent, model, mode or effort) rather than the workflow's. */
+export function isWorkflowStepEngineOverridden(step: WorkflowStep): boolean {
+    return workflowSelectionChoosesEngineV1(step.execution)
+        || WORKFLOW_ENGINE_FIELD_IDS.some(field => Object.hasOwn(step.execution ?? {}, field));
 }
 
-export function WorkflowStepInspector(props: Readonly<{
-    draft: WorkflowEditorDraft;
-    step: WorkflowStep;
-    /**
-     * The host supplies the canonical Session-authoring control for a field.
-     * Returning `null` means this build cannot edit that field's value yet; the
-     * inheritance state and reset still render, so nothing is silently hidden.
-     */
-    renderFieldControl?: (params: Readonly<{
-        field: WorkflowStepInspectorFieldId;
-        effective: WorkflowStepExecutionSelection;
-        inheritance: 'inherited' | 'override';
-        onChange: (value: WorkflowStepExecutionSelection[WorkflowStepInspectorFieldId] | undefined) => void;
-        onChangeFields?: (fields: Partial<WorkflowSessionAuthoringSelection>) => void;
-        engine?: WorkflowEngineSelectionV1;
-        onChangeEngine?: (engine: WorkflowEngineSelectionV1) => void;
-        workflowRoles?: readonly WorkflowRoleV1[];
-        /** The field's inheritance state and reset, for the control to show beside its own name. */
-        stateAccessory?: React.ReactNode;
-    }>) => React.ReactNode;
-    onResetField: (field: WorkflowStepInspectorFieldId) => void;
-    onChangeFields?: (fields: Partial<WorkflowSessionAuthoringSelection>) => void;
-    onChangeEngine?: (engine: WorkflowEngineSelectionV1) => void;
-    onResetEngine?: () => void;
-    onChangeField: (
-        field: WorkflowStepInspectorFieldId,
-        value: WorkflowStepExecutionSelection[WorkflowStepInspectorFieldId] | undefined,
-    ) => void;
-    /**
-     * The step's authored result-wait deadline. `undefined` clears it: omission
-     * means no workflow-authored deadline, never a default duration. Absent, the
-     * deadline is authored elsewhere (Step options keeps it under Advanced).
-     */
-    onChangeTimeout?: (timeoutMs: number | undefined) => void;
-    /** Fields to show; defaults to the canonical chip order. */
-    fields?: readonly WorkflowStepInspectorFieldId[];
-    /**
-     * The host's option sources. Only the selected Agent is read here, and only
-     * so an Agent-named field can be named by the Agent that names it.
-     */
-    authoringFacts?: SessionAuthoringControlFacts;
-    testIDPrefix?: string;
+/** A step's own selection without its engine, so the step runs on the workflow's again. */
+export function withoutWorkflowStepEngine(execution: WorkflowStep['execution']): NonNullable<WorkflowStep['execution']> {
+    return withoutWorkflowAuthoringEngine(execution);
+}
+
+const QUIET_ACTION_START = { justifyContent: 'flex-start' } as const;
+
+/**
+ * The editor's quiet text action in a popover row: its words in the secondary tint, led by a + when it adds something
+ * ("+ Add condition", "+ Add input"). One anatomy for every such action, so a row never grows a bare text button.
+ */
+export function WorkflowQuietAction(props: Readonly<{
+    label: string;
+    onPress: () => void;
+    testID?: string;
+    /** Spoken name when the visible words are not the whole action. Default: the words. */
+    accessibilityLabel?: string;
+    leadingPlus?: boolean;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const testIDPrefix = props.testIDPrefix ?? 'workflow-inspector';
-    const fields = props.fields ?? SESSION_AUTHORING_CONTROL_FIELD_IDS;
-    const engineField = props.onChangeFields === undefined ? undefined
-        : fields.find(field => field === 'agentTarget' || field === 'modelSelection');
-    const engineOverridden = props.step.execution?.engine !== undefined
-        || ['agentTarget', 'modelSelection', 'acpSessionModeId', 'sessionConfigOptionOverrides']
-            .some(field => Object.hasOwn(props.step.execution ?? {}, field));
-    const effective = React.useMemo(
-        () => resolveEffectiveWorkflowStepExecution(props.draft, props.step),
-        [props.draft, props.step],
-    );
-    const selectedAgentTarget = React.useMemo(() => findSessionAuthoringAgentTargetOption(
-        props.authoringFacts?.agentTargets,
-        effective.agentTarget,
-    ), [effective.agentTarget, props.authoringFacts?.agentTargets]);
-
     return (
-        <View testID={testIDPrefix} style={styles.root}>
-            {/* The step is named once, by the Step options header that holds this group. */}
-            {props.onChangeTimeout === undefined ? null : (
-                <WorkflowStepTimeoutField
-                    timeoutMs={props.step.timeoutMs}
-                    onChange={props.onChangeTimeout}
-                    testIDPrefix={testIDPrefix}
-                />
-            )}
-
-            {fields.map((field) => {
-                if (engineField !== undefined && (field === 'acpSessionModeId' || field === 'sessionConfigOptionOverrides'
-                    || ((field === 'agentTarget' || field === 'modelSelection') && field !== engineField))) return null;
-                const inheritance = field === engineField ? (engineOverridden ? 'override' : 'inherited')
-                    : resolveWorkflowStepFieldInheritance(props.step, field);
-                const fieldId = `${testIDPrefix}-${field}`;
-
-                const isEngine = field === engineField;
-                const stateAccessory = (
-                    <WorkflowFieldInheritance
-                        fieldId={fieldId}
-                        inheritance={inheritance}
-                        onReset={() => isEngine && props.onResetEngine !== undefined
-                            ? props.onResetEngine() : props.onResetField(field)}
-                    />
-                );
-                const control = props.renderFieldControl?.({
-                    field,
-                    effective,
-                    inheritance,
-                    onChange: (value) => props.onChangeField(field, value),
-                    onChangeFields: props.onChangeFields,
-                    engine: props.step.execution?.engine ?? props.draft.defaults.engine,
-                    onChangeEngine: props.onChangeEngine,
-                    workflowRoles: props.draft.roles,
-                    stateAccessory,
-                });
-
-                // The control's own field row names the field and carries the state beside that name.
-                // Only a field with no control of its own gets a name line here, so it is never silent.
-                if (control !== null && control !== undefined) {
-                    return <React.Fragment key={field}>{control}</React.Fragment>;
-                }
-                return (
-                    <View key={field} style={styles.fieldRow}>
-                        {/* The field's canonical name, the same string its picker is titled with.
-                            Agent-contributed runtime copy wins over the localized generic fallback. */}
-                        <Text testID={fieldId} style={styles.fieldName}>
-                            {isEngine ? t('workflows.page.sections.agentTitle') : resolveSessionAuthoringFieldTitle(field, selectedAgentTarget) ?? field}
-                        </Text>
-                        {stateAccessory}
-                    </View>
-                );
-            })}
-        </View>
+        <HappierPressable
+            {...(props.testID === undefined ? {} : { testID: props.testID })}
+            accessibilityRole="button"
+            accessibilityLabel={props.accessibilityLabel ?? props.label}
+            onPress={props.onPress}
+            style={(state) => [
+                workflowEditorStyles.actionTarget,
+                workflowEditorStyles.addRow,
+                // Its words start on the row's edge (the target's centring is for its height, not across a stretched column).
+                QUIET_ACTION_START,
+                state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
+            ]}
+        >
+            {props.leadingPlus === true ? <Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
+            <Text style={workflowEditorStyles.metaAction}>{props.label}</Text>
+        </HappierPressable>
     );
+}
+
+/**
+ * The way back to the workflow's value on a step row whose own control shows that it is changed (a segmented bar's set
+ * state), beside that control, as a changed chip offers it in its menu.
+ */
+export function WorkflowFieldReset(props: Readonly<{ testID: string; onReset: () => void }>): React.ReactElement {
+    return <WorkflowQuietAction testID={props.testID} label={t('workflows.page.useWorkflowsValue')}
+        accessibilityLabel={t('workflows.editor.useWorkflowDefault')} onPress={props.onReset} />;
 }

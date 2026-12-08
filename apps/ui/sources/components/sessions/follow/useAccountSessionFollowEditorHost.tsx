@@ -5,12 +5,36 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 
-import { AccountSessionFollowControl } from './AccountSessionFollowControl';
-import { FollowEditorPanel } from './FollowEditorPanel';
-import { openFollowNotificationSettings } from './openFollowNotificationSettings';
+type AccountSessionFollowControlProps = React.ComponentProps<typeof import('./AccountSessionFollowControl')['AccountSessionFollowControl']>;
+type FollowEditorPanelProps = React.ComponentProps<typeof import('./FollowEditorPanel')['FollowEditorPanel']>;
+
+const LazyAccountSessionFollowControl = retryableLazy<AccountSessionFollowControlProps>(
+    () => import('./AccountSessionFollowControl').then((module) => ({ default: module.AccountSessionFollowControl })),
+);
+
+const LazyFollowEditorPanel = retryableLazy<FollowEditorPanelProps>(
+    () => import('./FollowEditorPanel').then((module) => ({ default: module.FollowEditorPanel })),
+);
+
+const DeferredAccountSessionFollowControl = React.memo(function DeferredAccountSessionFollowControl(props: AccountSessionFollowControlProps) {
+    return (
+        <React.Suspense fallback={null}>
+            <LazyAccountSessionFollowControl {...props} />
+        </React.Suspense>
+    );
+});
+
+const DeferredFollowEditorPanel = React.memo(function DeferredFollowEditorPanel(props: FollowEditorPanelProps) {
+    return (
+        <React.Suspense fallback={null}>
+            <LazyFollowEditorPanel {...props} />
+        </React.Suspense>
+    );
+});
 
 type FollowEditorTarget = Readonly<{ address: SessionAddress; archived?: boolean }>;
 
@@ -31,40 +55,47 @@ export function useAccountSessionFollowEditorHost(params: Readonly<{
     const enabled = Boolean(params.serverId?.trim()) && featureEnabled;
     const usePopover = useIsTablet();
     const [openedTarget, setOpenedTarget] = React.useState<FollowEditorTarget | null>(null);
-    const close = React.useCallback(() => setOpenedTarget(null), []);
+    const pendingClose = React.useRef<(() => void) | null>(null);
+    const settleClose = React.useCallback(() => {
+        pendingClose.current?.();
+        pendingClose.current = null;
+    }, []);
+    const close = React.useCallback(() => { setOpenedTarget(null); settleClose(); }, [settleClose]);
 
     React.useEffect(() => {
-        if (!enabled) setOpenedTarget(null);
-    }, [enabled]);
+        if (!enabled) close();
+    }, [close, enabled]);
+    React.useEffect(() => settleClose, [settleClose]);
 
-    const openEditor = React.useCallback((target: FollowEditorTarget) => {
-        if (!enabled || target.address.serverId !== params.serverId || target.address.sessionId !== params.sessionId) return;
+    const openEditor = React.useCallback((target: FollowEditorTarget): Promise<void> => {
+        if (!enabled || target.address.serverId !== params.serverId || target.address.sessionId !== params.sessionId) return Promise.resolve();
         if (usePopover) {
-            setOpenedTarget(target);
-            return;
+            settleClose();
+            return new Promise(resolve => { pendingClose.current = resolve; setOpenedTarget(target); });
         }
         router.push(buildScopedSessionRouteHref({
             ...target.address,
             suffix: '/follow',
             query: { archived: target.archived === true ? '1' : undefined },
         }) as Href);
-    }, [enabled, params.serverId, params.sessionId, router, usePopover]);
+        return Promise.resolve();
+    }, [enabled, params.serverId, params.sessionId, router, settleClose, usePopover]);
 
     const editor = openedTarget ? (
-        <AccountSessionFollowControl {...openedTarget} onClose={close}
+        <DeferredAccountSessionFollowControl {...openedTarget} onClose={close}
             onOpenNotificationSettings={() => {
                 close();
-                void openFollowNotificationSettings({
+                void import('./openFollowNotificationSettings').then((module) => module.openFollowNotificationSettings({
                     serverId: openedTarget.address.serverId,
                     navigate: () => router.push('/settings/notifications'),
-                });
+                }));
             }}
             frame={(parts) => (
-                <FollowEditorPanel anchorRef={anchorRef} focusReturnRef={triggerRef} onRequestClose={close}
+                <DeferredFollowEditorPanel anchorRef={anchorRef} focusReturnRef={triggerRef} onRequestClose={close}
                     testID="account-session-follow-popover" accessibilityLabel={t('session.follow.editor.title')}
                     title={parts.title} subtitle={parts.subtitle} mark={parts.mark} footer={parts.footer}>
                     {parts.body}
-                </FollowEditorPanel>
+                </DeferredFollowEditorPanel>
             )}
         />
     ) : null;

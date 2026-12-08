@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as executionOrigins from './pluginExecutionOrigin';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
 
 import {
     buildPluginMachineExecutionOriginCandidates,
@@ -17,11 +18,20 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineFixture } from '@/dev/testkit';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { parseToken } from '@/utils/auth/parseToken';
+import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 
 const accountId = parseToken(createAccountTokenForTests('plugin-owner'));
 afterEach(clearMachineRequestReachabilityForTest);
 
 describe('execution-origin Machine fact serialization', () => {
+    it('composes one stable origin per immutable materialization without merging distinct materializations', () => {
+        const first = candidate({ serverIdentityId: 'srv_one', machineId: 'stable-origin', materializationId: 'original' }).materialization;
+        const second = { ...first, materializationId: 'replacement' };
+        const origin = composePluginMachineExecutionOriginV1(first);
+        expect(composePluginMachineExecutionOriginV1(first)).toBe(origin);
+        expect(composePluginMachineExecutionOriginV1(second)).not.toBe(origin);
+        expect(composePluginMachineExecutionOriginV1(second).materializationRef.materializationId).toBe('replacement');
+    });
     it('updates only changed target facts and retains serialized eligibility across unrelated updates', () => {
         const targets = Array.from({ length: 138 }, (_, index) => ({ serverIdentityId: 'srv_one', machineId: `machine-${index}` }));
         const facts = new Map(targets.map((target, index) => [target.machineId,
@@ -113,6 +123,36 @@ describe('execution-origin Machine fact serialization', () => {
             .map(row => ['srv_one', row.id, 'revoked', false]));
         expect(activityReads).toBe(rows.length);
     });
+
+    it('orders targets and candidates by id code units without platform locale collation', () => {
+        // Hermes on Android answers each String#localeCompare through a JNI Collator
+        // copy; a 64-Machine cold start spent ~660,000 of them in these sorts.
+        const ids = Array.from({ length: 40 }, (_, index) => `${index % 2 ? 'M' : 'm'}achine-${String(39 - index).padStart(2, '0')}`);
+        const materializations = ids.map(id => candidate({ serverIdentityId: id.startsWith('M') ? 'srv_B' : 'srv_a',
+            machineId: id, materializationId: id }).materialization);
+        const original = String.prototype.localeCompare;
+        let collations = 0;
+        String.prototype.localeCompare = function (this: string, ...args: Parameters<typeof original>) {
+            collations += 1;
+            return original.apply(this, args);
+        };
+        try {
+            const targets = executionOrigins.readPluginExecutionOriginMachineTargets({ pluginId: 'acme.plugin', materializations, sources: [] });
+            const facts = serializePluginMachineExecutionOriginMachineFacts({ pluginId: 'acme.plugin', materializations, sources: [],
+                targets, machineSnapshots: [], readMachineFact: () => ({ activeAt: 0, eligible: true, rejection: null }) });
+            const candidates = buildPluginMachineExecutionOriginCandidates({ pluginId: 'acme.plugin', materializations, machineSnapshots: [],
+                classifyRelease: () => ({ releaseContent: 'matched', validation: { kind: 'admitted' } }) });
+            const codeUnitOrder = [...materializations].map(row => [row.serverIdentityId, row.machineId] as const)
+                .sort(([leftServer, leftMachine], [rightServer, rightMachine]) =>
+                    leftServer < rightServer ? -1 : leftServer > rightServer ? 1 : leftMachine < rightMachine ? -1 : leftMachine > rightMachine ? 1 : 0);
+            expect(targets.map(target => [target.serverIdentityId, target.machineId])).toEqual(codeUnitOrder);
+            expect(JSON.parse(facts.eligibilityKey).map((row: unknown[]) => row.slice(0, 2))).toEqual(codeUnitOrder);
+            expect(candidates.map(entry => [entry.materialization.serverIdentityId, entry.materialization.machineId])).toEqual(codeUnitOrder);
+            expect(collations).toBe(0);
+        } finally {
+            String.prototype.localeCompare = original;
+        }
+    });
 });
 
 function candidate(input: Readonly<{
@@ -145,6 +185,144 @@ function candidate(input: Readonly<{
 }
 
 describe('resolvePluginMachineExecutionOriginState', () => {
+    it.each(['source_not_ready', 'stale'] as const)('acquires a %s portable installation without granting execution before its source answers', (reason) => {
+        const installed = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-c4', materializationId: 'installed',
+            sourceClass: 'versionedArchive', validation: { kind: 'rejected', reason } });
+        const params = { pluginId: 'acme.plugin', storedOrigin: null, candidates: [installed] };
+        const state = resolvePluginMachineExecutionOriginState(params);
+        expect(state.kind).toBe('unavailable');
+        expect(executionOrigins.resolvePluginMachineProjectionTarget({ ...params, state }))
+            .toEqual({ serverIdentityId: 'srv_one', machineId: 'machine-c4' });
+        expect(executionOrigins.resolvePluginMachineProjectionTarget({ ...params, state, autoPick: false })).toBeNull();
+        const admitted = { ...installed, validation: { kind: 'admitted' as const } };
+        expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [admitted] }).kind).toBe('selected');
+    });
+
+    it('retains unknown contributor coverage instead of treating a thin incumbent as proven empty', () => {
+        const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
+        const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });
+        const source = { ...b.materialization, pluginId: 'acme.source', declaredManifest:
+            PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: 'acme.source', version: '1.0.0',
+                displayName: 'Source', runtime: { apiVersion: 1 }, contributes: {
+                    actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
+                        dangerLevel: 'safe', execution: { target: 'daemon' } }],
+                    targetedPluginContributions: [{ id: 'source', target: { pluginId: 'acme.plugin', pointId: 'sources' },
+                        protocol: { id: 'sources', version: 1 }, operations: { read: 'read' } }],
+                } }) };
+        const origin = composePluginMachineExecutionOriginV1(a.materialization);
+        for (const sourceMaterializations of [[], [a.materialization, b.materialization], [a.materialization, source]]) {
+            expect(resolvePluginMachineExecutionOriginState({ pluginId: 'acme.plugin', storedOrigin: null,
+                automaticOrigin: origin, candidates: [a, b], sourceMaterializations,
+                lastUsedTarget: { serverIdentityId: 'srv_one', machineId: 'machine-b' } }))
+                .toMatchObject({ kind: 'selected', origin });
+        }
+    });
+    it('retains the admitted Auto Machine when its supplying origin is replaced at equal coverage', () => {
+        const previous = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'previous' });
+        const replacement = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'replacement' });
+        const other = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'other' });
+        const params = { pluginId: 'acme.plugin', storedOrigin: null,
+            automaticOrigin: composePluginMachineExecutionOriginV1(previous.materialization), candidates: [replacement, other],
+            lastUsedTarget: { serverIdentityId: 'srv_one', machineId: 'machine-b' } };
+        expect(resolvePluginMachineExecutionOriginState(params)).toMatchObject({ kind: 'selected',
+            origin: composePluginMachineExecutionOriginV1(replacement.materialization), selectionSource: 'auto' });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [
+            { ...replacement, validation: { kind: 'rejected', reason: 'offline' } }, other,
+        ] })).toMatchObject({ kind: 'selected', origin: composePluginMachineExecutionOriginV1(other.materialization) });
+    });
+
+    it('replaces Auto only with a known contributor superset that preserves native readiness', () => {
+        const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
+        const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });
+        const originA = composePluginMachineExecutionOriginV1(a.materialization);
+        const originB = composePluginMachineExecutionOriginV1(b.materialization);
+        const contributor = (host: typeof a, id: string, target = 'acme.plugin', accountOnly = false) => ({
+            ...host.materialization, pluginId: id, materializationId: `${host.materialization.machineId}-${id}`,
+            declaredManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id, version: '1.0.0',
+                displayName: id, runtime: { apiVersion: 1 }, contributes: {
+                    connectedAccountDescriptors: [{ id: 'account', title: 'Account', authentication: {
+                        native: { systemTool: 'gh' }, defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual',
+                            outcomeReconciliation: 'none', fields: [{ id: 'credential', title: 'Credential',
+                                schema: { type: 'string' }, secret: true }] }],
+                    } }],
+                    actions: [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+                        execution: accountOnly ? { target: 'account', account: { artifactId: 'runtime', exportName: 'activate' } }
+                            : { target: 'daemon' } }],
+                    targetedPluginContributions: [{ id: 'source', target: { pluginId: target, pointId: 'sources' },
+                        protocol: { id: 'sources', version: 1 }, operations: { read: 'read' } }],
+                } }),
+        });
+        const sourceA = contributor(a, 'acme.source-one');
+        const sourceB = contributor(b, 'acme.source-one');
+        const secondB = contributor(b, 'acme.source-two');
+        const params = { pluginId: 'acme.plugin', storedOrigin: null, candidates: [a, b],
+            lastUsedTarget: { serverIdentityId: 'srv_one', machineId: 'machine-a' },
+            localMachineTarget: { serverIdentityId: 'srv_one', machineId: 'machine-a' },
+            machineActivity: [{ serverIdentityId: 'srv_one', machineId: 'machine-a', activeAt: 100 }],
+            sourceMaterializations: [sourceA, sourceB, secondB] };
+        expect(resolvePluginMachineExecutionOriginState(params)).toMatchObject({ kind: 'selected', origin: originB });
+        // The configured-source recovery contract permits a strict known superset,
+        // including a peer whose additional installation declarations are unknown.
+        const unknownA = { ...a.materialization, pluginId: 'acme.pending' };
+        const unknownB = { ...unknownA, machineId: b.materialization.machineId };
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA,
+            sourceMaterializations: [sourceA, sourceB, secondB, unknownA, unknownB,
+                ...['shared-two', 'shared-three', 'shared-four'].flatMap(id =>
+                    [contributor(a, `acme.${id}`), contributor(b, `acme.${id}`)])],
+            nativeToolAuthentication: [a, b].map(host => ({ serverIdentityId: host.materialization.serverIdentityId,
+                machineId: host.materialization.machineId, systemTool: 'gh', authenticated: true })) }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA,
+            sourceMaterializations: [sourceA, sourceB, secondB, unknownA] }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA,
+            sourceMaterializations: [sourceB, secondB, unknownA] }))
+            .toMatchObject({ kind: 'selected', origin: originA });
+        const thirdB = contributor(b, 'acme.source-three');
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA,
+            sourceMaterializations: [sourceA, secondB, thirdB] }))
+            .toMatchObject({ kind: 'selected', origin: originA });
+        const c = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-c', materializationId: 'c' });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA, candidates: [a, b, c],
+            sourceMaterializations: [sourceA, sourceB, secondB, ...['three', 'four', 'five']
+                .map(id => contributor(c, `acme.source-${id}`))] }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        // Only settled declarations prove the incumbent supplies no sources.
+        const emptyA = { ...sourceA, declaredManifest: PluginPortableReleaseManifestV1Schema.parse({
+            ...sourceA.declaredManifest, contributes: {} }) };
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA,
+            sourceMaterializations: [emptyA, sourceB, secondB] }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originB,
+            sourceMaterializations: [sourceA, sourceB] })).toMatchObject({ kind: 'selected', origin: originB });
+        const nativeToolAuthentication = [{ serverIdentityId: 'srv_one', machineId: 'machine-a', systemTool: 'gh', authenticated: true },
+            { serverIdentityId: 'srv_one', machineId: 'machine-b', systemTool: 'gh', authenticated: false }];
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originB, nativeToolAuthentication }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, nativeToolAuthentication }))
+            .toMatchObject({ kind: 'selected', origin: originA });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA, nativeToolAuthentication }))
+            .toMatchObject({ kind: 'selected', origin: originA });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, automaticOrigin: originA,
+            nativeToolAuthentication: [{ ...nativeToolAuthentication[0]!, authenticated: true },
+                { ...nativeToolAuthentication[1]!, authenticated: true }] }))
+            .toMatchObject({ kind: 'selected', origin: originB });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, sourceMaterializations: [sourceA, sourceB, sourceB,
+            { ...secondB, enabled: false }, contributor(b, 'acme.other', 'acme.other-target'),
+            contributor(b, 'acme.account-source', 'acme.plugin', true),
+            { ...secondB, trustState: 'revoked' }, { ...secondB, serverIdentityId: 'srv_other' }] }))
+            .toMatchObject({ kind: 'selected', origin: originA });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, storedOrigin: originA }))
+            .toMatchObject({ kind: 'selected', origin: originA, selectionSource: 'pinned' });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, storedTarget: params.lastUsedTarget }))
+            .toMatchObject({ kind: 'selected', origin: originA, selectionSource: 'pinned' });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [a,
+            { ...b, validation: { kind: 'rejected', reason: 'offline' } }] })).toMatchObject({ kind: 'selected', origin: originA });
+        expect(resolvePluginMachineExecutionOriginState({ ...params, autoPick: false }))
+            .toMatchObject({ kind: 'selectionRequired' });
+    });
     it('auto-picks compatible admitted supply during census hydration and keeps unresolved coverage pending', () => {
         const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
         const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b', version: '2.0.0' });
@@ -187,8 +365,11 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         expect(resolvePluginMachineExecutionOriginState(params)).toMatchObject({ kind: 'selected', origin: originA, selectionSource: 'auto' });
         expect(resolvePluginMachineExecutionOriginState({ ...params, storedTarget: { serverIdentityId: 'srv_one', machineId: 'machine-b' } }))
             .toMatchObject({ kind: 'selected', origin: originB, selectionSource: 'pinned' });
-        expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [{ ...a, validation: { kind: 'rejected', reason: 'offline' } }, b] }))
-            .toMatchObject({ kind: 'selected', origin: originB, selectionSource: 'auto' });
+        for (const reason of ['offline', 'revoked', 'activation_refused'] as const) {
+            expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [
+                { ...a, validation: { kind: 'rejected', reason } }, b,
+            ] })).toMatchObject({ kind: 'selected', origin: originB, selectionSource: 'auto' });
+        }
         expect(resolvePluginMachineExecutionOriginState({ ...params, renderedVersion: '2.0.0',
             candidates: [a, candidate({ ...b.materialization, version: '2.0.0' })] }))
             .toMatchObject({ kind: 'selected', origin: originB, selectionSource: 'auto' });
@@ -496,6 +677,7 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         const base = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'mat-a' }).materialization;
         const stored = composePluginMachineExecutionOriginV1(base);
         const row = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now() });
+        publishMachineActivities([{ machine: row, activity: row, projections: [] }]);
         const profile = { id: 'local-one', name: 'Server One', serverUrl: 'https://one.example.test', serverIdentityId: 'srv_one',
             createdAt: 1, updatedAt: 1, lastUsedAt: 1 };
         const stateWhen = (status: 'idle' | 'loading' | 'error') => resolvePluginMachineExecutionOriginState({

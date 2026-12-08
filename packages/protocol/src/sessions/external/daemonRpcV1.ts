@@ -1,9 +1,12 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
+import { SessionTranscriptSourceTimestampMsSchema } from '../messages/transcriptSourceTimestampV1.js';
 import { RuntimeDescriptorV1Schema } from '../metadata/runtimeDescriptorV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { PluginAgentExternalSessionLinkDataSchema } from '../../plugins/contributions/agentExternalSessions.js';
+import { readSessionInputPromptTitleTextV1 } from '../messages/sessionInputPromptContextV1.js';
+import { isHappierSessionTitleInstructionEchoV1 } from '../../prompts/systemPromptBaseV1.js';
 import {
   ExternalSessionsAgentIdSchema,
   ExternalSessionsSourceSchema,
@@ -20,7 +23,7 @@ import {
 } from './linkedSessionMetadata.js';
 import {
   ExternalSessionRefreshCursorV1Schema,
-  ExternalSessionRefreshReadDiagnosticV1Schema,
+  ExternalSessionRefreshReadDiagnosticsV1Schema,
 } from './secureRefreshV1.js';
 import { createExternalSessionTranscriptSourceItemV1Schema, ExternalSessionTranscriptItemIdV1Schema, ExternalSessionTranscriptDisplayUserTextV1Schema } from './sourceTranscriptItemV1.js';
 
@@ -149,13 +152,15 @@ type ExternalSessionRequestInput<TCanonical extends { agentId: ExternalSessionsA
   | (TCanonical & { providerId?: never })
   | (Omit<TCanonical, 'agentId'> & { providerId: TCanonical['agentId']; agentId?: never });
 
+export const ExternalSessionsCandidatesSearchTermSchema = lazyZodSchema(() => z.optional(z.string().check(z.minLength(1), z.maxLength(2_000))));
+
 const ExternalSessionsCandidatesListCanonicalRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   agentId: ExternalSessionsAgentIdSchema,
   source: ExternalSessionsSourceSchema,
   cursor: z.optional(z.string().check(z.minLength(1))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(500))),
-  searchTerm: z.optional(z.string().check(z.minLength(1), z.maxLength(2000))),
+  searchTerm: ExternalSessionsCandidatesSearchTermSchema,
   searchMode: z.optional(ExternalSessionsSearchModeSchema),
   searchTarget: z.optional(ExternalSessionsSearchTargetSchema),
   /** Remaining caller scan budget at dispatch; expiry returns a partial content page. */
@@ -171,15 +176,6 @@ type ExternalSessionsCandidatesListInput = ExternalSessionRequestInput<z.input<t
 
 export const ExternalSessionsCandidatesListRequestSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform<ExternalSessionsCandidatesListInput, unknown>((value) => normalizeReleasedExternalSessionRequest(value)), ExternalSessionsCandidatesListCanonicalRequestSchema));
 export type ExternalSessionsCandidatesListRequest = z.infer<typeof ExternalSessionsCandidatesListRequestSchema>;
-
-export const ExternalSessionsCandidatePreparationSchema = lazyZodSchema(() => z.strictObject({
-    kind: z.literal('building_candidate_index'),
-    scanned: z.number().check(z.int(), z.minimum(0)),
-    total: z.optional(z.number().check(z.int(), z.minimum(0))),
-  }).check(z.refine((value) => value.total === undefined || value.total >= value.scanned, {
-    message: 'Candidate-index preparation total must be at least scanned',
-  })));
-export type ExternalSessionsCandidatePreparation = z.infer<typeof ExternalSessionsCandidatePreparationSchema>;
 
 export const ExternalSessionsAutoLinkPolicyScopeV1Schema = lazyZodSchema(() => z.strictObject({
   qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1Schema,
@@ -213,21 +209,20 @@ export const ExternalSessionsCandidatesListResponseSchema = lazyZodSchema(() => 
       /**
        * Positive `linkedSessionId` / `imported` projections are present when
        * known. When this is true, omitted projections are not a negative fact:
-       * the bounded canonical Session scan or candidate preparation did not
-       * cover every matching owner record.
+       * the bounded canonical Session scan did not cover every matching owner
+       * record.
        */
       annotationsIncomplete: z.optional(z.boolean()),
       /**
        * The continuation cursor the request carried can no longer address a
-       * page: its generation was rebuilt, retired with the Agent runtime that
-       * built it, or its body no longer verifies. This is not a listing failure
+       * page: the Agent no longer recognises it, or it was minted by the
+       * retired candidate index. This is not a listing failure
        * and not an empty last page — the only recovery is to drop that
        * continuation and rebuild the listing from the root, so retrying the
        * same cursor can never succeed. Rows already on screen stay visible but
        * stop being authoritative until the rebuild publishes.
        */
       cursorReset: z.optional(z.boolean()),
-      preparation: z.optional(ExternalSessionsCandidatePreparationSchema),
       autoLinkPolicyScopeV1: z.optional(ExternalSessionsAutoLinkPolicyScopeV1Schema),
       /**
        * Absence is not a negative fact a caller may invert into an offer: only
@@ -287,6 +282,12 @@ export type ExternalSessionCandidateDeleteResponse = z.infer<
   typeof ExternalSessionCandidateDeleteResponseSchema
 >;
 
+export const ExternalSessionSourceDatesV1Schema = lazyZodSchema(() => z.strictObject({
+  createdAtMs: z.optional(SessionTranscriptSourceTimestampMsSchema),
+  updatedAtMs: z.optional(SessionTranscriptSourceTimestampMsSchema),
+}));
+export type ExternalSessionSourceDatesV1 = z.infer<typeof ExternalSessionSourceDatesV1Schema>;
+
 const ExternalSessionLinkEnsureCanonicalRequestSchema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   agentId: ExternalSessionsAgentIdSchema,
@@ -295,6 +296,7 @@ const ExternalSessionLinkEnsureCanonicalRequestSchema = lazyZodSchema(() => z.st
   directoryHint: z.optional(z.string().check(z.minLength(1), z.maxLength(10_000))),
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   linkData: z.optional(PluginAgentExternalSessionLinkDataSchema),
+  sourceDates: z.optional(ExternalSessionSourceDatesV1Schema),
   source: ExternalSessionsSourceSchema,
 }));
 
@@ -333,6 +335,20 @@ export type ExternalSessionLinkEnsureResponse = z.infer<typeof ExternalSessionLi
 export const ExternalSessionActivityV1Schema = lazyZodSchema(() => z.enum(['running', 'active_recently', 'idle', 'unknown']));
 export type ExternalSessionActivityV1 = z.infer<typeof ExternalSessionActivityV1Schema>;
 
+export const MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS = 10_000;
+
+/** Preserve a usable candidate when native title text exceeds its existing wire field. */
+export function projectExternalSessionCandidateTitle(title: string, options?: Readonly<{ source: 'prompt' }>): string {
+  if (options?.source === 'prompt') {
+    title = readSessionInputPromptTitleTextV1(title);
+    if (isHappierSessionTitleInstructionEchoV1(title)) return '';
+  }
+  if (title.length <= MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS) return title;
+  const prefix = title.slice(0, MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS - 3)
+    .replace(/[\uD800-\uDBFF]$/, '');
+  return `${prefix}...`;
+}
+
 /**
  * An Agent's internal thread rather than a session a person started: an approval reviewer judging
  * another thread's action, or a sub-agent a session spawned. Classified by the Agent's own
@@ -343,14 +359,14 @@ export const ExternalSessionCandidateThreadV1Schema = lazyZodSchema(() => z.stri
   /** The thread that spawned or is reviewed by this one, when the Agent records it. */
   parentRemoteSessionId: z.nullable(NonBlankOpaqueIdentifierSchema.check(z.maxLength(2000))),
   /** The parent's title, when the Agent's index knows it without an extra read. */
-  parentTitle: z.optional(z.string().check(z.minLength(1), z.maxLength(10_000))),
+  parentTitle: z.optional(z.string().check(z.minLength(1), z.maxLength(MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS))),
 }));
 export type ExternalSessionCandidateThreadV1 = z.infer<typeof ExternalSessionCandidateThreadV1Schema>;
 
 export const ExternalSessionCandidateV1Schema = lazyZodSchema(() => z.looseObject({
     remoteSessionId: NonBlankOpaqueIdentifierSchema.check(z.maxLength(2000)),
     candidateKey: z.optional(z.string().check(z.minLength(1), z.maxLength(128))),
-    title: z.optional(z.string().check(z.minLength(1), z.maxLength(10_000))),
+    title: z.optional(z.string().check(z.minLength(1), z.maxLength(MAX_EXTERNAL_SESSION_CANDIDATE_TITLE_CODE_UNITS))),
     cwd: z.optional(z.string().check(z.minLength(1))),
     messageCount: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
     updatedAtMs: z.number().check(z.int(), z.minimum(0)),
@@ -457,6 +473,7 @@ export const ExternalSessionFollowPolicySetResponseSchema = lazyZodSchema(() => 
       ok: z.literal(false),
       errorCode: ExternalSessionsRpcErrorCodeSchema,
       error: z.string().check(z.minLength(1)),
+      retryable: z.optional(z.boolean()),
     }),
 ]));
 export type ExternalSessionFollowPolicySetResponse = z.infer<typeof ExternalSessionFollowPolicySetResponseSchema>;
@@ -531,7 +548,7 @@ export const ExternalSessionStatusActionResultV1Schema = lazyZodSchema(() => z.d
  * too — otherwise a plugin polls a failure the daemon already answered forever.
  * Released daemons omit it; absent stays retryable.
  */
-const ExternalSessionViewerFollowActionFailureV1Schema = lazyZodSchema(() => z.strictObject({
+const ExternalSessionFollowActionFailureV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(false),
   errorCode: ExternalSessionsRpcErrorCodeSchema,
   error: z.string().check(z.minLength(1), z.maxLength(2_000)),
@@ -546,7 +563,7 @@ export const ExternalSessionViewerFollowActionResultV1Schema = lazyZodSchema(() 
     renewed: z.boolean(),
     acceptedTailCursor: z.optional(ExternalSessionRefreshCursorV1Schema),
   }),
-  ExternalSessionViewerFollowActionFailureV1Schema,
+  ExternalSessionFollowActionFailureV1Schema,
 ]));
 
 export const ExternalSessionViewerUnfollowActionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
@@ -564,7 +581,7 @@ export const ExternalSessionBackgroundFollowActionResultV1Schema = lazyZodSchema
     leaseActive: z.boolean(),
     updatedAtMs: z.number().check(z.int(), z.minimum(0)),
   }),
-  ExternalSessionActionFailureV1Schema,
+  ExternalSessionFollowActionFailureV1Schema,
 ]));
 
 export const ExternalSessionTranscriptRawMessageV1Schema =
@@ -588,6 +605,8 @@ const ExternalSessionTranscriptPageCanonicalRequestSchema = lazyZodSchema(() => 
   agentId: ExternalSessionsAgentIdSchema,
   remoteSessionId: NonBlankOpaqueIdentifierSchema.check(z.maxLength(2000)),
   source: ExternalSessionsSourceSchema,
+  /** Selected preview item; safely ignorable and never a completeness claim. */
+  sourceItemId: z.optional(ExternalSessionTranscriptItemIdV1Schema),
   direction: z.enum(['older', 'newer']),
   cursor: z.optional(z.string().check(z.minLength(1))),
   maxBytes: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(10 * 1024 * 1024))),
@@ -605,6 +624,7 @@ export const ExternalSessionTranscriptPageResponseSchema = lazyZodSchema(() => z
       tailCursor: z.nullish(z.string().check(z.minLength(1))),
       hasMore: z.boolean(),
       truncated: z.optional(z.boolean()),
+      diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
   z.looseObject({
       ok: z.literal(false),
@@ -638,14 +658,13 @@ export const ExternalSessionTranscriptReadAfterResponseSchema = lazyZodSchema(()
       // the shared Protocol read-after decision when present and degrades to
       // the released lossy semantics when absent.
       hasMore: z.optional(z.boolean()),
-      diagnostics: z.optional(z.array(
-        ExternalSessionRefreshReadDiagnosticV1Schema,
-      ).check(z.maxLength(32))),
+      diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
   z.looseObject({
       ok: z.literal(false),
       errorCode: ExternalSessionsRpcErrorCodeSchema,
       error: z.string().check(z.minLength(1)),
+      diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
 ]));
 export type ExternalSessionTranscriptReadAfterResponse = z.infer<typeof ExternalSessionTranscriptReadAfterResponseSchema>;

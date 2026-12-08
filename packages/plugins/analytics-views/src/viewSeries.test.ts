@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
+import { projectAnalyticsViewSeries } from './viewSeries.js';
+
+const day = 86_400_000;
+const week = 7 * day;
+const start = Date.UTC(2026, 9, 5);
+const queryRef = { ownerAccountId: 'data-owner', rowId: 'weekly-orders-v3', revision: 3 };
+const mapping = { periodColumn: 'week_start', measureColumn: 'orders', granularity: 'week' } as const;
+
+function rows(
+    values: ReadonlyArray<readonly [number, number]>,
+    completeness: DatabaseStatementResultV1['completeness'] = { complete: true },
+): DatabaseStatementResultV1 {
+    return {
+        columns: [
+            { name: 'week_start', nativeType: 'timestamp', semanticType: 'temporal' },
+            { name: 'orders', nativeType: 'bigint', semanticType: 'integer' },
+        ],
+        rows: values.map(([from, value]) => ({ cells: [
+            { type: 'temporal', nativeType: 'timestamp', value: new Date(from).toISOString().replace('T', ' ').slice(0, -1) },
+            { type: 'integer', value: String(value) },
+        ] })),
+        completeness,
+    };
+}
+
+describe('analytics view series projection', () => {
+    it('returns seven complete UTC week samples beyond 30 days, orders them, and flags the trailing partial week', () => {
+        const expected = Array.from({ length: 7 }, (_, index) => {
+            const from = start + week * index;
+            return { period: { from, to: from + week }, value: index };
+        });
+        const source = rows([...expected].reverse().map(({ period, value }) => [period.from, value]));
+        source.rows.push(...rows([[start + 7 * week, 100]]).rows);
+        const series = projectAnalyticsViewSeries({
+            queryRef, mapping, range: { from: start, to: start + 7 * week + day }, result: source,
+        });
+        expect(series).toEqual({
+            periods: expected,
+            incompleteCurrentPeriod: { from: start + 7 * week, to: start + 8 * week },
+            provenance: { queryRef, completeness: { complete: true } },
+        });
+    });
+
+    it('reports an interior week without a row and keeps the response-envelope truncation explicit', () => {
+        const completeness = { complete: false, reason: 'response_envelope' } as const;
+        const series = projectAnalyticsViewSeries({
+            queryRef, mapping, range: { from: start, to: start + 7 * week },
+            result: rows([[start, 12], [start + 2 * week, 0]], completeness),
+        });
+        expect(series).toEqual({
+            periods: [
+                { period: { from: start, to: start + week }, value: 12 },
+                { period: { from: start + 2 * week, to: start + 3 * week }, value: 0 },
+            ],
+            missingPeriods: [{ from: start + week, to: start + 2 * week }],
+            truncatedTail: { from: start + 3 * week, to: start + 7 * week },
+            provenance: { queryRef, completeness },
+        });
+    });
+
+    it.each([
+        { values: [[start + day, 3]], unavailable: 'period_start_unaligned' },
+        { values: [[start, 2], [start, 3]], unavailable: 'period_start_unaligned' },
+    ] as const)('reports $unavailable when periods cannot be compared', ({ values, unavailable }) => {
+        const series = projectAnalyticsViewSeries({
+            queryRef, mapping, range: { from: start, to: start + week }, result: rows(values),
+        });
+        expect(series).toEqual({ unavailable, provenance: { queryRef, completeness: { complete: true } } });
+    });
+
+    it('returns typed unavailable for an ambiguous named column or a nonnumeric measure', () => {
+        const result = rows([[start, 12]]);
+        const range = { from: start, to: start + week };
+        expect(projectAnalyticsViewSeries({
+            queryRef, mapping, range,
+            result: { ...result, columns: [result.columns[0]!, result.columns[0]!] },
+        })).toMatchObject({ unavailable: 'mapped_columns_missing' });
+        result.rows[0]!.cells[1] = { type: 'text', value: '12' };
+        expect(projectAnalyticsViewSeries({ queryRef, mapping, range, result }))
+            .toMatchObject({ unavailable: 'measure_not_numeric' });
+    });
+});

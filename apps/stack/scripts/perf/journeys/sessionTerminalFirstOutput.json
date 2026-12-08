@@ -1,0 +1,18 @@
+{
+  "id": "sessionTerminalFirstOutput",
+  "intent": "Attach a PTY on a disposable online Linux Session and wait for shell-produced output. Bind the Session ID in a per-run copy. Start each repeat with the terminal pane closed and no previous output marker.",
+  "prepare": [
+    { "op": "open", "path": "/session/REPLACE_WITH_SESSION_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-composer-input\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if ('REPLACE_WITH_SESSION_ID'.startsWith('REPLACE_' + 'WITH_')) throw new Error('Bind the disposable Session'); if (document.querySelector('[data-testid=\"session-bottompanel-surface-terminal\"]')) throw new Error('Begin with the terminal pane closed'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["click", "[data-testid=\"session-header-terminal-button\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-bottompanel-terminal-xterm\"] textarea"] },
+    { "op": "browser", "args": ["eval", "(() => { if (document.querySelector('[data-testid=\"session-bottompanel-terminal-xterm\"]')?.getAttribute('data-happier-terminal-text')?.includes('happier-perf-terminal-ready')) throw new Error('Use a clean fixture terminal'); return true; })()"] },
+    { "op": "browser", "args": ["focus", "[data-testid=\"session-bottompanel-terminal-xterm\"] textarea"] },
+    { "op": "browser", "args": ["keyboard", "type", "printf '%s%s\\n' happier-perf- terminal-ready"] },
+    { "op": "browser", "args": ["press", "Enter"] },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"session-bottompanel-terminal-xterm\"]')?.getAttribute('data-happier-terminal-text')?.split(/\\r?\\n/).some(line => line.trim() === 'happier-perf-terminal-ready')"] }
+  ]
+}

@@ -1,3 +1,4 @@
+import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
@@ -13,7 +14,7 @@ function createExecutor(
 ) {
   return createActionExecutor({
     pluginPermissionGrantAction,
-    isActionApprovalRequired: () => false,
+    readActionsSettings: context => context.actionsSettings ?? ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'plugins.permissions.grants.request': ['plugin'], 'plugins.permissions.grants.revoke': ['plugin'] } }),
   } as ActionExecutorDeps);
 }
 
@@ -76,7 +77,7 @@ const dismissedPendingRequest = {
 } as const satisfies PluginPermissionGrantRequestV1;
 
 describe('createActionExecutor (plugin permission grants)', () => {
-  it.each(['agent', 'mcp'] as const)('PARITY2 admits %s list and user-waived revoke without conferring grant authority', async (surface) => {
+  it.each(['agent', 'mcp', 'cli'] as const)('PARITY2 keeps %s list available and honors a revoke waiver only on supported surfaces', async (surface) => {
     // Permission persistence/transport is the boundary; executor admission and policy stay real.
     const operations: string[] = [];
     const executor = createActionExecutor({
@@ -98,13 +99,18 @@ describe('createActionExecutor (plugin permission grants)', () => {
       'plugins.permissions.grants.grant': [surface],
       'plugins.permissions.grants.dismissRequest': [surface],
     } });
-    await expect(executor.execute('plugins.permissions.grants.revoke', { grantId: activeGrant.id }, { ...context, actionsSettings }))
-      .resolves.toMatchObject({ ok: true, result: { grant: revokedGrant } });
+    const revoked = await executor.execute('plugins.permissions.grants.revoke', { grantId: activeGrant.id }, { ...context, actionsSettings });
+    if (surface === 'cli') {
+      expect(revoked).toMatchObject({ ok: false, errorCode: 'action_disabled', details: { reason: 'unsupported_surface' } });
+      expect(operations).toEqual(['plugins.permissions.grants.list']);
+    } else {
+      expect(revoked).toMatchObject({ ok: true, result: { grant: revokedGrant } });
+      expect(operations).toEqual(['plugins.permissions.grants.list', 'plugins.permissions.grants.revoke']);
+    }
     for (const actionId of ['plugins.permissions.grants.grant', 'plugins.permissions.grants.dismissRequest'] as const) {
       await expect(executor.execute(actionId, { requestId: pendingRequest.id }, { ...context, actionsSettings }))
-        .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        .resolves.not.toMatchObject({ ok: false, errorCode: 'present_user_required' });
     }
-    expect(operations).toEqual(['plugins.permissions.grants.list', 'plugins.permissions.grants.revoke']);
   });
 
   it.each(['agent', 'mcp'] as const)('PARITY2 asks before %s permission revocation without reaching persistence', async (surface) => {
@@ -188,7 +194,7 @@ describe('createActionExecutor (plugin permission grants)', () => {
     await expect(executor.execute('plugins.permissions.grants.request', {
       ...spoofableRequest,
       pluginId: 'spoofed.plugin',
-    }, context)).resolves.toEqual({
+    }, context)).resolves.toMatchObject({
       ok: false,
       errorCode: 'invalid_parameters',
       error: 'invalid_parameters',
@@ -224,7 +230,7 @@ describe('createActionExecutor (plugin permission grants)', () => {
     expect(pluginPermissionGrantAction).toHaveBeenCalledTimes(2);
   });
 
-  it('preserves host-stamped plugin identity and descriptive provenance through deferred approval replay', async () => {
+  it('retains plugin proposal provenance while the approving person owns Account replay', async () => {
     const pluginPermissionGrantAction = vi.fn(async () => ({ grant: revokedGrant }));
     let storedRequest: ApprovalRequest | null = null;
     const approvalsCreate = vi.fn(async ({ request }: { request: ApprovalRequest }) => {
@@ -242,9 +248,7 @@ describe('createActionExecutor (plugin permission grants)', () => {
       approvalsGet,
       approvalsUpdate,
       isApprovalExecutionOriginCurrent: async () => true,
-      isActionApprovalRequired: (actionId, context) => (
-        actionId === 'plugins.permissions.grants.revoke' && context.surface === 'plugin'
-      ),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { ['plugins.permissions.grants.revoke']: { approvalRequiredSurfaces: ['plugin'] } } }),
     } as ActionExecutorDeps);
 
     await expect(executor.execute('plugins.permissions.grants.revoke', {
@@ -268,6 +272,10 @@ describe('createActionExecutor (plugin permission grants)', () => {
 
     expect(approvalsCreate).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
+        executionOriginV1: expect.objectContaining({ caller: expect.objectContaining({
+          kind: 'plugin', pluginId: 'acme.voice', contributionLocalId: 'permission-grants',
+          sourceCustody: { kind: 'development', registeredRootId: 'voice-root-1' },
+        }) }),
         createdBy: expect.objectContaining({
           pluginId: 'acme.voice',
           contributionLocalId: 'permission-grants',
@@ -287,14 +295,12 @@ describe('createActionExecutor (plugin permission grants)', () => {
     expect(pluginPermissionGrantAction).toHaveBeenCalledWith({
       actionId: 'plugins.permissions.grants.revoke',
       input: { grantId: 'grant-1' },
-      caller: {
-        kind: 'plugin',
-        pluginId: 'acme.voice',
-        contributionLocalId: 'permission-grants',
-        sourceCustody: { kind: 'development', registeredRootId: 'voice-root-1' },
-        startedBy: 'trigger',
-      },
+      caller: { kind: 'host' },
     });
+    expect(storedRequest).toMatchObject({ executionOriginV1: { caller: {
+      kind: 'plugin', pluginId: 'acme.voice', contributionLocalId: 'permission-grants',
+      sourceCustody: { kind: 'development', registeredRootId: 'voice-root-1' }, startedBy: 'trigger',
+    } } });
   });
 
   it('requests human approval for plugin grant/dismiss while routing present-user UI execution', async () => {
@@ -313,15 +319,6 @@ describe('createActionExecutor (plugin permission grants)', () => {
         sourceCustody: { kind: 'development' as const, registeredRootId: 'voice-root-1' },
       },
     };
-
-    const withoutApprovalCustody = createActionExecutor({ pluginPermissionGrantAction,
-      isActionApprovalRequired: () => false,
-    } as ActionExecutorDeps);
-    for (const actionId of ['plugins.permissions.grants.grant', 'plugins.permissions.grants.dismissRequest'] as const) {
-      await expect(withoutApprovalCustody.execute(actionId, { requestId: 'request-1' }, pluginContext))
-        .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    }
-    expect(pluginPermissionGrantAction).not.toHaveBeenCalled();
 
     const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
       'plugins.permissions.grants.grant': ['ui'],

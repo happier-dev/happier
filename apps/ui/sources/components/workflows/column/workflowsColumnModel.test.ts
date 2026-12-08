@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol';
-
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -9,9 +7,17 @@ vi.mock('@/text', async () => {
 });
 
 import {
-    selectHistoryPreviewRuns,
+    readOpenWorkflowDefinition,
     splitLibraryDefinitions,
 } from './workflowsColumnModel';
+
+describe('readOpenWorkflowDefinition', () => {
+    it('keeps Events navigation from selecting a saved definition', () => {
+        expect(readOpenWorkflowDefinition('/workflows/events')).toBeNull();
+        expect(readOpenWorkflowDefinition('/workflows/events/occurrence')).toBeNull();
+        expect(readOpenWorkflowDefinition('/workflows/definition%20one')).toBe('definition one');
+    });
+});
 
 describe('splitLibraryDefinitions', () => {
     it('keeps plugin catalog identities in From plugins instead of treating them as saved workflows', () => {
@@ -39,13 +45,5 @@ describe('splitLibraryDefinitions', () => {
         const split = splitLibraryDefinitions([header('mine'), header('owned', 'owner'), header('theirs', 'edit')] as never);
         expect(split.library.map((entry) => entry.definitionId)).toEqual(['mine', 'owned']);
         expect(split.sharedWithYou.map((entry) => entry.definitionId)).toEqual(['theirs']);
-    });
-});
-
-describe('selectHistoryPreviewRuns', () => {
-    it('shows settled runs only, so a running run is never listed twice', () => {
-        const run = (id: string, state: WorkflowRunSummaryV1['state']) => ({ id, state }) as WorkflowRunSummaryV1;
-        const preview = selectHistoryPreviewRuns([run('a', 'running'), run('b', 'succeeded'), run('c', 'cancelled'), run('d', 'paused')]);
-        expect(preview.map((entry) => entry.id)).toEqual(['b', 'c']);
     });
 });

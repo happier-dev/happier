@@ -32,10 +32,6 @@ function readFeatureConfig<P extends FeatureEnvProperty>(env: NodeJS.ProcessEnv,
   return readServerConfig(env, FEATURE_CONFIG[property]);
 }
 
-export type AutomationsFeatureEnv = Readonly<{
-  enabled: boolean;
-}>;
-
 export type WorkflowsFeatureEnv = Readonly<{
   enabled: boolean;
 }>;
@@ -52,7 +48,6 @@ export type BugReportsFeatureEnv = Readonly<{
 
 export type VoiceFeatureEnv = Readonly<{
   enabled: boolean;
-  requireSubscription: boolean;
 }>;
 
 export type ConnectedServicesFeatureEnv = Readonly<{
@@ -119,7 +114,7 @@ export type MachineTunnelFeatureEnv = Readonly<{
   directPeerEnabled: boolean;
   serverRoutedEnabled: boolean;
   allowedPorts: readonly number[];
-  serverRoutedMaxActiveTunnelsPerSocket: number;
+  serverRoutedMaxActiveTunnelsPerSocket: number | undefined;
   serverRoutedMaxFrameBytes: number;
   serverRoutedSupportedEncodings: readonly PeerTcpTunnelEncoding[];
   serverRoutedPreferredEncoding: PeerTcpTunnelEncoding;
@@ -191,6 +186,7 @@ export type PluginsFeatureEnv = Readonly<{
   enabled: boolean;
   // Public ingress is security-sensitive and remains disabled until the operator completes rollout.
   webhooksEnabled: boolean;
+  githubChannelsAppEnabled: boolean;
   webhookIngressPolicy: WebhookIngressPolicyV1;
   uiEnabled: boolean;
   // Plugin UI tier kill-switches (server-represented + default-ALLOW per §4.1/§13.5.3). These are
@@ -479,12 +475,6 @@ function parseIssuerAllowlist(raw: string | undefined): string[] {
   return parseCommaList(trimmed);
 }
 
-export function readAutomationsFeatureEnv(env: NodeJS.ProcessEnv): AutomationsFeatureEnv {
-  return {
-    enabled: readFeatureConfig(env, 'automationsEnabled'),
-  };
-}
-
 export function readPublicProfilesFeatureEnv(env: NodeJS.ProcessEnv): Readonly<{ enabled: boolean }> {
   return { enabled: readFeatureConfig(env, 'accountPublicProfilesEnabled') };
 }
@@ -511,10 +501,8 @@ export function readBugReportsFeatureEnv(env: NodeJS.ProcessEnv): BugReportsFeat
 }
 
 export function readVoiceFeatureEnv(env: NodeJS.ProcessEnv): VoiceFeatureEnv {
-  const isProduction = env.NODE_ENV === 'production';
   return {
     enabled: readFeatureConfig(env, 'voiceEnabled'),
-    requireSubscription: parseBooleanEnv(env[FEATURE_ENV_KEYS.voiceRequireSubscription], isProduction),
   };
 }
 
@@ -582,6 +570,10 @@ export function readSessionAgentSwitchingFeatureEnv(env: NodeJS.ProcessEnv): Ses
   };
 }
 
+export function readSessionCodeModeFeatureEnv(env: NodeJS.ProcessEnv): Readonly<{ sessionsCodeModeEnabled: boolean }> {
+  return { sessionsCodeModeEnabled: readFeatureConfig(env, 'sessionsCodeModeEnabled') };
+}
+
 export function readSessionDraftsFeatureEnv(env: NodeJS.ProcessEnv): SessionDraftsFeatureEnv {
   return {
     draftsEnabled: readFeatureConfig(env, 'sessionsDraftsEnabled'),
@@ -641,11 +633,7 @@ export function readMachineTunnelFeatureEnv(env: NodeJS.ProcessEnv): MachineTunn
     directPeerEnabled: readFeatureConfig(env, 'machinesTunnelDirectPeerEnabled'),
     serverRoutedEnabled: readFeatureConfig(env, 'machinesTunnelServerRoutedEnabled'),
     allowedPorts: parsePortList(env[FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]),
-    serverRoutedMaxActiveTunnelsPerSocket: normalizeMachineTunnelPositiveInt(
-      env[FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxActiveTunnelsPerSocket],
-      FEATURE_READER_DEFAULTS.machinesTunnelServerRoutedMaxActiveTunnelsPerSocket.default,
-      { max: FEATURE_READER_DEFAULTS.machinesTunnelServerRoutedMaxActiveTunnelsPerSocket.bounds.max },
-    ),
+    serverRoutedMaxActiveTunnelsPerSocket: readFeatureConfig(env, 'machinesTunnelServerRoutedMaxActiveTunnelsPerSocket'),
     serverRoutedMaxFrameBytes: normalizeMachineTunnelPositiveInt(
       env[FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxFrameBytes],
       FEATURE_READER_DEFAULTS.machinesTunnelServerRoutedMaxFrameBytes.default,
@@ -672,11 +660,7 @@ export function readMachineTunnelFeatureEnv(env: NodeJS.ProcessEnv): MachineTunn
       { max: FEATURE_READER_DEFAULTS.machinesTunnelServerRoutedMaxFramedMessageBytes.bounds.max },
     ),
     serverRoutedSubstreams: {
-      maxConcurrentSubstreams: normalizeMachineTunnelPositiveInt(
-        env[FEATURE_ENV_KEYS.machinesTunnelServerRoutedMaxConcurrentSubstreams],
-        FEATURE_READER_DEFAULTS.machinesTunnelServerRoutedMaxConcurrentSubstreams.default,
-        { max: FEATURE_READER_DEFAULTS.machinesTunnelServerRoutedMaxConcurrentSubstreams.bounds.max },
-      ),
+      maxConcurrentSubstreams: readFeatureConfig(env, 'machinesTunnelServerRoutedMaxConcurrentSubstreams'),
     },
   };
 }
@@ -897,6 +881,7 @@ export function readPluginsFeatureEnv(env: NodeJS.ProcessEnv): PluginsFeatureEnv
   return {
     enabled: readFeatureConfig(env, 'pluginsEnabled'),
     webhooksEnabled: readFeatureConfig(env, 'pluginsWebhooksEnabled'),
+    githubChannelsAppEnabled: readFeatureConfig(env, 'pluginsGithubChannelsAppEnabled'),
     webhookIngressPolicy: readWebhookIngressPolicyV1(env),
     uiEnabled: readFeatureConfig(env, 'pluginsUiEnabled'),
     uiHostedWebEnabled: readFeatureConfig(env, 'pluginsUiHostedWebEnabled'),
@@ -1138,5 +1123,16 @@ export function readEncryptionFeatureEnv(env: NodeJS.ProcessEnv): EncryptionFeat
 export function readE2eeFeatureEnv(env: NodeJS.ProcessEnv): E2eeFeatureEnv {
   return {
     keylessAccountsEnabled: readFeatureConfig(env, 'e2eeKeylessAccountsEnabled'),
+  };
+}
+
+export function readPlansFeatureEnv(env: NodeJS.ProcessEnv) {
+  return {
+    plansEnabled: readServerConfig(env, FEATURE_CONFIG.plansEnabled),
+    supporterEnabled: readServerConfig(env, FEATURE_CONFIG.supporterEnabled),
+    plansConfigRaw: readServerConfig(env, FEATURE_CONFIG.plansConfig) ?? null,
+    plansOverridesRaw: readServerConfig(env, FEATURE_CONFIG.plansOverrides) ?? null,
+    sessionPinsMax: readServerConfig(env, FEATURE_CONFIG.sessionPinsMax) ?? null,
+    teamsMaxMembers: readServerConfig(env, FEATURE_CONFIG.teamsMaxMembers) ?? null,
   };
 }

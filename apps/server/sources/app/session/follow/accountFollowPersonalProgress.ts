@@ -1,3 +1,4 @@
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionFollowPersonalProgressRequestV1Schema, type SessionFollowPersonalProgressRequestV1,
     type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -10,9 +11,9 @@ import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session
 import { createSessionPersonalProjectionSelect, loadSessionLatestFailureSequencesInTx, projectSessionViewer } from '@/app/session/personal/projection';
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { resolveVisibleSessionSeq } from '@/app/session/personal/readState';
-import { readSessionFollowOriginalOccurrenceFrontiersInTx, readSessionFollowRuleProgressInTx,
-    writeSessionFollowRuleProgressInTx, type AccountFollowRuleProgressAdmission } from './sessionFollowRuleProgress';
-import { isDeliveryMutedInTx } from './sessionDeliveryMuteService';
+import { readSessionFollowOriginalOccurrenceFrontiersInTx, readSessionFollowRuleProgressesInTx,
+    writeSessionFollowRuleProgressesInTx, type AccountFollowRuleProgressAdmission } from './sessionFollowRuleProgress';
+import { createDeliveryMuteReaderInTx } from './sessionDeliveryMuteService';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { readRunFollowOccurrenceInTx } from './sessionFollowEdgeService';
 import { readAccountRunFollowDeliveryInTx } from './accountFollowService';
@@ -61,9 +62,10 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
         }
         const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
         if (account?.status !== 'active') return { ok: false, error: 'account_inactive' };
-        if ((await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content")).status !== 'ready') return unrepresented;
+        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+        if (fence.status !== 'ready') return unrepresented;
         if ('kind' in occurrence) return { ok: true,
-            value: await admitStalledSessionFollowRulesInTx(tx, { ...input, selection: occurrence }) };
+            value: await admitStalledSessionFollowRulesInTx(tx, { ...input, selection: occurrence, fence }) };
         if ('discussion' in occurrence) {
             const ref = occurrence.discussion.original;
             const current = await observeAccountDiscussionFollowOccurrenceInTx(tx, { ...input,
@@ -100,10 +102,10 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
             if (consumesOnce) await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
             return { ok: true, value: { accepted: true, alreadyRepresented: false } };
         }
-        const source = await tx.session.findUnique({ where: { id: occurrence.sourceSessionId }, select: {
+        const source = await tx.session.findUnique({ where: { id: occurrence.sourceSessionId }, select: withSessionContentSelect({
             ...createSessionPersonalProjectionSelect(input.accountId), agentStateVersion: true, publisherGeneration: true,
             encryptionMode: true,
-        } });
+        }) }).then(decodeSessionStoredContent);
         if (!source || source.archivedAt !== null) return unrepresented;
         const receiverEvaluation = 'evaluation' in occurrence;
         if (!receiverEvaluation) {
@@ -126,11 +128,10 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
             const follow = projectSessionFollowFacts(source.accountFollows[0] ?? null);
             if (follow.follows === false && follow.notificationLevel === 'none') return unrepresented;
         }
-        const muted = await isDeliveryMutedInTx(tx, { accountId: input.accountId, receiver: { kind: 'account' },
-            candidate: { senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } } });
-        if (muted !== false) return unrepresented;
+        const muted = createDeliveryMuteReaderInTx(tx, { accountId: input.accountId, receiver: { kind: 'account' } });
+        if (await muted({ senderSessionId: source.id, source: { kind: 'session', sessionId: source.id } }) !== false) return unrepresented;
         const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-            source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+            source, publication: source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
         });
         // Self-authored personal sources are deliberately unselected, like a
         // source/rule mute: neither positive Inbox acceptance nor rule progress.
@@ -140,7 +141,7 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
             // to this Turn, including encrypted records. Home verifies both
             // exact identities; its committed sequence orders personal cues.
             const terminalRecord = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-                source, occurrence: { sourceMessage: occurrence.terminalSourceMessage }, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+                source, publication: source, occurrence: { sourceMessage: occurrence.terminalSourceMessage }, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
             });
             if (!terminalRecord || terminalRecord.originalAuthorAccountId === input.accountId) return unrepresented;
             const follow = projectSessionFollowFacts(source.accountFollows[0] ?? null);
@@ -163,13 +164,17 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
             || (source.accountReadStates[0]?.lastViewedSessionSeq ?? 0) >= occurrence.sourceMessage.seq)) {
             return unrepresented;
         }
+        const progressByRuleId = await readSessionFollowRuleProgressesInTx(tx, {
+            accountId: input.accountId,
+            sourceSessionId: source.id,
+            rules: occurrence.rules,
+            mode: fence.account.currentness.encryptionMode,
+        });
         const progresses: AccountFollowRuleProgressAdmission[] = [];
         for (const rule of occurrence.rules) {
-            const progress = await readSessionFollowRuleProgressInTx(tx, { accountId: input.accountId,
-                sourceSessionId: source.id, rule });
+            const progress = progressByRuleId.get(rule.ruleId);
             if (!progress || !progress.envelope.inception
-                || await isDeliveryMutedInTx(tx, { accountId: input.accountId, receiver: { kind: 'account' },
-                    candidate: { senderSessionId: source.id, source: { kind: 'rule', ruleId: rule.ruleId } } }) !== false) return unrepresented;
+                || await muted({ senderSessionId: source.id, source: { kind: 'rule', ruleId: rule.ruleId } }) !== false) return unrepresented;
             const inception = progress.envelope.inception.createdAt;
             if ('sourceTurn' in occurrence || occurrence.sourceMessage ? original.originalCreatedAt < inception
                 : !('requestIds' in rule) || rule.requestIds.some(requestId => {
@@ -182,14 +187,17 @@ export async function acceptAccountFollowPersonalProgress(input: Readonly<{
             ? progress.delivered.readyEventSeq >= occurrence.terminalSourceMessage.seq : occurrence.sourceMessage
             ? progress.delivered.transcriptSeq >= occurrence.sourceMessage.seq
             : progress.delivered.agentStateVersion >= occurrence.sourceRequests!.agentStateVersion);
-        for (const progress of progresses) {
-            if ('sourceTurn' in occurrence && progress.delivered.readyEventSeq >= occurrence.terminalSourceMessage.seq) continue;
+        const updates = progresses.flatMap(progress => {
+            if ('sourceTurn' in occurrence && progress.delivered.readyEventSeq >= occurrence.terminalSourceMessage.seq) return [];
             const delivered = { ...progress.delivered, ...('sourceTurn' in occurrence ? {
                 turn: occurrence.sourceTurn, readyEventSeq: occurrence.terminalSourceMessage.seq,
             } : {
                 transcriptSeq: Math.max(progress.delivered.transcriptSeq, original.observed.transcriptSeq),
                 agentStateVersion: Math.max(progress.delivered.agentStateVersion, original.observed.agentStateVersion) }) };
-            if (!await writeSessionFollowRuleProgressInTx(tx, progress, delivered)) throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
+            return [{ admission: progress, delivered }];
+        });
+        if (!await writeSessionFollowRuleProgressesInTx(tx, { fence, updates })) {
+            throw new TransactionReplayRequiredError('follow-rule-progress-conflict');
         }
         return { ok: true, value: { accepted: true, alreadyRepresented } };
     }, { isolationLevel: 'Serializable' });

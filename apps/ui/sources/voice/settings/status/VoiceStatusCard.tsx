@@ -1,0 +1,344 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+
+import {
+  resolveVoiceConversationsMode,
+  type VoiceConversationsMode,
+} from '@happier-dev/protocol/voice/settings/providerSelection';
+
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { MeterBar } from '@/components/ui/lists/MeterBar';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { Text } from '@/components/ui/text/Text';
+import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
+import { Typography } from '@/constants/Typography';
+import { useDeviceType } from '@/utils/platform/responsive';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { t } from '@/text';
+import {
+  formatHappierVoiceResetDate,
+  happierVoiceMinutesLight,
+  useHappierVoiceMinutes,
+  type HappierVoiceMinutes,
+} from '@/voice/minutes/happierVoiceMinutes';
+import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+
+const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
+
+const MODE_TITLE_KEYS = {
+  hosted: 'settingsVoice.pages.conversations.hostedModeTitle',
+  local: 'settingsVoice.pages.conversations.localModeTitle',
+  external: 'settingsVoice.pages.conversations.externalModeTitle',
+} as const satisfies Record<VoiceConversationsMode, string>;
+
+/** The non-hosted modes' facts line, per mode; the card shows the one for the current mode. */
+export type VoiceStatusCardFacts = Readonly<{ local?: readonly string[]; external?: readonly string[] }>;
+
+export type VoiceStatusCardProps = Readonly<{
+  voice: VoiceSettings;
+  /**
+   * What Your own stack or External Realtime runs on, as the host already knows it (the stack's machine, the
+   * provider and its account). Happier Voice states its own facts from the balance.
+   */
+  facts?: VoiceStatusCardFacts;
+  testID?: string;
+}>;
+
+/**
+ * The Voice status card (lab v12 `statusCard`): the planet whose light is the Happier Voice minutes left, the mode,
+ * one facts line, the minute meter in Happier Voice mode, and at most one action. Zero upsell: another mode mentions
+ * minutes only in one quiet line, and only while some remain.
+ *
+ * The balance is read while the card is presented; nothing polls.
+ */
+export function VoiceStatusCard(props: VoiceStatusCardProps) {
+  const mode = resolveVoiceConversationsMode(
+    props.voice,
+    voiceProviderRegistry,
+  );
+  if (!mode) return null;
+  return (
+    <VoiceStatusCardBody
+      mode={mode}
+      facts={props.facts}
+      testID={props.testID ?? 'voice-status-card'}
+    />
+  );
+}
+
+function VoiceStatusCardBody(
+  props: Readonly<{
+    mode: VoiceConversationsMode;
+    facts?: VoiceStatusCardFacts;
+    testID: string;
+  }>,
+) {
+  const presented = useLayoutPresentationActive();
+  const minutes = useHappierVoiceMinutes(presented);
+  return (
+    <VoiceStatusCardView
+      mode={props.mode}
+      facts={props.facts}
+      minutes={minutes}
+      testID={props.testID}
+    />
+  );
+}
+
+/** The card's drawing at given facts; the card above reads them. A design specimen mounts this with fixtures. */
+export function VoiceStatusCardView(
+  props: Readonly<{
+    mode: VoiceConversationsMode;
+    facts?: VoiceStatusCardFacts;
+    minutes: HappierVoiceMinutes | null;
+    testID: string;
+  }>,
+) {
+  const { minutes } = props;
+  const phone = useDeviceType() === 'phone';
+  const hosted = props.mode === 'hosted';
+  const left = minutes?.leftMinutes ?? 0;
+  const noMinutesOnPlan =
+    minutes !== null && minutes.monthlyIncludedMinutes === 0 && left === 0;
+  const urgent =
+    minutes !== null &&
+    (minutes.status === 'low' || minutes.status === 'depleted');
+
+  const facts: readonly string[] = hosted
+    ? minutes === null ? [] : noMinutesOnPlan
+      ? [t('settingsVoice.pages.minutes.noMinutesYourPlan')]
+      : [t('settingsVoice.pages.minutes.minLeft', { minutes: left })]
+    : props.mode === 'local' ? (props.facts?.local ?? []) : (props.facts?.external ?? []);
+  const quiet = hosted
+    ? minutes !== null && minutes.status === 'depleted' ? t('settingsVoice.pages.minutes.stoppedAtZero') : null
+    : left > 0 ? t('settingsVoice.pages.minutes.remaining', { minutes: left }) : null;
+  // One action, Happier Voice only, and only when the server says a top-up can be bought: the primary at 0, a
+  // quiet secondary while minutes remain.
+  const action =
+    hosted && minutes?.canPurchaseTopUp ? (
+      <RoundButton
+        testID={`${props.testID}.add-minutes`}
+        size="small"
+        display={left === 0 ? 'default' : 'secondary'}
+        title={t('settingsVoice.pages.minutes.addMinutes')}
+        onPress={() => showHappierVoiceMinutesSheet()}
+      />
+    ) : null;
+
+  return (
+    <ItemGroup testID={props.testID}>
+      <View style={styles.card}>
+        <View style={[styles.orb, phone ? styles.orbPhone : null]}>
+          <VoiceMarkArt
+            pose="ready"
+            size={64}
+            light={happierVoiceMinutesLight(hosted ? minutes : null)}
+            still
+          />
+        </View>
+        <View style={styles.text}>
+          <View style={styles.head}>
+            <View style={styles.titles}>
+              <Text style={styles.title}>{t(MODE_TITLE_KEYS[props.mode])}</Text>
+              {facts.length > 0 ? (
+                <Text style={styles.facts} testID={`${props.testID}.facts`}>
+                  {facts.map((fact, index) => (
+                    <Text
+                      key={index}
+                      style={
+                        index === 0 && hosted && urgent
+                          ? styles.attention
+                          : null
+                      }
+                    >
+                      {index > 0 ? `  ·  ${fact}` : fact}
+                    </Text>
+                  ))}
+                </Text>
+              ) : null}
+            </View>
+            {phone ? null : action}
+          </View>
+          {hosted && minutes !== null && !noMinutesOnPlan ? (
+            <MinutesMeter minutes={minutes} testID={`${props.testID}.meter`} />
+          ) : null}
+          {quiet ? (
+            <Text style={styles.quiet} testID={`${props.testID}.quiet`}>
+              {quiet}
+            </Text>
+          ) : null}
+          {/* A phone keeps only a short value beside the title; the action moves beneath (lab v12 390). */}
+          {phone && action ? <View style={styles.actionBeneath}>{action}</View> : null}
+        </View>
+      </View>
+    </ItemGroup>
+  );
+}
+
+/** The month's segment and, when a pack holds minutes, the pack's segment after it; each sized by its capacity. */
+function MinutesMeter(
+  props: Readonly<{ minutes: HappierVoiceMinutes; testID: string }>,
+) {
+  const { theme } = useUnistyles();
+  const { minutes } = props;
+  const low = minutes.status === 'low' || minutes.status === 'depleted';
+  const tone = low ? ('warning' as const) : ('neutral' as const);
+  const fill = low
+    ? theme.colors.state.attention.foreground
+    : theme.colors.text.primary;
+  const capacity = minutes.monthlyIncludedMinutes + minutes.packMinutes;
+  // A small segment never shrinks below a tenth of the bar, so a short pack still reads as a segment.
+  const weight = (value: number) => Math.max(value, capacity * 0.1);
+  const legend = [
+    ...(minutes.monthlyIncludedMinutes > 0
+      ? [
+          {
+            key: 'month',
+            swatch: fill,
+            text: t('settingsVoice.pages.minutes.monthLegend', {
+              left: minutes.monthlyLeftMinutes,
+              total: minutes.monthlyIncludedMinutes,
+            }),
+          },
+        ]
+      : []),
+    ...(minutes.packMinutes > 0
+      ? [
+          {
+            key: 'pack',
+            swatch: theme.colors.text.secondary,
+            text: t('settingsVoice.pages.minutes.packLegend', {
+              minutes: minutes.packMinutes,
+            }),
+          },
+        ]
+      : []),
+  ];
+  return (
+    <View testID={props.testID} style={styles.meter}>
+      <View style={styles.bars}>
+        {minutes.monthlyIncludedMinutes > 0 ? (
+          <MeterBar
+            testID={`${props.testID}.month`}
+            tone={tone}
+            fillColor={fill}
+            height={4}
+            fillFraction={
+              minutes.monthlyLeftMinutes / minutes.monthlyIncludedMinutes
+            }
+            style={{ flex: weight(minutes.monthlyIncludedMinutes) }}
+          />
+        ) : null}
+        {minutes.packMinutes > 0 ? (
+          <MeterBar
+            testID={`${props.testID}.pack`}
+            tone="neutral"
+            fillColor={theme.colors.text.secondary}
+            height={4}
+            fillFraction={1}
+            style={{ flex: weight(minutes.packMinutes) }}
+          />
+        ) : null}
+      </View>
+      <View style={styles.legend}>
+        {legend.map((item) => (
+          <View key={item.key} style={styles.legendItem}>
+            <View style={[styles.swatch, { backgroundColor: item.swatch }]} />
+            <Text style={styles.legendText}>{item.text}</Text>
+          </View>
+        ))}
+        {Number.isFinite(minutes.resetsAtMs) ? (
+          <Text style={styles.legendText}>
+            {t('settingsVoice.pages.minutes.resets', {
+              date: formatHappierVoiceResetDate(minutes.resetsAtMs),
+            })}
+          </Text>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s20,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s20,
+  },
+  orbPhone: {
+    width: 64,
+  },
+  actionBeneath: {
+    alignItems: 'flex-start',
+  },
+  orb: {
+    width: 80,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  text: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.space.s10,
+  },
+  head: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.space.s12,
+  },
+  titles: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.space.s2,
+  },
+  title: {
+    ...Typography.variant('heading'),
+    color: theme.colors.text.primary,
+  },
+  facts: {
+    ...Typography.variant('body'),
+    color: theme.colors.text.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+  attention: {
+    color: theme.colors.state.attention.foreground,
+  },
+  quiet: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+  meter: {
+    gap: theme.space.s8,
+  },
+  bars: {
+    flexDirection: 'row',
+    gap: theme.space.s6,
+  },
+  legend: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: theme.space.s16,
+    rowGap: theme.space.s4,
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s6,
+  },
+  swatch: {
+    width: 8,
+    height: 2,
+    borderRadius: 1,
+  },
+  legendText: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+    fontVariant: ['tabular-nums'],
+  },
+}));

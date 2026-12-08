@@ -3,16 +3,17 @@ import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
-import { inTx, type Tx } from "@/storage/inTx";
-import { resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx } from "./externalApiKey";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { verifyTeamCredentialExternalApiKeyInTx, type VerifyTeamCredentialExternalApiKeyResult } from "./externalApiKey";
 import {
     resolveTeamCredentialBrokerPlacementInTx,
     readTeamCredentialBrokerPresenceDemand,
     resolveTeamCredentialBrokerPlacementFingerprint,
+    selectTeamCredentialBrokerPoolMachine,
     type TeamCredentialBrokerPlacementResource,
 } from "./brokerPlacementResolver";
-import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
-import { readExternalBrokerOperation, type ExternalBrokerOperation } from "./externalBrokerOperation";
+import { resolveTeamCredentialResourceSourceInTx, type TeamCredentialResourceSourceResolution } from "./resourceSourceResolver";
+import { readExternalBrokerOperation, readExternalBrokerOperationKeyInTx, type ExternalBrokerOperation } from "./externalBrokerOperation";
 
 /** The external-key question put to the canonical Pool source-eligibility reader. */
 export type ExternalBrokerPoolSourceEligibilityReader = (input: Readonly<{
@@ -25,24 +26,23 @@ export type ExternalBrokerPoolSourceEligibilityReader = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<Readonly<{ eligibleMachineIds: ReadonlySet<string> }>>;
 
-type CurrentKeyAuthority = Extract<
-    Awaited<ReturnType<typeof resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx>>,
-    { ok: true }
->;
-
-type CurrentKeyAuthorityAndSource = Readonly<{
+type CurrentKeyAuthority = Extract<VerifyTeamCredentialExternalApiKeyResult, { ok: true }>;
+type ExternalBrokerOpen = Readonly<{
+    ok: true;
     authority: CurrentKeyAuthority;
-    source: TeamCredentialSourceBindingV1;
-}>;
+    source: TeamCredentialSourceBindingV1 | null;
+    sourceResolution: TeamCredentialResourceSourceResolution | null;
+}> | Extract<VerifyTeamCredentialExternalApiKeyResult, { ok: false }>;
 
 export type ExternalBrokerPlacementResult =
     | Readonly<{ ok: true; custodianAccountId: string; brokerMachineId: string; operationId: string | null; brokerPlacementFingerprint: string }>
-    | Readonly<{ ok: false; error: "broker_unavailable" | "resource_unavailable" }>;
+    | Readonly<{ ok: false; error: "broker_unavailable" | "resource_unavailable" | 'connected_service_credential_reconnect_required' }>;
 
-function unchangedAuthority(left: CurrentKeyAuthority, right: CurrentKeyAuthority): boolean {
-    return left.keyId === right.keyId
-        && left.resourceId === right.resourceId
+function unchangedAuthority(left: CurrentKeyAuthority, right: NonNullable<Awaited<ReturnType<typeof readExternalBrokerOperationKeyInTx>>>): boolean {
+    return left.resourceId === right.resourceId
         && left.teamId === right.teamId
+        && left.assignedAccountId === right.assignedAccountId
+        && left.assignedTeamMembershipId === right.assignedTeamMembershipId
         && left.custodianAccountId === right.custodianAccountId
         && left.brokerMachineId === right.brokerMachineId
         && left.brokerPoolId === right.brokerPoolId
@@ -50,27 +50,23 @@ function unchangedAuthority(left: CurrentKeyAuthority, right: CurrentKeyAuthorit
         && left.sourceBindingJson === right.sourceBindingJson;
 }
 
-async function readCurrentAuthorityAndSourceInTx(
+/** Admit the caller and read the initial source in the same transaction. */
+export async function readTeamCredentialExternalBrokerOpenInTx(
     tx: Tx,
-    keyId: string,
-    observedAt: Date,
-): Promise<CurrentKeyAuthorityAndSource | null> {
-    const authority = await resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
-        tx,
-        { kind: "admitted_key", keyId },
-        observedAt,
-    );
-    if (!authority.ok) return null;
+    token: string,
+): Promise<ExternalBrokerOpen> {
+    const authority = await verifyTeamCredentialExternalApiKeyInTx(tx, { token });
+    if (!authority.ok) return authority;
     const source = readTeamCredentialSourceBinding(authority.sourceBindingJson);
-    if (!source.success) return null;
-    const current = await resolveTeamCredentialResourceSourceInTx(tx, {
+    if (!source.success) return { ok: true, authority, source: null, sourceResolution: null };
+    const sourceResolution = await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: authority.custodianAccountId,
         source: source.data,
     });
-    return current.status === "current" ? { authority, source: source.data } : null;
+    return { ok: true, authority, source: source.data, sourceResolution };
 }
 
-function placementResource(authority: CurrentKeyAuthority): TeamCredentialBrokerPlacementResource {
+function placementResource(authority: Pick<CurrentKeyAuthority, 'resourceId' | 'custodianAccountId' | 'brokerMachineId' | 'brokerPoolId'>): TeamCredentialBrokerPlacementResource {
     return {
         id: authority.resourceId,
         custodianAccountId: authority.custodianAccountId,
@@ -99,24 +95,20 @@ function placementResource(authority: CurrentKeyAuthority): TeamCredentialBroker
  * null-operation authorization at the ordinary admission boundary.
  */
 export async function resolveTeamCredentialExternalBrokerPlacement(input: Readonly<{
-    externalApiKeyId: string;
-    observedAt: Date;
+    open: Extract<ExternalBrokerOpen, { ok: true }>;
     catalogOnly?: boolean;
     signal: AbortSignal;
     readCurrentPresence: (custodianAccountId: string, machineIds?: readonly string[]) => Promise<MachineDaemonPresenceInventory>;
     readPoolSourceEligibility: ExternalBrokerPoolSourceEligibilityReader;
 }>): Promise<ExternalBrokerPlacementResult> {
-    const initial = await inTx(async (tx) => {
-        const current = await readCurrentAuthorityAndSourceInTx(tx, input.externalApiKeyId, input.observedAt);
-        return current;
-    });
-    if (!initial) return { ok: false, error: "resource_unavailable" };
+    const { authority, source, sourceResolution } = input.open;
+    if (!source || sourceResolution?.status !== "current") return { ok: false, error: "resource_unavailable" };
+    if (sourceResolution.authenticationFailure) return { ok: false, error: sourceResolution.authenticationFailure };
     if (input.signal.aborted) return { ok: false, error: "broker_unavailable" };
-    const { authority } = initial;
     const resource = placementResource(authority);
     const fingerprint = resolveTeamCredentialBrokerPlacementFingerprint(resource);
     if (fingerprint === null) return { ok: false, error: "resource_unavailable" };
-    const sourceBindingJson = JSON.stringify(initial.source);
+    const sourceBindingJson = JSON.stringify(source);
     const operationMatches = (operation: ExternalBrokerOperation) =>
         operation.brokerPlacementFingerprint === fingerprint && operation.sourceBindingJson === sourceBindingJson;
     const established = authority.currentBrokerOperationJson === null
@@ -137,7 +129,7 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
     const requestKey = [
         authority.resourceId,
         "external_api_key",
-        input.externalApiKeyId,
+        authority.keyId,
     ].join("\u0000");
     const readEligibility = async (machineIds: readonly string[]) => {
         try {
@@ -147,7 +139,7 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
                 teamId: authority.teamId,
                 resourceId: authority.resourceId,
                 resourceRevision: authority.resourceRevision,
-                source: initial.source,
+                source,
                 signal: input.signal,
             });
             return input.signal.aborted ? null : eligibility.eligibleMachineIds;
@@ -155,13 +147,14 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
             return null;
         }
     };
-    /** Rereads key authority and presence and revalidates the one target immediately before dispatch. */
+    /** Seals the selected target against the current key and placement rows. */
     const confirm = async (
         target: Readonly<{ pinnedMachineId: string } | { poolEligibleMachineIds: ReadonlySet<string>; expectedPoolMachineId: string }>,
+        probedMachineIds: readonly string[],
+        eligibleMachineIds: ReadonlySet<string>,
     ): Promise<ExternalBrokerPlacementResult> => {
         const candidateMachineId = "pinnedMachineId" in target ? target.pinnedMachineId : target.expectedPoolMachineId;
-        const candidateEligibility = await readEligibility([candidateMachineId]);
-        if (!candidateEligibility?.has(candidateMachineId)) return { ok: false, error: "broker_unavailable" };
+        if (input.signal.aborted) return { ok: false, error: "broker_unavailable" };
         let currentPresence: MachineDaemonPresenceInventory;
         try {
             // An unestablished Pool operation can acquire another request's concurrent
@@ -172,16 +165,18 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
         } catch {
             return { ok: false, error: "broker_unavailable" };
         }
-        const current = await inTx(async (tx) => {
-            const reread = await readCurrentAuthorityAndSourceInTx(tx, input.externalApiKeyId, new Date());
-            if (!reread || !unchangedAuthority(authority, reread.authority)) return null;
-            const retained = reread.authority.currentBrokerOperationJson === null
-                ? null : readExternalBrokerOperation(reread.authority.currentBrokerOperationJson);
-            if (reread.authority.currentBrokerOperationJson !== null && (!retained || !operationMatches(retained))) return null;
+        const current = await inTx(async (tx): Promise<ExternalBrokerOperation
+            | Readonly<{ brokerMachineId: string; operationId: null }>
+            | null> => {
+            const reread = await readExternalBrokerOperationKeyInTx(tx, authority.keyId);
+            if (!reread || !unchangedAuthority(authority, reread)) return null;
+            const retained = reread.currentBrokerOperationJson === null
+                ? null : readExternalBrokerOperation(reread.currentBrokerOperationJson);
+            if (reread.currentBrokerOperationJson !== null && (!retained || !operationMatches(retained))) return null;
             // A retired initial operation cannot be resurrected by this in-flight request.
             if (established && retained?.operationId !== established.operationId) return null;
             const placement = await resolveTeamCredentialBrokerPlacementInTx(tx, {
-                resource: placementResource(reread.authority),
+                resource,
                 presence: currentPresence,
                 requestKey,
                 ...(retained ? { pinnedMachineId: retained.brokerMachineId } : target),
@@ -204,11 +199,13 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
             const winningOperation = winner?.currentBrokerOperationJson
                 ? readExternalBrokerOperation(winner.currentBrokerOperationJson) : null;
             return winningOperation && operationMatches(winningOperation) ? winningOperation : null;
-        }, { isolationLevel: "Serializable" /* External broker signing composes current key authority, resource and entitlement. */ });
+        }, { isolationLevel: "Serializable" /* Seal the key, resource and exact Machine against concurrent opens. */ });
         if (!current) return { ok: false, error: "broker_unavailable" };
         // A concurrent winner may differ from the candidate this request probed.
         // Validate that exact winner; never dispatch the losing candidate.
-        if (current.brokerMachineId !== candidateMachineId) {
+        if (probedMachineIds.includes(current.brokerMachineId)) {
+            if (!eligibleMachineIds.has(current.brokerMachineId)) return { ok: false, error: "broker_unavailable" };
+        } else {
             const eligible = await readEligibility([current.brokerMachineId]);
             if (!eligible?.has(current.brokerMachineId)) return { ok: false, error: "broker_unavailable" };
         }
@@ -219,53 +216,38 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
         };
     };
 
-    if (established !== null) {
-        const placement = await inTx((tx) => resolveTeamCredentialBrokerPlacementInTx(tx, {
-            resource,
-            presence: initialPresence,
-            requestKey,
-            pinnedMachineId: established.brokerMachineId,
-        }));
-        if (placement.ok && placement.broker !== null) {
-            const eligible = await readEligibility([placement.broker.machineId]);
-            if (input.signal.aborted) return { ok: false, error: "broker_unavailable" };
-            if (eligible?.has(placement.broker.machineId)) {
-                return await confirm({ pinnedMachineId: placement.broker.machineId });
-            }
-        }
-        // Presence and readiness cannot prove that the daemon retired its
-        // retained operation. Refuse this request instead of silently opening
-        // the same key on another Machine. Legitimate reopen requires the
-        // external operation owner's retirement handoff; usage is not that
-        // lifetime authority.
-        return { ok: false, error: "broker_unavailable" };
-    }
-
-    const candidates = await inTx((tx) => resolveTeamCredentialBrokerPlacementInTx(tx, {
+    const candidates = await inReadSnapshot((tx) => resolveTeamCredentialBrokerPlacementInTx(tx, {
         resource,
         presence: initialPresence,
         requestKey,
+        ...(established ? { pinnedMachineId: established.brokerMachineId } : {}),
     }));
     if (!candidates.ok) {
-        return { ok: false, error: candidates.error === "resource_unavailable" ? "resource_unavailable" : "broker_unavailable" };
+        return { ok: false, error: !established && candidates.error === "resource_unavailable"
+            ? "resource_unavailable" : "broker_unavailable" };
     }
+    // The retained Machine is the only candidate until its operation owner
+    // retires it. An eligibility refusal never opens the same key elsewhere.
     if (candidates.broker !== null) {
-        return await confirm({ pinnedMachineId: candidates.broker.machineId });
+        const machineId = candidates.broker.machineId;
+        const eligible = await readEligibility([machineId]);
+        if (!eligible?.has(machineId)) return { ok: false, error: "broker_unavailable" };
+        return await confirm({ pinnedMachineId: machineId }, [machineId], eligible);
     }
     if (candidates.poolSnapshot === null || candidates.candidateMachineIds.length === 0) {
         return { ok: false, error: "broker_unavailable" };
     }
     const eligibleMachineIds = await readEligibility(candidates.candidateMachineIds);
     if (eligibleMachineIds === null) return { ok: false, error: "broker_unavailable" };
-    const selected = await inTx((tx) => resolveTeamCredentialBrokerPlacementInTx(tx, {
-        resource,
-        presence: initialPresence,
+    const selectedMachineId = selectTeamCredentialBrokerPoolMachine({
+        snapshot: candidates.poolSnapshot,
+        candidateMachineIds: candidates.candidateMachineIds,
+        sourceEligibleMachineIds: eligibleMachineIds,
         requestKey,
-        poolEligibleMachineIds: eligibleMachineIds,
-    }));
-    if (!selected.ok || selected.broker === null) return { ok: false, error: "broker_unavailable" };
+    });
+    if (selectedMachineId === null) return { ok: false, error: "broker_unavailable" };
     return await confirm({
         poolEligibleMachineIds: eligibleMachineIds,
-        expectedPoolMachineId: selected.broker.machineId,
-    });
+        expectedPoolMachineId: selectedMachineId,
+    }, candidates.candidateMachineIds, eligibleMachineIds);
 }

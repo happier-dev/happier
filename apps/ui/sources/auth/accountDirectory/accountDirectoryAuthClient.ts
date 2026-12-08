@@ -1,9 +1,15 @@
+import { assertOrganizationPolicyEndpointAllowed, OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import {
     normalizeAccountDirectoryEndpoint,
     isTokenOnlyAuthCredentials,
     isLegacyAuthCredentials,
+    isDataKeyAuthCredentials,
+    readAccountE2eeCustody,
     TokenStorage,
     parseAccountContinuationIntent,
+    type AccountDirectoryCredentialRetention,
+    type AuthCredentials,
     type TokenOnlyAuthCredentials,
     type PendingAccountDirectoryAuth,
 } from '@/auth/storage/tokenStorage';
@@ -13,7 +19,10 @@ import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { digest } from '@/platform/digest';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
-import { authChallenge, deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
@@ -22,6 +31,8 @@ import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict } from '
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { loginEmailPassword } from '@/auth/password/loginEmailPassword';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import tweetnacl from 'tweetnacl';
 import { isServerFeaturesProbeRetryable, probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { AccountDirectoryCapabilitiesSchema, type AccountDirectoryCapabilities } from '@happier-dev/protocol/features/payload/capabilities/accountDirectoryCapabilities';
 import {
@@ -29,14 +40,14 @@ import {
     type ProjectedAuthenticationCatalog,
     type ProjectedAuthenticationMethod,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
-import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
+import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import {
     projectAuthEntryMethodCapabilities,
     projectAuthenticationMethodCapabilities,
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
-import { buildHomeConnectionDescriptorForProfile, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     selectAccountServiceAuthenticationMethod,
@@ -49,6 +60,7 @@ export type AccountDirectoryOAuthStartInput = Readonly<{
     endpointServerIdentityId: string;
     canonicalServerUrl: string;
     providerId: string;
+    presentation?: ProjectedAuthenticationMethod['presentation'];
     mode: 'keyed' | 'keyless';
     entryIntent: AccountContinuationIntent;
     returnTo: string;
@@ -71,6 +83,7 @@ export type AccountDirectoryOAuthStartResult = Readonly<{
 }>;
 
 export type AccountDirectoryKeyLoginInput = Readonly<{
+    action?: 'login' | 'provision';
     endpointUrl: string;
     endpointServerIdentityId: string;
     canonicalServerUrl: string;
@@ -91,6 +104,7 @@ export type AccountDirectoryOAuthExchangeInput = Readonly<{
     pendingKey: string;
     mode: string | null;
     pending: PendingAccountDirectoryAuth | null;
+    termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION };
     /** Non-secret presentation boundary: cancellation is no longer clean once credential persistence starts. */
     onCredentialCommitStarted?: () => void;
     signal?: AbortSignal;
@@ -194,7 +208,13 @@ export function createVerifiedAccountServiceAuthority(
     });
 }
 
+type AccountDirectoryPolicyRefusal = Readonly<{
+    kind: 'organization_policy_locked' | 'organization_policy_invalid';
+    snapshot?: never;
+}>;
+
 export type AccountDirectoryAuthMethodDiscoveryResult =
+    | AccountDirectoryPolicyRefusal
     | Readonly<{
         kind: 'endpoint_unavailable';
         endpointUrl: string;
@@ -225,6 +245,7 @@ export type AccountDirectoryAuthMethodDiscoveryResult =
         endpointUrl: string;
         serverIdentityId: string;
         reason: 'unavailable' | 'incompatible';
+        refusal?: HomeAuthEntryRefusal;
         snapshot: ServerFeaturesSnapshot & { status: 'ready' };
     }>
     | (Readonly<{ kind: 'supported_account_service' }> & AccountDirectoryAuthMethodDiscovery)
@@ -234,6 +255,7 @@ export type AccountDirectoryAuthMethodDiscoveryResult =
     }> & AccountDirectoryAuthMethodDiscovery);
 
 export type AccountDirectoryEndpointVerificationResult =
+    | AccountDirectoryPolicyRefusal
     | Extract<AccountDirectoryAuthMethodDiscoveryResult, { kind: 'endpoint_unavailable' | 'identity_mismatch' }>
     | Readonly<{
         kind: 'invalid_endpoint_metadata';
@@ -327,12 +349,27 @@ function buildSupportedDiscoveryFromAuthEntry(
     };
 }
 
+/** Every Account-service contact admits its explicit endpoint through the machine policy owner. */
+function resolveAccountServiceContactEndpoint(rawEndpoint: string): string | null {
+    const endpoint = normalizeAccountDirectoryEndpoint(rawEndpoint);
+    assertOrganizationPolicyEndpointAllowed(readOrganizationPolicy(), 'accountService', endpoint ?? '');
+    return endpoint;
+}
+
 async function verifyAccountDirectoryEndpoint(input: Readonly<{
     endpointUrl: string;
     expectedServerIdentityId?: string | null;
     signal?: AbortSignal;
 }> & AccountDirectoryAuthTransport): Promise<AccountDirectoryEndpointVerificationResult> {
-    const endpointUrl = normalizeAccountDirectoryEndpoint(input.endpointUrl) ?? '';
+    let endpointUrl: string;
+    try {
+        endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl) ?? '';
+    } catch (error) {
+        if (error instanceof OrganizationPolicyActionError && error.code !== 'organization_policy_off') {
+            return { kind: error.code };
+        }
+        throw error;
+    }
     if (!endpointUrl) {
         return { kind: 'endpoint_unavailable', endpointUrl, reason: 'invalid_endpoint' };
     }
@@ -393,7 +430,8 @@ export async function acquireAccountServiceAuthTransport(target: Readonly<{ serv
     const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
     const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
     if (!descriptor || normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) !== normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)) {
-        return { transport: {}, close: async () => {} };
+        const runtimeOrigin = getSavedHomeConnectionAddress(target);
+        return { transport: runtimeOrigin !== target.canonicalServerUrl ? { runtimeOrigin } : {}, close: async () => {} };
     }
     const resolved = await resolveHomeEnrollmentTransport(descriptor);
     if (!resolved.ok) throw new HappyError('Account Service transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
@@ -409,12 +447,42 @@ export async function acquireAccountServiceAuthTransport(target: Readonly<{ serv
 async function commitAccountDirectoryCredentials(
     target: Readonly<{ endpoint: string; serverIdentityId: string }>,
     credentials: TokenOnlyAuthCredentials,
+    retention?: AccountDirectoryCredentialRetention,
 ): Promise<TokenOnlyAuthCredentials> {
-    const stored = await TokenStorage.accountDirectoryAuthCredentials.set(target, credentials);
+    const stored = await TokenStorage.accountDirectoryAuthCredentials.set(target, credentials, retention);
     if (!stored) {
         throw new Error('Failed to persist Account Service credentials');
     }
     return credentials;
+}
+
+/**
+ * Directory transport stays token-only. When the authenticated source supplied
+ * Account material, retain only its canonical derived content key so captured
+ * Directory custody can open Account-scoped envelopes after restart.
+ */
+async function deriveAccountDirectoryCredentialRetention(
+    credentials: AuthCredentials,
+): Promise<AccountDirectoryCredentialRetention | undefined> {
+    if (!isLegacyAuthCredentials(credentials) && !isDataKeyAuthCredentials(credentials)) return undefined;
+    if (isLegacyAuthCredentials(credentials) && credentials.recoveryLocator) {
+        if (!credentials.legacyContentKey) throw new Error('Account recovery history is unavailable');
+        const machineKey = decodeBase64(credentials.legacyContentKey, 'base64url');
+        try {
+            return { retainedContentKey: {
+                publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, 'base64'),
+                machineKey: encodeBase64(machineKey, 'base64'),
+            } };
+        } finally { machineKey.fill(0); }
+    }
+    const encryption = await createEncryptionFromAuthCredentials(credentials);
+    return {
+        retainedContentKey: {
+            publicKey: encodeBase64(encryption.contentDataKey, 'base64'),
+            machineKey: encodeBase64(encryption.getContentPrivateKey(), 'base64'),
+            ...(readAccountE2eeCustody(credentials) === 'historical' ? { custody: 'historical' as const } : {}),
+        },
+    };
 }
 
 export const accountDirectoryAuthClient = {
@@ -460,11 +528,16 @@ export const accountDirectoryAuthClient = {
         let discovery: AccountDirectoryAuthMethodDiscovery | null;
         if (authEntry.kind === 'ready') {
             if (authEntry.projection.state !== 'ready') {
+                const refusal = readHomeAuthEntryRefusal(authEntry);
+                if (refusal?.reason === 'not_account_service') {
+                    return { kind: 'not_account_service', endpointUrl, serverIdentityId, snapshot };
+                }
                 return {
                     kind: 'authentication_unavailable',
                     endpointUrl,
                     serverIdentityId,
                     reason: 'unavailable',
+                    ...(refusal ? { refusal } : {}),
                     snapshot,
                 };
             }
@@ -496,7 +569,7 @@ export const accountDirectoryAuthClient = {
 
     async loginWithKey(input: AccountDirectoryKeyLoginInput): Promise<TokenOnlyAuthCredentials> {
         input.signal?.throwIfAborted();
-        const endpointUrl = normalizeAccountDirectoryEndpoint(input.endpointUrl);
+        const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
         const endpointServerIdentityId = input.endpointServerIdentityId.trim();
         const canonicalServerUrl = normalizeAccountDirectoryEndpoint(input.canonicalServerUrl);
         if (!endpointUrl || !endpointServerIdentityId || !canonicalServerUrl) {
@@ -513,6 +586,7 @@ export const accountDirectoryAuthClient = {
             serverIdentityId: endpointServerIdentityId,
             secret: input.secret,
             requireKeyChallengeV2: true,
+            proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
             credentialTarget: 'account_directory',
             verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
             signal: input.signal,
@@ -529,16 +603,25 @@ export const accountDirectoryAuthClient = {
             throw new Error('Account Service returned non-Directory credentials');
         }
         input.signal?.throwIfAborted();
-        return await commitAccountDirectoryCredentials({ endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId }, credentials);
+        const retention = await deriveAccountDirectoryCredentialRetention({
+            token: credentials.token,
+            secret: encodeBase64(input.secret, 'base64url'),
+        });
+        input.signal?.throwIfAborted();
+        return await commitAccountDirectoryCredentials(
+            { endpoint: endpointUrl, serverIdentityId: endpointServerIdentityId },
+            credentials,
+            retention,
+        );
     },
 
     /**
      * Email and password sign-in to an account service, through the one native password login
      * owner. The Account's stored mode decides the branch (the service's prelogin answer): a Plain
      * Account gets its Directory credential from the password route; an E2EE Account unlocks its
-     * key from the password envelope and redeems it at the Directory Key Challenge. Only the token
-     * enters Directory custody; an E2EE key is handed back for the session to hold, as key sign-in
-     * does, and never persisted here.
+     * key from the password envelope and redeems it at the Directory Key Challenge. Directory
+     * transport remains token-only; E2EE custody retains only the canonical derived content key,
+     * while the recovered secret remains transient session material.
      */
     async loginWithPassword(input: Readonly<{
         endpointUrl: string;
@@ -553,7 +636,7 @@ export const accountDirectoryAuthClient = {
         keyAuthSecret: Uint8Array | null;
     }>> {
         input.signal?.throwIfAborted();
-        const endpointUrl = normalizeAccountDirectoryEndpoint(input.endpointUrl);
+        const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
         const serverIdentityId = input.endpointServerIdentityId.trim();
         const canonicalServerUrl = normalizeAccountDirectoryEndpoint(input.canonicalServerUrl);
         if (!endpointUrl || !serverIdentityId || !canonicalServerUrl) {
@@ -587,10 +670,12 @@ export const accountDirectoryAuthClient = {
             if (keyAuthSecret && keyAuthSecret.length !== 32) {
                 throw new HappyError('Password authentication failed', false, { kind: 'auth', code: 'authentication_failed' });
             }
+            const retention = await deriveAccountDirectoryCredentialRetention(credentials);
             input.signal?.throwIfAborted();
             const committed = await commitAccountDirectoryCredentials(
                 { endpoint: endpointUrl, serverIdentityId },
                 { token: credentials.token },
+                retention,
             );
             return { credentials: committed, keyAuthSecret };
         } catch (error) {
@@ -650,6 +735,9 @@ export const accountDirectoryAuthClient = {
                 ...transport,
                 runtimeOrigin: transport.runtimeOrigin ?? undefined,
             });
+            if (verified.kind === 'organization_policy_locked' || verified.kind === 'organization_policy_invalid') {
+                return failed(verified.kind);
+            }
             if (verified.kind !== 'verified_endpoint') return failed(
                 verified.kind === 'identity_mismatch' ? 'identity-changed' : 'service-unavailable',
                 verified.snapshot !== undefined && isServerFeaturesProbeRetryable(verified.snapshot),
@@ -657,37 +745,42 @@ export const accountDirectoryAuthClient = {
             if (verified.canonicalServerUrl !== canonicalServerUrl) return failed('canonical-url-changed');
             if (verified.capability?.homeDirectory !== true) return failed('service-unavailable');
             input.signal?.throwIfAborted();
-            let payload: Record<string, string>;
-            if (pending.mode === 'keyless') {
-                if (!pending.proof) return failed('invalid-pending');
-                payload = { pending: input.pendingKey, proof: pending.proof };
-            } else {
-                if (!pending.secret) return failed('invalid-pending');
-                const secret = decodeBase64(pending.secret, 'base64url');
-                try {
-                    if (secret.length !== 32) return failed('invalid-pending');
-                    const challenge = authChallenge(secret);
-                    payload = {
-                        pending: input.pendingKey,
-                        publicKey: encodeBase64(challenge.publicKey),
-                        challenge: encodeBase64(challenge.challenge),
-                        signature: encodeBase64(challenge.signature),
-                        ...(pending.proof ? { proof: pending.proof } : {}),
-                    };
-                } finally {
-                    secret.fill(0);
-                }
-            }
             const request = createServerFetchAtEndpoint({
                 endpointUrl: endpoint, serverId: pending.serverIdentityId, credentials: null, signal: input.signal,
                 ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
             });
-            const response = await request(
-                `/v1/auth/external/${encodeURIComponent(input.providerId)}/${pending.mode === 'keyless' ? 'finalize-keyless' : 'finalize'}`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: input.signal },
-                { includeAuth: false, retry: 'none' },
-            );
+            let response: Response;
+            if (pending.mode === 'keyless') {
+                if (!pending.proof) return failed('invalid-pending');
+                response = await request(
+                    `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize-keyless`,
+                    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ pending: input.pendingKey, proof: pending.proof,
+                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) }), signal: input.signal },
+                    { includeAuth: false, retry: 'none' },
+                );
+            } else {
+                const origin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalServerUrl);
+                if (!origin || !pending.secret) return failed('invalid-pending');
+                const secret = decodeBase64(pending.secret, 'base64url');
+                try {
+                    if (secret.length !== 32) return failed('invalid-pending');
+                    // Directory OAuth start creates an attempt-local key. Existing enrolled
+                    // Accounts use the Directory recovery-key sign-in with their actual key.
+                    response = await finalizeKeyedExternalOAuth({
+                        providerId: input.providerId,
+                        pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}),
+                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) },
+                        secret,
+                        expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
+                        credentialKind: 'account_directory', bootstrapping: true,
+                        request, ownsCustody, signal: input.signal,
+                    });
+                } finally {
+                    secret.fill(0);
+                }
+            }
             const body: unknown = await response.json();
             input.signal?.throwIfAborted();
             if (!response.ok) {
@@ -721,10 +814,11 @@ export const accountDirectoryAuthClient = {
             const keyAuthSecret = pending.mode === 'keyed' && pending.secret ? decodeBase64(pending.secret, 'base64url') : undefined;
             try {
                 const recorded = await TokenStorage.recordAccountDirectoryOAuthReturn({
-                endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl,
-                entryIntent: pending.entryIntent, returnTo: destination.pathname,
-                ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
-                ...(keyAuthSecret ? { keyAuthSecret } : {}),
+                    endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl,
+                    entryIntent: pending.entryIntent, returnTo: destination.pathname,
+                    signInProviderId: pending.provider,
+                    ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
+                    ...(keyAuthSecret ? { keyAuthSecret } : {}),
                 }, { expectedCredentialToken: body.token.trim() });
                 if (!recorded) return failed('invalid-pending', false, undefined, true);
             } finally {
@@ -747,7 +841,7 @@ export const accountDirectoryAuthClient = {
         const accountEntryReturnTo = normalizeInternalReturnPath(input.accountEntryReturnTo);
         if (input.accountEntryReturnTo !== undefined && !accountEntryReturnTo) throw new Error('Invalid Account entry return destination');
         if (!intent || !returnTo) throw new Error('Account Service OAuth requires a recorded intent and invoking surface');
-        const endpointUrl = normalizeAccountDirectoryEndpoint(input.endpointUrl);
+        const endpointUrl = resolveAccountServiceContactEndpoint(input.endpointUrl);
         const endpointServerIdentityId = input.endpointServerIdentityId.trim();
         const canonicalServerUrl = normalizeAccountDirectoryEndpoint(input.canonicalServerUrl);
         if (!endpointUrl || !endpointServerIdentityId || !canonicalServerUrl) {
@@ -806,6 +900,8 @@ export const accountDirectoryAuthClient = {
             entryIntent: intent,
             provider: providerId,
             purpose: start.purpose,
+            ...(input.presentation ? { presentation: input.presentation } : {}),
+            ...(start.desktopAttemptId ? { desktopAttemptId: start.desktopAttemptId } : {}),
             createdAt: Date.now(),
             expiresAt: start.expiresAt,
             mode: input.mode,

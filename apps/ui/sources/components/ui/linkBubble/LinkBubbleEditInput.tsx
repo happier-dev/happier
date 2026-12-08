@@ -39,6 +39,9 @@ export const LinkBubbleEditInput = React.memo(function LinkBubbleEditInput(
                 placeholderTextColor={theme.colors.text.tertiary}
                 autoCapitalize="none"
                 autoCorrect={false}
+                // Opening the editor means typing a link now; Return saves it.
+                autoFocus
+                onSubmitEditing={handleSave}
                 style={[styles.input, { color: theme.colors.text.primary, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.inset }]}
             />
             <View style={styles.buttonRow}>
@@ -60,7 +63,7 @@ export const LinkBubbleEditInput = React.memo(function LinkBubbleEditInput(
                     accessibilityRole="button"
                     accessibilityLabel={t('markdown.linkBubble.save')}
                 >
-                    <Text style={[styles.buttonText, { color: theme.colors.state.active.foreground }]}>
+                    <Text style={[styles.buttonText, { color: theme.colors.state.active.textForeground }]}>
                         {t('markdown.linkBubble.save')}
                     </Text>
                 </Pressable>

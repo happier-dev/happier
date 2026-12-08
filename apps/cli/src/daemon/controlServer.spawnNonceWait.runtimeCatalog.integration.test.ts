@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { createDaemonControlApp } from './controlServer';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const headers = { 'Content-Type': 'application/json', 'x-happier-daemon-token': 'test-token' };
 
@@ -9,7 +11,7 @@ describe('spawn nonce terminal wait', () => {
     let release!: () => void;
     const recovery = new Promise<void>((resolve) => { release = resolve; });
     const resolveRecoveredSpawnNonce = vi.fn(async () => { await recovery; return { type: 'pending' as const }; });
-    const children = [{ startedBy: 'daemon', pid: 124, happySessionId: 'PID-124', spawnOptions: { directory: '/tmp', spawnNonce: 'recovery-race' } }];
+    const children = [{ trackingKey: legacyPidSessionTrackingKey(124), startedBy: 'daemon', pid: 124, happySessionId: 'PID-124', spawnOptions: { directory: '/tmp', spawnNonce: 'recovery-race' } }];
     const app = createDaemonControlApp({
       getChildren: () => children, machineId: 'machine-local', controlToken: 'test-token', spawnSession: vi.fn(),
       resolveRecoveredSpawnNonce, stopSession: async () => ({ status: 'not_found' }), requestShutdown: () => {},
@@ -29,7 +31,7 @@ describe('spawn nonce terminal wait', () => {
 
   it('keeps one concurrent HTTP waiter alive when another reaches its deadline', async () => {
     vi.stubEnv('HAPPIER_DAEMON_SPAWN_NONCE_PENDING_TTL_MS', '25');
-    const children = [{ startedBy: 'daemon', pid: 125, happySessionId: 'PID-125', spawnOptions: { directory: '/tmp', spawnNonce: 'concurrent' } }];
+    const children = [{ trackingKey: legacyPidSessionTrackingKey(125), startedBy: 'daemon', pid: 125, happySessionId: 'PID-125', spawnOptions: { directory: '/tmp', spawnNonce: 'concurrent' } }];
     const app = createDaemonControlApp({
       getChildren: () => children, machineId: 'machine-local', controlToken: 'test-token', spawnSession: vi.fn(),
       stopSession: async () => ({ status: 'not_found' }), requestShutdown: () => {},
@@ -97,9 +99,31 @@ describe('spawn nonce terminal wait', () => {
     } finally { finish(); await app.close(); }
   });
 
+  it('returns the committed Session on a terminal failure and its nonce replay', async () => {
+    const failure = { type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED' as const,
+      errorMessage: 'credential_scope_denied', sessionId: 'committed-session' };
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId: 'machine-local', controlToken: 'test-token', spawnSession: async () => failure,
+      stopSession: async () => ({ status: 'not_found' }), requestShutdown: () => {}, onHappySessionWebhook: () => {},
+    });
+    const spawn = () => app.inject({ method: 'POST', url: '/spawn-session', headers,
+      payload: { directory: '/tmp', spawnNonce: 'committed-failure' } });
+    try {
+      for (const result of [await spawn(), await spawn()]) {
+        expect(result.statusCode).toBe(500);
+        expect(result.json()).toMatchObject({ success: false, errorCode: failure.errorCode, sessionId: failure.sessionId });
+      }
+      const resolution = await app.inject({ method: 'POST', url: '/spawn-session/resolve', headers,
+        payload: { spawnNonce: 'committed-failure' } });
+      expect(normalizeSpawnSessionNonceResolution(resolution.json())).toMatchObject({
+        status: 'error', errorCode: failure.errorCode, sessionId: failure.sessionId,
+      });
+    } finally { await app.close(); }
+  });
+
   it('returns the current pending snapshot only when the caller deadline expires', async () => {
     const app = createDaemonControlApp({
-      getChildren: () => [{ startedBy: 'daemon', pid: 123, spawnOptions: { directory: '/tmp', spawnNonce: 'pending' } }],
+      getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', pid: 123, spawnOptions: { directory: '/tmp', spawnNonce: 'pending' } }],
       machineId: 'machine-local', controlToken: 'test-token', spawnSession: vi.fn(),
       stopSession: async () => ({ status: 'not_found' }), requestShutdown: () => {}, onHappySessionWebhook: () => {},
     });
@@ -113,7 +137,7 @@ describe('spawn nonce terminal wait', () => {
   });
 
   it('rejoins recovered admission after control-server restart and settles on readiness', async () => {
-    const children = [{ startedBy: 'daemon', pid: 124, happySessionId: 'PID-124', spawnOptions: { directory: '/tmp', spawnNonce: 'recovered' } }];
+    const children = [{ trackingKey: legacyPidSessionTrackingKey(124), startedBy: 'daemon', pid: 124, happySessionId: 'PID-124', spawnOptions: { directory: '/tmp', spawnNonce: 'recovered' } }];
     const makeApp = () => createDaemonControlApp({
       getChildren: () => children, machineId: 'machine-local', controlToken: 'test-token', spawnSession: vi.fn(),
       resolveRecoveredSpawnNonce: async () => ({ type: 'pending' }),

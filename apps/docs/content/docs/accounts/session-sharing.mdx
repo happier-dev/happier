@@ -9,43 +9,41 @@ gives them an independent document.
 
 ## Availability
 
-The unified sharing sheet described here is **0.3 development behavior**, not
-stable-release availability. It serves sessions, workflows, roles, Launch
-Profiles, Saved Secrets and Source audiences. Use a current 0.3 client and Home with the
-relevant feature enabled; workflows also require the Home's Workflows feature.
-Session access requires session sharing, and session public links require public
-sharing. Missing server support does not grant access.
-
 The released sharing workflow supports two paths:
 
 - **Direct sharing with a friend** inside Happier
 - **Public links** for read-only access
 
-The current 0.3 development channel also has a collaboration path for **Teams**
-and **Groups**. It is part of the normal session-sharing feature, so it is
-available wherever session sharing is on, and a Home with session sharing turned
-off closes it too. It uses the same access authority as direct sharing. This is development-channel behavior, not a stable-release
-availability claim.
+<Callout type="info">
+  **0.3 development features:** The unified sharing sheet, **Team** and **Group** grants, **Machine sharing**, Home Discussions, responsibility assignment, live presence, and Session-to-Session Follow context require a 0.3 client and Home with the relevant features enabled. Session access for Teams and Groups uses **Session sharing**. Public links use **Public sharing**. Home Discussions also require Sessions and Session sharing.
+</Callout>
 
-Machine sharing is separate, incomplete 0.3 development work and has not shipped.
-A Session share does not grant general access to its computer, and Machine access
-alone does not share somebody else's Sessions or credentials. Removing Machine access
-must not be taken as confirmation that running processes have stopped; that cleanup
-journey is still under development.
+## Share a Machine (0.3 development)
 
-Requester-owned launches on another person's Machine are also under development.
-The current preparation uses the requester's ordinary sign-in, not a
-Session-only credential. The launch disclosure explains that the Machine receives
-Account-wide sign-in material and that its operating-system administrator can
-see material used by the process. Removing access cannot retract a copy already
-made by that administrator. The Session still belongs to the person who starts
-it; the Machine owner does not gain access to its transcript through Machine
-management alone.
+Machine sharing is unreleased 0.3 development behavior. Session access and Machine access use separate grants: sharing a Machine gives a recipient a place to run their own work without granting access to another person's session transcripts or Account credentials.
 
-The development Machine work summary is a separate, content-free view for the
-owner or someone with current Manage access. It shows people and active-work
-counts, not Session links, messages, prompts or terminal output. Unavailable or
-stale information is not evidence that the Machine is idle.
+Open **Machines** and choose the Machine. From its menu, choose **Share…**, or open **Security**, then **Sharing**. In **Who has access**, find the person, Team or Group and set **Can use** or **Can manage**. Read the execution placement shown in the sharing review. Use **Can manage** only for someone you trust to administer the Machine and change its access.
+
+To withdraw a grant, open the recipient's row and review its removal. A person who still has access through another grant, such as a Team they belong to, can keep using the Machine.
+
+### Trust boundaries and access levels
+
+Share a Machine only with people you trust, such as friends or coworkers. Machine sharing is not a sandbox and does not protect against a malicious guest: guests can reach localhost services on that Machine, including the owner's and other guests' development servers. Use a separate sandbox when you need protection from an untrusted person.
+
+- **Can use:** lets the recipient start their own sessions, workflows, and schedules on the Machine using their own Account sign-in and Connected Accounts. They can enable their own Machine-scoped Provider connections, list their models, test saved connections, and check the Provider binding for their own Sessions. Happier refuses requests to use the Machine owner's profile or native login. Neither person can read the other's private Runs through the server.
+- **Can manage:** gives full Machine administration, including using the Machine, managing its access, and viewing the content-free work summary (people and active-work counts, never session links, prompts, or terminal output). **Can manage** includes trusted administration that can defeat host isolation. Only the enrolled Machine owner (custodian) may use custodian terminal recovery.
+
+Removing Machine access refuses the next request, scheduled occurrence, or reconnect. Finite work already admitted can finish unless stopped; open-ended interactive access (such as a live terminal) closes. A clean final exit retires the requester's local credential on that Machine; a temporary network failure does not.
+
+Starting work can send your Account-wide sign-in credential to the shared Machine. Its OS administrator can inspect material delivered there even with separate users. Removing access cannot take back material already copied. Happier shows the first-use notice once per Account and Machine without pausing work, in the app or CLI where you start it, or in the app when an agent starts it. If the work summary is unavailable, recheck before assuming the Machine is idle. See [Automations](/extras/automations) for how scheduled work resumes after sign-in or access changes.
+
+### Guest execution placement
+
+On Linux, when separate users are explicitly enabled on a Machine, each requester gets their own OS user, private home, and checkout. New dedicated managed Machines (cloud, Lima, and Lume) default to separate users; personal and adopted Machines default to off. Enabling Agent isolation alone does not enable separate users.
+
+If separate users are enabled but Linux cannot set up the requester's user, Happier refuses the launch and shows a setup error.
+
+When separate users are off or unavailable (including on macOS and Windows), a guest runs as the shared Agent user (if Agent isolation is on) or as the daemon's OS user (if Agent isolation is off). In fallback mode without isolation, a guest's Agent runs as you and can access your files, Git credentials, and screen (though Happier's Computer controls still require **Can manage**). Shared-user execution also lets peers read credentials delivered to that OS user; keep that in mind before choosing [Direct delivery](/accounts/team-credentials#direct-delivery-on-a-shared-machine). When separate users are on, a **Can manage** person's own terminal also opens as their own OS user.
 
 ## Share reusable work (0.3 development)
 
@@ -68,9 +66,10 @@ owner can assign **Admin**. The roster can be read without permission to edit it
 | Role | **Can use**: use it, with personal overrides in your own Settings | **Can edit**: change it for everyone it is shared with | Edit and manage document grants |
 | Launch Profile | **Can use**: start sessions with it | **Can edit**: change the shared original | Edit and manage document grants |
 | Saved Secret | **Can use**: use the referenced secret in supported launches | No edit level in the audience sheet | No Admin level in the audience sheet |
-| Project Source | **Can use**: read repository metadata | No edit level in the audience sheet | Creator or current Team administration manages the Source separately |
+| Project Source | **Can use**: read repository metadata and selected protected setup | No edit level in the audience sheet | Creator or current Team administration manages the Source separately |
 
-A workflow shared personally can be run on the recipient's machines. Its runs
+A workflow shared personally can be run on the recipient's machines or, in
+unreleased 0.3 development, a Machine they have **Can use** access to. Its runs
 and triggers stay with the person who starts them; sharing the definition does
 not share one of those runs. A Team-shared workflow run is visible to its selected
 Team, subject to current membership and the surviving workflow grant. When the
@@ -92,6 +91,26 @@ its admitted audience, including for E2EE Accounts. Each person opens the
 repository with their own Git credential and separately admitted Machine access.
 Source audience grants only **Can use**; it does not make a viewer a Source editor.
 
+A protected setup publication is separate from those readable Source fields.
+The Source stores its selected document and revision; executable declarations
+stay in protected content. Its admitted audience can read that selected setup
+through the Source, with encryption-key preparation handled when publishing or
+changing the audience. Ordinary context documents and dashboards retain the
+separate document-grant rules below.
+
+Accepting setup makes a private Project copy. Later publication changes, Source
+deletion or lost Source access do not replace or withdraw that accepted copy.
+Review and accept updates explicitly; see [shared setup](/organize/projects-and-worktrees#shared-setup-03-development).
+A setup link identifies the Source and its Home. It grants no access, carries no
+secret values and cannot approve execution. Open it with an Account signed in
+to that Home; Git credentials and Machine access are still separate.
+
+In the development Sources detail, an attached dashboard shows its readable name
+and owner, plus the audience and access levels when its grant roster is
+available. If that optional roster cannot be read, the row keeps the owner and
+your access level where available. An unreadable dashboard stays unavailable;
+Source visibility does not reveal its private title.
+
 Attaching a context document or dashboard stores a reference, not a copy or a
 grant. Sharing that document with a person or Team is a separate, explicit
 Artifact operation. A person can therefore see the Source while an attached
@@ -101,10 +120,29 @@ their last Source grant stops new Source reads without revoking independent
 document access.
 
 Detaching one document leaves other attachments, document contents and grants
-intact. Deleting a Source removes its metadata for its audience but leaves
-checkout files and attached documents alone. Source and document sharing can
+intact. In 0.3 development, deleting a Source hides it from lists and pickers.
+Environments already created from that Source keep deploying with their existing
+permissions. New Environment creation, template instantiations, Publish operations
+and deploys pinned to the deleted Source are refused. Existing deployment history
+keeps its Source identity and name. Checkout files and attached documents stay
+intact, and a new Source may reuse the name or repository. Source and document sharing can
 succeed or fail independently; an attachment is not evidence that an audience
 grant succeeded. See [Artifacts](/organize/artifacts) for document access.
+
+### Dashboard widget names (0.3 development)
+
+Sharing a dashboard also shares the names of its widgets with everyone who can
+open that dashboard. Widgets already on it, and widgets added after sharing,
+carry their names in the shared layout. Renaming a widget there updates the name
+recipients see. Choose names you are comfortable sharing.
+
+The widget's private definition stays private. A recipient can see its name
+while the widget explains that only its maker can see how it is built. Sharing
+the layout grants no access to that definition, its data or your connections.
+Names use the dashboard's existing storage protection: encrypted with its layout
+for E2EE Accounts, or stored with the layout for Plain Accounts. Older dashboards
+without a saved widget name can still show **Widget** until an owner shares or
+edits the layout with a current client.
 
 ### Launch Profiles and Saved Secret references
 
@@ -168,6 +206,7 @@ levels.
 ### Can view
 
 Use this when someone should be able to read the session but not contribute new work.
+In 0.3, if you try to send a message with **Can view** access, Happier asks you to request **Can steer** from the session owner.
 
 ### Can steer
 
@@ -184,6 +223,9 @@ Use this when someone should be able to manage sharing for the session, includin
 For direct shares with **Can steer** or **Admin** access, Happier can also optionally allow that recipient to approve permission prompts for the shared session.
 
 This is a separate per-recipient setting, not a separate access level.
+
+In Happier 0.3, collaborators need this delegation to run a turn in a permission mode that bypasses permission prompts.
+If Happier refuses a queued message for its permission mode, choose an allowed mode and send a new message, or ask the session owner to grant permission-approval delegation. The queue can continue with the next message.
 
 Use it when:
 
@@ -225,13 +267,7 @@ with their own owner and grants. A Session can be an optional source anchor;
 its readers do not automatically become Discussion readers. Invited people
 receive direct resource grants, and Team/Group grants expand the audience
 explicitly. View reads, edit posts, and owner/admin manages the Discussion.
-Archived Discussions remain readable. In current 0.3 development source
-the Conversations feature is on by default, with
-`HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED=0` as the operator opt-out
-([feature flags](/extras/feature-flags)). It still resolves false whenever
-Session collaboration is absent, disabled or malformed, and a declared client
-capability alone does not enable it. The feature has not shipped in a public
-release, and package/live validation of the refactor is still pending.
+Archived Discussions remain readable. In 0.3 development builds, the Conversations feature is on by default, with `HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED=0` as the operator opt-out ([feature flags](/extras/feature-flags)), and requires Session collaboration to be enabled.
 
 A mention grants no access. Removing the final applicable Discussion grant
 removes reachability; removing a Session grant does not remove an independent
@@ -241,12 +277,11 @@ Deleting or archiving an anchored Session preserves the Discussion.
 Unread position is private to each admitted reader with an established cursor;
 fetching a page does not mark it read.
 
-In r0.3f development, a Discussion can override your Account's autonomous check-in
+In 0.3 development builds, a Discussion can override your Account's autonomous check-in
 interval. A turn count sets its interval, **Don't pause this Discussion** means
 never pause, and clearing the override uses your Account choice again. Only the
 Discussion owner or an admin can change it. If the setting cannot be read, the
-agent holds rather than assuming that pausing is disabled. This is development
-source, not a shipped control or a completed live-UI validation.
+agent holds rather than assuming that pausing is disabled.
 
 The Discussion composer's **Send to** data supports selecting several existing
 participants. The selection stays with the private draft until you change it,
@@ -296,11 +331,7 @@ canonical Run activity; the discussion does not copy or become another Agent
 transcript.
 
 The Team policy can propose or require an explicit Team grant for a Session
-created in that Team context. In the current development contract, both
-`team_default` and `team_required` start at **Can steer** without permission-
-approval delegation. A required grant cannot be removed or reduced below **Can
-steer** while that policy still applies. An explicitly stronger Admin grant
-remains stronger and can later return to Can steer.
+created in that Team context. Both default and required Team grants start at **Can steer** without permission-approval delegation. A required grant cannot be removed or reduced below **Can steer** while that policy still applies. An explicitly stronger Admin grant remains stronger and can later return to **Can steer**.
 
 The Session's primary Team can also restrict sharing outside that Team:
 
@@ -352,10 +383,9 @@ viewer is in the Session presence room at that moment.
 
 Viewing and typing do not mark a Session read, change unread state, Follow it,
 add it to My Work or Activity, suppress notifications, or create a badge. Human
-presence is negotiated independently of the session-sharing feature. It is
-visible in the 0.3 development Collaboration host whenever normal Session
-sharing is available, as are Team/Group grants and responsibility. Loaded web/native and clustered access-loss journeys
-are still validation gates, not stable-release availability claims.
+presence is negotiated independently of the session-sharing feature and is
+visible in the 0.3 development Collaboration surface whenever normal Session
+sharing is available, alongside Team/Group grants and responsibility.
 
 ## Public links
 
@@ -372,6 +402,10 @@ The option is off by default and applies live. A public-sharing feature switch
 or the hostname option alone does not supply the limiter. Self-hosters should follow
 the
 [public-link prerequisites](/self-hosting/local-service-previews#stored-content-public-links-in-03-development).
+For a development Home using Tailscale Serve HTTPS, set its actual Serve address
+as `HAPPIER_PUBLIC_SERVER_URL`, configure the fixed-window limiter, and enable
+**Allow public links on this hostname**. The linked self-hosting guide gives an
+example; recipients still need network access to that Home.
 If this Home cannot provide them, creating a link is refused and the link stays
 Off. Ask the Home owner to configure an isolated share domain or allow links on
 this hostname, and to configure public-link rate limiting.
@@ -393,9 +427,7 @@ When you create or regenerate a public link, Happier can configure:
 
 For Session public links, consent-required opens record the viewer's IP address and user agent after acceptance. With consent disabled, access records omit both fields. Recorded IPs follow the Home's [trusted proxy configuration](/self-hosting/env#networking--reverse-proxy), shared with API rate limits.
 
-In current 0.3 development source, Session public links can also use a
-**no-network visual view** (`networkOff`). The choice narrows that public
-viewer's HTML policy without changing the saved Session items. Without it,
+In 0.3 development builds, Session public links can also use a **no-network visual view**. The choice narrows that public viewer's HTML policy without changing the saved Session items. Without it,
 network-enabled visuals can send visible content elsewhere, reveal the viewer's
 IP address and load changing remote code or assets; review that consequence
 before publishing. Public viewers receive no Account credentials or authenticated
@@ -444,11 +476,7 @@ envelope is available; it never falls back to plaintext. Some recipients may be
 temporarily unavailable until their account or device has the required sharing
 keys ready.
 
-The current 0.3 development source also has the bounded Team/Group membership-
-history preparation resource and its client host. It reuses the same canonical
-recipient-envelope owner rather than creating Team or Group keys. This is source
-implementation, not a claim that native, large-corpus, or release validation has
-completed.
+In 0.3 development builds, Team and Group sharing prepares recipient envelopes using the same per-recipient key sealing rather than creating shared Team or Group keys.
 
 On plaintext-storage deployments, sharing still works as a normal product feature. The difference is the storage mode behind the scenes, not the user-facing sharing model.
 
@@ -490,15 +518,11 @@ levels and delivery limits. The source and destination keep
 their ordinary Session identities and access rules; Follow does not create a
 second Session type or grant access. Before each injection, Happier rechecks the
 current Follow edge and the source/destination audience relationship. It
-acknowledges only the exact update accepted by the Agent provider, so omitted
+acknowledges only the exact update accepted by the agent, so omitted
 context remains available for a later turn.
 
-The ordinary Account-backed daemon path is wired in current development source,
-and the restricted temporary-computer Runner installs the same scoped source key
-through the ordinary preparation contract rather than a separate Runner path.
 Following is on by default (`HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED=0` is the
-operator opt-out); end-to-end validation of the temporary-computer leg is a release
-check, separate from the Home feature decision.
+operator opt-out).
 
 For details, see [Session read and unread state](/organize/session-read-state).
 

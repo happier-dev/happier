@@ -1,5 +1,10 @@
+import { managedServiceUnavailable } from './managedServiceUnavailable';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
+import { fetchWithCredentialRedirectRefusal, CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
+import { toPluginHttpRedirectFailure } from '../../fetch/redirect';
 import { isAbsolute } from 'node:path';
+import type { NativeDockerEngineFacts } from '@happier-dev/cli-common/machineSetup';
 
 import type {
     ExecService,
@@ -9,13 +14,16 @@ import type {
 } from '@happier-dev/plugin-sdk/exec';
 import type {
     ManagedServiceHttpHealthResponse,
+    ManagedServiceSnapshot,
     ManagedServiceNativeInstanceV1,
     ManagedServiceNativeLifecycleV1,
     ManagedServiceNativeObservationV1,
+    ManagedServiceNativeLogWatchV1,
 } from '@happier-dev/plugin-sdk/managed-services';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
-import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { PluginDiagnosticData, PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import { type MachineServiceAccountingV1, type ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import { readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import type { ManagedServiceEndpointHostPolicy } from '@happier-dev/protocol';
@@ -34,6 +42,7 @@ import {
     spawnAuthorizedHostExecLaunchForHost,
     type HostAuthorizedPluginExecLaunch,
     type ResolvedPluginExecutable,
+    type HostPreparedPluginExecLaunchAuthorizer,
 } from './exec';
 import {
     readSupervisedPluginProcessIdForHost,
@@ -51,8 +60,7 @@ import {
     type PackagedRuntimeBinaryExecutableRef,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { normalizeLocalServiceScan } from '@/daemon/local/services/inventory/scanner';
-import { scanPlatformLocalServices } from '@/daemon/local/services/inventory/platform/scan';
-import { selectManagedOwnedTreeEndpoint } from './managedOwnedTreeEndpoint';
+import { selectManagedOwnedTreeEndpoint, type ManagedEndpointConfidence } from './managedOwnedTreeEndpoint';
 import {
     reserveLoopbackPort,
     type LoopbackHost,
@@ -61,13 +69,29 @@ import {
 import { readCredentialRedactionValues } from './credentialRedactionValues';
 import { clonePluginPlainData } from '../../plainData';
 import { sanitizeExecDiagnosticText } from '../../exec/errors';
+import { createManagedServiceNativeLogs, MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES,
+    type ManagedServiceNativeLogReadForHost, type ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
 import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/buildCgroupSelfMigratingHappyCliLaunchSpec';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag, type ProcessOwnerRef } from '@/processes/ownerTag';
 import { classifySpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { logger } from '@/ui/logger';
+import type { ProjectServiceLaunchDiagnostics } from '@/workspaces/projectSetup/projectLaunchEnvironment';
 import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
 import type { LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { throwNativeServiceControlFailure, type ManagedServiceNativeControlResult } from './managedServiceNativeControl';
+import type { MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol';
+import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from '@/daemon/local/services/launch/serviceCommand';
+import type { MachineNativeEffectContext, MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
+import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
+import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
+import { captureManagedServiceProcessRecoveryRecord, restoreManagedServiceProcess,
+    type ManagedServiceProcessRecoveryRecord } from './managedProcessRecovery';
+import type { TerminalPtySessionManager, TerminalPtyProjectCustody } from '@/terminal/pty/sessions';
+import type { SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal/workspace';
+import { PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
+
+export type { ManagedServiceProcessRecoveryRecord } from './managedProcessRecovery';
 
 export type ManagedServiceProcessCredential =
     | Readonly<{
@@ -117,14 +141,86 @@ type ManagedServiceProcessLaunch =
     | Readonly<{ launch: PluginExecSpawnRequest; authorizeLaunch?: never }>
     | Readonly<{ launch?: never; authorizeLaunch: ProjectManagedServiceLaunchAuthorizer }>;
 
+/** Host-private admitted Docker evidence; reading it never performs native IO. */
+export type ProjectNativeContainerObservation = Readonly<{
+    id: string;
+    composeProject: string;
+    service: string;
+    containerName?: string;
+    networkNames?: readonly string[];
+    nativeImageId?: string;
+    /** Portable CONFIG identity proved by the activation image owner for this exact container. */
+    imageConfigDigest?: string;
+    /** Complete container Config/HostConfig comparison over private activation evidence. */
+    configurationMatches?: boolean;
+    pid?: number;
+    restartCount?: number;
+    restartPolicy?: Readonly<{ name: string; maximumRetryCount?: number }>;
+}>;
+
+/** Host-only borrowed transport from the admitted native generation. */
+export type ProjectNativeDockerPort = Readonly<{
+    engineId: string;
+    engineKind?: NativeDockerEngineFacts['kind'];
+    engineRootless?: NativeDockerEngineFacts['rootless'];
+    /** Removes an exact container ID owned by the caller after the native loan ends. */
+    removeOwnedContainer?(id: string): Promise<Readonly<{ exitCode: number }>>;
+    openStream?(args: readonly string[], signal?: AbortSignal): Promise<Readonly<{
+        stream: import('node:stream').Duplex; close(): Promise<void>;
+    }>>;
+    run(args: readonly string[], signal?: AbortSignal, inputBytes?: Uint8Array,
+        options?: Readonly<{ allowTruncatedStdout?: true }>): Promise<Readonly<{
+            exitCode: number; stdout: string; stderr?: string; stdoutTruncated?: boolean;
+        }>>;
+}>;
+
+/** Same-capture effective structural facts, never raw interpolated config or environment. */
+export type ProjectNativeRuntimeFacts = MachineServiceNativeRuntimeFactsV1;
+
+/** Invocation-owned redacted output sink for host-native effects. */
+export type ProjectNativeStageOutput = Readonly<{
+    appendRedacted(stream: 'stdout' | 'stderr', chunk: Uint8Array): void;
+    assertWritten(): void;
+}>;
+
 /** Builtin codecs use the same native custody owner without impersonating a plugin. */
+export type ProjectNativeAccountingResult =
+    | Readonly<{ kind: 'sample'; samples: ReadonlyArray<Extract<MachineServiceAccountingV1, { kind: 'sample' }>['samples'][number]> }>
+    | Readonly<{ kind: 'unavailable'; reason: 'unavailable' }>;
+
 export type ProjectBuiltinNativeLifecycle = Readonly<{
     inspect(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;
+    admitServiceCommand?(command: ServiceCommandV1, options: Readonly<{ context: MachineNativeEffectContext;
+        keys: readonly MachineNativeEffectKey[]; signal?: AbortSignal; environmentOverrides?: Readonly<Record<string, string>>;
+        sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>): Promise<AdmittedServiceExecContextV1>;
+    /** Read-only native launch codec; the host retains its lease until shell-session settlement. */
+    shell?(options?: Readonly<{ signal?: AbortSignal }>): Promise<HostAuthorizedPluginExecLaunch>;
+    start?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;
+    restart?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;
     stop(options?: Readonly<{ signal?: AbortSignal }>): ReturnType<ManagedServiceNativeLifecycleV1['stop']>;
-    logs?(options: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['logs']>>[1]): Promise<string>;
+    /** Host-only exact admitted generation removal; never a public service control. */
+    remove?(options?: Readonly<{ signal?: AbortSignal; stageOutput?: ProjectNativeStageOutput }>): Promise<
+        Exclude<Awaited<ReturnType<ManagedServiceNativeLifecycleV1['stop']>>, PluginProjectNativeFailureV1>>;
+    /** Read-only removal witness; an exited retained container is still present. */
+    inspectRemoval?(options?: Readonly<{ signal?: AbortSignal }>): Promise<'present' | 'absent' | 'unknown'>;
+    logs?(options: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1): Promise<ManagedServiceNativeLogResultV1 | import('@happier-dev/plugin-sdk').Disposable>;
+    /** Borrow the original generation's sanitizer without transferring its custody. */
+    readLogRedactionLease?(containerIds: readonly string[]): ProviderRedactionLease | undefined;
     prepareStart?(options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
     /** Builtin native codecs retain uncertainty once their starter can create resources. */
     markStarted?(): void;
+    /** Shared native push replaces this capture's watchdog for its whole lifetime. */
+    observe?(listener: (observation: ManagedServiceNativeObservationV1) => void,
+        options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ dispose(): Promise<void> }>>;
+    nativeContainers?(): readonly ProjectNativeContainerObservation[] | null;
+    refreshNativeContainers?(options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly ProjectNativeContainerObservation[] | null>;
+    nativeDocker?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectNativeDockerPort>;
+    /** Exact aliases from this already-admitted native capture; never performs native IO. */
+    nativeInstances?(): readonly ManagedServiceNativeInstanceV1[] | undefined;
+    runtimeFacts?(): ProjectNativeRuntimeFacts;
+    /** One requested native batch; these metrics are not host process totals. */
+    readAccounting?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectNativeAccountingResult>;
+    captureAccounting?(): import('@/daemon/local/services/launch/nativeComposeLifecycle').NativeComposeAccountingCapture | null;
     redactedValues?: readonly string[];
 }>;
 
@@ -142,6 +238,8 @@ export type ManagedServiceProcessSpec = Readonly<{
             kind: 'managedSpawn';
             /** Lifetime/readiness is endpoint-free; endpointDetection may still observe an optional address. */
             endpointNone?: true;
+            /** Request failures and process exit report liveness after readiness. */
+            observeRequestOutages?: true;
             host?: string;
             port?: number;
             baseUrl?: string;
@@ -156,6 +254,8 @@ export type ManagedServiceProcessSpec = Readonly<{
             credential?: ManagedServiceProcessCredential;
         }>;
         durableLog?: { enabled: boolean; keepCount: number };
+        interactiveTerminal?: Readonly<{ sessions: Pick<TerminalPtySessionManager, 'spawnManagedService'>;
+            custody: TerminalPtyProjectCustody; terminalKey: string }>;
     }> & ManagedServiceProcessLaunch
     | Readonly<{
         mode: Readonly<{
@@ -163,14 +263,23 @@ export type ManagedServiceProcessSpec = Readonly<{
             instance: ManagedServiceNativeInstanceV1;
             lifecycle: ManagedServiceNativeLifecycleV1;
             builtinLifecycle?: never;
+            observationOnly?: never;
         } | {
             kind: 'native';
             instance?: never;
             lifecycle?: never;
             builtinLifecycle: ProjectBuiltinNativeLifecycle;
+            /** An admitted deployment already owns activation; this handle observes it. */
+            observationOnly?: true;
+            releaseObservation?: () => Promise<void>;
         }>;
         durableLog?: never;
-    }> & ManagedServiceProcessLaunch
+        interactiveTerminal?: never;
+    }> & (ManagedServiceProcessLaunch | Readonly<{
+        mode: Readonly<{ kind: 'native'; builtinLifecycle: ProjectBuiltinNativeLifecycle; observationOnly: true; releaseObservation: () => Promise<void> }>;
+        launch?: never;
+        authorizeLaunch?: never;
+    }>)
     | Readonly<{
         mode: Readonly<{
             kind: 'externalAttach';
@@ -180,6 +289,7 @@ export type ManagedServiceProcessSpec = Readonly<{
         launch?: never;
         authorizeLaunch?: never;
         durableLog?: never;
+        interactiveTerminal?: never;
     }>
 );
 
@@ -190,6 +300,10 @@ export type ManagedServiceProcessSnapshot = Readonly<{
     mode: 'managedSpawn' | 'externalAttach' | 'native';
     readiness?: ManagedServiceNativeObservationV1['readiness'];
     nativePhase?: ManagedServiceNativeObservationV1['phase'];
+    nativeDisplayName?: ManagedServiceNativeObservationV1['displayName'];
+    nativeComposeServices?: ManagedServiceNativeObservationV1['composeServices'];
+    /** Admitted native desired stop, retained until a start or restart changes it. */
+    expectedDown?: 'stop';
     baseUrl: string | null;
     port: number | null;
     pid: number | null;
@@ -205,14 +319,23 @@ export type ManagedServiceDiagnosticRetention = Readonly<{
 }>;
 
 export type ManagedServiceProcessStopResult = Readonly<{
-    status: 'stopped' | 'detached' | 'unsupported' | 'termination_incomplete';
+    status: 'stopped' | 'detached' | 'accepted' | 'unsupported' | 'termination_incomplete';
 }>;
 
 export interface ManagedServiceProcessHandle {
     snapshot(): ManagedServiceProcessSnapshot;
+    readonly terminalView?: SessionTerminalViewTargetV1;
+    readonly portSource?: import('@happier-dev/protocol/local/services/launcher/v1').LocalServicePortSourceV1;
+    readonly launchEnvironmentDiagnostics?: ProjectServiceLaunchDiagnostics;
+    readNativeLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
+    watchNativeLogs?(options: Omit<ManagedServiceNativeLogWatchV1, 'kind' | 'maxBytes'>): Promise<Readonly<{ dispose(): Promise<void> }>>;
+    /** Host-private live admission read; absent boundary doubles cannot admit previews. */
+    inspectCurrentOccurrence?(): Promise<ManagedServiceProcessSnapshot>;
     observe?(
         listener: (snapshot: ManagedServiceProcessSnapshot) => void,
     ): Readonly<{ dispose(): void }>;
+    reportRequestOutage?(reason: import('./managedProviderRequestOutage').ManagedProviderRequestOutage): boolean;
+    observeHealth?(listener: (snapshot: ManagedServiceProcessHealthSnapshot) => void): Readonly<{ dispose(): void }>;
     waitUntilHealthy(options?: Readonly<{
         timeoutMs?: number;
         signal?: AbortSignal;
@@ -220,14 +343,28 @@ export interface ManagedServiceProcessHandle {
     stop(options?: Readonly<{
         signal?: AbortSignal;
     }>): Promise<ManagedServiceProcessStopResult>;
+    controlNative?(operation: 'start' | 'stop' | 'restart', options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeControlResult>;
+    /** Publish admitted Stop intent before a host-owned native effect can be observed. */
+    expectNativeStop?(): (() => void) | undefined;
+    /** Captured from this generation's actual native executors, without inspection. */
+    nativeControlCapabilities?: Readonly<Record<'start' | 'stop' | 'restart', boolean>>;
     dispose(): Promise<void>;
 }
 
+export type ManagedServiceProcessHealthSnapshot = Readonly<
+    Pick<ManagedServiceSnapshot, 'state' | 'readiness' | 'nativePhase'>
+    & Pick<ManagedServiceProcessSnapshot, 'expectedDown'>
+>;
+
 export interface ManagedServiceProcessSupervisor {
+    /** Original requester admission precedes credential material and handle reuse. */
+    prepareSpawn?(input: Readonly<{ serverId: string; executable: PluginExecSpawnRequest['executable'];
+        environmentKeys: readonly string[] }>, signal?: AbortSignal): Promise<RunnerManagedServiceSupervisionAuthorization>;
     supervise(
         spec: ManagedServiceProcessSpec,
         options?: Readonly<{
             signal?: AbortSignal;
+            runnerSupervision?: RunnerManagedServiceSupervisionAuthorization;
             /** Internal owner custody for resources acquired before a public handle exists. */
             registerEstablishmentCleanup?(
                 cleanup: () => Promise<void>,
@@ -254,14 +391,16 @@ Readonly<{
     sessionId?: string;
     operationId?: string;
     exec: Pick<ExecService, 'spawn' | 'run'>;
+    nativeLaunch?: NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch'];
+    authorizePreparedLaunch?: HostPreparedPluginExecLaunchAuthorizer;
     /** Host-private shared daemon admission, never accepted from an SDK spec. */
     independentInvocation?: true;
+    executionKind?: 'machine_native';
     resolveManagedExecutable?(
         executable: PluginExecSpawnRequest['executable'],
         isOccurrenceCurrent: () => boolean,
     ): Promise<ResolvedPluginExecutable>;
-}> | Readonly<{
-    kind: 'project';
+}> | (Readonly<{ kind: 'project' }> | Readonly<{ kind: 'machine' }>) & Readonly<{
     projectRoot?: string;
     occurrenceId?: never;
     sourceCustody?: never;
@@ -272,10 +411,15 @@ Readonly<{
     exec?: never;
 }>);
 
+type ProjectManagedServiceLaunch = HostAuthorizedPluginExecLaunch & Readonly<{
+    portSource?: import('@happier-dev/protocol/local/services/launcher/v1').LocalServicePortSourceV1;
+    launchEnvironmentDiagnostics?: ProjectServiceLaunchDiagnostics;
+}>;
+
 export type ProjectManagedServiceLaunchAuthorizer = (input: Readonly<{
     endpoint: Readonly<{ baseUrl: string; port: number }> | null;
     signal: AbortSignal;
-}>) => Promise<HostAuthorizedPluginExecLaunch>;
+}>) => Promise<ProjectManagedServiceLaunch>;
 
 type ManagedServiceProcessSupervision = {
     readonly lifecycle: AbortController;
@@ -317,6 +461,8 @@ type RunnerManagedServiceSupervisionAuthorization =
 export interface ManagedServiceProcessSupervisorHost {
     readonly custodyOwner: 'daemon' | 'sessionRunner';
     bind(scope: ManagedServiceProcessScope): ManagedServiceProcessSupervisor;
+    captureProjectProcess(handle: ManagedServiceProcessHandle): Promise<ManagedServiceProcessRecoveryRecord | null>;
+    restoreProjectProcess(record: ManagedServiceProcessRecoveryRecord): Promise<ManagedServiceProcessHandle>;
 }
 
 type ManagedServiceProcessEndpoint = Readonly<{
@@ -332,18 +478,10 @@ type ManagedServiceProcessEndpoint = Readonly<{
 }>;
 
 const MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES = 64 * 1024;
-const MAX_MANAGED_SERVICE_DIAGNOSTICS = 32;
-const MAX_MANAGED_SERVICE_DIAGNOSTIC_BYTES = 8_192;
 const MAX_MANAGED_SERVICE_DIAGNOSTICS_BYTES = 65_536;
 const diagnosticEncoder = new TextEncoder();
 function diagnosticJsonBytes(value: unknown): number {
     return diagnosticEncoder.encode(JSON.stringify(value)).byteLength;
-}
-
-function isBoundedManagedServiceDiagnosticCode(code: string): boolean {
-    return code.length >= 1
-        && code.length <= 128
-        && code.trim() === code;
 }
 
 function fixedRejectedManagedServiceDiagnostic(): PluginDiagnosticData {
@@ -351,24 +489,8 @@ function fixedRejectedManagedServiceDiagnostic(): PluginDiagnosticData {
         code: 'plugin_managed_service_diagnostic_rejected',
         severity: 'warning' as const,
         message:
-            'Managed-service diagnostic exceeded the entry byte limit and was omitted',
+            'Managed-service diagnostic is invalid and was omitted',
     });
-}
-
-function rejectedManagedServiceDiagnostic(
-    rejectedCode: string,
-): PluginDiagnosticData {
-    if (!isBoundedManagedServiceDiagnosticCode(rejectedCode)) {
-        return fixedRejectedManagedServiceDiagnostic();
-    }
-    const replacement = Object.freeze({
-        ...fixedRejectedManagedServiceDiagnostic(),
-        details: Object.freeze({ rejectedCode }),
-    });
-    return diagnosticJsonBytes(replacement)
-        <= MAX_MANAGED_SERVICE_DIAGNOSTIC_BYTES
-        ? replacement
-        : fixedRejectedManagedServiceDiagnostic();
 }
 
 function readPlainDataStringProperty(
@@ -398,11 +520,6 @@ function canonicalizeManagedServiceDiagnostic(
         if (
             !parsed.success
             || inputCode !== parsed.data.code
-            || !isBoundedManagedServiceDiagnosticCode(parsed.data.code)
-            || (
-                parsed.data.message !== undefined
-                && parsed.data.message.length > 2_048
-            )
         ) return null;
         return clonePluginPlainData(parsed.data, {
             path: 'Managed-service diagnostic',
@@ -420,21 +537,14 @@ export function retainManagedServiceDiagnostic(
     const canonicalDiagnostic = canonicalizeManagedServiceDiagnostic(
         diagnostic,
     );
-    const rejectedForEntryBytes = canonicalDiagnostic !== null
-        && diagnosticJsonBytes(canonicalDiagnostic)
-            > MAX_MANAGED_SERVICE_DIAGNOSTIC_BYTES;
-    const rejected = canonicalDiagnostic === null || rejectedForEntryBytes;
     const admitted = canonicalDiagnostic === null
         ? fixedRejectedManagedServiceDiagnostic()
-        : rejectedForEntryBytes
-            ? rejectedManagedServiceDiagnostic(canonicalDiagnostic.code)
-            : canonicalDiagnostic;
+        : canonicalDiagnostic;
     const diagnostics = [...current.diagnostics, admitted];
     let diagnosticsTruncated = current.diagnosticsTruncated
-        || rejected;
+        || canonicalDiagnostic === null;
     while (
-        diagnostics.length > MAX_MANAGED_SERVICE_DIAGNOSTICS
-        || diagnosticJsonBytes(diagnostics)
+        diagnosticJsonBytes(diagnostics)
             > MAX_MANAGED_SERVICE_DIAGNOSTICS_BYTES
     ) {
         diagnostics.shift();
@@ -678,13 +788,9 @@ function canonicalSpecFacts(spec: ManagedServiceProcessSpec): unknown {
         !Number.isSafeInteger(spec.watchdog.intervalMs)
         || spec.watchdog.intervalMs
             < MANAGED_SERVICE_NUMERIC_CONTRACT.healthIntervalMs.minimum
-        || spec.watchdog.intervalMs
-            > MANAGED_SERVICE_NUMERIC_CONTRACT.healthIntervalMs.maximum
         || !Number.isSafeInteger(spec.watchdog.missedIntervals)
         || spec.watchdog.missedIntervals
             < MANAGED_SERVICE_NUMERIC_CONTRACT.consecutiveFailures.minimum
-        || spec.watchdog.missedIntervals
-            > MANAGED_SERVICE_NUMERIC_CONTRACT.consecutiveFailures.maximum
     )) {
         return fail(
             'plugin_managed_server_watchdog_invalid',
@@ -695,12 +801,10 @@ function canonicalSpecFacts(spec: ManagedServiceProcessSpec): unknown {
         !Number.isSafeInteger(spec.healthCheck.timeoutMs)
         || spec.healthCheck.timeoutMs
             < MANAGED_SERVICE_NUMERIC_CONTRACT.healthTimeoutMs.minimum
-        || spec.healthCheck.timeoutMs
-            > MANAGED_SERVICE_NUMERIC_CONTRACT.healthTimeoutMs.maximum
     )) {
         return fail(
             'plugin_managed_server_health_timeout_invalid',
-            'Managed server health timeout must be between 1 and 60000 milliseconds',
+            'Managed server health timeout must be a positive safe integer',
         );
     }
     if (spec.healthCheck?.kind === 'http' && spec.healthCheck.alternatives) {
@@ -724,12 +828,10 @@ function canonicalSpecFacts(spec: ManagedServiceProcessSpec): unknown {
         !Number.isSafeInteger(spec.durableLog.keepCount)
         || spec.durableLog.keepCount
             < MANAGED_SERVICE_NUMERIC_CONTRACT.durableLogKeepCount.minimum
-        || spec.durableLog.keepCount
-            > MANAGED_SERVICE_NUMERIC_CONTRACT.durableLogKeepCount.maximum
     )) {
         return fail(
             'plugin_managed_server_timeout_invalid',
-            'Managed server durable-log keep count must be between 1 and 50',
+            'Managed server durable-log keep count must be a positive safe integer',
         );
     }
     if (spec.mode.kind === 'externalAttach') {
@@ -747,7 +849,7 @@ function canonicalSpecFacts(spec: ManagedServiceProcessSpec): unknown {
     }
     if (spec.mode.endpointNone) {
         if (spec.healthCheck?.kind === 'http') {
-            return fail('plugin_managed_service_unavailable', 'URL-less service has no HTTP health capability');
+            throw managedServiceUnavailable('http_health_requires_endpoint', 'URL-less service has no HTTP health capability', { serviceId: spec.id });
         }
         return spec;
     }
@@ -952,6 +1054,10 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
     // The establish scope shadows `process` with the supervised handle, so the host platform is
     // captured once here where the global is still visible.
     const hostPlatform: NodeJS.Platform = params.platform ?? process.platform;
+    const projectRecovery = new WeakMap<ManagedServiceProcessHandle, Readonly<{
+        process: ProcessBirthWitness;
+        windowsJobName?: string;
+    }>>();
     function resolveInitialEndpoint(spec: ManagedServiceProcessSpec): ManagedServiceProcessEndpoint | null {
         if (spec.mode.kind === 'externalAttach') {
             return parseManagedServiceEndpointUrl(spec.mode.baseUrl, 'userDeclaredAttach');
@@ -992,14 +1098,8 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
         return Object.freeze({
             ...spec.launch,
-            maxStdoutBytes: Math.min(
-                spec.launch.maxStdoutBytes ?? MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES,
-                MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES,
-            ),
-            maxStderrBytes: Math.min(
-                spec.launch.maxStderrBytes ?? MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES,
-                MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES,
-            ),
+            maxStdoutBytes: spec.launch.maxStdoutBytes ?? MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES,
+            maxStderrBytes: spec.launch.maxStderrBytes ?? MAX_BUFFERED_MANAGED_SERVER_OUTPUT_BYTES,
             ...(args.length > 0 ? { args: Object.freeze(args) } : {}),
             ...(Object.keys(env).length > 0 ? { env: Object.freeze(env) } : {}),
         });
@@ -1013,8 +1113,11 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             cleanup: () => Promise<void>,
             observation: ManagedServiceEstablishmentCustodyObservation,
         ) => Readonly<{ release(): void }>,
+        preparedRunnerSupervision?: RunnerManagedServiceSupervisionAuthorization,
     ): Promise<ManagedServiceProcessHandle> {
+        const serviceIdentity = { serviceId: spec.id, pluginId: scope.pluginId };
         let endpoint = resolveInitialEndpoint(spec);
+        let endpointOwnerPid: number | null = null;
         if (spec.healthCheck?.kind === 'http' && endpoint) {
             validateHealthCheckTargets(spec.healthCheck, endpoint);
         }
@@ -1029,10 +1132,16 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         const processOwnerTag = formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: processOwner });
 
         let process: PluginProcessHandle | null = null;
+        let serviceTerminal: Awaited<ReturnType<TerminalPtySessionManager['spawnManagedService']>> | undefined;
+        let terminalView: SessionTerminalViewTargetV1 | undefined;
+        let portSource: import('@happier-dev/protocol/local/services/launcher/v1').LocalServicePortSourceV1 | undefined;
+        let launchEnvironmentDiagnostics: ProjectManagedServiceLaunch['launchEnvironmentDiagnostics'];
         let retainedLaunchRelease: HostAuthorizedPluginExecLaunch['release'] | null = null;
         let launchRedactedValues: readonly string[] = Object.values(spec.launch?.env ?? {})
             .flatMap(value => readCredentialRedactionValues({ rawCredential: value }));
-        const retainLaunchDiagnostics = (launch: HostAuthorizedPluginExecLaunch): void => {
+        const retainLaunchDiagnostics = (launch: ProjectManagedServiceLaunch): void => {
+            portSource = launch.portSource;
+            launchEnvironmentDiagnostics = launch.launchEnvironmentDiagnostics;
             // Project secrets may use arbitrary environment names. Treat values
             // as private rather than inferring secrecy from a variable's name.
             launchRedactedValues = Object.values(launch.env)
@@ -1043,6 +1152,8 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         };
         let portReservation: LoopbackPortReservation | null = null;
         let processStartIdentity: string | null = null;
+        let projectBirthWitness: ProcessBirthWitness | null = null;
+        let projectWindowsJobName: string | undefined;
         let supervisionLaunch: ResolvedPluginExecutable | null = null;
         let endpointProjectionToken: string | null = null;
         let endpointProjectionPublication: Promise<void> | null = null;
@@ -1060,12 +1171,16 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         let processDisposed = false;
         let logClosed = false;
         const lifecycleProbeController = new AbortController();
+        const observesRequestOutages = spec.mode.kind === 'managedSpawn' && spec.mode.observeRequestOutages === true;
         let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+        let nativeObservationSubscription: Readonly<{ dispose(): Promise<void> }> | null = null;
+        let nativeObservationDelivery = Promise.resolve();
         let watchdogInFlight = false;
         let consecutiveHealthMisses = 0;
         const snapshotListeners = new Set<
             (snapshot: ManagedServiceProcessSnapshot) => void
         >();
+        const healthListeners = new Set<(snapshot: ManagedServiceProcessHealthSnapshot) => void>();
         let snapshot = freezeSnapshot({
             id: spec.id,
             instanceId,
@@ -1079,6 +1194,12 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             diagnostics: Object.freeze([]),
             diagnosticsTruncated: false,
         });
+        const projectHealth = (value: ManagedServiceProcessSnapshot): ManagedServiceProcessHealthSnapshot => Object.freeze({
+            state: value.state, ...(value.readiness ? { readiness: value.readiness } : {}),
+            ...(value.nativePhase ? { nativePhase: value.nativePhase } : {}),
+            ...(value.expectedDown ? { expectedDown: value.expectedDown } : {}),
+        });
+        let healthSnapshot = projectHealth(snapshot);
         function retainObserverFailure(): void {
             const retained = retainManagedServiceDiagnostic(snapshot, {
                 code: 'plugin_managed_service_observer_failed',
@@ -1110,9 +1231,28 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         const setSnapshot = (
             next: ManagedServiceProcessSnapshot,
         ): void => {
+            const healthChanged = snapshot.state !== next.state || snapshot.readiness !== next.readiness
+                || snapshot.nativePhase !== next.nativePhase || snapshot.expectedDown !== next.expectedDown;
             snapshot = freezeSnapshot(next);
+            if (healthChanged) {
+                healthSnapshot = projectHealth(snapshot);
+                for (const listener of healthListeners) {
+                    try { listener(healthSnapshot); }
+                    catch { healthListeners.delete(listener); retainObserverFailure(); }
+                }
+            }
             notifySnapshotListeners(true);
         };
+        function recordHealthyProbe(): void {
+            const next = { ...snapshot, state: 'healthy' as const, lastHealthyAtMs: now() };
+            if (snapshot.state !== next.state) {
+                setSnapshot(next);
+            } else {
+                // Fresh liveness is available to direct readers without waking
+                // semantic observers for an already healthy service.
+                snapshot = freezeSnapshot(next);
+            }
+        }
         const isStopped = (): boolean => snapshot.state === 'stopped';
         const isStopping = (): boolean => cleanupPromise !== null;
         const hasProvenManagedProcessTermination = (): boolean => {
@@ -1134,16 +1274,35 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             if (!process || processTerminalObservation) return;
             processTerminalObservation = process.wait().then((result) => {
                 processTerminal = Object.freeze({ kind: 'result', result });
+                if (scope.kind === 'project') {
+                    const observed = result.termination.observed;
+                    const requested = result.termination.requestedBy;
+                    logger.infoFile('[managed-service-lifecycle]', {
+                        phase: 'process_terminal', serviceId: snapshot.instanceId, pid: snapshot.pid,
+                        observed: observed.kind, requestedBy: requested.kind,
+                        ...(observed.kind === 'exit' ? { exitCode: observed.exitCode } : {}),
+                        ...(observed.kind === 'signal' ? { signal: observed.signal } : {}),
+                        ...(requested.kind === 'dispose' && requested.reason ? { reason: requested.reason } : {}),
+                    });
+                }
                 if (spec.mode.kind === 'native' || isStopping() || isStopped() || !isGenerationUsable()) {
                     return;
                 }
                 lifecycleProbeController.abort();
                 stopWatchdog();
+                if (spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal) {
+                    // An interactive exit settles this occurrence. Only an explicit
+                    // declaration Start may create its replacement.
+                    void cleanup().catch(() => setUnhealthy('plugin_managed_server_termination_incomplete'));
+                    return;
+                }
+                if (observesRequestOutages && snapshot.state === 'unhealthy') return;
                 const observed = result.termination.observed;
+                const message = processFailureMessage(result);
                 setUnhealthy('plugin_managed_server_process_exited', {
                     ...(observed.kind === 'failed' ? observed.diagnostic
                         : { details: { spawnFailure: classifySpawnFailure(undefined) } }),
-                    message: processFailureMessage(result),
+                    ...(message ? { message } : {}),
                 });
             }).catch(() => {
                 processTerminal = Object.freeze({ kind: 'failed' });
@@ -1152,28 +1311,29 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
                 lifecycleProbeController.abort();
                 stopWatchdog();
+                if (observesRequestOutages && snapshot.state === 'unhealthy') return;
                 setUnhealthy('plugin_managed_server_process_failed');
             });
             void processTerminalObservation;
         };
-        function processFailureMessage(result: PluginProcessResult): string {
+        function processFailureMessage(result: PluginProcessResult): string | undefined {
             // The process owner already retained bounded stdout/stderr for its terminal
             // result. Project that same output; do not install another stream collector.
             const observed = result.termination.observed;
             return sanitizeExecDiagnosticText([
-                observed.kind === 'failed' ? observed.diagnostic.message
-                    : `Managed service process exited (${processExitCode(result)})`,
+                observed.kind === 'failed' ? observed.diagnostic.message : '',
                 Buffer.from(result.stdout).toString('utf8'),
                 Buffer.from(result.stderr).toString('utf8'),
-            ].filter(Boolean).join('\n'), MAX_MANAGED_SERVICE_DIAGNOSTIC_BYTES, {
+            ].filter(Boolean).join('\n'), MAX_MANAGED_SERVICE_DIAGNOSTICS_BYTES, {
                 redactedValues: [...launchRedactedValues, ...(spec.mode.kind === 'managedSpawn'
                     ? readManagedServiceProcessCredentialRedactionValues(spec.mode.credential) : [])],
-            });
+            }) || undefined;
         }
         function retainProjectEstablishmentFailure(): void {
             if (scope.kind !== 'project' || !process || entry.lifecycle.signal.aborted || !isGenerationUsable()) return;
+            const message = processTerminal?.kind === 'result' ? processFailureMessage(processTerminal.result) : undefined;
             setUnhealthy(spec.mode.kind === 'native' ? 'native_service_start_failed' : 'plugin_managed_server_process_failed', {
-                ...(processTerminal?.kind === 'result' ? { message: processFailureMessage(processTerminal.result) } : {}),
+                ...(message ? { message } : {}),
             });
         }
         const assertProcessRunning = async (): Promise<void> => {
@@ -1195,7 +1355,8 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         };
         async function establishmentFailure(result: PluginProcessResult | undefined, declaredPort?: number): Promise<LocalServiceEstablishmentFailureV1> {
             const observed = result?.termination.observed;
-            const stderr = result ? Buffer.from(result.stderr).toString('utf8') : '';
+            const stderr = result ? Buffer.from(spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal
+                ? result.stdout : result.stderr).toString('utf8') : '';
             // Retained stderr can end in a runtime footer, stack or error metadata.
             // Keep the latest error summary, otherwise the latest substantive line.
             let lastMeaningfulLine: string | undefined;
@@ -1243,6 +1404,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             let sameProject: boolean | undefined;
             if (port !== undefined && (collision || !result)) {
                 try {
+                    const { scanPlatformLocalServices } = await import('@/daemon/local/services/inventory/platform/scan');
                     const scan = await scanPlatformLocalServices();
                     const listeners = scan.listeners.filter(listener => listener.port === port);
                     if (scope.kind === 'project' && scope.projectRoot) {
@@ -1291,7 +1453,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             'Managed server endpoint detection is incomplete',
         );
         async function publishEndpointProjection(): Promise<void> {
-            if (scope.kind === 'project') return;
+            if (scope.kind === 'project' || scope.kind === 'machine') return;
             if (endpointProjectionPublication) {
                 await endpointProjectionPublication;
                 return;
@@ -1369,7 +1531,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
 
         async function releaseEndpointProjection(): Promise<void> {
-            if (scope.kind === 'project') return;
+            if (scope.kind === 'project' || scope.kind === 'machine') return;
             if (endpointProjectionPublication) {
                 await endpointProjectionPublication;
             }
@@ -1481,7 +1643,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             if (healthCheck.kind === 'command') {
                 return await runBoundedHealthProbe(async (probeSignal) => {
                     if (!scope.exec) {
-                        return fail('plugin_managed_service_unavailable', 'Project command-health admission is unavailable');
+                        throw managedServiceUnavailable('project_command_health_authorization_unavailable', 'Project command-health admission is unavailable', { ...serviceIdentity, phase: 'managed_service.health' });
                     }
                     const result = await scope.exec.run({
                         executable: healthCheck.executable,
@@ -1507,19 +1669,25 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     ) {
                         return false;
                     }
-                    const response = await fetchImpl(healthCheckUrl(
-                        healthCheck,
-                        requireEndpoint(),
-                        alternative.target,
-                    ), {
-                        method: 'GET',
-                        headers: {
-                            ...(healthCheck.headers ?? {}),
-                            ...(leasedHeaders?.headers ?? {}),
-                        },
-                        redirect: 'manual',
-                        signal: probeSignal,
-                    });
+                    const headers = { ...(healthCheck.headers ?? {}), ...(leasedHeaders?.headers ?? {}) };
+                    const credentialHeader = spec.mode.kind === 'native' ? undefined : spec.mode.credential?.httpHeader;
+                    const privateHeaderNames = new Set([
+                        ...Object.keys(leasedHeaders?.headers ?? {}),
+                        ...(credentialHeader ? [credentialHeader.name] : []),
+                    ].map(name => name.trim().toLowerCase()));
+                    let response: Response;
+                    try {
+                        response = await fetchWithCredentialRedirectRefusal(healthCheckUrl(
+                            healthCheck, requireEndpoint(), alternative.target,
+                        ), { method: 'GET', headers, signal: probeSignal }, fetchImpl, privateHeaderNames);
+                    } catch (error) {
+                        if (error instanceof CredentialRequestRedirectError) {
+                            stopWatchdog();
+                            setUnhealthy(error.code, { message: error.message, details: { status: error.status } });
+                            await releaseEndpointProjection();
+                        }
+                        throw error;
+                    }
                     try {
                         if (!response.ok) continue;
                         if (!alternative.response) return true;
@@ -1548,9 +1716,11 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             }, signal, probeTimeoutMs);
         }
 
-        async function observeOwnedTreeEndpoint(managedPid: number, signal: AbortSignal): Promise<boolean> {
-            if (spec.mode.kind !== 'managedSpawn' || !spec.mode.endpointDetection) return false;
-            const scan = await waitWithAbort(scanPlatformLocalServices(), signal);
+        async function scanOwnedTreeEndpoint(managedPid: number, signal: AbortSignal,
+            minimumConfidence: ManagedEndpointConfidence, listenerOwnerPids?: readonly number[]) {
+            const { scanPlatformLocalServices } = await import('@/daemon/local/services/inventory/platform/scan');
+            assertNotAborted(signal);
+            const scan = await waitWithAbort(scanPlatformLocalServices(listenerOwnerPids ? { listenerOwnerPids } : {}), signal);
             assertNotAborted(signal);
             await assertProcessRunning();
             assertGenerationUsable();
@@ -1563,13 +1733,34 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 // Keep process-tree ownership/ambiguity checks; never admit a foreign interface.
                 entries: inventorySnapshot.entries.filter(candidate => candidate.state === 'listening'
                     && (candidate.address.kind === 'loopback' || candidate.address.kind === 'wildcard')),
-                managedPid, minimumConfidence: spec.mode.endpointDetection.minimumConfidence,
+                managedPid, minimumConfidence,
             });
-            const host = selected && inventorySnapshot.entries.find(({ id }) => id === selected.id)?.address.family === 'ipv6'
+            const entry = selected ? inventorySnapshot.entries.find(({ id }) => id === selected.id) : undefined;
+            return { selected, family: entry?.address.family, ownerPid: selected?.provenance?.process?.pid ?? null,
+                complete: scan.diagnostics.length === 0 && (scan.socketOwnerReadFailures?.length ?? 0) === 0 };
+        }
+
+        async function observeOwnedTreeEndpoint(managedPid: number, signal: AbortSignal): Promise<boolean> {
+            if (spec.mode.kind !== 'managedSpawn' || !spec.mode.endpointDetection) return false;
+            const { minimumConfidence } = spec.mode.endpointDetection;
+            // A found endpoint is re-confirmed from its owner's own sockets through the same
+            // selector (P03-OVERBUILT-HUNT-5): a Machine-wide process walk every watchdog
+            // interval only (re)discovers. Anything else falls back to that walk.
+            const confirmed = endpoint && endpointOwnerPid !== null
+                ? await scanOwnedTreeEndpoint(managedPid, signal, minimumConfidence, [endpointOwnerPid]) : null;
+            const observed = confirmed?.complete && confirmed.selected?.port === endpoint?.port
+                && confirmed.ownerPid === endpointOwnerPid
+                ? confirmed : await scanOwnedTreeEndpoint(managedPid, signal, minimumConfidence);
+            const { selected } = observed;
+            endpointOwnerPid = observed.ownerPid;
+            const host = selected && observed.family === 'ipv6'
                 ? '::1' as const : '127.0.0.1' as const;
             endpoint = selected ? Object.freeze({ host, port: selected.port,
                 baseUrl: host === '::1' ? `http://[::1]:${selected.port}` : `http://127.0.0.1:${selected.port}`,
                 hostPolicy: 'ownedLoopback' as const }) : null;
+            // A command may ignore its assigned PORT. Only the observed owned
+            // listener can establish that the service uses its isolated slot.
+            if (endpoint && portSource === 'assigned' && endpoint.port !== spec.mode.port) portSource = 'fixed';
             if (snapshot.baseUrl !== (endpoint?.baseUrl ?? null) || snapshot.port !== (endpoint?.port ?? null)) {
                 setSnapshot({ ...snapshot, baseUrl: endpoint?.baseUrl ?? null, port: endpoint?.port ?? null });
             }
@@ -1613,16 +1804,13 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 if (healthy) {
                     consecutiveHealthMisses = 0;
                     if (!isStopped() && !processTerminal && isGenerationUsable()) {
-                        setSnapshot({
-                            ...snapshot,
-                            state: 'healthy',
-                            lastHealthyAtMs: now(),
-                        });
+                        recordHealthyProbe();
                         await publishEndpointProjection();
                     }
                     return;
                 }
-            } catch {
+            } catch (error) {
+                if (error instanceof CredentialRequestRedirectError) return;
                 // A failed probe is one missed interval; the bounded watchdog decides terminal health truth.
             } finally {
                 watchdogInFlight = false;
@@ -1636,6 +1824,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
 
         function startWatchdog(): void {
+            if (nativeObservationSubscription || observesRequestOutages) return;
             if (watchdogTimer || (!spec.healthCheck && spec.mode.kind !== 'native' && !observesOptionalEndpoint)) return;
             const intervalMs = spec.watchdog.intervalMs;
             watchdogTimer = setInterval(() => { void watchdogTick(); }, intervalMs);
@@ -1656,6 +1845,28 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             if (portReservation === reservation) portReservation = null;
         }
 
+        const nativeLogs = createManagedServiceNativeLogs({ signal: entry.lifecycle.signal,
+            maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES,
+            isCurrent: () => isGenerationUsable() && !observationDetached,
+            redactedValues: () => [...launchRedactedValues, ...(spec.mode.kind === 'native' ? spec.mode.builtinLifecycle?.redactedValues ?? [] : [])
+                .flatMap(rawCredential => readCredentialRedactionValues({ rawCredential }))],
+            ...(spec.mode.kind === 'native' && (spec.mode.builtinLifecycle?.logs || !spec.mode.builtinLifecycle && spec.mode.lifecycle.logs) ? {
+                async invoke(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1) {
+                    if (spec.mode.kind !== 'native') return { kind: 'unavailable' as const, reason: 'unsupported' as const };
+                    if (spec.mode.builtinLifecycle) return spec.mode.builtinLifecycle.logs!(request);
+                    if (request.kind === 'watch') return spec.mode.lifecycle.logs!(spec.mode.instance, request);
+                    // The disclosure option is host-private, never a plugin SDK input.
+                    const { allowIncompleteSecretMasking: _allowIncompleteSecretMasking, ...pluginRequest } = request;
+                    return spec.mode.lifecycle.logs!(spec.mode.instance, pluginRequest);
+                },
+            } : spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal ? {
+                async invoke(request: ManagedServiceNativeLogReadForHost | ManagedServiceNativeLogWatchV1) {
+                    return serviceTerminal ? serviceTerminal.logs(request) : { kind: 'unavailable' as const, reason: 'unavailable' as const };
+                },
+            } : {}),
+        });
+        const readNativeLogs = nativeLogs.read;
+
         async function collectNativeFailureOutput(signal?: AbortSignal): Promise<void> {
             if (spec.mode.kind !== 'native' || isStopping() || nativeStopped || !isGenerationUsable()) return;
             const mode = spec.mode;
@@ -1666,12 +1877,11 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             const outputSignal = AbortSignal.any([entry.lifecycle.signal, lifecycleProbeController.signal, ...(signal ? [signal] : [])]);
             if (outputSignal.aborted) return;
             try {
-                const output = await waitWithAbort(logs({ maxBytes: MAX_MANAGED_SERVICE_DIAGNOSTIC_BYTES, signal: outputSignal }), outputSignal);
+                const output = await readNativeLogs({ signal: outputSignal });
                 if (outputSignal.aborted || isStopping() || nativeStopped || !isGenerationUsable()) return;
-                const message = sanitizeExecDiagnosticText(output, MAX_MANAGED_SERVICE_DIAGNOSTIC_BYTES, {
-                    redactedValues: [...launchRedactedValues, ...(mode.builtinLifecycle?.redactedValues ?? [])
-                        .flatMap(rawCredential => readCredentialRedactionValues({ rawCredential }))],
-                });
+                if (output.kind === 'unavailable' && output.reason === 'unsupported') return;
+                if (output.kind !== 'page') throw new Error('native_service_logs_unavailable');
+                const message = output.page.text;
                 if (message && !snapshot.diagnostics.some(item => item.code === 'native_service_output' && item.message === message)) {
                     setSnapshot({ ...snapshot, ...retainManagedServiceDiagnostic(snapshot, {
                         code: 'native_service_output', severity: 'info', message,
@@ -1688,39 +1898,49 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             }
         }
 
-        async function inspectNative(signal?: AbortSignal, explicitFailureOutput = false): Promise<ManagedServiceNativeObservationV1> {
+        function validateNativeObservation(observation: ManagedServiceNativeObservationV1): void {
+            if (!observation
+                || !['running', 'stopped', 'unknown'].includes(observation.phase)
+                || !['ready', 'not_ready', 'not_reported'].includes(observation.readiness)
+                || (observation.endpoint !== null && typeof observation.endpoint !== 'string')
+                || (observation.displayName !== undefined && (typeof observation.displayName !== 'string' || observation.displayName.length === 0))) {
+                throw managedServiceUnavailable('native_observation_invalid', 'Native observation is invalid', serviceIdentity);
+            }
+        }
+
+        function nativeObservationState(observation: ManagedServiceNativeObservationV1): ManagedServiceProcessSnapshot['state'] {
+            return observation.phase === 'stopped'
+                ? hasProvenManagedProcessTermination() ? 'stopped' : 'unhealthy'
+                : observation.phase === 'unknown' ? 'unhealthy'
+                    : observation.readiness === 'ready' ? 'healthy'
+                        : spec.mode.kind === 'native' && spec.mode.observationOnly && observation.readiness === 'not_ready' ? 'unhealthy' : 'running';
+        }
+
+        async function inspectNative(signal?: AbortSignal, explicitFailureOutput = false,
+            pushed?: ManagedServiceNativeObservationV1, clearExpectedDown = false): Promise<ManagedServiceNativeObservationV1> {
             if (spec.mode.kind !== 'native') {
-                return fail('plugin_managed_service_unavailable', 'Native lifecycle is unavailable');
+                throw managedServiceUnavailable('native_lifecycle_unavailable', 'Native lifecycle is unavailable', serviceIdentity);
             }
             assertNotAborted(signal);
             assertGenerationUsable();
             const wasFailed = snapshot.state === 'unhealthy' || snapshot.nativePhase === 'stopped';
             try {
-                const observation = await waitWithAbort(spec.mode.builtinLifecycle
+                const observation = pushed ?? await waitWithAbort(spec.mode.builtinLifecycle
                     ? spec.mode.builtinLifecycle.inspect({ signal })
                     : spec.mode.lifecycle.inspect(spec.mode.instance, { signal }), signal);
                 assertNotAborted(signal);
                 assertGenerationUsable();
-                if (!observation
-                    || !['running', 'stopped', 'unknown'].includes(observation.phase)
-                    || !['ready', 'not_ready', 'not_reported'].includes(observation.readiness)
-                    || (observation.endpoint !== null && typeof observation.endpoint !== 'string')) {
-                    return fail('plugin_managed_service_unavailable', 'Native observation is invalid');
-                }
+                validateNativeObservation(observation);
                 // A delayed read cannot supersede an already authoritative stop witness.
-                if (nativeStopped || isStopped()) {
+                if (nativeStopped || isStopped() && !spec.mode.observationOnly) {
                     return observation;
                 }
                 endpoint = observation.endpoint === null
                     ? null
                     : parseManagedServiceEndpointUrl(observation.endpoint, 'ownedLoopback');
-                const state = observation.phase === 'stopped'
-                    // Native resource death is not settlement of its still-owned starter tree.
-                    ? hasProvenManagedProcessTermination() ? 'stopped' : 'unhealthy'
-                    : observation.phase === 'unknown'
-                        ? 'unhealthy'
-                        : observation.readiness === 'ready' ? 'healthy' : 'running';
-                if (state === 'stopped' && (!wasFailed || explicitFailureOutput)) {
+                // Native resource death is not settlement of a still-owned starter tree.
+                const state = nativeObservationState(observation);
+                if (state === 'stopped' && !spec.mode.observationOnly && (!wasFailed || explicitFailureOutput)) {
                     // Publishing terminal custody lets the managed owner begin cleanup.
                     // Withdraw serving first, then read output before terminal cleanup retires IO.
                     setSnapshot({ ...snapshot, state: 'unhealthy', nativePhase: observation.phase,
@@ -1730,20 +1950,29 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     assertGenerationUsable();
                     if (nativeStopped || isStopped()) return observation;
                 }
-                const next: ManagedServiceProcessSnapshot = {
+                const next = {
                     ...snapshot,
                     state,
                     readiness: observation.readiness,
                     nativePhase: observation.phase,
+                    nativeDisplayName: observation.displayName,
+                    nativeComposeServices: observation.composeServices,
                     baseUrl: endpoint?.baseUrl ?? null,
                     port: endpoint?.port ?? null,
                     ...(observation.phase === 'running' && observation.readiness === 'ready'
                         ? { lastHealthyAtMs: now() }
                         : {}),
-                };
+                } satisfies ManagedServiceProcessSnapshot;
+                // An external start retires the old stop intent at the same
+                // owner that publishes native liveness. Equal running reads
+                // during an admitted Stop must keep its pending intent.
+                if (clearExpectedDown || observation.phase === 'running' && snapshot.nativePhase !== 'running') delete next.expectedDown;
                 if (snapshot.state !== next.state
                     || snapshot.readiness !== next.readiness
                     || snapshot.nativePhase !== next.nativePhase
+                    || snapshot.nativeDisplayName !== next.nativeDisplayName
+                    || JSON.stringify(snapshot.nativeComposeServices) !== JSON.stringify(next.nativeComposeServices)
+                    || snapshot.expectedDown !== next.expectedDown
                     || snapshot.baseUrl !== next.baseUrl
                     || snapshot.port !== next.port) {
                     setSnapshot(next);
@@ -1752,7 +1981,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     // semantic lifecycle subscribers on every watchdog sample.
                     snapshot = freezeSnapshot(next);
                 }
-                if (state !== 'stopped' && (!wasFailed || explicitFailureOutput) && (state === 'unhealthy' || observation.phase === 'stopped'
+                if ((!spec.mode.builtinLifecycle?.observe || observation.phase !== 'unknown') && state !== 'stopped' && (!wasFailed || explicitFailureOutput) && (state === 'unhealthy' || observation.phase === 'stopped'
                     || explicitFailureOutput && observation.readiness === 'not_ready')) {
                     await collectNativeFailureOutput(signal);
                 }
@@ -1779,22 +2008,37 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
 
         let nativeStopped = false;
+        let observationDetached = false;
 
         async function cleanup(): Promise<void> {
             if (!cleanupPromise) {
+                if (spec.mode.kind === 'native' && spec.mode.observationOnly) observationDetached = true;
                 lifecycleProbeController.abort();
                 stopWatchdog();
                 const attempt = (async () => {
                     const failures: ManagedServiceCleanupFailure[] = [];
-                    if (spec.mode.kind === 'native' && !nativeStopped) {
+                    await nativeLogs.dispose();
+                    if (nativeObservationSubscription) {
+                        await nativeObservationSubscription.dispose();
+                        nativeObservationSubscription = null;
+                    }
+                    if (spec.mode.kind === 'native' && !spec.mode.observationOnly && !nativeStopped) {
                         if (snapshot.state === 'stopped') {
                             nativeStopped = true;
                         } else {
                             const result = spec.mode.builtinLifecycle
                                 ? await spec.mode.builtinLifecycle.stop()
                                 : await spec.mode.lifecycle.stop(spec.mode.instance);
+                            if ('kind' in result) throwNativeServiceControlFailure(result);
+                            if (result.status === 'unsupported') {
+                                throw new PluginError({
+                                    code: 'plugin_managed_service_unavailable',
+                                    message: 'Native service stop is unsupported',
+                                    details: { reason: 'stop_unsupported' },
+                                });
+                            }
                             nativeStopped = result.status === 'stopped';
-                            if (!nativeStopped && result.status !== 'unsupported') {
+                            if (!nativeStopped) {
                                 try {
                                     nativeStopped = (await inspectNative()).phase === 'stopped';
                                 } catch {
@@ -1803,9 +2047,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                             }
                             if (!nativeStopped) {
                                 return fail(
-                                    result.status === 'unsupported'
-                                        ? 'plugin_managed_service_unavailable'
-                                        : 'plugin_managed_server_termination_incomplete',
+                                    'plugin_managed_server_termination_incomplete',
                                     'Native service stop is unconfirmed',
                                 );
                             }
@@ -1910,8 +2152,12 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     const release = retainedLaunchRelease;
                     await release?.();
                     retainedLaunchRelease = null;
-                    if (processDisposed && !isStopped()) {
+                    if (processDisposed && !isStopped() && !(spec.mode.kind === 'native' && spec.mode.observationOnly)) {
                         setSnapshot({ ...snapshot, state: 'stopped' });
+                    }
+                    if (observationDetached) {
+                        healthListeners.clear();
+                        snapshotListeners.clear();
                     }
                 })();
                 cleanupPromise = attempt;
@@ -1919,7 +2165,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     await attempt;
                 } finally {
                     if (cleanupPromise === attempt) cleanupPromise = null;
-                    if (spec.mode.kind === 'native' && !nativeStopped && !isStopped() && isGenerationUsable()) {
+                    if (spec.mode.kind === 'native' && !observationDetached && !nativeStopped && !isStopped() && isGenerationUsable()) {
                         startWatchdog();
                     }
                 }
@@ -1933,10 +2179,14 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         > => {
         if (spec.mode.kind === 'native') {
             if (custodyOwner !== 'daemon') {
-                return fail('plugin_managed_service_unavailable', 'Native lifetime requires daemon custody');
+                throw managedServiceUnavailable('native_daemon_custody_required', 'Native lifetime requires daemon custody', serviceIdentity);
             }
             assertGenerationUsable();
-            if (scope.kind === 'project' && spec.authorizeLaunch) {
+            if (spec.mode.observationOnly) {
+                // Plan 41 activated this exact generation once. Observation can never
+                // acquire a starter or recreate an absent/stopped deployment.
+                if (!spec.mode.builtinLifecycle) throw managedServiceUnavailable('deployment_native_observation_unavailable', 'Deployment native observation is unavailable', serviceIdentity);
+            } else if (scope.kind === 'project' && spec.authorizeLaunch) {
                 const launch = await spec.authorizeLaunch({ endpoint: null, signal: entry.lifecycle.signal });
                 retainLaunchDiagnostics(launch);
                 try {
@@ -1972,7 +2222,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 try { process = await scope.exec.spawn(spec.launch, { signal: entry.lifecycle.signal }); }
                 finally { ownerInstall.dispose(); }
             } else {
-                return fail('plugin_managed_service_unavailable', 'Native launch admission is unavailable');
+                throw managedServiceUnavailable('native_launch_authorization_unavailable', 'Native launch admission is unavailable', serviceIdentity);
             }
             observeSpawnedProcessTerminal();
             await rejectUnstartedProjectProcess('native_service_start_failed');
@@ -1996,11 +2246,21 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 processContainmentTerminated = true;
                 await processTerminalObservation;
             }
-            await inspectNative(entry.lifecycle.signal);
+            if (spec.mode.builtinLifecycle?.observe) {
+                nativeObservationSubscription = await spec.mode.builtinLifecycle.observe(observation => {
+                    // Preserve event order (including die/restart before a later
+                    // running reconcile) and new-failure diagnostic deduplication.
+                    nativeObservationDelivery = nativeObservationDelivery.then(async () => {
+                        if (lifecycleProbeController.signal.aborted || !isGenerationUsable()) return;
+                        await inspectNative(entry.lifecycle.signal, false, observation);
+                    }).catch(() => {});
+                }, { signal: lifecycleProbeController.signal });
+                await nativeObservationDelivery;
+            } else await inspectNative(entry.lifecycle.signal);
             startWatchdog();
         } else if (spec.mode.kind === 'managedSpawn') {
             let managedProcessCustody: ProcessCustodySpawnSpec | null = null;
-            if (hostPlatform === 'win32') {
+            if (hostPlatform === 'win32' && !spec.interactiveTerminal) {
                 // Windows managed spawn is real job custody — but it is
                 // fail-closed about its helper: without the staged custody
                 // runtime the host cannot prove containment, so it refuses
@@ -2085,6 +2345,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     ) {
                         throw new PluginError({ code: 'plugin_managed_server_port_unavailable',
                             message: 'The selected managed server port is unavailable',
+                            failureCause: projectActionFailureCauseV1(error, 'managed_service.port'),
                             ...(collision && preferredPort !== undefined ? { details: {
                                 establishmentFailure: await establishmentFailure(undefined, preferredPort),
                             } } : {}) });
@@ -2124,15 +2385,15 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     validateHealthCheckTargets(spec.healthCheck, endpoint);
                 }
             }
-            const request = scope.kind === 'project' ? null : launchRequest(spec, endpoint);
+            const request = scope.kind === 'project' || scope.kind === 'machine' ? null : launchRequest(spec, endpoint);
             if (custodyOwner === 'sessionRunner') {
-                if (scope.kind === 'project' || !request || !scope.sessionId || !params.authorizeRunnerSupervision) {
+                if (scope.kind === 'project' || scope.kind === 'machine' || !request || !scope.sessionId || !params.authorizeRunnerSupervision) {
                     return fail(
                         'plugin_managed_server_authorization_unavailable',
                         'Runner-owned managed server launch authorization is unavailable',
                     );
                 }
-                const authorization = await params.authorizeRunnerSupervision({
+                const authorization = preparedRunnerSupervision ?? await params.authorizeRunnerSupervision({
                     mode: 'managedSpawn',
                     sessionId: scope.sessionId,
                     pluginId: scope.pluginId,
@@ -2192,9 +2453,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             const spawnAuthorized = async (
                 launch: PluginExecSpawnRequest | null,
             ): Promise<PluginProcessHandle> => {
-                if (scope.kind === 'project') {
+                if (scope.kind === 'project' || scope.kind === 'machine') {
                     if (!spec.authorizeLaunch) {
-                        return fail('plugin_managed_service_unavailable', 'Project launch admission is unavailable');
+                        throw managedServiceUnavailable('project_launch_authorization_unavailable', 'Project launch admission is unavailable', serviceIdentity);
                     }
                     const authorized = await spec.authorizeLaunch({ endpoint, signal: entry.lifecycle.signal });
                     retainLaunchDiagnostics(authorized);
@@ -2205,12 +2466,27 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         await authorized.release();
                         throw error;
                     }
+                    if (spec.interactiveTerminal) {
+                        const terminal = spec.interactiveTerminal;
+                        try {
+                            serviceTerminal = await terminal.sessions.spawnManagedService({ terminalKey: terminal.terminalKey,
+                                custody: terminal.custody, signal: entry.lifecycle.signal,
+                                launch: { ...authorized, env: { ...authorized.env, [PROCESS_OWNER_ENV_KEY]: processOwnerTag } } });
+                            retainLaunch(authorized.release);
+                            projectWindowsJobName = serviceTerminal.windowsJobName;
+                        } catch (error) { await authorized.release(); throw error; }
+                        terminalView = { kind: 'terminal_view', machineId: terminal.custody.machineId,
+                            terminalId: serviceTerminal.terminalId, terminalKey: terminal.terminalKey,
+                            cwd: serviceTerminal.cwd, interactive: true };
+                        return serviceTerminal.process;
+                    }
                     const linuxProcessLaunchScope = hostPlatform === 'linux' ? await prepareCgroupProcessLaunchScope() : null;
                     try {
                         assertGenerationUsable();
                         assertNotAborted(entry.lifecycle.signal);
                     } catch (error) { await authorized.release(); throw error; }
                     return spawnAuthorizedHostExecLaunchForHost({ ...authorized, processOwnerTag }, {
+                        ...(scope.kind === 'project' && custodyOwner === 'daemon' ? { serviceOutputLifetime: { serviceId: spec.id } } : {}),
                         readSpawnFailureLimits: params.readSpawnFailureLimits,
                         signal: entry.lifecycle.signal,
                         retainLaunch,
@@ -2219,7 +2495,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     }).handle;
                 }
                 if (!launch) {
-                    return fail('plugin_managed_service_unavailable', 'Managed launch admission is unavailable');
+                    throw managedServiceUnavailable('managed_launch_authorization_unavailable', 'Managed launch admission is unavailable', serviceIdentity);
                 }
                 const authorizedLaunchRequest = supervisionLaunch
                     && params.transformRunnerManagedSpawnEnvironment
@@ -2236,6 +2512,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         scope.exec,
                         authorizedLaunchRequest,
                         supervisionLaunch,
+                        scope.authorizePreparedLaunch
+                            ? (launch, signal) => scope.authorizePreparedLaunch!(launch, signal, scope.nativeLaunch)
+                            : undefined,
                     )
                     : null;
                 const custodyInstall = installManagedProcessCustodyForHost(
@@ -2250,11 +2529,16 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                             } : {}),
                         } : undefined,
                         processOwner,
+                        scope.executionKind,
                     );
                 try {
+                    // Runner qualifiers belong to the original proxy Exec;
+                    // its prepared authorizer consumes them, not physical Exec.
                     return await scope.exec.spawn(
                         authorizedLaunchRequest,
-                        { signal: entry.lifecycle.signal },
+                        { signal: entry.lifecycle.signal,
+                            ...(!scope.authorizePreparedLaunch && scope.nativeLaunch
+                                ? { nativeLaunch: scope.nativeLaunch } : {}) },
                     );
                 } finally {
                     preauthorization?.dispose();
@@ -2299,6 +2583,15 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             const processId = custodyFacts
                 ? custodyFacts.targetPid
                 : readSupervisedPluginProcessIdForHost(process);
+            if (scope.kind === 'project') {
+                projectBirthWitness = processId === null ? null : await captureProcessBirthWitness(processId);
+                if (!projectBirthWitness) {
+                    await assertProcessRunning();
+                    return fail('plugin_managed_server_process_identity_unavailable',
+                        'Managed service process birth could not be observed');
+                }
+                projectWindowsJobName = custodyFacts?.jobName ?? projectWindowsJobName;
+            }
             if (entry.lifecycle.signal.aborted) {
                 return fail('plugin_managed_server_aborted', 'Managed server operation was aborted');
             }
@@ -2345,24 +2638,26 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             if (params.durability) {
                 try {
                     const pid = processId;
-                    if (custodyFacts) {
-                        // Windows job custody IS the process identity: the
-                        // projection persists the occurrenceId-unique job name,
-                        // and recovery acts on the job. A pid-birth comparison
-                        // could never be as exact as the containment itself.
-                        processStartIdentity = formatWindowsJobCustodyStartIdentity(
-                            custodyFacts.jobName,
-                        );
-                    } else {
-                        processStartIdentity = pid === null || !params.captureProcessStartIdentity
-                            ? null
-                            : await params.captureProcessStartIdentity(pid);
-                    }
-                    if (pid === null || !processStartIdentity) {
-                        fail(
-                            'plugin_managed_server_custody_failed',
-                            'Managed server process identity could not be captured safely',
-                        );
+                    // Project recovery already captured its native birth. Only plugin
+                    // endpoint projections consume this separate legacy string identity.
+                    if (scope.kind !== 'project') {
+                        if (custodyFacts) {
+                            // Windows job custody IS the projection identity, separate
+                            // from the target's birth witness retained for Project recovery.
+                            processStartIdentity = formatWindowsJobCustodyStartIdentity(
+                                custodyFacts.jobName,
+                            );
+                        } else {
+                            processStartIdentity = pid === null || !params.captureProcessStartIdentity
+                                ? null
+                                : await params.captureProcessStartIdentity(pid);
+                        }
+                        if (pid === null || !processStartIdentity) {
+                            fail(
+                                'plugin_managed_server_custody_failed',
+                                'Managed server process identity could not be captured safely',
+                            );
+                        }
                     }
                     if (spec.durableLog?.enabled) {
                         durableLog = await params.durability.openLog({
@@ -2396,7 +2691,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
             }
         } else if (custodyOwner === 'sessionRunner') {
-            if (scope.kind === 'project' || !scope.sessionId || !params.authorizeRunnerSupervision) {
+            if (scope.kind === 'project' || scope.kind === 'machine' || !scope.sessionId || !params.authorizeRunnerSupervision) {
                 return fail(
                     'plugin_managed_server_authorization_unavailable',
                     'Runner-owned managed server attach authorization is unavailable',
@@ -2422,8 +2717,46 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             }
         }
 
+        const nativeControl = spec.mode.kind === 'native' && spec.mode.observationOnly
+            ? spec.mode.builtinLifecycle : undefined;
+        const expectNativeStop = () => {
+            if (!isGenerationUsable() || snapshot.expectedDown === 'stop') return;
+            setSnapshot({ ...snapshot, expectedDown: 'stop' });
+            return () => {
+                if (!isGenerationUsable() || snapshot.expectedDown !== 'stop') return;
+                const next = { ...snapshot };
+                delete next.expectedDown;
+                setSnapshot(next);
+            };
+        };
         const handle: ManagedServiceProcessHandle = Object.freeze({
             snapshot: () => snapshot,
+            ...(observesRequestOutages ? {
+                reportRequestOutage(reason: import('./managedProviderRequestOutage').ManagedProviderRequestOutage) {
+                    if (snapshot.state !== 'healthy' || isStopping() || !isGenerationUsable()) return false;
+                    lifecycleProbeController.abort();
+                    setUnhealthy(reason);
+                    return true;
+                },
+            } : {}),
+            ...(terminalView ? { terminalView } : {}),
+            get portSource() { return portSource; },
+            get launchEnvironmentDiagnostics() { return launchEnvironmentDiagnostics; },
+            nativeControlCapabilities: Object.freeze({ start: Boolean(nativeControl?.start),
+                stop: Boolean(nativeControl?.stop), restart: Boolean(nativeControl?.restart) }),
+            ...(nativeControl ? { expectNativeStop } : {}),
+            readNativeLogs,
+            watchNativeLogs: nativeLogs.watch,
+            observeHealth(listener: (snapshot: ManagedServiceProcessHealthSnapshot) => void) {
+                healthListeners.add(listener);
+                try { listener(healthSnapshot); }
+                catch { healthListeners.delete(listener); retainObserverFailure(); }
+                return Object.freeze({ dispose() { healthListeners.delete(listener); } });
+            },
+            async inspectCurrentOccurrence() {
+                if (spec.mode.kind === 'native' && (!isStopped() || spec.mode.observationOnly)) await inspectNative(entry.lifecycle.signal);
+                return snapshot;
+            },
             observe(listener: (snapshot: ManagedServiceProcessSnapshot) => void) {
                 snapshotListeners.add(listener);
                 try {
@@ -2442,7 +2775,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             async waitUntilHealthy(options?: { timeoutMs?: number; signal?: AbortSignal }) {
                 if ((spec.mode.kind === 'managedSpawn' && spec.mode.endpointNone && !spec.healthCheck)
                     || (spec.mode.kind === 'native' && snapshot.readiness === 'not_reported')) {
-                    return fail('plugin_managed_service_unavailable', 'Service has no reported readiness capability');
+                    throw managedServiceUnavailable('readiness_unreported', 'Service has no reported readiness capability', { ...serviceIdentity, phase: 'managed_service.health' });
                 }
                 const timeoutMs = options?.timeoutMs;
                 if (timeoutMs !== undefined && (
@@ -2490,6 +2823,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         } catch (error) {
                             await assertWaitUsable();
                             if (deadlineController.signal.aborted) break;
+                            if (error instanceof CredentialRequestRedirectError) throw toPluginHttpRedirectFailure(error);
                             if (isPluginError(error)) throw error;
                         } finally {
                             explicitNativeInspection = false;
@@ -2498,11 +2832,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         if (deadlineController.signal.aborted) break;
                         if (healthy) {
                             if (spec.mode.kind !== 'native') {
-                                setSnapshot({
-                                    ...snapshot,
-                                    state: 'healthy',
-                                    lastHealthyAtMs: now(),
-                                });
+                                recordHealthyProbe();
                             }
                             await publishEndpointProjection();
                             await assertWaitUsable();
@@ -2529,13 +2859,28 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             },
             async stop(options?: { signal?: AbortSignal }): Promise<ManagedServiceProcessStopResult> {
                 assertNotAborted(options?.signal);
+                if (spec.mode.kind === 'native' && spec.mode.observationOnly) {
+                    assertGenerationUsable();
+                    const result = await spec.mode.builtinLifecycle!.stop(options);
+                    if ('kind' in result) throwNativeServiceControlFailure(result);
+                    assertNotAborted(options?.signal);
+                    const observation = await inspectNative(options?.signal);
+                    if (result.status === 'accepted') {
+                        return { status: observation.phase === 'stopped' ? 'stopped' : 'termination_incomplete' };
+                    }
+                    return result;
+                }
                 try {
                     await waitWithAbort(cleanup(), options?.signal);
                 } catch (error) {
                     if (
                         isPluginError(error)
                         && error.code === 'plugin_managed_service_unavailable'
-                        && spec.mode.kind === 'native'
+                        && error.details
+                        && !Array.isArray(error.details)
+                        && typeof error.details === 'object'
+                        && 'reason' in error.details
+                        && error.details.reason === 'stop_unsupported'
                     ) {
                         return Object.freeze({ status: 'unsupported' });
                     }
@@ -2545,17 +2890,63 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     ) {
                         return Object.freeze({ status: 'termination_incomplete' });
                     }
-                    if (spec.mode.kind === 'native' && !options?.signal?.aborted) {
+                    if (spec.mode.kind === 'native' && !options?.signal?.aborted && !isPluginError(error)) {
                         return Object.freeze({ status: 'termination_incomplete' });
                     }
                     throw error;
                 }
                 return Object.freeze({ status: spec.mode.kind !== 'externalAttach' ? 'stopped' : 'detached' });
             },
+            async controlNative(operation: 'start' | 'stop' | 'restart', options?: { signal?: AbortSignal }): Promise<ManagedServiceNativeControlResult> {
+                assertNotAborted(options?.signal);
+                assertGenerationUsable();
+                if (!nativeControl?.[operation]) {
+                    return { kind: 'unsupported', reason: 'unsupported' };
+                }
+                // The native observation may arrive before its control reply.
+                // Keep the admitted intent on this same snapshot, so that push
+                // does not temporarily turn a deliberate stop into an outage.
+                const undoExpectedStop = operation === 'stop' ? expectNativeStop() : undefined;
+                let observation: ManagedServiceNativeObservationV1;
+                try {
+                    if (operation === 'stop') {
+                        const result = await nativeControl.stop(options);
+                        if ('kind' in result) throwNativeServiceControlFailure(result);
+                        if (result.status === 'unsupported') {
+                            undoExpectedStop?.();
+                            return { kind: 'unsupported', reason: 'unsupported' };
+                        }
+                        if (result.status === 'accepted') return { kind: 'accepted' };
+                        if (result.status === 'termination_incomplete') return { kind: 'outcome_unknown' };
+                        observation = { phase: 'stopped', readiness: 'not_reported', endpoint: null,
+                            ...(snapshot.nativeDisplayName !== undefined ? { displayName: snapshot.nativeDisplayName } : {}),
+                            ...(snapshot.nativeComposeServices !== undefined ? { composeServices: snapshot.nativeComposeServices } : {}) };
+                    } else {
+                        observation = await nativeControl[operation]!(options);
+                    }
+                } catch (error) {
+                    undoExpectedStop?.();
+                    throw error;
+                }
+                validateNativeObservation(observation);
+                const state = nativeObservationState(observation);
+                // A settled effect remains true after observation retirement. Only
+                // current readers receive a newly published native snapshot.
+                if (isGenerationUsable() && !options?.signal?.aborted) {
+                    // Start/restart's accepted observation and desired state
+                    // publish together: no intermediate stopped or stale-intent
+                    // health fact reaches C1 between those two changes.
+                    try { await inspectNative(options?.signal, false, observation, operation !== 'stop'); }
+                    catch (error) { if (isGenerationUsable() && !options?.signal?.aborted) throw error; }
+                }
+                return { kind: 'observed', state };
+            },
             async dispose(): Promise<void> {
                 await cleanup();
             },
         });
+        if (projectBirthWitness) projectRecovery.set(handle, { process: projectBirthWitness,
+            ...(projectWindowsJobName ? { windowsJobName: projectWindowsJobName } : {}) });
 
         if (!spec.healthCheck && spec.mode.kind !== 'native') {
             // The no-health readiness commit fences through the same
@@ -2575,6 +2966,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         }
         return handle;
         };
+        if (spec.mode.kind === 'native' && spec.mode.observationOnly && spec.mode.releaseObservation) {
+            retainLaunch(spec.mode.releaseObservation);
+        }
         const cleanupCustody = registerEstablishmentCleanup?.(cleanup, {
             snapshot: () => snapshot,
             hasAcquiredCustody: () => process !== null || retainedLaunchRelease !== null,
@@ -2587,10 +2981,10 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 await cleanup();
                 cleanupCustody?.release();
             } catch (cleanupError) {
-                throw managedServiceCleanupAggregate([
+                throw Object.assign(managedServiceCleanupAggregate([
                     { phase: 'establishment', cause: error },
                     { phase: 'establishment', cause: cleanupError },
-                ]);
+                ]), { failureCause: projectActionFailureCauseV1(error, 'managed_service.establishment') });
             }
             throw error;
         }
@@ -2598,8 +2992,27 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
 
     function bind(scope: ManagedServiceProcessScope): ManagedServiceProcessSupervisor {
         return Object.freeze({
+            async prepareSpawn(request: Readonly<{ serverId: string; executable: PluginExecSpawnRequest['executable'];
+                environmentKeys: readonly string[] }>, signal?: AbortSignal) {
+                assertNotAborted(signal);
+                if (!scope.isOccurrenceCurrent()) return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+                if (custodyOwner !== 'sessionRunner' || scope.kind === 'project' || scope.kind === 'machine'
+                    || !scope.sessionId || !params.authorizeRunnerSupervision) {
+                    return fail('plugin_managed_server_authorization_unavailable', 'Runner-owned managed server launch authorization is unavailable');
+                }
+                const authorization = await params.authorizeRunnerSupervision({ mode: 'managedSpawn',
+                    sessionId: scope.sessionId, pluginId: scope.pluginId, contributionId: scope.contributionId,
+                    ...(scope.operationId ? { operationClaimId: scope.operationId } : {}),
+                    serverId: request.serverId, occurrenceId: scope.occurrenceId,
+                    executable: request.executable, environmentKeys: request.environmentKeys,
+                    signal: signal ?? new AbortController().signal });
+                assertNotAborted(signal);
+                if (!scope.isOccurrenceCurrent()) return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
+                return authorization;
+            },
             async supervise(spec: ManagedServiceProcessSpec, options?: {
                 signal?: AbortSignal;
+                runnerSupervision?: RunnerManagedServiceSupervisionAuthorization;
                 registerEstablishmentCleanup?(
                     cleanup: () => Promise<void>,
                     observation: ManagedServiceEstablishmentCustodyObservation,
@@ -2626,6 +3039,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         entry,
                         scope,
                         options?.registerEstablishmentCleanup,
+                        options?.runnerSupervision,
                     );
                 } finally {
                     options?.signal?.removeEventListener('abort', abort);
@@ -2634,5 +3048,16 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         });
     }
 
-    return Object.freeze({ custodyOwner, bind });
+    return Object.freeze({ custodyOwner, bind,
+        async captureProjectProcess(handle: ManagedServiceProcessHandle) {
+            const retained = projectRecovery.get(handle);
+            return retained ? captureManagedServiceProcessRecoveryRecord(handle.snapshot(), retained.process, retained.windowsJobName) : null;
+        },
+        async restoreProjectProcess(record: ManagedServiceProcessRecoveryRecord) {
+            const handle = await restoreManagedServiceProcess(record);
+            projectRecovery.set(handle, { process: record.process,
+                ...(record.windowsJobName ? { windowsJobName: record.windowsJobName } : {}) });
+            return handle;
+        },
+    });
 }

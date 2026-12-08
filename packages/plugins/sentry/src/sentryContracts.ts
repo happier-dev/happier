@@ -3,6 +3,10 @@
  * Shared Triage projection bounds stay at their protocol owner.
  */
 
+import { TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
+
+import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+
 export const SENTRY_PLUGIN_ID = 'happier.sentry';
 export const SENTRY_CONNECTED_ACCOUNT_ID = 'sentry-account';
 export const SENTRY_CONNECTED_ACCOUNT_PURPOSE = 'sentry-account-use';
@@ -48,6 +52,8 @@ export const SENTRY_TRIAGE_SETTINGS_RENDERER_ID = 'sentry-triage-sources';
 export const SENTRY_TRIAGE_SETTINGS_ARTIFACT_ID = 'sentry-triage-sources-native';
 
 export const SENTRY_ACTION_IDS = Object.freeze({
+  setupIssueEvent: TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
+  resetIssueEvent: 'automation/reset-issue-transition-v1',
   listInstances: 'sentry/list-instances',
   listScopeUnits: 'sentry/list-projects',
   scan: 'sentry/scan-issues',
@@ -88,8 +94,8 @@ export const SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT = 100;
 export const SENTRY_ORGANIZATIONS_PAGE_SIZE = 100;
 /** Organization projects API documents a maximum `per_page` of 100. */
 export const SENTRY_PROJECTS_PAGE_SIZE = 100;
-/** `[SOURCE]` `api/utils.py` `MAX_STATS_PERIOD = timedelta(days=90)`. */
-export const SENTRY_SCAN_STATS_PERIOD = '90d';
+/** Sentry's issue scan and detail window (`api/utils.py`, `MAX_STATS_PERIOD`). */
+export const SENTRY_ISSUE_STATS_PERIOD = '90d';
 
 /** The unit separator that joins the two collision-scope components. */
 export const SENTRY_SCOPE_SEPARATOR = '\u001F';
@@ -98,17 +104,14 @@ export const SENTRY_SCOPE_SEPARATOR = '\u001F';
 export const SENTRY_DISPLAY_PATH_SEPARATOR = ' \u00B7 ';
 
 /**
- * The closed Sentry failure vocabulary. Every code that can leave this source
- * appears here; no provider status, body or header is ever echoed.
+ * Sentry-owned failure codes. Classified host refusals retain the shared owner's
+ * code and redacted request identity instead of using this local vocabulary.
  */
 export const SENTRY_FAILURE_CODES = Object.freeze({
   tokenInvalid: 'sentry-token-invalid',
   /**
-   * The HOST refused to materialize the exact bound account — the account was
-   * removed, the purpose was revoked, or the origin is no longer admitted. It is
-   * an `authentication` failure, not a Sentry outage: the user fixes the
-   * connection and presses Refresh, which the aggregate's backoff deliberately
-   * exempts for this class.
+   * A materialization refusal with no typed host diagnostic. Classified host
+   * refusals keep their original code and class through the shared owner.
    */
   accountMaterializationFailed: 'sentry-account-materialization-failed',
   /** The account materialized, but carried no usable `authorization` header. */
@@ -155,6 +158,7 @@ export const SENTRY_FAILURE_CODES = Object.freeze({
   malformedOrganizationRow: 'sentry-malformed-organization-row',
   malformedProjectRow: 'sentry-malformed-project-row',
   accountListTruncated: 'sentry-account-list-truncated',
+  instanceListResponseTruncated: 'sentry-instance-list-response-truncated',
   regionOriginUndeclared: 'sentry-region-origin-undeclared',
   invokedOriginMismatch: 'sentry-invoked-origin-mismatch',
   invokedOrganizationMismatch: 'sentry-invoked-organization-mismatch',
@@ -173,12 +177,15 @@ export type SentryFailureCodeV1 =
  */
 export const SENTRY_SELF_HOSTED_UNSUPPORTED_CODES = Object.freeze({
   organizations: 'sentry-self-hosted-organizations-unsupported',
+  organizationMember: 'sentry-self-hosted-organization-member-unsupported',
   projects: 'sentry-self-hosted-projects-unsupported',
   issuesList: 'sentry-self-hosted-issues-list-unsupported',
   issue: 'sentry-self-hosted-issue-unsupported',
   issueEvents: 'sentry-self-hosted-issue-events-unsupported',
   event: 'sentry-self-hosted-event-unsupported',
   tagValues: 'sentry-self-hosted-tag-values-unsupported',
+  projectMembers: 'sentry-self-hosted-project-members-unsupported',
+  projectTeams: 'sentry-self-hosted-project-teams-unsupported',
 } as const);
 
 export type SentryOperationV1 = keyof typeof SENTRY_SELF_HOSTED_UNSUPPORTED_CODES;
@@ -188,17 +195,6 @@ export type SentryOperationV1 = keyof typeof SENTRY_SELF_HOSTED_UNSUPPORTED_CODE
  * Triage contract's closed vocabulary so the later binding is a rename, not a
  * remapping.
  */
-export type SentryFailureClassV1 =
-  | 'authentication'
-  | 'permission'
-  | 'rateLimit'
-  | 'transient'
-  | 'unsupportedContract'
-  | 'unknown';
+export type SentryFailureClassV1 = TriageSourceFailureV1['class'];
 
-export type SentryFailureV1 = Readonly<{
-  class: SentryFailureClassV1;
-  code: SentryFailureCodeV1 | (typeof SENTRY_SELF_HOSTED_UNSUPPORTED_CODES)[SentryOperationV1];
-  /** Absolute epoch milliseconds; present only when the provider supplied usable evidence. */
-  retryNotBeforeMs?: number;
-}>;
+export type SentryFailureV1 = TriageSourceFailureV1;

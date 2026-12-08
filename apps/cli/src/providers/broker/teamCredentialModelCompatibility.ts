@@ -1,75 +1,52 @@
-import type { ProviderSettingsV1 } from '@happier-dev/protocol';
-import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
-import { resolveProviderBindingCompatibilityFromSourceFactsV1, ProviderModelBindingSourceV1Schema, type ProviderModelBindingSourceV1 } from '@happier-dev/protocol/providers/binding-compatibility';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { TeamCredentialProviderModelCatalogEntryV1, TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
+import { resolveProviderBindingCompatibilityFromSourceFactsV1, ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
+import { createProviderErrorV1, providerBindingIncompatibilityCodeV1 } from '@happier-dev/protocol/providers/errors';
+import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { activateAgentRuntimeContributionOnDemand } from '@/agent/runtime/registry/activationDemand';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
-import { hasProviderExperimentalConfirmation } from '@/providers/catalog/compatibility';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
-import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { teamCredentialBrokerLocalCredentialTransport } from './providerBrokerPrivateProtocol';
+import { providerBrokerLocalCredentialRequirement } from './providerBrokerPrivateProtocol';
 
 export type TeamCredentialModelCompatibilityInput = Pick<TeamCredentialProviderModelCatalogEntryV1,
-  'descriptor' | 'application' | 'sourceFacts' | 'confirmationSource'> & Readonly<{ deliveryMode: 'brokered' | 'direct' }>;
+  'descriptor' | 'application' | 'sourceFacts'> & Readonly<{ deliveryMode: TeamCredentialRouteV1 }>;
 
-/** The source supplies declarations; only this worker's admitted adapter and
- * this recipient's Account can establish compatibility and consent. */
+/** The source supplies declarations; experimental Team pairings are informational.
+ * Only this worker's admitted adapter establishes compatibility. */
 export async function resolveTeamCredentialModelCompatibility(input: Readonly<{
   model: TeamCredentialModelCompatibilityInput;
   lease: PluginRuntimeRegistryLease;
   agentId: string;
-  providerSettings?: ProviderSettingsV1;
-  providerSettingsOperationContext?: SavedSecretOperationContextV1;
   signal?: AbortSignal;
 }>) {
+  await activateAgentRuntimeContributionOnDemand(input.lease.registry, input.agentId);
   const adapter = readLeasedAgentProviderBindingAdapter(input);
   const facts = ProviderModelBindingSourceV1Schema.safeParse(input.model.sourceFacts);
   if (!adapter || !facts.success || facts.data.endpoint.id !== input.model.application.endpointTemplateId
     || facts.data.endpoint.protocol !== input.model.application.protocol) {
     throw Object.assign(new Error('provider_incompatible_with_agent'), createProviderErrorV1('provider_incompatible_with_agent'));
   }
-  const brokerCredential = { kind: 'apiKey' as const, required: true, slotId: 'apiKey',
-    transports: [teamCredentialBrokerLocalCredentialTransport(input.model.application.protocol)] } satisfies NonNullable<ProviderModelBindingSourceV1['credential']>;
+  const credential = input.model.deliveryMode === 'brokered'
+    ? providerBrokerLocalCredentialRequirement(input.model.application.protocol, adapter.support) : facts.data.credential;
+  if (input.model.deliveryMode === 'brokered' && !credential) {
+    throw Object.assign(new Error('provider_incompatible_with_agent'), createProviderErrorV1('provider_incompatible_with_agent'));
+  }
   const compatibility = resolveProviderBindingCompatibilityFromSourceFactsV1({
     agentTargetKey: input.model.application.agentTargetKey, agent: adapter.support,
     adapterVersion: adapter.adapter.adapterVersion, endpoints: [facts.data.endpoint],
-    credential: input.model.deliveryMode === 'brokered' ? brokerCredential : facts.data.credential,
+    credential: credential ?? undefined,
     compatibilityOverrides: facts.data.compatibilityOverrides, model: input.model.descriptor,
   });
-  let confirmed = compatibility.result.status === 'verified';
-  if (compatibility.result.status === 'experimental' && input.model.confirmationSource) {
-    let settings = input.providerSettings ?? null;
-    if (!settings) {
-      const context = input.providerSettingsOperationContext;
-      const readSnapshot = () => context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-      const captured = readSnapshot();
-      if (captured?.scopeKey) {
-        const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: captured.scopeKey,
-          operationContext: context, signal: input.signal });
-        input.signal?.throwIfAborted();
-        const current = readSnapshot();
-        if (catalog.status !== 'ready' || !current || current.scopeKey !== captured.scopeKey) {
-          throw Object.assign(new Error('Provider catalog authority is unavailable'), createProviderErrorV1('provider_settings_invalid'));
-        }
-        settings = readProviderSettingsForCli(current).settings;
-      }
-    }
-    confirmed = settings !== null && hasProviderExperimentalConfirmation({
-      providerSettings: settings, ...input.model.confirmationSource,
-      agentTargetKey: input.model.application.agentTargetKey, modelId: input.model.descriptor.id,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmationScope: compatibility.result.confirmationScope,
-    });
-  }
-  return { ...compatibility, confirmed };
+  return { compatibility: { ...compatibility, confirmed: compatibility.result.status !== 'incompatible' },
+    descriptor: projectProviderModelReasoningForAgent(input.model.descriptor, adapter.support) };
 }
 
-export async function assertTeamCredentialModelAdmission(input: Parameters<typeof resolveTeamCredentialModelCompatibility>[0]): Promise<void> {
+export async function assertTeamCredentialModelAdmission(input: Parameters<typeof resolveTeamCredentialModelCompatibility>[0]): Promise<TeamCredentialModelCompatibilityInput['descriptor']> {
   input.signal?.throwIfAborted();
-  const compatibility = await resolveTeamCredentialModelCompatibility(input);
+  const { compatibility, descriptor } = await resolveTeamCredentialModelCompatibility(input);
   input.signal?.throwIfAborted();
-  const code = compatibility.result.status === 'incompatible' ? 'provider_incompatible_with_agent'
-    : !compatibility.confirmed ? 'provider_compatibility_unverified' : null;
-  if (code) throw Object.assign(new Error(code), createProviderErrorV1(code));
+  if (compatibility.result.status === 'incompatible') {
+    const code = providerBindingIncompatibilityCodeV1(compatibility.result);
+    throw Object.assign(new Error(code), createProviderErrorV1(code));
+  }
+  return descriptor;
 }

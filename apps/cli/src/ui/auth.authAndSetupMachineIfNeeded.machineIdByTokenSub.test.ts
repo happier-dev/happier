@@ -1,3 +1,4 @@
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,9 +8,13 @@ import {
   AuthTokenProvenanceSchema,
   parseTerminalConnectLinkV4Parameters,
   sealTerminalProvisioningV3Payload,
+  sealTerminalProvisioningV3TokenOnlyPayload,
 } from '@happier-dev/protocol';
+import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+// Transform the auth graph during collection; cases still reload their configured Home after resetModules.
+import './auth';
 
 const homeBoundary = vi.hoisted(() => ({
   origin: 'https://api.happier.dev',
@@ -19,7 +24,8 @@ const homeBoundary = vi.hoisted(() => ({
   approvedToken: '',
   requests: [] as Array<{ method: string; path: string; body: unknown }>,
   events: [] as string[],
-  activeTunnel: false,
+  activeTunnel: Boolean(false),
+  registrationResult: null as null | 're-paired' | 'refused' | 'legacy' | 'conflict',
 }));
 
 vi.mock('@happier-dev/iroh-native/node', async (importOriginal) => {
@@ -55,10 +61,10 @@ vi.mock('@happier-dev/iroh-native/node', async (importOriginal) => {
   };
 });
 
-function makeJwtWithSub(sub: string, signature = 'signature'): string {
+function makeJwtWithSub(sub: string, signature = 'signature', sid?: string): string {
   const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
   const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
-  const payload = Buffer.from(JSON.stringify({ sub, provenance })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ sub, provenance, ...(sid ? { extras: { sid } } : {}) })).toString('base64url');
   return `${header}.${payload}.${signature}`;
 }
 
@@ -87,6 +93,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     homeBoundary.requests = [];
     homeBoundary.events = [];
     homeBoundary.activeTunnel = false;
+    homeBoundary.registrationResult = null;
     process.env.HAPPIER_SERVER_URL = homeBoundary.origin;
     envScope.patch({ HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
       HAPPIER_API_TOKEN: undefined, HAPPIER_HOME_CARRIER_POLICY: undefined, HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
@@ -103,12 +110,16 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     });
     app.get('/v1/features', readFeatures);
     app.get('/v1/features/authenticated', readFeatures);
-    app.post<{ Body: { id: string; metadata: string; daemonState?: string } }>('/v1/machines', async (request) => {
+    app.post<{ Body: { id: string; metadata: string; daemonState?: string } }>('/v1/machines', async (request, reply) => {
       if (homeBoundary.descriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh')) {
         expect(homeBoundary.activeTunnel).toBe(true);
       }
       homeBoundary.events.push('register');
-      return { machine: { ...request.body, daemonState: request.body.daemonState ?? null,
+      if (homeBoundary.registrationResult === 'conflict') return reply.code(409).send({ error: 'machine_id_conflict' });
+      if (homeBoundary.registrationResult === 'refused') {
+        return reply.code(409).send({ error: 'invalid-params', reason: 'machine_sign_in_re_pair_unavailable' });
+      }
+      return { ...(homeBoundary.registrationResult === 're-paired' ? { machineSignInRePair: true } : {}), machine: { ...request.body, daemonState: request.body.daemonState ?? null,
         metadataVersion: 1, daemonStateVersion: 0 } };
     });
     app.post('/v1/auth/request', async () => ({ state: 'requested' }));
@@ -149,6 +160,238 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     vi.unstubAllGlobals();
     vi.resetModules();
   });
+
+  it.each([
+    ['re-paired', 'paired-account', 'fresh-sign-in', true],
+    ['refused', 'paired-account', 'fresh-sign-in', false],
+    ['conflict', 'paired-account', 'fresh-sign-in', false],
+    ['legacy', 'paired-account', 'fresh-sign-in', false],
+    ['re-paired', 'different-account', 'fresh-sign-in', false],
+    ['re-paired', 'paired-account', undefined, false],
+    ['re-paired', 'paired-account', 'fresh-sign-in', false, false],
+  ] as const)('binds a fresh sign-in to the existing installation only after Home confirms it (%s, %s, %s, success=%s)',
+    async (registrationResult, approvingAccount, signInId, expectedSuccess, hasInstallation: boolean = true) => {
+      const homeDir = mkdtempSync(join(tmpdir(), 'happier-machine-re-pair-'));
+      process.env.HAPPIER_HOME_DIR = homeDir;
+      process.env.HAPPIER_ACTIVE_SERVER_ID = 'paired-home';
+      process.env.HAPPIER_SERVER_URL = 'https://paired-home.example.test';
+      process.env.HAPPIER_WEBAPP_URL = 'https://app.happier.dev';
+      process.env.HAPPIER_AUTH_METHOD = 'web';
+      process.env.HAPPIER_NO_BROWSER_OPEN = '1';
+      process.env.HAPPIER_AUTH_POLL_INTERVAL_MS = '1';
+      homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
+      homeBoundary.descriptor = { v: 1, homeServerIdentityId: 'srv_paired_home', canonicalServerUrl: homeBoundary.origin,
+        revision: 1, endpoints: [{ kind: 'https', url: homeBoundary.origin }] };
+      homeBoundary.approvedToken = makeJwtWithSub(approvingAccount, 'new', signInId);
+      homeBoundary.registrationResult = registrationResult;
+      const oldToken = makeJwtWithSub('paired-account', 'old', 'old-sign-in');
+      const { writeCredentialsTokenOnly, readStoredCredentials } = await import('@/persistence');
+      const { updateMachineRegistration, readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const registration = { accountId: 'paired-account', machineId: 'existing-machine', confirmedByServer: true,
+        machineIdByAccountId: { 'paired-account': 'existing-machine' } };
+      const output = captureConsoleLogAndMuteStdout();
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const commandExit = new Error('CLI exit');
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw commandExit; });
+      let completion: Promise<unknown> | undefined;
+      try {
+        await writeCredentialsTokenOnly({ token: oldToken });
+        await updateMachineRegistration(() => registration);
+        const identity = hasInstallation ? await readOrCreateInstallationIdentity() : null;
+        const { handleAuthCommand } = await import('@/cli/commands/auth');
+        completion = handleAuthCommand(['login', '--force', '--keep-machine-id', '--no-daemon-start']).then(
+          () => true, error => error,
+        );
+        if (!identity) {
+          expect(await completion).toBe(commandExit);
+          expect(homeBoundary.requests).toEqual([]);
+          expect(await readMachineRegistration()).toEqual(registration);
+          expect((await readStoredCredentials())?.token).toBe(oldToken);
+          expect(stderr.mock.calls.flat().join(' ')).toContain('machine_sign_in_re_pair_unavailable');
+          return;
+        }
+        await vi.waitFor(() => expect(output.logs.some(line => line.includes('/terminal/connect#')),
+          [...output.logs, ...stderr.mock.calls.flat()].join('\n')).toBe(true), { timeout: 15_000 });
+        expect((await readStoredCredentials())?.token).toBe(oldToken);
+        const link = output.logs.find(line => line.includes('/terminal/connect#'));
+        if (!link) throw new Error('Expected the terminal connect link');
+        const params = new URLSearchParams(new URL(link).hash.slice(1));
+        const envelope = parseTerminalConnectLinkV4Parameters(params);
+        const publicKey = envelope?.publicKeyB64Url ?? params.get('key');
+        const pairing = envelope?.pairing ?? { secretB64Url: params.get('pairingSecret'),
+          createdAtMs: Number(params.get('createdAt')), expiresAtMs: Number(params.get('expiresAt')) };
+        if (!publicKey || !pairing.secretB64Url) throw new Error('Expected a signed pairing context');
+        homeBoundary.response = Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
+          terminalEphemeralPublicKey: new Uint8Array(Buffer.from(publicKey, 'base64url')),
+          pairingSecret: new Uint8Array(Buffer.from(pairing.secretB64Url, 'base64url')),
+          createdAtMs: pairing.createdAtMs, expiresAtMs: pairing.expiresAtMs,
+          randomBytes: length => new Uint8Array(length).fill(31),
+        })).toString('base64');
+        expect(await completion).toBe(expectedSuccess ? true : commandExit);
+        expect(await readMachineRegistration()).toEqual(registration);
+        expect((await readStoredCredentials())?.token).toBe(expectedSuccess ? homeBoundary.approvedToken : oldToken);
+        const posts = homeBoundary.requests.filter(request => request.path === '/v1/machines' && request.method === 'POST');
+        if (approvingAccount !== 'paired-account' || !signInId) {
+          expect(posts).toEqual([]);
+        } else {
+          expect(posts).toHaveLength(1);
+          expect(posts[0].body).toMatchObject({ id: registration.machineId, installationId: identity.installationId, rePairSignIn: true });
+          expect(posts[0].body).not.toHaveProperty('rePairSignInId');
+          expect(posts[0].body).not.toHaveProperty('replacesMachineId');
+          const proof = MachineInstallationProofV1Schema.parse((posts[0].body as { installationProof?: unknown }).installationProof);
+          const payload = { version: 1 as const, machineId: registration.machineId, accountId: registration.accountId,
+            installationId: identity.installationId, rePairSignInId: signInId };
+          expect(verifyMachineInstallationProof({ publicKey: identity.publicKey, proof, payload })).toBe(true);
+          expect(verifyMachineInstallationProof({ publicKey: identity.publicKey, proof,
+            payload: { ...payload, rePairSignInId: 'other-sign-in' } })).toBe(false);
+        }
+        if (!expectedSuccess) expect(stderr.mock.calls.flat().join(' ')).toContain(registrationResult === 'conflict'
+          ? 'Machine id conflict' : 'machine_sign_in_re_pair_unavailable');
+      } finally {
+        // Ensure a failing intermediate assertion never leaves the auth poll open.
+        if (!homeBoundary.response) homeBoundary.response = 'invalid';
+        await completion;
+        output.restore();
+        stderr.mockRestore();
+        exit.mockRestore();
+        const { logger } = await import('./logger'); logger.flushSync();
+        rmSync(homeDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+  it.each(['agent:happier.agent.custom-acp/custom-acp:definition:chosen', 'agent:com.acme.review/reviewer'])(
+    'selects a custom profile default after real first login in the same invocation: %s', async (preferredAgentTargetKey) => {
+      const homeDir = mkdtempSync(join(tmpdir(), 'happier-profile-first-login-'));
+      process.env.HAPPIER_HOME_DIR = homeDir;
+      process.env.HAPPIER_ACTIVE_SERVER_ID = 'profile-home';
+      process.env.HAPPIER_SERVER_URL = 'https://profile-home.example.test';
+      process.env.HAPPIER_WEBAPP_URL = 'https://app.happier.dev';
+      process.env.HAPPIER_AUTH_METHOD = 'web';
+      process.env.HAPPIER_NO_BROWSER_OPEN = '1';
+      process.env.HAPPIER_AUTH_POLL_INTERVAL_MS = '1';
+      homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
+      homeBoundary.approvedToken = makeJwtWithSub('profile-account');
+      homeBoundary.descriptor = { v: 1, homeServerIdentityId: 'srv_profile_home', canonicalServerUrl: homeBoundary.origin,
+        revision: 1, endpoints: [{ kind: 'https', url: homeBoundary.origin }] };
+      const profile = { v: 2, id: 'work', name: 'Work', preferredAgentTargetKey,
+        extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'selected' }], createdAt: 1, updatedAt: 1 };
+      const control = { status: 'present', revision: 1, content: { t: 'plain', v: {
+        v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
+      app.get('/v1/artifacts', async (request) => artifactListResponse(request.url, []));
+      app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+      app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+      app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', complete: true, nextCursor: null,
+        diagnostics: [], referenceGuardRevision: 1, transferControl: control, rows: [{ id: profile.id, revision: 1,
+          content: { t: 'plain', v: { v: 1, id: profile.id, enabled: true, promptStack: [], secretBindings: {},
+            definition: { kind: 'inline', profile } } } }] }));
+      app.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
+      app.get('/v1/account/entity-rows/profiles/transfer', async () => control);
+      app.get('/v1/account/authoring-memory/lastUsedProfile', async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: null } }));
+      let disposePluginFixture: (() => Promise<void>) | undefined;
+      if (preferredAgentTargetKey === 'agent:com.acme.review/reviewer') {
+        const { createAuthoredAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+        const { createPluginManifestV2Fixture } = await import('@/plugins/testkit/manifestV2Fixture');
+        const fixture = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir, plugins: [{
+          manifest: createPluginManifestV2Fixture({ id: 'com.acme.review', contributes: { agents: [{
+            id: 'reviewer', title: 'Review', runtime: { kind: 'custom' }, primary: 'sessions',
+            capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          }] } }), files: {
+            'runtime.mjs': 'export function createRuntime() { throw new Error("Normalization must not execute the Agent"); }',
+            'daemon.mjs': 'import { createRuntime } from "./runtime.mjs"; export function activate(api) { api.agents.register("reviewer", createRuntime, { sessionRunnerFactory: { module: "./runtime.mjs", export: "createRuntime", runtimeApiVersion: 1 } }); }',
+          },
+        }] });
+        disposePluginFixture = () => fixture.dispose();
+      }
+      const output = captureConsoleLogAndMuteStdout();
+      try {
+        const { prepareProfileSessionStart } = await import('@/cli/profileSessionStart');
+        const preparing = prepareProfileSessionStart({ profileQuery: profile.id, refreshRequested: true });
+        await vi.waitFor(() => expect(output.logs.some((line) => line.includes('/terminal/connect#'))).toBe(true));
+        const link = output.logs.find((line) => line.includes('/terminal/connect#'));
+        if (!link) throw new Error('Expected terminal connect link');
+        const parameters = new URLSearchParams(new URL(link).hash.slice(1));
+        const envelope = parseTerminalConnectLinkV4Parameters(parameters);
+        // A fresh Home has URL-bound pairing until authentication learns its descriptor.
+        const publicKey = envelope?.publicKeyB64Url ?? parameters.get('key');
+        const pairing = envelope?.pairing ?? { secretB64Url: parameters.get('pairingSecret'),
+          createdAtMs: Number(parameters.get('createdAt')), expiresAtMs: Number(parameters.get('expiresAt')) };
+        if (!publicKey || !pairing.secretB64Url) throw new Error('Expected authenticated terminal pairing context');
+        homeBoundary.response = Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
+          terminalEphemeralPublicKey: new Uint8Array(Buffer.from(publicKey, 'base64url')),
+          pairingSecret: new Uint8Array(Buffer.from(pairing.secretB64Url, 'base64url')),
+          createdAtMs: pairing.createdAtMs, expiresAtMs: pairing.expiresAtMs,
+          randomBytes: (length) => new Uint8Array(length).fill(31),
+        })).toString('base64');
+        const prepared = await preparing;
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        expect(prepared.backendTarget && buildBackendTargetKeyV2(prepared.backendTarget)).toBe(preferredAgentTargetKey);
+        expect(prepared.sessionStart).toMatchObject({ credentials: { token: homeBoundary.approvedToken },
+          selectedProfile: { id: profile.id, extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'selected' }] },
+          accountSettingsContext: { source: 'network', settingsVersion: 1, whenRefreshed: null,
+            profileCatalog: { status: 'ready', source: 'destination' } } });
+        const { normalizeSessionCreateSpawnRequest } = await import('@/cli/commands/session/create/normalizeSessionCreateSpawnRequest');
+        const normalized = await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: null,
+          machineId: 'profile-machine', profileId: profile.id });
+        expect(normalized.input).toMatchObject({ profileId: profile.id, agentTarget: prepared.backendTarget });
+        const explicit = await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: 'agent:claude',
+          machineId: 'profile-machine', profileId: profile.id });
+        expect(explicit.input.agentTarget).toEqual({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+        expect(homeBoundary.requests.filter(request => request.path === '/v1/auth/request')).toHaveLength(1);
+        const { readStoredCredentials } = await import('@/persistence');
+        expect((await readStoredCredentials())?.token).toBe(homeBoundary.approvedToken);
+      } finally {
+        output.restore();
+        await disposePluginFixture?.();
+        const { resetInMemoryAccountSettingsContextForTests } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+        resetInMemoryAccountSettingsContextForTests();
+        const { logger } = await import('./logger'); logger.flushSync();
+        rmSync(homeDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+  it('hydrates canonical Provider migration facts for a retained profile during Session creation', async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), 'happier-profile-create-migration-'));
+    process.env.HAPPIER_HOME_DIR = homeDir;
+    process.env.HAPPIER_ACTIVE_SERVER_ID = 'profile-home';
+    process.env.HAPPIER_SERVER_URL = 'https://profile-home.example.test';
+    homeBoundary.origin = process.env.HAPPIER_SERVER_URL;
+    const { AIBackendProfileSchema } = await import('@happier-dev/protocol/profiles/backendProfileSchema');
+    const profile = AIBackendProfileSchema.parse({ id: 'deepseek', name: 'Retained DeepSeek', environmentVariables: [],
+      defaultBackendTargetKey: 'acpBackend:chosen', createdAt: 1, updatedAt: 1 });
+    const control = { status: 'present', revision: 1, content: { t: 'plain', v: {
+      v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } };
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', complete: true, nextCursor: null,
+      diagnostics: [], referenceGuardRevision: 1, transferControl: control, rows: [{ id: profile.id, revision: 1,
+        content: { t: 'plain', v: { v: 1, id: profile.id, enabled: true, promptStack: [], secretBindings: {},
+          definition: { kind: 'legacy', profile } } } }] }));
+    app.get('/v1/account/entity-rows/profiles/reference-guard', async () => ({ status: 'ready', revision: 1 }));
+    app.get('/v1/account/entity-rows/profiles/transfer', async () => control);
+    app.get('/v1/account/authoring-memory/lastUsedProfile', async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: null } }));
+    app.get('/v1/artifacts', async request => artifactListResponse(request.url, []));
+    app.get('/v1/account/entity-rows/provider-connections', async () => {
+      const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } = await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
+      return { status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } };
+    });
+    try {
+      const { writeCredentialsTokenOnly } = await import('@/persistence');
+      await writeCredentialsTokenOnly({ token: makeJwtWithSub('profile-account') });
+      const { normalizeSessionCreateSpawnRequest } = await import('@/cli/commands/session/create/normalizeSessionCreateSpawnRequest');
+      const normalized = await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: null,
+        machineId: 'profile-machine', profileId: profile.id });
+      expect(normalized.input).toMatchObject({ profileId: profile.id, agentTarget: { kind: 'agent',
+        identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'chosen' } });
+      expect(homeBoundary.requests).toContainEqual(expect.objectContaining({ method: 'GET', path: '/v1/account/entity-rows/provider-connections' }));
+    } finally {
+      const { resetInMemoryAccountSettingsContextForTests } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+      resetInMemoryAccountSettingsContextForTests();
+      const { logger } = await import('./logger'); logger.flushSync(); rmSync(homeDir, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it('keeps a descriptor carrier open through machine registration and closes it afterward', async () => {
     const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-auth-machine-iroh-'));
@@ -204,7 +447,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
     }
   });
 
-  it('keeps requester child startup on its admitted machine without selecting or registering a requester machine', async () => {
+  it.each([false, true])('keeps requester child startup on its admitted machine without selecting or registering a requester machine (hosted=%s)', async (hosted) => {
     const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-auth-requester-machine-'));
     process.env.HAPPIER_HOME_DIR = homeDir;
     process.env.HAPPIER_ACTIVE_SERVER_ID = 'cloud';
@@ -221,19 +464,24 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId: 'requester-session',
         attribution: { serverId: 'cloud', accountId: 'requester', machineId: 'custodian-machine', installationId: 'installation' },
         credentials: { token: makeJwtWithSub('requester'), encryption: null } });
-      envScope.patch({ HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: custody.path,
-        HAPPIER_SESSION_REQUESTER_SESSION_ID: 'requester-session' });
+      const environment = { HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: custody.path,
+        HAPPIER_SESSION_REQUESTER_SESSION_ID: 'requester-session' };
+      if (!hosted) envScope.patch(environment);
       const { authAndSetupMachineIfNeeded } = await import('./auth');
-      const result = await authAndSetupMachineIfNeeded();
+      const { runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+      const run = () => hosted ? runInHostedSessionScope({ environment }, () => authAndSetupMachineIfNeeded())
+        : authAndSetupMachineIfNeeded();
+      const result = await run();
       expect(result.machineId).toBe('custodian-machine');
       expect(result.credentials.token).toBe(makeJwtWithSub('requester'));
       expect(homeBoundary.requests.filter(request => request.method === 'POST' && request.path === '/v1/machines')).toEqual([]);
-      const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(settings).toMatchObject({ machineIdByServerId: { cloud: 'custodian-machine' },
-        lastTokenSubByServerId: { cloud: 'custodian' }, machineIdConfirmedByServerByServerId: { cloud: true } });
-      expect(settings.machineIdByServerIdByAccountId.cloud).toEqual({ custodian: 'custodian-machine' });
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      await expect(readMachineRegistration()).resolves.toMatchObject({
+        machineId: 'custodian-machine', accountId: 'custodian', confirmedByServer: true,
+        machineIdByAccountId: { custodian: 'custodian-machine' },
+      });
       await custody.cleanup();
-      await expect(authAndSetupMachineIfNeeded()).rejects.toThrow('requester_session_credentials_unavailable');
+      await expect(run()).rejects.toThrow('requester_session_credentials_unavailable');
       expect(homeBoundary.requests).toEqual([]);
     } finally {
       const { logger } = await import('./logger');
@@ -287,7 +535,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       mkdirSync(serverDir, { recursive: true });
       writeFileSync(
         join(serverDir, 'access.key'),
-        JSON.stringify({ token: makeJwtWithSub('acct-b'), secret: Buffer.from('x').toString('base64') }, null, 2),
+        JSON.stringify({ token: makeJwtWithSub('acct-b') }, null, 2),
         'utf8',
       );
 
@@ -300,9 +548,10 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         method: 'POST', path: '/v1/machines', body: expect.objectContaining({ id: 'machine-acct-b' }),
       }));
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdByServerId.cloud).toBe('machine-acct-b');
-      expect(raw.lastTokenSubByServerId.cloud).toBe('acct-b');
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.machineId).toBe('machine-acct-b');
+      expect(raw.accountId).toBe('acct-b');
     } finally {
       const { logger } = await import('./logger');
       logger.flushSync();
@@ -534,6 +783,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
         homeBoundary.response = Buffer.from(sealTerminalProvisioningV3Payload({
           terminalEphemeralPublicKey: new Uint8Array(Buffer.from(envelope.publicKeyB64Url, 'base64url')),
           contentPrivateKey: freshMachineKey,
+          contentRoot: new Uint8Array(32).fill(91),
           pairingSecret: new Uint8Array(Buffer.from(envelope.pairing.secretB64Url, 'base64url')),
           createdAtMs: envelope.pairing.createdAtMs,
           expiresAtMs: envelope.pairing.expiresAtMs,
@@ -608,9 +858,10 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
 
       expect(result.machineId).toBe('machine-server-scoped');
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdConfirmedByServerByServerId?.cloud).toBeUndefined();
-      expect(raw.lastTokenSubByServerId?.cloud).toBeUndefined();
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.confirmedByServer).toBeUndefined();
+      expect(raw.accountId).toBeUndefined();
     } finally {
       const { logger } = await import('./logger');
       logger.flushSync();
@@ -662,10 +913,11 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
 
       expect(result.machineId).not.toBe('machine-before-login');
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdByServerId.cloud).toBe(result.machineId);
-      expect(raw.machineIdConfirmedByServerByServerId?.cloud).toBeUndefined();
-      expect(raw.lastTokenSubByServerId?.cloud).toBeUndefined();
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.machineId).toBe(result.machineId);
+      expect(raw.confirmedByServer).toBeUndefined();
+      expect(raw.accountId).toBeUndefined();
     } finally {
       const { logger } = await import('./logger');
       logger.flushSync();
@@ -733,9 +985,10 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
 
       expect(result.machineId).toBe('machine-shared');
 
-      const raw = JSON.parse(readFileSync(settingsPath, 'utf8'));
-      expect(raw.machineIdConfirmedByServerByServerId.cloud).toBeUndefined();
-      expect(raw.lastTokenSubByServerId.cloud).toBe('acct-b');
+      const { readMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+      const raw = await readMachineRegistration();
+      expect(raw.confirmedByServer).toBeUndefined();
+      expect(raw.accountId).toBe('acct-b');
 
       const identityChangeLogs = output.logs.filter((line) => line.includes('[AUTH] tokenSub changed'));
       expect(identityChangeLogs).toContainEqual(expect.stringContaining('server=cloud machineId=machine-shared'));
@@ -791,7 +1044,7 @@ describe('authAndSetupMachineIfNeeded (machine id binding)', () => {
       const serverDir = join(homeDir, 'servers', 'stack_main__id_default');
       mkdirSync(serverDir, { recursive: true });
       const accessKeyPayload = JSON.stringify(
-        { token: makeJwtWithSub('acct-a'), secret: Buffer.from('x').toString('base64') },
+        { token: makeJwtWithSub('acct-a') },
         null,
         2,
       );

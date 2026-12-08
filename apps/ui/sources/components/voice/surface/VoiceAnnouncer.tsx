@@ -5,12 +5,14 @@ import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
+import { resolveVoiceListeningNotice } from '@/components/voice/presence/resolveVoicePresenceCaption';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 
 import { useVoiceSurfaceConversationState } from './useVoiceSurfaceConversationState';
 import type { VoiceSurfaceTranscriptEntry } from './mergeVoiceSurfaceTranscriptEntries';
@@ -109,9 +111,8 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
     /** Additional canonical state channels, delivered through this same live region. */
     stateAnnouncements?: readonly VoiceStateAnnouncement[];
     /**
-     * Newest-first, as `visibleTranscriptEntries` produces them
-     * (`useVoiceSurfaceConversationState.ts:161-167`). Reading the chronological
-     * list instead silently flips the order of a batch.
+     * Chronological, as the surface owner's bounded `visibleTranscriptEntries`
+     * window produces them. Consumers preserve that order.
      */
     transcriptEntries: readonly VoiceSurfaceTranscriptEntry[];
 }>) {
@@ -128,13 +129,7 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
     const observedAnnouncements = React.useRef<AnnouncementHistory>({ ids: new Set(), order: [] });
 
     React.useEffect(() => {
-        /*
-         * Rendering stays newest-first, but speech is temporal: when several
-         * finals become visible in one projection, announce the oldest newly
-         * admitted row first. Reversing this filtered copy cannot affect the
-         * Horizon transcript array or its scroll/virtualization contract.
-         */
-        const candidates = props.transcriptEntries.filter((entry) => entry.announce).reverse();
+        const candidates = props.transcriptEntries.filter((entry) => entry.announce);
         const statusChanged = lastStatusKeyRef.current !== props.statusTransitionKey;
         lastStatusKeyRef.current = props.statusTransitionKey;
         const scopeChanged = activeScopeKeyRef.current !== props.announcementScopeKey;
@@ -196,7 +191,10 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
             texts.push(entry.text);
         }
         if (texts.length > 0) {
-            setAnnouncement({ key: keys.join('|'), text: texts.join('. ') });
+            const text = texts.reduce((joined, next) => joined
+                ? `${joined}${/[.!?…。！？]$/u.test(joined) ? ' ' : '. '}${next.trim()}`
+                : next.trim(), '');
+            setAnnouncement({ key: keys.join('|'), text });
         }
     }, [
         props.announcementScopeKey,
@@ -234,13 +232,19 @@ export const VoiceAnnouncerSurface = React.memo(function VoiceAnnouncerSurface(p
  * Voice surface.
  */
 export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactElement | null {
+    const enabled = useFeatureEnabled('voice');
+    const snap = useVoiceSessionSnapshot();
+    if (!enabled && snap.status === 'disconnected') return null;
+    return <VoiceAnnouncerRuntime snapshot={snap} />;
+});
+
+function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnType<typeof useVoiceSessionSnapshot> }>): React.ReactElement {
     // The announcer starts nothing, so the idle target is inert here: it reads the running
     // attempt's own facts. It states the app-level scope rather than a session it would have had
     // to infer from a route — which is the placement knowledge this surface must not carry.
     const control = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL);
     const voice = useSetting('voice');
     const canonicalVoice = React.useMemo(() => voiceSettingsParse(voice), [voice]);
-    const snap = useVoiceSessionSnapshot();
     const providerId = resolveVoicePresentedProviderId(snap, canonicalVoice, voiceProviderRegistry) ?? 'off';
     /*
      * Gated on the same setting the surfaces are (`useVoiceSurfaceModel.ts:153`).
@@ -254,7 +258,7 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
         activeControlSessionId: control.sessionId,
         // Placement-free by construction: the announcer follows the attempt, not a route.
         surfaceSessionId: null,
-        transcriptEnabled: activityFeedEnabled,
+        transcriptEnabled: activityFeedEnabled && snap.status !== 'disconnected',
         voiceSettings: voice,
     });
     /*
@@ -274,6 +278,7 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
         control.sessionId ?? '',
     ].join('|'), [accountScope, control.sessionId]);
 
+    const recoveryMessage = resolveVoiceListeningNotice(control) ?? (control.recoveryAvailable ? control.recoveryLabel : null);
     const stateAnnouncements = React.useMemo<readonly VoiceStateAnnouncement[]>(() => [
         {
             id: 'session-attention',
@@ -287,10 +292,8 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
         },
         {
             id: 'recovery',
-            transitionKey: control.recoveryAvailable
-                ? `voice-recovery:${control.recoveryLabel ?? 'available'}`
-                : 'voice-recovery:none',
-            text: control.recoveryAvailable ? control.recoveryLabel : null,
+            transitionKey: `voice-recovery:${recoveryMessage ?? 'none'}`,
+            text: recoveryMessage,
         },
     ], [
         control.statusCell,
@@ -298,8 +301,7 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
         control.capturing,
         control.micStateLabel,
         control.muted,
-        control.recoveryAvailable,
-        control.recoveryLabel,
+        recoveryMessage,
     ]);
     return (
         <VoiceAnnouncerSurface
@@ -310,4 +312,4 @@ export const VoiceAnnouncer = React.memo(function VoiceAnnouncer(): React.ReactE
             transcriptEntries={visibleTranscriptEntries}
         />
     );
-});
+}

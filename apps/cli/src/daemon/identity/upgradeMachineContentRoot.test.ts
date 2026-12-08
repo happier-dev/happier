@@ -1,0 +1,150 @@
+import { randomBytes } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { computeAccountPqEnrollmentPredecessorInstallationId, enrollAccountFromRecoverySecretV1,
+    type AccountPqEnrollmentV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import {
+    createMachineContentRootDirectAcknowledgementInputV1,
+    MachineContentRootUpgradeOperationV1Schema,
+    verifyMachineContentRootRequestV1,
+} from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import type { z } from 'zod/mini';
+import { withTempDir } from '@/testkit/fs/tempDir';
+
+const accountId = 'account-incumbent';
+const homeId = 'srv_predecessor';
+const serverUrl = 'https://predecessor.test';
+const machineId = 'machine-incumbent';
+const signedSignIn = 'sign-in-current';
+const token = (sid?: string) => `e30.${Buffer.from(JSON.stringify({ sub: accountId, ...(sid ? { sid, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } } : { extras: { session: 'released-session' } }) })).toString('base64url')}.fixture`;
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.doUnmock('@happier-dev/protocol/crypto/pqcWriterActivation');
+    vi.resetModules();
+});
+
+async function withPredecessorInstallation<T>(use: (fixture: Awaited<ReturnType<typeof readFixture>>) => Promise<T>) {
+    return await withTempDir('machine-root-incumbent-', async home => {
+        vi.stubEnv('HAPPIER_HOME_DIR', home);
+        vi.stubEnv('HAPPIER_SERVER_URL', serverUrl);
+        vi.stubEnv('HAPPIER_API_TOKEN', undefined);
+        vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', undefined);
+        vi.resetModules();
+        return await use(await readFixture());
+    });
+}
+
+async function readFixture() {
+    const { configuration } = await import('@/configuration');
+    const { readStoredCredentials } = await import('@/persistence');
+    const secret = new Uint8Array(32).fill(17);
+    const incumbent = deriveEd25519KeyPair(new Uint8Array(32).fill(42));
+    const identity = {
+        version: 1 as const, installationId: 'incumbent-installation', createdAt: 1,
+        publicKey: encodeBase64(incumbent.publicKey, 'base64url'),
+        privateKey: encodeBase64(incumbent.secretKey, 'base64url'),
+    };
+    const credentialsFile = join(configuration.serversDir, configuration.activeServerId, 'access.key');
+    await mkdir(dirname(credentialsFile), { recursive: true });
+    await writeFile(credentialsFile, JSON.stringify({ token: token(), secret: encodeBase64(secret) }), { mode: 0o600 });
+    await writeFile(configuration.installationIdentityFile, JSON.stringify(identity), { mode: 0o600 });
+    const credentials = await readStoredCredentials();
+    if (!credentials) throw new Error('0.2 credential fixture did not load');
+    return { credentials, secret, identity, incumbent, readStoredCredentials,
+        scope: { serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl, homeId,
+            credentials, signal: new AbortController().signal, installation: { machineId, identity } } };
+}
+
+it('does not probe the absent upgrade route when activation is off', async () => {
+    vi.doMock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: false }));
+    await withPredecessorInstallation(async ({ scope }) => {
+        const get = vi.spyOn((await import('axios')).default, 'get').mockResolvedValue({ status: 404 });
+        const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
+        await upgradeOwnMachineContentRoot(scope);
+        expect(get).not.toHaveBeenCalled();
+    });
+});
+
+it('authenticates the retained recovery key and readies the same 0.2 installation', async () => {
+    vi.doMock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
+    await withPredecessorInstallation(async ({ scope, secret, incumbent, identity, readStoredCredentials }) => {
+        const accountKey = deriveEd25519KeyPair(secret);
+        const facts = { accountId, homeId, ed25519Pk: encodeBase64(accountKey.publicKey, 'base64url'),
+            predecessorInstallations: [computeAccountPqEnrollmentPredecessorInstallationId(machineId, incumbent.publicKey)] };
+        let enrollment: z.infer<typeof AccountPqEnrollmentV1Schema> | undefined;
+        await enrollAccountFromRecoverySecretV1({
+            homeId, accountId, recoverySecret: secret, randomBytes, credentialIsCurrent: async () => true,
+            mutate: async body => {
+                if (body.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+                const { operation: _, incumbentSignature, possessionSignature, ...keys } = body;
+                enrollment = { binding: { v: 1, ...facts, ...keys }, incumbentSignature, possessionSignature };
+                return { status: 'enrolled', enrollment };
+            },
+        });
+        if (!enrollment) throw new Error('Enrollment fixture failed');
+        const binding = enrollment.binding;
+        const challenge = {
+            challengeId: 'incumbent-challenge', nonce: 'incumbent-nonce',
+            issuedAt: '2026-12-06T09:00:00.000Z', expiresAt: '2026-12-06T09:01:00.000Z',
+            audience: { origin: serverUrl, serverIdentityId: homeId },
+        };
+        // Home begins with the released Machine shape: no sign-in selector or upgrade slot.
+        const row = { id: machineId, installationId: identity.installationId, signInId: null as string | null, ready: false };
+        const publishedMachine = { id: machineId, managedMachineRef: null, metadata: null, metadataVersion: 0,
+            daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: identity.installationId };
+        const network = (await import('axios')).default;
+        vi.spyOn(network, 'get').mockImplementation(async url => {
+            if (url.endsWith('/content-root-upgrade')) return { status: 200, data: { enrollment, slot: null } };
+            if (url.endsWith('/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+            if (url.endsWith('/currentness')) return { status: 200, data: {
+                mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content',
+            } };
+            if (url.endsWith(`/machines/${machineId}`)) return { status: 200, data: { machine: publishedMachine } };
+            throw new Error(`Unexpected GET ${url}`);
+        });
+        vi.spyOn(network, 'post').mockImplementation(async (url, body: unknown) => {
+            if (url.endsWith('/auth/challenge')) return { status: 200, data: challenge };
+            if (url.endsWith('/v1/auth')) {
+                const proof = KeyChallengeV2AuthRequestSchema.parse(body);
+                expect(proof).toMatchObject({ expectedAccountId: accountId, requireExistingAccount: true, credentialKind: 'terminal' });
+                const signed = createKeyChallengeProofSigningInputV3({
+                    proofSuite: 'ml-dsa-65', purpose: 'account', credentialKind: 'terminal', locator: accountKey.publicKey,
+                    challenge: { ...challenge, expectedAccountId: accountId, requireExistingAccount: true },
+                });
+                expect(await verifyAccountMlDsa65(signed, decodeBase64(proof.signature),
+                    decodeBase64(binding.mlDsa65Pk, 'base64url'))).toBe(true);
+                return { status: 200, data: { success: true, token: token(signedSignIn) } };
+            }
+            if (url.endsWith('/v1/machines')) {
+                expect(body).toMatchObject({ id: row.id, installationId: row.installationId, rePairSignIn: true });
+                row.signInId = signedSignIn;
+                return { status: 200, data: { machineSignInRePair: true, machine: publishedMachine } };
+            }
+            if (url.endsWith('/content-root-upgrade')) {
+                const operation = MachineContentRootUpgradeOperationV1Schema.parse(body);
+                if (operation.op !== 'acknowledge' || !('ack' in operation)) throw new Error('Expected direct ACK');
+                expect(operation.request.request.signInId).toBe(row.signInId);
+                expect(operation.ack).toMatchObject({ source: 'local-recovery', accountXWingPk: binding.xWingDraft11Pk });
+                expect(verifyMachineContentRootRequestV1(operation.request, incumbent.publicKey)).toBe(true);
+                const message = createMachineContentRootDirectAcknowledgementInputV1(operation.ack);
+                expect(verifyEd25519Signature(message, decodeBase64(operation.installationSignature, 'base64url'), incumbent.publicKey)).toBe(true);
+                expect(await verifyAccountMlDsa65(message, decodeBase64(operation.accountSignature!, 'base64url'),
+                    decodeBase64(binding.mlDsa65Pk, 'base64url'))).toBe(true);
+                row.ready = true;
+                return { status: 200, data: { phase: 'ready' } };
+            }
+            throw new Error(`Unexpected POST ${url}`);
+        });
+        const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
+        await upgradeOwnMachineContentRoot(scope);
+        expect(row).toMatchObject({ id: machineId, signInId: signedSignIn, ready: true });
+        expect(await readStoredCredentials()).toMatchObject({ token: token(signedSignIn), encryption: { type: 'legacy', secret } });
+    });
+});

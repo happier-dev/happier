@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
@@ -8,7 +9,9 @@ import { describeRoleRunsAs } from '@/components/roles/catalog/rolePresentation'
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
@@ -17,17 +20,24 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-export function workflowUsedRoleIds(definition: WorkflowDefinitionV1): readonly string[] {
+/** Text paints no colour of its own; role facts read in primary ink in both themes. */
+const styles = StyleSheet.create((theme) => ({
+    primary: { color: theme.colors.text.primary },
+}));
+
+type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'roles'>;
+
+export function workflowUsedRoleIds(definition: WorkflowRoleDefinition): readonly string[] {
     return [...new Set(walkWorkflowBlocks(definition.blocks).flatMap((block) => {
         if (block.kind !== 'step') return [];
-        const engine = block.execution?.engine ?? definition.defaults.engine;
-        return engine && 'role' in engine ? [engine.role] : [];
+        const engine = readWorkflowEngineChoiceV1(definition.defaults, block.execution);
+        return engine && 'roleId' in engine ? [engine.roleId] : [];
     }))];
 }
 
 /** Mounted only in the open chip. All editable effective fields come from ORC's resolver. */
 export function WorkflowRunRoles(props: Readonly<{
-    definition: WorkflowDefinitionV1;
+    definition: WorkflowRoleDefinition;
     roleIds: readonly string[];
     overrides: readonly RoleOverrideV1[];
     onChange: (overrides: readonly RoleOverrideV1[]) => void;
@@ -40,7 +50,7 @@ export function WorkflowRunRoles(props: Readonly<{
     const catalog = useRoleCatalog();
     const presentEngine = useRoleEnginePresentation();
     if (catalog.status !== 'ready') return <View>
-        <Text accessibilityRole={catalog.status === 'failed' ? 'alert' : undefined}>
+        <Text accessibilityRole={catalog.status === 'failed' ? 'alert' : undefined} style={styles.primary}>
             {catalog.status === 'failed' ? t('roles.settings.loadFailed') : t('common.loading')}
         </Text>
         {catalog.status === 'failed' ? <RoundButton size="small" title={t('common.retry')} onPress={catalog.refresh} /> : null}
@@ -51,7 +61,7 @@ export function WorkflowRunRoles(props: Readonly<{
             settingsOverrides: entry?.override ? { [roleId]: entry.override } : {}, workflowRoles: props.definition.roles };
         const original = resolveRoleSelectionV1(layers);
         const current = resolveRoleSelectionV1({ ...layers, runOverrides: props.overrides });
-        if (!original.ok || !current.ok) return <Text key={roleId} accessibilityRole="alert">{t('roles.settings.engineUnavailable')}</Text>;
+        if (!original.ok || !current.ok) return <Text key={roleId} accessibilityRole="alert" style={styles.primary}>{t('roles.settings.engineUnavailable')}</Text>;
         const override = props.overrides.find((value) => value.roleId === roleId);
         const engine = presentEngine(current.selection.engine);
         const originalEngine = presentEngine(original.selection.engine);
@@ -59,9 +69,9 @@ export function WorkflowRunRoles(props: Readonly<{
             ...props.overrides.filter((value) => value.roleId !== roleId), { ...override, roleId, ...patch },
         ]);
         return <View key={roleId}>
-            <FieldItem label={current.selection.name} supportingText={t('workflows.start.rolesUnchanged')}>
+            <FieldItem label={roleDisplayName(current.selection)} supportingText={t('workflows.start.rolesUnchanged')}>
                 {!pluginJsonValuesEqual(original.selection.engine ?? null, current.selection.engine ?? null)
-                    ? <Text>{`${originalEngine.label ?? t('roles.rail.defaultEngine')} → ${engine.label ?? t('roles.rail.defaultEngine')}`}</Text> : null}
+                    ? <Text style={styles.primary}>{`${originalEngine.label ?? t('roles.rail.defaultEngine')} → ${engine.label ?? t('roles.rail.defaultEngine')}`}</Text> : null}
                 <RoleEngineField engine={current.selection.engine} label={engine.label} leading={engine.icon}
                     serverId={props.serverId} machineId={props.machineId} directory={props.directory}
                     disabled={props.pending} onChange={(value) => change({ engine: value })} testID={`${props.prefix}-role-${roleId}-engine`} />
@@ -84,8 +94,8 @@ export function WorkflowAcceptedRunRoles(props: Readonly<{ leaves: readonly Work
     const presentEngine = useRoleEnginePresentation();
     const roles = [...new Map(props.leaves.flatMap((leaf) => leaf.role
         ? [[JSON.stringify([leaf.sourceKey, leaf.role.roleId]), leaf.role] as const] : [])).entries()];
-    return <View>{roles.map(([key, role]) => <FieldItem key={key} label={role.name}>
-        <Text>{presentEngine(role.engine).label ?? t('roles.rail.defaultEngine')}</Text>
-        <Text>{describeRoleRunsAs(role.runsAs.kind)}</Text>
+    return <View>{roles.map(([key, role]) => <FieldItem key={key} label={roleDisplayName(role)}>
+        <Text style={styles.primary}>{presentEngine(role.engine).label ?? t('roles.rail.defaultEngine')}</Text>
+        <Text style={styles.primary}>{describeRoleRunsAs(role.runsAs.kind)}</Text>
     </FieldItem>)}</View>;
 }

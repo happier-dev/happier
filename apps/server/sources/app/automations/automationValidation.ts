@@ -1,24 +1,34 @@
+import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { z } from "zod/mini";
-import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { AUTOMATION_INT_COLUMN_MAX } from '@happier-dev/protocol/automations/automationColumnBoundsV1';
-import { AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS, AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, AUTOMATION_TEMPLATE_PLAIN_V1_KIND, AutomationTemplateEnvelopeSchema, LegacyEncryptedAutomationTemplateEnvelopeSchema, LegacyPlainAutomationTemplateEnvelopeSchema } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
+import { AutomationOnceScheduleSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, AUTOMATION_TEMPLATE_PLAIN_V1_KIND, AutomationTemplateEnvelopeSchema, LegacyEncryptedAutomationTemplateEnvelopeSchema, LegacyPlainAutomationTemplateEnvelopeSchema } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { type AutomationEventFilterPayloadSchemaValidationIssueV1 } from '@happier-dev/protocol/automations/event';
 
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
+import { CronExpressionParser } from 'cron-parser';
 
 import type {
     AutomationAssignmentInput,
     AutomationLegacyTemplateEnvelopeAdmission,
-    AutomationLegacyUpsertInput,
-    AutomationPatchInput,
-    AutomationLegacyScheduleInput,
     AutomationScheduleInput,
 } from "./automationTypes";
 
 export class AutomationValidationError extends Error {
+    readonly statusCode: number = 400;
+
     constructor(message: string) {
         super(message);
         this.name = "AutomationValidationError";
+    }
+}
+
+/** Account or installation currentness of a watcher selected at write admission. */
+export class AutomationEventWatcherCurrentnessError extends AutomationValidationError {
+    constructor(readonly code: typeof AUTOMATION_EVENT_WATCHER_NOT_CURRENT | typeof AUTOMATION_EVENT_WATCHER_NOT_OWNED
+        = AUTOMATION_EVENT_WATCHER_NOT_CURRENT) {
+        super(code);
+        this.name = "AutomationEventWatcherCurrentnessError";
     }
 }
 
@@ -38,13 +48,9 @@ export class AutomationEventFilterValidationError extends AutomationValidationEr
     }
 }
 
-const AssignmentSchema = z.strictObject({
-    machineId: z.string().check(z.trim(), z.minLength(1)),
-    enabled: z.optional(z.boolean()),
-    priority: z.optional(z.number().check(z.int(), z.minimum(-100), z.maximum(100))),
-});
 
 const ScheduleSchema = z.discriminatedUnion("kind", [
+    AutomationOnceScheduleSchema,
     z.strictObject({
         kind: z.literal("interval"),
         everyMs: z.number().check(z.int(), z.minimum(1_000), z.maximum(AUTOMATION_INT_COLUMN_MAX)),
@@ -57,30 +63,6 @@ const ScheduleSchema = z.discriminatedUnion("kind", [
     }),
 ]);
 
-const LegacyScheduleSchema = z.discriminatedUnion("kind", [
-    ...ScheduleSchema._zod.def.options,
-    z.strictObject({ kind: z.literal("manual") }),
-]);
-
-const UpsertSchema = z.strictObject({
-    name: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-    description: z.nullable(z.optional(z.string().check(z.maxLength(2_000)))),
-    enabled: z._default(z.boolean(), true),
-    schedule: LegacyScheduleSchema,
-    targetType: z.enum(["new_session", "existing_session"]),
-    templateCiphertext: z.string().check(z.trim(), z.minLength(1), z.maxLength(AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS)),
-    assignments: z.optional(z.array(AssignmentSchema)),
-});
-
-const PatchSchema = z.strictObject({
-    name: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-    description: z.nullable(z.optional(z.string().check(z.maxLength(2_000)))),
-    enabled: z.optional(z.boolean()),
-    schedule: z.optional(LegacyScheduleSchema),
-    targetType: z.optional(z.enum(["new_session", "existing_session"])),
-    templateCiphertext: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS))),
-    assignments: z.optional(z.array(AssignmentSchema)),
-});
 
 function toMessage(error: z.core.$ZodError): string {
     const issue = error.issues[0];
@@ -186,10 +168,7 @@ export function assertAutomationTemplateEnvelopeForAccountMode(
         }
     }
     if (!envelope) {
-        if (currentEnvelope.success) {
-            throw new AutomationValidationError("templateCiphertext: invalid template envelope");
-        }
-        throw new AutomationValidationError(`templateCiphertext: ${toMessage(currentEnvelope.error)}`);
+        throw new AutomationValidationError(`templateCiphertext: ${toMessage(currentEnvelope.error!)}`);
     }
 
     if (accountMode === "e2ee") {
@@ -225,7 +204,7 @@ export function assertAutomationTemplateEnvelopeForAccountMode(
 
 }
 
-function assertScheduleIsComputable(schedule: { kind: "interval" | "cron"; everyMs?: number; scheduleExpr?: string; timezone?: string | null }): void {
+function assertScheduleIsComputable(schedule: AutomationScheduleInput): void {
     const now = new Date();
     const due = computeNextDueAtForAutomation({
         now,
@@ -233,6 +212,7 @@ function assertScheduleIsComputable(schedule: { kind: "interval" | "cron"; every
         everyMs: schedule.kind === "interval" ? (schedule.everyMs ?? null) : null,
         scheduleExpr: schedule.kind === "cron" ? (schedule.scheduleExpr ?? null) : null,
         timezone: schedule.timezone ?? null,
+        scheduledAt: schedule.kind === "once" ? new Date(schedule.scheduledAt) : null,
     });
     if (!due) {
         throw new AutomationValidationError("schedule: unsupported or invalid schedule");
@@ -253,104 +233,37 @@ export function parseAutomationScheduleInput(raw: unknown): AutomationScheduleIn
     return parsed.data;
 }
 
-function parseAutomationLegacyScheduleInput(raw: unknown): AutomationLegacyScheduleInput {
-    const parsed = LegacyScheduleSchema.safeParse(raw);
-    if (!parsed.success) {
-        throw new AutomationValidationError(toMessage(parsed.error));
-    }
-    if (parsed.data.kind !== "manual") {
-        assertScheduleIsComputable(parsed.data);
-    }
-    return parsed.data;
-}
+const HOSTED_DATA_VIEW_MIN_INTERVAL_MS = 15 * 60_000;
 
-export function parseAutomationUpsertInput(
-    raw: unknown,
-    opts?: Readonly<{
-        accountMode?: "e2ee" | "plain";
-        allowLegacyEncryptedExistingSessionTemplate?: boolean;
-    }>,
-): AutomationLegacyUpsertInput {
-    const parsed = UpsertSchema.safeParse(raw);
-    if (!parsed.success) {
-        throw new AutomationValidationError(toMessage(parsed.error));
+/** Proves the hosted minimum from the scheduler's parsed UTC cron fields. Calendar filters can only remove instants. */
+export function assertHostedDataViewSchedule(schedule: Readonly<{
+    kind: string; everyMs?: number | null; scheduleExpr?: string | null; timezone?: string | null;
+}>): void {
+    if (schedule.kind === 'once') return;
+    if (schedule.kind === 'interval') {
+        if ((schedule.everyMs ?? 0) < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) {
+            throw new AutomationValidationError('Hosted Data View interval must be at least fifteen minutes');
+        }
+        return;
     }
-    const schedule = parseAutomationLegacyScheduleInput(parsed.data.schedule);
-
-    const accountMode = opts?.accountMode === "plain" ? "plain" : "e2ee";
-    const legacyTemplateEnvelopeAdmission =
-        opts?.allowLegacyEncryptedExistingSessionTemplate
-            ? readLegacyExistingSessionTemplateAdmission(
-                parsed.data.templateCiphertext,
-                parsed.data.targetType,
-            )
-            : undefined;
-    assertAutomationTemplateEnvelopeForAccountMode(
-        parsed.data.templateCiphertext,
-        accountMode,
-        parsed.data.targetType,
-        legacyTemplateEnvelopeAdmission,
-    );
-
-    return {
-        ...parsed.data,
-        schedule,
-        assignments: normalizeAutomationAssignments(parsed.data.assignments),
-        ...(legacyTemplateEnvelopeAdmission
-            ? { legacyTemplateEnvelopeAdmission }
-            : {}),
-    };
-}
-
-export function parseAutomationPatchInput(
-    raw: unknown,
-    opts?: Readonly<{
-        accountMode?: "e2ee" | "plain";
-        allowLegacyEncryptedExistingSessionTemplate?: boolean;
-        effectiveTargetType?: "new_session" | "existing_session";
-    }>,
-): AutomationPatchInput {
-    const parsed = PatchSchema.safeParse(raw);
-    if (!parsed.success) {
-        throw new AutomationValidationError(toMessage(parsed.error));
+    if (schedule.kind !== 'cron' || !schedule.scheduleExpr
+        || (schedule.timezone && schedule.timezone !== 'UTC' && schedule.timezone !== 'Etc/UTC')) {
+        throw new AutomationValidationError('Hosted Data View cron cadence is unavailable for this timezone');
     }
-    if (!Object.values(parsed.data).some((value) => value !== undefined)) {
-        throw new AutomationValidationError("Automation patch must include at least one field");
+    let fields;
+    try {
+        fields = CronExpressionParser.parse(schedule.scheduleExpr, { tz: 'UTC' }).fields;
+    } catch {
+        throw new AutomationValidationError('Hosted Data View cron schedule is invalid');
     }
-    const schedule = parsed.data.schedule === undefined
-        ? undefined
-        : parseAutomationLegacyScheduleInput(parsed.data.schedule);
-
-    if (typeof parsed.data.templateCiphertext === "string") {
-        const accountMode = opts?.accountMode === "plain" ? "plain" : "e2ee";
-        const targetType = parsed.data.targetType
-            ?? opts?.effectiveTargetType
-            ?? null;
-        const legacyTemplateEnvelopeAdmission =
-            opts?.allowLegacyEncryptedExistingSessionTemplate
-                ? readLegacyExistingSessionTemplateAdmission(
-                    parsed.data.templateCiphertext,
-                    targetType,
-                )
-                : undefined;
-        assertAutomationTemplateEnvelopeForAccountMode(
-            parsed.data.templateCiphertext,
-            accountMode,
-            targetType,
-            legacyTemplateEnvelopeAdmission,
-        );
-        return {
-            ...parsed.data,
-            ...(schedule ? { schedule } : {}),
-            assignments: normalizeAutomationAssignments(parsed.data.assignments),
-            ...(legacyTemplateEnvelopeAdmission
-                ? { legacyTemplateEnvelopeAdmission }
-                : {}),
-        };
+    const instants = fields.hour.values.map(Number).flatMap(hour => fields.minute.values.map(Number).flatMap(minute =>
+        fields.second.values.map(Number).map(second => ((hour * 60 + minute) * 60 + second) * 1_000)))
+        .sort((a, b) => a - b);
+    const dayMs = 24 * 60 * 60_000;
+    if (instants.some((instant, index) => {
+        const next = instants[index + 1] ?? instants[0]! + dayMs;
+        return next - instant < HOSTED_DATA_VIEW_MIN_INTERVAL_MS;
+    })) {
+        throw new AutomationValidationError('Hosted Data View cron interval must be at least fifteen minutes');
     }
-    return {
-        ...parsed.data,
-        ...(schedule ? { schedule } : {}),
-        assignments: normalizeAutomationAssignments(parsed.data.assignments),
-    };
 }

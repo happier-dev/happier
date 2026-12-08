@@ -18,14 +18,21 @@ import { sync } from '@/sync/sync';
 import { HappyError } from '@/utils/errors/errors';
 import { setAccountIdentityShowOnProfile } from '@/sync/api/account/apiIdentity';
 import { storage } from '@/sync/domains/state/storageStore';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { authProviderRegistry, getAuthProvider, normalizeProviderId } from '@/auth/providers/registry';
 import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
-import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
+import {
+    isNativeAuthenticationMethodId,
+    projectAuthEntryMethodCapabilities,
+    projectAuthenticationMethodCapabilities,
+    type AuthenticationMethodCapabilities,
+} from '@/auth/capabilities/authMethodCapabilities';
 import { useOAuthProviderConfigured } from '@/hooks/server/useOAuthProviderConfigured';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { Icon } from '@/components/ui/icons/Icon';
+import { oauthProviderIconName } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
@@ -104,6 +111,40 @@ async function openProviderConnectUrl(params: {
         await Modal.alert(t('common.error'), t('errors.operationFailed'));
         return false;
     }
+}
+
+/** The connections a catalog offers, one per non-native method, as this list draws them. */
+function providerDescriptorsFrom(methods: AuthenticationMethodCapabilities['catalog']['methods']): readonly ProviderDescriptor[] {
+    const descriptors = new Map<string, ProviderDescriptor>();
+    for (const method of methods) {
+        const id = normalizeProviderId(method.id);
+        if (!id || isNativeAuthenticationMethodId(id)) continue;
+        descriptors.set(id, {
+            id,
+            displayName: method.presentation?.displayName ?? id,
+            ...(method.presentation?.iconHint !== undefined
+                ? { iconHint: method.presentation.iconHint }
+                : {}),
+            canConnect: method.enabledActions.some((action) => action.id === 'connect'),
+        });
+    }
+    return [...descriptors.values()];
+}
+
+/**
+ * Retain the last live catalog for its exact Home and Account, or for a public visit. The list's local state
+ * ends when the page closes. Reusing the settled catalog keeps connections visible on a return visit while
+ * its new read runs. The single retained answer is memory-only.
+ */
+let lastSettledCatalog: Readonly<{ targetKey: string; catalog: ProviderCatalogState }> | null = null;
+
+function settledCatalogFor(targetKey: string): ProviderCatalogState | null {
+    return lastSettledCatalog?.targetKey === targetKey ? lastSettledCatalog.catalog : null;
+}
+
+/** Test seam: forget the held catalog. */
+export function resetProviderCatalogForTests(): void {
+    lastSettledCatalog = null;
 }
 
 /**
@@ -209,7 +250,12 @@ function ProviderIdentityItem(props: Readonly<{
         }
     };
 
-    const iconName = props.provider.badgeIconName ?? 'key-outline';
+    // The provider's mark comes from the one presentation owner Welcome draws it with; a hint the app ships no
+    // mark for takes its generic sign-in mark.
+    const iconName = oauthProviderIconName(props.provider.id, {
+        displayName: providerDisplayName,
+        iconHint: props.provider.badgeIconName ?? null,
+    });
     const iconColor = theme.colors.text.secondary;
     const icon =
         identity?.avatarUrl ? (
@@ -221,18 +267,16 @@ function ProviderIdentityItem(props: Readonly<{
                 cachePolicy="memory-disk"
             />
         ) : (
-            <Icon name={iconName as any} size={29} color={iconColor} />
+            <Icon name={iconName} color={iconColor} />
         );
 
     if (!identity) {
         return (
             <Item
                 title={providerDisplayName}
-                subtitle={
-                    connectAvailable === false
-                        ? t('friends.providerGate.notConfigured', { provider: providerDisplayName })
-                        : t('friends.providerGate.title', { provider: providerDisplayName })
-                }
+                subtitle={connectAvailable === false
+                    ? t('settingsAccount.connectionNotOffered')
+                    : t('settingsAccount.connectionNotConnected')}
                 mode="info"
                 showChevron={false}
                 icon={icon}
@@ -307,30 +351,65 @@ function ProviderIdentityItem(props: Readonly<{
 
 export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsProps) => {
     const activeServer = useActiveServerSnapshot();
+    const signedIn = props.credentials !== null;
+    const accountScope = useActiveServerAccountScope(signedIn ? activeServer.serverId : null);
     const featuresSnapshot = useServerFeaturesRuntimeSnapshot();
-    const targetKey = `${activeServer.serverId}\u0000${activeServer.serverUrl}`;
-    const [catalogSnapshot, setCatalogSnapshot] = React.useState<ProviderCatalogSnapshot>(() => ({
-        targetKey,
-        catalog: { kind: 'loading' },
-        requestStatus: 'loading',
-    }));
+    const targetKey = JSON.stringify([activeServer.serverId, activeServer.serverUrl, signedIn, accountScope?.accountId ?? null]);
+    // A return visit starts from the Account's last settled live catalog; the read below refreshes it in place.
+    const [catalogSnapshot, setCatalogSnapshot] = React.useState<ProviderCatalogSnapshot>(() => {
+        const settled = settledCatalogFor(targetKey);
+        return settled
+            ? { targetKey, catalog: settled, requestStatus: 'ready' }
+            : { targetKey, catalog: { kind: 'loading' }, requestStatus: 'loading' };
+    });
     const [retryAttempt, setRetryAttempt] = React.useState(0);
+    const settled = catalogSnapshot.targetKey === targetKey ? null : settledCatalogFor(targetKey);
     const catalog: ProviderCatalogState = catalogSnapshot.targetKey === targetKey
         ? catalogSnapshot.catalog
-        : { kind: 'loading' };
-    const requestStatus = catalogSnapshot.targetKey === targetKey ? catalogSnapshot.requestStatus : 'loading';
+        : settled ?? { kind: 'loading' };
+    const requestStatus = catalogSnapshot.targetKey === targetKey
+        ? catalogSnapshot.requestStatus
+        : settled ? 'ready' : 'loading';
+    // Only the live entry says which connections a Home offers: its released features may name methods the entry
+    // then omits (Home policy, the provider catalog). So no connection is drawn from them; they only count the
+    // lines to hold. A Home that released no method list keeps its one held line: its live answer always draws
+    // the registry's rows.
+    const releasedDescriptors = React.useMemo(() => {
+        if (featuresSnapshot.status !== 'ready') return null;
+        const capabilities = projectAuthenticationMethodCapabilities(featuresSnapshot.features);
+        return capabilities.usesStructuredMethods ? providerDescriptorsFrom(capabilities.catalog.methods) : null;
+    }, [featuresSnapshot]);
+    const releasedMethodList = releasedDescriptors !== null;
+    // A first visit holds one unlabelled line per advertised connection not already linked (a linked identity
+    // draws its own row), so the usual Home moves nothing when the entry lands. Nothing on a held line names its
+    // method; one the entry omits collapses once. A return visit draws its last settled rows instead.
+    const reservedLines = requestStatus === 'loading' && releasedDescriptors
+        ? releasedDescriptors.filter((descriptor) => descriptor.canConnect
+            && !getLinkedProvider(props.profile, descriptor.id)).length
+        : 0;
 
     React.useEffect(() => {
+        // A signed-in visit waits for the applied Account scope instead of dispatching a public read.
+        if (signedIn && !accountScope) return;
         const abortController = new AbortController();
-        setCatalogSnapshot((previous) => ({
-            targetKey,
-            catalog: previous.targetKey === targetKey ? previous.catalog : { kind: 'loading' },
-            requestStatus: previous.targetKey === targetKey && (previous.requestStatus === 'failed' || previous.requestStatus === 'retrying')
-                ? 'retrying'
-                : 'loading',
-        }));
+        const settle = (snapshot: ProviderCatalogSnapshot) => {
+            lastSettledCatalog = { targetKey: snapshot.targetKey, catalog: snapshot.catalog };
+            setCatalogSnapshot(snapshot);
+        };
+        setCatalogSnapshot((previous) => {
+            const known = previous.targetKey === targetKey ? previous.catalog : settledCatalogFor(targetKey) ?? { kind: 'loading' };
+            const retrying = previous.targetKey === targetKey
+                && (previous.requestStatus === 'failed' || previous.requestStatus === 'retrying');
+            return {
+                targetKey,
+                catalog: known,
+                // A settled catalog stays drawn while it is read again.
+                requestStatus: retrying ? 'retrying' : known.kind === 'loading' ? 'loading' : 'ready',
+            };
+        });
         const fail = (retainCatalog: boolean) => {
             if (abortController.signal.aborted) return;
+            if (!retainCatalog && lastSettledCatalog?.targetKey === targetKey) lastSettledCatalog = null;
             setCatalogSnapshot((previous) => ({
                 targetKey,
                 catalog: retainCatalog && previous.targetKey === targetKey && previous.catalog.kind !== 'loading'
@@ -339,11 +418,14 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                 requestStatus: 'failed',
             }));
         };
-        void fetchHomeAuthEntry({ signal: abortController.signal })
+        void fetchHomeAuthEntry({
+            ...(accountScope ? { accountScope } : {}),
+            signal: abortController.signal,
+        })
             .then((result) => {
                 if (abortController.signal.aborted) return;
                 if (result.kind === 'unsupported') {
-                    setCatalogSnapshot({ targetKey, catalog: { kind: 'legacy' }, requestStatus: 'ready' });
+                    settle({ targetKey, catalog: { kind: 'legacy' }, requestStatus: 'ready' });
                     return;
                 }
                 if (result.kind !== 'ready' || result.projection.state !== 'ready') {
@@ -352,28 +434,15 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                 }
 
                 const capabilities = projectAuthEntryMethodCapabilities(result.projection);
-                const descriptors = new Map<string, ProviderDescriptor>();
-                for (const method of capabilities.catalog.methods) {
-                    const id = normalizeProviderId(method.id);
-                    if (!id || id === 'key_challenge' || id === 'email_password' || id === 'mtls') continue;
-                    descriptors.set(id, {
-                        id,
-                        displayName: method.presentation?.displayName ?? id,
-                        ...(method.presentation?.iconHint !== undefined
-                            ? { iconHint: method.presentation.iconHint }
-                            : {}),
-                        canConnect: method.enabledActions.some((action) => action.id === 'connect'),
-                    });
-                }
-                setCatalogSnapshot({
+                settle({
                     targetKey,
-                    catalog: { kind: 'current', descriptors: [...descriptors.values()] },
+                    catalog: { kind: 'current', descriptors: providerDescriptorsFrom(capabilities.catalog.methods) },
                     requestStatus: 'ready',
                 });
             })
             .catch(() => fail(true));
         return () => abortController.abort();
-    }, [activeServer.generation, targetKey, retryAttempt]);
+    }, [accountScope, activeServer.generation, targetKey, retryAttempt, signedIn]);
 
     const rows = React.useMemo(() => {
         const byId = new Map<string, Readonly<{
@@ -381,8 +450,8 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
             connectAvailable?: boolean | null;
             management: NonNullable<Profile['linkedIdentityManagementV1']>[number] | null;
         }>>();
-        // While the catalog loads nothing is guessed from the registry: a guessed row would vanish
-        // or change on arrival. The loading line below holds the place instead.
+        // While the catalog loads nothing is guessed from the registry or the released features: a guessed
+        // row would vanish or change on arrival.
         if (catalog.kind === 'legacy') {
             for (const provider of authProviderRegistry) {
                 const id = normalizeProviderId(provider.id);
@@ -464,9 +533,9 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
 
     return (
         <>
-            {/* The connections line is held while the catalog loads, and a failed read takes that
-                same line with Retry: the sheet never gains or loses a row on arrival. */}
-            {requestStatus !== 'ready' ? (
+            {/* A failed read takes the connections line with Retry; on a Home that released no method list
+                that line is held while the catalog loads. */}
+            {requestStatus !== 'ready' && (requestStatus !== 'loading' || !releasedMethodList) ? (
                 <ItemLoadStateRows
                     testID="settings-account-identity-catalog"
                     state={requestStatus === 'loading'
@@ -477,6 +546,15 @@ export const ProviderIdentityItems = React.memo((props: ProviderIdentityItemsPro
                             onRetry: retryCatalog,
                         }}
                     rows={1}
+                    lines={2}
+                    accessibilityLabel={t('common.loading')}
+                />
+            ) : null}
+            {reservedLines > 0 ? (
+                <ItemLoadStateRows
+                    testID="settings-account-identity-reserve"
+                    state={{ kind: 'loading' }}
+                    rows={reservedLines}
                     lines={2}
                     accessibilityLabel={t('common.loading')}
                 />

@@ -48,6 +48,47 @@ describe('ExecutionRunRow', () => {
         standardCleanup();
     });
 
+    it('says a failed Run\'s typed cause in its row instead of only its process facts', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed', error: { code: 'usage_limit', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'usage_limit', source: 'usage_limit',
+            sanitizedPreview: 'Codex usage limit reached' } } }} subtitle="PID 123" />);
+        expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.title');
+        expect(screen.getTextContent()).not.toContain('PID 123');
+        standardCleanup();
+    });
+
+    // REVIEW-DELTA2 N2: a runtime issue with no known cause still has the presenter's plain summary line, so the row
+    // says that line in place of its process facts, as it did before the shared run-failure line was extracted.
+    it('says the plain stopped-with-an-error line for a runtime issue with no known cause, never its process facts', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed', error: { code: 'unknown_failure', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1, code: 'unknown_failure', source: 'agent_process_exit',
+            sanitizedPreview: '/home/alice/.codex/log: stack trace' } } }} subtitle="PID 123" />);
+        expect(screen.getTextContent()).toContain('errors.agentStoppedWithError');
+        expect(screen.getTextContent()).not.toContain('PID 123');
+        expect(screen.getTextContent()).not.toContain('stack trace');
+        standardCleanup();
+    });
+
+    it('leads a failed Run\'s line with its cause, so a narrow row ellipsizes the metadata, never the cause', async () => {
+        const { Item } = await import('@/components/ui/lists/Item');
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed',
+            resolvedSelection: { source: 'inherited', modelId: 'applied-model', connectedServices: null },
+            error: { code: 'provider_authorization_changed' } }} />);
+        const subtitle = String(screen.findAllByType(Item)[0]!.props.subtitle);
+        expect(subtitle.startsWith('settingsProviders.errors.accessChangedTitle')).toBe(true);
+        expect(subtitle).toContain('applied-model');
+        standardCleanup();
+    });
+
+    it('says a failed Run\'s cause from its code alone, and names the provider failure, not its instruction', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed',
+            error: { code: 'provider_authorization_changed' } }} subtitle="PID 123" />);
+        expect(screen.getTextContent()).toContain('settingsProviders.errors.accessChangedTitle');
+        expect(screen.getTextContent()).not.toContain('accessChangedDescription');
+        expect(screen.getTextContent()).not.toContain('PID 123');
+        standardCleanup();
+    });
+
     it('names the Run model by its Agent catalog title, not the raw model id', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run,
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -64,6 +105,20 @@ describe('ExecutionRunRow', () => {
         const row = screen.tree.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === 'Reviewer A')[0]!;
         expect(row.props.role ?? row.props.accessibilityRole).toBe('button');
         expect(row.props.accessibilityHint).toBe('runs.openRun');
+        standardCleanup();
+    });
+
+    // A host's own control (Stop) is a sibling of the row's press target: a button inside a button is
+    // invalid markup on the web and steals the row's press.
+    it('keeps the host accessory outside the row press target', async () => {
+        const screen = await renderScreen(React.createElement(ExecutionRunRow, {
+            run: run as any,
+            onPress: vi.fn(),
+            rightAccessory: React.createElement('button', { 'aria-label': 'Stop run' }),
+        }));
+        const row = screen.tree.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLabel === 'Reviewer A')[0]!;
+        expect(row.findAll((node) => node.type === 'button')).toHaveLength(0);
+        expect(screen.tree.root.findAll((node) => node.type === 'button')).toHaveLength(1);
         standardCleanup();
     });
 

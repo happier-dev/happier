@@ -1,12 +1,74 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
+import { createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit';
 import { buildSessionListRenderableFromSession } from '../listing/sessionListRenderable';
+import { createSessionListPresentationSource } from '../listing/sessionListRenderableSessionProjection';
 import { projectUiSessionAwareness } from './sessionAwareness';
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { resolveSessionPersonalAttentionForViewer } from '../readState/sessionViewerAttention';
 
 describe('UI Session awareness acquisition adapter', () => {
+    it('publishes only changed question topics from the compact list projection', () => {
+        const ask = { kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: 1_000,
+            arguments: { questions: [{ question: 'Who gets rc.2 on TestFlight?' }] } };
+        const source = createSessionFixture({ id: 'lead', encryptionMode: 'plain', active: true, activeAt: 1_000,
+            presence: 'online', agentState: { requests: { ask } } });
+        const buildRow = (session: typeof source, previous?: ReturnType<typeof buildSessionListRenderableFromSession>) =>
+            buildSessionListRenderableFromSession(session, previous, []);
+        const row = buildRow(source);
+        expect(projectUiSessionAwareness(row, 1_001)).toHaveProperty('asksTopic', 'Who gets rc.2 on TestFlight?');
+        const peerSessions = Array.from({ length: 999 }, (_, index) =>
+            createSessionFixture({ id: `peer-${index}`, encryptionMode: 'plain', active: false }));
+        const peers = peerSessions.map(peer => buildRow(peer));
+        const initialRows = [row, ...peers];
+        const changed = buildRow({ ...source, agentStateVersion: source.agentStateVersion + 1,
+            agentState: { requests: { ask: { ...ask,
+                arguments: { questions: [{ question: 'Which build should ship?' }] },
+            } } } }, row);
+        const publishedRows = [changed, ...peerSessions.map((peer, index) => buildRow(peer, peers[index]))];
+        expect(publishedRows.filter((next, index) => next !== initialRows[index])).toEqual([changed]);
+        expect(projectUiSessionAwareness(changed, 1_001)).toHaveProperty('asksTopic', 'Which build should ship?');
+        expect(buildRow(source, row)).toBe(row);
+        const cleared = buildRow({ ...source, agentStateVersion: source.agentStateVersion + 2,
+            agentState: { requests: {} } }, changed);
+        expect(projectUiSessionAwareness(cleared, 1_001)).not.toHaveProperty('asksTopic');
+        expect(projectUiSessionAwareness({ ...row, encryptionMode: 'e2ee',
+            encryptedContentAvailability: 'encrypted_content_unavailable' }, 1_001)).not.toHaveProperty('asksTopic');
+    });
+
+    it('retains compact server question attention without a request ledger only while running and unarchived', () => {
+        const row = createSessionListRenderableSessionFixture({ active: true, activeAt: 1_000,
+            hasPendingPermissionRequests: false, hasPendingUserActionRequests: true, pendingRequestObservedAt: 1_000 });
+        expect(projectUiSessionAwareness({ ...row, archivedAt: 2_000 }, 1_001).operational.reasons)
+            .not.toContain('action_required');
+        expect(projectUiSessionAwareness({ ...row, active: false, archivedAt: null }, 1_001).operational.reasons)
+            .not.toContain('action_required');
+        expect(projectUiSessionAwareness({ ...row, archivedAt: null }, 1_001).operational.reasons)
+            .toContain('action_required');
+    });
+
+    it('requires an open question ledger for a modern viewer question reason while retaining unrelated attention', () => {
+        const row = createSessionListRenderableSessionFixture({ archivedAt: null, hasPendingUserActionRequests: true,
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true,
+                reasons: ['user_action_required', 'unread'], primary: 'user_action_required', presentation: 'full' } }) });
+        expect(resolveSessionPersonalAttentionForViewer(row, 1_001)).toMatchObject({
+            needsAttention: true, reasons: ['unread'], primary: 'unread',
+        });
+    });
+
+    it('reads startup progress from the admitted list source without reviving an older Agent state', () => {
+        const session = createSessionFixture({ encryptionMode: 'plain', active: true, presence: 'online',
+            activeAt: 1_000, agentStateVersion: 4, agentState: { workStatus: 'waiting_for_startup_lock' } });
+        const row = buildSessionListRenderableFromSession(session, undefined, []);
+        const source = createSessionListPresentationSource(row, { baseSession: session });
+        expect(projectUiSessionAwareness(row, 1_001, { presentationSource: source }).workStatus)
+            .toBe('waiting_for_startup_lock');
+        const newerRow = { ...row, agentStateVersion: 5 };
+        const newerSource = createSessionListPresentationSource(newerRow, { baseSession: session });
+        expect(projectUiSessionAwareness(newerRow, 1_001, { presentationSource: newerSource }))
+            .not.toHaveProperty('workStatus');
+    });
     it('keeps canonical current work in the compact row without retaining work history', () => {
         const task = { id: 'task', kind: 'task' as const, origin: 'happier' as const,
             status: 'blocked' as const, statusReason: 'blocked' as const, title: 'Current task', updatedAt: 100 };
@@ -21,7 +83,7 @@ describe('UI Session awareness acquisition adapter', () => {
         const row = buildSessionListRenderableFromSession(session, undefined, []);
         expect(row).toHaveProperty('workDisplay', { v: 1, primaryItem: {
             id: task.id, kind: task.kind, title: task.title, status: task.status, statusReason: task.statusReason,
-        }, hasActiveGoal: true });
+        }, hasActiveGoal: true, currentGoalTitle: goal.title, taskProgress: { done: 1, total: 2 } });
         expect(row).not.toHaveProperty('workState');
         expect(JSON.stringify(row)).not.toContain(history.title);
         expect(projectUiSessionAwareness(row, 1_000).currentWork)
@@ -84,6 +146,30 @@ describe('UI Session awareness acquisition adapter', () => {
         const row = projectUiSessionAwareness(buildSessionListRenderableFromSession(session, undefined, []), 1_000);
         expect(detail.title).toBe('Current summary');
         expect(row.title).toBe(detail.title);
+    });
+
+    it('projects the running count for folded chrome without visiting checklist items', () => {
+        let itemReads = 0;
+        const session = createSessionFixture({
+            active: true, presence: 'online', runtimeActivityState: 'active', runtimeActivityActiveCount: 3,
+            metadata: { path: '/work', host: 'host', sessionWorkStateV1: {
+                v: 1, backendId: 'claude', updatedAt: 100,
+                get items() {
+                    itemReads += 1;
+                    return [{ id: 'step', kind: 'todo', origin: 'vendor', status: 'active', title: 'Write test', updatedAt: 100 }];
+                },
+            } },
+        });
+        const full = projectUiSessionAwareness(session, 100);
+        expect(full.taskProgress).toEqual({ done: 0, total: 1 });
+        expect(itemReads).toBeGreaterThan(0);
+        itemReads = 0;
+        const chrome = projectUiSessionAwareness(session, 100, {
+            includeTitle: false, includeWorkspace: false, includeWork: false,
+        });
+        expect(chrome.runningWorkCount).toBe(3);
+        expect(chrome.runningWorkCount).toEqual(full.runningWorkCount);
+        expect(itemReads).toBe(0);
     });
 
     it('projects the same status facts without reading a title for summary consumers', () => {

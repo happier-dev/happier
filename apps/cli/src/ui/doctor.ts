@@ -15,9 +15,10 @@ import { readDaemonState } from '@/persistence'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import packageJson from '../../package.json'
+import packageJson from '../../package.json' with { type: 'json' }
 import { buildDoctorSnapshot, type DoctorSnapshot } from '@/ui/doctorSnapshot'
-import { redactCliApiTokenArgv } from '@/auth/cliApiToken'
+import { getEnvironmentInfo } from './getEnvironmentInfo'
+import { DIAGNOSTIC_RECENT_DAEMON_LOG_COUNT, DIAGNOSTIC_RECENT_SESSION_LOG_COUNT } from '@/utils/logs/logRetention'
 import { formatRelayAccountIdentity } from '@/auth/formatRelayAccountIdentity'
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness'
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload'
@@ -35,6 +36,7 @@ import {
 } from '@/ui/doctorRedaction'
 
 export { redactDaemonStateForDisplay } from '@/ui/doctorRedaction'
+export { getEnvironmentInfo } from './getEnvironmentInfo'
 
 export function maskValue(value: string): string;
 export function maskValue(value: string | undefined): string | undefined;
@@ -55,34 +57,6 @@ export function maskValue(value: string | undefined): string | undefined {
     }
 
     return `<${value.length} chars>`;
-}
-
-/**
- * Get relevant environment information for debugging
- */
-export function getEnvironmentInfo(): Record<string, any> {
-    return {
-        PWD: process.env.PWD,
-        HAPPIER_HOME_DIR: process.env.HAPPIER_HOME_DIR,
-        HAPPIER_SERVER_URL: process.env.HAPPIER_SERVER_URL,
-        HAPPIER_PROJECT_ROOT: process.env.HAPPIER_PROJECT_ROOT,
-        DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: process.env.DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING,
-        NODE_ENV: process.env.NODE_ENV,
-        DEBUG: process.env.DEBUG,
-        workingDirectory: process.cwd(),
-        processArgv: redactCliApiTokenArgv(process.argv),
-        happyDir: configuration?.happyHomeDir,
-        serverUrl: configuration?.serverUrl,
-        logsDir: configuration?.logsDir,
-        processPid: process.pid,
-        nodeVersion: process.version,
-        platform: process.platform,
-        arch: process.arch,
-        user: process.env.USER,
-        home: process.env.HOME,
-        shell: process.env.SHELL,
-        terminal: process.env.TERM,
-    };
 }
 
 function getLogFiles(logDir: string): { file: string, path: string, modified: Date }[] {
@@ -263,14 +237,11 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             if (state.httpPort) {
                 console.log(`  HTTP Port: ${state.httpPort}`);
             }
-            // "Running" above says nothing about whether the daemon can
-            // serve anything. This line is the daemon's own last word on that, so a live
-            // process with an incomplete machine-control registration stops reading as healthy.
-            console.log(`  Machine RPCs: ${state.machineControlReady === true
+            console.log(`  Machine RPCs: ${inspection.machineControlReady === true
                 ? chalk.green('registered')
-                : state.machineControlReady === false
+                : inspection.machineControlReady === false
                     ? chalk.red('not registered — this daemon cannot serve machine RPCs')
-                    : chalk.gray('(unknown — daemon reported no readiness)')}`);
+                    : chalk.gray('(unknown — readiness unconfirmed)')}`);
         } else if (inspection.status === 'starting') {
             console.log(chalk.yellow('⚠️  Daemon is starting or control status is unknown'));
             console.log(`  PID: ${'pid' in inspection ? inspection.pid : inspection.state.pid}`);
@@ -337,26 +308,26 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             // Show regular logs (max 10)
             if (regularLogs.length > 0) {
                 console.log(chalk.blue('\nRecent Logs:'));
-                const logsToShow = regularLogs.slice(0, 10);
+                const logsToShow = regularLogs.slice(0, DIAGNOSTIC_RECENT_SESSION_LOG_COUNT);
                 logsToShow.forEach(({ file, path, modified }) => {
                     console.log(`  ${chalk.green(file)} - ${modified.toLocaleString()}`);
                     console.log(chalk.gray(`    ${path}`));
                 });
-                if (regularLogs.length > 10) {
-                    console.log(chalk.gray(`  ... and ${regularLogs.length - 10} more log files`));
+                if (regularLogs.length > DIAGNOSTIC_RECENT_SESSION_LOG_COUNT) {
+                    console.log(chalk.gray(`  ... and ${regularLogs.length - DIAGNOSTIC_RECENT_SESSION_LOG_COUNT} more log files`));
                 }
             }
 
             // Show daemon logs (max 5)
             if (daemonLogs.length > 0) {
                 console.log(chalk.blue('\nDaemon Logs:'));
-                const daemonLogsToShow = daemonLogs.slice(0, 5);
+                const daemonLogsToShow = daemonLogs.slice(0, DIAGNOSTIC_RECENT_DAEMON_LOG_COUNT);
                 daemonLogsToShow.forEach(({ file, path, modified }) => {
                     console.log(`  ${chalk.green(file)} - ${modified.toLocaleString()}`);
                     console.log(chalk.gray(`    ${path}`));
                 });
-                if (daemonLogs.length > 5) {
-                    console.log(chalk.gray(`  ... and ${daemonLogs.length - 5} more daemon log files`));
+                if (daemonLogs.length > DIAGNOSTIC_RECENT_DAEMON_LOG_COUNT) {
+                    console.log(chalk.gray(`  ... and ${daemonLogs.length - DIAGNOSTIC_RECENT_DAEMON_LOG_COUNT} more daemon log files`));
                 }
             } else {
                 console.log(chalk.yellow('\nNo daemon log files found'));

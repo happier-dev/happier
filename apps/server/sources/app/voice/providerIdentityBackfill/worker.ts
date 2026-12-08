@@ -155,7 +155,10 @@ export function startVoiceProviderIdentityBackfillWorker(params: Readonly<{
                     reason,
                     signal: controller.signal,
                 });
-                if (result.status === "failed" && result.reason === "collision") {
+                if (
+                    (result.status === "failed" && result.reason === "collision")
+                    || (result.status === "completed" && result.result.stopReason === "zero")
+                ) {
                     halted = true;
                 }
                 assertVoiceProviderIdentityBackfillMonitorSuccess(result);

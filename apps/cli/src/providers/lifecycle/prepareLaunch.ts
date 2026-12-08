@@ -1,18 +1,19 @@
+import { SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { BackendTargetKeyV2InputSchema, BackendTargetKeyV2Schema, PersistedBackendTargetRefV2Schema,
   parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionProviderBindingSecurityChangeConfirmationV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { CallerInputConstraintsV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderErrorV1, QualifiedConnectedAccountPurposeBindingsV1, SessionModelSelectionV1, SessionPermissionMode, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol';
+import type { CallerInputConstraintsV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ProviderErrorV1, QualifiedConnectedAccountPurposeBindingsV1, SessionPermissionMode, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol';
 
 import {
   filterSuppressedConnectedServiceBindings,
   type ProviderSpawnAuthorizationAttempt,
 } from '../spawn/authorize';
 import { resolveSpawnBindingContinuity } from '../sessions/resolveSpawnBindingContinuity';
+import { prepareManagedPurposeLaunch, type ManagedPurposeLaunchContext, type PreparedManagedPurposeLaunch } from './managedPurposeLaunch';
 
 type ProviderLaunchPrerequisiteContext = Readonly<{
   agentTargetKey: string;
@@ -21,7 +22,7 @@ type ProviderLaunchPrerequisiteContext = Readonly<{
 }>;
 
 type CreateAuthorizationAttemptInput = Readonly<{
-  selection: SessionModelSelectionV1;
+  selection: SessionModelSelection;
   machineId: string;
   agentTargetKey: string;
   agentId: string;
@@ -37,18 +38,15 @@ export type PreparedProviderLaunch = Readonly<{
   suppressedConnectedServiceIds: readonly string[];
 }>;
 
-export type PrepareProviderLaunchResult =
+export type PrepareProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok: false }> = never> =
   | Readonly<{ ok: true; kind: 'native' }>
   | PreparedProviderLaunch
-  | Readonly<{ ok: false; error: ProviderErrorV1 }>;
+  | PreparedManagedPurposeLaunch
+  | Readonly<{ ok: false; error: ProviderErrorV1 }>
+  | PrerequisiteFailure;
 
-/**
- * Canonical Provider lifecycle preparation semantics shared by daemon and
- * direct terminal launch adapters. Resource ownership and late materialization
- * remain with the caller so the launch resource scope can own them exactly once.
- */
-export async function prepareProviderLaunch(input: Readonly<{
-  selection?: SessionModelSelectionV1;
+export type PrepareProviderLaunchInput<PrerequisiteFailure extends Readonly<{ ok: false }> = never> = Readonly<{
+  selection?: SessionModelSelection;
   callerInputConstraints?: CallerInputConstraintsV1;
   permissionMode?: SessionPermissionMode;
   backendTarget: BackendTargetRefV2Input;
@@ -61,24 +59,82 @@ export async function prepareProviderLaunch(input: Readonly<{
     confirmation: SessionProviderBindingSecurityChangeConfirmationV1,
   ) => Promise<boolean>;
   connectedServices: ConnectedServiceBindingsV2 | null;
-  featureEnabled: boolean;
+  featureEnabled: boolean | (() => boolean | Promise<boolean>);
+  managedPurposeContext?: ManagedPurposeLaunchContext;
   resolvePrerequisites: (
     context: ProviderLaunchPrerequisiteContext,
-  ) => Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
+  ) => Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }> | PrerequisiteFailure>;
   createAuthorizationAttempt: (
     context: CreateAuthorizationAttemptInput,
   ) => Promise<Readonly<
     | { ok: true; attempt: ProviderSpawnAuthorizationAttempt }
     | { ok: false; error: ProviderErrorV1 }
   >>;
-}>): Promise<PrepareProviderLaunchResult> {
-  const selection = input.selection ? SessionModelSelectionV1Schema.parse(input.selection) : undefined;
+}>;
+
+/**
+ * Canonical Provider lifecycle preparation semantics shared by daemon and
+ * direct terminal launch adapters. Resource ownership and late materialization
+ * remain with the caller so the launch resource scope can own them exactly once.
+ * Agent prerequisite refusals retain their existing typed result rather than
+ * acquiring a replacement Provider classification.
+ */
+export async function prepareProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
+  input: PrepareProviderLaunchInput<PrerequisiteFailure>,
+): Promise<PrepareProviderLaunchResult<PrerequisiteFailure>> {
+  const selection = input.selection ? SessionModelSelectionSchema.parse(input.selection) : undefined;
   if (input.callerInputConstraints) {
     if (!isModelRefGrantedV1(input.callerInputConstraints, selection?.ref ?? 'automatic')) {
       return { ok: false, error: createProviderErrorV1('model_not_granted') };
     }
     if (!isPermissionModeGrantedV1(input.callerInputConstraints, input.permissionMode ?? 'default')) {
       return { ok: false, error: createProviderErrorV1('permission_mode_not_granted') };
+    }
+  }
+  const resolveSelectionTarget = () => {
+    if (!selection) return null;
+    // Qualified Agent targets already carry their canonical contribution
+    // identity. The legacy routing reader can resolve only bundled Agents.
+    const targetKey = BackendTargetKeyV2Schema.safeParse(input.backendTarget);
+    const canonicalTarget = PersistedBackendTargetRefV2Schema.safeParse(
+      targetKey.success ? parseBackendTargetKeyV2(targetKey.data) : input.backendTarget,
+    );
+    const agentTargetKey = canonicalTarget.success && canonicalTarget.data.kind === 'agent'
+      ? buildBackendTargetKeyV2(canonicalTarget.data)
+      : buildBackendTargetKeyV2(readBackendTargetRefV2(input.backendTarget));
+    const normalizedSelectionTargetKey = BackendTargetKeyV2InputSchema.safeParse(
+      selection.ref.agentTargetKey,
+    );
+    if (
+      !normalizedSelectionTargetKey.success
+      || normalizedSelectionTargetKey.data !== agentTargetKey
+    ) {
+      return null;
+    }
+    let canonicalSelection = selection;
+    if (normalizedSelectionTargetKey.data !== selection.ref.agentTargetKey) {
+      canonicalSelection = { ...selection };
+      canonicalSelection.ref = {
+        ...selection.ref,
+        agentTargetKey: normalizedSelectionTargetKey.data,
+      };
+    }
+
+    return { agentTargetKey, selection: canonicalSelection };
+  };
+  if (selection?.v === 2 && selection.ref.source === 'connected_account') {
+    if (!input.agentId || !input.managedPurposeContext) {
+      return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable') };
+    }
+    try {
+      const managed = await prepareManagedPurposeLaunch({ ...input.managedPurposeContext,
+        agentId: input.agentId, machineId: input.machineId, selection, connectedServices: input.connectedServices,
+        featureEnabled: input.featureEnabled, resolveSelectionTarget });
+      return managed ?? { ok: false, error: createProviderErrorV1('provider_model_not_found') };
+    } catch (error) {
+      const typed = ProviderErrorV1Schema.safeParse(error);
+      if (!typed.success) throw error;
+      return { ok: false, error: typed.data };
     }
   }
   if (!selection) {
@@ -93,48 +149,25 @@ export async function prepareProviderLaunch(input: Readonly<{
     }
     return { ok: true, kind: 'native' };
   }
-  if (selection.ref.providerConnectionId === null) return { ok: true, kind: 'native' };
-  const connectionId = selection.ref.providerConnectionId;
+  const connectionId = readSessionModelSelectionProviderConnectionId(selection);
+  if (connectionId === null) return { ok: true, kind: 'native' };
 
   const errorContext = {
     connectionId,
     ...(input.machineId ? { machineId: input.machineId } : {}),
   };
-  if (!input.featureEnabled) {
+  if ((typeof input.featureEnabled === 'function' ? await input.featureEnabled() : input.featureEnabled) !== true) {
     return { ok: false, error: createProviderErrorV1('provider_feature_disabled', errorContext) };
   }
   if (!input.machineId || !input.agentId) {
     return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
   }
 
-  // Qualified Agent targets already carry their canonical contribution
-  // identity. The legacy routing reader can resolve only bundled Agents.
-  const targetKey = BackendTargetKeyV2Schema.safeParse(input.backendTarget);
-  const canonicalTarget = PersistedBackendTargetRefV2Schema.safeParse(
-    targetKey.success ? parseBackendTargetKeyV2(targetKey.data) : input.backendTarget,
-  );
-  const agentTargetKey = canonicalTarget.success && canonicalTarget.data.kind === 'agent'
-    ? buildBackendTargetKeyV2(canonicalTarget.data)
-    : buildBackendTargetKeyV2(readBackendTargetRefV2(input.backendTarget));
-  const normalizedSelectionTargetKey = BackendTargetKeyV2InputSchema.safeParse(
-    selection.ref.agentTargetKey,
-  );
-  if (
-    !normalizedSelectionTargetKey.success
-    || normalizedSelectionTargetKey.data !== agentTargetKey
-  ) {
+  const selectedTarget = resolveSelectionTarget();
+  if (!selectedTarget) {
     return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
   }
-  const canonicalSelection =
-    normalizedSelectionTargetKey.data === selection.ref.agentTargetKey
-      ? selection
-      : {
-          ...selection,
-          ref: {
-            ...selection.ref,
-            agentTargetKey: normalizedSelectionTargetKey.data,
-          },
-        };
+  const { agentTargetKey, selection: canonicalSelection } = selectedTarget;
 
   const connectedServices = input.connectedServices === null
     ? null
@@ -190,8 +223,8 @@ export async function prepareProviderLaunch(input: Readonly<{
     let confirmed = false;
     try {
       confirmed = await input.confirmSecurityChange(exactConfirmation);
-    } catch {
-      confirmed = false;
+    } catch (error) {
+      continuity = { ok: false, error: createProviderErrorV1(continuity.error.code, continuity.error, error) };
     }
     if (confirmed) {
       continuity = resolveSpawnBindingContinuity({

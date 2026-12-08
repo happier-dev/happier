@@ -1,3 +1,5 @@
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID, USAGE_COACH_DISMISS_ACTION_ID, USAGE_COACH_SNOOZE_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import {
   ActionApprovalRequestCreatedResultSchema,
   type ActionApprovalRequestCreatedResult,
@@ -13,6 +15,7 @@ import {
 import type { UsageCoachDigestSuggestion, UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationScheduleTriggerInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerAddRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -20,11 +23,11 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 type CoachActionId =
-  | 'usage.coach.apply'
-  | 'usage.coach.undo'
-  | 'usage.coach.dismiss'
-  | 'usage.coach.snooze'
-  | 'workflow.trigger.add';
+  | typeof USAGE_COACH_APPLY_ACTION_ID
+  | typeof USAGE_COACH_UNDO_ACTION_ID
+  | typeof USAGE_COACH_DISMISS_ACTION_ID
+  | typeof USAGE_COACH_SNOOZE_ACTION_ID
+  | typeof WORKFLOW_TRIGGER_ADD_ACTION_ID;
 export type UsageCoachApplyResult = ReturnType<
   typeof UsageCoachApplyResultSchema.parse
 >;
@@ -70,7 +73,7 @@ export type UsageCoachController = Readonly<{
     untilMs: number | null,
   ): Promise<ActionExecuteResult>;
   createDigest(suggestion: UsageCoachDigestSuggestion, project: WorkflowProjectTargetV1,
-    trigger: AutomationScheduleTriggerInput): Promise<ActionExecuteResult>;
+    trigger: AutomationScheduleTriggerInput, callerContext?: ActionExecutorContext): Promise<ActionExecuteResult>;
   dispose(): void;
 }>;
 
@@ -128,6 +131,7 @@ export function createUsageCoachController(
     operation: UsageCoachOperation,
     input: unknown,
     settle: (value: unknown) => UsageCoachSnapshot | null,
+    callerContext?: ActionExecutorContext,
   ): Promise<ActionExecuteResult> {
     if (!current()) return failure('action_account_scope_changed');
     if (
@@ -169,12 +173,12 @@ export function createUsageCoachController(
       }
       publish({ ...next, pending: [...operations.values()],
         approval: next.approval?.evidenceKey === operation.evidenceKey ? null : next.approval });
-      options.onSettled?.();
+      if (!UsageCoachPreferenceResultSchema.safeParse(value).success) options.onSettled?.();
       return true;
     };
     try {
       const result = await execute(operation.actionId, input, {
-        surface: 'ui',
+        ...(callerContext ?? { surface: 'ui' as const }),
         serverId: options.lifetime.scope.serverId,
         expectedAccountId: options.lifetime.scope.accountId,
         signal: controller.signal,
@@ -244,7 +248,7 @@ export function createUsageCoachController(
     },
     apply: (query, finding) =>
       run(
-        { actionId: 'usage.coach.apply', evidenceKey: finding.evidenceKey },
+        { actionId: USAGE_COACH_APPLY_ACTION_ID, evidenceKey: finding.evidenceKey },
         { query, evidenceKey: finding.evidenceKey },
         (value) => {
           const parsed = UsageCoachApplyResultSchema.safeParse(value);
@@ -278,7 +282,7 @@ export function createUsageCoachController(
       if (!entry?.result.reversal)
         return Promise.resolve(failure('usage_coach_undo_unavailable'));
       return run(
-        { actionId: 'usage.coach.undo', evidenceKey },
+        { actionId: USAGE_COACH_UNDO_ACTION_ID, evidenceKey },
         { query: entry.query, evidenceKey, reversal: entry.result.reversal },
         (value) => {
           const parsed = UsageCoachUndoResultSchema.safeParse(value);
@@ -295,7 +299,7 @@ export function createUsageCoachController(
     },
     dismiss: (query, evidenceKey, dismissed = true) =>
       run(
-        { actionId: 'usage.coach.dismiss', evidenceKey },
+        { actionId: USAGE_COACH_DISMISS_ACTION_ID, evidenceKey },
         { query, evidenceKey, dismissed },
         (value) =>
           UsageCoachPreferenceResultSchema.safeParse(value).success
@@ -304,21 +308,22 @@ export function createUsageCoachController(
       ),
     snooze: (query, evidenceKey, untilMs) =>
       run(
-        { actionId: 'usage.coach.snooze', evidenceKey },
+        { actionId: USAGE_COACH_SNOOZE_ACTION_ID, evidenceKey },
         { query, evidenceKey, untilMs },
         (value) =>
           UsageCoachPreferenceResultSchema.safeParse(value).success
             ? snapshot
             : null,
       ),
-    createDigest: (suggestion, project, trigger) =>
+    createDigest: (suggestion, project, trigger, callerContext) =>
       run(
-        { actionId: 'workflow.trigger.add', evidenceKey: suggestion.queryKey },
+        { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, evidenceKey: suggestion.queryKey },
         { target: suggestion.target, project, trigger } satisfies WorkflowTriggerAddRequestV1,
         (value) => {
           const parsed = WorkflowTriggerWriteResultV1Schema.safeParse(value);
           return parsed.success ? { ...snapshot, digest: { queryKey: suggestion.queryKey, result: parsed.data } } : null;
         },
+        callerContext,
       ),
     dispose,
   };

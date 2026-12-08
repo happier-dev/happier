@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -9,16 +9,20 @@ import type { DeploymentTemplateV1 } from '../plugins/contributions/deploymentTe
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } from '../marketplace/marketplaceSourceRegistryV1.js';
 
 export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
-  'skills-sh', 'git', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates',
+  'skills-sh', 'git', 'design-md', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates', 'chrome-web-store', 'open-vsx', 'codex-pets', 'petdex',
 ]));
 export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
 
-export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(['skill', 'mcpServer', 'agent', 'plugin', 'app']));
+const LEGACY_CATALOG_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'browserExtension', 'theme', 'pet'] as const;
+const COMMUNITY_ARTIFACT_KINDS_V1 = ['designSystem', 'designTemplate', 'workflow', 'asset'] as const;
+export const REGISTRY_KINDS_V1 = [...LEGACY_CATALOG_KINDS_V1, 'starter', ...COMMUNITY_ARTIFACT_KINDS_V1] as const;
+export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
 export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;
 export const REGISTRY_FORMAT_KINDS_V1: Readonly<Record<RegistryFormatV1, readonly RegistryKindV1[]>> = {
-  'skills-sh': ['skill'], git: ['skill'], 'claude-marketplace': ['skill'], 'mcp-registry': ['mcpServer'],
-  'acp-registry': ['agent'], 'happier-catalog': ['skill', 'mcpServer', 'agent', 'plugin', 'app'], 'happier-npm': ['plugin', 'agent'],
-  'coolify-templates': ['app'], 'dokploy-templates': ['app'],
+  'skills-sh': ['skill'], git: ['skill'], 'design-md': ['designSystem'], 'claude-marketplace': ['skill', 'plugin'], 'mcp-registry': ['mcpServer'],
+  'acp-registry': ['agent'], 'happier-catalog': REGISTRY_KINDS_V1, 'happier-npm': ['plugin', 'agent'],
+  'coolify-templates': ['app'], 'dokploy-templates': ['app'], 'chrome-web-store': ['browserExtension'], 'open-vsx': ['theme'],
+  'codex-pets': ['pet'], petdex: ['pet'],
 };
 export const RegistrySourceTokenV1Schema = lazyZodSchema(() => z.strictObject({ secretRef: z.string().check(z.minLength(1)),
   header: z.optional(z.strictObject({ name: z.string().check(z.minLength(1)), scheme: z.optional(z.enum(['Bearer', 'token'])) })),
@@ -63,9 +67,11 @@ export const RegistryPackageContentSourceV1Schema = lazyZodSchema(() => z.strict
   pluginId: z.string().check(z.minLength(1)), pluginVersion: z.string().check(z.minLength(1)),
   occurrenceId: z.string().check(z.minLength(1)), path: RegistryPackageContentPathV1Schema,
 }));
+export const RegistryPackageContentKindsV1Schema = lazyZodSchema(() =>
+  z.array(z.enum(['app', 'starter', 'theme', ...COMMUNITY_ARTIFACT_KINDS_V1])).check(z.minLength(1)));
 export const RegistryPackagedSourceDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), title: z.string().check(z.minLength(1)),
-  format: z.literal('happier-catalog'), kinds: z.array(z.literal('app')).check(z.minLength(1), z.maxLength(1)),
+  format: z.literal('happier-catalog'), kinds: RegistryPackageContentKindsV1Schema,
   packageContent: RegistryPackageContentSourceV1Schema, enabled: z.boolean(),
   addedAt: z.number().check(z.int(), z.nonnegative()), removable: z.literal(false),
   origin: z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)),
@@ -80,6 +86,10 @@ export const RegistrySourceDescriptorV1Schema = lazyZodSchema(() => z.union([
   RegistryRemoteSourceDescriptorV1Schema, RegistryPackagedSourceDescriptorV1Schema,
 ]));
 export type RegistrySourceDescriptorV1 = RegistryRemoteSourceDescriptorV1 | RegistryPackagedSourceDescriptorV1;
+/** Kind membership over every descriptor shape. */
+export function registrySourceSupportsKindV1(source: Readonly<{ kinds: readonly RegistryKindV1[] }>, kind: RegistryKindV1): boolean {
+  return source.kinds.includes(kind);
+}
 export const RegistrySourcesRecordV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(2),
   sources: z.array(RegistrySourceV1Schema), disabledSourceIds: z.array(z.string().check(z.minLength(1))),
 }));
@@ -95,10 +105,16 @@ export function normalizeRegistrySourceUrlV1(raw: string): string {
   if (url.hostname === 'github.com') url.pathname = url.pathname.replace(/\.git$/, '');
   return url.toString().replace(/\/$/, '');
 }
-export function deriveRegistrySourceIdV1(url: string): string {
-  return `registry:${bytesToHex(sha256(new TextEncoder().encode(normalizeRegistrySourceUrlV1(url)))).slice(0, 12)}`;
+export function deriveRegistrySourceIdV1(url: string, format?: RegistryFormatV1): string {
+  const normalized = normalizeRegistrySourceUrlV1(url);
+  const identity = format === 'design-md' ? `${format}:${normalized}` : normalized;
+  return `registry:${bytesToHex(sha256(new TextEncoder().encode(identity))).slice(0, 12)}`;
 }
 export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL);
+export const HAPPIER_COMMUNITY_SOURCE_ID = 'builtin:happier-community';
+export const COMMUNITY_INDEX_HTTP_PATH_V1 = '/v1/community-index';
+export const COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
+export const HAPPIER_COMMUNITY_CATALOG_URL = `https://community.happier.dev${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
 
 export type RegistrySourcesInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
@@ -166,10 +182,26 @@ export function readRegistrySourcesInventoryV1(raw: unknown): RegistrySourcesInv
 export function readRegistrySourcesRecordV1(raw: unknown): RegistrySourcesRecordV1 {
   return readRegistrySourcesInventoryV1(raw).record;
 }
+// Design contributes these upstream catalogs through its bundled manifest.
+export const DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 = {
+    'open-design': {
+        title: 'Open Design', format: 'design-md', kinds: ['designSystem'],
+        url: 'https://github.com/attentiondotnet/open-design', path: 'design-systems',
+    },
+    'awesome-design-md': {
+        title: 'Awesome Design MD', format: 'design-md', kinds: ['designSystem'],
+        url: 'https://github.com/VoltAgent/awesome-design-md', path: 'design-md',
+    },
+} satisfies Record<string, Pick<RegistrySourceV1, 'title' | 'format' | 'kinds' | 'url' | 'path'>>;
+
 // Other built-ins co-land with their format's first consuming unit.
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[] = [{
-  id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: ['skill', 'mcpServer', 'agent', 'plugin', 'app'],
+  id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:open-vsx', title: 'Open VSX', format: 'open-vsx', kinds: ['theme'], url: 'https://open-vsx.org/api', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:chrome-web-store', title: 'Chrome Web Store', format: 'chrome-web-store', kinds: ['browserExtension'], url: 'https://chromewebstore.google.com', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
   id: 'builtin:skills-sh', title: 'skills.sh', format: 'skills-sh', kinds: ['skill'], url: 'https://skills.sh', enabled: true,
   addedAt: 0, origin: { kind: 'built_in' }, removable: false,
@@ -184,14 +216,67 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
   id: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, title: 'Community npm', format: 'happier-npm', kinds: ['plugin', 'agent'],
   url: `${PUBLIC_NPM_REGISTRY_ORIGIN_V1}/-/v1/search`, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
+  id: 'builtin:claude-plugins', title: 'Claude plugins', format: 'claude-marketplace', kinds: ['plugin'],
+  url: 'https://raw.githubusercontent.com/anthropics/claude-plugins-official/HEAD/.claude-plugin/marketplace.json', enabled: true,
+  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:codex-plugins', title: 'Codex plugins', format: 'claude-marketplace', kinds: ['plugin'],
+  url: 'https://raw.githubusercontent.com/openai/plugins/HEAD/.agents/plugins/marketplace.json', enabled: true,
+  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:cursor-plugins', title: 'Cursor plugins', format: 'claude-marketplace', kinds: ['plugin'],
+  url: 'https://raw.githubusercontent.com/cursor/plugins/HEAD/.cursor-plugin/marketplace.json', enabled: true,
+  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
   id: 'builtin:compose-catalog', title: 'Service templates', format: 'coolify-templates', kinds: ['app'],
   url: 'https://github.com/coollabsio/coolify', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:dokploy-templates', title: 'Dokploy templates', format: 'dokploy-templates', kinds: ['app'],
+  url: 'https://templates.dokploy.com/meta.json', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:codex-pets', title: 'codex-pets.net', format: 'codex-pets', kinds: ['pet'], url: 'https://codex-pets.net',
+  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:petdex', title: 'petdex.dev', format: 'petdex', kinds: ['pet'], url: 'https://petdex.dev',
+  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
+  kinds: [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'], url: HAPPIER_COMMUNITY_CATALOG_URL,
+  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }];
 
-/** Host-owned additions to catalog data, restricted to existing descriptor fields. */
-type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'>;
+/** Host-authored descriptor metadata and probes for existing catalog Domain keys. */
+export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'> & Readonly<{
+  domainHealthChecks?: Readonly<Record<string, DeploymentTemplateV1['domains'][number]['healthCheck']>>;
+}>;
 const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<string, RegistryAppTemplateHintsV1>>>> = {
-  'builtin:compose-catalog': { 'uptime-kuma': { firstRunSetup: true } },
+  'builtin:compose-catalog': {
+    linkding: {
+      // linkding bookmarks/views/health.py checks its database and returns 200 on success.
+      // https://github.com/sissbruecker/linkding/blob/master/bookmarks/views/health.py
+      domainHealthChecks: { SERVICE_URL_LINKDING_9090: { path: '/health', expectStatus: 200 } },
+    },
+    '9router': {
+      // decolua/9router:0.5.65 GET returns JSON 200; the Compose wget '/' check is not an exact-status probe.
+      // https://github.com/decolua/9router/blob/v0.5.65/src/app/api/health/route.js
+      domainHealthChecks: { SERVICE_URL_9ROUTER_20128: { path: '/api/health', expectStatus: 200 } },
+    },
+    'uptime-kuma': { firstRunSetup: true,
+    // Uptime Kuma 2.0.0 server/routers/api-router.js: public JSON entry-page endpoint.
+    domainHealthChecks: { SERVICE_URL_UPTIMEKUMA_3001: { path: '/api/entry-page', expectStatus: 200 } },
+  } },
+  'builtin:dokploy-templates': {
+    'uptime-kuma': { firstRunSetup: true,
+      domainHealthChecks: { main_domain: { path: '/api/entry-page', expectStatus: 200 } },
+    },
+    '9router': {
+      domainHealthChecks: { main_domain: { path: '/api/health', expectStatus: 200 } },
+    },
+    'gitea-sqlite': { firstRunSetup: true,
+      // Gitea routers/web/web.go registers this public database-health probe before authentication.
+      domainHealthChecks: { main_domain: { path: '/api/healthz', expectStatus: 200 } },
+    },
+  },
 };
 export function readBuiltInRegistryAppTemplateHintsV1(source: RegistryRemoteSourceDescriptorV1,
   itemId: string): RegistryAppTemplateHintsV1 | undefined {

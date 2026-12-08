@@ -1,23 +1,27 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
+import { PluginActionWidgetMetricV1Schema } from '../../widgets/pluginActionWidgetMetricV1.js';
+import { deriveActionInputHints } from '../../actions/schemaInputHints.js';
+export { PluginActionInvocationBindingV1Schema, type PluginActionInvocationBindingV1 } from './invocationBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { InputOptionValueSchema } from '../../inputs/inputFields.js';
+import { connectedAccountActionFormSelectionV1JsonSchema } from '../../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
   PluginActionDangerLevelV2Schema,
+  PluginActionIconV2Schema,
   PluginActionSurfaceV2Schema,
   type PluginActionDangerLevelV2,
   type PluginActionSurfaceV2,
 } from './vocabulary.js';
 import type { ActionDefinitionSlashV1 } from '../../actions/actionDefinitionV1.js';
-import { ActionSafetySchema } from '../../actions/safetyVocabulary.js';
 import { ActionContextualDefaultsSchema } from '../../actions/contextualDefaults.js';
+import { ActionToolExposureSchema, type ActionExecutionPlacement } from '../../actions/metadata.js';
 import { InputPredicateSchema } from '../../inputs/inputPredicates.js';
 import { ActionOperationDeclarationV1Schema } from '../../actions/operations/v1.js';
-import { ActionSessionTargetDeclarationV1Schema } from '../../actions/sessionTargetV1.js';
+import { ActionSessionTargetDeclarationV1Schema, isActionSessionReadSetV1 } from '../../actions/sessionTargetV1.js';
 import {
-  createActionInputHintsSchemasWithStaticOptionsOnly,
   createActionInputHintsSchemasWithoutOptionsSource,
   normalizeActionInputHintsText,
   ActionInputPathSchema,
@@ -26,16 +30,18 @@ import {
 } from '../../actions/actionInputHints.js';
 import { PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
 export { PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
-import { PluginOptionalStringSchema } from '../_shared.js';
+import { PluginHostAccessRequestIdV2Schema, PluginOptionalStringSchema } from '../_shared.js';
 import {
   PluginAvailabilityDescriptorV2Schema,
   PluginJsonSchemaV2Schema,
   PluginJsonValueV2Schema,
   PluginLocalizedStringV2Schema,
+  resolvePluginLocalizedStringV2Text,
   type PluginJsonSchemaV2,
   type PluginLocalizedStringV2,
 } from '../contributions/publicTypes.js';
-import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
+import { PluginContributionLocalIdSchema, PluginContributionOperationRoleV1Schema } from '../contributionIdentity.js';
+import { PluginUiTargetedContributionPointRefV1Schema } from '../ui/targetedContributions.js';
 import {
   PluginClientExecutionPlatformsV1Schema,
   PluginClientExecutionReferenceV1Schema,
@@ -80,13 +86,6 @@ export const PluginActionScopeV2Schema = lazyZodSchema(() => z.enum([
 export type PluginActionScopeV2 = z.infer<typeof PluginActionScopeV2Schema>;
 
 /**
- * Tool invocation is intentionally a smaller, independent surface grammar.
- * Adding an Action-only surface must never silently make it available to Tools.
- */
-export const PluginToolSurfaceV2Schema = lazyZodSchema(() => z.enum(['cli', 'mcp', 'agent']));
-export type PluginToolSurfaceV2 = z.infer<typeof PluginToolSurfaceV2Schema>;
-
-/**
  * One contributed Action has one explicit execution realm. The client tuple
  * identifies the exact client activation module entitled to register it.
  */
@@ -97,6 +96,16 @@ export const PluginActionExecutionV2Schema = lazyZodSchema(() => z.discriminated
   z.strictObject({
     target: z.literal('account'),
     account: PluginClientExecutionReferenceV1Schema,
+    /** Retain ordinary UI authoring when invoked from a UI host; headless hosts remain portable. */
+    invokingUi: z.optional(z.literal(true)),
+    /** A matching Agent invocation needs the invoking App to finish authoring. */
+    agentInvokingUi: z.optional(z.strictObject({
+      when: InputPredicateSchema,
+      preparation: z.optional(z.strictObject({
+        point: asProtocolZod(PluginUiTargetedContributionPointRefV1Schema),
+        role: PluginContributionOperationRoleV1Schema,
+      })),
+    })),
   }),
   z.strictObject({
     target: z.literal('client'),
@@ -105,6 +114,11 @@ export const PluginActionExecutionV2Schema = lazyZodSchema(() => z.discriminated
   }),
 ]));
 export type PluginActionExecutionV2 = z.infer<typeof PluginActionExecutionV2Schema>;
+
+/** The declared realm's existing host Action placement, shared by discovery adapters. */
+export function resolvePluginActionExecutionPlacementV2(execution: PluginActionExecutionV2): ActionExecutionPlacement {
+  return execution.target === 'daemon' ? 'machine' : execution.target;
+}
 
 export const PluginActionDeclaredExecutionV2Schema = PluginActionExecutionV2Schema;
 
@@ -149,7 +163,7 @@ export type PluginActionPlacementBindingsV2 = z.infer<
   typeof PluginActionPlacementBindingsV2Schema
 >;
 
-export const PluginActionIconV2Schema = lazyZodSchema(() => z.string().check(z.trim(), z.regex(/^[a-z][a-z0-9.-]*$/i)));
+export { PluginActionIconV2Schema } from './vocabulary.js';
 
 const PluginActionSlashTokenV2Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(2), z.maxLength(128), z.regex(/^\/\S+$/u, 'Composer slash tokens must begin with "/" and contain no whitespace.')));
 
@@ -215,17 +229,46 @@ const PluginActionConfirmationBodyV2Schema = createPluginActionConfirmationPrese
   PLUGIN_ACTION_CONFIRMATION_PRESENTATION_LIMITS_V2.bodyUtf16Units,
 );
 
-export const PluginActionConfirmationV2Schema = lazyZodSchema(() => z.strictObject({
+/** Statically reviewed operands; values come only from the admitted Action input. */
+export const PluginActionConfirmationInputFieldV2Schema = lazyZodSchema(() => z.strictObject({
+  path: ActionInputPathSchema,
+  title: PluginActionConfirmationTitleV2Schema,
+  /** An authored reading of exact string values. The admitted operand remains unchanged. */
+  valueLabels: z.optional(z.record(z.string(), PluginActionConfirmationTitleV2Schema)),
+  preview: z.optional(z.strictObject({
+    kind: z.literal('postThread'),
+    length: z.optional(z.strictObject({
+      max: z.int().check(z.positive()),
+      unit: z.enum(['chars', 'graphemes', 'weighted']),
+    })),
+  })),
+}));
+export type PluginActionConfirmationInputFieldV2 = z.infer<typeof PluginActionConfirmationInputFieldV2Schema>;
+
+const confirmationPresentationShape = {
   title: PluginActionConfirmationTitleV2Schema,
   body: z.optional(PluginActionConfirmationBodyV2Schema),
   confirmLabel: z.optional(PluginActionConfirmationTitleV2Schema),
+  inputFields: z.optional(z.array(PluginActionConfirmationInputFieldV2Schema)),
+};
+
+export const PluginActionConfirmationV2Schema = lazyZodSchema(() => z.strictObject({
+  ...confirmationPresentationShape,
+  /** Alternate wording and operands selected from the redacted admitted input. */
+  variant: z.optional(z.strictObject({ when: InputPredicateSchema, ...confirmationPresentationShape })),
+  /** The plugin's mounted control presents the exact input before the host press. */
+  mountedReview: z.optional(z.literal('exact_input')),
 }));
 export type PluginActionConfirmationV2 = z.infer<typeof PluginActionConfirmationV2Schema>;
 
 /** Flat predicates apply everywhere; the scoped form preserves automation defaults. */
 export const PluginActionConfirmationWhenV2Schema = lazyZodSchema(() => z.union([
   InputPredicateSchema,
-  z.strictObject({ presentUserUi: z.union([z.boolean(), InputPredicateSchema]) }),
+  z.strictObject({
+    presentUserUi: z.union([z.boolean(), InputPredicateSchema]),
+    cli: z.optional(z.union([z.boolean(), InputPredicateSchema])),
+    default: z.optional(InputPredicateSchema),
+  }),
 ]));
 export type PluginActionConfirmationWhenV2 = z.infer<typeof PluginActionConfirmationWhenV2Schema>;
 
@@ -238,11 +281,6 @@ const PluginActionInputHintsSchemasV2 = createActionInputHintsSchemasWithoutOpti
   PluginActionStaticOptionValueV2Schema,
 );
 
-const PluginToolInputHintsSchemasV2 = createActionInputHintsSchemasWithStaticOptionsOnly(
-  PluginLocalizedStringV2Schema,
-  z.string().check(z.trim(), z.minLength(1)),
-);
-
 /** Plugin authors have no arbitrary option-source selector. */
 export const PluginActionInputHintsV2Schema = PluginActionInputHintsSchemasV2.hintsSchema;
 export type PluginActionInputHintsV2 = z.infer<typeof PluginActionInputHintsV2Schema>;
@@ -252,10 +290,6 @@ export type PluginActionInputHintsV2 = z.infer<typeof PluginActionInputHintsV2Sc
  * purpose. Host adapters consume this mapping; field names and request order
  * are never authorization inputs.
  */
-/** Tools cannot request host-resolved Action-form options. */
-export const PluginToolInputHintsV2Schema = PluginToolInputHintsSchemasV2.hintsSchema;
-export type PluginToolInputHintsV2 = z.infer<typeof PluginToolInputHintsV2Schema>;
-
 /** One declaration is traversable when every representable input arm is an object. */
 function declaresTraversableObjectInput(
   inputSchema: PluginJsonSchemaV2 | undefined,
@@ -292,9 +326,15 @@ function declaredInputLeavesAgree(leaves: readonly PluginJsonSchemaV2[]): boolea
   return rest.every((leaf) => canonicalDeclaredSchemaJson(leaf) === canonicalFirst);
 }
 
-function isExactQualifiedConnectedAccountRefInputLeaf(
+let teamCapableSelectionSchemaKey: string | undefined;
+
+function isExactConnectedAccountSelectionInputLeaf(
   inputLeaf: PluginJsonSchemaV2,
 ): boolean {
+  if (inputLeaf.anyOf !== undefined) {
+    teamCapableSelectionSchemaKey ??= canonicalDeclaredSchemaJson(connectedAccountActionFormSelectionV1JsonSchema());
+    if (canonicalDeclaredSchemaJson(inputLeaf) === teamCapableSelectionSchemaKey) return true;
+  }
   if (
     inputLeaf.type !== 'object'
     || inputLeaf.additionalProperties !== false
@@ -332,45 +372,43 @@ function isExactQualifiedServiceInputLeaf(service: PluginJsonSchemaV2): boolean 
   ));
 }
 
-function isExactOrNullableQualifiedConnectedAccountRefInputLeaf(
+function isExactOrNullableConnectedAccountSelectionInputLeaf(
   inputLeaf: PluginJsonSchemaV2,
 ): boolean {
-  if (isExactQualifiedConnectedAccountRefInputLeaf(inputLeaf)) return true;
+  if (isExactConnectedAccountSelectionInputLeaf(inputLeaf)) return true;
   const alternatives = inputLeaf.oneOf ?? inputLeaf.anyOf;
   return alternatives?.length === 2
     && alternatives.some((alternative) => (
       alternative.type === 'null'
     ))
-    && alternatives.some(isExactQualifiedConnectedAccountRefInputLeaf) === true;
+    && alternatives.some(isExactConnectedAccountSelectionInputLeaf) === true;
 }
 
-function resolveOptionalDeclaredInputLeaves(
+/** Paths sharing an object traverse its union arms together, never independently. */
+function resolveDeclaredSelections(
   inputSchema: PluginJsonSchemaV2,
-  segments: readonly string[],
-): readonly (PluginJsonSchemaV2 | undefined)[] {
-  if (segments.length === 0) return [inputSchema];
-  const [segment, ...remaining] = segments;
+  paths: readonly (readonly string[])[],
+): readonly (readonly (PluginJsonSchemaV2 | undefined)[])[] {
+  if (paths.every(path => path.length === 0)) return [paths.map(() => inputSchema)];
   return expandDeclaredInputAlternatives(inputSchema).flatMap((arm) => {
-    const property = arm.type === 'object' && segment !== undefined ? arm.properties?.[segment] : undefined;
-    return property ? resolveOptionalDeclaredInputLeaves(property, remaining) : [undefined];
-  });
-}
-
-/** Preserve correlation while both paths traverse the same union-shaped selection. */
-function resolveDeclaredSelectionPairs(
-  inputSchema: PluginJsonSchemaV2,
-  accountPath: readonly string[],
-  nativePath: readonly string[],
-): readonly Readonly<{ account?: PluginJsonSchemaV2; native?: PluginJsonSchemaV2 }>[] {
-  return expandDeclaredInputAlternatives(inputSchema).flatMap((arm) => {
-    if (accountPath.length > 0 && accountPath[0] === nativePath[0]) {
-      const segment = accountPath[0]!;
+    let selections: (PluginJsonSchemaV2 | undefined)[][] = [paths.map(path => path.length === 0 ? arm : undefined)];
+    const groups = new Map<string, { index: number; remaining: readonly string[] }[]>();
+    paths.forEach(([segment, ...remaining], index) => {
+      if (segment === undefined) return;
+      const group = groups.get(segment) ?? [];
+      group.push({ index, remaining });
+      groups.set(segment, group);
+    });
+    for (const [segment, group] of groups) {
       const property = arm.type === 'object' ? arm.properties?.[segment] : undefined;
-      return property ? resolveDeclaredSelectionPairs(property, accountPath.slice(1), nativePath.slice(1)) : [{}];
+      const nested = property ? resolveDeclaredSelections(property, group.map(entry => entry.remaining)) : [group.map(() => undefined)];
+      selections = selections.flatMap(selection => nested.map(leaves => {
+        const result = [...selection];
+        group.forEach((entry, index) => { result[entry.index] = leaves[index]; });
+        return result;
+      }));
     }
-    return resolveOptionalDeclaredInputLeaves(arm, accountPath).flatMap((account) => (
-      resolveOptionalDeclaredInputLeaves(arm, nativePath).map((native) => ({ account, native }))
-    ));
+    return selections;
   });
 }
 
@@ -378,26 +416,51 @@ function hasValidPurposeBindingInputLeaves(
   inputSchema: PluginJsonSchemaV2,
   binding: PluginActionConnectedAccountPurposeBindingV2,
 ): boolean {
-  if (!binding.nativeServicePath) {
+  if (!binding.nativeServicePath && !binding.alternativePaths?.length) {
     const leaves = resolveDeclaredInputLeaves(inputSchema, binding.path);
-    return leaves !== null && leaves.every(isExactOrNullableQualifiedConnectedAccountRefInputLeaf)
+    return leaves !== null && leaves.every(isExactOrNullableConnectedAccountSelectionInputLeaf)
       && declaredInputLeavesAgree(leaves);
   }
-  const pairs = resolveDeclaredSelectionPairs(inputSchema, binding.path.split('.'), binding.nativeServicePath.split('.'));
-  if (pairs.length === 0 || !pairs.every(({ account, native }) => (
-    account !== undefined && native === undefined && isExactQualifiedConnectedAccountRefInputLeaf(account)
-    || account === undefined && native !== undefined && isExactQualifiedServiceInputLeaf(native)
-  ))) return false;
-  const accounts = pairs.flatMap(({ account }) => account ? [account] : []);
-  const services = pairs.flatMap(({ native }) => native ? [native] : []);
+  const accountPaths = [binding.path, ...(binding.alternativePaths ?? [])];
+  const paths = [...accountPaths, ...(binding.nativeServicePath ? [binding.nativeServicePath] : [])];
+  const selections = resolveDeclaredSelections(inputSchema, paths.map(path => path.split('.')));
+  if (selections.length === 0 || !selections.every(leaves => {
+    const selected = leaves.flatMap((leaf, index) => leaf === undefined ? [] : [{ leaf, index }]);
+    if (selected.length !== 1) return false;
+    const selection = selected[0]!;
+    return selection.index < accountPaths.length ? isExactConnectedAccountSelectionInputLeaf(selection.leaf)
+      : isExactQualifiedServiceInputLeaf(selection.leaf);
+  })) return false;
+  const accounts = selections.flatMap(leaves => leaves.slice(0, accountPaths.length).flatMap(leaf => leaf ? [leaf] : []));
+  const services = selections.flatMap(leaves => leaves.slice(accountPaths.length).flatMap(leaf => leaf ? [leaf] : []));
   return (accounts.length === 0 || declaredInputLeavesAgree(accounts))
     && (services.length === 0 || declaredInputLeavesAgree(services));
 }
 
+function purposeBindingIdentityIssues(bindings: readonly PluginActionConnectedAccountPurposeBindingV2[]): readonly Readonly<{
+  index: number; field: 'path' | 'purpose';
+}>[] {
+  const paths = new Set<string>();
+  const purposes = new Set<string>();
+  const issues: { index: number; field: 'path' | 'purpose' }[] = [];
+  bindings.forEach((binding, index) => {
+    const declaredPaths = [binding.path, ...(binding.alternativePaths ?? []), ...(binding.nativeServicePath ? [binding.nativeServicePath] : [])];
+    let duplicatePath = false;
+    for (const path of declaredPaths) {
+      if (paths.has(path)) duplicatePath = true;
+      paths.add(path);
+    }
+    if (duplicatePath) issues.push({ index, field: 'path' });
+    if (purposes.has(binding.purpose)) issues.push({ index, field: 'purpose' });
+    purposes.add(binding.purpose);
+  });
+  return issues;
+}
+
 /**
  * Verifies the bounded, exact declaration shared by Action inputs and
- * Automation Event source configs. Every representable arm proves an account
- * ref or an explicitly declared native service. Consumers never infer
+ * Automation Event source configs. Every representable arm proves an exact
+ * credential selection or an explicitly declared native service. Consumers never infer
  * credential authority from field names or value shapes.
  */
 export function hasValidPluginConnectedAccountPurposeBindingsV2(
@@ -406,16 +469,7 @@ export function hasValidPluginConnectedAccountPurposeBindingsV2(
 ): boolean {
   if (purposeBindings.length === 0) return true;
 
-  const bindingPaths = new Set<string>();
-  const bindingPurposes = new Set<string>();
-  for (const binding of purposeBindings) {
-    if (bindingPaths.has(binding.path) || bindingPurposes.has(binding.purpose)
-      || binding.nativeServicePath === binding.path
-      || (binding.nativeServicePath !== undefined && bindingPaths.has(binding.nativeServicePath))) return false;
-    bindingPaths.add(binding.path);
-    if (binding.nativeServicePath) bindingPaths.add(binding.nativeServicePath);
-    bindingPurposes.add(binding.purpose);
-  }
+  if (purposeBindingIdentityIssues(purposeBindings).length > 0) return false;
 
   const traversableInputSchema = declaresTraversableObjectInput(inputSchema)
     ? inputSchema
@@ -431,7 +485,8 @@ function widgetMatchesInputLeaf(
   inputLeaf: PluginJsonSchemaV2,
 ): boolean {
   if (field.connectedAccountOptions === true) {
-    return field.widget === 'select' && isExactQualifiedConnectedAccountRefInputLeaf(inputLeaf);
+    // A nullable credential selection preserves optional setup inputs.
+    return field.widget === 'select' && isExactOrNullableConnectedAccountSelectionInputLeaf(inputLeaf);
   }
   // Typed choices carry schema-admitted JSON, not only the incumbent string dialect.
   // The target's pre-dispatch input admission also enforces the resolved type schema.
@@ -464,7 +519,7 @@ function widgetMatchesInputLeaf(
       return type === 'integer';
     case 'text_list':
     case 'multiselect':
-      return inputLeaf.type === 'array' && inputLeaf.items?.type === 'string';
+      return inputLeaf.type === 'array' && !Array.isArray(inputLeaf.items) && inputLeaf.items?.type === 'string';
     case 'boolean':
       return type === 'boolean';
     case 'json':
@@ -473,7 +528,7 @@ function widgetMatchesInputLeaf(
 }
 
 function resolvePluginLocalizedActionInputText(value: PluginLocalizedStringV2): string {
-  return typeof value === 'string' ? value : value.fallback;
+  return resolvePluginLocalizedStringV2Text(value);
 }
 
 /**
@@ -482,9 +537,28 @@ function resolvePluginLocalizedActionInputText(value: PluginLocalizedStringV2): 
  */
 export function normalizePluginActionInputHintsV2(
   inputHints: PluginActionInputHintsV2 | undefined,
+  inputSchema?: PluginJsonSchemaV2,
+  resolveText = resolvePluginLocalizedActionInputText,
 ): ActionInputHints | undefined {
-  if (inputHints === undefined) return undefined;
-  return normalizeActionInputHintsText(inputHints, resolvePluginLocalizedActionInputText);
+  const authored = inputHints === undefined ? undefined
+    : normalizeActionInputHintsText(inputHints, resolveText);
+  // A field-only empty declaration opts out; form copy alone still derives fields.
+  if (authored?.fields.length === 0 && authored.title === undefined
+    && authored.description === undefined && authored.submitLabel === undefined) return authored;
+  return deriveActionInputHints(inputSchema, authored);
+}
+
+/**
+ * The host presentation of completed Action input hints: every field the schema
+ * completes, with the author's own fields and form copy kept as authored so the
+ * presenting host resolves their translations. Each projection producer reads this.
+ */
+export function overlayPluginActionAuthoredInputHintsV2(
+  completed: ActionInputHints,
+  authored: PluginActionInputHintsV2 | undefined,
+): PluginActionInputHintsV2 {
+  const authoredByPath = new Map(authored?.fields.map(field => [field.path, field]));
+  return { ...completed, ...authored, fields: completed.fields.map(field => authoredByPath.get(field.path) ?? field) };
 }
 
 /** Normalizes the bounded author declaration into the incumbent Action slash field. */
@@ -494,20 +568,62 @@ export function normalizePluginActionSlashV2(
   return slash ? { tokens: [...slash.tokens] } : null;
 }
 
+const PluginActionToolV2Schema = lazyZodSchema(() => z.strictObject({
+  name: z.string().check(z.trim(), z.minLength(1)),
+  title: z.optional(PluginLocalizedStringV2Schema),
+  description: z.optional(PluginLocalizedStringV2Schema),
+  examples: z.optional(PluginActionDefinitionExamplesV1Schema),
+  promptSnippet: PluginOptionalStringSchema,
+  promptGuidelines: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
+}));
+
+const PluginActionCliV2Schema = lazyZodSchema(() => z.strictObject({
+  path: z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)),
+  aliases: z.optional(z.array(z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1)))),
+  visibility: z.optional(z.enum(['default', 'advanced'])),
+  tmux: z.optional(z.enum(['inherit', 'required', 'forbidden'])),
+}));
+
+/** One declared operand projection shared by Action input and Event payload. */
+export const PluginSubjectProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('plugin'),
+  subjectKindId: asProtocolZod(PluginContributionLocalIdSchema),
+  identityField: ActionInputPathSchema,
+}));
+export type PluginSubjectProjectionV1 = z.infer<typeof PluginSubjectProjectionV1Schema>;
+
+export const PluginActionApprovalScopeV2Schema = lazyZodSchema(() => z.union([
+  z.literal('environment'),
+  z.literal('healthCheck'),
+  PluginSubjectProjectionV1Schema,
+]));
+export type PluginActionApprovalScopeV2 = z.infer<typeof PluginActionApprovalScopeV2Schema>;
+
 export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
   title: PluginLocalizedStringV2Schema,
+  /** Explicit exception for a mounted UI Action that has a real person-only reason. */
+  personOnly: z.optional(z.literal(true)),
   confirmVerb: z.optional(PluginLocalizedStringV2Schema),
   irreversible: z.optional(z.literal(true)),
   description: z.optional(PluginLocalizedStringV2Schema),
   icon: z.optional(PluginActionIconV2Schema),
   scopes: z.array(PluginActionScopeV2Schema).check(z.minLength(1)),
+  /** Declares the admitted Environment or plugin-owned operand for this Action. */
+  approvalScope: z.optional(PluginActionApprovalScopeV2Schema),
+  /** Retains executable operands only in the existing live approval waiter. */
+  approvalInputCustody: z.optional(z.literal('live_only')),
+  /** Confidential values consumed by the existing approval and diagnostic presenters. */
+  secretInputPaths: z.optional(z.array(ActionInputPathSchema)),
   surfaces: z.array(PluginActionSurfaceV2Schema).check(z.minLength(1)),
   execution: PluginActionDeclaredExecutionV2Schema,
   operation: z.optional(ActionOperationDeclarationV1Schema),
   sessionTarget: z.optional(ActionSessionTargetDeclarationV1Schema),
   placementBindings: z.optional(PluginActionPlacementBindingsV2Schema),
   slash: z.optional(PluginActionSlashV2Schema),
+  tool: z.optional(PluginActionToolV2Schema),
+  cli: z.optional(PluginActionCliV2Schema),
+  toolExposure: z.optional(ActionToolExposureSchema),
   inputSchema: z.optional(PluginJsonSchemaV2Schema),
   contextualDefaults: z.optional(ActionContextualDefaultsSchema),
   inputHints: z.optional(PluginActionInputHintsV2Schema),
@@ -515,8 +631,9 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
     PluginActionConnectedAccountPurposeBindingV2Schema,
   ).check(z.maxLength(8))),
   resultSchema: z.optional(PluginJsonSchemaV2Schema),
+  widgetMetric: z.optional(PluginActionWidgetMetricV1Schema),
   availability: z.optional(PluginActionAvailabilityV2Schema),
-  hostAccess: z.optional(z.array(z.string().check(z.regex(/^[a-z0-9]+(?:[-/][a-z0-9]+)*$/))).check(z.minLength(1), z.superRefine((values, ctx) => {
+  hostAccess: z.optional(z.array(PluginHostAccessRequestIdV2Schema).check(z.minLength(1), z.superRefine((values, ctx) => {
     const seen = new Set<string>();
     values.forEach((value, index) => {
       if (seen.has(value)) ctx.addIssue({ code: 'custom', path: [index], message: 'Duplicate hostAccess request id.' });
@@ -525,10 +642,13 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   }))),
   priority: z.optional(z.number().check(z.int())),
   dangerLevel: PluginActionDangerLevelV2Schema,
+  readOnly: z.optional(z.union([z.boolean(), InputPredicateSchema])),
   confirmation: z.optional(PluginActionConfirmationV2Schema),
   confirmationWhen: z.optional(PluginActionConfirmationWhenV2Schema),
-  metadata: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
 }).check(z.superRefine((value, ctx) => {
+  if (value.widgetMetric && (value.dangerLevel !== 'safe' || value.readOnly !== true || !value.surfaces.includes('ui') || value.confirmation || value.confirmationWhen || !value.resultSchema)) {
+    ctx.addIssue({ code: 'custom', path: ['widgetMetric'], message: 'A widget metric requires a UI-readable Action with a result schema and no confirmation.' });
+  }
   if (value.operation && value.execution.target !== 'daemon') {
     ctx.addIssue({
       code: "custom",
@@ -561,8 +681,21 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   }
 
   const inputSchema = value.inputSchema;
-  if (value.sessionTarget && (!declaresTraversableObjectInput(inputSchema)
-    || !resolveDeclaredInputLeaves(inputSchema!, value.sessionTarget.field)?.length)) {
+  const sessionReadSet = isActionSessionReadSetV1(value.sessionTarget);
+  if (sessionReadSet && value.readOnly !== true) {
+    ctx.addIssue({
+      code: 'custom', path: ['sessionTarget', 'field'],
+      message: 'Session read sets require an explicitly read-only Action.',
+    });
+  }
+  const sessionTargetLeaves = value.sessionTarget && declaresTraversableObjectInput(inputSchema)
+    ? resolveDeclaredInputLeaves(inputSchema!, sessionReadSet
+        ? `${value.sessionTarget.field.slice(0, -1)}[]` : value.sessionTarget.field,
+      sessionReadSet ? 'review-field' : 'conditional-field') : null;
+  // Account-only union arms may omit the operand. Each arm declaring it must
+  // declare a string arm for concrete ids supplied by the existing target front door.
+  if (value.sessionTarget && (!sessionTargetLeaves?.length
+    || !sessionTargetLeaves.every(leaf => expandDeclaredInputAlternatives(leaf).some(arm => arm.type === 'string')))) {
     ctx.addIssue({
       code: 'custom', path: ['sessionTarget', 'field'],
       message: 'Session target must identify a declared object input operand.',
@@ -589,29 +722,24 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
     }
   }
   const purposeBindings = value.connectedAccountPurposeBindings ?? [];
-  const bindingPaths = new Set<string>();
-  const bindingPurposes = new Set<string>();
-  purposeBindings.forEach((binding, index) => {
-    if (bindingPaths.has(binding.path) || binding.nativeServicePath === binding.path
-      || (binding.nativeServicePath !== undefined && bindingPaths.has(binding.nativeServicePath))) {
-      ctx.addIssue({
-        code: "custom",
-        path: ['connectedAccountPurposeBindings', index, 'path'],
-        message: 'Connected Account credential-ref paths must map to exactly one purpose.',
-      });
-    }
-    bindingPaths.add(binding.path);
-    if (binding.nativeServicePath) bindingPaths.add(binding.nativeServicePath);
-    if (bindingPurposes.has(binding.purpose)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ['connectedAccountPurposeBindings', index, 'purpose'],
-        message: 'Connected Account purposes must map to exactly one credential-ref path.',
-      });
-    }
-    bindingPurposes.add(binding.purpose);
-  });
+  for (const { index, field } of purposeBindingIdentityIssues(purposeBindings)) {
+    ctx.addIssue({ code: 'custom', path: ['connectedAccountPurposeBindings', index, field],
+      message: field === 'path' ? 'Connected Account credential-ref paths must map to exactly one purpose.'
+        : 'Connected Account purposes must map to exactly one credential selection.' });
+  }
   const traversableInputSchema = declaresTraversableObjectInput(inputSchema) ? inputSchema : undefined;
+  const checkConfirmationFields = (fields: readonly PluginActionConfirmationInputFieldV2[] | undefined, prefix: readonly string[]) => {
+    fields?.forEach((field, index) => {
+      if (traversableInputSchema && resolveDeclaredInputLeaves(traversableInputSchema, field.path, 'review-field')) return;
+      ctx.addIssue({
+        code: 'custom',
+        path: [...prefix, 'inputFields', index, 'path'],
+        message: 'Confirmation input fields must resolve to a declared inputSchema leaf.',
+      });
+    });
+  };
+  checkConfirmationFields(value.confirmation?.inputFields, ['confirmation']);
+  checkConfirmationFields(value.confirmation?.variant?.inputFields, ['confirmation', 'variant']);
   if (purposeBindings.length > 0 && !traversableInputSchema) {
     ctx.addIssue({
       code: "custom",
@@ -625,7 +753,7 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
         ctx.addIssue({
           code: "custom",
           path: ['connectedAccountPurposeBindings', index, 'path'],
-          message: 'Connected Account purpose bindings must target one exact qualified account ref or declared native service in every input arm.',
+          message: 'Connected Account purpose bindings must target one exact credential selection or declared native service in every input arm.',
         });
       }
     });
@@ -642,8 +770,11 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
     return;
   }
   inputHints.fields.forEach((field, index) => {
+    const nativeBinding = field.connectedAccountOptions === true
+      ? purposeBindings.find(binding => binding.path === field.path && binding.nativeServicePath)
+      : undefined;
     const inputLeaves = resolveDeclaredInputLeaves(traversableInputSchema, field.path,
-      field.visibleWhen !== undefined && field.connectedAccountOptions !== true ? 'conditional-field' : 'every-arm');
+      nativeBinding || field.visibleWhen !== undefined && field.connectedAccountOptions !== true ? 'conditional-field' : 'every-arm');
     if (!inputLeaves) {
       ctx.addIssue({
         code: "custom",
@@ -661,28 +792,3 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   });
 })));
 export type PluginActionContributionV2 = z.infer<typeof PluginActionContributionV2Schema>;
-
-const PluginToolJsonObjectSchemaV2Schema = lazyZodSchema(() => PluginJsonSchemaV2Schema.check(z.refine((schema) => schema.type === 'object', 'Tool schemas must declare type "object" at the root')));
-
-export const PluginToolContributionV2Schema = lazyZodSchema(() => z.strictObject({
-  id: asProtocolZod(PluginContributionLocalIdSchema),
-  name: z.string().check(z.trim(), z.minLength(1)),
-  title: PluginLocalizedStringV2Schema,
-  description: z.optional(PluginLocalizedStringV2Schema),
-  safety: z._default(ActionSafetySchema, 'safe'),
-  surfaces: z._default(z.array(PluginToolSurfaceV2Schema), []),
-  inputSchema: z.optional(PluginToolJsonObjectSchemaV2Schema),
-  outputSchema: z.optional(PluginToolJsonObjectSchemaV2Schema),
-  inputHints: z.optional(PluginToolInputHintsV2Schema),
-  compatibility: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
-  examples: z.optional(PluginActionDefinitionExamplesV1Schema),
-  promptSnippet: PluginOptionalStringSchema,
-  promptGuidelines: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
-  action: z.union([
-    z.string().check(z.trim(), z.minLength(1)),
-    z.strictObject({ pluginId: z.string().check(z.trim(), z.minLength(1)), localId: z.string().check(z.trim(), z.minLength(1)) }),
-  ]),
-  availability: z.optional(PluginActionAvailabilityV2Schema),
-  metadata: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
-}));
-export type PluginToolContributionV2 = z.infer<typeof PluginToolContributionV2Schema>;

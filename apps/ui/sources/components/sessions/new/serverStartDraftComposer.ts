@@ -1,3 +1,4 @@
+import { SessionDirectoryIntentV1Schema, type SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { maxCodeUnits } from '@happier-dev/protocol/strings/maxCodeUnits';
 import {
     SessionServerStartSpawnDraftV1Schema,
@@ -21,6 +22,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 const SessionServerStartDraftSeedSchema = z.strictObject({
     existingDraft: mini.optional(SessionServerStartSpawnDraftV1Schema),
     directory: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096))),
+    directoryIntent: z.optional(SessionDirectoryIntentV1Schema),
     // Host Agent routing id: qualified `<pluginId>/<localId>` for an installed
     // Agent, so the seed bound is that contract rather than a bare local id.
     agentId: z.optional(z.string().check(z.trim(), z.minLength(1), maxCodeUnits(MAX_AGENT_ROUTING_ID_BYTES))),
@@ -32,11 +34,14 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
     })),
     checkoutIntent: mini.optional(PluginUiSessionCheckoutIntentV1Schema),
     candidates: z.optional(z.array(PluginUiSessionPlacementCandidateV1Schema)),
-});
+}).check(z.refine(seed => seed.directory === undefined || seed.directoryIntent === undefined, {
+    message: 'Directory and directory intent are mutually exclusive', path: ['directoryIntent'],
+}));
 
 export type SessionServerStartDraftSeed = Readonly<{
     existingDraft?: SessionServerStartSpawnDraftV1;
     directory?: string;
+    directoryIntent?: SessionDirectoryIntentV1;
     agentId?: string;
     permissionMode?: PermissionMode;
     profileId?: string;
@@ -50,8 +55,8 @@ export type SessionServerStartDraftTarget = Readonly<{
     machineId: string;
 }>;
 
-export type SessionServerStartDraftPresentation = Readonly<{
-    result: Promise<unknown | null>;
+export type SessionServerStartDraftPresentation<Result = unknown> = Readonly<{
+    result: Promise<Result | null>;
     /** Closes the transient composer without creating or dispatching a Session. */
     close: () => void;
 }>;
@@ -60,7 +65,7 @@ export type SessionServerStartDraftComposerOutcome =
     | Readonly<{ kind: 'submitted'; draft: SessionServerStartSpawnDraftV1 }>
     | Readonly<{ kind: 'cancelled' }>
     | Readonly<{ kind: 'invalid'; reason: 'draft_invalid' | 'settlement_invalid' }>
-    | Readonly<{ kind: 'unavailable'; reason: 'aborted' | 'draft_too_large' | 'presentation_unavailable' }>
+    | Readonly<{ kind: 'unavailable'; reason: 'aborted' | 'draft_too_large' | 'presentation_unavailable' | 'host_unavailable' }>
     | Readonly<{ kind: 'stale'; reason: 'host_retired' }>;
 
 function isWithinDraftByteLimit(value: unknown): boolean {
@@ -108,6 +113,7 @@ function readSeed(draft: PluginUiJsonObjectV1 | undefined): ReadSeed | null {
         seed: {
             ...(existingDraft ? { existingDraft } : {}),
             ...(parsed.data.directory ? { directory: parsed.data.directory } : {}),
+            ...(parsed.data.directoryIntent ? { directoryIntent: parsed.data.directoryIntent } : {}),
             ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
             ...(parsed.data.permissionMode ? { permissionMode: parsed.data.permissionMode as PermissionMode } : {}),
             ...(parsed.data.profileId ? { profileId: parsed.data.profileId } : {}),
@@ -147,7 +153,12 @@ export async function composeSessionServerStartDraft(params: Readonly<{
     draft?: PluginUiJsonObjectV1;
     signal?: AbortSignal;
     isCurrent: () => boolean;
-    target: SessionServerStartDraftTarget;
+    target?: SessionServerStartDraftTarget;
+    selectPlacement?: (candidates: readonly PluginUiSessionPlacementCandidateV1[]) =>
+        | SessionServerStartDraftPresentation<PluginUiSessionPlacementCandidateV1>
+        | Promise<SessionServerStartDraftPresentation<PluginUiSessionPlacementCandidateV1>>;
+    selectTarget?: () => SessionServerStartDraftPresentation<SessionServerStartDraftTarget>
+        | Promise<SessionServerStartDraftPresentation<SessionServerStartDraftTarget>>;
     present: (params: Readonly<{
         seed: SessionServerStartDraftSeed;
         /**
@@ -157,30 +168,48 @@ export async function composeSessionServerStartDraft(params: Readonly<{
         target: SessionServerStartDraftTarget;
     }>) => SessionServerStartDraftPresentation;
 }>): Promise<SessionServerStartDraftComposerOutcome> {
-    if (!isWithinDraftByteLimit(params.draft ?? {})) {
-        return { kind: 'invalid', reason: 'draft_invalid' };
-    }
     const read = readSeed(params.draft);
     if (!read) return { kind: 'invalid', reason: 'draft_invalid' };
-    const target = read.executionTarget ?? resolveDraftTarget(params.target);
     if (params.signal?.aborted) return { kind: 'unavailable', reason: 'aborted' };
     if (!isCurrent(params.isCurrent)) return { kind: 'stale', reason: 'host_retired' };
 
-    let presentation: SessionServerStartDraftPresentation;
-    try {
-        presentation = params.present({ seed: read.seed, target });
-    } catch {
-        return { kind: 'unavailable', reason: 'presentation_unavailable' };
-    }
-
+    let presentation: SessionServerStartDraftPresentation | undefined;
     let aborted = params.signal?.aborted === true;
     const onAbort = () => {
         aborted = true;
-        presentation.close();
+        presentation?.close();
     };
     params.signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
+        let target = read.executionTarget ?? (params.target ? resolveDraftTarget(params.target) : undefined);
+        const seed = { ...read.seed };
+        if (!target) {
+            let initialSelection: SessionServerStartDraftPresentation<SessionServerStartDraftTarget | PluginUiSessionPlacementCandidateV1>;
+            if (seed.candidates?.length && params.selectPlacement) {
+                initialSelection = await params.selectPlacement(seed.candidates);
+            } else if (params.selectTarget) {
+                initialSelection = await params.selectTarget();
+            } else {
+                return { kind: 'unavailable', reason: 'host_unavailable' };
+            }
+            presentation = initialSelection;
+            if (aborted) initialSelection.close();
+            const selected = await initialSelection.result;
+            if (aborted || params.signal?.aborted) return { kind: 'unavailable', reason: 'aborted' };
+            if (!isCurrent(params.isCurrent)) {
+                initialSelection.close();
+                return { kind: 'stale', reason: 'host_retired' };
+            }
+            if (selected === null) return { kind: 'cancelled' };
+            target = { serverId: selected.serverId, machineId: selected.machineId };
+            if ('rootPath' in selected) {
+                seed.directory = selected.rootPath;
+                delete seed.directoryIntent;
+            }
+        }
+        presentation = params.present({ seed, target });
+        if (aborted) presentation.close();
         const settled = await presentation.result;
         if (aborted || params.signal?.aborted) {
             return { kind: 'unavailable', reason: 'aborted' };

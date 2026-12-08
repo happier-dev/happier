@@ -61,6 +61,33 @@ function buildToolCallMessage(params: {
 }
 
 describe('buildChatListItems', () => {
+    it.each(['full', 'cached-rebuild', 'cached-append'] as const)(
+        'docks blocked retry custody with the queue in one tail section after its failure through %s',
+        (path) => {
+            const messages: Message[] = [
+                { kind: 'user-text', id: 'previous-user', localId: null, createdAt: 1, seq: 1, text: 'Previous question' },
+                { kind: 'agent-text', id: 'previous-answer', localId: null, createdAt: 2, seq: 2, text: 'Previous answer' },
+                { kind: 'user-text', id: 'failed-user', localId: 'retry-local', createdAt: 3, seq: 3, text: 'Please continue' },
+                { kind: 'agent-text', id: 'failure', localId: null, createdAt: 4, seq: 4, text: 'Agent could not start' },
+            ];
+            const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+            const blocked = buildPending({ id: 'retry-row', localId: 'retry-local', createdAt: 3, text: 'Please continue', source: 'server_pending', pendingDeliveryStatus: 'blocked' });
+            const queued = buildPending({ id: 'next-row', localId: 'next-local', createdAt: 5, source: 'server_pending', pendingDeliveryStatus: 'server_queued' });
+            const initial = buildChatListItemsCached({ cache: null, messageIdsOldestFirst: messages.slice(0, 3).map((message) => message.id), messagesById, pendingMessages: [{ ...blocked, pendingDeliveryStatus: 'server_delivering' }] });
+            const input = { messageIdsOldestFirst: messages.map((message) => message.id), messagesById, pendingMessages: [blocked, queued] };
+            const items = path === 'full' ? buildChatListItems(input) : buildChatListItemsCached({ ...input, cache: path === 'cached-append' ? initial.cache : null }).items;
+
+            expect(items.map((item) => item.kind === 'message' ? item.messageId : item.kind)).toEqual([
+                'previous-user', 'previous-answer', 'failure', 'pending-queue',
+            ]);
+            const queue = items[3];
+            expect(queue?.kind === 'pending-queue' && queue.pendingMessages).toEqual([blocked, queued]);
+            expect(queue?.kind === 'pending-queue' && queue.pendingQueueContexts?.get(undefined)?.messages).toEqual([blocked, queued]);
+            expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
+            if (path === 'cached-append') expect(items[0]).toBe(initial.items[0]);
+        },
+    );
+
     it('does not show a pending tool answer delivery as a chat message', () => {
         const reply = buildPending({ id: 'p-reply', localId: 'reply-1', createdAt: 2, text: 'encoded answer' });
         reply.rawRecord = {
@@ -114,7 +141,7 @@ describe('buildChatListItems', () => {
         expect(items.map((item) => item.kind)).toEqual(['pending-queue']);
     });
 
-    it('can omit committed transcript message items (turns mode) while still including pending/drafts', () => {
+    it('can omit committed transcript message items (turns mode) while still including pending messages', () => {
         const messages: Message[] = [
             { kind: 'user-text', id: 'm1', localId: 'u1', createdAt: 1, text: 'user' },
             { kind: 'agent-text', id: 'm2', localId: null, createdAt: 2, text: 'agent' },
@@ -124,40 +151,17 @@ describe('buildChatListItems', () => {
         const pending: PendingMessage[] = [
             buildPending({ id: 'p1', localId: 'p1', createdAt: 10, text: 'pending 1' }),
         ];
-        const drafts = [
-            { id: 'd1', sessionId: 's1', actionId: 'review.start', createdAt: 20, status: 'editing', input: {} },
-        ] as any[];
 
         const items = buildChatListItems({
             messageIdsOldestFirst,
             messagesById,
             pendingMessages: pending,
-            actionDrafts: drafts as any,
             includeCommittedMessages: false,
         });
 
-        expect(items.map((item) => item.kind)).toEqual(['pending-queue', 'action-draft']);
+        expect(items.map((item) => item.kind)).toEqual(['pending-queue']);
     });
 
-    it('includes local-only action drafts after transcript messages and pending items', () => {
-        const messages: Message[] = [
-            { kind: 'user-text', id: 'm1', localId: 'u1', createdAt: 1, text: 'user' },
-            { kind: 'agent-text', id: 'm2', localId: null, createdAt: 2, text: 'agent' },
-        ];
-        const messagesById = Object.fromEntries(messages.map((m) => [m.id, m]));
-        const messageIdsOldestFirst = messages.map((m) => m.id);
-        const pending: PendingMessage[] = [
-            buildPending({ id: 'p1', localId: 'p1', createdAt: 10, text: 'pending 1' }),
-        ];
-        const drafts = [
-            { id: 'd1', sessionId: 's1', actionId: 'review.start', createdAt: 20, status: 'editing', input: {} },
-        ] as any[];
-
-        const items = buildChatListItems({ messageIdsOldestFirst, messagesById, pendingMessages: pending, actionDrafts: drafts as any });
-
-        expect(items.map((item) => item.kind)).toEqual(['message', 'message', 'pending-queue', 'action-draft']);
-        expect(items[3]?.kind === 'action-draft' && items[3].draft.id).toBe('d1');
-    });
 
     it('appends pending user-action requests as transcript rows when no transcript tool call exists', () => {
         const messages: Message[] = [
@@ -250,6 +254,8 @@ describe('buildChatListItems', () => {
         });
 
         expect(next.items.map((item) => item.kind)).toEqual(['message', 'message', 'pending-user-action']);
+        expect(next.items[0]).toBe(base.items[0]);
+        expect(next.items[1]).toBe(base.items[1]);
     });
 
     it('appends pending messages after transcript messages', () => {
@@ -297,14 +303,13 @@ describe('buildChatListItems', () => {
                     return item.request.id;
                 case 'message':
                     return item.messageId;
-                case 'action-draft':
-                    return item.draft.id;
                 case 'fork-divider':
                     return item.id;
                 case 'tool-calls-group':
                     return item.toolMessageIds;
                 case 'external-session-operation':
                     return item.id;
+                case 'transcript-marker':
                 case 'plugin-transcript-activity':
                     return item.id;
                 default: {
@@ -902,14 +907,13 @@ describe('buildChatListItemsCached', () => {
                     return item.request.id;
                 case 'message':
                     return item.messageId;
-                case 'action-draft':
-                    return item.draft.id;
                 case 'fork-divider':
                     return item.id;
                 case 'tool-calls-group':
                     return item.toolMessageIds;
                 case 'external-session-operation':
                     return item.id;
+                case 'transcript-marker':
                 case 'plugin-transcript-activity':
                     return item.id;
                 default: {
@@ -939,14 +943,13 @@ describe('buildChatListItemsCached', () => {
                     return item.request.id;
                 case 'message':
                     return item.messageId;
-                case 'action-draft':
-                    return item.draft.id;
                 case 'fork-divider':
                     return item.id;
                 case 'tool-calls-group':
                     return item.toolMessageIds;
                 case 'external-session-operation':
                     return item.id;
+                case 'transcript-marker':
                 case 'plugin-transcript-activity':
                     return item.id;
                 default: {
@@ -958,36 +961,43 @@ describe('buildChatListItemsCached', () => {
         expect(ids2).toEqual(['m-user', 'm2']);
     });
 
-    it('keeps unresolved server pending rows visible when their committed transcript row exists', () => {
+    it('keeps a delivering message in its sent slot, before the reply, while the next message stays queued', () => {
+        // The server keeps custody of a delivering row after it commits the user message, and the
+        // agent replies before the row retires: the reply must follow the message it answers.
         const messages: Message[] = [
             { kind: 'user-text', id: 'm-user', localId: 'p1', createdAt: 20, text: 'materialized user' },
+            { kind: 'agent-text', id: 'm-reply', localId: null, createdAt: 30, text: 'reply' },
         ];
         const messagesById = Object.fromEntries(messages.map((m) => [m.id, m]));
         const pending: PendingMessage[] = [
-            buildPending({
-                id: 'p1-server',
-                localId: 'p1',
-                createdAt: 10,
-                source: 'server_pending',
-                pendingDeliveryStatus: 'server_delivering',
-            }),
-            buildPending({
-                id: 'p1-local',
-                localId: 'p1',
-                createdAt: 11,
-                source: 'local_outbound',
-            }),
+            buildPending({ id: 'p1-server', localId: 'p1', createdAt: 10, source: 'server_pending', pendingDeliveryStatus: 'server_delivering' }),
+            buildPending({ id: 'p1-local', localId: 'p1', createdAt: 11, source: 'local_outbound' }),
+            buildPending({ id: 'p2-server', localId: 'p2', createdAt: 25, source: 'server_pending', pendingDeliveryStatus: 'server_queued' }),
         ];
 
         const items = buildChatListItems({
-            messageIdsOldestFirst: ['m-user'],
+            messageIdsOldestFirst: ['m-user', 'm-reply'],
             messagesById,
             pendingMessages: pending,
         });
 
+        expect(items.map((item) => item.kind === 'message' ? item.messageId : item.kind)).toEqual(['m-user', 'm-reply', 'pending-queue']);
+        expect(items[2]?.kind === 'pending-queue' && items[2].pendingMessages.map((message) => message.id))
+            .toEqual(['p2-server']);
+    });
+
+    it('keeps a blocked server pending row authoritative over its provisional committed transcript row', () => {
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'm-user', localId: 'p1', createdAt: 20, text: 'materialized user' },
+        ];
+        const messagesById = Object.fromEntries(messages.map((m) => [m.id, m]));
+        const items = buildChatListItems({
+            messageIdsOldestFirst: ['m-user'],
+            messagesById,
+            pendingMessages: [buildPending({ id: 'p1-server', localId: 'p1', createdAt: 10, source: 'server_pending', pendingDeliveryStatus: 'blocked' })],
+        });
+
         expect(items.map((item) => item.kind)).toEqual(['pending-queue']);
-        expect(items[0]?.kind === 'pending-queue' && items[0].pendingMessages.map((message) => message.id))
-            .toEqual(['p1-server']);
     });
 
     it('keeps discarded server pending rows authoritative over their provisional committed transcript row', () => {
@@ -1016,5 +1026,38 @@ describe('buildChatListItemsCached', () => {
         expect(items.map((item) => item.kind)).toEqual(['pending-queue']);
         expect(items[0]?.kind === 'pending-queue' && items[0].discardedMessages.map((message) => message.id))
             .toEqual(['p1-server']);
+    });
+});
+
+describe('repeated runtime failure rows (QA-SESSION-1109 D6)', () => {
+    const failure = (id: string, seq: number, text = 'codex turn failed: Provider session failed', code = 'agent_session_error'): Message => ({
+        kind: 'agent-text', id, localId: `${id}:runtime_issue`, createdAt: seq, seq, text, isThinking: false,
+        meta: { source: 'runtime', runtimeIssueCode: code, runtimeIssueSource: 'agent_session_error' },
+    } as AgentTextMessage);
+    const visibleIds = (items: ReturnType<typeof buildChatListItems>) => items.flatMap((item) => item.kind === 'message' ? item.messageId : []);
+
+    it.each(['full', 'cached', 'cached-append'] as const)('shows one row, the latest, for a run of identical failures (%s)', (path) => {
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'ask', localId: null, createdAt: 1, seq: 1, text: 'hi' },
+            ...Array.from({ length: 11 }, (_, index) => failure(`f${index + 1}`, index + 2)),
+        ];
+        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        const ids = messages.map((message) => message.id);
+        const input = { messageIdsOldestFirst: ids, messagesById, pendingMessages: [] };
+        const initial = buildChatListItemsCached({ ...input, cache: null, messageIdsOldestFirst: ids.slice(0, 6) });
+        const items = path === 'full' ? buildChatListItems(input)
+            : buildChatListItemsCached({ ...input, cache: path === 'cached-append' ? initial.cache : null }).items;
+        expect(visibleIds(items)).toEqual(['ask', 'f11']);
+    });
+
+    it('keeps failures that differ or are separated by another visible row', () => {
+        const messages: Message[] = [
+            failure('a1', 1), failure('a2', 2),
+            { kind: 'user-text', id: 'ask', localId: null, createdAt: 3, seq: 3, text: 'retry' },
+            failure('a3', 4), failure('b1', 5, 'codex turn failed: Provider stream failed', 'stream_error'),
+        ];
+        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        expect(visibleIds(buildChatListItems({ messageIdsOldestFirst: messages.map((m) => m.id), messagesById, pendingMessages: [] })))
+            .toEqual(['a2', 'ask', 'a3', 'b1']);
     });
 });

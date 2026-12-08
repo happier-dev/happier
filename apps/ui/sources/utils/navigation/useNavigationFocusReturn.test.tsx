@@ -75,6 +75,22 @@ describe('useNavigationFocusReturn', () => {
         expect(focus).toHaveBeenCalledOnce();
     });
 
+    it('returns to an explicit surviving opener when navigation starts inside its transient picker', async () => {
+        const focus = vi.fn();
+        let pickerOpen = true;
+        const opener = { closest: () => pickerOpen ? {} : null, focus, isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'composer-opener' : null };
+        const pickerRow = { focus: vi.fn(), isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'picker-details' : null };
+        let candidates = [opener, pickerRow];
+        vi.stubGlobal('document', { activeElement: pickerRow, body: {}, documentElement: {}, querySelectorAll: () => candidates });
+        const { useNavigationFocusReturn } = await import('./useNavigationFocusReturn');
+        const hook = await renderHook(() => useNavigationFocusReturn());
+        React.act(() => hook.getCurrent().navigateFrom('composer-opener', () => undefined));
+        pickerOpen = false;
+        candidates = [opener];
+        await returnToScreen();
+        expect(focus).toHaveBeenCalledOnce();
+    });
+
     it('restores the exact initiating element only after the source screen regains focus', async () => {
         const focus = vi.fn();
         const target = {

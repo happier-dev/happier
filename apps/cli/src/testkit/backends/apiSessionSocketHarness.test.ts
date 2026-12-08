@@ -89,7 +89,7 @@ describe('apiSessionSocketHarness', () => {
         expect(mockIo()).toBe(socket);
     });
 
-    it('keeps pair-binding behavior for user/session ordering', () => {
+    it('binds Session and Account sockets by their authenticated scope', () => {
         const mockIo = vi.fn();
         const userSocket = createApiSessionSocketStub({ id: 'user-socket' });
         const sessionSocket = createApiSessionSocketStub({ id: 'session-socket' });
@@ -97,9 +97,12 @@ describe('apiSessionSocketHarness', () => {
 
         bindApiSessionSocketPairMock(mockIo, { userSocket, sessionSocket, fallbackSocket });
 
-        expect(mockIo()).toBe(userSocket);
-        expect(mockIo()).toBe(sessionSocket);
-        expect(mockIo()).toBe(fallbackSocket);
+        const session = { auth: { clientType: 'session-scoped' } };
+        const account = { auth: { clientType: 'user-scoped' } };
+        expect(mockIo('http://home.test', session)).toBe(sessionSocket);
+        expect(mockIo('http://home.test', account)).toBe(userSocket);
+        expect(mockIo('http://home.test', account)).toBe(userSocket);
+        expect(mockIo('http://home.test', session)).toBe(fallbackSocket);
     });
 
     it('binds a staged socket sequence and reuses the final fallback socket', () => {

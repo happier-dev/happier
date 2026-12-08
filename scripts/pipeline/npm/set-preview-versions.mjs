@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
 import { resolveRollingPublishVersion } from '../release/lib/rolling-version-allocation.mjs';
 
 function fail(message) {
@@ -81,6 +82,7 @@ function rollingProductIdForPackage(packageKey) {
 async function main() {
   const { values } = parseArgs({
     options: {
+      channel: { type: 'string', default: 'preview' },
       'repo-root': { type: 'string', default: '' },
       'publish-cli': { type: 'string', default: 'false' },
       'publish-stack': { type: 'string', default: 'false' },
@@ -102,6 +104,8 @@ async function main() {
     allowPositionals: false,
   });
 
+  const channel = normalizePublicReleaseChannel(values.channel);
+  if (!channel || channel === 'stable') throw new Error('Expected a rolling release channel');
   const repoRoot = path.resolve(String(values['repo-root'] ?? '').trim() || process.cwd());
   const publishCli = parseBoolString(values['publish-cli'], '--publish-cli');
   const publishStack = parseBoolString(values['publish-stack'], '--publish-stack');
@@ -131,7 +135,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('cli'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.cli,
         publishSurface: 'npm',
@@ -150,7 +154,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('stack'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.stack,
         publishSurface: 'npm',
@@ -170,7 +174,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('server'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.server,
         publishSurface: 'npm',
@@ -189,7 +193,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('support'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.support,
         publishSurface: 'npm',
@@ -215,7 +219,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('pluginSdk'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.pluginSdk,
         publishSurface: 'npm',
@@ -236,7 +240,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('sdk'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.sdk,
         publishSurface: 'npm',
@@ -256,7 +260,7 @@ async function main() {
       await resolveRollingPublishVersion({
         repoRoot,
         productId: rollingProductIdForPackage('channelsProtocol'),
-        channel: 'preview',
+        channel,
         baseVersion: base,
         explicitVersion: explicitVersions.channelsProtocol,
         publishSurface: 'npm',

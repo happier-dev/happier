@@ -86,7 +86,9 @@ export function useSessionAccessComposerChip(input: Readonly<{
             audienceScope: scope,
         }).audience?.label ?? ''
         : ''), [primaryTeamId, scope, serverId, sessionId]);
-    const contextLabel = React.useSyncExternalStore(subscribeTeamsSnapshots, readContextLabel, readContextLabel);
+    const subscribe = React.useCallback((listener: () => void) =>
+        subscribeTeamsSnapshots(listener, { scopes: scope ? [scope] : [], slices: ['team', 'directory'] }), [scope]);
+    const contextLabel = React.useSyncExternalStore(subscribe, readContextLabel, readContextLabel);
 
     // Resolved outside the memo so a language change reaches the chip label.
     const summary = projectSessionAccessChipSummary({
@@ -95,6 +97,9 @@ export function useSessionAccessComposerChip(input: Readonly<{
         requiredByTeamPolicy,
         ...(contextLabel ? { contextLabel } : {}),
     });
+    // This compact projection holds neither the audience nor its default grants.
+    // Keep ordinary placement rather than inferring differing access from the
+    // viewer's role, Team label or policy lock; the opened editor owns the roster.
     const label = summary.label;
     const accessibilityLabel = summary.accessibilityLabel;
 

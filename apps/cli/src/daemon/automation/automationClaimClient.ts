@@ -1,5 +1,5 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import axios from 'axios';
+import axios from '@/api/client/credentialAxios';
 import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationV3WorkerClaimResponse,
@@ -7,11 +7,11 @@ import type {
   AutomationRunLifecycleOccurrenceEvidenceV1,
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
-import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
 import { logger } from '@/ui/logger';
 import {
@@ -64,8 +64,11 @@ function toWorkerAssignmentResponseFromV3(
       automationId: assignment.automationId,
       nextClaimAt: assignment.nextClaimAt,
       ...(assignment.executionRecipeVersion === undefined ? {} : { executionRecipeVersion: assignment.executionRecipeVersion }),
+      ...(assignment.hasBackupFreshnessTrigger === undefined ? {} : { hasBackupFreshnessTrigger: assignment.hasBackupFreshnessTrigger }),
     })),
+    ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,
+    ...(response.legacyBackfillPending === undefined ? {} : { legacyBackfillPending: response.legacyBackfillPending }),
   };
 }
 
@@ -91,9 +94,11 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         }),
         origin: response.run.origin,
         workflowAcceptedSnapshotEnvelope: response.run.workflowAcceptedSnapshotEnvelope,
+        ...(response.run.machineAdmission ? { machineAdmission: response.run.machineAdmission } : {}),
         triggerId: null,
       },
       automation: null,
+      ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
       accountCurrentness: response.accountCurrentness,
     };
   }
@@ -113,6 +118,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         }),
         recipeKind: response.run.recipeKind,
       executionInputEnvelope: response.run.executionInputEnvelope,
+      ...(response.run.machineAdmission ? { machineAdmission: response.run.machineAdmission } : {}),
       ...(response.run.workflowAcceptedSnapshotEnvelope === undefined ? {} : {
         workflowAcceptedSnapshotEnvelope: response.run.workflowAcceptedSnapshotEnvelope,
       }),
@@ -132,6 +138,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.automation.workflowDefinitionId !== undefined ? { workflowDefinitionId: response.automation.workflowDefinitionId } : {}),
       ...(response.automation.scopeSessionId !== undefined ? { scopeSessionId: response.automation.scopeSessionId } : {}),
     },
+    ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
     accountCurrentness: response.accountCurrentness,
   };
 }
@@ -140,7 +147,7 @@ export function createAutomationClaimClient(params: {
   token: string;
   createPublisherHeader?: CreatePluginInstallationPublisherHeader;
 }) {
-  const baseUrl = resolveServerHttpBaseUrl();
+  const readBaseUrl = captureServerHttpBaseUrl();
   const token = params.token;
   const createPublisherHeader = params.createPublisherHeader
     ?? createDefaultPluginInstallationPublisherHeader;
@@ -158,29 +165,63 @@ export function createAutomationClaimClient(params: {
     };
   }
 
+  const assignmentsPath = '/v3/automations/worker/assignments';
+  async function readAssignments(query: Readonly<{
+    machineId: string;
+    automationId?: string;
+    includeLegacyBackfillPending?: boolean;
+  }>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const headers = await workerHeaders({ method: 'GET', path: assignmentsPath, body: null });
+    signal?.throwIfAborted();
+    return axios.get<unknown>(`${readBaseUrl()}${assignmentsPath}`, {
+      headers, params: query, signal, timeout: 15_000,
+    });
+  }
+
+  async function fetchRunLifecycleSources(machineId: string, signal?: AbortSignal) {
+    const path = '/v3/automations/worker/run-lifecycle';
+    const headers = await workerHeaders({ method: 'GET', path, body: null });
+    signal?.throwIfAborted();
+    try {
+      const result = await axios.get(`${readBaseUrl()}${path}`, { headers, params: { machineId }, signal, timeout: 15_000 });
+      return AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources;
+    } catch (error) {
+      // Supported older servers lack this additive source endpoint.
+      if (axios.isAxiosError(error) && error.response?.status === 404) return [];
+      throw error;
+    }
+  }
+
   return {
-    async fetchAssignments(machineId: string): Promise<AutomationWorkerAssignmentsResponse> {
-      const response = await axios.get<AutomationV3WorkerAssignmentsResponse>(
-        `${baseUrl}/v3/automations/worker/assignments`,
-        {
-          headers: await workerHeaders({ method: 'GET', path: '/v3/automations/worker/assignments', body: null }),
-          params: { machineId },
-          timeout: 15_000,
-        },
+    fetchRunLifecycleSources,
+    async fetchAssignment(machineId: string, automationId: string, signal: AbortSignal) {
+      const response = await readAssignments({ machineId, automationId }, signal);
+      return AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data).assignments.find(
+        row => row.automationId === automationId && row.machineId === machineId,
       );
-      const sources = await axios.get(`${baseUrl}/v3/automations/worker/run-lifecycle`, {
-        headers: await workerHeaders({ method: 'GET', path: '/v3/automations/worker/run-lifecycle', body: null }),
-        params: { machineId }, timeout: 15_000,
-      }).then(result => AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources)
-        .catch((error: unknown) => {
-          // Supported older servers lack this additive source endpoint. Keep ordinary claims usable.
-          if (axios.isAxiosError(error) && error.response?.status === 404) return [];
-          throw error;
-        });
+    },
+    async reportRequesterCustodyUnavailable(input: Readonly<{ machineId: string; runId: string }>): Promise<void> {
+      const path = `/v3/automations/runs/${encodeURIComponent(input.runId)}/requester-custody-unavailable`;
+      const body = { machineId: input.machineId };
+      await axios.post(`${readBaseUrl()}${path}`, body, { headers: await workerHeaders({ method: 'POST', path, body }), timeout: 15_000 });
+    },
+    async fetchAssignments(
+      machineId: string,
+      options?: Readonly<{ signal?: AbortSignal; includeLegacyBackfillPending?: boolean }>,
+    ): Promise<AutomationWorkerAssignmentsResponse> {
+      const { signal, includeLegacyBackfillPending } = options ?? {};
+      signal?.throwIfAborted();
+      const [response, sources] = await Promise.all([
+        readAssignments({ machineId, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) }, signal),
+        fetchRunLifecycleSources(machineId, signal),
+      ]);
+      signal?.throwIfAborted();
       return { ...toWorkerAssignmentResponseFromV3(AutomationV3WorkerAssignmentsResponseSchema.parse(response.data)), runLifecycleSources: sources };
     },
 
     async reportRunLifecycle(machineId: string, occurrence: AutomationRunLifecycleOccurrenceEvidenceV1, signal: AbortSignal): Promise<void> {
+      const baseUrl = readBaseUrl();
       const path = '/v3/automations/worker/run-lifecycle';
       const body = { machineId, occurrence };
       const response = await axios.post<unknown>(`${baseUrl}${path}`, body, {
@@ -189,14 +230,15 @@ export function createAutomationClaimClient(params: {
       if (!AutomationExecutionRunLifecycleReportResponseSchema.parse(response.data).consumed) throw new Error('run_source_admission_ineligible');
     },
 
-    async claimRun(paramsClaim: { machineId: string; leaseDurationMs: number; scope?: 'session_scoped' | 'workflow' }): Promise<AutomationClaimRunResponse> {
+    async claimRun(paramsClaim: { machineId: string; leaseDurationMs: number; scope?: 'session_scoped' | 'workflow' | 'execution' }): Promise<AutomationClaimRunResponse> {
+      const baseUrl = readBaseUrl();
       const body = {
         machineId: paramsClaim.machineId,
         leaseDurationMs: paramsClaim.leaseDurationMs,
         ...(paramsClaim.scope !== undefined ? { scope: paramsClaim.scope } : {}),
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
-      const request = { headers, timeout: 15_000 };
+      const request = { headers: { ...headers, [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1' }, timeout: 15_000 };
       const postClaim = () => axios.post<AutomationV3WorkerClaimResponse>(
         `${baseUrl}/v3/automations/runs/claim`, body, request,
       );
@@ -217,6 +259,7 @@ export function createAutomationClaimClient(params: {
       signal: AbortSignal;
       onProgress?: (progress: AutomationLeaseRenewalProgress) => void;
     }): Promise<number> {
+      const baseUrl = readBaseUrl();
       const path = `/${paramsHeartbeat.protocol}/automations/runs/${encodeURIComponent(paramsHeartbeat.runId)}/heartbeat`;
       const body = {
         machineId: paramsHeartbeat.machineId,
@@ -257,7 +300,7 @@ export function createAutomationClaimClient(params: {
             error => { dispose(); reject(error); },
           );
         });
-        const timeout = Math.min(15_000, remainingBudgetMs());
+        const timeout = remainingBudgetMs();
         const httpStartedAtMs = Date.now();
         progress = { ...progress, stage: 'http', stageStartedAtMs: httpStartedAtMs,
           publisherProofDurationMs: httpStartedAtMs - renewalStartedAtMs };
@@ -292,6 +335,7 @@ export function createAutomationClaimClient(params: {
       attempt: number;
       accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     }): Promise<AutomationAccountCurrentnessWitnessV1 | null> {
+      const baseUrl = readBaseUrl();
       if (!paramsStart.accountCurrentness) throw new Error('Automation start requires Account currentness');
       const path = `/v3/automations/runs/${encodeURIComponent(paramsStart.runId)}/start`;
       const body = { machineId: paramsStart.machineId, attempt: paramsStart.attempt,
@@ -311,6 +355,7 @@ export function createAutomationClaimClient(params: {
       producedSessionId?: string | null;
       resultEnvelope?: string | null;
     }): Promise<void> {
+      const baseUrl = readBaseUrl();
       if (!paramsSucceed.accountCurrentness) throw new Error('Automation success requires Account currentness');
       const path = `/v3/automations/runs/${encodeURIComponent(paramsSucceed.runId)}/succeed`;
       const body = {
@@ -338,6 +383,7 @@ export function createAutomationClaimClient(params: {
       accountCurrentness: AutomationAccountCurrentnessWitnessV1;
       outcome: AutomationV3WorkerExecutionDispatchOutcome;
     }): Promise<void> {
+      const baseUrl = readBaseUrl();
       const path = `/v3/automations/runs/${encodeURIComponent(paramsSettlement.runId)}/execution-dispatch/settle`;
       const body = {
         machineId: paramsSettlement.machineId,
@@ -368,6 +414,7 @@ export function createAutomationClaimClient(params: {
       errorDetailEnvelope: string | null;
       errorMessage?: never;
     }): Promise<void> {
+      const baseUrl = readBaseUrl();
       if (!paramsFail.accountCurrentness) throw new Error('Automation failure requires Account currentness');
       if (!Object.prototype.hasOwnProperty.call(paramsFail, 'errorDetailEnvelope')) {
         throw new Error('Automation failure requires a private error-detail envelope');

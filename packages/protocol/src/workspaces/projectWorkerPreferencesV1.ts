@@ -1,9 +1,10 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePoolIdV1Schema } from '../machines/pools/v1.js';
 import { ProjectServicePlacementV1Schema } from './projectServicePlacementV1.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 const IdentifierSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 // Manifest declaration names are exact identities; trimming dictionary keys can merge two entries.
@@ -15,6 +16,7 @@ export const WorkspaceExecutionConfigAddressV1Schema = lazyZodSchema(() => z.str
   refId: IdentifierSchema,
 }));
 export type WorkspaceExecutionConfigAddressV1 = z.infer<typeof WorkspaceExecutionConfigAddressV1Schema>;
+export const WorkspaceExecutionConfigAddressV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(WorkspaceExecutionConfigAddressV1Schema));
 
 export const WorkerDestinationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine'), machineId: IdentifierSchema }),
@@ -88,6 +90,8 @@ export const WorkspaceWorkerPreferenceMutationResultV1Schema = lazyZodSchema(() 
   z.strictObject({ status: z.enum(['outcomeUnknown', 'cancelled', 'locked', 'invalid', 'unavailable']) }),
 ]));
 export type WorkspaceWorkerPreferenceMutationResultV1 = z.infer<typeof WorkspaceWorkerPreferenceMutationResultV1Schema>;
+export const WorkspaceWorkerPreferenceReadResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(WorkspaceWorkerPreferenceReadResultV1Schema));
+export const WorkspaceWorkerPreferenceMutationResultV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(WorkspaceWorkerPreferenceMutationResultV1Schema));
 
 /** Extract only the finite preference; service intents retain their separate namespace. */
 export function projectWorkspaceWorkerPreferenceV1(value: WorkspaceExecutionSettingsV1): WorkspaceWorkerPreferenceV1 {
@@ -144,14 +148,24 @@ export type ProjectExecutionChoiceResolutionV1 = Readonly<{
   provenance: 'declaration' | 'invocation' | 'script' | 'workspace' | 'workflow' | 'default';
 }> | Readonly<{ status: 'refused'; reason: 'primary_only' | 'preferences_unavailable' | 'ad_hoc_disabled' | 'destination_missing' | 'override_requires_review' }>;
 
+type ProjectExecutionConstraintV1 = Readonly<{
+  execution: 'primary' | 'portable'; invocation?: ProjectExecutionChoiceV1;
+  sourceMachineId?: string; acceptedMachineId?: string; reviewedOverride?: boolean;
+  /** Caller-verified proof that acceptedMachineId is an eligible member of invocation's automatic pool. */
+  acceptedMachineMatchesInvocationPool?: boolean;
+}>;
+
+/** A primary-only selection cannot acquire a Worker by choosing one. */
+export function isProjectExecutionPrimaryOnlyRefusalV1(input: ProjectExecutionConstraintV1): boolean {
+  return input.execution === 'primary' && (input.invocation?.kind === 'workers'
+    || input.acceptedMachineId !== undefined && input.acceptedMachineId !== input.sourceMachineId && !input.reviewedOverride);
+}
+
 /** Placement precedence is advisory. Exact target acceptance and Action approval stay with their owners. */
-export function resolveProjectExecutionChoiceV1(input: Readonly<{
-  execution: 'primary' | 'portable'; scriptName?: string; adHoc?: boolean;
-  invocation?: ProjectExecutionChoiceV1; sourceMachineId?: string; acceptedMachineId?: string; reviewedOverride?: boolean;
-  preference: ProjectWorkerPreferenceAvailabilityV1;
+export function resolveProjectExecutionChoiceV1(input: ProjectExecutionConstraintV1 & Readonly<{
+  scriptName?: string; adHoc?: boolean; preference: ProjectWorkerPreferenceAvailabilityV1;
 }>): ProjectExecutionChoiceResolutionV1 {
-  if (input.execution === 'primary' && (input.invocation?.kind === 'workers'
-    || input.acceptedMachineId !== undefined && input.acceptedMachineId !== input.sourceMachineId && !input.reviewedOverride)) {
+  if (isProjectExecutionPrimaryOnlyRefusalV1(input)) {
     return { status: 'refused', reason: 'primary_only' };
   }
   if (input.preference.status !== 'ready' && input.preference.status !== 'absent') return { status: 'refused', reason: 'preferences_unavailable' };
@@ -160,13 +174,17 @@ export function resolveProjectExecutionChoiceV1(input: Readonly<{
   if (input.execution === 'primary') return { status: 'resolved', choice: { kind: 'primary' }, provenance: 'declaration' };
   if (input.acceptedMachineId !== undefined && !input.reviewedOverride) {
     // An accepted Machine constrains placement. An explicit worker choice
-    // targeting SOURCE still satisfies that same Machine ceiling.
+    // targeting SOURCE still satisfies that same Machine ceiling, and an
+    // explicit automatic pool choice satisfies it when the accepted Machine
+    // is proven an eligible member of that pool.
     const exactAcceptedWorker = input.invocation?.kind === 'workers' && input.invocation.destination.kind === 'machine'
       && input.invocation.destination.machineId === input.acceptedMachineId ? input.invocation : undefined;
+    const acceptedPoolMember = input.invocation?.kind === 'workers' && input.invocation.destination.kind === 'pool'
+      && input.invocation.destination.selection === 'automatic' && input.acceptedMachineMatchesInvocationPool === true;
     const baseline: ProjectExecutionChoiceV1 = exactAcceptedWorker ?? (input.acceptedMachineId === input.sourceMachineId
       ? { kind: 'primary' }
       : { kind: 'workers', destination: { kind: 'machine', machineId: input.acceptedMachineId } });
-    if (input.invocation && !projectExecutionChoicesEqualV1(input.invocation, baseline)) {
+    if (input.invocation && !acceptedPoolMember && !projectExecutionChoicesEqualV1(input.invocation, baseline)) {
       return { status: 'refused', reason: 'override_requires_review' };
     }
     return { status: 'resolved', choice: baseline, provenance: 'workflow' };

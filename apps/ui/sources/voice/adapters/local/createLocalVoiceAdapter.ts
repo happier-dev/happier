@@ -47,8 +47,15 @@ export function createLocalVoiceAdapter(
   id: VoiceAdapterId,
   capabilities: LocalVoiceAdapterCapabilities,
 ): VoiceAdapterController {
-  const getSnapshot = (): VoiceSessionSnapshot =>
-    deriveLocalVoiceSessionSnapshot(id, 'local', getVoiceConversationRuntimeSnapshot());
+  const getSnapshot = (): VoiceSessionSnapshot => {
+    const snapshot = deriveLocalVoiceSessionSnapshot(id, 'local', getVoiceConversationRuntimeSnapshot());
+    if (snapshot.canCommitInput !== true || !snapshot.sessionId) return snapshot;
+    return {
+      ...snapshot,
+      inputEndsOnSilence: localVoiceRuntimeController.isInputEndpointDriven(),
+      inputDeviceLabel: localVoiceRuntimeController.getInputDeviceLabel(snapshot.sessionId),
+    };
+  };
 
   const start = async (opts: Parameters<VoiceAdapterController['start']>[0]) => {
     void opts.initialContext;
@@ -56,6 +63,9 @@ export function createLocalVoiceAdapter(
       opts.sessionId,
       capabilities.currentUiContext,
       opts.requestedTargetSessionAddress,
+      opts.conversationSelection,
+      opts.onConversationSelection,
+      opts.onAgentSelection,
     );
   };
 
@@ -87,17 +97,13 @@ export function createLocalVoiceAdapter(
       }
     : () => {};
 
-  const sendTextTurn = capabilities.textTurns
-    ? async (opts: Parameters<NonNullable<VoiceAdapterController['sendTextTurn']>>[0]) => {
-        await localVoiceRuntimeController.sendAgentTextTurn({
-          controlSessionId: opts.controlSessionId,
-          text: opts.text,
-          durableDispatch: {
-            localId: opts.localId,
-            deliveryCommand: opts.deliveryCommand,
-          },
-          onAccepted: opts.onAccepted,
+  const prepareTextTurn = capabilities.textTurns
+    ? (opts: Parameters<NonNullable<VoiceAdapterController['prepareTextTurn']>>[0]) => {
+        const dispatch = localVoiceRuntimeController.prepareAgentTextTurn({
+          controlSessionId: opts.controlSessionId, text: opts.text,
         });
+        return async (input: Parameters<ReturnType<NonNullable<VoiceAdapterController['prepareTextTurn']>>>[0]) =>
+          await dispatch({ localId: input.localId, deliveryCommand: input.deliveryCommand }, input.onAccepted);
       }
     : undefined;
 
@@ -112,7 +118,7 @@ export function createLocalVoiceAdapter(
     bargeIn,
     setMuted,
     sendContextUpdate,
-    ...(sendTextTurn ? { sendTextTurn } : {}),
+    ...(prepareTextTurn ? { prepareTextTurn } : {}),
     getSnapshot,
     subscribe: (listener) => useVoiceConversationRuntimeStore.subscribe(() => listener()),
     ...(capabilities.resolveBindingTranscriptMode

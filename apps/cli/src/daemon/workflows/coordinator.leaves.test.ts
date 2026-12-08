@@ -5,11 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol';
+import { ActionIdSchema, ActionSessionAddressV1Schema, AutomationRunCauseSchema, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, ExecutionRunResultContractV1Schema, ResolvedRoleV1Schema, withExecutionRunStartFailureDetails, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
-import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption } from './coordinator';
+import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -17,6 +18,13 @@ import { createDefaultWorkspaceWorkerPreferenceV1, ProjectExecutionChoiceV1Schem
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { bindWorkflowActionInputV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 const authorization = { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const };
@@ -24,6 +32,7 @@ const executionTarget = { kind: 'session' as const };
 // These are host transport boundaries; all Action admission and execution logic stays real.
 function createTestActionExecutor(overrides: Partial<ActionExecutorDeps>) {
   const unexpected = async (): Promise<never> => { throw new Error('unexpected_action_dependency'); };
+  const reviewRecords = createInMemoryReviewRecordPortV1();
   return createActionExecutor({
     executionRunStart: unexpected,
     executionRunList: unexpected,
@@ -40,6 +49,18 @@ function createTestActionExecutor(overrides: Partial<ActionExecutorDeps>) {
     machinesList: unexpected,
     serversList: unexpected,
     reviewEnginesList: unexpected,
+    reviewRecords: () => reviewRecords,
+    // The Machine SCM transport supplies captured evidence; Review admission stays real.
+    scmActionExecute: async ({ actionId, input }) => {
+      if (actionId !== 'scm.diffSummary.capture') throw new Error(`Unexpected SCM boundary: ${actionId}`);
+      const capture = ScmComparisonCaptureInputSchema.parse(input);
+      if (!capture.source) throw new Error('Review fixture requires a comparison source');
+      const id = 'a'.repeat(64);
+      return { success: true, comparison: { id, source: capture.source,
+        repository: { rootPath: capture.cwd }, endpoints: { before: 'base-oid', after: 'head-oid' },
+        inventory: { state: 'complete', files: [], reasons: [] } },
+        metadata: { source: capture.source, sourceKey: id } };
+    },
     agentsBackendsList: unexpected,
     agentsModelsList: unexpected,
     sessionSendMessage: unexpected,
@@ -63,12 +84,142 @@ function frozen(leaf: WorkflowActionLeafV1): WorkflowMaterializedLeafV1 {
   const actionContract = freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
   if (!actionContract) throw new Error('action_fixture_requires_output_schema');
   return { authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: leaf.id, kind: 'action', selection: {}, executionTarget,
-    actionId: leaf.actionId, actionContract };
+    actionId: leaf.actionId, actionContract,
+    actionInput: bindWorkflowActionInputV1(leaf.input, { inputs: {} }, leaf.id, 'definition', undefined, actionContract.inputSchema) };
 }
 const goal: WorkflowActionLeafV1 = { kind: 'action', id: 'goal', actionId: 'session.goal.set',
   input: { sessionId: { kind: 'origin_session_id' }, status: { kind: 'literal', value: 'complete' } } };
 
 describe('workflow Action leaves', () => {
+  it('retains a missing recorded workspace as recoverable before the next Action effect', async () => {
+    const runId = 'missing-action-workspace';
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+    await store.ensureIntent({ key: rootKey, recordId: 'root', runId, blockId: '$root', blockKind: 'root',
+      path: { blockId: '$root', scope: [] }, attempt: 0, memberOrdinal: '0', acceptedAtMs: 0, lifecycle: 'running' });
+    const recorded = { descriptor: { ...workspace, directory: '/owned-worktree', checkoutRootPath: '/owned-worktree',
+      checkout: { kind: 'git_worktree' as const, branchName: 'owned' } }, creationIntent: {
+      kind: 'git_worktree' as const, sourceDirectory: '/repo', baseRef: 'a'.repeat(40), displayName: 'owned', branchMode: 'new' as const } };
+    await store.commitFact({ key: rootKey, lifecycle: 'running', workspace: recorded });
+    const first: WorkflowActionLeafV1 = { kind: 'action', id: 'first', actionId: 'machines.list', input: {} };
+    const second: WorkflowActionLeafV1 = { ...first, id: 'second' };
+    let present = true;
+    let effects = 0;
+    const executor = createTestActionExecutor({ machinesList: async () => {
+      effects++;
+      present = false;
+      return { items: [] };
+    } });
+    const coordinator = createWorkflowCoordinator({ store,
+      executeStep: async () => { throw new Error('Actions must not start an Agent'); },
+      resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace,
+        scm: { verifyRecordedWorkspace: async () => present ? 'available' : 'missing' } }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Inventory has no awaited execution'); } } });
+    const input = { runId, definition: { ...definition([first, second]), defaults: {
+      workspace: { kind: 'new_worktree' as const, source: { kind: 'original' as const } } } },
+      inputs: {}, executionTarget, authorization, materializedLeaves: [frozen(first), frozen(second)] };
+    expect(await coordinator.run(input)).toEqual({ state: 'interrupted', reason: 'workspace_unavailable' });
+    expect(store.list().find(row => row.blockId === 'second')).toMatchObject({ lifecycle: 'needs_attention',
+      reason: 'workspace_unavailable', attempt: 0 });
+    expect(store.list().find(row => row.blockId === 'second')?.execution).toBeUndefined();
+    expect(store.list().find(row => row.blockId === 'first')).toMatchObject({ lifecycle: 'completed', result: { items: [] } });
+    expect(store.read(rootKey)?.workspace).toEqual(recorded);
+    expect(effects).toBe(1);
+  });
+
+  it('retains a failed read-only Action as retryable failure rather than an unknown effect', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'machines', actionId: 'machines.list', input: {} };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    // The Home transport fails after admission; a read has no unrecorded mutation to replay.
+    const executor = createTestActionExecutor({ machinesList: async () => { throw new Error('Disconnected'); } });
+    const coordinator = createWorkflowCoordinator({ store,
+      executeStep: async () => { throw new Error('Read-only Action has no Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Read-only Action has no awaited execution'); } } });
+    expect(await coordinator.run({ runId: 'read-failure', definition: definition([leaf]), inputs: {}, executionTarget,
+      authorization, materializedLeaves: [frozen(leaf)] })).toMatchObject({ state: 'interrupted' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'failed',
+      failureCause: { errorClass: 'Error' } });
+  });
+
+  it('records the immediate validation result of a repeated body Action without replaying it', async () => {
+    const unusedStorage = async (): Promise<never> => { throw new Error('Validation does not access stored definitions or Runs'); };
+    const workflowAction = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true,
+      definitions: { list: unusedStorage, get: unusedStorage, create: unusedStorage, update: unusedStorage,
+        edit: unusedStorage, delete: unusedStorage, importDocument: unusedStorage, exportDocument: unusedStorage },
+      runs: { execute: unusedStorage } });
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'validate', actionId: 'workflow.validate',
+      input: { definition: { kind: 'literal', value: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'action', id: 'machines', actionId: 'machines.list', input: {} },
+      ] } } } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executor = createTestActionExecutor({ workflowAction });
+    const coordinator = createWorkflowCoordinator({ store,
+      executeStep: async () => { throw new Error('Validation must not start an Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Validation has no awaited execution'); } } });
+    const input = { runId: 'scalar-validation', definition: definition([{ kind: 'loop', id: 'body',
+      repetition: { kind: 'items', items: { kind: 'literal', value: ['first'] }, execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: [leaf] }]), inputs: {}, executionTarget, authorization, materializedLeaves: [frozen(leaf)] };
+    expect(await coordinator.run(input)).toMatchObject({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'completed', result: { valid: true } });
+    expect(await coordinator.run(input)).toMatchObject({ state: 'succeeded' });
+  });
+
+  it('retains a scalar Action lost acknowledgement as uncertain without replaying its effect', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'setup', actionId: 'machines.setup.apply', input: {
+      homeId: { kind: 'literal', value: 'home' }, machineId: { kind: 'literal', value: workspace.machineId },
+      targets: { kind: 'literal', value: [{ homeId: 'home', machineId: workspace.machineId,
+        desiredRevision: 0, recipePlans: [], sources: [
+        { kind: 'direct', setup: { scripts: [{ body: 'echo retained', affects: 'none' }] } },
+      ] }] },
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let effects = 0;
+    const executor = createTestActionExecutor({ machineSetupApply: async () => {
+      effects++;
+      // The native transport delivered the scalar effect but lost its reply.
+      return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
+    } });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Scalar Action has no awaited Run'); } } });
+    const input = { runId: 'scalar-unknown', definition: definition([leaf]), inputs: {}, executionTarget,
+      authorization, materializedLeaves: [frozen(leaf)] };
+    expect(await coordinator.run(input)).toMatchObject({ state: 'outcome_uncertain', reason: 'outcome_unknown' });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'outcome_uncertain' });
+    expect(await coordinator.run(input)).toMatchObject({ state: 'outcome_uncertain' });
+    expect(effects).toBe(1);
+  });
+
+  it.each(['native_effect_failed', 'action_failed'] as const)('preserves a scalar read Action %s cause and result payload as a retryable failure', async errorCode => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'setup', actionId: 'machines.setup.plan', input: {
+      homeId: { kind: 'literal', value: 'home' }, machineId: { kind: 'literal', value: workspace.machineId },
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let effects = 0;
+    const failureCause = { phase: 'machines.setup.plan', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    const details = { phase: 'native_effect' };
+    const executor = createTestActionExecutor({ machineSetupPlan: async () => {
+      effects++;
+      // The native boundary supplies a closed diagnosis independently of result details.
+      return { ok: false, errorCode, error: errorCode, failureCause, details };
+    } });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Scalar Action has no awaited Run'); } } });
+    const input = { runId: 'scalar-unknown', definition: definition([leaf]), inputs: {}, executionTarget,
+      authorization, materializedLeaves: [frozen(leaf)] };
+    expect(await coordinator.run(input)).toMatchObject({ state: 'interrupted', reason: errorCode });
+    expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'failed', failureCause, result: details });
+    expect(effects).toBe(1);
+  });
+
   it.each([
     ['projects.script.run', false],
     ['projects.compute.exec', false],
@@ -76,9 +227,10 @@ describe('workflow Action leaves', () => {
   ] as const)(
     'keeps accepted Machine A at the actual %s transport and never resends it on replay (deferred=%s)', async (actionId, deferred) => {
       const acceptedMachineId = 'machine-a';
+      const homeId = 'srv_workflow_finite';
       const directory = await realpath(await mkdtemp(join(tmpdir(), 'happier-workflow-finite-')));
       onTestFinished(async () => { await rm(directory, { recursive: true, force: true }); });
-      const sourceWorkspace = { serverId: 'home', workspaceId: 'workspace-a', machineId: acceptedMachineId, rootPath: directory };
+      const sourceWorkspace = { serverId: homeId, workspaceId: 'workspace-a', machineId: acceptedMachineId, rootPath: directory };
       const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'finite', actionId, input: actionId === 'projects.script.run'
         ? { workspace: deferred ? { kind: 'item', field: 'value' } : { kind: 'literal', value: sourceWorkspace },
           selection: { kind: 'literal', value: { kind: 'named', name: 'test' } } }
@@ -95,7 +247,7 @@ describe('workflow Action leaves', () => {
       if (!accepted.ok) throw new Error(accepted.error.code);
       const requests: unknown[] = [];
       const executor = createActionExecutor(createCliActionDeps({ mode: 'plain', ctx: null, token: 'token', sessionId: 'origin',
-        serverId: 'home', serverHttpBaseUrl: 'http://127.0.0.1:3005',
+        serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'http://127.0.0.1:3005',
         machineActionDirectTargetTransport: { machineId: acceptedMachineId, invoke: async (method, request) => {
           requests.push({ method, request });
           // Use the receiving finite owner's real pre-admission refusal, not a
@@ -108,13 +260,16 @@ describe('workflow Action leaves', () => {
         executeStep: async () => { throw new Error('Finite Action must not spawn an Agent'); },
         resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: accepted.snapshot.workspaceTarget.project,
           scm: createGitWorkflowWorkspaceTestDependencies() }),
-        isAcceptedAuthorizationCurrent: async () => true,
         action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+          serverId: homeId, serverIdentityId: homeId,
           externalActionTarget: { kind: 'machine', machineId: acceptedMachineId,
             project: { machineId: acceptedMachineId, directory } } }),
           observeRun: async () => { throw new Error('Refused finite work has no native Run'); } } });
       const input = { ...accepted.snapshot, runId: `finite-${actionId}`, inputs: {} };
-      expect(await coordinator.run(input)).toMatchObject({ state: 'outcome_uncertain', reason: 'machine_admission_required' });
+      const outcome = await coordinator.run(input);
+      expect(outcome, JSON.stringify({ requests, invocations: store.list() })).toMatchObject({
+        state: 'outcome_uncertain', reason: 'machine_admission_required',
+      });
       expect(requests).toEqual([{ method: getActionSpec(actionId).bindings?.rpcMethod,
         request: expect.objectContaining({ choice: { kind: 'primary' } }) }]);
       const execution = store.list().find((row) => row.blockId === 'finite')?.execution;
@@ -132,7 +287,7 @@ describe('workflow Action leaves', () => {
       expect(requests).toHaveLength(1);
     },
   );
-  it('retains JSON failure output and gives the effect its run/step/attempt idempotency identity', async () => {
+  it.each(['failure_envelope', 'finite_output'] as const)('retains JSON failure output and gives the effect its run/step/attempt idempotency identity (%s)', async responseKind => {
     const contexts: string[] = [];
     const store = createInMemoryWorkflowCoordinatorStore();
     const output = { exitCode: 7, stdout: 'partial', stderr: 'refused' };
@@ -140,18 +295,19 @@ describe('workflow Action leaves', () => {
       input: { command: { kind: 'literal', value: 'exit 7' } } };
     const executor = createTestActionExecutor({ machineCommandRun: async (_input, context) => {
       contexts.push(context.actionRequestId ?? '');
-      return { ok: false, errorCode: 'command_failed', error: 'Command failed', details: output };
+      return responseKind === 'finite_output' ? output
+        : { ok: false, errorCode: 'command_failed', error: 'Command failed', details: output };
     } });
     // Admission remains real; the process-effect dependency supplies its definitive response.
     const observedCoordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
         externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
           project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
     const outcome = await observedCoordinator.run({ runId: 'effect-run', definition: definition([leaf]), inputs: {},
-      executionTarget, authorization, originSessionId: 'origin', materializedLeaves: [frozen(leaf)] });
-    expect(outcome.state).toBe('failed');
+      executionTarget, authorization, originSessionId: 'origin' });
+    expect(outcome.state).toBe('interrupted');
     const row = store.list().find((entry) => entry.blockId === leaf.id)!;
     expect(row).toMatchObject({ lifecycle: 'failed', reason: 'command_failed', result: output });
     expect(contexts).toEqual([`effect-run/${row.logicalInvocationRecordId ?? row.recordId}/0`]);
@@ -168,7 +324,7 @@ describe('workflow Action leaves', () => {
       return success ? output : { ok: false, errorCode: 'command_cancelled', error: 'Command cancelled', details: output };
     } });
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
         externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
           project: { machineId: workspace.machineId, directory: workspace.directory } } }),
@@ -210,7 +366,7 @@ describe('workflow Action leaves', () => {
       },
     });
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', externalActionTarget: {
         kind: 'machine', machineId: workspace.machineId,
         project: { machineId: workspace.machineId, directory: workspace.directory } } }),
@@ -228,14 +384,14 @@ describe('workflow Action leaves', () => {
     const materialized = frozen(leaf);
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor: createTestActionExecutor({ sessionGoalSet: async () => { effects++; return { ok: true }; } }),
         buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
     const outcome = await coordinator.run({ runId: 'invalid-action-output', definition: definition([leaf]),
       inputs: {}, executionTarget, authorization, originSessionId: 'origin', materializedLeaves: [{ ...materialized,
         actionContract: { ...materialized.actionContract!, outputSchema: { type: 'object', required: ['answer'] } } }] });
-    expect(outcome.state).toBe(pauseForReview ? 'waiting_for_review' : 'failed');
+    expect(outcome.state).toBe(pauseForReview ? 'waiting_for_review' : 'interrupted');
     expect(effects).toBe(1);
     expect(store.list().find((row) => row.blockId === leaf.id)).toMatchObject({
       lifecycle: pauseForReview ? 'waiting_for_review' : 'failed', reason: 'schema_mismatch',
@@ -248,7 +404,7 @@ describe('workflow Action leaves', () => {
       status: { kind: 'literal', value: 'complete' } } };
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor: createTestActionExecutor({ sessionGoalSet: async () => { effects++; return { ok: true }; } }),
         buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         observeRun: async () => { throw new Error('Immediate Action'); } } });
@@ -266,14 +422,16 @@ describe('workflow Action leaves', () => {
     let downstreamEffects = 0;
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'panel', actionId: 'review.start', input: {
       target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review' },
-      engineIds: { kind: 'literal', value: ['codex', 'claude'] },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] },
+      // This case exercises an admitted native round; an unprepared panel composes a child Workflow.
+      reviewRound: { kind: 'literal', value: { reviewId: 'native-round', roundOrdinal: 1 } },
     } };
     const materialized = frozen(leaf);
     const completion = materialized.actionContract?.completion;
     if (!completion || typeof completion !== 'object' || Array.isArray(completion)) throw new Error('Expected Action completion contract');
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor: createTestActionExecutor({
         executionRunCheckProtocolV2: async () => ({ ok: true }),
         executionRunStart: async () => {
@@ -312,11 +470,11 @@ describe('workflow Action leaves', () => {
     let downstreamEffects = 0;
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'panel', actionId: 'review.start', input: {
       target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review' },
-      engineIds: { kind: 'literal', value: ['codex'] },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }] },
     } };
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor: createTestActionExecutor({
         executionRunCheckProtocolV2: async () => ({ ok: true }),
         executionRunStart: async () => {
@@ -352,7 +510,7 @@ describe('workflow Action leaves', () => {
     const executor = createTestActionExecutor({ sessionGoalSet: async () => { effects++; return { ok: true }; } });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Wait has no Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => {
         preparing(); await preparation;
         return { surface: 'cli', authority: 'account_automation' };
@@ -370,7 +528,8 @@ describe('workflow Action leaves', () => {
   });
   it('admits a named Action role from the frozen leaf selection without a live role lookup', async () => {
     let starts = 0;
-    const targetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const targetKey = buildBackendTargetKeyV2(agentTarget);
     const requestIds: (string | undefined)[] = [];
     const executor = createTestActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true }),
       executionRunStart: async (_sessionId, _request, options) => {
@@ -381,14 +540,14 @@ describe('workflow Action leaves', () => {
     });
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review-role', actionId: 'review.start', input: {
       target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review' },
-      engineIds: { kind: 'literal', value: [targetKey] }, roleId: { kind: 'literal', value: 'pinned-reviewer' },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: targetKey }] }, roleId: { kind: 'literal', value: 'pinned-reviewer' },
     } };
     const role = ResolvedRoleV1Schema.parse({ roleId: 'pinned-reviewer', name: 'Reviewer', instructions: 'Review',
       engine: { agentTargetKey: targetKey },
       runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async (input) => {
         const selected = ResolvedRoleV1Schema.safeParse('role' in input ? input.role : undefined);
         return { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
@@ -399,7 +558,7 @@ describe('workflow Action leaves', () => {
           externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } } };
       }, observeRun: async () => ({ kind: 'completed', result: {}, commentIds: [], materialization: { kind: 'complete' } }) } });
     const result = await coordinator.run({ runId: 'role-action', definition: definition([leaf]), inputs: {}, executionTarget,
-      authorization, materializedLeaves: [{ ...frozen(leaf), role }] });
+      authorization, materializedLeaves: [{ ...frozen(leaf), role, selection: { agentTarget } }] });
     expect(result.state, result.reason).toBe('succeeded');
     expect(starts).toBe(1);
     const launch = store.list().find((row) => row.blockId === leaf.id)?.execution;
@@ -417,11 +576,11 @@ describe('workflow Action leaves', () => {
     });
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: 'review.start', input: {
       target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review' },
-      engineIds: { kind: 'literal', value: ['codex'] },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }] },
     } };
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', externalActionTarget: {
         kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async () => { throw new Error('Interrupted claim cannot observe'); } } });
@@ -434,7 +593,7 @@ describe('workflow Action leaves', () => {
     release();
     await outcome;
     expect(store.list().find((row) => row.blockId === leaf.id)?.execution).toMatchObject({
-      kind: 'action', awaitedRuns: [{ key: 'codex', runId: 'interrupted-run' }], output: expect.any(Object),
+      kind: 'action', awaitedRuns: [{ key: reviewReviewerIdForSelectionV1(0), runId: 'interrupted-run' }], output: expect.any(Object),
     });
   });
   it('continues a held Action evaluator with human-supplied decisions inside its exact loop iteration', async () => {
@@ -449,7 +608,7 @@ describe('workflow Action leaves', () => {
         await params.beforeInputAdmission();
         await params.onInputAccepted({ kind: 'session', sessionId: 'origin', localInputId: params.invocationRecordId! });
         return { kind: 'completed', result: 'body' };
-      }, resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      }, resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
     const body = { kind: 'step' as const, id: 'body', document: { text: 'Body', references: [], attachments: [] },
@@ -496,12 +655,12 @@ describe('workflow Action leaves', () => {
     });
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: 'review.start', input: {
       target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review' },
-      engineIds: { kind: 'literal', value: ['codex'] },
+      reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }] },
       modelId: { kind: 'literal', value: 'selected-model' },
     } };
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async (input) => ({ surface: 'agent', authority: 'account_automation',
         actionCaller: { kind: 'workflowRun', runId: input.runId, authorization: input.authorization },
         callerPermissionMode: input.authorization.admittedPermissionCeiling,
@@ -519,18 +678,26 @@ describe('workflow Action leaves', () => {
     expect(starts).toBe(workDepth === 4 || !allowModelOverride ? 0 : 1);
     if (workDepth === 4 || !allowModelOverride) expect(store.list()[0]?.execution).toBeUndefined();
   });
-  it('validates typed Action output against the frozen schema rather than a live replacement', async () => {
+  it.each(['manual', 'before'] as const)('settles %s Action schema failures consistently from fresh and retained output', async phase => {
     const executor = createTestActionExecutor({ sessionGoalSet: async () => ({ ok: true }) });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli' }), observeRun: async () => { throw new Error('No runs'); } } });
     const sidecar = frozen(goal);
-    expect(await coordinator.run({ runId: 'schema-drift', definition: definition([goal]), inputs: {}, executionTarget,
+    const run = { runId: 'schema-drift', definition: definition([goal]), inputs: {}, executionTarget,
+      ...(phase === 'before' ? { automationCause: AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerId: 'schema-check', triggerRevision: 1, triggerKind: 'action',
+        occurrenceKey: 'A'.repeat(43), occurredAt: 1,
+        evidence: { actionId: 'deployments.deploy', requestId: 'original-action', phase: 'before', machineId: workspace.machineId },
+      }) } : {}),
       authorization, originSessionId: 'origin', materializedLeaves: [{ ...sidecar, actionContract: {
         ...sidecar.actionContract!, outputSchema: { type: 'object', required: ['acceptedAnswer'] },
-      } }] })).toMatchObject({ state: 'failed', reason: 'schema_mismatch' });
+      } }] };
+    const expected = { state: phase === 'before' ? 'failed' : 'interrupted', reason: 'schema_mismatch' };
+    expect(await coordinator.run(run)).toMatchObject(expected);
     expect(store.list().find((row) => row.blockId === goal.id)).toMatchObject({ lifecycle: 'failed', reason: 'schema_mismatch' });
+    expect(await coordinator.run(run)).toMatchObject(expected);
   });
   it('uses isolated inline Workflow frames for repeated children with colliding ids', async () => {
     let writes = 0;
@@ -541,7 +708,7 @@ describe('workflow Action leaves', () => {
     const child = { ...definition([goal]), finalOutput: { kind: 'result' as const,
       producer: { blockId: goal.id, scope: { kind: 'current' as const } }, path: [] } };
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli' }), observeRun: async () => { throw new Error('No runs'); } } });
     const leaves: WorkflowMaterializedLeafV1[] = [frozen(goal), { ...frozen(goal), sourceKey: first.workflowRef },
       ...[first, second].map((leaf) => ({ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: leaf.id, kind: 'workflow' as const,
@@ -554,7 +721,157 @@ describe('workflow Action leaves', () => {
     expect(store.list().filter((row) => row.blockId === goal.id).map((row) => row.path.scope))
       .toEqual([[], [{ kind: 'workflow', blockId: first.id }], [{ kind: 'workflow', blockId: second.id }]]);
   });
+  it.each((['review.start', 'subagents.plan.start', 'subagents.delegate.start'] as const).flatMap(actionId =>
+    (['deferred', 'literal'] as const).map(binding => ({ actionId, binding }))))(
+    'keeps selected settings for a deferred or literal $actionId panel ($binding) without replacing another engine', async ({ actionId, binding }) => {
+    const starts: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1][] = [];
+    const muse = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.muse', localId: 'muse' } };
+    const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const model = { agentTargetKey: buildBackendTargetKeyV2(muse), modelId: 'meta/muse-spark-1.3-contributor', providerConnectionId: null };
+    const selectedOptions = { v: 1 as const, updatedAt: 0,
+      overrides: { reasoning_effort: { value: 'minimal', updatedAt: 0 } } };
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId, input: {
+      ...(actionId === 'subagents.delegate.start'
+        ? { sessionId: { kind: 'literal' as const, value: 'c222222222222222222222222' } }
+        : { target: { kind: 'literal' as const, value: { kind: 'detached' } } }),
+      instructions: { kind: 'literal', value: 'Review the changes' },
+      [actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys']: { kind: 'list', items: [{ kind: 'item', field: 'value' }] },
+    } };
+    const engineValues = actionId === 'review.start'
+      ? [{ kind: 'engine', engineId: 'muse' }, { kind: 'engine', engineId: 'codex' }]
+      : [buildBackendTargetKeyV2(muse), buildBackendTargetKeyV2(codex)];
+    const blocks: WorkflowDefinitionV1['blocks'] = binding === 'literal' ? engineValues.map((engine, index) => ({ ...leaf,
+      id: `review-${index}`, input: { ...leaf.input,
+        [actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys']: { kind: 'literal', value: [engine] } },
+    })) : [{ kind: 'loop', id: 'panel', repetition: {
+      kind: 'items', items: { kind: 'input', name: 'engines', path: [] }, execution: 'sequential', failurePolicy: 'fail_stop',
+    }, body: [leaf] }];
+    const authored: WorkflowDefinitionV1 = { ...definition(blocks), inputs: [{ name: 'engines', valueType: 'json', required: true }], defaults: {
+      agentTarget: muse, modelSelection: { v: 1, ref: model, updatedAt: 0 },
+      sessionConfigOptionOverrides: selectedOptions, connectedServices: null,
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Action has no Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }), action: {
+        // These are native Machine transport and inventory boundaries; selection and Action execution stay real.
+        executor: createTestActionExecutor({ executionRunCheckProtocolV2: async () => ({ ok: true }),
+          resolveSessionReference: async ({ sessionId }) => sessionId
+            ? { kind: 'unique', address: { serverId: 'home', sessionId } } : { kind: 'none' },
+          executionRunStart: async (_sessionId, request) => {
+            starts.push(request); return { runId: `run-${starts.length}`, callId: 'call', sidechainId: 'call' };
+          }, reviewEnginesList: async () => ({ items: ['muse', 'codex'].map(value => ({ value, label: value })) }),
+        }), buildContext: async () => ({ surface: 'cli', externalActionTarget: {
+          kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory },
+        } }), observeRun: async () => ({ kind: 'completed', result: {}, commentIds: [], materialization: { kind: 'complete' } }),
+      } });
+    const outcome = await coordinator.run({ runId: actionId, definition: authored, inputs: {
+      engines: engineValues,
+    },
+      executionTarget, authorization });
+    expect(outcome, JSON.stringify({ outcome, rows: store.list().filter(row => row.lifecycle !== 'completed') }))
+      .toMatchObject({ state: 'succeeded' });
+    expect(starts).toHaveLength(2);
+    expect(starts[0]).toMatchObject({ backendTarget: muse, modelSelection: model,
+      sessionConfigOptionOverrides: selectedOptions, connectedServices: null });
+    expect(starts[0]).not.toHaveProperty('childSelection');
+    expect(starts[1]).toMatchObject({ backendTarget: codex });
+    expect(starts[1]).not.toHaveProperty('modelSelection');
+    expect(starts[1]).not.toHaveProperty('sessionConfigOptionOverrides');
+  });
+
+  it.each(['accepted', 'refused'] as const)('settles a composed Review by its child admission outcome (%s)', async outcome => {
+    let childStorage: ReturnType<typeof createWorkflowRunStorageTestkit> | undefined;
+    const storage: WorkflowAccountRunActionDeps['storage'] = { execute: async (operation, options) => {
+      childStorage ??= createWorkflowRunStorageTestkit({ runId: String(operation.runId), machineId: workspace.machineId,
+        origin: { kind: 'direct' } });
+      return await childStorage.execute(operation, options);
+    } };
+    const childOwner = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => 'account-1',
+      definitions: { get: async () => { throw new Error('Inline Review retains its accepted definition'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+      randomBytes: () => { throw new Error('Plain Account'); },
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        resolveSessionTarget: async value => ({ address: ActionSessionAddressV1Schema.parse(value), machineId: workspace.machineId }),
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: workspace } }),
+    });
+    const unusedDefinition = async (): Promise<never> => { throw new Error('Inline Review needs no saved definition'); };
+    const executor = createTestActionExecutor({
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, title: 'Reviewer', createdAt: 1, updatedAt: 1,
+        active: true, activeAt: 1, encryption: null, path: workspace.directory, machineId: workspace.machineId } }),
+      workflowAction: createWorkflowActionExecutor({
+      isWorkflowFeatureEnabled: () => true,
+      definitions: { list: unusedDefinition, get: unusedDefinition, create: unusedDefinition, update: unusedDefinition,
+        edit: unusedDefinition, delete: unusedDefinition, importDocument: unusedDefinition, exportDocument: unusedDefinition },
+      runs: childOwner,
+    }) });
+    const reviewers = outcome === 'refused' ? [{ kind: 'session', session: { serverId: 'other-home', sessionId: 'outside-scope' } }]
+      : ['codex', 'claude', 'gemini'].map(engineId => ({ kind: 'engine', engineId }));
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'child-review', actionId: 'review.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } },
+      scope: { kind: 'literal', value: 'repository' },
+      instructions: { kind: 'literal', value: 'Review once' },
+      reviewers: { kind: 'literal', value: reviewers },
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let cut = true;
+    const boundary = { ...store, commitFact: async (fact: Parameters<typeof store.commitFact>[0]) => {
+      const row = await store.commitFact(fact);
+      if (cut && fact.lifecycle === 'running' && fact.execution?.kind === 'action' && fact.execution.awaitedWorkflows) {
+        cut = false;
+        throw new WorkflowRuntimeInterruption();
+      }
+      return row;
+    } };
+    let observations = 0;
+    const coordinator = createWorkflowCoordinator({ store: boundary,
+      executeStep: async () => { throw new Error('Review child owns Agent execution'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', serverId: 'home', externalActionTarget: {
+        kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+      observeRun: async () => { throw new Error('A Workflow child is not a native execution Run'); },
+      observeWorkflow: async (target, context) => {
+        if (!childStorage) throw new Error('Missing accepted child');
+        const child = childStorage.run();
+        expect(store.list()[0]?.execution).toMatchObject({ awaitedWorkflows: [{ key: 'review', runId: child.id }] });
+        expect(target).toEqual({ key: 'review', runId: child.id });
+        observations++;
+        await childOwner.execute({ actionId: 'workflow.run.cancel', input: { runId: target.runId, expectedRevision: child.revision }, context });
+        return await childOwner.execute({ actionId: 'workflow.run.wait', input: { runId: target.runId, conditions: ['terminal'] }, context });
+      } },
+    });
+    const actionInput = { target: { kind: 'detached' }, scope: 'repository', instructions: 'Review once', reviewers };
+    const request = { runId: 'parent-review', definition: definition([leaf]),
+      materializedLeaves: [{ ...frozen(leaf), actionInput }],
+      inputs: {}, executionTarget, authorization };
+    if (outcome === 'refused') {
+      expect(await coordinator.run(request)).toMatchObject({ state: 'interrupted', reason: 'subtree_denied' });
+      expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'failed', reason: 'subtree_denied' });
+      expect(await coordinator.run(request)).toMatchObject({ state: 'interrupted', reason: 'subtree_denied' });
+      expect(childStorage?.calls.filter(operation => operation.operation === 'admit') ?? []).toHaveLength(0);
+      expect(observations).toBe(0);
+      return;
+    }
+    let interrupted = false;
+    try { await coordinator.run(request); }
+    catch (error) {
+      if (!(error instanceof WorkflowRuntimeInterruption)) throw error;
+      interrupted = true;
+    }
+    expect(interrupted).toBe(true);
+    expect(childStorage?.calls.filter(operation => operation.operation === 'admit')).toHaveLength(1);
+    expect(observations).toBe(0);
+    expect(await coordinator.run(request)).toMatchObject({ state: 'cancelled' });
+    expect(childStorage?.calls.filter(operation => operation.operation === 'admit')).toHaveLength(1);
+    expect(observations).toBe(1);
+    expect(store.list()[0]?.lifecycle).toBe('cancelled');
+  });
+
   it.each(['review.start', 'subagents.plan.start'] as const)('persists %s launches before observing, and replays only observations', async (actionId) => {
+    // Multi-reviewer Reviews compose a child Workflow; the native fallback is a single engine.
+    const expectedStarts = actionId === 'review.start' ? 1 : 3;
+    const expectedRunIds = actionId === 'review.start' ? ['run-1'] : ['run-1', 'run-2'];
     let starts = 0;
     const executor = createTestActionExecutor({
       executionRunCheckProtocolV2: async () => ({ ok: true }),
@@ -570,8 +887,11 @@ describe('workflow Action leaves', () => {
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'panel', actionId, input: {
       target: { kind: 'literal', value: { kind: 'detached' } },
       instructions: { kind: 'literal', value: 'Work' },
-      [actionId === 'review.start' ? 'engineIds' : 'backendTargetKeys']: { kind: 'literal',
-        value: actionId === 'review.start' ? ['codex', 'claude', 'gemini'] : ['agent:codex', 'agent:claude', 'agent:gemini'] },
+      ...(actionId === 'review.start' ? { scope: { kind: 'literal' as const, value: 'repository' } } : {}),
+      [actionId === 'review.start' ? 'reviewers' : 'backendTargetKeys']: { kind: 'literal',
+        value: actionId === 'review.start'
+          ? [{ kind: 'engine', engineId: 'codex' }]
+          : ['agent:codex', 'agent:claude', 'agent:gemini'] },
     } };
     const store = createInMemoryWorkflowCoordinatorStore();
     let cut = true;
@@ -585,27 +905,31 @@ describe('workflow Action leaves', () => {
     const observed: string[] = [];
     const coordinator = createWorkflowCoordinator({ store: boundary,
       executeStep: async () => { throw new Error('Agent dispatch'); }, resolveWorkspace: async () => ({ ok: true, workspace }),
-      isAcceptedAuthorizationCurrent: async () => true,
       action: { executor, buildContext: async () => ({ surface: 'cli', externalActionTarget: {
         kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async (run) => {
-          expect(store.list()[0]?.execution).toMatchObject({ kind: 'action', awaitedRuns: [{ runId: 'run-1' }, { runId: 'run-2' }] });
+          expect(store.list()[0]?.execution).toMatchObject({ kind: 'action', awaitedRuns: expectedRunIds.map(runId => ({ runId })) });
           observed.push(run.runId);
           return run.runId === 'run-1' ? { kind: 'completed', result: { plan: 'ready' }, reviewedFingerprint: 'fingerprint',
             commentIds: ['comment'], materialization: { kind: 'complete' } } : { kind: 'failed', code: 'native_failed' };
         } },
     });
-    const params = { runId: actionId, definition: definition([leaf]), materializedLeaves: [frozen(leaf)], inputs: {}, executionTarget, authorization };
+    const admittedActionInput = Object.fromEntries(Object.entries(leaf.input ?? {}).map(([name, value]) => {
+      if (value.kind !== 'literal') throw new Error('This accepted fixture requires literal Action inputs');
+      return [name, value.value];
+    }));
+    const params = { runId: actionId, definition: definition([leaf]),
+      materializedLeaves: [{ ...frozen(leaf), actionInput: admittedActionInput }], inputs: {}, executionTarget, authorization };
     await expect(coordinator.run(params)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
-    expect(starts).toBe(3);
+    expect(starts).toBe(expectedStarts);
     expect(observed).toEqual([]);
     expect(await coordinator.run(params)).toMatchObject({ state: 'succeeded' });
-    expect(observed).toEqual(['run-1', 'run-2']);
-    expect(starts).toBe(3);
-    expect(store.list()[0]?.result).toMatchObject({ perEngineOutcome: [
+    expect(observed).toEqual(expectedRunIds);
+    expect(starts).toBe(expectedStarts);
+    expect(store.list()[0]?.result).toMatchObject({ perEngineOutcome: actionId === 'review.start' ? [{ outcome: 'completed' }] : [
       { outcome: 'completed' }, { outcome: 'failed', errorCode: 'native_failed' }, { outcome: 'launch_failed' },
     ] });
-    if (actionId === 'review.start') expect(store.list()[0]?.result).toMatchObject({ reviewedFingerprint: null, commentIds: ['comment'] });
+    if (actionId === 'review.start') expect(store.list()[0]?.result).toMatchObject({ reviewedFingerprint: 'fingerprint', commentIds: ['comment'] });
   });
 
   it('holds the exact validated Action output and never re-invokes it on held replay', async () => {
@@ -615,7 +939,7 @@ describe('workflow Action leaves', () => {
     const executor = createTestActionExecutor({ sessionGoalSet: async () => { effects++; return { ok: true }; } });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       onReviewEntered: async () => { entries++; },
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         observeRun: async () => { throw new Error('Immediate Action observation'); } } });
@@ -630,12 +954,48 @@ describe('workflow Action leaves', () => {
     expect(await coordinator.run(params)).toMatchObject({ state: 'succeeded' });
     expect(effects).toBe(1);
   });
+  it.each(['action_admission', 'action_slot', 'wait_slot'] as const)('parks a server-refused %s under Pause and resumes without an uncertain effect', async refusal => {
+    let effects = 0;
+    const executor = createTestActionExecutor({ sessionGoalSet: async () => { effects++; return { ok: true }; } });
+    const baseStore = createInMemoryWorkflowCoordinatorStore();
+    let control: 'running' | 'pause_requested' = 'pause_requested';
+    // The durable Run store is the boundary: S29 refuses the write after Pause.
+    const store = {
+      ...baseStore,
+      ensureIntent: async (invocation: Parameters<typeof baseStore.ensureIntent>[0]) => {
+        if (control === 'pause_requested' && refusal !== 'action_admission') throw new Error('workflow_input_admission_refused');
+        return await baseStore.ensureIntent(invocation);
+      },
+      commitFact: async (fact: Parameters<typeof baseStore.commitFact>[0]) => {
+        if (control === 'pause_requested' && refusal === 'action_admission' && fact.lifecycle === 'admitting') {
+          throw new Error('workflow_input_admission_refused');
+        }
+        return await baseStore.commitFact(fact);
+      },
+      readControl: async () => control,
+    };
+    const wait = { kind: 'wait' as const, id: 'human', document: { text: 'Continue', references: [], attachments: [] } };
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }), observeRun: async () => { throw new Error('Immediate Action observation'); } },
+    });
+    const params = { runId: `paused-${refusal}`, definition: definition([refusal === 'wait_slot' ? wait : goal]),
+      materializedLeaves: refusal === 'wait_slot' ? [] : [frozen(goal)], inputs: {}, executionTarget, authorization, originSessionId: 'origin' };
+    expect(await coordinator.run(params)).toEqual({ state: 'paused' });
+    expect(effects).toBe(0);
+    expect(store.list().some(row => row.lifecycle === 'outcome_uncertain' || row.lifecycle === 'failed')).toBe(false);
+    if (refusal === 'wait_slot') return;
+    control = 'running';
+    expect(await coordinator.run(params)).toMatchObject({ state: 'succeeded' });
+    expect(effects).toBe(1);
+  });
+
   it('runs the real immediate Action with the bound origin and persists a typed result', async () => {
     const writes: unknown[] = [];
     const executor = createTestActionExecutor({ sessionGoalSet: async (value) => { writes.push(value); return { ok: true }; } });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }), observeRun: async () => { throw new Error('Immediate Action observation'); } },
     });
     const result = await coordinator.run({ runId: 'immediate', definition: definition([goal]), materializedLeaves: [frozen(goal)],
@@ -644,9 +1004,33 @@ describe('workflow Action leaves', () => {
     const invocation = store.list()[0]!;
     const actionRequestId = `immediate/${invocation.logicalInvocationRecordId ?? invocation.recordId}/0`;
     expect(writes).toEqual([{ sessionId: 'origin', status: 'complete', actionRequestId,
-      context: { surface: 'cli', authority: 'account_automation', actionRequestId } }]);
+      context: expect.objectContaining({ surface: 'cli', authority: 'account_automation', actionRequestId }) }]);
     expect(store.list()[0]).toMatchObject({ blockKind: 'action', lifecycle: 'completed', result: { ok: true },
       execution: { kind: 'action', actionId: 'session.goal.set', actionRequestId: expect.any(String) } });
+  });
+
+  it('substitutes workflow values inside Action text with the encoding its frozen field type declares', async () => {
+    const topic = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Topic' };
+    const tokenized = { ...topic, token: formatInlineReferenceTokenV1(topic) };
+    const leaf: WorkflowActionLeafV1 = { ...goal, input: { ...goal.input, status: { kind: 'literal', value: 'active' },
+      objective: { kind: 'text', document: { text: `https://example.test/goals?q=${tokenized.token}`, references: [tokenized] }, input: [{ kind: 'input', name: 'topic' }] } } };
+    const objectives: unknown[] = [];
+    const run = async (runId: string, sidecar: WorkflowMaterializedLeafV1) => {
+      const executor = createTestActionExecutor({ sessionGoalSet: async (value) => { objectives.push((value as { objective?: unknown }).objective); return { ok: true }; } });
+      const coordinator = createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), executeStep: async () => { throw new Error('Agent dispatch'); },
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }), observeRun: async () => { throw new Error('Immediate Action observation'); } },
+      });
+      return await coordinator.run({ runId, definition: definition([leaf]), materializedLeaves: [sidecar],
+        inputs: { topic: 'goals & more' }, executionTarget, authorization, originSessionId: 'origin' });
+    };
+    expect(await run('text-plain', frozen(leaf))).toMatchObject({ state: 'succeeded' });
+    const plain = frozen(leaf);
+    const schema = plain.actionContract!.inputSchema as { properties: Record<string, object> };
+    const urlContract = { ...plain.actionContract!, inputSchema: { ...schema, properties: { ...schema.properties,
+      objective: { ...schema.properties.objective, format: 'uri' } } } };
+    expect(await run('text-url', { ...plain, actionContract: urlContract })).toMatchObject({ state: 'succeeded' });
+    expect(objectives).toEqual(['https://example.test/goals?q=goals & more', 'https://example.test/goals?q=goals%20%26%20more']);
   });
 
   it('keeps a lost invoke response uncertain and never invokes it on replay', async () => {
@@ -654,7 +1038,7 @@ describe('workflow Action leaves', () => {
     const executor = createTestActionExecutor({ sessionGoalSet: async () => { effects++; throw new Error('response lost'); } });
     const store = createInMemoryWorkflowCoordinatorStore();
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }), observeRun: async () => { throw new Error('No launch fact'); } },
     });
     const params = { runId: 'lost', definition: definition([goal]), materializedLeaves: [frozen(goal)], inputs: {}, executionTarget,
@@ -670,7 +1054,7 @@ describe('workflow Action leaves', () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const leaf = { ...goal, input: { ...goal.input, status: { kind: 'literal' as const, value: 42 } } };
     const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Agent dispatch'); },
-      resolveWorkspace: async () => ({ ok: true, workspace }), isAcceptedAuthorizationCurrent: async () => true,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
       action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }), observeRun: async () => { throw new Error('No launch'); } },
     });
     expect(await coordinator.run({ runId: 'invalid', definition: definition([leaf]), materializedLeaves: [frozen(leaf)], inputs: {},

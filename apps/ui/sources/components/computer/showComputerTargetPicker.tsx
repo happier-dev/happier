@@ -2,20 +2,20 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ComputerAccessV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol';
+import type { ComputerAccessV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
-import type { CustomModalChromeConfig, CustomModalInjectedProps } from '@/modal/types';
+import type { CustomModalChromeConfig, CustomModalInjectedProps, ModalCommandBridgeProps } from '@/modal/types';
 import {
     type ComputerActionExecute,
-    type ComputerSessionScope,
+    type ComputerScope,
 } from '@/sync/domains/computer/computerControlClient';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
-import { getStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { t } from '@/text';
@@ -28,6 +28,7 @@ import {
 } from './ComputerTargetPicker';
 import { useComputerTargetPicker } from './useComputerTargetPicker';
 import { useComputerDriverRepair } from './useComputerDriverRepair';
+import { resolveComputerOwnDesktopOnly } from '@/sync/domains/computer/actions/machineRpc';
 
 const stylesheet = StyleSheet.create((theme) => ({
     machine: {
@@ -57,14 +58,18 @@ function MachineIdentity(props: Readonly<{ name: string }>): React.ReactElement 
 }
 
 /** The picker's card: the act as title, the promise as subtitle, the machine as identity. */
-export function computerTargetPickerChrome(params: Readonly<{ agentName: string; machineName: string; purpose?: string | null }>): CustomModalChromeConfig {
-    const promise = t('computerUse.picker.description', { agent: params.agentName });
+export function computerTargetPickerChrome(params: Readonly<{ agentName: string; agentless?: boolean; machineName: string; purpose?: string | null }>): CustomModalChromeConfig {
+    // A Machine's own Computer page has no Session agent: it speaks of agents, never a stand-in name mid-sentence.
+    const promise = params.agentless ? t('computerUse.picker.descriptionMachine') : t('computerUse.picker.description', { agent: params.agentName });
     return {
         kind: 'card',
         testID: 'computer-target-picker-modal',
-        title: t('computerUse.picker.title', { agent: params.agentName }),
+        title: params.agentless ? t('computerUse.picker.titleMachine') : t('computerUse.picker.title', { agent: params.agentName }),
         // For which Session (and where), then the promise (lab TP).
         subtitle: params.purpose ? `${params.purpose} ${promise}` : promise,
+        // The purpose quotes the Session's title, which can be a whole prompt: two lines at most, as in the lab.
+        // The access row below restates what the agent can do, so a long title clipping the promise loses nothing.
+        subtitleLines: 2,
         actions: <MachineIdentity name={params.machineName} />,
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.9, size: 'md' },
         // A phone gets the lab's bottom sheet, in thumb reach.
@@ -73,9 +78,10 @@ export function computerTargetPickerChrome(params: Readonly<{ agentName: string;
 }
 
 export type PickerModalProps = CustomModalInjectedProps & Readonly<{
-    scope: ComputerSessionScope;
+    scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     agentName: string;
+    agentless?: boolean;
     machineName: string;
     currentTargetKey: string | null;
     access?: ComputerAccessV1;
@@ -90,7 +96,6 @@ export type PickerModalProps = CustomModalInjectedProps & Readonly<{
     refusalCode?: string;
     execute?: ComputerActionExecute;
     onSelected: (selection: ComputerSelectedTargetResponseV1) => void;
-    onStoppedSharing?: () => void;
     /** `switcher`: anchored to the viewer's source switch, where a row is the action. */
     density?: 'form' | 'switcher';
 }>;
@@ -104,10 +109,13 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
         ? borrowedLifetime ?? (props.execute ? undefined : null) : props.accountLifetime;
     const execute = props.execute ?? (frontDoorExecute ??= createFrontDoorActionExecute());
     const picker = useComputerTargetPicker({ ...props, execute, accountLifetime });
-    const driverRepair = useComputerDriverRepair(props.scope, accountLifetime, picker.retry);
+    // The same fact that routes a shared Use person to their personal desktop words the list as theirs.
+    const ownDesktop = React.useMemo(() => resolveComputerOwnDesktopOnly({ machineId: props.scope.machineId, serverId: props.scope.serverId }),
+        [props.scope.machineId, props.scope.serverId]);
+    const driverRepair = useComputerDriverRepair(props.scope, accountLifetime, picker.retry, picker.recovery);
     // The person's own Ask-first preferences for the agent (the existing Actions approval owner).
-    const asksBeforeScreenshots = getStorage()((current) => isActionApprovalRequiredInState(current, 'computer.capture', { surface: 'agent' }));
-    const asksBeforeInput = getStorage()((current) => isActionApprovalRequiredInState(current, 'computer.input', { surface: 'agent' }));
+    const asksBeforeScreenshots = useStorage((current) => isActionApprovalRequiredInState(current, 'computer.capture', { surface: 'agent' }));
+    const asksBeforeInput = useStorage((current) => isActionApprovalRequiredInState(current, 'computer.input', { surface: 'agent' }));
     const policy = React.useMemo(() => ({ asksBeforeScreenshots, asksBeforeInput }), [asksBeforeInput, asksBeforeScreenshots]);
     const router = useRouter();
     const compact = useDeviceType() === 'phone';
@@ -125,6 +133,7 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
             onAccessChange={picker.setAccess}
             sharing={picker.sharing}
             noticeCode={picker.noticeCode}
+            noticeFailure={picker.noticeFailure}
             canStopSharing={props.currentTargetKey !== null}
             onShare={picker.share}
             onStopSharing={picker.stopSharing}
@@ -134,21 +143,27 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
             repairingDriver={driverRepair.repairing}
             onOpenSettings={picker.requestSettings}
             openSettings={picker.openSettings}
+            openSettingsFailure={picker.openSettingsFailure}
             agentName={props.agentName}
+            agentless={props.agentless}
             policy={policy}
             onChangePolicy={changePolicy}
             compact={compact}
             suggestedKey={picker.suggestedKey}
             density={props.density}
             currentKey={props.currentTargetKey}
+            ownDesktop={ownDesktop}
         />
     );
 }
 
 export type ComputerTargetPickerRequest = Readonly<{
-    scope: ComputerSessionScope;
+    scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
+    commandBridge?: React.ComponentType<ModalCommandBridgeProps>;
     agentName: string;
+    /** No agent to name: a Machine's own Computer page, or a Session whose agent does not resolve. */
+    agentless?: boolean;
     machineName: string;
     /** "For “<session>” in <project>." */
     purpose?: string | null;
@@ -157,8 +172,9 @@ export type ComputerTargetPickerRequest = Readonly<{
     refusalCode?: string;
     requestedTarget?: string | null;
     onChosen?: (entry: ComputerTargetEntry, access: ComputerAccessV1) => void;
+    /** The requester's executor (a scoped or staged host); the front door's otherwise. */
+    execute?: ComputerActionExecute;
     onSelected: (selection: ComputerSelectedTargetResponseV1) => void;
-    onStoppedSharing?: () => void;
 }>;
 
 /** The picker leaf's props for a request (the modal and the anchored presentation draw the same leaf). */
@@ -167,14 +183,15 @@ export function computerTargetPickerProps(params: ComputerTargetPickerRequest): 
         scope: params.scope,
         accountLifetime: params.accountLifetime,
         agentName: params.agentName,
+        ...(params.agentless ? { agentless: true } : {}),
         machineName: params.machineName,
         currentTargetKey: params.currentTargetKey ?? null,
         access: params.access,
         ...(params.refusalCode ? { refusalCode: params.refusalCode } : {}),
         ...(params.requestedTarget ? { requestedTarget: params.requestedTarget } : {}),
         ...(params.onChosen ? { onChosen: params.onChosen } : {}),
+        ...(params.execute ? { execute: params.execute } : {}),
         onSelected: params.onSelected,
-        ...(params.onStoppedSharing ? { onStoppedSharing: params.onStoppedSharing } : {}),
     };
 }
 
@@ -184,9 +201,10 @@ export function computerTargetPickerProps(params: ComputerTargetPickerRequest): 
  */
 export function showComputerTargetPicker(params: ComputerTargetPickerRequest): void {
     Modal.show({
+        commandBridge: params.commandBridge,
         component: ComputerTargetPickerModal,
         props: computerTargetPickerProps(params),
-        chrome: computerTargetPickerChrome({ agentName: params.agentName, machineName: params.machineName, purpose: params.purpose }),
+        chrome: computerTargetPickerChrome({ agentName: params.agentName, agentless: params.agentless, machineName: params.machineName, purpose: params.purpose }),
         closeOnBackdrop: true,
     });
 }

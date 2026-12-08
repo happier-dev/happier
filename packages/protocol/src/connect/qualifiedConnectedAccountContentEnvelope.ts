@@ -1,20 +1,24 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import {
+  isForbiddenQualifiedConnectedAccountCredentialKey,
+  QualifiedConnectedAccountCredentialKeyV1Schema,
+} from './qualifiedConnectedAccountCredentialKeyV1.js';
+export { QualifiedConnectedAccountCredentialKeyV1Schema } from './qualifiedConnectedAccountCredentialKeyV1.js';
 
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
   type AccountScopedBlobKind,
-  type AccountScopedCryptoMaterial,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWritePolicy,
 } from '../crypto/accountScopedCipher.js';
 import {
   StoredJsonContentEnvelopeSchema,
   type StoredJsonContentEnvelope,
 } from '../storage/storedJsonContentEnvelope.js';
-import {
-  openConnectedServiceCredentialCiphertext,
-  sealConnectedServiceCredentialCiphertext,
-} from './connectedServiceCipher.js';
+import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 
 export type QualifiedConnectedAccountContentKind =
   | 'attempt'
@@ -27,9 +31,8 @@ function isStrictCredentialValues(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) return false;
-  const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
   for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string' || forbidden.has(key)) return false;
+    if (typeof key !== 'string' || isForbiddenQualifiedConnectedAccountCredentialKey(key)) return false;
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (
       !descriptor
@@ -47,7 +50,7 @@ const QualifiedConnectedAccountCredentialValuesV1Schema = lazyZodSchema(() => z.
   .custom<Readonly<Record<string, string>>>(isStrictCredentialValues, {
     message: 'Qualified Connected Account credentials must be strict plain string data',
   }), z.record(
-    z.string().check(z.minLength(1), z.maxLength(128)),
+    QualifiedConnectedAccountCredentialKeyV1Schema,
     z.string().check(z.maxLength(500_000)),
   )).check(z.superRefine((values, context) => {
     const entries = Object.entries(values);
@@ -69,26 +72,82 @@ const QualifiedConnectedAccountCredentialValuesV1Schema = lazyZodSchema(() => z.
     }
   })));
 
+function isSharedSavedSecretResourceRef(value: string): boolean {
+  try {
+    return parseSavedSecretRefV1(value).kind === 'shared_resource';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A declared secret credential field held by its one Saved Secret resource.
+ * The credential stores only the reference; material resolves late through
+ * the reader's Saved Secret catalog, so a rotation of that resource is what
+ * every consumer reads next.
+ */
+const QualifiedConnectedAccountCredentialSecretRefsV1Schema = lazyZodSchema(() => z.pipe(z
+  .custom<Readonly<Record<string, string>>>(isStrictCredentialValues, {
+    message: 'Qualified Connected Account secret references must be strict plain string data',
+  }), z.record(
+    QualifiedConnectedAccountCredentialKeyV1Schema,
+    z.string().check(z.refine(isSharedSavedSecretResourceRef, 'Expected a shared Saved Secret resource reference')),
+  )).check(z.superRefine((refs, context) => {
+    if (Object.keys(refs).length > 64) {
+      context.addIssue({ code: 'custom', message: 'Qualified Connected Account secret references exceed the 64-field limit' });
+    }
+  })));
+
 export const QualifiedConnectedAccountCredentialPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   values: QualifiedConnectedAccountCredentialValuesV1Schema,
-}));
+  secretRefs: z.optional(QualifiedConnectedAccountCredentialSecretRefsV1Schema),
+}).check(z.superRefine((payload, context) => {
+  // One key has one custodian: inline bytes or a Saved Secret resource, never both.
+  for (const key of Object.keys(payload.secretRefs ?? {})) {
+    if (Object.hasOwn(payload.values, key)) {
+      context.addIssue({ code: 'custom', path: ['secretRefs', key], message: 'A credential key cannot hold both inline bytes and a Saved Secret reference' });
+    }
+  }
+})));
 
 export type QualifiedConnectedAccountCredentialPayloadV1 = z.infer<
   typeof QualifiedConnectedAccountCredentialPayloadV1Schema
 >;
 
-/**
- * Each non-credential Connected Account content kind owns its own ciphertext domain
- * byte, so an attempt transaction can never be opened as a configuration.
- */
-function accountScopedBlobKindFor(
-  kind: Exclude<QualifiedConnectedAccountContentKind, 'credential'>,
-): AccountScopedBlobKind {
-  return kind === 'attempt'
-    ? 'qualified_connected_account_attempt_transaction'
-    : 'qualified_connected_account_configuration';
+export class QualifiedConnectedAccountCredentialSecretUnavailableError extends Error {
+  readonly code = 'connected_account_credential_secret_unavailable' as const;
+  constructor() {
+    super('A Connected Account credential secret is unavailable');
+    this.name = 'QualifiedConnectedAccountCredentialSecretUnavailableError';
+  }
 }
+
+/**
+ * The one late resolution of referenced credential secrets. Readers that hand
+ * credential values to a consumer call this; writers keep the unresolved
+ * payload so a re-seal never copies resource bytes back into the credential.
+ */
+export async function resolveQualifiedConnectedAccountCredentialValuesV1(
+  payload: QualifiedConnectedAccountCredentialPayloadV1,
+  readSecret: (reference: string) => Promise<string | null>,
+): Promise<Readonly<{ v: 1; values: Readonly<Record<string, string>> }>> {
+  const refs = Object.entries(payload.secretRefs ?? {});
+  if (refs.length === 0) return { v: 1, values: payload.values };
+  const values: Record<string, string> = { ...payload.values };
+  for (const [key, reference] of refs) {
+    const value = await readSecret(reference);
+    if (typeof value !== 'string') throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+    values[key] = value;
+  }
+  return { v: 1, values: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values }).values };
+}
+
+const accountScopedBlobKindByContent = {
+  attempt: 'qualified_connected_account_attempt_transaction',
+  configuration: 'qualified_connected_account_configuration',
+  credential: 'connected_service_credential',
+} as const satisfies Record<QualifiedConnectedAccountContentKind, AccountScopedBlobKind>;
 
 type SealParams =
   | Readonly<{
@@ -97,13 +156,13 @@ type SealParams =
       payload: unknown;
       randomBytes: (length: number) => Uint8Array;
     }>
-  | Readonly<{
+  | (Readonly<{
       kind: QualifiedConnectedAccountContentKind;
       accountMode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      material: AccountScopedContentCryptoMaterial;
       payload: unknown;
       randomBytes: (length: number) => Uint8Array;
-    }>;
+    }> & AccountScopedWritePolicy);
 
 type OpenParams =
   | Readonly<{
@@ -114,7 +173,7 @@ type OpenParams =
   | Readonly<{
       kind: QualifiedConnectedAccountContentKind;
       accountMode: 'e2ee';
-      material: AccountScopedCryptoMaterial;
+      material: AccountScopedContentCryptoMaterial;
       envelope: StoredJsonContentEnvelope;
     }>;
 
@@ -127,18 +186,10 @@ export function sealQualifiedConnectedAccountContentEnvelope(
       v: params.payload,
     });
   }
-  const ciphertext = params.kind === 'credential'
-    ? sealConnectedServiceCredentialCiphertext({
-        material: params.material,
-        payload: params.payload,
-        randomBytes: params.randomBytes,
-      })
-    : sealAccountScopedBlobCiphertext({
-        kind: accountScopedBlobKindFor(params.kind),
-        material: params.material,
-        payload: params.payload,
-        randomBytes: params.randomBytes,
-      });
+  const ciphertext = sealAccountScopedBlobCiphertext({
+    ...params, writeRule: resolveAccountScopedWriteRule(params),
+    kind: accountScopedBlobKindByContent[params.kind],
+  });
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: ciphertext,
@@ -148,20 +199,23 @@ export function sealQualifiedConnectedAccountContentEnvelope(
 export function openQualifiedConnectedAccountContentEnvelope(
   params: OpenParams,
 ): unknown | null {
+  const result = openQualifiedConnectedAccountContentEnvelopeResult(params);
+  return result.status === 'opened' ? result.value ?? null : null;
+}
+
+/** Distinguishes a successfully decoded null draft from unavailable ciphertext. */
+export function openQualifiedConnectedAccountContentEnvelopeResult(
+  params: OpenParams,
+): Readonly<{ status: 'opened'; value: unknown }> | Readonly<{ status: 'unavailable' }> {
   const envelope = StoredJsonContentEnvelopeSchema.parse(params.envelope);
   if (params.accountMode === 'plain') {
-    return envelope.t === 'plain' ? envelope.v : null;
+    return envelope.t === 'plain' ? { status: 'opened', value: envelope.v } : { status: 'unavailable' };
   }
-  if (envelope.t !== 'encrypted') return null;
-  const opened = params.kind === 'credential'
-    ? openConnectedServiceCredentialCiphertext({
-        material: params.material,
-        ciphertext: envelope.c,
-      })
-    : openAccountScopedBlobCiphertext({
-        kind: accountScopedBlobKindFor(params.kind),
-        material: params.material,
-        ciphertext: envelope.c,
-      });
-  return opened?.value ?? null;
+  if (envelope.t !== 'encrypted') return { status: 'unavailable' };
+  const opened = openAccountScopedBlobCiphertext({
+    kind: accountScopedBlobKindByContent[params.kind],
+    material: params.material,
+    ciphertext: envelope.c,
+  });
+  return opened ? { status: 'opened', value: opened.value } : { status: 'unavailable' };
 }

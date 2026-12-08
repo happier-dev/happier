@@ -14,6 +14,7 @@ import type { StorageReasonV1 } from '@happier-dev/protocol/storage/storageV1';
 import { useMotionPreferences } from '@/components/instrument/motion/useMotionPreferences';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Modal } from '@/modal';
+import type { MachineStorageResult } from '@/sync/domains/machines/storage/machineRpc';
 import { useMachineStoragePile } from '@/sync/domains/machines/storage/useMachineStoragePile';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -29,6 +30,7 @@ import {
   type StorageCollectState,
   type StoragePileDelta,
 } from './storagePileModel';
+import { describeStorageFailure } from './storageViewModel';
 
 const BOX_PX = 22;
 
@@ -92,7 +94,6 @@ export const StorageCollectToggle = React.memo(function StorageCollectToggle(
       onPressOut={() => animate(1)}
       onPress={props.onPress ?? noop}
       {...(props.onKeyDown ? { onKeyDown: props.onKeyDown } : {})}
-      hitSlop={8}
       style={styles.slot}
     >
       <Animated.View
@@ -116,10 +117,12 @@ export async function confirmStorageKeep(
     title: string;
     reason: StorageReasonV1;
     loses?: readonly StorageReasonV1[];
+    file?: true;
   }>,
 ): Promise<boolean> {
   const lost = describeStorageLosses(
     input.loses?.length ? input.loses : [input.reason],
+    { file: input.file === true },
   );
   return Modal.confirm(
     t('machineStorage.keep.title', { name: input.title }),
@@ -140,7 +143,15 @@ export type StorageCollectRowInput = StorageCollectable &
     title: string;
     reason: StorageReasonV1;
     loses?: readonly StorageReasonV1[];
+    /** The item is one file (a whole-disk row), so what it loses names the file. */
+    file?: true;
   }>;
+
+export function showStoragePileWriteFailure(result: MachineStorageResult<unknown>): void {
+  if (result.ok) return;
+  const { reason } = describeStorageFailure(result, { closedCopyOnly: true });
+  Modal.alert(t('machineStorage.pile.collectFailedTitle'), reason ?? t('machineStorage.pile.collectFailed'));
+}
 
 /**
  * The pile, as rows see it: each row's box state and the one delta its tick sends. The pile hook is the
@@ -158,13 +169,7 @@ export function useStorageCollect(
     (delta: (StoragePileDelta & Readonly<{ clear?: true }>) | null) => {
       if (!delta) return;
       fireAndForget(
-        set(delta).then((result) => {
-          if (!result.ok)
-            Modal.alert(
-              t('machineStorage.pile.collectFailedTitle'),
-              t('machineStorage.pile.collectFailed'),
-            );
-        }),
+        set(delta).then(showStoragePileWriteFailure),
         { tag: 'StorageCollect.set' },
       );
     },

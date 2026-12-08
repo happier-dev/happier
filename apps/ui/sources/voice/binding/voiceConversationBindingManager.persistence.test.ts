@@ -29,7 +29,7 @@ const { voiceSessionBindingManager } = await import('./voiceConversationBindingR
 const { ensureDefaultLocalVoiceQaBinding } = await import('@/voice/qa/ensureDefaultLocalVoiceQaBinding');
 const { voiceSessionBindingStore } = await import('./voiceConversationBindingStore');
 const { readVoiceConversationBindingMetadata } = await import('./voiceConversationBindingMetadata');
-const { createBuiltinVoiceAdapterAssembly } = await import('@/voice/adapters/registerBuiltinVoiceAdapters');
+const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
 const { writeVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
 const { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } = await import('@/voice/persistence/voiceConversationSession');
@@ -39,11 +39,12 @@ const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
 
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let metadata: ReturnType<typeof createSessionMetadataHttpBoundary>;
-let assembly: ReturnType<typeof createBuiltinVoiceAdapterAssembly>;
+let assembly: Awaited<ReturnType<typeof createBuiltinVoiceAdapterAssembly>>;
 let rejectNextBindingFor: string | null;
 const address = (sessionId: string) => ({ serverId: connection.home.id, sessionId });
 const input = () => ({ adapterId: 'local_conversation', controlSessionId: '__voice_agent__', requestedTargetSessionId: 's1',
-    requestedTargetServerId: connection.home.id });
+    requestedTargetServerId: connection.home.id,
+    conversationSelection: { kind: 'continue' as const, conversationSessionAddress: address('carrier-s1') } });
 const notes = () => selectVoiceTranscriptEntriesForConversationSession(storage.getState(), 'carrier-s1').filter(entry => entry.kind === 'note');
 
 function carrier(sessionId: string, rootId: string, permissionMode: PermissionIntent,
@@ -62,6 +63,9 @@ async function persistedBinding(sessionId: string) {
     const payload: unknown = await response.json();
     if (!payload || typeof payload !== 'object' || !('session' in payload)) throw new Error('Missing Session response');
     const record = SessionCurrentProjectionRecordV1Schema.parse(payload.session);
+    if (record.metadataLayoutVersion === 0) {
+        return readVoiceConversationBindingMetadata(sessionId, JSON.parse(record.metadata), { sourceServerId: connection.home.id });
+    }
     if (record.ownerMetadata?.t !== 'plain') throw new Error('Expected persisted Plain owner metadata');
     return readVoiceConversationBindingMetadata(sessionId, record.ownerMetadata.v.system, { sourceServerId: connection.home.id });
 }
@@ -124,8 +128,8 @@ beforeEach(async () => {
     const scope = { serverId: connection.home.id, accountId: 'account-binding' };
     const agent = resolveAgentCatalogProjection('codex', { enabledAgentIds: [] });
     if (!agent.identity) throw new Error('Expected the bundled Codex contribution');
-    const connectedServices = resolveAgentConnectedServicesDefaultBindings({ settings,
-        purposeBindings: purposes.value, agentId: 'codex', consumer: agent.identity,
+    const connectedServices = resolveAgentConnectedServicesDefaultBindings({
+        purposeBindings: purposes.value, consumer: agent.identity,
         declarations: agent.connectedAccounts });
     const sessions = Object.fromEntries(['s1', 's2'].flatMap(rootId => [
         createSessionFixture({ id: rootId, serverId: scope.serverId, metadata: { path: '/project/' + rootId, host: 'tester.local', machineId: 'machine-1' } }),
@@ -134,7 +138,7 @@ beforeEach(async () => {
     storage.setState({ settings, settingsScope: scope, profileScope: scope, sessions, sessionMessages: {} });
     voiceSessionBindingStore.setState({ bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {} });
     resetVoiceAdapterRegistryForTests();
-    assembly = createBuiltinVoiceAdapterAssembly();
+    assembly = (await createBuiltinVoiceAdapterAssembly());
     registerVoiceAdapters(assembly.adapters);
 });
 
@@ -184,9 +188,11 @@ describe('binding publication through actual resolver and HTTP persistence', () 
         expect(await persistedBinding('carrier-s1')).toBeNull();
         expect(notes()).toEqual([]);
 
+        const retried = await voiceSessionBindingManager.ensureBound(input());
         const bound = await ensureDefaultLocalVoiceQaBinding({
             controlSessionId: '__voice_agent__', requestedTargetSessionAddress: address('s1'),
         });
+        expect(bound).toEqual(retried);
         expect(bound).toMatchObject({
             controlSessionId: '__voice_agent__', conversationSessionId: 'carrier-s1',
             conversationSessionAddress: address('carrier-s1'), targetSessionAddress: address('s1'),
@@ -216,7 +222,7 @@ describe('binding publication through actual resolver and HTTP persistence', () 
     it('surfaces rebind failure rather than silently reopening the old conversation', async () => {
         const initial = await voiceSessionBindingManager.ensureBound(input());
         expect(initial).not.toBeNull();
-        rejectNextBindingFor = 'carrier-s2';
+        rejectNextBindingFor = 'carrier-s1';
         await expect(voiceSessionBindingManager.ensureBoundForOpenConversation({
             openConversationSessionId: 'carrier-s1', fallbackControlSessionId: '__voice_agent__', activeAdapterId: 'local_conversation',
             providerId: 'local_conversation', requestedTargetSessionId: 's2', requestedTargetServerId: connection.home.id,
@@ -225,6 +231,7 @@ describe('binding publication through actual resolver and HTTP persistence', () 
         expect(voiceSessionBindingStore.getState().getByConversationSessionId('carrier-s2')).toBeNull();
         expect(await persistedBinding('carrier-s2')).toBeNull();
         expect(voiceSessionBindingStore.getState().getByConversationSessionId('carrier-s1')).toEqual(initial);
+        expect(await persistedBinding('carrier-s1')).toMatchObject({ targetSessionAddress: address('s1') });
         expect(notes()).toEqual([]);
     });
 });

@@ -1,5 +1,7 @@
 import { withTeamSessionAccessEffectsInTx } from "../memberships/sessionAccessEffects";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+
+import type { PrivateLabelStoredV1 } from "@happier-dev/protocol/crypto/privateLabelV1";
 
 import type {
     TeamErrorCodeV1,
@@ -7,6 +9,8 @@ import type {
     TeamGroupMemberV1,
     TeamGroupMembersPageV1,
     TeamGroupV1,
+    TeamGroupsListBatchItemInputV1,
+    TeamGroupsListBatchResultV1,
     TeamGroupsPageV1,
 } from "@happier-dev/protocol/teams";
 import {
@@ -17,16 +21,12 @@ import {
     encodeTeamGroupMembersCursorV1,
     encodeTeamGroupsCursorV1,
     teamGroupMembersQueryKeyV1,
-    teamGroupNameKeyV1,
     teamGroupsQueryKeyV1,
     teamMemberGroupsQueryKeyV1,
-    validateTeamGroupDescriptionV1,
-    validateTeamGroupNameV1,
 } from "@happier-dev/protocol/teams";
-import { resolveGrantableTeamsForActorInTx } from "../queries";
+import { resolveGrantableTeamGroupsForActorInTx } from "./grantableGroups";
 
 import type { Tx } from "@/storage/inTx";
-import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import type { SessionHistoryAccess } from "@/storage/enums.generated";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -34,12 +34,15 @@ import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from "@/stor
 import {
     acquireTeamMutationLockInTx,
     qualifyTeamOperationAuthenticationInTx,
+    qualifyTeamOperationAuthenticationsInTx,
     resolveTeamActorContextInTx,
+    resolveTeamActorContextsInTx,
     type TeamActorContext,
     type TeamOperationAuthenticationContext,
 } from "../actorContext";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { applyTeamGroupContributionInTx } from "./groupContributions";
+import { advanceBrokerJobRevisionsForGroupInTx } from '../credentials/brokerJobWithdrawal';
 import { EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE } from "./effectiveGroupMembership";
 import {
     projectTeamGroupMemberV1,
@@ -52,13 +55,14 @@ import {
     projectTeamGroupManagementV1,
     type TeamGroupRow,
 } from "./project";
+import { prepareTeamGroupLabelsForHumanWriteInTx } from "./privateLabels";
 
 /**
  * The authorized flat-Group operations.
  *
  * A Group is a named targeting set inside exactly one Team, and this module is
  * its whole lifecycle: name, description, archive state, roster, and the native
- * half of the contribution union. There is no Group role, no per-Group policy,
+ * half of the contribution union. There is no Group role,
  * no nesting, and no deny precedence, so every decision here is either "may this
  * actor manage Groups in this Team" or "does this Group currently exist".
  */
@@ -136,6 +140,26 @@ async function readGroupRowInTx(
     return row && row.teamId === input.teamId ? row : null;
 }
 
+/** Managed defaults use Group management, independently of directory-owned metadata. */
+export async function authorizeTeamGroupDefaultsInTx(
+    tx: Tx,
+    input: Readonly<{ context: TeamActorContext; teamGroupId: string }>,
+): Promise<"group_not_found" | "team_archived" | "team_forbidden" | "group_archived" | null> {
+    const row = await readGroupRowInTx(tx, { teamId: input.context.team.id, groupId: input.teamGroupId });
+    if (!row) return "group_not_found";
+    if (input.context.team.archivedAt !== null) return "team_archived";
+    if (!input.context.teamCapabilities.manageGroups) return "team_forbidden";
+    if (row.archivedAt !== null) return "group_archived";
+    const bindings = await readTeamGroupBindingsInTx(tx, { teamGroupId: row.id });
+    const capabilities = resolveTeamGroupCapabilitiesV1({
+        manageGroups: input.context.teamCapabilities.manageGroups,
+        teamArchivedAt: input.context.team.archivedAt,
+        group: row,
+        management: projectTeamGroupManagementV1(bindings),
+    });
+    return capabilities.manageNativeMembers ? null : "team_forbidden";
+}
+
 /** Commit-time Group grantability through the canonical member Team directory. */
 export async function resolveGrantableTeamGroupForActorInTx(
     tx: Tx,
@@ -146,30 +170,6 @@ export async function resolveGrantableTeamGroupForActorInTx(
     });
     const group = groups.get(input.groupId);
     return group?.teamId === input.teamId ? { teamId: group.teamId, groupId: group.groupId } : null;
-}
-
-/** Selected Group identities and labels, admitted by the same Team membership owner. */
-export async function resolveGrantableTeamGroupsForActorInTx(
-    tx: Tx,
-    input: Readonly<{
-        actorAccountId: string;
-        groups: readonly Readonly<{ teamId: string; groupId: string }>[];
-        /** Only the canonical Team reader's result for this actor in this exact operation/transaction. */
-        grantableTeamIds?: ReadonlySet<string>;
-    }>,
-): Promise<ReadonlyMap<string, Readonly<{ teamId: string; groupId: string; name: string }>>> {
-    if (input.groups.length === 0) return new Map();
-    const grantableTeamIds = input.grantableTeamIds ?? await resolveGrantableTeamsForActorInTx(tx, {
-        actorAccountId: input.actorAccountId, teamIds: input.groups.map(group => group.teamId),
-    });
-    const groupIds = [...new Set(input.groups.filter(group => grantableTeamIds.has(group.teamId)).map(group => group.groupId))];
-    if (groupIds.length === 0) return new Map();
-    const groups = (await Promise.all(portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 1 }).map(ids => tx.teamGroup.findMany({
-        where: { id: { in: [...ids] } },
-        select: { id: true, teamId: true, name: true, archivedAt: true },
-    })))).flat();
-    return new Map(groups.filter(group => group.archivedAt === null && grantableTeamIds.has(group.teamId))
-        .map(group => [group.id, { teamId: group.teamId, groupId: group.id, name: group.name }]));
 }
 
 async function projectGroupInTx(
@@ -187,6 +187,7 @@ async function projectGroupInTx(
     ]);
     return projectTeamGroupV1({
         row: input.row,
+        recipientAccountId: input.context.actorAccountId,
         memberCount,
         manageGroups: input.context.teamCapabilities.manageGroups,
         teamArchivedAt: input.context.team.archivedAt,
@@ -214,6 +215,7 @@ async function projectGroupPageInTx(
     const countByGroup = new Map(counts.map((count) => [count.teamGroupId, count._count._all]));
     return input.rows.map((row) => projectTeamGroupV1({
         row,
+        recipientAccountId: input.context.actorAccountId,
         memberCount: countByGroup.get(row.id) ?? 0,
         manageGroups: input.context.teamCapabilities.manageGroups,
         teamArchivedAt: input.context.team.archivedAt,
@@ -247,7 +249,7 @@ export async function listTeamGroupsForActorInTx(
         teamId: input.teamId,
         archived: input.archived,
     });
-    let after: Readonly<{ nameKey: string; id: string }> | null = null;
+    let after: Readonly<{ id: string }> | null = null;
     if (input.cursor) {
         const decoded = decodeTeamGroupsCursorV1(input.cursor, queryKey);
         if (decoded.status !== "ok") return denied("invalid_team_cursor");
@@ -259,16 +261,9 @@ export async function listTeamGroupsForActorInTx(
         where: {
             teamId: input.teamId,
             archivedAt: input.archived === "archived" ? { not: null } : null,
-            ...(after
-                ? {
-                    OR: [
-                        { nameKey: { gt: after.nameKey } },
-                        { nameKey: after.nameKey, id: { gt: after.id } },
-                    ],
-                }
-                : {}),
+            ...(after ? { id: { gt: after.id } } : {}),
         },
-        orderBy: [{ nameKey: "asc" }, { id: "asc" }],
+        orderBy: { id: "asc" },
         take: limit + 1,
         select: TEAM_GROUP_ROW_SELECT,
     });
@@ -282,10 +277,135 @@ export async function listTeamGroupsForActorInTx(
         value: {
             items,
             nextCursor: last
-                ? encodeTeamGroupsCursorV1({ queryKey, nameKey: last.nameKey, id: last.id })
+                ? encodeTeamGroupsCursorV1({ queryKey, id: last.id })
                 : null,
         },
     };
+}
+
+export async function listTeamGroupsBatchForActorInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        archived: "active" | "archived";
+        items: readonly TeamGroupsListBatchItemInputV1[];
+        authentication?: TeamOperationAuthenticationContext;
+    }>,
+): Promise<TeamGroupsListBatchResultV1["results"]> {
+    if (input.items.length === 0) return [];
+    const contexts = await resolveTeamActorContextsInTx(tx, {
+        teamIds: input.items.map((item) => item.teamId),
+        actorAccountId: input.actorAccountId,
+    });
+    const toQualify: TeamActorContext[] = [];
+    for (const context of contexts.values()) {
+        if (!context.readsTeamForRecovery) continue;
+        if (context.ownerRequired && context.homeAuthority.manageAllTeams) continue;
+        toQualify.push(context);
+    }
+    const qualifications = toQualify.length > 0
+        ? await qualifyTeamOperationAuthenticationsInTx(tx, {
+            contexts: toQualify,
+            ...input.authentication,
+        })
+        : new Map<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: "team_authentication_required" | "team_authentication_unavailable" }>>();
+
+    type ReadyItem = Readonly<{
+        index: number;
+        teamId: string;
+        context: TeamActorContext;
+        queryKey: string;
+        limit: number;
+        after: Readonly<{ id: string }> | null;
+    }>;
+    const results = new Array<TeamGroupsListBatchResultV1["results"][number]>(input.items.length);
+    const ready: ReadyItem[] = [];
+    for (const [index, item] of input.items.entries()) {
+        const context = contexts.get(item.teamId);
+        if (!context || !context.readsTeamForRecovery) {
+            results[index] = { teamId: item.teamId, ok: false, error: "team_not_found" };
+            continue;
+        }
+        if (!(context.ownerRequired && context.homeAuthority.manageAllTeams)) {
+            const qualified = qualifications.get(item.teamId);
+            if (!qualified || !qualified.ok) {
+                results[index] = { teamId: item.teamId, ok: false, error: qualified?.error ?? "team_authentication_unavailable" };
+                continue;
+            }
+        }
+        const queryKey = teamGroupsQueryKeyV1({
+            v: 1,
+            teamId: item.teamId,
+            archived: input.archived,
+        });
+        let after: Readonly<{ id: string }> | null = null;
+        if (item.cursor) {
+            const decoded = decodeTeamGroupsCursorV1(item.cursor, queryKey);
+            if (decoded.status !== "ok") {
+                results[index] = { teamId: item.teamId, ok: false, error: "invalid_team_cursor" };
+                continue;
+            }
+            after = decoded.cursor;
+        }
+        ready.push({
+            index,
+            teamId: item.teamId,
+            context,
+            queryKey,
+            limit: item.limit ?? TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1,
+            after,
+        });
+    }
+    if (ready.length === 0) return results;
+
+    const fetched = await Promise.all(ready.map(async (entry) => {
+        const rows = await tx.teamGroup.findMany({
+            where: {
+                teamId: entry.teamId,
+                archivedAt: input.archived === "archived" ? { not: null } : null,
+                ...(entry.after ? { id: { gt: entry.after.id } } : {}),
+            },
+            orderBy: { id: "asc" },
+            take: entry.limit + 1,
+            select: TEAM_GROUP_ROW_SELECT,
+        });
+        const page = rows.slice(0, entry.limit);
+        const last = rows.length > entry.limit ? page[page.length - 1] : undefined;
+        return { entry, page, nextCursor: last ? encodeTeamGroupsCursorV1({ queryKey: entry.queryKey, id: last.id }) : null };
+    }));
+
+    const allGroupIds = [...new Set(fetched.flatMap((entry) => entry.page.map((row) => row.id)))];
+    const [counts, bindingsByGroup] = allGroupIds.length > 0
+        ? await Promise.all([
+            tx.teamGroupMembership.groupBy({
+                by: ["teamGroupId"],
+                where: {
+                    teamGroupId: { in: allGroupIds },
+                    ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
+                },
+                _count: { _all: true },
+            }),
+            readTeamGroupBindingsForPageInTx(tx, { teamGroupIds: allGroupIds }),
+        ])
+        : [[], new Map<string, readonly never[]>()];
+    const countByGroup = new Map(counts.map((count) => [count.teamGroupId, count._count._all]));
+
+    for (const { entry, page, nextCursor } of fetched) {
+        results[entry.index] = {
+            teamId: entry.teamId,
+            ok: true,
+            items: page.map((row) => projectTeamGroupV1({
+                row,
+                recipientAccountId: entry.context.actorAccountId,
+                memberCount: countByGroup.get(row.id) ?? 0,
+                manageGroups: entry.context.teamCapabilities.manageGroups,
+                teamArchivedAt: entry.context.team.archivedAt,
+                bindings: bindingsByGroup.get(row.id) ?? [],
+            })),
+            nextCursor,
+        };
+    }
+    return results;
 }
 
 /**
@@ -326,7 +446,7 @@ export async function listTeamMemberGroupsForActorInTx(
         teamId: input.teamId,
         membershipId: input.membershipId,
     });
-    let after: Readonly<{ nameKey: string; id: string }> | null = null;
+    let after: Readonly<{ id: string }> | null = null;
     if (input.cursor) {
         const decoded = decodeTeamGroupsCursorV1(input.cursor, queryKey);
         if (decoded.status !== "ok") return denied("invalid_team_cursor");
@@ -337,17 +457,12 @@ export async function listTeamMemberGroupsForActorInTx(
     const rows = await tx.teamGroup.findMany({
         where: {
             teamId: input.teamId,
-            memberships: { some: { teamMembershipId: input.membershipId } },
-            ...(after
-                ? {
-                    OR: [
-                        { nameKey: { gt: after.nameKey } },
-                        { nameKey: after.nameKey, id: { gt: after.id } },
-                    ],
-                }
-                : {}),
+            // Effective Groups only: an archived Group keeps its rows for restore, but its roster
+            // and count leave them out, so member detail does too.
+            memberships: { some: { teamMembershipId: input.membershipId, ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE } },
+            ...(after ? { id: { gt: after.id } } : {}),
         },
-        orderBy: [{ nameKey: "asc" }, { id: "asc" }],
+        orderBy: { id: "asc" },
         take: limit + 1,
         select: TEAM_GROUP_ROW_SELECT,
     });
@@ -360,7 +475,7 @@ export async function listTeamMemberGroupsForActorInTx(
         value: {
             items,
             nextCursor: last
-                ? encodeTeamGroupsCursorV1({ queryKey, nameKey: last.nameKey, id: last.id })
+                ? encodeTeamGroupsCursorV1({ queryKey, id: last.id })
                 : null,
         },
     };
@@ -388,9 +503,13 @@ function groupCreateRequestKey(actorAccountId: string, teamId: string, requestKe
     return `teams.groups.create:${actorAccountId}:${teamId}:${requestKey}`;
 }
 
-function groupCreatePayloadDigest(input: Readonly<{ name: string; description: string | null }>): string {
+function groupCreatePayloadDigest(input: Readonly<{
+    groupId: string;
+    name: PrivateLabelStoredV1;
+    description: PrivateLabelStoredV1 | null;
+}>): string {
     return createHash("sha256")
-        .update(JSON.stringify([input.name, input.description]))
+        .update(JSON.stringify([input.groupId, input.name, input.description]))
         .digest("base64url");
 }
 
@@ -407,8 +526,9 @@ export async function createTeamGroupForActorInTx(
     input: Readonly<{
         teamId: string;
         actorAccountId: string;
-        name: string;
-        description?: string | null;
+        groupId: string;
+        name: PrivateLabelStoredV1;
+        description?: PrivateLabelStoredV1 | null;
         requestKey: string;
         authentication?: TeamOperationAuthenticationContext;
     }>,
@@ -424,15 +544,11 @@ export async function createTeamGroupForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const name = validateTeamGroupNameV1(input.name);
-    if (name.status !== "ok") return denied("invalid_team_input");
-    const description = validateTeamGroupDescriptionV1(input.description);
-    if (description.status !== "ok") return denied("invalid_team_input");
-
     const dedupeKey = groupCreateRequestKey(context.actorAccountId, input.teamId, input.requestKey);
     const digest = groupCreatePayloadDigest({
-        name: name.name,
-        description: description.description,
+        groupId: input.groupId,
+        name: input.name,
+        description: input.description ?? null,
     });
     const now = await readTransactionDatabaseTime(tx);
     const recorded = await fetchRepeatKey(tx, dedupeKey, now);
@@ -444,24 +560,30 @@ export async function createTeamGroupForActorInTx(
         return { ok: true, value: await projectGroupInTx(tx, { context, row: replayed }) };
     }
 
-    const nameKey = teamGroupNameKeyV1(name.name);
-    const proposedId = randomUUID();
-    const created = await tx.teamGroup.upsert({
-        where: { teamId_nameKey: { teamId: input.teamId, nameKey } },
-        create: {
-            id: proposedId,
+    const labels = await prepareTeamGroupLabelsForHumanWriteInTx({
+        tx,
+        authorAccountId: input.actorAccountId,
+        teamId: input.teamId,
+        labels: { name: input.name, ...(input.description === undefined ? {} : { description: input.description }) },
+    });
+    if (labels.kind !== "ready") return denied("invalid_team_input");
+    // The client minted this id before sealing, so it is the exact cipher
+    // binding. An improbable reused id is a visible retry conflict, not a
+    // label-derived uniqueness decision.
+    const existing = await tx.teamGroup.findUnique({
+        where: { id: input.groupId },
+        select: { id: true },
+    });
+    if (existing) return denied("team_conflict");
+    const created = await tx.teamGroup.create({
+        data: {
+            id: input.groupId,
             teamId: input.teamId,
-            name: name.name,
-            nameKey,
-            ...(description.description === null ? {} : { description: description.description }),
+            name: labels.serialized.name!,
+            ...(labels.serialized.description === undefined ? {} : { description: labels.serialized.description }),
         },
-        update: {},
         select: TEAM_GROUP_ROW_SELECT,
     });
-    // The in-Team name key is unique, and an archived Group still holds its
-    // name. The proposed id tells us whether this request inserted the row or
-    // atomically observed somebody else's without relying on a caught P2002.
-    if (created.id !== proposedId) return denied("group_name_taken");
 
     await saveRepeatKey(tx, dedupeKey, `${digest}:${created.id}`, defaultRepeatKeyExpiresAt(now));
     await publishTeamChangedInTx(tx, { teamId: input.teamId });
@@ -508,8 +630,8 @@ export async function updateTeamGroupForActorInTx(
         teamId: string;
         actorAccountId: string;
         groupId: string;
-        name?: string;
-        description?: string | null;
+        name?: PrivateLabelStoredV1;
+        description?: PrivateLabelStoredV1 | null;
         authentication?: TeamOperationAuthenticationContext;
     }>,
 ): Promise<TeamGroupServiceResult<TeamGroupV1>> {
@@ -525,36 +647,25 @@ export async function updateTeamGroupForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
-    const data: { name?: string; nameKey?: string; description?: string | null } = {};
-    if (input.name !== undefined) {
-        const name = validateTeamGroupNameV1(input.name);
-        if (name.status !== "ok") return denied("invalid_team_input");
-        data.name = name.name;
-        // Renaming never changes identity or resource grants; only the display
-        // name and the in-Team uniqueness key move.
-        data.nameKey = teamGroupNameKeyV1(name.name);
-        const collision = await tx.teamGroup.findFirst({
-            where: { teamId: input.teamId, nameKey: data.nameKey, id: { not: row.id } },
-            select: { id: true },
-        });
-        if (collision) return denied("group_name_taken");
-    }
-    if (input.description !== undefined) {
-        const description = validateTeamGroupDescriptionV1(input.description);
-        if (description.status !== "ok") return denied("invalid_team_input");
-        data.description = description.description;
-    }
-
-    // A concurrent same-name rename is allowed to abort the transaction rather
-    // than catching P2002 and attempting to commit an already-aborted PostgreSQL
-    // transaction. The normal collision path above remains a typed refusal.
-    const updated = await tx.teamGroup.update({
-        where: { id: row.id },
-        data,
-        select: TEAM_GROUP_ROW_SELECT,
+    const labels = await prepareTeamGroupLabelsForHumanWriteInTx({
+        tx, authorAccountId: input.actorAccountId, teamId: input.teamId,
+        labels: { ...(input.name === undefined ? {} : { name: input.name }),
+            ...(input.description === undefined ? {} : { description: input.description }) },
     });
+    if (labels.kind !== 'ready') return denied('invalid_team_input');
 
-    await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    const { name, description } = labels.serialized;
+    const changed = (name !== undefined && name !== row.name)
+        || (description !== undefined && description !== row.description);
+    let updated = row;
+    if (changed) {
+        updated = await tx.teamGroup.update({
+            where: { id: row.id },
+            data: labels.serialized,
+            select: TEAM_GROUP_ROW_SELECT,
+        });
+        await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    }
     return { ok: true, value: await projectGroupInTx(tx, { context, row: updated }) };
 }
 
@@ -597,6 +708,9 @@ async function setTeamGroupArchivedInTx(
             data: { archivedAt },
             select: TEAM_GROUP_ROW_SELECT,
         });
+        if (input.operation === 'archive') {
+            await advanceBrokerJobRevisionsForGroupInTx(tx, { teamId: input.teamId, teamGroupId: row.id });
+        }
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
         return { ok: true, value: await projectGroupInTx(tx, { context, row: updated }) };
     });

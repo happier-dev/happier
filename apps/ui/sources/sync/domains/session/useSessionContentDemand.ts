@@ -1,9 +1,9 @@
 import * as React from 'react';
 
-import { isSessionContentUnsettled as isSessionRowContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
+import { isSessionContentUnsettled as isSessionRowContentUnsettled, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { retainVisibleSessionListSurfaces, type SessionListContentDemand } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -12,11 +12,12 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
  * Whether a Session's content is still waiting for a decision: an encrypted row no decryption owner
  * has settled yet (neither readable nor blocked). A row this device has not listed is undecided too.
  */
-function isSessionContentUnsettled(address: SessionAddress): boolean {
+function isSessionContentUnsettled(address: SessionAddress, demand: SessionListContentDemand): boolean {
     const row = readSessionListRowForServerId(
         readRegisteredStorageState()?.sessionListRowsByServerId, address.serverId, address.sessionId,
     );
-    return row === null || isSessionRowContentUnsettled(row);
+    return row === null || isSessionRowContentUnsettled(row)
+        || (demand === 'list-display' && row.metadata === null && readSessionContentAvailability(row) === 'ready');
 }
 
 /**
@@ -35,32 +36,59 @@ export function useSessionContentDemand(
     options: Readonly<{
         tag: string;
         hydrate: 'viewport' | 'unsettled';
+        /** Naming chrome needs the admitted display row, without a full Session carrier. */
+        contentDemand?: SessionListContentDemand;
         /** The surface is not showing its Sessions (inactive pane): nothing is demanded. */
         active?: boolean;
+        /** Defer new reads during a scroll while keeping currently visible rows registered. */
+        pauseHydration?: boolean;
         /** A server-scope reset releases every retained row; re-entry then hydrates again. */
         resetVersion?: number;
         /** Reports completion of this entry's acquisition, including a settled refusal. */
         onSettled?: () => void;
+        /** A visible result row also consumes its selected Turn's final reply. */
+        resultTurnId?: string;
     }>,
-): void {
-    const { tag, hydrate, active = true, resetVersion = 0, onSettled } = options;
+): React.RefObject<Promise<void> | null> {
+    const pending = React.useRef<Promise<void> | null>(null);
+    const { tag, hydrate, active = true, pauseHydration = false, resetVersion = 0, onSettled, resultTurnId } = options;
+    const contentDemand = resultTurnId ? 'session' : options.contentDemand ?? 'session';
     const previous = React.useRef<Readonly<{ keys: ReadonlySet<string>; resetVersion: number }>>({ keys: new Set(), resetVersion });
     // Callers rebuild their arrays freely; the demand follows the Sessions, not the array identity.
-    const identity = addresses.map(sessionAddressKey).join('\u0000');
+    const demandKey = (address: SessionAddress) => JSON.stringify([sessionAddressKey(address), resultTurnId, contentDemand]);
+    const identity = addresses.map(demandKey).join('\u0000');
+    React.useEffect(() => {
+        if (!active || addresses.length === 0) return;
+        return retainVisibleSessionListSurfaces(addresses, contentDemand);
+        // The addresses are fully described by their identity key.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [identity, active, resetVersion, contentDemand]);
     React.useEffect(() => {
         const demanded = active ? addresses : [];
         const earlier = previous.current.resetVersion === resetVersion ? previous.current.keys : new Set<string>();
-        previous.current = { keys: new Set(demanded.map(sessionAddressKey)), resetVersion };
-        if (demanded.length === 0) return;
-        const entered = demanded.filter(address => !earlier.has(sessionAddressKey(address)));
-        const release = retainVisibleSessionListSurfaces(demanded);
-        const toHydrate = hydrate === 'unsettled' ? entered.filter(isSessionContentUnsettled) : entered;
+        const keys = new Set(demanded.map(demandKey));
+        if (pauseHydration) {
+            // Retire keys that left the viewport, but leave pending entries eligible at settle.
+            for (const key of keys) if (!earlier.has(key)) keys.delete(key);
+        }
+        previous.current = { keys, resetVersion };
+        if (pauseHydration || demanded.length === 0) return;
+        const entered = demanded.filter(address => !earlier.has(demandKey(address)));
+        const toHydrate = hydrate === 'unsettled' && !resultTurnId ? entered.filter(address => isSessionContentUnsettled(address, contentDemand)) : entered;
         let current = true;
         const settled = () => { if (current) onSettled?.(); };
-        if (toHydrate.length > 0) fireAndForget(sync.hydrateSessionListRows(toHydrate).finally(settled), { tag });
-        else settled();
-        return () => { current = false; release(); };
+        if (toHydrate.length > 0) {
+            const acquisition = (resultTurnId
+            ? sync.hydrateSessionListRows(toHydrate, { resultTurnId })
+            : contentDemand === 'list-display'
+                ? sync.hydrateSessionListRows(toHydrate, { contentDemand })
+                : sync.hydrateSessionListRows(toHydrate)).finally(settled);
+            pending.current = acquisition;
+            fireAndForget(acquisition, { tag });
+        } else settled();
+        return () => { current = false; };
         // The addresses are fully described by their identity key.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [identity, active, resetVersion, hydrate, tag, onSettled]);
+    }, [identity, active, pauseHydration, resetVersion, hydrate, contentDemand, tag, onSettled]);
+    return pending;
 }

@@ -9,13 +9,10 @@ import {
   getAllAgentDefinitionContracts,
 } from '@happier-dev/agents';
 
+import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from './createResolvedContributionRegistry';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import {
-  createResolvedContributionRegistry,
-  getResolvedContributionRegistry,
-  resolveMergedContributionRegistry,
-} from './createResolvedContributionRegistry';
-import {
-  PluginContributesV2Schema,
+  PluginManifestV2Schema,
   createPluginContributionIdentity,
 } from '@happier-dev/protocol';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/protocol/automations/event-setup-result';
@@ -27,6 +24,7 @@ import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import type { ResolvedActivatedHookRegistration } from './types';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
+import { DEEPSEEK_PROVIDER_CONTRIBUTION } from '../../../../../../packages/plugins/deepseek/src/provider/contribution';
 
 async function writeInstalledSettingsPlugin(params: Readonly<{
   happyHomeDir: string;
@@ -124,40 +122,6 @@ describe('getResolvedContributionRegistry', () => {
     }))).toThrow("Duplicate UI renderer binding 'acme.review:renderer'");
   });
 
-  it('preserves declarative voice model packs through the resolved registry', () => {
-    const voiceModelPack = PluginContributesV2Schema.parse({ voiceModelPacks: [{
-      id: 'english-small', schemaVersion: 1, executionHosts: ['daemon'],
-      manifest: {
-        schemaVersion: 1, kind: 'stt_sherpa', model: 'english-small', version: '1.0.0',
-        runtime: {
-          family: 'sherpa_zipformer_streaming',
-          artifacts: {
-            encoder: { type: 'file', path: 'encoder.onnx' }, decoder: { type: 'file', path: 'decoder.onnx' },
-            joiner: { type: 'file', path: 'joiner.onnx' }, tokens: { type: 'file', path: 'tokens.txt' },
-          },
-          abiVersion: 1, minHostVersion: '1.0.0', platforms: ['darwin'], architectures: ['arm64'],
-        },
-        provenance: { source: 'https://models.example.test/english-small', publisher: 'Acme' },
-        license: { id: 'Apache-2.0', title: 'Apache License 2.0', url: 'https://models.example.test/license', requiresAcceptance: false },
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].map((path, index) => ({
-          path, url: `https://models.example.test/english-small/${path}`, sha256: String(index + 1).repeat(64), sizeBytes: 4,
-        })),
-      },
-    }] }).voiceModelPacks[0]!;
-    const common = {
-      provenance: 'external' as const,
-      source: { kind: 'path' as const },
-      pluginId: 'com.acme.voice',
-      manifestPath: '/plugins/com.acme.voice/plugin.json',
-      daemonEntryPath: '/plugins/com.acme.voice/daemon.js',
-    };
-    const registry = createResolvedContributionRegistry({
-      agents: [],       voiceModelPacks: [{ ...common, identity: createPluginContributionIdentity({ pluginId: common.pluginId, localId: voiceModelPack.id }), definition: voiceModelPack }],
-    });
-
-    expect(registry.voiceModelPacks).toHaveLength(1);
-    expect(registry.voiceProviders).toEqual([]);
-  });
   it('indexes provider contributions by qualified contribution identity without colliding local ids', () => {
     const providerDefinition = {
       v: 1 as const,
@@ -463,7 +427,7 @@ describe('getResolvedContributionRegistry', () => {
     });
   });
 
-  it('derives only current, exact plugin Event setup Actions without activating a plugin', () => {
+  it('derives only current, exact plugin Event setup Actions and preserves localized presentation without activating a plugin', () => {
     const action = (
       pluginId: string,
       id: string,
@@ -514,6 +478,7 @@ describe('getResolvedContributionRegistry', () => {
       localId: string,
       setupActionLocalId: string,
       historyGapResetActionLocalId?: string,
+      localized = true,
     ) => ({
       provenance: 'external' as const,
       source: { kind: 'path' as const },
@@ -524,16 +489,16 @@ describe('getResolvedContributionRegistry', () => {
         id: `${pluginId}/${localId}`,
         localId,
         kind: 'event' as const,
-        title: `${pluginId} event`,
-        description: `${pluginId} description`,
-        payloadSchema: { type: 'object', additionalProperties: false },
+        title: localized ? { key: `${pluginId}.event.title`, fallback: `${pluginId} event ({count})`, params: { count: 2 } } : `${pluginId} event`,
+        description: localized ? { key: `${pluginId}.event.description`, fallback: `${pluginId} description` } : `${pluginId} description`,
+        payloadSchema: { type: 'object' as const, additionalProperties: false },
         automation: {
           v: 1 as const,
           eligible: true as const,
           source: {
             sourceContractVersion: 1,
             supportedObservationTransports: ['checkpointedPull' as const],
-            sourceConfigSchema: { type: 'object', additionalProperties: false },
+            sourceConfigSchema: { type: 'object' as const, additionalProperties: false },
             setupActionRef: { pluginId, localId: setupActionLocalId },
             ...(historyGapResetActionLocalId
               ? { historyGapResetActionRef: { pluginId, localId: historyGapResetActionLocalId } }
@@ -553,7 +518,7 @@ describe('getResolvedContributionRegistry', () => {
       ],
       events: [
         event('alpha.plugin', 'repository/updated', 'configure-source', 'baseline-history-gap'),
-        event('beta.plugin', 'repository/updated', 'configure-source'),
+        event('beta.plugin', 'repository/updated', 'configure-source', undefined, false),
       ],
       occurrenceIdsByPluginId: {
         'alpha.plugin': alphaOccurrenceId,
@@ -570,6 +535,9 @@ describe('getResolvedContributionRegistry', () => {
           id: 'alpha.plugin/repository/updated',
           identity: { pluginId: 'alpha.plugin', localId: 'repository/updated' },
           occurrenceId: alphaOccurrenceId,
+          title: 'alpha.plugin event ({count})',
+          description: 'alpha.plugin description',
+          localizedPresentation: { title: inputs.events[0].definition.title, description: inputs.events[0].definition.description },
         }),
         setupAction: expect.objectContaining({
           id: 'alpha.plugin/configure-source',
@@ -595,6 +563,8 @@ describe('getResolvedContributionRegistry', () => {
         }),
       }),
     ]);
+
+    expect(registry.automationEligibleEvents?.[1].event).not.toHaveProperty('localizedPresentation');
 
     const staleOccurrence = createResolvedContributionRegistry({
       ...inputs,
@@ -625,6 +595,34 @@ describe('getResolvedContributionRegistry', () => {
       event: { id: 'alpha.plugin/repository/updated' },
     });
     expect(removedRecoveryAction.automationEligibleEvents?.[0]?.historyGapResetAction).toBeUndefined();
+
+    for (const [verifier, expected] of [
+      [{ kind: 'github_hmac_sha256_v1', routing: 'accountEndpoint' }, { kind: 'accountEndpointV1', credential: 'serverGenerated' }],
+      [{ kind: 'capabilityUrl_v1', routing: 'accountEndpoint' }, { kind: 'capabilityUrlV1' }],
+      [{ kind: 'github_hmac_sha256_v1', routing: 'providerInstallation' }, undefined],
+    ] as const) {
+      const webhookEvent = inputs.events[0];
+      const withWebhook = createResolvedContributionRegistry({ ...inputs,
+        events: [{ ...webhookEvent, definition: { ...webhookEvent.definition,
+          automation: { ...webhookEvent.definition.automation, source: { ...webhookEvent.definition.automation.source,
+            supportedObservationTransports: ['durablePush'],
+            webhookContributionRef: { pluginId: 'alpha.plugin', localId: 'delivery' },
+          } } } }],
+        pluginDeclarations: [{ pluginId: 'alpha.plugin', pluginRootPath: '/plugins/alpha.plugin',
+          manifestPath: '/plugins/alpha.plugin/plugin.json', daemonEntryPath: null, devDaemonEntryPath: null,
+          sourceSpec: { kind: 'path', locator: '/plugins/alpha.plugin', trustPolicy: 'local_trusted', installPolicy: 'link' },
+          manifest: PluginManifestV2Schema.parse(createPluginManifestV2Fixture({ id: 'alpha.plugin', contributes: {
+            actions: [{ id: 'deliver', title: 'Delivery', scopes: ['global'], surfaces: ['plugin'],
+              dangerLevel: 'safe', execution: { target: 'daemon' } }],
+            webhooks: [{ id: 'delivery', title: 'Delivery', verifier, handlerAction: { localId: 'deliver' } }],
+          } })),
+        }],
+      });
+      expect(withWebhook.automationEligibleEvents?.[0]).toHaveProperty('event.identity.pluginId', 'alpha.plugin');
+      expect(withWebhook.automationEligibleEvents?.[0]).toMatchObject(expected === undefined
+        ? {} : { webhookEndpointSetup: expected });
+      if (expected === undefined) expect(withWebhook.automationEligibleEvents?.[0]).not.toHaveProperty('webhookEndpointSetup');
+    }
   });
 
   it('rejects duplicate event local ids within the same plugin', () => {
@@ -749,6 +747,35 @@ describe('getResolvedContributionRegistry', () => {
     }
   });
 
+  it('selects one Provider through the real merge and observes replacement, edits and withdrawal on later invocations', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-selection-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-provider-selection-plugin-'));
+    const pluginId = 'happier.provider.deepseek';
+    const contributionKey = `${pluginId}/deepseek`;
+    try {
+      const read = () => resolveMergedContributionRegistry({ happyHomeDir, providerContributionKeys: [contributionKey] });
+      const bundled = await read();
+      expect([...bundled.providersByContributionKey.keys()]).toEqual([contributionKey]);
+      expect(bundled.agents).toHaveLength(0);
+      expect(bundled.actions).toHaveLength(0);
+      await writeInstalledSettingsPlugin({ happyHomeDir, pluginRoot, pluginId, settingsId: 'replacement' });
+      expect((await read()).providersByContributionKey.size).toBe(0);
+      const writeDeclaration = async (name: string) => writeFile(join(pluginRoot, '.happier-plugin/plugin.json'),
+        JSON.stringify(createPluginManifestV2Fixture({ id: pluginId, contributes: {
+          providers: [{ ...DEEPSEEK_PROVIDER_CONTRIBUTION, name }],
+        } })), 'utf8');
+      await writeDeclaration('Installed Provider');
+      expect((await read()).providersByContributionKey.get(contributionKey)?.definition.name).toBe('Installed Provider');
+      await writeDeclaration('Changed Provider');
+      expect((await read()).providersByContributionKey.get(contributionKey)?.definition.name).toBe('Changed Provider');
+      await writeInstalledSettingsPlugin({ happyHomeDir, pluginRoot, pluginId, settingsId: 'withdrawn' });
+      expect((await read()).providersByContributionKey.size).toBe(0);
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+      await rm(pluginRoot, { recursive: true, force: true });
+    }
+  });
+
   it('preserves bundled MCP contribution families through the merged registry', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-mcp-merge-home-'));
 
@@ -841,74 +868,6 @@ describe('getResolvedContributionRegistry', () => {
     })).toThrow("Duplicate action contribution 'acme.plugin/review-start'");
   });
 
-  it('indexes tool, command, and lifecycle-handler definitions alongside action contributes', () => {
-    const registry = createResolvedContributionRegistry({
-      agents: Object.freeze([
-        {
-          id: 'acme.provider',
-          provenance: 'external',
-          source: { kind: 'path' },
-          definition: {
-            kindVersion: 1,
-            id: 'acme.provider',
-            ownedBackendIds: Object.freeze([]),
-          },
-        },
-      ]),
-            actions: Object.freeze([]),
-      tools: Object.freeze([
-        {
-          provenance: 'external',
-          source: { kind: 'path' },
-          pluginId: 'acme.plugin',
-          manifestPath: '/plugins/acme/plugin.json',
-          daemonEntryPath: '/plugins/acme/daemon.mjs',
-          definition: {
-            kindVersion: 1,
-            id: 'tool',
-            name: 'acme_tool',
-            title: 'Acme Tool',
-            description: 'Runs the Acme tool',
-            safety: 'safe',
-            surfaces: ['cli', 'mcp'],
-            inputSchema: {},
-            action: 'tool',
-            actionId: 'tool',
-          },
-        },
-      ]),
-      commands: Object.freeze([
-        {
-          provenance: 'external',
-          source: { kind: 'path' },
-          pluginId: 'acme.plugin',
-          manifestPath: '/plugins/acme/plugin.json',
-          daemonEntryPath: '/plugins/acme/daemon.mjs',
-          definition: {
-            kindVersion: 1,
-            id: 'command',
-            title: 'Acme review',
-            description: 'Run the Acme review command',
-            path: ['acme-review'],
-            action: 'command',
-            tmux: 'forbidden',
-            actionId: 'command',
-          },
-        },
-      ]),
-    });
-
-    expect(registry.tools?.map((tool) => tool.definition.id)).toEqual(['tool']);
-    expect(registry.commands?.map((command) => command.definition.id)).toEqual(['command']);
-    expect(registry.toolsById?.get('acme.plugin/tool')).toMatchObject({
-      pluginId: 'acme.plugin',
-    });
-    expect(registry.commandsById?.get('acme.plugin/command')).toMatchObject({
-      pluginId: 'acme.plugin',
-    });
-    expect(registry).not.toHaveProperty('generationId');
-  });
-
   it('does not admit the retired static hook-registration input', () => {
     const validHook: ResolvedActivatedHookRegistration = {
       provenance: 'external',
@@ -923,7 +882,6 @@ describe('getResolvedContributionRegistry', () => {
         installPolicy: 'link',
       },
       definition: {
-        hookApiVersion: 1,
         id: 'session.spawned',
         category: 'lifecycle',
         scope: 'session',

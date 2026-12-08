@@ -13,6 +13,8 @@ import {
 } from '@/packagedRuntime/resolvePackagedRuntimeEntrypoint';
 import { resolvePortablePluginRelativePath } from '@/plugins/manifest/portableRelativePath';
 import type { ValidatedAgentSessionRunnerFactoryFactV1 } from '@/plugins/runtime/activationSources';
+import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { isCanonicalAbsolutePathInsideRoot as isPathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { writePluginDaemonOutputManifest } from './daemonOutputManifest';
 import { realpathNearestExistingAncestor } from '@/utils/path/physicalAncestorPath';
@@ -419,6 +421,7 @@ export class PluginAuthorBundlerUnavailableError extends Error {
 
 function resolvePluginAuthorBundlerNativeBinary(params: Readonly<{
   packageRoot: string;
+  isSourceRuntime: boolean;
   packageJson: Readonly<{
     version?: unknown;
     optionalDependencies?: unknown;
@@ -448,9 +451,12 @@ function resolvePluginAuthorBundlerNativeBinary(params: Readonly<{
     ]) {
       try {
         const nativePackageRoot = realpathSync(nativePackageCandidate);
-        const isNestedDependency = isPathInsideRoot(params.packageRoot, nativePackageRoot);
-        const isSiblingDependency = isPathInsideRoot(dependencyRoot, nativePackageRoot);
-        if (!isNestedDependency && !isSiblingDependency) continue;
+        // Captured source installations put each package in a separate store
+        // directory. Their declared nested and sibling edges are links between
+        // those directories, while packaged installs keep physical custody here.
+        if (!params.isSourceRuntime && !isPathInsideRoot(dependencyRoot, nativePackageRoot)) {
+          continue;
+        }
         const nativePackageJsonPath = realpathSync(join(nativePackageRoot, 'package.json'));
         if (!isPathInsideRoot(nativePackageRoot, nativePackageJsonPath)) {
           continue;
@@ -597,6 +603,7 @@ function resolvePluginAuthorBundlerRuntime(params: Readonly<{
             mainPath,
             nativeBinaryPath: resolvePluginAuthorBundlerNativeBinary({
               packageRoot,
+              isSourceRuntime,
               packageJson,
             }),
           };
@@ -727,6 +734,8 @@ export async function stagePluginDaemonRuntime(
     sourceEntryPath: string;
     stagedRootPath: string;
     daemonEntrypoint: string;
+    /** Already projected by the pack owner from reviewed publication fields. */
+    effectiveManifest?: CanonicalPluginManifest;
     sessionRunnerFactories?: readonly ValidatedAgentSessionRunnerFactoryFactV1[];
     /**
      * First-party packaged runtimes resolve workspace imports from the host's
@@ -741,7 +750,10 @@ export async function stagePluginDaemonRuntime(
      */
     firstPartyPackagedWorkspaceExternals?: readonly string[];
   }>,
-  deps: Readonly<{ build?: typeof EsbuildBuild }> = {},
+  deps: Readonly<{
+    build?: typeof EsbuildBuild;
+    inspectEmittedOutputs?: (outputs: EsbuildMetafile['outputs']) => void;
+  }> = {},
 ): Promise<StagedPluginDaemonRuntime> {
   const sourceRoot = await realpath(resolve(params.sourceRootPath));
   const sourceRealPath = await realpath(resolve(params.sourceEntryPath));
@@ -890,8 +902,28 @@ export async function stagePluginDaemonRuntime(
   const logicalSourcePath = canonicalWorkspaceImportResolver
     ? join(logicalSourceRoot, relative(sourceRoot, sourceRealPath))
     : sourceRealPath;
+  const publicationEntry = 'happier-publication-entry';
+  const effectiveManifest = params.effectiveManifest;
+  const publicationEntryPlugin: EsbuildPlugin = {
+    name: 'happier-plugin-publication-entry',
+    setup(pluginBuild) {
+      pluginBuild.onResolve({ filter: /^happier-publication-entry$/ }, () => ({
+        path: publicationEntry,
+        namespace: publicationEntry,
+      }));
+      if (!effectiveManifest) return;
+      pluginBuild.onLoad({ filter: /.*/, namespace: publicationEntry }, () => ({
+        contents: [
+          `export * from ${JSON.stringify(logicalSourcePath)};`,
+          `export const manifest = JSON.parse(${JSON.stringify(serializeCanonicalPluginManifest(effectiveManifest))});`,
+        ].join('\n'),
+        loader: 'js',
+        resolveDir: sourceRoot,
+      }));
+    },
+  };
   const entryPoints = Object.fromEntries([
-    [daemonRelativePath.slice(0, -daemonExtension.length), logicalSourcePath],
+    [daemonRelativePath.slice(0, -daemonExtension.length), params.effectiveManifest ? publicationEntry : logicalSourcePath],
     ...[...sessionRunnerEntries].map(([packedPath, sourcePath]) => [
       packedPath.slice(0, -extname(packedPath).length),
       canonicalWorkspaceImportResolver
@@ -923,12 +955,16 @@ export async function stagePluginDaemonRuntime(
       outdir: stagedRoot,
       absWorkingDir: buildWorkingDirectory,
       bundle: true,
-      preserveSymlinks: true,
+      // First-party aliases own logical workspace identities. Ordinary author
+      // packages follow their installed closure: pnpm places dependencies beside
+      // each physical package, outside its public node_modules symlink.
+      preserveSymlinks: canonicalWorkspaceImportResolver !== undefined,
       format: 'esm',
       banner: { js: BUNDLED_PLUGIN_DAEMON_ESM_REQUIRE_BANNER },
       inject: [BUNDLED_PLUGIN_DAEMON_REQUIRE_INJECTION],
       plugins: [
         inputNamespacesPlugin,
+        ...(params.effectiveManifest ? [publicationEntryPlugin] : []),
         createZodMiniEnglishLocaleCompilerPlugin(),
         bundledPluginDaemonRequirePlugin,
         ...(canonicalWorkspaceImportResolver ? [canonicalWorkspaceImportResolver.plugin] : []),
@@ -958,6 +994,7 @@ export async function stagePluginDaemonRuntime(
       throw new Error('Plugin daemon runtime build did not return its requested metafile');
     }
     const metafile = buildResult.metafile;
+    deps.inspectEmittedOutputs?.(metafile.outputs);
     await validateContainedPackSourceImports({
       sourceRoot,
       resolutionRoot: buildWorkingDirectory,

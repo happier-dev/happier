@@ -13,11 +13,22 @@
  */
 
 import * as React from 'react';
-import { Platform, Pressable, View, type ViewProps } from 'react-native';
+import { Typography } from '@/constants/Typography';
+import {
+  HappierListRowFollowedContext,
+  HappierListRowPrecedesSelectedContext,
+  resolveThemeSurfaceAddress,
+  useHappierThemeSurfaceOverridesEnabled,
+} from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import { resolveSelectionListPaint } from './selectionListPaint';
+import { SelectionListThemeSurfaceContext } from './SelectionListThemeSurfaceContext';
+import { Platform, View, type GestureResponderEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { Item } from '@/components/ui/lists/Item';
+import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -25,10 +36,8 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SlideTransitionSwitch } from '@/components/ui/motion/SlideTransitionSwitch';
 
 import { activateSelectionListRow } from './SelectionListRowActivation';
-import {
-  SelectionListOptionPresentationContext,
-  SelectionListSelectedMarkContext,
-} from './SelectionListOptionPresentationContext';
+import { SelectionListActivationCommandContext } from './SelectionListCommandHost';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListMenuTitleOneLineContext, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedFillContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import { SelectionListOptionTabBehaviorContext } from './SelectionListOptionTabBehaviorContext';
 import {
   SELECTION_LIST_CARD_ACCESSORY_BOX_PX,
@@ -37,7 +46,7 @@ import {
   SELECTION_LIST_CARD_INSET_PX,
 } from './_constants';
 import {
-  chunkIntoColumnRows,
+  chunkIntoColumnBlocks,
   resolveSelectionListCardRowGapPx,
   SelectionListColumnRow,
 } from './SelectionListColumnRow';
@@ -45,6 +54,7 @@ import {
   resolveSelectionListSectionColumnCount,
   resolveSelectionListSectionColumnSpan,
 } from './selectionListGridGeometry';
+import { isSelectionListSingleColumnSection } from './selectionListSectionDisclosure';
 import {
   buildSelectionListGridCellWrapperA11yProps,
   buildSelectionListOptionA11yProps,
@@ -59,11 +69,21 @@ import { resolveSelectionListOptionDomId } from './resolveSelectionListOptionDom
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
 import { SelectionListInputAttentionContext } from './SelectionListInputAttentionContext';
 import { SelectionListPointerFocusContext } from './SelectionListPointerFocusContext';
+import {
+  SelectionListExplicitRowFocusContext,
+  SelectionListLabelHighlightQueryContext,
+  SelectionListOptionStateContext,
+  isSelectionListRowReached,
+} from './SelectionListOptionStateContext';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { SelectionListScrollIntoViewContext } from './SelectionListScrollIntoViewContext';
 import { selectionListTestId } from './_shared';
-import type { SectionRenderPlan } from './SelectionListRenderPlan';
+import { sectionReservesLeadingSlot, type SectionRenderPlan } from './SelectionListRenderPlan';
 import type { SelectionListOption, SelectionListStep } from './_types';
-import { SelectionListOptionStateContext } from './SelectionListOptionStateContext';
+
+const leadingSlotStyles = StyleSheet.create(() => ({
+  slot: { width: ICON_SIZE.sm, height: ICON_SIZE.sm },
+}));
 
 const selectedMarkStyles = StyleSheet.create(() => ({
   mark: {
@@ -73,9 +93,37 @@ const selectedMarkStyles = StyleSheet.create(() => ({
   accessoryWithMark: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: SELECTION_LIST_SELECTED_MARK_GAP_PX,
+  },
+  markReserve: {
+    width: ICON_SIZE.sm,
+  },
+  // The slot keeps the check's width; a wider mark (a star's touch box) centres on it and overhangs its gaps.
+  rosterSlot: {
+    width: ICON_SIZE.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'visible',
   },
 }));
+
+/**
+ * A roster row's check slot. The chosen row keeps its check there in every state: under the keyboard's cursor or the
+ * pointer it is still the chosen one. Any other row shows its own mark there once the person reaches it. The chosen
+ * row's mark stands beside its check where it can be pressed: under the pointer, or on the row a finger's list opens on.
+ */
+function SelectionListRosterSlot(props: Readonly<{ mark: React.ReactNode; check: React.ReactNode }>) {
+  const hoverPointer = useHoverCapablePrimaryPointer();
+  const state = React.useContext(SelectionListOptionStateContext);
+  const reached = isSelectionListRowReached(state, React.useContext(SelectionListExplicitRowFocusContext), hoverPointer);
+  if (props.check == null) {
+    return <View style={selectedMarkStyles.rosterSlot}>{reached ? props.mark : null}</View>;
+  }
+  if (hoverPointer ? state?.hovered === true : reached) {
+    return <View style={selectedMarkStyles.accessoryWithMark}>{props.mark}{props.check}</View>;
+  }
+  return <View style={selectedMarkStyles.rosterSlot}>{props.check}</View>;
+}
 
 /**
  * Card geometry (`optionPresentation: 'card'`). Only the theme-INDEPENDENT
@@ -119,17 +167,20 @@ const cardStyles = StyleSheet.create((theme) => ({
     paddingHorizontal: SELECTION_LIST_CARD_CONTENT_INSET_PX,
     paddingVertical: SELECTION_LIST_CARD_CONTENT_INSET_PX,
   },
+  selectedRowFill: {
+    backgroundColor: 'transparent',
+  },
+  selectedTitle: {
+    ...Typography.default('semiBold'),
+  },
 }));
 
 /**
- * Menu geometry (`optionPresentation: 'menu'`, the ⌘K palette and command menus): each option is a
- * rounded row inset from the surface edge, so the highlight reads as the row the keyboard is on
- * rather than a full-bleed band (the shared menu row metrics, as `SelectableRow presentation="menu"`).
+ * Menu geometry (`optionPresentation: 'menu'`, the ⌘K palette and command menus): each option runs edge
+ * to edge (owner 2026-11-08), the shared menu row metrics, as `SelectableRow presentation="menu"`.
  */
 const menuStyles = StyleSheet.create(() => ({
   container: {
-    marginHorizontal: MENU_ROW_METRICS.insetPx,
-    borderRadius: MENU_ROW_METRICS.radiusPx,
     overflow: 'hidden',
   },
   // `optionPresentation: 'section'`: rows on a grouped section's content inset, like `ItemGroup` rows.
@@ -168,7 +219,7 @@ export type RenderPlanRowsProps = Readonly<{
   rowOffset?: SelectionListGridRowPlacement;
 }>;
 
-export function PlanOptionRow(
+export const PlanOptionRow = React.memo(function PlanOptionRow(
   props: Readonly<{
     option: SelectionListOption;
     rootTestID: string | undefined;
@@ -197,21 +248,39 @@ export function PlanOptionRow(
      */
     measureMode?: boolean;
     /**
-     * Placement inside a MULTI-COLUMN grid row. When present this wrapper is
-     * the row's cell rather than the row itself (`SelectionListColumnRow` owns
+     * Placement inside a MULTI-COLUMN block. When present this wrapper is
+     * the card's cell rather than the row itself (`SelectionListColumnRow` owns
      * the row). Absent for every single-column list, which keeps the exact
      * markup it has always emitted.
      */
     cellPlacement?: SelectionListGridCellPlacement | null;
-    /** Multi-column grid row layout style; applied to the gridcell itself so rows own cells directly. */
-    columnCellStyle?: ViewProps['style'];
+    /** Its section holds the leading mark column (`sectionReservesLeadingSlot`): a row without a mark keeps it empty. */
+    reservesLeadingSlot?: boolean;
+    /**
+     * The row's place in its section, for the one list-row rule (DESIGN.md 2026-11-15, owner 2026-11-17 23:52Z):
+     * whether another option of its section follows, and that option's highlight and selection (its fill). Absent
+     * where the renderer states no order (grid cells, cards), which draws no rule.
+     */
+    followed?: boolean;
+    nextFocused?: boolean;
+    nextSelected?: boolean;
   }>,
 ): React.ReactElement {
   // Current by the list's selection, or because the option's owner says so (one choice per group).
   const isSelected = props.isSelected || props.option.selected === true;
+  // A multiple-choice list marks its choices with the check alone; the fill stays its one highlight.
+  const selectionTakesFill = React.useContext(SelectionListSelectedFillContext);
+  const fillsSelected = isSelected && selectionTakesFill;
   const { theme } = useUnistyles();
   const paintColor = useHappierMaterialColorResolver();
   const optionLabel = props.option.renderLabel?.() ?? props.option.label;
+  const themeSurface = React.useContext(SelectionListThemeSurfaceContext);
+  const themeSurfaceEnabled = useHappierThemeSurfaceOverridesEnabled();
+  const surfaceFacts = { selected: isSelected, disabled: props.option.disabled === true };
+  const rowSurface = themeSurface ? resolveThemeSurfaceAddress(themeSurface.row, surfaceFacts) : undefined;
+  const labelSurface = themeSurface?.label ? resolveThemeSurfaceAddress(themeSurface.label, surfaceFacts) : undefined;
+  const rowSurfaceDataSet = rowSurface ? { ...rowSurface, state: rowSurface.state ?? 'default' } : undefined;
+  const labelSurfaceDataSet = labelSurface ? { ...labelSurface, state: labelSurface.state ?? 'default' } : undefined;
   const labelContent = renderSelectionListAccessory(props.option.labelContent);
   const optionAccessibilityLabel =
     props.measureMode === true
@@ -227,10 +296,16 @@ export function PlanOptionRow(
   const titleAccessory = renderSelectionListAccessory(
     props.option.titleAccessory,
   );
-  const icon = renderSelectionListAccessory(props.option.icon);
+  const icon = renderSelectionListAccessory(props.option.icon)
+    ?? (props.reservesLeadingSlot === true ? <View style={leadingSlotStyles.slot} /> : undefined);
+  const visualState = { selected: isSelected };
   const rightAccessory = renderSelectionListAccessory(
     props.option.rightAccessory,
+    visualState,
   );
+  const rightAccessoryOutsidePressable = typeof props.option.rightAccessoryOutsidePressable === 'function'
+    ? props.option.rightAccessoryOutsidePressable(visualState)
+    : props.option.rightAccessoryOutsidePressable === true;
   // What the row's accessories may react to: the pointer over the row, or the keyboard's focus on it.
   const [hovered, setHovered] = React.useState(false);
   const optionState = React.useMemo(
@@ -238,15 +313,22 @@ export function PlanOptionRow(
     [hovered, props.isFocused],
   );
   // Controls follow selection; informational previews may follow the active
-  // row. Resolve either lazily so inactive rows never construct the body.
-  const isExpanded = props.option.expandedContentVisibility === 'focused'
-    ? props.isFocused : isSelected;
+  // row. Recovery controls can remain visible before the option becomes selectable.
+  const isExpanded = props.option.expandedContentVisibility === 'always'
+    || (props.option.expandedContentVisibility === 'focused' ? props.isFocused : isSelected);
+  // A disclosure row ends in Item's turning caret and reports whether it is open.
+  const disclosureExpanded = props.option.disclosure === true ? isExpanded : undefined;
   const expandedVisual = isExpanded
     ? renderSelectionListAccessory(props.option.expandedContent)
     : undefined;
   const displayedSubtitle = expandedVisual != null && props.option.hideSubtitleWhenExpanded === true
     ? undefined : subtitleContent ?? props.option.subtitle;
-  const expandedContent = expandedVisual == null ? undefined : props.option.expandedContentInset === 'row' ? (
+  // A row drawn by Item takes its disclosure as its own bottom content, on the title edge (one inset owner).
+  const expandedUnderTitle = expandedVisual != null && props.option.expandedContentInset === 'text'
+    && props.option.content === undefined;
+  const itemBottomProps = expandedUnderTitle
+    ? { bottomElement: expandedVisual, bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {};
+  const expandedContent = expandedVisual == null || expandedUnderTitle ? undefined : props.option.expandedContentInset === 'text' ? (
     <View style={{
       paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
       paddingBottom: PAGE_LIST_METRICS.groupHeadingGapPx,
@@ -273,14 +355,20 @@ export function PlanOptionRow(
     'option-wrapper',
     props.option.id,
   );
-  const handlePress = React.useCallback(() => {
+  const activateCommand = React.useContext(SelectionListActivationCommandContext);
+  const handlePress = React.useCallback((event?: GestureResponderEvent) => {
+    if (activateCommand) {
+      activateCommand(props.option.id);
+      return;
+    }
     activateSelectionListRow({
       option: props.option,
+      event,
       onSelect: props.onSelect,
       onPushStep: props.onPushStep,
       onRequiresInput: requestInputAttention ?? undefined,
     });
-  }, [props.option, props.onSelect, props.onPushStep, requestInputAttention]);
+  }, [activateCommand, props.option, props.onSelect, props.onPushStep, requestInputAttention]);
   // The popup-wide ARIA pattern (see SelectionListA11yPatternContext). It is
   // a declared capability of the whole list, so it is settled before the
   // first frame and cannot move while the popup is open.
@@ -317,7 +405,8 @@ export function PlanOptionRow(
   // The cell also contains independent accessory controls. Only the main option is disabled;
   // aria-disabled on their ancestor would override an enabled accessory's own state.
   const cellDisabled = props.option.disabled === true
-    && !(props.option.rightAccessoryOutsidePressable === true && rightAccessory !== undefined);
+    && expandedVisual == null
+    && !(rightAccessoryOutsidePressable && rightAccessory !== undefined);
   const wrapperCellAria = buildSelectionListGridCellWrapperA11yProps({
     pattern: a11yPattern,
     placement: cellPlacement,
@@ -351,6 +440,11 @@ export function PlanOptionRow(
     SelectionListOptionPresentationContext,
   );
   const isCard = optionPresentation === 'card';
+  const menuTitleOneLine = React.useContext(SelectionListMenuTitleOneLineContext);
+  const explicitRowFocus = React.useContext(SelectionListExplicitRowFocusContext);
+  // The keyboard cursor paints only once the keyboard (or a moving pointer) has put it on a row: the row the list
+  // merely starts on would read as a second selection, grey under a resting pointer (U8 R2 E5).
+  const paintsFocus = props.isFocused && explicitRowFocus;
   // The pointer moves the list's one highlight to this row (a card has no focus fill to duplicate).
   const handlePointerHighlight = () => {
     if (!isCard) focusOptionFromPointer?.(props.option.id);
@@ -365,11 +459,13 @@ export function PlanOptionRow(
   // slab on a floating glass material), and a selected one paints the selected
   // surface over both the row and its expanded controls. Resolved per render so
   // the card follows a live theme swap; the geometry above is theme-independent.
+  // The selected card is one tile around the model and its options (lab round 4 B, owner 2026-11-19); its title is
+  // bold beside its check. Idle cards paint the row base.
   const cardFillStyle = isCard
     ? {
         backgroundColor: isSelected
-          ? paintColor(theme.colors.surface.selected)
-          : 'transparent',
+          ? resolveSelectionListPaint(theme, 'row', 'selected', paintColor(theme.colors.surface.selected)).background.color
+          : resolveSelectionListPaint(theme, 'row').background.color,
       }
     : null;
   // At one column there is no `SelectionListColumnRow`, so this envelope IS
@@ -392,7 +488,6 @@ export function PlanOptionRow(
   const isMenu = optionPresentation === 'menu';
   const isSection = optionPresentation === 'section';
   const wrapperStyle = [
-    props.columnCellStyle,
     isMenu ? menuStyles.container : null,
     isSection ? menuStyles.section : null,
     ...(isCard
@@ -404,7 +499,7 @@ export function PlanOptionRow(
       : []),
   ];
   const cardWrapperProps =
-    props.columnCellStyle !== undefined || isCard || isMenu || isSection
+    isCard || isMenu || isSection
       ? { style: wrapperStyle }
       : {};
   // In card mode the trailing accessory leaves the row's flow entirely and
@@ -458,9 +553,28 @@ export function PlanOptionRow(
       )}
     </View>
   ) : null;
-  const rowRightAccessory =
+  // In a roster every row keeps the check's slot, so a row's trailing columns stand where the chosen row's do. A row's
+  // own mark (a favourite star) takes that slot once the row is reached, never width of its own.
+  const roster = React.useContext(SelectionListRosterContext);
+  const rosterMark = roster && rowMark === 'check' && rightAccessory !== undefined && !isCard
+    ? renderSelectionListAccessory(props.option.rosterMark) : undefined;
+  // A row's trailing facts and its selected check are never cut; the label gives way instead, until they would take
+  // more than their share of the row (a phone): then they move beneath the label (the shared row rule). A roster's
+  // columns stand under its header's captions, so they and the check keep the name's line at any width.
+  const accessoryLayout = !isCard && rightAccessory !== undefined && !roster ? 'adaptive' : undefined;
+  const rowRightAccessory = rosterMark != null ? (
+      <View style={selectedMarkStyles.accessoryWithMark}>
+        {rightAccessory}
+        <SelectionListRosterSlot mark={rosterMark} check={selectedMark} />
+      </View>
+    ) :
     selectedMark === null ? (
-      rightAccessory
+      roster && rowMark === 'check' && rightAccessory !== undefined ? (
+        <View style={selectedMarkStyles.accessoryWithMark}>
+          {rightAccessory}
+          <View style={selectedMarkStyles.markReserve} />
+        </View>
+      ) : rightAccessory
     ) : rightAccessory === undefined ? (
       selectedMark
     ) : (
@@ -479,11 +593,18 @@ export function PlanOptionRow(
   // Spread rather than passed as `style={isCard ? … : undefined}` so a flush
   // row carries NO style prop at all and `Item` resolves the user's density
   // setting exactly as it does for every other list in the app.
-  // A card's description may take two lines (a model card: name, then one or two lines of what it
-  // is for), as in the engine picker's grid; flush rows keep `Item`'s one-line default.
-  const cardItemInsetProps = isCard
-    ? { style: cardStyles.itemInset, subtitleLines: 2 }
-    : {};
+  // Compact card descriptions default to two lines. A consumer that must show a
+  // complete disclosure uses Item's existing 0/full-text allowance in both the
+  // visible row and its height-measurement mirror.
+  // A card's name wraps once rather than cutting: a narrow grid column otherwise left look-alike
+  // names ("Nemotron 3.5 Lightning 3…") that no longer said which model they were.
+  const itemInsetAndTextProps = isCard
+    ? { style: cardStyles.itemInset, titleLines: 2, subtitleLines: props.option.subtitleLines ?? 2 }
+    : {
+      ...(props.option.subtitleLines === undefined ? {} : { subtitleLines: props.option.subtitleLines }),
+      ...(menuTitleOneLine && (props.option.subtitle || props.option.subtitleContent) ? { titleLines: 1 } : {}),
+      ...(props.option.labelLines === undefined ? {} : { titleLines: props.option.labelLines }),
+    };
   // The overlay carries no role of its own: it is part of the option, and the
   // option's cell (this wrapper at two columns, the node inside it at one)
   // already owns it. Giving it a cell of its own was how the single-column
@@ -519,7 +640,14 @@ export function PlanOptionRow(
     id: _cellOwnedId,
     ...optionAriaWithoutCellIdentity
   } = optionAria;
-  const webOptionAria = isGridCell ? optionAriaWithoutCellIdentity : optionAria;
+  const webOptionAriaWithNumbers: Record<string, unknown> = isGridCell ? optionAriaWithoutCellIdentity : optionAria;
+  // A row given no set size or position takes the ones its list publishes (`listOptionSetPosition`),
+  // read by its pressable alone, so results arriving above it or a changed count do not redraw this row.
+  const listPublishesSetSize = props.setSize === undefined && optionAria.role === 'option';
+  const listPublishesPosition = props.positionInSet === undefined && optionAria.role === 'option';
+  const webOptionAria = { ...webOptionAriaWithNumbers };
+  if (listPublishesSetSize) delete webOptionAria['aria-setsize'];
+  if (listPublishesPosition) delete webOptionAria['aria-posinset'];
   const customContentAccessibilityProps =
     Platform.OS === 'web'
       ? (webOptionAria as unknown as Record<string, never>)
@@ -527,6 +655,10 @@ export function PlanOptionRow(
           accessibilityLabel: optionAria.accessibilityLabel,
           accessibilityState: optionAria.accessibilityState,
         };
+  const stepLabelHighlightQuery = React.useContext(SelectionListLabelHighlightQueryContext);
+  const titleHighlightQuery = props.option.labelHighlightQuery !== undefined
+    ? (props.option.labelHighlightQuery || undefined)
+    : stepLabelHighlightQuery;
   if (props.measureMode === true) {
     // Identity-free mirror. Skip the role="option" ARIA spread and option
     // testID / wrapper testID. The Item — and the selected row's expanded
@@ -541,37 +673,47 @@ export function PlanOptionRow(
       <View {...cardWrapperProps}>
         <Item
           rowRole={rowRole}
+          dataSet={rowSurfaceDataSet}
+          titleDataSet={labelSurfaceDataSet}
+          titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
+          pressableStyle={[isCard && isSelected ? cardStyles.selectedRowFill : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)]}
           title={labelContent ?? optionLabel}
           titleAccessory={titleAccessory}
           titleQualifier={props.option.titleQualifier}
           contentAlign={props.option.contentAlign}
-          titleHighlightQuery={props.option.labelHighlightQuery}
+          titleHighlightQuery={titleHighlightQuery}
           subtitle={displayedSubtitle}
           subtitleLeading={subtitleLeading}
           titleEllipsizeMode={props.option.labelEllipsizeMode}
           subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
           icon={icon}
           rightElement={itemRightElement}
+          accessoryMaxWidth="row"
+          accessoryLayout={accessoryLayout}
           rightElementOutsidePressable={
-            !isCard && props.option.rightAccessoryOutsidePressable === true
+            !isCard && rightAccessoryOutsidePressable
           }
           selected={isSelected}
-          focused={props.isFocused}
+          selectedFill={selectionTakesFill}
+          focused={paintsFocus}
           disabled={props.option.disabled === true}
           loading={props.option.loading === true}
-          showChevron={Boolean(props.option.openStep)}
+          showChevron={Boolean(props.option.openStep) || disclosureExpanded !== undefined}
+          accessibilityState={disclosureExpanded === undefined ? undefined : { expanded: disclosureExpanded }}
           keepChevronWithRightElement={
-            props.option.keepChevronWithAccessory === true
+            // A row that opens in place keeps its turning caret beside its accessory (the public link's state).
+            props.option.keepChevronWithAccessory === true || disclosureExpanded !== undefined
           }
           webRole="presentation"
-          {...cardItemInsetProps}
+          {...itemInsetAndTextProps}
+          {...itemBottomProps}
         />
         {renderCardAccessoryOverlay(false)}
         {expandedContent}
       </View>
     );
   }
-  const selectedOrFocused = isSelected || props.isFocused;
+  const selectedOrFocused = fillsSelected || paintsFocus;
   // A disabled custom body with nothing of its own to open or select is a static note (a trust
   // disclosure at the head of a sheet), not an unavailable choice: it reads at full strength and
   // takes no hover. A disabled choice still dims.
@@ -581,7 +723,10 @@ export function PlanOptionRow(
     props.option.openStep === undefined;
   const row =
     props.option.content !== undefined ? (
-      <Pressable
+      <ListOptionPressable
+        {...{ dataSet: rowSurfaceDataSet }}
+        readsListOptionSetSize={listPublishesSetSize}
+        readsListOptionPosition={listPublishesPosition}
         testID={optionTestId}
         onPressIn={props.option.onPressIn}
         onHoverIn={props.option.disabled === true ? undefined : handlePointerHighlight}
@@ -603,7 +748,7 @@ export function PlanOptionRow(
         disabled={props.option.disabled === true}
         {...customContentAccessibilityProps}
         style={(state) => {
-          return {
+          return [{
             // In card mode the card owns the selected fill and wraps the
             // expanded content with it. Painting it here too would put a
             // SQUARE-cornered surface behind the rounded card — the exact
@@ -619,30 +764,33 @@ export function PlanOptionRow(
                   ? paintColor(theme.colors.surface.selected)
                   : undefined,
             opacity: props.option.disabled === true && !staticContent ? 0.5 : 1,
-          };
+          }, themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)];
         }}
       >
         {props.option.content}
-      </Pressable>
+      </ListOptionPressable>
     ) : (
       <Item
         rowRole={rowRole}
         testID={optionTestId}
+        dataSet={rowSurfaceDataSet}
+        titleDataSet={labelSurfaceDataSet}
+        titleStyle={[isCard && isSelected ? cardStyles.selectedTitle : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? labelSurface : undefined)]}
         title={labelContent ?? optionLabel}
         titleAccessory={titleAccessory}
         titleQualifier={props.option.titleQualifier}
         contentAlign={props.option.contentAlign}
-        titleHighlightQuery={props.option.labelHighlightQuery}
+        titleHighlightQuery={titleHighlightQuery}
         subtitle={displayedSubtitle}
         subtitleLeading={subtitleLeading}
         titleEllipsizeMode={props.option.labelEllipsizeMode}
         subtitleEllipsizeMode={props.option.subtitleEllipsizeMode}
         icon={icon}
         rightElement={itemRightElement}
-        // A row's trailing facts and its selected check are never cut; the label gives way instead.
         accessoryMaxWidth="row"
+        accessoryLayout={accessoryLayout}
         rightElementOutsidePressable={
-          !isCard && props.option.rightAccessoryOutsidePressable === true
+          !isCard && rightAccessoryOutsidePressable
         }
         onPressIn={props.option.onPressIn}
         onHoverIn={props.option.disabled === true ? undefined : () => {
@@ -655,14 +803,19 @@ export function PlanOptionRow(
         }}
         onPress={handlePress}
         selected={isSelected}
-        focused={props.isFocused}
+        selectedFill={selectionTakesFill}
+        // A selected card owns the fill over its row AND its expanded controls; the row's own selected fill on top
+        // stacked a darker band over the title (owner 11-15 C6), so inside a selected card the row paints none.
+        pressableStyle={[isCard && isSelected ? cardStyles.selectedRowFill : null, themeSurfaceStyles.surface(themeSurfaceEnabled ? rowSurface : undefined)]}
+        focused={paintsFocus}
         // The list has one highlight and the pointer moves it; a hover fill of its own would show a second row selected.
         hoverFill={false}
         disabled={props.option.disabled === true}
         loading={props.option.loading === true}
-        showChevron={Boolean(props.option.openStep)}
+        showChevron={Boolean(props.option.openStep) || disclosureExpanded !== undefined}
+        accessibilityState={disclosureExpanded === undefined ? undefined : { expanded: disclosureExpanded }}
         keepChevronWithRightElement={
-          props.option.keepChevronWithAccessory === true
+          props.option.keepChevronWithAccessory === true || disclosureExpanded !== undefined
         }
         accessibilityRole="button"
         accessibilityLabel={optionAria.accessibilityLabel}
@@ -672,20 +825,29 @@ export function PlanOptionRow(
         }
         webId={isGridCell ? undefined : optionAria.id}
         accessibilityPositionInSet={
-          optionAria.role === 'option' ? optionAria['aria-posinset'] : undefined
+          optionAria.role === 'option' && !listPublishesPosition ? optionAria['aria-posinset'] : undefined
         }
         accessibilitySetSize={
-          optionAria.role === 'option' ? optionAria['aria-setsize'] : undefined
+          optionAria.role === 'option' && !listPublishesSetSize ? optionAria['aria-setsize'] : undefined
         }
-        {...cardItemInsetProps}
+        {...itemInsetAndTextProps}
+        {...itemBottomProps}
       />
     );
   // Everything the option owns, in reading order. In `listbox` mode these are
   // the wrapper's direct children exactly as they have always been; in `grid`
   // mode they are the contents of the option's one cell.
+  // A single-column row states its place in its section; the row's anatomy (`Item`) decides whether it draws.
+  const orderedRow = props.followed === undefined || isCard || isGridCell ? row : (
+    <HappierListRowFollowedContext.Provider value={props.followed}>
+      <HappierListRowPrecedesSelectedContext.Provider value={props.nextFocused === true || (selectionTakesFill && props.nextSelected === true)}>
+        {row}
+      </HappierListRowPrecedesSelectedContext.Provider>
+    </HappierListRowFollowedContext.Provider>
+  );
   const optionOwnedContent = (
     <SelectionListOptionStateContext.Provider value={optionState}>
-      {row}
+      {orderedRow}
       {renderCardAccessoryOverlay(true)}
       {expandedContent}
     </SelectionListOptionStateContext.Provider>
@@ -709,17 +871,31 @@ export function PlanOptionRow(
       )}
     </View>
   );
+});
+
+/** The next option's place facts for the one list-row rule: followed, and that option's highlight and selection. */
+export function resolveSelectionListRowOrder(
+  next: SelectionListOption | null,
+  state: Readonly<{ focusedOptionId: string | null; selectedOptionIds: ReadonlySet<string> }>,
+): Readonly<{ followed: boolean; nextFocused: boolean; nextSelected: boolean }> {
+  return {
+    followed: next !== null,
+    nextFocused: next !== null && state.focusedOptionId === next.id,
+    nextSelected: next !== null && (state.selectedOptionIds.has(next.id) || next.selected === true),
+  };
 }
 
 export function PlanSuccessRows(
   props: RenderPlanRowsProps,
 ): React.ReactElement {
   const options = props.plan.options;
+  const reservesLeadingSlot = sectionReservesLeadingSlot(options);
   const renderOption = (
     option: SelectionListOption,
     index: number,
     cellPlacement?: SelectionListGridCellPlacement,
     rowIndex?: number,
+    next?: SelectionListOption | null,
   ): React.ReactElement => (
     <PlanOptionRow
       key={option.id}
@@ -733,8 +909,10 @@ export function PlanSuccessRows(
       positionInSet={props.optionPositionById?.get(option.id) ?? index + 1}
       setSize={props.optionSetSize ?? options.length}
       measureMode={props.measureMode}
+      reservesLeadingSlot={reservesLeadingSlot}
       {...(cellPlacement === undefined ? {} : { cellPlacement })}
       {...(rowIndex === undefined ? {} : { rowIndex })}
+      {...(next === undefined ? {} : resolveSelectionListRowOrder(next, props))}
     />
   );
   const columnCount = props.columnCount ?? 1;
@@ -756,6 +934,7 @@ export function PlanSuccessRows(
             index,
             undefined,
             offset === undefined ? undefined : offset.rowIndex + index + 1,
+            options[index + 1] ?? null,
           ),
         )}
       </>
@@ -764,37 +943,45 @@ export function PlanSuccessRows(
   // A section too short to fill a row spans the pane instead of leaving a
   // hole beside its only card. Decided by the geometry module so the ARIA
   // column indices and the arrow keys agree with what is painted.
+  const singleColumn = isSelectionListSingleColumnSection(options);
   const sectionColumnCount = resolveSelectionListSectionColumnCount(
     options.length,
     columnCount,
+    singleColumn,
   );
   const columnSpan = resolveSelectionListSectionColumnSpan(
     options.length,
     columnCount,
+    singleColumn,
   );
   const rowOffset = props.rowOffset;
   return (
     <>
-      {chunkIntoColumnRows(options, sectionColumnCount).map(
-        (rowOptions, rowIndex) => (
-          <SelectionListColumnRow
-            // Keyed by the row's LEADING option so a row keeps its
-            // identity when the list above it grows or shrinks.
-            key={`column-row:${rowOptions[0]?.id ?? rowIndex}`}
-            columnCount={sectionColumnCount}
-            columnGapPx={props.columnGapPx}
-            rowIndex={(rowOffset?.rowIndex ?? 0) + rowIndex + 1}
-            optionRowIndex={(rowOffset?.optionRowIndex ?? 0) + rowIndex + 1}
-          >
-            {rowOptions.map((option, columnIndex) =>
-              renderOption(
-                option,
-                rowIndex * sectionColumnCount + columnIndex,
-                { columnIndex: columnIndex + 1, columnSpan },
-              ),
-            )}
-          </SelectionListColumnRow>
-        ),
+      {chunkIntoColumnBlocks(options, sectionColumnCount).map(
+        (blockOptions, blockIndex, blocks) => {
+          const firstOptionIndex = blocks
+            .slice(0, blockIndex)
+            .reduce((sum, block) => sum + block.length, 0);
+          return (
+            <SelectionListColumnRow
+              // Keyed by the block's LEADING option so a block keeps its
+              // identity when the list above it grows or shrinks.
+              key={`column-row:${blockOptions[0]?.id ?? blockIndex}`}
+              columnCount={sectionColumnCount}
+              columnGapPx={props.columnGapPx}
+              rowIndex={(rowOffset?.rowIndex ?? 0) + firstOptionIndex + 1}
+              optionRowIndex={(rowOffset?.optionRowIndex ?? 0) + blockIndex + 1}
+            >
+              {blockOptions.map((option, cellIndex) =>
+                renderOption(
+                  option,
+                  firstOptionIndex + cellIndex,
+                  { columnIndex: (cellIndex % sectionColumnCount) + 1, columnSpan },
+                ),
+              )}
+            </SelectionListColumnRow>
+          );
+        },
       )}
     </>
   );

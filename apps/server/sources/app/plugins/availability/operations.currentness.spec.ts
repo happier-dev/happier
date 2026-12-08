@@ -12,7 +12,8 @@ import {
     encodePluginUiArtifactArchiveBodyV1,
 } from "@happier-dev/protocol/plugins/ui";
 import * as privacyKit from "privacy-kit";
-import { createInTxHarness } from "@/app/api/testkit/txHarness";
+import { createPrismaTransactionBoundary } from "@/app/api/testkit/txHarness";
+import { inTxPostgresControlStatementMock } from "@/app/api/testkit/dbMocks";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
@@ -98,29 +99,67 @@ function releaseRow(input: Readonly<{
 const boundary = vi.hoisted(() => {
     const directDb = {
         account: { findUnique: vi.fn() },
-        accountPluginIntent: { findUnique: vi.fn() },
+        accountPluginIntent: { findUnique: vi.fn(), findMany: vi.fn() },
         accountPluginRelease: { findUnique: vi.fn(), findMany: vi.fn() },
         accountPluginUiArtifact: { findUnique: vi.fn() },
         artifact: { findUnique: vi.fn() },
         machine: { findMany: vi.fn() },
+        pluginMachineMaterialization: { findMany: vi.fn() },
     };
     const transactionSnapshot = {
         account: { findUnique: vi.fn() },
-        accountPluginIntent: { findUnique: vi.fn() },
+        accountPluginIntent: { findUnique: vi.fn(), findMany: vi.fn() },
         accountPluginRelease: { findUnique: vi.fn(), findMany: vi.fn() },
         accountPluginUiArtifact: { findUnique: vi.fn() },
         artifact: { findUnique: vi.fn() },
         machine: { findMany: vi.fn() },
+        pluginMachineMaterialization: { findMany: vi.fn() },
     };
     return { directDb, transactionSnapshot };
 });
 
 vi.mock("@/storage/db", () => ({
-    db: boundary.directDb,
+    db: {
+        ...boundary.directDb,
+        // Simulate only the Prisma/SQL boundary; snapshot and transaction
+        // admission, publication and error classification remain real.
+        $transaction: createPrismaTransactionBoundary(() => ({
+            ...boundary.transactionSnapshot,
+            ...inTxPostgresControlStatementMock,
+            async $queryRaw(query: unknown) {
+                if (Array.isArray(query)) return inTxPostgresControlStatementMock.$queryRaw(query as unknown as TemplateStringsArray);
+                if (typeof query !== 'object' || query === null || !('sql' in query)
+                    || typeof query.sql !== 'string') {
+                    throw new Error('Unexpected Availability fixture SQL');
+                }
+                if (query.sql.includes('row_to_json(facts)')) {
+                    const rows: ReturnType<typeof materializationRow>[] =
+                        await boundary.transactionSnapshot.pluginMachineMaterialization.findMany();
+                    // This snapshot fixture has one slot set. The real PostgreSQL
+                    // contract covers grouping distinct sets and restoring row order.
+                    return rows.length === 0 ? [] : [{
+                        uiArtifacts: rows[0]!.uiArtifacts,
+                        facts: JSON.stringify(rows.map(({ uiArtifacts: _slots, ...row }, index) => ({
+                            ...row, ordinal: index + 1,
+                        }))),
+                    }];
+                }
+                if (!query.sql.includes('availabilityCursor')) throw new Error('Unexpected Availability fixture SQL');
+                const account = await boundary.transactionSnapshot.account.findUnique();
+                const intent = await boundary.transactionSnapshot.accountPluginIntent.findUnique();
+                return [{ availabilityCursor: account.seq, ...intent, projectScopeText: null,
+                    writableCollectionsText: JSON.stringify(intent.writableCollections), releaseLessDeclarationText: null }];
+            },
+        })),
+    },
     isPrismaErrorCode: () => false,
 }));
 
-vi.mock("@/storage/inTx", () => createInTxHarness(() => boundary.transactionSnapshot));
+// Only substitute database runtime initialization; build real provider SQL.
+vi.mock("@/storage/prisma", async importOriginal => {
+    const actual = await importOriginal<typeof import("@/storage/prisma")>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 
 import { createPluginAvailabilityOperations } from "./operations";
 import { registerPluginAvailabilityRoutes } from "./routes";
@@ -140,6 +179,8 @@ describe("plugin Availability read currentness", () => {
             writableCollections: [],
             revision: BigInt(1),
         });
+        boundary.directDb.accountPluginIntent.findMany.mockImplementation(async () => [await boundary.directDb.accountPluginIntent.findUnique()]);
+        boundary.transactionSnapshot.accountPluginIntent.findMany.mockImplementation(async () => [await boundary.transactionSnapshot.accountPluginIntent.findUnique()]);
         const directRelease = releaseRow({
             artifactId: "00000000-0000-4000-8000-000000000007",
             archiveDigestSha256: `sha256:${"7".repeat(64)}`,
@@ -148,15 +189,12 @@ describe("plugin Availability read currentness", () => {
         });
         boundary.directDb.accountPluginRelease.findUnique.mockResolvedValue(directRelease);
         boundary.directDb.accountPluginRelease.findMany.mockResolvedValue([directRelease]);
-        boundary.directDb.machine.findMany.mockResolvedValue([{
-            id: "machine-direct",
-            pluginMaterializationRevision: BigInt(7),
-            pluginMaterializations: [materializationRow({
-                machineId: "machine-direct",
-                materializationId: "materialization-direct",
-                archiveDigestSha256: `sha256:${"7".repeat(64)}`,
-            })],
-        }]);
+        boundary.directDb.machine.findMany.mockResolvedValue([{ id: "machine-direct" }]);
+        boundary.directDb.pluginMachineMaterialization.findMany.mockResolvedValue([materializationRow({
+            machineId: "machine-direct",
+            materializationId: "materialization-direct",
+            archiveDigestSha256: `sha256:${"7".repeat(64)}`,
+        })]);
 
         // A database transaction must instead return one committed snapshot.
         boundary.transactionSnapshot.account.findUnique.mockResolvedValue({ seq: 8 });
@@ -176,15 +214,12 @@ describe("plugin Availability read currentness", () => {
         });
         boundary.transactionSnapshot.accountPluginRelease.findUnique.mockResolvedValue(snapshotRelease);
         boundary.transactionSnapshot.accountPluginRelease.findMany.mockResolvedValue([snapshotRelease]);
-        boundary.transactionSnapshot.machine.findMany.mockResolvedValue([{
-            id: "machine-transaction",
-            pluginMaterializationRevision: BigInt(8),
-            pluginMaterializations: [materializationRow({
-                machineId: "machine-transaction",
-                materializationId: "materialization-transaction",
-                archiveDigestSha256: `sha256:${"8".repeat(64)}`,
-            })],
-        }]);
+        boundary.transactionSnapshot.machine.findMany.mockResolvedValue([{ id: "machine-transaction" }]);
+        boundary.transactionSnapshot.pluginMachineMaterialization.findMany.mockResolvedValue([materializationRow({
+            machineId: "machine-transaction",
+            materializationId: "materialization-transaction",
+            archiveDigestSha256: `sha256:${"8".repeat(64)}`,
+        })]);
     });
 
     it("pairs intent and materialization facts with one committed Availability cursor", async () => {

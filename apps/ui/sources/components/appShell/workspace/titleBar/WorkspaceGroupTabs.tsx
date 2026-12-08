@@ -2,19 +2,21 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { hrefForDestinationRef, resolveCurrentAppDestination, useDestinationInstanceTitles, useDestinationInstanceTitleSources, type CompactAppDestination, type DestinationRef, type DestinationInstanceTitleEntry } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, readDestinationSessionAddress, useDestinationInstanceTitles, useDestinationInstanceTitleSources, type CompactAppDestination, type DestinationInstanceTitleEntry } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { DocumentTabStrip, DOCUMENT_TAB_BAR_METRICS as B, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePointerMenuAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { useKeyboardShortcutLabels } from '@/keyboard/shortcutLabels';
 import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
-import type { WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
-import type { WorkspaceGroup } from '../workspaceState';
+import { useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
+import { selectWorkspaceVisibleGroup, type WorkspaceGroup } from '../workspaceState';
 import { selectWorkspaceTabsToClose } from '../workspaceActions';
 import { executeWorkspaceUiAction } from '../workspaceActionRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -28,12 +30,10 @@ import { splitCanvasEntityTargetId } from '@/components/appShell/splitCanvas/hoo
 import { presentPaneDropAdmission } from '@/components/appShell/splitCanvas/presentation/paneDropPresentation';
 import { usePaneDropStripCue } from '@/components/appShell/splitCanvas/presentation/usePaneDropStripCue';
 import { createWorkspaceDropScene } from '../workspaceDropScene';
+import { useWorkspaceOpenActions } from '../useWorkspaceOpenActions';
 
 type WorkspaceDocumentTab = DocumentTabItem & Readonly<{
     icon: IconName;
-    target: DestinationRef;
-    catalog: readonly CompactAppDestination[];
-    href: string | null;
 }>;
 type MenuState = Readonly<{ tabId: string; anchor: PopoverAnchor | undefined }>;
 const EMPTY_TITLE_ENTRIES: readonly DestinationInstanceTitleEntry[] = [];
@@ -44,6 +44,8 @@ const EMPTY_TITLE_ENTRIES: readonly DestinationInstanceTitleEntry[] = [];
  * only the height and the surface they sit on differ (workspace lab T/S). Every tab stays in the
  * strip, which scrolls sideways; one trailing menu lists them all with the recently closed ones.
  */
+const EMPTY_MOUNTED_TAB_KEYS: ReadonlySet<string> = new Set();
+
 export function WorkspaceGroupTabs(props: Readonly<{
     workspace: WorkspaceNavigationContextValue;
     group: WorkspaceGroup;
@@ -55,12 +57,27 @@ export function WorkspaceGroupTabs(props: Readonly<{
 }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
-    const { workspace, group } = props;
+    const { workspace } = props;
+    const presentation = useWorkspacePresentationVisibility(workspace.desktopPresentation);
+    const isSessionVisible = useSessionRecordingVisibility();
+    const group = React.useMemo(() => {
+        const visible = selectWorkspaceVisibleGroup(workspace.state, props.group, presentation);
+        const tabIds = visible.tabIds.filter(id => {
+            const target = workspace.state.tabs[id]?.target;
+            const session = target ? readDestinationSessionAddress(target) : null;
+            return !session || isSessionVisible(session);
+        });
+        return tabIds.length === visible.tabIds.length ? visible : { ...visible, tabIds };
+    }, [presentation, props.group, workspace.state, isSessionVisible]);
+    const recentlyClosed = React.useMemo(() => workspace.state.recentlyClosed.filter(entry => {
+        const session = readDestinationSessionAddress(entry.tab.target);
+        return !session || isSessionVisible(session);
+    }), [workspace.state.recentlyClosed, isSessionVisible]);
     const scope = useActiveServerAccountScope();
     const workspaceRefs = useWorkspaceRefs();
     const runtime = useEntityDragDropRuntime();
     const safeGroup = toTestIdSafeValue(group.id);
-    const shortcutLabels = React.useContext(KeyboardShortcutLabelsContext);
+    const shortcutLabels = useKeyboardShortcutLabels();
     const [menu, setMenu] = React.useState<MenuState | null>(null);
     const [overflowOpen, setOverflowOpen] = React.useState(false);
     const tabHeightPx = props.placement === 'bar' ? B.tabHeightPx : M.tabHeightPx;
@@ -72,11 +89,17 @@ export function WorkspaceGroupTabs(props: Readonly<{
     // The live instance title (a session's name, a file, a page); the title saved with the layout
     // stands in only while the instance cannot be named yet.
     const titleResolutionEntries = React.useMemo(() => overflowOpen
-        ? [...titleEntries, ...workspace.state.recentlyClosed.map(entry => ({ key: `closed:${entry.tab.id}`, instanceKey: entry.tab.id, ref: entry.tab.target, fallbackTitle: entry.fallbackTitle }))]
-        : titleEntries, [overflowOpen, titleEntries, workspace.state.recentlyClosed]);
-    const titleSources = useDestinationInstanceTitleSources(props.catalog, titleResolutionEntries);
+        ? [...titleEntries, ...recentlyClosed.map(entry => ({ key: `closed:${entry.tab.id}`, instanceKey: entry.tab.id, ref: entry.tab.target, fallbackTitle: entry.fallbackTitle }))]
+        : titleEntries, [overflowOpen, titleEntries, recentlyClosed]);
+    // Session content is demanded for the tabs the bar has mounted (its window), not every restored tab; the
+    // open All-tabs list names every tab, so it demands them all while it is open.
+    const [mountedTabKeys, setMountedTabKeys] = React.useState<ReadonlySet<string>>(EMPTY_MOUNTED_TAB_KEYS);
+    const reportMountedTabKeys = React.useCallback((keys: readonly string[]) => {
+        setMountedTabKeys(current => current.size === keys.length && keys.every(key => current.has(key)) ? current : new Set(keys));
+    }, []);
+    const titleSources = useDestinationInstanceTitleSources(props.catalog, titleResolutionEntries, overflowOpen ? null : mountedTabKeys);
     const liveTitles = useDestinationInstanceTitles(props.catalog, overflowOpen ? titleResolutionEntries : EMPTY_TITLE_ENTRIES);
-    const hasRecentlyClosed = workspace.state.recentlyClosed.length > 0;
+    const hasRecentlyClosed = recentlyClosed.length > 0;
     const previousTabs = React.useRef<ReadonlyMap<string, WorkspaceDocumentTab>>(new Map());
     const tabs = React.useMemo(() => {
         const byId = new Map<string, WorkspaceDocumentTab>();
@@ -84,38 +107,36 @@ export function WorkspaceGroupTabs(props: Readonly<{
             const tab = workspace.state.tabs[id];
             if (!tab) continue;
             const previous = previousTabs.current.get(id);
-            const sameTarget = previous?.target === tab.target && previous.catalog === props.catalog;
-            const href = sameTarget ? previous.href : hrefForDestinationRef(props.catalog, tab.target);
-            const icon = sameTarget ? previous.icon : (href ? resolveCurrentAppDestination(props.catalog, href)?.icon : null) ?? 'file';
             const titleSource = titleSources.get(id);
+            const href = titleSource?.href ?? null;
+            const icon = titleSource?.icon ?? 'file';
             const next: WorkspaceDocumentTab = {
                 key: tab.id,
+                closeShortcutCommandId: props.focused ? 'workspace.tab.close' : undefined,
                 title: previous && previous.titleSource === titleSource ? previous.title : titleSource?.getSnapshot() ?? t(href ? 'common.loading' : 'common.unavailable'),
                 titleSource,
                 isPinned: tab.pinned, isPreview: tab.preview, canPin: !tab.pinned,
-                icon, target: tab.target, catalog: props.catalog, href,
+                icon,
             };
             byId.set(id, previous
                 && previous.title === next.title
                 && previous.titleSource === next.titleSource
-                && previous.target === next.target
-                && previous.catalog === next.catalog
                 && previous.isPinned === next.isPinned
                 && previous.isPreview === next.isPreview
                 && previous.canPin === next.canPin
+                && previous.closeShortcutCommandId === next.closeShortcutCommandId
                 && previous.icon === next.icon ? previous : next);
         }
         // Reconcile the lightweight projection so another tab's publication leaves this tab unchanged.
         previousTabs.current = byId;
         return byId;
-    }, [group.tabIds, titleSources, props.catalog, workspace.state.tabs]);
+    }, [props.focused, group.tabIds, titleSources, workspace.state.tabs]);
 
     const stripTabs = React.useMemo(() => group.tabIds.flatMap((id) => tabs.get(id) ?? []), [group.tabIds, tabs]);
     const livePresentations = useDestinationInstanceTabPresentations(titleEntries);
     const renderLeadingIcon = React.useCallback((tab: WorkspaceDocumentTab, emphasized: boolean) => (
-        <Icon name={tab.icon} size={M.tabGlyphPx}
-            color={emphasized ? theme.colors.text.primary : theme.colors.text.secondary} />
-    ), [theme.colors.text.primary, theme.colors.text.secondary]);
+        <ChromeGlyph name={tab.icon} size={M.tabGlyphPx} active={emphasized} />
+    ), []);
 
     const execute = React.useCallback((request: Parameters<typeof executeWorkspaceUiAction>[0]) => {
         fireAndForget(executeWorkspaceUiAction(request, href => {
@@ -145,13 +166,15 @@ export function WorkspaceGroupTabs(props: Readonly<{
         }
     }, [execute, group.id]);
 
-    const menuTab = menu ? workspace.state.tabs[menu.tabId] : undefined;
+    const menuTab = menu && group.tabIds.includes(menu.tabId) ? workspace.state.tabs[menu.tabId] : undefined;
+    const openActions = useWorkspaceOpenActions(menuTab ? hrefForDestinationRef(props.catalog, menuTab.target) : null, undefined, { sourceTabId: menuTab?.id });
     const menuItems = React.useMemo((): readonly DropdownMenuItem[] => {
         if (!menuTab) return [];
         const glyph = (name: IconName) => <Icon name={name} size={16} color={theme.colors.text.secondary} />;
         const multiplePanes = Object.keys(workspace.state.groups).length > 1;
         const maximized = workspace.state.maximizedGroupId === group.id;
         return [
+            ...openActions.presentationItems,
             menuTab.pinned
                 ? { id: 'unpin', testID: 'workspace-tab-menu-unpin', title: t('workspaceBar.unpinTab'), icon: glyph('push-pin-slash') }
                 : { id: 'pin', testID: 'workspace-tab-menu-pin', title: t('workspaceBar.pinTab'), icon: glyph('push-pin') },
@@ -166,13 +189,14 @@ export function WorkspaceGroupTabs(props: Readonly<{
             ...(hasRecentlyClosed ? [{ id: 'reopen', testID: 'workspace-tab-menu-reopen', title: t('workspaceTabs.reopenTab'), shortcut: shortcutLabels['workspace.tab.reopen'], icon: glyph('clock-counter-clockwise') }] : []),
             ...closeItems(menuTab.id, 'workspace-tab-menu'),
         ];
-    }, [closeItems, group.id, hasRecentlyClosed, menuTab, shortcutLabels, theme.colors.text.secondary, workspace.state.groups,
+    }, [closeItems, group.id, hasRecentlyClosed, menuTab, openActions.items, shortcutLabels, theme.colors.text.secondary, workspace.state.groups,
         workspace.state.maximizedGroupId, workspace.state.tabs]);
 
     const selectMenu = React.useCallback((itemId: string) => {
         const tabId = menu?.tabId;
         setMenu(null);
         if (!tabId) return;
+        if (openActions.select(itemId)) return;
         if (close(itemId, tabId)) return;
         switch (itemId) {
             case 'pin': execute({ actionId: 'workspace.tabs.pin', input: { tabId, pinned: true } }); break;
@@ -185,7 +209,7 @@ export function WorkspaceGroupTabs(props: Readonly<{
             case 'close': execute({ actionId: 'workspace.tabs.close', input: { tabId } }); break;
             case 'reopen': execute({ actionId: 'workspace.tabs.reopen', input: {} }); break;
         }
-    }, [close, execute, group.id, menu?.tabId, workspace.state.maximizedGroupId]);
+    }, [close, execute, group.id, menu?.tabId, openActions.select, workspace.state.maximizedGroupId]);
 
     // The menu lists the tabs in the strip's order: pinned marks lead, and each says so.
     const overflowItems = React.useMemo((): readonly DropdownMenuItem[] => overflowOpen ? [...[...stripTabs].sort((a, b) => Number(b.isPinned) - Number(a.isPinned)).map((tab) => ({
@@ -201,14 +225,14 @@ export function WorkspaceGroupTabs(props: Readonly<{
         } : {}),
         checked: tab.key === group.activeTabId,
         category: t('workspaceBar.tabsLabel'),
-    })), ...workspace.state.recentlyClosed.map((entry, index) => ({
+    })), ...recentlyClosed.map((entry, index) => ({
         id: `closed:${entry.tab.id}`, testID: `workspace-reopen-tab-${toTestIdSafeValue(entry.tab.id)}`,
         title: liveTitles.get(`closed:${entry.tab.id}`) ?? t('common.loading'),
         category: t('workspaceTabs.recentlyClosed'),
         icon: <Icon name="clock-counter-clockwise" size={16} color={theme.colors.text.secondary} />,
         ...(index === 0 ? { shortcut: shortcutLabels['workspace.tab.reopen'] } : {}),
     })), ...closeItems(group.activeTabId, 'workspace-overflow').map(item => ({ ...item, category: t('workspaceBar.tabMenuLabel') }))] : [],
-    [overflowOpen, closeItems, group.activeTabId, hasRecentlyClosed, liveTitles, shortcutLabels, stripTabs, styles.menuTabMarks, theme.colors.text.primary, theme.colors.text.secondary, theme.colors.text.tertiary, workspace.state.recentlyClosed]);
+    [overflowOpen, closeItems, group.activeTabId, hasRecentlyClosed, liveTitles, shortcutLabels, stripTabs, styles.menuTabMarks, theme.colors.text.primary, theme.colors.text.secondary, theme.colors.text.tertiary, recentlyClosed]);
 
     const entityDragDrop: DocumentTabEntityDragDrop | undefined = scope ? {
         runtime, id: `workspace-tabs:${group.id}`, scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
@@ -219,7 +243,7 @@ export function WorkspaceGroupTabs(props: Readonly<{
         resolve: ({ item, beforeTabId }) => presentPaneDropAdmission(resolveWorkspaceEntityDrop({
             workspace, scope, item, beforeTabId, target: { leafId: group.id, placement: 'center' },
             catalog: props.catalog, workspaceRefs,
-        }), createWorkspaceDropScene(workspace.state, props.catalog, { paneId: group.id, beforeTabId, destinationTitles: workspace.destinationTitles })),
+        }), createWorkspaceDropScene(workspace.state, props.catalog, { paneId: group.id, beforeTabId, destinationTitles: workspace.readDestinationTitles?.() })),
         execute: effect => executeWorkspaceEntityDrop(effect, scope),
     } : undefined;
     const latestEntity = React.useRef(entityDragDrop);
@@ -276,20 +300,22 @@ export function WorkspaceGroupTabs(props: Readonly<{
                 tabNativeId={(key) => `workspace-${safeGroup}-tab-${toTestIdSafeValue(key)}`}
                 panelNativeId={(key) => `workspace-${safeGroup}-panel-${toTestIdSafeValue(key)}`}
                 testIds={{ tab: (key) => `workspace-tab-${key}`, tabClose: (key) => `workspace-tab-close-${key}` }}
+                onMountedTabKeysChange={reportMountedTabKeys}
             />
+            {/* The spacer, then the pane's tab actions as one group: + New tab, All tabs and (last pane) split. */}
+            <View style={styles.grow} />
             <IconButton
                 testID={`workspace-new-tab-${safeGroup}`}
                 variant="plain"
                 size={actionSize}
-                iconSize={M.actionGlyphPx}
-                iconName="plus"
+                icon={<ChromeGlyph name="plus" size={M.actionGlyphPx} />}
                 accessibilityLabel={t('workspaceBar.newTab')}
                 tooltip={t('workspaceBar.newTab')}
+                shortcutCommandId="workspace.tab.new"
                 tooltipPlacement="bottom"
                 interactiveTargetEdgesPx={NEW_TAB_EDGES_PX}
                 onPress={() => execute({ actionId: 'workspace.tabs.open', input: { groupId: group.id } })}
             />
-            <View style={styles.grow} />
             <DropdownMenu
                 open={overflowOpen}
                 onOpenChange={setOverflowOpen}
@@ -312,8 +338,7 @@ export function WorkspaceGroupTabs(props: Readonly<{
                         testID={`workspace-overflow-${safeGroup}`}
                         variant="plain"
                         size={actionSize}
-                        iconSize={M.actionGlyphPx}
-                        iconName="caret-down"
+                        icon={<ChromeGlyph name="caret-down" size={M.actionGlyphPx} active={overflowOpen} />}
                         accessibilityLabel={t('workspaceBar.allTabs')}
                         tooltip={t('workspaceBar.allTabs')}
                         tooltipPlacement="bottom"
@@ -345,14 +370,14 @@ export function WorkspaceGroupTabs(props: Readonly<{
     );
 }
 
-/** The empty spacer between + New tab and the controls at the pane's end never gets narrower than this. */
+/** The empty spacer between the tabs and the pane's tab actions never gets narrower than this. */
 const SPACER_MIN_PX = 8;
 /**
- * The row's hit areas tile its gaps: + New tab takes the whole 2 px gap to the last tab (whose close stays inside the
- * tab) and half of the narrowest spacer, All tabs the other half and half the gap to the pane's trailing control.
+ * The row's hit areas tile its gaps: + New tab takes half of the narrowest spacer after the tabs and half the strip gap
+ * to All tabs, which takes the other half and half the gap to the pane's trailing control.
  */
-const NEW_TAB_EDGES_PX = { leading: B.stripGapPx, trailing: (B.stripGapPx * 2 + SPACER_MIN_PX) / 2 } as const;
-const ALL_TABS_EDGES_PX = { leading: (B.stripGapPx * 2 + SPACER_MIN_PX) / 2, trailing: B.stripGapPx / 2 } as const;
+const NEW_TAB_EDGES_PX = { leading: (B.stripGapPx * 2 + SPACER_MIN_PX) / 2, trailing: B.stripGapPx / 2 } as const;
+const ALL_TABS_EDGES_PX = { leading: B.stripGapPx / 2, trailing: B.stripGapPx / 2 } as const;
 
 const stylesheet = StyleSheet.create(() => ({
     row: {

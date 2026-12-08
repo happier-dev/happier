@@ -2,19 +2,29 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter, type Href } from 'expo-router';
+import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
+import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { ApprovalOpenButton } from '@/components/tools/shell/approvals/ApprovalOpenButton';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import {
   workStatusGlyphColor,
   workStatusWordStyle,
 } from '@/components/work/status/workStatusTreatment';
 import type { DiscussionRequesterApproval } from '@/sync/domains/artifacts/approvalArtifacts';
 import { t } from '@/text';
-import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from './ApprovalInlineDecision';
+import { resolveAccountActorName, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import { ApprovalInlineDecisionBar, useInlineApprovalDecision } from './ApprovalInlineDecision';
+import { useInPlaceApprovalReview } from './ApprovalReviewInPlace';
 import { ApprovalOperationActorLine } from './ApprovalOperationActorLine';
 import {
   useApprovalAccountLabel,
@@ -26,21 +36,37 @@ import {
   useApprovalRequestTitle,
 } from './approvalRequestTitle';
 import { resolveApprovalRequesterThreadState } from './approvalRequesterThreadState';
+import { DiscussionWaitingApprovalCard } from '@/components/discussions/DiscussionWaitingApprovalCard';
+
+type ThreadCardProps = Readonly<{
+  approval: DiscussionRequesterApproval;
+  serverId: string;
+  requesterAccountActor?: SessionMessageAccountActorV1 | null;
+  returnHref?: string;
+}>;
+
+export const ApprovalRequesterThreadCard = React.memo(function ApprovalRequesterThreadCard(props: ThreadCardProps) {
+  const { approval, ...rest } = props;
+  return approval.kind === 'request'
+    ? <DiscussionWaitingApprovalCard approvalId={approval.artifact.id} serverId={props.serverId} returnHref={props.returnHref} />
+    : <RequesterConfirmationThreadCard {...rest} approval={approval} />;
+});
 
 /**
  * C7 "External write needs confirmation", in the thread that asked: a shared Bot's outward request,
  * the exact operation, and who confirms. A receipt adds "Using <credential>" only from the operation's admitted evidence. Only the person who asked decides:
- * a request the shared review shows whole is approved or declined here, in the Session approval card's anatomy
- * (declared verb, details behind a disclosure, the request page one tap away); anything the page must show
- * (a specialized review, a withheld approval) keeps "Review and confirm…". Everyone else who can read the request sees who can act. Once decided the card is the receipt in
+ * a request opens the shared review in place, with its full page one tap away. Everyone else who can
+ * read the request sees who can act. Once decided the card is the receipt in
  * place: done only with effect evidence, and an unknown effect never reads as success.
  */
-export const ApprovalRequesterThreadCard = React.memo(
-  function ApprovalRequesterThreadCard(
+const RequesterConfirmationThreadCard = React.memo(
+  function RequesterConfirmationThreadCard(
     props: Readonly<{
-      approval: DiscussionRequesterApproval;
+      approval: Extract<DiscussionRequesterApproval, { kind: 'requester_confirmation' }>;
       /** The viewer's profile for the Discussion's Home: routes the request page and the decision. */
       serverId: string;
+      /** The enclosing Discussion's server-projected requester on this exact reply. */
+      requesterAccountActor?: SessionMessageAccountActorV1 | null;
       /** Where the request page returns once the confirmed write has run. */
       returnHref?: string;
     }>,
@@ -55,22 +81,40 @@ export const ApprovalRequesterThreadCard = React.memo(
       'approve' | 'reject' | null
     >(null);
     const state = resolveApprovalRequesterThreadState(parsed, recordedDecision);
-    const entitled = useApprovalRequesterViewer(subject);
+    const settledFailure = state.kind === 'failed' || state.kind === 'uncertain';
+    const { dismissed, dismiss } = useFailedApprovalDismissal();
+    const dismissFailure = React.useCallback(() => dismiss(artifact.id), [artifact.id, dismiss]);
+    const executor = resolveApprovalExecutor(parsed.request);
+    const executionMachineId = executor.kind === 'daemon' ? executor.machineId
+      : executor.kind === 'live_invocation' ? executor.daemonMachineId : null;
+    const executionMachine = useMachinePresenceSummary(props.serverId, executionMachineId);
+    const entitled = useApprovalRequesterViewer(subject, props.serverId);
     const viewerName = t('session.collaboration.discussion.attribution.you');
-    const requester =
-      useApprovalAccountLabel(
-        subject.personaSessionRef.serverId,
+    const knownRequester = useApprovalAccountLabel(
+        props.serverId,
         subject.requesterAccountId,
         'sentence',
-      ) ?? t('session.collaboration.discussion.attribution.anotherPerson');
+      );
+    const projectedRequester = props.requesterAccountActor?.accountId === subject.requesterAccountId
+      ? props.requesterAccountActor : null;
+    const projectedRequesterName = projectedRequester
+      ? projectedRequester.accessibility !== 'former' && entitled
+        ? viewerName
+        : resolveAccountActorName(projectedRequester, false)
+      : null;
+    const requester = projectedRequesterName
+      ?? knownRequester
+      ?? resolveUnknownAccountActorName('sentence');
     const decidingAccountId =
       'decidingAccountId' in state ? state.decidingAccountId : null;
-    const decider =
-      useApprovalAccountLabel(
-        subject.personaSessionRef.serverId,
+    const knownDecider = useApprovalAccountLabel(
+        props.serverId,
         decidingAccountId ?? undefined,
         'sentence',
-      ) ??
+      );
+    const decider = decidingAccountId === subject.requesterAccountId && projectedRequesterName
+      ? projectedRequesterName
+      : knownDecider ??
       (decidingAccountId === null && recordedDecision ? viewerName : requester);
     const titleInput = readApprovalArtifactTitleInput(artifact, parsed, [
       personaSessionId,
@@ -90,7 +134,23 @@ export const ApprovalRequesterThreadCard = React.memo(
       props.serverId,
       setRecordedDecision,
     );
-    const decidesHere = state.kind === 'open' && entitled && decision.decidesHere;
+    const [reviewRequested, setReviewRequested] = React.useState(false);
+    const recordReviewDecision = React.useCallback((answer: 'approve' | 'reject' | 'cancel') => {
+      if (answer !== 'cancel') setRecordedDecision(answer);
+    }, []);
+    const review = useInPlaceApprovalReview({
+      approvalId: artifact.id,
+      approvalPending: reviewRequested && (state.kind === 'open' || state.kind === 'stale'),
+      serverId: props.serverId,
+      onDecisionRecorded: recordReviewDecision,
+    });
+    const openReview = React.useCallback(() => {
+      setReviewRequested(true);
+      review.reopen();
+    }, [review.reopen]);
+    useCurrentUiContextLocalCommands(state.kind === 'stale' ? [{
+      key: 'approval.review.open', title: t('approvals.review'), invoke: openReview,
+    }] : [], { contextKey: artifact.id });
     const openPage = React.useCallback(() => {
       router.push(
         buildApprovalHref(
@@ -130,6 +190,8 @@ export const ApprovalRequesterThreadCard = React.memo(
                   text: t('detailPages.approval.requester.thread.canceled'),
                   tone: 'neutral',
                 }
+              : state.kind === 'stale'
+                ? { icon: 'warning-circle', text: t('approvals.staleFailure'), tone: 'neutral' }
               : state.kind === 'failed'
                 ? {
                     icon: 'warning-circle',
@@ -172,10 +234,10 @@ export const ApprovalRequesterThreadCard = React.memo(
             </View>
             <View style={phone ? styles.decisionStacked : styles.decision}>
             <ApprovalInlineDecisionBar
-              decision={decision}
+              decision={{ ...decision, decidesHere: false }}
               testIDPrefix="approval-requester-thread"
               layout={phone ? 'stacked' : 'inline'}
-              onOpenPage={openPage}
+              onOpenPage={openReview}
               openPageLabel={t('detailPages.approval.requester.thread.review')}
             />
             </View>
@@ -192,6 +254,7 @@ export const ApprovalRequesterThreadCard = React.memo(
           </Text>
         )
       ) : outcome ? (
+        <>
         <View
           testID={`approval-requester-thread-receipt-${state.kind}`}
           style={styles.note}
@@ -220,8 +283,17 @@ export const ApprovalRequesterThreadCard = React.memo(
             {outcome.text}
           </Text>
         </View>
+        {state.kind === 'stale' ? <RoundButton
+          testID="approval-requester-thread-review-again"
+          size="small" display="secondary" title={t('approvals.review')}
+          onPress={openReview}
+        /> : null}
+        {settledFailure ? <ApprovalDecisionFooter isDeciding={false}
+          testIDPrefix="approval-requester-thread" onDismiss={dismissFailure} /> : null}
+        </>
       ) : null;
 
+    if (settledFailure && dismissed[artifact.id] !== undefined) return null;
     return (
       <ApprovalPromptChrome
         testID={`approval-requester-thread-card-${artifact.id}`}
@@ -236,12 +308,15 @@ export const ApprovalRequesterThreadCard = React.memo(
               : undefined
         }
         icon={state.kind === 'failed' ? 'warning-circle' : undefined}
-        headerAccessory={decidesHere ? (
+        headerAccessory={(
           <ApprovalOpenButton testID="approval-requester-thread-open" onPress={openPage} />
-        ) : null}
+        )}
         footer={footer}
       >
-        {decidesHere ? <ApprovalInlineFields decision={decision} serverId={props.serverId} collapsed={phone} /> : null}
+        {state.kind === 'open' && executionMachine.reachability === 'unreachable' ? <SurfaceFreshnessLine
+          testID="approval-requester-thread-machine-offline" glyph="cloud-slash"
+          reason={t('approvals.requestMachineOffline', { machine: executionMachine.sentenceName ?? executionMachine.name ?? t('machineDetailPage.thisMachineTitle') })}
+        /> : null}
         {operationUses?.length ? (
           <ApprovalOperationActorLine
             uses={operationUses}

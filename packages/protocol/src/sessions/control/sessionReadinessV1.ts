@@ -1,17 +1,19 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineSpawnReadinessV1Schema } from '../../machines/machineSpawnReadinessV1.js';
 import { MachineAgentExecutionStateV1Schema } from '../../capabilities/machineAgentInventory.js';
 import { MachinesAgentsSignInStartInputSchema } from '../../daemon/agentSignIn.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_INPUT_SCHEMAS } from '../../connect/authenticationActionsV1.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
-import { TeamCredentialResourceReadinessV1Schema } from '../../teams/credentials/readinessV1.js';
+import { TeamCredentialResourceReadinessV1Schema } from '../../teams/credentials/resourceReadinessV1.js';
+import { readTeamCredentialDeliveryReadinessV1 } from '../../teams/credentials/deliveryV1.js';
 import { TeamCredentialResourceRecoveryActionV1Schema, resolveTeamResourceConnectedServiceSelectionV1 } from '../../teams/credentials/resourceV1.js';
 import { SessionEffectiveAccessV1Schema } from '../access/sessionEffectiveAccessV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { SessionModelSelectionV2Schema } from '../../providers/selection/v2.js';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingsV1, type QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
-import { readDeclaredConnectedAccountPurposeV1, resolveConnectedAccountPurposeSelectedAccountV1 } from '../../connect/connectedAccountPurposeSelectionV1.js';
+import { readDeclaredConnectedAccountPurposeV1, resolveConnectedAccountPurposeSelectedAccountV1,
+  type ConnectedAccountNativePurposeDeclarationInputV1 } from '../../connect/connectedAccountPurposeSelectionV1.js';
 import { isQualifiedConnectedAccountProfileUsableV4 } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
 import type { TeamCredentialResourceCatalogEntryV1 } from '../../teams/credentials/resourceV1.js';
 import type { TeamResourceConnectedServiceSelectionV2 } from '../../connect/connectedServiceBindings.js';
@@ -64,7 +66,8 @@ export function readSessionTeamCredentialReadiness(input: Readonly<{
     services: input.selection.deliveryMode === 'direct' ? [input.selection.disclosedMember.service]
       : source?.kind === 'connected_service' ? [source.service] : [] });
   return { kind: 'team', teamId: input.teamId, resourceId: input.selection.resourceId,
-    readiness: current ? resource.readiness : null, recoveryAction: current ? resource.recoveryAction : null };
+    readiness: current ? readTeamCredentialDeliveryReadinessV1(resource.readiness, input.selection.deliveryMode) : null,
+    recoveryAction: current ? resource.recoveryAction : null };
 }
 
 /** The existing purpose/profile owner decides usability; this projection never selects another account. */
@@ -85,8 +88,8 @@ export function readSessionPersonalCredentialReadiness(input: Parameters<typeof 
 export function readSessionOperationCredentialReadinessV1(input: Omit<Parameters<typeof resolveConnectedAccountPurposeSelectedAccountV1>[0], 'serviceRefs' | 'bindings'> & Readonly<{
   bindings: QualifiedConnectedAccountPurposeBindingsV1;
   teamSelection?: QualifiedConnectedAccountPurposeTeamResourceSelectionV1;
-  projection: Parameters<typeof readDeclaredConnectedAccountPurposeV1>[0]['projection'];
-  machineProvisionersById: Parameters<typeof readDeclaredConnectedAccountPurposeV1>[0]['machineProvisionersById'];
+  projection: ConnectedAccountNativePurposeDeclarationInputV1['projection'];
+  machineProvisionersById: ConnectedAccountNativePurposeDeclarationInputV1['machineProvisionersById'];
   teamResource: TeamCredentialResourceCatalogEntryV1 | null;
   machineId: string;
   executionAccountId: string | null;
@@ -140,30 +143,59 @@ const SessionReadinessFactsV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type SessionReadinessFactsV1 = z.infer<typeof SessionReadinessFactsV1Schema>;
 
+const SessionReadinessUnknownReasonV1Schema = lazyZodSchema(() => z.enum([
+  'session_machine_unknown', 'machine_readiness_unknown',
+  'agent_inventory_reader_unavailable', 'machine_host_facts_unavailable', 'machine_host_facts_missing',
+  'session_agent_unknown', 'agent_inventory_unavailable', 'agent_inventory_invalid',
+  'agent_inventory_item_missing', 'agent_inventory_item_unavailable', 'agent_inventory_not_current',
+  'agent_execution_state_unknown', 'invocation_access_unknown', 'team_credential_readiness_unknown',
+  'personal_credential_readiness_unknown', 'credential_selection_unknown',
+]));
+type SessionReadinessUnknownReasonV1 = z.infer<typeof SessionReadinessUnknownReasonV1Schema>;
+
 export const SessionReadinessV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionReadinessFactsV1Schema.shape, v: z.literal(1),
   status: z.enum(['ready', 'unavailable', 'unknown']),
   cause: z.nullable(z.enum(['configuration', 'machine', 'agent', 'invocation', 'credential'])),
+  reason: z.optional(SessionReadinessUnknownReasonV1Schema),
 }));
 export type SessionReadinessV1 = z.infer<typeof SessionReadinessV1Schema>;
 
 /** Pure diagnostic composition. Actual operations always re-admit at their original owner. */
-export function composeSessionReadinessV1(facts: SessionReadinessFactsV1): SessionReadinessV1 {
-  const result = (status: SessionReadinessV1['status'], cause: SessionReadinessV1['cause']): SessionReadinessV1 => ({ ...facts, v: 1, status, cause });
+export function composeSessionReadinessV1(facts: SessionReadinessFactsV1,
+  options?: Readonly<{ credentialRequiredForConversation?: boolean;
+    machineUnknownReason?: SessionReadinessUnknownReasonV1;
+    agentUnknownReason?: SessionReadinessUnknownReasonV1 }>): SessionReadinessV1 {
+  const result = (status: SessionReadinessV1['status'], cause: SessionReadinessV1['cause'],
+    reason?: SessionReadinessUnknownReasonV1): SessionReadinessV1 => ({ configured: facts.configured,
+      operation: facts.operation, machine: facts.machine, agent: facts.agent, invocation: facts.invocation,
+      credential: facts.credential, v: 1, status, cause, ...(reason ? { reason } : {}) });
   if (!facts.configured) return result('unavailable', 'configuration');
   if (facts.invocation?.capabilities.submitAgentInput === false) return result('unavailable', 'invocation');
   const machine = facts.machine?.status ?? 'unknown';
-  if (machine !== 'ready' && machine !== 'unknown' && machine !== 'probing') return result('unavailable', 'machine');
-  if (facts.agent?.current && ['needsSignIn', 'notInstalled', 'unsupported'].includes(facts.agent.state)) return result('unavailable', 'agent');
+  if (machine !== 'ready' && machine !== 'unknown') return result('unavailable', 'machine');
   const credential = facts.credential;
-  if (facts.operation === 'credential') {
+  const credentialRequired = facts.operation === 'credential'
+    || options?.credentialRequiredForConversation === true;
+  if (credentialRequired) {
     if (credential.kind === 'personal' && credential.usable === false) return result('unavailable', 'credential');
     if (credential.kind === 'team' && credential.readiness && credential.readiness.kind !== 'available') return result('unavailable', 'credential');
   }
-  if (machine !== 'ready') return result('unknown', 'machine');
-  if (!facts.agent?.current || facts.agent.state !== 'ready') return result('unknown', 'agent');
-  if (!facts.invocation) return result('unknown', 'invocation');
-  if (facts.operation === 'credential' && (credential.kind === 'not_required' || credential.kind === 'unknown'
-    || (credential.kind === 'personal' && credential.usable === null) || (credential.kind === 'team' && !credential.readiness))) return result('unknown', 'credential');
+  if (machine !== 'ready') return result('unknown', 'machine',
+    options?.machineUnknownReason ?? (facts.machine ? 'machine_readiness_unknown' : 'session_machine_unknown'));
+  // A Team-backed execution route is itself the requested credential operation.
+  // If its exact resource disappeared, report that route as unread instead of
+  // falling back to the backing Agent's native sign-in state.
+  if (credentialRequired && credential.kind === 'team' && !credential.readiness) {
+    return result('unknown', 'credential', 'team_credential_readiness_unknown');
+  }
+  if (facts.agent?.current && ['needsSignIn', 'notInstalled', 'unsupported'].includes(facts.agent.state)) return result('unavailable', 'agent');
+  if (!facts.agent?.current) return result('unknown', 'agent',
+    options?.agentUnknownReason ?? (facts.agent ? 'agent_inventory_not_current' : 'agent_inventory_item_missing'));
+  if (facts.agent.state !== 'ready') return result('unknown', 'agent', 'agent_execution_state_unknown');
+  if (!facts.invocation) return result('unknown', 'invocation', 'invocation_access_unknown');
+  if (credentialRequired && (credential.kind === 'not_required' || credential.kind === 'unknown'
+    || (credential.kind === 'personal' && credential.usable === null))) return result('unknown', 'credential',
+    credential.kind === 'personal' ? 'personal_credential_readiness_unknown' : 'credential_selection_unknown');
   return result('ready', null);
 }

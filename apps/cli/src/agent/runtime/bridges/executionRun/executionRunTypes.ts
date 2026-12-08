@@ -1,5 +1,8 @@
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type {
   AcpConfigOptionOverridesV1,
+  ActionExecuteFailure,
+  AgentSessionConfigurationSnapshotV1,
   BackendTargetRefV1,
   ConnectedServiceBindingsV2,
   ExecutionRunDisplay,
@@ -11,7 +14,6 @@ import type {
   ExecutionRunConnectedServicesLaunchV1,
   ExecutionRunResultContractV1,
   HappierStructuredInputV1,
-  ProviderBoundModelRef,
   PortableRuntimeDescriptorV1,
   SessionInputCausalPermissionAuthorityV1,
   SessionCapabilitySelectionV1,
@@ -40,15 +42,28 @@ export type ExecutionRunNativeOfferedModelReader = (request: Readonly<{
   runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
   connectedServices?: ConnectedServiceBindingsV2 | null;
   secretReferenceOverlay?: SecretReferenceOverlayV1;
-}>) => Promise<AgentProbeModel | undefined>;
+}>, signal?: AbortSignal) => Promise<AgentProbeModel | undefined>;
 
 export type ExecutionRunManagerStartParams = Readonly<{
+  replay?: import('@happier-dev/protocol').ExecutionRunReplaySeedRequest;
+  requesterExecutionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Settled requester identity for this attached native start. Never an Action input. */
+  nativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
+  /** Host-prepared background for the bounded first turn. */
+  sideQuestionReplaySeed?: string;
+  /** Original nonsecret Review output choice, independent of the reviewer's own input. */
+  reviewOutputSelection?: import('@happier-dev/protocol/reviews/reviewNarration').ReviewOutputSelection | null;
+  /** Existing Account Voice invocation admitted by the signed Action front door; live only. */
+  actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
   /** Host-only caller lifetime for pending Voice initialization; detached after start accepts. */
   signal?: AbortSignal;
   projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
+  projectContext?: import('@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1').ProjectSessionDefaultsContextSelectionV1;
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   /** Nonsecret host-admitted custody identity; never accepted from authored Run input. */
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
+  /** Start admission refused this Review Run the installed Account's Review ports. */
+  installedReviewCustody?: 'refused';
   /** Session association is explicit; `null` is a daemon-owned detached run. */
   sessionId: string | null;
   /** Absolute depth stamped by host admission; parent refs are correlation only. */
@@ -59,6 +74,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   /** Host-private identity from an admitted Workflow Action leaf, never authored input. */
   workflowRunId?: string;
+  /** That Workflow's accepted origin Session for a detached Run; host-private, never authored input. */
+  workflowOriginSessionId?: string;
   /** Exact admitted invocation corpus; host-private and never reconstructed from Run input. */
   workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   intent: ExecutionRunIntent;
@@ -70,6 +87,9 @@ export type ExecutionRunManagerStartParams = Readonly<{
   promptCredentials?: import('@/persistence').StoredCredentials;
   /** Host-private native catalog reader bound to the admitted executable snapshot. */
   readNativeOfferedModel?: ExecutionRunNativeOfferedModelReader;
+  runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
+  /** Host-prepared model fact reused by invocation shaping; never retained Run input. */
+  nativeOfferedModel?: import('@happier-dev/protocol/models/descriptor').AgentModelDescriptor;
   backendTarget: BackendTargetRefV1;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   childSelection?: 'agentDefault';
@@ -121,7 +141,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
    */
   modelId?: string;
   /** Exact re-resolvable Agent/Provider/model tuple for this run. */
-  modelSelection?: ProviderBoundModelRef | null;
+  modelSelection?: PersonalSessionModelRef | null;
   /** Exact recipient-safe Team resource/model tuple for this run. */
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
   /**
@@ -140,6 +160,11 @@ export type ExecutionRunManagerStartParams = Readonly<{
   /** Host-private cause of this launch; never persisted as the Run's latest requester. */
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   permissionMode: string;
+  approvalProfileId?: string | null;
+  /** Captured selection provenance; authored Run input cannot set this. */
+  approvalProfileTeamOrGroupDerived?: boolean;
+  /** Host-captured creation choice, retained independently of later defaults. */
+  nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
   workspaceWrites?: 'allow' | 'deny';
   retentionPolicy: 'ephemeral' | 'resumable';
   runClass: 'bounded' | 'long_lived';
@@ -170,12 +195,14 @@ export type ExecutionRunManagerStartParams = Readonly<{
 }>;
 
 export type ExecutionRunStartResult = Readonly<{
+  actionInvocation?: ExecutionRunManagerStartParams['actionInvocation'];
   runId: string;
   callId: string;
   sidechainId: string;
   requestedConfiguration?: ExecutionRunRequestedConfiguration;
   resolvedSelection?: import('@happier-dev/protocol/execution/runs/requestedConfiguration').ExecutionRunResolvedSelection;
   preparedInstructionsFor?: import('@/agent/voice/agent/voiceAgentTypes').VoicePromptPreparation['preparedInstructionsFor'];
+  voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
 }>;
 
 export type ExecutionRunRuntimeSettings = Readonly<{
@@ -183,10 +210,21 @@ export type ExecutionRunRuntimeSettings = Readonly<{
 }>;
 
 export type ExecutionRunState = Readonly<{
+  promoted?: boolean;
+  /** Live original admission; public state excludes it and private retention stores only its token. */
+  executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
+  /** Private native identity held with this live Run. */
+  nativeRequester?: ExecutionRunManagerStartParams['nativeRequester'];
+  /** The accepted occurrence's invocation, never reconstructed from authored input or persisted. */
+  actionInvocation?: ExecutionRunManagerStartParams['actionInvocation'];
   /** Current controller's live setup facts; never persisted or exposed as public Run state. */
   projectSetup?: import('./executionRunProjectSetup').ExecutionRunProjectSetup;
+  /** Existing repository execution port held only by this live Run occurrence. */
+  scmComparisonOperations?: import('@/scm/comparisons/comparisonOperations').ScmComparisonOperations;
   /** Retained with this accepted occurrence, independently of public Run state. */
   requesterWorkAttributionV1?: import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1;
+  /** Start admission refused this Review Run the installed Account's Review ports. */
+  installedReviewCustody?: 'refused';
   /** Resolved host runtime engine, rather than a requested launch preference. */
   effectiveEngine?: Readonly<{ agentId: string; modelId?: string }>;
   runId: string;
@@ -194,6 +232,8 @@ export type ExecutionRunState = Readonly<{
   sidechainId: string;
   /** Immutable host-stamped Workflow parent; independent of a watched Session. */
   originWorkflowRunId?: string;
+  /** That parent's admitted origin Session, whose SCM evidence this detached Run reads. */
+  workflowOriginSessionId?: string;
   sessionId: string | null;
   depth: number;
   intent: ExecutionRunManagerStartParams['intent'];
@@ -207,6 +247,8 @@ export type ExecutionRunState = Readonly<{
   intentInput?: unknown;
   display?: ExecutionRunDisplay;
   permissionMode: string;
+  approvalProfileId?: string | null;
+  approvalProfileTeamOrGroupDerived?: boolean;
   workspaceWrites?: 'allow' | 'deny';
   retentionPolicy: ExecutionRunManagerStartParams['retentionPolicy'];
   runClass: ExecutionRunManagerStartParams['runClass'];
@@ -227,6 +269,9 @@ export type ExecutionRunState = Readonly<{
    * env values, or closures. Dev materializes the selection daemon-side (fail-closed) at resume.
    */
   launch?: Readonly<{
+    projectSourceRef?: NonNullable<ExecutionRunManagerStartParams['projectContext']>['sourceRef'];
+    reviewOutputSelection?: ExecutionRunManagerStartParams['reviewOutputSelection'];
+    nativeSandbox?: AgentSessionConfigurationSnapshotV1['nativeSandbox'];
     selectionSource?: 'explicit' | 'inherited' | 'independent' | 'retained';
     cwd?: string;
     capabilitySelection?: SessionCapabilitySelectionV1;
@@ -236,7 +281,8 @@ export type ExecutionRunState = Readonly<{
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     launchOrigin?: ExecutionRunLaunchOrigin;
     modelId?: string;
-    modelSelection?: ProviderBoundModelRef;
+    modelSelection?: PersonalSessionModelRef;
+    runnerAgentTarget?: import('@happier-dev/protocol').AgentExecutionTargetV1;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     connectedServicesSelection?: ConnectedServiceBindingsV2 | null;
@@ -271,8 +317,10 @@ export type ExecutionRunState = Readonly<{
     profileId?: string | null;
     chatModelId: string;
     commitModelId: string;
-    chatModelSelection?: ProviderBoundModelRef;
-    commitModelSelection?: ProviderBoundModelRef;
+    chatModelSelection?: PersonalSessionModelRef;
+    commitModelSelection?: PersonalSessionModelRef;
+    chatTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
+    commitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     commitConnectedServices?: ConnectedServiceBindingsV2 | null;
     commitIsolation: boolean;
     permissionIntent: PermissionIntent;
@@ -301,14 +349,13 @@ export type AttachRetainedRunSessionInput = (params: Readonly<{
 }>) => RetainedRunSessionInputAttachment | null;
 
 export type ExecutionRunActionParams = Readonly<{
+  caller?: import('@/agent/executionRuns/profiles/ExecutionRunIntentProfile').ExecutionRunProfileActionCaller;
   actionId: string;
   input?: unknown;
 }>;
 
-export type ExecutionRunActionResult = Readonly<{
+export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailure, 'ok'>> & {
   ok: boolean;
-  errorCode?: string;
-  error?: string;
   updatedToolResult?: unknown;
   result?: unknown;
 }>;

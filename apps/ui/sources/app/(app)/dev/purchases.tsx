@@ -1,30 +1,25 @@
 import * as React from 'react';
-import { View, Text, TextInput } from 'react-native';
+import { View, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { storage } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
+import { refreshAccountPlan, useAccountPlan } from '@/sync/domains/plans/accountPlanResource';
+import { openPlanCheckout, supportsStoreCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 
 export default function PurchasesDevScreen() {
-    // Get purchases directly from storage
-    const purchases = storage(state => state.purchases);
+    const accountPlan = useAccountPlan(entry => entry);
 
     // State for purchase form
     const [productId, setProductId] = React.useState('');
     const [isPurchasing, setIsPurchasing] = React.useState(false);
-    const [offerings, setOfferings] = React.useState<any>(null);
-    const [loadingOfferings, setLoadingOfferings] = React.useState(false);
-
-    // Sort entitlements alphabetically
-    const sortedEntitlements = React.useMemo(() => {
-        return Object.entries(purchases.entitlements).sort(([a], [b]) => a.localeCompare(b));
-    }, [purchases.entitlements]);
+    const [showOfferings, setShowOfferings] = React.useState(false);
+    const offerings = accountPlan.data?.offers;
 
     const handlePurchase = async () => {
         if (!productId.trim()) {
@@ -34,12 +29,19 @@ export default function PurchasesDevScreen() {
 
         setIsPurchasing(true);
         try {
-            const result = await sync.purchaseProduct(productId.trim());
-            if (result.success) {
+            const scope = getActiveServerAccountScope();
+            const plan = offerings?.plans.find(candidate => candidate.prices.some(price => price.storeProductId === productId.trim()));
+            const price = plan?.prices.find(candidate => candidate.storeProductId === productId.trim());
+            if (!scope || !plan || !price || !supportsStoreCheckout()) {
+                Modal.alert('Purchase Failed', 'This Home does not offer this store product');
+                return;
+            }
+            const result = await openPlanCheckout({ plan, interval: price.interval, accountId: scope.accountId });
+            if (result === 'opened') {
                 Modal.alert('Success', 'Purchase completed successfully');
                 setProductId('');
             } else {
-                Modal.alert('Purchase Failed', result.error || 'Unknown error');
+                Modal.alert('Purchase Failed', 'The store purchase did not complete');
             }
         } catch (e) {
             console.error('Error purchasing product', e);
@@ -48,37 +50,12 @@ export default function PurchasesDevScreen() {
         }
     };
 
-    const fetchOfferings = async () => {
-        setLoadingOfferings(true);
-        try {
-            const result = await sync.getOfferings();
-            if (result.success) {
-                setOfferings(result.offerings);
-
-                // Log full offerings data
-                console.log('=== RevenueCat Offerings ===');
-                console.log('Current offering:', result.offerings.current?.identifier || 'None');
-
-                if (result.offerings.current) {
-                    console.log('\nCurrent Offering Packages:');
-                    Object.entries(result.offerings.current.availablePackages || {}).forEach(([key, pkg]: [string, any]) => {
-                        console.log(`  - ${key}: ${pkg.product.identifier} (${pkg.product.priceString})`);
-                    });
-                }
-
-                console.log('\nAll Offerings:');
-                Object.entries(result.offerings.all || {}).forEach(([id, offering]: [string, any]) => {
-                    console.log(`  - ${id} (${Object.keys(offering.availablePackages || {}).length} packages)`);
-                });
-
-                console.log('\nFull JSON:', JSON.stringify(result.offerings, null, 2));
-                console.log('===========================');
-            } else {
-                Modal.alert('Error', result.error || 'Failed to fetch offerings');
-            }
-        } finally {
-            setLoadingOfferings(false);
-        }
+    const logOfferings = () => {
+        setShowOfferings(true);
+        console.log('Account plan offers', offerings?.plans.map(plan => ({
+            id: plan.id,
+            prices: plan.prices.map(price => ({ interval: price.interval, productId: price.storeProductId, offeringId: price.storeOfferingId })),
+        })) ?? []);
     };
 
     const screenOptions = React.useMemo(() => {
@@ -95,45 +72,35 @@ export default function PurchasesDevScreen() {
             />
 
             <ItemList>
-                {/* Active Subscriptions */}
+                {/* Server Account Plan Truth */}
                 <ItemGroup
-                    title="Active Subscriptions"
-                    description={purchases.activeSubscriptions.length === 0 ? "No active subscriptions" : undefined}
+                    title="Account Plan"
+                    description={accountPlan.data?.plan ? `Via ${accountPlan.data.plan.via}` : "No active paid plan"}
                 >
-                    {purchases.activeSubscriptions.length > 0 ? (
-                        purchases.activeSubscriptions.map((productId, index) => (
-                            <Item
-                                key={index}
-                                title={productId}
-                                icon={<Icon name="check-circle" size={29} color="#34C759" />}
-                                showChevron={false}
+                    <Item
+                        title="Plan"
+                        detail={accountPlan.data?.plan?.name ?? "Free"}
+                        icon={
+                            <Icon
+                                name={accountPlan.data?.plan ? "check-circle" : "x-circle"}
+                                size={29}
+                                color={accountPlan.data?.plan ? "#34C759" : "#8E8E93"}
                             />
-                        ))
-                    ) : null}
-                </ItemGroup>
-
-                {/* Entitlements */}
-                <ItemGroup
-                    title="Entitlements"
-                    description={sortedEntitlements.length === 0 ? "No entitlements found" : "Green = active, Gray = inactive"}
-                >
-                    {sortedEntitlements.length > 0 ? (
-                        sortedEntitlements.map(([id, isActive]) => (
-                            <Item
-                                key={id}
-                                title={id}
-                                icon={
-                                    <Icon
-                                        name={isActive ? "check-circle" : "x-circle"}
-                                        size={29}
-                                        color={isActive ? "#34C759" : "#8E8E93"}
-                                    />
-                                }
-                                detail={isActive ? "Active" : "Inactive"}
-                                showChevron={false}
+                        }
+                        showChevron={false}
+                    />
+                    <Item
+                        title="Supporter"
+                        detail={accountPlan.data?.supporter.active ? "Active" : "Inactive"}
+                        icon={
+                            <Icon
+                                name={accountPlan.data?.supporter.active ? "check-circle" : "x-circle"}
+                                size={29}
+                                color={accountPlan.data?.supporter.active ? "#34C759" : "#8E8E93"}
                             />
-                        ))
-                    ) : null}
+                        }
+                        showChevron={false}
+                    />
                 </ItemGroup>
 
                 {/* Purchase Product */}
@@ -178,52 +145,41 @@ export default function PurchasesDevScreen() {
                     <Item
                         title="Refresh Purchases"
                         icon={<Icon name="arrow-clockwise" size={29} color="#007AFF" />}
-                        onPress={() => sync.refreshPurchases()}
+                        onPress={() => void refreshAccountPlan()}
                     />
                     <Item
-                        title={loadingOfferings ? "Loading Offerings..." : "Log Offerings"}
-                        icon={loadingOfferings ?
-                            <ActivitySpinner size="small" color="#007AFF" /> :
-                            <Icon name="file-text" size={29} color="#007AFF" />
-                        }
-                        onPress={fetchOfferings}
-                        disabled={loadingOfferings}
+                        title="Log Offerings"
+                        icon={<Icon name="file-text" size={29} color="#007AFF" />}
+                        onPress={logOfferings}
                     />
                 </ItemGroup>
 
                 {/* Offerings Info */}
-                {offerings && (
+                {showOfferings && offerings && (
                     <ItemGroup title="Offerings" description="Check console logs for full details">
                         <Item
-                            title="Current Offering"
-                            detail={offerings.current?.identifier || "None"}
+                            title="Current Plan"
+                            detail={accountPlan.data?.plan?.name ?? "None"}
                             showChevron={false}
                         />
                         <Item
-                            title="Total Offerings"
-                            detail={Object.keys(offerings.all || {}).length.toString()}
+                            title="Available Plans"
+                            detail={offerings.plans.length.toString()}
                             showChevron={false}
                         />
-                        {offerings.current && (
-                            <Item
-                                title="Available Packages"
-                                detail={Object.keys(offerings.current.availablePackages || {}).length.toString()}
-                                showChevron={false}
-                            />
-                        )}
                     </ItemGroup>
                 )}
 
                 {/* Debug Info */}
                 <ItemGroup title="Debug Info">
                     <Item
-                        title="RevenueCat Status"
-                        detail={sync.revenueCatInitialized ? "Initialized" : "Not Initialized"}
+                        title="Store Checkout"
+                        detail={supportsStoreCheckout() ? "Available" : "Unavailable"}
                         showChevron={false}
                     />
                     <Item
                         title="User ID"
-                        detail={sync.serverID || "Not available"}
+                        detail={getActiveServerAccountScope()?.accountId ?? "Not available"}
                         showChevron={false}
                     />
                 </ItemGroup>

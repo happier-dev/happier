@@ -1,15 +1,22 @@
 import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@happier-dev/protocol/teams/logo';
 import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
-import { TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
+import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
 
 import type { Fastify } from "@/app/api/types";
+import { z } from 'zod/mini';
+import { requirePresentUser, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 
 import {
     archiveTeamInTx,
     createTeamInTx,
+    readTeamSummariesForActorInTx,
     readTeamSummaryForActorInTx,
     restoreTeamInTx,
     updateTeamInTx,
@@ -24,6 +31,11 @@ import {
 import { registerTeamCredentialResourceRoutes } from "./credentials/registerTeamCredentialResourceRoutes";
 import { readTeamOperationAuthenticationFromRequest } from "./actorContext";
 import { createTeamRouteApp } from "./teamRouteApp";
+import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
+import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 
 /**
  * The Team lifecycle transports.
@@ -85,6 +97,48 @@ export function registerTeamRoutes(
     // projection cannot overwrite that distinct transport contract.
     registerTeamCredentialResourceRoutes(app, env);
 
+    // Each member's share of the pooled plan is something only the Team's
+    // admins see; members are told that much, never shown each other's use.
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_GET_ACTION_ID_V1, 'POST'), {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: TeamRefInputV1Schema,
+            response: { 200: TeamUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const requestEnv = await readRequestHomeEnv(request);
+        if (readServerEnabledBit(resolveServerFeaturesForGating(requestEnv), 'plans') !== true) {
+            return sendTeamError(reply, 'team_not_found');
+        }
+        const { teamId } = request.body;
+        const result = await inReadSnapshot(async tx => {
+            const access = await readTeamSummaryForActorInTx(tx, {
+                teamId, actorAccountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request, requestEnv),
+            });
+            if (!access.ok) return access;
+            if (!access.team.capabilities.manageMembers) return { ok: false as const, error: 'team_forbidden' as const };
+            const usage = await readTeamQuotaSnapshotInTx(tx, { teamId, env: requestEnv });
+            return usage ? { ok: true as const, usage } : { ok: false as const, error: 'team_not_found' as const };
+        });
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send(result.usage);
+    });
+
+    teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: TeamSharedResourcesSummaryInputV1Schema,
+            response: { 200: TeamSharedResourcesSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const result = await inReadSnapshot(tx => readTeamSharedResourcesSummaryInTx(tx, {
+            actorAccountId: request.userId, teamId: request.body.teamId,
+            authentication: readTeamOperationAuthenticationFromRequest(request, env),
+            sessionAuthentication: readSessionAccessAuthenticationFromRequest(request),
+        }));
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send(result.summary);
+    });
+
     teamsApp.post(homeDomainActionPathForMethod("teams.list", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
@@ -95,7 +149,7 @@ export function registerTeamRoutes(
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
 
-        const result = await inTx(async (tx) => listTeamsForActorInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamsForActorInTx(tx, {
             actorAccountId: request.userId,
             ...request.body,
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
@@ -111,7 +165,7 @@ export function registerTeamRoutes(
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
 
-        const result = await inTx(async (tx) => readTeamSummaryForActorInTx(tx, {
+        const result = await inReadSnapshot(tx => readTeamSummaryForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
@@ -122,26 +176,60 @@ export function registerTeamRoutes(
         return reply.send(result.team);
     });
 
-    teamsApp.post(homeDomainActionPathForMethod("teams.create", "POST"), {
+    teamsApp.post(TEAM_SUMMARIES_READ_BATCH_PATH_V1, {
         preHandler: app.authenticate,
+        attachValidation: true,
+        schema: { body: TeamSummariesReadBatchInputV1Schema, response: {
+            200: TeamSummariesReadBatchResultV1Schema, ...TEAM_ERROR_RESPONSES,
+        } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, "invalid_team_input");
+        if (request.authTokenKind !== "account" || request.authAuthority !== "present_user") {
+            return sendTeamError(reply, "team_forbidden");
+        }
+        const authentication = readTeamOperationAuthenticationFromRequest(request, env);
+        const entries = await inReadSnapshot(tx => readTeamSummariesForActorInTx(tx, {
+            teamIds: request.body.teamIds,
+            actorAccountId: request.userId,
+            authentication,
+        }));
+        return reply.send({ v: 1, results: [...entries].map(([teamId, result]) =>
+            result.ok ? result.team : { teamId, error: result.error }) });
+    });
+
+    teamsApp.post(homeDomainActionPathForMethod("teams.create", "POST"), {
+        preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requirePresentUser] : app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "account.settings") },
         attachValidation: true,
-        schema: { body: TeamCreateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamCreateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES,
+            403: z.union([TeamErrorV1Schema, PresentUserRequiredResponseSchema]) } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
 
-        const result = await inTx(async (tx) => createTeamInTx(tx, {
-            actorAccountId: request.userId,
-            name: request.body.name,
-            description: request.body.description,
-            ...(request.body.initialOwnerAccountId === undefined
-                ? {}
-                : { initialOwnerAccountId: request.body.initialOwnerAccountId }),
-            requestKey: request.body.requestKey,
-            env,
-            authentication: readTeamOperationAuthenticationFromRequest(request, env),
-        }), { isolationLevel: "ReadCommitted" /* Exclusive ordered creation audience precedes Home policy, owner eligibility and dedupe reads. */ });
-        if (!result.ok) return sendTeamError(reply, result.error);
+        let result: Awaited<ReturnType<typeof createTeamInTx>>;
+        try {
+            result = await inTx(async (tx) => {
+                const created = await createTeamInTx(tx, {
+                    actorAccountId: request.userId,
+                    name: request.body.name,
+                    description: request.body.description,
+                    ...(request.body.initialOwnerAccountId === undefined
+                        ? {}
+                        : { initialOwnerAccountId: request.body.initialOwnerAccountId }),
+                    requestKey: request.body.requestKey,
+                    env,
+                    authentication: readTeamOperationAuthenticationFromRequest(request, env),
+                });
+                if (created.ok) await acceptHostedTermsOptInInTx(tx, {
+                    accountId: request.userId, context: 'team_creation', acceptance: request.body.termsAcceptance, env,
+                });
+                return created;
+            }, { isolationLevel: "ReadCommitted" /* Exclusive ordered creation audience precedes Home policy, owner eligibility and dedupe reads. */ });
+        } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) return sendTeamError(reply, 'terms_acceptance_required');
+            throw error;
+        }
+        if (!result.ok) return sendTeamError(reply, result.error, result.details);
         return reply.send(result.team);
     });
 

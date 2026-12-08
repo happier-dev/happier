@@ -49,6 +49,7 @@ export function useSessionExecutionRunLaunchability(
     sessionId: string,
     session: Session | null | undefined,
     explicitServerId?: string | null,
+    options?: Readonly<{ observeRunHistory?: boolean }>,
 ): UseSessionExecutionRunLaunchabilityResult {
     const normalizedExplicitServerId = typeof explicitServerId === 'string' && explicitServerId.trim().length > 0
         ? explicitServerId.trim()
@@ -62,17 +63,17 @@ export function useSessionExecutionRunLaunchability(
         && !areServerProfileIdentifiersEquivalent(session.serverId, sessionTargetServerId)
         ? null
         : session;
-    // Settings affect resume admission only for inactive Sessions. Active
-    // launchers must not subscribe to unrelated Account preference changes.
+    // Only backend enablement affects this inactive Session's resume settings.
+    // Active launchers do not need a settings subscription for resume admission.
     const resumeSettings = useSettingsSelector(React.useCallback(
-        (settings) => scopedSession?.active === false ? settings : null,
+        (settings) => scopedSession?.active === false ? { backendEnabledByTargetKey: settings.backendEnabledByTargetKey } : null,
         [scopedSession?.active],
-    ));
+    ), ['backendEnabledByTargetKey']);
     const executionRunsEnabled = useFeatureEnabled(
         'execution.runs',
         sessionTargetServerId ? { scopeKind: 'spawn', serverId: sessionTargetServerId } : undefined,
     );
-    const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId);
+    const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId, options);
     const executionRunsBackends = useExecutionRunsBackendsForSession(sessionId, sessionTargetServerId);
     const { machineReachable } = useSessionMachineReachability(sessionId, sessionTargetServerId);
     const machineTarget = useSessionMachineTarget(sessionId, sessionTargetServerId);

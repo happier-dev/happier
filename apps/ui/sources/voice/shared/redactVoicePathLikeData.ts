@@ -56,10 +56,14 @@ function replaceAbsolutePathPatterns(value: string): string {
     return ABSOLUTE_PATH_PATTERNS.reduce((current, pattern) => current.replace(pattern, REDACTED_PATH_TOKEN), value);
 }
 
-function redactPathLikeTokens(value: string): string {
+function redactPathLikeTokens(value: string, preserveCatalogRelativePaths = false): string {
     return value.replace(CANDIDATE_PATH_TOKEN_PATTERN, (candidate) => {
         const trimmed = stripWrappingPunctuation(candidate);
         if (!trimmed) return candidate;
+        if (preserveCatalogRelativePaths) {
+            return /^(?:\/|~[\\/]|\.{1,2}[\\/])/.test(trimmed)
+                ? candidate.replace(trimmed, REDACTED_PATH_TOKEN) : candidate;
+        }
         if (!looksLikeRelativePathLike(trimmed)) return candidate;
         return candidate.replace(trimmed, REDACTED_PATH_TOKEN);
     });
@@ -76,30 +80,46 @@ export function redactVoicePathLikeString(value: string): string {
     return redactPathLikeTokens(replaceAbsolutePathPatterns(value));
 }
 
-export function redactVoicePathLikeData(input: unknown): unknown {
+export function redactVoicePathLikeData(input: unknown, options?: Readonly<{
+    preserveSchemaFieldPaths?: boolean;
+    catalogMetadata?: 'settingsDeclarations';
+}>): unknown {
     const seen = new Set<object>();
 
-    const walk = (value: unknown, depth: number, parentKey: string | null): unknown => {
+    const walk = (value: unknown, depth: number, parentKey: string | null, schemaSectionField = false,
+        catalogValue = false): unknown => {
         // Provider-bound redaction must fail closed at the traversal guard. An
         // untouched deep subtree could otherwise carry paths beyond the limit.
         if (depth > 20) return null;
         if (typeof value === 'string') {
-            if (isPathBearingFieldKey(parentKey) && value.trim()) {
+            // The Action catalog owns these section pointers. They address
+            // schema definitions, rather than files on the person's machine.
+            if (options?.preserveSchemaFieldPaths && schemaSectionField && parentKey === 'path') return value;
+            // Catalog `path` values name schema operands (pageId, anchor, ...).
+            // Actual filesystem strings still pass through content redaction below.
+            if (isPathBearingFieldKey(parentKey) && value.trim()
+                && !(options?.preserveSchemaFieldPaths && parentKey === 'path')) {
                 return REDACTED_PATH_TOKEN;
             }
-            return redactVoicePathLikeString(value);
+            // Catalog values can contain qualified IDs with slashes.
+            // Absolute paths still pass through the standard redactor.
+            return catalogValue
+                ? redactPathLikeTokens(replaceAbsolutePathPatterns(value), true)
+                : redactVoicePathLikeString(value);
         }
         if (!value || typeof value !== 'object') return value;
         if (seen.has(value as object)) return null;
         seen.add(value as object);
 
         if (Array.isArray(value)) {
-            return value.map((entry) => walk(entry, depth + 1, parentKey));
+            const declarations = options?.catalogMetadata === 'settingsDeclarations' && parentKey === 'items';
+            return value.map(entry => walk(entry, depth + 1, parentKey, false, catalogValue || declarations));
         }
 
         const output: Record<string, unknown> = {};
         for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-            output[key] = walk(entry, depth + 1, key);
+            output[key] = walk(entry, depth + 1, key,
+                parentKey === 'schemaSections' || parentKey === 'schemaSection', catalogValue);
         }
         return output;
     };

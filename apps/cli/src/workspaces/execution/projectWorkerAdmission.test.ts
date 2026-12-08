@@ -139,9 +139,9 @@ describe('finite target admission and real reservation custody', () => {
     memory = null;
     expect(await admission.observeServiceEligibility(demand, { includeLoad: false })).toEqual({ eligible: false, reason: 'memory_unavailable' });
     expect(await admission.observeServiceEligibility(undefined, { includeLoad: false })).toEqual({ eligible: true });
-    drain.beginTemporaryDrain();
+    const releaseDrain = drain.beginTemporaryDrain();
     expect(await admission.observeServiceEligibility(undefined, { includeLoad: false })).toEqual({ eligible: false, reason: 'draining' });
-    drain.resume();
+    releaseDrain();
     expect(await admission.observeServiceEligibility(undefined, { includeLoad: false })).toEqual({ eligible: true });
     expect(admission.dependencies()).toEqual([]);
   });
@@ -155,9 +155,11 @@ describe('finite target admission and real reservation custody', () => {
     expect(h.started).toEqual(['resident']);
     h.setPolicy({ accepting: false, runAtMost: 1 });
     expect(await h.admission.observeServiceEligibility(demand)).toEqual({ eligible: true,
-      load: { kind: 'known', running: 1, queued: 1, accepting: false, runAtMost: 1 } });
+      load: { kind: 'known', running: 1, queued: 1, accepting: false, runAtMost: 1 },
+      observedMemory: { totalBytes: 100, availableBytes: 100 } });
     h.setPolicyUnavailable(true);
-    expect(await h.admission.observeServiceEligibility(demand)).toEqual({ eligible: true, load: { kind: 'unknown' } });
+    expect(await h.admission.observeServiceEligibility(demand)).toEqual({ eligible: true, load: { kind: 'unknown' },
+      observedMemory: { totalBytes: 100, availableBytes: 100 } });
     h.setMemory({ totalBytes: 100, availableBytes: 1 });
     expect(await h.admission.observeServiceEligibility(demand)).toMatchObject({ eligible: true });
     expect(await h.admission.observeServiceEligibility({ ...demand, bytes: 101 }))
@@ -165,11 +167,11 @@ describe('finite target admission and real reservation custody', () => {
     h.setMemory(null);
     expect(await h.admission.observeServiceEligibility(demand)).toMatchObject({ eligible: false, reason: 'memory_unavailable' });
     expect(await h.admission.observeServiceEligibility()).toMatchObject({ eligible: true });
-    h.drain.beginTemporaryDrain();
+    const releaseDrain = h.drain.beginTemporaryDrain();
     expect(await h.admission.observeServiceEligibility()).toMatchObject({ eligible: false, reason: 'draining' });
     expect(h.started).toEqual(['resident']);
     expect(h.admission.dependencies()).toHaveLength(2);
-    h.drain.resume(); h.setPolicyUnavailable(false); h.setPolicy({ accepting: true, runAtMost: 1 });
+    releaseDrain(); h.setPolicyUnavailable(false); h.setPolicy({ accepting: true, runAtMost: 1 });
     h.setMemory({ totalBytes: 100, availableBytes: 100 });
     h.gates.get('resident')!.resolve(success); await turn();
     h.gates.get('waiting')!.resolve(success); await turn();
@@ -181,7 +183,8 @@ describe('finite target admission and real reservation custody', () => {
     const observer = h.admission;
     h.setMemory({ totalBytes: 100, availableBytes: 10 });
     expect(await observer.observeFiniteEligibility(demand)).toEqual({ eligible: true,
-      load: { kind: 'known', running: 0, queued: 0, accepting: true, runAtMost: 1 } });
+      load: { kind: 'known', running: 0, queued: 0, accepting: true, runAtMost: 1 },
+      observedMemory: { totalBytes: 100, availableBytes: 10 } });
     expect(await observer.observeFiniteEligibility({ ...demand, bytes: 101 }))
       .toMatchObject({ eligible: false, reason: 'memory_insufficient' });
     h.setMemory(null);
@@ -189,9 +192,9 @@ describe('finite target admission and real reservation custody', () => {
     expect(await observer.observeFiniteEligibility()).toMatchObject({ eligible: true });
     h.setPolicy({ accepting: false, runAtMost: 1 });
     expect(await observer.observeFiniteEligibility()).toMatchObject({ eligible: false, reason: 'not_accepting' });
-    h.drain.beginTemporaryDrain();
+    const releaseDrain = h.drain.beginTemporaryDrain();
     expect(await observer.observeFiniteEligibility()).toMatchObject({ eligible: false, reason: 'draining' });
-    h.drain.resume(); h.setPolicyUnavailable(true);
+    releaseDrain(); h.setPolicyUnavailable(true);
     expect(await observer.observeFiniteEligibility(demand)).toEqual({ eligible: false, reason: 'policy_unavailable', load: { kind: 'unknown' } });
     expect(h.acceptedHandles).toEqual([]); expect(h.started).toEqual([]);
     expect(h.admission.dependencies()).toEqual([]); expect(h.store.list(scope).items).toEqual([]);
@@ -200,7 +203,8 @@ describe('finite target admission and real reservation custody', () => {
     await h.run('resident'); await h.run('pressure', demand); await turn();
     h.setPolicy({ accepting: true, runAtMost: null }); h.setMemory({ totalBytes: 100, availableBytes: 100 });
     expect(await observer.observeFiniteEligibility(demand)).toEqual({ eligible: true,
-      load: { kind: 'known', running: 1, queued: 1, accepting: true, runAtMost: null } });
+      load: { kind: 'known', running: 1, queued: 1, accepting: true, runAtMost: null },
+      observedMemory: { totalBytes: 100, availableBytes: 100 } });
     expect(h.started).toEqual(['resident']);
     h.gates.get('resident')!.resolve(success); await turn();
     h.gates.get('pressure')!.resolve(success); await turn();
@@ -285,13 +289,13 @@ describe('finite target admission and real reservation custody', () => {
     await h.run('first'); await h.run('second'); await h.run('third');
     h.setPolicy({ accepting: false, runAtMost: 1 });
     expect(await h.run('refused')).toMatchObject({ ok: true, result: { kind: 'not_accepted', reason: 'not_accepting' } });
-    h.drain.beginTemporaryDrain();
+    const releaseDrain = h.drain.beginTemporaryDrain();
     expect(await h.run('drained')).toMatchObject({ ok: true, result: { kind: 'not_accepted', reason: 'draining' } });
     h.gates.get('first')!.resolve(success); await turn();
     expect(h.started).toEqual(['first', 'second']);
     h.gates.get('second')!.resolve(success); await turn();
     expect(h.started).toEqual(['first', 'second', 'third']);
-    h.drain.resume(); h.setPolicy({ accepting: true, runAtMost: 1 });
+    releaseDrain(); h.setPolicy({ accepting: true, runAtMost: 1 });
     expect(await h.run('reopened')).toMatchObject({ ok: true, result: { operation: { state: 'accepted' } } });
     h.gates.get('third')!.resolve(success); await turn();
     expect(h.started).toEqual(['first', 'second', 'third', 'reopened']);
@@ -322,6 +326,44 @@ describe('finite target admission and real reservation custody', () => {
     await h.run('spare', small); await turn();
     expect(h.started).toEqual(['first', 'second', 'resident', 'spare']);
     h.gates.get('resident')!.resolve(success); h.gates.get('spare')!.resolve(success); await turn();
+  });
+
+  it('holds fresh-memory demand only while memory-bound work is queued, admits only on a reading taken after it, and never leaks it', async () => {
+    let fresh: { totalBytes: number; availableBytes: number } | null = null;
+    const holds = { acquired: 0, released: 0 };
+    const started: string[] = [];
+    const finishers: Array<() => void> = [];
+    const admission = createProjectWorkerAdmission({ machineId: scope.machineId, admissionDrain: createDaemonAdmissionDrain(),
+      readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: null }, metadataVersion: 1, source: 'stored' }),
+      readMemory: () => ({ totalBytes: 100, availableBytes: 100 }),
+      holdMemoryDemand: () => { holds.acquired++; return { readFresh: () => fresh, release: () => { holds.released++; } }; } });
+    const execute = (operationId: string, signal: AbortSignal, bytes: number) => admission.execute({
+      operationId, workspaceRefId: 'worker-copy', signal, accept: () => {},
+      ...(bytes > 0 ? { memoryDemand: { bytes } as ProjectMemoryDemandV1 } : {}),
+      run: async () => { started.push(operationId); await new Promise<void>(resolve => finishers.push(resolve));
+        return { kind: 'process_settled', result: { ok: true, result: {} } }; } });
+    const plain = execute('plain', new AbortController().signal, 0);
+    await turn();
+    expect(started).toEqual(['plain']);
+    expect(holds.acquired).toBe(0);
+    const controller = new AbortController();
+    const cancelledWorker = execute('cancelled', controller.signal, 50);
+    await turn();
+    expect(holds).toEqual({ acquired: 1, released: 0 });
+    expect(started).toEqual(['plain']);
+    controller.abort();
+    await expect(cancelledWorker).resolves.toMatchObject({ errorCode: 'cancelled' });
+    expect(holds).toEqual({ acquired: 1, released: 1 });
+    const admitted = execute('admitted', new AbortController().signal, 50);
+    await turn();
+    expect(holds).toEqual({ acquired: 2, released: 1 });
+    expect(started).toEqual(['plain']);
+    fresh = { totalBytes: 100, availableBytes: 80 };
+    await admission.notifyChanged();
+    expect(started).toEqual(['plain', 'admitted']);
+    expect(holds).toEqual({ acquired: 2, released: 2 });
+    finishers.forEach(finish => finish());
+    await Promise.all([plain, admitted]);
   });
 
   it('distinguishes permanent total shortage, telemetry refusal and temporary available-memory queueing', async () => {

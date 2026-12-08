@@ -98,6 +98,15 @@ function defineScanBindingProbe(bindingPath: string) {
 }
 
 describe('PostHog plugin manifest', () => {
+    it('exports checkpoint Collection callbacks through its author entry', async () => {
+        const entry = await import('./index.js');
+        const collections = PLUGIN_MANIFEST.contributes.accountCollections;
+        expect(collections).not.toHaveLength(0);
+        expect(entry).toHaveProperty('collectionMigrations', Object.fromEntries(
+            collections.map((collection) => [collection.id, []]),
+        ));
+    });
+
     it('publishes the manifest subpath consumed by the bundled-plugin registry', async () => {
         const packageJson = JSON.parse(
             await readFile(new URL('../package.json', import.meta.url), 'utf8'),
@@ -154,7 +163,12 @@ describe('PostHog plugin manifest', () => {
         const actions = new Map(PLUGIN_MANIFEST.contributes.actions.map((action) => [action.id, action]));
         expect(actions.has('posthog/capability')).toBe(false);
         for (const id of Object.values(POSTHOG_ACTION_IDS)) {
-            expect(actions.get(id)?.execution).toEqual({ target: 'daemon' });
+            if (id === POSTHOG_ACTION_IDS.setupIssueEvent || id === POSTHOG_ACTION_IDS.resetIssueEvent) {
+                expect(actions.get(id)?.execution).toEqual({ target: 'daemon' });
+                expect(actions.get(id)?.hostAccess ?? []).toEqual([]);
+                continue;
+            }
+            expect(actions.get(id)?.execution).toEqual({ target: 'account', account: { artifactId: 'posthog-account-runtime', exportName: 'activate' } });
             expect(actions.get(id)?.hostAccess)
                 .toEqual([POSTHOG_CONNECTED_ACCOUNT_PURPOSE, 'posthog-network']);
         }
@@ -262,7 +276,7 @@ describe('PostHog plugin manifest', () => {
 
     it('exposes the same purpose-bound configuration reader to UI, agent, MCP and CLI', () => {
         expect(PLUGIN_MANIFEST.contributes.actions.find(action => action.id === POSTHOG_ACTION_IDS.configuration))
-            .toMatchObject({ surfaces: ['ui', 'agent', 'mcp', 'cli'], connectedAccountPurposeBindings: [{
+            .toMatchObject({ surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], connectedAccountPurposeBindings: [{
                 path: 'binding.account', purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
             }] });
     });
@@ -274,10 +288,10 @@ describe('PostHog plugin manifest', () => {
         const reveal = actions.get('posthog/code-variables');
 
         expect(reveal).toMatchObject({
-            execution: { target: 'daemon' },
+            execution: { target: 'account', account: { artifactId: 'posthog-account-runtime', exportName: 'activate' } },
             dangerLevel: 'safe',
             confirmation: { title: expect.anything(), body: expect.anything() },
-            surfaces: ['ui', 'agent', 'mcp', 'cli'],
+            surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
             hostAccess: [POSTHOG_CONNECTED_ACCOUNT_PURPOSE, 'posthog-network'],
             connectedAccountPurposeBindings: [{
                 path: 'instance.binding.account',
@@ -340,6 +354,8 @@ describe('PostHog plugin manifest', () => {
         // `plugin`) invocation stays exactly as reachable as before.
         const mountedOnly = [
             POSTHOG_ACTION_IDS.configuration,
+            POSTHOG_ACTION_IDS.listSavedInsights,
+            POSTHOG_ACTION_IDS.readSavedInsight,
             POSTHOG_ACTION_IDS.listInstances,
             POSTHOG_ACTION_IDS.listScopeUnits,
             POSTHOG_ACTION_IDS.issueEvents,
@@ -359,7 +375,9 @@ describe('PostHog plugin manifest', () => {
             .toEqual(sources.operations.get.declaration.surfaces);
         for (const id of [POSTHOG_ACTION_IDS.issueEvents, POSTHOG_ACTION_IDS.issueActivity,
             POSTHOG_ACTION_IDS.codeVariables, POSTHOG_ACTION_IDS.nativeOverview]) {
-            expect(actions.get(id)?.surfaces, id).toEqual(['ui', 'agent', 'mcp', 'cli']);
+            expect(actions.get(id)?.surfaces, id).toEqual(id === POSTHOG_ACTION_IDS.issueEvents
+                ? ['ui', 'agent', 'mcp', 'cli', 'plugin']
+                : ['ui', 'agent', 'mcp', 'cli', 'plugin']);
             expect(actions.get(id)?.dangerLevel, id).toBe('safe');
         }
         // And the mounted-only list is exact.

@@ -43,14 +43,15 @@ async function commitSkillNotice(
   session: Pick<ApiSessionClient, 'enqueueSessionEventCommitted'>,
   input: SessionCapabilityNoticeV1,
 ): Promise<void> {
-  const notice = SessionCapabilityNoticeV1Schema.parse(input);
   try {
-    // This optional warning has no delivery-dependent caller. Keep durable
-    // admission here; the existing stable-identity journal owns Home delivery.
-    await session.enqueueSessionEventCommitted({ type: 'message',
+    const notice = SessionCapabilityNoticeV1Schema.parse(input);
+    // The existing stable-identity journal owns Home delivery after admission.
+    const admission = await session.enqueueSessionEventCommitted({ type: 'message',
       message: notice.items.map(item => `${item.name} couldn't load · ${item.detail ?? item.code}`).join('\n'),
       [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice }, undefined, { awaitDelivery: false });
+    if (admission.persisted) return;
   } catch {
-    logger.warn('[skills] Session capability notice could not be committed');
+    // The Session remains usable when notice admission fails.
   }
+  logger.warn('[skills] Session capability notice could not be committed');
 }

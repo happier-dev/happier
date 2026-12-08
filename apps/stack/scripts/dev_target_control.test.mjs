@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseMutagenSyncList } from './utils/dev_targets/mutagen_runtime.mjs';
+import { renderMutagenProject } from './utils/dev_targets/mutagen_project.mjs';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const controlExecutable = resolve(testDir, '..', 'bin', 'hstack-dev-target-control');
@@ -54,6 +55,30 @@ async function executable(path, contents) {
   await chmod(path, 0o755);
 }
 
+test('sync control resolves relative daemon storage before selecting its shared namespace', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-sync-control-relative-'));
+  t.after(() => removeFixture(root));
+  const binDir = join(root, 'bin');
+  const dataDir = join(root, 'mutagen', 'data');
+  const session = root.split('/').at(-1);
+  await mkdir(binDir);
+  await executable(join(binDir, 'mutagen'), '#!/bin/sh\nif [ "$2" = list ]; then printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|2|ok|0|0\\n" "$3"; fi\n');
+  for (const configured of [dataDir, relative(binDir, dataDir)]) {
+    const result = spawnSync(controlExecutable, ['--sync-flush', session, '--', 'mutagen', 'sync', 'flush', session], {
+      cwd: binDir, encoding: 'utf8', env: { ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`, MUTAGEN_DATA_DIRECTORY: configured,
+        DBUS_SESSION_BUS_ADDRESS: '',
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const stateDir = `/tmp/happier-sync-control-${process.getuid()}${root}/mutagen/hstack-control`;
+  assert.equal(await readFile(join(stateDir, `${session}.flight`), 'utf8'), '2 2\n',
+    'relative and absolute spellings of one daemon must advance the same causal record');
+});
+
 async function waitForFile(path) {
   for (let attempt = 0; attempt < 250; attempt += 1) {
     try {
@@ -73,7 +98,7 @@ async function waitForExit(child) {
   });
 }
 
-test('dispatch recovery rescans transient scan problems and rejects persistent or unsafe problems', {
+test('dispatch recovery rescans reported problems and rejects persistent or malformed problems', {
   skip: process.platform !== 'linux',
 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-sync-rescan-'));
@@ -105,32 +130,36 @@ test('dispatch recovery rescans transient scan problems and rejects persistent o
   ].join('\n'));
   const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`,
     MUTAGEN_DATA_DIRECTORY: join(root, 'mutagen', 'data'), DBUS_SESSION_BUS_ADDRESS: '' };
-  const recover = (mode, error = 'hashed size mismatch: 847308 != 28672') => spawnSync(controlExecutable, ['--sync-check', 'happier-linux'], {
+  const recover = (mode, error = 'hashed size mismatch: 847308 != 28672', flush = false) => spawnSync(controlExecutable, flush
+    ? ['--sync-flush', 'happier-linux', '--', 'mutagen', 'sync', 'flush', 'happier-linux']
+    : ['--sync-check', 'happier-linux'], {
     env: { ...env, PROBLEM_MODE: mode, SCAN_ERROR: error }, encoding: 'utf8',
   });
-  for (const mode of ['transition', 'conflict']) {
+  for (const mode of ['conflict']) {
     assert.notEqual(recover(mode).status, 0);
     await assert.rejects(readFile(flushed), { code: 'ENOENT' });
   }
   for (const [mode, error] of [
-    ['transient', 'unable to open file: permission denied'],
-    ['mixed', 'unable to open file: permission denied'],
     ['excluded', 'hashed size mismatch: 1 != 2'],
     ['transient', 'hashed size mismatch: 1 != 2\npermission denied'],
   ]) {
     assert.notEqual(recover(mode, error).status, 0);
     await assert.rejects(readFile(flushed), { code: 'ENOENT' });
   }
+  for (const mode of ['transition', 'mixed']) {
+    assert.equal(recover(mode, 'unable to open file: permission denied').status, 0);
+  }
   const transient = recover('transient');
   assert.equal(transient.status, 0, transient.stderr);
+  await assert.rejects(readFile(flushed), { code: 'ENOENT' });
+  const recovered = recover('transient', undefined, true);
+  assert.equal(recovered.status, 0, recovered.stderr);
   assert.equal(await readFile(flushed, 'utf8'), 'cycle');
   await rm(flushed);
-  const persistent = recover('persistent');
+  assert.equal(recover('persistent').status, 0, 'candidate inspection admits classified rescan without performing it');
+  const persistent = recover('persistent', undefined, true);
   assert.equal(persistent.status, 1, persistent.stderr);
-  assert.equal(await readFile(flushed, 'utf8'), 'cycle');
-  await rm(flushed);
-  assert.equal(recover('transient').status, 0);
-  assert.equal(await readFile(flushed, 'utf8'), 'cycle');
+  assert.equal(await readFile(flushed, 'utf8'), 'cyclecycle', 'a persistent scan problem settles after one rescan');
   await rm(flushed);
   const postflush = spawnSync(controlExecutable, ['--sync-flush', 'happier-linux', '--', 'mutagen', 'sync', 'flush', 'happier-linux'], {
     env: { ...env, PROBLEM_MODE: 'postflush', SCAN_ERROR: 'hashed size mismatch: 1 != 2' }, encoding: 'utf8',
@@ -139,7 +168,7 @@ test('dispatch recovery rescans transient scan problems and rejects persistent o
   assert.equal(await readFile(flushed, 'utf8'), 'cyclecycle', 'a scan race during the causal flush gets the existing fresh retry');
 });
 
-test('the causal barrier retries known transient transition problems once and requires clean final evidence', {
+test('the causal barrier rescans transition problems once and requires clean final evidence', {
   skip: process.platform === 'win32',
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-sync-transition-recovery-'));
@@ -152,7 +181,7 @@ test('the causal barrier retries known transient transition problems once and re
     'case "$2" in',
     '  flush) printf cycle >> "$FLUSH_MARKER"; exit 0 ;;',
     '  list)',
-    '    prefix=; case "$5" in *".Path"*) prefix="source|" ;; esac',
+    '    prefix=; case "$5" in *".Path"*) prefix=".project/plans/audit/lanes/captures/matrix.json|" ;; esac',
     '    transition=1/0',
     '    if [ "$PROBLEM_MODE" = clears ] && [ -e "$FLUSH_MARKER" ]; then transition=0/0; fi',
     '    if [ "$PROBLEM_MODE" = postflush ] && [ ! -e "$FLUSH_MARKER" ]; then transition=0/0; fi',
@@ -170,30 +199,137 @@ test('the causal barrier retries known transient transition problems once and re
   const errors = ['unable to validate existing file: modification detected',
     'unable to walk to parent path: leaf name does not exist or has incorrect casing',
     'unable to set staged file permissions: chmod /tmp/staged: no such file or directory',
-    'unable to relocate staged file: file exists'];
+    'unable to relocate staged file: file exists',
+    'unable to set staged file permissions: permission denied'];
   const inspect = (error, excludedTransitionProblems = 0) => parseMutagenSyncList(JSON.stringify([{
     name: 'happier-linux', paused: false, status: 'watching', successfulCycles: 2,
     alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true,
       transitionProblems: [{ path: 'source', error }], excludedTransitionProblems },
   }]), 'happier-linux');
+  const postflush = run('postflush', errors[2], true);
+  assert.equal(postflush.status, 0, postflush.stderr);
+  assert.equal(await readFile(marker, 'utf8'), 'cyclecycle', 'a race during the admitted flush gets one fresh cycle');
+  await rm(marker);
   for (const error of errors) {
     assert.equal(inspect(error).recovery, 'rescan', 'JSON and native consumers must share the same recovery policy');
     const recovered = run('clears', error);
     assert.equal(recovered.status, 0, recovered.stderr);
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    const flushed = run('clears', error, true);
+    assert.equal(flushed.status, 0, flushed.stderr);
     assert.equal(await readFile(marker, 'utf8'), 'cycle');
     await rm(marker);
   }
-  assert.notEqual(run('persistent', errors[0]).status, 0);
-  assert.equal(await readFile(marker, 'utf8'), 'cycle', 'persistent problems cannot cause an unbounded retry');
+  assert.equal(run('persistent', errors[0]).status, 0);
+  assert.notEqual(run('persistent', errors[0], true).status, 0);
+  assert.equal(await readFile(marker, 'utf8'), 'cyclecycle', 'persistent problems cannot cause an unbounded retry');
   await rm(marker);
-  for (const [mode, error] of [['persistent', 'unable to set staged file permissions: permission denied'], ['excluded', errors[0]], ['persistent', `${errors[0]}\npermission denied`]]) {
+  for (const [mode, error] of [['excluded', errors[0]], ['persistent', `${errors[0]}\npermission denied`]]) {
     assert.equal(inspect(error, mode === 'excluded' ? 1 : 0).recovery, undefined);
     assert.notEqual(run(mode, error).status, 0);
     await assert.rejects(readFile(marker), { code: 'ENOENT' });
   }
-  const postflush = run('postflush', errors[0], true);
-  assert.equal(postflush.status, 0, postflush.stderr);
-  assert.equal(await readFile(marker, 'utf8'), 'cyclecycle', 'a race during the admitted flush gets one fresh cycle');
+});
+
+test('project log churn does not wedge the flush while persistent source transitions still block it', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-sync-log-churn-'));
+  t.after(() => removeFixture(root));
+  const binDir = join(root, 'bin');
+  await mkdir(binDir);
+  const rendered = renderMutagenProject({ sourceDir: root, targets: [] });
+  const ignores = rendered.split('\n').filter(line => line.startsWith('        - '))
+    .map(line => JSON.parse(line.slice(10)));
+  const git = spawnSync('git', ['init', '--quiet', root]);
+  assert.equal(git.status, 0);
+  await writeFile(join(root, '.gitignore'), `${ignores.join('\n')}\n`);
+  await writeFile(join(root, 'empty-excludes'), '');
+  // Mutagen is the external boundary. Reproduce its observed missing-stage
+  // result for each included file changed during the flush, using the real
+  // generated ignore policy and Git's matcher rather than a second parser.
+  await executable(join(binDir, 'mutagen'), [
+    '#!/bin/sh',
+    'cd "$CHURN_ROOT" || exit 1',
+    'case "$2" in',
+    '  flush) printf "appended during flush\\n" >> "$CHURN_PATH"; exit 0 ;;',
+    '  list)',
+    '    transition=1/0',
+    '    git -c "core.excludesFile=$CHURN_ROOT/empty-excludes" check-ignore --no-index --quiet -- "$CHURN_PATH" && transition=0/0',
+    '    printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|%s|active|2|ok|0|0\\n" "$3" "$transition"',
+    '    [ "$transition" = 0/0 ] || printf "%s|unable to swap file: unable to set staged file permissions: chmod /tmp/staged: no such file or directory\\n" "$CHURN_PATH" ;;',
+    'esac',
+  ].join('\n'));
+  const flush = async path => {
+    await mkdir(join(root, dirname(path)), { recursive: true });
+    await writeFile(join(root, path), 'initial\n');
+    const result = spawnSync(controlExecutable,
+      ['--sync-flush', 'happier-churn', '--', 'mutagen', 'sync', 'flush', 'happier-churn'], {
+        env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`,
+          MUTAGEN_DATA_DIRECTORY: join(root, 'mutagen', 'data'), DBUS_SESSION_BUS_ADDRESS: '',
+          CHURN_ROOT: root, CHURN_PATH: path }, encoding: 'utf8',
+      });
+    assert.match(await readFile(join(root, path), 'utf8'), /appended during flush/);
+    return result;
+  };
+  const timeline = '.project/plans/2026-10-02-changes-walkthrough/lanes/wt-verify/logs/N5-timeline.txt';
+  const accepted = await flush(timeline);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  for (const path of ['apps/stack/source.mjs', '.project/plans/audit/briefs/worker-input.json']) {
+    const rejected = await flush(path);
+    assert.notEqual(rejected.status, 0, path);
+    assert.ok(rejected.stderr.includes(path), rejected.stderr);
+  }
+});
+
+test('an open flush reports a session that becomes unable to synchronize', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-sync-live-failure-'));
+  t.after(() => removeFixture(root));
+  const binDir = join(root, 'bin');
+  const dataDir = join(root, 'mutagen', 'data');
+  const started = join(root, 'flush-started');
+  const release = join(root, 'flush-release');
+  const terminal = join(root, 'session-terminal');
+  const observed = join(root, 'terminal-observed');
+  await mkdir(binDir, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+  await executable(join(binDir, 'mutagen'), [
+    '#!/bin/sh',
+    'case "$2" in',
+    '  flush)',
+    `    : > ${JSON.stringify(started)}`,
+    `    trap ': > ${JSON.stringify(root)}/flush-terminated; exit 0' TERM`,
+    `    while [ ! -e ${JSON.stringify(release)} ]; do sleep 0.02; done`,
+    '    ;;',
+    '  list)',
+    `    if [ -e ${JSON.stringify(terminal)} ]; then : > ${JSON.stringify(observed)}; printf "%s|HaltedOnRootDeletion|false|false|X|X|X|false|X|X|X|active|2|ok|0|0\\n" "$3";`,
+    `    else printf "%s|Watching|false|true|1|0/0|0/0|true|1|0/0|0/0|active|2|ok|0|0\\n" "$3"; fi`,
+    '    ;;',
+    'esac',
+  ].join('\n'));
+  const env = {
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH ?? ''}`,
+    MUTAGEN_DATA_DIRECTORY: dataDir,
+    DBUS_SESSION_BUS_ADDRESS: '',
+  };
+  const child = spawn(controlExecutable, [
+    '--sync-flush', 'happier-linux', '--', 'mutagen', 'sync', 'flush', 'happier-linux',
+  ], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  try {
+    await waitForFile(started);
+    await writeFile(terminal, 'terminal');
+    await waitForFile(observed);
+    assert.deepEqual(await waitForExit(child), { code: 1, signal: null });
+    assert.match(stderr, /synchronization status is not clean: HaltedOnRootDeletion/);
+  } finally {
+    await writeFile(release, 'release');
+    if (child.exitCode == null && child.signalCode == null) await waitForExit(child);
+  }
 });
 
 test('native barrier blocks and names project data, stale mirror links and symlinked parents', {
@@ -231,7 +367,7 @@ test('native barrier blocks and names project data, stale mirror links and symli
     MUTAGEN_DATA_DIRECTORY: join(root, 'mutagen', 'data'), DBUS_SESSION_BUS_ADDRESS: '',
     SCAN_COUNT: '0', EXCLUDED: '0', CYCLES: '7', CONFLICTS: '0', PROBLEM_PATH: capture,
     PROBLEM_ERROR: 'apply failed' };
-  const run = extra => spawnSync(controlExecutable, ['--sync-check', 'happier-linux'], {
+  const run = extra => spawnSync(controlExecutable, ['--sync-flush', 'happier-linux', '--', 'mutagen', 'sync', 'flush', 'happier-linux'], {
     env: { ...env, ...extra }, encoding: 'utf8',
   });
   for (const PROBLEM_KIND of ['scan', 'transition']) {
@@ -417,7 +553,7 @@ test('failed and canceled flushes cannot satisfy queued demand, and later reques
   }
 });
 
-test('a waiter joining a successful flush still rejects fresh session problems', {
+test('a waiter joining a successful flush rescans newly reported session problems', {
   skip: process.platform !== 'linux',
 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'happier-dev-target-control-join-health-'));
@@ -481,11 +617,40 @@ test('a waiter joining a successful flush still rejects fresh session problems',
   await writeFile(lockRelease, '');
   await lockResult;
   const results = await Promise.all([first.result, second.result]);
-  assert.deepEqual(results.map(({ code }) => code).sort(), [0, 1]);
-  assert.match(results.find(({ code }) => code === 1).stderr, /transition problems/u);
-  assert.equal(await readFile(flushLog, 'utf8'), 'flush\n', 'both pre-start demands share one cycle');
+  assert.deepEqual(results.map(({ code }) => code).sort(), [0, 0]);
+  assert.equal(await readFile(flushLog, 'utf8'), 'flush\nflush\n', 'a newly reported problem requires a fresh cycle before the waiter admits');
   assert.equal((await launch().result).code, 0, 'a new request must recover with another flush');
-  assert.equal(await readFile(flushLog, 'utf8'), 'flush\nflush\n');
+  assert.equal(await readFile(flushLog, 'utf8'), 'flush\nflush\nflush\n');
+});
+
+test('paused sync sessions report their project without inspecting absent endpoint state or flushing', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-sync-paused-project-'));
+  t.after(() => removeFixture(root));
+  const binDir = join(root, 'bin');
+  const calls = join(root, 'calls');
+  await mkdir(binDir);
+  // Mutagen 0.18.1 has nil embedded EndpointState on paused sessions.
+  // Its template evaluation fails if the active branch is entered; the real
+  // paused session replay is also checked at the lane's loaded-runtime gate.
+  await executable(join(binDir, 'mutagen'), [
+    '#!/bin/sh',
+    'printf "%s\\n" "$2" >> "$PAUSED_CALLS"',
+    'case "$5" in',
+    '  \'{{range .}}{{if .Paused}}\'*)',
+    '    printf "%s|Disconnected|true|false|X|X|X|false|X|X|X|paused|0|ok|0|0|||basis-project\\n" "$3" ;;',
+    '  *) printf "%s\\n" "reflect: indirection through nil pointer to embedded struct field EndpointState" >&2; exit 1 ;;',
+    'esac',
+  ].join('\n'));
+  const result = spawnSync(controlExecutable, ['--sync-check', 'happier-basis-linux'], {
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      MUTAGEN_DATA_DIRECTORY: join(root, 'mutagen', 'data'), PAUSED_CALLS: calls }, encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /sync session paused \(basis-project\)/);
+  assert.doesNotMatch(result.stderr, /status inspection failed/);
+  assert.equal(await readFile(calls, 'utf8'), 'list\n', 'paused sessions must not trigger recovery or flush');
 });
 
 test('sync inspection does not reinterpret partial template output as session health', async (t) => {

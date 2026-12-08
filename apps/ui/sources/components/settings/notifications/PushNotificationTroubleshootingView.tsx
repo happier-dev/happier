@@ -12,6 +12,7 @@ import { useActiveServerAccountScope, useSettingsSelector } from '@/sync/domains
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { isExpoPushNotificationChannelEnabled } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -37,6 +38,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { NOTIFICATIONS_PUSH_SETTINGS } from '@/components/settings/notifications/notificationsPushSettings';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export const PushNotificationTroubleshootingView = React.memo(function PushNotificationTroubleshootingView() {
     const router = useRouter();
@@ -47,15 +49,15 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
     const settings = useSettingsSelector((settings) => ({
         attentionDeliveryPolicyV1: settings.attentionDeliveryPolicyV1,
         notificationsSettingsV1: settings.notificationsSettingsV1,
-    }));
+    }), ["attentionDeliveryPolicyV1","notificationsSettingsV1"]);
 
     const activeServer = useActiveServerSnapshot();
 
     const [permission, setPermission] = React.useState<PushPermissionOutcome | null>(null);
     const [tokenOutcome, setTokenOutcome] = React.useState<ExpoPushTokenOutcome | null>(null);
     const [currentToken, setCurrentToken] = React.useState<string | null>(null);
-    const [tokens, setTokens] = React.useState<PushTokenRegistrationDiagnostics[]>([]);
-    const [loading, setLoading] = React.useState(false);
+    const [tokens, setTokens] = React.useState<PushTokenRegistrationDiagnostics[] | null>(null);
+    const [loading, setLoading] = React.useState(true);
     const [deletingToken, setDeletingToken] = React.useState<string | null>(null);
 
     const isMountedRef = React.useRef(true);
@@ -98,7 +100,7 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                 if (!outcome.response.ok) throw new Error(outcome.response.error);
                 setTokens(NotificationConfigurationActionOutputSchemas['notifications.push.tokens.list'].parse(outcome.response.result).tokens);
             } else {
-                setTokens([]);
+                setTokens(null);
             }
         } catch {
             if (showErrors && isMountedRef.current && execution.isCurrent()) {
@@ -111,7 +113,7 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
         }
     }, [auth.credentials, execution.execute, execution.isCurrent]);
 
-    React.useEffect(() => { setTokens([]); setDeletingToken(null); }, [scope?.serverId, scope?.accountId]);
+    React.useEffect(() => { setTokens(null); setDeletingToken(null); }, [scope?.serverId, scope?.accountId]);
 
     React.useEffect(() => {
         void loadTroubleshootingState();
@@ -144,6 +146,32 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
         if (execution.isCurrent()) await loadTroubleshootingState({ showErrors: true });
     }, [auth.credentials, execution.execute, execution.isCurrent, loadTroubleshootingState]);
 
+    const testRemotePush = async () => {
+        const registration = tokens?.find(token => token.isCurrentDevice);
+        const title = t('settingsNotifications.pushTroubleshooting.remoteTest.title');
+        if (!registration) {
+            await Modal.alert(title, tokens === null
+                ? t('settingsNotifications.pushTroubleshooting.loadError')
+                : t('settingsNotifications.pushTroubleshooting.remoteTest.notRegistered'));
+            return;
+        }
+        try {
+            const response = await execution.execute('notifications.push.test', { tokenId: registration.tokenId });
+            if (!response.ok) throw new Error(response.error);
+            const result = NotificationConfigurationActionOutputSchemas['notifications.push.test'].parse(response.result);
+            const messages = {
+                accepted: t('settingsNotifications.pushTroubleshooting.remoteTest.accepted'),
+                not_registered: t('settingsNotifications.pushTroubleshooting.remoteTest.notRegistered'),
+                rejected: t('settingsNotifications.pushTroubleshooting.remoteTest.rejected'),
+                invalid_credentials: t('settingsNotifications.pushTroubleshooting.remoteTest.invalidCredentials'),
+                unsupported: t('settingsNotifications.pushTroubleshooting.remoteTest.unsupported'),
+            };
+            if (execution.isCurrent()) await Modal.alert(title, messages[result.status]);
+        } catch {
+            if (execution.isCurrent()) await Modal.alert(title, t('settingsNotifications.pushTroubleshooting.remoteTest.unconfirmed'));
+        }
+    };
+
     const handleDeleteToken = React.useCallback(async (token: PushTokenRegistrationDiagnostics) => {
         if (!auth.credentials) {
             await Modal.alert(t('common.error'), t('settingsNotifications.pushTroubleshooting.authRequired'));
@@ -151,19 +179,22 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
         }
         setDeletingToken(token.tokenId);
         try {
-            const result = await execution.execute('notifications.push.tokens.remove', { tokenId: token.tokenId });
-            if (!result.ok) throw new Error(result.error);
+            const result = await execution.executeForPresentation('notifications.push.tokens.remove', { tokenId: token.tokenId });
+            if (!result || (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode))) return;
+            if (!result.ok) throw createActionExecuteFailureError(result);
             NotificationConfigurationActionOutputSchemas['notifications.push.tokens.remove'].parse(result.result);
             if (execution.isCurrent()) await loadTroubleshootingState();
-        } catch {
-            if (execution.isCurrent()) await Modal.alert(t('common.error'), t('settingsNotifications.pushTroubleshooting.remove.error'));
+        } catch (error) {
+            if (execution.isCurrent()) {
+                await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('settingsNotifications.pushTroubleshooting.remove.error')));
+            }
         } finally {
             if (execution.isCurrent()) setDeletingToken(null);
         }
-    }, [auth.credentials, execution.execute, execution.isCurrent, loadTroubleshootingState]);
+    }, [auth.credentials, execution.executeForPresentation, execution.isCurrent, loadTroubleshootingState]);
 
     const tokenFingerprint = currentToken ? formatPushTokenFingerprint(currentToken) : null;
-    const currentTokenPresentOnServer = tokens.some(row => row.isCurrentDevice);
+    const currentTokenPresentOnServer = tokens?.some(row => row.isCurrentDevice) === true;
     const permissionDetail = resolvePermissionDetail(permission);
     const permissionSubtitle = resolvePermissionSubtitle(permission);
     const permissionState = permission?.ok ? permission.permission : null;
@@ -171,7 +202,7 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
     // The OS will not ask again: the only way forward is system settings.
     const permissionBlocked = Boolean(permissionState && !permissionState.granted && permissionState.status !== 'unsupported' && !permissionState.canAskAgain);
 
-    const devicesFooter = t('settingsNotifications.pushTroubleshooting.devices.footer', {
+    const devicesFooter = tokens === null ? undefined : t('settingsNotifications.pushTroubleshooting.devices.footer', {
         count: String(tokens.length),
         serverUrl: scope ? (getServerProfileById(scope.serverId)?.serverUrl ?? '') : activeServer.serverUrl,
     });
@@ -250,13 +281,28 @@ export const PushNotificationTroubleshootingView = React.memo(function PushNotif
                         />
                     )}
                 />
+                <SettingAnchor setting={NOTIFICATIONS_PUSH_SETTINGS.settings.remoteTest}>
+                    <Item title={t(NOTIFICATIONS_PUSH_SETTINGS.settings.remoteTest.titleKey)} showChevron={false}
+                        subtitle={t('settingsNotifications.pushTroubleshooting.remoteTest.subtitle')} subtitleLines={0}
+                        rightElement={<RoundButton testID="settings-notifications-push-troubleshooting-test-remote"
+                            title={t('common.send')} size="small" display="secondary"
+                            disabled={!auth.credentials || !isPushNotificationRuntimeSupported()}
+                            action={testRemotePush} />} />
+                </SettingAnchor>
             </ItemGroup>
 
             <ItemGroup
                 title={t('settingsNotifications.pushTroubleshooting.devices.title')}
                 description={devicesFooter}
             >
-                {tokens.length === 0 ? (
+                {tokens === null ? (
+                    <Item
+                        title={loading ? t('common.loading') : t('settingsNotifications.pushTroubleshooting.loadError')}
+                        showChevron={false}
+                        mode="info"
+                        loading={loading}
+                    />
+                ) : tokens.length === 0 ? (
                     <Item
                         title={t('settingsNotifications.pushTroubleshooting.devices.emptyTitle')}
                         subtitle={t('settingsNotifications.pushTroubleshooting.devices.emptySubtitle')}

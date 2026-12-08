@@ -1,7 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionOperationDomainRefV1 } from '@happier-dev/protocol';
-import { ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { TerminalPtyCustody, TerminalPtySessionManager } from './sessions';
+import { ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1, type FiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { TerminalPtyCustody, TerminalPtyEnsureInput, TerminalPtySessionManager } from './sessions';
 
 export type HostFiniteTerminalOperation = Pick<ActionExecutorContext,
   'actionRequestId' | 'operationAcceptance' | 'operationCancellation' | 'operationProgress' | 'operationOwnerUpdate'> & Readonly<{ signal: AbortSignal }>;
@@ -15,34 +15,45 @@ export type HostFiniteTerminalOutcome = Readonly<{
  * attachment projection remain with the calling machine or Project owner. */
 export async function executeHostFiniteTerminalProcess(input: Readonly<{
   operation: HostFiniteTerminalOperation;
-  terminalSessions: Pick<TerminalPtySessionManager, 'prepare' | 'ensure' | 'waitForExit' | 'requestStop' | 'observeOutput'>;
+  terminalSessions: Pick<TerminalPtySessionManager, 'ensure' | 'waitForExit' | 'requestStop' | 'observeOutput'>;
   requesterAccountId: string;
   terminalCustody?: TerminalPtyCustody;
   terminalKey: string;
   launch: Readonly<{ command: string; args: readonly string[]; cwd: string; env: Readonly<Record<string, string>>; windowsVerbatimArguments?: boolean }>;
+  authorizedNativeLaunch?: TerminalPtyEnsureInput['authorizedNativeLaunch'];
+  nativeExecutionIdentity?: TerminalPtyEnsureInput['nativeExecutionIdentity'];
   signal?: AbortSignal;
   progress: Readonly<{ phase: string; label: string; current?: number; total?: number }>;
   failureCode: string;
-  failureDetails?: Readonly<Record<string, unknown>>;
+  failureStep?: number;
   attachment(observation: Readonly<{ terminalId: string; exitCode?: number }>): ActionOperationDomainRefV1;
 }>): Promise<HostFiniteTerminalOutcome> {
   const signal = input.signal ?? input.operation.signal;
   const failure = (kind: HostFiniteTerminalOutcome['kind'], code: string, terminalId?: string, details?: unknown): HostFiniteTerminalOutcome => ({
-    kind, result: { ok: false, errorCode: code, error: code, ...(details === undefined ? {} : { details }) }, ...(terminalId ? { terminalId } : {}),
+    kind, result: { ok: false, errorCode: code, error: code,
+      ...(input.operation.actionRequestId ? { requestId: input.operation.actionRequestId } : {}),
+      ...(details === undefined ? {} : { details }) }, ...(terminalId ? { terminalId } : {}),
   });
   if (signal.aborted) return failure('no_launch', 'cancelled');
-  let terminal: ReturnType<TerminalPtySessionManager['ensure']>;
+  let terminal: Awaited<ReturnType<TerminalPtySessionManager['ensure']>>;
   try {
-    await input.terminalSessions.prepare?.();
     if (signal.aborted) return failure('no_launch', 'cancelled');
-    terminal = input.terminalSessions.ensure({ terminalKey: input.terminalKey, cwd: input.launch.cwd,
-      requesterAccountId: input.requesterAccountId, holdUntilExit: true,
+    terminal = await input.terminalSessions.ensure({ terminalKey: input.terminalKey, cwd: input.launch.cwd,
+      requesterAccountId: input.requesterAccountId, holdUntilExit: true, signal,
       ...(input.terminalCustody ? { custody: input.terminalCustody } : {}),
+      ...(input.authorizedNativeLaunch ? { authorizedNativeLaunch: input.authorizedNativeLaunch } : {}),
+      ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
       launchProcess: { file: input.launch.command, args: input.launch.args, env: input.launch.env,
         ...(input.launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) },
     });
   } catch { return failure('outcome_uncertain', 'outcome_uncertain'); }
-  if (!terminal.ok) return failure('no_launch', terminal.errorCode);
+  if (!terminal.ok) {
+    // Native PTY startup already distinguishes failure before its accepted
+    // marker. An accepted payload's ordinary nonzero exit needs no new probe.
+    const nativeRefusal = terminal.errorCode === 'terminal_spawn_failed' && !signal.aborted
+      ? await input.authorizedNativeLaunch?.onNativeLaunchFailure?.() : undefined;
+    return failure('no_launch', nativeRefusal ?? terminal.errorCode);
+  }
   input.operation.operationOwnerUpdate?.update({ state: 'running', progress: input.progress,
     domainRef: input.attachment({ terminalId: terminal.terminalId }) });
   const unsubscribeOutput = input.terminalSessions.observeOutput({ terminalId: terminal.terminalId,
@@ -80,7 +91,10 @@ export async function executeHostFiniteTerminalProcess(input: Readonly<{
     ...(observation.exit.exitCode !== null ? { exitCode: observation.exit.exitCode } : {}) }) });
   if (signal.aborted || observation.terminationCause === 'stop_requested') return failure('process_settled', 'cancelled', terminal.terminalId);
   if (observation.exit.exitCode !== 0 || observation.exit.signal !== null && observation.exit.signal !== 0) {
-    return failure('process_settled', input.failureCode, terminal.terminalId, { ...input.failureDetails, ...observation.exit });
+    const details: FiniteCommandFailureDetailsV1 = { kind: 'finiteCommand', phase: input.progress.phase,
+      ...(input.failureStep === undefined ? {} : { step: input.failureStep }),
+      exitCode: observation.exit.exitCode, signal: observation.exit.signal };
+    return failure('process_settled', input.failureCode, terminal.terminalId, details);
   }
   return { kind: 'process_settled', terminalId: terminal.terminalId, result: { ok: true, result: { kind: 'success' } } };
 }

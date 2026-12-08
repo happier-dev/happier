@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Modal } from '@/modal';
@@ -8,7 +8,7 @@ import { resolveSessionPathWithinWorktree } from '@/scm/repository/resolveSessio
 import { useRepoScmBranchList } from '@/scm/repository/useRepoScmBranchList';
 import { repoScmWorktreeService } from '@/scm/repository/repoScmWorktreeService';
 import { runSessionScmMutation, type ScmMutationCall } from '@/scm/operations/runSessionScmMutation';
-import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
+import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { sessionScmBranchCheckout, sessionScmBranchCreate, sessionScmStashCreate } from '@/sync/ops';
 import { storage, useSetting } from '@/sync/domains/state/storage';
@@ -16,7 +16,7 @@ import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
-import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { showSwitchBranchWithChangesDialog } from '@/components/workspaces/scm/branches/SwitchBranchWithChangesDialog';
@@ -26,7 +26,7 @@ import {
     GIT_BRANCH_MENU_ITEM_IDS,
 } from '@/components/workspaces/scm/branches/buildWorkspaceScmBranchPopoverItems';
 import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
-import { WorkspaceScmBranchPopover } from '@/components/workspaces/scm/branches/WorkspaceScmBranchPopover';
+import { WorkspaceScmBranchPopover, type WorkspaceScmBranchPopoverProps } from '@/components/workspaces/scm/branches/WorkspaceScmBranchPopover';
 import {
     hasUncommittedChanges,
     isBranchStashAlreadyExistsError,
@@ -46,6 +46,8 @@ export type GitBranchButtonProps = Readonly<{
     onOpenStashDetails?: () => void;
     /** `line`: the pane header's live-line door (default); `title`: a standalone branch title. */
     appearance?: 'line' | 'title';
+    /** Draws the trigger itself (the Companion's branch row) instead of an appearance. */
+    renderTrigger?: WorkspaceScmBranchPopoverProps['renderTrigger'];
     testID?: string;
 }>;
 
@@ -97,7 +99,8 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
     const [loadError, setLoadError] = React.useState<string | null>(null);
 
     const changedCount = React.useMemo(
-        () => (snapshot?.repo.isRepo ? selectScmChangedFiles(snapshot).length : 0),
+        // The one change count: a summary delivery (the Companion's counts snapshot) carries no rows to count.
+        () => (snapshot?.repo.isRepo ? selectScmChangedFileCount(snapshot) : 0),
         [snapshot],
     );
     // Kept-aside rows are read only while the list is open (a closed door issues no RPC).
@@ -120,11 +123,8 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
     const openNewSessionForDirectory = React.useCallback((directory: string, preparedLifetime?: ActiveServerAccountScopeLifetime) => {
         const lifetime = preparedLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
-        seedAndOpenNewSession({
-            seed: { placement: machineTarget?.machineId
-                ? { kind: 'exactTarget', serverId: targetServerId || lifetime.scope.serverId,
-                    machineId: machineTarget.machineId, ...(directory ? { directory } : {}) }
-                : { kind: 'currentTarget', ...(directory ? { directory } : {}) } },
+        openSessionAuthoringSeed({
+            seed: { ...(machineTarget?.machineId ? { placement: { kind: 'exactTarget' as const, serverId: targetServerId || lifetime.scope.serverId, machineId: machineTarget.machineId, ...(directory ? { directory } : {}) } } : directory ? { placement: { kind: 'currentTarget' as const, directory } } : {}) },
             scope: lifetime.scope,
             isCurrent: () => lifetime.isCurrent() && isCurrentDraftTarget(),
             navigateToNewSession: ({ draftId }) => router.push({
@@ -389,6 +389,7 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
             onSelectItem={onSelect}
             onCreateBranch={canCreate ? createBranch : null}
             triggerAppearance={props.appearance ?? 'line'}
+            renderTrigger={props.renderTrigger}
             focusSearchRequest={focusSearchRequest}
             testID={props.testID}
         />

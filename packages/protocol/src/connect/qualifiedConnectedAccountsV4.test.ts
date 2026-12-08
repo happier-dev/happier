@@ -23,6 +23,7 @@ import {
   QualifiedConnectedAccountGroupMemberMutationV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
   QualifiedConnectedAccountProfileV4Schema,
+  QualifiedConnectedAccountPresentationMetadataV4Schema,
   QualifiedConnectedAccountQuotaResponseV4Schema,
   QualifiedProviderAccountUsageRecordResponseV4Schema,
   QualifiedProviderAccountUsageReadErrorV4Schema,
@@ -33,6 +34,13 @@ import {
   projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4,
   sameQualifiedConnectedAccountGroupRef,
 } from './qualifiedConnectedAccountsV4.js';
+
+it('preserves an observed account access mode without deriving one from credential category', () => {
+  expect(QualifiedConnectedAccountPresentationMetadataV4Schema.parse({ scopes: [], accessMode: 'subscription' }).accessMode).toBe('subscription');
+  expect(QualifiedConnectedAccountPresentationMetadataV4Schema.parse({ scopes: [], accessMode: 'apiKey' }).accessMode).toBe('apiKey');
+  expect(QualifiedConnectedAccountPresentationMetadataV4Schema.parse({ scopes: [] }).accessMode).toBeUndefined();
+  expect(QualifiedConnectedAccountPresentationMetadataV4Schema.safeParse({ scopes: [], accessMode: 'oauth' }).success).toBe(false);
+});
 import {
   isQualifiedConnectedAccountProfileActiveV4,
   isQualifiedConnectedAccountProfileUsableV4,
@@ -57,6 +65,58 @@ const service = {
 const credentialRevision = 'csr_abcdefghijklmnopqrstuvwxyz';
 
 describe('qualified connected-account V4 wire contract', () => {
+  // 01E preserves the predecessor pool preference while current policy writers use V2.
+  it.each([undefined, false, true])('normalizes a stored V1 pool preference (%s) before a current edit and reload', (preference) => {
+    const stored = {
+      v: 1, ref: { service, groupId: 'pool' }, incarnation: 'pool-incarnation',
+      displayName: null, activeConnectedAccountId: null, generation: 0,
+      runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1, members: [],
+      policy: { v: 1, ...(preference === undefined ? {} : { claudeCodeAutoContinueAtUsageLimit: preference }) },
+    };
+    const group = QualifiedConnectedAccountGroupV4Schema.parse(stored);
+    expect(group.policy.v).toBe(2);
+    expect(group.policy).not.toHaveProperty('claudeCodeAutoContinueAtUsageLimit');
+    if (preference === undefined) expect(group.policy).not.toHaveProperty('nativeUsageLimitContinuation');
+    else expect(group.policy).toHaveProperty('nativeUsageLimitContinuation', preference);
+    const patch = QualifiedConnectedAccountGroupPatchV4Schema.parse({
+      service, groupId: 'pool', expectedGeneration: 0,
+      policy: { ...group.policy, autoSwitch: true },
+    });
+    const reloaded = QualifiedConnectedAccountGroupV4Schema.parse({ ...stored, policy: patch.policy });
+    expect(reloaded.policy).toEqual({ ...group.policy, autoSwitch: true });
+  });
+
+  it('reads prior credential metadata and preserves only closed provider kind facts', () => {
+    const snapshot = { ref: { service, accountId: 'kind-account' }, authenticationModeId: 'device',
+      revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
+      content: { t: 'plain', v: { v: 1, values: { accessToken: 'token' } } }, metadata: { scopes: [] } };
+    expect(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(snapshot).metadata).not.toHaveProperty('kind');
+    for (const kind of ['oauth', 'token']) {
+      expect(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...snapshot,
+        metadata: { ...snapshot.metadata, kind } }).metadata).toMatchObject({ kind });
+    }
+    for (const kind of ['unknown', null]) {
+      expect(QualifiedConnectedAccountCredentialSnapshotV4Schema.safeParse({ ...snapshot,
+        metadata: { ...snapshot.metadata, kind } }).success).toBe(false);
+    }
+  });
+
+  it('carries optional sign-in provenance and refresh freshness without deriving missing history', () => {
+    const authenticationProvenance = { authenticatedAt: 1_000, machine: { serverId: 'home-a', machineId: 'machine-a' } };
+    const profile = { ref: { service, accountId: 'freshness' }, status: 'connected', authenticationModeId: 'oauth',
+      revisionSemantics: 'revisioned', credentialRevision, configurationReady: false, configurationRevision: null, scopes: [] };
+    expect(QualifiedConnectedAccountProfileV4Schema.parse({ ...profile, authenticationProvenance, lastRefreshSuccessAt: 2_000 }))
+      .toMatchObject({ authenticationProvenance, lastRefreshSuccessAt: 2_000 });
+    expect(QualifiedConnectedAccountProfileV4Schema.parse(profile)).not.toHaveProperty('authenticationProvenance');
+    expect(QualifiedConnectedAccountProfileV4Schema.parse(profile)).not.toHaveProperty('lastRefreshSuccessAt');
+    const snapshot = { ref: profile.ref, authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
+      configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { accessToken: 'token' } } },
+      metadata: { scopes: [], authenticationProvenance } };
+    expect(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(snapshot)).toMatchObject({ metadata: { authenticationProvenance } });
+    expect(QualifiedConnectedAccountCredentialSnapshotV4Schema.safeParse({ ...snapshot,
+      metadata: { scopes: [], authenticationProvenance: { ...authenticationProvenance, machine: { machineId: 'unqualified' } } } }).success).toBe(false);
+  });
+
   it('carries persisted health on credential reads while keeping credential metadata writes separate', () => {
     const health = { v: 1, status: 'connected', reconnectRequired: false };
     const metadata = { scopes: [] };
@@ -180,6 +240,63 @@ describe('qualified connected-account V4 wire contract', () => {
     expect(resolveQualifiedConnectedAccountGroupActiveAccountV4({
       group,
       accounts: [legacyUnfenced],
+      authentication,
+      now: 100,
+    })).toBeNull();
+  });
+
+  it('returns null for a disabled active pool member without falling back to an enabled member', () => {
+    const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({
+      defaultModeId: 'oauth',
+      modes: [{
+        id: 'oauth',
+        kind: 'oauthDeviceCode',
+        outcomeReconciliation: 'none',
+      }],
+    });
+    const active = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service, accountId: 'team/primary' },
+      status: 'connected',
+      authenticationModeId: 'oauth',
+      revisionSemantics: 'revisioned',
+      credentialRevision,
+      configurationRevision: null,
+      configurationReady: true,
+      scopes: [],
+    });
+    const other = QualifiedConnectedAccountProfileV4Schema.parse({
+      ...active,
+      ref: { service, accountId: 'team/other' },
+    });
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1,
+      ref: { service, groupId: 'team' },
+      incarnation: 'qualified-group-row-team',
+      displayName: 'Team',
+      policy: {},
+      activeConnectedAccountId: active.ref.accountId,
+      generation: 1,
+      runtimeStateRevision: 1,
+      state: {},
+      createdAt: 1,
+      updatedAt: 1,
+      members: [active, other].map((account, index) => ({
+        v: 1,
+        connectedAccountId: account.ref.accountId,
+        priority: index + 1,
+        enabled: index !== 0,
+        state: {},
+        createdAt: 1,
+        updatedAt: 1,
+      })),
+    });
+
+    for (const profile of [active, other]) {
+      expect(isQualifiedConnectedAccountProfileUsableV4({ profile, authentication, now: 100 })).toBe(true);
+    }
+    expect(resolveQualifiedConnectedAccountGroupActiveAccountV4({
+      group,
+      accounts: [active, other],
       authentication,
       now: 100,
     })).toBeNull();
@@ -719,6 +836,19 @@ describe('qualified connected-account V4 wire contract', () => {
     });
   });
 
+  it.each([
+    { policy: undefined, autoSwitch: true },
+    { policy: { strategy: 'priority' }, autoSwitch: true },
+    { policy: { autoSwitch: false }, autoSwitch: false },
+  ] as const)('defaults new pools to automatic switching unless explicitly disabled ($policy)', ({ policy, autoSwitch }) => {
+    const created = QualifiedConnectedAccountGroupCreateV4Schema.parse({
+      service,
+      group: { groupId: 'fallback-pool', ...(policy === undefined ? {} : { policy }) },
+    });
+
+    expect(created.group.policy).toMatchObject({ ...policy, autoSwitch, softSwitchRemainingPercent: 15 });
+  });
+
   it('uses the canonical numeric group CAS and strict policy schema on writes', () => {
     expect(QualifiedConnectedAccountGroupCreateV4Schema.parse({
       service,
@@ -1239,9 +1369,10 @@ describe('qualified connected-account V4 wire contract', () => {
       ['GET', '/v4/connect/qualified/provider-account-usage/sources/resolve'],
       ['POST', '/v4/connect/qualified/provider-account-usage'],
       ['GET', '/v4/connect/qualified/provider-account-usage/history'],
-      ['HEAD', '/v4/connect/qualified/provider-account-usage/history'],
       ['PUT', '/v4/connect/qualified/provider-account-usage/history'],
-      ['GET', '/v4/connect/qualified/provider-account-usage/history/document'],
+      ['GET', '/v4/connect/qualified/provider-account-usage/day-summaries'],
+      ['POST', '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch'],
+      ['PUT', '/v4/connect/qualified/provider-account-usage/day-summaries'],
       ['GET', '/v4/connect/qualified/provider-account-usage/record'],
       ['DELETE', '/v4/connect/qualified/provider-account-usage/record'],
       ['POST', '/v4/connect/qualified/provider-account-usage/record/refresh'],

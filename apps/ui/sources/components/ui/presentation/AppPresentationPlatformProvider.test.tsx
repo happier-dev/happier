@@ -10,6 +10,7 @@ import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 
 const platformState = vi.hoisted(() => ({
     os: 'ios' as 'android' | 'ios' | 'web',
+    theme: undefined as import('@/theme').Theme | undefined,
 }));
 
 // Lays the pressable out at its drawn size (how the shared owner learns the drawn box), then reads the hit area it publishes.
@@ -40,9 +41,24 @@ vi.mock('react-native', async () => {
     };
 });
 
-vi.mock('@/utils/platform/desktopHost', () => ({
+vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
+    const { createDesktopHostModuleMock } = await import('@/dev/testkit/mocks/desktopHost');
+    return createDesktopHostModuleMock({ importOriginal, overrides: {
     isDesktopHost: () => false,
-}));
+    } });
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    const unistyles = await createUnistylesMock();
+    return {
+        ...unistyles,
+        useUnistyles: () => {
+            const current = unistyles.useUnistyles();
+            return { ...current, theme: platformState.theme ?? current.theme };
+        },
+    };
+});
 
 import { IconButton } from '../buttons/IconButton';
 import { AppPresentationPlatformProvider } from './AppPresentationPlatformProvider';
@@ -69,9 +85,86 @@ function resolvePressableStyle(style: unknown): Record<string, unknown> {
 
 afterEach(() => {
     platformState.os = 'ios';
+    platformState.theme = undefined;
 });
 
 describe('AppPresentationPlatformProvider', () => {
+    it('gives shared choice rows host fonts and selection ink, retaining consumers across equal root updates', async () => {
+        const { HappierRadioChoiceList, resolveHappierPageTextStyle } = await import('@happier-dev/plugin-ui/presentation');
+        const { useHappierUiTheme, useOptionalHappierUiTypography, useOptionalHappierUiPalette } = await import('@happier-dev/plugin-ui/environment');
+        const { lightTheme, darkTheme } = await import('@/theme');
+        const { projectPluginUiHostPalette, readPluginUiHostTypography } = await import('@/components/plugins/surfaces/pluginUiThemeProjection');
+        platformState.theme = lightTheme;
+        let renders = 0;
+        function Choices() {
+            const theme = useHappierUiTheme();
+            useOptionalHappierUiTypography();
+            useOptionalHappierUiPalette(theme);
+            renders += 1;
+            return <HappierRadioChoiceList theme={theme} presentation="rows" accessibilityLabel="Connection"
+                options={[{ id: 'connect', title: 'Connect a machine' }]} value="connect" onChange={() => undefined} testIDPrefix="host-choice" />;
+        }
+        const children = <Choices />;
+        const render = () => <AppPresentationPlatformProvider>{children}</AppPresentationPlatformProvider>;
+        const screen = await renderScreen(render());
+        const assertHostStyle = (theme: typeof lightTheme) => {
+            const title = screen.findAll((node) => typeof node.type === 'string' && node.props.children === 'Connect a machine')[0]!;
+            expect(flattenStyle(title.props.style).fontFamily).toBe(resolveHappierPageTextStyle('rowTitle', readPluginUiHostTypography(theme)).fontFamily);
+            expect(flattenStyle(screen.findHostByTestId('host-choice:connect:row')?.props.style).backgroundColor)
+                .toBe(projectPluginUiHostPalette(theme).choiceSelected);
+        };
+        assertHostStyle(lightTheme);
+        const initialRenders = renders;
+        for (let update = 0; update < 3; update += 1) {
+            platformState.theme = { ...lightTheme };
+            await screen.update(render());
+        }
+        expect(renders).toBe(initialRenders);
+        platformState.theme = darkTheme;
+        await screen.update(render());
+        assertHostStyle(darkTheme);
+        expect(renders).toBe(initialRenders + 1);
+    });
+    it('applies active native theme CSS to shared controls and repaints without remounting', async () => {
+        const { HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
+        const { useHappierUiTheme } = await import('@happier-dev/plugin-ui/environment');
+        const { prepareThemeCss } = await import('@/theme/css/prepareThemeCss');
+        const { acquireThemeCssParser } = await import('@/theme/css/cssTreeBoundary');
+        await acquireThemeCssParser();
+        const { lightTheme } = await import('@/theme');
+        const nativeTheme = (radius: number) => ({
+            ...lightTheme,
+            surfaces: prepareThemeCss(`[data-surface="button"][data-part="root"] { border-radius: ${radius}px; }`).light,
+        });
+        const selectedTheme = nativeTheme(29);
+        platformState.theme = selectedTheme;
+        let mounts = 0;
+        let themeRenders = 0;
+        function NativeControl() {
+            useHappierUiTheme();
+            themeRenders += 1;
+            React.useEffect(() => { mounts += 1; }, []);
+            return <HappierPressable testID="native-css-button" themeSurface={{ surface: 'button', part: 'root' }}
+                accessibilityRole="button" accessibilityLabel="Apply theme" onPress={() => undefined} />;
+        }
+        const control = <NativeControl />;
+        const render = () => <AppPresentationPlatformProvider>{control}</AppPresentationPlatformProvider>;
+        const screen = await renderScreen(render());
+        const radius = () => resolvePressableStyle(screen.findByTestId('native-css-button')?.props.style).borderTopLeftRadius;
+        expect(radius()).toBe(29);
+
+        const rendersBeforeEqualTheme = themeRenders;
+        platformState.theme = { ...selectedTheme };
+        await screen.update(render());
+        expect(themeRenders).toBe(rendersBeforeEqualTheme);
+
+        platformState.theme = nativeTheme(43);
+        await screen.update(render());
+        expect(radius()).toBe(43);
+        expect(mounts).toBe(1);
+        expect(themeRenders).toBe(rendersBeforeEqualTheme + 1);
+    });
+
     for (const [platform, minimum] of [
         ['android', 48],
         ['ios', 44],

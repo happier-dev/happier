@@ -2,19 +2,22 @@ import React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type { ReviewCommentStateV1, ReviewCommentV1 } from '@happier-dev/protocol';
+import type { ReviewCommentStateV1, ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { reviewCommentTransitionTargetsV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ReviewSeverityLabel } from '@/components/sessions/reviews/findings/ReviewSeverity';
+import { ReviewFindingBody } from './finding/ReviewFindingBody';
+import { ReviewFindingDecisionControl } from '@/components/sessions/reviews/findings/ReviewFindingRow';
+import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
-import { resolveTouchTargetFloorPx } from '@/components/ui/interactiveTargetSize';
 import { StatusPill, type StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -22,12 +25,16 @@ import { t } from '@/text';
 
 import type { ReviewCommentLabels } from './labels';
 import { ReviewCommentSnapshotView } from './ReviewCommentSnapshotView';
-import { resolveReviewCommentBodyPromptDefault, resolveReviewCommentBodyText, splitReviewCommentBody } from './content';
+import { readReviewFindingRevisedBodyV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
+import { formatReviewCommentAnchor, resolveReviewCommentBodyPromptDefault, resolveReviewCommentBodyText, splitReviewCommentBody } from './content';
 
 export type ReviewCommentCardProps = Readonly<{
     comment: ReviewCommentV1;
+    serverId?: string;
     labels: ReviewCommentLabels;
     actions?: ReviewCommentCardActions;
+    expanded?: boolean;
+    onExpandedChange?: (expanded: boolean) => void;
     testID?: string;
 }>;
 
@@ -44,6 +51,8 @@ export type ReviewCommentCardActions = Readonly<{
     onTransition?: (input: ReviewCommentCardTransitionInput) => void;
     onRedact?: (comment: ReviewCommentV1) => void;
     onDelegate?: (comment: ReviewCommentV1) => void;
+    onDecide?: (comment: ReviewCommentV1, decision: ReviewTriageStatus) => void;
+    pendingDecision?: (comment: ReviewCommentV1) => ReviewTriageStatus | undefined;
     /** Replies to the thread this comment opens; the host passes it to a thread's root only, so a thread has one Reply. */
     onReply?: (comment: ReviewCommentV1) => void;
     /** A line the caller owns for this comment (the failure of an action taken on it), under its actions. */
@@ -51,19 +60,6 @@ export type ReviewCommentCardActions = Readonly<{
 }>;
 
 /** Where the comment points, as the mono meta reads it: the path, with its line or range when it has one. */
-function anchorLocation(comment: ReviewCommentV1): string | null {
-    const anchor = comment.anchor;
-    if (anchor.kind === 'line') return `${anchor.filePath}:${anchor.line}`;
-    if (anchor.kind === 'range') {
-        return anchor.startLine === anchor.endLine
-            ? `${anchor.filePath}:${anchor.startLine}`
-            : `${anchor.filePath}:${anchor.startLine}–${anchor.endLine}`;
-    }
-    if ('filePath' in anchor) return anchor.filePath;
-    if ('folderPath' in anchor) return anchor.folderPath;
-    return null;
-}
-
 /** The engine or Agent that wrote the comment; a person's own comment carries no identity line. */
 function engineOf(comment: ReviewCommentV1): string | null {
     if (comment.engineId) return comment.engineId;
@@ -110,11 +106,14 @@ const STATE_VARIANT: Readonly<Record<ReviewCommentStateV1, StatusPillVariant>> =
 
 export function ReviewCommentCard(props: ReviewCommentCardProps) {
     const { theme } = useUnistyles();
-    const [expanded, setExpanded] = React.useState(false);
+    const [localExpanded, setLocalExpanded] = React.useState(false);
+    const expanded = props.expanded ?? localExpanded;
+    const setExpanded = props.onExpandedChange ?? setLocalExpanded;
     const [moreOpen, setMoreOpen] = React.useState(false);
-    const location = anchorLocation(props.comment);
+    const location = formatReviewCommentAnchor(props.comment);
     const engine = engineOf(props.comment);
     const disabled = isTerminalComment(props.comment);
+    const finding = !disabled && props.comment.reviewId ? props.comment.finding : undefined;
     const testID = props.testID ?? `review-comment-${props.comment.id}`;
     // Only readable plain text is Markdown; a redacted or unreadable body is its one quiet sentence.
     const readable = props.comment.flags.redacted ? undefined : resolveReviewCommentBodyPromptDefault(props.comment.body);
@@ -129,7 +128,7 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
                 label={expanded ? props.labels.showLess : props.labels.showMore}
                 size="meta"
                 expanded={expanded}
-                onPress={() => setExpanded((value) => !value)}
+                onPress={() => setExpanded(!expanded)}
                 testID={`${testID}-fold`}
             />
         </View>
@@ -141,7 +140,7 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
 
     // Delegation and verification use their existing workflow controls. The row keeps the one move forward
     // (Open a proposal, Resolve, Reopen) and Dismiss; every other action sits behind More.
-    const targets = props.actions?.onTransition
+    const targets = props.actions?.onTransition && !finding
         ? reviewCommentTransitionTargetsV1(props.comment.state).filter((state) => state !== 'delegated' && state !== 'pending_review')
         : [];
     const onRow = (state: ReviewCommentStateV1) => state === 'dismissed' || isForwardTransition(state, props.comment.state);
@@ -176,15 +175,24 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
                 {props.comment.flags.outdated ? <StatusPill variant="neutral" label={props.labels.outdated} hideDot /> : null}
                 <StatusPill variant={STATE_VARIANT[props.comment.state]} label={props.labels.states[props.comment.state]} />
             </View>
-            {parts?.title ? <Text selectable style={styles.title}>{parts.title}</Text> : null}
-            {parts ? (
+            {finding ? <Text selectable style={styles.title}>{finding.title}</Text>
+                : parts?.title ? <Text selectable style={styles.title}>{parts.title}</Text> : null}
+            {finding ? <ReviewFindingBody rowId={props.comment.id} finding={finding}
+                currentBodyMarkdown={props.comment.flags.redacted ? undefined : readReviewFindingRevisedBodyV1(props.comment)}
+                reviewContext={props.serverId && props.comment.reviewId
+                    ? { reviewId: props.comment.reviewId, commentId: props.comment.id, serverId: props.serverId } : undefined}
+                reviewers={engine ? [{ label: resolveAgentCatalogTitle(engine), backendId: engine }] : []} conversation={null} /> : parts ? (
                 <>
                     {parts.lead ? <MarkdownView markdown={parts.lead} textStyle={styles.body} renderCacheKey={`review-comment:${props.comment.id}:${props.comment.bodyVersion}:lead`} /> : null}
                     {parts.rest && expanded ? <MarkdownView markdown={parts.rest} textStyle={styles.body} renderCacheKey={`review-comment:${props.comment.id}:${props.comment.bodyVersion}:rest`} /> : null}
                     {fold}
                 </>
             ) : <Text selectable style={styles.body}>{fallback}</Text>}
-            <ReviewCommentSnapshotView comment={props.comment} labels={props.labels} />
+            {finding ? null : <ReviewCommentSnapshotView comment={props.comment} labels={props.labels} />}
+            {finding && props.actions?.onDecide ? <ReviewFindingDecisionControl
+                testIDPrefix={`review-finding-triage:${props.comment.id}`}
+                decision={readReviewFindingDecision(props.comment.reviewTriageStatus, props.comment.state, props.actions.pendingDecision?.(props.comment))}
+                disabled={disabled} onDecide={(decision) => props.actions?.onDecide?.(props.comment, decision)} /> : null}
             {hasActions ? (
                 <View style={styles.actions}>
                     {targets.filter(onRow).map((toState) => action(
@@ -219,7 +227,6 @@ export function ReviewCommentCard(props: ReviewCommentCardProps) {
                                         iconSize={ICON_SIZE.sm}
                                         variant="plain"
                                         disabled={disabled}
-                                        minimumInteractiveTargetSize={resolveTouchTargetFloorPx() ?? undefined}
                                         accessibilityLabel={t('common.moreActions')}
                                         onPress={toggle}
                                         expanded={open}

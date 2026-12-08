@@ -59,7 +59,8 @@ vi.mock('@/components/sessions/agentInput/components/AgentInputSelectionListPopo
     },
 }));
 
-vi.mock('@/components/ui/popover', () => ({
+vi.mock('@/components/ui/popover', async () => ({
+    ...await import('@/components/ui/popover/modalAwareFloatingPopoverPortalOptions'),
     Popover: (props: any) => React.createElement('Popover', props, props.children),
     PopoverScope: ({ children }: any) => React.createElement(React.Fragment, null, children),
 }));
@@ -68,6 +69,9 @@ vi.mock('@/components/sessions/agentInput/components/AgentInputPopoverSurface', 
     AgentInputPopoverSurface: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
         React.createElement('AgentInputPopoverSurface', props, props.children),
 }));
+
+// Load the real graph after boundary mocks, before timed recipient interactions.
+await import('./RecipientChip');
 
 describe('RecipientChip', () => {
     it('does not render when there are no non-lead targets', async () => {
@@ -321,5 +325,10 @@ describe('RecipientChip', () => {
         expect(toggle).toHaveBeenCalledWith('session:ui');
         act(() => capturedSelectionListPopoverProps.onSelect('session:ui'));
         expect(capturedSelectionListPopoverProps?.open).toBe(true);
+    });
+    it('names nobody chosen as everyone, as the message reaches everyone here (lab compose-disc)', async () => {
+        const { resolveRecipientMultiSelectLabel } = await import('./RecipientChip');
+        expect(resolveRecipientMultiSelectLabel({ targets: [{ id: 'account:ana', label: 'Ana', recipient: {} }], selectedIds: [] }))
+            .toBe('session.participants.cardTo:session.participants.everyone');
     });
 });

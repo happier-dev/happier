@@ -1,12 +1,14 @@
-import { FeaturesResponseSchema, type FeaturesResponse } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, type FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
-import { createMachineFixture, createSessionFixture, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { setActiveServer } from '@/sync/domains/server/serverRuntime';
-import { storage } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { invalidateCachedTransferRoutesForServer } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -75,6 +77,7 @@ export async function disposeTransferFixture(): Promise<void> {
 
 export function installTransferProjection(input: Readonly<{
     serverId?: string;
+    accountId?: string;
     sessionId?: string;
     session?: Session | null;
     machine?: Machine | null;
@@ -82,6 +85,7 @@ export function installTransferProjection(input: Readonly<{
     features?: FeaturesResponse;
 }> = {}): void {
     const serverId = input.serverId ?? 'server-1';
+    const accountId = input.accountId ?? 'alice';
     const sessionId = input.sessionId ?? input.session?.id ?? 's1';
     const machine = input.machine === undefined ? transferMachine() : input.machine;
     const session = input.session === undefined
@@ -94,7 +98,7 @@ export function installTransferProjection(input: Readonly<{
         machineListByServerId: { ...state.machineListByServerId, [serverId]: machine ? [machine] : null },
         // A settled Home inventory wins over the active display-map fallback.
         machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' },
-        profileScope: { serverId, accountId: 'alice' },
+        profileScope: { serverId, accountId },
     }));
-    observeMachinePresenceForTest({ serverId, accountId: 'alice' }, machine ? [machine.id] : []);
+    observeMachinePresenceForTest({ serverId, accountId }, machine ? [machine.id] : []);
 }

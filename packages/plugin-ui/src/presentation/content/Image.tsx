@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useState, type ComponentType, type ReactElement } from 'react';
 import { Image as ReactNativeImage, View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -6,6 +6,34 @@ import { HappierText } from '../text/Text.js';
 import { readHappierRenderableImageSource } from './renderableImage.js';
 
 export type HappierImageSize = 'small' | 'medium' | 'large';
+
+// Host-private structural image sources preserve native assets and URI variants
+// without importing the renderer's ambient declarations (RN 0.83 ImageSource).
+type ImageHostUriSource = Readonly<{
+  uri?: string;
+  bundle?: string;
+  method?: string;
+  headers?: Readonly<Record<string, string>>;
+  cache?: 'default' | 'reload' | 'force-cache' | 'only-if-cached';
+  body?: string;
+  width?: number;
+  height?: number;
+  scale?: number;
+}>;
+type ImageHostSource = number | ImageHostUriSource | ImageHostUriSource[];
+
+// Describe only what this renderer supplies. Native Image types would load its
+// ambient globals into every external author using the public brand mark.
+type ImageHostProps = Readonly<{
+  source: ImageHostSource;
+  onError: () => void;
+  accessibilityLabel?: string;
+  accessible: boolean;
+  testID?: string;
+  resizeMode: 'contain';
+  tintColor?: string;
+  style: Readonly<{ width: number; height: number }>;
+}>;
 
 const IMAGE_SIZE: Readonly<Record<HappierImageSize, number>> = Object.freeze({
   small: 32,
@@ -23,6 +51,9 @@ function takeLeadingGraphemes(value: string, maximum: number): string {
     }
     return segments.join('');
   }
+  // Printable ASCII has one code unit per grapheme, including on native runtimes
+  // without Segmenter. Keep those initials instead of replacing known names.
+  if (/^[\x20-\x7e]+$/.test(value)) return value.slice(0, maximum);
   // Without a Unicode grapheme segmenter there is no small, correct
   // approximation of UAX #29 (Indic conjuncts, Hangul, emoji tags and CRLF all
   // have distinct rules). A bounded neutral marker preserves the compact image
@@ -38,7 +69,7 @@ export function resolveHappierImagePixels(size: HappierImageSize | undefined, pi
 /** One neutral textual fallback; manifest projection remains the brand owner. */
 export function resolveHappierBrandFallback(displayName: string): string {
   const value = displayName.trim();
-  return (takeLeadingGraphemes(value, 1) || '?').toLocaleUpperCase();
+  return takeLeadingGraphemes(value.toLocaleUpperCase(), 1) || '?';
 }
 
 /** Preserve two visible graphemes when the runtime can segment them exactly. */
@@ -70,14 +101,18 @@ export function HappierImage(props: Readonly<{
   fallbackAccessibilityHidden?: boolean;
   /** Internal author diagnostic emitted by the Resource-owning component. */
   onDecodeError?: () => void;
+  /** Package-private host binding, absent from public image/brand wrappers. */
+  source?: ImageHostSource;
+  imageHost?: ComponentType<ImageHostProps>;
 }>): ReactElement {
   const pixels = resolveHappierImagePixels(props.size);
-  const source = readHappierRenderableImageSource(props.bytes);
+  const source = props.source ?? readHappierRenderableImageSource(props.bytes);
+  const ImageHost = props.imageHost ?? ReactNativeImage;
   const [failedSource, setFailedSource] = useState<typeof source>();
   const renderableSource = source === failedSource ? undefined : source;
   if (renderableSource) {
     return (
-      <ReactNativeImage
+      <ImageHost
         source={renderableSource}
         onError={() => {
           setFailedSource(renderableSource);
@@ -115,7 +150,7 @@ export function HappierImage(props: Readonly<{
       }}
     >
       <HappierText {...(props.brandMark
-        ? { textScale: 1, style: { color: props.theme.colors.text, fontSize: pixels * 0.75, lineHeight: pixels, fontWeight: '600', textAlign: 'center' } }
+        ? { textScale: 1, style: { color: props.theme.colors.secondaryText, fontSize: pixels * 0.75, lineHeight: pixels, fontWeight: '600', textAlign: 'center' } }
         : { tone: 'secondary' })}
       >
         {resolveHappierImageFallback(props.fallback)}
@@ -147,11 +182,46 @@ export type HappierBrandMarkProps = Readonly<{
 }>;
 
 export function HappierBrandMark(props: HappierBrandMarkProps): ReactElement {
+  return (
+    <HappierBrandMarkInternal
+      displayName={props.displayName}
+      bytes={props.bytes}
+      size={props.size}
+      pixelSize={props.pixelSize}
+      showName={props.showName}
+      theme={props.theme}
+      monochrome={props.monochrome}
+      testID={props.testID}
+      externallyLabelled={props.externallyLabelled}
+      onDecodeError={props.onDecodeError}
+    />
+  );
+}
+
+/** Host-only admitted artwork; intentionally absent from every public barrel. */
+export type HostCatalogMark = Readonly<{
+  displayName: string;
+  bytes?: Uint8Array;
+  light?: ImageHostSource;
+  dark?: ImageHostSource;
+  monochrome?: boolean;
+  /** Drawn this much smaller inside its box, so a solid mark carries an open mark's weight (bundled marks' producer). */
+  opticalScale?: number;
+}>;
+
+/** The single drawing/fallback owner behind both public and private bindings. */
+export function HappierBrandMarkInternal(props: HappierBrandMarkProps & Readonly<{
+  source?: ImageHostSource;
+  imageHost?: ComponentType<ImageHostProps>;
+  opticalScale?: number;
+}>): ReactElement {
   const showName = props.showName === true;
   const fallback = resolveHappierBrandFallback(props.displayName);
-  const image = (
+  const drawing = (
     <HappierImage
       bytes={props.bytes}
+      source={props.source}
+      imageHost={props.imageHost}
       size={props.size}
       fallback={fallback}
       theme={props.theme}
@@ -162,6 +232,10 @@ export function HappierBrandMark(props: HappierBrandMarkProps): ReactElement {
       onDecodeError={props.onDecodeError}
     />
   );
+  // The box keeps its size, so the mark's neighbours do not move; only the drawing inside it is smaller.
+  const image = props.opticalScale !== undefined && props.opticalScale < 1
+    ? <View style={{ transform: [{ scale: props.opticalScale }] }}>{drawing}</View>
+    : drawing;
   const basePixels = resolveHappierImagePixels(props.size);
   const pixelSize = props.pixelSize === undefined ? undefined : resolveHappierImagePixels(props.size, props.pixelSize);
   const mark = pixelSize === undefined ? image : (

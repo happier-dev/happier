@@ -7,6 +7,12 @@
 
 #[cfg(desktop)]
 pub(crate) mod model;
+#[cfg(desktop)]
+mod recording;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(desktop)]
+pub(crate) use recording::{recording_changed, recording_control};
 
 #[cfg(desktop)]
 use std::path::PathBuf;
@@ -39,7 +45,7 @@ use model::{
 #[cfg(desktop)]
 const TRAY_ICON_ID: &str = "main";
 /// The tray shows only the Happier mark; status lives in the menu it opens, so the icon never
-/// grows a title. macOS gets a template image the menu bar tints for light and dark bars
+/// grows a title except for the active recording timer. macOS gets a template image the menu bar tints for light and dark bars
 /// (tray-icon draws it 18pt tall; 36px is its @2x). Windows and Linux get 32px images picked by the
 /// tray's own theme: the full-colour mark on a light tray, a white silhouette on a dark one, where
 /// the dark bag would vanish. All are rendered from `icons/AppIcon.icon/Assets/*.svg` by
@@ -52,19 +58,9 @@ const TRAY_ICON_FOR_LIGHT_TRAY: Image<'static> = tauri::include_image!("./icons/
 const TRAY_ICON_FOR_DARK_TRAY: Image<'static> = tauri::include_image!("./icons/tray/tray-dark.png");
 #[cfg(desktop)]
 const TRAY_TOOLTIP: &str = "Happier";
-/// The tray is how Windows and Linux reach Quit at all: they get no app menu, and closing the main
-/// window only hides it. It is also the only way to bring that window back on those platforms, and
-/// in menu-bar mode it is all that remains of the app.
-#[cfg(desktop)]
-const DESKTOP_TRAY_ENABLED: bool = true;
 /// What the web UI last told the native side (labels, task params, Updates item, relay names).
 #[cfg(desktop)]
 const PERSISTED_TRAY_STATE_FILE: &str = "tray-state.json";
-
-#[cfg(desktop)]
-fn is_desktop_tray_enabled_for_build() -> bool {
-    DESKTOP_TRAY_ENABLED
-}
 
 /// The one tray model and what the web UI persisted for native use.
 #[cfg(desktop)]
@@ -75,6 +71,8 @@ struct TrayStateInner {
     model: TrayMenuModel,
     persisted: PersistedTrayState,
     persisted_path: Option<PathBuf>,
+    recording_clock: Option<recording::RecordingClock>,
+    recording_elapsed: Option<tauri::menu::MenuItem<tauri::Wry>>,
 }
 
 #[cfg(desktop)]
@@ -99,6 +97,8 @@ impl TrayState {
             model,
             persisted,
             persisted_path,
+            recording_clock: None,
+            recording_elapsed: None,
         }))
     }
 }
@@ -176,22 +176,29 @@ pub(crate) fn relay_display_name(app: &AppHandle, relay_url: &str) -> String {
 
 /// Updates the one model and re-renders the menu.
 #[cfg(desktop)]
+pub(crate) fn set_capture_shortcuts(app: &AppHandle, capture: Option<String>, recording: Option<String>) {
+    let Some(state) = app.try_state::<TrayState>() else { return; };
+    {
+        let Ok(mut inner) = state.0.lock() else { return; };
+        if !inner.model.set_capture_shortcuts(capture, recording) { return; }
+    }
+    request_menu_rebuild(app);
+}
+
+#[cfg(desktop)]
 pub(crate) fn update_model(app: &AppHandle, change: impl FnOnce(&mut TrayMenuModel)) {
     let Some(state) = app.try_state::<TrayState>() else {
         return;
     };
-    let model = {
+    {
         let Ok(mut inner) = state.0.lock() else {
             return;
         };
         change(&mut inner.model);
         let names = inner.persisted.relay_names.clone();
         name_rows(&mut inner.model.services, &names);
-        inner.model.clone()
-    };
-    if let Err(error) = rebuild_menu(app, &model) {
-        log::warn!("failed to rebuild the tray menu: {error}");
     }
+    request_menu_rebuild(app);
 }
 
 /// Rows a native read produced carry no name; the web UI's last one stands in.
@@ -208,10 +215,6 @@ fn name_rows(services: &mut ServiceList, names: &std::collections::BTreeMap<Stri
 
 #[cfg(desktop)]
 pub fn register(app: &mut App) -> tauri::Result<()> {
-    if !is_desktop_tray_enabled_for_build() {
-        return Ok(());
-    }
-
     let state = TrayState::load(app);
     let initial_model = state
         .0
@@ -238,6 +241,18 @@ pub fn register(app: &mut App) -> tauri::Result<()> {
         .menu(&build_native_menu(app.handle(), &initial_model)?)
         .show_menu_on_left_click(true)
         .on_tray_icon_event(|tray, event| {
+            if matches!(event, TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left, button_state: MouseButtonState::Up, ..
+            }) {
+                let recording = tray.app_handle().try_state::<TrayState>()
+                    .and_then(|state| state.0.lock().ok().and_then(|inner| inner.model.recording));
+                if recording.is_some_and(|recording| recording.can_stop()) {
+                    if let Some(action) = crate::menu::ids::resolve_desktop_menu_action(crate::menu::ids::RECORDING_ELAPSED_MENU_ID) {
+                        recording::recording_control(tray.app_handle(), action);
+                    }
+                    return;
+                }
+            }
             let pointer = matches!(event, TrayIconEvent::Enter { .. })
                 || matches!(
                     event,
@@ -442,9 +457,6 @@ pub fn desktop_set_tray_state(
     app: AppHandle,
     state: DesktopTrayStatePayload,
 ) -> Result<Option<crate::menu_bar::PendingDestination>, String> {
-    if !is_desktop_tray_enabled_for_build() {
-        return Ok(None);
-    }
     apply_web_state(&app, state);
     Ok(crate::menu_bar::take_pending_destination(&app))
 }
@@ -540,11 +552,49 @@ fn write_persisted_state(path: &std::path::Path, state: &PersistedTrayState) {
 }
 
 #[cfg(desktop)]
-fn rebuild_menu(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<()> {
+fn request_menu_rebuild(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        if let Err(error) = app.run_on_main_thread(move || {
+            macos::schedule_menu_rebuild(&objc2_foundation::NSRunLoop::currentRunLoop(), move || {
+                if let Err(error) = rebuild_menu(&handle) {
+                    log::warn!("failed to rebuild the tray menu: {error}");
+                }
+            });
+        }) {
+            log::warn!("failed to schedule the tray menu rebuild: {error}");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Err(error) = rebuild_menu(app) {
+        log::warn!("failed to rebuild the tray menu: {error}");
+    }
+}
+
+#[cfg(desktop)]
+fn rebuild_menu(app: &AppHandle) -> tauri::Result<()> {
+    // Read after any platform deferral so a queued refresh never reinstalls an old menu.
+    let model = {
+        let state = app.state::<TrayState>();
+        let Ok(inner) = state.0.lock() else { return Ok(()); };
+        inner.model.clone()
+    };
     let tray = app
         .tray_by_id(TRAY_ICON_ID)
         .ok_or_else(|| tauri::Error::AssetNotFound("tray icon".into()))?;
-    tray.set_menu(Some(build_native_menu(app, model)?))?;
+    tray.set_menu(Some(build_native_menu(app, &model)?))?;
+    tray.set_show_menu_on_left_click(!model.recording.is_some_and(|recording| recording.can_stop()))?;
+    update_recording_title(app, model.recording, &model.labels)?;
+    Ok(())
+}
+
+/// Menu and title consume the same native timing anchor and the existing recording clock.
+#[cfg(desktop)]
+fn update_recording_title(app: &AppHandle, recording: Option<model::RecordingMenu>, labels: &TrayLabels) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ICON_ID) else { return Ok(()); };
+    let title = recording.map(|recording| recording.label(labels, model::epoch_ms()));
+    tray.set_title(title.as_deref())?;
     Ok(())
 }
 
@@ -564,6 +614,14 @@ fn build_native_menu(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<Me
     for entry in build_menu_entries(model) {
         let item = build_native_item(app, &entry)?;
         menu.append(&item)?;
+    }
+    if let Some(state) = app.try_state::<TrayState>() {
+        if let Ok(mut inner) = state.0.lock() {
+            inner.recording_elapsed = match menu.get(crate::menu::ids::RECORDING_ELAPSED_MENU_ID) {
+                Some(MenuItemKind::MenuItem(item)) => Some(item),
+                _ => None,
+            };
+        }
     }
     Ok(menu)
 }
@@ -647,13 +705,6 @@ fn build_native_item(
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_desktop_build_ships_the_tray_so_quit_is_reachable() {
-        // Windows and Linux have no other quit or re-show affordance: no app menu, and the main
-        // window hides on close.
-        assert!(is_desktop_tray_enabled_for_build());
-    }
 
     #[test]
     fn the_web_ui_push_parses_its_rows_labels_and_setting_and_defaults_the_rest() {

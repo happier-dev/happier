@@ -1,8 +1,18 @@
+import type { ServerAccountScopeLifetime } from './domains/scope/serverAccountScope';
+
 // The public sync handle stays independent of the implementation's graph:
 // Metro retains a separate transitive graph for every requested lazy entry.
 // The app entry loads syncEngine once, before Router or background tasks run.
-type SyncRuntime = Pick<typeof import('./syncEngine'),
-    'sync' | 'syncCreate' | 'syncHydrateLocalState' | 'syncRestore' | 'syncSwitchServer'>;
+type EngineRuntime = typeof import('./syncEngine');
+type EngineSync = EngineRuntime['sync'];
+
+export type SyncPublic = Pick<EngineSync, keyof EngineSync>;
+export type SyncNonAsyncKeys<T> = {
+    [K in keyof T]-?: T[K] extends (...args: never[]) => PromiseLike<unknown> ? never : K;
+}[keyof T];
+
+export type SyncRuntime = Pick<EngineRuntime, 'syncCreate' | 'syncHydrateLocalState' | 'syncRestore' | 'syncSwitchServer'>
+    & Readonly<{ sync: SyncPublic }>;
 
 export type {
     LoadTargetWindowMessagesTarget,
@@ -22,11 +32,16 @@ export type {
     SyncServerTarget,
 } from './syncEngine';
 
+type RegisteredSyncRuntime = SyncRuntime & Readonly<{
+    // The demo runtime serves its own fixtures rather than live Account content.
+    retainArtifactBodies?: (ids: readonly string[], lifetime: ServerAccountScopeLifetime) => (() => void) | undefined;
+}>;
+
 export let sync: SyncRuntime['sync'];
-let runtime: SyncRuntime | null = null;
+let runtime: RegisteredSyncRuntime | null = null;
 
 /** Only the app-owned implementation publishes the existing singleton here. */
-export function registerSyncRuntime(value: SyncRuntime): void {
+export function registerSyncRuntime(value: RegisteredSyncRuntime): void {
     runtime = value;
     sync = value.sync;
 }
@@ -50,4 +65,8 @@ export function syncRestore(...args: Parameters<SyncRuntime['syncRestore']>): Re
 
 export function syncSwitchServer(...args: Parameters<SyncRuntime['syncSwitchServer']>): ReturnType<SyncRuntime['syncSwitchServer']> {
     return readRuntime().syncSwitchServer(...args);
+}
+
+export function retainArtifactBodies(ids: readonly string[], lifetime: ServerAccountScopeLifetime): (() => void) | undefined {
+    return runtime?.retainArtifactBodies?.(ids, lifetime);
 }

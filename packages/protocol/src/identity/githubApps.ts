@@ -1,7 +1,12 @@
 import { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from './githubAppsActionIdsV1.js';
-export { MANAGED_GITHUB_APP_ACTION_IDS_V1 } from './githubAppsActionIdsV1.js';
+export {
+  GITHUB_CHANNEL_ACTION_IDS, GITHUB_WEBHOOK_ACTION_ID, GITHUB_WEBHOOK_COMMENT_PERMISSION_ACTION_ID,
+  MANAGED_GITHUB_APP_ACTION_IDS_V1, MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
+} from './githubAppsActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
+import { PluginInstallationPublisherRequesterOperationV1Schema } from '../plugins/installations/manifests.js';
 
 export const ManagedGitHubAppOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('home') }),
@@ -11,6 +16,90 @@ export type ManagedGitHubAppOwnerV1 = z.infer<typeof ManagedGitHubAppOwnerV1Sche
 
 const PositiveDecimalIdSchema = lazyZodSchema(() => z.string().check(z.regex(/^[1-9][0-9]*$/u)));
 const GitHubTextSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+
+export const GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1 = '/v1/teams/credentials/github-channel-app/issue';
+export const GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID = 'github-app-installation';
+
+export const GitHubChannelRepositoryCredentialSelectionV1Schema = lazyZodSchema(() => z.strictObject({
+  installationId: GitHubTextSchema,
+  repositoryId: z.number().check(z.int(), z.positive()),
+}));
+export type GitHubChannelRepositoryCredentialSelectionV1 = z.infer<typeof GitHubChannelRepositoryCredentialSelectionV1Schema>;
+/** Exact App installation and GitHub repository selected in Code. */
+export const GitHubAppCloneSelectionV1Schema = GitHubChannelRepositoryCredentialSelectionV1Schema;
+export type GitHubAppCloneSelectionV1 = z.infer<typeof GitHubAppCloneSelectionV1Schema>;
+/** Code picker directory; the Home decides which installations this requester may use. */
+export const ManagedGitHubAppCloneSourcesInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('installations') }),
+  z.strictObject({ kind: z.literal('repositories'), installationId: GitHubTextSchema,
+    page: z.optional(z.number().check(z.int(), z.positive())), search: z.optional(GitHubTextSchema) }),
+]));
+export const ManagedGitHubAppCloneSourcesOutputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('installations'), installations: z.array(z.strictObject({
+    id: GitHubTextSchema, owner: ManagedGitHubAppOwnerV1Schema, githubOrganizationLogin: GitHubTextSchema,
+    githubAppSlug: GitHubTextSchema,
+  })) }),
+  z.strictObject({ kind: z.literal('repositories'), repositories: z.array(z.strictObject({
+    id: z.number().check(z.int(), z.positive()), nameWithOwner: GitHubTextSchema,
+    defaultBranch: z.nullable(GitHubTextSchema), private: z.boolean(),
+  })), nextPage: z.nullable(z.number().check(z.int(), z.positive())) }),
+]));
+export type ManagedGitHubAppCloneSourcesInputV1 = z.infer<typeof ManagedGitHubAppCloneSourcesInputV1Schema>;
+export type ManagedGitHubAppCloneSourcesOutputV1 = z.infer<typeof ManagedGitHubAppCloneSourcesOutputV1Schema>;
+
+export const GitHubChannelRepositoryCredentialRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: GitHubChannelRepositoryCredentialSelectionV1Schema,
+  materialization: PluginMachineMaterializationRefV1Schema,
+  requesterOperation: z.optional(PluginInstallationPublisherRequesterOperationV1Schema),
+}));
+
+export const GitHubChannelRepositoryCredentialRefusalV1Schema = lazyZodSchema(() => z.enum([
+  'github_channels_app_disabled', 'github_installation_unavailable', 'github_installation_suspended',
+  'github_repository_unavailable', 'github_credential_unavailable', 'team_seat_required',
+  'invalid_request', 'publisher_unavailable',
+]));
+export type GitHubChannelRepositoryCredentialRefusalV1 = z.infer<typeof GitHubChannelRepositoryCredentialRefusalV1Schema>;
+
+export const GitHubChannelRepositoryCredentialResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), sealedCredential: z.string().check(z.minLength(1), z.base64()) }),
+  z.strictObject({ ok: z.literal(false), code: GitHubChannelRepositoryCredentialRefusalV1Schema }),
+]));
+
+/** Clear credential contents exist only inside Home and the selected daemon. */
+export const GitHubChannelRepositoryCredentialV1Schema = lazyZodSchema(() => z.strictObject({
+  token: z.string().check(z.minLength(1)),
+  expiresAtMs: z.number().check(z.int(), z.positive()),
+  githubInstallationId: PositiveDecimalIdSchema,
+  botLogin: GitHubTextSchema,
+}));
+export type GitHubChannelRepositoryCredentialV1 = z.infer<typeof GitHubChannelRepositoryCredentialV1Schema>;
+export type OpenGitHubChannelRepositoryCredential = (
+  selection: GitHubChannelRepositoryCredentialSelectionV1,
+  signal: AbortSignal,
+) => Promise<Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
+  | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 }>>;
+
+/** Controller-only repository checkout. The requester proof is an admitted Action root. */
+export const GITHUB_APP_CLONE_CREDENTIAL_PATH_V1 = '/v1/identity/github-apps/clone-credential/issue';
+export const GitHubAppCloneCredentialRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: GitHubAppCloneSelectionV1Schema,
+  controllerMachineId: GitHubTextSchema,
+  targetMachineId: GitHubTextSchema,
+  requesterOperation: PluginInstallationPublisherRequesterOperationV1Schema,
+}));
+export type GitHubAppCloneCredentialRequestV1 = z.infer<typeof GitHubAppCloneCredentialRequestV1Schema>;
+export const GitHubAppCloneCredentialRefusalV1Schema = lazyZodSchema(() => z.enum([
+  'invalid_request', 'requester_unavailable', 'target_unavailable', 'github_installation_unavailable',
+  'github_installation_suspended', 'team_seat_required', 'github_repository_unavailable',
+  'github_credential_unavailable',
+]));
+export type GitHubAppCloneCredentialRefusalV1 = z.infer<typeof GitHubAppCloneCredentialRefusalV1Schema>;
+export const GitHubAppCloneCredentialResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true), sealedCredential: z.string().check(z.minLength(1), z.base64()) }),
+  z.strictObject({ ok: z.literal(false), code: GitHubAppCloneCredentialRefusalV1Schema }),
+]));
+export const GitHubAppCloneCredentialV1Schema = GitHubChannelRepositoryCredentialV1Schema;
+export type GitHubAppCloneCredentialV1 = z.infer<typeof GitHubAppCloneCredentialV1Schema>;
 export const CanonicalGitHubHostV1Schema = lazyZodSchema(() => z.string().check(z.maxLength(512), z.url(), z.superRefine((value, ctx) => {
   try {
     const parsed = new URL(value);
@@ -121,8 +210,17 @@ export const ManagedGitHubAppInstallationV1Schema = lazyZodSchema(() => z.strict
 }));
 export type ManagedGitHubAppInstallationV1 = z.infer<typeof ManagedGitHubAppInstallationV1Schema>;
 
+export const MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1 = 'registrationId';
+const managedGitHubAppsListOwnerShape = { owner: ManagedGitHubAppOwnerV1Schema };
+const managedGitHubAppsListSelectionShape = {
+  [MANAGED_GITHUB_APPS_REGISTRATION_QUERY_V1]: lazyZodSchema(() => z.optional(z.string().check(z.minLength(1)))),
+};
+
+export const ManagedGitHubAppsListHttpBodyV1Schema = lazyZodSchema(() => z.strictObject(managedGitHubAppsListOwnerShape));
+export const ManagedGitHubAppsListQueryV1Schema = lazyZodSchema(() => z.object(managedGitHubAppsListSelectionShape));
 export const ManagedGitHubAppsListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  owner: ManagedGitHubAppOwnerV1Schema,
+  ...managedGitHubAppsListOwnerShape,
+  ...managedGitHubAppsListSelectionShape,
 }));
 export const ManagedGitHubAppsListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   registrations: z.array(ManagedGitHubAppRegistrationV1Schema),
@@ -234,6 +332,7 @@ export const ManagedGitHubAppActionIdV1Schema = lazyZodSchema(() => z.enum(MANAG
 
 export const MANAGED_GITHUB_APP_ACTION_PATHS_V1 = Object.freeze({
   'identity.githubApps.list': '/v1/identity/github-apps/list',
+  'identity.githubApps.cloneSources.list': '/v1/identity/github-apps/clone-sources/list',
   'identity.githubApps.create': '/v1/identity/github-apps/create',
   'identity.githubApps.manifestSetup.start': '/v1/identity/github-apps/manifest-setup/start',
   'identity.githubApps.update': '/v1/identity/github-apps/update',
@@ -243,6 +342,7 @@ export const MANAGED_GITHUB_APP_ACTION_PATHS_V1 = Object.freeze({
 
 export const MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
   'identity.githubApps.list': ManagedGitHubAppsListInputV1Schema,
+  'identity.githubApps.cloneSources.list': ManagedGitHubAppCloneSourcesInputV1Schema,
   'identity.githubApps.create': ManagedGitHubAppCreateInputV1Schema,
   'identity.githubApps.manifestSetup.start': ManagedGitHubAppManifestSetupStartInputV1Schema,
   'identity.githubApps.update': ManagedGitHubAppUpdateInputV1Schema,
@@ -252,6 +352,7 @@ export const MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1 = Object.freeze({
 
 export const MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1 = Object.freeze({
   'identity.githubApps.list': ManagedGitHubAppsListOutputV1Schema,
+  'identity.githubApps.cloneSources.list': ManagedGitHubAppCloneSourcesOutputV1Schema,
   'identity.githubApps.create': ManagedGitHubAppCreateOutputV1Schema,
   'identity.githubApps.manifestSetup.start': ManagedGitHubAppManifestSetupStartOutputV1Schema,
   'identity.githubApps.update': ManagedGitHubAppUpdateOutputV1Schema,

@@ -1,0 +1,330 @@
+import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowCoordinatorInvocation } from './coordinator';
+
+type Observation = NonNullable<NonNullable<WorkflowRunStepProgressV1['destinations']>[number]['observation']>;
+type Stage = {
+  total: number;
+  completedLeaves: number;
+  skippedLeaves: number;
+  completed: number;
+  skipped: number;
+  lifecycle?: WorkflowCoordinatorInvocation['lifecycle'];
+};
+
+export type WorkflowStepProgressPreview = Readonly<{
+  changed: true;
+  stepProgress: WorkflowRunStepProgressV1;
+  changedDestinationOrdinals: readonly number[];
+  basisDestinations: WorkflowRunStepProgressV1['destinations'];
+  basisStateVersion: number;
+  observationKey: string;
+  observation: Observation;
+  stageUpdate?: Readonly<{
+    stage: Stage;
+    completedLeaves: number;
+    skippedLeaves: number;
+    lifecycle: WorkflowCoordinatorInvocation['lifecycle'];
+    completed: number;
+    skipped: number;
+  }>;
+  loopUpdate?: Readonly<{
+    ordinal: number;
+    record?: WorkflowCoordinatorInvocation;
+  }>;
+  projectionChanged: boolean;
+}>;
+
+/** The durable coordinator's aggregate: authored structure is indexed once;
+ * admitted invocation facts replace only their stage and destination entries. */
+export class WorkflowStepProgress {
+  private readonly observations = new Map<string, Observation>();
+  private readonly stages = new Map<string, Stage>();
+  private readonly leafStages = new Map<string, Stage>();
+  private readonly workflowsBySource = new Map<string, Map<string, string>>();
+  private readonly destinationIndices = new Map<string, number[]>();
+  private destinations: WorkflowRunStepProgressV1['destinations'];
+  private completed = 0;
+  private skipped = 0;
+  private readonly total: number;
+  private readonly loops = new Map<number, WorkflowCoordinatorInvocation>();
+  private projectionVersion = 0;
+  private stateVersion = 0;
+
+  get version(): number {
+    return this.projectionVersion;
+  }
+
+  constructor(params: Readonly<{
+    definition?: WorkflowDefinitionV1;
+    frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
+    destinations?: WorkflowRunStepProgressV1['destinations'];
+  }>) {
+    let total = 0;
+    const blocks = params.definition ? workflowDefinitionInvocationBlocksV1(params.definition) : [];
+    for (const block of blocks) {
+      const leaves = collectWorkflowLeavesV1({ blocks: [block] });
+      const stage: Stage = { total: leaves.length, completedLeaves: 0, skippedLeaves: leaves.length, completed: 0, skipped: 0 };
+      total += stage.total;
+      this.stages.set(block.id, stage);
+      for (const leaf of leaves) this.leafStages.set(leaf.id, stage);
+    }
+    this.total = total;
+    const definitions = { ...params.frozenChildren, ...(params.definition ? { $root: params.definition } : {}) };
+    for (const [sourceKey, definition] of Object.entries(definitions)) {
+      this.workflowsBySource.set(sourceKey, new Map(collectWorkflowLeavesV1(definition)
+        .flatMap(leaf => leaf.kind === 'workflow' ? [[leaf.id, leaf.workflowRef] as const] : [])));
+    }
+    this.destinations = params.destinations?.map(leaf => ({ ...leaf }));
+    this.destinations?.forEach((leaf, index) => {
+      const key = JSON.stringify([leaf.sourceKey, leaf.blockId]);
+      const indices = this.destinationIndices.get(key) ?? [];
+      indices.push(index);
+      this.destinationIndices.set(key, indices);
+    });
+  }
+
+  private updateStage(stage: Stage): void {
+    const completed = stage.lifecycle === 'completed' ? stage.completedLeaves : 0;
+    const skipped = stage.lifecycle === 'skipped' ? stage.total : stage.lifecycle === 'completed' ? stage.skippedLeaves : 0;
+    const deltaCompleted = completed - stage.completed;
+    const deltaSkipped = skipped - stage.skipped;
+    if (deltaCompleted === 0 && deltaSkipped === 0) return;
+    this.completed += deltaCompleted;
+    this.skipped += deltaSkipped;
+    stage.completed = completed;
+    stage.skipped = skipped;
+    this.projectionVersion += 1;
+  }
+
+  rememberTopLevel(record: WorkflowCoordinatorInvocation): void {
+    const stage = this.stages.get(record.blockId);
+    if (!stage) return;
+    this.stateVersion += 1;
+    stage.lifecycle = record.lifecycle;
+    this.updateStage(stage);
+    const ordinal = Number(record.memberOrdinal);
+    const previousLoop = this.loops.get(ordinal);
+    if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') {
+      this.loops.set(ordinal, record);
+      const prevContainer = previousLoop?.container?.kind === 'loop' ? previousLoop.container : undefined;
+      const nextTotal = record.container.mode === 'items' ? record.container.itemCount
+        : record.container.mode === 'count' ? record.container.count : undefined;
+      const prevTotal = prevContainer?.mode === 'items' ? prevContainer.itemCount
+        : prevContainer?.mode === 'count' ? prevContainer.count : undefined;
+      if (!previousLoop || previousLoop.recordId !== record.recordId || previousLoop.key !== record.key
+        || !prevContainer || prevContainer.mode !== record.container.mode || prevTotal !== nextTotal) {
+        this.projectionVersion += 1;
+      }
+    } else if (previousLoop !== undefined) {
+      this.loops.delete(ordinal);
+      this.projectionVersion += 1;
+    }
+  }
+
+  private rememberObservation(sourceKey: string, blockId: string, observation: Observation): void {
+    const key = JSON.stringify([sourceKey, blockId]);
+    const previous = this.observations.get(key);
+    // The existing globally allocated sequence orders retries; revisions order
+    // observations of the same physical row. Equal reads retain their entry.
+    if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
+      || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) <= BigInt(previous.contentRevision)))) return;
+    this.stateVersion += 1;
+    this.observations.set(key, observation);
+    const stage = sourceKey === '$root' ? this.leafStages.get(blockId) : undefined;
+    if (stage) {
+      stage.completedLeaves += Number(observation.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed');
+      stage.skippedLeaves += Number(observation.lifecycle === 'skipped') - Number(!previous || previous.lifecycle === 'skipped');
+      this.updateStage(stage);
+    }
+    // A destination carries slot identity and lifecycle. Preparation facts on a
+    // new pending/admitting row and newer detail on the same lifecycle stay on
+    // that row. Keep the source revision above even when there is no destination change.
+    if (observation.lifecycle === 'pending' || observation.lifecycle === 'admitting'
+      || (previous?.recordId === observation.recordId && previous.lifecycle === observation.lifecycle
+        && previous.blockKind === observation.blockKind)) return;
+    const indices = this.destinationIndices.get(key);
+    if (indices && this.destinations) {
+      const destinations = [...this.destinations];
+      for (const index of indices) destinations[index] = { ...destinations[index], observation };
+      this.destinations = destinations;
+      this.projectionVersion += 1;
+    }
+  }
+
+  private resolveSourceKey(scopePath: WorkflowProgressEnvelopeV1['invocationPath']['scope']): string | null {
+    let sourceKey = '$root';
+    for (const scope of scopePath) {
+      if (scope.kind !== 'workflow') continue;
+      const ref = this.workflowsBySource.get(sourceKey)?.get(scope.blockId);
+      if (!ref) return null;
+      sourceKey = ref;
+    }
+    return sourceKey;
+  }
+
+  tracksDestination(progress: Pick<WorkflowProgressEnvelopeV1, 'invocationPath'>): boolean {
+    if (this.destinationIndices.size === 0) return false;
+    const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
+    if (!sourceKey) return false;
+    return this.destinationIndices.has(JSON.stringify([sourceKey, progress.invocationPath.blockId]));
+  }
+
+  remember(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1,
+    record: WorkflowCoordinatorInvocation, topLevel: boolean, firstRead: boolean): void {
+    if (progress.blockKind === 'root') {
+      // Our own root writes already contain this aggregate. Only newly opened
+      // durable roots seed observations (including inherited restart roots).
+      if (firstRead) for (const leaf of progress.stepProgress?.destinations ?? []) {
+        if (leaf.observation) this.rememberObservation(leaf.sourceKey, leaf.blockId, leaf.observation);
+      }
+      return;
+    }
+    const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
+    if (!sourceKey) return;
+    this.rememberObservation(sourceKey, record.blockId, {
+      recordId: index.id, sequence: index.sequence, attempt: index.attempt, contentRevision: index.contentRevision,
+      lifecycle: index.lifecycle, blockKind: progress.blockKind,
+    });
+    if (topLevel) this.rememberTopLevel(record);
+  }
+
+  currentLoops(): readonly WorkflowCoordinatorInvocation[] {
+    return [...this.loops.entries()].sort(([left], [right]) => left - right).map(([, record]) => record);
+  }
+
+  /** Non-mutating preview of the next root stepProgress if this single child fact commits. */
+  preview(
+    index: WorkflowRunInvocationIndexV1,
+    progress: WorkflowProgressEnvelopeV1,
+    record: WorkflowCoordinatorInvocation,
+    topLevel: boolean,
+    currentLoop?: WorkflowRunStepProgressV1['currentLoop'],
+  ): Readonly<{ changed: false }> | WorkflowStepProgressPreview {
+    if (progress.blockKind === 'root') return { changed: false };
+    const sourceKey = this.resolveSourceKey(progress.invocationPath.scope);
+    if (!sourceKey) return { changed: false };
+    const observation: Observation = {
+      recordId: index.id, sequence: index.sequence, attempt: index.attempt, contentRevision: index.contentRevision,
+      lifecycle: index.lifecycle, blockKind: progress.blockKind,
+    };
+    const key = JSON.stringify([sourceKey, record.blockId]);
+    const previous = this.observations.get(key);
+    if (previous && (BigInt(observation.sequence) < BigInt(previous.sequence)
+      || (observation.recordId === previous.recordId && BigInt(observation.contentRevision) <= BigInt(previous.contentRevision)))) {
+      return { changed: false };
+    }
+    let nextCompleted = this.completed;
+    let nextSkipped = this.skipped;
+    let changed = false;
+    let stageUpdate: WorkflowStepProgressPreview['stageUpdate'];
+    const leafStage = sourceKey === '$root' ? this.leafStages.get(record.blockId) : undefined;
+    const topStage = topLevel ? this.stages.get(record.blockId) : undefined;
+    const stage = leafStage ?? topStage;
+    if (stage) {
+      const completedLeaves = leafStage
+        ? stage.completedLeaves + Number(observation.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed')
+        : stage.completedLeaves;
+      const skippedLeaves = leafStage
+        ? stage.skippedLeaves + Number(observation.lifecycle === 'skipped') - Number(!previous || previous.lifecycle === 'skipped')
+        : stage.skippedLeaves;
+      const lifecycle = topStage === stage ? record.lifecycle : stage.lifecycle;
+      const stageCompleted = lifecycle === 'completed' ? completedLeaves : 0;
+      const stageSkipped = lifecycle === 'skipped' ? stage.total : lifecycle === 'completed' ? skippedLeaves : 0;
+      stageUpdate = { stage, completedLeaves, skippedLeaves, lifecycle, completed: stageCompleted, skipped: stageSkipped };
+      if (stageCompleted !== stage.completed || stageSkipped !== stage.skipped) {
+        nextCompleted += stageCompleted - stage.completed;
+        nextSkipped += stageSkipped - stage.skipped;
+        changed = true;
+      }
+    }
+    const basisDestinations = this.destinations;
+    let nextDestinations = basisDestinations;
+    let changedDestinationOrdinals: readonly number[] = [];
+    if (observation.lifecycle !== 'pending' && observation.lifecycle !== 'admitting'
+      && !(previous?.recordId === observation.recordId && previous.lifecycle === observation.lifecycle
+        && previous.blockKind === observation.blockKind)) {
+      const indices = this.destinationIndices.get(key);
+      if (indices && basisDestinations) {
+        const updated = [...basisDestinations];
+        for (const idx of indices) updated[idx] = { ...updated[idx], observation };
+        nextDestinations = updated;
+        changedDestinationOrdinals = [...indices];
+        changed = true;
+      }
+    }
+    let loopUpdate: WorkflowStepProgressPreview['loopUpdate'];
+    if (topLevel && topStage) {
+      const ordinal = Number(record.memberOrdinal);
+      const previousLoop = this.loops.get(ordinal);
+      if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') {
+        loopUpdate = { ordinal, record };
+        const prevContainer = previousLoop?.container?.kind === 'loop' ? previousLoop.container : undefined;
+        const nextTotal = record.container.mode === 'items' ? record.container.itemCount
+          : record.container.mode === 'count' ? record.container.count : undefined;
+        const prevTotal = prevContainer?.mode === 'items' ? prevContainer.itemCount
+          : prevContainer?.mode === 'count' ? prevContainer.count : undefined;
+        if (!previousLoop || previousLoop.recordId !== record.recordId || previousLoop.key !== record.key
+          || !prevContainer || prevContainer.mode !== record.container.mode || prevTotal !== nextTotal) {
+          changed = true;
+        }
+      } else if (previousLoop !== undefined) {
+        loopUpdate = { ordinal };
+        changed = true;
+      }
+    }
+    if (!changed && currentLoop === undefined) return { changed: false };
+    return {
+      changed: true,
+      stepProgress: {
+        completed: nextCompleted,
+        skipped: nextSkipped,
+        total: this.total,
+        ...(currentLoop ? { currentLoop } : {}),
+        ...(nextDestinations ? { destinations: nextDestinations } : {}),
+      },
+      changedDestinationOrdinals,
+      basisDestinations,
+      basisStateVersion: this.stateVersion,
+      observationKey: key,
+      observation,
+      ...(stageUpdate ? { stageUpdate } : {}),
+      ...(loopUpdate ? { loopUpdate } : {}),
+      projectionChanged: changed,
+    };
+  }
+
+  /** Commit an acknowledged preview in place when the CAS basis is unchanged,
+   * reusing its destinations vector without a second copy. Returns false if
+   * another observation mutated state in the meantime so the caller falls back to remember(). */
+  commitPreview(preview: WorkflowStepProgressPreview): boolean {
+    if (this.stateVersion !== preview.basisStateVersion) return false;
+    this.stateVersion += 1;
+    this.observations.set(preview.observationKey, preview.observation);
+    if (preview.stageUpdate) {
+      const { stage, completedLeaves, skippedLeaves, lifecycle, completed, skipped } = preview.stageUpdate;
+      stage.completedLeaves = completedLeaves;
+      stage.skippedLeaves = skippedLeaves;
+      stage.lifecycle = lifecycle;
+      stage.completed = completed;
+      stage.skipped = skipped;
+    }
+    this.completed = preview.stepProgress.completed;
+    this.skipped = preview.stepProgress.skipped;
+    if (preview.changedDestinationOrdinals.length > 0 && preview.stepProgress.destinations) {
+      this.destinations = preview.stepProgress.destinations;
+    }
+    if (preview.loopUpdate) {
+      if (preview.loopUpdate.record) this.loops.set(preview.loopUpdate.ordinal, preview.loopUpdate.record);
+      else this.loops.delete(preview.loopUpdate.ordinal);
+    }
+    if (preview.projectionChanged) this.projectionVersion += 1;
+    return true;
+  }
+
+  project(currentLoop?: WorkflowRunStepProgressV1['currentLoop']): WorkflowRunStepProgressV1 {
+    return { completed: this.completed, skipped: this.skipped, total: this.total,
+      ...(currentLoop ? { currentLoop } : {}), ...(this.destinations ? { destinations: this.destinations } : {}) };
+  }
+}

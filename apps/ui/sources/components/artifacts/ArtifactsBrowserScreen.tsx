@@ -1,38 +1,45 @@
 import * as React from 'react';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
-import type { ArtifactStorageUsageV1, PromptFoldersV1 } from '@happier-dev/protocol';
+import type { StorageInventoryV1} from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { FAB } from '@/components/ui/buttons/FAB';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TactilePressable } from '@/components/ui/interactions/TactilePressable';
+import { StorageSizeCell } from '@/components/storage/StorageSizeBar';
+import { projectArtifactLimit, type StorageQuotaState } from '@/components/storage/storageQuotaState';
+import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { ToolbarSelect } from '@/components/ui/forms/ToolbarSelect';
-import { Icon } from '@/components/ui/icons/Icon';
-import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { SelectionListFilterChip } from '@/components/ui/selectionList';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { MainScreenHeader, type MainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
-import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { CollectionViewSwitch } from '@/components/ui/lists/collection/CollectionViewSwitch';
+import { useArtifactCollectionPresentation } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { useArtifacts, useArtifactsLoaded, useLocalSetting } from '@/sync/domains/state/storage';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
+import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { useArtifactInventoryRead } from './useArtifactInventoryRead';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { t } from '@/text';
@@ -44,15 +51,14 @@ import { useArtifactStorageUsage } from './artifactActionsClient';
 import {
     ARTIFACT_BROWSER_KINDS,
     artifactViewRoute,
-    countArtifactBrowserKinds,
-    countArtifactBrowserSavedSince,
+    classifyAndOrganizeArtifacts,
+    filterAndSortArtifactBrowserRows,
     opensInArtifactView,
-    projectArtifactBrowserRows,
     readArtifactCodeLanguage,
-    readArtifactPreview,
     readArtifactProvenance,
     resolveArtifactOpenRoute,
     type ArtifactBrowserKind,
+    type ArtifactBrowserKindFilter,
     type ArtifactBrowserRow,
     type ArtifactBrowserSort,
 } from './artifactBrowserModel';
@@ -62,23 +68,48 @@ import { ARTIFACT_KIND_ICONS, artifactKindFact, artifactKindFilterLabel } from '
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { ArtifactQuotaNotice } from './ArtifactQuotaNotice';
 import { ArtifactView } from './ArtifactView';
-import { useArtifactOperations } from './useArtifactOperations';
+import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
+import { useOpenArtifactStorage } from './useOpenArtifactStorage';
+import { ArtifactBrowserSelection } from './ArtifactBrowserSelection';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 
-const SORTS: readonly ArtifactBrowserSort[] = ['updated_desc', 'created_desc', 'title_asc'];
-/** The narrowest card that still shows a readable preview; one column on a 390 pt phone. */
+const SORTS: readonly ArtifactBrowserSort[] = ['updated_desc', 'created_desc', 'title_asc', 'size_desc'];
+/** The narrowest card that still shows a readable preview beside another on a tablet or desktop. */
 const CARD_MIN_WIDTH_PX = 260;
+/**
+ * A phone's cards, when chosen, stand two across (a short preview each): the narrowest card the shared grid draws
+ * that still holds the mark, a readable title and its insets (the Collection's compact card track).
+ */
+const PHONE_CARD_MIN_WIDTH_PX = 160;
 const LIST_MIN_WIDTH_PX = 320;
 /** Below this the page is too narrow to keep the grid beside an open artifact. */
 const PAGE_MIN_WIDTH_PX = 560;
 
 /** Cards, a list, or the personal folder tree (EC D49): three presentations of the same library. */
-type BrowserPresentation = 'grid' | 'list' | 'folders';
+type BrowserPresentation = ReturnType<typeof useArtifactCollectionPresentation>[0];
+
+/**
+ * The kind this device last chose, device-local beside the collection spaces (never a setting); unset lists what lives
+ * in Artifacts. Search still spans every kind.
+ */
+const browserKindChoice = createPersistentUiState<ArtifactBrowserKindFilter>('artifacts-browser-kind-v1', readArtifactKind);
+const BROWSER_KIND_CHOICE_KEY = 'kind';
+
+function setBrowserKind(kind: ArtifactBrowserKindFilter): void {
+    browserKindChoice.set(BROWSER_KIND_CHOICE_KEY, kind);
+}
+
+function showAllBrowserKinds(): void {
+    setBrowserKind('all');
+}
 
 function sortLabel(sort: ArtifactBrowserSort): string {
     switch (sort) {
         case 'updated_desc': return t('artifacts.browser.sort.updated_desc');
         case 'created_desc': return t('artifacts.browser.sort.created_desc');
         case 'title_asc': return t('artifacts.browser.sort.title_asc');
+        case 'size_desc': return t('artifacts.browser.sort.size_desc');
     }
 }
 
@@ -86,11 +117,16 @@ function rowTitle(row: ArtifactBrowserRow): string {
     return row.artifact.title || t('artifacts.untitled');
 }
 
-/** Listed artifacts saved since local midnight: the page's present-tense line. */
-function countSavedToday(artifacts: readonly DecryptedArtifact[], nowMs: number): number {
+/** Listed rows saved since local midnight: the page's present-tense line (already classified). */
+function countSavedTodayRows(rows: readonly ArtifactBrowserRow[], nowMs: number): number {
     const midnight = new Date(nowMs);
     midnight.setHours(0, 0, 0, 0);
-    return countArtifactBrowserSavedSince(artifacts, midnight.getTime());
+    const sinceMs = midnight.getTime();
+    let count = 0;
+    for (const row of rows) {
+        if ((row.artifact.createdAt ?? 0) >= sinceMs) count += 1;
+    }
+    return count;
 }
 
 /**
@@ -101,7 +137,7 @@ function countSavedToday(artifacts: readonly DecryptedArtifact[], nowMs: number)
  * opens in its own destination.
  */
 export function ArtifactsBrowserScreen(): React.ReactElement {
-    const artifacts = useArtifacts();
+    const artifacts = useArtifacts('browserListed');
     const loaded = useArtifactsLoaded('browserListed');
     const usage = useArtifactStorageUsage();
     const { value: folders } = usePromptLibraryCatalogValue('folders');
@@ -117,51 +153,93 @@ export function ArtifactsBrowser(props: Readonly<{
     loaded: boolean;
     loadFailed: boolean;
     onRetry: () => void;
-    usage: ArtifactStorageUsageV1 | null;
+    usage: StorageInventoryV1 | null;
     /** Opens this artifact beside the grid on arrival (the specimen's selected state). */
     initialOpenId?: string;
 }>): React.ReactElement {
     const router = useRouter();
     const { theme } = useUnistyles();
-    // The phone's browser has no native header (its PageHeader owns the identity), so its Back sits on the title line
-    // and never strands a direct load: with no history it goes Home.
+    // The phone's browser has no native header (its PageHeader owns the identity), so its Back sits on the page's head
+    // line and never strands a direct load: with no history it goes Home.
     const deviceType = useDeviceType();
     const phoneLayout = deviceType === 'phone';
     const inheritedBack = useNavigationBackControl();
-    const phoneBack = usePageBackControl('artifacts:back', () => safeRouterBack({ router, fallbackHref: '/' }));
+    const phoneBack = usePhoneDestinationBack('artifacts:back');
     const { artifacts, loaded, loadFailed, usage } = props;
     const [query, setQuery] = React.useState('');
-    const [kind, setKind] = React.useState<ArtifactBrowserKind | 'all'>('all');
+    const kind = usePersistentUiStateValue(browserKindChoice, BROWSER_KIND_CHOICE_KEY) ?? 'home';
     const [sort, setSort] = React.useState<ArtifactBrowserSort>('updated_desc');
-    const view = useLocalSetting('artifactsBrowserViewV1');
-    // A phone lists by default (one card per screen hides the collection); wider screens show cards.
-    const presentation: BrowserPresentation = view?.presentation ?? (deviceType === 'phone' ? 'list' : 'grid');
-    const setPresentation = React.useCallback((next: BrowserPresentation) => getStorage().getState().applyLocalSettings({ artifactsBrowserViewV1: { presentation: next } }, { source: 'ui' }), []);
+    const [presentation, setPresentation] = useArtifactCollectionPresentation(deviceType === 'phone' ? 'list' : 'grid');
     const filter = React.useMemo(() => ({ query, kind, sort }), [query, kind, sort]);
     const folderTree = React.useRef<ArtifactFolderTreeHandle>(null);
 
-    const rows = React.useMemo(() => projectArtifactBrowserRows(artifacts, filter, { folders: props.folders }),
-        [artifacts, filter, props.folders]);
-    const counts = React.useMemo(() => countArtifactBrowserKinds(artifacts), [artifacts]);
-    const total = React.useMemo(() => [...counts.values()].reduce((sum, count) => sum + count, 0), [counts]);
-    const savedToday = React.useMemo(() => countSavedToday(artifacts, Date.now()), [artifacts]);
+    const classified = React.useMemo(() => classifyAndOrganizeArtifacts(artifacts, props.folders),
+        [artifacts, props.folders]);
+    const rows = React.useMemo(() => filterAndSortArtifactBrowserRows(classified.allRows, filter, props.folders),
+        [classified.allRows, filter, props.folders]);
+    const { eligibleKeys, eligibleArtifacts, counts, total, byId } = classified;
+    // The count line counts what the page lists: the chosen kinds, narrowed by a search (WAVE-ACCEPT-1118D: never
+    // "1 artifact" above "No artifacts match"). The library's own total still decides the first visit and the meter.
+    const savedToday = React.useMemo(() => countSavedTodayRows(rows, Date.now()), [rows]);
 
     const besidePage = useDetailsPaneAvailable();
     const [openId, setOpenId] = React.useState<string | null>(props.initialOpenId ?? null);
+    const byIdRef = React.useRef(byId);
+    byIdRef.current = byId;
     const openArtifact = React.useCallback((key: string | null) => {
         if (key === null) { setOpenId(null); return; }
-        const artifact = artifacts.find((candidate) => candidate.id === key);
+        const artifact = byIdRef.current.get(key);
         if (!artifact) return;
         if (!opensInArtifactView(artifact)) { router.push(resolveArtifactOpenRoute(artifact) as never); return; }
         if (besidePage) setOpenId(key);
         else router.push(artifactViewRoute(key) as never);
-    }, [artifacts, besidePage, router]);
-    const openRow = artifacts.find((artifact) => artifact.id === openId) ?? null;
+    }, [besidePage, router]);
+    const handleDeleted = React.useCallback((id: string) => {
+        setOpenId(current => current === id ? null : current);
+    }, []);
+    const closeDetails = React.useCallback(() => setOpenId(null), []);
+    const handleNewFolder = React.useCallback(() => folderTree.current?.createFolder(null), []);
+    const openRow = openId !== null ? byId.get(openId) ?? null : null;
     const paneOpen = openRow !== null;
+
+    // Hoist the single operations controller above Collection rows so N mounted rows create 0 per-row hook trees.
+    const rowOperations = useArtifactOperations(null, handleDeleted);
+    const rowOperationsRef = React.useRef(rowOperations);
+    rowOperationsRef.current = rowOperations;
+    const deletingIdRef = React.useRef<string | null>(rowOperations.deletingArtifactId);
+    const deletingListenersRef = React.useRef<Map<string, Set<() => void>>>(new Map());
+    React.useEffect(() => {
+        const previous = deletingIdRef.current;
+        const next = rowOperations.deletingArtifactId;
+        if (previous === next) return;
+        deletingIdRef.current = next;
+        const notify = (id: string | null) => {
+            if (id === null) return;
+            const listeners = deletingListenersRef.current.get(id);
+            if (listeners) for (const listener of listeners) listener();
+        };
+        notify(previous);
+        notify(next);
+    }, [rowOperations.deletingArtifactId]);
+    const subscribeRowDeleting = React.useCallback((key: string, listener: () => void) => {
+        const map = deletingListenersRef.current;
+        let bucket = map.get(key);
+        if (!bucket) {
+            bucket = new Set();
+            map.set(key, bucket);
+        }
+        bucket.add(listener);
+        return () => {
+            bucket.delete(listener);
+            if (bucket.size === 0) map.delete(key);
+        };
+    }, []);
+    const isRowDeleting = React.useCallback((key: string) => deletingIdRef.current === key, []);
 
     const model = useHappierCollection<ArtifactBrowserRow>({
         items: rows,
         keyOf: readRowKey,
+        selection: 'multiple',
         openKey: paneOpen ? openId : null,
         onOpenChange: openArtifact,
     });
@@ -170,49 +248,67 @@ export function ArtifactsBrowser(props: Readonly<{
     React.useEffect(() => { if (openId !== null && paneOpen) requestFocus(openId); }, [openId, paneOpen, requestFocus]);
     // A phone's list is the page's one sheet of rows (lab A1p); wider layouts keep the table that recomposes by width.
     const collectionPresentation = presentation === 'grid' ? 'grid' : phoneLayout ? 'list' : 'table';
-    const anatomy = useBrowserAnatomy(presentation === 'grid' ? 'grid' : 'list');
+    // The table's size bars are each row's stored bytes against the largest listed row: ratios of server numbers.
+    const largestStored = React.useMemo(() => rows.reduce((max, row) => Math.max(max, row.artifact.storedSizeBytes ?? 0), 0), [rows]);
+    const anatomy = useBrowserAnatomy(presentation === 'grid' ? 'grid' : 'list', sort, largestStored);
     const newDocument = React.useCallback(() => router.push('/artifacts/new' as never), [router]);
+    // The title row's "+" and, on a phone, the bar's "+" beside the tabs run the same action (the main-screen head).
+    const create = React.useMemo<PageCreateAction>(() => ({
+        label: t('artifacts.browser.newDocument'), testID: 'artifacts:new', onPress: newDocument,
+    }), [newDocument]);
+    // A main screen's search waits behind its magnifier (nothing to search in an empty library).
+    const searchPlaceholder = t('artifacts.browser.searchPlaceholder');
+    const firstVisitForSearch = loaded && total === 0 && !loadFailed;
+    const search = React.useMemo<MainScreenSearch | null>(() => firstVisitForSearch ? null
+        : { value: query, onChangeText: setQuery, placeholder: searchPlaceholder, testID: 'artifacts:search' },
+    [firstVisitForSearch, query, searchPlaceholder]);
 
-    const viewSwitch = <ArtifactViewSwitch presentation={presentation} onPresentationChange={setPresentation} />;
+    const viewSwitch = React.useMemo(
+        () => <CollectionViewSwitch artifactPresentation={presentation} onChange={setPresentation} testIDPrefix="artifacts:view" />,
+        [presentation, setPresentation],
+    );
     const firstVisit = loaded && total === 0 && !loadFailed;
     // Rows another surface already admitted (Context's Prompt kinds) are a part of the library, not all of it.
     const partial = !loaded && !loadFailed && total > 0;
     const header = (
         <>
             <BrowserHeader
-                total={total}
+                total={rows.length}
                 partial={!loaded}
+                // The Artifacts' stored bytes are an Account fact: said beside the count only while the page lists the
+                // library itself, never beside a search or a single kind it does not describe.
+                wholeLibrary={!query.trim() && (kind === 'home' || kind === 'all')}
                 savedToday={savedToday}
                 usage={usage}
                 // A count is a fact about a list that has been read: never "0 artifacts" over the skeleton. The
                 // unread list keeps the line's space, so the toolbar and grid do not move when it arrives.
                 showPresent={total > 0}
                 reservePresent={!loaded && !loadFailed}
-                onNewDocument={newDocument}
+                create={create}
+                search={search}
                 // A phone's view switch sits with the count, below the choices (lab A1p keeps the search a full row).
                 viewSwitch={firstVisit ? null : viewSwitch}
                 toolbar={firstVisit ? null : (
                     <BrowserToolbar
-                        query={query}
-                        onQueryChange={setQuery}
                         kind={kind}
-                        onKindChange={setKind}
+                        onKindChange={setBrowserKind}
                         counts={counts}
                         sort={sort}
                         onSortChange={setSort}
                         presentation={presentation}
                         viewSwitch={viewSwitch}
-                        onNewFolder={() => folderTree.current?.createFolder(null)}
+                        onNewFolder={handleNewFolder}
                     />
                 )}
             />
-            {loadFailed && total > 0 ? <SurfaceFreshnessLine
+            {/* On the grid's edges, like the quota notice above: the column's padding is not the page's edge. */}
+            {loadFailed && total > 0 ? <View style={stylesheet.freshness}><SurfaceFreshnessLine
                 testID="artifacts:stale"
                 tone="warning"
                 reason={t('artifacts.browser.retainedBody')}
                 action={{ label: t('common.retry'), onPress: props.onRetry }}
-            /> : null}
-            {partial ? <SurfaceFreshnessLine testID="artifacts:pending" busy reason={t('artifacts.browser.loadingBody')} /> : null}
+            /></View> : null}
+            {partial ? <View style={stylesheet.freshness}><SurfaceFreshnessLine testID="artifacts:pending" busy reason={t('artifacts.browser.loadingBody')} /></View> : null}
         </>
     );
 
@@ -223,7 +319,7 @@ export function ArtifactsBrowser(props: Readonly<{
             scene="noNotes"
             title={t('artifacts.browser.emptyTitle')}
             subtitle={t('artifacts.browser.emptyBody')}
-            primaryAction={{ label: t('artifacts.browser.newDocument'), onPress: newDocument, testID: 'artifacts:empty:new' }}
+            primaryAction={{ label: t('artifacts.browser.newDocument'), onPress: newDocument, testID: 'artifacts:empty:new', shortcutCommandId: 'session.new' }}
             action={<Text style={stylesheet.hint}>{t('artifacts.browser.emptyHint')}</Text>}
         />
     ) : loadFailed && total === 0 ? (
@@ -235,6 +331,14 @@ export function ArtifactsBrowser(props: Readonly<{
             subtitle={t('artifacts.browser.loadFailedBody')}
             primaryAction={{ label: t('common.retry'), onPress: props.onRetry }}
         />
+    ) : kind === 'home' && !query.trim() && !partial ? (
+        // Everything here lives in its own place (Workflows, Prompts…): say what this page keeps and offer the rest.
+        <EmptyState
+            testID="artifacts:homeEmpty"
+            layout="line"
+            title={t('artifacts.browser.homeEmpty')}
+            primaryAction={{ label: t('artifacts.browser.showAllKinds'), onPress: showAllBrowserKinds, testID: 'artifacts:homeEmpty:showAll' }}
+        />
     ) : partial ? (
         // The unread remainder could still match: not a definitive answer until the full list has been read.
         <EmptyState testID="artifacts:noMatchSoFar" layout="line" title={t('artifacts.browser.noMatchSoFar', { query: query.trim() || artifactKindFilterLabel(kind) })} />
@@ -242,7 +346,19 @@ export function ArtifactsBrowser(props: Readonly<{
         <EmptyState testID="artifacts:noMatch" layout="line" title={t('artifacts.browser.noMatch', { query: query.trim() || artifactKindFilterLabel(kind) })} />
     );
 
-    const rowCommands = React.useMemo(() => ({ open: openArtifact, deleted: (id: string) => setOpenId(current => current === id ? null : current) }), [openArtifact]);
+    const rowCommands = React.useMemo<ArtifactRowCommands>(() => ({
+        open: openArtifact,
+        deleted: handleDeleted,
+        phone: phoneLayout,
+        shareArtifact: (artifact, anchor) => rowOperationsRef.current.shareArtifact(artifact, anchor),
+        openHistory: (artifact) => rowOperationsRef.current.openHistory(artifact),
+        removeArtifact: (artifact) => rowOperationsRef.current.removeArtifact(artifact),
+        subscribeRowDeleting,
+        isRowDeleting,
+    }), [handleDeleted, isRowDeleting, openArtifact, phoneLayout, subscribeRowDeleting]);
+    const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
+    const collectionSelection = React.useMemo(() => ({ multiple: selection }), [selection]);
+    const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
     // An empty or unread library keeps the Collection's own first-visit, failure and loading states.
     const main = presentation === 'folders' && total > 0 ? (
         <CoreCollectionScope>
@@ -256,12 +372,18 @@ export function ArtifactsBrowser(props: Readonly<{
                         testID="artifacts:folders"
                         accessibilityLabel={t('artifacts.title')}
                         artifacts={artifacts}
+                        classifiedRows={classified.allRows}
+                        filteredRows={rows}
                         filter={filter}
                         selectedArtifactId={paneOpen ? openId : null}
                         onOpenArtifact={openArtifact}
                         onArtifactDeleted={rowCommands.deleted}
+                        selection={selection}
                     />
+                    {/* Under any folders left to file into, the same line the List and Grid views give when nothing matches. */}
+                    {rows.length === 0 ? empty : null}
                     </ItemGroup>
+                    {selectionClearance}
                 </PageContentColumn>
             </ItemList>
         </CoreCollectionScope>
@@ -271,6 +393,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 <Collection<ArtifactBrowserRow>
                     testID="artifacts:collection"
                     model={model}
+                    selection={collectionSelection}
                     anatomy={anatomy}
                     useRowActions={useArtifactRowActions}
                     accessibilityLabel={t('artifacts.title')}
@@ -280,18 +403,24 @@ export function ArtifactsBrowser(props: Readonly<{
                     minListWidth={LIST_MIN_WIDTH_PX}
                     minDetailWidth={LIST_MIN_WIDTH_PX}
                     preferredListRatio={1}
-                    minCardWidth={CARD_MIN_WIDTH_PX}
+                    minCardWidth={phoneLayout ? PHONE_CARD_MIN_WIDTH_PX : CARD_MIN_WIDTH_PX}
                     header={header}
+                    // Rows show only past the first visit, where the head always ends in its toolbar and count line.
+                    sheetAfter="line"
                     loading={!loaded && total === 0 && !loadFailed}
                     empty={empty}
+                    footer={selectionClearance}
                 />
             </CoreCollectionScope>
         </ArtifactRowCommandsContext.Provider>
     );
 
     return (
-        <NavigationBackChromeProvider control={phoneLayout ? phoneBack : inheritedBack}>
+        // A phone's head line stands under the status bar, as every main screen's does (its Back on a page it pushes),
+        // so the title stands where My work's does; wider hosts keep their inherited Back in the header.
+        <NavigationBackChromeProvider control={phoneLayout ? null : inheritedBack}>
         <View style={stylesheet.screen}>
+        {phoneLayout ? <PhonePageBackLine control={phoneBack} page /> : null}
         <DetailsPaneHost
             testID="artifacts:detailPane"
             mainColumn={{
@@ -299,9 +428,13 @@ export function ArtifactsBrowser(props: Readonly<{
                 showLabel: t('panes.mainColumn.showPage', { title: t('artifacts.title') }),
                 identity: { name: t('artifacts.title') },
             }}
-            main={main}
+            // The bar acts on the listed artifacts, so it floats over their column, not across the open one beside it.
+            main={<View style={stylesheet.screen}>
+                {main}
+                <ArtifactBrowserSelection store={model.selectionStore!} artifacts={eligibleArtifacts} onDeleted={rowCommands.deleted} />
+            </View>}
             mainMinWidthPx={PAGE_MIN_WIDTH_PX}
-            onCloseDetails={() => setOpenId(null)}
+            onCloseDetails={closeDetails}
             details={paneOpen && openRow ? {
                 header: {
                     title: openRow.title || t('artifacts.untitled'),
@@ -313,39 +446,63 @@ export function ArtifactsBrowser(props: Readonly<{
                         /></CorePluginUiPresentationScope>
                     ),
                 },
-                content: <ArtifactView key={openRow.id} artifactId={openRow.id} artifact={openRow} presentation="pane" onDeleted={() => setOpenId(null)} />,
+                content: <ArtifactView key={openRow.id} artifactId={openRow.id} artifact={openRow} presentation="pane" onDeleted={closeDetails} />,
             } : null}
         />
-        {/* A phone starts a document from the floating + (lab A1p); the first-visit page leads with its own. */}
-        {phoneLayout && !firstVisit ? <FAB onPress={newDocument} accessibilityLabel={t('artifacts.browser.newDocument')} /> : null}
         </View>
         </NavigationBackChromeProvider>
     );
 }
 
-const ArtifactRowCommandsContext = React.createContext<Readonly<{ open: (key: string) => void; deleted: (key: string) => void }> | null>(null);
+type ArtifactRowCommands = Readonly<{
+    open: (key: string) => void;
+    deleted: (key: string) => void;
+    phone: boolean;
+    shareArtifact: (artifact: DecryptedArtifact, anchor?: ShareSheetAnchor) => void;
+    openHistory: (artifact: DecryptedArtifact) => void;
+    removeArtifact: (artifact: DecryptedArtifact) => Promise<unknown>;
+    subscribeRowDeleting: (key: string, listener: () => void) => () => void;
+    isRowDeleting: (key: string) => boolean;
+}>;
+
+const ArtifactRowCommandsContext = React.createContext<ArtifactRowCommands | null>(null);
+const EMPTY_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+const NOOP_UNSUBSCRIBE = () => {};
 
 function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     const commands = React.useContext(ArtifactRowCommandsContext);
-    const operations = useArtifactOperations(row.artifact, () => commands?.deleted(row.key));
+    const subscribeDeleting = React.useCallback(
+        (listener: () => void) => (commands ? commands.subscribeRowDeleting(row.key, listener) : NOOP_UNSUBSCRIBE),
+        [commands, row.key],
+    );
+    const getDeletingSnapshot = React.useCallback(
+        () => (commands ? commands.isRowDeleting(row.key) : false),
+        [commands, row.key],
+    );
+    const deleting = React.useSyncExternalStore(subscribeDeleting, getDeletingSnapshot);
+    const capabilities = React.useMemo(() => readArtifactOperationCapabilities(row.artifact), [row.artifact]);
+    const onSecondaryAction = useEventCallback((id: string, selection?: { anchorRef?: React.RefObject<unknown> }) => {
+        if (!commands) return;
+        if (id === 'open') commands.open(row.key);
+        else if (id === 'share') commands.shareArtifact(row.artifact, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
+        else if (id === 'history') commands.openHistory(row.artifact);
+        else if (id === 'delete') return commands.removeArtifact(row.artifact);
+    });
     // A phone's row opens the artifact, whose own page carries Share, History and Delete (lab A1p: no ⋯ on every row).
-    const phone = useDeviceType() === 'phone';
-    if (phone || !operations.canRead) return {};
-    return {
-        busy: operations.deleting,
-        secondaryActions: [
-            { id: 'open', label: t('common.open') },
-            ...(operations.canShare ? [{ id: 'share', label: t('artifacts.browser.actions.share') }] : []),
-            { id: 'history', label: t('artifacts.browser.actions.history') },
-            ...(operations.canManage ? [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: operations.deleting }] : []),
-        ],
-        onSecondaryAction: id => {
-            if (id === 'open') commands?.open(row.key);
-            else if (id === 'share') operations.share();
-            else if (id === 'history') operations.history();
-            else if (id === 'delete') return operations.remove();
-        },
-    };
+    const phone = commands?.phone ?? false;
+    return React.useMemo<CollectionRowActions>(() => {
+        if (!commands || phone || !capabilities.canRead) return EMPTY_ROW_ACTIONS;
+        return {
+            busy: deleting,
+            secondaryActions: [
+                { id: 'open', label: t('common.open') },
+                ...(capabilities.canShare ? [{ id: 'share', label: t('artifacts.browser.actions.share') }] : []),
+                { id: 'history', label: t('artifacts.browser.actions.history') },
+                ...(capabilities.canManage ? [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: deleting }] : []),
+            ],
+            onSecondaryAction,
+        };
+    }, [capabilities.canManage, capabilities.canRead, capabilities.canShare, commands, deleting, onSecondaryAction, phone]);
 }
 
 function rowKindFact(row: ArtifactBrowserRow) {
@@ -364,129 +521,222 @@ function renderBrowserPageScroller(children: React.ReactNode): React.ReactNode {
     );
 }
 
+/**
+ * A phone row's second line: "Prompt", or "Document · Shared with you" — only facts the artifact carries. The fact the
+ * list is not sorted by joins after the kind ("Image · 2d", "Document · 3.48 MB"); the sorted-by fact trails the title.
+ */
+function ArtifactListFacts(props: Readonly<{ row: ArtifactBrowserRow; fact: string | null }>) {
+    const { row } = props;
+    const kindLabel = row.artifact.isDecrypted === false ? null : rowKindFact(row).label;
+    const kind = kindLabel === null ? props.fact : props.fact === null ? kindLabel : `${kindLabel} · ${props.fact}`;
+    const provenance = readArtifactProvenance(row.artifact);
+    const fallback = readArtifactProvenanceFallback(row.artifact);
+    const source = provenance === null && fallback === null ? null : (
+        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line" testID={`artifacts:row:${row.key}:provenance`} />
+    );
+    return (
+        <View style={stylesheet.listFacts} testID={`artifacts:row:${row.key}:facts`}>
+            {kind === null ? null : <Text numberOfLines={1} style={stylesheet.listFactsText}>{kind}</Text>}
+            {kind !== null && source !== null ? <Text style={stylesheet.listFactsText}>·</Text> : null}
+            {source}
+        </View>
+    );
+}
+
 /** The page's one hero, its purpose and the present line: count, today, and the meter when there is a budget. */
 function BrowserHeader(props: Readonly<{
     total: number;
     /** The rows shown are only what is loaded so far: the count is not a final total. */
     partial: boolean;
+    /** The rows are the library itself (no search, no single kind): the Artifacts' stored bytes may join the count. */
+    wholeLibrary: boolean;
     savedToday: number;
-    usage: ArtifactStorageUsageV1 | null;
+    usage: StorageInventoryV1 | null;
     showPresent: boolean;
     reservePresent: boolean;
-    onNewDocument: () => void;
+    create: PageCreateAction;
+    /** The title row's magnifier and its field; absent while the library is empty (nothing to search yet). */
+    search: MainScreenSearch | null;
     /** A phone shows the Grid | List | Folders switch on the line with the count. */
     viewSwitch: React.ReactNode;
     toolbar: React.ReactNode;
 }>) {
-    const { theme } = useUnistyles();
-    const styles = stylesheet;
-    const limit = props.usage?.limitBytes ?? null;
+    const limit = projectArtifactLimit(props.usage);
     const phone = useDeviceType() === 'phone';
-    const present = props.showPresent ? (
-        <View style={styles.present} testID="artifacts:present">
-            <Text style={styles.presentText}>
-                {props.partial ? t('artifacts.browser.countSoFar', { count: props.total })
-                    : props.total === 1 ? t('artifacts.countSingular') : t('artifacts.countPlural', { count: props.total })}
-            </Text>
-            {props.savedToday > 0 && !props.partial ? (
-                <Text style={styles.presentText}>{`· ${t('artifacts.browser.savedToday', { count: props.savedToday })}`}</Text>
-            ) : null}
-            {props.usage !== null && limit !== null ? <StorageMeter usedBytes={props.usage.usedBytes} limitBytes={limit} /> : null}
-        </View>
-    ) : props.reservePresent ? (
-        <View style={styles.present} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Text style={styles.presentText}>{' '}</Text>
-        </View>
-    ) : undefined;
+    const overQuota = limit?.state === 'full';
+    // The library's reported counts go to the shared count line; the storage meter stays beside the title (or the switch).
+    // Nothing listed in the chosen kinds: the page's line says what belongs here, so no count sits above it.
+    // With no limit the count says what the Artifacts hold (owner 11-19); a set limit's meter already says it.
+    const artifactsBytes = props.usage !== null && limit === null && props.wholeLibrary && !props.partial
+        ? formatHappierDataBytes(props.usage.byKind.artifacts, { kind: 'storage' }) : null;
+    const count = props.showPresent && props.total > 0 ? [
+        props.partial ? t('artifacts.browser.countSoFar', { count: props.total })
+            : props.total === 1 ? t('artifacts.countSingular') : t('artifacts.countPlural', { count: props.total }),
+        // A phone's line drops the Artifacts' bytes: beside the header total a bare second figure reads as a contradiction.
+        artifactsBytes === null || phone ? null : t('artifacts.browser.storage.artifactsPart', { size: artifactsBytes }),
+        props.savedToday > 0 && !props.partial ? t('artifacts.browser.savedToday', { count: props.savedToday }) : null,
+    ] : undefined;
+    // A set limit keeps its meter; without one the Account's total stands in its place (owner 11-19), whenever the
+    // library lists something or the Account stores anything. While the read is out the line keeps its place.
+    const shownUsage = props.usage !== null && (props.showPresent || (limit === null && props.usage.totalBytes > 0)) ? props.usage : null;
+    const openStorage = useOpenArtifactStorage(shownUsage !== null || overQuota, t('artifacts.browser.storageView.openStorage'));
+    const usageAction = { label: t('artifacts.browser.storageView.seeUsage'), onPress: openStorage };
+    const meter = shownUsage !== null
+        ? limit !== null
+            ? <StorageMeter usedBytes={limit.usedBytes} limitBytes={limit.limitBytes} state={limit.state} usageAction={usageAction} />
+            : <StorageTotal inventory={shownUsage} onOpenStorage={openStorage} />
+        : props.usage === null && (props.showPresent || props.reservePresent) ? <StorageLinePending /> : null;
     return (
-        <View>
-            <PageHeader
-                testID="artifacts:header"
-                title={t('artifacts.title')}
-                alwaysShowTitle
-                description={phone && (props.showPresent || props.reservePresent) ? undefined : t('artifacts.browser.description')}
-                details={phone ? undefined : present}
-                // A phone starts a document from the floating +, so its header stays the title.
-                actions={phone ? undefined : (
-                    <RoundButton
-                        testID="artifacts:new"
-                        size="small"
-                        title={t('artifacts.browser.newDocument')}
-                        leading={<Icon name="plus" size={14} color={theme.colors.button.primary.tint} />}
-                        onPress={props.onNewDocument}
-                    />
-                )}
-            />
-            {props.toolbar}
-            {/* Under the toolbar, on the grid's edges (lab A8): it blocks saving, not finding. */}
-            {props.usage !== null && limit !== null && props.usage.usedBytes >= limit ? (
-                <View style={[styles.banner, props.toolbar ? null : styles.bannerWithoutToolbar]}>
-                    <ArtifactQuotaNotice testID="artifacts:quota" placement="inline" quota={{ budget: 'account', usedBytes: props.usage.usedBytes, limitBytes: limit }} />
-                </View>
-            ) : null}
-            {phone && (present || props.viewSwitch) ? (
-                <View style={styles.phoneStatusRow}>
-                    <View style={styles.phonePresentSlot}>{present}</View>
-                    {props.viewSwitch}
-                </View>
-            ) : null}
-        </View>
-    );
-}
-
-/** The storage meter: shown only when the server reports an Account budget (unset is the default). */
-function StorageMeter(props: Readonly<{ usedBytes: number; limitBytes: number }>) {
-    const styles = stylesheet;
-    const ratio = props.limitBytes > 0 ? Math.min(1, props.usedBytes / props.limitBytes) : 1;
-    const full = props.usedBytes >= props.limitBytes;
-    const used = formatHappierDataBytes(props.usedBytes, { kind: 'storage' });
-    const limit = formatHappierDataBytes(props.limitBytes, { kind: 'storage' });
-    return (
-        <View
-            style={styles.meter}
-            testID="artifacts:storageMeter"
-            accessible
-            accessibilityRole="progressbar"
-            accessibilityLabel={t('artifacts.browser.storage.a11y', { used, limit })}
-            accessibilityValue={{ min: 0, max: 100, now: Math.round(ratio * 100) }}
-        >
-            <Text style={styles.presentText}>·</Text>
-            <View style={styles.meterTrack}>
-                <View style={[styles.meterFill, full ? styles.meterFillFull : null, { width: `${Math.round(ratio * 100)}%` }]} />
-            </View>
-            <Text style={[styles.presentText, full ? styles.meterTextFull : null]}>{t('artifacts.browser.storage.meter', { used, limit })}</Text>
-        </View>
-    );
-}
-
-/** Grid | List | Folders: icons only, the same three presentations of the library everywhere it is drawn. */
-function ArtifactViewSwitch(props: Readonly<{
-    presentation: BrowserPresentation;
-    onPresentationChange: (presentation: BrowserPresentation) => void;
-}>) {
-    const { theme } = useUnistyles();
-    const viewTabs = React.useMemo(() => [
-        { id: 'grid' as const, label: t('artifacts.browser.view.grid'), icon: <Icon name="squares-four" size={16} color={theme.colors.text.secondary} /> },
-        { id: 'list' as const, label: t('artifacts.browser.view.list'), icon: <Icon name="list" size={16} color={theme.colors.text.secondary} /> },
-        { id: 'folders' as const, label: t('artifacts.browser.view.folders'), icon: <Icon name="folder" size={16} color={theme.colors.text.secondary} /> },
-    ], [theme.colors.text.secondary]);
-    return (
-        <SegmentedTabBar
-            tabs={viewTabs}
-            activeTabId={props.presentation}
-            onSelectTab={props.onPresentationChange}
-            testIDPrefix="artifacts:view"
-            accessibilityLabel={t('artifacts.browser.view.label')}
-            segmentSizing="content"
+        // The main-screen head (owner 11-11): the title row ends with the magnifier and the "+" (the bar's "+" runs the
+        // same action); the kind and order chips sit right under it on every width (owner O5), the count line last.
+        <MainScreenHeader
+            testID="artifacts:header"
+            title={t('artifacts.title')}
+            alwaysShowTitle
+            description={phone && (props.showPresent || props.reservePresent) ? undefined : t('artifacts.browser.description')}
+            // The total (or the meter) stands under the title on every width, above the chips (lab scene 4, 390 too).
+            details={meter ?? undefined}
+            {...(count === undefined ? {} : { count })}
+            countPending={!props.showPresent && props.reservePresent}
+            search={props.search}
+            create={props.create}
+            band={props.toolbar || overQuota ? <>
+                {props.toolbar}
+                {/* Under the toolbar, on the grid's edges (lab A8): it blocks saving, not finding. */}
+                {overQuota ? (
+                    <ArtifactQuotaNotice testID="artifacts:quota" placement="inline" quota={{ budget: 'account', usedBytes: limit.usedBytes, limitBytes: limit.limitBytes }}
+                        usageAction={usageAction} />
+                ) : null}
+            </> : undefined}
+            // A phone's view switch ends the count line; with nothing listed there is no line and nothing to switch.
+            countTrailing={phone ? props.viewSwitch : undefined}
         />
     );
 }
 
+/**
+ * The Account's stored total when no Artifact limit is set: every kind the Home measures, as the owner reports it.
+ * Kinds it cannot measure yet make it a minimum, and the line says so.
+ */
+function StorageTotal(props: Readonly<{ inventory: StorageInventoryV1; onOpenStorage: () => void }>) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    const size = formatHappierDataBytes(props.inventory.totalBytes, { kind: 'storage' });
+    const atLeast = props.inventory.unmeasuredKinds.length > 0;
+    return (
+        <StorageOpen onPress={props.onOpenStorage} label={atLeast ? t('artifacts.browser.storage.totalAtLeastA11y', { size }) : t('artifacts.browser.storage.totalA11y', { size })}>
+            <View style={styles.meter} testID="artifacts:storageTotal">
+                <Icon name="hard-drives" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+                <Text style={styles.presentText}>
+                    {atLeast ? t('artifacts.browser.storage.totalAtLeast', { size }) : t('artifacts.browser.storage.total', { size })}
+                </Text>
+            </View>
+        </StorageOpen>
+    );
+}
+
+/**
+ * The header's storage figure opens the Account's Storage view filtered to Artifacts (storage-view lab scene 4); Back
+ * returns here. The figure keeps its words; the chevron says it goes somewhere.
+ */
+function StorageOpen(props: Readonly<{ label: string; onPress: () => void; children: React.ReactNode }>) {
+    const { theme } = useUnistyles();
+    return (
+        <TactilePressable testID="artifacts:storageOpen" accessibilityLabel={props.label} accessibilityHint={t('artifacts.browser.storageView.openStorage')}
+            static onPress={props.onPress} style={stylesheet.meter}>
+            {props.children}
+            <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+        </TactilePressable>
+    );
+}
+
+/** The storage line's place while the Account's numbers are read, so nothing under it moves when they arrive. */
+function StorageLinePending() {
+    return <Text style={stylesheet.presentText} testID="artifacts:storagePending">{' '}</Text>;
+}
+
+/**
+ * A row's stored bytes as the Home counts them, through the Storage view's size cell: in the table with its bar against
+ * the largest listed row (lab scene 4), on a phone row the size alone; a row it has not measured says so with a dash.
+ */
+function ArtifactStoredSize(props: Readonly<{ row: ArtifactBrowserRow; bar: boolean; largest: number }>) {
+    const { theme } = useUnistyles();
+    return (
+        <StorageSizeCell label={rowTitle(props.row)} bytes={props.row.artifact.storedSizeBytes} largest={props.largest} bar={props.bar}
+            color={usageSignatureAccent(theme)} testID={`artifacts:row:${props.row.key}:size`} unknownLabel={t('artifacts.browser.storage.sizeUnknown')} />
+    );
+}
+
+function formatStoredSize(row: ArtifactBrowserRow): string | null {
+    const bytes = row.artifact.storedSizeBytes;
+    return bytes === undefined ? null : formatHappierDataBytes(bytes, { kind: 'storage' });
+}
+
+/**
+ * The storage meter: shown only when the server reports an Account budget (unset is the default). Its state is the
+ * storage quota owner's: amber from the near share, with one quiet line to what is using space; at the cap the band's
+ * notice says it instead.
+ */
+function StorageMeter(props: Readonly<{ usedBytes: number; limitBytes: number; state: StorageQuotaState; usageAction: { label: string; onPress: () => void } }>) {
+    const styles = stylesheet;
+    const ratio = props.limitBytes > 0 ? Math.min(1, props.usedBytes / props.limitBytes) : 1;
+    const amber = props.state !== 'neutral';
+    const used = formatHappierDataBytes(props.usedBytes, { kind: 'storage' });
+    const limit = formatHappierDataBytes(props.limitBytes, { kind: 'storage' });
+    return (
+        <View style={styles.meterLine}>
+            <StorageOpen onPress={props.usageAction.onPress} label={t('artifacts.browser.storage.a11y', { used, limit })}>
+                <View
+                    style={styles.meter}
+                    testID="artifacts:storageMeter"
+                    accessibilityRole="progressbar"
+                    accessibilityLabel={t('artifacts.browser.storage.a11y', { used, limit })}
+                    accessibilityValue={{ min: 0, max: 100, now: Math.round(ratio * 100) }}
+                >
+                    <View style={styles.meterTrack}>
+                        <View testID={`artifacts:storageMeter:${props.state}`}
+                            style={[styles.meterFill, amber ? styles.meterFillFull : null, { width: `${Math.round(ratio * 100)}%` }]} />
+                    </View>
+                    <Text style={[styles.presentText, amber ? styles.meterTextFull : null]}>{t('artifacts.browser.storage.meter', { used, limit })}</Text>
+                </View>
+            </StorageOpen>
+            {props.state === 'near' ? (
+                <ArtifactQuotaNotice testID="artifacts:storageNear" standing="near"
+                    quota={{ budget: 'account', usedBytes: props.usedBytes, limitBytes: props.limitBytes }} usageAction={props.usageAction} />
+            ) : null}
+        </View>
+    );
+}
+
+/**
+ * What the library can show: what lives here (the default), everything, then each kind that holds something; a kind
+ * that empties keeps its choice until changed.
+ */
+function useArtifactKindOptions(counts: ReadonlyMap<ArtifactBrowserKind, number>, kind: ArtifactBrowserKindFilter) {
+    const { theme } = useUnistyles();
+    return React.useMemo(() => [
+        { id: 'home', label: artifactKindFilterLabel('home') },
+        { id: 'all', label: artifactKindFilterLabel('all') },
+        ...ARTIFACT_BROWSER_KINDS.filter((candidate) => (counts.get(candidate) ?? 0) > 0 || candidate === kind)
+            .map((candidate) => ({
+                id: candidate,
+                label: artifactKindFilterLabel(candidate),
+                icon: <Icon name={ARTIFACT_KIND_ICONS[candidate]} size={16} color={theme.colors.text.secondary} />,
+            })),
+    ], [counts, kind, theme.colors.text.secondary]);
+}
+
+function readArtifactKind(id: unknown): ArtifactBrowserKindFilter {
+    return id === 'all' ? 'all' : ARTIFACT_BROWSER_KINDS.find((candidate) => candidate === id) ?? 'home';
+}
+
+function readArtifactSort(id: string): ArtifactBrowserSort {
+    return SORTS.find((candidate) => candidate === id) ?? 'updated_desc';
+}
+
 function BrowserToolbar(props: Readonly<{
-    query: string;
-    onQueryChange: (query: string) => void;
-    kind: ArtifactBrowserKind | 'all';
-    onKindChange: (kind: ArtifactBrowserKind | 'all') => void;
+    kind: ArtifactBrowserKindFilter;
+    onKindChange: (kind: ArtifactBrowserKindFilter) => void;
     counts: ReadonlyMap<ArtifactBrowserKind, number>;
     sort: ArtifactBrowserSort;
     onSortChange: (sort: ArtifactBrowserSort) => void;
@@ -501,48 +751,29 @@ function BrowserToolbar(props: Readonly<{
     const compactFolders = phone && props.presentation === 'folders';
     const styles = stylesheet;
     const folders = useArtifactFolderCommands();
-    // Only kinds that hold something are offered; a kind that empties keeps its choice until changed.
-    const kindItems = React.useMemo(() => [
-        { id: 'all', title: artifactKindFilterLabel('all') },
-        ...ARTIFACT_BROWSER_KINDS.filter((candidate) => (props.counts.get(candidate) ?? 0) > 0 || candidate === props.kind)
-            .map((candidate) => ({
-                id: candidate,
-                title: artifactKindFilterLabel(candidate),
-                icon: <Icon name={ARTIFACT_KIND_ICONS[candidate]} size={16} color={theme.colors.text.secondary} />,
-            })),
-    ], [props.counts, props.kind, theme.colors.text.secondary]);
-    const sortItems = React.useMemo(() => SORTS.map((candidate) => ({ id: candidate, title: sortLabel(candidate) })), []);
-    const search = (
-        <CompactSearchField
-            testID="artifacts:search"
-            value={props.query}
-            onChangeText={props.onQueryChange}
-            placeholder={t('artifacts.browser.searchPlaceholder')}
-            style={[styles.search, phone ? styles.phoneSearch : null]}
-        />
-    );
+    const kindOptions = useArtifactKindOptions(props.counts, props.kind);
+    const sortOptions = React.useMemo(() => SORTS.map((candidate) => ({ id: candidate, label: sortLabel(candidate) })), []);
+    // The search field is the main-screen head's, under these choices (its magnifier is on the title row).
     return (
         <View style={styles.toolbar} testID="artifacts:toolbar">
-            {/* A phone gives the search its own full row (lab A1p); the choices and the view switch share the row below. */}
-            {phone ? <View style={styles.phoneSearchRow}>{search}</View> : search}
             <View style={styles.toolbarChoices}>
-                <ToolbarSelect
-                    testID="artifacts:kind"
-                    label={t('artifacts.browser.kindLabel')}
-                    items={kindItems}
-                    selectedId={props.kind}
-                    compact={phone}
-                    onSelect={(id) => props.onKindChange(id === 'all' ? 'all' : ARTIFACT_BROWSER_KINDS.find((candidate) => candidate === id) ?? 'all')}
-                />
+                <SelectionListFilterChip filter={{
+                    id: 'artifacts-kind',
+                    testID: 'artifacts:kind',
+                    label: t('artifacts.browser.kindLabel'),
+                    options: kindOptions,
+                    selectedId: props.kind,
+                    onChange: (id) => props.onKindChange(readArtifactKind(id)),
+                }} />
                 {compactFolders ? null : (
-                    <ToolbarSelect
-                        testID="artifacts:sort"
-                        label={t('artifacts.browser.sort.label')}
-                        items={sortItems}
-                        selectedId={props.sort}
-                        compact={phone}
-                        onSelect={(id) => props.onSortChange(SORTS.find((candidate) => candidate === id) ?? 'updated_desc')}
-                    />
+                    <SelectionListFilterChip filter={{
+                        id: 'artifacts-sort',
+                        testID: 'artifacts:sort',
+                        label: t('artifacts.browser.sort.label'),
+                        options: sortOptions,
+                        selectedId: props.sort,
+                        onChange: (id) => props.onSortChange(readArtifactSort(id)),
+                    }} />
                 )}
                 <View style={styles.grow} />
                 {compactFolders ? (
@@ -571,28 +802,46 @@ function BrowserToolbar(props: Readonly<{
 }
 
 /** One anatomy for both presentations: kind mark, title, provenance, kind and age; cards add the preview. */
-function useBrowserAnatomy(presentation: 'grid' | 'list'): CollectionAnatomy<ArtifactBrowserRow> {
+function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserSort, largest: number): CollectionAnatomy<ArtifactBrowserRow> {
     const { theme } = useUnistyles();
     // A phone's row already shows the kind as its mark (lab A1p): the word under the age would say it twice.
     const phone = useDeviceType() === 'phone';
+    // On a phone one value trails the title: the fact the list is sorted by (size under Largest first, else the age);
+    // the other joins line 2 after the kind (UI refinements ruling 11-20).
+    const bySize = sort === 'size_desc';
+    const phoneList = phone && presentation === 'list';
     return React.useMemo((): CollectionAnatomy<ArtifactBrowserRow> => ({
-        glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={18} color={theme.colors.text.secondary} />,
+        glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={20} color={theme.colors.text.secondary} />,
         title: (row) => (row.artifact.isDecrypted === false ? t('settingsAccount.restoreRequiredTitle') : rowTitle(row)),
-        // A source, or who shared it; nothing when it is simply the viewer's own.
-        where: (row) => {
+        // A phone's one list line says what the row is: its kind, then where it came from (owner 11-11).
+        where: phoneList ? (row) => <ArtifactListFacts row={row}
+            fact={bySize ? formatShortRelativeTime(row.artifact.updatedAt) : formatStoredSize(row)} /> : (row) => {
             const provenance = readArtifactProvenance(row.artifact);
             const fallback = readArtifactProvenanceFallback(row.artifact);
             if (provenance === null && fallback === null) return undefined;
             return <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
                 testID={`artifacts:row:${row.key}:provenance`} />;
         },
-        // A grid card's footer draws the age in its own right-aligned column (lab A1), so the kind stands alone.
-        ...(phone && presentation === 'list' ? {} : { reason: (row: ArtifactBrowserRow) => <Text style={stylesheet.reason}>{rowKindFact(row).label}</Text> }),
+        // Shared card anatomy composes the held kind, age and provenance as quiet facts; a card's foot adds the size. A phone
+        // card's foot stays one line: the kind, then the sorted-by fact (the age is the Collection's own, under date sorts).
+        ...(phoneList ? {} : presentation === 'grid' ? { reason: (row: ArtifactBrowserRow) => {
+            const kind = rowKindFact(row).label;
+            const size = formatStoredSize(row);
+            return size === null || (phone && !bySize) ? kind : `${kind} · ${size}`;
+        } } : { reason: (row: ArtifactBrowserRow) => rowKindFact(row).label }),
+        // Each row's stored size: in the table a Size column wide enough for its bar (the Storage view's items column);
+        // on a phone row, the title line's end under Largest first.
+        ...(presentation === 'grid' ? {} : phoneList ? (bySize ? {
+            titleMeta: (row: ArtifactBrowserRow) => <ArtifactStoredSize row={row} bar={false} largest={largest} />,
+        } : {}) : {
+            fields: [{ key: 'size', title: t('artifacts.browser.storage.column'), minWidth: 170, priority: 7, align: 'end' as const,
+                render: (row: ArtifactBrowserRow) => <ArtifactStoredSize row={row} bar largest={largest} /> }],
+        }),
         // The "Edited" column is a narrow tabular one: the bare age ("45m") fits where "45m ago" was cut off (lab A2).
-        age: (row) => formatShortRelativeTime(row.artifact.updatedAt),
+        ...(phone && bySize ? {} : { age: (row: ArtifactBrowserRow) => formatShortRelativeTime(row.artifact.updatedAt) }),
         ...(presentation === 'grid' ? {
             preview: (row: ArtifactBrowserRow) => (
-                <ArtifactCardPreview preview={readArtifactPreview(row.artifact)} kind={row.kind} testID={`artifacts:row:${row.key}:previewBody`} />
+                <ArtifactCardPreview artifact={row.artifact} kind={row.kind} testID={`artifacts:row:${row.key}:previewBody`} />
             ),
         } : {}),
         accessibilityLabel: (row) => `${rowTitle(row)}, ${rowKindFact(row).label}`,
@@ -602,32 +851,26 @@ function useBrowserAnatomy(presentation: 'grid' | 'list'): CollectionAnatomy<Art
             reason: t('artifacts.browser.kindLabel'),
             where: t('artifacts.browser.sourceLabel'),
             age: t('artifacts.browser.folders.columnEdited'),
+            titleMeta: t('artifacts.browser.storage.column'),
         },
-    }), [phone, presentation, theme.colors.text.secondary]);
+    }), [bySize, largest, phone, phoneList, presentation, theme.colors.text.secondary]);
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
     screen: {
         flex: 1,
     },
-    present: {
+    listFacts: {
         flexDirection: 'row',
         alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: theme.space.s6,
-        marginTop: theme.space.s8,
-    },
-    phonePresentSlot: {
-        flex: 1,
+        gap: theme.space.s4,
         minWidth: 0,
+        flexShrink: 1,
     },
-    phoneStatusRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: theme.space.s8,
-        paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx,
-        marginBottom: theme.space.s12,
+    listFactsText: {
+        flexShrink: 0,
+        ...Typography.variant('meta'),
+        color: theme.colors.text.tertiary,
     },
     presentText: {
         fontSize: 12.5,
@@ -639,6 +882,14 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s6,
+    },
+    // Near the limit the quiet line follows the meter on a wide header and wraps beneath it on a phone.
+    meterLine: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        columnGap: theme.space.s12,
+        rowGap: theme.space.s2,
     },
     meterTrack: {
         width: 72,
@@ -656,40 +907,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.state.warning.foreground,
     },
     meterTextFull: {
-        color: theme.colors.state.warning.foreground,
+        color: theme.colors.state.warning.textForeground,
     },
-    banner: {
+    freshness: {
         marginHorizontal: PAGE_LIST_METRICS.sheetInsetPx,
-        marginBottom: 14,
     },
-    bannerWithoutToolbar: {
-        marginTop: theme.space.s16,
-    },
+    // The main-screen head stands the toolbar on the sheets' edge right under the title and spaces its rows.
     toolbar: {
         flexDirection: 'row',
         alignItems: 'center',
         flexWrap: 'wrap',
-        gap: theme.space.s8,
-        marginTop: theme.space.s20,
-        marginBottom: 14,
-        marginHorizontal: PAGE_LIST_METRICS.sheetInsetPx,
-    },
-    // The row breaks only when the choices no longer fit beside a narrowed search; until then
-    // the search gives up width first (lab A1: search · kind · sort … view on one row).
-    search: {
-        flexGrow: 1,
-        flexShrink: 1,
-        flexBasis: 160,
-        maxWidth: 280,
-    },
-    phoneSearch: {
-        flexBasis: 0,
-        maxWidth: '100%',
-    },
-    phoneSearchRow: {
-        flexBasis: '100%',
-        flexDirection: 'row',
-        alignItems: 'center',
         gap: theme.space.s8,
     },
     toolbarChoices: {
@@ -704,10 +931,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     grow: {
         flex: 1,
-    },
-    reason: {
-        fontSize: 12,
-        color: theme.colors.text.tertiary,
     },
     hint: {
         fontSize: 13,

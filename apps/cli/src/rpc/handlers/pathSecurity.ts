@@ -2,26 +2,35 @@ import { isAbsolute, resolve } from 'path';
 
 import type { FilesystemAccessPolicy } from './fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath, type FilesystemPathAuthorizationResult } from './fileSystem/accessPolicy/filesystemPathAuthorization';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 export type PathValidationResult = FilesystemPathAuthorizationResult;
+
+/** The same checkout containment decision on the filesystem of the admitted reader. */
+export async function validateWorkspacePath(target: string, root: string): Promise<PathValidationResult> {
+    return await (currentWorkspaceSource().validatePathWithinRoot?.(target, root) ?? validatePath(target, root));
+}
 
 export function validateWorkspaceInspectionPath(targetPath: string): PathValidationResult {
     const trimmedPath = typeof targetPath === 'string' ? targetPath.trim() : '';
     if (!trimmedPath) {
         return {
             valid: false,
+            errorCode: 'access_denied',
             error: 'candidatePath is required',
         };
     }
     if (trimmedPath.includes('\0')) {
         return {
             valid: false,
+            errorCode: 'access_denied',
             error: 'Attached workspace candidate path contains invalid characters',
         };
     }
     if (!isAbsolute(trimmedPath)) {
         return {
             valid: false,
+            errorCode: 'access_denied',
             error: 'Attached workspace candidate path must be absolute',
         };
     }
@@ -55,7 +64,7 @@ export function validatePath(
     }
 
     if (!workingDirectory || typeof workingDirectory !== 'string') {
-        return { valid: false, error: 'Access denied: Invalid working directory' };
+        return { valid: false, error: 'Access denied: Invalid working directory', errorCode: 'access_denied' };
     }
 
     return authorizeFilesystemPath({

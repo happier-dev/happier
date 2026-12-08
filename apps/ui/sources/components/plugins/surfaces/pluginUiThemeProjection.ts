@@ -9,13 +9,20 @@ import type {
 } from '@happier-dev/plugin-ui/environment';
 import type { TextStyle } from 'react-native';
 
-import { HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_TYPE_SCALE, HAPPIER_TYPE_WEIGHT, type HappierSegmentedChoiceColors } from '@happier-dev/plugin-ui/presentation';
 import { getMonoFont, Typography } from '@/constants/Typography';
+import { resolveBundledTypefaceFace } from '@/constants/bundledFonts';
+import { DEFAULT_THEME_STYLE_SCALES } from '@/theme/themeStyleScales';
 import { resolveThemeCardEdge, resolveThemeControlEdge, resolveThemeGloss, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { useGlassBackedInk } from '@/components/ui/glass/glassBackedInk';
+import { resolveAttentionStateColors } from '@/components/ui/status/StatusPill';
 import { shadowLevelStyle } from '@/shadowElevation';
+import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
 import type { Theme } from '@/theme';
 import type { ThemeColorTokenId } from '@/theme/tokens/themeColorTokenDefinitions';
+import { getThemeStylesheetCss, subscribeThemeStylesheet } from '@/theme/css/themeStylesheet';
+import { projectPluginUiControlPalette } from './pluginUiControlPaint';
+export { projectPluginUiControlPalette } from './pluginUiControlPaint';
 
 /**
  * The semantic theme projection for executable plugin UI (§3.3, UI-D12).
@@ -27,7 +34,10 @@ import type { ThemeColorTokenId } from '@/theme/tokens/themeColorTokenDefinition
  *
  * Every colour field names the exact canonical editable token it projects in
  * {@link PLUGIN_UI_THEME_COLOR_TOKEN_IDS} and reads that token's own path off the
- * theme. No palette is authored here: this file contains no colour literal, and
+ * theme. `blue` and `purple` are the exceptions to the editable-token map: they project the
+ * theme's named-hue palette (`accent.blue`/`accent.purple`, the hues a session's colour presets
+ * use), which is internal rather than editable, so a label a person colours Blue or Purple
+ * reads as that hue in every profile. No palette is authored here: this file contains no colour literal, and
  * `pluginUiThemeProjection.test.ts` proves each field equals the value the theme
  * token registry resolves for its named id, for every built-in profile.
  */
@@ -62,7 +72,7 @@ export const PLUGIN_UI_THEME_COLOR_TOKEN_IDS = Object.freeze({
     control: 'surface.elevated',
     controlDisabled: 'control.button.primary.disabled',
     overlay: 'overlay.scrim',
-} as const satisfies Readonly<Record<keyof PluginUiThemeV1['colors'], ThemeColorTokenId>>);
+} as const satisfies Readonly<Record<Exclude<keyof PluginUiThemeV1['colors'], 'blue' | 'purple'>, ThemeColorTokenId>>);
 
 /**
  * Plugin surfaces render pill-shaped controls with the same geometry the app
@@ -87,17 +97,18 @@ function readTextStyleMetric(
  * stable: title takes heading, caption takes micro; body, reading and label
  * take their same-named roles. Same-realm facts expose all eight roles.
  */
-function projectTypeRoleMetric(role: HappierTypeRole) {
+function projectTypeRoleMetric(role: HappierTypeRole, family: string | null) {
     const style = Typography.variant(role);
     return Object.freeze({
         fontSize: readTextStyleMetric(style, 'fontSize'),
         lineHeight: readTextStyleMetric(style, 'lineHeight'),
         fontWeight: HAPPIER_TYPE_WEIGHT[HAPPIER_TYPE_SCALE[role].weight],
+        ...(family ? { fontFamily: resolveBundledTypefaceFace(family, HAPPIER_TYPE_SCALE[role].weight) ?? family } : {}),
     });
 }
 
-function projectTypeRoleStyle(role: HappierTypeRole): HappierTypeRoleStyle {
-    const style: TextStyle = Typography.variant(role);
+function projectTypeRoleStyle(role: HappierTypeRole, themeFamily: string | null): HappierTypeRoleStyle {
+    const style: TextStyle = Typography.variant(role, undefined, themeFamily);
     return Object.freeze({
         fontSize: readTextStyleMetric(style, 'fontSize'),
         lineHeight: readTextStyleMetric(style, 'lineHeight'),
@@ -119,33 +130,40 @@ function projectFontFace(style: TextStyle): HappierFontFace {
     });
 }
 
-let hostTypography: HappierUiTypography | null = null;
+const hostTypography = new WeakMap<Theme['typography'], HappierUiTypography>();
 
 /**
  * The same-realm host fact: the real role styles (family, tracking, tabular
  * figures and the heading step) every shared plugin text owner renders with
- * when a plugin surface is mounted inside the app. Platform-selected, not
- * theme-dependent, so it is computed once — on first use, never at import.
+ * when a plugin surface is mounted inside the app. The current theme's typography
+ * owns the family; equal reads retain the published provider value.
  */
-export function readPluginUiHostTypography(): HappierUiTypography {
-    hostTypography ??= Object.freeze({
-        display: projectTypeRoleStyle('display'),
-        title: projectTypeRoleStyle('title'),
-        heading: projectTypeRoleStyle('heading'),
-        label: projectTypeRoleStyle('label'),
-        body: projectTypeRoleStyle('body'),
-        reading: projectTypeRoleStyle('reading'),
-        meta: projectTypeRoleStyle('meta'),
-        micro: projectTypeRoleStyle('micro'),
+export function readPluginUiHostTypography(theme?: Pick<Theme, 'typography'>): HappierUiTypography {
+    const typography = theme?.typography ?? DEFAULT_THEME_STYLE_SCALES.typography;
+    const cached = hostTypography.get(typography);
+    if (cached) return cached;
+    const family = typography.fontFamily;
+    const projected = Object.freeze({
+        display: projectTypeRoleStyle('display', family),
+        title: projectTypeRoleStyle('title', family),
+        lead: projectTypeRoleStyle('lead', family),
+        heading: projectTypeRoleStyle('heading', family),
+        label: projectTypeRoleStyle('label', family),
+        body: projectTypeRoleStyle('body', family),
+        reading: projectTypeRoleStyle('reading', family),
+        meta: projectTypeRoleStyle('meta', family),
+        micro: projectTypeRoleStyle('micro', family),
         // The face per weight of the configuration-page anatomy (`HAPPIER_PAGE_TEXT`).
         weights: Object.freeze({
-            regular: projectFontFace(Typography.default('regular')),
-            medium: projectFontFace(Typography.default('medium')),
-            semiBold: projectFontFace(Typography.default('semiBold')),
-            bold: projectFontFace(Typography.default('bold')),
+            regular: projectFontFace(Typography.default('regular', family)),
+            medium: projectFontFace(Typography.default('medium', family)),
+            semiBold: projectFontFace(Typography.default('semiBold', family)),
+            bold: projectFontFace(Typography.default('bold', family)),
         }),
+        mono: projectFontFace(Typography.mono('regular')),
     });
-    return hostTypography;
+    hostTypography.set(typography, projected);
+    return projected;
 }
 
 /**
@@ -156,10 +174,11 @@ export function readPluginUiHostTypography(): HappierUiTypography {
  * projection itself. Render code takes its plugin theme here; `projectPluginUiTheme` is the pure projection.
  */
 export function usePluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['spinner']): PluginUiThemeV1 {
+    const sanitizedCss = React.useSyncExternalStore(subscribeThemeStylesheet, getThemeStylesheetCss, getThemeStylesheetCss);
     // Unistyles replaces its outer Proxy each render, not the resolved fields. Read those fields
     // here (also registering the theme dependency) rather than invalidating on the wrapper.
-    const projected = React.useMemo(() => projectPluginUiTheme(theme, spinner), [
-        theme.colors, theme.dark, theme.space, theme.borderRadius, theme.finish, theme.parts, theme.typography, spinner,
+    const projected = React.useMemo(() => projectPluginUiTheme(theme, spinner, sanitizedCss), [
+        theme.colors, theme.dark, theme.space, theme.borderRadius, theme.finish, theme.parts, theme.typography, theme.surfaces, spinner, sanitizedCss,
     ]);
     const faintInk = useGlassBackedInk();
     return React.useMemo(() => {
@@ -178,7 +197,7 @@ export function usePluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['spinne
  * canonical typography/weight primitive, so there is no unresolved-token branch
  * and no fallback palette.
  */
-export function projectPluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['spinner']): PluginUiThemeV1 {
+export function projectPluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['spinner'], sanitizedCss: string | null = null): PluginUiThemeV1 {
     const code = ({ ...Typography.variant('micro', 'regular'), ...Typography.mono(), ...Typography.tabular() });
     const surfaceFinish: NonNullable<PluginUiThemeV1['surfaceFinish']> = {};
     for (const role of ['card', 'floating', 'composer', 'primaryButton', 'secondaryButton'] as const) {
@@ -206,6 +225,8 @@ export function projectPluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['sp
     Object.freeze(surfaceFinish);
     return Object.freeze({
         version: 1,
+        ...(sanitizedCss === null ? {} : { sanitizedCss }),
+        ...(theme.surfaces ? { surfaces: theme.surfaces } : {}),
         ...(spinner ? { spinner: Object.freeze({ ...spinner }) } : {}),
         surfaceFinish,
         statusText: Object.freeze({
@@ -215,6 +236,14 @@ export function projectPluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['sp
             danger: theme.colors.state.danger.textForeground,
             info: theme.colors.state.info.textForeground,
             neutral: theme.colors.state.neutral.textForeground,
+        }),
+        statusTint: Object.freeze({
+            success: theme.colors.state.success.background,
+            warning: theme.colors.state.warning.background,
+            attention: resolveAttentionStateColors(theme.colors.state).background,
+            danger: theme.colors.state.danger.background,
+            info: theme.colors.state.info.background,
+            neutral: theme.colors.state.neutral.background,
         }),
         colors: Object.freeze({
             canvas: theme.colors.background.canvas,
@@ -229,6 +258,8 @@ export function projectPluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['sp
             accent: theme.colors.button.primary.background,
             onAccent: theme.colors.button.primary.tint,
             dataAccent: theme.colors.text.link,
+            blue: theme.colors.accent.blue,
+            purple: theme.colors.accent.purple,
             success: theme.colors.state.success.foreground,
             warning: theme.colors.state.warning.foreground,
             attention: theme.colors.state.attention.foreground,
@@ -252,15 +283,15 @@ export function projectPluginUiTheme(theme: Theme, spinner?: PluginUiThemeV1['sp
             pill: PLUGIN_UI_PILL_RADIUS,
         }),
         typography: Object.freeze({
-            body: projectTypeRoleMetric('body'),
-            reading: projectTypeRoleMetric('reading'),
-            label: projectTypeRoleMetric('label'),
-            title: projectTypeRoleMetric('heading'),
-            caption: projectTypeRoleMetric('micro'),
+            body: projectTypeRoleMetric('body', theme.typography.fontFamily),
+            reading: projectTypeRoleMetric('reading', theme.typography.fontFamily),
+            label: projectTypeRoleMetric('label', theme.typography.fontFamily),
+            title: projectTypeRoleMetric('heading', theme.typography.fontFamily),
+            caption: projectTypeRoleMetric('micro', theme.typography.fontFamily),
             code: Object.freeze({
                 fontSize: readTextStyleMetric(code, 'fontSize'),
                 lineHeight: readTextStyleMetric(code, 'lineHeight'),
-                fontFamily: getMonoFont(),
+                fontFamily: theme.typography.monoFontFamily ?? getMonoFont(),
             }),
         }),
     });
@@ -274,6 +305,21 @@ export function usePluginUiHostPalette(theme: Theme): HappierUiPalette {
         [colors, dark, searchFieldRadiusPx]);
 }
 
+/** The shared segmented control in the app's segmented and focus roles: a flow sheet's few-way choice drawn by core. */
+export function useHappierSegmentedChoiceColors(theme: Theme): HappierSegmentedChoiceColors {
+    const palette = usePluginUiHostPalette(theme);
+    const { secondary, primary } = theme.colors.text;
+    const focusRing = theme.colors.border.focus;
+    return React.useMemo(() => ({
+        track: palette.segmentTrack,
+        thumb: palette.segmentThumb,
+        ...(palette.segmentThumbLift === undefined ? {} : { thumbLift: palette.segmentThumbLift }),
+        label: secondary,
+        activeLabel: primary,
+        focusRing,
+    }), [focusRing, palette, primary, secondary]);
+}
+
 /**
  * The same-realm host fact for configuration-page anatomy: the exact colour
  * roles Happier's own pages draw sheets, row seams, field boxes, switches,
@@ -284,22 +330,21 @@ export function usePluginUiHostPalette(theme: Theme): HappierUiPalette {
 export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'> & Readonly<{ borderRadius: Pick<Theme['borderRadius'], 'lg'> }>): HappierUiPalette {
     const colors = theme.colors;
     const palette: HappierUiPalette = Object.freeze({
+        ...projectPluginUiControlPalette(colors),
         page: colors.surface.base,
         // A page sheet is the app's in-flow card (W3 on light): its fill, and its lip and grounding below.
         sheet: colors.edge.cardFill,
         sheetBorder: colors.border.default,
         sheetEdge: resolveThemeCardEdge(theme) ?? undefined,
         rowDivider: colors.border.subtle,
+        listRowRule: colors.border.divider,
         groupDivider: colors.border.faint,
-        controlBorder: colors.border.strong,
         controlEdge: resolveThemeControlEdge(theme, 'strong') ?? undefined,
-        fieldBackground: colors.edge.fill,
-        placeholder: colors.input.placeholder,
         accentGloss: resolveThemeGloss(theme) ?? undefined,
         selection: colors.button.primary.background,
-        switchTrackOn: colors.switch.track.active,
-        switchTrackOff: colors.switch.track.inactive,
-        switchThumb: colors.switch.thumb.active,
+        // A chosen choice row's fill: the lightest selection (`selectionInk.ts`).
+        choiceSelected: deriveChoiceSelectionInk(colors.surface.selected),
+        radioInactive: colors.radio.inactive,
         segmentTrack: colors.segmentedControl.trackBackground,
         segmentThumb: colors.segmentedControl.activeBackground,
         segmentThumbLift: shadowLevelStyle(colors.shadowLevels[1]),
@@ -308,7 +353,9 @@ export function projectPluginUiHostPalette(theme: Pick<Theme, 'colors' | 'dark'>
         // A navigation column's rows on the shell plane: the same chip and hover core rows draw
         // (`HAPPIER_COLLECTION_LIST_ROW_STYLE` over `Item`).
         navigationSelected: colors.surface.elevated,
-        navigationHover: colors.surface.pressed,
+        navigationHover: colors.surface.hover,
+        // The page-tab selection core's plain SegmentedTabBar draws (`surface.selected`).
+        pageTabSelected: colors.surface.selected,
         inset: colors.surface.inset,
         skeleton: colors.surface.skeleton,
         versionControlAdded: colors.versionControl.added.foreground,

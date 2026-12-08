@@ -32,6 +32,7 @@ export function resolveReattachedRunnerAgentInvocationContext(
     | 'agentRuntimeDaemonServiceAuthorityFilePath'
     | 'runnerManagedDependencyRetentionV1'
   >,
+  spawnOptions?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>,
 ): TrackedSession['runnerAgentInvocationContext'] {
   if (
     marker.startedBy !== 'daemon'
@@ -42,6 +43,8 @@ export function resolveReattachedRunnerAgentInvocationContext(
 
   return Object.freeze({
     cwd: marker.cwd,
+    ...(spawnOptions?.profileId ? { profileId: spawnOptions.profileId } : {}),
+    ...(spawnOptions?.secretReferenceOverlay ? { secretReferenceOverlay: spawnOptions.secretReferenceOverlay } : {}),
     environment: Object.freeze({}),
     providerBindingActive: Boolean(
       marker.runnerManagedDependencyRetentionV1
@@ -65,10 +68,12 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
   const processStartTimeMs = params.processStartTimeMs ?? marker.processStartTimeMs;
   const processCommand = params.processCommand ?? marker.processCommand;
   const runnerAgentInvocationContext =
-    resolveReattachedRunnerAgentInvocationContext(marker);
+    resolveReattachedRunnerAgentInvocationContext(marker, params.spawnOptions);
 
   return {
     startedBy: marker.startedBy ?? params.startedByFallback,
+    ...(marker.sessionRunnerStartingMode !== undefined
+      ? { sessionRunnerStartingMode: marker.sessionRunnerStartingMode } : {}),
     happySessionId: marker.happySessionId,
     ...(marker.linuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit } : {}),
     ...(marker.requesterWorkAttributionV1
@@ -88,6 +93,7 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
       ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}),
     } } : {}),
     ...(params.vendorResumeId ? { vendorResumeId: params.vendorResumeId } : {}),
+    ...(marker.heldAgentsV1?.length ? { heldAgentsV1: marker.heldAgentsV1 } : {}),
     ...(marker.agentRuntimeDaemonServiceAuthorityFilePath
       ? {
           agentRuntimeDaemonServiceAuthorityFilePath:
@@ -135,6 +141,7 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
             marker.agentRuntimeDaemonServiceSessionOpenAttestation,
         }
       : {}),
+    trackingKey: marker.trackingKey,
     pid: marker.pid,
     ...(processCommandHash ? { processCommandHash } : {}),
     ...(processStartTimeMs !== undefined ? { processStartTimeMs } : {}),

@@ -10,6 +10,7 @@ import type { ServerCredentialLookupOptions } from '@/auth/storage/tokenStorage'
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { PersonalHomeFacts } from './personalHomeBootstrapTypes';
 import { usePersonalHomeBootstrapRuntime } from './usePersonalHomeBootstrapRuntime';
+import { usePersonalHomeBootstrapController } from './usePersonalHomeBootstrapController';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -135,6 +136,9 @@ const harness = vi.hoisted(() => {
     const serverAccountsBySeedBase64Url = new Map<string, string>();
     /** When set, the endpoint commits the Account and then fails before the token returns. */
     let failCreateAfterCommit = false;
+    let relayStatusUnavailable = false;
+    let relayStatusStartFailure = false;
+    let releaseUnavailable = false;
 
     function seedBase64Url(seed: Uint8Array | undefined): string | null {
         if (!seed) return null;
@@ -178,6 +182,24 @@ const harness = vi.hoisted(() => {
         const timer = setTimeout(() => {
             pendingTimers.delete(timer);
             const listener = listeners.get(taskId);
+            if (kind === 'relay.runtime.status.v1' && relayStatusUnavailable) {
+                listener?.onResult({
+                    protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+                    taskId,
+                    ok: false,
+                    error: { code: 'relay_status_failed', message: 'Runtime status unavailable' },
+                });
+                return;
+            }
+            if (kind === 'relay.runtime.installOrUpdate.v1' && releaseUnavailable) {
+                listener?.onResult({
+                    protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
+                    taskId,
+                    ok: false,
+                    error: { code: 'cli_acquisition_resolvingRelease_failed', message: 'No compatible server release is available.' },
+                });
+                return;
+            }
             const data = statusData();
             recordedResults.push({ taskId, kind, data: JSON.parse(JSON.stringify(data)) as Record<string, unknown> });
             events.push(`task:${kind}:result`);
@@ -259,6 +281,10 @@ const harness = vi.hoisted(() => {
 
     function applyInstallOrUpdate(params: Record<string, unknown>): void {
         const purpose = readRecord(params.purpose);
+        if (runtime.installed && runtime.version === '0.2.6-dev.119.1' && params.purpose === undefined) {
+            runtime.version = '0.3.0-manual-bridge';
+            return;
+        }
         if (purpose.kind !== 'personal-home' || typeof purpose.canonicalServerUrl !== 'string') {
             throw new Error('manual bridge: installOrUpdate requires the personal-home purpose');
         }
@@ -274,6 +300,9 @@ const harness = vi.hoisted(() => {
 
     const makeManualBridge = () => ({
         async start(spec: { kind: string; params?: unknown }): Promise<string> {
+            if (spec.kind === 'relay.runtime.status.v1' && relayStatusStartFailure) {
+                throw Object.assign(new Error('Runtime status refused before starting'), { code: 'system_task_start_failed' });
+            }
             const taskId = `bridge-task-${++nextTaskId}`;
             const params = JSON.parse(JSON.stringify(spec.params ?? {})) as Record<string, unknown>;
             recordedSpecs.push({
@@ -285,7 +314,7 @@ const harness = vi.hoisted(() => {
             });
             switch (spec.kind) {
                 case 'relay.runtime.installOrUpdate.v1':
-                    applyInstallOrUpdate(params);
+                    if (!releaseUnavailable) applyInstallOrUpdate(params);
                     emitStepLater(taskId, 'relay.runtime.install', 4);
                     emitLater(taskId, spec.kind, 14);
                     break;
@@ -452,6 +481,9 @@ const harness = vi.hoisted(() => {
         HOME_B_IDENTITY,
         HOME_B_TOKEN,
         makeManualBridge,
+        failRelayStatus: () => { relayStatusUnavailable = true; },
+        refuseRelayStatusStart: () => { relayStatusStartFailure = true; },
+        refuseRelayRelease: () => { releaseUnavailable = true; },
         markBootstrapStarted: () => {
             bootstrapStarted = true;
         },
@@ -459,13 +491,13 @@ const harness = vi.hoisted(() => {
         recordedResults: () => recordedResults,
         events: () => [...events],
         state: () => ({ ...runtime }),
-        installExistingHome() {
+        installExistingHome(options: { legacy?: boolean } = {}) {
             runtime.installed = true;
             runtime.healthy = true;
             runtime.serviceActive = true;
-            runtime.purpose = { kind: 'personal-home', canonicalServerUrl: CANONICAL_SERVER_URL };
-            runtime.version = '0.3.0-manual-bridge';
-            credentialsStore = { token: HOME_B_TOKEN };
+            runtime.purpose = options.legacy ? null : { kind: 'personal-home', canonicalServerUrl: CANONICAL_SERVER_URL };
+            runtime.version = options.legacy ? '0.2.6-dev.119.1' : '0.3.0-manual-bridge';
+            credentialsStore = options.legacy ? null : { token: HOME_B_TOKEN };
         },
         resultForTask: (taskId: string) => recordedResults.find((entry) => entry.taskId === taskId)?.data ?? null,
         endpointAuthCalls: () => endpointAuthCalls,
@@ -526,6 +558,9 @@ const harness = vi.hoisted(() => {
             pendingSeedReadbackFailure = false;
             serverAccountsBySeedBase64Url.clear();
             failCreateAfterCommit = false;
+            relayStatusUnavailable = false;
+            relayStatusStartFailure = false;
+            releaseUnavailable = false;
             authPingFailureCount = 0;
             publishedHomeConnectionDescriptor = { ...DEFAULT_HOME_DESCRIPTOR };
             redeemHomeChallenge.mockClear();
@@ -561,6 +596,18 @@ const harness = vi.hoisted(() => {
                 events.push('probe:endpoint');
                 if (!runtime.installed || !runtime.healthy) {
                     return { status: 'error' as const, reason: 'network' as const };
+                }
+                if (runtime.version === '0.2.6-dev.119.1') {
+                    return {
+                        status: 'ready' as const,
+                        serverIdentityId: null,
+                        features: {
+                            capabilities: {
+                                encryption: { storagePolicy: 'required_e2ee' },
+                                auth: { signup: { methods: [] } },
+                            },
+                        },
+                    };
                 }
                 return {
                     status: 'ready' as const,
@@ -699,6 +746,95 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
             network.dispose();
             vi.useRealTimers();
         }
+    });
+
+    it('does not spawn more status tasks when a failed status read updates the setup screen', async () => {
+        harness.failRelayStatus();
+        const hook = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            return usePersonalHomeBootstrapController({ readFacts: runtime.readFacts });
+        });
+        for (let cycle = 0; cycle < 8; cycle += 1) {
+            await act(async () => { vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        // One initial relay-control read and one authoritative bootstrap read. Re-render
+        // and result/snapshot delivery must never turn either into another process start.
+        expect(harness.recordedSpecs().filter((spec) => spec.kind === 'relay.runtime.status.v1')).toHaveLength(2);
+        expect(hook.getCurrent().isChecking).toBe(false);
+        expect(hook.getCurrent().snapshot).toMatchObject({
+            phase: 'blocked',
+            action: 'retry',
+            detail: { code: 'relay_status_failed', message: 'Runtime status unavailable', retryable: true },
+        });
+    });
+
+    it('settles a refused status start with its reason and Retry without attempting install', async () => {
+        harness.refuseRelayStatusStart();
+        const hook = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            return usePersonalHomeBootstrapController({ readFacts: runtime.readFacts, operations: runtime.operations });
+        });
+        for (let cycle = 0; cycle < 8; cycle += 1) {
+            await act(async () => { vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        expect(harness.recordedSpecs().filter((spec) => spec.kind === 'relay.runtime.installOrUpdate.v1')).toHaveLength(0);
+        expect(hook.getCurrent().isChecking).toBe(false);
+        expect(hook.getCurrent().isOperating).toBe(false);
+        expect(hook.getCurrent().snapshot).toMatchObject({
+            phase: 'blocked',
+            action: 'retry',
+            detail: { code: 'system_task_start_failed', message: 'Runtime status refused before starting', retryable: true },
+        });
+    });
+
+    it.each([
+        { release: 'available', detail: 'existing_runtime_credentials', version: '0.3.0-manual-bridge' },
+        { release: 'unavailable', detail: 'cli_acquisition_resolvingRelease_failed', version: '0.2.6-dev.119.1' },
+    ])('updates a healthy legacy Home in place and settles the $release release', async ({ release, detail, version }) => {
+        harness.installExistingHome({ legacy: true });
+        const hook = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            const controller = usePersonalHomeBootstrapController({ readFacts: runtime.readFacts });
+            return { controller, useExisting: () => controller.execute(runtime.useExistingRuntime) };
+        });
+        for (let cycle = 0; cycle < 8; cycle += 1) {
+            await act(async () => { vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        expect(hook.getCurrent().controller.snapshot.action).toBe('choose-existing-runtime');
+
+        harness.markBootstrapStarted();
+        await expect(runHookOperation(() => hook.getCurrent().useExisting())).resolves.toBe(false);
+
+        expect(hook.getCurrent().controller.snapshot).toMatchObject({
+            phase: 'blocked',
+            action: 'choose-existing-runtime',
+            detail: { code: 'personal_home_endpoint_update_required' },
+        });
+        expect(network.requests.some(({ path }) => path === '/v1/features')).toBe(true);
+        expect(harness.state()).toMatchObject({ healthy: true, purpose: null });
+        expect(harness.recordedSpecs().filter(({ kind }) => kind.startsWith('relay.runtime.') && kind !== 'relay.runtime.status.v1')).toEqual([]);
+        expect(harness.endpointAuthCalls()).toEqual([]);
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        expect(profiles.listServerProfiles().filter(({ source }) => source === 'desktop-personal-home')).toEqual([]);
+
+        if (release === 'unavailable') harness.refuseRelayRelease();
+        await expect(runHookOperation(() => hook.getCurrent().useExisting())).resolves.toBe(false);
+
+        const tasks = harness.recordedSpecs();
+        const statusTarget = tasks.find(({ kind }) => kind === 'relay.runtime.status.v1')?.params;
+        expect(tasks.filter(({ kind }) => kind === 'relay.runtime.installOrUpdate.v1').map(({ params }) => params)).toEqual([statusTarget]);
+        expect(hook.getCurrent().controller.isOperating).toBe(false);
+        expect(hook.getCurrent().controller.snapshot).toMatchObject({
+            phase: 'blocked',
+            action: 'choose-existing-runtime',
+            detail: { code: detail },
+        });
+        expect(harness.state()).toMatchObject({ healthy: true, purpose: null, version });
+        expect(harness.endpointAuthCalls()).toEqual([]);
+        expect(profiles.listServerProfiles().filter(({ source }) => source === 'desktop-personal-home')).toEqual([]);
     });
 
     it.each(['primary', 'canonical-alias'] as const)('does not prepare this computer when the runtime URL names two saved Home identities (%s)', async (matching) => {

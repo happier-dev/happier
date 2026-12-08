@@ -1,6 +1,9 @@
+import { BrowserCookieApplyV1Schema, BrowserProfileLoginsImportResultV1Schema, type BrowserProfileLoginsImportResultV1 } from '@happier-dev/protocol/browser/profile/v1';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 
 import { invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
+import type { NativeHardwareKeyboardEventLike } from '@/keyboard/runtime';
+import { parseBrowserGuestKeyboardEvent } from './guestKeyboard';
 
 import {
     desktopWebViewAvailabilitySupportsBrowsing,
@@ -8,6 +11,45 @@ import {
     unavailableDesktopWebViewNativeAvailability,
     type DesktopWebViewNativeAvailability,
 } from './desktopWebView';
+
+/** Private continuation of the already admitted import; values never enter Action output. */
+export async function applyDesktopBrowserLoginCookies(
+    request: ReturnType<typeof BrowserCookieApplyV1Schema.parse>,
+    signal?: AbortSignal,
+): Promise<BrowserProfileLoginsImportResultV1> {
+    if (signal?.aborted) return { status: 'unavailable', code: 'canceled' };
+    if (!isDesktopHost()) return { status: 'unavailable', code: 'engine_unsupported' };
+    try {
+        const result = BrowserProfileLoginsImportResultV1Schema.safeParse(await invokeDesktopHost(
+            'desktop_browser_apply_login_cookies', { request },
+        ));
+        if (result.success) return result.data;
+    } catch {
+        // Native errors are untrusted and may include credential material.
+    }
+    return { status: 'unavailable', code: 'import_unknown' };
+}
+
+export type NativeBrowserPasskeyAvailability = Readonly<{ status: 'available' }>
+    | Extract<BrowserProfileLoginsImportResultV1, { status: 'unavailable' }>;
+
+/** OS-provider ceremonies are distinct from importing a credential private key. */
+export async function getDesktopBrowserNativePasskeyAvailability(
+    request: Pick<DesktopBrowserOpenViewRequest, 'browserSessionId' | 'viewId' | 'profileId'>,
+    signal?: AbortSignal,
+): Promise<NativeBrowserPasskeyAvailability> {
+    if (signal?.aborted) return { status: 'unavailable', code: 'canceled' };
+    if (!isDesktopHost()) return { status: 'unavailable', code: 'engine_unsupported' };
+    try {
+        const raw = await invokeDesktopHost('desktop_browser_get_native_passkey_availability', { request });
+        if (raw && typeof raw === 'object' && 'status' in raw && raw.status === 'available') return { status: 'available' };
+        const result = BrowserProfileLoginsImportResultV1Schema.safeParse(raw);
+        if (result.success && result.data.status === 'unavailable') return result.data;
+    } catch {
+        // Publish only the typed reason, never native diagnostic text.
+    }
+    return { status: 'unavailable', code: 'passkey_import_unavailable' };
+}
 
 export const DESKTOP_BROWSER_GET_AVAILABILITY_COMMAND = 'desktop_browser_get_availability';
 export const DESKTOP_BROWSER_OPEN_VIEW_COMMAND = 'desktop_browser_open_view';
@@ -28,6 +70,8 @@ export type DesktopBrowserOpenViewRequest = Readonly<{
     viewId: string;
     profileId: string;
     url: string;
+    /** Only preview documents consume the proxy's reserved transport-failure response fact. */
+    localPreview?: boolean;
     /**
      * Canonical injected browser-diagnostics collector script. When provided, the native host runs
      * it as a document-start initialization script and attaches a Wry `ipc_handler` that buffers the
@@ -118,7 +162,8 @@ export type DesktopBrowserPageInfoResult = Readonly<{
 
 export type DesktopBrowserViewEvent =
     | Readonly<{ kind: 'pageInfoChanged'; pageInfo: DesktopBrowserPageInfo; lifecycleChanged: boolean; navigationGeneration: number }>
-    | Readonly<{ kind: 'diagnosticsAvailable' }>;
+    | Readonly<{ kind: 'diagnosticsAvailable' }>
+    | Readonly<{ kind: 'keyboardShortcut'; event: NativeHardwareKeyboardEventLike }>;
 
 /** Native facts and IPC arrivals, scoped to the exact mounted view. No settled polling. */
 export function subscribeDesktopBrowserView(
@@ -129,6 +174,11 @@ export function subscribeDesktopBrowserView(
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
         const value = payload as Record<string, unknown>;
         if (value.browserSessionId !== target.browserSessionId || value.viewId !== target.viewId) return;
+        if (value.kind === 'keyboardShortcut') {
+            const event = parseBrowserGuestKeyboardEvent(value.event);
+            if (event) listener({ kind: 'keyboardShortcut', event });
+            return;
+        }
         if (value.kind === 'diagnosticsAvailable') { listener({ kind: 'diagnosticsAvailable' }); return; }
         if (value.kind !== 'pageInfoChanged' || typeof value.lifecycleChanged !== 'boolean') return;
         const pageInfo = normalizeDesktopBrowserPageInfo(value.pageInfo);
@@ -144,6 +194,8 @@ export type DesktopBrowserDrainDiagnosticsResult = Readonly<{
     availability: DesktopWebViewNativeAvailability;
     /** Raw collector envelopes the injected page posted via `window.ipc.postMessage` (each is a JSON batch). */
     messages: readonly string[];
+    /** Native envelopes omitted since the previous drain; absent when the host does not report loss. */
+    droppedMessageCount?: number;
 }>;
 
 export type DesktopBrowserCaptureErrorCode =
@@ -153,26 +205,11 @@ export type DesktopBrowserCaptureErrorCode =
     | 'sensitiveFieldsPresent'
     | 'captureFailed';
 
-/**
- * ANNO-3 crop clip in **device pixels** of the captured surface's own space — the union-of-targets
- * rect the in-app annotation editor resolves via the canonical `resolveAnnotationCropClip`
- * (`devicePageRect`). DPR conversion happens here (UI side); the native seam clamps to the buffer
- * bounds and crops. Absent ⇒ full-frame capture (unchanged behavior).
- */
-export type DesktopBrowserCaptureClipRect = Readonly<{
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-}>;
-
 export type DesktopBrowserCaptureSnapshotRequest = Readonly<{
     browserSessionId: string;
     viewId: string;
     navigationGeneration: number;
     captureRequestId: string;
-    /** ANNO-3 union-of-targets crop (device px). Absent ⇒ full-frame capture. */
-    clip?: DesktopBrowserCaptureClipRect;
 }>;
 
 export type DesktopBrowserCapturedSnapshot = Readonly<{
@@ -184,6 +221,8 @@ export type DesktopBrowserCapturedSnapshot = Readonly<{
     mimeType: 'image/png';
     width: number;
     height: number;
+    /** Encoded image pixels per logical WebView point, reported by the native snapshot producer. */
+    scaleFactor: number;
     sizeBytes: number;
     bytesBase64: string;
 }>;
@@ -207,7 +246,7 @@ export type DesktopBrowserRecordingFrameErrorCode =
 /**
  * Reference-only recording-frame capture request. Unlike a snapshot (inline base64 for an interactive
  * screenshot), the recording-frame command writes the PNG to the daemon-owned `outputPath` and enforces
- * the daemon-negotiated `maxBytes` cap — the pixel bytes never cross back over IPC.
+ * the daemon-owned artifact path — the pixel bytes never cross back over IPC.
  */
 export type DesktopBrowserCaptureRecordingFrameRequest = Readonly<{
     browserSessionId: string;
@@ -215,7 +254,6 @@ export type DesktopBrowserCaptureRecordingFrameRequest = Readonly<{
     navigationGeneration: number;
     captureRequestId: string;
     outputPath: string;
-    maxBytes: number;
 }>;
 
 export type DesktopBrowserCapturedRecordingFrame = Readonly<{
@@ -421,6 +459,8 @@ function normalizeDesktopBrowserCapturedSnapshot(
     const capturedAtMs = readNonNegativeInteger(record.capturedAtMs);
     const width = readPositiveInteger(record.width);
     const height = readPositiveInteger(record.height);
+    const scaleFactor = typeof record.scaleFactor === 'number' && Number.isFinite(record.scaleFactor) && record.scaleFactor > 0
+        ? record.scaleFactor : null;
     const sizeBytes = readPositiveInteger(record.sizeBytes);
     const bytesBase64 = readString(record.bytesBase64);
     const decodedSizeBytes = bytesBase64
@@ -441,6 +481,7 @@ function normalizeDesktopBrowserCapturedSnapshot(
         || record.mimeType !== 'image/png'
         || width == null
         || height == null
+        || scaleFactor == null
         || sizeBytes == null
         || !bytesBase64
         || decodedSizeBytes !== sizeBytes
@@ -459,6 +500,7 @@ function normalizeDesktopBrowserCapturedSnapshot(
             mimeType: 'image/png',
             width,
             height,
+            scaleFactor,
             sizeBytes,
             bytesBase64,
         },
@@ -539,7 +581,19 @@ function unavailableDesktopBrowserCaptureSnapshotResultForAvailability(
     };
 }
 
+/** The shell publishes this platform fact before the renderer can admit a Browser view. */
+export function readDesktopWebViewLaunchAvailability(): DesktopWebViewNativeAvailability | null {
+    if (!isDesktopHost()) return null;
+    const payload = (globalThis as Record<string, unknown>).__HAPPIER_DESKTOP_BROWSER_AVAILABILITY__
+        ?? (typeof window !== 'undefined'
+            ? (window as unknown as Record<string, unknown>).__HAPPIER_DESKTOP_BROWSER_AVAILABILITY__
+            : undefined);
+    return payload === undefined ? null : normalizeDesktopWebViewNativeAvailability(payload);
+}
+
 export async function readDesktopWebViewNativeAvailability(): Promise<DesktopWebViewNativeAvailability> {
+    const launchAvailability = readDesktopWebViewLaunchAvailability();
+    if (launchAvailability) return launchAvailability;
     if (!isDesktopHost()) {
         return unavailableDesktopWebViewNativeAvailability('tauri_host_unavailable');
     }
@@ -655,10 +709,12 @@ function normalizeDesktopBrowserDrainDiagnosticsResult(payload: unknown): Deskto
     const availability = normalizeDesktopWebViewNativeAvailability(record.availability);
     const rawMessages = Array.isArray(record.messages) ? record.messages : [];
     const messages = rawMessages.filter((message): message is string => typeof message === 'string');
+    const droppedMessageCount = readNonNegativeInteger(record.droppedMessageCount);
     return {
         ok: record.ok === true,
         availability,
         messages,
+        ...(droppedMessageCount === null ? {} : { droppedMessageCount }),
     };
 }
 
@@ -677,26 +733,6 @@ export async function drainDesktopBrowserDiagnostics(
     }
 }
 
-/**
- * Integer-normalizes a device-pixel clip for the native command (the Rust `clip` is `u32`): the
- * origin is floored and the extent ceiled so the marked union is fully covered, then dropped if the
- * area is non-positive (native clamps to the real buffer bounds). Keeps a fractional Retina/zoom clip
- * from failing serde deserialization.
- */
-function normalizeCaptureClip(
-    clip: DesktopBrowserCaptureClipRect | undefined,
-): DesktopBrowserCaptureClipRect | undefined {
-    if (!clip) return undefined;
-    const x = Math.max(0, Math.floor(clip.x));
-    const y = Math.max(0, Math.floor(clip.y));
-    const width = Math.ceil(clip.width);
-    const height = Math.ceil(clip.height);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !(width > 0) || !(height > 0)) {
-        return undefined;
-    }
-    return { x, y, width, height };
-}
-
 export async function captureDesktopBrowserSnapshot(
     request: DesktopBrowserCaptureSnapshotRequest,
 ): Promise<DesktopBrowserCaptureSnapshotResult> {
@@ -704,13 +740,11 @@ export async function captureDesktopBrowserSnapshot(
         return unavailableDesktopBrowserCaptureSnapshotResult('tauri_host_unavailable', 'captureUnsupported');
     }
 
-    const clip = normalizeCaptureClip(request.clip);
     const nativeRequest: DesktopBrowserCaptureSnapshotRequest = {
         browserSessionId: request.browserSessionId,
         viewId: request.viewId,
         navigationGeneration: request.navigationGeneration,
         captureRequestId: request.captureRequestId,
-        ...(clip ? { clip } : {}),
     };
 
     try {
@@ -792,12 +826,6 @@ function normalizeDesktopBrowserCapturedRecordingFrame(
         return { errorCode: 'captureFailed' };
     }
 
-    // Reference-only + bounded: the native side must honor the daemon byte cap; reject an over-cap
-    // frame even if it somehow returned ok (defense-in-depth alongside the native + daemon bounds).
-    if (sizeBytes > request.maxBytes) {
-        return { errorCode: 'captureTooLarge' };
-    }
-
     return {
         browserSessionId,
         viewId,
@@ -858,7 +886,7 @@ function normalizeDesktopBrowserCaptureRecordingFrameResult(
 /**
  * Reference-only recording-frame capture over the canonical desktop invoke path (BA-4 `nativeViewCapture`
  * producer). The native `desktop_browser_capture_recording_frame` command writes the captured PNG to the
- * daemon-provided `outputPath`, enforcing the daemon's `maxBytes` cap, and returns ONLY a path + metadata.
+ * daemon-provided `outputPath` and returns ONLY a path + metadata.
  * This is the UI half of the daemon→native (Wry) capture IPC; the daemon owns the path + cap and the
  * resulting session-media artifact.
  */

@@ -1,20 +1,22 @@
-import { ACCOUNT_SECURITY_USAGE, CLI_APPROVALS_USAGE } from './accountSecurityHelp';
+import { randomBytes } from 'node:crypto';
+import { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 export { ACCOUNT_SECURITY_USAGE } from './accountSecurityHelp';
 import axios from '@/api/client/credentialAxios';
 
-import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, AccountEmailChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountTerminalPresentUserPolicySetRequestV1Schema, AccountTerminalPresentUserPolicySetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
+import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1, AccountEmailChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordEnrollEmailRequestV1Schema, AccountEmailChangeRequestResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AccountExternalAuthProofV1Schema } from '@happier-dev/protocol/auth/accountExternalAuthProof';
 import { buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordEnrollRequestV1, buildE2eeAccountPasswordRemoveRequestV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
+import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
-import type { ActionExecuteResult, ActionId, AccountSecurityGetResponseV1, AccountTerminalPresentUserPolicySetResponseV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionId, AccountSecurityGetResponseV1 } from '@happier-dev/protocol';
 
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, readStoredCredentials, type StoredCredentials } from '@/persistence';
-import { assertCommandArguments, readCommandPositionals, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
+import { assertCommandArguments, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 
@@ -33,8 +35,7 @@ class AccountSecurityCommandError extends Error {
       cancelled: 'The Account security operation was cancelled before any change began.',
       confirmation_declined: 'Confirmation declined. No change was made.',
       invalid_arguments: ACCOUNT_SECURITY_USAGE,
-      recovery_secret_required:
-        'This E2EE operation requires the Account recovery secret. Sign in with the password or recovery key on this CLI first.',
+      invalid_recovery_key: 'Enter a valid Account recovery key.',
       home_identity_unavailable: 'The selected Home identity could not be verified. No password change was made.',
       reauthentication_required:
         'A linked OAuth or mTLS sign-in could not authorize this exact password enrollment. No change was made.',
@@ -111,11 +112,32 @@ async function readSelectedAccountSecurity(credentials: StoredCredentials, signa
   return await readAccountSecurityRoute(resolveServerHttpBaseUrl(), credentials, signal);
 }
 
-function requireRecoverySecret(credentials: StoredCredentials): Uint8Array {
-  if (credentials.encryption?.type !== 'legacy') {
-    throw new AccountSecurityCommandError('recovery_secret_required');
+async function withRecoverySecret<T>(
+  credentials: StoredCredentials,
+  args: readonly string[],
+  signal: AbortSignal | undefined,
+  use: (secret: Uint8Array, locator?: Uint8Array) => Promise<T>,
+): Promise<T> {
+  if (credentials.encryption?.type === 'legacy') {
+    return await use(credentials.encryption.secret, credentials.encryption.recoveryLocator);
   }
-  return credentials.encryption.secret;
+  let entered = readSecretFlag(args, '--recovery-key');
+  if (!entered) {
+    if (wantsJson(args)) {
+      throw new AccountSecurityCommandError('invalid_arguments', 'Supply the Account recovery key with --recovery-key-stdin.');
+    }
+    const { promptSecretInput } = await import('@/terminal/prompts/promptInput');
+    entered = await promptSecretInput('Account recovery key: ', { signal });
+    if (!entered) throw new AccountSecurityCommandError('cancelled');
+  }
+  signal?.throwIfAborted();
+  const key = parseRecoveryKey(entered);
+  if (!key.ok) throw new AccountSecurityCommandError('invalid_recovery_key');
+  try {
+    return await use(key.bytes, key.locator);
+  } finally {
+    key.bytes.fill(0);
+  }
 }
 
 function normalizeSecurityEmail(email: string | null): string | null {
@@ -373,51 +395,6 @@ async function confirmDangerousAction(message: string, args: readonly string[]):
   if (!confirmed) throw new AccountSecurityCommandError('confirmation_declined');
 }
 
-export async function handleAuthCliApprovals(args: string[], signal?: AbortSignal): Promise<void> {
-  const kind = `auth_cli_approvals_${args[0] ?? 'help'}`;
-  try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
-    const command = args[0];
-    if (!command || command === 'help' || args.includes('--help') || args.includes('-h')) {
-      console.log(CLI_APPROVALS_USAGE);
-      return;
-    }
-    if (command !== 'get' && command !== 'set') throw new AccountSecurityCommandError('invalid_arguments', CLI_APPROVALS_USAGE);
-    try {
-      assertCommandArguments(args, { usage: CLI_APPROVALS_USAGE, startIndex: 1,
-        booleanFlags: command === 'get' ? ['--json'] : ['--json', '--yes'], valueFlags: [],
-        maxPositionals: command === 'get' ? 0 : 1 });
-    } catch { throw new AccountSecurityCommandError('invalid_arguments', CLI_APPROVALS_USAGE); }
-    const input = command === 'set'
-      ? AccountTerminalPresentUserPolicySetRequestV1Schema.safeParse({ policy: readCommandPositionals(args, { startIndex: 1 })[0] })
-      : null;
-    if (input && !input.success) throw new AccountSecurityCommandError('invalid_arguments', CLI_APPROVALS_USAGE);
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
-    let data: AccountTerminalPresentUserPolicySetResponseV1;
-    if (command === 'get') {
-      const security = await readSelectedAccountSecurity(credentials, signal);
-      data = { policy: security.terminalPresentUserPolicy };
-    } else {
-      if (!hasStoredSessionCredentialProvenance(credentials)) throw new AccountSecurityCommandError('present_user_required');
-      if (!input?.success) throw new AccountSecurityCommandError('invalid_arguments', CLI_APPROVALS_USAGE);
-      await confirmDangerousAction(`Set CLI and daemon approval authority to ${input.data.policy}?`, args);
-      signal?.throwIfAborted();
-      const runtime = await createAccountSecurityActionRuntime(credentials, signal, 'account.security.terminalPresentUser.set');
-      data = AccountTerminalPresentUserPolicySetResponseV1Schema.parse(unwrap(await runtime.executor.execute(
-        'account.security.terminalPresentUser.set', input.data, runtime.mutationContext,
-      )));
-    }
-    if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
-    else await writeJsonStdout(data, { pretty: true });
-  } catch (error) {
-    const { code, message } = projectAccountSecurityFailure(error);
-    if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message } });
-    else { console.error(message); process.exitCode = 1; }
-  }
-}
-
 export async function handleAuthSecurityGet(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_security_get';
   try {
@@ -539,7 +516,7 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
       usage: 'Usage: happier auth password change [--current-password <password>] --new-password <password> [--revision <n>] [--recover] [--yes] [--json]',
       startIndex: 0,
       booleanFlags: ['--json', '--yes', '--recover'],
-      valueFlags: ['--current-password', '--new-password', '--revision'],
+      valueFlags: ['--current-password', '--new-password', '--revision', '--recovery-key'],
       maxPositionals: 0,
     });
     const credentials = await readStoredCredentials();
@@ -556,42 +533,48 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
     if (security.password.status !== 'enrolled') {
       throw new AccountSecurityCommandError('account_security_operation_failed');
     }
+    const currentRevision = security.password.revision;
     let request: ReturnType<typeof AccountPasswordChangeRequestV1Schema.parse>;
     if (security.encryptionMode === 'e2ee') {
-      const secret = requireRecoverySecret(credentials);
-      const normalizedNativeEmail = normalizeSecurityEmail(security.nativeEmail);
-      const { prepareNativeEmailPasswordCredential } = await import('@/auth/nativeEmailPasswordCrypto');
-      const preparedCredential = await prepareNativeEmailPasswordCredential({
-        password: newPassword,
-        secret,
-        ...(signal ? { signal } : {}),
-      });
-      const preparation = await preparePasswordMutation(runtime, credentials, {
-        v: 1,
-        action: args.includes('--recover') ? 'recover' : 'change',
-        expectedCredentialRevision: expectedCredentialRevision ?? security.password.revision,
-        normalizedNativeEmail,
-        newE2eePassword: {
-          envelope: preparedCredential.envelope,
-          authKey: preparedCredential.authKey,
-        },
-      }, signal);
-      request = buildE2eeAccountPasswordChangeRequestV1({
-        action: args.includes('--recover') ? 'recover' : 'change',
-        accountId: await resolveAccountId(runtime, credentials, signal),
-        normalizedNativeEmail,
-        expectedCredentialRevision: expectedCredentialRevision ?? security.password.revision,
-        recoverySecret: secret,
-        expectedAudience: await resolveMutationAudience(runtime, credentials, signal),
-        expectedEnvelope: preparedCredential.envelope,
-        preparation,
+      request = await withRecoverySecret(credentials, args, signal, async (secret, locator) => {
+        const accountId = await resolveAccountId(runtime, credentials, signal);
+        const expectedAudience = await resolveMutationAudience(runtime, credentials, signal);
+        const normalizedNativeEmail = normalizeSecurityEmail(security.nativeEmail);
+        const { prepareNativeEmailPasswordCredential } = await import('@/auth/nativeEmailPasswordCrypto');
+        const preparedCredential = await prepareNativeEmailPasswordCredential({
+          password: newPassword,
+          secret,
+          ...(signal ? { signal } : {}),
+        }, locator ? { accountId, homeId: expectedAudience.serverIdentityId, locator } : undefined);
+        const preparation = await preparePasswordMutation(runtime, credentials, {
+          v: 1,
+          action: args.includes('--recover') ? 'recover' : 'change',
+          expectedCredentialRevision: expectedCredentialRevision ?? currentRevision,
+          normalizedNativeEmail,
+          newE2eePassword: {
+            envelope: preparedCredential.envelope,
+            authKey: preparedCredential.authKey,
+          },
+        }, signal);
+        return buildE2eeAccountPasswordChangeRequestV1({
+          randomBytes: randomBytes,
+          action: args.includes('--recover') ? 'recover' : 'change',
+          accountId,
+          normalizedNativeEmail,
+          expectedCredentialRevision: expectedCredentialRevision ?? currentRevision,
+          recoverySecret: secret,
+          ...(locator ? { recoveryLocator: locator } : {}),
+          expectedAudience,
+          expectedEnvelope: preparedCredential.envelope,
+          preparation,
+        });
       });
     } else {
       const currentPassword = await readSecretFlagOrPrompt(args, '--current-password', 'Current password: ');
       request = AccountPasswordChangeRequestV1Schema.parse({
         v: 1,
         kind: 'plain',
-        expectedCredentialRevision: expectedCredentialRevision ?? security.password.revision,
+        expectedCredentialRevision: expectedCredentialRevision ?? currentRevision,
         currentPassword,
         newPassword,
       });
@@ -626,7 +609,7 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
       usage: 'Usage: happier auth password remove [--current-password <password>] [--revision <n>] [--yes] [--json]',
       startIndex: 0,
       booleanFlags: ['--json', '--yes'],
-      valueFlags: ['--current-password', '--revision'],
+      valueFlags: ['--current-password', '--revision', '--recovery-key'],
       maxPositionals: 0,
     });
     const credentials = await readStoredCredentials();
@@ -644,25 +627,31 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
     if (security.password.status !== 'enrolled') {
       throw new AccountSecurityCommandError('account_security_operation_failed');
     }
+    const currentRevision = security.password.revision;
     let request: ReturnType<typeof AccountPasswordRemoveRequestV1Schema.parse>;
     if (security.encryptionMode === 'e2ee') {
-      const secret = requireRecoverySecret(credentials);
-      const expectedCredentialRevision = revisionRaw
-        ? Number.parseInt(revisionRaw, 10)
-        : security.password.revision;
-      const preparation = await preparePasswordMutation(runtime, credentials, {
-        v: 1,
-        action: 'remove',
-        expectedCredentialRevision,
-        normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
-      }, signal);
-      request = buildE2eeAccountPasswordRemoveRequestV1({
-        accountId: await resolveAccountId(runtime, credentials, signal),
-        normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
-        expectedCredentialRevision,
-        recoverySecret: secret,
-        expectedAudience: await resolveMutationAudience(runtime, credentials, signal),
-        preparation,
+      request = await withRecoverySecret(credentials, args, signal, async (secret, locator) => {
+        const accountId = await resolveAccountId(runtime, credentials, signal);
+        const expectedAudience = await resolveMutationAudience(runtime, credentials, signal);
+        const expectedCredentialRevision = revisionRaw
+          ? Number.parseInt(revisionRaw, 10)
+          : currentRevision;
+        const preparation = await preparePasswordMutation(runtime, credentials, {
+          v: 1,
+          action: 'remove',
+          expectedCredentialRevision,
+          normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
+        }, signal);
+        return buildE2eeAccountPasswordRemoveRequestV1({
+          randomBytes: randomBytes,
+          accountId,
+          normalizedNativeEmail: normalizeSecurityEmail(security.nativeEmail),
+          expectedCredentialRevision,
+          recoverySecret: secret,
+          ...(locator ? { recoveryLocator: locator } : {}),
+          expectedAudience,
+          preparation,
+        });
       });
     } else {
       const currentPassword = await readSecretFlagOrPrompt(args, '--current-password', 'Current password: ');
@@ -671,7 +660,7 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
         kind: 'plain',
         expectedCredentialRevision: revisionRaw
           ? Number.parseInt(revisionRaw, 10)
-          : security.password.revision,
+          : currentRevision,
         currentPassword,
       });
     }
@@ -703,7 +692,7 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
         'Usage: happier auth password enroll --email <email> --password <password> [--verification-token <token>] [--yes] [--json]',
       startIndex: 0,
       booleanFlags: ['--json', '--yes'],
-      valueFlags: ['--email', '--password', '--verification-token'],
+      valueFlags: ['--email', '--password', '--verification-token', '--recovery-key'],
       maxPositionals: 0,
     });
     const credentials = await readStoredCredentials();
@@ -724,32 +713,37 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
     }
     let request: ReturnType<typeof AccountPasswordEnrollRequestV1Schema.parse>;
     if (security.encryptionMode === 'e2ee') {
-      const secret = requireRecoverySecret(credentials);
-      const { prepareNativeEmailPasswordCredential } = await import('@/auth/nativeEmailPasswordCrypto');
-      const preparedCredential = await prepareNativeEmailPasswordCredential({
-        password,
-        secret,
-        ...(signal ? { signal } : {}),
-      });
-      const preparation = await preparePasswordMutation(runtime, credentials, {
-        v: 1,
-        action: 'connect',
-        expectedCredentialRevision: null,
-        normalizedNativeEmail: normalizedEmail.normalizedEmail,
-        newE2eePassword: {
-          envelope: preparedCredential.envelope,
-          authKey: preparedCredential.authKey,
-        },
-      }, signal);
-      request = buildE2eeAccountPasswordEnrollRequestV1({
-        email: normalizedEmail.normalizedEmail,
-        ...(verificationToken ? { verificationToken } : {}),
-        accountId: await resolveAccountId(runtime, credentials, signal),
-        normalizedNativeEmail: normalizedEmail.normalizedEmail,
-        recoverySecret: secret,
-        expectedAudience: await resolveMutationAudience(runtime, credentials, signal),
-        expectedEnvelope: preparedCredential.envelope,
-        preparation,
+      request = await withRecoverySecret(credentials, args, signal, async (secret, locator) => {
+        const accountId = await resolveAccountId(runtime, credentials, signal);
+        const expectedAudience = await resolveMutationAudience(runtime, credentials, signal);
+        const { prepareNativeEmailPasswordCredential } = await import('@/auth/nativeEmailPasswordCrypto');
+        const preparedCredential = await prepareNativeEmailPasswordCredential({
+          password,
+          secret,
+          ...(signal ? { signal } : {}),
+        }, locator ? { accountId, homeId: expectedAudience.serverIdentityId, locator } : undefined);
+        const preparation = await preparePasswordMutation(runtime, credentials, {
+          v: 1,
+          action: 'connect',
+          expectedCredentialRevision: null,
+          normalizedNativeEmail: normalizedEmail.normalizedEmail,
+          newE2eePassword: {
+            envelope: preparedCredential.envelope,
+            authKey: preparedCredential.authKey,
+          },
+        }, signal);
+        return buildE2eeAccountPasswordEnrollRequestV1({
+          randomBytes: randomBytes,
+          email: normalizedEmail.normalizedEmail,
+          ...(verificationToken ? { verificationToken } : {}),
+          accountId,
+          normalizedNativeEmail: normalizedEmail.normalizedEmail,
+          recoverySecret: secret,
+          ...(locator ? { recoveryLocator: locator } : {}),
+          expectedAudience,
+          expectedEnvelope: preparedCredential.envelope,
+          preparation,
+        });
       });
     } else {
       const preparation = PasswordMutationPreparationResponseV1Schema.parse(

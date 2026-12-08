@@ -1,3 +1,4 @@
+import { deployServerMigrations } from "@/migrations/deployServerMigrations";
 import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -18,13 +19,6 @@ import {
   splitMigrationStatements,
 } from '@/migrations/missingMigrationReconciliation';
 import { prepareSqliteMigration } from './qualifiedConnectedAccountsV4SqliteMigration';
-import {
-  hasSessionSystemRecordContractMigration,
-  runSessionSystemRecordFinalContractBackfill,
-} from '@/app/session/systemRecords/sessionSystemRecordBackfillExecution';
-import {
-  runSessionSystemRecordMigrationDeployment,
-} from '@/app/session/systemRecords/sessionSystemRecordMigrationDeployment';
 
 type SqliteMigration = SqliteMigrationCatalogEntry;
 
@@ -396,6 +390,11 @@ export async function applySqliteMigrations(params: Readonly<{
         }
         throw error;
       }
+    } catch (error) {
+      throw Object.assign(new Error(
+        `[sqlite-migrations] migrationName=${migration.name} failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      ), { code: 'ESQLITEMIGRATIONFAILED', migrationName: migration.name });
     } finally {
       if (temporarilyDisablesForeignKeys) {
         await params.executor.exec('PRAGMA foreign_keys=ON');
@@ -441,24 +440,14 @@ export async function applySqliteMigrationsFromEnvironment(params: Readonly<{
         assertForwardRecoveryCapableUpdater(params.env);
       }
     }
-    const result = await runSessionSystemRecordMigrationDeployment({
+    const results = await deployServerMigrations({
       migrationsDir,
-      isContractApplied: async () => await hasSessionSystemRecordContractMigration({
-        provider: 'sqlite',
-        databaseUrl,
-      }),
-      deploy: async (stage) => await applySqliteMigrations({ executor, migrationsDir: stage.migrationsDir }),
-      runFinalContractBackfill: async () => {
-        await runSessionSystemRecordFinalContractBackfill({ provider: 'sqlite', databaseUrl });
-      },
+      provider: "sqlite",
+      databaseUrl,
+      env: params.env,
+      deploy: stage => applySqliteMigrations({ executor, migrationsDir: stage.migrationsDir }),
     });
-    return {
-      applied: [
-        ...(result.expand?.applied ?? []),
-        ...(result.contract?.applied ?? []),
-        ...result.final.applied,
-      ],
-    };
+    return { applied: results.flatMap(result => result.applied) };
   } finally {
     executor.close();
   }

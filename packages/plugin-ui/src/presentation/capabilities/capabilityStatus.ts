@@ -14,6 +14,8 @@ export type HappierCapabilityStatusKind =
   | 'cantrun'
   | 'offline'
   | 'update'
+  /** Its source no longer offers it: the person decides whether to keep their copy. */
+  | 'removed'
   | 'modified'
   | 'pinned'
   | 'unused'
@@ -48,8 +50,8 @@ export type HappierCapabilityStatus = Readonly<{
   fix?: Readonly<{ kind: HappierCapabilityFixKind; onPress: () => void }>;
 }>;
 
-/** 'row': list rows, composer, legends (the where-summary already says "Off"). 'header': detail headers. */
-export type HappierCapabilityStatusPlacement = 'row' | 'header';
+/** Catalog rows use the row's speaking policy with plain words; headers also state Off and Connected. */
+export type HappierCapabilityStatusPlacement = 'row' | 'catalog' | 'header';
 
 /** The pill's ink: amber "needs you", rose "failed", or neutral. */
 export type HappierCapabilityStatusVariant = 'attention' | 'danger' | 'neutral';
@@ -97,7 +99,7 @@ type Spec = Readonly<{
   detailIsReason?: true;
 }>;
 
-// Blocking order (most first): error > sign-in family > cantrun > offline > update > modified > masked > pinned > off > unused > ready.
+// Blocking order (most first): error > sign-in family > cantrun > offline > removed > update > modified > masked > pinned > off > unused > ready.
 const SPECS: Readonly<Record<HappierCapabilityStatusKind, Spec>> = {
   error: {
     tone: 'failed',
@@ -159,6 +161,8 @@ const SPECS: Readonly<Record<HappierCapabilityStatusKind, Spec>> = {
     chrome: 'pill',
     fix: 'review_update',
   },
+  // The source dropped it: a decision ranks above a waiting update, with no fix of its own (the caller's Decide).
+  removed: { tone: 'neutral', rank: 62, variant: 'neutral', chrome: 'pill' },
   modified: { tone: 'neutral', rank: 50, variant: 'neutral', chrome: 'pill' },
   masked: {
     tone: 'neutral',
@@ -200,7 +204,7 @@ export function doesHappierCapabilityStatusSpeak(
   placement: HappierCapabilityStatusPlacement = 'row',
 ): boolean {
   const silentIn = SPECS[status.kind].silentIn;
-  return silentIn !== 'all' && silentIn !== placement;
+  return silentIn !== 'all' && silentIn !== (placement === 'catalog' ? 'row' : placement);
 }
 
 export function presentHappierCapabilityStatus(
@@ -218,7 +222,7 @@ export function presentHappierCapabilityStatus(
       speaks
         ? {
             variant: spec.variant,
-            chrome: spec.chrome,
+            chrome: placement === 'catalog' ? 'plain' : spec.chrome,
             label: labels.status(status.kind, status.machineName),
             ...(status.detail && !spec.detailIsReason
               ? { detail: status.detail }

@@ -12,6 +12,8 @@
  * @module AgentMessage
  */
 
+import type { AgentExecutionRunEventV1 } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
+
 /** Unique identifier for an agent session */
 export type SessionId = string;
 
@@ -34,6 +36,8 @@ export interface ModelOutputMessage {
   fullText?: string;
   /** Stable identity shared by a message's streamed deltas and final snapshot. */
   messageId?: string;
+  /** Provider classification of an assistant delta. The turn lifecycle carries settlement. */
+  phase?: Extract<AgentExecutionRunEventV1, { kind: 'output-delta' }>['phase'];
 }
 
 /**
@@ -56,6 +60,8 @@ export interface ToolCallMessage {
   callId: ToolCallId;
   /** Stable bounded transcript identity for revision-capable producers. */
   localId?: string;
+  /** This observation enriches an existing call after the ACP accumulator settled it. */
+  lateUpdate?: true;
 }
 
 /**
@@ -67,6 +73,8 @@ export interface ToolResultMessage {
   toolName?: string;
   result: unknown;
   callId: ToolCallId;
+  /** Stable identity of the originating call, for tools that can outlive their turn. */
+  callLocalId?: string;
   /** Stable bounded transcript identity, domain-separated from the call identity. */
   localId?: string;
   isError?: boolean;
@@ -123,6 +131,10 @@ export interface EventMessage {
  */
 export interface TokenCountMessage {
   type: 'token-count';
+  /** Host-correlated prompt identity, retained when usage arrives after turn completion. */
+  turnId?: string;
+  /** Stable identity of an explicit provider delta, preserved as usage-observed identity. */
+  observationId?: string;
   [key: string]: unknown;
 }
 

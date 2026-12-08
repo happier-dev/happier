@@ -1,0 +1,304 @@
+import { access, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { configuration } from '@/configuration';
+import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
+import { createOnChildExited } from '../sessions/onChildExited';
+import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
+import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
+import { createManagedActivityInventory } from '../lifecycle/managedActivity';
+import { createDeferred } from '@/testkit/async/deferred';
+import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+
+const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
+// The listener is an OS boundary. Retained custody, Account admission, runtime
+// construction, directory selection and ordinary Resume all remain real.
+vi.mock('@/daemon/controlServer', async original => ({
+  ...await original<typeof import('@/daemon/controlServer')>(),
+  startDaemonControlServer: async (input: Parameters<typeof startDaemonControlServer>[0]) => {
+    boundary.control = input;
+    return { port: 43129, stop: async () => {} };
+  },
+}));
+afterEach(() => { vi.restoreAllMocks(); boundary.control = null; });
+
+it.each(['unchanged', 'renewed', 'other-account'] as const)('native runner admits the exact ordinary Account with %s sign-in', async signIn => {
+  const origin = { serverIdentityId: 'srv_ordinary_runner', machineId: 'machine' };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: origin.serverIdentityId,
+    resolveCurrentMachineExecutionOriginContext: async () => origin,
+  });
+  const credentials = await readStoredCredentialsForServerId('session-home');
+  if (!credentials) throw new Error('Missing fixture credentials');
+  if (signIn !== 'unchanged') {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: signIn === 'renewed' ? 'requester' : 'another-account',
+      jti: 'runner-renewal', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    await writeStoredCredentialsForServerId('session-home', { token, encryption: null });
+  }
+  const identity = createRunnerIsolationIdentity({ signal: h.signal, serverId: 'session-home',
+    serverBaseUrl: 'https://session-home.test', machineId: 'machine', sessionId: h.sessionId,
+    credentials, custodianAccountId: 'requester', tracked: h.tracked, origin,
+    readOrigin: async () => origin, isCurrent: () => true, releaseRuntime: async () => {},
+  });
+  await expect(identity.resolve()).resolves.toMatchObject(signIn === 'other-account'
+    ? { kind: 'unknown', reason: 'session_requester_unavailable' }
+    : { kind: 'isolated', separationRequired: false, requester: { accountId: 'requester' } });
+});
+
+it('prefetch starts the requester qualification before the first native launch, which reuses it', async () => {
+  const origin = { serverIdentityId: 'srv_ordinary_prefetch', machineId: 'machine' };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: origin.serverIdentityId,
+    resolveCurrentMachineExecutionOriginContext: async () => origin,
+  });
+  const credentials = await readStoredCredentialsForServerId('session-home');
+  if (!credentials) throw new Error('Missing fixture credentials');
+  const homeSessionReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/')).length;
+  const readOrigin = vi.fn(async () => origin);
+  const identity = createRunnerIsolationIdentity({ signal: h.signal, serverId: 'session-home',
+    serverBaseUrl: 'https://session-home.test', machineId: 'machine', sessionId: h.sessionId,
+    credentials, custodianAccountId: 'requester', tracked: h.tracked, origin,
+    readOrigin, isCurrent: () => true, releaseRuntime: async () => {},
+  });
+  const beforePrefetch = homeSessionReads();
+  identity.prefetch();
+  // The Home qualification read starts at invocation creation, not at the first launch.
+  await vi.waitFor(() => expect(homeSessionReads()).toBe(beforePrefetch + 1));
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated', requester: { accountId: 'requester' } });
+  readOrigin.mockClear();
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated' });
+  const readsForNextLaunch = readOrigin.mock.calls.length;
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'isolated' });
+  expect([readsForNextLaunch, readOrigin.mock.calls.length - readsForNextLaunch]).toEqual([1, 1]);
+  expect(homeSessionReads()).toBe(beforePrefetch + 1);
+  readOrigin.mockResolvedValue({ ...origin, serverIdentityId: 'other-home' });
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'unknown', reason: 'session_requester_unavailable' });
+  readOrigin.mockResolvedValue(origin);
+  await unlink(configuration.installationIdentityFile);
+  await expect(identity.resolve()).resolves.toMatchObject({ kind: 'unknown', reason: 'session_requester_unavailable' });
+});
+
+it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as const)('ordinary owner Resume preserves Account binding with %s sign-in', async signIn => {
+  const home = 'srv_ordinary_resume';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true,
+    externalActionAccountId: signIn === 'other-daemon-account' ? 'another-account' : 'requester', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+  });
+  h.tracked.pid = 2_147_000_000;
+  h.tracked.sessionRunnerPid = h.tracked.pid;
+  h.tracked.stopRequestedAtMs = Date.now();
+  h.trackedSessionsByKey.clear();
+  h.trackedSessionsByKey.set(h.tracked.trackingKey, h.tracked);
+  const exited = createOnChildExited({ trackedSessionsByKey: h.trackedSessionsByKey,
+    spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null });
+  await exited(h.tracked.pid, { reason: 'process-exited', code: 0, signal: null });
+  h.trackedSessionsByKey.clear();
+  if (signIn === 'renewed' || signIn === 'other-account') {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: signIn === 'renewed' ? 'requester' : 'another-account',
+      jti: 'renewed-terminal', provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    await writeStoredCredentialsForServerId('session-home', {
+      token, encryption: null,
+    });
+    if (signIn === 'renewed') {
+      // Home is the authority boundary: only the renewed fixture bearer can
+      // qualify this Session. A JWT subject comparison cannot substitute it.
+      const read = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (...args) => {
+        if (String(args[0]).includes('/v2/sessions/') && args[1]?.headers?.Authorization !== `Bearer ${token}`) {
+          throw new Error('Retired fixture bearer');
+        }
+        return read(...args);
+      });
+    }
+  }
+  await expect(h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,
+    environmentVariables: { 'INVALID=KEY': 'fixture' } }))
+    .resolves.toMatchObject({ type: 'error', errorCode: signIn === 'other-account' || signIn === 'other-daemon-account'
+      ? 'DAEMON_RPC_UNAVAILABLE' : 'INVALID_ENVIRONMENT_VARIABLES' });
+});
+
+it('qualifies pool birth under its Account before any Session exists', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
+  const candidate: Parameters<typeof h.daemon.multiProviderPoolLaunch.admitRoute>[0] = {
+    requesterAccountId: 'requester',
+    agentId: 'claude',
+    modelId: 'claude-test',
+    bindings: { v: 2, bindingsByServiceId: {} },
+    creationTag: 'pool-birth',
+  };
+
+  await expect(h.daemon.multiProviderPoolLaunch.admitRoute(candidate))
+    .rejects.toThrow('requester_session_custody_runtime_unavailable');
+  await expect(h.daemon.multiProviderPoolLaunch.admitRoute({ ...candidate, requesterAccountId: 'custodian' }, h.f.bootstrap))
+    .rejects.toThrow('requester_session_custody_runtime_unavailable');
+
+  // Correct custody reaches the credential admission, where the absence of
+  // a connected-service binding means the candidate cannot be launched.
+  await expect(h.daemon.multiProviderPoolLaunch.admitRoute({ ...candidate, requesterAccountId: 'custodian' }))
+    .rejects.toThrow('multi_provider_pool_launch_admission_unavailable');
+});
+
+it('cancels the pool-recovery internal Resume before spawning under the requester', async () => {
+  const home = 'srv_requester_recovery_resume';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+  });
+  const recovery = new AbortController();
+  recovery.abort();
+  // Call the daemon's port with the same arguments as its pool-recovery transition callback.
+  const resume = h.daemon.spawnSessionForInternalResume;
+  const result = await Reflect.apply(resume, undefined, [{
+    existingSessionId: h.sessionId, directory: h.cwd,
+    environmentVariables: { 'INVALID=KEY': 'fixture' },
+  }, undefined, recovery.signal]);
+  expect(result).toMatchObject({ type: 'error', errorCode: 'cancelled' });
+});
+
+it.each(['activity read', 'idle Stop confirmation', 'shutdown during read', 'cancellation during read'] as const)(
+  'holds cold Resume during %s and settles it from the daemon admission outcome', async cause => {
+    const home = 'srv_ordinary_resume';
+    const drain = createDaemonAdmissionDrain();
+    const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+      ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+      admissionDrain: drain, isShuttingDown: drain.isQuiescing,
+    });
+    h.trackedSessionsByKey.clear();
+    const readEntered = createDeferred();
+    const releaseRead = createDeferred();
+    const activity = createManagedActivityInventory({ producers: [{
+      read: async () => { readEntered.resolve(); await releaseRead.promise; return { items: [], coverage: 'complete' }; },
+      subscribe: () => () => {},
+    }] });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
+    registerManagedActivityRpcHandlers({ rpcHandlerManager: rpc, activity, admissionDrain: drain });
+    const machineAdmission = { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
+      installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const target = { homeId: home, managedId: 'guest', expectedRevision: 1 };
+    const rpcContext = { machineAdmission, verifyMachineAdmissionCurrent: async () => true };
+    const activityResult = cause === 'idle Stop confirmation'
+      ? rpc.invokeLocal(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'begin' }, { rpcContext })
+      : rpc.invokeLocal(MANAGED_ACTIVITY_READ_RPC_METHOD, target, { rpcContext });
+    try {
+      await readEntered.promise;
+      let settled = false;
+      const requester = new AbortController();
+      const resume = h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,
+        environmentVariables: { 'INVALID=KEY': 'fixture' } }, requester.signal);
+      void resume.then(() => { settled = true; }, () => { settled = true; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toBe(false);
+      if (cause === 'shutdown during read') drain.beginShutdown();
+      if (cause === 'cancellation during read') {
+        requester.abort();
+        await expect(resume).resolves.toMatchObject({ errorCode: 'cancelled' });
+        expect(drain.isQuiescing()).toBe(true);
+      }
+      releaseRead.resolve();
+      if (cause === 'activity read') {
+        await expect(activityResult).resolves.toMatchObject({ kind: 'idle' });
+        await expect(resume).resolves.toMatchObject({ errorCode: 'INVALID_ENVIRONMENT_VARIABLES' });
+      } else if (cause !== 'cancellation during read') {
+        await expect(resume).resolves.toMatchObject({ errorCode: 'DAEMON_RPC_UNAVAILABLE',
+          errorDetail: { code: cause === 'shutdown during read' ? 'daemon_shutting_down' : 'daemon_draining' } });
+        if (cause === 'idle Stop confirmation') {
+          await expect(activityResult).resolves.toMatchObject({ kind: 'idle' });
+          await rpc.invokeLocal(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, { ...target, action: 'resume' }, { rpcContext });
+          await expect(h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,
+            environmentVariables: { 'INVALID=KEY': 'fixture' } }))
+            .resolves.toMatchObject({ errorCode: 'INVALID_ENVIRONMENT_VARIABLES' });
+        }
+      }
+    } finally {
+      releaseRead.resolve();
+      await activityResult;
+      activity.dispose();
+    }
+  });
+
+it('keeps persisted requester birth through Stop, physical exit and cold Resume', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
+  const birth = h.requester;
+  const path = requesterSessionCredentialPath({ happyHomeDir: h.f.directory,
+    sessionId: h.sessionId, attribution: birth.bootstrap.attribution });
+  h.tracked.pid = 2_147_000_000;
+  h.tracked.sessionRunnerPid = h.tracked.pid;
+  h.tracked.stopRequestedAtMs = Date.now();
+  h.trackedSessionsByKey.clear();
+  h.trackedSessionsByKey.set(h.tracked.trackingKey, h.tracked);
+  const exited = createOnChildExited({ trackedSessionsByKey: h.trackedSessionsByKey,
+    spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null });
+  await exited(h.tracked.pid, { reason: 'process-exited', code: 0, signal: null });
+  await expect(access(path)).resolves.toBeUndefined();
+  expect(h.tracked.requesterSessionRuntimeContext).toBeUndefined();
+  // A cold daemon has no retained PID/attribution hints. Home terminal
+  // publication is outside this fixture; discard that in-memory census.
+  h.trackedSessionsByKey.clear();
+  await expect(h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,
+    environmentVariables: { 'INVALID=KEY': 'fixture' } }))
+    .resolves.toMatchObject({ type: 'error', errorCode: 'INVALID_ENVIRONMENT_VARIABLES' });
+  expect(h.readRequesterRecoveryStage()).toBe('ready');
+  const recovered = await h.resolveRequesterRuntime(h.sessionId);
+  expect(recovered?.activeServerDir).toBe(birth.activeServerDir);
+  expect(recovered?.connectedServicesMaterializationBaseDir).toBe(birth.connectedServicesMaterializationBaseDir);
+  await recovered?.dispose();
+});
+
+it.each([
+  { state: 'retained', sameAccount: false }, { state: 'cold', sameAccount: false }, { state: 'unavailable', sameAccount: false },
+  { state: 'cold-unattributed', sameAccount: false },
+  { state: 'retained', sameAccount: true }, { state: 'cold', sameAccount: true }, { state: 'unavailable', sameAccount: true },
+  { state: 'cold-unattributed', sameAccount: true },
+] as const)(
+  'ordinary Resume keeps the birth Account home with $state custody (same Account: $sameAccount)', async ({ state, sameAccount }) => {
+    const ownerCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+    const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined,
+      sameAccount ? { credentials: ownerCredentials, accountActionCredentials: ownerCredentials,
+        externalActionAccountId: 'requester', machineAccess: { custodianAccountId: 'requester', role: 'manage' },
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'srv_installed_project_fixture' }) } : undefined);
+    const birth = h.requester;
+    const attribution = birth.bootstrap.attribution;
+    expect(birth.activeServerDir).toBe(join(h.f.directory, 'requester-accounts', `account-${attribution.accountId}`));
+    expect(birth.connectedServicesMaterializationBaseDir)
+      .toBe(join(h.f.directory, 'requester-connected-services', 'requester-accounts', `account-${attribution.accountId}`));
+    // Keep the retained Session stamp but no living process. Resume must recover
+    // the same private birth even when its original runtime has been retired.
+    h.tracked.pid = 2_147_000_000;
+    h.tracked.sessionRunnerPid = h.tracked.pid;
+    if (state !== 'retained') {
+      delete h.tracked.requesterSessionRuntimeContext;
+      await birth.dispose();
+    }
+    if (state === 'cold-unattributed') delete h.tracked.requesterWorkAttributionV1;
+    if (state === 'unavailable') {
+      // Corrupt only this test's synthetic private file: a present, unreadable
+      // birth must never become ordinary custodian Account credentials.
+      await writeFile(requesterSessionCredentialPath({ happyHomeDir: h.f.directory, sessionId: h.sessionId, attribution }), '{}');
+    }
+    const resume = h.daemon.spawnSession({ existingSessionId: h.sessionId, directory: h.cwd,
+      // Stop at input validation after Account selection, before any native effect.
+      environmentVariables: { 'INVALID=KEY': 'fixture' } });
+    if (state === 'unavailable') {
+      if (sameAccount) await expect(resume).resolves.toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' });
+      else await expect(resume).rejects.toMatchObject({ code: 'requester_session_not_current' });
+      expect(h.tracked.requesterSessionRuntimeContext).toBeUndefined();
+      return;
+    }
+    await expect(resume).resolves.toMatchObject({ type: 'error', errorCode: 'INVALID_ENVIRONMENT_VARIABLES' });
+    const recovered = h.tracked.requesterSessionRuntimeContext;
+    expect(recovered).toBeDefined();
+    expect(recovered?.bootstrap.attribution).toEqual(attribution);
+    expect(recovered?.activeServerDir).toBe(birth.activeServerDir);
+    expect(recovered?.connectedServicesMaterializationBaseDir).toBe(birth.connectedServicesMaterializationBaseDir);
+    if (state === 'cold' || state === 'cold-unattributed') expect(recovered).not.toBe(birth);
+  },
+);

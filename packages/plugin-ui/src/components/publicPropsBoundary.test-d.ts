@@ -4,6 +4,7 @@ import type {
   CollectionProps, CollectionAnatomy, CollectionSingleChoice, ListSingleChoiceCapabilityProps, DetailsPaneProps, StepProps, TabsProps, TabsItemProps,
   PluginTranslationValues, PluginUiFocusTarget,
   CollectionVirtualizer, CollectionVirtualizerHandle, CollectionVirtualizerRequest, CollectionHeaderSlots, CollectionSort,
+  HappierCollectionRowRole,
 } from '../index.js';
 import type { FormProps, SelectProps, TextFieldProps, TextSelection } from './Form.js';
 import type { ActionInputOptionValue } from '@happier-dev/plugin-sdk/actions';
@@ -50,22 +51,26 @@ type IsEqual<Left, Right> = (
 ) ? true : false;
 
 type _AuthorCollectionKeysAreCurated = Assert<IsEqual<keyof CollectionProps<unknown>,
-  | 'model' | 'anatomy' | 'accessibilityLabel' | 'title' | 'presentation' | 'boardLayout' | 'detail' | 'renderDetail' | 'detailHeader'
-  | 'minListWidth' | 'minDetailWidth' | 'preferredListRatio' | 'minCardWidth' | 'groupAction' | 'collapsedGroups'
-  | 'scroll' | 'virtualizer' | 'loading' | 'useRowActions' | 'selection' | 'search' | 'empty' | 'header' | 'footer'
+  | 'model' | 'anatomy' | 'accessibilityLabel' | 'title' | 'titleKind' | 'presentation' | 'boardLayout' | 'detail' | 'detailOpenIntent' | 'renderDetail' | 'detailHeader' | 'useDetailHeader' | 'detailBackLabel'
+  | 'minListWidth' | 'minDetailWidth' | 'preferredListRatio' | 'minCardWidth' | 'narrowGrid' | 'groupAction' | 'collapsedGroups'
+  | 'scroll' | 'virtualizer' | 'loading' | 'loadingRows' | 'useRowActions' | 'rowActionsAtRest' | 'useRowItem' | 'selection' | 'pageRoot' | 'pageColumn' | 'search' | 'create' | 'empty' | 'afterRows' | 'header' | 'headerPlacement' | 'footer'
   | 'windowStatement' | 'testID' | 'listTestID' | 'detailTestID'
-  | 'sort' | 'summaryRows' | 'labels'
+  | 'sort' | 'tableCells' | 'tableColumnSizing' | 'summaryRows' | 'sheetAfter' | 'labels'
   | 'listWidthPx' | 'onListWidthChange' | 'onListWidthCommit' | 'onListWidthReset' | 'resizeKey'
+  | 'columns' | 'onColumnsFit'
 >>;
 type _AuthorCollectionAnatomyKeysAreCurated = Assert<IsEqual<keyof CollectionAnatomy<unknown>,
-  | 'boardContent' | 'cardContent' | 'destination' | 'wrapItem' | 'glyph' | 'glyphBadge' | 'title' | 'titleSuffix' | 'titleControls' | 'leadingControl' | 'where' | 'byline'
-  | 'reason' | 'signal'
-  | 'agent' | 'age' | 'titleMeta'
-  | 'fields' | 'peek' | 'preview' | 'description' | 'action' | 'accessibilityLabel' | 'accessibilityHint'
-  | 'testID' | 'columnTitles'
+  | 'card' | 'rowRole' | 'kindLabel' | 'destination' | 'wrapItem' | 'glyph' | 'loadingGlyph' | 'glyphBadge' | 'title' | 'listTitle' | 'titleIdentifier' | 'titleLead' | 'titleTruncates' | 'titleSuffix' | 'titleControls' | 'leadingControl' | 'needsYou' | 'where' | 'byline' | 'bylineHasControls' | 'bylineLead'
+  | 'titlePending' | 'reason' | 'listFact' | 'listDetail' | 'signal'
+  | 'agent' | 'age' | 'titleMeta' | 'titleMetaAlign' | 'titleMetaCaption'
+  | 'fields' | 'peek' | 'preview' | 'previewAspectRatio' | 'description' | 'descriptionLines' | 'action' | 'accessibilityLabel' | 'accessibilityHint'
+  | 'testID' | 'titleMinWidth' | 'columnsOverflow' | 'columnTitles' | 'titleSubtitle'
+>>;
+type _AuthorCollectionRowRoleIsPublic = Assert<IsEqual<
+  NonNullable<CollectionAnatomy<unknown>['rowRole']>, HappierCollectionRowRole
 >>;
 type _VirtualizerDoesNotOwnSelectionOrNativeRefs = Assert<IsEqual<keyof CollectionVirtualizer, 'render'>>;
-type _VirtualizerHandleOnlyPositions = Assert<IsEqual<keyof CollectionVirtualizerHandle, 'reveal' | 'scrollToOffset' | 'scrollToEnd'>>;
+type _VirtualizerHandleOnlyPositions = Assert<IsEqual<keyof CollectionVirtualizerHandle, 'reveal' | 'scrollToOffset' | 'scrollToEnd' | 'resolvePageTarget'>>;
 type _VirtualizerRequestHasNoNativeRefOrSelectionWriter = Assert<
   Extract<keyof CollectionVirtualizerRequest<unknown>, 'ref' | 'setSelection' | 'setFocus' | 'store'> extends never ? true : false
 >;
@@ -75,21 +80,30 @@ type _CollectionHeaderRenderReceivesItsSlots = Assert<IsEqual<
   CollectionHeaderSlots
 >>;
 type _CollectionHeaderSlotsAreCurated = Assert<IsEqual<keyof CollectionHeaderSlots, 'title' | 'search' | 'selection' | 'pageActions'>>;
-type _CollectionSortKeysAreCurated = Assert<IsEqual<keyof CollectionSort, 'key' | 'direction' | 'orders' | 'onChange'>>;
+type _CollectionSortKeysAreCurated = Assert<IsEqual<keyof CollectionSort, 'key' | 'direction' | 'orders' | 'orderColumns' | 'onChange'>>;
 type _CollectionNamedOrdersStayPortable = Assert<IsEqual<CollectionSort['orders'], readonly Readonly<{ key: string; label: string }>[] | undefined>>;
 type _CollectionVirtualizerIsPublic = Assert<IsEqual<CollectionProps<unknown>['virtualizer'], CollectionVirtualizer | undefined>>;
 type _VirtualizedListConsumesSameAdapter = Assert<IsEqual<Extract<ListProps<unknown>, { items: readonly unknown[] }>['virtualizer'], CollectionVirtualizer | undefined>>;
 type _AuthorDetailsPaneKeysAreCurated = Assert<IsEqual<keyof DetailsPaneProps,
-  'open' | 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'actions' | 'onClose' | 'children' | 'footer' | 'testID'
+  'open' | 'title' | 'subtitle' | 'breadcrumb' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'titlePresentation' | 'actions' | 'onClose' | 'children' | 'footer' | 'testID'
 >>;
 type _AuthorStepKeysAreCurated = Assert<IsEqual<keyof StepProps,
-  'marker' | 'title' | 'titleKey' | 'trailing' | 'children' | 'testID'
+  'marker' | 'title' | 'titleKey' | 'trailing' | 'onPress' | 'children' | 'testID'
 >>;
 type _AuthorTabsKeysAreCurated = Assert<IsEqual<keyof TabsProps,
-  'value' | 'onValueChange' | 'ariaLabel' | 'testID' | 'tabList' | 'layout' | 'sharedPanel' | 'labels' | 'children'
+  'value' | 'onValueChange' | 'ariaLabel' | 'testID' | 'tabList' | 'layout' | 'sharedPanel' | 'labels' | 'lead' | 'children' | 'presentation' | 'pageKind' | 'companionInput'
+>>;
+type _AuthorCollectionComponentUsesCuratedProps = Assert<IsEqual<
+  Parameters<typeof import('../index.public.js').Collection<unknown>>[0], CollectionProps<unknown>
+>>;
+type _HostCollectionIsNotAnAuthorExport = Assert<
+  Extract<keyof typeof import('../index.public.js'), 'HostCollection' | 'HostCollectionProps'> extends never ? true : false
+>;
+type _AuthorPageTabsAddOnlyTheirPresentationFact = Assert<IsEqual<
+  Exclude<keyof Extract<TabsProps, { presentation: 'page' }>, keyof TabsProps>, 'phonePresented'
 >>;
 type _AuthorTabsItemKeysAreCurated = Assert<IsEqual<keyof TabsItemProps,
-  'value' | 'title' | 'icon' | 'badge' | 'badgeTone' | 'marker' | 'disabled' | 'retention' | 'children'
+  'value' | 'title' | 'icon' | 'glyph' | 'phonePlacement' | 'badge' | 'reserveBadge' | 'badgeTone' | 'marker' | 'disabled' | 'retention' | 'children' | 'kind' | 'companion'
 >>;
 
 type _AuthorFormFieldDoesNotExposeHostOptionSources = Assert<
@@ -106,11 +120,14 @@ type _AuthorTextInterpolationValuesArePublic = Assert<IsEqual<
   PluginTranslationValues | undefined
 >>;
 
+// `fill` + `leadingContent`: a panel's one scroller is the diff itself (QB-55/81), so the content above it scrolls inside.
 type _AuthorDiffViewerKeysStayReadOnlyAndCurated = Assert<IsEqual<keyof DiffViewerProps,
   | 'unifiedDiff'
   | 'filePath'
   | 'label'
   | 'testID'
+  | 'fill'
+  | 'leadingContent'
 >>;
 
 type _AuthorButtonFocusTarget = Assert<IsEqual<ButtonProps['focusTarget'], PluginUiFocusTarget | undefined>>;
@@ -128,8 +145,8 @@ type _VisibleTitleButtonMayUseItsTitleAsTheAccessibleName = Assert<(
   Readonly<{ title: string; icon: string; onPress: () => void }> extends ButtonProps ? true : false
 )>;
 type _AuthorTextFieldFocusTarget = Assert<IsEqual<TextFieldProps['focusTarget'], PluginUiFocusTarget | undefined>>;
-// r0.14: the page field row is a presentation of TextField, not a new component.
-type _AuthorTextFieldPresentation = Assert<IsEqual<TextFieldProps['presentation'], 'form' | 'field' | undefined>>;
+// Form fields, configuration rows and in-place document editing share TextField.
+type _AuthorTextFieldPresentation = Assert<IsEqual<TextFieldProps['presentation'], 'form' | 'field' | 'document' | undefined>>;
 type _AuthorTextFieldKind = Assert<IsEqual<TextFieldProps['kind'], 'text' | 'integer' | 'decimal' | undefined>>;
 type _AuthorSelectFocusTarget = Assert<IsEqual<SelectProps['focusTarget'], PluginUiFocusTarget | undefined>>;
 // A narrow toolbar's segmented Select shows icons alone; one author switch, not a size or a label mode.
@@ -165,14 +182,18 @@ type _AuthorFormFieldKeysAreCurated = Assert<IsEqual<keyof FormProps['hints']['f
   | 'placeholder'
   | 'defaultValue'
   | 'unit'
+  | 'unsetLabel'
+  | 'role'
   | 'widget'
   | 'inputType'
+  | 'createNew'
   | 'contextMode'
   | 'required'
   | 'requireExplicitSelection'
   | 'listSeparator'
   | 'maxSelections'
   | 'options'
+  | 'optionsDraftDependencies'
   | 'visibleWhen'
   | 'visibleWhenContextSlot'
   | 'requiredWhen'
@@ -185,16 +206,19 @@ type _AuthorSelectOptionValuesUseCanonicalActionValues = Assert<IsEqual<
 >>;
 
 type _AuthorItemPropKeysAreCurated = Assert<IsEqual<keyof ItemProps,
+  | 'rowRole'
   | 'children'
   | 'title'
   | 'subtitle'
   | 'detail'
+  | 'identifier'
   | 'titleNumberOfLines'
   | 'titleEllipsizeMode'
   | 'subtitleNumberOfLines'
   | 'detailNumberOfLines'
   | 'icon'
   | 'accessory'
+  | 'showChevron'
   | 'accessoryWraps'
   | 'accessoryBelow'
   | 'fieldAccessory'
@@ -263,7 +287,7 @@ type _AuthorItemGroupPropKeysAreCurated = Assert<IsEqual<keyof ItemGroupProps,
 // suppression, the content column) stays host-supplied.
 type _AuthorPageHeaderPropKeysAreCurated = Assert<IsEqual<keyof PageHeaderProps,
   | 'title'
-  | 'titleProminence'
+  | 'actionsLayout'
   | 'titleKey'
   | 'description'
   | 'descriptionKey'
@@ -272,6 +296,8 @@ type _AuthorPageHeaderPropKeysAreCurated = Assert<IsEqual<keyof PageHeaderProps,
   | 'detailsPlacement'
   | 'compactPresentation'
   | 'meta'
+  | 'count'
+  | 'countPending'
   | 'actions'
   | 'focusTarget'
   | 'testID'
@@ -294,6 +320,8 @@ type _AuthorEmptyStatePropKeysAreCurated = Assert<IsEqual<keyof EmptyStateProps,
   | 'secondaryAction'
   // The Daybreak scene in the mark slot (widgets plan A5).
   | 'scene'
+  // A settled Resource refusal puts the mount's recovery in the action's place (as ErrorState).
+  | 'resourceError'
   // A lifecycle caller opts a transition into urgency; static states remain silent.
   | 'accessibilitySemantics'
   | 'testID'
@@ -312,6 +340,8 @@ type _MetadataEntryKeysAreCurated = Assert<IsEqual<keyof MetadataEntry,
 type _MenuGroupKeysAreCurated = Assert<IsEqual<keyof MenuGroup,
   | 'id'
   | 'accessibilityLabel'
+  // A chooser heads its first group only (deploy-flow-final f-d2 "Looked after by").
+  | 'showLabel'
   | 'items'
 >>;
 
@@ -335,7 +365,10 @@ type _AuthorSelectionTilesPropKeysAreCurated = Assert<IsEqual<keyof SelectionTil
   | 'maximumColumns'
   | 'minimumTileWidth'
   | 'subtitleLines'
+  | 'descriptionPlacement'
   | 'renderOptionFooter'
+  | 'renderOptionAccessory'
+  | 'scroll'
   | 'accessibilityLabel'
   | 'accessibilityLabelKey'
   | 'testID'
@@ -358,6 +391,7 @@ type _AuthorSelectionTilesOptionKeysAreCurated = Assert<IsEqual<keyof SelectionT
   | 'testID'
   | 'preview'
   | 'previewEdge'
+  | 'span'
   | 'disabled'
 >>;
 

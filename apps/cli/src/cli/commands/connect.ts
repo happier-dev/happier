@@ -1,4 +1,4 @@
-import { type ConnectTarget, localizedText, sameService, exactServiceCommandId, legacyServiceIdFor, projectConnectTargets, showConnectHelp } from './connect/help';
+import { type ConnectTarget, localizedText, sameService, exactServiceCommandId, legacyServiceIdFor, projectConnectTargets, printConnectHelp } from './connect/help';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -18,21 +18,15 @@ import {
 } from '@happier-dev/cli-common/output';
 
 import type { CommandContext } from '@/cli/commandRegistry';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { configuration } from '@/configuration';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { parseOauthRedirectPaste } from '@/cloud/parseOauthRedirectPaste';
-import { readStoredCredentials } from '@/persistence';
-import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { promptInput, promptSecretInput } from '@/terminal/prompts/promptInput';
-import { ensureMachineIdForCredentials } from '@/ui/auth';
+import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
 import { openBrowser } from '@/ui/openBrowser';
 import { delay } from '@/utils/time';
 
-import {
-  createConnectedAccountDaemonClient,
-  type ConnectedAccountDaemonClient,
-} from './connect/connectedAccountDaemonClient';
+import type { ConnectedAccountDaemonClient } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
 
@@ -89,10 +83,8 @@ type AuthenticationIntent =
 
 
 
-async function loadConnectTargets(): Promise<readonly ConnectTarget[]> {
-  const registry = await resolveMergedContributionRegistry({
-    happyHomeDir: configuration.happyHomeDir,
-  });
+async function loadConnectTargets(client: ConnectedAccountDaemonClient): Promise<readonly ConnectTarget[]> {
+  const registry = await client.readContributions();
   return projectConnectTargets({ connectedAccountDescriptors: (registry.connectedAccountDescriptors ?? []).flatMap((contribution) => {
     const parsed = PluginConnectedAccountDescriptorContributionV2Schema.safeParse(contribution.definition);
     return parsed.success ? [{ ...contribution, definition: parsed.data }] : [];
@@ -111,15 +103,46 @@ function findTarget(
   return matches.length === 1 ? matches[0]! : null;
 }
 
-async function createDaemonClient(signal?: AbortSignal): Promise<ConnectedAccountDaemonClient> {
-  const credentials = await readStoredCredentials();
+async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<ConnectedAccountDaemonClient> {
+  const serverId = configuration.activeServerId;
+  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const { readStoredCredentials } = await import('@/persistence');
+  const credentials = await readStoredCredentials({ serverId });
   if (!credentials) {
     throw new Error(
       `Not authenticated with Happier. Run ${cmd('happier auth login')} first.`,
     );
   }
+  const [{ ensureMachineIdForCredentials }, { createConnectedAccountDaemonClient }] = await Promise.all([
+    import('@/ui/auth'),
+    import('./connect/connectedAccountDaemonClient'),
+  ]);
   const { machineId } = await ensureMachineIdForCredentials(credentials);
-  return createConnectedAccountDaemonClient({ credentials, machineId, ...(signal ? { signal } : {}) });
+  let confirmed = yes;
+  return createConnectedAccountDaemonClient({ credentials, serverId, serverHttpBaseUrl, machineId, ...(signal ? { signal } : {}),
+    onApprovalRequested: async (artifactId, confirmationSignal, decide) => {
+      console.error(`Waiting for approval: ${artifactId}`);
+      let approve = confirmed;
+      if (!approve) {
+        try {
+          approve = await promptConfirmYesNo('Approve this connected-account operation?', {
+            default: 'no', signal: confirmationSignal,
+          });
+        } catch (error) {
+          // EOF or an unavailable terminal declines consent. A decision from
+          // another surface instead aborts this prompt through the wait owner.
+          if (confirmationSignal.aborted) throw error;
+        }
+      }
+      // This command owns one initiated Connect flow. Its confirmation covers
+      // the configuration/save steps, while every Artifact decision still goes
+      // through the canonical authority and explicit Ask policy.
+      confirmed = approve;
+      const result = await decide(approve ? 'approve' : 'reject');
+      if (!result.ok) throw Object.assign(new Error(result.errorCode ?? result.error), { code: result.errorCode });
+      return result;
+    },
+  });
 }
 
 function modeSelectedByFlags(
@@ -524,7 +547,7 @@ export async function continueConnectedAccountAuthentication(params: Readonly<{
             : 'Paste the final redirect URL: ', { signal: params.signal });
           const parsed = parseOauthRedirectPaste({
             pasted,
-            redirectUri: mode.callbackUrl ?? response.callbackUrl,
+            redirectUri: response.callbackUrl,
             allowRawAuthorizationCode,
           });
           if (!parsed.ok) {
@@ -633,6 +656,8 @@ export async function continueConnectedAccountAuthentication(params: Readonly<{
             attemptId: response.attemptId,
           });
           break;
+        // Terminal replies settle the daemon attempt. Sending a cancel after one
+        // would only queue a reviewed Action this finished journey cannot answer.
         case 'connected':
           if (waiting) {
             waiting = false;
@@ -659,23 +684,6 @@ export async function continueConnectedAccountAuthentication(params: Readonly<{
       steps.stop('x', 'Waiting for authorization');
     }
     throw error;
-  } finally {
-    if (
-      'attemptId' in response
-      && response.attemptId
-      && (
-        response.status === 'connected'
-        || response.status === 'cancelled'
-        || response.status === 'reconnectRequired'
-        || response.status === 'rejected'
-        || response.status === 'unavailable'
-        || response.status === 'conflict'
-      )
-    ) {
-      // This interactive journey has consumed its terminal reply. Lost replies
-      // and unresolved effects still belong to the daemon's resumable attempt.
-      await params.client.authenticate({ operation: 'cancel', attemptId: response.attemptId }).catch(() => undefined);
-    }
   }
 }
 
@@ -699,6 +707,7 @@ async function describeService(
 }
 
 async function handleConnectTarget(
+  client: ConnectedAccountDaemonClient,
   target: ConnectTarget,
   options: ConnectParsedOptions,
   signal?: AbortSignal,
@@ -708,7 +717,6 @@ async function handleConnectTarget(
       subtitle: 'Happier daemon',
     })}\n`,
   );
-  const client = await createDaemonClient(signal);
   const described = await describeService(client, target);
   const nativeImport = options.import ? resolveConnectNativeImportIntent(described.descriptor.authentication.modes, options.source) : null;
   const accountId =
@@ -727,6 +735,7 @@ async function handleConnectTarget(
         service: target.service,
         modeId: nativeImport?.modeId ?? modeSelectedByFlags(described, target, options).id,
       };
+  console.error(`Connect may require approval before credential entry. Review requests in Happier's Inbox or another terminal using the same Home: ${cmd('happier actions invoke approval.request.list --json')}`);
   const initial =
     intent.kind === 'reconnect'
       ? await client.authenticate({
@@ -765,50 +774,74 @@ function accountPresentation(
   );
 }
 
-async function handleConnectStatus(targets: readonly ConnectTarget[], signal?: AbortSignal): Promise<void> {
+function renderTargetStatusLine(
+  title: string,
+  accounts: readonly QualifiedConnectedAccountProfileV4[],
+): string {
+  const connected = accounts.filter((account) => account.status === 'connected');
+  if (connected.length === 0) {
+    const needsReconnect = accounts.length > 0;
+    return `  ${
+      (needsReconnect ? warn : neutral)(
+        `${title}: ${needsReconnect ? 'needs re-auth' : 'not connected'}`,
+      )
+    }`;
+  }
+  return `  ${ok(`${title}: connected`)}${gray(
+    ` (${connected.map(accountPresentation).join(', ')})`,
+  )}`;
+}
+
+async function handleConnectStatus(client: ConnectedAccountDaemonClient, targets: readonly ConnectTarget[]): Promise<void> {
   console.log(`\n${sectionTitle('Connection status')}\n`);
-  const client = await createDaemonClient(signal);
-  for (const target of targets) {
-    const fallbackTitle =
-      localizedText(target.descriptor.title) || target.commandId;
+  if (client.listAccounts && targets.length > 0) {
+    try {
+      const accounts = await client.listAccounts(targets.map((target) => target.service));
+      const accountsByServiceKey = new Map<string, QualifiedConnectedAccountProfileV4[]>();
+      for (const account of accounts) {
+        const key = `${account.ref.service.pluginId}\0${account.ref.service.localId}`;
+        const bucket = accountsByServiceKey.get(key);
+        if (bucket) bucket.push(account);
+        else accountsByServiceKey.set(key, [account]);
+      }
+      for (const target of targets) {
+        const title = localizedText(target.descriptor.title) || target.commandId;
+        const key = `${target.service.pluginId}\0${target.service.localId}`;
+        console.log(renderTargetStatusLine(title, accountsByServiceKey.get(key) ?? []));
+      }
+      console.log('');
+      return;
+    } catch (error) {
+      if (process.env.DEBUG) {
+        console.error(gray('[debug] failed to list connected accounts in bulk:'), error);
+      }
+      for (const target of targets) {
+        const fallbackTitle = localizedText(target.descriptor.title) || target.commandId;
+        console.log(`  ${warn(`${fallbackTitle}: unknown (check failed)`)}`);
+      }
+      console.log('');
+      return;
+    }
+  }
+  const lines = await Promise.all(targets.map(async (target) => {
+    const fallbackTitle = localizedText(target.descriptor.title) || target.commandId;
     try {
       const described = await describeService(client, target);
       const title = localizedText(described.descriptor.title) || fallbackTitle;
-      const connected = described.accounts.filter(
-        (account) => account.status === 'connected',
-      );
-      if (connected.length === 0) {
-        const needsReconnect = described.accounts.length > 0;
-        console.log(
-          `  ${
-            (needsReconnect ? warn : neutral)(
-              `${title}: ${needsReconnect ? 'needs re-auth' : 'not connected'}`,
-            )
-          }`,
-        );
-        continue;
-      }
-      console.log(
-        `  ${ok(`${title}: connected`)}${gray(
-          ` (${connected.map(accountPresentation).join(', ')})`,
-        )}`,
-      );
+      return renderTargetStatusLine(title, described.accounts);
     } catch (error) {
       if (process.env.DEBUG) {
-        console.error(
-          gray(`[debug] failed to check ${fallbackTitle} connection:`),
-          error,
-        );
+        console.error(gray(`[debug] failed to check ${fallbackTitle} connection:`), error);
       }
-      console.log(`  ${warn(`${fallbackTitle}: unknown (check failed)`)}`);
+      return `  ${warn(`${fallbackTitle}: unknown (check failed)`)}`;
     }
-  }
+  }));
+  for (const line of lines) console.log(line);
   console.log('');
 }
 
 export async function handleConnectCommand(args: string[], signal?: AbortSignal): Promise<void> {
   const { subcommand, options } = parseConnectArgs(args);
-  const targets = await loadConnectTargets();
 
   if (
     !subcommand ||
@@ -816,18 +849,24 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
     subcommand === '--help' ||
     subcommand === '-h'
   ) {
-    showConnectHelp(targets);
+    await printConnectHelp(configuration.happyHomeDir);
     return;
   }
-  if (subcommand.toLowerCase() === 'status') {
-    await handleConnectStatus(targets, signal);
-    return;
+  const client = await createDaemonClient(signal, args.includes('--yes'));
+  try {
+    const targets = await loadConnectTargets(client);
+    if (subcommand.toLowerCase() === 'status') {
+      await handleConnectStatus(client, targets);
+      return;
+    }
+    const target = findTarget(targets, subcommand);
+    if (!target) {
+      throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
+    }
+    await handleConnectTarget(client, target, options, signal);
+  } finally {
+    await client.dispose();
   }
-  const target = findTarget(targets, subcommand);
-  if (!target) {
-    throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
-  }
-  await handleConnectTarget(target, options, signal);
 }
 
 export async function handleConnectCliCommand(
@@ -836,8 +875,10 @@ export async function handleConnectCliCommand(
   try {
     await handleConnectCommand(context.args.slice(1), context.signal);
   } catch (error) {
-    if (error && typeof error === 'object' && 'details' in error
-      && await tryHandleApprovalRequestCreated({ envelopeKind: 'connect', json: false, result: error.details })) return;
+    if (error && typeof error === 'object' && 'details' in error) {
+      const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
+      if (await tryHandleApprovalRequestCreated({ envelopeKind: 'connect', json: false, result: error.details })) return;
+    }
     console.error(
       errorFrame(error instanceof Error ? error.message : 'Unknown error'),
     );

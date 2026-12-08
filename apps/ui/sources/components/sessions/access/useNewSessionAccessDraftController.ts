@@ -1,27 +1,67 @@
 import * as React from 'react';
-import type { PrincipalRefV1, SessionAccessCreationDecisionV1, SessionInitialAccessDraftV1 } from '@happier-dev/protocol';
+import type { PrincipalRefV1} from '@happier-dev/protocol/teams/principal';
+import type { SessionAccessCreationDecisionV1, SessionAccessCreationRefusalV1, SessionAccessPrincipalSummaryV1} from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+// The workspace's router: a hosted pane (the Session's Share) navigates through its destination owner.
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
 import type { SessionCollaborationAvailability } from '@/hooks/session/useSessionCollaborationAvailability';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
+import { useNewSessionHostNavigation, useNewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
+import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
+import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 
+import { useSessionAccessTeamNames } from './useSessionAccessTeamNames';
+import { presentSessionAccessFailure, presentSessionAccessReason } from './presentSessionAccessFailure';
 import { projectSessionAccessChipSummary } from './projectSessionAccessChipSummary';
 import { projectSessionAccessPrincipal } from './projectSessionAccessEditorSnapshot';
 import { projectSessionAccessContextChange } from './projectSessionAccessContextChange';
 import { sessionAccessGrantMutation } from './sessionAccessGrantMutation';
 import { projectSessionAccessDelegationControl, sessionAccessSubjectKey } from './projectSessionAccessEditorSnapshot';
-import { resolveSessionAccessCreationDecision, resolveSessionAccessPrincipals } from '@/sync/api/session/sessionAccessApi';
+import { SessionAccessApiError, resolveSessionAccessCreationDecision, resolveSessionAccessPrincipals } from '@/sync/api/session/sessionAccessApi';
 import { useSessionAccessDirectory, type SessionAccessDirectoryTeamContext } from './useSessionAccessDirectory';
+import { createSessionAccessQuery } from './sessionAccessQuery';
 import type {
     SessionAccessEditorActions,
+    SessionAccessCandidateRowModel,
     SessionAccessEditorController,
     SessionAccessGrantRowModel,
     SessionAccessLevel,
     SessionAccessPrincipalPresentation,
+    SessionAccessUiError,
+    SessionAccessUiReason,
 } from './sessionAccessEditorTypes';
 
 const ACCESS_LEVEL_OPTIONS: readonly SessionAccessLevel[] = ['view', 'edit', 'admin'];
+
+type TeamCreationObservation = SessionAccessCreationDecisionV1 | SessionAccessCreationRefusalV1 | SessionAccessUiError | null;
+
+function presentCreationReadFailure(error: unknown): SessionAccessUiError {
+    const issue = presentSessionAccessFailure(error);
+    return {
+        ...issue,
+        message: issue.code === 'session_access_request_failed' || issue.code === 'session_access_failed'
+            ? t('session.access.contextPolicyUnavailable') : issue.message,
+        retryable: issue.retryable && (!(error instanceof SessionAccessApiError) || error.status === undefined || error.status >= 500),
+    };
+}
+
+function unavailableTeam(): SessionAccessUiError {
+    return { code: 'session_access_subject_not_found', message: t('teams.errors.notFound'), retryable: false };
+}
+
+type TeamSignInIntent = Readonly<{
+    kind: 'newSessionTeamSignIn';
+    draftId: string;
+    draftScope: ServerAccountScope;
+    scope: ServerAccountScope;
+    teamId: string;
+}>;
 
 function principalKindLabel(subject: PrincipalRefV1): string {
     return subject.kind === 'account' ? t('session.access.account')
@@ -57,6 +97,8 @@ function projectCreationDecisionPolicy(decision: SessionAccessCreationDecisionV1
  */
 export function useNewSessionAccessDraftController(input: Readonly<{
     scope: ServerAccountScope;
+    draftId: string;
+    draftScope: ServerAccountScope | null;
     access: SessionInitialAccessDraftV1 | null;
     primaryTeamId: string | null;
     availability: SessionCollaborationAvailability;
@@ -70,32 +112,84 @@ export function useNewSessionAccessDraftController(input: Readonly<{
     demanded: boolean;
     onChange: (next: SessionInitialAccessDraftV1 | null) => void;
     onPrimaryTeamIdChange: (next: string | null) => void;
-}>): SessionAccessEditorController {
-    const { access, availability, demanded, onChange, onPrimaryTeamIdChange, primaryTeamId, scope } = input;
+}>): SessionAccessEditorController & Readonly<{ placementPending: boolean }> {
+    const { access, availability, demanded, draftId, draftScope, onChange, onPrimaryTeamIdChange, primaryTeamId, scope } = input;
+    const { teamSignInIntentId } = useNewSessionHostParams<{ teamSignInIntentId?: string }>();
+    const { router: hostRouter } = useNewSessionHostNavigation();
+    const draftServerId = draftScope?.serverId;
+    const draftAccountId = draftScope?.accountId;
+    const teamSignInOrigin = React.useMemo(() => {
+        if (!draftServerId || !draftAccountId) {
+            return { pathname: '/new', search: new URLSearchParams({ draftId }).toString() };
+        }
+        const { pathname, params } = buildNewSessionDraftContinueRoute(draftId, { serverId: draftServerId, accountId: draftAccountId });
+        return { pathname, search: new URLSearchParams({ ...params, spawnServerId: scope.serverId }).toString() };
+    }, [draftId, draftServerId, draftAccountId, scope.serverId]);
     const viewerProfile = useShareViewerProfile(scope);
-    const [query, setQuery] = React.useState('');
+    const [query] = React.useState(createSessionAccessQuery);
+    const setQuery = query.write;
     const [revision, setRevision] = React.useState(0);
-    const [pendingContextTeamId, setPendingContextTeamId] = React.useState<string | null | undefined>(undefined);
     const [explainedReason, setExplainedReason] = React.useState<Readonly<{ code: string; message: string }> | null>(null);
-    const [creationDecision, setCreationDecision] = React.useState<SessionAccessCreationDecisionV1 | null | undefined>(undefined);
-    const [pendingContextDecision, setPendingContextDecision] = React.useState<Readonly<{ teamId: string; retry: number }> | null>(null);
-    const [pendingContextTarget, setPendingContextTarget] = React.useState<SessionAccessDirectoryTeamContext | null>(null);
-    const [contextDecisionError, setContextDecisionError] = React.useState(false);
-    // Display names come from the candidate row the person actually chose. A
-    // restored draft has only Home-local identifiers, so its rows stay labelled
-    // by kind rather than inventing a name for an identifier.
-    const scopeKey = JSON.stringify([scope.serverId, scope.accountId]);
-    const [resolvedNames, setResolvedNames] = React.useState<Readonly<{
+    const [creationOutcome, setCreationDecision] = React.useState<TeamCreationObservation | undefined>(undefined);
+    // The Home's typed sign-in refusal belongs to its Team choice.
+    const creationReadError = creationOutcome === null ? unavailableTeam()
+        : creationOutcome && 'message' in creationOutcome ? creationOutcome : null;
+    const creationRefusal = creationOutcome && 'code' in creationOutcome && !('message' in creationOutcome) ? creationOutcome : null;
+    const creationDecision = creationOutcome && !('code' in creationOutcome) ? creationOutcome : null;
+    const [contextRefusal, setContextRefusal] = React.useState<SessionAccessCreationRefusalV1 | null>(null);
+    const teamRefusal = contextRefusal ?? creationRefusal;
+    // Read at press time: navigation is not an input of the projected reason.
+    const router = useRouter();
+    const routerRef = React.useRef(router);
+    routerRef.current = router;
+    const [pendingSelection, setPendingContextDecision] = React.useState<Readonly<{ scopeKey: string; teamId: string; retry: number }> | null>(null);
+    const [pendingConfirmation, setPendingConfirmation] = React.useState<Readonly<{
         scopeKey: string;
-        values: Readonly<Record<string, SessionAccessPrincipalPresentation>>;
+        decision: SessionAccessCreationDecisionV1 | null;
+    }> | null>(null);
+    const [contextDecisionError, setContextDecisionError] = React.useState<SessionAccessUiError | null>(null);
+    // Candidate names serve accounts and Groups; Team names remain live in the
+    // existing qualified Team owner, including after restoring a draft.
+    const scopeKey = JSON.stringify([scope.serverId, scope.accountId]);
+    const pendingContextDecision = pendingSelection?.scopeKey === scopeKey ? pendingSelection : null;
+    const confirmation = pendingConfirmation?.scopeKey === scopeKey ? pendingConfirmation : null;
+    const pendingContextTarget = React.useMemo(() => confirmation?.decision
+        ? projectCreationDecisionPolicy(confirmation.decision) : null, [confirmation]);
+    const [resolvedPrincipals, setResolvedPrincipals] = React.useState<Readonly<{
+        scopeKey: string;
+        values: Readonly<Record<string, SessionAccessPrincipalSummaryV1>>;
     }>>({ scopeKey, values: {} });
-    const names = resolvedNames.scopeKey === scopeKey ? resolvedNames.values : {};
+    const resolved = resolvedPrincipals.scopeKey === scopeKey ? resolvedPrincipals.values : {};
     React.useEffect(() => {
         setPendingContextDecision(null);
-        setPendingContextTarget(null);
-        setContextDecisionError(false);
+        setPendingConfirmation(null);
+        setContextDecisionError(null);
     }, [scopeKey]);
     const grants = React.useMemo(() => access?.grants ?? [], [access]);
+    const subjectsKey = React.useMemo(() => JSON.stringify(
+        [...new Map(grants.map(({ subject }) => [sessionAccessSubjectKey(subject), subject] as const))]
+            .sort(([left], [right]) => left.localeCompare(right)).map(([, subject]) => subject),
+    ), [grants]);
+    const subjects = React.useMemo(
+        () => JSON.parse(subjectsKey) as SessionInitialAccessDraftV1['grants'][number]['subject'][],
+        [subjectsKey],
+    );
+    const teamNames = useSessionAccessTeamNames(scope, subjects);
+    const groupLabelInputs = React.useMemo(() => Object.values(resolved).flatMap((principal) =>
+        principal.kind === 'group' ? [{ id: principal.groupId, name: principal.name }] : []), [resolved]);
+    const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({ scope, groups: groupLabelInputs });
+    const names = React.useMemo<Readonly<Record<string, SessionAccessPrincipalPresentation>>>(() => {
+        const next: Record<string, SessionAccessPrincipalPresentation> = {};
+        for (const principal of Object.values(resolved)) {
+            const projected = projectSessionAccessPrincipal(
+                principal,
+                { accountId: scope.accountId, profile: viewerProfile },
+                principal.kind === 'group' ? openedGroupDisplayNames.get(principal.groupId) : undefined,
+            );
+            next[projected.key] = projected;
+        }
+        return next;
+    }, [openedGroupDisplayNames, resolved, scope.accountId, viewerProfile]);
     const grantsRef = React.useRef(grants);
     grantsRef.current = grants;
 
@@ -109,20 +203,21 @@ export function useNewSessionAccessDraftController(input: Readonly<{
 
     const contextTeams = React.useMemo<readonly SessionAccessDirectoryTeamContext[]>(() => grants
         .filter((grant) => grant.subject.kind === 'team')
-        .map((grant) => ({ teamId: grant.subject.kind === 'team' ? grant.subject.teamId : '', name: names[sessionAccessSubjectKey(grant.subject)]?.displayName ?? t('session.access.team') })), [grants, names]);
+        .map((grant) => ({ teamId: grant.subject.kind === 'team' ? grant.subject.teamId : '', name: teamNames.get(grant.subject.kind === 'team' ? grant.subject.teamId : '') ?? names[sessionAccessSubjectKey(grant.subject)]?.displayName ?? t('session.access.team') })), [grants, names, teamNames]);
 
     // Candidate discovery is editor detail and waits for an open presentation.
     // The primary Team's creation decision comes from the server-owned create
     // contract; it must not cause the detailed directory to mount in the chip.
     const directory = useSessionAccessDirectory({
         scope, availability, contextTeams, operations: {}, revision,
+        teamSignInOrigin,
         enabled: editable && demanded,
     });
     const creationDecisionRevision = React.useRef(0);
     const creationDecisionCache = React.useRef<Readonly<{
         key: string;
-        value?: SessionAccessCreationDecisionV1 | null;
-        pending?: Promise<SessionAccessCreationDecisionV1 | null>;
+        value?: TeamCreationObservation;
+        pending?: Promise<TeamCreationObservation>;
     }> | null>(null);
     const [creationDecisionRetryRevision, setCreationDecisionRetryRevision] = React.useState(0);
     React.useEffect(() => {
@@ -150,16 +245,11 @@ export function useNewSessionAccessDraftController(input: Readonly<{
                 // only cancels the shared request when its scope/retry key is
                 // no longer the active cache entry.
                 isCurrent: () => creationDecisionCache.current?.key === requestKey,
-            }).then((decision) => {
+            }).catch(presentCreationReadFailure).then((decision) => {
                 if (creationDecisionCache.current?.key === requestKey) {
                     creationDecisionCache.current = { key: requestKey, value: decision };
                 }
                 return decision;
-            }).catch(() => {
-                if (creationDecisionCache.current?.key === requestKey) {
-                    creationDecisionCache.current = { key: requestKey, value: null };
-                }
-                return null;
             });
         if (creationDecisionCache.current?.key !== requestKey || creationDecisionCache.current.pending !== pending) {
             creationDecisionCache.current = { key: requestKey, pending };
@@ -169,48 +259,79 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         });
         return () => { active = false; };
     }, [availability, editable, primaryTeamId, creationDecisionRetryRevision, scope.accountId, scope.serverId]);
-    const selectedSubjectsKey = React.useMemo(() => JSON.stringify(grants.map((grant) => grant.subject)), [grants]);
     const resolveRevision = React.useRef(0);
     React.useEffect(() => {
-        setResolvedNames((current) => current.scopeKey === scopeKey ? current : { scopeKey, values: {} });
-        if (!editable || !demanded || grants.length === 0) return;
+        setResolvedPrincipals((current) => current.scopeKey === scopeKey ? current : { scopeKey, values: {} });
+        if (!editable || !demanded || subjects.length === 0) return;
         const requestRevision = ++resolveRevision.current;
         let active = true;
         void resolveSessionAccessPrincipals({
-            scope, availability, subjects: grants.map((grant) => grant.subject),
+            scope, availability, subjects,
             isCurrent: () => active && resolveRevision.current === requestRevision,
         }).then((principals) => {
             if (!active || resolveRevision.current !== requestRevision) return;
-            setResolvedNames((current) => {
+            setResolvedPrincipals((current) => {
                 const base = current.scopeKey === scopeKey ? current.values : {};
                 const next = { ...base };
                 for (const principal of principals) {
-                    const projected = projectSessionAccessPrincipal(principal, { accountId: scope.accountId, profile: viewerProfile });
-                    next[projected.key] = projected;
+                    next[sessionAccessSubjectKey(principal)] = principal;
                 }
                 return { scopeKey, values: next };
             });
         }).catch(() => {});
         return () => { active = false; };
-    }, [availability, demanded, editable, grants, scope.accountId, scope.serverId, scopeKey, selectedSubjectsKey, viewerProfile]);
-    const directoryTeamsRef = React.useRef(directory.teamContexts);
-    directoryTeamsRef.current = directory.teamContexts;
-    const primaryTeamDecisionPolicy = creationDecision === undefined || creationDecision === null
-        ? null
-        : projectCreationDecisionPolicy(creationDecision);
+    }, [availability, demanded, editable, scope.accountId, scope.serverId, scopeKey, subjects]);
+    const primaryTeamDecisionPolicy = React.useMemo(
+        () => creationDecision ? projectCreationDecisionPolicy(creationDecision) : null,
+        [creationDecision],
+    );
     // Directory rows are presentation and discovery only. Creation policy is
     // authoritative only when the selected-Home server has returned its typed
     // decision; a missing decision must never be inferred from a cached row.
     const primaryTeamPolicy = primaryTeamDecisionPolicy;
-    const primaryTeamPolicyUnavailable = primaryTeamId !== null && creationDecision !== undefined && creationDecision === null && primaryTeamPolicy === null;
-    const primaryTeamDecisionPending = primaryTeamId !== null && creationDecision === undefined;
+    const primaryTeamPolicyUnavailable = primaryTeamId !== null && creationReadError !== null;
+    // Private still means no recipients. A restored draft can leave a Team
+    // without a decision once its audience is empty.
+    const privateWithoutTeam = primaryTeamId !== null && creationOutcome === null && grants.length === 0;
+    const teamRefusalReason = React.useMemo(() => {
+        if (!teamRefusal) return null;
+        if (teamRefusal.code === 'session_access_authentication_unavailable') return presentSessionAccessReason(teamRefusal.code);
+        return presentTeamSignInRequired({
+            code: teamRefusal.code, teamId: teamRefusal.teamId, serverId: scope.serverId,
+            accepted: teamRefusal.accepted,
+            origin: () => {
+                if (!contextRefusal || !draftServerId || !draftAccountId) return teamSignInOrigin;
+                // A return URL can reopen a draft. Only a choice made in that draft may change its Team.
+                const intentId = storeTempData({
+                    kind: 'newSessionTeamSignIn', draftId,
+                    draftScope: { serverId: draftServerId, accountId: draftAccountId },
+                    scope: { serverId: scope.serverId, accountId: scope.accountId },
+                    teamId: contextRefusal.teamId,
+                } satisfies TeamSignInIntent);
+                const query = new URLSearchParams(teamSignInOrigin.search);
+                query.set('teamSignInIntentId', intentId);
+                return { pathname: teamSignInOrigin.pathname, search: query.toString() };
+            },
+            navigate: (href) => routerRef.current.push(href as Href),
+        });
+    }, [contextRefusal, draftId, draftServerId, draftAccountId, scope.serverId, scope.accountId, teamRefusal, teamSignInOrigin]);
+    // Signing in again on this Home is the natural boundary: the decision is read again then, not polled.
+    React.useEffect(() => subscribeHomeCredentialChange((event) => {
+        if (event.serverId !== scope.serverId) return;
+        setContextRefusal(null);
+        setCreationDecisionRetryRevision((value) => value + 1);
+    }), [scope.serverId]);
+    const primaryTeamDecisionPending = primaryTeamId !== null && creationOutcome === undefined;
 
     const rows = React.useMemo<readonly SessionAccessGrantRowModel[]>(() => grants.map((grant) => {
         const key = sessionAccessSubjectKey(grant.subject);
         const requiredByTeamPolicy = grant.subject.kind === 'team'
             && grant.subject.teamId === primaryTeamId
             && primaryTeamPolicy?.sessionCreationPolicy === 'team_required';
-        const principal = names[key] ?? fallbackPrincipal(grant.subject);
+        const teamName = grant.subject.kind === 'team' ? teamNames.get(grant.subject.teamId) : null;
+        const principal = grant.subject.kind === 'team' && teamName
+            ? projectSessionAccessPrincipal({ kind: 'team', teamId: grant.subject.teamId, name: teamName })
+            : names[key] ?? fallbackPrincipal(grant.subject);
         return {
             grant: grant.subject,
             principal,
@@ -232,7 +353,7 @@ export function useNewSessionAccessDraftController(input: Readonly<{
             requiredByTeamPolicy,
             operation: { kind: 'idle' },
         };
-    }), [editable, grants, names, primaryTeamId, primaryTeamPolicy?.sessionCreationPolicy]);
+    }), [editable, grants, names, teamNames, primaryTeamId, primaryTeamPolicy?.sessionCreationPolicy]);
 
     const replace = React.useCallback((subject: PrincipalRefV1, next: SessionInitialAccessDraftV1['grants'][number] | null) => {
         if (!editable) return;
@@ -277,17 +398,15 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         replace(subject, sessionAccessGrantMutation(subject, { accessLevel: 'edit', canApprovePermissions: false }));
     }, [contextCreationPolicy, editable, primaryTeamDecisionPending, primaryTeamId, replace]);
 
-    const submitContext = React.useCallback((teamId: string | null, targetOverride?: SessionAccessDirectoryTeamContext | null) => {
-        const target = teamId === null ? null
-            : targetOverride ?? (teamId === primaryTeamId && primaryTeamPolicy
-                ? primaryTeamPolicy
-                : directoryTeamsRef.current.find((team) => team.teamId === teamId) ?? null);
-        if (teamId !== null && (!target?.sessionCreationPolicy || !target.externalSharingPolicy)) return;
-        onPrimaryTeamIdChange(teamId);
-        setPendingContextTeamId(undefined);
-        setPendingContextTarget(null);
-        setContextDecisionError(false);
-    }, [onPrimaryTeamIdChange, primaryTeamId, primaryTeamPolicy]);
+    const submitContext = React.useCallback((decision: SessionAccessCreationDecisionV1 | null) => {
+        if (decision) {
+            const key = JSON.stringify([scope.serverId, scope.accountId, decision.teamId, creationDecisionRetryRevision]);
+            creationDecisionCache.current = { key, value: decision };
+        }
+        onPrimaryTeamIdChange(decision?.teamId ?? null);
+        setPendingConfirmation(null);
+        setContextDecisionError(null);
+    }, [creationDecisionRetryRevision, onPrimaryTeamIdChange, scope.accountId, scope.serverId]);
 
     React.useEffect(() => {
         const request = pendingContextDecision;
@@ -298,64 +417,93 @@ export function useNewSessionAccessDraftController(input: Readonly<{
             isCurrent: () => active,
         }).then((decision) => {
             if (!active) return;
+            if (decision !== null && 'code' in decision) {
+                setPendingContextDecision(null);
+                setContextDecisionError(null);
+                setContextRefusal(decision);
+                return;
+            }
             if (decision === null) {
-                setContextDecisionError(true);
-                setExplainedReason({ code: 'session_access_context_policy_unavailable', message: t('errors.operationFailed') });
+                setPendingContextDecision(null);
+                setContextDecisionError(unavailableTeam());
                 return;
             }
             const target = projectCreationDecisionPolicy(decision);
             setPendingContextDecision(null);
-            setContextDecisionError(false);
+            setContextDecisionError(null);
             const consequences = projectSessionAccessContextChange({
                 target,
                 current: primaryTeamPolicy,
                 grants: grantsRef.current,
             });
             if (consequences.length > 0) {
-                setPendingContextTarget(target);
-                setPendingContextTeamId(request.teamId);
+                setPendingConfirmation({ scopeKey, decision });
                 return;
             }
-            submitContext(request.teamId, target);
-        }).catch(() => {
+            submitContext(decision);
+        }).catch((error) => {
             if (!active) return;
-            setContextDecisionError(true);
-            setExplainedReason({ code: 'session_access_context_policy_unavailable', message: t('errors.operationFailed') });
+            const issue = presentCreationReadFailure(error);
+            if (!issue.retryable) setPendingContextDecision(null);
+            setContextDecisionError(issue);
         });
         return () => { active = false; };
-    }, [availability, pendingContextDecision, primaryTeamPolicy, scope.accountId, scope.serverId, submitContext]);
+    }, [availability, pendingContextDecision, primaryTeamPolicy, scope.accountId, scope.serverId, scopeKey, submitContext]);
 
     const setContext = React.useCallback((teamId: string | null) => {
-        if (!editable || primaryTeamId === teamId || (primaryTeamId !== null && (primaryTeamDecisionPending || primaryTeamPolicyUnavailable))) return;
-        if (creationDecision?.requiredByPolicy === true) return;
+        if (!editable || primaryTeamId === teamId || creationDecision?.requiredByPolicy === true) return;
+        if (teamId === null && (creationRefusal !== null || privateWithoutTeam)) {
+            setContextRefusal(null);
+            submitContext(null);
+            return;
+        }
+        if (primaryTeamDecisionPending || primaryTeamPolicyUnavailable) return;
+        setContextRefusal(null);
         if (teamId !== null && teamId !== primaryTeamId) {
-            setContextDecisionError(false);
+            setContextDecisionError(null);
             setExplainedReason(null);
-            setPendingContextDecision((current) => ({ teamId, retry: (current?.teamId === teamId ? current.retry : 0) + 1 }));
+            setPendingContextDecision((current) => ({ scopeKey, teamId, retry: (current?.scopeKey === scopeKey && current.teamId === teamId ? current.retry : 0) + 1 }));
             return;
         }
-        const target = teamId === null ? null : primaryTeamPolicy;
-        if (teamId !== null && (!target?.sessionCreationPolicy || !target.externalSharingPolicy)) return;
-        const current = primaryTeamId === null ? null : primaryTeamPolicy;
+        const current = primaryTeamPolicy;
         if (primaryTeamId !== null && !current) return;
-        const consequences = projectSessionAccessContextChange({ target, current, grants: grantsRef.current });
+        const consequences = projectSessionAccessContextChange({ target: null, current, grants: grantsRef.current });
         if (consequences.length > 0) {
-            setPendingContextTarget(target);
-            setPendingContextTeamId(teamId);
+            setPendingConfirmation({ scopeKey, decision: null });
             return;
         }
-        submitContext(teamId, target);
-    }, [creationDecision?.requiredByPolicy, editable, primaryTeamDecisionPending, primaryTeamId, primaryTeamPolicy, primaryTeamPolicyUnavailable, submitContext]);
+        submitContext(null);
+    }, [creationDecision?.requiredByPolicy, creationRefusal, editable, primaryTeamDecisionPending, primaryTeamId, primaryTeamPolicy, primaryTeamPolicyUnavailable, privateWithoutTeam, scopeKey, submitContext]);
 
+    React.useEffect(() => {
+        if (typeof teamSignInIntentId !== 'string' || !editable || !scope.accountId || !draftScope
+            || primaryTeamDecisionPending) return;
+        const intent = getTempData<TeamSignInIntent>(teamSignInIntentId);
+        hostRouter.setParams({ teamSignInIntentId: undefined });
+        if (intent?.kind !== 'newSessionTeamSignIn' || intent.draftId !== draftId
+            || !areServerAccountScopesEqual(intent.draftScope, draftScope)
+            || !areServerAccountScopesEqual(intent.scope, scope)) return;
+        setContext(intent.teamId);
+    }, [draftId, draftScope, editable, hostRouter, primaryTeamDecisionPending, scope, setContext, teamSignInIntentId]);
+
+    const retryContent = React.useCallback(() => {
+        if (pendingContextDecision !== null) {
+            setContextDecisionError(null);
+            setPendingContextDecision((current) => current === null ? current : { ...current, retry: current.retry + 1 });
+        } else {
+            setCreationDecisionRetryRevision((value) => value + 1);
+        }
+        setRevision((value) => value + 1);
+    }, [pendingContextDecision]);
+    const creationIssue = contextDecisionError ?? (primaryTeamPolicyUnavailable ? creationReadError : null);
+    const contextUnavailableReason: SessionAccessUiReason | undefined = creationIssue ? {
+        code: creationIssue.code,
+        message: creationIssue.message,
+        ...(creationIssue.retryable ? { action: { label: t('common.retry'), onPress: retryContent } } : {}),
+    } : undefined;
     const actions = React.useMemo<SessionAccessEditorActions>(() => ({
         setQuery,
-        retryContent: () => {
-            setCreationDecisionRetryRevision((value) => value + 1);
-            if (pendingContextDecision !== null) {
-                setPendingContextDecision((current) => current === null ? current : { ...current, retry: current.retry + 1 });
-            }
-            setRevision((value) => value + 1);
-        },
+        retryContent,
         retryDirectory: (kind) => { directory.retry(kind); setRevision((value) => value + 1); },
         loadMore: (kind) => directory.loadMore(kind),
         retryMutation: () => {},
@@ -381,10 +529,12 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         requestRemove: (subject) => replace(subject, null),
         confirmRemove: (subject) => replace(subject, null),
         cancelRemove: () => {},
-        explain: setExplainedReason,
+        explain: (reason) => {
+            if (reason !== teamRefusalReason && reason.code !== creationIssue?.code) setExplainedReason(reason);
+        },
         setContext,
-        confirmContext: () => { if (pendingContextTeamId !== undefined) submitContext(pendingContextTeamId, pendingContextTarget); },
-        cancelContext: () => { setPendingContextTeamId(undefined); setPendingContextTarget(null); },
+        confirmContext: () => { if (confirmation) submitContext(confirmation.decision); },
+        cancelContext: () => setPendingConfirmation(null),
         clearAccess: () => {
             onChange(null);
             onPrimaryTeamIdChange(null);
@@ -394,33 +544,63 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         prepareAccess: () => {},
         toggleAllRecipients: () => {},
         loadMoreRecipients: () => {},
-    }), [directory, pendingContextDecision, pendingContextTarget, pendingContextTeamId, replace, setContext, submitContext]);
+    }), [confirmation, creationIssue?.code, directory, replace, retryContent, setContext, submitContext, teamRefusalReason]);
 
+    // The context choice already carries the refusal. The Teams directory leaves that Team out.
+    const refusedContextTeamKey = teamRefusal
+        ? sessionAccessSubjectKey({ kind: 'team', teamId: teamRefusal.teamId }) : null;
     // Candidate presentation is captured as it is chosen so the selected row
     // keeps its real name without a second identity lookup.
-    const sections = React.useMemo(() => directory.sections.map((section) => ({
-        ...section,
-        ...(section.resolveCandidates ? {
-            resolveCandidates: async (search: string, signal: AbortSignal) => {
-                const candidates = await section.resolveCandidates!(search, signal);
-                setResolvedNames((current) => {
-                    // Copy-on-first-change: unchanged names keep their identity so the
-                    // rows around them are not rebuilt by a search that found nothing new.
-                    const base = current.scopeKey === scopeKey ? current.values : {};
-                    let next: Record<string, SessionAccessPrincipalPresentation> | null = null;
-                    for (const candidate of candidates) {
-                        if ((next ?? base)[candidate.principal.key] === candidate.principal) continue;
-                        next ??= { ...base };
-                        next[candidate.principal.key] = candidate.principal;
-                    }
-                    return next === null ? current : { scopeKey, values: next };
-                });
-                return candidates;
-            },
-        } : {}),
-    })), [directory.sections]);
+    const sections = React.useMemo(() => directory.sections.map((section) => {
+        const offered = section.kind === 'team' && refusedContextTeamKey !== null
+            ? (rows: readonly SessionAccessCandidateRowModel[]) => rows.filter((row) => row.principal.key !== refusedContextTeamKey)
+            : null;
+        return {
+            ...section,
+            // The list keeps resolved rows by this key, so the row it now leaves out is part of it.
+            ...(offered ? { candidates: offered(section.candidates), resolverKey: `${section.resolverKey ?? section.kind}:without:${refusedContextTeamKey}` } : {}),
+            ...(section.resolveCandidates ? {
+                resolveCandidates: async (search: string, signal: AbortSignal) => {
+                    const resolvedCandidates = await section.resolveCandidates!(search, signal);
+                    const candidates = offered ? offered(resolvedCandidates) : resolvedCandidates;
+                    setResolvedPrincipals((current) => {
+                        // Copy-on-first-change: unchanged names keep their identity so the
+                        // rows around them are not rebuilt by a search that found nothing new.
+                        const base = current.scopeKey === scopeKey ? current.values : {};
+                        let next: Record<string, SessionAccessPrincipalSummaryV1> | null = null;
+                        for (const candidate of candidates) {
+                            const summary = candidate.principalSummary;
+                            if (!summary || (next ?? base)[candidate.principal.key] === summary) continue;
+                            const updated: Record<string, SessionAccessPrincipalSummaryV1> = next ?? { ...base };
+                            updated[candidate.principal.key] = summary;
+                            next = updated;
+                        }
+                        return next === null ? current : { scopeKey, values: next };
+                    });
+                    return candidates;
+                },
+            } : {}),
+        };
+    }), [directory.sections, refusedContextTeamKey, scopeKey]);
+
+    const defaultGrant = creationDecision?.defaultGrant;
+    const differsFromDefault = primaryTeamId === null
+        ? grants.length > 0
+        : grants.some((grant) => grant.subject.kind !== 'team' || grant.subject.teamId !== primaryTeamId) ? true
+        : creationDecision?.teamId !== primaryTeamId ? false
+        : defaultGrant === null ? grants.length > 0
+        : grants.length !== 1 || !grants.some((grant) => grant.subject.kind === 'team'
+            && grant.subject.teamId === primaryTeamId
+            && grant.accessLevel === defaultGrant?.accessLevel
+            && grant.canApprovePermissions === defaultGrant?.canApprovePermissions);
+
+    const noTeamContextLabel = t(grants.length === 0 ? 'session.access.private' : 'session.access.noPrimaryTeam');
 
     return {
+        query,
+        placementPending: differsFromDefault || primaryTeamPolicyUnavailable || contextDecisionError !== null
+            || pendingContextDecision !== null || confirmation !== null || explainedReason !== null
+            || input.homeReconciled === true || (!editable && grants.length > 0),
         actions,
         model: {
             revision,
@@ -429,42 +609,39 @@ export function useNewSessionAccessDraftController(input: Readonly<{
             content: { phase: 'ready', hasLastAcknowledgedSnapshot: true },
             owner: null,
             grants: rows,
-            directory: { query, sections },
+            directory: { sections },
             summary: projectSessionAccessChipSummary({ grants: rows, audienceComplete: true }),
             context: {
                 primaryTeamId,
-                ...(pendingContextDecision || contextDecisionError ? {
-                    operation: contextDecisionError ? 'error' as const : 'saving' as const,
-                    ...(contextDecisionError ? { error: {
-                        code: 'session_access_context_policy_unavailable', message: t('errors.operationFailed'), retryable: true,
-                    } } : {}),
-                } : {}),
+                ...(contextUnavailableReason ? { operation: 'error' as const, unavailableReason: contextUnavailableReason }
+                    : pendingContextDecision ? { operation: 'saving' as const } : {}),
                 options: [
-                    { teamId: null, label: t('session.access.private'),
+                    { teamId: null, label: noTeamContextLabel,
                         ...(primaryTeamPolicy?.sessionCreationPolicy === 'team_required' ? { blockedReason: {
                             code: 'session_access_team_policy_required', message: t('session.access.required'),
-                        } } : primaryTeamPolicyUnavailable ? { blockedReason: {
-                            code: 'session_access_context_policy_unavailable', message: t('errors.operationFailed'),
-                        } } : {}) },
+                        } } : primaryTeamPolicyUnavailable && !privateWithoutTeam && contextUnavailableReason ? {
+                            blockedReason: contextUnavailableReason,
+                        } : {}) },
                     ...[
                         ...(primaryTeamPolicy && !directory.teamContexts.some((team) => team.teamId === primaryTeamPolicy.teamId) ? [primaryTeamPolicy] : []),
+                        ...(teamRefusal && !directory.teamContexts.some((team) => team.teamId === teamRefusal.teamId)
+                            ? [{ teamId: teamRefusal.teamId, name: teamRefusal.teamName }] : []),
                         ...directory.teamContexts,
                     ].map((team) => ({ teamId: team.teamId, label: team.name,
-                        ...(primaryTeamDecisionPending || pendingContextDecision?.teamId === team.teamId ? { blockedReason: {
-                            code: 'session_access_context_policy_unavailable', message: t('errors.operationFailed'),
+                        ...(teamRefusalReason && team.teamId === teamRefusal?.teamId ? { blockedReason: teamRefusalReason }
+                        : primaryTeamDecisionPending || pendingContextDecision?.teamId === team.teamId ? { blockedReason: {
+                            code: 'session_access_context_policy_unavailable', message: t('session.access.contextPolicyUnavailable'),
                         } } : creationDecision?.requiredByPolicy === true && team.teamId !== primaryTeamId
                             ? { blockedReason: { code: 'session_access_team_policy_required', message: t('session.access.required') } }
-                            : team.teamId === primaryTeamId && primaryTeamPolicyUnavailable ? { blockedReason: {
-                            code: 'session_access_context_policy_unavailable', message: t('errors.operationFailed'),
-                        } } : {}),
+                            : team.teamId === primaryTeamId && primaryTeamPolicyUnavailable && contextUnavailableReason
+                                ? { blockedReason: contextUnavailableReason } : {}),
                     })),
                 ],
-                ...(pendingContextTeamId !== undefined ? { confirmation: {
-                    teamId: pendingContextTeamId,
-                        label: pendingContextTeamId === null ? t('session.access.private')
-                        : pendingContextTarget?.name ?? t('session.access.team'),
+                ...(confirmation ? { confirmation: {
+                    teamId: confirmation.decision?.teamId ?? null,
+                    label: pendingContextTarget?.name ?? noTeamContextLabel,
                     consequences: projectSessionAccessContextChange({
-                        target: pendingContextTeamId === null ? null : pendingContextTarget,
+                        target: pendingContextTarget,
                         current: primaryTeamPolicy,
                         grants,
                     }),

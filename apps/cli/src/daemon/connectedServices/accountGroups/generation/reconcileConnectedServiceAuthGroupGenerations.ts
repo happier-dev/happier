@@ -12,6 +12,7 @@ import type { ConnectedServiceProjectedCredentialPresence } from './connectedSer
 
 export type ConnectedServiceGenerationRuntimeTarget = Readonly<{
   sessionId: string | null;
+  isCurrent?: () => boolean;
   agentId?: string | null;
   connectedServiceMaterializationIdentityV1?: Readonly<{ id: string }> | null;
   connectedServicesBindingsRaw: unknown;
@@ -53,6 +54,8 @@ function groupScopeKey(input: Readonly<{ serviceId: ConnectedAccountServiceKey; 
 }
 
 export async function reconcileConnectedServiceDirectCredentialRevisions(params: Readonly<{
+  /** When supplied, omission is authoritative only for services covered by this projection. */
+  projectsService?: (serviceId: ConnectedAccountServiceKey) => boolean;
   credentialRevisions: ReadonlyArray<Readonly<{
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
@@ -85,6 +88,7 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
   for (const target of params.listRuntimeTargets()) {
     for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
       if (selection.kind !== 'profile') continue;
+      if (params.projectsService?.(selection.serviceId) === false) continue;
       const credentialPresence = params.resolveCredentialPresence?.(selection.serviceId, selection.profileId)
         ?? (
           revisions.has(`${selection.serviceId}\0${selection.profileId}`)
@@ -112,8 +116,47 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
   return { acknowledgeable: true, pendingSessionCount: 0, appliedBindingCount: liveBindings.size };
 }
 
+function readRuntimeTargetGroupScopes(
+  target: ConnectedServiceGenerationRuntimeTarget,
+  projectsService: ((serviceId: ConnectedAccountServiceKey) => boolean) | undefined,
+) {
+  const scopes = new Map<string, Readonly<{
+    serviceId: ConnectedAccountServiceKey;
+    groupId: string;
+    fromProfileId: string | null;
+  }>>();
+  for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
+    if (selection.kind !== 'group') continue;
+    if (projectsService?.(selection.serviceId) === false) continue;
+    scopes.set(groupScopeKey(selection), {
+      serviceId: selection.serviceId,
+      groupId: selection.groupId,
+      fromProfileId: selection.fallbackProfileId ?? null,
+    });
+  }
+  for (const binding of target.activeBindings) {
+    const groupId = readNonEmptyString(binding.groupId);
+    if (!groupId) continue;
+    if (projectsService?.(binding.serviceId) === false) continue;
+    scopes.set(groupScopeKey({ serviceId: binding.serviceId, groupId }), {
+      serviceId: binding.serviceId,
+      groupId,
+      fromProfileId: binding.profileId,
+    });
+  }
+  return scopes;
+}
+
+export function hasConnectedServiceAuthGroupGenerationScope(
+  target: ConnectedServiceGenerationRuntimeTarget,
+  projectsService: (serviceId: ConnectedAccountServiceKey) => boolean,
+): boolean {
+  return readRuntimeTargetGroupScopes(target, projectsService).size > 0;
+}
+
 export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget(params: Readonly<{
   target: ConnectedServiceGenerationRuntimeTarget;
+  projectsService?: (serviceId: ConnectedAccountServiceKey) => boolean;
   providerAdoptedTargets?: readonly ConnectedServiceProviderAdoptedGenerationTarget[];
   consumer: ConnectedServiceAuthGroupGenerationConsumer;
   listCurrentGroups: (serviceId: ConnectedAccountServiceKey) => Promise<readonly ConnectedServiceProjectedAuthGroup[]>;
@@ -128,28 +171,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   if (!sessionId) {
     return { acknowledgeable: true, reconciledGroupCount: 0, sessionDispositionCount: 0 } as const;
   }
-  const scopes = new Map<string, Readonly<{
-    serviceId: ConnectedAccountServiceKey;
-    groupId: string;
-    fromProfileId: string | null;
-  }>>();
-  for (const selection of parseConnectedServiceBindingSelections(params.target.connectedServicesBindingsRaw)) {
-    if (selection.kind !== 'group') continue;
-    scopes.set(groupScopeKey(selection), {
-      serviceId: selection.serviceId,
-      groupId: selection.groupId,
-      fromProfileId: selection.fallbackProfileId ?? null,
-    });
-  }
-  for (const binding of params.target.activeBindings) {
-    const groupId = readNonEmptyString(binding.groupId);
-    if (!groupId) continue;
-    scopes.set(groupScopeKey({ serviceId: binding.serviceId, groupId }), {
-      serviceId: binding.serviceId,
-      groupId,
-      fromProfileId: binding.profileId,
-    });
-  }
+  const scopes = readRuntimeTargetGroupScopes(params.target, params.projectsService);
   const adoptedByScope = new Map((params.providerAdoptedTargets ?? []).map((target) => [
     groupScopeKey(target),
     target,
@@ -176,6 +198,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
   let reconciledGroupCount = 0;
   let sessionDispositionCount = 0;
   for (const [key, scope] of scopes) {
+    if (params.target.isCurrent?.() === false) continue;
     const group = groupsByScope.get(key);
     const activeProfileId = readNonEmptyString(group?.activeProfileId);
     if (!group || !activeProfileId) {
@@ -195,6 +218,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     const exactAdoptedTarget = credentialPresence.status === 'present'
       && credentialRevision !== null
       && adopted
+      && adopted.proof.status === 'verified'
       && adopted.profileId === activeProfileId
       && adopted.generation === group.generation
       && adopted.credentialRevision === credentialRevision
@@ -212,22 +236,21 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       continue;
     }
     if (
-      (
         credentialPresence.status === 'present'
         && credentialRevision !== null
         && (materialized
           && materialized.profileId === activeProfileId
           && materialized.generation === group.generation
           && materialized.credentialRevision === credentialRevision)
-      )
-      || (
-        credentialPresence.status === 'legacy_unfenced'
-        && materialized
-        && materialized.profileId === activeProfileId
-        && materialized.generation === group.generation
-        && materialized.credentialRevision == null
-      )
-    ) continue;
+    ) {
+      const settlement = await params.consumer.settleExactRecipientApplication({ sessionId,
+        providerAdoptedTarget: { serviceId: group.serviceId, groupId: group.groupId, profileId: activeProfileId,
+          generation: group.generation, credentialRevision,
+          proof: { status: 'verified', source: 'spawn_materialization', credentialRevision } },
+      });
+      if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+      continue;
+    }
     const decisionCommittedTarget = {
       serviceId: group.serviceId,
       groupId: group.groupId,
@@ -250,6 +273,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         activity: 'live',
         fromProfileId: scope.fromProfileId,
         applicationOwnerId: readNonEmptyString(params.target.agentId),
+        ...(params.target.isCurrent ? { isCurrent: params.target.isCurrent } : {}),
       }],
     });
     if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();

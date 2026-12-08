@@ -30,3 +30,13 @@ export {
 export {
   ExternalAgentObservationLeafFactV1Schema,
 } from '../sessions/external/externalAgentObservationV1.js';
+export {
+  PluginAgentSessionCompactionCapabilityV2Schema,
+  type PluginAgentSessionCompactionCapabilityV2,
+  type AgentSessionCompactionCapability,
+  type AgentSessionCompactionIdleCapability,
+} from './contributions/agentSessionCapabilities.js';
+export {
+  AgentSessionCompactionAvailabilityV1Schema,
+  type AgentSessionCompactionAvailabilityV1,
+} from '../sessions/control/sessionCompactionAvailabilityV1.js';

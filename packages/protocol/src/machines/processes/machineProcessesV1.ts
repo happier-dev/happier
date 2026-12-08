@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema } from '../../local/services/launcher/v1.js';
 
@@ -12,6 +12,9 @@ export const ProcessOwnerRefV1Schema = lazyZodSchema(() => z.discriminatedUnion(
   z.strictObject({ kind: z.literal('session'), sessionId: id() }),
   z.strictObject({ kind: z.literal('terminal'), terminalId: id(), sessionId: z.optional(id()) }),
   z.strictObject({ kind: z.literal('service'), serviceId: id(), pluginId: z.optional(id()), sessionId: z.optional(id()), workspaceId: z.optional(id()) }),
+  // Native lifecycle custody, not a spawned-process marker or requester identity.
+  z.strictObject({ kind: z.literal('container'), serverId: id(), machineId: id(), serviceId: id(),
+    containerId: z.string().check(z.regex(/^[a-f0-9]{64}$/u)), composeProject: id(), composeService: id(), environmentId: z.optional(id()) }),
   z.strictObject({ kind: z.literal('run'), runId: id(), sessionId: z.optional(id()) }),
   z.strictObject({ kind: z.literal('browser_sidecar') }),
   z.strictObject({ kind: z.literal('workspace_sync') }),
@@ -23,7 +26,7 @@ export type ProcessOwnershipLevelV1 = z.infer<typeof ProcessOwnershipLevelV1Sche
 export const ProcessEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['fence', 'parent_chain', 'marker', 'group_and_port']),
   state: z.enum(['met', 'not_met', 'not_available']),
-  reason: z.enum(['linux_scope', 'windows_job', 'macos_no_fence', 'no_systemd_user_manager', 'job_join_failed',
+  reason: z.enum(['linux_scope', 'linux_container', 'windows_job', 'macos_no_fence', 'no_systemd_user_manager', 'job_join_failed',
     'outside_fence', 'live_root_chain', 'chain_broken_at_exit', 'no_live_root', 'marker_matches', 'marker_cleared',
     'foreign_home_marker', 'marker_owner_unknown', 'marker_predates_owner', 'same_group_port_opened_while_running',
     'no_group_or_port_match', 'principal_unreadable', 'other_principal', 'required_fields_unreadable']),
@@ -127,6 +130,9 @@ export const MachineProcessesCheckInputV1Schema = lazyZodSchema(() => z.strictOb
 export type MachineProcessesCheckInputV1 = z.infer<typeof MachineProcessesCheckInputV1Schema>;
 export const MachineProcessesCheckResultV1Schema = lazyZodSchema(() => z.strictObject({ checks: z.array(z.strictObject({
   ref: id(), present: z.boolean(), identityEqual: z.boolean(), level: z.optional(ProcessOwnershipLevelV1Schema), owner: z.optional(z.nullable(ProcessOwnerRefV1Schema)), memoryBytes: z.optional(z.nullable(bytes())),
+  // Presentation from the same authorized observation as the identity check.
+  // Omitted on older answers, absence, identity mismatch or inaccessible work.
+  row: z.optional(z.union([ProcessRowV1Schema, NotHappierRowV1Schema])),
 })) }));
 export type MachineProcessesCheckResultV1 = z.infer<typeof MachineProcessesCheckResultV1Schema>;
 export const MachineProcessesStopInputV1Schema = lazyZodSchema(() => z.strictObject({ ...target(), targets: targets() }));

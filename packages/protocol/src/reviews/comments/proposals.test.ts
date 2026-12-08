@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ReviewCommentProposalV1Schema, ReviewCommentProposalsV1Schema } from './proposals.js';
 
 describe('ReviewCommentProposalV1Schema', () => {
-  it('accepts bounded comment material without persistence authority', () => {
+  it('accepts comment material without persistence authority', () => {
     expect(ReviewCommentProposalV1Schema.parse({
       findingId: 'finding-1',
       body: 'Validate the redirect before use.',
@@ -12,6 +12,17 @@ describe('ReviewCommentProposalV1Schema', () => {
       taxonomyIds: ['security.redirect'],
       tags: ['coderabbit'],
     })).toEqual(expect.objectContaining({ findingId: 'finding-1' }));
+  });
+
+  it('preserves valid comment material beyond the former proposal-only ceilings', () => {
+    const proposal = {
+      findingId: 'f'.repeat(513),
+      body: 'b'.repeat(65_537),
+      anchor: { kind: 'file' as const, filePath: `src/${'p'.repeat(4_097)}.ts` },
+      taxonomyIds: Array.from({ length: 33 }, (_, index) => `${index}:${'t'.repeat(513)}`),
+      tags: Array.from({ length: 33 }, (_, index) => `${index}:${'t'.repeat(257)}`),
+    };
+    expect(ReviewCommentProposalV1Schema.parse(proposal)).toEqual(proposal);
   });
 
   it.each(['projectId', 'snapshot', 'principal', 'clientMutationId'])(

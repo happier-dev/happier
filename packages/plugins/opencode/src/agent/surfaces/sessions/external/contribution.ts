@@ -11,6 +11,7 @@ import type {
   AgentExternalSessionsResolvedIdentity,
   AgentExternalSessionsResult,
   AgentExternalSessionsTranscriptPage,
+  AgentLocalHistoryContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
   createAgentExternalSessionsProducerOverflowFailure,
@@ -24,10 +25,13 @@ import {
 } from './candidates.js';
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
+  createOpenCodeExternalSessionClient,
+  OpenCodeExternalSessionHttpError,
   type OpenCodeExternalSessionSource,
   projectOpenCodeExternalSessionSource,
   validateOpenCodeExternalSessionsSource,
 } from './client.js';
+import { asRecord } from '../../../runtime/server/openCodeParsing.js';
 import {
   resolveOpenCodeExternalSessionIdentity,
   resolveOpenCodeLinkedExternalSessionIdentity,
@@ -351,8 +355,45 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
   env?: Readonly<Record<string, string | undefined>>;
 }> = {}): AgentExternalSessionsContribution {
   const readEnv = () => params.env ?? process.env;
+  const historyClient = async (
+    source: OpenCodeExternalSessionSource,
+    request: AgentExternalSessionsInvocation,
+  ) => await createOpenCodeExternalSessionClient({
+    source,
+    dialect: await resolveRequestDialect(source, request),
+    env: readEnv(),
+    managedEndpointRead: request.managedEndpointRead,
+    maxResponseBytes: request.maxSerializedBytes,
+  });
 
   return Object.freeze({
+    localHistory: {
+      // Native activity belongs to each OpenCode instance and DELETE can cascade
+      // through its shared database. The browse endpoint cannot reconcile those authorities.
+      storage: 'database',
+      async describeLogs(request) {
+        const stopped = invocationFailure(request);
+        if (stopped) return stopped;
+        const validation = validateSource({ source: request.source, env: readEnv() });
+        if (!validation.ok) return validation;
+        try {
+          const client = await historyClient(validation.value.source, request);
+          const logs = await Promise.all(request.candidates.map(async ({ remoteSessionId }) => {
+            const exists = await client.sessionGet({ sessionId: remoteSessionId, signal: request.signal }).then((row) => {
+              if (asRecord(row)?.id !== remoteSessionId) throw new Error('OpenCode returned different session metadata.');
+              return true;
+            }, (error: unknown) => {
+              if (error instanceof OpenCodeExternalSessionHttpError && error.status === 404) return false;
+              throw error;
+            });
+            return { remoteSessionId, exists, paths: null, sizeBytes: null, subagentTranscripts: null, mtimeMs: null };
+          }));
+          return invocationFailure(request) ?? ok({ logs });
+        } catch (error) {
+          return operationFailure(request, error, 'OpenCode database session metadata is unavailable.');
+        }
+      },
+    } satisfies AgentLocalHistoryContribution,
     async readAccounting(request) {
       const stopped = invocationFailure(request); if (stopped) return stopped;
       const validation = validateSource({ source: request.source, env: readEnv() });

@@ -1,22 +1,59 @@
 import {
+    TeamPolicyV1Schema,
+    TeamSummaryV1Schema,
+    TeamCapabilitiesV1Schema,
+    TeamGroupV1Schema,
+    TeamGroupMemberV1Schema,
+    TeamMembershipV1Schema,
+    TeamInvitationRowV1Schema,
+    TeamInvitationPreviewV1Schema,
+    TeamIdentityConnectionV1Schema,
+    TeamDirectorySourceSummaryV1Schema,
+    TeamCredentialResourceSummaryV1Schema,
+    TeamCredentialResourceCatalogEntryV1Schema,
+    TeamCredentialSourceResourceAdministrationV1Schema,
+    TeamCredentialSourceCandidateV1Schema,
+    TeamCredentialViewerCapabilitiesV1Schema,
     NO_TEAM_CAPABILITIES_V1,
     NO_TEAM_GROUP_CAPABILITIES_V1,
     NO_TEAM_MEMBERSHIP_CAPABILITIES_V1,
     resolveTeamAdmissionProjectionV1,
     type TeamCapabilitiesV1,
     type TeamCredentialResourceSummaryV1,
+    type TeamCredentialResourceCatalogEntryV1,
     type TeamCredentialSourceResourceAdministrationV1,
     type TeamCredentialSourceCandidateV1,
     type TeamCredentialViewerCapabilitiesV1,
     type TeamGroupMemberV1,
     type TeamGroupV1,
     type TeamInvitationRowV1,
+    type TeamInvitationPreviewV1,
+    type TeamIdentityConnectionV1,
+    type TeamDirectorySourceSummaryV1,
     type TeamMembershipV1,
     type TeamPolicyV1,
     type TeamSummaryV1,
 } from '@happier-dev/protocol/teams';
+import { PrivateLabelReadV1Schema, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { ProjectSourceListItemV1Schema, type ProjectSourceListItemV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { projectSharedSetupDigestV1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { resolveProjectDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
+import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
 import { accountDisplayProfileFixture } from './homeGovernanceFixtures';
+
+export function teamPendingSharedSetupFixture(source: Readonly<{ id: string; name: string }>) {
+    const manifest = ProjectManifestV1Schema.parse({ version: 1, scripts: {
+        lint: { source: { kind: 'command', command: 'npm run lint' } },
+        test: { source: { kind: 'command', command: 'npm test' } },
+    } });
+    const { pendingSharedSetup } = resolveProjectDefinitionV1({ repositoryManifest: null, pendingSharedSetup: {
+        source, manifest, setup: { sourceId: source.id, contentRevision: { headerVersion: 1, bodyVersion: 2 },
+            digest: projectSharedSetupDigestV1(manifest) },
+    } });
+    if (!pendingSharedSetup) throw new Error('Expected the pending shared setup from the checkout definition');
+    return pendingSharedSetup;
+}
 
 /**
  * The Team answers the Team destination suites share.
@@ -31,7 +68,7 @@ import { accountDisplayProfileFixture } from './homeGovernanceFixtures';
  * server's own projection.
  */
 export function teamPolicyFixture(overrides?: Partial<TeamPolicyV1>): TeamPolicyV1 {
-    return {
+    return TeamPolicyV1Schema.parse({
         v: 1,
         sessionCreationPolicy: 'team_default',
         externalSharingPolicy: 'allowed',
@@ -39,11 +76,11 @@ export function teamPolicyFixture(overrides?: Partial<TeamPolicyV1>): TeamPolicy
         admissionMode: 'invite_only',
         authenticationPolicy: null,
         ...overrides,
-    };
+    });
 }
 
 export function teamSummaryFixture(overrides?: Partial<TeamSummaryV1>): TeamSummaryV1 {
-    return {
+    return TeamSummaryV1Schema.parse({
         id: 'team-1',
         name: 'Platform',
         description: null,
@@ -60,7 +97,7 @@ export function teamSummaryFixture(overrides?: Partial<TeamSummaryV1>): TeamSumm
         admission: resolveTeamAdmissionProjectionV1(),
         counts: null,
         ...overrides,
-    };
+    });
 }
 
 export function teamCapabilitiesFixture(
@@ -68,41 +105,47 @@ export function teamCapabilitiesFixture(
 ): TeamCapabilitiesV1 {
     // A member's read pair: the Team and its roster/Groups. A case for a viewer who sees the
     // Team but not its roster (a non-member Home administrator) withdraws `viewRoster` itself.
-    return { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, ...granted };
+    return TeamCapabilitiesV1Schema.parse({ ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, ...granted });
 }
 
-export function teamGroupFixture(overrides?: Partial<TeamGroupV1>): TeamGroupV1 {
-    return {
+export function teamGroupFixture(overrides?: Omit<Partial<TeamGroupV1>, 'name' | 'description'> & { name?: string | TeamGroupV1['name']; description?: string | TeamGroupV1['description'] }): TeamGroupV1 {
+    const name = overrides?.name ?? 'Developers';
+    const description = overrides?.description ?? null;
+    return TeamGroupV1Schema.parse({
         v: 1,
         id: 'group-1',
         teamId: 'team-1',
-        name: 'Developers',
-        description: null,
         memberCount: 1,
         archivedAt: null,
         management: { kind: 'native' },
         capabilities: NO_TEAM_GROUP_CAPABILITIES_V1,
         ...overrides,
-    };
+        name: typeof name === 'string'
+            ? { kind: 'available', label: { content: { t: 'plain', v: name }, recipientEnvelope: null } }
+            : name,
+        description: typeof description === 'string'
+            ? { kind: 'available', label: { content: { t: 'plain', v: description }, recipientEnvelope: null } }
+            : description,
+    });
 }
 
 export function teamGroupMemberFixture(
     overrides?: Partial<TeamGroupMemberV1>,
 ): TeamGroupMemberV1 {
-    return {
+    return TeamGroupMemberV1Schema.parse({
         accountId: 'account-ada',
         membershipId: 'membership-1',
         account: accountDisplayProfileFixture('Ada'),
         historyAccess: 'from_membership',
         contributions: { native: true, external: [] },
         ...overrides,
-    };
+    });
 }
 
 export function teamMembershipFixture(
     overrides?: Partial<TeamMembershipV1>,
 ): TeamMembershipV1 {
-    return {
+    return TeamMembershipV1Schema.parse({
         v: 1,
         id: 'membership-1',
         teamId: 'team-1',
@@ -115,13 +158,32 @@ export function teamMembershipFixture(
         capabilities: NO_TEAM_MEMBERSHIP_CAPABILITIES_V1,
         joinedAt: 1_000_000_000_000,
         ...overrides,
-    };
+    });
+}
+
+/** The shared invitation preview returned before Account authentication or admission. */
+export function teamInvitationPreviewFixture(
+    overrides?: Omit<Partial<TeamInvitationPreviewV1>, 'home' | 'team'> & {
+        home?: Partial<TeamInvitationPreviewV1['home']>;
+        team?: Partial<TeamInvitationPreviewV1['team']>;
+    },
+): TeamInvitationPreviewV1 {
+    return TeamInvitationPreviewV1Schema.parse({
+        role: 'member',
+        historyAccess: 'from_membership',
+        state: 'active',
+        expiresAt: Date.UTC(2030, 0, 1),
+        recipientEmailMask: null,
+        ...overrides,
+        home: { serverId: 'srv_acme_home', displayName: 'Acme', storageMode: null, ...overrides?.home },
+        team: { teamId: 'team-1', name: 'Acme Team', logo: null, accentSeed: 'team-1', ...overrides?.team },
+    });
 }
 
 export function teamInvitationRowFixture(
     overrides?: Partial<TeamInvitationRowV1>,
 ): TeamInvitationRowV1 {
-    return {
+    return TeamInvitationRowV1Schema.parse({
         id: 'invitation-1',
         teamId: 'team-1',
         state: 'active',
@@ -134,7 +196,7 @@ export function teamInvitationRowFixture(
         acceptedByAccountId: null,
         lastEmailDelivery: null,
         ...overrides,
-    };
+    });
 }
 
 /**
@@ -144,18 +206,31 @@ export function teamInvitationRowFixture(
  * plan's own example uses. Both halves are explicit so a case that cares about
  * an audience or a delivery mode has to say so rather than inheriting one.
  */
+export function teamCredentialDisplayNameFixture(displayName: string): PrivateLabelReadV1 {
+    return PrivateLabelReadV1Schema.parse({ content: { t: 'plain', v: displayName }, recipientEnvelope: null });
+}
+
+export type TeamCredentialResourceFixtureOverrides = Omit<Partial<TeamCredentialResourceSummaryV1>, 'capabilities' | 'displayName'> & Readonly<{
+    /** Text remains convenient test input; production rows carry a recipient projection. */
+    displayName?: string | PrivateLabelReadV1;
+    capabilities?: Partial<TeamCredentialResourceSummaryV1['capabilities']>;
+}>;
+
 export function teamCredentialResourceFixture(
-    overrides?: Partial<TeamCredentialResourceSummaryV1>,
+    overrides?: TeamCredentialResourceFixtureOverrides,
 ): TeamCredentialResourceSummaryV1 {
-    return {
+    const { displayName: displayNameOverride, capabilities: capabilityOverrides, ...rest } = overrides ?? {};
+    return TeamCredentialResourceSummaryV1Schema.parse({
         id: 'resource-1',
         teamId: 'team-1',
         custodianAccountId: 'account-ada',
         sourceOwnerDisplayName: 'Ada Lovelace',
-        displayName: 'Claude Enterprise',
+        displayName: typeof displayNameOverride === 'string'
+            ? teamCredentialDisplayNameFixture(displayNameOverride)
+            : displayNameOverride ?? teamCredentialDisplayNameFixture('Claude Enterprise'),
         enabled: true,
         revision: 3,
-        disclosureCeiling: 'brokered_only',
+        deliveryPolicy: { preferredAllowedModes: ['brokered'] },
         sessionUsePolicy: 'personal_allowed',
         source: {
             v: 1,
@@ -174,7 +249,7 @@ export function teamCredentialResourceFixture(
         activeUsageLimitCount: 0,
         requestPolicy: null,
         brokerPlacement: null,
-        allMembersDeliveryMode: null,
+        allMembersAllowedRoutes: null,
         groupGrants: [],
         memberGrants: [],
         readiness: { kind: 'available' },
@@ -185,44 +260,55 @@ export function teamCredentialResourceFixture(
             selectedPool: null,
             eligiblePools: [],
         },
+        directExportSupport: 'unsupported',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+        ...rest,
         capabilities: {
             manageAudience: true,
             managePolicy: true,
             manageLimits: true,
             updateBrokerPlacement: true,
+            updateDeliveryPolicy: true,
             narrowDisclosure: true,
             widenDisclosure: true,
             refreshDirectMaterial: true,
             disable: true,
             enable: true,
             delete: true,
+            ...capabilityOverrides,
         },
-        directExportSupport: 'unsupported',
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-02T00:00:00.000Z',
-        ...overrides,
-    };
+    });
 }
 
+export type TeamCredentialSourceResourceFixtureOverrides = Omit<Partial<TeamCredentialSourceResourceAdministrationV1>, 'capabilities' | 'displayName'> & Readonly<{
+    /** Match the main resource fixture: concise text input still becomes a recipient projection. */
+    displayName?: string | PrivateLabelReadV1;
+    capabilities?: Partial<TeamCredentialSourceResourceAdministrationV1['capabilities']>;
+}>;
+
 export function teamCredentialSourceResourceFixture(
-    overrides?: Partial<TeamCredentialSourceResourceAdministrationV1>,
+    overrides?: TeamCredentialSourceResourceFixtureOverrides,
 ): TeamCredentialSourceResourceAdministrationV1 {
+    const { displayName: displayNameOverride, capabilities: capabilityOverrides, ...rest } = overrides ?? {};
     const resource = teamCredentialResourceFixture();
-    return {
+    return TeamCredentialSourceResourceAdministrationV1Schema.parse({
         id: resource.id,
-        displayName: resource.displayName,
+        displayName: typeof displayNameOverride === 'string'
+            ? teamCredentialDisplayNameFixture(displayNameOverride)
+            : displayNameOverride ?? resource.displayName,
         enabled: resource.enabled,
         revision: resource.revision,
-        disclosureCeiling: resource.disclosureCeiling,
+        deliveryPolicy: resource.deliveryPolicy,
         brokerPlacement: resource.brokerPlacement,
         brokerPresentation: resource.brokerPresentation,
         readiness: resource.readiness,
         recoveryAction: resource.recoveryAction,
-        capabilities: resource.capabilities,
         createdAt: resource.createdAt,
         updatedAt: resource.updatedAt,
-        ...overrides,
-    };
+        ...rest,
+        capabilities: { ...resource.capabilities, ...capabilityOverrides },
+    });
 }
 
 /**
@@ -235,7 +321,7 @@ export function teamCredentialSourceResourceFixture(
 export function teamCredentialSourceCandidateFixture(
     overrides?: Partial<TeamCredentialSourceCandidateV1>,
 ): TeamCredentialSourceCandidateV1 {
-    return {
+    return TeamCredentialSourceCandidateV1Schema.parse({
         source: {
             v: 1,
             kind: 'connected_pool',
@@ -252,12 +338,90 @@ export function teamCredentialSourceCandidateFixture(
         offeredByResourceId: null,
         directExportSupport: 'unsupported',
         ...overrides,
-    };
+    });
 }
 
 /** Denied by default, for the same reason Team capabilities are. */
 export function teamCredentialViewerFixture(
     overrides?: Partial<TeamCredentialViewerCapabilitiesV1>,
 ): TeamCredentialViewerCapabilitiesV1 {
-    return { manageCredentials: false, offerOwnCredential: false, ...overrides };
+    return TeamCredentialViewerCapabilitiesV1Schema.parse({ manageCredentials: false, offerOwnCredential: false, ...overrides });
+}
+
+/** A Team-owned OIDC connection; allowed mutations are explicit in each case. */
+export function teamIdentityConnectionFixture(overrides?: Partial<TeamIdentityConnectionV1>): TeamIdentityConnectionV1 {
+    return TeamIdentityConnectionV1Schema.parse({
+        v: 1, id: 'connection-1', teamId: 'team-1',
+        provider: { id: 'provider-1', kind: 'oidc', displayName: 'OIDC' },
+        externalReference: { v: 1, kind: 'oidc' },
+        settings: { v: 1, kind: 'oidc', allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+        enabled: true, firstEnabledAt: 1, revision: 1, state: 'connected', allowedActions: [],
+        lastObservation: { v: 1, kind: 'oidc' }, lastSuccessfulTest: null, createdAt: 1, updatedAt: 1,
+        ...overrides,
+    });
+}
+
+/** A settled directory projection; lifecycle and permitted mutations stay server-projected. */
+export function teamDirectorySourceFixture(overrides?: Partial<TeamDirectorySourceSummaryV1>): TeamDirectorySourceSummaryV1 {
+    return TeamDirectorySourceSummaryV1Schema.parse({
+        v: 1, id: 'source-1', teamId: 'team-1', kind: 'workos_directory', displayName: 'Example directory',
+        state: 'active', allowedActions: [],
+        sync: { mode: 'events_and_full', attempt: 'succeeded', freshness: 'fresh', lastAttemptAt: null,
+            lastSuccessAt: null, lastFullReconcileAt: null, nextScheduledAt: null },
+        error: null,
+        ...overrides,
+    });
+}
+
+/**
+ * A GitHub repository Source shared with a Team, as the Source list returns it. `firstTask` attaches an
+ * onboarding task reference, which is what makes it the Team's suggested first task.
+ */
+export function teamProjectSourceFixture(input: Readonly<{
+    id: string;
+    name: string;
+    nameWithOwner: string;
+    teamId?: string;
+    firstTask?: boolean;
+}>): ProjectSourceListItemV1 {
+    return ProjectSourceListItemV1Schema.parse({
+        id: input.id,
+        revision: 1,
+        name: input.name,
+        audience: [{ principal: { kind: 'team', teamId: input.teamId ?? 'team-1' }, level: 'view' }],
+        createdByAccountId: 'account-ada',
+        repository: {
+            provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: input.nameWithOwner },
+            protocol: 'https',
+        },
+        ...(input.firstTask
+            ? { attachments: [{ purpose: 'onboarding_task', ref: { kind: 'doc', artifactId: `${input.id}-first-task` } }] }
+            : {}),
+    });
+}
+
+/** A key the Team shares with this member, as the recipient catalog lists it: brokered, available. */
+export function teamCredentialCatalogEntryFixture(input: Readonly<{
+    id: string;
+    teamId?: string;
+    displayName: string;
+}>): TeamCredentialResourceCatalogEntryV1 {
+    const resource = teamCredentialResourceFixture();
+    return TeamCredentialResourceCatalogEntryV1Schema.parse({
+        id: input.id,
+        teamId: input.teamId ?? 'team-1',
+        displayName: teamCredentialDisplayNameFixture(input.displayName),
+        resourceRevision: 1,
+        sourcePresentation: resource.sourcePresentation,
+        readiness: resource.readiness,
+        recoveryAction: null,
+        allowedRoutes: ['brokered'],
+        mayBroker: true,
+        mayReceiveDirect: false,
+        directMaterialState: 'never_delivered',
+        sessionUsePolicy: 'personal_allowed',
+        providerModels: [],
+        connectedServiceSelections: [],
+    });
 }

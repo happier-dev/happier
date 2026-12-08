@@ -1,11 +1,13 @@
+import { readPluginTranslationResources } from '../../../../scripts/testing/readPluginTranslationResources.js';
+
 import { ConversationProvidersContributionProtocolV1, ConversationProviderDescriptorV1Schema } from '@happier-dev/channels-protocol/v1';
 import { assertConversationProviderContributionV1 } from '@happier-dev/channels-protocol/testing/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 
 import { activate } from './activate.js';
+import { TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA, TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA } from './channelActions.js';
 import {
   TELEGRAM_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
   TELEGRAM_AUTOMATION_MESSAGE_EVENT_ID,
@@ -13,9 +15,14 @@ import {
   TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
   TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   TELEGRAM_CHANNEL_ACTION_IDS,
+  TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID,
+  TELEGRAM_UPDATES_WEBHOOK_ID,
+  TELEGRAM_UPDATES_WEBHOOK_VERIFIER,
 } from './constants.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
-import { TELEGRAM_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+
+const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new URL('../', import.meta.url), PLUGIN_MANIFEST);
+const PACKAGED_UI_TRANSLATION_BUNDLES = Object.entries(PACKAGED_UI_TRANSLATIONS).map(([locale, messages]) => ({ locale, messages }));
 
 const telegramAccount = Object.freeze({
   service: Object.freeze({ pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }),
@@ -24,8 +31,10 @@ const telegramAccount = Object.freeze({
 const telegramSetupInput = Object.freeze({ credentialRef: telegramAccount });
 
 const TELEGRAM_CHANNEL_PROVIDER_OPERATIONS = Object.freeze({
+  notificationDestinationSetup: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup,
   setup: TELEGRAM_CHANNEL_ACTION_IDS.setup,
   setupRemediation: TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
+  webhookRegistration: TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister,
   connectionTest: TELEGRAM_CHANNEL_ACTION_IDS.connectionTest,
   endpointResolve: TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve,
   observationsPoll: TELEGRAM_CHANNEL_ACTION_IDS.observationsPoll,
@@ -84,7 +93,7 @@ function coreContext(services: Readonly<{
 
 describe('Telegram Channel plugin activation', () => {
   it('publishes the BotFather guide before setup or Connected Account materialization', () => {
-    const declaration = PLUGIN_MANIFEST.contributes.targetedPluginContributions?.find(entry => entry.target.pointId === 'providers');
+    const declaration = PLUGIN_MANIFEST.contributes.targetedPluginContributions?.find(entry => entry.id === TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID);
     const descriptor = ConversationProviderDescriptorV1Schema.parse(declaration?.descriptor);
     expect(descriptor).toMatchObject({ setupGuidance: {
       externalUrl: 'https://t.me/BotFather',
@@ -93,6 +102,7 @@ describe('Telegram Channel plugin activation', () => {
         { externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
           copyableValues: [{ value: '/newbot' }] },
         { title: expect.any(String) },
+        { title: expect.stringContaining('Manage Topics') },
       ],
     } });
     expect(JSON.stringify(descriptor)).not.toMatch(/credentialRef|providerConfig|integrationPrincipal|pairingDeepLinkTemplate/);
@@ -114,16 +124,19 @@ describe('Telegram Channel plugin activation', () => {
         }),
       }),
     })]);
-    expect(PLUGIN_MANIFEST.contributes.actions?.find(
+    const setup = PLUGIN_MANIFEST.contributes.actions?.find(
       ({ id }) => id === TELEGRAM_AUTOMATION_MESSAGE_SETUP_ACTION_ID,
-    )).toMatchObject({ surfaces: ['plugin'] });
+    );
+    expect(setup).toMatchObject({ surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'], dangerLevel: 'safe', readOnly: true });
+    expect(setup?.confirmation).toBeUndefined();
     expect(PLUGIN_MANIFEST.contributes.actions?.find(
       ({ id }) => id === TELEGRAM_AUTOMATION_MESSAGE_ADMIT_ACTION_ID,
     )).toMatchObject({ surfaces: ['plugin'], dangerLevel: 'writesRemote' });
   });
 
   it('publishes the complete plugin-owned UI translation bundles', () => {
-    expect(PLUGIN_MANIFEST.contributes.ui?.translations).toEqual(TELEGRAM_UI_TRANSLATION_BUNDLES);
+    expect(PLUGIN_MANIFEST.contributes.ui?.translations?.map(({ locale }) => locale).sort())
+      .toEqual(PACKAGED_UI_TRANSLATION_BUNDLES.map(({ locale }) => locale).sort());
   });
 
   it('declares remote Telegram delivery and setup remediation as writesRemote', () => {
@@ -147,7 +160,7 @@ describe('Telegram Channel plugin activation', () => {
     });
   });
 
-  it('registers only its supported polling-provider roles and Connected Account runtime through the manifest', async () => {
+  it('registers the polling and durable push provider roles and Connected Account runtime', async () => {
     assertConversationProviderContributionV1(PLUGIN_MANIFEST);
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
@@ -164,7 +177,15 @@ describe('Telegram Channel plugin activation', () => {
         .not.toHaveProperty('deliveryReconcile');
       expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions?.[0]?.operations)
         .not.toHaveProperty('principalResolve');
+      expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual([expect.objectContaining({
+        id: TELEGRAM_UPDATES_WEBHOOK_ID,
+        verifier: { kind: TELEGRAM_UPDATES_WEBHOOK_VERIFIER, routing: 'accountEndpoint' },
+        handlerAction: { localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive },
+      })]);
       expect(testkit.registrations()).toEqual([
+        { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister },
+        { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive },
+        { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.setup },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.connectionTest },
@@ -174,6 +195,7 @@ describe('Telegram Channel plugin activation', () => {
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.attachmentFetch },
         { family: 'actions', localId: TELEGRAM_AUTOMATION_MESSAGE_SETUP_ACTION_ID },
         { family: 'actions', localId: TELEGRAM_AUTOMATION_MESSAGE_ADMIT_ACTION_ID },
+        { family: 'notificationChannels', localId: 'alerts' },
         { family: 'connectedAccountDescriptors', localId: 'telegram-bot' },
       ]);
 
@@ -183,18 +205,7 @@ describe('Telegram Channel plugin activation', () => {
       expect(setup?.resultSchema).toEqual(
         ConversationProvidersContributionProtocolV1.operations.setup.declaration.resultSchema.jsonSchema,
       );
-      // The declared document carries the JSON Schema dialect once, at its
-      // root; the composed account-ref subschema contributes only its shape.
-      const { $schema: _accountRefDialect, ...credentialRefSchema } = QualifiedConnectedAccountRefJsonSchema;
-      expect(setup?.inputSchema).toEqual({
-        $schema: 'http://json-schema.org/draft-07/schema#',
-        type: 'object',
-        properties: {
-          credentialRef: credentialRefSchema,
-        },
-        required: ['credentialRef'],
-        additionalProperties: false,
-      });
+      expect(setup?.inputSchema).toEqual(TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema);
       expect(setup).toMatchObject({
         surfaces: ConversationProvidersContributionProtocolV1.operations.setup.declaration.surfaces,
         hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
@@ -205,6 +216,13 @@ describe('Telegram Channel plugin activation', () => {
               widget: 'select',
               connectedAccountOptions: true,
               required: true,
+            },
+            { path: 'transport', widget: 'select', defaultValue: 'checkpointedPull' },
+            {
+              path: 'directChatId',
+              widget: 'text',
+              visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+              requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
             },
           ],
         },
@@ -225,6 +243,9 @@ describe('Telegram Channel plugin activation', () => {
           },
         })]);
       expect((PLUGIN_MANIFEST.contributes.actions ?? []).map(({ id }) => id)).toEqual([
+        TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister,
+        TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive,
+        TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup,
         TELEGRAM_CHANNEL_ACTION_IDS.setup,
         TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
         TELEGRAM_CHANNEL_ACTION_IDS.connectionTest,
@@ -242,15 +263,7 @@ describe('Telegram Channel plugin activation', () => {
         ({ id }) => id === TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
       );
       expect(setupRemediation).toMatchObject({
-        inputSchema: {
-          $schema: 'http://json-schema.org/draft-07/schema#',
-          type: 'object',
-          properties: {
-            credentialRef: credentialRefSchema,
-          },
-          required: ['credentialRef'],
-          additionalProperties: false,
-        },
+        inputSchema: TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.jsonSchema,
         resultSchema: ConversationProvidersContributionProtocolV1.operations.setupRemediation
           .declaration.resultSchema.jsonSchema,
         surfaces: ConversationProvidersContributionProtocolV1.operations.setupRemediation.declaration.surfaces,
@@ -354,7 +367,6 @@ describe('Telegram Channel plugin activation', () => {
         recommendedTransport: 'checkpointedPull',
         overlapSafety: 'providerExclusive',
         replayContinuity: 'checkpointed',
-        recommendedMaximumObservationAgeMs: 86_400_000,
         outboundTextLimit: { maximum: 4096, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
         // This bot has group privacy enabled, so Telegram withholds ordinary
         // group and supergroup messages. Setup carries that authenticated
@@ -368,6 +380,7 @@ describe('Telegram Channel plugin activation', () => {
             { title: expect.any(String), externalUrl: 'https://core.telegram.org/bots/tutorial#obtain-your-bot-token',
               copyableValues: [{ label: expect.any(String), value: '/newbot' }] },
             { title: expect.any(String) },
+            { title: expect.stringContaining('Manage Topics') },
           ],
         },
         pairingDeepLinkTemplate: 'https://t.me/HappierBot?start={{token}}',

@@ -10,6 +10,7 @@ import { ItemListStatic } from "@/components/ui/lists/ItemList";
 
 import {
   AGENT_INPUT_CHIP_PICKER_DETAIL_MIN_HEIGHT,
+  AgentInputChipPickerCloseContext,
   type AgentInputChipPickerOption,
 } from "./AgentInputChipPickerTypes";
 import { deferAgentInputPopoverClose } from "@/components/sessions/agentInput/selection/deferAgentInputPopoverClose";
@@ -101,7 +102,9 @@ export function AgentInputChipPickerDetailPane(
       ) : null}
 
       {detailContent ? (
-        <View style={styles.detailCustomContent}>{detailContent}</View>
+        <AgentInputChipPickerCloseContext.Provider value={props.onRequestClose}>
+          <View style={styles.detailCustomContent}>{detailContent}</View>
+        </AgentInputChipPickerCloseContext.Provider>
       ) : null}
 
       {detailSelectOptions.length > 0 ? (
@@ -182,7 +185,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
     gap: theme.space.s10,
-    backgroundColor: theme.colors.surface.base,
   },
   detailHeader: {
     gap: 3,

@@ -1,32 +1,41 @@
 import * as React from 'react';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectExecutionChoiceV1, WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { buildLocalServiceRows } from '@/sync/domains/local/services/serviceRow';
 
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { renderScreen, findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storage';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { publishActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { ServerScopedMachinePoolSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { getActionSpec } from '@happier-dev/protocol/actions';
-import { createActionExecutor } from '@happier-dev/protocol';
-import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { createManagedMachinePresetAcquireOverrideV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { createDeferred, createMachineFixture, flushHookEffects } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { buildApprovalRequestArtifactHeaderV1, type ApprovalRequestV2 } from '@happier-dev/protocol';
+import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { getLocalServiceLauncherState, publishLocalServiceLauncherSnapshot, resetLocalServiceLauncherStoreForTests } from '@/sync/domains/local/services/launch/sharedStore';
-import { publishLocalServiceInventorySnapshot, resetLocalServiceInventoryStoreForTests } from '@/sync/domains/local/services/inventory/sharedStore';
+import { resetLocalServiceInventoryStoreForTests } from '@/sync/domains/local/services/inventory/sharedStore';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { executeServiceRelocationAction } from './serviceRelocationAction';
@@ -107,6 +116,7 @@ async function setup(options: Readonly<{
   withRow?: boolean;
   collapsedRow?: boolean;
   liveFeeds?: boolean;
+  initialBindingMachineId?: string;
   disablePlacementRead?: boolean;
   showDivider?: boolean;
   /** A committed candidate cannot answer, while SOURCE still owns the native instance. */
@@ -124,43 +134,97 @@ async function setup(options: Readonly<{
   sharedObservation?: boolean;
   waiveMoveApproval?: boolean;
   offerWorker?: boolean;
+  currentAccount?: boolean;
   serviceRuntime?: ReturnType<typeof createFrontDoorRuntimeActionExecutor>;
   waiveStartApproval?: boolean;
   onStart?: (request: Readonly<{ machineId: string; params: unknown }>) => unknown;
   startResponse?: () => unknown;
-  beforeRender?: (serverId: string) => void;
+  beforeRender?: (serverId: string) => void | Promise<void>;
   artifactBodyReads?: string[];
+  onMove?: (input: unknown) => void;
+  moveReply?: unknown;
+  setupReview?: Readonly<{ reviewedEffect: unknown; reviewedEffectDigest: string }>;
+  setupInspectionRefusal?: ActionExecuteFailure;
 }>) {
   const writes: WorkspaceExecutionSettingsV1[] = [];
   const poolReads: unknown[] = [];
+  const workerStatusRequests: unknown[] = [];
   let placementReadsFail = false;
   let running = options.running;
-  let rowMachineId = 'devbox';
+  let rowMachineId = options.initialBindingMachineId ?? 'devbox';
   let actualFails = options.actualFails;
+  const launcherWatchers = new Set<() => void>();
+  const publishNativeChange = () => { for (const receive of [...launcherWatchers]) receive(); };
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), {
       status,
       headers: { 'Content-Type': 'application/json' },
     });
+  const setupInspection = options.setupInspectionRefusal ?? (options.setupReview ? {
+    definition: { basis: { kind: 'absent' }, document: null },
+    detection: { entries: [], diagnostics: [], toolchains: [], devcontainers: [], coverage: 'complete' },
+    importCandidates: [], setupReview: options.setupReview,
+  } : null);
+  const inspectionBoundary = setupInspection ? await createExternalActionAccountHttpBoundary({
+    serverUrl: 'https://service-placement-ui.test', serverIdentityId: 'srv_service_creation',
+    accountId: 'artifact-account', machineId: 'devbox', actionId: 'projects.inspect', tokenEpoch: 0,
+    requesterInvocation: 'none', execute: () => setupInspection,
+    failure: () => options.setupInspectionRefusal ?? null,
+  }) : null;
+  const moveBoundary = options.onMove ? await createExternalActionAccountHttpBoundary({
+    serverUrl: 'https://service-placement-ui.test', serverIdentityId: 'srv_service_creation',
+    accountId: 'artifact-account', machineId: 'devbox', actionId: 'projects.service.relocate', tokenEpoch: 0,
+    // The person's confirmed Move carries their sealed confirmation to the SOURCE; an unconfirmed press does not.
+    requesterInvocation: 'optional', execute: input => {
+      options.onMove!(input);
+      return options.moveReply ?? { status: 'refused', reasonCode: 'native_boundary_observed' };
+    },
+  }) : null;
+  const workerStatusBoundary = await createExternalActionAccountHttpBoundary({
+    serverUrl: 'https://service-placement-ui.test', serverIdentityId: 'srv_service_creation',
+    accountId: 'artifact-account', machineId: 'pool-worker', actionId: 'projects.worker.status', tokenEpoch: 0,
+    requesterInvocation: 'credentials', execute: (input, context) => {
+      workerStatusRequests.push({ target: context.target, input });
+      return { eligible: true,
+        candidate: { serverId: 'srv_service_creation', machineId: 'pool-worker' },
+        load: { kind: 'unknown' }, explanation: 'load_unknown' };
+    },
+  });
+  const machineRows = [moveBoundary?.machine ?? inspectionBoundary?.machine
+    ?? createPlainMachineRowFixture({ id: 'devbox', accountId: 'artifact-account' }),
+    createPlainMachineRowFixture({ id: 'hz-build-1', accountId: 'artifact-account' }), workerStatusBoundary.machine];
   fixture = await createPlainArtifactHomeFixture(
     'https://service-placement-ui.test',
     {
+      currentAccount: options.currentAccount ?? true,
       handleRequest: async (path, init) => {
+        // A person's Move addresses the SOURCE checkout's Machine from Home's project rows.
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return json({ status: 'listed', coverage: 'complete',
+          rows: [source, worker].map(ref => {
+            const key = { kind: 'workspace-ref' as const, serverId: 'srv_service_creation', id: ref.id };
+            return ProjectAccountRowV1Schema.parse({ key, revision: 1,
+              content: { t: 'plain', v: { key, value: { ...ref, serverId: 'srv_service_creation' } } } });
+          }) });
+        if (path === '/v1/machines' || path === '/v1/machines?includeRevoked=true') return json(machineRows);
+        if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
+          id => machineRows.find(machine => machine.id === id) ?? null);
+        if (path === '/v1/machines/pool-worker' || path.startsWith('/v1/actions/projects.worker.status')) {
+          const statusResponse = await workerStatusBoundary.handle(new URL(path, 'https://service-placement-ui.test'), init);
+          if (statusResponse) return statusResponse;
+        }
+        const moveResponse = await moveBoundary?.handle(new URL(path, 'https://service-placement-ui.test'), init);
+        if (moveResponse) return moveResponse;
+        const inspectionResponse = await inspectionBoundary?.handle(new URL(path, 'https://service-placement-ui.test'), init);
+        if (inspectionResponse) return inspectionResponse;
         if (path === '/v1/artifacts/read') {
           const request = JSON.parse(String(init?.body)) as { artifactIds: string[]; projection?: string };
           if (request.projection !== 'headers') options.artifactBodyReads?.push(...request.artifactIds);
         } else if (/^\/v1\/artifacts\/[^/]+$/.test(path) && (!init?.method || init.method === 'GET')) {
           options.artifactBodyReads?.push(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
         }
-        if (options.serviceRuntime && path === '/v2/account/settings') return json({
+        if (path === '/v2/account/settings') return json({
           content: { t: 'plain', v: storage.getState().settings }, version: storage.getState().settingsVersion ?? 0,
         });
-        // Binding observation now reads the real Machine inventory to qualify child
-        // topology. These are ordinary Machines; a missing HTTP fixture is not
-        // evidence that their native service custody is unavailable.
-        if (path === '/v1/machines?includeRevoked=true') return json(['devbox', 'hz-build-1', 'pool-worker'].map(id => ({
-          id, revokedAt: null, replacedByMachineId: null,
-        })));
         if (path === '/v1/projects/execution/config/read' && placementReadsFail) return json({ error: 'unavailable' }, 503);
         if (path === '/v1/projects/execution/config/read') {
           await options.beforePlacementRead?.();
@@ -184,25 +248,29 @@ async function setup(options: Readonly<{
           const { poolId } = JSON.parse(String(init?.body)) as { poolId: string };
           poolReads.push({ poolId });
           return json({
-            pool: { id: poolId, name: 'Build pool', description: null, revision: 1,
+            pool: { id: poolId, name: { kind: 'available',
+              label: { content: { t: 'plain', v: 'Build pool' }, recipientEnvelope: null } }, description: null, revision: 1,
               createdAt: 1, updatedAt: 1, members: [{ machineId: 'pool-worker', priorityTier: 0,
                 enabled: true, state: 'connected' }] },
             availability: { state: 'known', connectedCount: 1, enabledCount: 1 },
           });
         }
+        if (path === '/v1/machines/pools/resolve') {
+          const { poolId } = JSON.parse(String(init?.body)) as { poolId: string };
+          return json({ kind: 'resolved', poolId, machineId: 'pool-worker', priorityTier: 0 });
+        }
         return null;
       },
       serverFeatures: (() => {
         const features = buildServerFeaturesResponse();
+        tryWriteServerEnabledBitInPlace(features, 'localServices', true);
         return { ...features, features: { ...features.features,
           machines: { ...features.features.machines, pools: { enabled: true } } } };
       })(),
     },
   );
-  if (options.serviceRuntime) {
-    await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_service_creation');
-    await fixture.hydrateAccountSettings();
-  }
+  await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_service_creation');
+  await fixture.hydrateAccountSettings();
   const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
   await getServerFeaturesSnapshot({ serverId: fixture.home.id, force: true });
   // Ask first is the Action default; these cases waive it in the Account's canonical settings.
@@ -213,7 +281,7 @@ async function setup(options: Readonly<{
     ...(options.serviceRuntime ? { managedMachineCreationEnabled: true } : {}),
     actionsSettingsV1: { v: 1, actions: options.disablePlacementRead ? { 'projects.service.placement.get': { enabled: false } } : {}, approvalWaivedSurfaces: { 'projects.service.placement.set': ['ui'], ...(options.waiveMoveApproval !== false ? { 'projects.service.relocate': ['ui'] } : {}), ...(options.waiveStartApproval ? { 'localServices.launcher.start': ['ui'] } : {}), 'machines.pools.resolve': ['ui'], 'action.operations.cancel': ['ui'] } },
   }), (storage.getState().settingsVersion ?? 0) + 1);
-  const serverId = fixture.home.id;
+  const serverId = resolveServerProfileScopeIdForIdentifier(fixture.home.id);
   const scope = { serverId, accountId: 'artifact-account' };
   const source = {
     id: 'checkout',
@@ -225,13 +293,18 @@ async function setup(options: Readonly<{
   const worker = { ...source, id: 'worker-checkout', machineId: 'hz-build-1', rootPath: '/copy' };
   const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
   storage.getState().activateProjectAccountRowsScope(scope);
-  const baseMachine = createMachineFixture({ id: source.machineId });
+  const baseMachine = createMachineFixture({ id: source.machineId, activeAt: Date.now() });
   const machine = { ...baseMachine, metadata: { ...baseMachine.metadata!, displayName: 'Source workstation' } };
-  const workerMachine = createMachineFixture({ id: worker.machineId });
+  const workerMachine = createMachineFixture({ id: worker.machineId, activeAt: Date.now() });
   const machines = [machine, ...(options.liveFeeds || options.saved ? [{ ...workerMachine,
     metadata: { ...workerMachine.metadata!, displayName: 'Worker workstation' } }] : []),
-    ...(options.offerWorker ? [createMachineFixture({ id: 'pool-worker', activeAt: Date.now() })] : [])];
-  storage.setState({ machines: Object.fromEntries(machines.map(value => [value.id, value])), machineListByServerId: { [serverId]: machines } });
+    createHydratedPlainMachineFixture({ id: 'pool-worker', accountId: 'artifact-account', machine: {
+      activeAt: Date.now(), installationId: workerStatusBoundary.machine.installationId,
+      metadata: { ...baseMachine.metadata!, displayName: 'pool-worker' },
+      installationPublicKey: workerStatusBoundary.machine.installationPublicKey,
+    } })];
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  await publishMachineInventoryForTest(scope, machines);
   storage
     .getState()
     .applyProjectAccountRowsForScope(scope, {
@@ -274,8 +347,44 @@ async function setup(options: Readonly<{
   } satisfies LocalServiceLaunchTarget;
   const workerStatusMethod = getActionSpec('projects.worker.status').bindings?.rpcMethod;
   if (!workerStatusMethod) throw new Error('missing_worker_status_method');
-  remote.mockImplementation(async ({ machineId, method, payload: params }) => {
-    if (options.liveFeeds && method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
+  const readLauncherSnapshot = async (machineId: string, params: Readonly<{ projection?: 'managed_bindings' }>) => {
+    await options.beforeBindingRead?.(machineId);
+    if (actualFails && (!options.liveFeeds || params?.projection === 'managed_bindings')) throw new Error('owner_unavailable');
+    if (options.candidateFails && machineId === worker.machineId) throw new Error('candidate_unavailable');
+    return {
+    protocolVersion: 1,
+    snapshot: {
+      v: 1,
+      machineId,
+      updatedAt: options.snapshotUpdatedAt?.() ?? 1,
+      targets:
+        running && machineId === (options.liveFeeds ? rowMachineId : source.machineId) ? [{ ...target,
+          ...(options.liveFeeds && rowMachineId === worker.machineId ? { machineId: worker.machineId, workspaceId: worker.id,
+            workspace: { ...target.workspace, machineId: worker.machineId, workspaceId: worker.id, rootPath: worker.rootPath },
+            cwd: worker.rootPath, declaration: { ...target.declaration, workspaceRefId: worker.id } } : {}),
+        }] : options.liveFeeds && !params?.projection && machineId === source.machineId ? [{
+          ...target, sourceClass: undefined, serviceState: 'stopped', endpointUrl: undefined, readiness: undefined,
+          state: 'available', unavailableReason: undefined, actions: ['start'],
+        }] : [],
+    },
+  };
+  };
+  remote.mockImplementation(async ({ machineId, method, payload: params, signal }) => {
+    if (method === getActionSpec('projects.inspect').bindings?.rpcMethod && setupInspection) return setupInspection;
+    if (options.liveFeeds && method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
+      if (!params.launcherProjection) return new Promise(() => {});
+      // Native changes settle each requester's projected watch, not the broad
+      // Machine inventory feed. Reuse the snapshot boundary's current facts.
+      const change = createDeferred<void>();
+      const receive = () => change.resolve();
+      launcherWatchers.add(receive);
+      signal?.addEventListener('abort', receive, { once: true });
+      await change.promise;
+      launcherWatchers.delete(receive);
+      signal?.removeEventListener('abort', receive);
+      return signal?.aborted ? { protocolVersion: 1, changed: false }
+        : { ...await readLauncherSnapshot(machineId, params.launcherProjection.request), changed: true };
+    }
     if (options.liveFeeds && (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT
       || method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH)) return {
       protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1, refreshState: 'idle', entries: [], diagnostics: [] },
@@ -293,26 +402,7 @@ async function setup(options: Readonly<{
       load: { kind: 'unknown' },
       explanation: machineId === 'pool-worker' ? 'load_unknown' : 'not_accepting',
     };
-    await options.beforeBindingRead?.(machineId);
-    if (actualFails && (!options.liveFeeds || params?.projection === 'managed_bindings')) throw new Error('owner_unavailable');
-    if (options.candidateFails && machineId === worker.machineId) throw new Error('candidate_unavailable');
-    return {
-    protocolVersion: 1,
-    snapshot: {
-      v: 1,
-      machineId,
-      updatedAt: options.snapshotUpdatedAt?.() ?? 1,
-      targets:
-        running && machineId === (options.liveFeeds ? rowMachineId : source.machineId) ? [{ ...target,
-          ...(options.liveFeeds && rowMachineId === worker.machineId ? { machineId: worker.machineId, workspaceId: worker.id,
-            workspace: { ...target.workspace, machineId: worker.machineId, workspaceId: worker.id, rootPath: worker.rootPath },
-            cwd: worker.rootPath, declaration: { ...target.declaration, workspaceRefId: worker.id } } : {}),
-        }] : options.liveFeeds && !params?.projection && machineId === source.machineId ? [{
-          ...target, sourceClass: undefined, serviceState: undefined, endpointUrl: undefined, readiness: undefined,
-          state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [],
-        }] : [],
-    },
-  };
+    return readLauncherSnapshot(machineId, params);
   });
   let setLifecycle: (key: string) => void = () => {};
   const placementOwner =
@@ -395,13 +485,13 @@ async function setup(options: Readonly<{
         key={options.sharedObservation ? 'list' : detail ? 'detail' : 'list'}
         testID="placement"
         serviceName="server"
-        source={{ serverId, refId, machineId: source.machineId }}
+        source={{ serverId, refId, machineId: source.machineId, ...(setupInspection ? { rootPath: source.rootPath } : {}) }}
         declaration={{ portable: options.portable !== false, currentnessKey: declarationBasis }}
         lifecycleKey={lifecycleKey}
         showDivider={options.showDivider}
       />
     );
-    if (!observationOwner) return control;
+    if (!observationOwner) return <><StartProbe />{control}</>;
     const Provider = observationOwner.ProjectServicePlacementObservationProvider;
     const rowRefId = rowMachineId === source.machineId ? source.id : worker.id;
     const rowTarget = { ...target, machineId: rowMachineId,
@@ -418,11 +508,11 @@ async function setup(options: Readonly<{
         source={{ serverId, refId, machineId: source.machineId }} declaration={{ portable: options.portable !== false, currentnessKey: declarationBasis }} lifecycleKey={lifecycleKey} /> : null}
     </Provider>;
   }
-  options.beforeRender?.(serverId);
+  await options.beforeRender?.(serverId);
   const screen = await renderScreen(<React.Profiler id="services" onRender={() => options.onCommit?.()}><Host /></React.Profiler>);
   if (options.modelOnly) await vi.waitFor(() => expect(model?.state.kind).toBe('ready'));
   else if (options.waitEnabled !== false) await vi.waitFor(() =>
-    expect(screen.findAllByTestId('placement.runsOn')[0]?.props.disabled, JSON.stringify([fixture?.requests, screen.getTextContent(), remote.mock.calls])).toBe(false),
+    expect(screen.findAllByTestId('placement.runsOn')[0]?.props.disabled, screen.getTextContent()).toBe(false),
   );
   const choose = async (machineId: string) => {
     await act(async () => {
@@ -455,13 +545,13 @@ async function setup(options: Readonly<{
     if (resolved.kind !== 'bound' || !resolved.credentialKey) throw new Error('Expected the fixture Home credential binding');
     return { serverId: resolved.scope.serverId, accountId: resolved.scope.accountId, credentialKey: resolved.credentialKey };
   };
-  return { screen, writes, poolReads, choose, choosePool, runsOn, model: () => model!, serverId,
+  return { screen, writes, poolReads, workerStatusRequests, choose, choosePool, runsOn, model: () => model!, serverId,
     catalogBinding,
     bindingState: async (machineId: string) => getLocalServiceLauncherState({ ...await catalogBinding(), machineId,
       scope: 'workspace', workspaceRoot: machineId === source.machineId ? source.rootPath : worker.rootPath,
       projection: 'managed_bindings' }),
-    setRunning: (value: boolean) => { running = value; refreshRow?.(); },
-    setRowMachine: (machineId: string) => { rowMachineId = machineId; refreshRow?.(); },
+    setRunning: (value: boolean) => { running = value; publishNativeChange(); refreshRow?.(); },
+    setRowMachine: (machineId: string) => { rowMachineId = machineId; publishNativeChange(); refreshRow?.(); },
     setActualFails: (failed: boolean) => { actualFails = failed; },
     start: (choice?: ProjectExecutionChoiceV1) => start!(choice),
     setDeclarationBasis: (basis: string) => setDeclarationBasis!(basis), setControlVisible: (visible: boolean) => setControlVisible!(visible),
@@ -472,6 +562,116 @@ async function setup(options: Readonly<{
 }
 
 describe('Service Runs on through the placement and relocation Actions', () => {
+  it('reviews fresh destination setup in the existing Move confirmation and Cancel runs neither Move nor setup', async () => {
+    const setupReview = { reviewedEffectDigest: 'a'.repeat(64), reviewedEffect: { commands: [
+      { kind: 'literal', source: { kind: 'command', command: 'echo install-on-destination' }, cwd: '.', os: 'linux' },
+    ], toolchain: { kind: 'host' } } };
+    const moves: unknown[] = [];
+    const h = await setup({ running: true, waiveMoveApproval: false, setupReview, onMove: input => moves.push(input) });
+    try {
+      await h.choose('hz-build-1');
+      await vi.waitFor(() => expect(h.screen.findAllHostsByTestId('placement.move.setup'), h.screen.getTextContent()).not.toHaveLength(0));
+      expect(h.screen.getTextContent()).toContain('echo install-on-destination');
+      expect(h.screen.findAllHostsByTestId('placement.move.confirm')).toHaveLength(1);
+      expect(moves).toEqual([]);
+      await h.screen.pressByTestIdAsync('placement.move.cancel');
+      expect(moves).toEqual([]);
+      expect(h.screen.findAllHostsByTestId('placement.move.confirm')).toHaveLength(0);
+      await h.choose('hz-build-1');
+      await vi.waitFor(() => expect(h.screen.findAllHostsByTestId('placement.move.setup'), h.screen.getTextContent()).not.toHaveLength(0));
+      await h.screen.pressByTestIdAsync('placement.move.confirm');
+      await vi.waitFor(() => expect(moves).toHaveLength(1));
+      expect(moves[0]).toMatchObject({ setupReview });
+    } finally { await h.screen.unmount(); }
+  });
+  it('shows a typed setup inspection refusal before submitting Move', async () => {
+    const moves: unknown[] = [];
+    const h = await setup({ running: true, onMove: input => moves.push(input), setupInspectionRefusal: {
+      ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'private setup inspection failure',
+      effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 },
+    } });
+    try {
+      await h.choose('hz-build-1');
+      await vi.waitFor(() => expect(h.screen.findByTestId('placement.move.refused')).toBeTruthy());
+      await h.screen.pressByTestIdAsync('placement.move.refused.details');
+      const text = h.screen.getTextContent();
+      expect(text).toContain('rpc.admission.machine');
+      expect(text).toContain('false');
+      expect(text).toContain('custodian_only');
+      expect(text).toContain(RPC_ERROR_CODES.FORBIDDEN);
+      expect(text).not.toContain('private setup inspection failure');
+      expect(moves).toEqual([]);
+    } finally { await h.screen.unmount(); }
+  });
+  it('SV-C08 presents a relocation refusal through the local service owner', async () => {
+    const h = await setup({ running: true, onMove: () => {}, moveReply: { status: 'refused', reasonCode: 'native_check_unavailable' } });
+    try {
+      await h.choose('hz-build-1');
+      await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('errors.machineNativeCheckUnavailable'));
+      expect(h.screen.getTextContent()).not.toContain('projectServices.moveRefused');
+    } finally { await h.screen.unmount(); }
+  });
+  it('SV-C08 presents a thrown typed relocation failure without foreign prose in Details', async () => {
+    const addressed = createFrontDoorRuntimeActionExecutor();
+    const failure = Object.assign(new Error('foreign relocation diagnostic prose'), { code: 'native_check_unavailable',
+      requestId: 'move-refusal', effectAttempted: false,
+      failureCause: { phase: 'relocation.prepare', errorClass: 'Error', errorCode: 'native_check_unavailable', httpStatus: null } });
+    // The addressed Action is the boundary; placement observation and failure presentation remain real.
+    const execute: ReturnType<typeof createFrontDoorRuntimeActionExecutor> = Object.assign(async (...args: Parameters<typeof addressed>) => {
+      if (args[0].actionId === 'projects.service.relocate') throw failure;
+      return addressed(...args);
+    }, { actionExecute: addressed.actionExecute });
+    const h = await setup({ running: true, currentAccount: true, sharedObservation: true, serviceRuntime: execute });
+    try {
+      await h.choose('hz-build-1');
+      await vi.waitFor(() => expect(h.screen.getTextContent()).toContain('errors.machineNativeCheckUnavailable'));
+      await h.screen.pressByTestIdAsync('placement.move.refused.details');
+      expect(h.screen.getTextContent()).toContain('native_check_unavailable');
+      expect(h.screen.getTextContent()).toContain('move-refusal');
+      expect(h.screen.getTextContent()).toContain('false');
+      expect(h.screen.getTextContent()).not.toContain('foreign relocation diagnostic prose');
+    } finally { await h.screen.unmount(); }
+  });
+  it('does not add a shared confirmation after the authored Move review under default host policy', async () => {
+    const moves: unknown[] = [];
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.confirm).mockClear();
+    const { screen, choose, writes } = await setup({ running: true, waiveMoveApproval: false,
+      onMove: input => moves.push(input) });
+    try {
+      await choose('hz-build-1');
+      await vi.waitFor(() => expect(screen.findAllHostsByTestId('placement.move.confirm')).toHaveLength(1));
+      expect(Modal.confirm).not.toHaveBeenCalled();
+      expect(moves).toEqual([]);
+      expect(fixture!.boundary.list()).toEqual([]);
+      await screen.pressByTestIdAsync('placement.move.confirm');
+      await vi.waitFor(() => expect(screen.findByTestId('placement.move.refused')).toBeTruthy());
+      expect(Modal.confirm).not.toHaveBeenCalled();
+      expect(moves).toHaveLength(1);
+      expect(moves[0]).toMatchObject({
+        sourceMachineId: 'devbox',
+        currentTarget: { managedServiceId: 'instance', machineId: 'devbox' },
+        selectedTarget: { machineId: 'hz-build-1' },
+        destination: { kind: 'workers', destination: { kind: 'machine', machineId: 'hz-build-1' } },
+      });
+      expect(fixture!.boundary.list()).toEqual([]);
+      expect(writes).toEqual([]);
+    } finally { await screen.unmount(); }
+  });
+  it('reviews the source checkout Machine separately from incumbent and receiver Machines', async () => {
+    const moves: unknown[] = [];
+    const h = await setup({ running: true, liveFeeds: true, sharedObservation: true, offerWorker: true,
+      initialBindingMachineId: 'hz-build-1', waiveMoveApproval: false, onMove: input => moves.push(input) });
+    try {
+      await h.choose('pool-worker');
+      await vi.waitFor(() => expect(h.screen.findByTestId('placement.move.confirm')).toBeTruthy());
+      await h.screen.pressByTestIdAsync('placement.move.confirm');
+      await vi.waitFor(() => expect(moves).toHaveLength(1));
+      expect(moves[0]).toMatchObject({ sourceMachineId: 'devbox',
+        currentTarget: { machineId: 'hz-build-1' }, selectedTarget: { machineId: 'pool-worker' } });
+    } finally { await h.screen.unmount(); }
+  });
   it('opens only this Project pending approval bodies across unrelated Starts, Back and reconnect', async () => {
     const bodyReads: string[] = [];
     const h = await setup({ running: false, actualFails: true, liveFeeds: true, sharedObservation: true, waitEnabled: false,
@@ -538,9 +738,9 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       let holdPlacement = false;
       let operation: ActionOperationSnapshotV1;
       const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-      const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-        isActionApprovalRequired: () => false, runtimeActionExecute: createDefaultRuntimeActionExecutor(),
-      })));
+      const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+         runtimeActionExecute: createDefaultRuntimeActionExecutor(),
+      }), 'artifact-account'));
       const h = await setup({ running: false, serviceState: nativeState, liveFeeds: true, sharedObservation: true, serviceRuntime: execute,
         onCommit: () => captureFrame(),
         waiveStartApproval: true,
@@ -556,7 +756,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
             id: 'server-target', source: 'managed_service', machineId, workspaceId: 'checkout',
             workspace: { serverId: h.serverId, machineId, workspaceId: 'checkout', rootPath: '/src/happier' },
             declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'server' } },
-            cwd: '/src/happier', title: 'server', confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [],
+            cwd: '/src/happier', title: 'server', confidence: 'high', state: 'available', serviceState: 'stopped', actions: ['start'],
           }] : [] } }),
       });
       const workspace = { serverId: h.serverId, machineId: 'devbox', workspaceId: 'checkout', rootPath: '/src/happier' };
@@ -578,10 +778,12 @@ describe('Service Runs on through the placement and relocation Actions', () => {
           captureFrame = () => {};
         }
         else {
+          const homeIdentity = getServerProfileById(h.serverId)?.serverIdentityId;
+          if (!homeIdentity) throw new Error('expected_home_identity');
           const request = { machineId, targetId: 'declared-server', workspace, declaration };
           const approval: ApprovalRequestV2 = { v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
             createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: 'localServices.launcher.start', actionArgs: request,
-            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: h.serverId,
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: h.serverId, serverIdentityId: homeIdentity,
               accountId: 'artifact-account', actionId: 'localServices.launcher.start', requestId: 'settling-request', machineId },
             summary: 'Start server', decision: { kind: 'approve', decidedAtMs: 2 }, preview: { serviceStartReview: { request,
               target: { ...workspace, machineId, workspaceId: machineId === 'devbox' ? 'checkout' : 'worker-checkout', rootPath: machineId === 'devbox' ? '/src/happier' : '/copy' },
@@ -647,8 +849,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
         // without this instance (including a genuine native exit).
         placementRead = createDeferred<void>();
         holdPlacement = true;
-        await act(async () => { h.setRunning(false); publishLocalServiceInventorySnapshot({ ...await h.catalogBinding(), machineId }, {
-          v: 1, machineId, generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] }); });
+        await act(async () => { h.setRunning(false); });
         await vi.waitFor(() => expect(h.screen.findByTestId('service-row-start-row')).toBeTruthy());
         expect(h.screen.findByTestId('service-row-status-operation')).toBeNull();
         if (entry === 'app') {
@@ -684,6 +885,20 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       expect(h.screen.getTextContent()).toContain('Worker workstation');
       await act(async () => h.setSourceRef('different-checkout'));
       expect(h.screen.getTextContent()).not.toContain('Worker workstation');
+    } finally { read.resolve(); await h.screen.unmount(); }
+  });
+
+  it('says it is still checking while the first placement read holds the controls, and only then', async () => {
+    const read = createDeferred<void>();
+    const h = await setup({ running: true, waitEnabled: false, beforePlacementRead: () => read.promise });
+    try {
+      await vi.waitFor(() => expect(h.screen.findByTestId('placement.runsOn')).toBeTruthy());
+      // Both choices are held until the binding is known; the held row says why instead of only dimming.
+      expect(h.runsOn().props.disabled).toBe(true);
+      expect(h.runsOn().props.loading).toBe(true);
+      await act(async () => { read.resolve(); });
+      await vi.waitFor(() => expect(h.runsOn().props.disabled).toBe(false));
+      expect(h.runsOn().props.loading).toBeFalsy();
     } finally { read.resolve(); await h.screen.unmount(); }
   });
 
@@ -745,10 +960,9 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       expect(frames.length).toBeGreaterThan(0);
       expect(frames.every(frame => !frame.includes('localServices.rowStatus.loading') && !frame.includes('common.loading'))).toBe(true);
       capture = () => {};
-      await act(async () => { updatedAt = 3; h.setRunning(false); hold = false; bindingRead.resolve();
-        publishLocalServiceInventorySnapshot({ ...await h.catalogBinding(), machineId: 'devbox' }, {
-          v: 1, machineId: 'devbox', generatedAt: 3, refreshState: 'idle', entries: [], diagnostics: [] }); });
-      await vi.waitFor(() => expect(h.screen.findByTestId('service-row-start-row')).toBeTruthy());
+      await act(async () => { updatedAt = 3; h.setRunning(false); hold = false; bindingRead.resolve(); });
+      await vi.waitFor(() => expect(h.screen.findByTestId('service-row-start-row'), h.screen.getTextContent()).toBeTruthy());
+      expect(h.screen.findByTestId('service-row-status-running')).toBeNull();
       expect(h.screen.getTextContent()).not.toContain('common.loading');
     } finally { bindingRead.resolve(); await h.screen.unmount(); }
   });
@@ -759,9 +973,9 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     const dispatched = createDeferred<void>();
     const reply = createDeferred<void>();
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: () => false, runtimeActionExecute: createDefaultRuntimeActionExecutor(),
-    })));
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+       runtimeActionExecute: createDefaultRuntimeActionExecutor(),
+    }), 'artifact-account'));
     const h = await setup({ running: false, sharedObservation: true, withRow: true, collapsedRow: true, waitEnabled: false,
       serviceRuntime: execute, waiveStartApproval: true,
       onStart: async () => { dispatched.resolve(); await reply.promise; },
@@ -785,11 +999,11 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     const reply = createDeferred<void>();
     const entered = createDeferred<void>();
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const { isActionApprovalRequiredInState } = await import('@/sync/domains/settings/actionsSettings');
-    const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: (actionId, context) => isActionApprovalRequiredInState(storage.getState(), actionId, context),
+    const { resolveExecutorActionsSettingsV1 } = await import('@/sync/domains/settings/actionsSettings');
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+      readActionsSettings: () => resolveExecutorActionsSettingsV1(storage.getState().settings),
       runtimeActionExecute: createDefaultRuntimeActionExecutor(),
-    })));
+    }), 'artifact-account'));
     const h = await setup({ running: false, sharedObservation: true, withRow: true,
       serviceRuntime: execute, waiveStartApproval: true,
       saved: { runsOn: { kind: 'workers', destination: { kind: 'machine', machineId: 'hz-build-1' } }, unavailable: 'fail' },
@@ -896,8 +1110,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       expect(h.screen.getTextContent()).not.toContain('common.loading');
       h.setActualFails(false);
       await act(async () => { h.setRowMachine(machineId); h.setRunning(true);
-        publishLocalServiceInventorySnapshot({ ...await h.catalogBinding(), machineId }, {
-          v: 1, machineId, generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] }); });
+        publishHomeAccountChange(h.serverId, undefined, { source: 'connected' }); });
       await vi.waitFor(() => expect(h.screen.findByTestId('service-row-status-running'), JSON.stringify({ text: h.screen.getTextContent(),
         calls: remote.mock.calls.slice(-10).map(([call]) => ({ machineId: call.machineId, method: call.method, payload: call.payload })) })).toBeTruthy());
     } finally { await h.screen.unmount(); }
@@ -939,14 +1152,12 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       expect(h.screen.getTextContent()).not.toContain('common.loading');
       h.setActualFails(false);
       await act(async () => { h.setRowMachine(machineId); h.setRunning(true);
-        publishLocalServiceInventorySnapshot({ ...await h.catalogBinding(), machineId }, {
-          v: 1, machineId, generatedAt: 2, refreshState: 'idle', entries: [], diagnostics: [] }); });
+        publishHomeAccountChange(h.serverId, undefined, { source: 'connected' }); });
       await vi.waitFor(() => expect(h.screen.findByTestId('service-row-status-running'), h.screen.getTextContent()).toBeTruthy());
       // The receipt has handed off. A later failed refresh carries no new native
       // fact: retain the admitted Running binding without reviving receipt Loading.
       h.setActualFails(true);
-      await act(async () => publishLocalServiceInventorySnapshot({ ...await h.catalogBinding(), machineId }, {
-        v: 1, machineId, generatedAt: 3, refreshState: 'idle', entries: [], diagnostics: [] }));
+      await act(async () => publishHomeAccountChange(h.serverId, undefined, { source: 'connected' }));
       await vi.waitFor(async () => expect((await h.bindingState(machineId)).refreshStatus).toBe('error'));
       expect(h.screen.findByTestId('service-row-status-running')).toBeTruthy();
       expect(h.screen.findByTestId('service-row-start-row')).toBeNull();
@@ -954,19 +1165,58 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     } finally { await h.screen.unmount(); }
   });
 
-  it.each(['worker', 'pool', 'primary', 'override', 'unavailable'] as const)('addresses normal Start from current saved placement (%s)', async destination => {
+  it('addresses an admitted Start while the observation provider credential read is still pending', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+
+      runtimeActionExecute: createDefaultRuntimeActionExecutor(),
+    }), 'artifact-account'));
+    const observationRead = createDeferred<void>();
+    const readStarted = createDeferred<void>();
+    const starts: Readonly<{ machineId: string; params: unknown }>[] = [];
+    const choice = { kind: 'workers', destination: { kind: 'machine', machineId: 'hz-build-1' } } as const;
+    const h = await setup({ running: false, sharedObservation: true, waitEnabled: false,
+      serviceRuntime: execute, saved: { runsOn: choice, unavailable: 'fail' },
+      onStart: request => starts.push(request),
+      beforeRender: async serverId => {
+        const profile = getServerProfileById(serverId)!;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId });
+        // Secure storage is the boundary. Only the mounted observation's first
+        // read waits; the admitted Action can acquire its own credentials.
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementationOnce(async () => {
+          readStarted.resolve();
+          await observationRead.promise;
+          return credentials;
+        });
+      },
+    });
+    try {
+      await readStarted.promise;
+      await act(async () => { await h.start(); });
+      expect(starts).toEqual([expect.objectContaining({ machineId: 'hz-build-1', params: expect.objectContaining({ choice }) })]);
+      expect(h.writes).toEqual([]);
+    } finally {
+      await act(async () => { observationRead.resolve(); await flushHookEffects(); });
+      await h.screen.unmount();
+    }
+  });
+
+  it.each((['worker', 'pool', 'primary', 'override', 'unavailable'] as const).flatMap(destination =>
+    [true, false].map(sharedObservation => ({ destination, sharedObservation })),
+  ))('addresses normal Start from current saved placement ($destination, provider=$sharedObservation)', async ({ destination, sharedObservation }) => {
     const starts: Readonly<{ machineId: string; params: unknown }>[] = [];
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: () => false,
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+
       runtimeActionExecute: createDefaultRuntimeActionExecutor(),
-    })));
+    }), 'artifact-account'));
     const choice = destination === 'primary' ? { kind: 'primary' as const }
       : destination === 'pool' ? { kind: 'workers' as const, destination: { kind: 'pool' as const,
         poolId: '00000000-0000-4000-8000-000000000032', selection: 'automatic' as const } }
       : { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'hz-build-1' } };
     const { screen, start, failPlacementReads, writes } = await setup({ running: false,
-      sharedObservation: true, serviceRuntime: execute, saved: { runsOn: choice, unavailable: 'fail' },
+      sharedObservation, serviceRuntime: execute, saved: { runsOn: choice, unavailable: 'fail' },
       onStart: request => starts.push(request) });
     if (destination === 'unavailable') failPlacementReads();
     await act(async () => {
@@ -1078,12 +1328,13 @@ describe('Service Runs on through the placement and relocation Actions', () => {
   });
   it('opens Move confirmation after choosing an eligible worker through the open Runs on picker', async () => {
     const { screen, writes } = await setup({ running: true, serviceState: 'healthy', sharedObservation: true,
-      offerWorker: true, waiveMoveApproval: false });
+      offerWorker: true, waiveMoveApproval: false, currentAccount: true });
     await screen.pressByTestIdAsync('placement.runsOn');
-    await vi.waitFor(() => expect(screen.tree.findAll(node => typeof node.props.testID === 'string'
-      && node.props.testID.includes('pool-worker')).map(node => node.props.testID)).toContain('placement.picker-option:pool-worker'));
+    await vi.waitFor(() => expect(screen.findByTestId('placement.picker-option:pool-worker')?.props.disabled,
+      screen.getTextContent()).toBe(false));
     await screen.pressByTestIdAsync('placement.picker-option:pool-worker');
-    await vi.waitFor(() => expect(screen.findByTestId('placement.move.confirm')).toBeTruthy());
+    await vi.waitFor(() => expect(screen.findByTestId('placement.move.confirm'),
+      screen.getTextContent()).toBeTruthy());
     expect(writes).toEqual([]);
     await screen.unmount();
   });
@@ -1092,7 +1343,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       serviceRuntime: createFrontDoorRuntimeActionExecutor() });
     const homeId = resolveServerProfileScopeIdForIdentifier(serverId);
     const requests = (['server', 'other'] as const).map(serviceName => ProjectServiceRelocateInputV1Schema.parse({
-      workspace: { serverId, refId: 'checkout' }, serviceName, requestId: `move-${serviceName}`,
+      workspace: { serverId, refId: 'checkout' }, sourceMachineId: 'devbox', serviceName, requestId: `move-${serviceName}`,
       currentTarget: { kind: 'managed_service', machineId: 'devbox', managedServiceId: `instance-${serviceName}` },
       destination: { kind: 'workers', destination: { kind: 'machine', machineId: 'hz-build-1' } }, selectedTarget: { machineId: 'hz-build-1' },
       desiredPlacement: { workspace: { serverId, refId: 'checkout' }, serviceName, expectedRevision: 'absent', expected: { kind: 'absent' },
@@ -1139,15 +1390,17 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     let request: Parameters<ReturnType<typeof createFrontDoorRuntimeActionExecutor>>[0] | undefined;
     let admitted: typeof request;
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: () => false,
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+
       runtimeActionExecute: createDefaultRuntimeActionExecutor({}, undefined, async value => {
         request = value;
         return { kind: 'approval_request_created', actionId: value.actionId, artifactId: 'move-approval' };
       }),
-    })));
+    }), 'artifact-account'));
     const { screen, choose, serverId, setLifecycle, setControlVisible, setRunning } = await setup({ running: true,
-      sharedObservation: true, serviceRuntime: async (...args) => { admitted = args[0]; return execute(...args); }, liveFeeds: true });
+      sharedObservation: true, serviceRuntime: Object.assign((...args: Parameters<typeof execute>) => {
+        admitted = args[0]; return execute(...args);
+      }, { actionExecute: execute.actionExecute }), liveFeeds: true });
     await choose('hz-build-1');
     await vi.waitFor(() => expect(screen.findByTestId('placement.move.approval')).toBeTruthy());
     expect(request!.input).toMatchObject({ requestId: request!.context?.actionRequestId });
@@ -1234,15 +1487,15 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     const { Dimensions } = await import('react-native');
     vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
     const { screen } = await setup({ running: true, disablePlacementRead: true, waitEnabled: false, showDivider: true });
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('localServices.actions.failure.refused'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffUnnamedMessage'));
     await screen.unmount();
   });
   it('attaches a front-door accepted Move with its single request identity and consumes native progress and stopped failure', async () => {
     let operation: ActionOperationSnapshotV1 | undefined;
     let identities: Readonly<{ input: unknown; context: unknown }> | undefined;
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: () => false,
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+
       // The daemon transport echoes the request identity selected by the host operation owner.
       runtimeActionExecute: createDefaultRuntimeActionExecutor({}, undefined, async request => {
         identities = { input: request.input, context: request.context?.actionRequestId };
@@ -1252,7 +1505,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
           createdAt: 1, startedAt: 1, cancellation: 'supported', progress: { kind: 'phase', phase: 'stopping', label: 'Stopping service' } };
         return { status: 'accepted', operation };
       }),
-    })));
+    }), 'artifact-account'));
     const { screen, choose, serverId, setRunning, runsOn } = await setup({ running: true,
       sharedObservation: true, serviceRuntime: execute, withRow: true });
     await choose('hz-build-1');
@@ -1290,13 +1543,13 @@ describe('Service Runs on through the placement and relocation Actions', () => {
   it.each(['running', 'detecting', 'healthy', 'unhealthy'] as const)('submits Move for a %s binding through the real placement observation and Action front door', async serviceState => {
     const requests: unknown[] = [];
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const execute = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: () => false,
+    const execute = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+
       runtimeActionExecute: createDefaultRuntimeActionExecutor({}, undefined, async request => {
         requests.push(request);
         return { status: 'refused', reasonCode: 'native_boundary_observed' };
       }),
-    })));
+    }), 'artifact-account'));
     const { screen, choose, writes } = await setup({ running: true, serviceState, candidateFails: serviceState === 'healthy', sharedObservation: true,
       waiveMoveApproval: false, serviceRuntime: execute });
     await choose('hz-build-1');
@@ -1332,7 +1585,7 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     expect(screen.findByTestId('placement.move.confirm')).toBeNull();
   });
 
-  it.each(['ready', 'preset', 'dual', 'cancel', 'back', 'source-changed', 'declaration-changed', 'unknown', 'inventory', 'move', 'move-cancel'] as const)('keeps New Machine selection effect-free and continues the exact Service once (%s)', async mode => {
+  it.each(['ready', 'preset', 'preset-refused', 'dual', 'cancel', 'back', 'source-changed', 'declaration-changed', 'unknown', 'inventory', 'move', 'move-cancel'] as const)('keeps New Machine selection effect-free and continues the exact Service once (%s)', async mode => {
     const acquisitions: unknown[] = [];
     const acquisitionRequests: (string | undefined)[] = [];
     const starts: unknown[] = [];
@@ -1344,21 +1597,40 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     const moving = mode === 'move' || mode === 'move-cancel';
     const heldEnrollment = ['dual', 'cancel', 'back', 'source-changed', 'declaration-changed', 'move', 'move-cancel'].includes(mode);
     let machine: ManagedMachineV1;
-    let inventoryReads = 0;
+    const inventoryReads: Array<Readonly<{ kind: 'get' | 'list'; input: unknown }>> = [];
     const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
-    const frontDoor = createFrontDoorRuntimeActionExecutor(createActionExecutor(createActionExecutorBoundaryFixture({
-      isActionApprovalRequired: () => false,
+    const createServicePreset = (homeId: string) => createPlainManagedMachinePresetFixture({
+      id: 'service-preset', homeId, revision: 1, name: 'Service worker',
+      owner: { kind: 'account', accountId: 'artifact-account' }, launch, controller, retention, wakeOnAcceptedMessage: false,
+    });
+    const frontDoor = createFrontDoorRuntimeActionExecutor(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+
+      // Preset reads are the Home transport boundary; the real creation owner
+      // qualifies its current result before it can request an acquisition.
+      machinePresetAction: async request => {
+        if (request.actionId !== 'machines.presets.get') throw new Error('unexpected_preset_transport');
+        return MachinePresetActionOutputSchemasV1['machines.presets.get'].parse(mode === 'preset-refused'
+          ? { kind: 'refused', code: 'preset_archived' }
+          : { kind: 'found', preset: createServicePreset(machine.homeId) });
+      },
       managedMachineAction: async request => {
         if (request.actionId === 'machines.managed.acquire') {
+          acquisitionRequests.push(request.context.actionRequestId ?? undefined);
+          // The native acquire owner now decides saved Preset currentness, before any allocation.
+          if (mode === 'preset-refused') throw Object.assign(new Error('preset_archived'), { code: 'preset_archived' });
           acquisitions.push(request.input);
           if (mode === 'unknown' && acquisitions.length === 1) throw new Error('allocation_ack_lost');
           return { managedId: 'paid-service', operation: { operationId: 'install-service' } };
         }
         if (request.actionId === 'machines.managed.get') {
+          inventoryReads.push({ kind: 'get', input: request.input });
           if (heldEnrollment) await enrollment.promise;
           return machine;
         }
-        if (request.actionId === 'machines.managed.list') { inventoryReads += 1; return { machines: [machine] }; }
+        if (request.actionId === 'machines.managed.list') {
+          inventoryReads.push({ kind: 'list', input: request.input });
+          return { machines: [machine] };
+        }
         throw new Error('unexpected_managed_transport');
       },
       actionOperationAction: async () => ({ kind: 'found', operation: { version: 1, operationId: 'install-service', revision: 2,
@@ -1369,20 +1641,25 @@ describe('Service Runs on through the placement and relocation Actions', () => {
         moves.push(request);
         return { status: 'refused', reasonCode: 'native_boundary_observed' };
       }),
-    })));
-    const execute: typeof frontDoor = async request => {
-      if (request.actionId === 'machines.managed.acquire') acquisitionRequests.push(request.context?.actionRequestId ?? undefined);
-      return frontDoor(request);
-    };
-    const { screen, writes, serverId, start, setSourceRef, setDetail, setDeclarationBasis, setControlVisible } = await setup({ running: moving, sharedObservation: true, serviceRuntime: execute,
+    }), 'artifact-account'));
+    const { screen, writes, serverId, start, setSourceRef, setDetail, setDeclarationBasis, setControlVisible } = await setup({ running: moving, sharedObservation: true, serviceRuntime: frontDoor,
       onStart: request => starts.push(request) });
     const homeId = getServerProfileById(serverId)!.serverIdentityId!;
     machine = { id: 'paid-service', homeId, custodianAccountId: 'artifact-account', launch, controller,
       allocation: 'bound', resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: 'native' } },
       creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention,
       wakeOnAcceptedMessage: false, ...(mode === 'inventory' ? {} : { enrolledMachineId: 'new-service-worker' }) };
-    const draft = createManagedMachineSelectionDraft({ enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
-      selection: mode === 'preset' ? { kind: 'preset', homeId, id: 'service-preset', revision: 1 }
+    const preset = createServicePreset(machine.homeId);
+    const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({
+      presetId: preset.id, mode: 'plain', projection: preset.opened.recipientProjection,
+      enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
+    });
+    if (!presetContentOverride) throw new Error('Expected the reviewed Plain Preset override');
+    const draft = createManagedMachineSelectionDraft({
+      ...((mode === 'preset' || mode === 'preset-refused') ? { presetContentOverride,
+        presetOrigin: { id: preset.id, homeId: preset.homeId, revision: preset.revision, controller, retention, wakeOnAcceptedMessage: false } } : {}),
+      enrollmentIdentity: { kind: 'existingUser', role: 'personal' },
+      selection: mode === 'preset' || mode === 'preset-refused' ? { kind: 'preset', homeId, id: 'service-preset', revision: 1 }
       : { kind: 'one-off', homeId, launch, controller, retention, wakeOnAcceptedMessage: false },
       receipt: { launch, controller, optionStatus: 'current', prerequisites: [], billing: { location: 'local', stoppedBilling: 'not-billed' },
         retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention, wakeOnAcceptedMessage: false } });
@@ -1414,6 +1691,16 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     if (moving) {
       await screen.pressByTestIdAsync('placement.move.confirm');
     } else act(() => { completion = start(); });
+    if (mode === 'preset-refused') {
+      await act(async () => { await completion; });
+      expect(acquisitionRequests).toHaveLength(1);
+      expect(acquisitions).toEqual([]);
+      expect(starts).toEqual([]);
+      expect(moves).toEqual([]);
+      expect(writes).toEqual([]);
+      await screen.unmount();
+      return;
+    }
     await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
     if (heldEnrollment || mode === 'inventory') {
       expect(starts).toEqual([]);
@@ -1427,7 +1714,14 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       if (mode === 'back') await act(async () => { setControlVisible(false); });
       if (mode === 'dual') await act(async () => { await start(); });
       if (mode === 'inventory') {
-        await vi.waitFor(async () => { await flushHookEffects(); expect(inventoryReads).toBeGreaterThan(0); });
+        await vi.waitFor(async () => {
+          await flushHookEffects();
+          expect(inventoryReads.length).toBeGreaterThan(1);
+        });
+        expect(inventoryReads).toEqual([
+          { kind: 'get', input: { homeId, managedId: 'paid-service' } },
+          { kind: 'get', input: { homeId, managedId: 'paid-service' } },
+        ]);
         machine = { ...machine, enrolledMachineId: 'new-service-worker' };
         act(() => publishHomeAccountChange(serverId));
       }
@@ -1605,13 +1899,19 @@ describe('Service Runs on through the placement and relocation Actions', () => {
       domainRef: { kind: 'projectService', purpose: 'relocation', workspace: {
         serverId, machineId: 'devbox', workspaceId: 'checkout', rootPath: '/src/happier' },
       declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'server' } } },
-      progress: { kind: 'phase', phase, label: 'Move phase' }, error: { errorCode: 'move_failed', error: 'Move failed' } };
+      progress: { kind: 'phase', phase, label: 'Move phase' },
+      error: { errorCode: 'move_failed', error: 'private move failure', requestId: 'retained-move-refusal',
+        effectAttempted: true, failureCause: { phase: 'relocation.move', errorClass: 'Error', errorCode: null, httpStatus: null } } };
     await act(async () => {
       publishActionOperationObservation({ serverId, machineId: 'devbox', observation: 'available', snapshots: [operation] });
       attach(operation);
     });
     await vi.waitFor(() => expect(screen.findByTestId('placement.move.inspect')).toBeTruthy());
     expect(screen.getTextContent()).toContain('projectServices.moveUnknown');
+    await screen.pressByTestIdAsync('placement.move.operation.details');
+    expect(screen.getTextContent()).toContain('retained-move-refusal');
+    expect(screen.getTextContent()).toContain('relocation.move');
+    expect(screen.getTextContent()).not.toContain('private move failure');
     expect(screen.findByTestId('placement.move.refused')).toBeNull();
     expect(runsOn().props.disabled).toBe(true);
     await choose('hz-build-1');
@@ -1725,6 +2025,9 @@ describe('Service Runs on through the placement and relocation Actions', () => {
   it('offers no workers for a primary-only service', async () => {
     const { screen, runsOn } = await setup({ running: false, portable: false, waitEnabled: false });
     await vi.waitFor(() => expect(String(runsOn().props.subtitle)).toBe('projectServices.primaryOnly'));
+    // The reason is a sentence: a narrow pane wraps it rather than cutting it to its first words.
+    const { Text } = await import('@/components/ui/text/Text');
+    expect(findTestInstanceByTypeContainingText(runsOn(), Text, 'projectServices.primaryOnly')?.props.numberOfLines).toBeUndefined();
     const { WorkerDestinationPicker } = await import('@/components/projects/workers/WorkerDestinationPicker');
     expect(screen.tree.findAllByType(WorkerDestinationPicker)).toHaveLength(0);
     // A primary-only service has nothing to choose: no control that can never succeed, no dimmed row.
@@ -1737,6 +2040,17 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     const { screen, runsOn } = await setup({ running: true, waitEnabled: false });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('projectServices.runsHere'));
     expect(runsOn().props.disabled).toBeFalsy();
+  });
+
+  it('says why the fallback cannot change while the service runs, and stays quiet once it is stopped', async () => {
+    const live = await setup({ running: true, waitEnabled: false });
+    await vi.waitFor(() => expect(live.screen.getTextContent()).toContain('projectServices.fallbackLocked'));
+    expect(live.screen.findByTestId('placement.fallback:fail')?.props.accessibilityState).toMatchObject({ disabled: true });
+    await live.screen.unmount();
+    const stopped = await setup({ running: false, waitEnabled: false });
+    await vi.waitFor(() => expect(stopped.screen.findByTestId('placement.fallback:fail')?.props.accessibilityState).toMatchObject({ disabled: false }));
+    expect(stopped.screen.getTextContent()).not.toContain('projectServices.fallbackLocked');
+    await stopped.screen.unmount();
   });
 
   it('does not claim primary-only custody when the actual binding is unavailable', async () => {
@@ -1812,18 +2126,17 @@ describe('Service Runs on through the placement and relocation Actions', () => {
 
   it('resolves an Automatic pool to one exact Machine before the default Move review', async () => {
     const poolId = '00000000-0000-4000-8000-000000000032';
-    const { screen, writes, poolReads, choosePool } = await setup({ running: true, waiveMoveApproval: false });
+    const { screen, writes, poolReads, workerStatusRequests, choosePool } = await setup({ running: true, waiveMoveApproval: false });
     await choosePool(poolId);
     await vi.waitFor(() => expect(screen.findByTestId('placement.move')).toBeTruthy());
     expect(poolReads).toEqual([{ poolId }]);
     expect(screen.getTextContent()).toContain('pool-worker');
     await screen.pressByTestIdAsync('placement.move.cancel');
-    expect(JSON.stringify(remote.mock.calls)).toContain('pool-worker');
-    expect(remote.mock.calls).toContainEqual([expect.objectContaining({
-      machineId: 'pool-worker', payload: expect.objectContaining({
+    expect(workerStatusRequests).toContainEqual(expect.objectContaining({
+      target: expect.objectContaining({ machineId: 'pool-worker' }), input: expect.objectContaining({
         purpose: 'service-start', workspace: expect.objectContaining({ refId: 'checkout' }),
       }),
-    })]);
+    }));
     expect(writes).toEqual([]);
   });
 });

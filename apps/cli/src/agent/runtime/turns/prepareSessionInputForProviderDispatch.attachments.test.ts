@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildComposerReferenceMentionPayloadV1 } from '@happier-dev/protocol/runtime/input/composerReferenceProviderV1';
 
 import {
   prepareSessionInputForProviderDispatch,
@@ -7,6 +9,10 @@ import {
   type SessionInputDispatchServices,
 } from './prepareSessionInputForProviderDispatch';
 import { StructuredInputComposerAttachmentResolutionError } from './resolveStructuredInputProviderContext';
+import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { classifyPrimarySessionRuntimeIssue, surfacePrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/surfacePrimarySessionRuntimeIssue';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 
 const structuredInput = HappierStructuredInputV1Schema.parse({
   v: 1,
@@ -16,13 +22,17 @@ const structuredInput = HappierStructuredInputV1Schema.parse({
     attachment: { pluginId: 'acme.issue-context', localId: 'issue' },
     key: 'issue-42',
     value: { issueId: '42' },
-    presentation: { label: 'Issue #42', typeLabel: 'Issue' },
+    presentation: { label: 'Issue #42', description: 'Acme project', typeLabel: 'Issue' },
   }],
 });
 
-function prepare(services: SessionInputDispatchServices) {
+function prepare(services: SessionInputDispatchServices, boundary: 'attachment' | 'reference' = 'attachment') {
+  const input = boundary === 'attachment' ? structuredInput : HappierStructuredInputV1Schema.parse({ v: 1, mentions: [{
+    ...buildComposerReferenceMentionPayloadV1({ reference: { pluginId: 'acme.issue-context', localId: 'issue' },
+      candidate: { id: 'issue-42', label: 'Issue #42' } }), token: '@Issue #42',
+  }] });
   return prepareSessionInputForProviderDispatch({
-    prompt: { text: 'Review this issue', localId: 'input-1', structuredInput },
+    prompt: { text: 'Review this issue', localId: 'input-1', structuredInput: input },
     transformedUserText: 'Review this issue',
     providerNativeCommand: false,
     signal: new AbortController().signal,
@@ -32,6 +42,15 @@ function prepare(services: SessionInputDispatchServices) {
 }
 
 describe('Composer attachment dispatch failure classification', () => {
+  it('holds a protected Discussion original when target hydration is unavailable', async () => {
+    const failed = await prepareSessionInputForProviderDispatch({
+      prompt: { text: 'Read the committed file', localId: 'original-input', discussionAddressing: {
+        discussionId: 'discussion-1', messageId: 'question', throughSeq: 2, participantSessionId: 'session-1',
+      } }, transformedUserText: 'Read the committed file', providerNativeCommand: false,
+      signal: new AbortController().signal, localId: 'original-input', services: { sessionId: 'session-1' },
+    }).then(() => null, error => error);
+    expect(readStructuredInputPreparationFailure(failed)).toMatchObject({ code: 'discussion_attachment_preparation_unavailable', retryable: true });
+  });
   // Only the daemon turn-contribution RPC is substituted. Projection, envelope
   // validation, failure classification and provider context rendering stay real.
   it('distinguishes an absent dispatch service from a resolver that throws', async () => {
@@ -62,6 +81,115 @@ describe('Composer attachment dispatch failure classification', () => {
         resolveComposerAttachmentForDispatch: async () => { throw error; },
       })).rejects.toBe(error);
     }
+  });
+
+  it('retains code-only daemon refusal evidence without the private exception', async () => {
+    const privateText = 'PRIVATE_ACCOUNT_CONTENT_AND_CREDENTIAL';
+    const failed = await prepare({ sessionId: 'session-1',
+      resolveComposerAttachmentForDispatch: async () => { throw new PluginError({
+        code: 'triage_account_storage_unavailable', message: privateText, retryable: true,
+        details: { credential: privateText, cause: { code: 'triage_account_storage_unavailable', stage: 'dispatch', requestId: 'preparation-request-132' } },
+      }); },
+    }).catch((error: unknown) => error);
+    expect(readStructuredInputPreparationFailure(failed)).toMatchObject({
+      code: 'composer_attachment_resolution_failed', retryable: true,
+      preparationCause: { code: 'triage_account_storage_unavailable', stage: 'dispatch', requestId: 'preparation-request-132' },
+    });
+    expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failed, preparingPrompt: true }))
+      .toMatchObject({ source: 'dependency_failure', failureCause: { preparationCause: { requestId: 'preparation-request-132' } } });
+    expect(JSON.stringify(failed)).not.toContain(privateText);
+    expect(failed).not.toHaveProperty('cause');
+  });
+
+  it('identifies a blocked attachment in the failed turn and its typed preparation settlement', async () => {
+    const failed = await prepare({
+      sessionId: 'session-1',
+      resolveComposerAttachmentForDispatch: async input => ({
+        attachments: input.request.attachments.map(({ instanceId }) => ({
+          instanceId, status: 'notFound', retryable: false, message: 'It no longer exists in its source.',
+        })),
+      }),
+    }).catch((error: unknown) => error);
+    const preparation = readStructuredInputPreparationFailure(failed);
+    expect(preparation).toMatchObject({ code: 'composer_attachment_resolution_not_found', retryable: false });
+    const mutations: RuntimeSessionTurnMutationV1[] = [];
+    const previews: string[] = [];
+    const sessionTurnLifecycle = createSessionTurnLifecycle({
+      session: { sessionId: 'session-1', enqueueSessionTurnMutation(mutation, preview) {
+        mutations.push(mutation);
+        if (preview !== undefined) previews.push(preview);
+      } },
+    });
+    const issue = await surfacePrimarySessionRuntimeIssue({
+      cause: 'session_error', error: failed, preparingPrompt: true, allocateTurnWhenIdle: true,
+      session: { sessionId: 'session-1', sessionTurnLifecycle },
+    });
+    expect(issue).toMatchObject({ source: 'dependency_failure', code: 'attachment_unavailable',
+      failureCause: { code: preparation?.code, retryable: false },
+    });
+    expect(mutations.at(-1)).toMatchObject({ action: 'fail', issue: {
+      failureCause: { code: preparation?.code, retryable: false },
+    } });
+    expect(previews).toEqual([expect.stringMatching(/Acme project.*Issue #42.*no longer exists/)]);
+    expect(JSON.stringify({ mutations, issue, preparation, failed })).not.toContain('Issue #42');
+  });
+
+  it.each([
+    ['attachment', 'authority_unavailable_before_effect'], ['attachment', 'outcome_unknown_after_dispatch'],
+    ['reference', 'authority_unavailable_before_effect'], ['reference', 'outcome_unknown_after_dispatch'],
+  ] as const)(
+    'retains native refusal evidence and retry policy at %s preparation (%s)', async (boundary, kind) => {
+      const error = createNativeAgentSessionEffectBoundaryError(kind);
+      error.message = 'PRIVATE_NATIVE_EXCEPTION';
+      const failed = await prepare({ sessionId: 'session-1',
+        resolveComposerAttachmentForDispatch: async () => { throw error; },
+        resolveComposerReference: async () => { throw error; },
+      }, boundary).catch((failure: unknown) => failure);
+      expect(readStructuredInputPreparationFailure(failed)).toMatchObject({
+        code: boundary === 'attachment' ? 'composer_attachment_resolution_failed' : 'composer_reference_unavailable',
+      });
+      expect(readStructuredInputPreparationFailure(failed)).toMatchObject({
+        retryable: error.retryable, preparationCause: { code: error.code, stage: 'dispatch' },
+      });
+      expect(JSON.stringify(failed)).not.toContain('PRIVATE_NATIVE_EXCEPTION');
+    },
+  );
+
+  it.each(['attachment', 'reference'] as const)('excludes an arbitrary private exception code from %s preparation evidence', async boundary => {
+    const privateText = 'PRIVATE_PROMPT_AND_CREDENTIAL_CODE';
+    const error = Object.assign(new Error(privateText), { code: privateText });
+    const failed = await prepare({ sessionId: 'session-1',
+      resolveComposerAttachmentForDispatch: async () => { throw error; },
+      resolveComposerReference: async () => { throw error; },
+    }, boundary).catch((failure: unknown) => failure);
+    expect(readStructuredInputPreparationFailure(failed)).toMatchObject({
+      code: boundary === 'attachment' ? 'composer_attachment_resolution_failed' : 'composer_reference_unavailable',
+    });
+    expect(readStructuredInputPreparationFailure(failed)).not.toHaveProperty('preparationCause');
+    expect(JSON.stringify(failed)).not.toContain(privateText);
+  });
+
+  it('retains a typed PluginError refusal when no valid nested cause is available', async () => {
+    const error = new PluginError({ code: 'triage_account_storage_unavailable', message: 'PRIVATE_CREDENTIAL',
+      details: { cause: { code: 'PRIVATE_CREDENTIAL', stage: 'not_a_stage' } } });
+    const failed = await prepare({ sessionId: 'session-1',
+      resolveComposerAttachmentForDispatch: async () => { throw error; },
+    }).catch((failure: unknown) => failure);
+    expect(readStructuredInputPreparationFailure(failed)).toMatchObject({
+      preparationCause: { code: error.code, stage: 'dispatch' },
+    });
+    expect(JSON.stringify(failed)).not.toContain('PRIVATE_CREDENTIAL');
+  });
+
+  it('retains a definitive connected-account refusal instead of making it transient', async () => {
+    const failed = await prepare({ sessionId: 'session-1',
+      resolveComposerAttachmentForDispatch: async () => { throw new PluginError({
+        code: 'github_credential_unavailable', message: 'PRIVATE_CREDENTIAL', retryable: false,
+      }); },
+    }).catch((failure: unknown) => failure);
+    expect(readStructuredInputPreparationFailure(failed)).toMatchObject({ retryable: false,
+      preparationCause: { code: 'github_credential_unavailable', stage: 'dispatch' } });
+    expect(JSON.stringify(failed)).not.toContain('PRIVATE_CREDENTIAL');
   });
 
   it('projects an external declared attachment through the real provider preparation', async () => {

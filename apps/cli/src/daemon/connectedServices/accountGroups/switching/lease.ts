@@ -1,3 +1,4 @@
+import { setTimeout, clearTimeout } from 'node:timers';
 import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
 import type { ConnectedServiceAuthGroupCandidateDecisionTrace } from '../selection/selectConnectedServiceAuthGroupCandidate';
 import type { ConnectedServiceAuthGroupSwitchResult } from './ConnectedServiceAuthGroupSwitchCoordinator';
@@ -65,7 +66,7 @@ function buildLeaseResultCompletion(
 ): LeaseResultCompletion {
     return {
         kind: 'result',
-        activeProfileId: context?.activeProfileId ?? ('activeProfileId' in result ? result.activeProfileId : null),
+        activeProfileId: context?.activeProfileId ?? ('activeProfileId' in result ? result.activeProfileId ?? null : null),
         generation: context?.generation ?? result.generation,
         result,
     };
@@ -150,12 +151,14 @@ export class InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<
                 const current = this.pendingByKey.get(key);
                 if (current !== entry || entry.settled) return;
                 entry.settled = true;
+                this.pendingByKey.delete(key);
                 current.resolve({ status: 'completed', completion });
             },
             completeResult: (result, context) => {
                 const current = this.pendingByKey.get(key);
                 if (current !== entry || entry.settled) return;
                 entry.settled = true;
+                this.pendingByKey.delete(key);
                 current.resolve({ status: 'completed_result', completion: buildLeaseResultCompletion(result, context) });
             },
             finish: () => {

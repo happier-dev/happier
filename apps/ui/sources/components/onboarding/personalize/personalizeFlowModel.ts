@@ -1,3 +1,5 @@
+import type { SessionRowLayout } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import {
     readLocalNotificationPreference,
     type LocalNotificationPreferenceId,
@@ -33,8 +35,8 @@ export type PersonalizePageId = typeof PERSONALIZE_PAGES[number];
 export type ThemeModeChoice = 'adaptive' | 'light' | 'dark';
 export type ToolChromeChoice = 'activity_feed' | 'cards';
 export type ToolDetailChoice = Settings['toolViewDetailLevelDefault'];
-export type ListDensityChoice = 'detailed' | 'cozy' | 'narrow';
-export type AttentionPlacementChoice = 'off' | 'withinGroups' | 'global';
+export type ListDensityChoice = SessionRowLayout['preset'];
+export type AttentionPlacementChoice = Settings['sessionListAttentionPlacementV1'];
 
 export type PersonalizeChoices = Readonly<{
     theme: ThemeModeChoice;
@@ -76,8 +78,8 @@ export function readPersonalizeChoices(account: Settings, local: Pick<LocalSetti
         toolDetail: account.toolViewDetailLevelDefault,
         toolTap: account.toolViewTapAction === 'open' ? 'open' : 'expand',
         listLayout: resolveSessionListLayoutChoice(account),
-        listDensity: account.sessionListDensity,
-        attention: account.sessionListAttentionPromotionModeV1,
+        listDensity: readSessionRowLayout(account.collectionDisplayPreferencesV1).preset,
+        attention: account.sessionListAttentionPlacementV1,
         notifyNeedsYou: notificationsOn && read('permissionRequests') && read('userActions'),
         notifyFinished: notificationsOn && read('ready'),
         notifyPreview: read('readyPreview') && read('requestPreview'),
@@ -92,9 +94,9 @@ export type PersonalizeSettingWrite = Readonly<
     | { anchor: 'transcript.timelineChrome'; value: ToolChromeChoice }
     | { anchor: 'transcript.defaultToolDetailLevel'; value: ToolDetailChoice }
     | { anchor: 'transcript.cardTapAction'; value: PersonalizeChoices['toolTap'] }
-    | { anchor: 'session.layout'; value: SessionListLayoutChoice }
-    | { anchor: 'session.listDensity'; value: ListDensityChoice }
-    | { anchor: 'session.attentionPromotion'; value: AttentionPlacementChoice }
+    | { anchor: 'session.list.layout'; value: SessionListLayoutChoice }
+    | { anchor: 'appearance.collectionDisplay'; value: { kind: 'sessionWork'; rowLayout: { preset: ListDensityChoice } } }
+    | { anchor: 'session.list.attentionPlacement'; value: AttentionPlacementChoice }
     | { anchor: 'notifications.localPermissionRequests' | 'notifications.localUserActions'
         | 'notifications.ready' | 'notifications.readyPreview' | 'notifications.requestPreview'
         | 'notifications.localEnabled'; value: boolean }
@@ -135,12 +137,12 @@ export function resolvePersonalizeStepWrite(
             ] };
         case 'work':
             return { ...NO_WRITE, settings: [
-                ...(draft.listLayout !== current.listLayout ? [{ anchor: 'session.layout' as const, value: draft.listLayout }] : []),
-                ...(draft.listDensity !== current.listDensity ? [{ anchor: 'session.listDensity' as const, value: draft.listDensity }] : []),
+                ...(draft.listLayout !== current.listLayout ? [{ anchor: 'session.list.layout' as const, value: draft.listLayout }] : []),
+                ...(draft.listDensity !== current.listDensity ? [{ anchor: 'appearance.collectionDisplay' as const, value: { kind: 'sessionWork' as const, rowLayout: { preset: draft.listDensity } } }] : []),
             ] };
         case 'attention':
             return { ...NO_WRITE, settings: draft.attention !== current.attention
-                ? [{ anchor: 'session.attentionPromotion', value: draft.attention }] : [] };
+                ? [{ anchor: 'session.list.attentionPlacement', value: draft.attention }] : [] };
         case 'notifications':
             return resolveNotificationsWrite(draft, current, local);
     }
@@ -181,8 +183,8 @@ export type StartingStyleField = typeof STARTING_STYLE_FIELDS[number];
 
 const STARTING_STYLE_CHOICES: Readonly<Record<StartingStyleId, Pick<PersonalizeChoices, StartingStyleField>>> = {
     // Happier's defaults.
-    activity: { transcriptLayout: 'turns', thinking: 'inline_summary', toolChrome: 'activity_feed', toolDetail: 'default', listDensity: 'narrow' },
-    conversation: { transcriptLayout: 'turns', thinking: 'inline_summary', toolChrome: 'cards', toolDetail: 'default', listDensity: 'cozy' },
+    activity: { transcriptLayout: 'turns', thinking: 'inline_summary', toolChrome: 'activity_feed', toolDetail: 'default', listDensity: 'calm' },
+    conversation: { transcriptLayout: 'turns', thinking: 'inline_summary', toolChrome: 'cards', toolDetail: 'default', listDensity: 'calm' },
     detail: { transcriptLayout: 'linear', thinking: 'inline_full', toolChrome: 'cards', toolDetail: 'full', listDensity: 'detailed' },
 };
 

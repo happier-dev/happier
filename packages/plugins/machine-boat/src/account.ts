@@ -1,75 +1,47 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountAuthenticationContext, ConnectedAccountReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
-import { createBoatNativeClient } from './machine/nativeClient.js';
-import { BoatNativeError } from './machine/schemas.js';
+import { createMachineProvisionerApiKeyAccount } from '@happier-dev/plugin-sdk/machine-provisioners';
+import type { ConnectedAccountPortableRuntime, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { BoatLimitsResponseSchema } from './machine/nativeClient.js';
+import { boatSetupMessage } from './machine/schemas.js';
+import { boatOAuthMode, boatOAuthStatus, refreshBoatOAuth, revokeBoatOAuth } from './oauth.js';
 
 export const ACCOUNT_ID = 'boat-account';
 export const ACCOUNT_PURPOSE = 'cloud-api';
-const ORIGIN = 'https://boat.dev';
-const diagnostic = { code: 'credential_unavailable', severity: 'error' as const, message: 'Boat API access could not be confirmed.' };
-const validToken = (value: string | null | undefined) => typeof value === 'string' && value.trim() !== '' && !/[\r\n]/.test(value);
+export const BOAT_NATIVE_HTTP_METHODS = ['GET', 'POST', 'PATCH', 'DELETE'] as const;
 
-export function nativeFetch(context: Pick<PluginInvocationContext, 'services' | 'signal'>, token?: string): typeof globalThis.fetch {
-  return async (input, init) => {
-    const url = String(input);
-    if (new URL(url).origin !== ORIGIN) throw new Error('provider_unavailable');
-    const method = init?.method ?? 'GET';
-    if (!['GET', 'POST', 'DELETE'].includes(method)) throw new Error('invalid_request');
-    const signal = init?.signal ?? context.signal;
-    const material = token === undefined
-      ? await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
-        { kind: 'httpHeaders', origin: ORIGIN, headerNames: ['authorization'] }, { signal })
-      : { kind: 'httpHeaders' as const, headers: { Authorization: `Bearer ${token}` } };
-    if (material.kind !== 'httpHeaders') throw new Error('credential_unavailable');
-    const authorization = new Headers(material.headers).get('authorization');
-    if (!authorization) throw new Error('credential_unavailable');
-    const headers = new Headers(init?.headers);
-    headers.set('Authorization', authorization);
-    const response = await context.services.http.request({
-      url, method: method as HttpMethod, headers: Object.fromEntries(headers.entries()), redirect: 'error',
-      ...(init?.body === undefined ? {} : { body: new TextEncoder().encode(String(init.body)) }),
-    }, { signal });
-    if (response.finalUrl !== url) throw new Error('provider_unavailable');
-    return new Response(response.status === 204 ? null : new Uint8Array(response.body), { status: response.status, headers: response.headers });
-  };
-}
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-async function confirm(token: string, context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
-  try {
-    await createBoatNativeClient({ fetch: nativeFetch(context, token), signal: options?.signal ?? context.signal }).check();
-    return 'connected' as const;
-  } catch (error) {
-    if ((options?.signal ?? context.signal).aborted) throw error;
-    return error instanceof BoatNativeError && error.code === 'native_authorization_failed'
-      ? 'reconnectRequired' as const : 'unavailable' as const;
-  }
-}
-
-async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
-  const token = await context.credentials.get('token', options);
-  const status = validToken(token) ? await confirm(token!, context, options) : 'reconnectRequired' as const;
-  return status === 'connected' ? { status, displayName: 'Boat' } : { status, diagnostic };
-}
-
-export const connectedAccountRuntime: ConnectedAccountRuntime = {
-  authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
-    const token = input.fields.token?.trim();
-    if (!validToken(token)) return { status: 'rejected', diagnostic };
-    const status = await confirm(token!, context, options);
-    if (status === 'unavailable') return { status, diagnostic };
-    if (status !== 'connected') return { status: 'rejected', diagnostic };
-    await context.attemptCredentials.set('token', token!, options);
-    return { status: 'connected', displayName: 'Boat', scopes: [] };
-  } } } },
-  status: health,
-  refresh: health,
-  async revoke() { return { status: 'remoteUnsupported' }; },
-  async materialize(request, context, options) {
-    if (request.kind !== 'httpHeaders' || request.origin !== ORIGIN
-      || request.headerNames.some(name => name.toLowerCase() !== 'authorization')) throw new Error('credential_unavailable');
-    const token = await context.credentials.get('token', options);
-    if (!validToken(token)) throw new Error('credential_unavailable');
-    return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` } };
+const account = createMachineProvisionerApiKeyAccount({
+  name: 'Boat', keyDescription: 'a Boat API key (boat_) with the permissions in the Connect checklist', codePrefix: 'boat',
+  purpose: ACCOUNT_PURPOSE,
+  methods: BOAT_NATIVE_HTTP_METHODS,
+  headers: [
+    { origin: 'https://boat.dev', headerName: 'Authorization', scheme: 'bearer' },
+  ],
+  probe: {
+    request: { url: 'https://boat.dev/api/v1/limits', method: 'GET' },
+    rejection(status, value) {
+      if (status < 400 || status >= 500 || !object(value) || value.ok !== false || typeof value.code !== 'string') return undefined;
+      const code = `native_${value.code}`;
+      const message = boatSetupMessage(code);
+      return message ? { status: 'rejected', diagnostic: { code, severity: 'error', message } } : undefined;
+    },
+    read(value) {
+      return BoatLimitsResponseSchema.safeParse(value).success
+        ? { status: 'connected', displayName: 'Boat', scopes: [] } : undefined;
+    },
   },
+});
+export const connectedAccountRuntime: ConnectedAccountRuntime = {
+  ...account.runtime,
+  authentication: { modes: { ...account.runtime.authentication.modes, oauth: boatOAuthMode } },
+  status: (context, options) => context.configuration.target.modeId === 'oauth'
+    ? boatOAuthStatus(context, options) : account.runtime.status(context, options),
+  refresh: (context, options) => context.configuration.target.modeId === 'oauth'
+    ? refreshBoatOAuth(context, options) : account.runtime.refresh(context, options),
+  revoke: (context, options) => context.configuration.target.modeId === 'oauth'
+    ? revokeBoatOAuth(context, options) : account.runtime.revoke(context, options),
 };
+export const connectedAccountPortableRuntime: ConnectedAccountPortableRuntime = {
+  authentication: connectedAccountRuntime.authentication, materialize: connectedAccountRuntime.materialize,
+};
+export const nativeFetch = account.nativeFetch;

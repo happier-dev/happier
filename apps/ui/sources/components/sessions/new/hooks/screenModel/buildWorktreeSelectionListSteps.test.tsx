@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { renderScreen } from '@/dev/testkit';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScreenModelTestHelpers';
 
 installNewSessionScreenModelCommonModuleMocks();
@@ -36,6 +38,17 @@ import {
 
 const TEST_ROW_ICON_COLOR = '#456DEF';
 const WORKTREE_NAME_SUGGESTION = 'clever-ocean';
+
+async function readRenderedWorktreeStatusPill(accessory: React.ReactElement): Promise<React.ComponentProps<typeof StatusPill> | undefined> {
+    const screen = await renderScreen(accessory);
+    try {
+        // React Test Renderer erases props at this external query boundary.
+        return screen.findAllByType(StatusPill)
+            .find(node => node.props.testID === 'worktree-row-status:/repo/.worktrees/feature')?.props as React.ComponentProps<typeof StatusPill> | undefined;
+    } finally {
+        await screen.unmount();
+    }
+}
 
 function makeSnapshot(overrides?: Partial<ScmWorkingSnapshot['repo']>): ScmWorkingSnapshot {
     return {
@@ -166,7 +179,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             machineId: 'machine-a',
             machinePath: '/repo',
             rowIconColor: TEST_ROW_ICON_COLOR,
-            nowMs: 1_700_000_000_000,
             worktreeNameSuggestion: 'current-name',
             onSelectCurrentDir: () => {},
             onSelectExistingWorktree: () => {},
@@ -225,7 +237,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             machinePath: '~/repo',
             machineHomeDir: '/Users/server-b',
             rowIconColor: TEST_ROW_ICON_COLOR,
-            nowMs: 1_700_000_000_000,
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
@@ -246,6 +257,20 @@ describe('buildWorktreeSelectionListSteps', () => {
         });
     });
 
+    // WF-ACCEPT-1119 item 8: "No worktree" is a choice of where the work runs, not an Action, and its folder
+    // reads relative to the Machine's home like every other path in the picker.
+    it('lists No worktree as an unheaded choice whose folder reads from home', async () => {
+        const { buildWorktreeSelectionListSteps } = await import('./buildWorktreeSelectionListSteps');
+        const build = (currentDirPath: string) => buildWorktreeSelectionListSteps({
+            snapshot: makeSnapshot(), currentDirPath, rowIconColor: TEST_ROW_ICON_COLOR, machineId: 'machine-1',
+            machinePath: '/home/alice/repo', machineHomeDir: '/home/alice', onSelectCurrentDir: vi.fn(), onSelectExistingWorktree: vi.fn(),
+        });
+        const home = requireStaticSection(build('/home/alice'), 'worktree:quick-actions');
+        expect(home.title).toBeUndefined();
+        expect(requireOption(home, 'current_path').subtitle).toBe('~');
+        expect(requireOption(requireStaticSection(build('/home/alice/repo'), 'worktree:quick-actions'), 'current_path').subtitle).toBe('~/repo');
+    });
+
     it('exposes a root step with quick-actions, an existing-worktrees section, and a create-worktree drilldown', async () => {
         const { buildWorktreeSelectionListSteps } = await import('./buildWorktreeSelectionListSteps');
         const onSelectCurrentDir = vi.fn();
@@ -264,7 +289,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir,
             onSelectExistingWorktree,
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -310,7 +334,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
             pendingWorktreeName: 'clever-cloud',
             onSelectPendingWorktree,
@@ -340,7 +363,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
             pendingWorktreeName: 'clever-cloud',
             pendingWorktreeBaseRef: 'main',
@@ -368,7 +390,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
@@ -396,7 +417,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -674,7 +694,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -702,7 +721,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: 'C:/Users/foo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -731,7 +749,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             machineHomeDir: '/Users/leeroy',
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -797,7 +814,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -810,25 +826,14 @@ describe('buildWorktreeSelectionListSteps', () => {
         const row = existing.options.find((o) => o.id === 'checkout:/repo/.worktrees/feature');
         expect(row).toBeDefined();
         const accessory = row!.rightAccessory as React.ReactElement;
-        // The accessory is a fragment containing <RelativeTimeText/> and <StatusPill/>.
-        // Walk children to find the StatusPill and read its props.
-        const fragmentChildren = React.Children.toArray((accessory.props as { children: React.ReactNode }).children);
-        const pillElement = fragmentChildren.find(
-            (child): child is React.ReactElement<Record<string, unknown>> =>
-                React.isValidElement(child)
-                && (child.props as { testID?: string }).testID === 'worktree-row-status:/repo/.worktrees/feature',
-        );
-        expect(pillElement).toBeDefined();
-        const pillProps = pillElement!.props as {
-            count?: number;
-            label?: unknown;
-        };
+        const pillProps = await readRenderedWorktreeStatusPill(accessory);
+        expect(pillProps).toBeDefined();
         // Blocker 2: count must be passed (so the pill prints it via tabular nums), and the
         // label must be a SHORT singular/plural suffix only — never the same localized string
         // that already embeds the count (otherwise the pill renders "3 3 changes").
-        expect(pillProps.count).toBe(3);
+        expect(pillProps!.count).toBe(3);
         // Assert the suffix key (not the legacy count-embedding key) and the pluralization count.
-        expect(pillProps.label).toBe('newSession.worktree.statusPill.changesSuffix(count=3)');
+        expect(pillProps!.label).toBe('newSession.worktree.statusPill.changesSuffix(count=3)');
     });
 
     // ---- Per-row icon contracts ----
@@ -848,7 +853,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -871,7 +875,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -900,7 +903,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1093,7 +1095,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1124,7 +1125,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1163,7 +1163,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1215,7 +1214,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1286,7 +1284,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1355,7 +1352,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-a',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1382,7 +1378,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-b',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1404,7 +1399,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo-a',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1417,7 +1411,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo-b',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1445,7 +1438,6 @@ describe('buildWorktreeSelectionListSteps', () => {
                 rowIconColor: TEST_ROW_ICON_COLOR,
                 machineId: 'machine-1',
                 machinePath,
-                nowMs: 1_700_000_000_000,
                 onSelectCurrentDir: vi.fn(),
                 onSelectExistingWorktree: vi.fn(),
                 worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1486,7 +1478,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1498,15 +1489,9 @@ describe('buildWorktreeSelectionListSteps', () => {
         if (existing?.kind !== 'static') throw new Error('existing must be static');
         const row = existing.options.find((o) => o.id === 'checkout:/repo/.worktrees/feature');
         const accessory = row?.rightAccessory as React.ReactElement;
-        const fragmentChildren = React.Children.toArray((accessory.props as { children: React.ReactNode }).children);
-
         // The age accessory (RelativeTimeText) MAY still render because age is independent of porcelain.
         // But the status pill MUST NOT render — clean/stale is meaningless if changeCount is unknown.
-        const statusPill = fragmentChildren.find(
-            (child): child is React.ReactElement<Record<string, unknown>> =>
-                React.isValidElement(child)
-                && (child.props as { testID?: string }).testID === 'worktree-row-status:/repo/.worktrees/feature',
-        );
+        const statusPill = await readRenderedWorktreeStatusPill(accessory);
         expect(statusPill).toBeUndefined();
     });
 
@@ -1534,7 +1519,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1546,12 +1530,7 @@ describe('buildWorktreeSelectionListSteps', () => {
         if (existing?.kind !== 'static') throw new Error('existing must be static');
         const row = existing.options.find((o) => o.id === 'checkout:/repo/.worktrees/feature');
         const accessory = row?.rightAccessory as React.ReactElement;
-        const fragmentChildren = React.Children.toArray((accessory.props as { children: React.ReactNode }).children);
-        const statusPill = fragmentChildren.find(
-            (child): child is React.ReactElement<Record<string, unknown>> =>
-                React.isValidElement(child)
-                && (child.props as { testID?: string }).testID === 'worktree-row-status:/repo/.worktrees/feature',
-        );
+        const statusPill = await readRenderedWorktreeStatusPill(accessory);
         // changeCount IS known (0 = clean) so the pill should render.
         expect(statusPill).toBeDefined();
     });
@@ -1566,7 +1545,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1606,7 +1584,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: 'machine-1',
             machinePath: '/repo',
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1618,15 +1595,9 @@ describe('buildWorktreeSelectionListSteps', () => {
         if (existing?.kind !== 'static') throw new Error('existing must be static');
         const row = existing.options.find((o) => o.id === 'checkout:/repo/.worktrees/feature');
         const accessory = row!.rightAccessory as React.ReactElement;
-        const fragmentChildren = React.Children.toArray((accessory.props as { children: React.ReactNode }).children);
-        const pillElement = fragmentChildren.find(
-            (child): child is React.ReactElement<Record<string, unknown>> =>
-                React.isValidElement(child)
-                && (child.props as { testID?: string }).testID === 'worktree-row-status:/repo/.worktrees/feature',
-        );
-        expect(pillElement).toBeDefined();
-        const pillProps = pillElement!.props as { count?: number; label?: unknown };
-        expect(pillProps.count).toBe(7);
+        const pillProps = await readRenderedWorktreeStatusPill(accessory);
+        expect(pillProps).toBeDefined();
+        expect(pillProps!.count).toBe(7);
 
         // Resolve the actual English translation via the real `t()` to assert the suffix
         // does not embed the count. The translator mock returns `{ key, params }` only;
@@ -1651,7 +1622,6 @@ describe('buildWorktreeSelectionListSteps', () => {
             rowIconColor: TEST_ROW_ICON_COLOR,
             machineId: null,
             machinePath: null,
-            nowMs: 1_700_000_000_000,
             onSelectCurrentDir: vi.fn(),
             onSelectExistingWorktree: vi.fn(),
             worktreeNameSuggestion: WORKTREE_NAME_SUGGESTION,
@@ -1661,5 +1631,98 @@ describe('buildWorktreeSelectionListSteps', () => {
         const createStep = requireCreateWorktreeStep(rootStep);
         const local = requireDynamicSection(createStep, 'worktree:branches:local');
         expect(local.resolverKey).toBe('no-machine');
+    });
+});
+
+describe('buildWorktreeSelectionListSteps workflow scope (a workflow\'s workspace choices)', () => {
+    type WorkflowScope = NonNullable<Parameters<typeof import('./buildWorktreeSelectionListSteps').buildWorktreeSelectionListSteps>[0]['workflowScope']>;
+    function build(workflowScope: WorkflowScope) {
+        return import('./buildWorktreeSelectionListSteps').then(({ buildWorktreeSelectionListSteps }) => buildWorktreeSelectionListSteps({
+            snapshot: makeSnapshot({
+                worktrees: [
+                    { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
+                    { path: '/repo/.worktrees/release', branch: 'release', isCurrent: false },
+                ],
+            }),
+            currentDirPath: '/repo',
+            rowIconColor: TEST_ROW_ICON_COLOR,
+            machineId: 'machine-1',
+            machinePath: '/repo',
+            onSelectCurrentDir: vi.fn(),
+            onSelectExistingWorktree: vi.fn(),
+            workflowScope,
+        }));
+    }
+
+    it('selects a per-run new worktree directly, without the branch and name steps', async () => {
+        const newWorktree = vi.fn();
+        const rootStep = await build({ newWorktree: { onSelect: newWorktree } });
+        const quickActions = requireStaticSection(rootStep, 'worktree:quick-actions');
+        expect(quickActions.options.map((option) => option.id)).toEqual(['current_path', 'create_git_worktree']);
+        const row = requireOption(quickActions, 'create_git_worktree');
+        expect(row.openStep).toBeUndefined();
+        row.onSelect?.();
+        expect(newWorktree).toHaveBeenCalledTimes(1);
+        // Existing checkouts stay offered, and a workflow has no step rows.
+        expect(requireStaticSection(rootStep, 'worktree:existing').options.map((option) => option.id)).toContain('checkout:/repo/.worktrees/release');
+        expect(rootStep.sections.find((section) => section.id === 'worktree:step-scope')).toBeUndefined();
+    });
+
+    it('leads a step with "Same as the workflow" and "Where a step left it"', async () => {
+        const sameAsWorkflow = vi.fn();
+        const fromCause = vi.fn();
+        const rootStep = await build({ newWorktree: { onSelect: vi.fn() }, step: {
+            sameAsWorkflow: { subtitle: 'Project folder', onSelect: sameAsWorkflow },
+            fromSteps: [{ blockId: 'cause', label: 'Find the cause', onSelect: fromCause }],
+        } });
+
+        expect(rootStep.sections[0]?.id).toBe('worktree:step-scope');
+        const scope = requireStaticSection(rootStep, 'worktree:step-scope');
+        expect(scope.options.map((option) => option.id)).toEqual(['workspace_same_as_workflow', 'workspace_from_step:cause']);
+        const same = requireOption(scope, 'workspace_same_as_workflow');
+        expect(same.subtitle).toBe('Project folder');
+        same.onSelect?.();
+        expect(sameAsWorkflow).toHaveBeenCalledTimes(1);
+        const fromStep = requireOption(scope, 'workspace_from_step:cause');
+        expect(fromStep.subtitle).toBe('Find the cause');
+        fromStep.onSelect?.();
+        expect(fromCause).toHaveBeenCalledTimes(1);
+    });
+
+    it('lists several earlier steps one level down, each selecting its own folder', async () => {
+        const fromCause = vi.fn();
+        const fromFix = vi.fn();
+        const rootStep = await build({ newWorktree: { onSelect: vi.fn() }, step: {
+            sameAsWorkflow: { subtitle: 'New worktree', onSelect: vi.fn() },
+            fromSteps: [
+                { blockId: 'cause', label: 'Find the cause', onSelect: fromCause },
+                { blockId: 'fix', label: 'Check the fix', onSelect: fromFix },
+            ],
+        } });
+        const scope = requireStaticSection(rootStep, 'worktree:step-scope');
+        const steps = requireOpenStep(requireOption(scope, 'workspace_from_step'));
+        const rows = steps.sections.flatMap((section) => section.kind === 'static' ? section.options : []);
+        expect(rows.map((row) => [row.id, row.label])).toEqual([
+            ['workspace_from_step:cause', 'Find the cause'],
+            ['workspace_from_step:fix', 'Check the fix'],
+        ]);
+        rows[1]?.onSelect?.();
+        expect(fromFix).toHaveBeenCalledTimes(1);
+        expect(fromCause).not.toHaveBeenCalled();
+    });
+
+    it('offers a step no other checkout: it works in the workflow\'s folder, a new worktree or a step\'s folder', async () => {
+        const rootStep = await build({ newWorktree: { onSelect: vi.fn() }, step: {
+            sameAsWorkflow: { subtitle: 'Project folder', onSelect: vi.fn() }, fromSteps: [] } });
+        // A step's workspace names no path of its own, so another existing checkout is not a step choice.
+        expect(rootStep.sections.find((section) => section.id === 'worktree:existing')).toBeUndefined();
+        expect(requireStaticSection(rootStep, 'worktree:quick-actions').options.map((option) => option.id))
+            .toEqual(['current_path', 'create_git_worktree']);
+    });
+
+    it('offers only "Same as the workflow" when no earlier step leaves a folder', async () => {
+        const rootStep = await build({ newWorktree: { onSelect: vi.fn() }, step: {
+            sameAsWorkflow: { subtitle: 'Project folder', onSelect: vi.fn() }, fromSteps: [] } });
+        expect(requireStaticSection(rootStep, 'worktree:step-scope').options.map((option) => option.id)).toEqual(['workspace_same_as_workflow']);
     });
 });

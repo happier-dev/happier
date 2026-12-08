@@ -1,5 +1,5 @@
-import { createPrivateKey } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, createPrivateKey } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 
 import { buildLiveActivityRemoteUpdateCapabilityDiagnostics, resolveLiveActivityRemoteUpdateMode, type LiveActivityDirectApnsConfigurationDiagnostic, type LiveActivityRemoteUpdateCapabilityDiagnostics, type LiveActivityRemoteUpdateMode, type LiveActivityRemoteUpdateModeResolution } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
 
@@ -14,6 +14,7 @@ export type LiveActivityDirectApnsConfig = Readonly<{
     teamId: string | null;
     keyId: string | null;
     privateKeyPem: string | null;
+    privateKeySha256?: string | null;
     bundleIds: readonly string[];
     allowedActivityNames: readonly string[];
 }>;
@@ -74,6 +75,19 @@ function readPreferredModeFromEnv(env: NodeJS.ProcessEnv): LiveActivityRemoteUpd
     return "local_only";
 }
 
+const PRIVATE_KEY_CACHE_MAX_ENTRIES = 64;
+
+const privateKeyFileCache = new Map<string, Readonly<{
+    mtimeMs: number;
+    size: number;
+    pem: string | null;
+}>>();
+
+const privateKeyValidationCache = new Map<string, Readonly<{
+    diagnostics: readonly LiveActivityDirectApnsConfigurationDiagnostic[];
+    sha256: string;
+}>>();
+
 function readPrivateKeyPem(env: NodeJS.ProcessEnv): string | null {
     const inline = readTrimmed(env, "HAPPIER_LIVE_ACTIVITY_APNS_PRIVATE_KEY");
     if (inline) return inline;
@@ -81,48 +95,74 @@ function readPrivateKeyPem(env: NodeJS.ProcessEnv): string | null {
     const path = readTrimmed(env, "HAPPIER_LIVE_ACTIVITY_APNS_PRIVATE_KEY_FILE");
     if (!path) return null;
     try {
-        const fromFile = readFileSync(path, "utf8").trim();
-        return fromFile || null;
+        const stats = statSync(path);
+        const cached = privateKeyFileCache.get(path);
+        if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+            return cached.pem;
+        }
+        const fromFile = readFileSync(path, "utf8").trim() || null;
+        if (privateKeyFileCache.size >= PRIVATE_KEY_CACHE_MAX_ENTRIES) {
+            const oldestKey = privateKeyFileCache.keys().next().value;
+            if (oldestKey !== undefined) privateKeyFileCache.delete(oldestKey);
+        }
+        privateKeyFileCache.set(path, { mtimeMs: stats.mtimeMs, size: stats.size, pem: fromFile });
+        return fromFile;
     } catch {
+        privateKeyFileCache.delete(path);
         return null;
     }
 }
 
-function privateKeyDiagnostics(
+function inspectPrivateKeyPem(
     privateKeyPem: string | null,
-): LiveActivityDirectApnsConfigurationDiagnostic[] {
-    if (!privateKeyPem) return ["apns_private_key_missing"];
+): Readonly<{
+    diagnostics: readonly LiveActivityDirectApnsConfigurationDiagnostic[];
+    sha256: string | null;
+}> {
+    if (!privateKeyPem) return { diagnostics: ["apns_private_key_missing"], sha256: null };
+    const cached = privateKeyValidationCache.get(privateKeyPem);
+    if (cached) return cached;
+
+    const sha256 = createHash("sha256").update(privateKeyPem).digest("hex");
+    let diagnostics: LiveActivityDirectApnsConfigurationDiagnostic[] = [];
     if (privateKeyPem.includes("-----BEGIN CERTIFICATE-----")) {
-        return ["apns_private_key_must_be_p8_token_key"];
-    }
-    if (!privateKeyPem.includes("-----BEGIN PRIVATE KEY-----")) {
-        return ["apns_private_key_must_be_p8_token_key"];
-    }
-    try {
-        const privateKey = createPrivateKey(privateKeyPem);
-        if (
-            privateKey.asymmetricKeyType !== "ec" ||
-            privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1"
-        ) {
-            return ["apns_private_key_must_be_p8_token_key"];
+        diagnostics = ["apns_private_key_must_be_p8_token_key"];
+    } else if (!privateKeyPem.includes("-----BEGIN PRIVATE KEY-----")) {
+        diagnostics = ["apns_private_key_must_be_p8_token_key"];
+    } else {
+        try {
+            const privateKey = createPrivateKey(privateKeyPem);
+            if (
+                privateKey.asymmetricKeyType !== "ec" ||
+                privateKey.asymmetricKeyDetails?.namedCurve !== "prime256v1"
+            ) {
+                diagnostics = ["apns_private_key_must_be_p8_token_key"];
+            }
+        } catch {
+            diagnostics = ["apns_private_key_must_be_p8_token_key"];
         }
-    } catch {
-        return ["apns_private_key_must_be_p8_token_key"];
     }
-    return [];
+    const entry = { diagnostics, sha256 };
+    if (privateKeyValidationCache.size >= PRIVATE_KEY_CACHE_MAX_ENTRIES) {
+        const oldestKey = privateKeyValidationCache.keys().next().value;
+        if (oldestKey !== undefined) privateKeyValidationCache.delete(oldestKey);
+    }
+    privateKeyValidationCache.set(privateKeyPem, entry);
+    return entry;
 }
 
 function resolveDirectApnsConfig(env: NodeJS.ProcessEnv): LiveActivityDirectApnsConfig {
     const teamId = readTrimmed(env, "HAPPIER_LIVE_ACTIVITY_APNS_TEAM_ID");
     const keyId = readTrimmed(env, "HAPPIER_LIVE_ACTIVITY_APNS_KEY_ID");
     const privateKeyPem = readPrivateKeyPem(env);
+    const privateKeyInspection = inspectPrivateKeyPem(privateKeyPem);
     const bundleIds = readCsv(env, "HAPPIER_LIVE_ACTIVITY_APNS_BUNDLE_IDS");
     const allowedActivityNames = readCsv(env, "HAPPIER_LIVE_ACTIVITY_APNS_ACTIVITY_NAMES");
     const diagnostics: LiveActivityDirectApnsConfigurationDiagnostic[] = [];
 
     if (!teamId) diagnostics.push("apns_team_id_missing");
     if (!keyId) diagnostics.push("apns_key_id_missing");
-    diagnostics.push(...privateKeyDiagnostics(privateKeyPem));
+    diagnostics.push(...privateKeyInspection.diagnostics);
     if (bundleIds.length === 0) diagnostics.push("apns_bundle_id_allowlist_missing");
 
     return {
@@ -132,6 +172,7 @@ function resolveDirectApnsConfig(env: NodeJS.ProcessEnv): LiveActivityDirectApns
         teamId,
         keyId,
         privateKeyPem,
+        privateKeySha256: privateKeyInspection.sha256,
         bundleIds,
         allowedActivityNames,
     };

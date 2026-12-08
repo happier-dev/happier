@@ -1,3 +1,4 @@
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 
@@ -6,7 +7,7 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionSystemRecordCountResponseSchema, type SessionSystemRecordCountResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { LegacyHostSessionSystemRecord, LegacyHostSessionSystemRecordLatestQuery, LegacyHostSessionSystemRecordListQuery, LegacyHostSessionSystemRecordLookupQuery, LegacyHostSessionSystemRecordUpsertRequest, SessionSystemRecordAddress, SessionSystemRecordContent, SessionSystemRecordDeleteRequest, SessionSystemRecordKind, SessionSystemRecordListQuery, SessionSystemRecordNamespace, SessionSystemRecordStored, SessionSystemRecordStoredUpsertRequest, LegacyHostSessionSystemRecordPageResponse } from '@happier-dev/protocol';
 
-import { createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 
@@ -20,8 +21,8 @@ function encodeSessionIdPathSegment(sessionId: string): string {
   return encodeURIComponent(String(sessionId ?? ''));
 }
 
-function throwAuthenticationStatusError(status: number, message = `Unauthorized (${status})`): never {
-  throw createHttpStatusError(status, message, 'not_authenticated');
+function throwAuthenticationStatusError(status: 401 | 403, body: unknown): never {
+  throw createAuthenticationHttpStatusError(status, `Unauthorized (${status})`, body);
 }
 
 function throwUnexpectedHttpStatusError(status: number, message: string): never {
@@ -31,7 +32,7 @@ function throwUnexpectedHttpStatusError(status: number, message: string): never 
 function parseOrThrow<T>(schema: { safeParse: (value: unknown) => { success: boolean; data?: T } }, payload: unknown, message: string): T {
   const parsed = schema.safeParse(payload);
   if (!parsed.success || !parsed.data) {
-    throw new Error(message);
+    throw Object.assign(new Error(message), { code: 'plugin_session_record_invalid_response' as const });
   }
   return parsed.data;
 }
@@ -78,9 +79,9 @@ function appendQuery(path: string, query: Readonly<Record<string, unknown>>): st
   return suffix ? `${path}?${suffix}` : path;
 }
 
-function handleCommonStatus(status: number, route: string): void {
+function handleCommonStatus(status: number, route: string, data: unknown): void {
   if (isAuthenticationStatus(status)) {
-    throwAuthenticationStatusError(status);
+    throwAuthenticationStatusError(status, data);
   }
   if (status === 404) {
     const err = new Error('Session not found');
@@ -98,7 +99,7 @@ function throwV1PluginRecordStatus(status: number, data: unknown): never {
   const typedCode = readSessionSystemRecordErrorCodeV1(data);
   if (typedCode === null) {
     if (isAuthenticationStatus(status)) {
-      throwAuthenticationStatusError(status);
+      throwAuthenticationStatusError(status, data);
     }
     throw createHttpStatusError(
       status,
@@ -182,7 +183,7 @@ export async function listSessionSystemRecordsV1(params: Readonly<{
   const route = v1SystemRecordRoute(params.sessionId);
   const requestPath = appendQuery(route, params.query);
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath });
-  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw new Error('External Action authorization unavailable');
+  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await axios.get(`${params.serverUrl ?? resolveServerHttpBaseUrl()}${requestPath}`, {
     headers: buildV1RecordHeaders(params.token, params.query.owner, params.pluginId, authorizationHeaders ?? undefined),
     timeout: configuration.sessionControlHttpTimeoutMs,
@@ -212,7 +213,7 @@ export async function countSessionBoardItemsV1(params: Readonly<{
   const route = v1SystemRecordRoute(params.sessionId);
   const requestPath = appendQuery(route, { owner: 'host', namespace: 'surface', kind: 'item.v1', projection: 'count' });
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath });
-  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw new Error('External Action authorization unavailable');
+  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await axios.get(`${params.serverUrl ?? resolveServerHttpBaseUrl()}${requestPath}`, {
     headers: buildV1RecordHeaders(params.token, 'host', undefined, authorizationHeaders ?? undefined),
     timeout: configuration.sessionControlHttpTimeoutMs,
@@ -235,7 +236,7 @@ export async function readSessionSystemRecordV1(params: Readonly<{
   const route = v1SystemRecordRoute(params.sessionId, '/record');
   const requestPath = appendQuery(route, params.address);
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath });
-  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw new Error('External Action authorization unavailable');
+  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await axios.get(`${params.serverUrl ?? resolveServerHttpBaseUrl()}${requestPath}`, {
     headers: buildV1RecordHeaders(params.token, params.address.owner, params.pluginId, authorizationHeaders ?? undefined),
     timeout: configuration.sessionControlHttpTimeoutMs,
@@ -258,12 +259,18 @@ export async function upsertSessionSystemRecordV1(params: Readonly<{
   pluginId?: string;
   request: SessionSystemRecordStoredUpsertRequest;
   signal?: AbortSignal;
+  serverUrl?: string;
+  resolveAuthorizationHeaders?: (request: Readonly<{
+    method: 'PUT'; path: string; body: SessionSystemRecordStoredUpsertRequest;
+  }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionSystemRecordStored> {
   const route = v1SystemRecordRoute(params.sessionId);
+  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'PUT', path: route, body: params.request });
+  if (params.resolveAuthorizationHeaders && !authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await retryLostMutationAcknowledgement({
     signal: params.signal,
-    send: async () => await axios.put(`${resolveServerHttpBaseUrl()}${route}`, params.request, {
-      headers: buildV1RecordHeaders(params.token, params.request.address.owner, params.pluginId),
+    send: async () => await axios.put(`${params.serverUrl ?? resolveServerHttpBaseUrl()}${route}`, params.request, {
+      headers: buildV1RecordHeaders(params.token, params.request.address.owner, params.pluginId, authorizationHeaders ?? undefined),
       timeout: configuration.sessionControlHttpTimeoutMs,
       validateStatus: () => true,
       ...(params.signal ? { signal: params.signal } : {}),
@@ -329,7 +336,7 @@ export async function upsertSessionSystemRecord(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
 
-  handleCommonStatus(response.status, route);
+  handleCommonStatus(response.status, route, response.data);
   return parseOrThrow(SessionSystemRecordUpsertResponseSchema, response.data, `Unexpected ${route} response shape`).record;
 }
 
@@ -360,7 +367,7 @@ export async function fetchSessionSystemRecordsPage(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
 
-  handleCommonStatus(response.status, route);
+  handleCommonStatus(response.status, route, response.data);
   const parsed: LegacyHostSessionSystemRecordPageResponse = parseOrThrow(
     SessionSystemRecordPageResponseSchema,
     response.data,
@@ -391,7 +398,7 @@ export async function fetchLatestSessionSystemRecord(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
 
-  handleCommonStatus(response.status, route);
+  handleCommonStatus(response.status, route, response.data);
   return parseOrThrow(LegacyHostSessionSystemRecordLatestResponseSchema, response.data, `Unexpected ${route} response shape`).record;
 }
 
@@ -411,6 +418,6 @@ export async function fetchSessionSystemRecord(params: Readonly<{
     validateStatus: () => true,
   });
 
-  handleCommonStatus(response.status, route);
+  handleCommonStatus(response.status, route, response.data);
   return parseOrThrow(LegacyHostSessionSystemRecordLookupResponseSchema, response.data, `Unexpected ${route} response shape`).record;
 }

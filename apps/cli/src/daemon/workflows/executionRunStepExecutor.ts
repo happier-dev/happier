@@ -1,7 +1,10 @@
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ExecutionRunResultContractV1, ExecutionRunResumeHandle, WorkflowAuthoredProducerRef, WorkflowProgressEnvelopeV1, WorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol';
@@ -35,6 +38,9 @@ import {
 import { resolveWorkflowConversationSelection, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { withWorkflowRoleInstructions } from './sessionStepExecutor';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { readWorkflowActionApprovalSettlement } from './actionApproval';
 
 type WorkflowExecutionRunConversation = Readonly<{
   runId: string;
@@ -102,13 +108,13 @@ async function actionContextFor(
   }>,
 ): Promise<RpcActionExecutorContext> {
   const ownerContext = await deps.buildActionContext({ ...params, workDepth: deps.workDepth });
+  const workflowContext = buildWorkflowActionContext({ ...params, approvalProfileId: params.execution.approvalProfileId });
   return {
     ...ownerContext,
-    actionCaller: {
-      kind: 'workflowRun',
-      runId: params.runId,
-      authorization: params.authorization,
-    },
+    ...(params.execution.approvalProfileId === undefined ? {} : { approvalProfileId: params.execution.approvalProfileId }),
+    approvalProfileChange: workflowContext.approvalProfileChange,
+    actionCaller: workflowContext.actionCaller,
+    executionRunWorkflowRunId: params.runId,
     executionRunTargetMachineId: params.workspace.machineId,
     ...(observation
       ? {
@@ -174,7 +180,7 @@ function classifyActionFailure(
     return { kind: 'outcome_uncertain', code: result.errorCode };
   }
   if (result.errorCode === 'execution_run_initial_input_outcome_unknown') {
-    return { kind: 'needs_attention', code: result.errorCode };
+    return { kind: 'needs_attention', code: result.errorCode, failureCause: result.failureCause };
   }
   if (result.errorCode === 'cancelled') {
     if (classifyWorkflowAbort(signal) === 'interrupted') {
@@ -193,9 +199,9 @@ function classifyActionFailure(
     || result.errorCode === 'execution_run_target_unavailable'
     || result.errorCode === 'execution_run_protocol_unsupported'
   )) {
-    return { kind: 'needs_attention', code: 'continuation_unavailable' };
+    return { kind: 'needs_attention', code: 'continuation_unavailable', failureCause: result.failureCause };
   }
-  return { kind: 'failed', code: result.errorCode };
+  return { kind: 'failed', code: result.errorCode, failureCause: result.failureCause };
 }
 
 function projectObservation(
@@ -203,8 +209,8 @@ function projectObservation(
 ): WorkflowStepExecutionResult {
   switch (observation.kind) {
     case 'completed': return { kind: 'completed', result: observation.result, resultEncoding: 'typed' };
-    case 'failed': return { kind: 'failed', code: observation.code,
-      ...(observation.message ? { message: observation.message } : {}) };
+    case 'failed':
+    case 'needs_attention': return observation;
     case 'cancelled': return { kind: 'cancelled', ...(observation.code ? { code: observation.code } : {}) };
     case 'outcome_uncertain': return { kind: 'outcome_uncertain', code: observation.code };
   }
@@ -273,10 +279,11 @@ async function observeExactRunInput(params: Readonly<{
     return { kind: 'needs_attention', code: 'workflow_step_timeout' };
   }
   const deadline = params.deadline;
+  const { approvalProfileChange: _selectedProfileChange, ...admittedContext } = params.context;
   const observationContext = deadline === null
-    ? params.context
+    ? admittedContext
     : {
-        ...params.context,
+        ...admittedContext,
         signal: params.context.signal
           ? AbortSignal.any([params.context.signal, deadline.signal])
           : deadline.signal,
@@ -349,7 +356,7 @@ async function settleOwnedRunInputAfterAbort(params: Readonly<{
   if (classifyWorkflowAbort(params.executionParams.signal) === 'interrupted') {
     throw new WorkflowRuntimeInterruption();
   }
-  const { signal: _abortedSignal, ...settlementContext } = params.context;
+  const { signal: _abortedSignal, approvalProfileChange: _selectedProfileChange, ...settlementContext } = params.context;
   const settled = await stopWorkflowPendingExecutionRunInput({
     runId: params.runId,
     localInputId: params.localInputId,
@@ -389,19 +396,27 @@ function buildNativeAgentRunStartInput(params: Readonly<{
   executionParams: Parameters<WorkflowStepExecutor>[0];
   sessionId: null;
   localInputId: string;
-  roleInstructions?: string;
+  instructions: string;
   permissionMode: string;
 }>): Record<string, unknown> {
   const { executionParams, sessionId, localInputId } = params;
   const selection = executionParams.execution;
-  const modelSelection = selection.modelSelection?.ref;
+  const modelSelection = selection.modelSelection;
+  const runModelSelection = modelSelection
+    ? projectActionWorkflowSelectionInputV1('execution.run.start', {}, { modelSelection })
+    : undefined;
   return {
     sessionId,
     intent: 'agent',
     backendTarget: selection.agentTarget,
-    instructions: withWorkflowRoleInstructions(executionParams.input.text, params.roleInstructions),
+    ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
+    instructions: params.instructions,
     localInputId,
     resultContract: executionParams.step.result,
+    ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
+    // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
+    ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
+    ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),
     permissionMode: params.permissionMode,
     ...(selection.allowedTools !== undefined ? { allowedTools: selection.allowedTools } : {}),
     ...(selection.unlistedTools !== undefined ? { unlistedTools: selection.unlistedTools } : {}),
@@ -409,7 +424,7 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     runClass: 'long_lived',
     ioMode: 'request_response',
     cwd: executionParams.workspace.directory,
-    ...(modelSelection ? { modelId: modelSelection.modelId, modelSelection } : {}),
+    ...(modelSelection ? { modelId: modelSelection.ref.modelId, ...runModelSelection } : {}),
     ...(selection.sessionConfigOptionOverrides
       ? { sessionConfigOptionOverrides: selection.sessionConfigOptionOverrides }
       : {}),
@@ -436,20 +451,9 @@ function workflowExecutionRunStartContext(
     // This creates an already-admitted Workflow Agent leaf. The Action caller
     // still carries its accepted authorization and currentness checks; it is
     // not a new Agent request that would re-admit or increment the Run depth.
-    surface: 'rpc',
     agentStartWorkDepth: workDepth + 1,
     actionRequestId: `${localInputId}:execution-run-start`,
   };
-}
-
-function resolveWorkflowExecutionPermissionMode(
-  params: Pick<Parameters<WorkflowStepExecutor>[0], 'execution' | 'authorization'>,
-): string | null {
-  const decision = assertNonEscalatingPermissionMode({
-    requestedMode: params.execution.permissionMode ?? 'default',
-    callerMode: params.authorization.admittedPermissionCeiling,
-  });
-  return decision.ok ? decision.normalizedMode : null;
 }
 
 type DetachedRunPreparationParams = Omit<Parameters<WorkflowStepPreparer>[0], 'producerBinding'>
@@ -508,18 +512,10 @@ async function resolveRetainedConversation(
   return conversation;
 }
 
-const DETACHED_RUN_INAPPLICABLE_SELECTION_FIELDS = [
-  'transcriptStorage',
-  'terminal',
-  'windowsRemoteSessionLaunchMode',
-  'windowsRemoteSessionConsole',
-  'windowsTerminalWindowName',
-] as const;
-
 function assertDetachedRunAuthoringSupported(
   params: DetachedRunPreparationParams,
 ): void {
-  if (DETACHED_RUN_INAPPLICABLE_SELECTION_FIELDS.some((field) => Object.hasOwn(params.execution, field))) {
+  if (WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.some((field) => Object.hasOwn(params.execution, field))) {
     throw new WorkflowExecutionRunCompositionError('target_unavailable');
   }
 }
@@ -550,13 +546,16 @@ export async function prepareWorkflowDetachedExecutionRunStep(
     };
   }
   assertDetachedRunAuthoringSupported(params);
-  const permissionMode = resolveWorkflowExecutionPermissionMode(params);
-  if (permissionMode === null) {
+  const permission = assertNonEscalatingPermissionMode({
+    requestedMode: params.execution.permissionMode ?? 'default',
+    callerMode: params.authorization.admittedPermissionCeiling,
+  });
+  if (!permission.ok) {
     throw new WorkflowExecutionRunCompositionError('workflow_permission_escalation_denied');
   }
   const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
     ...params.execution,
-    permissionMode,
+    permissionMode: permission.normalizedMode,
   });
   return {
     kind: 'workflow_detached_execution_run',
@@ -604,6 +603,36 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
   ): Promise<WorkflowStepExecutionResult> {
     const existing = params.invocation.execution;
     if (existing) {
+      if (existing.kind === 'action' && (existing.actionId === 'execution.run.start' || existing.actionId === 'execution.run.send')
+        && ActionApprovalRequestCreatedResultSchema.safeParse(existing.output).success) {
+        const retained = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(existing.input.runtimeSelection);
+        if (!retained.success) return { kind: 'needs_attention', code: 'continuation_unavailable' };
+        const providerResumeIdentity = existing.input.providerResumeIdentity === undefined ? undefined
+          : ExecutionRunResumeHandleProviderSessionV1Schema.safeParse(existing.input.providerResumeIdentity);
+        if (providerResumeIdentity && !providerResumeIdentity.success) return { kind: 'needs_attention', code: 'continuation_unavailable' };
+        const context = await actionContextFor(deps, params, { localInputId: existing.localInputId, runtimeSelection: retained.data });
+        const settlement = await readWorkflowActionApprovalSettlement({ runId: params.runId, execution: existing,
+          read: async artifactId => {
+            const observed = await deps.actionExecutor.execute('approval.request.get', { artifactId }, context);
+            return observed.ok ? observed.result : null;
+          } });
+        if (!settlement || settlement.kind === 'unresolved') return { kind: 'needs_attention', code: settlement?.code ?? 'approval_unavailable' };
+        if (settlement.kind === 'outcome_uncertain') return settlement;
+        if (settlement.kind !== 'completed') {
+          return { kind: 'failed', code: settlement.code ?? 'action_failed',
+            ...(settlement.failureCause === undefined ? {} : { failureCause: settlement.failureCause }) };
+        }
+        const started = existing.actionId === 'execution.run.start' ? ExecutionRunStartResponseSchema.safeParse(settlement.result) : null;
+        const runId = started?.success ? started.data.runId
+          : existing.actionId === 'execution.run.send' && typeof existing.input.runId === 'string' ? existing.input.runId : null;
+        if (!runId) return { kind: 'outcome_uncertain', code: 'execution_run_start_ambiguous' };
+        const execution = { kind: 'detached_run' as const, runId,
+          localInputId: existing.localInputId, runtimeSelection: retained.data,
+          ...(providerResumeIdentity?.success ? { providerResumeIdentity: providerResumeIdentity.data } : {}) };
+        await params.onInputAccepted(execution);
+        return await observeExactRunInput({ deps, executionParams: params, runId: execution.runId,
+          localInputId: execution.localInputId, sessionId: null, context, deadline });
+      }
       if (existing.kind === 'action' && existing.actionId === 'execution.run.start'
         && typeof existing.input.runId === 'string') {
         const retained = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(existing.input.runtimeSelection);
@@ -626,10 +655,6 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         }), deadline,
       });
     }
-    const permissionMode = resolveWorkflowExecutionPermissionMode(params);
-    if (permissionMode === null) {
-      return { kind: 'failed', code: 'workflow_permission_escalation_denied' };
-    }
     let prepared: PreparedWorkflowDetachedExecutionRun;
     try {
       prepared = isPreparedWorkflowDetachedExecutionRun(params.preparedStep)
@@ -644,8 +669,11 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       }
       throw error;
     }
-    const runtimeSelection = prepared.runtimeSelection;
-    const retainedConversation = prepared.retainedConversation;
+    const { runtimeSelection, retainedConversation } = prepared;
+    // Fresh preparation carries the normalized mode. Legacy retained selections
+    // may omit it and are only usable on the exact-input observation path above.
+    const permissionMode = runtimeSelection.permissionMode;
+    if (permissionMode == null) return { kind: 'needs_attention', code: 'continuation_unavailable' };
     try {
       // The coordinator holds the owner gate before preparation. Workspace
       // selection and input dispatch must consume that same exact identity.
@@ -662,8 +690,21 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
     });
     const resultContract: ExecutionRunResultContractV1 = params.step.result;
+    const renderedText = params.input.renderedText
+      ?? withWorkflowRoleInstructions(params.input.text, deps.resolveRoleInstructions?.(params));
     const structuredInput = buildWorkflowStructuredInput(params.input);
     const context = await actionContextFor(deps, params, { localInputId, runtimeSelection });
+    const retainApproval = async (actionId: 'execution.run.start' | 'execution.run.send', value: unknown,
+      retainedRunId?: string, providerResumeIdentity?: ExecutionRunResumeHandleProviderSessionV1): Promise<boolean> => {
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+      if (!approval.success || approval.data.actionId !== actionId) return false;
+      await params.onExecutionObservation?.({ execution: { kind: 'action', actionId,
+        actionRequestId: `${localInputId}:${actionId === 'execution.run.start' ? 'execution-run-start' : 'execution-run-send'}`, localInputId,
+        input: { runtimeSelection: projectNativeJsonValueForTransport(runtimeSelection),
+          ...(retainedRunId ? { runId: retainedRunId } : {}),
+          ...(providerResumeIdentity ? { providerResumeIdentity: projectNativeJsonValueForTransport(providerResumeIdentity) } : {}) }, output: approval.data } });
+      return true;
+    };
     let runId: string;
     let acceptedProviderResumeIdentity: ExecutionRunResumeHandleProviderSessionV1 | undefined;
 
@@ -682,23 +723,24 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
     }
 
     if (retainedConversation) {
-      await params.beforeInputAdmission();
+      await params.beforeInputAdmission(renderedText);
       assertWorkflowAdmissionSignal(params.signal);
       const sent = await deps.actionExecutor.execute(
         'execution.run.send',
         {
           sessionId: null,
           runId: retainedConversation.runId,
-          message: withWorkflowRoleInstructions(params.input.text, deps.resolveRoleInstructions?.(params)),
+          message: renderedText,
           delivery: 'prompt',
           resume: true,
           localInputId,
           resultContract,
           ...(structuredInput ? { structuredInput } : {}),
         },
-        context,
+        { ...context, actionRequestId: `${localInputId}:execution-run-send` },
       );
       if (sent.ok) {
+        if (await retainApproval('execution.run.send', sent.result, retainedConversation.runId, retainedConversation.providerResumeIdentity)) return { kind: 'needs_attention', code: 'approval_required' };
         runId = retainedConversation.runId;
         acceptedProviderResumeIdentity = retainedConversation.providerResumeIdentity;
       } else {
@@ -714,7 +756,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           )) {
           return { kind: 'needs_attention', code: 'continuation_unavailable' };
         }
-        await params.beforeInputAdmission();
+        await params.beforeInputAdmission(renderedText);
         assertWorkflowAdmissionSignal(params.signal);
         const started = await deps.actionExecutor.execute(
           'execution.run.start',
@@ -723,7 +765,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
               executionParams: params,
               sessionId: null,
               localInputId,
-              roleInstructions: deps.resolveRoleInstructions?.(params),
+              instructions: renderedText,
               permissionMode,
             }),
             resumeHandle: providerResumeIdentity,
@@ -732,6 +774,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           workflowExecutionRunStartContext(context, localInputId, deps.workDepth),
         );
         if (!started.ok) return classifyActionFailure(started, true, params.signal);
+        if (await retainApproval('execution.run.start', started.result, undefined, providerResumeIdentity)) return { kind: 'needs_attention', code: 'approval_required' };
         const payload = ExecutionRunStartResponseSchema.safeParse(started.result);
         if (!payload.success) {
           return { kind: 'outcome_uncertain', code: 'execution_run_start_ambiguous' };
@@ -742,7 +785,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
     } else {
       const selection = params.execution;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };
-      await params.beforeInputAdmission();
+      await params.beforeInputAdmission(renderedText);
       assertWorkflowAdmissionSignal(params.signal);
       const started = await deps.actionExecutor.execute(
         'execution.run.start',
@@ -751,7 +794,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             executionParams: params,
             sessionId: null,
             localInputId,
-            roleInstructions: deps.resolveRoleInstructions?.(params),
+            instructions: renderedText,
             permissionMode,
           }),
           ...(structuredInput ? { structuredInput } : {}),
@@ -759,6 +802,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         workflowExecutionRunStartContext(context, localInputId, deps.workDepth),
       );
       if (!started.ok) return classifyActionFailure(started, true, params.signal);
+      if (await retainApproval('execution.run.start', started.result)) return { kind: 'needs_attention', code: 'approval_required' };
       const payload = ExecutionRunStartResponseSchema.safeParse(started.result);
       if (!payload.success) {
         return { kind: 'outcome_uncertain', code: 'execution_run_start_ambiguous' };

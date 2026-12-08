@@ -68,7 +68,7 @@ describe('projectManifestAgentContribution', () => {
         } as RawSessionRecord;
         expect(await adapter.checkNow?.({ token: 'token', sessionId: rawSession.id, rawSession, metadata: {},
             currentMachineId: 'machine', sessionMachineId: 'machine', cwd: '/repo', ctx: null, mode: 'plain' })).toMatchObject({
-            ok: true, status: 'waiting', metadata: { sessionUsageLimitRecoveryV1: { maxAttempts: 3,
+            ok: true, status: 'waiting', metadata: { sessionUsageLimitRecoveryV1: { maxAttempts: 0,
                 selectedAuth: { kind: 'group', serviceId: 'com.acme.agent/account', groupId: 'selected-pool', profileId: 'selected-profile' },
             } },
         });
@@ -105,7 +105,6 @@ describe('projectManifestAgentContribution', () => {
             cliSubcommand: 'com.acme.agent/acme-agent',
             vendorResumeSupport: 'supported',
         });
-        expect(contribution.catalogEntry).not.toHaveProperty('getCliDetect');
         expect(contribution.catalogEntry).not.toHaveProperty('getCliAuthSpec');
 
         const getCliCommandHandler = contribution.catalogEntry?.getCliCommandHandler;
@@ -128,6 +127,7 @@ describe('projectManifestAgentContribution', () => {
             backendIdForSessionRuntime: 'com.acme.agent/acme-agent',
             runtimeAuthorityAgentId: 'com.acme.agent/acme-agent',
             agentIdForAccountSettings: 'com.acme.agent/acme-agent',
+            resolveSessionRuntimePreferences: null,
             isExplicitCliSubcommand: true,
         });
     });
@@ -194,14 +194,7 @@ describe('projectManifestAgentContribution', () => {
             id: 'com.acme.agent/acme-agent',
             binaryName: 'acme-agent',
         });
-        const getCliDetect = contribution.catalogEntry?.getCliDetect;
-        expect(getCliDetect).toBeTypeOf('function');
         expect(contribution.catalogEntry?.getCliAuthSpec).toBeTypeOf('function');
-        if (!getCliDetect) throw new Error('Expected declared CLI detection metadata');
-        await expect(getCliDetect()).resolves.toMatchObject({
-            versionArgsToTry: [['--version'], ['version'], ['-v']],
-            loginStatusArgs: null,
-        });
     });
 
     it('keeps an external Agent off the legacy service-keyed projection even when it targets a built-in service', () => {

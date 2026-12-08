@@ -41,9 +41,9 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
     && trackedSession.happySessionId.trim().length > 0
     ? trackedSession.happySessionId.trim()
     : null;
-  const processIdentity = await (
-    params.readProcessIdentityByPidFn ?? readProcessIdentityByPid
-  )(processPid);
+  const processIdentity = params.readProcessIdentityByPidFn
+    ? await params.readProcessIdentityByPidFn(processPid)
+    : await readProcessIdentityByPid(processPid, { fields: ['argv'] });
   if (
     processIdentity?.pid !== processPid
     || !Number.isInteger(processIdentity.processStartTimeMs)
@@ -89,9 +89,12 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
     : undefined;
 
   const marker: Parameters<typeof writeSessionMarker>[0] = {
+    trackingKey: trackedSession.trackingKey,
     pid: processPid,
     happySessionId: canonicalSessionId ?? `PID-${processPid}`,
     startedBy: 'daemon',
+    ...(trackedSession.sessionRunnerStartingMode !== undefined
+      ? { sessionRunnerStartingMode: trackedSession.sessionRunnerStartingMode } : {}),
     cwd: trackedSession.spawnOptions.directory,
     processStartTimeMs: processIdentity.processStartTimeMs,
     ...(trackedSession.linuxLaunchUnit ? { linuxLaunchUnit: trackedSession.linuxLaunchUnit } : {}),

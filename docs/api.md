@@ -2,6 +2,17 @@
 
 This document covers the HTTP API surface and authentication flows. For WebSocket updates and event payloads, see `protocol.md`. For encryption boundaries and encoding details, see `encryption.md`.
 
+## Member Session defaults (unreleased 0.3)
+
+The existing `home.governance.get` Action accepts `{ projection: 'session_defaults' }`.
+Its existing Home governance read owner admits an active Account in that Home once,
+then returns only `{ homeDefaults }`, using the same managed-defaults document exposed
+as `TeamSummary.policy.homeDefaults`. Missing or inactive Accounts are refused; no
+Team is required. The ordinary `{}` request still requires administration authority
+and retains its existing response. No other governance fields enter the member result.
+Organization-policy file locks remain owned by the machine policy reader; this
+projection does not manufacture lock values from unlocked Home defaults.
+
 ## Method conventions
 - **GET** is used for reads.
 - **POST** is used for mutations or actions, even when the operation doesn't map cleanly to a single entity.
@@ -21,7 +32,7 @@ publish an anonymous profile or enable Friends.
 `{ username: string }` success response. The server trims and lowercases input.
 The legacy errors remain HTTP 400 `invalid-username`, `username-disabled` or
 `friends-disabled`, and HTTP 409 `username-taken`. New reserved spellings use
-`invalid-username`; an active released-name hold uses `username-taken`. An
+`invalid-username`; an existing claim uses `username-taken`. An
 existing holder may retain the same name even when current new-claim policy
 would refuse it.
 
@@ -35,12 +46,12 @@ another holder or reserves a name; the final set can still conflict.
 
 `POST /v1/account/username/release` accepts the strict empty object `{}` and
 returns `{ username: null, released: boolean, reservedUntilMs: number | null }`.
-A successful release atomically clears the current name and holds it for
-30 days against every claimant, including its former holder and provider
-auto-fill. Repeating release after the name is cleared returns
+A successful release atomically clears the current name and public disclosure,
+disables provider auto-fill for that Account, and returns `reservedUntilMs: null`.
+The name is immediately available for a new claim. Repeating release returns
 `{ username: null, released: false, reservedUntilMs: null }`, keeps auto-fill
-disabled and does not extend the hold. Renaming is distinct from release and
-creates no hold.
+disabled. Renaming is distinct from release and keeps the publication, including
+its paused state or independent operator restriction, under the new handle.
 
 The corresponding Actions are `account.username.set`, `account.username.check`
 and `account.username.release`. Mutation approval follows the existing Action
@@ -90,8 +101,20 @@ the reviewed effect. Approval dispatches that retained effect rather than
 recomputing it from a changed query or draft.
 
 `account/publicProfilePublication.ts` separates reviewed prepared request bodies
-from author Action intents. The server lifecycle serializes consent and snapshot
-writes in one `AccountPublicProfile` row. A policy hide prunes stored facts even
+from author Action intents. The Action preparation owner in
+`actions/executor/publicProfileActions.ts` omits author-selected repositories
+classified as private from both disclosure links and prepared repository
+selections. Ready previews and acknowledged Publish/Update Action results carry
+`omittedPrivateProjectCount` when any were left out. That feedback stays local to
+the Action result, outside the public view, HTTP body and stored edition;
+unknown visibility or a failed repository read still refuses preparation.
+The server lifecycle keeps consent and snapshot
+writes in one `AccountPublicProfile` row. Ordinary mutations condition their
+writes on the admitted row and use the canonical transaction replay on a
+conflict, so a late refresh cannot revive a paused or withdrawn page or restore
+hidden fields. Initial Publish still excludes concurrent identity release while
+admitting the handle and creating the row. An Update that needs new facts
+commits its prepared snapshot in that same write. A policy hide prunes stored facts even
 when Usage is offline; layout-only updates preserve current consent. Refresh
 replaces permitted facts only for an already published record and cannot publish,
 resume, change policy, apply a draft layout or remove an operator restriction.
@@ -105,8 +128,10 @@ shows that effect in F2, and the existing live approval continuation retains it
 through Ask and dispatch without another Usage read. Ask's durable preview omits
 the facts and is not a replacement for F2. Cancellation or Account retirement
 cannot approve or dispatch the effect. The callback is neither Action input nor
-execution authority. An unchanged private-layout reread preserves its reviewed
-copy; changed layout, source context or referenced definitions require re-review.
+execution authority. The retained prepared copy remains the reviewed effect
+when its private layout, source context or referenced definitions later change.
+A new invocation captures a new effect; cancellation and Account retirement
+retain their ordinary invocation boundary.
 
 Whole-Account erasure withdraws the edition in its terminal retirement
 transaction, before retryable physical object deletion. Failed object cleanup
@@ -124,25 +149,43 @@ ETag comparison. See
 [development guide](../apps/docs/content/docs/accounts/public-profiles.mdx).
 
 The development anonymous route owner is independent of an optional UI mount.
-Its HTML adapter cold-renders the portable `HappierPublicProfile` with RNW CSS;
+Its HTML renderer loads on the first visitor request, without startup warming
+or a synthetic page render. The HTML adapter cold-renders the portable
+`HappierPublicProfile` with RNW CSS;
 badge/card SVG, card PNG and fixed-dark OG PNG use the current projected visitor result,
 Brand geometry and in-process Sharp. The SVG glyph layer embeds locally shaped
 PNG pixels from packaged Inter/Noto faces, with explicit font selection rather
 than system fallback. The runtime build copies those faces and their OFL
-licenses. Card PNG rasterizes the same 495×195 scene as card SVG: explicit light
+licenses beside its chunks; the Bun-compiled server executables carry them in
+`assets/public-profile/` beside the executable, because a compiled module's URL
+is Bun's virtual root. Card PNG rasterizes the same 495×195 scene as card SVG: explicit light
 or dark selects that edition, and automatic/default rasterization uses light.
 OG remains 1200×630 and dark regardless of query theme. Every representation
 reads current admission before comparing its ETag; an unavailable edition has
 no reusable validator. An older OG cache-buster never selects historical data.
-Asynchronous glyph, image and cold-page painting rechecks the same Account and
-complete safe result after materialization. A changed edition discards the
-painted bytes (or rendering failure) and returns the generic unavailable edition
-without a validator. Cold HTML consumes the shared responsive hero band at its
+HTML, SVG, PNG and background reads use a weak semantic validator over that
+admitted result and the selected format, theme, metric, responsive edition or
+HTML service name. A match returns 304 before media IO, renderer loading or
+painting, with one publication-context read. A miss finishes the finite response
+from that captured safe view. `publicProfileRead.ts` owns the validator's
+`public-profile-render-1` revision: semantic renderer, font or copy changes,
+including the generated HTML body, must advance it. Previously issued byte
+validators safely miss and receive a fresh representation; JSON and font routes
+retain their existing content-derived validators. This changes no stored format
+or publication request shape.
+Asynchronous glyph, image and cold-page painting do not readmit a publication
+mid-response. Picture IO addresses only the exact captured Account and applied
+picture custody; a missing copy is unavailable and a physical IO failure remains
+an error. The next request admits the current publication before considering an
+old validator, so hiding, withdrawal, restriction and a recycled handle cannot
+serve the prior edition on that request. Cold HTML consumes the shared responsive hero band at its
 wide/phone geometry, with 1×/2× Brand or admitted A1 picture pixels and frozen
 credit. The HTML references `GET /@:handle/background` with the complete
 `theme=light|dark`, `viewport=wide|phone`, `density=1|2` selector rather than
-inlining those PNGs. The route paints the selected edition through the same
-hero adapter and rechecks current admission before ETag/304. Without selectors,
+inlining those PNGs. HTML reads the admitted picture reference without reading
+its pixels; background, card and OG requests acquire their own needed bytes.
+The background route paints the selected edition through the same
+hero adapter on a validator miss. Without selectors,
 the route continues to serve only the current admitted raw picture copy.
 
 Reviewed picture Apply uses the existing Account private-file custody owner:
@@ -256,8 +299,8 @@ contracts, not released or loaded-runtime certification.
 
 MCP sign-in uses the host service `happier/mcp-sign-in` and the same attempt
 owner. Its stable client metadata URL is
-`https://app.happier.dev/oauth/mcp/client-metadata.json`, with callback
-`https://app.happier.dev/oauth/mcp/callback`. The app callback controller removes
+`https://cloud.happier.dev/oauth/mcp/client-metadata.json`, with callback
+`https://cloud.happier.dev/oauth/mcp/callback`. The app callback controller removes
 code/state from the browser URL before handoff, forwards only to its pinned
 origin, or completes through an admitted same-Account Machine. The full callback
 URL is retained for the paste fallback when no answering app/attempt owner is
@@ -272,6 +315,12 @@ does not poll or create another deadline. Cancellation and owner disposal
 release waiting callers through the incumbent attempt lifecycle. OAuth replies
 use the transaction's existing expiry when the authorization server supplies
 none, or the earlier transaction/provider expiry when both are present.
+
+The shared authentication command executor waits for that same operation when
+`beginConnect`, `beginReconnect`, or `continueConnect` starts a provider flow.
+Native and portable hosts therefore return the published next step or its
+failure. A follow-up Action can route through the acknowledged Account
+attempt address instead of racing its creation.
 
 ## Connected personal metadata (0.3 development source)
 
@@ -314,6 +363,18 @@ string. It preserves the exact opened key in an `apiKey` resource under the
 canonical `legacy-inference-openai-key` source identity and removes only that raw
 Settings root. It does not create a personal SavedSecret wrapper or a replacement
 inference consumer.
+
+`GET /v1/account/encryption/migrate/settings-history/inventory` pages recorded
+Settings envelopes for the existing authorized client conversion. Optional
+`beforeVersion` selects older versions; the closed response is `{items,
+nextBeforeVersion}`, with version, creation time, recorded mode and content per
+item. The existing migration request carries complete `settingsHistory.items`
+with `{version,expectedContent,content}`. Missing/stale coverage or mixed source
+modes produce `400 {error:'invalid-params',reason:'migration_inventory_changed'}` without a partial
+conversion. The existing whole-request byte budget still applies. See
+[Account-mode transitions](encryption.md#account-mode-transition-status) for
+client sealing, history preservation and replay semantics. This transport is
+0.3 development source and requires matching client/server owners.
 
 `POST /v2/account/settings/history/:version/mutate` normalizes one retained
 version under exact recorded content, current Settings version, Account encryption
@@ -512,6 +573,14 @@ ordinary credential or API token. Every mutation and proof-preparation operation
 requires a present-user credential; an API token or autonomous runtime cannot be
 silently upgraded to a human security operation.
 
+In 0.3 development source, after bearer authentication succeeds, a rejected
+password, key proof, or enrollment reauthentication returns `403` with
+`authentication_failed` or
+`reauthentication_required`. Native current-password step-up at
+`/v1/auth/email/step-up` follows the same rule. These secondary-proof failures leave
+the current session usable; `401` remains the rejected-bearer response. Initial
+email/password login still returns `401` for incorrect credentials.
+
 Email-verification bearers are consumer-qualified in their existing `RepeatKey`
 record. Fresh Account, Team invitation, first password enrollment, and sign-in-email
 change consumers reject one another's bearers. A transferable Team invitation is
@@ -523,6 +592,15 @@ All request and success response bodies are strict Protocol schemas. Account
 Security mutations publish the existing Account change/invalidation and
 authentication-change notice; they do not introduce a separate security-event
 stream.
+
+During coordinated Account PQ activation, the Account Security client requests
+rotation availability with `Accept: application/json; happier-recovery-rotation=1`.
+`POST /v1/account/encryption/recovery/rotation` prepares and commits the exact
+Account replacement after the backup is saved. The existing Account and current
+signing key authorize the mutation, and the password revision must still match.
+`POST /v1/account/encryption/recovery/history` returns the signed current binding
+and sealed history on demand to the same ordinary Home Account. Scoped Directory
+credentials cannot call either route.
 
 ### Signed bearer provenance (0.3 development source)
 
@@ -541,6 +619,23 @@ signed-token payload fields.
 During the 0.3 transition, the named legacy ordinary-Home verifier may read
 pre-marker Home credentials on ordinary Home routes. That compatibility reader
 cannot authorize Account Directory routes or classify a malformed new token.
+Team route families also refuse a pre-marker credential, but because it is
+still valid at the Home they answer `403` with the family's denial error
+(`team_forbidden` for Teams) rather than `401`. Clients retire a stored
+credential only on `401`, so a person upgrading from 0.2 stays signed in.
+The Team refusal carries `details: { reason: "legacy_home_credential" }`, so a
+client can say that this sign-in, not the person's Team role, is the cause.
+The app replaces such a credential once, quietly, when it stores the Account
+key with it (`{ token, secret }`): once the connection to that Home has admitted
+that exact credential (its Account currentness read succeeded, so a revoked
+bearer never qualifies), it signs in again through the ordinary key challenge (v2, `requireExistingAccount`, the
+token's Account as `expectedAccountId`) and stores the new token only while the
+Home still holds the credential it started from
+(`apps/ui/sources/auth/flows/legacyHomeCredentialExchange.ts`). A Home without
+key-challenge v2, a refusal, or an unreachable Home leaves the 0.2 credential
+in place; the app tries again on its next launch. A Home that answers with
+another pre-marker token stores nothing. Credentials without the
+Account key, terminal credentials and API Tokens are never exchanged.
 String-valued `provenance` emitted as opaque library metadata by released
 `privacy-kit@0.0.25` tokens remains part of that pre-marker shape; only the
 strict structured V1/V2 union carries current provenance or authentication
@@ -693,8 +788,8 @@ failure does not trigger a v1 downgrade.
   - Response: `{ status: "not_found" | "pending" | "authorized", supportsV2 }`.
 
 - `POST /v1/auth/response`
-  - Body: `{ response, publicKey }` (requires Bearer auth)
-  - Approves a terminal auth request.
+  - Requires a present-user bearer. The current request body is `{ response, publicKey, responseKind, authorizeUnattendedTeamAccess? }`.
+  - The response is `{ success: true }`. When unattended Team access was requested and the approving credential provided no current sign-in evidence, the success response includes `unattendedTeamAccess: "authentication_evidence_unavailable"`. The terminal connects and can do independently authorized work. Teams that require a specific sign-in still evaluate the terminal credential against their own policy.
 
 - `POST /v1/auth/account/request`
   - Body: `{ publicKey }`
@@ -723,13 +818,19 @@ predecessor show that no supported authenticating client still needs it. This
 is a release-frontier decision based on immutable artifact evidence and current
 predecessor behavior.
 
-Signed terminal credentials carry a minted `account_automation` floor. In 0.3
-development source, their effective authority is present-user when the Account's
-`terminalPresentUserPolicy` is `allowed` (the default). A CLI/daemon machine can
-force it off with `HAPPIER_CLI_PRESENT_USER=disallowed`; its HTTP
-`x-happier-authority-ceiling: account_automation` and socket `authorityCeiling`
-can only lower authority. With the effective policy disallowed, present-user
-operations return `present_user_required`. Automation worker routes use the
+Signed terminal credentials carry a minted `account_automation` floor (signed
+provenance, unchanged). In 0.3 development source, their effective authority is
+always present-user: a terminal (CLI login) is the person's own tool, and no
+Account or machine policy lowers it. An HTTP
+`x-happier-authority-ceiling: account_automation` header or socket
+`authorityCeiling` is per-invocation caller attribution: the daemon and app set
+it on agent- or plugin-originated calls so a forwarded host applies the agent
+approval defaults. It can only lower `authAuthority`; it never raises it.
+Person routes guarded by `requirePresentUser` check the credential class only:
+`account` and `terminal` credentials pass whatever their (possibly lowered)
+authority, while API tokens, Account Directory, ephemeral Session runner and
+unknown provenance return 403 `present_user_required`. The host Action
+executor's per-Action approval policy is the agent gate. Automation worker routes use the
 separate machine path: the request must carry a current machine-installation
 publisher proof whose machine matches the requested `machineId`.
 
@@ -764,18 +865,23 @@ refuse authentication as `invalid_token`; they never imply full access.
 and declared RPC admission, and again in the daemon executor. Approval and
 permission decisions use `approve` plus target membership, without requiring
 the approved Action itself. Tokens may decide their own requests. Conversational
-`session.user_action.answer` instead uses the Action allowlist.
+`session.user_action.answer` instead uses the Action allowlist. Its exact id is
+admitted independently, and Send also implies answering; answer-only authority
+never grants `session.message.send`.
 
 Persisted grants, embed configuration and authentication-evidence snapshots read
 known fields recursively and discard unknown fields through the shared stored-read
 schema projection. Invalid known fields still fail closed; request admission and
 new writes retain their canonical strict schemas. Grant attenuation uses the same
-conversational Action admission as execution, including Send's question-answer alias.
+conversational Action admission as execution, including Send's one-way implication
+of question-answer authority.
 
-`account.sessions.signOutEverywhere` invalidates
-signed sessions but intentionally leaves API Tokens active; revoke API Tokens
-through their individual or all-token controls instead. Server-origin
-verification sees revocation on its next verification. The daemon has only a
+`POST /v1/auth/sessions/sign-out-everywhere` uses the authenticated
+person-class credential's Account. In 0.3 development, the optional
+`revokeApiTokens: true` input also revokes every API token for that Account.
+Omit the field or send `false` to end signed sessions while keeping API tokens
+active. The server disconnects the affected sockets after commit and refuses
+the revoked credentials on their next verification. The daemon has a
 bounded, in-memory positive validation cache: at most 60 seconds and never
 extended while server introspection is unavailable.
 
@@ -793,7 +899,9 @@ The direct Account-server routes behind Settings and daemon verification are:
   It lists roots only; an API Token is not accepted as the route
   credential.
 - `POST /v1/auth/api-tokens/revoke` — requires `present_user` and revokes the
-  exact Account-owned token id.
+  exact Account-owned token id. In 0.3 development, Agents and MCP may request
+  `account.apiTokens.revoke` through the ordinary approval card. Token creation
+  stays unavailable to Agents and MCP so the new bearer never enters their flow.
 - `POST /v1/auth/api-tokens/revoke-all` — requires `present_user` and revokes
   every API Token for the authenticated Account.
 - `POST /v1/auth/api-tokens/update` — `account.apiTokens.update`, present-user;
@@ -822,7 +930,8 @@ The direct Account-server routes behind Settings and daemon verification are:
 - `POST /v1/auth/api-tokens/encryption-access` — accepts an API Token and returns
   only that exact token's current wrapped Account content key. It cannot select
   another token, initialize or repair Account keys, or return the local
-  wrapping secret.
+  wrapping secret. An admitted signed Action can read only its original token's
+  wrapper through the same owner; this is not limited to Deploy roots.
 
 Parent revocation cascades to children. Revocation and grant edits disconnect
 token viewer sockets; socket expiry is enforced independently of later traffic.
@@ -851,16 +960,17 @@ The daemon enforces effective per-input model/mode restrictions with
 `model_not_granted` and `permission_mode_not_granted`, including native/default
 selection and inputs without an override. A grant is never stored on a Session.
 
-`GET /v1/account/security` projects the plain `terminalPresentUserPolicy`.
-`POST /v1/account/security/terminal-present-user` is the present-user Action
-`account.security.terminalPresentUser.set`, accepting and returning `{policy}`.
-It disconnects terminal sockets once after commit so reconnect verifies the new
-policy. The plain policy has one owner; it is not duplicated in sealed settings.
-
 The trusted creator combines an encryption-capable token locally as `hapc_v1`.
 Only its embedded `hap_v1` bearer crosses HTTP authentication; the local
-wrapping secret never reaches the Home, Action input, approval artifact, logs,
-or a child-process environment. The compound form is accepted by the in-process
+wrapping secret is never disclosed to Home, Action input, public approval reads,
+logs, or a child-process environment. Deferred approval can retain the existing
+protected request ciphertext privately for the original receiver to reopen.
+The SDK includes that content access only for valid operations that consume
+requester Account content. One protocol predicate classifies the Action, input
+and target for the sender, receiver and approval replay. This preserves Deploy,
+template Copy/Update, reviewed setup Apply and content-consuming Artifact, deployment and Workflow
+operations; native setup Plan, membership-only reads and Session input carry none.
+The compound form is accepted by the in-process
 SDK and deliberately rejected before CLI tmux/child continuation rather than
 being downgraded to its bearer.
 
@@ -984,6 +1094,22 @@ General public Action origination uses PAT bearer authentication. Development
 source also supports narrow signed-credential roots, including the terminal
 and managed-machine flows described here.
 
+In development source, private Machine npm-profile acquisition uses the existing
+installation-signed `POST /v1/actions/:actionId/execution-authorization/verify`
+request with `nativePurpose: "machine_npm_profile_acquisition"`. The Action must
+declare that purpose. Home decides Manage once at acquisition through
+`resolveExternalActionExecutionMachineAdmissionInTx`; public template reads
+without a selected private profile retain Use. Success explicitly returns
+`{ "ok": true, "nativePurpose": "machine_npm_profile_acquisition" }`. A Use-only
+request returns HTTP 403 with `{ "ok": false, "nativePurpose":
+"machine_npm_profile_acquisition", "code": "access_denied", "requiredRole":
+"manage" }` before credential materialization. The daemon requires the explicit
+purpose acknowledgement, so an older Home's ordinary `{ "ok": true }` response
+cannot authorize private acquisition. Registry `auth_failed` status retains the
+typed refusal as `machineNpmProfileAdmission`; template Action failures preserve
+that status in `details.registryStatus`, including the required Manage role.
+Transport failures remain `unreachable` rather than implying a role denial.
+
 In 0.3 development source, a current paired terminal bearer can originate
 `session.spawn_new` through the execution-authorization and public relay endpoints
 for an admitted requester-owned Machine. The exact root binds the terminal
@@ -992,6 +1118,13 @@ credential epoch, Account encryption mode and request envelope, and retains
 Workflow origin; it neither grants present-user authority nor permits general
 ordinary-Account bearer Session spawning. Plain V1 and protected V2 requests use
 the existing relay formats and current-row checks.
+
+In development source, Session spawn API input accepts an optional
+`executionTarget`. The shared projection retains it so sealed Voice, CLI and
+Agent invocations reach canonical admission with their selected target intact.
+API admission still binds placement from the stamped envelope target and Home;
+the input field does not grant placement authority. Unknown input keys remain
+rejected.
 
 Development source also accepts a genuine ordinary Account bearer for the managed-machine
 Action family, including `POST /v1/actions/machines.managed.acquire` and
@@ -1024,6 +1157,14 @@ declares `complete` or `partial` coverage and names unavailable authorities, so
 an unavailable read is not represented as an empty complete census. This is
 requester-side disclosure before reviewed Delete, not an additional public
 server Action transport or a deletion authorization check.
+
+When the CLI requester admission owner supplies a typed refusal, Managed
+Machine references and the Reboot deployment-reference review retain its
+closed `failureCause` with `partial` coverage. The cause contains codes and
+omits credential and request details. The deployment references HTTP page
+keeps its existing shape. Earlier 0.3 development readers require matching
+Protocol to read the assembled result's added field. The 0.2 frontier at
+`001ec4ea85` has neither reference contract.
 
 An admitted creation's controller may forward its exact enrolled guest's
 continuation through the same `session.spawn_new` dispatcher with the signed
@@ -1197,6 +1338,15 @@ cursors. At least one demand must be enabled; the application HTTP body limit
 owns request size. Snapshot and message demands can be sent separately so slow
 transcripts do not hold an available snapshot.
 
+An authenticated cold Session open can add `?initialTranscript=main` to a
+snapshot with turns. On a supporting Home, the existing `messages` component
+then carries the first main-transcript page. Detail, turns and the page share
+one read snapshot and access resolution, with distinct detail and transcript
+permission decisions. The page uses the same publication ceiling, default
+size and cursors as `GET /v1/sessions/:id/messages?scope=main`. This preference
+applies to present-user Account requests with `includeMessages` disabled.
+Clients use the standalone main-page read when the batch omits a usable page.
+
 The response is `{results:[{sessionId, detail?, turns?, messages?}]}`, where each
 component is `{status, body}` with the single-read envelope. Access denial and
 missing Sessions retain the same non-disclosing result; component failures do
@@ -1208,6 +1358,70 @@ clients retain their existing access checks. Restricted credentials require a
 verified existing signed snapshot-preparation purpose and captured grants for
 every requested operand; a raw PAT is not sufficient. Those reads explicitly
 request snapshots with turns and messages disabled.
+
+Usage's how-you-work reader uses `POST /v2/usage/session-evidence`, rather than
+hydrating the Account's transcript inventory through this batch. In 0.3 development,
+its body is `{nowMs, readWorkFacts?: true, requests:[{query, sessionIds?, candidateSessionIds?}]}`.
+Each query keeps its period and filters; optional `sessionIds` carry the accounting
+owner's selected historical membership. Otherwise, `candidateSessionIds` narrows
+the canonical window/access selection to those candidates.
+
+With `readWorkFacts: true`, successful rows contain `workFacts: {session, content}`
+and optional turns, without `detail`, full Session metadata or transcript reads.
+Rows with stored fact content omit redundant turns. The client checks fact
+currentness after opening the envelope and acquires ordinary summary evidence
+when that fact cannot supply the current Session's intervals.
+The small Session projection carries identity, sequence, timestamps, activity,
+metadata/state/layout versions, persisted encryption mode, the viewer's key
+envelope, viewer role and effective access. `content` is the actor Account's host
+System Record at `{owner:'host', namespace:'usage', kind:'work_facts.v1', localId:'how_you_work'}`,
+or `null` when absent. The SystemRecord owner batches record and small Session reads,
+reuses canonical Session access and validates stored envelopes against Session mode.
+Failures retain typed `detail` results. A missing or unopened record is unknown
+private evidence, never proof of zero activity. The encrypted record can carry
+How-you-work and Coach facts plus their narrow Session context without exposing
+that context as plaintext accounting. See [Encryption](encryption.md#session-system-records-in-the-ui).
+
+Requests that omit `readWorkFacts` retain the existing detail/evidence contract.
+The reader selects window-relevant Sessions before detail hydration and returns
+admitted metadata, turns, typed permission facts and content-free message evidence.
+For plaintext Sessions, permission arguments and descriptions, synchronization
+cursors and ordinary transcript bodies remain in storage. E2EE documents on this
+default path still require whole-document authorized client opening.
+Normal Session writers publish the owner-approved timing-only `usageTimingV1`
+beside metadata/state and individual messages in both modes. Usage uses that
+coverage and existing clear turn/message times to prune subjects. Unknown coverage
+conservatively retains the Session; missing timestamps never become zero activity.
+See [Encryption](encryption.md#server-visible-usage-timing-bounds-unreleased-03)
+for the disclosed fields and the lazy normal-write transition.
+Clients may request `application/x-ndjson`: the first line contains only
+`{requests:[...]}` and each subsequent line is one Session result. Both compact
+and default reads retain this transport and the ordinary JSON response. Streaming
+avoids one combined E2EE-history JSON string; the default path retains its
+whole-document encrypted acquisition cost. The E2EE message result is the ordinary
+first message page, not complete history: the client follows each Session's
+`nextBeforeSeq` until `hasMore` is false, folding private witnesses between pages
+and saving each completed Session independently. Later stream failures preserve
+completed subjects; another Read now retries unfinished subjects. Active Sessions
+remain unchecked evidence but are not offered for durable historical conversion
+until they become inactive.
+In 0.3 development, the Period summary, Score, and compact Coach use admitted
+Session summaries and saved Usage facts. Their host-side Usage queries set
+`deferUnconvertedTranscripts` to skip automatic conversion on open. The
+full Coach keeps the usual window rule, and an explicit Read now can still
+convert eligible history. The host strips this option before sending
+accounting or Session evidence requests.
+An admitted UI Read now belongs to the presented Usage page and captured Account:
+switching Usage views retains it; hiding or leaving Usage releases it.
+The client history owner counts distinct Sessions with a current retryable
+failure. Repeated failures of one Session count once, and a later success removes
+it. Any positive failed count offers Retry through the same page command for the
+person and agent, including when no unread Sessions remain. Lasting access,
+content-shape or encryption-reader refusals retain their typed partial-coverage
+reason and contribute neither a failed Session nor a Retry. Existing Session
+input invalidation admits changed access or content again. An aggregate transport
+failure has no Session identity to add to this count; completed Session facts stay
+available.
 
 Optional `underSessionId` bounds snapshot-only demand to the current readable
 managed subtree. Every requested ID must be admitted both at capture and before
@@ -1248,8 +1462,10 @@ optional owner leaf independently uses the owner's Account content mode. Only
 the existing owner-recipient projection returns the owner leaf. Public links,
 collaborators and Session-runtime principals receive shared display only, even
 when another part of their existing read authority is broader. A missing,
-stale, mode-incompatible or unopenable display requires the existing authorized
-full-read fallback, not an empty document. Owner display uses Account purpose
+stale, mode-incompatible or unopenable display uses the existing authorized
+full-read fallback when a visible row, open Session or explicit query/inventory
+needs it. Ordinary list bootstrap does not fetch bodies solely to repair missing
+sidecars. Owner display uses Account purpose
 separation without Session-ID binding, matching existing owner metadata; shared
 display uses the Session key generated before create. The create interface and
 ID allocation are unchanged. Fresh-create adapters use the same semantic
@@ -1336,17 +1552,66 @@ assignment, with no descendant expansion. Unknown ids produce an empty match,
 and existing cursor/access predicates remain in effect.
 `GET /v2/changes?after=...&sessionId=...` provides exact Session/share revision
 invalidation through the existing Account feed. Optional comma-separated `kinds`
-selects change domains at the same query owner. A full selected page retains its
+selects change domains at the same query owner. Development Homes advertising
+`capabilities.changes.cursorHeaderVersion: 1` also accept the acknowledged cursor header described in
+the [change-feed contract](protocol.md#session-changes-03-development-source),
+so cursor advances can reuse a stable URL and CORS preflight permission.
+A full selected page retains its
 last row cursor; a short or empty selected page advances through the captured
 Account cursor. `410 cursor-gone` requires a snapshot rebuild. The separate
 `sessionAccessSessionId` probe cannot be combined with `sessionId` or `kinds`
 (`400 invalid_params`). See the [change-feed contract](protocol.md#session-changes-03-development-source).
 
+Qualified provider usage publications pair the existing Account-wide change
+row with its exact record row. With the Account stored-content V4 declaration,
+the feed keeps that pair together across page boundaries and uses `full` to
+signal continuation. A request with `limit=1` can return both rows of a pair.
+Requests without V4 retain the released `{changes, nextCursor}` response and
+count only visible rows toward the page limit. A short or empty legacy page
+advances through the captured Account cursor. A paired hint can certify one
+changed UTC day for readers that already admitted history through the hint's
+starting cursor. If it also identifies a changed accepted-history suffix, its
+lower bound uses the server's stored observation timestamp. An optional
+`providerAccountUsageDayPublication` identifies the latest observation or
+summary write and the preceding publication cursor. A reader with admitted
+facts through that cursor can retain the other facet. A reader that missed
+multiple writes still opens both facets. Missing day hints or insufficiently
+current readers recover from the ordinary full record read.
+
 ## Endpoint catalog
 ### Automation definitions (0.3 development)
 
+The unreleased Action-trigger structural index uses authenticated
+`GET /v1/automations/actions/index` for its initial Account seed. The response is
+`{v:1,rows}` with public trigger identity, Action matching facts and Workflow
+revision. Shared rows require current Workflow Artifact admission and the
+subject writer's stored reach decision; their subject digest is keyed to that
+Workflow. Names, private definitions and authored subject identifiers are absent.
+Consent rows contain only the referenced Automation/trigger and reviewed
+Workflow revision, without a second matcher. Saved Workflow revisions come from
+the Artifact body version, independently of Automation editor revisions.
+
+Reconnect recovery selects the union of changed scopes through
+`POST /v1/automations/actions/index` with
+`{automationIds:string[],workflowDefinitionIds:string[]}`. It returns the same
+admitted row shape; consumers replace those selected Automation/Workflow scopes,
+including removing rows when a scope returns none. Existing Account change
+cursors supply `automation` ids and `artifact` Workflow ids. Both methods return
+`Cache-Control: no-store`. Live `automation-upsert.actionIndex` carries a complete
+`{automationId,rows}` replacement, and `automation-delete` removes that Automation.
+These small updates reach authenticated Account machine hosts as well as clients;
+ordinary editor upserts retain their existing client audience.
+
 `GET /v3/automations` returns a bounded, cursor-paged public definition list;
-private recipes and trigger envelopes require `GET /v3/automations/:id`.
+private recipes and trigger envelopes require `GET /v3/automations/:id` or
+explicit private-page demand through `POST /v3/automations/query` with
+`{ details: true, ...selection }`. The private-page response uses the same
+`{ automations, nextCursor }` envelope, selection rules, 100-row transport bound,
+and keyset ordering, with full strict definition details instead of summaries.
+It retains authenticated present-user admission, Account ownership and
+Account-mode content validation. Ordinary GET and POST lists omit private
+recipes and trigger envelopes. Trigger census and startup backfill readers
+consume private pages directly instead of fetching each listed row separately.
 Structured selections use the same query owner through authenticated,
 present-user `POST /v3/automations/query`. A managed-target request carries
 `{ managedTarget: { homeId, managedId } }`. It selects only Account-owned,
@@ -1373,20 +1638,41 @@ and never fall back to an unrestricted list. See
 [the encryption boundary](encryption.md#automation-managed-target-relationship-03-development).
 
 ### Sessions
-- `GET /v1/sessions`
 - `GET /v2/sessions/active?limit=...`
 - `GET /v2/sessions?cursor=cursor_v1_<id>&limit=...&changedSince=...`
 - `POST /v1/sessions` (create or load by `tag`)
-- `POST /v2/sessions/lookup-managed-birth` (0.3 development) — closed
-  `{ homeId, managedId }` request; returns `{ sessionId: string | null }` for a
-  unique Account-owned birth across active and archived Sessions. It reads only
-  relationship ids. Layout-1 creation accepts the optional `managedCreation`
+  In 0.3 development, a fresh layout-1 birth with an authenticated owned
+  Machine installation can commit its Machine control binding in the same
+  transaction. The optional `machineAccessBindingCommittedFor` response field
+  identifies that Machine. Clients skip the separate binding request only when
+  the fresh receipt names their exact Machine. Rejoins and earlier Homes keep
+  the existing binding route.
+  In 0.3 development, a new layout-1 Session with a primary Team or an initial
+  Team grant requires the creator's verified credential to satisfy that Team's
+  sign-in policy. The same admission applies to setting a new primary Team via
+  `/v2/sessions/access-context/set` and adding a Team grant. The Home returns
+  `403 session_access_authentication_required` when a supported sign-in method
+  is available and `503 session_access_authentication_unavailable` when none
+  can be used. A tag rejoin consumes the existing Session.
+  In 0.3 development, the External Sessions link can supply `externalSourceDates`
+  on the first layout-1 `machine_only` creation. Initial activity uses the
+  source update time, then the source creation time, then the server’s current
+  time. Activity is capped at the current time. Creation uses the earlier of
+  source creation and initial activity, or initial activity when source
+  creation is missing. A dated replay returns the existing Session unchanged.
+  An undated rejoin records current activity for an inactive or archived Session
+  and unarchives it if needed. An undated rejoin of an active, unarchived
+  Session returns it unchanged.
+  A completed historical snapshot orders by its latest published source item
+  date, falling back to the Session creation date when the published items
+  have no source dates.
+- `POST /v1/machines/managed/actions/birth.get` (0.3 development) — closed
+  `{ homeId, managedId }` request; returns `{ source }` with a unique Account-owned
+  workflow Run, then a unique Session across active and archived Sessions, or null.
+  The lookup uses one read snapshot and returns only relationship ids.
+  Layout-1 creation accepts the optional `managedCreation`
   carrier described in [Encryption](encryption.md#managed-resource-birth-relationship-03-development).
-- `POST /v3/automations/runs/workflow-storage` with
-  `{ operation: 'managed-birth.lookup', homeId, managedId }` (0.3 development) —
-  returns `{ runId: string | null }` for a unique Account-owned durable Workflow
-  birth. The exact indexed read returns no Run body. Run admission accepts the
-  same optional closed managed-creation carrier as Session birth; Keep writes
+  Run admission accepts the same optional closed managed-creation carrier as Session birth; Keep writes
   no FIN trigger and clearing a rule preserves the relationship.
 - `GET /v1/sessions/:sessionId/messages`
 - `DELETE /v1/sessions/:sessionId`
@@ -1514,6 +1800,22 @@ composed flow; missing or disabled support fails closed as `discussions_unavaila
 This is an in-progress 0.3 development contract, not a public release or a claim of completed
 package, database-reconciliation or loaded-runtime validation.
 
+`POST /v1/discussions/read-batch` accepts `{ discussionIds: [...] }` and returns
+the requested summaries the Account can read. The endpoint deduplicates IDs and
+omits private and missing Discussions alike. Explicit refusals exposed by the
+detail endpoint, such as a Team authentication requirement, appear in `refusals`.
+The client opens encrypted summary content locally. This additive 0.3 development
+endpoint requires matching client and Home builds for multi-Discussion reads.
+
+`POST /v1/discussions/messages/read` accepts `{ messages: [{ discussionId, messageId }] }`
+from a signed-in Account. It returns requested messages grouped by Discussion with
+the title envelope and the viewer's exact-message `keyContext`. Each group contains
+only the requested messages the viewer can open. Missing, unreadable and locked
+matches are omitted. For encrypted Discussions the client opens the returned
+title and message envelopes locally. A storage page uses its location IDs to send
+at most one batch. Single-Discussion history and individual exact reads use
+`GET /v1/discussions/:discussionId/messages`.
+
 Discussion AccountChange hints use the closed shape
 `{v:1, discussions:true, changes:{readState?:true, resource?:true}}`, with at least
 one flag. Private cursor writes emit `readState`; messages, access, proposal decisions
@@ -1536,6 +1838,9 @@ upload-reservation Discussion, file ACL or attachment key is created. Metadata e
 structural IDs, envelope kinds and stored lengths, not names or plaintext hashes.
 The per-leaf boundary derives from the existing attachment-upload size preference
 and its supported maximum; there is no new Discussion count or aggregate quota.
+The HTTP request retains each active attachment receiver while awaiting bytes;
+transfer inactivity expiry does not interrupt it. Its existing request cleanup
+releases temporary files on completion or failure.
 
 `GET /v1/discussions/:discussionId/messages/:messageId/attachments/:blobId`
 returns the explicit plain/encrypted byte envelope under current exact-message
@@ -1644,7 +1949,33 @@ exact Home/Session/Machine/Run target in their strict body. Approval records use
 the existing Artifact as the effect-custody owner: after the decision, one
 compare-and-set winner advances `approved` to `executing`, performs the effect,
 and settles `executed` or `failed`. Readers treat the header as an index and
-require it to agree with the validated body. Released V1 records remain readable
+require it to agree with the validated body. In 0.3 development the UI Inbox count
+(the closed shell badge) counts open approval headers from that index without reading
+their bodies; a body, once read, must still agree. The badge shows at most `99+`, so while
+no Inbox row consumer is mounted the shell reads the open Inbox header list only until that
+read has seen more counted rows than the badge shows (one 500-row page for a large Inbox);
+the Inbox, its popover, Voice brief, Boards and the other row surfaces read the whole list
+while mounted. Built-in approval headers also carry
+`approvalListFacts` (`automationId` when an Automation Run asked, `discussionId` and
+`discussionDraftReview` for a Discussion Action, and optional `environmentSecretRequest`
+for the Environment id of a binding request needing a person to choose a Saved Secret), set by the header writer from the body
+and rejected on a read body that contradicts them. The Inbox groups rows and the
+Discussion list finds waiting requests from these header facts, so neither opens bodies:
+each mounted Inbox approval row reads its own body. Environment Variables uses the exact
+Environment relation to hydrate only its pending secret requests and opens the same approval
+review and reference-only picker. An older header without this optional relation remains
+reviewable in the Inbox but is unclassified for this inline view. The remaining body readers are
+plugin and managed-Machine pending requests and a Session's own open requests. A header
+written before these facts existed has no `approvalListFacts`; the daemon classifies such
+open rows once. Before that, the daemon also cancels older duplicate open plugin requests:
+a retried plugin obligation (`discussion.post`/`discussion.reply` by `localId`,
+`automation.event.admit` by event and `occurrenceId`) used to file one deferred request per
+attempt. Requests that share the creation owner's retained identity (Home, Account, requester,
+target, plugin, contribution, Action, obligation key, request input digest, and flow) are
+duplicates; the newest stays open and the others move `open -> canceled` through the normal
+transition. Requests without an obligation key or input digest, Released V1 records and
+decided rows are never touched. `approval.request.list` returns the same `automationId`/`discussionId`
+per item (from the authoritative body). Released V1 records remain readable
 history but are not executable; an indeterminate current `executing` record
 returns `approval_execution_outcome_unknown` rather than being replayed under
 the approving caller.
@@ -1743,8 +2074,13 @@ has progress, without creating per-source Follow edges. The range starts at rule
 creation; editing preserves inception and accepted progress. Millisecond ties are
 included because original records have no finer ordering witness. Unavailable
 source access or a pruned change frontier remains explicitly incomplete.
+The source daemon evaluates rule conditions with the same Session filter used by
+preview and selection. For an Under Session rule, it reads exact managed-subtree
+membership for that source from the same Home query that serves the selector.
 An unreadable or mode-inconsistent row fails the read;
-it never becomes an empty rule set. Other Accounts cannot read these definitions.
+it never becomes an empty rule set. The daemon holds progress and reports the
+opening failure, including when current Account encryption material is unavailable.
+Other Accounts cannot read these definitions.
 Restricted Session runtimes and scoped API tokens cannot use these private rule routes;
 ordinary Account credentials and unrestricted Account API tokens retain access.
 `POST /v2/account/session-follow-rules/personal-progress` uses that same private
@@ -1775,6 +2111,17 @@ private delivered-original progress. It does not publish a Follow-configuration
 invalidation: the relation and policy are unchanged. Actual source changes and
 configuration edits retain their existing change-feed publications, so a later
 original remains discoverable without re-demanding unrelated unavailable Runs.
+Account receivers observe originals with `POST /v2/sessions/:sourceSessionId/follows/occurrence-routes`.
+The request contains `v: 1`, `receiver: { kind: 'account' }`, `production: 'source'`,
+and an ordered `originals` array for that source, bounded by one transcript page
+of originals. The Home checks current source access and verifies published
+originals in one read snapshot for both Account and Session receivers. A
+finite source admits published messages and anchored turns. Its live
+Agent-state originals are unavailable. A successful response includes the
+current source owner and the admitted prefix of `originals`, in request order, with
+`originalCreatedAt` for each. A short prefix stops evaluation at the first
+unverified original. This read leaves progress settlement to the existing
+personal-progress route.
 The existing `POST /v2/sessions/:sessionId/pending` also admits an Account evaluator's
 exact `followSources`, `followRelations` and public `followDeliveryV1` under its
 own Account receipt. Private witnesses require the receiver Account's credential;
@@ -2011,6 +2358,12 @@ or keys. Voice inclusion is independently configurable; its private nullable del
 means a current snapshot is pending when enabled. Enabling/re-enabling clears that frontier,
 while an unchanged enabled preference preserves acknowledgement. Runtime delivery and its
 acceptance-bound acknowledgement are separate from these human preference endpoints.
+Voice observation, acknowledgement and one-shot setup use the same published
+frontier as Session Follow. Home-backed reads of a finite snapshot stay within
+that frontier for the source owner as well.
+The Follow source snapshot uses the recipient Session metadata projection.
+For a shared reader, legacy metadata that needs a privacy upgrade makes that
+snapshot unavailable.
 The development Account Voice observer and acceptance-bound ACK now carry the current
 per-event policy. A modern policy write retires legacy unfiltered inclusion; the legacy
 notification/Voice pair clears explicit policy instead of writing both authorities.
@@ -2053,6 +2406,16 @@ server failure after a catalog mutation was issued reports `outcome_unknown` rat
 claiming the daemon was unreachable. A confirmed rollback during catalog hydration also
 keeps its typed reason. Re-read the canonical resource before retrying an
 uncertain mutation.
+
+In 0.3 development, an explicitly expired Prisma transaction (`P2028`) and the
+transaction owner's expired deadline surface as HTTP 503
+`database_transaction_timeout`, including the external Action error envelope's
+`code`. PostgreSQL's explicit native statement-timeout and lock-timeout reasons
+use the same timeout code; a query-cancel or lock SQLSTATE alone does not prove a
+timeout. They are not serialization-conflict exhaustion. The existing retry and
+timeout budgets are unchanged, and the timeout code does not prove that an earlier
+attempt failed to commit; callers retain unknown-outcome recovery rather than
+replaying a mutation on that code alone.
 
 The same transaction owner recovers a native Prisma missing-transaction error
 when it occurs before its callback completes. Under transaction churn, Prisma
@@ -2146,7 +2509,9 @@ In 0.3 development source, `session.update.post` publishes an original update
 from the hosting Session without requiring a manager. Its input contains a
 summary and optional deliverable references; its successful result names the
 source Session and committed local message id with `persisted: true`. The
-registered Session Action uses that Session's captured Home. Foreign workspace
+registered Session Action uses that Session's captured Home. Replaying the same
+Action request returns the original local id and preserves the committed update.
+Foreign workspace
 references and direct workflow-step publication are refused; workflow steps use
 their existing draft/review path. Persistence does not establish follower delivery.
 
@@ -2196,6 +2561,13 @@ accepts no provider input and advances no source frontier. Automatic idle wake s
 the canonical Follow policy and daemon resume composition; this read alone does not
 establish that behavior.
 
+The development `POST /v2/follows/pending-receivers` read takes the same Machine
+and installation identity and returns only own destination Sessions with pending
+observations admitted by that observer. Reconnect reads this Account work set once
+and observes those receivers, rather than observing every inactive Session. The
+work set derives from existing source frontiers, stalled-rule selections and
+Discussion input receipts; it adds no queue or persisted recovery marker.
+
 #### Widget storage and Action boundaries (0.3 development)
 
 Widgets add no dashboard REST service. The generated
@@ -2219,7 +2591,12 @@ Project/plugin/core-page area layouts (`widget-area-layout.v1`) reuse the existi
 mode-aware Account Artifact transport and CAS admission. WorkBoard widget
 placements reuse `work-board.v1` rather than a parallel Artifact. Shared Session
 instances and inert snapshots use the Session Board writer below; direct
-Companion instances remain device-local presentation preferences. Layout
+Companion instances remain device-local presentation preferences. Companion
+edge, density and selected items remain authored Local Settings; per-Session
+visibility and collapse state use realm-qualified keyed device UI persistence.
+The first use imports a readable legacy interaction value without a startup
+backfill. Current interactions never update the retained legacy Settings fields.
+Layout
 identity is separate from a definition reference and the instance's input
 bindings. Persisted Account mode, not key presence, governs every Account
 Artifact read/write.
@@ -2260,7 +2637,10 @@ dashboards contain main and aside in one Artifact. An attached shared document
 uses its owner's exact Artifact identity and current actor access, not a copy
 under the recipient's private Project key. Generic Artifact Actions exclude
 internal dashboard kinds; dedicated widget and access-grant Actions do not
-bypass the dashboard owner's validation. These development-source
+bypass the dashboard owner's validation. Forget preserves dashboard bytes;
+explicit owner deletion of an unreferenced default Overview uses the dedicated
+layout Action and the private Project-row owner's reference decision. A current
+Project's default remains protected. These development-source
 contracts do not claim released or loaded-platform availability.
 
 #### Session visuals and Board (development)
@@ -2399,21 +2779,20 @@ Recovered unique-create races stay silent. These diagnostics identify the next
 failure to investigate; they do not repair an underlying database or stored-row
 defect, and the public error responses remain unchanged.
 
-Current development `item.v1` reads also expose server-owned `creator` metadata,
-separate from the plain/encrypted visual content: `session` (with the original
-Session id), `user`, `plugin`, or `unknown`. Only verified transport provenance
-can establish a Session creator; caller-authored JSON cannot claim it. Updates
-retain the creation fact, including resumed callers of the same Session.
-Historical raw records are `unknown`, never inferred from their next editor.
-Public reads unwrap the same stored envelope, and fork copies acquire truthful
-child creation attribution through the ordinary writer rather than inheriting
-the parent's creator. This uses the existing System Record JSON slot, not a
-second attribution store or schema migration.
+Current development `item.v1` reads use the canonical plain/encrypted content
+envelope. The content reader also accepts historical content-only records;
+retired creator metadata is not an approval or ownership fact. Session access
+and the visual's admitted capabilities determine the request context. Forks
+read their child copies through the same owner and never borrow parent content
+or host authority.
 
 The mutating Board Actions — `session.board.item.upsert`, `session.board.item.remove`
 and `session.board.layout.update` — declare this route as their `serverTransport`, so
 UI, CLI and Agent callers share one writer. `session.board.get` declares no transport
-and composes the System Record reads above. Layout placements may carry an optional
+and composes the System Record reads above. A signed CLI upsert binds its exact
+Session before Home issues the authorization. Its Session detail and Board reads
+and upsert use that same target. For installed Session callers, the target also
+matches the originating Session. Layout placements may carry an optional
 `frameStyle: 'card' | 'plain'` override. Editors set it through
 `session.board.layout.update` with
 `{ op: 'item.frameStyle', tabId, itemId, frameStyle }`; `null` clears the override.
@@ -2499,10 +2878,30 @@ Exact owner reads retain revoked rows. Managed Machine listing explicitly
 includes revoked owned controllers so retained resources, cleanup, and archived
 history remain visible.
 
-#### Personal Machine Pools (0.3 development)
+#### Managed Machine sign-in occurrences (0.3 development)
 
-Machine Pools are Account-owned, Home-local saved groups of the Account's own
-persistent Machines. The development contract exposes six strict POST Actions:
+`GET /v1/machines/managed/sign-in-occurrences` returns pending confirmations
+for the authenticated requester Account. Each occurrence identifies the Home,
+requester Account, managed Machine, operation, and task, with prompt kind
+`auth.approveRemoteProvisioning`. The controller records each task transition
+through the existing managed controller report. Home wakes the requester's
+clients through the Account change feed. A task that is answered, cancelled,
+or expired leaves the pending read. The requester's exact operation remains
+the source of the prompt and its result. The member's approval Action carries
+the pairing context through the existing enrollment flow.
+
+An approved Agent acquire can deliver `waiting_for_machine_sign_in` through its
+source Session approval continuation and then `machine_agent_session_started`
+with the child Session id. Expiry delivers `machine_sign_in_failed` with
+`auth_request_expired` and phase `ssh.auth.wait`. Bootstrap retry starts a new
+operation and task against the retained managed Machine.
+
+#### Machine Pools (0.3 development)
+
+Machine Pools are Account-custodied, Home-local saved groups of the custodian's own
+persistent Machines. They are private by default; a Team administrator can publish
+a Pool to that Team using the existing Team resource audience. The development
+contract exposes six strict POST Actions:
 
 - `POST /v1/machines/pools/list` (`machines.pools.list`)
 - `POST /v1/machines/pools/get` (`machines.pools.get`)
@@ -2514,10 +2913,46 @@ persistent Machines. The development contract exposes six strict POST Actions:
 Every request and response body is a closed strict schema from
 `packages/protocol/src/machines/pools/v1.ts`; unknown properties are rejected
 rather than ignored. List returns `{ pools: [...] }` and get returns one entry of
-the same shape: `{ pool, availability }`, where the saved definition and the
+the same shape: `{ pool, availability, access }`, where the saved definition and the
 separately observed availability never merge into one field. `availability` is
 either `{ state: 'known', connectedCount, enabledCount }` or `{ state: 'unknown' }`
-when the Home could not observe its Machine sockets.
+when the Home could not observe its Machine sockets. A List with
+`memberMachineIds` can request `projection: 'eligibility'` to return
+`{ pools: [], memberEligibility: [...] }` for those exact IDs without loading
+Pool definitions or observing custody availability. Omitting the projection
+keeps the combined response. On a schema refusal from an older 0.3 Home, the UI
+retries the combined request and consumes its eligibility results.
+
+For a Team-filtered list, a current member who loses Team sign-in qualification
+still receives their own Pools in that scope. The same response carries
+`teamUnavailable: 'team_authentication_required' | 'team_authentication_unavailable'`.
+The Team Pool count uses the same relation as the list. The field is absent for
+qualified members and for callers without Team membership access.
+
+An authorized delete review includes the number of Team credential broker assignments
+that deletion will clear and the Team names visible to the custodian. The approved
+delete uses the existing `pool_changed` result if the reviewed assignments change.
+
+Create and update accept `audience: { kind: 'private' }` or
+`{ kind: 'team', teamId }`; omission creates a private Pool or preserves the
+existing audience on update. Publishing to a Team requires its administrative
+permission; an unchanged audience retains the custodian's management authority. The
+canonical projection supplies `access.canManage`, `access.canResolve` and
+`access.canViewMembers`. The custodian retains Pool management and ordinary exact
+Machine resolution. An active member of the published Team can list and read its
+public summary, with an empty member list, aggregate availability and no management,
+roster or ordinary resolve permission. Team membership does not grant access to a
+controller Machine. Missing or unauthorized Pools remain indistinguishable.
+
+List also accepts optional `memberMachineIds`. In that case it returns
+`memberEligibility` alongside `pools`, with one decision per requested ID:
+`{ machineId, eligible: true }` or `{ machineId, eligible: false, reason }`.
+The Pool admission owner supplies this projection for editors and agents; an
+offline owned persistent Machine remains eligible. Reasons are `temporary`,
+`revoked`, `replaced`, or `not_owned_or_missing`; the last deliberately makes
+foreign and absent IDs indistinguishable. Omitting `memberMachineIds` preserves
+the original list response. A later save still admits the submitted definition
+at the server, so changes since the picker opened can produce a normal refusal.
 
 Create accepts a caller-minted UUID plus the name, optional description, and
 complete member set. Repeating an identical normalized create at the same ID is
@@ -2548,6 +2983,39 @@ form the existing `SessionExecutionTargetV1`; the server does not invent that
 client-side Home identity. An unavailable result distinguishes no enabled members
 (including an empty or all-disabled Pool), no available Machine, and unavailable
 presence observation.
+
+The same resolve Action accepts `purpose: 'managed-preset'` with the preset's
+`{ homeId, id, revision }`. This is the member's delegated guest-creation path,
+not ordinary Pool resolution permission. The preset must reference the requested
+Pool. For Team delegation it must publish to the same active Team and permit
+delegated acquisition. The Pool
+owner supplies the private candidate snapshot internally. Current controller
+lifecycle, installed provisioner declaration, saved launch schema and credential
+eligibility filter candidates before the existing selector runs once. Eligible
+candidates must agree on the public provisioner, billing and retention facts;
+unobserved native prerequisites are explicitly unknown. A disagreement or no
+compatible controller returns typed managed-preset unavailability. This common
+recipe includes enabled, otherwise-valid offline members, so review does not
+change with transient presence; only connected candidates participate in actual
+selection. Pool placement applies to daemon-executed guest provisioners, while
+Account-hosted provisioning retains its existing controller-free path.
+
+Successful managed-preset resolution includes the exact controller, its delegated
+access projection, provisioner and reviewed facts. UI and CLI bind that result
+before the existing signed managed-acquire ingress. Later custody, requester guest
+enrollment, preset cap, retention and native prerequisite execution consume the
+bound controller without another Pool selection. This creates no direct Machine
+grant, scheduler, capacity reservation or automatic retry.
+
+For a delegated Team acquire, Home signs the preset owner's reviewed delegation
+into the execution binding. The custodian's controller uses its own native
+credentials; the member receives no credential access and needs no private
+approval Artifact on that controller. This explicit delegation also applies to
+a member with Manage on a foreign custodian's controller. Managers acquiring a
+nondelegated preset retain their own approval policy. A definitive dispatch
+refusal retires an unsubmitted
+creation through the existing cancellation owner and releases its preset slot.
+Submitted or acknowledgement-unknown work retains its slot and recovery state.
 
 A successfully observed unavailable resolution is still HTTP 200 carrying the
 discriminated result, not a transport failure. Failures use four stable domain
@@ -2670,6 +3138,19 @@ Artifact bytes and grants. See the
 [Source storage disclosure](encryption.md#project-source-metadata-03-development).
 
 ### Artifacts
+- In 0.3 development, `GET /v1/artifacts/:id/revisions/:bodyVersion`
+  reads one retained body through the same Artifact access and encryption
+  projection as the revision inventory. A missing revision and an inaccessible
+  Artifact both return 404. The restore POST still compares both head versions
+  and returns the new versions on success. Its `persisted` object supplies the
+  committed row sequence and timestamp so the UI can publish the restored
+  document. The UI uses the existing inventory and head reads when an older
+  Home lacks the selected route and the write metadata, respectively.
+- In 0.3 development, the admitted Artifact read projection carries optional
+  nullable `ownerDisplayName`. The existing owner Account join and neutral
+  display-label resolver supply it; this is presentation beside an authorized
+  resource, not authorship asserted by its content. No profile request or
+  inventory scan is needed. Older or unnamed projections remain unknown.
 - In 0.3 development, `GET /v1/artifacts?kind=skill`
   (accepted kinds are owned by Protocol's `artifacts/artifactKindV1.ts`) returns
   `{items: [...], hasUnclassified: boolean}` with the same authorized header
@@ -2679,7 +3160,7 @@ Artifact bytes and grants. See the
   Selection occurs before pagination; no title, name or content filter is sent.
   `hasUnclassified` covers accessible null-kind rows for coarse selection and
   null/old-coarse rows for exact selection, independently of the current page.
-  Page and witness share one read snapshot and final access readmission.
+  Page, witness and access admission share one captured read snapshot.
   Derived `coverage` is `{status:'complete',unclassifiedCount:0}` or
   `{status:'partial',unclassifiedCount:N,reason:'unclassified_legacy_rows'}`,
   counted in the current authorized inventory snapshot. Canonical classified
@@ -2710,6 +3191,10 @@ Artifact bytes and grants. See the
   stable `updatedAt`, `id` order. The optional opaque cursor resumes after the
   last observed row, allowing typed clients to continue through sparse pages
   without loading Artifact bodies or assuming the first page is complete.
+  The development `audience=received` selector intersects the existing grant
+  predicate with nonownership before paging and coverage counting. Explicit
+  `kinds=bot_template.v1` selects template headers through this same list owner;
+  it does not read bodies or repair unrelated legacy classifications.
   In 0.3 development source, each header includes its current `bodyVersion`
   and the same authenticated `publicAudience` fact as an exact read, captured
   in the authorized list snapshot; refreshing an unchanged header does not
@@ -2738,7 +3223,7 @@ Artifact bytes and grants. See the
   caller's status 409 detail refusal ends the current retry cycle. Recipient
   preparation refusals retain their existing access-API retry behavior.
   The explicit closed `{artifactIds,projection:'headers'}` request returns
-  `{projection:'headers',items}` through the same access and final readmission
+  `{projection:'headers',items}` through the same access and snapshot-capture
   owner. Successful items contain the admitted header, current body revision,
   private revision metadata and public-audience fact, with no body or recipient
   census. The separate strict response schema rejects those extra disclosures.
@@ -2746,11 +3231,17 @@ Artifact bytes and grants. See the
   a missing identity removes its retained row, while any other per-id refusal
   fails catch-up without advancing the persisted cursor. A lost cursor still
   requires the existing complete paged header inventory.
+  For `bot_template.v1`, the Artifact kind policy limits full grant inspection
+  to the owner. Nonowner selected-detail and exact reads carry only the caller's
+  recipient/envelope census; grant listing returns only the caller's direct
+  grant, or an empty list when access is Team-only. Content authorization and
+  response shapes are unchanged. Ordinary document grant inspection retains its
+  existing policy.
   Current 0.3 client and server update together;
   this is not a released or mixed-component availability claim.
 - `GET /v1/artifacts/:id`, authenticated lists and selected-detail reads return the same
   `publicAudience` fact in 0.3 development source: `retained` when the Artifact has an unexpired,
-  undeleted public publication, otherwise `none`. This fact is independent of
+  undeleted anonymous publication or a signed-in link, otherwise `none`. This fact is independent of
   `sharing.public` availability; disabling public-share routes does not make a
   retained publication private. Exhausting its viewer-admission use limit does
   not end that publication. Missing or unavailable audience evidence must not
@@ -2758,6 +3249,20 @@ Artifact bytes and grants. See the
   missing or unfamiliar value to `unknown`; shared-content and approval admission
   consume this exact-read fact rather than the feature-gated public-link list.
   This is not a released availability claim.
+- `/v1/artifact-signed-in-links` is the matching-development authenticated link
+  transport behind the existing Artifact public-link Actions with
+  `audience:'signed_in'`: POST issues or rotates the owner's link, GET with
+  `artifactId` lists it, and DELETE `/:artifactId` revokes it. The dedicated
+  `ArtifactSignedInLink` relation is never read by anonymous publication routes.
+  Authenticated GET `/:lookupId/join` prepares only the current released content,
+  author and caller key readiness; POST at the same address accepts only the
+  caller's key envelope and admits an ordinary view grant. It never accepts a
+  recipient identity or returns a roster. Revoking the link stops future joins;
+  removing an existing grant controls that recipient's next ordinary source read.
+  Plain recipients of E2EE sources retain the existing key-readiness refusal:
+  `recipient_key_unavailable` with reason `plain_account` offers no copy or grant.
+  The recipient can ask the author to publish the template to the Store.
+  Fragments and opened content are not join Action operands or observations.
 - `POST /v1/artifacts`
 - `POST /v1/artifacts/:id` (versioned update)
 - `DELETE /v1/artifacts/:id`
@@ -2777,7 +3282,11 @@ clears the previous hint. The existing update
 route also accepts `{kind, expectedHeaderVersion}` alone for owner backfill.
 It requires header-edit authority and the current header version, and changes no
 header/body bytes, content versions, recency timestamp or Artifact row sequence.
-Required AccountChange/discovery invalidations remain. The same owner also accepts
+Labelling a row that had no classified hint publishes no AccountChange and no
+`update-artifact`: kind-selected readers already reach unclassified rows through
+their partial-coverage walk, so no reader's result changes (only an approval
+hint's Session facts are marked). Relabelling an already classified row keeps its
+AccountChange with both kinds. The same owner also accepts
 `POST /v1/artifacts/query-hints/batch` with
 `{items:[{artifactId,kind,expectedHeaderVersion}]}`. It returns ordered
 `{items:[{artifactId,success:true}|{artifactId,success:false,error:string}]}`;
@@ -2795,6 +3304,19 @@ frames them by the existing HTTP-byte boundary, not the read page size. A batch
 failure settles for that bootstrap; it does not retry on reads or timers. The
 next attempt is the next bootstrap. Load the matching server before changed
 clients; general older-Home compatibility is not implied by this operation gate.
+
+In unreleased 0.3, Artifact JSON and framed binary updates accept optional
+`updateOperationId` (UUID). UI and daemon writers allocate it once before their
+existing transport retry. The Artifact CAS owner stores a fingerprint of that
+operation and its complete mutation input atomically with the accepted write.
+An exact repeat returns the stored effect's versions without another mutation,
+revision or publication. A different operation or changed input still conflicts.
+Later writes and Account encryption conversion replace or clear the fingerprint;
+this is recovery of the current accepted operation, not an operation history.
+Access and content-mode admission still precede recovery. Replay discards any
+unused binary upload candidate. Older requests may omit the field and retain
+ordinary version-CAS behavior. Load the matching migrated 0.3 server before these
+writers; older servers do not provide acknowledgement recovery.
 
 The in-progress 0.3 ordinary binary extension uses a strict body reference
 `{blobId,mime,sizeBytes,sha256}` within the normal plain/E2EE body envelope.
@@ -2823,6 +3345,9 @@ finalized conversion stage uses `DELETE /v1/artifacts/content/uploads/:uploadId`
 The existing request-bound transfer lifecycle
 owns chunk order, declared length, integrity and temporary-file cleanup; normal
 uploads finalize through the same Artifact mutation owner, not another writer.
+The open HTTP request retains its receiver while waiting for bytes; transfer
+inactivity expiry does not interrupt it. Request completion or failure releases
+the receiver's temporary file.
 An `encryption-conversion` destination instead finalizes to private staging
 custody `{t,uploadId,contentSha256}`. The existing signed Account conversion
 directive includes that stage with `blobId` and `expectedContentSha256` for each
@@ -2837,6 +3362,10 @@ implementation and lifecycle validation are tracked in ART-B1-BINARY and ART-B2-
 
 Session and ordinary Artifact publications share one owner and the existing
 `sharing.public` feature decision. Plugin-owned storage is not public content.
+Their optional `networkOff` restricts the public viewer's sandbox, including
+HTML Artifacts and HTML widget definitions, without changing the saved document.
+Artifact issuance requires acknowledgement of an explicit true; an ignored
+restriction returns `outcome_unknown` rather than claiming a safe link.
 
 Fragment publication also requires an HTTPS `HAPPIER_PUBLIC_SERVER_URL`,
 `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN` with wildcard DNS/TLS
@@ -2858,14 +3387,23 @@ exposure or its audit/lifetime policy.
 - `GET /v1/public-shares/:lookupId/content` reads admitted stored content without Account credentials on the publication's isolated origin. Consent and Session pagination use the existing publication-use/access-grant policy.
 - `GET /v1/public-shares/:lookupId/visual/:messageId?referenceIndex=0` lazily reads one member of an admitted message's authenticated visual association collection. The nonnegative index defaults to zero; it selects only an already-admitted member, never a caller-supplied item id. The route requires the existing `x-public-share-messages-access-token` and rechecks consent and the current transcript cutoff. It neither consumes another viewing use nor logs another visit. Expiry, revocation, mode mismatch, a missing member, and a deleted/recreated record refuse the read.
 - `GET /s/:lookupId` serves the isolated viewer, including paged Session text and visible acknowledged visuals; its wrapping secret is carried in `#k=...`, not in an HTTP field.
-- `GET /v2/sessions/metadata-upgrades` returns authenticated owner-only Session ids needing the existing privacy-layout upgrade, including archived shared Sessions; it returns no metadata or key material.
+- `GET /v2/sessions/metadata-upgrades` returns authenticated owner-only Session ids needing the existing privacy-layout upgrade, including archived shared Sessions; it returns no metadata or key material. An Account profile requested with `includeRepairCandidates=1` may include `repairCandidates.sessionMetadataUpgrades`. A `false` value certifies that bootstrap has no candidates. An absent value preserves discovery on older Homes, and a subsequent sharing change can still trigger discovery.
 
-Unavailable public landings retain HTTP 404 (or 429 for rate limiting) and serve
-the same viewer shell so it can render its typed recovery state. The generic
-`GET /s/:lookupId/viewer.js` asset contains no subject content and remains
-loadable after expiry, viewing-limit exhaustion or revocation. Content reads
-still enforce publication admission and isolated-origin checks; credential-bearing
-viewer requests remain refused.
+In 0.3 development, public landings and `GET /s/:lookupId/viewer.js` use the
+configured viewer host and serve generic static bytes with HTTP 200 regardless
+of share availability. Neither reads share/content rows nor charges a visitor
+bucket. Content requests independently enforce publication, consent, use limits,
+rate limits and the subject's actual viewer origin, returning the typed recovery
+state after expiry, viewing-limit exhaustion or revocation. Credential and
+configured-host refusals remain at static delivery.
+
+The landing HTML remains `no-store` and references
+`GET /s/_viewer/<sha256>.js`, whose digest identifies the exact static script
+bytes. Matching assets use `Cache-Control: public, max-age=31536000, immutable`;
+an incorrect digest returns 404 with `no-store`. The legacy
+`GET /s/:lookupId/viewer.js` remains available with `no-store`. All three routes
+share the configured-host and credential admission rules, and the static script
+contains no share-specific content.
 
 The Session share's `networkOff` setting defaults to false and does not rewrite
 its visual records. The shared Action transport omits the default false field;
@@ -2888,14 +3426,21 @@ In 0.3 development source, the Account setting `agentHtmlNetworkPolicy`
 created in its caller's own Session,
 allowed admits the declared network, ask requires creation approval, and off
 stores no network and returns the typed `agent_html_network_off` notice when a
-requested network was removed. Existing-item network changes default to approval
-through the canonical Actions policy, honoring explicit per-Action user choices;
-changing the Account preference does not rewrite an existing item's effective
-policy. The existing Action approval owner also checks immutable host-proved
-creator facts: unknown or foreign edits do not receive the own-created exception.
+requested network was removed. An explicit per-Action Allowed choice does not
+override the creation approval required by `ask`. Existing Session-visual edits
+default to approval when they widen network reach or add host Actions; unchanged
+or narrower capabilities keep the reversible default. Explicit per-Action
+choices still apply. Changing the Account preference does not rewrite an
+existing item's effective policy. The classifier uses admitted current
+capabilities and revision, without creator attribution or a setting snapshot.
 Installed-plugin widgets retain their manifest/grant admission when no instance
 override is declared; an explicit override can only narrow that ceiling. Switching
-an existing item between inherited and explicit policy also defaults to approval.
+an existing widget's network policy uses `widgets.item.network.set`: unchanged
+or narrower access keeps the reversible default; widening defaults to Ask.
+The common executor consumes `executor/widgetNetworkApproval.ts` to compare the
+requested policy with the instance's effective policy, including an inherited
+saved-definition policy when no instance override exists. An unreadable required definition keeps Ask. Explicit per-Action Ask or
+Allow choices still apply; the renderer retains the installed-plugin ceiling.
 Guest Actions and Resources retain per-request admission; replay has no separate
 device-local executable-consent decision. Anonymous live widgets without a usable viewer
 connection report their unavailability rather than using author credentials.
@@ -2913,10 +3458,29 @@ identity is correspondence only: an imported child share still reads only the
 child's admitted records. The Protocol read adapter accepts the earlier singleton
 without inventing original identity; an originless inherited singleton cannot
 prove which parent acknowledgement it represents.
+For a settled Ask whose child copy is unavailable, the existing per-row fork
+origin retains only its receipt Artifact id and source item/revision. An exact
+receipt match can show the existing not-copied state, never read the parent item.
+Several receipts may share one copied Item while retaining distinct row
+correspondence; the Item-copy identity is unchanged.
 An explicit historical-import retry for an unsettled fork can add newly admitted
 members to that same native row through the existing Message revision check.
 It preserves the row's content, identity and sequence; an older retry omitting
 the association does not erase previously admitted members.
+
+An Ask visual retains its existing approval Artifact id with the exact native
+result's local id in the durable transcript observation. The key-holding Artifact
+writer projects a successful, validated approval settlement; the transcript owner
+admits its same-Session item and enriches that existing message, without replacing
+its body or sequence. The Artifact's nullable `transcriptVisualPublication` fact
+retains only native-row correspondence and the admitted settlement, so binding
+and settlement can arrive in either order or be replayed after restart. An index
+hint or pending receipt alone is not a publication. Fork and public replay match
+the receipt Artifact id to the admitted association; neither opens a private
+approval Artifact to discover the visual. The wire grammar has one home in
+`sessions/messages/transcriptObservationV1.ts`, independent of approval headers
+and the Action catalog. This is a development-source contract, not release or
+completed loaded-runtime evidence.
 
 The lookup and wrapping secret are independent. E2EE content and its wrapped DEK
 remain opaque to the server; plaintext Accounts send no wrapped key. Publication
@@ -2945,6 +3509,13 @@ completed composed live validation.
 - `POST /v1/kv/bulk`
 - `POST /v1/kv` (batch mutate)
 
+In 0.3 development source, a typed transaction deadline, exhausted conflict, or
+acquisition failure during batch mutation returns HTTP 503
+`{error:"transaction-unavailable",retryAfterMs:1000}` with `Retry-After: 1`,
+matching pending-message recovery. Unknown failures retain the content-free 500.
+Plugin Account storage, plugin Account settings, and authoring memory routes
+project these failures through their existing domain-specific 503 envelopes.
+
 The development `afterKey` query continues the ascending key list after the exact
 last key from the previous page. It preserves the prefix, excludes versioned
 tombstones, and retains the existing list page-size boundary. Account encryption
@@ -2958,7 +3529,19 @@ inventories before any mode change.
 - `POST /v1/account/settings`
 - `POST /v1/usage/query`
 
-In 0.3 development source, `POST /v2/usage-events` publishes numeric accounting
+In 0.3 development source, `POST /v2/usage-events/batch` accepts an ordered
+`{ events }` array for native Machine history through the same single-event
+admission. The response acknowledges the committed prefix with
+`acknowledgedCount` and carries the first refusal's status and error when a row
+fails. The unacknowledged suffix stays in Machine custody for replay. The client
+splits batches at the Home HTTP body limit and uses the singleton route when a
+batch is unsupported, rejected for size, or loses its acknowledgement in transit.
+Replays preserve each event's existing key. Both ingest routes acknowledge an
+older replay without replacing a newer same-key settlement. The writer compares
+the source record timestamp first, then the capture frontier when the timestamps
+match and both events provide one.
+
+`POST /v2/usage-events` publishes numeric accounting
 observations and `POST /v2/usage/query` reads the Account's canonical accounting
 projection. `usageQueryService` reconciles subject counters and witnessed
 inference identity before period, model, source or dimension filters. Pre-range
@@ -2969,15 +3552,188 @@ coverage partial. Account authentication and owned Session checks apply at the
 route boundary. Native observations instead carry a strict `subject` with an owned
 registered Machine, qualified Agent, opaque source-root and native-session keys,
 without creating a Happier Session. The same ingest/write owner verifies any
-claimed Session link against admitted runtime evidence. Native publication never
-falls back to a legacy Session usage report on an unsupported server.
+claimed Session link against an indexed external Session claim or admitted runtime
+evidence. The Machine resolves the claim with its qualified Agent and source
+key. Native publication never falls back to a legacy Session usage report on an
+unsupported server.
 Numeric accounting remains queryable for E2EE Sessions under
 the approved usage disclosure contract, without exposing transcript content.
+
+Selected cost can carry an optional `partial: true` in
+`selectedBasis.value` and in calendar costs. The accompanying amount is a
+known subtotal with an unpriced contribution. Exact peak annotations use
+complete cost buckets.
+
+Private responses include complete `scopeKeys` for requested Agent, Machine,
+Project and source breakdowns. These identities come from the same admitted
+population as totals and do not obey the charts' ranked `topLimit`. Usage filter
+inputs consume this inventory; the client Project display-key owner folds unnamed
+anchors and absent Project usage into the same “No project name” group as the
+Work ledger. Inventory stays summary-only, without per-event contributions.
+
+The 0.3 development query owner captures coherent `UsageEvent` and retained
+`UsageReport` facts for the direct service, v1, v2 and batch routes. Ordinary
+PostgreSQL batches use one accounting statement, without an interactive
+transaction. Bounded queries capture thin pre-end history and a conservative set
+of complete candidate histories; unbounded queries capture full history. SQL
+uses raw storage hints only to overselect candidates. Metadata admission, replay
+and body projection run after the read, and the replay owner alone decides
+historical subject membership. Tariff configuration and catalog bytes are read
+independently of accounting, using the Home configuration snapshot owner and a
+direct catalog read. Transcript publication/message counts use a separate short
+snapshot only when requested; Session access is admitted before capture.
+Historical identity and coverage evidence preserve legacy
+suppression and global replay order. Only accounting subjects that can contribute
+to the requested windows and Session or dimension filters enter body projection,
+including unattributed snapshot residuals. Each selected subject keeps its pre-range
+counter baselines and replay witnesses, and historical source coverage remains
+unpruned. On PostgreSQL, independent out-of-window coverage is grouped by
+the existing filter dimensions and query ends. Candidate bodies are read
+by ID. Compact Activity uses the same accounting capture for its calendar
+and any requested Session membership.
+
+Development pages and multi-slice CLI/agent Usage Actions acquire their distinct
+accounting slices through `POST /v2/usage/query-batch`. The server admits each
+selection once and captures ordinary PostgreSQL accounting inputs in one
+statement, with independent tariff and publication/count reads as described
+above. All reads finish before aggregation, pricing, projection and
+serialization. A single Action accounting slice retains
+the scalar route. Identical
+queries are returned once. One ordinary capture supplies the common accounting
+population, and the batch shares captured tariff inputs; each query keeps its own range, filters, publication-bounded message
+counts and Session access admission. An unreadable Session selection returns
+`{ query, error: 'not_found' }` without withholding readable siblings.
+In 0.3 development, identical overlapping batch requests from the same Account
+share running capture and projection through `queryUsageAnalyticsBatch`.
+Authentication and feature/Session admission still run for each request; the
+sharing key includes the normalized body and its admitted queries, including
+delivery selectors and continuation. JSON and NDJSON encoding remain specific
+to each reader. Closing one reader leaves other readers running; closing all
+readers releases the entry and stops work at the next cooperative boundary.
+Success and failure both release the entry, so a later request captures fresh
+facts rather than reusing a finished response.
+Raw contributions default to omitted. Presence of `contributionQueries` opts into
+compact slice delivery: an empty list requests no raw rows; a subset of `queries`
+requests detail only for those slices. Each compact result retains its rendered
+aggregates, rankings and requested series, preserving the producer's exact prices
+rather than contribution identities. Summary `observationRange` retains exact
+first/last observation bounds for all-time presentation without event rows.
+Named All queries carry only an end bound. Their accounting calendar starts on
+the first observed local day in the selected population; an empty population
+has no calendar history. Explicit start bounds, including epoch zero, keep their
+requested calendar extent. Calendar consumers use this producer-owned period.
+Private calendars also retain earlier admitted busy or steering observations.
+Accounting facts and comparison eligibility keep their existing semantics.
+This is an unreleased 0.3 development extension requiring matching strict readers;
+older replies without this field retain their existing row/bucket fallback.
+`sessionQueries` additionally requests
+distinct Session and admitted Session/turn membership for private evidence;
+repeated accounting events in a turn do not duplicate that membership. Private
+transcript consumers use this membership to select evidence without requesting
+accounting contribution pages. Public
+profile preparation consumes bounded numeric source-lens projections and locally
+composed private facts through this same owner. The response carries one shared
+`priceCatalog` only when a query declares `includePriceCatalog: true`, independently
+of contribution-row demand. Scalar queries omit it by default. The shared UsageQuery
+transport builder requests it for local repricing, price explanations and exports;
+totals-only workflow reads leave it absent. In 0.3 development a batch reader
+that holds the exact catalog can send its SHA-256 digest of canonical JSON as
+`?priceCatalogVersion=<digest>` on the batch URL. When the delivered catalog matches, the Home
+omits it and sends `price-catalog=retained` on Content-Type to confirm reuse.
+Older Homes ignore the parameter and send the usual catalog. Server-side pricing always uses the
+captured tariff, even when the response omits it. The Account Resource
+retains these answers across view switches until inputs or source evidence change;
+the widget owner and Add-widget preview request only their consumed projections.
+Previous-period comparison defaults to available for explicit queries; the
+host-only `includeComparison: false` omits that read for consumers that do not
+render it, including public-profile preparation and exports.
+Omitting `contributionQueries` retains the existing `includeContributions` behavior.
+Work-only detail requests add `contribution-projection=work` to the NDJSON Accept
+header. Its row pages omit context windows and connected-account/connection
+decorations, retaining allocation identities, historical membership and exact
+pricing operands. Older Homes may ignore this parameter and return full rows.
+Clients also opt into `contribution-encoding=dictionary` on the NDJSON Accept
+header. Each contribution page then carries `rows: { fields, values, indices }`:
+`fields` names the contribution members, `values` holds page-local JSON values,
+and each row in `indices` references those values in field order. A null index
+means an absent member; an index pointing to a null value preserves explicit null.
+Development clients also offer `contribution-encoding=dictionary-v2`. A Home
+that selects it can carry fields shared by the entire page once in `rows.constants`.
+Those fields are absent from `fields`, so their indices take no per-row space.
+Each decoded row still carries its original fields and values. Earlier Homes
+can select the original dictionary offer or return ordinary rows. The shared
+response schema expands and validates these rows before accounting consumers
+see them. Field names come from the contribution schema. Every dictionary applies
+to a single page. JSON responses and NDJSON responses without a negotiated
+encoding carry ordinary object arrays. Current clients admit ordinary rows and
+both dictionary representations.
+Scalar v2 and retained v1 readers continue through the same accounting owner.
+Finite NDJSON batch responses participate in the API owner's existing Brotli/gzip
+negotiation; decoding preserves the same batch members and contribution pages.
+
+Private accounting can request full filter identities through
+`scopeKeyDimensions`. This demand is independent of ranked `breakdowns` and
+`topLimit`. Omitting `scopeKeyDimensions` retains scope keys for compatible
+breakdown dimensions.
+
+The existing `/v1/features` advertisement publishes
+`features.usage.compactBatch.enabled: true` for this complete compact/grouped
+representation. The Usage batch API owner consults the captured Home's existing
+feature discovery before choosing request bytes. Only an explicit valid bit
+sends compact operands; an absent/disabled/unreadable bit uses the incumbent
+`{ queries, includeContributions: true }` request, with no retry on HTTP400.
+Remove that old-shape path once no supported or development server lacks the bit.
+
+Private tariffs remain on the client. Compact slices carry grouped tariff
+operands for their rendered totals, series, ranked candidates and calendar cells,
+not event identities. Groups retain model, disjoint token categories, price
+availability and selected report-coverage state. Calendar delivery carries each
+dated-hour/Agent population once; the calendar repricer derives day, week, period
+and repeated-hour targets from those same operands. Rich and grouped pricing share
+one exact scaled-integer arithmetic owner (`usage/usageMoney.ts`), retaining
+decimal minor units rather than rounding each operand to cents. Conversion to a
+number happens only at the projected result. This intentionally corrects the former IEEE summation-order
+boundary inconsistencies (orchestrator ruling, 2026-10-31); there is no formatter
+adjustment or raw-accounting upgrade for a private tariff. Reported and invoiced
+source observations are unchanged. Contribution detail remains an explicit
+evidence/export demand, not a prerequisite for pricing.
+Compact cost cells additionally serialize the canonical selected basis (or
+explicit unavailability) for their named cost mode, reusing `effectiveUsd` for
+the amount. This keeps covered/unavailable cells truthful through Resource JSON;
+it does not add private report identities or new fields to legacy rich delivery.
+
+The captured UI transport requests `Accept: application/x-ndjson`. Each line is
+one closed V1 batch response. Compact streams send a shared catalog frame, then
+publish each keyed result as its projection settles. Aggregate queries project
+ahead of contribution queries from the same capture. All result frames precede
+the requested `contributionPages`. A detail page carries its query, offset,
+total count and nullable next offset; its row count uses the query's existing
+`topLimit`. NDJSON delivers all pages from the same captured snapshot. JSON returns
+the first requested page and its explicit continuation; `contributionOffset`
+selects a later page on a subsequent read, without promising a retained snapshot.
+Ready slices publish without waiting for an unrelated held slice; incomplete,
+duplicate or foreign membership is rejected. JSON remains available to ordinary
+HTTP readers and retain request order in JSON. A per-slice projection failure
+returns `usage_query_failed`. A shared acquisition failure remains the normal
+HTTP storage failure. Transport failures settle outstanding slices through the
+captured read owner and expose Retry.
 
 `POST /v2/usage-events/delete-native-history` deletes only the authenticated
 Account's native captures for the owned Machine and opaque source-root key,
 optionally within inclusive `startMs`/`endMs` bounds. Runtime captures and other
-source roots remain intact; it is not vendor-log cleanup.
+source roots remain intact; it is not vendor-log cleanup. The 0.3
+`usage.sources.history.delete` Action first stops capture and discards the
+selected pending records on the Machine. If Home refuses deletion or its
+acknowledgement is lost, the failure carries that code and the completed local
+effects in `details.consent` and `details.discardedPendingCount` while the
+requester's scope is current.
+
+`usage.sources.importCoverage` reads accepted native Usage records through
+`POST /v2/usage/sources/import-coverage` on matching 0.3 Homes. The Account read
+accepts Agent, Machine and accounting source filters. Each result groups retained
+records by Machine and Agent and returns a record count, first and last observed
+times, and the most recent record creation time. It uses no Machine connection
+and does not expose source paths, session keys or live capture state.
 
 Native ingest and deletion reuse the Account-scoped `usage` ephemeral wake with
 `id: null` because no Happier Session exists. Session wakes retain string IDs.
@@ -3010,6 +3766,9 @@ outward fetching; bundled prices are used while the cached catalog is retained
 for re-enable. Queries use the
 current catalog without fetching. Account settings overrides are applied only
 by the authorized client/CLI composition, not opened by an E2EE server.
+Writes to `usage.modelPrices` reject mapping cycles, including cycles through
+aliases for the same model. Stored overrides remain readable so users can clear
+an older invalid mapping and keep their other rates.
 
 The supported 0.2 reader direction retains `/v1/usage/query`'s seconds-based
 hour/day transport and `/v2/usage-reports`'s cumulative report transport. These
@@ -3131,7 +3890,9 @@ CAS and change hints; it never advances structural Project/ref revisions.
 Personal saved-Workflow placement uses
 `workflowProject:<encodeURIComponent(definitionId)>` with the canonical
 `{machineId,directory,workspaceRefId?}` target. Explicit Save writes this Account's
-target through the same row owner; reopening the definition restores it ahead of
+target best effort through the same row owner; an unavailable reader or failed
+memory write does not block definition or trigger Save. Reopening the definition
+restores a successfully remembered target ahead of
 recent Session context. Clearing a retained target writes a tombstone. Shared
 Workflow definitions remain portable, and each recipient keeps their own target.
 The authoring selection owner normalizes scope
@@ -3294,6 +4055,28 @@ committed root; `doc.edit.propose` posts before/after/reason at a full base revi
 without editing the Artifact. Both use the existing Discussion create/post/reply
 operations and content codec. Plaintext passage routing contains only Doc ref and
 revision; quote and proposal text belong to the content envelope.
+For an existing passage thread, `doc.edit.propose` may instead supply only
+`discussionRef`, `localId`, `after` and optional `reason`; the Doc adapter resolves
+the latest committed passage comment's anchor against the current Doc before
+approval, including any explicit reattachment. The margin and resolver share the
+passage owner: in development source, accepted replacement text stays placed in
+later revisions through the same unambiguous quote relocation as an original
+passage. A later explicit reattachment takes precedence over an older acceptance.
+For a new suggestion, an unchanged selection can relocate despite edits to its
+paragraph context, including after Undo removes an accepted replacement. Historical
+margin receipts retain their accepted quote. Missing or ambiguous selections return `doc_passage_mismatch`; approval
+replay retains the resolved basis. In development source, the passage owner expands
+a thread proposal to the complete paragraph(s) containing the highlight. `after`
+replaces that whole span verbatim. The original comment retains the selected
+quote and offsets. Agent guidance preserves text outside that marked selection
+unless requested otherwise; the word diff shows every change and notes changes
+outside the selection when its original span can be located in the reviewed text.
+The replacement remains verbatim. Discussion intake derives its marked paragraph
+and revision from one current Doc read through the shared passage owner, including
+replies asking to redo a historical suggestion. It never uses the old proposal’s
+replacement as the current paragraph.
+Explicit passage inputs retain their authored basis, and acceptance still
+verifies the reviewed source.
 
 These three Actions are also available through the existing Voice Action binding.
 Voice reads use the same source admission, and comments and proposals retain
@@ -3325,7 +4108,9 @@ confirmation policy, not actor authority or execution credentials. See
 
 `session.status.get` accepts `{sessionId,readiness:true}`. The optional `readiness`
 result distinguishes saved configuration from `ready`, `unavailable` and `unknown`,
-with operation, Machine/Agent evidence, invocation access and cause. Omitted
+with operation, Machine/Agent evidence, invocation access and cause.
+`readiness.reason` is an optional closed code describing an unknown observation.
+Older responses can omit it. Omitted
 `operation` means conversation, with credential `not_required`. Requesting
 `operation:'credential'` and a qualified `credentialPurpose` reads the existing
 personal purpose binding. A Team operation also supplies the existing qualified

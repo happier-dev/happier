@@ -1,11 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve as resolvePath } from 'node:path';
+import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-services/src/manifest';
+import { HEALTH_SETUP_OPEN_ACTION_ID } from '../../../../../../packages/plugins/machine-services/src/healthSetup';
+import { buildUniversalPluginUiArtifacts } from '../../../../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts';
+import { sourcePluginUiBuildOptions } from '../../../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
 import {
     PluginContributesV2Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/v2';
 import {
     PluginUiArtifactsManifestEntryV2Schema,
 } from '@happier-dev/protocol/plugins/ui';
+import { DaemonPluginUiArtifactByteIdentityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
+import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -190,17 +199,100 @@ function resolve(projectionInput: PluginUiProjectionModel) {
     return resolveProjectedPluginUiClientExecutables({
         actionProjection: Object.freeze({ projection: projectionInput }),
         voiceProjection: Object.freeze({ projection: projectionInput }),
+        voiceProviderIds: new Set(Object.keys(projectionInput.voiceProvidersById)),
         platform: 'web',
     });
 }
 
-it('admits an Account Action and its exact custody without a Machine projection', () => {
+it('admits the Health opener only when its authored client declaration publishes the installed activation export', async () => {
+    // Projections carry the admitted declaration; the cold authored manifest only feeds the real build below.
+    const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+    if (!admitted.ok) throw new Error('Expected the admitted Machine services manifest');
+    const opener = admitted.manifest.contributes.actions?.find(entry => entry.id === HEALTH_SETUP_OPEN_ACTION_ID);
+    if (!opener || opener.execution.target !== 'client') throw new Error('Health client opener declaration missing');
+    const client = opener.execution.client;
+    const repositoryRoot = resolvePath(import.meta.dirname, '../../../../../..');
+    const projectRoot = join(repositoryRoot, 'packages/plugins/machine-services');
+    const scratch = await mkdtemp(join(tmpdir(), 'happier-health-installed-admission-'));
+    const buildOptions = await sourcePluginUiBuildOptions({ repoRoot: repositoryRoot });
+    try {
+        const buildGraph = async (includeOpener: boolean) => {
+            const name = includeOpener ? 'current' : 'before-client-declaration';
+            const manifestPath = join(scratch, `${name}.json`);
+            // Reproduce the former authoring gap through the real metadata producer,
+            // retaining the renderer and every other authored contribution.
+            await writeFile(manifestPath, JSON.stringify({ ...PLUGIN_MANIFEST,
+                contributes: { ...PLUGIN_MANIFEST.contributes, actions: (PLUGIN_MANIFEST.contributes.actions ?? [])
+                    .filter(entry => includeOpener || entry.id !== opener.id) },
+            }));
+            const publication = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath, {
+                ...buildOptions, outputDir: join(scratch, name),
+            });
+            const graph = publication.manifest.entries.find(entry => entry.artifactId === client.artifactId);
+            if (!graph || graph.tier !== 'reactNative') throw new Error('Health installed artifact graph missing');
+            return graph;
+        };
+        const staleGraph = await buildGraph(false);
+        const currentGraph = await buildGraph(true);
+        const healthOrigin = { ...hostOrigin, executionOrigin: { ...origin,
+            materializationRef: { ...origin.materializationRef, pluginId: PLUGIN_MANIFEST.id },
+        } };
+        const healthAction = { ...opener, pluginId: PLUGIN_MANIFEST.id,
+            occurrenceId: 'health-installed-occurrence', available: true,
+            [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: healthOrigin,
+        } satisfies PluginUiProjectionModel['actionsById'][string];
+        const projectInstalledGraph = (graph: typeof currentGraph): PluginUiProjectionModel => ({
+            ...EMPTY_PLUGIN_UI_PROJECTION, generation,
+            actionsById: { [`${PLUGIN_MANIFEST.id}/${opener.id}`]: healthAction },
+            reactNativeBundlesById: { [`reactNativeBundle:${PLUGIN_MANIFEST.id}:${opener.id}`]: {
+                ...bundle(opener.id), id: `reactNativeBundle:${PLUGIN_MANIFEST.id}:${opener.id}`,
+                pluginId: PLUGIN_MANIFEST.id, artifactGraph: graph,
+                runtime: { decision: { state: 'load' }, loadPolicy: { source: 'installedArtifact' },
+                    cacheIdentity: { artifactDigest: graph.digest } },
+                [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: healthOrigin,
+            } },
+        });
+        expect(staleGraph.executable.exports).toEqual(['renderSurface']);
+        expect(currentGraph.executable.exports).toEqual(expect.arrayContaining([...staleGraph.executable.exports, client.exportName]));
+        expect(resolve(projectInstalledGraph(staleGraph))).toEqual([]);
+        const admitted = resolve(projectInstalledGraph(currentGraph));
+        expect(admitted, 'Installed Health metadata must admit its declared client activation').toHaveLength(1);
+        expect(admitted[0]?.moduleReference).toEqual({ exportName: client.exportName });
+    } finally {
+        await rm(scratch, { recursive: true, force: true });
+    }
+});
+
+it('combines admitted mounted Actions with ambient demand without duplicate rights or unrelated families', () => {
+    const current = projection();
+    const first = singleActionProjection();
+    const second = { ...current, actionsById: { [`${pluginId}/open-second`]: current.actionsById[`${pluginId}/open-second`]! } };
+    const result = resolveProjectedPluginUiClientExecutables({
+        actionProjection: { projection: first },
+        mountedActionProjections: [{ projection: first }, { projection: second }],
+        platform: 'web',
+    });
+    expect(result).toHaveLength(1);
+    expect(result[0]?.actions.map(entry => entry.id)).toEqual([firstActionId, 'open-second']);
+    expect(result[0]?.contributes.voiceProviders).toBeUndefined();
+    const stale = { ...second, actionsById: { [`${pluginId}/open-second`]: {
+        ...second.actionsById[`${pluginId}/open-second`]!,
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { ...hostOrigin, phase: 'retainedOffline' as const, interactionEnabled: false },
+    } } };
+    expect(resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: first },
+        mountedActionProjections: [{ projection: stale }], platform: 'web' })[0]?.actions.map(entry => entry.id))
+        .toEqual([firstActionId]);
+});
+
+it.each(['account', 'client'] as const)('admits a %s Action and its exact Account custody without a Machine projection', (realm) => {
     const accountOrigin = { serverId: 'home', accountId: 'account', custodyId: 'release:1',
         sourceCustody: PluginSourceCustodyV1Schema.parse({ kind: 'bundled_first_party',
             packagedRuntime: { kind: 'source_declaration', packageName: '@acme/shared-actions' } }) };
     const current = singleActionProjection();
     const accountAction = { ...action(firstActionId), occurrenceId: accountOrigin.custodyId,
-        execution: { target: 'account' as const, account: { artifactId: target.artifactId, exportName: target.exportName } },
+        execution: realm === 'account'
+            ? { target: 'account' as const, account: { artifactId: target.artifactId, exportName: target.exportName } }
+            : action(firstActionId).execution,
         hostAccountOrigin: accountOrigin, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: undefined,
     };
     const accountBundle = { ...bundle(firstActionId), hostAccountOrigin: accountOrigin, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: undefined };
@@ -210,6 +302,7 @@ it('admits an Account Action and its exact custody without a Machine projection'
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ occurrenceId: 'release:1', executionOrigin: null,
         authority: { kind: 'account', serverId: 'home', accountId: 'account', custodyId: 'release:1' } });
+    expect(result[0]?.target.realm).toBe(realm === 'account' ? 'account' : undefined);
     expect(resolve({ ...accountProjection, reactNativeBundlesById: { [firstBundleKey]: {
         ...accountBundle, hostAccountOrigin: { ...accountOrigin, custodyId: 'release:2' },
     } } })).toEqual([]);
@@ -217,6 +310,61 @@ it('admits an Account Action and its exact custody without a Machine projection'
         ...accountAction, hostAccountOrigin: { ...accountOrigin,
             sourceCustody: { kind: 'development', registeredRootId: 'machine-only-source' } },
     } } })).toEqual([]);
+});
+
+it('activates an authentication-only Account module through its declared target and exact custody', () => {
+    const hostAccountOrigin = { serverId: 'home', accountId: 'account', custodyId: 'release:authentication',
+        sourceCustody: { kind: 'bundled_first_party' as const,
+            packagedRuntime: { kind: 'source_declaration' as const, packageName: '@acme/shared-actions' } } };
+    const definition = PluginContributesV2Schema.parse({ connectedAccountDescriptors: [{
+        id: 'subscription', title: 'Subscription', authentication: {
+            account: { artifactId: target.artifactId, exportName: target.exportName },
+            defaultModeId: 'device', modes: [{ id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none' }],
+        },
+    }] }).connectedAccountDescriptors[0]!;
+    const descriptor = { id: definition.id, pluginId, occurrenceId: hostAccountOrigin.custodyId,
+        definition, hostAccountOrigin };
+    const accountBundle = { ...bundle(`connectedAccountDescriptors/${definition.id}`), hostAccountOrigin,
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: undefined };
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+        connectedAccountDescriptorsById: { [`${pluginId}/${definition.id}`]: descriptor },
+        reactNativeBundlesById: { [accountBundle.id]: accountBundle } };
+    const result = resolve(projection);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ target: { realm: 'account', artifactId: target.artifactId, exportName: target.exportName },
+        contributes: { connectedAccountDescriptors: [definition] }, executionOrigin: null,
+        authority: { kind: 'account', custodyId: hostAccountOrigin.custodyId },
+        artifactAnchor: { artifactOwnerKind: 'clientContribution', clientContribution: {
+            family: 'connectedAccountDescriptors', contribution: { pluginId, localId: definition.id },
+        } } });
+    expect(resolve({ ...projection, connectedAccountDescriptorsById: { [`${pluginId}/${definition.id}`]: {
+        ...descriptor, occurrenceId: 'retired',
+    } } })).toEqual([]);
+    expect(resolve({ ...projection, reactNativeBundlesById: { [accountBundle.id]: {
+        ...accountBundle, hostAccountOrigin: { ...hostAccountOrigin, custodyId: 'other-selection' },
+    } } })).toEqual([]);
+});
+
+it('activates a Resource-only Account module through the same selected custody', () => {
+    const hostAccountOrigin = { serverId: 'home', accountId: 'account', custodyId: 'release:resources',
+        sourceCustody: PluginSourceCustodyV1Schema.parse({ kind: 'bundled_first_party',
+            packagedRuntime: { kind: 'source_declaration', packageName: '@acme/shared-actions' } }) };
+    const resource = { id: 'status', pluginId, occurrenceId: hostAccountOrigin.custodyId,
+        source: 'dynamic' as const, scope: 'session' as const, resourceKind: 'config' as const,
+        contentType: 'application/json', execution: { target: 'account' as const,
+            account: { artifactId: target.artifactId, exportName: target.exportName } }, hostAccountOrigin };
+    const resourceBundle = { ...bundle('resources/status'), hostAccountOrigin,
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: undefined };
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: null,
+        resourcesById: { [`${pluginId}/status`]: resource },
+        reactNativeBundlesById: { [resourceBundle.id]: resourceBundle } };
+    const result = resolve(projection);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ target: { realm: 'account' }, contributes: { resources: [{ id: resource.id, kind: resource.resourceKind,
+        execution: resource.execution, source: 'dynamic' }] },
+        authority: { kind: 'account', custodyId: hostAccountOrigin.custodyId } });
+    expect(resolve({ ...projection, resourcesById: { [`${pluginId}/status`]: { ...resource,
+        occurrenceId: 'retired' } } })).toEqual([]);
 });
 
 function firstAction(projectionInput: ClientActionProjectionFixture) {
@@ -238,6 +386,31 @@ function bundleCacheIdentity(bundleInput: ReturnType<typeof firstBundle>) {
 }
 
 describe('resolveProjectedPluginUiClientExecutables', () => {
+    it('prepares only demanded Voice providers and retains the active provider alongside a new selection', () => {
+        const current = voiceOnlyProjection();
+        const source = { projection: current };
+        expect(resolveProjectedPluginUiClientExecutables({ voiceProjection: source, voiceProviderIds: new Set(), platform: 'web' })).toEqual([]);
+        const selected = resolveProjectedPluginUiClientExecutables({ voiceProjection: source,
+            voiceProviderIds: new Set([voiceKey]), platform: 'web' });
+        expect(selected).toHaveLength(1);
+        expect(selected[0]?.voiceProviders.map(provider => provider.entry.id)).toEqual([voiceKey]);
+        expect(resolveProjectedPluginUiClientExecutables({ voiceProjection: source,
+            voiceProviderIds: new Set(['other/next', voiceKey]), platform: 'web' })).toEqual(selected);
+    });
+    it('retains co-declared Voice rights when an Action already demands the same executable', () => {
+        const actions = projection();
+        const voice = voiceOnlyProjection();
+        const current = { ...actions,
+            voiceProvidersById: { [voiceKey]: { ...voice.voiceProvidersById[voiceKey]!,
+                occurrenceId: actions.actionsById[firstActionKey]!.occurrenceId } },
+            reactNativeBundlesById: { ...actions.reactNativeBundlesById, ...voice.reactNativeBundlesById },
+        };
+        const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: current },
+            voiceProjection: { projection: current }, voiceProviderIds: new Set(), platform: 'web' });
+        expect(targets).toHaveLength(1);
+        expect(targets[0]?.contributes.voiceProviders).toEqual([voiceDeclaration]);
+        expect(targets[0]?.actions).toHaveLength(2);
+    });
     it('activates source and target rights from their exact shared answering artifact without an Action declaration', () => {
         const definitions = PluginContributesV2Schema.parse({
             workItems: [{ id: 'work-items', client: { artifactId: target.artifactId, exportName: target.exportName }, platforms: ['web'] }],
@@ -253,10 +426,16 @@ describe('resolveProjectedPluginUiClientExecutables', () => {
             dropTargetsById: { [entry.id]: { ...entry, definition: definitions.dropTargets[0]! } },
             reactNativeBundlesById: { [`reactNativeBundle:${pluginId}:workItems/work-items`]: bundle('workItems/work-items'), [`reactNativeBundle:${pluginId}:dragSources/entry`]: bundle('dragSources/entry'), [`reactNativeBundle:${pluginId}:dropTargets/entry`]: bundle('dropTargets/entry') },
         };
-        const resolved = resolve(projected);
+        expect(resolve(projected), 'No mounted drag/drop/work-item consumers demand zero executable targets').toHaveLength(0);
+        const resolveDemanded = (model: PluginUiProjectionModel, family: 'dragSources' | 'dropTargets' | 'workItems', id: string) =>
+            resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: model }, platform: 'web',
+                consumerDemand: new Set([`${family}/${id}`]) });
+        const resolved = resolveDemanded(projected, 'dragSources', entry.id);
+        expect(resolveDemanded(projected, 'dropTargets', entry.id)).toHaveLength(1);
+        expect(resolveDemanded(projected, 'workItems', `${pluginId}/work-items`)).toHaveLength(1);
         expect(resolved).toHaveLength(1);
         expect(resolved[0]?.contributes).toMatchObject({ dragSources: [{ id: 'entry' }], dropTargets: [{ id: 'entry' }] });
-        const missing = resolve({ ...projected, reactNativeBundlesById: {} });
+        const missing = resolveDemanded({ ...projected, reactNativeBundlesById: {} }, 'dragSources', entry.id);
         expect(missing).toEqual([]);
         expect(resolved[0]?.contributes).toMatchObject({ workItems: [{ id: 'work-items' }] });
         expect(resolve({ ...projected, dragSourcesById: {}, dropTargetsById: {}, workItemsById: {} })).toEqual([]);
@@ -296,6 +475,7 @@ describe('resolveProjectedPluginUiClientExecutables', () => {
                 projection: directSource,
                 directMachineAuthority: Object.freeze({ machineId: 'machine-2', serverId: 'server-1' }),
             }),
+            voiceProviderIds: new Set([voiceKey]),
             platform: 'web',
         })).toEqual([]);
     });
@@ -576,6 +756,22 @@ describe('resolveProjectedPluginUiClientExecutables', () => {
         }) satisfies PluginUiProjectionModel;
 
         expect(resolve(mismatched)).toEqual([]);
+    });
+
+    it('parses an immutable projected bundle\'s artifact graph and cache identity once across resolutions', () => {
+        const current = singleActionProjection();
+        const graphParse = vi.spyOn(PluginUiArtifactsManifestEntryV2Schema, 'safeParse');
+        const identityParse = vi.spyOn(DaemonPluginUiArtifactByteIdentityV1Schema, 'safeParse');
+        try {
+            for (let resolution = 0; resolution < 5; resolution += 1) {
+                expect(resolve(current)).toHaveLength(1);
+            }
+            expect(graphParse.mock.calls.length).toBeLessThanOrEqual(1);
+            expect(identityParse.mock.calls.length).toBeLessThanOrEqual(1);
+        } finally {
+            graphParse.mockRestore();
+            identityParse.mockRestore();
+        }
     });
 
 });

@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { HappierHeading } from './Foundation.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import { useHappierTypeRoleStyle } from '../text/typeRole.js';
+import { resolveHappierTypeScale } from '../text/typeScale.js';
 import { softenHappierWorkColor } from '../work/workStatus.js';
 
 /**
@@ -29,13 +31,15 @@ export type HappierStepMarker =
     labelKey?: string;
   }>;
 
-export type HappierStepState = 'passed' | 'failed' | 'running';
+/** `open`: a chapter with nothing settled yet (no fix linked); a hollow mark, neither a count nor a verdict. */
+export type HappierStepState = 'passed' | 'failed' | 'running' | 'open';
 
 /** The tone each state marker's glyph takes. */
 export const HAPPIER_STEP_STATE_TONE = {
   passed: 'success',
   failed: 'danger',
   running: 'info',
+  open: 'secondary',
 } as const satisfies Record<HappierStepState, string>;
 
 const MARKER_SIZE = 22;
@@ -68,26 +72,33 @@ export function HappierStepMarkerView(props: Readonly<{
   const { marker, theme } = props;
   const numberTextStyle = useHappierTypeRoleStyle('micro', theme);
   const progress = marker.kind === 'number' ? props.numberState ?? 'upcoming' : null;
-  const ringed = progress === 'current' || progress === 'running';
+  // The step in front of the reader is filled in ink (lab SB/T1): it leads the pending numbers, which stay outlined.
+  const current = progress === 'current';
+  const ringed = progress === 'running';
   const settledTone = progress === 'failed' || progress === 'waiting' ? HAPPIER_STEP_PROGRESS_GLYPH_TONE[progress] : null;
   // A settled state sits on its own tone at the shared tint strength (a passed check on green, a failure on
   // red), so the rail reads its states before its words; a count stays on the raised control fill.
-  const fill = marker.kind === 'state'
+  const fill = marker.kind === 'state' && marker.state === 'open' ? theme.colors.control
+    : marker.kind === 'state'
     ? softenHappierWorkColor(theme.colors[HAPPIER_TONE_COLOR_TOKEN[HAPPIER_STEP_STATE_TONE[marker.state]]], 0.1)
       ?? theme.colors.control
     : settledTone ? softenHappierWorkColor(theme.colors[HAPPIER_TONE_COLOR_TOKEN[settledTone]], 0.1) ?? theme.colors.control
+      : current ? theme.colors.text
       : theme.colors.control;
   return <View testID={props.testID}
     {...(marker.kind === 'state' && props.markerLabel !== undefined
       ? { role: 'img' as const, 'aria-label': props.markerLabel, accessibilityLabel: props.markerLabel }
       : { 'aria-hidden': true })}
     style={{ width: MARKER_SIZE, height: MARKER_SIZE, borderRadius: MARKER_SIZE / 2,
-      backgroundColor: fill, borderWidth: ringed ? 1.5 : 0,
-      borderColor: theme.colors.text, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+      backgroundColor: fill,
+      // The control fill can be the very surface the rail sits on (a dark sheet), so a marker on it keeps its edge.
+      borderWidth: ringed ? 1.5 : fill === theme.colors.control ? 1 : 0,
+      borderColor: ringed ? theme.colors.text : theme.colors.border, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
     {marker.kind === 'number' ? (progress === 'done' || progress === 'failed' || progress === 'waiting' ? props.stateGlyph
       : progress === 'running' ? <HappierSpinner size={MARKER_GLYPH_SIZE} color={theme.colors.text} />
         : progress === 'cancelled' ? <HappierStepCancelledMark color={theme.colors.mutedText} />
-          : <HappierText style={{ ...numberTextStyle, color: ringed ? theme.colors.text : theme.colors.secondaryText }}>{String(marker.value)}</HappierText>)
+          : <HappierText style={{ ...numberTextStyle, color: current ? theme.colors.surface : theme.colors.secondaryText }}>{String(marker.value)}</HappierText>)
+      : marker.state === 'open' ? <View style={{ width: 8, height: 8, borderRadius: 4, borderWidth: 1.5, borderColor: theme.colors.mutedText }} />
       : marker.state === 'running' ? <HappierSpinner size={MARKER_GLYPH_SIZE} color={theme.colors[HAPPIER_TONE_COLOR_TOKEN[HAPPIER_STEP_STATE_TONE.running]]} />
         : props.stateGlyph}
   </View>;
@@ -99,7 +110,11 @@ export function HappierStepCancelledMark(props: Readonly<{ color: string; width?
 }
 
 export function HappierStep(props: Readonly<{
-  marker: HappierStepMarker;
+  /**
+   * The step's count or settled state. Omit it for an unordered story (a task's Notes, Blocked by, Activity): the
+   * section then keeps its title, trailing context and body on the content edge, with no marker column.
+   */
+  marker?: HappierStepMarker;
   /** Resolved marker words for a state marker; the adapter translates them. */
   markerLabel?: string;
   /** The state glyph (check / close), supplied by the adapter's icon owner. */
@@ -112,6 +127,8 @@ export function HappierStep(props: Readonly<{
   numberState?: HappierStepProgress;
   /** A core text-host binding, preserving plain instruction versus heading semantics. */
   titleContent?: ReactNode;
+  /** The line under the title that finishes its thought; it reads with the title as one block, before any body. */
+  description?: ReactNode;
   /**
    * The one operation the step asks for (a small button). It sits at the end of the step, level with
    * its words, so every step's title and detail keep one left edge; on a narrow row it moves beneath.
@@ -123,16 +140,31 @@ export function HappierStep(props: Readonly<{
   const marker = props.marker;
   const markerId = props.testID === undefined ? undefined : `${props.testID}:marker`;
   const hasAction = props.action !== undefined && props.action !== null;
+  const markerView = marker === undefined ? null : <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel}
+    stateGlyph={props.stateGlyph} numberState={props.numberState} theme={theme} testID={markerId} />;
+  // An unordered story's section header (a task's Notes, Blocked by) is its words' own line, 4 over its body: the
+  // shared section-heading rhythm (round 2; delta check 33). A control in it (Notes' edit) centres on that line and
+  // reaches past it, so the header is never taller than its words.
+  const trailingOverhang = marker === undefined
+    ? Math.max(0, (HAPPIER_PAGE_METRICS.smallControlHeightPx - resolveHappierTypeScale('label', Platform.OS).lineHeight) / 2) : 0;
+  const titleLine = (
+    <View testID={props.testID === undefined ? undefined : `${props.testID}:heading`}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
+        ...(marker === undefined ? {} : { minHeight: MARKER_SIZE }) }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        {props.titleContent ?? <HappierHeading level={3} theme={theme}>{props.title}</HappierHeading>}
+      </View>
+      {props.trailing === undefined || props.trailing === null ? null : (
+        <View style={{ flexShrink: 1, alignItems: 'flex-end', marginVertical: -trailingOverhang }}>{props.trailing}</View>
+      )}
+    </View>
+  );
+  const wordsGap = marker === undefined ? HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx : theme.spacing.small;
   const words = (
     <>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small, minHeight: MARKER_SIZE }}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          {props.titleContent ?? <HappierHeading level={3} theme={theme}>{props.title}</HappierHeading>}
-        </View>
-        {props.trailing === undefined || props.trailing === null ? null : (
-          <View style={{ flexShrink: 1, alignItems: 'flex-end' }}>{props.trailing}</View>
-        )}
-      </View>
+      {props.description === undefined || props.description === null ? titleLine : (
+        <View>{titleLine}{props.description}</View>
+      )}
       {props.children}
     </>
   );
@@ -140,18 +172,17 @@ export function HappierStep(props: Readonly<{
   return (
     <View testID={props.testID} {...(props.numberState === 'running' ? { 'aria-busy': true } : {})}
       style={[{ flexDirection: 'row', gap: theme.spacing.medium, alignItems: 'flex-start' }, props.style]}>
-      <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel} stateGlyph={props.stateGlyph}
-        numberState={props.numberState} theme={theme} testID={markerId} />
+      {markerView}
       {hasAction ? (
         <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
           columnGap: theme.spacing.medium, rowGap: theme.spacing.small }}>
-          <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: STEP_TEXT_MIN_WIDTH_BESIDE_ACTION, minWidth: 0, gap: theme.spacing.small }}>
+          <View style={{ flexGrow: 1, flexShrink: 0, flexBasis: STEP_TEXT_MIN_WIDTH_BESIDE_ACTION, minWidth: 0, maxWidth: '100%', gap: wordsGap }}>
             {words}
           </View>
           <View style={{ flexShrink: 0 }}>{props.action}</View>
         </View>
       ) : (
-        <View style={{ flex: 1, minWidth: 0, gap: theme.spacing.small }}>
+        <View style={{ flex: 1, minWidth: 0, gap: wordsGap }}>
           {words}
         </View>
       )}

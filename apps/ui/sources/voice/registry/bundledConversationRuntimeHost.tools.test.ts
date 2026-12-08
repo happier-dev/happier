@@ -1,13 +1,16 @@
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
+import { buildLocalVoiceAgentSystemPrompt, buildVoiceRealtimeAttemptPolicy } from '@happier-dev/agents/voice';
+import { getActionVoiceWorkflowNotes } from '@happier-dev/protocol/actions/actionInputVoiceGuidance';
 
 import {
   getActionSpec,
   isVoicePromptHotPathSpec,
   isVoiceSdkSafeActionSpec,
   listVoiceToolActionSpecs,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/actions/actionSpecs';
 
 import { storage } from '@/sync/domains/state/storage';
 import { resolveEnabledVoiceToolActionSpecsFromState } from '@/voice/tools/resolveDisabledVoiceActionIds';
@@ -63,6 +66,21 @@ async function mountCurrentUiPort(withCommand = false) {
 }
 
 describe('bundled Conversation runtime host tool projection', () => {
+  it.each(['direct', 'generic'] as const)('decodes scalar-string inputs before executing the %s provider callback', async transport => {
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+        .find(candidate => candidate.name === (transport === 'direct' ? 'searchActionSpecs' : 'action_execute'));
+      if (!tool) throw new Error('Expected Action discovery tool');
+      const result = await tool.execute(transport === 'direct'
+        ? { query: 'spawn session', limit: '1' }
+        : { actionId: 'action.spec.search', input: { query: 'spawn session', limit: '1' } });
+      expect(result).toMatchObject(transport === 'direct'
+        ? { ok: true, actionSpecs: [expect.objectContaining({ id: expect.any(String) })] }
+        : { ok: true, result: { ok: true, actionSpecs: [expect.objectContaining({ id: expect.any(String) })] } });
+    } finally { lease.revoke(); }
+  });
+
   let previousSettings: ReturnType<typeof storage.getState>['settings'];
 
   beforeEach(() => {
@@ -129,34 +147,29 @@ describe('bundled Conversation runtime host tool projection', () => {
     }
   });
 
-  it('projects current UI read and effect capabilities only from the local AppShell port and only with stable effect custody', async () => {
+  it('binds current UI reads to the local AppShell port and projects enabled effects', async () => {
     const withoutPort = createBundledConversationRuntimeHostLease();
     const withPort = createBundledConversationRuntimeHostLease({
       currentUiContext: await mountCurrentUiPort(),
     });
     try {
-      const toolNames = (
-        lease: typeof withPort,
-        effectCalls: 'none' | 'stable_ids',
-      ) => lease.host.getRealtimeClientToolDefinitions({ effectCalls, exposure: 'voice_assistant' })
+      const toolNames = (lease: typeof withPort) => lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
         .map((tool) => tool.name);
 
-      expect(toolNames(withoutPort, 'none')).not.toContain('readCurrentUiContext');
-      expect(toolNames(withPort, 'none')).toContain('readCurrentUiContext');
-      expect(toolNames(withPort, 'stable_ids')).toContain('invokeCurrentUiCommand');
-      expect(toolNames(withPort, 'stable_ids')).toContain('invokeAction');
-      expect(toolNames(withPort, 'none')).not.toContain('invokeCurrentUiCommand');
-      expect(toolNames(withPort, 'none')).not.toContain('invokeAction');
+      expect(toolNames(withoutPort)).not.toContain('readCurrentUiContext');
+      expect(toolNames(withPort)).toContain('readCurrentUiContext');
+      expect(toolNames(withPort)).toContain('invokeCurrentUiCommand');
+      expect(toolNames(withPort)).toContain('invokeAction');
     } finally {
       withoutPort.revoke();
       withPort.revoke();
     }
   });
 
-  it('keeps effectful canonical ActionSpecs closed until the provider declares stable call/result custody', () => {
+  it('projects enabled canonical ActionSpecs without a provider custody declaration', () => {
     // `session.user_action.answer` is a canonical mutation with a non-port-bound
     // handler. Contextual commands intentionally require the injected AppShell
-    // port and therefore cannot establish this generic custody invariant.
+    // port and therefore cannot establish generic Action projection.
     const effectfulSpec = resolveEnabledVoiceToolActionSpecsFromState(storage.getState()).find(
       (spec) => spec.id === 'session.user_action.answer' && !isVoiceSdkSafeActionSpec(spec),
     );
@@ -164,15 +177,11 @@ describe('bundled Conversation runtime host tool projection', () => {
     const effectfulToolName = String(effectfulSpec?.bindings?.voiceClientToolName ?? '').trim();
     const lease = createBundledConversationRuntimeHostLease();
     try {
-      const toolNames = (effectCalls: 'none' | 'stable_ids') => lease.host
-        .getRealtimeClientToolDefinitions({ effectCalls, exposure: 'voice_assistant' })
+      const toolNames = lease.host
+        .getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
         .map((tool) => tool.name);
 
-      const withoutStableIds = toolNames('none');
-      const withStableIds = toolNames('stable_ids');
-
-      expect(withoutStableIds).not.toContain(effectfulToolName);
-      expect(withStableIds).toContain(effectfulToolName);
+      expect(toolNames).toContain(effectfulToolName);
     } finally {
       lease.revoke();
     }
@@ -185,8 +194,11 @@ describe('bundled Conversation runtime host tool projection', () => {
       const nonHotPath = enabled.find((spec) => !isVoicePromptHotPathSpec(spec)
         && spec.id !== 'action.spec.search' && spec.id !== 'action.spec.get');
       expect(nonHotPath).toBeDefined();
-      const names = lease.host.getRealtimeClientToolDefinitions({ effectCalls: 'stable_ids', exposure: 'voice_assistant' })
+      const names = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
         .map((tool) => tool.name);
+      const listTool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+        .find((tool) => tool.name === 'listSessions');
+      expect(Object.keys(listTool?.parameters.properties ?? {}).sort()).toEqual(['cursor', 'limit']);
       expect(names).toContain('action_execute');
       expect(names).toEqual(expect.arrayContaining(['searchActionSpecs', 'getActionSpec']));
       expect(names).not.toContain(nonHotPath?.bindings?.voiceClientToolName);
@@ -198,10 +210,75 @@ describe('bundled Conversation runtime host tool projection', () => {
     }
   });
 
+  it.each(['direct', 'generic'] as const)('delivers the real spawn Action detail through the %s provider callback', async transport => {
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+        .find(candidate => candidate.name === (transport === 'direct' ? 'getActionSpec' : 'action_execute'));
+      if (!tool) throw new Error('Expected Action discovery tool');
+      const result = await tool.execute(transport === 'direct'
+        ? { id: 'session.spawn_new' }
+        : { actionId: 'action.spec.get', input: { id: 'session.spawn_new' } });
+      const actionSpec = { id: 'session.spawn_new', inputHints: { fields: expect.arrayContaining([
+        expect.objectContaining({ path: 'modelSelection' }),
+        expect.objectContaining({ path: 'modelSelectionInput' }),
+        expect.objectContaining({ path: 'connectedServicesAuthIntent', description: expect.stringContaining('listSpawnConnectedServices') }),
+        expect.objectContaining({ path: 'teamCredentialBindings' }),
+      ]) } };
+      expect(result).toMatchObject(transport === 'direct' ? { actionSpec } : { ok: true, result: { actionSpec } });
+    } finally {
+      lease.revoke();
+    }
+  });
+
+  it('publishes the canonical Inbox read and its briefing guidance to standalone realtime attempts', () => {
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const tools = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' });
+      const inbox = tools.find(tool => tool.name === 'inbox_get');
+      expect(inbox).toBeDefined();
+      expect(inbox?.parameters.required ?? []).toEqual([]);
+      const policy = buildVoiceRealtimeAttemptPolicy({
+        actionSpecs: listVoiceToolActionSpecs(),
+        availableToolNames: tools.map(tool => tool.name),
+        welcome: { enabled: false, mode: 'immediate' },
+      });
+      expect(policy.instructions).toMatch(/^- inbox_get: /m);
+      expect(tools.some(tool => tool.name === 'requestVoiceBrief')).toBe(true);
+      const brief = listVoiceToolActionSpecs().find(spec => spec.bindings?.voiceClientToolName === 'requestVoiceBrief');
+      if (!brief) throw new Error('Expected canonical Brief Action');
+      const briefGuidance = getActionVoiceWorkflowNotes(brief.id);
+      expect(briefGuidance.length).toBeGreaterThan(0);
+      for (const note of briefGuidance) expect(policy.instructions).toContain(note);
+      expect(policy.instructions).not.toContain('For a briefing or a broad question about what needs attention, use inbox_get');
+      expect(policy.instructions).toContain('approval_request_list covers Account approval requests only');
+    } finally {
+      lease.revoke();
+    }
+  });
+
+  it('keeps canonical Inbox reads available while a coding Session waits for a request decision in either Voice mode', () => {
+    const lease = createBundledConversationRuntimeHostLease();
+    try {
+      const tools = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' });
+      const policy = buildVoiceRealtimeAttemptPolicy({
+        actionSpecs: listVoiceToolActionSpecs(),
+        availableToolNames: tools.map(tool => tool.name),
+        welcome: { enabled: false, mode: 'immediate' },
+      });
+      for (const prompt of [policy.instructions, buildLocalVoiceAgentSystemPrompt()]) {
+        expect(prompt).toContain('do not send new coding work to that Session');
+        expect(prompt).toContain('Continue answering unrelated questions and read-only Inbox requests');
+      }
+    } finally {
+      lease.revoke();
+    }
+  });
+
   it('keeps generic direct SDK callbacks read-only and rechecks target availability', async () => {
     const lease = createBundledConversationRuntimeHostLease({ currentUiContext: await mountCurrentUiPort() });
     try {
-      const generic = lease.host.getRealtimeClientToolDefinitions({ effectCalls: 'none', exposure: 'voice_assistant' })
+      const generic = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
         .find((tool) => tool.name === 'action_execute');
       expect(generic).toBeDefined();
       if (!generic) throw new Error('Expected generic Voice tool');
@@ -239,7 +316,6 @@ describe('bundled Conversation runtime host tool projection', () => {
     ).trim();
     try {
       const tools = lease.host.getRealtimeClientToolDefinitions({
-        effectCalls: 'stable_ids',
         exposure: 'voice_assistant',
       });
       const invokeActionTool = tools.find((tool) => tool.name === invokeActionToolName);
@@ -265,6 +341,19 @@ describe('bundled Conversation runtime host tool projection', () => {
     expect(nativeNavigation.push).not.toHaveBeenCalled();
   });
 
+  it('keeps Home Voice current-UI reads subject to Account Off', async () => {
+    storage.getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'ui.current_context.read': { enabled: false },
+    } }) });
+    const currentUiContext = await mountCurrentUiPort();
+    const lease = createBundledConversationRuntimeHostLease({ currentUiContext });
+    try {
+      const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+        .find(candidate => candidate.name === 'readCurrentUiContext')!;
+      expect(await tool.execute({})).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    } finally { lease.revoke(); }
+  });
+
   it('keeps a direct read bounded to its current host generation', async () => {
     const currentUiContext = await mountCurrentUiPort();
     const lease = createBundledConversationRuntimeHostLease({
@@ -274,7 +363,6 @@ describe('bundled Conversation runtime host tool projection', () => {
       getActionSpec('ui.current_context.read').bindings?.voiceClientToolName ?? '',
     ).trim();
     const tool = lease.host.getRealtimeClientToolDefinitions({
-      effectCalls: 'stable_ids',
       exposure: 'voice_assistant',
     }).find((candidate) => candidate.name === toolName);
 
@@ -289,7 +377,6 @@ describe('bundled Conversation runtime host tool projection', () => {
     const previousSettings = storage.getState().settings;
     const lease = createBundledConversationRuntimeHostLease();
     const tool = lease.host.getRealtimeClientToolDefinitions({
-      effectCalls: 'none',
       exposure: 'voice_assistant',
     }).find((candidate) => candidate.name === 'action_execute');
     if (!tool) throw new Error('Expected generic read tool');
@@ -324,7 +411,6 @@ describe('bundled Conversation runtime host tool projection', () => {
     if (!spec) throw new Error('Expected listMachines ActionSpec');
     const lease = createBundledConversationRuntimeHostLease();
     const tool = lease.host.getRealtimeClientToolDefinitions({
-      effectCalls: 'none',
       exposure: 'voice_assistant',
     }).find((candidate) => candidate.name === 'action_execute');
     if (!tool) throw new Error('Expected generic read tool');
@@ -344,7 +430,7 @@ describe('bundled Conversation runtime host tool projection', () => {
         },
       }) as never);
 
-      await expect(tool.execute({ actionId: 'machines.list', input: {} })).rejects.toThrow('voice_action_unavailable');
+      await expect(tool.execute({ actionId: 'machines.list', input: {} })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
     } finally {
       lease.revoke();
       storage.setState((current) => ({ ...current, settings: previousSettings }) as never);
@@ -360,7 +446,7 @@ describe('bundled Conversation runtime host tool projection', () => {
           .map((actionId) => String(getActionSpec(actionId).bindings?.voiceClientToolName ?? '').trim()),
       );
       const names = (exposure: 'voice_assistant' | 'current_ui_only') => lease.host
-        .getRealtimeClientToolDefinitions({ effectCalls: 'stable_ids', exposure })
+        .getRealtimeClientToolDefinitions({ exposure })
         .map((tool) => tool.name);
 
       const assistantNames = names('voice_assistant');

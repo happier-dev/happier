@@ -1,15 +1,24 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import type { ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { ActionSurfaceSchema } from './metadata.js';
+import { ApprovalProfileResolutionV1Schema } from './approvalProfiles.js';
 
 /** Host-only confirmation ownership; result custody remains in ActionApproval. */
 export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({
+  /** Agent/MCP proposals that need the requester's own App to confirm and originate the effect. */
+  requesterAppReview: z.optional(z.union([z.literal(true),
+    z.custom<(input: unknown, caller: Readonly<{ kind: string }> | undefined) => boolean>(value => typeof value === 'function')])),
   uiConfirmation: z.optional(z.enum(['policy', 'direct'])),
   uiConfirmationForInput: z.optional(z.custom<(input: unknown) => boolean>((value) => typeof value === 'function')),
+  /** The admitted input requires a decision by a person, including when standing consent allows it. */
+  deciderRequirementForInput: z.optional(z.custom<(input: unknown) => ApprovalRequestV2['deciderRequirement']>(
+    (value) => typeof value === 'function')),
   agentDefault: z.optional(z.enum(['egress', 'authority'])),
+  /** Classifies the consequence when only some inputs trigger Agent Ask. True is an unclassified Ask. */
+  agentDefaultForInput: z.optional(z.custom<(input: unknown) => boolean | 'egress' | 'authority'>((value) => typeof value === 'function')),
   requiredSurfaces: z.optional(z.readonly(z.array(z.keyof(ActionSurfaceSchema)))),
-  /** Security decisions that remain explicit even when ordinary Action prompts are waived. */
-  nonWaivable: z.optional(z.literal(true)),
+  /** Only host-stamped Run cleanup retains consent; public Session callers keep the danger default. */
   scopeAdmissionOwnsConfirmation: z.optional(z.literal(true)),
   pluginCaptureWaiver: z.optional(z.literal(true)),
   computerConsent: z.optional(z.literal(true)),
@@ -25,6 +34,7 @@ export const ActionApprovalResultSchema = lazyZodSchema(() => z.enum(['required'
 export type ActionApprovalResult = z.infer<typeof ActionApprovalResultSchema>;
 
 export const ActionApprovalSchema = lazyZodSchema(() => z.strictObject({
+    profile: z.optional(ApprovalProfileResolutionV1Schema),
     flow: z.optional(ActionApprovalFlowSchema),
     result: ActionApprovalResultSchema,
   }).check(z.superRefine((value, ctx) => {

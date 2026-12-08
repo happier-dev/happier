@@ -80,7 +80,7 @@
   "plugins.triage.detailStory.noLineCounts": "No s'informa del nombre de línies",
   "plugins.triage.detailStory.fileLines": "{path}: {additions} afegides, {deletions} eliminades",
   "plugins.triage.detailStory.notAllRead": "queden comprovacions sense llegir",
-  "plugins.triage.detailStory.showMore": "Mostra’n més",
+  "plugins.triage.detailStory.showMore": "Llegeix-ne més",
   "plugins.triage.detailStory.showLess": "Mostra’n menys",
   "plugins.triage.detailStory.inFiles.one": "en {count} fitxer",
   "plugins.triage.detailStory.inFiles.few": "en {count} fitxers",
@@ -157,7 +157,7 @@
   "plugins.triage.sourceWrite.uncertain.description": "Comprova-ho allà abans de tornar-ho a provar.",
   "plugins.triage.sourceWrite.open": "Obre a {source}",
   "plugins.triage.sourceWrite.comment.label": "Comentari",
-  "plugins.triage.sourceWrite.comment.placeholder": "Escriu un comentari",
-  "plugins.triage.sourceWrite.comment.publish": "Publica el comentari",
+  "plugins.triage.sourceWrite.comment.placeholder": "Respon a {source}…",
+  "plugins.triage.sourceWrite.comment.publish": "Publica a {source}",
   "plugins.triage.sourceWrite.comment.published": "Comentari publicat"
 }

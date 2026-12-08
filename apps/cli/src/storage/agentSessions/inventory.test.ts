@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest';
+
+import { createDeferred } from '@/testkit/async/deferred';
+import { createAgentSessionsInventory, type LocalHistorySource } from './inventory';
+
+describe('local history inventory', () => {
+    it('adopts the first outstanding census when the Storage watch is admitted just after the request', async () => {
+        const began = createDeferred();
+        const enumerated = createDeferred();
+        let walks = 0;
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
+            async listMetadata() {
+                walks++;
+                began.resolve();
+                await enumerated.promise;
+                return [];
+            },
+            async describe() { return []; },
+        };
+        const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
+        const cold = inventory.readSnapshot();
+        await began.promise;
+        const release = inventory.retainView();
+        const listed = inventory.list({});
+        enumerated.resolve();
+        await Promise.all([cold, listed]);
+        expect(walks).toBe(1);
+        release();
+        await inventory.readSnapshot();
+        await inventory.readSnapshot();
+        expect(walks).toBe(3);
+    });
+
+    it('revalidates a persisted path after closing Storage without enumerating the whole source', async () => {
+        const path = '/fixture/project/session.jsonl';
+        const companion = '/fixture/project/session/subagents';
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'fixture' },
+            label: 'Fixture',
+            storage: 'files',
+            async resolveRoots() { return ['/fixture']; },
+            async listMetadata() { throw new Error('Persisted path revalidation must not enumerate the source'); },
+            async findCandidates(paths) {
+                expect(paths).toEqual([companion]);
+                return [{ remoteSessionId: 'session', updatedAtMs: 100,
+                    logFacts: { sizeBytes: 2, primaryPath: path, relatedPaths: [companion] } }];
+            },
+            async describe(candidates) {
+                expect(candidates).toEqual([{ remoteSessionId: 'session' }]);
+                return [{ remoteSessionId: 'session', exists: true, sizeBytes: 2, subagentTranscripts: 1, paths: [path, companion], mtimeMs: 200 }];
+            },
+        };
+        const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
+        expect(await inventory.find([companion])).toMatchObject([{
+            remoteSessionId: 'session', paths: [path, companion], updatedAtMs: 200, annotation: 'unknown',
+        }]);
+    });
+
+    it('enumerates metadata once for a watched view and enriches only the selected page', async () => {
+        let walks = 0;
+        const hydrated: string[][] = [];
+        const described: string[][] = [];
+        const source: LocalHistorySource = {
+            key: { agentId: 'fixture', sourceKey: 'fixture' },
+            label: 'Fixture',
+            storage: 'files',
+            async listMetadata() {
+                walks++;
+                return [
+                    { remoteSessionId: 'first', updatedAtMs: 100, logFacts: { sizeBytes: 2, primaryPath: '/fixture/first.jsonl' } },
+                    { remoteSessionId: 'second', updatedAtMs: 200, logFacts: { sizeBytes: 1, primaryPath: '/fixture/second.jsonl' } },
+                ];
+            },
+            async describe(candidates) {
+                described.push(candidates.map(({ remoteSessionId }) => remoteSessionId));
+                return candidates.map(({ remoteSessionId }) => ({
+                    remoteSessionId, exists: true, sizeBytes: remoteSessionId === 'first' ? 2 : 1, subagentTranscripts: 0,
+                    paths: [`/fixture/${remoteSessionId}.jsonl`], mtimeMs: 100,
+                }));
+            },
+            async hydrate(candidates) {
+                hydrated.push(candidates.map(({ remoteSessionId }) => remoteSessionId));
+                return candidates.map(candidate => ({ ...candidate, title: `Title for ${candidate.remoteSessionId}` }));
+            },
+        };
+        const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [] });
+        const releaseFirst = inventory.retainView();
+        const releaseSecond = inventory.retainView();
+        expect(await inventory.readSnapshot()).toHaveLength(2);
+        const newest = await inventory.list({ sort: 'newest', pageSize: 1 });
+        expect(newest).toMatchObject({ rows: [{ remoteSessionId: 'second', title: 'Title for second' }], totalCount: 2 });
+        releaseFirst();
+        const oldest = await inventory.list({ sort: 'oldest', pageSize: 1 });
+        expect(oldest).toMatchObject({ rows: [{ remoteSessionId: 'first', title: 'Title for first' }], totalCount: 2 });
+        expect(walks).toBe(1);
+        expect(described).toEqual([['second'], ['first']]);
+        expect(hydrated).toEqual([['second'], ['first']]);
+        releaseSecond();
+        const openAgain = inventory.retainView();
+        expect(await inventory.readSnapshot()).toHaveLength(2);
+        expect(walks).toBe(2);
+        openAgain();
+    });
+});

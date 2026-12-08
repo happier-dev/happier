@@ -1,11 +1,16 @@
+import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import type {
-    ComposerAttachmentDraftV1,
-    ComposerRefV1,
+    ComposerAttachmentDraftV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import type {
+    ComposerRefV1} from '@happier-dev/protocol/plugins/ui/composerRef';
+import type {
     ComposerSnapshotV1,
-    ComposerTransactionResultV1,
-    ParticipantRecipientV1,
+    ComposerTransactionResultV1} from '@happier-dev/protocol/plugins/ui/composer';
+import type {
+    ParticipantRecipientV1} from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import type {
     PendingRequestedActionV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
 import * as React from 'react';
@@ -47,19 +52,27 @@ import { AttachmentFilePicker } from '@/components/sessions/attachments/Attachme
 import {
     openAttachmentFilePickerFiles,
     openAttachmentFilePickerImages,
+    takeAttachmentPhoto,
 } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import {
     clearSessionAttachmentDrafts,
     readSessionAttachmentDrafts,
     writeSessionAttachmentDrafts,
+    sessionAttachmentDraftKey,
     type SessionAttachmentDraftScope,
 } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
+import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import {
-    buildAttachmentMessageMeta,
+    AttachmentUploadCancelled,
+    buildSessionAttachmentIngressMeta,
+    recoverRejectedAttachmentDrafts,
     uploadAttachmentDraftsToSession,
+    type IssuedUploadedAttachment,
 } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
+import { appendPictureStepNotes } from '@/components/sessions/attachments/pictureStepNotes';
 import { useSessionFileUploadAvailability } from '@/components/sessions/files/useSessionFileUploadAvailability';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import {
@@ -67,7 +80,7 @@ import {
 } from '@/components/sessions/composer/composerSubmissionCoordinator';
 import {
     applyComposerPresentationTransaction,
-    insertMountedComposerAttachmentReferences,
+    insertComposerAttachmentReferences,
     removeMountedComposerAttachmentReferences,
     notifyComposerPresentationTargetChanged,
     readComposerPresentationSnapshot,
@@ -76,7 +89,7 @@ import {
     type ComposerPresentationDocumentMutation,
     type ComposerPresentationTarget,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import { buildSessionDraftSyncStatusBadge } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
+import { buildSessionDraftSyncStatusBadge, selectSessionDraftSyncBadgeStatus } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
 import { useComposerPresentationInputEffects } from '@/components/sessions/presentation/useComposerPresentationInputEffects';
 import { useComposerScopePluginPresentation } from '@/components/sessions/presentation/useComposerScopePluginPresentation';
 import { Modal } from '@/modal';
@@ -96,6 +109,10 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
+
+// A participant Composer presents the same plugin surfaces as the Session Composer, without its Agent chips.
+const PARTICIPANT_COMPOSER_PROJECTION_SECTIONS = COMPOSER_HOST_PROJECTION_SECTIONS.filter(section => section !== 'agentsById'
+    && section !== 'familiesById.providers' && section !== 'familiesById.connectedAccounts');
 
 /**
  * Thrown by a prepared-submission handler that kept the draft and already shows what happens next
@@ -152,7 +169,7 @@ export type ParticipantComposerDocument = Readonly<{
 
 type SessionParticipantComposerProps = Readonly<{
     sessionId: string | null;
-    workspace?: Readonly<{ machineId: string; cwd: string }>;
+    workspace?: Readonly<{ machineId: string; cwd?: string }>;
     /** Exact Home route scope when the parent already owns qualified navigation. */
     serverId?: string | null;
     /** The parent Session's input grant, independent of transient launch readiness. */
@@ -186,6 +203,13 @@ type SessionParticipantComposerProps = Readonly<{
     engine?: ParticipantComposerEngine | null;
     /** What the empty input says ("Reply to GPT-6 Sol…"); the generic prompt otherwise. */
     placeholder?: string;
+    /** Who answers, named and not chosen (a walkthrough's model); exclusive with `engine`. */
+    fixedEngine?: Readonly<{ label: string; agentId: string | undefined }> | null;
+    /**
+     * The host draws the only input (a Review start sheet's step Focus): this composer stays mounted as the draft and
+     * submission owner its host's primary reaches through `requestRegisteredComposerSubmit`, and draws nothing.
+     */
+    inputHidden?: boolean;
 }>;
 
 export const SessionParticipantComposer = React.memo((props: SessionParticipantComposerProps) => props.sessionId === null
@@ -216,16 +240,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         () => [...participantAccountBindings.values()][0] ?? null,
         [participantAccountBindings],
     );
-    const composerAccountLifetime = React.useMemo(() => {
-        if (!participantAccountBinding) return null;
-        return {
-            scope: participantAccountBinding.scope,
-            isCurrent: participantAccountBinding.isCurrent,
-            onRetire: participantAccountBinding.onRetire,
-        };
-    }, [participantAccountBinding]);
+    const composerAccountLifetime = participantAccountBinding;
     const participantAccountId = participantAccountBinding?.accountId.trim() || null;
     const participantDaemonProjection = useDaemonMergedProjectionInputs({
+        sections: PARTICIPANT_COMPOSER_PROJECTION_SECTIONS,
         machineId: participantMachineTarget?.machineId ?? null,
         serverId: participantServerId,
         enabled: participantMachineTarget !== null,
@@ -235,7 +253,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         ? { kind: 'newSession', instanceId: composerInstanceId }
         : { kind: 'participantMessage', sessionId: props.sessionId, instanceId: composerInstanceId }, [composerInstanceId, props.sessionId]);
     const composerRefRef = React.useRef<ComposerRefV1>(composerRef);
+    const dockBlocksComposerFocus = useNewSessionDockBlocksComposerFocus();
     const layoutPresented = useLayoutPresentationActive();
+    const composerFocusAvailable = layoutPresented && !dockBlocksComposerFocus;
+    const composerFocusAvailableRef = React.useRef(composerFocusAvailable);
+    composerFocusAvailableRef.current = composerFocusAvailable;
     const layoutPresentedRef = React.useRef(layoutPresented);
     layoutPresentedRef.current = layoutPresented;
     composerRefRef.current = composerRef;
@@ -263,7 +285,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     // the public participant composer identity. Launcher fields are independent
     // of the parent Session composer's text and routing.
     const participantComposerDocumentOwner = useRepositoryComposerDocumentOwner({
-        scope: runDraftAddress ? composerAccountLifetime?.scope ?? null : null,
+        scopeLifetime: runDraftAddress ? composerAccountLifetime : null,
         ref: composerRef,
         address: runDraftAddress,
         launcherDraftKey: props.launcherDraftKey,
@@ -280,19 +302,20 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ? subscribeSessionDraft(runDraftScope, runDraftAddress, listener)
             : () => undefined
     ), [runDraftAddress, runDraftScope]);
-    const readRunDraftSnapshot = React.useCallback(() => (
+    // Only the badge status: the repository republishes this draft on every keystroke.
+    const readRunDraftBadgeStatus = React.useCallback(() => (
         runDraftScope && runDraftAddress
-            ? getSessionDraftSnapshot(runDraftScope, runDraftAddress)
+            ? selectSessionDraftSyncBadgeStatus(getSessionDraftSnapshot(runDraftScope, runDraftAddress))
             : null
     ), [runDraftAddress, runDraftScope]);
-    const runDraftSnapshot = React.useSyncExternalStore(
+    const runDraftBadgeStatus = React.useSyncExternalStore(
         subscribeRunDraft,
-        readRunDraftSnapshot,
-        readRunDraftSnapshot,
+        readRunDraftBadgeStatus,
+        readRunDraftBadgeStatus,
     );
     const runDraftStatusBadge = React.useMemo(
-        () => buildSessionDraftSyncStatusBadge(runDraftSnapshot?.status ?? 'clean'),
-        [runDraftSnapshot?.status],
+        () => buildSessionDraftSyncStatusBadge(runDraftBadgeStatus),
+        [runDraftBadgeStatus],
     );
     const statusBadges = React.useMemo(
         () => (runDraftStatusBadge ? [runDraftStatusBadge] : []),
@@ -396,9 +419,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     const attachmentsUploadConfig = useAttachmentsUploadConfig();
     const attachmentsUploadsFeatureEnabled = useFeatureEnabled('attachments.uploads');
     const attachmentsUploadsTransferAvailable = useSessionFileUploadAvailability(props.sessionId ?? '', participantServerId, 'attachment');
-    const attachmentsUploadsEnabled = props.sessionId !== null && attachmentsUploadsFeatureEnabled
-        && attachmentsUploadsTransferAvailable
+    const attachmentsUploadsShown = props.sessionId !== null && attachmentsUploadsFeatureEnabled
         && composerAccountLifetime !== null;
+    const attachmentsUploadsEnabled = attachmentsUploadsShown && attachmentsUploadsTransferAvailable;
     const transferDraftScope = React.useMemo<SessionAttachmentDraftScope | null>(() => {
         const serverId = participantServerId?.trim();
         const occurrenceId = props.draftOccurrenceId?.trim()
@@ -414,14 +437,18 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         [attachmentsUploadsEnabled, transferDraftScope],
     );
     const transferDraftManager = useAttachmentDraftManager({
+        pictureEditAddress: () => composerAccountLifetime?.isCurrent()
+            ? { scope: composerAccountLifetime.scope, ref: composerRef } : null,
         enabled: attachmentsUploadsEnabled,
         maxFileBytes: attachmentsUploadConfig.maxFileBytes,
         initialDrafts: initialTransferDrafts,
-        ...(props.sessionId ? { eagerUpload: { sessionId: props.sessionId, config: attachmentsUploadConfig } } : {}),
+        memoryKey: attachmentsUploadsEnabled && transferDraftScope ? sessionAttachmentDraftKey(transferDraftScope) : null,
+        ...(props.sessionId && composerAccountLifetime ? { eagerUpload: { sessionId: props.sessionId,
+            sessionTarget: { ...composerAccountLifetime.scope, sessionId: props.sessionId }, config: attachmentsUploadConfig } } : {}),
         onPickedDrafts: (drafts) => {
             if (!composerAccountLifetime?.isCurrent()) return;
-            insertMountedComposerAttachmentReferences({ ref: composerRef,
-                scope: composerAccountLifetime.scope, drafts });
+            insertComposerAttachmentReferences({ ref: composerRef,
+                scope: composerAccountLifetime.scope, items: drafts.map(draft => ({ draft })) });
         },
         onRemoveDraft: (attachmentId) => {
             if (!composerAccountLifetime?.isCurrent()) return;
@@ -433,20 +460,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
     const activeTransferDraftScopeRef = React.useRef(transferDraftScope);
 
     React.useEffect(() => {
-        if (!transferDraftScope || !attachmentsUploadsEnabled) return;
-        // A mounted composer can survive an Account credential replacement.
-        // Never write the previous Account's still-rendered bytes into the new
-        // scope; the following effect hydrates the manager first.
-        if (activeTransferDraftScopeRef.current !== transferDraftScope) return;
-        writeSessionAttachmentDrafts(transferDraftScope, transferDraftManager.drafts);
-    }, [attachmentsUploadsEnabled, transferDraftManager.drafts, transferDraftScope]);
-    React.useEffect(() => {
         const previousScope = activeTransferDraftScopeRef.current;
         if (previousScope === transferDraftScope) return;
         activeTransferDraftScopeRef.current = transferDraftScope;
         // The same person's same unsent staging can be handed a new draft occurrence
         // when its launcher starts another attempt. Only an Account, Home or Session
-        // change replaces the owner of these process-local bytes, so the mounted
+        // change replaces the owner of these local sources, so the mounted
         // drafts move with the composer instead of being dropped for an empty one.
         if (
             attachmentsUploadsEnabled
@@ -456,20 +475,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             && previousScope.accountId === transferDraftScope.accountId
             && previousScope.sessionId === transferDraftScope.sessionId
         ) {
-            const carried = transferDraftManager.getDraftsSnapshot();
-            clearSessionAttachmentDrafts(previousScope);
-            if (carried.length > 0) writeSessionAttachmentDrafts(transferDraftScope, carried);
-            return;
+            fireAndForget(moveAttachmentDraftsForKey(sessionAttachmentDraftKey(previousScope), sessionAttachmentDraftKey(transferDraftScope)), {
+                onError: () => Modal.alert(t('common.error'), t('attachments.alerts.recoveryFailedBody')),
+            });
         }
-        transferDraftManager.replaceDrafts(
-            transferDraftScope && attachmentsUploadsEnabled
-                ? readSessionAttachmentDrafts(transferDraftScope)
-                : [],
-        );
     }, [
         attachmentsUploadsEnabled,
-        transferDraftManager.getDraftsSnapshot,
-        transferDraftManager.replaceDrafts,
         transferDraftScope,
     ]);
 
@@ -493,6 +504,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         composerInputFocusedRef.current = focused;
         notifyComposerPresentationTargetChanged(composerRef);
     }, [composerRef]);
+
+    React.useLayoutEffect(() => {
+        if (dockBlocksComposerFocus) composerInputFocusedRef.current = false;
+        notifyComposerPresentationTargetChanged(composerRef);
+    }, [composerRef, dockBlocksComposerFocus]);
 
     const onComposerFocusRequestChange = React.useCallback((request: (() => void) | null) => {
         composerFocusRequestRef.current = request;
@@ -540,7 +556,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 submit: true,
             },
             state: {
-                focused: composerInputFocusedRef.current,
+                focused: composerFocusAvailableRef.current && composerInputFocusedRef.current,
                 editable,
                 submittable,
                 submitting: false,
@@ -558,7 +574,14 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         return participantComposerDocumentOwner.apply(input.expectedRevision, input.mutation);
     }, [composerRef, participantComposerDocumentOwner]);
 
+    // The send handler is declared below; a host primary outside the input (a sheet's Start) reaches it here.
+    const participantSendRef = React.useRef<((options?: AgentInputSendOptions) => Promise<void>) | null>(null);
     const composerTarget = useStableComposerPresentationTarget(composerRef, {
+        submitDraft: async options => {
+            await participantSendRef.current?.(options);
+            return { ok: true, result: null };
+        },
+        readPickedAttachments: () => transferDraftManager,
         readScope: () => composerAccountLifetime?.scope ?? null,
         readReferenceWorkspace: () => props.sessionId === null ? null : resolveWorkspaceTargetForSession(participantSessionAddress ?? props.sessionId),
         readRevision: () => participantComposerDocumentOwner.read().revision,
@@ -570,7 +593,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             }, true);
         },
         readSnapshot: readParticipantComposerSnapshot,
-        isPresented: () => layoutPresented,
+        isPresented: () => composerFocusAvailable,
         commitDocument: commitParticipantComposerDocument,
         createAttachmentInstanceId: randomUUID,
         openAttachmentPicker: () => {
@@ -587,7 +610,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         ),
         focusComposer: () => {
             if (
-                !mountedRef.current
+                !composerFocusAvailable
+                || !mountedRef.current
                 || !composerRefsV1Equal(composerRefRef.current, composerRef)
                 || (composerAccountLifetime !== null && !composerAccountLifetime.isCurrent())
             ) {
@@ -652,7 +676,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         removeComposerAttachment,
     ]);
 
-    const handleParticipantSend = React.useCallback((sendOptions?: AgentInputSendOptions) => {
+    const handleParticipantSend = React.useCallback(async (sendOptions?: AgentInputSendOptions) => {
         if (!props.canSendMessages) {
             Modal.alert(t('common.error'), t('session.sharing.noEditPermission'));
             return;
@@ -670,7 +694,11 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
 
         const snapshot = readParticipantComposerSnapshot();
         const submittedCurrentness = participantComposerDocumentOwner.captureCurrentness();
-        const submittedTransferDrafts = [...transferDraftManager.getSendableDraftsSnapshot()];
+        const releaseAttachmentDrafts = transferDraftManager.retainDraftsForSubmit();
+        const submittedTransferDrafts = await transferDraftManager.prepareDraftsForSubmit().catch(error => {
+            releaseAttachmentDrafts();
+            throw error;
+        });
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
         const clearSubmittedTransferDrafts = () => {
             if (submittedTransferDraftIds.size === 0) return;
@@ -727,10 +755,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                             : undefined,
                     );
 
+                    let uploadedAttachments: readonly IssuedUploadedAttachment[] | undefined;
                     const mergeBrowserContextMeta = (metaOverrides?: Record<string, unknown>): Record<string, unknown> | undefined | null => {
                         const result = mergeBrowserContextMessageMetaOverrides({
                             // Detached text-only Runs do not inherit a parent Session's browser attachments.
                             state: props.sessionId === null ? null : props.browserContextState ?? null,
+                            uploadedAttachments,
                             metaOverrides,
                         });
                         if (result.ok) {
@@ -741,7 +771,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     };
 
                     try {
-                        const outboundText = text;
+                        // Marked pictures send their numbered comments after the person's words (one projection owner).
+                        const outboundText = submittedTransferDrafts.length > 0 ? appendPictureStepNotes(text, submittedTransferDrafts) : text;
                         let transferMetaOverrides: Record<string, unknown> | undefined;
                         if (submittedTransferDrafts.length > 0) {
                             if (!composerAccountLifetime || props.sessionId === null) {
@@ -761,7 +792,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                                 applyDraftPatch: transferDraftManager.applyDraftPatch,
                                 messageLocalId: submissionLocalId,
                             });
-                            transferMetaOverrides = buildAttachmentMessageMeta(uploaded);
+                            uploadedAttachments = uploaded;
+                            transferMetaOverrides = buildSessionAttachmentIngressMeta(uploaded);
                         }
                         // Every Session-bound participant destination — including an Execution
                         // Run — is an ordinary target of canonical Session input admission. The
@@ -874,7 +906,15 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         else throw new Error(t('common.unavailable'));
                         return { status: 'accepted' };
                     } catch (error) {
-                        if (error instanceof ParticipantComposerSubmissionHeld) return { status: 'rejected' };
+                        if (error instanceof ParticipantComposerSubmissionHeld || error instanceof AttachmentUploadCancelled) return { status: 'rejected' };
+                        if (uploadedAttachments && composerAccountLifetime?.isCurrent() && !participantComposerPresentation.scopeSignal.aborted) {
+                            const recover = recoverRejectedAttachmentDrafts(error, submittedTransferDrafts, uploadedAttachments);
+                            if (recover) {
+                                const current = transferDraftManager.getDraftsSnapshot();
+                                const recovered = recover(current);
+                                if (recovered !== current) transferDraftManager.replaceDrafts(recovered);
+                            }
+                        }
                         const failureLabelKey = getSessionInputFailureLabelKey(error);
                         Modal.alert(
                             t('common.error'),
@@ -896,7 +936,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ) {
                 Modal.alert(t('common.error'), t('common.unavailable'));
             }
-        }), { tag: 'SessionParticipantComposer.sendMessage' });
+        }).finally(releaseAttachmentDrafts), { tag: 'SessionParticipantComposer.sendMessage' });
     }, [
         props.browserContextState,
         props.canSendMessages,
@@ -919,14 +959,17 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         transferDraftScope,
         updateParticipantComposerDocument,
     ]);
+    participantSendRef.current = handleParticipantSend;
 
-    const transferAttachmentChip = React.useMemo(() => attachmentsUploadsEnabled
+    const transferAttachmentChip = React.useMemo(() => attachmentsUploadsShown
         ? createAttachmentActionChip({
             onPickFile: () => openAttachmentFilePickerFiles(transferDraftManager.filePickerRef.current),
             onPickImage: () => openAttachmentFilePickerImages(transferDraftManager.filePickerRef.current),
-            disabled: isUploadingAttachments,
+            onTakePhoto: () => takeAttachmentPhoto(transferDraftManager.filePickerRef.current),
+            disabled: isUploadingAttachments || !attachmentsUploadsTransferAvailable,
+            disabledReason: !attachmentsUploadsTransferAvailable ? t('files.transfers.uploadUnavailable') : undefined,
         })
-        : null, [attachmentsUploadsEnabled, isUploadingAttachments, transferDraftManager.filePickerRef]);
+        : null, [attachmentsUploadsShown, attachmentsUploadsTransferAvailable, isUploadingAttachments, transferDraftManager.filePickerRef]);
     const extraActionChips = React.useMemo(() => [
         ...(props.extraActionChips ?? []),
         ...(transferAttachmentChip ? [transferAttachmentChip] : []),
@@ -941,10 +984,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         })
     ), [attachmentsUploadsEnabled, composerAttachmentRowItems, transferDraftManager.agentInputAttachments]);
 
+    if (props.inputHidden) return null;
     return (
         <PluginContextualResourceStoreProvider>
             {participantComposerPresentation.beforeComposer}
             <AgentInput
+                statusRegions={participantComposerPresentation.statusRegions}
                 composerRef={composerRef}
                 composerReferenceHost={props.sessionId === null ? null : participantComposerDropHost}
                 composerFileScope={props.sessionId === null ? undefined : resolveWorkspaceTargetForSession(participantSessionAddress ?? props.sessionId)}
@@ -957,6 +1002,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     agentPickerOptions: props.engine.options,
                     agentPickerSelectedOptionId: props.engine.selectedOptionId,
                     onAgentPickerSelect: props.engine.onSelect,
+                } : props.fixedEngine ? {
+                    engineControls: 'none' as const,
+                    engineLabel: props.fixedEngine.label,
+                    engineAgentId: props.fixedEngine.agentId,
                 } : {})}
                 value={document.text}
                 onComposerFocusChange={onComposerFocusChange}

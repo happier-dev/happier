@@ -1,11 +1,13 @@
 import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import type { ConnectedServiceId, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
 
 import {
   loadConnectedServiceNotificationProfilesById,
+  resolveConnectedServiceNotificationDisplayName,
   resolveConnectedServiceNotificationProfileLabel,
   type ConnectedServiceNotificationProfileSummary,
+  type ConnectedServiceNotificationAccountReader,
 } from '../notifications/connectedServiceNotificationLabels';
 import { isBackgroundConnectedServiceSwitchReason } from '../connectedServiceSwitchEventVisibility';
 import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -446,11 +448,8 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
   mutationCustody: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'>;
   sessionId: string;
   event: unknown;
-  listConnectedServiceProfiles?: (input: Readonly<{ serviceId: ConnectedServiceId }>) => Promise<Readonly<{
-    serviceId: ConnectedServiceId;
-    profiles: ReadonlyArray<ConnectedServiceNotificationProfileSummary>;
-  }>>;
-}>): Promise<void> {
+  listQualifiedConnectedAccounts?: ConnectedServiceNotificationAccountReader;
+}>): Promise<ReadonlyMap<string, ConnectedServiceNotificationProfileSummary> | undefined> {
   const deferral = parseRuntimeSwitchDeferralEvent(params.event);
   if (deferral) {
     const eventId = buildSwitchDeferralEventId(deferral);
@@ -552,16 +551,17 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
   if (!parsed || !reason) return;
   if (isSameProfileRuntimeSwitchEvent(parsed)) return;
 
-  // Event-carried labels are the contract for clients without hydrated profile-label
-  // settings; the UI prefers them over settings labels and falls back to raw ids.
-  const profilesById = params.listConnectedServiceProfiles
+  // Event-carried labels preserve human names for clients without hydrated profiles.
+  const profilesById = params.listQualifiedConnectedAccounts
     ? await loadConnectedServiceNotificationProfilesById({
       serviceId: parsed.serviceId,
-      listConnectedServiceProfiles: params.listConnectedServiceProfiles,
+      profileIds: [parsed.fromProfileId, parsed.toProfileId],
+      listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,
     })
     : new Map<string, ConnectedServiceNotificationProfileSummary>();
-  const fromProfileLabel = resolveConnectedServiceNotificationProfileLabel(profilesById, parsed.fromProfileId);
-  const toProfileLabel = resolveConnectedServiceNotificationProfileLabel(profilesById, parsed.toProfileId);
+  const serviceTitle = resolveConnectedServiceNotificationDisplayName(parsed.serviceId) ?? 'Provider';
+  const fromProfileLabel = resolveConnectedServiceNotificationProfileLabel(profilesById, parsed.fromProfileId, serviceTitle);
+  const toProfileLabel = resolveConnectedServiceNotificationProfileLabel(profilesById, parsed.toProfileId, serviceTitle);
 
   await commitConnectedServiceLifecycleEvent({
     mutationCustody: params.mutationCustody,
@@ -580,4 +580,5 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
       mode: parsed.mode,
     },
   });
+  return profilesById;
 }

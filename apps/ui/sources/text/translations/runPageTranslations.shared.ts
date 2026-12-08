@@ -14,7 +14,7 @@ export type Reviewer = Readonly<{ reviewer: string }>;
 
 export type RunPageTranslations = Readonly<{
     untitledRun: string;
-    intentTitles: Readonly<{ review: string; plan: string; delegate: string; scmDiffSummary: string }>;
+    intentTitles: Readonly<{ review: string; plan: string; delegate: string; sideQuestion: string; scmDiffSummary: string }>;
     thisMachine: string;
     menu: Readonly<{
         cancelResponse: string;
@@ -41,6 +41,8 @@ export type RunPageTranslations = Readonly<{
         title: (params: Machine) => string;
         reason: string;
         closeTab: string;
+        /** A listed Run whose Session was removed: its details went with the Session. */
+        sessionRemoved: Readonly<{ title: string; reason: (params: Machine) => string }>;
     }>;
     stopFailed: Readonly<{
         title: Readonly<{ review: string; plan: string; delegate: string; run: string }>;
@@ -61,6 +63,7 @@ export type RunPageTranslations = Readonly<{
         reviewerAsks: string;
         answer: string;
         askAboutThis: string;
+        createTask: string;
         fixesSelected: (params: Count) => string;
         noFixesSelected: string;
         implementFixes: (params: Count) => string;
@@ -72,6 +75,13 @@ export type RunPageTranslations = Readonly<{
         verifiedFirst: string;
         replies: (params: Count) => string;
         updatedAfterQuestion: string;
+        where: string;
+        howItWasVerified: string;
+        conversation: string;
+        /** "Claude found it": the reviewer that reported the finding first. */
+        foundIt: (params: Reviewer) => string;
+        /** "Codex agrees": another reviewer that reported the same finding. */
+        agrees: (params: Reviewer) => string;
         reviewerUpdated: (params: Reviewer) => string;
         askPlaceholder: string;
         askReviewerPlaceholder: string;
@@ -124,7 +134,7 @@ export type RunPageTranslations = Readonly<{
 
 export const runPageTranslationsEnglish = { en: {
         untitledRun: 'Agent run',
-        intentTitles: { review: 'Review', plan: 'Plan', delegate: 'Delegated task', scmDiffSummary: 'Change summary' },
+        intentTitles: { review: 'Review', plan: 'Plan', delegate: 'Delegated task', sideQuestion: 'Side question', scmDiffSummary: 'Change summary' },
         thisMachine: 'this machine',
         menu: {
             cancelResponse: 'Cancel this response',
@@ -151,6 +161,10 @@ export const runPageTranslationsEnglish = { en: {
             title: ({ machine }) => `This run is no longer on ${machine}`,
             reason: 'It isn’t kept there any more, and the part of the transcript that’s loaded doesn’t include it.',
             closeTab: 'Close tab',
+            sessionRemoved: {
+                title: 'This run’s details are gone',
+                reason: ({ machine }) => `Its session was removed, so they aren’t kept any more. ${machine} still lists the run.`,
+            },
         },
         stopFailed: {
             title: {
@@ -176,6 +190,7 @@ export const runPageTranslationsEnglish = { en: {
             reviewerAsks: 'The reviewer asks',
             answer: 'Answer',
             askAboutThis: 'Ask about this',
+            createTask: 'Create task',
             fixesSelected: ({ count }) => (count === 1 ? '1 fix selected' : `${count} fixes selected`),
             noFixesSelected: 'Choose the fixes to implement',
             implementFixes: ({ count }) => (count === 1 ? 'Implement 1 fix' : count > 1 ? `Implement ${count} fixes` : 'Implement fixes'),
@@ -187,6 +202,11 @@ export const runPageTranslationsEnglish = { en: {
             verifiedFirst: 'Each is verified first, then fixed',
             replies: ({ count }) => (count === 1 ? '1 reply' : `${count} replies`),
             updatedAfterQuestion: 'Updated after your question',
+            where: 'Where',
+            howItWasVerified: 'How it was verified',
+            conversation: 'Conversation',
+            foundIt: ({ reviewer }) => `${reviewer} found it`,
+            agrees: ({ reviewer }) => `${reviewer} agrees`,
             reviewerUpdated: ({ reviewer }) => `${reviewer} updated the finding`,
             askPlaceholder: 'Ask a follow-up about this finding…',
             askReviewerPlaceholder: 'Ask the reviewer a follow-up…',

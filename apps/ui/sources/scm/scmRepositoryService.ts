@@ -2,13 +2,16 @@ import type {
     ScmWorktreeEnrichmentEntry,
     ScmWorktreesEnrichmentRequest,
     ScmWorktreesEnrichmentResponse,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/scm';
+import type { ScmSnapshotDetail } from '@happier-dev/protocol/scm';
 import type {
     ScmStatusSnapshotTransportResponse as ScmStatusSnapshotResponse,
+    ScmStatusSnapshotRequest,
     ScmWorkingSnapshotInput as ProtocolScmWorkingSnapshot,
 } from '@happier-dev/protocol/scm';
 import { SCM_WORKTREES_ENRICHMENT_MAX_PATHS } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import type { ScmCapabilities, ScmStatus, ScmWorkingSnapshot as UiScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { sessionScmStatusSnapshot } from '@/sync/ops/sessionScm';
@@ -18,13 +21,31 @@ import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetr
 import { resolveRepoScmMachinePathRequest } from '@/scm/repository/resolveRepoScmMachinePathRequest';
 import { resolveRepoScmSessionRequest } from '@/scm/repository/resolveRepoScmSessionRequest';
 import { LruMap } from '@/utils/cache/lruMap';
-import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
+import { selectScmChangedFileCount, selectScmSnapshotLineTotals } from '@/scm/scmStatusFiles';
 import {
     EMPTY_SCM_CAPABILITIES,
     mapProtocolSnapshotToUiSnapshot,
     mergeScmCapabilities,
 } from '@/scm/core/snapshotMappers';
 import { resolveCanonicalScmProjectKey } from '@/scm/core/resolveCanonicalScmProjectKey';
+import { storage } from '@/sync/domains/state/storage';
+import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readMachineControlTargetForSession, type SessionMachineControlTarget } from '@/sync/ops/sessionMachineTarget';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { applyObservedSessionBranch } from '@/sync/domains/session/metadata/sessionBranchObservation';
+import { normalizeLocalPathForComparison } from '@/utils/path/resolvePathRelativeToRoot';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
+import { sync } from '@/sync/sync';
+import { log } from '@/log';
+import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { workspaceScopeFromAddress, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { isSessionPathWithinRepoRoot } from '@/scm/sync/paths';
 
 const DEFAULT_MAX_REPO_ENRICHMENT_CACHE_ENTRIES = 32;
 const DEFAULT_MAX_PER_REPO_ENRICHMENT_ENTRIES = 64;
@@ -34,7 +55,78 @@ type RepoSnapshotRequestContext = Readonly<{
     machineId: string;
     resolvedPath: string;
     includeWorktreeStatus: boolean;
+    /** Delivery level; a richer read answers a poorer one, never the reverse. */
+    detail: ScmSnapshotDetail | null;
 }>;
+
+/** facts ⊂ summary ⊂ full (the changed-file list). */
+function scmSnapshotDetailRank(detail: ScmSnapshotDetail | null | undefined): number {
+    return detail === 'facts' ? 0 : detail === 'summary' ? 1 : 2;
+}
+
+/** Retain facts only after a real demanded SCM read, on an already accepted exact checkout. */
+async function retainObservedWorkspaceRepositoryIdentity(input: Readonly<{
+    lifetime: ActiveServerAccountScopeLifetime | null;
+    scope: WorkspaceScopeBase;
+    snapshot: UiScmWorkingSnapshot;
+}>): Promise<void> {
+    const { lifetime, scope, snapshot } = input;
+    if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)) return;
+    if (!snapshot.repo.isRepo || !snapshot.repo.rootPath || !isSessionPathWithinRepoRoot(scope.rootPath, snapshot.repo.rootPath)) return;
+    const state = storage.getState();
+    const rows = readCurrentProjectAccountRows(state);
+    if (!rows || !areServerAccountScopesEqual(state.settingsScope, lifetime.scope) || !areServerAccountScopesEqual(rows.scope, lifetime.scope)) return;
+    const resolved = resolveWorkspaceRefByScope(rows.workspaceRefs, scope);
+    if (resolved.kind !== 'resolved' || resolved.ref.repositoryIdentity) return;
+    const identity = readScmHostingRepositoryIdentity(snapshot.hostingProvider);
+    if (!identity) return;
+    try {
+        if (!lifetime.isCurrent()) return;
+        await sync.recordObservedWorkspaceRepositoryIdentity(workspaceAddressFromRefV2(resolved.ref), identity, lifetime.scope);
+    } catch {
+        // The observed snapshot remains usable. A later ordinary SCM demand may
+        // retry this optional projection; no navigation write or background retry.
+        log.log('SCM repository observation could not enrich the accepted checkout');
+    }
+}
+
+/** Publishes only a real observation made by this already-demanded Session request. */
+async function publishObservedSessionBranch(input: Readonly<{
+    sessionId: string;
+    lifetime: ActiveServerAccountScopeLifetime | null;
+    target: SessionMachineControlTarget | null;
+    snapshot: UiScmWorkingSnapshot;
+}>): Promise<void> {
+    const { lifetime, target, snapshot, sessionId } = input;
+    if (!lifetime || !target || !snapshot.repo.isRepo || !snapshot.repo.rootPath) return;
+    const identity = { sessionId, serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId };
+    const isCurrent = (): boolean => {
+        if (!lifetime.isCurrent()) return false;
+        const session = storage.getState().sessions[sessionId];
+        if (!session || !isSessionAccessOwner(session.access, session.accessLevel)
+            || (session.serverId && !areServerProfileIdentifiersEquivalent(session.serverId, identity.serverId))
+            || !readSessionOwnerMetadataView(session)) return false;
+        const currentTarget = readMachineControlTargetForSession(identity);
+        return currentTarget !== null && currentTarget.machineId === target.machineId
+            && normalizeLocalPathForComparison(currentTarget.basePath) === normalizeLocalPathForComparison(target.basePath);
+    };
+    if (!isCurrent()) return;
+    const metadata = readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!);
+    if (!metadata) return;
+    const observation = { machineId: target.machineId, path: resolveAbsolutePath(target.basePath, metadata.homeDir),
+        rootPath: snapshot.repo.rootPath, branch: snapshot.branch };
+    // Equal or unavailable observations do not enter the writer: no mutation read, write or retry.
+    if (applyObservedSessionBranch(metadata, observation) === metadata) return;
+    try {
+        await sync.patchSessionMetadataWithRetry(sessionId,
+            current => isCurrent() ? applyObservedSessionBranch(current, observation) : current,
+            { serverId: identity.serverId, accountLifetime: lifetime, shouldContinue: isCurrent });
+    } catch {
+        // SCM remains usable if its optional last-observed projection cannot be committed.
+        // The next ordinary demand can publish again; there is no background retry/poll.
+        log.log('SCM branch observation could not update Session owner metadata');
+    }
+}
 
 function splitNormalizedPathSegments(path: string): readonly string[] {
     const normalized = normalizeFileSystemPath(path);
@@ -77,6 +169,11 @@ function isScmStatusSnapshotResponse(response: unknown): response is ScmStatusSn
         && typeof response === 'object'
         && typeof (response as { success?: unknown }).success === 'boolean',
     );
+}
+
+/** The Machine's answer to `knownListRevision`: the held full list is still current. */
+function isUnchangedListResponse(response: unknown): boolean {
+    return isScmStatusSnapshotResponse(response) && response.success === true && response.unchanged === true;
 }
 
 function readSuccessfulSnapshot(response: unknown): ProtocolScmWorkingSnapshot | undefined {
@@ -152,13 +249,17 @@ function normalizeScmSnapshotResponseOrThrow(input: {
     }
     if (!response.success) {
         const message = response.error || 'Failed to fetch source-control status snapshot';
-        const err = new Error(message) as Error & { scmErrorCode?: string; diagnosticDetail?: string };
-        if (typeof (response as { errorCode?: unknown }).errorCode === 'string') {
-            err.scmErrorCode = (response as { errorCode?: string }).errorCode;
+        const err: Error & { scmErrorCode?: string; diagnosticDetail?: string } =
+            'actionErrorCode' in response && typeof response.actionErrorCode === 'string'
+                ? new RpcError(message, response.actionErrorCode)
+                : new Error(message);
+        if (typeof response.errorCode === 'string') {
+            err.scmErrorCode = response.errorCode;
         }
         // UI transport failures already logged their original exception at the failure point.
-        const detail = (response as { diagnosticDetail?: unknown }).diagnosticDetail;
-        if (typeof detail === 'string') err.diagnosticDetail = detail;
+        if ('diagnosticDetail' in response && typeof response.diagnosticDetail === 'string') {
+            err.diagnosticDetail = response.diagnosticDetail;
+        }
         throw err;
     }
 
@@ -174,12 +275,13 @@ function normalizeScmSnapshotResponseOrThrow(input: {
 }
 
 export function snapshotToScmStatus(snapshot: UiScmWorkingSnapshot): ScmStatus {
-    const changedFileCount = selectScmChangedFiles(snapshot).length;
+    const changedFileCount = selectScmChangedFileCount(snapshot);
     const includedCount = snapshot.totals.includedFiles;
-    const includedLinesAdded = snapshot.totals.includedAdded;
-    const includedLinesRemoved = snapshot.totals.includedRemoved;
-    const pendingLinesAdded = snapshot.totals.pendingAdded;
-    const pendingLinesRemoved = snapshot.totals.pendingRemoved;
+    const totals = selectScmSnapshotLineTotals(snapshot);
+    const includedLinesAdded = totals.includedAdded;
+    const includedLinesRemoved = totals.includedRemoved;
+    const pendingLinesAdded = totals.pendingAdded;
+    const pendingLinesRemoved = totals.pendingRemoved;
     const linesAdded = includedLinesAdded + pendingLinesAdded;
     const linesRemoved = includedLinesRemoved + pendingLinesRemoved;
 
@@ -247,6 +349,13 @@ export class ScmRepositoryService {
     private repoSnapshotRequests = new Map<string, Promise<UiScmWorkingSnapshot | null>>();
     private repoSnapshotRequestContexts = new Map<string, RepoSnapshotRequestContext>();
     private repoSnapshotCache = new Map<string, UiScmWorkingSnapshot | null>();
+
+    /** No consumer holds this project's changed-file list: the next list reader reads it again. */
+    releaseProjectEntries(projectKey: string): void {
+        for (const [key, cached] of this.repoSnapshotCache) {
+            if (cached?.projectKey === projectKey && !cached.detail) this.repoSnapshotCache.delete(key);
+        }
+    }
     private repoSnapshotAliases: LruMap<string, string>;
     private worktreesEnrichmentCache: LruMap<string, LruMap<string, ScmWorktreeEnrichmentEntry>>;
     private worktreesEnrichmentCacheKeys = new Set<string>();
@@ -298,7 +407,10 @@ export class ScmRepositoryService {
         machineId: string;
         resolvedPath: string;
         repoIdentityKey: string;
+        /** Resolve among reads of exactly this level (each level keeps its own namespace). */
+        detail?: ScmSnapshotDetail | null;
     }>): string | null {
+        const detail = input.detail ?? null;
         const normalizedResolvedPath = normalizeFileSystemPath(input.resolvedPath);
         if (!normalizedResolvedPath) {
             return null;
@@ -327,6 +439,10 @@ export class ScmRepositoryService {
             if (!candidateSnapshot?.repo?.isRepo) {
                 continue;
             }
+            // A poorer read never answers a reader of the changed files, and each level keeps its namespace.
+            if ((candidateSnapshot.detail ?? null) !== detail) {
+                continue;
+            }
 
             const normalizedRootPath = normalizeFileSystemPath(candidateSnapshot.repo.rootPath);
             if (!normalizedRootPath) {
@@ -343,7 +459,7 @@ export class ScmRepositoryService {
             if (normalizedRootPath.length > bestMatchRootLen) {
                 bestMatchRootLen = normalizedRootPath.length;
                 bestMatchKey =
-                    candidateSnapshot.projectKey && this.repoSnapshotCache.has(candidateSnapshot.projectKey)
+                    detail === null && candidateSnapshot.projectKey && this.repoSnapshotCache.has(candidateSnapshot.projectKey)
                         ? candidateSnapshot.projectKey
                         : candidateKey;
             }
@@ -370,6 +486,7 @@ export class ScmRepositoryService {
             a.repoIdentityPrefix !== b.repoIdentityPrefix
             || a.machineId !== b.machineId
             || a.includeWorktreeStatus !== b.includeWorktreeStatus
+            || scmSnapshotDetailRank(b.detail) < scmSnapshotDetailRank(a.detail)
         ) {
             return false;
         }
@@ -434,21 +551,29 @@ export class ScmRepositoryService {
         repoIdentityKey: string,
         loader: () => Promise<UiScmWorkingSnapshot | null>,
         options?: Readonly<{
+            entriesPage?: ScmStatusSnapshotRequest['entriesPage'];
             canonicalIdentityKeyOverride?: (snapshot: UiScmWorkingSnapshot | null) => string;
             requestContext?: RepoSnapshotRequestContext;
         }>,
     ): Promise<UiScmWorkingSnapshot | null> {
-        const existingRequest = this.repoSnapshotRequests.get(repoIdentityKey);
+        // Identical pages share work only while pending. They never satisfy a full-list
+        // read, enter the retained cache, or participate in repository-alias reuse.
+        const page = options?.entriesPage;
+        const requestKey = page
+            ? `${repoIdentityKey}:entriesPage:${JSON.stringify([page.limit, page.cursor ?? null, page.path ?? null])}`
+            : repoIdentityKey;
+        const requestContext = page ? undefined : options?.requestContext;
+        const existingRequest = this.repoSnapshotRequests.get(requestKey);
         if (existingRequest) {
             return await existingRequest;
         }
 
-        if (options?.requestContext) {
-            const compatibleRequest = this.findPotentialSameRepoRequest(options.requestContext);
+        if (requestContext) {
+            const compatibleRequest = this.findPotentialSameRepoRequest(requestContext);
             if (compatibleRequest) {
                 syncPerformanceTelemetry.count('sync.scm.snapshot.inFlightAwait', { hit: 1 });
                 const snapshot = await compatibleRequest.promise;
-                if (this.canReuseSnapshotForMachinePath(snapshot, options.requestContext)) {
+                if (this.canReuseSnapshotForMachinePath(snapshot, requestContext)) {
                     syncPerformanceTelemetry.count('sync.scm.snapshot.inFlightReuse', { hit: 1 });
                     this.cacheAliasedSnapshot(repoIdentityKey, snapshot, options);
                     return snapshot;
@@ -459,58 +584,83 @@ export class ScmRepositoryService {
 
         const requestPromise = (async () => {
             const snapshot = await loader();
-            this.cacheAliasedSnapshot(repoIdentityKey, snapshot, options);
+            if (!page) this.cacheAliasedSnapshot(repoIdentityKey, snapshot, options);
             return snapshot;
         })();
 
-        this.repoSnapshotRequests.set(repoIdentityKey, requestPromise);
-        if (options?.requestContext) {
-            this.repoSnapshotRequestContexts.set(repoIdentityKey, options.requestContext);
+        this.repoSnapshotRequests.set(requestKey, requestPromise);
+        if (requestContext) {
+            this.repoSnapshotRequestContexts.set(requestKey, requestContext);
         }
         try {
             return await requestPromise;
         } finally {
-            if (this.repoSnapshotRequests.get(repoIdentityKey) === requestPromise) {
-                this.repoSnapshotRequests.delete(repoIdentityKey);
+            if (this.repoSnapshotRequests.get(requestKey) === requestPromise) {
+                this.repoSnapshotRequests.delete(requestKey);
             }
-            const context = this.repoSnapshotRequestContexts.get(repoIdentityKey);
-            if (context === options?.requestContext) {
-                this.repoSnapshotRequestContexts.delete(repoIdentityKey);
+            const context = this.repoSnapshotRequestContexts.get(requestKey);
+            if (context === requestContext) {
+                this.repoSnapshotRequestContexts.delete(requestKey);
             }
         }
     }
 
-    async fetchSnapshotForSession(sessionId: string): Promise<UiScmWorkingSnapshot | null> {
+    async fetchSnapshotForSession(
+        sessionId: string,
+        options?: Readonly<{ detail?: ScmSnapshotDetail; entriesPage?: ScmStatusSnapshotRequest['entriesPage'] }>,
+    ): Promise<UiScmWorkingSnapshot | null> {
         const request = resolveRepoScmSessionRequest({ sessionId });
         if (!request) {
             return null;
         }
+        const detail = options?.detail ?? null;
 
-        return await this.fetchSnapshotForRepoIdentity(request.repoIdentityKey, async () => {
+        return await this.fetchSnapshotForRepoIdentity(this.applyDetailCacheNamespace(request.repoIdentityKey, detail), async () => {
             const fetchedAt = Date.now();
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            const heldSession = storage.getState().sessions[sessionId];
+            const heldOwnerMetadata = heldSession && isSessionAccessOwner(heldSession.access, heldSession.accessLevel)
+                ? readSessionOwnerMetadataView(heldSession) : null;
+            const target = lifetime && heldOwnerMetadata ? readMachineControlTargetForSession({
+                sessionId, serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId,
+            }) : null;
 
             // Session SCM RPC runs within the session working directory already. Passing an absolute
             // `cwd` is both redundant and brittle (tilde paths, symlink differences, etc.) because
             // the CLI security layer resolves `cwd` relative to the working directory.
-            const response = await sessionScmStatusSnapshot(sessionId, {});
-            const projectKey = resolveCanonicalScmProjectKey({
-                fallbackProjectKey: request.repoIdentityKey,
-                machineId: request.machineId,
-                snapshot: readSuccessfulSnapshot(response) ?? null,
+            // A full re-read offers the held list's revision; an unchanged answer keeps that snapshot.
+            const held = !detail && !options?.entriesPage ? this.readCachedSnapshotForSession(sessionId) : null;
+            const response = await sessionScmStatusSnapshot(sessionId, {
+                ...(detail ? { detail } : {}),
+                ...(options?.entriesPage ? { entriesPage: options.entriesPage } : {}),
+                ...(held?.listRevision ? { knownListRevision: held.listRevision } : {}),
             });
-            return normalizeScmSnapshotResponseOrThrow({
+            const snapshot = held?.listRevision && isUnchangedListResponse(response) ? held : normalizeScmSnapshotResponseOrThrow({
                 response,
-                projectKey,
+                projectKey: resolveCanonicalScmProjectKey({
+                    fallbackProjectKey: request.repoIdentityKey,
+                    machineId: request.machineId,
+                    snapshot: readSuccessfulSnapshot(response) ?? null,
+                }),
                 fetchedAt,
                 emptyRootPath: null,
             });
+            void publishObservedSessionBranch({ sessionId, lifetime, target, snapshot });
+            if (target && lifetime) void retainObservedWorkspaceRepositoryIdentity({ lifetime, snapshot,
+                scope: { serverId: lifetime.scope.serverId, machineId: target.machineId, rootPath: request.resolvedPath } });
+            return snapshot;
         }, {
+            entriesPage: options?.entriesPage,
+            // A poorer read keeps its own namespace under the canonical repo identity.
+            ...(detail ? { canonicalIdentityKeyOverride: (snapshot: UiScmWorkingSnapshot | null) =>
+                this.applyDetailCacheNamespace(snapshot?.projectKey || request.repoIdentityKey, detail) } : {}),
             requestContext: request.machineId
                 ? {
                     repoIdentityPrefix: request.machineId,
                     machineId: request.machineId,
                     resolvedPath: request.resolvedPath,
                     includeWorktreeStatus: false,
+                    detail,
                 }
                 : undefined,
         });
@@ -521,48 +671,68 @@ export class ScmRepositoryService {
         machineId: string;
         path: string;
         homeDir?: string | null;
+        workspace?: WorkspaceScopeBase['workspace'];
         includeWorktreeStatus?: boolean;
+        /** Absent: the full changed-file list. 'summary': counts only. 'facts': root, branch, worktrees. */
+        detail?: ScmSnapshotDetail;
+        entriesPage?: ScmStatusSnapshotRequest['entriesPage'];
     }>): Promise<UiScmWorkingSnapshot | null> {
         const request = resolveRepoScmMachinePathRequest(input);
         if (!request) {
             return null;
         }
         const includeWorktreeStatus = input.includeWorktreeStatus === true;
-        const cacheNamespaceKey = this.applyStatusCacheNamespace(request.repoIdentityKey, includeWorktreeStatus);
+        const detail = input.detail ?? null;
+        const cacheNamespaceKey = this.applyDetailCacheNamespace(
+            this.applyStatusCacheNamespace(request.repoIdentityKey, includeWorktreeStatus), detail);
         return await this.fetchSnapshotForRepoIdentity(cacheNamespaceKey, async () => {
             const fetchedAt = Date.now();
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            // A full re-read offers the held list's revision; an unchanged answer keeps that snapshot.
+            const held = !detail && !input.entriesPage ? this.readCachedSnapshotForMachinePath(input) : null;
             const snapshotRequest = {
                 cwd: request.resolvedPath,
                 ...(includeWorktreeStatus ? { includeWorktreeStatus: true } : {}),
+                ...(detail ? { detail } : {}),
+                ...(input.entriesPage ? { entriesPage: input.entriesPage } : {}),
+                ...(held?.listRevision ? { knownListRevision: held.listRevision } : {}),
             };
             const serverId = typeof input.serverId === 'string' ? input.serverId.trim() : '';
-            const response = serverId
+            const response = input.workspace
+                ? await machineScmStatusSnapshot(request.machineId, snapshotRequest, { workspace: input.workspace })
+                : serverId
                 ? await machineScmStatusSnapshot(request.machineId, snapshotRequest, { serverId })
                 : await machineScmStatusSnapshot(request.machineId, snapshotRequest);
-            const projectKey = resolveCanonicalScmProjectKey({
-                fallbackProjectKey: `${request.machineId}:${request.resolvedPath}`,
-                machineId: request.machineId,
-                snapshot: readSuccessfulSnapshot(response) ?? null,
-            });
-            return normalizeScmSnapshotResponseOrThrow({
+            const snapshot = held?.listRevision && isUnchangedListResponse(response) ? held : normalizeScmSnapshotResponseOrThrow({
                 response,
-                projectKey,
+                projectKey: input.workspace ? request.repoIdentityKey : resolveCanonicalScmProjectKey({
+                    fallbackProjectKey: `${request.machineId}:${request.resolvedPath}`,
+                    machineId: request.machineId,
+                    snapshot: readSuccessfulSnapshot(response) ?? null,
+                }),
                 fetchedAt,
                 emptyRootPath: request.resolvedPath,
             });
+            if (lifetime) void retainObservedWorkspaceRepositoryIdentity({ lifetime, snapshot,
+                scope: input.workspace ? workspaceScopeFromAddress(input.workspace)
+                    : { serverId: serverId || lifetime.scope.serverId, machineId: request.machineId, rootPath: request.resolvedPath } });
+            return snapshot;
         }, {
+            entriesPage: input.entriesPage,
             canonicalIdentityKeyOverride: (snapshot) => {
                 const snapshotRootPath = normalizeFileSystemPath(snapshot?.repo.rootPath);
                 const scopedIdentityKey = snapshotRootPath
                     ? `${request.repoIdentityPrefix}:${snapshotRootPath}`
                     : request.repoIdentityKey;
-                return this.applyStatusCacheNamespace(scopedIdentityKey, includeWorktreeStatus);
+                return this.applyDetailCacheNamespace(
+                    this.applyStatusCacheNamespace(scopedIdentityKey, includeWorktreeStatus), detail);
             },
             requestContext: {
                 repoIdentityPrefix: request.repoIdentityPrefix,
                 machineId: request.machineId,
                 resolvedPath: request.resolvedPath,
                 includeWorktreeStatus,
+                detail,
             },
         });
     }
@@ -572,10 +742,32 @@ export class ScmRepositoryService {
         machineId: string;
         path: string;
         homeDir?: string | null;
+        workspace?: WorkspaceScopeBase['workspace'];
         includeWorktreeStatus?: boolean;
+        /** A poorer reader ('summary', 'facts') is answered by the richest cached level first. */
+        detail?: ScmSnapshotDetail;
     }>): UiScmWorkingSnapshot | null {
         const request = resolveRepoScmMachinePathRequest(input);
         if (!request) {
+            return null;
+        }
+        if (input.detail) {
+            const { detail: requested, ...fullInput } = input;
+            const full = this.readCachedSnapshotForMachinePath(fullInput);
+            if (full) return full;
+            for (const level of (requested === 'facts' ? ['summary', 'facts'] : ['summary']) as ScmSnapshotDetail[]) {
+                const levelKey = this.applyDetailCacheNamespace(
+                    this.applyStatusCacheNamespace(request.repoIdentityKey, input.includeWorktreeStatus === true), level);
+                const resolvedKey = this.resolveCachedRepoIdentityKeyForMachinePath({
+                    repoIdentityPrefix: request.repoIdentityPrefix,
+                    machineId: request.machineId,
+                    resolvedPath: request.resolvedPath,
+                    repoIdentityKey: levelKey,
+                    detail: level,
+                }) ?? levelKey;
+                const cached = this.repoSnapshotCache.get(resolvedKey);
+                if (cached) return cached;
+            }
             return null;
         }
 
@@ -610,6 +802,14 @@ export class ScmRepositoryService {
     }
 
     private static readonly STATUS_ENRICHED_SUFFIX = '::status=enriched';
+    private static detailSuffix(detail: ScmSnapshotDetail): string {
+        return `::detail=${detail}`;
+    }
+
+    private applyDetailCacheNamespace(identityKey: string, detail: ScmSnapshotDetail | null): string {
+        if (!detail || identityKey.endsWith(ScmRepositoryService.detailSuffix(detail))) return identityKey;
+        return `${identityKey}${ScmRepositoryService.detailSuffix(detail)}`;
+    }
 
     private applyStatusCacheNamespace(identityKey: string, includeWorktreeStatus: boolean): string {
         if (!includeWorktreeStatus) return identityKey;
@@ -649,8 +849,16 @@ export class ScmRepositoryService {
         resolvedPath: string;
         repoIdentityKey: string;
     }>): string {
+        // A summary or facts read resolves the same canonical repo root as a full one.
+        const poorerIdentityKey = (['summary', 'facts'] as const).map((detail) => {
+            const key = this.resolveCachedRepoIdentityKeyForMachinePath({
+                ...input, repoIdentityKey: this.applyDetailCacheNamespace(input.repoIdentityKey, detail), detail,
+            });
+            return key ? key.slice(0, -ScmRepositoryService.detailSuffix(detail).length) : null;
+        }).find((key) => key !== null) ?? null;
         const snapshotIdentityKey =
             this.resolveCachedRepoIdentityKeyForMachinePath(input)
+            ?? poorerIdentityKey
             ?? input.repoIdentityKey;
         return this.applyWorktreesEnrichmentNamespace(
             this.stripStatusCacheNamespace(snapshotIdentityKey),

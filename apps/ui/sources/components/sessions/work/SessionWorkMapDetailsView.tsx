@@ -4,12 +4,14 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { useSessionWorkMap } from './useSessionWorkMap';
+import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
 export const SESSION_WORK_MAP_DETAILS_TAB_KIND = 'sessionWorkMap';
 
@@ -44,6 +46,8 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const sources = useSessionWorkSources();
     const session = useSessionViewShellSession(props.sessionId, props.serverId);
     const projection = sources && sources.sessionId === props.sessionId ? sources.projection : null;
+    const presented = useLayoutPresentationActive();
+    useWorkReportContentDemand(projection?.sessions, props.serverId, presented);
     const { map, openItem } = useSessionWorkMap({
         sessionId: props.sessionId,
         serverId: props.serverId,
@@ -61,7 +65,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     }
     return (
         <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-            <SessionWorkMapView map={map} projection={projection} testIDPrefix="session-work-map-details" onOpenItem={openItem} />
+            <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} />
         </ScrollView>
     );
 });

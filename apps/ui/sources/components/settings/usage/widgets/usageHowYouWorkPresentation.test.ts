@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   groupUsageTodayLanes,
   listUsageNightHours,
@@ -8,6 +8,7 @@ import {
   usageNightGridPresentation,
   formatUsageUtcOffset,
   formatUsageDurationCompact,
+  formatUsageDurationExact,
   formatUsageLookbackPeriod,
 } from './usageHowYouWorkPresentation';
 
@@ -22,6 +23,17 @@ const labels = {
 };
 
 describe('How you work presentation', () => {
+  it('reuses formatters across a set of rolling-window labels', () => {
+    const numberFormat = vi.spyOn(Intl, 'NumberFormat');
+    try {
+      for (let index = 0; index < 120; index++) {
+        expect(formatUsageLookbackPeriod(7 * 24 * 60 * MIN)).toBe('7 days');
+        expect(formatUsageLookbackPeriod(15 * 60 * MIN)).toBe('15 hours');
+      }
+      expect(numberFormat).toHaveBeenCalledTimes(2);
+    } finally { numberFormat.mockRestore(); }
+  });
+
   it('draws only witnessed busy spans and waits inside today, by machine, without filling run gaps', () => {
     const groups = groupUsageTodayLanes(
       [
@@ -155,6 +167,17 @@ describe('How you work presentation', () => {
   });
 });
 
+describe('Exact usage durations (sweep 1110 N7)', () => {
+  it('reads the exact value in hours, minutes and seconds, keeping the milliseconds the compact figure rounds away', () => {
+    // A six-hour wait never reads as "22,049.004 s" to a screen reader or in Details.
+    const exact = formatUsageDurationExact(6 * 60 * MIN + 7 * MIN + 29_004);
+    expect(exact).not.toContain('22');
+    expect(exact).toContain('29.004');
+    expect(exact).toMatch(/^6\D/);
+    expect(formatUsageDurationExact(4_250)).toContain('4.25');
+  });
+});
+
 describe('Compact usage durations', () => {
   it('reads a measured duration in narrow units that never wrap inside a statistic cell, and a measured nothing as zero', () => {
     const HOUR = 60 * MIN;
@@ -162,7 +185,7 @@ describe('Compact usage durations', () => {
     expect(formatUsageDurationCompact(3 * HOUR)).toBe('3h');
     expect(formatUsageDurationCompact(18 * MIN)).toBe('18m');
     expect(formatUsageDurationCompact(40_000)).toBe('40s');
-    expect(formatUsageDurationCompact(0)).toBe('0m');
+    expect(formatUsageDurationCompact(0)).toBe('0s');
   });
 });
 

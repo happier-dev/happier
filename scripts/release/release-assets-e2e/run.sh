@@ -28,6 +28,10 @@ show_help="0"
 docker_retry_attempts="${HAPPIER_RELEASE_ASSETS_DOCKER_RETRY_ATTEMPTS:-4}"
 docker_retry_sleep_seconds="${HAPPIER_RELEASE_ASSETS_DOCKER_RETRY_SLEEP_SECONDS:-5}"
 
+# Match installers-smoke: prefer the workflow token, then the runtime token.
+# Keep credentials in the environment, never in build args or generated env files.
+export HAPPIER_GITHUB_TOKEN="${GITHUB_TOKEN-${HAPPIER_GITHUB_TOKEN-}}"
+
 usage() {
   cat <<EOF
 Usage: $0 [--mode=npm|local] [--stack-spec <spec>] [--cli-spec <spec>] [--cli-install=global|npx] [--monorepo=github|local] [--timeout-s <seconds>] [--with-remote-daemon|--no-remote-daemon] [--with-remote-server|--no-remote-server] [--remote-server-db=postgres|sqlite] [--remote-installer=shim|official] [--remote-auth-mode=reuse-cli|bootstrap] [--with-docker-images|--no-docker-images] [--docker-channel=preview|stable] [--docker-images-db=sqlite|postgres|both] [--with-relay-upgrade|--no-relay-upgrade] [--relay-upgrade-from-channel=preview|stable] [--relay-upgrade-db=sqlite|postgres|both] [--relay-upgrade-to-server-tag=server-v<version>] [--relay-upgrade-to-server-version=<version>] [--keep]
@@ -452,15 +456,12 @@ if [[ "$mode" == "local" ]]; then
   if [[ "$with_remote_server" == "1" ]]; then
     host_arch="$(uname -m | tr '[:upper:]' '[:lower:]')"
     server_target="linux-x64"
-    prisma_engine_name="libquery_engine-debian-openssl-3.0.x.so.node"
     case "$host_arch" in
       arm64|aarch64)
         server_target="linux-arm64"
-        prisma_engine_name="libquery_engine-linux-arm64-openssl-3.0.x.so.node"
         ;;
       x86_64|amd64)
         server_target="linux-x64"
-        prisma_engine_name="libquery_engine-debian-openssl-3.0.x.so.node"
         ;;
       *)
         echo "[npm-e2e-smoke] unsupported host arch for local remote-server self-host binary: $host_arch" >&2
@@ -501,16 +502,15 @@ if [[ "$mode" == "local" ]]; then
     fi
     chmod 755 "$staged_runtime_dir/happier-server"
 
-    prisma_engine_source="$staged_runtime_dir/node_modules/.prisma/client/${prisma_engine_name}"
-    if [[ ! -f "$prisma_engine_source" ]]; then
-      echo "[npm-e2e-smoke] extracted server runtime is missing Prisma engine for ${server_target}: $prisma_engine_source" >&2
+    prisma_query_compiler="$staged_runtime_dir/node_modules/.prisma/client/query_compiler_fast_bg.wasm-base64.js"
+    if [[ ! -f "$prisma_query_compiler" ]]; then
+      echo "[npm-e2e-smoke] extracted server runtime is missing its Prisma client: $prisma_query_compiler" >&2
       exit 1
     fi
 
     rm -rf "$extract_dir"
 
     echo "REMOTE_SELF_HOST_SERVER_BINARY=/packs/happier-server-${server_target}-runtime/happier-server" >> "$env_file"
-    echo "REMOTE_SELF_HOST_PRISMA_ENGINE_PATH=/packs/happier-server-${server_target}-runtime/node_modules/.prisma/client/${prisma_engine_name}" >> "$env_file"
   fi
 fi
 
@@ -640,7 +640,7 @@ run_dockerhub_images_smoke() {
 
       echo "[npm-e2e-smoke] running dockerhub dev-box happier-cli smoke (db=$db_case)..."
       set +e
-      "${compose_images[@]}" --env-file "$docker_env_file" run --rm --no-deps devbox-smoke
+      "${compose_images[@]}" --env-file "$docker_env_file" run --rm --no-deps -e HAPPIER_GITHUB_TOKEN devbox-smoke
       status=$?
       set -e
 
@@ -999,7 +999,7 @@ echo "[npm-e2e-smoke] checking stack daemon connectivity (machine registration).
 
 echo "[npm-e2e-smoke] running happier-cli smoke..."
 set +e
-"${compose_run[@]}" --env-file "$env_file" run --rm --no-deps cli
+"${compose_run[@]}" --env-file "$env_file" run --rm --no-deps -e HAPPIER_GITHUB_TOKEN cli
 status=$?
 set -e
 
@@ -1035,14 +1035,19 @@ if [[ "$with_any_remote" == "1" ]]; then
     fi
 
     set +e
-    "${compose_remote[@]}" --env-file "$env_file" run --rm --no-deps remote-server-smoke
+    "${compose_remote[@]}" --env-file "$env_file" run --rm --no-deps -e HAPPIER_GITHUB_TOKEN remote-server-smoke
     status=$?
     set -e
 
     if [[ $status -ne 0 ]]; then
       echo "[npm-e2e-smoke] remote server smoke failed (exit $status)" >&2
+      echo "[npm-e2e-smoke] remote-server1 container state:" >&2
+      "${compose_remote[@]}" --env-file "$env_file" ps -a remote-server1 >&2 || true
       echo "[npm-e2e-smoke] remote-server1 logs:" >&2
       "${compose_remote[@]}" --env-file "$env_file" logs --no-color remote-server1 >&2 || true
+      echo "[npm-e2e-smoke] remote-server1 ssh diagnostics:" >&2
+      "${compose_remote[@]}" --env-file "$env_file" exec -T remote-server1 bash -lc \
+        'systemctl --no-pager status ssh.service sshd.service; journalctl --no-pager -u ssh.service -u sshd.service -n 60; /usr/sbin/sshd -t' >&2 || true
       if [[ "$remote_server_db" == "postgres" ]]; then
         echo "[npm-e2e-smoke] postgres logs:" >&2
         "${compose_remote[@]}" --env-file "$env_file" logs --no-color postgres >&2 || true
@@ -1079,7 +1084,7 @@ if [[ "$with_any_remote" == "1" ]]; then
     fi
 
     set +e
-    "${compose_remote[@]}" --env-file "$env_file" run --rm --no-deps "$remote_service"
+    "${compose_remote[@]}" --env-file "$env_file" run --rm --no-deps -e HAPPIER_GITHUB_TOKEN "$remote_service"
     status=$?
     set -e
 
@@ -1099,7 +1104,7 @@ fi
 
 echo "[npm-e2e-smoke] running second CLI machine smoke..."
 set +e
-"${compose_run[@]}" --env-file "$env_file" run --rm --no-deps cli2
+"${compose_run[@]}" --env-file "$env_file" run --rm --no-deps -e HAPPIER_GITHUB_TOKEN cli2
 status=$?
 set -e
 

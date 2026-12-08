@@ -22,10 +22,12 @@ import {
 const capture = vi.hoisted(() => ({
   virtualizedListProps: null as Record<string, unknown> | null,
   windowWidth: 800,
+  windowDimensionReads: 0,
   routerPush: vi.fn(),
   reset() {
     this.virtualizedListProps = null;
     this.windowWidth = 800;
+    this.windowDimensionReads = 0;
     this.routerPush.mockReset();
   },
 }));
@@ -70,6 +72,9 @@ const daemonProjection = vi.hoisted(() => ({
     this.byMachineId = {};
   },
 }));
+
+// One test reads a row that departs from its defaults; every other test reads the shipped defaults.
+const seededActionsSettings = vi.hoisted(() => ({ value: null as unknown }));
 
 vi.mock('@legendapp/list/react-native', async (importOriginal) => {
   const { createCapturingLegendListMock } =
@@ -120,12 +125,15 @@ installSettingsViewCommonModuleMocks({
         capture.virtualizedListProps = props;
         return flatList.module.FlatList(props);
       },
-      useWindowDimensions: () => ({
-        width: capture.windowWidth,
-        height: 844,
-        scale: 2,
-        fontScale: 1,
-      }),
+      useWindowDimensions: () => {
+        capture.windowDimensionReads += 1;
+        return {
+          width: capture.windowWidth,
+          height: 844,
+          scale: 2,
+          fontScale: 1,
+        };
+      },
     });
   },
   router: async () => {
@@ -151,7 +159,8 @@ installSettingsViewCommonModuleMocks({
               privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true },
             },
           },
-          fallback: key => settingsDefaults[key],
+          fallback: key => key === 'actionsSettingsV1' && seededActionsSettings.value
+            ? seededActionsSettings.value : settingsDefaults[key],
         }),
       },
     });
@@ -177,7 +186,7 @@ afterEach(() => {
 const { ActionsSettingsView } = await import('./ActionsSettingsView');
 const { Item } = await import("@/components/ui/lists/Item");
 const { ItemGroup } = await import("@/components/ui/lists/ItemGroup");
-const { SearchHeader } = await import("@/components/ui/forms/SearchHeader");
+const { CompactSearchField } = await import("@/components/ui/forms/CompactSearchField");
 let renderedScreen: Awaited<ReturnType<typeof renderRealScreen>> | null = null;
 async function renderScreen(...args: Parameters<typeof renderRealScreen>) {
     renderedScreen = await renderRealScreen(...args);
@@ -251,7 +260,7 @@ describe('ActionsSettingsView', () => {
 
     await renderScreen(<ActionsSettingsView />);
 
-    expect(renderedProps(SearchHeader)).toHaveLength(1);
+    expect(renderedProps(CompactSearchField)).toHaveLength(1);
     expect(
       renderedProps(Item).some(
         (item) => item.testID === 'settings-actions:action:review.start',
@@ -260,7 +269,9 @@ describe('ActionsSettingsView', () => {
     expect(
       renderedProps(Item).every((item) =>
         String(item.testID).startsWith('settings-actions:action:')
-        || String(item.testID).startsWith('settings-actions:related:'),
+        || String(item.testID).startsWith('settings-actions:related:')
+        || String(item.testID).startsWith('settings-actions:approval-profile:')
+        || item.testID === 'settings-actions:approval-profiles:empty',
       ),
     ).toBe(true);
   });
@@ -274,6 +285,7 @@ describe('ActionsSettingsView', () => {
           pluginProjectionById: {
             'com.acme.a': {
               pluginId: 'com.acme.a',
+              resources: [],
               actions: [
                 {
                   id: 'review/a',
@@ -294,6 +306,7 @@ describe('ActionsSettingsView', () => {
           pluginProjectionById: {
             'com.acme.b': {
               pluginId: 'com.acme.b',
+              resources: [],
               actions: [
                 {
                   id: 'review/b',
@@ -370,7 +383,7 @@ describe('ActionsSettingsView', () => {
 
     await renderScreen(<ActionsSettingsView />);
 
-    const searchHeader = renderedProps(SearchHeader)[0];
+    const searchHeader = renderedProps(CompactSearchField)[0];
     expect(typeof searchHeader?.onChangeText).toBe('function');
     await act(async () => {
       (searchHeader?.onChangeText as (value: string) => void)('browser');
@@ -402,7 +415,7 @@ describe('ActionsSettingsView', () => {
 
     await renderScreen(<ActionsSettingsView />);
 
-    const searchHeader = renderedProps(SearchHeader)[0];
+    const searchHeader = renderedProps(CompactSearchField)[0];
     await act(async () => {
       (searchHeader?.onChangeText as (value: string) => void)('browser');
     });
@@ -446,6 +459,7 @@ describe('ActionsSettingsView', () => {
           pluginProjectionById: {
             'happier.inspector': {
               pluginId: 'happier.inspector',
+              resources: [],
               actions: [
                 {
                   id: 'self-check',
@@ -482,36 +496,106 @@ describe('ActionsSettingsView', () => {
     );
   });
 
+  // A phone row keeps one control (DESIGN.md "Phones recompose"). WAVE-ACCEPT-1117C (UI refinements ruling) keeps
+  // that control the enable switch, as on wide rows; the row itself still opens the Action, so no chevron beside it.
+  it('keeps one control on a phone: the enable switch, while the row still opens the Action', async () => {
+    capture.reset();
+    // The window is the platform boundary: a phone-sized one, read the way every layout hook reads it.
+    const { Dimensions } = await import('react-native');
+    const windowSize = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+    try {
+      const { ActionsSettingsView } = await import('./ActionsSettingsView');
+
+      const screen = await renderScreen(<ActionsSettingsView />);
+
+      expect(await screen.findByTestId('settings-actions:action:review.start:enabled')).toBeTruthy();
+      expect(screen.findAllByTestId('settings-actions:action:review.start:configure')).toHaveLength(0);
+      const reviewRow = renderedProps(Item).find((item) => item.testID === 'settings-actions:action:review.start');
+      (reviewRow?.onPress as () => void)();
+      expect(capture.routerPush).toHaveBeenCalledWith('/settings/actions/review.start');
+    } finally {
+      windowSize.mockRestore();
+    }
+  });
+
+  it('shows a row\'s keys only when the Action has some and offers no shortcut control on the row', async () => {
+    capture.reset();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { getKeyboardCommand } = await import('@/keyboard/commands');
+    expect(getKeyboardCommand('action:review.start')).toBeDefined();
+    const before = storage.getState().settings;
+    storage.setState({ settings: { ...before, keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'mod+alt+r' }] } } });
+    try {
+      const { ActionsSettingsView } = await import('./ActionsSettingsView');
+      const screen = await renderScreen(<ActionsSettingsView />);
+      await screen.findByTestId('settings-actions:action:review.start:enabled');
+      // Assigning keys happens on the Action's page; a row is never a button for it, enabled or not.
+      expect(screen.findAllByTestId('settings-actions:action:review.start:shortcut')).toHaveLength(0);
+      expect(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':shortcut'))).toHaveLength(0);
+      const { KeyCombinationHint } = await import('@/components/ui/keyboard/KeyHint');
+      // Only the Action with keys draws them.
+      expect(screen.findAllByType(KeyCombinationHint).map(node => node.props.testID))
+        .toEqual(['settings-actions:action:review.start:keys']);
+    } finally {
+      storage.setState({ settings: before });
+    }
+  });
+
   it('keeps the switch and settings affordance beside each action and the status in its text column', async () => {
     capture.reset();
-    const { ActionsSettingsView } = await import('./ActionsSettingsView');
+    // An untouched row says nothing, so this row is turned off to give it a status.
+    seededActionsSettings.value = { v: 1, actions: { 'review.start': { enabled: false } } };
+    try {
+      const { ActionsSettingsView } = await import('./ActionsSettingsView');
 
-    const screen = await renderScreen(<ActionsSettingsView />);
+      const screen = await renderScreen(<ActionsSettingsView />);
 
-    const reviewRow = renderedProps(Item).find(
-      (item) => item.testID === 'settings-actions:action:review.start',
-    );
-    expect(reviewRow).toBeTruthy();
-    expect(reviewRow?.showChevron).toBe(false);
-    expect(reviewRow?.rightElementOutsidePressable).toBe(true);
-    // Status reads under the description at every width; a narrow column beside the switch
-    // wrapped one fact into four lines.
-    expect(reviewRow?.subtitleAccessory).toBeTruthy();
-    expect(
-      await screen.findByTestId('settings-actions:action:review.start:status'),
-    ).toBeTruthy();
-    expect(screen.findAllByTestId('settings-actions:action:review.start:status-container')).toHaveLength(0);
-    expect(
-      await screen.findByTestId(
-        'settings-actions:action:review.start:configure',
-      ),
-    ).toBeTruthy();
-    expect(
-      (
-        await screen.findByTestId(
-          'settings-actions:action:review.start:enabled',
-        )
-      )?.props.accessibilityLabel,
-    ).toBe(reviewRow?.title);
+      const reviewRow = renderedProps(Item).find(
+        (item) => item.testID === 'settings-actions:action:review.start',
+      );
+      expect(reviewRow).toBeTruthy();
+      expect(reviewRow?.showChevron).toBe(false);
+      expect(reviewRow?.rightElementOutsidePressable).toBe(true);
+      // Status reads under the description at every width; a narrow column beside the switch
+      // wrapped one fact into four lines.
+      expect(reviewRow?.subtitleAccessory).toBeTruthy();
+      expect(
+        (await screen.findByTestId('settings-actions:action:review.start:status')).props.numberOfLines,
+      ).toBe(1);
+      expect(screen.findAllByTestId('settings-actions:action:review.start:status-container')).toHaveLength(0);
+      expect(await screen.findByTestId('settings-actions:action:review.start:configure')).toBeTruthy();
+      expect(
+        (await screen.findByTestId('settings-actions:action:review.start:enabled'))?.props.accessibilityLabel,
+      ).toBe(reviewRow?.title);
+    } finally {
+      seededActionsSettings.value = null;
+    }
+  });
+
+  it('reads useActionSettingsNarrowLayout once at list root and keeps renderItem stable across settings changes', async () => {
+    capture.reset();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const beforeSettings = storage.getState().settings;
+    try {
+      const { ActionsSettingsView } = await import('./ActionsSettingsView');
+      const screen = await renderScreen(<ActionsSettingsView />);
+      await screen.findByTestId('settings-actions:action:review.start:enabled');
+      // One narrow-layout measurement at list root instead of repeating per rendered row.
+      expect(capture.windowDimensionReads).toBeLessThanOrEqual(2);
+      const initialRenderItem = capture.virtualizedListProps?.renderItem;
+      expect(initialRenderItem).toBeTypeOf('function');
+      await act(async () => {
+        storage.setState({
+          settings: {
+            ...beforeSettings,
+            actionsSettingsV1: { v: 1, actions: { 'review.start': { enabled: false } } },
+          },
+        });
+      });
+      await screen.update(<ActionsSettingsView />);
+      expect(capture.virtualizedListProps?.renderItem).toBe(initialRenderItem);
+    } finally {
+      storage.setState({ settings: beforeSettings });
+    }
   });
 });

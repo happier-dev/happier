@@ -11,6 +11,7 @@ import Animated, {
     useAnimatedStyle,
     useSharedValue,
     withTiming,
+    type SharedValue,
 } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HappierSkeletonBlock, isHappierFocusVisible, type HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
@@ -22,9 +23,10 @@ import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionT
 import { Text } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
-import { AGENT_INPUT_CHIP_ROW_HIT_REACH } from './agentInputChipRowReach';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { useAgentInputChipRowReach } from './agentInputChipRowReach';
 import { useRowActionHoverHost } from '@/components/sessions/transcript/messageActions/rowActionRevealHost';
-import { isHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 
 import {
     AGENT_INPUT_CHIP_ICON_SIZE_PX,
@@ -33,16 +35,22 @@ import {
     AGENT_INPUT_CHIP_REMOVE_TARGET_WIDTH_PX,
     AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE,
 } from './agentInputChipIconMetrics';
+import { AGENT_INPUT_ACTION_CHIP_STYLE } from '../components/agentInputChromeStyles';
 
 /**
- * Where the new session lives, as the one folder chip shows it. Four states, never conflated:
- * a folder; no folder (the machine keeps a private one); the folder still resolving; and the
+ * Where the new session lives, as the one folder chip shows it:
+ * a folder; no folder (the machine keeps a private one); a resolving or failed folder read; and the
  * machine unavailable, which keeps showing the current value but cannot be changed.
  */
 export type AgentInputFolderChipState =
+    | Readonly<{ kind: 'code'; repository: string | null }>
     | Readonly<{ kind: 'folder'; path: string }>
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'resolving'; lastKnownPath: string | null }>
+    | Readonly<{ kind: 'failed'; reason: string }>
+    | Readonly<{ kind: 'launch_preparable' }>
+    /** No Machine chosen yet: the folder waits for one, in place, so nothing jumps when it arrives. */
+    | Readonly<{ kind: 'machine_required' }>
     | Readonly<{
         kind: 'machine_unavailable';
         label: Readonly<{ kind: 'folder'; path: string }> | Readonly<{ kind: 'none' }>;
@@ -87,22 +95,33 @@ const SHRINK_STYLE = { flexShrink: 1, minWidth: 0 } as const;
 const WRAP_STYLE = { flexShrink: 0, minWidth: 0, maxWidth: '100%' } as const;
 const ROW_STYLE = { flexDirection: 'row', alignItems: 'center' } as const;
 const REMOVE_KEYS = new Set(['Delete', 'Backspace']);
-const CHIP_HIT_SLOP = { top: 5, bottom: 10, left: 0, right: 0 } as const;
 
 /** The chip's pressable host, handed out by the shared pressable for focus and popover anchoring. */
 type ChipControl = Parameters<NonNullable<HappierPressableProps['controlRef']>>[0];
 
 function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string {
     switch (state.kind) {
+        case 'code':
+            return state.repository ? `${t('projects.pages.code')}: ${state.repository}` : t('projects.pages.code');
         case 'folder':
-            return t('newSession.folder.a11y.folder', { path: state.path });
+            return t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.path, undefined, {
+                homeLabel: t('workspacePresentation.homeFolder'),
+            }) });
         case 'none':
             return t('newSession.folder.a11y.none');
         case 'resolving':
             return t('newSession.folder.a11y.loading');
+        case 'failed':
+            return state.reason;
+        case 'launch_preparable':
+            return t('newSession.folder.workspaceOnStart');
+        case 'machine_required':
+            return t('newSession.folder.chooseMachineFirst');
         case 'machine_unavailable':
             return state.label.kind === 'folder'
-                ? t('newSession.folder.a11y.folder', { path: state.label.path })
+                ? t('newSession.folder.a11y.folder', { path: formatPathRelativeToHome(state.label.path, undefined, {
+                    homeLabel: t('workspacePresentation.homeFolder'),
+                }) })
                 : t('newSession.folder.a11y.none');
     }
 }
@@ -110,26 +129,38 @@ function resolveChipAccessibilityLabel(state: AgentInputFolderChipState): string
 /**
  * The one folder chip of the new-session composer (both the action row and the secondary
  * path row render it). The chip opens the folder choices; × is a sibling pressable, never
- * nested, so pressing it can never open the picker. Its slot is reserved wherever × can appear,
- * so showing it never changes the chip's width.
+ * nested, so pressing it can never open the picker. × lies over the folder glyph, taking no room in the
+ * row, so the next chip sits right after the name and showing × moves nothing (owner 2026-11-05). It never
+ * covers the name: a path's tail is what tells two folders apart.
  */
 export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.ReactElement {
     const { theme } = useUnistyles();
+    const railReach = useAgentInputChipRowReach();
     const reducedMotion = useReducedMotionPreference();
     const { state, onRemove } = props;
     const removable = state.kind === 'folder' && typeof onRemove === 'function';
-    // × is a hover/keyboard accelerator (plan 03 §4.1): only a hover-capable primary pointer gets it
-    // and its reserved slot. Touch-only devices remove through the picker's "No folder" row and the
-    // screen-reader action, so the chip keeps its natural width there.
-    const reservesRemoveSlot = removable && isHoverCapablePrimaryPointer();
-    const disabled = state.kind === 'machine_unavailable';
+    const disabled = state.kind === 'machine_unavailable' || state.kind === 'machine_required';
     // One hover region spans the chip and ×, so moving onto × never hides it.
     const hoverRegion = useRowActionHoverHost();
     const [chipFocusVisible, setChipFocusVisible] = React.useState(false);
     const [removeFocusVisible, setRemoveFocusVisible] = React.useState(false);
+    // Plan 03 §4.1: keyboard focus exposes × independently of the primary pointer. Without
+    // hover or keyboard focus, touch keeps the natural chip width and uses the picker to remove.
+    const hoverCapablePrimaryPointer = useHoverCapablePrimaryPointer();
+    const offersRemove = removable && (hoverCapablePrimaryPointer || chipFocusVisible || removeFocusVisible);
     const openRef = React.useRef<ChipControl>(null);
     const focusAfterRemoveRef = React.useRef(false);
-    const showRemove = reservesRemoveSlot && (hoverRegion.isHovered || chipFocusVisible || removeFocusVisible);
+    const showRemove = offersRemove && (hoverRegion.isHovered || chipFocusVisible || removeFocusVisible);
+    const removeShown = useSharedValue(showRemove ? 1 : 0);
+    React.useEffect(() => {
+        // Enter at the fast step, exit quicker: attention is moving on.
+        removeShown.value = withTiming(showRemove ? 1 : 0, {
+            duration: showRemove ? reanimatedMotionTokens.durationMs.fast : reanimatedMotionTokens.durationMs.press,
+            easing: reanimatedMotionTokens.easing.standard,
+        });
+    }, [showRemove, removeShown]);
+    // The folder gives its place to ×, so the two glyphs never sit on top of each other.
+    const folderGlyphStyle = useAnimatedStyle(() => ({ opacity: 1 - removeShown.value }));
 
     const setOpenRef = React.useCallback((node: ChipControl) => {
         openRef.current = node;
@@ -180,42 +211,49 @@ export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.Re
 
     const labelState = state.kind === 'machine_unavailable' ? state.label : state;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;
-    const glyph = labelState.kind === 'none' ? 'folder-plus' : 'folder';
-    const labelText = labelState.kind === 'folder'
-        ? labelState.path
-        : labelState.kind === 'none'
+    const glyph = labelState.kind === 'code' ? 'code' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
+    const labelText = labelState.kind === 'code' ? labelState.repository ?? t('projects.pages.code') : labelState.kind === 'folder'
+        ? formatPathRelativeToHome(labelState.path, undefined, { homeLabel: t('workspacePresentation.homeFolder') })
+        : labelState.kind === 'none' || labelState.kind === 'failed'
             ? t('newSession.folder.addFolder')
-            : labelState.lastKnownPath;
+            : labelState.kind === 'launch_preparable'
+                ? t('newSession.folder.workspaceOnStart')
+                : labelState.kind === 'machine_required'
+                    ? t('newSession.folder.chooseMachineFirst')
+                    : labelState.lastKnownPath === null ? null : formatPathRelativeToHome(labelState.lastKnownPath, undefined, {
+                    homeLabel: t('workspacePresentation.homeFolder'),
+                });
 
     return (
         <Animated.View
             testID="agent-input-path-chip-region"
             layout={layoutTransition}
             style={[ROW_STYLE, props.layout === 'wrap' ? WRAP_STYLE : SHRINK_STYLE]}
-            {...(reservesRemoveSlot ? hoverRegion.hoverProps : {})}
+            {...(offersRemove ? hoverRegion.hoverProps : {})}
         >
             <HappierPressable
                 controlRef={setOpenRef}
                 testID="agent-input-path-chip"
                 accessibilityLabel={resolveChipAccessibilityLabel(state)}
-                accessibilityHint={state.kind === 'machine_unavailable' ? state.reason : undefined}
+                accessibilityHint={state.kind === 'machine_unavailable' ? state.reason
+                    : state.kind === 'failed' ? t('newSession.folder.addFolder') : undefined}
                 accessibilityActions={removable ? [{ name: 'remove', label: t('newSession.folder.removeFolder') }] : undefined}
                 onAccessibilityAction={removable ? handleAccessibilityAction : undefined}
                 disabled={disabled}
                 onPress={props.onPress}
                 onKeyDown={handleKeyDown}
                 onFocusChange={handleChipFocusChange}
-                hitSlop={CHIP_HIT_SLOP}
-                hitReach={AGENT_INPUT_CHIP_ROW_HIT_REACH.lower}
+                hitReach={railReach}
                 style={({ pressed, focused }) => [
                     props.chipStyle(pressed),
                     props.layout === 'wrap' ? WRAP_STYLE : SHRINK_STYLE,
-                    reservesRemoveSlot ? { paddingRight: theme.space.s2 } : null,
                     focusRingStyle({ focused, color: theme.colors.border.focus }),
                 ]}
             >
                 <Animated.View key={labelState.kind} entering={labelEntering} style={[ROW_STYLE, SHRINK_STYLE, { gap: 6 }]}>
-                    <Icon name={glyph} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={foreground} style={AGENT_INPUT_CHIP_ICON_STYLE} />
+                    <Animated.View style={folderGlyphStyle}>
+                        <Icon name={glyph} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={foreground} style={AGENT_INPUT_CHIP_ICON_STYLE} />
+                    </Animated.View>
                     {/* The folder stays label-visible even in icon-only chip density. */}
                     {labelText !== null ? (
                         <Text
@@ -238,9 +276,10 @@ export function AgentInputFolderChip(props: AgentInputFolderChipProps): React.Re
                     )}
                 </Animated.View>
             </HappierPressable>
-            {reservesRemoveSlot ? (
+            {offersRemove ? (
                 <FolderChipRemoveButton
                     visible={showRemove}
+                    shown={removeShown}
                     tint={props.tint}
                     reducedMotion={reducedMotion}
                     onPress={remove}
@@ -272,20 +311,14 @@ function useSettledFocusVisible(setVisible: (visible: boolean) => void): (focuse
 
 const FolderChipRemoveButton = React.memo(function FolderChipRemoveButton(props: Readonly<{
     visible: boolean;
+    shown: SharedValue<number>;
     tint: string;
     reducedMotion: boolean;
     onPress: () => void;
     onFocusChange: (focused: boolean) => void;
 }>) {
     const { theme } = useUnistyles();
-    const shown = useSharedValue(props.visible ? 1 : 0);
-    React.useEffect(() => {
-        // Enter at the fast step, exit quicker: attention is moving on.
-        shown.value = withTiming(props.visible ? 1 : 0, {
-            duration: props.visible ? reanimatedMotionTokens.durationMs.fast : reanimatedMotionTokens.durationMs.press,
-            easing: reanimatedMotionTokens.easing.standard,
-        });
-    }, [props.visible, shown]);
+    const { shown } = props;
     const reducedMotion = props.reducedMotion;
     const glyphStyle = useAnimatedStyle(() => ({
         opacity: shown.value,
@@ -302,6 +335,9 @@ const FolderChipRemoveButton = React.memo(function FolderChipRemoveButton(props:
     return (
         // Hidden × leaves the accessibility tree; the chip's "Remove folder" action stays the AT path.
         <View
+            testID="agent-input-path-chip-remove-slot"
+            // While hidden the glyph beneath is the chip's own: a press there opens the picker.
+            pointerEvents={props.visible ? 'auto' : 'none'}
             style={REMOVE_SLOT_STYLE}
             accessibilityElementsHidden={!props.visible}
             importantForAccessibility={props.visible ? 'auto' : 'no-hide-descendants'}
@@ -333,8 +369,13 @@ const FolderChipRemoveButton = React.memo(function FolderChipRemoveButton(props:
     );
 });
 
-// The reserved × slot is the only extra space after the chip; the row's own gap already separates it from its neighbour.
-const REMOVE_SLOT_STYLE = { alignSelf: 'stretch' } as const;
+// Centred on the folder glyph, over the chip: out of the row's flow, so it never takes room from a neighbour.
+const REMOVE_SLOT_STYLE = {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: AGENT_INPUT_ACTION_CHIP_STYLE.paddingHorizontal + (AGENT_INPUT_CHIP_ICON_SIZE_PX - AGENT_INPUT_CHIP_REMOVE_TARGET_WIDTH_PX) / 2,
+} as const;
 const REMOVE_TARGET_STYLE = {
     width: AGENT_INPUT_CHIP_REMOVE_TARGET_WIDTH_PX,
     flex: 1,

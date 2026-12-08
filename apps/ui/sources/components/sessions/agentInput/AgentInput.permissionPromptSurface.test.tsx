@@ -264,7 +264,10 @@ describe('AgentInput (permission prompt surface)', () => {
 
         const permissionChrome = tree.root.findByProps({ testID: 'agentInput.permissionRequests.chrome' });
         expect(hasAncestor(permissionChrome, composerVariableScroll)).toBe(false);
-        expect(flattenStyle(permissionChrome.parent?.props.style).marginHorizontal).toBe(-8);
+        // The tray caps the card: it reaches the card's inner edge past the panel's side and top padding.
+        const trayCap = flattenStyle(tree.root.findByProps({ testID: 'agentInput.permissionRequests.fixed' }).props.style);
+        expect(trayCap.marginHorizontal).toBe(-8);
+        expect(trayCap.marginTop).toBeLessThan(0);
         act(() => tree.unmount());
     });
 

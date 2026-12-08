@@ -1,9 +1,10 @@
 import type { ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
-import { ProviderAccountUsageRecordIdSchema } from './providerAccountUsagePrimitives.js';
-import { z } from 'zod/mini';
+import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema } from './providerAccountUsagePrimitives.js';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { isConnectedServiceQuotaObservationFresh } from './quotaObservationTime.js';
+import { isConnectedServiceQuotaObservationFresh, resolveConnectedServiceQuotaFreshUntilMs } from './quotaObservationTime.js';
 import type { ConnectedServiceQuotaMeterV1 } from './connectedServiceSchemas.js';
+import type { ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummary.js';
 
 export const ProviderAccountUsagePaceWindowV1Schema = lazyZodSchema(() => z.strictObject({
   recordId: ProviderAccountUsageRecordIdSchema, meterId: z.string().check(z.minLength(1)),
@@ -18,6 +19,9 @@ export const ProviderAccountUsagePaceV1Schema = lazyZodSchema(() => z.discrimina
   z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['not_loaded','stale','unknown_window','zero_elapsed','outside_window','unknown_utilization','inconsistent_counters','counter_reset','reset_changed','denominator_changed','entitlement_changed','non_renewing_end']) }),
 ]));
 export type ProviderAccountUsagePaceV1 = z.infer<typeof ProviderAccountUsagePaceV1Schema>;
+/** Observations and entitlement facts required by the pace owner. */
+export type ProviderAccountUsagePaceReading = Pick<ProviderAccountUsageSnapshotV1,
+  'recordId' | 'observedAtMs' | 'staleAfterMs' | 'state' | 'confidence' | 'planLabel' | 'subscription' | 'meters'>;
 export const ProviderAccountUsageUnusedCapacityV1Schema = lazyZodSchema(() => z.strictObject({
   historyStatus: z.enum(['not_loaded', 'unavailable', 'partial', 'returned_page']),
   windows: z.array(z.strictObject({ window: ProviderAccountUsagePaceWindowV1Schema, value: z.discriminatedUnion('status', [
@@ -26,18 +30,142 @@ export const ProviderAccountUsageUnusedCapacityV1Schema = lazyZodSchema(() => z.
   ]) })),
 }));
 
-export function resolveProviderAccountUsagePaceWindow(snapshot: ProviderAccountUsageSnapshotV1, meterId: string): ProviderAccountUsagePaceWindowV1 | null {
-  const meter = snapshot.meters.find(value => value.meterId === meterId);
-  const resetAtMs = meter?.resetAtMs ?? meter?.resetsAt;
-  const duration = meter?.windowDurationMs;
+function readMeterPaceWindow(meter: ConnectedServiceQuotaMeterV1) {
+  const reset = meter.resetAtMs;
+  const legacyReset = meter.resetsAt;
+  const resetAtMs = reset ?? legacyReset;
+  const duration = meter.windowDurationMs;
   if (resetAtMs == null || duration == null || duration <= 0 || resetAtMs < duration) return null;
-  if (meter?.resetAtMs != null && meter.resetsAt != null && meter.resetAtMs !== meter.resetsAt) return null;
-  return { recordId: snapshot.recordId, meterId, resetAtMs, windowStartAtMs: resetAtMs - duration, windowDurationMs: duration };
+  if (reset != null && legacyReset != null && reset !== legacyReset) return null;
+  return { resetAtMs, windowStartAtMs: resetAtMs - duration, windowDurationMs: duration };
 }
 
-/** Clock interval in which unchanged observations have the same pace/ended-window facts. Not read authority. */
+function readSnapshotComparison(snapshot: ProviderAccountUsagePaceReading) {
+  const subscription = snapshot.subscription;
+  return { planLabel: snapshot.planLabel ?? null, status: subscription?.status ?? null, renewal: subscription?.renewal ?? null,
+    periodStartAtMs: subscription?.currentPeriodStartAtMs ?? null, periodEndAtMs: subscription?.currentPeriodEndAtMs ?? null };
+}
+
+/** Operands for one derivation pass; never retained across quota reads or clock changes. */
+export class ProviderAccountUsageDerivationOperands {
+  private readonly windows = new Map<ConnectedServiceQuotaMeterV1, ReturnType<typeof readMeterPaceWindow>>();
+  private readonly snapshots = new Map<ProviderAccountUsagePaceReading, ReturnType<typeof readSnapshotComparison>>();
+  private readonly denominators = new Map<ConnectedServiceQuotaMeterV1, string>();
+
+  readWindow(meter: ConnectedServiceQuotaMeterV1) {
+    const value = this.windows.get(meter);
+    if (value !== undefined) return value;
+    const window = readMeterPaceWindow(meter);
+    this.windows.set(meter, window);
+    return window;
+  }
+
+  readSnapshot(snapshot: ProviderAccountUsagePaceReading) {
+    let value = this.snapshots.get(snapshot);
+    if (!value) { value = readSnapshotComparison(snapshot); this.snapshots.set(snapshot, value); }
+    return value;
+  }
+
+  readDenominator(meter: ConnectedServiceQuotaMeterV1): string {
+    let value = this.denominators.get(meter);
+    if (value === undefined) {
+      value = JSON.stringify([meter.limit, meter.unit, meter.modelId ?? null, meter.providerLimitId ?? null, meter.limitScope ?? null, meter.scope ?? null]);
+      this.denominators.set(meter, value);
+    }
+    return value;
+  }
+}
+
+export function resolveProviderAccountUsagePaceWindow(snapshot: ProviderAccountUsagePaceReading, meterId: string, operands?: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceWindowV1 | null {
+  const meter = snapshot.meters.find(value => value.meterId === meterId);
+  if (!meter) return null;
+  const window = operands ? operands.readWindow(meter) : readMeterPaceWindow(meter);
+  return window ? { recordId: snapshot.recordId, meterId, resetAtMs: window.resetAtMs,
+    windowStartAtMs: window.windowStartAtMs, windowDurationMs: window.windowDurationMs } : null;
+}
+
+/** The clock component of quota-window identity, also used by reset-only readings. */
+export function providerAccountUsageResetIdentityAtMs(resetAtMs: number): number {
+  return Math.round(resetAtMs / 1000) * 1000;
+}
+
+/**
+ * Canonical quota-window identity. Providers commonly vary reset clocks by
+ * milliseconds while referring to the same second-level window. Keep the
+ * exact window returned above for Details, but use this identity for grouping
+ * and comparability everywhere else.
+ */
+export function deriveProviderAccountUsagePaceWindowIdentity(window: ProviderAccountUsagePaceWindowV1): ProviderAccountUsagePaceWindowV1 {
+  const resetAtMs = providerAccountUsageResetIdentityAtMs(window.resetAtMs);
+  return { ...window, resetAtMs, windowStartAtMs: resetAtMs - window.windowDurationMs };
+}
+
+export function providerAccountUsagePaceWindowIdentityKey(window: ProviderAccountUsagePaceWindowV1): string {
+  const identity = deriveProviderAccountUsagePaceWindowIdentity(window);
+  return JSON.stringify([identity.recordId, identity.meterId, identity.windowStartAtMs, identity.resetAtMs, identity.windowDurationMs]);
+}
+
+export function sameProviderAccountUsagePaceWindow(left: ProviderAccountUsagePaceWindowV1, right: ProviderAccountUsagePaceWindowV1): boolean {
+  return providerAccountUsagePaceWindowIdentityKey(left) === providerAccountUsagePaceWindowIdentityKey(right);
+}
+
+export type ProviderAccountUsageRecentHistoryRangesV1 =
+  | Readonly<{ status: 'available'; ranges: Readonly<{ startAtMs: number; endAtMs: number }>[] }>
+  | Readonly<{ status: 'unavailable'; reason: 'unknown_window' | 'unproven_clock_bounds' }>;
+
+/** All admitted summary days and missing-day coverage are required, independently of the displayed range. */
+export function resolveProviderAccountUsageRecentHistoryRangesV1(input: Readonly<{
+  current: ProviderAccountUsageSnapshotV1 | null; daySummaries: readonly ProviderAccountUsageDaySummaryV1[];
+  missingDays?: readonly Readonly<{ dayStartAtMs: number }>[]; nowMs: number; includeResetWitness?: boolean;
+}>): ProviderAccountUsageRecentHistoryRangesV1 {
+  const current = input.current;
+  if (!current) return { status: 'unavailable', reason: 'unknown_window' };
+  const operands = new ProviderAccountUsageDerivationOperands();
+  const windows = current.meters.flatMap(meter => {
+    if (input.includeResetWitness) {
+      const window = resolveProviderAccountUsagePaceWindow(current, meter.meterId, operands);
+      return window ? [window] : [];
+    }
+    const pace = deriveProviderAccountUsagePace({ snapshot: current, meterId: meter.meterId, nowMs: input.nowMs }, operands);
+    return pace.status === 'available' ? [pace.window] : [];
+  });
+  if (!windows.length && !current.meters.some(meter => resolveProviderAccountUsagePaceWindow(current, meter.meterId, operands))) {
+    return { status: 'unavailable', reason: 'unknown_window' };
+  }
+  if (input.missingDays?.length || input.daySummaries.some(day => !day.observedAtRange)) {
+    return { status: 'unavailable', reason: 'unproven_clock_bounds' };
+  }
+  // History can rule out a provisional pace, but cannot revive a
+  // reading that already failed the pace owner's current-window checks.
+  if (!windows.length) return { status: 'available', ranges: [] };
+  const endAtMs = Math.max(input.nowMs, current.fetchedAtMs) + 1;
+  const startAtMs = Math.min(...windows.map(window => window.windowStartAtMs));
+  const ranges = startAtMs < endAtMs ? [{ startAtMs, endAtMs }] : [];
+  // The accepted witness can itself precede its provider-clock window.
+  ranges.push({ startAtMs: current.fetchedAtMs, endAtMs: current.fetchedAtMs + 1 });
+  for (const day of input.daySummaries) {
+    const observed = day.observedAtRange!;
+    if (windows.some(window => observed.endAtMs > window.windowStartAtMs && observed.startAtMs < current.observedAtMs)) {
+      ranges.push({ startAtMs: day.dayStartAtMs, endAtMs: day.dayStartAtMs + PROVIDER_ACCOUNT_USAGE_DAY_MS });
+    }
+  }
+  const merged: { startAtMs: number; endAtMs: number }[] = [];
+  for (const range of ranges.sort((left, right) => left.startAtMs - right.startAtMs)) {
+    const previous = merged.at(-1);
+    if (previous && range.startAtMs <= previous.endAtMs) previous.endAtMs = Math.max(previous.endAtMs, range.endAtMs);
+    else merged.push({ ...range });
+  }
+  return { status: 'available', ranges: merged };
+}
+
+/**
+ * Clock interval in which unchanged observations have the same pace/ended-window facts. Not read authority.
+ * `boundaries: 'windows'` leaves out the current observation's freshness boundary: only window resets,
+ * whose ended-window facts need the history a read projects.
+ */
 export function getProviderAccountUsageDerivationInterval(input: Readonly<{
   current: ProviderAccountUsageSnapshotV1 | null; history: readonly ProviderAccountUsageSnapshotV1[]; nowMs: number;
+  boundaries?: 'all' | 'windows';
 }>): Readonly<{ fromMs: number; untilMs: number }> | null {
   if (!Number.isFinite(input.nowMs) || input.nowMs < 0) return null;
   let fromMs = 0;
@@ -48,8 +176,11 @@ export function getProviderAccountUsageDerivationInterval(input: Readonly<{
     else untilMs = Math.min(untilMs, atMs);
   };
   if (input.current) {
-    boundary(input.current.observedAtMs);
-    boundary(input.current.observedAtMs + input.current.staleAfterMs);
+    if (input.boundaries !== 'windows') {
+      boundary(input.current.observedAtMs);
+      const freshUntilMs = resolveConnectedServiceQuotaFreshUntilMs(input.current.observedAtMs, input.current.staleAfterMs);
+      if (freshUntilMs !== null) boundary(freshUntilMs);
+    }
     for (const meter of input.current.meters) {
       const window = resolveProviderAccountUsagePaceWindow(input.current, meter.meterId);
       if (window) boundary(window.resetAtMs);
@@ -73,6 +204,29 @@ function fraction(meter: ConnectedServiceQuotaMeterV1): number | null {
   return null;
 }
 
+type UsageCurveObservations = Map<number, { usedFraction: number; min: number; max: number }>;
+
+function addUsageCurveObservation(observations: UsageCurveObservations, observedAtMs: number, usedFraction: number): void {
+  const sameClock = observations.get(observedAtMs);
+  observations.set(observedAtMs, {
+    usedFraction,
+    min: Math.min(sameClock?.min ?? usedFraction, usedFraction),
+    max: Math.max(sameClock?.max ?? usedFraction, usedFraction),
+  });
+}
+
+function readMonotonicUsageCurve(observations: UsageCurveObservations): { observedAtMs: number; usedFraction: number }[] | null {
+  const points = [];
+  let priorHigh = Number.NEGATIVE_INFINITY;
+  for (const [observedAtMs, observed] of [...observations].sort(([left], [right]) => left - right)) {
+    // Equal provider clocks give no ordering, but each reading is evidence for later clocks.
+    if (observed.min < priorHigh) return null;
+    priorHigh = observed.max;
+    points.push({ observedAtMs, usedFraction: observed.usedFraction });
+  }
+  return points;
+}
+
 function hasInconsistentCounters(meter: ConnectedServiceQuotaMeterV1): boolean {
   if (meter.remaining == null || meter.limit == null || meter.used == null) return false;
   const total = meter.used + meter.remaining;
@@ -82,46 +236,57 @@ function hasInconsistentCounters(meter: ConnectedServiceQuotaMeterV1): boolean {
   return !Number.isFinite(total) || Math.abs(total - meter.limit) > roundingError;
 }
 
-function entitlement(snapshot: ProviderAccountUsageSnapshotV1): string {
-  const subscription = snapshot.subscription;
-  return JSON.stringify([snapshot.planLabel ?? null, subscription?.status ?? null, subscription?.renewal ?? null]);
-}
-
-function exceedsNonRenewingEntitlement(snapshot: ProviderAccountUsageSnapshotV1, window: ProviderAccountUsagePaceWindowV1): boolean {
+function exceedsNonRenewingEntitlement(snapshot: ProviderAccountUsagePaceReading, window: ProviderAccountUsagePaceWindowV1): boolean {
   const subscription = snapshot.subscription;
   return subscription?.renewal === 'off' && subscription.currentPeriodEndAtMs != null && subscription.currentPeriodEndAtMs < window.resetAtMs;
 }
 
 /** Shared pace/reset comparability; cycle dates themselves are checked by the caller. */
-export function readProviderAccountUsageWindowComparabilityReason(input: Readonly<{ previous: ProviderAccountUsageSnapshotV1; current: ProviderAccountUsageSnapshotV1; meterId: string }>): 'unknown_window' | 'entitlement_changed' | 'denominator_changed' | null {
-  const { previous, current, meterId } = input;
-  const before = previous.meters.find(value => value.meterId === meterId);
-  const after = current.meters.find(value => value.meterId === meterId);
-  if (previous.recordId !== current.recordId || !before || !after) return 'unknown_window';
-  const currentWindow = resolveProviderAccountUsagePaceWindow(current, meterId);
-  if (currentWindow && exceedsNonRenewingEntitlement(current, currentWindow)) return 'entitlement_changed';
-  if (entitlement(previous) !== entitlement(current)) return 'entitlement_changed';
-  const previousPeriod = previous.subscription;
-  const currentPeriod = current.subscription;
-  if (JSON.stringify([previousPeriod?.currentPeriodStartAtMs ?? null, previousPeriod?.currentPeriodEndAtMs ?? null]) !== JSON.stringify([currentPeriod?.currentPeriodStartAtMs ?? null, currentPeriod?.currentPeriodEndAtMs ?? null])) {
-    const beforeWindow = resolveProviderAccountUsagePaceWindow(previous, meterId);
-    const afterWindow = resolveProviderAccountUsagePaceWindow(current, meterId);
-    const alignedRollover = beforeWindow && afterWindow
-      && beforeWindow.windowDurationMs === afterWindow.windowDurationMs
-      && beforeWindow.resetAtMs === afterWindow.windowStartAtMs
-      && previousPeriod?.currentPeriodStartAtMs === beforeWindow.windowStartAtMs
-      && previousPeriod?.currentPeriodEndAtMs === beforeWindow.resetAtMs
-      && currentPeriod?.currentPeriodStartAtMs === afterWindow.windowStartAtMs
-      && currentPeriod?.currentPeriodEndAtMs === afterWindow.resetAtMs;
-    if (!alignedRollover) return 'entitlement_changed';
-  }
-  if (JSON.stringify([before.limit, before.unit, before.modelId ?? null, before.providerLimitId ?? null, before.limitScope ?? null, before.scope ?? null]) !== JSON.stringify([after.limit, after.unit, after.modelId ?? null, after.providerLimitId ?? null, after.limitScope ?? null, after.scope ?? null])) return 'denominator_changed';
-  return null;
+export function readProviderAccountUsageWindowComparabilityReason(input: Readonly<{ previous: ProviderAccountUsageSnapshotV1; current: ProviderAccountUsageSnapshotV1; meterId: string }>, operands = new ProviderAccountUsageDerivationOperands()): 'unknown_window' | 'entitlement_changed' | 'denominator_changed' | null {
+  return compareWindowObservations(input.current, input.meterId, operands)(input.previous);
+}
+
+function compareWindowObservations(current: ProviderAccountUsagePaceReading, meterId: string, operands: ProviderAccountUsageDerivationOperands) {
+  // A missing label is neutral. Keep the first label actually supplied in this comparison.
+  let witnessedPlanLabel: string | null = null;
+  return (previous: ProviderAccountUsageSnapshotV1): 'unknown_window' | 'entitlement_changed' | 'denominator_changed' | null => {
+    const before = previous.meters.find(value => value.meterId === meterId);
+    const after = current.meters.find(value => value.meterId === meterId);
+    if (previous.recordId !== current.recordId || !before || !after) return 'unknown_window';
+    const currentWindow = resolveProviderAccountUsagePaceWindow(current, meterId, operands);
+    if (currentWindow && exceedsNonRenewingEntitlement(current, currentWindow)) return 'entitlement_changed';
+    const previousFacts = operands.readSnapshot(previous);
+    const currentFacts = operands.readSnapshot(current);
+    const observedLabel = witnessedPlanLabel ?? currentFacts.planLabel;
+    const planLabelChanged = previousFacts.planLabel !== null && observedLabel !== null
+      && previousFacts.planLabel !== observedLabel;
+    if (planLabelChanged || previousFacts.status !== currentFacts.status
+      || previousFacts.renewal !== currentFacts.renewal) return 'entitlement_changed';
+    const previousPeriod = previous.subscription;
+    const currentPeriod = current.subscription;
+    if (previousFacts.periodStartAtMs !== currentFacts.periodStartAtMs || previousFacts.periodEndAtMs !== currentFacts.periodEndAtMs) {
+      const beforeWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);
+      const afterWindow = currentWindow;
+      const beforeIdentity = beforeWindow && deriveProviderAccountUsagePaceWindowIdentity(beforeWindow);
+      const afterIdentity = afterWindow && deriveProviderAccountUsagePaceWindowIdentity(afterWindow);
+      const alignedRollover = beforeIdentity && afterIdentity
+        && beforeIdentity.windowDurationMs === afterIdentity.windowDurationMs
+        && beforeIdentity.resetAtMs === afterIdentity.windowStartAtMs
+        && previousPeriod?.currentPeriodStartAtMs === beforeIdentity.windowStartAtMs
+        && previousPeriod?.currentPeriodEndAtMs === beforeIdentity.resetAtMs
+        && currentPeriod?.currentPeriodStartAtMs === afterIdentity.windowStartAtMs
+        && currentPeriod?.currentPeriodEndAtMs === afterIdentity.resetAtMs;
+      if (!alignedRollover) return 'entitlement_changed';
+    }
+    if (operands.readDenominator(before) !== operands.readDenominator(after)) return 'denominator_changed';
+    witnessedPlanLabel = observedLabel ?? previousFacts.planLabel;
+    return null;
+  };
 }
 
 /** A ratio at the witnessed observation, not an assumed extrapolation to now. */
-export function deriveProviderAccountUsagePace(input: Readonly<{ snapshot: ProviderAccountUsageSnapshotV1; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>): ProviderAccountUsagePaceV1 {
-  return deriveWitnessedPace(input, false);
+export function deriveProviderAccountUsagePace(input: Readonly<{ snapshot: ProviderAccountUsagePaceReading; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, operands = new ProviderAccountUsageDerivationOperands()): ProviderAccountUsagePaceV1 {
+  return deriveWitnessedPace(input, false, operands);
 }
 
 export type ProviderAccountUsageHeadroomV1 =
@@ -146,29 +311,31 @@ export function deriveProviderAccountUsageHeadroom(input: Readonly<{ snapshot: P
 }
 
 /** The accepted B lifecycle reset witness, shared by notifications and recorded-history projections. */
-export function hasProviderAccountUsageWitnessedReset(input: Readonly<{ previous: ProviderAccountUsageSnapshotV1; current: ProviderAccountUsageSnapshotV1; meterId: string; nowMs: number }>): boolean {
+export function hasProviderAccountUsageWitnessedReset(input: Readonly<{ previous: ProviderAccountUsageSnapshotV1; current: ProviderAccountUsageSnapshotV1; meterId: string; nowMs: number }>, operands = new ProviderAccountUsageDerivationOperands()): boolean {
   const { previous, current, meterId, nowMs } = input;
   if (previous.recordId !== current.recordId || previous.observedAtMs >= current.observedAtMs
     || previous.state !== 'loaded_data' || current.state !== 'loaded_data'
     || !isConnectedServiceQuotaObservationFresh({ observedAtMs: current.observedAtMs, nowMs, maxAgeMs: current.staleAfterMs })) return false;
-  const beforeWindow = resolveProviderAccountUsagePaceWindow(previous, meterId);
-  const afterWindow = resolveProviderAccountUsagePaceWindow(current, meterId);
-  if (!beforeWindow || !afterWindow || afterWindow.windowStartAtMs !== beforeWindow.resetAtMs
-    || afterWindow.windowDurationMs !== beforeWindow.windowDurationMs) return false;
-  const before = deriveProviderAccountUsagePace({ snapshot: previous, meterId, nowMs: previous.observedAtMs });
-  const after = deriveProviderAccountUsagePace({ snapshot: current, meterId, nowMs });
+  const beforeWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);
+  const afterWindow = resolveProviderAccountUsagePaceWindow(current, meterId, operands);
+  const beforeIdentity = beforeWindow && deriveProviderAccountUsagePaceWindowIdentity(beforeWindow);
+  const afterIdentity = afterWindow && deriveProviderAccountUsagePaceWindowIdentity(afterWindow);
+  if (!beforeIdentity || !afterIdentity || afterIdentity.windowStartAtMs !== beforeIdentity.resetAtMs
+    || afterIdentity.windowDurationMs !== beforeIdentity.windowDurationMs) return false;
+  const before = deriveProviderAccountUsagePace({ snapshot: previous, meterId, nowMs: previous.observedAtMs }, operands);
+  const after = deriveProviderAccountUsagePace({ snapshot: current, meterId, nowMs }, operands);
   return (before.status === 'available' || before.reason === 'zero_elapsed'
       || (before.reason === 'outside_window' && previous.observedAtMs === beforeWindow.resetAtMs))
     && (after.status === 'available' || after.reason === 'zero_elapsed')
-    && readProviderAccountUsageWindowComparabilityReason({ previous, current, meterId }) === null;
+    && readProviderAccountUsageWindowComparabilityReason({ previous, current, meterId }, operands) === null;
 }
 
-function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsageSnapshotV1; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, terminal: boolean): ProviderAccountUsagePaceV1 {
+function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsagePaceReading; meterId: string; nowMs: number; history?: readonly ProviderAccountUsageSnapshotV1[] }>, terminal: boolean, operands: ProviderAccountUsageDerivationOperands): ProviderAccountUsagePaceV1 {
   const { snapshot, meterId, nowMs } = input;
   const unavailable = (reason: Extract<ProviderAccountUsagePaceV1, { status: 'unavailable' }>['reason']): ProviderAccountUsagePaceV1 => ({ status: 'unavailable', reason });
   if (snapshot.state === 'not_loaded' || snapshot.state === 'loaded_empty') return unavailable('not_loaded');
   if (snapshot.state !== 'loaded_data' || !isConnectedServiceQuotaObservationFresh({ observedAtMs: snapshot.observedAtMs, nowMs, maxAgeMs: snapshot.staleAfterMs })) return unavailable('stale');
-  const window = resolveProviderAccountUsagePaceWindow(snapshot, meterId);
+  const window = resolveProviderAccountUsagePaceWindow(snapshot, meterId, operands);
   if (!window) return unavailable('unknown_window');
   if (exceedsNonRenewingEntitlement(snapshot, window)) return unavailable('non_renewing_end');
   const elapsedFraction = (snapshot.observedAtMs - window.windowStartAtMs) / window.windowDurationMs;
@@ -179,45 +346,49 @@ function deriveWitnessedPace(input: Readonly<{ snapshot: ProviderAccountUsageSna
   if (usedFraction == null) return unavailable('unknown_utilization');
   if (hasInconsistentCounters(meter)) return unavailable('inconsistent_counters');
   const rates = new Map<string, number>();
-  const observedCurve = new Map<number, number>();
+  const observations: UsageCurveObservations = new Map();
+  const compare = compareWindowObservations(snapshot, meterId, operands);
   for (const previous of input.history ?? []) {
     if (previous.recordId !== snapshot.recordId || previous.observedAtMs >= snapshot.observedAtMs || previous.observedAtMs < window.windowStartAtMs) continue;
     const previousMeter = previous.meters.find(value => value.meterId === meterId);
     if (!previousMeter) continue;
-    const previousWindow = resolveProviderAccountUsagePaceWindow(previous, meterId);
+    const previousWindow = resolveProviderAccountUsagePaceWindow(previous, meterId, operands);
     // A completed cycle can have its final observation at the next cycle's
     // exact start. It is not a sample of the current actual window.
-    if (previousWindow && previousWindow.resetAtMs <= window.windowStartAtMs && previous.observedAtMs <= previousWindow.resetAtMs) continue;
-    const incompatible = readProviderAccountUsageWindowComparabilityReason({ previous, current: snapshot, meterId });
+    const windowIdentity = deriveProviderAccountUsagePaceWindowIdentity(window);
+    const previousIdentity = previousWindow && deriveProviderAccountUsagePaceWindowIdentity(previousWindow);
+    if (previousIdentity && previousIdentity.resetAtMs <= windowIdentity.windowStartAtMs && previous.observedAtMs <= previousIdentity.resetAtMs) continue;
+    const incompatible = compare(previous);
     if (incompatible) return unavailable(incompatible);
     if (!previousWindow) return unavailable('unknown_window');
-    if (previousWindow.resetAtMs !== window.resetAtMs || previousWindow.windowDurationMs !== window.windowDurationMs) return unavailable('reset_changed');
+    if (!sameProviderAccountUsagePaceWindow(previousWindow, window)) return unavailable('reset_changed');
     if (hasInconsistentCounters(previousMeter)) return unavailable('inconsistent_counters');
     const previousFraction = fraction(previousMeter);
     if (previousFraction == null) continue;
-    if (previousFraction > usedFraction) return unavailable('counter_reset');
-    observedCurve.set(previous.observedAtMs, previousFraction);
+    addUsageCurveObservation(observations, previous.observedAtMs, previousFraction);
     const previousElapsed = (previous.observedAtMs - window.windowStartAtMs) / window.windowDurationMs;
     if (previousElapsed > 0 && previousElapsed <= 1) rates.set(JSON.stringify([previous.observedAtMs, previousFraction]), previousFraction / previousElapsed);
   }
   const pace = usedFraction / elapsedFraction;
   rates.set(JSON.stringify([snapshot.observedAtMs, usedFraction]), pace);
-  observedCurve.set(snapshot.observedAtMs, usedFraction);
+  addUsageCurveObservation(observations, snapshot.observedAtMs, usedFraction);
+  const observedCurve = readMonotonicUsageCurve(observations);
+  if (!observedCurve) return unavailable('counter_reset');
   const depletesAtMs = pace > 1 ? Math.round(window.windowStartAtMs + window.windowDurationMs / pace) : null;
   const values = [...rates.values()];
   return { status: 'available', window, usedFraction, elapsedFraction, evenPaceFraction: elapsedFraction, pace, projectedResetUtilizationFraction: pace, qualification: snapshot.confidence === 'confirmed' && meter.status === 'ok' ? 'confirmed' : 'estimated', sampleCount: values.length, ...(values.length > 1 ? { empiricalRange: { min: Math.min(...values), max: Math.max(...values) } } : {}),
-    observedCurve: [...observedCurve].sort(([left], [right]) => left - right).map(([observedAtMs, usedFraction]) => ({ observedAtMs, usedFraction })),
+    observedCurve,
     depletesAtMs: depletesAtMs !== null && depletesAtMs < window.resetAtMs ? depletesAtMs : null,
   };
 }
 
 /** Returned accepted history only; a pre-reset projection is never a measured loss. */
-export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ history?: readonly ProviderAccountUsageSnapshotV1[]; partial?: boolean; nowMs: number }>): z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema> {
+export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ history?: readonly ProviderAccountUsageSnapshotV1[]; partial?: boolean; nowMs: number }>, operands = new ProviderAccountUsageDerivationOperands()): z.infer<typeof ProviderAccountUsageUnusedCapacityV1Schema> {
   const groups = new Map<string, { window: ProviderAccountUsagePaceWindowV1; samples: ProviderAccountUsageSnapshotV1[] }>();
   for (const snapshot of input.history ?? []) for (const meter of snapshot.meters) {
-    const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId);
+    const window = resolveProviderAccountUsagePaceWindow(snapshot, meter.meterId, operands);
     if (!window || window.resetAtMs > input.nowMs) continue;
-    const key = JSON.stringify(window);
+    const key = providerAccountUsagePaceWindowIdentityKey(window);
     const group = groups.get(key) ?? { window, samples: [] };
     group.samples.push(snapshot); groups.set(key, group);
   }
@@ -225,14 +396,15 @@ export function deriveProviderAccountUsageUnusedCapacity(input: Readonly<{ histo
     const sorted = [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs);
     const latest = sorted[sorted.length - 1]!;
     const insufficient = (reason: string) => ({ window, value: { status: 'insufficient_basis' as const, reason } });
+    const compare = compareWindowObservations(latest, window.meterId, operands);
     for (const previous of sorted.slice(0, -1)) {
-      const incompatible = readProviderAccountUsageWindowComparabilityReason({ previous, current: latest, meterId: window.meterId });
+      const incompatible = compare(previous);
       if (incompatible) return insufficient(incompatible);
     }
     const meter = latest.meters.find(value => value.meterId === window.meterId)!;
     if (meter.limit == null || meter.limit <= 0 || meter.used == null || !meter.unit) return insufficient('unknown_denominator');
     const terminal = latest.observedAtMs === window.resetAtMs;
-    const pace = deriveWitnessedPace({ snapshot: latest, meterId: window.meterId, nowMs: latest.observedAtMs, history: sorted }, terminal);
+    const pace = deriveWitnessedPace({ snapshot: latest, meterId: window.meterId, nowMs: latest.observedAtMs, history: sorted }, terminal, operands);
     if (pace.status === 'unavailable') return insufficient(pace.reason);
     const unusedFraction = Math.max(0, 1 - pace.projectedResetUtilizationFraction);
     return { window, value: { status: 'available' as const, unusedAmount: unusedFraction * meter.limit, unusedFraction, unit: meter.unit,
@@ -256,16 +428,16 @@ export type ProviderAccountUsageEarlierWindowCurvesV1 = z.infer<typeof ProviderA
  * Earlier ended windows of the current record's meter as curves for a "usual week" comparison. Window
  * identity and comparability are the pace owner's own; nothing is averaged or forecast here.
  */
-export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ current: ProviderAccountUsageSnapshotV1; meterId: string; history?: readonly ProviderAccountUsageSnapshotV1[] }>): ProviderAccountUsageEarlierWindowCurvesV1 {
+export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ current: ProviderAccountUsageSnapshotV1; meterId: string; history?: readonly ProviderAccountUsageSnapshotV1[] }>, operands = new ProviderAccountUsageDerivationOperands()): ProviderAccountUsageEarlierWindowCurvesV1 {
   if (input.history === undefined) return { status: 'unavailable', reason: 'not_loaded' };
-  const currentWindow = resolveProviderAccountUsagePaceWindow(input.current, input.meterId);
+  const currentWindow = resolveProviderAccountUsagePaceWindow(input.current, input.meterId, operands);
   if (!currentWindow) return { status: 'unavailable', reason: 'unknown_window' };
   const groups = new Map<string, { window: ProviderAccountUsagePaceWindowV1; samples: ProviderAccountUsageSnapshotV1[] }>();
   for (const snapshot of input.history) {
     if (snapshot.recordId !== input.current.recordId || !snapshot.meters.some(meter => meter.meterId === input.meterId)) continue;
-    const window = resolveProviderAccountUsagePaceWindow(snapshot, input.meterId);
-    if (!window || window.resetAtMs > currentWindow.windowStartAtMs) continue;
-    const key = JSON.stringify(window);
+    const window = resolveProviderAccountUsagePaceWindow(snapshot, input.meterId, operands);
+    if (!window || deriveProviderAccountUsagePaceWindowIdentity(window).resetAtMs > deriveProviderAccountUsagePaceWindowIdentity(currentWindow).windowStartAtMs) continue;
+    const key = providerAccountUsagePaceWindowIdentityKey(window);
     const group = groups.get(key) ?? { window, samples: [] };
     group.samples.push(snapshot); groups.set(key, group);
   }
@@ -274,24 +446,26 @@ export function deriveProviderAccountUsageEarlierWindowCurves(input: Readonly<{ 
   for (const { window, samples } of [...groups.values()].sort((a, b) => b.window.resetAtMs - a.window.resetAtMs)) {
     const exclude = (reason: (typeof excluded)[number]['reason']) => { excluded.push({ window, reason }); };
     if (window.windowDurationMs !== currentWindow.windowDurationMs) { exclude('reset_changed'); continue; }
-    const incompatible = samples.map(previous => readProviderAccountUsageWindowComparabilityReason({ previous, current: input.current, meterId: input.meterId })).find(Boolean);
+    const compare = compareWindowObservations(input.current, input.meterId, operands);
+    const incompatible = samples.map(compare).find(Boolean);
     if (incompatible) { exclude(incompatible); continue; }
-    const points = new Map<number, number>();
-    let previous: number | undefined;
+    const observations: UsageCurveObservations = new Map();
     let failure: (typeof excluded)[number]['reason'] | null = null;
-    for (const sample of [...samples].sort((a, b) => a.observedAtMs - b.observedAtMs)) {
+    for (const sample of samples) {
       const meter = sample.meters.find(value => value.meterId === input.meterId)!;
       if (hasInconsistentCounters(meter)) { failure = 'inconsistent_counters'; break; }
       const used = fraction(meter);
       const elapsedFraction = (sample.observedAtMs - window.windowStartAtMs) / window.windowDurationMs;
       if (used == null || elapsedFraction < 0 || elapsedFraction > 1) continue;
-      if (previous !== undefined && used < previous) { failure = 'counter_reset'; break; }
-      points.set(elapsedFraction, used);
-      previous = used;
+      addUsageCurveObservation(observations, sample.observedAtMs, used);
     }
     if (failure) { exclude(failure); continue; }
-    if (points.size < 2) { exclude('single_reading'); continue; }
-    curves.push({ window, points: [...points].map(([elapsedFraction, usedFraction]) => ({ elapsedFraction, usedFraction })) });
+    const points = readMonotonicUsageCurve(observations);
+    if (!points) { exclude('counter_reset'); continue; }
+    if (points.length < 2) { exclude('single_reading'); continue; }
+    curves.push({ window, points: points.map(({ observedAtMs, usedFraction }) => ({
+      elapsedFraction: (observedAtMs - window.windowStartAtMs) / window.windowDurationMs, usedFraction,
+    })) });
   }
   return { status: 'available', curves, excluded };
 }

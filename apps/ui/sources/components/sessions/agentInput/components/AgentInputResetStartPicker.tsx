@@ -6,10 +6,11 @@ import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useUsageWidgetModel } from '@/components/settings/usage/widgets/usageWidgetBatch';
+import type { UsageWidgetBodyModel } from '@/components/settings/usage/useUsageWidgetResource';
 import { useUsagePlans } from '@/components/settings/usage/widgets/plans/useUsagePlans';
 import { resolveUsageResetStartBinding } from '@/components/settings/usage/widgets/plans/usagePlansModel';
-import { formatPlanMoment } from '@/components/settings/usage/widgets/plans/UsagePlanParts';
 import { t } from '@/text';
+import { formatMoment } from '@/utils/datetime/formatMoment';
 
 type Props = Readonly<{
     sessionId: string;
@@ -28,23 +29,23 @@ export default function AgentInputResetStartPicker(props: Props) {
                 : <SurfaceStateCard kind={model.error ? 'error' : 'unavailable'} layout="inline" size="line"
                     title={t('usage.board.plans.resetStartTitle')}
                     reason={t(model.error ? 'usage.board.page.readFailedReason' : 'usage.board.plans.resetStartNoReading')}
-                    {...(model.error ? { action: { label: t('common.retry'), onPress: model.refresh } } : {})} />}
+                    {...(model.error ? { action: { label: t('common.retry'), onPress: () => model.refresh() } } : {})} />}
     </View>;
 }
 
 function ResetStartOptions(props: Props & Readonly<{
     slice: UsageQueryResultSlice;
-    resource: Readonly<{ refreshing: boolean; refresh(): Promise<void> }>;
+    resource: Pick<UsageWidgetBodyModel, 'refresh'>;
 }>) {
-    const plans = useUsagePlans(props.slice, props.resource);
+    const plans = useUsagePlans(props.slice, props.resource.refresh);
     const actions = plans.projection.accounts.flatMap(account => account.windows.flatMap(window => {
         const binding = resolveUsageResetStartBinding(account, window.meterId, plans.nowMs);
         if (binding.status !== 'available' || window.resetAtMs === null) return [];
         const name = plans.nameOf(account);
         return [{ id: window.key, testID: `agent-input-reset-start-option.${window.key}`,
-            label: `${name.title} · ${window.label}`,
+            label: `${name.primaryLabel ?? name.title} · ${window.label}`,
             subtitle: [name.qualifier, t('usage.board.plans.capacityResets', {
-                time: formatPlanMoment(window.resetAtMs, plans.nowMs),
+                time: formatMoment(window.resetAtMs, plans.nowMs),
             })].filter(Boolean).join(' · '),
             onPress: () => {
                 // Selection can outlive its displayed reading; only the shared admission owner decides.

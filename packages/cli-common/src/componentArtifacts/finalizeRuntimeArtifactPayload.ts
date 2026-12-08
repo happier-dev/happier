@@ -15,113 +15,12 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fixNodePtyPackageSpawnHelperPermissions } from '../../nodePtySpawnHelperPermissions.cjs';
+import { projectDuplicateRuntimePackages } from './projectDuplicateRuntimePackages.js';
 import type { BinaryTarget } from './targets.js';
 import { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
-
-const AUDITED_DUPLICATE_PACKAGE_PAIRS = [
-  { duplicate: '@happier-dev/agents/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/protocol/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@modelcontextprotocol/sdk/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugin-sdk/node_modules/esbuild', survivor: 'esbuild' },
-  { duplicate: '@happier-dev/plugin-sdk/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-claude/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-codex/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-cursor/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-elevenlabs/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-google/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-kimi/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-openai/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-opencode/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/plugins-xai/node_modules/zod', survivor: 'zod' },
-  { duplicate: '@happier-dev/cli-common/node_modules/tar', survivor: 'tar' },
-  { duplicate: '@happier-dev/release-runtime/node_modules/tar', survivor: 'tar' },
-  {
-    duplicate: 'fastify/node_modules/@fastify/fast-json-stringify-compiler/node_modules/fast-json-stringify',
-    survivor: 'fastify/node_modules/fast-json-stringify',
-  },
-  { duplicate: '@happier-dev/protocol/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: '@happier-dev/protocol/node_modules/ajv-formats/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: '@modelcontextprotocol/sdk/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: '@modelcontextprotocol/sdk/node_modules/ajv-formats/node_modules/ajv', survivor: 'ajv' },
-  { duplicate: 'fastify/node_modules/fast-json-stringify/node_modules/ajv', survivor: 'ajv' },
-  {
-    duplicate: 'fastify/node_modules/fast-json-stringify/node_modules/ajv-formats/node_modules/ajv',
-    survivor: 'ajv',
-  },
-  { duplicate: 'fastify/node_modules/@fastify/ajv-compiler/node_modules/ajv', survivor: 'ajv' },
-  {
-    duplicate: 'fastify/node_modules/@fastify/ajv-compiler/node_modules/ajv-formats/node_modules/ajv',
-    survivor: 'ajv',
-  },
-  { duplicate: '@happier-dev/sdk/node_modules/undici', survivor: 'undici' },
-  {
-    duplicate: 'archiver/node_modules/zip-stream/node_modules/archiver-utils',
-    survivor: 'archiver/node_modules/archiver-utils',
-  },
-  {
-    duplicate: '@modelcontextprotocol/sdk/node_modules/express/node_modules/body-parser/node_modules/qs',
-    survivor: '@modelcontextprotocol/sdk/node_modules/express/node_modules/qs',
-  },
-  // Sharp 0.34.5 declares libvips 1.2.4 on Darwin/Linux; Windows bundles its libraries.
-  ...['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'linuxmusl-arm64', 'linuxmusl-x64'].map((target) => ({
-    duplicate: `sharp/node_modules/@img/sharp-${target}/node_modules/@img/sharp-libvips-${target}`,
-    survivor: `sharp/node_modules/@img/sharp-libvips-${target}`,
-  })),
-] as const;
-
-async function lstatIfPresent(path: string) {
-  return lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
-
-async function arePathsRecursivelyByteEquivalent(left: string, right: string): Promise<boolean> {
-  const [leftStat, rightStat] = await Promise.all([lstatIfPresent(left), lstatIfPresent(right)]);
-  if (!leftStat || !rightStat) return false;
-  if (leftStat.isFile() && rightStat.isFile()) {
-    if (leftStat.size !== rightStat.size || (leftStat.mode & 0o777) !== (rightStat.mode & 0o777)) return false;
-    const [leftBytes, rightBytes] = await Promise.all([readFile(left), readFile(right)]);
-    return leftBytes.equals(rightBytes);
-  }
-  if (!leftStat.isDirectory() || !rightStat.isDirectory()) return false;
-  if ((leftStat.mode & 0o777) !== (rightStat.mode & 0o777)) return false;
-  const [leftEntries, rightEntries] = await Promise.all([readdir(left), readdir(right)]);
-  leftEntries.sort();
-  rightEntries.sort();
-  if (leftEntries.length !== rightEntries.length
-    || leftEntries.some((entry, index) => entry !== rightEntries[index])) return false;
-  for (const entry of leftEntries) {
-    if (!await arePathsRecursivelyByteEquivalent(join(left, entry), join(right, entry))) return false;
-  }
-  return true;
-}
-
-async function projectAuditedDuplicatePackages(nodeModulesDir: string): Promise<void> {
-  for (const pair of AUDITED_DUPLICATE_PACKAGE_PAIRS) {
-    const duplicate = join(nodeModulesDir, pair.duplicate);
-    const survivor = join(nodeModulesDir, pair.survivor);
-    if (!await arePathsRecursivelyByteEquivalent(duplicate, survivor)) continue;
-    const nestedModulesOffset = pair.duplicate.lastIndexOf('/node_modules/');
-    const consumerDir = join(nodeModulesDir, pair.duplicate.slice(0, nestedModulesOffset));
-    const packageName = pair.duplicate.slice(nestedModulesOffset + '/node_modules/'.length);
-    const lookupPaths = createRequire(resolve(consumerDir, 'package.json')).resolve.paths(packageName) ?? [];
-    // Retain the copy if another installed package would shadow the audited survivor.
-    for (const lookupPath of lookupPaths) {
-      const candidate = join(lookupPath, packageName);
-      if (candidate === resolve(duplicate)) continue;
-      if (candidate === resolve(survivor)) {
-        await rm(duplicate, { recursive: true, force: true });
-        break;
-      }
-      if (await lstatIfPresent(candidate)) break;
-    }
-  }
-}
 
 async function readDirectories(directory: string) {
   return (await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -241,6 +140,9 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
     await rm(directory, { recursive: true, force: true });
     return false;
   }
+  if (name === 'esbuild' && parent === 'node_modules' && target.os !== 'windows') {
+    await projectDuplicateEsbuildCommand(directory, `${platform}-${target.arch}`);
+  }
   if (['bare-fs', 'bare-os', 'bare-url', 'bare-path'].includes(name) && parent === 'node_modules') {
     // These packages all use the same explicit prebuilds/<platform>-<arch> layout.
     // Package-level licenses and JavaScript loaders remain outside this directory.
@@ -275,7 +177,7 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
     || (name === 'node-pty-prebuilt-multiarch' && parent === '@homebridge'
       && basename(dirname(dirname(directory))) === 'node_modules');
   if (isPty) {
-    // node-pty 1.1.0 and Homebridge 0.13.1 select windowsTerminal/unixTerminal
+    // node-pty 1.1.0 and Homebridge 0.13/0.15 select windowsTerminal/unixTerminal
     // in lib/index.js. Remove only the foreign branch's exact modules;
     // shared loaders, modules, and authoring metadata remain intact.
     const foreignModules = target.os === 'windows'
@@ -288,7 +190,8 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
       await rm(join(directory, 'src', `${module}.ts`), { force: true });
     }
     for (const prebuild of await readDirectories(join(directory, 'prebuilds'))) {
-      if (/^(darwin|linux|win32)-(x64|arm64|arm|ia32)$/.test(prebuild.name)
+      // Homebridge 0.15 loads only prebuilds/<platform>-<arch>; its linux-musl-* builds are never selected.
+      if (/^(darwin|linux|linux-musl|win32)-(x64|arm64|arm|ia32)$/.test(prebuild.name)
         && prebuild.name !== `${platform}-${target.arch}`) {
         await rm(join(directory, 'prebuilds', prebuild.name), { recursive: true, force: true });
       }
@@ -587,6 +490,40 @@ async function publishProjectedPackageManifest(
   }
 }
 
+async function projectDuplicateEsbuildCommand(packageRoot: string, targetPackage: string): Promise<void> {
+  // On POSIX esbuild's postinstall can hardlink its command to the optional
+  // package's executable. The payload materializes that link as a second copy.
+  const command = 'bin/esbuild';
+  const targetCommand = `node_modules/@esbuild/${targetPackage}/${command}`;
+  const commandPath = join(packageRoot, command);
+  const targetPath = join(packageRoot, targetCommand);
+  const entries = await Promise.all([stat(commandPath), stat(targetPath)]).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!entries) return;
+  const [original, target] = entries;
+  if (!original.isFile() || !target.isFile() || original.mode !== target.mode || original.size !== target.size) return;
+
+  const packageJsonPath = join(packageRoot, 'package.json');
+  const manifestText = await readFile(packageJsonPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (manifestText === null) return;
+  const manifest = JSON.parse(manifestText) as Record<string, unknown>;
+  const bins = manifest?.bin;
+  if (manifest?.name !== 'esbuild' || !bins || typeof bins !== 'object' || !('esbuild' in bins) || bins.esbuild !== command) return;
+
+  const [originalBytes, targetBytes] = await Promise.all([readFile(commandPath), readFile(targetPath)]);
+  if (!originalBytes.equals(targetBytes)) return;
+  await publishProjectedPackageManifest(packageRoot, packageJsonPath, {
+    ...manifest,
+    bin: { ...bins, esbuild: targetCommand },
+  });
+  await rm(commandPath);
+}
+
 async function projectPublicSdkGovernanceFiles(payloadDir: string): Promise<void> {
   for (const projection of PUBLIC_SDK_GOVERNANCE_PROJECTIONS) {
     const packageRoot = join(payloadDir, 'node_modules', ...projection.packagePath);
@@ -678,7 +615,7 @@ export async function finalizeRuntimeArtifactPayload(
     throw new Error('[component-artifacts] runtime payload finalization left linked entries behind');
   }
   if (target) {
-    await projectAuditedDuplicatePackages(join(payloadDir, 'node_modules'));
+    await projectDuplicateRuntimePackages(payloadDir);
     await projectNativePackages(join(payloadDir, 'node_modules'), target, join(payloadDir, 'node_modules'));
     await projectCliRuntimeTools(payloadDir, target);
     await projectPublicSdkGovernanceFiles(payloadDir);

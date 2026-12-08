@@ -9,7 +9,8 @@ export function projectMcpToolLaunchPolicies(input: Readonly<{
 }>): Readonly<Record<string, McpToolLaunchPolicyV1>> | undefined {
   if (!input.control) return undefined;
   const servers = new Map(input.catalog.servers.map(server => [server.id, server]));
-  return Object.fromEntries(Object.entries(input.mcpServerIdentities).filter(([key]) => key !== 'happier').map(([key, identity]) => {
+  return Object.fromEntries(Object.entries(input.mcpServerIdentities)
+    .filter(([key, identity]) => key !== 'happier' && !identity.managedDispatch).map(([key, identity]) => {
     const server = servers.get(identity.serverId);
     const settings = identity.plugin ? input.catalog.pluginServers?.[identity.serverId] : server;
     const projected = identity.plugin || server ? projectMcpToolLaunchPolicyV1({ policy: settings?.tools, snapshot: settings?.toolsSnapshot, permissionMode: input.permissionMode })

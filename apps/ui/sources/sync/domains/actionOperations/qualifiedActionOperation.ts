@@ -1,9 +1,22 @@
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionOperationSnapshotV1, MachineAgentIsolationPreviewResultV1 } from '@happier-dev/protocol';
 import type { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { z } from 'zod/mini';
+import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
+import type { ProjectSourceIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 
 export type ActionOperationProjectScriptSelection = z.infer<(typeof PROJECT_ACTION_INPUT_SCHEMAS_V1)['projects.script.run']>['selection'];
+
+export type ActionOperationProjectSourceQuery = Readonly<{
+    serverId: string | null;
+    accountId: string | null;
+    machineId: string | null;
+    sourceId: ProjectSourceIdentityV1['id'] | null;
+    /** A selected invocation, rather than any current or historical Open for this Source. */
+    requestId?: string;
+}>;
+
 
 export type ActionOperationProjectWorkspaceQuery = Readonly<{
     /** Required authenticated Account evidence; unresolved identity fails closed. */
@@ -33,9 +46,20 @@ export type ActionOperationMachineAddress = Readonly<{
     machineId: string;
 }>;
 
+export type ActionOperationMachineSetupQuery = ActionOperationMachineAddress & Readonly<{
+    accountId: string | null;
+}>;
+
+/** Native progress belongs to one target in the accepted combined Setup Run. */
+export type ActionOperationMachineSetupRunQuery = ActionOperationMachineSetupQuery & Readonly<{
+    runId: string | null;
+}>;
+
 export type ActionOperationManagedMachineQuery = ActionOperationMachineAddress & Readonly<{
     accountId: string | null;
     managedId: string;
+    /** Current creation facts qualify its receipt when enrollment has not completed bootstrap. */
+    managedMachine?: ManagedMachineV1;
     /** Portable identity from the actual managed row, not this device's profile id. */
     homeId?: string | null;
     /** Actual joined target, distinct from the allocating controller. */
@@ -58,6 +82,12 @@ export type ActionOperationRequestAddress = Readonly<{
 export type QualifiedActionOperation = Readonly<{
     serverId: string;
     snapshot: ActionOperationSnapshotV1;
+    /** Device-local composer handoff retained with this admitted result until presentation resumes. */
+    resumeNewSession?: () => Promise<PluginUiJsonValueV1>;
+    /** A full owner read, distinct from a result-free list summary of the same revision. */
+    snapshotComplete?: true;
+    /** Fresh Machine CHECK, never a reconstructed receipt for the old invocation. */
+    agentIsolationRecovery?: Readonly<{ enabled: boolean; preview: MachineAgentIsolationPreviewResultV1 }>;
 }>;
 
 export function normalizeActionOperationServerId(serverId: string | null | undefined): string | null {

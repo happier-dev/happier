@@ -1,9 +1,10 @@
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import type { AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
 import * as React from 'react';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
-import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { getAgentPickerIconScale } from '@/agents/registry/registryUi';
+import { AgentGlyphSlotMark } from '@/agents/registry/AgentIcon';
+import { AGENT_INPUT_MENU_ICON_SIZE_PX } from '../definitions/agentInputChipIconMetrics';
 import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { t } from '@/text';
@@ -19,8 +20,8 @@ import { resolveAgentInputFolderChipState } from '../definitions/AgentInputFolde
  * the honest label rather than a borrowed one.
  */
 function resolveAgentDisplayLabel<T extends string | null | undefined>(agentId: T): string | T {
-    const displayNameKey = getAgentCore(agentId ?? '')?.displayNameKey;
-    return displayNameKey ? t(displayNameKey) : agentId;
+    const core = getAgentCore(agentId ?? '');
+    return core ? formatAgentLikeIdForDisplay(core.id) : agentId;
 }
 
 export function buildCoreCollapsedControlActions(opts: Readonly<{
@@ -41,20 +42,35 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
     onProfileClick?: () => void;
     onEnvVarsClick?: () => void;
     onAgentClick?: () => void;
+    permissionLabel?: string | null;
+    onPermissionClick?: () => void;
     sessionModeLabel?: string | null;
     onSessionModeClick?: () => void;
     onMachineClick?: () => void;
     onPathClick?: () => void;
     onResumeClick?: () => void;
     onFileViewerPress?: () => void;
-    canStop?: boolean;
-    onStop?: () => void;
+    placementIds: readonly string[];
     dismiss: () => void;
     blurInput: () => void;
 }>): Partial<Record<AgentInputControlId, ReadonlyArray<ActionListItem>>> {
     const controlActionsById: Partial<Record<AgentInputControlId, ReadonlyArray<ActionListItem>>> = {};
+    const overflowIds = new Set(opts.placementIds);
 
-    if (opts.onProfileClick) {
+    if (overflowIds.has('permission') && opts.onPermissionClick) {
+        controlActionsById.permission = [{
+            id: 'permission',
+            label: opts.permissionLabel ?? t('newSession.wizardSection.permission'),
+            icon: <Icon name="shield-check" size={16} color={opts.tint} />,
+            onPress: () => {
+                hapticsLight();
+                opts.dismiss();
+                opts.onPermissionClick?.();
+            },
+        }];
+    }
+
+    if (overflowIds.has('profile') && opts.onProfileClick) {
         controlActionsById.profile = [{
             id: 'profile',
             label: opts.profileLabel ?? t('profiles.noProfile'),
@@ -67,7 +83,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         }];
     }
 
-    if (opts.onEnvVarsClick) {
+    if (overflowIds.has('env') && opts.onEnvVarsClick) {
         controlActionsById.env = [{
             id: 'env-vars',
             label:
@@ -83,31 +99,32 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         }];
     }
 
-    const resolvedEngineLabel = opts.engineLabel
-        ?? opts.agentLabel
-        ?? resolveAgentDisplayLabel(opts.agentId);
-    if (resolvedEngineLabel && opts.onAgentClick) {
-        controlActionsById.engine = [{
+    if (overflowIds.has('engine')) {
+        const resolvedEngineLabel = opts.engineLabel
+            ?? opts.agentLabel
+            ?? resolveAgentDisplayLabel(opts.agentId);
+        controlActionsById.engine = resolvedEngineLabel ? [{
             id: 'agent',
             label: resolvedEngineLabel,
             icon: opts.agentIdentityIcon ?? (
-                <AgentIcon
+                <AgentGlyphSlotMark
                     agentId={opts.agentId}
-                    size={16}
+                    slotPx={AGENT_INPUT_MENU_ICON_SIZE_PX}
                     color={opts.tint}
-                    style={{ transform: [{ scale: getAgentPickerIconScale(opts.agentId) }] }}
                     testID="agent-input-agent-action-logo"
                 />
             ),
-            onPress: () => {
-                hapticsLight();
-                opts.dismiss();
-                opts.onAgentClick?.();
-            },
-        }];
+            ...(opts.onAgentClick ? {
+                onPress: () => {
+                    hapticsLight();
+                    opts.dismiss();
+                    opts.onAgentClick?.();
+                },
+            } : { disabled: true }),
+        }] : [];
     }
 
-    if (opts.sessionModeLabel && opts.onSessionModeClick) {
+    if (overflowIds.has('mode') && opts.sessionModeLabel && opts.onSessionModeClick) {
         const sessionModePresentation = resolveSessionModeChipPresentation({
             options: [],
             selectedId: opts.sessionModeLabel,
@@ -125,9 +142,9 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         }];
     }
 
-    if (opts.onMachineClick) {
+    if (overflowIds.has('machine') && opts.onMachineClick) {
         const machineLabel = opts.machineName === null
-            ? t('agentInput.noMachinesAvailable')
+            ? t('agentInput.runOn')
             : (typeof opts.machineName === 'string' && opts.machineName.length > 0
                 ? opts.machineName
                 : t('newSession.selectMachineTitle'));
@@ -143,20 +160,25 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         }];
     }
 
-    if (opts.onPathClick) {
+    if (overflowIds.has('path') && opts.onPathClick) {
         // The menu entry mirrors the folder chip (one state owner), and offers removal as its own row.
         const folderState = resolveAgentInputFolderChipState(opts.currentPath, opts.folderChipState);
         const labelState = folderState.kind === 'machine_unavailable' ? folderState.label : folderState;
         const pathLabel = labelState.kind === 'folder'
             ? labelState.path
-            : labelState.kind === 'none'
+            : labelState.kind === 'none' || labelState.kind === 'failed'
                 ? t('newSession.folder.addFolder')
-                : labelState.lastKnownPath ?? t('newSession.folder.a11y.loading');
+                : labelState.kind === 'launch_preparable'
+                    ? t('newSession.folder.workspaceOnStart')
+                    : labelState.kind === 'machine_required'
+                        ? t('newSession.folder.chooseMachineFirst')
+                        : labelState.lastKnownPath ?? t('newSession.folder.a11y.loading');
         const pathActions: ActionListItem[] = [{
             id: 'path',
             label: pathLabel,
-            icon: <Icon name={labelState.kind === 'none' ? 'folder-plus' : 'folder'} size={16} color={opts.tint} />,
-            disabled: folderState.kind === 'machine_unavailable',
+            ...(folderState.kind === 'failed' ? { subtitle: folderState.reason } : {}),
+            icon: <Icon name={labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder'} size={16} color={opts.tint} />,
+            disabled: folderState.kind === 'machine_unavailable' || folderState.kind === 'machine_required',
             onPress: () => {
                 hapticsLight();
                 opts.dismiss();
@@ -179,7 +201,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         controlActionsById.path = pathActions;
     }
 
-    if (opts.onResumeClick) {
+    if (overflowIds.has('resume') && opts.onResumeClick) {
         const resumeAgentLabel = opts.agentLabel
             ?? resolveAgentDisplayLabel(opts.agentId);
         const resumeChipTitle = t('newSession.resume.chipOptional', { agent: resumeAgentLabel });
@@ -200,27 +222,15 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         }];
     }
 
-    if (opts.sessionId && opts.onFileViewerPress) {
+    if (overflowIds.has('files') && opts.sessionId && opts.onFileViewerPress) {
         controlActionsById.files = [{
             id: 'files',
             label: t('agentInput.actionMenu.files'),
-            icon: <Icon name="git-branch" size={16} color={opts.tint} />,
+            icon: <Icon name="files" size={16} color={opts.tint} />,
             onPress: () => {
                 hapticsLight();
                 opts.dismiss();
                 opts.onFileViewerPress?.();
-            },
-        }];
-    }
-
-    if (opts.canStop && opts.onStop) {
-        controlActionsById.stop = [{
-            id: 'stop',
-            label: t('agentInput.actionMenu.stop'),
-            icon: <Icon name="stop" size={16} color={opts.tint} />,
-            onPress: () => {
-                opts.dismiss();
-                opts.onStop?.();
             },
         }];
     }

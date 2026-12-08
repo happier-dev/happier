@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionWorkStateItemV1Schema, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
@@ -8,11 +8,48 @@ export const SessionWorkDisplayItemV1Schema = lazyZodSchema(() => z.strictObject
 }).shape));
 export type SessionWorkDisplayItemV1 = z.infer<typeof SessionWorkDisplayItemV1Schema>;
 
+export const SessionTaskProgressV1Schema = lazyZodSchema(() => z.strictObject({
+  done: z.number().check(z.int(), z.nonnegative()),
+  total: z.number().check(z.int(), z.positive()),
+}));
+export type SessionTaskProgressV1 = z.infer<typeof SessionTaskProgressV1Schema>;
+
+export const SessionStatusProgressV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionTaskProgressV1Schema.shape,
+  label: z.optional(z.string().check(z.trim(), z.minLength(1))),
+}).check(z.refine(progress => progress.done <= progress.total, { message: 'Done exceeds total' })));
+export type SessionStatusProgressV1 = z.infer<typeof SessionStatusProgressV1Schema>;
+
+export function readCurrentSessionGoalItemV1<T extends Pick<SessionWorkDisplayItemV1, 'kind' | 'status'>>(
+  items: readonly T[],
+): T | null {
+  return items.find(item => item.kind === 'goal' && item.status === 'active') ?? null;
+}
+
+export function isSessionTaskItemV1(item: Pick<SessionWorkDisplayItemV1, 'kind'>): boolean {
+  return item.kind === 'task' || item.kind === 'todo';
+}
+
+export function projectSessionTaskProgressV1(
+  items: readonly Pick<SessionWorkDisplayItemV1, 'kind' | 'status'>[],
+): SessionTaskProgressV1 | undefined {
+  let total = 0;
+  let done = 0;
+  for (const item of items) {
+    if (!isSessionTaskItemV1(item)) continue;
+    total++;
+    if (item.status === 'complete') done++;
+  }
+  return total > 0 ? { done, total } : undefined;
+}
+
 /** Display facts only; neither retained work history nor a full work-state snapshot. */
 export const SessionWorkDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   primaryItem: z.nullable(SessionWorkDisplayItemV1Schema),
   hasActiveGoal: z.boolean(),
+  currentGoalTitle: z.optional(z.string()),
+  taskProgress: z.optional(SessionTaskProgressV1Schema),
 }));
 export type SessionWorkDisplayV1 = z.infer<typeof SessionWorkDisplayV1Schema>;
 
@@ -28,6 +65,8 @@ export function projectSessionWorkDisplayV1(
   if (!work) return null;
   if (!('items' in work)) return work;
   const primary = readSessionWorkStatePrimaryItemV1(work.items, work.primaryItemId);
+  const currentGoal = readCurrentSessionGoalItemV1(work.items);
+  const taskProgress = projectSessionTaskProgressV1(work.items);
   return {
     v: 1,
     primaryItem: primary ? {
@@ -37,7 +76,9 @@ export function projectSessionWorkDisplayV1(
       status: primary.status,
       ...(primary.statusReason === undefined ? {} : { statusReason: primary.statusReason }),
     } : null,
-    hasActiveGoal: work.items.some(item => item.kind === 'goal' && item.status === 'active'),
+    hasActiveGoal: currentGoal !== null,
+    ...(currentGoal ? { currentGoalTitle: currentGoal.title } : {}),
+    ...(taskProgress ? { taskProgress } : {}),
   };
 }
 

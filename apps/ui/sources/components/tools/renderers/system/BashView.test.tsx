@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { makeToolCall, makeToolViewProps } from '@/dev/testkit';
+import { collectHostText, makeToolCall, makeToolViewProps } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit';
 import { installSystemToolRendererCommonModuleMocks } from './systemToolRendererTestHelpers';
 
@@ -32,9 +32,30 @@ vi.mock('@/components/ui/media/CodeView', () => ({
     },
 }));
 
-installSystemToolRendererCommonModuleMocks();
+installSystemToolRendererCommonModuleMocks({
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) => params?.cwd ?? key });
+    },
+});
 
 describe('BashView', () => {
+    it('shows the working directory on a shell permission preview', async () => {
+        const { BashView, projectBashDisplayText } = await import('./BashView');
+        const cwd = 'C:\\Work Space\\Project';
+        const tool = makeToolCall({
+            name: 'Bash',
+            state: 'running',
+            input: { command: 'printf hello', cwd },
+            permission: { id: 'perm-1', status: 'pending' },
+        });
+
+        const screen = await renderScreen(React.createElement(BashView, makeToolViewProps(tool, { detailLevel: 'summary' })));
+
+        expect(collectHostText(screen.tree)).toContain(cwd);
+        expect(projectBashDisplayText(tool).find(({ id }) => id === 'tool-command-cwd')).toMatchObject({ text: cwd });
+    });
+
     it('excludes whitespace-only streams but preserves all whitespace in displayed output', async () => {
         const { projectBashDisplayText } = await import('./BashView');
         const blank = projectBashDisplayText(makeToolCall({ name: 'Bash', state: 'completed', result: { stdout: ' \n', stderr: '\t\n' } }));

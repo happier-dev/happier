@@ -1,3 +1,5 @@
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+
 export type DiscussionHttpTransport = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
     assertCurrent?: () => void;
@@ -8,7 +10,8 @@ export async function requestDiscussionHttp(options: DiscussionHttpTransport, pa
     init.signal?.throwIfAborted();
     options.assertCurrent?.();
     try { return await options.request(path, init); }
-    catch {
+    catch (error) {
+        if (isDemoUnavailable(error)) throw error;
         // Once request owns the operation, cancellation cannot prove Home did not commit.
         const code = 'outcome_unknown';
         throw Object.assign(new Error(code), { code });

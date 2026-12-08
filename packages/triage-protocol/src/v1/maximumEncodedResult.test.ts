@@ -110,10 +110,26 @@ describe('worst-case JSON escaping', () => {
         expect(jsonEscapedByteCost(String.fromCharCode(0x1f))).toBe(WORST_CASE_JSON_ESCAPE_BYTES);
     });
 
-    it('names every field whose grammar admits the sixfold escape', () => {
-        const sixfold = [...reachableStringFields()]
-            .filter(([name, fragment]) => codePointsOf(buildMaximalSchemaString(fragment, name))
-                .some((character) => jsonEscapedByteCost(character) === WORST_CASE_JSON_ESCAPE_BYTES))
+    it('names every bounded field whose grammar admits the sixfold escape', () => {
+        const boundedFields = [...reachableStringFields()]
+            // Provider-native strings without a finite bound are governed by
+            // the Action envelope, so they have no maximum fill to inventory.
+            .filter(([_name, fragment]) => fragment.maxLength !== undefined
+                || fragment['x-happier-max-utf8-bytes'] !== undefined);
+        // One evaluation shares work across equal grammars, just like a real
+        // operation value containing these fields.
+        const fills = buildMaximalSchemaValue({
+            type: 'object',
+            properties: Object.fromEntries(boundedFields),
+            additionalProperties: false,
+        }, 'bounded fields');
+        if (fills === null || typeof fills !== 'object') throw new Error('Expected string-field inventory');
+        const sixfold = Object.entries(fills)
+            .filter(([name, fill]) => {
+                if (typeof fill !== 'string') throw new Error(`${name}: expected string fill`);
+                return codePointsOf(fill)
+                    .some((character) => jsonEscapedByteCost(character) === WORST_CASE_JSON_ESCAPE_BYTES);
+            })
             .map(([name]) => name)
             .sort();
 
@@ -181,6 +197,39 @@ describe('what the gate measures', () => {
 });
 
 describe('the derivation follows the schema', () => {
+    it('measures positional tuples and their bounded additional items', () => {
+        const fixed: PluginJsonSchema = {
+            type: 'array',
+            items: [{ type: 'string', maxLength: 2 }, { const: 123 }],
+            additionalItems: false,
+        };
+        const fixedValue = buildMaximalSchemaValue(fixed, 'fixed tuple');
+        expect(fixedValue).toEqual([expect.any(String), 123]);
+        expect(encodedJsonBytes(fixedValue)).toBe(encodedJsonBytes(['\u0000\u0000', 123]));
+
+        const extended: PluginJsonSchema = {
+            type: 'array',
+            items: [{ const: 'head' }],
+            additionalItems: { type: 'string', maxLength: 2 },
+            maxItems: 3,
+        };
+        const extendedValue = buildMaximalSchemaValue(extended, 'extended tuple');
+        expect(extendedValue).toEqual(['head', expect.any(String), expect.any(String)]);
+        expect(encodedJsonBytes(extendedValue)).toBe(encodedJsonBytes(['head', '\u0000\u0000', '\u0000\u0000']));
+        expect(() => buildMaximalSchemaValue({ type: 'array', items: [{ const: 1 }, { const: 1 }],
+            additionalItems: false, uniqueItems: true,
+        }, 'unique tuple')).toThrow(/distinct/u);
+    });
+
+    it('collects bounded strings in each tuple position and its typed additional items', () => {
+        const fields = new Map<string, PluginJsonSchema>();
+        collectSchemaStringFields({ type: 'array',
+            items: [{ type: 'string', maxLength: 2 }, { type: 'string', maxLength: 3 }],
+            additionalItems: { type: 'string', maxLength: 4 },
+        }, 'tuple', fields);
+        expect([...fields.values()].map(field => field.maxLength)).toEqual([2, 3, 4]);
+    });
+
     it('reaches serialized JSON bounds including a tighter enclosing command bound', () => {
         const input = defineProtocolJsonValue({ maxSerializedUtf8Bytes: 64 });
         const command = defineProtocolUnion([
@@ -275,6 +324,7 @@ describe('the derivation follows the schema', () => {
     });
 
     it('refuses to measure a value the schema does not bound', () => {
+        expect(() => buildMaximalSchemaValue({}, 'json')).toThrow(/unbounded JSON/u);
         expect(() => buildMaximalSchemaValue({ type: 'string' }, 'string')).toThrow(/unbounded string/u);
         expect(() => buildMaximalSchemaValue({ type: 'array', items: { const: 1 } }, 'array'))
             .toThrow(/unbounded array/u);
@@ -287,12 +337,14 @@ describe('maximum encoded value derivation', () => {
     it('derives the exact maximum encoded bytes of every finite operation shape', () => {
         // Pinned so that any bound, count, field, or grammar change reruns the
         // derivation instead of silently consuming the remaining headroom.
-        // 2026-10-08: +2 × 1_041 for the snapshot's optional `authorLabel` and `designation` display lines.
-        // 019088e707 (2026-10-12): +1_046 for the source-authored optional `scopeDisplayName`.
+        // The shared presentation/control allocation is derived from the real
+        // Action envelope, not the retired independent display field quotas.
+        // Its allocation follows the current shared result schemas; retained
+        // configured-instance fields keep their separate storage bound.
         expect(derivedMaxima).toEqual({
-            getInput: 11_496,
-            prepareReviewWorkspaceInput: 14_243,
-            administrationInput: 8_325,
+            getInput: 82_513,
+            prepareReviewWorkspaceInput: 90_907,
+            administrationInput: 62_149,
         });
     });
 

@@ -7,10 +7,7 @@ import {
   type PluginAccountCollectionMigrationRuntimeProjection,
   type PluginDaemonDatabaseRuntimeProjection,
 } from '@happier-dev/plugin-sdk';
-import {
-  normalizePluginAccountCollectionMigrationRuntimeProjection,
-  normalizePluginDaemonDatabaseRuntimeProjection,
-} from '@happier-dev/plugin-sdk/host/registration';
+import { normalizePluginAccountCollectionMigrationRuntimeProjection, normalizePluginDaemonDatabaseRuntimeProjection } from '@/plugins/authoring/registrationProjections';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { assertPluginManifestSettingsValid } from '@/plugins/settings/manifestSettings';
 import {
@@ -24,7 +21,7 @@ import {
 } from '@/plugins/runtime/loadPluginModule';
 import type { PluginRelativeModuleResolution } from '@/plugins/runtime/activationSources';
 import type { DevelopmentPluginSourceCustody, PluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthority';
-import { preparePluginSingleFileDevelopmentLoad, readPackageJsonRecord, resolvePluginAuthorWorkspaceAliases } from './hostSdkResolution';
+import { preparePluginSingleFileDevelopmentLoad, readPackageJsonRecord, resolvePluginAuthorWorkspaceLoadOptions } from './hostSdkResolution';
 import {
   type PreparedPluginActivationGraph,
 } from '@/plugins/runtime/types';
@@ -196,7 +193,7 @@ export async function resolvePluginAuthoringSource(
 ): Promise<ResolvedPluginAuthoringSource> {
   const expandedLocator = expandHomeDirPath(String(locator ?? '').trim());
   if (!expandedLocator) {
-    const source = await resolveLocalPathPluginSource({ locator });
+    const source = await resolveLocalPathPluginSource({ locator, purpose: 'authoring' });
     return source.ok ? { ok: true, kind: 'manifest', source } : source;
   }
   const absoluteLocator = resolve(expandedLocator);
@@ -204,7 +201,7 @@ export async function resolvePluginAuthoringSource(
   try {
     metadata = await lstat(absoluteLocator);
   } catch {
-    const source = await resolveLocalPathPluginSource({ locator });
+    const source = await resolveLocalPathPluginSource({ locator, purpose: 'authoring' });
     return source.ok ? { ok: true, kind: 'manifest', source } : source;
   }
 
@@ -235,7 +232,7 @@ export async function resolvePluginAuthoringSource(
     }
   }
 
-  const source = await resolveLocalPathPluginSource({ locator: absoluteLocator });
+  const source = await resolveLocalPathPluginSource({ locator: absoluteLocator, purpose: 'authoring' });
   return source.ok ? { ok: true, kind: 'manifest', source } : source;
 }
 
@@ -319,14 +316,13 @@ export async function evaluatePluginAuthorSource(input: Readonly<{
   });
   const namespace = input.loadModule
     ? await input.loadModule(entry.entryPath)
-    : await loadPluginAuthorSourceModule(entry.entryPath, {
-      aliases: await resolvePluginAuthorWorkspaceAliases(entry.packageRoot, {
+    : await loadPluginAuthorSourceModule(entry.entryPath,
+      await resolvePluginAuthorWorkspaceLoadOptions(entry.packageRoot, {
         ...typeScriptConfig.aliases,
         ...(entry.kind === 'singleFile'
           ? await preparePluginSingleFileDevelopmentLoad(entry.entryPath)
           : {}),
-      }),
-    });
+      }));
   return Object.freeze({
     entry,
     actionContracts: namespace.actionContracts,
@@ -353,7 +349,7 @@ export async function evaluatePluginDevelopmentCandidate(input: Readonly<{
   const candidateScope = await createPluginTypeScriptCandidateScope({
     rootPath: entry.packageRoot,
     // Trusted-root tsconfig aliases never override the host SDK alias contract.
-    aliases: await resolvePluginAuthorWorkspaceAliases(entry.packageRoot, { ...typeScriptConfig.aliases, ...singleFileAliases }),
+    ...await resolvePluginAuthorWorkspaceLoadOptions(entry.packageRoot, { ...typeScriptConfig.aliases, ...singleFileAliases }),
   });
   const namespace = await loadVerifiedPluginModule({
     entryPath: entry.entryPath,
@@ -413,7 +409,7 @@ export async function evaluateManifestPluginDevelopmentCandidate(input: Readonly
   });
   const candidateScope = await createPluginTypeScriptCandidateScope({
     rootPath: packageRoot,
-    aliases: await resolvePluginAuthorWorkspaceAliases(packageRoot, typeScriptConfig.aliases),
+    ...await resolvePluginAuthorWorkspaceLoadOptions(packageRoot, typeScriptConfig.aliases),
   });
   const namespace = await loadVerifiedPluginModule({
     entryPath,
@@ -453,9 +449,9 @@ export async function evaluatePluginAuthorStagingSource(input: Readonly<{
   });
   let loadModule = input.loadModule;
   if (!loadModule) {
-    const generationScope = createPluginTypeScriptGenerationScope({
-      aliases: await resolvePluginAuthorWorkspaceAliases(entry.packageRoot, typeScriptConfig.aliases),
-    });
+    const generationScope = createPluginTypeScriptGenerationScope(
+      await resolvePluginAuthorWorkspaceLoadOptions(entry.packageRoot, typeScriptConfig.aliases),
+    );
     loadModule = entryPath => loadVerifiedPluginModule({
       entryPath,
       loadMode: 'source-ts',

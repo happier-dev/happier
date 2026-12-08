@@ -1,11 +1,18 @@
-import type { PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
+import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
 
+import { isHostCancellation } from '../hostCancellation.js';
+import { sameTriageEntryReference } from '../corpus/identity/components.js';
 import type { TriageStartEntrySessionInputV1, TriageStartEntrySessionResultV1 } from '../actions/entrySessionProtocol.js';
-import type { TriageConfiguredStartRecoveryV1, TriageRunConfiguredActionResultV1 } from '../actions/configuredActionRunProtocol.js';
+import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
+import { TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResultV1Schema, type TriageRunConfiguredActionInputV1, type TriageRunConfiguredActionResultV1 as TriagePublicConfiguredResultV1 } from '../actions/configuredActionRunProtocol.js';
+import type { TriageConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1 } from '../actions/configuredActionRunProtocol.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
-import { canShareTriageNewSessionCheckoutV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
+import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
 import {
     readTriageActionExecutionPlacementV1,
@@ -34,13 +41,13 @@ import {
 import {
     projectTriageSessionPlacementCandidateV1,
     projectTriageNewSessionDestinationV1,
-    triageNewSessionDraftSeedV1,
 } from '../ui/header/newSessionDestination.js';
 import {
     requestTriageNewSessionDraft,
     type TriageNewSessionDraftHostV1,
 } from '../ui/header/newSessionDraftCommand.js';
 import {
+    projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1,
     type TriageNewSessionSeedHostV1,
 } from '../ui/header/newSessionSeedCommand.js';
 import type { TriageBulkSelectedEntryV1 } from '../ui/list/bulkSelectionEntries.js';
@@ -102,6 +109,24 @@ export type TriageBulkSessionOutcomeV1 = TriageBulkSessionUnitResultV1<
     TriageBulkSelectedEntryV1
 >;
 
+function readBulkStartFailure(results: readonly TriageBulkSessionOutcomeV1[]) {
+    for (const result of results) {
+        if (result.status === 'notStarted' && result.failure !== undefined) return result.failure;
+    }
+    return undefined;
+}
+
+export type TriageBulkSettledPhaseV1 = Readonly<{
+    kind: 'settled';
+    failure?: TriageNewSessionFailureV1;
+    results: readonly TriageBulkSessionOutcomeV1[];
+    /** The exact List set this result and its same-key retries belong to. */
+    selectionKeys: readonly string[];
+    /** Selected rows this window could no longer supply a payload for. */
+    unavailableKeys: readonly string[];
+    refusals: readonly TriageBulkActionRefusalV1<Pick<TriageBulkSelectedEntryV1, 'entryRef'>>[];
+}>;
+
 export type TriageBulkSessionsPhaseV1 =
     | Readonly<{ kind: 'idle' }>
     /** The action's profile, prompt and placement are being resolved. */
@@ -115,16 +140,8 @@ export type TriageBulkSessionsPhaseV1 =
         outcomes: readonly TriageBulkEntryOutcomeV1[];
         refusals: readonly TriageBulkActionRefusalV1<TriageBulkSelectedEntryV1>[];
     }>
-    | Readonly<{
-        kind: 'settled';
-        results: readonly TriageBulkSessionOutcomeV1[];
-        /** The exact List set this result and its same-key retries belong to. */
-        selectionKeys: readonly string[];
-        /** Selected rows this window could no longer supply a payload for. */
-        unavailableKeys: readonly string[];
-        refusals: readonly TriageBulkActionRefusalV1<Pick<TriageBulkSelectedEntryV1, 'entryRef'>>[];
-    }>
-    | Readonly<{ kind: 'unavailable'; reason: TriageBulkUnavailableReasonV1 }>;
+    | TriageBulkSettledPhaseV1
+    | Readonly<{ kind: 'unavailable'; reason: TriageBulkUnavailableReasonV1; failure?: TriageNewSessionFailureV1; lastSettlement?: TriageBulkSettledPhaseV1 }>;
 
 /**
  * Why nothing was started.
@@ -152,6 +169,7 @@ export type TriageBulkUnavailableReasonV1 =
     /** The catalog did not answer; the reference may well still be good. */
     | 'profileUnavailable'
     | 'promptUnavailable'
+    | 'handoffOutcomeUnknown'
     | 'dispatch'
     /** Every selected row lost its connection or its observation. */
     | 'noEntriesAvailable';
@@ -167,16 +185,21 @@ function referenceRefusal(
 
 export type TriageBulkSessionsControllerV1 = Readonly<{
     phase: TriageBulkSessionsPhaseV1;
+    /** Retained Action-owned outcomes and recovery from the most recent settled run. */
+    configuredResult: TriagePublicConfiguredResultV1 | null;
     /** Ignored while a press is in flight; otherwise runs exactly one. */
     run: (request: TriageBulkSessionsRequestV1) => void;
+    prepareAction: (request: TriageBulkSessionsRequestV1, options: Parameters<PluginUiActionControlController['prepare']>[0]) => ReturnType<PluginUiActionControlController['prepare']>;
+    prepareRetryAction: PluginUiActionControlController['prepare'];
+    settleAction: (execution: PluginActionExecution) => void;
     retryable: boolean;
     retry: () => void;
     /**
      * Withdraws the question. Sessions already created keep their outcomes —
      * they exist — and only units that have not started are abandoned.
      */
-    cancel: () => void;
-    reset: () => void;
+    cancel: () => Promise<void>;
+    reset: () => Promise<void>;
 }>;
 
 /** The mounted controls and Action adapter consume the controller's same live phases. */
@@ -188,9 +211,11 @@ export function canRetryTriageBulkSessionsForSelectionV1(
     state: Pick<TriageBulkSessionsControllerV1, 'phase' | 'retryable'>,
     selected: ReadonlySet<string>,
 ): boolean {
-    return state.retryable && state.phase.kind === 'settled'
-        && selected.size === state.phase.selectionKeys.length
-        && state.phase.selectionKeys.every((key) => selected.has(key));
+    const settlement = state.phase.kind === 'settled' ? state.phase
+        : state.phase.kind === 'unavailable' && state.phase.reason === 'handoffOutcomeUnknown' ? state.phase.lastSettlement : undefined;
+    return state.retryable && settlement !== undefined
+        && selected.size === settlement.selectionKeys.length
+        && settlement.selectionKeys.every((key) => selected.has(key));
 }
 
 export type TriageBulkSessionsRequestV1 = Readonly<{
@@ -207,9 +232,10 @@ export type TriageBulkSessionsRequestV1 = Readonly<{
 const IDLE: TriageBulkSessionsPhaseV1 = Object.freeze({ kind: 'idle' });
 const RESOLVING: TriageBulkSessionsPhaseV1 = Object.freeze({ kind: 'resolving' });
 const CHOOSING: TriageBulkSessionsPhaseV1 = Object.freeze({ kind: 'choosing' });
+const START_ENTRY_ACTION_ID = buildQualifiedPluginContributionKey({ pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 });
 
-function unavailable(reason: TriageBulkUnavailableReasonV1): TriageBulkSessionsPhaseV1 {
-    return Object.freeze({ kind: 'unavailable', reason });
+function unavailable(reason: TriageBulkUnavailableReasonV1, failure?: TriageNewSessionFailureV1): TriageBulkSessionsPhaseV1 {
+    return Object.freeze({ kind: 'unavailable', reason, ...(failure === undefined ? {} : { failure }) });
 }
 
 export function isTriageBulkSessionOutcomeRetryableV1(
@@ -353,17 +379,6 @@ function preferTriageBulkStartResultV1(
     return Object.freeze({ ...preferred, delivery });
 }
 
-function sameTriageBulkEntryRefV1(
-    left: TriageBulkEntryOutcomeV1['entryRef'],
-    right: TriageBulkEntryOutcomeV1['entryRef'],
-): boolean {
-    return left.source.pluginId === right.source.pluginId
-        && left.source.localId === right.source.localId
-        && left.kindId === right.kindId
-        && left.collisionScope === right.collisionScope
-        && left.entryId === right.entryId;
-}
-
 function preferKnownValue<T extends string>(
     previous: T,
     retried: T,
@@ -377,7 +392,7 @@ function mergeTriageBulkEntryOutcomesV1(
     retried: readonly TriageBulkEntryOutcomeV1[],
 ): readonly TriageBulkEntryOutcomeV1[] {
     return Object.freeze(retried.map((candidate) => {
-        const known = previous.find((entry) => sameTriageBulkEntryRefV1(entry.entryRef, candidate.entryRef));
+        const known = previous.find((entry) => sameTriageEntryReference(entry.entryRef, candidate.entryRef));
         if (known === undefined) return candidate;
         return Object.freeze({
             ...candidate,
@@ -467,6 +482,9 @@ function sameTriageBulkExecutionPlacementV1(
     right: TriageActionExecutionPlacementV1,
 ): boolean {
     return left.directory === right.directory
+        && left.directoryIntent?.kind === right.directoryIntent?.kind
+        && (left.directoryIntent?.kind !== 'path' || right.directoryIntent?.kind !== 'path'
+            || left.directoryIntent.path === right.directoryIntent.path)
         && left.executionTarget.serverId === right.executionTarget.serverId
         && left.executionTarget.machineId === right.executionTarget.machineId;
 }
@@ -569,9 +587,11 @@ export type TriageBulkHostV1 = TriageBulkSessionExecutionHostV1
     & TriageProjectRegistryHostV1
     & TriageActionResolutionHostV1
     & Pick<PluginUiHostApi, 'selectActionInput'>
+    & Pick<PluginUiHostApi, 'executeAction'>
     & Readonly<{
         context(options?: Parameters<PluginUiHostApi['context']>[0]): Promise<Readonly<{
             targetedContributions?: PluginUiTargetedContributionsV1 | null;
+            accountScope?: Readonly<{ serverId: string; accountId: string }>;
         }>>;
     }>;
 
@@ -646,11 +666,15 @@ export function createTriageBulkEntrySessionsController(
     const inFlight = ({ current: false } as { current: boolean });
     const retired = ({ current: false } as { current: boolean });
     const abort = ({ current: null } as { current: AbortController | null });
+    let stopped = false;
+    let activeRequestIdentity: Readonly<{ actionId: string; requestId: string }> | null = null;
+    let completion: Promise<void> = Promise.resolve();
     const retryContext = ({ current: null } as { current: TriageBulkRetryContextV1 | null });
     const mintCreationKey = options?.mintCreationKey ?? mintTriageOpaqueIdV1;
 
     const run = (request: TriageBulkSessionsRequestV1) => {
         if (inFlight.current) return;
+        clearConfiguredProjection();
         retryContext.current = null;
         const action = request.action;
         if (requiresTriageActionInstructionV1(action.target)
@@ -707,10 +731,11 @@ export function createTriageBulkEntrySessionsController(
             return;
         }
         inFlight.current = true;
+        stopped = false;
         const controller = new AbortController();
         abort.current = controller;
         setPhase(RESOLVING);
-        void (async () => {
+        completion = (async () => {
             try {
                 let plan = initialPlan;
                 // 1. BOTH of the action's references, through the one resolver
@@ -719,18 +744,24 @@ export function createTriageBulkEntrySessionsController(
                 //    honoured refuses here — never after Sessions exist, and
                 //    never by quietly degrading to the default the person
                 //    configured away from.
-                const references = await resolveTriageActionReferencesV1(
-                    host,
-                    action,
-                    { signal: controller.signal },
-                );
+                const [references, registry] = await Promise.all([
+                    resolveTriageActionReferencesV1(
+                        host,
+                        action,
+                        { signal: controller.signal },
+                    ),
+                    readTriageProjectRegistryV1(
+                        host,
+                        { signal: controller.signal },
+                    ),
+                ]);
                 if (retired.current) return;
-                if (controller.signal.aborted) {
+                if (stopped || controller.signal.aborted) {
                     setPhase(IDLE);
                     return;
                 }
                 if (references.status !== 'resolved') {
-                    setPhase(unavailable(referenceRefusal(references)));
+                    setPhase(unavailable(referenceRefusal(references), references.status === 'referenceUnavailable' ? references.failure : undefined));
                     return;
                 }
                 const preferences = references.profile?.preferences;
@@ -743,15 +774,7 @@ export function createTriageBulkEntrySessionsController(
                 // then applied to the entries of each resulting Session: once
                 // for a shared/seed destination, independently for each unit
                 // of the per-entry destination.
-                const registry = await readTriageProjectRegistryV1(
-                    host,
-                    { signal: controller.signal },
-                );
-                if (retired.current) return;
-                if (controller.signal.aborted) {
-                    setPhase(IDLE);
-                    return;
-                }
+                const placementFailure = registry.status === 'unavailable' ? registry.failure : undefined;
                 const placementFor = (
                     entries: readonly Pick<TriageBulkSelectedEntryV1, 'repository'>[],
                 ): TriageBulkSeedPlacementV1 => resolveTriageBulkSeedPlacementV1({
@@ -770,18 +793,25 @@ export function createTriageBulkEntrySessionsController(
                     const allEntries = plan.status === 'seedNewSession' ? plan.entries : plan.units.flatMap((unit) => unit.entries);
                     if (allEntries.some((entry) => entry.reviewWorkspace === undefined)) {
                         const context = await host.context({ signal: controller.signal });
+                        if (retired.current) return;
+                        if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
                         const complete = new Map<string, TriageBulkSessionsRequestV1['entries'][number]>();
-                        for (const entry of allEntries) {
-                            if (controller.signal.aborted || retired.current) break;
-                            const facts = entry.reviewWorkspace !== undefined || context.targetedContributions === null ? null
-                                : await readTriageEntrySessionFactsV1(host, {
+                        const targetedContributions = context.targetedContributions;
+                        if (targetedContributions === null) {
+                            for (const entry of allEntries) complete.set(entry.key, entry);
+                        } else {
+                            const fetched = await Promise.all(allEntries.map(async (entry) => {
+                                if (entry.reviewWorkspace !== undefined) return [entry.key, entry] as const;
+                                const facts = await readTriageEntrySessionFactsV1(host, {
                                     entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId,
                                     ...(entry.lastKnownLocator === undefined ? {} : { lastKnownLocator: entry.lastKnownLocator }),
-                                }, context.targetedContributions, controller.signal);
-                            complete.set(entry.key, facts ?? entry);
+                                }, targetedContributions, controller.signal);
+                                return [entry.key, facts ?? entry] as const;
+                            }));
+                            for (const [key, value] of fetched) complete.set(key, value);
                         }
                         if (retired.current) return;
-                        if (controller.signal.aborted) { setPhase(IDLE); return; }
+                        if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
                         plan = plan.status === 'seedNewSession'
                             ? { ...plan, entries: plan.entries.map((entry) => complete.get(entry.key) ?? entry) }
                             : { ...plan, units: plan.units.map((unit) => ({ ...unit, entries: unit.entries.map((entry) => complete.get(entry.key) ?? entry) })) };
@@ -803,23 +833,38 @@ export function createTriageBulkEntrySessionsController(
 
                 if (plan.status === 'seedNewSession') {
                     const placement = placementFor(plan.entries);
+                    const preparationAction = checkoutIntent === 'preparedReviewWorkspace' ? plan.entries[0]?.reviewWorkspace?.operation.action : undefined;
+                    const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
+                        ? plan.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: plan.entries[0].repository }
+                        : { kind: 'saved' as const };
                     const seeded = await seedNewSession({
                         host,
                         entries: plan.entries,
                         promptText,
                         profileId: action.profileId,
+                        actionDefault: triageActionDefaultSeedV1(action),
                         checkoutIntent,
                         placement,
+                        // A prepared PR checkout needs a clone of this repository: only the matched projects can host it.
+                        matchedCandidates: checkoutIntent === 'preparedReviewWorkspace'
+                            ? (placement.kind === 'none' ? [] : placement.candidates).map(projectTriageSessionPlacementCandidateV1)
+                            : undefined,
+                        projectQuery,
                         signal: controller.signal,
+                        isCurrent: () => !stopped && !controller.signal.aborted,
+                        ...(preparationAction === undefined ? {} : { requestId: mintTriageOpaqueIdV1(),
+                            onRequest: (requestId: string | null) => { activeRequestIdentity = requestId === null ? null
+                                : { actionId: buildQualifiedPluginContributionKey(preparationAction), requestId }; } }),
                     });
                     if (retired.current) return;
-                    if (seeded.status === 'cancelled') {
+                    if (stopped || seeded.status === 'cancelled') {
                         setPhase(IDLE);
                         return;
                     }
                     if (seeded.status !== 'seeded') {
                         setPhase(unavailable(seeded.status === 'refused' ? seeded.reason
-                            : seeded.status === 'unsupported' ? 'newSessionUnsupported' : 'newSessionUnavailable'));
+                            : seeded.status === 'unsupported' ? 'newSessionUnsupported' : 'newSessionUnavailable',
+                            (seeded.status === 'unavailable' ? seeded.failure : undefined) ?? placementFailure));
                         return;
                     }
                     setPhase(Object.freeze({
@@ -847,30 +892,34 @@ export function createTriageBulkEntrySessionsController(
                 for (const unit of plan.units) {
                     const placement = placementFor(unit.entries);
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
+                    const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
+                        ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
+                        : { kind: 'saved' as const };
                     setPhase(CHOOSING);
                     const explicitSettlement = request.settlementForEntries?.(unit.entries);
                     const draft = explicitSettlement === undefined ? await requestTriageNewSessionDraft(
                         host,
-                        triageNewSessionDraftSeedV1(
-                            {},
-                            placement.kind === 'exact' ? placement.placement : undefined,
-                            {
+                        {
+                            preference: {},
+                            placement: placement.kind === 'exact' ? placement.placement : undefined,
+                            actionContext: {
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
                                 checkoutIntent,
-                                ...(placementCandidates.length === 0 ? {} : { candidates: placementCandidates }),
                             },
-                        ),
+                            projectQuery: placementCandidates.length > 0 && (placement.kind !== 'exact' || placementCandidates.length > 1)
+                                ? projectQuery : undefined,
+                        },
                         { signal: controller.signal },
                     ) : { status: 'settled' as const, settlement: explicitSettlement };
                     if (retired.current) return;
-                    if (draft.status === 'cancelled' || controller.signal.aborted) {
+                    if (draft.status === 'cancelled' || stopped || controller.signal.aborted) {
                         setPhase(IDLE);
                         return;
                     }
                     if (draft.status !== 'settled') {
                         setPhase(unavailable(draft.status === 'unsupported'
                             ? 'newSessionUnsupported'
-                            : 'newSessionUnavailable'));
+                            : 'newSessionUnavailable', (draft.status === 'unavailable' ? draft.failure : undefined) ?? placementFailure));
                         return;
                     }
                     const admitted = projectTriageNewSessionDestinationV1({
@@ -917,8 +966,10 @@ export function createTriageBulkEntrySessionsController(
                     inputForUnit: (unit) => inputs.find(
                         (candidate) => candidate.creationKey === unit.creationKey,
                     )!.input,
-                    onPreparationCancelled: () => controller.abort(),
+                    onPreparationCancelled: () => { stopped = true; },
                     signal: controller.signal,
+                    isStopped: () => stopped,
+                    onRequest: (requestId) => { activeRequestIdentity = requestId === null ? null : { actionId: START_ENTRY_ACTION_ID, requestId }; },
                     onStarted: () => {
                         started += 1;
                         if (!retired.current) {
@@ -926,10 +977,10 @@ export function createTriageBulkEntrySessionsController(
                         }
                     },
                 });
-                if (retired.current) return;
                 setPhase(Object.freeze({
                     kind: 'settled',
                     results,
+                    failure: readBulkStartFailure(results),
                     selectionKeys: Object.freeze([
                         ...request.entries.map((entry) => entry.key),
                         ...(request.unavailableKeys ?? []),
@@ -937,9 +988,9 @@ export function createTriageBulkEntrySessionsController(
                     unavailableKeys: request.unavailableKeys ?? [],
                     refusals: plan.refusals,
                 }));
-            } catch {
+            } catch (error) {
                 if (!retired.current) {
-                    setPhase(controller.signal.aborted ? IDLE : unavailable('dispatch'));
+                    setPhase(stopped || isHostCancellation(error, controller.signal) ? IDLE : unavailable('dispatch', projectTriageNewSessionFailureV1(error)));
                 }
             } finally {
                 inFlight.current = false;
@@ -961,15 +1012,16 @@ export function createTriageBulkEntrySessionsController(
 
         const prior = phase;
         inFlight.current = true;
+        stopped = false;
         const controller = new AbortController();
         abort.current = controller;
         let started = 0;
         setPhase(Object.freeze({ kind: 'starting', started, total: units.length }));
-        void (async () => {
+        completion = (async () => {
             try {
                 const resolved = await resolveTriageConfiguredActionForExecutionV1(host, context.action.actionId, undefined, { signal: controller.signal });
                 if (retired.current) return;
-                if (controller.signal.aborted || resolved.status !== 'resolved') {
+                if (stopped || controller.signal.aborted || resolved.status !== 'resolved') {
                     setPhase(prior);
                     return;
                 }
@@ -992,8 +1044,10 @@ export function createTriageBulkEntrySessionsController(
                     inputForUnit: (unit) => context.inputs.find(
                         (candidate) => candidate.creationKey === unit.creationKey,
                     )!.input,
-                    onPreparationCancelled: () => controller.abort(),
+                    onPreparationCancelled: () => { stopped = true; },
                     signal: controller.signal,
+                    isStopped: () => stopped,
+                    onRequest: (requestId) => { activeRequestIdentity = requestId === null ? null : { actionId: START_ENTRY_ACTION_ID, requestId }; },
                     previousResults: prior.results,
                     onStarted: () => {
                         started += 1;
@@ -1002,13 +1056,15 @@ export function createTriageBulkEntrySessionsController(
                         }
                     },
                 });
-                if (retired.current) return;
+                const results = mergeTriageBulkRetryResultsV1(prior.results, retried);
                 setPhase(Object.freeze({
                     ...prior,
-                    results: mergeTriageBulkRetryResultsV1(prior.results, retried),
+                    failure: readBulkStartFailure(results),
+                    results,
                 }));
-            } catch {
-                if (!retired.current) setPhase(prior);
+            } catch (error) {
+                if (!retired.current) setPhase(stopped || isHostCancellation(error, controller.signal) ? prior
+                    : { ...prior, failure: projectTriageNewSessionFailureV1(error) });
             } finally {
                 inFlight.current = false;
                 notify();
@@ -1017,17 +1073,123 @@ export function createTriageBulkEntrySessionsController(
         })();
     };
 
-    const cancel = () => { abort.current?.abort(); };
-    const reset = () => {
+    const cancel = async () => {
+        stopped = true;
+        const requestIdentity = activeRequestIdentity;
+        if (requestIdentity === null) return;
+        const [result, context] = await Promise.all([
+            host.executeAction<'action.operations.list'>('action.operations.list', { requestIdentity }),
+            host.context(),
+        ]);
+        const operation = result.items[0];
+        if (!operation || !context.accountScope) throw new PluginError({ code: 'unavailable', diagnostics: [
+            { code: 'action_operation_not_found', severity: 'error' },
+        ] });
+        const cancellation = await host.executeAction<'action.operations.cancel'>('action.operations.cancel', {
+            serverId: context.accountScope.serverId, machineId: operation.scope.machineId, operationId: operation.operationId,
+        });
+        if (cancellation.kind !== 'requested' && cancellation.kind !== 'already_settled') throw new PluginError({ code: 'unavailable', diagnostics: [
+            { code: 'action_operation_stop_unconfirmed', severity: 'error' },
+        ] });
+    };
+    const reset = async () => {
         if (inFlight.current) {
-            abort.current?.abort();
+            await cancel();
             return;
         }
+        clearConfiguredProjection();
         retryContext.current = null;
         setPhase(IDLE);
     };
 
-    const readSnapshot = (): TriageBulkSessionsControllerV1 => Object.freeze({ phase, run, retryable: readRetryable(), retry, cancel, reset });
+    let configuredRequest: TriageBulkSessionsRequestV1 | null = null;
+    let configuredInput: TriageRunConfiguredActionInputV1 | null = null;
+    let configuredResult: TriagePublicConfiguredResultV1 | null = null;
+    let releasePreparation: (() => void) | undefined;
+    let configuredOutcomeUnknown = false;
+    let configuredSettlement: TriageBulkSettledPhaseV1 | undefined;
+    const clearConfiguredProjection = () => {
+        releasePreparation?.();
+        releasePreparation = undefined;
+        configuredRequest = null;
+        configuredInput = null;
+        configuredResult = null;
+        configuredOutcomeUnknown = false;
+        configuredSettlement = undefined;
+    };
+    const markConfiguredOutcomeUnknown = () => {
+        configuredOutcomeUnknown = true;
+        if (!retired.current) setPhase({ kind: 'unavailable', reason: 'handoffOutcomeUnknown',
+            ...(configuredSettlement === undefined ? {} : { lastSettlement: configuredSettlement }) });
+    };
+    const prepareAction: TriageBulkSessionsControllerV1['prepareAction'] = (request, options) => {
+        if (inFlight.current || retired.current || options.signal.aborted || configuredOutcomeUnknown && configuredResult?.recovery === undefined || request.entries.length === 0) return null;
+        const entries = request.entries.map(entry => ({ entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId }));
+        const handoff = { task: 'fix', configuredActionId: request.action.actionId,
+            context: { kind: 'entries', entries, destination: request.destination },
+            evidence: entries.map(entry => ({ kind: 'entry', entry })), sessionChoice: { kind: 'configured' },
+            agentChoice: { kind: 'configured' }, delivery: 'configured' };
+        const sameRequest = configuredInput !== null && JSON.stringify(configuredInput.handoff) === JSON.stringify(handoff);
+        if (configuredOutcomeUnknown && !sameRequest) return null;
+        const recovery = sameRequest ? configuredResult?.recovery : undefined;
+        if (!sameRequest) { configuredResult = null; configuredSettlement = undefined; }
+        configuredInput = TriageRunConfiguredActionInputV1Schema.parse({ v: 1, handoff, ...(recovery === undefined ? {} : { resumeStart: recovery }) });
+        configuredRequest = request;
+        inFlight.current = true;
+        const cancel = () => { inFlight.current = false; markConfiguredOutcomeUnknown(); };
+        options.signal.addEventListener('abort', cancel, { once: true });
+        releasePreparation = () => options.signal.removeEventListener('abort', cancel);
+        setPhase(RESOLVING);
+        return { input: projectNativeJsonValueForTransport(configuredInput) };
+    };
+    const prepareRetryAction: TriageBulkSessionsControllerV1['prepareRetryAction'] = options => configuredRequest === null || configuredResult?.recovery === undefined
+        ? null : prepareAction(configuredRequest, options);
+    const settleAction: TriageBulkSessionsControllerV1['settleAction'] = execution => {
+        releasePreparation?.(); releasePreparation = undefined;
+        inFlight.current = false;
+        if (retired.current || configuredRequest === null) return;
+        if (execution.status === 'idle' || execution.status === 'pending') return;
+        if (execution.status === 'error') { setPhase(unavailable('dispatch', {
+            codes: [execution.code, ...(execution.diagnostics ?? []).map(diagnostic => diagnostic.code)],
+            ...(execution.requestId === undefined ? {} : { requestId: execution.requestId }),
+        })); return; }
+        const parsed = execution.status === 'success' ? TriageRunConfiguredActionResultV1Schema.safeParse(execution.result) : null;
+        if (!parsed?.success) { markConfiguredOutcomeUnknown(); return; }
+        configuredResult = parsed.data;
+        configuredOutcomeUnknown = false;
+        const result = parsed.data;
+        const request = configuredRequest;
+        const results: TriageBulkSessionOutcomeV1[] = (result.results ?? []).map(retained => {
+            const entries = retained.entryRefs.flatMap(ref => request.entries.filter(entry => sameTriageEntryReference(entry.entryRef, ref)));
+            const unit = { creationKey: retained.creationKey, entries };
+            return retained.status === 'settled'
+                ? { unit, status: 'settled', outcome: { start: retained.start, entries: retained.entries } }
+                : { unit, status: retained.status };
+        });
+        const refusals: Extract<TriageBulkSessionsPhaseV1, { kind: 'settled' }>['refusals'][number][] = [];
+        for (const refusal of result.refusals ?? []) {
+            if (refusal.reason === 'workflowSubjectUnavailable' || refusal.reason === 'actionInapplicable') {
+                refusals.push({ entry: { entryRef: refusal.entryRef }, reason: refusal.reason });
+            }
+        }
+        if (result.status === 'seeded') {
+            const fullRefusals = refusals.flatMap(refusal => {
+                const entry = request.entries.find(entry => sameTriageEntryReference(entry.entryRef, refusal.entry.entryRef));
+                return entry === undefined ? [] : [{ entry, reason: refusal.reason }];
+            });
+            setPhase({ kind: 'seeded', outcomes: result.entries ?? [], refusals: fullRefusals });
+        } else if (result.status === 'cancelled') setPhase(IDLE);
+        else if (result.status === 'bulk') {
+            configuredSettlement = { kind: 'settled', results, refusals,
+                ...(result.failure === undefined ? {} : { failure: result.failure }),
+                selectionKeys: [...request.entries.map(entry => entry.key), ...(request.unavailableKeys ?? [])],
+                unavailableKeys: [...(result.unavailableKeys ?? []), ...(request.unavailableKeys ?? [])] };
+            setPhase(configuredSettlement);
+        }
+        else setPhase(unavailable('dispatch', result.failure));
+    };
+    const readSnapshot = (): TriageBulkSessionsControllerV1 => Object.freeze({ phase, run, prepareAction, prepareRetryAction, settleAction, configuredResult,
+        retryable: configuredInput === null ? readRetryable() : (phase.kind === 'settled' || configuredOutcomeUnknown && configuredSettlement !== undefined) && configuredResult?.recovery !== undefined, retry, cancel, reset });
     snapshot = readSnapshot();
     return Object.freeze({
         getSnapshot: () => snapshot,
@@ -1071,10 +1233,7 @@ export function createTriageBulkEntrySessionsController(
         activate: () => { retired.current = false; },
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         dispose: () => { retired.current = true; abort.current?.abort(); listeners.clear(); },
-        waitForSettled: () => inFlight.current ? new Promise<TriageBulkSessionsControllerV1>((resolve) => {
-            const listener = () => { if (!inFlight.current) { listeners.delete(listener); resolve(snapshot); } };
-            listeners.add(listener);
-        }) : Promise.resolve(snapshot),
+        waitForSettled: async () => { await completion; return snapshot; },
     });
 }
 
@@ -1083,6 +1242,7 @@ async function seedNewSession(input: Readonly<{
     entries: readonly TriageBulkSelectedEntryV1[];
     promptText: string | null;
     profileId: string | null;
+    actionDefault: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['actionDefault'];
     checkoutIntent: ReturnType<typeof resolveTriageActionCheckoutV1>;
     /**
      * The selection's one honest placement answer. An exact answer carries its
@@ -1090,13 +1250,20 @@ async function seedNewSession(input: Readonly<{
      * candidates instead of becoming the first path in the array.
      */
     placement: TriageBulkSeedPlacementV1;
+    matchedCandidates?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['matchedCandidates'];
+    projectQuery?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['projectQuery'];
     signal: AbortSignal;
+    requestId?: string;
+    onRequest?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['onRequest'];
+    isCurrent: () => boolean;
 }>): ReturnType<typeof requestTriageNewSessionAuthoringV1> {
-    const placementCandidates = input.placement.kind === 'none' ? [] : input.placement.candidates.map(projectTriageSessionPlacementCandidateV1);
     return await requestTriageNewSessionAuthoringV1(input.host, {
         entries: input.entries, promptText: input.promptText, profileId: input.profileId,
-        checkoutIntent: input.checkoutIntent, candidates: placementCandidates,
+        actionDefault: input.actionDefault,
+        checkoutIntent: input.checkoutIntent, matchedCandidates: input.matchedCandidates, projectQuery: input.projectQuery,
         placement: input.placement.kind === 'exact' ? input.placement.placement : null,
         signal: input.signal,
+        isCurrent: input.isCurrent,
+        ...(input.requestId === undefined ? {} : { requestId: input.requestId, onRequest: input.onRequest }),
     });
 }

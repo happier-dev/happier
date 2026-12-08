@@ -3,23 +3,25 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1, readFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { projectSessionInputReferencesV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import type { ProviderBoundModelRef } from '@happier-dev/protocol';
+import type { SessionModelRef } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
-import { pushMessageToQueueWithSpecialCommands, type SpecialCommandQueue } from '@/agent/runtime/queueSpecialCommands';
+import { pushMessageToQueueWithSpecialCommands, type SpecialCommandQueue, type ManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
+import { confirmLocallyConsumedPrompt, observeLocalSpecialCommandSettlement } from './localSpecialCommandSettlement';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveAppendSystemPromptModeOverride } from '@/agent/runtime/permissions/appendSystemPrompt';
 import { resolveProviderPromptWithReplaySeed } from '@/agent/runtime/replaySeed/replaySeedV1';
 import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
@@ -28,7 +30,7 @@ import type {
   ReplaySeedSettlement,
   UnsettledReplaySeedRetirement,
 } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
-import { isNonSteerablePromptPayload } from '@/cli/parsers/specialCommands';
+import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
 import { normalizePermissionModeToIntent } from './modeCanonical';
@@ -37,7 +39,7 @@ import type {
   PermissionModeQueuedPrompt,
   PermissionModeQueuedPromptMode,
 } from '@/agent/runtime/permissions/queuedPrompt';
-import { prepareSessionInputForProviderDispatch, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type SessionInputDispatchServices } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type SessionInputDispatchServices } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
 import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
@@ -55,8 +57,7 @@ export type SteerConfigDelta = Readonly<{
 /**
  * Outcome of an in-flight config-delta application (lane Q):
  * - `applied`: the backend verified the config is effective for the running turn.
- * - `scheduled_in_turn`: the backend owns the delta and will apply it at the next safe point
- *   DURING the current turn (still before/independent of the steered text's effect window).
+ * - `scheduled_in_turn`: the delta is not effective yet; input stays queued until a new turn.
  * - `unsupported` / `failed`: the backend cannot own the delta mid-turn — the message must take
  *   the legacy queue path (config applies when the queue drains at turn end).
  */
@@ -77,7 +78,10 @@ export type InFlightSteerController = Readonly<{
   /** Current turn mode, which may differ from the Session's owner baseline. */
   readActivePermissionMode?: () => PermissionMode;
   /** Exact running-session selection; null means the owner is not yet provable. */
-  readActiveModelSelection?: () => ProviderBoundModelRef | null;
+  readActiveModelSelection?: () => SessionModelRef | null;
+  isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
+  /** The Session transition owner's model for the next ordinary prompt. */
+  readArmedModelSelection?: () => SessionModelRef | null;
   /**
    * Whether the runtime is currently processing a turn (i.e. can accept steer input).
    */
@@ -143,7 +147,7 @@ export type InFlightSteerController = Readonly<{
     userMessageSeq: number | null;
     userMessageSeqs?: readonly number[];
     preparationFailure?: Readonly<{ code: string; retryable: boolean }>;
-    reason?: 'unsupported_action' | 'steering_unavailable' | 'conditional_steer_unavailable' | 'model_not_granted' | 'permission_mode_not_granted';
+    reason?: 'unsupported_action' | 'steering_unavailable' | 'conditional_steer_unavailable' | PreDispatchInputRejectionCodeV1;
   }>) => void;
   /**
    * Publish conservative effect-possible evidence after a provider steer invocation throws.
@@ -178,6 +182,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   getCurrentPermissionMode: () => PermissionMode | undefined;
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
   inFlightSteer?: InFlightSteerController | null;
+  manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   /** Session-scoped hold for an accepted seed whose metadata retirement has not succeeded. */
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
 }): {
@@ -248,25 +253,25 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return true;
     }
 
-    const rejectCallerInput = (reason: 'model_not_granted' | 'permission_mode_not_granted'): void => {
+    const rejectCallerInput = (reason: PreDispatchInputRejectionCodeV1): void => {
       opts.inFlightSteer?.rejectPromptBeforeProvider?.({
         localIds, userMessageSeq,
         ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
         reason,
       });
     };
-    const requestedPermissionMode = normalizePermissionModeToIntent(message.meta?.permissionMode)
-      ?? opts.getCurrentPermissionMode() ?? 'default';
-    if (message.callerInputConstraints && !isPermissionModeGrantedV1(message.callerInputConstraints, requestedPermissionMode)) {
-      rejectCallerInput('permission_mode_not_granted');
-      return true;
-    }
-
+    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored');
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
       messagePermissionModeRaw: message.meta?.permissionMode,
+      callerInputConstraints: message.callerInputConstraints,
+      ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
     });
 
+    if (!resolvedMode.ok) {
+      rejectCallerInput('field' in resolvedMode ? SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE : resolvedMode.reason);
+      return true;
+    }
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
 
     const text = message.content.text;
@@ -274,7 +279,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // It must not rerun ingress local-path trust; alias-only legacy metadata is
     // the sole path that still reaches the compatibility reader below.
     const admittedStructuredInput = readAdmittedHappierStructuredInputV1FromMeta(message.meta);
-    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored');
     const actionRequestAttributionV1 = message.actionRequestAttributionV1
       ? materializeActionRequestAttributionV1(message.actionRequestAttributionV1) : undefined;
     const inputProvenance = readSessionMessageProvenance(message.meta, 'stored') ?? undefined;
@@ -358,8 +362,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       if (!modelOverride || modelOverride.kind === 'invalid_structured') return null;
       if (modelOverride.kind === 'structured') return modelOverride.selection;
       const active = opts.inFlightSteer?.readActiveModelSelection?.() ?? null;
-      return active?.providerConnectionId === null
-        && active.agentTargetKey === opts.agentTargetKey
+      if (!active || active.agentTargetKey !== opts.agentTargetKey) return null;
+      if ('source' in active) return active.modelId === modelOverride.modelId ? active : null;
+      return active.providerConnectionId === null
         ? { ...active, modelId: modelOverride.modelId }
         : null;
     })();
@@ -459,7 +464,19 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     const enqueuePrompt = (): void => {
-      if (structuredInput || attachments.length) {
+      if (parseSpecialCommand(text).type === 'compact' && opts.manualCompaction) {
+        const result = opts.manualCompaction.enqueue(queuedPrompt, queueMode);
+        if (result.status !== 'admitted') {
+          observeLocalSpecialCommandSettlement({ session, message: queuedPrompt, outcome: {
+            kind: 'rejected_before_effect',
+            diagnosticMessage: result.status === 'already_pending'
+              ? 'A compaction is already queued or running.'
+              : 'Manual compaction is unavailable for this Session.',
+          } });
+          confirmLocallyConsumedPrompt(session, queuedPrompt);
+          return;
+        }
+      } else if (structuredInput || attachments.length) {
         opts.queue.pushIsolate(queuedPrompt, queueMode);
       } else {
         pushMessageToQueueWithSpecialCommands({
@@ -582,7 +599,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       (steer.canSteerPrompt?.() ?? steer.isTurnInFlight()) &&
       (steer.isProviderInputAdmitted?.() ?? true) &&
       !isNonSteerablePromptPayload(text) &&
-      !modelOverride &&
+      (!modelOverride || (modelSelection !== null && steer.isActivePromptModelSelection?.(modelSelection) === true)) &&
+      (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
       (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
     );
     if (isExactClaimedSteer && !canSteerCurrentProviderTurn) {
@@ -628,7 +646,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             return;
           }
           const constraints = message.callerInputConstraints;
-          if (constraints && !isModelRefGrantedV1(constraints, steer.readActiveModelSelection?.() ?? 'automatic')) {
+          if (constraints && !isModelRefGrantedV1(constraints, modelSelection ?? steer.readActiveModelSelection?.() ?? 'automatic')) {
             rejectCallerInput('model_not_granted');
             return;
           }
@@ -645,7 +663,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               configOutcome = { status: 'failed', reason: 'config_apply_threw' };
             }
             if (stopForLostBinding()) return;
-            if (configOutcome.status !== 'applied' && configOutcome.status !== 'scheduled_in_turn') {
+            if (configOutcome.status !== 'applied') {
               // The backend cannot own the config mid-turn: legacy queue path (the mode applies
               // when the queue drains). The steer was never accepted, so this is not a bounce.
               queueUnavailableSteer();
@@ -718,10 +736,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             }
 
             if (replaySeedText !== null) {
-              const referenceChars = projectSessionInputReferencesV1({ text: '',
-                references: resolvedContext.promptContext.references }).boundedBlockChars;
+              const requiredFrame = renderSessionInputProviderPrompt({ prompt: queuedPrompt,
+                transformedUserText: '', providerNativeCommand, resolvedContext });
               const fitted = fitHappierReplaySeedWithinTotalBudget({ seedText: replaySeedText,
-                reservedChars: referenceChars ? referenceChars + 2 : 0, maxPromptChars: configuration.replaySeedMaxChars });
+                reservedChars: requiredFrame.length ? requiredFrame.length + 2 : 0, maxPromptChars: configuration.replaySeedMaxChars });
               if (fitted) providerText = `${fitted}\n\n${text}`;
               else {
                 // A seed that never reached the provider must not be retired on acceptance.
@@ -941,7 +959,7 @@ function resolveModelOverrideFromUserMessage(
   message: UserMessage,
   agentTargetKey: string | undefined,
 ): Readonly<
-  | { kind: 'structured'; selection: ProviderBoundModelRef }
+  | { kind: 'structured'; selection: SessionModelRef }
   | { kind: 'invalid_structured' }
   | { kind: 'legacy'; modelId: string }
 > | null {
@@ -959,6 +977,8 @@ function resolveModelOverrideFromUserMessage(
 }
 
 type PermissionModeQueueSessionBinding = {
+  observeProviderInputSettlement?: ApiSessionClient['observeProviderInputSettlement'];
+  confirmUserMessageLocallyConsumed?: ApiSessionClient['confirmUserMessageLocallyConsumed'];
   sessionId: string;
   onUserMessage: (handler: SessionProviderInputConsumer) => void;
   updateMetadata: (updater: (current: Metadata) => Metadata) => Promise<void> | void;

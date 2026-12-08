@@ -1,21 +1,26 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
-import { z as zMini } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { z as zMini } from '../zodRuntimePolicy.js';
 import { SessionAuthoringTerminalV1Schema } from './authoring/creationFieldsV1.js';
 import { OperationUpdateRequiredV1Schema } from '../compat/operationUpdateRequiredV1.js';
-import { SessionAccessErrorCodeV1Schema } from './access/sessionAccessOperationsV1.js';
+import { SessionAccessErrorCodeV1Schema } from './access/sessionAccessErrorCodeV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
 
 import {
   CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES,
+  ConnectedServiceUxDiagnosticCurrentV1Schema,
   isConnectedServiceUxDiagnosticV1,
   normalizeConnectedServiceUxDiagnosticV1,
   type ConnectedServiceUxDiagnosticV1,
 } from '../connect/connectedServiceUxDiagnostics.js';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '../providers/errors.js';
 import { SpawnFailureV1Schema } from '../machines/processes/spawnFailureV1.js';
-export { SessionSpawnLaunchErrorV1Schema, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
+export { SessionSpawnLaunchErrorV1Schema, SESSION_SPAWN_CHILD_STDERR_MAX_BYTES, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
 import { SessionSpawnLaunchErrorV1Schema, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
+import { SessionCreationCurrentnessFailureV1Schema } from './creation/sessionSpawnLaunchErrorV1.js';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorCode } from './creation/spawnSessionErrorCode.js';
+export { SPAWN_SESSION_ERROR_CODES, SpawnSessionErrorCodeSchema, type SpawnSessionErrorCode } from './creation/spawnSessionErrorCode.js';
 
 // Process launch accepts the existing daemon modes, not integrated UI authoring.
 export const SpawnSessionTerminalSchema = lazyZodSchema(() => {
@@ -36,68 +41,6 @@ export const SpawnSessionExecutionAuthorizationSchema = lazyZodSchema(() => z.st
   requestedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type SpawnSessionExecutionAuthorization = z.infer<typeof SpawnSessionExecutionAuthorizationSchema>;
-
-export const SPAWN_SESSION_ERROR_CODES = {
-  INVALID_REQUEST: 'INVALID_REQUEST',
-  INVALID_ENVIRONMENT_VARIABLES: 'INVALID_ENVIRONMENT_VARIABLES',
-  AUTH_ENV_UNEXPANDED: 'AUTH_ENV_UNEXPANDED',
-  RESUME_NOT_SUPPORTED: 'RESUME_NOT_SUPPORTED',
-  RESUME_MISSING_ENCRYPTION_KEY: 'RESUME_MISSING_ENCRYPTION_KEY',
-  RESUME_UNSUPPORTED_ENCRYPTION_VARIANT: 'RESUME_UNSUPPORTED_ENCRYPTION_VARIANT',
-  DIRECTORY_CREATE_FAILED: 'DIRECTORY_CREATE_FAILED',
-  SESSION_DIRECTORY_MISSING: 'SESSION_DIRECTORY_MISSING',
-  SPAWN_VALIDATION_FAILED: 'SPAWN_VALIDATION_FAILED',
-  AGENT_CLI_MISSING: 'agent_cli_missing',
-  AGENT_SIGNED_OUT: 'agent_signed_out',
-  BACKEND_DISABLED: 'backend_disabled',
-  SPAWN_NO_PID: 'SPAWN_NO_PID',
-  CHILD_EXITED_BEFORE_WEBHOOK: 'CHILD_EXITED_BEFORE_WEBHOOK',
-  SESSION_WEBHOOK_TIMEOUT: 'SESSION_WEBHOOK_TIMEOUT',
-  SPAWN_FAILED: 'SPAWN_FAILED',
-  ACCOUNT_SCOPE_CHANGED: 'ACCOUNT_SCOPE_CHANGED',
-  DAEMON_RPC_UNAVAILABLE: 'DAEMON_RPC_UNAVAILABLE',
-  DAEMON_DRAINING: 'daemon_draining',
-  DAEMON_SHUTTING_DOWN: 'daemon_shutting_down',
-  SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED: 'not_authenticated',
-  SESSION_INITIAL_ACCESS_RECIPIENT_KEY_UNAVAILABLE: 'recipient_key_unavailable',
-  SESSION_INITIAL_ACCESS_INVALID_RECIPIENT_ENVELOPE: 'session_access_invalid_recipient_envelope',
-  SESSION_INITIAL_ACCESS_REQUEST_FAILED: 'session_access_request_failed',
-  SESSION_INITIAL_ACCESS_SUBJECT_NOT_FOUND: 'session_access_subject_not_found',
-  SESSION_INITIAL_ACCESS_DATA_KEY_UNAVAILABLE: 'session_data_key_unavailable',
-  UNEXPECTED: 'UNEXPECTED',
-} as const;
-
-export const SpawnSessionErrorCodeSchema = lazyZodSchema(() => z.enum([
-  SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-  SPAWN_SESSION_ERROR_CODES.INVALID_ENVIRONMENT_VARIABLES,
-  SPAWN_SESSION_ERROR_CODES.AUTH_ENV_UNEXPANDED,
-  SPAWN_SESSION_ERROR_CODES.RESUME_NOT_SUPPORTED,
-  SPAWN_SESSION_ERROR_CODES.RESUME_MISSING_ENCRYPTION_KEY,
-  SPAWN_SESSION_ERROR_CODES.RESUME_UNSUPPORTED_ENCRYPTION_VARIANT,
-  SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
-  SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING,
-  SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-  SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-  SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT,
-  SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED,
-  SPAWN_SESSION_ERROR_CODES.SPAWN_NO_PID,
-  SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
-  SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-  SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-  SPAWN_SESSION_ERROR_CODES.ACCOUNT_SCOPE_CHANGED,
-  SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-  SPAWN_SESSION_ERROR_CODES.DAEMON_DRAINING,
-  SPAWN_SESSION_ERROR_CODES.DAEMON_SHUTTING_DOWN,
-  SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_NOT_AUTHENTICATED,
-  SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_RECIPIENT_KEY_UNAVAILABLE,
-  SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_INVALID_RECIPIENT_ENVELOPE,
-  SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_REQUEST_FAILED,
-  SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_SUBJECT_NOT_FOUND,
-  SPAWN_SESSION_ERROR_CODES.SESSION_INITIAL_ACCESS_DATA_KEY_UNAVAILABLE,
-  SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-]));
-
-export type SpawnSessionErrorCode = (typeof SPAWN_SESSION_ERROR_CODES)[keyof typeof SPAWN_SESSION_ERROR_CODES];
 
 /**
  * Structured, machine-recognizable detail attached to a spawn error so clients can react
@@ -143,12 +86,15 @@ export const SPAWN_SESSION_ERROR_DETAIL_KINDS = {
    * placement and must terminate the losing creation attempt.
    */
   SESSION_CREATION_CORRESPONDENCE_CONFLICT: 'session_creation_correspondence_conflict',
+  SESSION_CREATION_MANAGED_TARGET_BUSY: 'session_creation_managed_target_busy',
   /**
    * The Home's typed no-effect refusal of access-bearing creation (for example
    * Session sharing off). It carries the protocol-owned Session-access code only.
    */
   SESSION_CREATION_ACCESS_REFUSED: 'session_creation_access_refused',
+  SESSION_CREATION_TEAM_CREDENTIAL_REFUSED: 'session_creation_team_credential_refused',
   SESSION_CREATION_INITIAL_TRIGGER_REFUSED: 'session_creation_initial_trigger_refused',
+  SESSION_CREATION_CURRENTNESS_UNAVAILABLE: 'session_creation_currentness_unavailable',
   /** A strict no-effect initial-access refusal requiring a newer server or daemon. */
   SESSION_INITIAL_ACCESS_UPDATE_REQUIRED: 'update_required',
 } as const;
@@ -211,6 +157,8 @@ export type SessionCreationCorrespondenceConflictSpawnErrorDetail = z.infer<
   typeof SessionCreationCorrespondenceConflictSpawnErrorDetailSchema
 >;
 
+export const SESSION_MANAGED_TARGET_BUSY_CODE = 'session-managed-target-busy';
+
 /**
  * Safe terminal result emitted when the Home's atomic create refused the
  * requested initial access with a protocol-owned Session-access code.
@@ -225,9 +173,21 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
 
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),
+    code: z.literal('currentness_unavailable'),
+    ...SessionCreationCurrentnessFailureV1Schema.shape,
+  }),
   SessionCreationOrganizationInvalidSpawnErrorDetailSchema,
   SessionCreationCorrespondenceConflictSpawnErrorDetailSchema,
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY),
+    code: z.literal(SESSION_MANAGED_TARGET_BUSY_CODE),
+  }),
   SessionCreationAccessRefusedSpawnErrorDetailSchema,
+  z.extend(SessionTeamCredentialBindingMutationRejectionV1Schema, {
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED),
+  }),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED),
     code: z.enum(['invalid_input', 'target_unavailable', 'feature_disabled']),
@@ -279,6 +239,32 @@ export type SpawnSessionErrorDetail =
   | ConnectedServiceUxDiagnosticSpawnErrorDetail
   | ProviderSpawnErrorDetail
   | SessionCreationTerminalSpawnErrorDetail;
+
+/** Projectable current wire detail; the spawn owner's privacy checks still apply. */
+export const SpawnSessionErrorDetailSchema = lazyZodSchema(() => z.union([
+  SessionSpawnLaunchErrorV1Schema,
+  SessionLaunchRetiredV1Schema,
+  RequesterHomeUnavailableSpawnErrorDetailSchema,
+  SpawnFailureSpawnErrorDetailSchema,
+  TerminalHostUnavailableSpawnErrorDetailSchema,
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.CONNECTED_SERVICE_RESUME_UNREACHABLE),
+    continuityErrorCode: z.literal('provider_session_state_unavailable_for_resume'),
+    failurePhase: z.literal('continuity'),
+    agentId: z.string().check(z.minLength(1)),
+    reason: z.string().check(z.minLength(1)),
+    uxDiagnostic: ConnectedServiceUxDiagnosticCurrentV1Schema,
+  }),
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.CONNECTED_SERVICE_UX_DIAGNOSTIC),
+    uxDiagnostic: ConnectedServiceUxDiagnosticCurrentV1Schema,
+  }),
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR),
+    providerError: ProviderErrorV1Schema,
+  }),
+  SessionCreationTerminalSpawnErrorDetailSchema,
+]).check(z.refine(isSpawnSessionErrorDetail)));
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -534,6 +520,17 @@ export function isSessionCreationTerminalSpawnErrorDetail(
   return SessionCreationTerminalSpawnErrorDetailSchema.safeParse(value).success;
 }
 
+/** Recognize the typed temporary broker failure without inferring its cause from message text. */
+export function isSessionSpawnBrokerUnavailable(input: Readonly<{
+  errorCode?: unknown;
+  errorDetail?: unknown;
+}>): boolean {
+  if (input.errorCode !== SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED
+    && input.errorCode !== SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED) return false;
+  const detail = normalizeSpawnSessionErrorDetail(input.errorDetail);
+  return detail?.kind === 'launch_error' && detail.code === 'broker_unavailable';
+}
+
 export function isSpawnSessionErrorDetail(value: unknown): value is SpawnSessionErrorDetail {
   return SessionSpawnLaunchErrorV1Schema.safeParse(value).success
     || SessionLaunchRetiredV1Schema.safeParse(value).success
@@ -558,6 +555,21 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
     ?? normalizeConnectedServiceUxDiagnosticDetail(detail)
     ?? normalizeProviderSpawnErrorDetail(detail)
     ?? SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).data;
+}
+
+/**
+ * The semantic refusal carried by a normalized spawn detail. A pre-webhook
+ * child exit can carry a more specific refusal from the runner.
+ */
+export function readSpawnSessionRefusalCode(detail: SpawnSessionErrorDetail | undefined): string | undefined {
+  if (!detail) return undefined;
+  if (detail.kind === 'provider_error') return detail.providerError.code;
+  if (detail.kind === 'connected_service_resume_unreachable') return detail.continuityErrorCode;
+  if (detail.kind === 'connected_service_ux_diagnostic') return detail.uxDiagnostic.code;
+  if (detail.kind === 'launch_error' && detail.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK) {
+    return detail.failureCause?.actionCause?.errorCode ?? detail.failureCause?.code ?? detail.code;
+  }
+  return 'code' in detail ? detail.code : undefined;
 }
 
 export type SpawnSessionResult =

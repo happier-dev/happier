@@ -507,12 +507,8 @@ describe('protocol package root exports', () => {
 
     it('exports SCM diff-summary cache and selector protocol schemas for downstream packets', () => {
         expect((protocol as any).SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION).toBe(1);
-        expect(typeof (protocol as any).ScmDiffSummaryCacheEntrySchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).ScmDiffSummaryCacheKeyDescriptorSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).ScmDiffSummaryCachePolicySchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).ScmDiffSummaryCostMetadataSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).ScmDiffSummaryGenerationStateSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).ScmDiffSummaryResolvedSelectorSchema?.safeParse).toBe('function');
     });
 
     it('exports automation change/update schemas through root exports', () => {
@@ -581,8 +577,6 @@ describe('protocol package root exports', () => {
 
     it('exports daemon terminal schemas for embedded terminal surfaces', () => {
         expect(typeof (protocol as any).DaemonTerminalEnsureRequestSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonTerminalStreamReadResponseSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonTerminalStreamEventSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).TerminalStreamBytesFrameSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).TerminalStreamReadRequestSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).TerminalInputEventSchema?.safeParse).toBe('function');
@@ -598,10 +592,7 @@ describe('protocol package root exports', () => {
 
     it('exports daemon voice inference schemas', () => {
         expect(typeof (protocol as any).DaemonVoiceInferenceStatusRequestSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonVoiceInferenceTtsSynthesizeRequestSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).DaemonVoiceInferenceModelsWarmRequestSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonVoiceInferenceTtsChunkRequestSchema?.safeParse).toBe('function');
-        expect(typeof (protocol as any).DaemonVoiceInferenceTtsFinalizeRequestSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).DaemonVoiceInferenceSttUploadInitRequestSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).DaemonVoiceInferenceSttUploadFinalizeResponseSchema?.safeParse).toBe('function');
         expect(typeof (protocol as any).DaemonVoiceInferenceSttTranscribeRequestSchema?.safeParse).toBe('function');

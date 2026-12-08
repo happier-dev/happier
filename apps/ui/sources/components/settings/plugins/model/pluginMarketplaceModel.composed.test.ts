@@ -5,13 +5,13 @@ import type { MachineCapabilitiesCacheState } from '@/hooks/server/useMachineCap
 import { PluginInstallationReviewSchema } from '@happier-dev/protocol/marketplace/internal';
 import { BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION } from '@/agents/registry/generatedBundledPluginEntries';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
+import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
+import { resolvePluginDetailFacts } from '../detail/PluginDetailHeader';
 
 import {
   createPluginSettingsViews,
   filterInstalledPlugins,
-  groupDiscoverEntriesByShelf,
-  projectBrowseShelves,
-  isPluginMutationVisibleAfterRefresh,
+  projectBrowseSections,
   projectDevelopmentPluginPresentation,
   projectInstalledPluginLifecycleCapabilities,
   projectAccountInstalledPlugins,
@@ -21,7 +21,7 @@ import {
   readPendingPluginChangeReview,
   readPendingPluginChangeStatus,
   readPendingPluginChanges,
-  readPluginChangeKind,
+  projectPluginMutationResult,
   resolvePluginDaemonOperationsAvailability,
   resolvePluginReadOnlySnapshotNotice,
   resolvePluginTruthReadState,
@@ -98,7 +98,7 @@ const completeReview = createPluginInstallationReviewFixture({
     },
   ],
   rawCredentialAccess: [],
-  compatibility: { happier: '^0.2.0', runtimeApiVersion: 1 },
+  compatibility: { happier: '^0.3.0', runtimeApiVersion: 1 },
   updatePolicy: 'allowed',
 });
 
@@ -126,6 +126,23 @@ const installed: InstalledPluginEntry = {
 };
 
 describe('selected plugin truth read lifecycle', () => {
+  it('keeps captured daemon power last-known in a retained review', () => {
+    const review = PluginInstallationReviewSchema.parse({ ...completeReview, daemonRights: {
+      freshness: 'current', observation: {
+        version: 1, observedAt: 1, daemonUid: 0, daemonUsername: 'root', daemonIdentity: 'root',
+        rootEquivalentGroups: [], passwordlessSudoToRoot: 'denied', managedDropIn: 'absent',
+        tailscaledOperator: { authorization: 'allowed' },
+      },
+    } });
+    const parsed = readPendingPluginChangeReview({ action: 'install', pluginId: review.pluginId, change: {
+      kind: 'reviewRequired', reviewKind: 'installation', reason: 'firstInstall', currentVersion: null,
+      authorityExpansion: [], pendingChangeId: 'held-before-reconnect', review,
+    } }, 'install', review.pluginId);
+    const expected = { hostAuthority: 'unknown', lastKnownHostAuthority: 'administrator', freshness: 'stale',
+      tailscaledOperator: { authorization: 'allowed', currentAuthorization: 'unknown', freshness: 'stale' } };
+    expect(parsed?.authority).toMatchObject(expected);
+  });
+
   it('keeps an online target unresolved until its fresh execution target exists', () => {
     expect(
       resolvePluginTruthReadState({
@@ -173,12 +190,8 @@ describe('selected plugin truth read lifecycle', () => {
 });
 
 describe('installed plugin lifecycle capabilities', () => {
-  it('shows every Account installation while lifecycle actions stay on the administered machine', () => {
-    const rows = projectAccountInstalledPlugins([installed], {
-      kind: 'available',
-      availabilityCursor: 1,
-      completeness: 'complete',
-      plugins: [
+  it.each(['trusted', 'untrusted', 'revoked'] as const)('preserves %s Account installation trust while lifecycle actions stay on the administered machine', (trustState) => {
+    const rows = projectAccountInstalledPlugins([installed], [
         {
           pluginId: 'elsewhere.plugin',
           installations: [
@@ -193,7 +206,7 @@ describe('installed plugin lifecycle capabilities', () => {
                 portableRelease: true,
                 uiArtifacts: [],
                 enabled: true,
-                trustState: 'trusted',
+                trustState,
                 observedAt: 10,
               },
               declaration: null,
@@ -207,13 +220,21 @@ describe('installed plugin lifecycle capabilities', () => {
             },
           ],
         },
-      ],
-    });
+    ]);
     expect(rows.map((row) => row.pluginId)).toEqual([
       'example.plugin',
       'elsewhere.plugin',
     ]);
     expect(rows[0]).toBe(installed);
+    const expectedTrust = trustState === 'trusted' ? 'trusted' : 'untrusted';
+    expect(resolvePluginDetailFacts(rows[1]!, null).find(fact => fact.key === 'trust')?.text)
+      .toBe(t(`settingsPlugins.trustPolicy.${expectedTrust}`));
+    const installation = rows[1]!.accountInstallations![0]!;
+    const mixed = projectAccountInstalledPlugins([], [{ pluginId: 'elsewhere.plugin', installations: [installation, { ...installation,
+        materialization: { ...installation.materialization, machineId: 'machine-c',
+          trustState: trustState === 'trusted' ? 'revoked' : 'trusted' } }] }]);
+    expect(resolvePluginDetailFacts(mixed[0]!, null).find(fact => fact.key === 'trust')?.text)
+      .toBe(t('common.unavailable'));
     // Where it came from is known from its installation; the card and the detail name it like any other.
     expect(projectInstalledPluginPresentation(rows[1]!).sourceLabel).toBe(t('settingsPlugins.rowSource.npm'));
     expect(projectInstalledPluginLifecycleCapabilities(rows[1]!)).toEqual({
@@ -226,11 +247,7 @@ describe('installed plugin lifecycle capabilities', () => {
     });
   });
   it('names an Account installation without a declaration by its catalog Agent, never by its raw id', () => {
-    const rows = projectAccountInstalledPlugins([], {
-      kind: 'available',
-      availabilityCursor: 1,
-      completeness: 'complete',
-      plugins: [
+    const rows = projectAccountInstalledPlugins([], [
         {
           pluginId: 'happier.agent.claude',
           installations: [
@@ -259,8 +276,7 @@ describe('installed plugin lifecycle capabilities', () => {
             },
           ],
         },
-      ],
-    });
+    ]);
     expect(rows[0]?.title).not.toBe('happier.agent.claude');
     expect(rows[0]?.title.length).toBeGreaterThan(0);
   });
@@ -300,12 +316,7 @@ describe('installed plugin lifecycle capabilities', () => {
         ],
       };
     });
-    const rows = projectAccountInstalledPlugins([], {
-      kind: 'available',
-      availabilityCursor: 1,
-      completeness: 'complete',
-      plugins,
-    } as never);
+    const rows = projectAccountInstalledPlugins([], plugins);
     expect(rows).toHaveLength(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.length);
     for (const row of rows) {
       expect(row.title).not.toBe(row.pluginId);
@@ -313,10 +324,12 @@ describe('installed plugin lifecycle capabilities', () => {
       const presentation =
         BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION[row.pluginId];
       expect(presentation).toBeDefined();
-      expect(row.description).toBe(presentation?.description ?? null);
+      expect(row.description).toBe(resolvePluginLocalizedText({
+        projection: null, pluginId: row.pluginId, value: presentation?.description,
+      }) || null);
     }
   });
-  it('does not advertise user-managed lifecycle mutations for host-bundled plugins', () => {
+  it('allows bundled enablement while preserving host package custody', () => {
     expect(
       projectInstalledPluginLifecycleCapabilities({
         ...installed,
@@ -330,12 +343,21 @@ describe('installed plugin lifecycle capabilities', () => {
       }),
     ).toEqual({
       canEnable: false,
-      canDisable: false,
+      canDisable: true,
       canRollback: false,
       canUninstall: false,
       canForgetTrust: false,
       canUpdate: false,
     });
+  });
+
+  it('offers each scope from its own desired state when Account disablement masks Machine enablement', () => {
+    const bundled = {
+      ...installed, enabled: false, accountEnabled: false, machineEnabled: true,
+      source: { kind: 'bundled', locator: 'example.bundled' },
+    };
+    expect(projectInstalledPluginLifecycleCapabilities(bundled, 'account')).toMatchObject({ canEnable: true, canDisable: false });
+    expect(projectInstalledPluginLifecycleCapabilities(bundled, 'machine')).toMatchObject({ canEnable: false, canDisable: true });
   });
 
   it('projects only currently meaningful lifecycle actions for user-managed plugins', () => {
@@ -434,18 +456,24 @@ describe('installed marketplace catalog formatting', () => {
     );
   });
 
+  it('distinguishes no selected Machine from a selected disconnected Machine', () => {
+    const input = { hasSelectedTarget: false, daemonOperationsAvailable: false, daemonTransportOnline: false,
+      projectionPhase: 'idle' as const, hasCapabilitySnapshot: false, installedPluginCount: 0,
+      developmentPluginCount: 0 };
+    expect(resolvePluginReadOnlySnapshotNotice(input)).toEqual({ reason: 'noTarget' });
+    expect(resolvePluginReadOnlySnapshotNotice({ ...input, hasSelectedTarget: true })).toEqual({ reason: 'disconnected' });
+  });
+
   it('marks catalog-only cached management metadata as a read-only snapshot while the daemon is unavailable', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
+        hasSelectedTarget: true,
         daemonOperationsAvailable: false,
         daemonTransportOnline: false,
         projectionPhase: 'idle',
         hasCapabilitySnapshot: false,
         installedPluginCount: 0,
         developmentPluginCount: 0,
-        hasCatalog: true,
-        hasMarketplaceSourceRegistry: false,
-        hasProjectionInputs: false,
       }),
     ).toEqual({ reason: 'disconnected' });
   });
@@ -453,15 +481,13 @@ describe('installed marketplace catalog formatting', () => {
   it('reports a projection failure rather than a disconnect when the machine is still reachable', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
+        hasSelectedTarget: true,
         daemonOperationsAvailable: false,
         daemonTransportOnline: true,
         projectionPhase: 'error',
         hasCapabilitySnapshot: true,
         installedPluginCount: 2,
         developmentPluginCount: 0,
-        hasCatalog: false,
-        hasMarketplaceSourceRegistry: false,
-        hasProjectionInputs: true,
       }),
     ).toEqual({ reason: 'projectionUnavailable' });
   });
@@ -469,15 +495,13 @@ describe('installed marketplace catalog formatting', () => {
   it('reports a projection failure when a reachable daemon does not serve the registry projection', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
+        hasSelectedTarget: true,
         daemonOperationsAvailable: false,
         daemonTransportOnline: true,
         projectionPhase: 'unsupported',
         hasCapabilitySnapshot: true,
         installedPluginCount: 1,
         developmentPluginCount: 0,
-        hasCatalog: false,
-        hasMarketplaceSourceRegistry: false,
-        hasProjectionInputs: false,
       }),
     ).toEqual({ reason: 'projectionUnavailable' });
   });
@@ -485,21 +509,20 @@ describe('installed marketplace catalog formatting', () => {
   it('does not report a disconnect while a reachable transport is still reading plugin truth', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
+        hasSelectedTarget: true,
         daemonOperationsAvailable: false,
         daemonTransportOnline: true,
         projectionPhase: 'loading',
         hasCapabilitySnapshot: true,
         installedPluginCount: 1,
         developmentPluginCount: 0,
-        hasCatalog: false,
-        hasMarketplaceSourceRegistry: false,
-        hasProjectionInputs: false,
       }),
     ).toEqual({ reason: 'refreshing' });
   });
 
   it('reads a selected machine that is still resolving as checking, never as disconnected', () => {
     const resolving = {
+      hasSelectedTarget: true,
       daemonOperationsAvailable: false,
       daemonTransportOnline: false,
       targetResolving: true,
@@ -507,9 +530,6 @@ describe('installed marketplace catalog formatting', () => {
       hasCapabilitySnapshot: false,
       installedPluginCount: 0,
       developmentPluginCount: 0,
-      hasCatalog: false,
-      hasMarketplaceSourceRegistry: false,
-      hasProjectionInputs: false,
     };
     expect(resolvePluginReadOnlySnapshotNotice(resolving)).toBeNull();
     expect(
@@ -588,15 +608,13 @@ describe('installed marketplace catalog formatting', () => {
   it('shows no notice when daemon operations are available', () => {
     expect(
       resolvePluginReadOnlySnapshotNotice({
+        hasSelectedTarget: true,
         daemonOperationsAvailable: true,
         daemonTransportOnline: true,
         projectionPhase: 'ready',
         hasCapabilitySnapshot: true,
         installedPluginCount: 1,
         developmentPluginCount: 0,
-        hasCatalog: true,
-        hasMarketplaceSourceRegistry: true,
-        hasProjectionInputs: true,
       }),
     ).toBeNull();
   });
@@ -622,6 +640,7 @@ describe('installed marketplace catalog formatting', () => {
       ),
     ).toEqual({
       pendingChangeId: 'pending-1',
+      authority: expect.objectContaining({ hostAuthority: 'unknown' }),
       reason: 'firstInstall',
       currentVersion: null,
       authorityExpansion: [],
@@ -848,6 +867,7 @@ describe('installed marketplace catalog formatting', () => {
       ),
     ).toEqual({
       pendingChangeId: 'pending-daemon-entry',
+      authority: expect.objectContaining({ hostAuthority: 'unknown' }),
       reason: 'firstInstall',
       currentVersion: null,
       authorityExpansion: [],
@@ -895,6 +915,7 @@ describe('installed marketplace catalog formatting', () => {
       ),
     ).toEqual({
       pendingChangeId: 'pending-ui-artifact',
+      authority: expect.objectContaining({ hostAuthority: 'unknown' }),
       reason: 'firstInstall',
       currentVersion: null,
       authorityExpansion: [],
@@ -942,6 +963,7 @@ describe('installed marketplace catalog formatting', () => {
       ),
     ).toEqual({
       pendingChangeId: 'pending-incompatible-engine',
+      authority: expect.objectContaining({ hostAuthority: 'unknown' }),
       reason: 'firstInstall',
       currentVersion: null,
       authorityExpansion: [],
@@ -978,6 +1000,7 @@ describe('installed marketplace catalog formatting', () => {
       ),
     ).toEqual({
       pendingChangeId: 'pending-selected-engine',
+      authority: expect.objectContaining({ hostAuthority: 'unknown' }),
       reason: 'firstInstall',
       currentVersion: null,
       authorityExpansion: [],
@@ -1149,11 +1172,11 @@ describe('installed marketplace catalog formatting', () => {
     expect(
       readPendingPluginChangeReview(updateReview, 'update', 'other.plugin'),
     ).toBeNull();
-    expect(readPluginChangeKind(updateReview, 'update', 'example.plugin')).toBe(
+    expect(projectPluginMutationResult(updateReview, 'update', 'example.plugin').kind).toBe(
       'reviewRequired',
     );
     expect(
-      readPluginChangeKind(
+      projectPluginMutationResult(
         {
           action: 'update',
           pluginId: 'example.plugin',
@@ -1161,110 +1184,36 @@ describe('installed marketplace catalog formatting', () => {
         },
         'update',
         'example.plugin',
-      ),
+      ).kind,
     ).toBe('committed');
     expect(
-      readPluginChangeKind(updateReview, 'install', 'example.plugin'),
+      projectPluginMutationResult(updateReview, 'install', 'example.plugin').kind,
     ).toBeNull();
     expect(
-      readPluginChangeKind(updateReview, 'update', 'other.plugin'),
+      projectPluginMutationResult(updateReview, 'update', 'other.plugin').kind,
     ).toBeNull();
   });
 
-  it.each([
-    ['install', null, { ...installed, version: '2.0.0' }, '2.0.0', true],
-    ['install', null, null, '2.0.0', false],
-    ['update', installed, { ...installed, version: '2.0.0' }, '2.0.0', true],
-    ['update', installed, installed, '2.0.0', false],
-    // The canonical update owner picks the newest compatible version from the
-    // installed record, so a caller that never reviewed a candidate has no
-    // target version to hold it to: the installed record advancing is the fact.
-    ['update', installed, { ...installed, version: '1.4.0' }, null, true],
-    ['update', installed, installed, null, false],
-    ['update', installed, { ...installed, version: '1.4.0' }, '2.0.0', false],
-    ['rollback', installed, { ...installed, version: '0.9.0' }, null, true],
-    ['rollback', installed, installed, null, false],
-    ['uninstall', installed, null, null, true],
-    ['uninstall', installed, installed, null, false],
-    [
-      'forgetTrust',
-      installed,
-      {
-        ...installed,
-        enabled: false,
-        source: { ...installed.source, trustPolicy: 'untrusted' },
-      },
-      null,
-      true,
-    ],
-    ['forgetTrust', installed, installed, null, false],
-  ] as const)(
-    'derives a visible %s result only from the authoritative refreshed installed state',
-    (method, before, after, targetVersion, expected) => {
-      expect(
-        isPluginMutationVisibleAfterRefresh({
-          method,
-          pluginId: installed.pluginId,
-          before,
-          after,
-          targetVersion,
-        }),
-      ).toBe(expected);
-    },
-  );
-
-  it('treats a same-version acquisition-integrity replacement as a visible external mutation', () => {
-    const before = Object.assign(
-      { ...installed },
-      { admittedIntegrity: 'sha512:first' },
-    );
-    const after = Object.assign(
-      { ...installed },
-      { admittedIntegrity: 'sha512:second' },
-    );
-
-    expect(
-      isPluginMutationVisibleAfterRefresh({
-        method: 'rollback',
-        pluginId: installed.pluginId,
-        before,
-        after,
-        targetVersion: null,
-      }),
-    ).toBe(true);
-  });
-
-  it('retains structural generation identity for same-version local-path mutations', () => {
-    const before = Object.assign(
-      { ...installed },
-      {
-        source: { ...installed.source, kind: 'path' },
-        desiredGeneration: 'generation-1',
-        appliedGeneration: 'generation-1',
-      },
-    );
-    const after = Object.assign(
-      { ...installed },
-      {
-        source: { ...installed.source, kind: 'path' },
-        desiredGeneration: 'generation-2',
-        appliedGeneration: 'generation-2',
-      },
-    );
-
-    expect(
-      isPluginMutationVisibleAfterRefresh({
-        method: 'rollback',
-        pluginId: installed.pluginId,
-        before,
-        after,
-        targetVersion: null,
-      }),
-    ).toBe(true);
-  });
 });
 
 describe('daemon-issued pending plugin changes', () => {
+  it('presents operator-only and stale daemon power through the shared authority owner', () => {
+    for (const freshness of ['current', 'stale'] as const) {
+      const review = createPluginInstallationReviewFixture({ daemonRights: {
+        freshness,
+        observation: { version: 1, observedAt: 1, daemonUid: 1000, daemonUsername: 'happier',
+          daemonIdentity: 'nonRoot', rootEquivalentGroups: [], groupMembership: { state: 'current' }, passwordlessSudoToRoot: 'denied',
+          managedDropIn: 'absent', tailscaledOperator: { authorization: 'allowed' } },
+      } });
+      const result = readPendingPluginChangeReview({ action: 'install', pluginId: review.pluginId,
+        change: { kind: 'reviewRequired', reviewKind: 'installation', pendingChangeId: 'power-review',
+          reason: 'firstInstall', currentVersion: null, authorityExpansion: [], review },
+      }, 'install', review.pluginId);
+      expect(result?.authority).toMatchObject({ hostAuthority: 'unknown', lastKnownHostAuthority: 'ordinary', freshness: 'stale',
+        tailscaledOperator: { authorization: 'allowed', currentAuthorization: 'unknown' } });
+    }
+  });
+
   const sourceRootReview = {
     pendingChangeId: 'pending-1',
     review: {
@@ -1349,7 +1298,7 @@ describe('daemon-issued pending plugin changes', () => {
         'install',
         review.pluginId,
       ),
-    ).toEqual(installationReview);
+    ).toEqual({ ...installationReview, authority: expect.objectContaining({ hostAuthority: 'unknown' }) });
 
     // By-id rejoin: the same review re-read at the daemon change owner.
     expect(
@@ -1366,7 +1315,9 @@ describe('daemon-issued pending plugin changes', () => {
           review,
         },
       }),
-    ).toEqual({ kind: 'installation', installationReview });
+    ).toEqual({ kind: 'installation', installationReview: {
+      ...installationReview, authority: expect.objectContaining({ hostAuthority: 'unknown' }),
+    } });
 
     // Raw daemon reviews are no longer projected as a second decision
     // surface; their ordinary approval Artifact is visible in the Inbox.
@@ -1852,174 +1803,44 @@ describe('development sources the daemon could not load', () => {
   });
 });
 
-describe('Browse shelves', () => {
-  function listing(
-    id: string,
-    sourceKind: 'curated' | 'community-npm' | 'user',
-    sourceId = `source:${sourceKind}`,
-  ) {
-    return { id, sourceId, sourceKind } as Parameters<
-      typeof groupDiscoverEntriesByShelf
-    >[0][number];
-  }
-
-  it('shelves results by provenance, curated first and unreviewed community last, keeping the query order inside a shelf', () => {
-    const shelves = groupDiscoverEntriesByShelf([
-      listing('npm.a', 'community-npm'),
-      listing('curated.b', 'curated'),
-      listing('mine.c', 'user'),
-      listing('curated.a', 'curated'),
-      listing('npm.b', 'community-npm'),
-    ]);
-
-    expect(
-      shelves.map((shelf) => [
-        shelf.id,
-        shelf.entries.map((entry) => entry.id),
-      ]),
-    ).toEqual([
-      ['curated', ['curated.b', 'curated.a']],
-      ['user', ['mine.c']],
-      ['community-npm', ['npm.a', 'npm.b']],
-    ]);
-  });
-
-  it('never renders an empty shelf', () => {
-    expect(
-      groupDiscoverEntriesByShelf([listing('npm.a', 'community-npm')]).map(
-        (shelf) => shelf.id,
-      ),
-    ).toEqual(['community-npm']);
-    expect(groupDiscoverEntriesByShelf([])).toEqual([]);
-  });
-});
-
-describe('Browse categories and shelf focus', () => {
-  function listing(
-    id: string,
-    sourceKind: 'curated' | 'community-npm' | 'user',
-    categories: string[],
-  ) {
-    return {
-      id,
-      sourceId: `source:${sourceKind}`,
-      sourceKind,
-      categories,
-    } as unknown as Parameters<typeof projectBrowseShelves>[0][number];
+describe('Browse sections', () => {
+  function listing(id: string, categories: string[], sourceId = 'source:curated', sourceTitle = 'Happier picks') {
+    return { id, sourceId, sourceTitle, categories } as unknown as Parameters<typeof projectBrowseSections>[0][number];
   }
   const entries = [
-    listing('c1', 'curated', ['code']),
-    listing('c2', 'curated', ['agents']),
-    listing('c3', 'curated', ['code']),
-    listing('c4', 'curated', ['files']),
-    listing('n1', 'community-npm', ['code', 'utilities']),
+    listing('c1', ['monitoring']),
+    listing('c2', ['deploy', 'monitoring']),
+    listing('v1', [], 'source:claude', 'Claude plugins'),
+    listing('c3', ['monitoring']),
+    listing('c4', ['monitoring']),
+    listing('n1', ['deploy']),
   ];
 
-  it('offers the categories the results carry, in first-seen order, and none when the catalog has none', () => {
-    expect(
-      projectBrowseShelves(entries, { category: null, focusedShelfId: null })
-        .categories,
-    ).toEqual(['code', 'agents', 'files', 'utilities']);
-    expect(
-      projectBrowseShelves([listing('x', 'curated', [])], {
-        category: null,
-        focusedShelfId: null,
-      }).categories,
-    ).toEqual([]);
-  });
-
-  it('keeps shelves compact and says how many more each holds', () => {
-    const view = projectBrowseShelves(entries, {
-      category: null,
-      focusedShelfId: null,
-    });
-    expect(
-      view.shelves.map((shelf) => [
-        shelf.id,
-        shelf.entries.map((e) => e.id),
-        shelf.hiddenCount,
-      ]),
-    ).toEqual([
-      ['curated', ['c1', 'c2', 'c3'], 1],
-      ['community-npm', ['n1'], 0],
+  it('sections results by their first category, first-seen order, with uncategorized results under their source after them', () => {
+    const view = projectBrowseSections(entries, { focusedSectionId: null });
+    expect(view.sections.map((section) => [section.id, section.title, section.entries.map((e) => e.id), section.hiddenCount])).toEqual([
+      ['category:monitoring', 'Monitoring', ['c1', 'c3', 'c4'], 0],
+      ['category:deploy', 'Deploy', ['c2', 'n1'], 0],
+      ['source:source:claude', 'Claude plugins', ['v1'], 0],
     ]);
   });
 
-  it('shows one whole shelf when it is focused ("See all")', () => {
-    const view = projectBrowseShelves(entries, {
-      category: null,
-      focusedShelfId: 'curated',
-    });
-    expect(
-      view.shelves.map((shelf) => [
-        shelf.id,
-        shelf.entries.length,
-        shelf.hiddenCount,
-      ]),
-    ).toEqual([['curated', 4, 0]]);
+  it('keeps each section to one row of cards and says how many more it holds', () => {
+    const many = [...entries, listing('c5', ['monitoring'])];
+    const view = projectBrowseSections(many, { focusedSectionId: null });
+    expect(view.sections[0]).toMatchObject({ id: 'category:monitoring', hiddenCount: 1 });
+    expect(view.sections[0]!.entries.map((e) => e.id)).toEqual(['c1', 'c3', 'c4']);
   });
 
-  it('narrows every shelf to the chosen category while keeping the full category list', () => {
-    const view = projectBrowseShelves(entries, {
-      category: 'code',
-      focusedShelfId: null,
-    });
-    expect(view.categories).toEqual(['code', 'agents', 'files', 'utilities']);
-    expect(
-      view.shelves.map((shelf) => [shelf.id, shelf.entries.map((e) => e.id)]),
-    ).toEqual([
-      ['curated', ['c1', 'c3']],
-      ['community-npm', ['n1']],
-    ]);
-  });
-});
-
-describe('Browse after the results change under a chosen chip or shelf', () => {
-  function listing(
-    id: string,
-    sourceKind: 'curated' | 'community-npm' | 'user',
-    categories: string[],
-  ) {
-    return {
-      id,
-      sourceId: `source:${sourceKind}`,
-      sourceKind,
-      categories,
-    } as unknown as Parameters<typeof projectBrowseShelves>[0][number];
-  }
-
-  it('drops a category and a focused shelf the new results no longer carry, so cards always show', () => {
-    const view = projectBrowseShelves(
-      [
-        listing('n1', 'community-npm', []),
-        listing('n2', 'community-npm', ['tools']),
-      ],
-      {
-        category: 'agents',
-        focusedShelfId: 'curated',
-      },
-    );
-    expect(view.category).toBeNull();
-    expect(view.focusedShelfId).toBeNull();
-    expect(
-      view.shelves.map((shelf) => [shelf.id, shelf.entries.map((e) => e.id)]),
-    ).toEqual([['community-npm', ['n1', 'n2']]]);
-  });
-
-  it('drops a focused shelf that has no results in the chosen category', () => {
-    const view = projectBrowseShelves(
-      [
-        listing('c1', 'curated', ['code']),
-        listing('n1', 'community-npm', ['agents']),
-      ],
-      {
-        category: 'agents',
-        focusedShelfId: 'curated',
-      },
-    );
-    expect(view.category).toBe('agents');
-    expect(view.focusedShelfId).toBeNull();
-    expect(view.shelves.map((shelf) => shelf.id)).toEqual(['community-npm']);
+  it('shows one whole section when it is focused ("All"), and forgets a focus the new results cannot honour', () => {
+    const many = [...entries, listing('c5', ['monitoring'])];
+    const focused = projectBrowseSections(many, { focusedSectionId: 'category:monitoring' });
+    expect(focused.sections.map((section) => [section.id, section.entries.length, section.hiddenCount]))
+      .toEqual([['category:monitoring', 4, 0]]);
+    const stale = projectBrowseSections([listing('n1', ['deploy'])], { focusedSectionId: 'category:monitoring' });
+    expect(stale.focusedSectionId).toBeNull();
+    expect(stale.sections.map((section) => section.id)).toEqual(['category:deploy']);
+    expect(projectBrowseSections([], { focusedSectionId: null }).sections).toEqual([]);
   });
 });
 

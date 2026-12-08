@@ -111,12 +111,12 @@ export async function createMaterializedEphemeralRunnerFixture(
                 creatorTokenEpoch: account.tokenEpoch,
             },
         },
-        { kind: "ephemeral_session_runner", authority: "session_runtime" },
+        { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
     );
     const accountToken = await auth.createToken(
         account.id,
         undefined,
-        { kind: "account", authority: "present_user" },
+        { signIn: { none: "readiness" }, kind: "account", authority: "present_user" },
     );
 
     return {

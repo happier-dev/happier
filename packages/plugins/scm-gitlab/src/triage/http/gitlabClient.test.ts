@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createGitlabHttpFetcher } from '../invocation.js';
+import { projectGitlabSourceFailure } from '../sourceFailure.js';
+import { createStubGitlabTransport } from '../testkit/gitlabTriage.test-support.js';
 import { normalizeGitlabConfiguredBaseUrl } from '../origin.js';
 import {
   authorizeGitlabInvocation,
@@ -52,6 +55,34 @@ const ACCOUNT = Object.freeze({
 });
 
 describe('authorizeGitlabInvocation', () => {
+  it('retains the originating request through real host HTTP and the source failure projector', async () => {
+    const transport = createStubGitlabTransport({ respond: () => ({ status: 429, body: {} }) });
+    const result = await requestGitlabJson({ invocation: AUTHORIZED, url: 'https://gitlab.com/api/v4/projects/3',
+      fetcher: createGitlabHttpFetcher({ ...transport.context, requestId: 'originating-gitlab-read' }),
+      signal: new AbortController().signal, nowMs: NOW_MS });
+    expect(result.kind).toBe('failed');
+    if (result.kind !== 'failed') return;
+    expect(projectGitlabSourceFailure(result.failure)).toMatchObject({ class: 'rateLimit', requestId: 'originating-gitlab-read' });
+  });
+
+  it('preserves the shared typed host refusal and Happier request identity', async () => {
+    const result = await authorizeGitlabInvocation({
+      connectedAccounts: {
+        listAccounts: async () => ({ status: 'complete' as const, accounts: [] }),
+        materializeListedAccount: async () => { throw Object.assign(new Error('private material'), {
+          code: 'connected_service_credential_reconnect_required', details: { requestId: 'host-request-1' },
+        }); },
+      },
+      purpose: 'gitlab-connected-account', account: ACCOUNT, origin: GITLAB_COM,
+      signal: new AbortController().signal,
+    });
+    expect(result).toEqual({ kind: 'failed', failure: {
+      class: 'authentication', code: 'connected_service_credential_reconnect_required',
+      detail: 'Happier Request ID: host-request-1',
+      requestId: 'host-request-1',
+    } });
+  });
+
   it('materializes the exact listed account once, for the declared purpose and configured origin', async () => {
     const materializeListedAccount = vi.fn(async () => ({
       kind: 'httpHeaders' as const,
@@ -186,6 +217,22 @@ describe('classifyGitlabFailure', () => {
 });
 
 describe('requestGitlabJson', () => {
+  it.each(['Provider access denied', 'Not\na single-line explanation'])('retains bounded refusal diagnostics without forwarding the error document: %s', async (message) => {
+    const result = await requestGitlabJson({
+      invocation: AUTHORIZED, url: 'https://gitlab.com/api/v4/merge_requests',
+      fetcher: async () => respondWith({ status: 403,
+        headers: { 'X-Request-Id': 'gitlab-denied-1' },
+        body: JSON.stringify({ message, private_debug: 'do-not-forward-this-field' }),
+      }),
+      signal: new AbortController().signal, nowMs: NOW_MS,
+    });
+    expect(result).toMatchObject({ kind: 'failed', status: 403,
+      failure: { class: 'permission', code: 'forbidden', detail: expect.stringContaining('GitLab Request ID: gitlab-denied-1') } });
+    if (result.kind !== 'failed') throw new Error('Expected provider refusal');
+    expect(result.failure.detail).not.toContain('do-not-forward-this-field');
+    expect(result.failure.detail?.includes(message)).toBe(!message.includes('\n'));
+  });
+
   it('refuses a redirect and never follows one to another host', async () => {
     const fetcher = vi.fn<GitlabHttpFetcher>(async () => respondWith({
       status: 302,

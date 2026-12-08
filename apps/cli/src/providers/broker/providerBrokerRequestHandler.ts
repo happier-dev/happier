@@ -1,3 +1,4 @@
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
     ManagedProviderEndpointHttpAccess,
 } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
@@ -6,52 +7,58 @@ import type {
     ProviderBrokerAdmissionFailureCodeV1,
     ProviderBrokerApplicationBindingV1,
     ProviderBrokerRelayApplicationBindingV1,
-    ProviderBrokerRequestAdmissionResponseV1,
-    ProviderBrokerRouteGrantPayloadV1,
     PeerTcpTunnelRelayAuthorizationV2,
-    SignedProviderBrokerRouteGrantV1,
     UsageObservationTokens,
 } from '@happier-dev/protocol';
-import {
-    verifyProviderBrokerRouteGrantV1,
-    type ProviderBrokerRouteGrantExpectedBindingV1,
-} from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
-import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
-import { evaluateTeamCredentialRequestPolicyV1, type TeamCredentialRequestPolicyFailureCodeV1 } from './requestPolicyV1';
+import type { ProviderBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
+import type { ProviderSourceModelCatalog } from '@/providers/modelManagement/sourceCatalog';
+import { evaluateTeamCredentialRequestPolicyV1, readProviderBrokerGenerationRouteV1, sanitizeProviderBrokerRequestV1, type TeamCredentialRequestPolicyFailureCodeV1 } from './requestPolicyV1';
 import type {
     TeamCredentialProviderBrokerApplicationCarrierRequestV1,
     TeamCredentialRequestPolicyV1,
     TeamCredentialRequestProtocolKindV1,
     TeamCredentialSourceBindingV1,
+    TeamCredentialSourceMemberV1,
     TeamCredentialUsageLimitDenialV1,
 } from '@happier-dev/protocol/teams';
 import { createExternalProviderTerminalTokenReader } from './externalProviderTerminalTokens';
 import { isSameTeamCredentialBrokerApplication } from './teamCredentialModelCatalog';
 import { readProviderBrokerTransportFailure } from './providerBrokerTransportFailure';
-import { runProviderBrokerApplicationPhase } from './providerBrokerApplicationFailureContext';
+import { providerBrokerEndpointPhaseDiagnostic, runProviderBrokerApplicationPhase } from './providerBrokerApplicationFailureContext';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
-    PROVIDER_BROKER_MODEL_ID_HEADER, projectProviderBrokerEndpointMetadata } from './providerBrokerPrivateProtocol';
-import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+    PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER, projectProviderBrokerEndpointMetadata } from './providerBrokerPrivateProtocol';
+import type { SignedProviderBrokerModelRouteGrantV1, ProviderBrokerModelRouteGrantPayloadV1,
+    SignedProviderBrokerRouteGrantV2, SignedProviderBrokerWatcherRouteGrantV1,
+    ProviderBrokerRequestPolicyProjectionV1, ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { REASONING_EFFORT_NOT_ALLOWED, ReasoningEffortValuesV1Schema } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 
+function teamPrivateEndpointUnavailable(errorCode: 'provider_catalog_unavailable' | 'provider_endpoint_unavailable') {
+    return { ok: false as const, reasonCode: 'resource_unavailable' as const, failureCause: {
+        phase: 'providers.team_credential.broker_endpoint', errorClass: 'Error', errorCode, httpStatus: null,
+    } satisfies ActionFailureCauseV1 };
+}
+
 async function requestProviderAccess(
     access: ManagedProviderEndpointHttpAccess,
     request: ManagedServiceRequest,
+    quotaVisible = true,
 ): Promise<ProviderBrokerRequestHandlerResult> {
     try {
-        return { ok: true, response: await access.request(request) };
+        return { ok: true, response: await access.request(request),
+            ...(!quotaVisible && access.quotaTelemetry ? { hiddenQuotaTelemetry: access.quotaTelemetry } : {}) };
     } catch (error) {
         if (error instanceof ProviderBrokerApplicationFailureError) return error.failure;
         const failure = readProviderBrokerTransportFailure(error);
-        if (failure) return { ok: true, response: failure };
+        if (failure) return failure;
         throw error;
     }
 }
 
 export type ProviderBrokerRequestAdmission = Readonly<{
-    authority: SignedProviderBrokerRouteGrantV1;
+    authority: SignedProviderBrokerModelRouteGrantV1;
     streamLifetime?: ProviderBrokerApplicationStreamLifetime;
     expectedResourceRevision: number;
     expectedSourceRevision: string;
@@ -71,6 +78,16 @@ export type TeamCredentialRequestModelCatalog = Readonly<{
     resolveCanonicalModelId(requestedModelId: string): string | null;
 }>;
 
+export type ProviderBrokerRequestPolicySnapshot = Readonly<{
+    resourceRevision: number;
+    sourceRevision: string;
+    application: ProviderBrokerApplicationBindingV1;
+    policy: TeamCredentialRequestPolicyV1 | null;
+    modelCatalog: TeamCredentialRequestModelCatalog;
+    source: TeamCredentialSourceBindingV1;
+    borrowedEndpointUrl?: string;
+}>;
+
 export type ProviderBrokerExternalRequestPolicySnapshot =
     | Readonly<{ kind: 'denied'; reasonCode: TeamCredentialRequestPolicyFailureCodeV1 | 'resource_unavailable' }>
     | (Readonly<{
@@ -78,24 +95,24 @@ export type ProviderBrokerExternalRequestPolicySnapshot =
         policy: TeamCredentialRequestPolicyV1 | null;
         modelCatalog: TeamCredentialRequestModelCatalog;
     }> & (
-        | Readonly<{ kind: 'application'; application: ProviderBrokerApplicationBindingV1 }>
-        | Readonly<{ kind: 'model_catalog'; applications: readonly ProviderBrokerApplicationBindingV1[] }>
+        | Readonly<{ kind: 'application'; application: ProviderBrokerSourceApplicationBindingV1 }>
+        | Readonly<{ kind: 'model_catalog'; applications: readonly ProviderBrokerSourceApplicationBindingV1[] }>
     ));
 
 export type ProviderBrokerModelCatalogAuthorization =
     | Readonly<{
         kind: 'private';
-        authority: SignedProviderBrokerRouteGrantV1;
+        authority: SignedProviderBrokerModelRouteGrantV1;
     }>
     | Readonly<{
         kind: 'external_api_key';
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
-        application: ProviderBrokerApplicationBindingV1;
+        application: ProviderBrokerSourceApplicationBindingV1;
     }>
     | Readonly<{
         kind: 'resource_test';
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'resource_test' }>;
-        application: ProviderBrokerApplicationBindingV1;
+        application: ProviderBrokerSourceApplicationBindingV1;
     }>;
 
 /** Host-private lifetime attached to one carrier-authenticated application stream. */
@@ -104,14 +121,17 @@ export type ProviderBrokerApplicationStreamLifetime = Readonly<{
         source: TeamCredentialSourceBindingV1;
         resourceId: string;
         brokerMachineId: string;
-        operation: Extract<ProviderBrokerRequestAdmissionResponseV1, { ok: true }>['operation'];
+        /** The verified route grant's runtime consumer; Action operations use their own stream target. */
+        operation: ProviderBrokerModelRouteGrantPayloadV1['consumer'];
         expectedResourceRevision: number;
         application: ProviderBrokerApplicationBindingV1;
         modelId: string;
         sourceRevision: string;
+        sourceCatalog?: ProviderSourceModelCatalog;
+        /** The member the Home admitted this request against. */
+        admittedSource?: Readonly<{ sourceMember: TeamCredentialSourceMemberV1; sourceMemberKey: string }>;
     }>): Promise<Readonly<{ access: ManagedProviderEndpointHttpAccess; sourceMemberKey: string }>
-        | Readonly<{ ok: false; reasonCode: 'resource_unavailable';
-            sourceOpenFailureReason?: TeamCredentialBrokerSourceOpenFailureReason }> | null>;
+        | Extract<ProviderBrokerRequestHandlerResult, { ok: false }> | null>;
     /** Releases this stream's joined view. The operation keeps serving its
      * other streams and the ones it has not opened yet. */
     close(): Promise<void>;
@@ -129,7 +149,7 @@ export type ProviderBrokerApplicationStreamLifetime = Readonly<{
 export type ProviderBrokerPrivateAuthenticatedStreamContext = Readonly<{
     kind?: 'private';
     authenticatedRemoteEndpointId: string;
-    authority: SignedProviderBrokerRouteGrantV1;
+    authority: SignedProviderBrokerModelRouteGrantV1;
     expected: ProviderBrokerRouteGrantExpectedBindingV1;
     /** True when the stream was admitted after its authority expired. Such a
      * stream may only retire the exact claim that authority names; every
@@ -151,7 +171,12 @@ export type ProviderBrokerExternalAuthenticatedStreamContext =
 export type ProviderBrokerAuthenticatedStreamContext =
     | ProviderBrokerPrivateAuthenticatedStreamContext
     | ProviderBrokerExternalAuthenticatedStreamContext
-    | ProviderBrokerAccountAuthenticatedStreamContext;
+    | ProviderBrokerAccountAuthenticatedStreamContext
+    | Readonly<{
+        kind: 'automation_event_watcher';
+        authority: SignedProviderBrokerWatcherRouteGrantV1;
+        read(request: ManagedServiceRequest, authorization: string | undefined): Promise<ProviderBrokerRequestHandlerResult>;
+    }>;
 
 /** Hub catalog/admission returns the same scoped managed-service access as a
  * local consumer. The stream has no credential or catalog selection authority. */
@@ -165,25 +190,30 @@ export type ProviderBrokerAccountAuthenticatedStreamContext = Readonly<{
 }>;
 
 export type ProviderBrokerRequestHandlerResult =
-    | Readonly<{ ok: true; response: ManagedServiceResponse }>
+    | Readonly<{ ok: true; response: ManagedServiceResponse; poolUsageEventId?: string;
+        hiddenQuotaTelemetry?: ManagedProviderEndpointHttpAccess['quotaTelemetry'] }>
     | Readonly<{
         ok: false;
         reasonCode: TeamCredentialBrokerApplicationFailureCodeV1;
         usageLimit?: TeamCredentialUsageLimitDenialV1;
         sourceOpenFailureReason?: TeamCredentialBrokerSourceOpenFailureReason;
+        failureCause?: ActionFailureCauseV1;
     }>;
 
 export type ProviderBrokerRequestHandler = (input: Readonly<{
     context?: ProviderBrokerAuthenticatedStreamContext;
     carrierRequest?: TeamCredentialProviderBrokerApplicationCarrierRequestV1;
+    watcherAuthorization?: string;
     request: ManagedServiceRequest;
 }>) => Promise<ProviderBrokerRequestHandlerResult>;
 
 type ProviderBrokerExternalTerminalUsage = Readonly<{
+    requestCostParser?: import('@happier-dev/plugin-sdk/providers').ProviderRequestCostParser;
     record(input: Readonly<{
         outcome: 'succeeded' | 'failed' | 'cancelled';
         actualModelId: string | null;
         tokens: UsageObservationTokens | null;
+        reportedCostUsd?: number;
     }>): Promise<void>;
 }>;
 
@@ -207,6 +237,7 @@ async function observeExternalTerminalResponse(
     const tokenReader = createExternalProviderTerminalTokenReader({
         routeKind,
         contentType: readResponseContentType(response),
+        requestCostParser: terminalUsage.requestCostParser,
     });
     let recorded = false;
     const record = async (outcome: 'succeeded' | 'failed' | 'cancelled'): Promise<void> => {
@@ -266,41 +297,34 @@ function routeMatchesApplicationProtocol(
     routeKind: TeamCredentialRequestProtocolKindV1,
     protocol: string,
 ): boolean {
-    if (routeKind === 'openai_responses') return protocol === 'openai-responses';
-    if (routeKind === 'openai_chat_completions') return protocol === 'openai-chat';
-    return protocol === 'anthropic';
+    return readProviderBrokerGenerationRouteV1(protocol)?.kind === routeKind;
 }
 
 export function createProviderBrokerRequestHandler(input: Readonly<{
-    resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
-    nowMs: () => number;
-    verifyAuthority?: typeof verifyProviderBrokerRouteGrantV1;
+    readAdmittedRequestPolicy?(authority: ProviderBrokerModelRouteGrantPayloadV1): ProviderBrokerRequestPolicySnapshot | null;
+    retainAdmittedRequestPolicy?(authority: ProviderBrokerModelRouteGrantPayloadV1, snapshot: ProviderBrokerRequestPolicySnapshot): void;
     resolveRequestPolicy: (input: Readonly<{
-        authority: ProviderBrokerRouteGrantPayloadV1;
+        authority: ProviderBrokerModelRouteGrantPayloadV1;
         request: ManagedServiceRequest;
-    }>) => Promise<Readonly<{
-        resourceRevision: number;
-        sourceRevision: string;
-        application: ProviderBrokerApplicationBindingV1;
-        policy: TeamCredentialRequestPolicyV1 | null;
-        modelCatalog: TeamCredentialRequestModelCatalog;
-        source: TeamCredentialSourceBindingV1;
-    }> | null>;
+        authorizedResource?: ProviderBrokerRequestPolicyProjectionV1;
+    }>) => Promise<(ProviderBrokerRequestPolicySnapshot & Readonly<{ sourceCatalog?: ProviderSourceModelCatalog }>) | null>;
     /**
-     * Rechecks mutable Home authority for metadata-only catalog reads. This is
+     * Checks Home job activity for private metadata-only catalog reads. This is
      * deliberately separate from effect admission so listing models cannot
      * acquire Provider credentials or create a UsageEvent.
      */
     authorizeModelCatalog?: (input: Readonly<{
         authorization: ProviderBrokerModelCatalogAuthorization;
-        expectedResourceRevision: number;
+        /** Undefined requests the revision and policy of the signed private job. */
+        expectedResourceRevision: number | undefined;
         request: ManagedServiceRequest;
-    }>) => Promise<Readonly<{ ok: true }> | Readonly<{
+    }>) => Promise<Readonly<{ ok: true; requestPolicySnapshot?: ProviderBrokerRequestPolicyProjectionV1 }> | Readonly<{
         ok: false;
         reasonCode: ProviderBrokerAdmissionFailureCodeV1;
     }>>;
     createRequestId: () => string;
-    admit: (input: ProviderBrokerRequestAdmission) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess }> | Readonly<{ ok: false; reasonCode: ProviderBrokerAdmissionFailureCodeV1; usageLimit?: TeamCredentialUsageLimitDenialV1 }>>;
+    admit: (input: ProviderBrokerRequestAdmission) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess; quotaVisible?: boolean }>
+        | Readonly<{ ok: true; poolUsageEventId: string }> | Extract<ProviderBrokerRequestHandlerResult, { ok: false }>>;
     resolveExternalRequestPolicy?: (input: Readonly<{
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
         request: ManagedServiceRequest;
@@ -308,12 +332,13 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
     admitExternal?: (input: Readonly<{
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
         expectedResourceRevision: number;
-        application: ProviderBrokerApplicationBindingV1;
+        application: ProviderBrokerSourceApplicationBindingV1;
         request: ManagedServiceRequest;
         requestFacts: ProviderBrokerRequestAdmission['requestFacts'];
     }>) => Promise<Readonly<{
         ok: true;
         access: ManagedProviderEndpointHttpAccess;
+        quotaVisible?: boolean;
         terminalUsage?: ProviderBrokerExternalTerminalUsage;
     }> | Readonly<{ ok: false; reasonCode: TeamCredentialBrokerApplicationFailureCodeV1; usageLimit?: TeamCredentialUsageLimitDenialV1 }>>;
     resolveResourceTestRequestPolicy?: (input: Readonly<{
@@ -322,14 +347,14 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
     }>) => Promise<Readonly<{
         resourceRevision: number;
         policy: TeamCredentialRequestPolicyV1 | null;
-        application: ProviderBrokerApplicationBindingV1;
+        application: ProviderBrokerSourceApplicationBindingV1;
         modelCatalog: TeamCredentialRequestModelCatalog;
     }> | null>;
     admitResourceTest?: (input: Readonly<{
         binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'resource_test' }>;
         relayAuthorization: PeerTcpTunnelRelayAuthorizationV2;
         expectedResourceRevision: number;
-        application: ProviderBrokerApplicationBindingV1;
+        application: ProviderBrokerSourceApplicationBindingV1;
         request: ManagedServiceRequest;
         requestFacts: ProviderBrokerRequestAdmission['requestFacts'];
     }>) => Promise<Readonly<{ ok: true; access: ManagedProviderEndpointHttpAccess }> | Readonly<{ ok: false; reasonCode: TeamCredentialBrokerApplicationFailureCodeV1; usageLimit?: TeamCredentialUsageLimitDenialV1 }>>;
@@ -337,21 +362,27 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
     const modelListResponse = (
         catalog: TeamCredentialRequestModelCatalog,
         policy: TeamCredentialRequestPolicyV1 | null,
+        protocol?: ProviderBrokerSourceApplicationBindingV1['protocol'],
     ): ManagedServiceResponse => {
         const allowed = policy?.allowedModelIds === null || policy?.allowedModelIds === undefined
             ? null
             : new Set(policy.allowedModelIds);
-        const body = new TextEncoder().encode(JSON.stringify({
+        const models = catalog.models.filter(model => allowed === null || allowed.has(model.id));
+        const body = new TextEncoder().encode(JSON.stringify(protocol === 'openai-responses' ? {
+            models: models.map(model => ({
+                slug: model.id,
+                display_name: model.name ?? model.id,
+                supported_reasoning_levels: [],
+            })),
+        } : {
             object: 'list',
-            data: catalog.models
-                .filter((model) => allowed === null || allowed.has(model.id))
-                .map((model) => ({
-                    id: model.id,
-                    object: 'model',
-                    created: 0,
-                    owned_by: 'happier',
-                    ...(model.name ? { name: model.name } : {}),
-                })),
+            data: models.map(model => ({
+                id: model.id,
+                object: 'model',
+                created: 0,
+                owned_by: 'happier',
+                ...(model.name ? { name: model.name } : {}),
+            })),
         }));
         return {
             ok: true,
@@ -366,8 +397,13 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             }),
         };
     };
-    return async ({ context, carrierRequest, request }) => {
+    return async ({ context, carrierRequest, watcherAuthorization, request }) => {
         if (!context) return { ok: false, reasonCode: 'transport_identity_mismatch' };
+        if (context.kind === 'automation_event_watcher') {
+            if (carrierRequest) return { ok: false, reasonCode: 'transport_identity_mismatch' };
+            const sanitized = sanitizeProviderBrokerRequestV1(request);
+            return sanitized ? await context.read(sanitized, watcherAuthorization) : { ok: false, reasonCode: 'request_malformed' };
+        }
         if (context.kind === 'account_connection') {
             if (carrierRequest || context.authenticatedRemoteEndpointId !== context.authority.payload.initiator.endpointId) {
                 return { ok: false, reasonCode: 'transport_identity_mismatch' };
@@ -378,6 +414,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             }
             if (context.releaseOnly) return { ok: false, reasonCode: 'grant_expired' };
             try {
+                const sanitized = sanitizeProviderBrokerRequestV1(request);
+                if (!sanitized) return { ok: false, reasonCode: 'request_malformed' };
                 const access = await context.acquireSource(request.signal);
                 if (!access) return { ok: false, reasonCode: 'resource_unavailable' };
                 request.signal?.throwIfAborted();
@@ -386,9 +424,10 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                         access.endpointUrl(context.authority.payload.application.endpointTemplateId));
                     return response ? { ok: true, response } : { ok: false, reasonCode: 'resource_unavailable' };
                 }
-                return await requestProviderAccess(access, request);
-            } catch {
-                return { ok: false, reasonCode: 'broker_unavailable' };
+                return await requestProviderAccess(access, sanitized);
+            } catch (error) {
+                if (error instanceof ProviderBrokerApplicationFailureError) return error.failure;
+                return { ok: false, reasonCode: 'broker_unavailable', failureCause: projectActionFailureCauseV1(error) };
             }
         }
         if (context.kind === 'external') {
@@ -467,14 +506,15 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             if (request.method === 'GET' && request.pathAndQuery === '/v1/models') {
                 if (snapshot.kind !== 'model_catalog' || snapshot.applications.length === 0
                     || !input.authorizeModelCatalog) return { ok: false, reasonCode: 'resource_unavailable' };
-                for (const application of snapshot.applications) {
-                    const authorized = await input.authorizeModelCatalog({
+                const authorizations = await Promise.all(
+                    snapshot.applications.map((application) => input.authorizeModelCatalog!({
                         authorization: { kind: 'external_api_key', binding, application },
                         expectedResourceRevision: snapshot.resourceRevision,
                         request,
-                    });
-                    if (!authorized.ok) return authorized;
-                }
+                    })),
+                );
+                const refused = authorizations.find((authorized) => !authorized.ok);
+                if (refused) return refused;
                 return { ok: true, response: modelListResponse(snapshot.modelCatalog, snapshot.policy) };
             }
             if (snapshot.kind !== 'application') return { ok: false, reasonCode: 'resource_unavailable' };
@@ -503,7 +543,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             });
             if (!admitted.ok) return admitted;
             try {
-                const forwarded = await requestProviderAccess(admitted.access, evaluated.request);
+                const forwarded = await requestProviderAccess(admitted.access, evaluated.request, admitted.quotaVisible === true);
                 if (!forwarded.ok) {
                     await admitted.terminalUsage?.record({
                         outcome: evaluated.request.signal?.aborted ? 'cancelled' : 'failed',
@@ -514,7 +554,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 }
                 const response = forwarded.response;
                 return {
-                    ok: true,
+                    ...forwarded,
                     response: admitted.terminalUsage
                         ? await observeExternalTerminalResponse(
                             response,
@@ -533,20 +573,11 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 throw error;
             }
         }
-        // Per-request re-verification of the stream-admitted authority keeps
-        // trust-root revocation effective without turning the grant TTL into a
-        // request lifetime; the Agent's own headers never take part.
-        const verification = (input.verifyAuthority ?? verifyProviderBrokerRouteGrantV1)({
-            authority: context.authority,
-            trustRoots: input.resolveTrustRoots(),
-            nowMs: input.nowMs(),
-            enforceExpiry: false,
-            expected: context.expected,
-            authenticatedRemoteEndpointId: context.authenticatedRemoteEndpointId,
-        });
-        if (!verification.valid) return { ok: false, reasonCode: verification.reasonCode };
-
+        // The carrier already authenticated this stream and its signed job.
+        // Home decides whether the admitted job remains active per request.
+        const authority = context.authority;
         const requestId = input.createRequestId();
+        const phaseDiagnostic = providerBrokerEndpointPhaseDiagnostic(authority.payload, request);
         const streamLifetime = context.streamLifetime;
         const authorizeModelCatalog = input.authorizeModelCatalog;
 
@@ -571,72 +602,109 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         }
         if (context.releaseOnly) return { ok: false, reasonCode: 'grant_expired' };
 
-        const policySnapshot = await runProviderBrokerApplicationPhase('request_policy', requestId, () =>
-            input.resolveRequestPolicy({
-                authority: verification.authority.payload,
+        const admittedPolicy = input.readAdmittedRequestPolicy?.(authority.payload);
+        const resolvingEndpoint = request.method === 'GET' && request.pathAndQuery === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH;
+        if (resolvingEndpoint && (!authorizeModelCatalog || !streamLifetime)) {
+            return teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
+        }
+        let authorizedResource: ProviderBrokerRequestPolicyProjectionV1 | undefined;
+        if (resolvingEndpoint && authorizeModelCatalog) {
+            const authorized = await runProviderBrokerApplicationPhase('model_catalog_authorization', requestId, () =>
+                authorizeModelCatalog({
+                    authorization: { kind: 'private', authority },
+                    expectedResourceRevision: admittedPolicy?.resourceRevision, request,
+                }), phaseDiagnostic);
+            if (!authorized.ok) return authorized;
+            authorizedResource = authorized.requestPolicySnapshot;
+            if (!admittedPolicy && !authorizedResource) return teamPrivateEndpointUnavailable('provider_catalog_unavailable');
+            request.signal?.throwIfAborted();
+        }
+        const freshPolicy = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, async () => {
+            const resolved = await input.resolveRequestPolicy({
+                authority: authority.payload,
                 request,
-            }));
-        if (!policySnapshot) return { ok: false, reasonCode: 'resource_unavailable' };
-        // The resource revision is deliberately not compared against the
-        // signed authority: it is a mutable policy fact and this request
-        // already presents the snapshot's current revision to the Home, which
-        // owns that decision. The model is a request fact the policy owner
-        // below evaluates against that same current policy
-        // (`04-private-iroh-broker-transport.md:270`). Source and application
-        // identity are the signed claim and are still enforced here.
-        if (
-            policySnapshot.sourceRevision !== verification.authority.payload.sourceRevision
+                ...(authorizedResource ? { authorizedResource } : {}),
+            });
+            if (!resolved) return null;
+            const { sourceCatalog, ...snapshot } = resolved;
+            return { snapshot, sourceCatalog };
+        }, phaseDiagnostic);
+        const policySnapshot = admittedPolicy ?? freshPolicy?.snapshot;
+        if (!policySnapshot) return resolvingEndpoint ? teamPrivateEndpointUnavailable('provider_catalog_unavailable')
+            : { ok: false, reasonCode: 'resource_unavailable' };
+        // The admitted policy is retained across streams of the same signed
+        // job. Home alone decides its activity against the resource revision;
+        // a later catalog publication cannot replace this source snapshot.
+        if (!admittedPolicy && (
+            policySnapshot.sourceRevision !== authority.payload.sourceRevision
             || !isSameTeamCredentialBrokerApplication(
                 policySnapshot.application,
-                verification.authority.payload.application,
+                authority.payload.application,
             )
-        ) return { ok: false, reasonCode: 'resource_changed' };
-        if (request.method === 'GET' && request.pathAndQuery === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
-            if (!authorizeModelCatalog || !streamLifetime) return { ok: false, reasonCode: 'resource_unavailable' };
+        )) return { ok: false, reasonCode: 'resource_changed' };
+        if (resolvingEndpoint && streamLifetime) {
             const requestedModel = Object.entries(request.headers ?? {})
                 .find(([name]) => name.toLowerCase() === PROVIDER_BROKER_MODEL_ID_HEADER)?.[1];
             const modelId = requestedModel ? policySnapshot.modelCatalog.resolveCanonicalModelId(requestedModel) : null;
             if (!modelId || !policySnapshot.modelCatalog.models.some(model => model.id === modelId)) {
                 return { ok: false, reasonCode: 'model_not_allowed' };
             }
-            const authorize = () => runProviderBrokerApplicationPhase('model_catalog_authorization', requestId, () =>
-                authorizeModelCatalog({
-                    authorization: { kind: 'private', authority: verification.authority },
-                    expectedResourceRevision: policySnapshot.resourceRevision, request,
-                }));
-            const authorized = await authorize();
-            if (!authorized.ok) return authorized;
+            request.signal?.throwIfAborted();
+            const runnableEffortsHeader = Object.entries(request.headers ?? {})
+                .find(([name]) => name.toLowerCase() === PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER)?.[1];
+            const effortPolicy = policySnapshot.policy?.reasoningEffort;
+            if (authority.payload.consumer.kind === 'session' && runnableEffortsHeader !== undefined && effortPolicy) {
+                let declaredEfforts: unknown;
+                try { declaredEfforts = JSON.parse(decodeURIComponent(runnableEffortsHeader)); }
+                catch { return { ok: false, reasonCode: 'request_malformed' }; }
+                const runnable = ReasoningEffortValuesV1Schema.safeParse(declaredEfforts);
+                if (!runnable.success) return { ok: false, reasonCode: 'request_malformed' };
+                const { allowedValues } = effortPolicy;
+                if (!runnable.data.some(value => allowedValues.includes(value))) {
+                    return { ok: false, reasonCode: REASONING_EFFORT_NOT_ALLOWED, failureCause: {
+                        phase: 'providers.team_credential.binding', errorClass: 'Error',
+                        errorCode: REASONING_EFFORT_NOT_ALLOWED, httpStatus: 403,
+                        reasoningEffort: { allowedValues, runnableValues: runnable.data },
+                    } };
+                }
+            }
+            input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
+            if (authority.payload.connectedPool && policySnapshot.borrowedEndpointUrl) {
+                const response = projectProviderBrokerEndpointMetadata(policySnapshot.borrowedEndpointUrl);
+                return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
+            }
             // The exact runtime must be materialized to read its declaration.
             // Home authorizes this private metadata demand first; no inference,
             // upstream credential disclosure or UsageEvent is performed.
             const selected = await runProviderBrokerApplicationPhase('source_open', requestId, () =>
                 streamLifetime.acquireSource({
-                    source: policySnapshot.source, resourceId: verification.authority.payload.resourceId,
-                    brokerMachineId: verification.authority.payload.target.machineId,
-                    operation: verification.authority.payload.consumer,
+                    source: policySnapshot.source, resourceId: authority.payload.resourceId,
+                    brokerMachineId: authority.payload.target.machineId,
+                    operation: authority.payload.consumer,
                     expectedResourceRevision: policySnapshot.resourceRevision,
-                    application: verification.authority.payload.application,
+                    application: authority.payload.application,
                     modelId, sourceRevision: policySnapshot.sourceRevision,
-                }));
-            if (!selected) return { ok: false, reasonCode: 'resource_unavailable' };
+                    ...(freshPolicy?.sourceCatalog ? { sourceCatalog: freshPolicy.sourceCatalog } : {}),
+                }), phaseDiagnostic);
+            if (!selected) return teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
             if ('reasonCode' in selected) return selected;
-            const current = await authorize();
-            if (!current.ok) return current;
             request.signal?.throwIfAborted();
             const response = projectProviderBrokerEndpointMetadata(selected.access.endpointUrl(
-                verification.authority.payload.application.endpointTemplateId));
-            return response ? { ok: true, response } : { ok: false, reasonCode: 'resource_unavailable' };
+                authority.payload.application.endpointTemplateId));
+            return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
         }
         if (request.method === 'GET' && request.pathAndQuery === '/v1/models') {
             if (!authorizeModelCatalog) return { ok: false, reasonCode: 'resource_unavailable' };
             const authorized = await runProviderBrokerApplicationPhase('model_catalog_authorization', requestId, () =>
                 authorizeModelCatalog({
-                    authorization: { kind: 'private', authority: verification.authority },
+                    authorization: { kind: 'private', authority },
                     expectedResourceRevision: policySnapshot.resourceRevision,
                     request,
                 }));
             if (!authorized.ok) return authorized;
-            return { ok: true, response: modelListResponse(policySnapshot.modelCatalog, policySnapshot.policy) };
+            if (!request.signal?.aborted) input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
+            return { ok: true, response: modelListResponse(policySnapshot.modelCatalog, policySnapshot.policy,
+                policySnapshot.application.protocol) };
         }
         const policy = policySnapshot.policy ?? {
             allowedProtocolKinds: null,
@@ -649,13 +717,13 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             resolveCanonicalModelId: policySnapshot.modelCatalog.resolveCanonicalModelId,
         });
         if (!evaluated.ok) return evaluated;
-        if (!routeMatchesApplicationProtocol(evaluated.routeKind, verification.authority.payload.application.protocol)) {
+        if (!routeMatchesApplicationProtocol(evaluated.routeKind, authority.payload.application.protocol)) {
             return { ok: false, reasonCode: 'route_not_allowed' };
         }
 
         const admitted = await runProviderBrokerApplicationPhase('home_admission', requestId, () =>
             input.admit({
-                authority: verification.authority,
+                authority,
                 ...(streamLifetime ? { streamLifetime } : {}),
                 expectedResourceRevision: policySnapshot.resourceRevision,
                 expectedSourceRevision: policySnapshot.sourceRevision,
@@ -670,8 +738,12 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 },
             }));
         if (!admitted.ok) return admitted;
-
+        if (!request.signal?.aborted) input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
+        if ('poolUsageEventId' in admitted) {
+            return { ok: true, poolUsageEventId: admitted.poolUsageEventId,
+                response: { status: 204, statusText: '', ok: true, headers: {}, body: null } };
+        }
         return await runProviderBrokerApplicationPhase('upstream_forward', requestId, () =>
-            requestProviderAccess(admitted.access, evaluated.request));
+            requestProviderAccess(admitted.access, evaluated.request, admitted.quotaVisible === true));
     };
 }

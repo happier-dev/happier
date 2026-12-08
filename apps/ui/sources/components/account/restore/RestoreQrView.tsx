@@ -1,8 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { View, ScrollView } from 'react-native';
+import { useFirstRunRouteMove, useFirstRunWorkflowMotion } from '@/components/ui/motion/stepMotion/StepMotionLayer';
+import { Platform, View, ScrollView } from 'react-native';
 import type { StyleProp, ViewStyle } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -13,21 +17,25 @@ import type { RestoreRedirectReason, RestoreRedirectNotice } from '@/auth/provid
 import { Text } from '@/components/ui/text/Text';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { useReversePairingSession } from '@/hooks/auth/useReversePairingSession';
-import { PairingQrCode } from '@/components/auth/pairing/PairingQrCode';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     formatHomeEnrollmentTargetLabel,
     resolveHomeEnrollmentPresentation,
 } from '@/auth/pairing/pairingPresentation';
 import { usePreventRemove } from '@react-navigation/native';
+import { RequesterCodeCard } from './RequesterCodeCard';
 import { PairingLinkDisclosure } from '@/components/auth/pairing/PairingLinkDisclosure';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
-import { openEnrolledHomeOrReturnToShell } from '@/auth/pairing/openEnrolledHome';
+import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
+import { cancelFirstArrivalStep, holdFirstArrivalStep } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { useAuth } from '@/auth/context/AuthContext';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { EnrolledComputerSetup } from './EnrolledComputerSetup';
+import { STEP_DOOR_WIDTH_PX, StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepRowBackButton, StepRowWayButton, useStepRowBack } from '@/components/onboarding/unauthShell/stepBack';
 
+const RESTORE_MANUAL_TEST_ID = 'restore-open-manual';
 
 const stylesheet = StyleSheet.create((theme) => ({
     scrollView: {
@@ -50,6 +58,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     embeddedContentWrapper: {
         paddingVertical: 0,
+    },
+    embeddedRequesterNotice: {
+        alignSelf: 'center',
+        width: '100%',
+        maxWidth: STEP_DOOR_WIDTH_PX,
     },
     noticeCard: {
         borderWidth: 1,
@@ -79,9 +92,43 @@ const stylesheet = StyleSheet.create((theme) => ({
         lineHeight: 24,
         ...Typography.default(),
     },
-    embeddedSectionLead: {
+    // Embedded, the view is a step on its host's column (like the scanner and link entry beside
+    // it): copy, the QR and the actions start at the column's edge under the host's heading, the
+    // QR stands on the pane without a card, and the other ways in are quiet text actions.
+    embeddedNoticeCard: {
+        marginBottom: theme.space.s16,
+    },
+    embeddedStatusCard: {
         marginTop: 0,
-        marginBottom: theme.space.s8,
+        borderWidth: 0,
+        paddingHorizontal: 0,
+        paddingVertical: 0,
+        alignItems: 'center',
+        backgroundColor: 'transparent',
+        gap: theme.space.s12,
+    },
+    embeddedQrBlockInner: {
+        alignItems: 'center',
+        paddingVertical: 0,
+    },
+    embeddedRequesterCode: {
+        alignItems: 'center',
+    },
+    // The Home the code is for, one quiet line over the code (direction A keeps the step's heading as its title).
+    embeddedTargetName: {
+        marginTop: 0,
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
+    },
+    embeddedActions: {
+        width: '100%',
+        marginTop: theme.space.s24,
+        alignItems: 'center',
+        gap: theme.space.s16,
+    },
+    embeddedPrimary: {
+        width: '100%',
     },
     qrBlock: {
         alignItems: 'center',
@@ -105,16 +152,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         textAlign: 'center',
         color: theme.colors.text.primary,
     },
-    embeddedQrBlock: {
-        paddingVertical: theme.space.s6,
-    },
     footer: {
         marginTop: theme.space.s16,
         alignItems: 'center',
         width: '100%',
-    },
-    embeddedFooter: {
-        marginTop: theme.space.s8,
     },
     footerButton: {
         width: '100%',
@@ -151,11 +192,21 @@ function parseRestoreRedirectReason(value: unknown): RestoreRedirectReason | nul
 export type RestoreQrViewProps = Readonly<{
     entryIntent: HomeQrEntryIntent;
     targetProfileId?: string | null;
+    repairAccountId?: string;
     embedded?: boolean;
     onBack?: () => void;
     onOpenSecretKeyLogin?: () => void;
+    onOpenLostAccess?: () => void;
+    /** The welcome model's ways for this step, following the controls for the active pairing. */
+    renderAdditionalSignInWays?: (
+        onLeave?: () => void,
+        leading?: React.ReactNode,
+        onOpenTerminalLink?: () => void,
+        approvalVisible?: boolean,
+    ) => React.ReactNode;
     onOpenScanQr?: () => void;
     onOpenPairingLinkEntry?: () => void;
+    onOpenTerminalLink?: () => void;
     onNavigationLockChange?: (locked: boolean) => void;
 }>;
 
@@ -163,33 +214,96 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
+    const moveToRoute = useFirstRunRouteMove();
+    const firstRun = useFirstRunWorkflowMotion();
     const auth = useAuth();
     const params = useLocalSearchParams() as Readonly<Record<string, string | string[] | undefined>>;
     const [providerResetEnabled, setProviderResetEnabled] = useState(false);
     const embedded = props.embedded === true;
     const canOpenScanner = typeof props.onOpenScanQr === 'function' && canUseCurrentDeviceQrScanner();
-    const reversePairing = useReversePairingSession({ enabled: true, targetProfileId: props.targetProfileId ?? null });
+    const approvalPaint = React.useRef<((release?: () => void) => void) | null>(null);
+    const beforeAdoption = React.useCallback((signal: AbortSignal) => {
+        return new Promise<(() => void) | undefined>(resolve => {
+            if (signal.aborted || document.hidden) return resolve(undefined);
+            const abandon = () => finish();
+            const onVisibility = () => { if (document.hidden) abandon(); };
+            const finish = (release?: () => void) => {
+                approvalPaint.current = null;
+                document.removeEventListener('visibilitychange', onVisibility);
+                signal.removeEventListener('abort', abandon);
+                resolve(release);
+            };
+            approvalPaint.current = finish;
+            document.addEventListener('visibilitychange', onVisibility);
+            signal.addEventListener('abort', abandon, { once: true });
+        });
+    }, []);
+    const reversePairing = useReversePairingSession({
+        enabled: true,
+        targetProfileId: props.targetProfileId ?? null,
+        repairAccountId: props.repairAccountId,
+        beforeAdoption: firstRun && Platform.OS === 'web' && props.entryIntent === 'enter_home' ? beforeAdoption : undefined,
+    });
     const pairing = reversePairing.presentation;
-    const [shellNavigationRequested, setShellNavigationRequested] = React.useState(false);
+    const [shellNavigationRequested, setShellNavigationRequested] = React.useState<Exclude<OpenEnrolledHomeResult, 'cancelled'> | null>(null);
     const [setupCompletedProfileId, setSetupCompletedProfileId] = React.useState<string | null>(null);
-    const requiresComputerSetup = isDesktopHost() && pairing.phase === 'succeeded'
+    const requiresComputerSetup = !props.repairAccountId && isDesktopHost() && pairing.phase === 'succeeded'
         && setupCompletedProfileId !== pairing.profileId;
+    // Keep the approved code in place until the visible entrance has settled and adoption has finished.
+    const shownCodeRef = React.useRef<Readonly<{ link: string; qrAvailable: boolean }> | null>(null);
+    if (pairing.phase === 'ready') {
+        if (shownCodeRef.current?.link !== pairing.link) {
+            shownCodeRef.current = { link: pairing.link, qrAvailable: pairing.qrAvailable };
+        }
+    } else if (pairing.phase !== 'adding' && pairing.phase !== 'succeeded') shownCodeRef.current = null;
+    const approvedCode = pairing.phase === 'adding' || pairing.phase === 'succeeded' ? shownCodeRef.current : null;
+    const [settledCode, setSettledCode] = React.useState<typeof approvedCode>(null);
+    const onApprovedSettled = React.useCallback(() => {
+        if (shownCodeRef.current === approvedCode) setSettledCode(approvedCode);
+    }, [approvedCode]);
+    const approvalVisible = approvedCode !== null;
+    const canLeaveApproved = !approvalVisible || approvedCode === settledCode;
+    React.useLayoutEffect(() => {
+        if (pairing.phase === 'adding' && canLeaveApproved && approvalPaint.current) {
+            approvalPaint.current(holdFirstArrivalStep());
+        }
+    }, [canLeaveApproved, pairing.phase]);
+    React.useLayoutEffect(() => () => approvalPaint.current?.(), []);
     const openGenerationRef = React.useRef(0);
     const handledProfileIdRef = React.useRef<string | null>(null);
     const presentation = resolveHomeEnrollmentPresentation({
         kind: 'requester_display',
         phase: pairing.phase,
         ...(pairing.phase === 'retryable_error' ? { partialCommit: pairing.partialCommit !== null } : {}),
+        ...(pairing.phase === 'invalid' ? { failure: pairing.reason } : {}),
+        canRetryRetainedHome: reversePairing.canRetryRetainedHome,
     });
     // Once adoption succeeds, leaving is safe: the Home is already retained. Keeping the
     // removal guard active during the explicit open would also block the intentional route
     // replacement after a successful exact-profile switch.
     const claimOwnsNavigation = presentation.phase === 'verifying'
         || presentation.phase === 'adding';
+    const showEmbeddedActions = embedded && (approvalVisible || (!claimOwnsNavigation && pairing.phase !== 'succeeded'));
+    const chooseHome = showEmbeddedActions && !props.targetProfileId && !props.repairAccountId && !approvalVisible ? {
+        testID: 'restore-choose-home',
+        label: t('connect.addPhoneChooseHomeTitle'),
+        onPress: () => router.push('/server'),
+    } : undefined;
     usePreventRemove(claimOwnsNavigation, () => undefined);
     const targetLabel = 'descriptor' in pairing && pairing.descriptor !== undefined
         ? formatHomeEnrollmentTargetLabel(pairing.descriptor)
         : null;
+    const recoveryButton = presentation.recoveryAction === 'retry_retained_home' && targetLabel
+        ? {
+            testID: 'restore-requester-retry-retained-home',
+            title: t('connect.retryRetainedHome', { home: targetLabel }),
+            action: reversePairing.retryRetainedHome,
+        }
+        : presentation.recoveryAction === 'retry'
+            ? { testID: 'restore-requester-retry', title: t('common.retry'), action: reversePairing.start }
+            : presentation.recoveryAction === 'create_new_qr'
+                ? { testID: 'restore-requester-create-new-qr', title: t('connect.generateNewQrCode'), action: reversePairing.start }
+                : null;
     const scrollViewStyle: StyleProp<ViewStyle> = embedded
         ? [styles.scrollView, { backgroundColor: 'transparent' }]
         : styles.scrollView;
@@ -200,7 +314,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     }, [claimOwnsNavigation, props.onNavigationLockChange]);
 
     React.useEffect(() => {
-        if (pairing.phase !== 'succeeded' || props.entryIntent !== 'enter_home' || requiresComputerSetup) return;
+        if (pairing.phase !== 'succeeded' || props.entryIntent !== 'enter_home' || requiresComputerSetup || !canLeaveApproved) return;
         if (handledProfileIdRef.current === pairing.profileId) return;
         handledProfileIdRef.current = pairing.profileId;
         const generation = openGenerationRef.current + 1;
@@ -211,16 +325,21 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
             isCurrent: () => openGenerationRef.current === generation,
             refreshAuth: auth.refreshFromActiveServer,
         }).then((result) => {
+            if (result !== 'opened' && firstRun) cancelFirstArrivalStep();
             if (result !== 'cancelled' && openGenerationRef.current === generation) {
-                setShellNavigationRequested(true);
+                setShellNavigationRequested(result);
             }
         });
-    }, [auth.refreshFromActiveServer, pairing, props.entryIntent, requiresComputerSetup]);
+    }, [auth.refreshFromActiveServer, canLeaveApproved, firstRun, pairing, props.entryIntent, requiresComputerSetup]);
 
     React.useEffect(() => {
         if (!shellNavigationRequested || claimOwnsNavigation) return;
-        router.replace('/');
-    }, [claimOwnsNavigation, router, shellNavigationRequested]);
+        if (props.repairAccountId) {
+            router.replace('/settings/account');
+            return;
+        }
+        resolvePostAuthLanding({ replace: router.replace, resumePendingTerminal: shellNavigationRequested === 'opened' });
+    }, [claimOwnsNavigation, props.repairAccountId, router, shellNavigationRequested]);
 
     React.useEffect(() => () => {
         openGenerationRef.current += 1;
@@ -248,7 +367,30 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         };
     }, []);
 
-    if (requiresComputerSetup && pairing.phase === 'succeeded') {
+    const rowBack = useStepRowBack();
+    const [pairingLinkShown, setPairingLinkShown] = React.useState(false);
+    const pendingCode = embedded && props.entryIntent === 'enter_home' && pairing.phase === 'generating';
+    const code = pairing.phase === 'ready' ? pairing : approvedCode;
+    const visibleTargetLabel = presentation.contextualFacts !== 'none' ? targetLabel : null;
+    const hasStatusContent = pendingCode || code !== null || presentation.activity || visibleTargetLabel !== null;
+    const openSecretKeyLogin = () => {
+        if (embedded && props.onOpenSecretKeyLogin) {
+            props.onOpenSecretKeyLogin();
+            return;
+        }
+        const target = props.targetProfileId
+            ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: props.targetProfileId })
+            : null;
+        moveToRoute(() => router.push(props.targetProfileId ? {
+            pathname: '/restore/manual',
+            params: {
+                targetServerId: props.targetProfileId,
+                targetServerUrl: target?.canonicalServerUrl ?? '',
+            },
+        } : '/restore/manual'));
+    };
+
+    if (requiresComputerSetup && pairing.phase === 'succeeded' && canLeaveApproved) {
         const frame = <View style={[styles.container, embedded ? styles.embeddedContainer : null]}>
             <View style={[styles.contentWrapper, embedded ? styles.embeddedContentWrapper : null]}>
                 <EnrolledComputerSetup profileId={pairing.profileId}
@@ -263,45 +405,118 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         <View style={[styles.container, embedded ? styles.embeddedContainer : null]}>
             <View style={[styles.contentWrapper, embedded ? styles.embeddedContentWrapper : null]}>
                 {restoreRedirectNotice ? (
-                    <View style={styles.noticeCard}>
+                    <View style={[styles.noticeCard, embedded ? styles.embeddedNoticeCard : null]}>
                         <Text style={styles.noticeTitle}>{restoreRedirectNotice.title}</Text>
                         <Text style={styles.noticeBody}>{restoreRedirectNotice.body}</Text>
                     </View>
                 ) : null}
 
-                <Text style={[styles.sectionLead, embedded ? styles.embeddedSectionLead : null]}>
-                    {t(presentation.primaryTranslationKey)}
-                </Text>
+                {/* Embedded, the step's own heading says what to do with the code (Approve from a device you use). Signing
+                    in, it stays through Approved: the code's check and pill say it, so nothing above them moves. Adding a
+                    Home, the outcome line says what changed (the Home was added; the focused one did not change). */}
+                {embedded && (pendingCode || pairing.phase === 'ready' || (approvedCode !== null && props.entryIntent === 'enter_home')) ? null : embedded ? (
+                    // On the step a state that is not the code (a failure, a disabled way) is the door-width notice line.
+                    <View style={styles.embeddedRequesterNotice}>
+                        <HappierBodyEdgeContext.Provider value>
+                            <SurfaceStateCard
+                                testID="restore-requester-status"
+                                size="line"
+                                lineLayout="notice"
+                                kind={presentation.activity ? 'loading' : presentation.liveRegion === 'assertive' ? 'warning' : 'empty'}
+                                title={t(presentation.primaryTranslationKey)}
+                                accessibilitySemantics={presentation.liveRegion === 'assertive' ? 'alert' : 'status'}
+                                action={chooseHome}
+                                actionGlyph={chooseHome ? 'forward' : undefined}
+                            />
+                        </HappierBodyEdgeContext.Provider>
+                    </View>
+                ) : (
+                    <Text style={styles.sectionLead}>
+                        {t(pendingCode ? 'connect.showRequesterQrInstructions' : presentation.primaryTranslationKey)}
+                    </Text>
+                )}
 
-                <View
-                    style={[styles.statusCard, embedded ? styles.embeddedQrBlock : null]}
+                {/* On the step column an empty status block (no progress, Home or QR) draws nothing. */}
+                {embedded && !hasStatusContent ? null : <View
+                    style={[styles.statusCard, embedded ? styles.embeddedStatusCard : null]}
                     accessibilityLiveRegion={presentation.liveRegion}
                 >
-                    {presentation.activity ? (
+                    {presentation.activity && approvedCode === null && !pendingCode ? (
                         <ActivitySpinner size="small" />
                     ) : null}
-                    {presentation.contextualFacts !== 'none' && targetLabel ? (
-                        <Text style={styles.targetName}>{targetLabel}</Text>
+                    {/* On the step the heading already says where to approve; the raw host line is the card's only. */}
+                    {!embedded && (pendingCode || visibleTargetLabel) ? (
+                        <Text testID="restore-requester-host" aria-hidden={pendingCode || undefined} style={[styles.targetName, embedded ? styles.embeddedTargetName : null]}>
+                            {visibleTargetLabel ?? '\u00a0'}
+                        </Text>
                     ) : null}
-                    {pairing.phase === 'ready' ? (
-                        <>
-                            <View testID="restore-requester-qr" style={styles.qrBlock}>
-                                {pairing.qrAvailable ? (
-                                    <PairingQrCode link={pairing.link} size={264} />
-                                ) : (
-                                    <Text style={styles.noticeBody}>{t('connect.pairingQrTooLargeBody')}</Text>
-                                )}
-                            </View>
-                            <PairingLinkDisclosure
-                                testIDPrefix="restore-requester-link"
-                                link={pairing.link}
+                    {pendingCode || code ? (
+                        <View style={[styles.qrBlock, embedded ? styles.embeddedQrBlockInner : null]}>
+                            <RequesterCodeCard
+                                link={code?.link ?? null}
+                                qrAvailable={code?.qrAvailable ?? false}
+                                expiresAtMs={pairing.phase === 'ready' ? pairing.invite.expiresAtMs : null}
+                                approved={approvedCode !== null}
+                                onApprovedSettled={onApprovedSettled}
+                                style={embedded ? styles.embeddedRequesterCode : undefined}
                             />
-                        </>
+                        </View>
                     ) : null}
-                </View>
+                    {pairing.phase === 'ready' && (!embedded || pairingLinkShown) ? (
+                        <PairingLinkDisclosure
+                            testIDPrefix="restore-requester-link"
+                            link={pairing.link}
+                            // Embedded, the link opens from its mark on the ways row (lab Approve has no Details block).
+                            open={embedded ? true : undefined}
+                        />
+                    ) : null}
+                </View>}
 
-                {!claimOwnsNavigation ? (
-                <View style={[styles.footer, embedded ? styles.embeddedFooter : null]}>
+                {showEmbeddedActions ? (
+                    // Approved keeps the ways visible during credential adoption and the exit animation.
+                    <View style={styles.embeddedActions} pointerEvents={approvalVisible ? 'none' : 'auto'}
+                        aria-hidden={approvalVisible || undefined} accessibilityElementsHidden={approvalVisible}
+                        importantForAccessibility={approvalVisible ? 'no-hide-descendants' : 'auto'}>
+                        {recoveryButton ? (
+                            <View style={styles.embeddedPrimary}>
+                                <RoundButton {...recoveryButton} size="large" />
+                            </View>
+                        ) : null}
+                        {/* The ways row (owner 2026-11-19): Back on a computer, the recovery key (its own step), the
+                            code's pairing link, then the model's ways with "New account" last. Leaving cancels the code. */}
+                        {(() => {
+                            const leading = <>
+                                {rowBack ? <StepRowBackButton disabled={approvalVisible} onPress={() => { void reversePairing.cancel(); rowBack(); }} /> : null}
+                                {!props.repairAccountId ? <StepRowWayButton
+                                    testID={RESTORE_MANUAL_TEST_ID}
+                                    nativeID={Platform.OS === 'web' ? undefined : RESTORE_MANUAL_TEST_ID}
+                                    accessibilityLabel={t('connect.secretKeyInputLabel')}
+                                    tooltip={t('connect.secretKeyInputLabel')}
+                                    iconName="key"
+                                    disabled={approvalVisible}
+                                    onPress={openSecretKeyLogin}
+                                /> : null}
+                                {/* Reserve the way during generation. The secret is only available while the code is ready. */}
+                                {pendingCode || pairing.phase === 'ready' ? (
+                                    <StepRowWayButton
+                                        testID="restore-requester-link-details"
+                                        accessibilityLabel={t('connect.showPairingLink')}
+                                        tooltip={t('connect.showPairingLink')}
+                                        iconName="link"
+                                        expanded={pairingLinkShown}
+                                        disabled={pendingCode}
+                                        onPress={() => setPairingLinkShown((shown) => !shown)}
+                                    />
+                                ) : null}
+                            </>;
+                            return props.renderAdditionalSignInWays
+                                ? props.renderAdditionalSignInWays(() => { void reversePairing.cancel(); }, leading, props.onOpenTerminalLink, approvalVisible)
+                                : <StepWaysRow>{leading}</StepWaysRow>;
+                        })()}
+                    </View>
+                ) : null}
+                {!claimOwnsNavigation && !embedded ? (
+                <View style={styles.footer}>
                     {reversePairing.canCancel ? (
                         <>
                             <View style={styles.footerButton}>
@@ -316,30 +531,10 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                             <View style={styles.footerButtonSpacer} />
                         </>
                     ) : null}
-                    {presentation.recoveryAction === 'retry' ? (
+                    {recoveryButton ? (
                         <>
                             <View style={styles.footerButton}>
-                                <RoundButton
-                                    testID="restore-requester-retry"
-                                    size="small"
-                                    title={t('common.retry')}
-                                    display="inverted"
-                                    action={reversePairing.start}
-                                />
-                            </View>
-                            <View style={styles.footerButtonSpacer} />
-                        </>
-                    ) : null}
-                    {presentation.recoveryAction === 'create_new_qr' ? (
-                        <>
-                            <View style={styles.footerButton}>
-                                <RoundButton
-                                    testID="restore-requester-create-new-qr"
-                                    size="small"
-                                    title={t('connect.generateNewQrCode')}
-                                    display="inverted"
-                                    action={reversePairing.start}
-                                />
+                                <RoundButton {...recoveryButton} size="small" display="inverted" />
                             </View>
                             <View style={styles.footerButtonSpacer} />
                         </>
@@ -364,7 +559,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                 <RoundButton
                                     testID="restore-enter-pairing-link"
                                     size="small"
-                                    title={t('connect.enterUrlManually')}
+                                    title={t('connect.pairingLinkPlaceholder')}
                                     display="inverted"
                                     onPress={props.onOpenPairingLinkEntry}
                                 />
@@ -374,26 +569,11 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                     ) : null}
                     <View style={styles.footerButton}>
                         <RoundButton
-                            testID="restore-open-manual"
+                            testID={RESTORE_MANUAL_TEST_ID}
                             size="normal"
                             title={t('connect.restoreWithSecretKeyInstead')}
                             display="inverted"
-                            onPress={() => {
-                                if (embedded && props.onOpenSecretKeyLogin) {
-                                    props.onOpenSecretKeyLogin();
-                                    return;
-                                }
-                                const target = props.targetProfileId
-                                    ? resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: props.targetProfileId })
-                                    : null;
-                                router.push(props.targetProfileId ? {
-                                    pathname: '/restore/manual',
-                                    params: {
-                                        targetServerId: props.targetProfileId,
-                                        targetServerUrl: target?.canonicalServerUrl ?? '',
-                                    },
-                                } : '/restore/manual');
-                            }}
+                            onPress={openSecretKeyLogin}
                         />
                     </View>
                     {providerResetEnabled ? (
@@ -405,7 +585,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                                     size="small"
                                     title={t('connect.lostAccessLink')}
                                     display="inverted"
-                                    onPress={() => router.push('/restore/lost-access')}
+                                    onPress={props.onOpenLostAccess ?? (() => moveToRoute(() => router.push('/restore/lost-access')))}
                                 />
                             </View>
                         </>

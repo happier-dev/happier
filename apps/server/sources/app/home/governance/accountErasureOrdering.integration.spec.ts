@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import Fastify from "fastify";
+import { join } from "node:path";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
@@ -13,7 +14,10 @@ import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { homeGovernanceRoutes } from "@/app/api/routes/home/homeGovernanceRoutes";
 import { registerAccountErasureRoute } from "@/app/api/routes/auth/registerAccountErasureRoute";
 import { db } from "@/storage/db";
+import type { Tx } from "@/storage/inTx";
+import { createLocalPrivateFilesBackend, resolveLocalPrivateFilesDir } from "@/storage/privateFiles/privateFilesLocal";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { TEAM_CHANGE_ENTITY_ID } from "@/app/teams/teamChanges";
 import { ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 
@@ -23,6 +27,7 @@ import { ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE } from "@/app/encryption/accoun
 // erasure contract rather than a rehearsal of it.
 const blobCalls: Array<Readonly<{ path: string; accountStatusAtCall: string | null }>> = [];
 const privateBlobCalls: string[] = [];
+const privateBlobPaths = new Map<string, string>();
 let failBlobDeletion = false;
 let failPrivateBlobDeletion = false;
 /** Runs between Phase A's commit and Phase C, where object storage runs. */
@@ -43,13 +48,18 @@ vi.mock("@/storage/blob/files", async (importOriginal) => ({
     }),
 }));
 
-vi.mock("@/app/pets/accountPetLibraryRuntime", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("@/app/pets/accountPetLibraryRuntime")>()),
-    deleteDefaultAccountPetPrivateObject: vi.fn(async (objectKey: string) => {
-        privateBlobCalls.push(objectKey);
-        if (failPrivateBlobDeletion) throw new Error("private object store unavailable");
-    }),
-}));
+// Fail only the physical filesystem operation; pet deletion and path validation run for real.
+vi.mock("node:fs/promises", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("node:fs/promises")>();
+    return { ...actual, rm: async (...args: Parameters<typeof actual.rm>) => {
+        const objectKey = typeof args[0] === "string" ? privateBlobPaths.get(args[0]) : undefined;
+        if (objectKey) {
+            privateBlobCalls.push(objectKey);
+            if (failPrivateBlobDeletion) throw new Error("private object store unavailable");
+        }
+        return actual.rm(...args);
+    } };
+});
 
 const { deleteAccountForErasure } = await import("@/app/plugins/data/accountDataErase");
 const { auth } = await import("@/app/auth/auth");
@@ -75,6 +85,10 @@ async function createPrivatePetAsset(accountId: string): Promise<Readonly<{ asse
     const petPackageId = `erasure-pet-${sequence}`;
     const assetId = `${petPackageId}-asset`;
     const objectKey = `private/accounts/${accountId}/pets/${petPackageId}/sheet.webp`;
+    const rootDir = resolveLocalPrivateFilesDir();
+    const backend = createLocalPrivateFilesBackend({ rootDir });
+    await backend.writePrivateFile(objectKey, new Uint8Array([1]));
+    privateBlobPaths.set(join(rootDir, objectKey), objectKey);
     await db.accountPetPackage.create({
         data: {
             id: petPackageId,
@@ -115,6 +129,7 @@ afterAll(async () => await harness.close());
 afterEach(async () => {
     blobCalls.length = 0;
     privateBlobCalls.length = 0;
+    privateBlobPaths.clear();
     failBlobDeletion = false;
     failPrivateBlobDeletion = false;
     duringBlobDeletion = null;
@@ -124,6 +139,178 @@ afterEach(async () => {
 });
 
 describe("Account erasure ordering against Home ownership", () => {
+    it.each(["home", "self"] as const)("refuses %s erasure during a private upload without retiring credentials", async (route) => {
+        const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
+        const { accountId } = await createAccountWithBlob({ homeRole: "member" });
+        await db.uploadedFile.create({ data: { accountId, path: `discussions/${accountId}/writing`,
+            reuseKey: `discussion-attachment-writing-v1:${accountId}` } });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        enableAuthentication(typed);
+        startSocket(typed);
+        homeGovernanceRoutes(typed);
+        registerAccountErasureRoute(typed);
+        const targetToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+        });
+        const token = route === "home" ? await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" },
+            kind: "account", authority: "present_user",
+        }) : targetToken;
+        try {
+            const response = await app.inject({ method: "POST",
+                url: route === "home" ? "/v1/home/accounts/delete" : "/v1/auth/account/delete",
+                headers: { authorization: `Bearer ${token}` },
+                payload: route === "home" ? { accountId } : { confirmation: "DELETE" },
+            });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toEqual({ error: "account_erasure_upload_pending" });
+            await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
+                status: "failed", code: "account_erasure_upload_pending",
+            });
+            expect(await auth.verifyToken(targetToken)).not.toBeNull();
+        } finally {
+            await app.close();
+        }
+        expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
+            .toEqual({ status: "active", tokenEpoch: 0 });
+        expect(await db.uploadedFile.count({ where: { accountId } })).toBe(2);
+        expect(blobCalls).toEqual([]);
+    });
+
+    it("reports pending completion for a managed resource discovered after retirement and preserves Home-owner review", async () => {
+        const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
+        const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
+        const provider = { pluginId: "fixture.compute", localId: "cloud" };
+        const recovery = { reference: "purchase-in-progress", reason: "manual_recovery" };
+        const resource = { contributionRef: provider, schemaVersion: 1, value: { id: "paid-after-review" } };
+        const boundRecovery = { reference: "paid-after-review", reason: "manual_recovery" };
+        const managed = await db.managedMachine.create({ data: {
+            homeId: "late-native-home", custodianAccountId: accountId,
+            controllerMachineId: "late-controller", controllerInstallationId: "late-installation",
+            admittedActionRequestId: `late-native-${sequence}`, admittedInput: {},
+            launch: { provider, schemaVersion: 1, name: "Purchasing", choices: {} },
+            allocation: "may-exist", recovery, retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false,
+        } });
+        const disposition = { managedId: managed.id, expectedIntentRevision: 0, responsibility: "manual",
+            expectedAllocation: "may-exist", expectedRecovery: recovery };
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        enableAuthentication(typed);
+        startSocket(typed);
+        homeGovernanceRoutes(typed);
+        registerAccountErasureRoute(typed);
+        const ownerToken = await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const selfToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        // A real provider can report its paid resource while object storage is
+        // deleting blobs. Persist that boundary update through the real DB.
+        duringBlobDeletion = async () => {
+            await db.managedMachine.update({ where: { id: managed.id }, data: {
+                allocation: "bound", resource, recovery: boundRecovery,
+            } });
+        };
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/auth/account/delete",
+                headers: { authorization: `Bearer ${selfToken}` },
+                payload: { confirmation: "DELETE", managedResourceDispositions: [disposition] } });
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
+                .toEqual({ status: "disabled", tokenEpoch: 1 });
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }))
+                .toMatchObject({ allocation: "bound", resource, recovery: boundRecovery });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ status: "disabled_pending_completion" });
+            duringBlobDeletion = null;
+            const review = await app.inject({ method: "POST", url: "/v1/home/accounts/delete",
+                headers: { authorization: `Bearer ${ownerToken}` },
+                payload: { accountId, managedResourceDispositions: [disposition] } });
+            expect(review.statusCode).toBe(409);
+            expect(review.json()).toMatchObject({ error: "account_erasure_managed_resources_review_required",
+                resources: [{ managedId: managed.id, allocation: "bound", resource, recovery: boundRecovery }] });
+            expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }]);
+            const completed = await app.inject({ method: "POST", url: "/v1/home/accounts/delete",
+                headers: { authorization: `Bearer ${ownerToken}` }, payload: { accountId, managedResourceDispositions: [{
+                    ...disposition, expectedAllocation: "bound", expectedResource: resource, expectedRecovery: boundRecovery,
+                }] } });
+            expect(completed.statusCode).toBe(200);
+            expect(completed.json()).toEqual({ status: "deleted" });
+            expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+            expect(await db.managedMachine.findUnique({ where: { id: managed.id } })).toBeNull();
+            expect(await db.account.findUniqueOrThrow({ where: { id: ownerId }, select: { status: true, homeRole: true } }))
+                .toEqual({ status: "active", homeRole: "owner" });
+        } finally {
+            duringBlobDeletion = null;
+            await app.close();
+            await db.managedMachine.deleteMany({ where: { id: managed.id } });
+        }
+    });
+
+    it.each([
+        { route: "home", failure: "deadline" }, { route: "self", failure: "deadline" },
+        { route: "home", failure: "unclassified" }, { route: "self", failure: "unclassified" },
+    ] as const)("reports committed retirement only for classified Phase C failures ($route / $failure), then resumes through Home administration", async ({ route, failure }) => {
+        const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
+        const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
+        const app = Fastify({ logger: false });
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+        enableAuthentication(typed);
+        startSocket(typed);
+        homeGovernanceRoutes(typed);
+        registerAccountErasureRoute(typed);
+        const ownerToken = await auth.createToken(ownerId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const selfToken = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const transaction = db.$transaction;
+        // The database driver is the failure boundary. Real Phase A commits,
+        // then the real Phase C callback rolls back at its terminal DELETE.
+        duringBlobDeletion = async () => {
+            db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
+                const callback = args[0];
+                if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
+                return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, { get(inner, property, innerReceiver) {
+                    if (property !== "account") return Reflect.get(inner, property, innerReceiver);
+                    return new Proxy(inner.account, { get(delegate, method, delegateReceiver) {
+                        if (method !== "delete") return Reflect.get(delegate, method, delegateReceiver);
+                        return async () => {
+                            if (failure === "unclassified") throw new Error("Unexpected database callback failure");
+                            throw Object.assign(new Error("A query cannot be executed on an expired transaction"), { code: "P2028" });
+                        };
+                    } });
+                } })), ...args.slice(1)]);
+            } });
+        };
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: route === "home" ? "/v1/home/accounts/delete" : "/v1/auth/account/delete",
+                headers: { authorization: `Bearer ${route === "home" ? ownerToken : selfToken}` },
+                payload: route === "home" ? { accountId } : { confirmation: "DELETE" },
+            });
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
+                .toEqual({ status: "disabled", tokenEpoch: 1 });
+            expect(await db.uploadedFile.count({ where: { accountId } })).toBe(1);
+            expect(response.statusCode).toBe(failure === "deadline" ? 200 : 500);
+            if (failure === "deadline") expect(response.json()).toEqual({ status: "disabled_pending_completion" });
+            db.$transaction = transaction;
+            duringBlobDeletion = null;
+            for (const attempt of ["resume", "repeat"]) {
+                const resumed = await app.inject({ method: "POST", url: "/v1/home/accounts/delete",
+                    headers: { authorization: `Bearer ${ownerToken}` }, payload: { accountId } });
+                expect(resumed.statusCode, attempt).toBe(200);
+                expect(resumed.json(), attempt).toEqual({ status: "deleted" });
+            }
+            expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+            expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }, { path, accountStatusAtCall: "disabled" }]);
+        } finally {
+            db.$transaction = transaction;
+            duringBlobDeletion = null;
+            await app.close();
+        }
+    });
+
     it.each(["home", "self"] as const)("reports bounded encryption cleanup through the %s route before retirement or object deletion", async (route) => {
         const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
         const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
@@ -193,7 +380,7 @@ describe("Account erasure ordering against Home ownership", () => {
         startSocket(typed);
         homeGovernanceRoutes(typed);
         registerAccountErasureRoute(typed);
-        const token = await auth.createToken(route === "home" ? ownerId : accountId, undefined, {
+        const token = await auth.createToken(route === "home" ? ownerId : accountId, undefined, { signIn: { none: "readiness" },
             kind: "account", authority: "present_user",
         });
         try {
@@ -223,7 +410,7 @@ describe("Account erasure ordering against Home ownership", () => {
             publicReadAtBlobDeletion = await readPublicProfile(handle, profileEnv, publicProfileServerDependencies);
         };
         failBlobDeletion = true;
-        await expect(erase()).resolves.toEqual({ status: "failed", code: "account_erasure_blob_delete_failed" });
+        await expect(erase()).resolves.toEqual({ status: "disabled_pending_completion" });
         expect(publicationAtBlobDeletion).toBeNull();
         expect(publicReadAtBlobDeletion).toEqual({ kind: 'unavailable' });
         expect(await db.accountPublicProfile.findUnique({ where: { accountId } })).toBeNull();
@@ -260,7 +447,7 @@ describe("Account erasure ordering against Home ownership", () => {
         const erase = () => deleteAccountForErasure({ accountId,
             actor: { kind: "home_administration", actorAccountId: homeOwnerId },
         });
-        expect(await erase()).toEqual({ status: "failed", code: "account_erasure_blob_delete_failed" });
+        expect(await erase()).toEqual({ status: "disabled_pending_completion" });
         const retiredChange = await change();
         expect(retiredChange).toMatchObject({ hint: null, cursor: viewerSeqBefore + 1 });
         expect(await db.teamMembership.count({ where: { accountId } })).toBe(2);
@@ -292,7 +479,7 @@ describe("Account erasure ordering against Home ownership", () => {
     it("retires and revokes the Account before the first object delete, then completes deletion", async () => {
         await createAccountWithBlob({ homeRole: "owner" });
         const { accountId, path } = await createAccountWithBlob({ homeRole: "owner" });
-        const pat = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: "Before erasure" });
+        const pat = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Before erasure") });
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
 
@@ -360,8 +547,7 @@ describe("Account erasure ordering against Home ownership", () => {
         })).seq;
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
-            status: "failed",
-            code: "account_erasure_blob_delete_failed",
+            status: "disabled_pending_completion",
         });
 
         // Access stays revoked and the row survives for an authorized retry;
@@ -388,19 +574,21 @@ describe("Account erasure ordering against Home ownership", () => {
         await createAccountWithBlob({ homeRole: "owner" });
         const { accountId } = await createAccountWithBlob({ homeRole: "member" });
         const { assetId, objectKey } = await createPrivatePetAsset(accountId);
+        const privateFiles = createLocalPrivateFilesBackend({ rootDir: resolveLocalPrivateFilesDir() });
         failPrivateBlobDeletion = true;
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
-            status: "failed",
-            code: "account_erasure_blob_delete_failed",
+            status: "disabled_pending_completion",
         });
         expect(privateBlobCalls).toEqual([objectKey]);
+        await expect(privateFiles.readPrivateFile(objectKey)).resolves.toEqual(new Uint8Array([1]));
         await expect(db.accountPetAsset.findUnique({ where: { id: assetId } }))
             .resolves.not.toBeNull();
 
         failPrivateBlobDeletion = false;
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
         expect(privateBlobCalls).toEqual([objectKey, objectKey]);
+        await expect(privateFiles.readPrivateFile(objectKey)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
     it("refuses final deletion when a retained locator row is replaced at the same storage coordinate", async () => {
@@ -413,8 +601,7 @@ describe("Account erasure ordering against Home ownership", () => {
         };
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
-            status: "failed",
-            code: "account_erasure_locator_mismatch",
+            status: "disabled_pending_completion",
         });
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } }))
             .toEqual({ status: "disabled" });
@@ -512,14 +699,14 @@ describe("Account erasure ordering against Home ownership", () => {
             .resolves.toEqual({ status: "active" });
     });
 
-    it("refuses to finish an administrative erasure whose actor lost authority mid-flight", async () => {
+    it("finishes an admitted administrative erasure after its actor is demoted mid-flight", async () => {
         const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
         await createAccountWithBlob({ homeRole: "owner" });
-        const { accountId } = await createAccountWithBlob({ homeRole: "member" });
+        const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
 
-        // The administrator was demoted while the object store ran. The final
-        // transaction is the one that deletes rows, so it must recheck the
-        // independent actor rather than trust Phase A's admission.
+        // Authority is decided once, at admission. A demotion that lands while
+        // the admitted erasure runs takes effect at the actor's next request;
+        // it must not strand the already-retired target half erased.
         duringBlobDeletion = async () => {
             await db.account.update({ where: { id: ownerId }, data: { homeRole: "member" } });
         };
@@ -527,15 +714,21 @@ describe("Account erasure ordering against Home ownership", () => {
         await expect(deleteAccountForErasure({
             accountId,
             actor: { kind: "home_administration", actorAccountId: ownerId },
-        })).resolves.toEqual({ status: "failed", code: "home_governance_forbidden" });
+        })).resolves.toEqual({ status: "deleted" });
 
-        // The target keeps its terminally retired row: access is already gone,
-        // and only a currently authorized owner may finish the deletion.
-        expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } }))
-            .toEqual({ status: "disabled" });
+        expect(blobCalls).toEqual([{ path, accountStatusAtCall: "disabled" }]);
+        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        // The next request from the demoted actor is refused at its admission.
+        const { accountId: nextTargetId } = await createAccountWithBlob({ homeRole: "member" });
+        await expect(deleteAccountForErasure({
+            accountId: nextTargetId,
+            actor: { kind: "home_administration", actorAccountId: ownerId },
+        })).resolves.toEqual({ status: "failed", code: "home_governance_forbidden" });
+        expect(await db.account.findUniqueOrThrow({ where: { id: nextTargetId }, select: { status: true } }))
+            .toEqual({ status: "active" });
     });
 
-    it("does not reveal a concurrently erased Account after its administrative actor loses authority", async () => {
+    it("settles an admitted administrative erasure as already deleted when a concurrent erasure finished first", async () => {
         const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
         await createAccountWithBlob({ homeRole: "owner" });
         const { accountId } = await createAccountWithBlob({ homeRole: "member" });
@@ -549,13 +742,13 @@ describe("Account erasure ordering against Home ownership", () => {
         await expect(deleteAccountForErasure({
             accountId,
             actor: { kind: "home_administration", actorAccountId: ownerId },
-        })).resolves.toEqual({ status: "failed", code: "home_governance_forbidden" });
+        })).resolves.toEqual({ status: "already-deleted" });
     });
 
     it("completes an admitted self-erasure through its own credential revocation", async () => {
         await createAccountWithBlob({ homeRole: "owner" });
         const { accountId } = await createAccountWithBlob({ homeRole: "member" });
-        const pat = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: "Self erasure" });
+        const pat = await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Self erasure") });
 
         // Phase A intentionally revokes this Account's own credentials. That
         // must not make the invocation it already admitted impossible to finish.
@@ -578,7 +771,7 @@ describe("Account erasure ordering against Home ownership", () => {
 
         await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
             status: "failed",
-            code: "account_erasure_not_retired",
+            code: "account_erasure_incomplete",
         });
         expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
     });

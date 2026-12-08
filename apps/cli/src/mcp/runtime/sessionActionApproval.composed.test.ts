@@ -33,6 +33,7 @@ it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
     // MCP, Action admission, RPC origin, question routing or request custody.
     const session = createMutableApiSessionClientFixture({
       sessionId: binding === 'foreign-owner' ? 'another-worker' : sessionId,
+      metadata: {},
       serverBinding: { serverId: 'c7-home', serverUrl: 'https://c7-home.test' },
       agentState: { requests: {}, completedRequests: {} },
       overrides: { readQuestionSessionSnapshot: async id => ({
@@ -55,12 +56,18 @@ it.each(['bound', 'foreign-owner', 'missing-witness'] as const)(
     try {
       await runtime.mcp.connect(serverTransport);
       await client.connect(clientTransport);
-      const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
-        actionId: 'session.needs_you.raise', input: {
-          mode: 'continue', assumption: 'Proceed with this harmless QA check', lasting: false, type: 'decision',
-          questions: [{ id: 'c7-decision', prompt: 'Should this worker record manager attribution?', type: 'text' }],
-        },
-      } }));
+      const input = {
+        mode: 'continue', assumption: 'Proceed with this harmless QA check', lasting: false, type: 'decision',
+        questions: [{ id: 'c7-decision', prompt: 'Should this worker record manager attribution?', type: 'text' }],
+      };
+      if (binding === 'bound') {
+        expect((await client.listTools()).tools).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: 'session_needs_you_raise' }),
+        ]));
+      }
+      const response = CallToolResultSchema.parse(await client.callTool(binding === 'bound'
+        ? { name: 'session_needs_you_raise', arguments: input }
+        : { name: 'action_execute', arguments: { actionId: 'session.needs_you.raise', input } }));
       const requests = Object.values(session.getAgentStateSnapshot()?.requests ?? {});
       if (binding === 'bound') {
         expect(response, JSON.stringify(response)).not.toHaveProperty('isError', true);
@@ -105,6 +112,7 @@ it.each(['approve', 'deny', 'cancel', 'foreign', 'pending-deny'] as const)('sett
   const witness = { turnId: 'actionwait-turn',
     causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } };
   const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager: currentRpc.registrar, updateMetadata() {},
+    getMetadataSnapshot: () => ({}),
     getServerBinding: () => ({ serverId: 'actionwait-home', serverUrl: 'https://actionwait.test' }),
     getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
     getActiveTurnPermissionWitness: () => witness,

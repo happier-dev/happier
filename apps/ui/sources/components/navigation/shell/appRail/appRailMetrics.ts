@@ -1,15 +1,29 @@
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_SHELL_RAIL_GLYPH_PX, HAPPIER_SHELL_RAIL_STEP_PX, resolveHappierTitleRowInsetPx } from '@happier-dev/plugin-ui/presentation';
 
+import {
+    DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX,
+    DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX,
+} from '../desktopChrome/desktopChromeMetrics';
+
+/** The air either side of a rail item. */
+const APP_RAIL_SIDE_MARGIN_PX = 8;
 /**
- * Geometry of the app rail (lab `xrail-R1`, measured: rail 56 wide, items 36 centred on x 28).
+ * The visible square of a rail icon button: the page's control (owner, 2026-12-01: 32, was 36). The column headers'
+ * controls are the smaller title-row control around the same glyph.
  */
-export const APP_RAIL_WIDTH_PX = 56;
-/** Every rail glyph's size, in the same 36 box: destinations, More, Usage, Machines, Updates, Settings. */
-export const APP_RAIL_ICON_GLYPH_SIZE_PX = ICON_SIZE.md;
-/** The visible square of a rail icon button. */
-export const APP_RAIL_ITEM_SIZE_PX = 36;
-/** One rail row: the button plus the gap to the next. The plugin group's overflow counts in these. */
-export const APP_RAIL_ITEM_SLOT_PX = 40;
+export const APP_RAIL_ITEM_SIZE_PX = HAPPIER_PAGE_METRICS.controlHeightPx;
+/**
+ * Geometry of the app rail: its items centred with 8 px either side (owner, 2026-12-01: 48 wide, from lab `xrail-R1`'s
+ * 56 with 36 items).
+ */
+export const APP_RAIL_WIDTH_PX = APP_RAIL_ITEM_SIZE_PX + 2 * APP_RAIL_SIDE_MARGIN_PX;
+/**
+ * Every rail glyph's size, in the item's square: destinations, More, Usage, Machines, Updates, Settings. It is the
+ * shell's rail glyph, whose ink top the column titles start on.
+ */
+export const APP_RAIL_ICON_GLYPH_SIZE_PX = HAPPIER_SHELL_RAIL_GLYPH_PX;
+/** One rail row: the button plus the gap to the next (the shell's rail step). The plugin group's overflow counts in these. */
+export const APP_RAIL_ITEM_SLOT_PX = HAPPIER_SHELL_RAIL_STEP_PX;
 /**
  * How far a rail button's hit area may reach past its drawn square: half the gap to the button above and
  * below (the slot's free space), and the rail's free width beside it. Neighbouring slots' hit areas meet
@@ -25,6 +39,15 @@ export const APP_RAIL_ITEM_EDGES_PX = Object.freeze({
 export const APP_RAIL_AVATAR_SIZE_PX = 28;
 /** The title strip across the window: back, forward, the column toggle, and macOS's traffic lights. */
 export const APP_SHELL_TITLE_STRIP_HEIGHT_PX = 40;
+/** Above the rail's first icon: its slot centres on the shell's one title row, level with every column title. */
+export const APP_RAIL_PADDING_TOP_PX = resolveHappierTitleRowInsetPx(APP_RAIL_ITEM_SLOT_PX);
+/**
+ * Where the title strip's controls (back, forward, the column toggle…) start, from the window's leading edge: the
+ * first glyph stands on the column's text edge below it, so the strip's controls head the column's title, search
+ * field and rows (owner 2026-11-10). Hosts that draw window controls before the logo (macOS) shift the strip.
+ */
+export const APP_SHELL_TITLE_STRIP_CONTROLS_START_PX = APP_RAIL_WIDTH_PX + HAPPIER_COLLECTION_LIST_METRICS.contentInset
+    - (DESKTOP_SIDEBAR_CHROME_TOP_NAV_ICON_TARGET_SIZE_PX - DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX) / 2;
 
 const GLYPH_RIGHT_PX = APP_RAIL_WIDTH_PX / 2 + APP_RAIL_ICON_GLYPH_SIZE_PX / 2;
 const GLYPH_TOP_PX = APP_RAIL_ITEM_SLOT_PX / 2 - APP_RAIL_ICON_GLYPH_SIZE_PX / 2;
@@ -41,7 +64,8 @@ export const APP_RAIL_BADGE = Object.freeze({
     /** A count's pill height (and minimum width) inside its ring. */
     countSizePx: 14,
     countFontSizePx: 9,
-    dotSizePx: 8,
+    /** Small and quiet (owner 2026-11-10): the dot marks "something to read", the count "needs you". */
+    dotSizePx: 6,
     /** The ring in the rail's own colour that lifts the badge off the glyph. */
     ringPx: 2,
 });

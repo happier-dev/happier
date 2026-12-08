@@ -71,13 +71,18 @@ func emit(payload map[string]any) error {
 func usage() {
 	fmt.Fprintln(os.Stderr, strings.TrimSpace(`
 usage:
+  happier-process-custody service-io -- <command> [args...]
+  happier-process-custody file-lock [-n] (-s|-x) <path> -- <command> [args...]
   happier-process-custody run --job=<name> [--wait-for-job-empty] [--target-windows-verbatim] [--target-inherited-stdin-arg=<arg>] -- <command> [args...]
   happier-process-custody terminate --job=<name> [--timeout-ms=<ms>]
   happier-process-custody query --job=<name>
   happier-process-custody job-join --job=<name> --pid=<pid> --holder-pid=<pid>
   happier-process-custody job-release --holder-pid=<pid> --holder-handle=<handle> --holder-start-time-ms=<ms>
+  happier-process-custody held-launch [--job=<name>] [--windows-verbatim] -- <command> [args...]
   happier-process-custody process-census [--scope=own_principal|all] [--pids=<csv>] [--caller-pid=<pid>] [--job=<verified-name>]...
+  happier-process-custody windows-program-files
   happier-process-custody vitals-sample [--extras]
+  happier-process-custody platform-facts volumes|power
   happier-process-custody keep-awake
   happier-process-custody scope-exec --unit=<scope> --evidence=<path> -- <command> [args...]
   happier-process-custody peer-identity [--pipe-handle=<handle>]
@@ -89,6 +94,10 @@ usage:
   happier-process-custody workspace-confined-apply
   happier-process-custody workspace-confined-inspect
   happier-process-custody workspace-confined-recover
+  happier-process-custody workspace-confined-meta
+  happier-process-custody workspace-confined-write
+  happier-process-custody workspace-confined-serve --root <canonicalRoot>
+  happier-process-custody git-http-transport
   happier-process-custody disk-measure
   happier-process-custody storage-rename
   happier-process-custody disk-scan`))
@@ -103,6 +112,10 @@ func main() {
 	command, rest := args[0], args[1:]
 	var err error
 	switch command {
+	case "file-lock":
+		err = fileLockCommand(rest)
+	case "service-io":
+		err = serviceIOCommand(rest)
 	case "run":
 		err = runCustodyCommand(rest)
 	case "terminate":
@@ -113,10 +126,16 @@ func main() {
 		err = joinCustodyJob(rest)
 	case "job-release":
 		err = releaseCustodyJobHandle(rest)
+	case "held-launch":
+		err = heldLaunch(rest)
 	case "process-census":
 		err = processCensusCommand(rest)
+	case "windows-program-files":
+		err = windowsProgramFilesCommand(rest)
 	case "vitals-sample":
 		err = vitalsSampleCommand(rest)
+	case "platform-facts":
+		err = platformFactsCommand(rest)
 	case "keep-awake":
 		err = keepAwakeCommand(rest)
 	case "scope-exec":
@@ -139,6 +158,14 @@ func main() {
 		err = workspaceConfinedInspectCommand(rest, os.Stdin, os.Stdout)
 	case "workspace-confined-recover":
 		err = workspaceConfinedRecoverCommand(rest, os.Stdin, os.Stdout)
+	case "workspace-confined-meta":
+		err = workspaceConfinedMetaCommand(rest, os.Stdin, os.Stdout)
+	case "workspace-confined-write":
+		err = workspaceConfinedWriteCommand(rest, os.Stdin, os.Stdout)
+	case "workspace-confined-serve":
+		err = workspaceConfinedServeCommand(rest, os.Stdin, os.Stdout)
+	case "git-http-transport":
+		err = gitHTTPTransportCommand(rest, os.Stdin, os.Stdout)
 	case "disk-measure":
 		err = diskMeasureCommand(rest, os.Stdin, os.Stdout)
 	case "storage-rename":

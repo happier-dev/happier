@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
@@ -13,7 +13,6 @@ import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAda
 import type { CanonicalVoiceTranscriptItem } from '@/voice/transcript/canonicalProjector';
 import { getPreferredLanguage } from '@/text';
 
-import { useStoreSnapshot } from './useStoreSnapshot';
 import {
     mergeVoiceSurfaceTranscriptEntries,
     resolveVoiceSurfaceLatestTranscriptText,
@@ -23,7 +22,6 @@ import {
 const EMPTY_ENTRIES: ReadonlyArray<Readonly<{ id: string; createdAt: number; kind: 'user' | 'assistant' | 'note'; text: string }>> = [];
 const EMPTY_CANONICAL_ENTRIES: readonly CanonicalVoiceTranscriptItem[] = Object.freeze([]);
 const EMPTY_SURFACE_ENTRIES: readonly VoiceSurfaceTranscriptEntry[] = Object.freeze([]);
-const EMPTY_SESSIONS: Record<string, unknown> = {};
 /** Stable stand-in for "no slice to project", so the snapshot never churns. */
 const NO_SESSION_MESSAGES_SLICE: unknown = Object.freeze({});
 
@@ -33,6 +31,8 @@ type VoiceSurfaceConversationParams = Readonly<{
     surfaceSessionId: string | null;
     transcriptEnabled: boolean;
     voiceSettings: unknown;
+    /** Direct Session capture has live transcript items without a Voice conversation binding. */
+    unboundTranscriptSessionId?: string | null;
 }>;
 
 function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationParams) {
@@ -55,46 +55,14 @@ function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationPara
             params.voiceSettings,
         ],
     );
-    /*
-     * The surface depends on the **resolved** conversation session id, not on the
-     * shape of either store behind it.
-     *
-     * Two subscriptions were publishing raw store identity here, and each one
-     * re-rendered the whole surface on every unrelated session write (M3 measured
-     * one render per write, from each):
-     *
-     *  - `state.sessions` by identity — a new map on every append, presence flip
-     *    or metadata patch anywhere in the app;
-     *  - the whole `voiceSessionBindingStore` state. The store now retains
-     *    equivalent bindings across registered storage refreshes; real binding
-     *    changes still need this reader's resolved-session selector.
-     *
-     * Both are replaced by the same derived selector, so `useStoreSnapshot`'s
-     * `Object.is` bail-out ends the write: an unrelated session recomputes a
-     * string and stops there. Both stores stay subscribed because either can
-     * change the answer on its own — a runtime `bind()` never touches storage.
-     *
-     * The resolver reads both stores itself (`resolveVoiceBindingBySessionId` →
-     * `VoiceConversationBindingResolver.ts:38-84`) and walks every persisted
-     * session, so the read is cached on both store identities — a write that
-     * cannot change the answer costs one reference comparison.
-     */
-    const subscribeBindingSources = React.useCallback((notify: () => void) => {
-        const unsubscribeSessions = storage.subscribe(notify);
-        const unsubscribeBindings = voiceSessionBindingStore.subscribe(notify);
-        return () => {
-            unsubscribeSessions();
-            unsubscribeBindings();
-        };
-    }, []);
+    // The binding owner ingests Session changes and publishes binding changes.
     const resolvedBindingCache = React.useRef<
-        { sessions: unknown; bindings: unknown; candidates: readonly string[]; providerId: string; value: string | null } | null
+        { bindings: unknown; candidates: readonly string[]; providerId: string; value: string | null } | null
     >(null);
     const readOpenConversationSessionId = React.useCallback((): string | null => {
-        const sessions = storage.getState().sessions ?? EMPTY_SESSIONS;
         const bindings = voiceSessionBindingStore.getState();
         const cached = resolvedBindingCache.current;
-        if (cached && cached.sessions === sessions && cached.bindings === bindings
+        if (cached && cached.bindings === bindings
             && cached.candidates === controlSessionCandidates && cached.providerId === params.providerId) {
             return cached.value;
         }
@@ -113,14 +81,14 @@ function useVoiceSurfaceConversationBinding(params: VoiceSurfaceConversationPara
             }
         }
 
-        resolvedBindingCache.current = { sessions, bindings, candidates: controlSessionCandidates, providerId: params.providerId, value };
+        resolvedBindingCache.current = { bindings, candidates: controlSessionCandidates, providerId: params.providerId, value };
         return value;
     }, [
         controlSessionCandidates,
         params.providerId,
     ]);
     const openConversationSessionId = React.useSyncExternalStore(
-        subscribeBindingSources,
+        voiceSessionBindingStore.subscribe,
         readOpenConversationSessionId,
         readOpenConversationSessionId,
     );
@@ -137,7 +105,7 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
     const language = getPreferredLanguage();
     const subscribe = React.useCallback((notify: () => void) => {
         if (!params.transcriptEnabled || !openConversationSessionId) return () => {};
-        const unsubscribeMessages = storage.subscribe(notify);
+        const unsubscribeMessages = storage.subscribe(notify, { sessionMessages: [openConversationSessionId], sessions: [openConversationSessionId] });
         const unsubscribeCanonical = subscribeCanonicalVoiceTranscript(openConversationSessionId, notify);
         return () => {
             unsubscribeMessages();
@@ -152,7 +120,10 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
             const slice = state.sessionMessages[openConversationSessionId];
             const canonical = readCanonicalVoiceTranscriptSnapshot(openConversationSessionId);
             if (cached && cached.slice === slice && cached.canonical === canonical) return cached.text;
-            const persisted = selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId);
+            // Canonical overlays need every matching persisted timestamp to keep
+            // old live items from being re-dated after the latest stored row.
+            const persisted = selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId,
+                canonical.length === 0 ? { limit: 1 } : undefined);
             const text = resolveVoiceSurfaceLatestTranscriptText(persisted, canonical);
             cached = { slice, canonical, text };
             return text;
@@ -164,19 +135,10 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
 export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversationParams) {
     const { openConversationSessionId, fallbackOpenConversationControlSessionId } = useVoiceSurfaceConversationBinding(params);
     const transcriptEnabled = params.transcriptEnabled;
+    const canonicalSessionId = openConversationSessionId ?? params.unboundTranscriptSessionId ?? null;
     const language = getPreferredLanguage();
-    /*
-     * Subscribe to the bound conversation's own message slice, not to the whole
-     * `sessionMessages` map.
-     *
-     * The map's identity is replaced by an append in *any* session, so selecting
-     * it re-rendered the entire surface — planet, meter and transcript — once per
-     * unrelated write while the feed was open (M3: five writes, five renders).
-     * The per-session slice is the store's own subscription unit: an unrelated
-     * write leaves it untouched, so `useStoreSnapshot`'s `Object.is` bail-out
-     * ends the write there. When the feed is off, or nothing is bound yet, a
-     * stable constant keeps even that comparison out of the projection path.
-     */
+    // Exact message demand avoids delivery and projection for other Sessions;
+    // a closed feed or missing conversation has no storage demand.
     const selectConversationMessagesSlice = React.useCallback(
         (state: ReturnType<typeof storage.getState>): unknown => (
             transcriptEnabled && openConversationSessionId
@@ -185,9 +147,9 @@ export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversatio
         ),
         [openConversationSessionId, transcriptEnabled],
     );
-    const conversationMessagesSlice = useStoreSnapshot(
-        storage,
+    const conversationMessagesSlice = useStorage(
         selectConversationMessagesSlice,
+        { sessionMessages: transcriptEnabled && openConversationSessionId ? [openConversationSessionId] : [] },
     );
     const transcriptEntries = React.useMemo(() => {
         if (!transcriptEnabled || !openConversationSessionId) return EMPTY_ENTRIES;
@@ -197,16 +159,16 @@ export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversatio
         );
     }, [transcriptEnabled, openConversationSessionId, conversationMessagesSlice, language]);
     const subscribeCanonical = React.useCallback(
-        (listener: () => void) => transcriptEnabled && openConversationSessionId
-            ? subscribeCanonicalVoiceTranscript(openConversationSessionId, listener)
+        (listener: () => void) => transcriptEnabled && canonicalSessionId
+            ? subscribeCanonicalVoiceTranscript(canonicalSessionId, listener)
             : () => {},
-        [openConversationSessionId, transcriptEnabled],
+        [canonicalSessionId, transcriptEnabled],
     );
     const readCanonical = React.useCallback(
-        () => transcriptEnabled && openConversationSessionId
-            ? readCanonicalVoiceTranscriptSnapshot(openConversationSessionId)
+        () => transcriptEnabled && canonicalSessionId
+            ? readCanonicalVoiceTranscriptSnapshot(canonicalSessionId)
             : EMPTY_CANONICAL_ENTRIES,
-        [openConversationSessionId, transcriptEnabled],
+        [canonicalSessionId, transcriptEnabled],
     );
     const canonicalEntries = React.useSyncExternalStore(subscribeCanonical, readCanonical, readCanonical);
     const mergedTranscriptEntries: readonly VoiceSurfaceTranscriptEntry[] = React.useMemo(
@@ -217,10 +179,10 @@ export function useVoiceSurfaceConversationState(params: VoiceSurfaceConversatio
     );
     const visibleTranscriptEntries: readonly VoiceSurfaceTranscriptEntry[] = React.useMemo(() => {
         if (mergedTranscriptEntries.length === 0) return EMPTY_SURFACE_ENTRIES;
-        const tail = mergedTranscriptEntries.length > 50
+        // Keep the owner's chronological order when bounding the surface window.
+        return mergedTranscriptEntries.length > 50
             ? mergedTranscriptEntries.slice(mergedTranscriptEntries.length - 50)
             : mergedTranscriptEntries;
-        return [...tail].reverse();
     }, [mergedTranscriptEntries]);
 
 

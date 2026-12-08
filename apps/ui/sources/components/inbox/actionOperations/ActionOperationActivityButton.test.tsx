@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { Popover } from '@/components/ui/popover';
+import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -70,6 +71,19 @@ describe('ActionOperationActivityButtonView', () => {
         expect(screen.findByTestId('action-operation-activity-button')).toBeNull();
     });
 
+    it('acknowledges only the explicit opening rather than later rows arriving in an open popover', async () => {
+        const { ActionOperationActivityButtonView } = await import('./ActionOperationActivityButton');
+        const markSeen = vi.fn();
+        const props = { operations: [operation({ state: 'failed', settledAt: 200 })], hasAttention: true,
+            onOpenOperation: () => {}, onMarkVisibleTerminalSeen: markSeen };
+        const screen = await renderScreen(<ActionOperationActivityButtonView {...props} />);
+        await screen.pressByTestIdAsync('action-operation-activity-button');
+        expect(markSeen).toHaveBeenCalledTimes(1);
+        await act(async () => screen.tree.update(<ActionOperationActivityButtonView {...props} operations={[...props.operations,
+            operation({ operationId: 'later', state: 'failed', settledAt: 300 })]} />));
+        expect(markSeen).toHaveBeenCalledTimes(1);
+    });
+
     it('opens the shared responsive ledger and preserves its portal contract', async () => {
         const onOpenOperation = vi.fn();
         const markSeen = vi.fn();
@@ -83,14 +97,18 @@ describe('ActionOperationActivityButtonView', () => {
                 onOpenOperation={onOpenOperation}
                 onMarkVisibleTerminalSeen={markSeen}
             />,
+            {
+                // The anchor wraps the button's own box: its rect is what the popover anchors to on the web.
+                createNodeMock: (element) => (
+                    (element as { props?: { collapsable?: boolean } }).props?.collapsable === false
+                        ? { getBoundingClientRect: () => ({ left: 262, top: 6, width: 44, height: 44 }) }
+                        : null
+                ),
+            },
         );
 
         await act(async () => {
-            await screen.findByTestId('action-operation-activity-button')?.props.onPress({
-                currentTarget: {
-                    getBoundingClientRect: () => ({ left: 262, top: 6, width: 44, height: 44 }),
-                },
-            });
+            await screen.findByTestId('action-operation-activity-button')?.props.onPress();
         });
 
         expect(screen.findAllByType(Popover)).toHaveLength(1);
@@ -116,6 +134,25 @@ describe('ActionOperationActivityButtonView', () => {
         });
         expect(onOpenOperation).toHaveBeenCalledWith(projectedOperation);
         expect(screen.findAllByType(Popover)).toHaveLength(0);
+    });
+
+    it('presents the ledger on phones as the titled Activity sheet (lab L3 ledgerp), not an anchored popover', async () => {
+        const { t } = await import('@/text');
+        const { ActionOperationActivityButtonView } = await import('./ActionOperationActivityButton');
+        const screen = await renderScreen(
+            <ActionOperationActivityButtonView
+                operations={[operation()]}
+                hasAttention={true}
+                onOpenOperation={vi.fn()}
+                onMarkVisibleTerminalSeen={vi.fn()}
+            />,
+        );
+        await act(async () => {
+            await screen.findByTestId('action-operation-activity-button')?.props.onPress();
+        });
+        const popoverProps = screen.findAllByType(Popover)[0]?.props;
+        expect(popoverProps?.phonePresentation).toBe('sheet');
+        expect(popoverProps?.accessibilityLabel).toBe(t('inbox.updates'));
     });
 
     it('opens the exact Home-qualified projection when operation ids collide across Homes', async () => {
@@ -201,6 +238,21 @@ describe('ActionOperationActivityButtonView', () => {
         expect(screen.findByTestId('action-operation-activity-count')).not.toBeNull();
         expect(screen.getTextContent()).toContain('1');
         expect(screen.findByTestId('action-operation-activity-attention-dot')).toBeNull();
+    });
+
+    it('draws the header glyph at the shared icon-button size: a finger reaches it through the hit area, not a larger box', async () => {
+        const { ActionOperationActivityButtonView } = await import('./ActionOperationActivityButton');
+        const screen = await renderScreen(
+            <ActionOperationActivityButtonView
+                operations={[operation()]}
+                hasAttention={true}
+                onOpenOperation={() => {}}
+                onMarkVisibleTerminalSeen={() => {}}
+            />,
+        );
+
+        const button = screen.findHostByTestId('action-operation-activity-button')!;
+        expect(readHitArea(button).drawn).toEqual({ width: 28, height: 28 });
     });
 
     it('subscribes to ledger details only while the activity popover is open', async () => {

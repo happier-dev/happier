@@ -20,14 +20,10 @@ import type {
   ResolveSessionUsageLimitRecoveryControlAdapter,
   SessionUsageLimitRecoveryControlAdapterParams,
 } from './sessionUsageLimitRecoveryControlTypes';
-import { deriveUsageLimitRecoveryTiming } from './deriveUsageLimitRecoveryTiming';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readLatestUsageLimitFailureIssue } from './readLatestUsageLimitFailureIssue';
-import { resolveUsageLimitRecoverySelectedAuthFromIssue } from './usageLimitRecoverySelectedAuth';
-import {
-  UsageLimitCheckNowRateLimiter,
-  USAGE_LIMIT_CHECK_NOW_RATE_LIMITED_CODE,
-} from './usageLimitCheckNowRateLimiter';
+import { buildRecoveryIntentFromLatestUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
+export { buildRecoveryIntentFromLatestUsageLimitIssue, buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
 import {
   buildUsageLimitRecoveryOperationError,
   buildUsageLimitRecoveryOperationSuccess,
@@ -39,7 +35,7 @@ import {
 } from './persistUsageLimitRecoveryFieldDurably';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryIntent';
-import { createBackoffSessionUsageLimitRecoveryControlAdapter, DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
+import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import { readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
 
@@ -54,7 +50,8 @@ type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
   currentMachineHomeDir?: string | null;
   callLiveSessionRpc: () => Promise<unknown>;
   checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery;
-  stageUsageLimitRecoveryMutation: StageUsageLimitRecoveryMutation;
+  /** The live Session leaves the routed result for its scheduler to settle. */
+  stageUsageLimitRecoveryMutation?: StageUsageLimitRecoveryMutation;
   resolveAdapter?: ResolveSessionUsageLimitRecoveryControlAdapter;
   readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
   cancelTemporaryThrottleRecovery?: (input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>) => Promise<unknown> | unknown;
@@ -86,6 +83,7 @@ type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
 
 type RouteSessionUsageLimitRecoveryWaitResumeEnableParams =
   RouteSessionUsageLimitRecoveryControlParams & Readonly<{
+    stageUsageLimitRecoveryMutation: StageUsageLimitRecoveryMutation;
     request: Readonly<{
       sessionId: string;
       issueFingerprint?: string;
@@ -97,6 +95,7 @@ type RouteSessionUsageLimitRecoveryWaitResumeEnableParams =
 
 type RouteSessionUsageLimitRecoveryWaitResumeCancelParams =
   RouteSessionUsageLimitRecoveryControlParams & Readonly<{
+    stageUsageLimitRecoveryMutation: StageUsageLimitRecoveryMutation;
     request: Readonly<{
       sessionId: string;
       issueFingerprint?: string | null;
@@ -122,23 +121,6 @@ function stableError(
 ): ReturnType<typeof normalizeUsageLimitRecoveryOperationResult> {
   return normalizeUsageLimitRecoveryOperationResult(
     { ok: false, errorCode, error: errorCode },
-    { sessionId },
-  );
-}
-
-const inactiveCheckNowRateLimiter = new UsageLimitCheckNowRateLimiter({ nowMs: () => Date.now() });
-
-function stableRateLimitedError(
-  retryAfterMs: number,
-  sessionId: string,
-): ReturnType<typeof normalizeUsageLimitRecoveryOperationResult> {
-  return normalizeUsageLimitRecoveryOperationResult(
-    {
-      ok: false,
-      errorCode: USAGE_LIMIT_CHECK_NOW_RATE_LIMITED_CODE,
-      error: USAGE_LIMIT_CHECK_NOW_RATE_LIMITED_CODE,
-      retryAfterMs,
-    },
     { sessionId },
   );
 }
@@ -179,11 +161,9 @@ function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
   return errorCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
     || errorCode === RPC_ERROR_CODES.METHOD_NOT_FOUND
     || errorCode === 'unsupported_session_runtime_method'
-    || errorCode === 'session_rpc_failed'
     || error === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
     || error === RPC_ERROR_CODES.METHOD_NOT_FOUND
-    || error === 'unsupported_session_runtime_method'
-    || error === 'session_rpc_failed';
+    || error === 'unsupported_session_runtime_method';
 }
 
 function buildAdapterParams(
@@ -233,28 +213,19 @@ function readUsageLimitRecoveryMetadataValue(metadata: Record<string, unknown>):
   return parsed.success ? parsed.data : null;
 }
 
-async function persistAdapterMetadataResult(
+async function applyAdapterMetadataResult(
   params: RouteSessionUsageLimitRecoveryControlParams,
   result: unknown,
 ): Promise<unknown> {
   const nextMetadata = readMetadataResult(result);
   const usageLimitRecovery = nextMetadata ? readUsageLimitRecoveryMetadataValue(nextMetadata) : null;
   if (!usageLimitRecovery || !params.credentials) return result;
-  const persisted = await persistUsageLimitRecoveryFieldDurably({
-    sessionId: params.sessionId,
-    currentMetadata: params.metadata ?? {},
-    nextMetadata: writeSessionStateFieldToMetadata(
-      (params.metadata ?? {}) as SessionMetadata,
-      'runtime.usageLimitRecovery',
-      usageLimitRecovery,
-    ) as Record<string, unknown>,
-    stageUsageLimitRecoveryMutation: params.stageUsageLimitRecoveryMutation,
-  });
-
-  return {
-    ...(result as Record<string, unknown>),
-    metadata: persisted,
-  };
+  const metadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => writeSessionStateFieldToMetadata(
+    currentMetadata as SessionMetadata,
+    'runtime.usageLimitRecovery',
+    usageLimitRecovery,
+  ) as Record<string, unknown>);
+  return { ...(result as Record<string, unknown>), metadata };
 }
 
 /**
@@ -298,36 +269,6 @@ function isRetryableTemporaryThrottleIssue(rawSession: RawSessionRecord): boolea
     && issueParsed.data.temporaryThrottle.recoverability === 'retry';
 }
 
-export function buildRecoveryIntentFromLatestUsageLimitIssue(params: Readonly<{
-  rawSession: RawSessionRecord;
-  issueFingerprint?: string;
-  connectedServices?: unknown;
-  resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
-}>): SessionUsageLimitRecoveryV1 | null {
-  if (params.rawSession.latestTurnStatus != null && params.rawSession.latestTurnStatus !== 'failed') return null;
-  const issue = readLatestUsageLimitFailureIssue(params.rawSession);
-  return issue ? buildRecoveryIntentFromUsageLimitIssue({ ...params, issue }) : null;
-}
-
-export function buildRecoveryIntentFromUsageLimitIssue(params: Readonly<{
-  issue: SessionRuntimeIssueV1;
-  issueFingerprint?: string;
-  connectedServices?: unknown;
-  resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
-}>): SessionUsageLimitRecoveryV1 | null {
-  const issue = params.issue;
-  if (issue.source !== 'usage_limit' || !issue.usageLimit) return null;
-  const selectedAuth = resolveUsageLimitRecoverySelectedAuthFromIssue({ issue,
-    connectedServices: params.connectedServices ?? null }) ?? { kind: 'native' as const };
-  const timing = deriveUsageLimitRecoveryTiming({ occurredAtMs: issue.occurredAt,
-    resetAtMs: issue.usageLimit.resetAtMs, retryAfterMs: issue.usageLimit.retryAfterMs });
-  return { v: 1, status: 'waiting', resumePromptMode: params.resumePromptMode ?? 'standard',
-    issueFingerprint: params.issueFingerprint ?? buildUsageLimitIssueFingerprint(issue),
-    armedAtMs: issue.occurredAt, resetAtMs: timing.resetAtMs,
-    nextCheckAtMs: timing.nextCheckAtMs ?? issue.occurredAt + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
-    attemptCount: 0, maxAttempts: 3, lastProbeError: null, selectedAuth };
-}
-
 async function buildEnabledRecoveryIntent(
   params: RouteSessionUsageLimitRecoveryWaitResumeEnableParams,
   metadata: Record<string, unknown>,
@@ -361,7 +302,7 @@ async function buildEnabledRecoveryIntent(
   };
 }
 
-async function persistUsageLimitRecoveryMetadata(
+async function applyUsageLimitRecoveryMetadata(
   params: RouteSessionUsageLimitRecoveryControlParams,
   updater: (metadata: Record<string, unknown>) => Record<string, unknown>,
   mode: 'converge' | 'rearm' | 'explicit_rearm' | 'cancel' = 'converge',
@@ -369,6 +310,7 @@ async function persistUsageLimitRecoveryMetadata(
   if (!params.credentials) return null;
   const currentMetadata = params.metadata ?? {};
   const nextMetadata = updater(currentMetadata);
+  if (!params.stageUsageLimitRecoveryMutation) return nextMetadata;
   return await persistUsageLimitRecoveryFieldDurably({
     sessionId: params.sessionId,
     currentMetadata,
@@ -448,7 +390,7 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
   const nextIntent = await buildEnabledRecoveryIntent(params, context.metadata);
   if (!nextIntent) return stableError('session_usage_limit_recovery_control_inactive', params.sessionId);
 
-  const persistedMetadata = await persistUsageLimitRecoveryMetadata(params, (currentMetadata) => ({
+  const persistedMetadata = await applyUsageLimitRecoveryMetadata(params, (currentMetadata) => ({
     ...currentMetadata,
     [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: nextIntent,
   }), 'explicit_rearm');
@@ -516,7 +458,7 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
     return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
   }
 
-  const persistedMetadata = await persistUsageLimitRecoveryMetadata(params, (currentMetadata) => ({
+  const persistedMetadata = await applyUsageLimitRecoveryMetadata(params, (currentMetadata) => ({
     ...currentMetadata,
     [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: {
       ...existing,
@@ -619,10 +561,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
   const adapterAgentId = resolveAgentIdFromFlavor(params.request?.agentId)
     ?? resolveAgentIdFromSessionMetadata(adapterMetadata);
   const adapter = liveProbeResult ? null : await (params.resolveAdapter ?? resolveInactiveSessionUsageLimitRecoveryControls)(adapterAgentId);
-  const recovery = parseRecoveryIntent(adapterMetadata, params.rawSession);
-  const dueAtMs = recovery?.nextCheckAtMs ?? recovery?.resetAtMs;
-  const timedAdapter = operation === 'check_now' && (!adapter?.checkNow
-    || (typeof dueAtMs === 'number' && dueAtMs <= Date.now()))
+  const timedAdapter = operation === 'check_now' && !adapter?.checkNow
     ? createBackoffSessionUsageLimitRecoveryControlAdapter({
       providerId: adapterAgentId ?? readLatestUsageLimitFailureIssue(params.rawSession)?.agentId ?? 'unknown',
     }) : null;
@@ -632,11 +571,6 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
   if (!liveProbeResult && !control) {
     return stableError('session_usage_limit_recovery_control_provider_unsupported', params.sessionId);
   }
-  if (!liveProbeResult) {
-    const rateLimit = inactiveCheckNowRateLimiter.check(`${params.sessionId}\0${adapterAgentId ?? 'unknown'}\0${operation}`);
-    if (!rateLimit.allowed) return stableRateLimitedError(rateLimit.retryAfterMs, params.sessionId);
-  }
-
   const intendedIntent = parseRecoveryIntent(adapterMetadata);
   const probeResult = liveProbeResult ?? await control!(buildAdapterParams(
     params, adapterMetadata, context.sessionMachineId, resumePromptMode, requestIssueFingerprint ?? undefined,
@@ -646,27 +580,34 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
 
   // Normalize the plugin boundary before inspecting status or applying effects.
   const normalizedProbe = normalizeUsageLimitRecoveryOperationResult(probeResult, { sessionId: params.sessionId });
-  const probeMetadata = readMetadataResult(probeResult) ?? adapterMetadata;
+  const resultMetadataFromProbe = readMetadataResult(probeResult);
+  const probeMetadata = resultMetadataFromProbe ?? adapterMetadata;
   const probeRecovery = parseRecoveryIntent(probeMetadata) ?? intendedIntent
     ?? buildRecoveryIntentFromLatestUsageLimitIssue({ rawSession: params.rawSession,
       connectedServices: probeMetadata.connectedServices, resumePromptMode });
   const retryAfterMs = normalizedProbe.ok && 'retryAfterMs' in normalizedProbe
     && typeof normalizedProbe.retryAfterMs === 'number' && Number.isFinite(normalizedProbe.retryAfterMs)
     && normalizedProbe.retryAfterMs >= 0 ? normalizedProbe.retryAfterMs : null;
+  // Native probes return fresh evidence without metadata. An omitted delay
+  // supersedes the previous schedule, just as a new explicit delay does.
+  const waitingForProvider = operation === 'check_now' && normalizedProbe.ok && normalizedProbe.status === 'waiting'
+    && resultMetadataFromProbe === null;
+  const nowMs = Date.now();
+  const retryAtMs = retryAfterMs === null ? null : nowMs + retryAfterMs;
   const preparedResult = normalizedProbe.ok && probeRecovery
     && (normalizedProbe.status === 'ready' || normalizedProbe.status === 'waiting')
     ? { ...normalizedProbe, metadata: { ...probeMetadata,
       [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...probeRecovery, resumePromptMode,
         status: normalizedProbe.status === 'ready' && resumePromptMode === 'off' ? 'paused' : 'waiting',
-        resetAtMs: normalizedProbe.status === 'waiting' && retryAfterMs !== null && probeRecovery.resetAtMs === null
-          ? Date.now() + retryAfterMs : probeRecovery.resetAtMs,
+        resetAtMs: waitingForProvider ? retryAtMs
+          : normalizedProbe.status === 'waiting' && probeRecovery.resetAtMs === null ? retryAtMs
+          : probeRecovery.resetAtMs,
         nextCheckAtMs: normalizedProbe.status === 'ready'
-          ? resumePromptMode === 'off' ? null : Date.now()
-          : retryAfterMs !== null ? Date.now() + retryAfterMs
-            : probeRecovery.nextCheckAtMs ?? probeRecovery.resetAtMs ?? Date.now() + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+          ? resumePromptMode === 'off' ? null : nowMs
+          : waitingForProvider ? retryAtMs : retryAtMs ?? probeRecovery.nextCheckAtMs,
       } } }
-    : { ...normalizedProbe, ...(readMetadataResult(probeResult) ? { metadata: readMetadataResult(probeResult) } : {}) };
-  const result = await persistAdapterMetadataResult(params, preparedResult);
+    : { ...normalizedProbe, ...(resultMetadataFromProbe ? { metadata: resultMetadataFromProbe } : {}) };
+  const result = await applyAdapterMetadataResult(params, preparedResult);
   const resultMetadata = readMetadataResult(result);
   const normalizedResult = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: params.sessionId });
   if (normalizedResult.ok && normalizedResult.status === 'ready' && resumePromptMode !== 'off'
@@ -679,7 +620,7 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
     const continuationStatus = typeof resumed === 'boolean'
       ? resumed ? 'continued' : 'runtime_unavailable' : resumed.status;
     if (continuationStatus === 'continued' || continuationStatus === 'suppressed' || continuationStatus === 'superseded') {
-      const settledMetadata = await persistUsageLimitRecoveryMetadata(params, currentMetadata => {
+      const settledMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
         const currentRecovery = parseRecoveryIntent(currentMetadata) ?? (resultMetadata ? parseRecoveryIntent(resultMetadata) : null);
         return !currentRecovery ? currentMetadata : { ...currentMetadata,
           [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...currentRecovery, status: 'cancelled', nextCheckAtMs: null } };
@@ -688,11 +629,11 @@ export async function routeSessionUsageLimitRecoveryCheckNow(
         metadata: settledMetadata ?? resultMetadata };
     }
     if (continuationStatus === 'disabled') return result;
-    const retryMetadata = await persistUsageLimitRecoveryMetadata(params, currentMetadata => {
+    const retryMetadata = await applyUsageLimitRecoveryMetadata(params, currentMetadata => {
       const current = parseRecoveryIntent(currentMetadata);
       return !current || current.status === 'cancelled' || current.status === 'exhausted' ? currentMetadata : {
         ...currentMetadata, [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: { ...current, status: 'waiting',
-          nextCheckAtMs: Date.now() + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+          nextCheckAtMs: null,
           lastProbeError: 'session_usage_limit_recovery_resume_failed' } };
     });
     return { ...stableError('session_usage_limit_recovery_resume_failed', params.sessionId), metadata: retryMetadata };

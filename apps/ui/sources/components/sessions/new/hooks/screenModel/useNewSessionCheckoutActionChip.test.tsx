@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ScmPullRequestGetResponseSchema, ScmPullRequestPrepareWorktreeResponseSchema } from '@happier-dev/protocol/scm';
 
 import type {
     AgentInputExtraActionChip,
@@ -28,6 +29,22 @@ import type {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 installNewSessionScreenModelCommonModuleMocks();
+
+const pullRequestBoundary = vi.hoisted(() => ({ read: vi.fn(), execute: vi.fn() }));
+vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
+    machineScmPullRequestGet: pullRequestBoundary.read,
+}));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return {
+        ...original,
+        createFrontDoorActionExecute: (executor?: Parameters<typeof original.createFrontDoorActionExecute>[0],
+            options?: Parameters<typeof original.createFrontDoorActionExecute>[1]) =>
+            original.createFrontDoorActionExecute(executor ?? { execute: pullRequestBoundary.execute }, options),
+    };
+});
+const useCheckoutChipForReview = (await import('./useNewSessionCheckoutActionChip')).useNewSessionCheckoutActionChip;
 
 type UseNewSessionCheckoutActionChipParams = Parameters<typeof useNewSessionCheckoutActionChipType>[0];
 
@@ -112,17 +129,54 @@ function makeDefaultParams(
 
 async function renderCheckoutChip(
     overrides: Partial<UseNewSessionCheckoutActionChipParams> = {},
+    warmedHook?: typeof useNewSessionCheckoutActionChipType,
 ): Promise<AgentInputExtraActionChip | null> {
-    const { useNewSessionCheckoutActionChip } = await import('./useNewSessionCheckoutActionChip');
+    const useCheckoutChip = warmedHook ?? (await import('./useNewSessionCheckoutActionChip')).useNewSessionCheckoutActionChip;
 
     let chip: AgentInputExtraActionChip | null = null;
     function Probe() {
-        chip = useNewSessionCheckoutActionChip(makeDefaultParams(overrides));
+        chip = useCheckoutChip(makeDefaultParams(overrides));
         return null;
     }
 
     await renderScreen(<Probe />);
     return chip;
+}
+
+async function verifyPullRequestReview() {
+    const reference = { url: 'https://github.com/acme/payments/pull/42' };
+    const target = { scope: { serverId: 'home', accountId: 'account' }, machineId: 'payments-machine',
+        path: '/saved/payments', reference, label: '#42' };
+    const select = vi.fn();
+    pullRequestBoundary.read.mockResolvedValue(ScmPullRequestGetResponseSchema.parse({
+        success: true,
+        pullRequest: {
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            number: 42, title: 'Handle retries', url: reference.url, baseBranch: 'main', headBranch: 'fix-retries', state: 'open',
+        },
+    }));
+    pullRequestBoundary.execute.mockResolvedValue({ ok: true, result: ScmPullRequestPrepareWorktreeResponseSchema.parse({
+        success: true, targetPath: '/saved/payments-review',
+    }) });
+    const chip = await renderCheckoutChip({ repoScmSnapshot: null, pullRequestReview: target, onPullRequestCheckout: select }, useCheckoutChipForReview);
+    expect(pullRequestBoundary.read).not.toHaveBeenCalled();
+    expect(chip).not.toBeNull();
+    const section = getCheckoutChipRootStepFromChip(chip)?.sections.find(section => section.kind === 'dynamic');
+    expect(section?.kind).toBe('dynamic');
+    if (section?.kind !== 'dynamic') throw new Error('Missing pull request detail step');
+    const resolved = await section.resolve('', new AbortController().signal);
+    expect(pullRequestBoundary.read).toHaveBeenCalledWith(target.machineId, { cwd: target.path, prReference: reference },
+        expect.objectContaining({ serverId: 'home', accountId: 'account' }));
+    expect(pullRequestBoundary.execute).not.toHaveBeenCalled();
+    expect(select).not.toHaveBeenCalled();
+    const [option] = resolved.options;
+    expect(option?.label).toContain('Handle retries');
+    await option?.onSelect?.();
+    expect(pullRequestBoundary.execute).toHaveBeenCalledExactlyOnceWith('scm.pullRequest.prepareWorktree',
+        { cwd: target.path, sourcePath: target.path, prReference: reference, mode: 'worktree' },
+        expect.objectContaining({ serverId: 'home', expectedAccountId: 'account',
+            externalActionTarget: { kind: 'machine', machineId: target.machineId } }));
+    expect(select).toHaveBeenCalledExactlyOnceWith(target.machineId, '/saved/payments-review');
 }
 
 function makeChipRenderContext(): AgentInputExtraActionChipRenderContext {
@@ -160,6 +214,19 @@ describe('useNewSessionCheckoutActionChip', () => {
 
     afterEach(() => {
         vi.clearAllMocks();
+    });
+
+    it('reviews the exact pull request in the checkout chooser and prepares it only on confirmation', verifyPullRequestReview);
+
+    it('uses the checkout draft owner for the same-folder one-tap worktree action', async () => {
+        const quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null> = { current: null };
+        const setCheckoutCreationDraft = vi.fn();
+        await renderCheckoutChip({ quickCreateWorktreeRef, setCheckoutCreationDraft, selectedPath: '/repo' });
+        expect(quickCreateWorktreeRef.current).toBeTypeOf('function');
+        await act(async () => quickCreateWorktreeRef.current?.());
+        expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
+        const update = setCheckoutCreationDraft.mock.calls[0]?.[0] as (current: null) => unknown;
+        expect(update(null)).toMatchObject({ kind: 'git_worktree', baseRef: 'main', branchMode: 'new' });
     });
 
     it('emits a SelectionList collapsedOptionsPopover routing the worktree picker through presentation: list', async () => {
@@ -313,7 +380,7 @@ describe('useNewSessionCheckoutActionChip', () => {
         expect(getOptionIconColor(releaseOption)).toBe('#123ABC');
     });
 
-    it('parks the checkout clock while retained and refreshes its current labels on presentation', async () => {
+    it('keeps a closed checkout model stable across retained and presented time', async () => {
         const { useNewSessionCheckoutActionChip } = await import('./useNewSessionCheckoutActionChip');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         vi.useFakeTimers();
@@ -333,57 +400,12 @@ describe('useNewSessionCheckoutActionChip', () => {
             expect(roots.length - before).toBe(0);
             expect(roots.at(-1)).toBe(held);
             await act(async () => screen.update(tree(true)));
-            expect(roots.at(-1)).not.toBe(held);
+            expect(roots.at(-1)).toBe(held);
             const visible = roots.length;
             await act(async () => { vi.advanceTimersByTime(60_000); });
-            expect(roots.length - visible).toBe(1);
+            expect(roots.length - visible).toBe(0);
             expect(roots.at(-1)?.id).toBe(held?.id);
         } finally { await act(async () => screen.unmount()); vi.useRealTimers(); }
-    });
-
-    it('rebuilds rootStep on the next minute tick (nowMs ticks via useNowMs)', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(new Date('2026-05-12T00:00:00.000Z'));
-        try {
-            const { useNewSessionCheckoutActionChip } = await import('./useNewSessionCheckoutActionChip');
-
-            const captures: Array<SelectionListStep | undefined> = [];
-            function Probe() {
-                const chip = useNewSessionCheckoutActionChip(makeDefaultParams({
-                    repoScmSnapshot: makeSnapshot([
-                        { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
-                    ]),
-                    checkoutChipModel: makeCheckoutChipModel([
-                        { id: 'current_path', kind: 'current_path', path: '/repo' },
-                        { id: 'create_git_worktree', kind: 'create_git_worktree' },
-                    ]),
-                    checkoutPickerOpen: false,
-                    selectedPath: '/repo',
-                }));
-                captures.push(getCheckoutChipRootStepFromChip(chip));
-                return null;
-            }
-
-            await renderScreen(<Probe />);
-            const initialRoot = captures[captures.length - 1];
-
-            await act(async () => {
-                vi.advanceTimersByTime(60_000);
-            });
-
-            const tickedRoot = captures[captures.length - 1];
-            // The chip must rebuild rootStep when nowMs ticks (referential identity change),
-            // so RelativeTimeText / stale recomputation observes the new clock.
-            expect(tickedRoot).not.toBe(initialRoot);
-            // ...but the rebuild describes the SAME destination. `SelectionList` keys its
-            // "a rebuilt root is a refresh, not navigation" rule on the root step id
-            // (`useSelectionListStepStack`), so a rebuild that changed the id would drain
-            // the step stack and throw the user out of the worktree name step — losing the
-            // name they were typing — once a minute.
-            expect(tickedRoot?.id).toBe(initialRoot?.id);
-        } finally {
-            vi.useRealTimers();
-        }
     });
 
     it('threads machineHomeDir through to buildWorktreeSelectionListSteps so tilde worktree paths match the absolute current dir', async () => {

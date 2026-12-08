@@ -1,71 +1,54 @@
 import * as React from 'react';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { ServerCredentialAccountScopeBinding, ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { subscribeAccountSettingsPersistenceMutations } from '@/sync/domains/state/accountSettingsPersistence';
-import { storage } from '@/sync/domains/state/storage';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
 
 export type ManagedMachineAccountSettings = Pick<Settings, 'machineRetentionDefaultsV1' | 'managedMachineCreationEnabled'>;
-type SettingsState = Readonly<{
-    scopeKey: string; accountId: string | null; settings: ManagedMachineAccountSettings | null; loading: boolean; error: string | null;
-}>;
+type SettingsObservation<T> = Readonly<{ settings: T | null; loading: boolean; error: string | null }>;
+type SettingsState<T> = SettingsObservation<T> & Readonly<{ scopeKey: string; accountId: string | null }>;
 const NO_SETTINGS = Object.freeze({ settings: null, loading: false, error: null });
+const MANAGED_SETTINGS_KEYS = ['machineRetentionDefaultsV1', 'managedMachineCreationEnabled'] as const;
+const MANAGED_CREATION_KEYS = ['managedMachineCreationEnabled'] as const;
+const selectManagedSettings = ({ managedMachineCreationEnabled, machineRetentionDefaultsV1 }: ManagedMachineAccountSettings) => ({
+    managedMachineCreationEnabled, machineRetentionDefaultsV1,
+});
+const selectCreationEnabled = ({ managedMachineCreationEnabled }: Pick<Settings, (typeof MANAGED_CREATION_KEYS)[number]>) => managedMachineCreationEnabled;
+
+export function useManagedMachineAccountSettings(binding: ServerCredentialAccountScopeBinding | null | undefined,
+    resolution: ServerCredentialAccountScopeResolution): SettingsObservation<ManagedMachineAccountSettings> {
+    return useManagedMachineSettingsProjection(binding, resolution, MANAGED_SETTINGS_KEYS, selectManagedSettings);
+}
+
+export function useManagedMachineCreationPreference(binding: ServerCredentialAccountScopeBinding | null | undefined,
+    resolution: ServerCredentialAccountScopeResolution): SettingsObservation<boolean> {
+    return useManagedMachineSettingsProjection(binding, resolution, MANAGED_CREATION_KEYS, selectCreationEnabled);
+}
 
 /**
  * Narrow display projection over the canonical exact-Account settings reader, not another settings store.
  * An exact Home credential/URL refresh can retire the binding and bind the same Account again (the resolution stays
  * `bound` meanwhile): the last answer stays while the replacement reads. Another Account never sees it.
  */
-export function useManagedMachineAccountSettings(binding: ServerCredentialAccountScopeBinding | null | undefined,
-    resolution: ServerCredentialAccountScopeResolution): Readonly<{
-    settings: ManagedMachineAccountSettings | null; loading: boolean; error: string | null;
-}> {
+function useManagedMachineSettingsProjection<K extends keyof Settings, T>(
+    binding: ServerCredentialAccountScopeBinding | null | undefined,
+    resolution: ServerCredentialAccountScopeResolution,
+    keys: readonly K[],
+    select: (settings: Pick<Settings, K>) => T,
+): SettingsObservation<T> {
     const scopeKey = JSON.stringify([binding?.serverId, binding?.accountId, binding?.revision]);
-    const [state, setState] = React.useState<SettingsState>({ scopeKey: '', accountId: null, settings: null, loading: false, error: null });
-    const [revision, refresh] = React.useReducer(value => value + 1, 0);
-
-    React.useEffect(() => {
-        if (!binding) return;
-        const unsubscribeHome = subscribeHomeAccountChange(event => {
-            if (event.accountSettingsAffects === false) return;
-            if (areServerProfileIdentifiersEquivalent(event.serverId, binding.serverId) && binding.isCurrent()) refresh();
-        });
-        const unsubscribePersistence = subscribeAccountSettingsPersistenceMutations(scope => {
-            if (areAccountSettingsScopesEqual(scope, binding.scope) && binding.isCurrent()) refresh();
-        });
-        const unsubscribeStorage = storage.subscribe((next, previous) => {
-            if (binding.isCurrent() && areAccountSettingsScopesEqual(next.settingsScope, binding.scope)
-                && (next.settings.managedMachineCreationEnabled !== previous.settings.managedMachineCreationEnabled
-                    || next.settings.machineRetentionDefaultsV1 !== previous.settings.machineRetentionDefaultsV1
-                    || !areAccountSettingsScopesEqual(previous.settingsScope, binding.scope))) refresh();
-        });
-        return () => { unsubscribeHome(); unsubscribePersistence(); unsubscribeStorage(); };
-    }, [binding]);
-
+    const [state, setState] = React.useState<SettingsState<T>>({ scopeKey: '', accountId: null, ...NO_SETTINGS });
     React.useEffect(() => {
         if (!binding?.isCurrent()) return;
-        const abort = new AbortController();
-        const retirement = binding.onRetire(() => abort.abort());
         const accountId = binding.accountId;
-        setState(current => ({ scopeKey, accountId, settings: current.accountId === accountId ? current.settings : null, loading: true, error: null }));
-        void (async () => {
-            const account = await captureLazyActionAccountContext(binding.serverId, abort.signal);
-            try {
-                if (account.accountId !== binding.accountId) throw new Error('action_account_scope_changed');
-                const settings = await account.readSettings();
-                account.assertCurrent();
-                if (!abort.signal.aborted && binding.isCurrent()) setState({ scopeKey, accountId, loading: false, error: null,
-                    settings: { managedMachineCreationEnabled: settings.managedMachineCreationEnabled,
-                        machineRetentionDefaultsV1: settings.machineRetentionDefaultsV1 } });
-            } finally { account.dispose(); }
-        })().catch(() => {
-            if (!abort.signal.aborted && binding.isCurrent()) setState({ scopeKey, accountId, settings: null, loading: false, error: 'managed_settings_unavailable' });
+        setState(current => ({ scopeKey, accountId, settings: current.accountId === accountId ? current.settings : null,
+            loading: true, error: null }));
+        return subscribeScopedAccountSettings(binding, keys, settings => {
+            if (!binding.isCurrent()) return;
+            setState({ scopeKey, accountId, loading: false,
+                error: settings === null ? 'managed_settings_unavailable' : null,
+                settings: settings === null ? null : select(settings) });
         });
-        return () => { abort.abort(); retirement.dispose(); };
-    }, [binding, scopeKey, revision]);
+    }, [binding, keys, scopeKey, select]);
 
     if (!binding?.isCurrent()) {
         return resolution.kind === 'bound' && state.accountId === resolution.scope.accountId

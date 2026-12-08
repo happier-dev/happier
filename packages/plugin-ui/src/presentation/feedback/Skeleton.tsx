@@ -1,8 +1,13 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, type ReactNode } from 'react';
 import { Animated, Platform, View, type ViewStyle } from 'react-native';
 
-import { useOptionalHappierUiAccessibility, useOptionalHappierUiPalette } from '../../environment/context.js';
+import {
+  useHappierUiAnimationActivityInternal,
+  useOptionalHappierUiAccessibility,
+  useOptionalHappierUiPalette,
+} from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';
+import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
 import type { HappierDimension, HappierStyleProp } from '../portableTypes.js';
 
 /**
@@ -16,8 +21,11 @@ import type { HappierDimension, HappierStyleProp } from '../portableTypes.js';
  *
  * Web runs the pulse as a compositor CSS animation (`happierSkeletonPulse` in
  * `apps/ui/sources/theme.css`, beside the status-dot pulse); native runs it on
- * the native driver. Neither is a JavaScript-driven loop, and `animationEnabled`
- * lets a surface that is hidden or inactive stop it.
+ * the native driver. Neither is a JavaScript-driven loop. `animationEnabled`
+ * lets a surface stop it, and like the spinner and the status dot it holds
+ * still while the enclosing presentation is inactive (a hidden window, a parked
+ * surface): an infinite CSS animation otherwise keeps the host's display link
+ * running for a page nobody sees.
  */
 export const HAPPIER_SKELETON_PULSE_V1 = Object.freeze({
   durationMs: 800,
@@ -85,8 +93,9 @@ export function HappierSkeletonBlock(props: HappierSkeletonBlockProps) {
 /** Pulse an existing loading shape without scheduling React work on each web frame. */
 export function HappierSkeletonPulse(props: HappierSkeletonPulseProps) {
   const environmentAccessibility = useOptionalHappierUiAccessibility();
+  const presentationActive = useHappierUiAnimationActivityInternal();
   const reducedMotion = props.reducedMotion ?? environmentAccessibility?.reducedMotion ?? false;
-  const animate = props.animationEnabled !== false && !reducedMotion;
+  const animate = props.animationEnabled !== false && !reducedMotion && presentationActive;
   if (!animate) {
     return (
       <View
@@ -147,7 +156,37 @@ const SKELETON_TITLE_WIDTHS: readonly HappierDimension[] = ['62%', '48%', '71%',
 /** The meta line under a two-line row's title. */
 const SKELETON_META_WIDTH: HappierDimension = '34%';
 /** One quiet bar: the lab's thin line (8 px, radius 4), the same for title and meta. */
-const SKELETON_BAR = Object.freeze({ height: 8, radius: 4 });
+export const HAPPIER_SKELETON_BAR = Object.freeze({ height: 8, radius: 4 });
+const SKELETON_BAR = HAPPIER_SKELETON_BAR;
+/**
+ * A loaded row whose name is still arriving (a record that is still decrypting): its title line holds the loading
+ * rows' own title bar, centred in the title's line box, so the row keeps its height and the name lands in place.
+ * Its other facts stay live beside it; the row's accessible name says what it is, the bar says nothing.
+ */
+export function HappierSkeletonTitle(props: Readonly<{
+  theme: HappierUiTheme;
+  /** The title's line height: the bar stands centred in it. */
+  lineHeight: number;
+  /**
+   * Which line it holds. `title` (default) varies its length by `index`, so consecutive rows of a list or table read
+   * as content of different lengths; `meta` is the short line under a title (a description, a caption); `whole`
+   * fills the room it stands in (a figure's room, held by its own text).
+   */
+  line?: 'title' | 'meta' | 'whole';
+  index?: number;
+  testID?: string;
+}>) {
+  const palette = useOptionalHappierUiPalette(props.theme);
+  const width = props.line === 'whole' ? '100%' : props.line === 'meta' ? SKELETON_META_WIDTH
+    : SKELETON_TITLE_WIDTHS[(props.index ?? 0) % SKELETON_TITLE_WIDTHS.length]!;
+  return (
+    <View style={{ height: props.lineHeight, justifyContent: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+      <HappierSkeletonBlock color={palette?.skeleton ?? props.theme.colors.control} width={width}
+        height={SKELETON_BAR.height} radius={SKELETON_BAR.radius} {...(props.testID === undefined ? {} : { testID: props.testID })} />
+    </View>
+  );
+}
+
 /** The glyph placeholder: the small glyph step, on the one small radius. */
 const SKELETON_GLYPH = Object.freeze({ size: 16, radius: 4 });
 
@@ -159,6 +198,8 @@ export type HappierSkeletonRowGeometry = Readonly<{
   glyphColumn: number;
   /** The glyph square's size (the host's mark); defaults to the small glyph step. */
   glyphSize?: number;
+  /** `round` for a mark the arriving rows draw as a circle (a person's avatar); defaults to the small radius. */
+  glyphShape?: 'square' | 'round';
   gap: number;
 }>;
 
@@ -215,9 +256,11 @@ export function HappierSkeletonRows(props: HappierSkeletonRowsProps) {
   const lines = lineHeights?.length ?? props.lines ?? 2;
   const firstIndex = props.firstIndex ?? 0;
   const dividerPlacement = props.dividerPlacement ?? 'below';
+  // The theme's list row stands on a widget body's edge (as `HappierListItem` does), so the real rows land in place.
+  const bodyEdge = useContext(HappierBodyEdgeContext);
   const geometry = props.geometry ?? {
-    insetStart: theme.spacing.medium,
-    insetEnd: theme.spacing.medium,
+    insetStart: bodyEdge ? 0 : theme.spacing.medium,
+    insetEnd: bodyEdge ? 0 : theme.spacing.medium,
     glyphColumn: SKELETON_GLYPH.size,
     gap: theme.spacing.small,
   };
@@ -275,14 +318,21 @@ export function HappierSkeletonRows(props: HappierSkeletonRowsProps) {
             gap: geometry.gap,
             paddingLeft: geometry.insetStart,
             paddingRight: geometry.insetEnd,
-            ...(props.dividerColor === undefined ? {} : dividerPlacement === 'below'
-              ? { borderBottomWidth: 1, borderBottomColor: props.dividerColor }
-              : index > firstIndex ? { borderTopWidth: 1, borderTopColor: props.dividerColor } : {}),
           }}
         >
+          {/* The hairline the real rows draw: from the row's text column (past its glyph) to its trailing inset. */}
+          {props.dividerColor !== undefined && (dividerPlacement === 'below' || index > firstIndex) ? (
+            <View style={{
+              position: 'absolute', height: 1, backgroundColor: props.dividerColor,
+              left: geometry.insetStart + (geometry.glyphColumn > 0 ? geometry.glyphColumn + geometry.gap : 0),
+              right: geometry.insetEnd,
+              ...(dividerPlacement === 'below' ? { bottom: 0 } : { top: 0 }),
+            }} />
+          ) : null}
           {geometry.glyphColumn > 0 ? (
             <View style={{ width: geometry.glyphColumn, alignItems: 'flex-start', justifyContent: 'center' }}>
-              <HappierSkeletonBlock {...common} width={glyphSize} height={glyphSize} radius={SKELETON_GLYPH.radius} />
+              <HappierSkeletonBlock {...common} width={glyphSize} height={glyphSize}
+                radius={geometry.glyphShape === 'round' ? glyphSize / 2 : SKELETON_GLYPH.radius} />
             </View>
           ) : null}
           {lineHeights ? (

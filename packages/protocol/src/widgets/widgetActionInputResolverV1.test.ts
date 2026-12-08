@@ -3,7 +3,7 @@ import { createWidgetActionInputResolverV1 } from './widgetActionInputResolverV1
 import type { WidgetInstanceRefV1, WidgetInstanceV1 } from './widgetInstanceV1.js';
 import { AccountProfileSchema } from '../account/profile.js';
 import { resolveWidgetViewerPurposeValuesV1 } from './widgetViewerPurposeV1.js';
-import type { WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
+import { isWidgetTargetHostableV1, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '../connect/connectedAccountPurposeBindings.js';
 import { readBuiltinWidgetDescriptorV1 } from './builtinWidgetDescriptorV1.js';
 import { normalizeUsageQuery, readUsageGroupByOptions } from '../inputs/usageQuery.js';
@@ -48,6 +48,32 @@ function createUnconnectedViewerWidgetResolver() {
 }
 
 describe('current Widget field options admission', () => {
+    it('admits host-context Project widgets only on Project surfaces without persisting a target input', async () => {
+        const descriptor = { target: 'project' as const, inputs: { fields: [] } };
+        const resolver = createWidgetActionInputResolverV1({
+            readDescriptor: async () => descriptor,
+            readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
+            validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
+        });
+        const instance: WidgetInstanceV1 = { v: 1, id: 'project-status',
+            definition: { kind: 'installed', surface: { pluginId: 'acme.project-status', localId: 'status' } }, bindings: {} };
+        const project: WidgetInstanceRefV1 = { surface: { serverId: 'home', accountId: 'viewer',
+            owner: { kind: 'project', projectId: 'project-a' } }, instanceId: instance.id };
+        expect(isWidgetTargetHostableV1(descriptor, project.surface.owner.kind)).toBe(true);
+        expect(await resolver.resolve({ ref: project, instance, admission: 'configuration', context: {} }))
+            .toEqual({ status: 'ready', input: {} });
+        const otherOwners: WidgetInstanceRefV1['surface']['owner'][] = [{ kind: 'home' },
+            { kind: 'sessionBoard', sessionId: 'session-a' }, { kind: 'companion', sessionId: 'session-a' },
+            { kind: 'workBoard', boardId: 'board-a' }, { kind: 'pluginArea', pluginId: 'acme.page', pageId: 'page', area: 'main' },
+            { kind: 'corePage', pageId: 'overview', area: 'main' }];
+        for (const owner of otherOwners) {
+            expect(isWidgetTargetHostableV1(descriptor, owner.kind), owner.kind).toBe(false);
+            expect(await resolver.resolve({ ref: { ...project, surface: { ...project.surface, owner } },
+                instance, admission: 'configuration', context: {} })).toMatchObject({ status: 'denied',
+                fields: [{ reasonCode: 'widget_target_surface_unsupported' }] });
+            expect(isWidgetTargetHostableV1({ inputs: { fields: [] } }, owner.kind)).toBe(true);
+        }
+    });
     it('admits only snapshot presentation inputs on a public-profile area without private Usage reads', async () => {
         const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_rhythm' })!;
         const resolver = createWidgetActionInputResolverV1({
@@ -76,6 +102,30 @@ describe('current Widget field options admission', () => {
             kind: 'corePage', pageId: 'public-profile', area: 'main' } }, instanceId: 'private' },
             instance: { v: 1, id: 'private', definition: { kind: 'builtin', id: 'usage_cost_facts' }, bindings: {} }, context: {} });
         expect(result).toMatchObject({ status: 'denied', fields: [{ reasonCode: 'widget_public_profile_presentation_unavailable' }] });
+    });
+    it('can save Usage page followers before the page supplies their runtime values', async () => {
+        const definition = { kind: 'builtin' as const, id: 'usage_cost_facts' };
+        const descriptor = readBuiltinWidgetDescriptorV1(definition)!;
+        const bindings = Object.fromEntries(descriptor.inputs!.fields.map(field => [
+            field.path, { kind: 'context' as const, slot: field.path },
+        ]));
+        const request = {
+            ref: { surface: { serverId: 'home', accountId: 'viewer',
+                owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main', layoutId: 'qa-cost-facts' } },
+            instanceId: 'cost-facts' },
+            instance: { v: 1 as const, id: 'cost-facts', definition, bindings },
+            context: {},
+        };
+        const resolver = createWidgetActionInputResolverV1({
+            readDescriptor: async () => descriptor, readContext: async () => ({}),
+            readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
+            resolveOptions: async () => ({ status: 'unavailable', reasonCode: 'inventory_unavailable' }),
+        });
+        expect(await resolver.resolve({ ...request, admission: 'configuration' })).toMatchObject({ status: 'ready' });
+        expect(await resolver.resolve(request)).toMatchObject({ status: 'selection_required' });
+        expect(await resolver.resolve({ ...request, admission: 'configuration',
+            instance: { ...request.instance, bindings: { ...bindings, period: { kind: 'context', slot: 'unknown' } } } }))
+            .toMatchObject({ status: 'selection_required', fields: [{ path: 'period', reasonCode: 'widget_context_missing' }] });
     });
     it('admits a scoped own-input patch without a mount, retaining runtime and changed-scope refusals', async () => {
         const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_period_summary' })!;
@@ -163,6 +213,42 @@ describe('current Widget field options admission', () => {
             .toEqual({ status: 'ready', input: { session: { serverId: 'home', sessionId: 'selected' } } });
         readable = false;
         expect(await resolver.resolve(request)).toMatchObject({ status: 'denied', fields: [{ reasonCode: 'widget_session_access_denied' }] });
+    });
+    it('follows a Session surface address as a UsageQuery ID while retaining independent pins', async () => {
+        const instance: WidgetInstanceV1 = { v: 1, id: 'usage-copy', definition: { kind: 'installed', surface: consumer },
+            bindings: {
+                'query.session': { kind: 'context', slot: 'session' },
+                'query.period': { kind: 'value', value: { relative: 'today' } },
+                'query.metric': { kind: 'value', value: 'tokens' },
+                sessionAddress: { kind: 'context', slot: 'session' },
+            } };
+        const address = { serverId: 'home', sessionId: 'session-a' };
+        const ref: WidgetInstanceRefV1 = { surface: { serverId: 'home', accountId: 'viewer',
+            owner: { kind: 'sessionBoard', sessionId: address.sessionId } }, instanceId: instance.id };
+        const descriptor: WidgetInputDescriptorV1 = { inputs: { fields: [
+            { path: 'query.session', title: 'Session', widget: 'select', required: true,
+                inputType: { hostType: 'usageQuery', field: 'session' }, contextMode: 'follow' },
+            { path: 'query.period', title: 'Period', widget: 'select', required: true,
+                inputType: { hostType: 'usageQuery', field: 'period' } },
+            { path: 'query.metric', title: 'Metric', widget: 'select', required: true, contextMode: 'own' },
+            { path: 'sessionAddress', title: 'Session address', widget: 'select', required: true,
+                inputType: { hostType: 'session' }, contextMode: 'follow' },
+        ] } };
+        const resolver = createWidgetActionInputResolverV1({
+            readDescriptor: async () => descriptor,
+            readContext: async () => ({ session: [address] }), readViewerValues: async () => ({ values: {} }),
+            validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
+        });
+        for (const admission of ['configuration', 'execution'] as const) {
+            expect(await resolver.resolve({ ref, instance, context: {}, admission })).toEqual({
+                status: 'ready', input: { query: { session: address.sessionId, period: { relative: 'today' }, metric: 'tokens' },
+                    sessionAddress: address },
+            });
+        }
+        expect(await resolver.resolve({ ref, instance: { ...instance, bindings: { ...instance.bindings,
+            'query.session': { kind: 'value', value: address } } }, context: {} })).toMatchObject({
+            status: 'invalid', fields: [{ path: 'query.session', reasonCode: 'input_type_value_invalid' }],
+        });
     });
     it('retains declared static options when admitting a host app-read input', async () => {
         const resolver = createWidgetActionInputResolverV1({

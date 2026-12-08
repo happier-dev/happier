@@ -1,21 +1,22 @@
 import * as React from 'react';
+import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 import { Stack, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { createPluginAppPageLocationOwner } from '@/components/appShell/plugins/pluginAppPageLocation';
+import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
 import { PluginSettingsPageHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
-import { RouteRemovalStepConsumer } from '@/utils/navigation/RouteRemovalStepConsumer';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
 import { PluginPageIdentityHeaderProvider } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
+import { PluginMachineExecutionOriginPickerProvider, PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PageNavigationContextActionsProvider } from '@/components/ui/layout/NavigationHeaderActions';
@@ -46,7 +47,16 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
 }>): React.ReactElement {
     const isFocused = useIsFocused();
     const router = useRouter();
-    const appShell = useAppShellPluginUiProjection();
+    const appShell = useAppShellPluginUiProjection(value => ({
+        pluginUiProjection: value.pluginUiProjection,
+        accountLifetime: value.accountLifetime,
+        phase: value.phase,
+        hasEstablishingMembers: value.hasEstablishingMembers,
+        machineId: value.machineId,
+        serverId: value.serverId,
+        platform: value.platform,
+        interactionEnabled: value.interactionEnabled,
+    }));
     // Settings writes retain the canonical administration target independently
     // of the page's execution origin; Account fields do not imply machine administration.
     const administration = useScopedPluginSettingsDaemonTargetBinding(
@@ -55,6 +65,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     const daemonSettingsTarget = administration.target;
     const isDaemonSettingsTargetCurrent = administration.isTargetCurrent;
     const locale = getPreferredLanguage();
+    const localize = usePluginLocalizedTextResolver({ projection: appShell.pluginUiProjection, locale });
     const destination = React.useMemo<ResolvedPluginSettingsPageDestination | null>(() => (
         props.pluginId && props.pageId
             ? resolveAdmittedPluginSettingsPage({
@@ -62,9 +73,10 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
                 pluginId: props.pluginId,
                 pageId: props.pageId,
                 locale,
+                localize,
             })
             : null
-    ), [appShell.pluginUiProjection, locale, props.pageId, props.pluginId]);
+    ), [appShell.pluginUiProjection, localize, locale, props.pageId, props.pluginId]);
     const needsMachineExecution = destination !== null && isPluginSurfaceMachineBound({
         pluginId: destination.page.pluginId, surface: destination.page, projection: appShell.pluginUiProjection,
     });
@@ -76,18 +88,24 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     });
     const phoneTitleChrome = useNavigationTitleChromeShowsTitle();
     const executionChip = React.useMemo(() => needsMachineExecution ? <PluginMachineExecutionOriginSelectorView
-        selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
+        pluginId={props.pluginId} selection={pageExecution.selection} presentation="chip" compact={phoneTitleChrome}
         groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null,
-    [needsMachineExecution, pageExecution.selection, phoneTitleChrome]);
+    [needsMachineExecution, pageExecution.selection, phoneTitleChrome, props.pluginId]);
     // The page's name before its destination resolves is still its plugin's, never another page's.
     const identityTitle = destination?.title
         ?? (props.pluginId ? appShell.pluginUiProjection?.installedPackagesById[props.pluginId]?.displayName : undefined)
         ?? null;
     const headerOptions = React.useMemo(() => ({ title: identityTitle ?? undefined, headerTitle: identityTitle ?? t('pluginSurfaces.appPage.title'),
         headerRight: () => executionChip }), [identityTitle, executionChip]);
-    const renderPage = (body: React.ReactNode) => <PageNavigationContextActionsProvider actions={executionChip}>
-        <Stack.Screen options={headerOptions} />{body}
-    </PageNavigationContextActionsProvider>;
+    const renderPage = (body: React.ReactNode) => <PluginMachineExecutionOriginPickerProvider
+        key={props.pluginId} pluginId={props.pluginId ?? ''} visible={isFocused}>
+        <PageNavigationContextActionsProvider actions={executionChip}>
+            {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
+                pluginId={props.pluginId} accountScope={appShell.accountLifetime?.scope ?? null}
+                enabled={isFocused && (needsMachineExecution || !destination && (appShell.phase === 'establishing' || appShell.hasEstablishingMembers))} /> : null}
+            <Stack.Screen options={headerOptions} />{body}
+        </PageNavigationContextActionsProvider>
+    </PluginMachineExecutionOriginPickerProvider>;
     // A page that has loaded nothing keeps its identity above its state, in the page column, so the
     // Settings Back sits on its header instead of floating over the state (`PluginSurfaceFallback`).
     const renderFallbackPage = (fallback: React.ReactNode) => renderPage(props.pluginId && identityTitle
@@ -103,12 +121,8 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
             : undefined;
     }, [props.pluginId, router]);
 
-    // The route's one page location and page-internal Back step, through the
-    // SAME owner the App Page route uses (`NAV-2`/`NAV-3`): same fact, same
-    // rules, no second decision-maker. The live location and mount currentness
-    // are read through refs so the owner's identity is the ROUTE's, not a value
-    // that changes on every navigation — rebuilding it per location would rearm
-    // a fresh participant mid-interaction and lose the declared step.
+    // Settings and App Pages share the location owner and ordinary detail
+    // history. Live route refs keep the owner stable across selection changes.
     const subPath = props.subPath === undefined ? '' : props.subPath;
     const subPathRef = React.useRef<string | null>(subPath);
     subPathRef.current = subPath;
@@ -117,7 +131,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         screenIsMountedRef.current = true;
         return () => { screenIsMountedRef.current = false; };
     }, []);
-    const locationOwner = React.useMemo(() => createPluginAppPageLocationOwner({
+    const locationOwner = React.useMemo(() => createPluginPageLocationOwner({
         currentSubPath: () => subPathRef.current,
         // Reached only while a live location exists; the route reader hands
         // back `null` exactly when the identity segments did not parse.
@@ -129,6 +143,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         replaceLocation: (route) => {
             router.replace(route as Parameters<typeof router.replace>[0]);
         },
+        pushLocation: route => { router.push(route as Parameters<typeof router.push>[0]); },
         isCurrent: () => screenIsMountedRef.current,
     }), [props.pageId, props.pluginId, router]);
     React.useEffect(() => () => locationOwner.dispose(), [locationOwner]);
@@ -137,10 +152,14 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     // A foreign location or a retired renderer clears the declared step. A
     // renderer that later becomes available at the same route must not inherit
     // a Back step declared by the previous live instance.
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         locationOwner.retireForeignLocationChange(pageIsLive ? subPath : null);
     }, [locationOwner, pageIsLive, subPath]);
-    const consumePageBack = React.useCallback(() => locationOwner.consumeBack(), [locationOwner]);
+    const consumePageBack = React.useCallback(() => {
+        if (!locationOwner.hasBackStep()) return false;
+        router.back();
+        return true;
+    }, [locationOwner, router]);
     useNativeBackLayerBackHandler(
         Platform.OS === 'android' && isFocused && pageIsLive,
         consumePageBack,
@@ -157,6 +176,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     const binding = React.useMemo<BoundPluginSurfaceBinding>(
         () => ({
             ...(appTargetBinding ? { openSurface: appTargetBinding.openSurface } : {}),
+            isCurrentUiContextLocationOwned: locationOwner.ownsCurrentLocation,
             // Only a live page has a location to replace. Elsewhere the method
             // is not installed, so the mount truthfully does not advertise it.
             ...(pageIsLive
@@ -241,15 +261,6 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
                 active={isFocused}
                 currentUiContextActive={isFocused}
             >
-                {/**
-                  * The other three ways back, in one participant: a browser's
-                  * Back button, an iOS header Back and an iOS edge-swipe are
-                  * one fact — the route is being REMOVED — and the shared
-                  * consumer spends the page's declared step before that
-                  * happens. (Android hardware Back answered above; Escape in
-                  * the keyboard layer stack.)
-                  */}
-                <RouteRemovalStepConsumer active={isFocused && pageIsLive} consume={consumePageBack} />
                 <PluginPageBackStepProvider owner={locationOwner}>
                 {destination.page.renderer.kind === 'declarative'
                     // A declarative page is the author's content only; like every Settings page it

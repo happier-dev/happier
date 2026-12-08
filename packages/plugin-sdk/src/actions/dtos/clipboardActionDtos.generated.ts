@@ -6,6 +6,9 @@
 export type ClipboardActionInputById = {
     readonly "clipboard.write": {
         text: string;
+        html?: string | undefined;
+    } & {
+        clientId?: string | undefined;
     };
 };
 export type ClipboardActionResultById = {

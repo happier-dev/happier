@@ -1,7 +1,9 @@
 // Registry select, the Registries view (P4 U6) and the skills Add modal (P6 U6.4). Mounted under
 // `capabilities.registries` and `capabilities.skillAdd`.
 
-type Kind = Readonly<{ kind: 'skill' | 'mcpServer' | 'agent' | 'plugin' }>;
+import type { RegistryKindV1 } from '@happier-dev/protocol/registries';
+
+type Kind = Readonly<{ kind: RegistryKindV1 }>;
 type Count = Readonly<{ count: number }>;
 
 const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
@@ -14,6 +16,18 @@ const kindNoun = (kind: Kind['kind'], plural: boolean): string => {
       return plural ? 'agents' : 'agent';
     case 'plugin':
       return plural ? 'plugins' : 'plugin';
+    case 'app':
+      return plural ? 'apps' : 'app';
+    case 'browserExtension':
+      return plural ? 'browser extensions' : 'browser extension';
+    case 'theme':
+      return plural ? 'themes' : 'theme';
+    case 'pet':
+      return plural ? 'pets' : 'pet';
+    case 'designSystem':
+      return plural ? 'design systems' : 'design system';
+    case 'starter':
+      return plural ? 'starters' : 'starter';
   }
 };
 const compact = (count: number, decimal = '.'): string =>
@@ -25,6 +39,7 @@ const compact = (count: number, decimal = '.'): string =>
     : String(count);
 
 export type RegistriesTranslation = Readonly<{
+  status: Readonly<{ updatedEarlier: string }>;
   select: Readonly<{
     label: string;
     all: string;
@@ -40,6 +55,9 @@ export type RegistriesTranslation = Readonly<{
     acpRegistry: string;
     happierCatalog: string;
     happierNpm: string;
+    composeCatalog: string;
+    composeTomlCatalog: string;
+    chromeWebStore: string;
     addedBy: (params: Readonly<{ plugin: string }>) => string;
     off: string;
   }>;
@@ -75,9 +93,11 @@ export type RegistriesTranslation = Readonly<{
     submit: string;
     cancel: string;
     organisation: string;
-    unknownFormat: string;
+    unknownFormat: (params: Readonly<{ formats: string }>) => string;
     needsToken: (params: Readonly<{ host: string }>) => string;
     tokenRejected: string;
+    httpsRequired: string;
+    credentialsInLink: string;
     unreachable: string;
     alreadyAdded: string;
     failed: string;
@@ -100,6 +120,7 @@ export type RegistriesTranslation = Readonly<{
     fromItRow: (params: Readonly<{ ref: string }>) => string;
     fromItRowNoRef: string;
     remove: string;
+    removeConfirm: string;
     removeNote: (params: Kind) => string;
     removeFailed: string;
     updateFailed: string;
@@ -117,6 +138,7 @@ export type RegistriesTranslation = Readonly<{
 }>;
 
 const en: RegistriesTranslation = {
+  status: { updatedEarlier: "Updated earlier" },
   select: {
     label: 'Registry',
     all: 'All registries',
@@ -132,6 +154,9 @@ const en: RegistriesTranslation = {
     acpRegistry: 'ACP Registry',
     happierCatalog: 'Happier catalog',
     happierNpm: 'npm',
+    composeCatalog: "Compose templates",
+    composeTomlCatalog: "Compose + TOML templates",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Added by ${plugin}`,
     off: 'Off',
   },
@@ -150,7 +175,7 @@ const en: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `A place to browse ${kindNoun(kind, true)} from. Happier only reads it; nothing in it runs.`,
     link: 'Link',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Checking the link…',
     found: ({ kind, count }) =>
       `${compact(count)} ${kindNoun(kind, count !== 1)}`,
@@ -175,11 +200,13 @@ const en: RegistriesTranslation = {
     submit: 'Add registry',
     cancel: 'Cancel',
     organisation: 'This is an organisation. Add one of its repositories.',
-    unknownFormat:
-      'This link isn’t a Git repository, a Claude marketplace, an MCP Registry or an ACP Registry.',
+    unknownFormat: ({ formats }) =>
+      `This link isn’t a supported registry. Supported formats: ${formats}.`,
     needsToken: ({ host }) =>
       `This registry asked for a token. It’s sent only to ${host}.`,
     tokenRejected: 'That token was rejected. Choose another.',
+    httpsRequired: 'Use an https:// link',
+    credentialsInLink: 'Remove the username and password from this link',
     unreachable: 'Couldn’t reach this link. Check it and try again.',
     alreadyAdded: 'Already in your registries',
     failed: 'Couldn’t add this registry. Try again.',
@@ -209,6 +236,7 @@ const en: RegistriesTranslation = {
     fromItRow: ({ ref }) => `Pinned to ${ref} · removing the registry keeps it`,
     fromItRowNoRef: 'Removing the registry keeps it',
     remove: 'Remove registry',
+    removeConfirm: "This removes the registry from Browse. Anything you added from it stays installed or in your library. You can add the registry again later.",
     removeNote: ({ kind }) =>
       `${kindNoun(kind, true).replace(/^./, (c) => c.toUpperCase())} you added from it stay in your library.`,
     removeFailed: 'Couldn’t remove this registry. Try again.',
@@ -244,8 +272,11 @@ export type SkillAddTranslation = Readonly<{
   clear: string;
   add: string;
   inLibrary: string;
+  /** An upload or link holds a skill named like one the library has: Add creates a separate copy. */
+  sameName: (params: Readonly<{ name: string }>) => string;
   open: string;
   addToLibrary: string;
+  addOnly: (params: Readonly<{ name: string }>) => string;
   pinnedTo: (params: Readonly<{ ref: string }>) => string;
   via: (params: Readonly<{ source: string }>) => string;
   outsideReferences: (params: Count) => string;
@@ -292,6 +323,8 @@ export type SkillAddTranslation = Readonly<{
     selectAll: string;
     openOne: string;
     chooseWhich: string;
+    /** The heading over the one skill a link found (nothing to choose). */
+    foundOne: string;
   }>;
   upload: Readonly<{
     title: string;
@@ -331,8 +364,10 @@ const enSkillAdd: SkillAddTranslation = {
   clear: 'Clear',
   add: 'Add',
   inLibrary: 'In your library',
+  sameName: ({ name }) => `You already have a skill named ${name}. This adds a separate copy.`,
   open: 'Open',
   addToLibrary: 'Add to library',
+  addOnly: ({ name }) => `Add only ${name}`,
   pinnedTo: ({ ref }) => `Pinned to ${ref}`,
   via: ({ source }) => `via ${source}`,
   outsideReferences: ({ count }) =>
@@ -390,6 +425,7 @@ const enSkillAdd: SkillAddTranslation = {
     selectAll: 'Select all',
     openOne: 'Open one to see what it installs.',
     chooseWhich: 'Choose which to add',
+    foundOne: 'One skill at this link',
   },
   upload: {
     title: 'Upload',
@@ -480,13 +516,19 @@ const pickForm = (
 // Catalan
 // ---------------------------------------------------------------------------------------------------------------
 const caNouns = pairNouns({
+  pet: ['mascota', 'mascotes'],
+  theme: ["tema", "temes"],
+  browserExtension: ['extensió del navegador', 'extensions del navegador'],
   skill: ['habilitat', 'habilitats'],
   mcpServer: ['servidor MCP', 'servidors MCP'],
   agent: ['agent', 'agents'],
   plugin: ['connector', 'connectors'],
+  app: ['aplicació', 'aplicacions'],
+  starter: ['plantilla inicial', 'plantilles inicials'],
 });
 
 const ca: RegistriesTranslation = {
+  status: { updatedEarlier: "Actualitzat anteriorment" },
   select: {
     label: 'Registre',
     all: 'Tots els registres',
@@ -502,6 +544,9 @@ const ca: RegistriesTranslation = {
     acpRegistry: 'Registre ACP',
     happierCatalog: 'Catàleg de Happier',
     happierNpm: 'npm',
+    composeCatalog: "Plantilles Compose",
+    composeTomlCatalog: "Plantilles Compose + TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Afegit per ${plugin}`,
     off: 'Desactivat',
   },
@@ -521,7 +566,7 @@ const ca: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Un lloc des d’on explorar ${caNouns.plural(kind)}. Happier només el llegeix; res del que conté s’executa.`,
     link: 'Enllaç',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Comprovant l’enllaç…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${caNouns.counted(kind, count)}`,
@@ -546,11 +591,13 @@ const ca: RegistriesTranslation = {
     submit: 'Afegeix el registre',
     cancel: 'Cancel·la',
     organisation: 'Això és una organització. Afegeix-ne un dels repositoris.',
-    unknownFormat:
-      'Aquest enllaç no és un repositori Git, un marketplace de Claude, un registre MCP ni un registre ACP.',
+    unknownFormat: ({ formats }) =>
+      `Aquest enllaç no és un registre compatible. Formats compatibles: ${formats}.`,
     needsToken: ({ host }) =>
       `Aquest registre ha demanat un token. Només s’enviarà a ${host}.`,
     tokenRejected: 'S’ha rebutjat aquest token. Tria’n un altre.',
+    httpsRequired: 'Fes servir un enllaç https://',
+    credentialsInLink: 'Elimina el nom d’usuari i la contrasenya d’aquest enllaç',
     unreachable: 'No s’ha pogut contactar amb aquest enllaç. Comprova’l i torna-ho a provar.',
     alreadyAdded: 'Ja és als teus registres',
     failed: 'No s’ha pogut afegir aquest registre. Torna-ho a provar.',
@@ -580,6 +627,7 @@ const ca: RegistriesTranslation = {
     fromItRow: ({ ref }) => `Fixat a ${ref} · si elimines el registre, es manté`,
     fromItRowNoRef: 'Si elimines el registre, es manté',
     remove: 'Elimina el registre',
+    removeConfirm: "Això elimina el registre d’Explora. Tot el que hi hagis afegit continua instal·lat o a la biblioteca. Pots tornar a afegir el registre més endavant.",
     removeNote: () => 'El que n’has afegit es queda a la teva biblioteca.',
     removeFailed: 'No s’ha pogut eliminar aquest registre. Torna-ho a provar.',
     updateFailed: 'No s’ha pogut desar el canvi. Torna-ho a provar.',
@@ -619,8 +667,10 @@ const caSkillAdd: SkillAddTranslation = {
   clear: 'Neteja',
   add: 'Afegeix',
   inLibrary: 'A la teva biblioteca',
+  sameName: ({ name }) => `Ja tens una habilitat anomenada ${name}. Això n’afegeix una còpia separada.`,
   open: 'Obre',
   addToLibrary: 'Afegeix a la biblioteca',
+  addOnly: ({ name }) => `Afegeix només ${name}`,
   pinnedTo: ({ ref }) => `Fixada a ${ref}`,
   via: ({ source }) => `via ${source}`,
   outsideReferences: ({ count }) =>
@@ -680,6 +730,7 @@ const caSkillAdd: SkillAddTranslation = {
     selectAll: 'Selecciona-ho tot',
     openOne: 'Obre’n un per veure què instal·la.',
     chooseWhich: 'Tria quins vols afegir',
+    foundOne: 'Una habilitat en aquest enllaç',
   },
   upload: {
     title: 'Puja',
@@ -705,13 +756,19 @@ const caSkillAdd: SkillAddTranslation = {
 // German
 // ---------------------------------------------------------------------------------------------------------------
 const deNouns = pairNouns({
+  pet: ['Haustier', 'Haustiere'],
+  theme: ["Design", "Designs"],
+  browserExtension: ['Browser-Erweiterung', 'Browser-Erweiterungen'],
   skill: ['Skill', 'Skills'],
   mcpServer: ['MCP-Server', 'MCP-Server'],
   agent: ['Agent', 'Agenten'],
   plugin: ['Plugin', 'Plugins'],
+  app: ['App', 'Apps'],
+  starter: ['Starter-Vorlage', 'Starter-Vorlagen'],
 });
 
 const de: RegistriesTranslation = {
+  status: { updatedEarlier: "Zuvor aktualisiert" },
   select: {
     label: 'Registry',
     all: 'Alle Registries',
@@ -727,6 +784,9 @@ const de: RegistriesTranslation = {
     acpRegistry: 'ACP Registry',
     happierCatalog: 'Happier-Katalog',
     happierNpm: 'npm',
+    composeCatalog: "Compose-Vorlagen",
+    composeTomlCatalog: "Compose- und TOML-Vorlagen",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Hinzugefügt von ${plugin}`,
     off: 'Aus',
   },
@@ -746,7 +806,7 @@ const de: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Ein Ort, an dem du ${deNouns.plural(kind)} entdecken kannst. Happier liest ihn nur; nichts darin wird ausgeführt.`,
     link: 'Link',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Link wird geprüft…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${deNouns.counted(kind, count)}`,
@@ -773,11 +833,13 @@ const de: RegistriesTranslation = {
     cancel: 'Abbrechen',
     organisation:
       'Das ist eine Organisation. Füge eines ihrer Repositories hinzu.',
-    unknownFormat:
-      'Dieser Link ist weder ein Git-Repository noch ein Claude-Marketplace, eine MCP Registry oder eine ACP Registry.',
+    unknownFormat: ({ formats }) =>
+      `Dieser Link ist keine unterstützte Registry. Unterstützte Formate: ${formats}.`,
     needsToken: ({ host }) =>
       `Diese Registry verlangt ein Token. Es wird nur an ${host} gesendet.`,
     tokenRejected: 'Dieses Token wurde abgelehnt. Wähle ein anderes.',
+    httpsRequired: 'Verwende einen https://-Link',
+    credentialsInLink: 'Entferne Benutzernamen und Passwort aus diesem Link',
     unreachable:
       'Dieser Link ist nicht erreichbar. Prüfe ihn und versuche es erneut.',
     alreadyAdded: 'Schon in deinen Registries',
@@ -810,6 +872,7 @@ const de: RegistriesTranslation = {
       `Angeheftet an ${ref} · bleibt erhalten, wenn du die Registry entfernst`,
     fromItRowNoRef: 'Bleibt erhalten, wenn du die Registry entfernst',
     remove: 'Registry entfernen',
+    removeConfirm: "Die Registry wird aus Durchsuchen entfernt. Alles, was du daraus hinzugefügt hast, bleibt installiert oder in deiner Bibliothek. Du kannst die Registry später wieder hinzufügen.",
     removeNote: ({ kind }) =>
       `${cap(deNouns.plural(kind))}, die du daraus hinzugefügt hast, bleiben in deiner Bibliothek.`,
     removeFailed:
@@ -852,8 +915,10 @@ const deSkillAdd: SkillAddTranslation = {
   clear: 'Leeren',
   add: 'Hinzufügen',
   inLibrary: 'In deiner Bibliothek',
+  sameName: ({ name }) => `Du hast bereits einen Skill namens ${name}. Dies fügt eine separate Kopie hinzu.`,
   open: 'Öffnen',
   addToLibrary: 'Zur Bibliothek hinzufügen',
+  addOnly: ({ name }) => `Nur ${name} hinzufügen`,
   pinnedTo: ({ ref }) => `Angeheftet an ${ref}`,
   via: ({ source }) => `über ${source}`,
   outsideReferences: ({ count }) =>
@@ -914,6 +979,7 @@ const deSkillAdd: SkillAddTranslation = {
     selectAll: 'Alle auswählen',
     openOne: 'Öffne einen, um zu sehen, was er installiert.',
     chooseWhich: 'Wähle aus, was hinzukommt',
+    foundOne: 'Ein Skill unter diesem Link',
   },
   upload: {
     title: 'Hochladen',
@@ -939,13 +1005,19 @@ const deSkillAdd: SkillAddTranslation = {
 // Spanish
 // ---------------------------------------------------------------------------------------------------------------
 const esNouns = pairNouns({
+  pet: ['mascota', 'mascotas'],
+  theme: ["tema", "temas"],
+  browserExtension: ['extensión del navegador', 'extensiones del navegador'],
   skill: ['habilidad', 'habilidades'],
   mcpServer: ['servidor MCP', 'servidores MCP'],
   agent: ['agente', 'agentes'],
   plugin: ['plugin', 'plugins'],
+  app: ['aplicación', 'aplicaciones'],
+  starter: ['plantilla inicial', 'plantillas iniciales'],
 });
 
 const es: RegistriesTranslation = {
+  status: { updatedEarlier: "Actualizado anteriormente" },
   select: {
     label: 'Registro',
     all: 'Todos los registros',
@@ -961,6 +1033,9 @@ const es: RegistriesTranslation = {
     acpRegistry: 'Registro ACP',
     happierCatalog: 'Catálogo de Happier',
     happierNpm: 'npm',
+    composeCatalog: "Plantillas Compose",
+    composeTomlCatalog: "Plantillas Compose y TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Añadido por ${plugin}`,
     off: 'Desactivado',
   },
@@ -980,7 +1055,7 @@ const es: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Un lugar desde el que explorar ${esNouns.plural(kind)}. Happier solo lo lee; nada de lo que contiene se ejecuta.`,
     link: 'Enlace',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Comprobando el enlace…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${esNouns.counted(kind, count)}`,
@@ -1005,11 +1080,13 @@ const es: RegistriesTranslation = {
     submit: 'Añadir registro',
     cancel: 'Cancelar',
     organisation: 'Esto es una organización. Añade uno de sus repositorios.',
-    unknownFormat:
-      'Este enlace no es un repositorio Git, un marketplace de Claude, un registro MCP ni un registro ACP.',
+    unknownFormat: ({ formats }) =>
+      `Este enlace no es un registro compatible. Formatos compatibles: ${formats}.`,
     needsToken: ({ host }) =>
       `Este registro ha pedido un token. Solo se envía a ${host}.`,
     tokenRejected: 'Se ha rechazado ese token. Elige otro.',
+    httpsRequired: 'Usa un enlace https://',
+    credentialsInLink: 'Elimina el nombre de usuario y la contraseña de este enlace',
     unreachable: 'No se pudo acceder a este enlace. Revísalo y vuelve a intentarlo.',
     alreadyAdded: 'Ya está en tus registros',
     failed: 'No se pudo añadir este registro. Vuelve a intentarlo.',
@@ -1040,6 +1117,7 @@ const es: RegistriesTranslation = {
       `Fijado a ${ref} · si quitas el registro, se conserva`,
     fromItRowNoRef: 'Si quitas el registro, se conserva',
     remove: 'Quitar registro',
+    removeConfirm: "Esto elimina el registro de Explorar. Todo lo que hayas añadido desde él permanece instalado o en tu biblioteca. Puedes volver a añadir el registro más adelante.",
     removeNote: () => 'Lo que añadiste desde él se queda en tu biblioteca.',
     removeFailed: 'No se pudo quitar este registro. Vuelve a intentarlo.',
     updateFailed: 'No se pudo guardar el cambio. Vuelve a intentarlo.',
@@ -1079,8 +1157,10 @@ const esSkillAdd: SkillAddTranslation = {
   clear: 'Borrar',
   add: 'Añadir',
   inLibrary: 'En tu biblioteca',
+  sameName: ({ name }) => `Ya tienes una habilidad llamada ${name}. Esto añade una copia aparte.`,
   open: 'Abrir',
   addToLibrary: 'Añadir a la biblioteca',
+  addOnly: ({ name }) => `Añadir solo ${name}`,
   pinnedTo: ({ ref }) => `Fijada a ${ref}`,
   via: ({ source }) => `vía ${source}`,
   outsideReferences: ({ count }) =>
@@ -1140,6 +1220,7 @@ const esSkillAdd: SkillAddTranslation = {
     selectAll: 'Seleccionar todo',
     openOne: 'Abre uno para ver qué instala.',
     chooseWhich: 'Elige cuáles añadir',
+    foundOne: 'Una habilidad en este enlace',
   },
   upload: {
     title: 'Subir',
@@ -1166,15 +1247,21 @@ const esSkillAdd: SkillAddTranslation = {
 // ---------------------------------------------------------------------------------------------------------------
 const frNouns = pairNouns(
   {
+    pet: ['animal de compagnie', 'animaux de compagnie'],
+  theme: ["thème", "thèmes"],
+    browserExtension: ['extension de navigateur', 'extensions de navigateur'],
     skill: ['skill', 'skills'],
     mcpServer: ['serveur MCP', 'serveurs MCP'],
     agent: ['agent', 'agents'],
     plugin: ['plugin', 'plugins'],
+    app: ['application', 'applications'],
+    starter: ['modèle de départ', 'modèles de départ'],
   },
   (count) => count < 2,
 );
 
 const fr: RegistriesTranslation = {
+  status: { updatedEarlier: "Mis à jour précédemment" },
   select: {
     label: 'Registre',
     all: 'Tous les registres',
@@ -1190,6 +1277,9 @@ const fr: RegistriesTranslation = {
     acpRegistry: 'Registre ACP',
     happierCatalog: 'Catalogue Happier',
     happierNpm: 'npm',
+    composeCatalog: "Modèles Compose",
+    composeTomlCatalog: "Modèles Compose et TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Ajouté par ${plugin}`,
     off: 'Désactivé',
   },
@@ -1209,7 +1299,7 @@ const fr: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Un endroit où parcourir des ${frNouns.plural(kind)}. Happier ne fait que le lire ; rien de ce qu’il contient ne s’exécute.`,
     link: 'Lien',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Vérification du lien…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${frNouns.counted(kind, count)}`,
@@ -1235,11 +1325,13 @@ const fr: RegistriesTranslation = {
     cancel: 'Annuler',
     organisation:
       'Il s’agit d’une organisation. Ajoutez l’un de ses dépôts.',
-    unknownFormat:
-      'Ce lien n’est ni un dépôt Git, ni un marketplace Claude, ni un registre MCP, ni un registre ACP.',
+    unknownFormat: ({ formats }) =>
+      `Ce lien n’est pas un registre pris en charge. Formats pris en charge : ${formats}.`,
     needsToken: ({ host }) =>
       `Ce registre demande un jeton. Il n’est envoyé qu’à ${host}.`,
     tokenRejected: 'Ce jeton a été refusé. Choisissez-en un autre.',
+    httpsRequired: 'Utilisez un lien https://',
+    credentialsInLink: 'Retirez le nom d’utilisateur et le mot de passe de ce lien',
     unreachable: 'Impossible de joindre ce lien. Vérifiez-le et réessayez.',
     alreadyAdded: 'Déjà dans vos registres',
     failed: 'Impossible d’ajouter ce registre. Réessayez.',
@@ -1270,6 +1362,7 @@ const fr: RegistriesTranslation = {
       `Épinglé sur ${ref} · reste en place si vous supprimez le registre`,
     fromItRowNoRef: 'Reste en place si vous supprimez le registre',
     remove: 'Supprimer le registre',
+    removeConfirm: "Le registre sera retiré de Parcourir. Tout ce que vous y avez ajouté reste installé ou dans votre bibliothèque. Vous pourrez ajouter à nouveau le registre plus tard.",
     removeNote: ({ kind }) =>
       `Les ${frNouns.plural(kind)} que vous en avez ajoutés restent dans votre bibliothèque.`,
     removeFailed: 'Impossible de supprimer ce registre. Réessayez.',
@@ -1310,8 +1403,10 @@ const frSkillAdd: SkillAddTranslation = {
   clear: 'Effacer',
   add: 'Ajouter',
   inLibrary: 'Dans votre bibliothèque',
+  sameName: ({ name }) => `Vous avez déjà une compétence nommée ${name}. Cela en ajoute une copie distincte.`,
   open: 'Ouvrir',
   addToLibrary: 'Ajouter à la bibliothèque',
+  addOnly: ({ name }) => `Ajouter uniquement ${name}`,
   pinnedTo: ({ ref }) => `Épinglé sur ${ref}`,
   via: ({ source }) => `via ${source}`,
   outsideReferences: ({ count }) =>
@@ -1371,6 +1466,7 @@ const frSkillAdd: SkillAddTranslation = {
     selectAll: 'Tout sélectionner',
     openOne: 'Ouvrez-en un pour voir ce qu’il installe.',
     chooseWhich: 'Choisissez lesquels ajouter',
+    foundOne: 'Un skill via ce lien',
   },
   upload: {
     title: 'Importer',
@@ -1396,13 +1492,19 @@ const frSkillAdd: SkillAddTranslation = {
 // Italian
 // ---------------------------------------------------------------------------------------------------------------
 const itNouns = pairNouns({
+  pet: ['animale da compagnia', 'animali da compagnia'],
+  theme: ["tema", "temi"],
+  browserExtension: ['estensione del browser', 'estensioni del browser'],
   skill: ['skill', 'skill'],
   mcpServer: ['server MCP', 'server MCP'],
   agent: ['agente', 'agenti'],
   plugin: ['plugin', 'plugin'],
+  app: ['app', 'app'],
+  starter: ['modello iniziale', 'modelli iniziali'],
 });
 
 const it: RegistriesTranslation = {
+  status: { updatedEarlier: "Aggiornato in precedenza" },
   select: {
     label: 'Registro',
     all: 'Tutti i registri',
@@ -1418,6 +1520,9 @@ const it: RegistriesTranslation = {
     acpRegistry: 'Registro ACP',
     happierCatalog: 'Catalogo Happier',
     happierNpm: 'npm',
+    composeCatalog: "Modelli Compose",
+    composeTomlCatalog: "Modelli Compose e TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Aggiunto da ${plugin}`,
     off: 'Disattivato',
   },
@@ -1436,7 +1541,7 @@ const it: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Un posto da cui esplorare ${itNouns.plural(kind)}. Happier lo legge soltanto; nulla di ciò che contiene viene eseguito.`,
     link: 'Link',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Controllo del link…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${itNouns.counted(kind, count)}`,
@@ -1461,11 +1566,13 @@ const it: RegistriesTranslation = {
     submit: 'Aggiungi registro',
     cancel: 'Annulla',
     organisation: 'Questa è un’organizzazione. Aggiungi uno dei suoi repository.',
-    unknownFormat:
-      'Questo link non è un repository Git, un marketplace di Claude, un registro MCP né un registro ACP.',
+    unknownFormat: ({ formats }) =>
+      `Questo link non è un registro supportato. Formati supportati: ${formats}.`,
     needsToken: ({ host }) =>
       `Questo registro ha richiesto un token. Viene inviato solo a ${host}.`,
     tokenRejected: 'Token rifiutato. Scegline un altro.',
+    httpsRequired: 'Usa un link https://',
+    credentialsInLink: 'Rimuovi il nome utente e la password da questo link',
     unreachable: 'Impossibile raggiungere questo link. Controllalo e riprova.',
     alreadyAdded: 'Già nei tuoi registri',
     failed: 'Impossibile aggiungere questo registro. Riprova.',
@@ -1494,6 +1601,7 @@ const it: RegistriesTranslation = {
       `Bloccato su ${ref} · resta anche se rimuovi il registro`,
     fromItRowNoRef: 'Resta anche se rimuovi il registro',
     remove: 'Rimuovi registro',
+    removeConfirm: "Il registro viene rimosso da Esplora. Tutto ciò che hai aggiunto da questo registro resta installato o nella tua libreria. Puoi aggiungere di nuovo il registro in seguito.",
     removeNote: () =>
       'Ciò che hai aggiunto da questo registro resta nella tua libreria.',
     removeFailed: 'Impossibile rimuovere questo registro. Riprova.',
@@ -1534,8 +1642,10 @@ const itSkillAdd: SkillAddTranslation = {
   clear: 'Cancella',
   add: 'Aggiungi',
   inLibrary: 'Nella tua libreria',
+  sameName: ({ name }) => `Hai già una skill chiamata ${name}. Questa ne aggiunge una copia separata.`,
   open: 'Apri',
   addToLibrary: 'Aggiungi alla libreria',
+  addOnly: ({ name }) => `Aggiungi solo ${name}`,
   pinnedTo: ({ ref }) => `Bloccata su ${ref}`,
   via: ({ source }) => `tramite ${source}`,
   outsideReferences: ({ count }) =>
@@ -1595,6 +1705,7 @@ const itSkillAdd: SkillAddTranslation = {
     selectAll: 'Seleziona tutto',
     openOne: 'Aprine uno per vedere cosa installa.',
     chooseWhich: 'Scegli quali aggiungere',
+    foundOne: 'Una skill in questo link',
   },
   upload: {
     title: 'Carica',
@@ -1620,13 +1731,19 @@ const itSkillAdd: SkillAddTranslation = {
 // Japanese
 // ---------------------------------------------------------------------------------------------------------------
 const jaNouns = bareNouns({
+  pet: 'ペット',
+  theme: "テーマ",
+  browserExtension: 'ブラウザー拡張機能',
   skill: 'スキル',
   mcpServer: 'MCP サーバー',
   agent: 'エージェント',
   plugin: 'プラグイン',
+  app: 'アプリ',
+  starter: 'スターター',
 });
 
 const ja: RegistriesTranslation = {
+  status: { updatedEarlier: "以前の更新内容" },
   select: {
     label: 'レジストリ',
     all: 'すべてのレジストリ',
@@ -1642,6 +1759,9 @@ const ja: RegistriesTranslation = {
     acpRegistry: 'ACP レジストリ',
     happierCatalog: 'Happier カタログ',
     happierNpm: 'npm',
+    composeCatalog: "Compose テンプレート",
+    composeTomlCatalog: "Compose + TOML テンプレート",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `${plugin} が追加`,
     off: 'オフ',
   },
@@ -1661,7 +1781,7 @@ const ja: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `${jaNouns.plural(kind)}を探す元になる場所です。Happier は読み取るだけで、中身は何も実行しません。`,
     link: 'リンク',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'リンクを確認中…',
     found: ({ kind, count }) =>
       `${compact(count)} 件の${jaNouns.counted(kind, count)}`,
@@ -1687,11 +1807,13 @@ const ja: RegistriesTranslation = {
     submit: 'レジストリを追加',
     cancel: 'キャンセル',
     organisation: 'これは組織です。その中のリポジトリを追加してください。',
-    unknownFormat:
-      'このリンクは、Git リポジトリ、Claude マーケットプレイス、MCP レジストリ、ACP レジストリのいずれでもありません。',
+    unknownFormat: ({ formats }) =>
+      `このリンクは対応しているレジストリではありません。対応形式：${formats}。`,
     needsToken: ({ host }) =>
       `このレジストリにはトークンが必要です。${host} にのみ送信されます。`,
     tokenRejected: 'このトークンは拒否されました。別のトークンを選んでください。',
+    httpsRequired: 'https:// のリンクを使用してください',
+    credentialsInLink: 'このリンクからユーザー名とパスワードを削除してください',
     unreachable:
       'このリンクに接続できませんでした。確認してからもう一度お試しください。',
     alreadyAdded: 'すでにレジストリにあります',
@@ -1721,6 +1843,7 @@ const ja: RegistriesTranslation = {
     fromItRow: ({ ref }) => `${ref} に固定 · レジストリを削除しても残ります`,
     fromItRowNoRef: 'レジストリを削除しても残ります',
     remove: 'レジストリを削除',
+    removeConfirm: "このレジストリを「探す」から削除します。ここから追加したものはインストール済みのまま、またはライブラリに残ります。レジストリは後で再度追加できます。",
     removeNote: ({ kind }) =>
       `このレジストリから追加した${jaNouns.plural(kind)}は、ライブラリに残ります。`,
     removeFailed: 'このレジストリを削除できませんでした。もう一度お試しください。',
@@ -1761,8 +1884,10 @@ const jaSkillAdd: SkillAddTranslation = {
   clear: 'クリア',
   add: '追加',
   inLibrary: 'ライブラリにあります',
+  sameName: ({ name }) => `${name} という名前のスキルがすでにあります。これは別のコピーとして追加されます。`,
   open: '開く',
   addToLibrary: 'ライブラリに追加',
+  addOnly: ({ name }) => `${name} のみ追加`,
   pinnedTo: ({ ref }) => `${ref} に固定`,
   via: ({ source }) => `${source} 経由`,
   outsideReferences: ({ count }) =>
@@ -1819,6 +1944,7 @@ const jaSkillAdd: SkillAddTranslation = {
     selectAll: 'すべて選択',
     openOne: '開くと、インストールされる内容を確認できます。',
     chooseWhich: '追加するものを選択',
+    foundOne: 'このリンクのスキル 1 件',
   },
   upload: {
     title: 'アップロード',
@@ -1843,6 +1969,15 @@ const jaSkillAdd: SkillAddTranslation = {
 // ---------------------------------------------------------------------------------------------------------------
 const plNouns = slavicNouns(
   {
+    pet: { one: 'zwierzak', few: 'zwierzaki', many: 'zwierzaków', plural: 'zwierzaki', object: 'zwierzaki' },
+    theme: {"one": "motyw", "few": "motywy", "many": "motywów", "plural": "motywy", "object": "motywów"},
+    browserExtension: {
+      one: 'rozszerzenie przeglądarki',
+      few: 'rozszerzenia przeglądarki',
+      many: 'rozszerzeń przeglądarki',
+      plural: 'rozszerzenia przeglądarki',
+      object: 'rozszerzeń przeglądarki',
+    },
     skill: {
       one: 'umiejętność',
       few: 'umiejętności',
@@ -1871,11 +2006,26 @@ const plNouns = slavicNouns(
       plural: 'wtyczki',
       object: 'wtyczki',
     },
+    app: {
+      one: "aplikacja",
+      few: "aplikacje",
+      many: "aplikacji",
+      plural: "aplikacje",
+      object: "aplikacje",
+    },
+    starter: {
+      one: "szablon startowy",
+      few: "szablony startowe",
+      many: "szablonów startowych",
+      plural: "szablony startowe",
+      object: "szablony startowe",
+    },
   },
   polishForm,
 );
 
 const pl: RegistriesTranslation = {
+  status: { updatedEarlier: "Zaktualizowano wcześniej" },
   select: {
     label: 'Rejestr',
     all: 'Wszystkie rejestry',
@@ -1891,6 +2041,9 @@ const pl: RegistriesTranslation = {
     acpRegistry: 'Rejestr ACP',
     happierCatalog: 'Katalog Happier',
     happierNpm: 'npm',
+    composeCatalog: "Szablony Compose",
+    composeTomlCatalog: "Szablony Compose i TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Dodane przez ${plugin}`,
     off: 'Wyłączony',
   },
@@ -1910,7 +2063,7 @@ const pl: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Miejsce, z którego w Przeglądaj pochodzą ${plNouns.plural(kind)}. Happier tylko je czyta; nic z jego zawartości się nie uruchamia.`,
     link: 'Link',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Sprawdzanie linku…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${plNouns.counted(kind, count)}`,
@@ -1936,11 +2089,13 @@ const pl: RegistriesTranslation = {
     submit: 'Dodaj rejestr',
     cancel: 'Anuluj',
     organisation: 'To organizacja. Dodaj jedno z jej repozytoriów.',
-    unknownFormat:
-      'Ten link nie jest repozytorium Git, marketplace’em Claude, rejestrem MCP ani rejestrem ACP.',
+    unknownFormat: ({ formats }) =>
+      `Ten link nie jest obsługiwanym rejestrem. Obsługiwane formaty: ${formats}.`,
     needsToken: ({ host }) =>
       `Ten rejestr wymaga tokenu. Zostanie wysłany tylko do ${host}.`,
     tokenRejected: 'Ten token został odrzucony. Wybierz inny.',
+    httpsRequired: 'Użyj linku https://',
+    credentialsInLink: 'Usuń nazwę użytkownika i hasło z tego linku',
     unreachable:
       'Nie można połączyć się z tym linkiem. Sprawdź go i spróbuj ponownie.',
     alreadyAdded: 'Już w Twoich rejestrach',
@@ -1969,6 +2124,7 @@ const pl: RegistriesTranslation = {
       `Przypięte do ${ref} · zostaje po usunięciu rejestru`,
     fromItRowNoRef: 'Zostaje po usunięciu rejestru',
     remove: 'Usuń rejestr',
+    removeConfirm: "Rejestr zostanie usunięty z Przeglądaj. Wszystko, co z niego dodano, pozostanie zainstalowane lub w bibliotece. Rejestr możesz dodać ponownie później.",
     removeNote: ({ kind }) =>
       `${cap(plNouns.plural(kind))} z tego rejestru zostają w Twojej bibliotece.`,
     removeFailed: 'Nie udało się usunąć tego rejestru. Spróbuj ponownie.',
@@ -2009,8 +2165,10 @@ const plSkillAdd: SkillAddTranslation = {
   clear: 'Wyczyść',
   add: 'Dodaj',
   inLibrary: 'W Twojej bibliotece',
+  sameName: ({ name }) => `Masz już umiejętność o nazwie ${name}. To doda osobną kopię.`,
   open: 'Otwórz',
   addToLibrary: 'Dodaj do biblioteki',
+  addOnly: ({ name }) => `Dodaj tylko ${name}`,
   pinnedTo: ({ ref }) => `Przypięta do ${ref}`,
   via: ({ source }) => `przez ${source}`,
   outsideReferences: ({ count }) =>
@@ -2075,6 +2233,7 @@ const plSkillAdd: SkillAddTranslation = {
     selectAll: 'Zaznacz wszystko',
     openOne: 'Otwórz jeden, aby zobaczyć, co instaluje.',
     chooseWhich: 'Wybierz, co dodać',
+    foundOne: 'Jedna umiejętność pod tym linkiem',
   },
   upload: {
     title: 'Prześlij',
@@ -2100,13 +2259,19 @@ const plSkillAdd: SkillAddTranslation = {
 // Portuguese (Brazil)
 // ---------------------------------------------------------------------------------------------------------------
 const ptNouns = pairNouns({
+  pet: ['animal de estimação', 'animais de estimação'],
+  theme: ["tema", "temas"],
+  browserExtension: ['extensão do navegador', 'extensões do navegador'],
   skill: ['habilidade', 'habilidades'],
   mcpServer: ['servidor MCP', 'servidores MCP'],
   agent: ['agente', 'agentes'],
   plugin: ['plugin', 'plugins'],
+  app: ['aplicativo', 'aplicativos'],
+  starter: ['modelo inicial', 'modelos iniciais'],
 });
 
 const pt: RegistriesTranslation = {
+  status: { updatedEarlier: "Atualizado anteriormente" },
   select: {
     label: 'Registro',
     all: 'Todos os registros',
@@ -2122,6 +2287,9 @@ const pt: RegistriesTranslation = {
     acpRegistry: 'Registro ACP',
     happierCatalog: 'Catálogo do Happier',
     happierNpm: 'npm',
+    composeCatalog: "Modelos Compose",
+    composeTomlCatalog: "Modelos Compose e TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Adicionado por ${plugin}`,
     off: 'Desativado',
   },
@@ -2141,7 +2309,7 @@ const pt: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Um lugar de onde explorar ${ptNouns.plural(kind)}. O Happier só o lê; nada do que ele contém é executado.`,
     link: 'Link',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Verificando o link…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${ptNouns.counted(kind, count)}`,
@@ -2166,11 +2334,13 @@ const pt: RegistriesTranslation = {
     submit: 'Adicionar registro',
     cancel: 'Cancelar',
     organisation: 'Isto é uma organização. Adicione um dos repositórios dela.',
-    unknownFormat:
-      'Este link não é um repositório Git, um marketplace do Claude, um registro MCP nem um registro ACP.',
+    unknownFormat: ({ formats }) =>
+      `Este link não é um registro compatível. Formatos compatíveis: ${formats}.`,
     needsToken: ({ host }) =>
       `Este registro pediu um token. Ele é enviado só para ${host}.`,
     tokenRejected: 'Esse token foi recusado. Escolha outro.',
+    httpsRequired: 'Use um link https://',
+    credentialsInLink: 'Remova o nome de usuário e a senha deste link',
     unreachable: 'Não foi possível acessar este link. Confira-o e tente de novo.',
     alreadyAdded: 'Já está nos seus registros',
     failed: 'Não foi possível adicionar este registro. Tente de novo.',
@@ -2201,6 +2371,7 @@ const pt: RegistriesTranslation = {
       `Fixado em ${ref} · continua se você remover o registro`,
     fromItRowNoRef: 'Continua se você remover o registro',
     remove: 'Remover registro',
+    removeConfirm: "Isto remove o registro de Explorar. Tudo o que adicionou a partir dele continua instalado ou na sua biblioteca. Pode adicionar o registro novamente mais tarde.",
     removeNote: () => 'O que você adicionou dele fica na sua biblioteca.',
     removeFailed: 'Não foi possível remover este registro. Tente de novo.',
     updateFailed: 'Não foi possível salvar a alteração. Tente de novo.',
@@ -2240,8 +2411,10 @@ const ptSkillAdd: SkillAddTranslation = {
   clear: 'Limpar',
   add: 'Adicionar',
   inLibrary: 'Na sua biblioteca',
+  sameName: ({ name }) => `Você já tem uma skill chamada ${name}. Isto adiciona uma cópia separada.`,
   open: 'Abrir',
   addToLibrary: 'Adicionar à biblioteca',
+  addOnly: ({ name }) => `Adicionar apenas ${name}`,
   pinnedTo: ({ ref }) => `Fixada em ${ref}`,
   via: ({ source }) => `via ${source}`,
   outsideReferences: ({ count }) =>
@@ -2301,6 +2474,7 @@ const ptSkillAdd: SkillAddTranslation = {
     selectAll: 'Selecionar tudo',
     openOne: 'Abra um para ver o que ele instala.',
     chooseWhich: 'Escolha quais adicionar',
+    foundOne: 'Uma habilidade neste link',
   },
   upload: {
     title: 'Enviar',
@@ -2327,6 +2501,15 @@ const ptSkillAdd: SkillAddTranslation = {
 // ---------------------------------------------------------------------------------------------------------------
 const ruNouns = slavicNouns(
   {
+    pet: { one: 'питомец', few: 'питомца', many: 'питомцев', plural: 'питомцы', object: 'питомцев' },
+    theme: {"one": "тема", "few": "темы", "many": "тем", "plural": "темы", "object": "тем"},
+    browserExtension: {
+      one: 'расширение браузера',
+      few: 'расширения браузера',
+      many: 'расширений браузера',
+      plural: 'расширения браузера',
+      object: 'расширений браузера',
+    },
     skill: {
       one: 'скилл',
       few: 'скилла',
@@ -2355,11 +2538,26 @@ const ruNouns = slavicNouns(
       plural: 'плагины',
       object: 'плагинов',
     },
+    app: {
+      one: "приложение",
+      few: "приложения",
+      many: "приложений",
+      plural: "приложения",
+      object: "приложений",
+    },
+    starter: {
+      one: "стартовый шаблон",
+      few: "стартовых шаблона",
+      many: "стартовых шаблонов",
+      plural: "стартовые шаблоны",
+      object: "стартовых шаблонов",
+    },
   },
   russianForm,
 );
 
 const ru: RegistriesTranslation = {
+  status: { updatedEarlier: "Обновлено ранее" },
   select: {
     label: 'Реестр',
     all: 'Все реестры',
@@ -2375,6 +2573,9 @@ const ru: RegistriesTranslation = {
     acpRegistry: 'Реестр ACP',
     happierCatalog: 'Каталог Happier',
     happierNpm: 'npm',
+    composeCatalog: "Шаблоны Compose",
+    composeTomlCatalog: "Шаблоны Compose и TOML",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `Добавлено: ${plugin}`,
     off: 'Выкл.',
   },
@@ -2394,7 +2595,7 @@ const ru: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `Место, откуда в «Обзоре» берутся ${ruNouns.plural(kind)}. Happier только читает его; ничего из содержимого не запускается.`,
     link: 'Ссылка',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: 'Проверяем ссылку…',
     found: ({ kind, count }) =>
       `${compact(count, ',')} ${ruNouns.counted(kind, count)}`,
@@ -2420,11 +2621,13 @@ const ru: RegistriesTranslation = {
     submit: 'Добавить реестр',
     cancel: 'Отмена',
     organisation: 'Это организация. Добавьте один из её репозиториев.',
-    unknownFormat:
-      'Эта ссылка не ведёт ни на Git-репозиторий, ни на маркетплейс Claude, ни на реестр MCP, ни на реестр ACP.',
+    unknownFormat: ({ formats }) =>
+      `Эта ссылка не ведёт на поддерживаемый реестр. Поддерживаемые форматы: ${formats}.`,
     needsToken: ({ host }) =>
       `Этому реестру нужен токен. Он отправляется только на ${host}.`,
     tokenRejected: 'Токен отклонён. Выберите другой.',
+    httpsRequired: 'Используйте ссылку https://',
+    credentialsInLink: 'Удалите имя пользователя и пароль из этой ссылки',
     unreachable:
       'Не удалось открыть ссылку. Проверьте её и повторите попытку.',
     alreadyAdded: 'Уже в ваших реестрах',
@@ -2455,6 +2658,7 @@ const ru: RegistriesTranslation = {
       `Закреплено на ${ref} · останется, если удалить реестр`,
     fromItRowNoRef: 'Останется, если удалить реестр',
     remove: 'Удалить реестр',
+    removeConfirm: "Реестр будет удалён из раздела обзора. Всё, что вы добавили из него, останется установленным или в библиотеке. Позже реестр можно добавить снова.",
     removeNote: ({ kind }) =>
       `${cap(ruNouns.plural(kind))}, добавленные из него, останутся в вашей библиотеке.`,
     removeFailed: 'Не удалось удалить реестр. Повторите попытку.',
@@ -2495,8 +2699,10 @@ const ruSkillAdd: SkillAddTranslation = {
   clear: 'Очистить',
   add: 'Добавить',
   inLibrary: 'В вашей библиотеке',
+  sameName: ({ name }) => `У вас уже есть навык с именем ${name}. Это добавит отдельную копию.`,
   open: 'Открыть',
   addToLibrary: 'Добавить в библиотеку',
+  addOnly: ({ name }) => `Добавить только ${name}`,
   pinnedTo: ({ ref }) => `Закреплён на ${ref}`,
   via: ({ source }) => `через ${source}`,
   outsideReferences: ({ count }) =>
@@ -2570,6 +2776,7 @@ const ruSkillAdd: SkillAddTranslation = {
     selectAll: 'Выбрать все',
     openOne: 'Откройте любой, чтобы увидеть, что он устанавливает.',
     chooseWhich: 'Выберите, что добавить',
+    foundOne: 'Один навык по этой ссылке',
   },
   upload: {
     title: 'Загрузить',
@@ -2600,13 +2807,19 @@ const ruSkillAdd: SkillAddTranslation = {
 // Chinese (Simplified)
 // ---------------------------------------------------------------------------------------------------------------
 const zhHansNouns = bareNouns({
+  pet: '宠物',
+  theme: "主题",
+  browserExtension: '浏览器扩展',
   skill: '技能',
   mcpServer: 'MCP 服务器',
   agent: '智能体',
   plugin: '插件',
+  app: '应用',
+  starter: '起始模板',
 });
 
 const zhHans: RegistriesTranslation = {
+  status: { updatedEarlier: "此前已更新" },
   select: {
     label: '注册表',
     all: '所有注册表',
@@ -2622,6 +2835,9 @@ const zhHans: RegistriesTranslation = {
     acpRegistry: 'ACP 注册表',
     happierCatalog: 'Happier 目录',
     happierNpm: 'npm',
+    composeCatalog: "Compose 模板",
+    composeTomlCatalog: "Compose + TOML 模板",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `由 ${plugin} 添加`,
     off: '关闭',
   },
@@ -2641,7 +2857,7 @@ const zhHans: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `可从中浏览${zhHansNouns.plural(kind)}的地方。Happier 只读取它，其中的内容不会运行。`,
     link: '链接',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: '正在检查链接…',
     found: ({ kind, count }) =>
       `${compact(count)} 个${zhHansNouns.counted(kind, count)}`,
@@ -2665,11 +2881,13 @@ const zhHans: RegistriesTranslation = {
     submit: '添加注册表',
     cancel: '取消',
     organisation: '这是一个组织。请添加它的某个仓库。',
-    unknownFormat:
-      '此链接不是 Git 仓库、Claude 插件市场、MCP 注册表或 ACP 注册表。',
+    unknownFormat: ({ formats }) =>
+      `此链接不是支持的注册表。支持的格式：${formats}。`,
     needsToken: ({ host }) =>
       `此注册表需要令牌。仅会发送到 ${host}。`,
     tokenRejected: '该令牌被拒绝。请选择另一个。',
+    httpsRequired: '请使用 https:// 链接',
+    credentialsInLink: '请移除此链接中的用户名和密码',
     unreachable: '无法访问此链接。请检查后重试。',
     alreadyAdded: '已在你的注册表中',
     failed: '无法添加此注册表。请重试。',
@@ -2698,6 +2916,7 @@ const zhHans: RegistriesTranslation = {
     fromItRow: ({ ref }) => `固定到 ${ref} · 移除注册表后仍保留`,
     fromItRowNoRef: '移除注册表后仍保留',
     remove: '移除注册表',
+    removeConfirm: "这会将注册表从浏览中移除。从中添加的内容仍保持安装或保留在你的库中。你可以稍后重新添加此注册表。",
     removeNote: ({ kind }) =>
       `你从中添加的${zhHansNouns.plural(kind)}会留在资料库中。`,
     removeFailed: '无法移除此注册表。请重试。',
@@ -2738,8 +2957,10 @@ const zhHansSkillAdd: SkillAddTranslation = {
   clear: '清除',
   add: '添加',
   inLibrary: '已在你的资料库',
+  sameName: ({ name }) => `你已经有一个名为 ${name} 的技能。这会另外添加一份副本。`,
   open: '打开',
   addToLibrary: '添加到资料库',
+  addOnly: ({ name }) => `仅添加 ${name}`,
   pinnedTo: ({ ref }) => `固定到 ${ref}`,
   via: ({ source }) => `经由 ${source}`,
   outsideReferences: ({ count }) =>
@@ -2791,6 +3012,7 @@ const zhHansSkillAdd: SkillAddTranslation = {
     selectAll: '全选',
     openOne: '打开一个即可查看它会安装什么。',
     chooseWhich: '选择要添加的',
+    foundOne: '此链接中的 1 个技能',
   },
   upload: {
     title: '上传',
@@ -2814,13 +3036,19 @@ const zhHansSkillAdd: SkillAddTranslation = {
 // Chinese (Traditional)
 // ---------------------------------------------------------------------------------------------------------------
 const zhHantNouns = bareNouns({
+  pet: '寵物',
+  theme: "主題",
+  browserExtension: '瀏覽器擴充功能',
   skill: '技能',
   mcpServer: 'MCP 伺服器',
   agent: '代理',
   plugin: '外掛程式',
+  app: '應用程式',
+  starter: '起始範本',
 });
 
 const zhHant: RegistriesTranslation = {
+  status: { updatedEarlier: "先前已更新" },
   select: {
     label: '註冊表',
     all: '所有註冊表',
@@ -2836,6 +3064,9 @@ const zhHant: RegistriesTranslation = {
     acpRegistry: 'ACP 註冊表',
     happierCatalog: 'Happier 目錄',
     happierNpm: 'npm',
+    composeCatalog: "Compose 範本",
+    composeTomlCatalog: "Compose + TOML 範本",
+    chromeWebStore: "Chrome Web Store",
     addedBy: ({ plugin }) => `由 ${plugin} 新增`,
     off: '關閉',
   },
@@ -2855,7 +3086,7 @@ const zhHant: RegistriesTranslation = {
     purpose: ({ kind }) =>
       `可從中瀏覽${zhHantNouns.plural(kind)}的地方。Happier 只會讀取它，其中的內容不會執行。`,
     link: '連結',
-    linkPlaceholder: 'https://github.com/owner/repository',
+    linkPlaceholder: 'https://registry.example.com/catalog.json',
     checking: '正在檢查連結…',
     found: ({ kind, count }) =>
       `${compact(count)} 個${zhHantNouns.counted(kind, count)}`,
@@ -2879,11 +3110,13 @@ const zhHant: RegistriesTranslation = {
     submit: '新增註冊表',
     cancel: '取消',
     organisation: '這是一個組織。請新增它的其中一個儲存庫。',
-    unknownFormat:
-      '此連結不是 Git 儲存庫、Claude 外掛程式市集、MCP 註冊表或 ACP 註冊表。',
+    unknownFormat: ({ formats }) =>
+      `此連結不是支援的註冊表。支援的格式：${formats}。`,
     needsToken: ({ host }) =>
       `此註冊表需要權杖。僅會傳送到 ${host}。`,
     tokenRejected: '該權杖被拒絕。請選擇另一個。',
+    httpsRequired: '請使用 https:// 連結',
+    credentialsInLink: '請移除此連結中的使用者名稱和密碼',
     unreachable: '無法連線到此連結。請檢查後重試。',
     alreadyAdded: '已在你的註冊表中',
     failed: '無法新增此註冊表。請重試。',
@@ -2912,6 +3145,7 @@ const zhHant: RegistriesTranslation = {
     fromItRow: ({ ref }) => `固定在 ${ref} · 移除註冊表後仍保留`,
     fromItRowNoRef: '移除註冊表後仍保留',
     remove: '移除註冊表',
+    removeConfirm: "這會將登錄檔從瀏覽中移除。從中新增的內容仍保持安裝或保留在你的程式庫中。你可以稍後重新新增此登錄檔。",
     removeNote: ({ kind }) =>
       `你從中新增的${zhHantNouns.plural(kind)}會留在資料庫中。`,
     removeFailed: '無法移除此註冊表。請重試。',
@@ -2952,8 +3186,10 @@ const zhHantSkillAdd: SkillAddTranslation = {
   clear: '清除',
   add: '新增',
   inLibrary: '已在你的資料庫',
+  sameName: ({ name }) => `你已經有一個名為 ${name} 的技能。這會另外新增一份副本。`,
   open: '開啟',
   addToLibrary: '新增到資料庫',
+  addOnly: ({ name }) => `僅新增 ${name}`,
   pinnedTo: ({ ref }) => `固定在 ${ref}`,
   via: ({ source }) => `經由 ${source}`,
   outsideReferences: ({ count }) =>
@@ -3005,6 +3241,7 @@ const zhHantSkillAdd: SkillAddTranslation = {
     selectAll: '全選',
     openOne: '開啟一個即可查看它會安裝什麼。',
     chooseWhich: '選擇要新增的',
+    foundOne: '此連結中的 1 個技能',
   },
   upload: {
     title: '上傳',

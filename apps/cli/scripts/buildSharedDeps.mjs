@@ -33,6 +33,7 @@ import {
 import {
   assertResolvedRuntimeDependencyMatchesDeclaration,
   copyDirDereferenceContainedSync,
+  isCanonicalWorkspacePackageLink,
   omitWorkspaceSourceCondition,
   resolveInstalledRuntimePackage,
 } from '../../../packages/cli-common/workspaceRuntimeDependencies.mjs';
@@ -255,13 +256,12 @@ export async function runCanonicalBundledPluginArtifactPublisher({
     pluginFailures = [...pluginFailures, ...prepared.failedPluginBuilds];
   }
 
+  const { sourceBuildNodeArgs } = await import('../../stack/scripts/utils/proc/runSourceBuildCommand.mjs');
   const command = process.execPath;
   const args = [
     resolve(repoRoot, 'apps', 'cli', 'scripts', 'withNodeHeapLimit.mjs'),
     process.execPath,
-    '--conditions=happier-source',
-    '--experimental-strip-types',
-    generatorPath,
+    ...sourceBuildNodeArgs({ repoDir: repoRoot, scriptPath: generatorPath }),
     '--root',
     repoRoot,
     '--mode',
@@ -453,9 +453,10 @@ async function ensureWorkspacePackagesBuiltWithPluginIsolation({
  * `pluginWorkspaceNames` selection) may name any CLI bundled workspace; the
  * selection owner intersects it with this checkout's bundled plugin
  * workspaces, so host names such as `protocol` or `agents` never reach the
- * plugin-only generator CLI. Returns false — without invoking the publisher —
- * when the selection contains no bundled plugin workspace; throws when the
- * publisher does not complete for a non-empty selection.
+ * plugin-only generator CLI. UI preparation uses the full selected source
+ * scope, even when its TypeScript outputs no longer need rebuilding. Returns
+ * false when neither scope contains a bundled plugin workspace; throws when
+ * semantic publication or UI preparation does not complete.
  */
 export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}) {
   const pluginFailures = opts.pluginFailures ?? [];
@@ -468,11 +469,18 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
       ...pluginFailures.map((failure) => failure.packageName.replace(/^@happier-dev\//, '')),
     ],
   });
-  if (pluginWorkspaceNames.length === 0 && pluginFailures.length === 0) return false;
+  const sourcePluginUiWorkspaceNames = opts.workspaceNames === undefined
+    ? pluginWorkspaceNames
+    : resolveSelectedBundledPluginWorkspaceNames({ repoRoot: opts.repoRoot, workspaceNames: opts.workspaceNames });
+  if (pluginWorkspaceNames.length === 0 && pluginFailures.length === 0 && sourcePluginUiWorkspaceNames.length === 0) return false;
 
   const repoRoot = resolveRepoRootOption(opts.repoRoot);
   const publish = opts.publishBundledPluginArtifactsImpl ?? runCanonicalBundledPluginArtifactPublisher;
-  const published = await publish({
+  const mode = opts.bundledPluginArtifactPublication?.mode
+    ?? (String(opts.env?.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1' ? 'check' : 'write');
+  const aggregateOnly = pluginWorkspaceNames.length === 0
+    || opts.bundledPluginArtifactPublication?.aggregateOnly === true;
+  const published = pluginWorkspaceNames.length === 0 && pluginFailures.length === 0 ? true : await publish({
     repoRoot,
     workspaceNames: pluginWorkspaceNames,
     pluginFailures,
@@ -480,16 +488,22 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
     env: opts.env ?? process.env,
     quiet: opts.quiet === true,
     progress: opts.progress === true,
-    mode: opts.bundledPluginArtifactPublication?.mode
-      ?? (String(opts.env?.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1'
-        ? 'check'
-        : 'write'),
-    aggregateOnly: pluginWorkspaceNames.length === 0
-      || opts.bundledPluginArtifactPublication?.aggregateOnly === true,
+    mode,
+    aggregateOnly,
     targetOwnedOnly: opts.bundledPluginArtifactPublication?.targetOwnedOnly === true,
   });
   if (published === false) {
     throw new Error('Canonical bundled plugin artifact publisher did not complete');
+  }
+  if (mode === 'write' && opts.bundledPluginArtifactPublication?.aggregateOnly !== true) {
+    const { prepareSourceCliPluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
+    const result = await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: sourcePluginUiWorkspaceNames, pluginFailures });
+    if (result?.pluginFailures.length > 0) {
+      // A required CLI build retries unavailable graphs before declaring ready.
+      throw Object.assign(new Error('Source Plugin UI artifact preparation failed'), {
+        code: 'plugin_ui_artifact_invalid',
+      });
+    }
   }
   return true;
 }
@@ -704,6 +718,7 @@ export function syncBundledWorkspaceDist(opts = {}) {
   const workspaceNames = normalizeSourceDevSharedDepsWorkspaceNames(opts.workspaceNames);
   syncBundledWorkspacePackages({
     repoRoot,
+    publicationMode: opts.publicationMode ?? 'live',
     hostApps: Array.isArray(opts.bundledHostApps) && opts.bundledHostApps.length > 0 ? opts.bundledHostApps : CLI_BUNDLED_HOST_APPS,
     ...(workspaceNames.length > 0 ? { packages: workspaceNames } : {}),
     replaceExisting: opts.replaceExisting,
@@ -798,6 +813,8 @@ export function syncBundledWorkspaceRuntimeDependencies(opts = {}) {
   for (const bundle of targetPackageNames
     ? bundles.filter((candidate) => targetPackageNames.has(candidate.packageName))
     : bundles) {
+    // Canonical workspace dependencies remain owned by the package manager.
+    if (isCanonicalWorkspacePackageLink(bundle)) continue;
     vendorBundledPackageRuntimeDependencies({
       srcPackageJsonPath: resolve(bundle.srcDir, 'package.json'),
       destPackageDir: bundle.destDir,
@@ -1805,6 +1822,23 @@ export function inspectUsableSourceDevSharedDepsLastGreen(opts = {}) {
   };
 }
 
+/**
+ * Source authors copy the workspace outputs directly. The package build
+ * records own their currentness independently of the CLI host copies.
+ */
+export async function prepareSourceDevAuthorPackages({ repoRoot, packageNames, waitForAdmission, signal }) {
+  const env = createWorkspaceChildBuildEnv();
+  await ensureWorkspacePackagesBuiltByName(repoRoot, packageNames, {
+    env,
+    buildMode: env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev',
+    includeDevDependencies: false,
+    quiet: true,
+    timeoutMs: resolveSourceDevWorkspaceBuildTimeoutMs(),
+    waitForAdmission,
+    signal,
+  });
+}
+
 export async function syncSharedDepsForSourceDev(opts = {}) {
   const repoRoot = resolveRepoRootOption(opts.repoRoot);
   const inheritedEnv = opts.env ?? process.env;
@@ -1997,6 +2031,7 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
         force: false,
         includeDevDependencies: false,
         timeoutMs: workspaceBuildTimeoutMs,
+        waitForAdmission: opts.waitForWorkspaceBuildAdmission,
         isolatePluginFailures: true,
         onPackageBuildStart: (context) => {
           const activeBuild = describePackageBuild(context);
@@ -2067,12 +2102,11 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
 
   const canPublishPreparedWorkspaceDist = (workspaceName) => {
     if (!sourceChangedWorkspaceNames.has(workspaceName)) return true;
-    // The package owner certifies QA captures independently of later source
+    // The package owner certifies captures independently of later source
     // edits. Consume that coherent output, but leave readiness unstamped so
     // the next request still rebuilds. Plugin projections also consume authored
     // manifests, so their existing source-coherence fence remains necessary.
-    return env[WORKSPACE_BUILD_MODE_ENV] === 'qa-runtime'
-      && !workspaceName.startsWith(PLUGINS_WORKSPACE_PREFIX)
+    return !workspaceName.startsWith(PLUGINS_WORKSPACE_PREFIX)
       && isWorkspacePackageOutputValid(resolveBundledWorkspacePackageDir({ repoRoot, workspaceName }), {
         monorepoRoot: repoRoot,
         dependencyDirs: resolveSourceDevWorkspaceDependencyDirs({ repoRoot, workspaceNames, workspaceName, readFile }),
@@ -2108,16 +2142,14 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
   // projections describing the package. A rebuilt compiled tree invalidates those
   // projections, so refresh publication after a selected plugin rebuild. The publisher's own
   // re-entrant dependency sync (`publishBundledPluginArtifacts: false`) is exempt.
-  if (
-    shouldPublishBundledPluginArtifacts
-    && (includeRuntimeDependencies || bundledPluginWorkspaceNamesToPublish.length > 0 || pluginFailures.length > 0)
-  ) {
+  if (shouldPublishBundledPluginArtifacts) {
     reportSourceDevSharedDepsProgress(reportProgress, {
       stage: 'bundled-plugin-publish',
       event: 'start',
     });
     publishedBundledPluginArtifacts = await publishBundledPluginArtifactsAfterWorkspaceBuild({
       repoRoot,
+      workspaceNames: workspaceNames.filter((workspaceName) => !sourceChangedWorkspaceNames.has(workspaceName)),
       // E2 reports the actual rebuilt closure after its package locks and
       // post-lock currentness checks, so a plugin another owner made current
       // while we waited is not treated as changed.
@@ -2134,9 +2166,9 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
         ?? (String(childBuildEnv.HAPPIER_DEV_TARGET_EXECUTION ?? '').trim() === '1'
           ? {
               // A one-way dev-target replica owns the ignored plugin build trees
-              // consumed by its daemon. Publish only the matching target-owned
-              // inventories; source-synchronized projections remain validation
-              // inputs and must not be repaired by a replica writer.
+              // consumed by its daemon, including package plugin.json files.
+              // Materialize them from synchronized CLI declaration assets;
+              // those declarations and source projections stay controller-owned.
               mode: 'write',
               targetOwnedOnly: true,
             }
@@ -2492,7 +2524,7 @@ function createBundledPluginPreparedPackageValidator({ repoRoot }) {
       // Live refresh admission is about the publisher-owned daemon runtime. The
       // compiler owns `dist`; a failed current compile must not invalidate an
       // otherwise coherent last-green daemon package.
-      runtimeRoots: ['.happier-plugin'],
+      runtimeRoots: ['.happier-plugin', '.happier-plugin-build'],
     });
   };
   return {
@@ -2608,7 +2640,8 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
   try {
     bundledPluginPublicationAttempted = await publishBundledPluginArtifactsAfterWorkspaceBuild({
       repoRoot: resolvedRepoRoot,
-      workspaceNames: rebuiltPluginWorkspaceNames,
+      workspaceNames,
+      pluginWorkspaceNames: rebuiltPluginWorkspaceNames,
       pluginFailures: prepared.failedPluginBuilds,
       publicationMode: prepared.publicationMode,
       syncId: opts.syncId ?? `build-shared-publish.${process.pid}`,

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { SessionBoardTabIdSchema } from '../sessions/board/ids.js';
 import type { WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
 
@@ -99,6 +99,19 @@ export function resolveWidgetRowOwnerSizeV1(kind: WidgetSurfaceRefV1['owner']['k
   const sibling = resolveWidgetSizeChoicesV1(kind, declaration).sizes.find(candidate => {
     const footprint = getWidgetSizeFootprintV1(kind, candidate);
     return footprint !== undefined && footprint.columnSpan === footprint.columns && footprint.rowSpan === own.rowSpan;
+  });
+  return sibling ?? size;
+}
+/**
+ * A half-column compact card placed in a row of three (Home's smalls row) keeps its column and takes the row's
+ * regular height: a Small presents as its Medium, so its states have the room a card's states need.
+ */
+export function resolveWidgetRowOfThreeSizeV1(kind: WidgetSurfaceRefV1['owner']['kind'], size: WidgetSizeV1, declaration?: WidgetSizeDeclarationV1): WidgetSizeV1 {
+  const own = getWidgetSizeFootprintV1(kind, size);
+  if (!own || own.height !== 'compact' || own.columnSpan >= own.columns) return size;
+  const sibling = resolveWidgetSizeChoicesV1(kind, declaration).sizes.find(candidate => {
+    const footprint = getWidgetSizeFootprintV1(kind, candidate);
+    return footprint !== undefined && footprint.columnSpan === own.columnSpan && footprint.height === 'regular';
   });
   return sibling ?? size;
 }

@@ -1,20 +1,31 @@
-import { describe, expect, it, vi } from 'vitest';
+import type { ProviderBrokerRequestPolicyProjectionV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
+import { readProviderBrokerResponseBody } from '@/providers/broker/providerBroker.testkit';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import {
     createProviderBrokerRouteGrantSigningInputV1,
+    ProviderConnectionIdSchema,
     type PeerTcpTunnelRelayAuthorizationV2,
     type ProviderBrokerResourceTestRelayBindingV1,
-    type ProviderBrokerRouteGrantPayloadV1,
-    type SignedProviderBrokerRouteGrantV1,
+    type ProviderBrokerModelRouteGrantPayloadV1,
+    type SignedProviderBrokerModelRouteGrantV1,
 } from '@happier-dev/protocol';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
+import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { createProviderBrokerRequestHandler } from './providerBrokerRequestHandler';
-import { mapProviderBrokerApplicationFailure } from '../../../../server/sources/app/api/routes/providers/externalProviderBrokerDispatcher';
+import { createProviderConnectionHttpTransport } from './providerConnectionHttpTransport';
+import { writeProviderBrokerApplicationFailure } from './providerBrokerApplicationServer';
+import { readProviderBrokerEndpointUrl } from './providerBrokerPrivateProtocol';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 
 const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-const payload: ProviderBrokerRouteGrantPayloadV1 = {
+const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
     v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 100, expiresAt: 200,
     teamId: 'team', resourceId: 'resource',
     sourceRevision: 'source-revision-7',
@@ -37,7 +48,7 @@ const providerSource = TeamCredentialSourceBindingV1Schema.parse({
     connectionSecurityFingerprint: 'connection-security:v1:source',
     credentialSlotId: 'apiKey',
 });
-function authority(value = payload): SignedProviderBrokerRouteGrantV1 {
+function authority(value = payload): SignedProviderBrokerModelRouteGrantV1 {
     return { payload: value, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(value)), key.secretKey)).toString('base64url') } };
 }
 function resourceTestRelayAuthorization(
@@ -72,8 +83,6 @@ const modelCatalog = (
     models: readonly string[] = ['gpt-5'],
 ) => ({ models: models.map((id) => ({ id })), resolveCanonicalModelId });
 const handlerSecurity = {
-    resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
-    nowMs: () => 150,
     resolveRequestPolicy: async () => ({
         resourceRevision: 7,
         sourceRevision: 'source-revision-7',
@@ -88,21 +97,81 @@ const request = { pathAndQuery: '/v1/chat/completions', method: 'POST' as const,
 function access(): ManagedProviderEndpointHttpAccess { return { endpointUrl: () => 'http://127.0.0.1:1234', request: vi.fn(async () => ({ ok: true, status: 200, statusText: 'OK', headers: {}, body: null })) }; }
 
 describe('createProviderBrokerRequestHandler', () => {
-    it('reports the managed carrier size refusal as an observable HTTP 413', async () => {
+    it('dispatches one admitted saved HTTP request directly with the source credential and configured team', async () => {
+        const hits: Array<{ url: string; authorization: string | undefined; providerHeader: unknown }> = [];
+        const upstream = createServer((incoming, response) => {
+            hits.push({ url: incoming.url!, authorization: incoming.headers.authorization, providerHeader: incoming.headers['x-provider-header'] });
+            incoming.resume();
+            response.end('upstream reply');
+        });
+        upstream.listen(0, '127.0.0.1');
+        await once(upstream, 'listening');
+        onTestFinished(async () => {
+            upstream.closeAllConnections();
+            await new Promise<void>(resolve => upstream.close(() => resolve()));
+        });
+        const address = upstream.address();
+        if (!address || typeof address === 'string') throw new Error('Expected TCP upstream');
+        const acquireRequestCredential = vi.fn(async () => ({
+            ...createProviderRedactionLease({ values: ['source-secret'] }),
+            credential: { kind: 'httpHeader' as const, name: 'authorization', value: 'Bearer source-secret' },
+            queryParameters: { teamId: 'configured-team' },
+        }));
+        const projection = await createProviderConnectionHttpTransport().open({
+            applicationEndpointTemplateId: payload.application.endpointTemplateId,
+            applicationBaseUrl: 'http://127.0.0.1/v1',
+            endpoint: { normalizedUrl: `http://gateway.provider.invalid:${address.port}/gateway`, resolvedAddresses: ['127.0.0.1'], publicHeaders: {} },
+            signal: new AbortController().signal,
+            isCurrent: async () => true,
+            acquireRequestCredential,
+        });
+        if (!projection) throw new Error('Expected opened Provider transport');
+        onTestFinished(() => projection.cleanup());
+        const admit = vi.fn(async () => ({ ok: true as const, access: projection.access }));
+        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
+
+        const result = await handle({ context, request: {
+            ...request, pathAndQuery: '/v1/chat/completions?teamId=caller&trace=a&teamId=other&trace=b',
+        } });
+        if (!result.ok) throw new Error(`Expected upstream response, got ${result.reasonCode}`);
+        expect(new TextDecoder().decode(await readProviderBrokerResponseBody(result.response.body))).toBe('upstream reply');
+        expect(hits).toHaveLength(1);
+        expect(hits[0]).toMatchObject({ authorization: 'Bearer source-secret', providerHeader: 'preserved' });
+        const target = new URL(hits[0]!.url, 'http://upstream.invalid');
+        expect(target.pathname).toBe('/gateway/chat/completions');
+        expect(target.searchParams.getAll('teamId')).toEqual(['configured-team']);
+        expect(target.searchParams.getAll('trace')).toEqual(['a', 'b']);
+        expect(admit).toHaveBeenCalledOnce();
+        expect(acquireRequestCredential).toHaveBeenCalledOnce();
+    });
+
+    it('retains a typed source failure through an Account connection request', async () => {
+        const failureCause = { phase: 'provider.credential_resolution', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity,
+            admit: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
+        });
+        await expect(handle({ request, context: {
+            kind: 'account_connection', authenticatedRemoteEndpointId: payload.initiator.endpointId,
+            authority: { payload: { v: 2, grantId: 'account-grant', aud: 'happier-provider-broker-route-v2',
+                issuedAt: 100, expiresAt: 200, homeId: 'home', accountId: 'requester', initiatorTokenEpoch: 0,
+                source: { kind: 'account_connection', connectionId: ProviderConnectionIdSchema.parse('pc_source'),
+                    expectedConnectionSecurityFingerprint: 'connection-security:v1:source',
+                    expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:source' },
+                initiator: payload.initiator, target: payload.target, consumer: payload.consumer, application: payload.application,
+            }, signature: authority().signature },
+            acquireSource: async () => { throw Object.assign(new Error('private source detail'), { failureCause }); },
+            streamLifetime: { retire: async () => {}, close: async () => {} },
+        } })).resolves.toMatchObject({ ok: false, reasonCode: 'broker_unavailable', failureCause });
+    });
+
+    it('retains the managed carrier size refusal for the broker HTTP writer', async () => {
         const handle = createProviderBrokerRequestHandler({ ...handlerSecurity,
             admit: async () => ({ ok: true, access: { endpointUrl: () => 'http://127.0.0.1:1234',
                 request: async () => { throw new PluginError({ code: 'plugin_managed_service_request_too_large',
                     details: { resource: 'body_bytes', limit: 16 * 1024 * 1024, actual: 16 * 1024 * 1024 + 1 } }); } } }),
         });
         const result = await handle({ context, request });
-        expect(result).toMatchObject({ ok: true, response: { status: 413,
-            headers: { 'x-happier-provider-broker-error-code': 'request_too_large' } } });
-        if (!result.ok) throw new Error('expected transport size response');
-        expect(mapProviderBrokerApplicationFailure(result.response.status, result.response.headers))
-            .toEqual({ error: 'invalid_request' });
-        expect(await new Response(result.response.body).json()).toMatchObject({ error: {
-            code: 'request_too_large', type: 'invalid_request_error',
-        } });
+        expect(result).toEqual({ ok: false, reasonCode: 'request_too_large' });
     });
 
     it('authorizes model-list metadata against current Home facts without request admission or provider access', async () => {
@@ -133,7 +202,7 @@ describe('createProviderBrokerRequestHandler', () => {
 
         expect(result).toMatchObject({ ok: true, response: { status: 200 } });
         if (!result.ok || !result.response.body) throw new Error('expected model-list response body');
-        expect(JSON.parse(new TextDecoder().decode(await new Response(result.response.body).arrayBuffer()))).toEqual({
+        expect(JSON.parse(new TextDecoder().decode(await new Response(await readProviderBrokerResponseBody(result.response.body)).arrayBuffer()))).toEqual({
             object: 'list',
             data: [{ id: 'allowed-model', object: 'model', created: 0, owned_by: 'happier' }],
         });
@@ -143,6 +212,132 @@ describe('createProviderBrokerRequestHandler', () => {
             request: { method: 'GET', pathAndQuery: '/v1/models' },
         });
         expect(admit).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { allowed: 'minimal', authorized: true, modelAllowed: true, expected: 'reasoning_effort_not_allowed' },
+        { allowed: 'low', authorized: true, modelAllowed: true, expected: 'opened' },
+        { allowed: 'minimal', authorized: false, modelAllowed: true, expected: 'session_not_active' },
+        { allowed: 'low', authorized: true, modelAllowed: false, expected: 'opened', requestRefusal: 'model_not_allowed' },
+        { allowed: 'low', authorized: true, modelAllowed: true, expected: 'opened', requestRefusal: 'route_not_allowed' },
+    ])('returns $expected on a private Session endpoint request', async ({ allowed, authorized, modelAllowed, expected, requestRefusal }) => {
+        const acquireSource = vi.fn(async () => ({ access: access(), sourceMemberKey: 'member' }));
+        const requestPolicySnapshot = {
+            resourceRevision: 7,
+            source: providerSource,
+            policy: {
+                allowedProtocolKinds: [requestRefusal === 'route_not_allowed' ? 'openai_responses' : 'openai_chat_completions'],
+                allowedModelIds: [modelAllowed ? 'gpt-5' : 'another-model'],
+                reasoningEffort: { allowedValues: [allowed], defaultValue: allowed },
+            },
+        } satisfies ProviderBrokerRequestPolicyProjectionV1;
+        const handle = createProviderBrokerRequestHandler({
+            ...handlerSecurity,
+            admit: vi.fn(),
+            authorizeModelCatalog: async () => authorized
+                ? { ok: true, requestPolicySnapshot } : { ok: false, reasonCode: 'session_not_active' },
+            resolveRequestPolicy: async ({ authorizedResource }) => ({
+                ...await handlerSecurity.resolveRequestPolicy(),
+                ...(authorizedResource ?? requestPolicySnapshot),
+            }),
+        });
+        const result = await handle({
+            context: { ...context, streamLifetime: { acquireSource, retire: async () => {}, close: async () => {} } },
+            request: { method: 'GET', pathAndQuery: '/v1/_happier/provider-broker/endpoint', headers: {
+                'x-happier-provider-model-id': 'gpt-5',
+                'x-happier-provider-broker-runnable-efforts': encodeURIComponent(JSON.stringify(['low', 'medium', 'high'])),
+            } },
+        });
+        if (expected === 'opened') {
+            expect(result).toMatchObject({ ok: true, response: { status: 204 } });
+            expect(acquireSource).toHaveBeenCalledOnce();
+            if (requestRefusal) {
+                await expect(handle({ context, request })).resolves.toEqual({ ok: false, reasonCode: requestRefusal });
+            }
+        } else {
+            expect(acquireSource).not.toHaveBeenCalled();
+            expect(result).toMatchObject({ ok: false, reasonCode: expected });
+            if (expected === 'reasoning_effort_not_allowed') {
+                expect(result).toMatchObject({ failureCause: { errorCode: expected, reasoningEffort: {
+                    allowedValues: ['minimal'], runnableValues: ['low', 'medium', 'high'],
+                } } });
+                if (result.ok) throw new Error('expected broker refusal');
+                const responseHeaders = new Headers();
+                let response: Response | undefined;
+                writeProviderBrokerApplicationFailure({
+                    header: (name, value) => responseHeaders.set(name, value),
+                    code: status => ({ send: body => { response = new Response(JSON.stringify(body), { status, headers: responseHeaders }); } }),
+                }, result);
+                const error = await readProviderBrokerEndpointUrl({
+                    localOrigin: 'http://127.0.0.1:1', headers: {}, signal: new AbortController().signal,
+                    fetchImpl: async () => { if (!response) throw new Error('expected HTTP refusal'); return response; },
+                }).catch(error => error);
+                if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+                const launch = projectSessionSpawnFailure({
+                    errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: 'runner exited', agentId: 'claude',
+                    errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
+                        message: 'runner exited', failureCause: error.failureCause },
+                });
+                expect(launch).toMatchObject({ type: 'error', retryable: false,
+                    launchError: { code: expected, failureCause: { actionCause: result.failureCause } } });
+                if (launch.code !== 'spawn_failed') throw new Error('expected typed launch error');
+                expect(launch.launchError?.message).toContain('Claude can run Low, Medium, High');
+            } else {
+                expect(result).not.toHaveProperty('failureCause');
+            }
+        }
+    });
+
+    it.each([
+        { unavailable: 'authorized policy', cause: 'provider_catalog_unavailable' },
+        { unavailable: 'custodian catalog', cause: 'provider_catalog_unavailable' },
+        { unavailable: 'source runtime', cause: 'provider_endpoint_unavailable' },
+        { unavailable: 'declared endpoint', cause: 'provider_endpoint_unavailable' },
+    ])('carries a missing $unavailable from private endpoint discovery to Session launch', async ({ unavailable, cause }) => {
+        const requestPolicySnapshot = { resourceRevision: 7, source: providerSource, policy: null };
+        const admit = vi.fn();
+        const requestProvider = vi.fn();
+        const acquireSource = async () => unavailable === 'source runtime' ? null : {
+            access: { endpointUrl: () => null, request: requestProvider }, sourceMemberKey: 'member',
+        };
+        const handle = createProviderBrokerRequestHandler({
+            ...handlerSecurity,
+            admit,
+            authorizeModelCatalog: async () => unavailable === 'authorized policy'
+                ? { ok: true } : { ok: true, requestPolicySnapshot },
+            resolveRequestPolicy: async () => unavailable === 'custodian catalog'
+                ? null : await handlerSecurity.resolveRequestPolicy(),
+        });
+        const result = await handle({
+            context: { ...context, streamLifetime: { acquireSource, retire: async () => {}, close: async () => {} } },
+            request: { method: 'GET', pathAndQuery: '/v1/_happier/provider-broker/endpoint', headers: {
+                'x-happier-provider-model-id': 'gpt-5',
+            } },
+        });
+        if (result.ok) throw new Error('expected broker refusal');
+        const responseHeaders = new Headers();
+        let response: Response | undefined;
+        writeProviderBrokerApplicationFailure({
+            header: (name, value) => responseHeaders.set(name, value),
+            code: status => ({ send: body => { response = new Response(JSON.stringify(body), { status, headers: responseHeaders }); } }),
+        }, result);
+        const error = await readProviderBrokerEndpointUrl({
+            localOrigin: 'http://127.0.0.1:1', headers: {}, signal: new AbortController().signal,
+            fetchImpl: async () => { if (!response) throw new Error('expected HTTP refusal'); return response; },
+        }).catch(error => error);
+        if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+        const launch = projectSessionSpawnFailure({
+            errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: 'runner exited', agentId: 'claude',
+            errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
+                message: 'runner exited', failureCause: error.failureCause },
+        });
+        expect(launch).toMatchObject({ type: 'error', code: 'spawn_failed', launchError: {
+            code: 'resource_unavailable', failureCause: { actionCause: {
+                phase: 'providers.team_credential.broker_endpoint', errorCode: cause,
+            } },
+        } });
+        expect(admit).not.toHaveBeenCalled();
+        expect(requestProvider).not.toHaveBeenCalled();
     });
 
     it('fails closed when current Home facts no longer authorize model-list metadata', async () => {
@@ -253,7 +448,7 @@ describe('createProviderBrokerRequestHandler', () => {
         expect(admitResourceTest).not.toHaveBeenCalled();
     });
 
-    it('re-verifies transport authority, performs current Home admission, strips auth, and delegates', async () => {
+    it('uses carrier-admitted authority, checks Home activity, strips auth, and delegates', async () => {
         const endpoint = access();
         const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
         const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
@@ -281,14 +476,6 @@ describe('createProviderBrokerRequestHandler', () => {
         const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit: async () => ({ ok: true as const, access: endpoint }) });
         await handle({ context, request: { ...request, headers: { Authorization: 'Bearer secret', 'X-API-KEY': 'secret', 'Content-Length': '999', 'X-Provider-Header': 'kept' } } });
         expect(vi.mocked(endpoint.request).mock.calls[0]![0].headers).toEqual({ 'x-provider-header': 'kept' });
-    });
-    it('fails closed before Home admission when transport identity or authority is wrong', async () => {
-        const endpoint = access();
-        const admit = vi.fn(async () => ({ ok: true as const, access: endpoint }));
-        const handle = createProviderBrokerRequestHandler({ ...handlerSecurity, admit });
-        await expect(handle({ context: { ...context, authenticatedRemoteEndpointId: 'c'.repeat(64) }, request })).resolves.toEqual({ ok: false, reasonCode: 'transport_identity_mismatch' });
-        expect(admit).not.toHaveBeenCalled();
-        expect(endpoint.request).not.toHaveBeenCalled();
     });
     it('does not call the managed provider when current Home admission denies the request', async () => {
         const endpoint = access();
@@ -416,7 +603,7 @@ describe('createProviderBrokerRequestHandler', () => {
     });
 
     it('keeps concurrent stream authority, target access, and headers isolated', async () => {
-        const secondPayload: ProviderBrokerRouteGrantPayloadV1 = {
+        const secondPayload: ProviderBrokerModelRouteGrantPayloadV1 = {
             ...payload,
             grantId: 'grant-2',
             resourceId: 'resource-2',
@@ -451,5 +638,70 @@ describe('createProviderBrokerRequestHandler', () => {
             ['resource', 'requester'],
             ['resource-2', 'requester-2'],
         ]);
+    });
+
+    it('authorizes external API key GET /v1/models applications concurrently in one wave', async () => {
+        const gates: Array<() => void> = [];
+        let started = 0;
+        const authorizeModelCatalog = vi.fn(async () => {
+            started += 1;
+            await new Promise<void>((resolve) => { gates.push(resolve); });
+            return { ok: true as const };
+        });
+        const handle = createProviderBrokerRequestHandler({
+            ...handlerSecurity,
+            admit: vi.fn(),
+            admitExternal: vi.fn(),
+            authorizeModelCatalog,
+            resolveExternalRequestPolicy: async () => ({
+                kind: 'model_catalog' as const,
+                resourceRevision: 7,
+                applications: [
+                    { protocol: 'openai_chat_completions' as const, agentTargetKey: 'codex' },
+                    { protocol: 'openai_responses' as const, agentTargetKey: 'codex' },
+                    { protocol: 'anthropic_messages' as const, agentTargetKey: 'claude' },
+                ],
+                policy: {
+                    allowedProtocolKinds: ['openai_chat_completions', 'openai_responses', 'anthropic_messages'],
+                    allowedModelIds: ['gpt-5'],
+                    reasoningEffort: null,
+                },
+                modelCatalog: modelCatalog((modelId) => modelId, ['gpt-5']),
+            }),
+        });
+
+        const pending = handle({
+            context: {
+                kind: 'external',
+                binding: {
+                    kind: 'external_api_key',
+                    requestId: 'req-1',
+                    teamId: 'team-1',
+                    resourceId: 'resource-1',
+                    externalApiKeyId: 'key-1',
+                    assignedAccountId: 'account-1',
+                    assignedTeamMembershipId: 'member-1',
+                },
+            },
+            carrierRequest: {
+                requestId: 'req-1',
+                teamId: 'team-1',
+                resourceId: 'resource-1',
+                caller: {
+                    keyId: 'key-1',
+                    assignedAccountId: 'account-1',
+                    assignedTeamMembershipId: 'member-1',
+                },
+            },
+            request: { method: 'GET', pathAndQuery: '/v1/models' },
+        });
+
+        await vi.waitFor(() => {
+            expect(started).toBe(3);
+        });
+        for (const release of gates) release();
+        const result = await pending;
+        expect(result).toMatchObject({ ok: true, response: { status: 200 } });
+        expect(authorizeModelCatalog).toHaveBeenCalledTimes(3);
     });
 });

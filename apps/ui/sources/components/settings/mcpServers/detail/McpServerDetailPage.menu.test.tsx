@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { encodeMcpServerInstallLinkV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -14,7 +14,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // HTTP and clipboard are boundaries; mounted Action admission/currentness and link production stay real.
-vi.mock('@/utils/ui/clipboard', () => ({ setClipboardStringSafe: boundary.copy }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: boundary.copy }));
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
@@ -44,6 +44,7 @@ beforeEach(async () => {
   disposeActionLoader = await installRealActionExecutorModuleLoader();
   boundary.copy.mockClear();
   boundary.copy.mockResolvedValue(true);
+  installBrowserClipboardBoundary(async text => { await boundary.copy(text); });
   retirePresentationNotice();
   catalogHasServer = true;
   const serverId = await harness.addHome({ name: 'MCP menu', serverUrl: HOME_URL,
@@ -57,31 +58,95 @@ beforeEach(async () => {
 afterEach(async () => { await standardCleanup(); disposeActionLoader?.(); disposeActionLoader = undefined; });
 
 describe('saved MCP server header menu', () => {
-  it('offers Duplicate, and Copy install link when the server read carries one, which copies exactly that link', async () => {
+  it('defers mcp.servers.read until Copy install link is pressed, copies once, and reuses the cached link', async () => {
     const current = await page();
     await waitForHomeGovernance(() => expect(current.actions().map((action) => action.id)).toEqual(['duplicate', 'copyInstallLink']));
-    expect(harness.requests.some(request => request.path === '/v1/account/entity-rows/mcp')).toBe(true);
+    // Opening the detail page with a closed ⋯ menu issues only the tools.list catalog read (1), never an eager mcp.servers.read (was 2).
+    const mcpReads = () => harness.requests.filter(request => request.path === '/v1/account/entity-rows/mcp').length;
+    await waitForHomeGovernance(() => expect(mcpReads()).toBe(1));
     await current.actions()[1]!.onSelect();
+    expect(mcpReads()).toBe(2);
     expect(boundary.copy).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(readPresentationNotice()).toMatchObject({ severity: 'info' });
-    // A repeat copy replaces the notice rather than stacking another.
+    // A repeat copy at the same catalog revision reuses the fetched link and replaces the notice.
     const key = readPresentationNotice()!.key;
     await current.actions()[1]!.onSelect();
+    expect(mcpReads()).toBe(2);
     expect(readPresentationNotice()!.key).toBe(key);
     await current.actions()[0]!.onSelect();
     expect(current.onDuplicate).toHaveBeenCalledOnce();
   });
 
-  it('hides Copy install link when the read has no link', async () => {
-    // A withdrawn HTTP catalog entry gives the real read no link; never fabricate an Action receipt.
+  it('reports an error without copying when the lazy read has no link, and retries cleanly at the same revision', async () => {
+    // A withdrawn HTTP catalog entry gives the real read no link; never fabricate an Action receipt or cache the miss.
     catalogHasServer = false;
     const current = await page();
-    await waitForHomeGovernance(() => expect(harness.requests.some(request => request.path === '/v1/account/entity-rows/mcp')).toBe(true));
-    expect(current.actions().map((action) => action.id)).toEqual(['duplicate']);
+    await waitForHomeGovernance(() => expect(current.actions().map((action) => action.id)).toEqual(['duplicate', 'copyInstallLink']));
+    const mcpReads = () => harness.requests.filter(request => request.path === '/v1/account/entity-rows/mcp').length;
+    await waitForHomeGovernance(() => expect(mcpReads()).toBe(1));
+    await current.actions()[1]!.onSelect();
+    expect(mcpReads()).toBe(2);
+    expect(boundary.copy).not.toHaveBeenCalled();
+    expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
+    // Once the server is present again at the same catalog revision, pressing Copy install link retries and succeeds.
+    catalogHasServer = true;
+    await current.actions()[1]!.onSelect();
+    expect(mcpReads()).toBe(3);
+    expect(boundary.copy).toHaveBeenCalledExactlyOnceWith(LINK);
+    expect(readPresentationNotice()).toMatchObject({ severity: 'info' });
+  });
+
+  it('fences cached and in-flight install-link reads to the originating execution binding', async () => {
+    const { useMcpServerInstallLink } = await import('./useMcpServerInstallLink');
+    const bindingA = { id: 'binding-a' } as any;
+    const bindingB = { id: 'binding-b' } as any;
+    let resolveInFlight: ((value: any) => void) | null = null;
+    let execution = {
+      binding: bindingA,
+      ready: true,
+      isCurrent: () => true,
+      execute: vi.fn(async () => await new Promise((resolve) => { resolveInFlight = resolve; })),
+    };
+    let readLink!: () => Promise<string | undefined>;
+    function Probe({ exec }: { exec: typeof execution }) {
+      readLink = useMcpServerInstallLink(exec, 'linear', 3);
+      return null;
+    }
+    const screen = await renderScreen(<Probe exec={execution} />);
+    const linkA = encodeMcpServerInstallLinkV1(server, 'https://home-a.test');
+    const linkB = encodeMcpServerInstallLinkV1(server, 'https://home-b.test');
+    const presentRead = (installLink: string) => ({
+      ok: true,
+      result: {
+        status: 'present',
+        server,
+        bindings: [],
+        revision: 3,
+        loading: 'on_demand',
+        effectivePromptTokens: 0,
+        installLink,
+        authority: 'active',
+        complete: true,
+        diagnostics: [],
+      },
+    });
+    // Start a read under bindingA, then switch to bindingB with the same serverId and catalogRevision before it resolves.
+    const inFlight = readLink();
+    const executeB = vi.fn(async () => presentRead(linkB));
+    execution = { binding: bindingB, ready: true, isCurrent: () => true, execute: executeB };
+    await screen.update(<Probe exec={execution} />);
+    resolveInFlight!(presentRead(linkA));
+    // Originating read from bindingA must be fenced out and never cached for bindingB.
+    expect(await inFlight).toBeUndefined();
+    expect(await readLink()).toBe(linkB);
+    expect(executeB).toHaveBeenCalledTimes(1);
+    // Repeat call for bindingB hits bindingB's cache without re-reading.
+    expect(await readLink()).toBe(linkB);
+    expect(executeB).toHaveBeenCalledTimes(1);
   });
 
   it('says so when the clipboard refuses the link', async () => {
-    boundary.copy.mockResolvedValue(false);
+    boundary.copy.mockRejectedValue(new DOMException('', 'NotAllowedError'));
     const current = await page();
     await waitForHomeGovernance(() => expect(current.actions()).toHaveLength(2));
     await current.actions()[1]!.onSelect();

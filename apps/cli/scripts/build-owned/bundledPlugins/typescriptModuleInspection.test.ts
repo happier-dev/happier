@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,8 +11,14 @@ import {
 } from './typescriptModuleInspection.ts';
 
 const fixtureRoots: string[] = [];
+// Workers a test spawned and must retire if its assertion did not.
+const spawnedWorkers: number[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  for (const pid of spawnedWorkers.splice(0)) {
+    try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
+  }
   await Promise.all(fixtureRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -23,6 +30,53 @@ async function createFixture(): Promise<string> {
 }
 
 describe('per-Plugin TypeScript inspection worker', () => {
+  // IMPL-01C 2026-11-17: the worker sat in futex wait beside a defunct esbuild
+  // child. tsx's synchronous transform waits on esbuild's service thread with
+  // no deadline; when that thread dies (here: a binary whose version does not
+  // match the API), its esbuild process exits and nothing in the worker can
+  // observe it. The esbuild executable is the process boundary.
+  it.skipIf(process.platform === 'win32')('fails the session when its esbuild service exits instead of waiting forever', async () => {
+    const root = await createFixture();
+    const mismatched = join(root, 'esbuild-mismatched');
+    await writeFile(mismatched, "#!/bin/sh\nprintf '\\006\\000\\000\\0000.0.0x'\nexec cat >/dev/null\n", { mode: 0o755 });
+    const authored = join(root, 'plug#in', 'authored.mts');
+    await writeFile(authored, 'export const READY: boolean = true;\n', 'utf8');
+    vi.stubEnv('ESBUILD_BINARY_PATH', mismatched);
+    const session = createTypescriptModuleInspectionSession({ onSpawn: pid => { if (pid) spawnedWorkers.push(pid); } });
+    try {
+      await expect(session.inspect(authored)).rejects.toThrow(/esbuild service exited/u);
+      await expect(session.inspect(authored)).rejects.toThrow(/esbuild service exited/u);
+    } finally {
+      await session.close().catch(() => {});
+    }
+  }, 60_000);
+  it('loads transitive workspace imports from the captured source', async () => {
+    const root = await createFixture();
+    const cliCommon = fileURLToPath(new URL('../../../../../packages/cli-common/', import.meta.url));
+    const require = createRequire(import.meta.url);
+    await mkdir(join(root, 'node_modules'), { recursive: true });
+    await symlink(dirname(require.resolve('tsx/package.json')), join(root, 'node_modules/tsx'),
+      process.platform === 'win32' ? 'junction' : 'dir');
+    await cp(cliCommon, join(root, 'packages/cli-common'), {
+      recursive: true,
+      filter: path => path === cliCommon || /\.(?:mjs|cjs)$/u.test(basename(path)),
+    });
+    await mkdir(join(root, 'packages/agents'), { recursive: true });
+    await writeFile(join(root, 'packages/agents/package.json'), JSON.stringify({
+      name: '@happier-dev/agents',
+      exports: { './agent-ids': { 'happier-source': './agent-ids.mts' } },
+    }));
+    await writeFile(join(root, 'packages/agents/agent-ids.mts'), 'export const AGENT_IDS = ["captured"];');
+    const authored = join(root, 'plug#in', 'authored.mts');
+    await writeFile(authored, 'export { AGENT_IDS } from "@happier-dev/agents/agent-ids";');
+    const session = createTypescriptModuleInspectionSession({ workspaceRoot: root });
+    try {
+      await expect(session.inspect(authored)).resolves.toMatchObject({ AGENT_IDS: ['captured'] });
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
   it('shares one dependency graph within an inspection session and isolates the next session', async () => {
     const root = await createFixture();
     const shared = join(root, 'plug#in', 'shared.mts');
@@ -125,19 +179,19 @@ describe('per-Plugin TypeScript inspection worker', () => {
     }
   }, 240_000);
 
-  it('inspects current SDK source exports without compiler declaration aliases', async () => {
+  it('inspects canonical package source exports without compiler declaration aliases', async () => {
     const root = await createFixture();
     await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }), 'utf8');
     // A compiler declaration alias can point at installed bytes from an older SDK.
     // The source-tool worker must select the canonical source export instead.
     await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: {
-      '@happier-dev/plugin-sdk/first-party/connected-accounts': ['./stale-profile.d.ts'],
+      '@happier-dev/protocol/agents/antigravity/oauth-profile': ['./stale-profile.d.ts'],
     } } }), 'utf8');
     await writeFile(join(root, 'stale-profile.d.ts'), 'export { ANTIGRAVITY_OAUTH_PROFILE } from "./stale-profile.js";\n', 'utf8');
     await writeFile(join(root, 'stale-profile.js'), 'export const ANTIGRAVITY_OAUTH_PROFILE = {};\n', 'utf8');
     const sourceProfile = join(root, 'plug#in', 'source-profile.ts');
     await writeFile(sourceProfile, [
-      "import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/first-party/connected-accounts';",
+      "import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';",
       'export const SOURCE_PROFILE = { allowRawAuthorizationCode: ANTIGRAVITY_OAUTH_PROFILE.allowRawAuthorizationCode };',
     ].join('\n'), 'utf8');
     const ownerUrl = new URL('./typescriptModuleInspection.ts', import.meta.url).href;

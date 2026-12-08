@@ -1,9 +1,25 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import tweetnacl from 'tweetnacl';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+export { parseSavedSecretPasskeyImportV1, type SavedSecretPasskeyImportResultV1 } from './savedSecretPasskeyImportV1.js';
+export { SavedSecretPasskeySourceV1Schema, type SavedSecretPasskeySourceV1 } from './savedSecretPasskeySourceV1.js';
+export {
+  HostedWorkerSecretServiceV1Schema,
+  HostedWorkerSecretPurposeV1Schema,
+  HostedWorkerSecretConsentV1Schema,
+  type HostedWorkerSecretServiceV1,
+  type HostedWorkerSecretPurposeV1,
+  type HostedWorkerSecretConsentV1,
+} from './savedSecretResourceContentSchemaV1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
+import type {
+  SavedSecretResourceEnvelopeCensusRecipientV1,
+  SavedSecretResourceRecipientEnvelopeV1,
+} from './savedSecretCatalogV1.js';
 import {
   formatSharedSavedSecretRefV1,
 } from './savedSecretReferenceV1.js';
@@ -13,7 +29,12 @@ import {
   SAVED_SECRET_RESOURCE_MAX_CONTENT_JSON_UTF8_BYTES_V1,
   SAVED_SECRET_RESOURCE_MAX_ENCRYPTED_PAYLOAD_UTF8_BYTES_V1,
   SavedSecretResourceContentV1Schema,
+  SavedSecretExternalSourceV1Schema,
+  type SavedSecretExternalSourceV1,
+  SavedSecretResourceSourceV1Schema,
+  type SavedSecretResourceSourceV1,
   SavedSecretResourceStoredContentV1Schema,
+  describeSavedSecretResourceContentV1,
   type SavedSecretResourceContentV1,
   type SavedSecretResourceStoredContentV1,
 } from './savedSecretResourceContentSchemaV1.js';
@@ -24,12 +45,64 @@ export {
   SAVED_SECRET_RESOURCE_MAX_CONTENT_JSON_UTF8_BYTES_V1,
   SAVED_SECRET_RESOURCE_MAX_ENCRYPTED_PAYLOAD_UTF8_BYTES_V1,
   SavedSecretResourceContentV1Schema,
+  SavedSecretExternalSourceV1Schema,
+  SavedSecretResourceSourceV1Schema,
   SavedSecretResourceStoredContentV1Schema,
 };
 export type {
   SavedSecretResourceContentV1,
+  SavedSecretExternalSourceV1,
+  SavedSecretResourceSourceV1,
   SavedSecretResourceStoredContentV1,
 };
+export { describeSavedSecretResourceContentV1, SavedSecretStorageDescriptorV1Schema,
+  type SavedSecretStorageDescriptorV1 } from './savedSecretResourceContentSchemaV1.js';
+
+/**
+ * Seal one verified recipient's existing resource DEK. Audience/census policy
+ * remains with the caller that owns it; this is the canonical envelope codec.
+ */
+export function sealSavedSecretResourceRecipientEnvelopeV1(params: Readonly<{
+  resourceDataKey: Uint8Array;
+  recipientContentPublicKey: Uint8Array;
+  /** A verified census may retain its authoritative binding rather than recomputing it. */
+  recipientContentPublicKeyFingerprint?: string;
+  randomBytes: (length: number) => Uint8Array;
+}>): SavedSecretResourceRecipientEnvelopeV1 {
+  if (!(params.recipientContentPublicKey instanceof Uint8Array)
+    || params.recipientContentPublicKey.length !== tweetnacl.box.publicKeyLength) {
+    throw new Error('saved_secret_recipient_content_public_key_unavailable');
+  }
+  return {
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'saved-secret',
+      suite: 'legacy',
+      dataKey: params.resourceDataKey,
+      recipientPublicKey: params.recipientContentPublicKey,
+      randomBytes: params.randomBytes,
+    }), 'base64'),
+    recipientContentPublicKeyFingerprint: params.recipientContentPublicKeyFingerprint
+      ?? computeContentPublicKeyFingerprint(params.recipientContentPublicKey),
+  };
+}
+
+/** The resource census owns recipient authority/readiness; only owed ready envelopes are sealed. */
+export function prepareSavedSecretResourceRecipientEnvelopesV1(params: Readonly<{
+  recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
+  resourceDataKey: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[] {
+  return params.recipients.flatMap(recipient => recipient.readiness.status !== 'available'
+    || recipient.envelopeStatus === 'prepared' ? [] : [{
+      recipientAccountId: recipient.account.accountId,
+      ...sealSavedSecretResourceRecipientEnvelopeV1({
+        resourceDataKey: params.resourceDataKey,
+        recipientContentPublicKey: decodeBase64(recipient.readiness.contentPublicKey, 'base64'),
+        recipientContentPublicKeyFingerprint: recipient.readiness.contentPublicKeyFingerprint,
+        randomBytes: params.randomBytes,
+      }),
+    }]);
+}
 
 const EncryptedSavedSecretResourcePayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -59,7 +132,7 @@ export function sealSavedSecretResourceStoredContentV1(
   const content = SavedSecretResourceContentV1Schema.parse(params.content);
 
   if (params.mode === 'plain') {
-    return { t: 'plain', v: content };
+    return { t: 'plain', v: content, storage: describeSavedSecretResourceContentV1(content) };
   }
   if (params.resourceDataKey.length !== tweetnacl.secretbox.keyLength) {
     throw new Error(`Invalid resource DEK length: ${params.resourceDataKey.length}`);
@@ -82,7 +155,7 @@ export function sealSavedSecretResourceStoredContentV1(
   const combined = new Uint8Array(nonce.length + boxed.length);
   combined.set(nonce);
   combined.set(boxed, nonce.length);
-  return { t: 'encrypted', c: encodeBase64(combined, 'base64') };
+  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content) };
 }
 
 type OpenSavedSecretResourceStoredContentV1Params =
@@ -138,4 +211,52 @@ export function openSavedSecretResourceStoredContentV1(
   } catch {
     return null;
   }
+}
+
+/** A resource opens in its persisted mode; Account policy decides only the next write.
+ * An explicit owner directive (including keeping Home-managed Plain content) is retained.
+ * Hosts keep their existing key-envelope and mutation custody around this preparation.
+ */
+export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
+  resourceId: string;
+  resourceMode: 'plain' | 'e2ee';
+  accountMode: 'plain' | 'e2ee';
+  storedContent: unknown;
+  resourceDataKey?: Uint8Array | null;
+  nextName?: string;
+  nextValue?: string;
+  nextSource?: SavedSecretExternalSourceV1;
+  toMode?: 'plain' | 'e2ee';
+}>): Readonly<{
+  content: SavedSecretResourceContentV1;
+  mode: 'plain' | 'e2ee';
+  toMode?: 'plain' | 'e2ee';
+}> | null {
+  const current = params.resourceMode === 'plain'
+    ? openSavedSecretResourceStoredContentV1({ resourceId: params.resourceId, mode: 'plain', storedContent: params.storedContent })
+    : params.resourceDataKey ? openSavedSecretResourceStoredContentV1({ resourceId: params.resourceId, mode: 'e2ee',
+        storedContent: params.storedContent, resourceDataKey: params.resourceDataKey }) : null;
+  if (!current) return null;
+  // Imported RP/credential identity belongs to the source export. Ordinary
+  // edits may rename it or convert custody, never remap or flatten the key.
+  if (current.v === 2 && current.source.kind === 'passkey'
+    && (params.nextSource !== undefined || params.nextValue !== undefined)) return null;
+  if (current.v === 3 && (params.nextSource !== undefined || params.nextValue !== undefined)) return null;
+  if (params.nextValue !== undefined && params.nextSource !== undefined) return null;
+  const updated = params.nextSource !== undefined
+    ? { v: 2 as const, name: current.name, kind: current.kind, source: params.nextSource,
+        ...('createdByPlugin' in current && current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
+    : params.nextValue !== undefined
+      ? { v: 1 as const, name: current.name, kind: current.kind, value: params.nextValue,
+          ...('createdByPlugin' in current && current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
+      : current;
+  const content = SavedSecretResourceContentV1Schema.safeParse({ ...updated,
+    ...(params.nextName === undefined ? {} : { name: params.nextName }),
+  });
+  if (!content.success) return null;
+  const mode = params.toMode ?? (current.v === 3 ? params.resourceMode
+    : params.accountMode === 'e2ee' ? 'e2ee' : params.resourceMode);
+  return { content: content.data, mode,
+    ...(params.toMode !== undefined || mode !== params.resourceMode ? { toMode: mode } : {}),
+  };
 }

@@ -12,7 +12,7 @@ vi.mock('react-native', () => ({
 }));
 
 import { createAdmittedBrandPngFixture, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
-import { HappierBrandMark, HappierImage } from './Image.js';
+import { HappierBrandMark, HappierImage, resolveHappierBrandFallback } from './Image.js';
 import { materializeHappierRenderableImage } from './renderableImage.js';
 
 /**
@@ -51,9 +51,57 @@ afterEach(() => {
     renderer?.unmount();
   });
   renderer = null;
+  vi.unstubAllGlobals();
 });
 
 describe('HappierImage byte source derivation', () => {
+  it.each([false, true])('ignores unsupported runtime source and host props with admitted bytes: %s', async (withBytes) => {
+    const context = createSurfaceContext({ colorScheme: 'light', contrast: 'normal' });
+    const bytes = withBytes ? createAdmittedBrandPngFixture() : undefined;
+    const imageHost = vi.fn(() => null);
+    // JavaScript callers can supply extra props despite the public TS contract.
+    const runtimeProps = {
+      displayName: 'GitHub',
+      bytes,
+      theme: context.theme,
+      source: { uri: 'https://example.invalid/unsupported.png' },
+      imageHost,
+    };
+
+    await act(async () => {
+      renderer = create(<HappierBrandMark {...runtimeProps} />);
+    });
+
+    expect(imageHost).not.toHaveBeenCalled();
+    if (bytes) {
+      const admitted = materializeHappierRenderableImage(bytes);
+      expect(admitted.admitted).toBe(true);
+      expect(renderer!.root.findByType('Image').props.source).toBe(admitted.admitted ? admitted.source : null);
+    } else {
+      expect(renderer!.root.findAllByType('Image')).toHaveLength(0);
+      expect(renderer!.root.findByType('Text').props.children).toBe('G');
+    }
+  });
+
+  it('keeps a single fallback grapheme when uppercasing expands a letter', () => {
+    expect(resolveHappierBrandFallback('ßeta')).toBe('S');
+    expect(resolveHappierBrandFallback('👩🏽‍💻 tools')).toBe('👩🏽‍💻');
+  });
+
+  it('draws an Agent initial without splitting Unicode when the native runtime has no grapheme segmenter', async () => {
+    // Hermes on the reproduced iOS runtime has Intl but no Segmenter.
+    vi.stubGlobal('Intl', Object.create(Intl, { Segmenter: { value: undefined } }));
+    const context = createSurfaceContext({ colorScheme: 'dark', contrast: 'normal' });
+
+    await act(async () => {
+      renderer = create(<HappierBrandMark displayName="Unknown Backend" theme={context.theme} />);
+    });
+
+    expect(renderer!.root.findByType('Text').props.children).toBe('U');
+    expect(resolveHappierBrandFallback('e\u0301lan')).toBe('?');
+    expect(resolveHappierBrandFallback('👩🏽‍💻 tools')).toBe('?');
+  });
+
   it('exposes the decoder-failure callback on the public brand-mark contract', async () => {
     const context = createSurfaceContext({ colorScheme: 'light', contrast: 'normal' });
     const onDecodeError = vi.fn();

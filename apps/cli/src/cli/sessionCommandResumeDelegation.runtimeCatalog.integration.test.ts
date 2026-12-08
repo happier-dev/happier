@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Credentials } from '@/persistence';
+import { CliReloginRequiredError, type Credentials } from '@/persistence';
 import { resolveSessionCommandResumeDelegation } from './sessionCommandResumeDelegation';
 
 const credentials = { token: 'token-1' } as Credentials;
 
 describe('resolveSessionCommandResumeDelegation', () => {
-  it('delegates implicit resume when the id is a Happier session', async () => {
+  it.each([
+    ['missing', null],
+    ['obsolete', new CliReloginRequiredError()],
+  ] as const)('authenticates with %s credentials before choosing implicit resume', async (_state, refusal) => {
     const ensureAuthFn = vi.fn(async () => ({ credentials }));
     const fetchSessionByIdFn = vi.fn(async () => ({ id: 'session-1' }));
 
@@ -14,13 +17,16 @@ describe('resolveSessionCommandResumeDelegation', () => {
       args: ['--resume', 'session-1'],
       explicitProviderSubcommand: false,
       resumeFlags: ['--resume', '-r'],
-      readCredentialsFn: async () => null,
+      readCredentialsFn: async () => {
+        if (refusal) throw refusal;
+        return null;
+      },
       ensureAuthFn,
       fetchSessionByIdFn,
     })).resolves.toEqual({ kind: 'delegate', sessionId: 'session-1' });
 
     expect(ensureAuthFn).toHaveBeenCalledTimes(1);
-    expect(fetchSessionByIdFn).toHaveBeenCalledWith({ token: 'token-1', sessionId: 'session-1' });
+    expect(fetchSessionByIdFn).toHaveBeenCalledWith({ reason: 'session-control', token: 'token-1', sessionId: 'session-1' });
   });
 
   it('continues without lookup for explicit provider invocations', async () => {
@@ -48,7 +54,7 @@ describe('resolveSessionCommandResumeDelegation', () => {
       fetchSessionByIdFn,
     })).resolves.toEqual({ kind: 'delegate', sessionId: 'session-2' });
 
-    expect(fetchSessionByIdFn).toHaveBeenCalledWith({ token: 'token-1', sessionId: 'session-2' });
+    expect(fetchSessionByIdFn).toHaveBeenCalledWith({ reason: 'session-control', token: 'token-1', sessionId: 'session-2' });
   });
 
   it('ignores unsupported short inline resume assignments', async () => {
@@ -84,7 +90,7 @@ describe('resolveSessionCommandResumeDelegation', () => {
       readCredentialsFn: async () => credentials,
       fetchSessionByIdFn,
     })).resolves.toEqual({ kind: 'continue' });
-    expect(fetchSessionByIdFn).toHaveBeenCalledWith({ token: 'token-1', sessionId: 'vendor-session-1' });
+    expect(fetchSessionByIdFn).toHaveBeenCalledWith({ reason: 'session-control', token: 'token-1', sessionId: 'vendor-session-1' });
 
     await expect(resolveSessionCommandResumeDelegation({
       args: ['-r=vendor-session-2'],

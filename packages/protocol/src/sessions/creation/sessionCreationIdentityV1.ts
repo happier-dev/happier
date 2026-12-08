@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { sha256 } from '@noble/hashes/sha2';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { encodeBase64 } from '../../crypto/base64.js';
 
@@ -41,4 +41,9 @@ export function deriveSessionCreationTagV1(params: Readonly<{
   return SessionCreationTagV1Schema.parse(
     `${SESSION_CREATION_TAG_V1_PREFIX}${digest}`,
   );
+}
+
+/** Native Workflow startup and its canonical Action retain the same birth identity. */
+export function deriveWorkflowSessionCreationTag(serverId: string, runId: string, creationKey: string): SessionCreationTagV1 {
+  return deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['workflow', serverId, runId]), creationKey });
 }

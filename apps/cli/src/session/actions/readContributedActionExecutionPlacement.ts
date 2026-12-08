@@ -2,12 +2,13 @@ import { PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS,
   type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
+import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 
 /** Reads the incumbent descriptor projection; it does not interpret executable declarations. */
 export async function readContributedActionExecutionPlacement(input: unknown,
   readSpec: (request: Readonly<{ id: string }>) => Promise<ActionExecuteResult>): Promise<
   | null
-  | Readonly<{ ok: true; placement: ActionExecutionPlacement }>
+  | Readonly<{ ok: true; placement: ActionExecutionPlacement; definition: ActionDefinitionV1 }>
   | Readonly<{ ok: false; failure: ActionExecuteResult }>
 > {
   const invocation = PUBLIC_ACTION_INPUT_SCHEMAS['action.invoke'].safeParse(input);
@@ -20,5 +21,5 @@ export async function readContributedActionExecutionPlacement(input: unknown,
     return { ok: false, failure: { ok: false, errorCode: 'plugin_action_execution_placement_unavailable',
       error: 'plugin_action_execution_placement_unavailable' } };
   }
-  return { ok: true, placement: descriptor.data.actionSpec.executionPlacement };
+  return { ok: true, placement: descriptor.data.actionSpec.executionPlacement, definition: descriptor.data.actionSpec };
 }

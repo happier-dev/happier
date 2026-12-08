@@ -3,20 +3,8 @@ import {
     createTargetActionHostBindingResolver,
     createTargetActionHostPolicyResolver,
 } from '../../hostAccess/resolve';
-import {
-    addConnectedAccountsAvailablePluginInvocationServiceBinding,
-    addMcpAvailablePluginInvocationServiceBinding,
-    createLoggerAndEventsAvailablePluginInvocationServiceBinding,
-    createLoggerEventsAndExecServiceBinding,
-    createLoggerFilesystemAndEventsServiceBinding,
-    createLoggerFilesystemEventsAndExecServiceBinding,
-    createPluginInvocationServicesFactory,
-} from './factory';
-import {
-    resolvePluginInvocationExecutable,
-    withPluginInvocationAccountStorageAvailability,
-    withPluginInvocationServiceBindingAvailability,
-} from './unavailable';
+import { createPluginInvocationServiceBinding, createPluginInvocationServicesFactory } from './factory';
+import { resolvePluginInvocationExecutable } from './unavailable';
 import {
     createPluginInvocationLogger,
     createPluginInvocationSecretRedactor,
@@ -32,7 +20,7 @@ import type {
     PluginProviderOperationsSource,
 } from './types';
 import { resolvePluginPathWithinRoots } from './filesystem';
-import type { createStablePluginExecService } from './exec';
+import type { createStablePluginExecService, HostPluginExecExecutionKind } from './exec';
 import type {
     InteractionsService } from '@happier-dev/plugin-sdk/interactions';
 import type {
@@ -66,7 +54,6 @@ import type {
 } from '../../fetch/service';
 import type { StablePluginResourcesOwner } from './resources';
 import type { PluginStorePaths } from '@/plugins/store/paths';
-import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeRegistry';
 import type { ResolvedTargetAction } from '../actionExecutor';
 import type {
     PluginMachineMaterializationRefV1,
@@ -94,6 +81,7 @@ import type { PluginAccountSettingsRecordAdapter } from './settings';
 import { createProductionPluginSettingsHostFactory } from './settingsHost';
 import {
     createStablePluginConnectedAccountsHost,
+    type StablePluginConnectedAccountsHostOptions,
     type StablePluginConnectedAccountsOwner,
 } from './connectedAccounts';
 import type {
@@ -114,7 +102,7 @@ import type {
 } from './actions';
 import type { StableTargetedContributionsOwner } from './targetedContributions';
 import type { StablePluginComposerContentOwner } from './composerContent';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { BackgroundServiceProcessLocalPolicy, PreparedBackgroundServiceProcessLocalServices, PreparedBackgroundServiceProcessOperationServices } from '../../lifecycle/contributions/backgroundServiceProcessServices';
 import { projectBackgroundServiceProcessProxiedServices } from '../../lifecycle/contributions/backgroundServiceProcessPolicy';
 
@@ -131,7 +119,12 @@ type ResolvePluginExecutable = (
 export type { PluginSecretDeclaration } from '../../context/declaredPluginSecrets';
 
 type PluginOperationServicesInput = Readonly<{
+    defaultCwd?: string;
+    agentIsolation?: Parameters<typeof createStablePluginExecService>[0]['agentIsolation'];
     prepareAgentNativeLaunch?: import('./exec').HostAgentNativeLaunchPreparation;
+    agentLaunchKind?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchKind;
+    executionKind?: HostPluginExecExecutionKind;
+    requesterIdentity?: Parameters<typeof createStablePluginExecService>[0]['requesterIdentity'];
     filesystemRoots: PluginFileSystemRoots;
     environment?: Readonly<Record<string, string>>;
     systemTools?: ExecSystemToolServiceV1;
@@ -146,6 +139,8 @@ type PluginOperationServicesInput = Readonly<{
         PluginInvocationEventsHost['declarationsByPluginId'];
     activePluginIds?: PluginInvocationEventsHost['activePluginIds'];
     resources?: StablePluginResourcesOwner | null;
+    /** Owns the supplied Resource wrapper. A detached runner has no current generation scratch. */
+    retainedRunner?: Readonly<{ detached: boolean }>;
     httpBinding?: StablePluginHttpBindingPolicy;
     notificationCategories?: readonly NotificationCategoryDeclaration[];
     managedProviderRuntime?: ManagedProviderRuntimeOperationBinding;
@@ -187,7 +182,11 @@ function readListenerFailureMessage(error: unknown): string {
 }
 
 export function createProductionPluginInvocationServiceOwners(params?: Readonly<{
+    reportAutomationReplyDelivered?: import('./unavailable').PluginInvocationServicesFactoryParams['reportAutomationReplyDelivered'];
+    deploymentTelemetry?: Readonly<{ bind(signal: AbortSignal): PluginServices['deploymentTelemetry'] }>;
     loggerSink?: PluginInvocationLogSink;
+    readSecretSources?(): import('../../lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1 | undefined;
+    resolveRetirementSignal?(pluginId: string): AbortSignal;
     now?: () => number;
     filesystemRoots?: PluginFileSystemRoots;
     resolveFilesystemRoots?: (pluginId: string) => PluginFileSystemRoots | null;
@@ -195,6 +194,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     activePluginIds?: PluginInvocationEventsHost['activePluginIds'];
     eventsBroker?: StablePluginEventsBroker;
     exec?: Readonly<{
+        agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
         readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
         agentCli?: PluginAgentCliReadinessService;
         systemToolsForPlugin?: (pluginId: string) => ExecSystemToolServiceV1;
@@ -217,9 +217,10 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     http?: StablePluginHttpHost;
     resources?: StablePluginResourcesOwner;
     connectedAccounts?: StablePluginConnectedAccountsOwner;
+    connectedAccountDiagnosticLocation?: StablePluginConnectedAccountsHostOptions['diagnosticLocation'];
     storagePaths?: PluginStorePaths;
-    /** Generation-owned daemon database host; absence remains fail-closed. */
-    daemonDatabase?: StablePluginDaemonDatabaseHost;
+    /** Binds the daemon database owned by the serving occurrence. */
+    daemonDatabase?: Pick<StablePluginDaemonDatabaseHost, 'bind'>;
     /** Canonical Account Data host; absence remains a typed unavailable leaf. */
     accountStorage?: StablePluginAccountStorageHost;
     settingsDeclarations?: readonly Readonly<{
@@ -241,12 +242,13 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     accountCredentialAuthority?: Readonly<{
         readCredentials: () => Promise<StoredCredentials | null>;
         actionsSettingsProvider: RuntimeActionSettingsProvider;
+        savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     }>;
     secretDeclarations?: readonly PluginSecretDeclaration[];
-    resolveOptionalAccess?: (pluginId: string) => readonly PluginAccessSelection[];
     isOccurrenceCurrent?: (action: ResolvedTargetAction) => boolean | Promise<boolean>;
     recordRuntimeLimitMeasurement?: HostRuntimeLimitMeasurementRecorder;
     actionExecutor?: PluginActionsHostExecutor;
+    healthChecks?: import('./unavailable').PluginInvocationServicesFactoryParams['healthChecks'];
     invokeContributedAction?: InvokeContributedAction;
     targetedContributions?: StableTargetedContributionsOwner;
     composerContent?: StablePluginComposerContentOwner;
@@ -272,6 +274,8 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         const pluginId = seed.plugin.id;
         const resolvedSeed = Object.freeze({
             ...seed,
+            ...(!seed.retirementSignal && params?.resolveRetirementSignal
+                ? { retirementSignal: params.resolveRetirementSignal(pluginId) } : {}),
             ...(!seed.resolveCurrentPluginMaterializationRef && params?.resolveCurrentPluginMaterializationRef
                 ? { resolveCurrentPluginMaterializationRef: () => params.resolveCurrentPluginMaterializationRef!(pluginId) } : {}),
             ...(!seed.resolveCurrentPluginExecutionOrigin && params?.resolveCurrentPluginExecutionOrigin
@@ -289,7 +293,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         // Enroll its actual confidential subtrees in the incumbent redactor;
         // diagnostic key spelling must not classify plugin operands.
         const projection = registerTargetActionDiagnosticInput(input, secretInputPaths,
-            value => secretRedactor.registerRaw(scope, value));
+            value => secretRedactor.registerConfidentialOperand(scope, value));
         secretRedactor.registerConfidentialPaths(scope, projection.paths, projection.nonStringPaths);
     };
     const listenerDiagnosticLoggers = new WeakMap<object, ReturnType<typeof createPluginInvocationLogger>>();
@@ -398,14 +402,17 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     const settingsHost = params?.settingsDeclarations
         ? createSettingsHost(params.settingsDeclarations)
         : null;
-    const accountSecretCustody = createAccountPluginSecretCustodyRouter(
-        accountCredentialAuthority
+    const accountSecretCustody = createAccountPluginSecretCustodyRouter({
+        get secretSources() { return params?.readSecretSources?.(); },
+        ...(accountCredentialAuthority
             ? {
                 readCredentials: accountCredentialAuthority.readCredentials,
-                accountScopeKey: null,
+                accountScopeKey: accountCredentialAuthority.savedSecretOperationContext?.readSnapshot()?.scopeKey ?? null,
+                ...(accountCredentialAuthority.savedSecretOperationContext
+                    ? { operationContext: accountCredentialAuthority.savedSecretOperationContext } : {}),
             }
-            : {},
-    );
+            : {}),
+    });
     const daemonSecretCustody = storagePaths
         ? createDaemonPluginSecretCustodyRouter({
             paths: storagePaths,
@@ -419,24 +426,21 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         ...(daemonSecretCustody ? { daemon: daemonSecretCustody.resolve } : {}),
     });
     const createSecretsHost = (declarations: readonly PluginSecretDeclaration[]) => (
-        declarations.length > 0
-            ? createStableDeclaredPluginSecretsHost({
-                declarations,
-                resolveCustody: secretCustody.resolve,
-            })
-            : null
+        createStableDeclaredPluginSecretsHost({
+            declarations,
+            resolveCustody: secretCustody.resolve,
+        })
     );
-    const secretsHost = params?.secretDeclarations
-        ? createSecretsHost(params.secretDeclarations.filter((entry) => (
-            !accountCredentialAuthority || entry.declaration.custody !== 'account'
-        )))
-        : null;
+    const secretsHost = createSecretsHost((params?.secretDeclarations ?? []).filter((entry) => (
+            !accountCredentialAuthority || !!accountCredentialAuthority.savedSecretOperationContext || entry.declaration.custody !== 'account'
+        )));
     const filesystemRoots = params?.filesystemRoots;
     const notificationsOwner = params?.notifications
         ? createStablePluginNotificationsOwner(params.notifications)
         : null;
     const createConnectedAccountsHost = (owner: StablePluginConnectedAccountsOwner) =>
         createStablePluginConnectedAccountsHost(owner, {
+            diagnosticLocation: params?.connectedAccountDiagnosticLocation,
             registerRawForRedaction(seed, value) {
                 secretRedactor.registerRaw({
                     pluginId: seed.plugin.id,
@@ -454,12 +458,15 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         });
     const connectedAccountsHost = params?.connectedAccounts ? createConnectedAccountsHost(params.connectedAccounts) : null;
     const createServicesFactory = createPluginInvocationServicesFactory({
+        ...(params?.reportAutomationReplyDelivered ? { reportAutomationReplyDelivered: params.reportAutomationReplyDelivered } : {}),
+        ...(params?.deploymentTelemetry ? { deploymentTelemetry: params.deploymentTelemetry } : {}),
         loggerSink,
         resolveLogger: resolveInvocationLogger,
         secretRedactor,
         events,
         approvals,
         ...(params?.actionExecutor ? { actionExecutor: params.actionExecutor } : {}),
+        ...(params?.healthChecks ? { healthChecks: params.healthChecks } : {}),
         ...(params?.invokeContributedAction ? { invokeContributedAction: params.invokeContributedAction } : {}),
         ...(params?.targetedContributions ? { targetedContributions: params.targetedContributions } : {}),
         ...(params?.composerContent ? { composerContent: params.composerContent } : {}),
@@ -473,8 +480,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             : {}),
         ...(params?.exec ? { exec: {
             ...params.exec,
-            // Ordinary daemon Actions need the host environment as the input
-            // to ExecService's declared-key filter, just like scoped operations.
+            // Ordinary daemon Actions use the host environment, as scoped operations do.
             environment: Object.freeze(Object.fromEntries(Object.entries(process.env)
                 .filter((entry): entry is [string, string] => typeof entry[1] === 'string'))),
         } } : {}),
@@ -519,6 +525,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             activePluginIds?:
                 PluginInvocationEventsHost['activePluginIds'];
             resources?: StablePluginResourcesOwner | null;
+            invocationEphemeralStorage?: PluginStorageOwnerScope;
             httpBinding?: StablePluginHttpBindingPolicy;
             notificationCategories?:
                 readonly NotificationCategoryDeclaration[];
@@ -528,6 +535,11 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             connectedAccountsOwner?: StablePluginConnectedAccountsOwner;
             resolveExecutable?: ResolvePluginExecutable;
             prepareAgentNativeLaunch?: import('./exec').HostAgentNativeLaunchPreparation;
+            agentLaunchKind?: PluginOperationServicesInput['agentLaunchKind'];
+            executionKind?: PluginOperationServicesInput['executionKind'];
+            requesterIdentity?: PluginOperationServicesInput['requesterIdentity'];
+            agentIsolation?: PluginOperationServicesInput['agentIsolation'];
+            defaultCwd?: PluginOperationServicesInput['defaultCwd'];
             assertLaunchCurrent?: (signal: AbortSignal) => Promise<void>;
         }>,
     ) => {
@@ -641,10 +653,17 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             ...(params?.actionExecutor ? { actionExecutor: params.actionExecutor } : {}),
             ...(params?.invokeContributedAction ? { invokeContributedAction: params.invokeContributedAction } : {}),
             ...(params?.targetedContributions ? { targetedContributions: params.targetedContributions } : {}),
+            ...(params?.healthChecks ? { healthChecks: params.healthChecks } : {}),
             ...(params?.composerContent ? { composerContent: params.composerContent } : {}),
             filesystemRoots: roots,
             ...(params?.exec ? {
                 exec: {
+                    ...(overrides?.defaultCwd ? { defaultCwd: overrides.defaultCwd } : {}),
+                    ...((overrides?.agentIsolation ?? params.exec.agentIsolation)
+                        ? { agentIsolation: overrides?.agentIsolation ?? params.exec.agentIsolation } : {}),
+                    ...(overrides?.agentLaunchKind ? { agentLaunchKind: overrides.agentLaunchKind } : {}),
+                    ...(overrides?.executionKind ? { executionKind: overrides.executionKind } : {}),
+                    ...(overrides?.requesterIdentity ? { requesterIdentity: overrides.requesterIdentity } : {}),
                     readSpawnFailureLimits: params.exec.readSpawnFailureLimits,
                     ...(params.exec.agentCli ? { agentCli: params.exec.agentCli } : {}),
                     ...(systemTools
@@ -701,10 +720,8 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 ? { secrets: operationSecretsHost }
                 : {}),
             ...(params?.storagePaths ? { storagePaths: params.storagePaths } : {}),
-            resolveEphemeralStorageScope: (seed) => retainInvocationGenerationScope(
-                seed.occurrenceId,
-                seed.plugin.id,
-            ).ephemeralStorage,
+            resolveEphemeralStorageScope: (seed) => overrides?.invocationEphemeralStorage
+                ?? retainInvocationGenerationScope(seed.occurrenceId, seed.plugin.id).ephemeralStorage,
             ...(params?.daemonDatabase ? { daemonDatabase: params.daemonDatabase } : {}),
             ...(params?.accountStorage ? { accountStorage: params.accountStorage } : {}),
             ...(params?.now ? { now: params.now } : {}),
@@ -726,162 +743,47 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
         invocationGenerationScopes.set(key, retained);
         return retained;
     };
-    const resourceOwnersByGenerationKey = new Map<string, Readonly<{
-        occurrenceId: string;
-        pluginId: string;
-        owners: Set<StablePluginResourcesOwner>;
-    }>>();
+    const resourceOwnersByGenerationKey = new Map<string, Map<StablePluginResourcesOwner, () => void>>();
     const retainResourceGeneration = (
         owner: StablePluginResourcesOwner | null | undefined,
         occurrenceId: string,
         pluginId: string,
+        invocation?: PluginInvocationServicesSeed,
     ): void => {
         if (!owner?.hasPlugin(pluginId)) return;
         const key = managedGenerationKey(occurrenceId, pluginId);
-        const retained = resourceOwnersByGenerationKey.get(key)
-            ?? Object.freeze({
-                occurrenceId,
-                pluginId,
-                owners: new Set<StablePluginResourcesOwner>(),
-            });
-        retained.owners.add(owner);
+        const retained = resourceOwnersByGenerationKey.get(key) ?? new Map<StablePluginResourcesOwner, () => void>();
+        if (retained.has(owner)) return;
+        const retire = () => {
+            if (!retained.delete(owner)) return;
+            invocation?.signal.removeEventListener('abort', retireInvocation);
+            if (retained.size === 0 && resourceOwnersByGenerationKey.get(key) === retained) {
+                resourceOwnersByGenerationKey.delete(key);
+            }
+            owner.retirePlugin(pluginId);
+        };
+        const retireInvocation = () => {
+            try {
+                retire();
+            } catch (error) {
+                if (!invocation) throw error;
+                resolveInvocationLogger(invocation).diagnostic({
+                    code: 'plugin_runner_resource_retirement_failed',
+                    severity: 'error',
+                    message: readListenerFailureMessage(error),
+                });
+            }
+        };
+        retained.set(owner, retire);
         resourceOwnersByGenerationKey.set(key, retained);
+        if (invocation?.signal.aborted) retireInvocation();
+        else invocation?.signal.addEventListener('abort', retireInvocation, { once: true });
     };
     let disposePromise: Promise<void> | null = null;
-    const addOrdinaryAvailableServices = (binding: PluginInvocationServiceBinding): PluginInvocationServiceBinding => {
-        return params?.mcp
-            ? addMcpAvailablePluginInvocationServiceBinding(binding)
-            : binding;
-    };
-    const removeUnavailableHttp = (
-        binding: PluginInvocationServiceBinding,
-    ): PluginInvocationServiceBinding => params?.http
-        ? binding.availability.http === 'available'
-            ? binding
-            : Object.freeze({
-                ...withPluginInvocationServiceBindingAvailability(
-                    binding,
-                    { serviceId: 'http', availability: 'available' },
-                ),
-                networkOrigins: binding.networkOrigins ?? Object.freeze([]),
-                networkScopes: binding.networkScopes ?? Object.freeze([]),
-            })
-        : binding.availability.http === 'unavailable'
-            ? binding
-            : withPluginInvocationServiceBindingAvailability(
-                binding,
-                { serviceId: 'http', availability: 'unavailable' },
-            );
-    const removeUnavailableHostBackedServices = (
-        binding: PluginInvocationServiceBinding,
-    ): PluginInvocationServiceBinding => removeUnavailableHttp(binding);
-    const addManagedServicesAvailability = (
-        occurrenceId: string,
-        contributionQualifiedId: string,
-        binding: PluginInvocationServiceBinding,
-    ): PluginInvocationServiceBinding => params?.managedServices?.isAvailable({
-        occurrenceId,
-        contributionQualifiedId,
-    }) === true
-        ? withPluginInvocationServiceBindingAvailability(
-            binding,
-            { serviceId: 'managedServices', availability: 'available' },
-        )
-        : binding;
-    const createOrdinaryServiceBinding = (
-        occurrenceId: string,
-        id: string,
-        hostAccessRequests: readonly Readonly<{
-            request: import('@happier-dev/protocol').PluginHostAccessRequestV2;
-            required: boolean;
-        }>[] = [],
-        contributionQualifiedId = id,
-    ): PluginInvocationServiceBinding => addManagedServicesAvailability(
-        occurrenceId,
-        contributionQualifiedId,
-        addOrdinaryAvailableServices(
-            removeUnavailableHostBackedServices(createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                occurrenceId,
-                id,
-                hostAccessRequests,
-            )),
-        ),
-    );
-    const createTargetServiceBindingForRoots = (
-        roots: PluginFileSystemRoots | undefined,
-        connectedAccountsAvailable = connectedAccountsHost !== null,
-    ): CreatePluginInvocationServiceBinding => (
-        occurrenceId,
-        id,
-        hostAccessRequests = [],
-        contributionQualifiedId = id,
-    ) => {
-        const processDeclarationsAvailable = params?.exec !== undefined;
-        const resolved = roots && processDeclarationsAvailable
-            ? createLoggerFilesystemEventsAndExecServiceBinding(
-                occurrenceId,
-                id,
-                hostAccessRequests,
-                roots,
-                false,
-                params?.exec !== undefined,
-            )
-            : roots
-                ? createLoggerFilesystemAndEventsServiceBinding(
-                    occurrenceId,
-                    id,
-                    hostAccessRequests,
-                    roots,
-                )
-                : processDeclarationsAvailable
-                    ? createLoggerEventsAndExecServiceBinding(
-                        occurrenceId,
-                        id,
-                        hostAccessRequests,
-                        false,
-                        params?.exec !== undefined,
-                    )
-                    : createLoggerAndEventsAvailablePluginInvocationServiceBinding(
-                        occurrenceId,
-                        id,
-                        hostAccessRequests,
-                    );
-        const publicFilesystemBinding = addManagedServicesAvailability(
-            occurrenceId,
-            contributionQualifiedId,
-            resolved,
-        );
-        const hostAvailable = connectedAccountsAvailable
-            ? addConnectedAccountsAvailablePluginInvocationServiceBinding(
-                publicFilesystemBinding,
-            )
-            : publicFilesystemBinding;
-        const accountStorageAvailable = params?.accountStorage !== undefined && params.storagePaths !== undefined
-            ? withPluginInvocationAccountStorageAvailability(hostAvailable, 'available')
-            : hostAvailable;
-        return addOrdinaryAvailableServices(removeUnavailableHostBackedServices(accountStorageAvailable));
-    };
-    const createTargetServiceBinding: CreatePluginInvocationServiceBinding = (
-        occurrenceId,
-        id,
-        hostAccessRequests = [],
-        contributionQualifiedId = id,
-    ) => {
-        const pluginId = contributionQualifiedId.split('/', 1)[0] ?? '';
-        const roots = filesystemRoots
-            ?? params?.resolveFilesystemRoots?.(pluginId)
-            ?? undefined;
-        return createTargetServiceBindingForRoots(roots)(
-            occurrenceId,
-            id,
-            hostAccessRequests,
-            contributionQualifiedId,
-        );
-    };
+    const createOrdinaryServiceBinding: CreatePluginInvocationServiceBinding = createPluginInvocationServiceBinding;
+    const createTargetServiceBinding: CreatePluginInvocationServiceBinding = createPluginInvocationServiceBinding;
     const hostPolicyParams = {
-        ...(params?.resolveOptionalAccess ? { resolveOptionalAccess: params.resolveOptionalAccess } : {}),
         createServiceBinding: createTargetServiceBinding,
-        sessionServiceAvailable: params?.sessions !== undefined,
     };
     const resolveHostPolicy = createTargetActionHostPolicyResolver(hostPolicyParams);
     const resolveInvocationHostPolicy = createPluginInvocationHostPolicyResolver(hostPolicyParams);
@@ -895,12 +797,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     ): Readonly<{ services: PluginServices; binding: PluginInvocationServiceBinding; seed: PluginInvocationServicesSeed; hostAccess: ReturnType<ReturnType<typeof createPluginInvocationHostPolicyResolver>>['hostAccess'] }> => {
         const currentSeed = attachCurrentPluginCallerResolvers(seed);
         const policy = createPluginInvocationHostPolicyResolver({
-            ...(params?.resolveOptionalAccess ? { resolveOptionalAccess: params.resolveOptionalAccess } : {}),
-            createServiceBinding: createTargetServiceBindingForRoots(
-                operation.filesystemRoots,
-                operation.connectedAccountsOwner !== undefined || connectedAccountsHost !== null,
-            ),
-            sessionServiceAvailable: params?.sessions !== undefined,
+            createServiceBinding: createTargetServiceBinding,
         })({
             pluginId: currentSeed.plugin.id,
             occurrenceId: currentSeed.occurrenceId,
@@ -914,24 +811,19 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 : { executionRealm: operation.executionRealm }),
         });
         const baseBinding = policy.serviceBinding;
-        const binding = operation.managedProviderRuntime
-            && params?.managedServices
-            ? withPluginInvocationServiceBindingAvailability(
-                baseBinding,
-                {
-                    serviceId: 'managedServices',
-                    availability: 'available',
-                },
-            )
-            : baseBinding;
+        const binding = baseBinding;
         retainResourceGeneration(
             'resources' in operation
                 ? operation.resources
                 : params?.resources,
             currentSeed.occurrenceId,
             currentSeed.plugin.id,
+            operation.retainedRunner && 'resources' in operation ? currentSeed : undefined,
         );
-        retainInvocationGenerationScope(currentSeed.occurrenceId, currentSeed.plugin.id);
+        const invocationEphemeralStorage = operation.retainedRunner?.detached
+            ? createPluginEphemeralStorageScope()
+            : undefined;
+        if (!invocationEphemeralStorage) retainInvocationGenerationScope(currentSeed.occurrenceId, currentSeed.plugin.id);
         const diagnosticScope = {
             pluginId: currentSeed.plugin.id,
             occurrenceId: currentSeed.occurrenceId,
@@ -947,8 +839,14 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 operation.environment ?? Object.freeze({}),
                 operation.systemTools,
                 {
+                    ...(invocationEphemeralStorage ? { invocationEphemeralStorage } : {}),
                     ...(operation.connectedAccountsOwner ? { connectedAccountsOwner: operation.connectedAccountsOwner } : {}),
                     ...(operation.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: operation.prepareAgentNativeLaunch } : {}),
+                    ...(operation.agentLaunchKind ? { agentLaunchKind: operation.agentLaunchKind } : {}),
+                    ...(operation.executionKind ? { executionKind: operation.executionKind } : {}),
+                    ...(operation.requesterIdentity ? { requesterIdentity: operation.requesterIdentity } : {}),
+                    ...(operation.agentIsolation ? { agentIsolation: operation.agentIsolation } : {}),
+                    ...(operation.defaultCwd ? { defaultCwd: operation.defaultCwd } : {}),
                     ...(operation.assertLaunchCurrent ? { assertLaunchCurrent: operation.assertLaunchCurrent } : {}),
                     ...(operation.settingsDeclarations
                         ? { settingsDeclarations: operation.settingsDeclarations }
@@ -1009,25 +907,18 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             throw new PluginError({ code: 'background_service_process_managed_runtime_unavailable', message: 'Managed provider custody cannot be transferred to a background service child' });
         }
         const roots = operation?.filesystemRoots ?? filesystemRoots ?? params?.resolveFilesystemRoots?.(seed.plugin.id) ?? undefined;
-        const { id, occurrenceId, availability, unavailableDiagnostics, filesystemScopes, filesystemRequestIds,
-            processExecutables, processEnvKeys, processRequestIds, environmentRequestIds,
-            networkOrigins, networkHostSuffixes, networkRequestIds, networkScopes,
-            networkClientOrigins, networkClientHostSuffixes, networkClientRequestIds, networkClientScopes } = binding;
+        const { id, occurrenceId } = binding;
         const environment = operation ? operation.environment ?? {} : process.env;
         const localPolicy: BackgroundServiceProcessLocalPolicy = {
-            binding: { id, occurrenceId, availability, unavailableDiagnostics, filesystemScopes, filesystemRequestIds,
-                processExecutables, processEnvKeys, processRequestIds, environmentRequestIds,
-                networkOrigins, networkHostSuffixes, networkRequestIds, networkScopes,
-                networkClientOrigins, networkClientHostSuffixes, networkClientRequestIds, networkClientScopes },
+            binding: { id, occurrenceId },
             ...(roots ? { filesystemRoots: { pluginData: roots.pluginData, workspace: roots.workspace, projects: [...roots.projects] } } : {}),
-            environment: Object.fromEntries((processEnvKeys ?? []).flatMap((key) => {
-                const value = environment[key];
-                return value === undefined ? [] : [[key, value]];
-            })),
+            environment: Object.fromEntries(Object.entries(environment)
+                .filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
         };
         const systemTools = operation?.systemTools ?? params?.exec?.systemToolsForPlugin?.(seed.plugin.id);
         const http = params?.http;
-        if (binding.availability.http === 'available' && !http?.bindWithAdapter) {
+        const bindHttpAdapter = http?.prepareAdapterBinding?.(seed, binding, operation?.httpBinding);
+        if (http && !bindHttpAdapter) {
             throw new PluginError({ code: 'background_service_process_http_policy_unavailable', message: 'HTTP policy owner cannot place its physical transport in this child' });
         }
         return {
@@ -1067,9 +958,14 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                     seed.retainCleanup?.({ async dispose() { release(); } });
                     return { ...resolved, release };
                 } } : {}),
-                ...(http?.bindWithAdapter ? { http: {
-                    request: (input, options, adapter) => http.bindWithAdapter!(seed, binding, adapter, operation?.httpBinding).request(input, options),
-                    openWebSocket: (input, options, adapter) => http.bindWithAdapter!(seed, binding, adapter, operation?.httpBinding).openWebSocket(input, options),
+                ...(bindHttpAdapter ? { http: {
+                    request: (input, options, adapter) => bindHttpAdapter(adapter).request(input, options),
+                    requestStream: (input, options, adapter) => bindHttpAdapter(adapter).requestStream(input, options),
+                    prepareRead: (input, options, adapter) => {
+                        const boundHttp = bindHttpAdapter(adapter);
+                        return boundHttp.prepareRead(input, options);
+                    },
+                    openWebSocket: (input, options, adapter) => bindHttpAdapter(adapter).openWebSocket(input, options),
                 } } : {}),
             } },
         };
@@ -1129,18 +1025,24 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 isOccurrenceCurrent: seed.isOccurrenceCurrent,
             }) ?? null;
         },
+        containsRegisteredDiagnosticValue(
+            scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
+            value: string,
+        ): boolean {
+            return secretRedactor.containsRegisteredValue(scope, value);
+        },
         redactDiagnosticText(
             scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
             value: string,
+            purpose?: 'result',
         ): string {
-            return secretRedactor.redact(scope, value);
+            return purpose === 'result' ? secretRedactor.redactResult(scope, value) : secretRedactor.redact(scope, value);
         },
         completeDiagnosticScope(
             scope: Readonly<{ pluginId: string; occurrenceId: string; correlationId: string }>,
         ): void {
             secretRedactor.completeInvocation(scope);
         },
-        addOrdinaryAvailableServices,
         createOrdinaryServiceBinding,
         createOperationServices,
         prepareBackgroundServiceProcessLocalPolicy,
@@ -1152,8 +1054,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 // Consumed Agent readers receive the available operation services, just
                 // like ordinary Agent operations. Their manifest also declares runtime
                 // needs (for example a terminal) that these reads never consume.
-                // Runner admission still refuses unsupported required HostAccess;
-                // individual unavailable services retain their fail-closed bindings.
+                // Each service reports its actual host availability.
                 const local = await prepareBackgroundServiceProcessLocalPolicy(admitted.seed, admitted.binding, processOperation);
                 return { localPolicy: local.localPolicy, services: {
                     ...projectBackgroundServiceProcessProxiedServices(admitted.services),
@@ -1236,13 +1137,8 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                             pluginId,
                         )]
                         : []),
-                    ...[
-                        ...(resourceOwnersByGenerationKey.get(
-                            managedGenerationKey(occurrenceId, pluginId),
-                        )?.owners
-                            ?? []),
-                    ].map(async (owner) =>
-                        owner.retirePlugin(pluginId)),
+                    ...[...resourceOwnersByGenerationKey.get(managedGenerationKey(occurrenceId, pluginId))?.values() ?? []]
+                        .map(async (retire) => retire()),
                 ]);
                 const failures = results
                     .filter((result): result is PromiseRejectedResult => (
@@ -1256,7 +1152,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                     );
                 }
             } finally {
-                secretRedactor.retireGeneration(occurrenceId, pluginId);
                 invocationGenerationScopes.delete(managedGenerationKey(occurrenceId, pluginId));
                 resourceOwnersByGenerationKey.delete(
                     managedGenerationKey(occurrenceId, pluginId),
@@ -1267,14 +1162,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             disposePromise ??= (async () => {
                 const invocationScopes = [...invocationGenerationScopes.values()];
                 invocationGenerationScopes.clear();
-                for (const scope of invocationScopes) {
-                    secretRedactor.retireGeneration(scope.occurrenceId, scope.pluginId);
-                }
-                const resources = [
-                    ...resourceOwnersByGenerationKey.values(),
-                ].flatMap(({ occurrenceId, pluginId, owners }) =>
-                    [...owners].map((owner) =>
-                        Object.freeze({ occurrenceId, pluginId, owner })));
+                const retireResources = [...resourceOwnersByGenerationKey.values()].flatMap(owners => [...owners.values()]);
                 resourceOwnersByGenerationKey.clear();
                 const results = await Promise.allSettled([
                     ...(params?.managedServices?.retireGeneration
@@ -1286,8 +1174,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                         ))
                         : []),
                     ...(params?.mcp ? [params.mcp.dispose()] : []),
-                    ...resources.map(async ({ pluginId, owner }) =>
-                        owner.retirePlugin(pluginId)),
+                    ...retireResources.map(async (retire) => retire()),
                 ]);
                 const failures = results
                     .filter((result): result is PromiseRejectedResult => result.status === 'rejected')

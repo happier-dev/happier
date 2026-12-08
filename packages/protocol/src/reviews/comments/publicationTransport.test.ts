@@ -483,6 +483,7 @@ describe('review comment publication transport', () => {
             content: {
               t: 'encrypted',
               c: sealAccountScopedBlobCiphertext({
+                writeRule: 'predecessor',
                 kind: 'review_comment_sensitive',
                 material: foreignMaterial,
                 payload: {

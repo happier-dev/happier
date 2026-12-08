@@ -1,4 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveLimitTable } from "@/app/plans/accountLimits";
+import { readAccountPlanEntitlementInTx } from "@/app/plans/accountPlanEntitlement";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -96,8 +99,44 @@ describe("Team member administration (SQLite integration)", () => {
             teamId, accountId, role, historyAccess,
         }));
         if (!admitted.ok) throw new Error(`admission failed: ${admitted.error}`);
+        if (admitted.outcome === "seat_pending") throw new Error("unexpected paid seat request");
         return admitted.membership;
     }
+
+    it.each([removeTeamMemberForActorInTx, suspendTeamMemberForActorInTx])(
+        "preserves the grace period when a paid Team withdraws membership",
+        async (withdraw) => {
+            const owner = await account();
+            const target = await account();
+            const acme = await db.team.create({ data: { name: "Paid Team" } });
+            await member(acme.id, owner.id, "owner");
+            const membership = await member(acme.id, target.id, "member");
+            await db.team.update({ where: { id: acme.id }, data: { paidSeats: 3 } });
+            const previousConfig = process.env.HAPPIER_PLANS__CONFIG;
+            process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+                v: 1, graceDays: 7, supporter: null, teams: { freeSeats: 3, limitsFromPlanId: "plus", seatPrices: [] },
+                plans: [{
+                    id: "plus", name: "Plus", prices: [{ interval: "month", amountMinor: 699, currency: "usd" }],
+                    limits: { sessionRetentionDays: 365, subagentRetentionDays: 30,
+                        toolOutputRetentionDays: 90, pinnedSessions: 500, artifactStorageBytes: null },
+                }],
+            });
+            try {
+                const table = resolveLimitTable(process.env);
+                const before = await inTx(tx => readAccountPlanEntitlementInTx(tx, target.id, table, new Date()));
+                expect(before?.resolved.plan?.id).toBe("plus");
+                const result = await inTx(async tx => await withdraw(tx, {
+                    teamId: acme.id, actorAccountId: owner.id, membershipId: membership.teamMembershipId,
+                }));
+                expect(result.ok).toBe(true);
+                const row = await db.account.findUniqueOrThrow({ where: { id: target.id } });
+                expect(row).toMatchObject({ plan: "plus", planSource: "team", planRenews: false, planEndsAt: expect.any(Date) });
+            } finally {
+                if (previousConfig === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+                else process.env.HAPPIER_PLANS__CONFIG = previousConfig;
+            }
+        },
+    );
 
     it("hides a Team the actor cannot see rather than reporting a permission problem", async () => {
         const stranger = await account();
@@ -320,9 +359,99 @@ describe("Team member administration (SQLite integration)", () => {
         }));
 
         expect(demoted.ok).toBe(true);
-        if (!demoted.ok) return;
+        if (!demoted.ok || "outcome" in demoted) return;
         expect(demoted.value.role).toBe("member");
         expect(demoted.value.id).toBe(firstMembership.teamMembershipId);
+    });
+
+    it("keeps paid guest promotion pending until its seat is confirmed", async () => {
+        const owner = await account();
+        const guest = await account();
+        const acme = await db.team.create({ data: { name: "Paid guest promotion", paidSeats: 1 } });
+        await db.teamMembership.create({ data: { teamId: acme.id, accountId: owner.id, role: "owner" } });
+        const guestMembership = await member(acme.id, guest.id, "guest");
+
+        const result = await inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id,
+            membershipId: guestMembership.teamMembershipId, role: "member",
+        }));
+
+        expect(result).toMatchObject({ ok: true, outcome: "seat_pending", requestId: expect.any(String) });
+        const unchanged = await db.teamMembership.findUniqueOrThrow({ where: { id: guestMembership.teamMembershipId } });
+        expect(unchanged.role).toBe("guest");
+    });
+
+    it("refuses a paid seat demotion that would exceed the guest ratio", async () => {
+        const owner = await account();
+        const seated = await account();
+        const guests = await Promise.all(Array.from({ length: 5 }, () => account()));
+        const acme = await db.team.create({ data: { name: "Paid guest demotion", paidSeats: 2 } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: acme.id, accountId: owner.id, role: "owner" },
+            { teamId: acme.id, accountId: seated.id, role: "member" },
+            ...guests.map(guest => ({ teamId: acme.id, accountId: guest.id, role: "guest" as const })),
+        ] });
+        const target = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: seated.id } },
+        });
+        const result = await inTx(tx => setTeamMemberRoleForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id, membershipId: target.id, role: "guest",
+        }));
+        expect(result).toMatchObject({ ok: false, error: "team_seats_required" });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: target.id } }))
+            .toMatchObject({ role: "member" });
+    });
+
+    it("does not reactivate a fourth person into a full Team Free", async () => {
+        const owner = await account();
+        const first = await account();
+        const second = await account();
+        const suspended = await account();
+        const acme = await team("Full free reactivation");
+        await db.teamMembership.createMany({ data: [
+            { teamId: acme.id, accountId: owner.id, role: "owner" },
+            { teamId: acme.id, accountId: first.id, role: "guest" },
+            { teamId: acme.id, accountId: second.id, role: "guest" },
+            { teamId: acme.id, accountId: suspended.id, role: "guest", status: "suspended" },
+        ] });
+        const target = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: suspended.id } },
+        });
+        vi.stubEnv("HAPPIER_FEATURE_PLANS__ENABLED", "true");
+        vi.stubEnv("HAPPIER_PLANS__CONFIG", "cloud");
+        vi.stubEnv("POLAR_ACCESS_TOKEN", "test-token");
+        try {
+            const result = await inTx(tx => reactivateTeamMemberForActorInTx(tx, {
+                teamId: acme.id, actorAccountId: owner.id, membershipId: target.id,
+            }));
+            expect(result).toMatchObject({ ok: false, error: "team_seats_required" });
+            expect(await db.teamMembership.findUniqueOrThrow({ where: { id: target.id } }))
+                .toMatchObject({ status: "suspended" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("does not reactivate a paid guest beyond five guests per seated member", async () => {
+        const owner = await account();
+        const guests = await Promise.all(Array.from({ length: 6 }, () => account()));
+        const acme = await db.team.create({ data: { name: "Paid guest reactivation", paidSeats: 1 } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: acme.id, accountId: owner.id, role: "owner" },
+            ...guests.map((guest, index) => ({
+                teamId: acme.id, accountId: guest.id, role: "guest" as const,
+                status: index === 5 ? "suspended" as const : "active" as const,
+            })),
+        ] });
+        const target = await db.teamMembership.findUniqueOrThrow({
+            where: { teamId_accountId: { teamId: acme.id, accountId: guests[5]!.id } },
+        });
+        const result = await inTx(tx => reactivateTeamMemberForActorInTx(tx, {
+            teamId: acme.id, actorAccountId: owner.id, membershipId: target.id,
+        }));
+        expect(result).toMatchObject({ ok: false, error: "team_seats_required" });
+        expect(await db.teamMembership.findUniqueOrThrow({ where: { id: target.id } }))
+            .toMatchObject({ status: "suspended" });
     });
 
     it("serializes competing owner removals so one active owner always survives", async () => {
@@ -384,7 +513,7 @@ describe("Team member administration (SQLite integration)", () => {
         }));
 
         expect(promoted.ok && suspended.ok && reactivated.ok).toBe(true);
-        if (!reactivated.ok || !suspended.ok) return;
+        if (!reactivated.ok || "outcome" in reactivated || !suspended.ok) return;
         expect(suspended.value.status).toBe("suspended");
         expect(reactivated.value.status).toBe("active");
         expect(reactivated.value.role).toBe("admin");
@@ -423,7 +552,7 @@ describe("Team member administration (SQLite integration)", () => {
         await member(acme.id, owner.id, "owner");
         const membership = await member(acme.id, person.id, "member");
         await db.teamMembership.update({ where: { id: membership.teamMembershipId }, data: { status } });
-        const group = await db.teamGroup.create({ data: { teamId: acme.id, name: "Leave Group", nameKey: "leave-group" } });
+        const group = await db.teamGroup.create({ data: { teamId: acme.id, name: storedPlainPrivateLabel("Leave Group") } });
         await db.teamGroupMembership.create({ data: {
             teamId: acme.id, teamGroupId: group.id, teamMembershipId: membership.teamMembershipId, nativeContribution: true,
         } });
@@ -531,7 +660,7 @@ describe("Team member administration (SQLite integration)", () => {
         await member(acme.id, owner.id, "owner");
         const first = await member(acme.id, target.id, "member");
         const group = await db.teamGroup.create({
-            data: { teamId: acme.id, name: "Developers", nameKey: "developers" },
+            data: { teamId: acme.id, name: storedPlainPrivateLabel("Developers") },
         });
         await db.teamGroupMembership.create({
             data: {
@@ -603,7 +732,7 @@ describe("Team member administration (SQLite integration)", () => {
 
         expect(suspend).toEqual({ ok: false, error: "managed_by_directory" });
         expect(role.ok).toBe(true);
-        if (!role.ok) return;
+        if (!role.ok || "outcome" in role) return;
         expect(role.value.role).toBe("admin");
         expect(role.value.management).toEqual({
             kind: "directory_source",
@@ -702,15 +831,16 @@ describe("Team member administration (SQLite integration)", () => {
         const groups = [];
         const originalBindings = [];
         for (const [index, contribution] of ["sole", "native", "other_source"].entries()) {
+            const groupName = `Group ${index}`;
             const created = await inTx((tx) => createTeamGroupForActorInTx(tx, {
-                teamId: acme.id, actorAccountId: owner.id, name: `Group ${index}`, requestKey: crypto.randomUUID(),
+                teamId: acme.id, actorAccountId: owner.id, groupId: crypto.randomUUID(), name: plainPrivateLabel(groupName), requestKey: crypto.randomUUID(),
             }));
             if (!created.ok) throw new Error(created.error);
             groups.push(created.value.id);
             for (const directorySource of contribution === "other_source" ? [source, nextSource] : [source]) {
                 await db.teamDirectoryGroup.create({ data: {
                     directorySourceId: directorySource.id, externalGroupId: created.value.id,
-                    externalDisplayName: created.value.name, state: "active",
+                    externalDisplayName: groupName, state: "active",
                 } });
                 await db.teamDirectoryGroupMember.create({ data: {
                     directorySourceId: directorySource.id, externalGroupId: created.value.id, externalUserId: "person",
@@ -891,7 +1021,7 @@ describe("Team member administration (SQLite integration)", () => {
             role: "owner",
         }));
         expect(recovered.ok).toBe(true);
-        if (!recovered.ok) return;
+        if (!recovered.ok || "outcome" in recovered) return;
         expect(recovered.value.role).toBe("owner");
         expect(recovered.value.historyAccess).toBe(survivorMembership.historyAccess);
 
@@ -931,7 +1061,7 @@ describe("Team member administration (SQLite integration)", () => {
             role: "owner",
         }));
         expect(recovered.ok).toBe(true);
-        if (!recovered.ok) return;
+        if (!recovered.ok || "outcome" in recovered) return;
         expect(recovered.value.role).toBe("owner");
 
         // Every recovery constraint still holds for the same composed actor.
@@ -1105,7 +1235,7 @@ describe("Team member administration (SQLite integration)", () => {
         }));
 
         expect(demoted.ok).toBe(true);
-        if (!demoted.ok) return;
+        if (!demoted.ok || "outcome" in demoted) return;
         expect(demoted.value.role).toBe("member");
         expect(demoted.value.capabilities).toEqual({
             setRole: false,
@@ -1217,6 +1347,32 @@ describe("Team member administration (SQLite integration)", () => {
             cursor: firstPage.value.nextCursor,
         }));
         expect(crossed).toEqual({ ok: false, error: "invalid_team_cursor" });
+    });
+
+    it("refuses growth beyond the Home cap through direct add and directory admission", async () => {
+        const owner = await account();
+        const directTarget = await account();
+        const directoryTarget = await account();
+        const acme = await team("Member cap");
+        await member(acme.id, owner.id, "owner");
+        const source = await workosSource(acme.id, "Directory at cap");
+        await db.teamProvisionedIdentity.create({ data: {
+            teamId: acme.id, directorySourceId: source.id, boundAccountId: directoryTarget.id, externalUserId: "person", state: "active",
+        } });
+        vi.stubEnv("HAPPIER_TEAMS__MAX_MEMBERS", "1");
+        try {
+            await expect(inTx(tx => addTeamMemberForActorInTx(tx, {
+                teamId: acme.id, actorAccountId: owner.id, accountId: directTarget.id,
+                role: "member", historyAccess: "from_membership",
+            }))).resolves.toEqual({ ok: false, error: "team_member_limit_reached" });
+            await expect(inTx(tx => applyExternalTeamMembershipInTx(tx, {
+                teamId: acme.id, accountId: directoryTarget.id, desired: "active", historyAccess: "from_membership",
+                source: { kind: "directory_source", directorySourceId: source.id, externalUserId: "person" },
+            }))).resolves.toEqual({ status: "management_conflict" });
+            await expect(db.teamMembership.count({ where: { teamId: acme.id } })).resolves.toBe(1);
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it("admits a direct add through the one minting owner and refuses an archived Team", async () => {

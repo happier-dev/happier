@@ -12,6 +12,21 @@ const initial = { id: 'everywhere', target: { t: 'allMachines' as const }, enabl
 const source: ReachRulesSource = { key: 'account/server', kind: 'mcp_server', itemId: 'server', rules: [initial], revision: 1, status: 'ready', valueAvailable: true };
 
 describe('reach rule optimistic state', () => {
+    it('distinguishes unread rules from a read empty value, and keeps read data through refresh', async () => {
+        const execute = vi.fn<ExecuteReachRules>();
+        const hook = await renderHook((props: ReachRulesSource) => useReachRulesState(props, execute), {
+            initialProps: { ...source, status: 'loading', rules: [], valueAvailable: false },
+        });
+        expect(hook.getCurrent()).toMatchObject({ status: 'loading', valueAvailable: false });
+        await hook.rerender({ ...source, status: 'loading' });
+        expect(hook.getCurrent()).toMatchObject({ status: 'loading', valueAvailable: true, rules: [initial] });
+        expect(await hook.getCurrent().change({ kind: 'replace', rules: [] })).toEqual({ ok: false, message: 'catalog_unavailable' });
+        expect(execute).not.toHaveBeenCalled();
+        await hook.rerender({ ...source, rules: [] });
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', valueAvailable: true, rules: [] });
+        await hook.rerender({ ...source, status: 'loading', rules: [] });
+        expect(hook.getCurrent()).toMatchObject({ status: 'loading', valueAvailable: true, rules: [] });
+    });
     it('refuses Undo when no acknowledged write has a previous rule set', async () => {
         const execute = vi.fn<ExecuteReachRules>();
         const hook = await renderHook(() => useReachRulesState(source, execute));
@@ -42,7 +57,7 @@ describe('reach rule optimistic state', () => {
         act(() => { write = hook.getCurrent().change({ kind: 'replace', rules: [{ target: initial.target, enabled: false }] }); });
         expect(hook.getCurrent().rules[0]?.enabled).toBe(false);
         await act(async () => { pending.resolve({ ok: true, result: { ok: false, code: 'conflict' } }); await write; });
-        expect(await write).toEqual({ ok: false, message: 'conflict' });
+        expect(await write).toEqual({ ok: false, code: 'conflict', message: 'conflict' });
         expect(hook.getCurrent().rules).toEqual([initial]);
     });
     it('serializes rapid edits and preserves both changes through acknowledgements and a stale read', async () => {
@@ -79,7 +94,7 @@ describe('reach rule optimistic state', () => {
             .mockResolvedValueOnce({ ok: true, result: { ok: false, code: 'conflict' } });
         const hook = await renderHook((props: ReachRulesSource) => useReachRulesState(props, execute), { initialProps: source });
         await act(async () => { await hook.getCurrent().change({ kind: 'write', write: { place: initial.target, state: 'off' } }); });
-        await act(async () => { expect(await hook.getCurrent().undoLast()).toEqual({ ok: false, message: 'conflict' }); });
+        await act(async () => { expect(await hook.getCurrent().undoLast()).toEqual({ ok: false, code: 'conflict', message: 'conflict' }); });
         expect(hook.getCurrent().rules).toEqual([off]);
         await hook.rerender({ ...source, status: 'unavailable' });
         expect(hook.getCurrent().rules).toEqual([off]);

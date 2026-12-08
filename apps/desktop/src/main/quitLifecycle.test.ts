@@ -15,22 +15,36 @@ function createHarness(options: Readonly<{
     // Electron's app/window/WebContents are the OS/process boundary; lifecycle logic stays real.
     const app = new EventEmitter();
     let quitCalls = 0;
-    const electronApp = Object.assign(app, { quit: () => { quitCalls += 1; } }) as unknown as Pick<App, 'on' | 'quit'>;
+    const exitCodes: number[] = [];
+    const electronApp = Object.assign(app, {
+        quit: () => { quitCalls += 1; },
+        exit: (code: number) => { exitCodes.push(code); },
+    }) as unknown as Pick<App, 'on' | 'quit' | 'exit'>;
     const window = new EventEmitter();
+    let windowDestroyed = false;
     const messages: unknown[] = [];
-    const sender = {
+    const senderEvents = new EventEmitter();
+    const sender = Object.assign(senderEvents, {
+        id: 1,
         isDestroyed: () => options.senderDestroyed === true,
         send: (_channel: string, message: unknown) => messages.push(message),
-    } as unknown as WebContents;
-    const electronWindow = Object.assign(window, { webContents: sender }) as unknown as BrowserWindow;
+    }) as unknown as WebContents;
+    const electronWindow = Object.defineProperty(window, 'webContents', {
+        get: () => {
+            if (windowDestroyed) throw new TypeError('Object has been destroyed');
+            return sender;
+        },
+    }) as unknown as BrowserWindow;
     const eventBus = new DesktopEventBus();
     if (options.rendererReady !== false) eventBus.listen('desktop_app_exit_requested', 11, sender);
     let openCount = 0;
     let showCount = 0;
     let shutdownCount = 0;
+    const releasedSenders: number[] = [];
     const lifecycle = new DesktopQuitLifecycle({
         app: electronApp,
         eventBus,
+        releaseHttpRequests: senderId => { releasedSenders.push(senderId); },
         ensureMainWindow: async () => { openCount += 1; },
         showMainWindow: () => { showCount += 1; },
         shutdownForProcessExit: async () => {
@@ -41,12 +55,13 @@ function createHarness(options: Readonly<{
     if (options.windowOpen !== false) lifecycle.attachWindow(electronWindow);
     const emit = (emitter: EventEmitter, name: string) => {
         let prevented = false;
+        if (emitter === window && name === 'closed') windowDestroyed = true;
         emitter.emit(name, { preventDefault: () => { prevented = true; } });
         return prevented;
     };
     return {
-        app, window, sender, eventBus, lifecycle, messages, emit,
-        readState: () => ({ quitCalls, openCount, showCount, shutdownCount }),
+        app, window, sender, senderEvents, eventBus, lifecycle, messages, emit, releasedSenders,
+        readState: () => ({ quitCalls, exitCodes, openCount, showCount, shutdownCount }),
     };
 }
 
@@ -62,6 +77,7 @@ test('application Quit waits for one renderer handoff and repeated Quit cannot b
     }]);
     assert.equal(host.readState().quitCalls, 0);
     assert.equal(host.readState().shutdownCount, 0);
+    assert.deepEqual(host.readState().exitCodes, []);
 });
 
 test('ordinary window close retains the renderer until the shared quit owner answers', async () => {
@@ -107,13 +123,16 @@ test('an accepted exit releases close/quit interception and settles Iroh before 
     assert.equal(host.readState().quitCalls, 1);
     assert.equal(host.emit(host.app, 'before-quit'), false);
     assert.equal(host.emit(host.window, 'close'), false);
+    assert.doesNotThrow(() => host.emit(host.window, 'closed'));
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+    assert.deepEqual(host.releasedSenders, [1]);
     assert.equal(host.emit(host.app, 'will-quit'), true);
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(host.readState().shutdownCount, 1);
-    assert.equal(host.readState().quitCalls, 2);
-    assert.equal(host.emit(host.app, 'will-quit'), false);
+    assert.deepEqual(host.readState().exitCodes, [0]);
+    assert.equal(host.readState().quitCalls, 1);
     host.app.emit('window-all-closed');
-    assert.equal(host.readState().quitCalls, 2);
+    assert.equal(host.readState().quitCalls, 1);
     assert.equal(host.messages.length, 1);
 });
 
@@ -142,8 +161,26 @@ test('repeated Quit cannot bypass an in-flight final Iroh shutdown', async () =>
     assert.equal(host.emit(host.app, 'will-quit'), true);
     assert.equal(host.emit(host.app, 'will-quit'), true);
     assert.equal(host.readState().shutdownCount, 1);
+    assert.deepEqual(host.readState().exitCodes, []);
     finishIroh();
     await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.equal(host.emit(host.app, 'will-quit'), false);
-    assert.equal(host.readState().quitCalls, 2);
+    assert.deepEqual(host.readState().exitCodes, [0]);
+    assert.equal(host.readState().quitCalls, 1);
+});
+
+test('a replaced renderer document releases its subscriptions and HTTP requests', () => {
+    const host = createHarness();
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 1);
+    assert.deepEqual(host.releasedSenders, []);
+
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+    assert.deepEqual(host.releasedSenders, [1]);
+
+    host.eventBus.listen('desktop_app_exit_requested', 11, host.sender);
+    host.senderEvents.emit('render-process-gone');
+    assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+    assert.deepEqual(host.releasedSenders, [1, 1]);
 });

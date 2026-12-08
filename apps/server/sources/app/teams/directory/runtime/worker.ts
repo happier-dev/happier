@@ -1,9 +1,9 @@
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireGlobalLock } from "@/storage/globalLock";
-import { warn } from "@/utils/logging/log";
-import { DirectoryProjectionInvariantError } from "../directoryProjectionRepository";
+import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
 import {
     runActiveWorkosDirectoryIncremental,
+    classifyThrownDirectorySyncFailure,
     runClaimedDirectoryProjectionReconcile,
     type DirectoryProjectionCatchUp,
     type DirectoryProjectionScan,
@@ -13,49 +13,16 @@ import {
     claimDirectorySourceFullReconcile,
     claimWorkosDirectorySourceIncremental,
     findNextDirectorySourceDueForSync,
-    markActiveWorkosDirectoryPollFailed,
+    hasDirectorySourceDueForSync,
     markDirectorySourceReconcileFailed,
+    readNextDirectorySourceDueAt,
 } from "../directorySourceService";
-import { registerEnterpriseIdentitySyncNudge } from "./directorySyncWake";
+import { subscribeHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { readEnterpriseIdentitySyncLockTtlMs } from "./directorySyncPolicy";
 
 const DIRECTORY_WORKER_LOCK_KEY = "server.enterprise-identity.sync";
 const DIRECTORY_WORKER_INTERVAL_MS = 60_000;
-
-/**
- * What a thrown pass failure means for the source that raised it.
- *
- * A broken ownership invariant cannot be repaired by asking the provider again,
- * and `directory_sync_unavailable` is retryable, so classifying it that way is
- * what turned an invariant violation into an unbounded silent retry. It is a
- * non-retryable source refusal (`NON_RETRYABLE_DIRECTORY_ERRORS`), which stops
- * the selector from re-offering the source until an administrator acts.
- *
- * The cause is diagnosed here — and only here — because this is the one place
- * the error object still exists; the persisted row carries the safe code alone.
- * Only our own invariant messages (static literals) are logged verbatim; an
- * upstream failure contributes its constructor name, never a provider message
- * that could carry a URL, header or credential.
- */
-function classifyThrownDirectorySyncFailure(
-    cause: unknown,
-    context: Readonly<{ sourceId: string; mode: "incremental" | "full" }>,
-): "directory_source_identity_mismatch" | "directory_sync_unavailable" {
-    const invariant = cause instanceof DirectoryProjectionInvariantError;
-    warn(
-        {
-            module: "enterprise-identity-sync-worker",
-            sourceId: context.sourceId,
-            mode: context.mode,
-            invariant,
-            reason: invariant
-                ? cause.message
-                : cause instanceof Error ? cause.constructor.name : typeof cause,
-        },
-        "enterprise identity sync pass failed",
-    );
-    return invariant ? "directory_source_identity_mismatch" : "directory_sync_unavailable";
-}
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export type EnterpriseIdentitySyncWorkerPassResult =
     | Readonly<{ status: "disabled" | "idle" | "locked" | "stale" }>
@@ -67,6 +34,7 @@ export async function runEnterpriseIdentitySyncWorkerPass(params: Readonly<{
     scan?: DirectoryProjectionScan;
     catchUp?: DirectoryProjectionCatchUp;
 }> = {}): Promise<EnterpriseIdentitySyncWorkerPassResult> {
+    if (!await hasDirectorySourceDueForSync()) return { status: "idle" };
     // Each pass reads the Home-effective configuration, so a Home switch applies on the next pass.
     const env = await readHomeEffectiveEnv({ env: params.env });
     if (!isServerFeatureEnabledForRequest("teams", env)) return { status: "disabled" };
@@ -94,41 +62,13 @@ export async function runEnterpriseIdentitySyncWorkerPass(params: Readonly<{
                 const claim = await claimWorkosDirectorySourceIncremental({ sourceId: due.id });
                 if (!claim.ok) continue;
                 if (!await renewLease()) return { status: "stale" };
-                let result: Awaited<ReturnType<typeof runActiveWorkosDirectoryIncremental>>;
-                try {
-                    result = await runActiveWorkosDirectoryIncremental({
-                        source: claim.source,
-                        env,
-                        catchUp: async (input) => {
-                            const caughtUp = await (params.catchUp ?? catchUpDirectorySource)({ ...input, env });
-                            if (!await renewLease()) return { ok: false, code: "stale_run" };
-                            return caughtUp;
-                        },
-                        signal: params.signal,
-                        beforeProjectionWrite: renewLease,
-                    });
-                } catch (cause) {
-                    const errorCode = classifyThrownDirectorySyncFailure(cause, {
-                        sourceId: claim.source.id,
-                        mode: "incremental",
-                    });
-                    if (!await renewLease()) return { status: "stale" };
-                    const expectedPosition = claim.source.eventCursor !== null
-                        ? { eventCursor: claim.source.eventCursor } as const
-                        : claim.source.eventRangeStart !== null
-                            ? { eventCursor: null, eventRangeStart: claim.source.eventRangeStart } as const
-                            : null;
-                    if (expectedPosition) {
-                        await markActiveWorkosDirectoryPollFailed({
-                            sourceId: claim.source.id,
-                            expectedPosition,
-                            errorCode,
-                            consecutiveFailureCount: claim.source.consecutiveFailureCount ?? 0,
-                        });
-                    }
-                    lastResult = { status: "failed", sourceId: claim.source.id };
-                    continue;
-                }
+                const result = await runActiveWorkosDirectoryIncremental({
+                    source: claim.source,
+                    env,
+                    catchUp: input => (params.catchUp ?? catchUpDirectorySource)({ ...input, env }),
+                    signal: params.signal,
+                    beforeProjectionWrite: renewLease,
+                });
                 if (result.status === "stale") {
                     if (leaseLost) return { status: "stale" };
                     continue;
@@ -187,6 +127,7 @@ export async function runEnterpriseIdentitySyncWorkerPass(params: Readonly<{
 
 export function startEnterpriseIdentitySyncWorker(params: Readonly<{
     env?: NodeJS.ProcessEnv;
+    redisEnabled?: boolean;
     scan?: DirectoryProjectionScan;
     catchUp?: DirectoryProjectionCatchUp;
 }> = {}): Readonly<{ stop: () => Promise<void>; nudge: () => void }> | null {
@@ -196,31 +137,86 @@ export function startEnterpriseIdentitySyncWorker(params: Readonly<{
 
     const controller = new AbortController();
     let stopped = false;
+    let dirty = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let scheduledAtMs = Number.POSITIVE_INFINITY;
     let active: Promise<void> | null = null;
 
+    const clearTimer = () => {
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
+        scheduledAtMs = Number.POSITIVE_INFINITY;
+    };
+
     const schedule = (delayMs: number) => {
-        if (stopped || timer !== null) return;
+        if (stopped) return;
+        const boundedDelay = Math.max(0, Math.min(MAX_TIMEOUT_MS, Math.trunc(delayMs)));
+        if (active) {
+            if (boundedDelay === 0) dirty = true;
+            return;
+        }
+        const targetAtMs = Date.now() + boundedDelay;
+        if (timer !== null && scheduledAtMs <= targetAtMs) return;
+        clearTimer();
+        scheduledAtMs = targetAtMs;
         timer = setTimeout(() => {
             timer = null;
+            scheduledAtMs = Number.POSITIVE_INFINITY;
             void trigger();
-        }, delayMs);
+        }, boundedDelay);
         timer.unref?.();
     };
     const trigger = async (): Promise<void> => {
         if (stopped || active) return;
-        active = runEnterpriseIdentitySyncWorkerPass({
-            env,
-            signal: controller.signal,
-            scan: params.scan,
-            catchUp: params.catchUp,
-        }).then(() => undefined, () => undefined);
+        clearTimer();
+        let passOutcome: EnterpriseIdentitySyncWorkerPassResult | null = null;
+        active = withWebLatencyProducerTrace("producer.team-directory", async () => {
+            passOutcome = await runEnterpriseIdentitySyncWorkerPass({
+                env,
+                signal: controller.signal,
+                scan: params.scan,
+                catchUp: params.catchUp,
+            });
+        }).then(() => undefined, () => {
+            passOutcome = null;
+        });
         await active;
         active = null;
-        schedule(DIRECTORY_WORKER_INTERVAL_MS);
+        if (stopped) return;
+        if (dirty) {
+            dirty = false;
+            schedule(0);
+            return;
+        }
+        const outcome = passOutcome as EnterpriseIdentitySyncWorkerPassResult | null;
+        if (
+            outcome === null
+            || outcome.status === "locked"
+            || outcome.status === "disabled"
+            || outcome.status === "stale"
+        ) {
+            schedule(DIRECTORY_WORKER_INTERVAL_MS);
+            return;
+        }
+        let nextDueAt: Date | null;
+        try {
+            nextDueAt = await readNextDirectorySourceDueAt();
+        } catch {
+            if (!stopped) schedule(DIRECTORY_WORKER_INTERVAL_MS);
+            return;
+        }
+        if (stopped) return;
+        if (dirty) {
+            dirty = false;
+            schedule(0);
+            return;
+        }
+        if (nextDueAt === null) return;
+        const delayMs = nextDueAt.getTime() - Date.now();
+        schedule(outcome.status === "idle" && delayMs <= 0 ? DIRECTORY_WORKER_INTERVAL_MS : Math.max(0, delayMs));
     };
 
-    const unregisterNudge = registerEnterpriseIdentitySyncNudge(() => schedule(0));
+    const unsubscribeWake = subscribeHomeWorkerWake("directory", () => schedule(0), params.redisEnabled ?? false);
     schedule(0);
     return {
         nudge: () => schedule(0),
@@ -228,10 +224,9 @@ export function startEnterpriseIdentitySyncWorker(params: Readonly<{
             if (stopped) return;
             stopped = true;
             controller.abort();
-            if (timer) clearTimeout(timer);
-            timer = null;
+            clearTimer();
+            unsubscribeWake();
             await active;
-            unregisterNudge();
         },
     };
 }

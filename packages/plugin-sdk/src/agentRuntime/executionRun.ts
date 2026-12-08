@@ -1,8 +1,10 @@
 import type { PluginDiagnosticData } from '../diagnostics.js';
+import { isPluginError } from '../errors.js';
 import type { PluginContributionRef } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
 import type { PluginJsonSchemaV2 } from '../actions/actionTypeMap.generated.js';
-import type { ProviderBoundModelRef } from '@happier-dev/protocol';
+import type { AgentExecutionTargetV1, ProviderBoundModelRef } from '@happier-dev/protocol';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentExecutionRunEventV1 } from '@happier-dev/protocol/runtime';
 import type { AgentExecutionRunHostServicesV1, AgentRuntimeContext } from './context.js';
 import type {
@@ -33,6 +35,12 @@ export type AgentExecutionRunOpenRequest =
     runId: string;
     cwd: string;
     profile: PluginContributionRef;
+    /** Admitted Agent whose existing credential binding this engine drives. */
+    runnerAgentTarget?: AgentExecutionTargetV1;
+    /** Host-produced model-source purposes, independent of inherited environment contents. */
+    runnerConnectedAccountPurposes?: readonly string[];
+    /** Runner Agent-owned translation of those selected credentials for the engine. */
+    runnerConnectedAccountMaterialization?: AgentSessionProviderBinding['materialization'];
     launchEnvironment?: AgentLaunchEnvironment;
     modelSelection?: ProviderBoundModelRef;
     configuration?: AgentSessionConfigurationSnapshot;
@@ -92,6 +100,12 @@ export interface AgentExecutionRunRuntime extends Disposable {
     }>,
   ): Promise<AgentExecutionRunSendResult>;
   stop(options?: Readonly<{ signal?: AbortSignal }>): Promise<AgentExecutionRunStopResult>;
+  /**
+   * Resolves when finite execution and its native cleanup have finished. Hosts
+   * retain invocation resources until then, independently of Run terminal truth.
+   * This does not request cancellation; call stop() before waiting on active work.
+   */
+  waitForSettlement?(): Promise<void>;
   /**
    * Subscribes to ordered Run events. The first watcher synchronously receives
    * events published before `open()` settled, closing the open/watch race; that
@@ -172,7 +186,9 @@ export type AgentExecutionRunConversationEventV1 = AgentSessionRuntimeEvent exte
  * Scope-neutral provider conversation used by shared protocol composers. It
  * deliberately carries no Happier Session identity or Session-only services.
  */
-export interface AgentExecutionRunConversationRuntimeV1 extends Disposable {
+export interface AgentExecutionRunConversationRuntimeV1<
+  Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
+> extends Disposable {
   send(
     request: AgentSessionSendRequest,
     options?: AgentExecutionRunConversationSendOptionsV1,
@@ -188,7 +204,7 @@ export interface AgentExecutionRunConversationRuntimeV1 extends Disposable {
     turnId?: string;
     diagnostic?: PluginDiagnosticData;
   }>>;
-  watch(listener: (event: AgentExecutionRunConversationEventV1) => void): Disposable;
+  watch(listener: (event: Event) => void): Disposable;
 }
 
 export type AgentExecutionRunConversationSendOptionsV1 = Readonly<{
@@ -203,12 +219,17 @@ export type AgentExecutionRunConversationSendOptionsV1 = Readonly<{
   causalPermissionAuthority?: AgentSessionSendRequest['causalPermissionAuthority'];
 }>;
 
-export type AgentExecutionRunConversationAdapterOptionsV1 = Readonly<{
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' | 'resume' }>;
+export type AgentExecutionRunConversationAdapterOptionsV1<
+  Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
+> = Readonly<{
+  /** Opening is host-supplied. Only a create request carries an initial input. */
+  request: AgentExecutionRunOpenRequest;
   openConversation():
-    | AgentExecutionRunConversationRuntimeV1
-    | Promise<AgentExecutionRunConversationRuntimeV1>;
-  readCheckpointId?: (event: AgentExecutionRunConversationEventV1) => string | null;
+    | AgentExecutionRunConversationRuntimeV1<Event>
+    | Promise<AgentExecutionRunConversationRuntimeV1<Event>>;
+  readCheckpointId?: (event: Event) => string | null;
+  /** Observes only the active turn's usage, preserving the provider's exact event. */
+  observeUsage?: (event: Extract<Event, { kind: 'usage-observed' | 'skill-usage' }>) => void;
 }>;
 
 type AgentExecutionRunEventInput = AgentExecutionRunEvent extends infer Event
@@ -238,6 +259,7 @@ export type AgentFiniteExecutionRunHostOptions = Readonly<{
     signal: AbortSignal;
     emit(event: AgentFiniteExecutionRunProgressEvent): void;
   }>): Promise<AgentFiniteExecutionRunResult>;
+  /** Supplies a diagnostic for an untyped execution failure. */
   mapFailure(error: unknown): PluginDiagnosticData;
   unsupportedSendDiagnostic: PluginDiagnosticData;
 }>;
@@ -356,6 +378,21 @@ function createExecutionRunLifecycle(
   return lifecycle;
 }
 
+function readPluginErrorDiagnostic(error: unknown): PluginDiagnosticData | undefined {
+  if (!isPluginError(error)) return undefined;
+  const { details, failureCause, remediation } = error.data;
+  return {
+    code: error.code,
+    severity: 'error',
+    message: error.message,
+    details: failureCause === undefined ? details : {
+      ...(isJsonObject(details) ? details : details === undefined ? {} : { producerDetails: details }),
+      failureCause,
+    },
+    ...(remediation === undefined ? {} : { remediation }),
+  };
+}
+
 /**
  * Runs one native finite operation behind the canonical Execution Run event,
  * cancellation, replay, terminalization, and disposal lifecycle.
@@ -392,7 +429,7 @@ export function createFiniteExecutionRunHostRuntime(
     } catch (error) {
       result = signal.aborted
         ? { status: 'cancelled' }
-        : { status: 'failed', diagnostic: options.mapFailure(error) };
+        : { status: 'failed', diagnostic: readPluginErrorDiagnostic(error) ?? options.mapFailure(error) };
     }
     if (result.status === 'complete') {
       lifecycle.emit({ kind: 'run-complete' });
@@ -408,25 +445,15 @@ export function createFiniteExecutionRunHostRuntime(
       });
     }
   })();
-  return lifecycle.runtime;
+  return Object.freeze({
+    ...lifecycle.runtime,
+    waitForSettlement: () => execution,
+  });
 }
 
-type ExecutionRunConversationRuntimeOptions<Event extends AgentExecutionRunConversationEventV1> = Readonly<{
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' | 'resume' }>;
-  readCheckpointId?: (event: Event) => string | null;
-  observeEvent?: (event: Event) => void;
-}>;
-
-type ExecutionRunConversationRuntime<Event extends AgentExecutionRunConversationEventV1> = Readonly<{
-  send: AgentExecutionRunConversationRuntimeV1['send'];
-  cancel?: AgentExecutionRunConversationRuntimeV1['cancel'];
-  watch(listener: (event: Event) => void): Disposable;
-  dispose(): void | Promise<void>;
-}>;
-
 function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionRunConversationEventV1>(
-  options: ExecutionRunConversationRuntimeOptions<Event>,
-  session: ExecutionRunConversationRuntime<Event>,
+  options: Omit<AgentExecutionRunConversationAdapterOptionsV1<Event>, 'openConversation'>,
+  session: AgentExecutionRunConversationRuntimeV1<Event>,
 ): AgentExecutionRunRuntime {
   let turnOrdinal = 0;
   let activeTurnId: string | null = null;
@@ -464,7 +491,8 @@ function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionR
             : {}),
         }, sendOptions);
       } catch (error) {
-        emit({ kind: 'run-failed' });
+        const diagnostic = readPluginErrorDiagnostic(error);
+        emit({ kind: 'run-failed', ...(diagnostic === undefined ? {} : { diagnostic }) });
         try {
           await lifecycle.runtime.dispose();
         } catch {
@@ -507,7 +535,15 @@ function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionR
         return;
       }
       try {
-        options.observeEvent?.(event);
+        if (event.kind === 'usage-observed' && !options.observeUsage) {
+          // Session-backed callers already own publication through their
+          // explicit observer. Detached finite Runs carry the same payload.
+          const { sessionId: _sessionId, sequence: _sequence, emittedAtMs, ...usage } = event as
+            Extract<Event, { kind: 'usage-observed' }> & { sessionId?: string; sequence?: number };
+          lifecycle.emit(usage, emittedAtMs);
+        }
+        // The kind check narrows the generic event to its usage members.
+        options.observeUsage?.(event as Extract<Event, { kind: 'usage-observed' | 'skill-usage' }>);
       } catch {
         // Usage publication is observational and cannot change Run lifecycle.
       }
@@ -560,7 +596,8 @@ function createExecutionRunRuntimeFromConversation<Event extends AgentExecutionR
     switch (event.kind) {
       case 'message-delta':
         lifecycle.emit({ kind: 'output-delta', channel: event.channel, text: event.text,
-          ...(event.messageId ? { messageId: event.messageId } : {}) }, event.emittedAtMs);
+          ...(event.messageId ? { messageId: event.messageId } : {}),
+          ...(event.phase ? { phase: event.phase } : {}) }, event.emittedAtMs);
         return;
       case 'transcript-message-committed':
         if (event.role !== 'assistant') return;
@@ -626,46 +663,15 @@ function createSessionOpenRequestFromExecutionRun(
 export async function createExecutionRunHostBackendFromSessionRuntime(
   options: AgentExecutionRunSessionAdapterOptions,
 ): Promise<AgentExecutionRunRuntime> {
-  let session: AgentSessionRuntime | null = null;
-  let runtime: AgentExecutionRunRuntime | null = null;
-  try {
-    session = await options.openSession(createSessionOpenRequestFromExecutionRun(
+  return await createExecutionRunHostBackendFromConversationRuntime<AgentSessionRuntimeEvent>({
+    request: options.request,
+    openConversation: async () => await options.openSession(createSessionOpenRequestFromExecutionRun(
       options.request,
       options.sessionId,
-    ));
-    runtime = createExecutionRunRuntimeFromConversation({
-      request: options.request,
-      ...(options.readCheckpointId ? { readCheckpointId: options.readCheckpointId } : {}),
-      ...(options.observeSessionUsage
-        ? {
-            observeEvent(event: AgentSessionRuntimeEvent) {
-              if (event.kind === 'usage-observed' || event.kind === 'skill-usage') options.observeSessionUsage!(event);
-            },
-          }
-        : {}),
-    }, {
-      send: (request, sendOptions) => session!.send(request, sendOptions),
-      ...(session.cancel
-        ? { cancel: (request, cancelOptions) => session!.cancel!(request, cancelOptions) }
-        : {}),
-      watch(listener: (event: AgentSessionRuntimeEvent) => void) {
-        return session!.watch(listener);
-      },
-      dispose: () => session!.dispose(),
-    });
-    if (options.request.kind === 'create') {
-      const result = await runtime.send(options.request.input);
-      if (result.status !== 'admitted') await runtime.dispose();
-    }
-    return runtime;
-  } catch (error) {
-    try {
-      await (runtime?.dispose() ?? session?.dispose());
-    } catch {
-      // Preserve the opening or send failure; cleanup has already been attempted.
-    }
-    throw error;
-  }
+    )),
+    ...(options.readCheckpointId ? { readCheckpointId: options.readCheckpointId } : {}),
+    ...(options.observeSessionUsage ? { observeUsage: options.observeSessionUsage } : {}),
+  });
 }
 
 /**
@@ -673,10 +679,12 @@ export async function createExecutionRunHostBackendFromSessionRuntime(
  * canonical Execution Run lifecycle. This is the truthful path used by
  * versioned protocol composers such as ACP execution-run V1.
  */
-export async function createExecutionRunHostBackendFromConversationRuntime(
-  options: AgentExecutionRunConversationAdapterOptionsV1,
+export async function createExecutionRunHostBackendFromConversationRuntime<
+  Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
+>(
+  options: AgentExecutionRunConversationAdapterOptionsV1<Event>,
 ): Promise<AgentExecutionRunRuntime> {
-  let conversation: AgentExecutionRunConversationRuntimeV1 | null = null;
+  let conversation: AgentExecutionRunConversationRuntimeV1<Event> | null = null;
   let runtime: AgentExecutionRunRuntime | null = null;
   try {
     conversation = await options.openConversation();

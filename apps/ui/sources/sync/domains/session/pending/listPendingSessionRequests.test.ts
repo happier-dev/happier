@@ -1,11 +1,61 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { readSessionPresentationCompletedRequests } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
-import { listPendingSessionRequests } from './listPendingSessionRequests';
+import { storage } from '@/sync/domains/state/storageStore';
+import { buildTranscriptRenderableAggregate } from '@/sync/domains/session/listing/transcriptRenderableAggregate';
+import {
+    deriveLatestPendingRequestObservedAtFromSession,
+    derivePendingRequestFlagsFromSession,
+    listPendingSessionRequests,
+} from './listPendingSessionRequests';
+import { sessionRuntimeObservations } from '../sessionRuntimeObservation';
+import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { buildSessionListRenderableFromSession } from '../listing/sessionListRenderable';
+
+afterEach(() => sessionRuntimeObservations.clear());
 
 describe('pending request facts adapter', () => {
+    it('keeps hostless questions closed after unarchive using their historical Turn and restores lasting questions', () => {
+        const session = createSessionFixture({ id: 'hostless-question', active: false,
+            agentState: { requests: {
+                scoped: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 100, turnId: 'older-turn' },
+                lasting: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: 150 },
+            } }, latestTurnId: 'latest-turn', latestTurnStatus: 'completed',
+            sessionTurns: buildSessionTurnsProjectionV1({ sessionId: 'hostless-question', updatedAt: 200,
+                turns: [{ turnId: 'older-turn', status: 'cancelled', startedAt: 1, updatedAt: 200 }] }) });
+        const archived = { ...session, archivedAt: 300 };
+        expect(listPendingSessionRequests(archived, [])).toEqual([]);
+        expect(derivePendingRequestFlagsFromSession(archived, []).hasPendingUserActionRequests).toBe(false);
+        expect(buildSessionListRenderableFromSession(archived).hasPendingUserActionRequests).toBe(false);
+        const unarchived = { ...archived, archivedAt: null };
+        expect(listPendingSessionRequests(unarchived, []).map(request => request.id)).toEqual(['lasting']);
+        expect(deriveLatestPendingRequestObservedAtFromSession(unarchived, [])).toBe(150);
+        const row = buildSessionListRenderableFromSession(unarchived);
+        expect(row.hasPendingUserActionRequests).toBe(true);
+        expect(row.pendingRequestObservedAt).toBe(150);
+    });
+
+    it.each([undefined, 1_200])('orders projected pending fallback against the full-publication witness (observedAt %s)', observedAt => {
+        const session = createSessionFixture({ id: 'pending-witness', serverId: 'pending-witness-home',
+            active: true, updatedAt: 1_000, metadata: null, agentState: null,
+            pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+            ...(observedAt !== undefined ? { pendingRequestObservedAt: observedAt } : {}) });
+        const messages: Message[] = [{ id: 'terminal-permission', kind: 'tool-call', localId: null, createdAt: 1_500,
+            tool: { id: 'terminal-tool', name: 'Bash', state: 'completed', input: {}, createdAt: 1_500,
+                startedAt: 1_500, completedAt: 1_600, description: null,
+                permission: { id: 'terminal-permission', status: 'approved' } }, children: [] }];
+        const address = { serverId: 'pending-witness-home', sessionId: session.id };
+        sessionRuntimeObservations.observe(address, { active: true, activeAt: 1_000 });
+        sessionRuntimeObservations.recordFullPublication(address, 2_000);
+
+        expect(derivePendingRequestFlagsFromSession(session, messages).hasPendingPermissionRequests).toBe(observedAt === undefined);
+        expect(derivePendingRequestFlagsFromSession({ ...session, serverId: 'different-home' }, messages).hasPendingPermissionRequests).toBe(false);
+        expect(derivePendingRequestFlagsFromSession({ ...session, serverId: undefined }, messages).hasPendingPermissionRequests).toBe(false);
+        expect(session.updatedAt).toBe(1_000);
+    });
+
     it('uses stored public completions for recipients, ignoring additive fields but rejecting invalid known fields', () => {
         const requestId = 'permission-publicly-completed';
         const createdAt = 1_000;
@@ -103,4 +153,56 @@ describe('pending request facts adapter', () => {
         ]);
     });
 
+    describe('stored transcript request states', () => {
+        const initialStorageState = storage.getState();
+        afterEach(() => { storage.setState(initialStorageState, true); });
+
+        function createPendingPermissionMessage(): Message {
+            return { id: 'stored-permission', kind: 'tool-call', localId: null, createdAt: 1_000, children: [],
+                tool: { id: 'stored-tool', name: 'Bash', state: 'running', input: {}, createdAt: 1_000,
+                    startedAt: 1_000, completedAt: null, description: null,
+                    permission: { id: 'stored-permission', status: 'pending' } } };
+        }
+
+        function storeTranscript(sessionId: string, message: Message, aggregateCompletedRequests: Record<string, unknown> | null, onRead: () => void) {
+            const messagesById: Record<string, Message> = {};
+            Object.defineProperty(messagesById, message.id, { enumerable: true, get: () => { onRead(); return message; } });
+            storage.setState({
+                ...initialStorageState,
+                sessionMessages: {
+                    [sessionId]: {
+                        ...initialStorageState.sessionMessages[sessionId],
+                        messageIdsOldestFirst: [message.id],
+                        messagesById,
+                        messagesMap: messagesById,
+                        messagesVersion: 2,
+                        isLoaded: true,
+                        renderableAggregate: buildTranscriptRenderableAggregate({ messages: [message], completedRequests: aggregateCompletedRequests }),
+                    } as never,
+                },
+            }, true);
+        }
+
+        it('serves callers without messages from the store aggregate instead of walking the transcript', () => {
+            const session = createSessionFixture({ id: 'stored-aggregate', active: true, metadata: null, agentState: null });
+            let messageReads = 0;
+            storeTranscript(session.id, createPendingPermissionMessage(), null, () => { messageReads += 1; });
+
+            expect(derivePendingRequestFlagsFromSession(session).hasPendingPermissionRequests).toBe(true);
+            expect(deriveLatestPendingRequestObservedAtFromSession(session)).toBe(1_000);
+            expect(listPendingSessionRequests(session).map((request) => request.id)).toEqual(['stored-permission']);
+            expect(messageReads).toBe(0);
+        });
+
+        it('walks the stored transcript once when the aggregate was folded against other completions', () => {
+            const completedRequests = { 'stored-permission': { tool: 'Bash', kind: 'permission', createdAt: 1_000, completedAt: 1_100, status: 'approved' } };
+            const session = createSessionFixture({ id: 'stored-stale-aggregate', active: true, metadata: null,
+                agentState: { controlledByUser: null, requests: null, completedRequests } as never });
+            let messageReads = 0;
+            storeTranscript(session.id, createPendingPermissionMessage(), null, () => { messageReads += 1; });
+
+            expect(derivePendingRequestFlagsFromSession(session).hasPendingPermissionRequests).toBe(false);
+            expect(messageReads).toBe(1);
+        });
+    });
 });

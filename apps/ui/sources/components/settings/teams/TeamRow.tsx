@@ -4,15 +4,18 @@ import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Item } from '@/components/ui/lists/Item';
 import { t, usePreferredLanguage } from '@/text';
 
-import { teamViewerStandingLabel } from './teamLabels';
+import { teamStandingSummary, teamViewerStandingLabel } from './teamLabels';
 import type { TeamsDirectoryRow } from './teamsDirectoryViewState';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
-const TEAM_AVATAR_SIZE = 36;
-/** Fits the rail's mark box, so Team names align with the rest of the rail. */
-const TEAM_RAIL_AVATAR_SIZE = 28;
+/** The column's identity-mark box, so Team names align with the rest of the rail. */
+const TEAM_RAIL_AVATAR_SIZE = HAPPIER_COLLECTION_LIST_METRICS.markSize;
+
+export function teamRailRowHasSubtitle(row: TeamsDirectoryRow, showHome: boolean): boolean {
+    return row.team.viewerRole !== null || (showHome && row.homeName.length > 0);
+}
 
 /**
  * One Team in the directory.
@@ -36,21 +39,19 @@ export const TeamRow = React.memo(function TeamRow(props: Readonly<{
     const onPress = React.useCallback(() => props.onPress(row.address), [props.onPress, row.address]);
     const rail = props.variant === 'rail';
     const roleLabel = teamViewerStandingLabel(row.team) ?? '';
-    // Active members, when the Home shares the count (a Home administrator gets totals without a
-    // roster). The compact rail stays one fact: the viewer's role.
-    const counts = row.team.counts;
-    const memberCount = !rail && counts
-        ? t('teams.groups.memberCount', { count: counts.members - counts.suspendedMembers })
-        : '';
-    const subtitle = [roleLabel, memberCount, props.showHome ? row.homeName : '']
-        .filter((part) => part.length > 0)
-        .join(' · ');
+    // The compact rail stays one fact: the viewer's role.
+    const subtitle = !rail || teamRailRowHasSubtitle(row, props.showHome)
+        ? [teamStandingSummary(row.team, { count: !rail }), props.showHome ? row.homeName : '']
+            .filter((part) => part.length > 0)
+            .join(' · ')
+        : undefined;
 
     return (
         <Item
+            rowRole="catalogRow"
             testID={`teams-row:${row.address.serverId}:${row.address.teamId}`}
             title={row.team.name}
-            subtitle={subtitle.length > 0 ? subtitle : undefined}
+            subtitle={subtitle || undefined}
             accessibilityLabel={t('teams.directory.rowAccessibilityLabel', {
                 name: row.team.name,
                 role: roleLabel,
@@ -58,7 +59,7 @@ export const TeamRow = React.memo(function TeamRow(props: Readonly<{
             })}
             {...(rail ? {
                 icon: (
-                    <HappierCollectionListMark>
+                    <HappierCollectionListMark rowRole="catalogRow">
                         <Avatar
                             id={row.address.teamId}
                             monogram={row.team.name}
@@ -79,7 +80,7 @@ export const TeamRow = React.memo(function TeamRow(props: Readonly<{
                         id={row.address.teamId}
                         monogram={row.team.name}
                         square
-                        size={TEAM_AVATAR_SIZE}
+                        size={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx}
                         imageUrl={row.team.logo?.url ?? null}
                         thumbhash={row.team.logo?.thumbhash ?? null}
                     />

@@ -1,9 +1,16 @@
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { getAgentStaticModels } from '@happier-dev/agents';
 import * as persistence from '@/persistence';
+import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 // Composed first-party test: exercise the native materializer, not a replacement
 // for the internal binding logic. No production host/plugin import is introduced.
+import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../packages/plugins/codex/src/constants';
+import { KIMI_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/kimi/src/agent/providerBinding';
+import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../packages/plugins/kimi/src/manifest';
+import { PLUGIN_MANIFEST as OPENCODE_PLUGIN_MANIFEST } from '../../../../../packages/plugins/opencode/src/manifest';
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 
 import {
@@ -22,8 +29,10 @@ import {
   createProviderManagedProbeRequestFingerprintV1,
   createProviderObservationAuthorizationFingerprintV1,
   createProviderProbeRequestFingerprintV1,
+  createProviderUsageRequestFingerprintV1,
   encryptSecretStringV1,
-  resolveProviderManagedRuntimeDeclarationV1,
+  mergeProviderCatalogV1,
+  resolveProviderManagedRuntimeFromContributionV1,
   setProviderExperimentalConfirmationV1,
   type AgentProviderRequirementsV1,
   type ProviderSettingsV1,
@@ -32,6 +41,7 @@ import {
   resolveExecutablePluginRuntimeRegistry,
   type ResolvedExecutablePluginRuntimeRegistry,
 } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { materializeLeasedAgentProviderBinding } from '@/plugins/runtime/providerBindings/adapter';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type {
   ResolvedContributionRegistry,
@@ -46,6 +56,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type {
   ResolveManagedProviderPurposeBindingIntent,
 } from '@/providers/managed/resolvePurposeBindingSnapshot';
@@ -55,6 +66,7 @@ import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/provide
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import * as bindingCompatibility from '@happier-dev/protocol/providers/binding-compatibility';
 
 import { resolveProviderConnectionForMachine } from '../registry';
 import { resolveProviderContributionRegistryView } from '../registry/contributions';
@@ -70,11 +82,41 @@ import {
   resolveProviderProbeAuthorization,
   resolveProviderSpawnDefinitiveRejection,
   resolveProviderSpawnAuthorization,
+  selectProviderSpawnRoleModels,
 } from './resolve';
 import { collectProviderConnectionDnsEvidence } from '../registry/dnsEvidence';
-import { createForegroundAgentRuntimeAdmissionOwner } from '@/daemon/agentRuntime/foregroundAdmission';
+import { createRuntimeProviderProbeAuthorizationPort } from './probePort';
+import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';
+import * as spawnResolution from './resolve';
+import * as runtimeCatalog from './runtimeCatalog';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createProviderRuntimeStateStore } from '../runtimeState';
+import { createProviderCatalogService } from '../probe/catalog';
+import { createProviderProbeHttpClient } from '../probe/client';
+import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
+import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+
+describe('declared Provider model roles', () => {
+  it('selects only the selected adapter roles, including roles outside the built-in vocabulary', () => {
+    const unrelatedModels = Object.fromEntries(Array.from({ length: 200 }, (_, index) => [`unrelated-${index}`, 'unrelated-model']));
+    Object.defineProperty(unrelatedModels, 'unrelated-secret-role', {
+      enumerable: true,
+      get() { throw new Error('Unselected roles must not be read during admission'); },
+    });
+    expect(selectProviderSpawnRoleModels({
+      adapter: { modelRoles: [{ id: 'reviewer', title: 'Reviewer' }] },
+      configuredModels: Object.assign(unrelatedModels, { reviewer: 'review-model' }),
+    })).toEqual({ reviewer: 'review-model' });
+    expect(selectProviderSpawnRoleModels({
+      adapter: { modelRoles: [{ id: 'reviewer', title: 'Reviewer' }] },
+      configuredModels: {},
+    })).toEqual({});
+  });
+});
 const contributionKey = 'acme.gateway/gateway';
 const canonicalContributionKey = contributionKey;
 const key = new Uint8Array(32).fill(5);
@@ -137,6 +179,67 @@ const authoritativeRegistry = {
 };
 const dns = new Map([['https://gateway.example/v1', ['1.1.1.1']]]);
 
+describe('declared Provider usage authorization', () => {
+  it('uses only its declared billing slot and fences replacement without changing inference authorization', async () => {
+    const usageDefinition = ProviderContributionV1Schema.parse({ ...definition, usageSources: [{
+      id: 'credits', endpointTemplateId: 'responses', path: '/credits', parser: 'example-credits',
+      billingCredential: { slotId: 'managementKey', destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+    }, { id: 'key-info', endpointTemplateId: 'responses', path: '/key-info', parser: 'example-key-info' }] });
+    const usageRegistry = { providersByContributionKey: new Map([[canonicalContributionKey, { ...contribution, definition: usageDefinition }]]) };
+    const settings = grantedSettings(usageRegistry);
+    const source = usageDefinition.usageSources![0]!;
+    const request = { purpose: 'usage' as const, usageSourceId: source.id,
+      connectionId, machineId: 'machine-a', endpointTemplateId: 'responses', protocol: 'openai-responses' as const,
+      endpointUrl: 'https://gateway.example/v1', path: source.path, parser: source.parser,
+      probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ endpointUrl: 'https://gateway.example/v1', source, publicHeaders: {} }) };
+    const accountSettings = AccountSettingsSchema.parse({ secrets: [
+      { id: 'secret-a', name: 'Inference', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('inference', key, length => new Uint8Array(length).fill(1)) } },
+      { id: 'secret-billing', name: 'Billing', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('billing', key, length => new Uint8Array(length).fill(2)) } },
+    ] });
+    const authorize = (providerSettings: ProviderSettingsV1) => resolveProviderProbeAuthorization(withSavedSecretMaterializer({ request, accountSettings,
+      providerSettings, registry: usageRegistry, dnsEvidenceByEndpointUrl: dns }));
+    expect(authorize(settings)).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    const bound = { ...settings, secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a', managementKey: 'secret-billing' } } } };
+    expect(authorize(bound)).toMatchObject({ ok: true, credentialRef: { reference: { kind: 'apiKey', secretId: 'secret-billing' } } });
+    let current: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettings, settingsVersion: 1,
+      loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: 'account-usage',
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(bound).catalog } };
+    const port = createRuntimeProviderProbeAuthorizationPort({ registry: usageRegistry, getAccountSettingsSnapshot: () => current,
+      resolveAddresses: async () => ['1.1.1.1'] });
+    const authorized = await port.authorize(request);
+    if (!authorized.ok || !authorized.credentialRef) throw new Error('Expected billing authorization');
+    const material = await port.resolveCredential(authorized.credentialRef);
+    expect(material).toMatchObject({ ok: true, lease: { credential: { value: 'Bearer billing' } } });
+    if (material.ok) material.lease.close();
+    const catalogRequest = { ...request, purpose: 'catalog' as const, path: '/models', parser: 'openai-models',
+      probeRequestFingerprint: createProviderProbeRequestFingerprintV1({ method: 'GET', endpointUrl: request.endpointUrl,
+        path: '/models', parser: 'openai-models', publicHeaders: {} }) };
+    const inference = await port.authorize(catalogRequest);
+    if (!inference.ok) throw new Error('Expected inference credential authorization');
+    expect(inference.credentialRef).toMatchObject({ reference: { secretId: 'secret-a' } });
+    const keyInfo = usageDefinition.usageSources![1]!;
+    expect(await port.authorize({ ...request, usageSourceId: keyInfo.id, path: keyInfo.path, parser: keyInfo.parser,
+      probeRequestFingerprint: createProviderUsageRequestFingerprintV1({ endpointUrl: request.endpointUrl, source: keyInfo, publicHeaders: {} }),
+    })).toMatchObject({ ok: true, credentialRef: { reference: { secretId: 'secret-a' } } });
+    current = { ...current, settingsVersion: 2, settings: AccountSettingsSchema.parse({ secrets: [accountSettings.secrets[0],
+      { ...accountSettings.secrets[1], encryptedValue: { _isSecretValue: true,
+        encryptedValue: encryptSecretStringV1('rotated-billing', key, length => new Uint8Array(length).fill(3)) } },
+    ] }) };
+    expect(await port.revalidate(authorized.ticket, request)).toEqual({ ok: true });
+    const retainedMaterial = await port.resolveCredential(authorized.credentialRef);
+    expect(retainedMaterial).toMatchObject({ ok: true, lease: { credential: { value: 'Bearer billing' } } });
+    if (retainedMaterial.ok) retainedMaterial.lease.close();
+    expect(await port.revalidate(inference.ticket, catalogRequest)).toEqual({ ok: true });
+    current = { ...current, providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog } };
+    expect(await port.revalidate(authorized.ticket, request)).toEqual({ ok: true });
+    expect(await port.authorize(request)).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    expect(await port.revalidate(inference.ticket, catalogRequest)).toEqual({ ok: true });
+    expect(await port.authorize({ ...request, usageSourceId: 'undeclared' })).toMatchObject({ ok: false, error: { code: 'provider_probe_authorization_invalid' } });
+  });
+});
+
 const managedContribution: ResolvedProviderContribution = {
   ...contribution,
   provenance: 'first_party',
@@ -147,26 +250,26 @@ const managedContribution: ResolvedProviderContribution = {
       ...definition.catalog,
       sourceRegistryVersion: 'gateway-registry:v1',
     },
+    connectedAccounts: [{
+      purpose: 'upstream',
+      service: {
+        pluginId: 'happier.connected-account.example',
+        localId: 'example',
+      },
+      required: true,
+      materializationKinds: ['httpHeaders'],
+    }],
+    requestAuthUses: [{
+      purpose: 'upstream',
+      materialization: {
+        kind: 'httpHeaders',
+        origin: 'https://api.example.test',
+        headerNames: ['authorization'],
+      },
+    }],
     managedRuntime: {
       kind: 'managed',
       endpointTemplateIds: ['responses'],
-      connectedAccounts: [{
-        purpose: 'upstream',
-        service: {
-          pluginId: 'happier.connected-account.example',
-          localId: 'example',
-        },
-        required: true,
-        materializationKinds: ['httpHeaders'],
-      }],
-      requestAuthUses: [{
-        purpose: 'upstream',
-        materialization: {
-          kind: 'httpHeaders',
-          origin: 'https://api.example.test',
-          headerNames: ['authorization'],
-        },
-      }],
     },
   }),
 };
@@ -308,7 +411,7 @@ function agentProviderSupport(
       }],
     },
     authIsolation: { suppressConnectedServiceIds: ['openai-codex'], ownedEnvKeys: ['PROVIDER_KEY'] },
-    materialization: 'engineConfig', applyPolicy, supportsFreeformModelIds,
+    materialization: 'engineConfig', applyPolicy, supportsFreeformModelIds, supportsReasoningEffort: true,
   };
 }
 
@@ -339,13 +442,18 @@ function lease(
     registry.providersByContributionKey,
   supportsNoAuth = false,
   retainedGenerationCurrent: () => boolean = () => true,
-  supportsClaudeHelperModels = false,
+  consumesRoleModels = false,
+  credentialSupport?: AgentProviderRequirementsV1['credentialSupport'],
+  acceptsProtocols?: AgentProviderRequirementsV1['acceptsProtocols'],
+  reasoningEffortValues?: readonly string[],
 ): PluginRuntimeRegistryLease {
-  const support = agentProviderSupport(
+  const defaults = agentProviderSupport(
     supportsFreeformModelIds,
     applyPolicy,
     supportsNoAuth,
   );
+  const support = { ...defaults, ...(credentialSupport ? { credentialSupport } : {}), ...(acceptsProtocols ? { acceptsProtocols } : {}),
+    ...(reasoningEffortValues ? { reasoningEffortValues } : {}) };
   const registryRuntime = {
     contributes: {
       agentDefinitionsById: new Map([['codex', {
@@ -361,8 +469,9 @@ function lease(
       generation: 'fixture-generation',
       providerBinding: {
         v: 1, adapterVersion: 3, prepare,
-        ...(supportsClaudeHelperModels ? { supportsClaudeHelperModels: true } : {}),
-        materialize: vi.fn(async () => ({ v: 1, kind: 'engineConfig', env: [], engineConfig: {} })),
+        ...(consumesRoleModels ? { modelRoles: ['fast', 'default', 'strongest', 'reviewer'].map(id => ({ id, title: id })) } : {}),
+        materialize: vi.fn(async ({ credential }: AgentProviderBindingMaterializeInput) => ({ v: 1, kind: 'engineConfig',
+          env: [{ name: 'PROVIDER_KEY', value: credential.kind === 'apiKey' ? credential.value : '', source: 'provider' }], engineConfig: {} })),
       },
       isCurrent: () => true,
       retirementSignal: new AbortController().signal,
@@ -457,68 +566,268 @@ function definitiveSelection(modelId = 'model-a') {
 }
 
 describe('provider spawn authorization resolver', () => {
-  it.each(['admission', 'commit', 'foreground'] as const)('cancels deferred DNS during %s and releases admission resources', async (phase) => {
-    const providersByContributionKey = new Map([[canonicalContributionKey, {
-      ...contribution,
-      definition: ProviderContributionV1Schema.parse({ ...definition, credential: { ...definition.credential, required: false } }),
-    }]]);
-    const settings = ProviderSettingsV1Schema.parse({ ...grantedSettings({ providersByContributionKey }), secretBindingsByConnectionId: {} });
-    const snapshot: ActiveAccountSettingsSnapshot = {
-      source: 'network', settings: AccountSettingsSchema.parse(accountSettings(settings)),
-      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: 'account-a',
-    };
-    const controller = new AbortController();
-    let enter = () => {};
-    let release = (_addresses: readonly string[]) => {};
+  it.each(['selected', 'unrelated', 'named-private Machine', 'legacy Account', 'legacy Machine', 'different Account', 'cancelled',
+    'companions', 'companions different Account', 'companions cancelled', 'companions personal primary',
+    'companions missing', 'companions unused revoked'] as const)('keeps captured admission and refuses withdrawn custody during the Home secret read: %s', async renamed => {
+    const companions = renamed.startsWith('companions');
+    const providerRegistry = companions ? { providersByContributionKey: new Map([[canonicalContributionKey, {
+      ...contribution, definition: ProviderContributionV1Schema.parse({ ...definition,
+        ...(renamed.endsWith('unused revoked') ? { endpointTemplates: [...definition.endpointTemplates,
+          { ...definition.endpointTemplates[0]!, id: 'unused-family', protocol: 'anthropic' }] } : {}),
+        credential: { ...definition.credential, transports: [...definition.credential!.transports.map(transport => ({ ...transport,
+          additionalCredentials: [{ slotId: 'upstreamKey', destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' } }],
+        })), ...(renamed.endsWith('unused revoked') ? [{ id: 'unused-family', protocols: ['anthropic'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+          additionalCredentials: [{ slotId: 'unusedKey', destination: { kind: 'httpHeader', name: 'x-unused-key', format: 'raw' } }],
+        }] : [])] },
+      }),
+    }]]) } : registry;
+    const token = 'rename-during-provider-admission';
+    const resourceId = 'provider-admission-key';
+    const ref = formatSharedSavedSecretRefV1(resourceId);
+    const otherId = ProviderConnectionIdSchema.parse('pc_other');
+    let settings = ProviderSettingsV1Schema.parse({ ...grantedSettings(providerRegistry),
+      connections: [...grantedSettings(providerRegistry).connections, { ...grantedSettings(providerRegistry).connections[0]!,
+        id: otherId, role: 'named', displayName: 'Other gateway', displayNameMode: 'custom' }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: renamed.endsWith('personal primary') ? 'personal-provider-key' : ref,
+        ...(companions ? { upstreamKey: formatSharedSavedSecretRefV1('provider-companion-key') } : {}),
+        ...(renamed.endsWith('unused revoked') ? { unusedKey: formatSharedSavedSecretRefV1('revoked-unused-key') } : {}) } } },
+    });
+    if (renamed === 'legacy Account') {
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a', providerSettings: settings,
+        registry, dnsEvidenceByEndpointUrl: dns });
+      if (resolved.status !== 'resolved') throw new Error('Expected configured legacy Account source');
+      settings = ProviderSettingsV1Schema.parse({ ...settings, accountGrants: [{ ...settings.accountGrants[0]!,
+        connectionSecurityFingerprint: resolved.record.legacyGrantFingerprints!.connectionSecurityFingerprint,
+      }] });
+    }
+    if (renamed === 'named-private Machine' || renamed === 'legacy Machine') {
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a', providerSettings: settings,
+        registry, dnsEvidenceByEndpointUrl: new Map([['https://gateway.example/v1', ['10.0.0.1']]]) });
+      if (resolved.status !== 'resolved') throw new Error('Expected named-private source configuration');
+      settings = ProviderSettingsV1Schema.parse({ ...settings, accountGrants: [], machineGrants: [{ v: 1,
+        connectionId, machineId: 'machine-a', confirmedAt: 1,
+        connectionSecurityFingerprint: renamed === 'legacy Machine'
+          ? resolved.record.legacyGrantFingerprints!.connectionSecurityFingerprint : resolved.record.connectionSecurityFingerprint,
+        endpointSetFingerprint: renamed === 'legacy Machine'
+          ? resolved.record.legacyGrantFingerprints!.endpointSetFingerprint : resolved.record.endpointSetFingerprint,
+      }] });
+    }
+    const initial: ActiveAccountSettingsSnapshot = { source: 'network', settings: AccountSettingsSchema.parse({
+      ...(renamed.endsWith('personal primary') ? { secrets: [{ id: 'personal-provider-key', name: 'Primary', kind: 'apiKey', createdAt: 1, updatedAt: 1,
+        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('admitted-provider-value', key, length => new Uint8Array(length).fill(1)) } }] } : {}),
+    }),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
+    setActiveAccountSettingsSnapshot(initial);
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} })))));
+    let enter!: () => void;
+    let release!: () => void;
     const entered = new Promise<void>(resolve => { enter = resolve; });
-    const network = new Promise<readonly string[]>(resolve => { release = resolve; });
-    let defer = phase !== 'commit';
-    const unsubscribe = vi.fn();
-    const input = {
-      selection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },
-      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', lease: lease(undefined, true, 'restart_session', providersByContributionKey, true),
-      getAccountSettingsSnapshot: () => snapshot, subscribeAccountSettingsSnapshot: () => unsubscribe,
-      signal: controller.signal,
-      resolveAddresses: async () => { if (!defer) return ['1.1.1.1']; enter(); return await network; },
-      materializationBaseDir: '/unused', sessionId: `cancel-${phase}`,
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const secretReads = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+      const resourceIds: unknown = config?.params?.resourceIds;
+      if (!Array.isArray(resourceIds) || !resourceIds.every(value => typeof value === 'string')) {
+        throw new Error('Expected a finite selected Saved Secret material request');
+      }
+      const selectedResourceIds = new Set<string>(resourceIds);
+      enter(); await held;
+      const resources = [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+          content: { v: 1, name: 'Provider key', kind: 'apiKey', value: 'admitted-provider-value' } }),
+        entry: { ref, source: 'shared_resource', relationship: 'recipient', name: 'Provider key', kind: 'apiKey',
+          ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+      }, ...(companions && !renamed.endsWith('missing') ? [{ resourceId: 'provider-companion-key', encryptionMode: 'plain', recipientEnvelope: null,
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'provider-companion-key', mode: 'plain',
+          content: { v: 1, name: 'Companion key', kind: 'apiKey', value: 'admitted-companion-value' } }),
+        entry: { ref: formatSharedSavedSecretRefV1('provider-companion-key'), source: 'shared_resource', relationship: 'recipient',
+          name: 'Companion key', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
+          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+      }] : [])];
+      return { status: 200, data: { resources: resources.filter(row => selectedResourceIds.has(row.resourceId)) } };
+    });
+    const expectSelectedMaterialsAcquiredOnce = () => {
+      const requestedResourceIds = secretReads.mock.calls.flatMap(([, config]) => config?.params?.resourceIds ?? []);
+      expect(requestedResourceIds.sort()).toEqual([
+        ...(renamed.endsWith('personal primary') ? [] : [resourceId]),
+        ...(companions ? ['provider-companion-key'] : []),
+      ].sort());
     };
-    let attempt: Awaited<ReturnType<typeof createRuntimeProviderSpawnAuthorizationAttempt>> | undefined;
-    let pending: Promise<unknown> | undefined;
+    // These spies observe the real admission and model owner; no internal result is replaced.
+    const transportSelections = vi.spyOn(bindingCompatibility, 'selectProviderRuntimeCredentialTransportV1');
+    const projections = vi.spyOn(runtimeCatalog, 'resolveProviderRuntimeCatalogSelectionObservation');
+    const resolveAddresses = vi.fn(async () => renamed === 'named-private Machine' || renamed === 'legacy Machine' ? ['10.0.0.1'] : ['1.1.1.1']);
+    const cancellation = new AbortController();
+    const runtimeLease = lease(undefined, true, undefined, providerRegistry.providersByContributionKey,
+      false, undefined, false, companions ? { supportsNoAuth: false, supportsAdditionalCredentials: true,
+        apiKeyTransports: [{ protocol: 'openai-responses', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer', 'raw'] } }],
+      } : undefined);
+    const pending = createRuntimeProviderSpawnAuthorizationAttempt({
+      selection: { v: 1, updatedAt: 1, ref: definitiveSelection() }, machineId: 'machine-a',
+      agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', lease: runtimeLease,
+      getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot, resolveAddresses, signal: cancellation.signal,
+      materializationBaseDir: '/unused', sessionId: 'rename-during-start',
+    });
+    let result: Awaited<typeof pending> | undefined;
     try {
-      if (phase === 'foreground') {
-        const owner = createForegroundAgentRuntimeAdmissionOwner({ prepare: async (_request, signal) => {
-          const result = await createRuntimeProviderSpawnAuthorizationAttempt({ ...input, signal });
-          if (result.ok) { result.attempt.cleanupOnFailure(); throw new Error('Cancelled admission unexpectedly succeeded'); }
-          return result;
-        } });
-        const admission = owner.admit({ v: 1, attemptId: 'attempt', sessionId: 'session', foregroundPid: 1234,
-          machineId: 'machine-a', directory: '/workspace', agentId: 'codex',
-          backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } });
-        const settled = expect(admission).rejects.toThrow('unavailable');
-        await entered;
-        pending = owner.release('attempt', 'session');
-        try { await pending; await settled; } finally { release(['1.1.1.1']); await admission.catch(() => undefined); await owner.dispose(); }
-        return;
-      } else if (phase === 'commit') {
-        attempt = await createRuntimeProviderSpawnAuthorizationAttempt(input);
-        expect(attempt, JSON.stringify(attempt)).toMatchObject({ ok: true });
-        if (!attempt.ok) throw new Error('Expected admission');
-        defer = true;
-        pending = attempt.attempt.revalidateBeforeCommit();
-      } else pending = createRuntimeProviderSpawnAuthorizationAttempt(input);
       await entered;
-      controller.abort();
-      // The DNS resolver is still pending; cancellation must settle independently.
-      await expect(pending).resolves.toMatchObject({ ok: false, error: { code: 'provider_endpoint_unavailable' } });
-      if (phase === 'commit') expect(unsubscribe).toHaveBeenCalledOnce();
+      if (renamed.endsWith('cancelled')) {
+        cancellation.abort();
+        await expect(pending).rejects.toMatchObject({ name: 'ProviderOperationAbandonedError', reason: 'cancelled' });
+        return;
+      }
+      if (renamed.endsWith('different Account')) {
+        setActiveAccountSettingsSnapshot({ ...initial, scopeKey: 'different-account' });
+        release();
+        result = await pending;
+        expect(result).toMatchObject({ ok: false });
+        return;
+      }
+      const changed = ProviderSettingsV1Schema.parse({ ...settings, connections: settings.connections.map(connection =>
+        connection.id === (renamed === 'selected' ? connectionId : otherId)
+          ? { ...connection, displayName: 'Renamed gateway', displayNameMode: 'custom', revision: connection.revision + 1,
+            updatedAt: connection.updatedAt + 1 } : connection) });
+      setActiveAccountSettingsSnapshot({ ...initial, settingsVersion: 2,
+        providerConnectionsCatalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(changed).catalog } });
+      release();
+      result = await pending;
+      if (renamed.endsWith('missing')) {
+        expect(result).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+        expectSelectedMaterialsAcquiredOnce();
+        return;
+      }
+      expect(result).toMatchObject({ ok: true });
+      if (!result.ok || !('materializeAfterHooks' in result.attempt)) throw new Error('Expected admitted external start');
+      const materialized = await result.attempt.materializeAfterHooks();
+      expect(materialized.ok ? null : materialized.error).toBeNull();
+      if (materialized.ok && companions) {
+        expect(runtimeLease.registry.agentRuntimesByAgentId.get('codex')?.providerBinding?.materialize)
+          .toHaveBeenCalledWith(expect.objectContaining({ credential: expect.objectContaining({
+            value: 'admitted-provider-value', additionalCredentials: [{ slotId: 'upstreamKey', value: 'admitted-companion-value' }],
+          }) }));
+        expect(materialized.redactionLease.redact('admitted-provider-value admitted-companion-value'))
+          .not.toMatch(/admitted-(?:provider|companion)-value/u);
+      }
+      expect(await result.attempt.revalidateBeforeCommit()).toEqual({ ok: true });
+      expect(transportSelections).toHaveBeenCalledTimes(1);
+      expect(projections).toHaveBeenCalledTimes(1);
+      if (renamed === 'legacy Machine') expect(resolveAddresses).toHaveBeenCalledTimes(1);
+      else expect(resolveAddresses).not.toHaveBeenCalled();
+      expectSelectedMaterialsAcquiredOnce();
     } finally {
-      release(['1.1.1.1']);
-      await pending;
-      if (attempt?.ok) attempt.attempt.cleanupOnFailure();
+      release();
+      const settled = result ?? await pending.catch(() => undefined);
+      if (settled?.ok) settled.attempt.cleanupOnFailure();
     }
   });
+
+  it('admits Team source authorization without consent while personal experimental authorization still requires it', () => {
+    const experimentalDefinition = ProviderContributionV1Schema.parse({ ...definition, compatibilityOverrides: [] });
+    const providersByContributionKey = new Map([[canonicalContributionKey, { ...contribution, definition: experimentalDefinition }]]);
+    const experimentalRegistry = { providersByContributionKey };
+    const settings = grantedSettings(experimentalRegistry);
+    const resolution = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+      providerSettings: settings, registry: experimentalRegistry, dnsEvidenceByEndpointUrl: dns });
+    if (resolution.status !== 'resolved') throw new Error('Expected current experimental source');
+    const model = { id: 'model-a', name: 'Model A', capabilities: { toolRoundTrips: 'supported' as const } };
+    const compatibility = resolveProviderModelCompatibility({ record: resolution.record, providerSettings: settings,
+      agentTargetKey: 'agent:happier.agent.codex/codex', support: agentProviderSupport(), adapterVersion: 3, model });
+    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental source pairing');
+    const pairing = { agentTargetKey: 'agent:happier.agent.codex/codex',
+      modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
+      compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 };
+    const personallyConfirmed = setProviderExperimentalConfirmationV1(settings, { ...pairing, connectionId });
+    const input = { selection: { v: 1 as const, ref: { agentTargetKey: pairing.agentTargetKey, providerConnectionId: connectionId,
+      modelId: model.id }, updatedAt: 1 }, machineId: 'machine-a', agentTargetKey: pairing.agentTargetKey,
+      agentId: 'codex', accountSettings: accountSettings(settings), providerSettings: settings,
+      registry: experimentalRegistry, dnsEvidenceByEndpointUrl: dns,
+      lease: lease(undefined, true, 'restart_session', providersByContributionKey) };
+    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer(input))).toMatchObject({ ok: false,
+      error: { code: 'provider_compatibility_unverified' } });
+    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, teamCredentialResource: { resourceId: 'team-resource', resourceRevision: 1 } }))).toMatchObject({ ok: true,
+      authorization: { ticket: { connectionId, machineId: 'machine-a' } } });
+    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, providerSettings: personallyConfirmed }))).toMatchObject({ ok: true });
+  });
+
   const executableRegistries: ResolvedExecutablePluginRuntimeRegistry[] = [];
+
+  it.each(['activation', 'unchanged', 'native-refusal'] as const)('settles custom source admission across %s at the canonical owner', async phase => {
+    const token = 'fresh-source-account';
+    const template = normalizeCustomProviderTemplateV1({ name: 'Custom gateway', protocol: 'openai-responses',
+      baseUrl: 'https://gateway.example/v1', credentialStyle: 'bearer', catalog: 'manual' });
+    const makeSettings = (changed: boolean) => {
+      const currentTemplate = changed && phase === 'activation' ? { ...template, credential: { ...template.credential!,
+        transports: [...template.credential!.transports, { ...template.credential!.transports[0]!, id: 'other',
+          destination: { kind: 'httpHeader' as const, name: 'x-other-key', format: 'bearer' as const } }] } } : template;
+      const base = ProviderSettingsV1Schema.parse({ ...providerSettings(), connections: [{ ...providerSettings().connections[0]!,
+        role: 'named', displayNameMode: 'custom', revision: changed ? 8 : 7,
+        source: phase === 'native-refusal' ? { kind: 'contribution', contributionKey: canonicalContributionKey }
+          : { kind: 'custom', template: currentTemplate } }],
+        secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'happier:shared-secret:v1:source-resource' } } } });
+      const resolution = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+        providerSettings: base, registry, dnsEvidenceByEndpointUrl: dns });
+      if (resolution.status !== 'resolved') throw new Error('Expected resolved custom fixture');
+      return ProviderSettingsV1Schema.parse({ ...base, accountGrants: [{ v: 1, connectionId,
+        connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint, confirmedAt: 1 }] });
+    };
+    const before = makeSettings(false);
+    const after = makeSettings(true);
+    const snapshot = (settings: ProviderSettingsV1, revision: number): ActiveAccountSettingsSnapshot => ({ source: 'network',
+      settings: AccountSettingsSchema.parse({}), settingsVersion: revision, loadedAtMs: revision,
+      settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      providerConnectionsCatalog: { status: 'ready', revision, catalog: splitProviderSettingsV1(settings).catalog } });
+    setActiveAccountSettingsSnapshot(snapshot(before, 1));
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(
+      FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} })))));
+    // PL31 adjudication accepts one Home catalog read after an activation-window
+    // change. Valid material lets the canonical owner decide the changed pairing.
+    const materials = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { resources: phase !== 'unchanged' ? [{
+      resourceId: 'source-resource', encryptionMode: 'plain', recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'source-resource', mode: 'plain',
+        content: phase === 'native-refusal'
+          ? { v: 2, name: 'Source key', kind: 'apiKey', source: { kind: 'external',
+            contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'owner', reference: 'vault/key' } }
+          : { v: 1, name: 'Source key', kind: 'apiKey', value: 'fixture-source-key' } }),
+      entry: { ref: 'happier:shared-secret:v1:source-resource', source: 'shared_resource', relationship: phase === 'native-refusal' ? 'owner' : 'recipient',
+        name: 'Source key', kind: 'apiKey', ownerAccountId: 'owner', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+    }] : [] } });
+    let reads = 0;
+    const runtimeLease = lease(undefined, true, undefined, undefined, false, undefined, false, { supportsNoAuth: false,
+      apiKeyTransports: [{ protocol: 'openai-responses', destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer'] } }] });
+    const pending = createRuntimeProviderSpawnAuthorizationAttempt({
+      selection: { v: 1, updatedAt: 1, ref: definitiveSelection() }, machineId: 'machine-a',
+      agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', lease: runtimeLease,
+      ...(phase === 'native-refusal' ? { savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+        snapshot: snapshot(before, 1), credentials: { token, encryption: null },
+        serverHttpBaseUrl: 'https://native-refusal.example', isCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', role: 'use' },
+      }) } : {}),
+      getAccountSettingsSnapshot: () => {
+        const value = getActiveAccountSettingsSnapshot();
+        // The second read supplies the cold check; the real activation await then yields.
+        if (++reads === 2 && phase === 'activation') queueMicrotask(() => setActiveAccountSettingsSnapshot(snapshot(after, 2)));
+        return value;
+      },
+      resolveAddresses: async () => {
+        return ['1.1.1.1'];
+      }, materializationBaseDir: '/unused', sessionId: 'fresh-source',
+    });
+    if (phase === 'activation') {
+      await expect(pending).rejects.toMatchObject({ name: 'ProviderCredentialTransportAmbiguityErrorV1' });
+    } else if (phase === 'native-refusal') {
+      await expect(pending).resolves.toMatchObject({ ok: false, error: {
+        code: 'provider_secret_missing', connectionId, machineId: 'machine-a', savedSecretReason: 'reference_forbidden',
+      } });
+    } else {
+      await expect(pending).resolves.toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
+    }
+    expect(materials).toHaveBeenCalledTimes(1);
+  });
 
   afterEach(async () => {
     await Promise.all(executableRegistries.splice(0).map(async (registry) => {
@@ -529,13 +838,29 @@ describe('provider spawn authorization resolver', () => {
     resetActiveAccountSettingsSnapshotForTests();
   });
 
-  it.each(['no Profile', 'Provider-only shared binding'])(
+  it.each(['no Profile', 'Provider-only shared binding', 'ambiguous transport', 'unused ambiguous family'])(
     'refuses a newly revoked shared Provider credential at launch with %s and no AccountChange', async (profileCase) => {
       const token = 'provider-admission-account';
       const resourceId = 'provider-admission-resource';
       const ref = `happier:shared-secret:v1:${resourceId}`;
+      const unusedFamily = profileCase === 'unused ambiguous family';
+      const providersByContributionKey = profileCase === 'ambiguous transport' || unusedFamily
+        ? new Map([[canonicalContributionKey, { ...contribution, definition: ProviderContributionV1Schema.parse({
+          ...(unusedFamily ? { ...definition, endpointTemplates: [...definition.endpointTemplates,
+            { ...definition.endpointTemplates[0]!, id: 'anthropic', protocol: 'anthropic', modelIdPattern: '^anthropic/' }] } : definition),
+          credential: { ...definition.credential, transports: [...definition.credential!.transports,
+            ...(unusedFamily ? [{ id: 'anthropic-primary', protocols: ['anthropic'], uses: ['runtime'],
+              destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] : []),
+            { id: 'second', protocols: [unusedFamily ? 'anthropic' : 'openai-responses'], uses: ['runtime'],
+              destination: { kind: 'httpHeader', name: 'x-other-key', format: 'bearer' } }] },
+        }) }]]) : registry.providersByContributionKey;
+      const runtimeLease = lease(undefined, true, undefined, providersByContributionKey, false, undefined, false,
+        profileCase === 'ambiguous transport' || unusedFamily ? { supportsNoAuth: false,
+          apiKeyTransports: (unusedFamily ? ['openai-responses', 'anthropic'] as const : ['openai-responses'] as const).map((protocol): AgentProviderRequirementsV1['credentialSupport']['apiKeyTransports'][number] => ({ protocol,
+            destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['bearer'] } })) } : undefined,
+        unusedFamily ? ['openai-responses', 'anthropic'] : undefined);
       const providerSettings = ProviderSettingsV1Schema.parse({
-        ...grantedSettings(), secretBindingsByConnectionId: { pc_gateway: { account: { apiKey: ref } } },
+        ...grantedSettings({ providersByContributionKey }), secretBindingsByConnectionId: { pc_gateway: { account: { apiKey: ref } } },
       });
       const settings = AccountSettingsSchema.parse({
         providerDefaultModelSelectionsByAgentTargetKeyV1: providerSettings.defaultsByAgentTargetKey,
@@ -567,17 +892,23 @@ describe('provider spawn authorization resolver', () => {
         }] },
       });
       const get = vi.spyOn(axios, 'get').mockResolvedValue(materialResponse(1, 'revoked-value'));
-      await hydrateSavedSecretCatalog({ token, serverFeatures: features });
+      await hydrateSavedSecretCatalog({ token });
       expect(getActiveAccountSettingsSnapshot()?.savedSecretResources).toMatchObject([{ resourceId, revision: 1 }]);
       get.mockClear();
       get.mockResolvedValue({ status: 200, data: { resources: [] } });
 
       const admit = () => createRuntimeProviderSpawnAuthorizationAttempt({
         selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },
-        machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', lease: lease(),
+        machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', lease: runtimeLease,
         getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
         resolveAddresses: async () => ['1.1.1.1'], materializationBaseDir: '/unused', sessionId: 'shared-admission',
       });
+      if (profileCase === 'ambiguous transport') {
+        const result = await admit().catch(() => null);
+        expect(get).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ ok: false, error: { code: 'provider_incompatible_with_agent' } });
+        return;
+      }
       const result = await admit();
       expect(result).toMatchObject({ ok: false, error: { code: 'provider_secret_missing' } });
       expect(getActiveAccountSettingsSnapshot()?.savedSecretResources).toEqual([]);
@@ -595,17 +926,36 @@ describe('provider spawn authorization resolver', () => {
       if (!rotated.ok) throw new Error('Expected rotated Provider admission');
       expect(rotated.attempt.authorization.ticket.selectedSecretRecordFingerprint)
         .not.toBe(restored.attempt.authorization.ticket.selectedSecretRecordFingerprint);
-      // Already admitted attempts keep their exact material fingerprint: the
-      // fresh admission cannot silently replace an earlier attempt's value.
-      await expect(restored.attempt.revalidateBeforeEffect()).resolves.toMatchObject({
-        ok: false, error: { code: 'provider_authorization_changed' },
-      });
+      // Each attempt keeps its admitted material; a later admission cannot
+      // silently replace it or withdraw already-admitted work.
+      await expect(restored.attempt.revalidateBeforeEffect()).resolves.toEqual({ ok: true });
       await expect(rotated.attempt.revalidateBeforeEffect()).resolves.toEqual({ ok: true });
       expect(get).toHaveBeenCalledTimes(3);
     },
   );
 
   describe('definitive pre-launch rejection', () => {
+    it.each([
+      { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'native/model' },
+      { source: 'team_resource', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team/model',
+        resourceId: 'resource-1', teamId: 'team-1', expectedResourceRevision: 7, deliveryMode: 'brokered' },
+    ])('leaves $source admission with its source owner', selection => {
+      expect(resolveProviderSpawnDefinitiveRejection({ selection,
+        agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+        providerSettings: ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1 }),
+        registry: staticPreflightRegistry(),
+      })).toEqual({ ok: true });
+    });
+
+    it('checks a source-aware Account ref against its Account catalog', () => {
+      expect(resolveProviderSpawnDefinitiveRejection({
+        selection: { ...definitiveSelection(), source: 'account_provider_connection' },
+        agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+        providerSettings: ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1 }),
+        registry: staticPreflightRegistry(),
+      })).toMatchObject({ ok: false, error: { code: 'provider_connection_not_found' } });
+    });
+
     it.each([
       ['missing', ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1 })],
       ['deleted', ProviderSettingsV1Schema.parse({
@@ -914,7 +1264,6 @@ describe('provider spawn authorization resolver', () => {
         },
         lastAccessedAt: 20,
       }],
-      installationChecks: [],
       modelLoadStates: [],
     });
     const runtimeLease: PluginRuntimeRegistryLease = {
@@ -1009,9 +1358,9 @@ describe('provider spawn authorization resolver', () => {
       ...runtimeLease.registry,
       agentRuntimesByAgentId: new Map([['codex', { ...native, providerBinding: OPENCODE_PROVIDER_BINDING_ADAPTER_V1 }]]),
       contributes: { ...runtimeLease.registry.contributes, agentDefinitionsById: new Map([['codex', {
-        ...definition, definition: { ...definition.definition, providerRequirements: {
-          ...definition.definition.providerRequirements!, materialization: 'configFile' as const,
-        } },
+        ...definition, definition: { ...definition.definition,
+          providerRequirements: normalizePluginManifestV2(OPENCODE_PLUGIN_MANIFEST).contributes.agents![0]!.providerRequirements!,
+        },
       }]]) },
     } };
     const input = {
@@ -1021,17 +1370,17 @@ describe('provider spawn authorization resolver', () => {
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
       accountSettings: accountSettings(settings), providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns,
     };
-    expect(resolveProviderSpawnAuthorization({ ...input, lease: runtimeLease })).toMatchObject({
+    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, lease: runtimeLease }))).toMatchObject({
       ok: false, error: { code: 'provider_incompatible_with_agent' },
     });
-    const resolved = resolveProviderSpawnAuthorization({ ...input, lease: nativeLease });
+    const resolved = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input, lease: nativeLease }));
     if (!resolved.ok || resolved.authorization.deployment.kind !== 'external') throw new Error('expected native binding authorization');
     const { binding, prepared } = resolved.authorization;
     const endpoint = binding.endpoint;
     if (!('normalizedUrl' in endpoint) || typeof endpoint.normalizedUrl !== 'string') throw new Error('expected external endpoint');
     expect(binding.modelSettings).toEqual({ temperature: 0.4, maxTokens: 2048 });
-    const output = await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
-      v: 1, binding: { ...binding, endpoint: { ...endpoint, normalizedUrl: endpoint.normalizedUrl } }, prepared, credential: {
+    const output = await materializeLeasedAgentProviderBinding({
+      lease: nativeLease, agentId: 'codex', binding: { ...binding, endpoint: { ...endpoint, normalizedUrl: endpoint.normalizedUrl } }, prepared, credential: {
         kind: 'apiKey', transport: binding.runtimeCredentialTransport!, value: 'test-provider-key',
       },
     });
@@ -1042,9 +1391,70 @@ describe('provider spawn authorization resolver', () => {
     });
   });
 
+  it('refuses a confirmed manual Kimi Chat model without a context window and prepares native launch with one', async () => {
+    const agentTargetKey = 'agent:happier.agent.kimi/kimi';
+    const modelId = 'manual-kimi-chat';
+    const template = normalizeCustomProviderTemplateV1({ name: 'Custom Chat gateway', protocol: 'openai-chat',
+      baseUrl: 'https://gateway.example/v1', credentialStyle: 'bearer', catalog: 'manual' });
+    const base = providerSettings();
+    const initial = ProviderSettingsV1Schema.parse({ ...base, connections: [{ ...base.connections[0]!,
+      role: 'named', displayNameMode: 'custom', source: { kind: 'custom', template } }],
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a' } } } });
+    const resolution = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+      providerSettings: initial, registry, dnsEvidenceByEndpointUrl: dns });
+    if (resolution.status !== 'resolved') throw new Error('Expected resolved custom connection');
+
+    const runtimeLease = lease();
+    const runtime = runtimeLease.registry.agentRuntimesByAgentId.get('codex')!;
+    if (!runtime.hasPrimaryRuntime) throw new Error('Expected executable runtime fixture');
+    const support = normalizePluginManifestV2(KIMI_PLUGIN_MANIFEST).contributes.agents![0]!.providerRequirements!;
+    const definition = runtimeLease.registry.contributes.agentDefinitionsById.get('codex')!;
+    const kimiLease: PluginRuntimeRegistryLease = { ...runtimeLease, registry: {
+      ...runtimeLease.registry,
+      contributes: { ...runtimeLease.registry.contributes, agentDefinitionsById: new Map([['kimi', {
+        ...definition, definition: { ...definition.definition, id: 'kimi', providerRequirements: support },
+      }]]) },
+      agentRuntimesByAgentId: new Map([['kimi', { ...runtime, agentId: 'kimi', pluginId: 'happier.agent.kimi',
+        providerBinding: KIMI_PROVIDER_BINDING_ADAPTER_V1 }]]),
+    } };
+    const input = { selection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId } },
+      machineId: 'machine-a', agentTargetKey, agentId: 'kimi', registry, dnsEvidenceByEndpointUrl: dns, lease: kimiLease };
+    const settingsFor = (contextWindowTokens?: number) => ProviderSettingsV1Schema.parse({ ...initial,
+      accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
+        connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint }],
+      manualModelsByConnectionId: { [connectionId]: [{ id: modelId, addedAt: 1, contextWindowTokens }] },
+    });
+    const withWindow = settingsFor(32768);
+    const model = mergeProviderCatalogV1({ staticModels: [], manualModels: withWindow.manualModelsByConnectionId[connectionId]!,
+      probeState: { snapshot: null, staleProbeModels: [] } }).rows[0]!.descriptor;
+    const compatibility = resolveProviderModelCompatibility({ record: resolution.record, providerSettings: withWindow,
+      agentTargetKey, support, adapterVersion: KIMI_PROVIDER_BINDING_ADAPTER_V1.adapterVersion, model });
+    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental compatibility');
+    const confirmation = { connectionId, agentTargetKey, modelId, confirmedAt: 1,
+      compatibilityFingerprint: compatibility.compatibilityFingerprint };
+    const authorize = (settings: ProviderSettingsV1) => {
+      const providerSettings = setProviderExperimentalConfirmationV1(settings, confirmation);
+      return resolveProviderSpawnAuthorization(withSavedSecretMaterializer({ ...input,
+        accountSettings: accountSettings(providerSettings), providerSettings }));
+    };
+
+    expect(authorize(settingsFor())).toMatchObject({ ok: false, error: { code: 'model_context_window_required' } });
+    const admitted = authorize(withWindow);
+    if (!admitted.ok || admitted.authorization.deployment.kind !== 'external') throw new Error('Expected exact Kimi launch binding');
+    const { binding, prepared } = admitted.authorization;
+    const endpoint = binding.endpoint;
+    if (!('normalizedUrl' in endpoint) || typeof endpoint.normalizedUrl !== 'string') throw new Error('Expected external endpoint');
+    const output = await materializeLeasedAgentProviderBinding({ lease: kimiLease, agentId: 'kimi',
+      binding: { ...binding, endpoint: { ...endpoint, normalizedUrl: endpoint.normalizedUrl } }, prepared,
+      credential: { kind: 'apiKey', transport: binding.runtimeCredentialTransport!, value: 'test-provider-key' } });
+    expect(output).toMatchObject({ kind: 'configFile', files: [expect.objectContaining({
+      relativePath: 'config.toml', utf8: expect.stringContaining('max_context_size = 32768'),
+    })] });
+  });
+
   it('keeps a same-id static descriptor authoritative over a runtime probe descriptor', () => {
     const settings = grantedSettings();
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1070,7 +1480,7 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: true,
@@ -1112,7 +1522,7 @@ describe('provider spawn authorization resolver', () => {
       agentDefinitionsById: new Map(source === 'agent' ? [[agentBase.id, agentBase]] : []),
     }, 1);
     const settings = grantedSettings(nameRegistry);
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: { v: 1, updatedAt: 1, ref: {
         agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: routedId,
       } },
@@ -1120,7 +1530,7 @@ describe('provider spawn authorization resolver', () => {
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
       accountSettings: accountSettings(settings), providerSettings: settings, registry: nameRegistry,
       dnsEvidenceByEndpointUrl: dns, lease: lease(),
-    });
+    }));
     if (!result.ok) throw new Error(result.error.code);
     expect(result.authorization.binding.selection.model).toEqual({
       id: routedId, name: model.name, capabilities: { toolRoundTrips: 'supported' },
@@ -1129,7 +1539,7 @@ describe('provider spawn authorization resolver', () => {
 
   it('does not resurrect static metadata after an authoritative snapshot omits the model', () => {
     const settings = grantedSettings(authoritativeRegistry);
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1148,7 +1558,7 @@ describe('provider spawn authorization resolver', () => {
       registry: authoritativeRegistry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: false,
@@ -1160,7 +1570,7 @@ describe('provider spawn authorization resolver', () => {
 
   it('uses authoritative probe capabilities for a same-id static model at spawn', () => {
     const settings = grantedSettings(authoritativeRegistry);
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1186,7 +1596,7 @@ describe('provider spawn authorization resolver', () => {
       registry: authoritativeRegistry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: false,
@@ -1205,7 +1615,7 @@ describe('provider spawn authorization resolver', () => {
         }],
       },
     });
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1231,7 +1641,7 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: false,
@@ -1270,6 +1680,7 @@ describe('provider spawn authorization resolver', () => {
             endpointTemplateId: 'responses',
             path: '/models',
             parser: 'lmstudio-native-models',
+            reportsModelLoadState: true,
           }],
         },
         modelLoad: {
@@ -1367,7 +1778,6 @@ describe('provider spawn authorization resolver', () => {
           },
           lastAccessedAt: 20,
         }],
-        installationChecks: [],
         modelLoadStates: [{
           key: {
             machineId: 'machine-a',
@@ -1433,10 +1843,130 @@ describe('provider spawn authorization resolver', () => {
     if (advisory.ok) advisory.attempt.cleanupOnFailure();
   });
 
-  it('classifies live model changes from exact current and next authorized binding dimensions', () => {
+  it('carries managed family facts through the real probe, stored projection and effort admission', async () => {
+    const provider = ProviderContributionV1Schema.parse(CLIPROXYAPI_PROVIDER_CONTRIBUTION);
+    if (!('probes' in provider.catalog)) throw new Error('Expected the real managed probe declaration');
+    const implementationIdentity = { pluginId: 'happier.provider.cliproxyapi', localId: provider.id };
+    const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({ implementationIdentity, definition: { ...provider, managedRuntime: provider.managedRuntime! } });
+    const families = managedRuntime.connectedAccounts;
+    // Recorded r1110c shape: /models supplies ids/names/purposes, never effort metadata.
+    const rows = families.flatMap(family => (family.purpose === 'meta-upstream'
+      ? family.staticModels ?? [] : family.staticModels?.slice(0, 1) ?? []).map(model => ({
+      id: model.id, name: model.name, happier_connected_account_purposes: [{ consumer: implementationIdentity, purpose: family.purpose }],
+    })));
+    const uniqueRows = [...new Map(rows.map(row => [row.id, row])).values()];
+    const runtimeStore = createProviderRuntimeStateStore({
+      happyHomeDir: await mkdtemp(join(tmpdir(), 'gw-effort-')), machineId: 'machine-a',
+    });
+    const fingerprint = createProviderObservationAuthorizationFingerprintV1({
+      selectedSecretBindingId: null, selectedSecretRecordFingerprint: null, credential: null,
+    });
+    const service = createProviderCatalogService({
+      client: createProviderProbeHttpClient({ resolveAddresses: async () => ['127.0.0.1'] }),
+      authorization: {
+        authorize: async () => ({ ok: true as const, ticket: {}, credentialRef: null, observationAuthorizationFingerprint: fingerprint }),
+        authorizeDestination: async () => ({ ok: true as const }),
+        resolveCredential: async () => { throw new Error('No credential lookup for a managed probe'); },
+      },
+      managedCatalogRuntime: { launch: async () => ({
+        ok: true as const, endpointUrl: () => 'http://127.0.0.1:45123/v1', isCurrent: () => true, close: async () => {},
+        access: { request: async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify({ data: uniqueRows })).body }) },
+      }) },
+      runtimeStore, now: () => 10_000, createObservationId: () => 'gw-effort-observation',
+    });
+    expect(await service.refresh({ connectionId, machineId: 'machine-a', endpoints: [], probes: provider.catalog.probes!,
+      managedSources: [{ implementationIdentity, managedRuntime, purposeBindings: { v: 1, bindings: [] },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses',
+        sourceRegistryVersion: provider.catalog.sourceRegistryVersion!, publicHeaders: {} }],
+    })).toMatchObject({ status: 'success' });
+    const state = await runtimeStore.read();
+    expect(state.catalogs[0]!.state.snapshot?.models).toHaveLength(uniqueRows.length);
+    for (const row of uniqueRows) {
+        const family = families.find(family => family.purpose === row.happier_connected_account_purposes[0]!.purpose)!;
+        const declared = family.staticModels!.find(model => model.id === row.id)!;
+        const model = runtimeCatalog.selectProviderRuntimeCatalogModel({ runtimeState: state, machineId: 'machine-a', connectionId,
+          catalogFingerprint: state.catalogs[0]!.key.catalogFingerprint,
+          currentObservationAuthorizationFingerprints: new Set([fingerprint]), modelId: declared.id });
+        expect(model?.modelOptions, `${family.purpose}/${declared.id}`).toEqual(declared.modelOptions);
+        expect(model?.capabilities).toEqual(declared.capabilities);
+    }
+    const model = runtimeCatalog.selectProviderRuntimeCatalogModel({ runtimeState: state, machineId: 'machine-a', connectionId,
+      catalogFingerprint: state.catalogs[0]!.key.catalogFingerprint,
+      currentObservationAuthorizationFingerprints: new Set([fingerprint]), modelId: 'muse-spark-1.2-contributor' });
+    expect(model?.modelOptions?.find(option => option.id === 'reasoning_effort')?.options?.map(option => option.value))
+      .toEqual(['minimal', 'low', 'medium', 'high', 'xhigh']);
+    const initialSettings = grantedSettings();
+    const connection = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+      providerSettings: initialSettings, registry, dnsEvidenceByEndpointUrl: dns });
+    if (connection.status !== 'resolved' || !model) throw new Error('Expected projected model and resolved connection');
+    const runtimeLease = lease();
+    const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtimeLease, agentId: 'codex' });
+    if (!adapter) throw new Error('Expected the admitted Agent adapter');
+    const compatibility = resolveProviderModelCompatibility({ record: connection.record, providerSettings: initialSettings,
+      agentTargetKey: 'agent:happier.agent.codex/codex', support: adapter.support, model, adapterVersion: adapter.adapter.adapterVersion });
+    const settings = compatibility.result.status === 'experimental'
+      ? setProviderExperimentalConfirmationV1(initialSettings, { connectionId, agentTargetKey: 'agent:happier.agent.codex/codex',
+        modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
+        compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 }) : initialSettings;
+    for (const [effort, allowed] of [['minimal', true], ['max', false]] as const) {
+      const result = spawnResolution.resolveProviderSpawnSelection({
+        selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+          providerConnectionId: connectionId, modelId: 'muse-spark-1.2-contributor' } },
+        machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+        accountSettings: accountSettings(settings), providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns,
+        lease: runtimeLease, runtimeModelDescriptor: model, runtimeCatalogSnapshotExists: true,
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { reasoning_effort: { value: effort, updatedAt: 1 } } },
+      });
+      expect(result.ok, result.ok ? effort : JSON.stringify(result.error)).toBe(allowed);
+    }
+  });
+
+  it.each([
+    { requested: 'minimal', allowed: false, declared: false, agentValues: ['low', 'high'] },
+    { requested: 'minimal', allowed: false, declared: true, agentValues: ['low', 'high'] },
+    { requested: 'low', allowed: true, declared: true, agentValues: ['low', 'high'] },
+    { requested: 'ultra', allowed: false, declared: true },
+    { requested: 'medium', allowed: false, declared: true },
+    { requested: 'high', allowed: true, declared: true },
+    { requested: null, allowed: true, declared: true },
+    { requested: undefined, allowed: true, declared: true },
+    { requested: 'high', allowed: true, declared: false },
+    { requested: 'minimal', allowed: true, declared: false },
+    { requested: 'minimal', allowed: false, declared: false, controls: 'unsupported' as const },
+    { requested: 'minimal', allowed: true, declared: false, controls: 'unknown' as const },
+    { requested: 'minimal', allowed: true, declared: false, controls: 'supported' as const },
+    { requested: undefined, allowed: true, declared: false },
+  ])('admits explicit effort against the selected Provider model ($requested, declared=$declared)', ({ requested, allowed, declared, controls, agentValues }) => {
+    const modelId = controls ? 'observed-model' : 'model-a';
+    const settings = ProviderSettingsV1Schema.parse({ ...grantedSettings(), manualModelsByConnectionId: {
+      [connectionId]: [{ id: 'model-a', addedAt: 1, ...(declared ? { reasoningEffortLevels: ['low', 'high'] } : {}) }],
+    } });
+    const prepare = vi.fn(() => ({ v: 1 as const, materialization: 'engineConfig' as const, adapterBindingKey: 'gateway' }));
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: connectionId, modelId } },
+      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+      accountSettings: accountSettings(settings), providerSettings: settings, registry,
+      dnsEvidenceByEndpointUrl: dns, lease: lease(prepare, true, 'restart_session', registry.providersByContributionKey,
+        false, () => true, false, undefined, undefined, agentValues),
+      ...(controls ? { runtimeModelDescriptor: { id: modelId, name: modelId,
+        capabilities: { reasoningControls: controls, toolRoundTrips: 'supported' as const } } } : {}),
+      ...(requested !== undefined ? { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1,
+        overrides: { reasoning_effort: { value: requested, updatedAt: 1 } } } } : {}),
+    }));
+    expect(result.ok).toBe(allowed);
+    if (!allowed) {
+      expect(result).toMatchObject({ ok: false, error: {
+        code: 'provider_model_config_option_unsupported', retryable: false, action: 'choose_model' } });
+      expect(prepare).not.toHaveBeenCalled();
+    }
+  });
+
+  it('authorizes successive model selections with their own exact model bindings', () => {
     const settings = grantedSettings();
     const runtimeLease = lease(undefined, true, 'live');
-    const authorize = (modelId: string) => resolveProviderSpawnAuthorization({
+    const authorize = (modelId: string) => resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1459,23 +1989,64 @@ describe('provider spawn authorization resolver', () => {
         name: modelId,
         capabilities: { toolRoundTrips: 'supported' },
       },
-    });
+    }));
     const current = authorize('model-a');
     const next = authorize('model-b');
     if (!current.ok || !next.ok) throw new Error('Expected exact Provider authorizations');
-
+    expect(current.authorization.binding.selection.model.id).toBe('model-a');
+    expect(next.authorization.binding.selection.model.id).toBe('model-b');
   });
 
   it.each([
-    { claudeHelperModels: { fast: 'model-a', default: 'model-a' }, accepted: true, consumesHelpers: true },
-    { claudeHelperModels: {}, accepted: true, consumesHelpers: true },
-    { claudeHelperModels: { fast: 'probe-helper' }, accepted: true, consumesHelpers: true },
-    { claudeHelperModels: { fast: 'missing-helper' }, accepted: false, consumesHelpers: true },
-    { claudeHelperModels: { fast: 'missing-helper' }, accepted: true, consumesHelpers: false },
-  ])('admits managed helper models with the existing model catalog: %j', ({ claudeHelperModels, accepted, consumesHelpers }) => {
+    { toolRoundTrips: 'supported', experimental: false },
+    { toolRoundTrips: 'unsupported', experimental: false },
+    { toolRoundTrips: 'supported', experimental: true },
+  ] as const)('uses a cold managed family declaration ($toolRoundTrips, experimental=$experimental)', ({ toolRoundTrips, experimental }) => {
+    const familyDefinition = ProviderContributionV1Schema.parse({ ...managedContribution.definition,
+      compatibilityOverrides: experimental ? managedContribution.definition.compatibilityOverrides?.map(override => ({
+        ...override, status: 'experimental',
+      })) : [],
+      catalog: { source: 'probe', manualModelPolicy: 'allowed', sourceRegistryVersion: 'gateway-registry:v1',
+        probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+      connectedAccounts: managedContribution.definition.connectedAccounts!.map(family => ({
+        ...family, staticModels: [{ id: 'model-a', name: 'Model A', capabilities: { toolRoundTrips } }],
+      })),
+      managedRuntime: { ...managedContribution.definition.managedRuntime,
+      },
+    });
+    const familyRegistry = { providersByContributionKey: new Map([[canonicalContributionKey,
+      { ...managedContribution, definition: familyDefinition }]]) };
+    const settings = managedGrantedSettings(familyRegistry);
+    // Declared through the owner's type so the testkit's const inference keeps it mutable.
+    const managedPurposeBindingSnapshot: Parameters<typeof resolveProviderSpawnAuthorization>[0]['managedPurposeBindingSnapshot'] = { v: 1, bindings: [{
+      purpose: { consumer: managedContribution.identity, purpose: 'upstream' },
+      target: { kind: 'account', account: { service: { pluginId: 'happier.connected-account.example', localId: 'example' }, accountId: 'account-a' } },
+    }] };
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: connectionId, modelId: 'model-a' } },
+      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+      accountSettings: { providerSettingsV1: settings }, providerSettings: settings, registry: familyRegistry,
+      dnsEvidenceByEndpointUrl: new Map(), lease: lease(), managedProviderRuntime: exactManagedProviderRuntime(),
+      managedPurposeBindingSnapshot,
+    }));
+    expect(result, JSON.stringify(result)).toMatchObject(experimental ? { ok: false, error: { code: 'provider_compatibility_unverified' } }
+      : toolRoundTrips === 'supported' ? { ok: true }
+        : { ok: false, error: { code: 'provider_incompatible_with_agent' } });
+  });
+
+  it.each<{ roleModels: Record<string, string>; accepted: boolean; consumesHelpers: boolean }>([
+    { roleModels: { fast: 'model-a', default: 'model-a' }, accepted: true, consumesHelpers: true },
+    { roleModels: { reviewer: 'model-a' }, accepted: true, consumesHelpers: true },
+    { roleModels: { reviewer: 'missing-helper' }, accepted: false, consumesHelpers: true },
+    { roleModels: {}, accepted: true, consumesHelpers: true },
+    { roleModels: { fast: 'probe-helper' }, accepted: true, consumesHelpers: true },
+    { roleModels: { fast: 'missing-helper' }, accepted: false, consumesHelpers: true },
+    { roleModels: { fast: 'missing-helper' }, accepted: true, consumesHelpers: false },
+  ])('admits managed helper models with the existing model catalog: %j', ({ roleModels, accepted, consumesHelpers }) => {
     const settings = managedGrantedSettings();
-    settings.connections[0] = { ...settings.connections[0]!, claudeHelperModels };
-    const result = resolveProviderSpawnAuthorization({
+    settings.connections[0] = { ...settings.connections[0]!, roleModels };
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1516,7 +2087,7 @@ describe('provider spawn authorization resolver', () => {
           },
         }],
       },
-    });
+    } satisfies Omit<Parameters<typeof resolveProviderSpawnAuthorization>[0], 'savedSecretMaterializer'>));
 
     if (!accepted) {
       expect(result).toMatchObject({ ok: false, error: { code: 'provider_model_not_found' } });
@@ -1548,7 +2119,7 @@ describe('provider spawn authorization resolver', () => {
           },
         },
         binding: {
-          ...(consumesHelpers ? { claudeHelperModels } : {}),
+          ...(consumesHelpers ? { roleModels } : {}),
           selection: {
             connectionId,
             model: expect.objectContaining({ id: 'model-a', name: 'Model A' }),
@@ -1594,7 +2165,7 @@ describe('provider spawn authorization resolver', () => {
         },
       },
     });
-    if (result.ok && !consumesHelpers) expect(result.authorization.binding.claudeHelperModels).toBeUndefined();
+    if (result.ok && !consumesHelpers) expect(result.authorization.binding.roleModels).toBeUndefined();
     expect(JSON.stringify(result)).not.toContain('127.0.0.1');
     expect(JSON.stringify(result)).not.toContain('localhost');
   });
@@ -1616,7 +2187,7 @@ describe('provider spawn authorization resolver', () => {
       providersByContributionKey: new Map([[canonicalContributionKey, sharedContribution]]),
     };
     const settings = managedGrantedSettings(sharedRegistry, 'machine-hub');
-    settings.connections[0] = { ...settings.connections[0]!, claudeHelperModels: { fast: 'helper-model' } };
+    settings.connections[0] = { ...settings.connections[0]!, roleModels: { fast: 'helper-model' } };
     const resolution = resolveProviderConnectionForMachine({
       connectionId, machineId: 'machine-a', providerSettings: settings,
       registry: sharedRegistry, dnsEvidenceByEndpointUrl: new Map(),
@@ -1678,7 +2249,7 @@ describe('provider spawn authorization resolver', () => {
         binding: { selection: { model: { id: 'model-a' } } },
       } } });
       if (result.ok) {
-        expect(result.attempt.authorization.binding.claudeHelperModels).toBeUndefined();
+        expect(result.attempt.authorization.binding.roleModels).toBeUndefined();
         result.attempt.cleanupOnFailure();
       }
     }
@@ -1696,7 +2267,7 @@ describe('provider spawn authorization resolver', () => {
       providersByContributionKey: new Map([[canonicalContributionKey, credentialFreeContribution]]),
     };
     const settings = managedGrantedSettings(credentialFreeRegistry);
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1740,7 +2311,7 @@ describe('provider spawn authorization resolver', () => {
           },
         }],
       },
-    });
+    } satisfies Omit<Parameters<typeof resolveProviderSpawnAuthorization>[0], 'savedSecretMaterializer'>));
 
     expect(result).toMatchObject({
       ok: true,
@@ -1772,7 +2343,7 @@ describe('provider spawn authorization resolver', () => {
       providersByContributionKey: new Map([[canonicalContributionKey, headerManagedContribution]]),
     };
     const settings = managedGrantedSettings(headerManagedRegistry);
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -1810,7 +2381,7 @@ describe('provider spawn authorization resolver', () => {
           },
         }],
       },
-    });
+    } satisfies Omit<Parameters<typeof resolveProviderSpawnAuthorization>[0], 'savedSecretMaterializer'>));
 
     expect(result).toMatchObject({
       ok: true,
@@ -2091,6 +2662,7 @@ describe('provider spawn authorization resolver', () => {
       model,
     });
     expect(compatibility.result.status).toBe('experimental');
+    expect(compatibility.confirmed).toBe(true);
     if (compatibility.result.status !== 'experimental') {
       throw new Error('Expected experimental compatibility');
     }
@@ -2155,18 +2727,14 @@ describe('provider spawn authorization resolver', () => {
     expect(resolveBindingIntent).toHaveBeenCalledTimes(1);
 
     currentSnapshot = snapshot(unconfirmedSettings, 2);
-    expect(result.attempt.isAuthorizationCurrent()).toBe(true);
-    await expect(result.attempt.revalidateBeforeCommit()).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'provider_authorization_changed' },
-    });
+    await expect(result.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
     expect(resolveBindingIntent).toHaveBeenCalledTimes(1);
 
     currentSnapshot = snapshot(ProviderSettingsV1Schema.parse({
       ...unconfirmedSettings,
       machineGrants: [],
     }), 3);
-    expect(result.attempt.isAuthorizationCurrent()).toBe(false);
+    expect(result.attempt.isRetainedAuthorizationCurrent({ isExactRetainedRuntimeCurrent: () => true })).toBe(false);
 
     currentSnapshot = snapshot(confirmedSettings, 4);
     const revisionAttempt = await createRuntimeProviderSpawnAuthorizationAttempt({
@@ -2184,7 +2752,6 @@ describe('provider spawn authorization resolver', () => {
       agentId: 'codex',
       lease: runtimeLease,
       getAccountSettingsSnapshot: () => currentSnapshot,
-      subscribeAccountSettingsSnapshot: () => () => undefined,
       resolveManagedPurposeBindingIntent: resolveBindingIntent,
       materializationBaseDir: '/unused',
       sessionId: 'managed-revision-currentness',
@@ -2194,8 +2761,9 @@ describe('provider spawn authorization resolver', () => {
     await expect(revisionAttempt.attempt.revalidateBeforeCommit()).resolves.toMatchObject({
       ok: true,
     });
+    // Nothing was materialized, so there is no exit cleanup to transfer.
     const transferredCleanup = revisionAttempt.attempt.takeCleanupOnExit();
-    expect(transferredCleanup).toBeTypeOf('function');
+    expect(transferredCleanup).toBeNull();
     currentSnapshot = snapshot(ProviderSettingsV1Schema.parse({
       ...confirmedSettings,
       connections: confirmedSettings.connections.map((connection) => (
@@ -2209,15 +2777,8 @@ describe('provider spawn authorization resolver', () => {
           : connection
       )),
     }), 5);
-    expect(revisionAttempt.attempt.isAuthorizationCurrent()).toBe(true);
-    await expect(revisionAttempt.attempt.revalidateBeforeEffect()).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'provider_authorization_changed' },
-    });
-    await expect(revisionAttempt.attempt.revalidateBeforeCommit()).resolves.toMatchObject({
-      ok: false,
-      error: { code: 'provider_authorization_changed' },
-    });
+    await expect(revisionAttempt.attempt.revalidateBeforeEffect()).resolves.toEqual({ ok: true });
+    await expect(revisionAttempt.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
     transferredCleanup?.();
 
     currentSnapshot = snapshot(confirmedSettings, 6);
@@ -2243,7 +2804,6 @@ describe('provider spawn authorization resolver', () => {
     expect(generationAttempt.ok).toBe(true);
     if (!generationAttempt.ok) throw new Error(generationAttempt.error.code);
     const isExactRetainedRuntimeCurrent = () => true;
-    expect(generationAttempt.attempt.isAuthorizationCurrent()).toBe(true);
     expect(generationAttempt.attempt.isRetainedAuthorizationCurrent({
       isExactRetainedRuntimeCurrent,
     })).toBe(true);
@@ -2332,11 +2892,11 @@ describe('provider spawn authorization resolver', () => {
   it('resolves one exact connection/model/endpoint/transport and mints a non-secret ticket', () => {
     const settings = grantedSettings();
     const prepare = vi.fn(() => ({ v: 1 as const, materialization: 'engineConfig' as const, adapterBindingKey: 'gateway' }));
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', accountSettings: accountSettings(settings),
       providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns, lease: lease(prepare),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: true,
@@ -2350,9 +2910,10 @@ describe('provider spawn authorization resolver', () => {
           endpoint: { endpointTemplateId: 'responses', protocol: 'openai-responses' },
           runtimeCredentialTransport: { id: 'bearer' },
         },
-        support: { authIsolation: { suppressConnectedServiceIds: ['openai-codex'] } },
+        support: { authIsolation: { suppressConnectedServiceIds: [CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY] } },
         credentialReference: { kind: 'apiKey', secretId: 'secret-a' },
-        ticket: { connectionRevision: 7, selectedSecretBindingId: 'secret-a' },
+        ticket: { connectionRevision: 7, selectedSecretBindingId: 'secret-a',
+          grantFingerprint: createProviderAccountGrantFingerprintV1(settings.accountGrants[0]!), },
         sessionBindingMetadata: {
           v: 1,
           connectionId,
@@ -2395,7 +2956,7 @@ describe('provider spawn authorization resolver', () => {
 
   it('keeps a tools-capable non-reasoning model launchable and carries only the reasoning fact to materialization', () => {
     const settings = grantedSettings();
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -2421,7 +2982,7 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: true,
@@ -2441,7 +3002,7 @@ describe('provider spawn authorization resolver', () => {
 
   it('refuses a selected model that explicitly lacks the Agent-required tool capability', () => {
     const settings = grantedSettings();
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -2467,7 +3028,7 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: false,
@@ -2478,11 +3039,11 @@ describe('provider spawn authorization resolver', () => {
   it('refuses stale grants before adapter preparation or secret decryption', () => {
     const prepare = vi.fn(() => ({ v: 1 as const, materialization: 'engineConfig' as const }));
     const settings = providerSettings();
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', accountSettings: accountSettings(settings),
       providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns, lease: lease(prepare),
-    });
+    }));
 
     expect(result).toMatchObject({ ok: false, error: { code: 'provider_connection_disabled' } });
     expect(prepare).not.toHaveBeenCalled();
@@ -2520,26 +3081,14 @@ describe('provider spawn authorization resolver', () => {
     executableRegistries.push(runtimeRegistry);
     const agentTargetKey = 'agent:happier.agent.opencode/opencode';
     for (const modelId of [legacyChat.chatModel, legacyChat.commitModel]) {
-      expect(resolveProviderSpawnAuthorization({
+      expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
         selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: id, modelId } },
         machineId: 'machine-a', agentTargetKey, agentId: 'opencode', accountSettings: {}, providerSettings,
         registry: { providersByContributionKey: runtimeRegistry.contributes.providersByContributionKey ?? new Map() },
         dnsEvidenceByEndpointUrl: new Map([[legacyChat.chatBaseUrl, ['1.1.1.1']]]),
         lease: { registry: runtimeRegistry, source: 'active', durableRevision: -1, release: async () => {} },
-      })).toMatchObject({ ok: false, error: { code: 'provider_connection_disabled' } });
+      }))).toMatchObject({ ok: false, error: { code: 'provider_connection_disabled' } });
     }
-  });
-
-  it('uses the canonical account grant fingerprint in the ticket', () => {
-    const settings = grantedSettings();
-    const result = resolveProviderSpawnAuthorization({
-      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a' } },
-      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', accountSettings: accountSettings(settings),
-      providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns, lease: lease(),
-    });
-    if (!result.ok) throw new Error('Expected authorization');
-    expect(result.authorization.ticket.grantFingerprint)
-      .toBe(createProviderAccountGrantFingerprintV1(settings.accountGrants[0]!));
   });
 
   it('authorizes a current probe descriptor without granting missing catalog-only models freeform authority', () => {
@@ -2566,7 +3115,7 @@ describe('provider spawn authorization resolver', () => {
       lease: nonFreeformLease,
     } as const;
 
-    const active = resolveProviderSpawnAuthorization({
+    const active = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       ...base,
       selection: {
         v: 1,
@@ -2576,9 +3125,11 @@ describe('provider spawn authorization resolver', () => {
       runtimeModelDescriptor: {
         id: 'probe-only',
         name: 'Probe only',
+        aliases: ['probe-latest'],
+        costTier: 'low',
         capabilities: { toolRoundTrips: 'supported' },
       },
-    });
+    }));
     if (!active.ok) throw new Error(`Expected current probe authorization, received ${active.error.code}`);
     expect(active).toMatchObject({
       ok: true,
@@ -2586,20 +3137,22 @@ describe('provider spawn authorization resolver', () => {
         binding: {
           selection: {
             connectionId,
-            model: expect.objectContaining({ id: 'probe-only', name: 'Probe only' }),
+            model: expect.objectContaining({
+              id: 'probe-only', name: 'Probe only', aliases: ['probe-latest'], costTier: 'low',
+            }),
           },
         },
       },
     });
 
-    const missing = resolveProviderSpawnAuthorization({
+    const missing = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       ...base,
       selection: {
         v: 1,
         updatedAt: 1,
         ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'disappeared' },
       },
-    });
+    }));
     expect(missing).toMatchObject({
       ok: false,
       error: { code: 'provider_model_not_found', action: 'choose_model' },
@@ -2613,11 +3166,11 @@ describe('provider spawn authorization resolver', () => {
         pc_gateway: [{ id: 'manual-model', name: 'Manual model', addedAt: 1 }],
       },
     });
-    const authorize = (modelId: string) => resolveProviderSpawnAuthorization({
+    const authorize = (modelId: string) => resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId } },
       machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', accountSettings: accountSettings(settings),
       providerSettings: settings, registry, dnsEvidenceByEndpointUrl: dns, lease: lease(),
-    });
+    }));
 
     expect(authorize('manual-model')).toMatchObject({
       ok: false,
@@ -2633,7 +3186,7 @@ describe('provider spawn authorization resolver', () => {
     const inheritedNameConnectionId = ProviderConnectionIdSchema.parse('toString');
     const settings = grantedSettingsForConnection(inheritedNameConnectionId);
 
-    expect(() => resolveProviderSpawnAuthorization({
+    expect(resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -2651,12 +3204,12 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    })).not.toThrow();
+    }))).toMatchObject({ ok: false, error: { code: 'provider_compatibility_unverified' } });
   });
 
   it('refuses an exact configured target mismatch even when both targets share one runtime agent adapter', () => {
     const settings = grantedSettings();
-    const result = resolveProviderSpawnAuthorization({
+    const result = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
       selection: {
         v: 1,
         updatedAt: 1,
@@ -2674,13 +3227,56 @@ describe('provider spawn authorization resolver', () => {
       registry,
       dnsEvidenceByEndpointUrl: dns,
       lease: lease(),
-    });
+    }));
 
     expect(result).toMatchObject({ ok: false, error: { code: 'provider_incompatible_with_agent' } });
   });
 });
 
 describe('shared provider probe authorization resolver', () => {
+  it.each(['current Account', 'legacy Account', 'current Machine', 'legacy Machine'] as const)(
+    'checks captured grant authority at dispatch only for opaque legacy Machine grants: %s', kind => {
+      const machine = kind.endsWith('Machine');
+      const evidence = new Map([['https://gateway.example/v1', [machine ? '10.0.0.1' : '1.1.1.1']]]);
+      const initial = grantedSettings();
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId: 'machine-a',
+        providerSettings: initial, registry, dnsEvidenceByEndpointUrl: evidence });
+      if (resolved.status !== 'resolved') throw new Error('Expected configured source');
+      const fingerprints = kind.startsWith('legacy') ? resolved.record.legacyGrantFingerprints! : resolved.record;
+      const grant = { v: 1 as const, connectionId, confirmedAt: 1,
+        connectionSecurityFingerprint: fingerprints.connectionSecurityFingerprint };
+      const settings = ProviderSettingsV1Schema.parse({ ...initial,
+        accountGrants: machine ? [] : [grant], machineGrants: machine ? [{ ...grant, machineId: 'machine-a',
+          endpointSetFingerprint: fingerprints.endpointSetFingerprint }] : [],
+      });
+      let authorityReads = 0;
+      // Observe actual authority reads without replacing any domain decision.
+      const observed = { ...settings,
+        get accountGrants() { authorityReads += 1; return settings.accountGrants; },
+        get machineGrants() { authorityReads += 1; return settings.machineGrants; },
+      };
+      const authorization = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
+        request: { connectionId, machineId: 'machine-a', endpointTemplateId: 'responses',
+          endpointUrl: 'https://gateway.example/v1', protocol: 'openai-responses',
+          path: '/models', parser: 'openai-models', probeRequestFingerprint: createProviderProbeRequestFingerprintV1({
+            method: 'GET', endpointUrl: 'https://gateway.example/v1', path: '/models', parser: 'openai-models',
+            publicHeaders: {},
+          }) },
+        accountSettings: accountSettings(settings), providerSettings: observed,
+        settingsRead: { settings: observed, diagnostics: [] }, registry, dnsEvidenceByEndpointUrl: evidence,
+      }));
+      if (!authorization.ok || authorization.ticket.deployment === 'managedLocal') throw new Error('Expected external probe admission');
+      const destination = assessProviderEndpoint('https://gateway.example/v1', {
+        resolvedAddresses: [machine ? '10.0.0.1' : '1.1.1.1'], privateNetworkConfirmed: true,
+      });
+      authorityReads = 0;
+      expect(authorization.ticket.authorizeDestination?.(destination)).toEqual({ ok: true });
+      expect(authorityReads).toBe(kind === 'legacy Machine' ? 1 : 0);
+      if (machine) expect(authorization.ticket.authorizeDestination?.(assessProviderEndpoint(
+        'https://gateway.example/v1', { resolvedAddresses: ['10.0.0.2'], privateNetworkConfirmed: true },
+      ))).toMatchObject(kind === 'legacy Machine' ? { ok: false, error: { code: 'provider_machine_grant_stale' } } : { ok: true });
+    });
+
   it.each(['machine-a', 'machine-b'])('G1 authorizes the managed catalog only on the saved gateway machine %s', gatewayMachineId => {
     const settings = managedGrantedSettings(managedRegistry, gatewayMachineId);
     const purposeBindings = {
@@ -2702,9 +3298,9 @@ describe('shared provider probe authorization resolver', () => {
         },
       }],
     };
-    const managedRuntime = resolveProviderManagedRuntimeDeclarationV1({
+    const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
       implementationIdentity: managedContribution.identity,
-      managedRuntime: managedContribution.definition.managedRuntime!,
+      definition: { ...managedContribution.definition, managedRuntime: managedContribution.definition.managedRuntime! },
     });
     const request = {
       deployment: 'managedLocal' as const,
@@ -2731,14 +3327,14 @@ describe('shared provider probe authorization resolver', () => {
         publicHeaders: {},
       }),
     };
-    const result = resolveProviderProbeAuthorization({
+    const result = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
       request,
       accountSettings: { providerSettingsV1: settings },
       providerSettings: settings,
       registry: managedRegistry,
       dnsEvidenceByEndpointUrl: new Map(),
       managedPurposeBindingSnapshot: purposeBindings,
-    });
+    }));
 
     if (gatewayMachineId !== request.machineId) {
       expect(result).toMatchObject({ ok: false, error: { code: 'provider_not_enabled_on_machine' } });
@@ -2800,9 +3396,9 @@ describe('shared provider probe authorization resolver', () => {
         },
       }],
     };
-    const managedRuntime = resolveProviderManagedRuntimeDeclarationV1({
+    const managedRuntime = resolveProviderManagedRuntimeFromContributionV1({
       implementationIdentity: headerManagedContribution.identity,
-      managedRuntime: headerManagedContribution.definition.managedRuntime!,
+      definition: { ...headerManagedContribution.definition, managedRuntime: headerManagedContribution.definition.managedRuntime! },
     });
     const request = (publicHeaders: Readonly<Record<string, string>>) => ({
       deployment: 'managedLocal' as const,
@@ -2830,14 +3426,14 @@ describe('shared provider probe authorization resolver', () => {
       }),
     });
     const authorize = (publicHeaders: Readonly<Record<string, string>>) =>
-      resolveProviderProbeAuthorization({
+      resolveProviderProbeAuthorization(withSavedSecretMaterializer({
         request: request(publicHeaders),
         accountSettings: { providerSettingsV1: settings },
         providerSettings: settings,
         registry: headerManagedRegistry,
         dnsEvidenceByEndpointUrl: new Map(),
         managedPurposeBindingSnapshot: purposeBindings,
-      });
+      }));
 
     expect(authorize(declaredHeaders)).toMatchObject({ ok: true });
     expect(authorize({})).toMatchObject({
@@ -2848,7 +3444,7 @@ describe('shared provider probe authorization resolver', () => {
 
   it('uses the same connection grant and SavedSecret identity without requiring an agent', () => {
     const settings = grantedSettings();
-    const result = resolveProviderProbeAuthorization({
+    const result = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
       request: {
         connectionId,
         machineId: 'machine-a',
@@ -2866,7 +3462,7 @@ describe('shared provider probe authorization resolver', () => {
       providerSettings: settings,
       registry,
       dnsEvidenceByEndpointUrl: dns,
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: true,
@@ -2899,7 +3495,7 @@ describe('shared provider probe authorization resolver', () => {
     },
   ])('refuses $label before returning a credential reference', ({ path, parser, fingerprintPath, fingerprintParser }) => {
     const settings = grantedSettings();
-    const result = resolveProviderProbeAuthorization({
+    const result = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
       request: {
         connectionId,
         machineId: 'machine-a',
@@ -2920,7 +3516,7 @@ describe('shared provider probe authorization resolver', () => {
       providerSettings: settings,
       registry,
       dnsEvidenceByEndpointUrl: dns,
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: false,
@@ -2967,7 +3563,7 @@ describe('shared provider probe authorization resolver', () => {
       }],
       secretBindingsByConnectionId: { pc_gateway: { account: { apiKey: 'secret-a' } } },
     });
-    const result = resolveProviderProbeAuthorization({
+    const result = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
       request: {
         connectionId,
         machineId: 'machine-a',
@@ -2985,7 +3581,7 @@ describe('shared provider probe authorization resolver', () => {
       providerSettings: settings,
       registry: ambiguousRegistry,
       dnsEvidenceByEndpointUrl: dns,
-    });
+    }));
 
     expect(result).toMatchObject({
       ok: false,
@@ -3024,7 +3620,7 @@ describe('provider model-load authorization resolver', () => {
     catalog: {
       source: 'probe',
       manualModelPolicy: 'allowed',
-      probes: [{ endpointTemplateId: 'openai', path: '/api/v1/models', parser: 'lmstudio-native-models' }],
+      probes: [{ endpointTemplateId: 'openai', path: '/api/v1/models', parser: 'lmstudio-native-models', reportsModelLoadState: true }],
     },
     modelLoad: {
       endpointTemplateId: 'openai',
@@ -3082,13 +3678,13 @@ describe('provider model-load authorization resolver', () => {
 
   it('authorizes only a trusted local contribution descriptor and exact management transport', () => {
     const settings = localGrantedSettings();
-    const result = resolveProviderModelLoadAuthorization({
+    const result = resolveProviderModelLoadAuthorization(withSavedSecretMaterializer({
       request: { connectionId: 'pc_local', machineId: 'machine-a', modelId: 'model-a' },
       accountSettings: { providerSettingsV1: settings },
       providerSettings: settings,
       registry: localRegistry,
       dnsEvidenceByEndpointUrl: new Map(),
-    });
+    }));
 
     expect(result).toMatchObject({
       status: 'authorized',
@@ -3105,12 +3701,12 @@ describe('provider model-load authorization resolver', () => {
 
   it('returns unavailable without minting a fake trusted-local authorization for non-local sources', () => {
     const settings = grantedSettings();
-    expect(resolveProviderModelLoadAuthorization({
+    expect(resolveProviderModelLoadAuthorization(withSavedSecretMaterializer({
       request: { connectionId, machineId: 'machine-a', modelId: 'model-a' },
       accountSettings: accountSettings(settings),
       providerSettings: settings,
       registry,
       dnsEvidenceByEndpointUrl: dns,
-    })).toEqual({ status: 'unavailable' });
+    }))).toEqual({ status: 'unavailable' });
   });
 });

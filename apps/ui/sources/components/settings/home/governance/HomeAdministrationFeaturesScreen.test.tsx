@@ -1,6 +1,8 @@
 import * as React from 'react';
+
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 
 /**
@@ -17,11 +19,13 @@ import {
     homeSettingEntryFixture,
     homeSettingsProjectionFixture,
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createNativeViewRenderCounts } from '@/dev/testkit/performance/nativeViewRenderCounts';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
@@ -34,7 +38,11 @@ vi.mock('@react-navigation/native', async () => {
     return createReactNavigationNativeMock();
 });
 
+const rowRenders = createNativeViewRenderCounts('home-feature:workflows', 'home-feature:voice', 'home-feature:search');
+
 installSettingsViewCommonModuleMocks({
+    storage: 'real',
+    reactNative: rowRenders.reactNative,
     router: async () => ({
         useRouter: () => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn() }),
         useNavigation: () => ({ setOptions: vi.fn() }),
@@ -46,9 +54,12 @@ installSettingsViewCommonModuleMocks({
 // schemas, the protocol's dependency edges and the page's row logic are the production ones.
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
+// Collect the screen after installing its boundaries, so cold module loading is not part of a case's deadline.
+const { HomeAdministrationFeaturesScreen } = await import('./HomeAdministrationFeaturesScreen');
 const { resetServerFeaturesClientForTests } = await import("@/sync/api/capabilities/serverFeaturesClient");
 const { resetHomeSettingsEngineForTests } = await import('@/sync/engine/home/governance/homeSettingsEngine');
 const { resetHomeSettingsSnapshotsForTests } = await import('@/sync/store/home/governance/homeSettingsSnapshots');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 
 const GOVERNANCE_PATH = '/v1/home/governance/get';
 const SETTINGS_GET = '/v1/home/settings/get';
@@ -62,16 +73,15 @@ function textUnder(node: RenderedNode | null): string {
 }
 
 /**
- * A Home where Automations is on and Workflows follows it; Voice is fixed by the deployment;
- * Search is left out of this build; Machine pools is off on this Home, so Ephemeral runners wait on
- * it; Session handoff and Session folders (the Advanced "sessions" family) are on, and Pet sync is
+ * A Home where Workflows is on; Voice is fixed by the deployment; Search is left out of this
+ * build; Machine pools is off on this Home and Ephemeral runners wait on Machines; Session
+ * handoff and Session folders (the Advanced "sessions" family) are on, and Pet sync is
  * the lone member of its family, so it is listed under "Other".
  */
 function featuresProjection(overrides?: Partial<HomeSettingsProjectionV1>): HomeSettingsProjectionV1 {
     return homeSettingsProjectionFixture({
         revision: 7,
         entries: [
-            homeFeatureSwitchEntryFixture('automations'),
             homeFeatureSwitchEntryFixture('workflows'),
             homeFeatureSwitchEntryFixture('voice', { source: 'deployment', fixed: true }),
             homeFeatureSwitchEntryFixture('search'),
@@ -82,7 +92,6 @@ function featuresProjection(overrides?: Partial<HomeSettingsProjectionV1>): Home
             homeFeatureSwitchEntryFixture('pets.sync'),
         ],
         featureDecisions: [
-            featureDecisionFixture('automations'),
             featureDecisionFixture('workflows'),
             featureDecisionFixture('voice'),
             featureDecisionFixture('search', { state: 'disabled', blockedBy: 'build_policy', blockerCode: 'build_disabled' }),
@@ -91,7 +100,7 @@ function featuresProjection(overrides?: Partial<HomeSettingsProjectionV1>): Home
                 state: 'disabled',
                 blockedBy: 'dependency',
                 blockerCode: 'dependency_disabled',
-                blockingDependencyId: 'machines.pools',
+                blockingDependencyId: 'machines',
             }),
             featureDecisionFixture('sessions.handoff'),
             featureDecisionFixture('sessions.folders'),
@@ -117,17 +126,17 @@ async function addHome(options?: Readonly<{ admin?: boolean }>): Promise<string>
 }
 
 async function renderFeatures(serverId: string) {
-    const { HomeAdministrationFeaturesScreen } = await import('./HomeAdministrationFeaturesScreen');
     const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
     resetHomeGovernanceEngineForTests();
     const screen = await renderScreen(<HomeAdministrationFeaturesScreen serverId={serverId} />);
     await waitForHomeGovernance(() => {
-        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-feature:automations');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-feature:workflows');
     });
     return screen;
 }
 
 beforeEach(async () => {
+    rowRenders.reset();
     resetHomeSettingsEngineForTests();
     resetHomeSettingsSnapshotsForTests();
     const { resetHomeGovernanceSnapshotsForTests } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
@@ -148,10 +157,9 @@ describe('HomeAdministrationFeaturesScreen', () => {
         const screen = await renderFeatures(home);
         const ids = collectRenderedTestIds(screen.tree.toJSON());
 
-        // The Common ten come first, in the approved order, among what this Home projects.
+        // Common features come first, in the console's order, among what this Home projects.
         const common = ids.filter((id) => /^home-feature:[^.]+$|^home-feature:(sharing|machines|sessions|teams)\.[a-zA-Z]+$/.test(id));
-        expect(common.slice(0, 6)).toEqual([
-            'home-feature:automations',
+        expect(common).toEqual([
             'home-feature:workflows',
             'home-feature:search',
             'home-feature:voice',
@@ -161,7 +169,7 @@ describe('HomeAdministrationFeaturesScreen', () => {
 
         // A feature waiting on another names it from the typed blocker, and cannot be switched.
         const runner = textUnder(screen.findByTestId('home-feature:sessions.ephemeralRunner'));
-        expect(runner).toContain('homeGovernance.features.needs(feature=homeFeatures.machines.pools.title)');
+        expect(runner).toContain('homeGovernance.features.needs(feature=homeFeatures.machines.title)');
         expect(screen.findByTestId('home-feature:sessions.ephemeralRunner.switch')?.props.disabled).toBe(true);
 
         // A deployment-fixed key says so once and names its env key as a code chip, with no control.
@@ -190,18 +198,34 @@ describe('HomeAdministrationFeaturesScreen', () => {
 
     it('stages a parent off with its dependents named inline under the row, and writes nothing until Save', async () => {
         const home = await addHome();
-        harness.answer(home, SETTINGS_GET, { body: featuresProjection() });
+        harness.answer(home, SETTINGS_GET, { body: featuresProjection({
+            entries: [
+                homeFeatureSwitchEntryFixture('workflows'),
+                homeFeatureSwitchEntryFixture('teams'),
+                homeFeatureSwitchEntryFixture('teams.credentialResources'),
+            ],
+            featureDecisions: [
+                featureDecisionFixture('workflows'),
+                featureDecisionFixture('teams'),
+                featureDecisionFixture('teams.credentialResources'),
+            ],
+        }) });
         harness.answer(home, SETTINGS_SET, {
             body: featuresProjection({
                 revision: 8,
-                entries: [homeFeatureSwitchEntryFixture('automations', { value: false, source: 'home' })],
+                entries: [
+                    homeFeatureSwitchEntryFixture('workflows'),
+                    homeFeatureSwitchEntryFixture('teams', { value: false, source: 'home' }),
+                    homeFeatureSwitchEntryFixture('teams.credentialResources'),
+                ],
                 featureDecisions: [
-                    featureDecisionFixture('automations', { state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' }),
-                    featureDecisionFixture('workflows', {
+                    featureDecisionFixture('workflows'),
+                    featureDecisionFixture('teams', { state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' }),
+                    featureDecisionFixture('teams.credentialResources', {
                         state: 'disabled',
                         blockedBy: 'dependency',
                         blockerCode: 'dependency_disabled',
-                        blockingDependencyId: 'automations',
+                        blockingDependencyId: 'teams',
                     }),
                 ],
             }),
@@ -210,14 +234,14 @@ describe('HomeAdministrationFeaturesScreen', () => {
         const { Modal } = await import('@/modal');
 
         await act(async () => {
-            screen.findByTestId('home-feature:automations.switch')?.props.onValueChange(false);
+            screen.findByTestId('home-feature:teams.switch')?.props.onValueChange(false);
         });
 
         // The switch shows the staged value and the features that follow it are named under it.
-        expect(screen.findByTestId('home-feature:automations.switch')?.props.value).toBe(false);
-        const dependents = textUnder(screen.findByTestId('home-feature:automations.dependents'));
-        expect(dependents).toContain('homeGovernance.features.dependentsTitle_one(feature=homeFeatures.automations.title)');
-        expect(dependents).toContain('homeGovernance.features.dependentNeeds(feature=homeFeatures.workflows.title,parent=homeFeatures.automations.title)');
+        expect(screen.findByTestId('home-feature:teams.switch')?.props.value).toBe(false);
+        const dependents = textUnder(screen.findByTestId('home-feature:teams.dependents'));
+        expect(dependents).toContain('homeGovernance.features.dependentsTitle_one(feature=homeFeatures.teams.title)');
+        expect(dependents).toContain('homeGovernance.features.dependentNeeds(feature=homeFeatures.teams.credentialResources.title,parent=homeFeatures.teams.title)');
         expect(Modal.confirm).not.toHaveBeenCalled();
         expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
 
@@ -227,14 +251,15 @@ describe('HomeAdministrationFeaturesScreen', () => {
         await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(1));
         expect(harness.requestsFor(SETTINGS_SET)[0]?.input).toEqual({
             expectedRevision: 7,
-            values: { [homeFeatureSwitchKey('automations')]: false },
+            values: { [homeFeatureSwitchKey('teams')]: false },
         });
-        // The Home's answer is adopted: Workflows now says what it needs, and nothing is staged.
+        // The Home's answer is adopted: Team credentials says what it needs, and nothing is staged.
         await waitForHomeGovernance(() => {
-            expect(textUnder(screen.findByTestId('home-feature:workflows')))
-                .toContain('homeGovernance.features.needs(feature=homeFeatures.automations.title)');
+            expect(textUnder(screen.findByTestId('home-feature:teams.credentialResources')))
+                .toContain('homeGovernance.features.needs(feature=homeFeatures.teams.title)');
         });
-        expect(screen.findByTestId('home-feature:automations.dependents')).toBeNull();
+        expect(screen.findByTestId('home-feature:teams.dependents')).toBeNull();
+        expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(1);
     });
 
     it('reverts every staged change on Discard without writing', async () => {
@@ -244,7 +269,7 @@ describe('HomeAdministrationFeaturesScreen', () => {
         expect(screen.findByTestId('home-features-save')).toBeNull();
 
         await act(async () => {
-            screen.findByTestId('home-feature:automations.switch')?.props.onValueChange(false);
+            screen.findByTestId('home-feature:workflows.switch')?.props.onValueChange(false);
         });
         await act(async () => {
             screen.pressByTestId('home-features-discard');
@@ -253,8 +278,8 @@ describe('HomeAdministrationFeaturesScreen', () => {
         expect(screen.findByTestId('home-features-save')).toBeNull();
         expect(screen.findByTestId('home-features-discard')).toBeNull();
 
-        expect(screen.findByTestId('home-feature:automations.switch')?.props.value).toBe(true);
-        expect(screen.findByTestId('home-feature:automations.dependents')).toBeNull();
+        expect(screen.findByTestId('home-feature:workflows.switch')?.props.value).toBe(true);
+        expect(screen.findByTestId('home-feature:workflows.dependents')).toBeNull();
         expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
     });
 
@@ -264,7 +289,7 @@ describe('HomeAdministrationFeaturesScreen', () => {
             body: homeSettingsProjectionFixture({
                 revision: 7,
                 entries: [
-                    homeFeatureSwitchEntryFixture('automations'),
+                    homeFeatureSwitchEntryFixture('workflows'),
                     // Saved off, still running on until the next start; the last start ignored a bad value.
                     homeFeatureSwitchEntryFixture('search', {
                         value: false,
@@ -273,7 +298,7 @@ describe('HomeAdministrationFeaturesScreen', () => {
                         applied: { value: true, pending: true, ignoredReason: 'invalid_type' },
                     }),
                 ],
-                featureDecisions: [featureDecisionFixture('automations'), featureDecisionFixture('search')],
+                featureDecisions: [featureDecisionFixture('workflows'), featureDecisionFixture('search')],
             }),
         });
 
@@ -330,6 +355,106 @@ describe('HomeAdministrationFeaturesScreen', () => {
         expect(row).not.toContain('Max artifact bytes');
     });
 
+    it('holds the Common section in place from the first frame while the Home and its settings are read', async () => {
+        const { HOME_COMMON_FEATURE_IDS } = await import('./homeFeatureRows');
+        const home = await addHome({ admin: true });
+        let answerGovernance!: () => void;
+        let answerSettings!: () => void;
+        const projection = homeGovernanceProjectionFixture();
+        harness.answer(home, GOVERNANCE_PATH, {
+            body: { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' }, capabilities: { ...projection.capabilities, manageHomeSettings: false } },
+            respondAfter: new Promise<void>((resolve) => { answerGovernance = resolve; }),
+        });
+        harness.answer(home, SETTINGS_GET, { body: featuresProjection(), respondAfter: new Promise<void>((resolve) => { answerSettings = resolve; }) });
+        const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
+        resetHomeGovernanceEngineForTests();
+        const screen = await renderScreen(<HomeAdministrationFeaturesScreen serverId={home} />);
+        const reserved = () => collectRenderedTestIds(screen.tree.toJSON()).filter((id) => /^home-features-loading-skeleton:\d+$/.test(id));
+
+        // Before the Home answers: the page header, the Common section and one reserved row per Common feature.
+        await waitForHomeGovernance(() => expect(reserved()).toHaveLength(HOME_COMMON_FEATURE_IDS.length));
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('home-admin-loading');
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('homeGovernance.features.common');
+
+        // The Home answered, its settings have not: the same section, now under the admin's read-only note.
+        await act(async () => { answerGovernance(); });
+        await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-features-admin-read-only'));
+        expect(reserved()).toHaveLength(HOME_COMMON_FEATURE_IDS.length);
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('homeGovernance.features.common');
+
+        await act(async () => { answerSettings(); });
+        await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-feature:workflows'));
+        expect(reserved()).toEqual([]);
+    });
+
+    it('reads the registry once across a cold open and return within the Home console', async () => {
+        const serverId = await addHome();
+        harness.answer(serverId, SETTINGS_GET, { body: featuresProjection() });
+        const frame = (page: React.ReactNode) => <>{page}</>;
+        const page = frame(<HomeAdministrationFeaturesScreen serverId={serverId} />);
+        await expectHomePageReadCosts({
+            home: harness,
+            mount: () => renderScreen(page),
+            leave: frame(null), returnTo: page,
+            settled: screen => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-feature:workflows'),
+            cold: { [GOVERNANCE_PATH]: 1, [SETTINGS_GET]: 1 },
+            returning: { [GOVERNANCE_PATH]: 0, [SETTINGS_GET]: 0 },
+        });
+    });
+
+    it('renders only the feature whose decision changed after a Home settings event', async () => {
+        const home = await addHome();
+        const otherHome = await harness.addHome({ name: 'Home B', serverUrl: 'https://home-b.example' });
+        const initial = featuresProjection();
+        harness.answer(home, SETTINGS_GET, { body: initial });
+        const screen = await renderFeatures(home);
+        await act(async () => {});
+        expect(screen.findByTestId('home-feature:workflows.switch')?.props.value).toBe(true);
+        expect(Object.values(rowRenders.read()).every(count => count > 0)).toBe(true);
+        rowRenders.reset();
+
+        const { adoptHomeSettingsProjection } = await import('@/sync/store/home/governance/homeSettingsSnapshots');
+        await act(async () => {
+            adoptHomeSettingsProjection({ serverId: otherHome, accountId: `account-${otherHome}` }, featuresProjection());
+        });
+        expect(rowRenders.read()).toEqual({ 'home-feature:workflows': 0, 'home-feature:voice': 0, 'home-feature:search': 0 });
+        expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(1);
+
+        harness.answer(home, SETTINGS_GET, {
+            body: featuresProjection({
+                revision: 8,
+                entries: initial.entries.map(entry => entry.key === homeFeatureSwitchKey('workflows')
+                    ? { ...entry, value: false, source: 'home' }
+                    : entry),
+                featureDecisions: initial.featureDecisions?.map(decision => decision.featureId === 'workflows'
+                    ? featureDecisionFixture('workflows', { state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' })
+                    : decision),
+            }),
+        });
+        await act(async () => {
+            publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]);
+        });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-feature:workflows.switch')?.props.value).toBe(false));
+        expect(rowRenders.read()).toEqual({ 'home-feature:workflows': 1, 'home-feature:voice': 0, 'home-feature:search': 0 });
+        expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(2);
+    });
+
+    it('commits the last-known rows on the first frame of a return visit', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: featuresProjection() });
+        const screen = await renderFeatures(home);
+
+        await screen.update(<React.Fragment />);
+        const committed: string[][] = [];
+        await screen.update(
+            <React.Profiler id="features-return" onRender={() => committed.push(collectRenderedTestIds(screen.tree.toJSON()))}>
+                <HomeAdministrationFeaturesScreen serverId={home} />
+            </React.Profiler>,
+        );
+        expect(committed[0]).toContain('home-feature:workflows');
+        expect(committed.flat().filter((id) => /resolving|loading/.test(id))).toEqual([]);
+    });
+
     it('shows an admin every row read-only, with no switch', async () => {
         const home = await addHome({ admin: true });
         harness.answer(home, SETTINGS_GET, { body: featuresProjection() });
@@ -339,6 +464,6 @@ describe('HomeAdministrationFeaturesScreen', () => {
 
         expect(ids).toContain('home-features-admin-read-only');
         expect(ids.filter((id) => id.endsWith('.switch'))).toEqual([]);
-        expect(textUnder(screen.findByTestId('home-feature:automations'))).toContain('common.on');
+        expect(textUnder(screen.findByTestId('home-feature:workflows'))).toContain('common.on');
     });
 });

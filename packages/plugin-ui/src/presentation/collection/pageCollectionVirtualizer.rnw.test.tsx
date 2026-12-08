@@ -1,0 +1,151 @@
+import { act } from 'react';
+import { Text } from 'react-native';
+import { describe, expect, it, vi } from 'vitest';
+
+import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
+import type { PluginUiScrollActivityTracker } from '../../presentationHost/scrollActivity.js';
+import type { CollectionVirtualizerHandle, CollectionVirtualizerRequest } from './collectionVirtualizer.js';
+import { PageCollectionVirtualizer } from './pageCollectionVirtualizer.js';
+
+describe('page collection initial geometry', () => {
+  it('remeasures an invalidated block without rendering its rows when their placement holds', async () => {
+    let revision = 0;
+    let top = 0;
+    let measured = 0;
+    let rendered = 0;
+    const listeners = new Set<() => void>();
+    const viewport = { top: 0, bottom: 100 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport,
+      getLayoutRevision: () => revision,
+      measureSpan: async () => { measured++; return { top }; },
+      invalidateLayout() { revision++; for (const listener of listeners) listener(); },
+    };
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'flat', items: ['row'], keyForItem: item => item,
+      renderItem: item => { rendered++; return <Text testID={item}>{item}</Text>; },
+      onHandle() {}, role: 'list',
+    };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
+      geometry={{ rowHeight: () => 40, headerHeight: 20, width: 390, defaultRowHeight: 40 }} tabStopKey={null} />);
+    try {
+      await act(async () => {});
+      expect(mount.container.querySelector('[data-testid="row"]')).not.toBeNull();
+      const beforeRender = rendered;
+      const beforeMeasure = measured;
+      await act(async () => { tracker.invalidateLayout(); });
+      expect(measured - beforeMeasure).toBe(1);
+      expect(rendered - beforeRender).toBe(0);
+
+      top = 160;
+      await act(async () => { tracker.invalidateLayout(); });
+      expect(mount.container.querySelector('[data-testid="row"]')).toBeNull();
+    } finally { mount.unmount(); }
+  });
+
+  it('pages through unequal row heights and section headings using the visible viewport height', () => {
+    const viewport = { top: 0, bottom: 110 };
+    const overscan = { top: -500, bottom: 1000 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {}, subscribe: () => () => {},
+      getWindow: () => overscan, getVisibleWindow: () => viewport,
+      measureSpan: async () => null, invalidateLayout() {}, getLayoutRevision: () => 0,
+    };
+    let handle: CollectionVirtualizerHandle | null = null;
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'sections', sections: [{ key: 'first', data: ['a', 'b'] }, { key: 'second', data: ['c', 'd', 'e'] }],
+      keyForItem: item => item, renderItem: item => <Text>{item}</Text>, renderSectionHeader: () => null,
+      onHandle: next => { handle = next; }, role: 'list',
+    };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
+      geometry={{ rowHeight: key => key === 'b' ? 90 : 30, headerHeight: 20, width: 390, defaultRowHeight: 30 }} tabStopKey="a" />);
+    try {
+      expect(handle!.resolvePageTarget?.({ sectionIndex: 0, index: 0 }, 1)).toEqual({ sectionIndex: 1, index: 0 });
+      expect(handle!.resolvePageTarget?.({ sectionIndex: 1, index: 1 }, -1)).toEqual({ sectionIndex: 0, index: 1 });
+      expect(handle!.resolvePageTarget?.({ sectionIndex: 1, index: 2 }, 1)).toEqual({ sectionIndex: 1, index: 2 });
+    } finally { mount.unmount(); }
+  });
+  it('paints its first window at the page top before the page position is known, and keeps it once placed', async () => {
+    // Physical page measurement is the asynchronous platform boundary.
+    let resolveSpan!: (span: Readonly<{ top: number }>) => void;
+    const measured = new Promise<Readonly<{ top: number }>>(resolve => { resolveSpan = resolve; });
+    const viewport = { top: 0, bottom: 844 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe: () => () => {}, getWindow: () => viewport,
+      measureSpan: () => measured, invalidateLayout() {}, getLayoutRevision: () => 0,
+    };
+    const request: CollectionVirtualizerRequest<string> = {
+      kind: 'sections', sections: [{ key: 'monitoring', title: 'Monitoring', data: ['uptime'] }],
+      keyForItem: item => item,
+      renderItem: () => <Text testID="row">Uptime Kuma</Text>,
+      renderSectionHeader: () => <Text testID="heading">Monitoring</Text>,
+      onHandle() {}, role: 'list',
+    };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker}
+      geometry={{ rowHeight: () => 72, headerHeight: 40, width: 390, defaultRowHeight: 72 }} tabStopKey="uptime" />);
+    try {
+      // One rule with the page grid: until the page places the list, it stands at the page's top.
+      expect([...mount.container.querySelectorAll('[data-testid]')].map(node => node.textContent))
+        .toEqual(['Monitoring', 'Uptime Kuma']);
+      await act(async () => { resolveSpan({ top: 100 }); await measured; });
+      expect([...mount.container.querySelectorAll('[data-testid]')].map(node => node.textContent))
+        .toEqual(['Monitoring', 'Uptime Kuma']);
+    } finally {
+      mount.unmount();
+    }
+  });
+
+  it.each(['flat', 'sections'] as const)('draws a new scroll window of a long %s list by examining only the cells near it (r10 P2)', async (kind) => {
+    // 1,000 rows on a sheet; the window moves from the top to row ~200. The draw selects its range from the ordered
+    // offsets and its pins from a key index: no scan of every cell (counted through the language built-ins and the
+    // retained-key Set the host passes), and only the near rows plus the pinned tab stop mount.
+    const keys = Array.from({ length: 1000 }, (_, index) => `row-${index}`);
+    const listeners = new Set<() => void>();
+    let viewport = { top: 0, bottom: 400 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => viewport, getLayoutRevision: () => 0, measureSpan: async () => ({ top: 0 }), invalidateLayout() {},
+    };
+    let probes = 0;
+    const retainedKeys = new (class extends Set<string> { override has(key: string) { probes += 1; return super.has(key); } })(['row-990']);
+    const renderItem = (item: string) => <Text testID={item}>{item}</Text>;
+    const request: CollectionVirtualizerRequest<string> = kind === 'flat'
+      ? { kind: 'flat', items: keys, keyForItem: item => item, renderItem, renderRows: rows => <>{rows}</>, onHandle() {}, role: 'list' }
+      : { kind: 'sections', sections: [{ key: 'first', title: 'First', data: keys.slice(0, 500) }, { key: 'second', title: 'Second', data: keys.slice(500) }],
+          keyForItem: item => item, renderItem, renderSectionHeader: index => <Text testID={`heading-${index}`}>{index}</Text>,
+          renderSectionRows: (_index, rows) => <>{rows}</>, onHandle() {}, role: 'list' };
+    const mount = mountThroughReactNativeWeb(<PageCollectionVirtualizer request={request} tracker={tracker} retainedKeys={retainedKeys}
+      geometry={{ rowHeight: () => 40, headerHeight: 20, width: 390, defaultRowHeight: 40 }} tabStopKey="row-3" />);
+    const scanned = { elements: 0 };
+    const counted = ['some', 'filter', 'slice', 'find', 'findIndex', 'map', 'forEach'] as const;
+    try {
+      await act(async () => {});
+      const spies = counted.map(name => {
+        const real = Array.prototype[name] as (...args: unknown[]) => unknown;
+        return vi.spyOn(Array.prototype, name).mockImplementation(function (this: unknown[], ...args: unknown[]) {
+          if (this.length >= 100) scanned.elements += this.length;
+          return real.apply(this, args);
+        } as never);
+      });
+      probes = 0;
+      try {
+        viewport = { top: 8000, bottom: 8400 };
+        await act(async () => { for (const listener of listeners) listener(); });
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      const mounted = [...mount.container.querySelectorAll('[data-testid^="row-"]')].map(node => node.getAttribute('data-testid'));
+      expect(mounted).toContain('row-200');
+      expect(mounted).not.toContain('row-0');
+      expect(mounted).toContain('row-3');
+      expect(mounted).toContain('row-990');
+      expect(mounted.length).toBeLessThan(30);
+      expect(scanned.elements, 'large arrays scanned during one window change').toBe(0);
+      expect(probes, 'retained-key probes during one window change').toBeLessThanOrEqual(retainedKeys.size);
+    } finally { mount.unmount(); }
+  });
+});

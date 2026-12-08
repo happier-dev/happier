@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { machineTerminalList } from './machineTerminal';
 
 const machineRpcWithServerScopeMock = vi.hoisted(() => vi.fn());
@@ -71,19 +72,22 @@ describe('machine terminal ops (server-scoped routing)', () => {
         }));
     });
 
-    it('makes a 0.2 package-script rejection operation-specific without retrying or disabling shell and attach', async () => {
+    it.each([
+        { kind: 'package_script', runTargetId: 'script:test' },
+        { kind: 'service_shell', serviceId: 'instance/app', expectedGeneration: 'generation-a' },
+    ] as const)('keeps an unsupported typed launch operation-specific without a shell fallback: $kind', async launch => {
         const { machineTerminalEnsure, machineTerminalRestart } = await import('./machineTerminal');
         const rejected = { ok: false, errorCode: 'terminal_invalid_request', error: 'terminal_invalid_request' };
         for (const create of [machineTerminalEnsure, machineTerminalRestart]) {
             machineRpcWithServerScopeMock.mockResolvedValueOnce(rejected);
             await expect(create('machine-1', {
-                terminalKey: 'script', launch: { kind: 'package_script', runTargetId: 'script:test' },
+                terminalKey: 'script', launch,
             })).resolves.toEqual({ ...rejected, error: 'cli_update_required' });
         }
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
         for (const request of machineRpcWithServerScopeMock.mock.calls) {
             expect(request[0].payload).toEqual({
-                terminalKey: 'script', launch: { kind: 'package_script', runTargetId: 'script:test' },
+                terminalKey: 'script', launch,
             });
         }
         const success = { ok: true, terminalId: 'shell', reused: false };
@@ -96,27 +100,8 @@ describe('machine terminal ops (server-scoped routing)', () => {
         const denied = { ...rejected, error: 'project_workspace_changed' };
         machineRpcWithServerScopeMock.mockResolvedValueOnce(denied);
         await expect(machineTerminalEnsure('machine-1', {
-            terminalKey: 'script', launch: { kind: 'package_script', runTargetId: 'script:test' },
+            terminalKey: 'script', launch,
         })).resolves.toEqual(denied);
-    });
-
-    it('routes daemon terminal stream reads through server-scoped machine rpc', async () => {
-        machineRpcWithServerScopeMock.mockResolvedValueOnce({ ok: true, terminalId: 't1', events: [], nextCursor: 1, done: false });
-        const { machineTerminalStreamRead } = await import('./machineTerminal');
-
-        const res = await machineTerminalStreamRead(
-            'machine-1',
-            { terminalId: 't1', cursor: 0, maxBytes: 123, maxEvents: 10 },
-            { serverId: 'server-a' },
-        );
-
-        expect(res).toEqual({ ok: true, terminalId: 't1', events: [], nextCursor: 1, done: false });
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            serverId: 'server-a',
-            method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
-            payload: expect.objectContaining({ terminalId: 't1', cursor: 0, maxBytes: 123, maxEvents: 10 }),
-        }));
     });
 
     it('routes byte-stream reads through server-scoped machine rpc and preserves invalid UTF-8 bytes', async () => {
@@ -138,12 +123,7 @@ describe('machine terminal ops (server-scoped routing)', () => {
             droppedBeforeByteOffset: 0,
             done: false,
         });
-        const {
-            decodeMachineTerminalBytesFrame,
-            machineTerminalStreamReadBytes,
-        } = await import('./machineTerminal');
-
-        expect(typeof machineTerminalStreamReadBytes).toBe('function');
+        const { machineTerminalStreamReadBytes } = await import('./machineTerminal');
 
         const res = await machineTerminalStreamReadBytes(
             'machine-1',
@@ -161,7 +141,7 @@ describe('machine terminal ops (server-scoped routing)', () => {
         if (!firstFrame || firstFrame.t !== 'bytes') {
             throw new Error('expected first terminal stream frame to be a bytes frame');
         }
-        expect(Array.from(decodeMachineTerminalBytesFrame(firstFrame))).toEqual(Array.from(bytes));
+        expect(Array.from(decodeTerminalStreamBytesFrame(firstFrame))).toEqual(Array.from(bytes));
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine-1',
             serverId: 'server-a',

@@ -9,7 +9,7 @@ import { projectCodexRolloutActions, type CodexProjectedRolloutEvent } from './m
 type CodexRolloutExternalMessageCandidate = Pick<
   AgentExternalSessionTranscriptItem,
   'id' | 'localId' | 'createdAtMs' | 'messageRole'
-> & Readonly<{ raw: AgentExternalSessionTranscriptItem['raw'] }>;
+> & Readonly<{ createdAtMs: number; raw: AgentExternalSessionTranscriptItem['raw'] }>;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -48,6 +48,18 @@ function stableOffsetId(prefix: string, offset: number, actionIndex: number): st
   const padded = Math.max(0, Math.trunc(offset)).toString().padStart(12, '0');
   const idx = Math.max(0, Math.trunc(actionIndex)).toString().padStart(3, '0');
   return `${prefix}:${padded}:${idx}`;
+}
+
+/** Recognize only identities minted by this rollout projection, never paths supplied by a caller. */
+export function isCodexRolloutTranscriptItemFromFile(itemId: string | undefined, fileRelPath: string): boolean {
+  const prefix = `codex:${fileRelPath}`;
+  if (!itemId?.startsWith(`${prefix}:`)) return false;
+  const coordinates = /^(\d+):(\d+)$/.exec(itemId.slice(prefix.length + 1));
+  if (!coordinates) return false;
+  const offset = Number(coordinates[1]);
+  const index = Number(coordinates[2]);
+  return Number.isSafeInteger(offset) && Number.isSafeInteger(index)
+    && stableOffsetId(prefix, offset, index) === itemId;
 }
 
 export function mapCodexRolloutLineToExternalMessages(params: Readonly<{
@@ -91,11 +103,12 @@ export function mapCodexProjectedEventsToExternalMessages(params: Readonly<{
       if (shouldFilterHarnessBlob(action.text)) continue;
       out.push({
         id: stableId,
-        localId: stableId,
+        localId: action.clientId ?? stableId,
         createdAtMs,
         raw: {
           role: 'user',
           content: { type: 'text', text: action.text },
+          ...(action.nativeContent ? { meta: { nativeContent: action.nativeContent } } : {}),
         },
       });
       continue;

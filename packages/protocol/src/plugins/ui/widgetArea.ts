@@ -1,10 +1,11 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '../../widgets/actionsV1.js';
+import { WIDGET_INPUTS_GET_ACTION_ID_V1, WIDGET_INPUTS_RESET_ACTION_ID_V1, WIDGET_REFRESH_ACTION_ID_V1, WIDGET_REMOVE_ACTION_ID_V1 } from '../../widgets/instanceIdsV1.js';
 import type { WidgetSurfaceRefV1 } from '../../widgets/widgetInstanceV1.js';
 import { WidgetProjectAreaV1Schema } from '../../widgets/widgetPresentationV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
-import { ActionExecuteFailureSchema, ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
+import { ActionExecuteResultSchema, ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { WidgetAreaLayoutV1Schema, WidgetAreaPresetUndoV1Schema } from '../../widgets/widgetSurfaceArtifactV1.js';
 
 const input = WidgetInstanceActionInputSchemasV1;
@@ -33,12 +34,14 @@ export const PluginUiWidgetAreaOperationV1Schema = z.union([
     z.strictObject({ actionId: z.literal('widgets.group.ungroup'), instanceId }),
     z.strictObject(z.extend(z.omit(input['widgets.group.set'], { ref: true }), { actionId: z.literal('widgets.group.set'), instanceId }).shape),
     z.strictObject(z.extend(z.omit(input['widgets.group.inputs.set'], { ref: true }), { actionId: z.literal('widgets.group.inputs.set'), instanceId }).shape),
-    ...(['widgets.item.remove', 'widgets.item.inputs.get', 'widgets.item.inputs.reset', 'widgets.item.refresh'] as const).map(actionId => z.strictObject({ actionId: z.literal(actionId), instanceId })),
+    ...([WIDGET_REMOVE_ACTION_ID_V1, WIDGET_INPUTS_GET_ACTION_ID_V1, WIDGET_INPUTS_RESET_ACTION_ID_V1, WIDGET_REFRESH_ACTION_ID_V1] as const)
+        .map(actionId => z.strictObject({ actionId: z.literal(actionId), instanceId })),
     z.strictObject({ actionId: z.literal('widgets.item.move'), instanceId, toIndex: z.number().check(z.int(), z.nonnegative(), z.int()), area: z.optional(WidgetProjectAreaV1Schema), groupId: z.optional(z.nullable(instanceId)) }),
     z.strictObject(z.extend(z.omit(input['widgets.item.rename'], { ref: true }), { actionId: z.literal('widgets.item.rename'), instanceId }).shape),
     z.strictObject(z.extend(z.omit(widgetSizeInput, { ref: true }), { actionId: z.literal('widgets.item.size.set'), instanceId }).shape),
     z.strictObject(z.extend(z.omit(groupWidthInput, { ref: true }), { actionId: z.literal('widgets.item.size.set'), instanceId }).shape),
     z.strictObject(z.extend(z.omit(input['widgets.item.frame.set'], { ref: true }), { actionId: z.literal('widgets.item.frame.set'), instanceId }).shape),
+    z.strictObject(z.extend(z.omit(input['widgets.item.network.set'], { ref: true }), { actionId: z.literal('widgets.item.network.set'), instanceId }).shape),
     z.strictObject(z.extend(z.omit(input['widgets.item.inputs.validate'], { ref: true }), { actionId: z.literal('widgets.item.inputs.validate'), instanceId }).shape),
     z.strictObject(z.extend(z.omit(input['widgets.item.inputs.set'], { ref: true }), { actionId: z.literal('widgets.item.inputs.set'), instanceId }).shape),
 ]);
@@ -76,7 +79,7 @@ const outwardEffects = {
     'widgets.item.add': true, 'widgets.item.remove': true, 'widgets.item.move': true,
     'widgets.group.add': true, 'widgets.group.create': true, 'widgets.group.ungroup': true,
     'widgets.group.set': true, 'widgets.group.inputs.set': true,
-    'widgets.item.rename': true, 'widgets.item.size.set': true, 'widgets.item.frame.set': true,
+    'widgets.item.rename': true, 'widgets.item.size.set': true, 'widgets.item.frame.set': true, 'widgets.item.network.set': true,
     'widgets.item.inputs.get': false, 'widgets.item.inputs.validate': false,
     'widgets.item.inputs.set': true, 'widgets.item.inputs.reset': true, 'widgets.item.refresh': false,
 } satisfies Record<PluginUiWidgetAreaOperationV1['actionId'], boolean>;
@@ -88,12 +91,16 @@ export const PluginUiWidgetAreaRequestV1Schema = z.strictObject({
 });
 export type PluginUiWidgetAreaRequestV1 = z.infer<typeof PluginUiWidgetAreaRequestV1Schema>;
 const outputs = WidgetInstanceActionOutputSchemasV1;
-export const PluginUiWidgetAreaResultV1Schema = z.union([ActionExecuteFailureSchema,
-    z.strictObject({ ok: z.literal(true), result: z.union([
-        outputs['widgets.catalog.list'], outputs['widgets.item.list'], outputs['widgets.item.add'],
-        outputs['widgets.item.inputs.get'], outputs['widgets.item.inputs.validate'], outputs['widgets.item.refresh'],
-        outputs['widgets.area.layout.list'], outputs['widgets.area.layout.create'], outputs['widgets.area.layout.delete'], outputs['widgets.area.layout.reset'],
-        ActionApprovalRequestCreatedResultSchema,
-    ]) }),
-]);
+export const PluginUiWidgetAreaResultV1Schema = lazyZodSchema(() => {
+    const [success, failure] = ActionExecuteResultSchema._zod.def.options;
+    return z.union([
+        z.safeExtend(success, { result: z.union([
+            outputs['widgets.catalog.list'], outputs['widgets.item.list'], outputs['widgets.item.add'],
+            outputs['widgets.item.inputs.get'], outputs['widgets.item.inputs.validate'], outputs['widgets.item.refresh'],
+            outputs['widgets.area.layout.list'], outputs['widgets.area.layout.create'], outputs['widgets.area.layout.delete'], outputs['widgets.area.layout.reset'],
+            ActionApprovalRequestCreatedResultSchema,
+        ]) }),
+        failure,
+    ]);
+});
 export type PluginUiWidgetAreaResultV1 = z.infer<typeof PluginUiWidgetAreaResultV1Schema>;

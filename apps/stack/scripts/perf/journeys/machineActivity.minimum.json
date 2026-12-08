@@ -1,0 +1,24 @@
+{
+  "basis": "Machines Activity page (/machines/activity) on a fleet with zero receipt rows; static code-split chunks excluded.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "activity-environments",
+      "consumer": "useFleetActivityPage",
+      "reason": "feature",
+      "why": "Read deployment environments once for fleet activity resolution (no duplicate read on empty/operations-only feed).",
+      "http": [
+        { "endpoint": "GET /v1/deployments/environments", "count": 1, "bytes": 4096 }
+      ]
+    },
+    {
+      "id": "activity-feed",
+      "consumer": "MachineFleetActivityView (useFleetActivityPage)",
+      "reason": "feature",
+      "why": "Read the Machine activity feed page.",
+      "rpc": [
+        { "endpoint": "RPC other", "count": 1, "bytes": 4096 }
+      ]
+    }
+  ]
+}

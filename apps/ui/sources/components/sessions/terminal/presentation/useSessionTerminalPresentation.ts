@@ -1,22 +1,23 @@
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import * as React from 'react';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol';
+import type { SessionTerminalWorkspaceV1 } from '@happier-dev/protocol/terminal/workspace';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { getStorage, useAllMachines, useMachineListForServer } from '@/sync/domains/state/storage';
-import type { Session } from '@/sync/domains/state/storageTypes';
+import { getStorage, useStorage } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { useMachineDisplayNamesById, useServerScopedMachine } from '@/sync/store/hooks';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 import { resolveSessionTerminalIdentity } from '../sessionTerminalMode';
 import { useTerminalSurfaceSummaries } from '../terminalSurfaceSummary';
 import {
-    describeSessionTerminal,
-    describeSessionTerminalTab,
+    describeSessionTerminalTabs,
     type SessionTerminalDescribeContext,
     type SessionTerminalTabDescriptor,
 } from './describeSessionTerminal';
@@ -48,41 +49,43 @@ function selectSession(state: { sessions: Record<string, Session | undefined> },
     return session;
 }
 
+function selectMachineDisplayName(machine: Machine | null): string | null {
+    return machine ? getMachineDisplayName(machine) || null : null;
+}
+
 /** The session facts a terminal's description needs, each selected as a primitive. */
 export function useSessionTerminalDescribeContext(sessionId: string, serverId: string | null): SessionTerminalDescribeContext {
     const useStore = getStorage();
-    const agentId = useStore((state) => {
+    const agentId = useStorage((state) => {
         const session = selectSession(state as never, sessionId, serverId);
         return session ? readSessionPresentationAgentId(session) : null;
     });
-    const agentAsking = useStore((state) => selectSessionAgentAsksInTerminal(selectSession(state as never, sessionId, serverId)));
-    const agentTerminalHost = useStore((state) => {
+    const agentAsking = useStorage((state) => selectSessionAgentAsksInTerminal(selectSession(state as never, sessionId, serverId)));
+    const agentTerminalHost = useStorage((state) => {
         const session = selectSession(state as never, sessionId, serverId);
         const mode = session ? readSessionOwnerMetadataView(session)?.terminal?.mode : undefined;
         return typeof mode === 'string' && mode !== 'plain' ? mode : null;
     });
     const machineTarget = useSessionMachineTarget(sessionId, serverId);
-    const scopedMachines = useMachineListForServer(serverId ?? '');
-    const activeMachines = useAllMachines();
-    const machines = serverId ? scopedMachines ?? activeMachines : activeMachines;
+    const sessionMachineId = machineTarget?.machineId ?? null;
+    const sessionMachineName = useServerScopedMachine(serverId, sessionMachineId, selectMachineDisplayName);
+    const machineName = React.useCallback((machineId: string) => {
+        if (machineId === sessionMachineId && sessionMachineName !== null) return sessionMachineName;
+        const machine = resolveServerScopedMachine(useStore.getState(), serverId, machineId);
+        return selectMachineDisplayName(machine);
+    }, [serverId, sessionMachineId, sessionMachineName, useStore]);
     return React.useMemo(() => {
-        const names = new Map<string, string>();
-        for (const machine of machines ?? []) {
-            const name = getMachineDisplayName(machine);
-            if (name) names.set(machine.id, name);
-        }
-        const sessionMachineId = machineTarget?.machineId ?? null;
         const agentCore = agentId ? getAgentCore(agentId) : null;
         return {
             agentId,
-            agentName: agentCore ? t(agentCore.displayNameKey as never) : null,
+            agentName: agentCore ? formatAgentLikeIdForDisplay(agentCore.id) : null,
             agentAsking,
             agentTerminalHost,
             sessionMachineId,
-            sessionMachineName: sessionMachineId ? names.get(sessionMachineId) ?? null : null,
-            machineName: (machineId: string) => names.get(machineId) ?? null,
+            sessionMachineName,
+            machineName,
         };
-    }, [agentAsking, agentId, agentTerminalHost, machineTarget?.machineId, machines]);
+    }, [agentAsking, agentId, agentTerminalHost, machineName, sessionMachineId, sessionMachineName]);
 }
 
 /**
@@ -97,16 +100,29 @@ export function useSessionTerminalTabDescriptors(input: Readonly<{
     context: SessionTerminalDescribeContext;
 }>): readonly SessionTerminalTabDescriptor[] {
     const { sessionId, scopeId, workspace, context } = input;
+    const scopeServerId = useSessionTerminalScopeServerId(scopeId);
     const terminalKeys = React.useMemo(() => workspace.tabs.flatMap((tab) => tab.terminals.map((terminal) => (
         resolveSessionTerminalIdentity({ sessionId, scopeId, terminal }).terminalKey
     ))), [scopeId, sessionId, workspace.tabs]);
+    const tabMachineIds = React.useMemo(() => workspace.tabs.flatMap((tab) => tab.terminals.flatMap((terminal) => (
+        'machineId' in terminal.target && typeof terminal.target.machineId === 'string'
+            ? [terminal.target.machineId]
+            : []
+    ))), [workspace.tabs]);
+    const tabMachineNames = useMachineDisplayNamesById(tabMachineIds, { serverId: scopeServerId ?? undefined });
+    const resolvedContext = React.useMemo<SessionTerminalDescribeContext>(() => (
+        tabMachineIds.length === 0
+            ? context
+            : {
+                ...context,
+                machineName: (machineId: string) => tabMachineNames[machineId] ?? context.machineName(machineId),
+            }
+    ), [context, tabMachineIds.length, tabMachineNames]);
     const summaries = useTerminalSurfaceSummaries(terminalKeys);
-    return React.useMemo(() => {
-        let index = 0;
-        return workspace.tabs.map((tab) => describeSessionTerminalTab(tab, tab.terminals.map((terminal) => (
-            describeSessionTerminal(terminal, summaries[index++] ?? null, context)
-        ))));
-    }, [context, summaries, workspace.tabs]);
+    return React.useMemo(
+        () => describeSessionTerminalTabs(workspace.tabs, summaries, resolvedContext),
+        [resolvedContext, summaries, workspace.tabs],
+    );
 }
 
 export function useSessionTerminalScopeServerId(scopeId: string): string | null {

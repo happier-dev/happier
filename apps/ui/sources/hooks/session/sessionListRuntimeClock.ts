@@ -1,4 +1,5 @@
 import React from 'react';
+import type { ActiveSignal } from '@/utils/react/activeGatedExternalStore';
 
 /**
  * Single shared runtime clock for the session-list surface.
@@ -185,10 +186,14 @@ export function useSessionListRuntimeNowMs(
  * refresh the instant immediately; deadlines still use the single clock/timer. */
 export function useSessionListRuntimeDeadlineNowMs(
     readNextRefreshAtMs: (nowMs: number) => number | null,
-    enabled = true,
+    /** A boolean, or a surface's data demand: while it is off the reader keeps its instant and holds no wake. */
+    enabled: boolean | ActiveSignal = true,
     clock: SessionListRuntimeClock = sessionListRuntimeClock,
+    subscribeDeadlineChanges?: (listener: () => void) => () => void,
 ): number {
     const token = useWakeToken();
+    const gate = typeof enabled === 'boolean' ? null : enabled;
+    const subscribed = gate !== null || enabled === true;
     const snapshot = React.useMemo(() => {
         let nowMs = Math.max(clock.getNowMs(), Date.now());
         let nextRefreshAtMs = readNextRefreshAtMs(nowMs);
@@ -199,13 +204,50 @@ export function useSessionListRuntimeDeadlineNowMs(
                 nextRefreshAtMs = readNextRefreshAtMs(nowMs);
             },
             nextRefresh: () => nextRefreshAtMs,
+            reconcile: () => { nextRefreshAtMs = readNextRefreshAtMs(Date.now()); },
         };
-    }, [clock, enabled, readNextRefreshAtMs]);
-    const subscribe = React.useCallback((listener: () => void) => enabled
-        ? clock.subscribeWake(token, () => { snapshot.advance(); listener(); }) : noopSubscribe(), [clock, enabled, snapshot, token]);
-    const nowMs = React.useSyncExternalStore(subscribe, snapshot.get, snapshot.get);
-    useClockWake(snapshot.nextRefresh(), enabled, clock, token);
-    return nowMs;
+    }, [clock, subscribed, readNextRefreshAtMs]);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!subscribed) return noopSubscribe();
+        const arm = (deadline: number | null) => {
+            if (deadline === null) clock.clearWake(token);
+            else clock.requestWake(token, deadline);
+        };
+        const start = () => {
+            const stopClock = clock.subscribeWake(token, () => {
+                snapshot.advance();
+                const next = snapshot.nextRefresh();
+                // Deadlines are one-shot. An unchanged or past instant must not wake again.
+                arm(next !== null && next > snapshot.get() ? next : null);
+                listener();
+            });
+            // A replacement subscription owns the deadline even when the instant did not change.
+            arm(snapshot.nextRefresh());
+            const stopChanges = subscribeDeadlineChanges?.(() => {
+                snapshot.reconcile();
+                arm(snapshot.nextRefresh());
+            });
+            return () => { stopClock(); stopChanges?.(); };
+        };
+        if (!gate) return start();
+        // Opening the gate re-arms the deadline as of now: an instant that passed while the surface was
+        // away wakes this reader once; an unchanged one renders nothing.
+        let stop: (() => void) | null = null;
+        const sync = () => {
+            if (gate.get()) {
+                if (stop) return;
+                snapshot.reconcile();
+                stop = start();
+            } else if (stop) {
+                stop();
+                stop = null;
+            }
+        };
+        sync();
+        const stopGate = gate.subscribe(sync);
+        return () => { stopGate(); stop?.(); };
+    }, [clock, gate, subscribed, snapshot, token, subscribeDeadlineChanges]);
+    return React.useSyncExternalStore(subscribe, snapshot.get, snapshot.get);
 }
 
 /**
@@ -257,8 +299,9 @@ export function useSessionListRelativeNowMs(
     clock: SessionListRuntimeClock = sessionListRuntimeClock,
 ): number {
     const nowMs = useSessionListRuntimeNowMs(enabled, clock);
+    // The cadence lands on the wall-clock minute, the same instant minute labels change, so both share one wake.
     useSessionListRuntimeWake(
-        enabled ? nowMs + SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS : null,
+        enabled ? (Math.floor(nowMs / SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS) + 1) * SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS : null,
         enabled,
         clock,
     );

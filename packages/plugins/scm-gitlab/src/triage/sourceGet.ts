@@ -12,8 +12,8 @@
  *
  * GitLab never reaches `merged` either: a merge request cannot change project, and a
  * project moving between groups keeps its id, so the identity scope survives the
- * move. Requests still route from the row's canonical repository locator, and a
- * response whose fresh locator differs is refused rather than treated as a redirect.
+ * move. A known repository locator must still match the response. A first read
+ * uses the immutable project id and takes its current locator from the response.
  */
 
 import type {
@@ -23,16 +23,19 @@ import type {
   TriageSourceFailureV1,
   TriagePullRequestStatusV1,
 } from '@happier-dev/triage-protocol/v1';
+import { TriageIdentifierV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { fitActionResultTextV1 } from '@happier-dev/triage-sources/projection/actionResultText';
 
 import { authorizeGitlabConfiguredInstance } from './configuredInstance.js';
 import {
   admitGitlabItemIdentity,
+  GITLAB_SCOPE_OUTSIDE_BINDING_FAILURE,
   resolveGitlabItemRoute,
 } from './admission.js';
 import { GITLAB_PLUGIN_ID, GITLAB_TRIAGE_DETAIL_ACTION_IDS, GITLAB_TRIAGE_KIND_IDS } from './contribution.js';
 import { GITLAB_CHANGES_PAGE_SIZE_V1 } from './detail/routes.js';
 import { readGitlabComparisonEndpoints } from './mapping/mergeRequestHead.js';
-import { buildGitlabComparisonRepositoryKey } from './identity.js';
+import { buildGitlabComparisonRepositoryKey, readGitlabProjectIdWithinOrigin } from './identity.js';
 import {
   requestGitlabJson,
   type GitlabConnectedAccounts,
@@ -48,10 +51,13 @@ import { projectGitlabPresentObservation } from './sourceObservation.js';
 import { buildGitlabItemUrl } from './detail/routes.js';
 import type { GitlabDetailRouteInputV1 } from './detail/routes.js';
 import type { GitlabDetailReadDependenciesV1 } from './detail/reads.js';
+import { readGitlabPipelineStatusesPage } from './detail/reads.js';
+import { projectGitlabOpeningChecksFact } from './detail/projection.js';
 
 type GitlabOverviewReadContext = Readonly<{ route: GitlabDetailRouteInputV1; dependencies: GitlabDetailReadDependenciesV1 }>;
 
 export type GitlabGetOperationInput = Readonly<{
+  requestId?: string;
   get: TriageGetInputV1;
   connectedAccounts: GitlabConnectedAccounts;
   fetcher: GitlabHttpFetcher;
@@ -62,46 +68,74 @@ export type GitlabGetOperationInput = Readonly<{
 function unresolved(
   localRef: TriageSourceEntryLocalRefV1,
   failure: TriageSourceFailureV1,
+  requestId?: string,
 ): TriageGetResultV1 {
-  return { kind: 'unresolved', localRef, failure };
+  return { kind: 'unresolved', localRef,
+    failure: requestId === undefined || failure.requestId !== undefined ? failure : { ...failure, requestId },
+  };
 }
 
 async function executeGitlabTriageEntry(
   input: GitlabGetOperationInput,
-  captureDescription?: (description: string | null, entry: GitlabMappedEntry, readContext: GitlabOverviewReadContext) => void,
+  captureDescription?: (description: string | null, entry: GitlabMappedEntry, readContext: GitlabOverviewReadContext,
+    native: Readonly<Record<string, unknown>>,
+    openingPipelines: Awaited<ReturnType<typeof readGitlabPipelineStatusesPage>> | null) => void,
+  options?: Readonly<{ includeOpeningChecks?: boolean }>,
 ): Promise<TriageGetResultV1> {
   const localRef = input.get.localRef;
   const identity = admitGitlabItemIdentity({
     localRef,
     admissibleKinds: GITLAB_TRIAGE_KIND_IDS,
   });
-  if (!identity.ok) return unresolved(localRef, identity.failure);
+  if (!identity.ok) return unresolved(localRef, identity.failure, input.requestId);
 
   const authorized = await authorizeGitlabConfiguredInstance({
+    ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
     instance: input.get.instance,
     connectedAccounts: input.connectedAccounts,
     signal: input.signal,
   });
   if (authorized.kind === 'failed') {
-    return unresolved(localRef, projectGitlabSourceFailure(authorized.failure));
+    return unresolved(localRef, projectGitlabSourceFailure(authorized.failure), input.requestId);
   }
   const { origin, invocation } = authorized.resolved;
 
-  const routed = resolveGitlabItemRoute(
-    identity.identity,
-    origin,
-    input.get.lastKnownLocator?.routingToken,
-  );
-  if (!routed.ok) return unresolved(localRef, routed.failure);
-  const { kindId } = routed.route;
+  const { kindId, iid } = identity.identity;
+  const locator = input.get.lastKnownLocator;
+  let route: Parameters<typeof buildGitlabItemUrl>[0];
+  if (locator === undefined) {
+    const projectId = readGitlabProjectIdWithinOrigin(identity.identity, origin);
+    if (projectId === null) return unresolved(localRef, GITLAB_SCOPE_OUTSIDE_BINDING_FAILURE, input.requestId);
+    route = { origin, kindId, iid, projectId };
+  } else {
+    const routed = resolveGitlabItemRoute(identity.identity, origin, locator.routingToken);
+    if (!routed.ok) return unresolved(localRef, routed.failure, input.requestId);
+    route = routed.route;
+  }
 
-  const item = await requestGitlabJson({
-    invocation,
-    url: buildGitlabItemUrl(routed.route),
-    fetcher: input.fetcher,
-    signal: input.signal,
-    nowMs: input.nowMs,
-  });
+  const dependencies = { invocation, fetcher: input.fetcher, signal: input.signal, nowMs: input.nowMs };
+  const [item, viewer, openingPipelines] = await Promise.all([
+    requestGitlabJson({
+      invocation,
+      url: buildGitlabItemUrl(route),
+      fetcher: input.fetcher,
+      signal: input.signal,
+      nowMs: input.nowMs,
+    }),
+    readGitlabViewerIdentity({
+      invocation,
+      fetcher: input.fetcher,
+      signal: input.signal,
+      nowMs: input.nowMs,
+    }),
+    options?.includeOpeningChecks && kindId === 'merge-request' && 'repositoryKey' in route
+      ? readGitlabPipelineStatusesPage({
+        route: { origin, kindId, iid, repositoryKey: route.repositoryKey },
+        perPage: 1,
+        position: { kind: 'first' },
+      }, dependencies)
+      : Promise.resolve(null),
+  ]);
 
   if (item.kind === 'failed') {
     if (item.failure.code === 'not-found') {
@@ -111,9 +145,9 @@ async function executeGitlabTriageEntry(
         class: 'permission',
         code: 'item-unreadable',
         detail: 'GitLab answers a hidden, confidential and removed item identically.',
-      });
+      }, input.requestId);
     }
-    return unresolved(localRef, projectGitlabSourceFailure(item.failure));
+    return unresolved(localRef, projectGitlabSourceFailure(item.failure), input.requestId);
   }
 
   const decoded = decodeGitlabRow({ kindId, origin, row: item.response.body });
@@ -122,7 +156,7 @@ async function executeGitlabTriageEntry(
       class: 'unsupportedContract',
       code: 'undecodable-item',
       detail: `The GitLab response could not be identified: ${decoded.reason}.`,
-    });
+    }, input.requestId);
   }
   const entry = decoded.entry;
   if (entry.identity.collisionScope !== localRef.collisionScope
@@ -132,31 +166,25 @@ async function executeGitlabTriageEntry(
       class: 'unsupportedContract',
       code: 'identity-mismatch',
       detail: 'GitLab answered with an entry other than the one addressed.',
-    });
+    }, input.requestId);
   }
-  if (entry.locator.routingToken !== routed.route.repositoryKey) {
+  if ('repositoryKey' in route && entry.locator.routingToken !== route.repositoryKey) {
     return unresolved(localRef, {
       class: 'unsupportedContract',
       code: 'locator-mismatch',
       detail: 'GitLab answered from a repository other than the source-minted locator.',
-    });
+    }, input.requestId);
   }
   if (captureDescription !== undefined) {
     const body = item.response.body as Readonly<Record<string, unknown>>;
     captureDescription(typeof body.description === 'string' ? body.description : null, entry, {
-      route: routed.route,
-      dependencies: { invocation, fetcher: input.fetcher, signal: input.signal, nowMs: input.nowMs },
-    });
+      route: { origin, kindId, iid, repositoryKey: entry.locator.repositoryKey },
+      dependencies,
+    }, body, openingPipelines);
   }
 
-  const viewer = await readGitlabViewerIdentity({
-    invocation,
-    fetcher: input.fetcher,
-    signal: input.signal,
-    nowMs: input.nowMs,
-  });
   if (viewer.kind === 'failed') {
-    return unresolved(localRef, projectGitlabSourceFailure(viewer.failure));
+    return unresolved(localRef, projectGitlabSourceFailure(viewer.failure), input.requestId);
   }
   const involvement = deriveGitlabItemInvolvement({
     viewerUsername: viewer.viewer.username,
@@ -182,7 +210,43 @@ async function executeGitlabTriageEntry(
 export async function getGitlabTriageEntry(
   input: GitlabGetOperationInput,
 ): Promise<TriageGetResultV1> {
-  return executeGitlabTriageEntry(input);
+  let description: string | null = null;
+  const captured: {
+    readContext?: GitlabOverviewReadContext;
+    openingPipelines?: Awaited<ReturnType<typeof readGitlabPipelineStatusesPage>> | null;
+  } = {};
+  const observed = await executeGitlabTriageEntry(input, (value, _entry, readContext, _native, openingPipelines) => {
+    description = value;
+    captured.readContext = readContext;
+    captured.openingPipelines = openingPipelines;
+  }, { includeOpeningChecks: true });
+  if (observed.kind !== 'present') return observed;
+  let result = observed;
+  if (result.localRef.kindId === 'merge-request') {
+    const read = captured.openingPipelines !== undefined && captured.openingPipelines !== null
+      ? captured.openingPipelines
+      : captured.readContext === undefined
+        ? null
+        : await readGitlabPipelineStatusesPage({
+          route: captured.readContext.route,
+          perPage: 1,
+          position: { kind: 'first' },
+        }, captured.readContext.dependencies);
+    const fact = projectGitlabOpeningChecksFact(read?.ok ? read.value : null, result.nativeRevision ?? null);
+    result = { ...result, snapshot: { ...result.snapshot, facts: [...result.snapshot.facts, fact] } };
+  }
+  const project = (text: string, descriptionTruncated: boolean) => ({
+    ...result,
+    detailData: { overview: {
+      kind: 'overview' as const,
+      observedAtMs: input.nowMs,
+      observation: result,
+      ...(description === null ? {} : { description: text }),
+      descriptionTruncated,
+    } },
+  });
+  // Fit the entire get envelope, including its transient native projection.
+  return fitActionResultTextV1(description ?? '', project);
 }
 
 /** The Overview consumes the same exact current read as `get`, plus GitLab's body. */
@@ -203,7 +267,7 @@ export async function readGitlabTriageEntryForOverview(
   let description: string | null = null;
   let readContext: GitlabOverviewReadContext | null = null;
   let pullRequest: Awaited<ReturnType<typeof readGitlabTriageEntryForOverview>>['pullRequest'] = null;
-  const result = await executeGitlabTriageEntry(input, (value, entry, admitted) => {
+  const result = await executeGitlabTriageEntry(input, (value, entry, admitted, native) => {
     description = value;
     readContext = admitted;
     if (entry.identity.kindId !== 'merge-request') return;
@@ -211,12 +275,28 @@ export async function readGitlabTriageEntryForOverview(
     const base = entry.snapshot.branches?.target;
     const boundedHead = head ? boundGitlabText(head) : null;
     const boundedBase = base ? boundGitlabText(base) : null;
+    const revision = TriageIdentifierV1ProtocolSchema.safeParse(entry.snapshot.nativeRevision);
+    const nativeState = entry.snapshot.detailedMergeStatus === null ? null : boundGitlabText(entry.snapshot.detailedMergeStatus);
     pullRequest = {
-      branch: boundedHead && boundedBase ? { head: boundedHead.text, base: boundedBase.text } : null,
-      merge: projectGitlabMergeStatus(entry.snapshot.detailedMergeStatus),
+      branch: boundedHead || boundedBase || revision.success ? {
+        ...(boundedHead ? { head: boundedHead.text } : {}),
+        ...(boundedBase ? { base: boundedBase.text } : {}),
+        ...(revision.success ? { headRevision: revision.data } : {}),
+      } : null,
+      merge: { ...projectGitlabMergeStatus(entry.snapshot.detailedMergeStatus),
+        ...(entry.snapshot.draft === true ? { state: 'blocked' as const, blocker: 'draft_status' } : {}),
+        draft: entry.snapshot.draft,
+        // GitLab reports has_conflicts:false while mergeability is still being
+        // computed. Only its settled native answer proves conflict freedom.
+        conflicts: native.has_conflicts === true || entry.snapshot.detailedMergeStatus === 'conflict' ? true
+          : native.has_conflicts === false && (native.merge_status === 'can_be_merged'
+            || entry.snapshot.detailedMergeStatus === 'mergeable') ? false : null,
+        nativeState: nativeState === null || nativeState.truncated ? null : nativeState.text,
+      },
       reviewers: entry.snapshot.reviewers.map((reviewer) => reviewer.username),
       changesRequested: entry.snapshot.detailedMergeStatus === 'requested_changes',
-      projectionTruncated: (boundedHead?.truncated ?? false) || (boundedBase?.truncated ?? false),
+      projectionTruncated: (boundedHead?.truncated ?? false) || (boundedBase?.truncated ?? false)
+        || (nativeState?.truncated ?? false) || (entry.snapshot.nativeRevision !== null && !revision.success),
     };
   });
   return Object.freeze({ result, description, pullRequest, readContext });

@@ -36,7 +36,7 @@ export type ManagedCliReleaseChannelSource =
   | 'default';
 
 export type ManagedCliReleaseChannelMarkerFallback = 'happier-invoker' | 'always' | 'never';
-export type ManagedCliToolName = 'happier' | 'hprev' | 'hdev';
+export type ManagedCliToolName = ReturnType<typeof resolveCliInvokerNameForPublicRing>;
 
 export interface ResolvedManagedCliReleaseChannel {
   ringId: PublicReleaseRingId;
@@ -77,6 +77,7 @@ function resolvePublicReleaseRingIdFromPathHint(raw: unknown): PublicReleaseRing
   if (!normalized) return '';
   if (/(^|\/)cli-preview(\/|$)/.test(normalized)) return 'preview';
   if (/(^|\/)cli-dev(\/|$)/.test(normalized)) return 'publicdev';
+  if (/(^|\/)cli-alpha(\/|$)/.test(normalized)) return 'alpha';
   return '';
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Metadata } from '@/api/types';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
@@ -9,6 +10,11 @@ import {
 } from './sessionRuntimeModelsPublisher';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import {
+  createSessionOwnerMetadataV1,
+  projectSessionOwnerCompatibilityViewV1,
+  projectSessionSharedMetadataV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 type AgentSessionModelsSnapshot = ReturnType<
   Parameters<AgentSessionHostServices['models']['bind']>[0]['read']
@@ -101,6 +107,74 @@ function sessionRunnerRuntime(
 }
 
 describe('createSessionRuntimeModelsPublisher', () => {
+  it('publishes exact runtime readback independently of unverified catalog membership', async () => {
+    const source = createSource();
+    const session = createSession(createTestMetadata());
+    const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: null,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const binding = publications.services.models.bind(source);
+    const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      providerConnectionId: null, modelId: 'openai/gpt-4.1-mini' };
+    const runner = { pid: 2358024, processStartTimeMs: 945567640 };
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'opencode',
+      agentTargetKey: selection.agentTargetKey, runnerProcessIdentity: runner,
+      session, source: publications.modelsSource });
+    try {
+      source.publish({ currentModelId: selection.modelId, observedAt: 0, catalogConfidence: 'account_unverified',
+        models: [{ id: selection.modelId, name: 'GPT-4.1 Mini' }] });
+      await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({
+        currentModelId: selection.modelId, availableModels: [],
+        activeSelectionV1: { source: 'runtime_readback', selection, runner },
+      });
+      source.publish({ currentModelId: null, observedAt: 0, catalogConfidence: 'account_unverified', models: [] });
+      await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
+    } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
+  });
+  it.each([false, true])('requires actual readback before publishing current-runner proof or inventing a current model (prior observation: %s)', async (hasPriorObservation) => {
+    const source = createSource();
+    source.publish({ currentModelId: null, models: [{ id: 'configured', name: 'Configured' }] });
+    const selection = { agentTargetKey: 'backend:generic-agent', providerConnectionId: null, modelId: 'prior' } as const;
+    const session = createSession(createTestMetadata(hasPriorObservation ? { sessionModelsV1: {
+      v: 1, agentId: 'generic-agent', updatedAt: 1, currentModelId: 'prior', availableModels: [{ id: 'prior', name: 'Prior' }],
+      activeSelectionV1: { v: 1, source: 'runtime_readback', selection, runner: { pid: 1, processStartTimeMs: 1 } },
+    } } : {}));
+    const runner = { pid: 123, processStartTimeMs: 1_000 };
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'generic-agent', agentTargetKey: selection.agentTargetKey,
+      runnerProcessIdentity: runner, session, source });
+    try {
+      await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1?.currentModelId).toBe(hasPriorObservation ? 'prior' : undefined);
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
+      source.publish({ currentModelId: 'actual', models: [{ id: 'configured', name: 'Configured' }, { id: 'actual', name: 'Actual' }] });
+      await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ currentModelId: 'actual',
+        activeSelectionV1: { source: 'runtime_readback', selection: { ...selection, modelId: 'actual' }, runner } });
+      expect(session.getMetadataSnapshot().sessionModelsV1?.availableModels).toContainEqual({ id: 'configured', name: 'Configured' });
+    } finally { publisher.dispose(); }
+  });
+  it('publishes an admitted Connected Account endpoint only after the runtime confirms its model', async () => {
+    const source = createSource();
+    const session = createSession(createTestMetadata());
+    const connectedAccountSelection = { source: 'connected_account' as const, agentTargetKey: 'backend:codex', modelId: 'shared-model',
+      endpointTemplateId: 'responses', purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' } };
+    const runner = { pid: 42, processStartTimeMs: 1 };
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'codex', agentTargetKey: 'backend:codex',
+      runnerProcessIdentity: runner, session, source, readAppliedConnectedAccountSelection: () => connectedAccountSelection });
+    try {
+      source.publish({ observedAt: 2, currentModelId: 'shared-model', models: [] });
+      await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toEqual({
+        v: 2, selection: { agentTargetKey: 'backend:codex', providerConnectionId: null, modelId: 'shared-model' },
+        source: 'runtime_readback', runner, connectedAccountSelection,
+      });
+      source.publish({ observedAt: 3, currentModelId: 'other-model', models: [] });
+      await publisher.flush();
+      expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
+    } finally { publisher.dispose(); }
+  });
+
   it('publishes the accepted Team route and withholds proof for an unknown or mismatched open', async () => {
     const source = createSource();
     const session = createSession(createTestMetadata());
@@ -155,6 +229,28 @@ describe('createSessionRuntimeModelsPublisher', () => {
     await publisher.flush();
     expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ updatedAt: 20, availableModels: [] });
     publisher.dispose();
+  });
+
+  it('publishes nothing when a later observation repeats the same catalog and current model', async () => {
+    const source = createSource();
+    const session = createSession({} as Metadata);
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'claude', session, source });
+    try {
+      source.publish({ observedAt: 10, currentModelId: 'listed', models: [{ id: 'listed', name: 'Listed' }] });
+      await publisher.flush();
+      const written = session.updateCount();
+      // Each Turn re-observes the unchanged runtime catalog; only a real change is published.
+      for (const observedAt of [20, 30, 40]) {
+        source.publish({ observedAt, currentModelId: 'listed', models: [{ id: 'listed', name: 'Listed' }] });
+        await publisher.flush();
+      }
+      expect(session.updateCount() - written).toBe(0);
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ updatedAt: 10 });
+      source.publish({ observedAt: 50, currentModelId: 'listed', models: [{ id: 'listed', name: 'Listed' }, { id: 'new', name: 'New' }] });
+      await publisher.flush();
+      expect(session.updateCount() - written).toBe(1);
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ updatedAt: 50 });
+    } finally { publisher.dispose(); }
   });
 
   it('preserves catalog observation time through current facts and same-Agent source unbind', async () => {
@@ -517,9 +613,9 @@ describe('createSessionRuntimeModelsPublisher', () => {
     const source = createSource();
     const session = createSession({} as Metadata);
     const publisher = createSessionRuntimeModelsPublisher({ agentId: 'cursor', session, source });
-    source.publish({ models: [{ id: 'runtime', name: 'Runtime' }] });
+    source.publish({ currentModelId: 'runtime', models: [{ id: 'runtime', name: 'Runtime' }] });
     await publisher.flush();
-    source.publish({ models: [{ id: 'latest', name: 'Latest' }] });
+    source.publish({ currentModelId: 'latest', models: [{ id: 'latest', name: 'Latest' }] });
     await publisher.flush();
     expect(session.getMetadataSnapshot().sessionModelsV1?.availableModels.map((model) => model.id)).toEqual(['latest']);
 
@@ -576,9 +672,11 @@ describe('createSessionRuntimeModelsPublisher', () => {
           modelOptions: [{
             id: 'effort',
             name: 'Effort',
+            category: 'thought_level',
             type: 'select',
             currentValue: 'high',
             options: [{ value: 'high', name: 'High' }],
+            groups: [{ id: ' levels ', name: 'Levels', options: [{ value: 'high', name: 'High' }] }],
           }],
         },
         { id: 'stale-base', name: 'Stale base' },
@@ -590,7 +688,9 @@ describe('createSessionRuntimeModelsPublisher', () => {
     expect(session.getMetadataSnapshot().sessionModelsV1?.availableModels).toEqual([
       expect.objectContaining({
         id: 'provider-current',
-        modelOptions: [expect.objectContaining({ id: 'effort', currentValue: 'high' })],
+        modelOptions: [expect.objectContaining({ id: 'effort', category: 'thought_level', currentValue: 'high',
+          groups: [{ id: ' levels ', name: 'Levels', options: [{ value: 'high', name: 'High' }] }],
+        })],
       }),
       expect.objectContaining({
         id: 'stale-base',
@@ -730,8 +830,11 @@ describe('createSessionRuntimeModelsPublisher', () => {
 
     await publisher.flush();
 
-    expect(session.getMetadataSnapshot().sessionModelsV1?.currentModelId).toBe('provider-current');
+    expect(session.getMetadataSnapshot().sessionModelsV1?.currentModelId).toBe(runtimeObserved ? 'provider-current' : undefined);
     expect(session.updateCount()).toBe(1);
+    if (!runtimeObserved) {
+      expect(session.getMetadataSnapshot().sessionModelsV1).toBeUndefined();
+    }
     expect(readSessionProviderBindingMetadataStateV1(session.getMetadataSnapshot())).toMatchObject({
       kind: 'valid', binding: target.sessionBindingMetadata,
     });
@@ -748,7 +851,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
         type: 'boolean',
         currentValue: 'true',
       }],
-    }] : [target.providerBinding.model]);
+    }] : undefined);
     publisher.dispose();
     if (runtimeObserved) {
       const nativeTarget = { ...target,
@@ -856,7 +959,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
     const source = createSource();
     const session = createSession({} as Metadata);
     const publisher = createSessionRuntimeModelsPublisher({ agentId: 'cursor', session, source });
-    source.publish({ models: [{ id: 'runtime', name: 'Runtime' }] });
+    source.publish({ currentModelId: 'runtime', models: [{ id: 'runtime', name: 'Runtime' }] });
     await publisher.flush();
     const writesBeforeDispose = session.updateCount();
     expect(session.listenerCount()).toBe(1);
@@ -920,7 +1023,7 @@ describe('createSessionRuntimeModelsPublisher', () => {
     };
     const publisher = createSessionRuntimeModelsPublisher({ agentId: 'cursor', session, source });
 
-    source.publish({ models: [{ id: 'runtime', name: 'Runtime' }] });
+    source.publish({ currentModelId: 'runtime', models: [{ id: 'runtime', name: 'Runtime' }] });
     await metadataWriteStarted;
 
     let stopped = false;
@@ -1037,5 +1140,56 @@ describe('createSessionRuntimeModelsPublisher', () => {
       agentId: 'cursor', availableModels: [{ id: 'runtime', name: 'Runtime' }],
     });
     publisher.dispose();
+  });
+
+  it.each([
+    ['current facts over a retained catalog (observedAt 0)', 0],
+    ['a timestamped runtime catalog', 5],
+  ])('writes nothing for unrelated metadata updates once its catalog is stored: %s', async (_label, observedAt) => {
+    // The session holds the owner compatibility view, as the real client does after each
+    // commit: owner-schema key order plus predecessor write aliases this publisher never writes.
+    const storedView = (metadata: Metadata): Metadata => {
+      const owner = createSessionOwnerMetadataV1({ metadata });
+      if (!owner.ok) throw new Error('fixture metadata must be owner-admissible');
+      return projectSessionOwnerCompatibilityViewV1({
+        sharedMetadata: projectSessionSharedMetadataV1({ metadata: metadata as never, agentState: null }),
+        ownerMetadata: owner.ownerMetadata,
+      }) as unknown as Metadata;
+    };
+    const session = createSession(storedView(createTestMetadata({ sessionModelsV1: {
+      v: 1, agentId: 'claude', updatedAt: 1, currentModelId: 'opus',
+      availableModels: [{ id: 'opus', name: 'Opus' }, { id: 'sonnet', name: 'Sonnet' }],
+    } })));
+    const updateAsPublisher = session.updateMetadataAsCurrentPublisher;
+    session.updateMetadataAsCurrentPublisher = async (updater) =>
+      updateAsPublisher((current) => storedView(updater(current)));
+    // Boxed: assigned inside the `on` override, which control-flow narrowing cannot see.
+    const metadataListener: { current: (() => void) | null } = { current: null };
+    const on = session.on;
+    session.on = function (event: string, listener: () => void) {
+      if (event === 'metadata-updated') metadataListener.current = listener;
+      return on.call(this, event, listener);
+    };
+    const source = createSource();
+    source.publish({ observedAt, currentModelId: 'opus', models: [
+      { id: 'opus', name: 'Opus', description: 'Largest', contextWindowTokens: 200_000,
+        modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
+          options: [{ value: 'high', name: 'High' }] }] },
+      { id: 'sonnet', name: 'Sonnet', description: 'Balanced', contextWindowTokens: 200_000 },
+    ] });
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'claude', agentTargetKey: 'backend:claude',
+      runnerProcessIdentity: { pid: 7, processStartTimeMs: 1 }, session, source });
+    try {
+      await publisher.flush();
+      const startupWrites = session.updateCount();
+      expect(session.getMetadataSnapshot().sessionModelsV1).toMatchObject({ currentModelId: 'opus', provider: 'claude' });
+      // Pending-queue changes, lifecycle and other producers all emit `metadata-updated`.
+      for (let unrelated = 0; unrelated < 5; unrelated += 1) {
+        metadataListener.current?.();
+        await publisher.flush();
+      }
+      expect({ startupWrites, writesAfterUnrelatedUpdates: session.updateCount() - startupWrites })
+        .toEqual({ startupWrites: 1, writesAfterUnrelatedUpdates: 0 });
+    } finally { publisher.dispose(); }
   });
 });

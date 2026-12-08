@@ -1,8 +1,14 @@
+import { ComputerRecordingSessionV1Schema, ComputerRecordingStartInputV1Schema, ComputerRecordingIdInputV1Schema,
+  ComputerRecordingStopInputV1Schema, ComputerRecordingAttachInputV1Schema, ComputerRecordingTargetInputV1Schema } from '../../computer/recording.js';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
+import { createRecordingActionSpecFamily } from './recording.js';
 import {
   ComputerActionResultV1Schema,
   ComputerCaptureResponseV1Schema,
   ComputerControlStatusResponseV1Schema,
   ComputerInputRequestV1Schema,
+  ComputerClipboardWriteRequestV1Schema,
+  ComputerClipboardResultV1Schema,
   ComputerSecretFillRequestV1Schema,
   SecretFillSettlementV1Schema,
   ComputerQueryResponseV1Schema,
@@ -39,7 +45,14 @@ export function projectComputerObservationInput(input: unknown): unknown {
   return observation;
 }
 
-type ComputerRuntimeActionInputSchemas = Readonly<{
+const computerRecording = createRecordingActionSpecFamily({ ids: COMPUTER_RECORDING_ACTION_IDS_V1, subject: 'computer', session: ComputerRecordingSessionV1Schema,
+  inputs: { start: ComputerRecordingStartInputV1Schema, stop: ComputerRecordingStopInputV1Schema,
+    cancel: ComputerRecordingIdInputV1Schema, status: ComputerRecordingIdInputV1Schema,
+    list: ComputerRecordingTargetInputV1Schema, discard: ComputerRecordingIdInputV1Schema,
+    cleanupExpired: ComputerRecordingTargetInputV1Schema, attachToComposer: ComputerRecordingAttachInputV1Schema },
+});
+
+type ComputerRuntimeActionInputSchemas = typeof computerRecording.inputSchemas & Readonly<{
   'computer.targets.list': typeof ComputerTargetsListRequestV1Schema;
   'computer.target.get': typeof ComputerMachineRequestV1Schema;
   'computer.target.select': typeof ComputerTargetSelectRequestV1Schema;
@@ -47,13 +60,15 @@ type ComputerRuntimeActionInputSchemas = Readonly<{
   'computer.capture': typeof ComputerTargetRequestV1Schema;
   'computer.query': typeof ComputerTargetRequestV1Schema;
   'computer.input': typeof ComputerInputRequestV1Schema;
+  'computer.clipboard.read': typeof ComputerTargetRequestV1Schema;
+  'computer.clipboard.write': typeof ComputerClipboardWriteRequestV1Schema;
   'computer.secret.fill': typeof ComputerSecretFillRequestV1Schema;
   'computer.control.status': typeof ComputerTargetRequestV1Schema;
   'computer.control.interrupt': typeof ComputerTargetRequestV1Schema;
   'computer.control.handBack': typeof ComputerTargetRequestV1Schema;
   'computer.target.close': typeof ComputerTargetRequestV1Schema;
 }>;
-type ComputerRuntimeActionOutputSchemas = Readonly<{
+type ComputerRuntimeActionOutputSchemas = typeof computerRecording.outputSchemas & Readonly<{
   'computer.targets.list': typeof ComputerTargetsListResponseV1Schema;
   'computer.target.get': typeof ComputerSelectedTargetResponseV1Schema;
   'computer.target.select': typeof ComputerSelectedTargetResponseV1Schema;
@@ -61,6 +76,8 @@ type ComputerRuntimeActionOutputSchemas = Readonly<{
   'computer.capture': typeof ComputerCaptureResponseV1Schema;
   'computer.query': typeof ComputerQueryResponseV1Schema;
   'computer.input': typeof ComputerActionResultV1Schema;
+  'computer.clipboard.read': typeof ComputerClipboardResultV1Schema;
+  'computer.clipboard.write': typeof ComputerClipboardResultV1Schema;
   'computer.secret.fill': typeof SecretFillSettlementV1Schema;
   'computer.control.status': typeof ComputerControlStatusResponseV1Schema;
   'computer.control.interrupt': typeof ComputerActionResultV1Schema;
@@ -69,6 +86,7 @@ type ComputerRuntimeActionOutputSchemas = Readonly<{
 }>;
 
 export const COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS: ComputerRuntimeActionInputSchemas = Object.freeze({
+  ...computerRecording.inputSchemas,
   'computer.targets.list': ComputerTargetsListRequestV1Schema,
   'computer.target.get': ComputerMachineRequestV1Schema,
   'computer.target.select': ComputerTargetSelectRequestV1Schema,
@@ -76,6 +94,8 @@ export const COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS: ComputerRuntimeActionInputSc
   'computer.capture': ComputerTargetRequestV1Schema,
   'computer.query': ComputerTargetRequestV1Schema,
   'computer.input': ComputerInputRequestV1Schema,
+  'computer.clipboard.read': ComputerTargetRequestV1Schema,
+  'computer.clipboard.write': ComputerClipboardWriteRequestV1Schema,
   'computer.secret.fill': ComputerSecretFillRequestV1Schema,
   'computer.control.status': ComputerTargetRequestV1Schema,
   'computer.control.interrupt': ComputerTargetRequestV1Schema,
@@ -84,6 +104,7 @@ export const COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS: ComputerRuntimeActionInputSc
 });
 
 export const COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS: ComputerRuntimeActionOutputSchemas = Object.freeze({
+  ...computerRecording.outputSchemas,
   'computer.targets.list': ComputerTargetsListResponseV1Schema,
   'computer.target.get': ComputerSelectedTargetResponseV1Schema,
   'computer.target.select': ComputerSelectedTargetResponseV1Schema,
@@ -91,6 +112,8 @@ export const COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS: ComputerRuntimeActionOutput
   'computer.capture': ComputerCaptureResponseV1Schema,
   'computer.query': ComputerQueryResponseV1Schema,
   'computer.input': ComputerActionResultV1Schema,
+  'computer.clipboard.read': ComputerClipboardResultV1Schema,
+  'computer.clipboard.write': ComputerClipboardResultV1Schema,
   'computer.secret.fill': SecretFillSettlementV1Schema,
   'computer.control.status': ComputerControlStatusResponseV1Schema,
   'computer.control.interrupt': ComputerActionResultV1Schema,
@@ -99,7 +122,11 @@ export const COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS: ComputerRuntimeActionOutput
 });
 
 export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
+  confirmationFacts: computerRecording.confirmationFacts,
   approvalPolicies: {
+    ...computerRecording.approvalPolicies,
+    'computer.clipboard.read': { agentDefault: 'egress', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
+    'computer.clipboard.write': { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
     'computer.target.close': { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'plugin', 'api'] },
     'computer.targets.list': { agentDefault: 'egress' },
     'computer.capture': { agentDefault: 'egress', computerConsent: true },
@@ -111,6 +138,7 @@ export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'computer.control.handBack': { agentDefault: 'authority' },
   },
   titles: {
+    ...computerRecording.titles,
     'computer.targets.list': 'List computer targets',
     'computer.target.get': 'Get the Session’s selected computer target',
     'computer.target.select': 'Choose the Session’s computer target',
@@ -118,6 +146,8 @@ export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'computer.capture': 'Capture computer target',
     'computer.query': 'Read computer accessibility',
     'computer.input': 'Send computer input',
+    'computer.clipboard.read': 'Copy from the computer clipboard',
+    'computer.clipboard.write': 'Paste to the computer clipboard',
     'computer.secret.fill': 'Request confidential credential entry',
     'computer.control.status': 'Get computer control status',
     'computer.control.interrupt': 'Interrupt computer input',
@@ -130,8 +160,10 @@ export const COMPUTER_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'computer.target.select': 'Propose a native target or window-title/app hint and See/Use access for the human picker. Approval uses the human’s final selection; waivers use an exact target or a uniquely matching title or app. Replace the Session’s previous target only after draining its input.',
     'computer.permissions.openSettings': 'Ask the selected Mac’s daemon to open Screen Recording or Accessibility privacy settings.',
     'computer.capture': 'Capture the selected native target as a Session image reference with its exact image and native input geometry.',
-    'computer.query': 'Read available native accessibility information for the selected target, reporting partial or unavailable information truthfully.',
-    'computer.input': 'Send native input against a current capture of a Use-enabled target, returning its accessible target name when known. See-only access refuses input. Delivery alone does not prove the requested effect.',
+    'computer.query': 'Read available native accessibility information for the selected target, reporting partial or unavailable information truthfully. The producing provider and captureId bind returned element IDs to subsequent computer.input operations.',
+    'computer.input': 'Send click, key, text, drag, wheel, or element click/set_value input against a current capture of a Use-enabled target. An optional provider selects an enabled installed provider; element IDs remain bound to their producing provider and observation. See-only access refuses input. Delivery alone does not prove the requested effect.',
+    'computer.clipboard.read': 'Read text from the selected computer desktop clipboard. Approval defaults to Ask for automation and is user-changeable. Clipboard content stays private to the live invocation.',
+    'computer.clipboard.write': 'Write text to the selected computer desktop clipboard. Approval defaults to Ask for automation and is user-changeable. Clipboard content stays private to the live invocation.',
     'computer.secret.fill': 'Request a human credential choice for the exact observed native field. The request and settlement contain no credential value. Unsupported field or confidential observation verification refuses entry.',
     'computer.control.status': 'Read the host controller, stopping state, and in-flight agent activity with redacted target presentation for the selected native target.',
     'computer.control.interrupt': 'Stop agent input and drain accepted input before returning control to the present user.',

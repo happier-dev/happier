@@ -1,3 +1,4 @@
+import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import type { StoredCredentials } from '@/persistence';
 import { readStoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -9,10 +10,7 @@ export type SessionCommandResumeDelegationDecision =
 
 type ReadCredentials = () => Promise<StoredCredentials | null>;
 type EnsureAuth = () => Promise<Readonly<{ credentials: StoredCredentials }>>;
-type FetchSessionById = (params: Readonly<{
-  token: string;
-  sessionId: string;
-}>) => Promise<unknown | null>;
+type FetchSessionById = (params: Parameters<typeof fetchSessionById>[0]) => Promise<unknown | null>;
 
 export type SessionCommandResumeDelegationParams = Readonly<{
   args: readonly string[];
@@ -65,7 +63,7 @@ async function resolveCredentials(params: Readonly<{
   readCredentialsFn: ReadCredentials;
   ensureAuthFn: EnsureAuth;
 }>): Promise<StoredCredentials | null> {
-  const existing = await params.readCredentialsFn();
+  const existing = await params.readCredentialsFn().catch(returnNullOnCliReloginRequired);
   if (existing) return existing;
   return (await params.ensureAuthFn()).credentials;
 }
@@ -85,7 +83,7 @@ export async function resolveSessionCommandResumeDelegation(
   try {
     const credentials = await resolveCredentials({ readCredentialsFn, ensureAuthFn });
     if (!credentials) return continueDecision;
-    const session = await fetchSessionByIdFn({ token: credentials.token, sessionId });
+    const session = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId });
     return session ? { kind: 'delegate', sessionId } : continueDecision;
   } catch {
     return continueDecision;

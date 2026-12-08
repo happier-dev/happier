@@ -1,9 +1,9 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import {
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -40,7 +40,7 @@ export type {
 
 export const PLUGIN_ACCOUNT_STORAGE_LIMITS_V1 = Object.freeze({
   ...PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1,
-  maximumEncryptedCiphertextUtf8Bytes: getAccountScopedBlobCiphertextBase64LengthV1(
+  maximumEncryptedCiphertextUtf8Bytes: getAccountScopedBlobCiphertextLengthV2(
     PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1.maximumRowEncodedBytes,
   ),
 } as const);
@@ -114,6 +114,7 @@ export function sealPluginAccountStoragePrivatePayloadV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
 }>): string {
   return sealAccountScopedBlobCiphertext({
+    writeRule: 'predecessor',
     kind: PLUGIN_ACCOUNT_STORAGE_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1,
     material: params.material,
     payload: PluginAccountStorageRowV1Schema.parse(params.payload),

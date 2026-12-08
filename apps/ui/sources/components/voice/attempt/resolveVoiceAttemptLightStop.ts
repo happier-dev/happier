@@ -14,7 +14,9 @@ import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceS
 export function resolveVoiceAttemptLightStop(state: VoiceSurfaceState): VoiceLightStop {
     switch (state) {
         case 'idle':
+        case 'live':
         case 'connecting':
+        case 'ending':
         case 'listening':
             return 'cool';
         case 'transcribing':

@@ -1,0 +1,183 @@
+import { createElement } from 'react';
+import { Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import type { HappierSocialNetwork } from '@happier-dev/plugin-ui/components';
+import {
+  describeSocialWhen,
+  type SocialAccountFacts,
+  type SocialNetwork,
+  type SocialPostAttention,
+  type SocialQueueGroupKey,
+} from '../model.js';
+
+export type SocialTranslate = ReturnType<typeof usePluginTranslation>;
+export type SocialClock = Readonly<{
+  now: number;
+  locale: string;
+  timeZone: string;
+}>;
+
+/** The networks Social's providers register (`providerRegistry.ts` service ids), as people name them. */
+const NETWORK_NAMES: Readonly<Partial<Record<SocialNetwork, string>>> = {
+  x: 'X',
+  linkedin: 'LinkedIn',
+  bluesky: 'Bluesky',
+  instagram: 'Instagram',
+  'facebook-pages': 'Facebook',
+  threads: 'Threads',
+  mastodon: 'Mastodon',
+  devto: 'DEV',
+};
+
+/** Each service id's anatomy in the shared social preview; a contributed network without one reads as X does. */
+const PREVIEW_NETWORKS: Readonly<Partial<Record<SocialNetwork, HappierSocialNetwork>>> = {
+  x: 'x',
+  linkedin: 'linkedin',
+  bluesky: 'bluesky',
+  instagram: 'instagram',
+  'facebook-pages': 'facebook',
+  threads: 'threads',
+  mastodon: 'mastodon',
+  devto: 'devto',
+};
+
+export function networkName(network: SocialNetwork): string {
+  return NETWORK_NAMES[network] ?? network;
+}
+
+export function previewNetwork(network: SocialNetwork): HappierSocialNetwork | undefined {
+  return PREVIEW_NETWORKS[network];
+}
+
+export function renderNetworkMark(network: SocialNetwork) {
+  return createElement(Text, { value: networkName(network), variant: 'meta', tone: 'secondary', testID: `social.network.${network}` });
+}
+
+/** The account as a person names it: LinkedIn by the person, X and Bluesky by handle. */
+export function accountTitle(account: SocialAccountFacts): string {
+  return account.network === 'linkedin' ? account.displayName : account.handle;
+}
+
+/** "Tomorrow, 9:00" or "Mon, Nov 30, 9:00". */
+export function whenWords(
+  t: SocialTranslate,
+  at: number,
+  clock: SocialClock,
+): string {
+  const when = describeSocialWhen(at, clock.now, clock.locale, clock.timeZone);
+  if (when.day === 'today')
+    return t('plugins.social.when.today', 'Today, {time}', { time: when.time });
+  if (when.day === 'tomorrow')
+    return t('plugins.social.when.tomorrow', 'Tomorrow, {time}', {
+      time: when.time,
+    });
+  return t('plugins.social.when.date', '{date}, {time}', {
+    date: when.date,
+    time: when.time,
+  });
+}
+
+export function timeWords(at: number, clock: SocialClock): string {
+  return describeSocialWhen(at, clock.now, clock.locale, clock.timeZone).time;
+}
+
+export function groupTitle(
+  t: SocialTranslate,
+  group: SocialQueueGroupKey,
+): string {
+  switch (group) {
+    case 'needsYou':
+      return t('plugins.social.queue.group.needsYou', 'Needs you');
+    case 'today':
+      return t('plugins.social.queue.group.today', 'Today');
+    case 'tomorrow':
+      return t('plugins.social.queue.group.tomorrow', 'Tomorrow');
+    case 'thisWeek':
+      return t('plugins.social.queue.group.thisWeek', 'This week');
+    case 'nextWeek':
+      return t('plugins.social.queue.group.nextWeek', 'Next week');
+    case 'later':
+      return t('plugins.social.queue.group.later', 'Later');
+  }
+}
+
+/** The state word and the one reason line that says why, in the person's words; never a refusal code. */
+export function attentionWords(
+  t: SocialTranslate,
+  attention: SocialPostAttention,
+  scheduledAt: number,
+  clock: SocialClock,
+  account: SocialAccountFacts,
+  partCount: number,
+): Readonly<{ word: string; reason: string; tone: 'warning' | 'danger' }> {
+  switch (attention.kind) {
+    case 'missed':
+      return {
+        tone: 'warning',
+        word: t('plugins.social.state.missed', 'Missed'),
+        reason: t(
+          'plugins.social.state.missed.reason',
+          '{machine} was offline at {time}',
+          {
+            machine: attention.machineName,
+            time: timeWords(scheduledAt, clock),
+          },
+        ),
+      };
+    case 'mediaMissing':
+      return {
+        tone: 'danger',
+        word: t('plugins.social.state.mediaMissing', 'Video missing'),
+        reason:
+          attention.directory === ''
+            ? t(
+                'plugins.social.state.mediaMissing.reason.bare',
+                '{file} was moved or deleted',
+                { file: attention.fileName },
+              )
+            : t(
+                'plugins.social.state.mediaMissing.reason',
+                '{file} moved from {directory}',
+                { file: attention.fileName, directory: attention.directory },
+              ),
+      };
+    case 'notConfirmed':
+      return {
+        tone: 'warning',
+        word: t('plugins.social.state.notConfirmed', 'Not confirmed'),
+        reason: attention.code ? t(
+          'plugins.social.state.notConfirmed.claim',
+          'A send was started. Check the network for this post.',
+        ) : t(
+          'plugins.social.state.notConfirmed.reason',
+          '{network} didn\u2019t answer in time',
+          { network: networkName(account.network) },
+        ),
+      };
+    case 'partial':
+      return {
+        tone: 'warning',
+        word: t('plugins.social.state.partial', 'Partly posted'),
+        reason: t(
+          'plugins.social.state.partial.reason',
+          '{posted} of {total} went out',
+          { posted: attention.published.length, total: partCount },
+        ),
+      };
+    case 'failed':
+      return {
+        tone: 'danger',
+        word: t('plugins.social.state.failed', 'Didn\u2019t go out'),
+        reason: t(
+          'plugins.social.state.failed.reason',
+          'Open it to see what to do next',
+        ),
+      };
+  }
+}
+
+export function compactNumber(value: number, locale: string): string {
+  return new Intl.NumberFormat(locale, {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  }).format(value);
+}

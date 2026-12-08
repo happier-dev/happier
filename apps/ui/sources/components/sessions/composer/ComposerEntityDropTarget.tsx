@@ -1,6 +1,8 @@
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useUnistyles } from 'react-native-unistyles';
 import * as React from 'react';
-import type { ComposerRefV1, ActionId } from '@happier-dev/protocol';
+import type { ComposerRefV1} from '@happier-dev/protocol/plugins/ui/composerRef';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { EntityDragKindV1, EntityDragScopeV1, EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
 import { useEntityDragDropRuntime, useEntityDropTarget, useEntityDropTargetState, TreeDropOutline,
     type WindowBounds, type WindowPointer } from '@/components/ui/treeDragDrop';
@@ -9,21 +11,26 @@ import { readExternalFileDragPointer, subscribeExternalFileDragPointer } from '@
 import { readMountedComposerPresentationSnapshot, readMountedComposerAttachmentComposition } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { readComposerSessionSuggestionItems } from '@/sync/domains/input/suggestionSession';
+import { storage } from '@/sync/domains/state/storage';
+import { readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import type { FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import type { ComposerReferenceSearchHost } from '@/components/autocomplete/composerSuggestionKinds';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { t } from '@/text';
 import { resolveComposerEntityDrop } from './composerEntityDrop';
 import { describeComposerEntityDropReason } from './composerEntityDropReason';
-import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { buildRepositoryFileDragItem } from '@/components/appShell/workspace/workspaceEntitySource';
 import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 
 /** Only this feedback leaf observes carry changes; typing and pointer frames stay separate. */
+const selectWorkspaceCatalog = (value: WorkspaceNavigationContextValue | null) => value?.catalog ?? null;
+
 export function ComposerEntityDropTarget(props: Readonly<{
     id: string;
     scope: EntityDragScopeV1;
@@ -41,7 +48,7 @@ export function ComposerEntityDropTarget(props: Readonly<{
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
     const { theme } = useUnistyles();
-    const navigation = useOptionalWorkspaceNavigation();
+    const catalog = useOptionalWorkspaceNavigation(selectWorkspaceCatalog);
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
     const platform = resolvePluginUiClientExecutablePlatform();
     // Carry frames reuse the canonical normalized map; they do not normalize
@@ -133,23 +140,24 @@ export function ComposerEntityDropTarget(props: Readonly<{
                 })(),
                 sessions: item.kind === 'session' ? readComposerSessionSuggestionItems({
                     serverId: props.scope.serverId, currentSessionId: sessionId, candidateSessionId: item.address.sessionId,
-                }) : [],
+                }, readSessionRecordingVisibility()) : [],
                 workspace: props.fileScope ?? (sessionId ? resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId }) : null),
+                readWorkspaceRefs: () => readProjectWorkspaceRefs(storage.getState()),
                 referenceHost: props.referenceHost,
                 platform,
                 dragSources,
                 attachmentComposition: readMountedComposerAttachmentComposition({ scope: props.scope, ref: props.refValue }),
                 resolveDestinationFile: href => {
-                    if (!navigation?.catalog) return null;
-                    const destination = resolveDestinationRefFromHref(navigation.catalog, href);
+                    if (!catalog) return null;
+                    const destination = resolveDestinationRefFromHref(catalog, href);
                     if (!destination || destination.kind !== 'sessionDetails'
                         || (destination.params.serverId && destination.params.serverId !== props.scope.serverId)
                         || (destination.params.accountId && destination.params.accountId !== props.scope.accountId)) return null;
                     const file = parseSessionPaneUrlState(destination.params)?.details;
                     if (file?.kind !== 'file' || !destination.params.id) return null;
                     const workspace = resolveWorkspaceTargetForSession({ serverId: props.scope.serverId, sessionId: destination.params.id });
-                    return workspace ? { kind: 'repository-file', scope: props.scope, machineId: workspace.machineId,
-                        path: resolveMachineAbsolutePath({ rootPath: workspace.rootPath, requestPath: file.path }) } : null;
+                    return workspace ? buildRepositoryFileDragItem({ scope: props.scope, workspace,
+                        path: resolveMachineAbsolutePath({ rootPath: workspace.rootPath, requestPath: file.path }) }) : null;
                 },
                 // Lab ST2: say what releasing does to the message: it travels with it, nothing sends yet.
                 preview: { glyph: 'add', verb: t('entityDragDrop.composer.mentionHere'), target: t('entityDragDrop.composer.target'), consequence: t('entityDragDrop.composer.consequence') },

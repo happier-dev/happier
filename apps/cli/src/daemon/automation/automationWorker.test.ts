@@ -1,9 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 import os from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as pauseForHttp } from 'node:timers/promises';
 import {
+  AccountSettingsSchema,
   DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
+  createWorkflowAccountRunActionOwner,
   FeaturesResponseSchema,
   materializeWorkflowAcceptedSnapshotV1,
   serializeWorkflowStoredContentEnvelopeV1,
@@ -12,34 +16,53 @@ import {
   type AutomationDefinitionDetail,
   type AutomationDefinitionReconcileRequest,
 } from '@happier-dev/protocol';
-import type { StoredCredentials } from '@/persistence';
+import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
+import * as actionExecutorFactory from '@/session/actions/createCliActionExecutorFromCredentials';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
+import { createAdmittedWorkflowSessionHost } from '@/daemon/workflows/workflowSessionStartup.testkit';
 import { createWorkflowRunStorageTestkit, createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import type { Update } from '@/api/types';
 import { reloadConfiguration as reloadCapacityConfiguration } from '@/configuration';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createDeferred } from '@/testkit/async/deferred';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { startAutomationWorker } from './automationWorker';
+import { acquireWorkflowRequesterCredentials, listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
+  retainWorkflowRequesterCredentials } from '../workflows/requesterCustody';
+import { writePrivateOwnerFile } from '../privateBearerFile';
+import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createManagedActivityInventory, type LiveWorkInventoryV1 } from '../lifecycle/managedActivity';
 import { projectMachineWorkSummary } from '../machines/machineWorkSummary';
+import { logger } from '@/ui/logger';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot,
   respondToExactMachineSessionSpawnRpc, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 
-const { mockGet, mockPost, mockIsAxiosError, mockCreate } = vi.hoisted(() => ({
+const { mockGet, mockPost, mockIsAxiosError, mockCreate, mockLifecycleGet, mockExecutionRunRpc, mockWarn, mockDebug } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
   mockIsAxiosError: vi.fn(() => true),
   mockCreate: vi.fn(),
+  mockLifecycleGet: vi.fn(),
+  mockExecutionRunRpc: vi.fn(),
+  mockWarn: vi.fn(),
+  mockDebug: vi.fn(),
 }));
 const migrationBoundary = vi.hoisted(() => ({ credentials: null as StoredCredentials | null,
-  list: vi.fn(), get: vi.fn(), reconcile: vi.fn() }));
+  list: vi.fn(), get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
 const freshSpawnBoundary = vi.hoisted(() => vi.fn());
 const socketIoBoundary = vi.hoisted(() => vi.fn());
 
@@ -48,22 +71,44 @@ function startCapacityAutomationWorker(params: Parameters<typeof startAutomation
   return startAutomationWorker(params);
 }
 
+async function confirmGuestTriggerPublication(input: Parameters<typeof reconcileWorkflowRequesterCredentialScope>[0],
+  automationId: string) {
+  migrationBoundary.get.mockImplementation(async ({ automationId: requestedId }: { automationId: string }) => {
+    expect(requestedId).toBe(automationId);
+    return {
+      enabled: true,
+      assignments: [{ machineId: input.machineId, enabled: true }],
+      triggers: [{ id: input.scopeId, enabled: true }],
+    };
+  });
+  await reconcileWorkflowRequesterCredentialScope(input);
+  migrationBoundary.get.mockResolvedValue(null).mockClear();
+}
+
 // The credential store and Automation HTTP adapters are system boundaries;
 // the worker, Account Actions and predecessor converter remain real.
 vi.mock('@/persistence', async importOriginal => ({ ...await importOriginal<typeof import('@/persistence')>(),
-  readStoredCredentials: async () => migrationBoundary.credentials }));
+  readStoredCredentials: async () => migrationBoundary.readCredentials() }));
+// These scheduler cases have no installation registered on disk. Keep that
+// storage result deterministic while fake time controls the request deadlines.
+vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/machineIdentity/machineRegistrationStore')>(),
+  readActiveMachineId: async () => null,
+}));
 vi.mock('@/api/automations', async importOriginal => ({ ...await importOriginal<typeof import('@/api/automations')>(),
-  listAutomationDefinitions: migrationBoundary.list, getAutomationDefinition: migrationBoundary.get,
+  listAutomationDefinitions: migrationBoundary.list, listAutomationDefinitionDetails: migrationBoundary.list, getAutomationDefinition: migrationBoundary.get,
   reconcileAutomationDefinition: migrationBoundary.reconcile }));
 
 // Only Home's Socket.IO transport is replaced; exact-Machine admission,
 // request/receipt codecs and Session creation remain real.
 vi.mock('socket.io-client', () => ({ io: socketIoBoundary }));
 
-vi.mock('axios', () => {
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
   const client = {
+    ...actual.default,
     get: (url: string, ...args: unknown[]) => url.endsWith('/worker/run-lifecycle')
-      ? Promise.resolve({ data: { sources: [] } }) : mockGet(url, ...args),
+      ? mockLifecycleGet(url, ...args) : mockGet(url, ...args),
     // The real claim executor confirms its lease before admission. Model that
     // HTTP endpoint separately from each test's claim/settlement responses.
     post: (url: string, ...args: unknown[]) => {
@@ -82,6 +127,7 @@ vi.mock('axios', () => {
   mockCreate.mockImplementation(() => client);
 
   return {
+    ...actual,
     default: {
       ...client,
       create: mockCreate,
@@ -89,11 +135,6 @@ vi.mock('axios', () => {
     isAxiosError: mockIsAxiosError,
   };
 });
-
-vi.mock('./automationTelemetry', () => ({
-  logAutomationInfo: () => {},
-  logAutomationWarn: () => {},
-}));
 
 /**
  * The canonical claim client signs a machine-installation publisher proof before
@@ -108,12 +149,12 @@ async function settleRequestDispatch(): Promise<void> {
 }
 
 async function waitForCondition(check: () => boolean, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   while (!check()) {
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       throw new Error('Timed out while waiting for automation worker condition');
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    await pauseForHttp(10);
   }
 }
 
@@ -190,7 +231,15 @@ describe('automationWorker', () => {
 
   beforeEach(() => {
     migrationBoundary.credentials = { token: 'token-1', encryption: null };
+    migrationBoundary.readCredentials.mockReset().mockImplementation(() => migrationBoundary.credentials);
     freshSpawnBoundary.mockReset();
+    mockLifecycleGet.mockReset().mockResolvedValue({ data: { sources: [] } });
+    mockExecutionRunRpc.mockReset();
+    mockWarn.mockReset();
+    mockDebug.mockReset();
+    // File logging is an OS boundary; keep the worker's telemetry shaping real.
+    vi.spyOn(logger, 'debug').mockImplementation(mockDebug);
+    vi.spyOn(logger, 'warn').mockImplementation(mockWarn);
     const resumed = new Map<string, string>();
     socketIoBoundary.mockReset().mockImplementation(() => createApiSessionSocketStub({
       emitWithAck: async (event, payload, socket) => {
@@ -202,6 +251,27 @@ describe('automationWorker', () => {
         const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, Reflect.get(payload, 'params'), method);
         const request = decoded.params;
         if (!request || typeof request !== 'object') throw new Error('Missing Machine RPC request');
+        // Native Agent readiness is observed through the Machine's network
+        // boundary; keep the real startup/admission owners beneath it.
+        if (method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)) {
+          const result = { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+            codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+          } } };
+          return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
+        }
+        if (method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)) {
+          const result = { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 1, data: {
+            installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+            install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+          } } } };
+          return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
+        }
+        if (mockExecutionRunRpc.getMockImplementation() && (method.endsWith(`:${RPC_METHODS.CAPABILITIES_DESCRIBE}`)
+          || method.endsWith(`:${SESSION_RPC_METHODS.EXECUTION_RUN_WAIT}`))) {
+          const result = await mockExecutionRunRpc(method, request);
+          return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
+        }
         const sessionId = Reflect.get(request, 'sessionId');
         const spawnNonce = Reflect.get(request, 'spawnNonce');
         if ((method.endsWith(`:${RPC_METHODS.SPAWN_HAPPY_SESSION}`)
@@ -255,9 +325,9 @@ describe('automationWorker', () => {
     process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-drain-claim-${now}-${Math.random()}`);
     reloadCapacityConfiguration();
     mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-    mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
     const admissionDrain = createDaemonAdmissionDrain();
-    admissionDrain.beginTemporaryDrain();
+    const releaseDrain = admissionDrain.beginTemporaryDrain();
     const worker = startCapacityAutomationWorker({ token: 'token',
       credentials: { token: 'token', encryption: null }, machineId: 'machine-1', admissionDrain });
     try {
@@ -269,8 +339,381 @@ describe('automationWorker', () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       await settleRequestDispatch();
       expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toHaveLength(0);
-      admissionDrain.resume();
+      releaseDrain();
       await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
+    } finally { worker.stop(); }
+  });
+
+  it.each(['queued', 'succeeded'] as const)('reports missing requester custody without claiming or reading Workflow content with the custodian bearer (%s)', async state => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-missing-requester-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/requester-custody-unavailable')
+      ? { recorded: true } : { run: null, automation: null, accountCurrentness: null } }));
+    const admissionDrain = createDaemonAdmissionDrain();
+    const releaseDrain = admissionDrain.beginTemporaryDrain();
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      admissionDrain, machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: {
+        serverId: configuration.activeServerId, accountId: 'custodian', machineId: 'machine-1', installationId: 'installation' } });
+    try {
+      await worker.catchUp();
+      await settleRequestDispatch();
+      mockPost.mockClear();
+      worker.handleServerUpdate({ id: 'missing-guest-wake', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'missing' },
+        state, scheduledAt: now, startedAt: null, finishedAt: state === 'succeeded' ? now : null,
+        updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      if (state === 'queued') releaseDrain();
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/requester-custody-unavailable')));
+      expect(mockPost.mock.calls).toEqual([[
+        expect.stringContaining('/runs/guest-run/requester-custody-unavailable'), { machineId: 'machine-1' },
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer custodian-token' }) }),
+      ]]);
+    } finally { worker.stop(); releaseDrain(); }
+  });
+
+  it.each(['matching', 'different'] as const)('binds pre-retained guest trigger catch-up to the captured Home (%s identity)', async homeIdentity => {
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-catchup-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: 'offline-trigger',
+      automationId: 'offline-deleted-automation', homeServerIdentityId: homeIdentity === 'matching' ? 'srv_captured_home' : 'srv_other_home',
+      attribution, credentials: { token: 'guest-token', encryption: null } });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    await confirmGuestTriggerPublication({ ...attribution, happyHomeDir: configuration.happyHomeDir, scopeId: 'offline-trigger',
+      homeServerIdentityId: homeIdentity === 'matching' ? 'srv_captured_home' : 'srv_other_home' }, 'offline-deleted-automation');
+    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/workflow-storage') ? { runs: [] }
+      : { run: null, automation: null, accountCurrentness: null } }));
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_captured_home',
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      await worker.catchUp();
+      const scopes = await listWorkflowRequesterCredentialScopes({ ...attribution, happyHomeDir: configuration.happyHomeDir });
+      if (homeIdentity === 'matching') {
+        expect(scopes).toEqual({ status: 'ready', bindings: [] });
+        expect(migrationBoundary.get).toHaveBeenCalledWith(expect.objectContaining({ token: 'guest-token', automationId: 'offline-deleted-automation' }));
+      } else {
+        expect(scopes).toMatchObject({ status: 'ready', bindings: [{ sessionId: 'offline-trigger' }] });
+        expect(migrationBoundary.get).not.toHaveBeenCalled();
+      }
+    } finally { worker.stop(); }
+  });
+
+  it('claims fresh requester work on catch-up when a different retained Workflow has a recovery secret', async () => {
+    const happyHomeDir = join(os.tmpdir(), `happier-requester-skew-${Date.now()}-${Math.random()}`);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const machineId = 'machine-1';
+    const homeServerIdentityId = 'srv_guest_home';
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
+    const legacy = { happyHomeDir, sessionId: 'legacy-run', attribution, scope: 'workflow_trigger' as const };
+    await writePrivateOwnerFile({ path: requesterSessionCredentialPath(legacy), contents: JSON.stringify({
+      v: 1, sessionId: legacy.sessionId, scope: legacy.scope, attribution, homeServerIdentityId,
+      credentials: encodeStoredCredentials({ token: 'legacy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(5) } }),
+    }) });
+    await retainWorkflowRequesterCredentials({ happyHomeDir, scopeId: 'fresh-run', attribution, homeServerIdentityId,
+      credentials: { token: 'guest-token', encryption: null } });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/workflow-storage')
+      ? { runs: [] }
+      : { run: null, automation: null, accountCurrentness: null } }));
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId, requesterHomeServerIdentityId: homeServerIdentityId,
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      await worker.catchUp();
+      await waitForCondition(() => mockPost.mock.calls.some(([url, body, options]) => String(url).endsWith('/runs/claim')
+        && body.scope === 'workflow' && options.headers.Authorization === 'Bearer guest-token'));
+      expect(await acquireWorkflowRequesterCredentials({ ...attribution, happyHomeDir, scopeId: legacy.sessionId,
+        homeServerIdentityId, serverHttpBaseUrl: 'https://api.example.test' })).toBeNull();
+      expect(mockPost.mock.calls.some(([, , options]) => options.headers.Authorization === 'Bearer legacy-token')).toBe(false);
+    } finally { worker.stop(); }
+  });
+
+  it('keeps an admitted guest Run pending when the daemon stops during custody lookup', async () => {
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-lookup-stop-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const machineId = 'machine-1';
+    const homeId = 'srv_guest_home';
+    const runId = 'pending-guest-run';
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
+    const profileRequested = createDeferred<void>();
+    const releaseProfile = createDeferred<void>();
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/profile')) {
+        profileRequested.resolve();
+        await releaseProfile.promise;
+        return { status: 200, data: { id: attribution.accountId } };
+      }
+      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+    });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId, requesterHomeServerIdentityId: homeId, requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      await worker.refreshAssignments();
+      await retainWorkflowRequesterCredentials({ scopeId: runId, happyHomeDir: configuration.happyHomeDir,
+        attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: homeId });
+      worker.handleServerUpdate({ id: runId, seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: null, requesterScope: { kind: 'workflow_trigger', id: runId },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId,
+      } } satisfies Update);
+      await profileRequested.promise;
+      worker.stop();
+      releaseProfile.resolve();
+      await worker.liveWorkProducer.read();
+      expect(mockPost.mock.calls.some(([url]) => String(url).endsWith(`/runs/${runId}/requester-custody-unavailable`))).toBe(false);
+    } finally { releaseProfile.resolve(); worker.stop(); }
+  });
+
+  it('observes newly retained guest trigger custody and retires an offline-deleted schedule at Account reconnect', async () => {
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-observation-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/workflow-storage') ? { runs: [] }
+      : { run: null, automation: null, accountCurrentness: null } }));
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home',
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' } });
+    try {
+      await worker.refreshAssignments();
+      await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: 'guest-trigger',
+        automationId: 'deleted-automation', homeServerIdentityId: 'srv_guest_home',
+        attribution, credentials: { token: 'guest-token', encryption: null } });
+      await confirmGuestTriggerPublication({ ...attribution, happyHomeDir: configuration.happyHomeDir, scopeId: 'guest-trigger',
+        homeServerIdentityId: 'srv_guest_home' }, 'deleted-automation');
+      const guestSocketIndex = () => socketIoBoundary.mock.calls.findIndex(([, options]) =>
+        options.auth?.clientType === 'user-scoped' && options.auth.token === 'guest-token');
+      await waitForCondition(() => guestSocketIndex() !== -1);
+      const guestSocket: ApiSessionSocketStub = socketIoBoundary.mock.results[guestSocketIndex()]!.value;
+      guestSocket.trigger('connect');
+      await expect.poll(async () => {
+        const scopes = await listWorkflowRequesterCredentialScopes({ ...attribution, happyHomeDir: configuration.happyHomeDir });
+        return scopes.status === 'ready' ? scopes.bindings.map(row => row.sessionId) : scopes.status;
+      }).toEqual([]);
+      expect(migrationBoundary.get).toHaveBeenCalledWith(expect.objectContaining({ token: 'guest-token', automationId: 'deleted-automation' }));
+    } finally { worker.stop(); }
+  });
+
+  it.each(['empty', 'retry_after', 'parked'] as const)('selects the guest custody bearer and shares claim recovery with the worker (%s)', async failure => {
+    mockPost.mockClear();
+    const now = Date.now();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-claim-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: 'guest-trigger',
+      attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    let failClaims = failure !== 'empty';
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.endsWith('/runs/claim') && failClaims) throw { response: { status: failure === 'retry_after' ? 429 : 503,
+        ...(failure === 'retry_after' ? { headers: { 'retry-after': '600' } } : {}) } };
+      return { data: { run: null, automation: null, accountCurrentness: null } };
+    });
+    if (failure !== 'empty') vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const deadlineTimers = vi.fn(globalThis.setTimeout);
+    if (failure !== 'empty') vi.stubGlobal('setTimeout', deadlineTimers);
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home' });
+    try {
+      await worker.refreshAssignments();
+      worker.handleServerUpdate({ id: 'guest-wake', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'guest-trigger' },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+        updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      if (failure !== 'empty') await vi.advanceTimersByTimeAsync(0);
+      await waitForCondition(() => mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim')));
+      const claims = mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'));
+      expect(claims.some(([, body, options]) => body.scope === 'workflow' && options.headers.Authorization === 'Bearer guest-token')).toBe(true);
+      if (failure !== 'empty') {
+        await waitForCondition(() => mockWarn.mock.calls.some(([message]) => String(message).endsWith('Automation worker tick failed')));
+        await settleRequestDispatch();
+        expect(vi.getTimerCount()).toBe(failure === 'retry_after' ? 1 : 0);
+        if (failure === 'retry_after') expect(deadlineTimers.mock.calls.at(-1)?.[1]).toBe(600_000);
+        deadlineTimers.mockClear();
+        await vi.advanceTimersByTimeAsync(599_999);
+        expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toHaveLength(1);
+        expect(deadlineTimers.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
+        failClaims = false;
+        if (failure === 'parked') worker.handleServerUpdate({ id: 'guest-recovery', seq: 2, createdAt: Date.now(), body: {
+          t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'guest-trigger' },
+          state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+          updatedAt: Date.now(), machineId: null, targetMachineId: 'machine-1',
+        } } satisfies Update);
+        await vi.advanceTimersByTimeAsync(1);
+        await waitForCondition(() => mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim')).length === 2);
+        await settleRequestDispatch();
+        expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))
+          .every(([, , options]) => options.headers.Authorization === 'Bearer guest-token')).toBe(true);
+      }
+    } finally { worker.stop(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it('claims the next guest occurrence when its wake arrives during an older empty claim', async () => {
+    const now = Date.now();
+    const machineId = 'machine-1';
+    const triggerId = 'guest-trigger';
+    const runId = '00000000-0000-4000-8000-000000000061';
+    const automationId = 'automation';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-next-occurrence-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId, installationId: 'installation' };
+    const guestCredentials = { token: 'guest-token', encryption: null };
+    const occurrenceAdmission = { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId,
+      installationId: 'installation', role: 'use', encryptionMode: 'plain' } as const;
+    const homeId = 'srv_guest_home';
+    const origin = { kind: 'automation' as const, automationId };
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] },
+      context: { source: origin, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: attribution.accountId, runId },
+      acceptedSnapshot: materialized.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin, acceptedEnvelope, state: 'claimed',
+      keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId: attribution.accountId }),
+        ownerAccountCurrentness: V3_CLAIM_CURRENTNESS } });
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now)
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    const emptyClaim = { run: null, automation: null, accountCurrentness: null };
+    const olderClaimStarted = createDeferred<void>();
+    const releaseOlderClaim = createDeferred<void>();
+    let guestClaimCount = 0;
+    mockPost.mockImplementation(async (url: string, body: { scope?: string }, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (!url.endsWith('/runs/claim') || body.scope !== 'workflow' || options.headers.Authorization !== 'Bearer guest-token') {
+        return { data: emptyClaim };
+      }
+      ++guestClaimCount;
+      if (guestClaimCount === 1) {
+        olderClaimStarted.resolve();
+        await releaseOlderClaim.promise;
+        return { data: emptyClaim };
+      }
+      if (guestClaimCount !== 2) return { data: emptyClaim };
+      return { data: { run: { id: runId, automationId, triggerId, machineAdmission: occurrenceAdmission,
+        triggerRetired: false, cause: { kind: 'trigger', triggerId, triggerRevision: 0,
+          triggerKind: 'schedule', occurrenceKey: Buffer.alloc(32, 7).toString('base64url'), occurredAt: now,
+          evidence: { scheduledFor: now } }, recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 30_000,
+        attempt: 1, revision: 1, executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope },
+        automation: { id: automationId, name: 'Guest schedule', enabled: true }, accountCurrentness: V3_CLAIM_CURRENTNESS } };
+    });
+    const worker = startCapacityAutomationWorker({ machineId, token: 'custodian-token',
+      credentials: { token: 'custodian-token', encryption: null }, requesterHomeServerIdentityId: homeId,
+      requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' },
+      coordinateWorkflowRun: async (claim, requester) => {
+        if (!requester) throw new Error('Expected guest requester custody');
+        expect(claim.machineAdmission).toEqual(occurrenceAdmission);
+        const { credentials, attribution: requesterAttribution } = requester;
+        return await createProductionWorkflowRunCoordinator({ token: credentials.token, accountId: requesterAttribution.accountId,
+          machineId, storage, requesterWorkAttributionV1: requesterAttribution,
+          resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+          resolveAccountEncryption: async () => ({ kind: 'available', witness: V3_CLAIM_CURRENTNESS }),
+          isAcceptedAuthorizationCurrent: async () => true,
+          workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected_worktree'); },
+            inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+          execution: { credentials, serverId: requesterAttribution.serverId,
+            machineAdmissionTransport: async () => { throw new Error('unexpected_message'); },
+            resolveExistingSessionConversation: async () => null,
+            detachedRun: { actionExecutor: { execute: async () => { throw new Error('unexpected_execution'); } },
+              buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) } },
+        })(claim);
+      },
+    });
+    const wake = (id: string, seq: number) => worker.handleServerUpdate({ id, seq, createdAt: now, body: {
+      t: 'automation-run-updated', runId: id, automationId, requesterScope: { kind: 'workflow_trigger', id: triggerId },
+      state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId,
+    } } satisfies Update);
+    try {
+      await worker.refreshAssignments();
+      await retainWorkflowRequesterCredentials({ scopeId: triggerId, happyHomeDir: configuration.happyHomeDir,
+        attribution, credentials: guestCredentials, homeServerIdentityId: homeId,
+        machineAdmission: { ...occurrenceAdmission, role: 'manage' } });
+      wake('older-run', 1);
+      await olderClaimStarted.promise;
+      wake(runId, 2);
+      releaseOlderClaim.resolve();
+      await expect.poll(() => storage.run().state).toBe('waiting_for_review');
+    } finally { releaseOlderClaim.resolve(); worker.stop(); }
+  });
+
+  it('refuses a different claimed trigger without its custody before executing with the wake requester', async () => {
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-other-claim-${now}-${Math.random()}`);
+    reloadCapacityConfiguration();
+    const { configuration } = await import('@/configuration');
+    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/profile') ? { id: 'guest' }
+      : url.endsWith('/currentness') ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+      : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } }));
+    const claimedResponse = AutomationV3WorkerClaimResponseSchema.parse({ run: { id: 'claimed-other-run', automationId: 'automation', triggerId: 'missing-trigger',
+        triggerRetired: false, cause: { kind: 'trigger', triggerId: 'missing-trigger', triggerRevision: 1,
+          triggerKind: 'schedule', occurrenceKey: Buffer.alloc(32, 7).toString('base64url'), occurredAt: now,
+          evidence: { scheduledFor: now } }, recipeKind: 'workflow-v2',
+        leaseExpiresAt: now + 30_000, attempt: 1, revision: 0, executionInputEnvelope: '{}',
+        automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: '{}' },
+        automation: { id: 'automation', name: 'Other trigger', enabled: true }, accountCurrentness: V3_CLAIM_CURRENTNESS });
+    let claimedGuest = false;
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (url.endsWith('/workflow-storage')) return { data: { runs: [] } };
+      if (!url.endsWith('/runs/claim')) return { data: { recorded: true } };
+      if (options.headers.Authorization !== 'Bearer guest-token' || claimedGuest) {
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      }
+      claimedGuest = true;
+      return { data: claimedResponse };
+    });
+    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+      machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home' });
+    try {
+      await worker.refreshAssignments();
+      await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: 'retained-trigger',
+        attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+      worker.handleServerUpdate({ id: 'other-claim-wake', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'wake-run', automationId: 'automation',
+        requesterScope: { kind: 'workflow_trigger', id: 'retained-trigger' },
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+        updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await expect.poll(() => claimedGuest).toBe(true);
+      await expect.poll(() => mockPost.mock.calls.filter(([url]) => String(url).endsWith('/requester-custody-unavailable')))
+        .toEqual([[expect.stringContaining('/runs/claimed-other-run/requester-custody-unavailable'), { machineId: 'machine-1' },
+          expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer custodian-token' }) })]]);
+      expect(mockPost.mock.calls.some(([url]) => /\/runs\/claimed-other-run\/(start|fail|succeed)$/.test(String(url)))).toBe(false);
+      const remaining = await listWorkflowRequesterCredentialScopes({ ...attribution, happyHomeDir: configuration.happyHomeDir });
+      expect(remaining).toMatchObject({ status: 'ready', bindings: [{ sessionId: 'retained-trigger' }] });
     } finally { worker.stop(); }
   });
 
@@ -315,9 +758,10 @@ describe('automationWorker', () => {
     } finally { inventory.dispose(); worker.stop(); releaseClaim?.(); }
   });
 
-  it('counts admitted Workflow coordinator work and releases parked custody before a pending assignment refresh finishes', async () => {
+  it('skips recovery reads for owned Workflow progress and transfers a parked Run’s slot before assignment refresh returns', async () => {
     const now = Date.now();
     const runId = '00000000-0000-4000-8000-000000000052';
+    const replacementId = '00000000-0000-4000-8000-000000000053';
     const machineId = 'machine-1';
     const accountId = 'account-1';
     process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
@@ -327,7 +771,10 @@ describe('automationWorker', () => {
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
       definition: { version: 1, defaults: {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      }, blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] },
+      }, blocks: [
+        { kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } },
+        { kind: 'step', id: 'work', document: { text: 'Continue working', references: [], attachments: [] } },
+      ] },
       context: { source: { kind: 'automation', automationId: 'automation-park' }, inputs: {}, machineId,
         executionTarget: { kind: 'session' },
         workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
@@ -335,43 +782,51 @@ describe('automationWorker', () => {
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
     });
     if (!materialized.ok) throw new Error(materialized.error.code);
-    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    const acceptedEnvelopeFor = (runId: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: materialized.snapshot,
     }));
-    const storage = createWorkflowRunStorageTestkit({ runId, machineId,
-      origin: { kind: 'automation', automationId: 'automation-park' }, acceptedEnvelope, state: 'claimed',
+    const storageFor = (runId: string) => createWorkflowRunStorageTestkit({ runId, machineId,
+      origin: { kind: 'automation', automationId: 'automation-park' }, acceptedEnvelope: acceptedEnvelopeFor(runId), state: 'claimed',
       keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }), ownerAccountCurrentness: V3_CLAIM_CURRENTNESS } });
-    const admissionDrain = createDaemonAdmissionDrain();
+    const storage = storageFor(runId);
+    const replacementStorage = storageFor(replacementId);
     const target = { serverId: 'server-1', machineId, installationId: 'installation' };
     const attribution = { ...target, accountId };
     let reviewInventory: LiveWorkInventoryV1 | undefined;
     let inventory: ReturnType<typeof createManagedActivityInventory> | undefined;
+    const releaseReview = createDeferred<void>();
+    let holdAssignmentRefresh = false;
     let refreshHeld = false;
     const releaseRefreshes: Array<() => void> = [];
-    mockGet.mockImplementation(async (url: string) => {
+    mockGet.mockImplementation(async (url: string, config?: { params?: { automationId?: string } }) => {
       if (url.endsWith('/v1/account/encryption/currentness')) return {
         status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
-      if (storage.run().state === 'waiting_for_review') {
+      if (holdAssignmentRefresh && config?.params?.automationId === 'automation-park') {
         refreshHeld = true;
         await new Promise<void>(resolve => releaseRefreshes.push(resolve));
       }
-      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+      return { data: { assignments: [{ machineId, automationId: 'automation-park',
+        nextClaimAt: now + 60_000, executionRecipeVersion: 2 }], settings: { maxActiveRunsPerMachine: 1 } } };
     });
-    let claimed = false;
+    let availableClaimId: string | undefined = runId;
     mockPost.mockImplementation(async (url: string) => {
       if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
-      if (claimed) return { data: { run: null, automation: null, accountCurrentness: null } };
-      claimed = true;
-      return { data: { run: { id: runId, automationId: 'automation-park', leaseExpiresAt: now + 30_000, attempt: 1, revision: 0,
+      const id = availableClaimId;
+      if (id === undefined) return { data: { run: null, automation: null, accountCurrentness: null } };
+      availableClaimId = undefined;
+      return { data: { run: { id, automationId: 'automation-park', leaseExpiresAt: now + 30_000, attempt: 1, revision: 0,
         recipeKind: 'workflow-v2', triggerId: null, triggerRetired: false, cause: { kind: 'manual', invokedAt: now },
-        executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope },
+        executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelopeFor(id) },
         automation: { id: 'automation-park', name: 'Park', enabled: true }, accountCurrentness: V3_CLAIM_CURRENTNESS } };
     });
     const coordinatorParams = { token: 'token', accountId, machineId, storage, requesterWorkAttributionV1: attribution,
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
       resolveAccountEncryption: async () => ({ kind: 'available', witness: V3_CLAIM_CURRENTNESS }),
       isAcceptedAuthorizationCurrent: async () => true,
-      onReviewEntered: async () => { reviewInventory = await inventory!.read(); admissionDrain.beginTemporaryDrain(); },
+      onReviewEntered: async () => {
+        reviewInventory = await inventory!.read();
+        await releaseReview.promise;
+      },
       workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected_worktree'); },
         inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
       execution: { credentials: { token: 'token', encryption: null }, serverId: 'server-1',
@@ -381,22 +836,43 @@ describe('automationWorker', () => {
           buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) } },
     } satisfies Parameters<typeof createProductionWorkflowRunCoordinator>[0] & { requesterWorkAttributionV1: typeof attribution };
     const coordinateWorkflowRun = createProductionWorkflowRunCoordinator(coordinatorParams);
+    const coordinateReplacement = createProductionWorkflowRunCoordinator({ ...coordinatorParams,
+      storage: replacementStorage, onReviewEntered: () => {},
+    });
     const workerParams = { token: 'token', credentials: { token: 'token', encryption: null },
-      machineId, admissionDrain, coordinateWorkflowRun, requesterWorkAttributionV1: attribution };
+      machineId, coordinateWorkflowRun: (claim: Parameters<typeof coordinateWorkflowRun>[0]) =>
+        claim.runId === replacementId ? coordinateReplacement(claim) : coordinateWorkflowRun(claim),
+      requesterWorkAttributionV1: attribution };
     const worker = startCapacityAutomationWorker(workerParams);
     inventory = createManagedActivityInventory({ producers: [worker.liveWorkProducer] });
     const observations: Array<readonly { state: string }[]> = [];
     const unsubscribe = worker.liveWorkProducer.subscribe(() => {
       void Promise.resolve(worker.liveWorkProducer.read()).then(snapshot => observations.push(snapshot.items));
     });
-    try {
-      await worker.refreshAssignments();
-      worker.handleServerUpdate({ id: 'park-wake', seq: 1, createdAt: now, body: {
+    const wake = (runId: string, seq: number) => worker.handleServerUpdate({ id: `park-wake-${seq}`, seq, createdAt: now, body: {
         t: 'automation-run-updated', runId, automationId: 'automation-park', state: 'queued', scheduledAt: now,
         startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: machineId,
       } } satisfies Update);
+    try {
+      await worker.refreshAssignments();
+      wake(runId, 1);
+      await waitForCondition(() => reviewInventory !== undefined);
+      const assignmentReads = () => mockGet.mock.calls.filter(([url]) => String(url).endsWith('/worker/assignments')).length;
+      const priorReads = assignmentReads();
+      await worker.catchUp([runId]);
+      await worker.catchUp([runId]);
+      expect(assignmentReads() - priorReads).toBe(0);
+      await worker.catchUp([runId, 'new-unclaimed-run']);
+      expect(assignmentReads() - priorReads).toBe(1);
+      availableClaimId = replacementId;
+      wake(replacementId, 2);
+      await waitForCondition(() => replacementStorage.rows().length > 0);
+      expect(replacementStorage.rows()).toHaveLength(1); // Only the root is admitted while the first Run holds the slot.
+      holdAssignmentRefresh = true;
+      releaseReview.resolve();
       await waitForCondition(() => refreshHeld);
       expect(storage.run().state).toBe('waiting_for_review');
+      await waitForCondition(() => replacementStorage.run().state === 'waiting_for_review');
       expect(observations.some(items => items.some(item => item.state === 'active'))).toBe(true);
       expect(reviewInventory).toMatchObject({ coverage: 'complete', items: [
         { category: 'workflow_run', ownerRef: runId, state: 'active', attribution },
@@ -408,10 +884,10 @@ describe('automationWorker', () => {
       expect(await worker.liveWorkProducer.read()).toEqual({ coverage: 'complete', items: [] });
       expect(projectMachineWorkSummary({ inventory: await inventory.read(), target, custodianAccountId: 'alice',
         requesterIdentities: new Map([[accountId, { accountId, displayName: 'Bob' }]]) })).toEqual({ kind: 'current', requesters: [] });
-    } finally { unsubscribe(); inventory.dispose(); worker.stop(); for (const release of releaseRefreshes) release(); }
+    } finally { releaseReview.resolve(); unsubscribe(); inventory.dispose(); worker.stop(); for (const release of releaseRefreshes) release(); }
   });
 
-  it.each(['ordinary', 'retained encrypted'] as const)('reads unread scheduled %s predecessor rows through the Account Workflow owner before claiming work', async (kind) => {
+  it.each(['ordinary', 'retained encrypted'] as const)('leaves the unread scheduled %s predecessor definition unchanged before the Workflow claim', async (kind) => {
     mockPost.mockClear();
     const now = Date.now();
     process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
@@ -426,7 +902,8 @@ describe('automationWorker', () => {
       createdAt: now, updatedAt: now, workflowDefinitionId: null, scopeSessionId: null,
       templateCiphertext: kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
       assignments: [{ machineId: 'machine-1', enabled: true, priority: 0, updatedAt: now }], triggers: [] };
-    migrationBoundary.list.mockImplementation(async () => ({ automations: [row], nextCursor: null }));
+    migrationBoundary.list.mockImplementation(async ({ legacySessionLifecycleSelections }: { legacySessionLifecycleSelections?: true }) =>
+      ({ automations: legacySessionLifecycleSelections ? [] : [row], nextCursor: null }));
     migrationBoundary.get.mockImplementation(async () => row);
     migrationBoundary.reconcile.mockImplementation(async ({ input }: { input: AutomationDefinitionReconcileRequest }) => {
       if (input.expectedTemplateVersion !== row.templateVersion) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
@@ -458,25 +935,24 @@ describe('automationWorker', () => {
         startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
       } } satisfies Update);
       await waitForCondition(() => mockPost.mock.calls.length > 0);
-      expect(scopeAtClaim).toBe('workflow');
-      if (kind === 'ordinary') {
-        expect(recipeAtClaim).toMatchObject({ v: 2 });
-        expect(row.executionRecipe).toMatchObject({ v: 2 });
-      } else {
-        expect(enabledAtClaim).toBe(false);
-        expect(recipeAtClaim).toBeUndefined();
-        expect(row.executionRecipe).toBeUndefined();
-        expect(row.templateCiphertext).toBe(AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
-      }
+      expect(scopeAtClaim).toBe('execution');
+      // First-freeze admission freezes legacy input; it does not convert the
+      // authoring row. Listing cannot mutate or pause that row either.
+      expect(enabledAtClaim).toBe(true);
+      expect(recipeAtClaim).toBeUndefined();
+      expect(row.executionRecipe).toBeUndefined();
+      expect(row.templateCiphertext).toBe(kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
+      expect(migrationBoundary.list.mock.calls.filter(([request]) => !request.managedTargetUnindexed && !request.legacySessionLifecycleSelections)).toHaveLength(0);
+      expect(migrationBoundary.reconcile).not.toHaveBeenCalled();
       expect(row.id).toBe('automation-unread');
       expect(row.assignments[0]?.machineId).toBe('machine-1');
-      expect(row.templateVersion).toBe(2);
+      expect(row.templateVersion).toBe(1);
     } finally {
-      worker.stop();
+      await worker.stop();
     }
   });
 
-  it('only selects unindexed definitions at startup while the current assignment inventory contains only Workflow recipes', async () => {
+  it('only selects migration inventories at startup while the current assignments are Workflow recipes', async () => {
     const now = Date.now();
     process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
     process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
@@ -490,11 +966,14 @@ describe('automationWorker', () => {
     const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
     try {
       await worker.refreshAssignments();
-      await waitForCondition(() => mockPost.mock.calls.length > 0);
-      expect(migrationBoundary.list).toHaveBeenCalledExactlyOnceWith({ token: 'token-1', managedTargetUnindexed: true, signal: expect.any(AbortSignal) });
-      expect(migrationBoundary.get).not.toHaveBeenCalled();
-      expect(migrationBoundary.reconcile).not.toHaveBeenCalled();
-    } finally { worker.stop(); }
+      await waitForCondition(() => mockPost.mock.calls.length > 0 && migrationBoundary.list.mock.calls.length >= 2);
+      expect(migrationBoundary.list.mock.calls).toEqual([
+        [{ token: 'token-1', legacySessionLifecycleSelections: true, signal: expect.any(AbortSignal) }],
+        [{ token: 'token-1', managedTargetUnindexed: true, signal: expect.any(AbortSignal) }],
+      ]);
+      expect(migrationBoundary.get.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
+      expect(migrationBoundary.reconcile.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
+    } finally { await worker.stop(); }
   });
 
   afterEach(() => {
@@ -512,6 +991,7 @@ describe('automationWorker', () => {
   });
 
   it('keeps current assignment reads available after a missing endpoint response', async () => {
+    vi.useFakeTimers();
     process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
     process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
     process.env.HAPPIER_HOME_DIR = join(
@@ -520,7 +1000,7 @@ describe('automationWorker', () => {
     );
 
     mockGet.mockImplementation(async (url: string) => { throw createAxios404(url); });
-    mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
@@ -536,14 +1016,17 @@ describe('automationWorker', () => {
       },
     });
 
-    await waitForCondition(() => mockGet.mock.calls.length >= 1);
+    await vi.advanceTimersByTimeAsync(0);
     const previousReads = mockGet.mock.calls.length;
     await worker.refreshAssignments();
-    expect(mockGet.mock.calls.length).toBeGreaterThan(previousReads);
+    expect(mockGet.mock.calls.length).toBe(previousReads + 1);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(mockGet.mock.calls.length).toBe(previousReads + 1);
     expect(mockGet.mock.calls.map((call) => call[0])).not.toEqual(expect.arrayContaining([
       expect.stringMatching(/\/v2\/automations\//),
     ]));
     worker.stop();
+    vi.useRealTimers();
   }, 60_000);
 
   it('drives exact-row Workflow cancellation recovery from the existing machine update when no live claim owns it', async () => {
@@ -601,6 +1084,8 @@ describe('automationWorker', () => {
 
   it('honours claim Retry-After through the worker scheduler and cancels its pending retry on stop', async () => {
     vi.useFakeTimers();
+    const deadlineTimers = vi.fn(globalThis.setTimeout);
+    vi.stubGlobal('setTimeout', deadlineTimers);
     let worker: ReturnType<typeof startAutomationWorker> | undefined;
     try {
       const now = Date.now();
@@ -620,7 +1105,19 @@ describe('automationWorker', () => {
       await vi.advanceTimersByTimeAsync(0);
       await settleRequestDispatch();
       expect(mockPost).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(300_000);
+      deadlineTimers.mockClear();
+      // A successful assignment read must not clear the claim's independent
+      // server Retry-After deadline.
+      await worker.refreshAssignments();
+      worker.handleServerUpdate({ id: 'retry-after-second-wake', seq: 2, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'retry-after-run-2', automationId: null, state: 'queued', scheduledAt: now,
+        startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await vi.advanceTimersByTimeAsync(1_000);
+      // One real hint may inspect admission once; Retry-After must not become
+      // a self-rearming immediate timer while that work stays pending.
+      expect(deadlineTimers.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(299_000);
       expect(mockPost).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(299_999);
       expect(mockPost).toHaveBeenCalledTimes(1);
@@ -632,12 +1129,168 @@ describe('automationWorker', () => {
       expect(mockPost).toHaveBeenCalledTimes(2);
     } finally {
       worker?.stop();
+      vi.unstubAllGlobals();
       vi.useRealTimers();
     }
   });
 
-  it('reconciles claimable direct runs even when there are no Automation assignments', async () => {
+  it('parks an unbounded assignment failure without timers and recovers on catch-up', async () => {
     vi.useFakeTimers();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-unbounded-recovery-${Date.now()}`);
+    reloadCapacityConfiguration();
+    mockGet.mockReset().mockRejectedValue({ response: { status: 503 } });
+    mockPost.mockReset().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+    const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null },
+      machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+    try {
+      await settleRequestDispatch();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(await worker.liveWorkProducer.read()).toMatchObject({ coverage: 'unknown' });
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      await worker.catchUp();
+      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+      mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+      await worker.catchUp();
+      expect(mockGet).toHaveBeenCalledTimes(3);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(await worker.liveWorkProducer.read()).toMatchObject({ coverage: 'complete' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { worker.stop(); vi.useRealTimers(); }
+  });
+
+  it('refreshes a pushed assignment immediately without a debounce timer', async () => {
+    vi.useFakeTimers();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-assignment-immediate-${Date.now()}`);
+    reloadCapacityConfiguration();
+    mockGet.mockReset().mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null },
+      machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+    try {
+      await worker.refreshAssignments();
+      await settleRequestDispatch();
+      mockGet.mockClear();
+      worker.handleServerUpdate({ id: 'immediate-assignment', seq: 1, createdAt: Date.now(), body: {
+        t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1', enabled: true, updatedAt: Date.now(),
+      } } satisfies Update);
+      await settleRequestDispatch();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { worker.stop(); vi.useRealTimers(); }
+  });
+
+  it('makes one authoritative claim when catch-up refresh prepares an empty assignment cache', async () => {
+    vi.useFakeTimers();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-catch-up-claim-${Date.now()}`);
+    mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+    reloadCapacityConfiguration();
+    const credentials = migrationBoundary.credentials;
+    if (!credentials) throw new Error('Expected worker credentials');
+    const worker = startAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+    try {
+      await worker.refreshAssignments();
+      await worker.catchUp();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/automations/runs/claim'))).toHaveLength(1);
+    } finally {
+      worker.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['installed', 'absent', 'different Account'] as const)(
+    'checks backup freshness across two wakes with %s Account settings', async (settingsState) => {
+      const now = Date.now();
+      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+      process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-backup-freshness-${now}-${Math.random()}`);
+      reloadCapacityConfiguration();
+      const credentials: StoredCredentials = { token: 'backup-freshness-account', encryption: null };
+      const assignments = Array.from({ length: 12 }, (_, index) => ({ machineId: 'machine-1',
+        automationId: `backup-freshness-${index}`, nextClaimAt: null, executionRecipeVersion: 2 as const }));
+
+      if (settingsState !== 'absent') {
+        setActiveAccountSettingsSnapshot({
+          scopeKey: resolveAccountSettingsScopeKey(settingsState === 'installed' ? credentials : { ...credentials, token: 'another-account' }),
+          source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+          loadedAtMs: 1, settingsSecretsReadKeys: [],
+        });
+      }
+      const builds = vi.spyOn(actionExecutorFactory, 'createCliActionExecutorFromCredentials');
+      const settingsReads = () => mockGet.mock.calls.filter(([url]) =>
+        url.endsWith('/v2/account/settings') || url.endsWith('/v1/account/settings')).length;
+      mockGet.mockClear().mockImplementation(async (url: string) => {
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+        if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS, legacyBackfillPending: false, runLifecycleSources: [] } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
+        throw createAxios404(url);
+      });
+      migrationBoundary.get.mockImplementation(async ({ automationId }: { automationId: string }) => ({
+        id: automationId, name: 'Future schedule', description: null, enabled: true, targetType: null,
+        existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: now, updatedAt: now,
+        workflowDefinitionId: null, scopeSessionId: null, assignments: [], triggers: [], scheduleOccurrences: [],
+        executionRecipe: {
+          v: 2, templateVersion: 1, triggerEvidence: null,
+          workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } },
+        },
+      } satisfies AutomationDefinitionDetail));
+      const worker = startCapacityAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1' });
+      try {
+        await worker.refreshAssignments();
+        await waitForCondition(() => migrationBoundary.get.mock.calls.length >= assignments.length);
+        const initialDefinitionIds = migrationBoundary.get.mock.calls.map(([input]) => input.automationId);
+        expect(initialDefinitionIds.sort()).toEqual(assignments.map(row => row.automationId).sort());
+
+        await worker.catchUp();
+        await waitForCondition(() => migrationBoundary.get.mock.calls.length >= 2 * assignments.length);
+        expect(migrationBoundary.get.mock.calls.slice(assignments.length).map(([input]) => input.automationId).sort())
+          .toEqual(initialDefinitionIds.sort());
+        const expected = settingsState === 'installed' ? 0 : 2;
+        const wakeCosts = () => ({
+          credentialReads: migrationBoundary.readCredentials.mock.calls.length,
+          settingsGets: settingsReads(),
+          wakeExecutorBuilds: builds.mock.calls.length - 1,
+        });
+        expect(wakeCosts()).toEqual({ credentialReads: expected, settingsGets: expected, wakeExecutorBuilds: expected });
+        if (settingsState === 'installed') {
+          // A newer publication from the live settings owner must affect the next wake.
+          setActiveAccountSettingsSnapshot({
+            scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network', settingsVersion: 2,
+            loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+            settings: AccountSettingsSchema.parse({
+              actionsSettingsV1: { v: 1, actions: { 'workflow.trigger.list': { disabledSurfaces: ['cli'] } } },
+            }),
+          });
+          const refusals = () => mockWarn.mock.calls.filter(([message, fields]) =>
+            message === '[DAEMON AUTOMATION] Backup freshness notice unavailable' && fields?.errorCode === 'action_disabled');
+          await worker.catchUp();
+          await waitForCondition(() => refusals().length === assignments.length);
+          expect(migrationBoundary.get.mock.calls).toHaveLength(2 * assignments.length);
+          expect(wakeCosts()).toEqual({ credentialReads: 0, settingsGets: 0, wakeExecutorBuilds: 0 });
+        }
+      } finally {
+        await worker.stop();
+        clearActiveAccountSettingsSnapshot();
+      }
+    });
+
+  it.each([
+    { retainedCount: 0, pastDeadline: 'none' },
+    { retainedCount: 11, pastDeadline: 'none' },
+    { retainedCount: 12, pastDeadline: 'none' },
+    { retainedCount: 12, pastDeadline: 'assignment' },
+    { retainedCount: 12, pastDeadline: 'direct-lease' },
+  ] as const)('makes no assignment reads or claims during three settled idle minutes with $retainedCount retained assignments after $pastDeadline deadline recovery, then reads once for a real push', async ({ retainedCount, pastDeadline }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    let worker: ReturnType<typeof startAutomationWorker> | undefined;
     try {
       process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
       process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
@@ -646,14 +1299,38 @@ describe('automationWorker', () => {
         `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
       );
 
-      mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+      const now = Date.now();
+      let rows = Array.from({ length: retainedCount }, (_, index) => ({
+        machineId: 'machine-1', automationId: `retained-${index}`,
+        nextClaimAt: pastDeadline === 'assignment' && index === 0 ? now - 60_000 : null,
+        executionRecipeVersion: 2 as const,
+      }));
+      // Home projects queued dueAt and expired leases as nextClaimAt. Raw Run
+      // fields are not part of the worker assignment response.
+      let directRunClaimDeadlines = pastDeadline === 'direct-lease'
+        ? [{ runId: 'expired-direct-run', nextClaimAt: now - 60_000 }] : [];
+      mockGet.mockClear().mockImplementation(async (url: string) => {
+        if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+        if (url.endsWith('/worker/assignments')) {
+          return { data: { assignments: rows, directRunClaimDeadlines, settings: DEFAULT_WORKER_SETTINGS } };
+        }
+        throw createAxios404(url);
+      });
+      const assignmentReads = () => mockGet.mock.calls.filter(([url]) => url.endsWith('/worker/assignments'));
+      const settingsReads = () => mockGet.mock.calls.filter(([url]) => url.endsWith('/v2/account/settings'));
+      mockPost.mockClear().mockImplementation(async () => {
+        // Another machine settled the due work. The next authoritative read
+        // removes its deadline; success must retire the null-claim cooldown.
+        rows = rows.map(row => ({ ...row, nextClaimAt: null }));
+        directRunClaimDeadlines = [];
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startAutomationWorker({
+      worker = startAutomationWorker({
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -665,17 +1342,51 @@ describe('automationWorker', () => {
 
       await worker.refreshAssignments();
 
-      await vi.advanceTimersByTimeAsync(44_999);
+      const assignmentReadRecords = () => mockDebug.mock.calls
+        .filter(([message]) => message === '[DAEMON AUTOMATION] Assignments refreshed').map(([, data]) => data);
+      const initialSnapshots = pastDeadline === 'none' ? 1 : 2;
+      await vi.advanceTimersByTimeAsync(250);
+      await waitForCondition(() => assignmentReads().length >= initialSnapshots
+        && migrationBoundary.get.mock.calls.length >= retainedCount);
+      expect(mockPost).toHaveBeenCalledTimes(pastDeadline === 'none' ? 0 : 1);
+      expect(assignmentReads()).toHaveLength(initialSnapshots);
+      if (pastDeadline === 'assignment') {
+        expect(assignmentReads()[1]?.[1]).toMatchObject({ params: { automationId: 'retained-0' } });
+      }
+      const readsBeforeIdle = mockGet.mock.calls.length;
+      const lifecycleReadsBeforeIdle = mockLifecycleGet.mock.calls.length;
+      mockPost.mockClear();
+      mockDebug.mockClear();
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(mockGet).toHaveBeenCalledTimes(readsBeforeIdle);
+      expect(mockLifecycleGet).toHaveBeenCalledTimes(lifecycleReadsBeforeIdle);
       expect(mockPost).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(60_001);
-      expect(mockPost).toHaveBeenCalledWith(
-        expect.stringContaining('/automations/runs/claim'),
-        expect.objectContaining({ machineId: 'machine-1' }),
-        expect.anything(),
-      );
+      expect(vi.getTimerCount()).toBe(0);
+
+      const assignmentsBeforePush = assignmentReads().length;
+      const settingsBeforePush = settingsReads().length;
+      rows = [...rows, { machineId: 'machine-1', automationId: 'pushed-assignment', nextClaimAt: null, executionRecipeVersion: 2 }];
+      worker.handleServerUpdate({
+        id: 'assignment-push', seq: 1, createdAt: Date.now(),
+        body: { t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'pushed-assignment',
+          enabled: true, updatedAt: Date.now() },
+      } satisfies Update);
+      await vi.advanceTimersByTimeAsync(250);
+      await waitForCondition(() => migrationBoundary.get.mock.calls.length >= retainedCount + 1);
+      expect(assignmentReads()).toHaveLength(assignmentsBeforePush + 1);
+      expect(assignmentReadRecords()).toEqual([expect.objectContaining({ wakeReason: 'socket-assignment-updated' })]);
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(settingsReads()).toHaveLength(settingsBeforePush + 1);
+      const readsAfterPush = mockGet.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(mockGet).toHaveBeenCalledTimes(readsAfterPush);
+      expect(mockLifecycleGet).toHaveBeenCalledTimes(lifecycleReadsBeforeIdle + 1);
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
 
       worker.stop();
     } finally {
+      worker?.stop();
       vi.useRealTimers();
     }
   });
@@ -689,7 +1400,7 @@ describe('automationWorker', () => {
     );
 
     mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-    mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+    mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
@@ -723,7 +1434,7 @@ describe('automationWorker', () => {
     worker.stop();
   });
 
-  it('reconciles assignments within the 60-second jittered ceiling after an empty successful read', async () => {
+  it('stays idle after an empty successful read until reconnect catch-up reads once', async () => {
     vi.useFakeTimers();
     try {
       vi.spyOn(Math, 'random').mockReturnValue(1 - Number.EPSILON);
@@ -735,7 +1446,7 @@ describe('automationWorker', () => {
       );
 
       mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
@@ -762,7 +1473,15 @@ describe('automationWorker', () => {
 
       vi.advanceTimersByTime(1);
       await settleRequestDispatch();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(mockPost).not.toHaveBeenCalled();
+
+      await worker.catchUp();
       expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
       worker.stop();
     } finally {
@@ -770,7 +1489,7 @@ describe('automationWorker', () => {
     }
   });
 
-  it('retries a failed initial assignment read within the reconciliation window', async () => {
+  it.each(['initial', 'later'] as const)('recovers a failed %s assignment read at its real catch-up or server deadline', async (phase) => {
     vi.useFakeTimers();
     try {
       vi.spyOn(Math, 'random').mockReturnValue(0);
@@ -781,10 +1500,12 @@ describe('automationWorker', () => {
         `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
       );
 
-      mockGet
-        .mockRejectedValueOnce(new Error('initial assignments read failed'))
-        .mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+      mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+      const readFailure = phase === 'initial' ? new Error('initial assignment read failed')
+        : { response: { status: 503, headers: { 'retry-after': '4' } } };
+      const retryDelayMs = phase === 'initial' ? 1_000 : 4_000;
+      if (phase === 'initial') mockGet.mockRejectedValueOnce(readFailure);
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
@@ -802,9 +1523,42 @@ describe('automationWorker', () => {
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockGet).toHaveBeenCalledTimes(1);
+      if (phase === 'initial') {
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(mockGet).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        await worker.catchUp();
+        expect(mockGet).toHaveBeenCalledTimes(2);
+        expect(mockPost).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(mockGet).toHaveBeenCalledTimes(2);
+        worker.stop();
+        return;
+      }
+      if (phase === 'later') {
+        mockGet.mockRejectedValueOnce(readFailure);
+        await worker.refreshAssignments();
+        // A real reconnect while recovery is waiting retains demand without
+        // bypassing Retry-After or creating an immediate timer loop.
+        await worker.catchUp();
+        worker.pause();
+        worker.resume();
+        worker.handleServerUpdate({ id: 'read-recovery-push', seq: 1, createdAt: Date.now(), body: {
+          t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1',
+          enabled: true, updatedAt: Date.now(),
+        } } satisfies Update);
+        await vi.advanceTimersByTimeAsync(250);
+      }
+      const failedReads = mockGet.mock.calls.length;
 
-      await vi.advanceTimersByTimeAsync(45_000);
-      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(failedReads).toBe(2);
+      await vi.advanceTimersByTimeAsync(retryDelayMs - 1 - (phase === 'later' ? 250 : 0));
+      expect(mockGet).toHaveBeenCalledTimes(failedReads);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockGet).toHaveBeenCalledTimes(failedReads + 1);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(mockGet).toHaveBeenCalledTimes(failedReads + 1);
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
       worker.stop();
     } finally {
@@ -812,7 +1566,110 @@ describe('automationWorker', () => {
     }
   });
 
-  it('claims after a queued direct-run wake with an empty Automation assignment cache', async () => {
+  it.each([0, 600_000])('recovers a failed terminal report without restarting another source or bypassing its read wait (%sms)', async (readWaitMs) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const now = Date.now();
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-lifecycle-recovery-${now}`);
+    reloadCapacityConfiguration();
+    const sources = ['source-a', 'source-b'].map(runId => ({ kind: 'execution_run' as const, machineId: 'machine-1', runId }));
+    mockLifecycleGet.mockResolvedValue({ data: { sources } });
+    let failNextAssignmentRead = false;
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/worker/assignments') && failNextAssignmentRead) {
+        failNextAssignmentRead = false;
+        throw { response: { status: 503, headers: { 'retry-after': String(readWaitMs / 1_000) } } };
+      }
+      if (url.endsWith('/v1/account/encryption/currentness')) return {
+        status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
+      if (url.endsWith('/v2/account/settings')) return {
+        status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith('/v1/machines/machine-1')) return { status: 200,
+        data: { machine: { ...createAvailableSessionSpawnMachineSnapshot('machine-1'), storageMode: 'plain' } } };
+      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+    });
+    const waits: string[] = [];
+    const rpcMethods: string[] = [];
+    let releaseSourceB!: () => void;
+    const sourceB = new Promise<void>(resolve => { releaseSourceB = resolve; });
+    const capabilities = createCapabilitiesService({ capabilities: [executionRunsCapability],
+      checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+      buildContext: async () => { throw new Error('Unexpected capability detection'); } });
+    mockExecutionRunRpc.mockImplementation(async (method: string, request: Record<string, unknown>) => {
+      rpcMethods.push(method);
+      if (method.endsWith(`:${RPC_METHODS.CAPABILITIES_DESCRIBE}`)) return capabilities.describe();
+      const runId = request.runId;
+      if (typeof runId !== 'string') throw new Error('Missing execution source at RPC boundary');
+      waits.push(runId);
+      if (runId === 'source-b') await sourceB;
+      return { ok: true, status: 'succeeded', result: { run: ExecutionRunPublicStateSchema.parse({
+        runId, callId: runId, sidechainId: runId, intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read-only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        startedAtMs: now - 10, finishedAtMs: now, status: 'succeeded',
+      }) } };
+    });
+    const reportAttempts: string[] = [];
+    const reports: string[] = [];
+    mockPost.mockImplementation(async (url: string, body: { occurrence?: { source: { runId: string } } }) => {
+      if (!url.endsWith('/worker/run-lifecycle') || !body.occurrence) throw new Error('Unexpected lifecycle HTTP request');
+      const runId = body.occurrence.source.runId;
+      reportAttempts.push(runId);
+      if ((runId === 'source-a' || readWaitMs > 0) && reportAttempts.filter(id => id === runId).length === 1) {
+        throw { response: { status: 503, headers: { 'retry-after': '1' } } };
+      }
+      reports.push(runId);
+      return { data: { ok: true, consumed: true } };
+    });
+    const credentials = migrationBoundary.credentials;
+    if (!credentials) throw new Error('Missing fixture Account authentication');
+    const worker = startAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+    const assignmentReadCount = () => mockGet.mock.calls.filter(([url]) => String(url).endsWith('/worker/assignments')).length;
+    try {
+      await waitForCondition(() => reportAttempts.length === 1 && waits.includes('source-b')).catch(error => {
+        throw new Error(JSON.stringify({ stage: 'initial-terminal-report', waits, rpcMethods, reportAttempts,
+          assignmentReads: assignmentReadCount(), warnings: mockWarn.mock.calls.map(([, failure]) => {
+            const code: unknown = failure && typeof failure === 'object' ? Reflect.get(failure, 'errorCode') : null;
+            return typeof code === 'string' ? code : 'unclassified';
+          }) }), { cause: error });
+      });
+      expect(assignmentReadCount()).toBe(1);
+      expect(socketIoBoundary.mock.results.some(result => {
+        const socket: unknown = result.value;
+        return socket !== null && typeof socket === 'object' && Reflect.get(socket, 'connected') === true;
+      })).toBe(true);
+      failNextAssignmentRead = readWaitMs > 0;
+      await vi.advanceTimersByTimeAsync(999);
+      expect(assignmentReadCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await worker.liveWorkProducer.read();
+      expect(assignmentReadCount()).toBe(2);
+      if (readWaitMs > 0) {
+        expect(await worker.liveWorkProducer.read()).toMatchObject({ coverage: 'unknown' });
+        releaseSourceB();
+        await waitForCondition(() => reportAttempts.includes('source-b'));
+        await settleRequestDispatch();
+        // A later source failure shares recovery, but cannot shorten the
+        // authoritative Retry-After from the failed assignment read.
+        await vi.advanceTimersByTimeAsync(readWaitMs - 1);
+        expect(assignmentReadCount()).toBe(2);
+        await vi.advanceTimersByTimeAsync(1);
+        await worker.liveWorkProducer.read();
+        expect(assignmentReadCount()).toBe(3);
+      }
+      await waitForCondition(() => reports.includes('source-a'));
+      expect(waits.filter(id => id === 'source-a')).toHaveLength(2);
+      expect(waits.filter(id => id === 'source-b')).toHaveLength(readWaitMs > 0 ? 2 : 1);
+      releaseSourceB();
+      await waitForCondition(() => reports.includes('source-b'));
+      expect(reports.sort()).toEqual(['source-a', 'source-b']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(assignmentReadCount()).toBe(readWaitMs > 0 ? 3 : 2);
+      expect(reportAttempts.filter(id => id === 'source-a')).toHaveLength(2);
+      expect(reportAttempts.filter(id => id === 'source-b')).toHaveLength(readWaitMs > 0 ? 2 : 1);
+    } finally { worker.stop(); releaseSourceB(); }
+  });
+
+  it.each([undefined, 'cancel_requested'] as const)('claims after a queued direct-run wake with control %s and no Automation assignments', async (workflowControl) => {
     vi.useFakeTimers();
     try {
       process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
@@ -823,13 +1680,15 @@ describe('automationWorker', () => {
       );
 
       mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
+      const recoverWorkflowRuns = vi.fn(async () => {});
       const worker = startAutomationWorker({
+        recoverWorkflowRuns,
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -841,6 +1700,8 @@ describe('automationWorker', () => {
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockGet).toHaveBeenCalledTimes(1);
+      mockPost.mockClear();
+      recoverWorkflowRuns.mockClear();
 
       worker.handleServerUpdate({
         id: 'u-run',
@@ -857,24 +1718,26 @@ describe('automationWorker', () => {
           updatedAt: Date.now(),
           machineId: null,
           targetMachineId: 'machine-1',
+          ...(workflowControl ? { workflowControl } : {}),
         },
-      } as any);
+      } satisfies Update);
 
       await vi.advanceTimersByTimeAsync(0);
-      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(mockGet).toHaveBeenCalledTimes(1);
       expect(mockPost).toHaveBeenCalledWith(
         expect.stringContaining('/automations/runs/claim'),
         expect.objectContaining({ machineId: 'machine-1' }),
         expect.anything(),
       );
 
+      expect(recoverWorkflowRuns).not.toHaveBeenCalled();
       worker.stop();
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('does not let an older empty assignment response erase a newer queued-wake assignment', async () => {
+  it('coalesces assignment reads while preserving newer queued demand and its authoritative snapshot', async () => {
     vi.useFakeTimers();
     let worker: ReturnType<typeof startAutomationWorker> | undefined;
     try {
@@ -901,13 +1764,12 @@ describe('automationWorker', () => {
           settings: typeof DEFAULT_WORKER_SETTINGS;
         };
       }) => void;
-      mockGet
-        .mockImplementationOnce(() => new Promise((resolve) => {
-          resolveOlderAssignments = resolve;
-        }))
-        .mockImplementationOnce(() => new Promise((resolve) => {
-          resolveNewerAssignments = resolve;
-        }));
+      const assignmentReads = vi.fn<(_url: string, config?: { params?: { automationId?: string } }) => Promise<unknown>>()
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveOlderAssignments = resolve; }))
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveNewerAssignments = resolve; }));
+      mockGet.mockImplementation((url: string, config?: { params?: { automationId?: string } }) => url.endsWith('/v2/account/settings')
+        ? Promise.resolve({ status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } })
+        : assignmentReads(url, config));
       mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
@@ -926,7 +1788,11 @@ describe('automationWorker', () => {
       });
 
       await settleRequestDispatch();
-      expect(mockGet).toHaveBeenCalledTimes(1);
+      expect(assignmentReads).toHaveBeenCalledTimes(1);
+      const joinedFirst = worker.refreshAssignments();
+      const joinedSecond = worker.refreshAssignments();
+      await settleRequestDispatch();
+      expect(assignmentReads).toHaveBeenCalledTimes(1);
       worker.handleServerUpdate({
         id: 'u-run',
         seq: 1,
@@ -946,7 +1812,17 @@ describe('automationWorker', () => {
       } as any);
       await vi.advanceTimersByTimeAsync(0);
       await settleRequestDispatch();
-      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(assignmentReads).toHaveBeenCalledTimes(1);
+
+      worker.handleServerUpdate({
+        id: 'exact-assignment', seq: 2, createdAt: now,
+        body: { t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1',
+          enabled: true, updatedAt: now, reconcile: 'automation' },
+      });
+      resolveOlderAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+      await settleRequestDispatch();
+      expect(assignmentReads).toHaveBeenCalledTimes(2);
+      expect(assignmentReads.mock.calls[1]?.[1]?.params?.automationId).toBe('automation-1');
 
       resolveNewerAssignments({
         data: {
@@ -962,11 +1838,7 @@ describe('automationWorker', () => {
         },
       });
       await settleRequestDispatch();
-
-      // Let the stale response settle BEFORE the queued-wake claim timer fires, so
-      // the assertion fails if a late older snapshot is allowed to erase the cache.
-      resolveOlderAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      await settleRequestDispatch();
+      await Promise.all([joinedFirst, joinedSecond]);
 
       vi.advanceTimersByTime(0);
       await settleRequestDispatch();
@@ -980,7 +1852,53 @@ describe('automationWorker', () => {
     }
   });
 
-  it('checks for direct runs at reconciliation and scheduled runs at V3 nextClaimAt without continuous polling', async () => {
+  it('supersedes a held assignment HTTP read on catch-up and cancels the remaining read on stop', async () => {
+    vi.useFakeTimers();
+    let worker: ReturnType<typeof startAutomationWorker> | undefined;
+    let releaseHeld: (() => void) | undefined;
+    try {
+      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+      process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+      process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-assignment-cancel-${Date.now()}-${Math.random()}`);
+      const { reloadConfiguration } = await import('@/configuration');
+      reloadConfiguration();
+      const response = { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+      let signal: AbortSignal | undefined;
+      const heldRead = (_url: string, options: { signal?: AbortSignal }) => new Promise(resolve => {
+        signal = options.signal;
+        releaseHeld = () => resolve(response);
+        // Model Axios' cancellation at the actual HTTP boundary. The worker,
+        // claim client, response parsing and cache owner remain real.
+        options.signal?.addEventListener('abort', () => resolve(response), { once: true });
+      });
+      mockGet.mockImplementationOnce(heldRead).mockResolvedValue(response);
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+      worker = startAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
+      await settleRequestDispatch();
+      expect(mockGet).toHaveBeenCalledTimes(1);
+      const originalSignal = signal;
+      const catchUp = worker.catchUp();
+      await settleRequestDispatch();
+      expect(originalSignal?.aborted).toBe(true);
+      await catchUp;
+      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+
+      mockGet.mockImplementationOnce(heldRead);
+      const pending = worker.refreshAssignments();
+      await settleRequestDispatch();
+      worker.stop();
+      expect(signal?.aborted).toBe(true);
+      await pending;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      worker?.stop();
+      releaseHeld?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([1, 12])('makes one claim at a shared deadline with %i armed schedules', async (scheduleCount) => {
     vi.useFakeTimers();
     let worker: ReturnType<typeof startAutomationWorker> | undefined;
     try {
@@ -995,32 +1913,20 @@ describe('automationWorker', () => {
         `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
       );
 
-      mockGet
-        .mockResolvedValueOnce({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } })
-        .mockResolvedValueOnce({
-          data: {
-            assignments: [{
-              machineId: 'machine-1',
-              automationId: 'automation-1',
-              nextClaimAt: now + 60_000,
-              executionRecipeVersion: 2,
-            }],
-            settings: DEFAULT_WORKER_SETTINGS,
-          },
-        })
-        .mockResolvedValue({
-          data: {
-            assignments: [{
-              machineId: 'machine-1',
-              automationId: 'automation-1',
-              nextClaimAt: now + 60_000,
-              executionRecipeVersion: 2,
-            }],
-            settings: DEFAULT_WORKER_SETTINGS,
-          },
-        });
+      let assignments = Array.from({ length: scheduleCount }, (_, index) => ({
+        machineId: 'machine-1',
+        automationId: `automation-${index}`,
+        nextClaimAt: now + 60_000,
+        executionRecipeVersion: 2,
+      }));
+      mockGet.mockImplementation(async () => ({ data: { assignments, settings: DEFAULT_WORKER_SETTINGS } }));
+      const assignmentReads = () => mockGet.mock.calls.filter(([url]) => String(url).endsWith('/worker/assignments')).length;
 
-      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+      mockPost.mockImplementation(async () => {
+        // The Home advances all rows sharing the deadline after an empty claim.
+        assignments = assignments.map(row => ({ ...row, nextClaimAt: now + 120_000 }));
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
@@ -1038,17 +1944,17 @@ describe('automationWorker', () => {
       });
 
       await worker.refreshAssignments();
+      const readsAfterArming = assignmentReads();
 
-      await vi.advanceTimersByTimeAsync(44_999);
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(assignmentReads()).toBe(readsAfterArming);
       expect(mockPost).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(1);
+      await settleRequestDispatch();
       expect(mockPost).toHaveBeenCalledTimes(1);
-
-      await vi.advanceTimersByTimeAsync(16_000);
-      expect(mockPost).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(mockPost).toHaveBeenCalledTimes(2);
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
       worker.stop();
     } finally {
@@ -1057,8 +1963,10 @@ describe('automationWorker', () => {
     }
   });
 
-  it('reacts to automation-assignment updates from the server by refreshing assignments', async () => {
+  it('consumes pushed assignment add, due-time change and removal with no periodic reads or stale cooldown claims', async () => {
     vi.useFakeTimers();
+    const deadlineTimers = vi.fn(globalThis.setTimeout);
+    vi.stubGlobal('setTimeout', deadlineTimers);
     try {
       vi.setSystemTime(new Date('2026-02-01T00:00:00.000Z'));
 
@@ -1069,8 +1977,17 @@ describe('automationWorker', () => {
         `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
       );
 
-      mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+      let rows: Array<{ machineId: string; automationId: string; nextClaimAt: number; executionRecipeVersion: 2 }> = [];
+      const assignmentReads = vi.fn(async (automationId?: string) => ({
+        data: { assignments: automationId ? rows.filter(row => row.automationId === automationId) : rows,
+          settings: DEFAULT_WORKER_SETTINGS },
+      }));
+      const fullReads = () => assignmentReads.mock.calls.filter(([automationId]) => automationId === undefined).length;
+      mockGet.mockImplementation((url: string, config?: { params?: { automationId?: string } }) => url.endsWith('/v2/account/settings')
+        ? Promise.resolve({ status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } })
+        : url.endsWith('/worker/run-lifecycle') ? Promise.resolve({ data: { sources: [] } })
+          : assignmentReads(config?.params?.automationId));
+      mockPost.mockClear().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
@@ -1088,9 +2005,10 @@ describe('automationWorker', () => {
 
       // Allow any initial background refresh to complete.
       await vi.advanceTimersByTimeAsync(0);
-      const callsBefore = mockGet.mock.calls.length;
+      const callsBefore = fullReads();
+      expect(callsBefore).toBe(1);
 
-      worker.handleServerUpdate({
+      const pushAssignment = () => worker.handleServerUpdate({
         id: 'u-1',
         seq: 1,
         createdAt: Date.now(),
@@ -1098,16 +2016,49 @@ describe('automationWorker', () => {
           t: 'automation-assignment-updated',
           machineId: 'machine-1',
           automationId: 'automation-1',
+          reconcile: 'automation',
           enabled: true,
           updatedAt: Date.now(),
         },
-      } as any);
+      } satisfies Update);
 
+      rows = [{ machineId: 'machine-1', automationId: 'automation-1', nextClaimAt: Date.now() + 120_000, executionRecipeVersion: 2 }];
+      pushAssignment();
       await vi.advanceTimersByTimeAsync(300);
-      expect(mockGet.mock.calls.length).toBeGreaterThan(callsBefore);
+      expect(fullReads() - callsBefore).toBe(0);
+      expect(assignmentReads).toHaveBeenLastCalledWith('automation-1');
+      expect(mockPost).not.toHaveBeenCalled();
+
+      rows = [{ ...rows[0]!, nextClaimAt: Date.now() }];
+      pushAssignment();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+
+      // A real push moves the assignment into the future while its null-claim
+      // cooldown is armed. The old cooldown must no longer trigger a claim.
+      rows = [{ ...rows[0]!, nextClaimAt: Date.now() + 120_000 }];
+      pushAssignment();
+      await vi.advanceTimersByTimeAsync(300);
+      const readsAfterFuturePush = assignmentReads.mock.calls.length;
+      deadlineTimers.mockClear();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(assignmentReads).toHaveBeenCalledTimes(readsAfterFuturePush);
+      expect(deadlineTimers).not.toHaveBeenCalled();
+
+      rows = [];
+      pushAssignment();
+      await vi.advanceTimersByTimeAsync(300);
+      const readsAfterRemoval = assignmentReads.mock.calls.length;
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(assignmentReads).toHaveBeenCalledTimes(readsAfterRemoval);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(fullReads()).toBe(callsBefore);
 
       worker.stop();
     } finally {
+      vi.unstubAllGlobals();
       vi.useRealTimers();
     }
   });
@@ -1125,7 +2076,7 @@ describe('automationWorker', () => {
         `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
       );
 
-      mockGet
+      const assignmentReads = vi.fn()
         .mockResolvedValueOnce({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } })
         .mockResolvedValueOnce({
           data: {
@@ -1133,11 +2084,15 @@ describe('automationWorker', () => {
               machineId: 'machine-1',
               automationId: 'automation-1',
               nextClaimAt: now + 60_000,
+              executionRecipeVersion: 2,
             }],
             settings: DEFAULT_WORKER_SETTINGS,
           },
         });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null } });
+      mockGet.mockImplementation((url: string) => url.endsWith('/v2/account/settings')
+        ? Promise.resolve({ status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } })
+        : assignmentReads(url));
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
@@ -1190,7 +2145,7 @@ describe('automationWorker', () => {
 
       await vi.advanceTimersByTimeAsync(300);
 
-      expect(mockGet.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(assignmentReads.mock.calls.length).toBeGreaterThanOrEqual(2);
       expect(mockPost).toHaveBeenCalledTimes(1);
 
       worker.stop();
@@ -1210,6 +2165,9 @@ describe('automationWorker', () => {
     mockGet.mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/encryption/currentness')) {
         return { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
+      }
+      if (url.endsWith('/v2/account/settings')) {
+        return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       }
       if (holdReads) await new Promise<void>((resolve) => releaseAssignmentReads.push(resolve));
       return assignmentSnapshot;
@@ -1237,17 +2195,20 @@ describe('automationWorker', () => {
     try {
       await worker.refreshAssignments();
       holdReads = true;
+      worker.handleServerUpdate({ id: 'preparation-assignment', seq: 1, createdAt: now,
+        body: { t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1',
+          enabled: true, updatedAt: now, reconcile: 'automation' },
+      });
       wake();
       await waitForCondition(() => releaseAssignmentReads.length === 1);
       wake();
-      await waitForCondition(() => releaseAssignmentReads.length === 2);
+      await settleRequestDispatch();
       holdReads = false;
       releaseAssignmentReads[0]!();
       await waitForCondition(() => releaseWorkflowClaims.length === 1);
-      releaseAssignmentReads[1]!();
       await settleRequestDispatch();
       expect(releaseWorkflowClaims).toHaveLength(1);
-      expect(scopes).toEqual(['workflow']);
+      expect(scopes).toEqual(['execution']);
     } finally {
       worker.stop();
       holdReads = false;
@@ -1260,6 +2221,7 @@ describe('automationWorker', () => {
     { ending: 'settle', budget: 1 }, { ending: 'cancel_waiter', budget: 1 },
     { ending: 'settle', budget: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
   ] as const)('admits Account and Session destination writes at full start capacity ($ending, budget $budget)', async ({ ending, budget }) => {
+    const phaseLog = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const now = Date.now();
     const directory = realpathSync(process.cwd());
     process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
@@ -1296,7 +2258,21 @@ describe('automationWorker', () => {
     const stores = ids.map((id, index) => createWorkflowRunStorageTestkit({ runId: id, machineId,
       origin: { kind: 'automation', automationId: `automation-${index}` }, acceptedEnvelope: accepted[index], state: 'claimed',
       keyCensus: { ...createPlainWorkflowRunKeyCensusFixture({ runId: id, accountId }), ownerAccountCurrentness: V3_CLAIM_CURRENTNESS } }));
+    const runReads = createWorkflowAccountRunActionOwner({
+      storage: stores[waiterIndex]!,
+      resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: V3_CLAIM_CURRENTNESS }),
+      definitions: { get: async () => { throw new Error('Reads use the accepted snapshot'); } },
+      normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('Plain Runs do not request keys'); },
+    });
+    const readWaitingRun = () => runReads.execute({ actionId: 'workflow.run.get',
+      input: { runId: ids[waiterIndex]!, includeUsage: false }, context: {} });
+    const listWaitingRun = () => runReads.execute({ actionId: 'workflow.run.list', input: { machineId }, context: {} });
     const claims: Array<string | undefined> = [];
+    let holdSettledAssignmentRefresh = false;
+    let settledAssignmentRefreshHeld = false;
+    const releaseSettledAssignmentRefreshes: Array<() => void> = [];
     const httpObservations: Array<Readonly<{ method: 'GET' | 'POST'; path: string; elapsedMs: number }>> = [];
     let ordinal = 0;
     const destination = createSessionRecordFixture({ id: 'destination', active: true, encryptionMode: 'plain', machineId,
@@ -1320,6 +2296,10 @@ describe('automationWorker', () => {
       if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200,
         data: { machine: { ...createAvailableSessionSpawnMachineSnapshot(machineId), storageMode: 'plain' } } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: now } };
+      if (holdSettledAssignmentRefresh && url.endsWith('/v3/automations/worker/assignments')) {
+        settledAssignmentRefreshHeld = true;
+        await new Promise<void>(resolve => releaseSettledAssignmentRefreshes.push(resolve));
+      }
       return { data: { assignments: [{ machineId, automationId: 'automation-0', nextClaimAt: now + 60_000,
         executionRecipeVersion: 2 }], settings: { maxActiveRunsPerMachine: projectedBudget } } };
     });
@@ -1374,6 +2354,9 @@ describe('automationWorker', () => {
       workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected_worktree'); },
         inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
       execution: { credentials: { token: 'token', encryption: null }, serverId: 'server-1',
+        ...createAdmittedWorkflowSessionHost({ credentials: { token: 'token', encryption: null }, serverId: 'server-1',
+          machineId, workDepth: 0, originRunId: ids[index]!,
+          machineAdmissionTransport: async () => { throw new Error('unexpected_message_admission'); } }),
         machineAdmissionTransport: async () => { throw new Error('unexpected_message_admission'); },
         resolveExistingSessionConversation: async () => ({ sessionId: 'destination', machineId, directory }),
         sessionInput: { enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
@@ -1385,9 +2368,25 @@ describe('automationWorker', () => {
     }));
     const worker = startCapacityAutomationWorker({ token: 'token', credentials: { token: 'token', encryption: null }, machineId,
       coordinateWorkflowRun: async claim => {
-        try { const result = await coordinators[ids.indexOf(claim.runId)]!(claim); coordinationResults.push(result); return result; }
+        try {
+          const index = ids.indexOf(claim.runId);
+          const result = await coordinators[index]!(claim);
+          coordinationResults.push(result);
+          if (index < budget && starts.length < budget) {
+            rejectFreshStartup(new Error(JSON.stringify({ state: result.state, reason: result.reason })));
+          }
+          return result;
+        }
         catch (error) { coordinationErrors.push({ runId: claim.runId, error }); rejectFreshStartup(error); throw error; }
       },
+    });
+    let replacementObservation: ReturnType<typeof stores[number]['observeChanges']> | undefined;
+    onTestFailed(() => {
+      console.error(JSON.stringify({ diagnostic: 'capacity_release',
+        phases: phaseLog.mock.calls.flatMap(([, event]) => event && typeof event === 'object'
+          && 'runId' in event && event.runId === ids[waiterIndex] ? [event] : []),
+        httpObservations, operations: stores[waiterIndex]!.operations(),
+      }));
     });
     try {
       await worker.refreshAssignments();
@@ -1398,7 +2397,7 @@ describe('automationWorker', () => {
       // before timing the capacity behavior. A shorter fixture polling deadline
       // must not race the actual settings/native startup boundary.
       await freshStartup;
-      await waitForCondition(() => (starts.length === budget && writes.length === 2 && ordinal > ids.length && stores[waiterIndex]!.rows().length > 0) || coordinationErrors.length > 0 || coordinationResults.length >= ids.length).catch(async error => {
+      await waitForCondition(() => (starts.length === budget && writes.length === 2 && ordinal >= ids.length && stores[waiterIndex]!.rows().length > 0) || coordinationErrors.length > 0 || coordinationResults.length >= ids.length).catch(async error => {
         const activity = await worker.liveWorkProducer.read();
         throw new Error(JSON.stringify({ claims, ordinal, starts: starts.length, writes, coordinationResults,
           httpObservations, activity: { coverage: activity.coverage,
@@ -1409,16 +2408,40 @@ describe('automationWorker', () => {
       expect(coordinationErrors).toEqual([]);
       expect({ starts: starts.length, writes: writes.length }, JSON.stringify({ coordinationResults, progress: stores.map(store => store.rows()) })).toEqual({ starts: budget, writes: 2 });
       expect(new Set(writes)).toEqual(new Set([ids[destinationIndex], ids[destinationIndex + 1]]));
-      expect(claims).toContain('workflow');
+      expect(claims).toContain('execution');
       expect(stores[destinationIndex]!.run().state).toBe('succeeded');
       expect(stores[destinationIndex + 1]!.run().state).toBe('succeeded');
       expect(stores[waiterIndex]!.rows()).toHaveLength(1); // Accepted root, no Agent leaf admitted while full.
+      const capacityPhases = () => phaseLog.mock.calls.flatMap(([, event]) =>
+        event && typeof event === 'object' && 'runId' in event && event.runId === ids[waiterIndex]
+          && 'phase' in event && event.phase === 'machine_start_capacity' ? [event] : []);
+      expect(capacityPhases()).toEqual([expect.objectContaining({ status: 'started',
+        activeRuns: budget, maxActiveRunsPerMachine: budget, paused: false, draining: false })]);
+      await vi.waitFor(async () => {
+        expect(await readWaitingRun()).toMatchObject({ run: { state: 'running', machineId, startWaitReason: 'machine_start_capacity' } });
+      });
+      expect(await listWaitingRun()).toMatchObject({ runs: [{ id: ids[waiterIndex], startWaitReason: 'machine_start_capacity' }] });
       if (ending === 'settle') {
+        const replacementAdmitted = new Promise<void>((resolve, reject) => {
+          replacementObservation = stores[waiterIndex]!.observeChanges(ids[waiterIndex]!, () => {
+            if (stores[waiterIndex]!.rows().length > 1) resolve();
+          }, reject);
+        });
+        holdSettledAssignmentRefresh = budget === 1;
         starts[0]!();
-        await waitForCondition(() => stores[waiterIndex]!.rows().length > 1);
+        if (holdSettledAssignmentRefresh) await waitForCondition(() => settledAssignmentRefreshHeld);
+        await replacementAdmitted;
+        expect(await readWaitingRun()).toMatchObject({ run: { startWaitReason: null } });
+        expect(capacityPhases()).toEqual([
+          expect.objectContaining({ status: 'started', activeRuns: budget }),
+          expect.objectContaining({ status: 'completed', activeRuns: budget }),
+        ]);
+        holdSettledAssignmentRefresh = false;
+        for (const release of releaseSettledAssignmentRefreshes) release();
+        // Accepted graph rows precede actual process admission. Observe the
+        // replacement at the native boundary before closing this fixture.
+        await waitForCondition(() => activeStartingSockets.size === budget);
         if (budget === DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE) {
-          // Accepted graph rows precede the replacement's actual process admission.
-          await waitForCondition(() => activeStartingSockets.size === budget);
           projectedBudget = 2;
           await worker.refreshAssignments();
           expect(startingSockets.length).toBeGreaterThanOrEqual(budget);
@@ -1434,6 +2457,9 @@ describe('automationWorker', () => {
       }
     } finally {
       worker.stop();
+      await replacementObservation?.dispose();
+      holdSettledAssignmentRefresh = false;
+      for (const release of releaseSettledAssignmentRefreshes) release();
       for (const release of starts) release();
     }
   });

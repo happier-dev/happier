@@ -1,20 +1,27 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
-import { HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { View } from 'react-native';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
+import { AGENT_INPUT_QUIET_ICON_SIZE_PX } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { INSTRUMENT_STRIP_LINE_HEIGHT_PX } from '@/components/sessions/agentInput/instrumentStrip/instrumentStripStyles';
+import { useCompactStatusRowActions } from '@/components/sessions/agentInput/instrumentStrip/statusRowTrailingActions';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-const COMPACT_ACTIONS_MAX_WIDTH = 560;
-
-/** The actions draw at the page control height; a finger reaches them through the hit area. */
-export const NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE = HAPPIER_PAGE_METRICS.controlHeightPx;
+/**
+ * The actions stand in the composer's status row, so they draw at its line height: a taller action grew the
+ * row and moved the card when a draft's actions appeared. A finger reaches them through the hit area.
+ */
+export const NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE = INSTRUMENT_STRIP_LINE_HEIGHT_PX;
 /** Half the row's 4 px gap: neighbouring actions' hit areas meet, never overlap. */
 const ACTION_HIT_REACH = { left: 2, right: 2 } as const;
+/** Every glyph in the status row's actions, labelled or not, is the composer's quiet icon glyph. */
+const ACTION_GLYPH_SIZE = resolveIconButtonGlyphSize(AGENT_INPUT_QUIET_ICON_SIZE_PX);
 
 export const NewSessionDraftComposerActions = React.memo(function NewSessionDraftComposerActions(props: Readonly<{
     deleteDisabled: boolean;
@@ -22,20 +29,28 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
     onDelete: () => Promise<void>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const { width } = useWindowDimensions();
-    const compact = width < COMPACT_ACTIONS_MAX_WIDTH;
-    const [menuOpen, setMenuOpen] = React.useState(false);
-    const deleteItems = React.useMemo<ReadonlyArray<DropdownMenuItem>>(() => [{
-        id: 'delete',
-        testID: 'new-session-draft-delete',
-        title: t('sessionDrafts.delete.action'),
-        disabled: props.deleteDisabled,
-        icon: <Icon name="trash" size={16} color={theme.colors.state.danger.foreground} />,
-    }], [props.deleteDisabled, theme.colors.state.danger.foreground]);
-
+    const compact = useCompactStatusRowActions();
     const runDelete = React.useCallback(() => {
         fireAndForget(props.onDelete(), { tag: 'NewSessionDraftComposerActions.delete' });
     }, [props.onDelete]);
+
+    const deleteAction = (
+        <IconButton testID="new-session-draft-delete" variant="plain" iconName="trash" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
+            accessibilityLabel={t('sessionDrafts.delete.action')} tooltip={t('sessionDrafts.delete.action')} tooltipPlacement="top"
+            disabled={props.deleteDisabled} onPress={runDelete} />
+    );
+
+    // Unwrapped, so they are the status row's own items: every icon in the row takes the row's one gap.
+    if (compact) {
+        return (
+            <>
+                <IconButton testID="new-session-draft-start-another" variant="plain" iconName="plus" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}
+                    accessibilityLabel={t('sessionDrafts.startAnother')} tooltip={t('sessionDrafts.startAnother')} tooltipPlacement="top"
+                    onPress={props.onStartAnother} />
+                {deleteAction}
+            </>
+        );
+    }
 
     return (
         <View style={styles.root}>
@@ -47,53 +62,12 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
                 onPress={props.onStartAnother}
                 style={styles.labeledAction}
             >
-                <Icon name="plus" size={15} color={theme.colors.text.secondary} />
+                <Icon name="plus" size={ACTION_GLYPH_SIZE} color={theme.colors.text.secondary} />
                 <Text variant="body" style={styles.secondaryLabel} numberOfLines={1}>
                     {t('sessionDrafts.startAnother')}
                 </Text>
             </HappierPressable>
-            {compact ? (
-                <DropdownMenu
-                    open={menuOpen}
-                    onOpenChange={setMenuOpen}
-                    items={deleteItems}
-                    onSelect={(itemId) => {
-                        if (itemId === 'delete') runDelete();
-                    }}
-                    placement="left"
-                    variant="slim"
-                    matchTriggerWidth={false}
-                    maxWidthCap={220}
-                    popoverPortalWebTarget="body"
-                    trigger={({ toggle }) => (
-                        <HappierPressable
-                hitReach={ACTION_HIT_REACH}
-                            testID="new-session-draft-actions-menu"
-                            accessibilityRole="button"
-                            accessibilityLabel={t('common.moreActions')}
-                            onPress={toggle}
-                            style={styles.iconAction}
-                        >
-                            <Icon name="dots-three" size={17} color={theme.colors.text.secondary} />
-                        </HappierPressable>
-                    )}
-                />
-            ) : (
-                <HappierPressable
-                hitReach={ACTION_HIT_REACH}
-                    testID="new-session-draft-delete"
-                    accessibilityRole="button"
-                    accessibilityLabel={t('sessionDrafts.delete.action')}
-                    disabled={props.deleteDisabled}
-                    onPress={runDelete}
-                    style={[styles.labeledAction, props.deleteDisabled && styles.disabled]}
-                >
-                    <Icon name="trash" size={15} color={theme.colors.text.tertiary} />
-                    <Text variant="body" style={styles.deleteLabel} numberOfLines={1}>
-                        {t('sessionDrafts.delete.action')}
-                    </Text>
-                </HappierPressable>
-            )}
+            {deleteAction}
         </View>
     );
 });
@@ -112,20 +86,7 @@ const styles = StyleSheet.create((theme) => ({
         minHeight: NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE,
         paddingHorizontal: theme.space.s8,
     },
-    iconAction: {
-        alignItems: 'center',
-        borderRadius: 8,
-        justifyContent: 'center',
-        minHeight: NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE,
-        minWidth: NEW_SESSION_DRAFT_COMPOSER_ACTION_SIZE,
-    },
     secondaryLabel: {
         color: theme.colors.text.secondary,
-    },
-    deleteLabel: {
-        color: theme.colors.text.tertiary,
-    },
-    disabled: {
-        opacity: 0.4,
     },
 }));

@@ -15,17 +15,7 @@ function invalidSecretKeyError(result: ReturnType<typeof parseRecoveryKey>): Err
   return new Error('No valid characters found');
 }
 
-/**
- * Formats a secret key for display in a user-friendly format similar to 1Password
- * Format: XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX
- * Uses base32 encoding without padding for better readability
- * @param secretKey - Base64url encoded 32-byte secret key
- * @returns Formatted string like "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
- */
-/**
- * The display form of a recovery secret held as base64url text or raw bytes, grouped exactly as the
- * backup disclosure shows it. The one owner of how a recovery key reads on screen and on the clipboard.
- */
+/** The display form used by recovery disclosure, copying, and file export. */
 export function formatRecoveryKeyForDisplay(secret: string | Uint8Array): string {
   return formatSecretKeyForBackup(typeof secret === 'string' ? secret : encodeBase64(secret, 'base64url'));
 }
@@ -38,18 +28,24 @@ export function maskRecoveryKeyForDisplay(formatted: string = formatRecoveryKey(
 export function formatSecretKeyForBackup(secretKey: string): string {
   const result = parseRecoveryKey(secretKey);
   if (!result.ok) throw new Error('Invalid secret key format');
-  return formatRecoveryKey(result.bytes);
+  try {
+    return formatRecoveryKey(result.bytes, result.locator);
+  } finally {
+    result.bytes.fill(0);
+  }
 }
 
-/**
- * Parses a user-friendly formatted secret key back to base64url
- * @param formattedKey - Formatted string like "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
- * @returns Base64url encoded secret key
- */
+/** Canonical backup input, preserving a tagged backup's original Account locator. */
 export function parseBackupSecretKey(formattedKey: string): string {
   const result = parseRecoveryKey(formattedKey);
   if (!result.ok) throw invalidSecretKeyError(result);
-  return encodeBase64(result.bytes, 'base64url');
+  try {
+    return result.locator === undefined
+      ? encodeBase64(result.bytes, 'base64url')
+      : formatRecoveryKey(result.bytes, result.locator);
+  } finally {
+    result.bytes.fill(0);
+  }
 }
 
 /**

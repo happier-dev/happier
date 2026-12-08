@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { PluginProjectionV2Schema, RPC_METHODS } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SkillListItemV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
@@ -41,8 +42,9 @@ const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/se
 const { WhereItsOnControl } = await import('@/components/capabilities/where/WhereItsOnControl');
 const { describeReach } = await import('@/components/capabilities/where/whereItsOnPresentation');
 const { summarizeMachines } = await import('@/components/settings/skills/detail/skillMachineSummary');
-const { withdrawMachinePresenceForScope, captureMachinePresenceObservation, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { withdrawMachinePresenceForScope, recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { useMcpAddPlaces } = await import('@/components/settings/mcpServers/add/useMcpAddPlaces');
+const machineDisplayNames = await import('@/utils/sessions/machineDisplayNames');
 const { useMcpSignInViewOf } = await import('@/components/settings/mcpServers/signIn/useMcpSignInViewOf');
 const { useMcpServerSignIn } = await import('@/components/settings/mcpServers/signIn/useMcpServerSignIn');
 const { McpServersSettingsV1Schema } = await import('@happier-dev/protocol/mcp/servers/settingsV1');
@@ -73,6 +75,7 @@ it('ignores unrelated raw Machine activity while keeping real capability facts c
             agentInventory: { checkedAt: 2, installedAgentIds: ['codex'] } } }));
     storage.getState().applyMachines(machines, true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     let renders = 0;
+    const nameProjections = vi.spyOn(machineDisplayNames, 'resolveMachineDisplayNames');
     const hook = await renderHook(() => { renders++; return useReachMachines(); });
     try {
         await vi.waitFor(() => expect(hook.getCurrent().machines).toHaveLength(101));
@@ -81,6 +84,7 @@ it('ignores unrelated raw Machine activity while keeping real capability facts c
         await act(async () => storage.setState({ settingsScope: scope }));
         const settled = renders;
         const previous = hook.getCurrent().machines;
+        nameProjections.mockClear();
         for (let i = 0; i < 5; i++) await act(async () => {
             const machine = storage.getState().machines['reach-cost-0']!;
             storage.getState().applyMachines([{ ...machine, daemonStateVersion: machine.daemonStateVersion + 1,
@@ -88,6 +92,7 @@ it('ignores unrelated raw Machine activity while keeping real capability facts c
             { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
         });
         expect(renders - settled).toBe(0);
+        expect(nameProjections).not.toHaveBeenCalled();
         expect(hook.getCurrent().machines).toBe(previous);
         await act(async () => {
             const machine = storage.getState().machines['reach-cost-0']!;
@@ -105,10 +110,30 @@ it('ignores unrelated raw Machine activity while keeping real capability facts c
         });
         expect(storage.getState().profileScope).toEqual(scope);
         expect(hook.getCurrent().machines).toEqual([]);
+    } finally { nameProjections.mockRestore(); await hook.unmount(); }
+});
+
+it('uses the visible-machine owner for Reach machine totals and destinations', async () => {
+    const serverUrl = 'https://visible-reach.test';
+    await network.addHome(serverUrl, 'visible-reach-account');
+    const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
+        homeServerIdentityId: 'srv_visible_reach', canonicalServerUrl: serverUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: serverUrl }] } });
+    await setActiveServerId(home.id);
+    const scope = { serverId: 'srv_visible_reach', accountId: 'visible-reach-account' };
+    const machines = [createMachineFixture({ id: 'visible' }), createMachineFixture({ id: 'revoked', revokedAt: 1 }),
+        createMachineFixture({ id: 'replaced', replacedByMachineId: 'visible' }),
+        createMachineFixture({ id: 'runner', kind: 'ephemeral_session_runner' })];
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    storage.getState().applyMachines(machines, true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    const hook = await renderHook(() => useReachMachines());
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().machines.map(machine => machine.machineId)).toEqual(['visible']));
+        expect(hook.getCurrent().placeMachines.map(machine => machine.machineId)).toEqual(['visible']);
     } finally { await hook.unmount(); }
 });
 
-it('keeps withdrawn capability places unknown until their exact Account observes each machine again', async () => {
+it('keeps warm capability places unknown, then retains answered presence across socket withdrawal within the exact Account', async () => {
     const serverUrl = 'https://capability-presence.test';
     await network.addHome(serverUrl, 'capability-presence-account');
     const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
@@ -120,9 +145,8 @@ it('keeps withdrawn capability places unknown until their exact Account observes
     const machines = [createMachineFixture({ id: 'online', active: true, activeAt: Date.now() }),
         createMachineFixture({ id: 'offline', active: false, activeAt: 1 })].map(machine => ({ ...machine,
             metadata: { ...machine.metadata!, agentInventory: { checkedAt: 2, installedAgentIds: ['codex'] } } }));
-    storage.setState({ settingsScope: scope, profileScope: scope, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
-        machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
-    storage.getState().applyMachines(machines, true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    storage.setState({ settingsScope: scope, profileScope: scope });
+    storage.getState().replaceMachineDisplays(machines, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const settings = McpServersSettingsV1Schema.parse({ v: 1, servers: [{ id: 'oauth', name: 'oauth', transport: 'http', env: {},
         remote: { url: 'https://oauth.example/mcp', headers: {}, auth: { kind: 'oauth' } }, createdAt: 1, updatedAt: 1 }], bindings: [] });
     const hook = await renderHook(() => {
@@ -131,10 +155,6 @@ it('keeps withdrawn capability places unknown until their exact Account observes
             signIn: useMcpServerSignIn(settings.servers[0]!, mcp.placeMachines) };
     });
     try {
-        expect(hook.getCurrent().skills.placeMachines.find(machine => machine.machineId === 'online')).toMatchObject({ online: true });
-        expect(hook.getCurrent().signInViewOf('oauth')?.state).toBe('not_connected');
-        expect(hook.getCurrent().signIn.view?.state).toBe('not_connected');
-        await act(async () => withdrawMachinePresenceForScope(scope));
         expect(hook.getCurrent().signInViewOf('oauth')?.state).toBe('not_connected');
         expect(hook.getCurrent().signIn.view?.state).toBe('not_connected');
         for (const places of [hook.getCurrent().skills, hook.getCurrent().mcp]) {
@@ -153,14 +173,20 @@ it('keeps withdrawn capability places unknown until their exact Account observes
                 facts: new Map([['codex', { kind: 'delivered' as const }]]), projectedAgents: ['codex'] })), ids => ids))
                 .toEqual({ summary: 'Unknown', note: undefined });
         }
-        await act(async () => captureMachinePresenceObservation({ ...scope, accountId: 'another-account' })(['online', 'offline']));
-        expect(hook.getCurrent().skills.placeMachines.every(machine => !machine.online)).toBe(true);
-        await act(async () => captureMachinePresenceObservation(scope)(['offline']));
+        await act(async () => storage.getState().applyMachines(machines, true,
+            { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }));
+        expect(hook.getCurrent().skills.placeMachines.find(machine => machine.machineId === 'online')?.online).toBe(true);
         expect(hook.getCurrent().skills.machines.find(machine => machine.machineId === 'offline')).toMatchObject({ offline: true });
-        expect(hook.getCurrent().skills.placeMachines.find(machine => machine.machineId === 'online')?.online).toBe(null);
-        expect(hook.getCurrent().signInViewOf('oauth')?.state).toBe('not_connected');
-        expect(hook.getCurrent().signIn.view?.state).toBe('not_connected');
-        await act(async () => captureMachinePresenceObservation(scope)(['online']));
+        // a4df3f74f0e: Account socket withdrawal retains the Machine's settled presence.
+        const answered = hook.getCurrent();
+        await act(async () => withdrawMachinePresenceForScope(scope));
+        expect(hook.getCurrent().skills).toBe(answered.skills);
+        expect(hook.getCurrent().mcp).toBe(answered.mcp);
+        await act(async () => recordMachineRequestFailed({ ...scope, accountId: 'another-account', machineId: 'online' }));
+        expect(hook.getCurrent().skills.placeMachines.find(machine => machine.machineId === 'online')?.online).toBe(true);
+        await act(async () => recordMachineRequestFailed({ ...scope, machineId: 'online' }));
+        expect(hook.getCurrent().skills.placeMachines.find(machine => machine.machineId === 'online')?.online).toBe(false);
+        await act(async () => recordMachineRequestSucceeded({ ...scope, machineId: 'online' }));
         expect(hook.getCurrent().skills.placeMachines.find(machine => machine.machineId === 'online')?.online).toBe(true);
         expect(hook.getCurrent().signInViewOf('oauth')?.state).toBe('not_connected');
         expect(hook.getCurrent().signIn.view?.state).toBe('not_connected');
@@ -340,15 +366,63 @@ it('names same-name Account machines apart, as every machine list does', async (
     await setActiveServerId(home.id);
     if (!home.serverIdentityId) throw new Error('Expected qualified Home');
     const scope = { serverId: home.serverIdentityId, accountId: 'reach-same-name-account' };
-    const machines = ['08ccb961', '6a1f02d4', 'b7c3aa10'].map((id, index) => createMachineFixture({ id, activeAt: Date.now(),
-        metadata: { ...createMachineFixture().metadata!, host: 'shared-host', displayName: index < 2 ? 'Build box' : 'Laptop' } }));
+    const machines = [
+        { id: '08ccb961', host: 'lima-happier-generated-08ccb961', displayName: 'Lima', managed: true },
+        { id: '6a1f02d4', host: 'lima-happier-generated-6a1f02d4', displayName: 'Lima', managed: true },
+        { id: 'b7c3aa10', host: 'laptop', displayName: 'Laptop', managed: false },
+        { id: 'cabcdef0', host: 'mac-mini', displayName: 'Office', managed: false },
+        { id: 'def123ab', host: 'linux-box', displayName: 'Office', managed: false },
+    ].map(({ id, host, displayName, managed }) => createMachineFixture({ id, activeAt: Date.now(),
+        ...(managed ? { managedMachineRef: { homeId: scope.serverId, managedId: `managed-${id}` } } : {}),
+        metadata: { ...createMachineFixture().metadata!, host, displayName } }));
     storage.setState({ settingsScope: scope, profileScope: scope, machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [scope.serverId]: machines }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
     storage.getState().applyMachines(machines, true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-    const facts = await renderHook(() => useReachMachines());
+    const facts = await renderHook(() => ({
+        fleet: useReachMachines(),
+        narrowed: useReachMachines({ machineIds: ['6a1f02d4'] }),
+    }));
     try {
-        expect(facts.getCurrent().machines.map(machine => machine.name)).toEqual(['Build box · 08cc', 'Build box · 6a1f', 'Laptop']);
+        expect(facts.getCurrent().fleet.machines.map(machine => machine.name)).toEqual([
+            'Lima · 08cc', 'Lima · 6a1f', 'Laptop', 'Office · mac-mini', 'Office · linux-box',
+        ]);
+        expect(facts.getCurrent().narrowed.machines.map(machine => machine.name)).toEqual(['Lima · 6a1f']);
     } finally { await facts.unmount(); }
+});
+
+it('names admitted warm displays without requiring presence and withdraws locked or retired names', async () => {
+    const serverUrl = 'https://reach-warm-names.test';
+    await network.addHome(serverUrl, 'reach-warm-names-account');
+    const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
+        homeServerIdentityId: 'srv_reach_warm_names', canonicalServerUrl: serverUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: serverUrl }] } });
+    await setActiveServerId(home.id);
+    if (!home.serverIdentityId) throw new Error('Expected qualified Home');
+    const scope = { serverId: home.serverIdentityId, accountId: 'reach-warm-names-account' };
+    const options = { sourceServerId: scope.serverId, sourceAccountId: scope.accountId };
+    storage.setState({ settingsScope: scope, profileScope: scope, machines: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
+    const machine = createMachineFixture({ id: 'warm-name', metadata: {
+        ...createMachineFixture().metadata!, displayName: 'Warm builder', host: 'warm-host',
+        agentInventory: { checkedAt: 2, installedAgentIds: ['codex'] },
+    } });
+    storage.getState().replaceMachineDisplays([machine], options);
+    const hook = await renderHook(() => useReachMachines());
+    try {
+        expect(hook.getCurrent().machines[0]).toMatchObject({ name: 'Warm builder', online: null, lastSeenAt: null });
+        expect(hook.getCurrent().placeMachines).toEqual([{ machineId: machine.id, name: 'Warm builder' }]);
+        await act(async () => storage.getState().replaceMachineDisplays([{ ...machine, metadata: null,
+            availability: { kind: 'locked', reason: 'decryption_failed' }, metadataVersion: machine.metadataVersion + 1 }], options));
+        expect(hook.getCurrent().machines[0]?.name).toBeTruthy();
+        expect(hook.getCurrent().machines[0]?.name).not.toContain('Warm builder');
+        expect(hook.getCurrent().placeMachines[0]?.name).toBe(hook.getCurrent().machines[0]?.name);
+        const retainedDisplays = storage.getState().machineDisplayById;
+        await act(async () => {
+            await TokenStorage.removeCredentialsForServerUrl(serverUrl);
+            storage.setState({ settingsScope: scope, profileScope: scope, machineDisplayById: retainedDisplays });
+        });
+        expect(hook.getCurrent().machines).toEqual([]);
+        expect(hook.getCurrent().placeMachines).toEqual([]);
+    } finally { await hook.unmount(); }
 });
 
 it('composes installed Machine publication and real catalog demand into passive skill-plan reach', async () => {
@@ -363,8 +437,7 @@ it('composes installed Machine publication and real catalog demand into passive 
     const machine = createMachineFixture({ id: 'online', activeAt: Date.now(), metadata: {
         ...createMachineFixture().metadata!, agentInventory: { checkedAt: 2, installedAgentIds: ['codex', 'gemini'] },
     } });
-    storage.setState({ settingsScope: scope, profileScope: scope, machines: { online: machine },
-        machineListByServerId: { [scope.serverId]: [machine] }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+    storage.setState({ settingsScope: scope, profileScope: scope });
     storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const projection = PluginProjectionV2Schema.parse({ ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {
         codex: { id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
@@ -379,13 +452,13 @@ it('composes installed Machine publication and real catalog demand into passive 
         if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         return null;
     });
-    const facts = await renderHook(() => ({ reach: useReachMachines(), skillPlaces: useSkillPlaces(),
+    const facts = await renderHook(() => ({ reach: useReachMachines(), skillPlaces: useSkillPlaces(), mcpPlaces: useMcpAddPlaces(),
         credentials: useServerCredentialAccountScopeBinding(scope.serverId) }));
     try {
         await vi.waitFor(() => expect(facts.getCurrent().credentials.binding).not.toBeNull());
         expect(network.requests).toEqual([]);
         await act(async () => {
-            const entry = await loadDaemonMergedProjectionCacheEntry({ machineId: 'online', serverId: scope.serverId,
+            const entry = await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: 'online', serverId: scope.serverId,
                 accountLifetime: facts.getCurrent().credentials.binding! });
             expect(entry, JSON.stringify({ entry, methods: network.requests.map(request => request.method) })).toMatchObject({ kind: 'ready' });
         });
@@ -393,6 +466,7 @@ it('composes installed Machine publication and real catalog demand into passive 
         expect(machines[0]?.agentDeclarationsById).toEqual(projection.agentsById);
         expect(skillPlanOnMachine(machines[0]!, 'codex')).toBe('session_dir');
         expect(facts.getCurrent().skillPlaces.agentTakes('codex')).toBe('full');
+        expect(facts.getCurrent().mcpPlaces.agentTakes('gemini')).toBe('none');
         const item = SkillListItemV1Schema.parse({ skillId: 'reaching', name: 'reaching', description: null,
             revision: '1:1', rules: [{ id: 'on', skillId: 'reaching', target: { t: 'allMachines' },
                 enabled: true, createdAt: 1, updatedAt: 1 }], trust: 'text_only', cost: { descriptionTokens: 1, bodyTokens: 2 },
@@ -417,8 +491,7 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
     const machine = createMachineFixture({ id: 'configured-machine', activeAt: Date.now(), metadata: {
         ...createMachineFixture().metadata!, agentInventory: { checkedAt: 2, installedAgentIds: ['codex', 'custom-acp'] },
     } });
-    storage.setState({ settingsScope: scope, profileScope: scope, machines: { [machine.id]: machine },
-        machineListByServerId: { [scope.serverId]: [machine] }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+    storage.setState({ settingsScope: scope, profileScope: scope });
     storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['review', 'build', 'absent'].map(id => ({
         id, name: id, title: `${id} configured agent`, launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] },
@@ -427,11 +500,14 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
     applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record }, true);
     const agentIds = ['custom-acp'];
     const places = [{ machineId: machine.id, name: 'Build machine' }];
+    const projects = [] as const;
     const hook = await renderHook(() => ({
         reach: useReachMachines(),
         identities: useAgentCatalogIdentities({ agentIds, machineId: machine.id, serverId: scope.serverId }),
-        names: useWhereItsOnNames({ agentIds, machines: places, projects: [], serverId: scope.serverId }),
+        names: useWhereItsOnNames({ agentIds, machines: places, projects, serverId: scope.serverId }),
         skillPlaces: useSkillPlaces(),
+        mcpPlaces: useMcpAddPlaces(),
+        credentials: useServerCredentialAccountScopeBinding(scope.serverId),
     }));
     try {
         expect(hook.getCurrent().reach.machines[0]?.agentIds).toEqual(['codex']);
@@ -444,16 +520,33 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
         expect(describeReach(knownProjection, places.placeMachines, places.names, places.agentTakes).availabilityUnknown).toBe(false);
         const emptyProjection = projectReachOnMachines([{ ...rule, enabled: false }], hook.getCurrent().reach.machines);
         expect(describeReach(emptyProjection, places.placeMachines, places.names, places.agentTakes).availabilityUnknown).toBe(true);
+        const inventoryItems = record.definitions.map(definition => MachineAgentInventoryItemSchema.parse({
+            agentId: 'custom-acp', definitionId: definition.id, title: 'Outdated inventory name', installed: definition.id !== 'absent',
+            version: '1', latestVersion: null, update: { supported: false, command: null },
+            signIn: { status: 'unknown', loginSupport: 'unsupported', required: false }, platform: { supported: true },
+            install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+        }));
         await act(async () => {
             machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
-                status: 'ready', lastCheckedAt: 3, items: record.definitions.map(definition => MachineAgentInventoryItemSchema.parse({
-                    agentId: 'custom-acp', definitionId: definition.id, title: 'Outdated inventory name', installed: definition.id !== 'absent',
-                    version: '1', latestVersion: null, update: { supported: false, command: null },
-                    signIn: { status: 'unknown', loginSupport: 'unsupported', required: false }, platform: { supported: true },
-                    install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
-                })),
+                status: 'ready', lastCheckedAt: 3, items: inventoryItems,
             });
         });
+        expect(hook.getCurrent().reach.machines[0]?.agentIds).toEqual(['codex', 'custom-acp']);
+        expect(hook.getCurrent().reach.machines[0]?.agentInventoryComplete).toBe(true);
+        // The generic ACP contribution has bundled runtime facts even without a UI core or warm daemon declaration.
+        expect(hook.getCurrent().mcpPlaces.agentTakes('custom-acp')).toBe('full');
+        const projection = PluginProjectionV2Schema.parse({ ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {
+            'custom-acp': { id: 'custom-acp', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+                capabilities: { tools: { delivery: 'native_mcp' } } },
+        } });
+        network.respond(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { protocolVersion: 1, projection });
+        await act(async () => {
+            const entry = await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: machine.id, serverId: scope.serverId,
+                accountLifetime: hook.getCurrent().credentials.binding! });
+            expect(entry).toMatchObject({ kind: 'ready' });
+        });
+        expect(hook.getCurrent().mcpPlaces.agentTakes('custom-acp')).toBe('full');
+        const requestsAfterProjection = network.requests.length;
         expect(hook.getCurrent().reach.machines[0]?.agentIds).toEqual(['codex', 'custom-acp']);
         expect(hook.getCurrent().reach.machines[0]?.agentInventoryComplete).toBe(true);
         expect(hook.getCurrent().identities.map(identity => [identity.entry.title, identity.entry.backendTargetKey, identity.entry.iconName]))
@@ -473,7 +566,12 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
             .toBe('review configured agent');
         expect(hook.getCurrent().names.identityById.get('agent:happier.agent.custom-acp/custom-acp:definition:build')?.entry.title)
             .toBe('build configured agent');
-        expect(network.requests).toEqual([]);
+        const previousNames = hook.getCurrent().skillPlaces.names;
+        await act(async () => machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
+            status: 'ready', lastCheckedAt: 4, items: [],
+        }));
+        expect(hook.getCurrent().skillPlaces.names).toBe(previousNames);
+        expect(network.requests).toHaveLength(requestsAfterProjection);
         function ConfiguredWhere() {
             const skillPlaces = useSkillPlaces();
             return React.createElement(WhereItsOnControl, {
@@ -491,12 +589,52 @@ it('composes concrete ACP inventory and the Account catalog into distinct config
         expect(renderedText()).toContain('review configured agent');
         expect(renderedText()).toContain('build configured agent');
         expect(renderedText()).not.toContain('absent configured agent');
-        expect(screen.findAll(node => node.props.name === 'hard-drives')).not.toHaveLength(0);
+        // 8e4096d97cb draws unbranded configured identities through the shared text-mark owner.
+        expect(renderedText()).toMatch(/\bR\b/);
+        expect(renderedText()).toMatch(/\bB\b/);
+        await act(async () => machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
+            status: 'ready', lastCheckedAt: 5, items: inventoryItems.map(item => ({ ...item, installed: item.definitionId === 'build' })),
+        }));
+        expect(hook.getCurrent().skillPlaces.names.agentNames(['custom-acp'])).toEqual(['build configured agent']);
+        expect(renderedText()).not.toContain('review configured agent');
         await act(async () => applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 2, record: { v: 1, definitions: [] } }, true));
         expect(hook.getCurrent().identities).toEqual([]);
         expect(hook.getCurrent().reach.machines[0]?.agentIds).toEqual(['codex']);
         expect(hook.getCurrent().reach.machines[0]?.agentInventoryComplete).toBe(true);
         expect(renderedText()).not.toContain('review configured agent');
         expect(renderedText()).not.toContain('build configured agent');
+    } finally { await hook.unmount(); }
+});
+
+it('keeps the published machines when an inventory refresh re-reads the same Agents', async () => {
+    const serverUrl = 'https://reach-equal-refresh.test';
+    await network.addHome(serverUrl, 'reach-equal-account');
+    const home = await adoptHomeProfile({ source: 'manual', descriptor: { v: 1,
+        homeServerIdentityId: 'srv_reach_equal', canonicalServerUrl: serverUrl, revision: 1,
+        endpoints: [{ kind: 'https', url: serverUrl }] } });
+    await setActiveServerId(home.id);
+    if (!home.serverIdentityId) throw new Error('Expected qualified Home');
+    const scope = { serverId: home.serverIdentityId, accountId: 'reach-equal-account' };
+    const machine = createMachineFixture({ id: 'equal-machine', activeAt: Date.now(), metadata: {
+        ...createMachineFixture().metadata!, agentInventory: { checkedAt: 2, installedAgentIds: ['codex'] },
+    } });
+    storage.setState({ settingsScope: scope, profileScope: scope, machines: { [machine.id]: machine },
+        machineListByServerId: { [scope.serverId]: [machine] }, machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+    storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    const items = [MachineAgentInventoryItemSchema.parse({
+        agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
+        signIn: { status: 'unknown', loginSupport: 'unsupported', required: false }, platform: { supported: true },
+        install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
+    })];
+    const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+    const hook = await renderHook(() => useReachMachines());
+    try {
+        await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 3, items }));
+        await vi.waitFor(() => expect(hook.getCurrent().machines[0]?.agentInventoryComplete).toBe(true));
+        const settled = hook.getCurrent();
+        // The next check finds the very same Agents; only its check time moved.
+        await act(async () => machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: 4, items: items.map(item => ({ ...item })) }));
+        expect(hook.getCurrent().machines).toBe(settled.machines);
+        expect(hook.getCurrent().agentIds).toBe(settled.agentIds);
     } finally { await hook.unmount(); }
 });

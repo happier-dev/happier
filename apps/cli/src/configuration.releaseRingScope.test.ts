@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { join, resolve } from 'node:path';
+import { chmodSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
@@ -8,11 +9,101 @@ const envScope = createEnvKeyScope(['HOME', 'HAPPIER_HOME_DIR', 'HAPPIER_RELEASE
 
 const argvSnapshot = [...process.argv];
 
+describe('first-run release ring endpoints', () => {
+  const cloud = 'https://api.happier.dev';
+  const cloudWebapp = 'https://cloud.happier.dev';
+  const alpha = 'https://api-alpha.happier.dev';
+  const alphaWebapp = 'https://alpha.happier.dev';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    process.argv = [...argvSnapshot];
+    vi.resetModules();
+  });
+
+  it.each([
+    ['halpha', undefined, alpha, alphaWebapp],
+    ['happier', 'alpha', alpha, alphaWebapp],
+    ['happier', 'stable', cloud, cloudWebapp],
+    ['hprev', 'preview', cloud, cloudWebapp],
+    ['hdev', 'dev', cloud, cloudWebapp],
+  ] as const)('selects the correct fresh Home when invoked as %s with release channel %s', async (invoker, channel, serverUrl, webappUrl) => {
+    const homeDir = createTempDirSync('happier-release-home-');
+    try {
+      for (const key of ['HAPPIER_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
+        'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_RELEASE_RING', 'HAPPIER_RELEASE_CHANNEL',
+        'EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON']) {
+        vi.stubEnv(key, undefined);
+      }
+      vi.stubEnv('HAPPIER_BUILD_DEFAULT_PROFILE_JSON', JSON.stringify({ home: { url: cloud, webappUrl: cloudWebapp } }));
+      vi.stubEnv('HAPPIER_HOME_DIR', homeDir);
+      vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', channel);
+      process.argv = ['node', join(homeDir, invoker), 'status'];
+
+      const cliConfiguration = await import('./configuration');
+      expect(cliConfiguration.configuration).toMatchObject({ serverUrl, apiServerUrl: serverUrl, webappUrl });
+      const { readSettings, writeSettings } = await import('./persistence');
+      const settings = await readSettings();
+      expect(settings.servers?.[settings.activeServerId ?? '']).toMatchObject({ serverUrl, webappUrl });
+      await writeSettings(settings);
+      cliConfiguration.reloadConfiguration();
+      expect(cliConfiguration.configuration).toMatchObject({ serverUrl, webappUrl });
+      if (serverUrl === alpha) {
+        vi.stubEnv('HAPPIER_SERVER_URL', 'https://another-home.example.test');
+        vi.stubEnv('HAPPIER_WEBAPP_URL', 'https://another-app.example.test');
+        cliConfiguration.reloadConfiguration();
+        expect(cliConfiguration.configuration).toMatchObject({
+          serverUrl: 'https://another-home.example.test',
+          webappUrl: 'https://another-app.example.test',
+        });
+      }
+    } finally {
+      removeTempDirSync(homeDir);
+    }
+  });
+});
+
 describe('configuration daemon ownership paths', () => {
   afterEach(() => {
     envScope.restore();
     process.argv = [...argvSnapshot];
     vi.resetModules();
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves reviewed home traversal across CLI configuration reload without exposing private state', async () => {
+    const homeDir = createTempDirSync('happier-config-home-traversal-');
+    try {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+      process.argv = ['node', '/repo/apps/cli/src/index.ts', 'daemon', 'status'];
+      const config = await import('./configuration');
+      // The POSIX ACL execute mask is visible as the group execute mode bit.
+      // Native provisioning separately owns the named-user --x grant.
+      chmodSync(homeDir, 0o710);
+      mkdirSync(config.configuration.logsDir, { recursive: true });
+      chmodSync(config.configuration.logsDir, 0o755);
+      writeFileSync(config.configuration.settingsFile, '{}', { mode: 0o644 });
+
+      config.reloadConfiguration();
+
+      expect(statSync(homeDir).mode & 0o777).toBe(0o710);
+      expect(statSync(config.configuration.logsDir).mode & 0o777).toBe(0o700);
+      expect(statSync(config.configuration.settingsFile).mode & 0o777).toBe(0o600);
+    } finally { removeTempDirSync(homeDir); }
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves reviewed home traversal when publishing CLI settings', async () => {
+    const homeDir = createTempDirSync('happier-settings-home-traversal-');
+    try {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir });
+      const { configuration } = await import('./configuration');
+      const { readSettings, writeSettings } = await import('./persistence');
+      chmodSync(homeDir, 0o710);
+
+      await writeSettings(await readSettings());
+
+      expect(statSync(homeDir).mode & 0o777).toBe(0o710);
+      expect(statSync(configuration.settingsFile).mode & 0o777).toBe(0o600);
+    } finally { removeTempDirSync(homeDir); }
   });
 
   it('uses the canonical daemon state and lock file when invoked via the public dev shim name', async () => {

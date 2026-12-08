@@ -34,6 +34,40 @@ function getDefaultRetryJitterFactor(provider: DbProvider): number {
     return 0.25;
 }
 
+export type DatabaseTransactionTimeouts = Readonly<{
+    timeoutMs: number;
+    maxWaitMs: number;
+}>;
+
+/**
+ * Reads only the timeout and maxWait bounds needed on the happy path of `inTx()`.
+ * Keeps live env reactivity while avoiding 10 unnecessary `process.env` retry-config
+ * lookups when a transaction commits on its first attempt.
+ */
+export function readDatabaseTransactionTimeoutsFromEnv(
+    env: EnvLike,
+    provider: DbProvider,
+): DatabaseTransactionTimeouts {
+    // A pooled SQLite connection can be occupied for the entire native lock
+    // wait. Acquisition and execution must not expire before that owner does.
+    // Retain the existing transaction configuration's minimum when lock waiting
+    // is explicitly disabled; explicit transaction overrides still take priority.
+    const sqliteLockBudgetMs = provider === "sqlite"
+        ? Math.max(1_000, resolveLightSqliteBusyTimeoutMsFromEnv(env))
+        : 0;
+    const timeoutMs = parseIntEnv(
+        env.HAPPIER_DB_TX_TIMEOUT_MS ?? env.HAPPY_DB_TX_TIMEOUT_MS,
+        provider === "sqlite" ? sqliteLockBudgetMs : 15_000,
+        { min: 1_000, max: 600_000 },
+    );
+    const maxWaitMs = parseIntEnv(
+        env.HAPPIER_DB_TX_MAX_WAIT_MS ?? env.HAPPY_DB_TX_MAX_WAIT_MS,
+        provider === "sqlite" ? sqliteLockBudgetMs : 10_000,
+        { min: 1_000, max: 600_000 },
+    );
+    return { timeoutMs, maxWaitMs };
+}
+
 export function readDatabaseTransactionConfigFromEnv(
     env: EnvLike,
     provider: DbProvider,
@@ -53,23 +87,7 @@ export function readDatabaseTransactionConfigFromEnv(
         getDefaultRetryJitterFactor(provider),
         { min: 0, max: 1 },
     );
-    // A pooled SQLite connection can be occupied for the entire native lock
-    // wait. Acquisition and execution must not expire before that owner does.
-    // Retain the existing transaction configuration's minimum when lock waiting
-    // is explicitly disabled; explicit transaction overrides still take priority.
-    const sqliteLockBudgetMs = provider === "sqlite"
-        ? Math.max(1_000, resolveLightSqliteBusyTimeoutMsFromEnv(env))
-        : 0;
-    const timeoutMs = parseIntEnv(
-        env.HAPPIER_DB_TX_TIMEOUT_MS ?? env.HAPPY_DB_TX_TIMEOUT_MS,
-        provider === "sqlite" ? sqliteLockBudgetMs : 15_000,
-        { min: 1_000, max: 600_000 },
-    );
-    const maxWaitMs = parseIntEnv(
-        env.HAPPIER_DB_TX_MAX_WAIT_MS ?? env.HAPPY_DB_TX_MAX_WAIT_MS,
-        provider === "sqlite" ? sqliteLockBudgetMs : 10_000,
-        { min: 1_000, max: 600_000 },
-    );
+    const { timeoutMs, maxWaitMs } = readDatabaseTransactionTimeoutsFromEnv(env, provider);
 
     return {
         maxRetries: parseIntEnv(

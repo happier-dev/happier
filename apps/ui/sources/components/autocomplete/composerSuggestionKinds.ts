@@ -1,4 +1,6 @@
+import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import * as React from 'react';
+import type { AgentSessionCompactionCapability, AgentSessionCompactionAvailabilityV1 } from '@happier-dev/protocol/plugins/agents';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 
 import { DaemonPluginComposerReferenceSearchResponseSchema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -28,12 +30,14 @@ import { resolvePromptInvocationAutocompleteSelection } from '@/sync/domains/inp
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import type {
     PluginContributedActionDescriptor,
     PluginContributedActionOpenOutcome,
 } from '@/components/plugins/actions/pluginContributedActionController';
 
 import type { AutocompleteSuggestion } from './autocompleteTypes';
+import { reopenLastSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { getCommandSuggestions } from './commandSuggestions';
 import {
     matchesComposerSuggestionQuery,
@@ -116,8 +120,8 @@ export const NEW_SESSION_COMPOSER_SUGGESTION_KINDS = [
 ] as const satisfies readonly ComposerSuggestionKindId[];
 
 /**
- * A Discussion offers its admitted people and executable participant Sessions.
- * The host supplies both candidate sets; ordinary Agent reference catalogs stay separate.
+ * A Discussion offers its roster beside ordinary people and executable Session candidates.
+ * The host supplies both sources; ordinary Agent reference catalogs stay separate.
  */
 export const DISCUSSION_COMPOSER_SUGGESTION_KINDS = [
     'accountMention',
@@ -205,6 +209,8 @@ export type ComposerSuggestionResolveContext = Readonly<{
     composerReferenceHost?: ComposerReferenceSearchHost | null;
     /** Current controller-admitted session Actions for the slash kind only. */
     contributedActions?: readonly PluginContributedActionDescriptor[];
+    compaction?: AgentSessionCompactionCapability | null;
+    compactionAvailability?: AgentSessionCompactionAvailabilityV1;
     /** Incremental rows from a provider family, still fenced by its host currentness. */
     publish?: (suggestions: readonly AutocompleteSuggestion[]) => void;
     /** Absent outside a human discussion's composer. */
@@ -345,7 +351,7 @@ async function resolveSessionSuggestions(
     const sessions = context.catalogs.sessions ?? readComposerSessionSuggestionItems({
         serverId: context.serverId,
         currentSessionId: context.sessionId,
-    });
+    }, readSessionRecordingVisibility());
     for (const item of sessions) {
         if (out.length >= context.limit) break;
         const slug = buildComposerSessionTokenSlug(item);
@@ -362,8 +368,9 @@ async function resolveSessionSuggestions(
             key: `session-${item.id}`,
             text: selection.token,
             label: item.title,
-            // A row's second line names where the session works; never its raw id.
-            description: item.workspaceLabel ?? item.agentLabel ?? t('composerReferences.kindSession'),
+            // Age distinguishes Sessions sharing a workspace; context stays secondary to their title.
+            description: [item.lastActivityAt == null ? null : formatRelativeTimeShort(item.lastActivityAt, Date.now()),
+                item.workspaceLabel ?? item.agentLabel ?? t('composerReferences.kindSession')].filter(Boolean).join(' · '),
             // Which agent is running in a session is what a user scans this list for, so the
             // row carries that session's machine-qualified catalog mark rather than the kind's
             // shared glyph. The projection carries the exact declared identity (external plugin
@@ -751,8 +758,8 @@ async function resolveSkillSuggestions(
     return context.signal?.aborted ? first : currentRows;
 }
 
-/** A library pick turns the skill on for this Session (or draft) before its token is inserted. */
-async function applySkillSelection(
+/** Run the producing owner's write before inserting its token, preserving input on refusal. */
+async function applySelectionEffect(
     args: ComposerSuggestionApplySelectionArgs,
 ): Promise<ComposerSuggestionSelectionResult> {
     const effect = args.suggestion.selectionEffect;
@@ -775,6 +782,8 @@ async function resolveSlashCommandSuggestions(
         serverId: context.serverId,
         limit: context.limit,
         contributedActions: context.contributedActions,
+        compaction: context.compaction,
+        compactionAvailability: context.compactionAvailability,
         ...(catalogs.commands ? { nativeCommands: catalogs.commands } : {}),
     });
 }
@@ -788,6 +797,13 @@ async function resolveSlashCommandSuggestions(
 async function applySlashCommandSelection(
     args: ComposerSuggestionApplySelectionArgs,
 ): Promise<ComposerSuggestionSelectionResult> {
+    const sideQuestionRecall = args.suggestion.sideQuestionRecall;
+    if (sideQuestionRecall) {
+        if (!reopenLastSessionSideQuestion(sideQuestionRecall)) return { handled: false, preserveInput: true };
+        const start = args.activeWord?.offset ?? args.selection.start;
+        const end = args.activeWord?.endOffset ?? args.selection.end;
+        return { handled: true, text: args.inputText.slice(0, start) + args.inputText.slice(end), cursorPosition: start };
+    }
     const action = args.suggestion.pluginContributedAction;
     if (action) {
         if (!args.onContributedActionSuggestionSelect) return { handled: false };
@@ -901,8 +917,9 @@ async function applyAccountMentionSelection(
 /**
  * Per-trigger row budget (D-22).
  *
- * `CommandMenu` renders its sections with `virtualization: 'never'`, so the sum
- * of the limits a single trigger can produce is the real ceiling on mounted rows.
+ * `CommandMenu` plain-maps sections up to the SelectionList virtualization
+ * threshold, so the sum of the limits a single trigger can produce is the real
+ * ceiling on mounted rows of the kind sections.
  * A global `slice(0, 40)` is forbidden: it would let an earlier section starve a
  * later one, which is INV-2 again by another route. `suggestions.sectioned.test.ts`
  * enforces the bound per trigger.
@@ -943,6 +960,7 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         sectionTitleKey: 'agentInput.suggestionGroups.references',
         icon: () => React.createElement(Icon, { name: 'link', size: 16 }),
         resolve: resolveComposerReferenceSuggestions,
+        applySelection: applySelectionEffect,
     },
     skill: {
         id: 'skill',
@@ -953,7 +971,7 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         sectionTitleKey: 'agentInput.suggestionGroups.skills',
         icon: () => React.createElement(Icon, { name: 'sparkle', size: 16 }),
         resolve: resolveSkillSuggestions,
-        applySelection: applySkillSelection,
+        applySelection: applySelectionEffect,
     },
     slashCommand: {
         id: 'slashCommand',

@@ -1,9 +1,11 @@
-import { mkdir } from 'node:fs/promises';
+import { chmod, mkdir } from 'node:fs/promises';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
+import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalState';
+import { sessionProcessEnvironment } from './lifecycle/hostedSessionScope';
 
 function sanitizePathSegment(value: string): string {
   return String(value ?? '')
@@ -24,7 +26,7 @@ function sanitizeEnvKeySegment(value: string): string {
 }
 
 function parseEnvBoundedInt(name: string, opts: Readonly<{ min: number; max: number; fallback: number }>): number {
-  const raw = process.env[name];
+  const raw = sessionProcessEnvironment()[name];
   if (typeof raw !== 'string' || raw.trim().length === 0) return opts.fallback;
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed)) return opts.fallback;
@@ -47,13 +49,13 @@ export function resolveSubprocessArtifactsDir(params: Readonly<{
   const perAgentKey = `HAPPIER_${upper}_DEBUG_ARTIFACTS_DIR`;
   const overrideKeys = [perAgentKey, ...(params.envOverrides ?? [])];
   for (const key of overrideKeys) {
-    const raw = process.env[key];
+    const raw = sessionProcessEnvironment()[key];
     if (typeof raw === 'string' && raw.trim().length > 0) {
       return raw.trim();
     }
   }
 
-  const globalRoot = process.env.HAPPIER_DEBUG_ARTIFACTS_DIR;
+  const globalRoot = sessionProcessEnvironment().HAPPIER_DEBUG_ARTIFACTS_DIR;
   if (typeof globalRoot === 'string' && globalRoot.trim().length > 0) {
     return join(globalRoot.trim(), 'subprocess', agentName);
   }
@@ -65,7 +67,7 @@ export async function createBoundedTextFileAppender(params: Readonly<{
   filePath: string;
   maxBytes: number;
 }>): Promise<BoundedTextFileAppender> {
-  await mkdir(dirname(params.filePath), { recursive: true });
+  await mkdir(dirname(params.filePath), { recursive: true, mode: 0o700 });
 
   let stream: WriteStream | null = createWriteStream(params.filePath, { flags: 'a', mode: 0o600 });
   let bytesWritten = 0;
@@ -115,7 +117,7 @@ export async function createSubprocessStderrAppender(params: Readonly<{
   label: string;
   envOverrides?: ReadonlyArray<string>;
 }>): Promise<BoundedTextFileAppender | null> {
-  const enabledRaw = process.env.HAPPIER_SUBPROCESS_ARTIFACTS_ENABLED;
+  const enabledRaw = sessionProcessEnvironment().HAPPIER_SUBPROCESS_ARTIFACTS_ENABLED;
   if (typeof enabledRaw === 'string' && ['0', 'false', 'no'].includes(enabledRaw.trim().toLowerCase())) {
     return null;
   }
@@ -124,7 +126,13 @@ export async function createSubprocessStderrAppender(params: Readonly<{
   if (maxBytes === 0) return null;
   const dir = resolveSubprocessArtifactsDir({ agentName: params.agentName, envOverrides: params.envOverrides });
   try {
-    await mkdir(dir, { recursive: true });
+    if (dir === join(configuration.happyHomeDir, 'cli', 'logs', 'subprocess', sanitizePathSegment(params.agentName))) {
+      const cliRoot = join(configuration.happyHomeDir, 'cli');
+      await mkdir(cliRoot, { recursive: true, mode: 0o711 });
+      if (process.platform !== 'win32') await chmod(cliRoot, 0o711);
+      await ensureProtectedLocalStateDirectory(join(cliRoot, 'logs'), { authority: 'owned' });
+    }
+    await mkdir(dir, { recursive: true, mode: 0o700 });
     const stamp = Date.now();
     const pidSuffix = typeof params.pid === 'number' && Number.isFinite(params.pid) ? `-pid-${params.pid}` : '';
     const filePath = join(dir, `${sanitizePathSegment(params.label)}-stderr-${stamp}${pidSuffix}.log`);

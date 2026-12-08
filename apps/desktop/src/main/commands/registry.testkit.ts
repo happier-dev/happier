@@ -1,9 +1,15 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after } from 'node:test';
+import { DesktopWindowChrome } from '../windowChrome';
 import type { App } from 'electron';
 
 import { DesktopEventBus } from '../ipc/eventBus';
 import { createLoginItemWriter } from '../loginItem';
 import { DesktopQuitLifecycle } from '../quitLifecycle';
+import { HttpTransportState } from './httpTransport';
 import { createCommandRegistry } from './registry';
 import type { CommandContext } from './types';
 
@@ -29,8 +35,15 @@ export function createHarness(options: Readonly<{
     isPackaged?: boolean;
     development?: boolean;
     rejectLoginItemWrite?: boolean;
+    windowChrome?: DesktopWindowChrome;
+    appVersion?: string;
 }> = {}) {
     const eventBus = new DesktopEventBus();
+    const userData = mkdtempSync(join(tmpdir(), 'happier-window-chrome-registry-'));
+    after(() => rmSync(userData, { recursive: true, force: true }));
+    const windowChrome = options.windowChrome ?? new DesktopWindowChrome({
+        platform: options.platform ?? 'darwin', userDataPath: () => userData,
+    });
     const shown: number[] = [];
     let autostartEnabled = false;
     const loginItemWrites: Array<Readonly<{ openAtLogin: boolean }>> = [];
@@ -42,16 +55,23 @@ export function createHarness(options: Readonly<{
     const desktopFileCalls: Array<readonly [string, ...unknown[]]> = [];
     const app = new EventEmitter();
     let quitCalls = 0;
+    const exitCodes: number[] = [];
     const quitLifecycle = new DesktopQuitLifecycle({
         // Electron is the process boundary; keep the real quit owner and event bridge beneath it.
-        app: Object.assign(app, { quit: () => { quitCalls += 1; } }) as unknown as Pick<App, 'on' | 'quit'>,
+        app: Object.assign(app, {
+            quit: () => { quitCalls += 1; },
+            exit: (code: number) => { exitCodes.push(code); },
+        }) as unknown as Pick<App, 'on' | 'quit' | 'exit'>,
         eventBus,
+        releaseHttpRequests: () => {},
         ensureMainWindow: async () => {},
         showMainWindow: () => { shown.push(1); },
         shutdownForProcessExit: async () => {},
     });
     const registry = createCommandRegistry({
         eventBus,
+        httpTransport: new HttpTransportState(),
+        getAppVersion: () => options.appVersion ?? '0.3.electron-wrapper',
         quitLifecycle,
         showMainWindow: () => {
             shown.push(1);
@@ -135,7 +155,7 @@ export function createHarness(options: Readonly<{
                 desktopFileCalls.push(['reveal', path]);
             },
         },
-        platform: 'darwin',
+        windowChrome,
     });
     const sender = createFakeSender();
     const context = {
@@ -162,5 +182,6 @@ export function createHarness(options: Readonly<{
         loginItemWrites,
         app,
         readQuitCalls: () => quitCalls,
+        readExitCodes: () => exitCodes,
     };
 }

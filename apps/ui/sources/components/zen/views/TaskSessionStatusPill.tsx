@@ -5,7 +5,7 @@ import { WORK_STATUS_PILL_VARIANT } from '@/components/work/status/resolveWorkSt
 import { sessionWorkStatusFactsFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
 import { useServerCredentialAccountScopes } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { storage, useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
+import { useStorage, useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { projectTaskSessionLinks, type TaskSessionLink } from '@/sync/domains/todos/taskSessionLink';
 import { useSessionStatus } from '@/utils/sessions/sessionUtils';
@@ -37,8 +37,8 @@ export function TaskSessionStatusPill({ link }: Readonly<{ link: TaskSessionLink
 
 /** The latest linked attempt's status, subscribed locally to this task and Session. */
 export function TaskStatusPill({ taskId }: Readonly<{ taskId: string }>) {
-    const linkedSessions = storage((state) => state.todoState?.todos[taskId]?.linkedSessions);
-    const scope = storage((state) => state.profileScope);
+    const linkedSessions = useStorage((state) => state.todoState?.todos[taskId]?.linkedSessions);
+    const scope = useStorage((state) => state.profileScope);
     const link = React.useMemo(() => projectTaskSessionLinks({ linkedSessions }, scope)[0], [linkedSessions, scope]);
     return link ? <TaskSessionStatusPill link={link} /> : null;
 }

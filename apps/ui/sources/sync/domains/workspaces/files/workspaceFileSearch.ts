@@ -1,25 +1,42 @@
-import type Fuse from 'fuse.js';
-import { WORKSPACE_FILE_LIST_MAX_RESULTS } from '@happier-dev/protocol/machines/workspaceFiles';
+import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import type { FileSearchItem } from '@/sync/domains/fileSystem/fileSearchItem';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import { machineFilesystemListDirectory } from '@/sync/ops/machineFileBrowser';
+import { workspaceListDirectory } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
+import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { machineWorkspaceFileList, type MachineWorkspaceFileListErrorCode } from '@/sync/ops/machineWorkspaceFileList';
-import { AsyncLock } from '@/utils/system/lock';
-import { createWorkspaceFileSearchIndex as createFuse, normalizeFileSearchText, rankFileSearchResults } from './workspaceFileSearchMatcher';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { createWorkspaceFileSearchIndex, rankFileSearchResults, type WorkspaceFileSearchIndex } from './workspaceFileSearchMatcher';
+import { subscribeWorkspaceRepositoryDirectoryRevision } from './workspaceRepositoryDirectoryRevision';
 
 type WorkspaceCache = {
     files: FileSearchItem[];
-    fuse: Fuse<FileSearchItem> | null;
-    fileFuse: Fuse<FileSearchItem> | null;
+    onlyFiles: FileSearchItem[];
+    onlyFolders: FileSearchItem[];
+    paths: Set<string>;
+    filePaths: Set<string>;
+    index: WorkspaceFileSearchIndex | null;
+    fileIndex: WorkspaceFileSearchIndex | null;
+    localIndex: Readonly<{
+        recent: readonly FileSearchItem[];
+        changed: readonly Readonly<{ fullPath: string; fileName: string; filePath: string }>[];
+        index: WorkspaceLocalFileIndex;
+    }> | null;
     truncated: boolean;
     initialized: boolean;
-    lastRefresh: number;
-    refreshLock: AsyncLock;
+    refresh: Promise<void> | null;
+    signal: AbortSignal;
+    dispose(): void;
 };
+
+export type WorkspaceLocalFileIndex = Readonly<{
+    files: readonly FileSearchItem[];
+    byPath: ReadonlyMap<string, FileSearchItem>;
+    search(query: string): FileSearchItem[];
+}>;
 
 type WorkspaceCachePartition = {
     caches: Map<string, WorkspaceCache>;
@@ -36,7 +53,7 @@ export type WorkspaceFileSearchAccountLifetime = Readonly<{
 export class WorkspaceFileSearchUnavailableError extends Error {
     readonly code = 'WORKSPACE_FILE_SEARCH_UNAVAILABLE';
 
-    constructor(readonly errorCode?: MachineWorkspaceFileListErrorCode) {
+    constructor(readonly errorCode?: MachineWorkspaceFileListErrorCode, readonly details?: FilesystemEffectFailureDetailsV1) {
         super('Workspace file search is unavailable');
         this.name = 'WorkspaceFileSearchUnavailableError';
     }
@@ -96,6 +113,13 @@ function buildFileItemsFromPaths(filePaths: string[]): FileSearchItem[] {
         if (!fullPath) continue;
         const parts = fullPath.split('/').filter(Boolean);
         if (parts.length === 0) continue;
+        if (fullPath.endsWith('/')) {
+            // A folder record (`a/b/`): the folder itself, empty or not, with its ancestors.
+            for (let dirPath = parts.join('/'); dirPath && !directories.has(dirPath); dirPath = dirPath.slice(0, Math.max(0, dirPath.lastIndexOf('/')))) {
+                directories.add(dirPath);
+            }
+            continue;
+        }
 
         const fileName = parts[parts.length - 1] ?? fullPath;
         const parentPath = parts.slice(0, -1).join('/');
@@ -196,7 +220,7 @@ function getOrCreateWorkspaceCachePartition(
     workspaceCachePartitions.set(lifetime, created);
     if (lifetime) {
         created.retirement = lifetime.onRetire(() => {
-            created.caches.clear();
+            clearWorkspaceCachePartition(created);
             if (workspaceCachePartitions.get(lifetime) === created) {
                 workspaceCachePartitions.delete(lifetime);
             }
@@ -212,17 +236,42 @@ function getOrCreateWorkspaceCache(
 ): WorkspaceCache {
     const existing = partition.caches.get(workspaceCacheKey);
     if (existing) return existing;
+    const controller = new AbortController();
+    // SCM's pushed revision owns inventory invalidation, including a build in flight.
+    const unsubscribeRevision = subscribeWorkspaceRepositoryDirectoryRevision(workspaceCacheKey, () => {
+        clearWorkspaceCache(partition, workspaceCacheKey);
+    });
     const created: WorkspaceCache = {
         files: [],
-        fuse: null,
-        fileFuse: null,
+        onlyFiles: [],
+        onlyFolders: [],
+        paths: new Set(),
+        filePaths: new Set(),
+        index: null,
+        fileIndex: null,
+        localIndex: null,
         truncated: false,
         initialized: false,
-        lastRefresh: 0,
-        refreshLock: new AsyncLock(),
+        refresh: null,
+        signal: controller.signal,
+        dispose() {
+            unsubscribeRevision();
+            controller.abort();
+        },
     };
     partition.caches.set(workspaceCacheKey, created);
     return created;
+}
+
+function clearWorkspaceCache(partition: WorkspaceCachePartition, workspaceCacheKey: string): void {
+    const cache = partition.caches.get(workspaceCacheKey);
+    if (!cache) return;
+    partition.caches.delete(workspaceCacheKey);
+    cache.dispose();
+}
+
+function clearWorkspaceCachePartition(partition: WorkspaceCachePartition): void {
+    for (const key of partition.caches.keys()) clearWorkspaceCache(partition, key);
 }
 
 /**
@@ -245,21 +294,26 @@ async function buildFileItemsFromRipgrep(
     address: WorkspaceScopeBase,
     accountId: string | null,
     signal: AbortSignal | undefined,
+    callerContext?: ActionExecutorContext,
 ): Promise<Readonly<{ files: FileSearchItem[]; truncated: boolean }> | null> {
     throwIfWorkspaceFileSearchAborted(signal);
     const res = await machineWorkspaceFileList(
         address.machineId,
-        { rootPath: address.rootPath, includeHidden: true, limit: WORKSPACE_FILE_LIST_MAX_RESULTS },
+        { rootPath: address.rootPath, includeHidden: true, ...(address.workspace ? { workspace: address.workspace } : {}) },
         {
             serverId: address.serverId,
+            callerContext,
             ...(accountId ? { accountId } : {}),
             ...(signal ? { signal } : {}),
         },
     );
     throwIfWorkspaceFileSearchAborted(signal);
     if (!res.ok) {
-        // A confirmed missing root cannot be repaired by walking the same root.
-        if (res.errorCode === 'root_not_found') throw new WorkspaceFileSearchUnavailableError(res.errorCode);
+        // The Action owner has refused this read. A different listing route
+        // cannot replace that admission; native capability failures may fall back.
+        if ('error' in res || res.errorCode === 'root_not_found' || res.errorCode === 'filesystem_identity_custody_unavailable') {
+            throw new WorkspaceFileSearchUnavailableError(res.errorCode, res.details);
+        }
         return null;
     }
     return { files: buildFileItemsFromPaths(res.paths), truncated: res.truncated };
@@ -269,40 +323,33 @@ async function buildFileItemsFromRipgrepGlob(
     address: WorkspaceScopeBase,
     accountId: string | null,
     query: string,
-    limit: number,
     signal: AbortSignal | undefined,
+    callerContext?: ActionExecutorContext,
 ): Promise<Readonly<{ files: FileSearchItem[]; truncated: boolean }> | null> {
     throwIfWorkspaceFileSearchAborted(signal);
     const trimmed = query.trim();
     if (!trimmed) return null;
 
-    const resultLimit = Math.min(WORKSPACE_FILE_LIST_MAX_RESULTS, Math.max(50, limit * 5));
     const res = await machineWorkspaceFileList(
         address.machineId,
-        { rootPath: address.rootPath, query: trimmed, includeHidden: true, limit: resultLimit },
+        { rootPath: address.rootPath, query: trimmed, includeHidden: true, ...(address.workspace ? { workspace: address.workspace } : {}) },
         {
             serverId: address.serverId,
+            callerContext,
             ...(accountId ? { accountId } : {}),
             ...(signal ? { signal } : {}),
         },
     );
     throwIfWorkspaceFileSearchAborted(signal);
-    if (!res.ok) throw new WorkspaceFileSearchUnavailableError(res.errorCode);
+    if (!res.ok) throw new WorkspaceFileSearchUnavailableError(res.errorCode, 'details' in res ? res.details : undefined);
     return { files: buildFileItemsFromPaths(res.paths), truncated: res.truncated };
-}
-
-function joinPathAbsolute(rootPath: string, directoryPath: string): string {
-    const root = rootPath.replace(/\/+$/g, '');
-    const rel = directoryPath.replace(/^\/+/g, '');
-    if (!root) return rel;
-    if (!rel) return root;
-    return `${root}/${rel}`;
 }
 
 async function buildFileItemsFromDirectoryFallback(
     input: WorkspaceScopeBase,
     accountId: string | null,
     signal: AbortSignal | undefined,
+    callerContext?: ActionExecutorContext,
 ): Promise<Readonly<{ files: FileSearchItem[]; truncated: boolean }> | null> {
     const files: FileSearchItem[] = [];
     const queue: string[] = [''];
@@ -310,30 +357,31 @@ async function buildFileItemsFromDirectoryFallback(
     let answered = false;
     let truncated = false;
 
-    while (queue.length > 0 && files.length < WORKSPACE_FILE_LIST_MAX_RESULTS) {
+    while (queue.length > 0) {
         throwIfWorkspaceFileSearchAborted(signal);
         const directoryPath = queue.shift() ?? '';
-        const absPath = joinPathAbsolute(input.rootPath, directoryPath);
-        let response: Awaited<ReturnType<typeof machineFilesystemListDirectory>> | undefined;
+        let response: Awaited<ReturnType<typeof workspaceListDirectory>>;
         try {
-            response = await machineFilesystemListDirectory(
-                input.machineId,
-                { path: absPath, includeFiles: true },
-                {
-                    serverId: input.serverId,
-                    ...(accountId ? { accountId } : {}),
-                    ...(signal ? { signal } : {}),
-                },
-            );
+            response = await workspaceListDirectory(workspaceFileSystemTargetFromScope(input), directoryPath, {
+                callerContext,
+                ...(accountId ? { accountId } : {}),
+                ...(signal ? { signal } : {}),
+            });
         } catch (error) {
             if (signal?.aborted) throw error;
+            truncated = true;
             continue;
         }
         throwIfWorkspaceFileSearchAborted(signal);
-        if (!response.ok || !Array.isArray(response.entries)) {
+        if (!response.success && response.errorCode === 'filesystem_identity_custody_unavailable') {
+            throw new WorkspaceFileSearchUnavailableError(response.errorCode, response.details);
+        }
+        if (!response.success || !Array.isArray(response.entries)) {
+            truncated = true;
             continue;
         }
         answered = true;
+        truncated ||= response.truncated === true;
 
         for (const entry of response.entries) {
             throwIfWorkspaceFileSearchAborted(signal);
@@ -352,7 +400,7 @@ async function buildFileItemsFromDirectoryFallback(
                     fileType: 'folder',
                 });
 
-                if (!visited.has(nestedDirectory) && files.length < WORKSPACE_FILE_LIST_MAX_RESULTS) {
+                if (!visited.has(nestedDirectory)) {
                     visited.add(nestedDirectory);
                     queue.push(nestedDirectory);
                 }
@@ -368,14 +416,10 @@ async function buildFileItemsFromDirectoryFallback(
                 });
             }
 
-            if (files.length >= WORKSPACE_FILE_LIST_MAX_RESULTS) {
-                truncated = true;
-                break;
-            }
         }
     }
 
-    return answered ? { files, truncated: truncated || queue.length > 0 } : null;
+    return answered ? { files, truncated } : null;
 }
 
 async function ensureCacheValid(input: Readonly<{
@@ -384,60 +428,79 @@ async function ensureCacheValid(input: Readonly<{
     workspaceCacheKey: string;
     accountLifetime: WorkspaceFileSearchAccountLifetime | null;
     signal?: AbortSignal;
-}>): Promise<void> {
+    callerContext?: ActionExecutorContext;
+}>): Promise<WorkspaceCache> {
     const cache = getOrCreateWorkspaceCache(input.partition, input.workspaceCacheKey);
-    const now = Date.now();
     throwIfWorkspaceFileSearchAborted(input.signal);
     throwIfWorkspaceFileSearchAccountRetired(input.accountLifetime);
 
     // Cache is invalidated explicitly by SCM snapshot updates and user refresh actions.
     if (cache.initialized) {
-        return;
+        return cache;
     }
 
-    const refresh = cache.refreshLock.inLock(async () => {
-        throwIfWorkspaceFileSearchAborted(input.signal);
-        throwIfWorkspaceFileSearchAccountRetired(input.accountLifetime);
-        const nowInner = Date.now();
-        // Skip refresh if we re-indexed very recently; avoids hammering ripgrep on each keystroke.
-        if (nowInner - cache.lastRefresh < 1000) return;
-
+    // Keystrokes cancel their wait, not the shared inventory needed by the next query.
+    cache.refresh ??= (async () => {
+        const signal = cache.signal;
         const address = input.scope;
-
-        let result: Readonly<{ files: FileSearchItem[]; truncated: boolean }> | null = null;
         try {
-            result = await buildFileItemsFromRipgrep(
-                address,
-                readWorkspaceFileSearchAccountId(input.accountLifetime),
-                input.signal,
-            );
+            let result: Readonly<{ files: FileSearchItem[]; truncated: boolean }> | null = null;
+            try {
+                result = await buildFileItemsFromRipgrep(
+                    address,
+                    readWorkspaceFileSearchAccountId(input.accountLifetime),
+                    signal,
+                    input.callerContext,
+                );
+            } catch (error) {
+                if (signal.aborted) throw error;
+                if (error instanceof WorkspaceFileSearchUnavailableError) throw error;
+            }
+
+            throwIfWorkspaceFileSearchAborted(signal);
+            if (!result) {
+                result = await buildFileItemsFromDirectoryFallback(
+                    address,
+                    readWorkspaceFileSearchAccountId(input.accountLifetime),
+                    signal,
+                    input.callerContext,
+                );
+            }
+            throwIfWorkspaceFileSearchAccountRetired(input.accountLifetime);
+            throwIfWorkspaceFileSearchAborted(signal);
+            if (!result) throw new WorkspaceFileSearchUnavailableError();
+
+            cache.files = result.files;
+            cache.truncated = result.truncated;
+            cache.initialized = true;
+            indexWorkspaceFiles(cache);
         } catch (error) {
-            if (input.signal?.aborted) throw error;
-            if (error instanceof WorkspaceFileSearchUnavailableError && error.errorCode === 'root_not_found') throw error;
-            result = null;
+            throwIfWorkspaceFileSearchAccountRetired(input.accountLifetime);
+            throw error;
+        } finally {
+            cache.refresh = null;
         }
+    })();
+    await awaitWorkspaceFileSearchWork(cache.refresh, input.signal);
+    return cache;
+}
 
-        throwIfWorkspaceFileSearchAborted(input.signal);
-        if (!result) {
-            result = await buildFileItemsFromDirectoryFallback(
-                address,
-                readWorkspaceFileSearchAccountId(input.accountLifetime),
-                input.signal,
-            );
+function indexWorkspaceFiles(cache: WorkspaceCache): void {
+    cache.onlyFiles = [];
+    cache.onlyFolders = [];
+    cache.filePaths = new Set();
+    cache.paths = new Set();
+    for (const file of cache.files) {
+        cache.paths.add(file.fullPath);
+        if (file.fileType === 'file') {
+            cache.onlyFiles.push(file);
+            cache.filePaths.add(file.fullPath);
+        } else {
+            cache.onlyFolders.push(file);
         }
-        throwIfWorkspaceFileSearchAborted(input.signal);
-        throwIfWorkspaceFileSearchAccountRetired(input.accountLifetime);
-        if (!result) throw new WorkspaceFileSearchUnavailableError();
-
-        cache.files = result.files;
-        cache.truncated = result.truncated;
-        cache.initialized = true;
-        cache.lastRefresh = now;
-        cache.fuse = result.files.length > 0 ? createFuse(result.files) : null;
-        const onlyFiles = result.files.filter((item) => item.fileType === 'file');
-        cache.fileFuse = onlyFiles.length > 0 ? createFuse(onlyFiles) : null;
-    });
-    await awaitWorkspaceFileSearchWork(refresh, input.signal);
+    }
+    cache.index = cache.files.length > 0 ? createWorkspaceFileSearchIndex(cache.files) : null;
+    cache.fileIndex = cache.onlyFiles.length > 0 ? createWorkspaceFileSearchIndex(cache.onlyFiles) : null;
 }
 
 export const workspaceFileSearchCache = {
@@ -446,6 +509,35 @@ export const workspaceFileSearchCache = {
         if (!lifetime.isCurrent()) return null;
         const key = tryBuildWorkspaceCacheKey(scope);
         return key ? workspaceCachePartitions.get(lifetime)?.caches.get(key)?.files ?? null : null;
+    },
+    /** File membership is admitted with the listing, rather than rebuilt by every Recent/query reader. */
+    readFilePaths(scope: WorkspaceScopeBase, lifetime: WorkspaceFileSearchAccountLifetime): ReadonlySet<string> | null {
+        if (!lifetime.isCurrent()) return null;
+        const key = tryBuildWorkspaceCacheKey(scope);
+        const cache = key ? workspaceCachePartitions.get(lifetime)?.caches.get(key) : null;
+        return cache?.initialized ? cache.filePaths : null;
+    },
+    /** Offline quick open indexes its admitted Recent/Changed inventory in this same retiring workspace owner. */
+    readLocalIndex(scope: WorkspaceScopeBase, lifetime: WorkspaceFileSearchAccountLifetime, input: Readonly<{
+        recent: readonly FileSearchItem[];
+        changed: readonly Readonly<{ fullPath: string; fileName: string; filePath: string }>[];
+    }>): WorkspaceLocalFileIndex | null {
+        if (!lifetime.isCurrent()) return null;
+        const key = tryBuildWorkspaceCacheKey(scope);
+        if (!key) return null;
+        const cache = getOrCreateWorkspaceCache(getOrCreateWorkspaceCachePartition(lifetime), key);
+        if (cache.localIndex?.recent === input.recent && cache.localIndex.changed === input.changed) return cache.localIndex.index;
+        const byPath = new Map<string, FileSearchItem>();
+        for (const file of input.recent) byPath.set(file.fullPath, file);
+        for (const file of input.changed) byPath.set(file.fullPath, {
+            fullPath: file.fullPath, fileName: file.fileName, filePath: file.filePath, fileType: 'file',
+        });
+        const files = [...byPath.values()];
+        const matcher = createWorkspaceFileSearchIndex(files);
+        const index: WorkspaceLocalFileIndex = { files, byPath,
+            search: query => rankFileSearchResults(matcher.search(query), query) };
+        cache.localIndex = { ...input, index };
+        return index;
     },
     /**
      * Drops one workspace's index, addressed by the same scope that fills it — so a clear
@@ -459,13 +551,13 @@ export const workspaceFileSearchCache = {
         const workspaceCacheKey = tryBuildWorkspaceCacheKey(scope);
         if (!workspaceCacheKey) return;
         for (const partition of workspaceCachePartitions.values()) {
-            partition.caches.delete(workspaceCacheKey);
+            clearWorkspaceCache(partition, workspaceCacheKey);
         }
     },
 
     clearAll() {
         for (const partition of workspaceCachePartitions.values()) {
-            partition.caches.clear();
+            clearWorkspaceCachePartition(partition);
         }
     },
 };
@@ -490,15 +582,17 @@ export type WorkspaceFileSearchInput = Readonly<{
     scope: WorkspaceScopeBase;
     query: string;
     limit?: number;
-    threshold?: number;
     resultType?: FileSearchItem['fileType'];
     /** Explicit captured lifetime; otherwise the addressed Home's credentials own the search. */
     accountLifetime?: WorkspaceFileSearchAccountLifetime;
     signal?: AbortSignal;
+    callerContext?: ActionExecutorContext;
     includeCoverage?: boolean;
     /** Arbitrary directory browsers query the daemon glob directly, without a workspace index. */
     mode?: 'fuzzy' | 'glob';
     includeHidden?: boolean;
+    /** Glob mode: levels below the root to search (`1` = its direct children). */
+    maxDepth?: number;
 }>;
 
 export function searchWorkspaceFiles(
@@ -526,19 +620,39 @@ export async function searchWorkspaceFiles(
     if (input.mode === 'glob') {
         const response = await machineWorkspaceFileList(input.scope.machineId, {
             rootPath: input.scope.rootPath,
+            ...(input.scope.workspace ? { workspace: input.scope.workspace } : {}),
             query: input.query.trim(),
             includeHidden: input.includeHidden ?? true,
-            ...(input.limit === undefined ? {} : { limit: Math.min(WORKSPACE_FILE_LIST_MAX_RESULTS, Math.max(1, Math.floor(input.limit))) }),
+            ...(input.resultType ? { resultType: input.resultType } : {}),
+            ...(input.maxDepth === undefined ? {} : { maxDepth: input.maxDepth }),
+            ...(input.limit === undefined ? {} : { limit: Math.max(1, Math.floor(input.limit)) }),
         }, {
             serverId: input.scope.serverId,
+            callerContext: input.callerContext,
             ...(readWorkspaceFileSearchAccountId(accountLifetime) ? { accountId: readWorkspaceFileSearchAccountId(accountLifetime) } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
         });
         throwIfWorkspaceFileSearchAborted(input.signal);
         throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
-        if (!response.ok) throw new WorkspaceFileSearchUnavailableError(response.errorCode);
+        if (!response.ok) throw new WorkspaceFileSearchUnavailableError(response.errorCode, 'details' in response ? response.details : undefined);
         const items = buildFileItemsFromPaths(response.paths);
-        return project(input.resultType ? items.filter((item) => item.fileType === input.resultType) : items, response.truncated);
+        const searchableItems = input.resultType ? items.filter((item) => item.fileType === input.resultType) : items;
+        // The daemon bounds the transport page; the shared matcher owns the
+        // stable relevance order consumed by every filename picker.
+        const query = input.query.trim();
+        const rankedItems = query
+            ? rankFileSearchResults(
+                createWorkspaceFileSearchIndex(searchableItems).search(query),
+                query,
+                limit + 1,
+            )
+            : searchableItems;
+        if (!query) return project(rankedItems, response.truncated);
+        const rankedPaths = new Set(rankedItems.map((item) => item.fullPath));
+        return project([
+            ...rankedItems,
+            ...searchableItems.filter((item) => !rankedPaths.has(item.fullPath)),
+        ], response.truncated);
     }
     const partition = getOrCreateWorkspaceCachePartition(accountLifetime);
     // Fails closed on a scope that names no workspace, exactly as the empty-key guard this
@@ -546,23 +660,22 @@ export async function searchWorkspaceFiles(
     const workspaceCacheKey = tryBuildWorkspaceCacheKey(input.scope);
     if (!workspaceCacheKey) return project([], false);
 
-    await ensureCacheValid({
+    const cache = await ensureCacheValid({
         scope: input.scope,
         partition,
         workspaceCacheKey,
         accountLifetime,
+        callerContext: input.callerContext,
         ...(input.signal ? { signal: input.signal } : {}),
     });
     throwIfWorkspaceFileSearchAborted(input.signal);
     throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
 
-    const cache = getOrCreateWorkspaceCache(partition, workspaceCacheKey);
-
-    if ((!cache.fuse || cache.files.length === 0) && !cache.truncated) {
+    if ((!cache.index || cache.files.length === 0) && !cache.truncated) {
         return project([], false);
     }
     const searchableFiles = input.resultType
-        ? cache.files.filter((item) => item.fileType === input.resultType)
+        ? input.resultType === 'file' ? cache.onlyFiles : cache.onlyFolders
         : cache.files;
     if (searchableFiles.length === 0 && !cache.truncated) return project([], false);
 
@@ -572,35 +685,31 @@ export async function searchWorkspaceFiles(
         return project(searchableFiles, cache.truncated);
     }
 
-    const threshold = typeof input.threshold === 'number' && Number.isFinite(input.threshold)
-        ? Math.max(0, Math.min(1, input.threshold))
-        : 0.3;
-
-    const fuse = input.resultType === 'file' && threshold === 0.3
-        ? cache.fileFuse
+    const index = input.resultType === 'file'
+        ? cache.fileIndex
         : input.resultType
-        ? createFuse(searchableFiles, threshold)
-        : threshold === 0.3 ? cache.fuse : createFuse(cache.files, threshold);
-    const cachedResults = fuse?.search(normalizeFileSearchText(query)) ?? [];
-    if (cachedResults.length > 0 && !cache.truncated) {
+        ? createWorkspaceFileSearchIndex(searchableFiles)
+        : cache.index;
+    const cachedResults = index?.search(query) ?? [];
+    if (!cache.truncated) {
         throwIfWorkspaceFileSearchAborted(input.signal);
-        return project(rankFileSearchResults(cachedResults.map((r) => r.item), query), false);
+        return project(rankFileSearchResults(cachedResults, query, limit + 1), false);
     }
 
     const globResult = await buildFileItemsFromRipgrepGlob(
         input.scope,
         readWorkspaceFileSearchAccountId(accountLifetime),
         query,
-        limit,
         input.signal,
+        input.callerContext,
     );
     throwIfWorkspaceFileSearchAborted(input.signal);
     throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
     if (!globResult) {
-        return project(rankFileSearchResults(cachedResults.map((result) => result.item), query), cache.truncated);
+        return project(rankFileSearchResults(cachedResults, query, limit + 1), cache.truncated);
     }
 
-    const known = new Set(cache.files.map((f) => f.fullPath));
+    const known = cache.paths;
     let changed = false;
     for (const item of globResult.files) {
         if (!known.has(item.fullPath)) {
@@ -611,9 +720,7 @@ export async function searchWorkspaceFiles(
     }
     if (changed) {
         throwIfWorkspaceFileSearchAccountRetired(accountLifetime);
-        cache.fuse = createFuse(cache.files);
-        const onlyFiles = cache.files.filter((item) => item.fileType === 'file');
-        cache.fileFuse = onlyFiles.length > 0 ? createFuse(onlyFiles) : null;
+        indexWorkspaceFiles(cache);
     }
     // A targeted query can discover that the canonical workspace corpus is still
     // incomplete. Retain that fact on the lifetime-scoped cache so an identical
@@ -623,9 +730,10 @@ export async function searchWorkspaceFiles(
 
     throwIfWorkspaceFileSearchAborted(input.signal);
     const mergedSearchable = input.resultType
-        ? cache.files.filter((item) => item.fileType === input.resultType)
+        ? input.resultType === 'file' ? cache.onlyFiles : cache.onlyFolders
         : cache.files;
-    const mergedFuse = createFuse(mergedSearchable, threshold);
-    const merged = rankFileSearchResults(mergedFuse.search(normalizeFileSearchText(query)).map((result) => result.item), query);
+    const mergedIndex = input.resultType === 'file' ? cache.fileIndex
+        : !input.resultType ? cache.index : createWorkspaceFileSearchIndex(mergedSearchable);
+    const merged = rankFileSearchResults(mergedIndex?.search(query) ?? [], query, limit + 1);
     return project(merged, cache.truncated || globResult.truncated);
 }

@@ -4,8 +4,12 @@ import { resolveMachineAgentState } from './resolveMachineAgentState';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesAccountGroupOptionsByServiceId } from '@happier-dev/agents';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
+import { isSessionModelRefSourceBound, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { areTeamResourceConnectedServiceSelectionsEqual } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
+import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { formatConnectedAccountNameInline, presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
 const NATIVE_LOGIN = { login_terminal: 'terminal', status_only: 'statusOnly', manual_only: 'manual', unsupported: 'unsupported' } as const;
 
@@ -27,25 +31,40 @@ export function resolveMachineAgentSignIn(input: Readonly<{
         if (!binding || binding.source === 'native') return { ...service, connected: false, healthy: false };
         if (binding.source === 'team_resource') {
             const resource = input.teamCredentialResources?.find((resource) => resource.id === binding.resourceId
-                && resource.readiness.kind === 'available'
+                && readTeamCredentialDeliveryReadinessV1(resource.readiness, binding.deliveryMode).kind === 'available'
                 && resource.connectedServiceSelections.some((selection) => selection.resourceId === binding.resourceId
                     && areTeamResourceConnectedServiceSelectionsEqual(selection, binding)));
             return { ...service, connected: true, healthy: Boolean(resource) };
         }
-        const profileId = binding.selection === 'profile' ? binding.profileId
-            : input.groupOptionsByServiceId?.[service.serviceId]?.find((group) => group.groupId === binding.groupId)?.activeProfileId;
+        const group = binding.selection === 'group'
+            ? input.groupOptionsByServiceId?.[service.serviceId]?.find(group => group.groupId === binding.groupId)
+            : undefined;
+        if (group?.activeSharedSource) {
+            const { teamId, resourceId } = group.activeSharedSource;
+            const resource = input.teamCredentialResources?.find(candidate => candidate.id === resourceId && candidate.teamId === teamId);
+            const healthy = resource != null && readTeamCredentialDeliveryReadinessV1(resource.readiness, 'brokered').kind === 'available'
+                && resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'brokered');
+            return { ...service, connected: true, healthy, profileLabel: group.label };
+        }
+        const profileId = binding.selection === 'profile' ? binding.profileId : group?.activeProfileId;
         const profile = service.profiles?.find((profile) => profile.profileId === profileId);
-        return { ...service, connected: Boolean(profile), healthy: profile?.healthy === true, profileLabel: profile?.profileLabel ?? null };
+        return { ...service, connected: Boolean(profile), healthy: profile?.healthy === true,
+            profileLabel: profile?.providerEmail ? formatConnectedAccountNameInline(presentConnectedAccountName({
+                serviceTitle: service.title, userLabel: profile.profileLabel, email: profile.providerEmail,
+            })) : profile?.profileLabel ?? null };
     });
     const connected = selected.find((service) => service.connected && service.healthy);
     const selectedBindings = Object.entries(input.credentialBindings?.bindingsByServiceId ?? {})
         .filter(([serviceId, binding]) => binding.source !== 'native' && !input.suppressedServiceIds?.has(serviceId));
     const usesConnected = selectedBindings.length > 0;
-    // Absent profile rows mean the projection could not evaluate authentication,
+    // Absent profile rows or a Team catalog mean the projection could not evaluate authentication,
     // unlike an evaluated empty list or a known unhealthy selected profile.
     const unknown = selectedBindings.some(([serviceId, binding]) => {
         const service = input.connectedServices.find((service) => service.serviceId === serviceId);
-        return !service || (binding.source === 'connected' && service.profiles === undefined);
+        const activeShared = binding.source === 'connected' && binding.selection === 'group'
+            && input.groupOptionsByServiceId?.[serviceId]?.find(group => group.groupId === binding.groupId)?.activeSharedSource;
+        return !service || (binding.source === 'connected' && !activeShared && service.profiles === undefined)
+            || ((binding.source === 'team_resource' || activeShared) && input.teamCredentialResources === undefined);
     });
     const status = input.credentialBindingsReady === false ? 'unknown'
         : connected ? 'signedIn' : usesConnected ? unknown ? 'unknown' : 'signedOut' : input.native.status;
@@ -70,31 +89,76 @@ export function resolveMachineAgentSignIn(input: Readonly<{
 }
 
 export type MachineAgentCredentialSelection = Readonly<{
-    credentialBindings: ConnectedServiceBindingsV2 | null;
-    providerRoute?: Readonly<{ ready: boolean; suppressedConnectedServiceIds: readonly string[] }> | null;
+    /** Omission retains the evaluated Account default; null explicitly selects native authentication. */
+    credentialBindings?: ConnectedServiceBindingsV2 | null;
+    /** Selected model intent; authentication stays unknown until its route has been evaluated. */
+    modelRef?: SessionModelRef | null;
+    providerRoute?: Readonly<{
+        ready: boolean;
+        suppressedConnectedServiceIds: readonly string[];
+        /** Exact current Agent declaration, for non-React diagnostic readers that do not hydrate Account profiles. */
+        acceptedConnectedServiceIds?: readonly string[];
+    }> | null;
 }> & Pick<Parameters<typeof resolveMachineAgentSignIn>[0], 'credentialBindingsReady' | 'groupOptionsByServiceId' | 'teamCredentialResources'>;
 
 /** Account-default inventory and explicit Session selection share the same credential decision. */
 export function projectMachineAgentForCredential(agent: MachineAgent | null | undefined, selection: MachineAgentCredentialSelection): MachineAgent | null {
     if (!agent) return null;
+    const modelRef = selection.modelRef;
+    const unreadRoute = selection.providerRoute == null && modelRef != null
+        && isSessionModelRefSourceBound(modelRef);
+    if (selection.credentialBindings === undefined && selection.providerRoute == null
+        && !unreadRoute && selection.credentialBindingsReady !== false) return agent;
     const suppressedServiceIds = new Set((selection.providerRoute?.ready ? selection.providerRoute.suppressedConnectedServiceIds : [])
         .map(resolveQualifiedConnectedAccountServiceKey).filter((key): key is string => key !== null));
-    // Suppression must cover the Agent's actual accepted authentication services,
-    // not merely a same-named service belonging to another plugin.
-    const authenticationRequired = (agent.signIn.native?.required !== false && agent.signIn.connectedServices.length === 0)
-        || agent.signIn.connectedServices.some(service => !suppressedServiceIds.has(service.serviceId))
-        || Object.keys(selection.credentialBindings?.bindingsByServiceId ?? {}).some(serviceId => !suppressedServiceIds.has(serviceId));
+    // The selected route's exact declaration owns accepted services. Inventory
+    // rows can retain an earlier declaration and must not add authentication requirements.
+    const acceptedServiceIds = new Set((selection.providerRoute?.acceptedConnectedServiceIds
+        ?? agent.signIn.connectedServices.map(service => service.serviceId))
+        .map(resolveQualifiedConnectedAccountServiceKey).filter((key): key is string => key !== null));
+    // A Provider-purpose Account binding is admitted by the selected route. Only
+    // bindings in the Agent's declaration belong to native authentication.
+    const credentialBindings = modelRef && 'source' in modelRef && modelRef.source === 'connected_account'
+        && selection.providerRoute?.ready && selection.providerRoute.acceptedConnectedServiceIds !== undefined
+        && selection.credentialBindings
+        ? { ...selection.credentialBindings, bindingsByServiceId: Object.fromEntries(
+            Object.entries(selection.credentialBindings.bindingsByServiceId).filter(([serviceId]) => acceptedServiceIds.has(serviceId)),
+        ) }
+        : selection.credentialBindings;
+    // Selected credentials and an admitted Provider route override native policy;
+    // the shared execution-state resolver owns native authentication requirements.
+    const authenticationRequired = Object.entries(credentialBindings?.bindingsByServiceId ?? {})
+        .some(([serviceId, binding]) => binding.source !== 'native' && !suppressedServiceIds.has(serviceId))
+        ? true : [...acceptedServiceIds].some(serviceId => suppressedServiceIds.has(serviceId))
+            ? false : undefined;
     const signIn = resolveMachineAgentSignIn({
         native: agent.signIn.native ?? { status: agent.signIn.via?.kind === 'connected' ? 'unknown' : agent.signIn.status, loginSupport: 'unsupported' },
         connectedServices: agent.signIn.connectedServices,
         ...selection,
+        credentialBindings,
         suppressedServiceIds,
     });
-    return { ...agent, signIn, state: resolveMachineAgentState({ ...agent, signIn,
+    return { ...agent, signIn: { ...signIn, native: agent.signIn.native }, state: resolveMachineAgentState({ ...agent, signIn,
         // An unread default can make authentication unknown without withdrawing known installation facts.
-        known: !agent.unavailableReason && (agent.installed || (agent.state !== 'unknown' && agent.state !== 'checking')),
+        known: !agent.unavailableReason && ((agent.installed && agent.signIn.native !== undefined) || (agent.state !== 'unknown' && agent.state !== 'checking')),
         checking: agent.state === 'checking',
-        credentialRouteReady: selection.providerRoute?.ready, authenticationRequired }) };
+        credentialRouteReady: selection.credentialBindingsReady === false || unreadRoute ? false : selection.providerRoute?.ready,
+        authenticationRequired }) };
+}
+
+/** Project a held row using the review's selection before its route has been admitted. */
+export function projectMachineAgentForAuthoredSelection(
+    agent: MachineAgent | null | undefined,
+    selection: Parameters<typeof readAuthoredSessionModelRef>[0] & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null }>,
+): MachineAgent | null {
+    if (!agent || agent.stale) return null;
+    return projectMachineAgentForCredential(agent, {
+        credentialBindings: selection.connectedServices,
+        modelRef: readAuthoredSessionModelRef(selection),
+        groupOptionsByServiceId: selection.connectedServices
+            ? Object.fromEntries(agent.signIn.connectedServices.map(service => [service.serviceId, service.groups ?? []]))
+            : undefined,
+    });
 }
 
 export function projectMachineAgent(input: Readonly<{
@@ -102,6 +166,8 @@ export function projectMachineAgent(input: Readonly<{
     definitionId?: string;
     title: string;
     facts: MachineAgentInventoryItem | null;
+    /** Machine-published installation is useful independently of requester probe facts. */
+    installed?: boolean;
     checking: boolean;
     stale: boolean;
     staleReason?: MachineAgent['staleReason'];
@@ -109,25 +175,34 @@ export function projectMachineAgent(input: Readonly<{
     connectedServices: readonly MachineAgentConnectedService[];
     credentialSelection?: MachineAgentCredentialSelection;
     job: MachineAgent['job'];
+    /** When this job's installation scope was checked (daemon clock, like the job's start). */
+    installedCheckedAt?: number;
     dependencyTitlesByKey?: Readonly<Record<string, string>>;
 }>): MachineAgent {
     const facts = input.facts;
+    // A succeeded job verified its executable. A later check in that same scope supersedes it.
+    const observedScope = facts?.install.executionScope;
+    const settled = input.job?.outcome?.kind === 'succeeded'
+        && (observedScope === undefined || input.job.executionScope === undefined || input.job.executionScope === observedScope)
+        && !(input.installedCheckedAt !== undefined && input.installedCheckedAt > input.job.startedAtMs)
+        ? { installed: input.job.intent !== 'uninstall', version: input.job.intent === 'uninstall' ? null : input.job.outcome.version }
+        : null;
     const agent = {
         agentId: input.agentId, title: input.title,
         ...(input.definitionId ? { definitionId: input.definitionId } : {}),
         ...(facts?.managed !== undefined ? { managed: facts.managed } : {}),
         ...(facts?.fit ? { fit: facts.fit } : {}),
-        installed: facts?.installed ?? false,
-        version: facts?.version ?? null, latestVersion: facts?.latestVersion ?? null,
+        installed: settled ? settled.installed : input.installed ?? facts?.installed ?? false,
+        version: settled ? settled.version ?? (settled.installed ? facts?.version ?? null : null) : facts?.version ?? null, latestVersion: facts?.latestVersion ?? null,
         update: facts?.update ?? null,
-        signIn: resolveMachineAgentSignIn({ native: facts?.signIn ?? { status: 'unknown', loginSupport: 'unsupported' }, connectedServices: input.connectedServices }),
+        // An absent probe must remain absent; the fallback only supplies display defaults.
+        signIn: { ...resolveMachineAgentSignIn({ native: facts?.signIn ?? { status: 'unknown', loginSupport: 'unsupported' }, connectedServices: input.connectedServices }), native: facts?.signIn },
         platform: facts?.platform ?? { supported: true as const },
         install: { ...(facts?.install ?? { available: false, mode: 'none' as const, sizeBytes: null, guideUrl: null }), requiresVendorConsent: facts?.install.mode === 'vendor_recipe' },
         dependencies: (facts?.dependencies ?? []).map((dependency) => ({ ...dependency, title: input.dependencyTitlesByKey?.[dependency.key] ?? dependency.key })),
         job: input.job, stale: input.stale || Boolean(input.unavailableReason),
-        ...(input.stale || input.unavailableReason
-            ? { staleReason: input.staleReason ?? (input.unavailableReason ? 'error' as const : 'offline' as const) }
-            : {}),
+        // A stale row without a reason is pending its re-check on an answering Machine; never assume offline.
+        ...(input.staleReason ? { staleReason: input.staleReason } : input.unavailableReason ? { staleReason: 'error' as const } : {}),
         ...(input.unavailableReason ? { unavailableReason: input.unavailableReason } : {}),
     };
     const projected = { ...agent, state: resolveMachineAgentState({ ...agent, known: facts !== null && !input.unavailableReason, checking: input.checking }) };

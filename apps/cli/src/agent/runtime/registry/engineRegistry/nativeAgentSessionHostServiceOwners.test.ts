@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -6,11 +6,12 @@ import { describe, expect, it } from 'vitest';
 import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { FeaturesResponseSchema, readHookEventEnvelopeV1 } from '@happier-dev/protocol';
 
-import { createNativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
+import { createNativeAgentFeatureService, createNativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import { resolveBackendRuntimeCore } from './runtimeCore';
 import { createEmptyBackendExecutionSurfaces } from '../engineRegistryTypes';
-import { isHostSessionRuntimePlan } from '@/agent/runtime/session/loop/lifecycle';
+import { isHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -19,6 +20,83 @@ import { createCurrentSessionPresentationHost } from '@/session/presentation/cur
 import { createBundledFirstPartyPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
 
 describe('createNativeAgentSessionHostServiceOwners', () => {
+    it('reads plugin feature policy from its Session without restoring a stripped host key', async () => {
+        const key = 'HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED';
+        const previous = process.env[key];
+        process.env[key] = '0';
+        try {
+            const features = createNativeAgentFeatureService(null);
+            const decisions = await Promise.all([{}, { [key]: '0' }, { [key]: '1' }].map(environment =>
+                runInHostedSessionScope({ environment }, async () => {
+                    await Promise.resolve();
+                    return features.isEnabled('execution.runs');
+                })));
+            expect(decisions).toEqual([true, false, true]);
+        } finally {
+            if (previous === undefined) delete process.env[key];
+            else process.env[key] = previous;
+        }
+    });
+
+    it('admits a Session-owned Claude Run transcript from authenticated statusline before SessionStart and refuses other paths', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-run-follow-grant-'));
+        const transcriptPath = join(root, 'run-native.jsonl');
+        const outsidePath = join(root, 'other-native.jsonl');
+        await writeFile(transcriptPath, '{"type":"user","uuid":"run-input"}\n');
+        await writeFile(outsidePath, '{"type":"user","uuid":"outside"}\n');
+        const owners = createNativeAgentSessionHostServiceOwners({
+            executionRunId: 'run-follow-grant', runtimeRegistry: null,
+            runtimeAuthority: { runtimeCapabilities: ['sessionHooks'] },
+            identity: { pluginId: 'happier.agent.claude', agentId: 'claude', occurrenceId: 'run-occurrence' },
+            backend: { id: 'claude', agentId: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+                definition: { kindVersion: 1, id: 'claude', agentId: 'claude' } },
+            agent: { id: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+                definition: { kindVersion: 1, id: 'claude', ownedBackendIds: ['claude'] } },
+            hostSession: { session: { getMetadataSnapshot: () => null }, machineId: 'machine-1',
+                permissionHandler: { handleToolCall: async () => { throw new Error('Unexpected permission call'); } } },
+            sessionId: 'parent-session', directory: root, signal: new AbortController().signal, happyHomeDir: root,
+        });
+        const lines: string[] = [];
+        let followFailure: unknown;
+        let observationDone!: () => void;
+        const observed = new Promise<void>(resolve => { observationDone = resolve; });
+        const server = await owners.sessionHooks.startServer({
+            providerId: 'claude', sessionId: 'parent-session',
+            onStatuslineUpdate: async () => {
+                try {
+                    const handle = await owners.transcripts.fileFollow.follow({
+                        path: transcriptPath, startAt: 'beginning', onLine: ({ line }) => { lines.push(line); },
+                    });
+                    await handle.drainNow();
+                    await handle.close();
+                } catch (error) { followFailure = error; }
+                finally { observationDone(); }
+            },
+        });
+        try {
+            const refused = await fetch(`http://127.0.0.1:${server.port}/hook/statusline`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: 'other-native', transcript_path: outsidePath }),
+            });
+            expect(refused.status).toBe(403);
+            const response = await fetch(`http://127.0.0.1:${server.port}/hook/statusline`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'x-happier-hook-secret': await readFile(server.sessionHookSecretFile!, 'utf8') },
+                body: JSON.stringify({ session_id: 'run-native', transcript_path: transcriptPath }),
+            });
+            expect(response.status).toBe(200);
+            await observed;
+            expect(followFailure).toBeUndefined();
+            expect(lines).toEqual(['{"type":"user","uuid":"run-input"}']);
+            await expect(owners.transcripts.fileFollow.follow({
+                path: outsidePath, startAt: 'beginning', onLine: () => undefined,
+            })).rejects.toMatchObject({ code: 'PLUGIN_TRANSCRIPTS_FILE_FOLLOW_PATH_DENIED' });
+        } finally {
+            await server.dispose();
+            await owners.dispose();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('dispatches Agent tool interception and host-stamped observation through the exact retained runtime registry', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-agent-tool-hooks-'));
         const observedAfterPayloads: unknown[] = [];
@@ -49,7 +127,6 @@ describe('createNativeAgentSessionHostServiceOwners', () => {
                             installPolicy: 'link',
                         },
                         definition: {
-                            hookApiVersion: 1,
                             id: 'agent.tool.execute.before',
                             category: 'augmentation',
                             scope: 'tool',
@@ -79,7 +156,6 @@ describe('createNativeAgentSessionHostServiceOwners', () => {
                             installPolicy: 'link',
                         },
                         definition: {
-                            hookApiVersion: 1,
                             id: 'agent.tool.execute.after',
                             category: 'lifecycle',
                             scope: 'tool',
@@ -487,12 +563,22 @@ describe('createNativeAgentSessionHostServiceOwners', () => {
                     capabilities: {},
                 }),
             };
-            expect(owners.features.isEnabled('automations')).toBe(true);
+            expect(owners.features.isEnabled('automations')).toBe(false);
 
             serverSnapshot = {
                 status: 'ready',
                 features: FeaturesResponseSchema.parse({
-                    features: { automations: { enabled: false } },
+                    features: { workflows: { enabled: true }, automations: { enabled: false } },
+                    capabilities: {},
+                }),
+            };
+            expect(owners.features.isEnabled('automations')).toBe(true);
+            expect(owners.features.isEnabled('workflows')).toBe(true);
+
+            serverSnapshot = {
+                status: 'ready',
+                features: FeaturesResponseSchema.parse({
+                    features: { workflows: { enabled: false }, automations: { enabled: true } },
                     capabilities: {},
                 }),
             };

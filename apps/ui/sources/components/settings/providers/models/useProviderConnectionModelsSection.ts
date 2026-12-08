@@ -1,14 +1,20 @@
 import type { ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import * as React from 'react';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
+import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
+import { parseProviderModelContextWindow } from '../ProviderModelContextWindowField';
+import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ModelVisibilityRefV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 
 import type { TextInput } from '@/components/ui/text/Text';
 import { useProviderConnectionModels } from '@/providers/hooks/useProviderConnectionModels';
-import { useProviderCatalogCounts } from '@/providers/hooks/useProviderCatalogCounts';
+import { useProviderConnectionCatalogCount } from '@/providers/hooks/useProviderCatalogCounts';
 import { useProviderModelLoadAction } from '@/providers/hooks/useProviderModelLoadAction';
+import { useProviderModelGenerationSettings } from '@/providers/hooks/useProviderModelGenerationSettings';
 import { useRetireProviderStateOnAccountChange } from '@/providers/hooks/accountLifetimeRetirement';
 import {
     buildProviderModelVisibilityChanges,
@@ -20,6 +26,8 @@ import {
     providerModelLoadRecoveryForError,
     providerRetryRecoveryForError,
 } from '@/providers/connection/recovery';
+import { isFileEditorAiSuggestionModel } from '@/providers/models/fileEditorAiSuggestionModel';
+import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -36,13 +44,13 @@ type OperationError = Readonly<{
 /**
  * Everything the connection's Models section needs: the catalog, visibility writes (settled
  * in issue order), bulk actions, model loading, catalog refresh and the manual-model draft. The
- * connection detail hosts it; the draft joins the detail's unsaved-changes guard through
- * `manualDraft`.
+ * Models screen hosts it and integrates its draft with the unsaved-changes guard.
  */
 export function useProviderConnectionModelsSection(input: Readonly<{
     declarationContext: ProviderDeclarationContext;
     connectionId: string;
-    connection: Pick<DaemonProviderConnectionViewV1, 'providerName' | 'displayName' | 'role' | 'displayNameMode' | 'probeCapability'> | null;
+    connection: (Pick<DaemonProviderConnectionViewV1, 'providerName' | 'displayName' | 'role' | 'displayNameMode' | 'probeCapability'>
+        & Partial<Pick<DaemonProviderConnectionViewV1, 'runtime'>>) | null;
     enabled: boolean;
     active?: boolean;
     machineId: string | null;
@@ -50,16 +58,44 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     initiatingLifetime?: ServerAccountScopeLifetime | null;
     resolveCurrentTarget: () => ProviderSettingsExecutionTarget | null;
     startAdding?: boolean;
+    /** Open with this model's generation settings editor open (a link from a surface that needs its allowance). */
+    startEditingGenerationOf?: string;
 }>) {
     const { connectionId, connection, enabled, machineId, serverId, resolveCurrentTarget } = input;
     const { mutateProviderModelSettings, probeProviderConnection, pendingApproval, accountScope: { resolution } } = useProviderActionClient(serverId, input.initiatingLifetime);
     const addressedScope = input.initiatingLifetime !== null && resolution.kind === 'bound' ? resolution.scope : null;
     const catalog = useProviderConnectionModels({ enabled, active: input.active, machineId, serverId, connectionId });
-    const catalogCount = useProviderCatalogCounts(serverId, input.declarationContext)?.[connectionId] ?? null;
+    const catalogCount = useProviderConnectionCatalogCount({
+        serverId, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
+        models: catalog.models, retainedModelCount: connection?.runtime?.modelCount,
+    });
     const [showHidden, setShowHidden] = React.useState(false);
     const [editorOpen, setEditorOpen] = React.useState(input.startAdding === true);
     const [manualModelText, setManualModelText] = React.useState('');
+    const [manualContextWindowText, setManualContextWindowText] = React.useState('');
+    // Tiers the models being added declare; none declares none.
+    const [manualEffortLevels, setManualEffortLevels] = React.useState<readonly ProviderReasoningEffortLevelV1[]>([]);
+    // The one manual model being edited; null while adding new models.
+    const [editingModelId, setEditingModelId] = React.useState<string | null>(null);
+    // The one model whose generation settings the editor is changing, and the allowance as typed.
+    const [generationModelId, setGenerationModelId] = React.useState<string | null>(input.startEditingGenerationOf ?? null);
+    const [outputAllowanceText, setOutputAllowanceText] = React.useState<string | null>(null);
+    const declaredConnectionId = ProviderConnectionIdSchema.safeParse(connectionId);
+    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: enabled && input.active !== false });
+    const refreshGenerationSettings = React.useCallback(async () => { await catalog.refresh(); }, [catalog.refresh]);
+    const generationSettings = useProviderModelGenerationSettings({
+        connection: providerCatalog?.data?.connections.find(saved => saved.id === connectionId) ?? null,
+        modelId: generationModelId,
+        resolveTarget: resolveCurrentTarget,
+        serverId,
+        initiatingLifetime: input.initiatingLifetime,
+        refresh: refreshGenerationSettings,
+    });
+    const declaredManualModels = declaredConnectionId.success
+        ? readOwnRecordValue(providerCatalog?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined;
     const [editorError, setEditorError] = React.useState<string | null>(null);
+    // An unreadable context window is said once, under its own field; the models draft above it stays valid.
+    const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);
     const [savingManualModels, setSavingManualModels] = React.useState(false);
     const [refreshingCatalog, setRefreshingCatalog] = React.useState(false);
     const [operationError, setOperationError] = React.useState<OperationError | null>(null);
@@ -78,7 +114,13 @@ export function useProviderConnectionModelsSection(input: Readonly<{
 
     const discardManualModelDraft = React.useCallback(() => {
         setManualModelText('');
+        setManualContextWindowText('');
+        setManualEffortLevels([]);
+        setEditingModelId(null);
+        setGenerationModelId(null);
+        setOutputAllowanceText(null);
         setEditorError(null);
+        setContextWindowError(null);
         setEditorOpen(input.startAdding === true);
         manualDraftDirtyRef.current = false;
     }, [input.startAdding]);
@@ -102,6 +144,10 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     const accountStillCurrent = React.useCallback(
         () => accountLifetime?.isCurrent() ?? true, [accountLifetime]);
 
+    const unobservedCatalogError = React.useMemo(() => catalog.catalogUnobserved
+        ? createProviderErrorV1('provider_catalog_unavailable', { connectionId, ...(machineId ? { machineId } : {}) }) : null,
+    [catalog.catalogUnobserved, connectionId, machineId]);
+
     const groups = React.useMemo<readonly ProviderModelManagerGroup[]>(() => connection ? [{
         connectionId,
         providerName: connection.providerName,
@@ -111,7 +157,13 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         modelLoadAction: catalog.modelLoadAction ?? 'descriptor_absent',
         rows: catalog.models.map((model) => ({
             ref: { modelId: model.id },
-            descriptor: { id: model.id, name: model.name ?? model.id },
+            descriptor: {
+                id: model.id,
+                name: model.name ?? model.id,
+                // The tiers a model declares: the manager names them from the shared descriptor.
+                ...(model.descriptor?.capabilities ? { capabilities: model.descriptor.capabilities } : {}),
+                ...(model.descriptor?.modelOptions ? { modelOptions: model.descriptor.modelOptions } : {}),
+            },
             sources: {
                 manual: model.source === 'manual',
                 static: model.source === 'static',
@@ -169,8 +221,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
     // visibility toggles dispatched concurrently could otherwise be applied in
     // the opposite order and leave the catalog showing the
     // opposite of the user's last intent.
-    const runModelSettingsMutation = React.useCallback((
-        request: Parameters<typeof mutateProviderModelSettings>[0]['request'],
+    const runQueuedMutation = React.useCallback((
+        send: () => Promise<Readonly<{ status: 'error'; error: ProviderErrorV1 }> | Readonly<{ status: 'success' }>>,
         retry: () => Promise<void>,
     ): Promise<boolean> => {
         if (!accountStillCurrent()) return Promise.resolve(false);
@@ -179,9 +231,9 @@ export function useProviderConnectionModelsSection(input: Readonly<{
             // selected machine. Runtime probe/load actions use their separate
             // exact-machine resolver below.
             if (!accountStillCurrent()) return false;
-            let result: Awaited<ReturnType<typeof mutateProviderModelSettings>>;
+            let result: Awaited<ReturnType<typeof send>>;
             try {
-                result = await mutateProviderModelSettings({ serverId, request });
+                result = await send();
             } catch (caught) {
                 if (!accountStillCurrent()) return false;
                 await handleModelSettingsMutationFailure(providerErrorFromRpcFailure(caught, {
@@ -204,7 +256,12 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         });
         modelSettingsQueue.current = queued.catch(() => undefined);
         return queued;
-    }, [accountStillCurrent, catalog.refresh, connectionId, handleModelSettingsMutationFailure, machineId, mutateProviderModelSettings, serverId]);
+    }, [accountStillCurrent, catalog.refresh, connectionId, handleModelSettingsMutationFailure, machineId]);
+    const runModelSettingsMutation = React.useCallback((
+        request: Parameters<typeof mutateProviderModelSettings>[0]['request'],
+        retry: () => Promise<void>,
+    ): Promise<boolean> => runQueuedMutation(() => mutateProviderModelSettings({ serverId, request }), retry),
+    [mutateProviderModelSettings, runQueuedMutation, serverId]);
     const refreshLoadedModel = React.useCallback(async (loadedConnectionId: string, modelId: string) => {
         if (!accountStillCurrent() || loadedConnectionId !== connectionId) return false;
         const result = await catalog.refreshWithResult();
@@ -266,7 +323,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         );
     }, [accountStillCurrent, connectionId, groups, machineId, runModelSettingsMutation]);
 
-    const addManualModels = React.useCallback(async (): Promise<boolean> => {
+    const contextWindowText = manualContextWindowText.trim();
+    const addManualModels = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
         if (!accountStillCurrent() || catalog.connectionRevision === null || savingManualModels) return false;
         const parsed = parseProviderManualModelInput(manualModelText, {
             existingIds: new Set(catalog.models.map((model) => model.id)),
@@ -288,11 +346,19 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 ...(machineId ? { machineId } : {}),
                 connectionId,
                 expectedConnectionRevision: catalog.connectionRevision,
-                models: parsed.accepted.map((id) => ({ id })),
-            }, async () => { await addManualModels(); });
+                models: parsed.accepted.map((id) => ({
+                    id,
+                    ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+                    ...(manualEffortLevels.length > 0 ? { reasoningEffortLevels: [...manualEffortLevels] } : {}),
+                })),
+            }, async () => { await addManualModels(contextWindowTokens); });
             if (!succeeded || !accountStillCurrent()) return false;
             const rejectedText = parsed.rejected.map((entry) => entry.value).join('\n');
             setManualModelText(rejectedText);
+            if (parsed.rejected.length === 0) {
+                setManualEffortLevels([]);
+                setManualContextWindowText('');
+            }
             setEditorOpen(parsed.rejected.length > 0);
             setEditorError(parsed.rejected.length > 0
                 ? t('settingsProviders.models.invalidModelIds', { ids: parsed.rejected.map((entry) => entry.value).join(', ') })
@@ -301,11 +367,97 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         } finally {
             if (accountStillCurrent()) setSavingManualModels(false);
         }
-    }, [accountStillCurrent, catalog.connectionRevision, catalog.models, connectionId, machineId, manualModelText, runModelSettingsMutation, savingManualModels]);
+    }, [accountStillCurrent, catalog.connectionRevision, catalog.models, connectionId, machineId, manualEffortLevels, manualModelText, runModelSettingsMutation, savingManualModels]);
+
+    const editingModel = editingModelId === null ? null
+        : declaredManualModels?.find((model) => model.id === editingModelId) ?? null;
+    const editingModelDirty = editingModel !== null
+        && (contextWindowText !== String(editingModel.contextWindowTokens ?? '')
+            || manualEffortLevels.join() !== (editingModel.reasoningEffortLevels ?? []).join());
+    const updateManualModel = React.useCallback(async (contextWindowTokens?: number): Promise<boolean> => {
+        if (!accountStillCurrent() || catalog.connectionRevision === null || savingManualModels || !editingModel) return false;
+        setSavingManualModels(true);
+        setEditorError(null);
+        try {
+            const succeeded = await runModelSettingsMutation({
+                action: 'manualAdd',
+                ...(machineId ? { machineId } : {}),
+                connectionId,
+                expectedConnectionRevision: catalog.connectionRevision,
+                models: [{
+                    id: editingModel.id,
+                    ...(editingModel.name ? { name: editingModel.name } : {}),
+                    ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
+                    ...(manualEffortLevels.length > 0 ? { reasoningEffortLevels: [...manualEffortLevels] } : {}),
+                }],
+            }, async () => { await updateManualModel(contextWindowTokens); });
+            if (!succeeded || !accountStillCurrent()) return false;
+            discardManualModelDraft();
+            return true;
+        } finally {
+            if (accountStillCurrent()) setSavingManualModels(false);
+        }
+    }, [accountStillCurrent, catalog.connectionRevision, connectionId, discardManualModelDraft, editingModel, machineId, manualEffortLevels, runModelSettingsMutation, savingManualModels]);
+
+    // Generation settings: the output allowance a model may write per reply. The saved value is the
+    // connection's own explicit setting (never a default), read from the Account catalog.
+    const generationModel = generationModelId === null ? null
+        : catalog.models.find((model) => model.id === generationModelId) ?? null;
+    const retainedOutputAllowance = generationSettings.value;
+    const outputAllowanceValue = outputAllowanceText ?? (retainedOutputAllowance === null ? '' : String(retainedOutputAllowance));
+    const outputAllowanceDirty = generationModel !== null && outputAllowanceValue.trim() !== (retainedOutputAllowance === null ? '' : String(retainedOutputAllowance));
+    const writeGenerationSettings = React.useCallback(async (
+        allowance: number | null,
+    ): Promise<boolean> => {
+        if (!accountStillCurrent() || !generationModel || savingManualModels) return false;
+        setSavingManualModels(true);
+        setEditorError(null);
+        setOperationError(null);
+        try {
+            const result = await (allowance === null ? generationSettings.clear() : generationSettings.save(allowance));
+            if (result?.status !== 'success' || !accountStillCurrent()) return false;
+            setOperationError(null);
+            discardManualModelDraft();
+            return true;
+        } finally {
+            if (accountStillCurrent()) setSavingManualModels(false);
+        }
+    }, [accountStillCurrent, discardManualModelDraft, generationModel, generationSettings.clear, generationSettings.save, savingManualModels]);
+    const saveOutputAllowance = React.useCallback(async (): Promise<boolean> => {
+        if (!generationModel) return false;
+        const text = outputAllowanceValue.trim();
+        const allowance = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+        if (!Number.isSafeInteger(allowance) || allowance <= 0) {
+            setEditorError(t('settingsProviders.models.outputAllowanceInvalid'));
+            return false;
+        }
+        // A model whose declared limits cannot honour the number would stay out of the picker after saving.
+        const descriptor = generationModel.descriptor;
+        if (descriptor && (descriptor.inlineCompletion || descriptor.nextEdit)
+            && !isFileEditorAiSuggestionModel(projectProviderModelGenerationSettings(descriptor, { maxTokens: allowance }))) {
+            setEditorError(t('settingsProviders.models.outputAllowanceTooLarge'));
+            return false;
+        }
+        return writeGenerationSettings(allowance);
+    }, [generationModel, outputAllowanceValue, writeGenerationSettings]);
+    const clearOutputAllowance = React.useCallback(async (): Promise<boolean> => {
+        if (!generationModel || retainedOutputAllowance === null) return false;
+        return writeGenerationSettings(null);
+    }, [generationModel, retainedOutputAllowance, writeGenerationSettings]);
+
+    const saveManualEditor = React.useCallback(async (): Promise<boolean> => {
+        if (generationModelId !== null) return saveOutputAllowance();
+        const save = editingModelId === null ? addManualModels : updateManualModel;
+        const parsed = parseProviderModelContextWindow(contextWindowText);
+        if (parsed.success) return save(parsed.data);
+        setContextWindowError(t('settingsProviders.models.outputAllowanceInvalid'));
+        return false;
+    }, [addManualModels, contextWindowText, editingModelId, generationModelId, saveOutputAllowance, updateManualModel]);
 
     // A typed manual-model draft is unsaved work; the hosting page joins it to
     // its unsaved-changes guard.
-    manualDraftDirtyRef.current = manualModelText.trim().length > 0;
+    manualDraftDirtyRef.current = generationModelId !== null ? outputAllowanceDirty
+        : editingModelId === null ? manualModelText.trim().length > 0 || contextWindowText.length > 0 : editingModelDirty;
 
     const removeManualModel = React.useCallback(async (removeConnectionId: string, modelId: string) => {
         if (!accountStillCurrent() || catalog.connectionRevision === null || removeConnectionId !== connectionId) return;
@@ -323,6 +475,12 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         pendingProbe.current = controller;
         setRefreshingCatalog(true);
         try {
+            if (catalog.snapshot?.sourceCatalogs !== undefined) {
+                const result = await catalog.forceRefresh();
+                if (result?.status === 'error') showError(result.error, { retry: refreshCatalog });
+                else if (result?.status === 'success') setOperationError(null);
+                return;
+            }
             const result = await probeProviderConnection({
                 machineId: target.machineId,
                 serverId: target.serverId,
@@ -349,52 +507,113 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 if (accountStillCurrent()) setRefreshingCatalog(false);
             }
         }
-    }, [accountStillCurrent, catalog.refresh, connectionId, input.active, machineId, probeProviderConnection, refreshingCatalog, resolveCurrentTarget, showError, showTransportError]);
+    }, [accountStillCurrent, catalog.forceRefresh, catalog.refresh, catalog.snapshot, connectionId, input.active, machineId, probeProviderConnection, refreshingCatalog, resolveCurrentTarget, showError, showTransportError]);
 
     const retryCatalog = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         await catalog.refresh();
     }, [accountStillCurrent, catalog.refresh]);
-    const displayError = operationError?.error ?? catalog.error;
+    const displayError = operationError?.error ?? generationSettings.error ?? catalog.error ?? unobservedCatalogError;
 
     return {
         groups,
-        pendingApproval: pendingApproval ?? catalog.pendingApproval ?? modelLoad.pendingApproval,
+        pendingApproval: generationSettings.pendingApproval ?? pendingApproval ?? catalog.pendingApproval ?? modelLoad.pendingApproval,
         initialLoading: catalog.loading,
         modelCount: catalog.models.length,
         catalogCount,
         manualModelPolicy: catalog.manualModelPolicy,
         error: displayError,
-        errorRetry: operationError?.retry ?? (!operationError && displayError ? retryCatalog : undefined),
+        errorRetry: operationError?.retry ?? generationSettings.retry
+            ?? (!operationError && !generationSettings.error && displayError ? unobservedCatalogError ? refreshCatalog : retryCatalog : undefined),
         errorLoadModel: operationError?.loadModel,
-        errorReviewCurrentState: operationError?.reviewCurrentState,
-        canRefreshCatalog: machineId !== null && connection !== null && connection.probeCapability !== 'none',
+        errorReviewCurrentState: operationError?.reviewCurrentState
+            ?? (generationSettings.error?.code === 'provider_rpc_mutation_outcome_unknown' ? reviewCurrentState : undefined),
+        canRefreshCatalog: machineId !== null && connection !== null && (catalog.snapshot?.sourceCatalogs !== undefined || connection.probeCapability !== 'none'),
         refreshingCatalog,
         showHidden,
         loadingModelKey: modelLoad.loadingModelKey,
         loadCancelledProviderMayContinue: modelLoad.cancelledProviderMayContinue,
-        editorOpen,
+        editorOpen: editorOpen || generationModel !== null,
         editorError,
+        contextWindowError,
         manualModelText,
+        manualContextWindowText,
+        manualEffortLevels,
+        editingModel,
+        editingModelDirty,
+        generationModel,
+        outputAllowanceValue,
+        retainedOutputAllowance,
+        outputAllowanceDirty,
         savingManualModels,
         manualModelsRef,
         manualDraft: {
             dirtyRef: manualDraftDirtyRef,
             discard: discardManualModelDraft,
-            save: addManualModels,
+            save: saveManualEditor,
             accountStillCurrent,
         },
         onEditorOpenChange: (open: boolean) => {
             if (!accountStillCurrent()) return;
             setEditorOpen(open);
-            if (!open) setEditorError(null);
+            if (!open) {
+                setEditorError(null);
+                setContextWindowError(null);
+                if (editingModelId !== null) {
+                    setEditingModelId(null);
+                    setManualEffortLevels([]);
+                    setManualContextWindowText('');
+                }
+                setGenerationModelId(null);
+                setOutputAllowanceText(null);
+            }
         },
         onManualModelTextChange: (text: string) => {
             if (!accountStillCurrent()) return;
             setManualModelText(text);
             setEditorError(null);
         },
-        onAddManualModels: () => { void addManualModels(); },
+        onManualContextWindowTextChange: (text: string) => {
+            if (!accountStillCurrent()) return;
+            setManualContextWindowText(text);
+            setEditorError(null);
+            setContextWindowError(null);
+        },
+        onManualEffortLevelsChange: (levels: ProviderReasoningEffortLevelV1[]) => {
+            if (!accountStillCurrent()) return;
+            setManualEffortLevels(levels);
+            setEditorError(null);
+        },
+        onEditManualModel: (editConnectionId: string, modelId: string) => {
+            const declared = declaredManualModels?.find((model) => model.id === modelId);
+            if (!accountStillCurrent() || editConnectionId !== connectionId || !declared) return;
+            setManualModelText('');
+            setEditorError(null);
+            setContextWindowError(null);
+            setEditingModelId(modelId);
+            setManualContextWindowText(String(declared.contextWindowTokens ?? ''));
+            setManualEffortLevels(declared.reasoningEffortLevels ?? []);
+            setEditorOpen(true);
+        },
+        onEditGenerationSettings: (editConnectionId: string, modelId: string) => {
+            if (!accountStillCurrent() || editConnectionId !== connectionId) return;
+            setManualModelText('');
+            setManualContextWindowText('');
+            setManualEffortLevels([]);
+            setEditingModelId(null);
+            setEditorError(null);
+            setContextWindowError(null);
+            setOutputAllowanceText(null);
+            setGenerationModelId(modelId);
+            setEditorOpen(true);
+        },
+        onOutputAllowanceChange: (text: string) => {
+            if (!accountStillCurrent()) return;
+            setOutputAllowanceText(text);
+            setEditorError(null);
+        },
+        onClearOutputAllowance: () => { void clearOutputAllowance(); },
+        onSaveManualEditor: () => { void saveManualEditor(); },
         onToggleShowHidden: () => {
             if (accountStillCurrent()) setShowHidden((current) => !current);
         },

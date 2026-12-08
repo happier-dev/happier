@@ -2,8 +2,8 @@ import {
   definePlugin,
   type JsonValue,
   type PluginInvocationContext,
-  type TargetedContributionPointRef,
 } from '@happier-dev/plugin-sdk';
+import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { AdmittedTargetedOperationExecutionHandle } from '@happier-dev/plugin-sdk/actions';
 import {
   defineContributionPoint,
@@ -25,6 +25,7 @@ import {
 export {
   selectPhysicalCopyDetailSurface,
 } from './targetedSurfaceSelection.js';
+export { accessProviderAuthorFixture } from './accessProvider.js';
 
 type Equal<TLeft, TRight> = (<T>() => T extends TLeft ? 1 : 2) extends
   (<T>() => T extends TRight ? 1 : 2)

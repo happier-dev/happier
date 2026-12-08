@@ -1,7 +1,7 @@
 import { HomeAccountDeleteResultV1Schema, HomeAccountDetailV1Schema, HomeAccountListInputV1Schema, HomeAccountListResultV1Schema, HomeAccountRoleSetInputV1Schema, HomeAccountRowV1Schema, HomeAccountSearchInputV1Schema, HomeAccountSearchResultV1Schema, HomeAccountTargetInputV1Schema, HomeGovernanceErrorV1Schema, HomeGovernancePolicySetInputV1Schema, homeGovernanceErrorHttpStatusV1, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { HomeGovernanceClaimInputV1Schema, HomeGovernanceClaimResultV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { HomeGovernanceEligibilityGetInputV1Schema, HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
-import { HomeGovernanceEligibilityV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { HomeGovernanceEligibilityV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceReadResultV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { HomeAccountDeleteInputV1Schema } from '@happier-dev/protocol/home/governance';
 import { HomeEmptinessGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
 import { HomeEmptinessV1Schema } from '@happier-dev/protocol/home/governance/projection';
@@ -24,12 +24,14 @@ import {
     setHomeRoleInTx,
 } from "@/app/home/governance/homeGovernanceService";
 import { signOutHomeAccountEverywhereInTx } from "@/app/home/governance/homeAccountSignOutEverywhere";
-import { deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
+import { accountErasureFailureResponse, deleteAccountForErasure } from "@/app/plugins/data/accountDataErase";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 import type { Fastify } from "../../types";
 import { registerHomeManagedIdentityProviderRoutes } from "./homeManagedIdentityProviderRoutes";
+import { registerHomeBillingRoutes } from "./homeBillingRoutes";
+import { registerHomeBillingResetTokenRoutes } from "./homeBillingResetTokenRoutes";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { isAuthEmailDeliveryReady } from "@/app/auth/email/resolveAuthEmailDelivery";
 
@@ -38,6 +40,7 @@ const ERROR_RESPONSES = {
     403: HomeGovernanceErrorV1Schema,
     404: HomeGovernanceErrorV1Schema,
     409: HomeGovernanceErrorV1Schema,
+    503: HomeGovernanceErrorV1Schema,
 } as const;
 
 /**
@@ -54,6 +57,8 @@ export function homeGovernanceRoutes(app: Fastify): void {
     const GOVERNANCE_RATE_LIMIT = { rateLimit: resolveApiHotEndpointRateLimit(process.env, "account.settings") };
     const CLAIM_RATE_LIMIT = { rateLimit: resolveApiHotEndpointRateLimit(process.env, "home.governance.claim") };
     registerHomeManagedIdentityProviderRoutes(app);
+    registerHomeBillingRoutes(app);
+    registerHomeBillingResetTokenRoutes(app);
     // Keep the governance projection on the same resolved feature decision as
     // the Team route gate. Reading the raw env here would bypass build-policy
     // denies and dependency closure, allowing Home Administration to advertise
@@ -73,7 +78,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const result = await inTx(async (tx) => await readHomeEmptinessInTx(tx, { actorAccountId: request.userId }));
+            const result = await inReadSnapshot(async (tx) => await readHomeEmptinessInTx(tx, { actorAccountId: request.userId }));
             if (result.status === "forbidden") {
                 return await reply.code(403).send({ error: "home_governance_forbidden" as const });
             }
@@ -88,20 +93,24 @@ export function homeGovernanceRoutes(app: Fastify): void {
             attachValidation: true,
             schema: {
                 body: HomeGovernanceGetInputV1Schema,
-                response: { 200: HomeGovernanceProjectionV1Schema, ...ERROR_RESPONSES },
+                response: { 200: HomeGovernanceReadResultV1Schema, ...ERROR_RESPONSES },
             },
             config: GOVERNANCE_RATE_LIMIT,
         },
         async (request, reply) => {
-            const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const emailDeliveryReady = await isAuthEmailDeliveryReady({ env: requestHomeEnv });
-            const projection = await inTx(async (tx) => await readHomeGovernanceProjectionInTx(tx, {
-                viewerAccountId: request.userId,
-                teamsEnabled: teamsEnabled(requestHomeEnv),
-                env: requestHomeEnv,
-                emailDeliveryReady,
-            }));
+            const viewerAccountId = request.userId;
+            const requestedProjection = request.body.projection;
+            const projection = await (async () => {
+                if (requestedProjection === 'session_defaults') {
+                    return inReadSnapshot(tx => readHomeGovernanceProjectionInTx(tx, { viewerAccountId, projection: requestedProjection }));
+                }
+                const env = await readRequestHomeEnv(request);
+                const emailDeliveryReady = await isAuthEmailDeliveryReady({ env });
+                return inReadSnapshot(tx => readHomeGovernanceProjectionInTx(tx, {
+                    viewerAccountId, projection: requestedProjection, teamsEnabled: teamsEnabled(env), env, emailDeliveryReady,
+                }));
+            })();
             if (projection.status === "rejected") {
                 const status = projection.code === "home_governance_forbidden"
                     ? 403
@@ -128,7 +137,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const eligibility = await inTx(async (tx) => await readHomeGovernanceEligibilityInTx(tx, {
+            const eligibility = await inReadSnapshot(async (tx) => await readHomeGovernanceEligibilityInTx(tx, {
                 viewerAccountId: request.userId,
                 teamsEnabled: teamsEnabled(requestHomeEnv),
             }));
@@ -182,7 +191,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const search = await inTx(async (tx) => await searchHomeAccountsInTx(tx, {
+            const search = await inReadSnapshot(async (tx) => await searchHomeAccountsInTx(tx, {
                 actorAccountId: request.userId,
                 query: request.body.query,
                 scope: request.body.scope,
@@ -213,7 +222,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
             const emailDeliveryReady = await isAuthEmailDeliveryReady({ env: requestHomeEnv });
-            const outcome = await inTx(async (tx) => await readHomeAccountDetailInTx(tx, {
+            const outcome = await inReadSnapshot(async (tx) => await readHomeAccountDetailInTx(tx, {
                 actorAccountId: request.userId,
                 accountId: request.body.accountId,
                 env: requestHomeEnv,
@@ -352,14 +361,15 @@ export function homeGovernanceRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            // The same physical erasure owner as present-user self-erasure. It
-            // rereads this actor's `eraseAccounts` authority in both protected
-            // transactions, so nothing here may shortcut that decision.
+            // The same physical erasure owner as present-user self-erasure. Its
+            // retirement transaction decides this actor's `eraseAccounts`
+            // authority; cleanup then finishes that admitted invocation.
             const result = await deleteAccountForErasure({
                 accountId: request.body.accountId,
                 managedResourceDispositions: request.body.managedResourceDispositions,
                 actor: { kind: "home_administration", actorAccountId: request.userId },
             });
+            if (result.status === "disabled_pending_completion") return await reply.send(result);
             if (result.status === "deleted" || result.status === "already-deleted") {
                 // A retry that finds the Account gone finished the job; the
                 // authorized owner asked for exactly that outcome. Socket
@@ -367,31 +377,8 @@ export function homeGovernanceRoutes(app: Fastify): void {
                 // terminal-disable commit, so this route adds no second wake.
                 return await reply.send({ status: "deleted" as const });
             }
-            switch (result.code) {
-                case "account_erasure_managed_resources_review_required":
-                    return await reply.code(409).send({ error: result.code, resources: [...result.resources] });
-                case "home_governance_forbidden":
-                case "home_account_not_found":
-                case "home_owner_transfer_required":
-                // A live, staffed Team would lose its last owner. Like the Home
-                // case this is refused before any irreversible work, so the
-                // administrator transfers Team ownership and reissues.
-                case "team_owner_transfer_required":
-                case "account_erasure_transition_cleanup_pending":
-                    return await reply.code(homeGovernanceErrorHttpStatusV1(result.code)).send({ error: result.code });
-                case "account_erasure_not_retired":
-                    // The Account is active again, so it is not "disabled
-                    // pending completion"; this erasure is simply no longer the
-                    // current intent and the administrator may reissue it.
-                    return await reply
-                        .code(homeGovernanceErrorHttpStatusV1("account_erasure_incomplete"))
-                        .send({ error: "account_erasure_incomplete" as const });
-                default:
-                    // Access is already revoked and the row is terminally
-                    // retired with its exact locators intact. This is a failure
-                    // the administrator retries, never a successful deletion.
-                    return await reply.send({ status: "disabled_pending_completion" as const });
-            }
+            const error = accountErasureFailureResponse(result, request.body.accountId === request.userId);
+            return await reply.code(homeGovernanceErrorHttpStatusV1(result.code)).send(error);
         },
     );
 
@@ -409,9 +396,13 @@ export function homeGovernanceRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
+            // A sign-in widening needs the present person's confirmation (§3.4 bound 5). An Agent,
+            // plugin or other automation caller cannot author it; an Agent request a person approved
+            // replays as that person, so its confirmation arrives with present-user authority.
+            const { confirmWidening: _callerConfirmation, ...unconfirmedPatch } = request.body;
             const outcome = await setHomeGovernancePolicy({
                 actorAccountId: request.userId,
-                patch: request.body,
+                patch: request.authAuthority === "present_user" ? request.body : unconfirmedPatch,
                 env: requestHomeEnv,
             });
             if (outcome.status === "forbidden") {
@@ -425,6 +416,9 @@ export function homeGovernanceRoutes(app: Fastify): void {
                 return await reply
                     .code(homeGovernanceErrorHttpStatusV1("home_policy_revision_conflict"))
                     .send({ error: "home_policy_revision_conflict" as const });
+            }
+            if (outcome.status === "refused") {
+                return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
             }
             if (outcome.status === "invalid_policy") {
                 return await reply

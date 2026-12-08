@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
+import { URL as NodeURL } from 'node:url';
+import { readPluginTranslationResources } from '../../../../../scripts/testing/readPluginTranslationResources.js';
+
 import React, { act } from 'react';
 import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { TriageDetailSurfaceInputV1Schema, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCE_FAILURE_COPY_V1, TriageDetailSurfaceInputV1Schema, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import {
   TriageDetailPanelNavigationProvider,
   type TriageDetailPanelNavigationV1,
@@ -18,9 +22,10 @@ import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../sentryContracts.js';
 import { encodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
 
 import { renderSurface } from './renderSurface.js';
-import { SENTRY_UI_TRANSLATIONS } from './translations.js';
 import { SourcePanelActionsFixture, invokeSourcePanelFixtureAction } from '../../../triage/src/ui/sourcePanelActions.test-support.js';
 import { createTriageEphemeralSharedScopeFixture } from '../../../triage/src/ui/window/ephemeralSharedScope.test-support.js';
+
+const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new NodeURL('../../', import.meta.url));
 
 /**
  * The Sentry detail body, mounted the way the host mounts it.
@@ -308,6 +313,20 @@ afterEach(async () => {
 });
 
 describe('the mounted Sentry issue detail body', () => {
+  it.each([
+    ['denied', TRIAGE_SOURCE_FAILURE_COPY_V1.permission],
+    ['timeout', 'Sentry could not complete this read.'],
+  ] as const)('preserves the selected-event %s host failure in Overview', async (code, description) => {
+    const harness = createHarness({ readEvent: async () => {
+      throw new PluginError({ code, retryable: false,
+        diagnostics: [{ severity: 'error', code: 'plugin_action_permission_denied' }],
+      });
+    } });
+    const page = await mountDetail(harness, createSurfaceContextFixture({ translations: {
+      'plugins.triage.sourceSettings.failure.permission': TRIAGE_SOURCE_FAILURE_COPY_V1.permission,
+    } }), undefined, 'overview');
+    await expect(page.getByText(description)).resolves.toBeDefined();
+  });
   it('replaces settled selected evidence when the exact account authority changes', async () => {
     let input = TriageDetailSurfaceInputV1Schema.parse({ ...DETAIL_INPUT, panel: 'overview' });
     const harness = createHarness({ eventSequence: [
@@ -380,12 +399,27 @@ describe('the mounted Sentry issue detail body', () => {
     // The shared timeline is the panel: no numbered "Activity" step above it.
     await expect(page.queryByRole('heading', { name: 'Activity' })).resolves.toBeUndefined();
     await expect(page.getByText('Mara')).resolves.toBeDefined();
-    await expect(page.getByText('set_resolved')).resolves.toBeDefined();
+    // Each record is said in human words, never Sentry's raw type ("set_resolved").
+    await expect(page.getByText('Resolved')).resolves.toBeDefined();
     const text = document.body.textContent ?? '';
-    expect(text.indexOf('set_regression')).toBeGreaterThanOrEqual(0);
-    expect(text.indexOf('set_regression')).toBeLessThan(text.indexOf('set_resolved'));
-    await expect(page.getByText('2 activity record(s) read. Sentry states this history on the issue itself and does not paginate it.')).resolves.toBeDefined();
+    expect(text).not.toContain('set_resolved');
+    expect(text).not.toContain('set_regression');
+    expect(text.indexOf('Regression')).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf('Regression')).toBeLessThan(text.indexOf('Resolved'));
+    // A complete history needs no read count under it.
+    expect(text).not.toContain('activity record(s) read');
     await expect(page.queryByRole('tab')).resolves.toBeUndefined();
+
+    const issueProjections = () => harness.invocations
+      .filter(({ localId }) => localId === SENTRY_ACTION_IDS.readIssue)
+      .map(({ input }) => (input as { projection: string }).projection);
+    // Without admitted detail, the root summary determines Release tab visibility.
+    expect(issueProjections().sort()).toEqual(['activity', 'overview']);
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(0);
+    await act(async () => { await page.updateSurface(createSurfaceContextFixture()); });
+    await act(async () => { await page.retire(); });
+    expect(issueProjections().sort()).toEqual(['activity', 'overview']);
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(0);
   });
   it('aborts hidden occurrence paging and resumes from its settled continuation', async () => {
     let panel = 'occurrences';
@@ -490,11 +524,38 @@ describe('the mounted Sentry issue detail body', () => {
     await expect(page.queryByRole('tab')).resolves.toBeUndefined();
     expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
   });
-  it('states the spread once, from the issue read, and drops the observation chrome', async () => {
+  it('keeps What happened to one reading line while the issue and its occurrence both read (N7-S)', async () => {
+    const pending = () => new Promise<JsonValue>(() => {});
+    const harness = createHarness({ readSummary: pending, readEvent: pending });
+    const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, 'overview');
+    await expect(page.getByRole('heading', { name: 'What happened' })).resolves.toBeDefined();
+    expect((document.body.textContent ?? '').match(/Reading one occurrence of this issue/gu) ?? []).toHaveLength(1);
+    await expect(page.queryByText('Reading this issue from Sentry')).resolves.toBeUndefined();
+  });
+  it('demands the selected occurrence when the host opens Stack trace directly', async () => {
+    const harness = createHarness();
+    const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, 'stack-trace');
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
+    await expect(page.getByText('submitOrder — app/checkout.ts:42')).resolves.toBeDefined();
+    await expect(page.queryByText('Reading this occurrence')).resolves.toBeUndefined();
+  });
+  it('shows a settled occurrence refusal in the host Stack trace panel', async () => {
+    let panel = 'overview';
+    const harness = createHarness({ event: { kind: 'unavailable',
+      failure: { class: 'permission', code: 'sentry-insufficient-permission' } } });
+    const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, () => panel);
+    await expect(page.getByText('This occurrence could not be read')).resolves.toBeDefined();
+    panel = 'stack-trace';
+    await act(async () => { await page.updateSurface(createSurfaceContextFixture()); });
+    await expect(page.getByText('This occurrence could not be read')).resolves.toBeDefined();
+    await expect(page.queryByText('Reading this occurrence')).resolves.toBeUndefined();
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
+  });
+  it('keeps the observed Spread count when the issue summary reports a different count', async () => {
     const harness = createHarness({
       readSummary: async () => ({
         ...(ISSUE_BODY as Readonly<Record<string, JsonValue>>),
-        userCount: 112,
+        userCount: 4021,
         firstRelease: { version: 'checkout@4.12.0' },
         eventTrend: [
           { atMs: 1_760_000_000_000 - 3_600_000, count: 3 },
@@ -512,7 +573,7 @@ describe('the mounted Sentry issue detail body', () => {
           ...DETAIL_INPUT.observation.snapshot,
           facts: [
             { id: 'level', importance: 'primary', value: { kind: 'text', value: 'fatal' } },
-            { id: 'events', importance: 'secondary', value: { kind: 'number', value: 4021, format: 'compact', approximate: true } },
+            { id: 'events', importance: 'secondary', value: { kind: 'number', value: 18300, format: 'compact', approximate: true } },
             { id: 'users', importance: 'secondary', value: { kind: 'number', value: 112, format: 'compact', approximate: true } },
             { id: 'last-release', importance: 'supplementary', value: { kind: 'detailOnly' } },
           ],
@@ -522,16 +583,19 @@ describe('the mounted Sentry issue detail body', () => {
     const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, () => 'overview', false, withFacts);
 
     await expect(page.getByRole('heading', { name: 'Spread' })).resolves.toBeDefined();
-    await expect(page.getByText('Users affected')).resolves.toBeDefined();
-    await expect(page.getByText('checkout@4.12.0')).resolves.toBeDefined();
-    await expect(page.getByText('First seen in')).resolves.toBeDefined();
+    await expect(page.getByRole('group', { name: 'Users affected: 112, Users affected' })).resolves.toBeDefined();
+    await expect(page.getByRole('group', { name: 'First seen in: checkout@4.12.0, First seen in' })).resolves.toBeDefined();
     await expect(page.getByText('Last 24 hours')).resolves.toBeDefined();
     // Users and events are read once and shown once: the tile, not a Facts row or a "Sentry now" row too.
     const bodyText = document.body.textContent ?? '';
     expect(bodyText.match(/112/gu) ?? []).toHaveLength(1);
-    expect(bodyText.match(/4k|4021|4,021/giu) ?? []).toHaveLength(1);
-    // Facts the spread does not own stay.
+    expect(bodyText.match(/18\.3k|18300|18,300/giu) ?? []).toHaveLength(1);
+    expect(bodyText).not.toMatch(/4k|4021|4,021/iu);
+    // Facts the spread does not own stay: the level leads in the story, the rest wait behind one Facts line.
     await expect(page.getByText('fatal')).resolves.toBeDefined();
+    await expect(page.queryByText('Sentry now')).resolves.toBeUndefined();
+    const facts = document.querySelector<HTMLElement>('[data-testid="sentry-facts.header"] [role="button"], [data-testid="sentry-facts.header"][role="button"]');
+    expect(facts).not.toBeNull();
     // Chrome the story no longer carries.
     for (const gone of ['Observation', 'Observed', 'No projected facts', 'Read only in this detail body:']) {
       await expect(page.queryByText(gone)).resolves.toBeUndefined();
@@ -571,6 +635,13 @@ describe('the mounted Sentry issue detail body', () => {
     // with nothing on screen saying so — indistinguishable from a value that
     // was never touched.
     await expect(page.getByText('Sentry redacted some values')).resolves.toBeDefined();
+    // The exception leads the chapter: the notice is quiet text directly above the values it qualifies, and the
+    // occurrence's own "Showing …" line follows the card, so a clamped preview still shows the exception.
+    const body = document.body.textContent ?? '';
+    const notice = body.indexOf('Sentry redacted some values');
+    const showing = body.indexOf('Showing ');
+    expect(notice).toBeGreaterThanOrEqual(0);
+    expect(showing).toBeGreaterThan(notice);
   });
 
   it('keeps every issue tag and discloses that their values are unclassified', async () => {
@@ -657,6 +728,35 @@ describe('the mounted Sentry issue detail body', () => {
     await expect(page.getByRole('tab', { name: 'Overview' })).resolves.toBeDefined();
     await expect(page.getByRole('tab', { name: 'Occurrences' })).resolves.toBeDefined();
     await expect(page.getByRole('tab', { name: 'Activity' })).resolves.toBeDefined();
+  });
+
+  it('keeps the framed tabs declared across occurrence rereads without extra event reads', async () => {
+    const publications: (readonly string[] | null)[] = [];
+    frameNavigation = {
+      panels: ['overview', 'occurrences', 'activity', 'stack-trace'],
+      select() {},
+      publishVisiblePanels: panels => { publications.push(panels); },
+    };
+    const harness = createHarness({ eventSequence: [TRACELESS_EVENT, eventProjection(), TRACELESS_EVENT] });
+    const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, 'overview');
+
+    await expect(page.getByRole('button', { name: 'Reread this occurrence' })).resolves.toBeDefined();
+    expect(publications.every(panels => panels === null || panels.includes('stack-trace'))).toBe(true);
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
+
+    await act(async () => {
+      await page.press(await page.getByRole('button', { name: 'Reread this occurrence' }));
+    });
+    await expect(page.getByText('ChargeDeclined: card was declined')).resolves.toBeDefined();
+    expect(publications.every(panels => panels === null || panels.includes('stack-trace'))).toBe(true);
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(2);
+
+    await act(async () => {
+      await page.press(await page.getByRole('button', { name: 'Reread this occurrence' }));
+    });
+    await expect(page.getByRole('button', { name: 'Reread this occurrence' })).resolves.toBeDefined();
+    expect(publications.every(panels => panels === null || panels.includes('stack-trace'))).toBe(true);
+    expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(3);
   });
 
   it('reads a chosen occurrence only when the reader chooses it', async () => {
@@ -878,7 +978,7 @@ describe('the mounted Sentry issue detail body', () => {
     const harness = createHarness();
     const page = await mountDetail(harness, createSurfaceContextFixture({
       locale: 'ja',
-      translations: SENTRY_UI_TRANSLATIONS.ja,
+      translations: PACKAGED_UI_TRANSLATIONS.ja,
     }));
 
     for (const [key, english] of [
@@ -887,14 +987,14 @@ describe('the mounted Sentry issue detail body', () => {
       ['plugins.sentry.ui.tab.stackTrace', 'Stack Trace'],
       ['plugins.sentry.ui.tab.activity', 'Activity'],
     ] as const) {
-      const translated = SENTRY_UI_TRANSLATIONS.ja[key];
+      const translated = PACKAGED_UI_TRANSLATIONS.ja[key];
       expect(translated).not.toBe(english);
       await expect(page.getByRole('tab', { name: translated })).resolves.toBeDefined();
       await expect(page.queryByRole('tab', { name: english })).resolves.toBeUndefined();
     }
 
     const strip = await page.getByRole('tablist');
-    expect(strip.name).toBe(SENTRY_UI_TRANSLATIONS.ja['plugins.sentry.ui.tabsLabel']);
+    expect(strip.name).toBe(PACKAGED_UI_TRANSLATIONS.ja['plugins.sentry.ui.tabsLabel']);
   });
 
   it('states a refused occurrence read without blanking the rest of the detail', async () => {

@@ -14,6 +14,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { GITHUB_CI_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/actions/actionIds';
 
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -21,7 +22,7 @@ import {
     loadBundledPluginLocators,
     type BundledPluginLocator,
 } from '@/plugins/projection/registry/builtIn/locators';
-import { projectLoadedPluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
 import {
     loadInstalledPlugins,
@@ -41,7 +42,7 @@ import type {
 } from '@/plugins/store/registry/generationStore';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import { resolveExecutablePluginRuntimeRegistry, type PluginRuntimeGenerationAuthority } from './resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type PluginRuntimeGenerationAuthority, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
 const targetPluginId = 'examples.cold-target';
 const contributorPluginId = 'examples.cold-contributor';
@@ -52,7 +53,7 @@ const coldTarget = definePlugin({
     id: targetPluginId,
     version: '1.0.0',
     displayName: 'Cold target fixture',
-    engines: { happier: '^0.2.0' },
+    engines: { happier: '^0.3.0' },
     runtime: { apiVersion: 1 },
     hostAccess: { required: [], optional: [] },
     contributionPoints: {
@@ -163,7 +164,7 @@ function createProjectionRegistrar() {
 }
 
 async function readMountedTargetedUiProjection(input: Readonly<{
-    runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>>;
+    runtime: ResolvedExecutablePluginRuntimeRegistry;
     generation: number;
     mountedTarget: Readonly<{ pluginId: string; occurrenceId: PluginRuntimeOccurrenceId }>;
 }>): Promise<Extract<DaemonPluginUiTargetedContributionsReadResponse, { status: 'current' }>> {
@@ -195,7 +196,7 @@ function bundledFixtureManifest(pluginId: string) {
         id: pluginId,
         version: '1.0.0',
         displayName: 'Cold bundled fixture',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './dist/plugin.mjs' },
         hostAccess: { required: [], optional: [] },
@@ -210,7 +211,7 @@ function defineExternalSemanticTarget(pluginId: string) {
         id: pluginId,
         version: '1.0.0',
         displayName: 'External semantic target',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         hostAccess: { required: [], optional: [] },
@@ -248,7 +249,7 @@ function defineBundledSemanticTarget(pluginId: string) {
         id: pluginId,
         version: '1.0.0',
         displayName: 'Bundled semantic target',
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         hostAccess: { required: [], optional: [] },
         contributionPoints: {
@@ -391,7 +392,7 @@ describe('executable targeted contribution admission', () => {
                 id: externalContributorPluginId,
                 version: '1.0.0',
                 displayName: 'External semantic contributor',
-                engines: { happier: '^0.2.0' },
+                engines: { happier: '^0.3.0' },
                 runtime: { apiVersion: 1 },
                 entrypoints: { daemon: './daemon.mjs' },
                 hostAccess: { required: [], optional: [] },
@@ -449,7 +450,7 @@ describe('executable targeted contribution admission', () => {
             manifestVersion: '1.0.0',
         });
 
-        let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             const loaded = await loadInstalledPlugins({ happyHomeDir });
             const contributes = createResolvedContributionRegistry(
@@ -562,7 +563,7 @@ describe('executable targeted contribution admission', () => {
             id: bundledContributorPluginId,
             version: '1.0.0',
             displayName: 'Bundled semantic contributor',
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             hostAccess: { required: [], optional: [] },
@@ -658,6 +659,7 @@ describe('executable targeted contribution admission', () => {
         const pluginId = 'happier.scm.forge.github';
         try {
             const runtime = fixture.registry;
+            await runtime.activateContributionsOnDemand([{ pluginId, family: 'actions', localId: GITHUB_CI_ACTION_IDS_V1.listWorkflows }]);
             const occurrenceId = runtime.readPluginOccurrenceId?.(pluginId);
             const sourceCustody = runtime.readPluginSourceCustody?.(pluginId);
             expect(occurrenceId).toBeTruthy();
@@ -675,6 +677,21 @@ describe('executable targeted contribution admission', () => {
                 occurrenceId,
                 sourceCustody,
             });
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('serves the bundled LM Studio parser on its first saved-catalogue demand', async () => {
+        const pluginId = 'happier.provider.lmstudio';
+        const fixture = await createAdmittedPluginRuntimeFixture({
+            runtimeOptions: { pluginIds: [pluginId], generationAuthority: fixtureGenerationAuthority([]) },
+        });
+        try {
+            const parsers = await fixture.registry.acquireProviderCatalogParsers?.({ pluginId, localId: 'lmstudio' });
+            expect(parsers?.parsersByFormat['lmstudio-native-models']?.({
+                models: [{ key: 'local-model', type: 'llm', loaded_instances: [] }],
+            })).toMatchObject({ models: [{ id: 'local-model' }] });
         } finally {
             await fixture.dispose();
         }

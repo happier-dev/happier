@@ -14,7 +14,7 @@ describe('CodeRabbit review descriptor', () => {
     const backend = PLUGIN_MANIFEST.contributes.agents[0];
     expect(backend?.id).toBe('coderabbit');
     expect(backend?.primary).toBe('executionRuns');
-    expect(backend?.capabilities.executionRuns).toEqual({ open: ['create'], checkpoint: false, stop: true });
+    expect(backend?.capabilities.executionRuns).toEqual({ open: ['create'], checkpoint: false, stop: true, workspaceWrites: 'deny' });
   });
 
   it('projects a review-only execution run profile', () => {
@@ -22,6 +22,7 @@ describe('CodeRabbit review descriptor', () => {
       id: 'review',
       intent: 'review',
       promptAsset: 'review-prompt',
+      metadata: { reviewInstructionsInput: 'unsupported' },
       defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
     });
   });
@@ -37,11 +38,6 @@ describe('CodeRabbit review descriptor', () => {
   it('discloses only launch-environment keys consumed by the native review path', () => {
     const processAccess = PLUGIN_MANIFEST.hostAccess.required.find((request) => request.id === 'coderabbit-process');
 
-    expect(processAccess?.scope.envKeys).toEqual([
-      'CODERABBIT_API_KEY',
-      'HAPPIER_CODERABBIT_REVIEW_TIMEOUT_MS',
-      'HAPPIER_CODERABBIT_REVIEW_RATE_LIMIT_MAX_ATTEMPTS',
-      'HAPPIER_CODERABBIT_REVIEW_MAX_ELIGIBLE_FILES',
-    ]);
+    expect(processAccess?.scope.envKeys).toEqual(['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'CODERABBIT_API_KEY']);
   });
 });

@@ -1,4 +1,6 @@
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { ARTIFACT_FOLDER_ACTION_IDS_V1, type ArtifactFolderActionIdV1 } from '../../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1 } from '../../prompts/library/artifactFolderOptionsV1.js';
 import { ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/promptFolderActionSchemasV1.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -12,7 +14,7 @@ type ArtifactFolderActionSpec = ActionSpecProjectionMetadata & {
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const ARTIFACT_FOLDER_ACTION_COPY = {
-  'artifact.folders.list': ['List library folders', 'Read your personal folder tree, including empty folders.'],
+  'artifact.folders.list': ['List library folders', 'Read your personal folder tree, including empty folders and placements for requested Artifacts.'],
   'artifact.folders.read': ['Read library folder', 'Read a folder by its id, with its current catalog revision.'],
   'artifact.folders.create': ['Create document folder', 'Add a folder to keep documents in.'],
   'artifact.folders.rename': ['Rename document folder', 'Change a folder\'s name.'],
@@ -21,14 +23,23 @@ const ARTIFACT_FOLDER_ACTION_COPY = {
   'artifact.folder.set': ['Move document to folder', 'Put a document in a folder, or take it out of one.'],
 } as const satisfies Record<ArtifactFolderActionIdV1, readonly [title: string, summary: string]>;
 
-export const ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = ARTIFACT_FOLDER_ACTION_IDS_V1.map(id => ({
+export const ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = lazyActionSpecArray(() => ARTIFACT_FOLDER_ACTION_IDS_V1.map(id => ({
   id, approval: { result: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'none' : 'required' }, title: ARTIFACT_FOLDER_ACTION_COPY[id][0],
-  description: 'Organize Artifacts in your personal folder tree without changing document contents or sharing.',
+  description: id === 'artifact.folders.list'
+    ? 'Read your personal folder tree. Pass artifactIds to include placements for accessible Artifacts. A null folderId means the Artifact is unfiled.'
+    : 'Organize Artifacts in your personal folder tree without changing document contents or sharing.',
   safety: 'safe', sideEffectClass: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'read' : 'write',
   requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: true },
   bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
   inputSchema: ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[id],
-  inputHints: { description: ARTIFACT_FOLDER_ACTION_COPY[id][1], fields: [] },
+  ...(id === 'artifact.folder.set' ? { contextualDefaults: { artifactId: 'current_artifact' as const } } : {}),
+  ...(id === 'artifact.folders.delete'
+    ? { approvalPresentation: { summary: () => ARTIFACT_FOLDER_ACTION_COPY[id][1] } }
+    : id === 'artifact.folder.set' ? { approvalPresentation: { clearInputPaths: ['folderId'] } } : {}),
+  inputHints: { description: ARTIFACT_FOLDER_ACTION_COPY[id][1], fields: id === 'artifact.folder.set'
+    ? [{ path: 'folderId', title: 'Folder', widget: 'select' as const, optionsSourceId: ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1,
+      unsetLabel: 'No folder' }] : id === 'artifact.folders.list'
+      ? [{ path: 'artifactIds', title: 'Artifact IDs', widget: 'json' as const }] : [] },
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
-}) satisfies PreNormalizedActionSpec);
+}) satisfies PreNormalizedActionSpec));

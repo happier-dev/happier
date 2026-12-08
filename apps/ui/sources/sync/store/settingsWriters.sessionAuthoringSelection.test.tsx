@@ -21,7 +21,7 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
     // Store-binding modules (voice Machine naming) read storage at import, so the stub is a complete store.
     const { createLiveStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     const store = createLiveStorageStoreMock(() => settingsState);
-    return { storage: store, getStorage: () => store };
+    return { storage: store, getStorage: () => store, useStorage: store };
 });
 
 import {

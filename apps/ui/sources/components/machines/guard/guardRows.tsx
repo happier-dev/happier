@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { askPolicyCustomValue, type PolicyCustomValue } from '@/components/machines/policy/askPolicyCustomValue';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Text } from '@/components/ui/text/Text';
-import { Modal } from '@/modal';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -48,7 +49,7 @@ export function ReadOnlyValue(props: Readonly<{ text: string; quiet?: boolean }>
 
 export type GuardChoice<T> = Readonly<{ value: T; title: string }>;
 
-export function GuardSelectRow<T extends string | number | null>(props: Readonly<{
+export function GuardSelectRow<T extends string | number | boolean | null>(props: Readonly<{
     testID: string;
     title: string;
     subtitle: string;
@@ -58,7 +59,7 @@ export function GuardSelectRow<T extends string | number | null>(props: Readonly
     format: (value: T) => string;
     presets: readonly T[];
     /** Present for a continuous value: asks for any value in its own range (R43). */
-    custom?: Readonly<{ title: string; body: string; invalid: string; defaultValue: string; parse: (raw: string) => T | null }>;
+    custom?: PolicyCustomValue<T>;
     editable: boolean;
     failed: string | null;
     awaiting?: string | null;
@@ -71,14 +72,8 @@ export function GuardSelectRow<T extends string | number | null>(props: Readonly
     const { onChange, custom, presets } = props;
     const onCustom = React.useMemo(() => custom ? () => {
         fireAndForget((async () => {
-            const raw = await Modal.prompt(custom.title, custom.body, { defaultValue: custom.defaultValue, confirmText: t('common.save') });
-            if (raw === null) return;
-            const value = custom.parse(raw);
-            if (value === null) {
-                Modal.alert(custom.title, custom.invalid);
-                return;
-            }
-            onChange(value);
+            const value = await askPolicyCustomValue(custom);
+            if (value !== null) onChange(value);
         })(), { tag: 'GuardSelectRow.custom' });
     } : undefined, [custom, onChange]);
     const current = idOf(props.value);
@@ -128,8 +123,7 @@ export function GuardChoiceRow<T extends string>(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     value: {
-        fontSize: 14,
-        lineHeight: 20,
+        ...Typography.variant('label', 'regular'),
         color: theme.colors.text.primary,
         fontVariant: ['tabular-nums'],
     },

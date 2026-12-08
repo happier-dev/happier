@@ -1,3 +1,4 @@
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -5,11 +6,32 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { useTranscriptMachineId } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
-import type { SessionAgentTransitionDividerV1 } from '@happier-dev/protocol';
+import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import {
+    SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
+    type SessionAgentTransitionDividerV1,
+    type SessionTransitionDivider,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { MultiProviderPoolPinV1Schema, type MultiProviderPoolSwitchV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
 import { Icon } from '@/components/ui/icons/Icon';
-import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
+import { TRANSCRIPT_SEPARATOR_TITLE_TEXT_STYLE, TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
+import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
+import { buildMultiProviderPoolSettingsRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
+import { formatMultiProviderPoolModelLabel } from '@/components/settings/connectedServices/multiProviderPoolEditorModel';
+import { Text } from '@/components/ui/text/Text';
+import { Modal } from '@/modal';
+import { runSessionAgentTransitionOnMachine } from '@/sync/ops/sessionAgentTransition';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
 import {
@@ -32,9 +54,9 @@ import { openAgentTransitionHandedOverContextModal } from './openAgentTransition
  * unknown or uninstalled Agent to its neutral mark without inventing a brand.
  */
 function resolveAgentSlot(agentId: string): AgentTransitionTitleAgent {
-    const displayNameKey = getAgentCore(agentId)?.displayNameKey;
+    const core = getAgentCore(agentId);
     return {
-        label: displayNameKey ? t(displayNameKey) : agentId,
+        label: core ? formatAgentLikeIdForDisplay(core.id) : agentId,
         markAgentId: agentId,
     };
 }
@@ -54,8 +76,30 @@ function resolveAgentSlot(agentId: string): AgentTransitionTitleAgent {
  * affordance is one caret, not a second control or a banner, because the row is
  * chrome between messages and must not compete with them.
  */
-export function AgentTransitionDividerRow(props: Readonly<{
+type TransitionDividerRowProps = Readonly<{
+    divider: SessionTransitionDivider;
+    poolSwitch?: MultiProviderPoolSwitchV1 | null;
+    sessionId?: string | null;
+}>;
+
+const dividerChrome = {
+    testID: 'transcript-agent-transition-divider',
+    chipTestID: 'transcript-agent-transition-divider-chip',
+    iconName: 'arrows-left-right',
+} as const;
+
+export function AgentTransitionDividerRow(props: TransitionDividerRowProps): React.ReactElement {
+    if (props.divider.v === 1) return <AgentHandoffDividerRow {...props} divider={props.divider} />;
+    const { from, to } = props.divider;
+    const title = from.modelId === to.modelId
+        ? SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE
+        : t('session.agentContinuation.dividerTitle', { from: from.modelId, to: to.modelId });
+    return <TranscriptSeparatorRow {...dividerChrome} title={title} accessibilityLabel={title} />;
+}
+
+function AgentHandoffDividerRow(props: Readonly<{
     divider: SessionAgentTransitionDividerV1;
+    poolSwitch?: MultiProviderPoolSwitchV1 | null;
     /** Absent on hosts that render an event without Session context. */
     sessionId?: string | null;
 }>): React.ReactElement {
@@ -124,11 +168,19 @@ export function AgentTransitionDividerRow(props: Readonly<{
         title,
     ]);
 
+    if (props.poolSwitch) {
+        return <PoolSwitchNotice
+            update={props.poolSwitch}
+            targetAgentId={props.divider.toAgentId}
+            sessionId={sessionId}
+            machineId={machineId}
+            onOpenContext={sessionId && transcriptSource.navigate ? handleOpen : undefined}
+        />;
+    }
+
     return (
         <TranscriptSeparatorRow
-            testID="transcript-agent-transition-divider"
-            chipTestID="transcript-agent-transition-divider-chip"
-            iconName="arrows-left-right"
+            {...dividerChrome}
             title={title}
             titleContent={(
                 <AgentTransitionDividerTitle
@@ -157,12 +209,113 @@ export function AgentTransitionDividerRow(props: Readonly<{
     );
 }
 
-const styles = StyleSheet.create((_theme) => ({
+/** A committed pool change shares the transition divider and its context affordance. */
+function PoolSwitchNotice(props: Readonly<{
+    update: MultiProviderPoolSwitchV1;
+    targetAgentId: SessionAgentTransitionDividerV1['toAgentId'];
+    sessionId: string;
+    machineId: string | null;
+    onOpenContext?: () => void;
+}>) {
+    const { theme } = useUnistyles();
+    const source = useSessionTranscriptSource();
+    const activeScope = useActiveServerAccountScope();
+    const { viewerScope } = source.useAuthorship();
+    const [switching, setSwitching] = React.useState(false);
+    const update = props.update;
+    const currentAgentId = useSessionSelector(
+        source.kind === 'app' && source.actions && props.sessionId === source.sessionId ? source.sessionId : '',
+        source.serverId,
+        session => {
+            if (!session) return null;
+            const metadata = readSessionOwnerMetadataView(session);
+            if (!metadata) return null;
+            const pin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1
+                ?? MultiProviderPoolPinV1Schema.safeParse(metadata.multiProviderPoolPinV1).data;
+            if (!pin || pin.pool.id !== update.poolId || pin.activeLegIndex === update.sourceLegIndex) return null;
+            const agentId = resolveAgentIdFromSessionMetadata(metadata);
+            const target = resolveAgentExecutionTargetFromSessionMetadata(metadata, agentId);
+            return target?.definitionId && isCustomAcpAgentContributionIdentityV1(target.identity)
+                ? formatLegacyConfiguredAcpAgentId(target.definitionId) : agentId;
+        },
+    );
+    const title = t('multiProviderPools.switched', {
+        source: connectedServicePoolServiceLabel(update.sourceServiceId),
+        target: connectedServicePoolServiceLabel(update.targetServiceId), pool: update.poolLabel,
+    });
+    const reasons = connectedServicePoolOutcomeText(update);
+    // What happened leads in ink; why, and the model the session continues on, follow quietly beneath it.
+    const detail = [reasons, formatMultiProviderPoolModelLabel(props.targetAgentId, update.modelId, update.effort?.valueId)].filter(Boolean).join(' · ');
+    const facts = [title, detail].filter(Boolean).join(' · ');
+    const canSwitch = Boolean(currentAgentId && props.machineId);
+    const canManage = Boolean(source.navigate && viewerScope && areServerAccountScopesEqual(activeScope, viewerScope));
+    const switchBack = async () => {
+        if (!props.machineId || !currentAgentId || switching) return;
+        setSwitching(true);
+        try {
+            const result = await runSessionAgentTransitionOnMachine({
+                machineId: props.machineId, serverId: source.serverId,
+                expectedAccountId: viewerScope?.accountId,
+                request: {
+                    v: 1, sessionId: props.sessionId, expectedCurrentAgentId: currentAgentId,
+                    selection: { v: 1, agentId: currentAgentId, multiProviderPoolLegIndex: update.sourceLegIndex },
+                },
+            });
+            if ('ok' in result || result.type !== 'accepted') {
+                const message = 'ok' in result
+                    ? resolveActionExecutionFailureMessage(result, result.error)
+                    : 'errorDetail' in result && result.errorDetail ? result.errorDetail.message
+                        : 'code' in result ? result.code : t('common.requestFailed');
+                Modal.alert(t('multiProviderPools.switchBack'), message ?? t('common.requestFailed'));
+            }
+        } finally {
+            setSwitching(false);
+        }
+    };
+    return <View testID="transcript-multi-provider-pool-switch">
+        <TranscriptSeparatorRow
+            iconName="arrows-left-right"
+            title={title}
+            titleContent={<Text style={[TRANSCRIPT_SEPARATOR_TITLE_TEXT_STYLE, { color: theme.colors.text.primary }]}>{title}</Text>}
+            subtitle={detail || null}
+            onPress={props.onOpenContext}
+            accessibilityLabel={props.onOpenContext ? `${facts}. ${t('session.agentContinuation.handedOver.open')}` : facts}
+        />
+        {canSwitch || canManage ? <View style={styles.poolActions}>
+            {canSwitch ? <HappierPressable
+                testID="transcript-multi-provider-pool-switch-back"
+                accessibilityRole="button"
+                disabled={switching}
+                onPress={() => fireAndForget(switchBack(), { tag: 'multi-provider-pool-switch-back' })}
+            ><Text style={styles.action}>{t('multiProviderPools.switchBack')}</Text></HappierPressable> : null}
+            {canManage ? <HappierPressable
+                testID="transcript-multi-provider-pool-manage"
+                accessibilityRole="link"
+                onPress={() => {
+                    if (areServerAccountScopesEqual(getActiveServerAccountScope(), viewerScope)) {
+                        source.navigate?.(buildMultiProviderPoolSettingsRoute(update.poolId));
+                    }
+                }}
+            ><Text style={styles.action}>{t('multiProviderPools.manage')}</Text></HappierPressable> : null}
+        </View> : null}
+    </View>;
+}
+
+const styles = StyleSheet.create((theme) => ({
     affordance: {
         // Optical, not geometric: the caret's ink sits left of its box centre,
         // so it is nudged right to look centred against the chip's end padding.
         paddingLeft: 1,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    // Two quiet links under the notice, centred on it; they wrap on a phone rather than crowd the sentence.
+    poolActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: theme.space.s16, paddingHorizontal: theme.space.s16 },
+    action: {
+        ...TRANSCRIPT_SEPARATOR_TITLE_TEXT_STYLE,
+        color: theme.colors.text.secondary,
+        textDecorationLine: 'underline',
+        textDecorationColor: theme.colors.border.strong,
+        paddingVertical: theme.space.s6,
     },
 }));

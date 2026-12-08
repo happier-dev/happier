@@ -1,9 +1,11 @@
+import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance } from 'fastify';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 import {
+  computeAccountEncryptionMigrateKeyFingerprintV1,
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
   sealTerminalProvisioningV3Payload,
   sealTerminalProvisioningV3TokenOnlyPayload,
@@ -11,13 +13,15 @@ import {
 import tweetnacl from 'tweetnacl';
 
 import { reloadConfiguration } from '@/configuration';
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleLogAndMuteStdout, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { setStdioTtyForTest } from '@/testkit/process/stdio';
 import { handleAuthRequest } from './auth/request';
-import { writeCredentialsDataKey, readCredentials, readStoredCredentials, writeCredentialsTokenOnly, readSettings } from '@/persistence';
+import { writeCredentialsDataKey, readCredentials, readStoredCredentials, writeCredentialsTokenOnly } from '@/persistence';
 import { approveTerminalAuthRequest } from '@/auth/terminalAuthApproval';
 import { handleAuthWait } from './auth/wait';
 
@@ -105,6 +109,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
     envScope.restore();
     reloadConfiguration();
     vi.unstubAllGlobals();
+    resetServerFeaturesClientForTests();
     await removeTempDir(remoteHomeDir);
     await removeTempDir(localHomeDir);
   });
@@ -263,6 +268,16 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
     const requests = new Map<string, RequestRow>();
     const app = fastify({ logger: false });
     registerMachineSetupRoutes(app, 'e2ee');
+    const machineKey = new Uint8Array(32).fill(7);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    app.get('/v1/account/encryption/currentness', async (request, reply) => {
+      if (request.headers.authorization !== 'Bearer local-token') return reply.code(401).send({ error: 'unauthorized' });
+      return createAccountEncryptionCurrentnessFixture({
+        mode: 'e2ee',
+        version: 1,
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+      });
+    });
 
     app.post('/v1/auth/request', async (req, reply) => {
       const body = req.body as { publicKey?: unknown; claimSecretHash?: unknown; supportsV2?: unknown } | undefined;
@@ -362,9 +377,8 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
         HAPPIER_VARIANT: 'stable',
       });
       reloadConfiguration();
-      const machineKey = new Uint8Array(32).fill(7);
       await writeCredentialsDataKey({
-        publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+        publicKey,
         machineKey,
         token: 'local-token',
       });
@@ -526,19 +540,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
       response,
       serverIdentityId: SERVER_IDENTITY_ID,
     }));
-    app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
-    app.post('/v1/machines', async (request) => {
-      const body = request.body as Record<string, unknown>;
-      return {
-        machine: {
-          id: body.id,
-          metadata: body.metadata,
-          metadataVersion: 1,
-          daemonState: null,
-          daemonStateVersion: 0,
-        },
-      };
-    });
+    registerMachineSetupRoutes(app, 'e2ee');
 
     await app.ready();
     const restoreAxios = installAxiosFastifyAdapter({ app, origin: 'https://happier-auth.test' });
@@ -575,6 +577,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
       response = Buffer.from(sealTerminalProvisioningV3Payload({
         terminalEphemeralPublicKey: new Uint8Array(Buffer.from(requestJson.publicKey, 'base64')),
         contentPrivateKey: freshMachineKey,
+        contentRoot: new Uint8Array(32).fill(91),
         pairingSecret: new Uint8Array(Buffer.from(requestJson.pairing.secretB64Url, 'base64url')),
         createdAtMs: requestJson.pairing.createdAtMs,
         expiresAtMs: requestJson.pairing.expiresAtMs,
@@ -600,7 +603,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
         waitOut.restore();
       }
 
-      const settings = await readSettings();
+      const settings = await readMachineRegistration();
       expect(settings.machineId).toMatch(/^[-a-z0-9]+$/i);
       await expect(readStoredCredentials()).resolves.toEqual({
         token: 'fresh-approved-token',
@@ -608,6 +611,7 @@ describe('auth pairing commands (request/approve/wait) (json)', () => {
           type: 'dataKey',
           publicKey: tweetnacl.box.keyPair.fromSecretKey(freshMachineKey).publicKey,
           machineKey: freshMachineKey,
+          contentRoot: new Uint8Array(32).fill(91),
         },
         credentialProvenance: 'stored_session',
       });

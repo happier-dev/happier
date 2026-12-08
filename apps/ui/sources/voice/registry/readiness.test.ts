@@ -32,14 +32,30 @@ const readyFacts = {
 } as const;
 
 describe('resolveVoiceRoleReadiness', () => {
-  it('offers retry while the selected Machine is unobserved and preserves selection repair for a fresh negative', () => {
+  it('offers retry while the selected Machine is unobserved or a request failed', () => {
     const project = (executionMachine: 'unknown' | 'incompatible' | 'ready') => resolveVoiceRoleReadiness({
       registry, role: 'conversation_stt', providerId: 'cloud_stt', platform: 'web',
       facts: { ...readyFacts, executionMachine },
     });
     expect(project('unknown')).toMatchObject({ status: 'unavailable', code: 'execution_machine_unknown', recoveryAction: 'retry' });
-    expect(project('incompatible')).toMatchObject({ status: 'incompatible', recoveryAction: 'select_execution_machine' });
+    expect(project('incompatible')).toMatchObject({ status: 'unavailable', recoveryAction: 'select_execution_machine' });
     expect(project('ready')).toMatchObject({ status: 'ready', recoveryAction: 'none' });
+  });
+
+  it('does not call a Machine-delivered conversation provider Ready while its Voice Machine is unreachable', () => {
+    // Start reads the adapter that the selected Voice Machine's plugin projection
+    // activates; without that Machine Start fails voice_provider_adapter_not_registered.
+    const project = (executionMachine: 'ready' | 'incompatible' | 'missing') => resolveVoiceRoleReadiness({
+      registry: createDefaultVoiceProviderRegistry(),
+      role: 'realtime_conversation',
+      providerId: 'happier.voice.xai/realtime-grok',
+      platform: 'web',
+      modeId: 'byo',
+      facts: { ...readyFacts, executionMachine },
+    });
+    expect(project('incompatible')).toMatchObject({ status: 'unavailable', code: 'execution_machine_incompatible', recoveryAction: 'select_execution_machine' });
+    expect(project('missing')).toMatchObject({ status: 'needs_setup', code: 'execution_machine_missing' });
+    expect(project('ready')).toMatchObject({ status: 'ready', code: 'ready' });
   });
 
   it('uses declaration-derived machine, runtime, and Connected Services checks for Codex', () => {
@@ -77,10 +93,11 @@ describe('resolveVoiceRoleReadiness', () => {
       facts: { ...readyFacts, runtime: 'unknown' as const },
     };
 
+    // A runtime that could not be checked is checked again, never answered by switching provider (B1).
     expect(resolveVoicePassiveSetupReadiness(input)).toMatchObject({
       status: 'unavailable',
       code: 'runtime_unknown',
-      recoveryAction: 'switch_provider',
+      recoveryAction: 'retry',
     });
     expect(resolveVoicePassiveSetupReadiness({
       ...input,
@@ -425,12 +442,12 @@ describe('resolveVoiceRoleReadiness', () => {
     })).toMatchObject({ status: 'needs_setup', code: 'provider_mode_unknown' });
   });
 
-  it('projects a selected Connected Account machine dependency through the canonical requirement owner', () => {
+  it('projects plugin adapter placement through the same requirements as credential selection and settings overrides', () => {
     const openAi = createDefaultVoiceProviderRegistry().get('happier.voice.openai/realtime-openai');
     if (!openAi) throw new Error('expected_openai_voice_provider');
 
     expect(projectVoiceProviderRequirements(openAi, 'byo', 'savedSecret'))
-      .not.toContain('execution_machine');
+      .toContain('execution_machine');
     expect(projectVoiceProviderRequirements(openAi, 'byo', 'connectedAccount'))
       .toContain('execution_machine');
     expect(resolveVoiceRoleReadiness({
@@ -445,6 +462,16 @@ describe('resolveVoiceRoleReadiness', () => {
       status: 'needs_setup',
       code: 'execution_machine_missing',
     });
+    expect(resolveVoiceRoleReadiness({
+      registry: createDefaultVoiceProviderRegistry(),
+      role: 'realtime_conversation',
+      providerId: openAi.providerId,
+      platform: 'web',
+      modeId: 'byo',
+      credentialSourceKind: 'savedSecret',
+      settingsRequirements: [],
+      facts: { ...readyFacts, executionMachine: 'missing' },
+    })).toMatchObject({ status: 'needs_setup', code: 'execution_machine_missing' });
   });
 
   it('projects a disabled deployment feature through the same requirement owner', () => {

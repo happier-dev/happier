@@ -1,29 +1,18 @@
-import { Typography } from '@/constants/Typography';
+import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 import * as React from 'react';
-import { ChatHeaderCompactContext } from '@/components/sessions/transcript/chatHeaderCompact';
 
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform } from 'react-native';
 
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from '@/components/sessions/actions/pluginHeaderActions';
-import { SessionHeaderBrowserButton } from '@/components/sessions/actions/SessionHeaderBrowserButton';
-import { SessionHeaderComputerButton } from '@/components/sessions/actions/SessionHeaderComputerButton';
 import { SessionHeaderIconWithCount } from '@/components/sessions/actions/SessionHeaderIconWithCount';
 import { SessionHeaderInfoButton } from '@/components/sessions/actions/SessionHeaderInfoButton';
-import {
-    SESSION_HEADER_ACTION_SIZE_PX,
-    SESSION_HEADER_ICON_SIZE_PX,
-    resolveSessionHeaderActionTargetPx,
-} from '@/components/sessions/actions/sessionHeaderIconMetrics';
-import { SessionHeaderSubagentsButton } from '@/components/sessions/actions/SessionHeaderSubagentsButton';
-import { SessionHeaderTerminalButton } from '@/components/sessions/actions/SessionHeaderTerminalButton';
-import { SessionHeaderWorkStrip } from '@/components/sessions/work/SessionHeaderWorkStrip';
+import { SessionHeaderActionButton, SessionHeaderActionsRow, SessionHeaderGlyph } from '@/components/sessions/actions/SessionHeaderActionButton';
 import { SessionHeaderRoleChip } from '@/components/roles/session/SessionHeaderRoleChip';
 import { PendingNavigationPill } from '@/components/sessions/pendingNavigation/PendingNavigationPill';
-import { EMPTY_WORK_SUMMARY, type WorkSummary } from '@/components/sessions/work/workProjection';
+import type { WorkSummary } from '@/components/sessions/work/workProjection';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import type { WorkspaceSyncSetAttention } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { formatWorkspaceSyncSetAttention } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
@@ -37,10 +26,11 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { getSessionAvatarId, getSessionName, getSessionStatus, getSessionSubtitle, resolveLockedSessionTitle } from '@/utils/sessions/sessionUtils';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
+import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { LruMap } from '@/utils/cache/lruMap';
 
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import { createPluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
@@ -48,32 +38,37 @@ import { normalizePluginSurfacePlatform } from '@/components/plugins/surfaces/pl
 
 import { resolveSessionViewBadges } from './resolveSessionViewBadges';
 import { resolveSessionViewHeaderActionItems } from './resolveSessionViewHeaderActionItems';
-import { readSessionListShellCacheMaxEntriesFromEnv } from '../sessionListShellCacheConfig';
+import type { SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
 import {
     resolveExternalSessionIdentityPresentation,
 } from '../../presentation/externalSessionIdentityPresentation';
 import type { ExternalSessionRuntimePresentation } from '../../presentation/externalSessionRuntimePresentation';
-import { SessionRowAttentionIndicator } from '../row/SessionRowAttentionIndicator';
+import { SessionHeaderExternalAgentStatus } from './SessionHeaderExternalAgentStatus';
 import { Icon } from '@/components/ui/icons/Icon';
-import { ActionOperationActivityButton } from '@/components/inbox/actionOperations/ActionOperationActivityButton';
 import { resolveSessionCompanionHeaderPlacement } from '@/components/sessions/companion/sessionCompanionHeaderPlacement';
 import { resolveSessionCompanionHeaderIntent } from '@/components/sessions/companion/sessionCompanionHeaderIntent';
+import { readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { readBotActivity, type BotActivity } from '@/components/sessions/bots/botActivity';
 import type { SessionCompanionPlacement } from '@/components/sessions/companion/layout/resolveSessionCompanionPlacement';
 import type { SessionCompanionAvailability } from '@/components/sessions/companion/state/useSessionCompanionPreference';
 import {
     SESSION_BOARD_DESTINATION,
     SESSION_BOARD_HEADER_MENU_ACTION_ID,
 } from '@/components/sessions/board/sessionBoardDestination';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 
 export type SessionViewHeaderProps = Readonly<{
     title: string;
     titleAccessory?: React.ReactNode;
     subtitle?: string;
     subtitleEllipsizeMode?: 'head' | 'tail';
+    /** The created machine's power word ("Asleep"); kept whole after the subtitle when it truncates. */
+    subtitleState?: string;
     badges?: ReadonlyArray<string>;
     onBackPress?: () => void;
     avatarId?: string;
+    /** A Bot's face (Bot Sessions only); the avatar slot draws it instead of the generic avatar. */
+    botFace?: SessionBotFaceFacts | null;
+    botActivity?: BotActivity;
     agentId?: string | null;
     rightElement?: React.ReactNode;
     backgroundColor?: string;
@@ -81,7 +76,34 @@ export type SessionViewHeaderProps = Readonly<{
     isConnected?: boolean;
     flavor?: string | null;
     constrainWidth?: boolean;
+    /**
+     * Present for a loaded Session: the header leaf re-reads the bot face, activity and connection from the
+     * live runtime source, since the shell Session does not move with a turn's thinking/status writes.
+     */
+    liveStatusSource?: SessionViewHeaderLiveStatusSource;
+    /** Linked Tasks: chips in the facts line, or ⋯ rows when the header's measured row is short. */
+    taskSession?: SessionHeaderTaskSession;
 }>;
+
+export type SessionViewHeaderLiveStatusSource = Readonly<{
+    session: Session;
+    managedWakeProjection: ResolveSessionViewHeaderPropsInput['managedWakeProjection'];
+}>;
+
+/** The header's turn-dependent facts: one reading for the shell pass and the live leaf. */
+export function resolveSessionViewHeaderLiveStatus(
+    session: Session,
+    managedWakeProjection: ResolveSessionViewHeaderPropsInput['managedWakeProjection'],
+): Readonly<{ botFace: SessionBotFaceFacts | null; botActivity: BotActivity | undefined; isConnected: boolean }> {
+    const nowMs = Date.now();
+    const botFace = readSessionBotFaceFacts(session, session.serverId ?? null);
+    const status = getSessionStatus(session, nowMs, { managedWakeProjection });
+    return {
+        botFace,
+        botActivity: botFace ? readBotActivity(session, nowMs, status) : undefined,
+        isConnected: status.isConnected,
+    };
+}
 
 /**
  * Which settled blocked surface owns the body right now. A blocked Session keeps its safe title and
@@ -95,6 +117,7 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     routeHydrationState?: SessionRouteHydrationState | null;
     blockedSurface?: SessionViewHeaderBlockedSurface | null;
     session: Session | null;
+    managedWakeProjection?: ManagedWakeProjection | null;
     currentMachineId?: unknown;
     sessionId: string;
     sessionInfoHref: `/session/${string}`;
@@ -104,11 +127,13 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     windowWidth: number;
     actionRailVisible?: boolean;
     mobileTerminalTabAvailable?: boolean;
+    /** Browser is a destination of this Session on this device (desktop/web with Browser enabled). */
+    browserMenuEntryAvailable?: boolean;
     sessionAutomationsEnabledCount: number;
     sessionExecutionRunsSupported: boolean;
     showAutomations: boolean;
     shouldShowSubagentsButton: boolean;
-    subagentActiveCount: number;
+    runningWorkCount?: number;
     /** The Work projection's closed summary (ORC R-09): the in-row strip reads nothing else. */
     workSummary?: WorkSummary;
     navigateWithBlurOnWeb: (action: () => void) => void;
@@ -116,7 +141,6 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     headerMenuExtraItems?: ReadonlyArray<DropdownMenuItem>;
     collaborationHeader?: Readonly<{
         target: SessionAddress;
-        compact: boolean;
     }>;
     router: Readonly<Pick<ReturnType<typeof useRouter>, 'push' | 'navigate'>>;
     actionIconColor: string;
@@ -124,6 +148,13 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     statusErrorColor: string;
     workspaceSubtitle?: string | null;
     workspaceSubtitleEllipsizeMode?: 'head' | 'tail';
+    /** A Voice conversation's place ("Global Voice · OpenAI Realtime"), which replaces its private folder. */
+    voiceConversationSubtitle?: string;
+    /**
+     * The Session's created machine and its native power word ("do-bot-1", "Asleep"), from the machine
+     * presence owner; null while the machine has no native lifecycle word to say.
+     */
+    machinePower?: Readonly<{ machineName: string | null; word: string }> | null;
     externalSessionRuntime: ExternalSessionRuntimePresentation | null;
     /**
      * Plugin-UI projection + open handler for the session header-action menu
@@ -133,6 +164,7 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
      */
     pluginUiProjection?: PluginUiProjectionModel | null;
     pluginUiLocale?: string | null;
+    localizePluginText?: PluginLocalizedTextResolver;
     pluginUiScopedLaunchFacts?: PluginSurfaceScopedLaunchFacts | null;
     /** Existing Session Account-lifetime predicate for action execution. */
     pluginUiScopeIsCurrent?: (() => boolean) | null;
@@ -146,6 +178,8 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
         /** Existing content or an already-open Board may claim the one optional direct slot. */
         preferDirect: boolean;
     }>;
+    /** The presented Session's linked-Task discovery scope; absent for a blocked or unloaded Session. */
+    taskSession?: SessionHeaderTaskSession;
     /** Current exact-realm facts used by the one optional-action selector. */
     companionHeaderAction?: Readonly<{
         availability: SessionCompanionAvailability;
@@ -165,142 +199,6 @@ const LOADING_HEADER_PROPS: SessionViewHeaderProps = {
     isConnected: false,
     flavor: null,
 };
-
-const DELETED_HEADER_PROPS: SessionViewHeaderProps = {
-    title: t('errors.sessionDeleted'),
-    subtitle: undefined,
-    avatarId: undefined,
-    rightElement: undefined,
-    isConnected: false,
-    flavor: null,
-};
-
-const SESSION_VIEW_HEADER_PROPS_CACHE = new LruMap<string, SessionViewHeaderProps>({
-    maxEntries: readSessionListShellCacheMaxEntriesFromEnv(),
-});
-
-type OptionalHeaderActionOwner = 'board' | 'companion' | 'plugin';
-
-/** The incumbent header owns exactly one optional direct action. */
-function resolveOptionalHeaderActionOwner(input: Readonly<{
-    shouldFoldHeaderIconActions: boolean;
-    boardPrefersDirect: boolean;
-    companionPrefersDirect: boolean;
-    pluginActionCount: number;
-}>): OptionalHeaderActionOwner | null {
-    if (input.shouldFoldHeaderIconActions) return null;
-    if (input.boardPrefersDirect) return 'board';
-    if (input.companionPrefersDirect) return 'companion';
-    return input.pluginActionCount === 1 ? 'plugin' : null;
-}
-
-function buildSessionViewHeaderPropsCacheKey(input: Readonly<{
-    sessionId: string;
-    sessionServerId: string | null | undefined;
-    sessionMachineId: string | null | undefined;
-    title: string;
-    subtitle: string | undefined;
-    subtitleEllipsizeMode: 'head' | 'tail' | undefined;
-    avatarId: string | undefined;
-    // Part of the key, not just the props: the header renders this, so a session whose agent
-    // changes must not be served the previous agent's cached header.
-    agentId: string | null | undefined;
-    sessionInfoHref: string;
-    sessionRunsHref: string;
-    sessionAutomationsHref: string;
-    isConnected: boolean;
-    flavor: string | null;
-    storageBadge: string | null;
-    providerBadge: string | null;
-    actionRailVisible: boolean;
-    mobileTerminalTabAvailable: boolean;
-    shouldFoldHeaderIconActions: boolean;
-    shouldShowSubagentsButton: boolean;
-    subagentActiveCount: number;
-    workOutstandingCount: number;
-    workNeedsYouCount: number;
-    workStalledCount: number;
-    roleId: string | null;
-    sessionExecutionRunsSupported: boolean;
-    showAutomations: boolean;
-    actionIconColor: string;
-    headerTintColor: string;
-    statusErrorColor: string;
-    paneScopeId: string;
-    sessionAutomationsEnabledCount: number;
-    headerMenuExtraItemIdsKey: string;
-    pluginUiLocale: string | null;
-    pluginUiScopedServerId: string | null;
-    pluginUiScopedMachineId: string | null;
-    pluginUiInteractionEnabled: boolean;
-    externalAgentState: ExternalSessionRuntimePresentation['externalAgent']['state'] | null;
-    workspaceSyncConflictedLinkCount: number;
-    workspaceSyncUnknownLinkCount: number;
-    hasBoardHeaderAction: boolean;
-    companionAvailability: SessionCompanionAvailability | null;
-    companionPreferenceExists: boolean;
-    companionVisible: boolean;
-    companionItemCount: number;
-    // The Companion header intent reads both of these, so a key without them
-    // serves a stale intent when only the placement facts move.
-    companionPlacement: SessionCompanionPlacement | null;
-    companionIsPhone: boolean;
-    hasCollaborationHeader: boolean;
-}>): string {
-    return JSON.stringify([
-        input.sessionId,
-        input.sessionServerId ?? '',
-        input.sessionMachineId ?? '',
-        input.title,
-        input.subtitle ?? '',
-        input.subtitleEllipsizeMode ?? '',
-        input.avatarId ?? '',
-        input.agentId ?? '',
-        input.sessionInfoHref,
-        input.sessionRunsHref,
-        input.sessionAutomationsHref,
-        input.isConnected,
-        input.flavor ?? '',
-        input.storageBadge ?? '',
-        input.providerBadge ?? '',
-        input.actionRailVisible,
-        input.mobileTerminalTabAvailable,
-        input.shouldFoldHeaderIconActions,
-        input.shouldShowSubagentsButton,
-        input.subagentActiveCount,
-        input.workOutstandingCount,
-        input.workNeedsYouCount,
-        input.workStalledCount,
-        input.roleId,
-        input.sessionExecutionRunsSupported,
-        input.showAutomations,
-        input.actionIconColor,
-        input.headerTintColor,
-        input.statusErrorColor,
-        input.paneScopeId,
-        input.sessionAutomationsEnabledCount,
-        input.headerMenuExtraItemIdsKey,
-        input.pluginUiLocale ?? '',
-        input.pluginUiScopedServerId ?? '',
-        input.pluginUiScopedMachineId ?? '',
-        input.pluginUiInteractionEnabled,
-        input.externalAgentState ?? '',
-        input.workspaceSyncConflictedLinkCount,
-        input.workspaceSyncUnknownLinkCount,
-        input.hasBoardHeaderAction,
-        input.companionAvailability ?? '',
-        input.companionPreferenceExists,
-        input.companionVisible,
-        input.companionItemCount,
-        input.companionPlacement,
-        input.companionIsPhone,
-        input.hasCollaborationHeader,
-    ]);
-}
-
-export function shouldFoldSessionHeaderIconActions(windowWidth: number): boolean {
-    return windowWidth < 520;
-}
 
 export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPropsInput): SessionViewHeaderProps {
     // Explicit denial outranks hydration progress and the deleted shell: a revoked Session is not
@@ -325,7 +223,14 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     }
 
     if (!input.session) {
-        return DELETED_HEADER_PROPS;
+        return {
+            title: t('errors.sessionDeleted'),
+            subtitle: undefined,
+            avatarId: undefined,
+            rightElement: undefined,
+            isConnected: false,
+            flavor: null,
+        };
     }
 
     const session = input.session;
@@ -334,7 +239,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         ownerMetadata,
         input.currentMachineId,
     );
-    const shouldFoldHeaderIconActions = shouldFoldSessionHeaderIconActions(input.windowWidth);
     const badgeLabel = input.sessionAutomationsEnabledCount > 99 ? '99+' : String(input.sessionAutomationsEnabledCount);
     const title = getSessionName(session);
     const fallbackSubtitle = ownerMetadata?.path
@@ -343,18 +247,35 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const workspaceSubtitle = typeof input.workspaceSubtitle === 'string' && input.workspaceSubtitle.length > 0
         ? input.workspaceSubtitle
         : undefined;
-    // A no-folder session names where it runs (its machine), never its private folder.
-    const locationSubtitle = readSessionDirectoryKind(ownerMetadata) === 'managed'
-        ? getSessionSubtitle(session)
-        : workspaceSubtitle ?? fallbackSubtitle;
+    // A Voice conversation names where it lives (Global Voice and its service); a no-folder session names
+    // where it runs (its machine). Neither shows its private folder.
+    const voiceConversation = isVoiceConversationCustodySessionMetadata(ownerMetadata);
+    const locationSubtitle = voiceConversation
+        ? input.voiceConversationSubtitle
+        : readSessionDirectoryKind(ownerMetadata) === 'managed'
+            ? getSessionSubtitle(session)
+            : workspaceSubtitle ?? fallbackSubtitle;
     // Until a session is named it is titled after its folder; a subtitle repeating that says nothing.
-    const subtitle = locationSubtitle === title ? undefined : locationSubtitle;
+    const placeSubtitle = locationSubtitle === title ? undefined : locationSubtitle;
+    // A created machine that is asleep, starting or stopping is named with its word after the folder
+    // (lab b-wake-S / b-wake-A); a no-folder Session's place already is that machine.
+    // The word may already name the machine ("Starting do-bot-1…"); it then stands alone. The word is its own
+    // part so a narrow header cuts the folder or machine name, never the state.
+    const machinePower = voiceConversation ? null : input.machinePower ?? null;
+    const machineName = machinePower?.machineName;
+    const subtitleParts = [
+        placeSubtitle,
+        machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined,
+    ].filter((part): part is string => typeof part === 'string' && part.length > 0);
+    const subtitle = subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined;
+    const subtitleState = machinePower?.word || undefined;
     const subtitleEllipsizeMode = subtitle
-        ? input.workspaceSubtitleEllipsizeMode ?? 'head' as const
+        ? voiceConversation ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
         : undefined;
     const avatarId = getSessionAvatarId(session);
+    const { botFace, botActivity, isConnected } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
+    const liveStatusSource: SessionViewHeaderLiveStatusSource = { session, managedWakeProjection: input.managedWakeProjection };
     const agentId = readSessionPresentationAgentId(session);
-    const isConnected = getSessionStatus(session).isConnected;
     const flavor = agentId;
     // Only an external Session names its storage: every other Session here is a Happier Session,
     // and a badge saying so is healthy-state noise that costs the title its width.
@@ -370,7 +291,10 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             title: resolveLockedSessionTitle(title),
             subtitle,
             subtitleEllipsizeMode,
+            subtitleState,
             avatarId,
+            botFace,
+            botActivity,
             agentId,
             badges: resolveSessionViewBadges({
                 storageBadge: resolvedStorageBadge,
@@ -378,84 +302,29 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             }),
             rightElement: undefined,
             isConnected,
+            liveStatusSource,
             flavor,
         };
     }
     // The leaf subscribes to its selected role; catalog/snapshot edits do not invalidate the shell.
-    const roleId = shouldFoldHeaderIconActions ? null : readSessionRoleIdV1(ownerMetadata);
-    const cacheKey = buildSessionViewHeaderPropsCacheKey({
-        sessionId: session.id,
-        sessionServerId: session.serverId,
-        sessionMachineId: ownerMetadata?.machineId ?? null,
-        title,
-        subtitle,
-        subtitleEllipsizeMode,
-        avatarId,
-        agentId,
-        sessionInfoHref: input.sessionInfoHref,
-        sessionRunsHref: input.sessionRunsHref,
-        sessionAutomationsHref: input.sessionAutomationsHref,
-        isConnected,
-        flavor,
-        storageBadge: resolvedStorageBadge,
-        providerBadge: resolvedProviderBadge,
-        actionRailVisible: input.actionRailVisible === true,
-        mobileTerminalTabAvailable: input.mobileTerminalTabAvailable === true,
-        shouldFoldHeaderIconActions,
-        shouldShowSubagentsButton: input.shouldShowSubagentsButton,
-        subagentActiveCount: input.subagentActiveCount,
-        workOutstandingCount: input.workSummary?.outstanding ?? 0,
-        workNeedsYouCount: input.workSummary?.needsYou ?? 0,
-        workStalledCount: input.workSummary?.stalled ?? 0,
-        roleId,
-        sessionExecutionRunsSupported: input.sessionExecutionRunsSupported,
-        showAutomations: input.showAutomations,
-        actionIconColor: input.actionIconColor,
-        headerTintColor: input.headerTintColor,
-        statusErrorColor: input.statusErrorColor,
-        paneScopeId: input.paneScopeId,
-        sessionAutomationsEnabledCount: input.sessionAutomationsEnabledCount,
-        headerMenuExtraItemIdsKey: (input.headerMenuExtraItems ?? []).map((item) => item.id).join('|'),
-        pluginUiLocale: input.pluginUiLocale ?? null,
-        pluginUiScopedServerId: input.pluginUiScopedLaunchFacts?.serverId ?? null,
-        pluginUiScopedMachineId: input.pluginUiScopedLaunchFacts?.machineId ?? null,
-        pluginUiInteractionEnabled: input.pluginUiScopedLaunchFacts?.interactionEnabled === true,
-        externalAgentState: input.externalSessionRuntime?.externalAgent.state ?? null,
-        workspaceSyncConflictedLinkCount: input.workspaceSyncAttention?.conflictedLinkCount ?? 0,
-        workspaceSyncUnknownLinkCount: input.workspaceSyncAttention?.unknownLinkCount ?? 0,
-        hasBoardHeaderAction: input.boardHeaderAction !== undefined,
-        companionAvailability: input.companionHeaderAction?.availability ?? null,
-        companionPreferenceExists: input.companionHeaderAction?.preferenceExists === true,
-        companionVisible: input.companionHeaderAction?.visible === true,
-        companionItemCount: input.companionHeaderAction?.itemCount ?? 0,
-        companionPlacement: input.companionHeaderAction?.placement ?? null,
-        companionIsPhone: input.companionHeaderAction?.isPhone === true,
-        hasCollaborationHeader: input.collaborationHeader !== undefined,
-    });
-
-    // Plugin actions and workspace-conflict navigation carry live authority.
-    // Scalar cache keys cannot distinguish a same-generation successor or a
-    // same-count conflict moving between relationships, so retain the LRU only
-    // for authority-free headers rather than caching stale action closures.
-    const hasLiveUiAuthority = input.pluginUiProjection != null
-        || (input.workspaceSyncAttention?.conflictedLinkCount ?? 0) > 0
-        || (input.workspaceSyncAttention?.unknownLinkCount ?? 0) > 0
-        || input.boardHeaderAction !== undefined;
-    if (!hasLiveUiAuthority) {
-        const cached = SESSION_VIEW_HEADER_PROPS_CACHE.get(cacheKey);
-        if (cached) {
-            return cached;
-        }
-    }
+    // The role stays on every width; a tight title row takes its compact mark (SessionPaneHeader).
+    const roleId = readSessionRoleIdV1(ownerMetadata);
+    // SessionView owns mounted identity with useMemo. Global retention would keep
+    // pane callbacks and their component trees alive after navigation.
 
     const resolvedBadges = resolveSessionViewBadges({
         storageBadge: resolvedStorageBadge,
         providerBadge: resolvedProviderBadge,
     });
+    // The rail carries Work, Terminal, Browser, People and Computer; while it is not on screen they are
+    // reached from ⋯ (calm-shell R2-1). Activity lives in the title strip, Automations in ⋯ and Habits.
+    const destinationsInMenu = input.actionRailVisible !== true;
     const resolvedFoldedHeaderItems = resolveSessionViewHeaderActionItems({
-        shouldFoldHeaderIconActions,
-        shouldShowSubagentsButton: input.shouldShowSubagentsButton,
-        subagentActiveCount: input.subagentActiveCount,
+        destinationsInMenu,
+        workAvailable: input.shouldShowSubagentsButton || (input.runningWorkCount ?? 0) > 0 || (input.workSummary?.outstanding ?? 0) > 0,
+        workCount: input.runningWorkCount ?? 0,
+        terminalAvailable: !input.mobileTerminalTabAvailable,
+        browserAvailable: input.browserMenuEntryAvailable === true,
         showAutomations: input.showAutomations,
         actionIconColor: input.actionIconColor,
     });
@@ -466,6 +335,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const pluginHeaderActions = resolvePluginSessionHeaderActionPresentations({
         projection: input.pluginUiProjection,
         locale: input.pluginUiLocale,
+        localize: input.localizePluginText,
         scopedLaunchFacts: input.pluginUiScopedLaunchFacts,
         policyContext: createPluginUiPolicyEvaluationContext({
             platform: normalizePluginSurfacePlatform(Platform.OS),
@@ -475,28 +345,17 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const preferredCompanionPlacement = input.companionHeaderAction
         ? resolveSessionCompanionHeaderPlacement({
             ...input.companionHeaderAction,
-            headerActionsFolded: shouldFoldHeaderIconActions,
+            // Companion always lives in ⋯ here (below); the header's own measured fit folds the rest.
+            headerActionsFolded: true,
         })
         : null;
-    // Board content/open state has the established first claim. A deliberate
-    // Companion preference follows, then a sole plugin action. Every unselected
-    // candidate remains in the incumbent overflow menu.
-    const optionalDirectActionOwner = resolveOptionalHeaderActionOwner({
-        shouldFoldHeaderIconActions,
-        boardPrefersDirect: !input.actionRailVisible && input.boardHeaderAction?.preferDirect === true,
-        companionPrefersDirect: preferredCompanionPlacement === 'direct',
-        pluginActionCount: pluginHeaderActions.length,
-    });
-    const boardHeaderActionPlacement = optionalDirectActionOwner === 'board' ? 'direct' : 'overflow';
-    const companionHeaderActionPlacement = preferredCompanionPlacement === null
-        ? null
-        : optionalDirectActionOwner === 'companion'
-            ? 'direct'
-            : 'overflow';
+    // Board, Companion and plugin actions keep their scope and invocation but live in ⋯: the header
+    // carries only what is about this Session's state (calm-shell `cshead.H1`).
+    const companionHeaderActionPlacement = preferredCompanionPlacement === null ? null : 'overflow';
     const companionHeaderIntent = input.companionHeaderAction
         ? resolveSessionCompanionHeaderIntent(input.companionHeaderAction)
         : null;
-    if (input.boardHeaderAction && boardHeaderActionPlacement === 'overflow') {
+    if (input.boardHeaderAction) {
         resolvedHeaderMenuExtraItems.push({
             id: SESSION_BOARD_HEADER_MENU_ACTION_ID,
             title: t(SESSION_BOARD_DESTINATION.labelKey),
@@ -507,11 +366,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             />,
         });
     }
-    const pluginHeaderActionPlacement = optionalDirectActionOwner === 'plugin' ? 'direct' : 'overflow';
-    const headerInteractiveTargetSize = resolveSessionHeaderActionTargetPx();
-    const headerInteractiveHitSlop = headerInteractiveTargetSize > SESSION_HEADER_ACTION_SIZE_PX
-        ? undefined
-        : 15;
+    const pluginHeaderActionPlacement = 'overflow' as const;
 
     // Keeps dev's web-blur wrapper: navigating away from a focused web control without blurring it
     // leaves the caret behind on the outgoing screen.
@@ -535,81 +390,33 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         /> : undefined,
         subtitle,
         subtitleEllipsizeMode,
+        subtitleState,
         avatarId,
+        botFace,
+        botActivity,
         agentId,
         rightElement: (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <SessionHeaderActionsRow>
                 <PendingNavigationPill address={normalizeSessionAddress(session.serverId, input.sessionId)} presentation="header" />
-                <ActionOperationActivityButton
-                    preferredSessionAddress={normalizeSessionAddress(session.serverId, input.sessionId)}
-                    testID="session-header-action-operations"
-                    buttonSize={SESSION_HEADER_ACTION_SIZE_PX}
-                    iconSize={SESSION_HEADER_ICON_SIZE_PX}
+                <SessionHeaderExternalAgentStatus
+                    sessionId={input.sessionId}
+                    externalAgent={input.externalSessionRuntime?.externalAgent}
+                    color={input.actionIconColor}
                 />
-                {boardHeaderActionPlacement === 'direct' && input.boardHeaderAction ? (
-                    <Pressable
-                        testID="session-header-board-button"
-                        onPress={input.boardHeaderAction.onPress}
-                        hitSlop={headerInteractiveHitSlop}
-                        style={({ pressed }) => ({
-                            width: headerInteractiveTargetSize,
-                            height: headerInteractiveTargetSize,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            opacity: pressed ? motionTokens.press.opacity : 1,
-                        })}
-                        accessibilityRole="button"
-                        accessibilityLabel={t(SESSION_BOARD_DESTINATION.labelKey)}
+                {workspaceSyncAttentionLabel && input.onOpenWorkspaceSyncConflicts ? (
+                    <SessionHeaderActionButton
+                        onPress={input.onOpenWorkspaceSyncConflicts}
+                        accessibilityLabel={workspaceSyncAttentionLabel}
                     >
-                        <Icon
-                            name={SESSION_BOARD_DESTINATION.icon}
-                            size={SESSION_HEADER_ICON_SIZE_PX}
-                            color={input.headerTintColor}
-                        />
-                    </Pressable>
+                        <SessionHeaderIconWithCount
+                            count={workspaceSyncAttentionBadgeCount}
+                            badgeColor={input.statusErrorColor}
+                        >
+                            <SessionHeaderGlyph name="warning" color={input.headerTintColor} />
+                        </SessionHeaderIconWithCount>
+                    </SessionHeaderActionButton>
                 ) : null}
-                {input.externalSessionRuntime ? (
-                    <View
-                        testID={`session-header-external-agent-status-${input.externalSessionRuntime.externalAgent.state}`}
-                        accessibilityLabel={t(input.externalSessionRuntime.externalAgent.labelKey)}
-                        style={{
-                            maxWidth: 160,
-                            marginRight: 4,
-                            paddingHorizontal: 6,
-                            paddingVertical: 4,
-                            borderRadius: 999,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 3,
-                        }}
-                    >
-                        <SessionRowAttentionIndicator
-                            indicator={input.externalSessionRuntime.externalAgent.indicator}
-                            sessionId={`${input.sessionId}-header-external`}
-                            attentionState={
-                                input.externalSessionRuntime.externalAgent.indicator === 'working'
-                                    ? 'working'
-                                    : input.externalSessionRuntime.externalAgent.indicator === 'action'
-                                        ? 'action_required'
-                                        : input.externalSessionRuntime.externalAgent.indicator === 'ready'
-                                            ? 'ready'
-                                            : 'quiet'
-                            }
-                            workingMode="spinner"
-                        />
-                        <HeaderChipLabel>
-                            <Text
-                                numberOfLines={1}
-                                style={{
-                                    color: input.actionIconColor,
-                                    ...Typography.variant('meta', 'semiBold'),
-                                }}
-                            >
-                                {t(input.externalSessionRuntime.externalAgent.labelKey)}
-                            </Text>
-                        </HeaderChipLabel>
-                    </View>
-                ) : null}
+                {/* Follow (a quiet chip) and the one ⋯ with every rare entry. */}
                 <SessionHeaderActionMenu
                     sessionId={input.sessionId}
                     session={session}
@@ -625,91 +432,19 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
                     companionHeaderActionPlacement={companionHeaderActionPlacement}
                     companionHeaderIntent={companionHeaderIntent}
                     collaborationHeader={input.collaborationHeader}
+                    destinationsInMenu={destinationsInMenu}
+                    // Session details live in the rail's Info tab; without a visible rail the header keeps (i), before ⋯.
+                    beforeMenu={destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null}
                 />
-                {!shouldFoldHeaderIconActions && (input.workSummary?.outstanding ?? 0) > 0 ? (
-                    <SessionHeaderWorkStrip
-                        sessionId={input.sessionId}
-                        serverId={session.serverId ?? null}
-                        scopeId={input.paneScopeId}
-                        summary={input.workSummary ?? EMPTY_WORK_SUMMARY}
-                    />
-                ) : !shouldFoldHeaderIconActions && !input.actionRailVisible ? (
-                    <SessionHeaderSubagentsButton
-                        scopeId={input.paneScopeId}
-                        activeCount={input.subagentActiveCount}
-                    />
-                ) : null}
-                {!input.actionRailVisible && !input.mobileTerminalTabAvailable ? (
-                    <SessionHeaderTerminalButton sessionId={input.sessionId} scopeId={input.paneScopeId} />
-                ) : null}
-                <SessionHeaderComputerButton sessionId={input.sessionId} serverId={session.serverId ?? null} />
-                <SessionHeaderBrowserButton sessionId={input.sessionId} scopeId={input.paneScopeId} />
-                {workspaceSyncAttentionLabel && input.onOpenWorkspaceSyncConflicts ? (
-                    <Pressable
-                        onPress={input.onOpenWorkspaceSyncConflicts}
-                        hitSlop={headerInteractiveHitSlop}
-                        style={({ pressed }) => ({
-                            width: headerInteractiveTargetSize,
-                            height: headerInteractiveTargetSize,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            opacity: pressed ? motionTokens.press.opacity : 1,
-                        })}
-                        accessibilityRole="button"
-                        accessibilityLabel={workspaceSyncAttentionLabel}
-                    >
-                        <SessionHeaderIconWithCount
-                            count={workspaceSyncAttentionBadgeCount}
-                            badgeColor={input.statusErrorColor}
-                        >
-                            <Icon name="warning" size={SESSION_HEADER_ICON_SIZE_PX} color={input.headerTintColor} />
-                        </SessionHeaderIconWithCount>
-                    </Pressable>
-                ) : null}
-{/* Never folded. Session details used to be reachable by pressing the avatar, which was
-                shown on every width; moving that navigation to an icon that folds below 520pt would
-                delete the only path to it on phones rather than tidy the row. */}
-                <SessionHeaderInfoButton onPress={openSessionInfo} />
-                {!shouldFoldHeaderIconActions && input.showAutomations && input.sessionAutomationsEnabledCount > 0 ? (
-                    <Pressable
-                        onPress={() => input.navigateWithBlurOnWeb(() => input.router.push(input.sessionAutomationsHref as any))}
-                        hitSlop={15}
-                        style={({ pressed }) => ({
-                            width: 44,
-                            height: 44,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            opacity: pressed ? motionTokens.press.opacity : 1,
-                        })}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('session.openAutomations')}
-                    >
-                        <SessionHeaderIconWithCount
-                            count={input.sessionAutomationsEnabledCount}
-                            badgeColor={input.statusErrorColor}
-                        >
-                            <Icon
-                                name="timer"
-                                size={SESSION_HEADER_ICON_SIZE_PX}
-                                color={input.headerTintColor}
-                            />
-                        </SessionHeaderIconWithCount>
-                    </Pressable>
-                ) : null}
-            </View>
+            </SessionHeaderActionsRow>
         ),
         badges: resolvedBadges,
+        // The header's measured fit draws them as chips or folds them into ⋯ rows (SessionPaneHeader).
+        taskSession: input.taskSession,
         isConnected,
+        liveStatusSource,
         flavor,
     };
 
-    if (!hasLiveUiAuthority) {
-        SESSION_VIEW_HEADER_PROPS_CACHE.set(cacheKey, next);
-    }
     return next;
-}
-
-/** A header chip's words, left out while the header is tight; its accessible label and mark stay. */
-function HeaderChipLabel(props: Readonly<{ children: React.ReactNode }>): React.ReactElement | null {
-    return React.useContext(ChatHeaderCompactContext) ? null : <>{props.children}</>;
 }

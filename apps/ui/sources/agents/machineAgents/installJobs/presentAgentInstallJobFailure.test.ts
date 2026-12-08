@@ -15,9 +15,39 @@ import { AgentInstallJobRpcError } from './api';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from './presentAgentInstallJobFailure';
 
 describe('agent install failure presentation', () => {
+    it.each(['ENOTFOUND', 'ETIMEDOUT'])('shows the typed download cause %s while keeping private diagnostics out', errorCode => {
+        const failure = { kind: 'failed' as const, code: 'download_failed' as const, stepId: 'cli', message: 'private URL and installer path',
+            failureCause: { phase: 'agent.install.download', errorClass: 'Error' as const, errorCode, httpStatus: null } };
+        const presented = presentAgentInstallJobFailure(failure);
+        expect(presented.body).toContain(errorCode);
+        expect(presented.body).not.toContain(failure.message);
+        expect(presented.recovery.kind).toBe('retry');
+    });
+
+    it('preserves the recovery cause for refused installation changes', () => {
+        for (const [code, body] of [
+            ['in_use', 'agentInstallJob.inUseBody'],
+            ['not_managed', 'agentInstallJob.notManagedBody'],
+            ['definition_version_changed', 'agentInstallJob.definitionChangedBody'],
+            ['member_install_unavailable', 'errors.agentIsolationMemberSetupAskManager'],
+        ]) {
+            expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(code)).body).toBe(body);
+        }
+        expect(presentAgentInstallJobFailure({ kind: 'failed', code: 'in_use', stepId: 'cli', message: 'Installer step failed.' }))
+            .toMatchObject({ body: 'agentInstallJob.inUseBody machineAgents.failedKept', recovery: { kind: 'retry' } });
+        expect(presentAgentInstallJobFailure({ kind: 'failed', code: 'not_managed', stepId: 'cli', message: 'Installer step failed.' }))
+            .toMatchObject({ body: 'agentInstallJob.notManagedBody machineAgents.failedKept', recovery: { kind: 'chooseAgent' } });
+    });
+
+    it('shows the typed refusal code when no specific recovery presentation exists', () => {
+        for (const code of ['install_unavailable', 'RPC_FORBIDDEN']) {
+            expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError(code)).body).toContain(code);
+        }
+    });
+
     it('explains an extraction size refusal without exposing raw paths', () => {
         expect(presentAgentInstallJobFailure({ kind: 'failed', code: 'archive_expanded_byte_limit', stepId: 'cli', message: 'Extraction failed in C:\\private\\install.log.' })).toMatchObject({
-            body: 'agentInstallJob.archiveExpandedByteLimitBody',
+            body: 'agentInstallJob.archiveExpandedByteLimitBody machineAgents.failedKept',
         });
     });
 
@@ -29,13 +59,13 @@ describe('agent install failure presentation', () => {
             title: 'agentInstallJob.machineUnreachable', body: 'agentInstallJob.unreachableBody',
         });
         expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError('invalid_response'))).toMatchObject({
-            title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody',
+            title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody (invalid_response)',
         });
         expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError('server_unreachable'))).toMatchObject({
-            title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody',
+            title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody (server_unreachable)',
         });
         expect(presentAgentInstallJobRpcFailure(new AgentInstallJobRpcError('install_unavailable'))).toMatchObject({
-            title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody',
+            title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody (install_unavailable)',
         });
         expect(presentAgentInstallJobRpcFailure(new Error('Unacknowledged request'))).toMatchObject({
             title: 'agentInstallJob.jobUnavailable', body: 'agentInstallJob.jobMissingBody',
@@ -48,7 +78,7 @@ describe('agent install failure presentation', () => {
     it('keeps raw vendor diagnostics out of primary copy and offers only an available recovery', () => {
         const failure = { kind: 'failed', code: 'update_not_available', stepId: 'cli', message: 'raw vendor output', guideUrl: 'https://example.com/install' } as const;
         expect(presentAgentInstallJobFailure(failure)).toMatchObject({
-            body: 'agentInstallJob.updateBody', recovery: { kind: 'guide', guideUrl: failure.guideUrl },
+            body: 'agentInstallJob.updateBody machineAgents.failedKept', recovery: { kind: 'guide', guideUrl: failure.guideUrl },
         });
         expect(presentAgentInstallJobFailure({ ...failure, guideUrl: undefined }).recovery.kind).toBe('chooseAgent');
     });
@@ -64,7 +94,7 @@ describe('agent install failure presentation', () => {
             code: 'rate_limited', title: 'agentInstallJob.rateLimited',
             recovery: { kind: 'retry', label: 'agentInstallJob.retry' },
         });
-        expect(presented.body).toBe(`agentInstallJob.rateLimitedBody(time=${formatResetAtTime(Date.parse(resetIso))})`);
+        expect(presented.body).toBe(`agentInstallJob.rateLimitedBody(time=${formatResetAtTime(Date.parse(resetIso))}) machineAgents.failedKept`);
         expect(presented.body).not.toContain(resetIso);
     });
 
@@ -73,6 +103,6 @@ describe('agent install failure presentation', () => {
             kind: 'failed', code: 'rate_limited', stepId: 'download',
             message: 'GitHub\'s API rate limit has been reached. Wait for GitHub to reset it, then try again.',
         });
-        expect(presented).toMatchObject({ title: 'agentInstallJob.rateLimited', body: 'agentInstallJob.rateLimitedBodyNoTime' });
+        expect(presented).toMatchObject({ title: 'agentInstallJob.rateLimited', body: 'agentInstallJob.rateLimitedBodyNoTime machineAgents.failedKept' });
     });
 });

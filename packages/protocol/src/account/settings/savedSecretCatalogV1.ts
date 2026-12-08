@@ -1,18 +1,21 @@
+import { HostedWorkerSecretConsentV1Schema } from './savedSecretResourceContentV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   formatSharedSavedSecretRefV1,
   parseSavedSecretRefV1,
   SHARED_SAVED_SECRET_REF_V1_PREFIX,
 } from './savedSecretReferenceV1.js';
-import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { SavedSecretResourceStoredContentV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AccountDisplayProfileV1BaseSchema, readAccountNameFromLegacyProfileV1 } from '../accountDisplayProfileV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { ACCOUNT_CONTENT_PUBLIC_KEY_BYTES_V1 } from '../../crypto/accountContentKeyBindingFormatV1.js';
+import { TeamGroupNameProjectionV1Schema } from '../../teams/groupLabel.js';
+import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 
 export const SavedSecretResourceEncryptionModeV1Schema = lazyZodSchema(() => z.enum(['plain', 'e2ee']));
 export type SavedSecretResourceEncryptionModeV1 = z.infer<typeof SavedSecretResourceEncryptionModeV1Schema>;
@@ -42,7 +45,7 @@ export const SavedSecretCatalogAccessSourceV1Schema = lazyZodSchema(() => z.disc
     teamId: z.string().check(z.minLength(1)),
     teamName: z.string().check(z.minLength(1)),
     groupId: z.string().check(z.minLength(1)),
-    name: z.string().check(z.minLength(1)),
+    name: TeamGroupNameProjectionV1Schema,
   }),
 ]));
 export type SavedSecretCatalogAccessSourceV1 = z.infer<typeof SavedSecretCatalogAccessSourceV1Schema>;
@@ -55,17 +58,22 @@ export const SavedSecretCatalogAudienceV1Schema = lazyZodSchema(() => z.strictOb
     teamId: z.string().check(z.minLength(1)),
     teamName: z.string().check(z.minLength(1)),
     groupId: z.string().check(z.minLength(1)),
-    name: z.string().check(z.minLength(1)),
+    name: TeamGroupNameProjectionV1Schema,
   })),
 }));
 export type SavedSecretCatalogAudienceV1 = z.infer<typeof SavedSecretCatalogAudienceV1Schema>;
 
 export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   ref: z.string().check(z.minLength(1), z.maxLength(256)),
   source: z.enum(['personal', 'shared_resource']),
   relationship: z.enum(['owner', 'recipient']),
   name: z.nullable(z.string().check(z.minLength(1), z.maxLength(100))),
   kind: z.nullable(z.enum(['apiKey', 'token', 'password', 'other'])),
+  /** Absent on retained encrypted rows until their next content write. */
+  storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+  /** Owner-only metadata for selecting a consented Home credential. */
+  hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)),
   encryptionMode: z._default(z.optional(z.nullable(SavedSecretResourceEncryptionModeV1Schema)), null),
   owner: z._default(z.optional(z.nullable(SavedSecretCatalogAccountSummaryV1Schema)), null),
   accessSources: z._default(z.optional(z.array(SavedSecretCatalogAccessSourceV1Schema)), []),
@@ -74,8 +82,11 @@ export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObjec
   ownerAccountId: z._default(z.optional(z.nullable(z.string().check(z.minLength(1)))), null),
   revision: z.nullable(z.number().check(z.int(), z.nonnegative())),
   materialStatus: SavedSecretCatalogMaterialStatusV1Schema,
+  /** Present only for an explicitly requested resource-reference census. */
+  deploymentReferenceState: z.optional(z.enum(['referenced', 'unreferenced', 'unavailable'])),
   capabilities: z.strictObject({
     use: z.boolean(),
+    reveal: z.optional(z.boolean()),
     rename: z.boolean(),
     rotate: z.boolean(),
     manageAccess: z.boolean(),
@@ -95,6 +106,7 @@ export function formatSavedSecretCatalogFingerprintV1(input: Readonly<{
 }
 
 const SavedSecretCatalogCorruptOwnerEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   materialStatus: z.literal('resource_corrupt'),
   relationship: z.literal('owner'),
   repair: z.strictObject({
@@ -108,6 +120,7 @@ const SavedSecretCatalogCorruptOwnerEntryV1Schema = lazyZodSchema(() => z.strict
 }));
 
 const SavedSecretCatalogCorruptRecipientEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   materialStatus: z.literal('resource_corrupt'),
   relationship: z.literal('recipient'),
   repair: z.null(),
@@ -137,10 +150,14 @@ export const SavedSecretCatalogResourceV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type SavedSecretCatalogResourceV1 = Readonly<z.infer<typeof SavedSecretCatalogResourceV1Schema>>;
 
-const SavedSecretResourceRecipientEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
+/** Canonical per-Account data-key envelope reused by opaque Account-scoped resources. */
+export const SavedSecretResourceRecipientEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   encryptedDataKey: z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, 'Expected one canonical encrypted data-key envelope')),
   recipientContentPublicKeyFingerprint: z.string().check(z.minLength(1)),
 }));
+export type SavedSecretResourceRecipientEnvelopeV1 = Readonly<
+  z.infer<typeof SavedSecretResourceRecipientEnvelopeV1Schema>
+>;
 
 const SavedSecretResourceHealthyMaterialV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
@@ -224,6 +241,21 @@ export const SavedSecretResourceEnvelopeCensusResponseV1Schema = lazyZodSchema((
 }));
 export type SavedSecretResourceEnvelopeCensusResponseV1 = z.infer<
   typeof SavedSecretResourceEnvelopeCensusResponseV1Schema
+>;
+
+/**
+ * The custodian's owed envelopes in one read: each owned E2EE resource that has an authorized recipient able to hold
+ * an envelope but without a current one, listing only those recipients. Resources owing nothing are omitted.
+ */
+export const SavedSecretResourceOwedEnvelopeCensusResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  resources: z.array(z.strictObject({
+    resourceId: z.string().check(z.minLength(1)),
+    revision: z.number().check(z.int(), z.positive()),
+    recipients: z.array(SavedSecretResourceEnvelopeCensusRecipientV1Schema),
+  })),
+}));
+export type SavedSecretResourceOwedEnvelopeCensusResponseV1 = z.infer<
+  typeof SavedSecretResourceOwedEnvelopeCensusResponseV1Schema
 >;
 
 

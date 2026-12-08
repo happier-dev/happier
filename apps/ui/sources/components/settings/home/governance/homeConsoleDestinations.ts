@@ -1,21 +1,25 @@
-import type { HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeGovernanceProjectionV1, HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { TranslationKeyNoParams } from '@/text';
 
 import {
     homeAdministrationActivityPath,
+    homeAdministrationBillingPath,
     homeAdministrationDataPath,
+    homeAdministrationEconomicsPath,
     homeAdministrationEmailPath,
     homeAdministrationFeaturesPath,
     homeAdministrationOverviewPath,
     homeAdministrationPeoplePath,
+    homeAdministrationPlansPath,
     homeAdministrationPoliciesPath,
     homeAdministrationReachPath,
     homeAdministrationRuntimePath,
     homeAdministrationServerSettingsPath,
     homeAdministrationSignInProvidersPath,
     homeAdministrationTeamsPath,
+    homeAdministrationUsagePath,
 } from './homeAdministrationRoutes';
 
 export type HomeConsoleDestinationId =
@@ -24,25 +28,41 @@ export type HomeConsoleDestinationId =
     | 'teams'
     | 'policies'
     | 'sign-in-providers'
+    | 'billing'
+    | 'plans'
+    | 'economics'
     | 'reach'
     | 'email'
     | 'features'
     | 'data'
     | 'runtime'
     | 'server-settings'
-    | 'activity';
+    | 'activity'
+    | 'usage';
+
+/** What the console's navigation reads of the viewer: its role, capabilities and whether the Home has an owner. */
+export type HomeConsoleViewerAccess = Pick<HomeGovernanceProjectionV1, 'viewer' | 'capabilities' | 'setupState'>;
+
+/**
+ * The Home's server features a console page exists for, from the canonical feature decision. A page
+ * whose feature is off is not offered at all; nothing is known means off. `paidPlans` is the Home's
+ * `plans.paid` decision (it sells a plan or Team seats), not `plans`, which a Home with only base
+ * limits to show also has.
+ */
+export type HomeConsoleFeatures = Readonly<{ paidPlans: boolean }>;
+export const NO_HOME_CONSOLE_FEATURES: HomeConsoleFeatures = Object.freeze({ paidPlans: false });
 
 export type HomeConsoleDestination = Readonly<{
     id: HomeConsoleDestinationId;
     titleKey: TranslationKeyNoParams;
     icon: IconName;
     path: (serverId: string) => string;
-    /** Whether this viewer's projected capabilities back the page. */
-    available: (projection: HomeGovernanceProjectionV1) => boolean;
+    /** Whether this viewer's projected capabilities, and the Home's features, back the page. */
+    available: (projection: HomeConsoleViewerAccess, features: HomeConsoleFeatures) => boolean;
 }>;
 
 const always = () => true;
-const viewsAdministration = (projection: HomeGovernanceProjectionV1) => projection.capabilities.viewAdministration;
+const viewsAdministration = (projection: HomeConsoleViewerAccess) => projection.capabilities.viewAdministration;
 
 /**
  * The Home console's pages, in rail order (plan §3.10, r3): who uses the Home · how it is reached and
@@ -60,6 +80,13 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
         { id: 'sign-in-providers', titleKey: 'homeGovernance.signInProviders.title', icon: 'key', path: homeAdministrationSignInProvidersPath, available: viewsAdministration },
     ],
     [
+        // A Home's money: only a Home that sells a plan or Team seats has any, and only its owners read it (the route's own check).
+        { id: 'billing', titleKey: 'homeGovernance.billing.title', icon: 'credit-card', path: homeAdministrationBillingPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
+        // What each plan includes: the limits behind the money, changed by the same owners (the route's own check).
+        { id: 'plans', titleKey: 'homeGovernance.plansEditor.title', icon: 'stack', path: homeAdministrationPlansPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
+        { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
+    ],
+    [
         // Owners change these; admins read them.
         { id: 'reach', titleKey: 'homeGovernance.reach.title', icon: 'globe', path: homeAdministrationReachPath, available: viewsAdministration },
         { id: 'email', titleKey: 'homeGovernance.email.title', icon: 'envelope', path: homeAdministrationEmailPath, available: viewsAdministration },
@@ -70,6 +97,7 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
     ],
     [
         { id: 'activity', titleKey: 'homeGovernance.activity.title', icon: 'clock-counter-clockwise', path: homeAdministrationActivityPath, available: viewsAdministration },
+        { id: 'usage', titleKey: 'teams.credentials.usage.title', icon: 'chart-bar', path: homeAdministrationUsagePath, available: viewsAdministration },
     ],
 ];
 
@@ -80,12 +108,49 @@ const OVERVIEW_ONLY: readonly (readonly HomeConsoleDestination[])[] = [[HOME_CON
  * and while it has no owner yet (claim), only Overview is offered: nothing else can be used until then.
  */
 export function resolveHomeConsoleDestinations(
-    projection: HomeGovernanceProjectionV1 | null,
+    projection: HomeConsoleViewerAccess | null,
+    features: HomeConsoleFeatures = NO_HOME_CONSOLE_FEATURES,
 ): readonly (readonly HomeConsoleDestination[])[] {
     if (!projection || projection.setupState === 'setup_required') return OVERVIEW_ONLY;
     return HOME_CONSOLE_DESTINATION_GROUPS
-        .map((group) => group.filter((destination) => destination.available(projection)))
+        .map((group) => group.filter((destination) => destination.available(projection, features)))
         .filter((group) => group.length > 0);
+}
+
+/**
+ * Whether this viewer has one console page, by the rule its rail entry uses. A part of another page that reads the
+ * same data (a person's Plan & usage reads billing) asks this rather than restating the page's rule.
+ */
+export function isHomeConsoleDestinationAvailable(
+    id: HomeConsoleDestinationId,
+    projection: HomeConsoleViewerAccess | null,
+    features: HomeConsoleFeatures,
+): boolean {
+    return resolveHomeConsoleDestinations(projection, features).some((group) => group.some((destination) => destination.id === id));
+}
+
+/**
+ * The console's role line and destinations. Until the Home answers they stand on how it answered last on this device
+ * (`access` not current), so the rail neither grows nor shifts when the answer is the same; with nothing known the
+ * role line is held (`pending`) and only Overview, which every viewer has, is offered. A fresh answer replaces it at
+ * once: a withdrawn role (`access` null once answered) leaves Overview alone. Navigation only offers; every page and
+ * request is still authorized by the Home.
+ */
+export function resolveHomeConsoleViewer(input: Readonly<{
+    /** The Home has answered this process's read (with a projection, an ownerless Home or a refusal). */
+    answered: boolean;
+    setupRequired: boolean;
+    access: HomeConsoleViewerAccess | null;
+    features?: HomeConsoleFeatures;
+}>): Readonly<{
+    role: Extract<HomeRoleV1, 'owner' | 'admin'> | 'noOwner' | 'pending' | null;
+    destinations: readonly (readonly HomeConsoleDestination[])[];
+}> {
+    if (input.setupRequired) return { role: 'noOwner', destinations: OVERVIEW_ONLY };
+    const homeRole = input.access?.viewer.homeRole ?? null;
+    const role = homeRole === 'owner' || homeRole === 'admin' ? homeRole
+        : input.access || input.answered ? null : 'pending';
+    return { role, destinations: resolveHomeConsoleDestinations(input.access, input.features) };
 }
 
 /**

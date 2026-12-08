@@ -1,9 +1,14 @@
 // Real Server event producer→UI consumer composition is not a package-local compiler root.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
-import { ApprovalRequestSchema, buildApprovalRequestArtifactHeaderV1, encodePlainArtifactStoredContent, projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildUpdateArtifactUpdate } from '../../../../../server/sources/app/events/artifactEventPayloadBuilders';
 
@@ -102,7 +107,7 @@ const APPROVAL_REQUIRED_ACTIONS_SETTINGS = {
     actionsSettingsV1: {
         v: 1,
         actions: {
-            'review.start': {
+            'review.walkthrough': {
                 enabledPlacements: [],
                 disabledSurfaces: [],
                 disabledPlacements: [],
@@ -179,6 +184,61 @@ async function loadExecutor() {
 }
 
 describe('withDefaultActionExecuteContext', () => {
+    it.each(['detached', 'attached'] as const)('keeps a direct %s PR Review on the selected Home Machine when access is unavailable', async placement => {
+        const serverId = await addHome({ collaboration: placement === 'attached' });
+        const { createDefaultActionExecutor } = await loadExecutor();
+        harness.answer(serverId, 'POST /v1/machines/read-batch', {
+            body: { results: [{ machineId: 'review-machine', status: 'not_found' }] },
+        });
+        if (placement === 'attached') {
+            harness.answer(serverId, '/v2/sessions/review-session?accessProjectionVersion=1', { body: { session: {
+                id: 'review-session', createdAt: 1, updatedAt: 2, seq: 1, active: false, activeAt: 2,
+                encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
+                metadata: JSON.stringify({ machineId: 'review-machine', path: '/workspace', host: 'review-host' }),
+                agentStateVersion: 1, agentState: null, share: null,
+                effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                    capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
+                responsibleAccountId: null, responsibleAccount: null,
+            } } });
+        }
+
+        const result = await createDefaultActionExecutor().execute('review.start', {
+            ...(placement === 'detached' ? { target: { kind: 'detached' } } : {}), cwd: '/workspace',
+            reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review the pull request.',
+            source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'org/repo', number: 42 } },
+        }, { serverId, surface: 'ui', authority: 'present_user', ...(placement === 'detached'
+            ? { executionRunTargetMachineId: 'review-machine' } : { defaultSessionId: 'review-session' }) });
+
+        expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+        expect(harness.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
+    });
+
+    it('sends a direct PR Review with the captured Account and Machine to the requester daemon', async () => {
+        const serverId = await addHome({ currentAccount: true });
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const locator = { providerId: 'github', repository: 'org/repo', number: 42 };
+        const rejected = { errorCode: 'fixture_receipt', error: 'fixture_receipt', effectAttempted: false };
+        await answerExternalActionAccountForHome(harness, serverId, {
+            actionId: 'review.start', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'required',
+            execute(input, context) {
+                expect(input).toMatchObject({ target: { kind: 'detached' }, cwd: '/workspace', source: { kind: 'pullRequest', locator } });
+                expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user' });
+                expect(context.authorization.binding).toMatchObject({ accountId: ACCOUNT_ID, machineId: 'review-machine' });
+                return rejected;
+            },
+            failure: () => rejected,
+        });
+
+        const { createDefaultActionExecutor } = await loadExecutor();
+        expect(await createDefaultActionExecutor().execute('review.start', {
+            target: { kind: 'detached' }, cwd: '/workspace',
+            reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review the pull request.',
+            source: { kind: 'pullRequest', locator },
+        }, { serverId, surface: 'ui', authority: 'present_user', externalActionTarget: { kind: 'machine', machineId: 'review-machine' } }))
+            .toMatchObject({ ok: false, ...rejected });
+        expect(harness.requestsFor('/v1/actions/review.start').filter(request => request.method === 'POST')).toHaveLength(1);
+    });
+
     beforeEach(async () => {
         await harness.reset();
         installHomeGovernanceBoundaries(httpBoundary);
@@ -200,7 +260,7 @@ describe('withDefaultActionExecuteContext', () => {
         }
     });
 
-    it('admits mounted Session panel navigation through its Action and refuses disabled or mismatched targets', async () => {
+    it.each(['board.item.reveal', 'chat.item.show'] as const)('admits mounted Session %s through its Action and refuses disabled or mismatched targets', async kind => {
         const serverId = await addHome();
         let disabled = true;
         harness.answer(serverId, '/v2/account/settings', { select: () => ({ body: { version: 1,
@@ -214,7 +274,8 @@ describe('withDefaultActionExecuteContext', () => {
             currentSessionPresentationApply: { serverId, accountId: ACCOUNT_ID, sessionId: 'session-a',
                 isCurrent: () => mounted,
                 apply: async ({ input }) => {
-                    if (input.intent.kind !== 'board.item.reveal') throw new Error('unexpected presentation intent');
+                    if (input.intent.kind !== kind) throw new Error('unexpected presentation intent');
+                    if (input.intent.kind === 'chat.item.show') expect(input.intent.occurrenceId).toBe('reply-second');
                     panel = input.intent.widgetId;
                     return { status: 'applied', revision: 'mounted-revision' };
                 },
@@ -222,7 +283,7 @@ describe('withDefaultActionExecuteContext', () => {
         });
         const context = { surface: 'ui', authority: 'present_user', serverId,
             expectedAccountId: ACCOUNT_ID, defaultSessionId: 'session-a' } as const;
-        const input = { intent: { kind: 'board.item.reveal', widgetId: 'visual-a' } } as const;
+        const input = { intent: { kind, widgetId: 'visual-a', ...(kind === 'chat.item.show' ? { occurrenceId: 'reply-second' } : {}) } } as const;
         expect(await executor.execute('session.presentation.apply', input, context)).toMatchObject({ ok: false });
         expect(panel).toBeNull();
         disabled = false;
@@ -260,6 +321,51 @@ describe('withDefaultActionExecuteContext', () => {
             ? { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' }
             : { kind: 'settled', result: { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' } });
         expect(harness.requestsFor('/v1/artifacts')).toHaveLength(0);
+    });
+
+    it('uses one Home settings read for a scoped settings Action', async () => {
+        const serverId = await addHome();
+        const result = await executorModule.createDefaultActionExecutor().execute('settings.get',
+            { anchor: 'appearance.glassTint' }, { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
+        expect(result).toMatchObject({ ok: true });
+        expect(harness.requestsFor('/v2/account/settings').filter(request => request.serverId === serverId)).toHaveLength(1);
+    });
+
+    it('uses the admitted Home settings for the Workflow definition list policy', async () => {
+        const serverId = await addHome();
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const result = await executorModule.createDefaultActionExecutor().execute('workflow.definition.list', {},
+            { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
+        expect(result).toMatchObject({ ok: true });
+        expect(harness.requestsFor('/v2/account/settings').filter(request => request.serverId === serverId)).toHaveLength(1);
+    });
+
+    it('does not construct Widget, Project Worker or Work Board ports for a scoped Settings Action', async () => {
+        const serverId = await addHome();
+        const [widgets, workers, boards] = await Promise.all([
+            import('./widgetDefinitionActionDeps'), import('./projectWorkerAction'),
+            import('@happier-dev/protocol/boards/workBoardArtifactV1'),
+        ]);
+        const createWidgetPorts = vi.spyOn(widgets, 'createWidgetDefinitionActionDepsV1');
+        const createWorkerPorts = vi.spyOn(workers, 'createUiProjectWorkerActionV1');
+        const createBoardPorts = vi.spyOn(boards, 'createWorkBoardArtifactPortV1');
+        try {
+            const result = await executorModule.createDefaultActionExecutor().execute('settings.get',
+                { anchor: 'appearance.glassTint' }, { surface: 'ui', authority: 'present_user', serverId, expectedAccountId: ACCOUNT_ID });
+            expect(result).toMatchObject({ ok: true });
+            expect({
+                widgets: createWidgetPorts.mock.calls.length,
+                workers: createWorkerPorts.mock.calls.length,
+                boards: createBoardPorts.mock.calls.length,
+            }).toEqual({ widgets: 0, workers: 0, boards: 0 });
+        } finally {
+            createWidgetPorts.mockRestore();
+            createWorkerPorts.mockRestore();
+            createBoardPorts.mockRestore();
+        }
     });
 
     it('executes storage reads and sizing through the captured Home and Account family', async () => {
@@ -321,19 +427,25 @@ describe('withDefaultActionExecuteContext', () => {
             }));
         }
         const { storage } = await import('@/sync/domains/state/storage');
-        // The published-content producer is VU3; this boundary fixture carries its narrow share-safe read projection.
-        const daemonState = { status: 'running', resources: { vitals: { state: 'reporting' }, attention: { level: 'look', reasons: [] } } };
+        const daemonState = { status: 'running', resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 2, memoryTotalBytes: 8192, bootedAt: 1 },
+            attention: { level: 'look', reasons: [] } } } satisfies NonNullable<ReturnType<typeof createMachineFixture>['daemonState']>;
+        const offline = createMachineFixture({ id: 'offline', active: false, activeAt: 0, daemonState });
+        const offlineRow = createPlainMachineRowFixture({ id: offline.id, accountId: ACCOUNT_ID, machine: offline });
+        harness.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === offline.id ? offlineRow : null).json(),
+        }) });
         storage.getState().applyMachines([
             createMachineFixture({ id: 'one', activeAt: Date.now(), daemonState }),
             createMachineFixture({ id: 'older', activeAt: Date.now() }),
-            createMachineFixture({ id: 'offline', active: false, activeAt: 0, daemonState }),
+            { ...offline, daemonState: null, offlineDaemonStateOmitted: true },
         ], true, { sourceServerId: serverId });
         rpc.machine.mockClear();
         expect(await createDefaultActionExecutor().execute('machines.vitals.summaries.list', { serverId }, { surface: 'ui' }))
             .toMatchObject({ ok: true, result: expect.arrayContaining([
                 expect.objectContaining({ machineId: 'one', state: 'reporting', attention: { level: 'look', reasons: [] } }),
                 expect.objectContaining({ machineId: 'older', state: 'not_reporting' }),
-                expect.objectContaining({ machineId: 'offline', state: 'offline' }),
+                expect.objectContaining({ machineId: 'offline', state: 'offline', attention: { level: 'look', reasons: [] } }),
             ]) });
         expect(rpc.machine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             serverId: capturedServerId, accountId: ACCOUNT_ID, machineId: 'one', method: RPC_METHODS.MACHINES_VITALS_GET,
@@ -411,7 +523,7 @@ describe('withDefaultActionExecuteContext', () => {
 
     it('returns typed unavailability for native navigation on a sidecar-only Home', async () => {
         const serverId = await addHome();
-        const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
+        const { FeaturesResponseSchema} = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const prime = (enabled: boolean) => primeServerFeaturesSnapshot({ serverId, snapshot: {
             status: 'ready', features: FeaturesResponseSchema.parse({ features: { browser: {
@@ -443,20 +555,22 @@ describe('withDefaultActionExecuteContext', () => {
         expect(rpc.machine).not.toHaveBeenCalled();
     });
 
-    it('scopes admitted continuation bypass to its exact parent, not another Action prepared by that executor', async () => {
+    it('keeps a prepared Review on its daemon admission path when another client Action was admitted', async () => {
         const serverId = await addHome();
         const { createDefaultActionExecutor } = await loadExecutor();
+        harness.answer(serverId, 'POST /v1/machines/read-batch', {
+            body: { results: [{ machineId: 'review-machine', status: 'not_found' }] },
+        });
         const executor = createDefaultActionExecutor({ admittedClientActionId: 'ui.find' });
         const prepared = await executor.prepare('review.start', {
-            sessionId: 'session-1', engineIds: ['codex'], instructions: 'Review this change.',
-        }, { serverId, surface: 'ui', authority: 'account_automation', bypassApprovals: true, actionRequestId: 'child-review' });
-        expect(prepared).toMatchObject({ kind: 'settled', result: {
-            ok: true, result: { kind: 'approval_request_created' },
-        } });
-        const artifactId = createdArtifactId(prepared.kind === 'settled' ? prepared.result : null);
-        expect(storedApproval(serverId, artifactId).request).toMatchObject({
-            actionId: 'review.start', executionOriginV1: { authority: 'account_automation', requestId: 'child-review' },
-        });
+            target: { kind: 'detached' }, cwd: '/workspace',
+            reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review this change.',
+        }, { serverId, surface: 'ui', authority: 'account_automation', bypassApprovals: true,
+            actionRequestId: 'child-review', executionRunTargetMachineId: 'review-machine' });
+        expect(prepared.kind).toBe('ready');
+        if (prepared.kind !== 'ready') throw new Error('Review did not reach daemon preparation');
+        expect(await prepared.invocation.run()).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+        expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
     it('keeps composer ingress effects inside the invocation Home and Account, not the active input scope', async () => {
@@ -608,7 +722,7 @@ describe('withDefaultActionExecuteContext', () => {
                 getSessionMaterializedMaxSeq: () => 0, markSessionMaterializedMaxSeq: () => {},
                 onMessageGapDetected: () => {}, assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
                 invalidateMachines: () => {}, invalidateSessions: () => {}, invalidateArtifacts: () => {},
-                invalidateFriends: () => {}, invalidateFriendRequests: () => {}, invalidateFeed: () => {},
+                invalidateFriends: () => {}, invalidateFeed: () => {},
                 invalidateAutomations: () => {}, invalidateTodos: () => {}, log: { log: () => {} },
             });
             await vi.waitFor(() => expect(outcome.result).toMatchObject({ ok: false, errorCode: 'approval_rejected' }));
@@ -730,8 +844,9 @@ describe('withDefaultActionExecuteContext', () => {
     it('replays an approved Session-access mutation from the Inbox through the captured Home scope', async () => {
         const serverId = await addHome({ collaboration: true });
         const contextPath = '/v2/sessions/access-context/set';
-        harness.answer(serverId, contextPath, { body: { changed: true, primaryTeamId: 'team-1' } });
-        const input = { sessionId: 'session-1', primaryTeamId: 'team-1' };
+        const input = { sessionId: 'session-1', primaryTeamId: null };
+        const result = { changed: true, primaryTeamId: null, teamGrants: [{ teamId: 'team-1', name: 'Engineering', accessLevel: 'edit' }] };
+        harness.answer(serverId, contextPath, { body: result });
         const { createDefaultActionExecutor } = await loadExecutor();
         const { executeSessionAccessHttpAction } = await import('@/sync/api/session/sessionAccessApi');
         // The mounted Session access editor owns its family port.
@@ -746,7 +861,7 @@ describe('withDefaultActionExecuteContext', () => {
         const created = await mounted.execute('session.access.context.set', input, {
             serverId,
             surface: 'ui',
-            authority: 'present_user',
+            authority: 'account_automation',
             defaultSessionId: 'session-1',
             actionRequestId: 'session-context-request-1',
         });
@@ -766,7 +881,7 @@ describe('withDefaultActionExecuteContext', () => {
         expect(harness.requestsFor(contextPath)[0]).toMatchObject({ serverId, input });
         expect(storedApproval(serverId, artifactId).request).toMatchObject({
             status: 'executed',
-            execution: { ok: true, result: { changed: true, primaryTeamId: 'team-1' } },
+            execution: { ok: true, result },
         });
     });
 
@@ -954,16 +1069,16 @@ describe('withDefaultActionExecuteContext', () => {
     });
 
     it('stamps the captured stable Home identity into a prepared UI approval artifact', async () => {
-        const serverId = await addHome();
+        const serverId = await addHome({ collaboration: true });
         const { createDefaultActionExecutor } = await loadExecutor();
         const prepared = await createDefaultActionExecutor().prepare(
-            'review.start',
-            { sessionId: 'session-1', engineIds: ['codex'], instructions: 'Review this change.' },
+            'session.access.context.set',
+            { sessionId: 'session-1', primaryTeamId: null },
             {
                 serverId,
                 surface: 'ui',
-                authority: 'present_user',
-                actionRequestId: 'review-request-1',
+                authority: 'account_automation',
+                actionRequestId: 'access-request-1',
             },
         );
 
@@ -986,7 +1101,11 @@ describe('withDefaultActionExecuteContext', () => {
         const serverId = await addHome({ currentAccount: true });
         const { createDefaultActionExecutor } = await loadExecutor();
         const executor = createDefaultActionExecutor();
-        harness.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: 'machine-1', accountId: ACCOUNT_ID })] });
+        const machine = createPlainMachineRowFixture({ id: 'machine-1', accountId: ACCOUNT_ID });
+        harness.answer(serverId, '/v1/machines', { body: [machine] });
+        harness.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machine.id ? machine : null).json(),
+        }) });
         // The approving app enters through the authenticated Home Action route;
         // the Home forwards the original plugin custody to its exact daemon.
         harness.answer(serverId, 'POST /v1/actions/approval.request.decide', { select: (input) => {
@@ -995,15 +1114,15 @@ describe('withDefaultActionExecuteContext', () => {
                 execution: { ok: false, errorCode: 'approval_stale', error: 'approval_stale' } } };
         } });
         const created = await executor.execute(
-            'review.start',
-            { sessionId: 'session-1', engineIds: ['codex'], instructions: 'Review this change.' },
+            'review.walkthrough',
+            { sessionId: 'session-1', runId: 'review-run', comparisonId: 'comparison-1' },
             {
                 serverId,
                 serverIdentityId: 'caller-supplied-identity-is-not-authority',
                 surface: 'plugin',
                 authority: 'account_automation',
                 actionRequestId: 'plugin-review-request-1',
-                defaultSessionMachineId: 'machine-1',
+                externalActionTarget: { kind: 'machine', machineId: 'machine-1' },
                 // What the host stamps on a trusted plugin's Action edge: its
                 // live occurrence plus the durable source custody an approval
                 // freezes as replay provenance. Without custody the approval
@@ -1278,6 +1397,27 @@ describe('withDefaultActionExecuteContext', () => {
         expect(lifetime.disposed).toBe(1);
     });
 
+    it('does not prepare Workflow definitions for repeated Session navigation Actions', async () => {
+        const serverId = await addHome();
+        const { createDefaultActionExecutor } = await loadExecutor();
+        const workflow = await import('@happier-dev/protocol/actions');
+        const prepareDefinitions = vi.spyOn(workflow, 'createWorkflowDefinitionActions');
+        const openSession = vi.fn();
+        const executor = createDefaultActionExecutor({ openSession });
+        try {
+            for (const sessionId of ['session-a', 'session-b', 'session-c']) {
+                await expect(executor.execute('session.open', { sessionId }, { serverId }))
+                    .resolves.toMatchObject({ ok: true });
+            }
+            expect(openSession.mock.calls).toEqual([
+                ['session-a', { serverId }], ['session-b', { serverId }], ['session-c', { serverId }],
+            ]);
+            expect(prepareDefinitions).toHaveBeenCalledTimes(0);
+        } finally {
+            prepareDefinitions.mockRestore();
+        }
+    });
+
     it.each([true, false])('opens Files Explain=%s through the real executor and shared pane target', async (explain) => {
         const serverId = await addHome();
         const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
@@ -1437,6 +1577,59 @@ describe('withDefaultActionExecuteContext', () => {
             payload: expect.objectContaining({ directory: '/managed/session-a', approvedNewDirectoryCreation: true }),
         }));
         expect(openSession).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('resumes configured ACP only when the owning catalog declares load support (%s)', async (supportsLoadSession) => {
+        await loadSyncSingletonForTests();
+        const serverId = await addHome({ collaboration: true });
+        const backendId = 'resume-stub';
+        const record = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+            id: backendId, name: backendId, title: 'Resume stub', createdAt: 1, updatedAt: 1,
+            launch: { kind: 'command', command: 'acp-stub', args: [] },
+            capabilities: { supportsLoadSession },
+        }] });
+        harness.answer(serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: record },
+        } });
+        const machine = createHydratedPlainMachineFixture({ id: 'machine-a', accountId: ACCOUNT_ID,
+            machine: { activeAt: Date.now(), managedMachineRef: null } });
+        await publishMachineInventoryForTest({ serverId, accountId: ACCOUNT_ID }, [machine]);
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId: ACCOUNT_ID, machine });
+        harness.answer(serverId, '/v1/machines', { body: [row] });
+        harness.answer(serverId, '/v1/machines/machine-a', { body: { machine: row } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } });
+        harness.answer(serverId, '/v2/sessions/session-a?accessProjectionVersion=1', { body: { session: {
+            id: 'session-a', createdAt: 1, updatedAt: 2, seq: 1, active: false, activeAt: 2,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
+            metadata: JSON.stringify({ machineId: 'machine-a', path: '/managed/session-a', host: 'host-a',
+                acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId, title: 'Resume stub' } }),
+            agentStateVersion: 1, agentState: null, share: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
+            responsibleAccountId: null, responsibleAccount: null,
+        } } });
+        rpc.machine.mockResolvedValue({ type: 'success', sessionId: 'session-a' });
+        const { createDefaultActionExecutor } = await loadExecutor();
+
+        const outcome = await createDefaultActionExecutor().execute('session.open', {
+            sessionId: 'session-a', intent: 'resume',
+        }, { serverId, surface: 'ui' });
+        const spawns = rpc.machine.mock.calls.map(([call]) => call).filter(call =>
+            call.method === RPC_METHODS.SPAWN_HAPPY_SESSION || call.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
+
+        if (supportsLoadSession) {
+            expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { status: 'opened', sessionId: 'session-a' } });
+            expect(spawns).toEqual([expect.objectContaining({
+                machineId: 'machine-a', payload: expect.objectContaining({
+                    sessionId: 'session-a', backendTarget: { kind: 'backend', backendId, configuredBackendId: backendId, sourceKind: 'configured' },
+                }),
+            })]);
+        } else {
+            expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+            expect(spawns).toEqual([]);
+        }
     });
 
     it('lets a mounted host supply one complete-corpus resolver and carries its exact address to open', async () => {

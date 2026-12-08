@@ -13,6 +13,14 @@ import {
 } from './savedSecretResourceActionsV1.js';
 
 describe('shared Saved Secret complete audience inputs', () => {
+  it('admits a resource-only batch without inventing a Settings or catalog mutation', () => {
+    const resource = { resourceId: 'linked-one', displayName: 'Vault token', kind: 'token', encryptionMode: 'plain',
+      storedContent: { t: 'plain', v: { v: 2, name: 'Vault token', kind: 'token', source: { kind: 'external',
+        contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'account', reference: 'op://vault/item/token' } } } };
+    expect(SharedSavedSecretPromoteInputV1Schema.safeParse({ ...resource,
+      additionalSavedSecretResources: [{ ...resource, resourceId: 'linked-two' }], nextSettings: null, profileMutations: [],
+      referenceCensus: { scope: 'catalogs', accountMode: 'plain', catalogs: {} } }).success).toBe(true);
+  });
   it('admits the actual Notification channel census and atomic signing-reference mutation with the full source capture', () => {
     const resource = { resourceId: 'notification-signing', displayName: 'Webhook signing', kind: 'token',
       encryptionMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'Webhook signing', kind: 'token', value: 'private' } } };
@@ -93,10 +101,16 @@ describe('shared Saved Secret complete audience inputs', () => {
       referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } },
       personalSecretPromotions: [{ personalSecretId, resourceId: resource.resourceId },
         { personalSecretId: 'personal-secondary', resourceId: 'promotion-secondary' }],
-      additionalSavedSecretResources: [{ ...resource, resourceId: 'promotion-secondary' }] };
+      additionalSavedSecretResources: [{ ...resource, resourceId: 'promotion-secondary' }],
+      // Keyholding clients always supply a capture, including the meaningful
+      // empty case where no managed Preset or retained snapshot used a source.
+      opaquePresetRewrites: { presets: [], snapshots: [] } };
     const parsed = SharedSavedSecretPromoteInputV1Schema.safeParse(request);
     expect(parsed.success).toBe(true);
     if (parsed.success) expect(parsed.data).toHaveProperty('personalSecretPromotions', request.personalSecretPromotions);
+    expect(SharedSavedSecretPromoteInputV1Schema.safeParse({ ...request,
+      opaquePresetRewrites: undefined,
+    }).success).toBe(false);
     expect(SharedSavedSecretPromoteInputV1Schema.safeParse({ ...request,
       personalSecretPromotions: [{ personalSecretId: 'personal-primary', resourceId: 'not-in-request' }],
     }).success).toBe(false);

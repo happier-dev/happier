@@ -1,51 +1,183 @@
 import { hexToBytes } from '@noble/hashes/utils';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { verifyAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
+import { createAccountPqCurrentBindingSigningInput, type AccountPqCurrentBinding } from '../crypto/accountPqCurrentBinding.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import type { EncryptedDataKeyPurpose } from '../crypto/keyDerivation.js';
+import type { XWingDraft11Kem } from '../crypto/xWingBoxV1.js';
+import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import type { ResourceAccessRecipientCensusV1, ResourceRecipientCensusRowV1,
   ResourceRecipientKeyEnvelopeInputV1, ResourceRecipientKeyEnvelopeCommitInputV1,
   ResourceRecipientKeyEnvelopeCommitResponseV1 } from './resourceGrantAccessV1.js';
+import type { AccountRecipientEnvelopeUnavailableReason } from '../account/encryptionMode.js';
 
-/** Verify once before resource-specific key channels are prepared. This never grants access. */
+export type VerifiedOtherResourceRecipientV1 = Readonly<{
+  recipientAccountId: string;
+  publicKey: Uint8Array;
+  bindingFingerprint: string;
+}>;
+
+type PreparedOtherResourceRecipientEnvelopeV1 = Readonly<{
+  recipientAccountId: string;
+  recipientContentPublicKeyFingerprint: string;
+  encryptedDataKey: string;
+}>;
+
+/** Project only a binding already verified against the admitted Home, Account and locator. */
+export function projectVerifiedOtherResourceRecipientV1(binding: AccountPqCurrentBinding): VerifiedOtherResourceRecipientV1 {
+  return {
+    recipientAccountId: binding.accountId,
+    publicKey: decodeBase64(binding.xWingDraft11Pk, 'base64url'),
+    bindingFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(binding)),
+  };
+}
+
+/** Only explicitly admitted recipients can produce a protected resource tuple. */
+export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly<{
+  recipient: VerifiedOtherResourceRecipientV1;
+  dataKey: Uint8Array;
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
+  kem: XWingDraft11Kem;
+  randomBytes: (length: number) => Uint8Array;
+}>): PreparedOtherResourceRecipientEnvelopeV1 {
+  return {
+    recipientAccountId: params.recipient.recipientAccountId,
+    recipientContentPublicKeyFingerprint: params.recipient.bindingFingerprint,
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'other', purpose: params.purpose, dataKey: params.dataKey,
+      recipientPublicKey: params.recipient.publicKey, kem: params.kem, randomBytes: params.randomBytes,
+    })),
+  };
+}
+
+export type ResourceRecipientReadinessSummaryV1 = Readonly<{
+  readyCount: number;
+  pendingCount: number;
+  unavailableCounts: Readonly<Record<AccountRecipientEnvelopeUnavailableReason, number>>;
+}>;
+
+/** Summarize already projected census facts; the caller selects the audience and excludes its implicit owner. */
+export function summarizeResourceRecipientReadinessV1(encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'],
+  recipients: readonly ResourceRecipientCensusRowV1[]): ResourceRecipientReadinessSummaryV1 {
+  const unavailableCounts = { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 };
+  if (encryptionMode === 'plain') return { readyCount: recipients.length, pendingCount: 0, unavailableCounts };
+  let readyCount = 0, pendingCount = 0;
+  for (const recipient of recipients) {
+    if (recipient.contentKey.status === 'unavailable') unavailableCounts[recipient.contentKey.reason]++;
+    else if (recipient.encryptedDataKey !== null) readyCount++;
+    else pendingCount++;
+  }
+  return { readyCount, pendingCount, unavailableCounts };
+}
+
+/**
+ * The one "owed" decision, shared by each server owed census and the client seal step so they cannot drift:
+ * a recipient whose content key is available but lacks a wrap for its current binding on every key channel
+ * the resource carries. Unavailable recipients (Plain, setup required, inconsistent) are never owed.
+ */
+export function isResourceRecipientEnvelopeOwedV1(
+  recipient: Pick<ResourceRecipientCensusRowV1, 'contentPublicKeyFingerprint' | 'recipientContentPublicKeyFingerprint' | 'encryptedDataKey'>
+    & Readonly<{ contentKey: Pick<ResourceRecipientCensusRowV1['contentKey'], 'status'>; encryptedProvenanceDataKey?: string | null }>,
+  channels: Readonly<{ provenance?: boolean }> = {},
+): boolean {
+  if (recipient.contentKey.status !== 'available') return false;
+  return recipient.recipientContentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint || !recipient.encryptedDataKey
+    || (channels.provenance === true && !recipient.encryptedProvenanceDataKey);
+}
+
+/** A census owes envelopes only for a keyed E2EE resource, and never to its owner. */
+export function listOwedResourceRecipientsV1<Recipient extends ResourceRecipientCensusRowV1 & Readonly<{ encryptedProvenanceDataKey?: string | null }>>(
+  census: Readonly<{ ownerAccountId: string; encryptionMode: ResourceAccessRecipientCensusV1['encryptionMode'];
+    dataEncryptionKey: string | null; recipients: readonly Recipient[] }>,
+  channels: Readonly<{ provenance?: boolean }> = {},
+): Recipient[] {
+  if (census.encryptionMode !== 'e2ee' || !census.dataEncryptionKey) return [];
+  return census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId
+    && isResourceRecipientEnvelopeOwedV1(recipient, channels));
+}
+
+/**
+ * The one later-member repair loop for every resource owner: page the censuses the server says are owed,
+ * then run that resource's seal and fenced commit for each. Nothing owed costs one page request.
+ * One resource's refusal does not hold back the others; the first failure still reaches the caller.
+ */
+export async function prepareOwedResourceRecipientKeysV1<Census>(params: Readonly<{
+  readOwedPage: (cursor: string | null) => Promise<Readonly<{ items: readonly Census[]; nextCursor: string | null }>>;
+  prepare: (census: Census) => Promise<unknown>;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  let cursor: string | null = null;
+  let firstFailure: unknown = null;
+  do {
+    params.signal?.throwIfAborted();
+    const page: Readonly<{ items: readonly Census[]; nextCursor: string | null }> = await params.readOwedPage(cursor);
+    for (const census of page.items) {
+      try { await params.prepare(census); }
+      catch (error) {
+        params.signal?.throwIfAborted();
+        firstFailure ??= error;
+      }
+    }
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  if (firstFailure) throw firstFailure;
+}
+
+/**
+ * Verify a recipient's key binding only when sealing to it, so an unchanged audience
+ * costs no signature check. A current wrap reaches `prepare` for its other key channels;
+ * any seal it asks for verifies first, and a binding that fails leaves that recipient out.
+ * This never grants access.
+ */
 export function prepareVerifiedResourceRecipientEnvelopesV1<Recipient extends ResourceRecipientCensusRowV1, Keys extends { encryptedDataKey: string }>(
   params: Readonly<{ recipients: readonly Recipient[]; randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean }>,
-  prepare: (recipient: Recipient, current: boolean, seal: (dataKey: Uint8Array) => string) => Keys | null,
+  prepare: (recipient: Recipient, current: boolean,
+    seal: (dataKey: Uint8Array, purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>) => string) => Keys | null,
 ): (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] {
   const prepared: (Keys & Pick<ResourceRecipientKeyEnvelopeInputV1, 'recipientAccountId' | 'recipientContentPublicKeyFingerprint'>)[] = [];
   for (const recipient of params.recipients) {
     if (recipient.contentKey.status !== 'available') continue;
-    let verified: ReturnType<typeof verifyAccountContentKeyBindingV1>;
-    try {
-      verified = verifyAccountContentKeyBindingV1({
-        accountSigningPublicKey: hexToBytes(recipient.contentKey.accountSigningPublicKey),
-        contentPublicKey: decodeBase64(recipient.contentKey.contentPublicKey),
-        signature: decodeBase64(recipient.contentKey.contentPublicKeySignature),
-      });
-    } catch { continue; }
-    if (!verified || verified.contentPublicKeyFingerprint !== recipient.contentPublicKeyFingerprint) continue;
-    const current = !params.replaceExisting && recipient.recipientContentPublicKeyFingerprint === verified.contentPublicKeyFingerprint;
-    const binding = verified;
-    const keys = prepare(recipient, current, dataKey => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-      dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes,
-    })));
-    if (keys) prepared.push({ ...keys, recipientAccountId: recipient.recipientAccountId,
-      recipientContentPublicKeyFingerprint: verified.contentPublicKeyFingerprint });
+    const contentKey = recipient.contentKey;
+    const verifyBinding = () => {
+      let verified: ReturnType<typeof verifyAccountContentKeyBindingV1>;
+      try {
+        verified = verifyAccountContentKeyBindingV1({
+          accountSigningPublicKey: hexToBytes(contentKey.accountSigningPublicKey),
+          contentPublicKey: decodeBase64(contentKey.contentPublicKey),
+          signature: decodeBase64(contentKey.contentPublicKeySignature),
+        });
+      } catch { return null; }
+      return verified?.contentPublicKeyFingerprint === recipient.contentPublicKeyFingerprint ? verified : null;
+    };
+    const current = !params.replaceExisting && recipient.recipientContentPublicKeyFingerprint === recipient.contentPublicKeyFingerprint;
+    let binding = current ? null : verifyBinding();
+    if (!current && !binding) continue;
+    let unverifiable = false;
+    const keys = prepare(recipient, current, (dataKey, purpose) => {
+      binding ??= verifyBinding();
+      if (!binding) { unverifiable = true; return ''; }
+      return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose, dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes: params.randomBytes }));
+    });
+    if (keys && !unverifiable) prepared.push({ ...keys, recipientAccountId: recipient.recipientAccountId,
+      recipientContentPublicKeyFingerprint: recipient.contentPublicKeyFingerprint! });
   }
   return prepared;
 }
 
 export function prepareResourceRecipientKeyEnvelopesV1(params: Readonly<{
   dataKey: Uint8Array; recipients: readonly ResourceRecipientCensusRowV1[];
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
   randomBytes: (length: number) => Uint8Array; replaceExisting?: boolean;
 }>): ResourceRecipientKeyEnvelopeInputV1[] {
-  return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, current, seal) =>
-    current && recipient.encryptedDataKey ? null : { encryptedDataKey: seal(params.dataKey) });
+  return prepareVerifiedResourceRecipientEnvelopesV1(params, (recipient, _current, seal) =>
+    !params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(recipient) ? null : { encryptedDataKey: seal(params.dataKey, params.purpose) });
 }
 
 /** Resource address validation and additional key channels remain in the resource adapter. */
 export async function runResourceRecipientKeyPreparationV1<Census extends ResourceAccessRecipientCensusV1>(params: Readonly<{
   dataKey: Uint8Array | null;
   openedDataEncryptionKey: string | null;
+  purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>;
   randomBytes: (length: number) => Uint8Array;
   readCensus: () => Promise<Census>;
   validateIdentity: (census: Census) => void;
@@ -66,7 +198,7 @@ export async function runResourceRecipientKeyPreparationV1<Census extends Resour
   }
   const input = { dataKey: params.dataKey, recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) };
   const recipientKeyEnvelopes = params.prepare ? params.prepare(input, census)
-    : prepareResourceRecipientKeyEnvelopesV1({ ...input, randomBytes: params.randomBytes });
+    : prepareResourceRecipientKeyEnvelopesV1({ ...input, purpose: params.purpose, randomBytes: params.randomBytes });
   if (!recipientKeyEnvelopes.length) return empty;
   params.signal?.throwIfAborted();
   return params.commit({ expectedDataEncryptionKey: census.dataEncryptionKey, recipientKeyEnvelopes }, census);

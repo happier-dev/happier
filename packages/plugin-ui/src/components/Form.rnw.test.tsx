@@ -2,6 +2,7 @@ import { act, useState } from 'react';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import type { ActionInputHints } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 
 import { HAPPIER_FIELD_BOX_METRICS } from '../presentation/form/FieldBox.js';
 import { HAPPIER_SMALL_BUTTON_HEIGHT } from '../presentation/interaction/buttonChrome.js';
@@ -152,6 +153,29 @@ describe('canonical Action Form presentation', () => {
     expect(mount.container.querySelectorAll('input')[0]?.getAttribute('aria-label')).toBe('Which repository?');
     expect(mount.container.querySelectorAll('input')[1]?.getAttribute('aria-label')).toBe('Branch');
     mount.unmount();
+  });
+  it('marks no field in an all-required form and only the optional ones in a mixed form, never with an asterisk', () => {
+    const allRequired = mountForm(<Form hints={{ fields: [
+      { path: 'name', title: 'Name', widget: 'text', required: true },
+      { path: 'region', title: 'Region', widget: 'text', required: true },
+    ] }} value={{}} onChange={() => undefined} onSubmit={() => undefined} />);
+    expect(allRequired.container.textContent).not.toContain('*');
+    expect(allRequired.container.textContent?.toLowerCase()).not.toContain('optional');
+    // Requiredness stays in the semantics even though nothing is drawn for it.
+    expect([...allRequired.container.querySelectorAll('input')].map(input => input.getAttribute('aria-required'))).toEqual(['true', 'true']);
+    allRequired.unmount();
+
+    const context = createSurfaceContext({ locale: 'es', translations: { 'happier.plugin-ui.form.optional': 'Opcional' } });
+    const mixed = mountForm(<Form hints={{ fields: [
+      { path: 'name', title: 'Name', widget: 'text', required: true },
+      { path: 'branch', title: 'Branch', widget: 'text' },
+    ] }} value={{}} onChange={() => undefined} onSubmit={() => undefined} />, context);
+    expect(mixed.container.textContent).not.toContain('*');
+    const marks = [...mixed.container.querySelectorAll<HTMLElement>('*')].filter(node => node.children.length === 0 && node.textContent?.includes('Opcional'));
+    expect(marks).toHaveLength(1);
+    // The mark belongs to the optional field's label, after its name.
+    expect(marks[0]!.parentElement?.textContent).toMatch(/^Branch\s*Opcional$/);
+    mixed.unmount();
   });
   it('resolves direct field chrome through the plugin catalog', () => {
     const context = createSurfaceContext({
@@ -443,14 +467,55 @@ describe('canonical Action Form presentation', () => {
     mount.unmount();
   });
 
+  it('keeps an Action-bound Toggle unavailable without a physical-control host', async () => {
+    const prepare = vi.fn(() => null);
+    const onSettled = vi.fn();
+    const binding: PluginUiActionBinding<boolean> = {
+      action: 'acme.sync.set-enabled',
+      accessibilityLabel: 'Change sync availability',
+      prepare,
+      onSettled,
+    };
+    const context = createSurfaceContext();
+    const hostApi = createHostApiStub(context);
+    const renderToggle = (value: boolean) => (
+      <PluginUiProvider hostApi={hostApi} context={context}>
+        <Form.Toggle label="Enable sync" value={value} action={binding} />
+      </PluginUiProvider>
+    );
+    const mount = mountThroughReactNativeWeb(renderToggle(false));
+    try {
+      const toggle = () => mount.container.querySelector<HTMLElement>('[role="switch"]')!;
+      expect(toggle().getAttribute('aria-disabled')).toBe('true');
+      expect(toggle().getAttribute('aria-label')).toBe('Change sync availability');
+      expect(toggle().getAttribute('aria-checked')).toBe('false');
+      await mount.render(renderToggle(true));
+      expect(toggle().getAttribute('aria-checked')).toBe('true');
+      await act(async () => { toggle().click(); });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(onSettled).not.toHaveBeenCalled();
+    } finally { mount.unmount(); }
+  });
+
+  it('names a Toggle independently of its field label', () => {
+    const mount = mountForm(
+      <Form.Toggle label="Enable sync" accessibilityLabel="Change sync availability"
+        value={false} onChange={() => undefined} />,
+    );
+    try {
+      expect(mount.container.querySelector('[role="switch"]')?.getAttribute('aria-label'))
+        .toBe('Change sync availability');
+    } finally { mount.unmount(); }
+  });
+
   it('draws visible focus chrome around a Toggle', async () => {
     const mount = mountForm(
       <Form.Toggle label="Enable sync" value={false} onChange={() => undefined} />,
     );
     const toggle = mount.container.querySelector<HTMLElement>('[role="switch"]');
     expect(toggle).not.toBeNull();
-    // The ring rides the drawn track (the switch's first child), not the larger hit box around it.
-    const track = toggle!.firstElementChild as HTMLElement;
+    // The ring rides the drawn track (the switch's drawn child, beside its invisible hit frame), not the hit area.
+    const track = toggle!.querySelector<HTMLElement>(':scope > :not([data-happier-hit-area])')!;
     expect(getComputedStyle(track).outlineStyle).not.toBe('solid');
 
     await act(async () => {
@@ -1137,7 +1202,7 @@ describe('shared control visuals (D6)', () => {
     }
     const mount = mountWithPalette(<Harness />);
     const toggle = mount.container.querySelector<HTMLElement>('[role="switch"]');
-    const track = toggle?.firstElementChild as HTMLElement | null;
+    const track = toggle?.querySelector<HTMLElement>(':scope > :not([data-happier-hit-area])') ?? null;
     const thumb = track?.firstElementChild as HTMLElement | null;
     // Plugin and core controls consume the same switch geometry and host colours.
     expect(getComputedStyle(track!).width).toBe(`${HAPPIER_SWITCH_METRICS.default.trackWidth}px`);
@@ -1191,6 +1256,73 @@ describe('shared control visuals (D6)', () => {
           else expect(liftedAncestor(item), `${presentation} floats flat`).toBeNull();
         } finally { mount.unmount(); }
       }
+    }
+  });
+
+  it('keeps a closed field Select from replanning its choices while the form around it changes (ui-refinements r15 P2 #1)', async () => {
+    // The Triage Actions editor: renaming re-renders the Launch profile and Prompt selects with unchanged catalogs and
+    // values. A closed Select names its choice from the plan it already has; rows are built only while the menu is open.
+    let optionReads = 0;
+    const catalog = (prefix: string) => Array.from({ length: 40 }, (_, index) => {
+      const id = `${prefix}-${index}`;
+      return { label: `${prefix} ${index}`, get value() { optionReads += 1; return id; } };
+    });
+    const profiles = catalog('profile');
+    const prompts = catalog('prompt');
+    let rename!: (name: string) => void;
+    function Editor() {
+      const [name, setName] = useState('Review');
+      rename = setName;
+      return (
+        <>
+          <Form.TextField label="Name" presentation="field" value={name} onChange={setName} />
+          <Form.Select label="Launch profile" presentation="field" value="profile-3" options={profiles} onChange={() => undefined} testID="profile" />
+          <Form.Select label="Prompt" presentation="field" value="prompt-7" options={prompts} onChange={() => undefined} testID="prompt" />
+        </>
+      );
+    }
+    const mount = mountWithPalette(<Editor />);
+    const triggers = () => [...mount.container.querySelectorAll<HTMLElement>('[aria-haspopup="menu"]')];
+    expect(triggers().map((trigger) => trigger.textContent)).toEqual(['profile 3', 'prompt 7']);
+    optionReads = 0;
+    for (const name of ['Review b', 'Review bo', 'Review bot']) await act(async () => { rename(name); });
+    expect(optionReads, 'option values the closed selects read while the name changed').toBe(0);
+    expect(triggers().map((trigger) => trigger.textContent)).toEqual(['profile 3', 'prompt 7']);
+    // Opening still lists every choice with the held one checked.
+    await act(async () => { triggers()[0]?.click(); });
+    const rows = [...mount.container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
+    expect(rows).toHaveLength(40);
+    expect(rows[3]?.getAttribute('aria-checked')).toBe('true');
+    mount.unmount();
+  });
+
+  it('opens a field Select menu at its field box width without visiting its rows (ui-refinements r15 P3 #3)', async () => {
+    // The field Select declares its plain rows; Overlay no longer walks them for a subtitle to choose the menu width.
+    let subtitleReads = 0;
+    const widths: unknown[] = [];
+    const context = createSurfaceContext();
+    const host = {
+      renderIcon: () => null,
+      renderPopover: (input: Readonly<{ open: boolean; width?: unknown }>) => {
+        if (input.open) widths.push(input.width);
+        return null;
+      },
+    } as unknown as PluginUiPresentationHost;
+    const mount = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}>
+          <Form.Select label="Launch profile" presentation="field" value="newest" options={fieldOrderOptions} onChange={() => undefined} />
+        </PluginUiPresentationHostProviderInternal>
+      </PluginUiProvider>,
+    );
+    Object.defineProperty(Object.prototype, 'subtitle', { configurable: true, get() { subtitleReads += 1; return undefined; } });
+    try {
+      await act(async () => { mount.container.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click(); });
+      expect(widths.at(-1)).toBe('anchor');
+      expect(subtitleReads, 'menu rows visited to choose the width').toBe(0);
+    } finally {
+      delete (Object.prototype as { subtitle?: unknown }).subtitle;
+      mount.unmount();
     }
   });
 
@@ -1422,6 +1554,38 @@ describe('shared control visuals (D6)', () => {
     await act(async () => { input.dispatchEvent(new FocusEvent('blur')); input.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(input.value).toBe('3');
+    mount.unmount();
+  });
+
+  it('draws a field TextField\'s leading and trailing marks inside the box, around a value that stays editable and named', async () => {
+    const onChange = vi.fn();
+    const mount = mountWithPalette(
+      <Form.TextField label="Shortcut" presentation="field" value="release-notes" onChange={onChange} testID="shortcut-field"
+        leading={<span data-testid="shortcut-slash">/</span>} trailing={<span data-testid="shortcut-end">⌘</span>} />,
+    );
+    const input = mount.container.querySelector<HTMLInputElement>('[data-testid="shortcut-field"]')!;
+    const slash = mount.container.querySelector<HTMLElement>('[data-testid="shortcut-slash"]')!;
+    const end = mount.container.querySelector<HTMLElement>('[data-testid="shortcut-end"]')!;
+    expect(slash).not.toBeNull();
+    expect(end).not.toBeNull();
+    // One bordered box holds the mark, the value and the end mark, in reading order.
+    const box = [...mount.container.querySelectorAll<HTMLElement>('div')].find((node) =>
+      getComputedStyle(node).borderTopColor === 'rgb(171, 205, 239)' && node.contains(input))!;
+    expect(box.contains(slash) && box.contains(end)).toBe(true);
+    expect(slash.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(input.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The field keeps its name; the marks are decoration.
+    expect(input.getAttribute('aria-label')).toBe('Shortcut');
+    await act(async () => { setInputValue(input, 'release'); });
+    expect(onChange).toHaveBeenLastCalledWith('release');
+    mount.unmount();
+  });
+
+  it('draws a form TextField\'s trailing mark even without a leading one', () => {
+    const mount = mountWithPalette(
+      <Form.TextField label="Query" value="" onChange={() => undefined} testID="query-field" trailing={<span data-testid="query-end">⌘K</span>} />,
+    );
+    expect(mount.container.querySelector('[data-testid="query-end"]')).not.toBeNull();
     mount.unmount();
   });
 

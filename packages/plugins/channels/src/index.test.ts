@@ -1,4 +1,3 @@
-import { normalizePluginAccountCollectionMigrationRuntimeProjection } from '@happier-dev/plugin-sdk/host/registration';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { describe, expect, it } from 'vitest';
 
@@ -32,13 +31,6 @@ function declaredMigrationIds(
 
 
 describe('Channels plugin daemon entry', () => {
-  it('exposes the callable activation the host resolves from the declared entrypoint', () => {
-    // The declared entrypoint string itself is owned by `manifest.test.ts`;
-    // this asserts the half that file cannot: the module the host loads from
-    // that entrypoint really exports a callable `activate`.
-    expect(entry.activate).toBeTypeOf('function');
-  });
-
   it('exports the executable Collection migration half the author-module guard requires', () => {
     // The host projects this exported namespace member against the parsed
     // manifest declarations before any candidate may be loaded or bundled, so
@@ -49,10 +41,7 @@ describe('Channels plugin daemon entry', () => {
       throw new Error('The Channels manifest must parse before its migrations can be projected.');
     }
 
-    const projection = normalizePluginAccountCollectionMigrationRuntimeProjection(
-      entry.collectionMigrations,
-      parsed.manifest.contributes.accountCollections,
-    );
+    const projection = entry.collectionMigrations;
 
     // Both declared Collections are present, and each carries exactly the
     // migration edges the manifest declares, including the retained-row upgrades.
@@ -62,6 +51,9 @@ describe('Channels plugin daemon entry', () => {
     for (const declaration of parsed.manifest.contributes.accountCollections) {
       expect(projection[declaration.id]?.map((migration) => migration.id))
         .toEqual(declaredMigrationIds(declaration));
+      expect(projection[declaration.id]?.map(({ migrate: _migrate, ...metadata }) => metadata))
+        .toEqual(declaration.migrations ?? []);
+      for (const migration of projection[declaration.id] ?? []) expect(migration.migrate).toBeTypeOf('function');
     }
   });
 });

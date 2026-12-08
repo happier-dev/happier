@@ -1,8 +1,9 @@
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 
 import { parse, stringify, TomlError, type TomlTable, type TomlValue } from 'smol-toml';
 import type { AgentConnectedAccountSharedStateFileMergeV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { linkDirectoryChildren, resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
 import type { ConnectedServiceStateSharingDescriptor, ConnectedServiceStateSharingDescriptorEntry } from '@/agent/catalog/types';
 import type { ConnectedServiceMaterializedStateObservationBinding, ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
@@ -130,19 +131,7 @@ export function resolveConnectedServiceNativeHomeRoot(input: Readonly<{
   sourceEnvironment: Readonly<Record<string, string | undefined>>;
   homeDir: string;
 }>): string {
-  const explicit = input.sourceEnvironment[input.nativeHome.environmentKey]?.trim();
-  if (explicit) {
-    if (!isAbsolute(explicit)) {
-      throw new Error('connected_service_native_home_environment_must_be_absolute');
-    }
-    return resolve(explicit);
-  }
-  const homeRoot = resolve(input.homeDir);
-  const sourceRoot = resolve(homeRoot, input.nativeHome.defaultRelativePath);
-  if (sourceRoot === homeRoot || !isPathWithin(sourceRoot, homeRoot)) {
-    throw new Error('connected_service_native_home_default_must_be_home_relative');
-  }
-  return sourceRoot;
+  return resolveConfiguredNativeHomePath(input.nativeHome, input.sourceEnvironment, input.homeDir);
 }
 
 function normalizeRelativePath(path: string): string {
@@ -251,12 +240,16 @@ async function copyEntryWithOptionalTransform(params: Readonly<{
 }
 
 async function writeConfigContentIfChanged(destinationPath: string, content: string): Promise<void> {
+  const parentPath = dirname(destinationPath);
+  await mkdir(parentPath, { recursive: true, mode: 0o700 });
+  // A retained materialized directory can predate private config projection.
+  // Repair only this destination parent; Windows permissions are owned by ACLs.
+  if (process.platform !== 'win32') await chmod(parentPath, 0o700);
   try {
     if (await readFile(destinationPath, 'utf8') === content) return;
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
   }
-  await mkdir(dirname(destinationPath), { recursive: true });
   await writeFile(destinationPath, content, { encoding: 'utf8', mode: 0o600 });
 }
 
@@ -412,6 +405,19 @@ function mergeTableEntries(config: TomlTable, path: readonly string[], entries: 
   Object.assign(table, entries);
 }
 
+function removeTomlKeyPath(table: TomlTable, path: readonly string[]): void {
+  const [segment, ...rest] = path;
+  if (segment === undefined) return;
+  for (const key of segment === '*' ? Object.keys(table) : [segment]) {
+    if (!Object.hasOwn(table, key)) continue;
+    if (rest.length === 0) delete table[key];
+    else {
+      const child = asTomlTable(table[key]);
+      if (child) removeTomlKeyPath(child, rest);
+    }
+  }
+}
+
 async function buildDescriptorCopyTransformByEntry(
   input: ApplyConnectedServiceStateSharingDescriptorInput,
   diagnostics: ConnectedServicesMaterializationDiagnostic[],
@@ -464,6 +470,14 @@ async function buildDescriptorCopyTransformByEntry(
       const config = parseConnectedServiceTomlConfig(content, resolve(input.nativeSourceContext.sourceRoot, transform.entry));
       for (const [key, value] of Object.entries(transform.spec.setStringValues)) {
         if (key.trim()) config[key] = value;
+      }
+      for (const path of transform.spec.removeKeyPaths ?? []) removeTomlKeyPath(config, path);
+      for (const projection of transform.spec.setStringValuesFromEnvironment ?? []) {
+        const selected = input.target.targetMaterializedEnv[projection.environmentKey];
+        const value = selected !== undefined && Object.hasOwn(projection.values, selected) ? projection.values[selected] : undefined;
+        const key = projection.path.at(-1);
+        if (typeof value !== 'string' || !key) throw new Error('Connected-service config environment projection unavailable');
+        mergeTableEntries(config, projection.path.slice(0, -1), { [key]: value });
       }
       for (const rule of rules) {
         if (!rule.rebaseSourceKeys || input.configMode === 'isolated') continue;
@@ -533,7 +547,12 @@ export async function applyConnectedServiceStateSharingDescriptor(
   // An already-selected private home has no external configuration source. Preserve config
   // while the normal state owner detaches borrowed entries before private adoption.
   const selfSource = resolvePathForComparison(sourceRoot) === resolvePathForComparison(targetRoot);
-  const envOverrides: Record<string, string> = {};
+  const overlay = input.descriptor.nativeHome?.materializedRootOverlay;
+  if (overlay && !selfSource) {
+    await linkDirectoryChildren({ source: sourceRoot, destination: targetRoot, exclude: overlay.privateEntries });
+  }
+  const sourceEnvironmentKey = input.descriptor.nativeHome?.sourceEnvironmentKey;
+  const envOverrides: Record<string, string> = sourceEnvironmentKey ? { [sourceEnvironmentKey]: sourceRoot } : {};
   const diagnostics: ConnectedServicesMaterializationDiagnostic[] = [];
   const descriptorCopyTransformByEntry = selfSource ? {} : await buildDescriptorCopyTransformByEntry(input, diagnostics);
   const previousManifest = input.existingManifest ? {
@@ -642,7 +661,8 @@ export async function applyConnectedServiceStateSharingDescriptor(
     try {
       for (const entryName of stateEntryNames) {
         const descriptorEntry = resolveDescriptorEntryForPath(input.descriptor, 'state', entryName);
-        if (!descriptorEntry || (descriptorEntry.mode !== 'linked' && descriptorEntry.mode !== 'linked_or_copied')) continue;
+        if (!descriptorEntry || descriptorEntry.requiresRealDirectory
+          || (descriptorEntry.mode !== 'linked' && descriptorEntry.mode !== 'linked_or_copied')) continue;
         if (await isConnectedServiceHomeEntryLinkedToSource(
           join(resolve(resolveStateSourceRoot(entryName)), entryName), join(targetRoot, entryName),
         )) continue;
@@ -731,7 +751,11 @@ export async function applyConnectedServiceStateSharingDescriptor(
       const sourcePath = join(resolve(resolveStateSourceRoot(entryName)), entryName);
       const destinationPath = join(targetRoot, entryName);
       if (descriptorEntry.createIfMissing === 'directory') {
-        await mkdir(sourcePath, { recursive: true });
+        await mkdir(sourcePath, { recursive: true, mode: 0o700 });
+      } else if (descriptorEntry.createIfMissing === 'file') {
+        await mkdir(dirname(sourcePath), { recursive: true, mode: 0o700 });
+        const file = await open(sourcePath, 'a', 0o600);
+        await file.close();
       }
       if (descriptorEntry.mode === 'env_redirect') {
         await mkdir(destinationPath, { recursive: true });
@@ -743,6 +767,16 @@ export async function applyConnectedServiceStateSharingDescriptor(
         const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
         if (!sourceStat) continue;
         await copyConnectedServiceHomeEntry(sourcePath, destinationPath);
+        stateEntries.push(entryName);
+        continue;
+      }
+      if (descriptorEntry.requiresRealDirectory) {
+        const sourceStat = await tryStatConnectedServiceHomeEntry(sourcePath);
+        if (sourceStat) await copyConnectedServiceHomeEntry(sourcePath, destinationPath);
+        else await mkdir(destinationPath, { recursive: true, mode: 0o700 });
+        // Native private-state readers verify the copied root without repairing it.
+        // Restrict only the materialized entry, never the source or its descendants.
+        if (process.platform !== 'win32') await chmod(destinationPath, 0o700);
         stateEntries.push(entryName);
         continue;
       }

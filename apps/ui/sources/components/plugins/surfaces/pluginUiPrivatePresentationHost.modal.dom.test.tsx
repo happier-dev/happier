@@ -24,6 +24,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { SheetDismissProvider, useSheetDismiss } from '@/modal/components/card/sheetDragDismiss';
 import { INSPECTOR_SELF_CHECK_ACTION_ID } from '../../../../../../packages/plugins/inspector/src/manifest';
 import { renderSurface as renderInspectorSurface } from '../../../../../../packages/plugins/inspector/src/ui/renderSurface';
 
@@ -235,15 +237,19 @@ function createHostApi(
         version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: [] }),
         context: async () => context,
         admitAction: async () => unexpectedHostApiCall('admitAction'),
+        actionControl: async () => unexpectedHostApiCall('actionControl'),
         widgetArea: async () => unexpectedHostApiCall('widgetArea'),
+        downloadFile: async () => unexpectedHostApiCall('downloadFile'),
         readEntityDragItem: async () => unexpectedHostApiCall('readEntityDragItem'),
         updateEntityDragDrop: async () => unexpectedHostApiCall('updateEntityDragDrop'),
         watchEntityDragDrop: async () => unexpectedHostApiCall('watchEntityDragDrop'),
         watchContext: async () => ({ dispose() {} }),
         readSession: async () => unexpectedHostApiCall('readSession'),
+        readMachineDisplayName: async () => ({ status: 'unavailable' }),
         readStoredImage: async () => unexpectedHostApiCall('readStoredImage'),
         watchSession: async () => unexpectedHostApiCall('watchSession'),
         watchLiveStream: async () => unexpectedHostApiCall('watchLiveStream'),
+        watchPresence: async () => unexpectedHostApiCall('watchPresence'),
         respondToSessionPermission: async () => unexpectedHostApiCall('respondToSessionPermission'),
         publishCurrentUiContext: () => unexpectedHostApiCall('publishCurrentUiContext'),
         settleEphemeralInput: async () => unexpectedHostApiCall('settleEphemeralInput'),
@@ -261,6 +267,12 @@ function createHostApi(
         executeAction,
         selectActionInput: async () => unexpectedHostApiCall('selectActionInput'),
         openNewSession: async () => unexpectedHostApiCall('openNewSession'),
+        openSideChat: async () => unexpectedHostApiCall('openSideChat'),
+        openManagedMachineConfiguration: async () => unexpectedHostApiCall('openManagedMachineConfiguration'),
+        openDeployment: async () => unexpectedHostApiCall('openDeployment'),
+        openAutomationEvent: async () => unexpectedHostApiCall('openAutomationEvent'),
+        revealSessionInput: async () => unexpectedHostApiCall('revealSessionInput'),
+        pickWorkspaceFile: async () => unexpectedHostApiCall('pickWorkspaceFile'),
         openConnectedAccounts: async () => unexpectedHostApiCall('openConnectedAccounts'),
         readResource: async () => {
             throw new Error('not used by this menu');
@@ -272,12 +284,16 @@ function createHostApi(
         },
         openSurface: async () => undefined,
         replacePageLocation: async () => unexpectedHostApiCall('replacePageLocation'),
+        setUnsavedChanges: async () => unexpectedHostApiCall('setUnsavedChanges'),
+        deviceState: async () => unexpectedHostApiCall('deviceState'),
         notify: async () => undefined,
         confirm: async () => false,
         diagnostic: () => undefined,
         readClipboard: async () => '',
         writeClipboard: async () => undefined,
         openExternalLink: async () => undefined,
+        openResource: async () => unexpectedHostApiCall('openResource'),
+        setPageNavigation: async () => unexpectedHostApiCall('setPageNavigation'),
     };
 }
 
@@ -345,6 +361,84 @@ function popoverElementProps(element: React.ReactNode): Record<string, unknown> 
 }
 
 describe('plugin private presentation carrier in BaseModal', () => {
+    it.each([1440, 390])('opens a plugin flow at %s in the real host frame and dismisses through Escape and Back', async (width) => {
+        const { FlowSheet } = await import('@happier-dev/plugin-ui/components');
+        const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
+        const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const { Dimensions } = await import('react-native');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        const { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport } = await import('@/components/appShell/workspace/workspaceBrowserTransport');
+        const { hasBrowserBackLayer, dispatchBrowserBackToLayerStack } = await import('@/keyboard/escape');
+        const originalHref = window.location.href;
+        let nextId = 0;
+        const transport = createWorkspaceBrowserTransport({ history: window.history, getHref: () => window.location.pathname,
+            accept: () => true, mirror: () => {}, createId: () => `plugin-flow:${++nextId}` });
+        const binding = { ...transport, hasBrowserBackLayer, dispatchBrowserBackToLayerStack };
+        const unbind = bindWorkspaceBrowserHistory(binding);
+        transport.enterHref('/before-plugin-flow', true);
+        transport.enterHref('/plugin-flow', false);
+        const host = createPluginUiPrivatePresentationHost(undefined);
+        function Placement() { return <span data-testid="flow-placement">{host.useModalCardPhoneSheet() ? 'sheet' : 'card'}</span>; }
+        const close = vi.fn();
+        function PluginSurface() {
+            const [open, setOpen] = React.useState(false);
+            return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(createSurfaceContext())} presentationHost={host}>
+                <button data-testid="flow-open" onClick={() => setOpen(true)}>Open flow</button>
+                <FlowSheet open={open} onOpenChange={(value) => { close(value); setOpen(value); }} title="Connect a source?" screenKey="source"
+                    footer={<button data-testid="flow-submit">Connect</button>} testID="plugin-flow">
+                    <input aria-label="Source name" /><Placement />
+                </FlowSheet>
+            </PluginUiHostPresentationScope>;
+        }
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<PluginSurface />));
+            const opener = container.querySelector<HTMLButtonElement>('[data-testid="flow-open"]')!;
+            await act(async () => { opener.focus(); opener.click(); });
+            const dialog = document.querySelector('[role="dialog"]');
+            expect(dialog?.querySelector('[data-testid="plugin-flow"]')).not.toBeNull();
+            expect(dialog?.textContent).toContain('Connect a source?');
+            expect(dialog?.querySelector('[data-testid="modal-card-footer"] [data-testid="flow-submit"]')).not.toBeNull();
+            await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+            expect(close).toHaveBeenCalledWith(false);
+            expect(dialog?.querySelector('[data-testid="flow-placement"]')?.textContent).toBe(width === 390 ? 'sheet' : 'card');
+            await vi.waitFor(() => expect(document.querySelector('[data-testid="plugin-flow"]')).toBeNull());
+            close.mockClear();
+            await act(async () => opener.click());
+            window.history.back();
+            await vi.waitFor(() => expect(close).toHaveBeenCalledWith(false));
+            await vi.waitFor(() => expect(document.querySelector('[data-testid="plugin-flow"]')).toBeNull());
+            expect(window.location.pathname).toBe('/plugin-flow');
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+            unbind();
+            dimensions.mockRestore();
+            window.history.replaceState(null, '', originalHref);
+        }
+    });
+
+    it.each([false, true])('reports bottom-sheet placement %s when dismissal is unavailable', async (isBottomSheet) => {
+        const host = createPluginUiPrivatePresentationHost(undefined);
+        const hook = await renderHook(() => ({
+            phoneSheet: host.useModalCardPhoneSheet(),
+            dismiss: useSheetDismiss(),
+        }), {
+            wrapper: ({ children }) => (
+                <SheetDismissProvider isBottomSheet={isBottomSheet} onDismiss={null}>
+                    {children}
+                </SheetDismissProvider>
+            ),
+        });
+        try {
+            expect(hook.getCurrent()).toEqual({ phoneSheet: isBottomSheet, dismiss: null });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('projects semantic overlay sizing onto the incumbent Popover portal contract', () => {
         const host = createPluginUiPrivatePresentationHost(undefined);
         const renderPresentation = (presentation: 'popover' | 'menu' | 'dropdown' | 'context', width?: 'anchor' | 'content') => {

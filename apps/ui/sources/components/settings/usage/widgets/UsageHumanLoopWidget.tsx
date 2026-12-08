@@ -2,8 +2,11 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { readUsageApprovalWait } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import {
   CompositionStrip,
+  ChartDatum,
+  type HappierChartDatum,
   HappierDataMetric,
   RankedRows,
 } from '@happier-dev/plugin-ui/presentation';
@@ -14,22 +17,28 @@ import { t } from '@/text';
 import { usageSeriesColor } from '../usageAccent';
 import {
   UsageBodyInsufficient,
+  UsageBodyReadFailed,
+  isUsageReadFailed,
   UsageBodyReading,
   isUsageReadOutstanding,
   leadingUsageRows,
   UsageCoverageLine,
-  usagePeriodPhrase,
   UsageShowAllRows,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import {
   formatUsageDuration,
+  formatUsageDurationExact,
+  isUsageDurationFullyVisible,
   readUsageAnsweringShares,
   type UsageAnsweringClient,
 } from './usageHowYouWorkPresentation';
 import { UsageSteeringStyleBody } from './UsageChartStyleBodies';
 
+/** The loop's smallest settled shape is its one state line (no answered request yet); its figures only grow it. */
+const HUMAN_LOOP_READING_SHAPE = Object.freeze({ kind: 'stateLine' as const });
 /** Two columns only when each keeps a readable ranked row. */
 const TWO_COLUMN_MIN_WIDTH_PX = 640;
 const CLIENT_LABEL_KEYS: Readonly<
@@ -46,6 +55,17 @@ const CLIENT_LABEL_KEYS: Readonly<
   ios: 'usage.board.howYouWork.clientIos',
   android: 'usage.board.howYouWork.clientAndroid',
 };
+
+/** Only precision the canonical duration formatter rounds away needs a second reading. */
+function durationDatum(value: number | null, label: string): HappierChartDatum | null {
+  if (value === null || isUsageDurationFullyVisible(value)) return null;
+  return { label, value: formatUsageDurationExact(value) };
+}
+
+function DurationFigure(props: Readonly<{ value: number | null; label: string; testID: string; children: React.ReactNode }>) {
+  const datum = durationDatum(props.value, props.label);
+  return datum ? <ChartDatum testID={props.testID} datum={datum}>{props.children}</ChartDatum> : <>{props.children}</>;
+}
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageHumanLoopWidget(props: UsageBodyProps) {
@@ -68,7 +88,8 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
   const inputs = howYouWork?.inputs ?? null;
   const [toolsExpanded, setToolsExpanded] = React.useState(false);
   // The period names the cell even before anything is readable; the frame's follow label ("This page") says nothing here.
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
   const tools = React.useMemo(
     () =>
       permissions
@@ -94,7 +115,9 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
   );
   if (!permissions && !inputs) {
     if (isUsageReadOutstanding(props.slice, ['how_you_work']))
-      return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: ['how_you_work'] }} />;
+      return <UsageBodyReading testID={`${props.testID}.loading`} shape={HUMAN_LOOP_READING_SHAPE} waitingOn={{ slice: props.slice, sources: ['how_you_work'] }} />;
+    if (isUsageReadFailed(props.slice, ['how_you_work']))
+      return <UsageBodyReadFailed slice={props.slice} sources={['how_you_work']} testID={props.testID} onRetry={props.model.refresh} />;
     return (
       <UsageBodyInsufficient
         testID={`${props.testID}.empty`}
@@ -103,7 +126,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
       />
     );
   }
-  const paired = permissions?.pairedDecisionCount ?? 0;
+  const wait = permissions ? readUsageApprovalWait(permissions) : null;
   const unpaired = permissions
     ? permissions.unknownRequestTimeCount + permissions.unknownDecisionTimeCount
     : 0;
@@ -114,6 +137,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
     <View style={styles.body} testID={`${props.testID}.loop`}>
       <View style={styles.metrics}>
         {permissions ? (
+          <DurationFigure value={wait?.totalMs ?? null} label={t('usage.board.howYouWork.agentsWaited')} testID={`${props.testID}.waited.detail`}>
           <HappierDataMetric
             theme={chartTheme}
             label={t('usage.board.howYouWork.agentsWaited')}
@@ -121,26 +145,27 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
             size="stat"
             showLabel
             value={
-              permissions.decisionLatencyMs === null
+              wait === null
                 ? t('usage.board.howYouWork.notRecorded')
-                : formatUsageDuration(permissions.decisionLatencyMs)
+                : formatUsageDuration(wait.totalMs)
             }
-            comparison={{
-              value: String(paired),
-              label: t('usage.board.howYouWork.answeredApprovals'),
+            comparison={wait ? {
+              value: String(wait.timedAnswerCount),
+              label: t('usage.board.howYouWork.timedAnswers'),
               meaning: 'neutral',
-            }}
-          />
+            } : undefined}
+          /></DurationFigure>
         ) : null}
-        {permissions && permissions.decisionLatencyMs !== null && paired > 0 ? (
+        {wait ? (
+          <DurationFigure value={wait.averageMs} label={t('usage.board.howYouWork.averageWait')} testID={`${props.testID}.average.detail`}>
           <HappierDataMetric
             theme={chartTheme}
             label={t('usage.board.howYouWork.averageWait')}
             testID={`${props.testID}.average`}
             size="stat"
             showLabel
-            value={formatUsageDuration(permissions.decisionLatencyMs / paired)}
-          />
+            value={formatUsageDuration(wait.averageMs)}
+          /></DurationFigure>
         ) : null}
         {inputs ? (
           <HappierDataMetric
@@ -172,6 +197,7 @@ function UsageHumanLoopWidgetOriginal(props: UsageBodyProps) {
               rows={toolLead.rows}
               total={permissions?.decisionLatencyMs ?? null}
               valueFormatter={formatUsageDuration}
+              rowDatums={toolLead.rows.map(row => durationDatum(row.value, row.label))}
               unknownLabel={t('usage.board.howYouWork.notRecorded')}
               size={wide ? 'full' : 'tile'}
             />

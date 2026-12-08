@@ -1,6 +1,9 @@
-import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
+
+import { relativeLineHeight } from '@/components/ui/text/webUnistylesFontOverrides';
 
 /**
  * Real browser geometry for a react-native-web tree rendered in jsdom.
@@ -21,6 +24,10 @@ import path from 'node:path';
  * agent-browser install, or Playwright's own cache. A supplied CDP endpoint never falls back to a
  * browser launch; measurements own only their new page, not the connected browser's existing pages.
  *
+ * `minimumFontSize` is the browser's own "Minimum font size" setting, a profile preference that
+ * enlarges text past every CSS size (the large-text reports); it launches a fresh profile, so it
+ * cannot reuse a supplied CDP browser, and it fails when the browser ignores the preference.
+ *
  * Diagnosing a failure: `HAPPIER_TEST_WEB_LAYOUT_DEBUG=<css selector>` prints each match's box and
  * computed flex chain up five ancestors.
  */
@@ -30,18 +37,31 @@ export type WebLayoutRect = Readonly<{
     clipped?: boolean;
     /** The element's rendered text, as a reader sees it. */
     text?: string;
+    /** The rendered line fragments of a box requested through `texts`. */
+    textFragments?: readonly WebLayoutRect[];
     /**
      * Whether a pointer at the box's centre reaches this element (or a descendant): false when another
      * element, even an invisible one, sits on top of it and takes the click.
      */
     receivesPointer?: boolean;
+    /**
+     * For ids named in `edgeProbeTestIds`: whether a pointer one pixel inside each side of the box reaches
+     * this element. A clipping ancestor or a cover on that side answers false (a resize target cut at a pane edge).
+     */
+    receivesPointerAtEdges?: Readonly<{ left: boolean; right: boolean; top: boolean; bottom: boolean }>;
     outlineWidth?: number;
     outlineStyle?: string;
+    /** The browser's settled surface paint, for theme cascade assertions beside geometry. */
+    backgroundColor?: string;
+    backgroundImage?: string;
     /**
      * The font family the browser resolved. Happier encodes a weight in its face (`Inter-SemiBold`),
      * so a weight is asserted through the family, not `font-weight`.
      */
     fontFamily?: string;
+    /** The computed font size and line height in pixels, after any minimum font size. */
+    fontSize?: number;
+    lineHeight?: number;
     /** Scroll extent and offset after browser focus, for scroll-owner regressions. */
     clientWidth?: number;
     scrollWidth?: number;
@@ -65,6 +85,15 @@ const geometry = new WeakMap<Element, ElementGeometry>();
 // owns the recording, so the next harness can replay that same platform observer.
 const observerRecords = Symbol.for('happier.test.webLayout.observers');
 type ObservedElement = Element & { [observerRecords]?: Set<LayoutObserver> };
+
+/**
+ * The real react-native-web module for a geometry test's `react-native` mock: Chromium measures exactly what
+ * react-native-web renders, so the test mounts the real renderer rather than the host stub
+ * (`vi.mock('react-native', async () => (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock())`).
+ */
+export function createReactNativeWebLayoutMock(): Promise<Record<string, unknown>> {
+    return vi.importActual<Record<string, unknown>>('react-native-web');
+}
 
 /**
  * Lets react-native-web's `onLayout` and a field's content measurement read the browser's boxes:
@@ -120,6 +149,21 @@ export function resolveChromiumExecutable(): string | undefined {
     return undefined;
 }
 
+/**
+ * The shipped web app renders each element's styles as one Unistyles class, and the font override
+ * owner rewrites a pixel line height beside a pixel font size into a multiple of that font size.
+ * Under the test runtime the same styles arrive as react-native-web inline styles, so the browser
+ * receives the owner's rewrite here; without it, enlarged text would lay out unlike the app.
+ */
+function shippedLineHeights(container: HTMLElement): HTMLElement {
+    const clone = container.cloneNode(true) as HTMLElement;
+    for (const element of Array.from(clone.querySelectorAll<HTMLElement>('[style]'))) {
+        const ratio = relativeLineHeight({ fontSize: element.style.fontSize, lineHeight: element.style.lineHeight });
+        if (ratio !== null) element.style.lineHeight = ratio;
+    }
+    return clone;
+}
+
 function serialize(container: HTMLElement, width: number): string {
     // react-native-web inserts its rules through the CSSOM (`insertRule`), so a style element's text
     // can be empty while its sheet holds every rule.
@@ -135,7 +179,7 @@ function serialize(container: HTMLElement, width: number): string {
     const openingHtml = html.outerHTML.replace(/<\/html>$/u, '');
     return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${styles}</style>`
         + '<style>html,body{margin:0;font-family:Inter,Arial,sans-serif;-webkit-font-smoothing:antialiased}</style>'
-        + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${container.innerHTML}</div></body></html>`;
+        + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${shippedLineHeights(container).innerHTML}</div></body></html>`;
 }
 
 export async function measureWebLayout(container: HTMLElement, options: Readonly<{
@@ -144,8 +188,14 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
     texts?: readonly string[];
     /** Apply real browser focus to the already-rendered control when measuring its visible ring. */
     focusedTestId?: string;
+    /** A key pressed once the control holds focus, as a reader does while a landing still holds it. */
+    keyAfterFocus?: string;
+    /** Test ids whose box sides are hit-tested too (`receivesPointerAtEdges`). */
+    edgeProbeTestIds?: readonly string[];
     /** Optional visual evidence of the same settled layout measured below. */
     screenshotPath?: string;
+    /** The browser's minimum font size preference in pixels (Chrome settings → Appearance → Customize fonts). */
+    minimumFontSize?: number;
     /**
      * Replays the browser's boxes into `onLayout` and re-renders until the markup is stable; `flush`
      * is the test's `act` around the replay. Needs {@link installWebLayoutBridge}.
@@ -154,22 +204,47 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
 }>): Promise<WebLayoutMeasurement> {
     const { chromium } = await import('playwright');
     const cdpUrl = process.env.HAPPIER_TEST_CHROMIUM_CDP_URL;
-    let browser: Awaited<ReturnType<typeof chromium.launch>>;
+    const { minimumFontSize } = options;
+    if (minimumFontSize !== undefined && cdpUrl) {
+        throw new Error('measureWebLayout: minimumFontSize needs its own browser profile, not HAPPIER_TEST_CHROMIUM_CDP_URL');
+    }
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+    let profile: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
+    let profileDir: string | undefined;
     try {
-        if (cdpUrl) {
+        if (minimumFontSize !== undefined) {
+            profileDir = mkdtempSync(path.join(tmpdir(), 'happier-web-layout-'));
+            mkdirSync(path.join(profileDir, 'Default'));
+            writeFileSync(path.join(profileDir, 'Default', 'Preferences'),
+                JSON.stringify({ webkit: { webprefs: { minimum_font_size: minimumFontSize } } }));
+            const executablePath = resolveChromiumExecutable();
+            profile = await chromium.launchPersistentContext(profileDir, executablePath === undefined ? {} : { executablePath });
+        } else if (cdpUrl) {
             browser = await chromium.connectOverCDP(cdpUrl);
         } else {
             const executablePath = resolveChromiumExecutable();
             browser = await chromium.launch(executablePath === undefined ? {} : { executablePath });
         }
     } catch (error) {
+        if (profileDir !== undefined) rmSync(profileDir, { recursive: true, force: true });
         throw new Error(cdpUrl
             ? `measureWebLayout could not connect to HAPPIER_TEST_CHROMIUM_CDP_URL (${String(error)})`
             : `measureWebLayout needs a Chromium: set HAPPIER_TEST_CHROMIUM_PATH (${String(error)})`);
     }
-    let page: Awaited<ReturnType<typeof browser.newPage>> | undefined;
+    let page: Awaited<ReturnType<NonNullable<typeof browser>['newPage']>> | undefined;
     try {
-        page = await browser.newPage({ viewport: { width: options.viewport.width, height: options.viewport.height } });
+        const viewport = { width: options.viewport.width, height: options.viewport.height };
+        if (profile !== undefined) {
+            page = await profile.newPage();
+            await page.setViewportSize(viewport);
+            await page.setContent('<p style="font-size:1px">probe</p>');
+            const applied = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('p')!).fontSize));
+            if (applied < minimumFontSize!) {
+                throw new Error(`measureWebLayout: this browser ignored minimumFontSize (${applied}px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH`);
+            }
+        } else {
+            page = await browser!.newPage({ viewport });
+        }
         const { settle } = options;
         if (settle !== undefined) {
             // Owners measure in chains (a probe sizes a field, the field then measures its content), so
@@ -177,13 +252,15 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
             let unchanged = 0;
             for (let pass = 0; pass < 8 && unchanged < 2; pass += 1) {
                 const before = container.innerHTML;
+                // The elements serialized now are the ones the browser measures; a runtime that re-renders
+                // on its own timers (a virtualized list) may change the markup while the page loads.
+                const elements = Array.from(container.querySelectorAll('*'));
                 await page.setContent(serialize(container, options.viewport.width));
                 const boxes = await page.evaluate(() => Array.from(document.querySelectorAll('#root *')).map((element) => {
                     const r = element.getBoundingClientRect();
                     return { rect: { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height },
                         scrollHeight: element.scrollHeight, scrollWidth: element.scrollWidth };
                 }));
-                const elements = Array.from(container.querySelectorAll('*'));
                 if (elements.length !== boxes.length) {
                     throw new Error(`measureWebLayout: the browser parsed ${boxes.length} elements, jsdom holds ${elements.length}`);
                 }
@@ -210,6 +287,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         }
         await page.setContent(serialize(container, options.viewport.width));
         if (options.focusedTestId) await page.getByTestId(options.focusedTestId).focus();
+        if (options.keyAfterFocus) await page.keyboard.press(options.keyAfterFocus);
         if (process.env.HAPPIER_TEST_WEB_LAYOUT_DEBUG) {
             console.log('DEBUG', await page.evaluate((selector: string) => Array.from(document.querySelectorAll(selector)).map((element) => {
                 const chain: string[] = [];
@@ -221,25 +299,42 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                 return chain.join('\n  ');
             }).join('\n'), process.env.HAPPIER_TEST_WEB_LAYOUT_DEBUG));
         }
-        const measured = await page.evaluate((texts: readonly string[]) => {
+        const measured = await page.evaluate(({ texts, edgeProbeTestIds }: { texts: readonly string[]; edgeProbeTestIds: readonly string[] }) => {
+            const reaches = (element: Element, x: number, y: number) => {
+                const topmost = document.elementFromPoint(x, y);
+                return topmost !== null && element.contains(topmost);
+            };
             const box = (element: Element) => {
                 const r = element.getBoundingClientRect();
-                const clipped = element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1;
                 const computed = getComputedStyle(element);
+                // Overflow can be intentional (for example, an invisible touch target extending past
+                // its drawn control). It is a hard cut only on an axis the host actually clips.
+                const clipped = (computed.overflowX !== 'visible' && element.scrollWidth > element.clientWidth + 1)
+                    || (computed.overflowY !== 'visible' && element.scrollHeight > element.clientHeight + 1);
                 const topmost = r.width > 0 && r.height > 0
                     ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
                 return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height,
                     clipped, text: (element as HTMLElement).innerText ?? '',
                     receivesPointer: topmost !== null && element.contains(topmost),
+                    ...(edgeProbeTestIds.includes(element.getAttribute('data-testid') ?? '') && r.width > 2 && r.height > 2 ? {
+                        receivesPointerAtEdges: {
+                            left: reaches(element, r.left + 1, r.top + r.height / 2),
+                            right: reaches(element, r.right - 1, r.top + r.height / 2),
+                            top: reaches(element, r.left + r.width / 2, r.top + 1),
+                            bottom: reaches(element, r.left + r.width / 2, r.bottom - 1),
+                        },
+                    } : null),
                     outlineWidth: parseFloat(computed.outlineWidth), outlineStyle: computed.outlineStyle,
+                    backgroundColor: computed.backgroundColor, backgroundImage: computed.backgroundImage,
                     fontFamily: computed.fontFamily,
+                    fontSize: parseFloat(computed.fontSize), lineHeight: parseFloat(computed.lineHeight),
                     clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, scrollLeft: element.scrollLeft };
             };
             const byTestId: Array<[string, ReturnType<typeof box>]> = [];
             for (const element of Array.from(document.querySelectorAll('[data-testid]'))) {
                 byTestId.push([element.getAttribute('data-testid') ?? '', box(element)]);
             }
-            const byText: Array<[string, ReturnType<typeof box>]> = [];
+            const byText: Array<[string, ReturnType<typeof box> & Pick<WebLayoutRect, 'textFragments'>]> = [];
             for (const element of Array.from(document.querySelectorAll('body *'))) {
                 const own = Array.from(element.childNodes).filter((node) => node.nodeType === Node.TEXT_NODE)
                     .map((node) => node.textContent ?? '').join('');
@@ -251,11 +346,20 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
                         const computed = getComputedStyle(node);
                         if (computed.opacity === '0' || computed.visibility === 'hidden' || computed.display === 'none') { visible = false; break; }
                     }
-                    if (visible) byText.push([own, box(element)]);
+                    if (visible) {
+                        const textFragments = Array.from(element.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+                            .flatMap(node => {
+                                const range = document.createRange();
+                                range.selectNodeContents(node);
+                                return Array.from(range.getClientRects(), ({ top, bottom, left, right, width, height }) =>
+                                    ({ top, bottom, left, right, width, height }));
+                            });
+                        byText.push([own, { ...box(element), textFragments }]);
+                    }
                 }
             }
             return { byTestId, byText };
-        }, options.texts ?? []);
+        }, { texts: options.texts ?? [], edgeProbeTestIds: options.edgeProbeTestIds ?? [] });
         if (options.screenshotPath) await page.screenshot({ path: options.screenshotPath });
         const rects = new Map<string, WebLayoutRect[]>();
         for (const [id, rect] of measured.byTestId) rects.set(id, [...(rects.get(id) ?? []), rect]);
@@ -274,7 +378,9 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
             await page?.close();
         } finally {
             // For connectOverCDP, Playwright closes only its transport, not the remote browser.
-            await browser.close();
+            await browser?.close();
+            await profile?.close();
+            if (profileDir !== undefined) rmSync(profileDir, { recursive: true, force: true });
         }
     }
 }

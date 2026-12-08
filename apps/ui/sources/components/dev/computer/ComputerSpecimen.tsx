@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ComputerGrantStatusV1 } from '@happier-dev/protocol';
+import type { ComputerGrantStatusV1 } from '@happier-dev/protocol/computer/v1';
 
 import type { BrowserStreamedSurfaceRuntime } from '@/components/browser/adapters/BrowserStreamedTarget';
 import { ComputerActionApprovalCard, describeComputerActionApproval } from '@/components/approvals/ComputerActionApprovalCard';
@@ -49,14 +49,25 @@ const TARGETS: readonly ComputerTargetEntry[] = [
     { target: { kind: 'window', displayId: ':0', pid: 104, windowId: 4 }, title: 'lumen — zsh' },
     { target: { kind: 'display', displayId: ':0' }, title: 'Built-in display' },
 ];
+/** A shared Use person's list: only their own bot desktop (a virtual display) and the windows on it. */
+const GUEST_TARGETS: readonly ComputerTargetEntry[] = [
+    { target: { kind: 'window', displayId: ':101', pid: 201, windowId: 11 }, title: TITLE },
+    { target: { kind: 'window', displayId: ':101', pid: 202, windowId: 12 }, title: 'lumen — bash' },
+    { target: { kind: 'display', displayId: ':101' }, title: ':101', width: 1920, height: 1080 },
+];
 const GRANTED: ComputerGrantStatusV1 = { capture: 'granted', input: 'granted' };
 const DENIED: ComputerGrantStatusV1 = { capture: 'denied', input: 'granted' };
 
-function SpecimenPicker(props: CustomModalInjectedProps & Readonly<{ grants: ComputerGrantStatusV1; chosen: boolean; phone: boolean; suggested?: boolean }>) {
+type GuestScene = 'ready' | 'headless' | 'identity';
+
+function SpecimenPicker(props: CustomModalInjectedProps & Readonly<{ grants: ComputerGrantStatusV1; chosen: boolean; phone: boolean; suggested?: boolean; guest?: GuestScene }>) {
     return (
         <ComputerTargetPicker
-            machineName={MACHINE}
-            state={{ kind: 'ready', targets: TARGETS, grants: props.grants }}
+            machineName={props.guest ? 'build-box' : MACHINE}
+            ownDesktop={props.guest !== undefined}
+            state={props.guest === 'headless' ? { kind: 'failed', code: 'computer_display_unavailable' }
+                : props.guest === 'identity' ? { kind: 'failed', code: 'agent_isolation_unavailable' }
+                : { kind: 'ready', targets: props.guest ? GUEST_TARGETS : TARGETS, grants: props.grants }}
             // TP opens as the person sees it (nothing chosen, Share disabled); TPc after they tap a window.
             selectedKey={props.chosen || props.suggested ? computerTargetKey(TARGETS[0]!.target) : null}
             onSelect={NOOP}
@@ -81,7 +92,7 @@ function SpecimenPicker(props: CustomModalInjectedProps & Readonly<{ grants: Com
 }
 
 /** The picker in its real card chrome (the modal host), opened on mount like the person's press. */
-function PickerFrame(props: Readonly<{ grants: ComputerGrantStatusV1; chosen?: boolean; suggested?: boolean; phone: boolean }>) {
+function PickerFrame(props: Readonly<{ grants: ComputerGrantStatusV1; chosen?: boolean; suggested?: boolean; phone: boolean; guest?: GuestScene }>) {
     React.useEffect(() => {
         // The modal host registers after the first route effect; open on the next frame it is ready.
         let id = '';
@@ -89,8 +100,9 @@ function PickerFrame(props: Readonly<{ grants: ComputerGrantStatusV1; chosen?: b
         const open = () => {
             id = Modal.show({
                 component: SpecimenPicker,
-                props: { grants: props.grants, chosen: props.chosen === true, suggested: props.suggested === true, phone: props.phone },
-                chrome: computerTargetPickerChrome({ agentName: AGENT.name, machineName: MACHINE, purpose: t('computerUse.picker.purposeIn', { session: 'Check the sign-in flow', project: 'happier' }) }),
+                props: { grants: props.grants, chosen: props.chosen === true, suggested: props.suggested === true, phone: props.phone,
+                    ...(props.guest ? { guest: props.guest } : {}) },
+                chrome: computerTargetPickerChrome({ agentName: AGENT.name, machineName: props.guest ? 'build-box' : MACHINE, purpose: t('computerUse.picker.purposeIn', { session: 'Check the sign-in flow', project: 'happier' }) }),
             });
             if (!id) timer = setTimeout(open, 250);
         };
@@ -99,7 +111,7 @@ function PickerFrame(props: Readonly<{ grants: ComputerGrantStatusV1; chosen?: b
             if (timer) clearTimeout(timer);
             if (id) Modal.hide(id);
         };
-    }, [props.chosen, props.grants, props.phone, props.suggested]);
+    }, [props.chosen, props.grants, props.guest, props.phone, props.suggested]);
     return null;
 }
 
@@ -144,7 +156,7 @@ const PRESENCE = {
     human: { kind: 'human', controlEpoch: 2, interruptedCompletion: null },
 } as const satisfies Record<string, BrowserCopresence>;
 
-function ViewerFrame(props: Readonly<{ presence: keyof typeof PRESENCE; stream: StreamFixture; shared?: boolean; phone: boolean; floatable?: boolean; failure?: string }>) {
+function ViewerFrame(props: Readonly<{ presence: keyof typeof PRESENCE; stream: StreamFixture; shared?: boolean; phone: boolean; floatable?: boolean; failure?: string; grants?: ComputerGrantStatusV1 }>) {
     const stream = useStream(props.stream);
     return (
         <ComputerScreenViewer
@@ -164,6 +176,8 @@ function ViewerFrame(props: Readonly<{ presence: keyof typeof PRESENCE; stream: 
             onFloat={props.floatable ? NOOP : undefined}
             failure={props.failure}
             onRefresh={NOOP}
+            grants={props.grants}
+            onOpenSettings={props.grants ? NOOP : undefined}
             compact={props.phone}
         />
     );
@@ -313,13 +327,16 @@ function HostFrame(props: Readonly<{ phone: boolean; area?: Readonly<{ width: nu
 
 /** The session-wide strip at the top of the transcript (lab HC), drawn with the real capsule strip. */
 function SessionLineFrame(props: Readonly<{ phone: boolean; presence: keyof typeof PRESENCE }>) {
+    // Measured like the Session's line, so a narrow column moves the buttons beneath the sentence.
+    const [width, setWidth] = React.useState<number | undefined>(undefined);
     return (
         <View style={styles.chat}>
-            <View style={styles.stripFrame}>
+            <View style={styles.stripFrame} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
                 <BrowserPresenceCapsule
                     testID="specimen-session-computer-presence"
                     placement="strip"
                     compact={props.phone}
+                    availableWidth={width}
                     presence={PRESENCE[props.presence]}
                     agent={AGENT}
                     agentTitle={props.presence === 'agent' ? t('computerUse.strip.using', { target: TITLE }) : undefined}
@@ -374,10 +391,16 @@ const FRAMES: readonly Frame[] = [
     { id: 'TP', render: (phone) => <PickerFrame grants={GRANTED} phone={phone} /> },
     { id: 'TPc', render: (phone) => <PickerFrame grants={GRANTED} chosen phone={phone} /> },
     { id: 'TPs', render: (phone) => <PickerFrame grants={GRANTED} suggested phone={phone} /> },
+    // Someone the Machine is shared with for use: their own bot desktop, or why it cannot open yet.
+    { id: 'TPg', render: (phone) => <PickerFrame grants={GRANTED} phone={phone} guest="ready" /> },
+    { id: 'TPgh', render: (phone) => <PickerFrame grants={GRANTED} phone={phone} guest="headless" /> },
+    { id: 'TPgi', render: (phone) => <PickerFrame grants={GRANTED} phone={phone} guest="identity" /> },
     { id: 'TX', render: () => <TranscriptFrame /> },
     { id: 'HC', render: (phone) => <SessionLineFrame phone={phone} presence="agent" /> },
     { id: 'HCh', render: (phone) => <SessionLineFrame phone={phone} presence="human" /> },
     { id: 'OG', render: (phone) => <PickerFrame grants={DENIED} phone={phone} /> },
+    // The grant was revoked while sharing: the viewer's picture becomes the same card.
+    { id: 'OGv', render: (phone) => <ViewerFrame presence="agent" stream="live" grants={DENIED} phone={phone} /> },
     { id: 'CS', render: () => <ConsentFrame /> },
     { id: 'LV', render: (phone) => <ViewerFrame presence="agent" stream="live" phone={phone} /> },
     // Docked in the desktop pane while the floating frame would fit: its menu offers Float view.

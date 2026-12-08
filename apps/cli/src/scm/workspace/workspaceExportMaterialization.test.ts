@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { createScmBackendRegistry } from '@/scm/registry';
+import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries } from './workspaceExportArtifacts';
 import {
@@ -13,6 +17,7 @@ import {
     beginWorkspaceTargetMaterialization,
     inspectCommittedWorkspaceTargetMaterialization,
     materializeWorkspaceExportArtifactsWithScmWorkspace,
+    prepareCommittedWorkspaceTargetMaterializationRebind,
     recoverInterruptedWorkspaceTargetMaterialization,
     rehydrateWorkspaceTargetMaterialization,
     rehydrateWorkspaceTargetMaterializationFromReceiptPath,
@@ -29,6 +34,23 @@ const naming = {
 } as const;
 const registry = createScmBackendRegistry([]);
 describe('workspace export materialization custody', () => {
+    it.each([false, true])('refuses unavailable source integration metadata and restores the existing target (Git=%s)', async git => {
+        const fixture = await mkdtemp(join(tmpdir(), 'workspace-export-missing-backend-'));
+        const target = join(fixture, 'target');
+        await mkdir(target); await writeFile(join(target, 'keep.txt'), 'original target');
+        const registration = createGitScmBackendRuntimeRegistration();
+        const availableRegistry = git ? createScmBackendRegistry([createRegisteredScmBackendAdapter({ definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration })]) : registry;
+        if (git) runScmExecutable(target, 'git', ['init', '-q']);
+        try {
+            await expect(materializeWorkspaceExportArtifactsWithScmWorkspace({
+                workspaceExportArtifacts: { manifest: { entries: [] }, workspaceIntegrationMetadata: { provider: 'unavailable-source-backend' } },
+                targetPath: target, conflictPolicy: 'replace_existing', blobProvider: { getBlobFilePath: () => undefined }, registry: availableRegistry, naming,
+            })).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE });
+            expect(await readFile(join(target, 'keep.txt'), 'utf8')).toBe('original target');
+        } finally { await rm(fixture, { recursive: true, force: true }); }
+    });
+
     it('preserves contained, dangling and cyclic link objects in a materialized workspace', async () => {
         const fixture = await mkdtemp(join(tmpdir(), 'workspace-export-contained-links-'));
         try {
@@ -84,7 +106,7 @@ describe('workspace export materialization custody', () => {
         }
     });
 
-    it('opens retained receipt fields across restart and rewrites only canonical custody', async () => {
+    it.each(['legacy_backup_field', 'current'] as const)('opens retained receipt fields across restart and rewrites only canonical custody (%s)', async shape => {
         const fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-export-retained-receipt-')));
         try {
             const target = join(fixture, 'copy');
@@ -99,7 +121,7 @@ describe('workspace export materialization custody', () => {
             await writeFile(receiptPath, JSON.stringify({ ...receipt, retiredReceipt: true,
                 originalTargetIdentity: { ...receipt.originalTargetIdentity, retiredIdentity: true },
                 promotedTargetIdentity: { ...receipt.promotedTargetIdentity, retiredIdentity: true },
-                expectedBackupIdentity: { ...receipt.expectedBackupIdentity, retiredIdentity: true },
+                ...(shape === 'legacy_backup_field' ? { expectedBackupIdentity: { ...receipt.originalTargetIdentity, retiredIdentity: true } } : {}),
                 workerCopyCreation: { ...creation, retiredCreation: true } }));
             const restarted = await rehydrateWorkspaceTargetMaterializationFromReceiptPath({ targetPath: target, backupDirectoryPrefix: '.backup', receiptPath });
             expect(restarted?.receipt).toEqual(receipt);
@@ -313,7 +335,6 @@ describe('workspace export materialization custody', () => {
                     previousTargetName: backupName,
                     originalTargetIdentity: null,
                     promotedTargetIdentity: null,
-                    expectedBackupIdentity: null,
                 },
             })).rejects.toMatchObject({ code: 'workspace_target_materialization_manual_recovery' });
             await expect(readFile(join(target, 'target.txt'), 'utf8')).resolves.toBe('target');
@@ -429,7 +450,6 @@ describe('workspace export materialization custody', () => {
                     previousTargetName: '../other',
                     originalTargetIdentity: identity,
                     promotedTargetIdentity: identity,
-                    expectedBackupIdentity: identity,
                 },
             })).rejects.toThrow('Invalid workspace target materialization receipt');
             await expect(readFile(join(target, 'keep.txt'), 'utf8')).resolves.toBe('keep');
@@ -495,35 +515,6 @@ describe('workspace export materialization custody', () => {
             });
             await expect(readFile(join(target, 'user.txt'), 'utf8')).resolves.toBe('unrelated');
             expect((await readdir(fixture)).some((name) => name.startsWith('.backup.'))).toBe(true);
-        } finally {
-            await rm(fixture, { recursive: true, force: true });
-        }
-    });
-
-    it('preserves an unrelated object that replaced the expected backup before commit', async () => {
-        const fixture = await mkdtemp(join(tmpdir(), 'workspace-export-custody-commit-backup-'));
-        try {
-            const target = join(fixture, 'target');
-            await mkdir(target);
-            await writeFile(join(target, 'old.txt'), 'old');
-            const materialization = await beginWorkspaceTargetMaterialization({
-                targetPath: target,
-                backupDirectoryPrefix: '.backup',
-            });
-            await mkdir(target);
-            await writeFile(join(target, 'new.txt'), 'new');
-            await materialization.custody.bindPromotedTarget();
-
-            const backupName = (await readdir(fixture)).find((name) => name.startsWith('.backup.'))!;
-            const backupPath = join(fixture, backupName);
-            await rename(backupPath, join(fixture, 'detached-backup'));
-            await mkdir(backupPath);
-            await writeFile(join(backupPath, 'user.txt'), 'unrelated');
-
-            await expect(materialization.custody.commit()).rejects.toMatchObject({
-                code: 'workspace_target_materialization_manual_recovery',
-            });
-            await expect(readFile(join(backupPath, 'user.txt'), 'utf8')).resolves.toBe('unrelated');
         } finally {
             await rm(fixture, { recursive: true, force: true });
         }
@@ -831,6 +822,99 @@ describe('workspace export materialization custody', () => {
             expect(await readdir(target)).toEqual(['user.txt']);
             await expect(access(receiptPath)).resolves.toBeUndefined();
             await materialization.custody.commit();
+        } finally {
+            await rm(fixture, { recursive: true, force: true });
+        }
+    });
+
+    it('retains the predecessor receipt on rebind commit and propagates manual-recovery errors instead of returning null', async () => {
+        const fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-export-rebind-')));
+        try {
+            const target = join(fixture, 'copy');
+            const previousReceiptPath = join(fixture, 'prev.json');
+            const nextReceiptPath = join(fixture, 'next.json');
+            const previousWorkerCopyCreation = {
+                serverId: 'server-1',
+                relationshipId: 'rel-prev',
+                sourceWorkspaceRefId: 'ws-alpha',
+                targetWorkspaceRefId: 'ws-beta',
+            };
+            const nextWorkerCopyCreation = {
+                ...previousWorkerCopyCreation,
+                relationshipId: 'rel-next',
+            };
+
+            // Unowned directory (missing predecessor receipt) returns null cleanly.
+            await mkdir(target);
+            await writeFile(join(target, 'user.txt'), 'unowned');
+            await expect(prepareCommittedWorkspaceTargetMaterializationRebind({
+                targetPath: target,
+                previousReceiptPath,
+                nextReceiptPath,
+                previousWorkerCopyCreation,
+                nextWorkerCopyCreation,
+            })).resolves.toBeNull();
+            await rm(target, { recursive: true, force: true });
+
+            // Materialized and committed copy rebinds atomically while retaining previousReceiptPath.
+            const materialization = await beginWorkspaceTargetMaterialization({
+                targetPath: target,
+                backupDirectoryPrefix: '.backup',
+                receiptPath: previousReceiptPath,
+                targetFence: { state: 'missing', identity: null, workerCopyCreation: previousWorkerCopyCreation },
+            });
+            await mkdir(target);
+            await writeFile(join(target, 'copy.txt'), 'owned');
+            await materialization.custody.bindPromotedTarget();
+            await materialization.custody.commit();
+
+            const rebound = await prepareCommittedWorkspaceTargetMaterializationRebind({
+                targetPath: target,
+                previousReceiptPath,
+                nextReceiptPath,
+                previousWorkerCopyCreation,
+                nextWorkerCopyCreation,
+            });
+            expect(rebound).not.toBeNull();
+            await rebound!.commit();
+
+            await expect(inspectCommittedWorkspaceTargetMaterialization({
+                targetPath: target,
+                receiptPath: nextReceiptPath,
+                workerCopyCreation: nextWorkerCopyCreation,
+            })).resolves.toMatchObject({ workerCopyCreation: nextWorkerCopyCreation });
+            // Predecessor receipt MUST remain intact so a failed post-commit graph publish can restore OLD_REL.
+            await expect(inspectCommittedWorkspaceTargetMaterialization({
+                targetPath: target,
+                receiptPath: previousReceiptPath,
+                workerCopyCreation: previousWorkerCopyCreation,
+            })).resolves.toMatchObject({ workerCopyCreation: previousWorkerCopyCreation });
+
+            // Corrupted predecessor receipt MUST throw workspace_target_materialization_manual_recovery, not null.
+            const corruptReceiptPath = join(fixture, 'corrupt.json');
+            await writeFile(corruptReceiptPath, '{not valid json');
+            await expect(prepareCommittedWorkspaceTargetMaterializationRebind({
+                targetPath: target,
+                previousReceiptPath: corruptReceiptPath,
+                nextReceiptPath: join(fixture, 'next-corrupt.json'),
+                previousWorkerCopyCreation,
+                nextWorkerCopyCreation,
+            })).rejects.toMatchObject({ code: 'workspace_target_materialization_manual_recovery' });
+
+            // Half-removed predecessor receipt (removalTargetName present) MUST throw workspace_copy_removal_unknown.
+            const halfRemovedReceiptPath = join(fixture, 'half-removed.json');
+            const committedJson = JSON.parse(await readFile(previousReceiptPath, 'utf8')) as WorkspaceTargetMaterializationReceiptV1;
+            await writeFile(halfRemovedReceiptPath, JSON.stringify({
+                ...committedJson,
+                removalTargetName: '.happier-sync-backup.11111111-1111-4111-8111-111111111111',
+            }));
+            await expect(prepareCommittedWorkspaceTargetMaterializationRebind({
+                targetPath: target,
+                previousReceiptPath: halfRemovedReceiptPath,
+                nextReceiptPath: join(fixture, 'next-half-removed.json'),
+                previousWorkerCopyCreation,
+                nextWorkerCopyCreation,
+            })).rejects.toMatchObject({ code: 'workspace_copy_removal_unknown' });
         } finally {
             await rm(fixture, { recursive: true, force: true });
         }

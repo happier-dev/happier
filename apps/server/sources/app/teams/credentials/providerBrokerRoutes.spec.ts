@@ -115,7 +115,6 @@ describe('Team credential Provider broker HTTP routes', () => {
                     brokerMachineId: 'broker-1',
                     expectedResourceRevision: 1,
                     application: {
-                        agentTargetKey: 'agent:happier.agent.codex/codex',
                         implementationIdentity: { pluginId: 'provider.plugin', localId: 'provider' },
                         endpointTemplateId: 'provider-responses',
                         protocol: 'openai-responses',
@@ -239,25 +238,21 @@ describe('Team credential Provider broker HTTP routes', () => {
         process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = Buffer.from(keyPair.publicKey).toString('base64url');
         process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
         try {
+            const openPayload = {
+                v: 1 as const, resourceId: resource.id, expectedResourceRevision: resource.revision,
+                modelId: 'model-1', sourceRevision: 'source-revision-1', initiatorMachineId: worker.id,
+                consumer: { kind: 'session' as const, sessionId: session.id },
+                application: {
+                    agentTargetKey: 'agent:happier.agent.codex/codex',
+                    implementationIdentity: { pluginId: 'provider.plugin', localId: 'provider' },
+                    endpointTemplateId: 'provider-responses', protocol: 'openai-responses' as const,
+                },
+            };
             const response = await routeApp.inject({
                 method: 'POST',
                 url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
                 headers: { 'x-test-user-id': requester.id },
-                payload: {
-                    v: 1,
-                    resourceId: resource.id,
-                    expectedResourceRevision: resource.revision,
-                    modelId: 'model-1',
-                    sourceRevision: 'source-revision-1',
-                    initiatorMachineId: worker.id,
-                    consumer: { kind: 'session', sessionId: session.id },
-                    application: {
-                        agentTargetKey: 'agent:happier.agent.codex/codex',
-                        implementationIdentity: { pluginId: 'provider.plugin', localId: 'provider' },
-                        endpointTemplateId: 'provider-responses',
-                        protocol: 'openai-responses',
-                    },
-                },
+                payload: openPayload,
             });
             expect(response.json()).toEqual({ ok: false, reasonCode: 'broker_unavailable' });
             expect(forwardRpcForUser).toHaveBeenCalledWith(expect.objectContaining({
@@ -273,6 +268,12 @@ describe('Team credential Provider broker HTTP routes', () => {
             }));
             expect(capturedRaw.request?.listenerCount('aborted')).toBe(0);
             expect(capturedRaw.reply?.listenerCount('close')).toBe(0);
+            await db.teamMembership.update({ where: { id: requesterMembership.id }, data: { role: 'guest' } });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+            const unseated = await routeApp.inject({ method: 'POST', url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
+                headers: { 'x-test-user-id': requester.id }, payload: openPayload });
+            expect(unseated.statusCode).toBe(403);
+            expect(unseated.json()).toMatchObject({ ok: false, reasonCode: 'team_seat_required' });
         } finally {
             if (previous.keyId === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID;
             else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = previous.keyId;

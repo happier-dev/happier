@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assertTeamOwnershipAllowsAccountErasureInTx, readTeamOwnershipErasureDecisionsInTx } from "./erasurePrecondition";
+import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from "@/storage/prisma";
 
 describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team owner continuity query cost (PostgreSQL)", () => {
-    const client = new PrismaClient({ log: [{ emit: "event", level: "query" }] });
+    let client: PrismaClientType;
     let selects = 0;
-    client.$on("query", event => { if (/^\s*SELECT\b/i.test(event.query)) selects++; });
     beforeAll(async () => {
+        client = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
+        onDbClientQuery(client, event => { if (/^\s*SELECT\b/i.test(event.query)) selects++; });
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error("Run only through the disposable PostgreSQL DB-contract harness");
         }
@@ -54,6 +55,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team owner cont
                 await assertDecision(true); // The guest alone is still somebody left to strand.
                 await client.teamMembership.deleteMany({ where: { teamId: team.id, role: "guest" } });
                 await assertDecision(false); // No other structurally active member remains.
+                console.info("TEAM_ERASURE_OWNER_QUERY_COST", { memberCounts: [3, 123], selectsPerPage: small });
             } finally {
                 await client.account.deleteMany({ where: { id: { in: workers.map(worker => worker.id) } } });
             }
@@ -79,6 +81,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team owner cont
             expect(decisions.get(target!.id)).toEqual({ status: "rejected", code: "team_owner_transfer_required", teamIds: [`${prefix}1`] });
             expect(decisions.get(worker!.id)).toEqual({ status: "ok" });
             expect(selects).toBe(1);
+            console.info("TEAM_ERASURE_OWNER_BIND_BOUNDARY", { ownedTeams: 35_000, selects, blockedTeams: 1 });
         } finally {
             await client.team.deleteMany({ where: { id: { startsWith: prefix } } });
             await client.account.deleteMany({ where: { id: { in: [target!.id, worker!.id] } } });

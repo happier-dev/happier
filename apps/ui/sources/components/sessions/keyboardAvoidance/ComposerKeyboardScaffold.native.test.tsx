@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, StyleSheet } from 'react-native';
+import { View, StyleSheet, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -80,6 +80,19 @@ function resolveStyleBackgroundColor(style: unknown): string | undefined {
 }
 
 describe('ComposerKeyboardScaffold native', () => {
+    it('lets native shell touches pass through the empty scaffold to its page', async () => {
+        const previousOS = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        try {
+            const { ComposerKeyboardScaffold } = await import('./ComposerKeyboardScaffold.native');
+            const screen = await renderScreen(<ComposerKeyboardScaffold mode="newSession" surface="transparent"
+                testID="dock-scaffold" pointerEvents="box-none" composerPointerEvents="box-none"
+                composer={<View testID="card" />}>{null}</ComposerKeyboardScaffold>);
+            expect(screen.findHostByTestId('dock-scaffold')?.props.pointerEvents).toBe('box-none');
+            await screen.unmount();
+        } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: previousOS }); }
+    });
+
     it('inherits the containing content plane instead of covering the atmosphere with solid ground', async () => {
         const { ComposerKeyboardScaffold } = await import('./ComposerKeyboardScaffold.native');
         const screen = await renderScreen(<HappierMaterialRoleProvider role="content" resolveMaterialColor={() => 'transparent'}>
@@ -122,6 +135,37 @@ describe('ComposerKeyboardScaffold native', () => {
 
         expect(scaffoldLayout.measuredHeight).toBe(144);
         expect(screen.tree.root.findAllByType('AnimatedView' as never)).toHaveLength(1);
+        act(() => {
+            screen.tree.unmount();
+        });
+    });
+
+    it('keeps the panel below everything above the scaffold, not only the stack header (owner 2026-11-10)', async () => {
+        // A Session's own header and page tabs sit above the scaffold, under no stack header: an expanded
+        // composer sized from the stack header alone ran up over the page tabs and hid its collapse control.
+        const { ComposerKeyboardScaffold } = await import('./ComposerKeyboardScaffold.native');
+        const rootTopInWindow = 230;
+        const screen = await renderScreen(
+            <ComposerKeyboardScaffold
+                mode="session"
+                headerHeight={106}
+                testID="scaffold"
+                composer={<React.Fragment>composer</React.Fragment>}
+            >
+                <React.Fragment>content</React.Fragment>
+            </ComposerKeyboardScaffold>,
+            {
+                createNodeMock: (element) => ((element.props as { testID?: string }).testID === 'scaffold'
+                    ? { measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, rootTopInWindow, 402, 600) }
+                    : null),
+            },
+        );
+        const scaffold = findViewByTestID(screen, 'scaffold');
+        if (!scaffold) throw new Error('Expected scaffold root to render as a view');
+        act(() => {
+            scaffold.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 600 } } });
+        });
+        expect(scaffoldLayout.lastOptions).toMatchObject({ headerHeight: rootTopInWindow });
         act(() => {
             screen.tree.unmount();
         });

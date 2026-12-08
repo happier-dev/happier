@@ -1,4 +1,12 @@
-import * as z from 'zod/mini';
+/**
+ * Released credential/usage codecs, not current service declarations. CLI API,
+ * credential import/storage and exact-v0.2.1 materialization, UI credential
+ * resealing/quota readers, and server V3/qualified usage routes consume these
+ * translations. Preserve historical Claude identity/plan and Antigravity project
+ * metadata until their supported records/peers retire; current plugins supply
+ * normalized facts through the qualified account owner.
+ */
+import * as z from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import {
@@ -556,6 +564,15 @@ function assertLegacyVisibleCredentialMatchesEmbeddedPayload(
     }
 }
 
+/**
+ * The credential keys that hold secret bytes in the host's canonical credential shapes: the OAuth
+ * tokens and the token-kind secret key `normalizeHistoricalLegacyCredentialPayload` writes. Every
+ * other key of those shapes (token type, scopes, expiry, provider identity) is metadata.
+ */
+export const CANONICAL_CONNECTED_ACCOUNT_SECRET_CREDENTIAL_KEYS_V1: readonly string[] = Object.freeze([
+    'accessToken', 'refreshToken', 'idToken', 'token', 'setupToken', 'apiKey',
+]);
+
 function normalizeHistoricalLegacyCredentialPayload(
     record: BuiltInLegacyStoredCredentialRecordV1,
     authenticationModeId: string,
@@ -564,7 +581,9 @@ function normalizeHistoricalLegacyCredentialPayload(
         const secretKey =
             authenticationModeId === 'setup-token'
                 ? 'setupToken'
-                : authenticationModeId === 'api-key'
+                // Anthropic/OpenAI retain the token key used by their current runtimes.
+                // Gemini's api-key mode instead owns apiKey.
+                : authenticationModeId === 'api-key' && record.serviceId === 'gemini'
                     ? 'apiKey'
                     : 'token';
         return QualifiedConnectedAccountCredentialPayloadV1Schema.parse({

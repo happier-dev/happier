@@ -1,7 +1,7 @@
 
 import {
   createRelayHostEngine,
-  ensureLocalFirstPartyComponentCommand,
+  ensureLocalRelayServerInstallCommand,
   type RelayHostEngine,
   type RelayHostEngineDeps,
   type RelayRuntimeStatusSnapshot,
@@ -20,6 +20,7 @@ import {
   probeLocalRelayRuntimeHealth,
 } from '@happier-dev/cli-common/relayHost';
 import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { configuration } from '@/configuration';
 
 type LiveRelayRuntimeServiceStatus = RelayRuntimeStatusSnapshot['service'];
 
@@ -36,6 +37,7 @@ function requireLocalRelayRuntimeParams(params: RelayRuntimeTaskParams): RelayRu
 // engine.
 export function createLocalRelayHostEngine(extraDeps: Partial<Pick<RelayHostEngineDeps, 'resolveLocalInstallVersion'>> = {}): RelayHostEngine {
   return createRelayHostEngine({
+    localInstallPolicy: { organizationPolicy: configuration.organizationPolicy },
     installRemoteComponent: async () => {
       throw new Error('Remote component installation is not available for live relay runtime tasks.');
     },
@@ -143,11 +145,11 @@ export async function installOrUpdateRelayRuntime(params: RelayRuntimeTaskParams
   });
   const selfHostRelayBinaryOverride = localParams.selfHostRelayBinaryOverride
     ? localParams.selfHostRelayBinaryOverride
-    : await ensureLocalFirstPartyComponentCommand({
-        componentId: 'happier-server',
+    : await ensureLocalRelayServerInstallCommand({
         processEnv: process.env,
         envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
         releaseRing,
+        installedVersion: localParams.purpose ? undefined : (await engine.readStatus(localParams)).version,
       });
 
   return await engine.installOrUpdate({ ...localParams, selfHostRelayBinaryOverride });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
 
 import {
     formatPercent,
@@ -8,22 +9,40 @@ import {
 } from './usageNumbers';
 
 describe('usage number formatting', () => {
+    it('uses the selected app language for money and compact counts', async () => {
+        const previous = getPreferredLanguage();
+        try {
+            setPreferredLanguageFromSettings('fr');
+            await preloadTranslations();
+            expect(getPreferredLanguage()).toBe('fr');
+            expect(formatUsageCost(21.76, 'USD')).toBe('21,76\u00a0$US');
+            expect(formatUsageCost(0.0012, 'USD')).toBe('0,0012\u00a0$US');
+            expect(formatTokenCount(321_900_000)).toBe('321,9\u00a0M');
+            expect(formatTokenCountLong(321_900_000)).toBe('321\u202f900\u202f000');
+        } finally { setPreferredLanguageFromSettings(previous); await preloadTranslations(); }
+    });
     it('formats compact token counts consistently across every magnitude', () => {
         expect(formatTokenCount(0)).toBe('0');
         expect(formatTokenCount(999)).toBe('999');
-        expect(formatTokenCount(1_000)).toBe('1k');
-        expect(formatTokenCount(1_500)).toBe('1.5k');
+        expect(formatTokenCount(1_000)).toBe('1K');
+        expect(formatTokenCount(1_500)).toBe('1.5K');
         expect(formatTokenCount(1_200_000)).toBe('1.2M');
         expect(formatTokenCount(1_499_999)).toBe('1.5M');
         expect(formatTokenCount(1_100_000_000)).toBe('1.1B');
     });
 
-    it('uses an em dash for invalid token counts', () => {
-        expect(formatTokenCount(-1)).toBe('—');
-        expect(formatTokenCount(Number.NaN)).toBe('—');
-        expect(formatTokenCount(Number.POSITIVE_INFINITY)).toBe('—');
-        expect(formatTokenCountLong(-1)).toBe('—');
-        expect(formatTokenCountLong(Number.NaN)).toBe('—');
+    it('keeps unknown or invalid values quiet while retaining known zero', () => {
+        const missingMeasurementText = '—';
+        expect(formatTokenCount(null)).toBe(missingMeasurementText);
+        expect(formatTokenCountLong(null)).toBe(missingMeasurementText);
+        expect(formatUsageCost(null, 'USD')).toBe(missingMeasurementText);
+        expect(formatTokenCount(-1)).toBe(missingMeasurementText);
+        expect(formatTokenCount(Number.NaN)).toBe(missingMeasurementText);
+        expect(formatTokenCount(Number.POSITIVE_INFINITY)).toBe(missingMeasurementText);
+        expect(formatTokenCountLong(-1)).toBe(missingMeasurementText);
+        expect(formatTokenCountLong(Number.NaN)).toBe(missingMeasurementText);
+        expect(formatTokenCount(0)).toBe('0');
+        expect(formatUsageCost(0, 'USD')).toBe('$0.00');
     });
 
     it('formats long token counts with locale grouping', () => {

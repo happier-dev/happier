@@ -1,10 +1,11 @@
+import { setupTelegramNotificationDestination, sendTelegramNotification } from './channelActions.js';
 import {
   ConversationProvidersContributionProtocolV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
 } from '@happier-dev/channels-protocol/v1';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, type PluginApi } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { PluginWebhookActionInputSchema, PluginWebhookActionResultSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 import { telegramConnectedAccountRuntime } from './auth/connectedAccountRuntime.js';
 import {
@@ -18,7 +19,10 @@ import {
   TELEGRAM_CHANNEL_ACTION_IDS,
   TELEGRAM_CHANNEL_PLUGIN_ID,
   TELEGRAM_CHANNEL_PROVIDER_CONTRIBUTION_ID,
+  TELEGRAM_UPDATES_WEBHOOK_ID,
+  TELEGRAM_UPDATES_WEBHOOK_VERIFIER,
 } from './constants.js';
+import { receiveTelegramWebhook } from './telegramWebhook.js';
 import {
   admitTelegramAutomationEvent,
   TELEGRAM_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
@@ -30,37 +34,28 @@ import {
 import {
   deliverTelegramMessage,
   fetchTelegramAttachments,
-  pollTelegramObservations,
+  createTelegramObservationPoller,
   setupTelegramChatEventSource,
+  registerTelegramWebhook,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
-  setupTelegramChannels,
-  testTelegramConnection,
+  TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA,
   TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA,
   TELEGRAM_SETUP_GUIDANCE,
 } from './channelActions.js';
-import { TELEGRAM_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+
 
 const providers = ConversationProvidersContributionProtocolV1;
 
-/**
- * The Channels provider protocol leaves `setup` and `setupRemediation` input
- * contributor-defined, so this plugin declares the shape. Both roles need
- * exactly the selected bot account and both handlers read the same
- * declaration, so the manifest the host enforces and the value the handler
- * receives cannot drift apart.
- */
-const TELEGRAM_CREDENTIAL_REF_INPUT_SCHEMA: PluginJsonSchema =
-  TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema;
-
-export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
+function createTelegramPluginDefinition() {
+  const poller = createTelegramObservationPoller();
+  return definePlugin({
+  setup: () => () => poller.dispose(),
   id: TELEGRAM_CHANNEL_PLUGIN_ID,
   version: '0.0.0',
   displayName: 'Telegram Channels',
   description: 'Connects Telegram bot conversations to Happier Channels.',
-  engines: { happier: '^0.0.0' },
-  runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   brand: { iconResourceId: TELEGRAM_BRAND_RESOURCE_ID },
   hostAccess: {
     required: [
@@ -92,9 +87,34 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       path: 'assets/brand.png',
       contentType: 'image/png',
     },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
   ui: {
-    translations: TELEGRAM_UI_TRANSLATION_BUNDLES,
+    translations: [
+      { locale: "en", resourceId: "i18n-en" },
+      { locale: "de", resourceId: "i18n-de" },
+      { locale: "ru", resourceId: "i18n-ru" },
+      { locale: "pl", resourceId: "i18n-pl" },
+      { locale: "es", resourceId: "i18n-es" },
+      { locale: "fr", resourceId: "i18n-fr" },
+      { locale: "it", resourceId: "i18n-it" },
+      { locale: "pt", resourceId: "i18n-pt" },
+      { locale: "ca", resourceId: "i18n-ca" },
+      { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+      { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+      { locale: "ja", resourceId: "i18n-ja" },
+    ],
   },
   connectedAccountDescriptors: {
     [TELEGRAM_BOT_CONNECTED_ACCOUNT_ID]: {
@@ -107,6 +127,12 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             {
               id: 'bot-token',
               kind: 'manual',
+              setup: {
+                url: 'https://t.me/BotFather',
+                checklist: ['Open [Telegram BotFather] and send /newbot to create a bot, or select an existing bot.', 'Copy the bot API token issued by BotFather and paste it here.'],
+                createKeyTitle: 'Open Telegram BotFather',
+              },
+              credentialOrigin: 'authentication',
               directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
               title: 'Bot token',
               outcomeReconciliation: 'none',
@@ -126,11 +152,52 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       runtime: telegramConnectedAccountRuntime,
     },
   },
+  notificationChannels: { alerts: { declaration: { title: 'Telegram', kind: 'plugin', metadata: { destinationSetup: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup } } }, sender: sendTelegramNotification } },
+  webhooks: {
+    [TELEGRAM_UPDATES_WEBHOOK_ID]: {
+      title: 'Telegram updates',
+      verifier: { kind: TELEGRAM_UPDATES_WEBHOOK_VERIFIER, routing: 'accountEndpoint' },
+      handlerAction: { localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive },
+    },
+  },
   actions: {
+    [TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister]: {
+      title: 'Register Telegram webhook',
+      inputSchema: providers.operations.webhookRegistration.declaration.input.schema.jsonSchema,
+      resultSchema: providers.operations.webhookRegistration.declaration.resultSchema.jsonSchema,
+      surfaces: providers.operations.webhookRegistration.declaration.surfaces,
+      dangerLevel: providers.operations.webhookRegistration.declaration.dangerLevel,
+      secretInputPaths: ['secretToken'],
+      approvalInputCustody: 'live_only',
+      hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE }],
+      run: registerTelegramWebhook,
+    },
+    [TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive]: {
+      title: 'Receive a verified Telegram update',
+      execution: { target: 'daemon' },
+      surfaces: ['plugin'],
+      inputSchema: PluginWebhookActionInputSchema.jsonSchema,
+      resultSchema: PluginWebhookActionResultSchema.jsonSchema,
+      run: receiveTelegramWebhook,
+    },
+    [TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup]: {
+      title: 'Choose Telegram notification destination',
+      surfaces: providers.operations.notificationDestinationSetup.declaration.surfaces,
+      dangerLevel: providers.operations.notificationDestinationSetup.declaration.dangerLevel,
+      inputSchema: providers.operations.notificationDestinationSetup.declaration.input.schema.jsonSchema,
+      resultSchema: providers.operations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
+      // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
+      inputHints: { description: 'Find the Telegram chat Happier sends notifications to.', submitLabel: 'Search',
+        fields: [{ path: 'connectionId', title: 'Connection', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } },
+          { path: 'query', title: 'Chat', description: 'A chat or group your bot is in.', placeholder: 'Release team', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+      hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+      run: setupTelegramNotificationDestination,
+    },
     [TELEGRAM_CHANNEL_ACTION_IDS.setup]: {
       title: 'Set up Telegram Channels',
       description: 'Verifies the selected Telegram bot for Channels setup.',
-      inputSchema: TELEGRAM_CREDENTIAL_REF_INPUT_SCHEMA,
+      inputSchema: TELEGRAM_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setup.declaration.resultSchema.jsonSchema,
       // Core owns the present-user setup flow and persistence. This provider
       // returns only setup facts, so direct UI invocation would strand them.
@@ -160,14 +227,32 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             connectedAccountOptions: true,
             required: true,
           },
+          {
+            path: 'transport',
+            title: 'Receive messages',
+            widget: 'select',
+            defaultValue: 'checkpointedPull',
+            options: [
+              { value: 'checkpointedPull', label: 'Poll Telegram' },
+              { value: 'durablePush', label: 'Receive webhooks' },
+            ],
+          },
+          {
+            path: 'directChatId',
+            title: 'Private Telegram chat ID',
+            description: 'Open your bot’s private chat, send /start, then enter the numeric ID of that chat.',
+            widget: 'text',
+            visibleWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+            requiredWhen: { op: 'eq', path: 'transport', value: 'durablePush' },
+          },
         ],
       },
-      run: setupTelegramChannels,
+      run: poller.setup,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation]: {
       title: 'Remove Telegram webhook',
       description: 'Remove the selected bot’s webhook so Happier can use checkpointed polling.',
-      inputSchema: TELEGRAM_CREDENTIAL_REF_INPUT_SCHEMA,
+      inputSchema: TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA.jsonSchema,
       resultSchema: providers.operations.setupRemediation.declaration.resultSchema.jsonSchema,
       surfaces: providers.operations.setupRemediation.declaration.surfaces,
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
@@ -216,7 +301,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
       }],
       dangerLevel: providers.operations.connectionTest.declaration.dangerLevel,
-      run: testTelegramConnection,
+      run: poller.testConnection,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve]: {
       title: 'Resolve Telegram chat destination',
@@ -244,7 +329,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
       }],
       dangerLevel: providers.operations.observationsPoll.declaration.dangerLevel,
-      run: pollTelegramObservations,
+      run: poller.poll,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.messageDeliver]: {
       title: 'Deliver a Telegram Channel message',
@@ -273,8 +358,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     },
     [TELEGRAM_AUTOMATION_MESSAGE_SETUP_ACTION_ID]: {
       title: 'Choose a Telegram chat to watch',
-      description: 'Resolves a Telegram chat to immutable source facts for an Automation Event.',
-      surfaces: ['plugin'],
+      description: 'Resolves a Telegram chat to immutable source facts for a Workflow Event.',
+      surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
+      dangerLevel: 'safe',
+      readOnly: true,
       inputSchema: TELEGRAM_AUTOMATION_MESSAGE_SETUP_INPUT_SCHEMA,
       resultSchema: TELEGRAM_AUTOMATION_MESSAGE_SETUP_RESULT_SCHEMA,
       hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
@@ -286,8 +373,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
       run: setupTelegramChatEventSource,
     },
     [TELEGRAM_AUTOMATION_MESSAGE_ADMIT_ACTION_ID]: {
-      title: 'Admit Telegram Automation Event',
-      description: 'Admits one frozen Telegram Automation Event obligation through the current source definitions.',
+      title: 'Admit Telegram Workflow Event',
+      description: 'Admits one frozen Telegram Workflow Event obligation through the current source definitions.',
       surfaces: providers.operations.automationEventAdmit.declaration.surfaces,
       dangerLevel: providers.operations.automationEventAdmit.declaration.dangerLevel,
       inputSchema: providers.operations.automationEventAdmit.declaration.input.schema.jsonSchema,
@@ -325,10 +412,12 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           descriptor: { v: 1, displayName: 'Telegram', setupGuidance: TELEGRAM_SETUP_GUIDANCE },
           operations: {
             setup: providers.operations.setup.bind(TELEGRAM_CHANNEL_ACTION_IDS.setup),
+            webhookRegistration: providers.operations.webhookRegistration.bind(TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister),
             setupRemediation: providers.operations.setupRemediation.bind(
               TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
             ),
-            connectionTest: providers.operations.connectionTest.bind(TELEGRAM_CHANNEL_ACTION_IDS.connectionTest),
+            notificationDestinationSetup: providers.operations.notificationDestinationSetup.bind(TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup),
+      connectionTest: providers.operations.connectionTest.bind(TELEGRAM_CHANNEL_ACTION_IDS.connectionTest),
             endpointResolve: providers.operations.endpointResolve.bind(TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve),
             observationsPoll: providers.operations.observationsPoll.bind(TELEGRAM_CHANNEL_ACTION_IDS.observationsPoll),
             automationEventAdmit: providers.operations.automationEventAdmit.bind(
@@ -342,3 +431,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     },
   },
 });
+}
+
+export const PLUGIN_MANIFEST = createTelegramPluginDefinition().manifest;
+
+export function activate(api: PluginApi) {
+  return createTelegramPluginDefinition().activate(api);
+}

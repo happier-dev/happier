@@ -1,0 +1,258 @@
+import {
+    DATABASE_ACCESS_READ_ACTION_ID_V1,
+    DATABASE_CONNECTION_RESOURCE_ID_V1,
+    DATABASE_PLUGIN_ID_V1,
+    DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1,
+    DatabaseDemandSnapshotV1Schema,
+    DATABASE_TARGETS_LIST_ACTION_ID_V1,
+    type DatabaseDemandSnapshotV1,
+} from '@happier-dev/database-protocol';
+import {
+    type DatabaseAccessReadResultV1,
+    type DatabaseDescriptorV1,
+    type DatabaseOperationResultV1,
+    type DatabaseTargetV1,
+    type DatabaseTargetsListResultV1,
+} from '@happier-dev/plugin-sdk/database';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
+import type { WorkbenchClient } from '../models.js';
+import { WorkbenchOperationError } from '../operationError.js';
+import { databaseOperationActions } from '../../operationActions.js';
+import { workbenchTargetKey } from '../../targetIdentity.js';
+
+type HostOptions = Readonly<{
+  /** Page mounts own a host location. */
+  pageLocation: boolean;
+  pageTarget?: DatabaseTargetV1;
+  pageDisplay?: WorkbenchTargetDisplay;
+}>;
+
+export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets'> {
+  return {
+    async targets(input, signal) {
+      const result = await hostApi.executeAction(
+        databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
+        projectNativeJsonValueForTransport(input),
+        { signal },
+      );
+      // The SDK admitted the result against the declaration's result schema.
+      return result as unknown as DatabaseTargetsListResultV1;
+    },
+  };
+}
+
+/** Opens one place of a database page; every place goes back to the database's root, which a phone shows as the rail (lab tablesp). */
+export function replaceWorkbenchPageLocation(
+  hostApi: PluginUiHostApi,
+  place: WorkbenchPlace,
+  target?: DatabaseTargetV1,
+  display?: WorkbenchTargetDisplay,
+  signal?: AbortSignal,
+) {
+  return hostApi.replacePageLocation(encodeWorkbenchSubPath(place, target, display), {
+    backLocation: encodeWorkbenchSubPath(undefined, target, display),
+    preserveUnsavedChanges: true,
+    ...(signal ? { signal } : {}),
+  });
+}
+
+/**
+ * The renderer borrows its mounted Resource's connection demand for read Actions.
+ * Committing effects use Action.Control bindings and publish through that same Resource owner.
+ */
+export function createHostWorkbenchClient(
+  hostApi: PluginUiHostApi,
+  options: HostOptions,
+): WorkbenchClient & Readonly<{
+  describe(target: DatabaseTargetV1, signal: AbortSignal): Promise<Readonly<{
+    descriptor: DatabaseDescriptorV1; connection: 'watch' | 'standalone';
+  }>>;
+  dispose(): void;
+}> {
+  let subPath: string | undefined;
+  const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>[0]>();
+  const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; subscriptionId(): string; dispose(): void }>>();
+  function demand(target: DatabaseTargetV1) {
+    const targetKey = workbenchTargetKey(target);
+    const held = demands.get(targetKey);
+    if (held) return held;
+    const input = projectNativeJsonValueForTransport({ operation: 'describe', target });
+    let subscriptionId: string;
+    let previous: DatabaseDemandSnapshotV1 | undefined;
+    let resolveReady!: (snapshot: DatabaseDemandSnapshotV1 | null) => void;
+    let rejectReady!: (error: unknown) => void;
+    const ready = new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+    let admission: ReturnType<PluginUiHostApi['watchResource']>;
+    const store = createPluginUiResourceStore({ client: {
+      skipInitialReadOnLiveWatch: true,
+      watchResource(resource, listener, requestOptions) {
+        const selected = { ...requestOptions, input };
+        admission = hostApi.watchResource(resource, listener, selected);
+        return admission.then(handle => {
+          subscriptionId = handle.subscriptionId;
+          changed();
+          if (handle.initialSnapshot !== undefined) return handle;
+          // Old acknowledgements leave the store to load the descriptor from the mounted Resource.
+          return { dispose: () => handle.dispose() };
+        }, error => {
+          if ('environment' in target && isPluginError(error)
+            && (error.code === 'plugin_resource_transport_unavailable' || error.code === 'plugin_resource_transport_not_supported')) {
+            // The watch could not be established. The Action relay still admits every standalone request.
+            resolveReady(null);
+          } else {
+            rejectReady(error);
+          }
+          throw error;
+        });
+      },
+      async readResource(resource, requestOptions) {
+        // Snapshot and invoke use the same admitted producer, including its selected target.
+        await admission;
+        const selected = { ...requestOptions, input };
+        return await hostApi.readResource(resource, selected);
+      },
+    } });
+    const selected = store.getEntry(DATABASE_CONNECTION_RESOURCE_ID_V1).select({
+      decode(content) {
+        return DatabaseDemandSnapshotV1Schema.parse(JSON.parse(new TextDecoder().decode(content.bytes)));
+      },
+    }, snapshot => snapshot);
+    function changed() {
+      const snapshot = selected.getSnapshot();
+      if (snapshot.error) rejectReady(new PluginError({ code: snapshot.error.code ?? 'action_failed',
+        message: snapshot.error.message, retryable: snapshot.error.retryable, details: snapshot.error.details }));
+      const next = snapshot.value;
+      if (!next || next === previous) return;
+      const before = previous;
+      previous = next;
+      if (subscriptionId) resolveReady(next);
+      if (!before) return;
+      const lastWrite = next.relationRevisions[0];
+      const beforeRevision = before.relationRevisions[0]?.revision ?? 0;
+      if (before.ownWriteRevision !== next.ownWriteRevision) {
+        for (const listener of listeners) listener({ target });
+      } else if (lastWrite && lastWrite.revision !== beforeRevision) {
+        const change = lastWrite.revision === beforeRevision + 1 ? { target, relation: lastWrite.relation } : { target };
+        for (const listener of listeners) listener(change);
+      }
+    }
+    const unsubscribe = selected.subscribe(changed, true);
+    const value = { ready, subscriptionId: () => subscriptionId, dispose() {
+      rejectReady(Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' }));
+      unsubscribe();
+      store.dispose();
+    } };
+    demands.set(targetKey, value);
+    return value;
+  }
+  function dispose() {
+    for (const held of demands.values()) held.dispose();
+    demands.clear();
+  }
+  async function executeOperation(input: Parameters<WorkbenchClient['operation']>[0], signal: AbortSignal, subscriptionId?: string) {
+    signal.throwIfAborted();
+    const result = await hostApi.executeAction(
+      databaseActionLocalIdV1(databaseOperationActions[input.operation].id),
+      projectNativeJsonValueForTransport(subscriptionId === undefined ? input : { ...input, subscriptionId }),
+      { signal },
+    );
+    // The SDK admitted the result against DatabaseOperationResultV1ProtocolSchema.
+    return result as unknown as DatabaseOperationResultV1;
+  }
+  async function waitForConnectionDemand(target: DatabaseTargetV1, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const held = demand(target);
+    const snapshot = await (signal ? new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+      // This waiter may stop independently of the watch shared by mounted workbenches.
+      void held.ready.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    }) : held.ready);
+    signal?.throwIfAborted();
+    if (snapshot) return { snapshot, subscriptionId: held.subscriptionId() };
+  }
+  async function readDemandSubscriptionId(target: DatabaseTargetV1, signal?: AbortSignal) {
+    return (await waitForConnectionDemand(target, signal))?.subscriptionId;
+  }
+  return {
+    dispose,
+    readDemandSubscriptionId,
+    releaseReadDemand(target) {
+      const targetKey = workbenchTargetKey(target);
+      const held = demands.get(targetKey);
+      demands.delete(targetKey);
+      held?.dispose();
+    },
+    async describe(target, signal) {
+      const connected = await waitForConnectionDemand(target, signal);
+      if (connected) return { descriptor: connected.snapshot.descriptor, connection: 'watch' };
+      const result = await executeOperation({ operation: 'describe', target }, signal);
+      if (!result.ok) throw new WorkbenchOperationError(result);
+      if (result.operation !== 'describe') throw new PluginError({ code: 'plugin_resource_result_invalid' });
+      return { descriptor: result.descriptor, connection: 'standalone' };
+    },
+    ...createHostTargetCatalogueClient(hostApi),
+    machineDisplayName: (request, options) => hostApi.readMachineDisplayName(request, options),
+    async operation(input, signal) {
+      return executeOperation(input, signal, await readDemandSubscriptionId(input.target, signal));
+    },
+    async access(target, signal) {
+      const result = await hostApi.executeAction(
+        databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1),
+        projectNativeJsonValueForTransport({ target }),
+        { signal },
+      );
+      // The SDK admitted the result against the declared access-result union.
+      return result as unknown as DatabaseAccessReadResultV1;
+    },
+    subscribeOwnWrites(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        dispose();
+      };
+    },
+    observePageLocation(current) {
+      subPath = current;
+    },
+    async navigate(location, signal) {
+      if (!options.pageLocation) return;
+      if (encodeWorkbenchSubPath(location, options.pageTarget, options.pageDisplay) === subPath) return;
+      ({ subPath } = await replaceWorkbenchPageLocation(hostApi, location, options.pageTarget, options.pageDisplay, signal));
+    },
+    async openRoot() {
+      if (!options.pageLocation) return;
+      const next = encodeWorkbenchSubPath(undefined, options.pageTarget, options.pageDisplay);
+      if (next === subPath) return;
+      ({ subPath } = await hostApi.replacePageLocation(next, { preserveUnsavedChanges: true }));
+    },
+    async setUnsavedChanges(value) {
+      await hostApi.setUnsavedChanges(value);
+    },
+    async saveExport(input, signal) {
+      return await hostApi.downloadFile(
+        {
+          action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1) },
+          // The serializer input is one object; its rows project member by member for transport.
+          input: { format: input.format, result: projectNativeJsonValueForTransport(input.result) },
+        },
+        signal ? { signal } : undefined,
+      );
+    },
+    presentDeviceStorageError(error) {
+      void hostApi.notify(
+        error instanceof Error
+          ? error.message
+          : 'Console history could not be saved on this device',
+        { severity: 'error' },
+      ).catch(() => {});
+    },
+  };
+}

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 
@@ -16,6 +16,8 @@ import { logger } from '@/ui/logger';
 import { isBun } from '@/utils/runtime';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
+import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import type { TranscriptFileFollowPathGrantEvidence } from '../../context/transcripts/fileFollowGrants';
 
 import {
     startSessionHookServerWithPersistedPortTakeover,
@@ -63,7 +65,13 @@ type HostSessionProviderTranscriptPublishRequest =
         sessionId: string;
     }>;
 
+type HostSessionHookObservationRequest = Parameters<AgentSessionHooksService['observeSessionHook']>[0] & (
+    | Readonly<{ providerId: string; sessionId: string; scope?: never }>
+    | Readonly<{ providerId: string; scope: Extract<PluginExecutionScopeV1, { kind: 'execution_run' }>; sessionId?: never }>
+);
+
 export type HostSessionHooksOwner = Readonly<{
+    observeSessionHook(request: HostSessionHookObservationRequest): Promise<void>;
     startServer(
         request: HostSessionHookServerStartRequest,
     ): ReturnType<AgentSessionHooksService['startServer']>;
@@ -91,6 +99,7 @@ export type SessionHookTranscriptFileFollowGrantRequest = Readonly<{
     providerSessionId: string;
     eventName: string;
     transcriptPath: string;
+    evidence: TranscriptFileFollowPathGrantEvidence;
     providerPayload: SessionHookPayload;
 }>;
 
@@ -278,48 +287,56 @@ function assertSessionHooksCapability(params: CreateSessionHooksServiceParams): 
 
 async function grantSessionHookTranscriptPath(params: Readonly<{
     service: CreateSessionHooksServiceParams;
-    request: HostSessionHookServerStartRequest;
+    request: HostSessionHookObservationRequest;
     providerSessionId: string;
     data: SessionHookPayload;
+    admissions: Map<string, Promise<void>>;
 }>): Promise<void> {
     const grant = params.service.grantTranscriptFileFollowPath;
     if (!grant) return;
-    if (!readString(params.request.sessionHookSecret)) return;
     const eventName = readSessionHookEventName(params.data);
-    if (eventName !== 'SessionStart') return;
+    if (eventName !== 'SessionStart' && eventName !== 'Statusline') return;
     const transcriptPath = readSessionHookTranscriptPath(params.data);
     if (!transcriptPath) return;
-    await grant({
+    const scope = params.request.scope !== undefined
+        ? params.request.scope
+        : Object.freeze({ kind: 'session' as const, sessionId: params.request.sessionId });
+    const key = JSON.stringify([params.request.providerId, scope, params.providerSessionId, transcriptPath]);
+    const existing = params.admissions.get(key);
+    if (existing) return await existing;
+    const admission = grant({
         providerId: params.request.providerId,
-        scope: params.request.scope !== undefined
-            ? params.request.scope
-            : Object.freeze({ kind: 'session', sessionId: params.request.sessionId }),
+        scope,
         providerSessionId: params.providerSessionId,
         eventName,
         transcriptPath,
+        evidence: {
+            kind: eventName === 'SessionStart' ? 'sessionStartTranscriptPath' : 'authenticatedStatuslineTranscriptPath',
+            providerSessionId: params.providerSessionId,
+        },
         providerPayload: params.data,
     });
+    // Admission belongs to this native binding, including a settled refusal.
+    params.admissions.set(key, admission);
+    await admission;
 }
 
 async function createHookSecretFiles(params: Readonly<{
     happyHomeDir: string;
     providerId: string;
     lifecycle?: HostSessionHookServerStartRequest['lifecycle'];
-    sessionHookSecret?: string;
-    permissionHookSecret?: string;
 }>): Promise<Readonly<{
     secretDir: string | null;
     retained: boolean;
-    sessionHookSecret?: string;
-    permissionHookSecret?: string;
-    sessionHookSecretFile?: string;
-    permissionHookSecretFile?: string;
+    sessionHookSecret: string;
+    permissionHookSecret: string;
+    sessionHookSecretFile: string;
+    permissionHookSecretFile: string;
 }>> {
-    const sessionHookSecret = params.sessionHookSecret;
-    const permissionHookSecret = params.permissionHookSecret;
-    if (!sessionHookSecret && !permissionHookSecret) {
-        return { secretDir: null, retained: false };
-    }
+    // This service is the only secret owner: every hook server gets both secrets, so no route can
+    // run unauthenticated on a loopback port that every local process and OS user can reach.
+    const sessionHookSecret = randomBytes(32).toString('base64url');
+    const permissionHookSecret = randomBytes(32).toString('base64url');
 
     const retained = params.lifecycle?.kind === 'session';
     const secretsRoot = retained
@@ -335,14 +352,12 @@ async function createHookSecretFiles(params: Readonly<{
         : join(secretsRoot, `${providerSegment}-${process.pid}-${secretDirSequence++}`);
     await createPrivateDirectoryTree(secretsRoot, secretDir);
 
-    const out: {
-        secretDir: string | null;
-        retained: boolean;
-        sessionHookSecret?: string;
-        permissionHookSecret?: string;
-        sessionHookSecretFile?: string;
-        permissionHookSecretFile?: string;
-    } = { secretDir, retained };
+    const out = {
+        secretDir, retained,
+        sessionHookSecretFile: join(secretDir, 'session.secret'),
+        permissionHookSecretFile: join(secretDir, 'permission.secret'),
+        sessionHookSecret, permissionHookSecret,
+    };
     const resolveStableSecret = async (filePath: string, proposed: string): Promise<string> => {
         if (retained) {
             const existing = await readFile(filePath, 'utf8').catch(() => null);
@@ -352,14 +367,8 @@ async function createHookSecretFiles(params: Readonly<{
         return proposed;
     };
     try {
-        if (sessionHookSecret) {
-            out.sessionHookSecretFile = join(secretDir, 'session.secret');
-            out.sessionHookSecret = await resolveStableSecret(out.sessionHookSecretFile, sessionHookSecret);
-        }
-        if (permissionHookSecret) {
-            out.permissionHookSecretFile = join(secretDir, 'permission.secret');
-            out.permissionHookSecret = await resolveStableSecret(out.permissionHookSecretFile, permissionHookSecret);
-        }
+        out.sessionHookSecret = await resolveStableSecret(out.sessionHookSecretFile, sessionHookSecret);
+        out.permissionHookSecret = await resolveStableSecret(out.permissionHookSecretFile, permissionHookSecret);
     } catch (error) {
         if (!retained) await rm(secretDir, { recursive: true, force: true });
         throw error;
@@ -418,8 +427,14 @@ export function createSessionHooksService(
     const activePluginDirs = new Set<string>();
     const disposedPluginDirs = new Set<string>();
     const retainedPluginDirs = new Set<string>();
+    const transcriptAdmissions = new Map<string, Promise<void>>();
     const pluginsRoot = resolveHookPluginsRoot(params.happyHomeDir);
     const sessionHooksRoot = resolveHookSessionsRoot(params.happyHomeDir);
+
+    async function observeSessionHook(request: HostSessionHookObservationRequest): Promise<void> {
+        await grantSessionHookTranscriptPath({ service: params, request,
+            providerSessionId: request.providerSessionId, data: request.payload, admissions: transcriptAdmissions });
+    }
 
     async function disposeRegisteredHookPluginDir(pluginDir: string): Promise<void> {
         const resolvedPluginDir = resolve(pluginDir);
@@ -442,6 +457,7 @@ export function createSessionHooksService(
     }
 
     return Object.freeze({
+        observeSessionHook,
         async startServer(request: HostSessionHookServerStartRequest) {
             assertSessionHooksCapability(params);
             if (request.lifecycle?.kind === 'session' && request.lifecycle.sessionId !== request.sessionId) {
@@ -452,9 +468,12 @@ export function createSessionHooksService(
                 happyHomeDir: params.happyHomeDir,
                 providerId: request.providerId,
                 lifecycle,
-                sessionHookSecret: request.sessionHookSecret,
-                permissionHookSecret: request.permissionHookSecret,
             });
+            // 127.0.0.1 has no peer proof: the Agent's hook config names these secret files, so
+            // the transcript writer redacts the live secrets while this server runs.
+            const unregisterTranscriptSecrets = [secretFiles.sessionHookSecret, secretFiles.permissionHookSecret]
+                .map(secret => registerTranscriptSecret(secret));
+            const releaseTranscriptSecrets = () => { for (const unregister of unregisterTranscriptSecrets) unregister(); };
             const sessionRoot = lifecycle?.kind === 'session'
                 ? resolveHookSessionRoot({
                     happyHomeDir: params.happyHomeDir,
@@ -474,12 +493,9 @@ export function createSessionHooksService(
                     onSessionHook: request.onSessionHook
                         ? async (providerSessionId: string, data: SessionHookPayload) => {
                             try {
-                                await grantSessionHookTranscriptPath({
-                                    service: params,
-                                    request,
-                                    providerSessionId,
-                                    data,
-                                });
+                                // Command observations reach this owner only after the HTTP secret
+                                // check (always configured). Owned stdio observations enter it directly.
+                                await observeSessionHook({ ...request, providerSessionId, payload: data });
                             } catch {
                                 logger.debug('[sessionHookServer] Session hook transcript grant failed');
                             }
@@ -490,7 +506,18 @@ export function createSessionHooksService(
                         ? async (data: PermissionHookPayload, options?: Readonly<{ signal?: AbortSignal }>) => await request.onPermissionHook?.(data, options)
                         : undefined,
                     onStatuslineUpdate: request.onStatuslineUpdate
-                        ? async (data: StatuslineHookPayload) => await request.onStatuslineUpdate?.(data)
+                        ? async (data: StatuslineHookPayload) => {
+                            const providerSessionId = readString(data.session_id);
+                            if (providerSessionId) {
+                                try {
+                                    await observeSessionHook({ ...request, providerSessionId,
+                                        payload: { ...data, hook_event_name: 'Statusline' } });
+                                } catch {
+                                    logger.debug('[sessionHookServer] Statusline transcript grant failed');
+                                }
+                            }
+                            await request.onStatuslineUpdate?.(data);
+                        }
                         : undefined,
                     defaultPermissionHookResponse: request.defaultPermissionHookResponse
                         ? (data: PermissionHookPayload) => request.defaultPermissionHookResponse?.(data)
@@ -510,6 +537,7 @@ export function createSessionHooksService(
                     await writeSessionHookEndpointPort(sessionRoot, serverState.current.port);
                 }
             } catch (error) {
+                releaseTranscriptSecrets();
                 if (serverState.current) {
                     serverState.current.stop();
                     await serverState.current.closed;
@@ -521,9 +549,11 @@ export function createSessionHooksService(
             }
             const server = serverState.current;
             if (!server) {
+                releaseTranscriptSecrets();
                 throw new Error('Session hook server failed to initialize');
             }
             const cleanup = createOnceDisposable(async () => {
+                releaseTranscriptSecrets();
                 server.stop();
                 await server.closed;
                 if (secretFiles.secretDir && !secretFiles.retained) {
@@ -533,8 +563,8 @@ export function createSessionHooksService(
             params.addDisposable?.(cleanup);
             return {
                 ...server,
-                ...(secretFiles.sessionHookSecretFile ? { sessionHookSecretFile: secretFiles.sessionHookSecretFile } : {}),
-                ...(secretFiles.permissionHookSecretFile ? { permissionHookSecretFile: secretFiles.permissionHookSecretFile } : {}),
+                sessionHookSecretFile: secretFiles.sessionHookSecretFile,
+                permissionHookSecretFile: secretFiles.permissionHookSecretFile,
                 dispose: cleanup.dispose,
             };
         },

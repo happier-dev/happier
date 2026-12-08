@@ -1,3 +1,4 @@
+import { projectSessionTaskProgressV1, type SessionWorkDisplayItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
@@ -17,7 +18,7 @@ import { Typography } from '@/constants/Typography';
 import { createSessionSurfaceNoteDocumentV1, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
 
 import { projectSessionBoard } from '@/sync/domains/session/board';
-import type { SessionPendingPermission } from '@/sync/ops/sessionPendingPermissions';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { t } from '@/text';
 
 /**
@@ -26,23 +27,23 @@ import { t } from '@/text';
  * build can be paired against the lab without a live session on the dev account.
  */
 
-const ASK: SessionPendingPermission = {
-    requestId: 'specimen-ask',
-    toolName: 'Bash',
-    summary: 'Run yarn test:ui',
-    command: 'The full UI suite on MacBook Pro · about 4 min',
-    createdAtMs: Date.now() - 134_000,
-    policy: { protocol: 'standard', usePermissionUpdates: false },
-    answers: ['allowOnce', 'allowForSession', 'deny'],
+/** The waiting ask; the card draws it through the shared prompt card when a live Session backs it. */
+const ASK: SessionPendingRequest = {
+    id: 'specimen-ask',
+    kind: 'permission',
+    tool: 'Bash',
+    arguments: { command: 'yarn test:ui' },
+    createdAt: Date.now() - 134_000,
 };
 
-const PLAN = projectSessionAgentPlan([
-    { id: 'p1', content: 'Find why the modal remounts', status: 'completed', priority: 'medium' },
-    { id: 'p2', content: 'Key the modal by route', status: 'completed', priority: 'medium' },
-    { id: 'p3', content: 'Add a resize test at 3 widths', status: 'completed', priority: 'medium' },
-    { id: 'p4', content: 'Run the full UI suite', status: 'in_progress', priority: 'medium' },
-    { id: 'p5', content: 'Push and open the PR', status: 'pending', priority: 'medium' },
-]);
+const PLANTasks: readonly SessionWorkDisplayItemV1[] = [
+    { id: 'p1', title: 'Find why the modal remounts', status: 'complete', kind: 'todo' },
+    { id: 'p2', title: 'Key the modal by route', status: 'complete', kind: 'todo' },
+    { id: 'p3', title: 'Add a resize test at 3 widths', status: 'complete', kind: 'todo' },
+    { id: 'p4', title: 'Run the full UI suite', status: 'active', kind: 'todo' },
+    { id: 'p5', title: 'Push and open the PR', status: 'pending', kind: 'todo' },
+];
+const PLAN = projectSessionAgentPlan(PLANTasks, projectSessionTaskProgressV1(PLANTasks));
 
 function model(overrides: Partial<SessionSummaryCardModel> = {}): SessionSummaryCardModel {
     return {
@@ -57,11 +58,12 @@ function model(overrides: Partial<SessionSummaryCardModel> = {}): SessionSummary
         identityDestination: 'sessionInfo',
         rows: [],
         needsYou: { request: ASK, moreCount: 0 },
-        sinceMs: ASK.createdAtMs ?? null,
-        progress: { step: 4, total: 5 },
+        sinceMs: ASK.createdAt ?? null,
+        nowLine: 'Run the full UI suite',
+        statusProgress: { done: 3, total: 5, complete: false, dim: false },
         plan: PLAN,
         facts: [
-            { kind: 'subagents', live: 2, total: 3, destination: 'workTab' },
+            { kind: 'runningWork', count: 2, destination: 'workTab' },
             { kind: 'changes', count: 14, destination: 'git' },
             { kind: 'context', percent: 62, stale: false, destination: 'usage' },
         ],
@@ -123,7 +125,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 function PlanItem(props: Readonly<{ activity: SessionAgentPlanActivity }>) {
     return (
-        <SessionCompanionItemFrame label="Plan" actions={ITEM_ACTIONS} separated testID="specimen-plan">
+        <SessionCompanionItemFrame label="Plan" actions={ITEM_ACTIONS} testID="specimen-plan">
             {(accessory) => (
                 <SessionAgentPlanCard plan={PLAN} agentLabel="Claude" activity={props.activity} headerAccessory={accessory} testID="specimen-plan-card" />
             )}
@@ -147,8 +149,6 @@ function Column(props: Readonly<{ summary: SessionSummaryCardModel; activity: Se
                             model={props.summary}
                             density="comfortable"
                             destinations={DESTINATIONS}
-                            answerPermission={async () => {}}
-                            showPermissionInChat={NOOP}
                             machineName="MacBook Pro"
                             headerAccessory={accessory}
                             presentation="full"
@@ -210,7 +210,7 @@ function StatesFrame() {
                 model={model({
                     stale: true,
                     status: { state: 'disconnected', statusText: 'Disconnected', quiet: false },
-                    needsYou: { request: { ...ASK, answers: [] }, moreCount: 0 },
+                    needsYou: null,
                 })}
                 density="comfortable"
                 machineName="MacBook Pro"

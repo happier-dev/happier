@@ -5,6 +5,7 @@ import type {
     LocalServicePreviewResourceV1,
 } from '@happier-dev/protocol';
 import { LOCAL_SERVICE_LAUNCH_TARGET_TITLE_MAX_LENGTH, LOCAL_SERVICE_LAUNCH_TARGET_COMMAND_PREVIEW_MAX_LENGTH } from '@happier-dev/protocol/local/services/launcher/v1';
+import { isLocalServiceInventoryTargetV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
 import type { LocalServiceLauncherRunTarget } from './runTargets';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
@@ -170,7 +171,7 @@ function targetFromWorkspaceFileAssetCandidate(
         ...(candidate.workspaceId ? { workspaceId: candidate.workspaceId } : {}),
         ...(candidate.cwd ? { cwd: candidate.cwd } : {}),
         title: candidate.title,
-        subtitle: candidate.mediaType,
+        ...(candidate.mediaType !== undefined ? { subtitle: candidate.mediaType } : {}),
         kind: candidate.kind ?? 'workspace_file_asset',
         confidence: candidate.confidence ?? 'medium',
         state: 'unavailable',
@@ -186,6 +187,8 @@ function targetFromInventoryEntry(
     declarationTitle?: string,
 ): LocalServiceLaunchTargetV1 {
     const attributedSessionId = entry.provenance?.session?.id;
+    const kind = entry.classification?.kind;
+    const commandPreview = entryCommandPreview(entry);
     if (entry.state !== 'listening') {
         return {
             id: `inventory:${entry.id}`,
@@ -198,8 +201,8 @@ function targetFromInventoryEntry(
             ...(attributedSessionId ? { sessionId: attributedSessionId } : {}),
             title: declarationTitle ?? entryTitle(entry),
             subtitle: addressLabel(entry),
-            kind: entry.classification?.kind,
-            commandPreview: entryCommandPreview(entry),
+            ...(kind !== undefined ? { kind } : {}),
+            ...(commandPreview !== undefined ? { commandPreview } : {}),
             confidence: entry.confidence,
             state: 'unavailable',
             unavailableReason: entry.state === 'stale' ? 'stale_service' : 'service_not_listening',
@@ -221,6 +224,7 @@ function targetFromInventoryEntry(
         actions.push('terminate_detected');
     }
 
+    const cwd = entry.provenance?.process?.cwd;
     return {
         id: `inventory:${entry.id}`,
         source: 'inventory_entry',
@@ -232,9 +236,9 @@ function targetFromInventoryEntry(
         ...(attributedSessionId ? { sessionId: attributedSessionId } : {}),
         title: declarationTitle ?? entryTitle(entry),
         subtitle: addressLabel(entry),
-        kind: entry.classification?.kind,
-        cwd: entry.provenance?.process?.cwd,
-        commandPreview: entryCommandPreview(entry),
+        ...(kind !== undefined ? { kind } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(commandPreview !== undefined ? { commandPreview } : {}),
         confidence: entry.confidence,
         state: 'available',
         actions,
@@ -251,14 +255,14 @@ function targetFromRunTarget(target: LocalServiceLauncherRunTarget, machineId: s
                 machineId, cwd: target.cwd, workspaceId: target.workspaceId, workspace: target.workspace, declaration: target.declaration,
                 title: formatLocalServiceLauncherTitle(target.title), subtitle: target.cwd, kind: 'package_script',
                 commandPreview: `${target.packageScript.packageManager} run ${target.packageScript.scriptName}`,
-                confidence: 'high', state: 'unavailable', unavailableReason: 'launch_unavailable', actions: [] };
+                confidence: 'high', state: 'available', serviceState: 'stopped', actions: [] };
         }
         const command = target.displayMatch?.command?.trim();
         return { id: target.id, source: 'managed_service', machineId, cwd: target.cwd,
             workspaceId: target.workspaceId, workspace: target.workspace, declaration: target.declaration, title: formatLocalServiceLauncherTitle(target.title),
             ...(command ? { commandPreview: clipLauncherText(command, LOCAL_SERVICE_LAUNCH_TARGET_COMMAND_PREVIEW_MAX_LENGTH) } : {}),
-            subtitle: target.cwd, confidence: 'high', state: 'unavailable',
-            unavailableReason: 'launch_unavailable', actions: [] };
+            subtitle: target.cwd, confidence: 'high', state: 'available',
+            serviceState: 'stopped', actions: [] };
     }
     return {
         id: `package:${target.id}`,
@@ -308,6 +312,7 @@ export function buildLocalServiceLauncherSnapshot(
     const runTargets = input.runTargets.filter(target => matchesWorkspaceScope(target.cwd, scopePaths));
     const previews = [...input.previewResources].sort((a, b) => a.previewId.localeCompare(b.previewId));
     const inventoryEntries = [...input.inventoryEntries]
+        .filter(isLocalServiceInventoryTargetV1)
         .filter((entry) => localServiceInventoryEntryMatchesWorkspaceScope(entry, scopePaths))
         .sort((a, b) => a.port - b.port || a.id.localeCompare(b.id));
     const terminalUrlCandidates = [...(input.terminalUrlCandidates ?? [])].sort((a, b) => a.sourceId.localeCompare(b.sourceId));

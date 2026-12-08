@@ -1,16 +1,28 @@
+import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
-import type { AgentProviderBindingLaunchMaterializationV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, PluginExecutionScopeV1, ProviderErrorV1, SessionModelSelectionV1, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol';
+import type { AgentProviderBindingLaunchMaterializationV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, PluginExecutionScopeV1, ProviderErrorV1, SessionProviderBindingMetadataV1, SessionProviderBindingSecurityChangeConfirmationV1 } from '@happier-dev/protocol';
 
-import { prepareProviderLaunch } from './prepareLaunch';
+import { prepareProviderLaunch, type PrepareProviderLaunchInput } from './prepareLaunch';
 import {
   createProviderLaunchResourceScope,
   type ProviderLaunchCleanup,
   type ProviderLaunchResource,
 } from './resourceScope';
 import type { ProviderSpawnAuthorizationAttempt } from '../spawn/authorize';
+import type { ComposedProviderBindingMaterialization } from '../spawn/compose';
 import type { ProviderSpawnAuthorization } from '../spawn/resolve';
 import { isSessionControlEnvKey } from '@/session/runtime/control/sessionControlEnvironment';
 import { logProviderUnexpectedFailure, traceRunPreparationPhase } from '@/providers/diagnostics';
+import { ProviderOperationAbandonedError } from '../operationLifetime';
+import { createProviderRedactionLease } from '../spawn/redaction';
+import type { ManagedPurposeLaunchContext } from './managedPurposeLaunch';
+import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { SessionEnvOverlayV1 } from '@happier-dev/protocol';
+import type { ConnectedAccountSessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
+import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration, type BackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
+import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
+import { renderProviderProbeCredential } from '@/providers/spawn/runtimeCredential';
 
 type ProviderLaunchPrerequisiteContext = Readonly<{
   agentTargetKey: string;
@@ -19,11 +31,19 @@ type ProviderLaunchPrerequisiteContext = Readonly<{
 }>;
 
 type CreateAuthorizationAttemptContext = Readonly<{
-  selection: SessionModelSelectionV1;
+  selection: SessionModelSelection;
   machineId: string;
   agentTargetKey: string;
   agentId: string;
 }>;
+
+async function cleanupAfterRefusal(cleanup: ProviderLaunchCleanup | null): Promise<void> {
+  try {
+    await cleanup?.();
+  } catch (error) {
+    logProviderUnexpectedFailure('launch', error);
+  }
+}
 
 /** Host-private acquisition for one already admitted exact consumer. The
  * source owner retains catalog/currentness and supplies only scoped access. */
@@ -31,16 +51,45 @@ export type DirectManagedProviderEndpointPreparer = (input: Readonly<{
   signal?: AbortSignal;
   scope: PluginExecutionScopeV1;
   authorization: Extract<ProviderSpawnAuthorization, { deployment: { kind: 'managedLocal' } }>;
+  backgroundTaskDirect?: true;
   /** Retain acquired resources before any fallible endpoint preparation. */
   registerCleanup: (cleanup: ProviderLaunchCleanup) => void;
 }>) => Promise<Readonly<{
   normalizedUrl: string;
   downstreamBearer: string | null;
+  backgroundTaskRequest?: BackgroundTaskBrokerRequest;
   revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
   cleanup: ProviderLaunchCleanup;
 }>>;
 
-export type DirectProviderLaunchResult =
+function projectLaunchEnvironment(overlay: SessionEnvOverlayV1) {
+    const environment: Record<string, string> = Object.create(null);
+    const unsetEnvKeysByIdentity = new Map<string, string>();
+    for (const entry of overlay) {
+      if (isSessionControlEnvKey(entry.name)) continue;
+      const identity = entry.name.toLowerCase();
+      for (const existingName of Object.keys(environment)) {
+        if (existingName.toLowerCase() === identity) delete environment[existingName];
+      }
+      if (entry.value === null) unsetEnvKeysByIdentity.set(identity, entry.name);
+      else {
+        unsetEnvKeysByIdentity.delete(identity);
+        environment[entry.name] = entry.value;
+      }
+    }
+
+    return { environment: Object.freeze(environment), unsetEnvKeys: Object.freeze([...unsetEnvKeysByIdentity.values()]) };
+}
+
+type DirectBackgroundTaskProvider = Readonly<{
+  ok: true;
+  kind: 'backgroundTask';
+  generateBackgroundTaskText: GenerateBackgroundTaskText;
+  revalidateBeforeCommit: Extract<ProviderSpawnAuthorizationAttempt, { deployment: { kind: 'external' } }>['revalidateBeforeCommit'];
+  cleanupOnExit: ProviderLaunchCleanup | null;
+}>;
+
+export type DirectProviderLaunchResult<PrerequisiteFailure extends Readonly<{ ok: false }> = never> =
   | Readonly<{
       ok: true;
       kind: 'native';
@@ -57,6 +106,7 @@ export type DirectProviderLaunchResult =
       environment: Readonly<Record<string, string>>;
       unsetEnvKeys: readonly string[];
       launchMaterialization: AgentProviderBindingLaunchMaterializationV1;
+      memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
       bindingMetadata: SessionProviderBindingMetadataV1;
       sanitizeDiagnosticText: (value: string) => string;
       additionalRedactionValues: readonly string[];
@@ -66,17 +116,28 @@ export type DirectProviderLaunchResult =
       transferLaunchMaterializationCleanupOwnership: () => void;
       cleanupOnExit: ProviderLaunchCleanup | null;
     }>
-  | Readonly<{ ok: false; error: ProviderErrorV1 }>;
+  | Readonly<{
+      ok: true;
+      kind: 'managedPurpose';
+      agentTargetKey: string;
+      selection: ConnectedAccountSessionModelRefV2;
+      connectedServices: ConnectedServiceBindingsV2 | null;
+      environment: Readonly<Record<string, string>>;
+      unsetEnvKeys: readonly string[];
+      providerBinding: AgentSessionProviderBinding;
+      launchMaterialization: AgentProviderBindingLaunchMaterializationV1;
+      memberNativeConfig?: ComposedProviderBindingMaterialization['memberNativeConfig'];
+      sanitizeDiagnosticText: (value: string) => string;
+      additionalRedactionValues: readonly string[];
+      revalidateBeforeCommit(signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>>;
+      cleanupOnExit: ProviderLaunchCleanup | null;
+    }>
+  | Readonly<{ ok: false; error: ProviderErrorV1 }>
+  | PrerequisiteFailure;
 
-/**
- * Direct/in-process half of the canonical Provider launch corridor. The caller
- * supplies the same prerequisite and authorization owners as daemon launch;
- * this function owns late materialization, final ticket revalidation, and
- * exact-once transfer of every Provider resource into the runtime lifetime.
- */
-export async function prepareDirectProviderLaunch(input: Readonly<{
+type DirectProviderLaunchInput = Readonly<{
   signal?: AbortSignal;
-  selection?: SessionModelSelectionV1;
+  selection?: SessionModelSelection;
   backendTarget: BackendTargetRefV2Input;
   machineId?: string;
   agentId: string | null;
@@ -87,12 +148,17 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
     confirmation: SessionProviderBindingSecurityChangeConfirmationV1,
   ) => Promise<boolean>;
   connectedServices: ConnectedServiceBindingsV2 | null;
-  featureEnabled: boolean;
-}>, dependencies: Readonly<{
+  featureEnabled: PrepareProviderLaunchInput['featureEnabled'];
+  managedPurposeContext?: ManagedPurposeLaunchContext;
+  backgroundTaskDirect?: true | 'voice_auto';
+  sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
+}>;
+
+type DirectProviderLaunchDependencies<PrerequisiteFailure extends Readonly<{ ok: false }>> = Readonly<{
   resolvePrerequisites: (
     context: ProviderLaunchPrerequisiteContext,
   ) => Promise<Readonly<
-    ({ ok: true } | { ok: false; error: ProviderErrorV1 }) & {
+    ({ ok: true } | { ok: false; error: ProviderErrorV1 } | PrerequisiteFailure) & {
       cleanupOnFailure?: ProviderLaunchCleanup | null;
       cleanupOnExit?: ProviderLaunchCleanup | null;
     }
@@ -107,7 +173,21 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
   prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
   /** The actual runtime retains this scope even if preparation rejects. */
   retainCleanup?: (cleanup: ProviderLaunchCleanup) => void;
-}>): Promise<DirectProviderLaunchResult> {
+}>;
+
+/** Prepare and retain the launched Provider's resources in the existing runtime scope. */
+export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
+  input: DirectProviderLaunchInput & Readonly<{ backgroundTaskDirect?: undefined }>,
+  dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure>,
+): Promise<DirectProviderLaunchResult<PrerequisiteFailure>>;
+export function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
+  input: DirectProviderLaunchInput,
+  dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure>,
+): Promise<DirectProviderLaunchResult<PrerequisiteFailure> | DirectBackgroundTaskProvider>;
+export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Readonly<{ ok: false }> = never>(
+  input: DirectProviderLaunchInput,
+  dependencies: DirectProviderLaunchDependencies<PrerequisiteFailure>,
+): Promise<DirectProviderLaunchResult<PrerequisiteFailure> | DirectBackgroundTaskProvider> {
   const scope = createProviderLaunchResourceScope();
   const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => Promise<T>) =>
     traceRunPreparationPhase(input.scope.kind === 'execution_run' ? input.scope.executionRunId : undefined,
@@ -116,7 +196,7 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
     dependencies.retainCleanup?.(scope.retire);
     for (const resource of dependencies.initialResources ?? []) scope.register(resource);
     const { scope: executionScope, ...providerLaunchInput } = input;
-    const prepared = await trace('provider_authorization', () => prepareProviderLaunch({
+    const prepared = await trace('provider_authorization', () => prepareProviderLaunch<PrerequisiteFailure>({
       ...providerLaunchInput,
       ...(executionScope.kind === 'session' ? { sessionId: executionScope.sessionId } : {}),
       resolvePrerequisites: async (context) => {
@@ -127,22 +207,22 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
             onExit: result.cleanupOnExit ?? (() => {}),
           });
         }
-        return result.ok ? { ok: true } : { ok: false, error: result.error };
+        return result.ok ? { ok: true } : result;
       },
       createAuthorizationAttempt: dependencies.createAuthorizationAttempt,
     }));
     if (!prepared.ok) {
-      await scope.release();
+      await cleanupAfterRefusal(() => scope.release());
       return prepared;
     }
     if (prepared.kind === 'provider') {
       scope.register({ onFailure: prepared.attempt.cleanupOnFailure, onExit: () => {} });
       if ('materializeManagedEndpoint' in prepared.attempt && !dependencies.prepareManagedEndpoint) {
-        await scope.release();
+        await cleanupAfterRefusal(() => scope.release());
         return {
           ok: false,
           error: createProviderErrorV1('provider_managed_requires_daemon', {
-            connectionId: input.selection?.ref.providerConnectionId ?? undefined,
+            connectionId: (input.selection ? readSessionModelSelectionProviderConnectionId(input.selection) : null) ?? undefined,
             ...(input.machineId ? { machineId: input.machineId } : {}),
           }),
         };
@@ -158,26 +238,100 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
       };
     }
 
+    if (prepared.kind === 'managedPurpose') {
+      if (executionScope.kind !== 'session' && executionScope.kind !== 'execution_run') {
+        await cleanupAfterRefusal(() => scope.release());
+        return { ok: false, error: createProviderErrorV1('provider_agent_runtime_unsupported') };
+      }
+      if (input.backgroundTaskDirect === true || (input.backgroundTaskDirect === 'voice_auto' && prepared.backgroundTaskRoute)) {
+        const direct = await prepared.prepareBackgroundTask(executionScope, input.sessionConfigOptionOverrides);
+        if (!direct.ok) { await cleanupAfterRefusal(() => scope.release()); return direct; }
+        scope.register(direct.cleanup);
+        return { ok: true, kind: 'backgroundTask', generateBackgroundTaskText: direct.generateBackgroundTaskText,
+          revalidateBeforeCommit: async signal => { signal?.throwIfAborted(); return { ok: true }; },
+          cleanupOnExit: scope.transfer() };
+      }
+      const materialized = await prepared.materialize(executionScope);
+      if (!materialized.ok) { await cleanupAfterRefusal(() => scope.release()); return materialized; }
+      scope.register(materialized.cleanup);
+      const redaction = createProviderRedactionLease({ values: materialized.additionalRedactionValues });
+      scope.register(redaction.close);
+      scope.setSanitizer(redaction.redact);
+      return { ok: true, kind: 'managedPurpose', agentTargetKey: prepared.agentTargetKey,
+        selection: prepared.selection, connectedServices: prepared.agentConnectedServices,
+        ...projectLaunchEnvironment(materialized.environmentOverlay), providerBinding: materialized.providerBinding,
+        launchMaterialization: materialized.providerBinding.materialization,
+        memberNativeConfig: materialized.memberNativeConfig,
+        sanitizeDiagnosticText: redaction.redact, additionalRedactionValues: redaction.values(),
+        revalidateBeforeCommit: materialized.revalidateBeforeCommit, cleanupOnExit: scope.transfer() };
+    }
     const attempt = prepared.attempt;
+    const binding = attempt.authorization.binding;
+    const taskRoute = input.backgroundTaskDirect ? readProviderBrokerGenerationRouteV1(binding.endpoint.protocol) : null;
+    // The existing Ollama Agent binding speaks its native protocol. Other
+    // explicit Provider protocols need a declared Broker generation route.
+    if (input.backgroundTaskDirect === true && !taskRoute && binding.endpoint.protocol !== 'ollama-native') {
+      await cleanupAfterRefusal(() => scope.release());
+      return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', {
+        connectionId: attempt.authorization.ticket.connectionId, machineId: attempt.authorization.ticket.machineId,
+      }) };
+    }
+    if (taskRoute && 'materializeAfterHooks' in attempt) {
+      const request = attempt.backgroundTaskRequest;
+      if (!request) {
+        await cleanupAfterRefusal(() => scope.release());
+        return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent') };
+      }
+      scope.register(attempt.takeCleanupOnExit());
+      return { ok: true, kind: 'backgroundTask', revalidateBeforeCommit: attempt.revalidateBeforeCommit,
+        generateBackgroundTaskText: bindBackgroundTaskGeneration({ route: taskRoute, modelId: binding.selection.model.id, request,
+          configOptions: input.sessionConfigOptionOverrides, modelSettings: binding.modelSettings }),
+        cleanupOnExit: scope.transfer() };
+    }
     let revalidateManagedEndpoint: Awaited<ReturnType<DirectManagedProviderEndpointPreparer>>['revalidateBeforeCommit'] | null = null;
     let materialized;
     if ('materializeManagedEndpoint' in attempt) {
-      const current = await trace('provider_before_effect', () => attempt.revalidateBeforeEffect());
-      if (!current.ok) { await scope.release(); return current; }
+      if (!taskRoute) {
+        const current = await trace('provider_before_effect', () => attempt.revalidateBeforeEffect());
+        if (!current.ok) { await cleanupAfterRefusal(() => scope.release()); return current; }
+      }
       let endpointCleanupRegistered = false;
       const endpoint = await trace('managed_endpoint', () => dependencies.prepareManagedEndpoint!({
         signal: input.signal,
         scope: input.scope, authorization: attempt.authorization,
+        ...(taskRoute ? { backgroundTaskDirect: true } : {}),
         registerCleanup: cleanup => { scope.register(cleanup); endpointCleanupRegistered = true; },
       }));
       if (!endpointCleanupRegistered) scope.register(endpoint.cleanup);
+      if (taskRoute) {
+        let request = endpoint.backgroundTaskRequest;
+        const credential = endpoint.downstreamBearer;
+        const transport = binding.runtimeCredentialTransport;
+        if (!request && credential && transport?.destination.kind === 'httpHeader') {
+          request = bindBackgroundTaskBrokerRequest({ endpointUrl: endpoint.normalizedUrl,
+            credentialHeader: transport.destination.name, credentialValue: renderProviderProbeCredential(credential, transport).value });
+        }
+        if (!request) {
+          await cleanupAfterRefusal(() => scope.release());
+          return { ok: false, error: createProviderErrorV1('provider_endpoint_unavailable') };
+        }
+        const redaction = createProviderRedactionLease({ values: credential ? [credential] : [] });
+        scope.register(redaction.close);
+        scope.register(attempt.takeCleanupOnExit());
+        return { ok: true, kind: 'backgroundTask', revalidateBeforeCommit: async signal => {
+          signal?.throwIfAborted();
+          return { ok: true };
+        }, generateBackgroundTaskText: bindBackgroundTaskGeneration({ route: taskRoute, modelId: binding.selection.model.id, request,
+          configOptions: input.sessionConfigOptionOverrides, modelSettings: binding.modelSettings, redaction }),
+        cleanupOnExit: scope.transfer() };
+      }
       revalidateManagedEndpoint = endpoint.revalidateBeforeCommit;
       materialized = await trace('provider_materialization', () => attempt.materializeManagedEndpoint(endpoint));
     } else {
       materialized = await trace('provider_materialization', () => attempt.materializeAfterHooks());
     }
     if (!materialized.ok) {
-      await scope.release();
+      await cleanupAfterRefusal(() => scope.release());
       return materialized;
     }
     const sanitizeDiagnosticText = materialized.redactionLease.snapshotRedactor();
@@ -185,29 +339,16 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
 
     if (revalidateManagedEndpoint) {
       const current = await trace('endpoint_currentness', () => revalidateManagedEndpoint!(input.signal));
-      if (!current.ok) { await scope.release(); return current; }
+      if (!current.ok) { await cleanupAfterRefusal(() => scope.release()); return current; }
     }
     const commitAuthorization = await trace('provider_commit', () => attempt.revalidateBeforeCommit());
     if (!commitAuthorization.ok) {
-      await scope.release();
+      await cleanupAfterRefusal(() => scope.release());
       return commitAuthorization;
     }
     scope.register(attempt.takeCleanupOnExit());
 
-    const environment: Record<string, string> = Object.create(null);
-    const unsetEnvKeysByIdentity = new Map<string, string>();
-    for (const entry of materialized.materialization.providerEnvironmentOverlay) {
-      if (isSessionControlEnvKey(entry.name)) continue;
-      const identity = entry.name.toLowerCase();
-      for (const existingName of Object.keys(environment)) {
-        if (existingName.toLowerCase() === identity) delete environment[existingName];
-      }
-      if (entry.value === null) unsetEnvKeysByIdentity.set(identity, entry.name);
-      else {
-        unsetEnvKeysByIdentity.delete(identity);
-        environment[entry.name] = entry.value;
-      }
-    }
+    const { environment, unsetEnvKeys } = projectLaunchEnvironment(materialized.materialization.providerEnvironmentOverlay);
 
     const cleanupOnExit = scope.transfer();
     let launchMaterializationCleanupTransferred = false;
@@ -222,19 +363,20 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
       try {
         if (revalidateManagedEndpoint) {
           const current = await revalidateManagedEndpoint(signal ?? input.signal);
-          if (!current.ok) { await cleanupOnExit?.(); return current; }
+          if (!current.ok) { await cleanupAfterRefusal(cleanupOnExit); return current; }
         }
         const authorization = await attempt.revalidateBeforeCommit(signal);
-        if (!authorization.ok) await cleanupOnExit?.();
+        if (!authorization.ok) await cleanupAfterRefusal(cleanupOnExit);
         return authorization;
-      } catch {
-        await cleanupOnExit?.();
+      } catch (error) {
+        await cleanupAfterRefusal(cleanupOnExit);
+        if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
         return {
           ok: false,
           error: createProviderErrorV1('provider_authorization_changed', {
             connectionId: attempt.authorization.ticket.connectionId,
             machineId: attempt.authorization.ticket.machineId,
-          }),
+          }, error),
         };
       }
     };
@@ -246,8 +388,9 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
       connectedServices: prepared.connectedServices,
       suppressedConnectedServiceIds: prepared.suppressedConnectedServiceIds,
       environment: Object.freeze(environment),
-      unsetEnvKeys: Object.freeze([...unsetEnvKeysByIdentity.values()]),
+      unsetEnvKeys,
       launchMaterialization: materialized.materialization.launchMaterialization,
+      memberNativeConfig: materialized.materialization.memberNativeConfig,
       bindingMetadata: attempt.authorization.sessionBindingMetadata,
       sanitizeDiagnosticText,
       additionalRedactionValues: materialized.redactionLease.values(),
@@ -256,17 +399,18 @@ export async function prepareDirectProviderLaunch(input: Readonly<{
       cleanupOnExit,
     };
   } catch (error) {
+    await cleanupAfterRefusal(() => scope.release());
+    if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
     const providerError = ProviderErrorV1Schema.safeParse(error);
     if (!providerError.success) logProviderUnexpectedFailure('launch', error);
-    await scope.release();
     if (providerError.success) return { ok: false, error: providerError.data };
-    const connectionId = input.selection?.ref.providerConnectionId ?? undefined;
+    const connectionId = (input.selection ? readSessionModelSelectionProviderConnectionId(input.selection) : null) ?? undefined;
     return {
       ok: false,
       error: createProviderErrorV1('agent_error', {
         ...(connectionId ? { connectionId } : {}),
         ...(input.machineId ? { machineId: input.machineId } : {}),
-      }),
+      }, error),
     };
   }
 }

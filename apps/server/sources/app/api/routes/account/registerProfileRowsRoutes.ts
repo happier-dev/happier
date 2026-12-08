@@ -28,7 +28,7 @@ export function registerProfileRowsRoutes(app: Fastify): void {
     app.get(PROFILE_REFERENCE_GUARD_ROUTE_V1, {
         preHandler: app.authenticate, config,
         schema: { response: { 200: asServerProtocolZod(ProfileReferenceGuardReadResponseV1Schema) } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readProfileReferenceGuardInTx(tx, { accountId: request.userId }))));
+    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readProfileReferenceGuardInTx(tx, { accountId: request.userId }), { singleStatementRead: true })));
     app.get(PROFILE_ROWS_ROUTE_V1, {
         preHandler: app.authenticate, config,
         schema: { querystring: z.strictObject({ cursor: z.optional(z.string().check(z.refine(value => parseProfilePhysicalKey(value) !== null, 'Invalid Profile cursor'))), limit: z.optional(z.coerce.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER))) }),
@@ -40,7 +40,7 @@ export function registerProfileRowsRoutes(app: Fastify): void {
     app.post(PROFILE_RECORD_READ_ROUTE_V1, {
         preHandler: app.authenticate, config,
         schema: { body: asServerProtocolZod(ProfileRowReadRequestV1Schema), response: { 200: asServerProtocolZod(ProfileRowReadResponseV1Schema), 400: invalidParams } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readProfileRowInTx(tx, { accountId: request.userId, id: request.body.id }))));
+    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readProfileRowInTx(tx, { accountId: request.userId, id: request.body.id }), { singleStatementRead: true })));
     app.post(PROFILE_RECORDS_ROUTE_V1, {
         preHandler: app.authenticate, config,
         schema: { body: asServerProtocolZod(ProfileRowMutationV1Schema),

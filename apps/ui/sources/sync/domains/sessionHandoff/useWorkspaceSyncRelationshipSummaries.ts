@@ -9,13 +9,13 @@ import {
 } from './workspaceSyncRelationshipModel';
 import {
     getWorkspaceSyncStatusSnapshot,
-    refreshWorkspaceSyncStatuses,
-    subscribeWorkspaceSyncStatus,
+    subscribeWorkspaceSyncStatuses,
     type WorkspaceSyncStatusScope,
 } from './workspaceSyncStatusStore';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { useProjectAccountRows, useProjectAccountWorkspaceRef } from '@/sync/domains/workspaces/projectAccountRows';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
+import { resolveWorkspaceSyncRelationshipStateLabel, type WorkspaceSyncRelationshipStateLabelKey } from './workspaceSyncPresentation';
 
 function scopeFor(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatusScope {
     const controllerEndpoint = [summary.alpha, summary.beta].find(
@@ -31,7 +31,7 @@ function scopeFor(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatu
 }
 
 /** Relationship definitions with their endpoints named, before any daemon status: the one projection every reader shares. */
-function useWorkspaceSyncBaseSummaries(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
+export function useWorkspaceSyncRelationshipTopology(serverId?: string): readonly WorkspaceSyncRelationshipSummary[] {
     const rawRelationships = useWorkspaceSyncRelationships();
     const workspaceRefs = useWorkspaceRefs();
     const relationshipModel = React.useMemo(
@@ -74,7 +74,7 @@ export function useWorkspaceSyncRelationshipSummaries(
     workspaceRefId?: string | null,
     serverId?: string,
 ): readonly WorkspaceSyncRelationshipSummary[] {
-    const baseSummaries = useWorkspaceSyncBaseSummaries(serverId);
+    const baseSummaries = useWorkspaceSyncRelationshipTopology(serverId);
     const scopedBaseSummaries = React.useMemo(
         () => workspaceRefId === undefined
             ? baseSummaries
@@ -82,24 +82,16 @@ export function useWorkspaceSyncRelationshipSummaries(
         [baseSummaries, workspaceRefId],
     );
     const [revision, incrementRevision] = React.useReducer((value: number) => value + 1, 0);
-    const activelyViewed = useHostActivelyViewed();
-
-    React.useEffect(() => {
+    useHostActivelyViewedEffect((activelyViewed) => {
         if (!activelyViewed) return;
-        const idleScopes: WorkspaceSyncStatusScope[] = [];
-        const unsubscribers = scopedBaseSummaries.map((summary) => {
-            if (!summary.relationship.enabled) return () => {};
-            if (!summary.alpha.workspaceRef || !summary.beta.workspaceRef) return () => {};
-            const scope = scopeFor(summary);
-            const unsubscribe = subscribeWorkspaceSyncStatus(scope, incrementRevision);
-            if (getWorkspaceSyncStatusSnapshot(scope).phase === 'idle') {
-                idleScopes.push(scope);
-            }
-            return unsubscribe;
+        const scopes = scopedBaseSummaries.flatMap((summary) => {
+            if (!summary.relationship.enabled) return [];
+            if (!summary.alpha.workspaceRef || !summary.beta.workspaceRef) return [];
+            return [scopeFor(summary)];
         });
-        if (idleScopes.length > 0) void refreshWorkspaceSyncStatuses(idleScopes).catch(() => undefined);
-        return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-    }, [activelyViewed, scopedBaseSummaries]);
+        if (scopes.length === 0) return;
+        return subscribeWorkspaceSyncStatuses(scopes, incrementRevision);
+    }, [scopedBaseSummaries]);
 
     return React.useMemo(() => {
         return scopedBaseSummaries.map((summary) => ({
@@ -112,4 +104,18 @@ export function useWorkspaceSyncRelationshipSummaries(
 
 export function resolveWorkspaceSyncStatusScope(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncStatusScope {
     return scopeFor(summary);
+}
+
+/**
+ * The one human state of a link, for every surface that names it (its row and its Details): the
+ * summary's live status plus whether the controller's status read failed, read from the status
+ * store this module subscribes for those surfaces.
+ */
+export function resolveWorkspaceSyncSummaryStateLabel(summary: WorkspaceSyncRelationshipSummary): WorkspaceSyncRelationshipStateLabelKey {
+    return resolveWorkspaceSyncRelationshipStateLabel({
+        enabled: summary.relationship.enabled,
+        statusState: summary.status?.state,
+        errorCode: summary.status?.errorCode,
+        statusPhase: getWorkspaceSyncStatusSnapshot(scopeFor(summary)).phase,
+    });
 }

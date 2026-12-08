@@ -1,4 +1,5 @@
-import { normalizeSessionHandoffTargetPathForLocalMachine } from '../../../session/handoff/paths/sessionHandoffPathNormalization';
+import type { ClaudeHandoffTargetImportDiagnosticV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   createSessionHandoffPrepareTargetJobStore,
   type SessionHandoffPrepareTargetJobRecord,
@@ -12,8 +13,6 @@ import {
 } from '@happier-dev/protocol';
 
 export type SessionHandoffPrepareTargetJobStore = ReturnType<typeof createSessionHandoffPrepareTargetJobStore>;
-
-const PREPARE_JOB_FAST_PATH_BUDGET_MS = 250;
 
 export function buildStartRecoveryStatus(handoffId: string): SessionHandoffStatus {
   return {
@@ -34,24 +33,6 @@ export function buildStartPendingStatus(input: Readonly<{
     phase: 'preparing',
     recoveryActions: input.sourceStopState === 'stopped' ? ['restart_on_source', 'keep_stopped'] : [],
   };
-}
-
-export function resolvePrepareTargetWorkspaceRootPath(input: Readonly<{
-  requestedTargetPath: string;
-  homeDir: string;
-}>): string {
-  return normalizeSessionHandoffTargetPathForLocalMachine({
-    requestedTargetPath: input.requestedTargetPath,
-    homeDir: input.homeDir,
-  });
-}
-
-export function missingHandoffMetadataV2() {
-  return {
-    ok: false,
-    errorCode: 'missing_handoff_metadata_v2',
-    error: 'Handoff metadata V2 is required to prepare the target',
-  } as const;
 }
 
 export function invalidRequest() {
@@ -111,6 +92,7 @@ export function buildPrepareJobRecord(input: Readonly<{
   handoffId: string;
   status: SessionHandoffStatus;
   prepareTargetRequest?: SessionHandoffPrepareTargetRequest;
+  prepareTargetAuthorization?: SessionHandoffPrepareTargetJobRecordInput['prepareTargetAuthorization'];
   prepareTargetResult?: SessionHandoffPrepareTargetResultGetSuccessResponse;
   createdAtMs: number;
   updatedAtMs?: number;
@@ -120,6 +102,8 @@ export function buildPrepareJobRecord(input: Readonly<{
   failedAtMs?: number;
   lastErrorMessage?: string;
   lastErrorCode?: string;
+  failureCause?: ActionFailureCauseV1;
+  diagnostics?: readonly ClaudeHandoffTargetImportDiagnosticV1[];
 }>): SessionHandoffPrepareTargetJobRecordInput {
   return {
     jobId: input.jobId,
@@ -132,8 +116,11 @@ export function buildPrepareJobRecord(input: Readonly<{
     ...(input.failedAtMs ? { failedAtMs: input.failedAtMs } : {}),
     ...(input.lastErrorMessage ? { lastErrorMessage: input.lastErrorMessage } : {}),
     ...(input.lastErrorCode ? { lastErrorCode: input.lastErrorCode } : {}),
+    ...(input.diagnostics ? { diagnostics: [...input.diagnostics] } : {}),
+    ...(input.failureCause ? { failureCause: input.failureCause } : {}),
     status: input.status,
     ...(input.prepareTargetRequest ? { prepareTargetRequest: input.prepareTargetRequest } : {}),
+    ...(input.prepareTargetAuthorization ? { prepareTargetAuthorization: input.prepareTargetAuthorization } : {}),
     ...(input.prepareTargetResult ? { prepareTargetResult: input.prepareTargetResult } : {}),
   };
 }
@@ -160,13 +147,4 @@ export async function readPersistedPrepareJob(params: Readonly<{
   }
 
   return null;
-}
-
-export async function waitForPrepareJobFastPath(runPromise: Promise<void>): Promise<'completed' | 'pending'> {
-  return await Promise.race([
-    runPromise.then(() => 'completed' as const),
-    new Promise<'pending'>((resolve) => {
-      setTimeout(() => resolve('pending'), PREPARE_JOB_FAST_PATH_BUDGET_MS);
-    }),
-  ]);
 }

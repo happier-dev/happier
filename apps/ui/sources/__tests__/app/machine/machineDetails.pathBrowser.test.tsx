@@ -4,12 +4,13 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome, createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { DEFAULT_MACHINE_ONLINE_GRACE_MS } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 
 const boundary = vi.hoisted(() => ({
     params: { id: 'machine-1' } as Record<string, string>,
@@ -41,16 +42,45 @@ const { MachinePageScreen } = await import('@/components/machines/page/MachinePa
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { Modal, ModalProvider } = await import('@/modal');
 const { EmbeddedTerminalPaneFrame } = await import('@/components/terminal/embedded/EmbeddedTerminalPaneFrame');
-const { showMachineTerminalSheet } = await import('@/components/machines/terminal/MachineTerminalSheet');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 
 describe('Machine detail navigation and terminal entry', () => {
     let serverId: string;
+    let scopeServerId: string;
+    const serverUrl = 'https://machine-detail.test';
+    const serverIdentityId = 'srv_machine_detail';
+    const scope = () => ({ serverId: scopeServerId, accountId: 'account-a' });
+    const makeMachine = (machine: Partial<Machine> = {}) => createHydratedPlainMachineFixture({
+        id: 'machine-1', accountId: 'account-a', machine: { activeAt: Date.now(), presenceProtocolVersion: 1, ...machine },
+    });
     // The census and the exact by-id Machine read (read-batch) answer the same row.
-    const answerMachineRow = (row: ReturnType<typeof createPlainMachineRowFixture>) => {
+    const answerMachineRow = (row: ReturnType<typeof createPlainMachineRowFixture> | ReturnType<typeof createPlainSharedMachineRowFixture>) => {
         home.answer(serverId, '/v1/machines', { body: [row] });
         home.answer(serverId, '/v1/machines/machine-1', { body: { machine: row } });
+        home.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === row.id ? row : null).json(),
+        }) });
     };
+    const publishMachine = async (machine: Machine) => {
+        if (machine.isShared) {
+            const shell = await answerExternalActionAccountForHome(home, serverId, { machineId: machine.id,
+                custodian: { accountId: 'account-owner', displayName: 'Account Owner' }, sharedMachineRole: 'use',
+                actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials',
+                execute: () => ({ ok: true, terminals: [], machineShell: { ok: true, cwd: '/members/account-a' } }),
+            });
+            machine = { ...machine, access: shell.machine.access, installationId: shell.machine.installationId,
+                installationPublicKey: shell.machine.installationPublicKey };
+        } else {
+            machine = { ...machine, installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+        }
+        const row = machine.isShared
+            ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'account-owner', role: 'use', machine })
+            : createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
+        answerMachineRow(row);
+        await publishMachineInventoryForTest(scope(), [{ ...machine, access: row.access, dataEncryptionKey: row.dataEncryptionKey }]);
+    };
+    const applySettings = (settings: typeof settingsDefaults) =>
+        storage.getState().applySettingsForScope(scope(), settings, (storage.getState().settingsVersion ?? 0) + 1);
     let disposeLoader: (() => void) | undefined;
     beforeEach(async () => {
         await standardCleanup();
@@ -61,18 +91,31 @@ describe('Machine detail navigation and terminal entry', () => {
         boundary.rpc.mockReset();
         boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE) return { ok: true, terminalId: 'machine-shell-pty', reused: false };
-            if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) return { ok: true, terminals: [] };
+            if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) return { ok: true, terminals: [], machineShell: { ok: true, cwd: '/Users/tester' } };
             if (method === RPC_METHODS.DAEMON_TERMINAL_CLOSE) return { ok: true };
             if (method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES) return { ok: true, terminalId: 'machine-shell-pty',
                 frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
             return { supported: false, reason: 'not-supported' };
         });
-        serverId = await home.addHome({ name: 'Machine Home', serverUrl: 'https://machine-detail.test', accountId: 'account-a', currentAccount: true });
-        answerMachineRow(createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' }));
-        await storage.getState().activateProfileScope({ serverId, accountId: 'account-a' });
-        await storage.getState().activateSettingsScope({ serverId, accountId: 'account-a' });
-        storage.getState().applySettings(settingsDefaults, (storage.getState().settingsVersion ?? 0) + 1);
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now(), isShared: false })], true);
+        serverId = await home.addHome({ name: 'Machine Home', serverUrl, serverIdentityId, accountId: 'account-a', currentAccount: true });
+        scopeServerId = getActiveServerSnapshot().serverId;
+        const terminalRelay = await createServedTerminalActionRelay({
+            homes: [{ serverId: scopeServerId, serverUrl, serverIdentityId, accountId: 'account-a' }],
+            machineIds: ['machine-1'], machineRpc: boundary.rpc,
+        });
+        for (const actionId of ['machines.terminal.list', 'machines.terminal.open', 'machines.terminal.close']) {
+            for (const path of [`/v1/actions/${actionId}`, `/v1/actions/${actionId}/execution-authorization`]) {
+                home.answer(serverId, `POST ${path}`, { select: async (body, request) => {
+                    const response = await terminalRelay.handle({ url: new URL(request.url), method: 'POST', headers: new Headers(request.init?.headers), body });
+                    if (!response) throw new Error('Expected the owner Machine terminal relay to handle the request');
+                    return { status: response.status, body: await response.json() };
+                } });
+            }
+        }
+        await storage.getState().activateProfileScope(scope());
+        await storage.getState().activateSettingsScope(scope());
+        applySettings(settingsDefaults);
+        await publishMachine(makeMachine());
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         disposeLoader = await installRealActionExecutorModuleLoader();
         vi.mocked(Modal.show).mockClear();
@@ -86,15 +129,15 @@ describe('Machine detail navigation and terminal entry', () => {
     );
 
     it('shows the inherited effective host without implying that override-off disables hosting', async () => {
-        storage.getState().applySettings({ ...settingsDefaults, sessionTerminalHost: 'herdr' }, (storage.getState().settingsVersion ?? 0) + 1);
+        applySettings({ ...settingsDefaults, sessionTerminalHost: 'herdr' });
         boundary.params = { id: 'machine-1', page: 'terminal' };
         const screen = await render(<MachineSubPageScreen />);
         expect(screen.findAllByTestId('machine-terminal-effective-host').some(row => row.props.subtitle === 'Herdr')).toBe(true);
     });
 
     it('keeps the Windows launch override on the Terminal page of a Windows machine, and only there', async () => {
-        const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now() });
-        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!, platform: 'win32' } }], true);
+        const machine = makeMachine();
+        await publishMachine({ ...machine, metadata: { ...machine.metadata!, platform: 'win32' }, metadataVersion: machine.metadataVersion + 1 });
         boundary.params = { id: 'machine-1', page: 'terminal' };
         const screen = await render(<MachineSubPageScreen />);
         expect(screen.findAll(node => node.props?.title === 'machine.windows.remoteSessionModeOverrideTitle').length).toBeGreaterThan(0);
@@ -106,7 +149,7 @@ describe('Machine detail navigation and terminal entry', () => {
     });
 
     it('shows the retained host choice even after an older UI removes its legacy tmux record', async () => {
-        storage.getState().applySettings({ ...settingsDefaults, sessionTerminalHostByMachineId: { 'machine-1': 'herdr' }, sessionTmuxByMachineId: {} }, (storage.getState().settingsVersion ?? 0) + 1);
+        applySettings({ ...settingsDefaults, sessionTerminalHostByMachineId: { 'machine-1': 'herdr' }, sessionTmuxByMachineId: {} });
         boundary.params = { id: 'machine-1', page: 'terminal' };
         const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
         const screen = await render(<MachineSubPageScreen />);
@@ -122,7 +165,9 @@ describe('Machine detail navigation and terminal entry', () => {
         const screen = await render(<MachinePageScreen />);
         await screen.pressByTestIdAsync('machine-detail-start-session');
         const route = boundary.push.mock.calls.at(-1)?.[0] as { pathname: string; params: { draftId: string } };
-        expect(route).toEqual({ pathname: '/new', params: { draftId: expect.any(String) } });
+        expect(route).toEqual({ pathname: '/new', params: {
+            draftId: expect.any(String), draftServerId: scope.serverId, draftAccountId: scope.accountId,
+        } });
         expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId })).toMatchObject({
             selectedMachineId: 'machine-1', targetServerId: serverId,
             executionTarget: { kind: 'machine', target: { serverId, machineId: 'machine-1' } },
@@ -131,65 +176,52 @@ describe('Machine detail navigation and terminal entry', () => {
 
     it.each([
         { isShared: false, active: true, visible: true },
-        { isShared: true, active: true, visible: false },
+        { isShared: true, active: true, visible: true },
         { isShared: false, active: false, visible: false },
-    ])('offers a header terminal only for an online machine the person manages ($isShared, $active)', async ({ isShared, active, visible }) => {
-        const row = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
-        const access = { ...row.access!, role: isShared ? 'use' as const : 'manage' as const };
-        const activeAt = active ? row.activeAt : Date.now() - DEFAULT_MACHINE_ONLINE_GRACE_MS - 1;
-        answerMachineRow({ ...row, active, activeAt, access });
-        // Replace fixture membership before publishing an offline observation; the store correctly retains newer heartbeats.
-        storage.getState().applyMachines([], true);
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt, isShared, active, access })], true);
+    ])('offers an admitted header Shell while online, including shared Machines ($isShared, $active)', async ({ isShared, active, visible }) => {
+        await publishMachine(makeMachine({ isShared, active, ...(active ? {} : { activeAt: 0 }) }));
         const screen = await render(<MachinePageScreen />);
-        expect(screen.findAll(node => node.props?.testID === 'machine-detail-open-terminal' && typeof node.props.onPress === 'function').length > 0).toBe(visible);
+        await waitForHomeGovernance(() => expect(screen.findAll(node => node.props?.testID === 'machine-detail-open-terminal' && typeof node.props.onPress === 'function').length > 0).toBe(visible));
     });
 
-    it('offers no header terminal while the machine\'s home folder is unknown on this device', async () => {
-        const row = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
-        const metadata = { ...createMachineFixture().metadata!, homeDir: '' };
-        answerMachineRow({ ...row, metadata: encodePlainMachineStoredContent(metadata) });
-        storage.getState().applyMachines([], true);
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now(), isShared: false, metadata })], true);
+    it('opens the admitted requester root even when Machine metadata has no home folder', async () => {
+        const machine = makeMachine();
+        await publishMachine({ ...machine, metadata: { ...machine.metadata!, homeDir: '' }, metadataVersion: machine.metadataVersion + 1 });
         const screen = await render(<MachinePageScreen />);
-        expect(screen.findAll(node => node.props?.testID === 'machine-detail-open-terminal')).toHaveLength(0);
-    });
-
-    it('waits in the sheet without asking the daemon until the home folder is known, then opens there', async () => {
-        const metadata = { ...createMachineFixture().metadata!, homeDir: '' };
-        const row = createPlainMachineRowFixture({ id: 'machine-1', accountId: 'account-a' });
-        answerMachineRow({ ...row, metadata: encodePlainMachineStoredContent(metadata) });
-        storage.getState().applyMachines([], true);
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now(), isShared: false, metadata })], true);
-        const screen = await render(<MachinePageScreen />);
-        await act(async () => showMachineTerminalSheet({ serverId, machineId: 'machine-1', machineName: 'tester' }));
-        await flushHookEffects({ cycles: 3, turns: 2 });
-        expect(screen.findAll(node => node.props?.testID === 'machine-terminal-waiting').length).toBeGreaterThan(0);
-        expect(screen.findAllByType(EmbeddedTerminalPaneFrame)).toHaveLength(0);
-        expect(boundary.rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toHaveLength(0);
-        await act(async () => {
-            storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now(), isShared: false, seq: 2, metadataVersion: 2 })], true);
-        });
-        await flushHookEffects({ cycles: 3, turns: 2 });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-detail-open-terminal')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-detail-open-terminal');
         expect(screen.findAll(node => node.props?.testID === 'machine-terminal-waiting')).toHaveLength(0);
         expect(screen.findAllByType(EmbeddedTerminalPaneFrame).length).toBeGreaterThan(0);
-    });
-
-    it('says the terminal waits on the person and offers the Approvals shortcut when Ask first holds the open', async () => {
-        await home.requireUiApproval(serverId, 'machines.terminal.open');
-        const screen = await render(<MachinePageScreen />);
-        await screen.pressByTestIdAsync('machine-detail-open-terminal');
         await act(async () => {
             for (const frame of screen.findAllByType(EmbeddedTerminalPaneFrame)) frame.props.controller.onReady(80, 24);
         });
         await flushHookEffects({ cycles: 3, turns: 2 });
-        await waitForHomeGovernance(() => expect(screen.findAllByType(EmbeddedTerminalPaneFrame)[0]?.props.controller)
-            .toMatchObject({ approvalPending: true, approvalId: expect.any(String) }));
-        expect(screen.findByTestId('machine-terminal-state-line')).toBeTruthy();
-        const action = screen.findByTestId('machine-terminal-state-line-action');
-        expect(action).toBeTruthy();
-        await act(async () => action?.props.onPress());
-        expect(boundary.push).toHaveBeenCalledWith(expect.stringContaining('/inbox/approvals/'));
+        await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.find(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)?.[0])
+            .toMatchObject({ payload: { cwd: '/Users/tester' } }));
+    });
+
+    it('holds the selected Machine shell until its native Ask is answered', async () => {
+        await home.requireUiApproval(serverId, 'machines.terminal.open');
+        const screen = await render(<MachinePageScreen />);
+        const opens = () => boundary.rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE);
+        const reviews = () => vi.mocked(Modal.show).mock.calls.map(([dialog]) => dialog)
+            .filter(dialog => dialog.chrome?.testID === 'actions.confirmation-review.modal');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-detail-open-terminal')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-detail-open-terminal');
+        await act(async () => {
+            for (const frame of screen.findAllByType(EmbeddedTerminalPaneFrame)) frame.props.controller.onReady(80, 24);
+        });
+        const approve = 'actions.confirmation-review.decision-approve';
+        await vi.waitFor(() => expect(screen.findByTestId(approve)).not.toBeNull());
+        expect(reviews()).toHaveLength(1);
+        expect(reviews()[0]?.props).toMatchObject({ actionId: 'machines.terminal.open', actionArgs: { machineId: 'machine-1' } });
+        expect(opens()).toHaveLength(0);
+        expect(home.artifacts(serverId).list()).toHaveLength(0);
+        await screen.pressByTestIdAsync(approve);
+        await waitForHomeGovernance(() => expect(opens()).toEqual([[expect.objectContaining({
+            machineId: 'machine-1', serverId: scopeServerId, accountId: 'account-a', payload: expect.objectContaining({ cwd: '/Users/tester' }),
+        })]]));
+        expect(reviews()).toHaveLength(1);
     });
 
     it.each([false, true])('opens the header shell through real Machine Action admission (Action disabled: %s)', async disabled => {
@@ -204,9 +236,10 @@ describe('Machine detail navigation and terminal entry', () => {
             } });
         }
         const screen = await render(<MachinePageScreen />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-detail-open-terminal')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-detail-open-terminal');
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
-            props: expect.objectContaining({ serverId, machineId: 'machine-1' }),
+            props: expect.objectContaining({ serverId: scopeServerId, machineId: 'machine-1' }),
             chrome: expect.objectContaining({ testID: 'machine-terminal-modal' }),
         }));
         // react-test-renderer cannot deliver DOM geometry; deliver the actual renderer readiness event.
@@ -222,7 +255,7 @@ describe('Machine detail navigation and terminal entry', () => {
         }
         await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toHaveLength(1));
         const request = boundary.rpc.mock.calls.find(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)?.[0];
-        expect(request).toMatchObject({ serverId, machineId: 'machine-1', payload: {
+        expect(request).toMatchObject({ serverId: scopeServerId, machineId: 'machine-1', payload: {
             cwd: '/Users/tester', terminalKey: expect.stringMatching(/^machine-shell:machine-1:/),
         } });
     });

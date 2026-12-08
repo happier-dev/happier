@@ -1,80 +1,49 @@
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { useMemo } from 'react';
 import type { InputFieldHint } from '@happier-dev/protocol/inputs/inputFields';
-import type {
-  WidgetInputBindingV1,
-  WidgetInputBindingsV1,
-  WidgetInstanceV1,
-} from '@happier-dev/protocol/widgets';
+import type { WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
-import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import type { HappierWidgetFrameSourceDescriptor } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
-import type { WidgetBindingValueLabels } from '@/components/widgets/surface/useWidgetBindingValueLabels';
+import type { WidgetGroupInputReadings } from './widgetGroupFollowedInputs';
+import { readWidgetBindingFieldTitle } from '../surface/widgetBindingValueLabel';
 
-/** A value as people read it: text and numbers as they are, an object by its own name. */
-export function describeWidgetBindingValue(value: JsonValue): string | null {
-  if (typeof value === 'string') return value.length > 0 ? value : null;
-  if (typeof value === 'number') return String(value);
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    for (const key of ['label', 'name', 'title'] as const) {
-      const named = (value as Readonly<Record<string, JsonValue>>)[key];
-      if (typeof named === 'string' && named.length > 0) return named;
-    }
-  }
-  return null;
-}
-
-/** The group's own value for its header's source slot ("📁 happier"): its first chosen value. */
-export function describeWidgetGroupContext(
+/** The displayed pin and the slot it belongs to. A missing name has no replacement value. */
+export function readWidgetGroupHeaderBinding(
   context: WidgetInputBindingsV1 | undefined,
-  labels?: WidgetBindingValueLabels,
-): string | null {
+  readings: Pick<WidgetGroupInputReadings, 'fields' | 'labels'>,
+): Readonly<{ slot: string; title: string; value: string }> | null {
   for (const [slot, binding] of Object.entries(context ?? {})) {
-    if (binding.kind === 'value') {
-      const label = labels && Object.hasOwn(labels, slot) ? labels[slot] : describeWidgetBindingValue(binding.value);
-      if (label) return label;
-    }
+    const value = binding.kind === 'value' ? readings.labels[slot] : null;
+    if (value) return { slot, value, title: readWidgetBindingFieldTitle(slot, readings.fields.filter(entry => entry.slot === slot)) };
   }
   return null;
 }
 
-/**
- * The group's Inputs… row: what is bound, then its value ("Project: happier", lab wgmenu M), by the
- * input's own title. A value whose input is not declared keeps its value alone.
- */
+export type WidgetGroupHeaderReading = Readonly<{
+  binding: Readonly<{ slot: string; value: string }> | null;
+  source: HappierWidgetFrameSourceDescriptor | undefined;
+}> | null;
+
+/** A title alone does not replace the child's source. Only the pin value actually drawn does. */
+export function useWidgetGroupHeaderReading(
+  titled: boolean,
+  context: WidgetInputBindingsV1 | undefined,
+  readings: WidgetGroupInputReadings,
+): WidgetGroupHeaderReading {
+  return useMemo(() => {
+    if (!titled) return null;
+    const pin = readWidgetGroupHeaderBinding(context, readings);
+    return { binding: pin, source: pin ? widgetGroupPinnedSource(pin.value) : undefined };
+  }, [titled, context, readings]);
+}
+
 export function describeWidgetGroupInputsBinding(
   context: WidgetInputBindingsV1 | undefined,
-  labels: WidgetBindingValueLabels | undefined,
-  fields: readonly Pick<InputFieldHint, 'path' | 'title'>[],
+  readings: WidgetGroupInputReadings,
 ): string | null {
-  for (const [slot, binding] of Object.entries(context ?? {})) {
-    if (binding.kind !== 'value') continue;
-    const value = labels && Object.hasOwn(labels, slot) ? labels[slot] : describeWidgetBindingValue(binding.value);
-    if (!value) continue;
-    const field = fields.find((entry) => entry.path === slot);
-    return field ? t('widgetFrame.groupInputsValue', { field: field.title, value }) : value;
-  }
-  return null;
-}
-
-/** The group value a child follows, when one of its inputs follows a slot the group fills. */
-export function readWidgetGroupFollowedValue(
-  instance: Pick<WidgetInstanceV1, 'bindings'>,
-  context: WidgetInputBindingsV1 | undefined,
-  labels?: WidgetBindingValueLabels,
-): string | null {
-  if (!context) return null;
-  for (const binding of Object.values(instance.bindings)) {
-    if (binding.kind !== 'context') continue;
-    const provided: WidgetInputBindingV1 | undefined = context[binding.slot];
-    if (provided?.kind === 'value')
-      return (
-        (labels && Object.hasOwn(labels, binding.slot) ? labels[binding.slot] : describeWidgetBindingValue(provided.value)) ??
-        t('widgetFrame.followingGroup')
-      );
-  }
-  return null;
+  const pin = readWidgetGroupHeaderBinding(context, readings);
+  return pin ? t('widgetFrame.groupInputsValue', { field: pin.title, value: pin.value }) : null;
 }
 
 /**
@@ -138,38 +107,14 @@ export function buildWidgetGroupInputsCandidate(
   };
 }
 
-/** The group's slots for a child's own Edit inputs: following the group is one of its choices. */
-export function widgetGroupSurfaceContext(
-  base: WidgetSurfaceContext,
-  context: WidgetInputBindingsV1 | undefined,
-  labels?: WidgetBindingValueLabels,
-): WidgetSurfaceContext {
-  if (!context) return base;
-  const slots: Record<
-    string,
-    NonNullable<WidgetSurfaceContext['slots']>[string]
-  > = { ...base.slots };
-  for (const [slot, binding] of Object.entries(context)) {
-    if (binding.kind !== 'value') continue;
-    slots[slot] = {
-      label: t('widgetFrame.followingGroup'),
-      value: {
-        value: binding.value,
-        label: (labels && Object.hasOwn(labels, slot) ? labels[slot] : describeWidgetBindingValue(binding.value)) ?? slot,
-      },
-    };
-  }
-  return { ...base, slots };
-}
-
 /** A group header's source: the group's own chosen value, with the pin it is set by. */
 export function widgetGroupPinnedSource(value: string): HappierWidgetFrameSourceDescriptor {
   return { binding: 'pin', text: value };
 }
 
 /**
- * A grouped widget's source when it follows the group (lab wginputs): "Following group · happier" —
- * the group's value, not each widget's resolved target. A cell with room keeps the phrase and falls
+ * A grouped widget's source (lab wginputs): "Following group · Last 90 days". A cell
+ * with room keeps the phrase and falls
  * back to the value when the frame narrows; a half cell shows the follow glyph and the value at once.
  * Either way the phrase is the line's accessible name.
  */

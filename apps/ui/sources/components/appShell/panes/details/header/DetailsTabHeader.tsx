@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_ICON_BUTTON_SIZE, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { PaneHeader, PaneHeaderLineView, type PaneHeaderLineSegment } from '@/components/appShell/panes/PaneHeader';
-import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
+import { useClaimedStackHeaderActions, useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -14,12 +14,15 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
 import { DETAILS_TAB_HEADER_METRICS } from './detailsTabHeaderMetrics';
+import { PhoneDetailsStartContext } from '../PhoneDetailsStartSheet';
 import { PaneHeaderShade } from '@/components/appShell/panes/paneHeaderScroll';
+import { resolvePaneHeaderColumnMaxWidthPx } from '@/components/appShell/panes/paneHeaderColumn';
 
 /**
  * True while an entity header's actions (`actionsFit="compact"`) would leave its title less room than
  * they take: actions with a compact form take it (the "need you" pill becomes its count, rare entries
- * fold into ⋯), so the name stays readable. The header's one fit decision; consumers only read it.
+ * fold into ⋯), so the name stays readable. The header's one fit decision; consumers only read it. The facts line
+ * reads it too (a Session's role chip takes its mark).
  */
 export const DetailsTabHeaderActionsCompactContext = React.createContext(false);
 
@@ -57,7 +60,7 @@ export type DetailsTabHeaderProps = Readonly<{
     /** The thing this tab shows, in its own words: the file name, the commit subject, the stash as a place. */
     title: string;
     leading?: React.ReactNode;
-    titleControl?: React.ReactNode;
+    titleControl?: React.ComponentProps<typeof PaneHeader>['titleControl'];
     titleTextStyle?: React.ComponentProps<typeof PaneHeader>['titleTextStyle'];
     meta?: readonly DetailsTabHeaderMetaFact[];
     /** A live status or presence leaf; its own subscription keeps ticking out of the header owner. */
@@ -94,6 +97,8 @@ export type DetailsTabHeaderProps = Readonly<{
      * header's actions stay in the band and take their compact form instead (`DetailsTabHeaderActionsCompactContext`).
      */
     actionsFit?: 'wrap' | 'compact';
+    /** The content column under the header (a Session's conversation): the band's contents stand on its edges. */
+    columnMaxWidthPx?: number;
     testID?: string;
 }>;
 
@@ -105,11 +110,13 @@ function toLineSegments(meta: readonly DetailsTabHeaderMetaFact[] | undefined): 
             if (fact.removed > 0) segments.push({ text: `−${fact.removed}`, tone: 'removed' });
             continue;
         }
-        segments.push(fact.icon ? { text: fact.text, icon: fact.icon,
+        const shrink = fact.shrink ? { shrink: true as const } : {};
+        segments.push(fact.icon ? { text: fact.text, icon: fact.icon, ...shrink,
             ...(fact.onPress ? { onPress: fact.onPress, testID: fact.testID, ...(fact.accessibilityLabel ? { accessibilityLabel: fact.accessibilityLabel } : {}) } : {}) }
             : fact.tone === 'failure' ? { text: fact.text, failure: true,
                 ...(fact.onPress ? { onPress: fact.onPress, testID: fact.testID, ...(fact.accessibilityLabel ? { accessibilityLabel: fact.accessibilityLabel } : {}) } : {}) }
-            : fact.tone === 'strong' ? { text: fact.text, emphasis: true } : fact.text);
+            : fact.tone === 'strong' ? { text: fact.text, emphasis: true, ...shrink }
+            : fact.shrink ? { text: fact.text, shrink: true } : fact.text);
     }
     return segments;
 }
@@ -130,10 +137,22 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const metrics = DETAILS_TAB_HEADER_METRICS[phone ? 'phone' : 'pane'];
     const styles = stylesheet;
     const testID = props.testID ?? 'details-tab-header';
+    const columnRootPx = props.columnMaxWidthPx === undefined ? null
+        : resolvePaneHeaderColumnMaxWidthPx(props.columnMaxWidthPx) + metrics.paddingStartPx + metrics.paddingEndPx;
+    // Everything beneath the band stands on the band's column too.
+    const belowColumn = columnRootPx === null || !Number.isFinite(columnRootPx) ? null
+        : { alignSelf: 'center' as const, width: '100%' as const, maxWidth: columnRootPx };
     const segments = React.useMemo(() => toLineSegments(props.meta), [props.meta]);
 
     // The pane's own controls (⤢, close), when the pane showing this tab has no bar of its own.
-    const paneControls = useClaimedStackHeaderActions({ scopeOnly: true });
+    // The rows the pane lends with them (a phone group's other pages, pin, close) go in this header's own `⋯`, or in the
+    // page's own `menu` when it brings one (that page draws them, `useLentHeaderMenuRows`): never a second `⋯`.
+    const paneControls = useClaimedStackHeaderActions({ scopeOnly: true, drawsMenuRows: true });
+    // The phone Start sheet is a floating layer: its close sits beside the title (lab flows `askP`),
+    // not on a row of its own beneath the band.
+    const inStartSheet = React.useContext(PhoneDetailsStartContext) !== null;
+    const sheetBand = phone && inStartSheet;
+    const stripMenu = useLentHeaderMenuRows();
     // On the navigation plane (a side panel standing on the canvas) the header takes the plane's paint.
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
     // An entity page's navigation band on a phone stays a band; elsewhere a phone takes the large title.
@@ -171,7 +190,7 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     // `⋯` and the pane's own controls stay in the band beside the title, so the title never has their room.
     // The trailing group is measured with or without a `⋯`; the fit below counts it explicitly either way.
     const menuSlot = HAPPIER_ICON_BUTTON_SIZE + theme.space.s4;
-    const menuForced = props.menu !== undefined || (props.menuActions?.length ?? 0) > 0;
+    const menuForced = props.menu !== undefined || (props.menuActions?.length ?? 0) > 0 || (stripMenu?.length ?? 0) > 0;
     const roomBesideTitle = rowRoom - (band.trailing - (band.trailingMenu ? menuSlot : 0));
     const bandRoom = roomBesideTitle - (menuForced ? menuSlot : 0);
     // The actions keep their place beside the title while they leave it at least as much room as they
@@ -297,7 +316,8 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
         ...(button.busy ? { loading: true } : {}),
         onSelect: button.onPress,
     }));
-    const menuActions = [...foldedActions, ...(props.menuActions ?? [])];
+    // The tab's own rows (pin, close) come last, after what the page does: the strip gave them to this header.
+    const menuActions = [...foldedActions, ...(props.menuActions ?? []), ...(stripMenu ?? [])];
     const menu = props.menu ?? (menuActions.length > 0 || iconsFolded ? (
         <PageHeaderMenu testID={`${testID}.menu`} actions={menuActions}
             content={iconsFolded ? <View testID={`${testID}.foldedIcons`} style={styles.foldedIcons}>{props.actions}</View> : undefined} />
@@ -329,7 +349,8 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const phoneIconsFit = band.actions === 0 || rowRoom - menuSlot - band.actions >= band.actions;
     const phoneIconsInBand = phone && Boolean(iconActions) && !props.controls && buttonList.length === 0 && phoneIconsFit;
     const bandActions = phone
-        ? (phoneIconsInBand ? <View style={styles.bandActions}>{iconActions}{menu}</View> : (menu ?? undefined))
+        ? (sheetBand && paneControls ? <View style={styles.bandActions}>{phoneIconsInBand ? iconActions : null}{menu}{paneControls}</View>
+            : phoneIconsInBand ? <View style={styles.bandActions}>{iconActions}{menu}</View> : (menu ?? undefined))
         : wideActions || menu || paneControls ? (
             <View style={styles.bandActions}>
                 {actionsBelow ? null : wideActions}
@@ -359,13 +380,13 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     ) : null;
     const phoneToolbar = props.actionsFit === 'compact' ? (props.controls ? (
         <View style={styles.controls}>{controls}</View>
-    ) : null) : phone && (props.controls || (props.actions && !phoneIconsInBand) || buttons || paneControls) ? (
+    ) : null) : phone && (props.controls || (props.actions && !phoneIconsInBand) || buttons || (paneControls && !sheetBand)) ? (
         <View style={styles.controls}>
             {controls}
             <View style={styles.grow} />
             {phoneIconsInBand ? null : iconActions}
             {buttons}
-            {paneControls}
+            {sheetBand ? null : paneControls}
         </View>
     ) : controlsBelow || actionsBelow ? (
         <View style={styles.controls}>
@@ -386,9 +407,10 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
 
     return (
         <View testID={`${testID}.root`} onLayout={(event) => {
-            measure('root')(event);
+            // Over a content column the fit is judged in the column's room, not the whole pane's.
+            const width = Math.round(columnRootPx === null ? event.nativeEvent.layout.width : Math.min(event.nativeEvent.layout.width, columnRootPx));
+            setBand((current) => current.root === width ? current : { ...current, root: width });
             if (props.actionsFit === 'compact') {
-                const width = Math.round(event.nativeEvent.layout.width);
                 setEntityFit((current) => current.root === width ? current : { ...current, root: width });
             }
         }} style={[styles.root, { backgroundColor: onNavigationPlane ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') }]}>
@@ -401,22 +423,23 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
                 overline={props.overline}
                 navigation={props.navigation}
                 shade={false}
-                titleNumberOfLines={largeTitle ? null : 1}
+                titleNumberOfLines={largeTitle ? undefined : 1}
                 onTitleNaturalWidth={largeTitle ? undefined : setTitleNeed}
                 lineTrailing={props.actionsFit !== 'compact' && !phone && !controlsBelow ? controls : undefined}
                 lineEnd={props.metaTrailing}
                 line={segments.length > 0 || props.metaLeading ? {
                     segments,
                     leading: props.metaLeading ? <View style={styles.liveFacts} onLayout={phone ? undefined : measureLeading}>
-                        {props.metaLeading}
+                        <DetailsTabHeaderActionsCompactContext.Provider value={actionsCompact}>{props.metaLeading}</DetailsTabHeaderActionsCompactContext.Provider>
                     </View> : undefined,
                     leadingSeparated: leadingWords,
                 } : null}
                 actions={props.actionsFit === 'compact' ? entityActions ?? undefined : bandActions}
                 size={largeTitle ? 'large' : 'band'}
+                columnMaxWidthPx={props.columnMaxWidthPx}
             />
             {props.body || phoneToolbar ? (
-                <View style={[styles.below, { paddingLeft: metrics.paddingStartPx, paddingRight: metrics.paddingEndPx }]}>
+                <View style={[styles.below, { paddingLeft: metrics.paddingStartPx, paddingRight: metrics.paddingEndPx }, belowColumn]}>
                     {phoneToolbar}
                     {props.body ? (
                         typeof props.body === 'string'
@@ -425,7 +448,7 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
                     ) : null}
                 </View>
             ) : null}
-            {props.notice ?? null}
+            {belowColumn && props.notice ? <View style={belowColumn}>{props.notice}</View> : props.notice ?? null}
             {lineMeasure}
             {/* One shade under the whole header stack: band, controls row, body and notice. */}
             <PaneHeaderShade />

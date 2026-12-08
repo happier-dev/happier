@@ -1,0 +1,109 @@
+{
+  "basis": "Signed-in cold Home with a populated first usable viewport. The core roster target is four HTTP requests. Allow one exact personal layout read when the cold viewport has no current layout projection. Application bodies reserve compact bootstrap facts, one page of row summaries, and the addressed layout. Legacy membership reads can open selected headers directly. The exact Home layout read serves the viewport. Inventory-driven Artifact query-hint repair has zero HTTP and SQL allowance in this journey. Asset requests that appear in the HTTP census are evaluated individually. Push bytes remain in the regular census byte table.",
+  "operations": [
+    {
+      "id": "load-shell",
+      "consumer": "Browser document",
+      "reason": "feature",
+      "why": "Load the authenticated app entry document for the cold navigation.",
+      "http": [
+        {
+          "endpoint": "GET /",
+          "count": 1,
+          "bytes": 16384
+        }
+      ]
+    },
+    {
+      "id": "bootstrap-identity",
+      "consumer": "Home authentication and navigation",
+      "reason": "security",
+      "why": "Resolve authenticated feature and Account policy at bootstrap.",
+      "http": [
+        {
+          "endpoint": "GET /v1/features/authenticated",
+          "count": 1,
+          "bytes": 8192
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v1/features/authenticated",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "restore-preferences",
+      "consumer": "Home navigation and Session list",
+      "reason": "feature",
+      "why": "Read preferences that affect the first rendered Home from the Account settings projection.",
+      "http": [
+        {
+          "endpoint": "GET /v2/account/settings",
+          "count": 1,
+          "bytes": 4096
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "GET /v2/account/settings",
+          "verb": "SELECT",
+          "table": "AccountSettingsSnapshot",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "first-roster",
+      "consumer": "Home Session list",
+      "reason": "feature",
+      "why": "Read the first authorized viewport of Sessions with the ordering and summary fields it renders. Apply current access before the page limit and continue from the page cursor when more rows are needed.",
+      "http": [
+        {
+          "endpoint": "POST /v2/sessions/query",
+          "count": 1,
+          "bytes": 32768
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v2/sessions/query",
+          "verb": "SELECT",
+          "table": "Account",
+          "count": 1
+        },
+        {
+          "endpoint": "POST /v2/sessions/query",
+          "verb": "SELECT",
+          "table": "Session",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "id": "restore-home-layout",
+      "consumer": "Home widgets and section visibility",
+      "reason": "feature",
+      "why": "Read the exact personal layout Artifact to resolve which sections and widgets this Account draws. A current held revision serves subsequent presentation.",
+      "http": [
+        {
+          "endpoint": "POST /v1/artifacts/read",
+          "count": 1,
+          "bytes": 8192
+        }
+      ],
+      "sql": [
+        {
+          "endpoint": "POST /v1/artifacts/read",
+          "verb": "SELECT",
+          "table": "Artifact",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "responseBytes": "decodedBytes"
+}

@@ -78,6 +78,10 @@ function harness(
   let selectedAccountId = 'selected-account';
   let revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
   let token = 'selected-account-token';
+  let groupMember: string | null = 'selected-account';
+  let groupGeneration = 1;
+  let configurationRevision: string | null = null;
+  let selectedGroup: { groupId: string; generation: number } | undefined;
   const refreshAfterAuthFailure = vi.fn<ConnectedAccountRequestAuthService['refreshAfterAuthFailure']>(async () => {
     token = 'refreshed-selected-account-token';
     revision = 'csr_1123456789ABCDEFGHJKMNPQRS';
@@ -85,11 +89,13 @@ function harness(
   });
   const requestAuth = {
     lookupRequestAuth: vi.fn<ConnectedAccountRequestAuthService['lookupRequestAuth']>(async () => ({
-      accessToken: token,
+      headers: { authorization: `Bearer ${token}` },
+      facts: {},
       credentialContext: {
         account: { service, accountId: selectedAccountId },
         credentialRevision: revision,
         failingAccessTokenFingerprint: `sha256:${'a'.repeat(64)}`,
+        ...(selectedGroup ? { group: selectedGroup } : {}),
       },
     })),
     refreshAfterAuthFailure,
@@ -98,21 +104,32 @@ function harness(
   // Catalog observation uses explicit operation bindings. These persistent-store,
   // UI selection and credential boundaries must never be needed for native OAuth.
   const outsideObservation = async (): Promise<never> => { throw new Error('outside catalog observation'); };
+  const resolveTarget = vi.fn(async (target: Parameters<Parameters<typeof createConnectedAccountPurposeBindingOwner>[0]['resolveTarget']>[0]) => {
+    const account = target.kind === 'account' ? target.account
+      : groupMember ? { service: target.service, accountId: groupMember } : null;
+    return account ? { account, displayName: account.accountId,
+      ...(target.kind === 'group' ? { group: { groupId: target.groupId, generation: groupGeneration } } : {}) } : null;
+  });
   const bindingOwner = createConnectedAccountPurposeBindingOwner({
     store: { read: outsideObservation, update: outsideObservation, subscribe: () => ({ dispose() {} }) },
     selectTarget: outsideObservation,
-    resolveTarget: outsideObservation,
+    resolveTarget,
+    resolveCredentialRevision: async () => revision,
+    resolveCredentialConfigurationRevision: async () => configurationRevision,
     materializeAccount: outsideObservation,
     projectTargetAccounts: outsideObservation,
     assertTargetAccountMaterializable: outsideObservation,
   });
   const observation = createAgentProviderCatalogObservationService({
+    readBindingObservation: input => bindingOwner.readBindingObservation(input),
     activatePurposeBindings: ({ subject, bindings, ...rest }) => {
       if (subject.kind !== 'agent_catalog_observation') {
         throw new Error('agent catalog observation test received an unexpected binding subject');
       }
       const binding = bindings[0];
       if (binding?.target.kind === 'account') selectedAccountId = binding.target.account.accountId;
+      selectedGroup = binding?.target.kind === 'group'
+        ? { groupId: binding.target.groupId, generation: groupGeneration } : undefined;
       return bindingOwner.activatePurposeBindings({
         ...rest, bindings,
         subject: { ...subject, isCurrent: () => current && subject.isCurrent() },
@@ -131,7 +148,10 @@ function harness(
     scheduler,
     now: (() => { let value = 10; return () => value += 1; })(),
   });
-  return { observation, requestAuth, refreshAfterAuthFailure, redacted, setCurrent: (value: boolean) => { current = value; } };
+  return { observation, requestAuth, refreshAfterAuthFailure, redacted, resolveTarget,
+    setGroupMember: (accountId: string | null) => { groupMember = accountId; groupGeneration += 1; },
+    setConfigurationRevision: (value: string) => { configurationRevision = value; },
+    setCurrent: (value: boolean) => { current = value; } };
 }
 
 function input(selection: 'selected-account' | 'other-account' = 'selected-account') {
@@ -152,6 +172,81 @@ function input(selection: 'selected-account' | 'other-account' = 'selected-accou
 }
 
 describe('Agent Provider catalog observation', () => {
+  it('retains an exact native credential observation after more than 64 other identities', async () => {
+    let requests = 0;
+    const h = harness(async () => { requests++; return response(200, ['native-model']); });
+    const native = (index: number) => ({ ...input(), service, target: { status: 'ready' as const, endpointUrl: 'https://api.anthropic.com/', headerBindings: [{ name: 'authorization', format: 'bearer' as const }], credentialValue: `native-${index}`,
+      credentialFingerprint: `sha256:${index.toString(16).padStart(8, '0')}${'a'.repeat(56)}` } });
+    const first = await h.observation.observeNative(native(0));
+    for (let index = 1; index <= 65; index++) await h.observation.observeNative(native(index));
+    expect(await h.observation.observeNative({ ...native(0), currentOnly: true })).toEqual(first);
+    expect(requests).toBe(66);
+  });
+  it('reads the exact source observation without dispatch for current-only admission and withdraws a failed refresh', async () => {
+    let models = ['gpt-6.1-sol'];
+    let status = 200;
+    let requests = 0;
+    const h = harness(async () => { requests++; return response(status, models); });
+    expect(await h.observation.observe({ ...input(), currentOnly: true })).toMatchObject({ source: 'static' });
+    expect(h.requestAuth.lookupRequestAuth).not.toHaveBeenCalled();
+    expect(requests).toBe(0);
+    const first = await h.observation.observe(input());
+    expect(first).toMatchObject({ source: 'dynamic', models: [{ id: 'gpt-6.1-sol' }] });
+    expect(await h.observation.observe({ ...input(), currentOnly: true })).toEqual(first);
+    expect(await h.observation.observe({ ...input('other-account'), currentOnly: true })).toMatchObject({ source: 'static' });
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(1);
+    expect(requests).toBe(1);
+    models = ['gpt-6.1-terra'];
+    const changed = await h.observation.observe(input());
+    expect(changed).toMatchObject({ source: 'dynamic', models: [{ id: 'gpt-6.1-terra' }] });
+    expect(await h.observation.observe({ ...input(), currentOnly: true })).toEqual(changed);
+    status = 503;
+    await h.observation.observe(input());
+    expect(await h.observation.observe({ ...input(), currentOnly: true })).toMatchObject({ source: 'dynamic', stale: true });
+    expect(requests).toBe(3);
+  });
+
+  it('reads an explicitly empty observation without acquiring credentials or restoring declared fallback models', async () => {
+    const transport = vi.fn<ProviderProbeTransport>(async () => response(200, []));
+    const h = harness(transport);
+    expect(await h.observation.observe(input())).toMatchObject({ source: 'dynamic', models: [] });
+    const acquisitions = h.requestAuth.lookupRequestAuth.mock.calls.length;
+    for (let index = 0; index < 4; index++) {
+      expect(await h.observation.observe({ ...input(), currentOnly: true })).toMatchObject({ source: 'dynamic', models: [] });
+    }
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(acquisitions);
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('reads recorded pool identity without selecting a member when the pool is empty or advances', async () => {
+    const transport = vi.fn<ProviderProbeTransport>(async () => response(200, []));
+    const h = harness(transport);
+    const groupInput = { ...input(), binding: { purpose,
+      target: { kind: 'group' as const, service, groupId: 'selected-pool' } } };
+    await h.observation.observe(groupInput);
+    const acquisitions = h.requestAuth.lookupRequestAuth.mock.calls.length;
+    h.resolveTarget.mockClear();
+    expect(await h.observation.observe({ ...groupInput, currentOnly: true })).toMatchObject({ source: 'dynamic', models: [] });
+    expect(h.resolveTarget).toHaveBeenCalledTimes(1);
+    h.setGroupMember(null);
+    expect(await h.observation.observe({ ...groupInput, currentOnly: true })).toMatchObject({ source: 'static' });
+    expect(h.resolveTarget).toHaveBeenCalledTimes(2);
+    h.setGroupMember('other-account');
+    expect(await h.observation.observe({ ...groupInput, currentOnly: true })).toMatchObject({ source: 'static' });
+    expect(h.resolveTarget).toHaveBeenCalledTimes(3);
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(acquisitions);
+    expect(transport).toHaveBeenCalledOnce();
+  });
+
+  it('withdraws a cached catalog when selected source configuration changes without borrowing credentials', async () => {
+    const h = harness(async () => response(200, ['configured-model']));
+    await h.observation.observe(input());
+    const acquisitions = h.requestAuth.lookupRequestAuth.mock.calls.length;
+    h.setConfigurationRevision('configuration-2');
+    expect(await h.observation.observe({ ...input(), currentOnly: true })).toMatchObject({ source: 'static' });
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(acquisitions);
+  });
+
   it('retains the successful observation time when a refresh fails', async () => {
     let status = 200;
     const h = harness(async () => response(status, ['listed']));
@@ -160,6 +255,98 @@ describe('Agent Provider catalog observation', () => {
     status = 503;
     const failed = await h.observation.observe(input());
     expect(failed).toMatchObject({ observedAt: success.observedAt, stale: true });
+  });
+
+  it('does not spend a longer catalog wait on another callers shorter deadline', async () => {
+    let transportCompleted = false;
+    let releaseTransport!: () => void;
+    const transportGate = new Promise<void>(resolve => { releaseTransport = resolve; });
+    const h = harness(async () => {
+      await transportGate;
+      transportCompleted = true;
+      return response(200, ['longer-wait']);
+    });
+    const native = { ...input(), service, target: {
+      status: 'ready' as const, endpointUrl: 'https://api.anthropic.com/',
+      headerBindings: [{ name: 'x-api-key', format: 'raw' as const }],
+      credentialValue: 'helper', credentialFingerprint: 'sha256:' + 'a'.repeat(64),
+    } };
+    const short = h.observation.observeNative({ ...native, operationId: 'short-deadline', wallDeadlineAtMs: Date.now() + 50, signal: AbortSignal.timeout(50) });
+    const shortRejected = expect(short).rejects.toBeInstanceOf(ProviderProbeCancelledError);
+    const longer = h.observation.observeNative({ ...native, operationId: 'long-deadline', wallDeadlineAtMs: Date.now() + 1000, signal: AbortSignal.timeout(1000) });
+    try {
+      await shortRejected;
+      expect(transportCompleted).toBe(false);
+    } finally {
+      releaseTransport();
+    }
+    await expect(longer).resolves.toMatchObject({ source: 'dynamic', models: [{ id: 'longer-wait' }] });
+  });
+
+  it('keeps native gateway prefixes, header modes and credentials isolated in observation caches', async () => {
+    const requests: Array<{ url: string; headers: Readonly<Record<string, string>> }> = [];
+    const h = harness(async request => {
+      requests.push({ url: request.url, headers: request.headers });
+      return response(200, [`observed-${requests.length}`]);
+    });
+    const native = (endpointUrl: string, token = 'helper-key', apiKeyOnly = false) => ({
+      ...input(), service,
+      target: {
+        status: 'ready' as const, credentialValue: token,
+        credentialFingerprint: `sha256:${(token === 'helper-key' ? 'c' : 'd').repeat(64)}`,
+        endpointUrl,
+        headerBindings: apiKeyOnly
+          ? [{ name: 'x-api-key', format: 'raw' as const }]
+          : [{ name: 'x-api-key', format: 'raw' as const }, { name: 'authorization', format: 'bearer' as const }],
+      },
+    });
+    const first = native('https://gateway.example/one/anthropic/');
+    await expect(h.observation.observeNative(first)).resolves.toMatchObject({ source: 'dynamic', models: [{ id: 'observed-1' }] });
+    expect(requests[0]).toMatchObject({
+      url: 'https://gateway.example/one/anthropic/v1/models?limit=1000',
+      headers: { 'x-api-key': 'helper-key', authorization: 'Bearer helper-key', 'anthropic-version': '2023-06-01' },
+    });
+    expect(requests[0]?.headers).not.toHaveProperty('anthropic-beta');
+    expect(await h.observation.observeNative({ ...first, currentOnly: true })).toMatchObject({ models: [{ id: 'observed-1' }] });
+
+    for (const distinct of [
+      native('https://gateway.example/two/anthropic/'),
+      native('https://other-gateway.example/one/anthropic/'),
+      native('https://gateway.example/one/anthropic/', 'other-key'),
+      native('https://gateway.example/one/anthropic/', 'helper-key', true),
+    ]) {
+      await expect(h.observation.observeNative({ ...distinct, currentOnly: true })).resolves.toMatchObject({ source: 'static' });
+    }
+    await h.observation.observeNative(native('https://gateway.example/one/anthropic/', 'helper-key', true));
+    expect(requests[1]?.headers).toMatchObject({ 'x-api-key': 'helper-key' });
+    expect(requests[1]?.headers).not.toHaveProperty('authorization');
+    expect(h.requestAuth.lookupRequestAuth).not.toHaveBeenCalled();
+  });
+
+  it('passes the native certificate pin to the transport and separates observations when it rotates', async () => {
+    const transport = vi.fn<ProviderProbeTransport>(async request =>
+      response(200, [request.tlsCertificateSha256 === 'a'.repeat(64) ? 'first-pin-model' : 'second-pin-model']));
+    const h = harness(transport);
+    const native = {
+      ...input(),
+      service,
+      target: {
+        status: 'ready' as const, endpointUrl: 'https://gateway.example/cloud',
+        headerBindings: [{ name: 'authorization', format: 'bearer' as const }],
+        credentialValue: 'gateway-token', credentialFingerprint: `sha256:${'c'.repeat(64)}`,
+      },
+    };
+    const firstPin = { ...native, target: { ...native.target, tlsCertificateSha256: 'a'.repeat(64) } };
+    const rotated = { ...native, target: { ...native.target, tlsCertificateSha256: 'b'.repeat(64) } };
+
+    await expect(h.observation.observeNative(firstPin)).resolves.toMatchObject({ models: [{ id: 'first-pin-model' }] });
+    expect(transport.mock.calls[0]?.[0]).toMatchObject({
+      url: 'https://gateway.example/cloud/v1/models?limit=1000',
+      headers: { authorization: 'Bearer gateway-token' },
+      tlsCertificateSha256: firstPin.target.tlsCertificateSha256,
+    });
+    await expect(h.observation.observeNative({ ...rotated, currentOnly: true })).resolves.toMatchObject({ source: 'static' });
+    await expect(h.observation.observeNative(rotated)).resolves.toMatchObject({ models: [{ id: 'second-pin-model' }] });
   });
 
   it('uses a native OAuth bearer through the same catalog observation owner', async () => {
@@ -172,8 +359,10 @@ describe('Agent Provider catalog observation', () => {
     await expect(h.observation.observeNative({
       ...input(),
       service,
-      credential: {
-        accessToken: 'native-oauth-token',
+      target: {
+        status: 'ready' as const, endpointUrl: 'https://api.anthropic.com/',
+        headerBindings: [{ name: 'authorization', format: 'bearer' as const }],
+        credentialValue: 'native-oauth-token',
         credentialFingerprint: `sha256:${'b'.repeat(64)}`,
       },
     })).resolves.toMatchObject({
@@ -192,8 +381,10 @@ describe('Agent Provider catalog observation', () => {
       ...input(),
       consumer: { pluginId: 'external.agent', localId: 'assistant' },
       service,
-      credential: {
-        accessToken: 'native-oauth-token',
+      target: {
+        status: 'ready' as const, endpointUrl: 'https://api.anthropic.com/',
+        headerBindings: [{ name: 'authorization', format: 'bearer' as const }],
+        credentialValue: 'native-oauth-token',
         credentialFingerprint: `sha256:${'b'.repeat(64)}`,
       },
     })).resolves.toMatchObject({ source: 'static', refreshError: true });
@@ -217,7 +408,7 @@ describe('Agent Provider catalog observation', () => {
     });
     expect(requests[0]).toMatchObject({ authorization: 'Bearer selected-account-token' });
     expect(requests[0]).not.toHaveProperty('x-api-key');
-    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(2);
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(1);
 
     models = [];
     await expect(h.observation.observe(input())).resolves.toMatchObject({ source: 'dynamic', models: [], stale: false });
@@ -236,42 +427,6 @@ describe('Agent Provider catalog observation', () => {
     await expect(h.observation.observe(input())).resolves.toMatchObject({
       source: 'dynamic', stale: true, models: [{ id: 'curated', name: 'Curated name', description: 'Curated presentation' }],
     });
-  });
-
-  it('keeps a retained native catalog current when only local scheduler capacity is unavailable', async () => {
-    const scheduler = createProviderProbeScheduler({ maxConcurrentOperations: 1, maxPendingOperations: 1 });
-    const h = harness(async () => response(200, ['api-only']), scheduler);
-    await expect(h.observation.observe(input())).resolves.toMatchObject({
-      source: 'dynamic', stale: false, models: [{ id: 'api-only' }],
-    });
-
-    // Success and refusal are two arms of one lane result, so the waiter's
-    // unavailable answer stays part of the scheduled result type.
-    type LaneResult = Readonly<{ status: 'success' | 'error' }>;
-    let releaseActive!: () => void;
-    const active = scheduler.runCatalog<LaneResult>(
-      'occupied',
-      'manual_refresh',
-      () => new Promise<LaneResult>((resolve) => {
-        releaseActive = () => resolve({ status: 'success' });
-      }),
-      { unavailable: () => ({ status: 'error' }) },
-    );
-    const queued = scheduler.runCatalog<LaneResult>(
-      'queued',
-      'manual_refresh',
-      async () => ({ status: 'success' }),
-      { unavailable: () => ({ status: 'error' }) },
-    );
-    await vi.waitFor(() => expect(releaseActive).toBeTypeOf('function'));
-
-    await expect(h.observation.observe(input())).resolves.toMatchObject({
-      source: 'dynamic', stale: false, refreshError: true, models: [{ id: 'api-only' }],
-    });
-
-    releaseActive();
-    await expect(active).resolves.toMatchObject({ status: 'success' });
-    await expect(queued).resolves.toMatchObject({ status: 'success' });
   });
 
   it('keeps the static catalog when the selected endpoint has no fixed URL', async () => {
@@ -311,17 +466,17 @@ describe('Agent Provider catalog observation', () => {
     const h = harness(async () => response(statuses.shift() ?? 500, ['curated']));
     await expect(h.observation.observe(input())).resolves.toMatchObject({ source: 'dynamic' });
     expect(h.refreshAfterAuthFailure).toHaveBeenCalledOnce();
-    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(3);
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(2);
 
     const forbidden = harness(async () => response(403));
     await forbidden.observation.observe(input());
     expect(forbidden.refreshAfterAuthFailure).not.toHaveBeenCalled();
-    expect(forbidden.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(2);
+    expect(forbidden.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(1);
 
     const repeated = harness(async () => response(401));
     await repeated.observation.observe(input());
     expect(repeated.refreshAfterAuthFailure).toHaveBeenCalledOnce();
-    expect(repeated.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(3);
+    expect(repeated.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(2);
   });
 
   it('uses the catalog observation caller signal before joining shared work, not during recovery or retry', async () => {
@@ -333,12 +488,8 @@ describe('Agent Provider catalog observation', () => {
       source: 'dynamic',
     });
 
-    expect(h.requestAuth.lookupRequestAuth).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ signal }),
-    );
     expect(h.refreshAfterAuthFailure.mock.calls[0]?.[0]).not.toHaveProperty('signal');
-    for (const [lookup] of h.requestAuth.lookupRequestAuth.mock.calls.slice(1)) {
+    for (const [lookup] of h.requestAuth.lookupRequestAuth.mock.calls) {
       expect(lookup).not.toHaveProperty('signal');
     }
   });
@@ -380,7 +531,8 @@ describe('Agent Provider catalog observation', () => {
       signal: secondController.signal,
       isCurrent: () => !secondController.signal.aborted,
     });
-    await vi.waitFor(() => expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(h.resolveTarget).toHaveBeenCalledTimes(2));
+    expect(h.requestAuth.lookupRequestAuth).toHaveBeenCalledOnce();
 
     firstController.abort();
     await expect(first).rejects.toBeInstanceOf(ProviderProbeCancelledError);

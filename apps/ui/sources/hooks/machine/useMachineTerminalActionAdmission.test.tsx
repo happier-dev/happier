@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
-import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, renderHook, renderScreen } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { storage } from '@/sync/domains/state/storage';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -16,7 +17,7 @@ import { EmbeddedTerminalPaneFrame } from '@/components/terminal/embedded/Embedd
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { resolveSessionTerminalIdentity } from '@/components/sessions/terminal/sessionTerminalMode';
 import { initializeSessionTerminalWorkspaceForScope, readSessionTerminalWorkspaceForScope } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -30,11 +31,14 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { flushHookEffects } from '@/dev/testkit';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 
-// The Home answers Machine list and batched row reads for the one Machine Bob owns.
+let bobInstallationPublicKey: string | null = null;
+
+// The Home answers Machine list and batched row reads for the one installed Machine Bob owns.
 function serveBobMachine(request: Readonly<{ path: string; method: string; body?: unknown }>): Response | undefined {
-    const machine = createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' });
+    const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' }),
+        ...(bobInstallationPublicKey ? { installationPublicKey: bobInstallationPublicKey } : {}) };
     if (request.path === '/v1/machines') return Response.json([machine]);
     if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
         return createMachineReadBatchResponseFixture(request.body, id => id === machine.id ? machine : null);
@@ -42,17 +46,42 @@ function serveBobMachine(request: Readonly<{ path: string; method: string; body?
     return undefined;
 }
 
+/** Served Bob Homes with their Home identity and the real relay own-Machine terminal Actions use since 297471a2e97. */
+async function serveBobActionHomes(params: Parameters<typeof serveActionHomes>[0]) {
+    bobInstallationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>> | null = null;
+    // A present-user Account on an identified Home takes the relay; other Homes keep their incumbent transport.
+    const homes = params.homes.map(home => home.currentAccount && !home.serverIdentityId
+        ? { ...home, serverIdentityId: `srv_${new URL(home.serverUrl).hostname.replace(/[^a-z0-9]/gi, '_')}` } : home);
+    const served = await serveActionHomes({ ...params, homes,
+        route: async request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: { terminal: {
+                    embeddedPty: { enabled: true }, transport: { byteStream: { enabled: true } },
+                } } }));
+            }
+            return (relay && await relay.handle(request)) || params.route(request);
+        } });
+    relay = await createServedTerminalActionRelay({ machineIds: ['machine'],
+        homes: homes.flatMap(home => home.serverIdentityId ? [{ serverId: served.homes[home.key]!.id, serverUrl: home.serverUrl,
+            serverIdentityId: home.serverIdentityId, accountId: home.accountId }] : []),
+        machineRpc: request => rpc(request) });
+    return served;
+}
+
 async function serveTerminalApprovalHome(serverUrl: string) {
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'bob', encryptionMode: 'plain' });
-    const home = await serveActionHomes({ homes: [{ key: 'session', serverUrl, accountId: 'bob', currentAccount: true,
+    const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl, accountId: 'bob', currentAccount: true,
         settings: { actionsSettingsV1: { v: 1, actions: { 'machines.terminal.open': { approvalRequiredSurfaces: ['ui'] } } } } }],
         route: request => artifacts.handle(`${request.path}${request.url.search}`, { method: request.method, headers: request.headers,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
             ?? serveBobMachine(request) });
-    return { ...home, artifacts, async decline(count = 1) {
-        await vi.waitFor(() => expect(artifacts.list()).toHaveLength(count));
-        const result = await decideApprovalAsInbox(home.homes.session!.id, artifacts.list()[count - 1]!.id, 'cancel');
-        expect(result.ok).toBe(true);
+    // Since 02102e614e1 the person's own UI press answers an Ask preference through the native
+    // confirmation (declined by the modal boundary below), never an Inbox approval Artifact.
+    vi.mocked(Modal.confirm).mockClear();
+    return { ...home, artifacts, confirmations: () => vi.mocked(Modal.confirm).mock.calls.length, async decline(count = 1) {
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(count));
+        expect(artifacts.list()).toHaveLength(0);
     } };
 }
 
@@ -83,8 +112,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 describe('Project terminal admission through canonical Machine Actions', () => {
     it('does not connect while an Ask-first shell is awaiting consent', async () => {
         const home = await serveTerminalApprovalHome('https://terminal-consent.test');
-        const acknowledgement = createDeferred<void>();
-        home.artifacts.afterNextCreate(() => acknowledgement.promise);
+        const consent = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockImplementationOnce(() => consent.promise);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         rpc.mockReset();
         const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } };
@@ -92,18 +121,17 @@ describe('Project terminal admission through canonical Machine Actions', () => {
             serverId: home.homes.session!.id, machineId: 'machine', cwd: '/tmp', terminalRef }));
         try {
             await act(async () => hook.getCurrent().onReady(80, 24));
-            await vi.waitFor(() => expect(home.artifacts.list()).toHaveLength(1));
-            expect(hook.getCurrent().status).toBe('not-open');
-            acknowledgement.resolve();
-            await vi.waitFor(() => expect(hook.getCurrent().approvalPending).toBe(true));
-            expect(hook.getCurrent().status).toBe('not-open');
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+            expect(hook.getCurrent().status).toBe('connecting');
             expect(rpc).not.toHaveBeenCalled();
-            await home.decline();
+            await act(async () => consent.resolve(false));
             await vi.waitFor(() => expect(hook.getCurrent().status).toBe('not-open'));
-        } finally { acknowledgement.resolve(); await hook.unmount(); await home.dispose(); }
+            expect(rpc).not.toHaveBeenCalled();
+            expect(home.artifacts.list()).toHaveLength(0);
+        } finally { consent.resolve(false); await hook.unmount(); await home.dispose(); }
     });
     it('opens an explicitly requested machine shell directly with default settings', async () => {
-        const home = await serveActionHomes({ homes: [{ key: 'session', serverUrl: 'https://terminal-direct.test', accountId: 'bob', currentAccount: true }],
+        const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl: 'https://terminal-direct.test', accountId: 'bob', currentAccount: true }],
             route: serveBobMachine });
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -118,6 +146,46 @@ describe('Project terminal admission through canonical Machine Actions', () => {
             } finally { await hook.unmount(); }
         } finally { await home.dispose(); }
     });
+    it.each([false, true])('retains the daemon Project refusal through the real New terminal request and Details (approval: %s)', async (requiresApproval) => {
+        const serverUrl = `https://terminal-project-refusal-${requiresApproval}.test`;
+        const serverIdentityId = `srv_terminal_refusal_${requiresApproval}`;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'bob', encryptionMode: 'plain' });
+        const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl, serverIdentityId, accountId: 'bob', currentAccount: true,
+            ...(requiresApproval ? { settings: { actionsSettingsV1: { v: 1, actions: {
+                'machines.terminal.open': { approvalRequiredSurfaces: ['ui'] },
+            } } } } : {}) }],
+            route: request => artifacts.handle(`${request.path}${request.url.search}`, { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
+                ?? serveBobMachine(request) ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const workspace = { serverId: home.homes.session!.id, workspaceId: 'accepted', machineId: 'machine', rootPath: '/project' };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: workspace.workspaceId, serverId: workspace.serverId,
+            machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 }] });
+        rpc.mockReset(); rpc.mockResolvedValue({ ok: false, errorCode: 'terminal_invalid_request', error: 'project_setup_consent_required' });
+        vi.mocked(Modal.confirm).mockClear();
+        if (requiresApproval) vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } };
+        const hook = await renderHook(() => useMachineTerminalSession({ terminalKey: 'new-project-shell', workspace,
+            machineId: workspace.machineId, serverId: workspace.serverId, cwd: workspace.rootPath, terminalRef }));
+        try {
+            await act(async () => hook.getCurrent().onReady(80, 24));
+            // An Ask preference is answered by the person's native confirmation of this press.
+            if (requiresApproval) await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(rpc.mock.calls, JSON.stringify({ status: hook.getCurrent().status,
+                error: hook.getCurrent().error })).toHaveLength(1));
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'error', error: 'project_setup_consent_required' }));
+            expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_TERMINAL_ENSURE,
+                payload: { terminalKey: 'new-project-shell', workspace, cwd: workspace.rootPath, cols: 80, rows: 24 } }));
+            const frame = await renderScreen(<EmbeddedTerminalPaneFrame title="Shell" controller={hook.getCurrent()}
+                surface={null} chrome="toolbar" testIdPrefix="project-refusal" />);
+            try {
+                expect(frame.findByType(SurfaceStateCard).props).toMatchObject({
+                    reason: t('terminalEmbedded.errors.projectSetupConsentRequired'),
+                    diagnosticCode: 'project_setup_consent_required',
+                });
+            } finally { await frame.unmount(); }
+        } finally { await hook.unmount(); await home.dispose(); }
+    });
     it.each([false, true])('preserves one declined Open through real responsive leaves (phone-first: %s)', async (phoneFirst) => {
         const home = await serveTerminalApprovalHome(`https://terminal-responsive-cancel-${phoneFirst}.test`);
         const serverId = home.homes.session!.id;
@@ -129,18 +197,26 @@ describe('Project terminal admission through canonical Machine Actions', () => {
             focusedTerminalId: member.id, root: { kind: 'leaf', terminalId: member.id } }], activeTabId: member.id, showList: false });
         storage.getState().applyMachines([createMachineFixture({ id: 'machine', active: true, activeAt: Date.now() })]);
         storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId })]);
+        // The phone's focused Terminal surface claims the workspace as the cockpit does, then the revealed
+        // Session scene replays the URL's desktop dock (`bottom=terminal`) under it, as observed live.
+        function PhoneTerminalPage() {
+            const dispatch = useAppPaneContext(value => value.dispatch);
+            const pane = useAppPaneScope(scopeId);
+            React.useLayoutEffect(() => {
+                dispatch({ type: 'setTerminalPageActive', scopeId, active: true });
+                return () => dispatch({ type: 'setTerminalPageActive', scopeId, active: false });
+            }, []);
+            React.useEffect(() => { pane.openBottom({ tabId: 'terminal' }); }, []);
+            return <SessionTerminalPage sessionId={sessionId} scopeId={scopeId} presentation="page" testIdPrefix="responsive-phone" />;
+        }
         function ResponsiveTerminal() {
             const pane = useAppPaneScope(scopeId);
             React.useEffect(() => {
                 initializeSessionTerminalWorkspaceForScope(scopeId, workspace);
                 pane.openBottom({ tabId: 'terminal' });
             }, []);
-            if (phoneFirst) return <>
-                <SessionTerminalPage sessionId={sessionId} scopeId={scopeId} testIdPrefix="responsive-phone" />
-                <SessionBottomPanel sessionId={sessionId} scopeId={scopeId} />
-            </>;
             return viewport.width === 390
-                ? <SessionTerminalPage sessionId={sessionId} scopeId={scopeId} testIdPrefix="responsive-phone" />
+                ? <PhoneTerminalPage />
                 : <SessionBottomPanel sessionId={sessionId} scopeId={scopeId} />;
         }
         rpc.mockReset(); rpc.mockResolvedValue({ ok: true, terminals: [] });
@@ -164,38 +240,35 @@ describe('Project terminal admission through canonical Machine Actions', () => {
             await measure();
             await vi.waitFor(async () => {
                 await measure();
-                expect(home.artifacts.list().length,
+                expect(home.confirmations(),
                     JSON.stringify(screen.findAllByType(EmbeddedTerminalPaneFrame).map(frame => ({
                         status: frame.props.controller.status, error: frame.props.controller.error,
                     })))).toBeGreaterThan(0);
             });
             await measure();
-            expect(screen.findAllByType(EmbeddedTerminalPaneFrame)).toHaveLength(phoneFirst ? 2 : 1);
-            expect(home.artifacts.list()).toHaveLength(1);
-            for (const frame of screen.findAllByType(EmbeddedTerminalPaneFrame)) {
-                expect(frame.props.controller.status).not.toBe('connecting');
-            }
+            expect(screen.findAllByType(EmbeddedTerminalPaneFrame)).toHaveLength(1);
             await home.decline();
             const expectNotOpen = async () => vi.waitFor(() => {
                 const frames = screen.findAllByType(EmbeddedTerminalPaneFrame);
-                expect(frames).toHaveLength(phoneFirst ? 2 : 1);
+                // One renderer per member in either layout: the declined state and its Open, never the bare list.
+                expect(frames).toHaveLength(1);
                 for (const frame of frames) expect(frame.props.controller.status).toBe('not-open');
+                expect(screen.findAllByType(SurfaceStateCard).some(card => card.props.action?.label === t('common.open'))).toBe(true);
             });
             await expectNotOpen();
             expect(readSessionTerminalWorkspaceForScope(scopeId)?.tabs[0]?.terminals[0]?.openCancelled).toBe(true);
-            for (const width of [390, 1440]) {
+            for (const width of phoneFirst ? [1440, 390] : [390, 1440]) {
                 viewport.width = width;
                 await screen.update(body());
                 await measure();
                 await expectNotOpen();
-                expect(home.artifacts.list()).toHaveLength(1);
+                expect(home.confirmations()).toBe(1);
             }
             await act(async () => {
                 for (const frame of screen.findAllByType(EmbeddedTerminalPaneFrame)) frame.props.controller.retryConnect();
             });
             await home.decline(2);
             await measure();
-            expect(home.artifacts.list()).toHaveLength(2);
             await expectNotOpen();
             expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toBe(false);
         } finally {
@@ -239,7 +312,7 @@ describe('Project terminal admission through canonical Machine Actions', () => {
                 expect(screen.findByType(SurfaceStateCard).props).toMatchObject({ kind: 'empty',
                     action: { label: t('common.open'), onPress: hook.getCurrent().retryConnect },
                 });
-                expect(home.artifacts.list()).toHaveLength(1);
+                expect(home.confirmations()).toBe(1);
                 await act(async () => screen.findByType(SurfaceStateCard).props.action.onPress());
                 await home.decline(2);
                 await vi.waitFor(() => expect(hook.getCurrent().status).toBe('not-open'));
@@ -274,7 +347,7 @@ describe('Project terminal admission through canonical Machine Actions', () => {
                 return mounted;
             };
             leaf = await mountLeaf();
-            expect(home.artifacts.list()).toHaveLength(1);
+            expect(home.confirmations()).toBe(1);
             // The AppPane member outlives both responsive leaf replacements.
             // Round-trip the real stored reader as well as preserving the mounted owner.
             const retained = readSessionTerminalWorkspaceForScope(scopeId)!;
@@ -293,7 +366,7 @@ describe('Project terminal admission through canonical Machine Actions', () => {
                 const frame = await renderScreen(<EmbeddedTerminalPaneFrame title="Shell" controller={leaf.getCurrent()}
                     surface={null} chrome={chrome} testIdPrefix="cancelled-member" />);
                 expect(frame.findByType(SurfaceStateCard).props).toMatchObject({ kind: 'empty', action: { label: t('common.open') } });
-                expect(home.artifacts.list()).toHaveLength(1);
+                expect(home.confirmations()).toBe(1);
                 await frame.unmount();
             }
             await act(async () => leaf!.getCurrent().retryConnect());
@@ -303,7 +376,7 @@ describe('Project terminal admission through canonical Machine Actions', () => {
         } finally { await leaf?.unmount(); await host.unmount(); await home.dispose(); }
     });
     it('requires the same Machine Action admission for a Session package-script process', async () => {
-        const home = await serveActionHomes({ homes: [{ key: 'session', serverUrl: 'https://session-terminal-admission.test', accountId: 'bob',
+        const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl: 'https://session-terminal-admission.test', accountId: 'bob', currentAccount: true,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'] } } } }],
             route: serveBobMachine });
         try {
@@ -320,7 +393,7 @@ describe('Project terminal admission through canonical Machine Actions', () => {
         } finally { await home.dispose(); }
     });
     it('clears active requester bytes and stops attachment when the applied Home retires', async () => {
-        const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-terminal-retire.test', accountId: 'bob' }], route: () => undefined });
+        const home = await serveBobActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-terminal-retire.test', accountId: 'bob' }], route: () => undefined });
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             const workspace = { serverId: home.homes.project!.id, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
@@ -343,7 +416,7 @@ describe('Project terminal admission through canonical Machine Actions', () => {
         } finally { await home.dispose(); }
     });
     it('opens one admitted requester shell and rejects retired Account interest before another open', async () => {
-        const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-admission.test', accountId: 'bob',
+        const home = await serveBobActionHomes({ homes: [{ key: 'project', serverUrl: 'https://project-admission.test', accountId: 'bob', currentAccount: true,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'] } } } }],
             route: serveBobMachine });
         try {

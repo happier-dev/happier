@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Keyboard, Platform, Pressable, StyleSheet as RNStyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { Platform, Pressable, StyleSheet as RNStyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
     useAnimatedReaction,
@@ -22,8 +22,7 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import type { SessionNavigationDirection } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { useDeviceType } from '@/utils/platform/responsive';
-import { useOptionalModal } from '@/modal';
+import { useSessionSwitcherInputEnabled } from './useSessionSwitcherInputEnabled';
 
 import {
     SESSION_SWITCHER_ACTIVATION_PX,
@@ -41,6 +40,7 @@ import {
 } from './sessionSwitcherGesture';
 import { resolveSessionSwitcherRevealScroll } from './sessionSwitcherMotion';
 import {
+    SESSION_SWITCHER_DOCKED_HEADER_HEIGHT,
     SESSION_SWITCHER_ROW_HEIGHT,
     layoutSessionSwitcherPanel,
     type SessionSwitcherPanelLayout,
@@ -125,8 +125,7 @@ export function SessionSwitcherBand(props: Readonly<{
 }>): React.ReactElement {
 
     const router = useRouter();
-    const deviceType = useDeviceType();
-    const modalOwnsInput = useOptionalModal()?.isKeyboardLiftSuppressedByModal === true;
+    const inputEnabled = useSessionSwitcherInputEnabled();
     const window = useWindowDimensions();
     const insets = useChromeSafeAreaInsets();
     const reducedMotion = useReducedMotionPreference();
@@ -140,17 +139,7 @@ export function SessionSwitcherBand(props: Readonly<{
     const shared = useSessionSwitcherState();
     const { open, ghost, lift, index, scroll } = shared;
 
-    // The gesture must not arm over a raised keyboard: the bar sits on it and the room belongs to text.
-    const [keyboardVisible, setKeyboardVisible] = React.useState(false);
-    React.useEffect(() => {
-        const shown = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow', () => setKeyboardVisible(true));
-        const hidden = Keyboard.addListener(Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide', () => setKeyboardVisible(false));
-        return () => { shown.remove(); hidden.remove(); };
-    }, []);
-
-    // Native phones only: on mobile web the browser owns the edges and the bottom of the screen.
-    const gestureEnabled = Platform.OS !== 'web' && deviceType === 'phone' && !keyboardVisible && !modalOwnsInput
-        && (sidewaysEnabled || dragUpEnabled || flickEnabled || holdEnabled);
+    const gestureEnabled = inputEnabled && (sidewaysEnabled || dragUpEnabled || flickEnabled || holdEnabled);
 
     const [panel, setPanel] = React.useState<PanelState | null>(null);
     const [selected, setSelected] = React.useState<SessionSwitcherRow | null>(null);
@@ -184,7 +173,7 @@ export function SessionSwitcherBand(props: Readonly<{
         const bandHeight = window.height - bandTop.value;
         const rise = mode === 'up' && !docked ? SESSION_SWITCHER_LOCK_PX * SESSION_SWITCHER_LIFT_GAIN : 0;
         const room = window.height - insets.top - bandHeight - PANEL_GAP - rise - PEEK_ROOM;
-        return Math.max(Math.min(MIN_VIEWPORT, content), Math.min(content + (docked ? 52 : 0), room));
+        return Math.max(Math.min(MIN_VIEWPORT, content), Math.min(content + (docked ? SESSION_SWITCHER_DOCKED_HEADER_HEIGHT : 0), room));
     }, [bandTop, insets.top, window.height]);
 
     const prepare = React.useCallback(() => {
@@ -247,13 +236,22 @@ export function SessionSwitcherBand(props: Readonly<{
         const height = measureViewport(mode, docked, layout.contentHeight);
         rowBottoms.value = [...layout.rowBottoms];
         contentHeight.value = layout.contentHeight;
-        viewportHeight.value = height - (docked ? 52 : 0);
+        viewportHeight.value = height - (docked ? SESSION_SWITCHER_DOCKED_HEADER_HEIGHT : 0);
         count.value = rows.length;
         reveal();
         setLocked(mode !== 'up' || docked);
         setPanel({ mode, docked, prepared, layout, viewportHeight: height });
         if (!docked) frame.setActive(true);
     }, [contentHeight, count, frame, measureViewport, prepare, reveal, rowBottoms, syncOn, viewportHeight]);
+
+    React.useLayoutEffect(() => {
+        const current = panelRef.current;
+        if (!current) return;
+        prepare();
+        index.value = -1;
+        setSelected(null);
+        showPanel(current.mode, current.docked);
+    }, [index, prepare, showPanel]);
 
     const hidePanel = React.useCallback(() => {
         frame.setActive(false);

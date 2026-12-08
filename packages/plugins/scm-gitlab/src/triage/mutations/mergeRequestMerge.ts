@@ -19,7 +19,8 @@
  * happens at the provider rather than in this process.
  */
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { MERGE_MESSAGE_STRIPPING_UNAVAILABLE } from '@happier-dev/triage-sources/runtime';
 
 import { buildGitlabMergeRequestMergeUrl } from '../detail/routes.js';
 import { requestGitlabJson } from '../http/gitlabClient.js';
@@ -33,6 +34,7 @@ import {
   confirmGitlabItemMutation,
   gitlabWriteAnswerLost,
   preflightGitlabItemMutation,
+  settleGitlabWriteRefusal,
   GITLAB_MUTATION_INPUT_INVALID_FAILURE,
 } from './preflight.js';
 
@@ -46,13 +48,16 @@ const MERGE_REFUSAL_BY_STATUS: Readonly<Record<number, 'shaRequired' | 'notMerge
 
 export async function mergeGitlabMergeRequest(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabMergeRequestMergeResultV1> {
   const parsed = GitlabMergeRequestMergeInputV1Schema.safeParse(input);
   if (!parsed.success) {
     return { kind: 'unavailable', failure: GITLAB_MUTATION_INPUT_INVALID_FAILURE };
   }
   const request = parsed.data;
+  if (request.stripAgentCoAuthorTrailers === true) {
+    return { kind: 'unavailable', failure: MERGE_MESSAGE_STRIPPING_UNAVAILABLE };
+  }
 
   const preflight = await preflightGitlabItemMutation({
     instance: request.instance,
@@ -100,16 +105,12 @@ export async function mergeGitlabMergeRequest(
         kind: 'refused',
         reason,
         dispatched: true,
+        failure: projectGitlabSourceFailure(write.failure),
         ...(observed.ok ? { observed: observed.row } : {}),
       };
     }
     if (!gitlabWriteAnswerLost(write)) {
-      // GitLab answered, and the answer was not one of its documented merge
-      // outcomes — a denial, a rate-limit refusal, or a server error. It is
-      // reported as it came rather than reinterpreted: a user who retries runs
-      // the preflight again, which converges on an already-merged item without
-      // a second write.
-      return { kind: 'unavailable', failure: projectGitlabSourceFailure(write.failure) };
+      return settleGitlabWriteRefusal(write);
     }
     // The request left this process and no answer came back, so GitLab may have
     // merged. It falls through to exactly the confirming read a `200` gets —

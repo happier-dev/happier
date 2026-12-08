@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, it, expect } from 'vitest';
+import { hasTranslation, tLoose } from '@/text/i18n';
+import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 
 import type { VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
-import { resolveVoiceMachineErrorTranslationKey } from './voiceMachineErrorCopy';
+import { classifyVoiceMachineError } from './voiceMachineError';
+import { readSafeVoiceProviderFailureMessage, resolveVoiceMachineErrorTranslationKey } from './voiceMachineErrorCopy';
 
 const expectedTranslationKeys = {
     mic_permission_denied: 'settingsVoice.local.machineErrors.mic_permission_denied',
@@ -13,7 +16,6 @@ const expectedTranslationKeys = {
     provider_auth_invalid: 'settingsVoice.local.machineErrors.provider_auth_invalid',
     provider_setup_required: 'voice.readiness.settings_missing_required_setting',
     execution_machine_unavailable: 'voice.readiness.execution_machine_missing',
-    reconnect_exhausted: 'settingsVoice.local.machineErrors.transport_disconnect',
     audio_context_suspended: 'settingsVoice.local.machineErrors.audio_context_suspended',
     stt_timeout: 'settingsVoice.local.machineErrors.stt_timeout',
     tts_failed: 'settingsVoice.local.machineErrors.tts_failed',
@@ -29,6 +31,37 @@ const expectedTranslationKeys = {
 } as const satisfies Readonly<Record<VoiceMachineErrorKind, string>>;
 
 describe('voiceMachineErrorCopy', () => {
+    it.each(['scoped_session_encryption_unavailable', 'session_encryption_not_found'] as const)(
+        'presents the Session encryption refusal with its own reason and recovery (%s)', code => {
+        const failure = classifyVoiceMachineError(createSessionEncryptionUnavailableError('PRIVATE_SESSION_ID', code));
+        expect(failure).toMatchObject({ kind: 'session_unavailable', reason: code, recoveryAction: 'none' });
+        const key = resolveVoiceMachineErrorTranslationKey(failure.kind, failure.reason);
+        expect(key).toBe('session.sharing.failedToDecrypt');
+        expect(hasTranslation(key)).toBe(true);
+        expect(JSON.stringify(failure)).not.toContain('PRIVATE_SESSION_ID');
+    });
+    it.each([
+        ['provider_response_invalid', 'settingsVoice.local.machineErrors.provider_response_invalid'],
+        ['SOURCE_RUNTIME_RELOAD_REQUIRED', 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'],
+    ] as const)('explains the retained provider failure %s through real translated recovery copy', (reason, expectedKey) => {
+        const key = resolveVoiceMachineErrorTranslationKey('provider_error', reason);
+        expect(key).toBe(expectedKey);
+        expect(hasTranslation(key)).toBe(true);
+        expect(tLoose(key)).not.toBe(key);
+        expect(tLoose(key)).not.toBe(tLoose('settingsVoice.local.machineErrors.provider_error'));
+    });
+
+    it('does not admit arbitrary transport prose as a provider reason', () => {
+        const privateFailure = new Error('PRIVATE_TRANSPORT_BODY');
+        expect(readSafeVoiceProviderFailureMessage('provider_error', privateFailure)).toBeUndefined();
+        expect(readSafeVoiceProviderFailureMessage('unknown_failure', privateFailure)).toBeUndefined();
+        expect(readSafeVoiceProviderFailureMessage('acp_turn_failed', new Error('acp_turn_failed'))).toBeUndefined();
+    });
+    it.each(['voice_agent_selection_unavailable', 'VOICE_AGENT_SELECTION_UNAVAILABLE'])(
+        'explains the unavailable Session Agent with the existing setup recovery (%s)', reason => {
+        expect(resolveVoiceMachineErrorTranslationKey('provider_setup_required', reason))
+            .toBe('settingsVoice.local.machineErrors.agent_selection_unavailable');
+    });
     it('maps every machine error kind onto one canonical translation key', () => {
         for (const [kind, key] of Object.entries(expectedTranslationKeys)) {
             expect(resolveVoiceMachineErrorTranslationKey(kind as VoiceMachineErrorKind)).toBe(key);

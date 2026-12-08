@@ -3,23 +3,18 @@ package managedruntime
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
 )
 
-const (
-	WrapperContractVersion = "happier.cliproxyapi-managed/v2"
-	PinnedSDKVersion       = "v7.2.95"
-)
+const PinnedSDKVersion = pinnedSDKVersion
+
+const WrapperContractVersion = "happier.cliproxyapi-managed/v3"
 
 type Provider string
-
-const (
-	ProviderCodex  Provider = "codex"
-	ProviderClaude Provider = "claude"
-)
 
 type ContributionIdentity struct {
 	PluginID string `json:"pluginId"`
@@ -32,22 +27,23 @@ type QualifiedPurpose struct {
 }
 
 type AuthEntry struct {
-	ID                 string           `json:"id"`
-	Provider           Provider         `json:"provider"`
-	Purpose            QualifiedPurpose `json:"purpose"`
-	AllowedHTTPSOrigin string           `json:"allowedHttpsOrigin"`
+	ID                  string           `json:"id"`
+	Provider            Provider         `json:"provider"`
+	Purpose             QualifiedPurpose `json:"purpose"`
+	AllowedHTTPSOrigins []string         `json:"allowedHttpsOrigins"`
+	Facts               map[string]any   `json:"facts,omitempty"`
 }
 
 type Config struct {
-	Host               string                                      `json:"host"`
-	Port               int                                         `json:"port"`
-	DownstreamBearer   string                                      `json:"downstreamBearer"`
-	ConsumerAccessPath string                                      `json:"consumerAccessPath,omitempty"`
-	RuntimeDir         string                                      `json:"runtimeDir"`
-	AuthEntries        []AuthEntry                                 `json:"authEntries"`
-	Protocols          []ProviderProtocol                          `json:"protocols"`
-	ModelListEnabled   bool                                        `json:"modelListEnabled"`
-	ProviderConnection *ProviderConnectionPassThroughConfiguration `json:"providerConnection,omitempty"`
+	Host               string             `json:"host"`
+	Port               int                `json:"port"`
+	DownstreamBearer   string             `json:"downstreamBearer"`
+	ConsumerAccessPath string             `json:"consumerAccessPath,omitempty"`
+	RuntimeDir         string             `json:"runtimeDir"`
+	AuthEntries        []AuthEntry        `json:"authEntries"`
+	Protocols          []ProviderProtocol `json:"protocols"`
+	ModelListEnabled   bool               `json:"modelListEnabled"`
+	WireProjection     bool               `json:"wireProjection,omitempty"`
 }
 
 var (
@@ -70,11 +66,11 @@ func (c Config) Validate() error {
 	if !filepath.IsAbs(c.RuntimeDir) {
 		return fmt.Errorf("runtime directory must be absolute")
 	}
-	if c.ConsumerAccessPath != "" && (!filepath.IsAbs(c.ConsumerAccessPath) || strings.ContainsRune(c.ConsumerAccessPath, '\x00') || c.ProviderConnection != nil) {
+	if c.ConsumerAccessPath != "" && (!filepath.IsAbs(c.ConsumerAccessPath) || strings.ContainsRune(c.ConsumerAccessPath, '\x00')) {
 		return fmt.Errorf("consumer access configuration is invalid")
 	}
-	if (c.ProviderConnection == nil) == (len(c.AuthEntries) == 0) {
-		return fmt.Errorf("exactly one managed upstream source is required")
+	if len(c.AuthEntries) == 0 {
+		return fmt.Errorf("at least one managed auth entry is required")
 	}
 
 	ids := make(map[string]struct{}, len(c.AuthEntries))
@@ -93,13 +89,6 @@ func (c Config) Validate() error {
 		}
 		providers[entry.Provider] = struct{}{}
 	}
-	if c.ProviderConnection != nil {
-		if c.ModelListEnabled || c.ProviderConnection.validate() != nil ||
-			len(c.Protocols) != 1 || c.Protocols[0] != c.ProviderConnection.Protocol {
-			return fmt.Errorf("provider connection pass-through is invalid")
-		}
-	}
-
 	if len(c.Protocols) == 0 {
 		return fmt.Errorf("at least one Provider protocol is required")
 	}
@@ -113,16 +102,24 @@ func (entry AuthEntry) validate() error {
 	if !entryIDPattern.MatchString(entry.ID) {
 		return fmt.Errorf("has an invalid id")
 	}
-	switch entry.Provider {
-	case ProviderCodex, ProviderClaude:
-	default:
+	if _, supported := managedFamilyForProvider(entry.Provider); !supported {
 		return fmt.Errorf("has unsupported provider %q", entry.Provider)
 	}
 	if err := entry.Purpose.validate(); err != nil {
 		return fmt.Errorf("purpose: %w", err)
 	}
-	if _, err := parseAllowedHTTPSOrigin(entry.AllowedHTTPSOrigin); err != nil {
-		return fmt.Errorf("allowed HTTPS origin: %w", err)
+	if entry.Facts != nil {
+		if err := validateRequestAuthFacts(entry.Facts); err != nil {
+			return err
+		}
+	}
+	if len(entry.AllowedHTTPSOrigins) == 0 {
+		return fmt.Errorf("allowed HTTPS origins are missing")
+	}
+	for _, origin := range entry.AllowedHTTPSOrigins {
+		if _, err := parseAllowedHTTPSOrigin(origin); err != nil {
+			return fmt.Errorf("allowed HTTPS origin: %w", err)
+		}
 	}
 	return nil
 }
@@ -144,13 +141,32 @@ func parseAllowedHTTPSOrigin(value string) (*url.URL, error) {
 	return parsed, nil
 }
 
-func requireAllowedHTTPSOrigin(request *url.URL, configuredOrigin string) error {
-	allowed, err := parseAllowedHTTPSOrigin(configuredOrigin)
-	if err != nil || request == nil || request.Scheme != "https" || request.Host != allowed.Host ||
-		request.User != nil || request.Opaque != "" {
-		return fmt.Errorf("managed upstream origin is not authorized")
+func allowedHTTPSHosts(origins []string) map[string]struct{} {
+	hosts := make(map[string]struct{}, len(origins))
+	for _, origin := range origins {
+		if parsed, err := parseAllowedHTTPSOrigin(origin); err == nil {
+			hosts[parsed.Host] = struct{}{}
+		}
 	}
-	return nil
+	return hosts
+}
+
+func requireAllowedHTTPSOrigin(request *http.Request, allowedHosts map[string]struct{}) error {
+	target := request.URL
+	if target != nil && target.Scheme == "https" && target.User == nil && target.Opaque == "" &&
+		(request.Host == "" || request.Host == target.Host) {
+		// Fold ASCII host letters while preserving the explicit port.
+		host := strings.Map(func(r rune) rune {
+			if 'A' <= r && r <= 'Z' {
+				return r + ('a' - 'A')
+			}
+			return r
+		}, target.Host)
+		if _, allowed := allowedHosts[host]; allowed {
+			return nil
+		}
+	}
+	return fmt.Errorf("managed upstream origin is not authorized")
 }
 
 func (p QualifiedPurpose) validate() error {

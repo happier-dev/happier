@@ -11,6 +11,51 @@ import {
 } from './legacy/legacyUsageTransport';
 
 describe('usageObservation', () => {
+    it('omits unrepresentable legacy accounting rather than replacing unknown measurements with zero', () => {
+        const observation = { provider: 'pi', source: 'native-statistics', scope: 'session_cumulative' as const,
+            key: null, modelId: null, tokens: { total: 12 }, cost: null,
+            contextUsedTokens: null, contextWindowTokens: null };
+        expect(buildLegacyUsageReportFromUsageObservation({ sessionId: 'session-1', observation })).toBeNull();
+        expect(buildLegacyUsageReportFromUsageObservation({ sessionId: 'session-1',
+            observation: { ...observation, tokens: { input: 8, output: null, reasoning: null, cacheRead: 4, cacheWrite: null, total: null }, cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' } } })).toBeNull();
+        expect(buildTokenCountSessionMessageFromUsageObservation({ ...observation,
+            tokens: { input: 8, output: null, reasoning: null, cacheRead: 4, cacheWrite: null, total: null } })?.tokens).toEqual({ input: 8, cache_read: 4 });
+        expect(buildLegacyUsageReportFromUsageObservation({ sessionId: 'session-1',
+            observation: { ...observation, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' } } }))
+            .toMatchObject({ tokens: { total: 0 }, cost: { total: 0 } });
+    });
+    it.each([
+        { lastUseAtMs: 0 },
+        { lastUseAtMs: 123.5, ttlMs: 300_000 },
+    ])('preserves the accepted prompt-cache request clock %j through normalization', (promptCache) => {
+        const observation = extractUsageObservationFromTokenCountMessage({
+            provider: 'runtime-agent',
+            body: { source: 'runtime', tokens: { total: 12 }, promptCache },
+        });
+
+        expect(observation).toHaveProperty('promptCache', promptCache);
+        expect(observation && normalizeUsageObservation(observation)).toHaveProperty('promptCache', promptCache);
+    });
+
+    it.each([
+        { lastUseAtMs: Number.NaN },
+        { lastUseAtMs: Number.POSITIVE_INFINITY },
+        { lastUseAtMs: 123, ttlMs: 0 },
+        { lastUseAtMs: 123, ttlMs: -1 },
+        { lastUseAtMs: 123, ttlMs: Number.POSITIVE_INFINITY },
+        { lastUseAtMs: 123, ttlMs: Number.NaN },
+        { ttlMs: 300_000 },
+        { lastUseAtMs: 123, receiptAtMs: 456 },
+    ])('drops malformed prompt-cache facts without losing accounting data: %j', (promptCache) => {
+        const observation = extractUsageObservationFromTokenCountMessage({
+            provider: 'runtime-agent',
+            body: { source: 'runtime', tokens: { total: 12 }, promptCache },
+        });
+
+        expect(observation?.tokens?.total).toBe(12);
+        expect(observation).not.toHaveProperty('promptCache');
+    });
+
     const contextSnapshot = {
         v: 1,
         modelId: 'gpt-5.4',
@@ -61,7 +106,7 @@ describe('usageObservation', () => {
                 total: 184,
                 input: 120,
                 cacheRead: 20,
-                cacheWrite: 0,
+                cacheWrite: null,
                 output: 35,
                 reasoning: 9,
             },
@@ -128,7 +173,7 @@ describe('usageObservation', () => {
             reasoning: 3,
             cacheRead: 2,
             cacheWrite: 1,
-            total: 20,
+            total: null,
         });
         expect(observation?.tokens).not.toHaveProperty('thought');
         expect(observation?.tokens).not.toHaveProperty('cache_read');
@@ -313,7 +358,7 @@ describe('usageObservation', () => {
         expect(message?.contextSnapshot).toEqual(contextSnapshot);
     });
 
-    it('builds a legacy usage report from a context-only cumulative observation', () => {
+    it.each([true, false])('omits tokenless scalar reports with context=%s', withContext => {
         const report = buildLegacyUsageReportFromUsageObservation({
             sessionId: 'sess-1',
             observation: {
@@ -326,22 +371,11 @@ describe('usageObservation', () => {
                 cost: {
                     total: 0.42,
                 },
-                contextUsedTokens: 123,
-                contextWindowTokens: 1000,
+                contextUsedTokens: withContext ? 123 : null,
+                contextWindowTokens: withContext ? 1000 : null,
             },
         });
 
-        expect(report).toEqual({
-            key: 'opencode-session',
-            sessionId: 'sess-1',
-            tokens: {
-                total: 123,
-                used: 123,
-                size: 1000,
-            },
-            cost: {
-                total: 0.42,
-            },
-        });
+        expect(report).toBeNull();
     });
 });

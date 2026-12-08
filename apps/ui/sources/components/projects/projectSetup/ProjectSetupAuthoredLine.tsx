@@ -10,7 +10,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Typography } from '@/constants/Typography';
-import { storage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -26,7 +26,7 @@ import { useProjectAuthoringReturn } from './useProjectSetupAuthoring';
 export const ProjectSetupAuthoredLine = React.memo(function ProjectSetupAuthoredLine(props: Readonly<{ workspace: WorkspaceAddressV1; compact?: boolean }>) {
   const { binding } = useServerCredentialAccountScopeBinding(props.workspace.serverId);
   const accountId = binding?.isCurrent() ? binding.accountId : null;
-  const addressKey = storage(state => {
+  const addressKey = useStorage(state => {
     const relationship = selectProjectAuthoringSessionRelationship(state, props.workspace, accountId);
     if (relationship) return JSON.stringify([relationship.serverId, relationship.sessionId]);
     const id = selectProjectLastAuthoringSessionId(state, props.workspace, accountId);

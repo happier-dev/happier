@@ -51,7 +51,7 @@ describe('portable plugin brand projection handler', () => {
             id: pluginId,
             version: '1.0.0',
             displayName: 'Acme Brand',
-            engines: { happier: '^0.2.0' },
+            engines: { happier: '^0.3.0' },
             runtime: { apiVersion: 1 },
             entrypoints: { daemon: './daemon.mjs' },
             brand: { iconResourceId: 'brand-icon' },
@@ -100,7 +100,13 @@ describe('portable plugin brand projection handler', () => {
                 };
         });
         const runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry = {
+            ...managedServicesFixture.registry,
             claimReleaseLessDeclarations: async () => undefined,
+            startConfiguredActivation: async () => undefined,
+            activatePluginsForValidation: async () => [],
+            recordPluginActivationFailure: () => { throw new Error('Activation failure is outside this fixture'); },
+            prepareDaemonDatabases: async () => { throw new Error('Daemon databases are outside this fixture'); },
+            quiesceDaemonDatabases: async () => { throw new Error('Daemon databases are outside this fixture'); },
             contributes: registry,
             declarationContributes: registry,
             projectManagedServices: managedServicesFixture.registry.projectManagedServices,

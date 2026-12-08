@@ -1,8 +1,12 @@
+import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
+import { renderBundledDeclarationAsset } from '../../../projection/registry/builtIn/declarationAssets.ts';
+import * as fs from 'node:fs/promises';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PluginHostAccessRequestV2 } from '@happier-dev/protocol';
 
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -44,7 +48,7 @@ function manifest(input: Readonly<{
         id: input.pluginId,
         version: '1.0.0',
         displayName: input.pluginId,
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         contributes: {
             managedDependencies: [input.definition],
@@ -165,7 +169,7 @@ describe('retained Runner managed dependencies', () => {
             await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), antigravityManifest, 'utf8');
             // Source-mode declarations are the runner's tracked CLI assets, which this runner publishes beside its source.
             await mkdir(join(runtimeRoot, 'assets', 'bundled-plugin-manifests'), { recursive: true });
-            await writeFile(join(runtimeRoot, 'assets', 'bundled-plugin-manifests', 'antigravity.json'), antigravityManifest, 'utf8');
+            await writeFile(join(runtimeRoot, 'assets', 'bundled-plugin-manifests', 'antigravity.json'), renderBundledDeclarationAsset(JSON.stringify(normalizePluginManifestV2(JSON.parse(antigravityManifest)))), 'utf8');
             const sourceCustody = { kind: 'development' as const, registeredRootId: pluginRoot };
             const binding = createAgentSessionRunnerFactoryBinding({
                 v: 1, pluginId: 'happier.agent.antigravity', pluginVersion: '1.0.0',
@@ -173,7 +177,7 @@ describe('retained Runner managed dependencies', () => {
                 locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
                 normalizedModulePath: 'runtime.mjs', loadMode: 'immutable-js',
             });
-            const host = await createRetainedRunnerManagedDependenciesHost({
+            const input = {
                 paths: resolvePluginStorePaths({ happyHomeDir }), binding,
                 hostAccessRequests: [{ required: true, request: {
                     id: 'runner-process', capability: 'process', reason: 'Exercise retained path dependency',
@@ -190,12 +194,24 @@ describe('retained Runner managed dependencies', () => {
                 agentManifestAuthority: 'bundled_first_party',
                 runnerSnapshotIdentity: `path:${runtimeRoot}`,
                 env: { ...process.env, PATH: dirname(process.execPath) },
-            });
+            } satisfies Parameters<typeof createRetainedRunnerManagedDependenciesHost>[0];
+            const host = await createRetainedRunnerManagedDependenciesHost(input);
             const executable = await host.resolveExecutable({ kind: 'managedDependency', id: {
                 pluginId: 'happier.agent.antigravity', localId: 'tool',
             } }, 'happier.agent.antigravity');
             expect(basename(executable.command)).toBe(systemExecutable);
             executable.release();
+            const realpathFailure = vi.spyOn(fs, 'realpath').mockRejectedValueOnce(
+                Object.assign(new Error('ambient retained source details'), { code: 'EACCES' }),
+            );
+            try {
+                const failure = await createRetainedRunnerManagedDependenciesHost(input).catch((error: unknown) => error);
+                expect(failure).toMatchObject({ code: 'plugin_services_retained_managed_dependency_unavailable' });
+                expect(projectActionFailureCauseV1(failure)).toMatchObject({ errorCode: 'EACCES' });
+                expect(JSON.stringify(failure)).not.toContain('ambient');
+            } finally {
+                realpathFailure.mockRestore();
+            }
         } finally {
             await rm(happyHomeDir, { recursive: true, force: true });
         }

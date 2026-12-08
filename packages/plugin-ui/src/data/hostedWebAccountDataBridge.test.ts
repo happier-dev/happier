@@ -122,6 +122,8 @@ function createTransportHarness(openSnapshots: readonly unknown[] = [firstSnapsh
       if (operation.operation === 'collection.measureBatch') {
         return { kind: 'data', value: { overheadEncodedBytes: 20, operationEncodedBytes: [52] } };
       }
+      if (operation.operation === 'accountData.watch') return { kind: 'data', value: 'kv-watch-1' };
+      if (operation.operation === 'accountData.unwatch') return { kind: 'data', value: null };
       if (operation.operation === 'accountKv.get') return { kind: 'data', value: { version: 2, value: { cursor: 7 } } };
       if (operation.operation === 'accountKv.set') return { kind: 'data', value: { version: 3 } };
       if (operation.operation === 'accountKv.delete') return { kind: 'data', value: { version: 4, deleted: true } };
@@ -166,6 +168,51 @@ function createClient(harness: ReturnType<typeof createTransportHarness>) {
 }
 
 describe('hosted-web Collection UI-query guest pager', () => {
+  it('passes Account KV retry intent to the live guest transport', async () => {
+    const harness = createTransportHarness();
+    const client = createClient(harness);
+    const controller = new AbortController();
+
+    await client.accountKv.get('cursor', { fresh: true, signal: controller.signal });
+    await client.accountKv.list({ prefix: 'cur', fresh: true, signal: controller.signal });
+    expect(harness.request.mock.calls).toEqual([
+      [{ kind: 'data', operation: 'accountKv.get', arguments: ['cursor'] }, { fresh: true, signal: controller.signal }],
+      [{ kind: 'data', operation: 'accountKv.list', arguments: [{ prefix: 'cur' }] }, { fresh: true, signal: controller.signal }],
+    ]);
+  });
+
+  it('carries sharing addresses and revision assertions through the hosted transport and preserves refusals', async () => {
+    const harness = createTransportHarness();
+    const row = { ownerAccountId: 'alice', rowId: 'task-1', revision: 4,
+      access: 'edit', value: { id: 'task-1', title: 'Shared task' } };
+    harness.request.mockResolvedValue({ kind: 'data', value: row });
+    const collection = createClient(harness).collection(taskCollectionDefinition);
+    await expect(collection.sharing.get({ ownerAccountId: 'alice', rowId: 'task-1' })).resolves.toEqual(row);
+    await expect(collection.sharing.put({ ownerAccountId: 'alice', value: row.value, expectedRevision: 4 })).resolves.toEqual(row);
+    harness.request.mockResolvedValue({ kind: 'error', error: { code: 'collection_access_forbidden', message: 'Revoked', retryable: false } });
+    await expect(collection.sharing.get({ ownerAccountId: 'alice', rowId: 'task-1' }))
+      .rejects.toMatchObject({ code: 'collection_access_forbidden', retryable: false });
+    const wire = harness.request.mock.calls[1]?.[0];
+    expect(wire).toMatchObject({ operation: 'collection.sharing.put', arguments: [{ ownerAccountId: 'alice', expectedRevision: 4 }] });
+  });
+
+  it.each([
+    'collection_index_not_ready', 'collection_update_required',
+    'collection_content_mode_mismatch', 'collection_contract_inconsistent',
+  ])('preserves %s through hosted get/query without idle requests', async code => {
+    vi.useFakeTimers();
+    try {
+      const harness = createTransportHarness();
+      harness.request.mockResolvedValue({ kind: 'error', error: { code, message: 'Collection read refused', retryable: false } });
+      const collection = createClient(harness).collection(taskCollectionDefinition);
+      await expect(collection.get('task-1')).rejects.toMatchObject({ name: 'PluginError', code, retryable: false });
+      await expect(collection.query({ index: 'by-id', order: 'asc' }))
+        .rejects.toMatchObject({ name: 'PluginError', code, retryable: false });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(harness.request).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('projects the complete generic Account-data client through the host-owned bridge', async () => {
     const harness = createTransportHarness();
     const client = createClient(harness);
@@ -484,4 +531,33 @@ describe('hosted-web Collection UI-query guest pager', () => {
     });
     expect(observed).toHaveBeenCalledTimes(2);
   });
+});
+
+
+it('observes one hosted KV key without reads and stops delivery on disposal', async () => {
+  const harness = createTransportHarness();
+  const client = createClient(harness);
+  const listener = vi.fn();
+  const watch = await client.watchAccountData({ kind: 'kv', key: 'cursor' }, listener);
+  harness.emitChange({ kind: 'change', queryId: 'other' });
+  expect(listener).not.toHaveBeenCalled();
+  harness.emitChange({ kind: 'change', queryId: 'kv-watch-1' });
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(harness.request.mock.calls.map(([request]) => request.operation)).toEqual(['accountData.watch']);
+  watch.dispose();
+  harness.emitChange({ kind: 'change', queryId: 'kv-watch-1' });
+  expect(listener).toHaveBeenCalledTimes(1);
+});
+
+
+it('preserves qualified Task identities across the hosted watch without reads', async () => {
+  const harness = createTransportHarness();
+  const client = createClient(harness);
+  const listener = vi.fn();
+  const watch = await client.watchAccountData({ kind: 'internalTasks' }, listener);
+  const accountDataChange = { kind: 'internalTasks', accountId: 'viewer', tasks: [{ ownerAccountId: 'owner', taskId: 'task-a' }] };
+  harness.emitChange({ kind: 'change', queryId: 'kv-watch-1', accountDataChange });
+  expect(listener).toHaveBeenCalledWith(accountDataChange);
+  expect(harness.request.mock.calls.map(([request]) => request.operation)).toEqual(['accountData.watch']);
+  watch.dispose();
 });

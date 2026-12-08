@@ -1,19 +1,31 @@
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
-import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
-import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
-import { getUsageQueryBatchKey, getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScopeLifetime, ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
+import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, isUsageQueryResourceAuthorityLost, type UsageQueryResourceEntry } from '@/sync/api/account/usageQueryResource';
+import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { UsageWidgetQueryPlan } from './usageWidgetQueries';
 
-export type UsageWidgetResource = Readonly<{ entry: PluginUiResourceEntry | null; lifetime: ServerAccountScopeLifetime | null; plan: UsageWidgetQueryPlan }>;
+export type UsageWidgetResource = Readonly<{ entry: UsageQueryResourceEntry | null; lifetime: ServerAccountScopeLifetime | null; plan: UsageWidgetQueryPlan }>;
 export type UsageWidgetQueryIdentity = Readonly<{ query: UsageQuery; authority: ServerAccountScope }>;
+/** A body selects its consumed facts and source facets; shared Resource authority and transport lifecycle stay intact. */
+export type UsageWidgetSliceProjection = (slice: UsageQueryResultSlice, previous: UsageQueryResultSlice | undefined) => UsageQueryResultSlice;
+const identitySlice: UsageWidgetSliceProjection = slice => slice;
+/** Presented bodies and page chrome share one live admission. Retained hidden views lend no demand. */
+export function useUsageWidgetResourceSubscription(entry: UsageQueryResourceEntry | null) {
+    const presented = useLayoutPresentationActive();
+    return React.useCallback((listener: () => void) => presented ? entry?.subscribe(listener, true) ?? (() => {}) : () => {},
+        [entry, presented]);
+}
 /** The visual lane consumes these facts directly; no widget computes accounting or source state. */
 export type UsageWidgetBodyModel = Readonly<{
     requestedQuery: UsageWidgetQueryIdentity | null; shownQuery: UsageWidgetQueryIdentity | null;
@@ -21,91 +33,284 @@ export type UsageWidgetBodyModel = Readonly<{
     freshness: PluginUiResourceSnapshot['freshness']; updatingPreviousPeriod: boolean;
     /** The shown facts' own read is in flight. Another source still outstanding is that source's state, not this. */
     refreshing: boolean;
-    refresh(): Promise<void>;
+    refresh(callerContext?: ActionExecutorContext, options?: { failedOnly: true }): Promise<ActionExecuteResult | void>;
 }>;
+
+/** Page and body recovery use the settled Resource read that supplied the rendered facts. */
+export async function retryUsageWidgetResource(
+    entry: UsageQueryResourceEntry | null,
+    lifetime: ServerAccountScopeLifetime | null,
+    options: Parameters<UsageQueryResourceEntry['refresh']>[0],
+    select = (slices: readonly UsageQueryResultSlice[]) => slices,
+): Promise<ActionExecuteResult> {
+    const failure = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode });
+    if (!entry || !lifetime?.isCurrent()) return failure('action_account_scope_changed');
+    const read = await entry.refresh(options);
+    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+    if (read.error) return failure(read.error.code ?? 'usage_query_failed');
+    if (!read.value) return { ok: true, result: { status: 'unchanged' } };
+    const slices = select(decodeUsageQueryResource(read.value).results);
+    const code = slices.flatMap(slice => slice.sources)
+        .find(source => source.status !== 'unsupported' && source.errorCode)?.errorCode;
+    return code ? failure(code) : { ok: true, result: { status: 'refreshed' } };
+}
 const EMPTY_SNAPSHOT: PluginUiResourceSnapshot = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended' });
-type UsageWidgetBodySnapshot = Readonly<Pick<PluginUiResourceSnapshot, 'pending' | 'freshness' | 'error'> & {
-    current: boolean; authorityLost: boolean; slice: UsageQueryResultSlice | undefined;
+type UsageWidgetBodySnapshot = Readonly<Pick<PluginUiResourceSnapshot, 'freshness' | 'error'> & {
+    pending: boolean; readActivity: boolean;
+    current: boolean; authorityLost: boolean; presentationReady: boolean; slice: UsageQueryResultSlice | undefined;
+    row: UsageWidgetQueryRow | undefined;
+    identity: UsageWidgetQueryIdentity | null;
+    retained: UsageWidgetPrior | null;
+    periodContinuity: Readonly<{ sameMeaning: boolean; changed: boolean }>;
 }>;
+type UsageWidgetPrior = Readonly<{ instanceId: string; identity: UsageWidgetQueryIdentity;
+    slice: UsageQueryResultSlice; lifetime: ServerAccountScopeLifetime }>;
+type UsageWidgetQueryRow = Readonly<{ query?: UsageQuery; key?: string }>;
+const NO_QUERY_ROWS: readonly UsageWidgetQueryRow[] = Object.freeze([]);
+const acceptsEverySlice = () => true;
+const selectBodySnapshot = (snapshot: UsageWidgetBodySnapshot) => snapshot;
+
+function getPeriodAdjustedUsageQueryKey(previous: UsageQuery, query: UsageQuery): string {
+    const followsPeriodGranularity = typeof previous.period.relative === 'string' && typeof query.period.relative === 'string'
+        && previous.granularity === getUsagePeriodDefinition(previous.period.relative).granularity
+        && query.granularity === getUsagePeriodDefinition(query.period.relative).granularity;
+    return getUsageQueryKey({ ...previous, period: query.period,
+        // Opening exact Details adds evidence demand without replacing the shown facts or disclosure.
+        includeQuotaExactHistory: query.includeQuotaExactHistory,
+        ...(followsPeriodGranularity ? { granularity: query.granularity } : {}) });
+}
 
 /** One canonical batch Resource per mounted page; bodies select its already decoded slices. */
 export function useUsageWidgetResource(input: Readonly<{
     credentials: AuthCredentials | null; enabled: boolean; plan: UsageWidgetQueryPlan;
+    /** A mounted dashboard owns admitted reads while viewport membership changes. */
+    retainPendingDemand?: boolean;
+    callerContext?: ActionExecutorContext;
+    /** Existing page selection identity; unrelated later plan changes are UI observations. */
+    callerQuery?: UsageQuery;
 }>): UsageWidgetResource {
+    const presented = useLayoutPresentationActive();
     const lifetime = captureActiveServerAccountScopeLifetime();
     const context = React.useMemo(() => input.enabled && input.credentials && lifetime?.isCurrent()
         && areServerAccountScopesEqual(input.plan.scope, lifetime.scope)
         ? captureUiUsageQueryAccountContext(input.credentials) : null,
     [input.enabled, input.credentials, lifetime, input.plan.scope.serverId, input.plan.scope.accountId]);
-    const key = input.plan.input ? getUsageQueryBatchKey(input.plan.input) : null;
-    const entry = React.useMemo(() => context && input.plan.input
-        ? getUsageQueryResourceStore(context).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input.plan.input) }) : null,
-    [context, key]);
+    const consumedOrigin = React.useRef<UsageQuery | ActionExecutorContext | undefined>(undefined);
+    const entry = React.useMemo(() => {
+        if (!context || !input.plan.input) return null;
+        const origin = input.callerQuery ?? input.callerContext;
+        const callerContext = origin && origin !== consumedOrigin.current ? input.callerContext : undefined;
+        const acquired = getUsageQueryResourceStore(context).getEntry({ hostRead: USAGE_QUERY_ACTION_ID_V1, input: projectNativeJsonValueForTransport(input.plan.input) }, callerContext);
+        if (!callerContext) return acquired;
+        return Object.freeze({ ...acquired, subscribe(listener: () => void, live: boolean) {
+            consumedOrigin.current = origin;
+            return acquired.subscribe(listener, live);
+        } });
+    }, [context, input.plan.batchKey, input.callerContext, input.callerQuery]);
+    const admitted = React.useRef(new Map<UsageWidgetQueryPlan['batchKey'], () => void>());
+    React.useLayoutEffect(() => () => {
+        for (const release of admitted.current.values()) release();
+        admitted.current.clear();
+    }, [context, presented]);
+    React.useLayoutEffect(() => {
+        if (!entry || !input.retainPendingDemand || !presented) return;
+        // Retain cold or pending demand until it settles. A settled static
+        // subscription starts a read before the live watch can reuse admission.
+        const snapshot = entry.getSnapshot();
+        if (snapshot.value !== undefined && snapshot.pending === 'idle') return;
+        let retired = false;
+        let unsubscribe = () => {};
+        const key = input.plan.batchKey;
+        const release = () => {
+            unsubscribe();
+            if (admitted.current.get(key) === release) admitted.current.delete(key);
+        };
+        const settle = () => { if (retired && entry.getSnapshot().pending === 'idle') release(); };
+        // Retain admitted work across visible widget changes; leaving releases page demand.
+        unsubscribe = entry.subscribe(settle, false);
+        const previous = admitted.current.get(key);
+        admitted.current.set(key, release);
+        // Transfer this page's demand after subscribing, so revisiting a pending
+        // Resource cannot cancel its admitted read or retain another borrower.
+        previous?.();
+        return () => { retired = true; settle(); };
+    }, [entry, input.retainPendingDemand, input.plan.batchKey, presented]);
     return React.useMemo(() => ({ entry, lifetime: context?.accountLifetime ?? null, plan: input.plan }),
         [entry, context, input.plan]);
 }
-export function useUsageWidgetBodyModel(resource: UsageWidgetResource, instanceId: string): UsageWidgetBodyModel {
-    const { entry, lifetime } = resource;
+export function useUsageWidgetBodyModel(resource: UsageWidgetResource, instanceId: string,
+    projectSlice: UsageWidgetSliceProjection = identitySlice): UsageWidgetBodyModel {
     const row = resource.plan.widgets.get(instanceId);
-    const query = row?.query;
-    const key = row?.key;
-    const subscribe = React.useCallback((listener: () => void) => entry?.subscribe(listener, true) ?? (() => {}), [entry]);
+    const rows = React.useMemo(() => row ? [row] : NO_QUERY_ROWS, [row]);
+    return useUsageWidgetQueryModel(resource, instanceId, rows, acceptsEverySlice, projectSlice);
+}
+
+/** Bodies and page choices share the same query identity and period continuity. */
+export function useUsageWidgetQueryModel(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
+    rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean = acceptsEverySlice,
+    projectSlice: UsageWidgetSliceProjection = identitySlice): UsageWidgetBodyModel {
+    return useUsageWidgetQueryModelSelection(resource, instanceId, rows, acceptsSlice, projectSlice,
+        selectBodySnapshot, Object.is).model;
+}
+
+/** Select the shown query's consumed facts before React, sharing the body's period and authority owner. */
+export function useUsageWidgetQuerySliceSelection<T>(resource: UsageWidgetResource | null, instanceId: string,
+    rows: readonly UsageWidgetQueryRow[], selectSlice: (slice: UsageQueryResultSlice | null, pending: boolean) => T,
+    equal: (left: T, right: T) => boolean, acceptsSlice: (slice: UsageQueryResultSlice) => boolean = acceptsEverySlice,
+    hasSettledRead?: (slice: UsageQueryResultSlice) => boolean): T {
+    const select = React.useCallback((snapshot: UsageWidgetBodySnapshot) =>
+        selectSlice(snapshot.slice ?? snapshot.retained?.slice ?? null, snapshot.pending && !snapshot.error
+            && !snapshot.authorityLost), [selectSlice]);
+    return useUsageWidgetQueryModelSelection(resource, instanceId, rows, acceptsSlice, identitySlice, select, equal, hasSettledRead).selection;
+}
+
+/** Select readable costs and settled accounting together, keeping each query's period continuity. */
+export function useUsageWidgetQuerySliceWithAnswer<T>(
+    resource: UsageWidgetResource | null, rows: readonly UsageWidgetQueryRow[],
+    select: (slice: UsageQueryResultSlice | null, answered: boolean) => T, equal: (left: T, right: T) => boolean,
+    acceptsSlice: (slice: UsageQueryResultSlice) => boolean, acceptsAnswer: (slice: UsageQueryResultSlice) => boolean,
+): T {
+    const readSlice = useUsageWidgetQuerySnapshot(resource, 'cost-basis', rows, acceptsSlice, identitySlice);
+    const readAnswer = useUsageWidgetQuerySnapshot(resource, 'cost-basis-answer', rows, acceptsAnswer, identitySlice);
+    const read = React.useCallback(() => {
+        const slice = readSlice();
+        const answer = readAnswer();
+        return select(slice.slice ?? slice.retained?.slice ?? null, (answer.slice ?? answer.retained?.slice) !== undefined);
+    }, [readSlice, readAnswer, select]);
+    return useUsageWidgetSelectedSnapshot(resource?.entry ?? null, read, equal);
+}
+
+function useUsageWidgetQuerySnapshot(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
+    rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
+    projectSlice: UsageWidgetSliceProjection, hasSettledRead?: (slice: UsageQueryResultSlice) => boolean,
+): () => UsageWidgetBodySnapshot {
+    const entry = resource?.entry ?? null;
+    const lifetime = resource?.lifetime ?? null;
+    const prior = React.useRef<UsageWidgetPrior | null>(null);
+    const queryIdentity = React.useRef<Readonly<{ key: string; lifetime: ServerAccountScopeLifetime;
+        value: UsageWidgetQueryIdentity }> | null>(null);
     const getSnapshot = React.useMemo(() => {
         let previous: UsageWidgetBodySnapshot | undefined;
         return (): UsageWidgetBodySnapshot => {
             const snapshot = entry?.getSnapshot() ?? EMPTY_SNAPSHOT;
+            const authorityLost = isUsageQueryResourceAuthorityLost(snapshot);
+            const presentationReady = entry?.isPresentationReady() !== false;
+            const slices = presentationReady && lifetime?.isCurrent() === true && !authorityLost && snapshot.value
+                ? decodeUsageQueryResource(snapshot.value).results : [];
+            const matchedSlice = slices.find(value => acceptsSlice(value) && rows.some(row => row.key === value.key));
+            const projectedSlice = matchedSlice && projectSlice(matchedSlice, previous?.slice);
+            // Available facts pick their own query. While acquiring a period, only
+            // a still-present query with the same meaning may retain its facts.
+            const priorQuery = prior.current?.instanceId === instanceId ? prior.current.identity.query : undefined;
+            const row = rows.find(candidate => candidate.key === projectedSlice?.key)
+                ?? rows.find(candidate => priorQuery && candidate.query
+                    && getPeriodAdjustedUsageQueryKey(priorQuery, candidate.query) === candidate.key)
+                ?? rows[0];
+            const query = row?.query;
+            const key = row?.key;
             const current = lifetime?.isCurrent() === true && query !== undefined && key !== undefined;
-            const authorityLost = isPluginUiResourceReadAuthorityLost(snapshot);
-            const projectedSlice = current && !authorityLost && snapshot.value
-                ? decodeUsageQueryResource(snapshot.value).results.find(value => value.key === key) : undefined;
             // Source-only progress belongs to page chrome until this body has facts.
             const slice = projectedSlice?.pending && !projectedSlice.accounting && !projectedSlice.quota?.length
                 && !projectedSlice.sources.some(source => source.asOfMs !== undefined || source.status === 'error')
                 ? undefined : projectedSlice;
+            const allowanceReadPending = query?.includeAccounting === false && entry?.isAllowanceReadPending() === true;
+            // Keep the Resource's admitted freshness during a sibling-only
+            // read. Transport failures and authority changes still use its
+            // current snapshot; an unchanged slice does not manufacture fresh.
+            const siblingSnapshot = query?.includeAccounting === false && !allowanceReadPending
+                && snapshot.pending !== 'idle' && snapshot.subscription === 'live' && !snapshot.error
+                && slice !== undefined && previous?.slice === slice ? previous : undefined;
+            const freshness = slice?.sources.some(source => source.errorCode || source.status === 'stale') ? 'stale'
+                : siblingSnapshot ? siblingSnapshot.freshness : snapshot.freshness;
+            // Select the shown facts' own acquisition, rather than the batch's
+            // lifecycle representation. Before progress, preserve immediate
+            // refresh activity; presentation below gates it on shown facts.
+            const shownReadPending = query?.includeAccounting === false ? allowanceReadPending : !slice
+                || slice.sources.some(source => source.source === 'accounting' && source.status === 'pending')
+                || slice.comparison?.source.status === 'pending';
+            const readActivity = current && snapshot.pending !== 'idle' && shownReadPending;
+            const pending = current && (!presentationReady || slice?.pending === true || readActivity || !slice && snapshot.pending !== 'idle')
+                && !(hasSettledRead && slices.some(value => value.key === key && hasSettledRead(value)));
             // The Resource retains unchanged slice references. Select before React
             // renders so sibling progress cannot repeat this body's model work.
             if (previous && previous.slice === slice && previous.current === current && previous.authorityLost === authorityLost
-                && previous.pending === snapshot.pending && previous.freshness === snapshot.freshness && previous.error === snapshot.error) {
+                && previous.presentationReady === presentationReady
+                && previous.pending === pending && previous.readActivity === readActivity
+                && previous.freshness === freshness && previous.error === snapshot.error && previous.row === row) {
                 return previous;
             }
-            previous = { slice, current, authorityLost, pending: snapshot.pending, freshness: snapshot.freshness, error: snapshot.error };
+            if (current && query && key && lifetime && (queryIdentity.current?.key !== key || queryIdentity.current.lifetime !== lifetime))
+                queryIdentity.current = { key, lifetime, value: { query, authority: lifetime.scope } };
+            const identity = current ? queryIdentity.current?.value ?? null : null;
+            const priorValue = prior.current;
+            const sameMeaning = query !== undefined && priorValue?.instanceId === instanceId
+                && getPeriodAdjustedUsageQueryKey(priorValue.identity.query, query) === key;
+            const periodContinuity = { sameMeaning,
+                changed: sameMeaning && getUsageQueryKey(priorValue!.identity.query) !== key };
+            const retained = current && !authorityLost && priorValue?.lifetime === lifetime && sameMeaning ? priorValue : null;
+            previous = { row, slice, current, authorityLost, presentationReady, pending, readActivity, freshness, error: snapshot.error,
+                identity, retained, periodContinuity };
             return previous;
         };
-    }, [entry, lifetime, query, key]);
-    const snapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-    const { current, authorityLost, slice } = snapshot;
-    const identity = React.useMemo<UsageWidgetQueryIdentity | null>(() => current && query && lifetime
-        ? { query, authority: lifetime.scope } : null, [current, lifetime, key]);
-    const prior = React.useRef<Readonly<{ instanceId: string; identity: UsageWidgetQueryIdentity;
-        slice: UsageQueryResultSlice; lifetime: ServerAccountScopeLifetime }> | null>(null);
-    const previous = prior.current;
-    const sameMeaningExceptPeriod = query !== undefined && previous !== null
-        && previous.instanceId === instanceId
-        && getUsageQueryKey({ ...previous.identity.query, period: query.period }) === key;
-    const retained = current && !authorityLost && previous !== null && previous.lifetime === lifetime
-        && sameMeaningExceptPeriod && getUsageQueryKey(previous.identity.query) !== key ? previous : null;
+    }, [entry, lifetime, rows, acceptsSlice, projectSlice, instanceId, hasSettledRead]);
+    const { current, authorityLost, slice, identity, periodContinuity } = getSnapshot();
     // This is a mounted presentation continuity ref, not a second query cache or source of facts.
     React.useEffect(() => {
         if (!current || authorityLost) { prior.current = null; return; }
         if (slice && identity && lifetime) prior.current = { instanceId, identity, slice, lifetime };
-        else if (!sameMeaningExceptPeriod) prior.current = null;
-    }, [current, authorityLost, slice, identity, lifetime, instanceId, sameMeaningExceptPeriod]);
+        else if (!periodContinuity.sameMeaning) prior.current = null;
+    }, [current, authorityLost, slice, identity, lifetime, instanceId, periodContinuity.sameMeaning]);
+    return getSnapshot;
+}
+
+function useUsageWidgetSelectedSnapshot<T>(entry: UsageQueryResourceEntry | null, read: () => T,
+    equal: (left: T, right: T) => boolean): T {
+    const subscribe = useUsageWidgetResourceSubscription(entry);
+    const getSnapshot = React.useMemo(() => {
+        let previous: { value: T } | undefined;
+        return () => {
+            const value = read();
+            if (previous && equal(previous.value, value)) return previous.value;
+            previous = { value };
+            return value;
+        };
+    }, [read, equal]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function useUsageWidgetQueryModelSelection<T>(resource: Pick<UsageWidgetResource, 'entry' | 'lifetime'> | null, instanceId: string,
+    rows: readonly UsageWidgetQueryRow[], acceptsSlice: (slice: UsageQueryResultSlice) => boolean,
+    projectSlice: UsageWidgetSliceProjection, select: (snapshot: UsageWidgetBodySnapshot) => T,
+    equal: (left: T, right: T) => boolean,
+    hasSettledRead?: (slice: UsageQueryResultSlice) => boolean): Readonly<{ model: UsageWidgetBodyModel; selection: T }> {
+    const entry = resource?.entry ?? null;
+    const lifetime = resource?.lifetime ?? null;
+    const getSnapshot = useUsageWidgetQuerySnapshot(resource, instanceId, rows, acceptsSlice, projectSlice, hasSettledRead);
+    const read = React.useCallback(() => select(getSnapshot()), [getSnapshot, select]);
+    const selection = useUsageWidgetSelectedSnapshot(entry, read, equal);
+    const snapshot = getSnapshot();
+    const { current, slice, identity, retained, periodContinuity } = snapshot;
     const shownSlice = slice ?? retained?.slice ?? null;
     const sourceError = slice?.sources.find(source => source.errorCode);
     const error = React.useMemo(() => snapshot.error ?? (sourceError
         ? { code: sourceError.errorCode!, message: sourceError.errorCode! } : null), [snapshot.error, sourceError]);
-    const refresh = React.useCallback(async () => { if (lifetime?.isCurrent()) await entry?.refresh(); }, [entry, lifetime]);
+    const refresh = React.useCallback((callerContext?: ActionExecutorContext, options?: { failedOnly: true }) =>
+        retryUsageWidgetResource(entry, lifetime, { callerContext, failedOnly: options?.failedOnly },
+            slices => slices.flatMap(value => acceptsSlice(value) && rows.some(row => row.key === value.key)
+                ? [projectSlice(value, undefined)] : [])), [entry, lifetime, acceptsSlice, rows, projectSlice]);
     // The batch may still be reading private detail or allowance after accounting
     // settles. Those sources keep their own pending state; they do not re-read
     // the already shown accounting. Before the first progress snapshot, retain
     // the entry's activity so an actual refresh is still visible immediately.
     // A quota-only body has no A response that can end its refresh indicator.
-    const shownReadPending = query?.includeAccounting === false || !slice || slice.sources.some(source => source.source === 'accounting' && source.status === 'pending')
-        || slice.comparison?.source.status === 'pending';
-    return { requestedQuery: current ? identity : null,
-        shownQuery: slice ? identity : retained?.identity ?? null, slice: shownSlice,
-        pending: current && (snapshot.pending !== 'idle' || slice?.pending === true),
-        error: current ? error : null, freshness: shownSlice && sourceError ? 'stale' : snapshot.freshness,
-        updatingPreviousPeriod: !slice && retained !== null,
-        refreshing: current && shownSlice !== null && snapshot.pending !== 'idle' && shownReadPending, refresh };
+    const requestedQuery = current ? identity : null;
+    const shownQuery = slice ? identity : retained?.identity ?? null;
+    const modelError = current ? error : null;
+    const updatingPreviousPeriod = !slice && retained !== null && periodContinuity.changed;
+    const refreshing = shownSlice !== null && snapshot.readActivity;
+    const model = React.useMemo<UsageWidgetBodyModel>(() => ({
+        requestedQuery, shownQuery, slice: shownSlice, pending: snapshot.pending,
+        error: modelError, freshness: snapshot.freshness, updatingPreviousPeriod, refreshing, refresh,
+    }), [requestedQuery, shownQuery, shownSlice, snapshot.pending, modelError, snapshot.freshness, updatingPreviousPeriod, refreshing, refresh]);
+    return { selection, model };
 }

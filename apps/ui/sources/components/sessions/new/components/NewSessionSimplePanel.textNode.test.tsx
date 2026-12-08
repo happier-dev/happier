@@ -2,7 +2,7 @@ import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1 } from '@happier-dev/protocol';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { collectUnexpectedRawTextNodes, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
@@ -82,15 +82,10 @@ vi.mock('@/components/ui/lists/ItemGroup', () => ({
         React.createElement('ItemGroup', props, props.children),
 }));
 
-vi.mock('@/components/ui/popover', () => ({
-    Popover: () => null,
-    PopoverBoundaryProvider: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
-        React.createElement(React.Fragment, null, props.children),
-    PopoverPortalTargetProvider: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
-        React.createElement(React.Fragment, null, props.children),
-    PopoverScope: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
-        React.createElement(React.Fragment, null, props.children),
-}));
+vi.mock('@/components/ui/popover', async (importOriginal) => {
+    const { createInlinePopoverModuleMock } = await import('@/dev/testkit/mocks/popover');
+    return createInlinePopoverModuleMock(importOriginal);
+});
 
 vi.mock('@/components/ui/overlays/FloatingOverlay', () => ({
     FloatingOverlay: () => null,
@@ -191,15 +186,6 @@ vi.mock('@/agents/catalog/catalog', () => ({
     DEFAULT_AGENT_ID: 'codex',
     resolveAgentIdFromFlavor: () => null,
     getAgentCore: () => ({ displayNameKey: 'agents.codex', toolRendering: { hideUnknownToolsByDefault: false } }),
-}));
-
-vi.mock('@/sync/domains/models/modelOptions', () => ({
-    findModelOptionForEffectiveModelId: (options: any, effectiveModelId: any) =>
-        options?.find?.((option: any) => option.value === effectiveModelId)
-            ?? options?.find?.((option: any) => option.value === String(effectiveModelId ?? '').replace(/\[[^\]]*\]$/u, ''))
-            ?? null,
-    getModelOptionsForSession: () => [{ value: 'default', label: 'Default' }],
-    supportsFreeformModelSelectionForSession: () => false,
 }));
 
 vi.mock('@/sync/domains/models/describeEffectiveModelMode', () => ({
@@ -475,6 +461,62 @@ describe('NewSessionSimplePanel', () => {
         expect(screen.findByProps({
             testID: 'provider-error-action:provider_not_enabled_on_machine',
         })).toBeTruthy();
+    });
+
+    it('shows the selected Team credential source in the Send review above the composer, with no extra step', async () => {
+        const { NewSessionSimplePanel } = await import('./NewSessionSimplePanel');
+        const handleCreateSession = vi.fn();
+        const panel = (summary: string | null, onReviewCredentialVisibility?: () => void) => <NewSessionSimplePanel
+            popoverBoundaryRef={{ current: null } as unknown as React.RefObject<any>}
+            headerHeight={44}
+            safeAreaTop={0}
+            safeAreaBottom={0}
+            newSessionTopPadding={0}
+            newSessionSidePadding={0}
+            newSessionBottomPadding={0}
+            containerStyle={{}}
+            promptStore={createNewSessionPromptStore('')}
+            setSessionPrompt={() => {}}
+            handleCreateSession={handleCreateSession}
+            canCreate={true}
+            isCreating={false}
+            emptyAutocompleteKinds={[]}
+            emptyAutocompleteSuggestions={async () => []}
+            agentType="claude"
+            handleAgentClick={() => {}}
+            permissionMode="default"
+            handlePermissionModeChange={() => {}}
+            modelMode="default"
+            setModelMode={() => {}}
+            modelOptions={[]}
+            machineName={undefined}
+            selectedPath=""
+            showResumePicker={false}
+            resumeSessionId={null}
+            isResumeSupportChecking={false}
+            useProfiles={false}
+            selectedProfileId={null}
+            connectionStatus={undefined}
+            creationReviewSummary={summary}
+            onReviewCredentialVisibility={onReviewCredentialVisibility}
+        />;
+        const summary = 'Start a session using Harbor Team’s Claude account';
+        const screen = await renderScreen(panel(summary));
+        expect(screen.findAllHostsByTestId('new-session-creation-review')).toHaveLength(1);
+        expect(screen.getTextContent()).toContain(summary);
+        expect(handleCreateSession).not.toHaveBeenCalled();
+        expect(screen.findByTestId('new-session-review-credential-visibility')).toBeNull();
+
+        screen.tree.unmount();
+        const review = vi.fn();
+        const pending = await renderScreen(panel(summary, review));
+        pending.pressByTestId('new-session-review-credential-visibility');
+        expect(review).toHaveBeenCalledOnce();
+        expect(handleCreateSession).not.toHaveBeenCalled();
+        await pending.unmount();
+
+        const unselected = await renderScreen(panel(null));
+        expect(unselected.findAllHostsByTestId('new-session-creation-review')).toHaveLength(0);
     });
 
     it('does not force the composer shell to full-height on wide web layouts', async () => {

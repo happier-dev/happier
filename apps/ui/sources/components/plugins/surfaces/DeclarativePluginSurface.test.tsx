@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { applyAccountSettingsSavedSecretMutation, PluginDeclarativeProjectedModelV1Schema, resolveAccountSettingsPluginSecret, resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol';
+import { applyAccountSettingsSavedSecretMutation, resolveAccountSettingsPluginSecret, resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { PluginDeclarativeProjectedModelV1Schema} from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -40,7 +41,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 installDisconnectedServerSocketBoundary();
 const { DeclarativePluginSurface } = await import('./DeclarativePluginSurface');
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { renderScreen } from '@/dev/testkit';
+import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { HappierStateLine } from '@happier-dev/plugin-ui/presentation';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import {
@@ -382,6 +383,28 @@ describe('DeclarativePluginSurface action continuity', () => {
 });
 
 describe('DeclarativePluginSurface action controls', () => {
+    it('withdraws a live Action when its host publishes read-only access and restores it for Manage', async () => {
+        const action = { identity: { pluginId: 'acme.manage', localId: 'save' },
+            qualifiedId: 'acme.manage/save', occurrenceId: 'manage-source' };
+        const actionModel = PluginDeclarativeProjectedModelV1Schema.parse({
+            visible: true, requiredHostMethods: [],
+            identity: { pluginId: 'acme.manage', localId: 'panel', qualifiedId: 'acme.manage/panel', occurrenceId: 'manage-source' },
+            declarativeInventory: { actions: [{ ...action, enabled: true }], destinations: [], settings: [], uiQueries: [] },
+            root: { kind: 'action', path: 'root', order: 0, label: 'Save', action, enabled: true },
+        });
+        const accountLifetime = createAccountLifetime();
+        const render = (actionsReadOnly: boolean) => <DeclarativePluginSurface pluginId="acme.manage" model={actionModel}
+            interactionEnabled={true} daemonInteractionEnabled={true} actionsReadOnly={actionsReadOnly}
+            dispatchAction={dispatchAction} actionAvailable={true} openSurface={openSurface}
+            openSurfaceAvailable={false} accountLifetime={accountLifetime} />;
+        const screen = await renderScreen(render(false));
+        const testID = 'plugin-declarative-action:acme.manage/save';
+        expect(screen.findByTestId(testID)).not.toBeNull();
+        await screen.update(render(true));
+        expect(screen.findByTestId(testID)).toBeNull();
+        await screen.update(render(false));
+        expect(screen.findByTestId(testID)?.props.disabled).toBe(false);
+    });
     // A touch target is a hit area, never a drawn size: the declarative action draws at the page
     // control height on every pointer and the shared pressable reaches the finger's target past it.
     it.each([
@@ -408,7 +431,7 @@ describe('DeclarativePluginSurface action controls', () => {
             </HappierUiPlatformProvider>,
         );
         const button = screen.findByTestId('plugin-declarative-action:acme.sizes/save');
-        const drawn = button?.props.style({ focused: false, pressed: false, disabled: false });
+        const drawn = flattenTestStyle(button?.props.style({ focused: false, pressed: false, disabled: false }));
         expect(drawn.minHeight).toBe(HAPPIER_PAGE_METRICS.controlHeightPx);
         expect(drawn.minWidth).toBeUndefined();
         const drawnHeight = HAPPIER_PAGE_METRICS.controlHeightPx;
@@ -526,7 +549,7 @@ describe('DeclarativePluginSurface settings rows', () => {
                 ],
             },
         });
-        const screen = await renderScreen(
+        const element = (
             <DeclarativePluginSurface
                 pluginId="acme.preferences"
                 model={parsed}
@@ -538,8 +561,9 @@ describe('DeclarativePluginSurface settings rows', () => {
                 openSurface={openSurface}
                 openSurfaceAvailable={false}
                 accountLifetime={createAccountLifetime()}
-            />,
+            />
         );
+        const screen = await renderScreen(element);
         await vi.waitFor(() => expect(ordinarySettingsBoundary.read).toHaveBeenCalled());
 
         // The declared descriptions (written once, on the setting) read under each row's label.
@@ -555,5 +579,12 @@ describe('DeclarativePluginSurface settings rows', () => {
         expect(segmented).toHaveLength(1);
         expect(segmented[0]?.props.role).toBe('radiogroup');
         expect(segmented[0]?.props.activeTabId).toBe('0');
+
+        const identities = new Set([segmented[0]?.props.tabs]);
+        for (const openSurfaceAvailable of [true, false, true]) {
+            await screen.update(React.cloneElement(element, { openSurfaceAvailable }));
+            identities.add(screen.findAllByType(SegmentedTabBar)[0]?.props.tabs);
+        }
+        expect(identities.size).toBe(1);
     });
 });

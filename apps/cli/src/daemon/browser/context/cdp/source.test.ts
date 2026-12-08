@@ -3,13 +3,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCdpBrowserContextSource } from './source';
 import { createSurfaceInputControl } from '../../../surfaces/inputControl';
 import { createBrowserContextRoutes } from '../routes';
-import { createBrowserContextCaptureService, type BrowserContextRegionRect } from '../capture';
+import { createBrowserContextCaptureService } from '../capture';
+import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutorBoundaryFixture } from '../../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
 import type { BrowserSidecarCdpCommandScope } from '../../sidecar/controlAdapter';
 import type { BrowserContextCdpPageHandle } from './transport';
 import type { BrowserContextScreenshotMediaWriter } from './screenshotMedia';
 import { BrowserContextSnapshotV1Schema } from '@happier-dev/protocol/browser/context/v1';
-import { browserContextSensitiveFieldsExpression } from '@happier-dev/protocol/browser/context/privacy';
-import { SNAPSHOT_MAX_NAME_CHARS } from './snapshotEvaluators';
+import { createSnapshotMaskingFixture as maskingSnapshot } from './snapshotMasking.testkit';
 
 const VIEW = { browserSessionId: 'browser_session_1', viewId: 'view_1', navigationGeneration: 3 } as const;
 const HANDLE: BrowserContextCdpPageHandle = { targetId: 'target_1', sessionId: 'cdp_session_1' };
@@ -27,7 +29,10 @@ function fakeTransport(responder: DispatchResponder) {
         transport: {
             dispatchPageCommand: vi.fn(async (input: BrowserSidecarCdpCommandScope & { method: string; params?: Record<string, unknown> }) => {
                 calls.push({ method: input.method, ...(input.params ? { params: input.params } : {}) });
-                return responder(input.method, input.params, input);
+                const result = await responder(input.method, input.params, input);
+                // Existing non-masking cases have an empty page census by default.
+                return input.method === 'DOMSnapshot.captureSnapshot' && result && typeof result === 'object'
+                    && Object.keys(result).length === 0 ? maskingSnapshot() : result;
             }),
         },
     };
@@ -54,11 +59,174 @@ function fakeMediaWriter(): BrowserContextScreenshotMediaWriter & { writes: unkn
 }
 
 describe('cdp browser context source', () => {
+    it('reads the favicon while navigation history is pending', async () => {
+        let release!: (value: unknown) => void;
+        const history = new Promise(resolve => { release = resolve; });
+        const { transport, calls } = fakeTransport(method => method === 'Page.getNavigationHistory'
+            ? history : { result: { type: 'string', value: 'https://example.test/icon.png' } });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() });
+        const capture = source.capturePage(VIEW);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(calls.map(call => call.method)).toEqual(['Page.getNavigationHistory', 'Runtime.evaluate']);
+        } finally { release({ currentIndex: 0, entries: [{ url: 'https://example.test' }] }); }
+        expect(await capture).toMatchObject({ ok: true, url: 'https://example.test', faviconUrl: 'https://example.test/icon.png' });
+    });
+
+    it('describes the resolved node while geometry is pending and preserves the failing phase', async () => {
+        let release!: () => void;
+        const geometry = new Promise((_resolve, reject) => { release = () => reject(new Error('geometry unavailable')); });
+        const { transport, calls } = fakeTransport(method => {
+            if (method === 'Runtime.evaluate') return { result: { type: 'string', value: '#selected' } };
+            if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+            if (method === 'DOM.querySelector') return { nodeId: 2 };
+            if (method === 'DOM.getBoxModel') return geometry;
+            return { node: { attributes: ['aria-label', 'Selected'] } };
+        });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() });
+        const capture = source.captureSelectedElement(VIEW);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(calls.map(call => call.method)).toEqual(['Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector', 'DOM.getBoxModel', 'DOM.describeNode']);
+        } finally { release(); }
+        expect(await capture).toMatchObject({ ok: false, failure: { failureCause: { phase: 'browser.context.selected_element.geometry' } } });
+    });
+
+    it('overlaps rich reads after the initial census and waits for AX enable and the late census before publishing', async () => {
+        let releaseHistory!: (value: unknown) => void;
+        let releaseEnable!: (value: unknown) => void;
+        const history = new Promise(resolve => { releaseHistory = resolve; });
+        const enable = new Promise(resolve => { releaseEnable = resolve; });
+        let censuses = 0;
+        const writer = fakeMediaWriter();
+        const credential = vi.fn(async () => undefined);
+        const { transport, calls } = fakeTransport(method => {
+            if (method === 'DOMSnapshot.captureSnapshot') return maskingSnapshot(++censuses === 1 ? [] : [{ type: 'password', value: 'late-secret' }]);
+            if (method === 'Page.getNavigationHistory') return history;
+            if (method === 'Accessibility.enable') return enable;
+            if (method === 'Page.captureScreenshot') return { data: 'private-pixels' };
+            return {};
+        });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE,
+            readFocusedCredentialTarget: credential, screenshotMediaWriter: writer });
+        const capture = source.captureSnapshot!(VIEW);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(calls.filter(call => call.method === 'Runtime.evaluate')).toHaveLength(2);
+            expect(credential).toHaveBeenCalledWith(VIEW);
+            expect(calls.some(call => call.method === 'Accessibility.enable')).toBe(true);
+            expect(calls.some(call => call.method === 'Accessibility.getFullAXTree')).toBe(false);
+            expect(censuses).toBe(1);
+            expect(writer.writes).toEqual([]);
+        } finally {
+            releaseHistory({ currentIndex: 0, entries: [{ url: 'https://example.test' }] });
+            releaseEnable({});
+        }
+        expect(await capture).toEqual({ ok: false, reason: 'capture_failed' });
+        expect(censuses).toBe(2);
+        expect(writer.writes).toEqual([]);
+    });
+
+    it('keeps failed parallel reads inside the observation until their sibling settles', async () => {
+        let release!: (value: unknown) => void;
+        const favicon = new Promise(resolve => { release = resolve; });
+        const { transport } = fakeTransport(method => {
+            if (method === 'Page.getNavigationHistory') throw new Error('history unavailable');
+            return favicon;
+        });
+        const control = createSurfaceInputControl();
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE,
+            resolveInputControl: () => control, screenshotMediaWriter: fakeMediaWriter() });
+        const capture = source.capturePage(VIEW);
+        await new Promise(resolve => setImmediate(resolve));
+        let drained = false;
+        const hold = control.beginConfidentialityHold().then(() => { drained = true; });
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(drained).toBe(false);
+        } finally { release({}); }
+        expect(await capture).toEqual({ ok: false, reason: 'capture_failed' });
+        await hold;
+    });
+
+    it('cancels pending rich reads on navigation without reading or persisting pixels', async () => {
+        const controller = new AbortController();
+        const writer = fakeMediaWriter();
+        let historyStarted = false;
+        const { transport, calls } = fakeTransport((method, _params, scope) => {
+            if (scope.signal?.aborted) throw new DOMException('Navigation changed', 'AbortError');
+            if (method === 'Page.getNavigationHistory') {
+                historyStarted = true;
+                return new Promise((_resolve, reject) => scope.signal?.addEventListener('abort',
+                    () => reject(new DOMException('Navigation changed', 'AbortError')), { once: true }));
+            }
+            return {};
+        });
+        const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: writer });
+        const capture = source.captureSnapshot!({ ...VIEW, signal: controller.signal });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(historyStarted).toBe(true);
+        // The external navigation owner cancels the containing capture scope.
+        controller.abort('navigation');
+        expect(await capture).toEqual({ ok: false, reason: 'capture_failed' });
+        expect(calls.some(call => call.method === 'Page.captureScreenshot')).toBe(false);
+        expect(writer.writes).toEqual([]);
+    });
+
+    it('redacts query values and fragments from token URLs through snapshot capture', async () => {
+        const { transport } = fakeTransport(method => method === 'Page.getNavigationHistory'
+            ? { currentIndex: 0, entries: [{ url: 'https://example.test/reset-password?token=query-canary#access_token=fragment-canary' }] }
+            : method === 'Runtime.evaluate' ? { result: { type: 'boolean', value: false } }
+            : {});
+        const service = createBrowserContextCaptureService({ ownerAccountId: 'owner',
+            source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() }),
+            resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+        });
+        expect(await service.captureSnapshot({ ...VIEW, requesterAccountId: 'owner', contextId: 'url' }))
+            .toMatchObject({ status: 'captured', snapshot: { url: 'https://example.test/reset-password' } });
+    });
+
+    it.each([
+        { autocomplete: 'section-login ONE-TIME-CODE', value: '482913' },
+        { security: 'disc', value: 'css-secret' },
+    ])('blocks sensitive census fields before screenshot persistence: %j', async field => {
+        const writer = fakeMediaWriter();
+        const { transport, calls } = fakeTransport(method => {
+            if (method === 'DOMSnapshot.captureSnapshot') return maskingSnapshot([field]);
+            if (method === 'Runtime.evaluate') return { result: { type: 'boolean', value: false } };
+            if (method === 'Page.captureScreenshot') return { data: 'sensitive-pixels' };
+            return {};
+        });
+        const service = createBrowserContextCaptureService({ ownerAccountId: 'owner',
+            source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: writer }),
+            resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+        });
+        expect(await service.captureScreenshot({ ...VIEW, requesterAccountId: 'owner', contextId: 'sensitive' }))
+            .toMatchObject({ status: 'unavailable', item: { lifecycleState: 'sensitiveFieldsPresent' } });
+        expect(writer.writes).toEqual([]);
+        expect(calls.filter(call => call.method === 'Page.captureScreenshot')).toHaveLength(0);
+    });
+
+    it.each([8192, 8193, 20_000])('preserves full eligible page text through capture for %i characters', async length => {
+        const text = 'x'.repeat(length);
+        const { transport } = fakeTransport((method) => method === 'Runtime.evaluate'
+            ? { result: { type: 'string', value: text } }
+            : {});
+        const service = createBrowserContextCaptureService({ ownerAccountId: 'owner',
+            source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() }),
+            resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+        });
+        const result = await service.captureSummary({ ...VIEW, requesterAccountId: 'owner', contextId: 'summary', kind: 'browserPageTextSummary' });
+        expect(result).toMatchObject({ status: 'captured', item: { summary: text, truncated: false } });
+    });
+
     it('drains a queued screenshot without persisting it and suppresses every held context read', async () => {
         const control = createSurfaceInputControl();
         const writer = fakeMediaWriter();
         let finish: (result: unknown) => void = () => undefined;
-        const { transport, calls } = fakeTransport(() => new Promise(resolve => { finish = resolve; }));
+        const { transport, calls } = fakeTransport(method => method === 'Page.captureScreenshot'
+            ? new Promise(resolve => { finish = resolve; })
+            : {});
         const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE,
             screenshotMediaWriter: writer, resolveInputControl: () => control });
         const screenshot = source.captureScreenshot(VIEW);
@@ -75,8 +243,6 @@ describe('cdp browser context source', () => {
             source.capturePage(VIEW), source.captureScreenshot(VIEW),
             source.captureSummary({ ...VIEW, kind: 'browserDomSnapshotSummary' }),
             source.captureSelectedElement(VIEW), source.captureSnapshot?.(VIEW),
-            source.captureRegion?.({ ...VIEW, rect: { x: 0, y: 0, width: 10, height: 10 } }),
-            source.captureElement?.({ ...VIEW, selector: 'input' }),
         ]);
         expect(results.every(result => result?.ok === false)).toBe(true);
         expect(calls).toHaveLength(count);
@@ -86,6 +252,7 @@ describe('cdp browser context source', () => {
     it('retains a privacy denial discovered at screenshot egress', async () => {
         let passwordPresent = false;
         const { transport } = fakeTransport(method => {
+            if (method === 'DOMSnapshot.captureSnapshot') return maskingSnapshot(passwordPresent ? [{ type: 'password', value: 'secret' }] : []);
             if (method === 'Runtime.evaluate') return { result: { type: 'boolean', value: passwordPresent } };
             if (method === 'Page.captureScreenshot') {
                 passwordPresent = true;
@@ -103,12 +270,8 @@ describe('cdp browser context source', () => {
 
     it('blocks a password-bearing page before pixels or media are read through the capture owner', async () => {
         const writer = fakeMediaWriter();
-        const { transport, calls } = fakeTransport((method, params) => {
-            if (method === 'Runtime.evaluate') {
-                const document = { querySelector: (selector: string) => selector === 'input[type="password"]' ? {} : null };
-                const value: unknown = Function('document', `return ${String(params?.expression)};`)(document);
-                return { result: { type: typeof value, value } };
-            }
+        const { transport, calls } = fakeTransport((method) => {
+            if (method === 'DOMSnapshot.captureSnapshot') return maskingSnapshot([{ type: 'password', value: 'secret' }]);
             if (method === 'Page.captureScreenshot') return { data: 'AQID' };
             return {};
         });
@@ -132,11 +295,9 @@ describe('cdp browser context source', () => {
             // The actual CDP connection rejects aborted commands. Keep that external behavior
             // here while exercising the real route, service, and context producer beneath it.
             receivedScope = scope;
-            if (phase === 'during field metadata' && method === 'DOM.getDocument') controller.abort();
+            if (phase === 'during field metadata' && method === 'Accessibility.getFullAXTree') controller.abort();
             if (scope.signal?.aborted) throw new Error('CDP command aborted');
-            if (method === 'Runtime.evaluate') return params?.expression === browserContextSensitiveFieldsExpression
-                ? { result: { type: 'boolean', value: false } }
-                : { result: { type: 'string', value: 'Page text' } };
+            if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'Page text' } };
             if (method === 'Page.getNavigationHistory') {
                 return { currentIndex: 0, entries: [{ url: 'https://example.test', title: 'Example' }] };
             }
@@ -191,8 +352,6 @@ describe('cdp browser context source', () => {
             service.captureScreenshot(request),
             service.captureSummary({ ...request, kind: 'browserDomSnapshotSummary' }),
             service.captureSelectedElement(request),
-            service.captureAnnotationRegion({ ...request, rect: { x: 0, y: 0, width: 20, height: 20 } }),
-            service.captureAnnotationElement({ ...request, selector: 'button' }),
             service.captureSnapshot(request),
         ]);
 
@@ -200,7 +359,7 @@ describe('cdp browser context source', () => {
             status: 'captured', item: { lifecycleState: 'policyDenied', redactionLevel: 'blocked' },
         });
         expect(results[1]).toMatchObject({ status: 'unavailable' });
-        expect(results.slice(2)).toEqual(Array.from({ length: 5 }, () => ({ status: 'denied' })));
+        expect(results.slice(2)).toEqual(Array.from({ length: 3 }, () => ({ status: 'denied' })));
         expect(calls).toEqual([]);
         expect(writer.writes).toEqual([]);
     });
@@ -274,6 +433,48 @@ describe('cdp browser context source', () => {
     });
 
     describe('captureScreenshot', () => {
+        it('adds a bounded computed-style observation only for an admitted Design capture', async () => {
+            const { transport, calls } = fakeTransport((method, params) => {
+                if (method === 'Page.captureScreenshot') return { data: 'QkFTRTY0UE5H' };
+                if (method === 'Runtime.evaluate' && String(params?.expression).includes('getComputedStyle')) {
+                    return { result: { type: 'object', value: { foreground: 'rgb(20, 30, 40)', 'font-family': 'serif' } } };
+                }
+                return {};
+            });
+            const service = createBrowserContextCaptureService({ ownerAccountId: 'owner',
+                source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() }),
+                resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+            });
+            const request = { ...VIEW, requesterAccountId: 'owner', contextId: 'design' };
+            const ordinary = await service.captureScreenshot(request);
+            expect(ordinary).toMatchObject({ status: 'captured' });
+            expect(ordinary).not.toHaveProperty('item.designStyles');
+            await expect(service.captureScreenshot({ ...request, requesterAccountId: 'another-account', includeDesignStyles: true }))
+                .resolves.toEqual({ status: 'denied' });
+            expect(calls.filter(call => JSON.stringify(call).includes('getComputedStyle'))).toHaveLength(0);
+            await expect(service.captureScreenshot({ ...request, includeDesignStyles: true })).resolves.toMatchObject({
+                status: 'captured', item: { designStyles: { foreground: 'rgb(20, 30, 40)' } },
+            });
+        });
+        it('publishes the captured CSS viewport with raster pixels through the screenshot owner', async () => {
+            const { transport } = fakeTransport((method, params) => {
+                if (method === 'Page.captureScreenshot') return { data: 'QkFTRTY0UE5H' };
+                if (method === 'Runtime.evaluate' && String(params?.expression).includes('innerWidth')) return {
+                    // A 15 CSS px scrollbar leaves a 497 px client area, but the raster spans 512.
+                    result: { type: 'object', value: { width: 512, height: 384, clientWidth: 497 } },
+                };
+                // The real capture owner's privacy boundary must settle before pixels are read.
+                if (method === 'Runtime.evaluate') return { result: { type: 'boolean', value: false } };
+                return {};
+            });
+            const service = createBrowserContextCaptureService({ ownerAccountId: 'owner',
+                source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() }),
+                resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+            });
+            const captured = await service.captureScreenshot({ ...VIEW, requesterAccountId: 'owner', contextId: 'scaled' });
+            expect(captured).toMatchObject({ status: 'captured', item: { kind: 'browserScreenshot',
+                media: { width: 1024, height: 768 }, viewport: { width: 512, height: 384 } } });
+        });
         it('captures a PNG and persists it through the media writer', async () => {
             const writer = fakeMediaWriter();
             const { transport } = fakeTransport((method) => {
@@ -365,6 +566,41 @@ describe('cdp browser context source', () => {
     });
 
     describe('captureSelectedElement', () => {
+        it.each([
+            { state: 'missing selection', code: 'browser_context_element_not_selected', phase: 'browser.context.selected_element.selection' },
+            { state: 'detached selection', code: 'browser_context_selected_element_detached', phase: 'browser.context.selected_element.resolve' },
+            { state: 'transport failure', code: 'browser_context_capture_failed', phase: 'browser.context.selected_element.selection' },
+            { state: 'evaluation failure', code: 'browser_context_capture_failed', phase: 'browser.context.selected_element.selection' },
+        ])('returns the producer refusal through the public Action for $state', async ({ state, code, phase }) => {
+            const { transport } = fakeTransport((method) => {
+                if (method === 'Runtime.evaluate') {
+                    if (state === 'transport failure') throw Object.assign(new Error('private page detail'), { code: 'ECONNRESET' });
+                    if (state === 'evaluation failure') return { result: { type: 'object', subtype: 'error' }, exceptionDetails: { text: 'private page detail' } };
+                    return state === 'missing selection' ? { result: { type: 'undefined' } }
+                        : { result: { type: 'string', value: '#detached' } };
+                }
+                if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+                if (method === 'DOM.querySelector') return { nodeId: 0 };
+                return {};
+            });
+            const context = createBrowserContextRoutes({
+                ownerAccountId: 'owner',
+                source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() }),
+                resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+            });
+            const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ context,
+                featureGate: { isEnabled: () => true, refresh: async () => {} },
+            });
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute }));
+            const result = await executor.execute('browser.context.captureSelectedElement', { ...VIEW, contextId: 'picked' },
+                { surface: 'mcp', authority: 'account_automation', bypassApprovals: true });
+            expect(result).toMatchObject({ ok: false, errorCode: code, details: { retryable: state === 'transport failure' }, failureCause: {
+                phase, errorCode: state === 'transport failure' ? 'ECONNRESET' : code,
+            } });
+            expect(JSON.stringify(result)).not.toContain('private page detail');
+            expect(await context.dispatch('browser.context.clear', { ...VIEW, contextId: 'picked' })).toEqual([]);
+        });
+
         it('resolves the picker selectorPath to a rect and accessible name via CDP', async () => {
             const { transport } = fakeTransport((method, params) => {
                 if (method === 'Runtime.evaluate') {
@@ -418,215 +654,109 @@ describe('cdp browser context source', () => {
     });
 
     // MCH-5: annotation region/element pixel capture over CDP Page.captureScreenshot({clip}).
-    describe('captureRegion', () => {
-        it('captures a clipped PNG for a region rect via CDP and persists it', async () => {
-            const writer = fakeMediaWriter();
-            const { transport, calls } = fakeTransport((method) => {
-                if (method === 'Runtime.evaluate') {
-                    return {
-                        result: {
-                            type: 'object',
-                            value: { scrollX: 0, scrollY: 0, devicePixelRatio: 1 },
-                        },
-                    };
-                }
-                if (method === 'Page.captureScreenshot') return { data: 'UkVHSU9OUE5H' };
-                return {};
-            });
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => HANDLE,
-                screenshotMediaWriter: writer,
-            });
-
-            const rect = { x: 10, y: 20, width: 100, height: 40 } as const;
-            const result = await source.captureRegion?.({ ...VIEW, rect });
-            expect(result?.ok).toBe(true);
-            if (!result?.ok) return;
-            expect(result.rect).toEqual(rect);
-            expect(result.media.mediaId).toBe('media_1');
-            // The clip rect is dispatched to CDP, not the whole viewport.
-            const shot = calls.find((c) => c.method === 'Page.captureScreenshot');
-            expect(shot?.params?.clip).toMatchObject({ x: 10, y: 20, width: 100, height: 40 });
-        });
-
-        it('translates viewport crop coordinates through scroll offset and DPR for CDP clips', async () => {
-            const { transport, calls } = fakeTransport((method) => {
-                if (method === 'Page.captureScreenshot') return { data: 'UkVUSU5BUE5H' };
-                return {};
-            });
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => HANDLE,
-                screenshotMediaWriter: fakeMediaWriter(),
-            });
-
-            // RED fixture for the widened capture-coordinate contract; implementation adds these
-            // optional fields to BrowserContextRegionRect.
-            const rect = {
-                x: 40,
-                y: 60,
-                width: 100,
-                height: 80,
-                scrollX: 25,
-                scrollY: 500,
-                devicePixelRatio: 2,
-                surface: { width: 2_000, height: 2_000 },
-            } as unknown as BrowserContextRegionRect;
-            const result = await source.captureRegion?.({ ...VIEW, rect });
-
-            expect(result?.ok).toBe(true);
-            const shot = calls.find((c) => c.method === 'Page.captureScreenshot');
-            expect(shot?.params?.clip).toEqual({
-                x: 65,
-                y: 560,
-                width: 100,
-                height: 80,
-                scale: 2,
-            });
-        });
-
-        it('reads live page metrics when a viewport crop omits scroll and DPR', async () => {
-            const { transport, calls } = fakeTransport((method) => {
-                if (method === 'Runtime.evaluate') {
-                    return {
-                        result: {
-                            type: 'object',
-                            value: { scrollX: 12, scrollY: 345, devicePixelRatio: 2 },
-                        },
-                    };
-                }
-                if (method === 'Page.captureScreenshot') return { data: 'U0NST0xMRURQTkc=' };
-                return {};
-            });
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => HANDLE,
-                screenshotMediaWriter: fakeMediaWriter(),
-            });
-
-            const rect = {
-                x: 40,
-                y: 60,
-                width: 100,
-                height: 80,
-                coordinateSpace: 'viewport',
-            } as const satisfies BrowserContextRegionRect;
-            const result = await source.captureRegion?.({ ...VIEW, rect });
-
-            expect(result?.ok).toBe(true);
-            const shot = calls.find((c) => c.method === 'Page.captureScreenshot');
-            expect(shot?.params?.clip).toEqual({
-                x: 52,
-                y: 405,
-                width: 100,
-                height: 80,
-                scale: 2,
-            });
-        });
-
-        it('fails closed with capture_failed for a zero-area region', async () => {
-            const { transport } = fakeTransport(() => ({ data: 'UE5H' }));
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => HANDLE,
-                screenshotMediaWriter: fakeMediaWriter(),
-            });
-
-            const result = await source.captureRegion?.({ ...VIEW, rect: { x: 0, y: 0, width: 0, height: 10 } });
-            expect(result?.ok).toBe(false);
-            if (result?.ok) return;
-            expect(result?.reason).toBe('capture_failed');
-        });
-
-        it('fails closed with adapter_unavailable when the view is not bound', async () => {
-            const { transport } = fakeTransport(() => ({ data: 'UE5H' }));
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => null,
-                screenshotMediaWriter: fakeMediaWriter(),
-            });
-
-            const result = await source.captureRegion?.({ ...VIEW, rect: { x: 1, y: 1, width: 5, height: 5 } });
-            expect(result?.ok).toBe(false);
-            if (result?.ok) return;
-            expect(result?.reason).toBe('adapter_unavailable');
-        });
-    });
-
-    describe('captureElement', () => {
-        it('resolves a selector box model then captures that clip via CDP', async () => {
+    describe('captureSnapshot', () => {
+        it('returns useful masked owner snapshots without pixels or secret text from password and CSS-masked fields', async () => {
+            const password = 'fixture-password';
+            const cssSecret = 'fixture\u200b css\nsecret';
+            const normalizedSecret = 'fixture css secret';
+            const census = maskingSnapshot([{ type: 'password', value: password }, { security: 'disc', value: cssSecret, text: true }]);
             const writer = fakeMediaWriter();
             const { transport, calls } = fakeTransport((method, params) => {
-                if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
-                if (method === 'DOM.querySelector') {
-                    expect(params?.selector).toBe('#hero');
-                    return { nodeId: 7 };
+                if (method === 'DOMSnapshot.captureSnapshot') return census;
+                if (method === 'Runtime.evaluate') {
+                    if (String(params?.expression).includes('querySelectorAll(sel)')) return { result: { value: [
+                        { role: 'button', name: `Submit ${password}`, selector: '#submit', rect: { x: 0, y: 0, width: 10, height: 10 } },
+                        { role: 'button', name: 'Secret identifier', selector: `#${password}`, rect: { x: 0, y: 0, width: 10, height: 10 } },
+                    ] } };
+                    return { result: { type: 'string', value: `Login ${password} ${cssSecret} Welcome` } };
                 }
-                if (method === 'DOM.getBoxModel') {
-                    return { model: { content: [5, 6, 105, 6, 105, 46, 5, 46], width: 100, height: 40 } };
-                }
-                if (method === 'Page.captureScreenshot') return { data: 'RUxFTUVOVA==' };
+                if (method === 'Accessibility.getFullAXTree') return { nodes: [
+                    { role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: password } },
+                    { role: { value: 'StaticText' }, name: { value: `${password} ${normalizedSecret}` } },
+                    { backendDOMNodeId: 2, role: { value: 'textbox' }, name: { value: 'Masked field' },
+                        properties: [{ name: 'editable', value: { value: 'plaintext' } }], value: { value: normalizedSecret } },
+                    { role: { value: 'button' }, name: { value: 'Submit' } },
+                ] };
+                if (method === 'Page.captureScreenshot') return { data: 'must-not-persist' };
                 return {};
             });
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => HANDLE,
-                screenshotMediaWriter: writer,
+            const routes = createBrowserContextRoutes({ ownerAccountId: 'owner',
+                source: createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: writer }),
+                resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
             });
-
-            const result = await source.captureElement?.({ ...VIEW, selector: '#hero' });
-            expect(result?.ok).toBe(true);
-            if (!result?.ok) return;
-            expect(result.rect).toEqual({ x: 5, y: 6, width: 100, height: 40 });
-            const shot = calls.find((c) => c.method === 'Page.captureScreenshot');
-            expect(shot?.params?.clip).toMatchObject({ x: 5, y: 6, width: 100, height: 40 });
+            const result = await routes.captureSnapshot?.({ ...VIEW, contextId: 'masked' });
+            expect(result).toMatchObject({ visibleText: 'Login [MASKED] [MASKED] Welcome',
+                axNodes: expect.arrayContaining([{ role: 'button', name: 'Submit' }, { role: 'textbox', name: 'Masked field' }]),
+                interactiveElements: [{ role: 'button', name: 'Submit [MASKED]', selector: '#submit', rect: { x: 0, y: 0, width: 10, height: 10 } }],
+                interactiveElementsTruncated: true,
+            });
+            expect(JSON.stringify(result)).not.toContain(password);
+            expect(JSON.stringify(result)).not.toContain(cssSecret);
+            expect(JSON.stringify(result)).not.toContain(normalizedSecret);
+            expect(writer.writes).toEqual([]);
+            expect(calls.filter(call => call.method === 'Page.captureScreenshot')).toHaveLength(0);
+            // Admission, two snapshot boundaries, and egress each use the same census.
+            expect(calls.filter(call => call.method === 'DOMSnapshot.captureSnapshot')).toHaveLength(4);
+            expect(calls.filter(call => call.method === 'DOM.getDocument')).toHaveLength(0);
         });
 
-        it('fails closed with capture_failed when the selector resolves to no node', async () => {
-            const { transport } = fakeTransport((method) => {
-                if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
-                if (method === 'DOM.querySelector') return { nodeId: 0 };
+        it.each(['late field', 'late value', 'unreadable census', 'invalid field index', 'missing element style'] as const)('fails closed before media persistence on %s', async phase => {
+            let reads = 0;
+            const writer = fakeMediaWriter();
+            const { transport } = fakeTransport(method => {
+                if (method === 'DOMSnapshot.captureSnapshot') {
+                    reads++;
+                    if (phase === 'unreadable census') return null;
+                    if (phase === 'missing element style') {
+                        const census = maskingSnapshot([{ security: 'disc', value: 'secret' }]);
+                        census.documents[0].layout.styles[1] = [];
+                        return census;
+                    }
+                    if (phase === 'invalid field index') {
+                        const census = maskingSnapshot([{ security: 'disc', value: 'secret' }]);
+                        census.documents[0].layout.nodeIndex[0] = 100;
+                        return census;
+                    }
+                    if (phase === 'late value') return maskingSnapshot([{ type: 'password', value: reads === 1 ? 'before' : 'after' }]);
+                    return reads === 1 ? maskingSnapshot() : maskingSnapshot([{ type: 'password', value: 'late' }]);
+                }
+                if (method === 'Runtime.evaluate') return { result: { type: 'string', value: 'before after late' } };
+                if (method === 'Page.captureScreenshot') return { data: 'must-not-persist' };
                 return {};
             });
-            const source = createCdpBrowserContextSource({
-                transport,
-                resolveView: () => HANDLE,
-                screenshotMediaWriter: fakeMediaWriter(),
-            });
-
-            const result = await source.captureElement?.({ ...VIEW, selector: '#missing' });
-            expect(result?.ok).toBe(false);
-            if (result?.ok) return;
-            expect(result?.reason).toBe('capture_failed');
+            const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: writer });
+            expect(await source.captureSnapshot?.(VIEW)).toMatchObject({ ok: false, reason: 'capture_failed' });
+            expect(writer.writes).toEqual([]);
         });
-    });
 
-    // BA-2: the combined rich snapshot bundles AX tree + interactive elements + visible text + console
-    // + screenshot in ONE op.
-    describe('captureSnapshot', () => {
         it('preserves non-secret editable AX values through capture and the strict snapshot consumer', async () => {
+            const name = 'Accessible control '.repeat(18).trim();
+            const visibleText = 'Visible page content '.repeat(1_000).trim();
             const fields = [
                 { id: 1, nodeName: 'INPUT', attributes: ['type', 'text'], value: 'QA58 input' },
                 { id: 2, nodeName: 'TEXTAREA', attributes: [], value: 'QA58 textarea' },
                 { id: 3, nodeName: 'DIV', attributes: ['contenteditable', 'true'], value: 'QA58 editable' },
                 { id: 5, nodeName: 'INPUT', attributes: ['type', 'text', 'autocomplete', 'section-login ONE-TIME-CODE'], value: 'fixture-otp' },
-                { id: 6, nodeName: 'INPUT', attributes: ['type', 'text'], value: 'x'.repeat(SNAPSHOT_MAX_NAME_CHARS + 1) },
+                { id: 6, nodeName: 'INPUT', attributes: ['type', 'text'], value: 'x'.repeat(300) },
                 { id: 7, nodeName: 'INPUT', attributes: ['type', 'text', 'readonly', ''], value: 'read only' },
                 { id: 8, nodeName: 'SELECT', attributes: [], value: 'not text' },
                 { id: 9, nodeName: 'TEXTAREA', attributes: [], value: '' },
+                ...Array.from({ length: 505 }, (_, index) => ({ id: index + 10, nodeName: 'INPUT', attributes: ['type', 'text'], value: `value-${index}` })),
             ];
-            const { transport } = fakeTransport((method, params) => {
-                if (method === 'Runtime.evaluate') return params?.expression === browserContextSensitiveFieldsExpression
-                    ? { result: { type: 'boolean', value: false } }
-                    : { result: { type: 'string', value: 'Page title' } };
+            const elements = fields.map(field => ({ role: 'textbox', name, selector: `#field-${field.id}`, rect: { x: 0, y: 0, width: 10, height: 10 } }));
+            const { transport, calls } = fakeTransport((method, params) => {
+                if (method === 'DOMSnapshot.captureSnapshot') return maskingSnapshot(fields.map(field => ({
+                    backendNodeId: field.id, nodeName: field.nodeName, attributes: field.attributes, value: field.value,
+                })));
+                if (method === 'Runtime.evaluate') {
+                    const expression = String(params?.expression);
+                    if (expression.includes('querySelectorAll(sel)')) return { result: { type: 'object', value: elements } };
+                    return { result: { type: 'string', value: expression.includes('innerText') ? visibleText : 'Page title' } };
+                }
                 if (method === 'Accessibility.getFullAXTree') return { nodes: fields.map(field => ({
-                    backendDOMNodeId: field.id, role: { value: 'textbox' }, name: { value: `Field ${field.id}` },
+                    backendDOMNodeId: field.id, role: { value: 'textbox' }, name: { value: name },
                     properties: [{ name: 'editable', value: { value: 'plaintext' } }], value: { value: field.value },
                 })) };
-                if (method === 'DOM.getDocument') return { root: { nodeName: '#document', children: fields.map(field => ({
-                    backendNodeId: field.id, nodeName: field.nodeName, attributes: field.attributes,
-                })) } };
                 return {};
             });
             // CDP is the external boundary. Real source, capture admission and strict wire
@@ -638,10 +768,15 @@ describe('cdp browser context source', () => {
             expect(captured.status).toBe('captured');
             if (captured.status !== 'captured') return;
             const snapshot = BrowserContextSnapshotV1Schema.parse(captured.snapshot);
-            expect(snapshot.axNodes).toEqual(fields.map(field => ({ role: 'textbox', name: `Field ${field.id}`,
-                ...([1, 2, 3, 6, 9].includes(field.id) ? { value: field.value.slice(0, SNAPSHOT_MAX_NAME_CHARS) } : {}),
+            expect(snapshot.visibleText).toBe(visibleText);
+            expect(snapshot.interactiveElements).toEqual(elements);
+            expect(snapshot.axNodes).toEqual(fields.map(field => ({ role: 'textbox', name,
+                ...([1, 2, 3, 6, 9].includes(field.id) || field.id >= 10 ? { value: field.value } : {}),
             })));
-            expect(snapshot.axNodesTruncated).toBe(true);
+            expect(snapshot.axNodesTruncated).toBe(false);
+            expect(snapshot.interactiveElementsTruncated).toBe(false);
+            expect(snapshot.visibleTextTruncated).toBe(false);
+            expect(calls.filter(call => call.method === 'DOM.getDocument')).toHaveLength(0);
             expect(JSON.stringify(snapshot)).not.toContain('fixture-otp');
         });
 

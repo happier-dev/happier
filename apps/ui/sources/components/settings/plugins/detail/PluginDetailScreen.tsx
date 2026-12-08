@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
 import { Redirect } from '@/components/appShell/workspace/destinationRoute';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 
@@ -39,12 +40,22 @@ import { buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
     projectInstalledPluginLifecycleCapabilities,
+    resolveInstalledPluginEnablementToggle,
     type InstalledPluginEntry,
 } from '../model/pluginMarketplaceModel';
 import { PluginAccountReleaseSelectionSection } from '../PluginAccountReleaseSelectionSection';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
+import { PluginEnablementSection } from './PluginEnablementSection';
+import { PluginProjectScopeItem } from './PluginProjectScopeItem';
+import { PluginSetupSection } from './PluginSetupSection';
+import { StorePresetEditorHandoff, type StorePresetChoice } from '@/components/store/presets/StoreAddToPreset';
+import type { StorePresetDoorItem } from '@/components/store/presets/storePresetDoor';
+import { usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PluginUpdatePolicySection } from './PluginUpdatePolicySection';
 import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
+import { useInPlaceApprovalReview, type InPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 
 /**
  * One screen-owned execution-origin controller feeds both its presentation and
@@ -58,6 +69,8 @@ import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSection
  */
 function PluginDetailCurrentContent(props: Readonly<{
     pluginId: string;
+    /** The page's in-place review of its own Update; beside the Plugins page the page's notice stands. */
+    approvalReview?: InPlaceApprovalReview;
     presentation: PluginDetailPresentation;
     installed: InstalledPluginEntry | null;
     state: PluginSettingsScreenState;
@@ -65,17 +78,26 @@ function PluginDetailCurrentContent(props: Readonly<{
     accountSettingsDeclaration: PluginPortableReleaseManifestV1 | null;
     accountAvailability: PluginAccountAvailabilityReader | null;
 }>) {
-    const appProjection = useAppShellPluginUiProjection();
+    const pluginUiProjection = useAppShellPluginUiProjection(value => value.pluginUiProjection);
     const { selection } = usePluginSurfaceExecutionOrigin({
-        pluginId: props.pluginId, projection: appProjection.pluginUiProjection, enabled: true,
+        pluginId: props.pluginId, projection: pluginUiProjection, enabled: true,
     });
     const { installed, state } = props;
+    const host = usePluginsSurfaceHost();
+    const setupSettings = usePluginSettingSetupObservations();
+    // A recipe added to a preset's Setup opens the one preset editor here, where it was chosen; its Save writes.
+    const [presetHandoff, setPresetHandoff] = React.useState<Readonly<{ choice: StorePresetChoice; item: StorePresetDoorItem }> | null>(null);
+    const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
     const accountReleaseVersion = installed?.version ?? props.projection?.version ?? null;
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
     const actionsDisabled = !state.canRefreshInstalledPlugins
         || (installed ? state.isPluginActionInFlight(installed.pluginId) : true);
-    const toggleAction = installed?.enabled ? 'disable' : 'enable';
-    const canToggle = installed?.enabled ? capabilities?.canDisable === true : capabilities?.canEnable === true;
+    const scopedEnablement = installed?.machineEnabled !== undefined;
+    // The same decision the plugin's card draws in its footer.
+    const enablement = installed ? resolveInstalledPluginEnablementToggle(installed) : null;
+    const machineEnabled = enablement?.value;
+    const toggleAction = enablement?.action ?? 'enable';
+    const canToggle = enablement?.canToggle === true;
     const runAction = (action: InstalledPluginActionId) => {
         if (installed) state.runInstalledPluginAction(action, installed.pluginId);
     };
@@ -95,6 +117,9 @@ function PluginDetailCurrentContent(props: Readonly<{
             onSelect: () => runAction('rollback'),
         }] : []),
     ];
+    if (presetHandoff) {
+        return <StorePresetEditorHandoff choice={presetHandoff.choice} item={presetHandoff.item} onReturn={closePresetHandoff} />;
+    }
     return (
         <ItemList style={{ paddingTop: 0 }}>
             {/*
@@ -116,8 +141,8 @@ function PluginDetailCurrentContent(props: Readonly<{
                 projection={props.projection}
                 machineId={state.executionMachineId}
                 serverId={state.executionServerId}
-                enabled={installed ? {
-                    value: installed.enabled,
+                enabled={installed && !scopedEnablement ? {
+                    value: machineEnabled === true,
                     disabled: !canToggle || actionsDisabled,
                     testID: `settings.plugins.detail.${props.pluginId}.action.${toggleAction}`,
                     onChange: () => runAction(toggleAction),
@@ -131,10 +156,43 @@ function PluginDetailCurrentContent(props: Readonly<{
                     onRetry={state.refreshPluginTruth}
                 />
             ) : null}
+            {props.approvalReview?.waiting ? (
+                <ActionApprovalPendingNotice
+                    testID="settings.plugins.detail.approvalWaiting"
+                    message={t('approvals.waitingForYou')}
+                    summary={state.pluginActionApproval.approvalSummary}
+                    onOpenApproval={props.approvalReview.reopen}
+                />
+            ) : null}
             <PluginRoutineOperationSettlementRow
                 settlement={state.routineOperationSettlement}
                 scope="installed"
             />
+            {installed ? (
+                <PluginSetupSection
+                    pluginId={props.pluginId}
+                    title={props.projection?.title ?? installed.title ?? props.pluginId}
+                    host={host}
+                    projection={state.pluginProjectionV2}
+                    machineId={state.executionMachineId}
+                    serverId={state.executionServerId}
+                    settings={props.projection || props.accountSettingsDeclaration ? setupSettings.settings : null}
+                    onAddToPreset={(choice, item) => setPresetHandoff({ choice, item })}
+                />
+            ) : null}
+            {installed && !scopedEnablement ? (
+                <ItemGroup>
+                    <PluginProjectScopeItem pluginId={installed.pluginId} disabled={actionsDisabled} />
+                </ItemGroup>
+            ) : null}
+            {installed && scopedEnablement ? (
+                <PluginEnablementSection
+                    installed={installed}
+                    machineLabel={state.administrationTargetLabel?.machine ?? null}
+                    disabled={actionsDisabled}
+                    onChange={(action, scope) => state.runInstalledPluginAction(action, installed.pluginId, scope)}
+                />
+            ) : null}
             <PluginDetailGenericSettingsSection
                 pluginId={props.pluginId}
                 projection={props.projection}
@@ -146,6 +204,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 perActiveServerIdentityId={state.selectedServerIdentityId}
                 daemonOperationsAvailable={state.daemonOperationsAvailable}
                 isDaemonTargetCurrent={state.isDaemonSettingsTargetCurrent}
+                onSetupObservation={installed ? setupSettings.publish : undefined}
             />
             <PluginMachineExecutionOriginSelectorView
                 selection={selection}
@@ -172,6 +231,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                     pluginId={props.pluginId}
                     version={accountReleaseVersion}
                     reader={props.accountAvailability}
+                    installedDistribution={installed?.install.trust?.distribution}
                     projection={state.pluginProjectionV2}
                     daemon={{
                         serverId: state.executionServerId,
@@ -219,6 +279,11 @@ function PluginDetailCurrentContent(props: Readonly<{
     );
 }
 
+function PluginDetailPageLoading({ serverId }: Readonly<{ serverId: string | null }>) {
+    useRouteLaunchCurtainHold(true, serverId);
+    return <PaneLoadingFallback />;
+}
+
 /** A plugin's own page (`page`), or its detail beside the Plugins page (`pane`). */
 export type PluginDetailPresentation = 'page' | 'pane';
 
@@ -229,10 +294,12 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     // Settings or the app page: a missing plugin falls back to the Plugins home of the same host.
     const host = usePluginsSurfaceHost();
     const state = usePluginSettingsScreenState({ focused: isFocused });
+    // Update's evaluated review opens on this page, where it was pressed.
+    const approvalReview = useInPlaceApprovalReview(state.pluginActionApproval);
     if (!props.pluginId) {
         return <Redirect href={buildPluginsHomeRoute(host)} />;
     }
-    return <PluginDetailView pluginId={props.pluginId} state={state} presentation="page" />;
+    return <PluginDetailView pluginId={props.pluginId} state={state} presentation="page" approvalReview={approvalReview} />;
 });
 
 /**
@@ -243,18 +310,15 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     pluginId: string;
     state: PluginSettingsScreenState;
     presentation: PluginDetailPresentation;
+    approvalReview?: InPlaceApprovalReview;
 }>) {
     const host = usePluginsSurfaceHost();
     const { state } = props;
     const pageNoticeActive = usePageNoticeActive();
-    const accountAvailability = useActivePluginAccountAvailabilityReader();
+    const accountAvailability = useActivePluginAccountAvailabilityReader(props.pluginId);
     const installed = state.installedPlugins.find(entry => entry.pluginId === props.pluginId) ?? null;
     const projection = props.pluginId ? (state.pluginProjectionById[props.pluginId] ?? null) : null;
-    const accountSettingsDeclaration = React.useMemo(() => {
-        if (projection || !props.pluginId || !accountAvailability) return null;
-        const admission = accountAvailability.readCurrentSettingsDeclaration({ pluginId: props.pluginId });
-        return admission.kind === 'available' ? admission.declaration : null;
-    }, [accountAvailability, projection, props.pluginId]);
+    const accountSettingsDeclaration = usePluginSetupSettingsDeclaration(props.pluginId, projection, accountAvailability);
     const accountRecoveryPluginId = React.useMemo(() => {
         if (installed || projection || !props.pluginId) return null;
         if (!accountAvailability) return null;
@@ -288,7 +352,11 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 />}
             </ItemList>
         );
-        if (!state.pluginTruthSettled) return <PaneLoadingFallback />;
+        if (!state.pluginTruthSettled) {
+            return props.presentation === 'page'
+                ? <PluginDetailPageLoading serverId={state.executionServerId ?? state.selectedServerIdentityId} />
+                : <PaneLoadingFallback />;
+        }
     }
 
     if (!installed && !projection && !accountRecoveryPluginId) {
@@ -337,6 +405,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     if (installed || projection) {
         return (
             <PluginDetailCurrentContent
+                approvalReview={props.approvalReview}
                 pluginId={props.pluginId}
                 presentation={props.presentation}
                 installed={installed}

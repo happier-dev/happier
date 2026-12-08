@@ -4,6 +4,7 @@ import {
     buildUsageAnalyticsSummaryViewModel,
     buildUsageAnalyticsViewModel,
     buildUsageComposition,
+    buildUsageCostPerMtok,
     buildUsageEfficiency,
     buildUsageHourRhythm,
     buildUsageLeaderTrend,
@@ -24,7 +25,9 @@ import {
     type UsageTrendPoint,
 } from './usageAnalytics';
 import type { UsageDataPoint } from './apiUsage';
-import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol';
+import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { addUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 
 const baseState: UsageFilterState = {
     period: '7days',
@@ -32,6 +35,19 @@ const baseState: UsageFilterState = {
     focus: null,
     costMode: 'auto',
 };
+
+it('uses the selected API price population when the vendor observation has the same amount', () => {
+    const tokens = { input: 100, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 100 };
+    const fact = { kind: 'api_equivalent', currency: 'USD', amountUsd: 1, eventCount: 1, asOfMs: 1, complete: true, tokens };
+    const response = UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+        totals: { tokens, eventCount: 1, cost: { reportedUsd: 1, estimatedUsd: null, currency: 'USD',
+            costSource: 'provider_reported_api_equivalent', apiEquivalentUsd: 1, pricingSource: 'catalog' } },
+        costFacts: [{ ...fact, source: 'provider_reported_api_equivalent' },
+            { ...fact, source: 'catalog', tokens: { ...tokens, input: 200, total: 200 } }],
+    });
+    expect(buildUsageCostPerMtok(projectUsagePageCost(response, 'api_equivalent'))).toBe(5_000);
+    expect(buildUsageCostPerMtok(projectUsagePageCost(response, 'auto'))).toBe(10_000);
+});
 
 describe('exact model-mix amounts', () => {
     it('retains original per-series bucket amounts rather than reconstructing them from shares', () => {
@@ -42,11 +58,158 @@ describe('exact model-mix amounts', () => {
             ],
         })));
         expect(mix.buckets[0]!.tokens).toEqual([15, 7]);
-        expect(mix.buckets[0]!.shares[0]! * mix.buckets[0]!.total).not.toBe(15);
+        expect(mix.buckets[0]!.shares[0]! * mix.buckets[0]!.total!).not.toBe(15);
     });
 });
 
 describe('buildUsageAnalyticsViewModel', () => {
+    it('retains mixed reported totals and measured floors through summary, trends and breakdowns', () => {
+        // Option B keeps the reported total raw while carrying the mixed population's measured amount.
+        const tokens = addUsageMeasuredTokens(
+            { input: 10, output: 4, reasoning: null, cacheRead: null, cacheWrite: null, total: 2000 },
+            { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+        );
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const nowMs = Date.now();
+        const response = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 2, tokens, cost },
+            series: [
+                { bucketStartMs: nowMs - 172_800_000, bucketEndMs: nowMs - 86_400_000, eventCount: 1,
+                    tokens: { ...tokens, measured: undefined }, cost },
+                { bucketStartMs: nowMs - 86_400_000, bucketEndMs: nowMs, eventCount: 2, tokens, cost },
+            ],
+            breakdowns: { model: [{ key: 'mixed-model', eventCount: 2, tokens, cost }] },
+            engineTimeline: [{ bucketStartMs: 0, bucketEndMs: nowMs,
+                leaders: [{ key: 'opencode', eventCount: 2, tokens, cost }] }],
+        });
+        const summary = buildUsageAnalyticsSummaryViewModel(response);
+        expect.soft(summary.totalTokens).toBe(3713);
+        expect.soft(summary.weekTokens).toBe(5713);
+        expect.soft(summary.topModel?.totalTokens).toBe(3713);
+        const view = buildUsageAnalyticsViewModel(response, baseState);
+        expect.soft(view.hero).toMatchObject({ totalTokens: 3713, totalTokensFromParts: true });
+        expect.soft(view.overview.totalTokens).toBe(3713);
+        expect.soft(view.overview.tokenBreakdown.total).toBe(3713);
+        expect.soft(view.trend.map(point => [point.tokens, point.tokensFromParts])).toEqual([[2000, false], [3713, true]]);
+        expect.soft(view.heroTrend.delta).toEqual({ deltaPct: null, direction: 'flat' });
+        expect.soft(view.breakdowns.models[0]?.totalTokens).toBe(3713);
+        expect.soft(view.breakdowns.buckets.find(row => row.key === 'total')?.totalTokens).toBe(3713);
+        expect.soft(view.agentMix.keys.map(key => key.totalTokens)).toEqual([3713]);
+        expect(response.totals.tokens.total).toBe(2000);
+    });
+
+    it('uses measured parts throughout the summary without comparing them against prior reported totals', () => {
+        const nowMs = Date.now();
+        const parts = { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const response = UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+            totals: { eventCount: 2, tokens: parts, cost },
+            series: [
+                { bucketStartMs: nowMs - 172_800_000, bucketEndMs: nowMs - 86_400_000, eventCount: 1, tokens: { ...parts, total: 2000 }, cost },
+                { bucketStartMs: nowMs - 86_400_000, bucketEndMs: nowMs, eventCount: 1, tokens: parts, cost },
+            ],
+            leaders: { engines: [{ key: 'opencode', eventCount: 2 }] },
+            breakdowns: { backendMode: [{ key: 'opencode', eventCount: 2, tokens: parts, cost }] },
+        });
+        const summary = buildUsageAnalyticsSummaryViewModel(response);
+        expect.soft(summary.totalTokens).toBe(1713);
+        expect.soft(summary.weekTokens).toBe(3713);
+        expect.soft(summary.recentActivity.map(point => point.tokens)).toEqual([2000, 1713]);
+        expect.soft(summary.topEngine?.totalTokens).toBe(1713);
+        const view = buildUsageAnalyticsViewModel(response, baseState);
+        expect(view.heroTrend.sparkline).toEqual([2000, 1713]);
+        expect(view.heroTrend.delta).toEqual({ deltaPct: null, direction: 'flat' });
+        const reported = buildUsageAnalyticsViewModel({ ...response,
+            series: response.series!.map(bucket => ({ ...bucket, tokens: { ...bucket.tokens, total: 2000 } })),
+        }, baseState);
+        expect(reported.heroTrend.delta.deltaPct).toBe(0);
+    });
+
+    it('preserves unknown measurements and does not invent cache ratios or category totals', () => {
+        const response: UsageAnalyticsQueryResponse = { v: 1,
+            totals: { eventCount: 1,
+                tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+                cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } },
+        };
+        const view = buildUsageAnalyticsViewModel(response, baseState);
+        expect(view.hero.totalTokens).toBeNull();
+        expect(view.overview.tokenBreakdown.input).toBeNull();
+        expect(view.composition.total).toBeNull();
+        expect(view.composition.segments.every(segment => segment.tokens === null)).toBe(true);
+        expect(view.efficiency).toMatchObject({ inputTokens: null, cachedReadTokens: null, cacheHitRatePct: null, costPerMtokUsd: null });
+        expect(view.costPresentation.effectiveUsd).toBeNull();
+    });
+
+    it('measures tokens from the reported parts when no agent reported a total, in the hero, the series and the agent mix (USAGE-ACCEPT #13)', () => {
+        const parts = { input: 6900, output: 16, reasoning: null, cacheRead: 0, cacheWrite: 0, total: null };
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        const response: UsageAnalyticsQueryResponse = UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+            totals: { eventCount: 2, tokens: parts, cost },
+            series: [{ bucketStartMs: 0, bucketEndMs: 86_400_000, eventCount: 2, tokens: parts, cost }],
+            breakdowns: { model: [{ key: 'parts-model', eventCount: 2, tokens: parts, cost }] },
+            engineTimeline: [{ bucketStartMs: 0, bucketEndMs: 86_400_000, leaders: [{ key: 'opencode', eventCount: 2, tokens: parts, cost }] }],
+        });
+        const view = buildUsageAnalyticsViewModel(response, baseState);
+        expect(view.hero).toMatchObject({ totalTokens: 6916, totalTokensFromParts: true });
+        expect(view.breakdowns.models[0]?.totalTokens).toBe(6916);
+        expect(view.breakdowns.buckets.find(row => row.key === 'total')?.totalTokens).toBe(6916);
+        expect(view.trend.map(point => point.tokens)).toEqual([6916]);
+        expect(view.agentMix.keys.map(key => key.totalTokens)).toEqual([6916]);
+        expect(view.agentMix.buckets.map(bucket => bucket.tokens)).toEqual([[6916]]);
+        // A reported total stays the figure, and nothing unknown becomes measured.
+        const reported = buildUsageAnalyticsViewModel({ ...response, totals: { ...response.totals, tokens: { ...parts, total: 9000 } } }, baseState);
+        expect(reported.hero).toMatchObject({ totalTokens: 9000, totalTokensFromParts: false });
+    });
+    it('retains known weekly amounts beside unknown observations and keeps unknown-only weeks unknown', () => {
+        const start = Date.parse('2026-11-02T00:00:00Z') / 1000;
+        const rows = buildUsageWeeksBreakdown([
+            { timestamp: start, tokens: null, cost: null, reportCount: 1 },
+            { timestamp: start + 86400, tokens: 25, cost: 0, reportCount: 1 },
+            { timestamp: start + 7 * 86400, tokens: null, cost: null, reportCount: 1 },
+            { timestamp: start + 8 * 86400, tokens: null, cost: null, reportCount: 1 },
+        ]);
+        expect(rows.map(row => ({ tokens: row.totalTokens, cost: row.totalCost, count: row.reportCount })))
+            .toEqual([{ tokens: null, cost: null, count: 2 }, { tokens: 25, cost: 0, count: 2 }]);
+    });
+
+    it('retains the measured part of legacy money beside an unpriced observation', () => {
+        const view = buildUsageAnalyticsViewModel([
+            { timestamp: 1_700_000_000, tokens: { total: 10 }, cost: { total: 1 }, reportCount: 1 },
+            { timestamp: 1_700_000_001, tokens: {}, cost: {}, reportCount: 1 },
+        ], baseState);
+        expect(view.hero.totalTokens).toBe(10);
+        expect(view.hero.effectiveUsd).toBe(1);
+    });
+
+    it('derives only requested sections from an admitted response and reuses them on later reads', () => {
+        const tokens = { input: 10, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 };
+        const cost = { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' };
+        const admitted = UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+            totals: { eventCount: 1, tokens, cost },
+            series: [{ bucketStartMs: 1_700_000_000_000, bucketEndMs: 1_700_086_400_000, eventCount: 1, tokens, cost }],
+            modelTimeline: [{ bucketStartMs: 1_700_000_000_000, bucketEndMs: 1_700_086_400_000,
+                leaders: [{ key: 'model-a', label: 'Model A', eventCount: 1, tokens, cost }] }],
+        });
+        let timelineReads = 0;
+        const source: UsageAnalyticsQueryResponse = {
+            ...admitted,
+            get modelTimeline() {
+                timelineReads += 1;
+                return admitted.modelTimeline;
+            },
+        };
+        const view = buildUsageAnalyticsViewModel(source, baseState);
+        expect(timelineReads).toBe(0);
+        // A daily/breakdown body needs the series, not any model timeline projection.
+        void view.trend;
+        void view.breakdowns;
+        expect(timelineReads).toBe(0);
+        expect(view.modelMix.buckets).toHaveLength(1);
+        expect(timelineReads).toBe(1);
+        expect(view.modelMix).toBe(view.modelMix);
+        expect(view.modelTimeline).toBe(view.modelTimeline);
+        expect(timelineReads).toBe(1);
+    });
+
     it.each([
         { bucketStarts: ['2026-07-06T01:00:00Z', '2026-07-06T02:00:00Z'], dates: ['2026-07-06'], expected: 1 },
         { bucketStarts: ['2026-06-01T00:00:00Z', '2026-07-01T00:00:00Z'], dates: ['2026-07-04', '2026-07-05', '2026-07-06'], expected: 3 },
@@ -113,15 +276,26 @@ describe('buildUsageAnalyticsViewModel', () => {
             cost: { total: 1 }, reportCount: 1 }], baseState);
         expect(result.overview.totalTokens).toBe(120);
         expect(result.cacheSavings?.cachedReadTokens).toBe(30);
-        expect(result.composition.total).toBe(0);
+        expect(result.composition.total).toBeNull();
     });
     it('does not synthesize a price from a population without one cost basis', () => {
-        expect(resolveDisplayCost({ reportedUsd: 2, estimatedUsd: 3, costSource: 'none', currency: 'USD' })).toBe(0);
+        expect(resolveDisplayCost({ reportedUsd: 2, estimatedUsd: 3, costSource: 'none', currency: 'USD' })).toBeNull();
     });
     it('distinguishes missing legacy prices from explicitly observed zero prices', () => {
         const point: UsageDataPoint = { timestamp: 1_700_000_000, tokens: { total: 120 }, cost: {}, reportCount: 1 };
         expect(buildUsageAnalyticsViewModel([point], baseState).costPresentation?.source).toBe('none');
         expect(buildUsageAnalyticsViewModel([{ ...point, cost: { total: 0 } }], baseState).costPresentation?.source).toBe('legacy_total_synthesized');
+    });
+    it('keeps an unknown aggregate unknown when disjoint category measurements are available', () => {
+        const source = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCount: 1,
+            tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+            cost: { reportedUsd: 1, estimatedUsd: null, currency: 'USD' } },
+            tokenCategories: { input: 70, output: 15, cacheRead: 30, cacheWrite: 0, reasoning: 5, total: 120 } });
+        const view = buildUsageAnalyticsViewModel(source, baseState);
+        expect(view.hero.totalTokens).toBeNull();
+        expect(view.overview.totalTokens).toBeNull();
+        expect(view.efficiency.costPerMtokUsd).toBeNull();
+        expect(view.composition.total).toBe(120);
     });
     it('uses server disjoint categories without re-adding cached input or reasoning', () => {
         const source: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
@@ -133,7 +307,7 @@ describe('buildUsageAnalyticsViewModel', () => {
         expect(result.composition.total).toBe(120);
         expect(result.composition.segments.find((segment) => segment.key === 'input')?.tokens).toBe(70);
         const { tokenCategories: _known, ...unknown } = source;
-        expect(buildUsageAnalyticsViewModel(unknown, baseState).composition.total).toBe(0);
+        expect(buildUsageAnalyticsViewModel(unknown, baseState).composition.total).toBeNull();
         expect(buildUsageAnalyticsViewModel(unknown, baseState).overview.totalTokens).toBe(120);
     });
     it('aggregates explicit totals and groups drilldowns by provider, model, session, project, and workspace', () => {
@@ -175,7 +349,7 @@ describe('buildUsageAnalyticsViewModel', () => {
 
         const viewModel = buildUsageAnalyticsViewModel(usage, baseState);
 
-        expect(viewModel.overview.totalTokens).toBe(165);
+        expect(viewModel.overview.totalTokens).toBe(150);
         expect(viewModel.overview.totalCost).toBeCloseTo(2.05);
         expect(viewModel.overview.reportCount).toBe(4);
         expect(viewModel.overview.activeDays).toBe(3);
@@ -427,10 +601,10 @@ describe('buildUsageAnalyticsViewModel', () => {
 
         const viewModel = buildUsageAnalyticsViewModel(response, baseState);
 
-        expect(viewModel.overview.totalCost).toBe(0);
-        expect(viewModel.trend[0]?.cost).toBe(0);
-        expect(viewModel.breakdowns.agents[0]?.totalCost).toBe(0);
-        expect(viewModel.modelTimeline[0]?.leaders[0]?.totalCost).toBe(0);
+        expect(viewModel.overview.totalCost).toBeNull();
+        expect(viewModel.trend[0]?.cost).toBeNull();
+        expect(viewModel.breakdowns.agents[0]?.totalCost).toBeNull();
+        expect(viewModel.modelTimeline[0]?.leaders[0]?.totalCost).toBeNull();
     });
 
     it('does not treat sparse older 30-day buckets as current-week summary usage', () => {
@@ -689,7 +863,7 @@ describe('buildUsageAnalyticsViewModel', () => {
             totals: {
                 eventCount: 2,
                 tokens: { input: 20, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 30 },
-                cost: { reportedUsd: 0, estimatedUsd: 9, currency: 'USD' },
+                cost: { reportedUsd: null, estimatedUsd: 9, currency: 'USD' },
             },
             breakdowns: {
                 agent: [
@@ -698,7 +872,7 @@ describe('buildUsageAnalyticsViewModel', () => {
                         label: 'OpenAI',
                         eventCount: 2,
                         tokens: { input: 20, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 30 },
-                        cost: { reportedUsd: 0, estimatedUsd: 9, currency: 'USD' },
+                        cost: { reportedUsd: null, estimatedUsd: 9, currency: 'USD' },
                     },
                 ],
             },
@@ -710,8 +884,8 @@ describe('buildUsageAnalyticsViewModel', () => {
             focus: null,
             costMode: 'reported',
         });
-        expect(reported.overview.totalCost).toBe(0);
-        expect(reported.breakdowns.agents[0]?.totalCost).toBe(0);
+        expect(reported.overview.totalCost).toBeNull();
+        expect(reported.breakdowns.agents[0]?.totalCost).toBeNull();
 
         const estimated = buildUsageAnalyticsViewModel(response, {
             period: '7days',
@@ -965,6 +1139,7 @@ describe('usage view-model L6 extensions (T2)', () => {
 
         expect(viewModel.hero).toEqual({
             totalTokens: 159,
+            totalTokensFromParts: false,
             effectiveUsd: 11.5,
             currency: 'USD',
             sessions: 7,
@@ -1121,15 +1296,15 @@ describe('usage dashboard derivations', () => {
     });
 
     describe('buildUsageLeaderTrend', () => {
-        it('projects a per-bucket token series for one leader, zero-filling absent buckets', () => {
+        it('preserves missing leaders as unknown and measured zero as zero', () => {
             const timeline = [
                 { bucketStartMs: 0, bucketEndMs: 1, leaders: [{ key: 'a', label: 'A', eventCount: 1, totalTokens: 100, totalCost: 1 }] },
                 { bucketStartMs: 1, bucketEndMs: 2, leaders: [{ key: 'b', label: 'B', eventCount: 1, totalTokens: 5, totalCost: 1 }] },
-                { bucketStartMs: 2, bucketEndMs: 3, leaders: [{ key: 'a', label: 'A', eventCount: 1, totalTokens: 250, totalCost: 1 }] },
+                { bucketStartMs: 2, bucketEndMs: 3, leaders: [{ key: 'a', label: 'A', eventCount: 1, totalTokens: 0, totalCost: 1 }] },
             ];
-            expect(buildUsageLeaderTrend(timeline, 'a')).toEqual([100, 0, 250]);
-            expect(buildUsageLeaderTrend(timeline, 'b')).toEqual([0, 5, 0]);
-            expect(buildUsageLeaderTrend(timeline, 'missing')).toEqual([0, 0, 0]);
+            expect(buildUsageLeaderTrend(timeline, 'a')).toEqual([100, null, 0]);
+            expect(buildUsageLeaderTrend(timeline, 'b')).toEqual([null, 5, null]);
+            expect(buildUsageLeaderTrend(timeline, 'missing')).toEqual([null, null, null]);
         });
     });
 
@@ -1138,6 +1313,16 @@ describe('usage dashboard derivations', () => {
             bucketStartMs: startMs,
             bucketEndMs: startMs + 1,
             leaders: leaders.map((l) => ({ key: l.key, label: l.key.toUpperCase(), eventCount: 1, totalTokens: l.totalTokens, totalCost: 0 })),
+        });
+
+        it('preserves missing leaders in model shares and measured zero as zero', () => {
+            const mix = buildUsageModelMix([
+                bucket(0, [{ key: 'a', totalTokens: 100 }]),
+                bucket(1, [{ key: 'b', totalTokens: 5 }]),
+                bucket(2, [{ key: 'a', totalTokens: 0 }]),
+            ]);
+            expect(mix.buckets.map((entry) => entry.tokens[0])).toEqual([100, null, 0]);
+            expect(mix.buckets.map((entry) => entry.shares[0])).toEqual([1, null, 0]);
         });
 
         it('ranks series by total tokens (largest first) and normalizes per-bucket shares to 1', () => {
@@ -1151,7 +1336,7 @@ describe('usage dashboard derivations', () => {
             expect(mix.buckets[0]!.shares).toEqual([0.6, 0.4]);
             expect(mix.buckets[1]!.shares).toEqual([0.5, 0.5]);
             // Shares in a non-empty bucket sum to 1.
-            expect(mix.buckets[0]!.shares.reduce((s, v) => s + v, 0)).toBeCloseTo(1);
+            expect(mix.buckets[0]!.shares.reduce<number>((s, v) => s + v!, 0)).toBeCloseTo(1);
         });
 
         it('folds the tail beyond maxSeries into a single "other" series', () => {
@@ -1169,13 +1354,13 @@ describe('usage dashboard derivations', () => {
             expect(mix.hasData).toBe(false);
         });
 
-        it('emits all-zero shares for an empty bucket (a gap, never a fabricated band)', () => {
+        it('preserves missing leaders in an empty bucket until coverage proves a quiet zero', () => {
             const mix = buildUsageModelMix([
                 bucket(0, [{ key: 'a', totalTokens: 10 }]),
                 bucket(1, []),
             ]);
-            expect(mix.buckets[1]!.total).toBe(0);
-            expect(mix.buckets[1]!.shares).toEqual([0]);
+            expect(mix.buckets[1]!.total).toBeNull();
+            expect(mix.buckets[1]!.shares).toEqual([null]);
         });
     });
 
@@ -1311,6 +1496,27 @@ describe('usage dashboard derivations', () => {
         });
     });
 
+    it('uses priced tokens for the selected cost and shows the measured token mix separately', () => {
+        const response = buildResponseWithSeries();
+        const priced = { input: 300, output: 100, cacheRead: 100, cacheWrite: 0, reasoning: 0, total: 500 };
+        const categoryTokens = { ...priced, output: 200, total: 600 };
+        const noBreakdown = { input: null, output: null, cacheRead: null, cacheWrite: null, reasoning: null, total: 400 };
+        const view = buildUsageAnalyticsViewModel({ ...response,
+            totals: { ...response.totals, tokens: { ...categoryTokens, total: 1000 },
+                cost: { reportedUsd: 5, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
+            costPresentation: { mode: 'auto', effectiveUsd: 5, currency: 'USD', source: 'provider_reported' },
+            tokenCategories: categoryTokens,
+            costFacts: [
+                { kind: 'reported', currency: 'USD', amountUsd: 5, tokens: priced, eventCount: 1, asOfMs: 1, complete: false, source: 'native' },
+                { kind: 'unpriced', currency: 'USD', amountUsd: null, tokens: { ...noBreakdown, output: 100, total: 500 },
+                    eventCount: 2, asOfMs: 1, complete: false, source: 'native' },
+            ],
+        }, baseState);
+        expect(view.efficiency.costPerMtokUsd).toBe(10_000);
+        expect(view.efficiency.cacheHitRatePct).toBe(25);
+        expect(view.composition.total).toBe(600);
+    });
+
     describe('buildUsageEfficiency (E-3 headlines)', () => {
         const overview = (input: number, cacheRead: number, total: number) => ({
             totalTokens: total,
@@ -1351,7 +1557,7 @@ describe('usage dashboard derivations', () => {
         expect(viewModel.hourRhythm.busiestHour).toBe(14);
         expect(viewModel.composition.segments).toHaveLength(5);
         expect(Object.keys(viewModel.leaderTrends.models)).toContain('claude');
-        expect(viewModel.efficiency.costPerMtokUsd).not.toBeNull();
+        expect(viewModel.efficiency.costPerMtokUsd).toBe(50_000);
     });
 
     function buildResponseWithSeries(): UsageAnalyticsQueryResponse {
@@ -1364,6 +1570,8 @@ describe('usage dashboard derivations', () => {
                 tokens: tokensOf(80),
                 cost: { reportedUsd: 4, estimatedUsd: 4, currency: 'USD', costSource: 'provider_reported', billingContext: 'api_usage' },
             },
+            costFacts: [{ kind: 'reported', currency: 'USD', amountUsd: 4, source: 'provider_reported',
+                tokens: tokensOf(80), eventCount: 4, asOfMs: 4, complete: true }],
             series: [
                 { bucketStartMs: 0, bucketEndMs: 1, eventCount: 1, tokens: tokensOf(10), cost },
                 { bucketStartMs: 1, bucketEndMs: 2, eventCount: 1, tokens: tokensOf(10), cost },

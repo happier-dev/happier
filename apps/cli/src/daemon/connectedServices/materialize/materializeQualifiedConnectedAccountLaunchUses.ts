@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { QualifiedConnectedAccountRef, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 
@@ -12,8 +13,40 @@ import type {
   AgentSpawnQualifiedPurposeBindingSnapshot,
 } from '../requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
+import { join } from 'node:path';
+import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '@/daemon/agentIsolation/agentLaunchMaterials';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { appendGitConfigEnvironment } from '@/scm/gitConfigEnvironment';
+import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 
 type CredentialFileScope = Parameters<ManagedServiceCredentialFileOwner['materialize']>[0]['scope'];
+
+/** A selected purpose must produce credentials across its applicable launch uses. */
+export function assertQualifiedConnectedAccountLaunchUsesProduced(input: Readonly<{
+  snapshot: AgentSpawnQualifiedPurposeBindingSnapshot;
+  producedPurposeKeys: ReadonlySet<string>;
+  includeNativeHomeUses?: boolean;
+  isPurposeBound?(purpose: QualifiedConnectedAccountPurposeV1): boolean;
+}>): void {
+  const nativePurposeKeys = new Set((input.snapshot.fileMaterializationPurposes ?? []).map(scope => qualifiedPurposeKey(scope.purpose)));
+  const uses = [
+    ...(input.snapshot.environmentUses ?? []),
+    ...(input.snapshot.fileEnvironmentUses ?? []),
+    ...(input.includeNativeHomeUses ? input.snapshot.fileMaterializationPurposes ?? [] : []),
+  ];
+  for (const { purpose } of uses) {
+    const key = qualifiedPurposeKey(purpose);
+    const bound = input.isPurposeBound?.(purpose) ?? input.snapshot.bindings.some(binding => qualifiedPurposeKey(binding.purpose) === key);
+    if (!bound || (!input.includeNativeHomeUses && nativePurposeKeys.has(key))) continue;
+    if (!input.producedPurposeKeys.has(key)) throw new PluginError({
+      code: 'credential_unavailable',
+      message: 'Connected Account launch credential is unavailable',
+      retryable: false,
+      details: { failureCause: { phase: 'authentication', code: 'credential_unavailable',
+        failureReason: 'authentication_required', retryable: false } },
+    });
+  }
+}
 
 /**
  * Host-owned projection of an Agent's qualified Connected Account launch uses.
@@ -25,8 +58,10 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
   credentialFileOwner?: ManagedServiceCredentialFileOwner | null;
   snapshot: AgentSpawnQualifiedPurposeBindingSnapshot;
   exactPurposeBindingSubjectId?: string;
+  processEnvironment?: Readonly<Record<string, string | undefined>>;
   sessionId?: string;
   signal: AbortSignal;
+  agentLaunchTarget?: AgentLaunchMaterializationTarget;
   writeArtifacts?: <T>(write: () => Promise<T>) => Promise<T>;
   isPurposeBound?(purpose: QualifiedConnectedAccountPurposeV1): boolean;
   expectedAccountsByPurposeKey?: ReadonlyMap<string, QualifiedConnectedAccountRef>;
@@ -35,8 +70,11 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
 }>): Promise<Readonly<{
   env: Readonly<Record<string, string>>;
   unsetEnvKeys: readonly string[];
+  producedPurposeKeys: readonly string[];
+  agentLaunchMaterials?: AgentLaunchMaterialization;
 }>> {
   const materializedEnvironment: Record<string, string> = Object.create(null);
+  const producedPurposeKeys = new Set<string>();
   const expectedAccountsByPurposeKey = new Map(
     input.expectedAccountsByPurposeKey ?? [],
   );
@@ -102,9 +140,19 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
     }
     const value = materialization.env[use.environmentKey];
     if (typeof value !== 'string' || value.length === 0) {
-      throw new Error('Connected Account launch credential environment is unavailable');
+      continue;
     }
     materializedEnvironment[use.environmentKey] = value;
+    if (use.gitCredentialHelper) {
+      const helper = use.gitCredentialHelper;
+      // Reset the inherited helper chain at this host before adding gh. Git
+      // must never hand this process credential to an ambient store helper.
+      const key = `credential.https://${helper.host}.helper`;
+      const config = appendGitConfigEnvironment({ ...(input.processEnvironment ?? sessionProcessEnvironment()), ...materializedEnvironment },
+        [[key, ''], [key, `!${[helper.executable, ...helper.args].map(safeBashSingleQuote).join(' ')}`]]);
+      if (config) Object.assign(materializedEnvironment, config);
+    }
+    producedPurposeKeys.add(qualifiedPurposeKey(use.purpose));
   }
 
   const files: Record<string, Uint8Array> = Object.create(null);
@@ -137,12 +185,15 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
     }
     if (!Object.prototype.hasOwnProperty.call(materialization.files, use.fileId)
       || materialization.files[use.fileId]!.byteLength === 0) {
-      throw new Error('Connected Account launch credential file is unavailable');
+      continue;
     }
+    producedPurposeKeys.add(qualifiedPurposeKey(use.purpose));
     const materializedId = String(index);
     files[materializedId] = materialization.files[use.fileId]!;
     environmentKeysByMaterializedId.set(materializedId, use.environmentKey);
   }
+
+  assertQualifiedConnectedAccountLaunchUsesProduced({ snapshot: input.snapshot, producedPurposeKeys, isPurposeBound });
 
   if (environmentKeysByMaterializedId.size > 0) {
     const { credentialFileOwner, credentialFileScope, retainCredentialFileCleanup } = input;
@@ -171,10 +222,25 @@ export async function materializeQualifiedConnectedAccountLaunchUses(input: Read
     }
   }
 
+  const agentLaunchMaterials = input.agentLaunchTarget ? Object.freeze({
+    runtimeHome: input.agentLaunchTarget.runtimeHome,
+    ...(input.agentLaunchTarget.memberIdentity ? { memberIdentity: input.agentLaunchTarget.memberIdentity } : {}),
+    environment: Object.freeze({ ...materializedEnvironment,
+      ...Object.fromEntries([...environmentKeysByMaterializedId].map(([id, key]) =>
+        [key, join(input.agentLaunchTarget!.runtimeHome, 'files', id)])),
+    }),
+    selectedMaterials: Object.freeze(Object.entries(files).map(([id, contents]) => Object.freeze({
+      relativePath: `files/${id}`, contentBase64: Buffer.from(contents).toString('base64'),
+    }))),
+  }) : undefined;
+  // Purpose cleanup removes inherited alternatives, never the material just acquired.
+  const materializedEnvironmentKeys = new Set(Object.keys(materializedEnvironment).map(key => key.toUpperCase()));
   return Object.freeze({
     env: Object.freeze(materializedEnvironment),
+    producedPurposeKeys: Object.freeze([...producedPurposeKeys]),
+    ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
     unsetEnvKeys: normalizeUnsetEnvKeys((input.snapshot.environmentUnsetUses ?? [])
-      .filter(use => isPurposeBound(use.purpose))
+      .filter(use => isPurposeBound(use.purpose) && !materializedEnvironmentKeys.has(use.environmentKey.toUpperCase()))
       .map(use => use.environmentKey)),
   });
 }

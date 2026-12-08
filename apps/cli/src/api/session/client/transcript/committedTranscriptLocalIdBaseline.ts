@@ -17,6 +17,11 @@ export function getSessionCommittedTranscriptLocalIds(session: object): Set<stri
   return localIds;
 }
 
+/** A new Run transcript target writes through its parent Session's durable identity owner. */
+export function shareSessionCommittedTranscriptLocalIds(target: object, session: object): void {
+  committedLocalIdsBySession.set(target, getSessionCommittedTranscriptLocalIds(session));
+}
+
 type TranscriptLocalIdBaselinePage = Readonly<{
   messages: readonly Readonly<{
     seq?: unknown;
@@ -31,6 +36,7 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
   localIds?: Set<string>;
   signal?: AbortSignal;
   deadlineAtMs?: number;
+  observeCommittedMeta?: (meta: unknown, seq?: unknown) => void;
   fetchPage(input: Readonly<{
     limit: number;
     beforeSeq?: number;
@@ -55,6 +61,7 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
         : { deadlineAtMs: params.deadlineAtMs }),
     });
     for (const row of page.messages) {
+      params.observeCommittedMeta?.(row.meta, row.seq);
       if (typeof row.localId === 'string' && row.localId.trim().length > 0) {
         localIds.add(row.localId);
         const sourceMessageId = readStreamedTranscriptSourceMessageId(row.localId, row.meta);

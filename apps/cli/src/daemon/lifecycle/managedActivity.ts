@@ -1,4 +1,5 @@
 import type { RequesterWorkAttributionV1 } from './requesterWorkAttribution';
+import type { MachineServiceIdentityV1 } from '@happier-dev/protocol';
 import type { ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { isCanonicalAbsolutePathInsideRoot, resolveCanonicalAbsolutePathComparisonIdentity } from '@/utils/path/expandHomeDirPath';
 
@@ -12,6 +13,13 @@ export type LiveWorkItemV1 = Readonly<{
     // supplies the actual canonical process/operation and terminal references.
     ownerRef: unknown;
     attribution: RequesterWorkAttributionV1 | Readonly<{ kind: 'unknown' }>;
+    /** Admitted deployment residency has Environment authority, not requester custody. */
+    serviceIdentity?: MachineServiceIdentityV1;
+    lifecyclePurpose?: 'development' | 'deployment' | 'infrastructure';
+    /** Residency still counts as active retention use; only native transitions block maintenance. */
+    serviceActivity?: 'residency' | 'transition';
+    /** Supplied only by the canonical Action operation owner, never inferred from an opaque reference. */
+    actionOperationId?: string;
     state: 'active' | 'settled' | 'unknown';
     /** Owner-reported anchor; never reconstructed from daemon uptime. */
     settledAt?: number;
@@ -31,19 +39,61 @@ export type LiveWorkInventoryV1 = Readonly<{
 /** Observations retire pending reads without claiming a material work edge. */
 export type LiveWorkListenerV1 = (change?: 'observation') => void;
 
+/** `changed`: a passive refresh after this owner's own change edge; owners may reuse unchanged rows. */
+export type LiveWorkReadScopeV1 = 'changed';
+
 export type LiveWorkProducerV1 = Readonly<{
-    read(): Omit<LiveWorkInventoryV1, 'idleSince'> | Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>;
+    read(scope?: LiveWorkReadScopeV1): Omit<LiveWorkInventoryV1, 'idleSince'> | Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>;
     subscribe(listener: LiveWorkListenerV1): () => void;
 }>;
 
+type ManagedActivityChanges = Readonly<{
+    workSummaryChanged?: true;
+    managedActivityChanged?: true;
+}>;
+
 export type ManagedActivityInventory = Readonly<{
-    read(): Promise<LiveWorkInventoryV1>;
+    /**
+     * Without a scope: a fresh all-owner confirmation. `changed`: a passive all-owner refresh in
+     * which every owner rereads only what its pushed invalidations changed; never a confirmation.
+     */
+    read(scope?: LiveWorkReadScopeV1): Promise<LiveWorkInventoryV1>;
     readDecision(): Promise<ActivityDecisionV1>;
+    /** Accepted projection only; does not start observations or retain an invalid idle proof. */
+    getCurrentDecision(): ActivityDecisionV1;
+    /** Aggregate retention decisions, published only when their value changes. */
     subscribe(listener: (decision: ActivityDecisionV1) => void): () => void;
     /** Per-item facts, excluding the aggregate Machine retention anchor. */
-    subscribeFacts(listener: () => void): () => void;
+    subscribeFacts(listener: (facts: LiveWorkInventoryV1) => void): () => void;
+    /** Changed facts and decisions from the same observation. */
+    subscribeChanges(listener: (changes: ManagedActivityChanges) => void): () => void;
     dispose(): void;
 }>;
+
+export type MachineMaintenanceAdmission =
+    | Readonly<{ kind: 'eligible' }>
+    | Readonly<{ kind: 'blocked'; reasons: readonly LiveWorkCategoryV1[] }>
+    | Readonly<{ kind: 'unknown'; reasons: readonly (LiveWorkCategoryV1 | 'coverage_unknown')[] }>;
+
+/** Fresh all-owner confirmation; residency and retention remain facts of the same inventory. */
+export async function readMachineMaintenanceAdmission(
+    inventory: Pick<ManagedActivityInventory, 'read'>,
+    options?: Readonly<{ excludeOperationId?: string; excludeWorkflowRunId?: string }>,
+): Promise<MachineMaintenanceAdmission> {
+    const current = await inventory.read();
+    const items = current.items.filter(item => item.state !== 'settled'
+        && !(options?.excludeOperationId !== undefined && item.actionOperationId === options.excludeOperationId)
+        && !(item.category === 'workflow_run' && options?.excludeWorkflowRunId !== undefined
+            && item.ownerRef === options.excludeWorkflowRunId)
+        && !(item.category === 'service' && item.state === 'active'
+            && item.lifecyclePurpose !== undefined && item.serviceActivity === 'residency'));
+    const active = [...new Set(items.filter(item => item.state === 'active').map(item => item.category))];
+    if (active.length) return { kind: 'blocked', reasons: active };
+    const unknown: Array<LiveWorkCategoryV1 | 'coverage_unknown'> = [...new Set(items
+        .filter(item => item.state === 'unknown').map(item => item.category))];
+    if (current.coverage === 'unknown') unknown.push('coverage_unknown');
+    return unknown.length ? { kind: 'unknown', reasons: unknown } : { kind: 'eligible' };
+}
 
 /** Project-service eligibility reads Session facts, never the service's residency. */
 export function readWorkspaceSessionIdle(
@@ -71,23 +121,24 @@ export function readWorkspaceSessionIdle(
 export function createLiveWorkProducerGroup(resolve: () => readonly LiveWorkProducerV1[] | null) {
     const listeners = new Set<LiveWorkListenerV1>();
     const subscriptions = new Map<LiveWorkProducerV1, () => void>();
-    let observing = false;
     let disposed = false;
     const notifyChanged: LiveWorkListenerV1 = change => { if (!disposed) for (const listener of listeners) listener(change); };
-    const read = () => {
-        const owners = resolve();
-        if (observing) {
-            const current = new Set(owners ?? []);
-            for (const [owner, cleanup] of subscriptions) if (!current.has(owner)) {
-                cleanup(); subscriptions.delete(owner);
-            }
-            for (const owner of current) if (!subscriptions.has(owner)) {
-                subscriptions.set(owner, owner.subscribe(notifyChanged));
-            }
+    const observeOwners = (owners: readonly LiveWorkProducerV1[] | null) => {
+        if (disposed || listeners.size === 0) return;
+        const current = new Set(owners ?? []);
+        for (const [owner, cleanup] of subscriptions) if (!current.has(owner)) {
+            cleanup(); subscriptions.delete(owner);
         }
-        if (!owners?.length || disposed) return { items: [], coverage: 'unknown' as const };
+        for (const owner of current) if (!subscriptions.has(owner)) {
+            subscriptions.set(owner, owner.subscribe(notifyChanged));
+        }
+    };
+    const read = (scope?: LiveWorkReadScopeV1) => {
+        const owners = resolve();
+        observeOwners(owners);
+        if (!owners?.length || disposed) return Promise.resolve<LiveWorkInventoryV1>({ items: [], coverage: 'unknown' });
         const snapshots = owners.map(owner => {
-            try { return owner.read(); } catch (error) { return Promise.reject(error); }
+            try { return owner.read(scope); } catch (error) { return Promise.reject(error); }
         });
         return Promise.allSettled(snapshots).then(results => {
             const items: LiveWorkItemV1[] = [];
@@ -103,17 +154,22 @@ export function createLiveWorkProducerGroup(resolve: () => readonly LiveWorkProd
     return {
         read,
         subscribe(listener: LiveWorkListenerV1) {
-            observing = true; listeners.add(listener);
+            if (disposed) return () => {};
+            listeners.add(listener);
+            if (listeners.size === 1) observeOwners(resolve());
             return () => {
                 listeners.delete(listener);
                 if (!listeners.size) {
-                    observing = false;
                     for (const cleanup of subscriptions.values()) cleanup();
                     subscriptions.clear();
                 }
             };
         },
-        notifyChanged,
+        notifyChanged(change?: 'observation') {
+            // An owner can appear or be replaced while observers are already parked.
+            if (!disposed && listeners.size > 0) observeOwners(resolve());
+            notifyChanged(change);
+        },
         dispose() {
             disposed = true;
             for (const cleanup of subscriptions.values()) cleanup();
@@ -148,11 +204,14 @@ export function createManagedActivityInventory(params: Readonly<{
 }>): ManagedActivityInventory {
     const now = params.now ?? Date.now;
     const listeners = new Set<(decision: ActivityDecisionV1) => void>();
-    const factListeners = new Set<() => void>();
+    const factListeners = new Set<(facts: LiveWorkInventoryV1) => void>();
+    const changeListeners = new Set<(changes: ManagedActivityChanges) => void>();
+    const forgetUnobservedFacts = () => {
+        if (!factListeners.size && !changeListeners.size) publishedFacts = undefined;
+    };
     let publishedFacts: Omit<LiveWorkInventoryV1, 'idleSince'> | undefined;
     let idleSince: number | undefined;
     let priorDecision: ActivityDecisionV1 | undefined;
-    let publishedOwnerEdge = -1;
     let disposed = false;
     let ownerEdge = 0;
     const producerObservations = new Map<LiveWorkProducerV1, Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>>();
@@ -171,15 +230,16 @@ export function createManagedActivityInventory(params: Readonly<{
             }));
         }
     };
-    const read = (changedProducer?: LiveWorkProducerV1): Promise<LiveWorkInventoryV1> => {
+    const read = (changedProducer?: LiveWorkProducerV1, scope?: LiveWorkReadScopeV1): Promise<LiveWorkInventoryV1> => {
         observe();
         const observedEdge = ownerEdge;
+        const passive = changedProducer !== undefined || scope === 'changed';
         // A passive partial projection cannot satisfy a fresh all-owner confirmation.
         // Concurrent full confirmations still share their pending live observation.
-        if (inFlight?.ownerEdge === observedEdge && (changedProducer !== undefined || inFlight.allOwners)) return inFlight.result;
+        if (inFlight?.ownerEdge === observedEdge && (passive || inFlight.allOwners)) return inFlight.result;
         // Capture synchronous owner edges immediately. Deferring the read until
         // a prior asynchronous producer settles would lose busy→idle within one turn.
-        let allOwners = true;
+        let allOwners = scope !== 'changed';
         const observationsPending = Promise.allSettled(params.producers.map(producer => {
             const previous = producerObservations.get(producer);
             if (changedProducer !== undefined && producer !== changedProducer && previous) {
@@ -188,7 +248,8 @@ export function createManagedActivityInventory(params: Readonly<{
             }
             let observation: Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>;
             try {
-                observation = Promise.resolve(producer.read()).catch(() => ({ items: [], coverage: 'unknown' as const }));
+                observation = Promise.resolve(producer.read(scope === 'changed' || producer === changedProducer ? 'changed' : undefined))
+                    .catch(() => ({ items: [], coverage: 'unknown' as const }));
             } catch {
                 observation = Promise.resolve({ items: [], coverage: 'unknown' as const });
             }
@@ -214,7 +275,8 @@ export function createManagedActivityInventory(params: Readonly<{
             idleSince = settled ? idleSince ?? now() : undefined;
             const inventory: LiveWorkInventoryV1 = { items, coverage, ...(idleSince === undefined ? {} : { idleSince }) };
             const decision = projectManagedActivityDecision(inventory);
-            const factsChanged = factListeners.size > 0 && (!publishedFacts || publishedFacts.coverage !== coverage
+            const factsChanged = (factListeners.size > 0 || changeListeners.size > 0)
+                && (!publishedFacts || publishedFacts.coverage !== coverage
                 || publishedFacts.items.length !== items.length
                 || items.some((item, index) => {
                     const previous = publishedFacts!.items[index];
@@ -222,19 +284,31 @@ export function createManagedActivityInventory(params: Readonly<{
                         || previous.state !== item.state || previous.settledAt !== item.settledAt
                         || previous.activeCount !== item.activeCount || previous.associatedTerminal !== item.associatedTerminal
                         || previous.workspacePath !== item.workspacePath || previous.workspaceId !== item.workspaceId
+                        || previous.serviceIdentity !== item.serviceIdentity
+                        || previous.lifecyclePurpose !== item.lifecyclePurpose || previous.serviceActivity !== item.serviceActivity
+                        || previous.actionOperationId !== item.actionOperationId
                         || JSON.stringify(previous.attribution) !== JSON.stringify(item.attribution);
                 }));
             if (factsChanged) {
                 publishedFacts = { items, coverage };
                 if (!disposed) for (const listener of factListeners) {
-                    try { listener(); } catch { /* Observation cannot change work custody. */ }
+                    try { listener(inventory); } catch { /* Observation cannot change work custody. */ }
                 }
             }
-            if (observedEdge !== publishedOwnerEdge || JSON.stringify(decision) !== JSON.stringify(priorDecision)) {
-                publishedOwnerEdge = observedEdge;
+            const decisionChanged = JSON.stringify(decision) !== JSON.stringify(priorDecision);
+            if (decisionChanged) {
                 priorDecision = decision;
                 if (!disposed) for (const listener of listeners) {
                     try { listener(decision); } catch { /* Observation cannot change work custody. */ }
+                }
+            }
+            if (!disposed && changeListeners.size > 0 && (factsChanged || decisionChanged)) {
+                const changes: ManagedActivityChanges = {
+                    ...(factsChanged ? { workSummaryChanged: true } : {}),
+                    ...(decisionChanged ? { managedActivityChanged: true } : {}),
+                };
+                for (const listener of changeListeners) {
+                    try { listener(changes); } catch { /* Observation cannot change work custody. */ }
                 }
             }
             return inventory;
@@ -245,13 +319,28 @@ export function createManagedActivityInventory(params: Readonly<{
         return next;
     };
     return {
-        read,
+        read: scope => read(undefined, scope),
         readDecision: async () => projectManagedActivityDecision(await read()),
+        getCurrentDecision: () => priorDecision === undefined || (priorDecision.kind === 'idle' && idleSince === undefined)
+            ? { kind: 'unknown', reasons: ['coverage_unknown'] } : priorDecision,
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         subscribeFacts(listener) {
             factListeners.add(listener);
-            return () => { factListeners.delete(listener); if (!factListeners.size) publishedFacts = undefined; };
+            return () => { factListeners.delete(listener); forgetUnobservedFacts(); };
         },
-        dispose() { disposed = true; for (const cleanup of unsubscribe ?? []) cleanup(); listeners.clear(); factListeners.clear(); publishedFacts = undefined; producerObservations.clear(); inFlight = null; },
+        subscribeChanges(listener) {
+            changeListeners.add(listener);
+            return () => { changeListeners.delete(listener); forgetUnobservedFacts(); };
+        },
+        dispose() {
+            disposed = true;
+            for (const cleanup of unsubscribe ?? []) cleanup();
+            listeners.clear();
+            factListeners.clear();
+            changeListeners.clear();
+            forgetUnobservedFacts();
+            producerObservations.clear();
+            inFlight = null;
+        },
     };
 }

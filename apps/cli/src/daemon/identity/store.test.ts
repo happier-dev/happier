@@ -48,6 +48,40 @@ describe('installation identity store', () => {
         }
     });
 
+    it('keeps one private KEM recipient seed across concurrent callers and restart', async () => {
+        const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-installation-kem-'));
+        const path = join(homeDir, 'installation-identity.json');
+        try {
+            const store = await import('./store');
+            const identity = await store.readOrCreateInstallationIdentity(path);
+            const [a, b] = await Promise.all([
+                store.readOrCreateInstallationXWingSeed(identity, path),
+                store.readOrCreateInstallationXWingSeed(identity, path),
+            ]);
+            expect(a).toHaveLength(32);
+            expect(a).toEqual(b);
+            expect(a).not.toEqual(new Uint8Array(Buffer.from(identity.privateKey, 'base64url').subarray(0, 32)));
+            expect(await store.readOrCreateInstallationIdentity(path)).toEqual(identity);
+            if (process.platform !== 'win32') {
+                expect(statSync(path).mode & 0o777).toBe(0o600);
+            }
+
+            vi.resetModules();
+            const restarted = await import('./store');
+            expect(await restarted.readOrCreateInstallationXWingSeed(identity, path)).toEqual(a);
+            await expect(restarted.readOrCreateInstallationXWingSeed({
+                ...identity, installationId: 'stale-installation',
+            }, path)).rejects.toThrow('Installation identity changed');
+            expect(await restarted.readOrCreateInstallationXWingSeed(identity, path)).toEqual(a);
+
+            writeFileSync(path, JSON.stringify({ ...identity, xWingSeed: 'corrupt' }));
+            await expect(restarted.readOrCreateInstallationXWingSeed(identity, path)).rejects.toThrow('Invalid persisted installation KEM seed');
+            expect(JSON.parse(readFileSync(path, 'utf8')).xWingSeed).toBe('corrupt');
+        } finally {
+            rmSync(homeDir, { recursive: true, force: true });
+        }
+    });
+
     it('fails clearly instead of silently replacing a corrupt identity file', async () => {
         const homeDir = mkdtempSync(join(tmpdir(), 'happier-cli-installation-identity-corrupt-'));
         process.env.HAPPIER_HOME_DIR = homeDir;
@@ -111,7 +145,8 @@ describe('installation identity store', () => {
         try {
             vi.resetModules();
             const { readOrCreateInstallationIdentity } = await import('./store');
-            const { clearCredentials, clearMachineId } = await import('@/persistence');
+            const { clearCredentials } = await import('@/persistence');
+            const { clearMachineId } = await import('@/daemon/machineIdentity/machineRegistrationStore');
 
             const before = await readOrCreateInstallationIdentity();
             await clearCredentials();

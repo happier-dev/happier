@@ -7,6 +7,35 @@ import {
 } from '@happier-dev/plugin-sdk/providers';
 
 const CODEX_PROVIDER_SECRET_ENV_KEY = 'HAPPIER_CODEX_PROVIDER_API_KEY';
+export const CODEX_NATIVE_UPSTREAM_CONFIG_ENV = 'HAPPIER_CODEX_NATIVE_UPSTREAM_CONFIG';
+
+/** Native Codex fields shared by Provider bindings and selected account keys. */
+export function buildCodexNativeUpstreamProvider(baseUrl: string) {
+  return { name: 'Happier provider', base_url: baseUrl, wire_api: 'responses',
+    requires_openai_auth: false, supports_websockets: false } as const;
+}
+
+/** ChatGPT Account apps do not belong to an explicitly selected upstream. */
+export function buildCodexNativeUpstreamConfig(
+  config: CodexProviderBindingEngineConfigV1 | null,
+): Record<string, CodexProviderBindingEngineConfigV1['config'][string] | boolean> {
+  return config ? { ...config.config, 'features.apps': false } : {};
+}
+
+/** Config overrides contain environment references, never credential values. */
+export function codexNativeUpstreamConfigOverrides(environment: Readonly<Record<string, string | undefined>>, modelId?: string): string[] {
+  const config = readCodexNativeUpstreamConfig(environment);
+  if (!config) return [];
+  return [...(modelId && modelId !== 'default' ? [`model=${JSON.stringify(modelId)}`] : []),
+    `model_provider=${JSON.stringify(config.modelProvider)}`, ...Object.entries(buildCodexNativeUpstreamConfig(config)).flatMap(([path, value]) =>
+    typeof value !== 'object' ? [`${path}=${JSON.stringify(value)}`]
+      : Object.entries(value).map(([key, field]) => `${path}.${key}=${JSON.stringify(field)}`))];
+}
+
+export function readCodexNativeUpstreamConfig(environment: Readonly<Record<string, string | undefined>>): CodexProviderBindingEngineConfigV1 | null {
+  const raw = environment[CODEX_NATIVE_UPSTREAM_CONFIG_ENV];
+  return raw ? CodexProviderBindingEngineConfigV1Schema.parse(JSON.parse(raw)) : null;
+}
 const CODEX_MODEL_REASONING_EFFORT_KEY = 'model_reasoning_effort';
 const CUSTOM_CODEX_PROVIDER_KEY_PATTERN = /^happier_[a-f0-9]{32}$/u;
 const RESERVED_CODEX_PROVIDER_KEYS = new Set(['ollama', 'lmstudio']);
@@ -63,7 +92,7 @@ const CodexProviderInfoV1Schema = z.strictObject({
 export type CodexProviderBindingEngineConfigV1 = {
   v: 1;
   modelProvider: string;
-  config: Record<string, 'none' | {
+  config: Record<string, 'none' | number | {
     name: 'Happier provider';
     base_url: string;
     wire_api: 'responses';
@@ -81,6 +110,7 @@ export const CodexProviderBindingEngineConfigV1Schema: z.ZodMiniType<CodexProvid
   config: z.record(z.string(), z.union([
     CodexProviderInfoV1Schema,
     z.literal('none'),
+    z.int().check(z.gt(0)),
   ])),
 }).check(z.superRefine((value, ctx) => {
   const keys = Object.keys(value.config);
@@ -93,8 +123,11 @@ export const CodexProviderBindingEngineConfigV1Schema: z.ZodMiniType<CodexProvid
         message: 'Codex reasoning disablement is valid only at model_reasoning_effort',
       });
     }
+    if ((key === 'model_context_window') !== (typeof field === 'number')) {
+      ctx.addIssue({ code: 'custom', path: ['config', key], message: 'Codex context window is valid only at model_context_window' });
+    }
   }
-  const providerKeys = keys.filter((key) => key !== CODEX_MODEL_REASONING_EFFORT_KEY);
+  const providerKeys = keys.filter((key) => key !== CODEX_MODEL_REASONING_EFFORT_KEY && key !== 'model_context_window');
   if (RESERVED_CODEX_PROVIDER_KEYS.has(value.modelProvider)) {
     if (providerKeys.length > 0) {
       ctx.addIssue({ code: 'custom', path: ['config'], message: 'Reserved Codex providers cannot be overridden' });

@@ -1,0 +1,9 @@
+{
+  "id": "open-voice-hub",
+  "intent": "Open the Voice hub directly and measure through the Voice intent list on a signed-in disposable Account.",
+  "prepare": [],
+  "steps": [
+    { "op": "open", "path": "/settings/voice?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"settings.voice.intents\"]"] }
+  ]
+}

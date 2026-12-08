@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { createProviderErrorV1, ProviderConnectionIdSchema, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import { type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
 import { presentSessionProviderBinding } from './presentation';
 
@@ -13,6 +15,11 @@ const binding: SessionProviderBindingMetadataV1 = {
 };
 
 describe('presentSessionProviderBinding', () => {
+    it('offers review and restart for a typed binding change rather than retrying the same binding', () => {
+        expect(presentSessionProviderBinding({ binding, status: null,
+            error: createProviderErrorV1('provider_binding_changed', { connectionId: binding.connectionId }),
+        }).banner).toMatchObject({ kind: 'changed', action: 'restart' });
+    });
     it.each([
         ['agent_timeout', 'settingsProviders.errors.machineTimeoutTitle'],
         ['provider_catalog_unavailable', 'settingsProviders.errors.genericTitle'],

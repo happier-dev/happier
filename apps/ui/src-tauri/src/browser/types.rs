@@ -132,6 +132,8 @@ pub struct DesktopBrowserOpenViewRequest {
     pub view_id: String,
     pub profile_id: String,
     pub url: String,
+    #[serde(default)]
+    pub local_preview: bool,
     /// Optional document-start init script that wires the page's injected devtools to the native
     /// IPC channel (`window.ipc.postMessage(...)`). When present and non-empty the native view is
     /// built with this script and an IPC handler that buffers the posted batch envelopes for
@@ -329,21 +331,6 @@ pub enum DesktopBrowserCaptureErrorCode {
     CaptureWriteFailed,
 }
 
-/// ANNO-3 crop clip for `desktop_browser_capture_snapshot`. Coordinates are **device pixels** in the
-/// captured surface's own space (the union-of-targets rect the in-app annotation editor resolves via
-/// the canonical `resolveAnnotationCropClip` helper — CSS px × devicePixelRatio, viewport-relative).
-/// DPR conversion happens UI-side so the native seam consumes the physical-pixel rect directly; the
-/// native side only clamps the clip to the captured buffer bounds and crops. Absent ⇒ full-frame
-/// capture (unchanged behavior).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DesktopBrowserCaptureClipRect {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBrowserCaptureSnapshotRequest {
@@ -351,12 +338,9 @@ pub struct DesktopBrowserCaptureSnapshotRequest {
     pub view_id: String,
     pub navigation_generation: u64,
     pub capture_request_id: String,
-    /// ANNO-3 union-of-targets crop (device px). Absent ⇒ full-frame capture.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<DesktopBrowserCaptureClipRect>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBrowserCapturedSnapshot {
     pub browser_session_id: String,
@@ -367,11 +351,12 @@ pub struct DesktopBrowserCapturedSnapshot {
     pub mime_type: String,
     pub width: u32,
     pub height: u32,
+    pub scale_factor: f64,
     pub size_bytes: usize,
     pub bytes_base64: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBrowserCaptureSnapshotResult {
     pub ok: bool,
@@ -412,8 +397,7 @@ impl DesktopBrowserCaptureSnapshotResult {
 /// `desktop_browser_capture_snapshot` — which returns inline base64 to the UI for an interactive
 /// screenshot — the recording-frame command writes the captured PNG under the app-owned recording
 /// root using the daemon-provided relative `output_path` artifact and returns ONLY a reference +
-/// metadata (never inline bytes). `max_bytes` is the recording byte cap the daemon negotiated; an
-/// over-cap capture is rejected, not written.
+/// metadata (never inline bytes).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopBrowserCaptureRecordingFrameRequest {
@@ -423,8 +407,6 @@ pub struct DesktopBrowserCaptureRecordingFrameRequest {
     pub capture_request_id: String,
     /// Recording-root-relative artifact path; absolute paths and traversal are rejected natively.
     pub output_path: String,
-    /// Recording byte cap. A capture larger than this is rejected with `CaptureTooLarge`.
-    pub max_bytes: usize,
 }
 
 /// Reference-only result of a captured recording frame: the path the PNG was written to plus
@@ -489,14 +471,21 @@ pub struct DesktopBrowserDrainDiagnosticsResult {
     /// Raw batch-envelope strings the page posted via `window.ipc.postMessage(...)`. The native
     /// side does not parse these — it forwards them verbatim and the TS bridge parses each entry.
     pub messages: Vec<String>,
+    /// Envelopes omitted since the previous drain, including oversized posts.
+    pub dropped_message_count: usize,
 }
 
 impl DesktopBrowserDrainDiagnosticsResult {
-    pub(crate) fn success(availability: DesktopBrowserAvailability, messages: Vec<String>) -> Self {
+    pub(crate) fn success(
+        availability: DesktopBrowserAvailability,
+        messages: Vec<String>,
+        dropped_message_count: usize,
+    ) -> Self {
         Self {
             ok: true,
             availability,
             messages,
+            dropped_message_count,
         }
     }
 
@@ -505,6 +494,7 @@ impl DesktopBrowserDrainDiagnosticsResult {
             ok: false,
             availability,
             messages: Vec::new(),
+            dropped_message_count: 0,
         }
     }
 }

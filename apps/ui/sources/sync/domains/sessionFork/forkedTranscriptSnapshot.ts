@@ -51,7 +51,7 @@ function normalizeSeq(seq: unknown): number | null {
   return Math.max(0, Math.trunc(seq));
 }
 
-function readForkV1(state: MinimalState, sessionId: string): any | null {
+function readForkV1(state: Pick<MinimalState, 'sessions'>, sessionId: string): any | null {
   const session = state.sessions[sessionId];
   const fork = session ? readSessionOwnerMetadataView(session)?.forkV1 as any : null;
   if (!fork || typeof fork !== 'object') return null;
@@ -60,7 +60,8 @@ function readForkV1(state: MinimalState, sessionId: string): any | null {
   return fork;
 }
 
-function buildSegmentsRootToChild(state: MinimalState, childSessionId: string): Array<{
+/** Shared lineage for paging and transcript projection, without materializing any rows. */
+export function readForkedTranscriptLineage(state: Pick<MinimalState, 'sessions'>, childSessionId: string): Array<{
   sessionId: string;
   isReadOnlyContext: boolean;
   cutoffSeqInclusive: number | null;
@@ -108,7 +109,7 @@ function filterIdsByCutoffSeqInclusive(params: Readonly<{
 }
 
 export function getForkedTranscriptSnapshotCached(state: MinimalState, childSessionId: string, options?: Readonly<{ textUpdates?: boolean }>): ForkedTranscriptSnapshot | null {
-  const segmentsRaw = buildSegmentsRootToChild(state, childSessionId);
+  const segmentsRaw = readForkedTranscriptLineage(state, childSessionId);
   if (!segmentsRaw) return null;
 
   const childSession = state.sessions[childSessionId];

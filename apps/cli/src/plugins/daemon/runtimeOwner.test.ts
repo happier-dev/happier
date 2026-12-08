@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,15 +8,22 @@ import {
   type CurrentGlobalExternalSessionsRouter,
 } from '@/session/external/currentGlobalRouting';
 import type { ProvidersService } from '@happier-dev/plugin-sdk/providers';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
 
 import { projectPath } from '@/projectPath';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import type { ResolvedActivationTarget } from '@/plugins/projection/registry/types';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
+import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
+import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { createTargetedContributionsService } from '@/plugins/runtime/invocation/services/targetedContributions';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { PluginRegistryAvailabilityInventory } from '@/plugins/store/registry/currentState';
 import type { PluginChangeRequest, PreparedDaemonPluginChange } from './changeContract';
+import { createDaemonPluginRuntimeOwner } from './runtimeOwner';
 
 const unusedTargetedContributionsOwner = createTargetedContributionsService({
   subscribeToCatalogChanges: () => () => undefined,
@@ -103,7 +110,7 @@ vi.mock('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry', () => ({
   resolveExecutablePluginRuntimeRegistry: vi.fn(async (params: Readonly<Record<string, unknown>>) => {
     ownerMocks.resolveRuntimeRegistryParams = params;
     return ownerMocks.resolveRuntimeRegistryOverride ?? Object.freeze({
-      contributes: Object.freeze({ generationId: 'candidate-generation' }),
+      contributes: Object.freeze({ ...createResolvedContributionRegistry({}), generationId: 'candidate-generation' }),
       stableEventsBroker: ownerMocks.stableEventsBroker,
       claimReleaseLessDeclarations: async () => undefined,
     });
@@ -113,11 +120,14 @@ vi.mock('@/plugins/projection/registry/sources/generatedBundledPlugins', () => (
   // Registry construction is mocked below; loading bundled plugin packages is not part of this owner test.
   BUNDLED_FIRST_PARTY_PLUGINS: Object.freeze([]),
 }));
-vi.mock('@/plugins/projection/registry/createResolvedContributionRegistry', () => ({
-  // Recovery-mode contribution projection is separately owned; this test only
-  // verifies that the daemon runtime owner supplies its built-in snapshot.
-  getResolvedContributionRegistry: vi.fn(() => Object.freeze({})),
-}));
+vi.mock('@/plugins/projection/registry/builtIn/snapshot', async () => {
+  const actual = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+  return {
+    // Recovery-mode contribution projection is separately owned; this test only
+    // verifies that the daemon runtime owner supplies its built-in snapshot.
+    getResolvedContributionRegistry: vi.fn(() => actual.createResolvedContributionRegistry({})),
+  };
+});
 vi.mock('@/plugins/store/registry/currentState', () => ({
   createPluginRegistryStateStore: (params: Readonly<Record<string, unknown>>) => {
     ownerMocks.stateStoreParams = params;
@@ -136,9 +146,6 @@ vi.mock('@/ui/logger', () => ({
   },
 }));
 
-type CreateDaemonPluginRuntimeOwner = typeof import('./runtimeOwner').createDaemonPluginRuntimeOwner;
-
-let createDaemonPluginRuntimeOwner: CreateDaemonPluginRuntimeOwner;
 let happyHomeDir: string;
 
 function createUnusedConnectedAccountsOwner(): StablePluginConnectedAccountsOwner {
@@ -161,10 +168,6 @@ function createUnusedConnectedAccountsOwner(): StablePluginConnectedAccountsOwne
 }
 
 describe('createDaemonPluginRuntimeOwner publication join', () => {
-  beforeAll(async () => {
-    ({ createDaemonPluginRuntimeOwner } = await import('./runtimeOwner'));
-  });
-
   beforeEach(async () => {
     happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runtime-owner-test-'));
     ownerMocks.runtimeLifecycleParams = null;
@@ -203,10 +206,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       adoptPreparedRuntimeRegistry: vi.fn(),
       acquireRuntimeRegistry: vi.fn(),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -260,6 +267,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     });
     let observedProviderService: unknown = null;
     const providerService: ProvidersService = Object.freeze({
+      usage: Object.freeze({ refresh: vi.fn() }),
       connections: Object.freeze({ describe: vi.fn(), mutate: vi.fn(), bindingStatus: vi.fn() }),
       catalog: Object.freeze({
         probe: vi.fn(),
@@ -301,10 +309,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -376,10 +388,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -436,10 +452,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -480,10 +500,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -537,10 +561,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -594,10 +622,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -646,10 +678,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -676,46 +712,27 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       .toBe(resolveSessionResourceAccess);
   });
 
-  it('prepares declared daemon databases before publishing the initial registry', async () => {
+  it('prepares retained daemon databases after Machine binding and before background services start', async () => {
     const events: string[] = [];
-    const prepareDaemonDatabases = vi.fn(async () => {
-      events.push('database-prepared');
+    const prepareDaemonDatabases = vi.fn(async ({ pluginIds }: Readonly<{ pluginIds: readonly string[] }>) => {
+      events.push(`prepared:${pluginIds.join(',')}`);
     });
     const dispose = vi.fn(async () => undefined);
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
-      contributes: Object.freeze({
+      contributes: createResolvedContributionRegistry({
         activationTargets: Object.freeze([
-          Object.freeze({
-            pluginId: 'com.acme.indexer',
-            activationEvents: Object.freeze(['startup']),
-            manifest: Object.freeze({
-              contributes: Object.freeze({
-                daemonDatabases: Object.freeze([Object.freeze({ id: 'index' })]),
-              }),
-            }),
-          }),
-          Object.freeze({
-            pluginId: 'com.acme.no-database',
-            manifest: Object.freeze({
-              contributes: Object.freeze({
-                daemonDatabases: Object.freeze([]),
-              }),
-            }),
-          }),
+          createReadinessActivationTarget('com.acme.indexer', 'external', [{ id: 'index' }]),
+          createReadinessActivationTarget('com.acme.capture', 'first_party', [{
+            id: 'capture', retention: [{ table: 'events', timeColumn: 'at' }],
+          }]),
+          createReadinessActivationTarget('com.acme.no-database', 'external', [], { activationEvents: [] }),
           // Declared databases are not enough: a plugin whose activation never
           // succeeded must not have native handles opened on its behalf.
-          Object.freeze({
-            pluginId: 'com.acme.unactivated-indexer',
-            manifest: Object.freeze({
-              contributes: Object.freeze({
-                daemonDatabases: Object.freeze([Object.freeze({ id: 'index' })]),
-              }),
-            }),
-          }),
+          createReadinessActivationTarget('com.acme.unactivated-indexer', 'external', [{ id: 'index' }], { activationEvents: [] }),
         ]),
       }),
-      activatedPluginIds: new Set(['com.acme.indexer']),
+      activatedPluginIds: new Set(['com.acme.indexer', 'com.acme.capture']),
       // Every activation target proves its readiness before publication, so this
       // fixture must satisfy that proof rather than rely on a swallowed rejection.
       activatePluginsForValidation: vi.fn(async () => Object.freeze([])),
@@ -730,6 +747,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         const registry = await params.resolveRuntimeRegistry?.();
         if (!registry || !params.beforePublish) throw new Error('missing initial registry publication');
         await params.beforePublish(registry, () => events.push('published'));
+        events.push('background-started');
         return Object.freeze({
           registry,
           source: 'active' as const,
@@ -738,10 +756,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -770,14 +792,15 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       connectedAccounts: createUnusedConnectedAccountsOwner(),
       daemonDatabaseLimits,
       onInitialRegistryPublished: () => events.push('published-hook'),
+      awaitInitialRuntimeActivation: async () => { events.push('machine-bound'); },
     });
 
     await owner.initialize();
 
-    expect(prepareDaemonDatabases).toHaveBeenCalledWith({
-      pluginIds: ['com.acme.indexer'],
-    });
-    expect(events).toEqual(['database-prepared', 'published', 'published-hook']);
+    expect(events).toEqual([
+      'prepared:com.acme.indexer', 'published', 'published-hook',
+      'machine-bound', 'prepared:com.acme.capture', 'background-started',
+    ]);
     expect(ownerMocks.resolveRuntimeRegistryParams?.daemonDatabaseLimits).toBe(daemonDatabaseLimits);
     expect(ownerMocks.runtimeLifecycleParams?.daemonDatabaseLimits).toBe(daemonDatabaseLimits);
     expect(dispose).not.toHaveBeenCalled();
@@ -802,10 +825,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -821,22 +848,28 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
   function createReadinessActivationTarget(
     pluginId: string,
     provenance: 'first_party' | 'external',
-    daemonDatabases: readonly unknown[],
+    daemonDatabases: readonly Readonly<{ id: string; retention?: readonly Readonly<{ table: string; timeColumn: string }>[] }>[],
     options: Readonly<{
       activationEvents?: readonly string[];
       contributes?: Readonly<Record<string, unknown>>;
     }> = {},
-  ) {
+  ): ResolvedActivationTarget {
+    const pluginRootPath = join(happyHomeDir, pluginId);
     return Object.freeze({
       pluginId,
       provenance,
+      source: { kind: 'path' as const },
+      manifestPath: join(pluginRootPath, 'happier.plugin.json'),
+      daemonEntryPath: join(pluginRootPath, 'daemon.mjs'),
+      sourceSpec: { kind: 'path' as const, locator: pluginRootPath, trustPolicy: 'local_trusted' as const, installPolicy: 'link' as const },
       activationEvents: Object.freeze(options.activationEvents ?? ['startup']),
-      manifest: Object.freeze({
-        contributes: Object.freeze({
-          daemonDatabases: Object.freeze([...daemonDatabases]),
+      manifest: PluginManifestV2Schema.parse(createPluginManifestV2Fixture({
+        id: pluginId,
+        contributes: {
+          daemonDatabases: daemonDatabases.map(database => ({ ...database, migrations: [], incumbentQueryFixtureId: 'empty' })),
           ...(options.contributes ?? {}),
-        }),
-      }),
+        },
+      })),
     });
   }
 
@@ -845,11 +878,11 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
   // the activated set. A published cold registry may not advertise a participant
   // whose readiness was rejected, and it may not fence a healthy peer either.
   function createReadinessFencingRecorder(activatedPluginIds: Set<string>) {
-    const fenced: Array<Readonly<{ pluginId: string; message: string }>> = [];
+    const fenced: Array<Readonly<{ pluginId: string; failure: string | PluginCompatibilityDiagnostic }>> = [];
     return Object.freeze({
       fenced,
-      recordPluginActivationFailure(pluginId: string, message: string): void {
-        fenced.push(Object.freeze({ pluginId, message }));
+      recordPluginActivationFailure(pluginId: string, failure: string | PluginCompatibilityDiagnostic): void {
+        fenced.push(Object.freeze({ pluginId, failure }));
         activatedPluginIds.delete(pluginId);
       },
     });
@@ -862,23 +895,22 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     const events: string[] = [];
     const prepareDaemonDatabases = vi.fn(async (input: Readonly<{ pluginIds: readonly string[] }>) => {
       if (input.pluginIds.includes('com.acme.bundled-indexer')) {
-        throw new Error('bundled daemon database preparation rejected');
+        throw new PluginContextServiceError('daemon_database_declaration_mismatch', 'Database callbacks must match their declarations');
       }
       events.push(`database-prepared:${input.pluginIds.join(',')}`);
     });
     const dispose = vi.fn(async () => undefined);
     const activatedPluginIds = new Set(['com.acme.bundled-indexer', 'com.zeta.external-indexer']);
     const fencing = createReadinessFencingRecorder(activatedPluginIds);
-    // The fenced plugin also owns a primary Agent runtime. Its generation is
-    // already retired, so the later readiness step must not construct it and
-    // record a second reason for one rejection.
+    // Primary Agent factories remain demand-owned, including on a plugin
+    // whose separate startup database participant has failed.
     const fencedCreateRuntime = vi.fn(async () => {
       events.push('fenced-runtime-created');
       return Object.freeze({});
     });
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
-      contributes: Object.freeze({
+      contributes: createResolvedContributionRegistry({
         activationTargets: Object.freeze([
           createReadinessActivationTarget('com.acme.bundled-indexer', 'first_party', [{ id: 'index' }]),
           createReadinessActivationTarget('com.zeta.external-indexer', 'external', [{ id: 'index' }]),
@@ -910,70 +942,68 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     await owner.initialize();
 
     // Each participant is prepared on its own so a rejection cannot take its peers with it.
-    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.acme.bundled-indexer'] });
-    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.zeta.external-indexer'] });
+    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.acme.bundled-indexer'], deferStorageOpen: true });
+    expect(prepareDaemonDatabases).toHaveBeenCalledWith({ pluginIds: ['com.zeta.external-indexer'], deferStorageOpen: true });
     expect(events).toEqual(['database-prepared:com.zeta.external-indexer', 'published']);
     // The rejected participant is fenced once at the canonical activation owner;
     // the healthy peer is left untouched.
     expect(fencing.fenced.map((entry) => entry.pluginId)).toEqual(['com.acme.bundled-indexer']);
-    expect(fencing.fenced[0]?.message).toContain('cold-start daemon database preparation failed');
-    expect(fencing.fenced[0]?.message).toContain('bundled daemon database preparation rejected');
+    expect(fencing.fenced[0]?.failure).toMatchObject({
+      code: 'plugin_activation_failed',
+      message: expect.stringContaining('Database callbacks must match their declarations'),
+      details: { failureCause: { errorCode: 'daemon_database_declaration_mismatch' } },
+    });
     expect(fencedCreateRuntime).not.toHaveBeenCalled();
     expect(dispose).not.toHaveBeenCalled();
   });
 
-  it('isolates failing activation and primary-Agent-runtime participants at cold start', async () => {
-    vi.useFakeTimers();
+  it('prepares independent plugin daemon databases concurrently during cold boot (both immediate and machine-allocated)', async () => {
     const events: string[] = [];
-    const dispose = vi.fn(async () => undefined);
-    const activatedPluginIds = new Set([
-      'com.acme.broken-activation',
-      'com.beta.broken-agent',
-      'com.zeta.healthy',
-    ]);
-    const fencing = createReadinessFencingRecorder(activatedPluginIds);
-    const activatePluginsForValidation = vi.fn(async (pluginIds: readonly string[]) => {
-      if (pluginIds.includes('com.acme.broken-activation')) {
-        throw new Error('plugin activation rejected');
+    let inFlightImmediate = 0;
+    let peakImmediate = 0;
+    let inFlightMachine = 0;
+    let peakMachine = 0;
+    const immediateIds = new Set(['com.acme.imm-1', 'com.acme.imm-2', 'com.acme.imm-3']);
+    const machineIds = new Set(['com.acme.mach-1', 'com.acme.mach-2', 'com.acme.mach-3']);
+    const prepareDaemonDatabases = vi.fn(async ({ pluginIds }: Readonly<{ pluginIds: readonly string[] }>) => {
+      const pluginId = pluginIds[0]!;
+      const isMachine = machineIds.has(pluginId);
+      if (isMachine) {
+        inFlightMachine += 1;
+        peakMachine = Math.max(peakMachine, inFlightMachine);
+      } else if (immediateIds.has(pluginId)) {
+        inFlightImmediate += 1;
+        peakImmediate = Math.max(peakImmediate, inFlightImmediate);
       }
-      events.push(`activated:${pluginIds.join(',')}`);
-      return Object.freeze([]);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (pluginId === 'com.acme.mach-2') {
+          throw new PluginContextServiceError('daemon_database_ledger_invalid', 'Simulated ledger failure');
+        }
+        events.push(`prepared:${pluginId}`);
+      } finally {
+        if (isMachine) inFlightMachine -= 1;
+        else if (immediateIds.has(pluginId)) inFlightImmediate -= 1;
+      }
     });
-    let rejectBrokenRuntime!: (error: Error) => void;
-    const brokenRuntime = new Promise<never>((_resolve, reject) => { rejectBrokenRuntime = reject; });
-    const brokenCreateRuntime = vi.fn(() => brokenRuntime);
-    const healthyCreateRuntime = vi.fn(async () => {
-      events.push('healthy-runtime-created');
-      return Object.freeze({});
-    });
+    const dispose = vi.fn(async () => undefined);
+    const activatedPluginIds = new Set([...immediateIds, ...machineIds]);
+    const fencing = createReadinessFencingRecorder(activatedPluginIds);
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
-      contributes: Object.freeze({
+      contributes: createResolvedContributionRegistry({
         activationTargets: Object.freeze([
-          createReadinessActivationTarget('com.acme.broken-activation', 'external', []),
-          createReadinessActivationTarget('com.beta.broken-agent', 'external', []),
-          createReadinessActivationTarget('com.zeta.healthy', 'external', []),
+          ...[...immediateIds].map((id) => createReadinessActivationTarget(id, 'external', [{ id: 'index' }])),
+          ...[...machineIds].map((id) => createReadinessActivationTarget(id, 'first_party', [{
+            id: 'capture', retention: [{ table: 'events', timeColumn: 'at' }],
+          }])),
         ]),
       }),
       activatedPluginIds,
-      activatePluginsForValidation,
-      agentRuntimesByAgentId: new Map<string, unknown>([
-        ['broken', Object.freeze({
-          agentId: 'broken',
-          pluginId: 'com.beta.broken-agent',
-          hasPrimaryRuntime: true,
-          retirementSignal: new AbortController().signal,
-          createRuntime: brokenCreateRuntime,
-        })],
-        ['healthy', Object.freeze({
-          agentId: 'healthy',
-          pluginId: 'com.zeta.healthy',
-          hasPrimaryRuntime: true,
-          retirementSignal: new AbortController().signal,
-          createRuntime: healthyCreateRuntime,
-        })],
-      ]),
+      activatePluginsForValidation: vi.fn(async () => Object.freeze([])),
+      agentRuntimesByAgentId: new Map(),
       stableEventsBroker: ownerMocks.stableEventsBroker,
+      prepareDaemonDatabases,
       recordPluginActivationFailure: fencing.recordPluginActivationFailure,
       dispose,
     });
@@ -982,42 +1012,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       staleCandidateCleanup: 'disabled',
       reloadController: createColdStartReloadController(events),
       connectedAccounts: createUnusedConnectedAccountsOwner(),
+      awaitInitialRuntimeActivation: async () => { events.push('machine-bound'); },
     });
 
-    let initializationSettled = false;
-    const initialization = owner.initialize().then(() => { initializationSettled = true; });
-    await vi.advanceTimersByTimeAsync(0);
+    await owner.initialize();
 
-    // Slow construction does not fence a participant. Only its actual
-    // rejection is isolated; the healthy peer can construct meanwhile.
-    expect(healthyCreateRuntime).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(60_001);
-    expect(initializationSettled).toBe(false);
-    expect(events).not.toContain('published');
-    rejectBrokenRuntime(new Error('primary runtime construction rejected'));
-    await initialization;
-
-    // A rejected activation and a rejected Agent-runtime factory are both isolated:
-    // their healthy peers still complete and the registry still becomes serving.
-    expect(brokenCreateRuntime).toHaveBeenCalledOnce();
-    expect(healthyCreateRuntime).toHaveBeenCalledOnce();
-    expect(events).toEqual([
-      'activated:com.beta.broken-agent',
-      'activated:com.zeta.healthy',
-      'healthy-runtime-created',
-      'published',
-    ]);
-    // Both rejected participants are fenced as one typed activation failure each,
-    // so neither is advertised as ready by the published cold registry. The
-    // healthy peer is never fenced.
-    expect(fencing.fenced.map((entry) => entry.pluginId)).toEqual([
-      'com.acme.broken-activation',
-      'com.beta.broken-agent',
-    ]);
-    expect(fencing.fenced[0]?.message).toContain('cold-start activation failed');
-    expect(fencing.fenced[0]?.message).toContain('plugin activation rejected');
-    expect(fencing.fenced[1]?.message).toContain('cold-start primary Agent runtime construction failed');
-    expect(fencing.fenced[1]?.message).toContain('primary runtime construction rejected');
+    expect(peakImmediate).toBe(3);
+    expect(peakMachine).toBe(3);
+    expect(fencing.fenced.map((entry) => entry.pluginId)).toEqual(['com.acme.mach-2']);
     expect(dispose).not.toHaveBeenCalled();
   });
 
@@ -1039,7 +1041,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     });
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
-      contributes: Object.freeze({
+      contributes: createResolvedContributionRegistry({
         activationTargets: Object.freeze([
           createReadinessActivationTarget('com.acme.bundled-startup', 'first_party', []),
           createReadinessActivationTarget(
@@ -1105,6 +1107,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
       contributes: Object.freeze({
+        ...createResolvedContributionRegistry({}),
         get activationTargets(): never {
           throw readinessError;
         },
@@ -1128,7 +1131,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
 
   it('passes the publication callback through the connected-account owner after durable contraction', async () => {
     const events: string[] = [];
-    const previous = Object.freeze({ generationId: 'previous-generation' });
+    const previous = Object.freeze({ ...createResolvedContributionRegistry({}), generationId: 'previous-generation' });
     const candidateActivationIds = new Set(['acme.available']);
     const reconcile = vi.fn(async (input: Readonly<{
       previous: unknown;
@@ -1138,7 +1141,7 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       publish(): void;
     }>) => {
       expect(input.previous).toBe(previous);
-      expect(input.candidate).toEqual({ generationId: 'candidate-generation' });
+      expect(input.candidate).toMatchObject({ generationId: 'candidate-generation' });
       candidateActivationIds.clear();
       expect(input.candidateActivePluginIds).toEqual(new Set(['acme.available']));
       expect(input.resolveOptionalAccess('acme.plugin')).toEqual([]);
@@ -1146,14 +1149,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       input.publish();
       events.push('reconciled');
     });
-    // This owner-boundary fixture deliberately supplies only the registry field the owner reads.
+    // The executable shell is owner-local; its contribution input comes from the real producer.
     const previousRegistry = Object.freeze({
       contributes: previous,
       activatedPluginIds: new Set(['acme.previous']),
     }) as unknown as ResolvedExecutablePluginRuntimeRegistry;
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
-      contributes: Object.freeze({ generationId: 'candidate-generation' }),
+      contributes: Object.freeze({ ...createResolvedContributionRegistry({}), generationId: 'candidate-generation' }),
       activatedPluginIds: candidateActivationIds,
       stableEventsBroker: ownerMocks.stableEventsBroker,
     });
@@ -1179,10 +1182,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       }),
       acquireRuntimeRegistry,
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => false),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(async () => undefined),
       getState: () => Object.freeze({
         generation: 1,
@@ -1215,7 +1222,6 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
   });
 
   it('reports exact persisted inventories only after registry application without owning machine or server facts', async () => {
-    const { createResolvedContributionRegistry } = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
       contributes: createResolvedContributionRegistry({}), stableEventsBroker: ownerMocks.stableEventsBroker,
@@ -1250,12 +1256,16 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => servingRevision,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: () => servingRegistry ? Object.freeze({
         registry: servingRegistry, source: 'active' as const, durableRevision: servingRevision, release: async () => undefined,
       }) : null,
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -1282,16 +1292,30 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
       | undefined;
     expect(onApplied).toEqual(expect.any(Function));
     servingRevision = committedRecord.revision;
+    expect(servingRegistry).not.toBeNull();
+    vi.mocked(reloadController.subscribe).mock.calls[0]?.[0]({
+      ok: true, registry: servingRegistry!, generation: 1, attemptedGeneration: 1,
+      requestedPluginIds: [], changedPluginIds: [], affectedPluginIds: [], runningSessionDisposition: null,
+      activeGenerationId: 'generation-1', registryStatus: 'active', diagnostics: [], diagnosticsByPluginId: {},
+    });
     onApplied?.(committedRecord);
 
     await vi.waitFor(() => {
       expect(ownerMocks.readAvailabilityInventoryForCommit).toHaveBeenCalledWith(committedRecord);
       expect(reporter.report).toHaveBeenCalledWith(committedInventory);
     });
+    expect(ownerMocks.readAvailabilityInventory).toHaveBeenCalledTimes(1);
+    expect(reporter.report).toHaveBeenCalledTimes(2);
+
+    // Runtime-only publication has no durable commit callback.
+    ownerMocks.readAvailabilityInventory.mockResolvedValue(committedInventory);
+    const onRuntimeProjectionInvalidated = ownerMocks.runtimeLifecycleParams?.onRuntimeProjectionInvalidated;
+    expect(typeof onRuntimeProjectionInvalidated).toBe('function');
+    if (typeof onRuntimeProjectionInvalidated === 'function') onRuntimeProjectionInvalidated();
+    await vi.waitFor(() => expect(reporter.report).toHaveBeenCalledTimes(3));
   });
 
   it('retries the full current Availability snapshot after reconnect without a plugin mutation', async () => {
-    const { createResolvedContributionRegistry } = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
     ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
       claimReleaseLessDeclarations: async () => undefined,
       contributes: createResolvedContributionRegistry({}), stableEventsBroker: ownerMocks.stableEventsBroker,
@@ -1335,12 +1359,16 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => currentInventory.revision,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: () => servingRegistry ? Object.freeze({
         registry: servingRegistry, source: 'active' as const, durableRevision: currentInventory.revision, release: async () => undefined,
       }) : null,
       isRuntimeRegistryCurrent: vi.fn(() => true),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -1419,10 +1447,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         adoptPreparedRuntimeRegistry: vi.fn(),
         acquireRuntimeRegistry: vi.fn(),
         readCurrentDurableRevision: () => -1,
+        setRuntimeInitialization: vi.fn(),
+        recoverFailedAccountCensus: vi.fn(),
+        acquireExecutableRuntimeRegistry: vi.fn(async () => null),
         tryAcquireRuntimeRegistry: vi.fn(() => null),
         isRuntimeRegistryCurrent: vi.fn(() => false),
         invalidateRuntimeProjection: vi.fn(),
         applyResourceSessionAccessWitness: vi.fn(),
+        retireHostResourceWatches: vi.fn(async () => undefined),
         shutdown: vi.fn(),
         getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
         subscribe: vi.fn(() => () => undefined),
@@ -1520,10 +1552,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         adoptPreparedRuntimeRegistry: vi.fn(),
         acquireRuntimeRegistry: vi.fn(),
         readCurrentDurableRevision: () => -1,
+        setRuntimeInitialization: vi.fn(),
+        recoverFailedAccountCensus: vi.fn(),
+        acquireExecutableRuntimeRegistry: vi.fn(async () => null),
         tryAcquireRuntimeRegistry: vi.fn(() => null),
         isRuntimeRegistryCurrent: vi.fn(() => false),
         invalidateRuntimeProjection: vi.fn(),
         applyResourceSessionAccessWitness: vi.fn(),
+        retireHostResourceWatches: vi.fn(async () => undefined),
         shutdown: vi.fn(),
         getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
         subscribe: vi.fn(() => () => undefined),
@@ -1540,9 +1576,12 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     if (!prepare) throw new Error('Expected daemon change preparation owner');
 
     await expect(prepare({ kind: 'update', pluginId: 'acme.plugin' })).resolves.toBe(prepared);
-    expect(prepareMock).toHaveBeenCalledWith(expectedRequest, {
-      installedUpdate: { pluginId: 'acme.plugin' },
-    });
+    const context = { installedUpdate: { pluginId: 'acme.plugin' } };
+    if (source.kind === 'path') {
+      expect(prepareMock).toHaveBeenCalledWith(expectedRequest, undefined, context);
+    } else {
+      expect(prepareMock).toHaveBeenCalledWith(expectedRequest, context);
+    }
   });
 
   it('threads stable service producers through initial and replacement registry lifecycles', async () => {
@@ -1566,10 +1605,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => false),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(async () => undefined),
       getState: () => Object.freeze({
         generation: 0,
@@ -1633,10 +1676,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => false),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(async () => undefined),
       getState: () => ({ generation: 0, activeRegistry: null, lastResult: null }),
       subscribe: vi.fn(() => () => undefined),
@@ -1682,10 +1729,14 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
         });
       }),
       readCurrentDurableRevision: () => -1,
+      setRuntimeInitialization: vi.fn(),
+      recoverFailedAccountCensus: vi.fn(),
+      acquireExecutableRuntimeRegistry: vi.fn(async () => null),
       tryAcquireRuntimeRegistry: vi.fn(() => null),
       isRuntimeRegistryCurrent: vi.fn(() => false),
       invalidateRuntimeProjection: vi.fn(),
       applyResourceSessionAccessWitness: vi.fn(),
+      retireHostResourceWatches: vi.fn(async () => undefined),
       shutdown: vi.fn(async () => undefined),
       getState: () => Object.freeze({
         generation: 0,

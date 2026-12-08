@@ -1,0 +1,212 @@
+import {
+    TEAM_BILLING_CHECKOUT_PATH, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1,
+    TeamBillingCheckoutV1Schema, TeamErrorV1Schema, TeamRefInputV1Schema,
+    TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema,
+    TeamSeatsV1Schema, teamErrorHttpStatusV1,
+} from "@happier-dev/protocol/teams";
+import { z } from "zod/mini";
+
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from "@/app/account/profile/accountDisplayProfile";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import type { Fastify } from "@/app/api/types";
+import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import {
+    qualifyTeamOperationAuthenticationInTx,
+    readTeamOperationAuthenticationFromRequest,
+    resolveTeamActorContextInTx,
+    type TeamOperationAuthenticationContext,
+} from "@/app/teams/actorContext";
+import { hasActiveTeamPlan, readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
+import { createTeamRouteApp } from "@/app/teams/teamRouteApp";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+
+import { PolarRequestError, type PolarTeamClient } from "./polarClient";
+import { readAccountReferral } from "./accountReferralAttribution";
+import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
+import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
+
+const TEAM_BILLING_FAILURES = {
+    400: TeamErrorV1Schema,
+    403: TeamErrorV1Schema,
+    404: TeamErrorV1Schema,
+    409: TeamErrorV1Schema,
+    503: TeamErrorV1Schema,
+} as const;
+
+async function qualifyTeamBillingOwnerInTx(tx: Tx, input: Readonly<{
+    teamId: string;
+    actorAccountId: string;
+    authentication: TeamOperationAuthenticationContext;
+}>) {
+    const context = await resolveTeamActorContextInTx(tx, input);
+    if (!context?.teamCapabilities.viewTeam) return { ok: false, error: "team_not_found" } as const;
+    if (!context.teamCapabilities.manageOwners) return { ok: false, error: "team_forbidden" } as const;
+    const qualified = await qualifyTeamOperationAuthenticationInTx(tx, { context, ...input.authentication });
+    return qualified.ok ? { ok: true as const, team: context.team } : qualified;
+}
+
+async function readTeamBillingOfferInTx(
+    tx: Tx,
+    team: Readonly<{ paidSeats: number; planEndsAt: Date | null; autoApproveSeats: boolean }>,
+    env: NodeJS.ProcessEnv,
+) {
+    const offer = readHostedTeamOffer(env);
+    if (!offer) return null;
+    const active = hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx));
+    const maxMembers = readPlansFeatureEnv(env).teamsMaxMembers;
+    const checkoutAvailable = !active
+        && isTeamOfferConfiguredForCheckout(offer)
+        && (maxMembers === null || maxMembers > offer.freeSeats);
+    return { offer, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0,
+        autoApproveSeats: team.autoApproveSeats, checkoutAvailable };
+}
+
+export function registerTeamBillingRoutes(
+    app: Fastify,
+    input: Readonly<{ env?: NodeJS.ProcessEnv; polar: PolarTeamClient; canVerifyCheckout: boolean }>,
+): void {
+    const teams = createTeamRouteApp(app, { env: input.env });
+    teams.post(homeDomainActionPathForMethod(TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, "POST"), {
+        preHandler: app.authenticate,
+        attachValidation: true,
+        schema: {
+            body: TeamSeatRequestDecisionInputV1Schema,
+            response: {
+                200: TeamSeatRequestDecisionResultV1Schema,
+                ...TEAM_BILLING_FAILURES,
+                502: z.strictObject({ error: z.literal("provider_unavailable") }),
+            },
+        },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
+        const env = await readHomeEffectiveEnv({ env: input.env, request });
+        if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
+        const { teamId, requestId, decision } = request.body;
+        const decided = await inTx(async tx => {
+            const qualified = await qualifyTeamBillingOwnerInTx(tx, {
+                teamId, actorAccountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request, env),
+            });
+            if (!qualified.ok) return qualified;
+            const seatRequest = await tx.teamSeatRequest.findUnique({
+                where: { id: requestId }, select: { teamId: true, status: true },
+            });
+            if (!seatRequest || seatRequest.teamId !== teamId || seatRequest.status === "cancelled") {
+                return { ok: false, error: "team_not_found" } as const;
+            }
+            if (decision === "reject") {
+                if (seatRequest.status === "confirmed") return { ok: false, error: "team_seat_request_conflict" } as const;
+                await tx.teamSeatRequest.update({ where: { id: requestId }, data: { status: "cancelled" } });
+                if (seatRequest.status === "pending_confirmation") scheduleTeamSeatSyncInTx(tx, teamId);
+                return { ok: true, status: "cancelled" } as const;
+            }
+            if (seatRequest.status === "confirmed") return { ok: true, status: "confirmed" } as const;
+            if (seatRequest.status === "pending_approval") {
+                await tx.teamSeatRequest.update({ where: { id: requestId }, data: { status: "pending_confirmation" } });
+            }
+            return { ok: true, status: "pending_confirmation" } as const;
+        });
+        if (!decided.ok) return reply.code(teamErrorHttpStatusV1(decided.error)).send({ error: decided.error });
+        if (decided.status !== "pending_confirmation") return reply.send({ requestId, status: decided.status });
+        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar });
+        if (confirmed.ok) return reply.send({ requestId, status: "confirmed" });
+        if (confirmed.reason === "provider_unavailable") return reply.code(502).send({ error: "provider_unavailable" });
+        if (confirmed.reason === "billing_unavailable") return reply.code(409).send({ error: "team_seat_request_conflict" });
+        if (confirmed.reason === "admission_unavailable") return reply.code(409).send({ error: "team_seat_admission_unavailable" });
+        if (confirmed.reason === "request_not_ready") return reply.code(404).send({ error: "team_not_found" });
+        return reply.send({ requestId, status: "pending_confirmation" });
+    });
+    teams.post(homeDomainActionPathForMethod(TEAM_SEATS_GET_ACTION_ID_V1, "POST"), {
+        preHandler: app.authenticate,
+        attachValidation: true,
+        schema: {
+            body: TeamRefInputV1Schema,
+            response: { 200: TeamSeatsV1Schema, ...TEAM_BILLING_FAILURES },
+        },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
+        const env = await readHomeEffectiveEnv({ env: input.env, request });
+        if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
+        const { teamId } = request.body;
+        const result = await inReadSnapshot(async tx => {
+            const qualified = await qualifyTeamBillingOwnerInTx(tx, {
+                teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
+            });
+            if (!qualified.ok) return qualified;
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
+            if (!billing) return { ok: false, error: "teams_unavailable" } as const;
+            const roles = await tx.teamMembership.groupBy({
+                by: ["role"],
+                where: { teamId, status: "active" },
+                _count: { _all: true },
+            });
+            const requests = await tx.teamSeatRequest.findMany({
+                where: { teamId, status: { in: ["pending_approval", "pending_confirmation"] } },
+                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+                select: { id: true, accountId: true, requestedRole: true, status: true, createdAt: true,
+                    account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } },
+            });
+            const pendingRequests = requests.flatMap(row =>
+                row.requestedRole !== "guest" && (row.status === "pending_approval" || row.status === "pending_confirmation")
+                    ? [{ id: row.id, accountId: row.accountId, requestedRole: row.requestedRole,
+                        status: row.status, createdAt: row.createdAt.toISOString(),
+                        profile: projectAccountDisplayProfileV1(row.account) }] : []);
+            const monthly = billing.offer.seatPrices.find(price => price.interval === "month");
+            return { ok: true, seats: {
+                freeSeats: billing.freeSeats,
+                paidSeats: billing.paidSeats,
+                checkoutAvailable: input.canVerifyCheckout && billing.checkoutAvailable,
+                autoApproveSeats: billing.autoApproveSeats,
+                pendingRequests,
+                monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
+                activeMemberCount: roles.reduce((count, row) => count + row._count._all, 0),
+                activeGuestCount: roles.find((row) => row.role === "guest")?._count._all ?? 0,
+            } } as const;
+        });
+        if (!result.ok) return reply.code(teamErrorHttpStatusV1(result.error)).send({ error: result.error });
+        return reply.send(result.seats);
+    });
+    teams.post(TEAM_BILLING_CHECKOUT_PATH, {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.pick(TeamRefInputV1Schema, { teamId: true }),
+            response: {
+                200: TeamBillingCheckoutV1Schema,
+                ...TEAM_BILLING_FAILURES,
+                409: z.union([TeamErrorV1Schema, z.strictObject({ error: z.literal("checkout_unavailable") })]),
+                502: z.strictObject({ error: z.literal("provider_unavailable") }),
+            },
+        },
+    }, async (request, reply) => {
+        const env = await readHomeEffectiveEnv({ env: input.env, request });
+        if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
+        const { teamId } = request.params;
+        const admission = await inReadSnapshot(async tx => {
+            const qualified = await qualifyTeamBillingOwnerInTx(tx, {
+                teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
+            });
+            if (!qualified.ok) return qualified;
+            if (!input.canVerifyCheckout) return null;
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
+            if (!billing?.checkoutAvailable) return null;
+            const activeSeats = await countActiveTeamSeats(tx, teamId);
+            return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats) };
+        });
+        if (!admission) return reply.code(409).send({ error: "checkout_unavailable" });
+        if ("error" in admission) {
+            const status = teamErrorHttpStatusV1(admission.error);
+            return reply.code(status).send({ error: admission.error });
+        }
+        try {
+            const affonsoReferral = await readAccountReferral(request.userId);
+            const checkout = await input.polar.createTeamCheckout({ ...admission, teamId,
+                customerIp: request.ip, affonsoReferral: affonsoReferral ?? undefined });
+            return reply.send(checkout);
+        } catch (error) {
+            if (error instanceof PolarRequestError) return reply.code(502).send({ error: "provider_unavailable" });
+            throw error;
+        }
+    });
+}

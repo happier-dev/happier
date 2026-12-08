@@ -1,7 +1,9 @@
 import * as React from 'react';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 
+import { teamSessionsPath } from '@/components/settings/teams/teamsRoutes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import {
     usePortableHomeLinkTarget,
@@ -134,14 +136,58 @@ export function teamSignInReturnPath(params: Readonly<{
     carrier?: string | null;
     serverId?: string | null;
     postAuthInvitation?: boolean;
+    /**
+     * The in-app page that asked this member to meet the Team's sign-in rule. Only an in-app path is carried
+     * (never an address or another origin); it is where a successful sign-in returns.
+     */
+    returnTo?: string | null;
 }>): `/teams/${string}/sign-in` | `/teams/${string}/sign-in?${string}` {
     const query = new URLSearchParams();
     const carrier = String(params.carrier ?? '').trim();
     const serverId = String(params.serverId ?? '').trim();
+    const returnTo = admitOpaqueInternalReturnPath(params.returnTo);
     if (carrier) query.set('target', carrier);
     if (serverId) query.set('serverId', serverId);
     if (params.postAuthInvitation) query.set('postAuthInvitation', '1');
+    if (returnTo) query.set('returnTo', returnTo);
     const search = query.toString();
     const pathname: `/teams/${string}/sign-in` = `/teams/${encodeURIComponent(params.teamId)}/sign-in`;
     return search ? `${pathname}?${search}` : pathname;
+}
+
+// Each explicit return surface carries only the state its existing entry point needs.
+const TEAM_SIGN_IN_PAGE_PARAMS = ['serverId', 'right'] as const;
+const TEAM_SIGN_IN_DRAFT_PARAMS = ['draftId', 'draftServerId', 'draftAccountId', 'spawnServerId', 'teamSignInIntentId'] as const;
+const TEAM_SIGN_IN_SHARE_PARAMS = ['serverId', 'shareDirectory'] as const;
+
+export type TeamSignInOriginAddress = Readonly<{ pathname: string; search: string }>;
+
+/** The in-app page to come back to after meeting a Team's sign-in rule: its path and only the parameters above. */
+export function teamSignInOrigin(address: TeamSignInOriginAddress | null): string | null {
+    if (!address) return null;
+    const current = new URLSearchParams(address.search);
+    const kept = new URLSearchParams();
+    const names = address.pathname === '/new' ? TEAM_SIGN_IN_DRAFT_PARAMS
+        : /^\/session\/[^/]+\/sharing$/.test(address.pathname) ? TEAM_SIGN_IN_SHARE_PARAMS
+        : TEAM_SIGN_IN_PAGE_PARAMS;
+    for (const name of names) {
+        const value = current.get(name);
+        if (value !== null) kept.set(name, value);
+    }
+    const query = kept.toString();
+    return query ? `${address.pathname}?${query}` : address.pathname;
+}
+
+/**
+ * Where a successful sign-in to meet a Team's rule lands: the in-app page that asked for it, so the same Share or
+ * Start can follow at once, else the Team's own page. The return path arrives in a URL anyone can craft, so it is
+ * admitted here as an in-app path only; an address, another origin or a malformed value falls back to the Team.
+ */
+export function resolveTeamSignInDestination(params: Readonly<{
+    teamId: string;
+    serverId: string;
+    returnTo: string | null | undefined;
+}>): string {
+    return admitOpaqueInternalReturnPath(params.returnTo)
+        ?? teamSessionsPath({ serverId: params.serverId, teamId: params.teamId });
 }

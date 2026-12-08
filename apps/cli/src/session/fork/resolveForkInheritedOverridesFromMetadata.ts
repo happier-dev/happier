@@ -5,13 +5,18 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionModelSelectionResolutionError, sessionModelSelectionIntentRequiresAgentTargetV1 } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionModesMetadata, projectSessionModesV1Compatibility } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { AcpConfigOptionOverridesV1, BackendTargetRefV2, ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionModelSelectionV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import { backendTargetKeysMatch, buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { AcpConfigOptionOverridesV1, BackendTargetRefV2, ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
+import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
+import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readSessionMetadataConnectedServiceBindings } from '@happier-dev/agents/runtime/identity/session-metadata';
 import {
   readAcpSessionModeIntentFromMetadata,
   resolveModelSelectionIntentFromSessionMetadata,
+  readSessionModelSelectionV2FromMetadata,
   resolvePermissionIntentFromSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataReaders';
 import {
@@ -23,21 +28,27 @@ import {
 } from '@happier-dev/agents/session/state/metadataWriters';
 
 type ForkInheritedSpawnOverrides = {
+  approvalProfileId?: string | null;
+  approvalProfileTeamOrGroupDerived?: boolean;
   permissionMode?: PermissionMode;
   permissionModeUpdatedAt?: number;
   agentModeId?: string;
   agentModeUpdatedAt?: number;
-  modelSelection?: SessionModelSelectionV1;
+  modelSelection?: SessionModelSelection;
   providerBindingMetadataV1?: SessionProviderBindingMetadataV1;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   connectedServices?: ConnectedServiceBindingsV2;
   connectedServicesUpdatedAt?: number;
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1;
+  teamCredentialBindings?: SessionTeamCredentialBindingIntentV1[];
+  primaryTeamId?: string;
 };
 
 type ForkInheritedMetadataOverrides = Pick<
   Metadata,
   | 'permissionMode'
+  | 'approvalProfileId'
+  | 'approvalProfileTeamOrGroupDerived'
   | 'permissionModeUpdatedAt'
   | 'sessionModesV1'
   | 'sessionModesV2'
@@ -53,8 +64,9 @@ type ForkInheritedMetadataOverrides = Pick<
   | 'acpConfigOptionOverridesV1'
   | 'connectedServices'
   | 'connectedServicesUpdatedAt'
+  | 'modelSelectionIntentV1'
+  | 'modelSelectionIntentV2'
 > & {
-  modelSelectionIntentV1?: unknown;
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1;
 };
 
@@ -295,12 +307,28 @@ function resolveInheritedConnectedServices(
 export function resolveForkInheritedOverridesFromMetadata(
   metadata: Record<string, unknown> | null | undefined,
   agentTarget: BackendTargetRefV2 | null,
+  requestedApprovalProfileId?: string | null,
+  /** The parent row as Home holds it (owner detail; absent for other viewers). */
+  parentRow?: Readonly<{
+    acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null;
+    primaryTeamId?: string | null;
+  }>,
 ): {
   spawn: ForkInheritedSpawnOverrides;
   metadata: ForkInheritedMetadataOverrides;
 } {
   const spawn: ForkInheritedSpawnOverrides = {};
   const metadataOverrides: ForkInheritedMetadataOverrides = {};
+  const sourceApprovalProfileId = readSessionStateFieldFromMetadata(metadata ?? {}, 'intent.approvalProfileId');
+  if (requestedApprovalProfileId !== undefined || sourceApprovalProfileId !== undefined) {
+    const approvalProfileId = resolveInheritedApprovalProfileIdV1(requestedApprovalProfileId, sourceApprovalProfileId);
+    const approvalProfileTeamOrGroupDerived = requestedApprovalProfileId === undefined
+      && metadata?.approvalProfileTeamOrGroupDerived === true;
+    spawn.approvalProfileId = approvalProfileId;
+    spawn.approvalProfileTeamOrGroupDerived = approvalProfileTeamOrGroupDerived;
+    metadataOverrides.approvalProfileId = approvalProfileId;
+    metadataOverrides.approvalProfileTeamOrGroupDerived = approvalProfileTeamOrGroupDerived;
+  }
 
   const displayTitle = resolveInheritedDisplayTitle(metadata);
   if (displayTitle?.value) {
@@ -333,12 +361,28 @@ export function resolveForkInheritedOverridesFromMetadata(
   })) {
     throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
   }
-  const model = agentTarget
+  const capturedModel = readSessionModelSelectionV2FromMetadata(metadata);
+  if (capturedModel && (!agentTarget || !backendTargetKeysMatch(capturedModel.ref.agentTargetKey, buildBackendTargetKeyV2(agentTarget)))) {
+    throw new SessionModelSelectionResolutionError('model_selection_agent_target_unknown');
+  }
+  const model = !capturedModel && agentTarget
     ? resolveModelSelectionIntentFromSessionMetadata(metadata, buildBackendTargetKeyV2(agentTarget))
     : null;
-  if (model?.selection) {
+  if (capturedModel) {
+    spawn.modelSelection = capturedModel;
+    metadataOverrides.modelSelectionIntentV2 = capturedModel;
+  } else if (model?.selection) {
     spawn.modelSelection = { v: 1, ref: model.selection, updatedAt: model.updatedAt };
   }
+  // The child starts in its parent's Team context and on the same Team model
+  // source. Home admits both again at child creation with the checks any new
+  // Session gets, so a withdrawn share, a Team the person left or a source that
+  // needs Team context refuses with its own typed reason.
+  const parentBinding = parentRow?.acceptedTeamCredentialBinding;
+  if (parentBinding?.slot.kind === 'provider_model' && parentBinding.resourceId !== null) {
+    spawn.teamCredentialBindings = [parentBinding];
+  }
+  if (parentRow?.primaryTeamId) spawn.primaryTeamId = parentRow.primaryTeamId;
   const persistedProviderResumeState = readPersistedProviderResumeState(metadata ?? null);
   if (persistedProviderResumeState.binding) {
     spawn.providerBindingMetadataV1 = persistedProviderResumeState.binding;
@@ -389,7 +433,10 @@ export function resolveForkInheritedOverridesFromMetadata(
 
   const configOptionOverrides = readAcpConfigOptionOverrides(metadata);
   const spawnConfigOptionOverrides = buildAcpConfigOptionOverrides(configOptionOverrides);
-  if (spawnConfigOptionOverrides) {
+  // Provider forks commit inherited options in the replay row before launch.
+  // Keep the launch carrier reserved for explicit requests; native/ACP forks
+  // still need their seed because they publish child metadata after opening.
+  if (spawnConfigOptionOverrides && model?.selection?.providerConnectionId == null) {
     spawn.sessionConfigOptionOverrides = spawnConfigOptionOverrides;
   }
   for (const entry of configOptionOverrides) {

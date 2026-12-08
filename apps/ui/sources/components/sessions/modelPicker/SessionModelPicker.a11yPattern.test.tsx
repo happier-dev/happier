@@ -15,10 +15,11 @@ import { t } from '@/text';
  */
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
 import { renderScreen } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -27,6 +28,7 @@ vi.mock('react-native', async () => {
 
 const BODY_TEST_ID = 'model-picker-overlay-selection-list:body';
 const CONTROLS_TEST_ID = 'model-picker-overlay-selected-controls';
+const EFFORT_CONTROL_TEST_ID = 'model-picker-overlay-selected-option-control:reasoning_effort';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_pattern');
 
@@ -101,7 +103,7 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
             currentValue: 'low',
         }] };
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-            id: 'resource', teamId: 'team', displayName: 'Shared gateway', resourceRevision: 7,
+            id: 'resource', teamId: 'team', displayName: teamCredentialDisplayNameFixture('Shared gateway'), resourceRevision: 7,
             readiness: { kind: 'available' }, recoveryAction: null,
             mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
             sessionUsePolicy: 'personal_allowed', sourcePresentation: null,
@@ -135,7 +137,6 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
             selected={source === 'account' ? providerSelection : { ...providerSelection, providerConnectionId: null }}
             selectedTeamCredentialModel={source === 'team' ? resource.providerModels[0]!.selection : null}
             teamCredentialResources={[resource]}
-            effectiveLabel="Listed"
             selectedOptionControls={optionControls}
             modelOptionOverrides={overrides}
             onSelectOptionControlValue={onChange}
@@ -154,16 +155,19 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
             ?.props.accessibilityState?.checked).toBe(true);
         await screen.unmount();
     });
-    it('keeps the selected model controls inside its own row and withdraws them for provider models', async () => {
+    it('withdraws native model options while retaining the selected Provider source band', async () => {
         const element = (selected: typeof nativeSelection | typeof providerSelection) => <SessionModelPicker
             agentTargetKey="agent:happier.agent.codex/codex" nativeModels={[{ value: 'gpt-5.6-sol', label: '5.6 Sol' }]}
-            providerGroups={providerGroups} providerProjectionAuthoritative selected={selected} effectiveLabel="5.6 Sol"
+            providerGroups={providerGroups} providerProjectionAuthoritative selected={selected}
             selectedOptionControls={optionControls}
             onSelectOptionControlValue={() => {}} onSelect={() => {}} />;
         const screen = await renderScreen(element(nativeSelection));
         expect(screen.findByTestId('model-picker-overlay-selection-list')?.findAllByProps({ testID: CONTROLS_TEST_ID }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId(EFFORT_CONTROL_TEST_ID)).not.toBeNull();
         await screen.update(element(providerSelection));
-        expect(screen.findByTestId(CONTROLS_TEST_ID)).toBeNull();
+        expect(screen.findByTestId(EFFORT_CONTROL_TEST_ID)).toBeNull();
+        expect(screen.findByTestId('model-picker-runs-through:value')?.props.children).toBe('Gateway · Work');
+        await screen.unmount();
     });
     it('keeps cached choices usable and exposes a failed discovery in the shared picker', async () => {
         const screen = await renderScreen(<NewSessionModelSelectionContent
@@ -173,7 +177,7 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
             selectedModelId="cached-model"
             selectedIndicatorColor="#fff"
             selectedModelSelection={{ v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'cached-model' } }}
-            modelDiscoveryFailed
+            modelOptionsProbe={{ phase: 'idle', failed: true }}
             onSelectModel={() => {}}
         />);
         expect(screen.getTextContent()).toContain('Cached model');
@@ -193,7 +197,6 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
                 providerGroups={providerGroups}
                 providerProjectionAuthoritative
                 selected={selected}
-                effectiveLabel="5.6 Sol"
                 selectedOptionControls={controls}
                 onSelectOptionControlValue={onSelectOptionControlValue}
                 onSelect={() => {}}
@@ -204,24 +207,25 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
         // Single column: nothing but the wired handler can produce the grid.
         expect(screen.findByTestId(BODY_TEST_ID)?.props['aria-colcount']).toBe(1);
         expect(screen.findByTestId(BODY_TEST_ID)?.props.role).toBe('grid');
-        expect(screen.findByTestId(CONTROLS_TEST_ID)).not.toBeNull();
+        expect(screen.findByTestId(EFFORT_CONTROL_TEST_ID)).not.toBeNull();
 
-        // Selecting a provider-connection model withdraws the CONTROLS — those
-        // options do not exist for it — but the widget the user is standing in
-        // may not change shape underneath them.
+        // The Provider has no model options. Its Runs through band remains
+        // (260f1c43539), and withdrawing native options must not flip the ARIA pattern.
         await screen.update(element(providerSelection, optionControls));
-        expect(screen.findByTestId(CONTROLS_TEST_ID)).toBeNull();
+        expect(screen.findByTestId(EFFORT_CONTROL_TEST_ID)).toBeNull();
+        expect(screen.findByTestId('model-picker-runs-through:value')?.props.children).toBe('Gateway · Work');
         expect(screen.findByTestId(BODY_TEST_ID)?.props.role).toBe('grid');
 
         // Same for a caller that withdraws the control set entirely.
         await screen.update(element(nativeSelection, undefined));
-        expect(screen.findByTestId(CONTROLS_TEST_ID)).toBeNull();
+        expect(screen.findByTestId(EFFORT_CONTROL_TEST_ID)).toBeNull();
         expect(screen.findByTestId(BODY_TEST_ID)?.props.role).toBe('grid');
 
         // …and back, without a pattern flip in either direction.
         await screen.update(element(nativeSelection, optionControls));
         expect(screen.findByTestId(BODY_TEST_ID)?.props.role).toBe('grid');
-        expect(screen.findByTestId(CONTROLS_TEST_ID)).not.toBeNull();
+        expect(screen.findByTestId(EFFORT_CONTROL_TEST_ID)).not.toBeNull();
+        await screen.unmount();
     });
 
     it('keeps the plain listbox for a picker that wires no option controls at all', async () => {
@@ -232,7 +236,6 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
                 providerGroups={[]}
                 providerProjectionAuthoritative
                 selected={nativeSelection}
-                effectiveLabel="5.6 Sol"
                 onSelect={() => {}}
             />,
         );

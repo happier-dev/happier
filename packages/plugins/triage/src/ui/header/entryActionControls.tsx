@@ -1,25 +1,44 @@
 import * as React from 'react';
+import { readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
+import type { PluginUiActionBinding, PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import {
+  AgentActionButton,
   Button,
+  Icon,
+  type LayoutChangeEvent,
   Menu,
   Row,
   Stack,
   Status,
   usePluginTranslation,
+  usePluginHostApi,
 } from '@happier-dev/plugin-ui';
+import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/hostApi';
 import type {
   TriageEntryRefV1,
   TriageSourceInstanceIdV1,
   TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { isReviewTriageEntryRefV1, TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import {
+  applyTriageActionLaunchModeV1,
   planTriageOfferedActionsV1,
+  readTriageActionLaunchModeV1,
   readTriageActionTitleKeyV1,
+  type TriageActionLaunchModeV1,
   type TriageActionV1,
 } from '../../settings/actions.js';
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
+import { TriageSourceWriteCluster, triageSourceWriteReplacedByNativeStateV1, useTriageMergeChoicesV1 } from './sourceWriteCluster.js';
+import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
+import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
+import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
+import { TriageMountedUiResultV1Schema } from '../../actions/mountedUiProtocol.js';
+import { ActionFailureDetails } from '../ActionFailureDetails.js';
+import { useReviewEntryWorkV1 } from '../../reviews/decisionPending.js';
 
 /**
  * The Triage common header's action controls (`core/SESSIONS.md` §1,
@@ -45,6 +64,11 @@ export type TriageEntryActionRequestV1 = Readonly<{
   action: TriageActionV1;
   entryRef: TriageEntryRefV1;
   sourceInstanceId: TriageSourceInstanceIdV1;
+  /**
+   * The launch the person chose on the split (owner ruling 2026-11-07): `start` runs in the background, `review`
+   * opens the prefilled composer. Absent, the action's own configured delivery decides.
+   */
+  launchMode?: TriageActionLaunchModeV1;
 }>;
 
 /**
@@ -53,7 +77,9 @@ export type TriageEntryActionRequestV1 = Readonly<{
  * then — and a press that silently does nothing is the failure `core/CORPUS.md`
  * §4.2 names for Refresh.
  */
-export type TriageEntryActionRefusalV1 = Readonly<{ kind: 'missing' | 'unavailable' }>;
+export type TriageEntryActionRefusalV1 =
+  | Readonly<{ kind: 'missing' }>
+  | Readonly<{ kind: 'unavailable'; failure?: PluginError }>;
 
 export type TriageReviewPreparationV1 = 'ready' | 'pending' | 'unsupported';
 
@@ -66,6 +92,8 @@ export type TriageEntryOverflowItemV1 = Readonly<{
 }>;
 
 export type TriageEntryActionControlsPropsV1 = Readonly<{
+  /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
+  taskDraft?: TriageTaskDraftV1;
   /** The one aggregate action target; it reads `selection`, never `focus`. */
   target: TriageActionTargetV1;
   /** The configured catalog. Filtering it for this entry happens in one place. */
@@ -75,8 +103,8 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
    * Where review-workspace preparation stands for this entry. `unsupported`: the selected source contribution
    * declares no admitted preparation operation, so an action that declares `pull_request` would resolve the
    * workspace refusal every time; it is disabled with a stated reason rather than left to fail after the press.
-   * `pending`: the source can prepare, but this entry's own read has not produced the workspace yet (still reading,
-   * or it failed); the action stays disabled and keeps its place, because the verb belongs to the entry's kind.
+   * `pending`: the source can prepare, but this entry's durable input is still reading or unavailable; the body
+   * owns that read's progress and failure details. Missing exact PR revisions are acquired on press, not awaited here.
    */
   reviewPreparation: TriageReviewPreparationV1;
   /** Whether the reader opened this entry (their own pull request asks for Fix, someone else's for Review). */
@@ -93,14 +121,51 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
    * The source keeps custody of the write and its confirmation; this control only calls `execute`.
    */
   sourceWrite?: TriageDetailPrimaryWriteV1;
-  /** A quiet control beside Ask that stays in sight (the source's own changes, which open `section`). */
-  beside?: React.ReactNode;
-  /** An inline section under the action row (the source's write form); forms never ride inside a menu. */
-  section?: React.ReactNode;
-  /** Quiet context at the end of the action row (the entry's attention reason). */
-  trailing?: React.ReactNode;
+  /** The source's name as the reader knows it ("GitHub"), for the copy that says whose answer the write reports. */
+  sourceLabel?: string;
+  /**
+   * Receives the primary agent action's Start and Send to a Session while it can start (`null` otherwise), so the
+   * story's agent chapter offers the same press through this one controller rather than a second start path.
+   */
+  onAgentEntry?: (entry: TriageAgentEntryV1 | null) => void;
+  /**
+   * Receives this row's Review action press while it can start (`null` otherwise), so a source's "Review anyway"
+   * (a pull request whose automated Review was skipped) starts the same manual Review through this one controller.
+   */
+  onReviewEntry?: (entry: Readonly<{ start(): void }> | null) => void;
+  /**
+   * A phone's pinned action band (lab c7/t1 phone): one row of the primary, Ask and ⋯. The primary keeps its whole
+   * word: where the band cannot hold all three, Ask is a row of ⋯ too, and the primary ends in "…" only when it
+   * alone cannot fit. Everything else the row would hold (the source's write, Make task, the rest) is a row of that ⋯.
+   */
+  compact?: boolean;
+  /**
+   * What the entry is, leading the one action row: its state control (a task's Status button, lab t1 `dpa`), then its
+   * properties as pills (polish-1130 §2). It is given the verbs and ends its flow's first line with them, so its pills
+   * wrap back to the first pill's edge under them (round 2, decision 13). The pinned band passes no verbs.
+   */
+  leading?: (verbs: React.ReactNode) => React.ReactNode;
+  /**
+   * The entry has no code repository (a personal or Linear task): working on it starts a Session rather than
+   * fixing code, so the seeded Fix reads "Start" (lab t1). A renamed action keeps the person's own words.
+   */
+  withoutRepository?: boolean;
+  /** The entry's repository, which decides the Start split's default Machine. */
+  repository?: Parameters<typeof useTriageEntrySessionStartChoices>[0]['repository'];
   /** Starts the action; resolves to a refusal when the press could start nothing. */
   onAction: (request: TriageEntryActionRequestV1) => void | Promise<TriageEntryActionRefusalV1 | null | void>;
+  /** Prepares the exact Send operand for a host press and receives its settlement. */
+  sendControl?: Readonly<{
+    prepare(request: TriageEntryActionRequestV1, options: Parameters<PluginUiActionControlController['prepare']>[0]): Promise<Awaited<ReturnType<PluginUiActionControlController['prepare']>> | TriageEntryActionRefusalV1>;
+    onSettled: PluginUiActionControlController['onSettled'];
+  }>;
+  /** Opens the one actions editor on this action (the chevron's "Edit action…"); absent where no editor is mounted. */
+  onEditAction?: (actionId: string) => void;
+  /**
+   * A press is resolving or starting its Session. The control that was pressed says so itself, busy at its own width,
+   * so no line is inserted under the row (N31).
+   */
+  starting?: boolean;
 }>;
 
 /**
@@ -111,17 +176,18 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
  */
 type TriageActionIntentV1 = 'review' | 'fix' | 'ask' | 'other';
 
+
 /** Source support and the selected entry's readiness are separate facts. */
 export function resolveTriageReviewPreparationV1(input: Readonly<{
   sourceCanPrepare: boolean;
-  workspaceReady: boolean;
+  entryReady: boolean;
 }>): TriageReviewPreparationV1 {
-  return input.workspaceReady ? 'ready'
-    : input.sourceCanPrepare ? 'pending' : 'unsupported';
+  return !input.sourceCanPrepare ? 'unsupported'
+    : input.entryReady ? 'ready' : 'pending';
 }
 
 /** What an action does to the entry, read from its own declared target and workspace, never from its label. */
-function readTriageActionIntentV1(action: TriageActionV1): TriageActionIntentV1 {
+export function readTriageActionIntentV1(action: TriageActionV1): TriageActionIntentV1 {
   if (action.target.kind === 'reviewStart' || action.workspaceMode === 'pull_request') return 'review';
   if (action.workspaceMode === 'repository') return 'fix';
   if (action.workspaceMode === 'reference_only') return 'ask';
@@ -130,7 +196,7 @@ function readTriageActionIntentV1(action: TriageActionV1): TriageActionIntentV1 
 
 /**
  * The one filled action of an entry, chosen from what the entry asks of the reader: someone else's pull request
- * asks for a review, the reader's own pull request, an issue or an error asks for a fix. Asking a question is
+ * asks for a review, an error asks for investigation, and the reader's own pull request or an issue asks for a fix. Asking a question is
  * never the primary while an action that works on the entry can be pressed, and a blocked action never is.
  */
 export function readTriagePrimaryActionIdV1(
@@ -139,6 +205,10 @@ export function readTriagePrimaryActionIdV1(
   context: Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1; viewerIsAuthor: boolean }>,
 ): string | null {
   const pressable = offered.filter((action) => !(action.workspaceMode === 'pull_request' && reviewPreparation === 'unsupported'));
+  if (context.workflowSubject === 'errorIssue') {
+    const investigate = pressable.find((action) => action.actionId === TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1);
+    if (investigate !== undefined) return investigate.actionId;
+  }
   const wanted: readonly TriageActionIntentV1[] = context.workflowSubject === 'pullRequest' && !context.viewerIsAuthor
     ? ['review', 'fix']
     : ['fix', 'review'];
@@ -155,49 +225,33 @@ function isTriageActionBlockedV1(action: TriageActionV1, reviewPreparation: Tria
 
 const NO_SELECTION_COPY = 'Select an entry to start a session from it.';
 const ACTION_ITEM_PREFIX = 'triage-action:';
+const EXISTING_SESSION_ITEM_ID = 'triage-start:existing-session';
 const EXTRA_ITEM_PREFIX = 'triage-more:';
 const NO_PREPARATION_COPY =
   'This source cannot prepare a review workspace, so actions that need one cannot start here.';
 
-/**
- * The source's offered write, as the header shows it. A write with methods asks for one through the shared menu
- * (there is no implicit default); one method is named on the button itself; none runs the write directly. Pending
- * or unavailable, the control stays in place, disabled, and an unavailable one says why under the row.
- */
-function TriageSourceWriteControl(props: Readonly<{ write: TriageDetailPrimaryWriteV1 }>): React.ReactElement {
-  const { write } = props;
-  const [open, setOpen] = React.useState(false);
-  const methods = write.methods;
-  const blocked = write.pending || write.disabledReason !== null || (methods !== undefined && methods.length === 0);
-  if (methods !== undefined && methods.length > 1 && !blocked) {
-    return (
-      <Menu
-        open={open}
-        onOpenChange={setOpen}
-        trigger={write.title}
-        triggerAppearance="control"
-        triggerAccessibilityLabel={write.title}
-        items={methods.map((method) => ({ id: method.id, label: method.title }))}
-        onSelect={(id) => {
-          setOpen(false);
-          void write.execute(id);
-        }}
-      />
-    );
-  }
-  const only = methods?.length === 1 ? methods[0] : undefined;
-  return (
-    <Button
-      // One method is still an explicit choice: the menu row it would have been is the button's name.
-      title={only === undefined || blocked ? write.title : only.title}
-      variant="secondary"
-      size="small"
-      disabled={blocked}
-      busy={write.pending}
-      onPress={() => (only === undefined ? write.execute() : write.execute(only.id))}
-    />
-  );
+/** Make task's one press, for its button or its row in ⋯. */
+function useTriageMakeTask(draft: TriageTaskDraftV1 | undefined) {
+  const host = usePluginHostApi();
+  const text = usePluginTranslation();
+  const [busy, setBusy] = React.useState(false);
+  const run = React.useCallback(async () => {
+    if (draft === undefined) return;
+    setBusy(true);
+    try {
+      const result = TriageMountedUiResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, draft));
+      if (result.status !== 'applied') {
+        await host.notify(text('plugins.triage.tasks.draft.unavailable', 'The task draft could not be opened.'), { severity: 'warning' });
+      }
+    } catch {
+      await host.notify(text('plugins.triage.tasks.draft.unavailable', 'The task draft could not be opened.'), { severity: 'warning' });
+    } finally { setBusy(false); }
+  }, [draft, host, text]);
+  return { label: text('plugins.triage.tasks.make', 'Make task'), busy, run };
 }
+
+const MAKE_TASK_ITEM_ID = 'triage-make-task';
+const SOURCE_WRITE_ITEM_PREFIX = 'triage-source-write:';
 
 function TriageEntryActionButton(props: Readonly<{
   action: TriageActionV1;
@@ -205,16 +259,34 @@ function TriageEntryActionButton(props: Readonly<{
   sourceInstanceId: TriageSourceInstanceIdV1;
   blocked: boolean;
   primary: boolean;
+  withoutRepository: boolean;
+  /** The words naming who it starts with ("Fix with Claude"), once the default is known. */
+  label?: string;
+  joinedEdge?: 'end';
+  singleLine?: boolean;
+  /** Drawn as this glyph alone, named by its words for assistive technology (Ask in the pinned phone band). */
+  glyph?: 'conversations';
+  /** This press is starting: the button's own busy state, which keeps its idle width. */
+  busy?: boolean;
   onPress: (request: TriageEntryActionRequestV1) => void;
 }>): React.ReactElement {
-  const titleKey = readTriageActionTitleKeyV1(props.action);
+  const seededKey = readTriageActionTitleKeyV1(props.action);
+  const starts = props.withoutRepository && seededKey !== null && props.action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
+  const titleKey = starts ? 'plugins.triage.surface.actions.start' : seededKey;
+  const words = props.label ?? (starts ? 'Start' : props.action.label);
+  const name = props.glyph === undefined
+    ? { ...(titleKey === null || props.label !== undefined ? {} : { titleKey }), title: words }
+    : { ...(titleKey === null || props.label !== undefined ? {} : { accessibilityLabelKey: titleKey }), accessibilityLabel: words,
+      icon: <Icon name={props.glyph} size="small" /> };
   return (
     <Button
-      {...(titleKey === null ? {} : { titleKey })}
-      title={props.action.label}
+      {...name}
       variant={props.primary ? 'primary' : 'secondary'}
       size="small"
+      {...(props.joinedEdge === undefined ? {} : { joinedEdge: props.joinedEdge })}
+      {...(props.singleLine === true ? { singleLine: true } : {})}
       disabled={props.blocked}
+      {...(props.busy === true ? { busy: true } : {})}
       onPress={() => {
         props.onPress({
           action: props.action,
@@ -229,21 +301,103 @@ function TriageEntryActionButton(props: Readonly<{
 export function TriageEntryActionControls(
   props: TriageEntryActionControlsPropsV1,
 ): React.ReactElement {
-  const { target, actions, workflowSubject, reviewPreparation, viewerIsAuthor, onAction } = props;
+  const { target, actions, workflowSubject, reviewPreparation, viewerIsAuthor, onAction, sendControl } = props;
   const text = usePluginTranslation();
   const [moreOpen, setMoreOpen] = React.useState(false);
-  const offered = React.useMemo(
-    () => planTriageOfferedActionsV1(actions, workflowSubject),
-    [actions, workflowSubject],
-  );
+  const compact = props.compact === true;
+  // The pinned band's room, and the width its controls needed when Ask last had to yield (null: it never did).
+  const [bandRoom, setBandRoom] = React.useState<number | null>(null);
+  const [bandNeed, setBandNeed] = React.useState<number | null>(null);
+  const bandControlsWidth = React.useRef(0);
+  const makeTask = useTriageMakeTask(props.taskDraft);
+  const reviewWork = useReviewEntryWorkV1(target.kind === 'entry' && isReviewTriageEntryRefV1(target.entryRef)
+    ? target.entryRef.entryId : undefined);
+  const decisionFirst = reviewWork !== null && reviewWork !== 'fix';
+  const fixAvailable = reviewWork !== 'unresolved' && reviewWork !== 'nothingToFix';
+  const offered = React.useMemo(() => {
+    const planned = planTriageOfferedActionsV1(actions, workflowSubject);
+    return fixAvailable ? planned : planned.filter((action) => readTriageActionIntentV1(action) !== 'fix');
+  }, [actions, workflowSubject, fixAvailable]);
   const [refusal, setRefusal] = React.useState<TriageEntryActionRefusalV1 | null>(null);
+  // Which action the last press started, so its own control can say it is starting.
+  const [pressedActionId, setPressedActionId] = React.useState<string | null>(null);
+  const startingActionId = props.starting === true ? pressedActionId : null;
+  // Merge's alternatives join this row's one ⋯ rather than a second ⋯ beside Merge.
+  const mergeChoices = useTriageMergeChoicesV1(props.sourceWrite, props.sourceLabel);
   const press = React.useCallback((request: TriageEntryActionRequestV1) => {
     setRefusal(null);
+    setPressedActionId(request.action.actionId);
     void (async () => {
       const outcome = await onAction(request);
       if (outcome !== undefined && outcome !== null) setRefusal(outcome);
     })();
   }, [onAction]);
+
+  // The story's agent chapter borrows this row's primary agent press. The handle is stable (it reads the current
+  // request and press at the moment it is used) and is republished only when the press becomes or stops being
+  // available, so lending it never rerenders the detail on each row render.
+  const agentPrimary = target.kind === 'refused' ? null
+    : readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
+  const agentRequest = target.kind === 'refused' || agentPrimary === null || agentPrimary.target.kind !== 'agent'
+    || isTriageActionBlockedV1(agentPrimary, reviewPreparation) ? null
+    : { action: agentPrimary, entryRef: target.entryRef, sourceInstanceId: target.sourceInstanceId };
+  // Who the split's press starts with (the choices' read owner).
+  // Read from the primary agent action itself, not from whether it can be pressed yet: who it starts with depends on
+  // the action alone, so a row-opened pull request whose workspace still reads names its agent from first paint
+  // instead of drawing "Review" and growing once the workspace is ready (F10).
+  const startChoices = useTriageEntrySessionStartChoices({
+    action: agentPrimary?.target.kind === 'agent' ? agentPrimary : null,
+    ...(props.repository === undefined ? {} : { repository: props.repository }),
+  });
+  const prepareSend = React.useCallback(async (request: TriageEntryActionRequestV1,
+    options: Parameters<PluginUiActionControlController['prepare']>[0]) => {
+    if (sendControl === undefined) return null;
+    setRefusal(null);
+    setPressedActionId(request.action.actionId);
+    const outcome = await sendControl.prepare(request, options);
+    if (outcome !== null && 'kind' in outcome) {
+      if (!options.signal.aborted) setRefusal(outcome);
+      return null;
+    }
+    return outcome;
+  }, [sendControl]);
+  const latestAgent = React.useRef({ request: agentRequest, press, prepareSend, sendControl });
+  latestAgent.current = { request: agentRequest, press, prepareSend, sendControl };
+  const agentHandle = React.useMemo<TriageAgentEntryV1>(() => ({
+    start: () => { const { request, press: run } = latestAgent.current; if (request !== null) run(request); },
+    sendControl: {
+      prepare(options) {
+        const { request, prepareSend: prepare } = latestAgent.current;
+        return request === null ? null : prepare(request, options);
+      },
+      onSettled(execution) { latestAgent.current.sendControl?.onSettled(execution); },
+    },
+  }), []);
+  const onAgentEntry = props.onAgentEntry;
+  const agentAvailable = agentRequest !== null;
+  React.useEffect(() => {
+    if (onAgentEntry === undefined) return undefined;
+    onAgentEntry(agentAvailable ? agentHandle : null);
+    return () => onAgentEntry(null);
+  }, [agentAvailable, agentHandle, onAgentEntry]);
+
+  // The skip card continues through the first available formal Review action.
+  const reviewAction = target.kind === 'refused' ? null : offered.find((action) => action.target.kind === 'reviewStart'
+    && action.enabled && !isTriageActionBlockedV1(action, reviewPreparation)) ?? null;
+  const reviewRequest = target.kind === 'refused' || reviewAction === null ? null
+    : { action: reviewAction, entryRef: target.entryRef, sourceInstanceId: target.sourceInstanceId };
+  const latestReview = React.useRef({ request: reviewRequest, press });
+  latestReview.current = { request: reviewRequest, press };
+  const reviewHandle = React.useMemo(() => ({
+    start: () => { const { request, press: run } = latestReview.current; if (request !== null) run(request); },
+  }), []);
+  const onReviewEntry = props.onReviewEntry;
+  const reviewAvailable = reviewRequest !== null;
+  React.useEffect(() => {
+    if (onReviewEntry === undefined) return undefined;
+    onReviewEntry(reviewAvailable ? reviewHandle : null);
+    return () => onReviewEntry(null);
+  }, [reviewAvailable, reviewHandle, onReviewEntry]);
 
   // No selection is a stated refusal, never a fallback to the focused or first
   // row: a control here would start a Session from whichever row a keyboard
@@ -264,13 +418,43 @@ export function TriageEntryActionControls(
   // action needs a prepared workspace because it SAID so, and a subject that
   // happens to be a pull request is not by itself a claim about preparation.
   const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
-  // With nothing pressable, the first offered action still leads, disabled, beside the reason it cannot start.
-  const primary = offered.find((action) => action.actionId === primaryActionId) ?? offered[0] ?? null;
+  const primary = readTriageEntryPrimaryActionV1(offered, reviewPreparation, workflowSubject, viewerIsAuthor);
   // Beside the one filled action stays the one quiet question (Ask); every other action is one press behind More.
-  const beside = offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
-  const overflowActions = offered.filter((action) => action !== primary && action !== beside);
+  const asking = offered.find((action) => action !== primary && readTriageActionIntentV1(action) === 'ask') ?? null;
+  // The pinned band's one rule (DESIGN-F 1115 g): the primary keeps its word. When the band cannot hold the primary,
+  // Ask and ⋯ at their own widths, Ask yields into ⋯ (its first row); it comes back once the band has that width again.
+  const askYields = compact && asking !== null && bandNeed !== null && bandRoom !== null && bandRoom < bandNeed;
+  const beside = askYields ? null : asking;
+  const overflowActions = [
+    ...(askYields && asking !== null ? [asking] : []),
+    ...offered.filter((action) => action !== primary && action !== asking),
+  ];
+  // Measured from the band's own layout, never from a guessed breakpoint: the primary's words, the agent it names and
+  // the locale all change the width the row needs. The controls are drawn at their own widths while Ask is beside the
+  // primary, so their width is what the band needs; once Ask has yielded they may shrink again (the primary's "…").
+  const fitBand = (room: number, needed: number) => {
+    if (compact && asking !== null && !askYields && room > 0 && needed > room) setBandNeed(needed);
+  };
+  const onBandRoom = (event: LayoutChangeEvent) => {
+    const room = event.nativeEvent.layout.width;
+    setBandRoom(room);
+    fitBand(room, bandControlsWidth.current);
+  };
+  const onBandControls = (event: LayoutChangeEvent) => {
+    if (askYields) return;
+    bandControlsWidth.current = event.nativeEvent.layout.width;
+    fitBand(bandRoom ?? 0, bandControlsWidth.current);
+  };
   const extraItems = props.overflowItems ?? [];
-  const hasOverflow = overflowActions.length > 0 || extraItems.length > 0;
+  // Make task is a rarer action than Ask, so it is always a row of ⋯. On a phone the source's write is one too; a
+  // write with several methods keeps them as one group.
+  const write = compact ? props.sourceWrite : undefined;
+  const writeBlocked = write === undefined ? false
+    : write.pending || write.reading === true || write.disabledReason !== null || (write.methods !== undefined && write.methods.length === 0);
+  const writeMethods = write?.methods !== undefined && write.methods.length > 1 && !writeBlocked ? write.methods : null;
+  const writeShown = write !== undefined && !triageSourceWriteReplacedByNativeStateV1(write);
+  const hasOverflow = overflowActions.length > 0 || extraItems.length > 0 || mergeChoices !== null
+    || props.taskDraft !== undefined || writeShown;
   // The reason a control cannot start sits with that control: under the row when a blocked action is in sight,
   // as the subtitle of its own menu row when it waits behind More, so the row never says "cannot" beside an action
   // that can.
@@ -279,6 +463,7 @@ export function TriageEntryActionControls(
   const sourceCannotPrepare = reviewPreparation === 'unsupported';
   const blockedInRow = sourceCannotPrepare && (isBlocked(primary) || isBlocked(beside));
   const preparationReasonLabel = text('plugins.triage.surface.session.preparationUnsupported', NO_PREPARATION_COPY);
+  const retryLabel = text('plugins.triage.surface.actions.retry', 'Retry');
   const preparationReason = (
     <Status
       tone="muted"
@@ -288,38 +473,124 @@ export function TriageEntryActionControls(
   );
   // A renamed control shows the person's own words in every locale; a still-shipped one keeps its translation.
   // `titleKey` is therefore resolved from the record, never stored in it.
-  const button = (action: TriageActionV1, onPress: (request: TriageEntryActionRequestV1) => void) => (
+  const button = (action: TriageActionV1, onPress: (request: TriageEntryActionRequestV1) => void, split?: Readonly<{ label?: string }>,
+    glyph?: 'conversations') => (
     <TriageEntryActionButton
       key={action.actionId}
       action={action}
       entryRef={entryRef}
       sourceInstanceId={sourceInstanceId}
       blocked={isTriageActionBlockedV1(action, reviewPreparation)}
-      primary={action.actionId === primaryActionId}
+      primary={action.actionId === primaryActionId && !decisionFirst}
+      withoutRepository={props.withoutRepository === true}
+      singleLine={compact && action === primary}
+      {...(glyph === undefined ? {} : { glyph })}
+      {...(startingActionId === action.actionId ? { busy: true } : {})}
+      {...(split === undefined ? {} : { joinedEdge: 'end' as const, ...(split.label === undefined ? {} : { label: split.label }) })}
       onPress={onPress}
     />
   );
   const moreLabel = text('plugins.triage.surface.detail.moreActions', 'More actions');
   const actionItemId = (action: TriageActionV1) => `${ACTION_ITEM_PREFIX}${action.actionId}`;
+  // The Start split (lab t1 `tasks-start`): the primary agent action can also go to the agent and machine the
+  // reader chooses, or to a Session already running. Same action, same controller; only the destination differs.
+  // The split stands from first paint, pending while the entry's preparation or its default agent is still being
+  // read, so the row never swaps one button for another as they land (only a source that can never prepare falls back).
+  const startDestinations = primary !== null && primary.target.kind === 'agent' && !(sourceCannotPrepare && isBlocked(primary));
+  const startPending = primary !== null && (isBlocked(primary) || startChoices.defaultTarget.status === 'loading');
+  const startTarget = startChoices.defaultTarget.status === 'ready' ? startChoices.defaultTarget : null;
+  const primaryWords = primary === null ? '' : (() => {
+    const key = readTriageActionTitleKeyV1(primary);
+    if (props.withoutRepository === true && key !== null && primary.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1) {
+      return text('plugins.triage.surface.actions.start', 'Start');
+    }
+    return key === null ? primary.label : text(key, primary.label);
+  })();
+  // While this entry's own default settles, the last settled agent for the same action holds the label's width.
+  const agentLabel = startTarget === null ? startChoices.settlingAgentLabel : startTarget.agent?.label;
+  const startWithLabel = agentLabel === undefined ? undefined
+    : text('plugins.triage.surface.actions.withAgent', '{action} with {agent}', { action: primaryWords, agent: agentLabel });
+  const sendMenuAction: PluginUiActionBinding<string> | undefined =
+    primary === null || sendControl === undefined ? undefined : {
+      action: TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
+      prepare: (_id, options) => prepareSend({ action: primary, entryRef, sourceInstanceId }, options),
+      // A declined "Send to this Session?" is the person's choice, not a failure: it settles with no notice (N27).
+      onSettled: (execution) => {
+        const settled = sendControl.onSettled(execution);
+        return isPluginActionConfirmationDeclined(projectPluginActionControlExecutionV1(execution, text)) ? true : settled;
+      },
+    };
+  const startGroups = sendControl === undefined ? [] : [{
+    id: 'triage-start:send',
+    accessibilityLabel: text('plugins.triage.surface.actions.sendToSessionGroup', 'Send to a Session'),
+    items: [{ id: EXISTING_SESSION_ITEM_ID, action: sendMenuAction,
+      label: text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…') }],
+  }];
+  const launchPrimary = (launchMode: TriageActionLaunchModeV1) => {
+    if (primary !== null) press({ action: primary, entryRef, sourceInstanceId, launchMode });
+  };
+  // A start runs with nobody at the keyboard, so an action that names no task can only open the composer.
+  const startUnavailable = primary === null || applyTriageActionLaunchModeV1(primary, 'start') !== null ? undefined
+    : text('plugins.triage.surface.actions.startNeedsTask', 'This action names no task, so it opens the composer.');
+  const actionMenuItem = (action: TriageActionV1) => {
+    const titleKey = readTriageActionTitleKeyV1(action);
+    const blocked = isTriageActionBlockedV1(action, reviewPreparation);
+    const starts = props.withoutRepository === true && titleKey !== null && action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
+    return {
+      id: actionItemId(action),
+      label: starts ? text('plugins.triage.surface.actions.start', 'Start')
+        : titleKey === null ? action.label : text(titleKey, action.label),
+      ...(blocked ? { disabled: true } : {}),
+      ...(blocked && sourceCannotPrepare ? { subtitle: preparationReasonLabel } : {}),
+    };
+  };
   const menuItems = [
-    ...overflowActions.map((action) => {
-      const titleKey = readTriageActionTitleKeyV1(action);
-      const blocked = isTriageActionBlockedV1(action, reviewPreparation);
-      return {
-        id: actionItemId(action),
-        label: titleKey === null ? action.label : text(titleKey, action.label),
-        ...(blocked ? { disabled: true } : {}),
-        ...(blocked && sourceCannotPrepare ? { subtitle: preparationReasonLabel } : {}),
-      };
-    }),
+    // Ask that left the band is the menu's first row: it is still the one quiet question beside the primary.
+    ...(askYields && asking !== null ? [actionMenuItem(asking)] : []),
+    ...(mergeChoices === null ? [] : mergeChoices.readinessItems),
+    ...(!writeShown || write === undefined || writeMethods !== null ? [] : [{
+      id: `${SOURCE_WRITE_ITEM_PREFIX}write`,
+      label: write.methods?.length === 1 && !writeBlocked ? write.methods[0]!.title : write.title,
+      ...(writeBlocked ? { disabled: true } : {}),
+      ...(write.disabledReason == null ? {} : { subtitle: write.disabledReason }),
+    }]),
+    // The source's re-read stays with its write: the row right under it, never a line under the band.
+    ...(!writeShown || write?.retry === undefined || write.disabledReason == null ? [] : [{
+      id: `${SOURCE_WRITE_ITEM_PREFIX}retry`, label: retryLabel,
+    }]),
+    ...(props.taskDraft !== undefined ? [{
+      id: MAKE_TASK_ITEM_ID, label: makeTask.label, ...(makeTask.busy ? { disabled: true } : {}),
+    }] : []),
+    ...overflowActions.filter((action) => action !== asking).map(actionMenuItem),
     ...extraItems.map((item) => ({
       id: `${EXTRA_ITEM_PREFIX}${item.id}`,
       label: item.label,
       ...(item.disabled === true ? { disabled: true } : {}),
     })),
+    ...(mergeChoices === null ? [] : mergeChoices.items),
+  ];
+  // The source's merge alternatives follow the entry's own actions in the same ⋯; a merge method choice keeps its group.
+  const menuGroups = [
+    ...(writeMethods === null || write === undefined ? [] : [{
+      id: `${SOURCE_WRITE_ITEM_PREFIX}methods`,
+      accessibilityLabel: write.title,
+      items: writeMethods.map((method) => ({ id: `${SOURCE_WRITE_ITEM_PREFIX}method:${method.id}`, label: method.title })),
+    }]),
+    ...(mergeChoices === null ? [] : mergeChoices.groups),
   ];
   const selectMenuItem = (id: string) => {
     setMoreOpen(false);
+    // A row of ⋯ is its own press: no button in the row says it is starting.
+    setPressedActionId(null);
+    if (id === MAKE_TASK_ITEM_ID) { void makeTask.run(); return; }
+    if (id === `${SOURCE_WRITE_ITEM_PREFIX}retry`) { void write?.retry?.(); return; }
+    if (write !== undefined && id.startsWith(SOURCE_WRITE_ITEM_PREFIX)) {
+      const method = id.startsWith(`${SOURCE_WRITE_ITEM_PREFIX}method:`) ? id.slice(`${SOURCE_WRITE_ITEM_PREFIX}method:`.length)
+        : write.methods?.length === 1 ? write.methods[0]!.id : undefined;
+      void (method === undefined ? write.execute() : write.execute(method));
+      return;
+    }
+    if (mergeChoices !== null && mergeChoices.run(id)) return;
     const action = overflowActions.find((candidate) => actionItemId(candidate) === id);
     if (action !== undefined) {
       press({ action, entryRef, sourceInstanceId });
@@ -328,35 +599,89 @@ export function TriageEntryActionControls(
     extraItems.find((item) => `${EXTRA_ITEM_PREFIX}${item.id}` === id)?.onPress();
   };
 
+  const primaryControl = (
+    <>
+      {primary === null ? null : !startDestinations ? (
+        compact ? <Stack style={COMPACT_PRIMARY_STYLE_V1}>{button(primary, press)}</Stack> : button(primary, press)
+      ) : (
+        // One control with two presses (lab c7/t1, owner ruling 2026-11-07): the action in its own launch mode,
+        // and on its chevron the other launch, editing it, and the Sessions it can be sent to.
+        <AgentActionButton
+          title={startWithLabel ?? primaryWords}
+          actionName={primaryWords}
+          launchMode={readTriageActionLaunchModeV1(primary)}
+          {...(decisionFirst ? { emphasis: 'secondary' as const } : {})}
+          {...(startUnavailable === undefined ? {} : { startUnavailableReason: startUnavailable })}
+          compact={compact}
+          pending={startPending || startingActionId === primary.actionId}
+          groups={startGroups}
+          onLaunch={launchPrimary}
+          {...(props.onEditAction === undefined ? {} : { onEdit: () => { props.onEditAction?.(primary.actionId); } })}
+        />
+      )}
+    </>
+  );
+  const askControl = beside === null ? null
+    : compact ? <Stack style={COMPACT_KEEP_STYLE_V1}>{button(beside, press, undefined, 'conversations')}</Stack> : button(beside, press);
+  const moreControl = (
+    <>
+      {hasOverflow ? (
+        <Menu
+          open={moreOpen}
+          onOpenChange={setMoreOpen}
+          trigger={moreLabel}
+          triggerIcon="more"
+          triggerAccessibilityLabel={moreLabel}
+          items={menuItems}
+          {...(menuGroups.length === 0 ? {} : { groups: [...menuGroups], showGroupLabels: true })}
+          {...(mergeChoices?.explanation == null ? {} : { sheet: { title: moreLabel, footer: mergeChoices.explanation } })}
+          onSelect={selectMenuItem}
+        />
+      ) : null}
+    </>
+  );
+  // The wide row is the house header order (UI refinements 2026-11-23 08:22Z): Ask, then the primary, and "…" anchored on
+  // the trailing edge, at the same x on every page. The primary names its Agent from first paint (the surface context's
+  // preferred Agent), so nothing moves when the catalog read lands. The pinned phone band keeps the primary first: there
+  // it holds its word and Ask yields into ⋯ by the band's own measured room.
+  const controls = (
+    <>
+      {compact ? primaryControl : askControl}
+      {compact ? askControl : primaryControl}
+      {compact ? moreControl : null}
+      {/* The source's own write follows the row's actions. It arrives with the source's body, after the row has painted,
+          so in this place it joins the row without moving anything already there. */}
+      {props.sourceWrite === undefined || (compact && writeShown) ? null
+        : <TriageSourceWriteCluster write={props.sourceWrite} sourceLabel={props.sourceLabel} choices="host" />}
+    </>
+  );
+
+  // Facts first, the verbs at the far end of the eye's path (polish-1130 §2): Ask, the primary, then "…" on the trailing
+  // edge at the same x on every page.
+  const verbs = (
+    <Row gap="small" align="center" style={VERBS_STYLE_V1} testID={TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}>
+      {controls}
+      {hasOverflow ? moreControl : null}
+    </Row>
+  );
   return (
     <Stack gap="small">
-      <Row gap="small" align="center" wrap>
-        {primary === null ? null : button(primary, press)}
-        {beside === null ? null : button(beside, press)}
-        {hasOverflow ? (
-          <Menu
-            open={moreOpen}
-            onOpenChange={setMoreOpen}
-            trigger={moreLabel}
-            triggerIcon="more"
-            triggerAccessibilityLabel={moreLabel}
-            items={menuItems}
-            onSelect={selectMenuItem}
-          />
-        ) : null}
-        {/* The source's own controls follow the agent's (More lists only agent actions), so a source write that lands
-            after the entry's read appends to the row and nothing already in it moves. */}
-        {props.sourceWrite === undefined && props.beside == null ? null : (
-          // One group, so a narrow row (a phone's pinned footer) moves the source's controls to their own line
-          // together rather than splitting them.
-          <Row gap="small" align="center">
-            {props.sourceWrite === undefined ? null : <TriageSourceWriteControl write={props.sourceWrite} />}
-            {props.beside ?? null}
+      <Row gap="small" align="center" wrap={!compact}>
+        {props.leading === undefined ? null : compact ? props.leading(null) : (
+          // The entry's state and properties end their first line with the verbs, so the verbs keep its far end
+          // however many pills there are and later pills wrap from the first pill's edge (round 2, decision 13).
+          <Row gap="small" align="flex-start" style={LEADING_STYLE_V1} testID={TRIAGE_ACTION_ROW_LEADING_TEST_ID_V1}>
+            {props.leading(verbs)}
           </Row>
         )}
-        {props.trailing === undefined || props.trailing === null ? null : (
-          <Stack style={TRAILING_STYLE_V1}>{props.trailing}</Stack>
-        )}
+        {compact ? (
+          <Row grow gap="small" align="center" onLayout={onBandRoom} testID={TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1}>
+            <Row gap="small" align="center" onLayout={onBandControls} testID={TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1}
+              style={asking !== null && !askYields ? COMPACT_BAND_OWN_WIDTH_STYLE_V1 : COMPACT_BAND_SHRINK_STYLE_V1}>
+              {controls}
+            </Row>
+          </Row>
+        ) : props.leading === undefined ? verbs : null}
       </Row>
       {refusal === null ? null : refusal.kind === 'missing' ? (
         <Status
@@ -365,22 +690,69 @@ export function TriageEntryActionControls(
           label="That action is no longer available for this entry."
         />
       ) : (
-        <Status
-          tone="warning"
-          labelKey="plugins.triage.surface.actions.startUnavailable"
-          label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment."
-        />
+        <Stack gap="small">
+          <Status
+            tone="warning"
+            labelKey="plugins.triage.surface.actions.startUnavailable"
+            label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment."
+          />
+          {refusal.failure === undefined ? null : (
+            <ActionFailureDetails code={refusal.failure.code} details={refusal.failure.data}
+              requestId={readPluginErrorRequestIdV1(refusal.failure)} showReason={false} />
+          )}
+        </Stack>
       )}
       {blockedInRow ? preparationReason : null}
-      {/* Why the source's write cannot run, said quietly beside the disabled control's row, never a dead button. */}
-      {props.sourceWrite?.disabledReason == null ? null : (
-        <Status tone="muted" label={props.sourceWrite.disabledReason} />
+      {/* Why the source's write cannot run, said quietly beside the disabled control's row, never a dead button. The
+          readiness line that explains it elsewhere lives behind this row's ⋯ here, so only a native state line (a
+          queue, auto-merge, which replaces the button) already says it. */}
+      {/* On a phone the write is a row of ⋯, which carries this reason (and its re-read) itself. */}
+      {props.sourceWrite?.disabledReason == null || props.sourceWrite.reading === true || writeShown
+        || triageSourceWriteReplacedByNativeStateV1(props.sourceWrite) ? null : (
+        <Row gap="small" align="center" wrap>
+          <Status tone="muted" label={props.sourceWrite.disabledReason} />
+          {props.sourceWrite.retry === undefined ? null : (
+            <Button title={retryLabel} variant="plain" size="small" onPress={() => { void props.sourceWrite?.retry?.(); }} />
+          )}
+        </Row>
       )}
       {props.sourceWrite?.feedback == null ? null : props.sourceWrite.feedback}
-      {props.section ?? null}
     </Stack>
   );
 }
 
-/** The attention reason sits at the far end of the action row, as the lab places it. */
-const TRAILING_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, alignItems: 'flex-end' as const });
+
+const COMPACT_PRIMARY_STYLE_V1 = Object.freeze({ flexShrink: 1, minWidth: 0 });
+/**
+ * In the pinned phone band Ask is the chat glyph, named "Ask" (lab merged-detail-pr phone; owner 2026-11-11). It keeps
+ * its own width; where the band cannot hold it beside the primary's whole word, it is a row of ⋯ instead.
+ */
+const COMPACT_KEEP_STYLE_V1 = Object.freeze({ flexShrink: 0 });
+/** While Ask stands beside the primary, the band's controls take their own widths, so the band can tell whether they fit. */
+const COMPACT_BAND_OWN_WIDTH_STYLE_V1 = Object.freeze({ flexShrink: 0 });
+/** With nothing left to yield, the primary gives up width last and ends in "…". */
+const COMPACT_BAND_SHRINK_STYLE_V1 = Object.freeze({ flexShrink: 1, minWidth: 0 });
+
+/** The pinned band's room and its controls, by the layouts that decide whether Ask yields into ⋯. */
+export const TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1 = 'triage-action-band-room';
+export const TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1 = 'triage-action-band-controls';
+
+/** The verbs stand at the far end of the action row, after the entry's state and properties. */
+const VERBS_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, justifyContent: 'flex-end' as const, flexShrink: 0,
+  alignSelf: 'flex-start' as const });
+/** The state and properties: whatever the verbs leave, never pushing them to a line of their own. */
+const LEADING_STYLE_V1 = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 });
+export const TRIAGE_ACTION_ROW_LEADING_TEST_ID_V1 = 'triage-action-row-leading';
+/** The action row's verbs (Ask, the primary, "…"), apart from the entry's state and properties that lead the row. */
+export const TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1 = 'triage-action-row-verbs';
+
+/** The action that leads the row. With nothing pressable, the first offered action still leads, disabled, beside the reason it cannot start. */
+function readTriageEntryPrimaryActionV1(
+  offered: readonly TriageActionV1[],
+  reviewPreparation: TriageReviewPreparationV1,
+  workflowSubject: TriageSourceWorkflowSubjectV1,
+  viewerIsAuthor: boolean,
+): TriageActionV1 | null {
+  const primaryActionId = readTriagePrimaryActionIdV1(offered, reviewPreparation, { workflowSubject, viewerIsAuthor });
+  return offered.find((action) => action.actionId === primaryActionId) ?? offered[0] ?? null;
+}

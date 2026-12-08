@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { createTestTempDirectory } from './process/temporaryDirectories.mjs';
 
 // Shared by config-time admission and worker setup. No application imports:
@@ -8,6 +8,7 @@ export function createTestHomeEnvironment() {
   const temporary = createTestTempDirectory('happier-test-home-');
   const env = resolveTestHomeEnvironment(temporary.root);
   mkdirSync(env.HAPPIER_HOME_DIR, { recursive: true });
+  mkdirSync(env.HOME, { recursive: true });
   return { env, cleanup: temporary.cleanup };
 }
 
@@ -43,6 +44,8 @@ export function resolveTestHomeEnvironment(root) {
     CLAUDE_CONFIG_DIR: '',
     CODEX_HOME: join(root, 'codex'),
     XDG_CONFIG_HOME: join(root, 'config'),
+    // Servers a test starts in-process or as a child are not self-hosted installs.
+    HAPPIER_INSTANCE_PING: '0',
   };
   return env;
 }
@@ -63,7 +66,44 @@ export function assertTestHomePath(homeDir, root = process.env.HAPPIER_TEST_HOME
   }
 }
 
-export function installTestHomeEnvironment() {
+// Agent suites need real OS utilities and machine CLIs without discovering
+// installed coding agents. Project selected tools into a disposable bin and drop the inherited PATH.
+function isolateTestExecutables(root) {
+  const bin = join(root, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const hostPath = String(process.env.PATH ?? '').split(delimiter).filter(Boolean);
+  const tools = ['node', 'git', 'gh', 'op', 'sh', 'bash', 'env', 'ps', 'stat', 'date', 'sed', 'awk', 'grep',
+    'cat', 'readlink', 'realpath', 'sleep', 'mkdir', 'mkfifo', 'rm', 'chmod', 'dirname', 'basename',
+    'head', 'tail', 'tr', 'cut', 'sort', 'uniq', 'find', 'xargs', 'wc', 'cp', 'mv', 'tar', 'gzip', 'which', 'id', 'uname', 'getent',
+    'nohup', 'true', 'flock', 'sha256sum', 'shasum', 'rg', 'stty'];
+  for (const name of tools) {
+    const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
+    const executable = name === 'node' ? process.execPath : hostPath
+      .flatMap(dir => extensions.map(ext => join(dir, name + ext)))
+      .find(candidate => existsSync(candidate));
+    if (!executable) continue;
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const contents = process.platform === 'win32'
+      ? `@echo off\r\n"${executable}" %*\r\n`
+      : `#!/bin/sh\nexec ${quote(executable)} "$@"\n`;
+    writeFileSync(join(bin, name + (process.platform === 'win32' ? '.cmd' : '')), contents, { mode: 0o755 });
+  }
+  // Explicit binary overrides are test inputs too; opt in after setup, never
+  // borrow a launcher override exported by the developer's active session.
+  for (const key of Object.keys(process.env)) {
+    if (/^HAPPIER_[A-Z0-9_]+_PATH$/.test(key)) delete process.env[key];
+  }
+  const directories = [bin];
+  const systemRoot = process.env.SystemRoot;
+  if (process.platform === 'win32' && systemRoot && isAbsolute(systemRoot)) {
+    // Native process and service checks need the Windows system tools.
+    const systemDirectory = join(systemRoot, 'System32');
+    directories.push(systemDirectory, join(systemDirectory, 'WindowsPowerShell', 'v1.0'));
+  }
+  process.env.PATH = directories.join(delimiter);
+}
+
+export function installTestHomeEnvironment({ isolateExecutables = false } = {}) {
   // Test workers cannot borrow a daemon's selected server/Stack identity.
   // Cases that exercise these inputs set them explicitly after setup.
   for (const key of Object.keys(process.env)) {
@@ -76,5 +116,6 @@ export function installTestHomeEnvironment() {
   const home = createTestHomeEnvironment();
   applyTestHomeEnvironment(process.env, home.env.HAPPIER_TEST_HOME_ROOT);
   assertTestHomePath(process.env.HAPPIER_HOME_DIR);
+  if (isolateExecutables) isolateTestExecutables(home.env.HAPPIER_TEST_HOME_ROOT);
   return home;
 }

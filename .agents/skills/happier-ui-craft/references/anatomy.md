@@ -8,7 +8,16 @@ The shapes every Happier page is built from. Values come from the owners named i
   read (`surface.base`). The selected rail row is a soft fill, never an accent bar.
 - **Sheets sit a hair off the page** (`surface.sectionTint` plus a hairline border), not on a grey
   canvas and not as floating shadowed cards. If sheets "have no background", check the tint first.
+- **One title rule.** Pages never choose a title size. `HappierPageHeader` draws the page title, and the
+  large title only where navigation leaves the name to the page (a phone tab's top level). A host states
+  that with `NavigationLargeTitleProvider` or page chrome's `largeTitle`, around the header. An entity
+  (leading mark) keeps the page title.
 - **One scroll owner per pane.** A list and its detail scroll independently; nothing nests scrolling.
+- **A side pane has one text edge.** Its header title, every section label, every row's leading mark,
+  a toolbar's first control and a card drawn on the pane all start on `PANE_TEXT_INSET_PX` (the page
+  row inset), beside the transcript and on the phone alike. Content reads it from the pane body
+  (`useSidePaneTextEdge` / `usePaneContentInsetPx`), never a local 12; a card's own rows keep the card's
+  inset. Trailing icon buttons end where the header's ⋯ does.
 
 ## Page
 
@@ -34,7 +43,8 @@ Description of what the section controls, above it.
   spacing and sheet insets come from `pageListMetrics.ts`. The page title, its purpose line, every
   section title and every sheet share one left edge; a page never adds its own horizontal padding or
   margin to line something up. Collection detail panes and settings-like pages outside Settings use the
-  same owners. `apps/ui/scripts/settingsSurfaces/alignmentAudit.mjs` measures the drift.
+  same owners. `apps/ui/scripts/settingsSurfaces/alignmentAudit.mjs` measures the drift; `--census` adds the app's other
+  destinations, with each page's title top, title block, first control and first row.
 - **Back** on a sub-page is filled into `PageHeader`'s back slot by the navigation chrome. The title
   and purpose (or the leading mark, when there is one) stay on the content's left edge; on wide panes
   the arrow sits in the gutter left of that edge, centred on the title line, and it falls back onto
@@ -49,10 +59,57 @@ Description of what the section controls, above it.
   common exit (sign out) bordered with an icon, rare resets as text buttons, the irreversible one
   (delete) destructive and pushed to the end, then one footnote with the consequence.
 
+## Flow sheet
+
+Making, connecting, inviting or running something (`DESIGN.md` → Flow surfaces). Reference: lab
+`.happier/design-lab/coherence-system-r3-1203/shots/`: `e-setup-*`, stepper style C in `f-board-*`,
+and a create page with its receipt in `e-machine-*`.
+
+```
+        · · · brand dot band · · ·                          ×
+                   •  ━━  •                  dots, current a pill; none for one step
+         Where should storefront run?        the step's question, centred
+  On a platform you've connected, or a machine.   subtitle, close under the title
+  Label                  Label               two short fields pair; they stack when narrow
+  [control         ]     [control        ]
+  ( ) Choice row · one line of why                   $5/mo
+  (•) Chosen row (lightest tint, edge to edge)
+      Label  [follow-up field opens in place]
+  ──────────────────  ⌂  ──────────────────  the only separator
+               Release on vps-ams
+  › More build settings · app folder, framework
+  One quiet note on the result        Back   [Primary names the result]
+```
+
+Result of a multi-step flow (a one-step flow shows no dots and lets the title say the result):
+
+```
+                   ●  ●  ●                   every dot filled; no check or success mark
+        Deployed in 2 min · Deploy log       one fact line above the title
+              storefront is live             the result as the title
+            storefront.vps-ams.app           the thing itself, with its next action
+  Region  Amsterdam      Plan  Pro           plain facts row
+```
+
+- Owners: `ModalCardFrame` (`md`, `webPlacement: 'top'`, `scrollHost: 'bounded'`, one `screenKey`
+  per step) · `HappierModalHeader` question head · `WizardStepDots` · `HappierField` /
+  `HappierFieldRow` · `HappierRadioChoiceList` · `HappierSectionRule` (sheet form, the connector) ·
+  `HappierModalCardFooterActions` · `HappierMetadata presentation="leaders"` and price line for purchase facts.
+- Width never changes during the flow; a step keeps its height while search narrows or a row opens;
+  a new step may fit its content. On a phone the sheet is a bottom sheet bounded to the viewport,
+  body scrolling, footer reachable.
+- No eyebrow or small text above the title, no section headings, no label-left rows, no divider but
+  the connector. A deploy run keeps its labelled step strip and log band inside the sheet.
+- Confirm and alert dialogs are not flow sheets: they keep today's dialog card.
+
 ## Section
 
-- Sentence-case title, then the description, then the sheet. A description is optional; when
-  present it says *why* or *what it affects*, never repeats the title.
+- On a preference page: sentence-case title, then the description, then the sheet. A description is
+  optional; when present it says *why* or *what it affects*, never repeats the title.
+- On a record page (a Machine, an Environment, a Team): titled sections without sheets, parted by a
+  plain hairline with equal space above and below (`HappierSectionRule`, page form); the subtitle sits
+  close under its title and the group's icons start on the title's left edge; facts are plain label
+  over value, never dotted leaders.
 - A section may have a trailing action ("Check now", "Refresh", "Change service"), a quiet text
   button with an icon. On narrow widths it drops beneath the title and description.
 - A section without rows (tiles, a banner, a card) renders without a sheet (`surface="none"`).
@@ -76,6 +133,17 @@ Description of what the section controls, above it.
   ("17 built-in · 2 custom ›"), so the user learns without opening it.
 - A compound row only for facets of one decision (model + effort), never for unrelated settings
   placed side by side.
+- **Phone rows** (`DESIGN.md` → Phones recompose; the owners decide, screens don't):
+  - Meta is one line, most important fact first (status, then where, then when). It never truncates
+    twice; the lesser part yields whole or goes to the detail.
+  - The name keeps line 1 and never wraps beside a truncating status. A status word that no longer
+    fits leads line 2. `Item`'s `titleMeta` moves beneath on the text edge by itself (in a column it
+    joins the description line), so don't move it by hand per screen.
+  - Footers: `HappierModalCardFooterActions` stacks three or more phone sheet actions. A row or card
+    keeps at most one text action beside its sentence; the rest go under it or into "…".
+  - Tree indent comes from the tree's owner token: `resolveHappierTreeRowIndentPx` for disclosure trees,
+    `resolveHappierCollectionTreeChildIndentPx` for column trees (Sessions reports included), never a
+    local number or override prop.
 
 ## Hubs
 
@@ -131,13 +199,14 @@ names its current owners. Pages bind their data, routes and Actions to those own
 - **One card.** Grid, shelf and Board use `CollectionCards` and its shared portable WidgetFrame
   chrome: mark and independent right slot, title, description only when supplied, quiet facts,
   optional rich body. Bounded `card.headerRight/facts/body` slots retain frame and activation
-  ownership; there is no divided footer. Truly title-only cards remain compact. A body height is
+  ownership; there is no divided footer. A `preview` band card sets its mark beside the title, with
+  where under it and kind then age at the foot. Truly title-only cards remain compact. A body height is
   a text-scaled minimum, never a clipping cap. Interactive controls remain siblings of open.
 
 | Shape | When | Build |
 | --- | --- | --- |
 | List + detail | Named things with substantial configuration (agents, providers, machines, prompts) | `HappierListDetailLayout`; selection comes from the route |
-| Described catalog rows | Described collections, including narrow columns | `Collection` / core collection binding selects `catalogRow`; shared status leads line 2, count stays with title |
+| Described catalog rows | Described collections; in a column (Settings rail, phone collection page) the same row on the column geometry | `Collection` / core collection binding selects `catalogRow`; shared status leads line 2, count stays with title on a page and joins line 2 in a column (glyph box, one line each, 46 floor) |
 | Cards and rich widgets | A few choices, or retained domain content | `Collection` bounded card slots / existing `WidgetFrame`; one portable chrome, domain-owned data and body lifecycle |
 | Expand in place | Shallow things with two or three settings each (MCP bindings, channels) | `ExpandableItem` rows |
 | Tiles | A handful of actions or choices that benefit from space (devices, templates) | `SelectionTiles variant="action"` |

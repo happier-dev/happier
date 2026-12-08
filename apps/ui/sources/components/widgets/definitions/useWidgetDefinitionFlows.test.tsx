@@ -15,7 +15,7 @@ import type { WidgetAddSection } from '../add/widgetAddModel';
  * real Account Artifact store; only the network and the credential store are replaced.
  */
 const harness = createHomeGovernanceHarness();
-// Only physical confirmation is substituted; the real Action policy and its Inbox custody remain.
+// Only physical confirmation is substituted; the real Action policy and consent remain.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // A native virtual list needs layout callbacks the host renderer cannot supply.
 vi.mock('@legendapp/list/react-native', async importOriginal =>
@@ -153,30 +153,38 @@ describe('widget definition flows', () => {
             uuid.mockRestore();
             const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
             const inventory = createDeferred<void>();
+            const consent = createDeferred<boolean>();
+            const { Modal } = await import('@/modal');
+            if (approval) vi.mocked(Modal.confirm).mockClear().mockImplementationOnce(() => consent.promise);
             // Unrelated Account inventory is a network boundary, not a prerequisite
             // for acknowledging this known builtin's exact copy.
             harness.answer(serverId, 'GET /v1/artifacts', { respondAfter: inventory.promise, body: { artifacts: [], nextCursor: null } });
             let outcome: Awaited<ReturnType<typeof setup.submit>> | undefined;
             const submission = setup.submit(setup.initial).then(result => { outcome = result; });
             try {
-                await act(async () => { await expect.poll(() => outcome).toEqual(approval ? { ok: true, approvalPending: true } : { ok: true }); });
-            } finally { inventory.resolve(); await submission; }
+                if (approval) {
+                    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+                    expect(outcome).toBeUndefined();
+                    expect(harness.artifacts(serverId).list()).toHaveLength(before.size);
+                    consent.resolve(true);
+                }
+                await act(async () => { await expect.poll(() => outcome).toEqual({ ok: true }); });
+            } finally { consent.resolve(false); inventory.resolve(); await submission; }
             const created = harness.artifacts(serverId).list().find(row => !before.has(row.id));
             expect(created).toBeDefined();
-            if (!approval) {
-                const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                const read = await createDefaultActionExecutor().execute('widgets.item.list', { surface: { serverId, accountId: ACCOUNT_ID,
-                    owner: { kind: 'project', projectId: 'destination-project' } } }, { serverId, surface: 'ui', authority: 'present_user' });
-                expect(read).toMatchObject({ ok: true, result: { instances: expect.arrayContaining([expect.objectContaining({ instance: expect.objectContaining({
-                    definition: source.definition, bindings: setup.initial.bindings,
-                }) })]) } });
-                return;
-            }
-            const body = JSON.parse(harness.artifacts(serverId).readPlainBody(created!.id)!);
-            expect(body).toMatchObject({ actionId: 'widgets.item.add', actionArgs: { surface: { serverId, accountId: ACCOUNT_ID,
-                owner: destinationKind === 'home' ? { kind: 'home' } : { kind: 'project', projectId: 'destination-project' } },
-                instance: { definition: source.definition, bindings: setup.initial.bindings } } });
-            expect(body.actionArgs.instance.id).not.toBe(source.id);
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { WidgetInstanceActionOutputSchemasV1 } = await import('@happier-dev/protocol/widgets');
+            const read = await createDefaultActionExecutor().execute('widgets.item.list', { surface: { serverId, accountId: ACCOUNT_ID,
+                owner: destinationKind === 'home' ? { kind: 'home' } : { kind: 'project', projectId: 'destination-project' } } },
+                { serverId, surface: 'ui', authority: 'present_user' });
+            expect(read).toMatchObject({ ok: true });
+            if (!read.ok) throw new Error('The copied widget must be readable on its destination');
+            const copies = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].parse(read.result).instances;
+            expect(copies).toEqual(expect.arrayContaining([expect.objectContaining({ instance: expect.objectContaining({
+                definition: source.definition, bindings: setup.initial.bindings,
+            }) })]));
+            expect(copies.every(copy => copy.instance.id !== source.id)).toBe(true);
+            expect(harness.artifacts(serverId).list()).toHaveLength(before.size + 1);
             expect(source.bindings.period).toEqual({ kind: 'context', slot: 'period' });
             expect(source.bindings.breakdown).toEqual({ kind: 'value', value: ['agent'] });
         } finally { await screen.unmount(); await disconnect(); }
@@ -233,10 +241,10 @@ describe('widget definition flows', () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const account = { serverId, accountId: ACCOUNT_ID };
-        await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition', definition: DRAFT },
+        await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231', definition: DRAFT },
             { serverId, surface: 'ui', authority: 'present_user' });
         const listed = await executor.execute('widgets.definition.list', { account }, { serverId, surface: 'ui', authority: 'present_user' });
-        expect(listed).toMatchObject({ ok: true, result: { definitions: [{ artifactId: 'checks-definition', name: DRAFT.name,
+        expect(listed).toMatchObject({ ok: true, result: { definitions: [{ artifactId: '22222222-2222-4222-8222-222222222231', name: DRAFT.name,
             inputs: DRAFT.inputs, inputSchema: DRAFT.inputSchema, bodyKind: 'declarative' }] } });
     });
 
@@ -255,7 +263,7 @@ describe('widget definition flows', () => {
         const previousScopes = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
         storage.setState({ profileScope: account, settingsScope: account });
         try {
-            expect(await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: 'companion-checks', definition: DRAFT },
+            expect(await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222232', definition: DRAFT },
                 { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
             const observed: { current: ReturnType<typeof useSessionCompanionController> | null } = { current: null };
             function Gallery() {
@@ -274,7 +282,7 @@ describe('widget definition flows', () => {
                 await act(async () => { expect(await setup.submit({ bindings: { repo: { kind: 'value', value: 'main' } } })).toEqual({ ok: true }); });
                 await flushHookEffects({ cycles: 2 });
                 expect(observed.current?.preference.items).toMatchObject([{ kind: 'instance', instance: {
-                    definition: { kind: 'artifact', artifactId: 'companion-checks' }, bindings: { repo: { kind: 'value', value: 'main' } },
+                    definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222232' }, bindings: { repo: { kind: 'value', value: 'main' } },
                 } }]);
             } finally { await screen.unmount(); }
         } finally { storage.setState(previousScopes); }
@@ -321,10 +329,11 @@ describe('widget definition flows', () => {
                 const sections: readonly WidgetAddSection[] = screen.tree.root.findByType(WidgetAddSurface).props.sections;
                 const missing = sections.flatMap(section => section.entries).find(entry => entry.id === 'plugin-acme.preview/missing')!.setup!();
                 // Its pane mounts a body only once the draft resolves; a missing input never does.
+                if (!missing.resolve) throw new Error('A Board widget uses the local binder');
                 expect(missing.resolve(missing.initial).status).not.toBe('ready');
                 const app = sections.flatMap(section => section.entries).find(entry => entry.id === 'plugin-acme.preview/app')!.setup!();
-                const resolution = app.resolve(app.initial);
-                if (resolution.status !== 'ready') throw new Error('An inputless App widget resolves at once');
+                const resolution = app.resolve?.(app.initial);
+                if (resolution?.status !== 'ready') throw new Error('An inputless App widget resolves at once');
                 const preview = app.renderPreview!({ input: resolution.input, draft: app.initial });
                 const body = await renderScreen(React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
                     pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: false, machineId: 'app-machine',
@@ -336,13 +345,20 @@ describe('widget definition flows', () => {
         } finally { storage.setState(previousScopes); }
     });
 
-    it('offers saved widgets on a shared Board and submits an admitted inline copy to real approval custody', async () => {
+    it('offers saved widgets on a shared Board and commits an admitted inline copy after in-flow consent', async () => {
         const serverId = await addDefinitionHome();
         await harness.requireUiApproval(serverId, 'widgets.item.add');
         const disconnect = await applyDefinitionHomeConnection();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { storage } = await import('@/sync/domains/state/storage');
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
+        const { SessionBoardMutationV1Schema, SessionBoardMutationResultV1Schema } = await import('@happier-dev/protocol/sessions/board');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const { projectSessionBoard } = await import('@/sync/domains/session/board');
         const React = await import('react');
         const { act } = await import('react-test-renderer');
@@ -351,14 +367,36 @@ describe('widget definition flows', () => {
         const { createSessionBoardActionsPort } = await import('@/sync/domains/session/board/sessionBoardActionsPort');
         const { WidgetAddSurface } = await import('../add/WidgetAddSurface');
         const account = { serverId, accountId: ACCOUNT_ID };
-        const surface = { ...account, owner: { kind: 'sessionBoard', sessionId: 'shared' } } as const;
         const previousScopes = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
         storage.setState({ profileScope: account, settingsScope: account });
-        const session = createSessionFixture({ id: 'shared', serverId, encryptionMode: 'plain' });
+        const session = createSessionFixture({ id: 'shared', serverId, encryptionMode: 'plain', accessLevel: 'edit' });
         storage.getState().applySessions([session]);
+        const features = createRootLayoutFeaturesResponse();
+        if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', true)) throw new Error('Missing Board feature');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const records = createSessionSystemRecordHttpFixture({ sessionId: session.id, records: [], effectiveAccess: {
+            v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'shared-board-edit' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }),
+        } });
+        setRuntimeFetch((input, init) => {
+            const path = new URL(String(input)).pathname;
+            return path === '/v2/sessions/read-batch' || (path.startsWith('/v2/sessions/shared') && init?.method !== 'PUT')
+                ? records.request(input, init) : harness.request(input, init);
+        });
+        const writes: Array<ReturnType<typeof SessionBoardMutationV1Schema.parse>> = [];
+        const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
+        harness.answer(serverId, 'PUT /v2/sessions/shared/board', { select: raw => {
+            const mutation = SessionBoardMutationV1Schema.parse(raw);
+            if (mutation.operation !== 'upsert_item') throw new Error('Expected the admitted widget copy');
+            writes.push(mutation);
+            return { body: SessionBoardMutationResultV1Schema.parse({ operation: mutation.operation,
+                itemId: mutation.itemId, outcome: 'created', itemRevision: revision, layoutRevision: revision }) };
+        } });
         try {
             const executor = createDefaultActionExecutor();
-            expect(await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition', definition: DRAFT },
+            expect(await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231', definition: DRAFT },
                 { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
             const snapshot = projectSessionBoard({ layout: undefined, items: new Map(), capabilities: { readTranscript: true, editSessionRecords: true },
                 freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false });
@@ -379,16 +417,26 @@ describe('widget definition flows', () => {
                 const entry = sections().find(section => section.id === 'yours')!.entries[0]!;
                 const before = new Set(harness.artifacts(serverId).list().map(row => row.id));
                 const setup = entry.setup!();
-                expect(await setup.submit({ bindings: { repo: { kind: 'value', value: 'main' } } })).toEqual({ ok: true, approvalPending: true });
-                const approvals = harness.artifacts(serverId).list().filter(row => !before.has(row.id));
-                expect(approvals).toHaveLength(1);
-                const approval = JSON.parse(harness.artifacts(serverId).readPlainBody(approvals[0]!.id)!);
-                expect(approval).toMatchObject({ actionId: 'widgets.item.add', actionArgs: { surface, placement: { tabId: 'overview' },
-                    instance: { definition: { kind: 'inline', definition: { id: 'checks-definition', name: DRAFT.name } }, bindings: { repo: { kind: 'value', value: 'main' } } } } });
-                const { SessionSurfaceItemV1Schema } = await import('@happier-dev/protocol/sessions/board');
-                const publishedItem = SessionSurfaceItemV1Schema.parse({ v: 1, title: DRAFT.name, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
-                    source: { kind: 'widget', instance: approval.actionArgs.instance } });
-                const published = projectSessionBoard({ layout: undefined, items: new Map([['copy', { revision: 'r1', outcome: { status: 'ready' as const, value: publishedItem } }]]),
+                const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+                const consent = createDeferred<boolean>();
+                const { Modal } = await import('@/modal');
+                vi.mocked(Modal.confirm).mockClear().mockImplementationOnce(() => consent.promise);
+                const submission = setup.submit({ bindings: { repo: { kind: 'value', value: 'main' } } });
+                try {
+                    await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+                    expect(writes).toHaveLength(0);
+                    expect(harness.artifacts(serverId).list()).toHaveLength(before.size);
+                    consent.resolve(true);
+                    expect(await submission).toEqual({ ok: true });
+                } finally { consent.resolve(false); await submission; }
+                expect(writes).toHaveLength(1);
+                const committed = writes[0]!;
+                if (committed.operation !== 'upsert_item' || committed.itemContent.t !== 'plain') throw new Error('Expected the committed Plain Widget');
+                expect(committed.itemContent.v).toMatchObject({ source: { kind: 'widget', instance: {
+                    definition: { kind: 'inline', definition: { id: '22222222-2222-4222-8222-222222222231', name: DRAFT.name } },
+                    bindings: { repo: { kind: 'value', value: 'main' } },
+                } } });
+                const published = projectSessionBoard({ layout: undefined, items: new Map([[committed.itemId, { revision, outcome: { status: 'ready' as const, value: committed.itemContent.v } }]]),
                     capabilities: { readTranscript: true, editSessionRecords: true }, freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false });
                 await act(async () => { updateBoard(published); });
                 const copiedEntry = sections().find(section => section.id === 'yours')!.entries[0]!;
@@ -396,7 +444,8 @@ describe('widget definition flows', () => {
                 expect(copiedEntry.added).not.toBe(true);
                 const refused = await setup.submit({ bindings: { connection: { kind: 'value', value: { service: { pluginId: 'acme.checks', localId: 'cloud' }, accountId: 'private-author' } } } });
                 expect(refused).toMatchObject({ ok: false });
-                expect(harness.artifacts(serverId).list()).toHaveLength(before.size + 1);
+                expect(writes).toHaveLength(1);
+                expect(harness.artifacts(serverId).list()).toHaveLength(before.size);
             } finally { await act(async () => { screen.tree.unmount(); }); }
         } finally { await disconnect(); storage.setState(previousScopes); }
     });
@@ -415,7 +464,7 @@ describe('widget definition flows', () => {
         const { CompanionWidgetAddPopover } = await import('../add/CompanionWidgetAddPopover');
         const account = { serverId, accountId: ACCOUNT_ID };
         expect(await createDefaultActionExecutor().execute('widgets.definition.create', {
-            account, artifactId: 'recovered-checks', definition: DRAFT,
+            account, artifactId: '22222222-2222-4222-8222-222222222233', definition: DRAFT,
         }, { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
         const recovered = await harness.artifacts(serverId).handle(DEFINITION_LIST_PATH);
         if (!recovered) throw new Error('Expected the canonical Artifact list boundary');
@@ -464,7 +513,7 @@ describe('widget definition flows', () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const account = { serverId, accountId: ACCOUNT_ID };
-        const created = await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition',
+        const created = await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231',
             definition: { ...DRAFT, body: { kind: 'installed', surface: { pluginId: 'com.acme.checks', localId: 'checks' } } } },
             { serverId, surface: 'ui', authority: 'present_user' });
         expect(created).toMatchObject({ ok: true });
@@ -556,7 +605,7 @@ describe('widget definition flows', () => {
             return React.createElement(View, {}, setup ? setup.renderPreview?.({ input: {}, draft: setup.initial }) : null);
         }
         try {
-            expect(await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: 'checks-definition',
+            expect(await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231',
                 definition: { ...DRAFT, inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false } } },
                 { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
             const before = harness.requests.length;
@@ -567,13 +616,13 @@ describe('widget definition flows', () => {
             }));
             try {
                 await vi.waitFor(() => { expect(harness.requests.slice(before).some(request => request.path.startsWith('/v1/artifacts?'))).toBe(true); });
-                expect(harness.requests.slice(before).some(request => request.path === '/v1/artifacts/checks-definition')).toBe(false);
+                expect(harness.requests.slice(before).some(request => request.path === '/v1/artifacts/22222222-2222-4222-8222-222222222231')).toBe(false);
                 await act(async () => { demandPreview(true); });
                 // Selecting a Home is not an applied Sync runtime. The real mount must exist,
                 // fail closed at that boundary, and never turn discovery into a body fetch.
                 await vi.waitFor(() => { expect(screen.tree.root.findByType(UnavailableInstalledWidget).props.unresolved)
                     .toEqual({ state: 'unavailable', reasonCode: 'widget_scope_unavailable' }); });
-                expect(harness.requests.slice(before).some(request => request.path === '/v1/artifacts/checks-definition')).toBe(false);
+                expect(harness.requests.slice(before).some(request => request.path === '/v1/artifacts/22222222-2222-4222-8222-222222222231')).toBe(false);
             } finally { await act(async () => { screen.tree.unmount(); }); }
         } finally { storage.setState(previousScopes); }
     });
@@ -582,7 +631,7 @@ describe('widget definition flows', () => {
         const serverId = await addDefinitionHome();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const account = { serverId, accountId: ACCOUNT_ID };
-        await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: 'checks-definition', definition: DRAFT },
+        await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231', definition: DRAFT },
             { serverId, surface: 'ui', authority: 'present_user' });
         const React = await import('react');
         const { act } = await import('react-test-renderer');
@@ -616,7 +665,7 @@ describe('widget definition flows', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const previousScopes = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
         storage.setState({ profileScope: account, settingsScope: account });
-        await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition', definition: DRAFT },
+        await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231', definition: DRAFT },
             { serverId, surface: 'ui', authority: 'present_user' });
         const React = await import('react');
         const { Text } = await import('react-native');
@@ -624,14 +673,14 @@ describe('widget definition flows', () => {
         const { useWidgetInstanceDescriptor } = await import('../surface/useWidgetInstanceDescriptor');
         function Frame() {
             const descriptor = useWidgetInstanceDescriptor(account, { v: 1, id: 'copy',
-                definition: { kind: 'artifact', artifactId: 'checks-definition' }, bindings: {} }, null);
+                definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222231' }, bindings: {} }, null);
             return React.createElement(Text, { testID: 'definition-name' }, descriptor?.title ?? 'unavailable');
         }
         const screen = await renderScreen(React.createElement(Frame));
         const { act } = await import('react-test-renderer');
         try {
             await vi.waitFor(() => { expect(screen.getTextContent()).toContain(DRAFT.name); });
-            await act(async () => { expect(await executor.execute('widgets.definition.update', { account, artifactId: 'checks-definition', patch: { name: 'Updated checks' } },
+            await act(async () => { expect(await executor.execute('widgets.definition.update', { account, artifactId: '22222222-2222-4222-8222-222222222231', patch: { name: 'Updated checks' } },
                 { serverId, surface: 'ui', authority: 'present_user', bypassApprovals: true })).toMatchObject({ ok: true, result: { definition: { name: 'Updated checks' } } }); });
             await vi.waitFor(() => { expect(screen.getTextContent()).toContain('Updated checks'); });
         } finally { await screen.unmount(); await disconnect(); storage.setState(previousScopes); }
@@ -661,7 +710,7 @@ describe('widget definition flows', () => {
         const projection = widgetProjectionOf([{ pluginId: 'com.acme.checks', localId: 'checks', title: 'Installed checks' }], {
             'com.acme.checks': widgetInstalledPackage('com.acme.checks', 'Checks'),
         });
-        const instance = { v: 1, id: 'copy', definition: { kind: 'artifact', artifactId: 'checks-definition' }, bindings: {} } as const;
+        const instance = { v: 1, id: 'copy', definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222231' }, bindings: {} } as const;
         const surface = { ...account, owner: { kind: 'pluginArea', pluginId: 'com.acme.checks', pageId: 'overview', area: 'pinned' } } as const;
         const widgetPlacement = { instance, size: WIDGET_SIZE_POLICY_V1.pluginArea.defaultSize };
         const layout = WidgetSurfaceReadV1Schema.parse({ surface, instances: [widgetPlacement], items: [{ kind: 'widget', ...widgetPlacement }], canEdit: true });
@@ -669,7 +718,7 @@ describe('widget definition flows', () => {
         const port = { execute: async () => ({ ok: true as const, result: layout }) };
         const executor = createDefaultActionExecutor();
         try {
-            expect(await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition',
+            expect(await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231',
                 definition: { ...DRAFT, body: { kind: 'installed', surface: { pluginId: 'com.acme.checks', localId: 'checks' } } } },
                 { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
             const before = harness.requests.length;
@@ -700,7 +749,7 @@ describe('widget definition flows', () => {
                     // A retained, unfocused area keeps its header but relinquishes active controls.
                     expect(screen.tree.root.findAllByType(ItemRowActions)).toHaveLength(0);
                 }
-                expect(harness.requests.slice(before).some(request => request.path === '/v1/artifacts/checks-definition')).toBe(false);
+                expect(harness.requests.slice(before).some(request => request.path === '/v1/artifacts/22222222-2222-4222-8222-222222222231')).toBe(false);
             } finally { await act(async () => { screen.tree.unmount(); }); }
         } finally { await disconnect(); storage.setState(previousScopes); }
     });
@@ -717,16 +766,16 @@ describe('widget definition flows', () => {
         try {
             const executor = createDefaultActionExecutor();
             const context = { serverId, surface: 'ui', authority: 'present_user' } as const;
-            expect(await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition', definition: DRAFT }, context)).toMatchObject({ ok: true });
-            expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id: 'board-a', name: 'Checks board' } } }, context)).toMatchObject({ ok: true });
-            const ref = { surface: { ...account, owner: { kind: 'workBoard', boardId: 'board-a' } }, instanceId: 'copy-a' } as const;
-            const instance = { v: 1, id: 'copy-a', definition: { kind: 'artifact', artifactId: 'checks-definition' }, bindings: { repo: { kind: 'value', value: 'main' } } } as const;
-            const placed = await executor.execute('boards.apply', { intent: { kind: 'widget_add', boardId: 'board-a', ref, instance } }, context);
+            expect(await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231', definition: DRAFT }, context)).toMatchObject({ ok: true });
+            expect(await executor.execute('boards.apply', { intent: { kind: 'create', board: { id: '22222222-2222-4222-8222-222222222226', name: 'Checks board' } } }, context)).toMatchObject({ ok: true });
+            const ref = { surface: { ...account, owner: { kind: 'workBoard', boardId: '22222222-2222-4222-8222-222222222226' } }, instanceId: 'copy-a' } as const;
+            const instance = { v: 1, id: 'copy-a', definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222231' }, bindings: { repo: { kind: 'value', value: 'main' } } } as const;
+            const placed = await executor.execute('boards.apply', { intent: { kind: 'widget_add', boardId: '22222222-2222-4222-8222-222222222226', ref, instance } }, context);
             expect(placed, JSON.stringify(placed)).toMatchObject({ ok: true });
             const before = harness.requests.length;
-            const opened = await executor.execute('widgets.definition.get', { account, artifactId: 'checks-definition' }, context);
+            const opened = await executor.execute('widgets.definition.get', { account, artifactId: '22222222-2222-4222-8222-222222222231' }, context);
             expect(opened).toMatchObject({ ok: true, result: { placementSummary: { placements: expect.arrayContaining([ref]), unavailableScopes: expect.arrayContaining(['workBoard']) } } });
-            expect(harness.requests.slice(before).some(request => request.path.includes('/v1/artifacts/board-a'))).toBe(false);
+            expect(harness.requests.slice(before).some(request => request.path.includes('/v1/artifacts/22222222-2222-4222-8222-222222222226'))).toBe(false);
         } finally { await disconnect(); storage.setState(previousScopes); }
     });
 
@@ -735,7 +784,7 @@ describe('widget definition flows', () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const account = { serverId, accountId: ACCOUNT_ID };
-        const created = await executor.execute('widgets.definition.create', { account, artifactId: 'checks-definition', definition: DRAFT },
+        const created = await executor.execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222231', definition: DRAFT },
             { serverId, surface: 'ui', authority: 'present_user' });
         expect(created).toMatchObject({ ok: true });
 
@@ -752,13 +801,13 @@ describe('widget definition flows', () => {
             const anchorRef = React.useRef(null);
             if (placement === 'companion') return React.createElement(SessionCompanionItemFrame, {
                 label: 'Checks on main', testID: 'card', actions: [], instanceControls: {
-                    instance: { v: 1, id: 'copy-a', definition: { kind: 'artifact', artifactId: 'checks-definition' }, bindings: {} },
+                    instance: { v: 1, id: 'copy-a', definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222231' }, bindings: {} },
                     scope: { ...account, owner: { kind: 'companion', sessionId: 'session-a' } }, context: {},
                     setInputs: async () => ({ ok: true as const }), rename: () => {},
                 }, children: (accessory: React.ReactNode) => accessory,
             });
             const flows = useWidgetDefinitionFlows({
-                instance: { v: 1, id: 'copy-a', definition: { kind: 'artifact', artifactId: 'checks-definition' }, bindings: {} },
+                instance: { v: 1, id: 'copy-a', definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222231' }, bindings: {} },
                 scope: { ...account, owner: { kind: 'home' } },
                 anchorRef,
                 editInputs: { onPress: editThisCopy, binding: 'happier · main' },
@@ -815,7 +864,7 @@ describe('widget definition flows', () => {
                 await act(async () => { await screen.pressByTestIdAsync('card.about.editInputs'); });
                 expect(editThisCopy).toHaveBeenCalledTimes(1);
             }
-            const original = await executor.execute('widgets.definition.get', { account, artifactId: 'checks-definition' }, { serverId, surface: 'ui', authority: 'present_user' });
+            const original = await executor.execute('widgets.definition.get', { account, artifactId: '22222222-2222-4222-8222-222222222231' }, { serverId, surface: 'ui', authority: 'present_user' });
             expect(original).toMatchObject({ ok: true, result: { definition: { name: 'Checks on main' } } });
         } finally {
             await act(async () => { screen.tree.unmount(); });
@@ -915,7 +964,7 @@ describe('widget definition flows', () => {
         const serverId = await addDefinitionHome();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const account = { serverId, accountId: ACCOUNT_ID };
-        expect(await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: 'resize-definition', definition: DRAFT },
+        expect(await createDefaultActionExecutor().execute('widgets.definition.create', { account, artifactId: '22222222-2222-4222-8222-222222222234', definition: DRAFT },
             { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
         const React = await import('react');
         const native = await import('react-native');
@@ -923,7 +972,7 @@ describe('widget definition flows', () => {
         const { useWidgetDefinitionFlows } = await import('./useWidgetDefinitionFlows');
         const dimensions = vi.spyOn(native, 'useWindowDimensions').mockReturnValue({ width: 1440, height: 1000, scale: 1, fontScale: 1 });
         function Card() {
-            const flows = useWidgetDefinitionFlows({ instance: { v: 1, id: 'copy', definition: { kind: 'artifact', artifactId: 'resize-definition' }, bindings: {} },
+            const flows = useWidgetDefinitionFlows({ instance: { v: 1, id: 'copy', definition: { kind: 'artifact', artifactId: '22222222-2222-4222-8222-222222222234' }, bindings: {} },
                 scope: { ...account, owner: { kind: 'home' } }, anchorRef: React.useRef(null), testID: 'resizeAbout' });
             return React.createElement(native.View, {}, React.createElement(native.Pressable, { testID: 'openAbout', onPress: flows.about }), flows.panel);
         }
@@ -933,7 +982,7 @@ describe('widget definition flows', () => {
             await screen.pressByTestIdAsync('openAbout');
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(DRAFT.name));
             const pending = new Promise<void>(resolve => { release = resolve; });
-            harness.answer(serverId, '/v1/artifacts/resize-definition', { status: 503, body: {}, respondAfter: pending });
+            harness.answer(serverId, '/v1/artifacts/22222222-2222-4222-8222-222222222234', { status: 503, body: {}, respondAfter: pending });
             dimensions.mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
             await screen.update(React.createElement(Card));
             expect(screen.findByTestId('resizeAbout.about.loading')).toBeNull();
@@ -980,7 +1029,7 @@ describe('widget definition flows', () => {
         } finally { respond(); dimensions.mockRestore(); await screen.unmount(); }
     });
 
-    it('opens Save as your widget from the Session card with its real preview and discloses a converted pinned Session read', async () => {
+    it('opens Save as your widget with an inert preview and discloses a converted pinned Session read', async () => {
         const serverId = await addDefinitionHome();
         const disconnect = await applyDefinitionHomeConnection();
         const React = await import('react');
@@ -993,6 +1042,7 @@ describe('widget definition flows', () => {
         const { SaveAsWidgetPanel } = await import('./SaveAsWidgetPanel');
         const { SessionSurfaceItemV1Schema } = await import('@happier-dev/protocol/sessions/board');
         const { WidgetSurface } = await import('../surface/WidgetSurface');
+        const { SessionBoardDeclarativeContent } = await import('@/components/sessions/board/SessionBoardDeclarativeContent');
         const account = { serverId, accountId: ACCOUNT_ID };
         const previous = { profileScope: storage.getState().profileScope, settingsScope: storage.getState().settingsScope };
         storage.setState({ profileScope: account, settingsScope: account });
@@ -1005,8 +1055,8 @@ describe('widget definition flows', () => {
                 provenance: { source: { kind: 'session', serverId, sessionId: 'shared', itemId: 'shared-copy' } } } },
                 bindings: { session: { kind: 'value', value: { serverId, sessionId: 'shared' } } } } } });
         const screen = await renderScreen(React.createElement(SessionWidgetHost, { serverId, sessionId: 'shared', session,
-            item: { itemId: 'shared-copy', revision: 'r1', state: { kind: 'ready', item } }, host: 'details', primaryHost: 'details', density: 'full',
-            canEdit: true, executableCurrentness: 'current', heightBounds: { min: 96, max: 520 }, testID: 'sessionCopy' }),
+            item: { itemId: 'shared-copy', revision: 'r1', state: { kind: 'ready', item } }, host: 'details', density: 'full',
+            canEdit: true, heightBounds: { min: 96, max: 520 }, testID: 'sessionCopy' }),
             { createNodeMock: element => ({ testID: element.props.testID ?? null }) });
         try {
             const save = screen.tree.root.findAllByType(ItemRowActions).flatMap(menu => menu.props.actions)
@@ -1023,8 +1073,11 @@ describe('widget definition flows', () => {
             expect(panel.props.converted).toEqual([{ path: 'session', title: 'Read Session', becomes: 'context' }]);
             const preview = screen.findByTestId('sessionCopy.save.preview');
             expect(preview).not.toBeNull();
-            expect(preview!.findByType(WidgetSurface).props.instance).toEqual(item.source.kind === 'widget' ? item.source.instance : null);
-            await vi.waitFor(() => { expect(preview!.findAll(node => node.props.children === 'Checks').length).toBeGreaterThan(0); });
+            expect(preview!.findAllByType(WidgetSurface)).toHaveLength(0);
+            await vi.waitFor(() => {
+                expect(preview!.findAll(node => node.props.children === 'Checks').length, screen.getTextContent()).toBeGreaterThan(0);
+            });
+            expect(preview!.findByType(SessionBoardDeclarativeContent).props).toMatchObject({ snapshot: true, actionBinding: null });
             expect(harness.requests.some(request => request.path === '/v1/artifacts' && request.input)).toBe(false);
         } finally { await act(async () => { screen.tree.unmount(); }); await disconnect(); storage.setState(previous); }
     });
@@ -1063,7 +1116,7 @@ describe('widget definition flows', () => {
         const { artifactHtmlBundleFromBodyV1 } = await import('@happier-dev/protocol/artifacts/artifactHtmlV1');
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
-        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol');
+        const { tryWriteServerEnabledBitInPlace} = await import('@happier-dev/protocol/features/serverEnabledBit');
         const React = await import('react');
         const features = createRootLayoutFeaturesResponse();
         if (!tryWriteServerEnabledBitInPlace(features, 'sharing.public', true)) throw new Error('Missing public feature');
@@ -1073,7 +1126,7 @@ describe('widget definition flows', () => {
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
         harness.answer(serverId, 'GET /v1/public-shares', { body: { publicShares: [] } });
         harness.answer(serverId, 'GET /v1/public-shares?subjectKind=artifact', { body: { publicShares: [] } });
-        harness.answer(serverId, 'POST /v1/public-shares', { status: 503, body: { error: 'public_share_isolation_unavailable' } });
+        harness.answer(serverId, 'POST /v1/public-shares', { status: 503, body: { error: 'public_share_failed' } });
         harness.artifacts(serverId).afterNextCreate(async () => {
             const artifactId = harness.artifacts(serverId).list()[0]!.id;
             harness.answer(serverId, `GET /v1/public-shares?subjectKind=artifact&subjectId=${artifactId}`, { body: { publicShares: [] } });
@@ -1083,7 +1136,7 @@ describe('widget definition flows', () => {
                 ? { kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<p>Copy</p>') }
                 : { kind: 'widget', instance: { v: 1, id: 'html', definition: { kind: 'builtin', id: 'usage_period_summary' }, bindings: {} } } });
         if (kind === 'builtin') {
-            const { SessionSystemRecordStoredSchema } = await import('@happier-dev/protocol');
+            const { SessionSystemRecordStoredSchema} = await import('@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes');
             const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
             const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1');
             const fixture = createSessionSystemRecordHttpFixture({ sessionId: 'source', effectiveAccess: { v: 1, level: 'owner',
@@ -1104,27 +1157,20 @@ describe('widget definition flows', () => {
                 results: [{ sessionId: 'source', detail: { status: 200, body: detail } }],
             }) });
         }
-        let screen = await renderScreen(React.createElement(SessionVisualCopyPanel, { account: { serverId, accountId: ACCOUNT_ID },
+        const screen = await renderScreen(React.createElement(SessionVisualCopyPanel, { account: { serverId, accountId: ACCOUNT_ID },
             sessionId: 'source', itemId: 'html', item, share: true, onClose: () => {}, testID: 'copyHandoff' }));
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const consent = createDeferred<boolean>();
+        const { Modal } = await import('@/modal');
+        if (kind === 'builtin') vi.mocked(Modal.confirm).mockClear().mockImplementationOnce(() => consent.promise);
         try {
             await screen.pressByTestIdAsync('copyHandoff.save');
             if (kind === 'builtin') {
-                const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol');
-                const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
-                const { DocumentShareSheet } = await import('@/components/sharing/documents/DocumentShareSheet');
+                await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+                expect(harness.artifacts(serverId).list()).toHaveLength(0);
+                consent.resolve(true);
                 await vi.waitFor(() => expect(harness.artifacts(serverId).list()).toHaveLength(1));
-                const approvalId = harness.artifacts(serverId).list()[0]!.id;
-                const request = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(approvalId)!));
-                expect(request).toMatchObject({ actionId: 'widgets.definition.saveFromSession', actionArgs: {
-                    account: { serverId, accountId: ACCOUNT_ID }, session: { serverId, sessionId: 'source' }, itemId: 'html',
-                } });
-                const decision = await decideApprovalAsInbox(serverId, approvalId, 'approve');
-                expect(decision, JSON.stringify({ approval: harness.artifacts(serverId).readPlainBody(approvalId),
-                    requests: harness.requests.map(request => request.path) }))
-                    .toMatchObject({ ok: true, result: { status: 'executed' } });
-                // Sharing the newly saved definition is the existing explicit share-sheet entry,
-                // after approval custody completes; the pending copy panel does not auto-share.
-                const saved = harness.artifacts(serverId).list().find(row => row.id !== approvalId)!;
+                const saved = harness.artifacts(serverId).list()[0]!;
                 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
                 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
                 const read = await createDefaultActionExecutor().execute('widgets.definition.get', {
@@ -1137,9 +1183,6 @@ describe('widget definition flows', () => {
                 expect(outputSchema.parse(read.result)).toMatchObject({
                     definition: { body: { kind: 'builtin', id: 'usage_period_summary' } },
                 });
-                await screen.unmount();
-                screen = await renderScreen(React.createElement(DocumentShareSheet, { artifactId: saved.id,
-                    kind: 'widget-definition.v1', scope: { serverId, accountId: ACCOUNT_ID }, testID: 'copyHandoff.share' }));
             }
             await vi.waitFor(() => expect(screen.findByTestId('copyHandoff.share:document-share-public-link'),
                 `${screen.getTextContent()} ${JSON.stringify(harness.requests.map(request => request.path))}`).not.toBeNull());
@@ -1150,7 +1193,7 @@ describe('widget definition flows', () => {
             await screen.pressByTestIdAsync('session-public-link-create');
             await screen.pressByTestIdAsync('session-public-link-options-cancel');
             expect(harness.requestsFor('/v1/public-shares').filter(request => request.input)).toHaveLength(0);
-            const createdArtifacts = kind === 'builtin' ? 2 : 1;
+            const createdArtifacts = 1;
             expect(harness.requestsFor('/v1/artifacts').filter(request => request.input)).toHaveLength(createdArtifacts);
             expect(harness.artifacts(serverId).list()).toHaveLength(createdArtifacts);
             const foreignHome = await harness.addHome({ name: 'Foreign Home', serverUrl: 'https://foreign-home.example', accountId: 'account-b' });
@@ -1165,7 +1208,7 @@ describe('widget definition flows', () => {
             expect(harness.requestsFor('/v1/public-shares').every(request => request.serverId === serverId)).toBe(true);
             expect(harness.artifacts(serverId).list()).toHaveLength(createdArtifacts);
             expect(harness.artifacts(foreignHome).list()).toHaveLength(0);
-        } finally { await screen.unmount(); await disconnect?.(); }
+        } finally { consent.resolve(false); await screen.unmount(); await disconnect?.(); }
     });
 
     it('lets a reader explicitly save an inline HTML visual as an independent HTML Artifact before sharing', async () => {
@@ -1180,7 +1223,7 @@ describe('widget definition flows', () => {
         const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
         const { SessionSurfaceItemV1Schema } = await import('@happier-dev/protocol/sessions/board');
         const { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } = await import('@happier-dev/protocol/artifacts/artifactHtmlV1');
-        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
+        const { decodePlainArtifactStoredContent} = await import('@happier-dev/protocol/storage/artifactStoredContent');
         // This copy needs no workspace; avoid giving its fixture an unrelated Project identity.
         const session = createSessionFixture({ id: 'shared-html', serverId, encryptionMode: 'plain', metadata: null });
         storage.getState().applySessions([session]);
@@ -1189,8 +1232,8 @@ describe('widget definition flows', () => {
             height: { mode: 'auto', fallback: 'regular' }, source: { kind: 'hostedHtml', source: bundle,
                 requestedCapabilities: { networkOrigins: ['https://api.example.com'] } } });
         const screen = await renderScreen(React.createElement(SessionWidgetHost, { serverId, sessionId: session.id, session,
-            item: { itemId: 'html', revision: 'r1', state: { kind: 'ready', item } }, host: 'inlineTranscript', primaryHost: null,
-            density: 'compact', canEdit: false, executableCurrentness: 'current', heightBounds: { min: 96, max: 520 }, testID: 'htmlCopy' }));
+            item: { itemId: 'html', revision: 'r1', state: { kind: 'ready', item } }, host: 'inlineTranscript',
+            density: 'compact', canEdit: false, heightBounds: { min: 96, max: 520 }, testID: 'htmlCopy' }));
         try {
             const actions = screen.tree.root.findAllByType(ItemRowActions).flatMap(menu => menu.props.actions);
             const save = actions.find((action: { id: string }) => action.id === 'saveArtifact');

@@ -1,5 +1,6 @@
 import type { Router } from 'expo-router';
 import * as React from 'react';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -14,6 +15,8 @@ import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { showActionFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type {
     SessionForkNativeUnavailableReason,
     SessionForkStrategyAvailability,
@@ -21,6 +24,7 @@ import type {
 import type { SessionForkOperationRoute } from '@/sync/domains/sessionFork/sessionForkStrategy';
 import {
     useSessionForkStrategyFlow,
+    type SessionForkStrategyFailure,
     type SessionForkStrategyRequest,
 } from '@/sync/domains/sessionFork/useSessionForkStrategyFlow';
 
@@ -144,6 +148,28 @@ function resolveNativeUnavailableCopy(
     }
 }
 
+/**
+ * A definite failure's one sentence and its Technical details. The shared Action failure presenter
+ * owns both; this surface adds no reason taxonomy of its own. A creator refusal already carries its
+ * refused-start sentence from the flow.
+ */
+function presentSessionForkFailure(failure: SessionForkStrategyFailure): Readonly<{
+    sentence: string;
+    technicalDetails: Readonly<{ code: string; context: ActionFailureContext }> | null;
+}> {
+    if (failure.kind === 'update_required') {
+        return { sentence: t('session.forking.strategy.failure.updateRequired'), technicalDetails: null };
+    }
+    const action = failure.actionFailure;
+    const presented = action ? presentActionFailureOutcome(action, undefined, failure.message ?? undefined) : null;
+    return {
+        sentence: (failure.errorDetail ? failure.message : null) || presented?.reason || failure.message
+            || t('session.forking.strategy.failure.generic'),
+        technicalDetails: action && presented ? { code: action.errorCode, context: Object.fromEntries(presented.technicalDetails
+            .filter(line => line.key !== 'failure-code').map(line => [line.label, line.value])) } : null,
+    };
+}
+
 export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -220,11 +246,8 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
     // an unconfirmed outcome — would be silent. Route every transition through
     // the one canonical announcer instead of publishing a second, partial
     // announcement channel next to it.
-    const failureAnnouncement = failure && phase.type === 'choosing'
-        ? (failure.kind === 'update_required'
-            ? t('session.forking.strategy.failure.updateRequired')
-            : failure.message ?? t('session.forking.strategy.failure.generic'))
-        : null;
+    const failurePresentation = failure && phase.type === 'choosing' ? presentSessionForkFailure(failure) : null;
+    const failureAnnouncement = failurePresentation?.sentence ?? null;
     const announcement = failureAnnouncement
         ?? (phase.type === 'awaiting_approval' ? t('approvals.status.open')
             : statusLine ? [statusLine.title, statusLine.body].filter(Boolean).join('. ') : null);
@@ -232,6 +255,19 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
         if (!announcement) return;
         announceAccessibilityMessage(announcement);
     }, [announcement]);
+
+    const checkForFork = () => fireAndForget(flow.checkForFork(), { tag: 'SessionForkStrategyModal.checkForFork' });
+    const retryOpen = () => fireAndForget(flow.retryOpen(), { tag: 'SessionForkStrategyModal.retryOpen' });
+    const openFailureDetails = () => {
+        if (failurePresentation?.technicalDetails) showActionFailureDetails(failurePresentation.technicalDetails);
+    };
+    useCurrentUiContextLocalCommands([
+        ...(onConfigureNewSession && !choicesDisabled ? [{ key: 'configure', title: t('session.forking.strategy.configure.title'), invoke: handleConfigureNewSession }] : []),
+        ...(!replayAvailable && !choicesDisabled ? [{ key: 'replay-settings', title: t('session.forking.strategy.unavailable.replaySettingsAction'), invoke: handleOpenReplaySettings }] : []),
+        ...(failurePresentation?.technicalDetails ? [{ key: 'details', title: t('approvals.technicalDetails'), invoke: openFailureDetails }] : []),
+        ...(phase.type === 'unknown' && !phase.checking ? [{ key: 'check', title: t('session.forking.strategy.unknown.checkAction'), invoke: checkForFork }] : []),
+        ...(phase.type === 'opening' && phase.stalled ? [{ key: 'open', title: t('session.forking.strategy.progress.openAction'), invoke: retryOpen }] : []),
+    ], { foregroundOverlay: true });
 
     return (
         <View style={styles.body} testID={`${SESSION_FORK_STRATEGY_MODAL_TEST_ID}-body`}>
@@ -306,15 +342,15 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                 </ItemGroup>
             ) : null}
 
-            {failure && phase.type === 'choosing' ? (
+            {failurePresentation ? (
                 <View style={styles.notice} testID="session-fork-strategy-failure">
                     <Icon name="warning" size={16} color={theme.colors.state.danger.foreground} />
                     <View style={styles.noticeCopy}>
-                        <Text style={styles.noticeBody}>
-                            {failure.kind === 'update_required'
-                                ? t('session.forking.strategy.failure.updateRequired')
-                                : failure.message ?? t('session.forking.strategy.failure.generic')}
-                        </Text>
+                        <Text style={styles.noticeBody}>{failurePresentation.sentence}</Text>
+                        {failurePresentation.technicalDetails ? (
+                            <RoundButton size="small" testID="session-fork-strategy-failure-details"
+                                title={t('approvals.technicalDetails')} onPress={openFailureDetails} />
+                        ) : null}
                     </View>
                 </View>
             ) : null}
@@ -353,9 +389,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                         title={t('session.forking.strategy.unknown.checkAction')}
                         loading={phase.checking}
                         disabled={phase.checking}
-                        onPress={() => fireAndForget(flow.checkForFork(), {
-                            tag: 'SessionForkStrategyModal.checkForFork',
-                        })}
+                        onPress={checkForFork}
                     />
                 </View>
             ) : null}
@@ -366,9 +400,7 @@ export function SessionForkStrategyModal(props: SessionForkStrategyModalProps) {
                         size="small"
                         testID="session-fork-strategy-open"
                         title={t('session.forking.strategy.progress.openAction')}
-                        onPress={() => fireAndForget(flow.retryOpen(), {
-                            tag: 'SessionForkStrategyModal.retryOpen',
-                        })}
+                        onPress={retryOpen}
                     />
                 </View>
             ) : null}

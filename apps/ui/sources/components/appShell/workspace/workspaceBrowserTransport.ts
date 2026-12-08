@@ -1,39 +1,11 @@
 import type { WorkspaceUrlTransport } from './workspaceNavigationAdapter';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
+import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
 import { interceptUnsavedChangesBrowserPopState } from '@/utils/navigation/runGuardedNavigation';
-import { BROWSER_HISTORY_NAVIGATION_CHANGED, readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability, trackBrowserHistoryNavigation } from '@/utils/navigation/browserHistoryNavigation';
+import { readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability } from '@/utils/navigation/browserHistoryNavigation';
+import { readAdmittedWorkspaceEntryHref, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 
-let browserWindow: Window | null = null;
-let releaseBrowserHistoryNavigation: (() => void) | null = null;
-let acceptWorkspacePopState: ((state: unknown, event: PopStateEvent) => boolean) | null = null;
-
-function onWorkspacePopState(event: PopStateEvent): void {
-    if (acceptWorkspacePopState?.(event.state, event)) {
-        event.stopImmediatePropagation();
-        return;
-    }
-    // Only an unbound/unrecognized entry has no direction-aware owner.
-    interceptUnsavedChangesBrowserPopState(event);
-}
-
-/** App-entry bootstrap: one capture owner, before Expo evaluates its history mirror. */
-export function installWorkspaceBrowserHistory(): void {
-    if (typeof window === 'undefined' || !window.history || typeof window.addEventListener !== 'function' || browserWindow === window) return;
-    browserWindow?.removeEventListener('popstate', onWorkspacePopState, true);
-    releaseBrowserHistoryNavigation?.();
-    browserWindow = window;
-    const target = window;
-    releaseBrowserHistoryNavigation = trackBrowserHistoryNavigation(target.history,
-        () => target.dispatchEvent(new Event(BROWSER_HISTORY_NAVIGATION_CHANGED)));
-    window.addEventListener('popstate', onWorkspacePopState, true);
-}
-
-/** Bind the mounted workspace transport to the already-installed browser owner. */
-export function bindWorkspaceBrowserHistory(accept: (state: unknown, event: PopStateEvent) => boolean): () => void {
-    installWorkspaceBrowserHistory();
-    acceptWorkspacePopState = accept;
-    return () => { if (acceptWorkspacePopState === accept) acceptWorkspacePopState = null; };
-}
+export { bindWorkspaceBrowserHistory, installWorkspaceBrowserHistory } from './workspaceBrowserHistory';
 
 type BrowserHistoryBoundary = Pick<History, 'state' | 'pushState' | 'replaceState' | 'go'>;
 
@@ -52,15 +24,16 @@ function browserEntryId(state: unknown): string | null {
 export function createWorkspaceBrowserTransport(input: Readonly<{
     history: BrowserHistoryBoundary;
     getHref: () => string;
-    mirror: (href: string) => void;
+    mirror: (href: string, entry?: WorkspaceNavigationEntry) => void;
     createId: () => string;
     accept: (href: string, entry?: WorkspaceNavigationEntry, position?: number) => boolean | void;
     /** Settles the shared decision against the still-current destination, including cancellation. */
     guard?: (direction: -1 | 1, proceed: () => void) => boolean | Promise<boolean>;
     needsGuard?: (direction: -1 | 1) => boolean;
 }>): WorkspaceUrlTransport & Readonly<{
-    /** Preserve an explicit public-flow destination before scoped layout hydration can bind a tab. */
-    enterHref: (href: string, replace: boolean) => void;
+    enterHref: (href: string, replace: boolean, admitted?: boolean) => void;
+    readAdmittedHref: () => string | null;
+    retainCurrentHref: () => (() => void) | undefined;
     acceptPopState: (state: unknown, event?: PopStateEvent) => boolean;
 }> {
     // Workspace positions address restored views; native positions measure traversal deltas.
@@ -82,8 +55,21 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
         return id;
     };
     return {
-        enterHref(href, replace) {
+        readAdmittedHref() {
+            return readAdmittedWorkspaceEntryHref();
+        },
+        retainCurrentHref() {
+            if (readAdmittedWorkspaceEntryHref() !== null) return;
+            const href = input.getHref();
+            if (href.split(/[?#]/)[0] === '/') return;
+            setAdmittedWorkspaceEntryHref(href);
+            return () => { if (readAdmittedWorkspaceEntryHref() === href) setAdmittedWorkspaceEntryHref(null); };
+        },
+        enterHref(href, replace, admitted = false) {
+            setAdmittedWorkspaceEntryHref(null);
             const id = writeHref(href, replace);
+            // Retain the exact address as serialized by the browser on its first write.
+            if (admitted) setAdmittedWorkspaceEntryHref(input.getHref());
             // A replaced unbound URL must not retain the old tab's identity.
             entries.delete(id);
             currentPosition = readBrowserHistoryIndex(input.history) ?? null;
@@ -104,12 +90,17 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 const state = input.history.state;
                 input.history.replaceState({ ...(state && typeof state === 'object' ? state : {}), id }, '', input.getHref());
             }
+            this.retainCurrentHref();
         },
         commit(href, entry, replace, position) {
+            setAdmittedWorkspaceEntryHref(null);
             const id = writeHref(href, replace);
             currentPosition = readBrowserHistoryIndex(input.history) ?? position;
             entries.set(id, { entry, position, browserPosition: currentPosition });
-            input.mirror(href);
+            // The workspace admitted this URL. Expo may still serialize its parent
+            // while its hidden scene mounts, just as on initial entry.
+            this.retainCurrentHref();
+            input.mirror(href, entry);
         },
         traverse(direction) { input.history.go(direction); },
         acceptPopState(state, event) {
@@ -142,12 +133,18 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 }
                 if (decision.deciding) return true;
                 decision.deciding = true;
-                const result = input.guard?.(decision.delta < 0 ? -1 : 1, () => {
+                const direction = decision.delta < 0 ? -1 : 1;
+                if (direction === -1 && dispatchBrowserBackToLayerStack()) {
+                    pending = null;
+                    return true;
+                }
+                const proceed = () => {
                     if (pending !== decision) return;
                     pending = null;
                     authorizedId = decision.targetId;
                     input.history.go(decision.delta);
-                });
+                };
+                const result = input.guard ? input.guard(direction, proceed) : proceed();
                 // Keep editing/refused Save end this traversal. A later gesture
                 // must get its own direction and continuation, not this target.
                 void Promise.resolve(result).then(() => {
@@ -158,13 +155,13 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 return true;
             }
             const direction = currentPosition !== null && browserPosition < currentPosition ? -1 : 1;
-            if (input.guard && (input.needsGuard?.(direction) ?? true)
-                && currentPosition !== null && browserPosition !== currentPosition && authorizedId !== id) {
+            if (currentPosition !== null && browserPosition !== currentPosition && authorizedId !== id
+                && ((direction === -1 && hasBrowserBackLayer()) || (input.guard && (input.needsGuard?.(direction) ?? true)))) {
                 if (currentId && id) {
                     const delta = browserPosition - currentPosition;
                     pending = { sourceId: currentId, targetId: id, delta, deciding: false };
-                    // Native pop has already changed the URL. Restore without adding
-                    // an entry before asking the current editor whether it may leave.
+                    // Native pop already changed the URL. Restore the source without adding
+                    // an entry before offering Back to its overlay or asking its editor to leave.
                     input.history.go(-delta);
                     return true;
                 }

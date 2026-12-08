@@ -3,11 +3,11 @@ import renderer from 'react-test-renderer';
 import type { PluginUiHostApi, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it, vi } from 'vitest';
 
-import { PluginHostApiProvider } from '../advanced/index.js';
+import { PluginHostApiProvider } from './context.js';
 import { createHostApiStub } from '../surfaceFixture.testSupport.js';
-import { useSessionStates, type SessionStatesReadV1 } from './sessionState.public.js';
+import { useSessionState, useSessionStates, type SessionStateReadV1, type SessionStatesReadV1 } from './sessionState.public.js';
 import { PluginHostApiProviderInternal } from './context.js';
-import { selectChannelsConversationSessionState as select } from '../../../plugins/channels/src/ui/conversationSessionState.js';
+import { selectChannelsConversationSessionState as select, selectChannelsSessionTitle } from '../../../plugins/channels/src/ui/conversationSessionState.js';
 
 const WORKING: SessionStateV1 = {
   sessionId: 'first', lifecycle: 'active', runtime: 'working', operational: 'working',
@@ -15,6 +15,45 @@ const WORKING: SessionStateV1 = {
 };
 
 describe('useSessionStates', () => {
+  it('keeps a title-only reader stable through activity changes and follows a real title change', async () => {
+    let snapshot = { ...WORKING, title: 'Linked title' };
+    let invalidate: Parameters<PluginUiHostApi['watchSession']>[1] | undefined;
+    const base = createHostApiStub();
+    const demands: unknown[] = [];
+    const hostApi = createHostApiStub(undefined, {
+      version: () => ({ ...base.version(), methods: ['readSession', 'watchSession'] }),
+      readSession: async (_id, options) => { demands.push(options?.includeActivity); return snapshot; },
+      watchSession: async (_id, listener, options) => {
+        demands.push(options?.includeActivity);
+        invalidate = listener;
+        return { dispose() {} };
+      },
+    });
+    let current: SessionStateReadV1<string | undefined> | undefined;
+    let renders = 0;
+    function Probe() {
+      renders += 1;
+      current = useSessionState('first', { select: selectChannelsSessionTitle, includeActivity: false });
+      return null;
+    }
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      await act(async () => { tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe /></PluginHostApiProvider>); });
+      expect(current?.state).toBe('Linked title');
+      expect(demands).toEqual([false, false]);
+      const before = renders;
+      for (let index = 0; index < 5; index += 1) {
+        snapshot = { ...snapshot, hasUnreadMessages: true, runtime: 'idle' };
+        await act(async () => { invalidate!({ version: 1, subscriptionId: 'first', kind: 'invalidated', digest: `activity-${index}` }); });
+      }
+      expect(renders - before).toBe(0);
+      snapshot = { ...snapshot, title: 'Renamed link' };
+      await act(async () => { invalidate!({ version: 1, subscriptionId: 'first', kind: 'invalidated', digest: 'title' }); });
+      expect(current?.state).toBe('Renamed link');
+      expect(renders - before).toBe(1);
+    } finally { act(() => tree?.unmount()); }
+  });
+
   it('publishes only selected facts while preserving unchanged Sessions and following real work transitions', async () => {
     const watchers = new Map<string, Parameters<PluginUiHostApi['watchSession']>[1]>();
     const ids = ['first', 'second', ...Array.from({ length: 1998 }, (_, index) => `session-${index}`)];
@@ -178,10 +217,11 @@ describe('useSessionStates', () => {
     // Session transport is the genuine host boundary; the mounted read/watch owner stays real.
     const watchers = new Map<string, Parameters<PluginUiHostApi['watchSession']>[1]>();
     const snapshots = new Map<string, SessionStateV1 | null>([['first', WORKING]]);
+    let sessionReads = 0;
     const base = createHostApiStub();
     const hostApi = createHostApiStub(undefined, {
       version: () => ({ ...base.version(), methods: ['readSession', 'watchSession'] }),
-      readSession: async (id) => snapshots.get(id) ?? null,
+      readSession: async (id) => { sessionReads += 1; return snapshots.get(id) ?? null; },
       watchSession: async (id, listener) => {
         if (watchers.has(id)) throw new Error('duplicate host watch');
         watchers.set(id, listener);
@@ -209,8 +249,16 @@ describe('useSessionStates', () => {
       await act(async () => { watch?.({ version: 1, subscriptionId: 'first-watch', kind: 'invalidated', digest: 'idle' }); });
       await vi.waitFor(() => expect(current?.sessions.get('first')?.state?.workStatus.bucket).toBe('idle'));
 
+      const beforeExpansion = sessionReads;
+      await act(async () => { tree.update(view(['first', 'second'])); });
+      await vi.waitFor(() => expect(current?.sessions.get('second')?.status).toBe('missing'));
+      expect(sessionReads - beforeExpansion).toBe(1);
+      expect(watchers.get('first')).toBe(watch);
+
+      const beforeContraction = sessionReads;
       await act(async () => { tree.update(view(['second'])); });
-      await vi.waitFor(() => expect(current?.sessions.get('second')?.status).toBe('unavailable'));
+      await vi.waitFor(() => expect(current?.sessions.get('second')?.status).toBe('missing'));
+      expect(sessionReads - beforeContraction).toBe(0);
       expect(current?.sessions.has('first')).toBe(false);
       expect(watchers.has('first')).toBe(false);
       // A retired host callback cannot leak the prior row's activity into the new window.
@@ -220,6 +268,12 @@ describe('useSessionStates', () => {
       snapshots.set('second', { ...WORKING, sessionId: 'second' });
       await act(async () => { current?.refresh(); });
       await vi.waitFor(() => expect(current?.sessions.get('second')).toMatchObject({ status: 'ready', state: { sessionId: 'second' } }));
+      snapshots.set('second', null);
+      const readsBeforeTerminalEvent = sessionReads;
+      await act(async () => { watchers.get('second')?.({ version: 1, subscriptionId: 'second-watch', kind: 'error', code: 'unavailable' }); });
+      await vi.waitFor(() => expect(current?.sessions.get('second')).toEqual({ status: 'missing', state: null }));
+      await act(async () => { tree.update(view(['second'])); });
+      expect(sessionReads).toBe(readsBeforeTerminalEvent + 1);
     } finally {
       act(() => tree?.unmount());
     }

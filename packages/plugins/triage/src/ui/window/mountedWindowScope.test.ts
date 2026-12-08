@@ -1,22 +1,33 @@
+import { CORPUS_SOURCE_INSTANCES_COLLECTION } from '../../corpus/collections/definitions.js';
+import { CORPUS_SOURCE_INSTANCES_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../../corpus/collections/ids.js';
+import { toCorpusStoredValue } from '../../corpus/collections/rowCodec.js';
+import type { CorpusSourceInstanceRowV1 } from '../../corpus/collections/rows.js';
+import { createAccountDataSourceRecordV1 } from '../../corpus/configuration/accountDataSources.js';
+import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
+import type { PluginUiDataClient, PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   TriageListEntriesInputV1Schema,
+  TriageListEntriesResultV1Schema,
   type TriageListEntriesInputV1,
   type TriageListEntriesResultV1,
 } from '../../actions/listEntriesProtocol.js';
-import { TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
-import type { TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { testkitLocator, testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
+import { TRIAGE_LIST_DEFAULT_LENS_V1, MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../../projection/listWindow.js';
+import { createTriageListWindowStore, type TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import {
   acquireTriageListWindow,
   loadMoreTriageListWindow,
+  projectTriageListWindow,
   readTriageListWindowSnapshot,
   readTriageMountedWindowReadState,
   setTriageListWindowReadiness,
   refreshTriageListWindow,
   setTriageListWindowLens,
+  subscribeToTriageListWindow,
   type TriageListWindowHostV1,
   type TriageListWindowLeaseV1,
 } from './mountedWindow.js';
@@ -56,7 +67,7 @@ function createHostStub(
   let rejectGate: ((error: Error) => void) | null = null;
   const result = (continued: boolean): TriageListEntriesResultV1 => ({
     v: 1,
-    configuredSources: [{ sourceInstanceId, source: SOURCE, available: options.paged === true }],
+    configuredSources: [{ sourceInstanceId, configurationRowId: sourceInstanceId, source: SOURCE, available: options.paged === true }],
     configuredSourcesStatus: 'complete',
     window: {
       v: 1,
@@ -246,6 +257,96 @@ it('uses the same mounted owner for a task completion window and restarts paging
 });
 
 describe('the mounted PRs & Issues window is scoped by its host-owned lifetime', () => {
+  it('reads and subscribes to a window produced by an artifact with the original v1 shared shape', async () => {
+    const lifetime = createTriageEphemeralSharedScopeOriginFixture();
+    const scope = lifetime.forExecutionOrigin('mixed-artifacts');
+    const first = createHostStub(INSTANCE_A, { paged: true });
+    const second = createHostStub(INSTANCE_B);
+    // Primary basis: 5953e70e60cb31d3f7ca40c57b078df58f2007ce
+    // (aa8da0daee^), mountedWindow.ts:66. Its v1 value exposed only
+    // store/registerClient; readiness was never shared by that producer.
+    const clients = new Map<TriageListWindowHostV1, number>();
+    const store = createTriageListWindowStore({
+      readEntries: async (input, options) => {
+        const client = clients.keys().next().value;
+        if (!client) throw new Error('No live legacy client');
+        return TriageListEntriesResultV1Schema.parse(await client.executeAction('entries/list-v1', input, options));
+      },
+      nowMs: () => Date.now(),
+    });
+    const original = scope.acquire('triage.list-window.v1', () => ({
+      value: { store, registerClient(client: TriageListWindowHostV1) {
+        clients.set(client, (clients.get(client) ?? 0) + 1);
+        let registered = true;
+        return () => {
+          if (!registered) return;
+          registered = false;
+          const remaining = (clients.get(client) ?? 1) - 1;
+          if (remaining > 0) clients.set(client, remaining);
+          else clients.delete(client);
+        };
+      } },
+      retainWhenIdle: true,
+      dispose: () => { clients.clear(); store.dispose(); },
+    }));
+    if (!original) throw new Error('Expected the original shared producer');
+    const unregisterFirst = original.value.registerClient(first.host);
+    vi.resetModules();
+    const reader = await import('./mountedWindow.js');
+    const lease = reader.acquireTriageListWindow(second.host, scope, { pending: true, revision: 0 });
+    const notified = vi.fn();
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = reader.subscribeToTriageListWindow(second.host, notified, scope);
+      reader.setTriageListWindowReadiness(second.host, scope, { pending: false, ready: true, revision: 1 });
+      const before = reader.readTriageMountedWindowReadState(second.host, scope);
+      expect(before.readiness).toBeNull();
+      expect(reader.readTriageMountedWindowReadState(second.host, scope)).toBe(before);
+      await Promise.all([store.refresh('view'), reader.refreshTriageListWindow('view', second.host, scope)]);
+      expect(first.inputs.filter(input => input.limit > 0)).toHaveLength(1);
+      expect(second.calls).toHaveLength(0);
+      expect(notified).toHaveBeenCalled();
+      const after = reader.readTriageMountedWindowReadState(second.host, scope);
+      expect(after.snapshot).toBe(store.getSnapshot());
+      expect(after.snapshot.configuredSources.map(source => source.sourceInstanceId)).toEqual([INSTANCE_A]);
+      expect(after).not.toBe(before);
+      expect(reader.readTriageMountedWindowReadState(second.host, scope)).toBe(after);
+      lease.release();
+      expect(store.getSnapshot()).toBe(after.snapshot);
+    } finally {
+      unsubscribe?.(); lease.release(); unregisterFirst(); original.release(); lifetime.retire();
+    }
+  }, 60_000);
+
+  it('keeps the original reader contract when a newer artifact produced the shared window', async () => {
+    const lifetime = createTriageEphemeralSharedScopeOriginFixture();
+    const scope = lifetime.forExecutionOrigin('mixed-artifacts');
+    const first = createHostStub(INSTANCE_A);
+    const originalReader = createHostStub(INSTANCE_B, { paged: true });
+    const firstLease = acquireTriageListWindow(first.host, scope, { pending: true, revision: 0 });
+    const original = scope.acquire<Readonly<{
+      store: TriageListWindowStoreV1;
+      registerClient(host: TriageListWindowHostV1): () => void;
+    }>>('triage.list-window.v1', () => { throw new Error('The newer producer owns this slot'); });
+    if (!original) throw new Error('Expected the shared window');
+    const unregister = original.value.registerClient(originalReader.host);
+    const notified = vi.fn();
+    const unsubscribe = original.value.store.subscribe(notified);
+    let readerLease: TriageListWindowLeaseV1 | undefined;
+    try {
+      firstLease.release();
+      readerLease = acquireTriageListWindow(first.host, scope, { pending: false, ready: true, revision: 1 });
+      expect(readTriageMountedWindowReadState(first.host, scope).readiness).toBeNull();
+      await Promise.all([original.value.store.refresh('view'), refreshTriageListWindow('view', first.host, scope)]);
+      expect(originalReader.inputs.filter(input => input.limit > 0)).toHaveLength(1);
+      expect(first.calls).toHaveLength(0);
+      expect(notified).toHaveBeenCalled();
+      expect(readTriageListWindowSnapshot(first.host, scope)).toBe(original.value.store.getSnapshot());
+    } finally {
+      unsubscribe(); readerLease?.release(); firstLease.release(); unregister(); original.release(); lifetime.retire();
+    }
+  });
+
   it('forwards readiness from the actual read client and ignores another artifact without acquiring data', () => {
     const first = createHostStub(INSTANCE_A);
     const second = createHostStub(INSTANCE_B);
@@ -362,12 +463,17 @@ describe('the mounted PRs & Issues window is scoped by its host-owned lifetime',
     expect(afterPaging).toBe(pickerRealm.readTriageListWindowSnapshot(pickerHost.host, scope));
     expect(afterPaging.loadMore).toEqual({ kind: 'exhausted' });
 
+    const readsBeforeLens = shellHost.calls.length;
     pickerRealm.setTriageListWindowLens({
       ...TRIAGE_LIST_DEFAULT_LENS_V1,
       query: 'only-in-picker',
     }, pickerHost.host, scope);
     const afterLens = shellRealm.readTriageListWindowSnapshot(shellHost.host, scope);
-    expect(afterLens).not.toBe(afterPaging);
+    // This empty retained window has the same local result under the new
+    // text; changing it neither invalidates coverage nor starts acquisition.
+    expect(afterLens).toBe(afterPaging);
+    expect(afterLens.loadMore).toEqual({ kind: 'exhausted' });
+    expect(shellHost.calls).toHaveLength(readsBeforeLens);
     expect(afterLens).toBe(pickerRealm.readTriageListWindowSnapshot(pickerHost.host, scope));
 
     shellLease.release();
@@ -501,4 +607,511 @@ describe('the mounted PRs & Issues window is scoped by its host-owned lifetime',
     expect(configuredInstanceIds(picker.host, scope)).toEqual([INSTANCE_A]);
     pickerLease.release();
   });
+});
+
+
+it('pushes one external Task transition into both mounted projections with one read', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  let state: 'started' | 'canceled' = 'started';
+  let reads = 0;
+  let listener: (() => void) | undefined;
+  const watchAccountData: PluginUiDataClient['watchAccountData'] = async (selection, next) => {
+    if (selection.kind !== 'internalTasks') return { dispose() {} };
+    listener = next;
+    return { dispose() { listener = undefined; } };
+  };
+  const data = { watchAccountData };
+  const host: TriageListWindowHostV1 = { async executeAction() {
+    reads++;
+    return TriageListEntriesResultV1Schema.parse({ v: 1,
+      configuredSources: [{ sourceInstanceId: INSTANCE_A, configurationRowId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, available: true }],
+      configuredSourcesStatus: 'complete', window: { v: 1, coverage: 'complete', assembledAtMs: reads,
+        rows: [{ entryRef: { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'task-a' },
+          lane: '1-open', sortAtMs: 1, presence: { kind: 'present', observedAtMs: reads },
+          selected: { kind: 'selected', sourceInstanceId: INSTANCE_A, reason: 'onlyPresent' },
+          observation: { sourceInstanceId: INSTANCE_A, observedAtMs: reads, outcome: { kind: 'present',
+            locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'Externally changed task',
+              state: state === 'started' ? { presentation: 'active', stage: 'started', nativeLabel: 'In progress' }
+                : { presentation: 'closed', completionReason: 'canceled', nativeLabel: 'Canceled' } }), viewer: testkitViewer() } },
+          otherObservations: [], observedByCount: 1 }],
+        lanes: [{ sourceInstanceId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, health: { kind: 'walkFinished' }, exhausted: true }],
+      } });
+  } };
+  const otherHost: TriageListWindowHostV1 = { executeAction: host.executeAction };
+  const first = acquireTriageListWindow(host, scope, undefined, data);
+  const second = acquireTriageListWindow(otherHost, scope, undefined, data);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(readTriageListWindowSnapshot(host, scope).window?.rows[0]?.observations[0]?.outcome).toMatchObject({ snapshot: { state: { stage: 'started' } } });
+    const before = reads;
+    state = 'canceled'; // another writer changed the genuine Action boundary's next answer
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).window?.rows[0]?.observations[0]?.outcome)
+      .toMatchObject({ snapshot: { state: { completionReason: 'canceled' } } }));
+    expect(readTriageListWindowSnapshot(otherHost, scope)).toBe(readTriageListWindowSnapshot(host, scope));
+    expect(reads - before).toBe(1);
+  } finally { first.release(); second.release(); }
+  expect(listener).toBeUndefined();
+});
+
+
+it.each([
+  { ownerAccountId: 'viewer', retireCreator: false },
+  { ownerAccountId: 'owner', retireCreator: false },
+  { ownerAccountId: 'viewer', retireCreator: true },
+  { ownerAccountId: 'owner', retireCreator: true },
+])('reconciles qualified $ownerAccountId Task pushes without list-page reads (creator retired: $retireCreator)', async ({ ownerAccountId, retireCreator }) => {
+  const generation = createTriageEphemeralSharedScopeOriginFixture();
+  let creatorCurrent = true;
+  const creatorScope = generation.forExecutionOrigin('account', () => creatorCurrent);
+  const scope = generation.forExecutionOrigin('account');
+  let listener: ((change?: { kind: 'internalTasks'; accountId: string; tasks: { ownerAccountId: string; taskId: string }[] }) => void) | undefined;
+  let pageReads = 0;
+  const exactReads: string[] = [];
+  let absent = false;
+  let changed = false;
+  let completed = true;
+  const retainedIds = Array.from({ length: 200 }, (_, index) => index === 199 ? 'task-a' : `retained-${index}`);
+  const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: ownerAccountId === 'viewer' ? 'personal' : `account:${ownerAccountId}`, entryId: id });
+  const outcome = (completed: boolean, title = 'Matching task') => ({ kind: 'present' as const, locator: testkitLocator(),
+    snapshot: testkitSnapshot({ title, state: completed
+      ? { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' }
+      : { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' } }), viewer: testkitViewer() });
+  const host: TriageListWindowHostV1 = { async executeAction(action, input) {
+    if (action === 'entries/reobserve-v1') {
+      const id = (input as { entryRef: { entryId: string } }).entryRef.entryId;
+      exactReads.push(id);
+      return { kind: 'observed', entryRef: ref(id), observation: { sourceInstanceId: INSTANCE_A,
+        observedAtMs: 2, outcome: absent ? { kind: 'absent' } : outcome(completed) } };
+    }
+    pageReads++;
+    const requested = TriageListEntriesInputV1Schema.parse(input);
+    const offset = Number(requested.resume?.[0]?.continuation.token ?? 0);
+    const ids = changed ? retainedIds.filter(id => id !== 'task-a') : retainedIds;
+    const exhausted = offset + MAX_TRIAGE_LIST_WINDOW_ROWS_V1 >= ids.length;
+    return TriageListEntriesResultV1Schema.parse({ v: 1,
+      configuredSources: [{ sourceInstanceId: INSTANCE_A, configurationRowId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, available: true }],
+      configuredSourcesStatus: 'complete', window: { v: 1, coverage: 'partial', assembledAtMs: 1,
+        rows: ids.slice(offset, offset + MAX_TRIAGE_LIST_WINDOW_ROWS_V1).map(id => ({ entryRef: ref(id), lane: '1-open', sortAtMs: 1,
+          presence: { kind: 'present', observedAtMs: 1 }, selected: { kind: 'selected', sourceInstanceId: INSTANCE_A, reason: 'onlyPresent' },
+          observation: { sourceInstanceId: INSTANCE_A, observedAtMs: 1, outcome: outcome(false, id === 'task-a' ? 'Matching task' : `Other ${id}`) }, otherObservations: [], observedByCount: 1 })),
+        lanes: [{ sourceInstanceId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1,
+          health: exhausted ? { kind: 'walkFinished' } : { kind: 'partial', reason: 'pageLimit' }, exhausted }],
+        ...(exhausted ? {} : { continuations: [{ sourceInstanceId: INSTANCE_A, pageLimit: MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
+          continuation: { v: 1, token: String(offset + MAX_TRIAGE_LIST_WINDOW_ROWS_V1) } }] }),
+      } });
+  } };
+  const otherHost = { executeAction: host.executeAction };
+  const data: Pick<PluginUiDataClient, 'watchAccountData'> = { async watchAccountData(selection, next) {
+    if (selection.kind === 'internalTasks') listener = next;
+    return { dispose() { if (selection.kind === 'internalTasks') listener = undefined; } };
+  } };
+  // An earlier artifact can acquire transport before it has a Data observer.
+  const first = acquireTriageListWindow(host, creatorScope, undefined, null);
+  const second = acquireTriageListWindow(otherHost, scope, undefined, data);
+  const rows = () => readTriageListWindowSnapshot(otherHost, scope).window?.rows ?? [];
+  const push = (taskId: string) => { changed = true; listener?.({ kind: 'internalTasks', accountId: 'viewer', tasks: [{ ownerAccountId, taskId }] }); };
+  try {
+    await refreshTriageListWindow('view', otherHost, scope);
+    while (rows().length < 200) await loadMoreTriageListWindow(otherHost, scope);
+    setTriageListWindowLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Matching task' }, otherHost, scope);
+    expect(rows()[0]?.content?.outcome.snapshot.state).toMatchObject({ stage: 'unstarted' });
+    if (retireCreator) {
+      first.release();
+      creatorCurrent = false;
+    }
+    const before = pageReads;
+    // A create must be admitted even after the retained walk is exhausted.
+    push('task-created');
+    await vi.waitFor(() => expect(rows().some(row => row.entryRef.entryId === 'task-created')).toBe(true));
+    expect(exactReads).toEqual(['task-created']);
+    expect(pageReads).toBe(before);
+    absent = true;
+    push('task-created');
+    await vi.waitFor(() => expect(rows().some(row => row.entryRef.entryId === 'task-created')).toBe(false));
+    absent = false;
+    push('task-a');
+    await vi.waitFor(() => expect(rows()[0]?.content?.outcome.snapshot.state).toMatchObject({ completionReason: 'completed' }));
+    expect(exactReads).toEqual(['task-created', 'task-created', 'task-a']);
+    expect(projectTriageListWindow({ ...TRIAGE_LIST_DEFAULT_LENS_V1, limit: 200 }, otherHost, scope)?.rows.find(row => row.entryRef.entryId === 'task-a')?.content?.outcome.snapshot.state)
+      .toMatchObject({ completionReason: 'completed' });
+    expect(projectTriageListWindow({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'No match' }, otherHost, scope)?.rows).toEqual([]);
+    expect(pageReads).toBe(before);
+    if (!retireCreator) expect(readTriageListWindowSnapshot(otherHost, scope)).toBe(readTriageListWindowSnapshot(host, creatorScope));
+    completed = false;
+    push('task-a');
+    await vi.waitFor(() => expect(rows()[0]?.content?.outcome.snapshot.state).toMatchObject({ stage: 'unstarted' }));
+    setTriageListWindowLens(TRIAGE_LIST_DEFAULT_LENS_V1, otherHost, scope);
+    expect(rows()).toHaveLength(200);
+    expect(pageReads).toBe(before);
+    setTriageListWindowLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Matching task' }, otherHost, scope);
+    push('task-b'); // not in the retained page; exact admission discovers a new matching row
+    await vi.waitFor(() => expect(rows().map(row => row.entryRef.entryId).sort()).toEqual(['task-a', 'task-b']));
+    expect(exactReads).toEqual(['task-created', 'task-created', 'task-a', 'task-a', 'task-b']);
+    absent = true;
+    push('task-a');
+    await vi.waitFor(() => expect(rows().map(row => row.entryRef.entryId)).toEqual(['task-b']));
+    expect(exactReads).toEqual(['task-created', 'task-created', 'task-a', 'task-a', 'task-b', 'task-a']);
+    expect(projectTriageListWindow({ ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'Matching task' }, otherHost, scope)?.rows.map(row => row.entryRef.entryId))
+      .toEqual(['task-b']);
+    expect(pageReads).toBe(before);
+  } finally { first.release(); second.release(); }
+});
+
+
+it('removes a deleted source from both mounted windows on the existing collection change', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  let deleted = false;
+  let reads = 0;
+  let listener: (() => void) | undefined;
+  const data: Pick<PluginUiDataClient, 'watchAccountData'> = { async watchAccountData(selection, next) {
+    if (selection.kind !== 'collection' || selection.collectionId !== CORPUS_SOURCE_INSTANCES_COLLECTION.id) return { dispose() {} };
+    listener = next;
+    return { dispose() { listener = undefined; } };
+  } };
+  const host: TriageListWindowHostV1 = { async executeAction() {
+    reads++;
+    return TriageListEntriesResultV1Schema.parse({ v: 1, configuredSources: deleted ? [] : [
+      { sourceInstanceId: INSTANCE_A, configurationRowId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, available: true }],
+      configuredSourcesStatus: 'complete', window: { v: 1, coverage: 'complete', assembledAtMs: reads, rows: [], lanes: [] } });
+  } };
+  const secondHost = { executeAction: host.executeAction };
+  const first = acquireTriageListWindow(host, scope, undefined, data);
+  const second = acquireTriageListWindow(secondHost, scope, undefined, data);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(1);
+    const before = reads;
+    deleted = true;
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(0));
+    expect(readTriageListWindowSnapshot(secondHost, scope)).toBe(readTriageListWindowSnapshot(host, scope));
+    expect(reads - before).toBe(1);
+  } finally { first.release(); second.release(); }
+  expect(listener).toBeUndefined();
+});
+
+it('coalesces multi-task internalTasks batch pushes into one source refresh instead of N exact reobserve calls', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  let listener: ((change?: { kind: 'internalTasks'; accountId: string; tasks: { ownerAccountId: string; taskId: string }[] }) => void) | undefined;
+  let listReads = 0;
+  let exactReads = 0;
+  let batchUpdated = false;
+  const taskIds = Array.from({ length: 20 }, (_, i) => `batch-task-${i}`);
+  const ref = (id: string) => ({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: id });
+  const outcome = (title: string) => ({
+    kind: 'present' as const,
+    locator: testkitLocator(),
+    snapshot: testkitSnapshot({
+      title,
+      state: { presentation: 'active', stage: 'unstarted', nativeLabel: 'To do' },
+    }),
+    viewer: testkitViewer(),
+  });
+  const host: TriageListWindowHostV1 = {
+    async executeAction(action, input) {
+      if (action === 'entries/reobserve-v1') {
+        exactReads++;
+        const id = (input as { entryRef: { entryId: string } }).entryRef.entryId;
+        return {
+          kind: 'observed',
+          entryRef: ref(id),
+          observation: { sourceInstanceId: INSTANCE_A, observedAtMs: 2, outcome: outcome(`Updated ${id}`) },
+        };
+      }
+      listReads++;
+      return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: [{ sourceInstanceId: INSTANCE_A, configurationRowId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, available: true }],
+        configuredSourcesStatus: 'complete',
+        window: {
+          v: 1,
+          coverage: 'complete',
+          assembledAtMs: listReads,
+          rows: taskIds.map(id => ({
+            entryRef: ref(id),
+            lane: '1-open',
+            sortAtMs: 1,
+            presence: { kind: 'present', observedAtMs: 1 },
+            selected: { kind: 'selected', sourceInstanceId: INSTANCE_A, reason: 'onlyPresent' },
+            observation: {
+              sourceInstanceId: INSTANCE_A,
+              observedAtMs: listReads,
+              outcome: outcome(batchUpdated ? `Updated ${id}` : `Initial ${id}`),
+            },
+            otherObservations: [],
+            observedByCount: 1,
+          })),
+          lanes: [{ sourceInstanceId: INSTANCE_A, source: INTERNAL_TASK_SOURCE_V1, health: { kind: 'walkFinished' }, exhausted: true }],
+        },
+      });
+    },
+  };
+  const data: Pick<PluginUiDataClient, 'watchAccountData'> = {
+    async watchAccountData(selection, next) {
+      if (selection.kind === 'internalTasks') listener = next;
+      return { dispose() { if (selection.kind === 'internalTasks') listener = undefined; } };
+    },
+  };
+  const lease = acquireTriageListWindow(host, scope, undefined, data);
+  let publications = 0;
+  const unsubscribe = subscribeToTriageListWindow(host, () => { publications++; }, scope);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    const listReadsBefore = listReads;
+    const publicationsBefore = publications;
+    batchUpdated = true;
+    listener?.({
+      kind: 'internalTasks',
+      accountId: 'viewer',
+      tasks: taskIds.map(taskId => ({ ownerAccountId: 'viewer', taskId })),
+    });
+    await vi.waitFor(() => {
+      const rows = readTriageListWindowSnapshot(host, scope).window?.rows ?? [];
+      expect(rows).toHaveLength(20);
+      expect(rows.every(row => row.content?.outcome.snapshot.title.startsWith('Updated '))).toBe(true);
+    });
+    expect(exactReads).toBe(0);
+    expect(listReads - listReadsBefore).toBe(1);
+    // One coalesced source refresh publishes O(1) lifecycle transitions (<= 3), never N=20 per-task publications.
+    expect(publications - publicationsBefore).toBeLessThanOrEqual(3);
+  } finally {
+    unsubscribe();
+    lease.release();
+  }
+});
+
+it('ignores unchanged source-instances collection catch-up notifications on a warm window, and refreshes when a source row is added, revised, or removed', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  const { collections, control } = createTestkitCorpusCollections();
+  const makeRow = (
+    sourceInstanceId: string,
+    instanceTag: string,
+    configuredAtMs: number,
+  ): CorpusSourceInstanceRowV1 => ({
+    instanceTag,
+    sourceQualifiedId: `${SOURCE.pluginId}:${SOURCE.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+    configuredAtMs,
+    configured: {
+      v: 1,
+      instance: { source: SOURCE, sourceInstanceId },
+      binding: {
+        purpose: 'triage-source',
+        account: { service: { pluginId: SOURCE.pluginId, localId: 'accounts' }, accountId: 'acct-1' },
+      },
+      localInstanceKey: instanceTag,
+      configuration: { v: 1, tag: instanceTag },
+    },
+  });
+  const tagA = 'a'.repeat(32);
+  const tagB = 'b'.repeat(32);
+  control.sourceInstances.seed(toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 1)));
+
+  let listener: (() => void) | undefined;
+  let reads = 0;
+  const host: TriageListWindowHostV1 = {
+    async executeAction() {
+      reads++;
+      const page = await collections.sourceInstances.query({
+        index: CORPUS_SOURCE_INSTANCES_INDEX_ID.byLifecycle,
+        prefix: [CORPUS_SOURCE_INSTANCE_LIFECYCLE.active],
+        order: 'asc',
+      });
+      return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: [
+          ...page.rows.map(row => {
+            const value = row.value as unknown as CorpusSourceInstanceRowV1;
+            return {
+              sourceInstanceId: value.configured.instance.sourceInstanceId,
+              configurationRowId: row.rowId,
+              configurationRevision: row.revision,
+              source: value.configured.instance.source,
+              available: true,
+            };
+          }),
+          {
+            sourceInstanceId: '00000000-0000-4000-8000-000000000001',
+            configurationRowId: 'internal-tasks',
+            configurationRevision: 1,
+            source: INTERNAL_TASK_SOURCE_V1,
+            available: true,
+          },
+        ],
+        configuredSourcesStatus: 'complete',
+        window: { v: 1, coverage: 'complete', assembledAtMs: reads, rows: [], lanes: [] },
+      });
+    },
+  };
+  const data = {
+    async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], next: () => void) {
+      if (selection.kind === 'collection' && selection.collectionId === CORPUS_SOURCE_INSTANCES_COLLECTION.id) {
+        listener = next;
+      }
+      return { dispose() { if (selection.kind === 'collection') listener = undefined; } };
+    },
+    collection: (() => collections.sourceInstances) as unknown as PluginUiDataClient['collection'],
+  };
+  const lease = acquireTriageListWindow(host, scope, undefined, data);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2);
+    const readsAfterInitial = reads;
+
+    // 1. Reconnect catch-up notification with ZERO changes in source-instances -> must NOT refresh!
+    listener?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(reads).toBe(readsAfterInitial);
+
+    // 2. Revising an existing source row (revision bumps 1 -> 2) -> MUST refresh!
+    const existing = await collections.sourceInstances.get(tagA);
+    await collections.sourceInstances.put(
+      toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 2)),
+      { expectedRevision: existing!.revision },
+    );
+    listener?.();
+    await vi.waitFor(() => expect(
+      readTriageListWindowSnapshot(host, scope).configuredSources.find(s => s.sourceInstanceId === INSTANCE_A)?.configurationRevision,
+    ).toBe(2));
+    const readsAfterRevision = reads;
+    expect(readsAfterRevision).toBeGreaterThan(readsAfterInitial);
+
+    // 3. Adding a new source row -> MUST refresh!
+    control.sourceInstances.seed(toCorpusStoredValue(makeRow(INSTANCE_B, tagB, 3)));
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(3));
+    const readsAfterAdd = reads;
+    expect(readsAfterAdd).toBeGreaterThan(readsAfterRevision);
+
+    // 4. Removing a source row -> MUST refresh!
+    const rowB = await collections.sourceInstances.get(tagB);
+    await collections.sourceInstances.delete(tagB, { expectedRevision: rowB!.revision });
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2));
+    expect(reads).toBeGreaterThan(readsAfterAdd);
+  } finally {
+    lease.release();
+  }
+});
+
+it('ignores unchanged source-instances catch-up when snapshot includes a setup-free accountDataInstance source, and still refreshes on stored row revision or deletion', async () => {
+  const scope = createTriageEphemeralSharedScopeFixture();
+  const { collections, control } = createTestkitCorpusCollections();
+  const ERRORS_SOURCE = Object.freeze({ pluginId: 'happier.errors', localId: 'exception-issues' });
+  const ERRORS_INSTANCE_ID = '33333333-3333-4333-8333-333333333333';
+  const errorsAccountDataSource = createAccountDataSourceRecordV1(
+    { pluginId: ERRORS_SOURCE.pluginId, contributionId: ERRORS_SOURCE.localId },
+    {
+      sourceInstanceId: ERRORS_INSTANCE_ID,
+      configurationRowId: 'errors-account-data',
+      draft: {
+        v: 1,
+        binding: { purpose: 'triage-source', source: 'accountData' },
+        localInstanceKey: 'account-errors',
+        configuration: { v: 1 },
+      },
+    },
+  );
+  const makeRow = (
+    sourceInstanceId: string,
+    instanceTag: string,
+    configuredAtMs: number,
+  ): CorpusSourceInstanceRowV1 => ({
+    instanceTag,
+    sourceQualifiedId: `${SOURCE.pluginId}/${SOURCE.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+    configuredAtMs,
+    configured: {
+      v: 1,
+      instance: { source: SOURCE, sourceInstanceId },
+      binding: {
+        purpose: 'triage-source',
+        account: { service: { pluginId: SOURCE.pluginId, localId: 'accounts' }, accountId: 'acct-1' },
+      },
+      localInstanceKey: instanceTag,
+      configuration: { v: 1, tag: instanceTag },
+    },
+  });
+  const tagA = 'a'.repeat(32);
+  control.sourceInstances.seed(toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 1)));
+
+  let listener: (() => void) | undefined;
+  let reads = 0;
+  const host: TriageListWindowHostV1 = {
+    async executeAction() {
+      reads++;
+      const page = await collections.sourceInstances.query({
+        index: CORPUS_SOURCE_INSTANCES_INDEX_ID.byLifecycle,
+        prefix: [CORPUS_SOURCE_INSTANCE_LIFECYCLE.active],
+        order: 'asc',
+      });
+      return TriageListEntriesResultV1Schema.parse({
+        v: 1,
+        configuredSources: [
+          ...page.rows.map(row => {
+            const value = row.value as unknown as CorpusSourceInstanceRowV1;
+            return {
+              sourceInstanceId: value.configured.instance.sourceInstanceId,
+              configurationRowId: row.rowId,
+              configurationRevision: row.revision,
+              source: value.configured.instance.source,
+              available: true,
+            };
+          }),
+          {
+            sourceInstanceId: ERRORS_INSTANCE_ID,
+            configurationRowId: errorsAccountDataSource.rowId,
+            configurationRevision: errorsAccountDataSource.revision,
+            source: ERRORS_SOURCE,
+            available: true,
+          },
+        ],
+        configuredSourcesStatus: 'complete',
+        window: { v: 1, coverage: 'complete', assembledAtMs: reads, rows: [], lanes: [] },
+      });
+    },
+  };
+  const data = {
+    async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], next: () => void) {
+      if (selection.kind === 'collection' && selection.collectionId === CORPUS_SOURCE_INSTANCES_COLLECTION.id) {
+        listener = next;
+      }
+      return { dispose() { if (selection.kind === 'collection') listener = undefined; } };
+    },
+    collection: (() => collections.sourceInstances) as unknown as PluginUiDataClient['collection'],
+  };
+  const lease = acquireTriageListWindow(host, scope, undefined, data, true, [errorsAccountDataSource]);
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(2);
+    const readsAfterInitial = reads;
+
+    // 1. Reconnect catch-up with unchanged stored row and setup-free accountDataInstance source -> 0 refreshes!
+    listener?.();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(reads).toBe(readsAfterInitial);
+
+    // 2. Revising stored row (revision 1 -> 2) -> MUST refresh!
+    const existing = await collections.sourceInstances.get(tagA);
+    await collections.sourceInstances.put(
+      toCorpusStoredValue(makeRow(INSTANCE_A, tagA, 2)),
+      { expectedRevision: existing!.revision },
+    );
+    listener?.();
+    await vi.waitFor(() => expect(
+      readTriageListWindowSnapshot(host, scope).configuredSources.find(s => s.sourceInstanceId === INSTANCE_A)?.configurationRevision,
+    ).toBe(2));
+    const readsAfterRevision = reads;
+    expect(readsAfterRevision).toBeGreaterThan(readsAfterInitial);
+
+    // 3. Deleting stored row -> MUST refresh!
+    const revised = await collections.sourceInstances.get(tagA);
+    await collections.sourceInstances.delete(tagA, { expectedRevision: revised!.revision });
+    listener?.();
+    await vi.waitFor(() => expect(readTriageListWindowSnapshot(host, scope).configuredSources).toHaveLength(1));
+    expect(reads).toBeGreaterThan(readsAfterRevision);
+  } finally {
+    lease.release();
+  }
 });

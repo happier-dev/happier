@@ -17,7 +17,7 @@ import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { Modal } from '@/modal';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
-import { useMachineListByServerId, useProfile } from '@/sync/domains/state/storage';
+import { useProfile, useMachineListByServerId } from '@/sync/domains/state/storage';
 import type { ServerFetch } from '@/sync/http/client';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineUtils';
@@ -175,7 +175,7 @@ async function probeServerDiagnostics(request: ServerFetch, timeoutMs: number, s
     const cancellation = mergeAbortSignals([controller.signal, signal]);
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-        const response = await request('/v1/diagnostics/bug-report-snapshot?lines=50', {
+        const response = await request('/v1/diagnostics/bug-report-snapshot?lines=50&scope=status', {
             method: 'GET',
             signal: cancellation.signal,
         });
@@ -243,12 +243,11 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
 
     const performDiagnosis = React.useCallback(async (invocation: DiagnosticInvocation) => {
         invocation.assertCurrent();
-        const collected: Array<{ machineId: string; serverId: string; snapshot: DoctorSnapshot }> = [];
 
         setReport(null);
         setMachineRunById(Object.fromEntries(machinesActiveServer.map((machine) => [machine.id, { status: 'loading' } as const])));
         // Machines are checked together (each within its own budget), so one slow machine never holds the rest back.
-        const results = await Promise.all(machinesActiveServer.map(async (machine) => {
+        const machineBatch = Promise.all(machinesActiveServer.map(async (machine) => {
             const nextStatus = await fetchMachineDoctorSnapshot({
                 machineId: machine.id,
                 serverId: activeServerSnapshot.serverId,
@@ -262,10 +261,10 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
             setMachineRunById((prev) => ({ ...prev, [machine.id]: { status: 'ready' } }));
             return { machineId: machine.id, serverId: activeServerSnapshot.serverId, snapshot: nextStatus.snapshot };
         }));
-        for (const result of results) if (result) collected.push(result);
-
-        invocation.assertCurrent();
-        const serverStatus = await probeServerDiagnostics(invocation.request, 4_000, invocation.context.signal);
+        const [results, serverStatus] = await Promise.all([
+            machineBatch,
+            probeServerDiagnostics(invocation.request, 4_000, invocation.context.signal),
+        ]);
         invocation.assertCurrent();
         setServerDiagnostics(serverStatus);
 
@@ -295,7 +294,7 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                 Object.entries(machineListByServerId)
                     .map(([serverId, list]) => [serverId, Array.isArray(list) ? list.map((m) => ({ id: m.id, active: m.active })) : []]),
             ),
-            machineDoctorSnapshots: collected,
+            machineDoctorSnapshots: results.filter((result) => result !== null),
             pastedDoctorSnapshots: parsedPasted.ok && parsedPasted.snapshot ? [parsedPasted.snapshot] : [],
             serverDiagnostics: serverStatus,
             nowMs: Date.now(),
@@ -378,13 +377,20 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
         <ItemList style={{ paddingTop: 0 }} testID="diagnosis-screen">
             <SettingsPageHeader
                 description={t('diagnosis.pageDescription')}
+                // One header order: the page's controls, then its primary (Run).
+                primaryAction={{
+                    testID: 'diagnosis-run-button',
+                    title: t('diagnosis.actions.run'),
+                    accessibilityHint: t('diagnosis.actions.runSubtitle'),
+                    loading: running,
+                    onPress: runDiagnosis,
+                }}
                 actions={(
                     <View style={styles.headerActions}>
                         <CopiedPill visible={copyFeedback.isCopied('report')} testID="diagnosis-copy-feedback" />
                         <SettingAnchor setting={DIAGNOSIS_SETTINGS.settings.copyReport}>
                             <RoundButton
                                 testID="diagnosis-copy-button"
-                                size="small"
                                 display="inverted"
                                 title={t(DIAGNOSIS_SETTINGS.settings.copyReport.titleKey)}
                                 accessibilityHint={t('diagnosis.actions.copyReportSubtitle')}
@@ -394,14 +400,6 @@ export const DiagnosisView = React.memo(function DiagnosisView() {
                                 onPress={copyReportJson}
                             />
                         </SettingAnchor>
-                        <RoundButton
-                            testID="diagnosis-run-button"
-                            size="small"
-                            title={t('diagnosis.actions.run')}
-                            accessibilityHint={t('diagnosis.actions.runSubtitle')}
-                            loading={running}
-                            onPress={runDiagnosis}
-                        />
                     </View>
                 )}
             />
@@ -634,11 +632,11 @@ const diagnosisStyles = StyleSheet.create((theme) => ({
         marginTop: theme.space.s6,
     },
     okText: {
-        color: theme.colors.state.success.foreground,
+        color: theme.colors.state.success.textForeground,
         marginTop: theme.space.s6,
     },
     errorText: {
-        color: theme.colors.state.danger.foreground,
+        color: theme.colors.state.danger.textForeground,
         marginTop: theme.space.s6,
     },
 }));

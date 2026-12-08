@@ -1,9 +1,13 @@
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowRunOriginV1, WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowRunOriginV1, WorkflowRunStateV1, WorkflowRunSummaryV1, WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { AutomationAccountCurrentnessWitnessV1Schema } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { SessionManagedCreationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 /**
  * In-memory stand-in for the server's opaque Workflow Run storage owner.
@@ -21,10 +25,6 @@ import { WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/
  * to survive.
  */
 
-const TERMINAL_RUN_STATES = [
-  'succeeded', 'failed', 'cancelled', 'expired', 'dispatch_failed', 'skipped', 'missed', 'outcome_uncertain',
-] as const satisfies readonly WorkflowRunStateV1[];
-
 /** Mirrors the server's indexed actionable-invocation attention predicate. */
 const ATTENTION_LIFECYCLES = WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1;
 
@@ -32,18 +32,10 @@ const CANCELLABLE_LIFECYCLES = [
   'pending', 'waiting_for_capacity', 'admitting', 'running', 'waiting_for_approval', 'needs_attention', 'waiting_for_review',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
 
-/**
- * The server keeps settled lifecycle and sealed bytes immutable: only an
- * identical terminal fact is acknowledged, apart from observed uncertainty
- * resolution. Reconstruction tests must retain that same storage contract.
- */
-const TERMINAL_INVOCATION_LIFECYCLES = [
-  'completed', 'failed', 'skipped', 'cancelled', 'outcome_uncertain', 'superseded',
-] as const satisfies readonly WorkflowInvocationLifecycleV1[];
-
 type StoredRow = {
   index: WorkflowRunInvocationIndexV1;
   contentEnvelope: string;
+  destinationEnvelopes?: string[];
 };
 
 /** Mirrors the canonical Account Action owner's storage boundary; unknown operations still fail below. */
@@ -119,6 +111,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   const publishChange = () => { for (const observer of changeObservers) observer(); };
 
   let acceptedEnvelope: string | null = params.acceptedEnvelope ?? null;
+  let managedCreationId: string | null = null;
   let checkpointEnvelope: string | null = null;
   let resultEnvelope: string | null = null;
   let state: WorkflowRunStateV1 = params.state ?? 'queued';
@@ -127,11 +120,21 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   let originDeliveryAckRevision = params.originDeliveryAckRevision ?? null;
   let waitAttempts = 0;
   let keyCensus = params.keyCensus ?? createPlainWorkflowRunKeyCensusFixture(params);
+  const retainAdmissionKeys = (operation: WorkflowRunStorageTestkitOperation) => {
+    const ownerKey = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(operation.recipientKeyEnvelopes ?? [])
+      .find(item => item.recipientAccountId === keyCensus.ownerAccountId);
+    const currentness = operation.accountCurrentness === undefined ? null
+      : AutomationAccountCurrentnessWitnessV1Schema.parse(operation.accountCurrentness);
+    keyCensus = { ...keyCensus,
+      ...(currentness ? { encryptionMode: currentness.mode, ownerAccountCurrentness: currentness } : {}),
+      ...(ownerKey ? { dataEncryptionKey: ownerKey.encryptedDataKey, callerDataEncryptionKey: ownerKey.encryptedDataKey } : {}) };
+  };
 
   const requiresAttention = () => state !== 'cancelled'
     && [...rows.values()].some(value => ATTENTION_LIFECYCLES.some(lifecycle => lifecycle === value.index.lifecycle));
 
   const summary = (): WorkflowRunSummaryV1 => ({ sourceArtifactId: null, ownerAccountId: keyCensus.ownerAccountId, visibleTeamId: keyCensus.visibleTeamId,
+    failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null, finishedAt: null,
     id: params.runId,
     origin: params.origin,
     state,
@@ -196,6 +199,9 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         return keyCensus;
       case 'admit': {
         if (acceptedEnvelope === null) {
+          retainAdmissionKeys(operation);
+          managedCreationId = operation.managedCreation === undefined ? null
+            : SessionManagedCreationV1Schema.parse(operation.managedCreation).managedId;
           acceptedEnvelope = String(operation.acceptedEnvelope);
           const delivery = operation.resultDelivery;
           if (delivery && typeof delivery === 'object' && 'kind' in delivery
@@ -211,20 +217,24 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (operation.expectedRevision !== revision) throw storageError('currentness_conflict');
         const disposition = acceptedEnvelope === null ? 'created' : 'existing';
         if (acceptedEnvelope === null) {
+          retainAdmissionKeys(operation);
           acceptedEnvelope = String(operation.acceptedEnvelope);
-          const ownerKey = WorkflowRunRecipientKeyEnvelopesV1Schema.parse(operation.recipientKeyEnvelopes ?? [])
-            .find((item) => item.recipientAccountId === keyCensus.ownerAccountId);
-          if (ownerKey) keyCensus = { ...keyCensus, dataEncryptionKey: ownerKey.encryptedDataKey,
-            callerDataEncryptionKey: ownerKey.encryptedDataKey };
           revision += 1;
         }
-        return { disposition, acceptedEnvelope, run: summary() };
+        return { disposition, acceptedEnvelope, run: summary(), ...(disposition === 'created' ? { keyCensus } : {}) };
       }
       case 'get': {
-        if (acceptedEnvelope === null) throw notFound();
+        if (acceptedEnvelope === null) {
+          if (operation.prepareAdmission !== undefined) return { run: null, keyCensus };
+          throw notFound();
+        }
+        const run = summary();
+        if (operation.projection === 'revision') return { run: { state: run.state, revision: run.revision } };
         const rootProgress = ordered().find(row => row.index.parentRecordId === null
           && row.index.sequence === '0' && row.index.memberOrdinal === '0' && row.index.attempt === '0') ?? null;
-        return { run: summary(), acceptedEnvelope, checkpointEnvelope, resultEnvelope, keyCensus, rootProgress };
+        if (operation.projection === 'control') return { run: { state: run.state, revision: run.revision },
+          rootProgress: rootProgress && { index: rootProgress.index, contentEnvelope: rootProgress.contentEnvelope } };
+        return { run, acceptedEnvelope, checkpointEnvelope, resultEnvelope, keyCensus, rootProgress, managedCreationId };
       }
       case 'list': {
         const root = ordered().find(row => row.index.parentRecordId === null);
@@ -234,16 +244,24 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
       }
       case 'initialize': {
         expectRevision();
-        if (checkpointEnvelope !== null) return { initialization: 'existing', run: summary() };
+        const initializedRoot = () => {
+          const row = ordered().find(candidate => candidate.index.parentRecordId === null)!;
+          return { index: row.index, contentEnvelope: row.contentEnvelope };
+        };
+        if (checkpointEnvelope !== null) return { initialization: 'existing', run: summary(), rootInvocation: initializedRoot() };
         revision += 1;
         state = 'running';
         checkpointEnvelope = String(operation.checkpointEnvelope);
-        const root = operation.rootInvocation as Readonly<{ id: string; contentEnvelope: string }>;
+        const root = operation.rootInvocation as Readonly<{ id: string; contentEnvelope: string; destinationWrites?: WorkflowRunDestinationWriteV1[] }>;
         admitRow({
           id: root.id, sequence: '0', parentRecordId: null, memberOrdinal: '0',
-          lifecycle: 'pending', contentEnvelope: root.contentEnvelope,
+          lifecycle: operation.rootLifecycle === 'running' ? 'running' : 'pending', contentEnvelope: root.contentEnvelope,
         });
-        return { initialization: 'created', run: summary() };
+        if (root.destinationWrites?.length) {
+          const stored = rows.get(root.id)!;
+          rows.set(root.id, { ...stored, destinationEnvelopes: root.destinationWrites.map(write => write.contentEnvelope) });
+        }
+        return { initialization: 'created', run: summary(), rootInvocation: initializedRoot() };
       }
       case 'invocations.admit': {
         const requests = operation.invocations as ReadonlyArray<Readonly<Record<string, unknown>>>;
@@ -256,7 +274,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           const replaces = item.replaces as Readonly<{ id: string; attempt: string; contentRevision: string }> | undefined;
           if (!replaces) continue;
           const prior = rows.get(replaces.id);
-          if (!prior || prior.index.lifecycle !== 'waiting_for_review' || prior.index.attempt !== replaces.attempt
+          if (!prior || (prior.index.lifecycle !== 'waiting_for_review' && prior.index.lifecycle !== 'failed') || prior.index.attempt !== replaces.attempt
             || prior.index.contentRevision !== replaces.contentRevision) throw storageError('currentness_conflict');
         }
         revision += 1;
@@ -324,16 +342,21 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         const invocations = prepared.map((item, index) => {
           rows.set(item.previous.index.id, { ...item.previous, index: { ...item.previous.index, lifecycle: 'superseded',
             contentRevision: (BigInt(item.previous.index.contentRevision) + 1n).toString() } });
-          return admitRow({ id: item.newInvocationId, sequence: (firstSequence + BigInt(index)).toString(),
+          const admitted = admitRow({ id: item.newInvocationId, sequence: (firstSequence + BigInt(index)).toString(),
             parentRecordId: item.parentRecordId, memberOrdinal: item.previous.index.memberOrdinal,
             attempt: (BigInt(item.previous.index.attempt) + 1n).toString(), lifecycle: 'pending', contentEnvelope: item.contentEnvelope });
+          if (item.previous.destinationEnvelopes) {
+            const stored = rows.get(item.newInvocationId)!;
+            rows.set(item.newInvocationId, { ...stored, destinationEnvelopes: item.previous.destinationEnvelopes });
+          }
+          return admitted;
         });
         return { disposition: 'accepted', run: summary(), invocations };
       }
       case 'invocations.get': {
         const row = rows.get(String(operation.invocationId));
         if (!row) throw notFound();
-        return { invocation: { index: row.index, contentEnvelope: row.contentEnvelope, parentRevision: revision } };
+        return { invocation: { ...row, parentRevision: revision } };
       }
       case 'invocations.current': {
         if (operation.runId !== params.runId) throw notFound();
@@ -351,8 +374,10 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         const parentRecordId = operation.parentRecordId === undefined ? undefined
           : operation.parentRecordId === null ? null : String(operation.parentRecordId);
         const parentRecordIds = Array.isArray(operation.parentRecordIds) ? new Set(operation.parentRecordIds.map(String)) : undefined;
+        const invocationIds = Array.isArray(operation.invocationIds) ? new Set(operation.invocationIds.map(String)) : undefined;
         const scanned = (parentRecordId === undefined ? ordered() : newestPerMemberSlot(parentRecordId))
           .filter(row => (operation.invocationId === undefined || row.index.id === operation.invocationId)
+            && (!invocationIds || invocationIds.has(row.index.id))
             && (operation.memberOrdinal === undefined || row.index.memberOrdinal === operation.memberOrdinal)
             && (!parentRecordIds || row.index.parentRecordId !== null && parentRecordIds.has(row.index.parentRecordId)));
         const positionOf = (row: StoredRow) => (parentRecordId === undefined ? row.index.sequence : row.index.memberOrdinal);
@@ -380,6 +405,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         const attentionBefore = requiresAttention();
         const row = rows.get(String(operation.invocationId));
         if (!row) throw notFound();
+        const observedSettlement = ['completed', 'failed', 'cancelled', 'needs_attention'].includes(String(operation.lifecycle))
+          || operation.lifecycle === 'outcome_uncertain' && canObserveLostWorkflowActionOperationV1(row.index.lifecycle);
         if (operation.expectedRevision !== undefined) {
           expectRevision();
           if (operation.parentAttempt !== undefined || state !== 'interrupted') throw storageError('currentness_conflict');
@@ -387,7 +414,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
             if (row.index.parentRecordId !== null || row.index.sequence !== '0' || row.index.memberOrdinal !== '0'
               || row.index.attempt !== '0' || operation.lifecycle !== operation.expectedLifecycle) throw storageError('invalid_input');
           } else if (operation.resolution !== 'observed_terminal_execution'
-            || !['completed', 'failed', 'cancelled', 'needs_attention'].includes(String(operation.lifecycle))) throw storageError('invalid_input');
+            || !observedSettlement) throw storageError('invalid_input');
         } else if (operation.resolution === 'root_list_progress') throw storageError('invalid_input');
         if (row.index.lifecycle !== operation.expectedLifecycle) throw storageError('currentness_conflict');
         if (row.index.attempt !== operation.invocationAttempt) throw storageError('currentness_conflict');
@@ -397,11 +424,12 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (row.index.lifecycle === operation.lifecycle && row.contentEnvelope === contentEnvelope) return { ...row.index, parentRevision: revision };
         const resolvesObservedTerminal = operation.resolution === 'observed_terminal_execution'
           && (operation.expectedRevision !== undefined
-            ? ['completed', 'failed', 'cancelled', 'needs_attention'].includes(String(operation.lifecycle))
+            ? observedSettlement
             : operation.lifecycle === 'completed' || operation.lifecycle === 'needs_attention'
+              || (operation.expectedLifecycle === 'outcome_uncertain' && operation.lifecycle === 'outcome_uncertain')
               || ((operation.lifecycle === 'failed' || operation.lifecycle === 'cancelled')
-                && TERMINAL_RUN_STATES.some(candidate => candidate === state)));
-        if (TERMINAL_INVOCATION_LIFECYCLES.some((candidate) => candidate === row.index.lifecycle)
+                && isTerminalAutomationRunStateV3(state)));
+        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)
           && !(row.index.lifecycle === 'outcome_uncertain' && resolvesObservedTerminal)) {
           throw storageError('currentness_conflict');
         }
@@ -410,9 +438,60 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           lifecycle: operation.lifecycle as WorkflowInvocationLifecycleV1,
           contentRevision: (BigInt(row.index.contentRevision) + 1n).toString(),
         });
-        rows.set(index.id, { index, contentEnvelope });
+        const writes = operation.destinationWrites as WorkflowRunDestinationWriteV1[] | undefined;
+        const destinationEnvelopes = writes?.length ? [...row.destinationEnvelopes ?? []] : row.destinationEnvelopes;
+        if (destinationEnvelopes) for (const write of writes ?? []) destinationEnvelopes[write.ordinal] = write.contentEnvelope;
+        rows.set(index.id, { index, contentEnvelope, ...(destinationEnvelopes ? { destinationEnvelopes } : {}) });
+        const frontier = operation.frontier as { expectedParentRevision: number; checkpointEnvelope: string } | undefined;
+        const parent = index.parentRecordId && rows.get(index.parentRecordId);
+        const frontierCommitted = frontier !== undefined && frontier.expectedParentRevision === revision
+          && state === 'running' && parent && parent.index.parentRecordId === null
+          && parent.index.lifecycle !== 'cancel_requested' && parent.index.lifecycle !== 'cancelled'
+          && parent.index.lifecycle !== 'outcome_uncertain';
+        if (frontierCommitted) {
+          checkpointEnvelope = frontier.checkpointEnvelope;
+          revision += 1;
+        }
+        const rootProgress = operation.rootProgress as {
+          invocationId: string;
+          invocationAttempt: string;
+          expectedContentRevision: string;
+          expectedLifecycle: WorkflowInvocationLifecycleV1;
+          contentEnvelope: string;
+          destinationWrites?: WorkflowRunDestinationWriteV1[];
+        } | undefined;
+        let rootProgressCommitted: WorkflowRunInvocationIndexV1 | undefined;
+        if (rootProgress && index.parentRecordId !== null && operation.expectedRevision === undefined) {
+          const rootRow = rows.get(rootProgress.invocationId);
+          if (rootRow && rootRow.index.parentRecordId === null
+            && !isTerminalWorkflowInvocationLifecycleV1(rootRow.index.lifecycle)
+            && rootRow.index.attempt === rootProgress.invocationAttempt
+            && rootRow.index.lifecycle === rootProgress.expectedLifecycle
+            && rootRow.index.contentRevision === rootProgress.expectedContentRevision) {
+            const nextRootIndex = WorkflowRunInvocationIndexV1Schema.parse({
+              ...rootRow.index,
+              contentRevision: (BigInt(rootRow.index.contentRevision) + 1n).toString(),
+            });
+            const rootWrites = rootProgress.destinationWrites;
+            const rootDestEnvelopes = rootWrites?.length ? [...rootRow.destinationEnvelopes ?? []] : rootRow.destinationEnvelopes;
+            if (rootDestEnvelopes) for (const write of rootWrites ?? []) rootDestEnvelopes[write.ordinal] = write.contentEnvelope;
+            rows.set(nextRootIndex.id, {
+              index: nextRootIndex,
+              contentEnvelope: rootProgress.contentEnvelope,
+              ...(rootDestEnvelopes ? { destinationEnvelopes: rootDestEnvelopes } : {}),
+            });
+            rootProgressCommitted = nextRootIndex;
+          }
+        }
         if (attentionBefore !== requiresAttention()) revision += 1;
-        return { ...index, parentRevision: revision };
+        return {
+          ...index,
+          parentRevision: revision,
+          ...(frontierCommitted ? { frontierCommitted: {
+            originSessionId: params.origin.originSessionId ?? null, attentionRequired: requiresAttention(),
+          } } : {}),
+          ...(rootProgressCommitted ? { rootProgressCommitted } : {}),
+        };
       }
       case 'invocations.complete_review': {
         const row = rows.get(String(operation.invocationId));
@@ -424,12 +503,12 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         revision += 1;
         if (state === 'waiting_for_review') state = 'queued';
         const updated = { index: { ...row.index,
-          lifecycle: operation.mode === 'use_result' ? 'completed' as const : 'waiting_for_review' as const,
+          lifecycle: operation.mode === 'generate' ? 'waiting_for_review' as const : 'completed' as const,
           contentRevision: (BigInt(row.index.contentRevision) + 1n).toString() },
           contentEnvelope: String(operation.contentEnvelope) };
         rows.set(row.index.id, updated);
         return { run: summary(), invocation: updated,
-          disposition: operation.mode === 'use_result' ? 'completed' : 'generation_requested' };
+          disposition: operation.mode === 'generate' ? 'generation_requested' : 'completed' };
       }
       case 'transition': {
         expectRevision();
@@ -444,6 +523,15 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         checkpointEnvelope = String(operation.checkpointEnvelope);
         if (typeof operation.resultEnvelope === 'string') resultEnvelope = operation.resultEnvelope;
         if (operation.custodyState === 'settled') custodyState = 'settled';
+        if (operation.settleCustodyWhenClear === true) {
+          // Mirrors Home: rows closing terminal in this transition are reconciled.
+          const closing = new Set(((operation.invocationTransitions ?? []) as ReadonlyArray<Readonly<Record<string, unknown>>>)
+            .filter(item => isTerminalWorkflowInvocationLifecycleV1(String(item.lifecycle))
+              || isTerminalWorkflowInvocationLifecycleV1(String(item.expectedLifecycle)))
+            .map(item => String(item.id)));
+          const unsettled = new Set<string>(WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1);
+          if (![...rows.values()].some(row => unsettled.has(row.index.lifecycle) && !closing.has(row.index.id))) custodyState = 'settled';
+        }
         for (const item of (operation.invocationTransitions ?? []) as ReadonlyArray<Readonly<Record<string, unknown>>>) {
           const row = rows.get(String(item.id))!;
           if (row.index.lifecycle === item.lifecycle) continue;
@@ -460,7 +548,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
       case 'cancel': {
         if (kind === 'cancel') {
           if (typeof operation.expectedRevision !== 'number' || operation.expectedRevision > revision
-            || TERMINAL_RUN_STATES.some(candidate => candidate === state)) throw storageError('currentness_conflict');
+            || isTerminalAutomationRunStateV3(state)) throw storageError('currentness_conflict');
           const immediate = state === 'paused' || state === 'waiting_for_review'
             || (rows.size === 0 && (state === 'queued' || state === 'claimed' || state === 'pause_requested'));
           requestControl(immediate ? 'cancelled' : 'cancel_requested');
@@ -478,30 +566,25 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         revision += 1;
         if (kind === 'pause') state = 'pause_requested';
         if (kind === 'resume') state = 'running';
-        return { run: summary(), intent: kind };
+        return { run: summary(), intent: kind === 'pause' ? 'pause_requested' : 'resumed' };
       }
       case 'wait': {
-        // Faithful projection of the server's observation contract: terminal,
-        // paused, parent-level attention, any indexed actionable invocation,
-        // then revision change, then deadline. No polling delay is simulated.
-        for (;;) {
-          waitAttempts += 1;
-          await params.onBeforeWait?.(waitAttempts);
-          if (TERMINAL_RUN_STATES.some((candidate) => candidate === state)) {
-            return { observation: 'terminal', matchedCondition: 'terminal', run: summary(), ...(resultEnvelope ? { resultEnvelope } : {}) };
-          }
-          if (state === 'paused') return { observation: 'paused', matchedCondition: 'paused', run: summary() };
-          if (state === 'interrupted') {
-            return { observation: 'needs_attention', matchedCondition: 'attention', run: summary() };
-          }
-          if ([...rows.values()].some((row) => ATTENTION_LIFECYCLES.some((candidate) => candidate === row.index.lifecycle))) {
-            return { observation: 'needs_attention', matchedCondition: 'attention', run: summary() };
-          }
-          if (operation.afterRevision !== undefined && revision !== operation.afterRevision) {
-            return { observation: 'changed', matchedCondition: 'change', run: summary() };
-          }
-          if (params.onBeforeWait === undefined) return { observation: 'timeout', run: summary() };
+        // One server observation; the host owns waiting on the Account feed.
+        waitAttempts += 1;
+        await params.onBeforeWait?.(waitAttempts);
+        const conditions: readonly unknown[] = Array.isArray(operation.conditions) ? operation.conditions : ['terminal', 'attention', 'paused'];
+        if (conditions.includes('attention') && requiresAttention()) {
+          return { observation: 'needs_attention', matchedCondition: 'attention', run: summary() };
         }
+        if (isTerminalAutomationRunStateV3(state)) {
+          return { ...(conditions.includes('terminal') ? { observation: 'terminal', matchedCondition: 'terminal' }
+            : { observation: 'not_matched_terminal' }), run: summary(), ...(resultEnvelope ? { resultEnvelope } : {}) };
+        }
+        if (state === 'paused' && conditions.includes('paused')) return { observation: 'paused', matchedCondition: 'paused', run: summary() };
+        if (operation.afterRevision !== undefined && revision !== operation.afterRevision) {
+          return { observation: 'changed', run: summary() };
+        }
+        return { observation: operation.timeoutSeconds === 0 ? 'timeout' : 'waiting', run: summary() };
       }
       default:
         throw new Error(`workflow_run_storage_testkit_unsupported_operation:${kind}`);

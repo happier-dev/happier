@@ -2,7 +2,8 @@ import type {
     NewSessionComposerAttachmentSeedV1,
     NewSessionDraft,
 } from '@/sync/domains/state/persistence';
-import { PluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { nullable } from 'zod/mini';
 import { ManagedMachineAcquisitionDraftSchema, ManagedMachineSelectionDraftSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -14,7 +15,9 @@ import { ManagedMachineAcquisitionDraftSchema, ManagedMachineSelectionDraftSchem
  * record and clears the request after that transaction succeeds.
  */
 export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
+    | 'intro'
     | 'instructionsDraft'
+    | 'isolationOverride'
     | 'entryIntent'
     | 'selectedSecretId'
     | 'selectedSecretIdByProfileIdByEnvVarName'
@@ -22,10 +25,17 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'sessionConfigOptionOverrides'
     | 'backendNewSessionOptionStateByTargetKey'
     | 'windowsRemoteSessionLaunchModeOverride'
+    | 'placementExplicit'
+    | 'permissionModeExplicit'
     | 'placementCandidates'
+    | 'placementProjectQuery'
     | 'teamCredentialBindings'
     | 'composerAttachmentSeeds'
     | 'authoringOrigin'
+    | 'actionDefault'
+    | 'postCreateAction'
+    | 'creationReview'
+    | 'spaceMembership'
     | 'managedMachineSelection'
     | 'managedMachineAcquisition'
     | 'targetServerId'
@@ -34,6 +44,10 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
 /** Device-local New Session choices that must not enter the synchronized document. */
 export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessionDraftLocalState {
     return {
+        ...(draft.intro === undefined ? {} : { intro: draft.intro }),
+        ...(draft.isolationOverride === undefined ? {} : { isolationOverride: draft.isolationOverride }),
+        ...(draft.placementExplicit === true ? { placementExplicit: true } : {}),
+        ...(draft.permissionModeExplicit === true ? { permissionModeExplicit: true } : {}),
         ...(draft.instructionsDraft === undefined ? {} : { instructionsDraft: readSessionInstructionsAuthoringDraft(draft.instructionsDraft) }),
         entryIntent: draft.entryIntent ?? null,
         selectedSecretId: draft.selectedSecretId ?? null,
@@ -56,10 +70,19 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
             targetServerId: draft.targetServerId ?? null,
         }),
         ...(draft.placementCandidates === undefined ? {} : { placementCandidates: draft.placementCandidates }),
+        ...(draft.placementProjectQuery === undefined ? {} : { placementProjectQuery: draft.placementProjectQuery }),
         ...(draft.teamCredentialBindings === undefined ? {} : { teamCredentialBindings: draft.teamCredentialBindings }),
         ...(draft.composerAttachmentSeeds === undefined ? {} : { composerAttachmentSeeds: draft.composerAttachmentSeeds }),
+        ...(draft.actionDefault === undefined ? {} : {
+            actionDefault: PluginUiNewSessionActionDefaultV1Schema.parse(draft.actionDefault),
+        }),
+        ...(draft.postCreateAction === undefined ? {} : { postCreateAction: draft.postCreateAction }),
+        ...(draft.creationReview === undefined ? {} : { creationReview: draft.creationReview }),
         ...(draft.authoringOrigin === undefined ? {} : {
             authoringOrigin: PluginUiNewSessionSeedOriginV1Schema.parse(draft.authoringOrigin),
+        }),
+        ...(draft.spaceMembership === undefined ? {} : {
+            spaceMembership: nullable(SessionSpaceMembershipTargetV1Schema).parse(draft.spaceMembership),
         }),
     };
 }

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/rpc';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { AGENT_SIGN_IN_PREPARE_RPC_METHOD, AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,12 +23,40 @@ type Handler = (input: unknown, context?: RpcHandlerContext) => Promise<unknown>
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(temporaryDirectories.splice(0).map(async (directory) => {
     await rm(directory, { recursive: true, force: true });
   }));
 });
 
 describe('restricted Runner ordinary Machine services', () => {
+  it('serves repeated inventory requests without reading Home features', async () => {
+    const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-runner-service-features-'));
+    temporaryDirectories.push(workingDirectory);
+    const fetchBoundary = vi.fn(async () => Response.json({ features: {} }));
+    vi.stubGlobal('fetch', fetchBoundary);
+    const handlers = new Map<string, Handler>();
+    const registration = registerRestrictedRunnerMachineServices({
+      rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler as Handler); } },
+      workingDirectory,
+      machineId: 'runner-machine',
+      sessionId: 'runner-session',
+      runtimeOrigin: 'https://runner-service-feature-count.test',
+      runtimeToken: 'runner-token',
+      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {} }), provenance: 'authenticated' },
+      stopSession: async () => ({ status: 'requested' }),
+    });
+    try {
+      const readInventory = handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT)!;
+      for (const _ of [1, 2]) {
+        await expect(readInventory({ machineId: 'runner-machine' })).resolves.toMatchObject({ protocolVersion: 1 });
+      }
+      expect(fetchBoundary).toHaveBeenCalledTimes(0);
+    } finally {
+      await registration.dispose();
+    }
+  });
+
   it('refuses native application acquisition without borrowing Machine-wide preview authority', async () => {
     const runtime = createLocalServicesDaemonRuntime({
       machineId: 'runner-machine', inventoryEnabled: () => false, startLoop: false,
@@ -179,21 +208,26 @@ describe('restricted Runner ordinary Machine services', () => {
     };
     const writes: string[] = [];
     const sizes: number[][] = [];
-    const spawned: Array<{ cwd: string | undefined; emitData: (text: string) => void; exit: () => void; killed: boolean }> = [];
+    const spawned: Array<{ cwd: string | undefined; emitData: (bytes: Buffer) => void; exit: () => void; killed: boolean }> = [];
     const terminal = createTerminalPtySessionManager({ env: { SHELL: '/bin/sh' },
       config: { bufferMaxBytes: 1000, bufferMaxEvents: 10,
-        bufferRetentionMs: 60_000, urlParseBufferLimit: 1000, maxWriteChunkBytes: 1000, defaultCols: 80, defaultRows: 24 },
+        urlParseBufferLimit: 1000, maxWriteChunkBytes: 1000, defaultCols: 80, defaultRows: 24 },
       // Only the OS PTY/process-tree boundary is replaced. Session attribution,
       // terminal lookup, output and stop settlement use the real owner.
       ptyProvider: { spawn(input) {
-        const data = new Set<(text: string) => void>();
+        const data = new Set<(bytes: Buffer) => void>();
         const exits = new Set<(event: { exitCode: number }) => void>();
-        const fact = { cwd: input.options.cwd, emitData: (text: string) => { for (const listener of data) listener(text); },
+        const fact = { cwd: input.options.cwd, emitData: (bytes: Buffer) => { for (const listener of data) listener(bytes); },
           exit: () => { for (const listener of exits) listener({ exitCode: 0 }); }, killed: false };
         spawned.push(fact);
         const pty: PtyProcess = { pid: spawned.length,
           write(text) { writes.push(text); }, resize(cols, rows) { sizes.push([cols, rows]); }, kill() { fact.killed = true; fact.exit(); },
-          onData(listener) { data.add(listener); return { dispose() { data.delete(listener); } }; },
+          onData(listener) {
+            const decode = (bytes: Buffer) => listener(bytes.toString());
+            data.add(decode);
+            return { dispose() { data.delete(decode); } };
+          },
+          onDataBytes(listener) { data.add(listener); return { dispose() { data.delete(listener); } }; },
           onExit(listener) { exits.add(listener); return { dispose() { exits.delete(listener); } }; },
         };
         return pty;
@@ -233,7 +267,6 @@ describe('restricted Runner ordinary Machine services', () => {
 
     for (const method of [
       RPC_METHODS.DAEMON_TERMINAL_ENSURE,
-      RPC_METHODS.DAEMON_TERMINAL_STREAM_READ,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK,
       RPC_METHODS.DAEMON_TERMINAL_STREAM_INPUT,
@@ -259,7 +292,7 @@ describe('restricted Runner ordinary Machine services', () => {
       sessionId: 'runner-session',
       cwd: join(workingDirectory, 'nested'),
     });
-    const sibling = terminal.ensure({ terminalKey: 'sibling', cwd: workingDirectory, sessionId: 'sibling-session' });
+    const sibling = await terminal.ensure({ terminalKey: 'sibling', cwd: workingDirectory, sessionId: 'sibling-session' });
     if (!sibling.ok) throw new Error('Sibling fixture did not open');
     await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_INPUT)?.({ terminalId: sibling.terminalId, data: 'forged' })).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
     await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_ACK)?.({ terminalId: sibling.terminalId, ackedByteOffset: 0 })).resolves.toMatchObject({ ok: false, code: 'terminal_forbidden' });
@@ -278,9 +311,9 @@ describe('restricted Runner ordinary Machine services', () => {
 
     await handlers.get(RPC_METHODS.DAEMON_TERMINAL_INPUT)?.({ terminalId, data: 'pwd\r' }, context);
     await handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESIZE)?.({ terminalId, cols: 120, rows: 40 }, context);
-    spawned[0]!.emitData('ready');
-    await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ)?.({ terminalId, cursor: 0 }, context))
-      .resolves.toMatchObject({ ok: true, events: [{ t: 'data', data: 'ready' }] });
+    spawned[0]!.emitData(Buffer.from('ready'));
+    await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES)?.({ terminalId, byteOffset: 0 }, context))
+      .resolves.toMatchObject({ ok: true, frames: [expect.objectContaining({ t: 'bytes', data: Buffer.from('ready').toString('base64') })] });
     await expect(handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESTART)?.({ terminalKey: 'runner-terminal', cwd: 'nested' }, context)).resolves.toMatchObject({ ok: true, reused: false });
     const restarted = terminal.list().find(candidate => candidate.sessionId === 'runner-session')!;
     expect(restarted.terminalId).not.toBe(terminalId);

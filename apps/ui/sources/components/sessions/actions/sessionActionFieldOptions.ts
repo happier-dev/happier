@@ -1,5 +1,5 @@
-import type { ActionInputFieldHint } from '@happier-dev/protocol';
-import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import type { InputFieldHint  as ActionInputFieldHint} from '@happier-dev/protocol/inputs/inputFields';
+import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionFieldOption } from './ActionInputFields';
 import type { InputFieldOptionsState } from './inputFieldOptionsStore';
 import type { InputOptionsConsumerV1 } from '@happier-dev/protocol/inputs';
@@ -10,14 +10,15 @@ import { localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
 import { UsageQuerySchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { formatUsageCalendarPeriod } from '@/sync/domains/usage/usageCalendarPresentation';
 
-export type InputFieldOptionsContext = Readonly<{ actionId?: string; consumer?: InputOptionsConsumerV1; draftInput?: Readonly<Record<string, unknown>>;
+export type InputFieldOptionsContext = Readonly<Pick<PublicActionInputById['action.options.resolve'], 'query' | 'cursor'> & {
+    actionId?: string; consumer?: InputOptionsConsumerV1; draftInput?: Readonly<Record<string, unknown>>;
     /** Check these picked values only: a source that can answer them directly does not read its whole inventory. */
     values?: readonly JsonValue[] }>;
 export type ResolveSessionActionFieldOptions = ((
-    field: Pick<ActionInputFieldHint, 'optionsSourceId' | 'options' | 'inputType' | 'connectedAccountOptions'> & { path?: string },
+    field: Pick<ActionInputFieldHint, 'optionsSourceId' | 'options' | 'inputType' | 'connectedAccountOptions' | 'optionsDraftDependencies'> & { path?: string },
     context?: InputFieldOptionsContext,
 ) => readonly ActionFieldOption[]) & Readonly<{
-    state?: (field: Pick<ActionInputFieldHint, 'path' | 'optionsSourceId' | 'options' | 'inputType' | 'connectedAccountOptions'>, context?: InputFieldOptionsContext) => InputFieldOptionsState;
+    state?: (field: Pick<ActionInputFieldHint, 'path' | 'optionsSourceId' | 'options' | 'inputType' | 'connectedAccountOptions' | 'optionsDraftDependencies'>, context?: InputFieldOptionsContext) => InputFieldOptionsState;
     retry?: () => void;
     pickerContext?: InputTypePickerHostContext;
 }>;
@@ -50,8 +51,3 @@ export function buildSessionActionFieldOptionsResolver(lists: SessionActionField
         : projected[field.optionsSourceId] ?? EMPTY_OPTIONS;
 }
 
-/** Changes only when option content can change row geometry; availability is interaction-only. */
-export function buildSessionActionFieldOptionsHeightSignature(lists: SessionActionFieldOptionLists): string {
-    return JSON.stringify(Object.entries(lists).map(([key, options]) => [key,
-        options.map((option) => [actionInputOptionValueKey(option.value), option.label, option.description])]));
-}

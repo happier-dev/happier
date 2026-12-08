@@ -1,173 +1,184 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountAuthenticationContext, ConnectedAccountMaterialization, ConnectedAccountReadContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
+import { PluginError, type PluginAccountApi } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import type {
+  ConnectedAccountHealthResult, ConnectedAccountMaterialization, ConnectedAccountMaterializationRequest,
+  ConnectedAccountPortableReadContext, ConnectedAccountPortableRuntime, ConnectedAccountReadContext, ConnectedAccountRuntime,
+} from '@happier-dev/plugin-sdk/connected-accounts';
+import { readVercelQuota } from './quota.js';
+import { diagnostic, discover, identifier, object, operationSignal, origin, parseBody, probe, scopeOf, send, settleScope, stageToken, validToken } from './probe.js';
+import { refreshVercelOAuth, revokeVercelOAuth, vercelOAuthMode, vercelOAuthStatus } from './oauth.js';
 
 export const ACCOUNT_ID = 'vercel-account';
-export const ACCOUNT_PURPOSE = 'cloud-api';
-const origin = 'https://api.vercel.com';
-const scopeKeys = ['VERCEL_TEAM_ID', 'VERCEL_PROJECT_ID'] as const;
-const diagnostic = { code: 'credential_unavailable', severity: 'error' as const,
-  message: 'Vercel API access could not be confirmed. Check the token, team, and project.' };
-type AccountScope = { teamId: string; projectId: string };
-type Invocation = Pick<PluginInvocationContext, 'services' | 'signal'>;
+const gatewayOrigin = 'https://ai-gateway.vercel.sh';
+const gatewayTeamHeader = 'x-vercel-ai-gateway-team';
+const gatewayTeamQueryParameter = 'teamId';
 
-function failure(code: 'credential_unavailable' | 'provider_unavailable' | 'invalid_request') {
-  return Object.assign(new Error(code), { code });
-}
-
-function validToken(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && !/\s/u.test(value);
-}
-
-function configuredScope(values: Readonly<Record<string, unknown>>): AccountScope | null {
-  const { teamId, projectId } = values;
-  if (typeof teamId !== 'string' || !teamId.trim() || /[\r\n]/u.test(teamId)
-    || typeof projectId !== 'string' || !projectId.trim() || /[\r\n]/u.test(projectId)) return null;
-  return { teamId: teamId.trim(), projectId: projectId.trim() };
-}
-
-/** Both IDs come from the host's exact selected Connected Account, never launch input. */
-export async function readAccountScope(context: Invocation): Promise<AccountScope> {
-  context.signal.throwIfAborted();
-  try {
-    const material = await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
-      { kind: 'environment', keys: scopeKeys }, { signal: context.signal });
-    context.signal.throwIfAborted();
-    const scope = material.kind === 'environment'
-      ? configuredScope({ teamId: material.env.VERCEL_TEAM_ID, projectId: material.env.VERCEL_PROJECT_ID }) : null;
-    if (!scope) throw failure('credential_unavailable');
-    return scope;
-  } catch {
-    context.signal.throwIfAborted();
-    throw failure('credential_unavailable');
-  }
-}
-
-/** Vendor IO stays on host HTTP; each request captures its own admitted credential. */
-export function nativeFetch(context: Invocation, token?: string): typeof fetch {
-  return async (input, init) => {
-    context.signal.throwIfAborted();
-    let url: URL;
-    try { url = new URL(input instanceof Request ? input.url : String(input)); }
-    catch { throw failure('provider_unavailable'); }
-    if (url.origin !== origin || url.username || url.password) throw failure('provider_unavailable');
-    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-    if (!['GET', 'POST', 'DELETE', 'PATCH'].includes(method)) throw failure('invalid_request');
-    let request: Request;
-    try { request = new Request(input, init); }
-    catch { throw failure('invalid_request'); }
-    const signal = AbortSignal.any([context.signal, request.signal]);
-    signal.throwIfAborted();
-    let authorization: string | null;
-    try {
-      const material = token === undefined
-        ? await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
-          { kind: 'httpHeaders', origin, headerNames: ['authorization'] }, { signal })
-        : validToken(token) ? { kind: 'httpHeaders' as const, headers: { Authorization: `Bearer ${token}` } } : null;
-      authorization = material?.kind === 'httpHeaders' ? new Headers(material.headers).get('authorization') : null;
-      if (!authorization) throw failure('credential_unavailable');
-    } catch {
-      signal.throwIfAborted();
-      throw failure('credential_unavailable');
-    }
-    signal.throwIfAborted();
-    const headers = new Headers(request.headers);
-    headers.set('authorization', authorization);
-    try {
-      const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer());
-      signal.throwIfAborted();
-      const response = await context.services.http.request({ url: request.url, method: method as HttpMethod,
-        headers: Object.fromEntries(headers.entries()), redirect: 'error', ...(body === undefined ? {} : { body }),
-      }, { signal });
-      signal.throwIfAborted();
-      if (response.finalUrl !== request.url || (response.status >= 300 && response.status < 400)) {
-        throw failure('provider_unavailable');
-      }
-      return new Response(response.status === 204 || response.status === 205 ? null : new Uint8Array(response.body),
-        { status: response.status, headers: response.headers });
-    } catch {
-      signal.throwIfAborted();
-      throw failure('provider_unavailable');
-    }
-  };
-}
-
-// Official REST v9 project lookup: https://vercel.com/docs/rest-api/projects/find-a-project-by-id-or-name
-async function confirm(token: string, context: ConnectedAccountAuthenticationContext | ConnectedAccountReadContext, signal: AbortSignal) {
-  signal.throwIfAborted();
-  const scope = configuredScope(context.configuration.values);
-  if (!scope) return 'reconnectRequired' as const;
-  try {
-    const url = new URL(`${origin}/v9/projects/${encodeURIComponent(scope.projectId)}`);
-    url.searchParams.set('teamId', scope.teamId);
-    const response = await nativeFetch({ services: context.services, signal }, token)(url);
-    if ([401, 403, 404].includes(response.status)) return 'reconnectRequired' as const;
-    if (!response.ok) return 'unavailable' as const;
-    const project: unknown = await response.json();
-    return typeof project === 'object' && project !== null && 'id' in project && project.id === scope.projectId
-      ? 'connected' as const : 'reconnectRequired' as const;
-  } catch {
-    signal.throwIfAborted();
-    return 'unavailable' as const;
-  }
-}
-
-async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }) {
-  const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
+async function health(context: ConnectedAccountReadContext, options?: { signal?: AbortSignal }): Promise<ConnectedAccountHealthResult> {
+  const signal = operationSignal(context, options?.signal);
   signal.throwIfAborted();
   try {
     const token = await context.credentials.get('token', { signal });
     signal.throwIfAborted();
-    const status = validToken(token) ? await confirm(token, context, signal) : 'reconnectRequired' as const;
-    return status === 'connected' ? { status, displayName: 'Vercel' } : { status, diagnostic };
-  } catch {
+    if (!validToken(token)) return { status: 'reconnectRequired', diagnostic: diagnostic('vercel_invalid_token', 'Reconnect Vercel with a personal access token.') };
+    const result = await probe(token, scopeOf(context), context, signal);
+    return result.status === 'rejected' ? { status: 'reconnectRequired', diagnostic: result.diagnostic } : result;
+  } catch (error) {
     signal.throwIfAborted();
-    return { status: 'unavailable' as const, diagnostic };
+    return { status: 'unavailable', diagnostic: {
+      ...diagnostic('vercel_unavailable', 'The Vercel connection could not be checked.'),
+      details: { failureCause: projectActionFailureCauseV1(error, 'machine.account.health') },
+    } };
   }
 }
 
+async function materialize(
+  request: ConnectedAccountMaterializationRequest,
+  context: ConnectedAccountPortableReadContext,
+  options?: { signal?: AbortSignal },
+): Promise<ConnectedAccountMaterialization> {
+  const signal = operationSignal(context, options?.signal);
+  signal.throwIfAborted();
+  if (request.kind === 'environment') {
+    const scope = scopeOf(context);
+    if (!scope) throw new PluginError({ code: 'credential_unavailable' });
+    const values: Readonly<Record<string, string | undefined>> = {
+      VERCEL_TEAM_ID: scope.teamId, VERCEL_PROJECT_ID: scope.projectId,
+    };
+    const env: Record<string, string> = {};
+    for (const key of request.keys) {
+      const value = Object.hasOwn(values, key) ? values[key] : undefined;
+      if (value === undefined) throw new PluginError({ code: 'credential_unavailable' });
+      env[key] = value;
+    }
+    return { kind: 'environment', env };
+  }
+  if (request.kind !== 'httpHeaders' || (request.origin !== origin && request.origin !== gatewayOrigin)) {
+    throw new PluginError({ code: 'credential_unavailable' });
+  }
+  const headerNames = request.headerNames.map(name => name.toLowerCase());
+  const isGatewayOrigin = request.origin === gatewayOrigin;
+  const queryParameterNames = request.queryParameterNames ?? [];
+  if (headerNames.some(name => name !== 'authorization' && !(isGatewayOrigin && name === gatewayTeamHeader))
+    || queryParameterNames.some(name => !isGatewayOrigin || name !== gatewayTeamQueryParameter)) {
+    throw new PluginError({ code: 'credential_unavailable' });
+  }
+  if (headerNames.length === 0 && queryParameterNames.length === 0) return { kind: 'httpHeaders', headers: {} };
+  const headers: Record<string, string> = {};
+  const wantsTeamHeader = headerNames.includes(gatewayTeamHeader);
+  const wantsTeamQuery = queryParameterNames.includes(gatewayTeamQueryParameter);
+  const scope = wantsTeamHeader || wantsTeamQuery ? scopeOf(context) : null;
+  if ((wantsTeamHeader || wantsTeamQuery) && !scope) throw new PluginError({ code: 'credential_unavailable' });
+  if (wantsTeamHeader && scope) headers[gatewayTeamHeader] = scope.teamId;
+  try {
+    const token = await context.credentials.get('token', { signal });
+    // Only a sign-in grant expires; personal tokens carry no expiry here.
+    const storedExpiry = await context.credentials.get('expiresAtMs', { signal });
+    const expiresAt = storedExpiry === null ? undefined : Number(storedExpiry);
+    signal.throwIfAborted();
+    if (!validToken(token) || (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()))) {
+      throw new PluginError({ code: 'credential_unavailable' });
+    }
+    if (headerNames.includes('authorization')) headers.authorization = `Bearer ${token}`;
+    return { kind: 'httpHeaders', headers,
+      ...(wantsTeamQuery && scope ? { facts: { [gatewayTeamQueryParameter]: scope.teamId } } : {}),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    };
+  } catch {
+    signal.throwIfAborted();
+    throw new PluginError({ code: 'credential_unavailable' });
+  }
+}
+
+const prepareScopeChange: NonNullable<ConnectedAccountPortableRuntime['prepareScopeChange']> = async ({ values, selection }, context) => {
+  const teamId = values.teamId;
+  if (!identifier(teamId) || (selection?.scopes.length && !selection.scopes.some(scope => scope.id === teamId))) {
+    return { status: 'refused', diagnostic: diagnostic('connected_account_configuration_invalid', 'Choose a listed Vercel team.') };
+  }
+  const token = await context.credentials.get('token', { signal: context.signal });
+  if (!validToken(token)) {
+    return { status: 'refused', diagnostic: diagnostic('vercel_invalid_token', 'Reconnect Vercel to restore the credential.') };
+  }
+  // The membership list can include teams this token cannot use. The exact
+  // team read with the saved credential is the vendor's grant decision.
+  const checked = await probe(token, { teamId }, context, context.signal, context.configuration.target.modeId === 'oauth');
+  if (checked.status !== 'connected') {
+    const { code } = checked.diagnostic;
+    return { status: 'refused', diagnostic: code === 'vercel_missing_permission' || code === 'vercel_scope_unavailable'
+      || code === 'vercel_permissions_update_required'
+      ? diagnostic(CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT, 'Reconnect Vercel to grant access to this team.')
+      : checked.diagnostic };
+  }
+  return { status: 'accepted', values: { teamId }, selectedScopeId: teamId, organizationId: teamId,
+    ...(checked.displayName ? { displayName: checked.displayName } : {}) };
+};
+
 export const connectedAccountRuntime: ConnectedAccountRuntime = {
+  prepareScopeChange,
   authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
-    const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
+    const signal = operationSignal(context, options?.signal);
     signal.throwIfAborted();
     const supplied = input.fields.token;
     const token = supplied?.trim();
-    if (typeof supplied !== 'string' || /[\r\n]/u.test(supplied) || !validToken(token)) return { status: 'rejected', diagnostic };
-    const status = await confirm(token, context, signal);
-    if (status === 'unavailable') return { status, diagnostic };
-    if (status !== 'connected') return { status: 'rejected', diagnostic };
+    if (typeof supplied !== 'string' || /[\r\n]/u.test(supplied) || !validToken(token)) {
+      return { status: 'rejected', diagnostic: diagnostic('vercel_invalid_token', 'Enter a Vercel personal access token.') };
+    }
+    if (context.configuration.values.teamId === undefined) return await discover(token, context, signal);
+    const scope = scopeOf(context);
+    const result = await probe(token, scope, context, signal);
+    if (result.status !== 'connected') return result;
+    // A team without a project offers its projects next: Sandboxes need one (DESIGN-ACCEPT-OWNED-1202 §3).
+    return await stageToken(context, token, signal) ?? await settleScope(context, token, scope, result, signal);
+  },
+  // Continues a discovered team choice with the token already staged in this attempt.
+  async reconcile(context, options) {
+    const signal = operationSignal(context, options?.signal);
     signal.throwIfAborted();
-    try { await context.attemptCredentials.set('token', token, { signal }); }
+    let token: string | null;
+    try { token = await context.attemptCredentials.get('token', { signal }); }
     catch {
       signal.throwIfAborted();
-      return { status: 'unavailable', diagnostic };
+      return { status: 'unavailable', diagnostic: diagnostic('vercel_credential_storage_unavailable', 'The Vercel token could not be read from this connection attempt. Try the connection again.') };
     }
+    if (!validToken(token)) return { status: 'rejected', diagnostic: diagnostic('vercel_invalid_token', 'Paste the Vercel access token again.') };
+    const scope = scopeOf(context);
+    return await settleScope(context, token, scope, await probe(token, scope, context, signal), signal);
+  } }, oauth: vercelOAuthMode } },
+  status: (context, options) => context.configuration.target.modeId === 'oauth' ? vercelOAuthStatus(context, options) : health(context, options),
+  quota: readVercelQuota,
+  // Personal tokens do not rotate: the existing host refresh operation probes
+  // the retained token; an expired/revoked token requires explicit reconnect.
+  // A sign-in grant rotates through the refresh_token grant.
+  refresh: (context, options) => context.configuration.target.modeId === 'oauth' ? refreshVercelOAuth(context, options) : health(context, options),
+  async revoke(context, options) {
+    if (context.configuration.target.modeId === 'oauth') return revokeVercelOAuth(context, options);
+    const signal = operationSignal(context, options?.signal);
     signal.throwIfAborted();
-    return { status: 'connected', displayName: 'Vercel', scopes: [] };
-  } } } },
-  status: health,
-  refresh: health,
-  async revoke() { return { status: 'remoteUnsupported' }; },
-  async materialize(request, context, options): Promise<ConnectedAccountMaterialization> {
-    const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
-    signal.throwIfAborted();
-    if (request.kind === 'environment' && request.keys.every(key => scopeKeys.some(allowed => key === allowed))) {
-      const scope = configuredScope(context.configuration.values);
-      if (!scope) throw failure('credential_unavailable');
-      const values = { VERCEL_TEAM_ID: scope.teamId, VERCEL_PROJECT_ID: scope.projectId };
-      return { kind: 'environment', env: Object.fromEntries(request.keys.map(key => [key, values[key as keyof typeof values]])) };
-    }
-    if (request.kind !== 'httpHeaders' || request.origin !== origin
-      || request.headerNames.some(name => name.toLowerCase() !== 'authorization')) throw failure('credential_unavailable');
-    if (request.headerNames.length === 0) return { kind: 'httpHeaders', headers: {} };
+    const manual = { status: 'remoteUnsupported' as const, diagnostic: diagnostic('vercel_manual_revoke_required', 'Revoke this token at https://vercel.com/account/tokens. Project-scoped tokens may not manage user tokens.') };
     try {
       const token = await context.credentials.get('token', { signal });
       signal.throwIfAborted();
-      if (!validToken(token)) throw failure('credential_unavailable');
-      return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` } };
-    } catch {
-      signal.throwIfAborted();
-      throw failure('credential_unavailable');
-    }
+      if (!validToken(token)) return manual;
+      // Official DELETE v3 token contract explicitly supports "current".
+      // https://vercel.com/docs/rest-api/authentication/delete-an-authentication-token
+      const response = await send(context, token, `${origin}/v3/user/tokens/current`, 'DELETE', signal);
+      const body = response.status === 200 ? parseBody(response) : null;
+      if (response.status === 200 && object(body) && identifier(body.tokenId)) return { status: 'remoteRevoked' };
+      if (response.status === 403) return { status: 'remoteUnsupported', diagnostic: diagnostic('vercel_missing_permission', 'This token cannot revoke itself. Revoke it at https://vercel.com/account/tokens.') };
+      if ([400, 401, 404, 410].includes(response.status)) return manual;
+    } catch { signal.throwIfAborted(); }
+    return { status: 'outcomeUnknown', diagnostic: diagnostic('vercel_revocation_unknown', 'Vercel did not confirm token revocation. Check the token page before retrying.') };
   },
+  materialize,
 };
+
+export const connectedAccountPortableRuntime: ConnectedAccountPortableRuntime = {
+  authentication: connectedAccountRuntime.authentication,
+  materialize,
+  prepareScopeChange,
+};
+
+/** Portable Account activation; native health and revocation keep their existing host. */
+export function activate(api: PluginAccountApi): void {
+  api.connectedAccounts.register(ACCOUNT_ID, connectedAccountPortableRuntime);
+}

@@ -1,14 +1,19 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
+    type TeamActionIdV1,
     type TeamMembershipV1,
     type TeamRoleV1,
 } from '@happier-dev/protocol/teams';
 
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeader, PageHeaderPlaceholder } from '@/components/ui/layout/PageHeader';
+import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useTeamsDirectoryRow } from '@/hooks/teams/useTeamsDirectoryRow';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
@@ -18,8 +23,10 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { teamReadFailureLabel } from '@/components/settings/teams/teamMutationPresentation';
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { useTeamReadFailureAction } from '@/components/settings/teams/useTeamReadFailureAction';
 import { useTeamMemberGroups, type TeamMemberGroups } from '@/hooks/teams/useTeamMemberGroups';
+import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import {
     getTeamMember,
@@ -28,12 +35,14 @@ import {
     setTeamMemberManagement,
     setTeamMemberRole,
     suspendTeamMember,
+    type TeamMemberChangeContinuation,
 } from '@/sync/ops/teams/teamMemberOperations';
 import {
     isTeamActionApprovalPendingError,
     type HomeDomainFailure,
 } from '@/sync/ops/teams/teamActionClient';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { getTeamMembersSnapshot, teamMembersQueryKey } from '@/sync/store/teams/teamsSnapshots';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { getPreferredLanguage, t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
@@ -46,17 +55,71 @@ import {
     teamRoleDescription,
     teamRoleLabel,
 } from '../teamLabels';
-import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import { teamDirectorySourcePath, teamGroupDetailPath, teamIdentityConnectionPath } from '../teamsRoutes';
 import { useDirectoryAdministration } from '../identity/useDirectoryAdministration';
+import { TeamMemberSeatSection, useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
 import type { TeamMemberSectionRenderer } from './teamMemberSectionContext';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     resolveTeamMemberManagementChoices,
+    teamMemberRefusalAction,
+    teamMemberRefusalLabel,
     type TeamMemberManagementChoiceId,
 } from './teamMemberPresentation';
 
 const MEMBER_HEADER_AVATAR_SIZE = 44;
+/** A representative date for the pending "Joined …" fact: only its width is drawn. */
+const REPRESENTATIVE_JOINED_AT = Date.UTC(2026, 8, 30);
+
+/**
+ * A person's page header while the Team or the person is read: their avatar's place, a pending name and the
+ * facts the arriving header draws, so the person's own header lands where this one stood (never the Members
+ * sub-page header first).
+ */
+const TeamMemberLoadingHeader = React.memo(function TeamMemberLoadingHeader(props: Readonly<{
+    /** The Team's name once known (its directory row or the read Team); pending until then. */
+    teamName: string | null;
+    homeName: string | undefined;
+}>) {
+    const { theme } = useUnistyles();
+    const reducedMotion = useReducedMotionPreference();
+    return (
+        <PageHeaderPlaceholder
+            testID="team-member-identity-loading"
+            alwaysShowTitle
+            leading={(
+                <HappierSkeletonBlock
+                    testID="team-member-identity-loading-avatar"
+                    color={theme.colors.surface.skeleton}
+                    reducedMotion={reducedMotion}
+                    width={MEMBER_HEADER_AVATAR_SIZE}
+                    height={MEMBER_HEADER_AVATAR_SIZE}
+                    radius={MEMBER_HEADER_AVATAR_SIZE / 2}
+                />
+            )}
+            meta={[
+                { key: 'role', text: teamRoleLabel('member'), pending: true },
+                { key: 'joined', text: t('teams.members.joined', {
+                    when: formatCalendarDate(REPRESENTATIVE_JOINED_AT, getPreferredLanguage()),
+                }), pending: true },
+                // The exact Team and Home, as the person's header says them.
+                props.teamName !== null
+                    ? { key: 'team', text: props.teamName }
+                    : { key: 'team', text: t('teams.title'), pending: true },
+                ...(props.homeName ? [{ key: 'home', icon: 'house' as const, text: props.homeName }] : []),
+            ]}
+        />
+    );
+});
+/** While the Team is read: its directory row names it when this device holds one. */
+const TeamMemberTeamLoadingHeader = React.memo(function TeamMemberTeamLoadingHeader(props: Readonly<{
+    teamId: string;
+    homeName: string | undefined;
+    scope: ServerAccountScope | null;
+}>) {
+    const row = useTeamsDirectoryRow(props.scope, props.teamId);
+    return <TeamMemberLoadingHeader teamName={row?.name ?? null} homeName={props.homeName} />;
+});
 
 type MembershipLoad =
     | Readonly<{ kind: 'loading' }>
@@ -64,6 +127,8 @@ type MembershipLoad =
     | Readonly<{ kind: 'ready'; membership: TeamMembershipV1 }>;
 
 const LOADING: MembershipLoad = Object.freeze({ kind: 'loading' as const });
+/** The person's Groups hold at most this many rows while they are read. */
+const MEMBER_GROUPS_RESERVE_MAX = 2;
 const UNAVAILABLE: MembershipLoad = Object.freeze({ kind: 'unavailable' as const });
 
 /** The fixed order roles are offered in, most authority first. */
@@ -85,10 +150,14 @@ const MemberGroupsSection = React.memo(function MemberGroupsSection(props: Reado
     groups: TeamMemberGroups;
 }>) {
     const router = useRouter();
-    const readFailureAction = useTeamReadFailureAction();
     const { context, groups } = props;
+    const readFailureAction = useTeamReadFailureAction(context.address);
+    const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
 
     if (!context.team.capabilities.viewRoster) return null;
+    // The Team summary counts its Groups: a person can be in at most that many, so a Team with none says so at once,
+    // and a waiting list reserves no more rows than could arrive.
+    const teamGroups = context.team.counts?.groups ?? null;
 
     // A still-loading list is not an empty one, and an unreachable Home is not an empty one
     // either: each says exactly what it knows, in the section's own place.
@@ -98,7 +167,7 @@ const MemberGroupsSection = React.memo(function MemberGroupsSection(props: Reado
             kind="error"
             size="line"
             title={teamReadFailureLabel(groups.error)}
-            action={readFailureAction(groups.error, { onPress: () => void groups.reload(), testIDPrefix: 'team-member-groups' })}
+            action={readFailureAction(groups.error, { onPress: () => void groups.reload(), testIDPrefix: 'team-member-groups', reloadsFirstPage: true })}
             accessibilitySemantics="alert"
         />
     ) : null;
@@ -106,22 +175,20 @@ const MemberGroupsSection = React.memo(function MemberGroupsSection(props: Reado
     return (
         <ItemGroup title={t('teams.members.detailGroups')}>
             {groups.rows.map((group) => {
+                // The Home lists only effective Groups, so an archived Group is never here.
                 const managedBy = groupManagementLabel(group);
-                const archived = group.archivedAt !== null;
                 return (
                     <Item
                         key={group.id}
                         testID={`team-member-group:${group.id}`}
-                        title={group.name}
-                        subtitle={[managedBy, archived ? t('teams.directory.archivedBadge') : null]
-                            .filter((part): part is string => part !== null)
-                            .join(' · ') || undefined}
+                        title={groupDisplayNames.get(group.id) ?? t('common.unavailable')}
+                        subtitle={managedBy ?? undefined}
                         onPress={() => router.push(teamGroupDetailPath(context.address, group.id))}
                     />
                 );
             })}
             {/* Rows already read stay on screen through a failure. */}
-            {failure ?? (groups.rows.length > 0 ? null : groups.status === 'ready' ? (
+            {failure ?? (groups.rows.length > 0 ? null : groups.status === 'ready' || groups.status === 'refreshing' || teamGroups === 0 ? (
                 <SurfaceStateCard
                     testID="team-member-groups-empty"
                     kind="empty"
@@ -132,7 +199,7 @@ const MemberGroupsSection = React.memo(function MemberGroupsSection(props: Reado
                 <ItemLoadStateRows
                     testID="team-member-groups-loading"
                     state={{ kind: 'loading' }}
-                    rows={2}
+                    rows={Math.min(teamGroups ?? MEMBER_GROUPS_RESERVE_MAX, MEMBER_GROUPS_RESERVE_MAX)}
                     accessibilityLabel={t('teams.members.detailGroups')}
                 />
             ))}
@@ -248,12 +315,27 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
 }>) {
     const router = useRouter();
     const { context, membershipId } = props;
-    const [load, setLoad] = React.useState<MembershipLoad>(LOADING);
+    const readFailureAction = useTeamReadFailureAction(context.address);
+    // The roster this device already read holds this person's row: the page opens on it (last-known) while the
+    // Home is asked for the current membership, instead of a "Members" header that the person's own replaces.
+    const [load, setLoad] = React.useState<MembershipLoad>(() => {
+        const known = getTeamMembersSnapshot(context.scope, context.address, teamMembersQueryKey('all'))?.data
+            ?.find((membership) => membership.id === membershipId);
+        return known ? Object.freeze({ kind: 'ready' as const, membership: known }) : LOADING;
+    });
     const [readFailure, setReadFailure] = React.useState<HomeDomainFailure | null>(null);
+    const readStateRef = React.useRef({ load, readFailure });
+    readStateRef.current = { load, readFailure };
     const [busy, setBusy] = React.useState(false);
     const transitionInFlightRef = React.useRef(false);
     /** The Home's own refusal, kept until the next attempt clears it. */
-    const [notice, setNotice] = React.useState<string | null>(null);
+    const [mutationFailure, setMutationFailure] = React.useState<HomeDomainFailure | null>(null);
+    const notice = mutationFailure ? teamMemberRefusalLabel(mutationFailure) : null;
+    /** The role or reactivation the Home queued behind a paid seat; nothing moved yet. */
+    const [seatRequested, setSeatRequested] = React.useState(false);
+    const mutationRecovery = mutationFailure
+        ? teamMemberRefusalAction(mutationFailure, context.address, (href) => router.push(href))
+        : undefined;
     const generation = React.useRef(0);
     const readRequest = React.useRef<AbortController | null>(null);
 
@@ -267,6 +349,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         membershipId,
         enabled: context.team.capabilities.viewRoster,
     });
+    const seatShown = useTeamMemberSeatShown(context);
 
     const reload = React.useCallback(() => {
         const currentGeneration = (generation.current += 1);
@@ -314,10 +397,9 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     // the detail stays mounted.
     React.useEffect(() => subscribeHomeAccountChange((event) => {
         if (event.serverId !== serverId) return;
-        if (event.entityIds !== undefined
-            && !event.entityIds.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return;
+        if (!isTeamHomeAccountChange(event, teamId)) return;
         reload();
-    }), [serverId, reload]);
+    }, { reconnect: { readNotCurrent: () => readStateRef.current.load.kind !== 'ready' || readStateRef.current.readFailure !== null } }), [serverId, reload, teamId]);
 
     /**
      * One place where a membership transition is run. A refused transition
@@ -327,7 +409,15 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
      * moved. The loaded member stays on screen throughout.
      */
     const run = React.useCallback(async (
-        operation: () => Promise<Readonly<{ kind: 'succeeded'; value?: unknown } | { kind: 'failed'; failure: HomeDomainFailure }>>,
+        actionId: TeamActionIdV1,
+        operation: (continuation: TeamMemberChangeContinuation) => Promise<
+            Readonly<
+                | { kind: 'succeeded'; value?: unknown }
+                | { kind: 'failed'; failure: HomeDomainFailure }
+                | { kind: 'seatPending'; requestId: string }
+            >
+        >,
+        onSucceeded?: () => void,
     ) => {
         // The `busy` disabled state only takes effect on the next render, so the
         // ref is what actually closes the same-frame double-activation window on
@@ -335,14 +425,28 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         // twice because a control had not repainted yet.
         if (transitionInFlightRef.current) return;
         transitionInFlightRef.current = true;
-        setNotice(null);
+        setMutationFailure(null);
+        setSeatRequested(false);
         setBusy(true);
         try {
-            const outcome = await operation();
-            if (outcome.kind === 'failed') setNotice(teamMutationFailureLabel(outcome.failure));
+            const outcome = await operation({
+                onApprovalFailed: (code, refusal) => setMutationFailure(
+                    homeDomainFailureFromActionFailure(refusal ?? { errorCode: code }, actionId),
+                ),
+            });
+            if (outcome.kind === 'failed') setMutationFailure(outcome.failure);
+            else if (outcome.kind === 'seatPending') setSeatRequested(true);
+            else if (onSucceeded) {
+                context.refresh();
+                onSucceeded();
+                return;
+            }
         } catch (cause) {
-            if (isTeamActionApprovalPendingError(cause)) context.requestApproval(cause.artifactId);
-            else throw cause;
+            if (isTeamActionApprovalPendingError(cause)) {
+                context.requestApproval(cause.registration);
+                return;
+            }
+            throw cause;
         } finally {
             transitionInFlightRef.current = false;
             setBusy(false);
@@ -367,7 +471,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     ) => {
         if (transitionInFlightRef.current) return;
         transitionInFlightRef.current = true;
-        setNotice(null);
+        setMutationFailure(null);
         setBusy(true);
         let outcome: Awaited<ReturnType<typeof setTeamMemberManagement>>;
         try {
@@ -381,16 +485,14 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
             transitionInFlightRef.current = false;
             setBusy(false);
             if (isTeamActionApprovalPendingError(cause)) {
-                context.requestApproval(cause.artifactId);
+                context.requestApproval(cause.registration);
                 return;
             }
             throw cause;
         }
         transitionInFlightRef.current = false;
         setBusy(false);
-        if (outcome.kind === 'failed') {
-            setNotice(teamMutationFailureLabel(outcome.failure));
-        }
+        if (outcome.kind === 'failed') setMutationFailure(outcome.failure);
         // The Home's answer is authoritative either way: a refusal usually means
         // this projection is already behind.
         reload();
@@ -400,10 +502,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     if (load.kind === 'loading') {
         return (
             <>
-                <PageHeader testID="team-member-header" title={t('teams.tabs.members')} alwaysShowTitle meta={[
-                    { key: 'team', text: context.team.name },
-                    { key: 'home', icon: 'house', text: context.homeName },
-                ]} />
+                <TeamMemberLoadingHeader teamName={context.team.name} homeName={context.homeName} />
                 {props.banners}
                 {/* The page's known first section holds its place while the person is read. */}
                 <ItemGroup title={t('teams.members.roleLabel')}>
@@ -430,7 +529,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                     testID="team-member-unavailable"
                     kind="unavailable"
                     title={readFailure ? teamReadFailureLabel(readFailure) : t('teams.errors.notFound')}
-                    action={readFailure?.retryable ? { label: t('teams.unavailable.retry'), onPress: reload } : undefined}
+                    action={readFailure ? readFailureAction(readFailure, { onPress: reload }) : undefined}
                     accessibilitySemantics="alert"
                 />
             </>
@@ -443,7 +542,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
     const managedBy = membershipManagementLabel(membership);
     // Every control is gated by the host's readiness *and* the server's own
     // per-membership capability. Neither alone is sufficient.
-    const canAct = context.canMutate && !busy;
+    const canAct = context.canMutate && !busy && !context.approvalPending;
     const assignableRoles = membership.capabilities.assignableRoles;
     // Withheld rather than offered and refused; the section says why.
     const ownerWithheld = membership.capabilities.setRole
@@ -469,39 +568,12 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
         },
     };
 
-    const remove = async () => {
-        if (transitionInFlightRef.current) return;
-        transitionInFlightRef.current = true;
-        setNotice(null);
-        setBusy(true);
-        let outcome: Awaited<ReturnType<typeof removeTeamMember>>;
-        try {
-            outcome = await removeTeamMember({
-                scope: context.scope,
-                address: context.address,
-                membershipId: membership.id,
-            });
-        } catch (cause) {
-            transitionInFlightRef.current = false;
-            setBusy(false);
-            if (isTeamActionApprovalPendingError(cause)) {
-                context.requestApproval(cause.artifactId);
-                return;
-            }
-            throw cause;
-        }
-        transitionInFlightRef.current = false;
-        setBusy(false);
-        context.refresh();
-        // A removed lifetime no longer addresses anything,
-        // so success leaves. A refusal keeps the member
-        // on screen with the Home's own reason.
-        if (outcome.kind === 'succeeded') router.back();
-        else {
-            setNotice(teamMutationFailureLabel(outcome.failure));
-            reload();
-        }
-    };
+    const remove = () => run('teams.members.remove', (continuation) => removeTeamMember({
+        scope: context.scope,
+        address: context.address,
+        membershipId: membership.id,
+        ...continuation,
+    }), () => router.back());
 
     const management = membership.management;
     const canOpenSource = management.kind !== 'native' && context.team.capabilities.manageAuthentication;
@@ -520,6 +592,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         id={membership.accountId}
                         size={MEMBER_HEADER_AVATAR_SIZE}
                         imageUrl={membership.account.avatarUrl}
+                        monogram={person.named ? person.name : null}
                     />
                 )}
                 meta={[
@@ -546,20 +619,16 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
             {notice ? (
                 <AttentionBanner
                     testID="team-member-notice"
-                    title={t('homeGovernance.changeFailedTitle')}
-                    description={notice}
+                    title={notice}
+                    action={mutationRecovery ? { ...mutationRecovery, testID: 'team-member-refusal-action' } : undefined}
                     accessibilityLiveRegion="polite"
                 />
             ) : null}
-            {readFailure ? (
+            {readFailure && teamReadFailureLabel(readFailure) !== notice ? (
                 <AttentionBanner
                     testID="team-member-read-failure"
                     title={teamReadFailureLabel(readFailure)}
-                    action={readFailure.retryable ? {
-                        label: t('teams.unavailable.retry'),
-                        onPress: reload,
-                        testID: 'team-member-retry',
-                    } : undefined}
+                    action={readFailureAction(readFailure, { onPress: reload, testIDPrefix: 'team-member' })}
                 />
             ) : null}
 
@@ -568,9 +637,12 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 who changes it. A directory-managed membership says where its role is set. */}
             <ItemGroup
                 title={t('teams.members.roleLabel')}
+                // Where seats are sold, the section says which roles hold one (lab `ts2Member-A`).
                 description={managedBy
                     ? t('teams.members.managedReadOnly')
-                    : ownerWithheld ? t('teams.members.ownerOnlyAction') : undefined}
+                    : ownerWithheld
+                        ? t('teams.members.ownerOnlyAction')
+                        : seatShown ? t('teams.billing.roleSeatDescription') : undefined}
             >
                 {assignableRoles.length > 0 ? (
                     <SegmentedChoiceItem<TeamRoleV1>
@@ -582,7 +654,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         value={membership.role}
                         onChange={(role) => {
                             if (role === membership.role) return;
-                            void run(() => setTeamMemberRole({
+                            void run('teams.members.role.set', (continuation) => setTeamMemberRole({
+                                ...continuation,
                                 scope: context.scope,
                                 address: context.address,
                                 membershipId: membership.id,
@@ -602,13 +675,23 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         subtitle={management.kind === 'native'
                             ? context.team.capabilities.manageMembers
                                 ? teamRoleDescription(membership.role)
-                                : `${teamRoleDescription(membership.role)} ${t('teams.members.roleReadOnly', { team: context.team.name })}`
+                                : `${teamRoleDescription(membership.role)} ${t('teams.members.roleReadOnly')}`
                             : t('teams.members.roleSetBy', { source: management.label })}
                         subtitleLines={0}
                         mode="info"
                         showChevron={false}
                     />
                 )}
+                {seatRequested ? (
+                    <Item
+                        testID="team-member-seat-pending"
+                        title={t('teams.billing.requestedTitle')}
+                        subtitle={t('teams.billing.requestedChange')}
+                        subtitleLines={0}
+                        mode="info"
+                        showChevron={false}
+                    />
+                ) : null}
                 {/* Where an externally owned membership is owned (lab `tsMembers-D`). The source id
                     is navigation, not authority: the directory destination re-checks its own
                     capability, so the row is offered only to a viewer who can reach it. */}
@@ -631,6 +714,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                     onTransfer={(next) => transferManagement(membership, next)}
                 />
             </ItemGroup>
+
+            <TeamMemberSeatSection context={context} membership={membership} busy={busy} />
 
             <MemberGroupsSection context={context} groups={groups} />
 
@@ -658,15 +743,20 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 <ItemGroup surface="none">
                     <SectionButtonRow
                         // The footnote explains the operations this row offers: a suspended member is reactivated, not suspended.
+                        // Where seats are sold it also says what leaving does to the seat: a guest holds none.
                         footnote={membership.status === 'suspended'
                             ? t('teams.members.lifecycleFootnoteSuspended')
-                            : t('teams.members.lifecycleFootnote')}
+                            : !seatShown
+                                ? t('teams.members.lifecycleFootnote')
+                                : membership.role === 'guest'
+                                    ? t('teams.billing.footnoteGuest')
+                                    : t('teams.billing.footnoteSeat')}
                         trailing={membership.capabilities.remove ? (
                             <RoundButton
                                 testID="team-member-remove"
                                 size="small"
                                 display="destructive"
-                                title={t('teams.members.removal.action', { team: context.team.name })}
+                                title={t('teams.members.removal.action')}
                                 disabled={!canAct}
                                 onPress={remove}
                             />
@@ -680,7 +770,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                             title={t('teams.members.suspend')}
                             disabled={!canAct}
                             onPress={async () => {
-                                await run(() => suspendTeamMember({
+                                await run('teams.members.suspend', (continuation) => suspendTeamMember({
+                                    ...continuation,
                                     scope: context.scope,
                                     address: context.address,
                                     membershipId: membership.id,
@@ -696,7 +787,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                             title={t('teams.members.reactivate')}
                             disabled={!canAct}
                             onPress={async () => {
-                                await run(() => reactivateTeamMember({
+                                await run('teams.members.reactivate', (continuation) => reactivateTeamMember({
+                                    ...continuation,
                                     scope: context.scope,
                                     address: context.address,
                                     membershipId: membership.id,
@@ -726,7 +818,10 @@ export const TeamMemberDetailScreen = React.memo(function TeamMemberDetailScreen
     renderEncryptionSection?: TeamMemberSectionRenderer;
 }>) {
     return (
-        <TeamSection serverId={props.serverId} teamId={props.teamId} title={t('teams.tabs.members')} childRendersHeader>
+        <TeamSection serverId={props.serverId} teamId={props.teamId} title={t('teams.tabs.members')} childRendersHeader
+            renderLoadingHeader={(known) => (
+                <TeamMemberTeamLoadingHeader teamId={props.teamId} homeName={known.homeName} scope={known.scope} />
+            )}>
             {(context, banners) => (
                 <MemberDetail
                     context={context}

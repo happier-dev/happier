@@ -1,232 +1,100 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol';
+import { useUnistyles } from 'react-native-unistyles';
+import type { SimulatorDeviceHardwareButtonV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 
 import { IconButton, type IconButtonIconName } from '@/components/ui/buttons/IconButton';
-import {
-    MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS,
-    Popover,
-} from '@/components/ui/popover';
-import { Text } from '@/components/ui/text/Text';
-import { t } from '@/text';
 import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/useSimulatorPreview';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
+import { t } from '@/text';
 
 import { simulatorStreamStyles } from './styles';
+import type { useSimulatorDeviceOperation } from './useSimulatorDeviceOperation';
 
-function ToolbarIconButton(props: Readonly<{
+const RAIL_BUTTONS: readonly Readonly<{
+    button: SimulatorDeviceHardwareButtonV1;
     iconName: IconButtonIconName;
-    label: string;
-    disabled?: boolean;
-    onPress?: () => void;
-    testID: string;
-}>): React.ReactElement {
-    const disabled = props.disabled ?? false;
-    return (
-        <IconButton
-            testID={props.testID}
-            iconName={props.iconName}
-            accessibilityLabel={props.label}
-            tooltip={props.label}
-            size={34}
-            iconSize={16}
-            disabled={disabled}
-            onPress={() => props.onPress?.()}
-        />
-    );
-}
+    label: () => string;
+    testSuffix: string;
+}>[] = [
+    { button: 'home', iconName: 'house', label: () => t('simulatorPreview.toolbar.homeButton'), testSuffix: 'button-home' },
+    { button: 'back', iconName: 'arrow-left', label: () => t('simulatorPreview.toolbar.backButton'), testSuffix: 'button-back' },
+    { button: 'recents', iconName: 'stack', label: () => t('simulatorPreview.toolbar.recentButton'), testSuffix: 'button-recent' },
+];
 
-function supportsInput(viewModel: SimulatorPreviewViewModel, kind: MachineLiveStreamControlSidebandV1['kind']): boolean {
-    return viewModel.controls.supportedInputKinds.includes(kind);
-}
-
-function leaseStatusLabel(viewModel: SimulatorPreviewViewModel): string {
-    if (viewModel.controls.canControl) {
-        return t('streamPlayer.controls.controlling');
-    }
-    if (viewModel.lease.state === 'held-by-other') {
-        return viewModel.lease.holderLabel
-            ? t('simulatorPreview.toolbar.heldByOtherWithHolder', { holder: viewModel.lease.holderLabel })
-            : t('simulatorPreview.toolbar.heldByOther');
-    }
-    return t('streamPlayer.controls.readOnly');
-}
-
+/**
+ * The device's common actions beside its screen: the hardware buttons the producer advertises, a
+ * screenshot that lands in the Session, and frame refresh. Buttons and screenshot are device
+ * operations (Actions), so they work whether or not the person holds input control. Vertical beside
+ * the screen; a horizontal strip under it on a narrow pane.
+ */
 export function SimulatorToolbar(props: Readonly<{
     viewModel: SimulatorPreviewViewModel;
     actions: Partial<SimulatorPreviewActions>;
+    operations: ReturnType<typeof useSimulatorDeviceOperation>;
+    /** The Session a screenshot lands in; without one there is nowhere to put it, so none is offered. */
+    sessionId?: string;
+    orientation?: 'vertical' | 'horizontal';
     testID: string;
-}>): React.ReactElement {
-    const canControl = props.viewModel.controls.canControl;
-    const canWatch = props.viewModel.controls.canWatch;
-    const showAcquire = props.viewModel.lease.state === 'available';
-    const showRelease = props.viewModel.lease.state === 'held-by-me';
-    const showOrientation = canControl && supportsInput(props.viewModel, 'orientation');
-    const showHardwareButton = canControl && supportsInput(props.viewModel, 'hardware_button');
-    const showQuality = props.viewModel.controls.canSetQuality
-        || props.viewModel.controls.canSetFps
-        || props.viewModel.controls.canSetScale;
-    const showOverflow = showRelease || showOrientation || showHardwareButton;
-    const overflowAnchorRef = React.useRef<View | null>(null);
-    const [overflowOpen, setOverflowOpen] = React.useState(false);
+}>): React.ReactElement | null {
+    const { theme } = useUnistyles();
+    const { controls, selectedSimulatorId } = props.viewModel;
+    const horizontal = props.orientation === 'horizontal';
+    const buttons = RAIL_BUTTONS.filter((entry) => controls.hardwareButtons.includes(entry.button));
+    const sessionId = props.sessionId;
+    const canScreenshot = Boolean(sessionId) && controls.deviceOperations.includes('screenshot');
+    const canRefreshFrame = controls.canRequestKeyframe;
+    const deviceGroup = buttons.length > 0 || canScreenshot;
+    if (!selectedSimulatorId || (!deviceGroup && !canRefreshFrame)) return null;
 
+    // The rail's own gap, so stacked targets tile it without overlapping.
+    const gap = theme.space.s8;
+    const gaps = horizontal ? { interactiveTargetGapPx: gap } : { interactiveTargetVerticalGapPx: gap };
+    const { pending, run } = props.operations;
     return (
-        <View testID={props.testID} style={simulatorStreamStyles.toolbar}>
-            <View testID={`${props.testID}-lease`} style={simulatorStreamStyles.toolbarGroup}>
-                <View style={simulatorStreamStyles.readonlyBadge}>
-                    <Text style={simulatorStreamStyles.badgeText}>
-                        {leaseStatusLabel(props.viewModel)}
-                    </Text>
-                </View>
-                {showAcquire ? (
-                    <ToolbarIconButton
-                        iconName="hand"
-                        label={t('simulatorPreview.toolbar.acquireControl')}
-                        onPress={props.actions.acquireLease}
-                        testID={`${props.testID}-acquire-lease`}
-                    />
-                ) : null}
-            </View>
-            <View testID={`${props.testID}-stream`} style={simulatorStreamStyles.toolbarGroup}>
-                {props.viewModel.controls.canRequestKeyframe ? (
-                    <ToolbarIconButton
-                        iconName="arrow-clockwise"
-                        disabled={!canWatch}
-                        label={t('simulatorPreview.toolbar.refreshFrame')}
-                        onPress={canWatch ? props.actions.requestKeyframe : undefined}
-                        testID={`${props.testID}-request-keyframe`}
-                    />
-                ) : null}
-                {props.viewModel.controls.canRequestSnapshot ? (
-                    <ToolbarIconButton
-                        iconName="camera"
-                        disabled={!canWatch}
-                        label={t('simulatorPreview.toolbar.snapshot')}
-                        onPress={canWatch ? props.actions.requestSnapshot : undefined}
-                        testID={`${props.testID}-request-snapshot`}
-                    />
-                ) : null}
-                {showQuality ? (
-                    <View testID={`${props.testID}-quality`} style={simulatorStreamStyles.toolbarQualityGroup}>
-                        <Text style={simulatorStreamStyles.badgeText}>{t('simulatorPreview.toolbar.quality')}</Text>
-                        {props.viewModel.controls.canSetQuality ? (
-                            <ToolbarIconButton
-                                iconName="cell-signal-high"
-                                disabled={!canWatch}
-                                label={t('simulatorPreview.toolbar.reduceBandwidth')}
-                                onPress={canWatch ? props.actions.lowerQuality : undefined}
-                                testID={`${props.testID}-lower-quality`}
-                            />
-                        ) : null}
-                        {props.viewModel.controls.canSetFps ? (
-                            <ToolbarIconButton
-                                iconName="speedometer"
-                                disabled={!canWatch}
-                                label={t('simulatorPreview.toolbar.fps')}
-                                onPress={canWatch ? props.actions.setFps : undefined}
-                                testID={`${props.testID}-set-fps`}
-                            />
-                        ) : null}
-                        {props.viewModel.controls.canSetScale ? (
-                            <ToolbarIconButton
-                                iconName="resize"
-                                disabled={!canWatch}
-                                label={t('simulatorPreview.toolbar.scale')}
-                                onPress={canWatch ? props.actions.setScale : undefined}
-                                testID={`${props.testID}-set-scale`}
-                            />
-                        ) : null}
-                    </View>
-                ) : null}
-            </View>
-            {showOverflow ? (
-                <View ref={overflowAnchorRef} testID={`${props.testID}-overflow-anchor`}>
-                    <IconButton
-                        testID={`${props.testID}-overflow`}
-                        iconName="dots-three"
-                        accessibilityLabel={t('simulatorPreview.toolbar.moreControls')}
-                        tooltip={t('simulatorPreview.toolbar.moreControls')}
-                        size={34}
-                        iconSize={16}
-                        onPress={() => setOverflowOpen((current) => !current)}
-                    />
-                    <Popover
-                        open={overflowOpen}
-                        anchorRef={overflowAnchorRef}
-                        placement="top"
-                        onRequestClose={() => setOverflowOpen(false)}
-                        portal={MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS}
-                    >
-                        {() => (
-                            <View testID={`${props.testID}-overflow-panel`} style={simulatorStreamStyles.toolbarOverflowPanel}>
-                                {showRelease ? (
-                                    <ToolbarIconButton
-                                        iconName="lock-open"
-                                        label={t('simulatorPreview.toolbar.releaseControl')}
-                                        onPress={props.actions.releaseLease}
-                                        testID={`${props.testID}-release-lease`}
-                                    />
-                                ) : null}
-                                {showRelease ? (
-                                    <ToolbarIconButton
-                                        iconName="clock"
-                                        label={t('simulatorPreview.toolbar.renewControl')}
-                                        onPress={props.actions.renewLease}
-                                        testID={`${props.testID}-renew-lease`}
-                                    />
-                                ) : null}
-                                {showOrientation ? (
-                                    <ToolbarIconButton
-                                        iconName="device-mobile"
-                                        label={t('simulatorPreview.toolbar.rotateLeft')}
-                                        onPress={props.actions.rotateLeft}
-                                        testID={`${props.testID}-rotate-left`}
-                                    />
-                                ) : null}
-                                {showHardwareButton ? (
-                                    <ToolbarIconButton
-                                        iconName="radio-button"
-                                        label={t('simulatorPreview.toolbar.homeButton')}
-                                        onPress={props.actions.pressHome}
-                                        testID={`${props.testID}-button-home`}
-                                    />
-                                ) : null}
-                                {showHardwareButton ? (
-                                    <ToolbarIconButton
-                                        iconName="arrow-left"
-                                        label={t('simulatorPreview.toolbar.backButton')}
-                                        onPress={props.actions.pressBack}
-                                        testID={`${props.testID}-button-back`}
-                                    />
-                                ) : null}
-                                {showHardwareButton ? (
-                                    <ToolbarIconButton
-                                        iconName="stack"
-                                        label={t('simulatorPreview.toolbar.recentButton')}
-                                        onPress={props.actions.pressRecent}
-                                        testID={`${props.testID}-button-recent`}
-                                    />
-                                ) : null}
-                                {showHardwareButton ? (
-                                    <ToolbarIconButton
-                                        iconName="speaker-high"
-                                        label={t('simulatorPreview.toolbar.volumeUp')}
-                                        onPress={props.actions.pressVolumeUp}
-                                        testID={`${props.testID}-button-volume-up`}
-                                    />
-                                ) : null}
-                                {showHardwareButton ? (
-                                    <ToolbarIconButton
-                                        iconName="speaker-low"
-                                        label={t('simulatorPreview.toolbar.volumeDown')}
-                                        onPress={props.actions.pressVolumeDown}
-                                        testID={`${props.testID}-button-volume-down`}
-                                    />
-                                ) : null}
-                            </View>
-                        )}
-                    </Popover>
-                </View>
+        <View
+            testID={props.testID}
+            style={[simulatorStreamStyles.rail, horizontal ? simulatorStreamStyles.railHorizontal : null]}
+        >
+            {buttons.map((entry) => (
+                <IconButton
+                    key={entry.button}
+                    testID={`${props.testID}-${entry.testSuffix}`}
+                    iconName={entry.iconName}
+                    variant="plain"
+                    accessibilityLabel={entry.label()}
+                    tooltip={entry.label()}
+                    busy={pending === `hardware:${entry.button}`}
+                    onPress={() => { void run(`hardware:${entry.button}`, selectedSimulatorId, { operation: 'hardware', button: entry.button }); }}
+                    {...gaps}
+                />
+            ))}
+            {canScreenshot && sessionId ? (
+                <IconButton
+                    testID={`${props.testID}-screenshot`}
+                    iconName="camera"
+                    variant="plain"
+                    accessibilityLabel={t('simulatorPreview.device.screenshot')}
+                    tooltip={t('simulatorPreview.device.screenshot')}
+                    busy={pending === 'screenshot'}
+                    onPress={() => { void run('screenshot', selectedSimulatorId, { operation: 'screenshot', sessionId }); }}
+                    {...gaps}
+                />
+            ) : null}
+            {deviceGroup && canRefreshFrame ? (
+                <View style={[simulatorStreamStyles.railDivider, horizontal ? simulatorStreamStyles.railDividerHorizontal : null]} />
+            ) : null}
+            {canRefreshFrame ? (
+                <IconButton
+                    testID={`${props.testID}-request-keyframe`}
+                    iconName="arrow-clockwise"
+                    variant="plain"
+                    accessibilityLabel={t('simulatorPreview.toolbar.refreshFrame')}
+                    tooltip={t('simulatorPreview.toolbar.refreshFrame')}
+                    disabled={!controls.canWatch}
+                    onPress={() => { void props.actions.requestKeyframe?.(); }}
+                    {...gaps}
+                />
             ) : null}
         </View>
     );

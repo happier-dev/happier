@@ -6,9 +6,8 @@ import { uriToFilePath } from '@/platform/fileUri';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { readMachineOnlineGraceMsFromEnv } from '@/utils/sessions/machineUtils';
 import { VoiceLocalSttSchema } from '@/sync/domains/settings/voiceLocalSttSettings';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { waitForTestEvent } from '@/dev/testkit';
@@ -19,6 +18,7 @@ import {
   emitAudioStreamEvent,
   LOCAL_VOICE_STT_PACK_ID,
   localVoiceModelPackFilesystem,
+  localVoiceSpeechOutputBoundary,
   nativeMicRequestPermissionsAsync,
   getStorage,
   loadLocalVoiceEngineWithCompatState,
@@ -28,6 +28,7 @@ import {
   sherpaStreamingPushFrame,
   localVoicePendingEnqueue,
   setPlatformOs,
+  localVoiceHomeId,
   readLocalVoiceMachinePrerequisites,
   setLocalVoiceHttpResponder,
   waitForLocalVoiceBoundaryEvent,
@@ -55,15 +56,11 @@ describe('local voice engine local neural STT (streaming)', () => {
     setPlatformOs('web');
     const storage = await getStorage();
     const heartbeat = storage.getState().machines['machine-1'].activeAt;
-    const readClock = Date.now.bind(Date);
-    // The same unavailable heartbeat must come from the genuine census HTTP
-    // boundary: the canonical presence owner intentionally ignores an older
-    // inactive heartbeat. Expire the admitted heartbeat through the OS clock
-    // using that owner's actual grace, without replacing its decision.
+    // Any later census must agree with the explicit offline publication below.
     setLocalVoiceHttpResponder(request => {
       if (request.path !== '/v1/machines' && request.path !== '/v1/machines/machine-1') return undefined;
       const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: request.accountId ?? 'account-a' }),
-        active: false, activeAt: heartbeat };
+        presenceProtocolVersion: 1, active: false, activeAt: heartbeat };
       return Response.json(request.path === '/v1/machines' ? [machine] : { machine });
     });
     storage.__setState({
@@ -93,10 +90,14 @@ describe('local voice engine local neural STT (streaming)', () => {
     });
 
     const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
-    const graceMs = readMachineOnlineGraceMsFromEnv();
-    vi.spyOn(Date, 'now').mockImplementation(() => readClock() + graceMs + 1);
 
+    // Home-owned presence makes this explicit offline observation authoritative;
+    // a legacy Home without that fact correctly retains its heartbeat grace.
+    storage.getState().applyMachines([{ ...storage.getState().machines['machine-1'],
+      presenceProtocolVersion: 1, active: false, activeAt: Math.max(Date.now(), heartbeat),
+    }], false, { sourceServerId: localVoiceHomeId });
     const beforeCapture = await readLocalVoiceMachinePrerequisites();
+    expect(beforeCapture.selection).toMatchObject({ kind: 'selected_unreachable' });
     await toggleLocalVoiceTurn('s-web-daemon');
     const stateAfterStart = getLocalVoiceState();
     if (stateAfterStart.status === 'recording' || stateAfterStart.status === 'listening') {
@@ -331,6 +332,55 @@ describe('local voice engine local neural STT (streaming)', () => {
     expect(getLocalVoiceState().status, JSON.stringify(getLocalVoiceState())).toBe('recording');
   });
 
+  it('rearms hands-free after an empty recognizer endpoint and clears the notice at End', async () => {
+    const storage = await getStorage();
+    const voice = storage.getState().settings.voice;
+    const config = readLocalDirectVoiceSettings(voice);
+    storage.__setState({ settings: { ...storage.getState().settings, voice: {
+      ...voice, providerId: 'local_direct',
+      providers: { ...voice.providers, local_direct: { schemaVersion: 1, config: {
+        ...config, handsFree: { ...config.handsFree, enabled: true },
+        stt: { ...config.stt, provider: 'local_neural',
+          localNeural: { assetId: LOCAL_VOICE_STT_PACK_ID, language: 'en' } },
+      } } },
+    } } });
+    const nativeVad = {
+      createVadDetector: vi.fn(async () => {}),
+      pushVadAudioFrame: vi.fn(async () => ({ speechStarted: false, speechEnded: false })),
+      cancelVadDetector: vi.fn(async () => {}),
+    };
+    Object.assign(localVoiceSpeechOutputBoundary.native, nativeVad);
+    const clock = vi.spyOn(Date, 'now');
+    const { getSharedVoicePcmCapture } = await import('@happier-dev/audio-stream-native');
+    const engine = await loadLocalVoiceEngineWithCompatState();
+    const { getVoiceConversationRuntimeSnapshot, useVoiceConversationRuntimeStore } =
+      await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
+    try {
+      await engine.toggleLocalVoiceTurn('s1');
+      expect(nativeVad.createVadDetector).toHaveBeenCalled();
+      const capture = getSharedVoicePcmCapture();
+      if (!capture) throw new Error('Native voice capture unavailable');
+      const frame = { streamId: 'audio-stream-1', pcm16leBase64: 'AA==', sampleRate: 16000, channels: 1 };
+      const speechStartedAt = Date.now();
+      clock.mockReturnValue(speechStartedAt);
+      nativeVad.pushVadAudioFrame.mockResolvedValueOnce({ speechStarted: true, speechEnded: false });
+      emitAudioStreamEvent('audioFrame', frame);
+      await capture.waitForDrain();
+      clock.mockReturnValue(speechStartedAt + 1_000);
+      nativeVad.pushVadAudioFrame.mockResolvedValueOnce({ speechStarted: false, speechEnded: true });
+      emitAudioStreamEvent('audioFrame', frame);
+      await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, getVoiceConversationRuntimeSnapshot,
+        snapshot => snapshot.state === 'listening' && snapshot.error?.reason === 'empty_transcript');
+      expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+      await engine.stopLocalVoiceSession();
+      expect(getVoiceConversationRuntimeSnapshot()).toMatchObject({ state: 'disconnected', error: null });
+    } finally {
+      clock.mockRestore();
+      await engine.stopLocalVoiceSession();
+      for (const method of Object.keys(nativeVad)) Reflect.deleteProperty(localVoiceSpeechOutputBoundary.native, method);
+    }
+  });
+
   it.each([false, true])('retires the retained mic before a refused endpoint turn becomes disconnected (spoken replies: %s)', async (autoSpeakReplies) => {
     const storage = await getStorage();
     const config = readLocalDirectVoiceSettings(storage.getState().settings.voice);
@@ -351,7 +401,7 @@ describe('local voice engine local neural STT (streaming)', () => {
         },
       },
     } });
-    localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ error: 'turn_refused' }, { status: 400 }));
+    localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_invalid' }, { status: 400 }));
     const engine = await loadLocalVoiceEngineWithCompatState();
     const { getVoiceConversationRuntimeSnapshot, useVoiceConversationRuntimeStore } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
     const { voiceCaptureAdmissionController } = await import('@/voice/runtime/input/VoiceCaptureAdmissionController');
@@ -376,9 +426,9 @@ describe('local voice engine local neural STT (streaming)', () => {
         streamId: 'audio-stream-1', pcm16leBase64: 'AA==', sampleRate: 16000, channels: 1,
       });
       await waitForTestEvent(useVoiceConversationRuntimeStore.subscribe, getVoiceConversationRuntimeSnapshot,
-        snapshot => snapshot.state === 'disconnected' && snapshot.error?.reason === 'send_failed');
+        snapshot => snapshot.state === 'disconnected' && snapshot.error?.reason === 'session_input_invalid');
       expect(getVoiceConversationRuntimeSnapshot()).toMatchObject({
-        state: 'disconnected', error: { reason: 'send_failed' },
+        state: 'disconnected', error: { reason: 'session_input_invalid' },
       });
       const captureStarts = audioStreamStart.mock.calls.length;
       expect(audioStreamStop).toHaveBeenCalledTimes(captureStarts);

@@ -1,24 +1,33 @@
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
+import { isProfileCompatibleWithBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { BackendTargetRefV2, ArtifactSharingResourceV1 } from '@happier-dev/protocol';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveCanonicalSpawnProfile } from '@/settings/profiles/validateSpawnProfile';
 import type { AccountSettingsProfilesSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
+import { logger } from '@/ui/logger';
+import { mergeProjectLaunchLayers } from '@/workspaces/projectSetup/projectLaunchEnvironment';
 
 export type ResolveSpawnLaunchProfileDefaultsResult =
   | Readonly<{ ok: true; options: SpawnSessionOptions }>
   | Readonly<{ ok: false; result: SpawnSessionResult }>;
 
-function refuseProfile(message: string): ResolveSpawnLaunchProfileDefaultsResult {
+/** One diagnostic projection for selected-Profile refusals at daemon admission. */
+export function refuseSpawnLaunchProfile(
+  profileRefusal: NonNullable<SessionSpawnLaunchErrorV1['profileRefusal']>,
+  message: string,
+): SpawnSessionResult {
+  logger.infoFile('[DAEMON RUN] Profile launch refused', { ...profileRefusal, message });
   return {
-    ok: false,
-    result: {
-      type: 'error',
-      errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-      errorMessage: message,
-    },
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+    errorMessage: message,
+    errorDetail: { kind: 'launch_error', code: 'profile_launch_unavailable', message, profileRefusal },
   };
 }
 
@@ -27,9 +36,8 @@ function refuseProfile(message: string): ResolveSpawnLaunchProfileDefaultsResult
  *
  * Public launch callers carry only a stable `profileId`; they do not receive
  * profile environment or provider/model material merely so they can echo it
- * back. Explicit model, permission and transcript fields are sparse user intent
- * and win. Profile-owned environment names remain canonical; explicit names
- * outside that overlay survive beside them.
+ * back. Explicit invocation values and explicit model, permission and
+ * transcript selections take precedence over the Profile's defaults.
  */
 export function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   options: SpawnSessionOptions;
@@ -48,22 +56,32 @@ export function resolveSpawnLaunchProfileDefaults(input: Readonly<{
     profileCatalog: input.profileCatalog,
     profilesSnapshot: input.profilesSnapshot,
   });
-  if (!resolved.ok) return refuseProfile(resolved.message);
-  // Legacy profiles retain their existing caller-projected compatibility path.
-  // V2 is the canonical stable-id contract used by Action callers.
-  if (resolved.kind !== 'slim') return { ok: true, options: input.options };
-  const { profile } = resolved;
+  if (!resolved.ok) return { ok: false,
+    result: refuseSpawnLaunchProfile({ profileId, reason: resolved.reason }, resolved.message) };
+  // Fresh legacy launches retain their caller-projected compatibility path.
+  // Resume callers have only the stored identity, so restore its admitted row.
+  if (resolved.kind !== 'slim' && !input.options.existingSessionId) return { ok: true, options: input.options };
+  const profile = resolved.kind === 'slim' ? resolved.profile
+    : input.profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
+  if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
+    `Launch profile '${profileId}' is unavailable for resume`) };
 
   const targetKey = buildBackendTargetKeyV2(input.effectiveBackendTarget);
   const readTargetDefault = <T>(values: Readonly<Record<string, T>>): T | undefined => (
     values[targetKey]
   );
-  const compatibility = readTargetDefault(profile.compatibilityByTargetKey);
-  if (
-    compatibility === false
-    || (Object.keys(profile.compatibilityByTargetKey).length > 0 && compatibility !== true)
-  ) {
-    return refuseProfile(`Launch profile '${profileId}' is not compatible with '${targetKey}'`);
+  if (!isProfileCompatibleWithBackendTarget(profile, input.effectiveBackendTarget)) {
+    return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_target_incompatible' },
+      `Launch profile '${profileId}' is not compatible with '${targetKey}'`) };
+  }
+
+  if (!isLaunchProfileV2(profile)) {
+    return { ok: true, options: {
+      ...input.options,
+      environmentVariables: mergeProjectLaunchLayers(undefined,
+        Object.fromEntries(profile.environmentVariables.map(entry => [entry.name, entry.value])),
+        input.options.environmentVariables),
+    } };
   }
 
   const permissionMode = readTargetDefault(profile.defaultPermissionModeByTargetKey);
@@ -78,7 +96,7 @@ export function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   const options: SpawnSessionOptions = {
     ...input.options,
     ...(Object.keys(profileEnvironment).length > 0 || input.options.environmentVariables
-      ? { environmentVariables: { ...input.options.environmentVariables, ...profileEnvironment } }
+      ? { environmentVariables: mergeProjectLaunchLayers(undefined, profileEnvironment, input.options.environmentVariables) }
       : {}),
     ...(input.options.permissionMode === undefined && permissionMode !== undefined
       ? { permissionMode, permissionModeUpdatedAt: profile.updatedAt }
@@ -86,7 +104,7 @@ export function resolveSpawnLaunchProfileDefaults(input: Readonly<{
     ...(input.options.transcriptStorage === undefined && transcriptStorage !== undefined
       ? { transcriptStorage }
       : {}),
-    ...(input.options.modelSelection === undefined && preferredModelSelection !== undefined
+    ...(preferredModelSelection !== undefined && readSessionSpawnModelChoice(input.options, input.effectiveBackendTarget) === undefined
       ? { modelSelection: preferredModelSelection }
       : {}),
   };

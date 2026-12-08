@@ -1,17 +1,34 @@
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import type { ProjectCommandAttachmentV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ActionOperationProjection, ActionOperationSudoPrompt } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema, readActionOperationTerminalResultV1, type FiniteCommandFailureDetailsV1, type ProjectCommandAttachmentV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isWorkspacePathWithinRootV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
-import type { ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
-import { canRequestActionOperationStop, readProjectCommandStepExitCode } from './actionOperationPresentation';
+import { isActionOperationTerminal, type ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
+import { canRequestActionOperationStop, describeActionOperationStatusLabel, readProjectCommandStepExitCode } from './actionOperationPresentation';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
-import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
+import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { t } from '@/text';
+import { describeMachineSetupFailureCause, describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
+import type { PlanChecklistExecutionState, PlanChecklistItem, PlanChecklistItemStatus } from '@/components/systemTasks/planChecklist';
+import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
+import { MachineReachabilityConfigureResultV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentBackupRunResultV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import type { DeploymentFailureRecoveryNextActionV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import type { MachineSetupRetryV1 } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
+import type { DeploymentRecoveryAddress } from '@/components/projects/deployments/deploymentRecoveryNavigation';
+import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
+import { describeProjectCommandSource } from '@/components/projects/projectSetup/projectScriptPresentation';
+import { presentManagedDeleteWarning } from '@/components/machines/managed/managedDeleteResultPresentation';
 
 type ActionOperationSnapshot = ActionOperationProjection['snapshot'];
-export type MachineEnvironmentOutputAttachment = Extract<NonNullable<ActionOperationSnapshot['domainRef']>, { kind: 'machineEnvironment' }>;
+export type MachineSetupOutputAttachment = Extract<NonNullable<ActionOperationSnapshot['domainRef']>, { kind: 'machineSetup' }>;
+export type MachineRebootAttachment = Extract<NonNullable<ActionOperationSnapshot['domainRef']>, { kind: 'machineReboot' }>;
 
 export type ActionOperationDetailField = Readonly<{
     id: 'strategy' | 'result' | 'session' | 'phase' | 'reference';
@@ -27,26 +44,69 @@ export type ActionOperationDetailSummaryRow = Readonly<{
 export type ActionOperationDetailFailure = Readonly<{
     reason: string;
     technicalLines: readonly TechnicalDetailsLine[];
+    recoveryAction?: ActionOperationDetailRecoveryAction;
 }>;
+
+export type ActionOperationDetailRecoveryAction =
+    | Readonly<{ kind: 'setup_retry'; retry: MachineSetupRetryV1 }>
+    | Readonly<{ kind: 'deployment_navigation'; action: DeploymentFailureRecoveryNextActionV1; address: DeploymentRecoveryAddress }>;
 
 export type ActionOperationDetailRecovery =
     | Readonly<{ kind: 'fork_lineage'; referenceId: string; sessionId: string }>
     | Readonly<{ kind: 'spawn_custody'; referenceId: string }>
     | Readonly<{ kind: 'handoff'; actions: readonly string[] }>;
 
+/** The owner's typed isolation review, with the original request identity a newly approved set resumes on. */
+export type AgentIsolationReviewDetail = Readonly<{
+    review: Pick<Extract<NonNullable<ActionOperationSnapshot['observation']>, { kind: 'review_required'; code: 'agent_isolation_effect_changed' }>, 'machineId' | 'enabled' | 'current'>;
+    requestId: string | null;
+}>;
+
+/** What the one fresh CHECK after an unknown isolation outcome says is left; `needs` is a review to approve again. */
+export type AgentIsolationRecoveryDetail =
+    | Readonly<{ kind: 'satisfied'; enabled: boolean }>
+    | Readonly<{ kind: 'applying' }>
+    | Readonly<{ kind: 'needs'; detail: AgentIsolationReviewDetail }>
+    | Readonly<{ kind: 'unavailable' }>;
+
+export function projectAgentIsolationRecovery(
+    recovery: NonNullable<QualifiedActionOperation['agentIsolationRecovery']>,
+    machineId: string,
+): AgentIsolationRecoveryDetail {
+    const { preview, enabled } = recovery;
+    if (preview.kind === 'unavailable') return { kind: 'unavailable' };
+    if (preview.status.kind === 'applying') return { kind: 'applying' };
+    const { plan, status } = preview;
+    const settled = status.kind === (enabled ? 'effective' : 'disabled');
+    // Roots and ancestor ACLs remain inventories after native CHECKs are satisfied.
+    // The producer summarizes native drift in requiresAdmin; status owns runtime qualification.
+    const nothingLeft = plan.sessionsToReplace === 0 && !plan.requiresAdmin;
+    return settled && nothingLeft
+        ? { kind: 'satisfied', enabled }
+        // A retry is approved from the CHECK's own reviewed facts and runs as a new request, never the unknown one.
+        : { kind: 'needs', detail: { review: { machineId, enabled, current: preview }, requestId: null } };
+}
+
 export type ActionOperationDetailProjection = Readonly<{
-    kind: 'fork' | 'spawn' | 'handoff' | 'external' | 'plugin' | 'projectCommand' | 'machineEnvironment';
+    kind: 'fork' | 'spawn' | 'handoff' | 'external' | 'plugin' | 'projectCommand' | 'machineSetup' | 'machineReboot';
     projectCommand: ProjectCommandAttachmentV1 | null;
-    machineEnvironment: MachineEnvironmentOutputAttachment | null;
+    machineSetup: MachineSetupOutputAttachment | null;
+    machineFirewallRecovery: MachineFirewallRecoveryV1 | null;
+    machineReboot: MachineRebootAttachment | null;
+    agentIsolationReview: AgentIsolationReviewDetail | null;
     fields: readonly ActionOperationDetailField[];
     resultSummary: readonly ActionOperationDetailSummaryRow[];
+    /** Structured result values, whole, for the Technical details disclosure; never a summary row. */
+    resultTechnicalLines: readonly TechnicalDetailsLine[];
     failure: ActionOperationDetailFailure | null;
-    warning: Readonly<{ code: string; message: string }> | null;
+    warning: Readonly<{ code: string; message: string; title?: string; description?: string }> | null;
     recovery: ActionOperationDetailRecovery | null;
     nextAction:
         | Readonly<{ kind: 'open_session'; sessionId: string }>
         | Readonly<{ kind: 'resume_handoff'; handoffId: string; sessionId: string; targetMachineId: string }>
         | Readonly<{ kind: 'open_output'; serverId: string; machineId: string; workspaceRefId?: string; cwd?: string; terminalId: string }>
+        /** The Environment's Backups, where a completed backup run's snapshots now live. */
+        | Readonly<{ kind: 'open_deployment_backups'; serverId: string; environmentId: string }>
         | null;
     canCancel: boolean;
 }>;
@@ -58,9 +118,13 @@ type DetailProjector = (
 
 const EMPTY_DETAIL = Object.freeze({
     projectCommand: null,
-    machineEnvironment: null,
+    machineSetup: null,
+    machineFirewallRecovery: null,
+    machineReboot: null,
+    agentIsolationReview: null,
     fields: Object.freeze([]),
     resultSummary: Object.freeze([]),
+    resultTechnicalLines: Object.freeze([]),
     failure: null,
     warning: null,
     recovery: null,
@@ -96,44 +160,97 @@ function stableJsonValue(value: unknown): unknown {
     return ordered;
 }
 
-function formatSummaryValue(value: unknown): string | null {
+function formatScalarValue(value: unknown): string | null {
     const scalar = readString(value);
     if (scalar) return scalar;
     if (typeof value === 'number' || typeof value === 'boolean' || value === null) return String(value);
+    return null;
+}
+
+function formatStructuredValue(value: unknown): string | null {
     if (value === undefined) return null;
     try {
-        const serialized = JSON.stringify(stableJsonValue(value));
-        if (!serialized) return null;
-        return serialized.length > 240 ? `${serialized.slice(0, 237)}…` : serialized;
+        return JSON.stringify(stableJsonValue(value)) || null;
     } catch {
         return null;
     }
 }
 
-function summarizeResult(value: unknown): readonly ActionOperationDetailSummaryRow[] {
+type ResultFacts = Pick<ActionOperationDetailProjection, 'resultSummary' | 'resultTechnicalLines'>;
+const NO_RESULT_FACTS: ResultFacts = Object.freeze({ resultSummary: Object.freeze([]), resultTechnicalLines: Object.freeze([]) });
+
+/** A generic result as a person reads it: readable values are facts; structured values stay whole behind Technical details. */
+function summarizeResult(value: unknown): ResultFacts {
     const record = readRecord(value);
-    if (!record) {
-        const formatted = formatSummaryValue(value);
-        return formatted ? [{ label: 'result', value: formatted }] : [];
+    const entries: ReadonlyArray<readonly [string, unknown]> = record
+        ? Object.keys(record).sort().slice(0, 8).map(label => [label, record[label]] as const)
+        : [['result', value]];
+    const resultSummary: ActionOperationDetailSummaryRow[] = [];
+    const resultTechnicalLines: TechnicalDetailsLine[] = [];
+    for (const [label, entry] of entries) {
+        const scalar = formatScalarValue(entry);
+        if (scalar !== null) { resultSummary.push({ label, value: scalar }); continue; }
+        const structured = formatStructuredValue(entry);
+        if (structured !== null) resultTechnicalLines.push({ key: `result.${label}`, label, value: structured });
     }
-    return Object.keys(record).sort().slice(0, 8).flatMap((label) => {
-        const formatted = formatSummaryValue(record[label]);
-        return formatted ? [{ label, value: formatted }] : [];
-    });
+    return { resultSummary, resultTechnicalLines };
+}
+
+function succeededResultFacts(snapshot: ActionOperationSnapshot, value: unknown = snapshot.result): ResultFacts {
+    return snapshot.state === 'succeeded' ? summarizeResult(value) : NO_RESULT_FACTS;
+}
+
+function backupSourceLabel(source: DeploymentBackupSourceV1 | undefined, sourceId: string): string {
+    if (!source) return sourceId;
+    return source.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service: source.service })
+        : t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume });
+}
+
+/** A completed backup run says what it saved (each source and its size) and opens the Environment's Backups. */
+function projectDeploymentBackupRun(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
+    const detail = projectPlugin(snapshot);
+    const parsed = snapshot.state === 'succeeded' ? DeploymentBackupRunResultV1Schema.safeParse(unwrapResult(snapshot)) : null;
+    if (!parsed?.success) return detail;
+    const sources = new Map(parsed.data.restoreCaptures?.flatMap(capture =>
+        capture.configuration.sources.map(source => [source.sourceId, source] as const)) ?? []);
+    const reference = snapshot.domainRef;
+    return {
+        ...detail,
+        resultSummary: parsed.data.manifests.map(manifest => ({
+            label: backupSourceLabel(sources.get(manifest.sourceId), manifest.sourceId),
+            value: formatMachineBytes(manifest.totalBytesProcessed, 'storage'),
+        })),
+        resultTechnicalLines: [],
+        nextAction: reference?.kind === 'deployment'
+            ? { kind: 'open_deployment_backups', serverId: reference.serverId, environmentId: reference.environmentId } : null,
+    };
 }
 
 /** The shared failure presenter reads the operation's failure: readable words first, the code only as a detail. */
-function presentFailure(snapshot: ActionOperationSnapshot): ActionOperationDetailFailure | null {
+export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperationDetailFailure | null {
     if (!snapshot.error) return null;
-    const { errorCode, error } = snapshot.error;
+    const scope = isDeploymentActionIdV1(snapshot.actionId) ? 'deployment' : undefined;
+    const settlement = scope ? readActionOperationTerminalResultV1(snapshot) : null;
+    const failure = settlement?.ok === false ? settlement : snapshot.error;
+    const genericReason = t('inbox.actionOperations.failureGeneric');
+    const { errorCode, error } = failure;
     const observedStepExit = readProjectCommandStepExitCode(snapshot);
     const sentence = observedStepExit !== null
         ? t('localServices.actions.failure.exitCode', { code: String(observedStepExit) })
-        : resolveSystemTaskFailureMessage({ code: errorCode, message: error }) ?? error;
-    const presented = presentApprovalFailure({ errorCode, error }, sentence, t('inbox.actionOperations.failureGeneric'));
+        : scope ? genericReason : resolveSystemTaskFailureMessage({ code: errorCode, message: error }) ?? error;
+    const presented = presentActionFailureOutcome({ ...failure, requestId: failure.requestId ?? snapshot.requestId }, scope, sentence);
+    const reason = presented.reason || genericReason;
+    const address = snapshot.domainRef;
+    const recoveryAction: ActionOperationDetailRecoveryAction | null =
+        snapshot.error.setupRetry ? { kind: 'setup_retry', retry: snapshot.error.setupRetry }
+            : presented.recoveryAction && (address?.kind === 'deploymentEnvironment' || address?.kind === 'deployment'
+                || address?.kind === 'deploymentTargetLink')
+                ? { kind: 'deployment_navigation', action: presented.recoveryAction, address } : null;
     return {
-        reason: presented.reason,
-        technicalLines: presented.code ? [{ key: 'failure-code', label: t('common.error'), value: presented.code }] : [],
+        // Unscoped Actions can retain a richer result, such as a session launch failure.
+        reason: scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason,
+        technicalLines: presented.technicalDetails,
+        ...(recoveryAction ? { recoveryAction } : {}),
     };
 }
 
@@ -241,7 +358,7 @@ function projectPlugin(snapshot: ActionOperationSnapshot): Omit<ActionOperationD
     return {
         ...EMPTY_DETAIL,
         kind: 'plugin',
-        resultSummary: snapshot.state === 'succeeded' ? summarizeResult(snapshot.result) : [],
+        ...succeededResultFacts(snapshot),
         failure: presentFailure(snapshot),
     };
 }
@@ -261,6 +378,11 @@ const DETAIL_PROJECTORS_BY_ACTION_ID: Readonly<Record<string, DetailProjector>> 
     'session.handoff': projectHandoff,
     'sessions.external.materialize.start': projectExternal,
     'sessions.external.takeover.start': projectExternal,
+    [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1]: projectDeploymentBackupRun,
+    [MANAGED_DELETE_ACTION_ID_V1]: snapshot => ({
+        ...projectPlugin(snapshot),
+        warning: snapshot.state === 'succeeded' ? presentManagedDeleteWarning(unwrapResult(snapshot)) : null,
+    }),
 });
 
 function projectProjectCommand(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
@@ -271,7 +393,7 @@ function projectProjectCommand(snapshot: ActionOperationSnapshot): Omit<ActionOp
         kind: 'projectCommand',
         projectCommand: attachment,
         failure: presentFailure(snapshot),
-        resultSummary: snapshot.state === 'succeeded' ? summarizeResult(snapshot.result) : [],
+        ...succeededResultFacts(snapshot),
         nextAction: attachment.terminalId ? {
             kind: 'open_output', serverId: attachment.serverId, machineId: attachment.machineId,
             workspaceRefId: attachment.workspaceRefId, cwd: attachment.cwd, terminalId: attachment.terminalId,
@@ -280,9 +402,14 @@ function projectProjectCommand(snapshot: ActionOperationSnapshot): Omit<ActionOp
 }
 
 /** Only declared retained output targets; never infer a Project from a Machine setup. */
-export function readActionOperationOutputAttachment(snapshot: ActionOperationSnapshot): ProjectCommandAttachmentV1 | MachineEnvironmentOutputAttachment | null {
+export function readActionOperationOutputAttachment(snapshot: ActionOperationSnapshot):
+    ProjectCommandAttachmentV1 | (MachineSetupOutputAttachment & Readonly<{ operationId?: string }>) | null {
     const attachment = snapshot.domainRef;
-    return attachment?.kind === 'projectCommand' || attachment?.kind === 'machineEnvironment' ? attachment : null;
+    if (attachment?.kind === 'projectCommand' || (attachment?.kind === 'machineSetup' && attachment.terminalId)) return attachment;
+    const details = snapshot.error?.details;
+    const setup = details && 'kind' in details && details.kind === 'finiteCommand' ? details.failedSetupOperation : undefined;
+    if (setup?.terminalId) return { kind: 'machineSetup', ...setup };
+    return attachment?.kind === 'machineSetup' ? attachment : null;
 }
 
 /** Output belongs to the actual accepted checkout; the process cwd may be below its root. */
@@ -295,18 +422,159 @@ export function readProjectCommandOutputWorkspace(attachment: ProjectCommandAtta
         machineId: selected.ref.machineId, rootPath: selected.ref.rootPath };
 }
 
-function projectMachineEnvironment(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
+function projectMachineSetup(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
     const attachment = snapshot.domainRef;
-    if (attachment?.kind !== 'machineEnvironment') return projectPlugin(snapshot);
+    if (attachment?.kind !== 'machineSetup') return projectPlugin(snapshot);
+    let machineFirewallRecovery: MachineFirewallRecoveryV1 | null = null;
+    let summary: unknown = snapshot.result;
+    if (snapshot.actionId === MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1) {
+        const configured = MachineReachabilityConfigureResultV1Schema.safeParse(unwrapResult(snapshot));
+        if (configured.success) {
+            const { recovery, ...result } = configured.data;
+            machineFirewallRecovery = recovery ?? null;
+            // The complete capture has its own copyable surface, never a truncated generic summary.
+            summary = result;
+        }
+        if (snapshot.error) {
+            const failure = MachineReachabilityConfigureFailureDetailsV1Schema.safeParse(snapshot.error.details);
+            if (failure.success && 'recovery' in failure.data) machineFirewallRecovery = failure.data.recovery ?? null;
+        }
+    }
     return {
         ...EMPTY_DETAIL,
-        kind: 'machineEnvironment',
-        machineEnvironment: attachment,
+        kind: 'machineSetup',
+        machineSetup: attachment,
+        machineFirewallRecovery,
         failure: presentFailure(snapshot),
-        resultSummary: snapshot.state === 'succeeded' ? summarizeResult(snapshot.result) : [],
+        ...succeededResultFacts(snapshot, summary),
         nextAction: attachment.terminalId ? {
             kind: 'open_output', serverId: attachment.serverId, machineId: attachment.machineId, terminalId: attachment.terminalId,
         } : null,
+    };
+}
+
+type MachineSetupStep = NonNullable<MachineSetupOutputAttachment['steps']>[number];
+
+export type MachineSetupStepChecklistItem = PlanChecklistItem & Readonly<{
+    needsAttention: boolean;
+    output: Extract<NonNullable<ActionOperationDetailProjection['nextAction']>, { kind: 'open_output' }> | null;
+}>;
+
+export type MachineSetupStepChecklist = Readonly<{
+    items: readonly MachineSetupStepChecklistItem[];
+    selectedIds: readonly string[];
+    executionById: Readonly<Record<string, PlanChecklistExecutionState>>;
+    progressObservationLabel: string | null;
+}>;
+
+const SETUP_STEP_STATUS = {
+    pending: 'queued', running: 'running', succeeded: 'done', failed: 'error', cancelled: 'idle',
+} as const satisfies Record<MachineSetupStep['state'], PlanChecklistItemStatus>;
+
+const NO_LOGS: readonly never[] = Object.freeze([]);
+
+/** The setup operation's reviewed steps as rows of the shared checklist; `(planIndex, stepId)` is the row identity. */
+export function projectMachineSetupStepChecklist(
+    attachment: MachineSetupOutputAttachment,
+    localizeLabel: (label: MachineSetupStep['label']) => string,
+    question: ActionOperationSudoPrompt | null = null,
+    observation: ActionOperationObservation = 'available',
+    /** The stopped run's own typed failure ({@link readMachineSetupRunFailure}): it explains the step where the run stopped. */
+    runFailure: string | FiniteCommandFailureDetailsV1 | null = null,
+): MachineSetupStepChecklist | null {
+    const steps = attachment.steps;
+    if (!steps || steps.length === 0) return null;
+    const items: MachineSetupStepChecklistItem[] = [];
+    const executionById: Record<string, PlanChecklistExecutionState> = {};
+    let progressObservationLabel: string | null = null;
+    let stoppedStepFailure = runFailure;
+    for (const step of steps) {
+        const id = `${step.planIndex}:${step.stepId}`;
+        const title = typeof step.label !== 'string' && step.label.key === 'machinePresets.setup.scriptNumbered'
+            && typeof step.label.params?.index === 'number'
+            ? t('machinePresets.setup.scriptNumbered', { index: step.label.params.index }) : localizeLabel(step.label);
+        const stoppedHere = step.state === 'failed' ? stoppedStepFailure : null;
+        if (stoppedHere) stoppedStepFailure = null;
+        const subtitle = step.state === 'failed'
+            ? typeof stoppedHere === 'object' && stoppedHere !== null
+                ? describeMachineSetupStoppedCommand(title, stoppedHere)
+                : stoppedHere ?? describeMachineSetupFailureCause(step.failureCause)
+            : step.state === 'cancelled' ? t('inbox.actionOperations.status.cancelled') : undefined;
+        const unobserved = observation !== 'available' && (step.state === 'running' || step.state === 'pending');
+        if (unobserved && step.state === 'running') {
+            progressObservationLabel ??= describeActionOperationStatusLabel({ kind: 'host', value: observation });
+        }
+        items.push({ id, title, satisfied: false, disabled: true, ...(subtitle ? { subtitle } : {}),
+            needsAttention: !unobserved && question !== null && step.state === 'running',
+            output: step.terminalId ? { kind: 'open_output', serverId: attachment.serverId,
+                machineId: attachment.machineId, terminalId: step.terminalId } : null });
+        executionById[id] = { status: unobserved ? 'idle' : SETUP_STEP_STATUS[step.state], logs: NO_LOGS };
+    }
+    return { items, selectedIds: items.map((item) => item.id), executionById, progressObservationLabel };
+}
+
+type ProjectCommandStep = NonNullable<ProjectCommandAttachmentV1['steps']>[number];
+const PROJECT_STEP_STATUS = {
+    pending: 'queued', running: 'running', succeeded: 'done', failed: 'error', cancelled: 'idle', outcome_uncertain: 'idle',
+} as const satisfies Record<ProjectCommandStep['state'], PlanChecklistItemStatus>;
+
+/**
+ * A Project setup's reviewed commands as rows of the same run checklist a Machine setup uses (plan E U2). The
+ * finite owner reports each command's state; a running command with its terminal opens that terminal in place,
+ * which is where an arbitrary init's own questions are answered.
+ */
+export function projectProjectCommandStepChecklist(
+    attachment: ProjectCommandAttachmentV1,
+    observation: ActionOperationObservation = 'available',
+): MachineSetupStepChecklist | null {
+    const steps = attachment.steps;
+    if (!steps || steps.length === 0) return null;
+    const items: MachineSetupStepChecklistItem[] = [];
+    const executionById: Record<string, PlanChecklistExecutionState> = {};
+    let progressObservationLabel: string | null = null;
+    for (const step of steps) {
+        const id = String(step.index);
+        // The row names its place ("Step 2") and says the reviewed command whole beneath it; a command as the
+        // title truncates in the detail's column (live L2, 1120).
+        const command = describeProjectCommandSource(step.source).reference;
+        const outcome = step.state === 'failed' && step.exitCode !== undefined
+            ? t('localServices.actions.failure.exitCode', { code: String(step.exitCode) })
+            : step.state === 'outcome_uncertain' ? t('inbox.actionOperations.status.outcomeUncertain')
+            : step.state === 'cancelled' ? t('inbox.actionOperations.status.cancelled') : null;
+        const subtitle = outcome ? `${command} · ${outcome}` : command;
+        const unobserved = observation !== 'available' && (step.state === 'running' || step.state === 'pending');
+        if (unobserved && step.state === 'running') {
+            progressObservationLabel ??= describeActionOperationStatusLabel({ kind: 'host', value: observation });
+        }
+        items.push({ id, title: t('projects.scripts.setup.step', { n: step.index + 1 }), subtitle, satisfied: false, disabled: true,
+            needsAttention: false,
+            output: step.terminalId ? { kind: 'open_output', serverId: attachment.serverId,
+                machineId: attachment.machineId, terminalId: step.terminalId } : null });
+        executionById[id] = { status: unobserved ? 'idle' : PROJECT_STEP_STATUS[step.state], logs: NO_LOGS };
+    }
+    return { items, selectedIds: items.map((item) => item.id), executionById, progressObservationLabel };
+}
+
+/**
+ * A stopped setup run's typed command failure or native remedy. The checklist presents the command with its row title.
+ */
+export function readMachineSetupRunFailure(snapshot: ActionOperationSnapshot | null | undefined): string | FiniteCommandFailureDetailsV1 | null {
+    if (snapshot?.state !== 'failed' || !snapshot.error) return null;
+    const command = FiniteCommandFailureDetailsV1Schema.safeParse(snapshot.error.details);
+    if (command.success) return command.data;
+    const details = MachineSetupFailureDetailsV1Schema.safeParse(snapshot.error.details);
+    return details.success && 'remedy' in details.data.failure && details.data.failure.remedy ? presentFailure(snapshot)?.reason ?? null : null;
+}
+
+function projectMachineReboot(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
+    const attachment = snapshot.domainRef;
+    if (attachment?.kind !== 'machineReboot') return projectPlugin(snapshot);
+    return {
+        ...EMPTY_DETAIL,
+        kind: 'machineReboot',
+        machineReboot: attachment,
+        failure: presentFailure(snapshot),
+        ...succeededResultFacts(snapshot),
     };
 }
 
@@ -315,11 +583,16 @@ export function projectActionOperationDetail(
     observation: ActionOperationObservation,
 ): ActionOperationDetailProjection {
     const projector = snapshot.domainRef?.kind === 'projectCommand'
-        ? projectProjectCommand : snapshot.domainRef?.kind === 'machineEnvironment'
-            ? projectMachineEnvironment : DETAIL_PROJECTORS_BY_ACTION_ID[snapshot.actionId] ?? projectPlugin;
+        ? projectProjectCommand : snapshot.domainRef?.kind === 'machineSetup'
+            ? projectMachineSetup : snapshot.domainRef?.kind === 'machineReboot'
+                ? projectMachineReboot : DETAIL_PROJECTORS_BY_ACTION_ID[snapshot.actionId] ?? projectPlugin;
     const detail = projector(snapshot, observation);
+    const review = snapshot.observation;
     return {
         ...detail,
+        agentIsolationReview: review?.kind === 'review_required' && review.code === 'agent_isolation_effect_changed' && snapshot.actionId === 'machines.agentIsolation.set'
+            && !isActionOperationTerminal(snapshot.state)
+            ? { review, requestId: snapshot.requestId ?? null } : null,
         failure: detail.failure ?? presentFailure(snapshot),
         canCancel: canRequestActionOperationStop(snapshot, observation),
     };

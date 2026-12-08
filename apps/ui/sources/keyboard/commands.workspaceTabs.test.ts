@@ -7,7 +7,7 @@ import type { KeyboardCommandId, KeyboardPlatform, KeyboardSurface, NormalizedKe
 function options(commandId: KeyboardCommandId, platform: KeyboardPlatform, surface: KeyboardSurface) {
     const handler = vi.fn();
     const value: KeyboardShortcutDispatcherOptions = {
-        enabled: true, platform, surface, singleKeyShortcutsEnabled: false,
+        platform, surface, singleKeyShortcutsEnabled: false,
         disabledCommandIds: [], overrides: {}, handlers: { [commandId]: handler },
         getContext: () => ({ isEditableTarget: true, isComposing: false }),
     };
@@ -32,7 +32,7 @@ describe('workspace tab shortcuts', () => {
         expect(handler).toHaveBeenCalledOnce();
         expect(resolveNativeHardwareKeyboardConsumableEventSignatures(value)).toContain('t|shift=true|ctrl=false|meta=true|alt=false');
     });
-    it.each([['macos', 'native'], ['windows', 'native'], ['macos', 'web']] as const)(
+    it.each([['macos', 'native'], ['windows', 'native'], ['linux', 'native']] as const)(
         'dispatches Mod tab chords received by the %s %s owner, including from editors', (platform, surface) => {
             const commands: Array<[KeyboardCommandId, string, string]> = [
                 ['workspace.tab.new', 't', 'KeyT'], ['workspace.tab.close', 'w', 'KeyW'],
@@ -43,7 +43,7 @@ describe('workspace tab shortcuts', () => {
             for (const [commandId, key, code] of commands) {
                 const { value, handler } = options(commandId, platform, surface);
                 const event: NormalizedKeyboardEvent = { key, code, altKey: false, shiftKey: false,
-                    metaKey: platform === 'macos', ctrlKey: platform === 'windows', repeat: false, isComposing: false };
+                    metaKey: platform === 'macos', ctrlKey: platform !== 'macos', repeat: false, isComposing: false };
                 expect(createKeyboardShortcutDispatcher(value)(event), commandId).toBe(true);
                 expect(handler).toHaveBeenCalledOnce();
                 expect(createKeyboardShortcutDispatcher({ ...value, disabledCommandIds: [commandId] })(event)).toBe(false);

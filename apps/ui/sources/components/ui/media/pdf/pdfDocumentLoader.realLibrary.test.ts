@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it, vi } from 'vitest';
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
 import { createPdfDocumentLoader } from './pdfDocumentLoader';
@@ -24,6 +25,66 @@ function pdfBytes() {
 }
 
 describe('installed legacy pdf.js document lifetime', () => {
+    it('unlocks page one after a wrong password on the same task and asks again after reopen', async () => {
+        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const fixture = await readFile(new URL('./fixtures/password-protected.pdf', import.meta.url));
+        const tasks: PDFDocumentLoadingTask[] = [];
+        const challenge = vi.fn();
+        const loader = createPdfDocumentLoader({
+            getDocument: data => {
+                const task = pdfjs.getDocument({ data });
+                tasks.push(task);
+                return task;
+            },
+            setDocument() {},
+            passwordPrompt: { responses: pdfjs.PasswordResponses, onChallenge: challenge },
+        });
+        try {
+            const opening = loader.load(new Uint8Array(fixture));
+            await vi.waitFor(() => expect(challenge.mock.calls).toEqual([['required']]));
+            loader.submitPassword('wrong');
+            await vi.waitFor(() => expect(challenge.mock.calls).toEqual([['required'], ['incorrect']]));
+            loader.submitPassword('read-page-one');
+            const result = await opening;
+            expect(result.status).toBe('ready');
+            if (result.status !== 'ready') throw new Error('Expected the original PDF task to unlock');
+            expect(tasks).toEqual([result.document.loadingTask]);
+            const firstPage = await result.document.getPage(1);
+            const content = await firstPage.getTextContent();
+            expect(content.items).toContainEqual(expect.objectContaining({ str: 'PDF unlock fixture' }));
+
+            await loader.clear();
+            challenge.mockClear();
+            const reopening = loader.load(new Uint8Array(fixture));
+            await vi.waitFor(() => expect(challenge.mock.calls).toEqual([['required']]));
+            expect(tasks).toHaveLength(2);
+            expect(tasks[0]?.destroyed).toBe(true);
+            await loader.clear();
+            await expect(reopening).resolves.toEqual({ status: 'cancelled' });
+            expect(tasks[1]?.destroyed).toBe(true);
+        } finally {
+            await loader.dispose();
+        }
+    });
+
+    it('reports an unsupported security handler separately from damaged PDF data', async () => {
+        const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const fixture = await readFile(new URL('./fixtures/unsupported-protection.pdf', import.meta.url));
+        const challenge = vi.fn();
+        const loader = createPdfDocumentLoader({
+            getDocument: data => pdfjs.getDocument({ data }),
+            setDocument() {},
+            passwordPrompt: { responses: pdfjs.PasswordResponses, onChallenge: challenge },
+        });
+        try {
+            await expect(loader.load(new Uint8Array(fixture))).resolves.toMatchObject({ status: 'error', reason: 'protected' });
+            await expect(loader.load(new TextEncoder().encode('%PDF-1.7\n'))).resolves.toMatchObject({ status: 'error', reason: 'invalid' });
+            expect(challenge).not.toHaveBeenCalled();
+        } finally {
+            await loader.dispose();
+        }
+    });
+
     it('replaces, clears and disposes real documents through their owning loading tasks', async () => {
         const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
         const tasks: PDFDocumentLoadingTask[] = [];

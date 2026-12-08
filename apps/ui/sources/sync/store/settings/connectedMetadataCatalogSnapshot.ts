@@ -4,8 +4,8 @@ import { connectedAcknowledgementSubjectKeyV1, projectConnectedPresentationLabel
     type ConnectedPresentationRecordV1, type ConnectedAcknowledgementsRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { isDemoModeActive } from '@/demoMode/runtime/enterExitDemoMode';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 export type ConnectedMetadataCatalogSnapshot = ConnectedMetadataCatalogV1 & Readonly<{
     labelsByKey: Readonly<Record<string, string>>;
@@ -18,12 +18,11 @@ export type ConnectedMetadataCatalogSnapshot = ConnectedMetadataCatalogV1 & Read
 type StoredSnapshot = Readonly<{ scope: ServerAccountScope; snapshot: ConnectedMetadataCatalogSnapshot }>;
 const snapshots = new Map<string, StoredSnapshot>();
 const listeners = new Set<() => void>();
-let demoProjection: ConnectedMetadataCatalogSnapshot | null = null;
 const emptyLabels: Readonly<Record<string, string>> = Object.freeze({});
 const emptyAcknowledgements: Readonly<Record<string, boolean>> = Object.freeze({});
 const loading: ConnectedMetadataCatalogSnapshot = Object.freeze({
     presentation: Object.freeze({ status: 'loading' as const }),
-    acknowledgements: Object.freeze({ status: 'loading' as const }), disclosure: Object.freeze([]),
+    acknowledgements: Object.freeze({ status: 'loading' as const }),
     labelsByKey: emptyLabels, acknowledgementsByKey: emptyAcknowledgements,
     presentationStale: true, acknowledgementsStale: true,
 });
@@ -34,16 +33,12 @@ export function subscribeConnectedMetadataCatalog(listener: () => void): () => v
 }
 export function getConnectedMetadataCatalog(scope: ServerAccountScope | null | undefined): ConnectedMetadataCatalogSnapshot {
     if (scope) return snapshots.get(serverAccountScopeKeySuffix(scope))?.snapshot ?? loading;
-    return isDemoModeActive() ? demoProjection ?? loading : loading;
+    return loading;
 }
 function withdraws(reason: string): boolean {
     return isAuthoritativeScopedSnapshotRefusalKind(reason)
         || ['account-mode-mismatch', 'encryption-material-unavailable', 'account-not-found',
             'account-inconsistent', 'invalid-stored-content'].includes(reason);
-}
-function retainUnchangedRecord<T extends string | boolean>(previous: Readonly<Record<string, T>>, next: Readonly<Record<string, T>>) {
-    const keys = Object.keys(next);
-    return keys.length === Object.keys(previous).length && keys.every(key => previous[key] === next[key]) ? previous : next;
 }
 function numericRevision(revision: number | 'absent'): number | undefined {
     return typeof revision === 'number' ? revision : undefined;
@@ -51,10 +46,10 @@ function numericRevision(revision: number | 'absent'): number | undefined {
 function projectSnapshot(projection: ConnectedMetadataCatalogV1, previous: ConnectedMetadataCatalogSnapshot): ConnectedMetadataCatalogSnapshot {
     const presentation = projection.presentation;
     const acknowledgements = projection.acknowledgements;
-    const labelsByKey = retainUnchangedRecord(previous.labelsByKey,
+    const labelsByKey = retainDeep(previous.labelsByKey,
         presentation.status === 'ready' || presentation.status === 'partial' ? projectConnectedPresentationLabelsV1(presentation)
             : presentation.status === 'unavailable' && withdraws(presentation.reason) ? emptyLabels : previous.labelsByKey);
-    const acknowledgementsByKey = retainUnchangedRecord(previous.acknowledgementsByKey,
+    const acknowledgementsByKey = retainDeep(previous.acknowledgementsByKey,
         acknowledgements.status === 'ready' || acknowledgements.status === 'partial'
             ? Object.fromEntries(acknowledgements.entries.map(entry => [connectedAcknowledgementSubjectKeyV1(entry.subject), entry.acknowledged]))
             : acknowledgements.status === 'unavailable' && withdraws(acknowledgements.reason) ? emptyAcknowledgements : previous.acknowledgementsByKey);
@@ -77,17 +72,8 @@ export function applyAcknowledgedConnectedMetadata(scope: ServerAccountScope,
     const next = projectSnapshot(acknowledged.kind === 'presentation'
         ? { ...previous, presentation: { status: 'ready', entries: acknowledged.record.entries, revision, diagnostics: [] } }
         : { ...previous, acknowledgements: { status: 'ready', entries: acknowledged.record.entries, revision, diagnostics: [] } }, previous);
-    const snapshot = { ...next,
-        ...(acknowledged.kind === 'presentation' ? { presentationStale: true } : { acknowledgementsStale: true }) };
-    if (sameStrictJsonValue(previous, snapshot)) return;
-    snapshots.set(serverAccountScopeKeySuffix(scope), { scope, snapshot });
-    for (const listener of [...listeners]) listener();
-}
-/** Seed-owned display fixture only. Real Account scopes and mutation admission never use it. */
-export function setDemoConnectedMetadataCatalogProjection(projection: ConnectedMetadataCatalogV1 | null): void {
-    if (projection && !isDemoModeActive()) throw new Error('Demo catalog projection requires the seeded demo lifetime');
-    if (!projection && !demoProjection) return;
-    demoProjection = projection ? projectSnapshot(projection, loading) : null;
+    if (sameStrictJsonValue(previous, next)) return;
+    snapshots.set(serverAccountScopeKeySuffix(scope), { scope, snapshot: next });
     for (const listener of [...listeners]) listener();
 }
 export function applyConnectedMetadataCatalogSnapshot(scope: ServerAccountScope, projection: ConnectedMetadataCatalogV1, current: boolean): void {
@@ -95,14 +81,20 @@ export function applyConnectedMetadataCatalogSnapshot(scope: ServerAccountScope,
         || (projection.acknowledgements.status === 'unavailable' && projection.acknowledgements.reason === 'scope-retired')) return;
     const key = serverAccountScopeKeySuffix(scope);
     const previous = getConnectedMetadataCatalog(scope);
-    const next = projectSnapshot(projection, previous);
+    const presentation = 'revision' in projection.presentation && !canPublishCatalogReceipt({
+        current, revision: projection.presentation.revision, retainedRevision: previous.presentationRevision,
+    }) ? previous.presentation : projection.presentation;
+    const acknowledgements = 'revision' in projection.acknowledgements && !canPublishCatalogReceipt({
+        current, revision: projection.acknowledgements.revision, retainedRevision: previous.acknowledgementsRevision,
+    }) ? previous.acknowledgements : projection.acknowledgements;
+    const next = projectSnapshot({ ...projection, presentation, acknowledgements }, previous);
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     snapshots.set(key, { scope, snapshot: next });
     for (const listener of [...listeners]) listener();
 }
-export function beginConnectedMetadataCatalogLoad(scope: ServerAccountScope): void {
-    applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'loading' }, acknowledgements: { status: 'loading' }, disclosure: [] }, true);
+/** Refresh is transport work; only explicit invalidation withdraws retained admission. */
+export function beginConnectedMetadataCatalogLoad(scope: ServerAccountScope, invalidate = false): void {
+    if (!invalidate && snapshots.has(serverAccountScopeKeySuffix(scope))) return;
+    applyConnectedMetadataCatalogSnapshot(scope, { presentation: { status: 'loading' }, acknowledgements: { status: 'loading' } }, true);
 }
-export function invalidateConnectedMetadataCatalogsForServer(serverId: string): void {
-    for (const { scope } of snapshots.values()) if (scope.serverId === serverId) beginConnectedMetadataCatalogLoad(scope);
-}
+export function resetConnectedMetadataCatalogSnapshotsForTests(): void { snapshots.clear(); }

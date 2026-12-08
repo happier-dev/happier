@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { PrismaClient } from '../../../generated/sqlite-client';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { decodeBase64 } from 'privacy-kit';
@@ -22,6 +21,7 @@ import { encodeDiscussionListCursorV1 } from './pagination';
 import { setDiscussionReadCursor } from './readState';
 import type { DiscussionDocSource } from './docPassages';
 import { discussionFollowPublicationCostContracts } from './discussionFollowCosts.testkit';
+import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const body = (text: string) => ({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } } satisfies StrictSessionStoredMessageContentEnvelope);
@@ -45,8 +45,8 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
         const input = { authentication, actorAccountId: owner.id, discussionId: created.value.discussion.id };
         const request = { localId: randomUUID(), content: body('Second'), mentionedAccountIds: [] };
         const statements: string[] = [];
-        const client = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] });
-        client.$on('query', event => statements.push(event.query));
+        const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
+        onDbClientQuery(client, event => statements.push(event.query));
         await client.$connect();
         const original = db.$transaction;
         // Observe the native DB transport; every domain/transaction/publication owner stays real.
@@ -61,7 +61,13 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
                 const sql = [...statements];
                 const after = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
                 const cursorDelta = after.seq - before.seq;
+                // A relation read whose parent rows hold no key can match nothing; it must not reach SQLite.
+                const emptyKeyReads = sql.filter(query => /\bIN \(NULL\)/.test(query)).length;
+                console.info('DISCUSSION_SQL_COST', JSON.stringify({ operation, statements: sql.length,
+                    accountUpdates: sql.filter(query => /^UPDATE.*["`]Account["`]/.test(query)).length,
+                    emptyKeyReads, publications: cursorDelta }));
                 expect(result).toMatchObject({ ok: true });
+                expect(emptyKeyReads).toBe(0);
                 expect(cursorDelta).toBe(publications);
                 return result;
             };
@@ -119,6 +125,7 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
                 const beforeAck = statements.length;
                 await acknowledgeDiscussionFollowInputInTx(tx, { addressing, localInputId: localId });
                 const ackStatements = statements.length - beforeAck;
+                console.info('DISCUSSION_FOLLOW_ACK_SQL', ackStatements);
                 expect(ackStatements).toBe(2);
                 return { ok: true };
             }), 0);
@@ -171,8 +178,9 @@ describe('Discussion owner cost contracts (SQLite; not PostgreSQL lock evidence)
             const result = await listDiscussions({ authentication, actorAccountId: owner.id, anchorDocArtifactId: doc.ref.artifactId, limit: 1,
                 cursor: encodeDiscussionListCursorV1({ v: 1, at: Date.now() + 2_000, id: 'start' }) });
             expect(result).toMatchObject({ ok: true, value: { discussions: [{ id: created.value.discussion.id }], nextCursor: null } });
-            // One matching candidate plus its access admission; unrelated rows never leave storage.
-            expect(fetched).toBe(2);
+            console.info('DISCUSSION_DOC_CANDIDATE_ROWS', fetched);
+            // One matching candidate admitted with its Discussion row in a single read; unrelated rows never leave storage.
+            expect(fetched).toBe(1);
         } finally { observation.mockRestore(); }
     });
 });

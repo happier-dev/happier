@@ -168,4 +168,44 @@ describe('readWorktreeChangeFingerprint', () => {
         await writeFile(tracked, 'original\n');
         expect(await fingerprint()).toBe(original);
     });
+
+    it('overlaps pending file reads in groups of at most 16 without changing the sorted fingerprint', async () => {
+        const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+        const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
+        await Promise.all(Array.from({ length: 33 }, (_, index) => writeFile(join(repo, `pending-${index}.txt`), `content ${index}`)));
+        const expected = await fingerprint();
+        let active = 0;
+        let maximum = 0;
+        let reads = 0;
+        const source = { ...localWorkspaceSource, kind: 'target' as const, id: 'target:concurrent-fingerprint',
+            lstat: async (path: string) => {
+                active += 1; reads += 1; maximum = Math.max(maximum, active);
+                try { return await localWorkspaceSource.lstat(path); }
+                finally { active -= 1; }
+            } };
+        expect(await runWithWorkspaceSource(source, () => readWorktreeChangeFingerprint(repo)))
+            .toEqual({ kind: 'available', fingerprint: expected });
+        expect(reads).toBe(33);
+        expect(maximum).toBeGreaterThan(1);
+        expect(maximum).toBeLessThanOrEqual(16);
+        await writeFile(join(repo, 'pending-0.txt'), 'changed');
+        expect(await fingerprint()).not.toBe(expected);
+    });
+
+    it('reads pending entries through the admitted workspace source, never this Machine\'s disk at the same path', async () => {
+        const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+        const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
+        await writeFile(join(repo, 'tracked.txt'), 'changed\n');
+        await symlink('tracked.txt', join(repo, 'link'));
+        const reached: string[] = [];
+        // A target stand-in on this disk: kind/id differ, so every entry fact must come through it.
+        const source = { ...localWorkspaceSource, kind: 'target' as const, id: 'target:fingerprint',
+            lstat: async (path: string) => { reached.push(`lstat:${path}`); return await localWorkspaceSource.lstat(path); },
+            readlink: async (path: string) => { reached.push(`readlink:${path}`); return await localWorkspaceSource.readlink(path); } };
+        const placed = await runWithWorkspaceSource(source, () => readWorktreeChangeFingerprint(repo));
+        expect(placed).toEqual({ kind: 'available', fingerprint: await fingerprint() });
+        // Entries are addressed in the request's own path space (not Git's physical toplevel).
+        expect(reached).toEqual(expect.arrayContaining([`lstat:${join(repo, 'tracked.txt')}`,
+            `lstat:${join(repo, 'link')}`, `readlink:${join(repo, 'link')}`]));
+    });
 });

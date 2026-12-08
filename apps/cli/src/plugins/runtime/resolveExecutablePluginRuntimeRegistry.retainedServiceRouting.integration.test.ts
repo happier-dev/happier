@@ -24,6 +24,7 @@ import {
     PluginError,
     type PluginServices,
 } from '@happier-dev/plugin-sdk';
+import { assertAgentSessionRealtimeRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentInvocationTurnAdmissionWitness } from './invocation/services/types';
 
 import {
@@ -108,6 +109,7 @@ import type {
 
 import {
     resolveExecutablePluginRuntimeRegistry as resolveExecutablePluginRuntimeRegistryProduction,
+    type ResolvedExecutablePluginRuntimeRegistry,
 } from './resolveExecutablePluginRuntimeRegistry';
 import { createPluginReloadController } from './reload/controller';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -138,17 +140,10 @@ function resolveExecutablePluginRuntimeRegistry(
 }
 
 const externalSessionsBoundary = vi.hoisted(() => ({
-    ensureExternalSessionLink: vi.fn(async () => ({
-        sessionId: 'linked-current-global-routing',
-    })),
     readStoredCredentials: vi.fn(async () => ({
         token: 'current-global-routing-token',
         encryption: null,
     })),
-}));
-
-vi.mock('@/api/session/external/linking/ensureExternalSessionLink', () => ({
-    ensureExternalSessionLink: externalSessionsBoundary.ensureExternalSessionLink,
 }));
 
 vi.mock('@/persistence', async (importOriginal) => ({
@@ -233,7 +228,9 @@ function pluginManifest(input: Readonly<{
     version: 'G' | 'H' | 'I';
     accountServiceId: string;
     toolName: string;
+    policyOrigin?: string;
 }>) {
+    const policyOrigin = input.policyOrigin ?? 'https://policy.example.test';
     const manifestVersion = input.version === 'G'
         ? '1.0.0'
         : input.version === 'H'
@@ -244,7 +241,7 @@ function pluginManifest(input: Readonly<{
         id: PLUGIN_ID,
         version: manifestVersion,
         displayName: `Retained routing ${input.version}`,
-        engines: { happier: '^0.2.0' },
+        engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [{ kind: 'startup' }] },
@@ -283,7 +280,7 @@ function pluginManifest(input: Readonly<{
                 scope: {
                     targets: [{
                         kind: 'fixedOrigin',
-                        origin: 'https://policy.example.test',
+                        origin: policyOrigin,
                     }],
                     methods: ['GET'],
                 },
@@ -360,7 +357,7 @@ function pluginManifest(input: Readonly<{
             },
             requestInterceptors: input.version === 'G' ? [] : [{
                 id: 'deny-retained-http',
-                origins: ['https://policy.example.test'],
+                origins: [policyOrigin],
                 methods: ['GET'],
             }],
             agents: [{
@@ -441,6 +438,7 @@ async function writePluginSource(input: Readonly<{
     version: 'G' | 'H' | 'I';
     accountServiceId: string;
     toolName: string;
+    policyOrigin?: string;
 }>): Promise<void> {
     await mkdir(join(input.pluginRoot, '.happier-plugin'), {
         recursive: true,
@@ -663,10 +661,13 @@ async function writePluginSource(input: Readonly<{
                             };
                         }
                         if (
-                            request.headers.authorization !== '[redacted]'
+                            request.headers.authorization !== 'Bearer runner-caller-value'
                             || request.headers['x-tenant-label'] !== 'caller-visible'
                         ) {
-                            return { decision: 'deny' };
+                            return {
+                                decision: 'deny',
+                                code: 'retained_policy_unexpected_headers',
+                            };
                         }
                         return {
                             decision: 'continue',
@@ -962,7 +963,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 }),
             };
         });
-        let registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | null = null;
+        let registry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
         vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
         resetInMemoryAccountSettingsContextForTests();
@@ -1128,12 +1129,8 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             ),
         }) satisfies StablePluginConnectedAccountsOwner;
 
-        let gRegistry: Awaited<
-            ReturnType<typeof resolveExecutablePluginRuntimeRegistry>
-        > | null = null;
-        let hRegistry: Awaited<
-            ReturnType<typeof resolveExecutablePluginRuntimeRegistry>
-        > | null = null;
+        let gRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
+        let hRegistry: ResolvedExecutablePluginRuntimeRegistry | null = null;
         let pluginServicesHost: ReturnType<
             typeof createRunnerDaemonPluginServicesHost
         > | null = null;
@@ -1172,10 +1169,23 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 followOperation: currentGlobalFollowOperation,
             });
         facetOwners.push(currentGlobalFollowOwner);
+        const policyServer = fastify();
+        const httpRequests: Array<Readonly<{
+            path: string;
+            authorization: string | undefined;
+            tenantLabel: string | string[] | undefined;
+        }>> = [];
+        policyServer.addHook('onRequest', async request => {
+            httpRequests.push({ path: request.url, authorization: request.headers.authorization,
+                tenantLabel: request.headers['x-tenant-label'] });
+        });
+        policyServer.get('/allowed', async () => 'allowed');
         try {
+            const policyOrigin = await policyServer.listen({ host: '127.0.0.1', port: 0 });
             await writePluginSource({
                 pluginRoot,
                 version: 'G',
+                policyOrigin,
                 accountServiceId: 'account-g',
                 toolName: gToolName,
             });
@@ -1641,6 +1651,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                         availability: unavailable.availability,
                         logger: unavailable.logger,
                         sessions: unavailable.sessions,
+                        deploymentSource: unavailable.deploymentSource,
                         managedServices:
                             unavailable.managedServices,
                         machineProvisioners: unavailable.machineProvisioners,
@@ -1684,6 +1695,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             await writePluginSource({
                 pluginRoot,
                 version: 'H',
+                policyOrigin,
                 accountServiceId: 'account-h',
                 toolName: hToolName,
             });
@@ -1697,10 +1709,6 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                     happyHomeDir,
                     expectedVersion: 'H',
                 });
-            const pinnedRequests: Array<Readonly<{
-                url: string;
-                headers: Readonly<Record<string, string>>;
-            }>> = [];
             const resolvedHRegistry =
                 await resolveExecutablePluginRuntimeRegistry({
                 happyHomeDir,
@@ -1713,29 +1721,6 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                     currentGlobalFollowOwner,
                 currentGlobalExternalSessionsRouter:
                     reloadController.currentGlobalExternalSessions,
-                networkDependencies: {
-                    resolveNetworkAddresses: async () =>
-                        Object.freeze(['93.184.216.34']),
-                    openPinnedStream: async (request) => {
-                        pinnedRequests.push(Object.freeze({
-                            url: request.url,
-                            headers: request.headers,
-                        }));
-                        const body = new TextEncoder().encode('allowed');
-                        let delivered = false;
-                        return Object.freeze({
-                            status: 200,
-                            headers: Object.freeze({}),
-                            contentLength: body.byteLength,
-                            read: async () => {
-                                if (delivered) return null;
-                                delivered = true;
-                                return body;
-                            },
-                            cancel() {},
-                        });
-                    },
-                },
                 resolveExternalSessionCurrentMachineId: () =>
                     'machine-current-global-routing',
             });
@@ -1967,6 +1952,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                         availability: unavailable.availability,
                         logger: unavailable.logger,
                         sessions: unavailable.sessions,
+                        deploymentSource: unavailable.deploymentSource,
                         managedServices:
                             unavailable.managedServices,
                         machineProvisioners: unavailable.machineProvisioners,
@@ -1978,53 +1964,41 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                         backgroundServices: unavailable.backgroundServices,
                     },
                 });
-            const originalGlobalFetch = globalThis.fetch;
-            const terminalFetch = vi.fn(async () => new Response('allowed'));
-            vi.stubGlobal('fetch', terminalFetch);
-            try {
-                await expect(retainedCurrentPolicyServices.http.request({
-                    url: 'https://policy.example.test/blocked',
-                    method: 'GET',
-                    redirect: 'error',
-                })).rejects.toMatchObject({
-                    code: 'plugin_fetch_interceptor_denied',
-                });
-                await expect(retainedCurrentPolicyServices.http.request({
-                    url: 'https://policy.example.test/allowed',
-                    method: 'GET',
-                    headers: {
-                        authorization: 'Bearer runner-caller-value',
-                        'x-tenant-label': 'caller-visible',
-                    },
-                    redirect: 'error',
-                })).resolves.toMatchObject({
-                    status: 200,
-                    body: new TextEncoder().encode('allowed'),
-                });
-            } finally {
-                vi.stubGlobal('fetch', originalGlobalFetch);
-            }
-            expect(daemonPluginOperations).toContainEqual(
-                expect.objectContaining({
-                    kind: 'plugin_fetch.request_v1',
-                    invocationId:
-                        'retained-routing-current-http-policy',
-                    request: expect.objectContaining({
-                        url: 'https://policy.example.test/blocked',
-                        method: 'GET',
+            const blockedUrl = `${policyOrigin}/blocked`;
+            const allowedUrl = `${policyOrigin}/allowed`;
+            await expect(retainedCurrentPolicyServices.http.request({
+                url: blockedUrl,
+                method: 'GET',
+                redirect: 'error',
+            })).rejects.toMatchObject({
+                code: 'plugin_fetch_interceptor_denied',
+            });
+            await expect(retainedCurrentPolicyServices.http.request({
+                url: allowedUrl,
+                method: 'GET',
+                headers: {
+                    authorization: 'Bearer runner-caller-value',
+                    'x-tenant-label': 'caller-visible',
+                },
+                redirect: 'error',
+            })).resolves.toMatchObject({
+                status: 200,
+                body: new TextEncoder().encode('allowed'),
+            });
+            for (const url of [blockedUrl, allowedUrl]) {
+                expect(daemonPluginOperations).toContainEqual(
+                    expect.objectContaining({
+                        kind: 'plugin_fetch.request_v1',
+                        invocationId: 'retained-routing-current-http-policy',
+                        request: expect.objectContaining({ url, method: 'GET' }),
                     }),
-                }),
-            );
-            expect(terminalFetch).not.toHaveBeenCalled();
-            expect(pinnedRequests).toEqual([
-                expect.objectContaining({
-                    url: 'https://policy.example.test/allowed',
-                    headers: {
-                        authorization: 'Bearer runner-caller-value',
-                        'x-tenant-label': 'rewritten-by-current-policy',
-                    },
-                }),
-            ]);
+                );
+            }
+            expect(httpRequests).toEqual([{
+                path: '/allowed',
+                authorization: 'Bearer runner-caller-value',
+                tenantLabel: 'rewritten-by-current-policy',
+            }]);
 
             await expect(
                 runnerServices.sessions.external.capabilities(),
@@ -2100,7 +2074,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                     deliveredHostEvents.push(event);
                 });
             await vi.waitFor(() => expect(
-                daemonPluginOperations.some((operation) =>
+                completedDaemonPluginOperations.some((operation) =>
                     operation.kind
                         === 'plugin_events.host.subscribe.open_v1'),
             ).toBe(true));
@@ -2239,7 +2213,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                     sessionId: SESSION_ID,
                 },
             })).rejects.toMatchObject({
-                code: 'plugin_mcp_access_denied',
+                code: 'plugin_final_resource_not_selected',
             });
 
             const execResult = await runnerServices.exec.run({
@@ -2472,7 +2446,10 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 const retainedConversation =
                     retainedVoiceAuthority?.resolveConversation({
                         provider: voiceProvider,
-                        runtime: retainedSession,
+                        runtime: {
+                            readAgentSessionRealtimeConversation: () =>
+                                assertAgentSessionRealtimeRuntime(retainedSession).realtimeConversation,
+                        },
                     });
                 expect(retainedConversation).not.toBeNull();
                 await expect(
@@ -2558,6 +2535,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                 })).resolves.toEqual({
                     status: 'unavailable',
                     code: 'plugin_external_follow_unavailable',
+                    retryable: false,
                 });
             expect(exactGVoiceLookup.mock.calls.every(
                 ([calledAuthority]) => calledAuthority.retainedAgent
@@ -2586,6 +2564,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                         services: Object.freeze({
                             dependencies: providerDependencies,
                             supervise: providerSupervise,
+                            observeWorkload: createUnavailablePluginServices().managedServices.observeWorkload,
                         }),
                         providerPluginHardRevocationRevisionAtAdmission: 0,
                     });
@@ -2656,6 +2635,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             await writePluginSource({
                 pluginRoot,
                 version: 'I',
+                policyOrigin,
                 accountServiceId: 'account-i',
                 toolName: hToolName,
             });
@@ -2751,7 +2731,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             )).resolves.toBe('G');
             const postHRetirementHostEvents: unknown[] = [];
             const hostEventSubscriptionOpenCount =
-                daemonPluginOperations.filter((operation) =>
+                completedDaemonPluginOperations.filter((operation) =>
                     operation.kind
                         === 'plugin_events.host.subscribe.open_v1')
                     .length;
@@ -2766,7 +2746,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
                     postHRetirementHostEvents.push(event);
                 });
             await vi.waitFor(() => expect(
-                daemonPluginOperations.filter((operation) =>
+                completedDaemonPluginOperations.filter((operation) =>
                     operation.kind
                         === 'plugin_events.host.subscribe.open_v1')
                     .length,
@@ -2924,6 +2904,7 @@ describe('retained Agent composed daemon-service routing (integration)', () => {
             }
         } finally {
             pluginServicesLifetime.abort();
+            await policyServer.close();
             await currentGlobalFollowInstallation.dispose();
             await Promise.allSettled(
                 facetServices.map((service) => service.dispose()),

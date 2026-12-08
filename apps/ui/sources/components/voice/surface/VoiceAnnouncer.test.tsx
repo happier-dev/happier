@@ -87,6 +87,15 @@ beforeEach(() => {
 });
 
 describe('VoiceAnnouncer transcript announcements', () => {
+    it('joins a punctuated failure with its microphone state without repeating sentence stops', async () => {
+        const screen = await renderScreen(<VoiceAnnouncerSurface {...LISTENING} transcriptEntries={[]} />);
+        await screen.update(<VoiceAnnouncerSurface {...LISTENING}
+            statusAnnouncement="Voice provider failed." statusTransitionKey="voice-status:error"
+            stateAnnouncements={[{ id: 'microphone', transitionKey: 'mic:inactive', text: 'Microphone inactive' }]}
+            transcriptEntries={[]} />);
+        expect(readAnnouncement(screen)).toBe('Voice provider failed. Microphone inactive');
+        await screen.unmount();
+    });
     it('stays silent on mount and announces the first new final entry', async () => {
         const seeded = [entry({ id: 'mount-seeded', text: 'Seeded on mount' })];
         const screen = await renderScreen(
@@ -100,7 +109,7 @@ describe('VoiceAnnouncer transcript announcements', () => {
         await screen.update(
             <VoiceAnnouncerSurface
                 {...IDLE}
-                transcriptEntries={[entry({ id: 'mount-new', text: 'Arrived after mount' }), ...seeded]}
+                transcriptEntries={[...seeded, entry({ id: 'mount-new', text: 'Arrived after mount', createdAt: 2 })]}
             />,
         );
 
@@ -140,7 +149,7 @@ describe('VoiceAnnouncer transcript announcements', () => {
         await screen.unmount();
     });
 
-    it('announces a newest-first batch in chronological order', async () => {
+    it('announces the owner chronological batch without reversing it', async () => {
         const screen = await renderScreen(
             <VoiceAnnouncerSurface {...LISTENING} transcriptEntries={[]} />,
         );
@@ -149,8 +158,8 @@ describe('VoiceAnnouncer transcript announcements', () => {
             <VoiceAnnouncerSurface
                 {...LISTENING}
                 transcriptEntries={[
-                    entry({ id: 'batch-assistant', text: 'Second final', createdAt: 2 }),
                     entry({ id: 'batch-user', text: 'First final', createdAt: 1 }),
+                    entry({ id: 'batch-assistant', text: 'Second final', createdAt: 2 }),
                 ]}
             />,
         );
@@ -198,7 +207,7 @@ describe('VoiceAnnouncer transcript announcements', () => {
         await screen.update(
             <VoiceAnnouncerSurface
                 {...LISTENING}
-                transcriptEntries={[entry({ id: 'journey-first-real', text: 'Real event' }), ...scenery]}
+                transcriptEntries={[...scenery, entry({ id: 'journey-first-real', text: 'Real event', createdAt: 2 })]}
             />,
         );
         expect(readAnnouncement(screen)).toBe('Real event');
@@ -286,8 +295,8 @@ describe('VoiceAnnouncer transcript announcements', () => {
             <VoiceAnnouncerSurface
                 {...scopeB}
                 transcriptEntries={[
-                    entry({ id: 'moving-scope-new', text: 'New second scope text', createdAt: 2 }),
                     ...existingSecondScopeEntries,
+                    entry({ id: 'moving-scope-new', text: 'New second scope text', createdAt: 2 }),
                 ]}
             />,
         );
@@ -297,8 +306,8 @@ describe('VoiceAnnouncer transcript announcements', () => {
             <VoiceAnnouncerSurface
                 {...scopeB}
                 transcriptEntries={[
-                    entry({ id: 'moving-scope-new', text: 'New second scope text', createdAt: 2 }),
                     ...existingSecondScopeEntries,
+                    entry({ id: 'moving-scope-new', text: 'New second scope text', createdAt: 2 }),
                 ]}
             />,
         );

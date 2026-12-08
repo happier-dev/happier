@@ -1,0 +1,15 @@
+{
+  "id": "searchSeededSession",
+  "intent": "Open Global Search with the URL-encoded unique seeded Session title, select that exact result and observe the destination transcript. Bind the fixture query and Session ID in a per-run copy.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if (['REPLACE_WITH_URL_QUERY', 'REPLACE_WITH_SESSION_ID'].some(value => value.startsWith('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable Session and its unique query'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "open", "path": "/search?q=REPLACE_WITH_URL_QUERY&happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"universal-search:option:sessions:REPLACE_WITH_SESSION_ID\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"universal-search:option:sessions:REPLACE_WITH_SESSION_ID\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "location.pathname === '/session/REPLACE_WITH_SESSION_ID' && !!document.querySelector('[data-testid=\"session-composer-input\"]')?.getClientRects().length && Array.from(document.querySelectorAll('[data-testid^=\"transcript-item-\"]')).some(row => row.getClientRects().length > 0)"] }
+  ]
+}

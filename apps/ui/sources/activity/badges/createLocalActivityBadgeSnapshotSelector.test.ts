@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { accountSettingsParse } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { createStorageStoreMock } from '@/dev/testkit/mocks/storage';
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { buildActivityOverviewSummaryFromSource } from '@/activity/source/buildActivityOverviewFromSource';
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import type { Message } from "@happier-dev/session-core/messages";
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
@@ -15,6 +16,8 @@ import { createReducer } from "@happier-dev/session-core/reducer";
 import type { SessionMessages } from '@/sync/store/domains/messages';
 import type { StorageState } from '@/sync/store/types';
 import { createLocalActivityBadgeSnapshotSelector } from './createLocalActivityBadgeSnapshotSelector';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildNextSessionListRenderableDelta } from '@/sync/store/domains/sessionListIndexFinalization';
 
 let currentState: StorageState;
 
@@ -167,11 +170,75 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
         registerStorageStateReader(() => currentState);
     });
 
+    it('counts and refreshes a request held only by the authorized rule query corpus', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const session = createSessionFixture({ id: 'rule-query-source', serverId: 'server1', active: true, activeAt: 950, updatedAt: 950,
+            access: createSessionAccessFixture('edit'), viewer: createSessionViewerFixture(),
+            agentState: { controlledByUser: null, requests: { request_1: {
+                tool: 'Read', kind: 'user_action', arguments: {}, createdAt: 950,
+            } } } });
+        const row = buildSessionListRenderableFromSession(session);
+        const state = createStorageState({ sessions: {}, sessionListRowsByServerId: { server1: { [session.id]: row } },
+            ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {} });
+        const selector = createLocalActivityBadgeSnapshotSelector({
+            accountSettingsByServerId: { server1: accountSettingsParse({}) }, friendRequestCount: 0,
+            hasNonNumericInboxAttention: false, localSettings: localSettingsDefaults,
+            personalSessionListMembershipByServerId: { server1: [] },
+            ruleSessionMembershipByServerId: { server1: [session.id] },
+            personalFollowRulesByServerId: { server1: { status: 'ready', accountId: 'account1', rules: [{
+                ruleId: 'all-accessible', receiver: { kind: 'account' }, version: 1,
+                definition: { v: 1, enabled: true, policy: { preset: 'important' },
+                    filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server1'],
+                        startedBy: ['you', 'triggers', 'agents'] }) },
+            }] } },
+        });
+        expect(selector(state)).toMatchObject({ hasLocalActivitySource: true, localBadgeState: { count: 1 } });
+        const settled = { ...state, sessionListRowsByServerId: { server1: { [session.id]: { ...row,
+            hasPendingUserActionRequests: false } } } };
+        const after = selector(settled);
+        expect(after.localBadgeState.count).toBe(0);
+        expect(selector({ ...settled, lastSyncAt: 2_000 })).toBe(after);
+    });
+
+    it('recounts rule-only requests after held Section assignment changes without unrelated invalidation', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const session = createSessionFixture({ id: 'section-rule', serverId: 'server1', ownerAccountId: 'account1',
+            origin: { kind: 'none' }, active: true, activeAt: 950, updatedAt: 950,
+            viewer: createSessionViewerFixture(), pendingUserActionRequestCount: 1, pendingRequestObservedAt: 950 });
+        const state = createStorageState({ sessions: { [session.id]: session } });
+        const selector = createLocalActivityBadgeSnapshotSelector({
+            accountSettingsByServerId: { server1: accountSettingsParse({}) }, friendRequestCount: 0,
+            hasNonNumericInboxAttention: false, localSettings: localSettingsDefaults,
+            personalFollowRulesByServerId: { server1: { status: 'ready', accountId: 'account1', rules: [{
+                ruleId: 'section', receiver: { kind: 'account' }, version: 0,
+                definition: { v: 1, enabled: true, policy: { preset: 'important' },
+                    filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server1'],
+                        startedBy: ['you', 'triggers', 'agents'], sections: { include: [{ serverId: 'server1', sectionId: 'section-a' }], exclude: [] } }) },
+            }] } },
+        });
+        expect(selector(state).localBadgeState.count).toBe(0);
+        const key = buildSessionOrganizationSessionKey('server1', session.id);
+        const held = { ...state, sessionOrganizationFolderAssignmentsBySessionKey: {
+            [key]: { sessionId: session.id, folderId: 'section-a' },
+        } };
+        const selected = selector(held);
+        expect(selected.localBadgeState.count).toBe(1);
+        expect(selector({ ...held, sessionOrganizationFolderAssignmentsBySessionKey: {
+            ...held.sessionOrganizationFolderAssignmentsBySessionKey,
+            [buildSessionOrganizationSessionKey('server1', 'unloaded')]: { sessionId: 'unloaded', folderId: 'elsewhere' },
+        } })).toBe(selected);
+        expect(selector({ ...held, sessionOrganizationFolderAssignmentsBySessionKey: {
+            [key]: { sessionId: session.id, folderId: null },
+        } }).localBadgeState.count).toBe(0);
+    });
+
     it('counts loaded rule-only requests and invalidates after a Project-only edit', () => {
         vi.useFakeTimers();
         vi.setSystemTime(1_000);
         const session = createSessionFixture({ id: 'rule-only', serverId: 'server1', active: true, activeAt: 950,
-            updatedAt: 950, presence: 'online', access: createSessionAccessFixture('edit'),
+            updatedAt: 950, projectKey: 'payments', presence: 'online', access: createSessionAccessFixture('edit'),
             viewer: createSessionViewerFixture(), metadata: { ...createSessionFixture().metadata, path: '/Users/tester/project', host: 'tester.local', projectId: 'payments' },
             pendingUserActionRequestCount: 1, pendingRequestObservedAt: 950 });
         const state = createStorageState({ sessions: { [session.id]: session } });
@@ -196,7 +263,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             personalFollowRulesByServerId,
         });
         expect(selector(state).localBadgeState.count).toBe(1);
-        const moved = { ...session, metadata: { ...session.metadata, path: '/Users/tester/project', host: 'tester.local', projectId: 'design' } };
+        const moved = { ...session, projectKey: 'design', metadata: { ...session.metadata, path: '/Users/tester/project', host: 'tester.local', projectId: 'design' } };
         expect(selector({ ...state, sessions: { [session.id]: moved } }).localBadgeState.count).toBe(0);
     });
 
@@ -268,8 +335,8 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             const allocations = stringify.mock.calls.filter(([value]) => Array.isArray(value)
                 && value[0] === 'server1' && typeof value[1] === 'string' && value[1].startsWith('key-cost-session-')).length;
             console.info('[PERF-3 badge keys]', JSON.stringify({ addresses: ids.length, allocations, ms: performance.now() - start }));
-            // The attention/runtime signatures each walk the same membership once.
-            expect(allocations).toBe(ids.length * 2);
+            // Address keys stay linear in the membership (no per-comparison or per-pass re-allocation).
+            expect(allocations).toBeLessThanOrEqual(ids.length);
         } finally { stringify.mockRestore(); }
     });
 
@@ -334,7 +401,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
         expect(second.localBadgeState).toEqual({ count: 1, showNonNumericDot: false });
     });
 
-    it('recomputes when qualified index tuples differ only by delimiter placement', () => {
+    it('keeps the published snapshot when qualified index tuples differ only by delimiter placement', () => {
         const selector = createSelector();
         const first = selector(createStorageState({
             sessionListIndexByServerId: {
@@ -358,11 +425,10 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             },
         }));
 
-        // Both index shapes serialize to `s:alpha:home:b:Home` with the old delimiter join.
-        // No other source differs, so referential invalidation proves the tuple encoding itself.
+        // Both index shapes serialize to `s:alpha:home:b:Home` with the old delimiter join. The
+        // re-derivation here yields equal badge facts, so the published snapshot is kept.
         expect(first.localBadgeState).toEqual({ count: 0, showNonNumericDot: false });
-        expect(second).not.toBe(first);
-        expect(second.localBadgeState).toEqual({ count: 0, showNonNumericDot: false });
+        expect(second).toBe(first);
     });
 
     it('invalidates the badge snapshot when renderable blocked pending delivery changes', () => {
@@ -408,7 +474,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
         expect(second.localBadgeState).toEqual({ count: 1, showNonNumericDot: false });
     });
 
-    it('invalidates the badge snapshot when optimistic thinking starts without another session field changing', () => {
+    it('keeps the published snapshot when optimistic thinking starts without changing a badge fact', () => {
         const selector = createSelector();
         const firstSession = createSession({
             id: 'optimistic-thinking',
@@ -436,7 +502,9 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             },
         }));
 
-        expect(second).not.toBe(first);
+        // Optimistic thinking re-derives the badge; with no badge fact changed nothing is republished.
+        expect(second).toBe(first);
+        expect(second.localBadgeState).toEqual({ count: 0, showNonNumericDot: false });
     });
 
     it('invalidates the badge snapshot when stored message versions change for a candidate session', () => {
@@ -623,6 +691,8 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
         });
         const sessionListRowsByServerId = { server1: { session1: renderable } };
         const ordinarySessionListMembershipByServerId = { server1: ['session1'] };
+        // The store keeps every slice the tick did not move by identity.
+        const concurrentSessionListCacheByServerId = {};
         const first = selector(createStorageState({
             sessionListRenderableDelta: {
                 revision: 1,
@@ -632,6 +702,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             },
             sessionListRowsByServerId,
             ordinarySessionListMembershipByServerId,
+            concurrentSessionListCacheByServerId,
             sessionListIndexByServerId: {
                 server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
             },
@@ -647,6 +718,7 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             },
             sessionListRowsByServerId,
             ordinarySessionListMembershipByServerId,
+            concurrentSessionListCacheByServerId,
             sessionListIndexByServerId: {
                 server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
             },
@@ -930,5 +1002,113 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
 
         expect(first.localBadgeState.count).toBe(0);
         expect(second).toBe(first);
+    });
+
+    it('counts a transcript permission whose publication names the Session only as hydrated, at the same instant', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(1_000));
+        const session = createSession({ id: 'session1', active: true, presence: 'online', metadata: { path: '/repo', host: 'local' } });
+        const first = createStorageState({ sessions: { session1: session },
+            sessionMessages: { session1: createSessionMessages({ messagesVersion: 1 }) },
+            sessionListRenderableDelta: buildNextSessionListRenderableDelta({ previous: undefined, changedSessionIds: [],
+                removedSessionIds: [], rebuiltSessionListIndex: false, ordinaryMembershipChanges: [] }) });
+        const selector = createSelector();
+        expect(selector(first).localBadgeState.count).toBe(0);
+        const permission = createPermissionMessage(1_000);
+        // The message writer's row-less publication: the Session record moved, its list row did not.
+        const second = createStorageState({ ...first, sessions: { session1: { ...session, seq: 1 } },
+            sessionMessages: { session1: createSessionMessages({ messageIdsOldestFirst: [permission.id],
+                messagesById: { [permission.id]: permission }, messagesVersion: 2 }) },
+            sessionListRenderableDelta: buildNextSessionListRenderableDelta({ previous: first.sessionListRenderableDelta,
+                changedSessionIds: [], removedSessionIds: [], hydratedSessionIds: ['session1'], rebuiltSessionListIndex: false,
+                ordinaryMembershipChanges: [] }) });
+        expect(selector(second).localBadgeState.count).toBe(1);
+    });
+
+    it('reads only the Sessions a message publication names, whatever the loaded list size', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(1_000));
+        const readsPerPublication = (loaded: number) => {
+            const counter = { reads: 0 };
+            const watch = <T extends object>(value: T): T => new Proxy(value, {
+                get(target, key, receiver) { if (typeof key === 'string' && key in target) counter.reads += 1; return Reflect.get(target, key, receiver); },
+                getOwnPropertyDescriptor(target, key) { counter.reads += 1; return Reflect.getOwnPropertyDescriptor(target, key); },
+            });
+            const sessions: Record<string, Session> = {};
+            const rows: Record<string, SessionListRenderableSession> = {};
+            for (let index = 0; index < loaded; index += 1) {
+                const session = createSession({ id: `s-${index}`, active: true, presence: 'online', metadata: { path: '/repo', host: 'local' } });
+                sessions[session.id] = session;
+                rows[session.id] = createRenderable({ id: session.id, active: true, presence: 'online', metadata: { path: '/repo', host: 'local' } });
+            }
+            const membership = Object.keys(rows);
+            const first = createStorageState({ sessions, sessionListRowsByServerId: { server1: rows },
+                ordinarySessionListMembershipByServerId: { server1: membership },
+                sessionMessages: { 's-0': createSessionMessages({ messagesVersion: 1 }) },
+                sessionListRenderableDelta: buildNextSessionListRenderableDelta({ previous: undefined, changedSessionIds: [],
+                    removedSessionIds: [], rebuiltSessionListIndex: false, ordinaryMembershipChanges: [] }) });
+            const selector = createSelector();
+            expect(selector(first).localBadgeState.count).toBe(0);
+            // One streamed message raises a transcript permission: the transcript and the Session move,
+            // and the writer names the Session.
+            const permission = createPermissionMessage(1_000);
+            const arrived = { ...sessions['s-0']!, seq: 1 };
+            const second = createStorageState({ ...first,
+                sessions: watch({ ...sessions, 's-0': arrived }),
+                sessionListRowsByServerId: { server1: watch(rows) },
+                ordinarySessionListMembershipByServerId: { server1: watch(membership) },
+                sessionMessages: { 's-0': createSessionMessages({ messageIdsOldestFirst: [permission.id],
+                    messagesById: { [permission.id]: permission }, messagesVersion: 2 }) },
+                sessionListRenderableDelta: buildNextSessionListRenderableDelta({ previous: first.sessionListRenderableDelta,
+                    changedSessionIds: [], removedSessionIds: [], hydratedSessionIds: ['s-0'], rebuiltSessionListIndex: false,
+                    ordinaryMembershipChanges: [] }) });
+            vi.setSystemTime(new Date(1_001));
+            counter.reads = 0;
+            const after = selector(second);
+            const reads = counter.reads;
+            expect(after.localBadgeState.count).toBe(1);
+            vi.setSystemTime(new Date(1_000));
+            return reads;
+        };
+        const small = readsPerPublication(100);
+        const large = readsPerPublication(2_000);
+        expect({ small, large }).toEqual({ small, large: small });
+        expect(small).toBeLessThan(40);
+    });
+
+    it('keeps the published badge snapshot when a streamed reply changes a candidate transcript but not the badge', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date(1_000));
+        const selector = createSelector();
+        const session = createSession({
+            id: 'session1',
+            active: true,
+            activeAt: 1_000,
+            presence: 'online',
+            latestTurnStatus: 'in_progress',
+            latestTurnStatusObservedAt: 1_000,
+            metadata: { path: '/repo', host: 'local' },
+            agentState: { controlledByUser: null, requests: {}, completedRequests: null },
+        });
+        const stateWith = (text: string, messagesVersion: number) => createStorageState({
+            sessions: { session1: session },
+            sessionListIndexByServerId: {
+                server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
+            },
+            sessionMessages: {
+                session1: createSessionMessages({
+                    messageIdsOldestFirst: ['reply'],
+                    messagesById: { reply: { kind: 'agent-text', id: 'reply', localId: null, createdAt: 1_000, text } },
+                    messagesVersion,
+                }),
+            },
+        });
+
+        // Three streamed deltas of one reply: the transcript moves, the badge count does not.
+        const published = [stateWith('word0 ', 1), stateWith('word0 word1 ', 2), stateWith('word0 word1 word2 ', 3)]
+            .map((state) => selector(state));
+
+        expect(published[0].localBadgeState.count).toBe(0);
+        expect(new Set(published).size).toBe(1);
     });
 });

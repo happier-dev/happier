@@ -1,3 +1,8 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { io as connectSocket } from 'socket.io-client';
+import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     RPC_ERROR_CODES,
     RPC_METHODS,
@@ -10,14 +15,20 @@ import {
     CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD,
     CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD,
     decodeBase64,
+    encodeBase64,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     SESSION_SERVER_START_DAEMON_RPC_METHOD_V1,
     uiBrowserAutomationDispatchMethod,
 } from "@happier-dev/protocol";
+import { resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { admitSessionRpc } from './admitSessionRpc';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import { Server, type Socket } from "socket.io";
+import { watchSessionScopedMachineAccess } from "../sessionScopedBinding";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DESKTOP_UI_ACTION_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { mountedRenderMethodV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
 import { createSha256SecretDigest } from "@/app/auth/secretDigest";
 import { auth } from "@/app/auth/auth";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -37,12 +48,16 @@ import {
     currentUiContextCommandClientRpcMethod,
     currentUiContextReadClientRpcMethod,
     mountedWorkReadClientRpcMethod,
+    sessionUiActionClientRpcMethod,
+    voiceRunActionClientRpcMethod,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getMachineSocketRoom } from '../../socketRooms';
 import { buildMachineRpcAvailabilityRoom } from './rpcMethodRoom';
 import * as logging from '@/utils/logging/log';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { createHash } from 'node:crypto';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { TransactionAcquisitionUnavailableError } from '@/storage/transactionErrors';
 
 type RpcTargetEmitWithAck = (
     event: string,
@@ -63,8 +78,12 @@ function createFakeSocket(overrides: Record<string, any> = {}) {
     return createSocketHarnessFake({
         ...overrides,
         data: {
+            userId: "user-1", authTokenKind: "account", tokenEpoch: 3,
             authAuthority: "present_user",
             authTokenAuthenticationEvidence: [],
+            accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility({
+                accountStoredContentCompatibility: { v: 1, protocolVersion: 2 },
+            }).evaluation,
             ...(overrides.data ?? {}),
         },
     });
@@ -88,10 +107,23 @@ function createOwnedSessionAccessRow(sessionId = "sess_1") {
         materializationPublicationId: null,
         materializedThroughSourceAt: null,
         publishedThroughServerSeq: null,
-        shares: [],
-        teamGrants: [],
-        groupGrants: [],
+        grants: [],
+        
+        
     };
+}
+
+async function retainSessionMachineFixture() {
+    const target = { accountId: 'session-owner', sessionId: 'sess_1', machineId: 'machine-1',
+        homeId: `srv_${'a'.repeat(32)}`, installationId: 'installation-1' };
+    machineFindFirstMock.mockImplementation(async args =>
+        (args as { where: { id: string } }).where.id === target.machineId
+            ? { accountId: target.accountId, revokedAt: null, replacedByMachineId: null, installationId: target.installationId }
+            : null);
+    sessionFindUniqueMock.mockResolvedValue({ ...createOwnedSessionAccessRow(target.sessionId),
+        accountId: target.accountId, runtimeMachineTarget: target, grants: [await sessionShareFindUniqueMock()] });
+    accessKeyFindUniqueMock.mockResolvedValue({ accountId: target.accountId, machineId: target.machineId,
+        session: { accountId: target.accountId }, machine: { revokedAt: null, replacedByMachineId: null } });
 }
 
 const machineFindFirstMock = vi.hoisted(() => vi.fn(async (_args?: unknown): Promise<{ revokedAt: Date | null; replacedByMachineId: string | null; installationId?: string; installationPublicKey?: Uint8Array; kind?: string } | null> => ({
@@ -106,10 +138,20 @@ const accessKeyFindUniqueMock = vi.hoisted(() => vi.fn(async (_args?: AccessKeyF
         replacedByMachineId: null,
     },
 })));
+const accessKeyFindManyMock = vi.hoisted(() => vi.fn(async (): Promise<Array<{
+    accountId: string;
+    sessionId: string;
+    machineId: string;
+}>> => []));
 const ephemeralRunnerActivationFindFirstMock = vi.hoisted(() => vi.fn());
 const accountFindUniqueMock = vi.hoisted(() => vi.fn());
 const sessionFindUniqueMock = vi.hoisted(() => vi.fn());
 const sessionFindFirstMock = vi.hoisted(() => vi.fn());
+const sessionFindManyMock = vi.hoisted(() => vi.fn(async (): Promise<Array<{
+    id: string;
+    accountId: string;
+    runtimeMachineTarget: unknown;
+}>> => []));
 const sessionShareFindUniqueMock = vi.hoisted(() => vi.fn());
 const apiTokenFindUniqueMock = vi.hoisted(() => vi.fn());
 const authorizeSessionFollowSourceKeyPreparationMock = vi.hoisted(() => vi.fn());
@@ -153,13 +195,26 @@ vi.mock("@/storage/db", async () => {
         account: { findUnique: accountFindUniqueMock },
         managedMachine: { findUnique: managedMachineFindUniqueMock,
             // Fleet reads select by enrolled Machine ids; the same persisted rows answer each id.
-            findMany: async (args: Readonly<{ where: { enrolledMachineId: { in: readonly string[] } } }>) =>
-                (await Promise.all(args.where.enrolledMachineId.in.map(enrolledMachineId =>
-                    managedMachineFindUniqueMock({ where: { enrolledMachineId } })))).filter(row => row !== null && row !== undefined) },
-        accessKey: { findUnique: accessKeyFindUniqueMock },
+            findMany: async (args: Readonly<{ where: { enrolledMachineId?: { in: readonly string[] }; OR?: unknown } }>) => {
+                const rows = args.where.enrolledMachineId
+                    ? await Promise.all(args.where.enrolledMachineId.in.map(enrolledMachineId =>
+                        managedMachineFindUniqueMock({ where: { enrolledMachineId } })))
+                    : [await managedMachineFindUniqueMock(args)];
+                return rows.filter(row => row !== null && row !== undefined);
+            } },
+        accessKey: { findUnique: async (args: AccessKeyFindUniqueArgs) => {
+            const observed = await accessKeyFindUniqueMock(args);
+            if (!observed?.machine) return observed;
+            const machineId = args.where?.accountId_machineId_sessionId?.machineId ?? observed.machineId ?? 'machine-1';
+            const machine = await readMachine({ where: { id: machineId } });
+            return { ...observed,
+                session: observed.session ?? { accountId: args.where?.accountId_machineId_sessionId?.accountId ?? 'user-1' },
+                machine: machine ? { ...machine, ...observed.machine } : null };
+        }, findMany: accessKeyFindManyMock },
         ephemeralRunnerActivation: { findFirst: ephemeralRunnerActivationFindFirstMock },
-        session: { findUnique: sessionFindUniqueMock, findFirst: sessionFindFirstMock },
-        sessionShare: { findUnique: sessionShareFindUniqueMock },
+        session: { findUnique: sessionFindUniqueMock, findFirst: sessionFindFirstMock, findMany: sessionFindManyMock },
+        sessionGrant: { findUnique: sessionShareFindUniqueMock },
+        teamMembership: { findFirst: async () => null },
         accountApiToken: { findUnique: apiTokenFindUniqueMock, findFirst: apiTokenFindUniqueMock, updateMany: vi.fn(async () => ({ count: 1 })) },
         simpleCache: { findUnique: vi.fn(async () => ({ value: `srv_${'a'.repeat(32)}` })) },
     };
@@ -260,7 +315,206 @@ function createRoomAwareIo() {
     return { io, rooms, addToRoom, createRoomAwareSocket, emitToRoom, fetchSockets };
 }
 
+/** Machine replacement reaches admitted Session-scoped sockets as the access owner's loss push. */
+function withdrawReplacedMachineAccess(socket: Pick<Socket, 'data'>): void {
+    let notify: ((input: Readonly<{ accountId: string; machineId: string }>) => void) | undefined;
+    watchSessionScopedMachineAccess({ socket, accountId: "user-1", onMachineAccessLoss: listener => {
+        notify = listener;
+        return () => { notify = undefined; };
+    } });
+    notify?.({ accountId: "user-1", machineId: "machine-old" });
+}
+
 describe("registerSocketRpcHandlers", () => {
+    describe('live approval origins', () => {
+        const method = `approval-origin.${'a'.repeat(43)}:approval.origin.decide`;
+        const receiverData = { clientType: 'user-scoped', authTokenKind: 'account', authAuthority: 'present_user' };
+
+        it('uses connect identity for repeated RPCs without re-verifying the bearer (B4)', async () => {
+            const token = await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const admitted = await auth.verifyTokenForRoute(token);
+            expect(admitted).not.toBeNull();
+            const effect = vi.fn(async () => ({ ok: true }));
+            const target = { id: 'origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
+            const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
+            const socket = createFakeSocket({ data: { ...receiverData, userId: admitted!.userId,
+                tokenEpoch: admitted!.tokenEpoch }, handshake: { auth: { token } } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const verifications = vi.spyOn(auth, 'verifyTokenForRoute');
+            try {
+                for (let call = 0; call < 3; call++) {
+                    const ack = vi.fn();
+                    await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, ack);
+                    expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
+                }
+                expect(effect).toHaveBeenCalledTimes(3);
+                expect(verifications.mock.calls.length).toBe(0);
+            } finally { verifications.mockRestore(); }
+        });
+
+        it('delivers only current unrestricted present-user decisions to the live CLI origin', async () => {
+            const effect = vi.fn(async () => ({ ok: true, status: 'completed' }));
+            const target = { id: 'live-cli-origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
+            const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
+            for (const scenario of ['automation', 'api-token', 'session', 'machine', 'external', 'present-user'] as const) {
+                const socket = createFakeSocket({ id: `decider-${scenario}`, data: {
+                    ...receiverData,
+                    ...(scenario === 'automation' ? { authAuthority: 'account_automation' } : {}),
+                    ...(scenario === 'api-token' ? { authTokenKind: 'api_token', apiTokenPrincipal: {} } : {}),
+                    ...(scenario === 'session' ? { clientType: 'session-scoped', sessionId: 'sess_1' } : {}),
+                    ...(scenario === 'machine' ? { clientType: 'machine-scoped', machineId: 'machine-1' } : {}),
+                }, handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
+                    kind: 'account', authority: 'present_user',
+                }) } } });
+                registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+                const ack = vi.fn();
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision',
+                    callerAuthority: 'present_user',
+                    ...(scenario === 'external' ? { externalActionExecution: { v: 1 } } : {}),
+                }, ack);
+                expect(ack).toHaveBeenCalledWith(scenario === 'present-user'
+                    ? expect.objectContaining({ ok: true, result: { ok: true, status: 'completed' } })
+                    : expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+            }
+            expect(effect).toHaveBeenCalledOnce();
+            expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST,
+                expect.objectContaining({ method, params: 'sealed-decision', callerAuthority: 'present_user' }));
+        });
+
+        it('acknowledges definitive refusal once a live CLI approval origin disconnects', async () => {
+            const effect = vi.fn(async () => ({ ok: true, status: 'approved' }));
+            const target = { id: 'live-cli-origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
+            const room = [target];
+            const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: room, [target.id]: room });
+            const socket = createFakeSocket({ id: 'decider', data: receiverData,
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
+                    kind: 'account', authority: 'present_user',
+                }) } } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const decide = async () => {
+                const ack = vi.fn();
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, ack);
+                return ack.mock.calls[0]?.[0];
+            };
+            expect(await decide()).toMatchObject({ ok: true, result: { status: 'approved' } });
+            room.length = 0;
+            expect(await decide()).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false,
+                failureCause: { phase: 'approval.origin.decide', errorCode: 'target_unavailable', nativeErrorReason: 'unregistered' } });
+            expect(effect).toHaveBeenCalledOnce();
+        });
+
+        it('refuses distinct duplicate live origins even when one has newer UI focus', async () => {
+            const effect = vi.fn(async () => ({ ok: true }));
+            const targets = ['origin-a', 'origin-b'].map((id, index) => ({ id,
+                data: { ...receiverData, uiLastFocusedAt: index + 1 }, timeout: () => ({ emitWithAck: effect }) }));
+            const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: targets,
+                ...Object.fromEntries(targets.map(target => [target.id, [target]])) });
+            // One local origin must not bypass a complete cross-node census.
+            io.sockets.sockets.set(targets[0]!.id, { ...targets[0], connected: true } as unknown as Socket);
+            io.sockets.adapter.rooms.set(`rpc:user-1:${method}`, new Set([targets[0]!.id]));
+            const socket = createFakeSocket({ id: 'decider', data: receiverData,
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
+                    kind: 'account', authority: 'present_user',
+                }) } } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const ack = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, ack);
+            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' }));
+            expect(effect).not.toHaveBeenCalled();
+        });
+
+        it('ignores unsuitable receivers and deduplicates the same ordinary CLI socket', async () => {
+            const effect = vi.fn(async () => ({ ok: true }));
+            const rejectedEffect = vi.fn(async () => ({ ok: false }));
+            const target = { id: 'live-cli-origin', data: { ...receiverData, authTokenKind: 'terminal', authAuthority: 'account_automation' },
+                timeout: () => ({ emitWithAck: effect }) };
+            const unsuitable = [
+                { ...receiverData, clientType: 'machine-scoped', machineId: 'machine-1' },
+                { ...receiverData, clientType: 'session-scoped', sessionId: 'sess_1' },
+                { ...receiverData, authTokenKind: 'api_token', apiTokenPrincipal: {} },
+            ].map((data, index) => ({ id: `unsuitable-${index}`, data, timeout: () => ({ emitWithAck: rejectedEffect }) }));
+            const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target, target, ...unsuitable], [target.id]: [target] });
+            const socket = createFakeSocket({ id: 'decider', data: receiverData,
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
+                    kind: 'account', authority: 'present_user',
+                }) } } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const ack = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, ack);
+            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: { ok: true } }));
+            expect(effect).toHaveBeenCalledOnce();
+            expect(rejectedEffect).not.toHaveBeenCalled();
+        });
+
+        it('refuses a caller disconnected during target discovery before delivery (B4)', async () => {
+            const effect = vi.fn(async () => ({ ok: true }));
+            const target = { id: 'live-cli-origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
+            const { io, fetchSockets } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
+            fetchSockets.mockImplementation(async room => {
+                socket.connected = false;
+                return room === target.id || room === `rpc:user-1:${method}` ? [target] : [];
+            });
+            const socket = createFakeSocket({ id: 'decider', data: receiverData,
+                handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" },
+                    kind: 'account', authority: 'present_user',
+                }) } } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const ack = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, ack);
+            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+            expect(effect).not.toHaveBeenCalled();
+        });
+
+        it('uses admitted terminal identity until disconnect and preserves the socket ceiling (B4)', async () => {
+            accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 3 });
+            const token = await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
+            const effect = vi.fn(async () => ({ ok: true }));
+            const target = { id: 'live-cli-origin', data: receiverData, timeout: () => ({ emitWithAck: effect }) };
+            const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
+            const handshake: { auth: { token: string; authorityCeiling?: 'account_automation' } } = { auth: { token } };
+            const socket = createFakeSocket({ id: 'terminal-decider', data: { ...receiverData, authTokenKind: 'terminal' }, handshake });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const allowed = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, allowed);
+            expect(allowed).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: { ok: true } }));
+
+            accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 4 });
+            socket.connected = false;
+            const revokedAuthority = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, revokedAuthority);
+            expect(revokedAuthority).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+
+            accountFindUniqueMock.mockResolvedValue({ status: 'active', tokenEpoch: 3 });
+            socket.connected = true;
+            handshake.auth.authorityCeiling = 'account_automation';
+            const narrowed = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-decision' }, narrowed);
+            expect(narrowed).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+            expect(effect).toHaveBeenCalledOnce();
+        });
+    });
+
+    it.each([undefined, 'rpc_12345678-1234-4123-8123-123456789abc'])('logs a pre-forward upload-init admission failure without payloads (trace: %s)', async traceId => {
+        const log = vi.spyOn(logging, 'log').mockImplementation(() => {});
+        try {
+            const { io, createRoomAwareSocket } = createRoomAwareIo();
+            const socket = createRoomAwareSocket({ id: 'caller', data: { clientType: 'user-scoped' } });
+            registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+            const ack = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                method: `private-session:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`, traceId,
+                waitForResultOnCancel: 'invalid', params: { token: 'never-log-payload' },
+            }, ack);
+            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+            const completed = log.mock.calls.filter(([metadata]) => metadata.event === 'rpc-call-completed');
+            expect(completed).toEqual([[expect.objectContaining({ requestId: traceId ?? expect.stringMatching(/^[0-9a-f-]{36}$/),
+                method: RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, errorCode: 'unclassified_error',
+                failureCause: { phase: 'rpc.admission' }, effectAttempted: false,
+            }), expect.any(String)]]);
+            expect(JSON.stringify(completed)).not.toMatch(/never-log|private-session/);
+        } finally { log.mockRestore(); }
+    });
+
     it('joins ordinary client issuance through Home without adding cancellation custody', async () => {
         const log = vi.spyOn(logging, 'log').mockImplementation(() => {});
         try {
@@ -321,6 +575,31 @@ describe("registerSocketRpcHandlers", () => {
             expect(JSON.stringify(events)).not.toContain('never-log');
         } finally { log.mockRestore(); }
     });
+    it('keeps the owned Project Open request identity separate from target cancellation', async () => {
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
+            installationId: 'installation-1', kind: 'persistent' });
+        const method = `machine-1:${RPC_METHODS.PROJECTS_OPEN}`;
+        const { io, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+        const effect = vi.fn(async (_event: string, _packet: unknown) => ({ kind: 'opened' }));
+        const daemon = createRoomAwareSocket({ id: 'project-open-daemon', data: { clientType: 'machine-scoped',
+            machineId: 'machine-1', verifiedMachineInstallationId: 'installation-1' },
+            timeout: () => ({ emitWithAck: effect }) });
+        addToRoom(daemon.id, daemon);
+        registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method });
+        const caller = createRoomAwareSocket({ id: 'project-open-caller', data: { clientType: 'user-scoped' } });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: caller as unknown as Socket, io });
+        const ack = vi.fn();
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+            method, params: {}, requestId: 'team-selected-open', projectOpenRequestId: 'caller-injected-id',
+        }, ack);
+        expect(ack).toHaveBeenCalledWith({ ok: true, result: { kind: 'opened' } });
+        expect(effect).toHaveBeenCalledExactlyOnceWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            requestId: expect.stringMatching(/^rpc_/u),
+            projectOpenRequestId: 'team-selected-open',
+        }));
+    });
+
     it.each(['opaque', 'malformed'] as const)('keeps %s diagnostic metadata out of authority and content logs', async kind => {
         const log = vi.spyOn(logging, 'log').mockImplementation(() => {});
         try {
@@ -427,16 +706,45 @@ describe("registerSocketRpcHandlers", () => {
             const ack = vi.fn();
             await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: { runId: 'detached-run', sessionId: null },
                 ...(scenario === 'session-proof' ? { authorization: { kind: 'session.write', sessionId: 'other-session' } } : {}) }, ack);
-            if (scenario === 'current') {
+            if (scenario === 'current' || scenario === 'shared-use') {
                 expect(ack).toHaveBeenCalledWith({ ok: true, result: { runId: 'detached-run', status: 'failed' } });
                 expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-                    machineAdmission: expect.objectContaining({ actorAccountId: 'user-1', machineId: 'machine-1', installationId: 'installation-1' }),
+                    machineAdmission: expect.objectContaining({ actorAccountId: scenario === 'shared-use' ? 'other-user' : 'user-1', machineId: 'machine-1', installationId: 'installation-1' }),
                 }));
             } else {
                 expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
                 expect(effect).not.toHaveBeenCalled();
             }
         });
+
+    it.each(['owner', 'foreign'] as const)('admits detached history deletion without a Session row only for Machine access: %s', async scenario => {
+        machineFindFirstMock.mockImplementation(async args => (args as { where: { id: string } }).where.id === 'machine-1'
+            ? { revokedAt: null, replacedByMachineId: null, installationId: 'installation-1', kind: 'persistent' } : null);
+        sessionFindUniqueMock.mockResolvedValue(null);
+        const method = 'machine-1:session.delete';
+        const { io, rooms, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+        const effect = vi.fn(async () => ({ success: true }));
+        const daemon = createRoomAwareSocket({ id: 'delete-daemon', data: { clientType: 'machine-scoped',
+            machineId: 'machine-1', verifiedMachineInstallationId: 'installation-1' }, timeout: () => ({ emitWithAck: effect }) });
+        addToRoom(daemon.id, daemon);
+        registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method });
+        const caller = createRoomAwareSocket({ id: 'deleter', data: { clientType: 'user-scoped' } });
+        registerSocketRpcHandlers({ userId: scenario === 'owner' ? 'user-1' : 'other-user', socket: caller as unknown as Socket, io });
+        const ack = vi.fn();
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method,
+            params: { machineId: 'machine-1', runId: 'retained-run' } }, ack);
+        if (scenario === 'owner') {
+            expect(rooms.get(`rpc:user-1:${method}`)?.has(daemon)).toBe(true);
+            expect(ack).toHaveBeenCalledWith({ ok: true, result: { success: true } });
+            expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+                machineAdmission: expect.objectContaining({ actorAccountId: 'user-1', machineId: 'machine-1', installationId: 'installation-1' }),
+            }));
+        } else {
+            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+            expect(effect).not.toHaveBeenCalled();
+        }
+    });
 
     it.each([
         { clientType: 'user-scoped', method: SESSION_RPC_METHODS.EXECUTION_RUN_GET },
@@ -525,14 +833,16 @@ describe("registerSocketRpcHandlers", () => {
         accessKeyFindUniqueMock.mockImplementation(async (args) => {
             const tuple = args?.where?.accountId_machineId_sessionId;
             const session = await sessionFindUniqueMock({ where: { id: tuple?.sessionId } });
-            return session ? { accountId: tuple?.accountId ?? 'user-1', machineId: tuple?.machineId ?? 'machine-source',
-                session: { accountId: session.accountId }, machine: { revokedAt: null, replacedByMachineId: null } } : null;
+            const { db } = await import('@/storage/db');
+            const machine = await db.machine.findUnique({ where: { id: tuple?.machineId ?? 'machine-source' } });
+            return session && machine ? { accountId: tuple?.accountId ?? 'user-1', machineId: tuple?.machineId ?? 'machine-source',
+                session: { accountId: session.accountId }, machine } : null;
         });
         machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installation-source', kind: 'persistent' });
         const source = createFakeSocket({ id: 'source-daemon', data: {
             clientType: 'machine-scoped', machineId: 'machine-source', authTokenKind: tokenKind, verifiedMachineInstallationId: 'installation-source',
             authAuthority: tokenKind === 'terminal' ? 'account_automation' : 'present_user',
-        }, handshake: { auth: { token: await auth.createToken('user-1', undefined, { kind: tokenKind,
+        }, handshake: { auth: { token: await auth.createToken('user-1', undefined, { signIn: { none: "readiness" }, kind: tokenKind,
             authority: tokenKind === 'terminal' ? 'account_automation' : 'present_user' }) } } });
         const effect = vi.fn(async (_event: string, _request: unknown) => ({ updated: true }));
         const target = { id: 'target-runtime', data: { clientType: 'session-scoped', sessionPublisherAuthority: {
@@ -616,34 +926,124 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).not.toHaveBeenCalled();
     });
 
-    async function createWorkspaceSyncSourcePhaseFixture() {
+    async function createWorkspaceSyncSourcePhaseFixture(controllerAccountId = 'user-1') {
         const fixture = await createSessionActionFixture();
         const homeId = `srv_${'a'.repeat(32)}`;
         const routing = { v: 1, phase: 'prepare', operationId: 'source-operation', accountServerId: homeId, sourceMachineId: 'machine-source',
             sourceRootPath: '/child/custom', sourceSessionId: 'lead' };
-        const managedRow = { id: 'managed-child', homeId, custodianAccountId: 'user-1',
+        const managedRow = { id: 'managed-child', homeId, custodianAccountId: controllerAccountId,
+            admittedInput: { enrollmentAccountId: 'user-1' },
             controllerMachineId: 'machine-parent', controllerInstallationId: 'installation-parent',
             enrolledMachineId: routing.sourceMachineId, creationState: 'active', allocation: 'bound', archivedAt: null,
             resource: { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' },
                 schemaVersion: 1, value: {}, devcontainerObservation: { nativeResourceId: 'container-current', user: 'coder',
                     workspaceFolder: routing.sourceRootPath,
                     storage: { kind: 'bind', hostPath: '/parent/source', childPath: routing.sourceRootPath } } } };
-        managedMachineFindUniqueMock.mockImplementation(async (args: Readonly<{ where: { enrolledMachineId?: string; id?: string } }>) =>
-            args.where.enrolledMachineId === managedRow.enrolledMachineId || args.where.id === managedRow.id ? managedRow : null);
+        managedMachineFindUniqueMock.mockImplementation(async (args: Readonly<{ where: {
+            enrolledMachineId?: string; id?: string; controllerMachineId?: string; OR?: unknown;
+        } }>) => args.where.enrolledMachineId === managedRow.enrolledMachineId || args.where.id === managedRow.id
+            || args.where.OR && args.where.controllerMachineId === managedRow.controllerMachineId ? managedRow : null);
         machineFindFirstMock.mockImplementation(async (args?: unknown) => {
             const where = args && typeof args === 'object' && 'where' in args ? args.where : undefined;
             const machineId = where && typeof where === 'object' && 'id' in where ? where.id : undefined;
             return { revokedAt: null, replacedByMachineId: null, kind: 'persistent',
+                accountId: machineId === 'machine-parent' ? controllerAccountId : 'user-1',
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
                 installationId: machineId === 'machine-parent' ? 'installation-parent' : 'installation-source' };
         });
         const method = 'machine-parent:daemon.workspaceSync.handoffSourcePhase.v1';
         const effect = vi.fn(async (_event: string, _request: unknown) => ({ prepared: true }));
         const target = { id: 'parent-daemon', data: { clientType: 'machine-scoped', machineId: 'machine-parent',
             verifiedMachineInstallationId: 'installation-parent' }, timeout: () => ({ emitWithAck: effect }) };
-        fixture.rooms[`rpc:user-1:${method}`] = [target];
+        fixture.rooms[`rpc:${controllerAccountId}:${method}`] = [target];
         fixture.rooms[target.id] = [target];
         return { ...fixture, homeId, routing, managedRow, method, target, effect };
     }
+
+    it.each(['prepare', 'finalize', 'commit', 'abort'])('routes requester-owned child SOURCE %s only to its foreign bind controller', async phase => {
+        const { source, effect, io, routing, method } = await createWorkspaceSyncSourcePhaseFixture('company');
+        routing.phase = phase;
+        const { db } = await import('@/storage/db');
+        const { readMachineDevcontainerWorkspaceSyncRouteInTx } = await import('@/app/machines/managed/managedRows');
+        expect(await readMachineDevcontainerWorkspaceSyncRouteInTx(db, { accountServerId: routing.accountServerId,
+            operation: { actorAccountId: 'user-1', callerAuthority: 'present_user', rpcMethod: 'daemon.workspaceSync.handoffSourcePhase.v1' },
+            childMachineId: routing.sourceMachineId, childRootPath: routing.sourceRootPath,
+            parentMachineId: 'machine-parent', releaseOnly: phase === 'commit' || phase === 'abort' }))
+            .toEqual({ custodianAccountId: 'company', parentMachineId: 'machine-parent', parentInstallationId: 'installation-parent' });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
+            sessionPublisherPresence: createSessionPublisherPresence() });
+        const ack = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-requester-source',
+            workspaceSyncSourceRouting: routing }, ack);
+        expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
+        expect(effect.mock.calls[0]?.[1]).toMatchObject({ machineAdmission: {
+            actorAccountId: 'user-1', custodianAccountId: 'user-1', machineId: 'machine-source' },
+            workspaceSyncSourceRouting: routing });
+        const { resolveMachineAdmission } = await import('@/app/machines/machineAccess');
+        expect(await resolveMachineAdmission({ actorAccountId: 'user-1', machineId: 'machine-parent',
+            requiredRole: 'use', requireOnline: true })).toMatchObject({ kind: 'denied', code: 'access_denied' });
+        expect(await resolveMachineAdmission({ actorAccountId: 'company', machineId: 'machine-source',
+            requiredRole: 'use', requireOnline: true })).toMatchObject({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it.each(['commit', 'abort'])('routes foreign-controller SOURCE %s through pending replacement custody after enrollment clears', async phase => {
+        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncSourcePhaseFixture('company');
+        Object.assign(managedRow, { enrolledMachineId: null, admittedInput: { enrollmentAccountId: 'user-1',
+            replacementEnrollment: { machineId: routing.sourceMachineId } } });
+        managedRow.resource.devcontainerObservation.storage.kind = 'child';
+        routing.phase = phase;
+        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
+            sessionPublisherPresence: createSessionPublisherPresence() });
+        const ack = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-cleanup',
+            workspaceSyncSourceRouting: routing }, ack);
+        expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
+        routing.phase = 'prepare';
+        const fresh = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-new-prepare',
+            workspaceSyncSourceRouting: routing }, fresh);
+        expect(fresh).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(effect).toHaveBeenCalledOnce();
+    });
+
+    it.each(['preflight', 'prepare', 'release'])('routes requester-owned child TARGET %s to its foreign bind controller', async phase => {
+        const { source, effect, io, routing, rooms, target } = await createWorkspaceSyncSourcePhaseFixture('company');
+        const rpcMethod = phase === 'preflight' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
+            : phase === 'prepare' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
+        const method = `machine-parent:${rpcMethod}`;
+        rooms[`rpc:company:${method}`] = [target];
+        const targetRouting = { v: 1, phase, operationId: routing.operationId, accountServerId: routing.accountServerId,
+            targetMachineId: routing.sourceMachineId, targetRootPath: routing.sourceRootPath,
+            targetContext: { machineAdmission: { actorAccountId: 'user-1', custodianAccountId: 'user-1',
+                machineId: routing.sourceMachineId, installationId: 'installation-source', role: 'manage', encryptionMode: 'plain' },
+                callerAuthority: 'present_user' } };
+        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
+            sessionPublisherPresence: createSessionPublisherPresence() });
+        const ack = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-requester-target',
+            workspaceSyncTargetRouting: targetRouting }, ack);
+        expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
+        expect(effect.mock.calls[0]?.[1]).toMatchObject({ machineAdmission: targetRouting.targetContext.machineAdmission,
+            workspaceSyncTargetRouting: targetRouting });
+    });
+
+    it.each(['wrong-child', 'wrong-parent', 'wrong-root', 'wrong-account', 'forged-admission'])('refuses foreign-controller fresh workspace routing: %s', async scenario => {
+        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncSourcePhaseFixture('company');
+        if (scenario === 'wrong-child') routing.sourceMachineId = 'unrelated-child';
+        if (scenario === 'wrong-root') routing.sourceRootPath = '/other';
+        if (scenario === 'wrong-account') managedRow.admittedInput.enrollmentAccountId = 'other-requester';
+        const sourceContext = scenario === 'forged-admission' ? { machineAdmission: {
+            actorAccountId: 'company', custodianAccountId: 'company', machineId: routing.sourceMachineId,
+            installationId: 'installation-source', role: 'manage', encryptionMode: 'plain' }, callerAuthority: 'present_user' } : undefined;
+        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
+            sessionPublisherPresence: createSessionPublisherPresence() });
+        const ack = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, {
+            method: scenario === 'wrong-parent' ? method.replace('machine-parent:', 'unrelated-parent:') : method,
+            params: 'sealed-foreign-source', workspaceSyncSourceRouting: { ...routing, ...(sourceContext ? { sourceContext } : {}) } }, ack);
+        expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(effect).not.toHaveBeenCalled();
+    });
 
     it('routes bind-child Workspace Sync SOURCE phases with original child admission and present-user identity', async () => {
         const { source, effect, io, routing, method } = await createWorkspaceSyncSourcePhaseFixture();
@@ -781,7 +1181,7 @@ describe("registerSocketRpcHandlers", () => {
             workspaceSyncSourceRouting: routing,
             machineAdmission: expect.objectContaining({ machineId: 'machine-source', installationId: 'installation-source' }),
         }));
-        Object.assign(source, { handshake: { auth: { token: 'retired-account-credential' } } });
+        source.connected = false; // B4: credential retirement evicts the connection.
         const refused = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-cleanup',
             workspaceSyncSourceRouting: routing }, refused);
@@ -815,7 +1215,7 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).toHaveBeenCalledTimes(2);
     });
 
-    it.each(['source-session', 'parent-installation'])('rechecks bind-child SOURCE %s at selected parent dispatch', async scenario => {
+    it.each(['source-session', 'parent-installation'])('retains admitted SOURCE work and refuses changed %s on the next request', async scenario => {
         const { source, effect, io, routing, managedRow, publisher, method } = await createWorkspaceSyncSourcePhaseFixture();
         const originalIn = io.in.bind(io);
         io.in = ((room: string) => {
@@ -830,8 +1230,12 @@ describe("registerSocketRpcHandlers", () => {
         const ack = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-source-phase',
             workspaceSyncSourceRouting: routing }, ack);
-        expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-        expect(effect).not.toHaveBeenCalled();
+        expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
+        const next = vi.fn();
+        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-source-phase',
+            workspaceSyncSourceRouting: routing }, next);
+        expect(next).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(effect).toHaveBeenCalledOnce();
     });
 
     it('routes TARGET preflight with the original shared child admission and no source Session hosting requirement', async () => {
@@ -882,13 +1286,16 @@ describe("registerSocketRpcHandlers", () => {
 
     it.each([
         uiBrowserAutomationDispatchMethod({ browserSessionId: 'visible-session', viewId: 'visible-view' }),
+        uiBrowserAutomationDispatchMethod({ browserSessionId: '\u0800'.repeat(1024), viewId: '\ud800'.repeat(1024) }),
         RPC_METHODS.UI_ACTION_EXECUTE,
-        `${RPC_METHODS.UI_ACTION_EXECUTE}.session.${encodeURIComponent(JSON.stringify('viewed-session'))}`,
+        sessionUiActionClientRpcMethod(),
         RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE,
         RPC_METHODS.UI_BROWSER_RECORDING_CAPTURE_FRAME,
         mountedWorkReadClientRpcMethod('session.work.get', 'work-lead'),
         mountedWorkReadClientRpcMethod('session.work.get', '\u0800'.repeat(600)),
         mountedWorkReadClientRpcMethod('inbox.get'),
+        voiceRunActionClientRpcMethod('voice-run'),
+        voiceRunActionClientRpcMethod('\u0800'.repeat(600)),
         workflowDraftClientRpcMethod({ scope: { serverId: 'home', accountId: 'user-1' }, draftId: 'draft' }),
         workflowDraftClientRpcMethod({ scope: { serverId: 'home-' + '\u0800'.repeat(600), accountId: 'user-1' }, draftId: 'draft' }),
     ])("admits UI Action continuation %s only from the authenticated exact Machine", async (rpcMethod) => {
@@ -931,9 +1338,116 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).toHaveBeenCalledOnce();
     });
 
-    it('routes a versioned answering-client continuation through the existing authenticated Machine owner', async () => {
+    it('refuses another Account at Voice reverse-RPC admission without executing the registered continuation', async () => {
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
+            installationId: 'installed-machine-1' });
+        const { io, createRoomAwareSocket } = createRoomAwareIo();
+        const method = `machine-1:${voiceRunActionClientRpcMethod('voice-run')}`;
+        const effects: unknown[] = [];
+        const ui = createRoomAwareSocket({ id: 'voice-ui', data: { userId: 'user-1', clientType: 'user-scoped' },
+            timeout: () => ({ emitWithAck: async (_event: string, request: unknown) => {
+                effects.push(request);
+                return 'encrypted-voice-result';
+            } }) });
+        await ui.join(ui.id); // Socket.IO automatically joins each real socket to its own id.
+        registerSocketRpcHandlers({ userId: 'user-1', socket: ui as unknown as Socket, io });
+        await triggerSocketHandler(ui, SOCKET_RPC_EVENTS.REGISTER, { method }, vi.fn());
+        for (const userId of ['user-2', 'user-1']) {
+            // Hold Machine identity constant: the negative must distinguish Account
+            // admission, rather than pass merely because another Machine was used.
+            const caller = createRoomAwareSocket({ id: `daemon-${userId}`, data: { userId,
+                clientType: 'machine-scoped', machineId: 'machine-1',
+                verifiedMachineInstallationId: 'installed-machine-1' } });
+            await caller.join(getMachineSocketRoom(userId, 'machine-1'));
+            registerSocketRpcHandlers({ userId, socket: caller as unknown as Socket, io });
+            const ack = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: 'encrypted-voice-action' }, ack);
+            if (userId === 'user-2') {
+                expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+                expect(effects).toEqual([]);
+            } else {
+                expect(ack).toHaveBeenCalledWith({ ok: true, result: 'encrypted-voice-result' });
+                expect(effects).toHaveLength(1);
+            }
+        }
+    });
+
+    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD])('%s lets an Account app discover and explicitly select connected apps, including itself, without fallback', async rpcMethod => {
         machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installed-machine-1' });
-        const method = `machine-1:${RPC_METHODS.UI_ACTION_EXECUTE}`;
+        const { io, createRoomAwareSocket } = createRoomAwareIo();
+        const method = `machine-1:${rpcMethod}`;
+        const effects: string[] = [];
+        const apps = ['app-a', 'app-b', 'app-c'].map((id, index) => createRoomAwareSocket({ id,
+            data: { userId: 'user-1', clientType: 'user-scoped', ...(index < 2 ? { rpcDeviceLabel: `Device ${index}` } : {}) },
+            timeout: () => ({ emitWithAck: async (_event: string, request: { params: unknown; callerAuthority?: string }) => {
+                expect(request.params).toBe('encrypted-action');
+                expect(request.callerAuthority).toBe('present_user');
+                effects.push(id);
+                return 'encrypted-result';
+            } }) }));
+        for (const app of apps) {
+            await app.join(app.id);
+            registerSocketRpcHandlers({ userId: 'user-1', socket: app as unknown as Socket, io });
+            await triggerSocketHandler(app, SOCKET_RPC_EVENTS.REGISTER, { method }, vi.fn());
+        }
+        const call = { method: `machine-1:answering-client.v1/${rpcMethod}`, params: 'encrypted-action' };
+        const discovery = vi.fn();
+        await triggerSocketHandler(apps[0]!, SOCKET_RPC_EVENTS.CALL, { ...call,
+            answeringClient: { requireSingle: true, includeCandidates: true } }, discovery);
+        expect(discovery).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.CLIENT_AMBIGUOUS,
+            answeringClients: [{ id: 'app-a', deviceLabel: 'Device 0' }, { id: 'app-b', deviceLabel: 'Device 1' }, { id: 'app-c', deviceLabel: null }] }));
+        expect(effects).toEqual([]);
+        const listed = vi.fn();
+        await triggerSocketHandler(apps[0]!, SOCKET_RPC_EVENTS.CALL, { ...call,
+            answeringClient: { includeCandidates: true } }, listed);
+        expect(listed).toHaveBeenCalledWith(expect.objectContaining({ ok: true, answeringClientId: 'app-a',
+            answeringClients: [{ id: 'app-a', deviceLabel: 'Device 0' }, { id: 'app-b', deviceLabel: 'Device 1' }, { id: 'app-c', deviceLabel: null }] }));
+        for (const clientId of ['app-b', 'app-a']) {
+            const selected = vi.fn();
+            await triggerSocketHandler(apps[0]!, SOCKET_RPC_EVENTS.CALL, { ...call, answeringClient: { clientId } }, selected);
+            expect(selected).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: 'encrypted-result', answeringClientId: clientId }));
+        }
+        await triggerSocketHandler(apps[1]!, SOCKET_RPC_EVENTS.UNREGISTER, { method }, vi.fn());
+        const disconnected = vi.fn();
+        await triggerSocketHandler(apps[0]!, SOCKET_RPC_EVENTS.CALL, { ...call, answeringClient: { clientId: 'app-b' } }, disconnected);
+        expect(disconnected).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE }));
+        expect(effects).toEqual(['app-a', 'app-b', 'app-a']);
+    });
+
+    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD])('%s refuses app continuations from another Account or restricted credential and retains daemon-only reverse methods', async rpcMethod => {
+        machineFindFirstMock.mockImplementation(async args => (args as { where: { accountId: string } }).where.accountId === 'user-1'
+            ? { revokedAt: null, replacedByMachineId: null } : null);
+        const { io, createRoomAwareSocket } = createRoomAwareIo();
+        const method = `machine-1:${rpcMethod}`;
+        const effect = vi.fn(async () => 'encrypted-result');
+        const receiver = createRoomAwareSocket({ id: 'receiver', data: { clientType: 'user-scoped' },
+            timeout: () => ({ emitWithAck: effect }) });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: receiver as unknown as Socket, io });
+        await triggerSocketHandler(receiver, SOCKET_RPC_EVENTS.REGISTER, { method }, vi.fn());
+        for (const scenario of ['foreign-account', 'automation', 'api-token', 'other-method', 'raw-method'] as const) {
+            const userId = scenario === 'foreign-account' ? 'user-2' : 'user-1';
+            const caller = createRoomAwareSocket({ id: scenario, data: { clientType: 'user-scoped', userId,
+                ...(scenario === 'automation' ? { authAuthority: 'account_automation' } : {}),
+                ...(scenario === 'api-token' ? { authTokenKind: 'api_token', apiTokenPrincipal: {} } : {}) } });
+            registerSocketRpcHandlers({ userId, socket: caller as unknown as Socket, io });
+            const ack = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { params: 'encrypted-action',
+                method: scenario === 'raw-method' ? method
+                    : `machine-1:answering-client.v1/${scenario === 'other-method' ? RPC_METHODS.UI_CONTRIBUTED_ACTION_EXECUTE : rpcMethod}`,
+                ...(scenario === 'raw-method' ? {} : { answeringClient: { clientId: receiver.id } }) }, ack);
+            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        }
+        expect(effect).not.toHaveBeenCalled();
+    });
+
+    it.each([RPC_METHODS.UI_ACTION_EXECUTE, DESKTOP_UI_ACTION_CLIENT_RPC_METHOD, mountedRenderMethodV1({
+        requesterAccountId: 'user-1', target: {
+            ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 2 },
+            frameId: 'frame', frameRevision: 3, viewportId: 'phone', modeId: 'light',
+        },
+    })])('routes %s through the existing authenticated Machine owner', async rpcMethod => {
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installed-machine-1' });
+        const method = `machine-1:${rpcMethod}`;
         const effects: string[] = [];
         const targets = ['app-a', 'app-b'].map(id => ({ id, data: { clientType: 'user-scoped' },
             timeout: () => ({ emitWithAck: async () => { effects.push(id); return 'encrypted-result'; } }) }));
@@ -942,7 +1456,7 @@ describe("registerSocketRpcHandlers", () => {
         const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: targets,
             'app-a': [targets[0]!], 'app-b': [targets[1]!], [getMachineSocketRoom('user-1', 'machine-1')]: [socket] });
         registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
-        const call = { method: `machine-1:answering-client.v1/${RPC_METHODS.UI_ACTION_EXECUTE}`, params: 'encrypted-action' };
+        const call = { method: `machine-1:answering-client.v1/${rpcMethod}`, params: 'encrypted-action' };
         const refused = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { ...call, answeringClient: { requireSingle: true } }, refused);
         expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: 'RPC_CLIENT_AMBIGUOUS' }));
@@ -952,6 +1466,7 @@ describe("registerSocketRpcHandlers", () => {
         expect(selected).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: 'encrypted-result', answeringClientId: 'app-b' }));
         expect(effects).toEqual(['app-b']);
         socket.data!.clientType = 'user-scoped';
+        socket.data!.authAuthority = 'account_automation';
         const forged = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { ...call, answeringClient: { clientId: 'app-b' } }, forged);
         expect(forged).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
@@ -977,11 +1492,11 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).not.toHaveBeenCalled();
     });
 
-    it("advertises exact UI automation methods for maximum valid browser identity strings", async () => {
+    it("advertises exact UI automation methods for complete browser identity strings", async () => {
         const { io, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
         const uiSocket = createRoomAwareSocket({ id: 'ui-view', data: { clientType: 'user-scoped' } });
         const daemonSocket = createRoomAwareSocket({ id: 'machine-view', data: { clientType: 'machine-scoped', machineId: 'machine-1' } });
-        const method = `machine-1:${uiBrowserAutomationDispatchMethod({ browserSessionId: '\u0800'.repeat(256), viewId: '\ud800'.repeat(256) })}`;
+        const method = `machine-1:${uiBrowserAutomationDispatchMethod({ browserSessionId: '\u0800'.repeat(1024), viewId: '\ud800'.repeat(1024) })}`;
         addToRoom('user:user-1', uiSocket);
         addToRoom('machine:machine-1:user-1', daemonSocket);
         registerSocketRpcHandlers({ userId: 'user-1', socket: uiSocket as unknown as Socket, io });
@@ -1117,6 +1632,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
     it("forwards a model-only viewer Action through target revalidation without enabling Send", async () => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
+            installationId: 'installation-current', kind: 'persistent' });
         accessKeyFindUniqueMock.mockResolvedValue({ session: { accountId: 'user-1' }, machine: { revokedAt: null, replacedByMachineId: null } });
         const { socket, admission, principal } = createTokenViewer();
         principal.grant.actions.ids = ["session.transcript.get", "session.model.set"];
@@ -1142,7 +1659,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
     it("preserves ordinary Machine transfers for shared readers without Send", async () => {
         sessionFindUniqueMock.mockResolvedValue({ ...createOwnedSessionAccessRow(), accountId: "other-owner",
-            shares: [{ id: "share", sharedWithUserId: "user-1", accessLevel: "view", canApprovePermissions: false }] });
+            grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "share", accountId: "user-1", accessLevel: "view", canApprovePermissions: false  }] });
         const socket = createFakeSocket({ data: { clientType: "user-scoped" } });
         const method = `machine-1:${RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT}`;
         const result = { success: true, uploadId: "upload" };
@@ -1155,6 +1672,34 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method,
             params: { t: "session_file_upload_v1", path: "/workspace/notes.txt", sizeBytes: 0 } }, ack);
         expect(ack).toHaveBeenCalledWith({ ok: true, result });
+    });
+
+    it.each([
+        [RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS, "session.read"],
+        [RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH, "session.write"],
+        [RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_CHOICES, "session.read"],
+        [RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, "session.write"],
+    ])("admits %s for the Session owner and refuses a shared reader", async (rpcMethod, kind) => {
+        const sessionId = "private-session";
+        const method = `machine-1:${rpcMethod}`;
+        const effect = vi.fn(async () => "sealed-receipt");
+        const target = { id: "routing-daemon", data: { clientType: "machine-scoped", machineId: "machine-1" },
+            timeout: () => ({ emitWithAck: effect }) };
+        const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
+        const socket = createFakeSocket({ data: { clientType: "user-scoped" } });
+        registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io });
+        const request = { method, params: "sealed-input", authorization: { kind, sessionId } };
+        sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow(sessionId));
+        const accepted = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, request, accepted);
+        expect(accepted).toHaveBeenCalledWith({ ok: true, result: "sealed-receipt" });
+        sessionFindUniqueMock.mockResolvedValue({ ...createOwnedSessionAccessRow(sessionId), accountId: "other-owner" });
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: "share-1", accountId: "user-1",
+            accessLevel: "view", canApprovePermissions: false }));
+        const denied = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, request, denied);
+        expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(effect).toHaveBeenCalledOnce();
     });
 
     describe("optional SCM Session proof", () => {
@@ -1189,8 +1734,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             });
 
         it("stamps separately authorized Session access without changing Machine routing", async () => {
-            sessionShareFindUniqueMock.mockResolvedValue({ id: "share-1", sharedWithUserId: "user-1",
-                accessLevel: "view", canApprovePermissions: false });
+            sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: "share-1", accountId: "user-1",
+                accessLevel: "view", canApprovePermissions: false }));
             const { method, socket, effect, ownerEffect, fetchSockets } = createScmSessionProofFixture();
             const ack = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
@@ -1230,32 +1775,37 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         it.each([RPC_METHODS.SCM_CHANGE_DISCARD, RPC_METHODS.SCM_DIFF_SUMMARY_GENERATE, RPC_METHODS.SCM_DIFF_SUMMARY_REFINE,
             RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS, RPC_METHODS.SCM_DIFF_SUMMARY_ADD_OUTPUTS,
         ])("requires Session input authority for %s", async (rpcMethod) => {
-            sessionShareFindUniqueMock.mockResolvedValue({ id: "share-1", sharedWithUserId: "user-1",
-                accessLevel: "view", canApprovePermissions: false });
+            sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: "share-1", accountId: "user-1",
+                accessLevel: "view", canApprovePermissions: false }));
             const { method, socket, effect } = createScmSessionProofFixture(rpcMethod);
             const request = { method, params: "sealed-scm-input", authorization: { kind: "session.write", sessionId: "private-session" } };
             const denied = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, request, denied);
             expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
             expect(effect).not.toHaveBeenCalled();
-            sessionShareFindUniqueMock.mockResolvedValue({ id: "share-1", sharedWithUserId: "user-1",
-                accessLevel: "edit", canApprovePermissions: false });
+            sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: "share-1", accountId: "user-1",
+                accessLevel: "edit", canApprovePermissions: false }));
             const accepted = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, request, accepted);
             expect(accepted).toHaveBeenCalledWith({ ok: true, result: "sealed-result" });
         });
 
-        it("revalidates optional Session proof before dispatch", async () => {
+        it("retains optional Session admission and refuses withdrawn proof on the next request", async () => {
             const permitted = { ...createOwnedSessionAccessRow("private-session"), accountId: "session-owner",
-                shares: [{ id: "share-1", sharedWithUserId: "user-1", accessLevel: "view", canApprovePermissions: false }] };
-            sessionFindUniqueMock.mockResolvedValueOnce(permitted).mockResolvedValue({ ...permitted, shares: [] });
+                grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: "share-1", accountId: "user-1", accessLevel: "view", canApprovePermissions: false  }] };
+            sessionFindUniqueMock.mockResolvedValueOnce(permitted).mockResolvedValue({ ...permitted, grants: [] });
             const { method, socket, effect } = createScmSessionProofFixture();
             const ack = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
                 method, params: "sealed-scm-input", authorization: { kind: "session.write", sessionId: "private-session" },
             }, ack);
-            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE }));
-            expect(effect).not.toHaveBeenCalled();
+            expect(ack).toHaveBeenCalledWith({ ok: true, result: 'sealed-result' });
+            const next = vi.fn();
+            await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                method, params: "sealed-scm-input", authorization: { kind: "session.write", sessionId: "private-session" },
+            }, next);
+            expect(next).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+            expect(effect).toHaveBeenCalledOnce();
         });
 
         it.each([RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, RPC_METHODS.SCM_CHANGE_DISCARD])("does not let valid Session proof bypass Machine availability: %s", async (rpcMethod) => {
@@ -1311,7 +1861,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(effect).not.toHaveBeenCalled();
     });
 
-    it('admits an explicitly approving token and refuses it after revocation despite a retained socket', async () => {
+    it('admits an explicitly approving token and refuses it after eviction (B4)', async () => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
         const { socket, admission } = createTokenViewer('sess_1', true, true);
         const effect = vi.fn(async () => ({ success: true }));
@@ -1323,43 +1873,60 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: {} }, accepted);
         expect(accepted).toHaveBeenCalledWith({ ok: true, result: { success: true } });
         apiTokenFindUniqueMock.mockResolvedValue(null);
+        socket.connected = false; // B4: existing credential eviction closes the socket.
         const refused = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: {} }, refused);
         expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).toHaveBeenCalledOnce();
     });
 
-    it("admits only the exact encrypted attachment header on every phase and replaces caller constraints", async () => {
+    it.each(['upload', 'download'] as const)("admits only the exact encrypted attachment header on every phase and replaces caller constraints (%s)", async direction => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installation-1', kind: 'persistent' });
+        const { db } = await import('@/storage/db');
+        const machine = await db.machine.findUnique({ where: { id: 'machine-1' } });
+        if (!machine) throw new Error('Expected the installed Machine boundary fixture');
+        accessKeyFindUniqueMock.mockResolvedValue({ session: createOwnedSessionAccessRow(), machine });
         const { socket, admission } = createTokenViewer();
         const effect = vi.fn(async () => 'sealed-transfer-response');
-        const target = { id: 'session-daemon', data: { clientType: 'session-scoped' }, timeout: () => ({ emitWithAck: effect }) };
-        const methods = [RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
-            RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT];
+        const target = { id: 'session-daemon', data: { clientType: 'session-scoped', userId: 'user-1',
+            sessionScopedBinding: { sessionId: 'sess_1', machineId: 'machine-1', proof: 'machine-access-key' } },
+            timeout: () => ({ emitWithAck: effect }) };
+        const methods = direction === 'upload'
+            ? [RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
+                RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT]
+            : [RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
+                RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT];
+        const t = direction === 'upload' ? 'session_attachment_upload_v1' : 'session_attachment_download_v1';
         const { io } = createTargetRoutingIo(Object.fromEntries([
             ...methods.map(method => [`rpc:user-1:sess_1:${method}`, [target]]), [target.id, [target]],
         ]));
         registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io, ephemeralRunnerAdmission: admission });
         for (const method of methods) {
             const accepted = vi.fn();
-            const transferRouting = { method, t: 'session_attachment_upload_v1', sessionId: 'sess_1' };
+            const transferRouting = { method, t, sessionId: 'sess_1' };
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: `sess_1:${method}`, params: 'sealed-private-input',
                 transferRouting, callerInputConstraints: { models: [], permissionModes: [] } }, accepted);
             expect(accepted).toHaveBeenCalledWith({ ok: true, result: 'sealed-transfer-response' });
             expect(effect).toHaveBeenLastCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
                 params: 'sealed-private-input', transferRouting, callerAuthority: 'account_automation',
                 callerInputConstraints: { models: null, permissionModes: null },
+                machineAdmission: expect.objectContaining({ actorAccountId: 'user-1', custodianAccountId: 'user-1',
+                    machineId: 'machine-1', installationId: 'installation-1' }),
             }));
         }
         const plainAccepted = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
             method: `sess_1:${methods[0]}`,
-            params: { t: 'session_attachment_upload_v1', sessionId: 'sess_1', fileName: 'notes.txt', sizeBytes: 0, messageLocalId: 'message-a' },
-            transferRouting: { method: methods[0], t: 'session_attachment_upload_v1', sessionId: 'sess_1' },
+            params: direction === 'upload'
+                ? { t, sessionId: 'sess_1', fileName: 'notes.txt', sizeBytes: 0, messageLocalId: 'message-a' }
+                : { t, attachmentHandle: { v: 1, sessionId: 'sess_1', id: 'issued-attachment' },
+                    recipientPublicKeyBase64: encodeBase64(new Uint8Array(32).fill(7), 'base64') },
+            transferRouting: { method: methods[0], t, sessionId: 'sess_1' },
         }, plainAccepted);
         expect(plainAccepted).toHaveBeenCalledWith({ ok: true, result: 'sealed-transfer-response' });
         for (const extra of [undefined, { method: methods[0], t: 'session_file_download_v1', sessionId: 'sess_1' },
-            { method: methods[0], t: 'session_attachment_upload_v1', sessionId: 'other-session' }]) {
+            { method: methods[0], t, sessionId: 'other-session' }]) {
             const refused = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
                 method: `sess_1:${methods[0]}`, params: 'sealed-private-input', ...(extra ? { transferRouting: extra } : {}),
@@ -1367,21 +1934,46 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         }
         expect(effect).toHaveBeenCalledTimes(methods.length + 1);
+        const exactUpload = { method: `sess_1:${methods[0]}`, params: 'sealed-private-input',
+            transferRouting: { method: methods[0], t, sessionId: 'sess_1' } };
+        const sessionCaller = createFakeSocket({ id: 'agent-session', data: {
+            clientType: 'session-scoped', userId: 'user-1', authAuthority: 'account_automation',
+            sessionScopedBinding: { sessionId: 'sess_1', machineId: 'machine-1', proof: 'machine-access-key' },
+        } });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: sessionCaller as unknown as Socket, io });
+        const agentRefused = vi.fn();
+        await triggerSocketHandler(sessionCaller, SOCKET_RPC_EVENTS.CALL, exactUpload, agentRefused);
+        expect(agentRefused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        machine.accountId = 'foreign-custodian';
+        const foreignMachine = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, exactUpload, foreignMachine);
+        expect(foreignMachine).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        machine.accountId = 'user-1';
+        expect(effect).toHaveBeenCalledTimes(methods.length + 1);
+        apiTokenFindUniqueMock.mockResolvedValue(null);
+        socket.connected = false; // B4: existing credential eviction closes the socket.
+        const revoked = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: `sess_1:${methods[0]}`, params: 'sealed-private-input',
+            transferRouting: { method: methods[0], t, sessionId: 'sess_1' } }, revoked);
+        expect(revoked).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(effect).toHaveBeenCalledTimes(methods.length + 1);
     });
 
-    it("refuses an ordinary shared reader's abort and an automation caller's permission decision", async () => {
+    it("refuses a shared reader's abort and model change and an automation caller's permission decision", async () => {
         const method = "sess_1:abort";
+        const modelMethod = `sess_1:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`;
         const effect = vi.fn(async () => ({ success: true }));
         const target = { id: "session-daemon", data: { clientType: "session-scoped" }, timeout: () => ({ emitWithAck: effect }) };
         const permissionMethod = "sess_1:permission";
         const { io } = createTargetRoutingIo({
             [`rpc:session-owner:${method}`]: [target], [`rpc:user-1:${method}`]: [target],
+            [`rpc:session-owner:${modelMethod}`]: [target], [`rpc:user-1:${modelMethod}`]: [target],
             [`rpc:session-owner:${permissionMethod}`]: [target], [target.id]: [target],
         });
-        sessionShareFindUniqueMock.mockResolvedValue({ sharedWithUserId: "user-1", accessLevel: "view", canApprovePermissions: true });
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: 'direct-grant', ...{ accountId: "user-1", accessLevel: "view", canApprovePermissions: true } }));
         const socket = createFakeSocket({ data: { clientType: "user-scoped", authAuthority: "account_automation" } });
         registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io });
-        for (const deniedMethod of [method, permissionMethod]) {
+        for (const deniedMethod of [method, modelMethod, permissionMethod]) {
             const denied = vi.fn();
             await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: deniedMethod, params: {} }, denied);
             expect(denied).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
@@ -1400,6 +1992,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 replacedByMachineId: null,
             },
         });
+        accessKeyFindManyMock.mockReset();
+        accessKeyFindManyMock.mockResolvedValue([]);
         ephemeralRunnerActivationFindFirstMock.mockReset();
         apiTokenFindUniqueMock.mockReset();
         ephemeralRunnerActivationFindFirstMock.mockResolvedValue({ id: "activation-1" });
@@ -1419,20 +2013,22 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 materializationPublicationId: null,
                 materializedThroughSourceAt: null,
                 publishedThroughServerSeq: null,
-                shares: share ? [share] : [],
-                teamGrants: [],
-                groupGrants: [],
+                grants: share ? [share] : [],
+                
+                
             };
         });
         sessionFindFirstMock.mockReset();
         sessionFindFirstMock.mockResolvedValue({ id: "session-1" });
+        sessionFindManyMock.mockReset();
+        sessionFindManyMock.mockResolvedValue([]);
         sessionShareFindUniqueMock.mockReset();
-        sessionShareFindUniqueMock.mockResolvedValue({
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
             id: "share-1",
-            sharedWithUserId: "user-1",
+            accountId: "user-1",
             accessLevel: "edit",
             canApprovePermissions: false,
-        });
+        }));
         authorizeSessionFollowSourceKeyPreparationMock.mockReset();
         authorizeSessionFollowSourceKeyPreparerMock.mockReset();
         authorizeSessionFollowSourceKeyPreparerMock.mockResolvedValue({
@@ -1927,12 +2523,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         sessionFindUniqueMock.mockResolvedValue({
             ...createOwnedSessionAccessRow(principal.sessionId),
             accountId: principal.accountId,
-            shares: [{
+            grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null, 
                 id: "share-1",
-                sharedWithUserId: "collaborator",
+                accountId: "collaborator",
                 accessLevel: "edit",
                 canApprovePermissions: false,
-            }],
+             }],
         });
         const method = `${principal.machineId}:${RPC_METHODS.READ_FILE}`;
         const emitWithAck = vi.fn().mockResolvedValue("opaque-encrypted-file-result");
@@ -2166,7 +2762,9 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         expect(machineJoin).toHaveBeenCalledWith(`rpc:user-1:${method}`);
     });
 
-    it.each(["revoked", "replaced"] as const)("rejects RPC registration from a %s machine-scoped socket", async (state) => {
+    it.each(["revoked", "replaced"] as const)("does not repeat connection admission when a connected daemon's Machine becomes %s", async (state) => {
+        // socket.ts owns lifecycle admission at connect/reconnect. This boundary
+        // starts with an admitted socket and does not simulate its disconnection.
         machineFindFirstMock.mockResolvedValue({ revokedAt: state === "revoked" ? new Date(1) : null,
             replacedByMachineId: state === "replaced" ? "machine-current" : null });
         const join = vi.fn().mockResolvedValue(undefined);
@@ -2188,17 +2786,10 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: "machine-old:spawn-happy-session" });
 
-        expect(machineFindFirstMock).toHaveBeenCalledWith(expect.objectContaining({
-            where: { accountId: "user-1", id: "machine-old" },
-            select: { revokedAt: true, replacedByMachineId: true },
-        }));
-        expect(join).not.toHaveBeenCalled();
-expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectContaining({
-            type: "register",
-            error: state === "replaced" ? "Machine replaced" : "Machine unavailable",
+        expect(join).toHaveBeenCalledWith("rpc:user-1:machine-old:spawn-happy-session");
+        expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, {
             method: "machine-old:spawn-happy-session",
-            retryable: true,
-        }));
+        });
     });
 
     it("allows the exact machine daemon to register the machine-owned session spawn RPC", async () => {
@@ -2483,12 +3074,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         CURRENT_SESSION_PRESENTATION_ACK_RPC_METHOD,
     ])("refuses view-only collaborators before presentation custody reaches the daemon: %s", async (rpcMethod) => {
         const method = `sess_1:${rpcMethod}`;
-        sessionShareFindUniqueMock.mockResolvedValue({
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
             id: "share-1",
-            sharedWithUserId: "user-1",
+            accountId: "user-1",
             accessLevel: "view",
             canApprovePermissions: false,
-        });
+        }));
         const targetEmitWithAck = vi.fn().mockResolvedValue({ status: "accepted" });
         const target = { id: "session-target", timeout: vi.fn(() => ({ emitWithAck: targetEmitWithAck })) };
         const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
@@ -2619,12 +3210,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     it("rejects presentation binding before forwarding when the caller is not the Session owner", async () => {
         const method = `sess_1:${CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD}`;
         sessionShareFindUniqueMock
-            .mockResolvedValueOnce({
+            .mockResolvedValueOnce(sessionDirectGrantProjectionFixture({
                 id: "share-1",
-                sharedWithUserId: "user-1",
+                accountId: "user-1",
                 accessLevel: "view",
                 canApprovePermissions: false,
-            })
+            }))
             .mockResolvedValue(null);
         const targetEmitWithAck = vi.fn().mockResolvedValue({ status: "accepted" });
         const target = {
@@ -2689,19 +3280,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
     it("rejects session-scoped RPC registration when a lingering access key points at a replaced machine", async () => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
-        accessKeyFindUniqueMock.mockResolvedValue({
-            machineId: "machine-old",
-            session: { accountId: 'user-1' },
-            machine: {
-                revokedAt: null,
-                replacedByMachineId: "machine-current",
-            },
-        });
         const join = vi.fn().mockResolvedValue(undefined);
         const socket = createFakeSocket({
             id: "session-socket",
             data: {
                 clientType: "session-scoped",
+                userId: "user-1",
                 sessionScopedBinding: {
                     sessionId: "sess_1",
                     machineId: "machine-old",
@@ -2717,23 +3301,57 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             socket: socket as any,
             io: {} as Server,
         });
+        withdrawReplacedMachineAccess(socket);
 
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.REGISTER, { method: "sess_1:execution.run.stream.start" });
 
-        expect(accessKeyFindUniqueMock).toHaveBeenCalledWith(expect.objectContaining({
-            where: {
-                accountId_machineId_sessionId: {
-                    accountId: "user-1",
-                    machineId: "machine-old",
-                    sessionId: "sess_1",
-                },
-            },
-        }));
+        // Replacement withdrew the admitted access by push; nothing is re-read per event.
+        expect(accessKeyFindUniqueMock).not.toHaveBeenCalled();
         expect(join).not.toHaveBeenCalled();
 expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectContaining({
             type: "register",
             error: "Forbidden",
         }));
+    });
+
+    it('carries a database admission failure through the SCM evidence acknowledgement', async () => {
+        sessionFindUniqueMock.mockRejectedValueOnce(new TransactionAcquisitionUnavailableError(new Error('private database detail')));
+        const caller = createFakeSocket({ id: 'scm-evidence-caller' });
+        const { io } = createIo();
+        registerSocketRpcHandlers({ userId: 'user-1', socket: caller as unknown as Socket, io });
+        const clientSocket = { connected: true, emit: vi.fn(), emitWithAck: async (event: string, packet: unknown) => {
+            const acknowledge = vi.fn();
+            await triggerSocketHandler(caller, event, packet, acknowledge);
+            return acknowledge.mock.calls[0]?.[0];
+        } };
+
+        await expect(callSocketRpc({ socket: clientSocket, target: { kind: 'machine', id: 'machine-1' },
+            method: RPC_METHODS.SCM_WORK_EVIDENCE_READ, authorization: { kind: 'scm.workEvidence', sessionIds: ['sess_1'] },
+            params: {}, content: { mode: 'plain' },
+        })).rejects.toMatchObject({ message: 'database_connection_unavailable', rpcErrorCode: 'database_connection_unavailable',
+            effectAttempted: false, failureCause: { phase: 'rpc.admission', errorCode: 'database_connection_unavailable', httpStatus: 503 },
+        });
+    });
+
+    it.each([false, true])("redacts relay exception messages and preserves producer causes (forwarded=%s)", async forwarded => {
+        const producerCause = ActionFailureCauseV1Schema.parse({ phase: 'machine.setup.apply', errorClass: 'Error', errorCode: 'ENOSPC', httpStatus: null });
+        const failure = forwarded ? Object.assign(new Error('database failed token=PRIVATE_TOKEN'), { failureCause: producerCause })
+            : Object.assign(new Error('database failed token=PRIVATE_TOKEN'), { code: 'ECONNRESET' });
+        // Genuine database boundary: the real Session access owner propagates a read failure.
+        sessionFindUniqueMock.mockRejectedValueOnce(failure);
+        const socket = createFakeSocket({ id: 'relay-catch-caller' });
+        const { io } = createIo();
+        registerSocketRpcHandlers({ userId: 'user-1', socket: socket as unknown as Socket, io });
+        const acknowledge = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method: `sess_1:${CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD}`, params: { clientId: 'relay-catch-client' },
+        }, acknowledge);
+        expect(acknowledge).toHaveBeenCalledWith({ ok: false, error: expect.stringContaining('database failed'),
+            failureCause: forwarded ? producerCause : {
+                phase: 'rpc.relay', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null,
+            },
+        });
+        expect(JSON.stringify(acknowledge.mock.calls)).not.toContain('PRIVATE_TOKEN');
     });
 
     it("rejects malformed explicit deadlines before looking up or dispatching a target", async () => {
@@ -2799,7 +3417,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     });
 
     it("keeps explicitly unbounded execution-run input forwarding under the caller lifecycle", async () => {
-        machineFindFirstMock.mockResolvedValue(null);
+        await retainSessionMachineFixture();
         const method = `sess_1:${SESSION_RPC_METHODS.EXECUTION_RUN_SEND}`;
         const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
         const target = {
@@ -2827,6 +3445,127 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             timeoutMs: null,
         }));
         expect(callback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
+    });
+
+    it('routes finite continuation frames through captured socket addresses without another admission', async () => {
+        let finish!: (value: unknown) => void;
+        const dispatch = vi.fn<RpcTargetEmitWithAck>(() => new Promise(resolve => { finish = resolve; }));
+        const target = { id: 'remote-target', timeout: () => ({ emitWithAck: dispatch }) };
+        const delivered: Array<{ room: string; event: string; frame: unknown }> = [];
+        const io = {
+            sockets: { sockets: new Map(), adapter: { rooms: new Map() } },
+            in: () => ({ fetchSockets: async () => [target], timeout: () => ({ fetchSockets: async () => [target] }) }),
+            to: (room: string) => ({ emit: (event: string, frame: unknown) => { delivered.push({ room, event, frame }); } }),
+        } as unknown as Server;
+        const caller = createFakeSocket({ id: 'source-socket' });
+        const receiver = createFakeSocket({ id: 'remote-target' });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: caller as unknown as Socket, io });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: receiver as unknown as Socket, io });
+        const call = triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method: 'agent.run', params: 'opaque',
+            requestId: 'source-request', continuation: true, timeoutMs: null }, vi.fn());
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+        const packet = dispatch.mock.calls[0]![1] as { requestId: string; continuationReturn: { socketId: string; requestId: string } };
+        expect(packet.continuationReturn).toEqual({ socketId: 'source-socket', requestId: 'source-request', proof: expect.any(String) });
+        expect(caller.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.CONTINUATION,
+            { requestId: 'source-request', selectedSocketId: 'remote-target' });
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: 'source-request', callId: '11'.repeat(16), params: 'encrypted-review',
+        });
+        await triggerSocketHandler(receiver, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: packet.requestId, returnTo: packet.continuationReturn,
+            callId: '11'.repeat(16), reply: true, params: 'encrypted-response',
+        });
+        expect(delivered).toEqual([
+            { room: 'remote-target', event: SOCKET_RPC_EVENTS.CONTINUATION, frame: { requestId: packet.requestId,
+                senderSocketId: 'source-socket', callId: '11'.repeat(16), params: 'encrypted-review' } },
+            { room: 'source-socket', event: SOCKET_RPC_EVENTS.CONTINUATION, frame: { requestId: 'source-request',
+                senderSocketId: 'remote-target', callId: '11'.repeat(16), reply: true, params: 'encrypted-response' } },
+        ]);
+        finish({ removed: true }); await call;
+        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: 'source-request', callId: '22'.repeat(16), params: 'late',
+        });
+        expect(delivered).toHaveLength(2);
+    });
+
+    it('drops continuation frames with forged, missing, or cross-socket returnTo addresses instead of injecting into arbitrary rooms', async () => {
+        let finish!: (value: unknown) => void;
+        const dispatch = vi.fn<RpcTargetEmitWithAck>(() => new Promise(resolve => { finish = resolve; }));
+        const target = { id: 'remote-target', timeout: () => ({ emitWithAck: dispatch }) };
+        const delivered: Array<{ room: string; event: string; frame: unknown }> = [];
+        const io = {
+            sockets: { sockets: new Map(), adapter: { rooms: new Map() } },
+            in: () => ({ fetchSockets: async () => [target], timeout: () => ({ fetchSockets: async () => [target] }) }),
+            to: (room: string) => ({ emit: (event: string, frame: unknown) => { delivered.push({ room, event, frame }); } }),
+        } as unknown as Server;
+        const caller = createFakeSocket({ id: 'source-socket' });
+        const receiver = createFakeSocket({ id: 'remote-target' });
+        const attacker = createFakeSocket({ id: 'attacker-socket' });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: caller as unknown as Socket, io });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: receiver as unknown as Socket, io });
+        registerSocketRpcHandlers({ userId: 'attacker-user', socket: attacker as unknown as Socket, io });
+
+        const call = triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+            method: 'agent.run', params: 'opaque', requestId: 'source-request', continuation: true, timeoutMs: null,
+        }, vi.fn());
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+        const packet = dispatch.mock.calls[0]![1] as {
+            requestId: string;
+            continuationReturn: { socketId: string; requestId: string; proof?: string };
+        };
+
+        // 1. Unauthenticated attacker tries to inject into victim user room (missing proof)
+        await triggerSocketHandler(attacker, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: 'forged-request',
+            returnTo: { socketId: 'user:victim-account', requestId: 'victim-req' },
+            callId: 'aa'.repeat(16), reply: true, params: 'injected-frame',
+        });
+        // 2. Attacker supplies bogus proof
+        await triggerSocketHandler(attacker, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: 'forged-request',
+            returnTo: { socketId: 'source-socket', requestId: 'source-request', proof: 'forged-proof' },
+            callId: 'bb'.repeat(16), reply: true, params: 'injected-frame',
+        });
+        // 3. Attacker steals legitimate continuationReturn and replays it from a different socket
+        await triggerSocketHandler(attacker, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: packet.requestId,
+            returnTo: packet.continuationReturn,
+            callId: 'cc'.repeat(16), reply: true, params: 'replayed-from-wrong-socket',
+        });
+        // 4. Legitimate receiver tampers with target socketId while keeping proof
+        await triggerSocketHandler(receiver, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: packet.requestId,
+            returnTo: { ...packet.continuationReturn, socketId: 'user:victim-account' },
+            callId: 'dd'.repeat(16), reply: true, params: 'tampered-destination',
+        });
+        // 5. Legitimate receiver tampers with requestId while keeping proof
+        await triggerSocketHandler(receiver, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: 'different-request-id',
+            returnTo: packet.continuationReturn,
+            callId: 'ee'.repeat(16), reply: true, params: 'tampered-request-id',
+        });
+
+        expect(delivered).toEqual([]);
+
+        // Legitimate receiver with genuine server-signed continuationReturn still succeeds
+        await triggerSocketHandler(receiver, SOCKET_RPC_EVENTS.CONTINUATION, {
+            requestId: packet.requestId,
+            returnTo: packet.continuationReturn,
+            callId: 'ff'.repeat(16), reply: true, params: 'legitimate-reply',
+        });
+        expect(delivered).toEqual([{
+            room: 'source-socket',
+            event: SOCKET_RPC_EVENTS.CONTINUATION,
+            frame: {
+                requestId: 'source-request',
+                senderSocketId: 'remote-target',
+                callId: 'ff'.repeat(16),
+                reply: true,
+                params: 'legitimate-reply',
+            },
+        }]);
+        finish({ removed: true });
+        await call;
     });
 
     it("binds cancellation to the issuing socket and server-mints distinct target request ids", async () => {
@@ -2988,12 +3727,12 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
     it.each([RPC_METHODS.SESSION_PERMISSION_RESPOND, RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1, 'approval.request.decide'])("forwards only the server-stamped actor for %s", async (decisionMethod) => {
-        sessionShareFindUniqueMock.mockResolvedValue({
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
             id: "share-1",
-            sharedWithUserId: "shared-user",
+            accountId: "shared-user",
             accessLevel: "edit",
             canApprovePermissions: decisionMethod === RPC_METHODS.SESSION_PERMISSION_RESPOND,
-        });
+        }));
         const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
         const target = {
             id: "target-socket",
@@ -3008,7 +3747,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 return query?.where?.id === 'sess_1' ? null : { revokedAt: null, replacedByMachineId: null, accountId: 'session-owner' };
             });
             sessionFindUniqueMock.mockImplementation(async () => ({ ...createOwnedSessionAccessRow(), accountId: 'session-owner',
-                shares: [await sessionShareFindUniqueMock()] }));
+                grants: [await sessionShareFindUniqueMock()] }));
             accessKeyFindUniqueMock.mockResolvedValue({ machineId: 'machine-1', session: { accountId: 'session-owner' },
                 machine: { revokedAt: null, replacedByMachineId: null } });
         }
@@ -3020,7 +3759,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         });
         const socket = createFakeSocket({
             id: "caller-socket",
-            ...(decisionMethod === 'approval.request.decide' ? { handshake: { auth: { token: await auth.createToken('shared-user', undefined, {
+            data: { userId: "shared-user", authTokenAuthenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }] },
+            ...(decisionMethod === 'approval.request.decide' ? { handshake: { auth: { token: await auth.createToken('shared-user', undefined, { signIn: { none: "readiness" },
                 kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
             }) } } } : {}),
             join: vi.fn().mockResolvedValue(undefined),
@@ -3072,20 +3812,111 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         });
     });
 
+    it("routes a requester approval decision to the retained Session machine while its Bot is stopped", async () => {
+        const homeId = `srv_${'a'.repeat(32)}`;
+        const retainedTarget = {
+            accountId: 'user-1',
+            sessionId: 'sess_1',
+            machineId: 'machine-1',
+            homeId,
+            installationId: 'installation-1',
+        };
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({
+            id: 'share-1',
+            accountId: 'shared-user',
+            accessLevel: 'edit',
+            canApprovePermissions: false,
+        }));
+        sessionFindUniqueMock.mockResolvedValue({
+            ...createOwnedSessionAccessRow(),
+            active: false,
+            archivedAt: null,
+            runtimeMachineTarget: retainedTarget,
+            grants: [await sessionShareFindUniqueMock()],
+        });
+        machineFindFirstMock.mockImplementation(async args => {
+            const query = args as Readonly<{ where?: Readonly<{ id?: string }> }> | undefined;
+            return query?.where?.id === retainedTarget.sessionId ? null : {
+                revokedAt: null,
+                replacedByMachineId: null,
+                installationId: retainedTarget.installationId,
+            };
+        });
+        accessKeyFindUniqueMock.mockResolvedValue({
+            accountId: retainedTarget.accountId,
+            machineId: retainedTarget.machineId,
+            session: { accountId: retainedTarget.accountId },
+            machine: { revokedAt: null, replacedByMachineId: null },
+        });
+        accessKeyFindManyMock.mockResolvedValue([{
+            accountId: retainedTarget.accountId,
+            sessionId: retainedTarget.sessionId,
+            machineId: retainedTarget.machineId,
+        }]);
+        sessionFindManyMock.mockResolvedValue([{
+            id: retainedTarget.sessionId,
+            accountId: retainedTarget.accountId,
+            runtimeMachineTarget: retainedTarget,
+        }]);
+        const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
+        const target = {
+            id: 'stopped-bot-daemon',
+            data: { clientType: 'machine-scoped', machineId: retainedTarget.machineId },
+            timeout: vi.fn(() => ({ emitWithAck: targetEmitWithAck })),
+        };
+        const method = `sess_1:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`;
+        const { io } = createTargetRoutingIo({
+            [`rpc:${retainedTarget.accountId}:${retainedTarget.machineId}:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`]: [target],
+            [target.id]: [target],
+        });
+        const socket = createFakeSocket({
+            id: 'requester-fresh-device',
+            data: { userId: 'shared-user', authTokenAuthenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            handshake: { auth: { token: await auth.createToken('shared-user', undefined, { signIn: { none: "readiness" },
+                kind: 'account',
+                authority: 'present_user',
+                authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
+            }) } },
+        });
+        registerSocketRpcHandlers({
+            userId: 'shared-user',
+            socket: socket as any,
+            io,
+            sessionPublisherPresence: createSessionPublisherPresence(),
+        });
+
+        const response = vi.fn();
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method,
+            params: { artifactId: 'requester-approval', sessionId: 'sess_1', decision: 'approve' },
+        }, response);
+
+        expect(targetEmitWithAck.mock.calls.length, JSON.stringify(response.mock.calls)).toBeGreaterThan(0);
+        expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            method,
+            callerAuthority: 'present_user',
+            authorization: expect.objectContaining({
+                kind: 'session.permission.respond',
+                sessionId: 'sess_1',
+                actor: { kind: 'accountUser', accountId: 'shared-user', relationship: 'sharedApprover' },
+            }),
+        }));
+    });
+
     it.each(['viewer', 'automation'])("refuses %s requester approval decisions", async (scenario) => {
         machineFindFirstMock.mockImplementation(async args => {
             const query = args as Readonly<{ where?: Readonly<{ id?: string }> }> | undefined;
             return query?.where?.id === 'sess_1' ? null : { revokedAt: null, replacedByMachineId: null };
         });
-        sessionShareFindUniqueMock.mockResolvedValue({ id: 'share-1', sharedWithUserId: 'shared-user',
-            accessLevel: scenario === 'viewer' ? 'view' : 'edit', canApprovePermissions: true });
+        sessionShareFindUniqueMock.mockResolvedValue(sessionDirectGrantProjectionFixture({ id: 'share-1', accountId: 'shared-user',
+            accessLevel: scenario === 'viewer' ? 'view' : 'edit', canApprovePermissions: true }));
         const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
         const target = { id: 'target', timeout: vi.fn(() => ({ emitWithAck: targetEmitWithAck })) };
         const method = 'sess_1:approval.request.decide';
         const { io } = createIo({ targetsByRoom: { [`rpc:session-owner:${method}`]: [target] } });
         const socket = createFakeSocket({ id: 'requester',
             handshake: { auth: { token: await auth.createToken('shared-user', undefined, scenario === 'automation'
-                ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' }) } },
+                ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' } : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) } },
             data: { authAuthority: scenario === 'automation' ? 'account_automation' : 'present_user' } });
         registerSocketRpcHandlers({ userId: 'shared-user', socket: socket as any, io });
         const ack = vi.fn();
@@ -3095,9 +3926,58 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(targetEmitWithAck).not.toHaveBeenCalled();
     });
 
-    it("routes collaborator Run start to the owner daemon but keeps privileged Run controls owner-only", async () => {
-        // The exact Session fixture has no same-id Machine row.
-        machineFindFirstMock.mockResolvedValue(null);
+    it.each([
+        [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1, 'execution.run.start'],
+        [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1, 'execution.run.stop'],
+        [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1, 'execution.run.action'],
+    ] as const)('admits only the exact signed present-person Side Question effect %s', async (method, actionId) => {
+        await retainSessionMachineFixture();
+        const rule = resolveSocketRpcSessionAuthorization(method);
+        expect(rule).toBeDefined();
+        if (!rule) throw new Error('Session RPC was not classified');
+        const { io } = createIo();
+        const authentication = { env: process.env, authority: 'present_user' as const, authenticationEvidence: undefined };
+        const sessionId = 'sess_1';
+        const target = { kind: 'machine', machineId: 'machine-1' } as const;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-requester', binding: {
+            accountId: 'user-1', custodianAccountId: 'session-owner', admittedMachineRole: 'use',
+            authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+            serverIdentityId: 'fixture-home', machineId: target.machineId, installationId: 'installation-1',
+            actionId, requestId: 'side-question-control',
+            requestEnvelopeDigest: Buffer.alloc(32).toString('base64url'), target,
+        } });
+        const admission = { actorAccountId: 'user-1', credentialAccountId: 'session-owner', sessionId, rule,
+            authentication, tokenAuthentication: authentication, io };
+        const proof = { binding: authorization.binding, effectiveAuthority: 'present_user' as const,
+            effectActionId: actionId, sessionRpcTarget: { sessionId, machineId: target.machineId } };
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: proof })).resolves.toMatchObject({ status: 'allowed' });
+        // A terminal sign-in is a person-class credential that keeps its fixed automation floor.
+        const terminalBinding = { ...authorization.binding, authentication: { kind: 'terminal' as const, tokenEpoch: 1 } };
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, binding: terminalBinding,
+            effectiveAuthority: 'account_automation' } })).resolves.toMatchObject({ status: 'allowed' });
+        await expect(admitSessionRpc(admission)).resolves.toEqual({ status: 'unavailable' });
+        const presentUserRequired = { status: 'unavailable', refusal: 'present_user_required' };
+        // An Account credential narrowed to automation attributes an agent or plugin, not the person.
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectiveAuthority: 'account_automation' } }))
+            .resolves.toEqual(presentUserRequired);
+        const sessionActionOrigin = { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'agent-turn', callerPermissionMode: 'read-only', workspaceWrites: 'deny', requestId: 'side-question-control' } as const;
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectiveAuthority: 'account_automation',
+            binding: { ...terminalBinding, sessionActionOrigin } } })).resolves.toEqual(presentUserRequired);
+        const apiTokenPrincipal = { accountId: 'user-1', principalId: 'user-1', credentialId: '00000000-0000-4000-8000-000000000002',
+            authority: 'account_automation' as const, expiresAt: null, parentTokenId: null, embedConfig: null,
+            grant: { v: 1 as const, actions: { families: [], ids: [actionId] }, targets: { sessions: [sessionId], machines: [] },
+                approve: false, origins: [], models: null, permissionModes: null, create: null } };
+        await expect(admitSessionRpc({ ...admission, viewerPrincipal: apiTokenPrincipal, verifiedExternalAction: proof }))
+            .resolves.toEqual(presentUserRequired);
+        await expect(admitSessionRpc({ ...admission, actorAccountId: 'another-member', verifiedExternalAction: proof }))
+            .resolves.toEqual({ status: 'unavailable' });
+        await expect(admitSessionRpc({ ...admission, verifiedExternalAction: { ...proof, effectActionId: 'execution.run.cancel_turn' } }))
+            .resolves.toMatchObject({ status: 'unavailable' });
+    });
+
+    it("routes collaborator Run reads to the owner daemon and keeps unsigned Run starts and privileged controls owner-only", async () => {
+        await retainSessionMachineFixture();
         const targetEmitWithAck = vi.fn().mockResolvedValue({ ok: true });
         const target = {
             id: "target-socket",
@@ -3121,11 +4001,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             method: startMethod,
             params: { instructions: "Review." },
         }, startCallback);
-        expect(inMock).toHaveBeenCalledWith(`rpc:session-owner:${startMethod}`);
-        expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            method: startMethod,
-            authorization: { kind: "session.write", sessionId: "sess_1" },
-        }));
+        expect(startCallback).toHaveBeenCalledWith(expect.objectContaining({ errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+        expect(inMock).not.toHaveBeenCalledWith(`rpc:session-owner:${startMethod}`);
         const readCallback = vi.fn();
         await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: readMethod, params: { runId: 'attached-run' } }, readCallback);
         expect(readCallback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
@@ -3136,6 +4013,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         for (const method of [
             SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
             SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
+            SESSION_RPC_METHODS.SIDE_QUESTION_START_V1,
+            SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1,
+            SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1,
             SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
             SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1,
             SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL,
@@ -3160,7 +4040,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, { method: publisherMethod, params: {} }, ownerCallback);
         expect(ownerCallback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
         expect(targetEmitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            method: publisherMethod, authorization: { kind: 'session.write', sessionId: 'sess_1' },
+            method: publisherMethod, authorization: { kind: 'session.write', sessionId: 'sess_1', authority: 'sessionOwner' },
         }));
         sessionShareFindUniqueMock.mockResolvedValue(null);
         const revokedRead = vi.fn();
@@ -3207,16 +4087,11 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             callback,
         );
 
-        expect(machineFindFirstMock).toHaveBeenCalledWith(expect.objectContaining({
-            where: { accountId: "user-1", id: "machine-old" },
-            select: { revokedAt: true, replacedByMachineId: true },
-        }));
         expect(targetEmitWithAck).not.toHaveBeenCalled();
-        expect(callback).toHaveBeenCalledWith({
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({
             ok: false,
-            error: "RPC target unavailable",
             errorCode: 'target_unavailable',
-        });
+        }));
     });
 
     it("returns the canonical method-not-available error when no target is present", async () => {
@@ -3451,8 +4326,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
     });
 
     it("uses a dedicated cluster fetch timeout for session-scoped rpc discovery", async () => {
-        // The Session namespace is not a persisted Machine identity.
-        machineFindFirstMock.mockResolvedValue(null);
+        await retainSessionMachineFixture();
         const method = `sess_1:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`;
         const { io, timeout } = createIo({
             targetsByRoom: {
@@ -3538,14 +4412,6 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
     it("rejects session-scoped RPC calls when a lingering access key points at a replaced machine", async () => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
-        accessKeyFindUniqueMock.mockResolvedValue({
-            machineId: "machine-old",
-            session: { accountId: 'user-1' },
-            machine: {
-                revokedAt: null,
-                replacedByMachineId: "machine-current",
-            },
-        });
         const { io, inMock } = createIo({
             targetsByRoom: {
                 "rpc:user-1:sess_1:execution.run.stream.start": [],
@@ -3555,6 +4421,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             id: "session-caller-socket",
             data: {
                 clientType: "session-scoped",
+                userId: "user-1",
                 sessionScopedBinding: {
                     sessionId: "sess_1",
                     machineId: "machine-old",
@@ -3572,6 +4439,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             socket: socket as any,
             io,
         });
+        withdrawReplacedMachineAccess(socket);
 
         await triggerSocketHandler(
             socket,
@@ -3580,15 +4448,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             callback,
         );
 
-        expect(accessKeyFindUniqueMock).toHaveBeenCalledWith(expect.objectContaining({
-            where: {
-                accountId_machineId_sessionId: {
-                    accountId: "user-1",
-                    machineId: "machine-old",
-                    sessionId: "sess_1",
-                },
-            },
-        }));
+        // Replacement withdrew the admitted access by push; nothing is re-read per event.
+        expect(accessKeyFindUniqueMock).not.toHaveBeenCalled();
         expect(inMock).not.toHaveBeenCalled();
         expect(callback).toHaveBeenCalledWith({
             ok: false,
@@ -3760,6 +4621,161 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         },
     );
 
+    it("does not republish an unchanged 241-method UI reverse inventory to the Machine room", async () => {
+        const { io, addToRoom, createRoomAwareSocket, emitToRoom } = createRoomAwareIo();
+        const ui = createRoomAwareSocket({ id: 'availability-inventory-ui', data: { clientType: 'user-scoped' } });
+        const daemon = createRoomAwareSocket({ id: 'availability-inventory-daemon', data: {
+            clientType: 'machine-scoped', machineId: 'machine-1',
+        } });
+        const room = getMachineSocketRoom('user-1', 'machine-1');
+        addToRoom(room, daemon);
+        registerSocketRpcHandlers({ userId: 'user-1', socket: ui as unknown as Socket, io });
+        const methods = Array.from({ length: 241 }, (_, index) =>
+            `machine-1:${currentUiContextCommandClientRpcMethod(`inventory-command-${index}`)}`);
+        for (const method of methods) await triggerSocketHandler(ui, SOCKET_RPC_EVENTS.REGISTER, { method });
+        emitToRoom.mockClear();
+
+        for (const method of methods) await triggerSocketHandler(ui, SOCKET_RPC_EVENTS.REGISTER, { method });
+
+        const availability = emitToRoom.mock.calls.filter(([targetRoom, event]) => targetRoom === room
+            && (event === SOCKET_RPC_EVENTS.REGISTERED || event === SOCKET_RPC_EVENTS.UNREGISTERED));
+        expect(availability).toHaveLength(0);
+    });
+
+    it("publishes only effective UI availability transitions and preserves reconnect hydration", async () => {
+        const { io, addToRoom, createRoomAwareSocket, emitToRoom } = createRoomAwareIo();
+        const room = getMachineSocketRoom('user-1', 'machine-1');
+        const ui = createRoomAwareSocket({ id: 'availability-first-ui', data: { clientType: 'user-scoped' } });
+        const otherUi = createRoomAwareSocket({ id: 'availability-second-ui', data: { clientType: 'user-scoped' } });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: ui as unknown as Socket, io });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: otherUi as unknown as Socket, io });
+        const methods = Array.from({ length: 241 }, (_, index) =>
+            `machine-1:${currentUiContextCommandClientRpcMethod(`effective-command-${index}`)}`);
+        const broadcasts = () => emitToRoom.mock.calls.filter(([targetRoom, event]) => targetRoom === room
+            && (event === SOCKET_RPC_EVENTS.REGISTERED || event === SOCKET_RPC_EVENTS.UNREGISTERED));
+        for (const method of methods) await triggerSocketHandler(ui, SOCKET_RPC_EVENTS.REGISTER, { method });
+        expect(broadcasts()).toEqual(methods.map(method => [room, SOCKET_RPC_EVENTS.REGISTERED, { method }]));
+        emitToRoom.mockClear();
+
+        // A second UI changes ownership, but not effective availability.
+        for (const method of methods) await triggerSocketHandler(otherUi, SOCKET_RPC_EVENTS.REGISTER, { method });
+        expect(broadcasts()).toHaveLength(0);
+        for (const method of methods) expect(otherUi.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method });
+        await triggerSocketHandler(ui, 'disconnect');
+        expect(broadcasts()).toHaveLength(0);
+
+        const added = `machine-1:${currentUiContextCommandClientRpcMethod('effective-added')}`;
+        await triggerSocketHandler(otherUi, SOCKET_RPC_EVENTS.REGISTER, { method: added });
+        expect(broadcasts()).toEqual([[room, SOCKET_RPC_EVENTS.REGISTERED, { method: added }]]);
+        methods.push(added);
+        emitToRoom.mockClear();
+
+        // Daemon reconnect hydrates only the new socket, without a Machine-room broadcast.
+        const daemon = createRoomAwareSocket({ id: 'availability-reconnected-daemon', data: {
+            clientType: 'machine-scoped', machineId: 'machine-1',
+        } });
+        addToRoom(room, daemon);
+        registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+        await vi.waitFor(() => {
+            for (const method of methods) expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method });
+        });
+        expect(broadcasts()).toHaveLength(0);
+        for (const method of methods) await triggerSocketHandler(otherUi, SOCKET_RPC_EVENTS.REGISTER, { method });
+        expect(broadcasts()).toHaveLength(0);
+
+        await triggerSocketHandler(otherUi, 'disconnect');
+        expect(broadcasts()).toEqual(methods.map(method => [room, SOCKET_RPC_EVENTS.UNREGISTERED, { method }]));
+        emitToRoom.mockClear();
+        const restored = createRoomAwareSocket({ id: 'availability-restored-ui', data: { clientType: 'user-scoped' } });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: restored as unknown as Socket, io });
+        for (const method of methods) await triggerSocketHandler(restored, SOCKET_RPC_EVENTS.REGISTER, { method });
+        expect(broadcasts()).toEqual(methods.map(method => [room, SOCKET_RPC_EVENTS.REGISTERED, { method }]));
+    });
+
+    it.each([
+        { scope: 'Machine', batch: false },
+        { scope: 'Machine', batch: true },
+        { scope: 'Session', batch: true },
+    ])("reports every $scope registration outcome after reconnect (batch=$batch)", async ({ scope, batch }) => {
+        const http = createServer();
+        const io = new Server(http, { transports: ['websocket'] });
+        let notifyAccessLoss: ((loss: { accountId: string; machineId: string }) => void) | undefined;
+        io.on('connection', socket => {
+            socket.data = scope === 'Machine'
+                ? { clientType: 'machine-scoped', machineId: 'machine-1' }
+                : { clientType: 'session-scoped', userId: 'user-1', sessionScopedBinding: {
+                    sessionId: 'session-1', machineId: 'machine-1', proof: 'machine-access-key',
+                } };
+            const stopWatching = watchSessionScopedMachineAccess({ socket, accountId: 'user-1',
+                onMachineAccessLoss(listener) {
+                    notifyAccessLoss = listener;
+                    return () => { if (notifyAccessLoss === listener) notifyAccessLoss = undefined; };
+                },
+            });
+            socket.on('disconnect', stopWatching);
+            registerSocketRpcHandlers({ userId: 'user-1', socket, io });
+        });
+        http.listen(0, '127.0.0.1');
+        await once(http, 'listening');
+        const address = http.address();
+        if (!address || typeof address === 'string') throw new Error('Missing loopback address');
+        const daemon = connectSocket(`http://127.0.0.1:${address.port}`, {
+            transports: ['websocket'], reconnection: false, autoConnect: false,
+        });
+        const connect = () => new Promise<void>(resolve => {
+            daemon.once('connect', resolve);
+            daemon.connect();
+        });
+        try {
+            await connect();
+            daemon.disconnect();
+            await connect();
+            let outbound = 0;
+            let inbound = 0;
+            daemon.io.engine.on('packetCreate', packet => { if (packet.type === 'message') outbound++; });
+            daemon.io.engine.on('packet', packet => { if (packet.type === 'message') inbound++; });
+            const prefix = scope === 'Machine' ? 'machine-1' : 'session-1';
+            const methods = Array.from({ length: 200 }, (_, index) => `${prefix}:sample.method-${index}`);
+            const denied = "another-target:sample.method";
+            if (batch) {
+                const result = new Promise(resolve => {
+                    daemon.once('rpc-registered-batch', resolve);
+                    daemon.once('rpc-registered', resolve);
+                });
+                daemon.emit('rpc-register', { method: methods[0], batch: { v: 1, remainingMethods: [...methods.slice(1), denied] } });
+                await expect(result).resolves.toEqual({ v: 1, registered: methods,
+                    rejected: [{ type: 'register', method: denied, error: 'Forbidden', retryable: scope === 'Session' }] });
+            } else {
+                const registrations = new Set<string>();
+                const result = new Promise(resolve => daemon.on('rpc-registered', ({ method }) => {
+                    registrations.add(method);
+                    if (registrations.size === methods.length) resolve(registrations);
+                }));
+                for (const method of methods) daemon.emit('rpc-register', { method });
+                await result;
+            }
+            const socket = io.sockets.sockets.get(daemon.id!);
+            for (const method of methods) expect(socket?.rooms.has(`rpc:user-1:${method}`)).toBe(true);
+            expect(socket?.rooms.has(`rpc:user-1:${denied}`)).toBe(false);
+            console.info('P03_NET_WIRE_REGISTRATION_FRAMES', JSON.stringify({ batch, outbound, inbound, methods: methods.length }));
+            expect({ outbound, inbound }).toEqual(batch
+                ? { outbound: 1, inbound: 1 } : { outbound: methods.length, inbound: methods.length });
+            if (scope === 'Session') {
+                notifyAccessLoss?.({ accountId: 'user-1', machineId: 'machine-1' });
+                const newMethods = [`${prefix}:first-after-withdrawal`, `${prefix}:second-after-withdrawal`];
+                const refusal = new Promise(resolve => daemon.once('rpc-registered-batch', resolve));
+                daemon.emit('rpc-register', { method: newMethods[0], batch: { v: 1, remainingMethods: newMethods.slice(1) } });
+                await expect(refusal).resolves.toEqual({ v: 1, registered: [], rejected: newMethods.map(method => ({
+                    type: 'register', method, error: 'Forbidden', retryable: true,
+                })) });
+                for (const method of newMethods) expect(socket?.rooms.has(`rpc:user-1:${method}`)).toBe(false);
+            }
+        } finally {
+            daemon.close();
+            await io.close();
+        }
+    });
+
     it("registers a mounted command inventory without per-method Machine availability reads and refuses revoked callers", async () => {
         const { io, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
         const effect = vi.fn<RpcTargetEmitWithAck>(async () => "encrypted-page-result");
@@ -3784,9 +4800,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         addToRoom(getMachineSocketRoom("user-1", "machine-1"), daemon);
         registerSocketRpcHandlers({ userId: "user-1", socket: daemon as unknown as Socket, io });
         await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method: "machine-1:spawn-happy-session" });
-        expect(daemon.join).not.toHaveBeenCalled();
-        expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR,
-            expect.objectContaining({ error: "Machine unavailable" }));
+        expect(daemon.join).toHaveBeenCalledWith("rpc:user-1:machine-1:spawn-happy-session");
+        expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED,
+            { method: "machine-1:spawn-happy-session" });
         const ack = vi.fn();
         await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.CALL, { method: methods[0], params: "encrypted-page-call" }, ack);
         expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
@@ -3839,6 +4855,80 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(effect).toHaveBeenCalledOnce();
     });
 
+    it.each(['single', 'batch first', 'batch later'] as const)('withdraws a method while %s registration is still in admission', async mode => {
+        const method = `machine-1:${RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION}`;
+        const otherMethod = `machine-1:${RPC_METHODS.SESSION_SPAWN_NEW}`;
+        const withdrawn = mode === 'batch later' ? otherMethod : method;
+        const retained = mode === 'batch later' ? method : otherMethod;
+        const room = `rpc:user-1:${withdrawn}`;
+        const { io, rooms, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+        const daemon = createRoomAwareSocket({ id: 'withdrawing-daemon', data: {
+            clientType: 'machine-scoped', machineId: 'machine-1', verifiedMachineInstallationId: 'installation-1',
+        } });
+        daemon.join.mockImplementation(async (selectedRooms: string | string[]) => {
+            for (const selectedRoom of [selectedRooms].flat()) addToRoom(selectedRoom, daemon);
+        });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: daemon as unknown as Socket, io });
+
+        let resumeAdmission!: () => void;
+        const admissionReleased = new Promise<void>(resolve => { resumeAdmission = resolve; });
+        let admissionStarted!: () => void;
+        const admissionPending = new Promise<void>(resolve => { admissionStarted = resolve; });
+        machineFindFirstMock.mockImplementationOnce(async () => {
+            admissionStarted();
+            await admissionReleased;
+            return { revokedAt: null, replacedByMachineId: null, installationId: 'installation-1' };
+        });
+        const registering = triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, mode === 'single'
+            ? { method } : { method, batch: { v: 1, remainingMethods: [otherMethod] } });
+        await admissionPending;
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.UNREGISTER, { method: withdrawn });
+        resumeAdmission();
+        await registering;
+
+        expect(rooms.get(room)?.has(daemon)).not.toBe(true);
+        expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.UNREGISTERED, { method: withdrawn });
+        expect(daemon.emit).not.toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method: withdrawn });
+        if (mode !== 'single') {
+            expect(rooms.get(`rpc:user-1:${retained}`)?.has(daemon)).toBe(true);
+            expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
+                v: 1, registered: [retained], rejected: [],
+            });
+        }
+
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installation-1' });
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method: withdrawn });
+        expect(rooms.get(room)?.has(daemon)).toBe(true);
+        expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method: withdrawn });
+    });
+
+    it('does not rejoin a Session method withdrawn during batch admission', async () => {
+        const retained = 'session-1:sample.retained';
+        const withdrawn = 'session-1:sample.withdrawn';
+        const { io, rooms, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+        const host = createRoomAwareSocket({ id: 'withdrawing-session-host', data: {
+            clientType: 'session-scoped', userId: 'user-1', sessionScopedBinding: {
+                sessionId: 'session-1', machineId: 'machine-1', proof: 'machine-access-key',
+            },
+        } });
+        host.join.mockImplementation(async (selectedRooms: string | string[]) => {
+            for (const room of [selectedRooms].flat()) addToRoom(room, host);
+        });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: host as unknown as Socket, io });
+
+        const registering = triggerSocketHandler(host, SOCKET_RPC_EVENTS.REGISTER, {
+            method: retained, batch: { v: 1, remainingMethods: [withdrawn] },
+        });
+        await triggerSocketHandler(host, SOCKET_RPC_EVENTS.UNREGISTER, { method: withdrawn });
+        await registering;
+
+        expect(rooms.get(`rpc:user-1:${retained}`)?.has(host)).toBe(true);
+        expect(rooms.get(`rpc:user-1:${withdrawn}`)?.has(host)).not.toBe(true);
+        expect(host.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
+            v: 1, registered: [retained], rejected: [],
+        });
+    });
+
     it("keeps a re-registered current-context owner after its stale unregister leave settles", async () => {
         machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null,
             installationId: "installed-machine-1" });
@@ -3875,7 +4965,8 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await unregistering;
 
         expect(rooms.get(room)).toContain(uiSocket);
-        expect(daemonSocket.emit).toHaveBeenLastCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method });
+        expect(daemonSocket.emit).not.toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method });
+        expect(daemonSocket.emit).not.toHaveBeenCalledWith(SOCKET_RPC_EVENTS.UNREGISTERED, { method });
         const routed = vi.fn();
         await triggerSocketHandler(daemonSocket, SOCKET_RPC_EVENTS.CALL, {
             method, params: "encrypted-current-context",
@@ -4068,7 +5159,31 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             ok: false,
             error: "Forbidden",
             errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            effectAttempted: false,
+            failureCause: {
+                phase: "rpc.admission.session_access", errorClass: "Error",
+                errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403,
+            },
         });
+    });
+
+    it("diagnoses a creator's Stop with no Session selector before checking access", async () => {
+        sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
+        const socket = createFakeSocket({ id: "creator", data: { clientType: "user-scoped" } });
+        registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io: {} as Server });
+        const callback = vi.fn();
+
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+            method: `machine-1:${RPC_METHODS.STOP_SESSION}`,
+            params: "opaque-stop-request",
+        }, callback);
+
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({
+            ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            failureCause: expect.objectContaining({
+                phase: "rpc.admission.session_authorization", errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            }),
+        }));
     });
 
     it("keeps requester Session ownership distinct from the shared Machine's Stop destination", async () => {
@@ -4083,6 +5198,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             account: { id: "custodian", status: "active", encryptionMode: "plain" },
             accountGrants: [{ accountId: "user-1", accessLevel: "view",
                 account: { id: "user-1", status: "active" } }],
+            teamGrants: [], groupGrants: [],
         };
         machineFindFirstMock.mockResolvedValue(machine);
         // Prisma is the system boundary. The real binding/presence/admission owners
@@ -4099,7 +5215,10 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         // routing without mocking the presence owner's subsequent mutation path.
         const effect = vi.fn(async () => ({ status: "stopped" }));
         const target = { id: "custodian-daemon", data: { clientType: "machine-scoped",
-            machineId: "machine-1", verifiedMachineInstallationId: "installation-1" },
+            machineId: "machine-1", verifiedMachineInstallationId: "installation-1",
+            accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility({
+                accountStoredContentCompatibility: { v: 1, protocolVersion: 2 },
+            }).evaluation },
             timeout: () => ({ emitWithAck: effect }) };
         const { io } = createTargetRoutingIo({ [`rpc:custodian:${method}`]: [target], [target.id]: [target] });
         const caller = createFakeSocket({ id: "requester", data: { clientType: "user-scoped" } });
@@ -4379,18 +5498,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             },
             timeout: vi.fn(() => ({ emitWithAck: currentEmitWithAck })),
         };
-        const refreshedCurrentTarget = {
-            ...currentTarget,
-            data: {
-                sessionPublisherAuthority: {
-                    ...currentTarget.data.sessionPublisherAuthority,
-                    committedFenceMs: 3,
-                },
-            },
-        };
         const { io, fetchSockets } = createTargetRoutingIo({
             [`rpc:user-1:${method}`]: [staleTarget, currentTarget],
-            "z-current": [refreshedCurrentTarget],
+            "z-current": [],
         });
         const caller = createFakeSocket({
             id: "caller-socket",
@@ -4406,7 +5516,6 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 (params.projection as { committedFenceMs?: unknown } | null)?.committedFenceMs === 2
             )),
             runAsProjectedCurrentPublisher: async <T>(params: {
-                readLatestProjection: () => Promise<unknown>;
                 operation: (authority: CurrentSessionPublisherAuthority) => Promise<T>;
             }): Promise<RunAsProjectedCurrentPublisherResult<T>> => {
                 const value = await params.operation({
@@ -4415,8 +5524,6 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                     sessionId: "sess_1",
                     committedFence: new Date(2),
                 });
-                const latest = await params.readLatestProjection();
-                expect(latest).toMatchObject({ committedFenceMs: 3 });
                 return { status: "current" as const, value };
             },
         };
@@ -4436,7 +5543,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
 
         expect(staleEmitWithAck).not.toHaveBeenCalled();
         expect(currentEmitWithAck).toHaveBeenCalledTimes(1);
-        expect(fetchSockets).toHaveBeenCalledWith("z-current");
+        expect(fetchSockets).not.toHaveBeenCalledWith("z-current");
         expect(callback).toHaveBeenCalledWith({ ok: true, result: exactResult });
     });
 
@@ -4507,7 +5614,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         });
     });
 
-    it("reports an unknown model-transition outcome when post-effect publisher revalidation fails", async () => {
+    it("returns the applied model transition when its publisher disappears after submission", async () => {
         sessionFindUniqueMock.mockResolvedValue(createOwnedSessionAccessRow());
         const method = `sess_1:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`;
         const effect = vi.fn().mockResolvedValue({ ok: true, status: "applied" });
@@ -4541,17 +5648,15 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             resolveProjectedCurrentPublisher: vi.fn(async () => null),
             isCurrentPublisherProjection: vi.fn(async () => true),
             runAsProjectedCurrentPublisher: async <T>(params: {
-                readLatestProjection: () => Promise<unknown>;
                 operation: (authority: CurrentSessionPublisherAuthority) => Promise<T>;
             }): Promise<RunAsProjectedCurrentPublisherResult<T>> => {
-                await params.operation({
+                const value = await params.operation({
                     accountId: "user-1",
                     machineId: "machine-current",
                     sessionId: "sess_1",
                     committedFence: new Date(2),
                 });
-                await params.readLatestProjection();
-                return { status: "unavailable" as const };
+                return { status: "current" as const, value };
             },
         };
 
@@ -4569,10 +5674,6 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         );
 
         expect(effect).toHaveBeenCalledTimes(1);
-        expect(callback).toHaveBeenCalledWith({
-            ok: false,
-            error: "RPC target changed after request submission",
-            errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN,
-        });
+        expect(callback).toHaveBeenCalledWith({ ok: true, result: { ok: true, status: "applied" } });
     });
 });

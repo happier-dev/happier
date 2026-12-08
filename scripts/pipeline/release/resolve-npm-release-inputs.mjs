@@ -5,6 +5,8 @@
 import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveNpmDistTagForChannel, resolvePublicReleaseSourceRef } from './lib/public-release-rings.mjs';
+import { parsePluginSelection } from './plugin-publication.mjs';
 
 /** @param {unknown} value @param {string} name */
 function parseBoolean(value, name) {
@@ -30,12 +32,14 @@ function parseBoolean(value, name) {
  *   publishPluginSdk: boolean;
  *   publishSdk: boolean;
  *   publishChannelsProtocol: boolean;
+ *   publishPlugins?: string[];
  * }} input
  */
 export function resolveNpmReleaseInputs(input) {
   const channel = String(input.channel ?? '').trim();
-  if (channel !== 'preview' && channel !== 'production') {
-    throw new Error(`channel must be 'preview' or 'production' (got '${channel || '<empty>'}')`);
+  const ring = normalizePublicReleaseChannel(channel);
+  if (!ring || channel !== formatPublicReleaseChannel(ring, { stableAlias: 'production' })) {
+    throw new Error(`channel must be 'dev', 'preview', 'alpha', or 'production' (got '${channel || '<empty>'}')`);
   }
 
   const requested = [
@@ -45,22 +49,23 @@ export function resolveNpmReleaseInputs(input) {
     input.publishPluginSdk,
     input.publishSdk,
     input.publishChannelsProtocol,
+    (input.publishPlugins?.length ?? 0) > 0,
   ];
   if (!requested.some(Boolean)) {
     throw new Error('At least one npm publication target must be true.');
   }
 
   const npmTag = String(input.npmTag ?? '').trim();
-  const expectedTag = channel === 'preview' ? 'next' : 'latest';
+  const expectedTag = resolveNpmDistTagForChannel(ring);
   if (npmTag !== expectedTag) {
     throw new Error(`npm_tag must be '${expectedTag}' for channel='${channel}' (got '${npmTag}').`);
   }
 
   let sourceRef = String(input.sourceRef ?? '').trim();
-  if (sourceRef === 'auto') sourceRef = channel === 'preview' ? 'preview' : 'main';
-  const expectedSourceRef = channel === 'preview' ? 'preview' : 'main';
-  if (sourceRef !== expectedSourceRef) {
-    const label = channel === 'preview' ? 'Preview' : 'Production';
+  const expectedSourceRef = resolvePublicReleaseSourceRef(ring);
+  if (sourceRef === 'auto') sourceRef = expectedSourceRef;
+  if (sourceRef !== expectedSourceRef && sourceRef !== String(input.authorizedSha ?? '').trim()) {
+    const label = channel[0].toUpperCase() + channel.slice(1);
     throw new Error(`${label} releases must run from ${expectedSourceRef} (got source_ref='${sourceRef}').`);
   }
 
@@ -85,6 +90,7 @@ function main() {
       'publish-plugin-sdk': { type: 'string', default: 'false' },
       'publish-sdk': { type: 'string', default: 'false' },
       'publish-channels-protocol': { type: 'string', default: 'false' },
+      'publish-plugins': { type: 'string', default: '[]' },
       'github-output': { type: 'string', default: '' },
     },
     allowPositionals: false,
@@ -101,6 +107,7 @@ function main() {
     publishPluginSdk: parseBoolean(values['publish-plugin-sdk'], '--publish-plugin-sdk'),
     publishSdk: parseBoolean(values['publish-sdk'], '--publish-sdk'),
     publishChannelsProtocol: parseBoolean(values['publish-channels-protocol'], '--publish-channels-protocol'),
+    publishPlugins: parsePluginSelection(values['publish-plugins']),
   });
 
   const githubOutput = String(values['github-output'] ?? '').trim();

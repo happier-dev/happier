@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
+import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 
 import {
     type FocusReturnTarget,
@@ -25,7 +26,7 @@ export type NavigationFocusReturnCapture = Readonly<{
 }>;
 
 export type NavigateWithFocusReturn = ((navigate: () => void) => void) & Readonly<{
-    capture: (stableTestId?: string) => NavigationFocusReturnCapture;
+    capture: (stableTestId?: string, restoreFallback?: () => boolean) => NavigationFocusReturnCapture;
     navigateFrom: (stableTestId: string, navigate: () => void) => void;
     targetRef: (stableTestId: string) => React.RefCallback<Exclude<FocusReturnTarget, number | null | undefined>>;
 }>;
@@ -74,6 +75,7 @@ function resolveVisibleFocusReturnTarget(stableTestId: string): DomFocusReturnTa
 
 export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> = {}) {
     const ready = options.ready ?? true;
+    const sourceId = useDestinationInstanceKey();
     const targetRef = React.useRef<FocusReturnTarget>(null);
     const nativeTargetsByTestIdRef = React.useRef(new Map<string, Exclude<FocusReturnTarget, number | null | undefined>>());
     const nativeTargetCallbacksByTestIdRef = React.useRef(new Map<
@@ -102,33 +104,25 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
         if (!ready) return;
         const intent = navigationIntentRef.current;
         if (!intent) return;
+        // Mounting/focusing a different retained page must not discard its source's return.
+        if (intent.sourceId !== undefined && intent.sourceId !== sourceId) return;
         // React Native has no document-wide active-element or testID query API. The currently
         // focused screen supplies its mounted host ref for the same stable identity instead.
         const target = typeof document === 'undefined'
             ? nativeTargetsByTestIdRef.current.get(intent.testId) ?? null
             : resolveVisibleFocusReturnTarget(intent.testId);
-        if (!target) {
-            if (navigationIntentRef.current === intent) {
-                navigationIntentRef.current = null;
-            }
-            return;
-        }
-
         targetRef.current = target;
-        const restored = restoreFocus();
+        const restored = (target !== null && restoreFocus()) || intent.restoreFallback?.() === true;
         targetRef.current = null;
-        if (restored && navigationIntentRef.current === intent) {
-            navigationIntentRef.current = null;
+        if ((!target || restored) && navigationIntentRef.current === intent) {
+            navigationIntentRef.current = intent.previous ?? null;
         }
-    }, [navigationIntentRef, ready, restoreFocus]));
+    }, [navigationIntentRef, ready, restoreFocus, sourceId]));
 
-    const capture = React.useCallback((stableTestId?: string): NavigationFocusReturnCapture => {
-        const testId = readActiveFocusReturnTestId()
-            ?? (typeof document === 'undefined'
-                && stableTestId
-                && nativeTargetsByTestIdRef.current.has(stableTestId)
-                ? stableTestId
-                : null);
+    const capture = React.useCallback((stableTestId?: string, restoreFallback?: () => boolean): NavigationFocusReturnCapture => {
+        // The explicit opener can be inert behind its own picker right now.
+        // Its stable identity survives dismissal; eligibility belongs to restoration.
+        const testId = stableTestId || readActiveFocusReturnTestId();
         if (!testId) {
             return Object.freeze({
                 navigate: (navigate: () => void) => navigate(),
@@ -136,11 +130,14 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
             });
         }
 
-        const intent: NavigationFocusReturnIntent = { testId };
+        const current = navigationIntentRef.current;
+        const intent: NavigationFocusReturnIntent = { testId, ...(restoreFallback ? { restoreFallback } : {}), ...(sourceId === null ? {} : {
+            sourceId, previous: current?.sourceId === sourceId ? current.previous : current,
+        }) };
         navigationIntentRef.current = intent;
         const clearIntent = () => {
             if (navigationIntentRef.current === intent) {
-                navigationIntentRef.current = null;
+                navigationIntentRef.current = intent.previous ?? null;
             }
         };
         return Object.freeze({
@@ -154,7 +151,7 @@ export function useNavigationFocusReturn(options: Readonly<{ ready?: boolean }> 
             },
             cancel: clearIntent,
         });
-    }, [navigationIntentRef]);
+    }, [navigationIntentRef, sourceId]);
 
     return React.useMemo<NavigateWithFocusReturn>(() => Object.assign(
         (navigate: () => void) => capture().navigate(navigate),

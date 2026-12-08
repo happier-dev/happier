@@ -10,7 +10,7 @@ import { applyMcpServerConfigOverrideV1 } from '@happier-dev/protocol/mcp/server
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import type { CustomModalInjectedProps } from '@/modal';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -29,7 +29,7 @@ export function McpMachineDifferenceEditorModal(
       server: McpServerCatalogEntryV1;
       /** This machine's current difference, if it already has one. */
       current: McpServerConfigOverrideFieldsV1 | undefined;
-      secrets: SavedSecret[];
+      secrets: readonly SavedSecretName[];
       scope: AccountSettingsScope | null | undefined;
       onSubmit: (next: McpServerConfigOverrideFieldsV1 | undefined) => void;
     }>,

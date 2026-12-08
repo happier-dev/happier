@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -629,6 +629,29 @@ test('the plugin-ui author census excludes host presentation exports while retai
   }
 });
 
+test('the plugin-ui author census excludes classified host root symbols but rejects unclassified exports', async () => {
+  const root = await createEntrypointFixture('@happier-dev/plugin-ui');
+  try {
+    const declaration = await readFile(join(root, 'dist/index.d.ts'), 'utf8');
+    await writeFixtureFile(root, 'dist/index.d.ts', `${declaration}\nexport declare const HostCollection: unique symbol;\nexport type HostCollectionProps = { retainedRowKeys: readonly string[] };\n`);
+    const result = await runApiGovernance({ profileId: 'plugin-ui', packageRoot: root, write: true });
+    assert.equal(result.status, 'current');
+    const census = JSON.parse(await readFile(join(root, 'api-surface.json'), 'utf8'));
+    assert.deepEqual(census.symbols.map((entry) => entry.exportName), ['run']);
+    for (const record of ['API.md', 'api-declarations.md']) {
+      assert.doesNotMatch(await readFile(join(root, record), 'utf8'), /HostCollection/u);
+    }
+    // Excluding the whole host barrel would silently admit an accidental export.
+    await writeFixtureFile(root, 'dist/index.d.ts', `${declaration}\nexport declare const AccidentalAuthorExport: unique symbol;\n`);
+    await assert.rejects(
+      runApiGovernance({ profileId: 'plugin-ui', packageRoot: root, check: true }),
+      /source specs are missing prepared declaration export \.:AccidentalAuthorExport:value/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('the plugin-ui profile requires an author-owned source spec for every public entrypoint', async () => {
   const root = await createEntrypointFixture();
   try {
@@ -810,11 +833,17 @@ test('the plugin-sdk profile keeps an extracted final candidate check-only', asy
 
 test('the plugin-sdk profile verifies a packed candidate declaration graph without source files', async () => {
   const root = await createPackedPluginSdkFixture();
+  const governanceRecordsRoot = await mkdtemp(join(tmpdir(), 'happier-packed-governance-'));
   try {
+    for (const path of ['api-declarations.md', 'api-surface.json']) {
+      await rename(join(root, path), join(governanceRecordsRoot, path));
+    }
+    await cp(join(root, 'API.md'), join(governanceRecordsRoot, 'API.md'));
     const current = await runApiGovernance({
       profileId: 'plugin-sdk',
       packageRoot: root,
       packageRootKind: 'extracted-final-candidate',
+      governanceRecordsRoot,
       write: false,
       check: true,
     });
@@ -833,6 +862,7 @@ test('the plugin-sdk profile verifies a packed candidate declaration graph witho
       profileId: 'plugin-sdk',
       packageRoot: root,
       packageRootKind: 'extracted-final-candidate',
+      governanceRecordsRoot,
       write: false,
       check: true,
     });
@@ -851,12 +881,14 @@ test('the plugin-sdk profile verifies a packed candidate declaration graph witho
         profileId: 'plugin-sdk',
         packageRoot: root,
         packageRootKind: 'extracted-final-candidate',
+        governanceRecordsRoot,
         write: false,
         check: true,
       }),
       /inventory is missing emitted export \.:renamed:value[\s\S]*inventory has no emitted export \.:run:value/u,
     );
   } finally {
+    await rm(governanceRecordsRoot, { recursive: true, force: true });
     await rm(root, { recursive: true, force: true });
   }
 });

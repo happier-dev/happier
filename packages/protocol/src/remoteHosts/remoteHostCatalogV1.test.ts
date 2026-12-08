@@ -65,6 +65,28 @@ describe('captured Remote host first-read projection', () => {
     expect(state.readRaw()).toHaveProperty('remoteHostsV1');
   });
 
+  it('displays the retained host without credentials before starting the cutover', async () => {
+    const state = fixture();
+    let release!: () => void;
+    const usable = new Promise<void>(resolve => { release = resolve; });
+    type Snapshot = Awaited<ReturnType<RemoteHostCatalogProjectionLoaderV1>>;
+    let notify!: (catalog: Snapshot) => void;
+    const first = new Promise<Snapshot>(resolve => { notify = resolve; });
+    const load = projectionLoader()({ ...state.ports, onReady: notify, beforeMaintenance: () => usable });
+    try {
+      const projection = await Promise.race([first, load]);
+      expect(state.submitted).toHaveLength(0);
+      expect(projection).toMatchObject({ status: 'partial', revision: 'absent', hosts: [{
+        id: state.projected.id, name: state.projected.name, ssh: { target: state.projected.ssh.target, authMode: 'password' },
+      }] });
+      if (projection.status !== 'partial') throw new Error('Expected the read-only retained projection');
+      expect(projection.hosts[0]?.ssh).not.toHaveProperty('passwordEnc');
+      expect(projection.hosts[0]?.ssh).not.toHaveProperty('passwordSecretRef');
+    } finally { release(); }
+    expect(await load).toMatchObject({ status: 'ready', revision: 0, hosts: [state.projected] });
+    expect(state.submitted).toHaveLength(1);
+  });
+
   it('moves a complete retained source through one exact-source CAS and composite SavedSecret batch', async () => {
     const state = fixture();
     const published: Parameters<NonNullable<RemoteHostCatalogProjectionPortsV1['onReady']>>[0][] = [];

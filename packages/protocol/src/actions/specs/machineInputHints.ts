@@ -1,5 +1,5 @@
-import type { MachinePresetActionIdV1 } from '../../machines/managed/machinePresetActionIdsV1.js';
-import type { ManagedMachineActionIdV1 } from '../../machines/managed/actionIdsV1.js';
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, type MachinePresetActionIdV1 } from '../../machines/managed/machinePresetActionIdsV1.js';
+import { MANAGED_EXEC_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import type { MachinePoolActionIdV1 } from '../../machines/pools/actionsV1.js';
 import type { ActionInputFieldHint, ActionInputOption } from '../actionInputHintsRuntime.js';
 
@@ -20,6 +20,8 @@ const contribution = { path: 'contribution', title: 'Provisioner', widget: 'json
 const credentials = { path: 'credentials', title: 'Credential selections', widget: 'json' } as const;
 const members = { path: 'members', title: 'Machine members and priority tiers', widget: 'json', required: true } as const;
 const description = { path: 'description', title: 'Description', widget: 'textarea' } as const;
+const poolAudience = { path: 'audience', title: 'Pool audience', widget: 'json' } as const;
+const oneOffMachineSelection = { op: 'eq', path: 'selection.kind', value: 'one-off' } as const;
 // Revision is required only for immediate effects; the strict domain union
 // validates deferred effects without making the absent arm unreviewable.
 const nativeEffectOptions = [
@@ -39,32 +41,49 @@ const effectFields = (options: readonly ActionInputOption[]): ActionInputFieldHi
   { path: 'afterMs', title: 'Idle delay (milliseconds)', widget: 'number' },
 ];
 
+// Review the carrier's public tag and opened plain content. Ciphertext and
+// wrapped recipient keys remain in replay custody, never in review rows.
+const presetContentFields = (prefix: string): ActionInputFieldHint[] => [
+  { path: `${prefix}contentEncryptionMode`, title: 'Content encryption mode', widget: 'text' },
+  { path: `${prefix}content.t`, title: 'Content', widget: 'text' },
+  { path: `${prefix}content.v`, title: 'Preset configuration', widget: 'json', required: true,
+    visibleWhen: { op: 'eq', path: `${prefix}content.t`, value: 'plain' } },
+  { path: `${prefix}recipients.[].accountId`, title: 'Recipients', widget: 'text' },
+];
+const presetControlFields: ActionInputFieldHint[] = [
+  { ...controller, required: false },
+  { path: 'controllerPoolId', title: 'Controller pool id', widget: 'text' },
+  { ...retention, required: false }, { ...wake, required: false },
+  { path: 'teamAcquireDelegated', title: 'Team acquisition delegated', widget: 'boolean' },
+  { path: 'simultaneousLimit', title: 'Simultaneous machine limit', widget: 'json' },
+];
+
 export const MACHINE_PRESET_INPUT_FIELDS = {
   'machines.presets.list': [home, owner,
-    { path: 'search', title: 'Search', widget: 'text' },
     { path: 'includeArchived', title: 'Include archived presets', widget: 'boolean' },
     { path: 'cursor', title: 'Page cursor', widget: 'text' }],
   'machines.presets.get': [home, preset],
-  'machines.presets.create': [home, preset, name, { ...owner, required: true },
-    { path: 'launch', title: 'Provisioning launch', widget: 'json', required: true }, controller,
-    { path: 'setup', title: 'Machine setup', widget: 'json' },
-    { ...retention, required: false }, { ...wake, required: false },
-    { path: 'simultaneousLimit', title: 'Simultaneous machine limit', widget: 'json' }],
+  'machines.presets.create': [home, preset, { ...owner, required: true },
+    ...presetContentFields(''), ...presetControlFields],
   'machines.presets.update': [home, preset, revision,
-    { path: 'patch', title: 'Preset changes', widget: 'json', required: true }],
+    ...presetContentFields('patch.'),
+    ...presetControlFields.map(field => ({ ...field, path: `patch.${field.path}` }))],
   'machines.presets.archive': [home, preset, revision],
   'machines.presets.restore': [home, preset, revision],
+  [MACHINE_PRESET_PREPARE_ACTION_ID_V1]: [home, preset, revision,
+    { path: 'machineId', title: 'Build machine', widget: 'text', required: true }],
 } satisfies Record<MachinePresetActionIdV1, ActionInputFieldHint[]>;
 
 export const MACHINE_POOL_INPUT_FIELDS = {
-  'machines.pools.list': [],
+  'machines.pools.list': [{ path: 'memberMachineIds', title: 'Machines to check for pool membership', widget: 'json' }],
   'machines.pools.get': [pool],
-  'machines.pools.create': [pool, name, description, members],
-  'machines.pools.update': [pool, revision, name, description, members],
+  'machines.pools.create': [pool, name, description, poolAudience, members],
+  'machines.pools.update': [pool, revision, name, description, poolAudience, members],
   'machines.pools.delete': [pool, revision],
   'machines.pools.resolve': [pool,
     { path: 'requestKey', title: 'Selection request key', widget: 'text', required: true },
     { path: 'purpose', title: 'Execution purpose', widget: 'text' },
+    { path: 'preset', title: 'Managed preset identity and revision', widget: 'json' },
     { path: 'workspace', title: 'Workspace', widget: 'json' },
     { path: 'memoryDemand', title: 'Memory demand', widget: 'json' }],
 } satisfies Record<MachinePoolActionIdV1, ActionInputFieldHint[]>;
@@ -76,26 +95,56 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'selectors', title: 'Provisioning choices', widget: 'json', required: true }],
   'machines.managed.acquire': [
     { path: 'selection', title: 'Reviewed machine selection', widget: 'json', required: true },
-    { path: 'enrollmentIdentity', title: 'Reviewed enrollment identity', widget: 'json', required: true },
+    { path: 'enrollmentIdentity', title: 'Reviewed enrollment identity', widget: 'json',
+      description: 'Required for a one-off Machine.', visibleWhen: oneOffMachineSelection, requiredWhen: oneOffMachineSelection },
     { ...controller, required: false }, { ...retention, required: false }, { ...wake, required: false },
     { path: 'agentStart', title: 'Agent startup', widget: 'json' },
     { path: 'reviewedFacts', title: 'Reviewed configuration facts', widget: 'json' }],
-  'machines.managed.list': [home, { path: 'archived', title: 'Archived machines', widget: 'boolean' },
+  'machines.managed.list': [home, { path: 'archived', title: 'Machine history', widget: 'select', options: [
+    { value: false, label: 'Current' }, { value: true, label: 'Archived' }, { value: 'all', label: 'Current and archived' },
+  ] },
     { path: 'presetId', title: 'Preset id', widget: 'text' },
     { path: 'enrolledMachineId', title: 'Enrolled machine id', widget: 'text' }],
   'machines.managed.get': [home, managed],
+  'machines.managed.birth.get': [home, managed],
   'machines.managed.references.get': [home, managed],
-  'machines.managed.inspect': [home, managed],
+  'machines.managed.inspect': [home, managed,
+    { path: 'includeGuestDiagnostics', title: 'Read redacted guest daemon logs', widget: 'boolean' }],
+  [MANAGED_EXEC_ACTION_ID_V1]: [home, managed,
+    { path: 'argv', title: 'Command and arguments', widget: 'json', required: true },
+    { path: 'cwd', title: 'Working directory', widget: 'text' },
+    { path: 'env', title: 'Guest environment', widget: 'json' }],
+  'machines.managed.credentials.install': [home, managed,
+    { path: 'operation', title: 'Binding operation', widget: 'select', options: [{ value: 'install', label: 'Install' }, { value: 'release', label: 'Release' }] },
+    { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
+    { path: 'executionRunId', title: 'Attached Run id', widget: 'text' },
+    { path: 'bindingKey', title: 'Accepted binding', widget: 'text', required: true },
+    { path: 'expectedResourceRevision', title: 'Credential revision', widget: 'number', required: true },
+    { path: 'expectedSourceRevision', title: 'Source revision', widget: 'text', required: true },
+    { path: 'expectedProviderTicket', title: 'Accepted source reference', widget: 'text', required: true }],
   'machines.managed.bootstrap.retry': [home, managed, intentRevision],
   'machines.managed.setup.skip': [home, managed, intentRevision],
   'machines.setup.plan': [home,
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
-    { path: 'sources.[].setup.items.[].selection.ref', title: 'Software', widget: 'select',
+    { path: 'sources.0.setup.items.0.selection.ref', title: 'Software', widget: 'select',
+      visibleWhen: { op: 'eq', path: 'sources.0.setup.items.0.kind', value: 'softwareRecipe' },
       optionsSourceId: 'machines.setup.software.available' }],
   'machines.setup.apply': [home,
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
-    { path: 'targets.[].sources.[].setup.items.[].selection.ref', title: 'Software', widget: 'select',
+    { path: 'targets.0.sources.0.setup.items.0.selection.ref', title: 'Software', widget: 'select',
+      visibleWhen: { op: 'eq', path: 'targets.0.sources.0.setup.items.0.kind', value: 'softwareRecipe' },
       optionsSourceId: 'machines.setup.software.available' }],
+  'machines.setup.remove': [home,
+    { path: 'machineId', title: 'Machine id', widget: 'text', required: true }],
+  'machines.setup.updates.apply': [home,
+    { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
+    { path: 'scope', title: 'Updates', widget: 'select', required: true,
+      options: [{ value: 'security', label: 'Security updates' }, { value: 'all', label: 'All updates' }] },
+    { path: 'plan', title: 'Reviewed updates plan', widget: 'json', required: true }],
+  'machines.setup.updates.rollout': [home,
+    { path: 'machineId', title: 'Workflow host Machine', widget: 'text', required: true },
+    { path: 'batches', title: 'Reviewed update batches', widget: 'json', required: true },
+    { path: 'failurePolicy', title: 'Workflow failure policy', widget: 'text', required: true }],
   'machines.managed.cancel': [home, managed, intentRevision],
   'machines.managed.power.set': effectFields(nativeEffectOptions.filter(option => option.value !== 'delete')),
   'machines.managed.delete': [...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')),
@@ -105,6 +154,10 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'kind', title: 'Requested effect', widget: 'text', required: true },
     { path: 'reviewedEffectDigest', title: 'Reviewed effect digest', widget: 'text', required: true }],
   'machines.managed.retention.update': [home, managed, intentRevision, retention, wake],
+  'machines.managed.resize': [home, managed,
+    { path: 'size.cpuCores', title: 'CPU cores', widget: 'number' },
+    { path: 'size.memoryBytes', title: 'Memory (bytes)', widget: 'integer' },
+    { path: 'size.diskBytes', title: 'Disk (bytes)', widget: 'integer' }],
   'machines.managed.controller.update': [home, managed, intentRevision, controller,
     { path: 'reviewedPendingEffects', title: 'Pending effects reviewed', widget: 'boolean', required: true }],
   'machines.managed.retire': [home, managed, intentRevision,

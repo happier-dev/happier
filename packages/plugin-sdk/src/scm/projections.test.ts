@@ -3,7 +3,9 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import ts from 'typescript';
+import { isUnsupportedBrowserBuiltin, rejectUnsupportedBrowserBuiltins } from '../test-support/browserBuiltins.js';
 import { createSdkSourceProgram } from '../test-support/sourceProgram.js';
+import { createWorkspacePackageSourcesPlugin } from '../../../../scripts/testing/vitestWorkspacePackageResolution';
 import type { ScmHostingProviderContribution as ProtocolScmHostingProviderContribution } from '@happier-dev/protocol';
 
 import {
@@ -35,6 +37,13 @@ import {
     type ScmWorkingSnapshot as ProtocolScmWorkingSnapshot,
     type SourceControlCloneProtocol,
 } from '@happier-dev/protocol/scm';
+
+// The CLI admits the requester's identity before invoking a backend and adds
+// the resolved identity to its Describe reply. Backend authors use the SCM
+// operation environment. Preserve all other Protocol fields and loose keys.
+type WithoutRequesterGitIdentity<T> = {
+    [Key in keyof T as Exclude<Key, 'gitIdentity'>]: T[Key];
+};
 
 import * as rootScm from './index.js';
 import * as scmBackend from './backend/index.js';
@@ -102,6 +111,9 @@ const ROOT_RUNTIME_EXPORTS = [
     'ScmComparisonSourceSchema',
     'ScmFileAtRevisionRequestSchema',
     'ScmFileAtRevisionResponseSchema',
+    'ScmFileViewedReadResultV1Schema',
+    'ScmFileViewedSetResultV1Schema',
+    'ScmFileViewedStateV1Schema',
     'ScmHistoryEntriesInputV1Schema',
     'ScmHistoryEntriesResponseSchema',
     'ScmHostingProviderKindProtocolSchema',
@@ -110,12 +122,16 @@ const ROOT_RUNTIME_EXPORTS = [
     'ScmRepositoryProvisioningFailureResponseSchema',
     'ScmRevisionRangeV1Schema',
     'ScmSelectedMutationPathSchema',
+    'ScmSuggestionApplyResponseSchema',
+    'ScmSuggestionV1ProtocolSchema',
+    'ScmSuggestionV1Schema',
     'ScmWorkingSnapshotSchema',
     'buildWorktreeRelativePath',
     'createScmCapabilities',
     'encodeCompareRef',
     'evaluateScmRemoteMutationPolicy',
     'evaluateScmRemoteMutationPreconditions',
+    'gitlabRepositoryEventSourceInstanceId',
     'hasForbiddenGitRefName',
     'isScmPatchBoundToPath',
     'normalizeScmBranchSourceRef',
@@ -125,9 +141,12 @@ const ROOT_RUNTIME_EXPORTS = [
     'normalizeScmRemoteRequest',
     'normalizeScmRemoteUrl',
     'normalizeWorktreeDisplayName',
+    'parseScmPatchPaths',
     'parseScmRemoteUrl',
+    'parseUnifiedDiffHunks',
     'resolveScmScopedChangedPaths',
     'sameScmHostingRepositoryIdentity',
+    'splitUnifiedDiffByFile',
     'stripTrailingSlash',
 ] as const;
 
@@ -142,8 +161,13 @@ const TRANSITIVE_DECLARATION_CLOSURE_TYPES = [
 
 const ROOT_TYPE_EXPORTS = [
     'PluginScmRegistrationApi',
+    'ScmArchivedCleanWorktreeRequest',
+    'ScmArchivedCleanWorktreeResult',
     'ScmComparison',
     'ScmComparisonSource',
+    'ScmFileViewedStateV1',
+    'ScmFileViewedReadResultV1',
+    'ScmFileViewedSetResultV1',
     'ScmBlameCommit',
     'ScmBlameFileRequest',
     'ScmBlameFileResponse',
@@ -286,6 +310,7 @@ const ROOT_TYPE_EXPORTS = [
     'ScmStashShowResponse',
     'ScmStatusSnapshotRequest',
     'ScmStatusSnapshotResponse',
+    'ScmSuggestionV1',
     'ScmTransportIdentityV1',
     'ScmWorkingEntry',
     'ScmWorkingSnapshot',
@@ -335,18 +360,16 @@ const PORTABLE_VALUE_PROJECTIONS = [
 
 async function bundlePortableValues(input: (typeof PORTABLE_VALUE_PROJECTIONS)[number]): Promise<readonly string[]> {
     const source = fileURLToPath(new URL(input.source, import.meta.url));
-    const protocolScmSource = fileURLToPath(
-        new URL('../../../protocol/src/scm/index.ts', import.meta.url),
-    );
     const moduleIds = new Set<string>();
     await build({
         configFile: false,
         logLevel: 'silent',
-        plugins: [{
+        plugins: [createWorkspacePackageSourcesPlugin([{ packageName: '@happier-dev/protocol',
+            packageSourceRoot: fileURLToPath(new URL('../../../protocol/src', import.meta.url)),
+        }]), {
             name: 'scm-portable-value-projection',
             enforce: 'pre',
             resolveId(id) {
-                if (id === '@happier-dev/protocol/scm') return protocolScmSource;
                 return id === 'virtual:scm-portable-value-projection' ? `\0${id}` : null;
             },
             load(id) {
@@ -362,6 +385,7 @@ async function bundlePortableValues(input: (typeof PORTABLE_VALUE_PROJECTIONS)[n
             target: 'es2022',
             write: false,
             rollupOptions: {
+                ...rejectUnsupportedBrowserBuiltins,
                 input: 'virtual:scm-portable-value-projection',
                 preserveEntrySignatures: 'strict',
                 output: {
@@ -371,9 +395,7 @@ async function bundlePortableValues(input: (typeof PORTABLE_VALUE_PROJECTIONS)[n
             },
         },
     });
-    return [...moduleIds].filter((id) => (
-        id.startsWith('node:') || id.includes('__vite-browser-external')
-    ));
+    return [...moduleIds].filter(isUnsupportedBrowserBuiltin);
 }
 
 function createSdkProgram(): ts.Program {
@@ -599,6 +621,9 @@ describe('SCM package-local projections', () => {
         expect(request.parse({ source })).toEqual({ source });
         expect(request.safeParse({ source: { ...source, locator: { ...source.locator, extraAuthority: true } } }).success).toBe(false);
         expect(rootScm.ScmComparisonSourceSchema).toBe(protocolScm.ScmComparisonSourceProtocolSchema);
+        expect(rootScm.ScmFileViewedStateV1Schema).toBe(protocolScm.ScmFileViewedStateV1Schema);
+        expect(rootScm.ScmFileViewedReadResultV1Schema).toBe(protocolScm.ScmFileViewedReadResultV1Schema);
+        expect(rootScm.ScmFileViewedSetResultV1Schema).toBe(protocolScm.ScmFileViewedSetResultV1Schema);
         expect(request.jsonSchema).toMatchObject({ additionalProperties: false });
         const range = { kind: 'revisionRange', baseOid: 'a'.repeat(40), headOid: 'b'.repeat(64) } as const;
         expect(request.parse({ source: range })).toEqual({ source: range });
@@ -623,9 +648,14 @@ describe('SCM package-local projections', () => {
 
     it('exposes exactly the approved source surface', () => {
         const program = createSdkProgram();
-        expect(moduleExportNames(program, 'src/scm/projections.ts')).toEqual(ROOT_EXPORTS);
+        expect(moduleExportNames(program, 'src/scm/projections.ts')).toEqual([
+            ...ROOT_EXPORTS,
+            'ScmCredentialFreeRepositorySelectorV1',
+        ].sort());
         expect(moduleExportNames(program, 'src/scm/index.ts')).toEqual([...ROOT_EXPORTS,
             'GitFileLineage', 'parseGitComparisonOutput',
+            'IDLE_SCM_FILE_VIEWED', 'UNKNOWN_SCM_FILE_VIEWED', 'ScmFileViewedFile',
+            'ScmFileViewedRequest', 'ScmFileViewedSnapshot', 'ScmFileViewedSource',
         ].sort());
     }, 120_000);
 
@@ -681,25 +711,31 @@ describe('SCM package-local projections', () => {
         expectTypeOf<scmProjection.ScmOperationState>()
             .toEqualTypeOf<protocolScm.ScmOperationState>();
         expectTypeOf<scmProjection.ScmConflictAcceptSideRequest>()
-            .toEqualTypeOf<protocolScm.ScmConflictAcceptSideRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmConflictAcceptSideRequest>>();
         expectTypeOf<scmProjection.ScmConflictMarkResolvedRequest>()
-            .toEqualTypeOf<protocolScm.ScmConflictMarkResolvedRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmConflictMarkResolvedRequest>>();
         expectTypeOf<scmProjection.ScmWorktreeCreateResponse>()
             .toEqualTypeOf<protocolScm.ScmWorktreeCreateResponse>();
         expectTypeOf<scmProjection.ScmCommitCreateRequest>()
-            .toEqualTypeOf<protocolScm.ScmCommitCreateRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmCommitCreateRequest>>();
         expectTypeOf<scmProjection.ScmCommitResolveOutcomeRequest>()
-            .toEqualTypeOf<protocolScm.ScmCommitResolveOutcomeRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmCommitResolveOutcomeRequest>>();
         expectTypeOf<scmProjection.ScmCommitResolveOutcomeResponse>()
             .toEqualTypeOf<protocolScm.ScmCommitResolveOutcomeResponse>();
         expectTypeOf<scmProjection.ScmCommitUndoLastRequest>()
-            .toEqualTypeOf<protocolScm.ScmCommitUndoLastRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmCommitUndoLastRequest>>();
         expectTypeOf<scmProjection.ScmCommitUndoLastResponse>()
             .toEqualTypeOf<protocolScm.ScmCommitUndoLastResponse>();
         expectTypeOf<typeof scmProjection.SCM_OPERATION_ERROR_CODES>()
             .toEqualTypeOf<typeof protocolScm.SCM_OPERATION_ERROR_CODES>();
         expectTypeOf<scmProjection.ScmWorkingSnapshot>()
             .toEqualTypeOf<ProtocolScmWorkingSnapshot>();
+        expectTypeOf<scmProjection.ScmWorkingSnapshot['listRevision']>()
+            .toEqualTypeOf<ProtocolScmWorkingSnapshot['listRevision']>();
+        expectTypeOf<scmProjection.ScmStatusSnapshotRequest['knownListRevision']>()
+            .toEqualTypeOf<protocolScm.ScmStatusSnapshotRequest['knownListRevision']>();
+        expectTypeOf<scmProjection.ScmStatusSnapshotResponse['unchanged']>()
+            .toEqualTypeOf<protocolScm.ScmStatusSnapshotResponse['unchanged']>();
         expectTypeOf<NonNullable<scmProjection.ScmWorkingSnapshot['freshness']>['source']>()
             .toEqualTypeOf<'live-local' | 'cached-local' | 'cached-remote' | 'explicit-remote'>();
         expectTypeOf<NonNullable<scmProjection.ScmWorkingSnapshot['freshness']>['source']>()
@@ -709,7 +745,7 @@ describe('SCM package-local projections', () => {
         expectTypeOf<scmProjection.ScmHostingRepositoryAuthSummary>()
             .toEqualTypeOf<ProtocolScmHostingRepositoryAuthSummary>();
         expectTypeOf<scmProjection.ScmHostingRepositoryDescribePublishTargetsRequest>()
-            .toEqualTypeOf<ProtocolScmHostingRepositoryDescribePublishTargetsRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<ProtocolScmHostingRepositoryDescribePublishTargetsRequest>>();
         expectTypeOf<scmProjection.ScmHostingRepositoryDescribePublishTargetsResponse>()
             .toEqualTypeOf<ProtocolScmHostingRepositoryDescribePublishTargetsResponse>();
         expectTypeOf<scmProjection.ScmHostingRepositoryIdentityV1>()
@@ -734,7 +770,7 @@ describe('SCM package-local projections', () => {
         expectTypeOf(broadIdentity)
             .toEqualTypeOf<scmProjection.ScmHostingRepositoryIdentityV1 | null>();
         expectTypeOf<scmProjection.ScmHostingRepositoryPublishRequest>()
-            .toEqualTypeOf<ProtocolScmHostingRepositoryPublishRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<ProtocolScmHostingRepositoryPublishRequest>>();
         expectTypeOf<scmProjection.ScmHostingRepositoryPublishResponse>()
             .toEqualTypeOf<ProtocolScmHostingRepositoryPublishResponse>();
         expectTypeOf<scmProjection.ScmHostingRepositoryPublishTarget>()
@@ -743,6 +779,12 @@ describe('SCM package-local projections', () => {
             .toEqualTypeOf<ProtocolScmHostingRepositoryRemoteUrlKind>();
         expectTypeOf<scmProjection.ScmHostingRepositorySummary>()
             .toEqualTypeOf<ProtocolScmHostingRepositorySummary>();
+        expectTypeOf<scmProjection.ScmRepositoryCloneInput>()
+            .toEqualTypeOf<protocolScm.ScmRepositoryCloneInput>();
+        expectTypeOf<scmProjection.ScmRepositoryCloneOutput>()
+            .toExtend<protocolScm.ScmRepositoryCloneOutput>();
+        expectTypeOf<protocolScm.ScmRepositoryCloneOutput>()
+            .toExtend<scmProjection.ScmRepositoryCloneOutput>();
         expectTypeOf<scmProjection.ScmHostingRepositoryVisibility>()
             .toEqualTypeOf<ProtocolScmHostingRepositoryVisibility>();
         expectTypeOf<ScmRefreshPolicy>().toEqualTypeOf<ProviderRefreshPolicy>();
@@ -775,9 +817,9 @@ describe('SCM package-local projections', () => {
         expectTypeOf<ScmBackendContribution>()
             .toEqualTypeOf<ProtocolScmBackendContribution>();
         expectTypeOf<ScmBackendDescribeRequest>()
-            .toEqualTypeOf<ProtocolScmBackendDescribeRequest>();
+            .toEqualTypeOf<WithoutRequesterGitIdentity<ProtocolScmBackendDescribeRequest>>();
         expectTypeOf<ScmBackendDescribeResponse>()
-            .toEqualTypeOf<ProtocolScmBackendDescribeResponse>();
+            .toEqualTypeOf<Omit<ProtocolScmBackendDescribeResponse, 'gitIdentity' | 'gitIdentityResolution'>>();
         expectTypeOf<ScmBackendId>()
             .toEqualTypeOf<ProtocolScmBackendId>();
         expectTypeOf<HostingProviderContribution>()

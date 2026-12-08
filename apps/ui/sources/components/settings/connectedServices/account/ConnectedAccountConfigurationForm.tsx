@@ -1,22 +1,30 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
 
 import type {
     PluginConfigurationSettingFieldV2,
+} from '@happier-dev/protocol/plugins/contributions/settings';
+import type {
     PluginJsonValueV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { Switch } from '@/components/ui/forms/Switch';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
+import { usePageListInsets } from '@/components/ui/lists/listPresentation';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { SchemaFieldControl } from '@/components/settings/schemaFields/SchemaFieldControl';
+import { ConnectedServiceSetupFlowActions } from '../setup/ConnectedServiceSetupFlowBody';
+import { ConnectedAccountAdvancedFields } from './ConnectedAccountAdvancedFields';
+import { ConnectedAccountGuide, type ConnectedAccountGuideContent } from './ConnectedAccountGuide';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 import {
     buildConnectedAccountConfigurationSubmission,
@@ -26,17 +34,24 @@ import {
     type ConnectedAccountConfigurationDraft,
 } from './connectedAccountConfigurationDraft';
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import {
     connectedAccountFieldErrorId,
     useConnectedAccountInvalidFieldFocus,
 } from './useConnectedAccountInvalidFieldFocus';
 import { useConnectedAccountDraftNavigationGuard } from './useConnectedAccountDraftNavigationGuard';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ConnectedAccountConfigurationSecretSelections } from './connectedAccountConfigurationDraft';
+import { ConnectedAccountConfigurationSecretField } from './ConnectedAccountConfigurationSecretField';
 
 const stylesheet = StyleSheet.create((theme) => ({
     description: {
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
         marginBottom: theme.space.s8,
+    },
+    panelActions: {
+        paddingTop: theme.space.s16,
     },
     actions: {
         alignItems: 'flex-end',
@@ -76,31 +91,35 @@ function ConfigurationSelectField(props: Readonly<{
     const title = resolveProjectedLocalizedText(props.field.title, props.localize);
     return (
         <View ref={props.registerTarget(props.field.id)}>
-            <DropdownMenu
-                testID={`connected-account-configuration:${props.field.id}`}
-                open={open}
-                onOpenChange={setOpen}
-                selectedId={selectedId}
-                variant="selectable"
-                search={false}
-                showCategoryTitles={false}
-                matchTriggerWidth
-                connectToTrigger
-                itemTrigger={{
-                    title,
-                    subtitle: resolveProjectedLocalizedText(props.field.description, props.localize) || undefined,
-                    itemProps: {
-                        accessibilityLabel: props.invalid
-                            ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
-                            : title,
+            <SchemaFieldControl
+                control="select"
+                inputProps={{
+                    testID: `connected-account-configuration:${props.field.id}`,
+                    open,
+                    onOpenChange: setOpen,
+                    selectedId,
+                    variant: 'selectable',
+                    search: false,
+                    showCategoryTitles: false,
+                    matchTriggerWidth: true,
+                    connectToTrigger: true,
+                    itemTrigger: {
+                        title,
+                        subtitle: resolveProjectedLocalizedText(props.field.description, props.localize) || undefined,
+                        itemProps: {
+                            subtitleLines: 0,
+                            accessibilityLabel: props.invalid
+                                ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
+                                : title,
+                        },
                     },
-                }}
-                items={items}
-                onSelect={(itemId) => {
-                    const option = options.find((candidate) => JSON.stringify(candidate.value) === itemId);
-                    if (!option || props.disabled) return;
-                    props.onChange(option.value);
-                    setOpen(false);
+                    items,
+                    onSelect: (itemId) => {
+                        const option = options.find((candidate) => JSON.stringify(candidate.value) === itemId);
+                        if (!option || props.disabled) return;
+                        props.onChange(option.value);
+                        setOpen(false);
+                    },
                 }}
             />
             {props.invalid ? (
@@ -117,7 +136,7 @@ function ConfigurationSelectField(props: Readonly<{
     );
 }
 
-type ConnectedAccountConfigurationFormProps = Readonly<{
+export type ConnectedAccountConfigurationFormProps = Readonly<{
     title: string;
     /** Inside the new-account draft, whose row already names the sign-in method. */
     embedded?: boolean;
@@ -125,42 +144,87 @@ type ConnectedAccountConfigurationFormProps = Readonly<{
     fields: readonly PluginConfigurationSettingFieldV2[];
     values: Readonly<Record<string, JsonValue>>;
     configuredSecretFieldIds: readonly string[];
+    /** Service-only reference mode. Account and attempt forms retain live inline input. */
+    secretRefs?: Readonly<Record<string, string>>;
+    accountLifetime?: ActiveServerAccountScopeLifetime;
     saving: boolean;
     navigation?: unknown;
+    /** In a setup panel: Cancel (local) in the flow's footer. */
+    onCancel?: () => void;
+    /** How to get the values of the fields it explains (an own OAuth client); shown just before `guideFieldId`. */
+    guide?: ConnectedAccountGuideContent;
+    guideFieldId?: string;
     onSubmit(input: Readonly<{
         values: Readonly<Record<string, PluginJsonValueV2>>;
         secretValues: Readonly<Record<string, string>>;
+        selectedSecrets?: ConnectedAccountConfigurationSecretSelections;
     }>): Promise<boolean | void> | boolean | void;
 }>;
 
-/** The controller's target/revision key owns retirement; refreshes keep this draft. */
-export const ConnectedAccountConfigurationForm = React.memo(function ConnectedAccountConfigurationForm(
-    props: ConnectedAccountConfigurationFormProps,
+/** The fields a person can see and fill; hidden ones are the runtime's own (a registered client, a deferred choice). */
+export function displayedConnectedAccountConfigurationFields<TField extends Readonly<{ presentation?: Readonly<{ hidden?: boolean }> }>>(
+    fields: readonly TField[],
+): readonly TField[] {
+    return fields.filter((field) => field.presentation?.hidden !== true);
+}
+
+export type ConnectedAccountConfigurationSubmission = Parameters<ConnectedAccountConfigurationFormProps['onSubmit']>[0];
+export type ConnectedAccountConfigurationFieldsProps = Pick<ConnectedAccountConfigurationFormProps,
+    'embedded' | 'localize' | 'fields' | 'values' | 'configuredSecretFieldIds' | 'secretRefs' | 'accountLifetime' | 'saving'
+    | 'guide' | 'guideFieldId'>;
+
+/** Shared controls and parsing for a standalone settings draft or one manual sign-in draft. */
+export function useConnectedAccountConfigurationFields(
+    props: ConnectedAccountConfigurationFieldsProps,
 ) {
     const styles = stylesheet;
-    const [initialDraft] = React.useState<ConnectedAccountConfigurationDraft>(() => (
-        createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values })
-    ));
+    const inSheet = usePageListInsets() === 'contained';
+    const { theme } = useUnistyles();
+    const pluginTheme = usePluginUiTheme(theme);
+    const basisKey = React.useMemo(() => stableJsonStringify([props.fields, props.values]), [props.fields, props.values]);
+    const [basis, setBasis] = React.useState(() => ({ key: basisKey, fields: props.fields,
+        initialDraft: createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values }) }));
     const [draft, setDraft] = React.useState<ConnectedAccountConfigurationDraft>(() => (
-        initialDraft
+        basis.initialDraft
     ));
+    // A provider can stage a value or turn a field into offered choices mid sign-in. A field the
+    // person has not edited takes the owner's new value or new control; anything else stays as drafted.
+    if (basis.key !== basisKey) {
+        const nextInitialDraft = createConnectedAccountConfigurationDraft({ fields: props.fields, values: props.values });
+        const previousControls = new Map(basis.fields.map(field => [field.id, resolveConnectedAccountConfigurationControl(field)]));
+        const initial: Record<string, unknown> = {};
+        const rebased: Record<string, unknown> = {};
+        for (const field of props.fields) {
+            const known = previousControls.has(field.id);
+            const edited = JSON.stringify(draft[field.id]) !== JSON.stringify(basis.initialDraft[field.id]);
+            const ownerChanged = !known || Object.hasOwn(props.values, field.id)
+                || previousControls.get(field.id) !== resolveConnectedAccountConfigurationControl(field);
+            const follows = !edited && ownerChanged;
+            initial[field.id] = follows ? nextInitialDraft[field.id] : basis.initialDraft[field.id];
+            rebased[field.id] = follows ? nextInitialDraft[field.id] : draft[field.id];
+        }
+        setBasis({ key: basisKey, fields: props.fields, initialDraft: initial });
+        setDraft(rebased);
+    }
+    const initialDraft = basis.initialDraft;
     const [invalidFieldIds, setInvalidFieldIds] = React.useState<readonly string[]>([]);
+    const [selectedSecrets, setSelectedSecrets] = React.useState<ConnectedAccountConfigurationSecretSelections>({});
 
     const fields = React.useMemo(
-        () => [...props.fields]
-            .filter((field) => field.presentation?.hidden !== true)
-            .sort(compareFields),
+        () => [...displayedConnectedAccountConfigurationFields(props.fields)].sort(compareFields),
         [props.fields],
     );
     const updateDraft = React.useCallback((fieldId: string, value: unknown) => {
         setDraft((current) => ({ ...current, [fieldId]: value }));
         setInvalidFieldIds((current) => current.filter((id) => id !== fieldId));
     }, []);
-    const submit = React.useCallback(async () => {
+    const validate = React.useCallback((): ConnectedAccountConfigurationSubmission | null => {
         const submission = buildConnectedAccountConfigurationSubmission({
             fields: props.fields,
             draft,
             configuredSecretFieldIds: props.configuredSecretFieldIds,
+            secretRefs: props.secretRefs,
+            selectedSecrets,
         });
         if (!submission.ok) {
             const invalidIds = new Set([
@@ -170,213 +234,286 @@ export const ConnectedAccountConfigurationForm = React.memo(function ConnectedAc
             setInvalidFieldIds(fields
                 .filter((field) => invalidIds.has(field.id))
                 .map((field) => field.id));
-            return false;
+            return null;
         }
-        const saved = await props.onSubmit({
+        return {
             values: submission.values,
             secretValues: submission.secretValues,
-        });
-        return saved !== false;
-    }, [draft, fields, props]);
+            ...(submission.selectedSecrets === undefined ? {} : { selectedSecrets: submission.selectedSecrets }),
+        };
+    }, [draft, fields, props, selectedSecrets]);
     const discardDraft = React.useCallback(() => {
         setDraft(initialDraft);
         setInvalidFieldIds([]);
+        setSelectedSecrets({});
     }, [initialDraft]);
-    const isDirty = React.useMemo(() => props.fields.some((field) => (
+    const isDirty = React.useMemo(() => Object.keys(selectedSecrets).length > 0 || props.fields.some((field) => (
         JSON.stringify(draft[field.id]) !== JSON.stringify(initialDraft[field.id])
-    )), [draft, initialDraft, props.fields]);
-    useConnectedAccountDraftNavigationGuard({
-        navigation: props.navigation,
-        isDirty,
-        onDiscard: discardDraft,
-        onSave: submit,
-        tag: 'ConnectedAccountConfigurationForm',
-    });
+    )), [draft, initialDraft, props.fields, selectedSecrets]);
     const registerInvalidFieldTarget = useConnectedAccountInvalidFieldFocus({
         invalidFieldIds,
         announcement: t('connectedServices.account.configurationInvalid'),
     });
 
+    const basicFields = fields.filter((field) => field.presentation?.advanced !== true);
+    const advancedFields = fields.filter((field) => field.presentation?.advanced === true);
+    // The guide travels with the field it explains: in the open, or inside Advanced when that field is folded.
+    const renderFieldRow = (field: PluginConfigurationSettingFieldV2) => props.guide && field.id === props.guideFieldId
+        ? <React.Fragment key={field.id}><SectionContentRow showDivider={false}><ConnectedAccountGuide guide={props.guide} /></SectionContentRow>{renderFieldControl(field)}</React.Fragment>
+        : renderFieldControl(field);
+    const renderFieldControl = (field: PluginConfigurationSettingFieldV2) => {
+        const control = resolveConnectedAccountConfigurationControl(field);
+        const title = resolveProjectedLocalizedText(field.title, props.localize);
+        const description = resolveProjectedLocalizedText(field.description, props.localize);
+        const disabled = props.saving;
+        const invalid = invalidFieldIds.includes(field.id);
+        const errorId = connectedAccountFieldErrorId(
+            'connected-account-configuration',
+            field.id,
+        );
+        if (field.secret === true && props.secretRefs !== undefined) {
+            const selection = selectedSecrets[field.id];
+            return <ConnectedAccountConfigurationSecretField
+                key={field.id}
+                fieldId={field.id}
+                title={title}
+                description={description}
+                secretRef={selection === undefined ? props.secretRefs[field.id] ?? null : selection?.ref ?? null}
+                selection={selection}
+                accountLifetime={props.accountLifetime}
+                disabled={disabled}
+                invalid={invalid}
+                errorId={errorId}
+                registerTarget={registerInvalidFieldTarget}
+                onChange={(next) => {
+                    setSelectedSecrets(current => ({ ...current, [field.id]: next }));
+                    setInvalidFieldIds(current => current.filter(id => id !== field.id));
+                }}
+            />;
+        }
+        if (control === 'switch') {
+            const value = draft[field.id] === true;
+            return (
+                <View
+                    key={field.id}
+                    ref={registerInvalidFieldTarget(field.id)}
+                >
+                    <Item
+                        title={title}
+                        subtitle={description || undefined}
+                        rightElement={(
+                            <SchemaFieldControl
+                                control="switch"
+                                inputProps={{
+                                    testID: `connected-account-configuration:${field.id}`,
+                                    nativeID: `connected-account-configuration:${field.id}`,
+                                    value,
+                                    disabled,
+                                    accessibilityLabel: invalid
+                                        ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
+                                        : title,
+                                    accessibilityHint: invalid
+                                        ? t('connectedServices.account.configurationInvalid')
+                                        : description || undefined,
+                                    onValueChange: (next) => updateDraft(field.id, next),
+                                }}
+                            />
+                        )}
+                        rightElementOutsidePressable
+                        showChevron={false}
+                        disabled={disabled}
+                        onPress={() => updateDraft(field.id, !value)}
+                    />
+                    {invalid ? (
+                        <Text
+                            testID={errorId}
+                            nativeID={errorId}
+                            accessibilityRole="alert"
+                            accessibilityLiveRegion="assertive"
+                            style={styles.description}
+                        >
+                            {t('connectedServices.account.configurationInvalid')}
+                        </Text>
+                    ) : null}
+                </View>
+            );
+        }
+        if (control === 'select') {
+            return (
+                <ConfigurationSelectField
+                    key={field.id}
+                    field={field}
+                    localize={props.localize}
+                    value={draft[field.id]}
+                    disabled={disabled}
+                    invalid={invalid}
+                    errorId={errorId}
+                    registerTarget={registerInvalidFieldTarget}
+                    onChange={(value) => updateDraft(field.id, value)}
+                />
+            );
+        }
+        if (control === 'multiSelect') {
+            const options = listConnectedAccountConfigurationOptions(field);
+            const rawSelectedValues = draft[field.id];
+            const selectedValues: readonly PluginJsonValueV2[] = Array.isArray(rawSelectedValues)
+                ? rawSelectedValues as PluginJsonValueV2[]
+                : [];
+            const selectedIds = new Set(selectedValues.map((value) => JSON.stringify(value)));
+            return (
+                <View
+                    key={field.id}
+                    ref={registerInvalidFieldTarget(field.id)}
+                >
+                    <SchemaFieldControl
+                        control="multiSelect"
+                        options={options.map(option => {
+                            const id = JSON.stringify(option.value);
+                            const optionTitle = resolveProjectedLocalizedText(option.title, props.localize);
+                            return {
+                                id,
+                                title: optionTitle,
+                                subtitle: resolveProjectedLocalizedText(option.description, props.localize) || undefined,
+                                testID: `connected-account-configuration:${field.id}:${id}`,
+                                accessibilityLabel: invalid
+                                    ? `${optionTitle}: ${t('connectedServices.account.configurationInvalid')}`
+                                    : optionTitle,
+                                accessibilityHint: invalid ? t('connectedServices.account.configurationInvalid') : undefined,
+                            };
+                        })}
+                        selectedIds={selectedIds}
+                        disabled={disabled}
+                        onToggle={optionId => {
+                            const option = options.find(candidate => JSON.stringify(candidate.value) === optionId)!;
+                            updateDraft(field.id, selectedIds.has(optionId)
+                                ? selectedValues.filter(value => JSON.stringify(value) !== optionId)
+                                : [...selectedValues, option.value]);
+                        }}
+                    />
+                    {invalid ? (
+                        <Text
+                            testID={errorId}
+                            nativeID={errorId}
+                            accessibilityRole="alert"
+                            accessibilityLiveRegion="assertive"
+                            style={styles.description}
+                        >
+                            {t('connectedServices.account.configurationInvalid')}
+                        </Text>
+                    ) : null}
+                </View>
+            );
+        }
+        const multiline = control === 'textarea' || control === 'json';
+        const fieldDraft = draft[field.id];
+        const editor = (
+            <SchemaFieldControl
+                control="text"
+                inputProps={{
+                    testID: `connected-account-configuration:${field.id}`,
+                    ref: registerInvalidFieldTarget(field.id),
+                    accessibilityLabel: invalid
+                        ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
+                        : title,
+                    error: invalid ? t('connectedServices.account.configurationInvalid') : null,
+                    value: typeof fieldDraft === 'string' ? fieldDraft : '',
+                    onChangeText: (value) => updateDraft(field.id, value),
+                    editable: !disabled,
+                    secureTextEntry: field.secret === true,
+                    multiline,
+                    monospace: control === 'json',
+                    placeholder: resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize),
+                }}
+            />
+        );
+        return inSheet ? (
+            <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}>
+                {editor}
+            </HappierField>
+        ) : (
+            <Item
+                key={field.id}
+                title={title}
+                subtitle={description || undefined}
+                subtitleLines={0}
+                mode="info"
+                showChevron={false}
+                accessoryLayout={multiline || props.embedded ? 'stacked' : 'adaptive'}
+                rightElement={editor}
+            />
+        );
+    };
+    return {
+        validate,
+        discardDraft,
+        isDirty,
+        hasInvalidFields: invalidFieldIds.length > 0,
+        basicContent: basicFields.map(renderFieldRow),
+        advancedContent: advancedFields.length > 0 ? (
+            <ConnectedAccountAdvancedFields
+                key="advanced"
+                count={advancedFields.length}
+                hasValue={advancedFields.some((field) => initialDraft[field.id] !== undefined && initialDraft[field.id] !== '')}
+                required={advancedFields.some((field) => field.required === true)}
+                invalid={advancedFields.some((field) => invalidFieldIds.includes(field.id))}
+            >
+                {advancedFields.map(renderFieldRow)}
+            </ConnectedAccountAdvancedFields>
+        ) : null,
+    };
+}
+
+/** The controller's target/revision key owns retirement; refreshes keep this draft. */
+export const ConnectedAccountConfigurationForm = React.memo(function ConnectedAccountConfigurationForm(
+    props: ConnectedAccountConfigurationFormProps,
+) {
+    const styles = stylesheet;
+    const configuration = useConnectedAccountConfigurationFields(props);
+    const submit = async () => {
+        const submission = configuration.validate();
+        return submission !== null && await props.onSubmit(submission) !== false;
+    };
+    useConnectedAccountDraftNavigationGuard({
+        navigation: props.navigation,
+        isDirty: configuration.isDirty,
+        onDiscard: configuration.discardDraft,
+        onSave: submit,
+        tag: 'ConnectedAccountConfigurationForm',
+    });
     return (
         <ConnectedAccountFormSection
             embedded={props.embedded}
             title={props.embedded ? undefined : props.title}
-            description={invalidFieldIds.length > 0
-                ? t('connectedServices.account.configurationInvalid')
-                : undefined}
+            description={configuration.hasInvalidFields ? t('connectedServices.account.configurationInvalid') : undefined}
         >
-            {fields.map((field) => {
-                const control = resolveConnectedAccountConfigurationControl(field);
-                const title = resolveProjectedLocalizedText(field.title, props.localize);
-                const description = resolveProjectedLocalizedText(field.description, props.localize);
-                const disabled = props.saving;
-                const invalid = invalidFieldIds.includes(field.id);
-                const errorId = connectedAccountFieldErrorId(
-                    'connected-account-configuration',
-                    field.id,
-                );
-                if (control === 'switch') {
-                    const value = draft[field.id] === true;
-                    return (
-                        <View
-                            key={field.id}
-                            ref={registerInvalidFieldTarget(field.id)}
-                        >
-                            <Item
-                                title={title}
-                                subtitle={description || undefined}
-                                rightElement={(
-                                    <Switch
-                                        testID={`connected-account-configuration:${field.id}`}
-                                        nativeID={`connected-account-configuration:${field.id}`}
-                                        value={value}
-                                        disabled={disabled}
-                                        accessibilityLabel={invalid
-                                            ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
-                                            : title}
-                                        accessibilityHint={invalid
-                                            ? t('connectedServices.account.configurationInvalid')
-                                            : description || undefined}
-                                        onValueChange={(next) => updateDraft(field.id, next)}
-                                    />
-                                )}
-                                rightElementOutsidePressable
-                                showChevron={false}
-                                disabled={disabled}
-                                onPress={() => updateDraft(field.id, !value)}
-                            />
-                            {invalid ? (
-                                <Text
-                                    testID={errorId}
-                                    nativeID={errorId}
-                                    accessibilityRole="alert"
-                                    accessibilityLiveRegion="assertive"
-                                    style={styles.description}
-                                >
-                                    {t('connectedServices.account.configurationInvalid')}
-                                </Text>
-                            ) : null}
-                        </View>
-                    );
-                }
-                if (control === 'select') {
-                    return (
-                        <ConfigurationSelectField
-                            key={field.id}
-                            field={field}
-                            localize={props.localize}
-                            value={draft[field.id]}
-                            disabled={disabled}
-                            invalid={invalid}
-                            errorId={errorId}
-                            registerTarget={registerInvalidFieldTarget}
-                            onChange={(value) => updateDraft(field.id, value)}
-                        />
-                    );
-                }
-                if (control === 'multiSelect') {
-                    const options = listConnectedAccountConfigurationOptions(field);
-                    const rawSelectedValues = draft[field.id];
-                    const selectedValues: readonly PluginJsonValueV2[] = Array.isArray(rawSelectedValues)
-                        ? rawSelectedValues as PluginJsonValueV2[]
-                        : [];
-                    const selectedIds = new Set(selectedValues.map((value) => JSON.stringify(value)));
-                    return (
-                        <View
-                            key={field.id}
-                            ref={registerInvalidFieldTarget(field.id)}
-                        >
-                            {options.map((option) => {
-                                const optionId = JSON.stringify(option.value);
-                                const selected = selectedIds.has(optionId);
-                                const optionTitle = resolveProjectedLocalizedText(option.title, props.localize);
-                                const toggle = () => updateDraft(
-                                    field.id,
-                                    selected
-                                        ? selectedValues.filter((value) => JSON.stringify(value) !== optionId)
-                                        : [...selectedValues, option.value],
-                                );
-                                return (
-                                    <Item
-                                        key={`${field.id}:${optionId}`}
-                                        title={optionTitle}
-                                        subtitle={resolveProjectedLocalizedText(option.description, props.localize) || undefined}
-                                        rightElement={(
-                                            <Switch
-                                                testID={`connected-account-configuration:${field.id}:${optionId}`}
-                                                value={selected}
-                                                disabled={disabled}
-                                                accessibilityLabel={invalid
-                                                    ? `${optionTitle}: ${t('connectedServices.account.configurationInvalid')}`
-                                                    : optionTitle}
-                                                accessibilityHint={invalid
-                                                    ? t('connectedServices.account.configurationInvalid')
-                                                    : undefined}
-                                                onValueChange={toggle}
-                                            />
-                                        )}
-                                        rightElementOutsidePressable
-                                        showChevron={false}
-                                        disabled={disabled}
-                                        onPress={toggle}
-                                    />
-                                );
-                            })}
-                            {invalid ? (
-                                <Text
-                                    testID={errorId}
-                                    nativeID={errorId}
-                                    accessibilityRole="alert"
-                                    accessibilityLiveRegion="assertive"
-                                    style={styles.description}
-                                >
-                                    {t('connectedServices.account.configurationInvalid')}
-                                </Text>
-                            ) : null}
-                        </View>
-                    );
-                }
-                const multiline = control === 'textarea' || control === 'json';
-                const fieldDraft = draft[field.id];
-                return (
-                    <Item
-                        key={field.id}
-                        title={title}
-                        subtitle={description || undefined}
-                        subtitleLines={0}
-                        mode="info"
-                        showChevron={false}
-                        accessoryLayout={multiline ? 'stacked' : 'adaptive'}
-                        rightElement={(
-                            <FieldTextInput
-                                testID={`connected-account-configuration:${field.id}`}
-                                ref={registerInvalidFieldTarget(field.id)}
-                                accessibilityLabel={invalid
-                                    ? `${title}: ${t('connectedServices.account.configurationInvalid')}`
-                                    : title}
-                                error={invalid ? t('connectedServices.account.configurationInvalid') : null}
-                                value={typeof fieldDraft === 'string' ? fieldDraft : ''}
-                                onChangeText={(value) => updateDraft(field.id, value)}
-                                editable={!disabled}
-                                secureTextEntry={field.secret === true}
-                                multiline={multiline}
-                                monospace={control === 'json'}
-                                placeholder={resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize)}
-                            />
-                        )}
+            {configuration.basicContent}
+            {configuration.advancedContent}
+            {props.embedded ? (
+                // Inside a sign-in this step leads on to the next one, with the flow's own footer.
+                <View style={styles.panelActions}>
+                    <ConnectedServiceSetupFlowActions
+                        onCancel={props.onCancel}
+                        primary={{
+                            testID: 'connected-account-configuration:save',
+                            label: t('common.continue'),
+                            disabled: props.saving,
+                            loading: props.saving,
+                            onPress: () => void submit(),
+                        }}
                     />
-                );
-            })}
-            <View style={styles.actions}>
-                <RoundButton
-                    testID="connected-account-configuration:save"
-                    size="normal"
-                    title={t('common.save')}
-                    disabled={props.saving}
-                    loading={props.saving}
-                    onPress={() => void submit()}
-                />
-            </View>
+                </View>
+            ) : (
+                <View style={styles.actions}>
+                    <RoundButton
+                        testID="connected-account-configuration:save"
+                        size="normal"
+                        title={t('common.save')}
+                        disabled={props.saving}
+                        loading={props.saving}
+                        onPress={() => void submit()}
+                    />
+                </View>
+            )}
         </ConnectedAccountFormSection>
     );
 });

@@ -1,5 +1,12 @@
 export type { AgentProviderRequirementsV1 } from './projections.js';
-export { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from './projections.js';
+export type { DaemonProviderUsageRefreshRequestV1, ProviderUsageParseResultV1 } from './projections.js';
+export type { ProviderReasoningEffortLevelV1 } from './projections.js';
+export {
+    PROVIDER_REASONING_EFFORT_LEVELS_V1,
+    PROVIDER_REASONING_EFFORT_OPTION_ID,
+    buildProviderReasoningModelOptions,
+    readProviderReasoningEffortOption,
+} from './projections.js';
 export type { ManagedProviderEndpoint } from './projections.js';
 export type { ManagedProviderRuntime } from './projections.js';
 export type { ManagedProviderRuntimeContext } from './projections.js';
@@ -17,6 +24,8 @@ export type { ProviderCatalogParsedModel } from './projections.js';
 export type { ProviderCatalogParsedModelLoadState } from './projections.js';
 export type { ProviderCatalogParseResult } from './projections.js';
 export type { ProviderCatalogParser } from './projections.js';
+export type { ProviderUsageParser, ProviderUsageParseResult, ProviderUsageSourceV1 } from './projections.js';
+export type { ProviderRequestCostParser } from './projections.js';
 export type { ProviderCatalogParserId } from './projections.js';
 export type { ProviderCatalogProbeV1 } from './projections.js';
 export type { ProviderCatalogService } from './projections.js';
@@ -53,6 +62,7 @@ export type { ProviderModelsRequest } from './projections.js';
 export type { ProviderModelsResult } from './projections.js';
 export type { ProviderProbeRequest } from './projections.js';
 export type { ProviderProbeResult } from './projections.js';
+export type { ProviderUsageRefreshRequest, ProviderUsageRefreshResult, ProviderUsageService } from './projections.js';
 export type { ProviderProfileMigrationConfirmRequest } from './projections.js';
 export type { ProviderProfileMigrationConfirmResult } from './projections.js';
 export type { ProviderProfileMigrationConflictConfirmRequest } from './projections.js';
@@ -73,3 +83,11 @@ export { containsProviderRegisteredSensitiveValue } from './projections.js';
 export { normalizeProviderCredentialHeaderName } from './projections.js';
 export { resolveProviderBindingCompatibilityWithFingerprintV1 } from './projections.js';
 export { resolveSessionModelSelectionIntentV1 } from './projections.js';
+
+export { formatProviderReasoningEffortLevelLabel, formatReasoningEffortTierLabel } from './projections.js';
+export { createProviderErrorV1, ProviderErrorCodeV1Schema } from './projections.js';
+export type { ProviderErrorV1 } from './projections.js';
+export { ProviderBrokerAdmissionFailureCodeV1Schema } from './projections.js';
+
+export { resolveProviderCatalogFormatParser } from './projections.js';
+export type { ProviderCatalogFormatParser } from './projections.js';

@@ -2,13 +2,31 @@ import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '../auth/apiTokenG
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
-import { isPresentUserSettingWriteV1 } from './accountSettingDeclarations.js';
+import type { QualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { DECISION_ACTION_IDS } from './actionIds.js';
+export { DECISION_ACTION_IDS } from './actionIds.js';
+import {
+  TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
+  canRequestPresentUserApprovalForActionInputV1,
+  isLegacyWorkflowConversionInputV1,
+  isProjectSetupTrustRequestV1,
+  isPublicLinkCreationActionV1,
+  isSessionMessageHumanReturnInputV1,
+  requiresPresentUserExecutionAuthorityForActionInputV1,
+} from './presentUserApprovalAuthority.js';
+export {
+  TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
+  canRequestPresentUserApprovalForActionInputV1,
+  isPublicLinkCreationActionV1,
+  requiresPresentUserExecutionAuthorityForActionInputV1,
+} from './presentUserApprovalAuthority.js';
 import { HandoffWorkspaceActionV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { isProjectSetupTrustRequestV1 } from './projectActionFamily.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 
 /** Safe Session relocation can contain an explicitly chosen workspace-writing effect. */
 export function isActionWorkspaceWriteV1(
@@ -41,18 +59,6 @@ export function resolveWorkspaceWriteActionAdmissionV1(input: Readonly<{
   return { ok: true };
 }
 
-export const DECISION_ACTION_IDS = ['approval.request.decide', 'session.permission.respond'] as const;
-export const TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS = ['session.user_action.answer'] as const;
-
-function isLegacyWorkflowConversionInputV1(spec: Pick<ActionSpec, 'id'> | undefined, input: unknown): boolean {
-  return spec?.id === 'workflow.trigger.update' && readRecord(input).confirmLegacyConversion === true;
-}
-
-function isSessionMessageHumanReturnInputV1(spec: Pick<ActionSpec, 'id'> | undefined, input: unknown): boolean {
-  const data = readRecord(input);
-  return spec?.id === 'session.message.send' && data.reply === 'return' && typeof data.returnToSessionId === 'string';
-}
-
 export function isAutomationApprovalRequestSurface(
   surface: string | null | undefined,
   spec?: Pick<ActionSpec, 'id'>,
@@ -73,58 +79,41 @@ export function isAutomationApprovalRequestSurface(
 }
 
 /** Exact admitted operands, including their domain revision, bound by the approval owner. */
-export function computeActionInputApprovalDigestV1(actionId: ActionId, input: unknown): string {
-  return computeCanonicalDomainSeparatedDigest('action.present-user-approval.v1', [actionId, createCanonicalJsonSigningInput(input)]);
+export function computeActionInputApprovalDigestV1(actionId: ActionId | QualifiedPluginActionId, input: unknown,
+  sessionTargetsV1?: import('./sessionTargetV1.js').ActionResolvedSessionTargetsV1): string {
+  // Native schema outputs may retain optional undefined members that transport omits.
+  const parts = [actionId, createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(input))];
+  // A many-capable operand retains its selector; its already-resolved target
+  // snapshot is part of this operation, not another selection or authority.
+  if (sessionTargetsV1) parts.push(createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(sessionTargetsV1)));
+  return computeCanonicalDomainSeparatedDigest('action.present-user-approval.v1', parts);
 }
 
-/** Requestability follows the Action owner, not a second mutation allowlist. */
-export function canRequestPresentUserApprovalForActionInputV1(
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody'>,
-  input?: unknown,
-): boolean {
-  return !(DECISION_ACTION_IDS as readonly string[]).includes(spec.id)
-    && requiresPresentUserExecutionAuthorityForActionInputV1(spec, input);
+/**
+ * The exact reviewed consequences a receiving executor would run for this invocation: the operands and the
+ * preview its one approval builder produces. A person's confirmation bound to this digest admits only that review.
+ */
+export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly<{ actionArgs: unknown; preview: unknown }>): string {
+  let preview = review.preview;
+  if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
+    const carried = readRecord(preview);
+    const deploymentReview = readRecord(carried.deploymentReview);
+    const { volumeRemoval, ...removal } = readRecord(deploymentReview.removal);
+    // The inventory estimate can change. The reviewed service and its other consequences stay bound.
+    if (volumeRemoval !== undefined) preview = { ...carried, deploymentReview: { ...deploymentReview, removal } };
+  }
+  return computeCanonicalDomainSeparatedDigest('action.present-user-review.v1', [actionId,
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(review.actionArgs ?? null)),
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(preview ?? null))]);
+}
+
+/** Rejecting or cancelling an approval never authorizes its requested effect. */
+export function isApprovalWithdrawalDecisionV1(decision: unknown): boolean {
+  return decision === 'reject' || decision === 'cancel';
 }
 
 export function canCredentialDecideV1(input: Readonly<{ authority: ActionRequiredAuthority; grant: ApiTokenGrantV1 | null }>): boolean {
   return input.authority === 'present_user' || input.grant?.approve === true;
-}
-
-/** Public creation shares one authority and disclosure classification. */
-export function isPublicLinkCreationActionV1(actionId: string): boolean {
-  return actionId === 'artifact.public_link.create' || actionId === 'session.public_link.create';
-}
-
-/** Execution authority is separate from who may decide a requested approval. */
-export function requiresPresentUserExecutionAuthorityForActionInputV1(
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>,
-  input?: unknown,
-): boolean {
-  return spec.requiredAuthority === 'present_user'
-    || isProjectSetupTrustRequestV1(spec.id, input)
-    || isPublicLinkCreationActionV1(spec.id)
-    || isPresentUserSettingWriteV1(spec.id, input)
-    || isLegacyWorkflowConversionInputV1(spec, input)
-    || isSessionMessageHumanReturnInputV1(spec, input)
-    || (spec.id === 'session.open' && typeof input === 'object' && input !== null
-      && 'approvedNewDirectoryCreation' in input && input.approvedNewDirectoryCreation === true);
-}
-
-/** Agent-callable control/recovery requests remain human-decided, including rejection. */
-const HUMAN_DECIDED_SURFACE_ACTION_IDS = [
-  'browser.control.takeControl', 'browser.control.handBack',
-  'computer.targets.list', 'computer.target.select',
-  'computer.control.interrupt', 'computer.control.handBack',
-  'computer.permissions.openSettings', 'browser.sandbox.install',
-] as const satisfies readonly ActionId[];
-
-export function requiresPresentUserDecisionForActionInputV1(
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>,
-  input?: unknown,
-  decision: 'approve' | 'reject' = 'approve',
-): boolean {
-  return (HUMAN_DECIDED_SURFACE_ACTION_IDS as readonly string[]).includes(spec.id)
-    || (decision === 'approve' && requiresPresentUserExecutionAuthorityForActionInputV1(spec, input));
 }
 
 /** Decisions are opt-in; they never grant token, security, trust or policy authority. */
@@ -148,20 +137,18 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
   if (input.spec.id === 'session.user_action.answer' && input.hasSessionQuestionAnswerOrigin
     && !input.hasExternalCredential && !input.grant) return { ok: true };
   // Host Agent/MCP decisions reach the shared, user-waivable approval
-  // policy. External credentials retain the opt-in approve authority; changing
-  // this Action's minimum authority must not widen token or terminal access.
+  // policy, including the authenticated Home mint before a local surface is
+  // known. External credentials retain their separate opt-in approve authority.
   if (input.spec.id === 'session.permission.respond' || input.spec.id === 'approval.request.decide') {
     return canCredentialDecideV1(input)
-      || ((input.surface === 'agent' || input.surface === 'mcp') && !input.hasExternalCredential && !input.grant)
+      || (input.surface !== 'api' && input.surface !== 'voice' && !input.hasExternalCredential && !input.grant)
       ? { ok: true }
       : { ok: false, errorCode: 'present_user_required' };
   }
   if (!requiresPresentUserExecutionAuthorityForActionInputV1(input.spec, input.actionInput) || input.authority === 'present_user') return { ok: true };
-  // Admission here permits requesting consent, never automatic execution.
-  // Approval defaults are user-waivable. The executor still proves human
-  // authority before preparation/effects when no approval proposal is requested.
-  if (isAutomationApprovalRequestSurface(input.surface, input.spec, input.actionInput) && !input.hasExternalCredential && !input.grant
-    && canRequestPresentUserApprovalForActionInputV1(input.spec, input.actionInput)) return { ok: true };
+  // Host automation reaches the ordinary, user-waivable approval policy.
+  // Scoped external credentials (the API surface) are never a person.
+  if (!input.hasExternalCredential && !input.grant && input.surface !== 'api') return { ok: true };
   if ((DECISION_ACTION_IDS as readonly string[]).includes(input.spec.id) && canCredentialDecideV1(input)) return { ok: true };
   if (input.grant && (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(input.spec.id)
     && evaluateApiTokenGrantV1({ grant: { ...input.grant, targets: null }, actionId: input.spec.id }).ok) return { ok: true };

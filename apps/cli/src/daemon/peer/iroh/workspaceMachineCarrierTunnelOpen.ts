@@ -52,8 +52,9 @@ async function requireExpectedRemoteEndpoint<T extends Readonly<{
 export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
   accountId: string;
   localMachineId: string;
-  runtime: DaemonMachineIrohRuntime;
+  runtime?: DaemonMachineIrohRuntime;
   resolveTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
+  resolveVerifiedHomeId?: () => Promise<string | undefined>;
   readTargetMachine: (machineId: string, signal?: AbortSignal) => Promise<TargetMachineCarrierSnapshot | null>;
   mintGrant: (request: ReturnType<typeof DirectRouteGrantRequestV2Schema.parse>, signal?: AbortSignal) => Promise<unknown>;
   nowMs?: () => number;
@@ -85,28 +86,26 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       throw machineCarrierUnavailableError();
     }
     request.signal?.throwIfAborted();
-    const target = await runStage('target_read', async () => {
-      const targetRead = request.signal
-        ? input.readTargetMachine(request.targetMachineId, request.signal)
-        : input.readTargetMachine(request.targetMachineId);
-      return await awaitMachineCarrierControlPlane(targetRead, request.signal);
-    });
-    const targetEndpoint = readMachineIrohEndpointAuthorityV1({
-      capabilities: target?.operationProtocolCapabilities,
-      revision: target?.operationProtocolCapabilitiesRevision,
-    });
-    if (!target || target.id !== request.targetMachineId || !targetEndpoint) {
-      throw machineCarrierUnavailableError();
-    }
-
-    const proofHandle = createEphemeralPeerRouteProofHandleV2({
-      randomBytes: (length) => new Uint8Array(randomBytes(length)),
-    });
-    try {
+    const runtime = input.runtime;
+    const resolveOrdinaryCarrier = async (publicKey: string) => {
+      if (!runtime) throw machineCarrierUnavailableError();
+      const target = await runStage('target_read', async () => {
+        const targetRead = request.signal
+          ? input.readTargetMachine(request.targetMachineId, request.signal)
+          : input.readTargetMachine(request.targetMachineId);
+        return await awaitMachineCarrierControlPlane(targetRead, request.signal);
+      });
+      const targetEndpoint = readMachineIrohEndpointAuthorityV1({
+        capabilities: target?.operationProtocolCapabilities,
+        revision: target?.operationProtocolCapabilitiesRevision,
+      });
+      if (!target || target.id !== request.targetMachineId || !targetEndpoint) {
+        throw machineCarrierUnavailableError();
+      }
       const grantRequest = DirectRouteGrantRequestV2Schema.parse({
         v: 2,
         kind: 'ephemeral_ed25519',
-        ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
+        ephemeralPublicKeyBase64Url: publicKey,
         machineId: request.targetMachineId,
         flowKind: request.flow === 'file_transfer' ? 'bounded_transfer' : 'machine_rpc',
         routeKind: 'iroh_peer',
@@ -120,7 +119,6 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
               kind: 'machine_rpc',
               rpcScopeId: request.operationId,
               allowedMethods: ['workspace.sync'],
-              maxCalls: 1,
               maxIdleMs: DIRECT_ROUTE_GRANT_TTL_MS.loopbackMachineRpcDefault,
               highRiskSingleUseMethods: ['workspace.sync'],
             },
@@ -128,7 +126,7 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
           initiator: {
             kind: 'machine',
             machineId: input.localMachineId,
-            endpointId: input.runtime.endpoint.endpointId,
+            endpointId: runtime.endpoint.endpointId,
           },
           target: {
             machineId: request.targetMachineId,
@@ -138,14 +136,28 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
         },
       });
       request.signal?.throwIfAborted();
-      const grant = await runStage('grant_mint', async () => {
+      const grantEnvelope = await runStage('grant_mint', async () => {
         const grantRequestResult = request.signal
           ? input.mintGrant(grantRequest, request.signal)
           : input.mintGrant(grantRequest);
-        return SignedDirectRouteGrantV2Schema.parse(await awaitMachineCarrierControlPlane(grantRequestResult, request.signal));
+        return await awaitMachineCarrierControlPlane(grantRequestResult, request.signal);
       });
-      const proof = proofHandle.sign(grant);
-      request.signal?.throwIfAborted();
+      const hasGrantEnvelope = typeof grantEnvelope === 'object' && grantEnvelope !== null && 'grant' in grantEnvelope;
+      const grant = SignedDirectRouteGrantV2Schema.parse(
+        hasGrantEnvelope ? (grantEnvelope as { grant: unknown }).grant : grantEnvelope,
+      );
+      const serverTargetEndpointRaw = hasGrantEnvelope
+        ? (grantEnvelope as { targetEndpoint?: unknown }).targetEndpoint
+        : undefined;
+      if (serverTargetEndpointRaw !== undefined) {
+        const parsedTargetEndpoint = IrohEndpointDescriptorV1Schema.safeParse(serverTargetEndpointRaw);
+        if (
+          parsedTargetEndpoint.success
+          && parsedTargetEndpoint.data.endpointId === grant.payload.iroh?.target.endpointId
+        ) {
+          return { endpoint: parsedTargetEndpoint.data, grant };
+        }
+      }
       const current = await runStage('endpoint_revalidation', async () => {
         const currentRead = request.signal
           ? input.readTargetMachine(request.targetMachineId, request.signal)
@@ -165,10 +177,28 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       }
       const { revision: _revision, ...currentDescriptor } = currentEndpoint;
       const endpoint = IrohEndpointDescriptorV1Schema.parse(currentDescriptor);
-
+      return { endpoint, grant };
+    };
+    const prepareAdmittedFiniteTransfer = request.flow === 'file_transfer' ? request.prepareAdmittedFiniteTransfer : undefined;
+    const proofHandle = createEphemeralPeerRouteProofHandleV2({
+      randomBytes: (length) => new Uint8Array(randomBytes(length)),
+    });
+    try {
+      const carrier = prepareAdmittedFiniteTransfer
+        ? await prepareAdmittedFiniteTransfer(proofHandle.publicKeyBase64Url)
+        : await resolveOrdinaryCarrier(proofHandle.publicKeyBase64Url);
+      if (!carrier || !runtime) throw machineCarrierUnavailableError();
+      if (carrier.grant.payload.machineId !== request.targetMachineId
+        || carrier.grant.payload.iroh?.target.endpointId !== carrier.endpoint.endpointId) {
+        throw new MachineCarrierError('transport_identity_mismatch', 'The granted endpoint does not match the admitted Machine.');
+      }
+      const { grant, endpoint } = carrier;
+      const accountId = prepareAdmittedFiniteTransfer ? grant.payload.accountId : input.accountId;
+      const proof = proofHandle.sign(grant);
+      request.signal?.throwIfAborted();
       const handshake = IrohMachineHandshakeV1Schema.parse({
         v: 1,
-        accountId: input.accountId,
+        accountId,
         initiator: grant.payload.iroh?.initiator,
         target: grant.payload.iroh?.target,
         ...(request.flow === 'file_transfer'
@@ -179,16 +209,20 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       });
       const verified = verifyMachineCarrierHandshakeV1({
         handshake,
-        accountId: input.accountId,
+        accountId,
         machineId: input.localMachineId,
-        localEndpointId: input.runtime.endpoint.endpointId,
+        localEndpointId: runtime.endpoint.endpointId,
         role: 'initiator',
         trustRoots: input.resolveTrustRoots(),
         nowMs: (input.nowMs ?? Date.now)(),
       });
       request.signal?.throwIfAborted();
       if (request.flow === 'file_transfer') {
-        const tunnel = await requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(input.runtime.openTunnel({
+        const homeId = request.envelopeFormat === 'finite_manifest_v1'
+          ? await awaitMachineCarrierControlPlane(input.resolveVerifiedHomeId?.() ?? Promise.resolve(undefined), request.signal)
+          : undefined;
+        if (request.envelopeFormat === 'finite_manifest_v1' && !homeId) throw machineCarrierUnavailableError();
+        const tunnel = await requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(runtime.openTunnel({
             alpn: MACHINE_ALPN,
             remoteEndpointId: verified.remoteEndpointId,
             flow: 'finite_transfer',
@@ -197,10 +231,12 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
         return {
           localPort: tunnel.localPort,
           observedPath: tunnel.observedPath,
+          ...(homeId ? { finiteAdmission: { homeId, accountId, grantId: grant.payload.grantId } } : {}),
+          ...(tunnel.readFailureDiagnostic ? { readFailureDiagnostic: tunnel.readFailureDiagnostic } : {}),
           close: tunnel.close,
         };
       }
-      const tunnel = await runStage('native_tunnel_open', async () => requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(input.runtime.openTunnel({
+      const tunnel = await runStage('native_tunnel_open', async () => requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(runtime.openTunnel({
             alpn: MACHINE_ALPN,
             remoteEndpointId: verified.remoteEndpointId,
             flow: 'workspace_sync',

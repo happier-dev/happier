@@ -96,7 +96,7 @@ export function AgentsIndex() {
                  */}
                 <P>{rich(PAGE_PROSE.agentsIndex.p3)}</P>
                 <dl className="space-y-5">
-                    {Object.entries(UNLISTED_AGENTS).map(([id, reason]) => (
+                    {Object.entries(UNLISTED_AGENTS).filter(([id]) => id !== 'gemini').map(([id, reason]) => (
                         <div key={id}>
                             <dt className="font-mono text-[14px]" style={{ color: 'var(--fg)' }}>
                                 {id}

@@ -42,7 +42,7 @@ describe('Account Provider catalog encryption conversion', () => {
     const rawCatalog = { ...catalog, futureCatalogState: { retainedValue: 'must-not-disappear' },
       connections: catalog.connections.map(connection => ({ ...connection, retainedDisplayNote: 'older-reader metadata' })) };
     const content = mode === 'plain' ? { t: 'plain' as const, v: rawCatalog, retainedEnvelopeLabel: 'older-reader envelope metadata' } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_provider_connections',
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections',
         material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), payload: rawCatalog,
         randomBytes: length => new Uint8Array(length).fill(21) }), retainedEnvelopeLabel: 'older-reader envelope metadata' };
     // Known records and every reference are complete; tolerant display alone is not the conversion source.
@@ -69,7 +69,7 @@ describe('Account Provider catalog encryption conversion', () => {
 
   it.each(['plain', 'e2ee'] as const)('refuses unknown envelope references and mixed Provider envelopes from %s source', async mode => {
     const content = mode === 'plain' ? { t: 'plain' as const, v: catalog } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_provider_connections', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections', material: resolveAccountScopedCryptoMaterialFromCredentials(credentials),
         payload: catalog, randomBytes: length => new Uint8Array(length).fill(21) }) };
     for (const invalid of [{ ...content, retainedCredential: { secretRef: formatSharedSavedSecretRefV1('unclassified') } },
       mode === 'plain' ? { ...content, c: 'competing-encrypted-arm' } : { ...content, v: catalog }]) {
@@ -81,7 +81,7 @@ describe('Account Provider catalog encryption conversion', () => {
   it.each(['plain', 'e2ee'] as const)('refuses unclassified Provider reference carriers before %s source conversion', async mode => {
     const rawCatalog = { ...catalog, futureCredential: { secretRef: formatSharedSavedSecretRefV1('unclassified') } };
     const content = mode === 'plain' ? { t: 'plain' as const, v: rawCatalog } : { t: 'encrypted' as const,
-      c: sealAccountScopedBlobCiphertext({ kind: 'account_provider_connections',
+      c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_provider_connections',
         material: resolveAccountScopedCryptoMaterialFromCredentials(credentials), payload: rawCatalog,
         randomBytes: length => new Uint8Array(length).fill(21) }) };
     // Safe display is incomplete when retained data contains a reference the owner cannot classify.

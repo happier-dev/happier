@@ -4,6 +4,8 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
 
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
+import { projectActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 
 import {
   WorkflowContainerClosingV1Schema,
@@ -13,6 +15,7 @@ import {
   WorkflowConversationRefV1Schema,
   areWorkflowRetainedRuntimeSelectionsEqualV1,
   projectWorkflowRetainedRuntimeSelectionV1,
+  projectWorkflowLoopItemDisplayLabelV1,
   projectWorkflowBigIntV1,
   WorkflowFinalResultV1Schema,
   projectWorkflowFinalResultDeliverableTextV1,
@@ -33,6 +36,47 @@ import {
 } from './workflowProgressV1.js';
 
 describe('workflow progress v1', () => {
+  it('persists canonical result validation diagnostics and still reads earlier pointer/message issues', () => {
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      invocationPath: { blockId: 'input', scope: [] }, attempt: '0', logicalInvocationRecordId: 'input-row',
+      validationIssues: [{ pointer: '/required', message: 'Missing value' }] });
+    expect(progress.validationIssues).toEqual([{ pointer: '/required', message: 'Missing value' }]);
+    const validation = validateExecutionRunProfileResult({}, { kind: 'json', schema: {
+      type: 'object', properties: { required: { type: 'string' } }, required: ['required'], additionalProperties: false,
+    } });
+    if (validation.ok || !validation.issues) throw new Error('Expected missing required input');
+    const failed = applyWorkflowInvocationFactV1(progress, { reason: 'invalid_input',
+      validationIssues: [...validation.issues] });
+    expect(WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(JSON.stringify(failed)))).toMatchObject({
+      reason: { code: 'invalid_input' }, validationIssues: [{ pointer: '/required', schemaPath: '#/required', keyword: 'required' }],
+    });
+    expect(failed.validationIssues?.[0]?.message).toEqual(expect.any(String));
+    expect(WorkflowProgressEnvelopeV1Schema.safeParse({ ...failed,
+      validationIssues: [{ ...failed.validationIssues?.[0], rejectedValue: 'private' }] }).success).toBe(false);
+  });
+  it('keeps content-unavailable details from the generic Action producer while rejecting extra fields', () => {
+    const failure = projectActionExecuteFailure({
+      ok: false, errorCode: 'content_unavailable', error: 'Unavailable', details: { reason: 'invalid_header' },
+    });
+    expect(WorkflowActionFailureV1Schema.parse(failure)).toEqual(failure);
+    const attributed = projectActionExecuteFailure(failure, 'request-header-read');
+    expect(WorkflowActionFailureV1Schema.parse(attributed)).toEqual(attributed);
+    expect(WorkflowActionFailureV1Schema.safeParse({ ...attributed, requestId: '' }).success).toBe(false);
+    expect(WorkflowActionFailureV1Schema.safeParse({ ...attributed, privateMetadata: 'private' }).success).toBe(false);
+    expect(WorkflowActionFailureV1Schema.safeParse({ ...attributed,
+      details: { reason: 'invalid_header', privateMetadata: 'private' } }).success).toBe(false);
+  });
+  it('keeps executable participant identities out of generic item labels', () => {
+    expect(projectWorkflowLoopItemDisplayLabelV1({ kind: 'session', session: { serverId: 'home', sessionId: 'private-id' } })).toBeUndefined();
+    expect(projectWorkflowLoopItemDisplayLabelV1({ kind: 'model', launch: { title: 'External reviewer',
+      executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'reviewer' } } } })).toBe('External reviewer');
+    expect(projectWorkflowLoopItemDisplayLabelV1({ kind: 'issue', id: 1, displayName: 'Review the release' })).toBe('Review the release');
+    expect(projectWorkflowLoopItemDisplayLabelV1({ kind: 'file', id: 2, name: 'main.ts' })).toBe('main.ts');
+  });
+  it('leaves backup manifests without a label when their fields only describe metadata', () => {
+    expect(projectWorkflowLoopItemDisplayLabelV1({ schemaVersion: 1, environmentId: 'source-environment', fileCount: 2 })).toBeUndefined();
+  });
   it('rejects caller-authored publication authority in a recovery replacement input', () => {
     expect(WorkflowAuthoredInputV1Schema.safeParse({ document: { text: 'Retry', references: [], attachments: [] }, input: [],
       discussionReplyTo: { discussion: { serverId: 'home', discussionId: 'other-discussion' }, messageId: 'other-question', throughSeq: 1 } }).success).toBe(false);
@@ -169,6 +213,7 @@ describe('workflow progress v1', () => {
 
   it('requires current Run ownership and visibility facts while attention remains operation-specific', () => {
     const summary = { id: 'run-1', sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       origin: { kind: 'direct' }, state: 'queued', revision: 0, machineId: 'machine-1',
       workflowCustodyState: 'pending', originDeliveryAckRevision: null,
       availability: { pause: true, resumeBoundary: false, restoreWorkspace: false,
@@ -184,6 +229,12 @@ describe('workflow progress v1', () => {
       expect(WorkflowRunSummaryV1Schema.parse({ ...summary, heldCount })).toMatchObject({ heldCount });
     }
     expect(WorkflowRunSummaryV1Schema.safeParse({ ...summary, heldCount: -1 }).success).toBe(false);
+    expect(WorkflowRunSummaryV1Schema.parse({
+      ...summary,
+      usageSummary: { inputTokens: 120, outputTokens: 30, costUsd: 0.04 },
+    }).usageSummary).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
+    expect(WorkflowRunSummaryV1Schema.safeParse({ ...summary, usageSummary: { inputTokens: -1 } }).success).toBe(false);
+    expect(WorkflowRunSummaryV1Schema.safeParse({ ...summary, usageSummary: { inputTokens: 1, extra: true } }).success).toBe(false);
   });
   it('preserves the existing typed Run access denial at the Workflow failure boundary', () => {
     expect(WorkflowActionFailureV1Schema.safeParse({
@@ -250,6 +301,30 @@ describe('workflow progress v1', () => {
     expect(applyWorkflowInvocationFactV1({ ...current, result: undefined, reason: undefined }, {
       result: null, reason: 'input_failed', reasonMessage: 'visible',
     })).toMatchObject({ result: null, reason: { code: 'input_failed', message: 'visible' } });
+    const failureCause = { phase: 'workflow.run.wait', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
+    expect(applyWorkflowInvocationFactV1({ ...current, result: undefined, reason: undefined }, {
+      reason: 'storage_unavailable', failureCause,
+    })).toMatchObject({ reason: { code: 'storage_unavailable', failureCause } });
+    expect(applyWorkflowInvocationFactV1({ ...current, reason: { code: 'storage_unavailable' } }, {
+      reason: 'storage_unavailable', failureCause,
+    })).toMatchObject({ reason: { code: 'storage_unavailable', failureCause } });
+  });
+  it('retires an approval hold with the exact terminal native failure', () => {
+    const held = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'setup', scope: [] },
+      blockKind: 'action', attempt: '0', logicalInvocationRecordId: 'setup-invocation',
+      reason: { code: 'approval_required', message: 'Waiting for approval' },
+    });
+    const failureCause = { phase: 'machines.setup.apply', errorClass: 'Error', errorCode: 'EACCES', httpStatus: null } as const;
+    const failure = { reason: 'mode_none', reasonMessage: 'Administrator access is disabled.', failureCause };
+    const settled = applyWorkflowInvocationFactV1(held, failure, {
+      previousLifecycle: 'waiting_for_approval', lifecycle: 'failed', observedAtMs: 1_000,
+    });
+    expect(settled.reason).toEqual({ code: failure.reason, message: failure.reasonMessage, failureCause });
+    expect(applyWorkflowInvocationFactV1(held, failure).reason).toEqual({ ...held.reason, failureCause });
+    expect(applyWorkflowInvocationFactV1(settled, {
+      reason: 'late_failure', reasonMessage: 'Late observation',
+    }, { previousLifecycle: 'failed', lifecycle: 'failed', observedAtMs: 2_000 }).reason).toEqual(settled.reason);
   });
   it('keeps review intent private and requires a row content token', () => {
     expect(WorkflowInvocationLifecycleV1Schema.safeParse('waiting_for_review').success).toBe(true);
@@ -458,6 +533,7 @@ describe('workflow progress v1', () => {
   });
 
   it('persists only the canonical safe runtime selection needed to reuse a detached conversation', () => {
+    const projectContext = { projectRef: { serverId: 'home', projectKey: 'selected-project' } };
     const runtimeSelection = projectWorkflowRetainedRuntimeSelectionV1({
       agentTarget: {
         kind: 'agent',
@@ -491,6 +567,7 @@ describe('workflow progress v1', () => {
           'happier.test.connected/service': { source: 'native' },
         },
       },
+      projectContext,
       conversation: { kind: 'shared_run' },
       workspace: { kind: 'reuse_original' },
     });
@@ -528,6 +605,7 @@ describe('workflow progress v1', () => {
           'happier.test.connected/service': { source: 'native' },
         },
       },
+      projectContext,
     });
 
     const progress = WorkflowProgressEnvelopeV1Schema.parse({
@@ -617,6 +695,11 @@ describe('workflow progress v1', () => {
       ...base,
       recovery: { conversation: 'same_conversation', input: { kind: 'original' } },
     }).recovery).toEqual({ conversation: 'same_conversation', input: { kind: 'original' } });
+    const retainedInput = { document: { text: 'retry', references: [], attachments: [] }, input: [], renderedText: 'Frozen original' };
+    expect(createStoredReadSchema(WorkflowProgressEnvelopeV1Schema).parse({
+      ...base,
+      recovery: { conversation: 'fresh_agent', input: { kind: 'replacement', value: { ...retainedInput, retiredProjection: true } } },
+    }).recovery?.input).toEqual({ kind: 'replacement', value: retainedInput });
     expect(WorkflowProgressEnvelopeV1Schema.safeParse({
       ...base,
       recovery: { conversation: 'fresh_agent', input: { kind: 'replacement', value: { document: { text: 'retry', references: [], attachments: [] }, input: [] } }, providerHandle: 'private' },
@@ -630,6 +713,7 @@ describe('workflow progress v1', () => {
 
   it('projects the origin delivery acknowledgement separately from terminal Run lifecycle', () => {
     const summary = WorkflowRunSummaryV1Schema.parse({ sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null,
+      attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
       id: 'run-1',
       origin: { kind: 'direct', originSessionId: 'session-1' },
       state: 'succeeded',

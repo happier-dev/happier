@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { LinearSourceContext } from './api.js';
 import {
   TriageTaskCreateInputV1Schema, TriageTaskEditInputV1Schema, TriageTaskTransitionInputV1Schema,
   type TriageTaskFieldsV1, type TriageTaskWriteResultV1, type TriageSourceFailureV1,
@@ -12,6 +12,7 @@ import { admitLinearInstance, collectLinearDetail, projectLinearIssue, readLinea
 export type LinearWriteResult = TriageTaskWriteResultV1;
 type EntryInput = Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>;
 type Observation = ReturnType<typeof projectLinearIssue>;
+type WriteConfirmation = Extract<LinearWriteResult, { kind: 'applied' | 'uncertain' }>;
 type Dispatch = Readonly<{ kind: 'accepted'; id: string }> | Readonly<{ kind: 'unknown'; failure: TriageSourceFailureV1 }> | Readonly<{ kind: 'failed'; failure: TriageSourceFailureV1 }>;
 
 function refusedFields(fields: TriageTaskFieldsV1, creating: boolean): string | undefined {
@@ -51,7 +52,7 @@ function fieldsMatch(issue: LinearIssue, fields: TriageTaskFieldsV1): boolean {
 }
 
 async function dispatchMutation(input: EntryInput['instance'], operationName: string, query: string,
-  variables: Record<string, unknown>, payloadName: string, entityName: string, context: PluginInvocationContext): Promise<Dispatch> {
+  variables: Record<string, unknown>, payloadName: string, entityName: string, context: LinearSourceContext): Promise<Dispatch> {
   try {
     const { account } = admitLinearInstance(input);
     const data = await requestLinearGraphql({ context, account, operationName, query, variables });
@@ -68,14 +69,16 @@ async function dispatchMutation(input: EntryInput['instance'], operationName: st
   }
 }
 
-async function settleWrite(dispatch: () => Promise<Dispatch>, confirm: (result: Dispatch) => Promise<LinearWriteResult>): Promise<LinearWriteResult> {
-  let dispatched: Dispatch | undefined;
+async function settleWrite(dispatch: () => Promise<Dispatch>, confirm: (result: Dispatch) => Promise<WriteConfirmation>): Promise<LinearWriteResult> {
   const settled = await settleAtMostOnceProviderWrite<Dispatch, Observation, TriageSourceFailureV1>({
-    dispatch: async () => { dispatched = await dispatch(); return dispatched; },
+    dispatch,
     mayHaveChanged: (result) => result.kind !== 'failed',
-    confirm: async () => {
-      const result = await confirm(dispatched!);
-      return result.kind === 'applied' || result.kind === 'uncertain' ? result : { kind: 'uncertain' };
+    confirm: async (dispatched) => {
+      const result = await confirm(dispatched);
+      if (result.kind === 'uncertain' && dispatched.kind === 'unknown') {
+        return { ...result, failure: dispatched.failure };
+      }
+      return result;
     },
   });
   if (settled.kind === 'settled') return settled.result.kind === 'failed'
@@ -83,8 +86,8 @@ async function settleWrite(dispatch: () => Promise<Dispatch>, confirm: (result: 
   return settled.kind === 'unchanged' ? { kind: 'uncertain', observation: settled.observation } : settled;
 }
 
-async function confirmIssue(input: EntryInput, fields: TriageTaskFieldsV1, context: PluginInvocationContext,
-  options: Readonly<{ stateId?: string; addedLabels?: readonly string[]; removedLabels?: readonly string[] }> = {}): Promise<LinearWriteResult> {
+async function confirmIssue(input: EntryInput, fields: TriageTaskFieldsV1, context: LinearSourceContext,
+  options: Readonly<{ stateId?: string; addedLabels?: readonly string[]; removedLabels?: readonly string[] }> = {}): Promise<WriteConfirmation> {
   try {
     const read = await readLinearIssue(input, context, true);
     const observation = projectLinearIssue(read.issue, read.viewer);
@@ -98,8 +101,9 @@ async function confirmIssue(input: EntryInput, fields: TriageTaskFieldsV1, conte
   } catch (error) { return { kind: 'uncertain', failure: failureFrom(error, context.signal) }; }
 }
 
-export async function createLinearIssue(input: unknown, context: PluginInvocationContext): Promise<LinearWriteResult> {
+export async function createLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
   const parsed = TriageTaskCreateInputV1Schema.parse(input);
+  if (parsed.placeId !== undefined || parsed.initialStatusId !== undefined) return { kind: 'refused', reason: 'linear/unsupportedField' };
   const refusal = refusedFields(parsed.fields, true);
   if (refusal || parsed.kindId !== 'issue') return { kind: 'refused', reason: refusal ?? 'linear/kindUnsupported' };
   try {
@@ -113,19 +117,19 @@ export async function createLinearIssue(input: unknown, context: PluginInvocatio
     return await settleWrite(() => dispatchMutation(parsed.instance, 'LinearCreate',
       'mutation LinearCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id } } }',
       { input: { teamId, ...nativeFields(parsed.fields), ...(parsed.fields.labelIds === undefined ? {} : { labelIds: parsed.fields.labelIds }) } }, 'issueCreate', 'issue', context),
-    async (result) => result.kind !== 'accepted' ? { kind: 'uncertain', ...(result.kind === 'unknown' ? { failure: result.failure } : {}) }
+    async (result) => result.kind !== 'accepted' ? { kind: 'uncertain' }
       : confirmIssue({ instance: parsed.instance, localRef: { kindId: 'issue', collisionScope: 'linear', entryId: result.id } }, { ...parsed.fields, scopeId: teamId }, context));
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
-async function updateIssue(input: EntryInput, native: Record<string, unknown>, context: PluginInvocationContext,
-  confirm: () => Promise<LinearWriteResult>): Promise<LinearWriteResult> {
+async function updateIssue(input: EntryInput, native: Record<string, unknown>, context: LinearSourceContext,
+  confirm: () => Promise<WriteConfirmation>): Promise<LinearWriteResult> {
   return settleWrite(() => dispatchMutation(input.instance, 'LinearUpdate',
     'mutation LinearUpdate($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success issue { id } } }',
     { id: input.localRef.entryId, input: native }, 'issueUpdate', 'issue', context), async () => confirm());
 }
 
-export async function editLinearIssue(input: unknown, context: PluginInvocationContext): Promise<LinearWriteResult> {
+export async function editLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
   const parsed = TriageTaskEditInputV1Schema.parse(input);
   const refusal = refusedFields(parsed.fields, false);
   if (refusal) return { kind: 'refused', reason: refusal };
@@ -140,8 +144,9 @@ export async function editLinearIssue(input: unknown, context: PluginInvocationC
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
-export async function transitionLinearIssue(input: unknown, context: PluginInvocationContext): Promise<LinearWriteResult> {
+export async function transitionLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
   const parsed = TriageTaskTransitionInputV1Schema.parse(input);
+  if ((parsed.fieldValues?.length ?? 0) > 0) return { kind: 'refused', reason: 'linear/unsupportedField' };
   try {
     const current = await readLinearIssue(parsed, context);
     const states = await collectLinearDetail(parsed, 'transitions', context);
@@ -151,14 +156,14 @@ export async function transitionLinearIssue(input: unknown, context: PluginInvoc
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }
 }
 
-export async function commentLinearIssue(input: unknown, context: PluginInvocationContext): Promise<LinearWriteResult> {
+export async function commentLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
   const parsed = LinearCommentInputSchema.parse(input);
   try {
     await readLinearIssue(parsed, context);
     return await settleWrite(() => dispatchMutation(parsed.instance, 'LinearComment',
       'mutation LinearComment($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id } } }',
       { input: { issueId: parsed.localRef.entryId, body: parsed.body } }, 'commentCreate', 'comment', context), async (result) => {
-      if (result.kind !== 'accepted') return { kind: 'uncertain', ...(result.kind === 'unknown' ? { failure: result.failure } : {}) };
+      if (result.kind !== 'accepted') return { kind: 'uncertain' };
       try {
         const { account } = admitLinearInstance(parsed.instance, parsed.localRef);
         const data = await requestLinearGraphql({ context, account, operationName: 'LinearCommentRead',

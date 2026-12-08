@@ -1,10 +1,19 @@
-import { bundledUsageModelPriceCatalog, estimateUsageModelCost, repriceUsageAnalyticsResponse, UsageAnalyticsQueryRequestSchema } from "@happier-dev/protocol";
+import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
+import { bundledUsageModelPriceCatalog, estimateUsageModelCost, repriceUsageAnalyticsResponse,
+    UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema } from "@happier-dev/protocol";
+import { getUsageAnalyticsQueryRequestKey } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
+import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { queryUsageAnalytics } from "./usageQueryService";
-import { recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
+import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from "./query/readUsageAnalyticsBatch";
+import { prepareUsageAnalyticsSnapshot } from './query/projectUsageAnalyticsPopulation';
+import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from "./usageQueryService";
+import { deleteNativeUsageHistory, recordLegacyUsageReport, recordNativeUsageEventBatch, recordUsageEvent } from "./usageWriteService";
 
 async function createUsageOwner(label: string): Promise<{ accountId: string; sessionId: string }> {
     const account = await db.account.create({
@@ -39,7 +48,12 @@ function buildUsageEvent(params: Readonly<{
         source: "codex_app_server",
         scope: params.scope,
         isCumulative: params.scope !== "turn_delta",
+        // This fixture measures input-only usage, including zero in the other categories.
         inputTokens: params.totalTokens,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
         totalTokens: params.totalTokens,
         estimatedCostUsd: params.totalTokens / 1_000,
         costSource: "pricing_estimate",
@@ -55,6 +69,7 @@ async function querySession(
         filters: { sessionIds: [sessionId] },
         granularity: "day",
         includeSeries: true,
+        includePriceCatalog: true,
         ...overrides,
     }));
 }
@@ -70,6 +85,57 @@ describe("usageQueryService scoped aggregation", () => {
         await harness.close();
     });
 
+    it.each(['single', 'batch'] as const)('attributes only the claimed Claude native Session through %s ingest', async ingest => {
+        const { accountId, sessionId } = await createUsageOwner('claude-native-link');
+        const machine = await db.machine.create({ data: { id: 'claude-native-link-machine', accountId, metadata: '{}' } });
+        const externalIdentityTag = `direct:v1:${'a'.repeat(64)}`;
+        await db.session.update({ where: { id: sessionId }, data: { externalIdentityTag } });
+        const foreign = await createUsageOwner('foreign-claude-native-link');
+        const foreignTag = `direct:v1:${'c'.repeat(64)}`;
+        await db.session.update({ where: { id: foreign.sessionId }, data: { externalIdentityTag: foreignTag } });
+
+        const base = {
+            observedAt: Date.UTC(2026, 0, 1), agentId: 'claude', source: 'claude-native', scope: 'turn_delta',
+            isCumulative: false, tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        } as const;
+        const links = [
+            { sessionId, externalIdentityTag },
+            { sessionId, externalIdentityTag: `direct:v1:${'b'.repeat(64)}` },
+            { sessionId: foreign.sessionId, externalIdentityTag: foreignTag },
+        ];
+        const events = links.map((nativeSessionLink, index) => {
+            const subject = { kind: 'native' as const, machineId: machine.id,
+                agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                sourceRootKey: 'fixture-root', nativeSessionKey: `fixture-session-${index}` };
+            const event = UsageEventIngestRequestSchema.parse({ ...base, subject,
+                nativeSessionLink, externalKey: `fixture-event-${index}` });
+            return { ...event, subject };
+        });
+        const receipts = [];
+        if (ingest === 'batch') {
+            expect(await recordNativeUsageEventBatch(accountId, events, () => false)).toEqual({ acknowledgedCount: events.length });
+        } else {
+            for (const event of events) receipts.push(await recordUsageEvent(accountId, event));
+        }
+
+        const rows = await db.usageEvent.findMany({
+            where: { accountId }, orderBy: { externalKey: 'asc' },
+            select: { id: true, createdAt: true, externalKey: true, sessionId: true },
+        });
+        expect(rows.map(({ externalKey, sessionId }) => ({ externalKey, sessionId }))).toEqual([
+            { externalKey: 'fixture-event-0', sessionId },
+            { externalKey: 'fixture-event-1', sessionId: null },
+            { externalKey: 'fixture-event-2', sessionId: null },
+        ]);
+        if (ingest === 'single') {
+            expect(receipts).toEqual(rows.map(({ id, createdAt }) => ({ ok: true, event: { id, createdAt } })));
+        }
+        expect(await db.usageEvent.count({
+            where: { OR: [{ accountId: foreign.accountId }, { sessionId: foreign.sessionId }] },
+        })).toBe(0);
+    });
+
     beforeEach(() => {
         harness.resetEnv();
     });
@@ -81,8 +147,216 @@ describe("usageQueryService scoped aggregation", () => {
             () => db.usageEvent.deleteMany(),
             () => db.usageReport.deleteMany(),
             () => db.session.deleteMany(),
+            () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('keeps measured totals with partial coverage beside unknown events, and preserves unknown-only child usage', async () => {
+        const owner = await createUsageOwner('unknown-measurements');
+        const child = await db.session.create({ data: { accountId: owner.accountId, tag: 'unknown-child',
+            encryptionMode: 'plain', metadata: '{}' } });
+        const unknownTokens = { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+        for (const [index, sessionId] of [owner.sessionId, owner.sessionId, child.id].entries()) {
+            const unknown = index !== 0;
+            const request = UsageEventIngestRequestSchema.parse({ sessionId, externalKey: `unknown-event-${index}`,
+                observedAt: 100 + index, source: 'runtime', scope: 'turn_delta', isCumulative: false,
+                agentId: 'codex', modelId: 'unpriced-test-model', turnId: `turn-${index}`,
+                tokens: unknown ? unknownTokens : { input: 8, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 10 },
+                cost: { reportedUsd: unknown ? null : 0.25, estimatedUsd: null, invoiceUsd: null,
+                    costSource: unknown ? 'none' : 'provider_reported', currency: 'USD' },
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } } });
+            expect(await recordUsageEvent(owner.accountId, request)).toMatchObject({ ok: true });
+        }
+        const mixed = await querySession(owner.accountId, owner.sessionId);
+        expect(mixed.totals.tokens.total).toBe(10);
+        expect(mixed.coverage?.status).toBe('partial');
+        expect(mixed.coverage?.reasons).toContain('unknown_token_categories');
+        const unknown = await querySession(owner.accountId, child.id);
+        expect(unknown.totals.tokens).toEqual(unknownTokens);
+        expect(unknown.totals.cost.reportedUsd).toBeNull();
+        expect(unknown.contributions).toHaveLength(1);
+        expect(unknown.contributions?.[0]?.sessionId).toBe(child.id);
+        expect(unknown.coverage?.status).toBe('partial');
+        const account = await queryUsageAnalytics(owner.accountId, UsageAnalyticsQueryRequestSchema.parse({}));
+        expect(account.totals.tokens.total).toBe(10);
+        expect(account.contributions).toHaveLength(3);
+    });
+
+    it('hydrates window fold groups while retaining exact historical coverage and legacy evidence', async () => {
+        const owner = await createUsageOwner('thin-history');
+        const bridged = await db.session.create({ data: { accountId: owner.accountId, tag: 'thin-history-bridge',
+            encryptionMode: 'e2ee', metadata: 'ciphertext' } });
+        await db.usageEvent.createMany({ data: [
+            ...Array.from({ length: 128 }, (_, index) => ({
+                ...buildUsageEvent({ ...owner, observedAt: new Date(50).toISOString(), scope: 'turn_delta', totalTokens: 10 }),
+                sessionId: null, source: 'historical-only', machineId: `history-${index}`,
+                metadata: { usageAccounting: { path: 'native', status: 'unsupported', historyComplete: false,
+                    nativeSessionId: `history-${index}`, asOfMs: 50 } },
+            })),
+            ...[50, 150].map((at, index) => ({
+                ...buildUsageEvent({ ...owner, observedAt: new Date(at).toISOString(), scope: 'session_cumulative', totalTokens: index ? 120 : 100 }),
+                source: index ? 'runtime' : 'baseline', modelId: index ? 'new-model' : 'old-model',
+                metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
+            })),
+            { ...buildUsageEvent({ accountId: owner.accountId, sessionId: bridged.id, observedAt: new Date(50).toISOString(),
+                scope: 'turn_delta', totalTokens: 7 }), source: 'legacy_usage_report', metadata: { legacyKey: 'bridge' } },
+        ] });
+        await db.usageReport.create({ data: { accountId: owner.accountId, sessionId: bridged.id, key: 'bridge',
+            data: { tokens: { total: 99 }, cost: { total: 1 } }, createdAt: new Date(50), updatedAt: new Date(150) } });
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 },
+            includeSeries: true, includeActivity: true, breakdowns: ['source', 'model', 'machine'] });
+        const requests = [request,
+            UsageAnalyticsQueryRequestSchema.parse({ ...request, filters: { sources: ['runtime'] } }),
+            UsageAnalyticsQueryRequestSchema.parse({ ...request, filters: { sources: ['historical-only'] } }),
+            UsageAnalyticsQueryRequestSchema.parse({ ...request, filters: { execution: 'happier' } }),
+            UsageAnalyticsQueryRequestSchema.parse({ ...request, population: 'public_eligible_personal' }),
+            UsageAnalyticsQueryRequestSchema.parse({ ...request, dateRange: { startMs: 300, endMs: 400 } }),
+            UsageAnalyticsQueryRequestSchema.parse({ ...request, dateRange: { startMs: 100, endMs: 150 } }),
+        ];
+        const allHistory = UsageAnalyticsQueryRequestSchema.parse({ ...request, dateRange: { endMs: 400 } });
+        const baseline = await inTx(tx => captureUsageAnalyticsInTx(tx, owner.accountId, allHistory), { readOnly: true });
+        const scalar = await inTx(tx => captureUsageAnalyticsInTx(tx, owner.accountId, request), { readOnly: true });
+        const batch = await inTx(tx => captureUsageAnalyticsBatchInTx(tx, owner.accountId, requests), { readOnly: true });
+        for (const query of requests) {
+            const full = { ...baseline, rows: baseline.rows.filter(row => row.observedAt.getTime() < query.dateRange!.endMs!) };
+            const expected = projectUsageAnalytics(full, query);
+            const captured = batch.snapshots.get(getUsageAnalyticsQueryRequestKey(query))!;
+            expect(JSON.stringify(projectUsageAnalytics(captured, query))).toBe(JSON.stringify(expected));
+        }
+        const projected = projectUsageAnalytics(scalar, request);
+        expect(projected.totals.tokens.total).toBe(20);
+        expect(projected.coverage?.sources.find(source => source.source === 'historical-only')?.eventCount).toBe(1);
+        expect(projected.coverage?.sources.filter(source => source.source === 'historical-only')).toHaveLength(128);
+        expect(projected.coverage?.reasons).toContain('incomplete_history');
+        expect(prepareUsageAnalyticsSnapshot(scalar, request).rows, 'post-commit body normalization scales with selected fold history').toHaveLength(2);
+        expect(prepareUsageAnalyticsSnapshot(batch.snapshots.get(getUsageAnalyticsQueryRequestKey(request))!, request).rows).toHaveLength(2);
+        const mixed = await inTx(tx => captureUsageAnalyticsBatchInTx(tx, owner.accountId, [request, allHistory]), { readOnly: true });
+        expect(mixed.snapshots.get(getUsageAnalyticsQueryRequestKey(allHistory))!.rows).toHaveLength(baseline.rows.length);
+        expect(JSON.stringify(projectUsageAnalytics(mixed.snapshots.get(getUsageAnalyticsQueryRequestKey(allHistory))!, allHistory)))
+            .toBe(JSON.stringify(projectUsageAnalytics(baseline, allHistory)));
+    });
+
+    it('defers full Usage body normalization until its two-phase capture has committed', async () => {
+        const owner = await createUsageOwner('fair-thin-history');
+        await db.usageEvent.createMany({ data: [150, 160, 170].map((at, index) => ({
+            ...buildUsageEvent({ ...owner, observedAt: new Date(at).toISOString(), scope: 'turn_delta', totalTokens: index + 1 }),
+            metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
+        })) });
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
+        const baseline = await inTx(tx => captureUsageAnalyticsInTx(tx, owner.accountId, request), { readOnly: true });
+        let captureOpen = false;
+        const observed = new Set<unknown>();
+        const observedDuringCapture: boolean[] = [];
+        const captured = await inTx(async tx => {
+            captureOpen = true;
+            return captureUsageAnalyticsInTx(new Proxy(tx, {
+                get(target, property, receiver) {
+                    if (property !== 'usageEvent') return Reflect.get(target, property, receiver);
+                    return new Proxy(target.usageEvent, {
+                        get(delegate, method, delegateReceiver) {
+                            if (method !== 'findMany') return Reflect.get(delegate, method, delegateReceiver);
+                            // Option A selects from thin evidence inside the snapshot; body accounting stays after commit.
+                            return async (...args: unknown[]) => {
+                                const rows: unknown = await Reflect.apply(Reflect.get(delegate, method), delegate, args);
+                                if (Array.isArray(rows)) for (const row of rows) {
+                                    if (!Object.hasOwn(row, 'totalTokens')) continue;
+                                    const totalTokens: unknown = Reflect.get(row, 'totalTokens');
+                                    const id: unknown = Reflect.get(row, 'id');
+                                    Object.defineProperty(row, 'totalTokens', { enumerable: true, get() {
+                                        if (!observed.has(id)) {
+                                            observed.add(id);
+                                            observedDuringCapture.push(captureOpen);
+                                        }
+                                        return totalTokens;
+                                    } });
+                                }
+                                return rows;
+                            };
+                        },
+                    });
+                },
+            }), owner.accountId, request);
+        }, { readOnly: true });
+        captureOpen = false;
+        expect(observedDuringCapture, 'full body normalization waits for commit; subject selection uses thin evidence').toEqual([]);
+        expect(JSON.stringify(projectUsageAnalytics(captured, request))).toBe(JSON.stringify(projectUsageAnalytics(baseline, request)));
+        expect(observedDuringCapture).toEqual([false, false, false]);
+        expect(projectUsageAnalytics(captured, request).totals.tokens.total).toBe(6);
+    });
+
+    it('hydrates complete demanded subjects only, preserving native competitors, baselines and historical coverage', async () => {
+        const owner = await createUsageOwner('demanded-subjects');
+        const subject = { kind: 'native', machineId: 'machine', agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'root', nativeSessionKey: 'selected', linkedSessionId: owner.sessionId };
+        await db.usageEvent.createMany({ data: [
+            ...[50, 150, 160].map((at, index) => ({
+                ...buildUsageEvent({ ...owner, observedAt: new Date(at).toISOString(), scope: 'session_cumulative',
+                    totalTokens: [100, 120, 125][index]! }),
+                id: `demand-selected-${index}`, sessionId: index === 2 ? null : owner.sessionId,
+                source: index === 2 ? 'native' : 'runtime', modelId: index === 0 ? 'old-model' : 'new-model',
+                metadata: { accountingSubject: subject, usageAccounting: { path: index === 2 ? 'native' : 'runtime',
+                    status: 'available', historyComplete: true } },
+            })),
+            // Live QA's seven-day population has 891 subjects; unrelated activity must not widen body demand.
+            ...Array.from({ length: 890 }, (_, index) => ({
+                ...buildUsageEvent({ ...owner, observedAt: new Date(150).toISOString(), scope: 'turn_delta', totalTokens: 3 }),
+                sessionId: null, source: 'unrelated', modelId: 'unrelated-model',
+                metadata: { usageAccounting: { path: 'native', nativeSessionId: `unrelated-${index}`,
+                    status: 'unsupported', historyComplete: false } },
+            })),
+        ] });
+        const all = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { endMs: 200 }, includeSeries: true });
+        const baseline = await inTx(tx => captureUsageAnalyticsInTx(tx, owner.accountId, all), { readOnly: true });
+        const queries = [
+            { ...all, dateRange: { startMs: 100, endMs: 200 }, filters: { sessionIds: [owner.sessionId] } },
+            { ...all, dateRange: { startMs: 100, endMs: 200 }, filters: { modelIds: ['new-model'] } },
+            { ...all, dateRange: { startMs: 100, endMs: 200 }, filters: { modelIds: ['unknown'] } },
+            { ...all, filters: { sessionIds: [owner.sessionId] } },
+        ].map(query => UsageAnalyticsQueryRequestSchema.parse(query));
+        for (const query of queries) {
+            const captured = await inTx(tx => captureUsageAnalyticsInTx(tx, owner.accountId, query), { readOnly: true });
+            const prepared = prepareUsageAnalyticsSnapshot(captured, query);
+            expect(prepared.rows.map(row => row.id).sort(), 'hydrate the whole selected subject after commit, including its outside/native competitor')
+                .toEqual(['demand-selected-0', 'demand-selected-1', 'demand-selected-2']);
+            const projected = projectUsageAnalytics(captured, query);
+            expect(JSON.stringify(projected)).toBe(JSON.stringify(projectUsageAnalytics(baseline, query)));
+            const model = query.filters?.modelIds?.[0];
+            if (model !== undefined) {
+                // Complete cumulative evidence attributes the admitted residual to its witnessed model.
+                expect(projected.totals.tokens.total).toBe(model === 'new-model' ? 25 : 0);
+            }
+            expect(prepared.evidenceRows?.length, 'thin historical coverage remains available').toBe(893);
+        }
+    });
+
+    it('stops a closed reader before normalizing historical evidence', async () => {
+        const owner = await createUsageOwner('closed-thin-history');
+        await db.usageEvent.createMany({ data: buildUsageEvent({ ...owner,
+            observedAt: new Date(50).toISOString(), scope: 'turn_delta', totalTokens: 10 }) });
+        let metadataReads = 0;
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 } });
+        await expect(inTx(tx => captureUsageAnalyticsInTx(new Proxy(tx, {
+            get(target, property, receiver) {
+                if (property !== 'usageEvent') return Reflect.get(target, property, receiver);
+                return new Proxy(target.usageEvent, {
+                    get(delegate, method, delegateReceiver) {
+                        if (method !== 'findMany') return Reflect.get(delegate, method, delegateReceiver);
+                        // Observe real DB results at the storage boundary; normalization remains real.
+                        return async (...args: unknown[]) => {
+                            const rows: unknown = await Reflect.apply(Reflect.get(delegate, method), delegate, args);
+                            if (Array.isArray(rows)) for (const row of rows) {
+                                const metadata: unknown = Reflect.get(row, 'metadata');
+                                Object.defineProperty(row, 'metadata', { enumerable: true,
+                                    get() { metadataReads++; return metadata; } });
+                            }
+                            return rows;
+                        };
+                    },
+                });
+            },
+        }), owner.accountId, request, () => true), { readOnly: true })).rejects.toThrow('Usage reader closed');
+        expect(metadataReads, 'closed readers release storage results before metadata parsing').toBe(0);
     });
 
     it('excludes only known Team requests after reconciliation, without admitting mixed-Session evidence', async () => {
@@ -115,7 +389,7 @@ describe("usageQueryService scoped aggregation", () => {
         expect(ordinary.messageStats?.messageCount).toBe(2);
         const admitted = await querySession(owner.accountId, owner.sessionId, { ...clauses, population: 'public_eligible_personal' });
         expect(admitted.totals.tokens.total).toBe(90);
-        expect(admitted.series?.reduce((sum, row) => sum + row.tokens.total, 0)).toBe(90);
+        expect(admitted.series?.reduce<number | null>((sum, row) => addUsageMeasurements(sum, row.tokens.total), null)).toBe(90);
         expect(admitted.contributions?.map(row => row.turnId)).toEqual(['personal', 'unknown', null]);
         expect(admitted.breakdowns?.source?.map(row => row.key)).toEqual(['counter', 'unknown', 'personal']);
         expect(admitted.coverage?.sources.map(row => row.source)).toEqual(['personal', 'unknown', 'counter']);
@@ -169,6 +443,40 @@ describe("usageQueryService scoped aggregation", () => {
         expect((await queryUsageAnalytics(owner.accountId, request)).messageStats).toEqual({ sessionCount: 2, messageCount: 2 });
     });
 
+    it("loads transcript publication only for Sessions with in-range usage candidates in scalar and batch queries", async () => {
+        const owner = await createUsageOwner("message-candidate-range");
+        const historical = await db.session.create({ data: { accountId: owner.accountId, tag: "historical-only",
+            encryptionMode: "e2ee", metadata: "ciphertext", currentStorageState: "hosted" } });
+        const retained = await db.session.create({ data: { accountId: owner.accountId, tag: "retained-report",
+            encryptionMode: "e2ee", metadata: "ciphertext", currentStorageState: "hosted" } });
+        await db.session.update({ where: { id: owner.sessionId }, data: { currentStorageState: "hosted" } });
+        await db.usageEvent.createMany({ data: [
+            buildUsageEvent({ accountId: owner.accountId, sessionId: historical.id,
+                observedAt: "1970-01-01T00:00:00.050Z", scope: "turn_delta", totalTokens: 10 }),
+            buildUsageEvent({ ...owner, observedAt: "1970-01-01T00:00:00.150Z", scope: "turn_delta", totalTokens: 20 }),
+        ] });
+        await db.usageReport.create({ data: { accountId: owner.accountId, sessionId: retained.id, key: "retained",
+            data: { tokens: { total: 30 }, cost: { total: 0.3 } },
+            createdAt: new Date(140), updatedAt: new Date(140) } });
+        await db.sessionMessage.createMany({ data: [owner.sessionId, historical.id, retained.id].map(sessionId => ({
+            sessionId, seq: 1, content: { t: "encrypted", c: "ciphertext" }, createdAt: new Date(160),
+        })) });
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 100, endMs: 200 },
+            includeInsights: true, includeMessageStats: true });
+        const scalar = await inTx(tx => captureUsageAnalyticsInTx(tx, owner.accountId, request), { readOnly: true });
+        expect([...scalar.messageCountsBySession!.keys()].sort()).toEqual([owner.sessionId, retained.id].sort());
+        const wider = UsageAnalyticsQueryRequestSchema.parse({ ...request, dateRange: { startMs: 0, endMs: 200 } });
+        const batch = await inTx(tx => captureUsageAnalyticsBatchInTx(tx, owner.accountId, [request, wider]), { readOnly: true });
+        expect([...batch.snapshots.get(getUsageAnalyticsQueryRequestKey(request))!.messageCountsBySession!.keys()].sort())
+            .toEqual([owner.sessionId, retained.id].sort());
+        expect([...batch.snapshots.get(getUsageAnalyticsQueryRequestKey(wider))!.messageCountsBySession!.keys()].sort())
+            .toEqual([owner.sessionId, historical.id, retained.id].sort());
+        expect((await queryUsageAnalytics(owner.accountId, request)).messageStats)
+            .toEqual({ sessionCount: 2, messageCount: 2 });
+        const delivered = await projectUsageAnalyticsBatch(batch, [request], false);
+        expect(delivered.results[0]).toMatchObject({ value: { messageStats: { sessionCount: 2, messageCount: 2 } } });
+    });
+
     it("filters both real QA Haiku 4.5 spellings through their one model identity", async () => {
         const owner = await createUsageOwner("haiku-aliases");
         await db.usageEvent.createMany({ data: ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-haiku-5-5"].map((modelId, index) => ({
@@ -218,7 +526,7 @@ describe("usageQueryService scoped aggregation", () => {
             }));
             expect(selected.totals.tokens.total).toBe(total);
             expect(selected.contributions?.every(row => row.sourceContext?.execution === execution)).toBe(true);
-            expect(selected.series?.reduce((sum, row) => sum + row.tokens.total, 0)).toBe(total);
+            expect(selected.series?.reduce<number | null>((sum, row) => addUsageMeasurements(sum, row.tokens.total), null)).toBe(total);
             expect(selected.engineTimeline?.[0]?.leaders[0]?.sources?.every(row => row.execution === execution)).toBe(true);
             expect(selected.insights).toBeUndefined();
             expect(selected.messageStats).toBeUndefined();
@@ -276,16 +584,49 @@ describe("usageQueryService scoped aggregation", () => {
         expect(result.leaders?.models?.[0]?.key).toBe('z-model');
         expect(result.modelTimeline?.[0]?.leaders[0]?.key).toBe('z-model');
         expect(result.breakdowns?.model?.[0]?.key).toBe('z-model');
-        const privatelyRepriced = repriceUsageAnalyticsResponse(result, result.priceCatalog,
+        const privatelyRepriced = repriceUsageAnalyticsResponse(result, result.priceCatalog!,
             { 'a-model': { kind: 'rates', inputUsdPerMillion: 10, outputUsdPerMillion: 10 } }, 'api_equivalent');
         expect(privatelyRepriced.leaders?.models?.[0]?.key).toBe('a-model');
         expect(privatelyRepriced.modelTimeline?.[0]?.leaders[0]?.key).toBe('a-model');
         expect(privatelyRepriced.breakdowns?.model?.[0]?.key).toBe('a-model');
     });
 
+    it("keeps exact-tie top-N leaders stable through real DB queries and private repricing", async () => {
+        const owner = await createUsageOwner('exact-tie-ranking');
+        const modelIds = ['z-model', 'c-model', 'b-model', 'a-model'];
+        await db.usageEvent.createMany({ data: modelIds.map((modelId) => ({
+            ...buildUsageEvent({ ...owner, observedAt: '2026-07-01T10:00:00.000Z', scope: 'turn_delta', totalTokens: 1_000_000 }), modelId,
+        })) });
+        await db.simpleCache.create({ data: { key: 'usage:model-price-catalog:v1', value: JSON.stringify({
+            v: 1, models: Object.fromEntries(modelIds.map(modelId => [modelId, { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }])),
+            provenance: { source: 'litellm', origin: 'fetched', asOfMs: 1, revision: 'exact-ties', fetchStatus: 'ready' },
+        }) } });
+        const query = () => querySession(owner.accountId, owner.sessionId, {
+            costMode: 'api_equivalent', includeLeaders: true, includeModelTimeline: true, breakdowns: ['model'], topLimit: 2,
+        });
+        const result = await query();
+        const serverLeaders = ['a-model', 'b-model'];
+        expect(result.leaders?.models?.map(row => row.key)).toEqual(serverLeaders);
+        expect(result.modelTimeline?.[0]?.leaders.map(row => row.key)).toEqual(serverLeaders);
+        expect(result.breakdowns?.model?.map(row => row.key)).toEqual(serverLeaders);
+
+        // All four token-frontier ties must survive server truncation: private
+        // prices promote three candidates, with an exact tie across the cutoff.
+        const privatePrices = Object.fromEntries(['z-model', 'c-model', 'b-model'].map(modelId => [modelId,
+            { kind: 'rates' as const, inputUsdPerMillion: 10, outputUsdPerMillion: 10 }]));
+        const privatelyRepriced = repriceUsageAnalyticsResponse(result, result.priceCatalog!, privatePrices, 'api_equivalent');
+        const privateLeaders = ['b-model', 'c-model'];
+        expect(privatelyRepriced.leaders?.models?.map(row => row.key)).toEqual(privateLeaders);
+        expect(privatelyRepriced.modelTimeline?.[0]?.leaders.map(row => row.key)).toEqual(privateLeaders);
+        expect(privatelyRepriced.breakdowns?.model?.map(row => row.key)).toEqual(privateLeaders);
+        const repeated = await query();
+        expect(repeated.leaders?.models?.map(row => row.key)).toEqual(serverLeaders);
+        expect(repriceUsageAnalyticsResponse(repeated, repeated.priceCatalog!, privatePrices, 'api_equivalent')).toEqual(privatelyRepriced);
+    });
+
     it("re-prices historical API-equivalent tokens from the effective catalog without rewriting reported or retained estimates", async () => {
         const owner = await createUsageOwner("catalog-repricing");
-        await db.usageEvent.create({ data: {
+        await db.usageEvent.createMany({ data: {
             ...buildUsageEvent({ ...owner, observedAt: "2026-07-01T10:00:00Z", scope: "turn_delta", totalTokens: 1_000_000 }),
             reportedCostUsd: 9, estimatedCostUsd: 7, costSource: "provider_reported",
         } });
@@ -335,8 +676,14 @@ describe("usageQueryService scoped aggregation", () => {
         const updated = await querySession(owner.accountId, owner.sessionId);
         expect(updated.totals.tokens.total).toBe(120);
         expect(updated.costFacts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "reported", amountUsd: 1.2 })]));
-        await db.usageEvent.create({ data: buildUsageEvent({ ...owner, observedAt: "2026-07-02T10:00:00Z", scope: "turn_delta", totalTokens: 80 }) });
-        expect((await querySession(owner.accountId, owner.sessionId)).totals.tokens.total).toBe(80);
+        await db.usageEvent.createMany({ data: buildUsageEvent({ ...owner, observedAt: "2026-07-02T10:00:00Z", scope: "turn_delta", totalTokens: 80 }) });
+        const mixed = await querySession(owner.accountId, owner.sessionId, { breakdowns: ["source"] });
+        expect(mixed.totals.tokens.total).toBe(120);
+        expect(mixed.totals.cost.reportedUsd).toBe(1.2);
+        expect(mixed.breakdowns?.source).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: "codex_app_server", tokens: expect.objectContaining({ total: 80 }) }),
+            expect.objectContaining({ key: "legacy_usage_report", tokens: expect.objectContaining({ total: 40 }) }),
+        ]));
     });
 
     it("subtracts the pre-range baseline before totals, model filtering and activity", async () => {
@@ -356,6 +703,81 @@ describe("usageQueryService scoped aggregation", () => {
         expect(result.series?.map((bucket) => bucket.tokens.total)).toEqual([20]);
         expect(result.breakdowns?.model?.[0]).toMatchObject({ key: "unknown", tokens: { total: 20 } });
         expect(result.activity?.calendarDays).toEqual([{ date: "2026-07-02", eventCount: 1 }]);
+    });
+
+    it.each([
+        { scope: 'session_cumulative', nextScope: 'session_cumulative', nextTokens: 120, retainedTotal: 20 },
+        { scope: 'turn_delta', nextScope: 'turn_delta', nextTokens: 20, retainedTotal: 20 },
+        { scope: 'turn_delta', nextScope: 'session_cumulative', nextTokens: 170, retainedTotal: null },
+    ] as const)('keeps a native $scope retention boundary out of period totals for $nextScope', async ({ scope, nextScope, nextTokens, retainedTotal }) => {
+        const fixture = `retained-baseline-${scope}-${nextScope}`;
+        const owner = await createUsageOwner(fixture);
+        await db.account.update({ where: { id: owner.accountId }, data: { encryptionMode: 'plain', publicKey: null } });
+        await db.session.update({ where: { id: owner.sessionId }, data: { encryptionMode: 'plain', metadata: '{}' } });
+        const machine = await db.machine.create({ data: { id: `${fixture}-machine`, accountId: owner.accountId, metadata: '{}' } });
+        const subject = { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-stream', linkedSessionId: owner.sessionId };
+        const event = (observedAt: string, totalTokens: number, eventScope: typeof scope | typeof nextScope) => ({
+            ...buildUsageEvent({ ...owner, observedAt, scope: eventScope, totalTokens }),
+            machineId: machine.id, source: 'native', metadata: { accountingSubject: subject, captureOrigin: 'native',
+                privateFixtureDiagnostic: 'strip when aging out', usageAccounting: { path: 'native', status: 'available', historyComplete: true } },
+        });
+        await db.usageEvent.createMany({ data: [event('2026-06-30T10:00:00Z', 50, scope), event('2026-07-01T10:00:00Z', 100, scope),
+            event('2026-07-03T10:00:00Z', nextTokens, nextScope)] });
+        const period = { dateRange: { startMs: Date.parse('2026-07-02'), endMs: Date.parse('2026-07-04') } };
+        expect((await querySession(owner.accountId, owner.sessionId, period)).totals.tokens.total).toBe(20);
+        const policy = readRetentionPolicyFromEnv({});
+        const sweep = (rule = createUsageEventRetentionRule(), dryRun = false, batchSize = 10) => rule.run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date('2026-07-03T00:00:00Z'), batchSize, maxDeletesPerRulePerRun: 10, dryRun });
+        const preview = createUsageEventRetentionRule();
+        expect((await sweep(preview, true, 1)).deleted).toBe(0);
+        expect((await sweep(preview, true, 1)).deleted).toBe(1);
+        expect(await db.usageEvent.count({ where: { accountId: owner.accountId } })).toBe(3);
+        expect((await sweep(undefined, false, 1)).deleted).toBe(0);
+        expect((await sweep(undefined, false, 1)).deleted).toBe(1);
+        expect((await sweep()).deleted).toBe(0);
+        const boundary = await db.usageEvent.findFirstOrThrow({ where: { accountId: owner.accountId, observedAt: { lt: new Date('2026-07-02') } } });
+        expect(boundary.observedAt).toEqual(new Date('2026-07-01T10:00:00Z'));
+        expect(boundary.metadata).not.toHaveProperty('privateFixtureDiagnostic');
+        const retained = await querySession(owner.accountId, owner.sessionId, period);
+        expect(retained.totals.tokens.total).toBe(retainedTotal);
+        if (retainedTotal === null) expect(retained.coverage?.range.complete).toBe(false);
+        const broad = await querySession(owner.accountId, owner.sessionId, {
+            dateRange: { ...period.dateRange, startMs: Date.parse('2026-06-30') },
+        });
+        expect(broad.totals).toMatchObject({ eventCount: retainedTotal === null ? 0 : 1, tokens: { total: retainedTotal } });
+        expect(broad.coverage?.range.complete).toBe(false);
+        if (scope === 'session_cumulative') {
+            expect(await deleteNativeUsageHistory(owner.accountId, { machineId: machine.id, sourceRootKey: subject.sourceRootKey }))
+                .toMatchObject({ ok: true, deletedEventCount: 2 });
+        } else {
+            expect(await deleteAccountForErasure({ accountId: owner.accountId })).toMatchObject({ status: 'deleted' });
+        }
+        expect(await db.usageEvent.count({ where: { accountId: owner.accountId } })).toBe(0);
+    });
+
+    it('keeps the aged baseline when the native writer replays or advances the same observation', async () => {
+        const owner = await createUsageOwner('retention-replay');
+        const machine = await db.machine.create({ data: { id: 'retention-replay-machine', accountId: owner.accountId, metadata: '{}' } });
+        const subject = { kind: 'native', machineId: machine.id, agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            sourceRootKey: 'fixture-root', nativeSessionKey: 'fixture-stream' };
+        const publish = (at: string, total: number) => recordUsageEvent(owner.accountId, UsageEventIngestRequestSchema.parse({
+            subject, externalKey: 'opaque-observation-key', agentId: 'codex', source: 'codex-native', scope: 'session_cumulative',
+            isCumulative: true, observedAt: Date.parse(at), tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        }));
+        expect(await publish('2026-07-01', 100)).toMatchObject({ ok: true });
+        const policy = readRetentionPolicyFromEnv({});
+        await createUsageEventRetentionRule().run({ policy: { ...policy, enabled: true,
+            domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
+            now: new Date('2026-07-03'), batchSize: 10, maxDeletesPerRulePerRun: 10, dryRun: false });
+        expect(await publish('2026-07-01', 100)).toMatchObject({ ok: true });
+        expect(await publish('2026-07-03', 120)).toMatchObject({ ok: true });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: Date.parse('2026-06-30'), endMs: Date.parse('2026-07-04') } });
+        expect((await queryUsageAnalytics(owner.accountId, query)).totals).toMatchObject({ eventCount: 1, tokens: { total: 20 } });
+        const baseline = await db.usageEvent.findFirstOrThrow({ where: { accountId: owner.accountId, observedAt: new Date('2026-07-01') } });
+        expect(baseline.externalKey).toBeNull();
     });
 
     it("retains per-model inference amounts before applying final-summary/model/source filters", async () => {
@@ -384,7 +806,7 @@ describe("usageQueryService scoped aggregation", () => {
         expect(result.breakdowns?.machine?.map((entry) => [entry.key, entry.tokens.total])).toEqual([["machine-one", 30], ["unknown", 10]]);
         expect(result.coverage?.status).not.toBe("complete");
         const filtered = await querySession(owner.accountId, owner.sessionId, { filters: { sessionIds: [owner.sessionId], sources: ["runtime"] } });
-        expect(filtered.totals.tokens.total).toBeLessThanOrEqual(40);
+        expect(filtered.totals.tokens.total).toBe(40);
     });
 
     it("returns separate cost facts and explicit unpriced/ranked coverage rather than a blended price", async () => {
@@ -395,7 +817,7 @@ describe("usageQueryService scoped aggregation", () => {
         ] });
         const result = await querySession(owner.accountId, owner.sessionId, { breakdowns: ["model"], topLimit: 1 });
         expect(result.costFacts).toEqual(expect.arrayContaining([
-            expect.objectContaining({ kind: "reported", source: "provider_reported_api_equivalent", amountUsd: 0.2 }),
+            expect.objectContaining({ kind: "api_equivalent", source: "provider_reported_api_equivalent", amountUsd: 0.2 }),
             expect.objectContaining({ kind: "unpriced", amountUsd: null, tokens: expect.objectContaining({ total: 30 }) }),
         ]));
         expect(result.coverage?.ranked).toContainEqual({ dimension: "model", totalEntries: 2, returnedEntries: 1, complete: false });
@@ -414,20 +836,6 @@ describe("usageQueryService scoped aggregation", () => {
         const result = await querySession(owner.accountId, owner.sessionId);
 
         expect(result.totals.tokens.total).toBe(100);
-    });
-
-    it("uses only the latest cumulative snapshot", async () => {
-        const owner = await createUsageOwner("cumulative");
-        await db.usageEvent.createMany({
-            data: [
-                buildUsageEvent({ ...owner, observedAt: "2026-07-01T10:00:00.000Z", scope: "session_cumulative", totalTokens: 100 }),
-                buildUsageEvent({ ...owner, observedAt: "2026-07-01T10:05:00.000Z", scope: "session_cumulative", totalTokens: 140 }),
-            ],
-        });
-
-        const result = await querySession(owner.accountId, owner.sessionId);
-
-        expect(result.totals.tokens.total).toBe(140);
     });
 
     it("returns the latest context values on each session breakdown row", async () => {
@@ -507,7 +915,7 @@ describe("usageQueryService scoped aggregation", () => {
 
         expect(result.totals.tokens.total).toBe(140);
         expect(result.series?.map((bucket) => bucket.tokens.total)).toEqual([100, 40]);
-        expect(result.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(140);
+        expect(result.series?.reduce<number | null>((sum, bucket) => addUsageMeasurements(sum, bucket.tokens.total), null)).toBe(140);
     });
 
     it("reconciles the provider final without blending its reported fact into earlier estimated inferences", async () => {
@@ -542,7 +950,7 @@ describe("usageQueryService scoped aggregation", () => {
             expect.objectContaining({ kind: "estimated", amountUsd: 0.05 }),
             expect.objectContaining({ kind: "reported", amountUsd: 0.12 }),
         ]));
-        expect(result.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(100);
+        expect(result.series?.reduce<number | null>((sum, bucket) => addUsageMeasurements(sum, bucket.tokens.total), null)).toBe(100);
     });
 
     it("keeps distinct cost facts when final provenance changes rather than telescoping incomparable bases", async () => {
@@ -592,7 +1000,7 @@ describe("usageQueryService scoped aggregation", () => {
 
         expect(result.totals.tokens.total).toBe(160);
         expect(result.series?.map((bucket) => bucket.tokens.total)).toEqual([100, 40, 20]);
-        expect(result.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(160);
+        expect(result.series?.reduce<number | null>((sum, bucket) => addUsageMeasurements(sum, bucket.tokens.total), null)).toBe(160);
         expect(result.coverage?.reasons).toContain("counter_discontinuity");
     });
 
@@ -607,8 +1015,9 @@ describe("usageQueryService scoped aggregation", () => {
 
         const result = await querySession(owner.accountId, owner.sessionId);
 
+        expect(result.totals.tokens.total).toBe(140);
         expect(result.series?.map((bucket) => bucket.tokens.total)).toEqual([100, 40]);
-        expect(result.series?.reduce((sum, bucket) => sum + bucket.tokens.total, 0)).toBe(140);
+        expect(result.series?.reduce<number | null>((sum, bucket) => addUsageMeasurements(sum, bucket.tokens.total), null)).toBe(140);
     });
 
     it("continues summing pure turn-delta groups", async () => {
@@ -685,7 +1094,7 @@ describe("usageQueryService scoped aggregation", () => {
 
     it("keeps series and premium timeline day buckets aligned regardless of server timezone", async () => {
         const owner = await createUsageOwner("timezone-owner");
-        await db.usageEvent.create({
+        await db.usageEvent.createMany({
             data: buildUsageEvent({
                 ...owner,
                 observedAt: "2026-07-01T23:30:00.000Z",
@@ -700,7 +1109,9 @@ describe("usageQueryService scoped aggregation", () => {
                 includeModelTimeline: true,
             });
 
-            expect(result.series?.[0]?.bucketStartMs).toBe(result.modelTimeline?.[0]?.bucketStartMs);
+            const bucketStartMs = Date.UTC(2026, 6, 1);
+            expect(result.series).toMatchObject([{ bucketStartMs, tokens: { total: 10 } }]);
+            expect(result.modelTimeline).toMatchObject([{ bucketStartMs, leaders: [{ tokens: { total: 10 } }] }]);
         } finally {
             process.env.TZ = previousTimeZone;
         }
@@ -708,7 +1119,7 @@ describe("usageQueryService scoped aggregation", () => {
 
     it("shifts day boundaries by a client-supplied minutes-east offset", async () => {
         const owner = await createUsageOwner("timezone-offset");
-        await db.usageEvent.create({
+        await db.usageEvent.createMany({
             data: buildUsageEvent({
                 ...owner,
                 observedAt: "2026-07-01T23:30:00.000Z",
@@ -726,7 +1137,7 @@ describe("usageQueryService scoped aggregation", () => {
 
     it("uses insights sessionsUsed as the messageStats session count", async () => {
         const owner = await createUsageOwner("message-session-count");
-        await db.usageEvent.create({
+        await db.usageEvent.createMany({
             data: buildUsageEvent({
                 ...owner,
                 observedAt: "2026-07-01T10:00:00.000Z",

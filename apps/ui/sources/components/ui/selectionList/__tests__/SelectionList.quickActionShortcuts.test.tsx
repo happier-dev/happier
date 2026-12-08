@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 
 import type { SelectionListProps, SelectionListStep } from '../_types';
+import { SelectionList } from '../SelectionList';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -60,7 +61,6 @@ describe('SelectionList quick-action shortcut wiring (R14)', () => {
     it('forwards props.quickActionShortcuts to useSelectionListKeyboardNav so Cmd+N activates the bound option', async () => {
         const onSelect = vi.fn();
         const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
         const screen = await renderScreen(
             <SelectionList
                 {...defaultProps({
@@ -86,12 +86,12 @@ describe('SelectionList quick-action shortcut wiring (R14)', () => {
         expect(onSelect.mock.calls[0]?.[0]).toBe('create-new');
     });
 
-    it('sends Cmd/Ctrl+Enter on the focused row to onCommandSelect, and plain Enter to onSelect', async () => {
+    it('sends modified Enter to its activation and plain Enter to onSelect', async () => {
         const onSelect = vi.fn();
         const onCommandSelect = vi.fn();
+        const onAlternateSelect = vi.fn();
         const { act } = await import('react-test-renderer');
-        const { SelectionList } = await import('../SelectionList');
-        const screen = await renderScreen(<SelectionList {...defaultProps({ onSelect, onCommandSelect })} />);
+        const screen = await renderScreen(<SelectionList {...defaultProps({ onSelect, onCommandSelect, onAlternateSelect })} />);
         const input = screen.findByTestId('sl:header:input');
         const press = (event: Record<string, unknown>) => act(async () => {
             input!.props.onKeyPress?.({ key: 'Enter', preventDefault: () => {}, stopPropagation: () => {}, ...event });
@@ -104,6 +104,10 @@ describe('SelectionList quick-action shortcut wiring (R14)', () => {
 
         await press({ ctrlKey: true });
         expect(onCommandSelect).toHaveBeenCalledTimes(2);
+
+        await press({ nativeEvent: { key: 'Enter', altKey: true } });
+        expect(onAlternateSelect).toHaveBeenCalledWith('create-new', expect.objectContaining({ id: 'create-new' }));
+        expect(onSelect).not.toHaveBeenCalled();
 
         await press({});
         expect(onSelect).toHaveBeenCalledTimes(1);

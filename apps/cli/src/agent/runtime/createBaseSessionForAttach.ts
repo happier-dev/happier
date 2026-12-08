@@ -1,10 +1,11 @@
 import type { AgentState, Metadata, Session as ApiSession } from '@/api/types';
 import { readSessionAttachFromEnv, readSessionAttachFromFile, type SessionAttachSecret } from '@/agent/runtime/sessionAttach';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { projectCurrentAgentSessionView, resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata, resolveSessionMetadataAgentIdentity } from '@happier-dev/agents';
+import { projectCurrentAgentSessionView, resolveAgentIdFromSessionMetadata, resolveSessionMetadataAgentIdentity } from '@happier-dev/agents';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 
 export async function createBaseSessionForAttach(opts: Readonly<{
   existingSessionId: string;
@@ -13,7 +14,7 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   sessionAttachFilePath?: string;
   /** Already-authenticated process-local custody; never persisted or read from Account state. */
   sessionAttachSecret?: SessionAttachSecret;
-}>): Promise<ApiSession> {
+}>): Promise<ApiSession & Readonly<{ acceptedTeamCredentialBinding?: SessionTeamCredentialBindingIntentV1 | null }>> {
   const existingSessionId = opts.existingSessionId.trim();
   if (!existingSessionId) {
     throw new Error('Missing existingSessionId');
@@ -61,15 +62,15 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   const identity = resolveSessionMetadataAgentIdentity(persistedMetadata);
   const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(persistedMetadata.sessionCreationCorrespondenceV1);
   const runnerAgentId = resolveAgentIdFromSessionMetadata(opts.metadata);
-  const birthTarget = correspondence.success && runnerAgentId
-    ? resolveAgentExecutionTargetFromSessionMetadata(persistedMetadata, runnerAgentId)
+  const birthTarget = correspondence.success && runnerAgentId === identity.agentId
+    ? correspondence.data.recipe.agentTarget
     : null;
   const runtimeDescriptor = readRuntimeDescriptorV1FromMetadata(opts.metadata);
   // A committed birth can precede the first runtime publication. The Session
   // client needs its admitted Agent before the ordinary startup merge runs.
   // Seed only this initial in-process view, after matching the runner to the
   // immutable birth target; never replace a published identity or resume key.
-  const metadata = identity.basis === 'none' && !identity.ambiguousVendorResumeKeys
+  const metadata = (identity.basis === 'none' || identity.basis === 'birth') && !identity.ambiguousVendorResumeKeys
     && !readAcpConfiguredBackendV1FromMetadata(persistedMetadata)
     && runnerAgentId && birthTarget
     && (!birthTarget.definitionId || runtimeDescriptor?.agent.definitionId === birthTarget.definitionId)
@@ -83,6 +84,9 @@ export async function createBaseSessionForAttach(opts: Readonly<{
   const agentState = attach.snapshot?.agentState ?? opts.state;
   const agentStateVersion = attach.snapshot?.agentStateVersion ?? -1;
   const organization = {
+    ...(attach.snapshot?.projectKey !== undefined ? { projectKey: attach.snapshot.projectKey } : {}),
+    ...(attach.snapshot?.acceptedTeamCredentialBinding !== undefined
+      ? { acceptedTeamCredentialBinding: attach.snapshot.acceptedTeamCredentialBinding } : {}),
     ...(attach.snapshot?.manager ? { manager: attach.snapshot.manager } : {}),
     ...(attach.snapshot?.origin ? { origin: attach.snapshot.origin } : {}),
   };

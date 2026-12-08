@@ -1,5 +1,7 @@
+import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from "node:crypto";
-import { PrismaClient, type Prisma } from "@prisma/client";
+import { decodeBase64 } from "privacy-kit";
+import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from "@/storage/db";
@@ -8,11 +10,20 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { readSessionMetadataOwnerAccountModes } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { findV2SessionListRows, mapV2SessionListRows, V2_SESSION_LIST_ORDER_BY } from "./page";
 import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
+import { loadSessionRuleReadStatesInTx } from "@/app/session/personal/readState";
+import { SessionFollowRuleStoredRowV1Schema, buildSessionFollowRulePhysicalKeyV1 } from "@happier-dev/protocol/sessions/follow/sessionFollowRuleV1";
+import { normalizeSessionListFilterV1 } from "@happier-dev/protocol/sessions/listFilter/sessionListFilterV1";
+import { encodeAccountScopedKvJson } from "@/app/kv/accountScopedKv";
+import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
+import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from "@/storage/prisma";
+import { countScopedTeamSessionsInTx } from "./service";
 
 interface PlanNode {
     "Node Type": string;
     "Relation Name"?: string;
     "Actual Loops": number;
+    "Actual Rows": number;
+    "Rows Removed by Filter"?: number;
     Plans?: PlanNode[];
 }
 
@@ -21,19 +32,135 @@ function relationLoops(plan: PlanNode, relation: string): number {
         + (plan.Plans ?? []).reduce((sum, child) => sum + relationLoops(child, relation), 0);
 }
 
+function relationRowsVisited(plan: PlanNode, relation: string): number {
+    const rows = plan["Relation Name"] === relation
+        ? (plan["Actual Rows"] + (plan["Rows Removed by Filter"] ?? 0)) * plan["Actual Loops"] : 0;
+    return rows + (plan.Plans ?? []).reduce((sum, child) => sum + relationRowsVisited(child, relation), 0);
+}
+
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("Session listing PostgreSQL query work", () => {
     const queries: Prisma.QueryEvent[] = [];
-    const client = new PrismaClient({ log: [{ emit: "event", level: "query" }] });
+    let client: PrismaClientType;
+    let resolveQueryBarrier: (() => void) | undefined;
+
+    async function drainQueryEvents() {
+        const observed = new Promise<void>(resolve => { resolveQueryBarrier = resolve; });
+        try {
+            // Engine query events can arrive after the query promise. As in
+            // the hot-read cost fixtures, settle the event stream before counting.
+            await Promise.all([client.$queryRaw`SELECT 1 AS "session_list_cost_barrier"`, observed]);
+        } finally { resolveQueryBarrier = undefined; }
+    }
+
     beforeAll(async () => {
+        client = await createDbMaintenanceClient("postgres", undefined, { log: [{ emit: "event", level: "query" }] });
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             throw new Error("Use the disposable PostgreSQL DB-contract harness");
         }
-        client.$on("query", query => { queries.push(query); });
+        onDbClientQuery(client, query => {
+            if (query.query.includes('"session_list_cost_barrier"')) resolveQueryBarrier?.();
+            else queries.push(query);
+        });
         initDbPostgres();
         await client.$connect();
     });
     afterAll(async () => { await client.$disconnect(); await shutdownDbClient(); });
+
+    it("counts selected-Team Sessions without visiting the viewer's unrelated Session inventory", async () => {
+        const [member, custodian] = await Promise.all([
+            client.account.create({ data: { encryptionMode: "plain" } }),
+            client.account.create({ data: { encryptionMode: "plain" } }),
+        ]);
+        const team = await client.team.create({ data: { name: "Sparse Team Session audience" } });
+        const tag = randomUUID();
+        const unrelatedSessionCount = 1_000;
+        try {
+            await client.teamMembership.createMany({ data: [member, custodian].map(account => ({
+                accountId: account.id, teamId: team.id, role: "member",
+            })) });
+            const shared = await client.session.create({ data: {
+                accountId: custodian.id, tag, metadata: "{}", currentStorageState: "hosted", encryptionMode: "plain",
+            } });
+            await client.sessionGrant.create({ data: {
+                sessionId: shared.id, principalKind: "team", teamId: team.id,
+                createdByAccountId: custodian.id, effectiveAt: new Date(), accessLevel: "view",
+            } });
+            await client.session.createMany({ data: Array.from({ length: unrelatedSessionCount }, (_, index) => ({
+                accountId: member.id, tag: `${tag}-unrelated-${index}`, metadata: "{}", currentStorageState: "hosted", encryptionMode: "plain",
+            })) });
+            await client.$executeRawUnsafe('ANALYZE "Session"');
+            await drainQueryEvents();
+            queries.length = 0;
+
+            const result = await client.$transaction(tx => countScopedTeamSessionsInTx(tx, {
+                actorAccountId: member.id, sharedWithTeamId: team.id,
+                authentication: createPresentUserSessionAccessAuthentication(),
+            }), { isolationLevel: "RepeatableRead" });
+            expect(result).toEqual({ ok: true, count: 1 });
+
+            await drainQueryEvents();
+            const countQueries = queries.filter(query => /COUNT\(/u.test(query.query)
+                && /FROM "public"\."Session"/u.test(query.query));
+            expect(countQueries).toHaveLength(1);
+            const countQuery = countQueries[0]!;
+            const [explanation] = await client.$queryRawUnsafe<{ "QUERY PLAN": { Plan: PlanNode }[] }[]>(
+                `EXPLAIN (ANALYZE, FORMAT JSON) ${countQuery.query}`, ...JSON.parse(countQuery.params),
+            );
+            const visited = relationRowsVisited(explanation!["QUERY PLAN"][0]!.Plan, "Session");
+            expect(visited, `Session rows visited with ${unrelatedSessionCount} unrelated Sessions`).toBe(1);
+        } finally {
+            await client.team.delete({ where: { id: team.id } });
+            const accountIds = [member.id, custodian.id];
+            await client.session.deleteMany({ where: { accountId: { in: accountIds } } });
+            await client.account.deleteMany({ where: { id: { in: accountIds } } });
+        }
+    });
+
+    it("batches personal rule boundaries by distinct inception rather than Session or rule", async () => {
+        const accountId = `rule-boundaries-${randomUUID()}`;
+        const sessionIds = Array.from({ length: 1_000 }, (_, index) => `${accountId}-${index}`);
+        await client.account.create({ data: { id: accountId, publicKey: accountId, encryptionMode: "plain" } });
+        try {
+            await client.session.createMany({ data: sessionIds.map(id => ({ id, accountId, tag: id, metadata: "{}", seq: 3,
+                currentStorageState: "hosted" })) });
+            await client.sessionMessage.createMany({ data: sessionIds.flatMap(sessionId => [1, 2, 3].map(seq => ({
+                sessionId, seq, localId: `${sessionId}-${seq}`, createdAt: new Date(seq * 100),
+                content: { t: "plain", v: { role: "user", content: { type: "text", text: "Original" } } },
+            } satisfies Prisma.SessionMessageCreateManyInput))) });
+            await client.userKVStore.createMany({ data: Array.from({ length: 20 }, (_, index) => {
+                const encoded = encodeAccountScopedKvJson(SessionFollowRuleStoredRowV1Schema.parse({ version: 0, receiver: { kind: "account" },
+                    inception: { createdAt: index % 2 ? 250 : 150 },
+                    content: { t: "plain", v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: "important" } } },
+                }));
+                if (encoded === null) throw new Error("Rule fixture could not be encoded");
+                return { accountId, key: buildSessionFollowRulePhysicalKeyV1(`rule-${index}`), version: 0, value: decodeBase64(encoded) };
+            }) });
+            const rows = await client.session.findMany({ where: { accountId }, select: { id: true, ...SESSION_TRANSCRIPT_PUBLICATION_SELECT } });
+            await drainQueryEvents();
+            queries.length = 0;
+            const projected = await loadSessionRuleReadStatesInTx(client, { accountId,
+                authentication: createPresentUserSessionAccessAuthentication(), rows });
+            await drainQueryEvents();
+            expect(projected.size).toBe(1_000);
+            const first = projected.get(sessionIds[0]);
+            expect(first).toHaveLength(20);
+            expect(first?.find(rule => rule.ruleId === "rule-0")?.readState)
+                .toEqual({ state: "tracking", lastViewedSessionSeq: 1, unreadSince: 150 });
+            expect(first?.find(rule => rule.ruleId === "rule-1")?.readState)
+                .toEqual({ state: "tracking", lastViewedSessionSeq: 2, unreadSince: 250 });
+            const originalReads = queries.filter(query => /FROM "public"\."SessionMessage"/.test(query.query));
+            expect(originalReads).toHaveLength(4);
+            expect(Math.max(...originalReads.map(query => JSON.parse(query.params).length))).toBeLessThanOrEqual(999);
+            expect(originalReads.every(query => query.query.includes("MAX(") && query.query.includes("GROUP BY"))).toBe(true);
+            expect(queries.filter(query => /FROM "public"\."UserKVStore"/.test(query.query))).toHaveLength(1);
+        } finally {
+            await client.sessionMessage.deleteMany({ where: { sessionId: { in: sessionIds } } });
+            await client.userKVStore.deleteMany({ where: { accountId } });
+            await client.session.deleteMany({ where: { accountId } });
+            await client.account.delete({ where: { id: accountId } });
+        }
+    });
 
     it("reads exact current failure anchors in batches without scanning historical turns or querying per Session", async () => {
         const prefix = `failure-anchor-${randomUUID()}`;
@@ -51,8 +178,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
             ]) });
             const rows = await client.session.findMany({ where: { accountId },
                 select: { id: true, latestTurnId: true, latestTurnStatus: true } });
+            await drainQueryEvents();
             queries.length = 0;
             const sequences = await loadSessionLatestFailureSequencesInTx(client, rows);
+            await drainQueryEvents();
             expect(sequences.size).toBe(sessionIds.length);
             expect([...sequences.values()].every(seq => seq === 12)).toBe(true);
             const anchorReads = queries.filter(query => query.query.startsWith("SELECT"));
@@ -87,7 +216,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 role: "member", sessionAccessStartsAt: null,
             })) });
             await client.teamGroup.create({ data: {
-                id: `${prefix}-group`, teamId: teamIds[0], name: "Group", nameKey: "group",
+                id: `${prefix}-group`, teamId: teamIds[0], name: storedPlainPrivateLabel("Group"),
             } });
             await client.session.createMany({ data: sessionIds.map((id, i) => ({
                 id, accountId: i < ownedSessionCount ? accountId : `${prefix}-account-${(i % 199) + 1}`,
@@ -98,14 +227,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 sessionId, turnId: "turn", status: "completed", startedAt: 1, updatedAt: 2,
                 rollbackState: "eligible", transcriptAnchorsJson: '{"startUserMessageSeq":3}',
             })) });
-            await client.sessionTeamGrant.createMany({ data: sessionIds.slice(0, 4).map(sessionId => ({
+            await client.sessionGrant.createMany({ data: (sessionIds.slice(0, 4).map(sessionId => ({
                 sessionId, teamId: teamIds[0], effectiveAt: new Date(1),
-            })) });
-            await client.sessionGroupGrant.createMany({ data: sessionIds.slice(0, 4).map(sessionId => ({
+            }))).map(data => ({ ...data, principalKind: 'team' })) });
+            await client.sessionGrant.createMany({ data: (sessionIds.slice(0, 4).map(sessionId => ({
                 sessionId, teamGroupId: `${prefix}-group`, effectiveAt: new Date(1),
-            })) });
-            await client.sessionTeamGrant.deleteMany({ where: { sessionId: { in: sessionIds } } });
-            await client.sessionGroupGrant.deleteMany({ where: { sessionId: { in: sessionIds } } });
+            }))).map(data => ({ ...data, principalKind: 'group' })) });
+            await client.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: { in: sessionIds } } });
+            await client.sessionGrant.deleteMany({ where: { principalKind: 'group', sessionId: { in: sessionIds } } });
             // Fresh sparse grant tables have reltuples=-1 until analyzed. This
             // is the observed hot database topology, not a planner override.
             await client.$executeRawUnsafe('ANALYZE "Session", "Team", "TeamMembership", "Account", "SessionTurn"');
@@ -115,6 +244,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                     tx: reader, accountId, capability: "readTranscript", mode: "effective_access_v1",
                     authentication: createPresentUserSessionAccessAuthentication(),
                 });
+                await drainQueryEvents();
                 queries.length = 0;
                 const read = async (kind: "baseline" | "snapshot" | "legacy") => {
                     const started = performance.now();
@@ -125,7 +255,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                             qualifiedTeamIds: access.qualifiedTeamIds,
                             ...(kind === "baseline" ? {} : { collectiveAccessSnapshot: access.collectiveAccessSnapshot }) },
                     });
-                    return { kind, rows, elapsedMs: performance.now() - started, queries: queries.splice(0) };
+                    const elapsedMs = performance.now() - started;
+                    await drainQueryEvents();
+                    return { kind, rows, elapsedMs, queries: queries.splice(0) };
                 };
                 return [await read("baseline"), await read("snapshot"), await read("legacy")];
             }, { isolationLevel: "RepeatableRead", timeout: 120_000 });
@@ -186,11 +318,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
                 teamId: teamIds[0], teamGroupId: `${prefix}-group`, teamMembershipId: membership.id,
                 nativeContribution: true, sessionAccessStartsAt: null,
             } });
-            await client.sessionTeamGrant.createMany({ data: [
-                { sessionId: sharedId, teamId: teamIds[0], effectiveAt: new Date(1), accessLevel: "view" },
-                { sessionId: sharedId, teamId: teamIds[1], effectiveAt: new Date(1), accessLevel: "admin" },
+            await client.sessionGrant.createMany({ data: [
+                { principalKind: 'team', sessionId: sharedId, teamId: teamIds[0], effectiveAt: new Date(1), accessLevel: "view" },
+                { principalKind: 'team', sessionId: sharedId, teamId: teamIds[1], effectiveAt: new Date(1), accessLevel: "admin" },
             ] });
-            await client.sessionGroupGrant.create({ data: {
+            await client.sessionGrant.create({ data: { principalKind: 'group',
                 sessionId: sharedId, teamGroupId: `${prefix}-group`, effectiveAt: new Date(1), accessLevel: "edit",
             } });
             const readShared = async () => await client.$transaction(async reader => {

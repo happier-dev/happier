@@ -32,6 +32,8 @@ const credentials = [
 ] as const;
 const dek = new Uint8Array(32).fill(19);
 const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+  purpose: 'session',
+  suite: 'legacy',
   dataKey: dek, recipientPublicKey: publicKey, randomBytes: (length) => new Uint8Array(length).fill(11),
 }));
 
@@ -88,6 +90,8 @@ describe.each(credentials)('Session envelope with $encryption.type credentials',
   it('opens the shared UI/native AES golden ciphertext after unwrapping its Session key', () => {
     const vector = UI_CRYPTO_GOLDEN_VECTORS.aesGcmJson;
     const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: new Uint8Array(Buffer.from(vector.keyHex, 'hex')),
       recipientPublicKey: publicKey,
       randomBytes: (length) => new Uint8Array(length).fill(23),
@@ -257,6 +261,8 @@ describe('Session presentation content evidence', () => {
   it('distinguishes an envelope sealed to another Account from failed content authentication', () => {
     const otherPublicKey = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(45)).publicKey;
     const wrongRecipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: dek,
       recipientPublicKey: otherPublicKey,
       randomBytes: (length) => new Uint8Array(length).fill(46),

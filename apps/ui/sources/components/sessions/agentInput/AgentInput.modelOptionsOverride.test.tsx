@@ -6,6 +6,8 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 import { buildAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
+import { resolveBrandMarkGlyphSlotPx } from '@/components/ui/icons/iconOpticalAlignment';
+import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from './definitions/agentInputChipIconMetrics';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -237,15 +239,52 @@ vi.mock('./components/AgentInputActionMenuPopoverContent', () => ({
                         onPress: action.onPress,
                     },
                     action.label ?? action.id ?? null,
-                ))
-                : null,
+                )).concat(props.children ?? [])
+                : props.children ?? null,
         );
     },
 }));
 
 const { AgentInput } = await import('./AgentInput');
+const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+
+function KeyboardCommandProbe({ onReady }: { onReady: (execute: ReturnType<typeof useKeyboardCommand>) => void }) {
+    const execute = useKeyboardCommand();
+    React.useEffect(() => { onReady(execute); }, [execute, onReady]);
+    return null;
+}
 
 describe('AgentInput (modelOptionsOverride)', () => {
+    it('runs registered composer mode and picker commands through the mounted control owners', async () => {
+        const { createAttachmentActionChip } = await import('./sessionActions/createAttachmentActionChip');
+        let execute: ReturnType<typeof useKeyboardCommand> = () => false;
+        const onSessionModeChange = vi.fn();
+        const onPermissionModeChange = vi.fn();
+        const onPickFile = vi.fn();
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <KeyboardCommandProbe onReady={command => { execute = command; }} />
+            <AgentInput value="draft" placeholder="placeholder" onChangeText={() => {}} onSend={() => {}}
+                autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                agentType="codex" permissionMode="default" onPermissionModeChange={onPermissionModeChange}
+                modelMode="default" onModelModeChange={() => {}}
+                extraActionChips={[createAttachmentActionChip({ onPickFile, onPickImage: () => {} })]}
+                modelOptionsOverride={[{ value: 'default', label: 'Default', description: '' }]}
+                acpSessionModeOptionsOverride={[{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }]}
+                acpSessionModeSelectedIdOverride="build" onAcpSessionModeChange={onSessionModeChange} />
+        </KeyboardShortcutProvider>);
+        const field = screen.tree.root.findAll(node => node.props.testID === 'new-session-composer-input' && typeof node.props.onFocus === 'function')[0];
+        expect(field).toBeDefined();
+        await act(async () => { field.props.onFocus(); });
+        await act(async () => { expect(execute('mode.cycle')).toBe(true); });
+        expect(onSessionModeChange).toHaveBeenCalledWith('plan');
+        expect(onPermissionModeChange).not.toHaveBeenCalled();
+        await act(async () => { expect(execute('permission.cycle')).toBe(true); });
+        expect(onPermissionModeChange).toHaveBeenCalled();
+        await act(async () => { expect(execute('composer.attachFile')).toBe(true); });
+        expect(onPickFile).toHaveBeenCalledOnce();
+        await act(async () => { expect(execute('session.model.choose')).toBe(true); });
+        expect(lastOptionPickerOverlayProps).not.toBeNull();
+    });
     beforeEach(() => {
         modalPromptMock.mockReset();
         modalShowMock.mockReset();
@@ -596,8 +635,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
             onModelModeChange: () => {},
             acpSessionModeOptionsOverride: [
                 { id: 'default', name: 'Default' },
-                { id: 'plan', name: 'Plan' },
-                { id: 'build', name: 'Build' },
+                { id: 'plan', name: 'Plan', description: 'Reads and proposes a plan; changes nothing yet.' },
+                { id: 'build', name: 'Build', description: 'Edits files and runs commands.' },
             ],
             acpSessionModeSelectedIdOverride: null,
             onAcpSessionModeChange,
@@ -606,10 +645,14 @@ describe('AgentInput (modelOptionsOverride)', () => {
         const modeChip = screen.findByTestId('agent-input-session-mode-chip');
         expect(modeChip).toBeTruthy();
 
+        // DESIGN.md: never tap-to-cycle. A tap shows every mode with what it does; nothing changes yet.
         await screen.pressByTestIdAsync('agent-input-session-mode-chip');
-
+        expect(onAcpSessionModeChange).not.toHaveBeenCalled();
+        expect(screen.findByTestId('agent-input-selection-list-popover')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Reads and proposes a plan; changes nothing yet.');
+        expect(screen.getTextContent()).toContain('Edits files and runs commands.');
+        await screen.pressByTestIdAsync('selection-list:session-mode-root:option:plan');
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
-        expect(screen.findByTestId('agent-input-selection-list-popover')).toBeNull();
     });
 
     it.each([null, 'default'] as const)('distinguishes unset permissions from native Default in preflight (%s)', async (selectedModeId) => {
@@ -647,7 +690,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('');
     });
 
-    it('cycles a small mapped native-mode list back to the permission setting', async () => {
+    it('offers a small mapped native-mode list as a choice, including the permission setting', async () => {
         const onAcpSessionModeChange = vi.fn();
         const screen = await renderScreen(React.createElement(AgentInput, {
             value: '',
@@ -667,6 +710,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
         }));
 
         await screen.pressByTestIdAsync('agent-input-session-mode-chip');
+        expect(onAcpSessionModeChange).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('selection-list:session-mode-root:option');
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('');
     });
 
@@ -702,7 +747,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
     });
 
-    it('cycles the ACP mode chip directly when only simple build-plan options are available', async () => {
+    it('opens a choice for the ACP mode chip even with only build and plan', async () => {
         const onAcpSessionModeChange = vi.fn();
         modalShowMock.mockReset();
 
@@ -734,9 +779,11 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         await screen.pressByTestIdAsync('agent-input-session-mode-chip');
 
-        expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
+        expect(onAcpSessionModeChange).not.toHaveBeenCalled();
         expect(modalShowMock).not.toHaveBeenCalled();
-        expect(screen.findByTestId('agent-input-selection-list-popover')).toBeNull();
+        expect(screen.findByTestId('agent-input-selection-list-popover')).toBeTruthy();
+        await screen.pressByTestIdAsync('selection-list:session-mode-root:option:plan');
+        expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
     });
 
     it('keeps the existing list icon and bare mode label when the selected ACP mode is Plan', async () => {
@@ -1130,7 +1177,8 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         const overlay = findRolesOverlay(screen);
         expect(overlay.props.selectedValue).toBe('orchestrator');
-        expect(overlay.props.effectiveLabel).toBe('Orchestrator');
+        // The text mock returns keys; RolesRailDetail.test owns the "Uses {role} · {model}" wording.
+        expect(overlay.props.summary).toBe('roles.rail.uses');
         const builder = overlay.props.options.find((option: { value: string }) => option.value === 'builder');
         expect(builder.description).toContain('roles.rail.startsNewSession');
 
@@ -1142,7 +1190,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         await next.pressByTestIdAsync('agent-input-agent-chip');
         await next.pressByTestIdAsync('agent-input-chip-picker.option:roles');
         expect(findRolesOverlay(next).props.selectedValue).toBe('builder');
-        expect(findRolesOverlay(next).props.effectiveLabel).toBe('Builder · Codex');
+        expect(findRolesOverlay(next).props.summary).toBe('roles.rail.uses');
 
         // No role: the rail row carries no "in use" mark and nothing is checked.
         const none = await renderWithRole(null);
@@ -1423,7 +1471,9 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(currentOption?.icon).toBeUndefined();
         expect(currentOption?.accessibilityLabel).toContain('agentInput.model.lastUsed');
         expect(lastOptionPickerOverlayProps?.summary).toContain('agentInput.model.lastUsed');
-        expect(lastOptionPickerOverlayProps?.notes).toEqual(['agentInput.model.selectedForResume']);
+        // One freshness line: when the change applies sits beside what last ran, never again as a note.
+        expect(lastOptionPickerOverlayProps?.summary).toContain('agentInput.model.selectedForResume');
+        expect(lastOptionPickerOverlayProps?.notes ?? []).not.toContain('agentInput.model.selectedForResume');
     });
 
     it('keeps the check/background on selected while the running icon stays on applied', async () => {
@@ -1522,10 +1572,12 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(findTestInstanceByTypeContainingText(agentChip, 'Text', 'Session Model')).toBeTruthy();
         expect(findTestInstanceByTypeContainingText(agentChip, 'Text', 'agents.codex')).toBeUndefined();
 
+        // A brand mark inks at the chip glyphs' visual size inside their slot, not across the whole slot.
         const logo = screen.findByTestId('agent-input-agent-chip-logo');
         expect(logo?.type).toBe('SvgXml');
-        expect(logo?.props.width).toBe(16);
-        expect(logo?.props.height).toBe(16);
+        expect(logo?.props.width).toBe(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX));
+        expect(logo?.props.width).toBeLessThan(AGENT_INPUT_CHIP_ICON_SIZE_PX);
+        expect(logo?.props.height).toBe(logo?.props.width);
     });
 
     it('applies provider picker icon scale to the engine chip logo', async () => {
@@ -1551,9 +1603,9 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         const logo = screen.findByTestId('agent-input-agent-chip-logo');
         expect(logo?.type).toBe('SvgXml');
-        expect(logo?.props.width).toBe(16);
-        expect(logo?.props.height).toBe(16);
-        expect(logo?.props.style.transform).toContainEqual({ scale: 0.9 });
+        expect(logo?.props.width).toBe(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX, 0.9));
+        expect(logo?.props.width).toBeLessThan(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX));
+        expect(logo?.props.height).toBe(logo?.props.width);
     });
 
     it('reuses non-Pi picker-row scaling for the engine chip logo', async () => {
@@ -1579,9 +1631,9 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         const logo = screen.findByTestId('agent-input-agent-chip-logo');
         expect(logo?.type).toBe('SvgXml');
-        expect(logo?.props.width).toBe(16);
-        expect(logo?.props.height).toBe(16);
-        expect(logo?.props.style.transform).toContainEqual({ scale: 0.9 });
+        expect(logo?.props.width).toBe(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX, 0.9));
+        expect(logo?.props.width).toBeLessThan(resolveBrandMarkGlyphSlotPx(AGENT_INPUT_CHIP_ICON_SIZE_PX));
+        expect(logo?.props.height).toBe(logo?.props.width);
     });
 
     it('renders an external engine chip through the exact machine-qualified catalog identity', async () => {
@@ -1704,16 +1756,18 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
             await screen.pressByTestIdAsync('agent-input-action-menu-action:agent');
 
-            expect(screen.findByTestId('agent-input-action-menu-overlay')).toBeNull();
+            // The engine picker opens beside its + menu row as a submenu; the menu stays open.
+            expect(screen.findByTestId('agent-input-action-menu-overlay')).toBeTruthy();
             expect(screen.findByTestId('agent-input-chip-picker-popover')).toBeTruthy();
-            expect(lastPopoverProps?.anchorRef).toBe(screen.findByTestId('agent-input-action-menu-button')!.props.ref);
+            expect(lastPopoverProps?.anchorRef).not.toBe(screen.findByTestId('agent-input-action-menu-button')!.props.ref);
+            expect(lastPopoverProps?.placement).toBe('auto-horizontal');
             expect((lastOptionPickerOverlayProps?.options ?? []).map((o: any) => o.value)).toEqual(['default', 'session-model']);
         } finally {
             mockAgentInputActionBarLayout = 'wrap';
         }
     });
 
-    it('cycles the shared session mode from a mode placed in overflow', async () => {
+    it('opens the shared session mode choice from a mode placed in overflow', async () => {
         storage.getState().applyLocalSettings({ navigationSurfacePlacementsV1: { composer: { orderedIds: [], placements: { mode: 'overflow' } } } });
         lastPopoverProps = null;
         const onAcpSessionModeChange = vi.fn();
@@ -1747,9 +1801,12 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
             await pressTestInstanceAsync(modeAction, 'Build pressable');
 
-            expect(screen.findByTestId('agent-input-action-menu-overlay')).toBeNull();
-            expect(screen.findByTestId('agent-input-selection-list-popover')).toBeNull();
-            expect(onAcpSessionModeChange).toHaveBeenCalledWith('build');
+            // The overflow row leads to the same visible choice as the chip, never a silent cycle.
+            expect(onAcpSessionModeChange).not.toHaveBeenCalled();
+            expect(screen.findByTestId('agent-input-selection-list-popover')).toBeTruthy();
+            expect(screen.getTextContent()).toContain('Think first');
+            await screen.pressByTestIdAsync('selection-list:session-mode-root:option:plan');
+            expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
         } finally {
             mockAgentInputActionBarLayout = 'wrap';
         }

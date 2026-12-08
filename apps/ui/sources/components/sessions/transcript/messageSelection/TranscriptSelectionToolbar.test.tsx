@@ -1,17 +1,21 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, renderScreen } from '@/dev/testkit';
 
 import { TranscriptMessageSelectionProvider, useTranscriptSelectionActions } from './TranscriptMessageSelectionContext';
 import { TranscriptSelectionToolbar } from './TranscriptSelectionToolbar';
 import { TranscriptSelectionToolbarController } from './TranscriptSelectionToolbarController';
 import { createReadOnlySessionTranscriptSource } from '../source/readOnlySessionTranscriptSource';
 import { SessionTranscriptSourceProvider } from '../source/SessionTranscriptSourceContext';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 const keyboardShortcutHandlersMock = vi.hoisted(() => vi.fn());
 const setClipboardStringSafeMock = vi.fn(async (_value: string) => true);
+beforeEach(() => installBrowserClipboardBoundary(async text => { await setClipboardStringSafeMock(text); }));
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 vi.mock('@/keyboard/KeyboardShortcutProvider', () => ({
     useKeyboardShortcutHandlers: (handlers: Record<string, () => void>) => {
@@ -20,8 +24,8 @@ vi.mock('@/keyboard/KeyboardShortcutProvider', () => ({
     },
 }));
 
-vi.mock('@/utils/ui/clipboard', () => ({
-    setClipboardStringSafe: (value: string) => setClipboardStringSafeMock(value),
+vi.mock('expo-clipboard', () => ({
+    setStringAsync: (value: string) => setClipboardStringSafeMock(value),
 }));
 
 vi.mock('@/modal', () => ({
@@ -34,7 +38,7 @@ function ToolbarHarness(props: {
     maxWidth?: number;
     formatSelection?: (messages: ReadonlyArray<{ id: string }>) => string | null;
     selectionUnavailableText?: string;
-    additionalAction?: React.ComponentProps<typeof TranscriptSelectionToolbar>['additionalAction'];
+    additionalActions?: React.ComponentProps<typeof TranscriptSelectionToolbar>['additionalActions'];
 }) {
     const actions = useTranscriptSelectionActions();
     return (
@@ -52,7 +56,7 @@ function ToolbarHarness(props: {
                 onSendToSession={props.onSend}
                 formatSelection={props.formatSelection}
                 selectionUnavailableText={props.selectionUnavailableText}
-                additionalAction={props.additionalAction}
+                additionalActions={props.additionalActions}
                 maxWidth={props.maxWidth}
             />
         </>
@@ -129,37 +133,59 @@ describe('TranscriptSelectionToolbar', () => {
 
         await pressByTestId(screen, 'enter-a');
 
+        // Every full-width host between the pill and transcript must pass the empty band through.
+        const wrappers = screen.findAll(node => typeof node.type === 'string'
+            && node.props.style?.width === '100%');
+        expect(wrappers.length).toBeGreaterThan(0);
+        for (const wrapper of wrappers) expect(wrapper.props.pointerEvents).toBe('box-none');
+
         const countNode = screen.findByTestId('transcript-selection-toolbar-count');
         expect(countNode).not.toBeNull();
-        expect(countNode!.props.children).toBe('1 message selected');
+        expect(countNode!.props.accessibilityLabel).toBe('1 message selected');
         expect(findAllPressablesByTestId(screen, 'transcript-selection-copy')).toHaveLength(1);
-        expect(findAllPressablesByTestId(screen, 'transcript-selection-select-all')).toHaveLength(1);
+        // D3: Select all lives in the count chip menu, leaving the bar for verbs.
+        expect(screen.root.findAllByType(DropdownMenu).some(menu => menu.props.items.some((item: { testID?: string }) => item.testID === 'transcript-selection-select-all'))).toBe(true);
         expect(findAllPressablesByTestId(screen, 'transcript-selection-cancel')).toHaveLength(1);
     });
 
-    it('draws the one shared selection bar: count, Copy · Send · Ask Agent (primary) · Select all, then ✕', async () => {
+    it('offers Select all from the count only while some message is still unselected, as the Sessions bar does', async () => {
+        const screen = await renderToolbar();
+        const offersSelectAll = () => screen.root.findAllByType(DropdownMenu)
+            .some(menu => menu.props.items.some((item: { testID?: string }) => item.testID === 'transcript-selection-select-all'));
+
+        await pressByTestId(screen, 'enter-a');
+        expect(offersSelectAll()).toBe(true);
+
+        await pressByTestId(screen, 'toggle-b');
+        expect(offersSelectAll()).toBe(false);
+    });
+
+    it('draws the one shared selection bar: count, Copy · Ask Agent (primary) · Select all, ⋯ holding Send, then ✕', async () => {
         const screen = await renderToolbar({
             maxWidth: 320,
             sendEnabled: true,
             onSend: vi.fn(),
-            additionalAction: {
+            additionalActions: [{
                 testID: 'discussion-selection-ask-agent',
                 label: 'Ask Agent',
+                primary: true,
                 onPress: vi.fn(),
-            },
+            }],
         });
 
         await pressByTestId(screen, 'enter-a');
 
         for (const testID of [
             'transcript-selection-copy',
-            'transcript-selection-send',
             'discussion-selection-ask-agent',
-            'transcript-selection-select-all',
             'transcript-selection-cancel',
         ]) {
             expect(findAllPressablesByTestId(screen, testID)).toHaveLength(1);
         }
+        // With a caller's primary, the bar keeps one primary: Send to session waits under ⋯ (CR5).
+        expect(findAllPressablesByTestId(screen, 'transcript-selection-send')).toHaveLength(0);
+        expect(screen.findAll((node) => node.props?.hasPopup === 'menu' && typeof node.props.onPress === 'function').length)
+            .toBeGreaterThan(0);
         // The ✕ is named for assistive technology rather than printed.
         expect(findPressableByTestId(screen, 'transcript-selection-cancel').props.accessibilityLabel).toBe('Exit selection mode');
     });
@@ -187,7 +213,7 @@ describe('TranscriptSelectionToolbar', () => {
         expect(feedbackNode!.props.children).toBe('Copied');
         const countNode = screen.findByTestId('transcript-selection-toolbar-count');
         expect(countNode).not.toBeNull();
-        expect(countNode!.props.children).toBe('2 messages selected');
+        expect(countNode!.props.accessibilityLabel).toBe('2 messages selected');
 
         await pressByTestId(screen, 'transcript-selection-cancel');
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.testID === 'transcript-selection-toolbar')).toHaveLength(0);
@@ -235,11 +261,12 @@ describe('TranscriptSelectionToolbar', () => {
     it('mounts one canonical additional selection action with the selected rows', async () => {
         const onPress = vi.fn();
         const screen = await renderToolbar({
-            additionalAction: {
+            additionalActions: [{
                 testID: 'discussion-selection-ask-agent',
                 label: 'Ask Agent',
+                primary: true,
                 onPress,
-            },
+            }],
         });
 
         await pressByTestId(screen, 'enter-a');
@@ -255,7 +282,7 @@ describe('TranscriptSelectionToolbar', () => {
             selectionUnavailableText: 'Selected message identity unavailable',
             sendEnabled: true,
             onSend: vi.fn(),
-            additionalAction: { testID: 'discussion-selection-ask-agent', label: 'Ask Agent', onPress },
+            additionalActions: [{ testID: 'discussion-selection-ask-agent', label: 'Ask Agent', primary: true, onPress }],
         });
 
         await pressByTestId(screen, 'enter-a');
@@ -263,7 +290,6 @@ describe('TranscriptSelectionToolbar', () => {
         expect(screen.findByTestId('transcript-selection-unavailable')?.props.children)
             .toBe('Selected message identity unavailable');
         expect(isDisabled(findPressableByTestId(screen, 'transcript-selection-copy'))).toBe(true);
-        expect(isDisabled(findPressableByTestId(screen, 'transcript-selection-send'))).toBe(true);
         expect(isDisabled(findPressableByTestId(screen, 'discussion-selection-ask-agent'))).toBe(true);
     });
 });

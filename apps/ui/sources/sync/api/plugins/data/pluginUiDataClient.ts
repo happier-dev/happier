@@ -1,4 +1,4 @@
-import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { encodePluginCollectionIndexTuplePrefixV1, getPluginCollectionScalarKindV1, normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginAccountCollectionContributionV1Schema } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
@@ -6,11 +6,12 @@ import {
     PluginError,
     type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/host/registration';
+import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import type {
     PluginAccountCollectionDefinition,
     PluginAccountCollectionForDefinition,
     PluginAccountCollectionValue,
+    PluginCollectionQuery,
 } from '@happier-dev/plugin-sdk/collections';
 import type {
     PluginUiDataClient,
@@ -26,14 +27,17 @@ import {
     createActivePluginAccountKvClient,
 } from './activePluginAccountKvClient';
 import {
+    createActivePluginCollectionClient,
     createActivePluginCollectionClientForContractRef,
     prepareCollectionOperation,
+    type ActivePluginCollectionClientV1,
     type ActivePluginCollectionClientForContractRefOutcomeV1,
     type ActivePluginCollectionRejectedV1,
     type ActivePluginCollectionUnavailableReasonV1,
 } from './activePluginCollectionClient';
 import { createActivePluginCollectionUiQueryPager } from './queryPluginCollectionUiQuery';
-import { registerActivePluginCollectionChangeWatch } from './pluginCollectionChangeWatch';
+import { captureActivePluginCollectionReadBasis, registerActivePluginCollectionChangeWatch, registerActivePluginAccountDataChangeWatch } from './pluginCollectionChangeWatch';
+import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { fetchCurrentChangesCursor } from '@/sync/api/session/apiChanges';
 import { ensureActivePluginAccountCollectionContract } from '@/sync/api/plugins/availability/ensureActivePluginAccountCollectionContract';
 
@@ -131,26 +135,72 @@ function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1): Pl
  * schema surface AND the migration callbacks a declaration may carry. The
  * daemon binds its declared collections through exactly this call, so a surface
  * and its daemon side resolve the same contract digest for the same value.
+ *
+ * A definition is a plugin module's static value: plugins call
+ * `collection(DEFINITION)` per operation from a fresh binding per Action
+ * invocation, and each normalization digests the whole contract. So the
+ * result is held per definition object, as the daemon's binding does
+ * (`accountPluginDataStorage.ts`, `admitted.definitions`). Admission still
+ * checks the ref against the current release on every operation.
+ *
+ * The hosted-web bridge parses the declaration out of each message, so its
+ * objects are never reused. Those also hit by content: one entry per plugin
+ * Collection, keyed by the projected declaration's JSON text (a walk, not the
+ * contract digest). A changed declaration replaces the entry.
  */
-function normalizeCollectionDefinitionRef(
+type PreparedCollectionDefinition = ReturnType<typeof prepareCollectionDefinition>;
+const normalizedDefinitions = new WeakMap<object, Map<string, PreparedCollectionDefinition>>();
+const declaredDefinitions = new Map<string, Readonly<{ text: string; prepared: PreparedCollectionDefinition }>>();
+
+function normalizeCollectionDefinition(
     pluginId: string,
     definition: PluginAccountCollectionDefinition,
-): PluginCollectionContractRefV1 | null {
-    const contribution = PluginAccountCollectionContributionV1Schema.safeParse(
-        projectPluginAccountCollectionDeclaration(definition.id, definition),
-    );
+) {
+    let byPlugin = normalizedDefinitions.get(definition);
+    if (!byPlugin) {
+        byPlugin = new Map();
+        normalizedDefinitions.set(definition, byPlugin);
+    }
+    if (!byPlugin.has(pluginId)) byPlugin.set(pluginId, prepareDeclaredCollectionDefinition(pluginId, definition));
+    return byPlugin.get(pluginId)!;
+}
+
+function prepareDeclaredCollectionDefinition(
+    pluginId: string,
+    definition: PluginAccountCollectionDefinition,
+): PreparedCollectionDefinition {
+    const declaration = projectPluginAccountCollectionDeclaration(definition.id, definition);
+    let text: string;
+    try {
+        text = JSON.stringify(declaration);
+    } catch {
+        return prepareCollectionDefinition(pluginId, declaration);
+    }
+    const key = JSON.stringify([pluginId, String(definition.id)]);
+    const held = declaredDefinitions.get(key);
+    if (held?.text === text) return held.prepared;
+    const prepared = prepareCollectionDefinition(pluginId, declaration);
+    declaredDefinitions.set(key, { text, prepared });
+    return prepared;
+}
+
+function prepareCollectionDefinition(
+    pluginId: string,
+    declaration: ReturnType<typeof projectPluginAccountCollectionDeclaration>,
+) {
+    const contribution = PluginAccountCollectionContributionV1Schema.safeParse(declaration);
     if (!contribution.success) return null;
     try {
         const contract = normalizePluginAccountCollectionContractV1({
             pluginId,
             contribution: contribution.data,
         });
-        return {
+        return { contract, ref: {
             pluginId: contract.pluginId,
             collectionId: contract.collectionId,
             schemaVersion: contract.schemaVersion,
             contractDigest: contract.contractDigest,
-        };
+        } satisfies PluginCollectionContractRefV1 };
     } catch {
         return null;
     }
@@ -177,11 +227,9 @@ type ResolvedCollection<TValue extends PluginAccountCollectionValue<PluginAccoun
 >;
 
 /**
- * The RN/RNW direct Data adapter for a surface or Account Action. Availability admits
- * only an immutable current-release ref, the existing Data client reads that
- * ref through its authenticated route, and all row/query semantics remain in
- * the Data owner. This adapter keeps neither a contract cache nor an Account
- * epoch; every operation rechecks the captured lifetime and current admission.
+ * The RN/RNW direct Data adapter for a surface or Account Action. Availability
+ * checks the current release and the Data routes admit the exact reader or
+ * writer ref. Each operation uses the binding's captured Account lifetime.
  */
 type PluginUiDataBindingInput = Readonly<{
     pluginId: string;
@@ -192,6 +240,13 @@ type PluginUiDataBindingInput = Readonly<{
 }>;
 
 function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
+    // New observations start after the last snapshot acquired by this binding.
+    // Incumbent observations advance only through their own matching read.
+    let acquisitionCursor: number | undefined;
+    const queryReadBasis = (request: PluginCollectionQuery) => {
+        const { cursor: _cursor, limit: _limit, ...selection } = request;
+        return { owner: input, key: stableJsonStringify({ ...selection, prefix: request.prefix ?? [] }) };
+    };
     const assertBindingCurrent = (signal?: AbortSignal) => {
         assertCurrent(input.accountLifetime, input.signal);
         assertCurrent(input.accountLifetime, signal);
@@ -267,11 +322,52 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
     const collection = <TDefinition extends PluginAccountCollectionDefinition>(
         definition: TDefinition,
     ): PluginAccountCollectionForDefinition<TDefinition> => {
-        const requested = normalizeCollectionDefinitionRef(input.pluginId, definition);
-        if (!requested) {
+        const normalized = normalizeCollectionDefinition(input.pluginId, definition);
+        if (!normalized) {
             throw dataError(COLLECTION_UNDECLARED_CODE, 'The requested Account Collection is not declared');
         }
+        const requested = normalized.ref;
+        let rowReader: Pick<ActivePluginCollectionClientV1<PluginAccountCollectionValue<TDefinition>>, 'get' | 'query'> | undefined;
+        const acquireRowReader = async (signal?: AbortSignal) => {
+            await ensureCollectionAdmitted({ ref: requested }, signal);
+            admit(requested, signal);
+            // The exact get/query endpoint decides reader compatibility in its
+            // row snapshot. The compiled definition supplies only the decoder.
+            return rowReader ??= createActivePluginCollectionClient<PluginAccountCollectionValue<TDefinition>>({
+                contract: normalized.contract,
+                access: 'readOnly',
+                accountLifetime: input.accountLifetime,
+                assertAdmitted: () => { admit(requested); },
+                signal: input.signal,
+            });
+        };
         return Object.freeze<PluginAccountCollectionForDefinition<TDefinition>>({
+            sharing: Object.freeze<PluginAccountCollectionForDefinition<TDefinition>['sharing']>({
+                async setGrant(rowId, request, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
+                    return await active.client.sharing.setGrant(rowId, request, options);
+                },
+                async listGrants(rowId, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal, false);
+                    return await active.client.sharing.listGrants(rowId, options);
+                },
+                async revokeGrant(rowId, request, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
+                    return await active.client.sharing.revokeGrant(rowId, request, options);
+                },
+                async sharedWithMe(request, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal, false);
+                    return await active.client.sharing.sharedWithMe(request, options);
+                },
+                async get(address, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal, false);
+                    return await active.client.sharing.get(address, options);
+                },
+                async put(request, options) {
+                    const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
+                    return await active.client.sharing.put(request, options);
+                },
+            }),
             watch(request, listener) {
                 admit(requested);
                 if (!('kind' in request) && !definition.indexes.some(index => index.id === request.index)) {
@@ -282,6 +378,20 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 if (row?.success === false) {
                     throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection watch names an invalid row');
                 }
+                const indexSelection = 'kind' in request ? undefined : (() => {
+                    const index = normalized.contract.indexes.find(index => index.id === request.index)!;
+                    try {
+                        return { indexId: index.id, prefixes: (request.prefixes ?? [request.prefix ?? []]).map(prefix => {
+                            if (prefix.length > index.fields.length) throw new Error('Invalid index prefix');
+                            const encoded = encodePluginCollectionIndexTuplePrefixV1({ fields: prefix.map((value, position) => {
+                                const field = index.fields[position]!;
+                                return { value, direction: field.direction,
+                                    kind: getPluginCollectionScalarKindV1({ schema: normalized.contract.schema, field: field.field }) };
+                            }) });
+                            return [...encoded].map(byte => byte.toString(16).padStart(2, '0')).join('');
+                        }) };
+                    } catch { throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection watch has an invalid index prefix'); }
+                })();
                 const controller = new AbortController();
                 let disposed = false;
                 let retirement: Readonly<{ dispose(): void }> | undefined;
@@ -307,8 +417,12 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 watch = registerActivePluginCollectionChangeWatch({
                     pluginId: requested.pluginId,
                     collectionId: requested.collectionId,
+                    contractDigest: requested.contractDigest,
+                    ...(indexSelection ? { indexSelection } : {}),
                     ...(row?.success ? { rowId: row.data } : {}),
                     lifetime: input.accountLifetime,
+                    ...(!('kind' in request) ? { readBasis: queryReadBasis(request) } : {}),
+                    ...(acquisitionCursor === undefined ? {} : { acquisitionCursor }),
                     onInvalidated(invalidation) {
                         if (disposed) return;
                         try {
@@ -350,8 +464,8 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 throw unavailableError(outcome.reason);
             },
             async get(rowId, options) {
-                const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal, false);
-                const outcome = await active.client.get(rowId, options);
+                const reader = await acquireRowReader(options?.signal);
+                const outcome = await reader.get(rowId, options);
                 admit(requested, options?.signal);
                 if (outcome.status === 'ready') {
                     return outcome.row;
@@ -427,31 +541,40 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 throw unavailableError(outcome.reason);
             },
             async query(request, options) {
-                const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal, false);
-                const outcome = await active.client.query({
-                    indexId: request.index,
-                    ...(request.prefix ? { prefix: request.prefix } : {}),
-                    ...(request.range ? { range: request.range } : {}),
-                    order: request.order,
-                    ...(request.cursor ? { cursor: request.cursor } : {}),
-                    ...(request.limit ? { limit: request.limit } : {}),
-                }, options);
-                admit(requested, options?.signal);
-                if (outcome.status === 'ready') {
-                    return Object.freeze({
-                        rows: outcome.rows.map((row) => Object.freeze({
-                            rowId: row.rowId,
-                            revision: row.revision,
-                            value: row.value,
-                        })),
-                        ...(outcome.nextCursor ? { nextCursor: outcome.nextCursor } : {}),
-                        changeCursor: outcome.changeCursor,
-                    });
-                }
-                if (outcome.status === 'rejected') {
-                    throw rejectedError(outcome);
-                }
-                throw unavailableError(outcome.reason);
+                const commitReadBasis = request.cursor === undefined ? captureActivePluginCollectionReadBasis({
+                    pluginId: requested.pluginId, collectionId: requested.collectionId,
+                    lifetime: input.accountLifetime, readBasis: queryReadBasis(request),
+                }) : undefined;
+                try {
+                    const reader = await acquireRowReader(options?.signal);
+                    const outcome = await reader.query({
+                        indexId: request.index,
+                        ...(request.prefix ? { prefix: request.prefix } : {}),
+                        ...(request.prefixes === undefined ? {} : { prefixes: request.prefixes }),
+                        ...(request.range ? { range: request.range } : {}),
+                        order: request.order,
+                        ...(request.cursor ? { cursor: request.cursor } : {}),
+                        ...(request.limit ? { limit: request.limit } : {}),
+                    }, options);
+                    admit(requested, options?.signal);
+                    if (outcome.status === 'ready') {
+                        acquisitionCursor = Math.max(acquisitionCursor ?? 0, outcome.changeCursor);
+                        commitReadBasis?.(outcome.changeCursor);
+                        return Object.freeze({
+                            rows: outcome.rows.map((row) => Object.freeze({
+                                rowId: row.rowId,
+                                revision: row.revision,
+                                value: row.value,
+                            })),
+                            ...(outcome.nextCursor ? { nextCursor: outcome.nextCursor } : {}),
+                            changeCursor: outcome.changeCursor,
+                        });
+                    }
+                    if (outcome.status === 'rejected') {
+                        throw rejectedError(outcome);
+                    }
+                    throw unavailableError(outcome.reason);
+                } finally { commitReadBasis?.(); }
             },
             async batch(operations, options) {
                 const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
@@ -526,6 +649,17 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
     return Object.freeze({
         collection,
         openCollectionQuery,
+        async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: Parameters<PluginUiDataClient['watchAccountData']>[1], options?: Readonly<{ signal?: AbortSignal }>) {
+            assertBindingCurrent(options?.signal);
+            const watch = registerActivePluginAccountDataChangeWatch({ pluginId: input.pluginId, selection,
+                lifetime: input.accountLifetime, onInvalidated: listener });
+            const cancellation = mergeAbortSignals([input.signal, options?.signal]);
+            const signal = cancellation.signal;
+            const dispose = () => { watch.dispose(); signal?.removeEventListener('abort', dispose); cancellation.dispose(); };
+            signal?.addEventListener('abort', dispose, { once: true });
+            if (signal?.aborted) dispose();
+            return Object.freeze({ dispose });
+        },
         accountKv: createActivePluginAccountKvClient({
             pluginId: input.pluginId,
             accountLifetime: input.accountLifetime,

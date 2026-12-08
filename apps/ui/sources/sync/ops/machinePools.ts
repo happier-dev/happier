@@ -4,17 +4,26 @@ import type {
     MachinePoolActionIdV1,
     MachinePoolActionInputV1,
     MachinePoolActionOutputV1,
+} from '@happier-dev/protocol/machines/pools/actionsV1';
+import type {
     MachinePoolCreateInputV1,
     MachinePoolDeleteInputV1,
+    MachinePoolMemberEligibilityV1,
     MachinePoolResolveInputV1,
     MachinePoolResolveResultV1,
     MachinePoolUpdateInputV1,
     MachinePoolViewV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/machines/pools/v1';
 import { randomUUID } from '@/platform/randomUUID';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
-import { isActionAccountScopeChangedError, withDefaultActionExecuteContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
+import { executeBeforeDefaultActionCapture, withDefaultActionExecuteContext } from '@/sync/ops/actions/lazyDefaultActionExecutor';
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { storage } from '@/sync/domains/state/storage';
+import {
+    createMachinePoolPrivateLabelClientForAccount,
+    openMachinePoolPrivateViewV1,
+} from './machinePoolPrivateLabelProjection';
 
 /** A refusal from the shared Action front door: this intent never reached the Home. */
 export class MachinePoolActionRefusedError extends Error {
@@ -57,18 +66,39 @@ function machinePoolActionRequestId<TActionId extends MachinePoolActionIdV1>(
     return `${actionId}:${accountId}`;
 }
 
+type MachinePoolActionConsumeContext = Readonly<{
+    sourceServerId: string;
+    sourceAccountId: string;
+    assertCurrent: () => void;
+}>;
+
 async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1, TResult>(
     serverId: string,
     actionId: TActionId,
     input: MachinePoolActionInputV1<TActionId>,
-    consume: (result: MachinePoolActionOutputV1<TActionId>, sourceServerId: string, sourceAccountId: string) => TResult,
+    consume: (result: MachinePoolActionOutputV1<TActionId>, context: MachinePoolActionConsumeContext) => TResult | Promise<TResult>,
     onStart?: (sourceServerId: string, sourceAccountId: string) => void,
     expectedAccountId?: string,
     onCurrentError?: (error: unknown) => void,
 ): Promise<TResult> {
     const normalizedServerId = serverId.trim();
     if (!normalizedServerId) throw new Error('action_home_not_found');
-    return await withDefaultActionExecuteContext(undefined, {
+    return executeBeforeDefaultActionCapture(actionId, input, { surface: 'ui', serverId: normalizedServerId, expectedAccountId },
+        async outcome => {
+            if (!outcome.ok) throw new MachinePoolActionRefusedError(outcome.errorCode ?? 'unsupported_action');
+            const binding = await resolveServerCredentialAccountScope(normalizedServerId);
+            if (binding.kind !== 'bound' || !binding.lifetime || expectedAccountId !== undefined && binding.scope.accountId !== expectedAccountId) {
+                throw new Error('action_account_scope_changed');
+            }
+            const { scope: { serverId: sourceServerId, accountId: sourceAccountId }, lifetime } = binding;
+            storage.getState().beginMachinePoolAccountScope(sourceServerId, sourceAccountId);
+            onStart?.(sourceServerId, sourceAccountId);
+            return consume(outcome.result as MachinePoolActionOutputV1<TActionId>, {
+                sourceServerId, sourceAccountId, assertCurrent: () => {
+                    if (!lifetime.isCurrent()) throw new Error('action_account_scope_changed');
+                },
+            });
+        }, () => withDefaultActionExecuteContext(undefined, {
         serverId: normalizedServerId,
         ...(expectedAccountId !== undefined ? { expectedAccountId } : {}),
         ...(onCurrentError !== undefined ? { onCurrentError } : {}),
@@ -76,6 +106,7 @@ async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1,
         account.assertCurrent();
         storage.getState().beginMachinePoolAccountScope(account.serverId, account.accountId);
         onStart?.(account.serverId, account.accountId);
+        const labels = createMachinePoolPrivateLabelClientForAccount(account);
         const outcome = await executor.execute(actionId, input, {
             surface: 'ui',
             serverId: account.serverId,
@@ -86,7 +117,11 @@ async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1,
         if (!outcome.ok) {
             const parsedDetail = MachinePoolErrorV1Schema.safeParse(outcome.details);
             if (parsedDetail.success) {
-                throw new MachinePoolActionError(machinePoolErrorStatus(parsedDetail.data.code), parsedDetail.data);
+                const currentView = parsedDetail.data.code === 'pool_changed' && parsedDetail.data.current
+                    ? await openMachinePoolPrivateViewV1({ view: parsedDetail.data.current, labels })
+                    : undefined;
+                account.assertCurrent();
+                throw new MachinePoolActionError(machinePoolErrorStatus(parsedDetail.data.code), parsedDetail.data, currentView);
             }
             throw new MachinePoolActionRefusedError(String(outcome.errorCode ?? 'unsupported_action'));
         }
@@ -94,18 +129,39 @@ async function executeMachinePoolAction<TActionId extends MachinePoolActionIdV1,
         if (approval.success) throw new MachinePoolActionApprovalPendingError(approval.data.artifactId);
         const result = outcome.result as MachinePoolActionOutputV1<TActionId>;
         account.assertCurrent();
-        return consume(result, account.serverId, account.accountId);
-    });
+        return await consume(result, {
+            sourceServerId: account.serverId,
+            sourceAccountId: account.accountId,
+            assertCurrent: () => account.assertCurrent(),
+        });
+    }));
 }
+
+export type MachinePoolCreateDraftV1 = Omit<MachinePoolCreateInputV1, 'poolId' | 'name' | 'description'> & Readonly<{
+    poolId?: string;
+    name: string;
+    description?: string | null;
+}>;
+
+export type MachinePoolUpdateDraftV1 = Omit<MachinePoolUpdateInputV1, 'name' | 'description'> & Readonly<{
+    name: string;
+    description?: string | null;
+}>;
 
 export async function refreshMachinePools(serverId: string): Promise<readonly MachinePoolViewV1[]> {
     const normalizedServerId = serverId.trim();
     if (!normalizedServerId) return [];
     let baseline: readonly MachinePoolViewV1[] = [];
     try {
-        return await executeMachinePoolAction(normalizedServerId, 'machines.pools.list', {}, (result, sourceServerId, sourceAccountId) => {
-            storage.getState().replaceMachinePools(result.pools, { sourceServerId, sourceAccountId, baseline });
-            return result.pools;
+        return await executeMachinePoolAction(normalizedServerId, 'machines.pools.list', {}, async (result, context) => {
+            const pools = result.pools;
+            context.assertCurrent();
+            storage.getState().replaceMachinePools(pools, {
+                sourceServerId: context.sourceServerId,
+                sourceAccountId: context.sourceAccountId,
+                baseline,
+            });
+            return pools;
         }, (sourceServerId) => {
             storage.getState().setMachinePoolListStatus(sourceServerId, 'loading');
             baseline = storage.getState().machinePoolListByServerId[sourceServerId] ?? [];
@@ -120,24 +176,46 @@ export async function refreshMachinePools(serverId: string): Promise<readonly Ma
     }
 }
 
-export async function createMachinePool(serverId: string, input: Omit<MachinePoolCreateInputV1, 'poolId'> & Readonly<{ poolId?: string }>): Promise<MachinePoolViewV1> {
-    const poolId = input.poolId ?? randomUUID();
-    return await executeMachinePoolAction(serverId, 'machines.pools.create', { ...input, poolId }, (result, sourceServerId, sourceAccountId) => {
-        storage.getState().patchMachinePool(result, { sourceServerId, sourceAccountId });
-        return result;
+/** Reads the server admission owner's decision without changing the saved Pool projection. */
+export async function getMachinePoolMemberEligibility(serverId: string, machineIds: readonly string[]): Promise<readonly MachinePoolMemberEligibilityV1[]> {
+    return await executeMachinePoolAction(serverId, 'machines.pools.list', { memberMachineIds: [...machineIds], projection: 'eligibility' }, (result) => {
+        if (result.memberEligibility === undefined) throw new Error('Machine Pool eligibility is unavailable.');
+        return result.memberEligibility;
     });
 }
 
-export async function updateMachinePool(serverId: string, input: MachinePoolUpdateInputV1): Promise<MachinePoolViewV1> {
-    return await executeMachinePoolAction(serverId, 'machines.pools.update', input, (result, sourceServerId, sourceAccountId) => {
-        storage.getState().patchMachinePool(result, { sourceServerId, sourceAccountId });
-        return result;
+export async function createMachinePool(serverId: string, input: MachinePoolCreateDraftV1): Promise<MachinePoolViewV1> {
+    // The shared executor seals the authored labels for this Account's mode and the Pool audience.
+    return await executeMachinePoolAction(serverId, 'machines.pools.create', { ...input, poolId: input.poolId ?? randomUUID() }, async (result, context) => {
+        const view = result;
+        context.assertCurrent();
+        storage.getState().patchMachinePool(view, {
+            sourceServerId: context.sourceServerId,
+            sourceAccountId: context.sourceAccountId,
+        });
+        return view;
+    });
+}
+
+export async function updateMachinePool(serverId: string, input: MachinePoolUpdateDraftV1): Promise<MachinePoolViewV1> {
+    // An omitted audience is read and pinned by the shared executor before it seals the labels.
+    return await executeMachinePoolAction(serverId, 'machines.pools.update', input, async (result, context) => {
+        const view = result;
+        context.assertCurrent();
+        storage.getState().patchMachinePool(view, {
+            sourceServerId: context.sourceServerId,
+            sourceAccountId: context.sourceAccountId,
+        });
+        return view;
     });
 }
 
 export async function deleteMachinePool(serverId: string, input: MachinePoolDeleteInputV1): Promise<void> {
-    await executeMachinePoolAction(serverId, 'machines.pools.delete', input, (_result, sourceServerId, sourceAccountId) => {
-        storage.getState().removeMachinePool(input.poolId, { sourceServerId, sourceAccountId });
+    await executeMachinePoolAction(serverId, 'machines.pools.delete', input, (_result, context) => {
+        storage.getState().removeMachinePool(input.poolId, {
+            sourceServerId: context.sourceServerId,
+            sourceAccountId: context.sourceAccountId,
+        });
     });
 }
 

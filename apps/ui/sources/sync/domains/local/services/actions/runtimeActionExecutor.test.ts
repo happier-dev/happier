@@ -9,20 +9,26 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     return createServerScopedMachineRpcBoundaryMock(relocationBoundary.rpc);
 });
 
-import { REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL } from '@happier-dev/protocol';
+import { DaemonLocalServicePublicPreviewStatusRequestV1Schema, REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL,
+    type DaemonLocalServicePublicPreviewStatusRequestV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type {
     DaemonLocalServicePreviewOpenOrCreateResponseV1,
     DaemonLocalServicePreviewRevokeResponseV1,
-    DaemonLocalServicePublicPreviewCreateResponseV1,
-    LocalServiceActionResultV1,
-    LocalServiceInventorySnapshotV1,
-    LocalServiceLauncherSnapshotV1,
     LocalServicePreviewResourceV1,
-    LocalServicePreviewSnapshotV1,
+    LocalServicePreviewSnapshotV1} from '@happier-dev/protocol/local/services/preview/v1';
+import type {
+    DaemonLocalServicePublicPreviewCreateResponseV1,
     LocalServicePublicExposureV1,
-    LocalServicePublicPreviewSnapshotV1,
+    LocalServicePublicPreviewSnapshotV1} from '@happier-dev/protocol/local/services/public/v1';
+import type {
+    LocalServiceActionResultV1} from '@happier-dev/protocol/local/services/actions/v1';
+import type {
+    LocalServiceInventorySnapshotV1} from '@happier-dev/protocol/local/services/inventory/v1';
+import type {
+    LocalServiceLauncherSnapshotV1} from '@happier-dev/protocol/local/services/launcher/v1';
+import type {
     RuntimeActionExecuteArgs,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/actions/executor/types';
 import { createDefaultRuntimeActionExecutor } from '@/sync/ops/actions/defaultRuntimeActionExecutor';
 import { storage } from '@/sync/domains/state/storageStore';
 
@@ -227,7 +233,7 @@ describe('UI local-services runtime action executor', () => {
             ], organizations: [], relationships: [], revisionsByPhysicalKey: {} });
             const execute = createDefaultRuntimeActionExecutor();
             const args = runtimeArgs({ actionId: 'projects.service.relocate', input: {
-                workspace: { serverId: scope.serverId, refId: 'source-ref' }, serviceName: 'web', requestId: 'move-1',
+                workspace: { serverId: scope.serverId, refId: 'source-ref' }, sourceMachineId: 'source-controller', serviceName: 'web', requestId: 'move-1',
                 currentTarget: { kind: 'managed_service', managedServiceId: 'native-old', machineId: 'source-controller' },
                 destination: { kind: 'primary' },
                 selectedTarget: { machineId: 'source-controller' },
@@ -261,7 +267,7 @@ describe('UI local-services runtime action executor', () => {
         };
         const fallbackMachine = vi.fn(() => 'session-machine');
         const execute = createLocalServicesRuntimeActionExecutor({ readWorkspaceRefs, resolveMachineId: fallbackMachine });
-        const request = { workspace: { serverId: scope.serverId, refId: 'source-ref' }, serviceName: 'web', requestId: 'move-1',
+        const request = { workspace: { serverId: scope.serverId, refId: 'source-ref' }, sourceMachineId: 'source-controller', serviceName: 'web', requestId: 'move-1',
             currentTarget: { kind: 'managed_service' as const, managedServiceId: 'native-old', machineId: 'old-worker' },
             destination: { kind: 'workers' as const, destination: { kind: 'machine' as const, machineId: 'new-worker' } },
             selectedTarget: { machineId: 'new-worker' },
@@ -379,10 +385,7 @@ describe('UI local-services runtime action executor', () => {
         expect(mod?.createLocalServicesRuntimeActionExecutor).toBeTypeOf('function');
         if (!mod?.createLocalServicesRuntimeActionExecutor) return;
 
-        const executeLocalServiceAction = vi.fn(async () => ({ ok: false as const, reason: 'unavailable' as const }));
-        const execute = mod.createLocalServicesRuntimeActionExecutor({
-            executeLocalServiceAction,
-        });
+        const execute = mod.createLocalServicesRuntimeActionExecutor();
 
         await expect(execute(runtimeArgs({
             actionId: 'localServices.actions.copyUrl',
@@ -397,18 +400,17 @@ describe('UI local-services runtime action executor', () => {
             errorCode: 'runtime_action_disabled',
             error: 'runtime_action_disabled:localServices:local_services_action_unavailable',
         });
-        expect(executeLocalServiceAction).toHaveBeenCalledOnce();
     });
 
-    it('returns local service action results from the injected action client', async () => {
+    it('returns local service action results from the original Account Machine transport', async () => {
         const mod = await import('./runtimeActionExecutor').catch(() => null);
 
         expect(mod?.createLocalServicesRuntimeActionExecutor).toBeTypeOf('function');
         if (!mod?.createLocalServicesRuntimeActionExecutor) return;
 
-        const executeLocalServiceAction = vi.fn(async () => ({ ok: true as const, result: actionResult }));
+        const executeOnMachine = vi.fn(async () => actionResult);
         const execute = mod.createLocalServicesRuntimeActionExecutor({
-            executeLocalServiceAction,
+            executeOnMachine,
         });
 
         await expect(execute(runtimeArgs({
@@ -428,9 +430,9 @@ describe('UI local-services runtime action executor', () => {
         expect(mod?.createLocalServicesRuntimeActionExecutor).toBeTypeOf('function');
         if (!mod?.createLocalServicesRuntimeActionExecutor) return;
 
-        const executeLocalServiceAction = vi.fn(async () => ({ ok: true as const, result: actionResult }));
+        const executeOnMachine = vi.fn(async () => actionResult);
         const execute = mod.createLocalServicesRuntimeActionExecutor({
-            executeLocalServiceAction,
+            executeOnMachine,
         });
 
         await expect(execute(runtimeArgs({
@@ -451,7 +453,25 @@ describe('UI local-services runtime action executor', () => {
             errorCode: 'invalid_parameters',
             error: 'invalid_parameters',
         });
-        expect(executeLocalServiceAction).not.toHaveBeenCalled();
+        expect(executeOnMachine).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['localServices.actions.stopManaged', 'stop_managed'],
+        ['localServices.actions.restartManaged', 'restart_managed'],
+        ['localServices.actions.forget', 'forget'],
+    ] as const)('keeps %s on the original Account Machine transport and preserves its refusal', async (actionId, action) => {
+        const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const refusal = { ok: false as const, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable' };
+        const executeOnMachine = vi.fn(async () => refusal);
+        const execute = createLocalServicesRuntimeActionExecutor({ executeOnMachine });
+        expect(await execute(runtimeArgs({ actionId, input: {
+            requestId: 'control-on-worker', action, force: false, confirmationNonce: 'reviewed-control',
+            target: { kind: 'managed_service', machineId: 'worker', managedServiceId: 'owned-service' },
+        }, context: { surface: 'ui', actionRequestId: 'control-on-worker' } }))).toEqual(refusal);
+        expect(executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({ context: expect.objectContaining({
+            actionRequestId: 'control-on-worker', externalActionTarget: { kind: 'machine', machineId: 'worker' },
+        }) }));
     });
 
     it('maps localServices.launcher.start to the injected launcher start route', async () => {
@@ -683,12 +703,13 @@ describe('UI local-services runtime action executor', () => {
 
         await expect(execute(runtimeArgs({
             actionId: 'localServices.publicPreview.status',
-            input: { previewId: 'preview_1' },
+            input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1' },
             context: { surface: 'ui', defaultSessionId: 'session_1', serverId: 'server_1' },
         }))).resolves.toEqual(publicPreviewSnapshot);
         await expect(execute(runtimeArgs({
             actionId: 'localServices.publicPreview.create',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 mode: 'secret_link',
@@ -700,6 +721,7 @@ describe('UI local-services runtime action executor', () => {
         await expect(execute(runtimeArgs({
             actionId: 'localServices.publicPreview.revoke',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 exposureId: 'public_preview_1',
@@ -717,6 +739,7 @@ describe('UI local-services runtime action executor', () => {
         await expect(execute(runtimeArgs({
             actionId: 'localServices.publicPreview.copyUrl',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 exposureId: 'public_preview_1',
@@ -794,6 +817,32 @@ describe('UI local-services runtime action executor', () => {
         });
     });
 
+    it('retains the exact current-service binding when reading public-preview status', async () => {
+        const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const serviceTarget = {
+            kind: 'managed_service' as const, managedServiceId: 'managed_1', machineId: 'machine_1', cwd: '/workspace/app',
+            declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } },
+        };
+        const input = { machineId: 'machine_1', serviceTarget, previewId: 'preview_1' };
+        let received: DaemonLocalServicePublicPreviewStatusRequestV1 | undefined;
+        const snapshot = { ...publicPreviewSnapshot, exposures: [] };
+        const execute = createLocalServicesRuntimeActionExecutor({
+            resolveMachineId: () => 'machine_1',
+            fetchPublicPreviewStatus: async ({ request }) => {
+                received = DaemonLocalServicePublicPreviewStatusRequestV1Schema.parse(request);
+                return { ok: true, snapshot };
+            },
+        });
+        await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.status', input,
+            context: { surface: 'ui', serverId: 'server_1', defaultSessionId: 'unrelated_session' } }))).resolves.toEqual(snapshot);
+        expect(received).toEqual(input);
+        await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.status',
+            input: { ...input, serviceTarget: { ...serviceTarget, machineId: 'other_machine' } },
+            context: { surface: 'ui', serverId: 'server_1' } }))).resolves.toMatchObject({
+            ok: false, errorCode: 'invalid_parameters',
+        });
+    });
+
     it('fails public-preview actions closed when routing is missing or input is invalid', async () => {
         const mod = await import('./runtimeActionExecutor').catch(() => null);
 
@@ -806,7 +855,7 @@ describe('UI local-services runtime action executor', () => {
 
         await expect(execute(runtimeArgs({
             actionId: 'localServices.publicPreview.status',
-            input: { sessionId: 'session_1' },
+            input: { machineId: 'machine_1', sessionId: 'session_1' },
         }))).resolves.toEqual({
             ok: false,
             errorCode: 'runtime_action_disabled',
@@ -815,6 +864,7 @@ describe('UI local-services runtime action executor', () => {
         await expect(execute(runtimeArgs({
             actionId: 'localServices.publicPreview.create',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 mode: 'secret_link',
@@ -838,7 +888,7 @@ describe('UI local-services runtime action executor', () => {
         try {
             const execute = createLocalServicesRuntimeActionExecutor({ resolveMachineId: () => 'machine_1',
                 fetchPublicPreviewStatus: fetchLocalServicePublicPreviewStatusViaMachineRpc });
-            await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.status', input: {},
+            await expect(execute(runtimeArgs({ actionId: 'localServices.publicPreview.status', input: { machineId: 'machine_1' },
                 context: { serverId: 'disabled_public_home' } }))).resolves.toMatchObject({ ok: false,
                 errorCode: 'runtime_action_disabled',
                 error: 'runtime_action_disabled:localServices:local_services_public_preview_feature_disabled',
@@ -862,7 +912,7 @@ describe('UI local-services runtime action executor', () => {
 
         const result = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.status',
-            input: { previewId: 'preview_1' },
+            input: { machineId: 'machine_1', previewId: 'preview_1' },
             context: { surface: 'agent', defaultSessionId: 'session_1', serverId: 'server_1' },
         })) as LocalServicePublicPreviewSnapshotV1;
 
@@ -902,14 +952,14 @@ describe('UI local-services runtime action executor', () => {
 
         const unattributed = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.status',
-            input: { previewId: 'preview_1' },
+            input: { machineId: 'machine_1', previewId: 'preview_1' },
             context: { defaultSessionId: 'session_1', serverId: 'server_1' },
         })) as LocalServicePublicPreviewSnapshotV1;
         expect(unattributed.exposures[0]?.publicUrl).toBe(REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL);
 
         const unknownSurface = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.status',
-            input: { previewId: 'preview_1' },
+            input: { machineId: 'machine_1', previewId: 'preview_1' },
             context: { surface: 'not_a_surface' as never, defaultSessionId: 'session_1', serverId: 'server_1' },
         })) as LocalServicePublicPreviewSnapshotV1;
         expect(unknownSurface.exposures[0]?.publicUrl).toBe(REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL);
@@ -917,6 +967,7 @@ describe('UI local-services runtime action executor', () => {
         const createResult = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.create',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 mode: 'secret_link',
@@ -930,7 +981,7 @@ describe('UI local-services runtime action executor', () => {
 
         const revokeResult = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.revoke',
-            input: { sessionId: 'session_1', previewId: 'preview_1', exposureId: 'public_preview_1' },
+            input: { machineId: 'machine_1', sessionId: 'session_1', previewId: 'preview_1', exposureId: 'public_preview_1' },
             context: { serverId: 'server_1' },
         })) as { snapshot: LocalServicePublicPreviewSnapshotV1 };
         expect(revokeResult.snapshot.exposures[0]?.publicUrl).toBe(REDACTED_LOCAL_SERVICE_PUBLIC_PREVIEW_URL);
@@ -939,7 +990,7 @@ describe('UI local-services runtime action executor', () => {
         // everything unconditionally.
         const uiResult = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.status',
-            input: { previewId: 'preview_1' },
+            input: { machineId: 'machine_1', previewId: 'preview_1' },
             context: { surface: 'ui', defaultSessionId: 'session_1', serverId: 'server_1' },
         })) as LocalServicePublicPreviewSnapshotV1;
         expect(uiResult.exposures[0]?.publicUrl).toBe(publicExposure.publicUrl);
@@ -978,6 +1029,7 @@ describe('UI local-services runtime action executor', () => {
         const createResult = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.create',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 mode: 'secret_link',
@@ -990,6 +1042,7 @@ describe('UI local-services runtime action executor', () => {
         const revokeResult = await execute(runtimeArgs({
             actionId: 'localServices.publicPreview.revoke',
             input: {
+                machineId: 'machine_1',
                 sessionId: 'session_1',
                 previewId: 'preview_1',
                 exposureId: 'public_preview_1',
@@ -1008,14 +1061,53 @@ describe('UI local-services runtime action executor', () => {
         }));
     });
 
+    it('registers a declared Service from a Session without changing its resource binding', async () => {
+        const { resolveLocalServiceBrowserTarget } = await import('../preview/resolveLaunchTarget');
+        const { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema,
+            DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } = await import('@happier-dev/protocol/local/services/preview/v1');
+        const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const serviceTarget = {
+            kind: 'managed_service' as const, machineId: 'machine_1', managedServiceId: 'managed-web',
+            workspaceId: 'workspace_1', cwd: '/workspace',
+            declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } },
+        };
+        const { sessionId: _session, browserTarget: _browser, ...baseResource } = previewResource;
+        const resource = { ...baseResource, serviceTarget, owner: { kind: 'user', id: 'account_1' } };
+        const preview = { ...previewOpenOrCreateResponse.preview, resource };
+        const response = DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.parse({
+            ...previewOpenOrCreateResponse, preview,
+            snapshot: { ...previewLifecycleSnapshot, resources: [resource], previews: [preview] },
+        });
+        // Machine Action transport is the process boundary; producer, executor and strict reader stay real.
+        const executeOnMachine = vi.fn(async (args: RuntimeActionExecuteArgs) => {
+            expect(DaemonLocalServicePreviewOpenOrCreateRequestV1Schema.parse(args.input))
+                .toEqual({ machineId: 'machine_1', serviceTarget });
+            return response;
+        });
+        const execute = createLocalServicesRuntimeActionExecutor({ executeOnMachine, onPreviewSnapshot: () => {} });
+        const result = await resolveLocalServiceBrowserTarget({
+            id: 'project-service:web', source: 'managed_service', machineId: 'machine_1',
+            title: 'web', confidence: 'high', state: 'available', actions: ['register_preview'],
+            sourceClass: { kind: 'managed_service', managedServiceId: 'managed-web' },
+            workspaceId: serviceTarget.workspaceId, cwd: serviceTarget.cwd, declaration: serviceTarget.declaration,
+        }, {
+            serverId: 'server_1', sessionId: 'invoking-session',
+            execute: (request, context) => execute(runtimeArgs({ actionId: 'localServices.preview.openOrCreate',
+                input: request, context: { defaultSessionId: 'invoking-session', ...context } })),
+        });
+        expect(result).toMatchObject({ status: 'succeeded', target: { serviceTarget } });
+        expect(executeOnMachine).toHaveBeenCalledOnce();
+    });
+
     it('dispatches localServices.preview.openOrCreate to the daemon route and publishes the snapshot', async () => {
         const mod = await import('./runtimeActionExecutor');
 
-        const openOrCreatePreview = vi.fn(async () => ({ ok: true as const, response: previewOpenOrCreateResponse }));
+        // The Machine Action transport is outside the UI process.
+        const executeOnMachine = vi.fn(async () => previewOpenOrCreateResponse);
         const onPreviewSnapshot = vi.fn();
         const execute = mod.createLocalServicesRuntimeActionExecutor({
             resolveMachineId: () => 'machine_1',
-            openOrCreatePreview,
+            executeOnMachine,
             onPreviewSnapshot,
         });
 
@@ -1025,14 +1117,7 @@ describe('UI local-services runtime action executor', () => {
             context: { serverId: 'server_1' },
         }))).resolves.toEqual(previewOpenOrCreateResponse);
 
-        expect(openOrCreatePreview).toHaveBeenCalledWith({
-            request: {
-                machineId: 'machine_1',
-                sessionId: 'session_1',
-                inventoryEntryId: 'entry-vite',
-            },
-            serverId: 'server_1',
-        });
+
         // Action-driven invalidation: the returned snapshot is published into the shared store.
         expect(onPreviewSnapshot).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine_1',
@@ -1041,40 +1126,45 @@ describe('UI local-services runtime action executor', () => {
         }));
     });
 
-    it('dispatches localServices.preview.revoke to the daemon route and publishes the refreshed snapshot', async () => {
+    it.each([
+        { binding: 'inventory', serviceTarget: undefined },
+        { binding: 'managed Service', serviceTarget: {
+            kind: 'managed_service' as const, machineId: 'machine_1', managedServiceId: 'managed-web',
+            workspaceId: 'workspace_1', cwd: '/workspace',
+            declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } },
+        } },
+    ])('revokes a $binding preview with its exact binding and publishes the refreshed snapshot', async ({ serviceTarget }) => {
         const mod = await import('./runtimeActionExecutor');
 
-        const revokePreview = vi.fn(async () => ({ ok: true as const, response: previewRevokeResponse }));
+        const executeOnMachine = vi.fn(async () => previewRevokeResponse);
         const onPreviewSnapshot = vi.fn();
         const execute = mod.createLocalServicesRuntimeActionExecutor({
             resolveMachineId: () => 'machine_1',
-            revokePreview,
+            executeOnMachine,
             onPreviewSnapshot,
         });
 
         await expect(execute(runtimeArgs({
             actionId: 'localServices.preview.revoke',
-            input: { previewId: previewResource.previewId },
+            input: { previewId: previewResource.previewId, ...(serviceTarget ? { serviceTarget } : {}) },
         }))).resolves.toEqual(previewRevokeResponse);
 
-        expect(revokePreview).toHaveBeenCalledWith({
-            request: { machineId: 'machine_1', previewId: previewResource.previewId },
-            serverId: undefined,
-        });
+
         expect(onPreviewSnapshot).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'machine_1',
             snapshot: expect.objectContaining({ generatedAt: 5_000 }),
         }));
     });
 
-    it('maps a daemon preview-lifecycle refusal to a stable preview_<reason> disabled code', async () => {
+    it('preserves the Machine Action preview refusal without publishing a snapshot', async () => {
         const mod = await import('./runtimeActionExecutor');
 
-        const openOrCreatePreview = vi.fn(async () => ({ ok: false as const, reason: 'refused:wrong_machine' as const }));
+        const executeOnMachine = vi.fn(async () => ({ ok: false as const, errorCode: 'runtime_action_disabled',
+            error: 'runtime_action_disabled:localServices:local_services_preview_refused:wrong_machine' }));
         const onPreviewSnapshot = vi.fn();
         const execute = mod.createLocalServicesRuntimeActionExecutor({
             resolveMachineId: () => 'machine_1',
-            openOrCreatePreview,
+            executeOnMachine,
             onPreviewSnapshot,
         });
 
@@ -1092,10 +1182,10 @@ describe('UI local-services runtime action executor', () => {
     it('fails localServices.preview.revoke closed when previewId is missing', async () => {
         const mod = await import('./runtimeActionExecutor');
 
-        const revokePreview = vi.fn();
+        const executeOnMachine = vi.fn();
         const execute = mod.createLocalServicesRuntimeActionExecutor({
             resolveMachineId: () => 'machine_1',
-            revokePreview,
+            executeOnMachine,
         });
 
         await expect(execute(runtimeArgs({
@@ -1106,6 +1196,45 @@ describe('UI local-services runtime action executor', () => {
             errorCode: 'invalid_parameters',
             error: 'invalid_parameters',
         });
-        expect(revokePreview).not.toHaveBeenCalled();
+        expect(executeOnMachine).not.toHaveBeenCalled();
+    });
+});
+
+
+describe('Machine refusal disclosure at the Local Services Action boundary (SEC-RU2-1126C)', () => {
+    it.each([
+        { carrier: 'returned', surface: undefined }, { carrier: 'thrown', surface: undefined },
+        { carrier: 'returned', surface: 'ui' }, { carrier: 'thrown', surface: 'ui' },
+    ] as const)('projects a $carrier launcher snapshot refusal for $surface without losing typed evidence', async ({ carrier, surface }) => {
+        // Synthetic review values; only the Machine RPC transport boundary is mocked.
+        const privateProse = 'SYNTHETIC private prose about /home/owner/acme-merger-plan';
+        const refusal = {
+            error: privateProse,
+            errorCode: 'launcher_refused',
+            requestId: 'req_synthetic_1',
+            effectAttempted: false,
+            failureCause: { phase: 'rpc.handler', errorClass: 'RpcError', errorCode: 'peer_unavailable', httpStatus: null },
+            details: { note: privateProse, credential: 'ghp_SYNTHETICTOKEN0000000000000000000000' },
+        };
+        if (carrier === 'returned') relocationBoundary.rpc.mockResolvedValueOnce(refusal);
+        else relocationBoundary.rpc.mockRejectedValueOnce(Object.assign(new Error(privateProse), { rpcErrorCode: 'launcher_refused', ...refusal }));
+        const { fetchLocalServiceLauncherSnapshotViaMachineRpc } = await import('../launch/machineRpc');
+        const { createLocalServicesRuntimeActionExecutor } = await import('./runtimeActionExecutor');
+        const execute = createLocalServicesRuntimeActionExecutor({
+            resolveMachineId: () => 'machine_1',
+            fetchLauncherSnapshot: fetchLocalServiceLauncherSnapshotViaMachineRpc,
+        });
+        const result = await execute({ actionId: 'localServices.launcher.snapshot', input: { sessionId: 'session_1' }, context: { serverId: 'server_1', surface } });
+        if (surface === 'ui') {
+            expect(result).toMatchObject({ details: refusal.details });
+        } else {
+            expect(result).not.toHaveProperty('details');
+            expect(JSON.stringify(result)).not.toContain('acme-merger-plan');
+            expect(JSON.stringify(result)).not.toContain('SYNTHETICTOKEN');
+        }
+        expect(result).toMatchObject({
+            ok: false, errorCode: 'launcher_refused', error: 'launcher_refused',
+            requestId: 'req_synthetic_1', effectAttempted: false, failureCause: refusal.failureCause,
+        });
     });
 });

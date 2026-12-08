@@ -15,7 +15,7 @@ import {
   withShuffledPicture,
   withoutPictureLook,
 } from './atmosphereEdits';
-import { buildHomeAtmosphereControlMutation } from '../atmosphereSettings';
+import { buildHomeAtmosphereControlMutation, homeAtmosphereStorageBinding } from '../atmosphereSettings';
 import { projectAtmosphereEdit } from './projectAtmosphereEdit';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 
@@ -29,14 +29,39 @@ const onPainting: HomeAtmosphere = withPicture(DEFAULT_HOME_ATMOSPHERE, {
 });
 
 describe('Look edits: per-picture memory keeps only what differs from the release look', () => {
+  it('uses the same layout defaults for complete Home and Project edits and preserves explicit place edits', () => {
+    const binding = homeAtmosphereStorageBinding('appearance.homeAtmosphere');
+    if (binding.scope !== 'account' || !('mutate' in binding)) throw new Error('Missing Home mutation owner');
+    const next = { ...DEFAULT_HOME_ATMOSPHERE, picture: { ...DEFAULT_HOME_ATMOSPHERE.picture, layout: 'wallpaper' as const } };
+    expect(binding.mutate(settingsDefaults, next)?.homeAtmosphere?.showOn).toEqual(['home', 'new-session', 'projects', 'sessions', 'pages']);
+    expect(projectAtmosphereEdit(DEFAULT_HOME_ATMOSPHERE, 'home', current => ({ ...current,
+      picture: { ...current.picture, layout: 'wallpaper' } })).showOn).toEqual(['home', 'new-session', 'projects', 'sessions', 'pages']);
+    expect(binding.mutate(settingsDefaults, { ...next, showOn: ['pages'] })?.homeAtmosphere?.showOn).toEqual(['pages']);
+  });
+  it('freezes the currently shown Home when a person creates a project override', () => {
+    const home = { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture' as const };
+    const shown = { kind: 'builtin' as const, id: pictures[1]!.id };
+    const override = projectAtmosphereEdit(home, 'home', value => value, shown);
+    expect(override.picture.ref).toEqual(shown);
+    expect(home.picture.ref).toEqual(DEFAULT_HOME_ATMOSPHERE.picture.ref);
+    expect(projectAtmosphereEdit(home, override, value => ({ ...value, showOn: ['home', 'new-session', 'projects', 'sessions'] })).picture.ref).toEqual(shown);
+    expect(projectAtmosphereEdit(home, 'home', value => value).picture.ref).toEqual(home.picture.ref);
+  });
+  it('edits and resets the shown picture without replacing the saved selection', () => {
+    const shown = { kind: 'builtin' as const, id: pictures[0]!.id };
+    const changed = withPictureLook(onPainting, { strength: 0.3 }, pictures, shown);
+    expect(changed.picture).toEqual(onPainting.picture);
+    expect(changed.looks[shown.id]?.strength).toBe(0.3);
+    expect(withoutPictureLook(changed, shown).looks).toEqual({});
+  });
   it('preserves an absent plugin release across unrelated Home and Project edits and reappearance', () => {
     const plugin = { id: 'com.acme/sky', look: { effect: 'original', strength: 0.5, dissolve: { style: 'gradient' } } } as const;
     const authored: HomeAtmosphere = { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture',
       picture: { ...DEFAULT_HOME_ATMOSPHERE.picture, ref: { kind: 'builtin', id: plugin.id } },
       looks: { [plugin.id]: { look: 'fine', strength: 1, dissolve: 'ordered' } } };
-    const home = buildHomeAtmosphereControlMutation({ ...settingsDefaults, homeAtmosphere: authored }, 'appearance.atmospherePlanetPlacement', 'side')?.homeAtmosphere;
+    const home = buildHomeAtmosphereControlMutation({ ...settingsDefaults, homeAtmosphere: authored }, 'appearance.atmospherePlanetIntensity', 'calm')?.homeAtmosphere;
     expect(home?.looks).toEqual(authored.looks);
-    const project = projectAtmosphereEdit(authored, undefined, current => ({ ...current, behindSessions: true }));
+    const project = projectAtmosphereEdit(authored, undefined, current => ({ ...current, showOn: ['home', 'new-session', 'projects', 'sessions'] }));
     expect(project.looks).toEqual(authored.looks);
     expect(effectivePictureLook(project, [plugin])).toMatchObject({ effect: 'fine', strength: 1, fade: 'ordered' });
     expect(withPictureLook(authored, { strength: 0.7 }, []).looks[plugin.id]).toEqual({ look: 'fine', strength: 0.7, dissolve: 'ordered' });

@@ -1,13 +1,21 @@
 export * from './invocationAuthority.js';
+export * from './browserExtensionActions.js';
+export { requiredMachineRoleForBrowserAction } from './browserMachineRole.js';
+export { BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS, isBrowserExtensionActionIdV1,
+  isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1 } from './actionIds.js';
+export * from '../automations/occurrenceActions.js';
+export { createExecutionRunHostActionApprovalDecision } from './executionRunHostActionApprovalDecision.js';
 export { FILESYSTEM_WRITE_GUARD_ERROR_CODES, isFilesystemWriteGuardErrorCode, type FilesystemWriteGuardErrorCode } from './filesystemActionFamily.js';
 export * from './actionRequestAttributionV1.js';
 export * from './specs/machineResources.js';
+export * from './specs/machineReachability.js';
 export * from './specs/storage.js';
 export * from './clientDispatchV1.js';
 export type { AccountHomeContinuationInputV1, AccountHomeContinuationOperationV1 } from './accountHomeContinuationV1.js';
 export { isSessionStateFieldActionId } from './sessionStateFieldActions.js';
 export * from './anchoredListOrderV1.js';
 export * from './internalTaskActions.js';
+export * from './mediaAnnotationAction.js';
 export { ComposerTransactionApplyInputV1Schema, ComposerAttachmentsPickInputV1Schema, ComposerAttachmentsPickResultV1Schema,
   RepositoryUploadPickInputV1Schema, RepositoryUploadPickResultV1Schema,
   type ComposerTransactionApplyInputV1, type ComposerAttachmentsPickInputV1,
@@ -22,6 +30,8 @@ export { SessionOrganizationMoveInputSchema, SessionOrganizationMoveOutputSchema
   type SessionOrganizationMoveInput, type SessionOrganizationMoveOutput, type SessionOrganizationPinSetInput } from './sessionOrganizationMoveAction.js';
 export { UiFindInputSchema } from './findActionSpecs.js';
 export { WORKSPACE_ACTION_IDS, WORKSPACE_ACTION_INPUT_SCHEMAS, WORKSPACE_ACTION_OUTPUT_SCHEMAS, isWorkspaceActionId, type WorkspaceActionId, type WorkspaceTabsListOutput, type WorkspaceClosedTabsListOutput } from './workspaceActionFamily.js';
+export { WorkspaceTabAddressSchema, WorkspaceOwnedTabAddressSchema, PaneTabAddressSchema,
+  type WorkspaceTabAddress, type PaneTabAddress } from './workspaceActionFamily.js';
 export * from './scopeActionFamily.js';
 export * from './diagnosticsActionFamily.js';
 export * from './specs/homeHub.js';
@@ -44,7 +54,9 @@ export * from './voiceConversationActionFamily.js';
 export * from './appShellActionFamily.js';
 export * from './notificationConfigurationActionFamily.js';
 export * from './appUpdateActionFamily.js';
+export * from './themeActionFamily.js';
 export * from './executor/artifactPublicLinkActions.js';
+export { executeCanvasEditDecisionV1, isCanvasEditDecisionPerson } from './executor/canvasEditDecision.js';
 export * from './decisionAuthority.js';
 export { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations, type WorkflowDefinitionArtifactHeaderRow } from './executor/workflowDefinitions.js';
 export {
@@ -54,11 +66,13 @@ export {
   projectCommandActionCompletionV1, createProjectCommandActionCompletionV1, ProjectCommandActionOutputV1Schema,
   type ActionCompletionDeclaration, type ActionCompletionContractV1, type ActionCompletionStateV1,
   type ActionCompletionRun, type ActionCompletionLaunchFailure, type ActionCompletionResult,
-  type ActionCompletionOperation, type ActionCompletionContextV1,
+  type ActionCompletionOperation, type ActionCompletionWorkflow, type ActionCompletionContextV1, type ExecutionRunCompletionDeclaration,
   type ExecutionRunTerminalObservation, type ReviewRunMaterialization,
 } from './actionCompletion.js';
 export { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowRunActionOwner } from './executor/workflowAccountActions.js';
+export { automationOccurrenceRequest } from '../automations/occurrenceActions.js';
 export { bindMachineAccessActionHttpRequestV1 } from './machineAccessActionFamily.js';
+export { createDeploymentLinkContentArtifactIdV1 } from './externalActionApi.js';
 export { MACHINE_ACCESS_ACTION_IDS, MachineAccessActionIdSchema, machineAccessTrustedOsDisclosure, type MachineAccessActionId } from './specs/machine/access.js';
 export { createWorkflowTriggerActions, removeWorkflowTriggersForDefinition, type WorkflowTriggerActions, type WorkflowTriggerActionsDependencies, type WorkflowTriggerAutomationOperations } from './executor/workflowTriggerActions.js';
 export { createAccountWorkflowTriggerActions, type WorkflowTriggerAccountHostParams } from './executor/workflowTriggerAccountHost.js';
@@ -113,6 +127,7 @@ export {
 } from './externalActionApi.js';
 export {
   ACTION_ID_FAMILIES_V1,
+  LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1,
   isSessionAccessActionId,
   type SessionAccessActionId,
   ACTION_IDS,
@@ -150,6 +165,7 @@ export {
   HOME_DOMAIN_ACTION_IDS_V1,
   HomeDomainActionIdV1Schema,
   homeDomainActionInputSchemaV1,
+  homeDomainActionHttpWireInputSchemaV1,
   bindHomeDomainActionHttpRequestV1,
   homeDomainActionOutputSchemaV1,
   homeDomainActionTransportV1,
@@ -356,6 +372,7 @@ export {
   listVoiceToolActionSpecs,
   resolveActionApprovalFlow,
   resolveActionExecutionPlacementForInput,
+  resolveActionPermissionChangingV1,
   resolveActionSdkMethodName,
   type ActionApproval,
   type ActionApprovalFlow,
@@ -418,7 +435,6 @@ export { normalizeActionInputHintsText } from './actionInputHints.js';
 
 export {
   ACTION_TOOL_EXPOSURE_SURFACES,
-  AGENT_DIRECT_ACTION_TOOL_ALLOW_LIST,
   isActionDirectToolExposedOn,
   isActionDiscoverableOnToolSurface,
   resolveActionToolExposureMode,
@@ -505,6 +521,9 @@ export {
 } from './sessionSpawnMachineTarget.js';
 
 export {
+  readActionSecretInputPaths,
+  readMissingActionSecretInputPaths,
+  isMissingActionSecretInputError,
   normalizeActionInputByFieldHints,
   resolveEffectiveActionInputFields,
   type EffectiveActionInputField,
@@ -524,6 +543,12 @@ export {
   describeActionResultFields,
   describeApprovalActionFields,
   describeApprovalRequestFields,
+  describeWorkflowApprovalReadText,
+  describeWorkflowApprovalRequestText,
+  formatWorkflowTriggerApprovalSummary,
+  readWorkflowTriggerApproval,
+  type WorkflowTriggerApprovalInput,
+  type WorkflowTriggerApprovalLabels,
   formatApprovalFieldValues,
   getApprovalFieldValues,
   projectApprovalStructuredAnswers,
@@ -531,9 +556,12 @@ export {
   resolveApprovalPresentationInput,
   resolveApprovalVisualPreview,
   shouldHideApprovalField,
+  measureApprovalPostLength,
   type ApprovalActionFieldRow,
   type ApprovalVisualPreview,
   type ApprovalActionFieldsPresentation,
+  type ApprovalPostLengthUnit,
+  type ApprovalPostThreadPreview,
   type ApprovalRequestApproveAdmission,
   type ApprovalStructuredAnswer,
   type ApprovalStructuredAnswersProjection,
@@ -559,6 +587,8 @@ export {
   serializeActionFieldOptions,
   searchSerializedActionSpecs,
   serializeActionSpec,
+  projectActionAutomationChoices,
+  type ActionAutomationSubjectDeclaration,
   type ResolvedActionOption,
   type SerializedActionSpec,
 } from './actionCatalog.js';
@@ -629,7 +659,8 @@ export {
   parseSessionListQueryActionResultV1,
   type SessionListQueryActionResultV1,
 } from '../sessions/awareness/action.js';
-export { ReviewStartTerminalValueV1Schema } from './specs/executionRunCompletion.js';
+export { ReviewStartTerminalValueV1Schema, readReviewStartActionResultV1,
+  type ReviewStartActionResultV1 } from './specs/executionRunCompletion.js';
 export * from './specs/machineConnection.js';
 export * from './sessionTerminalActionFamily.js';
 export * from '../todos/todoSessionLinkV1.js';
@@ -639,4 +670,7 @@ export { MACHINE_TERMINAL_ACTION_IDS, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS, MAC
 export type { MachineTerminalActionId, MachineTerminalActionInput } from './specs/machineTerminal.js';
 export * from './settings/automationSettingsDeclarationAction.js';
 export * from './actionPolicyActionFamily.js';
+export * from './approvalProfiles.js';
 export * from './actionAudiencePolicy.js';
+
+export * from './sessionSpaceMembership.js';

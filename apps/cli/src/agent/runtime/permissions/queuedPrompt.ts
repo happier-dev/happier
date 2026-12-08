@@ -1,6 +1,7 @@
 import type { PermissionMode } from '@/api/types';
+import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type {
-  ProviderBoundModelRef,
+  SessionModelRef,
   CallerInputConstraintsV1,
   SessionInputCausalPermissionAuthorityV1,
   SessionMediaItemV1,
@@ -41,7 +42,7 @@ export type PermissionModeQueuedPromptMode = Readonly<{
   callerInputConstraints?: CallerInputConstraintsV1;
   permissionMode: PermissionMode;
   appendSystemPrompt?: string | null;
-  modelSelection?: ProviderBoundModelRef;
+  modelSelection?: SessionModelRef;
   suppressUserEcho?: boolean;
   providerPromptAlreadyResolved?: boolean;
   /** Exact admitted-input authority; this is part of the batching identity. */
@@ -56,7 +57,7 @@ export type PermissionModeQueuedPromptMode = Readonly<{
 export type PermissionModeQueuedPrompt = Readonly<{
   /** Validated descriptive note backed by the original informational admission receipt. */
   fileReviewNote?: FileReviewNoteV1;
-  fileReviewNoteContext?: readonly Readonly<{ text: string; localId: string | null; userMessageSeq: number | null }>[];
+  fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   text: string;
@@ -188,6 +189,28 @@ export function combinePermissionModeQueuedPrompts(
   };
 }
 
+/** Preserve queue order and leave every companion in custody until native representation. */
+export function readFollowWakeQueuePrefix(
+  queued: Iterable<PermissionModeQueuedPrompt>,
+  primary?: PermissionModeQueuedPrompt,
+): readonly SessionFollowQueuedDelivery[] {
+  const original = (prompt: PermissionModeQueuedPrompt) =>
+    prompt.followDeliveries?.find(follow => follow.localInputId === prompt.localId);
+  const iterator = queued[Symbol.iterator]();
+  const first = primary ?? iterator.next().value;
+  if (!first) return [];
+  const firstFollow = original(first);
+  const source = readSessionFollowWakeCoalescingSourceV1(firstFollow?.delivery);
+  if (source === undefined || firstFollow === undefined) return [];
+  const prefix = primary ? [] : [firstFollow];
+  for (let next = iterator.next(); !next.done; next = iterator.next()) {
+    const follow = original(next.value);
+    if (follow === undefined || readSessionFollowWakeCoalescingSourceV1(follow.delivery) !== source) break;
+    prefix.push(follow);
+  }
+  return prefix;
+}
+
 export function isNextTurnContextQueuedPrompt(prompt: PermissionModeQueuedPrompt): boolean {
   return prompt.fileReviewNote !== undefined || prompt.returnedAnswer?.delivery === 'next_turn'
     || Boolean(prompt.followDeliveries?.length && prompt.followDeliveries.every(({ delivery }) =>
@@ -208,7 +231,7 @@ export function appendNextTurnContextToQueuedPrompt(
     if (item.returnedAnswer) answers.push({ reply: item.returnedAnswer, text: item.text,
       localId: item.localId, userMessageSeq: item.userMessageSeq ?? null });
     if (item.fileReviewNote && !(item.localId !== null && fileReviewNotes.some(note => note.localId === item.localId))) {
-      fileReviewNotes.push({ text: item.text, localId: item.localId, userMessageSeq: item.userMessageSeq ?? null });
+      fileReviewNotes.push({ note: item.fileReviewNote, localId: item.localId, userMessageSeq: item.userMessageSeq ?? null });
     }
     followDeliveries.push(...item.followDeliveries ?? []);
     // Retained information is represented context, not another native primary

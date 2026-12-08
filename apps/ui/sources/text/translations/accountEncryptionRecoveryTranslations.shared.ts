@@ -5,6 +5,7 @@ export type Copy = typeof en;
 
 
 export const en = {
+    encryptionConversionLinksRetained: "Encryption was not changed. Revoke the links in each Artifact’s sharing controls, then try again. Your content is unchanged. Create new links after conversion.",
     recoverAutomationTemplates: 'Recover older triggers',
     recoverAutomationTemplatesDescription: 'Use the keys on this device to recover older triggers. Keys stay here while encrypted sessions or locked triggers still need them.',
     recoverAutomationTemplatesAction: 'Recover',
@@ -21,6 +22,20 @@ export const en = {
     forgetEncryptionKeyEmpty: 'No encrypted history was found.',
     forgetEncryptionKeyComplete: 'The old encryption key was forgotten on this device.',
     forgetEncryptionKeyFailed: 'Could not forget the key. Reconnect and try again; encrypted history must be listed before the key can be forgotten.',
+    keepEncryptionKeyTitle: 'Switched to unencrypted on another device',
+    keepEncryptionKeyDescription: 'Keep this device\'s keys for your older encrypted history and continue unencrypted. If no one on your account made this change, don\'t continue.',
+    keepEncryptionKeyAction: 'Keep keys and continue',
+    keepEncryptionKeyFailed: 'Could not update this device. Try again.',
+    rotateRecoveryKey: "Rotate my recovery key",
+    rotateRecoveryKeyDescription: "Save the new recovery key before you finish. Every device will need to sign in again. Anyone who already has copies of your data can still access them. Rotation revokes API tokens, so automation that uses them needs new tokens. You’ll need to pair your terminals again.",
+    rotateRecoveryKeyFailed: "Could not rotate your recovery key.",
+    rotateRecoveryKeyBackupInvalid: "Check the format of your current recovery key and try again.",
+    rotateRecoveryKeyBackupStale: "Restart rotation with the recovery key that currently signs you in.",
+    rotateRecoveryKeyCredentialsChanged: "Your sign-in details changed during rotation. Sign in again and restart rotation.",
+    rotateRecoveryKeyProofRejected: "Home could not verify the rotation request. Restart with your current recovery key.",
+    rotateRecoveryKeyTryAgain: "Home could not start a new rotation request. Try again in a moment.",
+    rotateRecoveryKeyHistoryUnavailable: "Your encrypted recovery history could not be opened. Keep your current backup and try again.",
+    rotateRecoveryKeyUnavailable: "Recovery key rotation is unavailable for this account right now.",
 };
 
 

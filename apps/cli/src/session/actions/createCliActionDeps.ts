@@ -1,12 +1,47 @@
+import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
+import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
+import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
+import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRead';
+import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
+import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { requireExternalActionHeaders, createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
+import { openDeploymentReceiptForHost } from '@/deployments/readReceiptForHost';
 import { createCliWorkspaceSyncActionDeps } from './cliActionDeps/workspaceSync';
+import { createDeploymentArtifactHeaderReader } from '@/deployments/readArtifactHeadersForHost';
+import { prepareDeploymentTargetEnablementRetention } from '@/deployments/targetEnablementRetention';
+import { buildUnavailableSessionInputTargetFailureV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { resolveSessionInputTargetMachineId } from '@/session/services/sessionInputAdmissionIdentity';
 import { createCliOccurrenceAction } from './cliActionDeps/occurrences';
 import { createPrepareDeployment } from '@/workspaces/prepareDeployment';
-import { createPublishProjectActionDeps } from '@/workspaces/publishProject';
-import { createCombinedMachineSetupActionDeps } from '@/machines/setup/composeMachineSetup';
+import { resolveAdmittedRepositoryWorkspace } from '@/workspaces/admittedRepositoryWorkspace';
+import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
+import { createCombinedMachineSetupActionDeps, createMachineSetupApplyDispatcher } from '@/machines/setup/composeMachineSetup';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { importBrowserProfileCookiesV1 } from '@happier-dev/protocol/browser/profile/v1';
+import { importCliSavedSecretPasskeysForOperation } from './cliActionDeps/browserProfileLogins';
 import { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { createCliAgentStartContext } from './cliActionDeps/agentStart';
 import { createCliSessionStatusActionDeps } from '@/session/services/cliStatusActionDeps';
 import { createCliSessionHandoffActionDeps } from '@/session/handoff/cliActionDeps';
+import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
+import type { SessionWorkspaceReturnInputV1 } from '@happier-dev/protocol/actions/specs/session/projectFilesReturn';
+import { readActionPrincipalAccountId } from './actionPrincipalAccount';
+import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
 import { createCliSessionLifecycleActionDeps } from '@/session/actions/lifecycle/cliActionDeps';
 import { createCliAgentCatalogActionDeps } from './cliActionDeps/agentCatalog';
 import { createCliSessionModelActionDeps } from '@/session/services/cliModelActionDeps';
@@ -16,29 +51,40 @@ import { createCliMetadataActionDeps } from '@/session/services/cliMetadataActio
 import { createCliTasksActionDeps } from './cliActionDeps/tasks';
 import { createCliPendingActionDeps } from '@/session/services/cliPendingActionDeps';
 import { createCliLocalServiceActionDeps } from './cliActionDeps/localServices';
+import { createCliSimulatorRuntimeActionExecute } from './cliActionDeps/simulator';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { createCliControlActionDeps } from '@/session/services/cliControlActionDeps';
 import { createCliPluginAdministrationActionDeps } from './cliActionDeps/pluginAdministration';
+import { createCliPluginCollectionSharingActionDeps } from './cliActionDeps/pluginCollectionSharing';
 import { createCliManagedMachineReferences, createCliMachineRebootReferenceReader } from './cliActionDeps/machineReferences';
 import { createCliSessionCatalogActionDeps } from '@/session/catalogControls/cliActionDeps';
 import { createCliPromptsActionDeps } from './cliActionDeps/prompts';
 import { createCliUsageLimitRecoveryActionDeps } from '@/session/usageLimitRecoveryControls/cliActionDeps';
 import { createCliRolesActionDeps } from './cliActionDeps/roles';
+import { RoleActionRefusalV1, type RawRoleSettingsMutationV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { createCliAdmittedProjectRowsReader } from './cliActionDeps/projectAdmission';
 import { createCliWidgetActionDeps } from './cliActionDeps/widgets';
+import { createCliWidgetDefinitionActionDepsV1 } from './widgetDefinitionActionDeps';
 import { createCliExecutionRunActionDeps } from './cliActionDeps/executionRuns';
-import { createCliConnectionsActionDeps } from './cliActionDeps/connections';
 import { createCliMachineResourceActionDeps } from './cliActionDeps/machineResources';
 import { createCliProjectActionDeps } from './cliActionDeps/projects';
+import { createCliProjectSessionDefaultsActionDeps } from './cliActionDeps/projectSessionDefaults';
 import { createCliPermissionActionDeps } from '@/session/services/cliPermissionActionDeps';
 import { createCliProjectAdmission } from './cliActionDeps/projectAdmission';
 import { createCliMachineActionDeps } from './cliActionDeps/machine';
 import { createCliSettingsActionDeps } from './cliActionDeps/settings';
 import { createCliMessageActionDeps } from '@/session/services/cliMessageActionDeps';
+import { UserMessageSchema } from '@/api/types';
+import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { createCliArtifactsActionDeps } from './cliActionDeps/artifacts';
+import { createCliCloudSocialPostAction } from './cliActionDeps/cloudSocialPosts';
+import { createCliBotTemplateActionDeps } from './cliActionDeps/botTemplates';
 import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
-import { createCliWorkflowFamily } from './workflowFamily';
-import { createCliSpawnActionDeps } from '@/session/creation/cliActionDeps';
+import { createCliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasStoredSessionCredentialProvenance } from '@/persistence';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
 import { createCliFilesystemActionDeps } from './cliActionDeps/filesystem';
 import { createCliTranscriptActionDeps } from './cliActionDeps/transcript';
@@ -48,9 +94,10 @@ export type { ResumeInactiveSessionWhenUsageLimitReady, ScheduleInactiveSessionU
 import { createSessionBoundScmAction } from '@/scm/actions/sessionBoundAction';
 import { createCliMemoryActionDeps } from './cliActionDeps/memory';
 import { createCliMachineActionTransport } from './cliActionDeps/machineTransport';
+import { createCliPetImportPrepare } from './cliActionDeps/pets';
 import type { isOriginalSessionInputAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { getServerProfile } from '@/server/serverProfiles';
-import type { SessionModelSelectionV1, SessionSpawnNewInputV2, SessionCreationDirectoryApprovalV1, AgentExecutionTargetV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
+import type { SessionModelSelectionV1, SessionCreationDirectoryApprovalV1, AgentExecutionTargetV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
@@ -66,6 +113,7 @@ import type { resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCu
 import type { fetchSessionsQueryPage } from '@/session/transport/http/sessionsHttp';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { createCliNotificationActionDeps } from './cliActionDeps/notifications';
+import { createCliReportBoardDigestAction } from '@/daemon/workflows/createReportBoardDigestAction';
 import { createCliSubagentActionDeps } from './cliActionDeps/subagents';
 export { projectSessionInitialAccessEnvelopeHostErrorResult } from './cliActionDeps/sessionSpawnErrors';
 
@@ -74,7 +122,7 @@ import type { updateAccountSettingsV2OnceAgainstLatest } from '@/settings/accoun
 import { MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 
 
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { resolveProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
@@ -82,12 +130,20 @@ import type { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from './readCliMemoryInheritedContext';
+import axios from '@/api/client/credentialAxios';
+import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
-import { createPrepareEnvironmentContentForHost } from '@/deployments/prepareEnvironmentContentForHost';
-import { createPrepareDeploymentBindingsForHost } from '@/deployments/secrets/prepareDeploymentBindingsForHost';
-import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol';
-import { isDeploymentNativeReadActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
+import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, isDeploymentObservationReadActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentTelemetrySetSuccessV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentCreateIntentInputV1Schema, resolveDeploymentPreviewExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
@@ -99,16 +155,18 @@ import { randomUUID } from 'node:crypto';
 
 
 import type { SessionPullRequestBindingInputV1 } from '@happier-dev/channels-protocol/v1';
-import { DeploymentTemplateInstantiateResultV1Schema } from '@happier-dev/protocol';
+import { DeploymentTemplateInstantiateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 
 
 
-import { hasReceivedWorkflowSessionRoleAuthority } from './sessionRoleRpcOrigin';
 
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import type { SessionFollowSourceKeyPreparationResultV1, SpawnConfigOptionValue, ActionExecutorDeps, ActionExecutorContext, BackendTargetRefV2 } from '@happier-dev/protocol';
+import type { SessionFollowSourceKeyPreparationResultV1, SpawnConfigOptionValue, ActionExecutorDeps, ActionExecutorContext, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 
 
 
@@ -126,52 +184,74 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 
 import type { resolveAgentIdFromSessionMetadata, isBundledAgentId } from '@happier-dev/agents';
 import { configuration } from '@/configuration';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
-import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore,
+  type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { createCliInboxReadAction } from './inboxActions';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, decodeJwtPayload } from '@/cloud/decodeJwtPayload';
+import { notEvaluatedActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
 import type { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
-import type { readSettings } from '@/persistence';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createSessionListActionDeps } from './sessionListActionDependency';
-import { createCliBoundSessionMetadataReader, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
-import { dispatchOriginalAccountAction, resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
+import { createCliBoundSessionMetadataReader, readCliActionBoundSessionId, resolveCliActionCallerSession } from './resolveCliActionCallerSession';
+import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
+import { enrichCliActionApprovalContext } from './enrichCliActionApprovalContext';
+import { dispatchOriginalAccountAction, readAdmittedBotTemplateParentActionIdV1,
+  resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
 import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
 
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
-import { readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionMessageContent, readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { createCliActionInventoryDeps } from './cliActionDeps/createCliActionInventoryDeps';
 
 import { createAutomationConversationActionExecutor } from '@/plugins/runtime/automations/automationConversationActionExecutor';
-import { createAutomationEventActionExecutor } from '@/plugins/runtime/automations/automationEventActionExecutor';
+import { createAutomationEventActionExecutor, type CommittedAutomationEventObservationV1 } from '@/plugins/runtime/automations/automationEventActionExecutor';
 
 
 
 
 
 
-import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
-import { createHostExternalSessionActionTransport } from './externalSessions/hostExternalSessionActionTransport';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 
 
 
 
-import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { getActiveAccountSettingsSnapshotLifetimeToken, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createActionSettingsProvider, readBoundCliApprovalProfile, readInvocationApprovalProfile } from '@/settings/actionsSettingsProvider';
+import {
+  captureAccountSettingsBootstrapIncumbent,
+  getActiveAccountSettingsSnapshotLifetimeToken,
+  isActiveAccountSettingsSnapshotLifetimeCurrent,
+  isFirstActiveAccountSettingsSnapshotPublication,
+  readAccountRoleOverridesFromSnapshot,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
-import type { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
+
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { decodeDeploymentReceiptHistoryPageV1, DeploymentEnvironmentListResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentContentRecipientPortsV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
+import type { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
+import type { createCliConnectionsActionDeps } from './cliActionDeps/connections';
+import type { createCliSpawnActionDeps } from '@/session/creation/cliActionDeps';
+import { readProjectDeploymentDefaultsForHost } from '@/deployments/readProjectDeploymentDefaultsForHost';
+
+/** Private Session adapter receives IDs already resolved by Workflow/SCM admission. */
+export type ResolvedSessionPullRequestBindingInputV1 = SessionPullRequestBindingInputV1 & Readonly<{ sessionId: string }>;
 
 function notSupported(): never {
   throw new Error('action_not_supported_in_cli');
@@ -225,14 +305,49 @@ function readConfigOptionsRecord(value: unknown): Record<string, SpawnConfigOpti
   return Object.fromEntries(entries) as Record<string, SpawnConfigOptionValue>;
 }
 
+export type CliActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'sessionSendMessage' | 'sessionList' | 'daemonMemorySearch' | 'daemonMemoryEnsureUpToDate' | 'executionRunStart' | 'agentsModelsList' | 'sessionActivityGet' | 'executionRunList' | 'detachedExecutionRunSend' | 'executionRunWait' | 'executionRunGet' | 'sessionFork' | 'daemonMemoryGetWindow' | 'sessionOpen' | 'sessionRollback'>> & Readonly<{
+  prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
+}>;
+
+export function projectCliAccountCallerContext(context: ActionExecutorContext, homeAccountId: string | null): ActionExecutorContext {
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  const credential = context.externalActionCredential;
+  const admittedPatAccountId = binding && 'credentialId' in binding && credential
+    && binding.accountId === credential.accountId && binding.principalId === credential.principalId
+    && binding.credentialId === credential.credentialId ? binding.accountId : null;
+  const accountId = admittedPatAccountId ?? homeAccountId;
+  return { ...context, ...(accountId ? { runtimeAccountId: accountId } : {}) };
+}
+
+function readDeploymentBackupRelayControl(actionId: keyof typeof DeploymentBackupActionResultSchemasV1 | typeof DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, result: unknown) {
+  const ask = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+  if (ask.success && ask.data.actionId === actionId) return ask.data;
+  const operation = getActionSpec(actionId).operation ? ActionOperationAcceptedResultSchema.safeParse(result) : null;
+  return operation?.success ? operation.data : null;
+}
+
+const withLazyDeploymentRecipientDelivery: typeof withDeploymentEnvironmentRecipientDeliveryV1 = (route, portsFor) => {
+  let action: Promise<ReturnType<typeof withDeploymentEnvironmentRecipientDeliveryV1>> | undefined;
+  return async (...args) => (await (action ??= import('@happier-dev/deployments')
+    .then(({ withDeploymentEnvironmentRecipientDeliveryV1 }) => withDeploymentEnvironmentRecipientDeliveryV1(route, portsFor))))(...args);
+};
+
 export function createCliActionDeps(params: CliActionDepsParams,
   readEffectiveDeps?: () => ActionExecutorDeps,
-): ActionExecutorDeps {
+): CliActionDeps {
   const roleAccountScopeKey = params.serverHttpBaseUrl
     ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKeyForToken(params.token))
     : resolveAccountSettingsScopeKeyForToken(params.token);
-  const roleAccountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-  const roleSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({ scopeKey: roleAccountScopeKey });
+  const readRoleAccountIncumbent = captureAccountSettingsBootstrapIncumbent(roleAccountScopeKey);
+  const initialRoleAccountIncumbent = readRoleAccountIncumbent();
+  const roleAccountLifetimeToken = initialRoleAccountIncumbent.lifetimeToken;
+  const roleSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
+    scopeKey: roleAccountScopeKey, credentials: params.credentials });
+  const profileSettingsProvider = roleSettingsProvider.getApprovalProfiles || roleSettingsProvider.readApprovalProfile
+    ? roleSettingsProvider : createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials });
+  const readColdApprovalProfile = !profileSettingsProvider.readApprovalProfile && params.credentials
+    ? createActionSettingsProvider({ scopeKey: roleAccountScopeKey, credentials: params.credentials }).readApprovalProfile
+    : undefined;
   const readAccountRoleOverrides = () => {
     if (params.savedSecretOperationContext) {
       const snapshot = params.savedSecretOperationContext.readSnapshot();
@@ -244,8 +359,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   };
   const prepareAccountRoleOverrides = async (signal?: AbortSignal): Promise<void> => {
     const sessionRoles = params.getSessionRoleContext?.();
-    const { runWithoutRequesterSessionCurrentnessCheckpoint } = await import("@/daemon/sessionEncryption/requesterCurrentness");
-    if (sessionRoles) { await runWithoutRequesterSessionCurrentnessCheckpoint(() => sessionRoles.prepare(signal, true)); return; }
+    if (sessionRoles) { await sessionRoles.prepare(signal, true); return; }
     const credentials = params.credentials;
     if (!credentials) return;
     const { prepareActiveAccountRoleOverrides } = await import("@/settings/prompts/hydratePromptLibraryCatalog");
@@ -254,8 +368,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
       operationContext: params.savedSecretOperationContext });
     const prepared = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, prepare) : prepare());
     if (prepared.status === 'unavailable' && prepared.reason === 'scope-retired') {
-      throw Object.assign(new Error('account_role_overrides_unavailable'), {
-        code: 'account_role_overrides_unavailable', reason: 'scope-retired',
+      throw Object.assign(new RoleActionRefusalV1('account_role_overrides_unavailable', { reason: 'scope-retired' }), {
+        reason: 'scope-retired',
       });
     }
   };
@@ -271,7 +385,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     await params.resolveServerFeaturesSnapshot?.();
   const projectHomeId = params.serverId ?? configuration.activeServerId;
   const actionHomeId = params.serverIdentityId ?? projectHomeId;
-  const { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, readProjectRows, readProjectRequesterArtifact } = createCliProjectAdmission(params, { projectHomeId, actionHomeId, executionRunActionFailure });
+  const localMachineId = params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId
+    ?? params.sessionSpawnDirectTargetTransport?.machineId;
+  const { resolveProjectHomeIdentity, projectHomeAdmission, projectAccountAdmission, admitProjectRows, withProjectHome, projectRowsAuthority, assertProjectRequesterCurrent, readProjectRows, readProjectRequesterArtifact } = createCliProjectAdmission(params, { projectHomeId, actionHomeId, executionRunActionFailure });
 
   const isSameActionHomeId = (serverId: string) => areServerProfileIdentifiersEquivalent(actionHomeId, serverId, identifier =>
     identifier === projectHomeId || identifier === params.serverIdentityId ? params.serverIdentityId : undefined);
@@ -279,7 +395,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     context: ActionExecutorContext | undefined,
     effectActionId: string,
     request: Readonly<{ method: string; path: string; body?: unknown }>,
-  ): Readonly<Record<string, string>> | null => {
+  ): Readonly<Record<string, string>> => {
     const resolved = resolveExternalActionServerRequestHeaders({
       context,
       effectActionId,
@@ -295,7 +411,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ? { installationId: params.externalActionMachineInstallationId }
         : {}),
     });
-    return resolved.ok ? resolved.headers : null;
+    return requireExternalActionHeaders(resolved);
   };
   const admitAccountStorage = async (serverId: string, context: ActionExecutorContext) => {
     const denied = await projectHomeAdmission(serverId, context);
@@ -344,12 +460,19 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return { kind: 'waiting', reason: 'runner_unreachable', cause: 'preparation_exception' };
     }
   };
-  const roleArtifactStore = params.credentials ? createCredentialedAccountArtifactStore(params.credentials) : undefined;
-  const homeAccountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
+  const homeCredentials = params.credentials;
+  const roleArtifactStore = homeCredentials
+    ? createCredentialedAccountArtifactStore(homeCredentials, {
+      ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
+      ...(params.admittedAccountEncryptionMode !== undefined
+        ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}),
+    })
+    : undefined;
+  const homeAccountId = homeCredentials ? readAccountIdFromToken(homeCredentials.token) : null;
   // Widget surfaces are shared Home addresses, not this device's credential profile.
   const widgetHomeId = params.serverIdentityId ?? params.serverId ?? configuration.activeServerId;
-  const accountCallerContext = (context: ActionExecutorContext): ActionExecutorContext => ({ ...context,
-    ...(homeAccountId ? { runtimeAccountId: homeAccountId } : {}) });
+  const accountCallerContext = (context: ActionExecutorContext): ActionExecutorContext =>
+    projectCliAccountCallerContext(context, homeAccountId);
   const artifactCallerContext = (context: ActionExecutorContext): ActionExecutorContext => ({ ...accountCallerContext(context),
     ...(!context.defaultSessionId && params.sessionId ? { defaultSessionId: params.sessionId } : {}) });
   const todoHomeServerId = params.serverId ?? configuration.activeServerId;
@@ -357,8 +480,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const homeHubArtifactPort = roleArtifactStore && homeAccountId ? createHomeHubArtifactPortV1(createAcknowledgedAccountArtifactTransport(roleArtifactStore), {
     accountId: homeAccountId, readWidgets: (signal, layout) => readHomeWidgets(signal, layout),
   }) : null;
-  const readRawRoleSettings = params.credentials ? async (options?: Readonly<{ requireCurrentNetwork: boolean }>) => {
-    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
+  const readRawRoleSettings = params.credentials ? async (options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => {
+    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent(options?.signal)) {
       throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
     }
     if (params.savedSecretOperationContext && !options?.requireCurrentNetwork) {
@@ -369,13 +492,32 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return captured.rawSettings;
     }
     const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-    const current = await bootstrapAccountSettingsContext({ credentials: params.credentials!, mode: 'blocking',
-      ...(params.savedSecretOperationContext ? { publication: 'invocation' as const, refresh: 'force' as const, honorAccountSettingsModeEnv: false } : {}),
+    const load = () => bootstrapAccountSettingsContext({ credentials: params.credentials!, mode: 'blocking', signal: options?.signal,
       ...(options?.requireCurrentNetwork ? { refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false } as const : {}) });
+    const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl;
+    const current = await (options?.requireCurrentNetwork && home ? runWithServerHttpBaseUrl(home, load) : load());
     if (!current.rawSettings || (options?.requireCurrentNetwork && current.source !== 'network')) {
       throw Object.assign(new Error('account_settings_content_unavailable'), { code: 'account_settings_content_unavailable' });
     }
     return current.rawSettings;
+  } : undefined;
+  const mutateRawAccountSettings: RawRoleSettingsMutationV1 | undefined = params.credentials ? async (mutate, signal) => {
+    if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent(signal)) {
+      throw new RoleActionRefusalV1('scope-retired');
+    }
+    const { updateAccountSettingsV2OnceAgainstLatest } = await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+    const shouldSubmit = () => params.savedSecretOperationContext
+      ? params.savedSecretOperationContext.readSnapshot() !== null
+      : isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken });
+    const update = () => updateAccountSettingsV2OnceAgainstLatest({ credentials: params.credentials!, mutate, signal, shouldSubmit });
+    const result = await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, update) : update());
+    if (result.status === 'applied' || result.status === 'unchanged' || result.status === 'satisfied') return;
+    const code = result.status === 'conflict' ? 'currentness_conflict'
+      : result.status === 'outcomeUnknown' ? 'outcome_unknown'
+      : result.status === 'cancelled' ? 'cancelled'
+      : result.status === 'unavailable' ? result.reason ?? 'account_settings_content_unavailable'
+      : 'account_settings_content_unavailable';
+    throw new RoleActionRefusalV1(code);
   } : undefined;
   const machineReferenceServerUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const managedMachineReferences = createCliManagedMachineReferences(params, { machineReferenceServerUrl, projectAccountAdmission, projectHomeId, readRawRoleSettings, roleArtifactStore });
@@ -388,104 +530,119 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const readRoleSources: RoleSourceReader = async (signal, options) => {
     const read = () => params.serverHttpBaseUrl
       ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => sourceReader(signal, options)) : sourceReader(signal, options);
-    // The built-in reader only lists/reads artifacts and, for this private
-    // Account, reads captured Settings. Injected readers retain their own scope.
-    const { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } = await import("@/daemon/sessionEncryption/requesterCurrentness");
-    const sources = await (params.savedSecretOperationContext && !params.readRoleSources
-      ? runWithRequesterSessionCurrentnessCheckpoint(read, { readOnly: true })
-      : runWithoutRequesterSessionCurrentnessCheckpoint(read));
+    const sources = await read();
     signal?.throwIfAborted();
     if (params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
-      throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' });
+      throw new RoleActionRefusalV1('scope-retired');
     }
     return sources;
   };
-  const callerSessionResolution = (context: ActionExecutorContext): Parameters<typeof resolveCliActionCallerSession>[0] => ({
-    context, credentials: params.credentials, boundSessionId: params.sessionId, resolveTransportForSession,
+  const callerSessionResolution = (context: ActionExecutorContext, readPause = false): Parameters<typeof resolveCliActionCallerSession>[0] => ({
+    context, credentials: params.credentials, boundSessionId: params.sessionId, resolveTransportForSession, callSessionRpcForTransport,
     readBoundSession: async () => {
       const metadata = await readCurrentSessionMetadata(context.signal);
+      const sessionId = params.sessionId;
+      let botPausedAt: number | null | undefined;
+      if (readPause && sessionId) {
+        const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+        const record = await fetchSessionById({ token: params.token, sessionId, reason: 'session-action',
+          serverUrl: params.serverHttpBaseUrl, signal: context.signal,
+          serverFeaturesSnapshot: await readServerFeaturesSnapshot() });
+        if (!record || record.id !== sessionId) return null;
+        botPausedAt = record.botPausedAt;
+      }
       const { resolveBackendTargetFromSessionMetadata } = await import("@/session/backendTargets/resolveBackendTargetFromSessionMetadata");
       return { metadata, workDepth: params.getCurrentSessionWorkDepth?.() ?? params.rawSession?.workDepth,
+        botPausedAt,
         backendTarget: params.getCurrentSessionBackendTarget?.() ?? resolveBackendTargetFromSessionMetadata(metadata),
         machineId: await resolveCurrentSessionValue('machineId', context.signal), directory: await resolveCurrentSessionValue('path', context.signal) };
     },
   });
-  const resolveActionCallerSession = async (context: ActionExecutorContext) => await resolveCliActionCallerSession(callerSessionResolution(context));
-  let workflowAuthorityReader: typeof params.workflowAcceptedAuthorizationCurrentness;
-  const isWorkflowAuthorizationCurrent = async (context: ActionExecutorContext): Promise<boolean> => {
-    if (context.actionCaller?.kind !== 'workflowRun') return true;
-    if (context.externalActionExecutionAuthorization?.binding.workflowActionOrigin) {
-      const accountId = readAccountIdFromToken(params.token);
-      return !!accountId && hasReceivedWorkflowSessionRoleAuthority({ context, accountId, sessionId: params.sessionId });
-    }
-    workflowAuthorityReader ??= params.workflowAcceptedAuthorizationCurrentness;
-    if (!workflowAuthorityReader && params.credentials) {
-      const accountId = readAccountIdFromToken(params.token);
-      if (!accountId) return false;
-      const { createCredentialedWorkflowAcceptedAuthorizationCurrentness } = await import('@/daemon/workflows/daemonRuntime');
-      workflowAuthorityReader = createCredentialedWorkflowAcceptedAuthorizationCurrentness({
-        credentials: params.credentials, accountId, serverId: params.serverId,
-        serverHttpBaseUrl: params.serverHttpBaseUrl });
-    }
-    return workflowAuthorityReader ? await workflowAuthorityReader({ authorization: context.actionCaller.authorization,
-      ...(context.signal ? { signal: context.signal } : {}) }) : false;
-  };
-  const resolveAgentStartContext = createCliAgentStartContext(params, { prepareAccountRoleOverrides, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession }, () => readEffectiveDeps?.() ?? actionDeps);
-  const approvalsStore = params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
+  const resolveActionCallerSession = async (context: ActionExecutorContext, readPause?: boolean) => await resolveCliActionCallerSession(callerSessionResolution(context, readPause));
+  const resolveAgentStartContext = createCliAgentStartContext(params, { prepareAccountRoleOverrides, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession,
+    readWorkflowActionStartContext: context => readWorkflowActionStartContext(context) }, () => readEffectiveDeps?.() ?? actionDeps);
+  const approvalsStore = params.decisionApprovalStore ?? (params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
     serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverHttpBaseUrl,
-    operationContext: params.savedSecretOperationContext }) : null;
-  const resolveSessionAgentIdentity = async (metadata: Record<string, unknown> | null | undefined, backendTarget?: BackendTargetRefV2 | null) => {
+    operationContext: params.savedSecretOperationContext,
+    resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+    ...(params.admittedAccountEncryptionMode !== undefined
+      ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}) }) : null);
+  const artifactAuthorizationForContext = (context: ActionExecutorContext | undefined, effectActionId: string) => {
+    const root = context?.externalActionExecutionAuthorization;
+    if (!context?.externalActionCredential && (!root || root.binding.accountId === homeAccountId)) return null;
+    return async (request: Parameters<ArtifactRequestAuthorizationHeaders>[0]) => {
+      const headers = resolveServerRequestHeaders(context, root?.binding.actionId ?? effectActionId, request);
+      if (!headers) throw Object.assign(new Error('execution_not_authorized'), { code: 'execution_not_authorized' });
+      return { ...headers };
+    };
+  };
+  const promptLibraryStoreForContext = (context: ActionExecutorContext | undefined, effectActionId: string) => {
+    if (!approvalsStore) return null;
+    const authorization = artifactAuthorizationForContext(context, effectActionId);
+    return authorization ? approvalsStore.promptLibraryStoreForAuthorization(authorization) : approvalsStore.promptLibraryStore;
+  };
+  const skillRulesForContext = (context: ActionExecutorContext, effectActionId: string) => {
+    if (!approvalsStore) return null;
+    const authorization = artifactAuthorizationForContext(context, effectActionId);
+    return authorization ? approvalsStore.skillRulesForAuthorization(authorization) : approvalsStore.skillRules;
+  };
+  const resolveSessionAgentIdentity = async (metadata: Record<string, unknown> | null | undefined, backendTarget?: PersistedBackendTargetRefV2 | null) => {
+    // The admitted Agent target already carries its identity; only routing refs need the catalog.
+    if (backendTarget?.kind === 'agent' && backendTarget.definitionId === undefined) return backendTarget.identity;
     const [{ resolveAgentIdFromSessionMetadata, isBundledAgentId }, { readAgentCatalogSnapshot }, { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES }] = await Promise.all([import("@happier-dev/agents"), import("@/agent/catalog/snapshot"), import('@happier-dev/agents/agent-ids')]);
-    const agentId = backendTarget?.sourceKind === 'built_in'
-      ? backendTarget.backendId : resolveAgentIdFromSessionMetadata(metadata);
-    return agentId ? (backendTarget?.sourceKind === 'built_in' && isBundledAgentId(agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId]
+    const builtInAgentId = backendTarget?.kind === 'backend' && backendTarget.sourceKind === 'built_in' ? backendTarget.backendId : null;
+    const agentId = builtInAgentId ?? resolveAgentIdFromSessionMetadata(metadata);
+    return agentId ? (builtInAgentId && isBundledAgentId(agentId) ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId]
       : readAgentCatalogSnapshot().agentDefinitionsById.get(agentId)?.identity) : undefined;
   };
-  const invokeSessionPullRequestBinding = async (input: SessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => {
+  const invokeSessionPullRequestBinding = async (input: ResolvedSessionPullRequestBindingInputV1, caller?: ActionExecutorContext) => {
     const { SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1, SessionPullRequestBindingResultV1Schema } = await import(
       '@happier-dev/channels-protocol/v1'
     );
     caller?.signal?.throwIfAborted();
     const transport = await resolveTransportForSession(input.sessionId, caller?.signal);
-    if (!transport.ok) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    if (!transport.ok) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'session_transport_absent') });
     const metadata = readTransportSessionOwnerMetadata(transport);
     const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata?.machineId);
-    if (!machineId) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    if (!machineId) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'session_machine_absent') });
     const action = { pluginId: 'happier.channels', localId: SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 };
     // The Account collection owns the link. Keep the actual invoking host's
     // caller/target authority; the Session identifies the binding, not a new principal.
     const context: ActionExecutorContext = { ...caller, defaultSessionId: input.sessionId };
     let response: unknown;
-    if (params.invokeContributedAction) {
-      const result = await params.invokeContributedAction({ action, input, context, ...(caller?.signal ? { signal: caller.signal } : {}) });
-      if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+    // The standalone CLI composes its placement-aware dispatcher in the final
+    // executor. Reuse it here so approval replay takes the ordinary Action route.
+    const invokeContributedAction = readEffectiveDeps?.().invokeContributedAction ?? params.invokeContributedAction;
+    if (invokeContributedAction) {
+      const result = await invokeContributedAction({ action, input, context, ...(caller?.signal ? { signal: caller.signal } : {}) });
+      if (!result.ok) throw createActionExecuteFailureError(result);
       response = result.result;
     } else {
       if ((caller?.actionCaller && caller.actionCaller.kind !== 'host') || caller?.surface === 'agent' || caller?.surface === 'mcp') {
-        throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+        throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'caller_fallback_unsupported') });
       }
       response = await callMachineAction({ machineId, method: 'action.invoke',
         request: createTargetedActionRpcRequestV1({ action, input }, { kind: 'machine', machineId }, { defaultSessionId: input.sessionId }),
         ...(caller?.signal ? { signal: caller.signal } : {}) });
     }
     caller?.signal?.throwIfAborted();
-    if (response !== null && typeof response === 'object' && 'ok' in response && response.ok === false) {
-      const code = 'errorCode' in response && typeof response.errorCode === 'string' ? response.errorCode : 'target_unavailable';
-      throw Object.assign(new Error(code), { code });
+    if (isActionExecuteFailure(response)) {
+      throw createActionExecuteFailureError(response);
     }
     const parsed = SessionPullRequestBindingResultV1Schema.safeParse(response);
-    if (!parsed.success) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+    if (!parsed.success) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_result_invalid') });
     if (parsed.data.kind === 'links' && parsed.data.sessionId !== input.sessionId) {
-      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: createActionRefusalDetailsV1('target_unavailable', 'channels_session_mismatch') });
     }
     return parsed.data;
   };
-  const { sessionList, sessionFollowPreview } = params.credentials
+  const { sessionList, sessionRead, sessionFollowPreview } = params.credentials
     ? createSessionListActionDeps({
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
         ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
         readWorkspaceRefs: async input => {
           const denied = await projectAccountAdmission(input.project?.serverId, input.context);
-          if (denied) throw Object.assign(new Error(denied.errorCode), { code: denied.errorCode });
+          if (denied) throw createActionExecuteFailureError(denied);
           const rows = await readProjectRows({ kinds: ['workspace-ref'], serverId: await resolveProjectHomeIdentity() },
             input.signal, input.context, input.context.externalActionExecutionAuthorization?.binding.actionId ?? 'session.list');
           await assertProjectRequesterCurrent(input.context);
@@ -505,11 +662,23 @@ export function createCliActionDeps(params: CliActionDepsParams,
           ? { externalActionMachineInstallationId: params.externalActionMachineInstallationId }
           : {}),
       })
-    : { sessionList: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }),
+    : { sessionList: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }), sessionRead: undefined,
       sessionFollowPreview: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }) };
+  const automationSession = params.requesterSessionBootstrap;
+  const resolveAutomationAccountId = params.resolveAuthenticatedAccountId ?? (
+    automationSession && automationSession.credentials.token === params.credentials?.token
+      && automationSession.attribution.serverId === (params.serverId ?? configuration.activeServerId)
+      && normalizeServerHttpBaseUrl(automationSession.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(todoHomeBaseUrl)
+      ? async (signal?: AbortSignal) => {
+        if (!await automationSession.isCurrent(signal)) throw new Error('requester_account_context_unavailable');
+        return automationSession.attribution.accountId;
+      }
+      : undefined
+  );
   const automationConversationAction = params.credentials
     ? createAutomationConversationActionExecutor({
       credentials: params.credentials,
+      ...(resolveAutomationAccountId ? { resolveAccountId: resolveAutomationAccountId } : {}),
       ...(params.revalidatePluginActionCallerMaterialization
         ? { revalidateCallerMaterialization: params.revalidatePluginActionCallerMaterialization }
         : {}),
@@ -521,7 +690,77 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const automationEventAction = params.credentials && params.resolveAutomationEventAdoptedDefinitionSet
     ? createAutomationEventActionExecutor({
       credentials: params.credentials,
+      ...(params.automationEventPublisher ? {
+        publisherCredentials: params.automationEventPublisher.credentials,
+        requesterOperation: params.automationEventPublisher.requesterOperation,
+      } : {}),
+      ...(resolveAutomationAccountId ? { resolveAccountId: resolveAutomationAccountId } : {}),
       resolveAdoptedDefinitionSet: params.resolveAutomationEventAdoptedDefinitionSet,
+      nativeCompletion: {
+        get port() {
+          const port = actionDeps.actionAutomations;
+          if (!port) throw new Error('automation_action_admission_unavailable');
+          return port;
+        },
+        resolveDeclaration: async eventRef => {
+          const lease = await params.acquireAutomationEventObservationRegistry?.();
+          if (!lease) throw new Error('automation_event_declaration_unavailable');
+          try {
+            const entry = lease.registry.contributes.events?.find(entry => entry.pluginId === eventRef.pluginId
+              && entry.definition.localId === eventRef.localId);
+            return entry?.definition.kind === 'event' ? entry.definition.automation ?? null : null;
+          } finally { await lease.release(); }
+        },
+      },
+      onCommittedObservation: async (observation: CommittedAutomationEventObservationV1) => {
+        const noticeHomeIdentity = await resolveProjectHomeIdentity();
+        const { createConfiguredHealthCheckNotices } = await import('@/deployments/deploymentServiceHealthNotices');
+        const health = await createConfiguredHealthCheckNotices({ credentials: params.credentials!, serverId: noticeHomeIdentity,
+          serverHttpBaseUrl: todoHomeBaseUrl, machineId: observation.caller.machineId,
+          readEnvironment: (environmentId, signal) => readOpenedDeploymentEnvironment(environmentId, { signal }),
+          readService: async (subject, signal) => {
+            const { MachineServicesDetailResultV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
+            const result = MachineServicesDetailResultV1Schema.parse(await machineResourceDeps.machineServiceAction!({
+              actionId: 'machines.services.detail', input: { serverId: projectHomeId, machineId: subject.machineId, serviceId: subject.serviceId }, context: { signal }, signal,
+            }));
+            return result.kind === 'service' ? result.service : null;
+          },
+        })(observation);
+        if (health.kind === 'consumed') return;
+        if (!params.acquireAutomationEventObservationRegistry) return;
+        const { createPlatformFailureNotices } = await import('@/deployments/platformFailureNotices');
+        const consume = createPlatformFailureNotices({ credentials: params.credentials!, serverId: noticeHomeIdentity,
+          serverHttpBaseUrl: todoHomeBaseUrl, machineId: observation.caller.machineId,
+          acquirePluginRuntimeRegistryLease: params.acquireAutomationEventObservationRegistry!,
+          readReceipt: async ({ environmentId, deploymentId, context }) => {
+            const { DeploymentReceiptGetResultV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+            const { readDeploymentReceiptForHost } = await import('@/deployments/readReceiptForHost');
+            return readDeploymentReceiptForHost({ environmentId, deploymentId, context }, {
+              readMetadata: async request => {
+                const result = DeploymentReceiptGetResultV1Schema.parse(await deploymentStorage('deployments.receipts.get', {
+                  serverId: projectHomeId, environmentId: request.environmentId, deploymentId: request.deploymentId,
+                }, request.context));
+                if (!result.ok) throw Object.assign(new Error(result.error), { code: result.error });
+                return result;
+              },
+              open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
+            });
+          },
+          readEnvironment: async ({ environmentId, context }) => {
+            const detail = await readOpenedDeploymentEnvironment(environmentId, context);
+            const { readDeploymentTargetLinkArtifactV1 } = await import('@happier-dev/deployment-protocol');
+            const targetLinks = await Promise.all(detail.targetLinks.map(async targetLink => {
+              if (targetLink.id !== detail.environment.runtimeTargetLinkId) return { targetLink };
+              const opened = readDeploymentTargetLinkArtifactV1(targetLink,
+                await openDeploymentArtifact(targetLink.contentArtifactId, context));
+              if (!opened.ok) return refuseDeploymentArtifactRead(opened);
+              return { targetLink, content: opened.content };
+            }));
+            return { ...detail, targetLinks };
+          },
+        });
+        await consume(observation);
+      },
       ...(params.revalidatePluginActionCallerMaterialization
         ? { revalidateCallerMaterialization: params.revalidatePluginActionCallerMaterialization }
         : {}),
@@ -530,12 +769,19 @@ export function createCliActionDeps(params: CliActionDepsParams,
         : {}),
     })
     : null;
-  const reviewCommentAction = params.credentials
-    ? createCliReviewCommentActionExecutorFromCredentials({ credentials: params.credentials })
-    : null;
-  const { callMachineAction, isMachineActionServerScopeCurrent } = createCliMachineActionTransport(params);
+  const reviewCredentials = params.credentials;
+  let reviewCommentAction: Promise<ReturnType<typeof createCliReviewCommentActionExecutorFromCredentials>> | undefined;
+  const loadReviewCommentAction = reviewCredentials ? () => reviewCommentAction ??= import('@/agent/reviews/comments/executor')
+    .then(({ createCliReviewCommentActionExecutorFromCredentials }) => createCliReviewCommentActionExecutorFromCredentials({ credentials: reviewCredentials })) : null;
+  const { callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent } = createCliMachineActionTransport(params);
   const inventoryDeps = createCliActionInventoryDeps({ ...params, callMachineAction,
-    localMachineId: params.machineActionDirectTargetTransport?.machineId,
+    localMachineId,
+    readHomeDomainAction: () => (readEffectiveDeps?.() ?? actionDeps).homeDomainAction,
+    getReviewReadinessDeps: catalog => ({
+      // Readiness must probe the same definitions the Review inventory just projected.
+      machinesAgentsList: (args, context) => machineInventoryDeps.machinesAgentsList(args, context, catalog),
+      agentsConnectedDefaultRoutesRead: inventoryDeps.agentsConnectedDefaultRoutesRead,
+    }),
     authorizeConnectedAccountRequest: (context, request) => resolveServerRequestHeaders(context,
       context?.externalActionExecutionAuthorization?.binding.actionId ?? 'sessions.spawn.connected_services.list', request),
     readCurrentSessionMetadata: () => readCurrentSessionMetadata(),
@@ -561,10 +807,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
   };
   const pluginAdministrationDeps = createCliPluginAdministrationActionDeps(params, { approvalsStore, notSupported, readRecord, resolveCurrentSessionValue });
 
-  const { pluginChangeServices, pluginInstallApprovalChangeServices, resolvePluginInstallWorkspaceRoot } = pluginAdministrationDeps;
-  const approvalActionDeps = createCliApprovalActionDeps(params, { approvalsStore, managedMachineReferences, normalizeStringValue, pluginChangeServices, pluginInstallApprovalChangeServices, readRecord, resolvePluginInstallWorkspaceRoot });
+  const { pluginInstallApprovalChangeServices, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry } = pluginAdministrationDeps;
+  const approvalActionDeps = createCliApprovalActionDeps(params, { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry });
   const artifactApprovalStore = approvalActionDeps.artifactApprovalStore;
-  const { readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc } = createCliSessionActionTransport(params, { callMachineAction, isWorkflowAuthorizationCurrent, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
+  const { readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc } = createCliSessionActionTransport(params, { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
 
 
   const resolveSessionSpawnAgentInventorySelection: NonNullable<
@@ -600,175 +846,425 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveServerRequestHeaders, resolveTransportForSession,
   });
 
-  const resolveWorkspacePublishCaller = async (context: ActionExecutorContext) => {
-    const caller = await resolveActionCallerSession(context);
+  const resolveWorkspacePublishCaller = async (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string) => {
+    const caller = await resolveCliActionCallerSession({ ...callerSessionResolution(context), reviewedWorkspaceSessionId });
     if (!caller?.directory || !caller.machineId || !(await requireLocalPromptActionMachine(caller.machineId)).ok) return null;
     return { sessionId: caller.sessionId, machineId: caller.machineId, directory: caller.directory,
+      requiresManagedTarget: requiresManagedSessionWorkspace(caller.metadata),
       ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}) };
   };
   const sessionContentCredentials = params.credentials ?? params.sessionContentCredentials;
   const connectedServiceAction = params.credentials ? createCliConnectedServiceAction({
-    credentials: params.credentials, ...exactHome, resolveHeaders: resolveServerRequestHeaders, callMachineAction,
+    credentials: params.credentials, ...exactHome, serverId: projectHomeId, resolveHeaders: resolveServerRequestHeaders, callMachineAction,
+    ...(params.connectedAccountAuthenticationHost ? { authenticationHost: params.connectedAccountAuthenticationHost } : {}),
+    ...(params.openTeamCredentialQuotaTunnel ? { openTeamCredentialQuotaTunnel: params.openTeamCredentialQuotaTunnel } : {}),
+    readHomeDomainAction: () => (readEffectiveDeps?.() ?? actionDeps).homeDomainAction,
     ...(params.savedSecretOperationContext ? { operationContext: params.savedSecretOperationContext } : {}),
     ...(params.isCredentialCurrent ? { isCredentialCurrent: params.isCredentialCurrent } : {}),
   }) : undefined;
   const deploymentStorageDeps = createCliDeploymentActionDeps({
     serverHttpBaseUrl: todoHomeBaseUrl, admitAccount: admitAccountStorage,
+    openLinkArtifact: (artifactId, context) => openDeploymentArtifact(artifactId, context),
+    ...(homeAccountId && params.credentials ? { localAccount: { accountId: homeAccountId, token: params.credentials.token } } : {}),
     resolveRequestHeaders: resolveAccountStorageHeaders,
     prepareEnvironment: async request => {
       if (!params.credentials) return executionRunActionFailure('client_required');
+      const { createPrepareEnvironmentContentForHost } = await import('@/deployments/prepareEnvironmentContentForHost');
       return createPrepareEnvironmentContentForHost({ credentials: params.credentials,
         serverHttpBaseUrl: todoHomeBaseUrl, resolveRequestHeaders: resolveAccountStorageHeaders })(request);
     },
     prepareBindings: async request => {
       if (!params.credentials) return executionRunActionFailure('client_required');
-      const { readSettings } = await import('@/persistence');
       const machineId = request.context.externalActionExecutionAuthorization?.binding.machineId
-        ?? params.machineActionDirectTargetTransport?.machineId ?? (await readSettings()).machineId;
-      if (!machineId) return executionRunActionFailure('machine_not_found');
+        ?? params.machineActionDirectTargetTransport?.machineId ?? await readActiveMachineId();
+      const { createPrepareDeploymentBindingsForHost } = await import('@/deployments/secrets/prepareDeploymentBindingsForHost');
       return createPrepareDeploymentBindingsForHost({ credentials: params.credentials,
-        serverId: request.input.serverId, serverHttpBaseUrl: todoHomeBaseUrl, machineId,
+        serverId: request.input.serverId, serverHttpBaseUrl: todoHomeBaseUrl, machineId, resolveRequestHeaders: resolveAccountStorageHeaders,
         ...(params.savedSecretOperationContext ? { savedSecretOperationContext: params.savedSecretOperationContext } : {}),
       })(request);
     },
     dispatchReceipt: async () => executionRunActionFailure('deployment_executor_unavailable'),
   });
   const deploymentStorage = deploymentStorageDeps.deploymentAction!;
-  const transcriptDeps = createCliTranscriptActionDeps(params, { resolveServerRequestHeaders });
+  // This host is a keyholder only for its own credentials; signed requester work delivers at its root caller.
+  const deploymentContentRecipientPorts = (context: ActionExecutorContext): DeploymentContentRecipientPortsV1 | null => {
+    if (!roleArtifactStore || !params.credentials?.encryption || context.externalActionExecutionAuthorization || context.externalActionCredential) return null;
+    return { deploymentAction: deploymentStorage,
+      readDefaults: (sourceId, readContext) => readProjectDeploymentDefaultsForHost({ homeId: actionHomeId,
+        serverHttpBaseUrl: todoHomeBaseUrl, headers: resolveAccountStorageHeaders }, sourceId, readContext, 'projects.sources.update'),
+      prepareArtifactRecipients: (artifactIds, prepareContext) =>
+        withProjectHome(() => roleArtifactStore.prepareRecipients(artifactIds, prepareContext.signal)) };
+  };
+  const transcriptDeps = createCliTranscriptActionDeps(params, { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome });
   const filesystemDeps = createCliFilesystemActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, readRecord });
-  const awarenessDeps = createCliAwarenessActionDeps(params, { resolveServerRequestHeaders, readServerFeaturesSnapshot });
+  const awarenessDeps = createCliAwarenessActionDeps(params, { resolveServerRequestHeaders, readServerFeaturesSnapshot, isSameActionHomeId });
   const { actionDeps: executionRunActionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId } = createCliExecutionRunActionDeps(params, {
     resolveTransportForSession, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resumeInactiveSessionTransport, callMachineAction, isMachineActionServerScopeCurrent, normalizeStringValue, isExecutionRunActionAbort, executionRunActionFailure,
+    readActionAutomationPort: () => actionDeps.actionAutomations,
   });
 
+  const assertDeploymentCredentialCurrent = async (context: ActionExecutorContext) => {
+    context.signal?.throwIfAborted();
+    if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+      throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+    }
+  };
+  const assertDeploymentReadCurrent = async (context: ActionExecutorContext) => {
+    context.signal?.throwIfAborted();
+    const denied = await admitAccountStorage(projectHomeId, context);
+    if (denied) throw createActionExecuteFailureError(denied);
+    await assertProjectRequesterCurrent(context);
+    await assertDeploymentCredentialCurrent(context);
+  };
+  const readAdmittedDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
+    if (context.externalActionExecutionAuthorization) return (await readProjectRequesterArtifact({
+      kind: 'doc', serverId: projectHomeId, artifactId,
+    }, { signal: context.signal }, context))?.document ?? null;
+    if (!roleArtifactStore) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+    return withProjectHome(() => roleArtifactStore.read(artifactId, { signal: context.signal,
+      prepareRecipients: false, includeSharedAudience: false }));
+  };
+  const readAdmittedDeploymentArtifacts = async (artifactIds: readonly string[], context: ActionExecutorContext) => {
+    if (artifactIds.length === 0) return [];
+    if (context.externalActionExecutionAuthorization) {
+      return Promise.allSettled(artifactIds.map(artifactId => readAdmittedDeploymentArtifact(artifactId, context)));
+    }
+    if (!roleArtifactStore) {
+      const reason = Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+      return artifactIds.map(() => ({ status: 'rejected' as const, reason }));
+    }
+    return withProjectHome(() => roleArtifactStore.readArtifactContents(artifactIds, { signal: context.signal }));
+  };
+  const openDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
+    await assertDeploymentReadCurrent(context);
+    return readAdmittedDeploymentArtifact(artifactId, context);
+  };
+  const readOpenedDeploymentEnvironment = async (environmentId: string, context: ActionExecutorContext,
+    backupPolicy?: import('@happier-dev/protocol/deployments/deploymentBackupActionsV1').DeploymentBackupPolicyV1,
+    serverId = projectHomeId, linkCoordinatesForPlugin?: string) => {
+    const { readDeploymentEnvironmentForHost } = await import('@/deployments/readEnvironmentForHost');
+    await assertDeploymentReadCurrent(context);
+    return readDeploymentEnvironmentForHost({ environmentId, context, ...(backupPolicy ? { backupPolicy } : {}) }, {
+      readMetadata: async request => {
+        const loaded = await deploymentStorage('deployments.environments.get', {
+          serverId, environmentId: request.environmentId,
+          ...(linkCoordinatesForPlugin === undefined ? {} : { linkCoordinatesForPlugin }),
+        }, request.context);
+        const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
+        if (!parsed.success || !parsed.data.ok) {
+          const code = 'errorCode' in loaded ? loaded.errorCode : parsed.success && !parsed.data.ok ? parsed.data.error : 'invalid_action_output';
+          throw Object.assign(new Error(code), { code });
+        }
+        return parsed.data;
+      },
+      open: openDeploymentArtifact,
+      assertCurrent: assertDeploymentReadCurrent,
+    });
+  };
+  const homeSettingsSecretsReadKeys = homeCredentials
+    ? deriveSettingsSecretsReadKeysForCredentials(homeCredentials)
+    : undefined;
+  const nativeAccount = homeAccountId && hasStoredSessionCredentialProvenance(params.credentials)
+    ? { accountId: homeAccountId, serverId: projectHomeId,
+      isCurrent: async () => {
+        if (!params.isCredentialCurrent || !await params.isCredentialCurrent()) return false;
+        const current = readRoleAccountIncumbent();
+        return current.lifetimeToken === initialRoleAccountIncumbent.lifetimeToken
+          || isFirstActiveAccountSettingsSnapshotPublication({
+            activeAtStart: initialRoleAccountIncumbent.snapshot,
+            active: current.snapshot,
+            activeLifetimeTokenAtStart: initialRoleAccountIncumbent.lifetimeToken,
+            activeLifetimeToken: current.lifetimeToken,
+            activeLifetimeEpochAtStart: initialRoleAccountIncumbent.lifetimeEpoch,
+            activeLifetimeEpoch: current.lifetimeEpoch,
+            scopeKey: roleAccountScopeKey,
+            settingsSecretsReadKeys: homeSettingsSecretsReadKeys ?? [],
+          });
+      } }
+    : undefined;
   const workflowRunStorageHost = createCliWorkflowRunStorage(params, resolveCurrentSessionValue, resolveServerRequestHeaders, normalizeStringValue);
-  const { workflowTriggers, readWorkflowApprovedOperation, workflowAction, workflowActionPort,
-    startCombinedWorkflow, waitForCombinedWorkflow } = createCliWorkflowFamily(params, {
-    roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, readProjectRows, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId,
-  }, workflowRunStorageHost);
-  const publishDeps = createPublishProjectActionDeps({
-    readDeps: () => readEffectiveDeps?.() ?? actionDeps,
-    orchestrationDirectory: configuration.happyHomeDir,
-    startCombined: startCombinedWorkflow,
-    waitForRun: request => waitForCombinedWorkflow(request, request.start.runId),
-    readArtifact: async (input, context) => {
-      const ref = { serverId: input.serverId, artifactId: input.contentArtifactId };
-      if (context.externalActionExecutionAuthorization) return (await readProjectRequesterArtifact(ref, { signal: context.signal }, context))?.document ?? null;
-      if (await projectAccountAdmission(input.serverId, context) || !roleArtifactStore) return null;
-      return withProjectHome(() => roleArtifactStore.read(input.contentArtifactId, { signal: context.signal,
-        prepareRecipients: false, includeSharedAudience: false }));
+  const workflowFamilyHost: CliWorkflowFamilyHost = {
+    listContributedActionDefinitions: async (selection, caller) => {
+      const definitions = (readEffectiveDeps?.() ?? actionDeps).listContributedActionDefinitions?.(selection);
+      if (definitions?.length) return definitions;
+      // A standalone Account Action has no committed Machine registry. Read
+      // the private declaration from the same Account runtime as invocation.
+      const { readAccountPluginActionDefinition } = await import('./executeAccountPluginAction');
+      const definition = await readAccountPluginActionDefinition(params, selection.id, caller);
+      return definition ? [definition] : [];
     },
-    readHostFacts: async context => {
-      const [{ listCurrentAccountMachines }, { isMachineReachableV1 }] = await Promise.all([
-        import('@/api/machine/resolveCurrentAccountMachineTarget'), import('@happier-dev/protocol/machines/machineReachabilityV1'),
-      ]);
-      const machines = await listCurrentAccountMachines({ token: params.token, credentials: params.credentials,
-        authorization: context.externalActionExecutionAuthorization, effectActionId: 'deployments.publish',
-        serverHttpBaseUrl: todoHomeBaseUrl, signal: context.signal });
-      return { machines: machines.map(machine => ({ machineId: machine.id,
-        online: !machine.replacedByMachineId && (!machine.access || machine.access.accessState === 'ready')
-          && isMachineReachableV1({ machine, nowMs: Date.now() }) })) };
+    readLocalActionSpec: async (input, target) => {
+      const installedMachineId = localMachineId ?? (await readCurrentMachineControlIdentity()).machineId;
+      if (target.machineId !== installedMachineId) return null;
+      const deps = readEffectiveDeps?.() ?? actionDeps;
+      const contributed = parseQualifiedPluginActionId(input.id);
+      const context: ActionExecutorContext = {
+        surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
+        externalActionTarget: { kind: 'machine', machineId: target.machineId,
+          project: { machineId: target.machineId, directory: target.directory } },
+        ...(target.signal ? { signal: target.signal } : {}),
+      };
+      if (contributed) {
+        const { executeAccountPluginAction } = await import('./executeAccountPluginAction');
+        const account = await executeAccountPluginAction({ host: params, deps, actionId: 'action.spec.get', input, context });
+        if (account.matched) return account.result;
+      }
+      return createActionExecutor(deps).execute('action.spec.get', input, context);
     },
+    ...(nativeAccount ? { nativeAccount } : {}), deploymentAction: (...args) => actionDeps.deploymentAction!(...args),
+    executeFilesystem: request => (readEffectiveDeps?.().filesystemActionExecute ?? filesystemDeps.filesystemActionExecute)!(request),
+    roleArtifactStore, readRoleSources, projectHomeId, actionHomeId, callMachineAction, sessionList, sessionRead, approvalsStore, readCurrentSessionMetadata, resolveAgentStartContext, isSameActionHomeId, resolveServerRequestHeaders, resolveCurrentSessionValue, resolveProjectHomeIdentity, readServerFeaturesSnapshot, resolveActionCallerSession, resolveSessionAgentIdentity, invokeSessionPullRequestBinding, resolveTransportForSession, readTransportSessionOwnerMetadata, callSessionRpcForTransport, callDetachedExecutionRunRpc, accountCallerContext, callerSessionResolution, normalizeStringValue, readExecutionRunTransportMachineId,
+  };
+  const workflowFamily = createCliWorkflowFamily(params, workflowFamilyHost, workflowRunStorageHost);
+  const { workflowTriggers, prepareNativeGoalOwner, readWorkflowApprovedOperation, readWorkflowActionStartContext, workflowAction, workflowActionPort, prepareWorkflowRunStartApproval,
+    startCombinedWorkflow, waitForCombinedWorkflow, readCombinedWorkflowInvocations } = workflowFamily;
+  params.registerWorkflowTriggerList?.(async (input, context) => {
+    const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
+    if (context?.externalActionExecutionAuthorization && !requester) {
+      throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+    }
+    // Approval replay restores its requester after this executor was constructed.
+    // Rebind the same family at its Artifact/Automation boundaries for this read.
+    const family = requester && (requester.credentials.token !== params.token
+      || requester.serverHttpBaseUrl !== params.serverHttpBaseUrl)
+      ? createCliWorkflowFamily({ ...params, credentials: requester.credentials, token: requester.credentials.token,
+        serverId: projectHomeId,
+        serverHttpBaseUrl: requester.serverHttpBaseUrl,
+        serverIdentityId: requester.authorization.binding.serverIdentityId,
+        admittedAccountEncryptionMode: requester.accountEncryptionCurrentness.mode,
+        savedSecretOperationContext: requester.savedSecretOperationContext,
+        isCredentialCurrent: requester.isCurrent, workflowRequesterCustody: undefined, workflowAction: undefined,
+      }, { ...workflowFamilyHost, roleArtifactStore: createCredentialedAccountArtifactStore(requester.credentials),
+        nativeAccount: { accountId: requester.authorization.binding.accountId, serverId: projectHomeId,
+          isCurrent: requester.isCurrent },
+      }, workflowRunStorageHost) : workflowFamily;
+    if (!family.workflowTriggers) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+    return family.workflowTriggers.list(input, context);
   });
-  const spawnActionDeps = createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, workflowTriggers });
   const machineInventoryDeps = createCliMachineInventoryActionDeps(params, { callMachineAction, inventoryDeps });
-  const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore });
+  let spawnActionDeps: Promise<ReturnType<typeof createCliSpawnActionDeps>> | undefined;
+  const loadSpawnActionDeps = () => spawnActionDeps ??= import('@/session/creation/cliActionDeps')
+    .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, workflowTriggers,
+      readMachineAgentProjection: (target, context) => machineInventoryDeps.machinePluginProjectionRead({ ...target, selection: 'agents' }, context),
+    }));
+  const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, mutateRawAccountSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore,
+    readWidgetTitles: (...args) => widgetDeps.readWidgetTitles(...args), widgetAccountScope: () => widgetDeps.widgetAccountScope?.() ?? null,
+    isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent() });
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
   const settingsDeps = createCliSettingsActionDeps(params, { callMachineAction });
-  const machineDeps = createCliMachineActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent });
+  const machineDeps = createCliMachineActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, resolveServerRequestHeaders });
+  const updatesRolloutDeps = createMachineUpdatesRolloutActionDeps({ orchestrationDirectory: configuration.happyHomeDir,
+    startCombined: startCombinedWorkflow, waitForRun: request => waitForCombinedWorkflow(request, request.start.runId) });
   const setupDeps = createCombinedMachineSetupActionDeps({
     readDeps: () => readEffectiveDeps?.() ?? actionDeps,
-    targetPlan: machineDeps.machineSetupPlan!,
+    targetPlan: request => params.receivingMachineSetupPlan && !('targets' in request.input)
+      && request.input.machineId === params.receivingMachineSetupPlan.machineId
+      ? params.receivingMachineSetupPlan.plan(request) : machineDeps.machineSetupPlan!(request),
     orchestrationDirectory: configuration.happyHomeDir,
     startCombined: startCombinedWorkflow,
     waitForRun: request => waitForCombinedWorkflow(request, request.start.runId),
-    readArtifact: async (input, context) => {
-      const ref = { serverId: input.serverId, artifactId: input.contentArtifactId };
-      if (context.externalActionExecutionAuthorization) return (await readProjectRequesterArtifact(ref, { signal: context.signal }, context))?.document ?? null;
-      if (await projectAccountAdmission(input.serverId, context) || !roleArtifactStore) return null;
-      return withProjectHome(() => roleArtifactStore.read(input.contentArtifactId, { signal: context.signal,
-        prepareRecipients: false, includeSharedAudience: false }));
-    },
-    readHostFacts: async context => {
+    readInvocations: readCombinedWorkflowInvocations,
+    readHostFacts: async (context, selectedMachineId, requestedTargetMachineIds) => {
+      const authorization = context.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      // A new combined Run persists Account content. Its ordinary preparation
+      // consumes the token owner's material availability before asking for consent.
+      // Accepted native leaves already receive their opened Run content.
+      if (binding && 'credentialId' in binding && binding.accountEncryptionMode === 'e2ee'
+        && binding.actionId !== SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan.action
+        && !binding.workflowActionOrigin && !binding.managedContinuation
+        && context.actionCaller?.kind !== 'workflowRun'
+        && !readRequesterAccountEncryptionMaterialSnapshot(authorization)) {
+        throw createActionExecuteFailureError(apiTokenEncryptionAccessRequired());
+      }
+      const directMachineId = params.machineActionDirectTargetTransport?.machineId;
+      if (directMachineId && selectedMachineId === directMachineId
+        && requestedTargetMachineIds?.every(machineId => machineId === directMachineId) !== false) {
+        return { machines: [{ machineId: directMachineId, online: true }], offlineMachineIds: [] };
+      }
       const [{ listCurrentAccountMachines }, { isMachineReachableV1 }] = await Promise.all([
         import('@/api/machine/resolveCurrentAccountMachineTarget'), import('@happier-dev/protocol/machines/machineReachabilityV1'),
       ]);
+      const agentSession = selectedMachineId === undefined && (context.actionCaller?.kind === 'session'
+        || context.surface === 'agent' || context.surface === 'mcp') ? await resolveActionCallerSession(context) : null;
       const machines = await listCurrentAccountMachines({ token: params.token, credentials: params.credentials,
+        projection: 'hostFacts', ...(selectedMachineId
+          ? { machineIds: [...new Set([selectedMachineId, ...(requestedTargetMachineIds ?? [])])] } : {}),
         authorization: context.externalActionExecutionAuthorization,
         effectActionId: context.externalActionExecutionAuthorization?.binding.actionId === 'machines.setup.plan'
           ? 'machines.setup.plan' : 'machines.setup.apply', serverHttpBaseUrl: todoHomeBaseUrl, signal: context.signal });
-      return { machines: machines.map(machine => ({ machineId: machine.id,
+      return { ...(agentSession?.machineId ? { agentMachineId: agentSession.machineId } : {}),
+        // Only admitted current presence classifies a recoverable offline row.
+        // Missing, retired or access-denied rows still reach their target owner.
+        // The direct target also keeps its transport-owned reachability decision.
+        offlineMachineIds: machines.filter(machine => machine.id !== params.machineActionDirectTargetTransport?.machineId
+          && machine.revokedAt === null && machine.replacedByMachineId === null
+          && (!machine.access || machine.access.accessState === 'ready')
+          && !isMachineReachableV1({ machine, nowMs: Date.now() })).map(machine => machine.id),
+        machines: machines.filter(machine => !selectedMachineId || machine.id === selectedMachineId).map(machine => ({ machineId: machine.id,
         online: !machine.replacedByMachineId && (!machine.access || machine.access.accessState === 'ready')
           && isMachineReachableV1({ machine, nowMs: Date.now() }) })) };
     },
   });
   const { sessionPermissionModeSet, ...permissionActionDeps } = createCliPermissionActionDeps(params, { callSessionActionRpc, readSessionActionRpcOrigin, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
-  const readAdmittedProjectRows = createCliAdmittedProjectRowsReader({ widgetHomeId, projectAccountAdmission, readProjectRows, assertProjectRequesterCurrent });
+  const readAdmittedProjectRows = createCliAdmittedProjectRowsReader({ widgetHomeId, admitProjectRows, withProjectHome });
+  const readRepositoryWorkspaceMachine = async (
+    workspace: Parameters<typeof resolveAdmittedRepositoryWorkspace>[0]['workspace'], context: ActionExecutorContext, actionId: string,
+  ): ReturnType<typeof resolveDeploymentTemplateExecutionMachineIdV1> => {
+    const selected = await resolveAdmittedRepositoryWorkspace({ workspace, context,
+      readWorkspaceRows: readAdmittedProjectRows, fallbackActionId: actionId });
+    if (!('kind' in selected)) return selected;
+    if (selected.kind !== 'resolved') return executionRunActionFailure(selected.reason);
+    if (actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1)
+      return admitDeploymentRepositoryCaptureWorkspaceV1(selected.workspace);
+    return isManagedWorkspaceRefV2(selected.workspace) ? executionRunActionFailure('workspace_ref_unavailable')
+      : { ok: true, machineId: selected.workspace.machineId };
+  };
+  const dispatchOriginalDeploymentRoot = async (
+    actionId: Parameters<typeof dispatchOriginalAccountAction>[0]['actionId'], input: unknown, context: ActionExecutorContext,
+    readMachine: () => ReturnType<typeof resolveDeploymentTemplateExecutionMachineIdV1>,
+  ) => {
+    const workflow = readControllerDeploymentWorkflowCaller(actionId, context);
+    if (!params.credentials || !workflow && (context.externalActionCredential || context.externalActionExecutionAuthorization
+      || context.rpcSessionAuthorization || context.actionCaller && context.actionCaller.kind !== 'host'))
+      return executionRunActionFailure('deployment_executor_unavailable');
+    if (!context.actionRequestId || workflow && context.runtimeAccountId && context.runtimeAccountId !== homeAccountId)
+      return executionRunActionFailure('admission_unavailable');
+    const publisherMachineId = params.machineActionDirectTargetTransport?.machineId;
+    const installedWorkflow = workflow && publisherMachineId && params.serverIdentityId
+      && params.externalActionMachineRequestPrivateKey && params.externalActionMachineInstallationId
+      ? { context, machineId: publisherMachineId, installationId: params.externalActionMachineInstallationId,
+          privateKey: params.externalActionMachineRequestPrivateKey } : undefined;
+    if (workflow && !installedWorkflow) return executionRunActionFailure('admission_unavailable');
+    const selected = await readMachine();
+    if (!selected.ok) return selected;
+    const target = { kind: 'machine' as const, machineId: selected.machineId };
+    const invocation = installedWorkflow ? null : homeAccountId ? projectExternalActionRequesterInvocationV1({
+      actionId, context: { ...context, actionCaller: { kind: 'host' }, surface: context.surface ?? 'cli',
+        authority: context.authority ?? 'account_automation' },
+      account: { accountId: homeAccountId, serverId: actionHomeId,
+        ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}) }, target,
+      authentication: { kind: readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true })?.provenance.kind === 'terminal'
+        ? 'terminal' : 'account' },
+    }) : null;
+    if (!installedWorkflow && !invocation) return executionRunActionFailure('admission_unavailable');
+    return dispatchOriginalAccountAction({ actionId, input, requestId: context.actionRequestId,
+      target, credentials: params.credentials,
+      ...(installedWorkflow ? { authority: 'account_automation' as const, installedWorkflow }
+        : { authority: context.authority, invocation: invocation! }),
+      serverHttpBaseUrl: todoHomeBaseUrl,
+      ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
+      ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
+      ...(context.signal ? { signal: context.signal } : {}) });
+  };
 
-  const projectDeps = createCliProjectActionDeps(params, { readAdmittedProjectRows, callMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, assertProjectRequesterCurrent, readProjectRequesterArtifact, projectHomeId, widgetHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome });
-  const machineResourceDeps = createCliMachineResourceActionDeps(params, { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, deploymentStorage, executionRunActionFailure });
-  const connectionsDeps = createCliConnectionsActionDeps(params, { callMachineAction, connectedServiceAction, projectHomeId, registryActionExecute: request => { if (!actionDeps.registryActionExecute) throw new Error('registry_unavailable'); return actionDeps.registryActionExecute(request); } });
+  const projectDeps = createCliProjectActionDeps(params, { readAdmittedProjectRows, actionOperationAction: machineDeps.actionOperationAction!, callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent, executionRunActionFailure, isExecutionRunActionAbort, projectHomeAdmission, projectAccountAdmission, projectRowsAuthority, readProjectRows, resolveProjectHomeIdentity, withProjectHome, admitProjectRows, readProjectRequesterArtifact, projectHomeId, widgetHomeId, homeAccountId, todoHomeBaseUrl, todoHomeServerId, approvalsStore, exactHome });
+  const dispatchDeploymentBackupTarget = (
+    actionId: Parameters<typeof dispatchOriginalDeploymentRoot>[0],
+    input: Readonly<{ serverId: string; machineId: string }>,
+    context: ActionExecutorContext,
+  ) => dispatchOriginalDeploymentRoot(actionId, input, context, async () =>
+    isSameActionHomeId(input.serverId)
+      ? { ok: true, machineId: input.machineId }
+      : executionRunActionFailure('server_scope_mismatch'));
+
+  const machineResourceDeps = createCliMachineResourceActionDeps(params, { projectHomeAdmission, callMachineAction, assertProjectRequesterCurrent, projectAccountAdmission, withProjectHome, projectHomeId, machineRebootReferences,
+    resolveServerRequestHeaders,
+    usageSourceDismissalTransport: async (key, request, context) => {
+      const denied = await admitAccountStorage(request.input.serverId, context);
+      if (denied) throw createActionExecuteFailureError(denied);
+      const authorization = context.externalActionExecutionAuthorization;
+      const requester = readRequesterAccountActionTransportContext(authorization);
+      const credentials = authorization ? requester?.credentials : params.credentials;
+      if (!credentials || authorization && (!requester || !authorization.requesterHttpProjection)) {
+        throw createActionExecuteFailureError(executionRunActionFailure('requester_account_context_unavailable'));
+      }
+      const { createCliAccountKvJsonTransport } = await import('@/api/client/accountKvJsonTransport');
+      return createCliAccountKvJsonTransport({ credentials, key,
+        serverBaseUrl: requester?.serverHttpBaseUrl ?? todoHomeBaseUrl,
+        ...(context.signal ? { signal: context.signal } : {}),
+        resolveAuthorizationHeaders: http => resolveAccountStorageHeaders(context, request.actionId, http),
+      });
+    },
+    readEnvironmentAccess: deploymentStorageDeps.readEnvironmentAccess,
+    observeEnvironmentAccessChanges: deploymentStorageDeps.observeEnvironmentAccessChanges, executionRunActionFailure });
+  let connectionsDeps: Promise<ReturnType<typeof createCliConnectionsActionDeps>> | undefined;
+  const loadConnectionsDeps = () => connectionsDeps ??= import('./cliActionDeps/connections')
+    .then(({ createCliConnectionsActionDeps }) => createCliConnectionsActionDeps({ ...params, serverHttpBaseUrl: todoHomeBaseUrl }, {
+      callMachineAction, connectedServiceAction, projectHomeId,
+      resolveAuthorizationHeaders: (actionId, context, request) => resolveServerRequestHeaders(context, actionId, request),
+      registryActionExecute: request => { if (!actionDeps.registryActionExecute) throw new Error('registry_unavailable'); return actionDeps.registryActionExecute(request); },
+    }));
 
   const widgetDeps = createCliWidgetActionDeps(params, { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, requireLocalPromptActionMachine, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId },
     () => readEffectiveDeps?.() ?? actionDeps, () => actionDeps);
   const readHomeWidgets = widgetDeps.readHomeWidgets;
-  const rolesDeps = createCliRolesActionDeps(params, { artifactCallerContext, callSessionActionRpc, isWorkflowAuthorizationCurrent, prepareAccountRoleOverrides, readRawRoleSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, readAccountRoleOverrides }, () => readEffectiveDeps?.() ?? actionDeps);
+  type ReportDigestArtifactStore = NonNullable<typeof roleArtifactStore>;
+  const createReportDigestHost = (input: Readonly<{
+    accountId: string;
+    artifactStore: ReportDigestArtifactStore;
+    artifactServerHttpBaseUrl?: string;
+    renderServerHttpBaseUrl: string;
+    widgetDefinitionArtifacts: NonNullable<typeof widgetDeps.definition.widgetDefinitionArtifacts>;
+  }>) => {
+    const boardArtifacts = createWorkBoardArtifactPortV1(input.artifactStore);
+    const runArtifactOperation = <T>(operation: () => Promise<T>) => input.artifactServerHttpBaseUrl
+      ? runWithServerHttpBaseUrl(input.artifactServerHttpBaseUrl, operation) : operation();
+    return {
+      accountId: input.accountId,
+      serverHttpBaseUrl: input.renderServerHttpBaseUrl,
+      boardArtifacts: { readBoardAccess: (boardId: string, signal?: AbortSignal) =>
+        runArtifactOperation(() => boardArtifacts.readBoardAccess(boardId, signal)) },
+      widgetDefinitionArtifacts: input.widgetDefinitionArtifacts,
+      artifactStore: { create: (request: Parameters<ReportDigestArtifactStore['create']>[0]) =>
+        runArtifactOperation(() => input.artifactStore.create(request)) },
+      resolveAuthorizationHeaders: resolveAccountStorageHeaders,
+    };
+  };
+  const reportBoardDigest = roleArtifactStore && homeAccountId && widgetDeps.definition.widgetDefinitionArtifacts
+    ? createCliReportBoardDigestAction({
+      ...createReportDigestHost({ accountId: homeAccountId, artifactStore: roleArtifactStore,
+        artifactServerHttpBaseUrl: params.serverHttpBaseUrl, renderServerHttpBaseUrl: todoHomeBaseUrl,
+        widgetDefinitionArtifacts: widgetDeps.definition.widgetDefinitionArtifacts }),
+      resolveRequesterHost: context => {
+        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+        if (!requester) return null;
+        const requesterArtifactStore = createCredentialedAccountArtifactStore(requester.credentials);
+        const requesterWidgetDefinitionArtifacts = createCliWidgetDefinitionActionDepsV1({
+          transport: requesterArtifactStore, accountId: requester.authorization.binding.accountId,
+          serverHttpBaseUrl: requester.serverHttpBaseUrl, getDeps: () => readEffectiveDeps?.() ?? actionDeps,
+          // The digest reads immutable definition Artifacts only; it never resolves catalog candidates.
+          readCandidates: async () => [],
+        }).widgetDefinitionArtifacts;
+        return createReportDigestHost({ accountId: requester.authorization.binding.accountId,
+          artifactStore: requesterArtifactStore, artifactServerHttpBaseUrl: requester.serverHttpBaseUrl,
+          renderServerHttpBaseUrl: requester.serverHttpBaseUrl,
+          widgetDefinitionArtifacts: requesterWidgetDefinitionArtifacts });
+      },
+    })
+    : undefined;
+  const rolesDeps = createCliRolesActionDeps(params, { artifactCallerContext, callSessionActionRpc, prepareAccountRoleOverrides, readRawRoleSettings, mutateRawAccountSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, sessionRead, readAccountRoleOverrides }, () => readEffectiveDeps?.() ?? actionDeps);
   const { sessionUsageLimitWaitResumeEnable, sessionUsageLimitWaitResumeCancel, sessionUsageLimitCheckNow, sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit } = createCliUsageLimitRecoveryActionDeps(params, { callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession });
-  const promptsDeps = createCliPromptsActionDeps(params, { approvalsStore, callMachineAction, callSessionActionRpc, notSupported, projectHomeId, readCurrentMachineControlIdentity, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveTransportForSession,
-    readRegistryAppEnvironment: async (environmentId, context) => {
-      const [{ readDeploymentEnvironmentForHost }, { DeploymentEnvironmentGetResultV1Schema }] = await Promise.all([
-        import('@/deployments/readEnvironmentForHost'), import('@happier-dev/protocol'),
-      ]);
-      const assertCurrent = async (caller: ActionExecutorContext) => {
-        caller.signal?.throwIfAborted();
-        const denied = await admitAccountStorage(projectHomeId, caller);
-        if (denied) throw Object.assign(new Error(denied.errorCode), { code: denied.errorCode });
-        await assertProjectRequesterCurrent(caller);
-        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
-          throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
-        }
-      };
-      await assertCurrent(context);
-      return readDeploymentEnvironmentForHost({ environmentId, context }, {
-        readMetadata: async request => {
-          const loaded = await deploymentStorage('deployments.environments.get', {
-            serverId: projectHomeId, environmentId: request.environmentId,
-          }, request.context);
-          const parsed = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
-          if (!parsed.success || !parsed.data.ok) {
-            const code = 'errorCode' in loaded ? loaded.errorCode : parsed.success && !parsed.data.ok ? parsed.data.error : 'invalid_action_output';
-            throw Object.assign(new Error(code), { code });
-          }
-          return parsed.data;
-        },
-        open: async (artifactId, caller) => {
-          await assertCurrent(caller);
-          if (caller.externalActionExecutionAuthorization) return (await readProjectRequesterArtifact({
-            serverId: projectHomeId, artifactId,
-          }, { signal: caller.signal }, caller))?.document ?? null;
-          if (!roleArtifactStore) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-          return withProjectHome(() => roleArtifactStore.read(artifactId, { signal: caller.signal,
-            prepareRecipients: false, includeSharedAudience: false }));
-        },
-        assertCurrent,
-      });
-    },
+  const promptsDeps = createCliPromptsActionDeps(params, { approvalsStore, callMachineAction, callSessionActionRpc, notSupported, projectHomeId, promptLibraryStoreForContext, skillRulesForContext, readCurrentMachineControlIdentity, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveTransportForSession,
+    readRegistryAppEnvironment: readOpenedDeploymentEnvironment,
   });
   const { sessionVendorPluginCatalogList, sessionSkillCatalogList } = createCliSessionCatalogActionDeps(params, { callSessionRpcForTransport, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveTransportForSession });
-  const { sessionExchangePrepare, sessionExchangeControl, sessionTurnCancel, sessionRuntimeRefresh, sessionStop, sessionControlSwitch, sessionModeSet } = createCliControlActionDeps(params, { callMachineAction, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
+  const { sessionConfigOptionSet, sessionConfigOptionChoices, sessionExchangePrepare, sessionExchangeControl, sessionTurnCancel, sessionCompact, sessionRuntimeRefresh, sessionStop, sessionControlSwitch, sessionModeSet, sessionConnectedServicesAuthSet, sessionConnectedServicesAuthOptions } = createCliControlActionDeps(params, { callMachineAction, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
   const { homeRuntimeTaskRpc, prepareLocalServiceStartApproval, runtimeActionExecute } = createCliLocalServiceActionDeps(params, {
     callMachineAction, projectHomeId, projectHomeAdmission, withProjectHome, executionRunActionFailure,
   });
-  const { sessionTerminalComposerClear, sessionPendingInputInterruptAndRun, sessionPendingActionSet, sessionPendingWithdraw, sessionPendingMarkHandled, sessionPendingDismiss, sessionPendingSendAsNew, sessionPendingResetStartSet, sessionPendingResetStartCancel } = createCliPendingActionDeps(params, { assertProjectRequesterCurrent, callResolvedSessionRpc, executionRunActionFailure, projectHomeAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, withProjectHome });
-  const tasksDeps = createCliTasksActionDeps(params, { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId });
-  const { sessionUpdatePost, sessionManagerSet, sessionOrganizationPinSet, sessionAttentionSet, sessionApprovalReviewerSet, sessionStateFieldSet, currentSessionPresentationApply } = createCliMetadataActionDeps(params, { callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
+  const { sessionTerminalComposerClear, sessionPendingInputInterruptAndRun, sessionPendingRequeue, sessionPendingActionSet, sessionPendingWithdraw, sessionPendingMarkHandled, sessionPendingDismiss, sessionPendingSendAsNew, sessionPendingResetStartSet, sessionPendingResetStartCancel } = createCliPendingActionDeps(params, { assertProjectRequesterCurrent, callResolvedSessionRpc, executionRunActionFailure, projectHomeAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, withProjectHome });
+  const tasksDeps = createCliTasksActionDeps(params, { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId });
+  const { sessionUpdatePost, sessionManagerSet, sessionOrganizationPinSet, sessionAttentionSet, sessionApprovalReviewerSet, sessionStateFieldSet, currentSessionPresentationApply } = createCliMetadataActionDeps(params, { callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings: roleSettingsProvider.getAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome });
   const launchProfilesDeps = createCliLaunchProfilesActionDeps(params, { artifactCallerContext, projectAccountAdmission, roleArtifactStore });
   const { sessionModelUnarm, sessionModelSet } = createCliSessionModelActionDeps(params, { projectHomeId, resolveServerRequestHeaders });
   const agentCatalogDeps = createCliAgentCatalogActionDeps(params, { todoHomeBaseUrl });
-  const { sessionOpen, sessionFork, sessionContinueWithReplay, sessionRollback, checkpointCodeRollback, sessionCheckpoint, sessionRestore, sessionContinuationInspect, sessionAgentTransition, sessionArchiveSet } = createCliSessionLifecycleActionDeps(params, { callMachineAction, callResolvedSessionRpc, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport });
-  const { sessionHandoffTargetReplacementApprovalPreflight, sessionHandoffStart } = createCliSessionHandoffActionDeps(params, { callMachineAction, notSupported, resolveTransportForSession });
+  const { sessionDelete, sessionOpen, sessionFork, sessionContinueWithReplay, sessionRollback, checkpointCodeRollback, sessionCheckpoint, sessionRestore, sessionContinuationInspect, sessionAgentTransition, sessionArchiveSet } = createCliSessionLifecycleActionDeps(params, { callMachineAction, callResolvedSessionRpc, normalizeStringValue, notSupported, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport,
+    sessionStop: input => (readEffectiveDeps?.() ?? actionDeps).sessionStop!(input),
+  });
+  const { sessionHandoffTargetReplacementApprovalPreflight, sessionHandoffStart, sessionHandoffStatusGet, sessionHandoffPrepareTargetResume, sessionWorkspaceReturn } = createCliSessionHandoffActionDeps(params, { callMachineAction, notSupported, resolveTransportForSession });
   const { sessionStatusGet, sessionWorkStateGet, sessionWaitIdle } = createCliSessionStatusActionDeps(params, { assertProjectRequesterCurrent, callMachineAction, callResolvedSessionRpc, executionRunActionFailure, homeAccountId, isSameActionHomeId, projectAccountAdmission, projectHomeId, projectRowsAuthority, readServerFeaturesSnapshot, resolveProjectHomeIdentity, resolveServerRequestHeaders, withProjectHome, machinesAgentsList: machineInventoryDeps.machinesAgentsList!, readHomeDomainAction: () => (readEffectiveDeps?.() ?? actionDeps).homeDomainAction });
-  const workspaceSyncDeps = createCliWorkspaceSyncActionDeps(params, { actionHomeId, callMachineAction, normalizeStringValue, notSupported, projectHomeAdmission, projectHomeId, readProjectRows, readRecord, resolveProjectHomeIdentity });
+  const workspaceSyncDeps = createCliWorkspaceSyncActionDeps(params, { actionHomeId, callMachineAction, dispatchOriginalAccountMachineAction, normalizeStringValue, notSupported, projectHomeAdmission, projectHomeId, readProjectRows, readRecord, resolveProjectHomeIdentity });
 
 
 
@@ -800,99 +1296,538 @@ export function createCliActionDeps(params: CliActionDepsParams,
 
 
 
-  const actionDeps: ActionExecutorDeps = {
+  const openPrivateLabel = createCliPrivateLabelActionOpener(params.credentials?.token === params.token ? params.credentials.encryption : null);
+  const externalSessionTransportParams = params.credentials ? {
+    credentials: params.credentials,
+    serverId: params.serverId ?? configuration.activeServerId,
+    serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+    resolveSessionMachineId: async (sessionId: string, signal?: AbortSignal) => {
+      const transport = await resolveTransportForSession(sessionId, signal);
+      return transport.ok ? normalizeStringValue(readTransportSessionOwnerMetadata(transport)?.machineId) : null;
+    },
+  } : null;
+  const actionDeps: CliActionDeps = {
+    actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
+      ? createCliActionAutomationPortV1({ token: homeCredentials.token,
+        serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+        isCredentialCurrent: params.isCredentialCurrent,
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
+        checks: workflowFamily.actionAutomationChecks })
+      : notEvaluatedActionAutomationPortV1,
+    prepareNativeGoalOwner,
+    machinePresetPrepare: params.machinePresetPrepare,
+    machinePresetArchive: params.machinePresetArchive,
+    privateLabelOpen: async (request, context) => {
+      if (context.serverId && !await isSameActionHomeId(context.serverId)) return null;
+      if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+        throw Object.assign(new Error('The Account credential is no longer current.'), { code: 'action_account_scope_changed' });
+      }
+      return await openPrivateLabel(request, context);
+    },
+    prepareApprovalExecutionOriginContext: async ({ targetSessionId, signal }) => {
+      // Session features can arrive after composition. Capture authenticated
+      // Home identity at the existing origin boundary, without changing caller custody.
+      const context = await enrichCliActionApprovalContext({
+        serverIdentityId: params.serverIdentityId,
+        machineId: localMachineId,
+        fixedServerId: params.serverId ?? null,
+        resolveServerFeaturesSnapshot: readServerFeaturesSnapshot,
+      });
+      const boundSessionId = readCliActionBoundSessionId(params.sessionId);
+      const isBoundSession = Boolean(targetSessionId && targetSessionId === boundSessionId);
+      let rawSession: Readonly<{ machineId?: unknown; host?: unknown; path?: unknown; projectKey?: unknown }> = params.rawSession ?? {};
+      let metadata: Record<string, unknown> | null = isBoundSession
+        ? params.getCurrentSessionMetadata ? params.getCurrentSessionMetadata() : readSessionLegacyMetadata(params)
+        : null;
+      let projectKey = isBoundSession
+        ? normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? params.rawSession?.projectKey) ?? undefined
+        : undefined;
+      if (!isBoundSession && targetSessionId && params.credentials) {
+        const transport = await withProjectHome(() => resolveTransportForSession(targetSessionId, signal));
+        if (transport.ok && transport.rawSession.id === targetSessionId) {
+          rawSession = transport.rawSession;
+          metadata = readTransportSessionOwnerMetadata(transport);
+          projectKey = normalizeStringValue(transport.rawSession.projectKey) ?? undefined;
+        }
+      }
+      const machineId = metadata ? readSessionOwnerLocality({ metadata, rawSession })?.machineId ?? null : null;
+      const approvalProfileId = context.serverIdentityId && metadata
+        ? resolveSessionApprovalProfileReferenceV1(metadata) : null;
+      let resolvedProfileId: string | undefined;
+      if (approvalProfileId && context.serverIdentityId) {
+        try {
+          const readProfile = readEffectiveDeps?.().readApprovalProfile ?? actionDeps.readApprovalProfile;
+          const bound = await readProfile?.(approvalProfileId, signal ? { signal } as ActionExecutorContext : {} as ActionExecutorContext);
+          if (bound?.resolution.status === 'available') {
+            resolvedProfileId = bound.resolution.requestedId;
+          }
+        } catch {
+          // Unavailable/unreadable profiles omit the profile subject without breaking origin preparation.
+        }
+      }
+      return context.serverIdentityId ? { serverIdentityId: context.serverIdentityId,
+        ...(machineId ? { defaultSessionMachineId: machineId } : {}),
+        ...(machineId || projectKey || resolvedProfileId ? { automationSubjects: [
+          ...(machineId ? [{ role: 'context' as const,
+            subject: { kind: 'machine' as const, serverId: context.serverIdentityId, machineId } }] : []),
+          ...(projectKey ? [{ role: 'context' as const,
+            subject: { kind: 'project' as const, serverId: context.serverIdentityId, projectKey } }] : []),
+          ...(resolvedProfileId ? [{ role: 'context' as const,
+            subject: { kind: 'approvalProfile' as const, serverId: context.serverIdentityId, profileId: resolvedProfileId } }] : []),
+        ] } : {}),
+      } : {};
+    },
+    readActionApprovalProfileId: async context => {
+      const callerSessionId = context.actionCaller?.kind === 'session'
+        ? context.actionCaller.sessionId : context.defaultSessionId;
+      const applies = context.actionCaller?.kind === 'session'
+        || (typeof callerSessionId === 'string' && callerSessionId === params.sessionId
+          && readCliActionBoundSessionId(callerSessionId) !== null);
+      if (!applies) return undefined;
+      const caller = await resolveActionCallerSession(context).catch(() => {
+        context.signal?.throwIfAborted();
+        return null;
+      });
+      if (!caller?.metadata) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+      const approvalProfileId = resolveSessionApprovalProfileReferenceV1(caller.metadata);
+      return { approvalProfileId, approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true };
+    },
+    readApprovalProfile: (id, context) => {
+      if (params.savedSecretOperationContext) return readInvocationApprovalProfile(params.savedSecretOperationContext, id, context.signal);
+      const read = () => readBoundCliApprovalProfile(profileSettingsProvider, id, context.signal, readColdApprovalProfile);
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read();
+    },
+    readSessionApprovalConsents: async context => {
+      // F-2: the rows of the Session the host stamped as this call's caller, read with that Session's
+      // Account credential. A Session host answers only its own bound Session. An Account host (the
+      // daemon executing a Session's forwarded Action) stamps the caller only after matching the
+      // turn witness to the Session its runtime capability is bound to. A selector, a default, an
+      // origin or an input Session never chooses rows.
+      const hostSessionId = readCliActionBoundSessionId(params.sessionId);
+      const boundSessionId = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : null;
+      const credentials = params.credentials;
+      if (!credentials || !boundSessionId || hostSessionId !== null && boundSessionId !== hostSessionId) return null;
+      const accountId = readAccountIdFromToken(credentials.token);
+      if (!accountId || context.runtimeAccountId !== undefined && context.runtimeAccountId !== accountId) return null;
+      const store = () => createCredentialedAccountArtifactStore(credentials);
+      // A requester's Session on someone else's Machine has no owner change feed here: read at admission.
+      const read = async () => params.savedSecretOperationContext
+        ? readSessionActionConsentOnce({ token: credentials.token, sessionId: boundSessionId, requestId: context.actionRequestId },
+          async () => {
+            const record = await loadSessionApprovalConsentsV1(store(), boundSessionId, context.signal);
+            return { sessionId: boundSessionId, rows: record?.rows ?? [] };
+          })
+        : readHeldSessionApprovalConsents({ token: credentials.token, sessionId: boundSessionId, store });
+      return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read());
+    },
     resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope ?? deploymentStorageDeps.resolveEnvironmentApprovalScope,
+    deploymentTelemetrySet: params.deploymentTelemetrySet ?? (async (input, context) => {
+      const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, () =>
+        resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
+          ...(context.actionCaller?.kind !== 'workflowRun' && context.externalActionTarget?.kind === 'machine'
+            ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
+          readEnvironmentController: async request => {
+            const loaded = await deploymentStorage('deployments.environments.get', request, context);
+            if ('errorCode' in loaded) return loaded;
+            const opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+            return opened.ok
+              ? { ok: true, machineId: opened.environment.controllerMachineId }
+              : executionRunActionFailure(opened.error);
+          },
+        }));
+      if (!execution.ok) return execution;
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      if (approval.success && approval.data.actionId === actionId) return approval.data;
+      const output = DeploymentEnvironmentTelemetrySetSuccessV1Schema.safeParse(execution.result);
+      return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+    }),
     ...(params.prepareDeploymentAction ? { prepareDeploymentAction: params.prepareDeploymentAction } : {}),
+    ...(params.prepareDeploymentTeardown ? { prepareDeploymentTeardown: params.prepareDeploymentTeardown } : {}),
+    ...(params.prepareDeploymentEnvironmentCreate ? { prepareDeploymentEnvironmentCreate: params.prepareDeploymentEnvironmentCreate } : {}),
+    prepareHostReviewedChildren: async request => {
+      if (request.actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 && params.readRequesterWorkspaceScope) {
+        const [{ prepareEnrolledWorkspaceReturnChildren, prepareEnrolledWorkspaceReturn }, { projectManagedWorkspaceReturnFailure }] = await Promise.all([
+          import('@/workspaces/sync/enrolledWorkspaceReturn'), import('@/workspaces/sync/managedWorkspaceReturn'),
+        ]);
+        const input = request.input as SessionWorkspaceReturnInputV1;
+        try {
+          const transport = await resolveTransportForSession(input.sessionId, request.context.signal,
+            { actionId: request.actionId, context: request.context }, request.context.expectedSessionAddress);
+          if (!transport.ok) {
+            return projectManagedWorkspaceReturnFailure(executionRunActionFailure(transport.code), 'workspace.return.prepare');
+          }
+          const prepared = await prepareEnrolledWorkspaceReturnChildren({ sessionId: input.sessionId, machineId: input.machineId,
+            metadata: readTransportSessionOwnerMetadata(transport), activeServerDir: configuration.activeServerDir,
+            actionRequestId: request.context.actionRequestId, readRequesterWorkspaceScope: params.readRequesterWorkspaceScope });
+          if (prepared) return { children: prepared.children, executeAdmittedAction: async ({ context }: Readonly<{ context: ActionExecutorContext }>) => {
+            try {
+              const accountId = readActionPrincipalAccountId(context) ?? readScmAccountScope();
+              const prepare = () => prepareEnrolledWorkspaceReturn({ sessionId: input.sessionId,
+                activeServerDir: configuration.activeServerDir, prepared,
+                ...(context.hostReviewedChild ? { invokeReviewedChild: context.hostReviewedChild.invoke } : {}),
+                ...(context.signal ? { signal: context.signal } : {}) });
+              const result = await (accountId ? runWithScmAccountScope(accountId, prepare,
+                context.externalActionExecutionAuthorization) : prepare());
+              return 'ok' in result ? projectManagedWorkspaceReturnFailure(result, 'workspace.return.prepare')
+                : { ok: true as const, result };
+            } catch (error) { return projectManagedWorkspaceReturnFailure(error, 'workspace.return.prepare'); }
+          } };
+        } catch (error) { return projectManagedWorkspaceReturnFailure(error, 'workspace.return.prepare'); }
+      }
+      const { prepareCliManagedMachinePresetAuthoring } = await import('@/machines/managed/presetAuthoring');
+      const presetAuthoring = await prepareCliManagedMachinePresetAuthoring(request, {
+        credentials: params.credentials, serverUrl: todoHomeBaseUrl,
+      });
+      if (presetAuthoring) return presetAuthoring;
+      if (request.actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1) {
+        const { prepareCliProjectSourceTeamMove } = await import('./projectSourceTeamMove');
+        const sourceMove = await prepareCliProjectSourceTeamMove(request, {
+          accountId: homeAccountId,
+          credentialAuthorityKind: readAuthTokenProvenance(decodeJwtPayload(params.token), { allowLegacyHome: true })?.provenance.kind ?? 'none',
+          homeId: actionHomeId, serverHttpBaseUrl: todoHomeBaseUrl,
+          readDeps: () => readEffectiveDeps?.() ?? actionDeps,
+          isSameHomeId: isSameActionHomeId, assertCurrent: assertDeploymentReadCurrent,
+          openArtifact: openDeploymentArtifact, headers: resolveAccountStorageHeaders,
+        });
+        if (sourceMove) return sourceMove;
+      }
+      const { prepareCliManagedProvisionerAdmission } = await import('@/machines/managed/provisionerAdmission');
+      const refusal = await prepareCliManagedProvisionerAdmission(request, {
+        credentials: params.credentials, serverUrl: todoHomeBaseUrl,
+        managedMachineAction: (readEffectiveDeps?.() ?? actionDeps).managedMachineAction,
+        machinePresetAction: (readEffectiveDeps?.() ?? actionDeps).machinePresetAction,
+      });
+      if (refusal) return refusal;
+      const demand = request.machineRuntimeDemand;
+      const usesAccountPending = request.actionId === 'session.message.send'
+        && demand?.target.kind === 'session' && demand.target.sessionId === request.context.accountPendingSessionId;
+      const wake = usesAccountPending ? null : await (await import('./cliActionDeps/managedMachineWake')).prepareCliManagedMachineWake(request, {
+        localMachineId, reviewManagedExecForRemoteDispatch: params.reviewManagedExecForRemoteDispatch,
+        provisionerAccount: { token: params.token, credentials: params.credentials, serverUrl: todoHomeBaseUrl },
+        managedMachineAction: (readEffectiveDeps?.() ?? actionDeps).managedMachineAction,
+        readSessionMachineId: async (target, context) => {
+          if (target.sessionId === readCliActionBoundSessionId(params.sessionId)
+            && !context.expectedSessionAddress) {
+            return await resolveCurrentSessionValue('machineId', context.signal);
+          }
+          const transport = await resolveTransportForSession(target.sessionId, context.signal,
+            { actionId: request.actionId, context }, context.expectedSessionAddress);
+          if (!transport.ok) return executionRunActionFailure(transport.code);
+          return resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
+            decryptedMetadata: readTransportSessionOwnerMetadata(transport) });
+        },
+      });
+      if (wake) return wake;
+      const workflow = await prepareWorkflowRunStartApproval(request, readEffectiveDeps?.() ?? actionDeps);
+      if (workflow) return workflow;
+      const prepared = request.actionId === 'projects.service.relocate'
+        ? await (await import('@/daemon/local/services/actions/projectServiceMoveChildren')).prepareProjectServiceMoveChildren({ request: ProjectServiceRelocateInputV1Schema.parse(request.input),
+            context: request.context, credentials: params.credentials, serverBaseUrl: todoHomeBaseUrl,
+            inspectSetup: workspace => projectDeps.projectDefinitionAction!({ actionId: 'projects.inspect',
+              input: { workspace: { serverId: workspace.serverId, machineId: workspace.machineId,
+                workspaceId: workspace.id, rootPath: workspace.rootPath }, read: { kind: 'setup' } }, context: request.context }),
+            readRelationshipStatuses: async machineId => {
+              const { WorkspaceSyncStatusV1Schema } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
+              const response = await callMachineAction({ machineId, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_LIST,
+                request: {}, context: request.context, effectActionId: request.actionId,
+                ...(request.context.signal ? { signal: request.context.signal } : {}) });
+              const statuses = readRecord(response).statuses;
+              return Array.isArray(statuses) ? statuses.map(value => WorkspaceSyncStatusV1Schema.parse(value)) : [];
+            } })
+        : await params.prepareHostReviewedChildren?.(request) ?? null;
+      if (prepared && 'ok' in prepared) return prepared;
+      return prepareDeploymentTargetEnablementRetention(request, { homeId: actionHomeId,
+        managedMachineAction: (readEffectiveDeps?.() ?? actionDeps).managedMachineAction }, prepared);
+    },
     ...(params.prepareDeploymentTemplateInstantiation ? { prepareDeploymentTemplateInstantiation: params.prepareDeploymentTemplateInstantiation } : {}),
+    deploymentMoveToRepository: params.deploymentMoveToRepository ?? (async (input, context) => {
+      const actionId = 'deployments.environments.moveToRepository';
+      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context,
+        () => resolveDeploymentMoveToRepositoryExecutionMachineIdV1(input,
+          workspace => readRepositoryWorkspaceMachine(workspace, context, actionId)));
+      if (!execution.ok) return execution;
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      if (approval.success && approval.data.actionId === actionId) return approval.data;
+      const output = DeploymentMoveToRepositoryResultV1Schema.safeParse(execution.result);
+      return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+    }),
     deploymentTemplateInstantiate: params.deploymentTemplateInstantiate ?? (async (input, context) => {
-      if (!params.credentials || context.externalActionCredential || context.externalActionExecutionAuthorization
-        || context.rpcSessionAuthorization || context.actionCaller && context.actionCaller.kind !== 'host')
-        return executionRunActionFailure('deployment_executor_unavailable');
-      if (!context.actionRequestId || context.runtimeAccountId && context.runtimeAccountId !== homeAccountId)
-        return executionRunActionFailure('admission_unavailable');
       const actionId = 'deployments.templates.instantiate';
-      const execution = await dispatchOriginalAccountAction({ actionId, input, requestId: context.actionRequestId,
-        target: { kind: 'machine', machineId: input.machineId }, credentials: params.credentials,
-        authority: context.authority,
-        invocation: { caller: { kind: 'host' }, surface: context.surface ?? 'cli', authority: context.authority ?? 'account_automation' },
-        serverHttpBaseUrl: todoHomeBaseUrl,
-        ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
-        ...(params.onRequesterSessionCredentialDisclosure ? { onRequesterSessionCredentialDisclosure: params.onRequesterSessionCredentialDisclosure } : {}),
-        ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
-        ...(context.signal ? { signal: context.signal } : {}) });
+      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, () => resolveDeploymentTemplateExecutionMachineIdV1(input, async request => {
+        const loaded = await deploymentStorage('deployments.environments.get', request, context);
+        return 'errorCode' in loaded ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+      }, request => readRepositoryWorkspaceMachine(request.workspace, context, actionId)));
       if (!execution.ok) return execution;
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = DeploymentTemplateInstantiateResultV1Schema.safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
     }),
-    prepareDeploymentPublish: params.prepareDeploymentPublish ?? publishDeps.prepareDeploymentPublish,
-    deploymentPublish: params.deploymentPublish ?? publishDeps.deploymentPublish,
     deploymentPrepare: params.deploymentPrepare ?? createPrepareDeployment({ serverId: projectHomeId,
       serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: todoHomeBaseUrl,
-      machineId: params.machineActionDirectTargetTransport?.machineId ?? params.sessionSpawnDirectTargetTransport?.machineId,
+      machineId: localMachineId,
       credentials: params.credentials, isCredentialCurrent: params.isCredentialCurrent,
       readWorkspaceRows: readAdmittedProjectRows,
-      readSource: (input, context) => (readEffectiveDeps?.() ?? actionDeps).projectSourcesRead!(input, context),
-      readEnvironment: deploymentStorage }),
-    deploymentAction: async (actionId, input, context) => {
-      if (params.deploymentAction) return params.deploymentAction(actionId, input, context);
-      const nativeRead = isDeploymentNativeReadActionIdV1(actionId);
-      if (actionId !== 'deployments.deploy' && actionId !== 'deployments.rollback'
-        && actionId !== 'deployments.promote' && actionId !== 'deployments.teardown' && !nativeRead) return deploymentStorage(actionId, input, context);
-      if (!('environmentId' in input)) return executionRunActionFailure('invalid_parameters');
-      const loaded = await deploymentStorage('deployments.environments.get', {
-        serverId: input.serverId, environmentId: input.environmentId,
-      }, context);
-      if ('errorCode' in loaded || 'kind' in loaded) return loaded;
-      const opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
-      if (!opened.ok) return opened;
-      // Route the original intent before receipt admission. Only the reached
-      // installed controller may bind the receipt to its real operation id.
-      const workflow = context.actionCaller?.kind === 'workflowRun';
-      if (!params.credentials || context.externalActionCredential || context.externalActionExecutionAuthorization
-        || context.rpcSessionAuthorization || context.actionCaller && context.actionCaller.kind !== 'host' && !workflow) {
-        return executionRunActionFailure('deployment_executor_unavailable');
+      readSource: (input, context) => (readEffectiveDeps?.() ?? actionDeps).projectSourcesRead!(input, context) }),
+    deploymentTargetCheck: async (input, context, inspect) => {
+      const denied = await admitAccountStorage(input.serverId, context);
+      if (denied) return denied;
+      const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? homeAccountId;
+      if (!accountId) return executionRunActionFailure('not_authenticated');
+      const homeId = await resolveProjectHomeIdentity();
+      if ('hostedCredential' in input) {
+        const path = DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1;
+        const body = { ...input, serverId: homeId };
+        const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
+          data: body, signal: context.signal, validateStatus: () => true,
+          headers: await resolveAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
+        await assertDeploymentCredentialCurrent(context);
+        if (isActionExecuteFailure(response.data)) return response.data;
+        const parsed = DeploymentTargetCheckResultV1Schema.safeParse(response.data);
+        return parsed.success ? parsed.data : executionRunActionFailure('deployment_target_role_unavailable');
       }
-      if (!context.actionRequestId || context.runtimeAccountId && context.runtimeAccountId !== homeAccountId)
-        return executionRunActionFailure('admission_unavailable');
-      const publisherMachineId = params.machineActionDirectTargetTransport?.machineId;
-      if (workflow && (!publisherMachineId || !params.serverIdentityId
-        || !params.externalActionMachineRequestPrivateKey || !params.externalActionMachineInstallationId))
-        return executionRunActionFailure('admission_unavailable');
-      if (nativeRead && (!('machineId' in input) || typeof input.machineId !== 'string'))
-        return executionRunActionFailure('invalid_parameters');
-      const execution = await dispatchOriginalAccountAction({ actionId, input, requestId: context.actionRequestId,
-        target: { kind: 'machine', machineId: nativeRead && 'machineId' in input && typeof input.machineId === 'string'
-          ? input.machineId : opened.environment.controllerMachineId }, credentials: params.credentials,
-        ...(workflow ? { authority: 'account_automation' as const,
-          installedWorkflow: { context, machineId: publisherMachineId!, installationId: params.externalActionMachineInstallationId!,
-            privateKey: params.externalActionMachineRequestPrivateKey! } }
-          : { authority: context.authority,
-            invocation: { caller: { kind: 'host' as const }, surface: context.surface ?? 'cli', authority: context.authority ?? 'account_automation' } }),
-        serverHttpBaseUrl: todoHomeBaseUrl,
-        ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
-        ...(params.onRequesterSessionCredentialDisclosure ? { onRequesterSessionCredentialDisclosure: params.onRequesterSessionCredentialDisclosure } : {}),
-        ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
-        ...(context.signal ? { signal: context.signal } : {}),
+      const { checkDeploymentTargetV1, readDeploymentTargetV1 } = await import('@happier-dev/deployments');
+      return checkDeploymentTargetV1(input, {
+        accountId, inspect, assertCurrent: () => assertDeploymentCredentialCurrent(context),
+        readSource: () => actionDeps.projectSourcesRead!({ serverId: input.serverId, sourceId: input.projectSourceId }, context),
+        async readEnvironment(environmentId) {
+          const result = await deploymentStorage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId: input.serverId, environmentId }, context);
+          return isActionExecuteFailure(result) ? result : DeploymentEnvironmentGetResultV1Schema.parse(result);
+        },
+        async readTarget() {
+          const { readCurrentContributionRegistry } = await import('@/agent/catalog/snapshot');
+          const registry = readCurrentContributionRegistry();
+          return { target: readDeploymentTargetV1({ kind: 'plugin', contribution: input.target }, registry.deploymentTargets),
+            manifests: registry.activationTargets };
+        },
+        async list(scope, selection, cursor) {
+          const path = '/v1/deployments/targets/list';
+          const body = { serverId: homeId, scope, selection, ...(cursor ? { cursor } : {}) };
+          const response = await axios.request({ method: 'POST', url: new URL(path, todoHomeBaseUrl).href,
+            data: body, signal: context.signal, validateStatus: () => true,
+            headers: await resolveAccountStorageHeaders(context, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, { method: 'POST', path, body }) });
+          return DeploymentTargetLinksListResultV1Schema.parse(response.data);
+        },
+        artifact: link => readAdmittedDeploymentArtifact(link.contentArtifactId, context),
+        artifacts: links => readAdmittedDeploymentArtifacts(links.map(link => link.contentArtifactId), context),
       });
+    },
+    deploymentBackupAction: async (actionId, input, context) => {
+      const execution = await dispatchDeploymentBackupTarget(actionId, input, context);
       if (!execution.ok) return execution;
+      const control = readDeploymentBackupRelayControl(actionId, execution.result);
+      if (control) return control;
+      const output = DeploymentBackupActionResultSchemasV1[actionId].safeParse(execution.result);
+      return output.success ? output.data as DeploymentBackupActionResultV1<typeof actionId>
+        : executionRunActionFailure('invalid_action_output');
+    },
+    deploymentRestore: async (input, context) => {
+      const execution = await dispatchDeploymentBackupTarget(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, input, context);
+      if (!execution.ok) return execution;
+      const control = readDeploymentBackupRelayControl(DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, execution.result);
+      if (control) return control;
+      const output = DeploymentBackupRestoreResultV1Schema.safeParse(execution.result);
+      return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+    },
+    deploymentReadArtifactHeaders: createDeploymentArtifactHeaderReader({ serverHttpBaseUrl: todoHomeBaseUrl, assertCurrent: assertDeploymentReadCurrent,
+      ...(roleArtifactStore ? { artifacts: roleArtifactStore } : {}) }),
+    // A committed Permissions Save delivers the Environment's content to its Source audience.
+    deploymentAction: withLazyDeploymentRecipientDelivery(async (actionId, input, context, hostChild) => {
+      if (actionId === 'deployments.environments.get' && 'backupPolicy' in input && input.backupPolicy) {
+        try {
+          const opened = await readOpenedDeploymentEnvironment(input.environmentId, context, input.backupPolicy,
+            input.serverId, 'linkCoordinatesForPlugin' in input && typeof input.linkCoordinatesForPlugin === 'string'
+              ? input.linkCoordinatesForPlugin : undefined);
+          return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, environment: opened.environment,
+            targetLinks: opened.targetLinks, backupTarget: opened.backupTarget, backupPolicy: opened.backupPolicy,
+            ...(opened.targetLinkCoordinates === undefined ? {} : { targetLinkCoordinates: opened.targetLinkCoordinates }) });
+        } catch (error) {
+          return projectDeploymentFailure(error instanceof Error && 'code' in error && typeof error.code === 'string'
+            ? error.code : 'deployment_content_unavailable', error);
+        }
+      }
+      if (params.deploymentAction) return params.deploymentAction(actionId, input, context, hostChild);
+      if (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+        const authored = DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(input);
+        if (authored.success && authored.data.preview) {
+          const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => {
+            const selected = await resolveDeploymentPreviewExecutionMachineIdV1(authored.data, {
+              listEnvironments: query => deploymentStorage('deployments.environments.list', query, context),
+              async readTemplateController() {
+                const loaded = await deploymentStorage('deployments.environments.get', {
+                  serverId: authored.data.serverId, environmentId: authored.data.preview!.templateEnvironmentId }, context);
+                if ('errorCode' in loaded) return loaded;
+                const result = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+                return result.ok ? { ok: true, machineId: result.environment.controllerMachineId }
+                  : executionRunActionFailure(result.error);
+              },
+            });
+            if (!selected.ok) return selected;
+            const target = resolveExternalActionMachineTarget({ actionId, rawInput: input,
+              target: context.externalActionTarget, ownerMachineId: selected.machineId, context });
+            return target.kind === 'rejected' ? target.execution : selected;
+          });
+          if (!execution.ok) return execution;
+          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+          if (approval.success && approval.data.actionId === actionId) return approval.data;
+          const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
+          return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+        }
+        if (authored.success && authored.data.controllerMachineId) {
+          const controllerMachineId = authored.data.controllerMachineId;
+          const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => {
+            const target = resolveExternalActionMachineTarget({ actionId, rawInput: input,
+              target: context.externalActionTarget, ownerMachineId: controllerMachineId, context });
+            return target.kind === 'rejected' ? target.execution : { ok: true, machineId: controllerMachineId };
+          });
+          if (!execution.ok) return execution;
+          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+          if (approval.success && approval.data.actionId === actionId) return approval.data;
+          const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
+          return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+        }
+      }
+      const authorization = context.externalActionExecutionAuthorization;
+      const contributedMachineChild = context.actionCaller?.kind === 'plugin'
+        && authorization?.binding.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && authorization.binding.target.kind === 'machine';
+      if (authorization?.requesterAccountExecutor && (contributedMachineChild
+        || isDeploymentObservationReadActionIdV1(actionId) && isDeploymentTargetLinkActionIdV1(authorization.binding.actionId))) {
+        // Machine ingress supplies the private native executor. Its explicit
+        // deploymentAction above ends delegation; retain the signed caller and
+        // custody instead of re-entering controller placement from the SDK.
+        const execution = await authorization.requesterAccountExecutor.execute(actionId, input, context);
+        return execution.ok ? DeploymentActionOutputSchemasV1[actionId].parse(execution.result) : execution;
+      }
+      if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && (!('projection' in input) || input.projection === undefined
+        || input.projection === 'investigation' || input.projection === 'previewStatus')) {
+        const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
+        try {
+          const read = await deploymentStorage(actionId, address, context);
+          if ('errorCode' in read) return read;
+          const receipt = DeploymentReceiptGetResultV1Schema.parse(read);
+          if (!receipt.ok || projection === undefined && (receipt.deployment.state === 'queued'
+            || receipt.deployment.state === 'succeeded' || receipt.deployment.state === 'running_unverified')) return receipt;
+          if (projection === 'previewStatus') {
+            const { readDeploymentPreviewStatusForHost } = await import('@/deployments/readPreviewStatusForHost');
+            return await readDeploymentPreviewStatusForHost(address, receipt, context, {
+              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, undefined, address.serverId),
+              open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
+              listDomains: (environmentId, cursor) => deploymentStorage('deployments.domains.list', {
+                serverId: address.serverId, environmentId, ...(cursor ? { cursor } : {}),
+              }, context),
+            });
+          }
+          const { readDeploymentReceiptActionFactsV1 } = await import('@happier-dev/deployments/contracts/v1');
+          return await readDeploymentReceiptActionFactsV1(receipt, { ...address, projection }, deployment =>
+            openDeploymentReceiptForHost(deployment, context, { open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent }));
+        } catch (error) {
+          return projectDeploymentException(error, context);
+        }
+      }
+      if (actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 && 'mode' in input && input.mode === 'preview'
+        && 'defaultsFor' in input && input.defaultsFor === 'alerts' && getActionSpec(actionId).safetyForInput?.(input) === 'safe') {
+        if (!params.credentials) return executionRunActionFailure('client_required');
+        try {
+          const { prepareCliDeploymentAlertDefaults } = await import('./cliActionDeps/deploymentDefaults');
+          return await prepareCliDeploymentAlertDefaults(input, context, {
+            credentials: params.credentials, serverId: input.serverId, serverHttpBaseUrl: todoHomeBaseUrl,
+            ...(params.savedSecretOperationContext ? { savedSecretOperationContext: params.savedSecretOperationContext } : {}),
+            readEnvironment: () => deploymentStorage('deployments.environments.get', {
+              serverId: input.serverId, environmentId: input.environmentId,
+            }, context),
+            assertCurrent: assertDeploymentReadCurrent, open: openDeploymentArtifact,
+            async headers(readContext, actionId, request) {
+              const headers = await resolveAccountStorageHeaders(readContext, actionId, request);
+              if (!headers) throw createExternalActionHeaderRefusalError();
+              return headers;
+            },
+          });
+        } catch (error) {
+          return projectDeploymentFailure(error instanceof Error && 'code' in error && typeof error.code === 'string'
+            ? error.code : 'deployment_content_unavailable', error);
+        }
+      }
+      if (actionId === 'deployments.publish.prepare') {
+        const selected = DeploymentActionInputSchemasV1[actionId].parse(input);
+        // The original-root owner decides which callers may dispatch, including installed Workflow Runs.
+        const execution = await dispatchOriginalDeploymentRoot(actionId, selected, context,
+          async () => ({ ok: true, machineId: selected.machineId }));
+        if (!execution.ok) return execution;
+        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+        if (approval.success && approval.data.actionId === actionId) return approval.data;
+        const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
+        return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+      }
+      const spec = getActionSpec(actionId);
+      const placement = resolveActionExecutionPlacementForInput(spec, input, context.actionCaller, context.surface ?? 'cli');
+      if (!isDeploymentEnvironmentPlacementActionV1(actionId, input, placement, { canPrepareAccountBindings: true })) {
+        return deploymentStorage(actionId, input, context);
+      }
+      let opened: ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse> | undefined;
+      const selected = await resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
+        // An installed Workflow root carries its Run workspace here. The
+        // deployment Action's own input names the receiver when it is explicit.
+        ...(context.actionCaller?.kind !== 'workflowRun' && context.externalActionTarget?.kind === 'machine'
+          && actionId !== DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1
+          ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
+        readEnvironmentController: async request => {
+          const loaded = await deploymentStorage('deployments.environments.get', request, context);
+          if ('errorCode' in loaded) return loaded;
+          opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+          return opened.ok
+            ? { ok: true, machineId: opened.environment.controllerMachineId }
+            : executionRunActionFailure(opened.error);
+        },
+      });
+      if (!selected.ok) return selected;
+      // The same original-root owner retains requester review for every controller dispatch.
+      if (actionId === DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1) {
+        if (!opened?.ok) return executionRunActionFailure('invalid_action_output');
+        const health = DeploymentActionInputSchemasV1[actionId].safeParse(input);
+        if (!health.success) return executionRunActionFailure('invalid_parameters');
+        // Settle placement before Home is asked to admit a read no Machine can serve.
+        const placement = readDeploymentHealthCurrentPlacementFailure(health.data, opened.environment, opened.targetLinks);
+        if (placement) return placement;
+      }
+      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => ({ ok: true,
+        machineId: selected.machineId }));
+      if (!execution.ok) {
+        if (actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && canRecordDeploymentStopWithoutControllerV1(execution))
+          return deploymentStorage(actionId, input, context);
+        return execution;
+      }
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
       if (approval.success && approval.data.actionId === actionId) return approval.data;
       const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
       return output.success ? output.data : executionRunActionFailure('invalid_action_output');
-    },
+    }, deploymentContentRecipientPorts),
     ...(params.readAdmittedInputTypeOptions ? { readAdmittedInputTypeOptions: params.readAdmittedInputTypeOptions } : {}),
     registryActionExecute: promptsDeps.registryActionExecute,
     homeRuntimeTaskRpc,
     ...(approvalsStore?.promptLibraryStore.organization ? { artifactFolders: approvalsStore.promptLibraryStore.organization,
       promptStacks: approvalsStore.promptLibraryStore.organization, skillRules: approvalsStore.skillRules } : {}),
     prepareLocalServiceStartApproval,
-    runtimeActionExecute,
+    preparePetImport: createCliPetImportPrepare(callMachineAction),
+    browserProfileLoginsImport: async ({ input, context }) => {
+      const rpc = (call: Readonly<{ machineId: string; method: string; input: unknown }>) => callMachineAction({ machineId: call.machineId,
+        method: call.method, request: call.input, context, signal: context.signal, exactMachine: true,
+        effectActionId: 'browser.profile.logins.import', timeoutMs: null });
+      if (input.kind === 'cookies') return importBrowserProfileCookiesV1(input, rpc, context.signal);
+      const activate = () => importCliSavedSecretPasskeysForOperation({ input, rpc, expectedScopeKey: roleAccountScopeKey,
+        operationContext: params.savedSecretOperationContext, signal: context.signal });
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, activate) : activate();
+    },
+    runtimeActionExecute: createCliSimulatorRuntimeActionExecute({ callMachineAction, dispatchOriginalAccountMachineAction,
+      isMachineActionServerScopeCurrent }, runtimeActionExecute),
     ...(approvalsStore ? { memoryLibrary: {
       serverId: actionHomeId,
       isSameServerId: isSameActionHomeId,
-      store: approvalsStore.promptLibraryStore, randomId: randomUUID,
+      store: approvalsStore.promptLibraryStore,
+      storeForContext: context => promptLibraryStoreForContext(context,
+        context.externalActionExecutionAuthorization?.binding.actionId ?? 'memory.remember') ?? approvalsStore.promptLibraryStore,
+      randomId: randomUUID,
       readExposure: async (artifactId, context) => {
         if (!roleArtifactStore) throw Object.assign(new Error('memory_exposure_unavailable'), { code: 'memory_exposure_unavailable' });
         return withProjectHome(() => roleArtifactStore.readExposure(artifactId, { signal: context.signal,
@@ -903,26 +1838,30 @@ export function createCliActionDeps(params: CliActionDepsParams,
           } }));
       },
       readSession: async (ref, context) => {
-        if (!params.credentials) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-        if (!homeAccountId || await projectAccountAdmission(ref.serverId, context)
-          || context.externalActionExecutionAuthorization && context.externalActionExecutionAuthorization.binding.accountId !== homeAccountId) {
-          throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
+        if (!params.credentials) throw createActionExecuteFailureError({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
+        const templateParentActionId = readAdmittedBotTemplateParentActionIdV1(context);
+        const requesterAccountId = templateParentActionId
+          && context.externalActionExecutionAuthorization && 'credentialId' in context.externalActionExecutionAuthorization.binding
+          ? context.externalActionExecutionAuthorization.binding.accountId : homeAccountId;
+        if (!homeAccountId || await (templateParentActionId ? projectHomeAdmission : projectAccountAdmission)(ref.serverId, context)) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
         }
         const read = async () => {
           const { resolveSessionTransportContext } = await import("@/session/services/resolveSessionTransportContext");
           const target = await resolveSessionTransportContext({ reason: 'session-action', credentials: params.credentials!, idOrPrefix: ref.sessionId,
+            serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
             signal: context.signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'memory.remember', request) });
-          if (!target.ok || target.sessionId !== ref.sessionId) throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
+          if (!target.ok || target.sessionId !== ref.sessionId) throw createActionExecuteFailureError({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
           // Legacy metadata is readable by recipients too. Only an explicit
           // canonical owner role can authorize this captured Account's private context.
           const raw = target.rawSession;
           if (raw.effectiveAccess === undefined && raw.share === undefined
             || readSessionAccessProjectionRoleV1(raw) !== 'owner'
-            || raw.ownerAccountId !== undefined && raw.ownerAccountId !== homeAccountId) {
-            throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
+            || raw.ownerAccountId !== undefined && raw.ownerAccountId !== requesterAccountId) {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
           }
           const metadata = readTransportSessionOwnerMetadata(target);
-          if (!metadata) throw Object.assign(new Error('session_target_unavailable'), { code: 'session_target_unavailable' });
+          if (!metadata) throw createActionExecuteFailureError({ ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' });
           const machineId = readSessionOwnerLocality({ metadata, rawSession: target.rawSession })?.machineId;
           return { metadata, revision: target.rawSession.metadataVersion, ...(machineId ? { machineId } : {}) };
         };
@@ -970,19 +1909,27 @@ export function createCliActionDeps(params: CliActionDepsParams,
           throw Object.assign(new Error('server_target_mismatch'), { code: 'server_target_mismatch' });
         }
         const { withCliPromptLibraryArtifactReader } = await import("@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks");
-        return withCliPromptLibraryArtifactReader(reader => Promise.all(refs.map(async ref =>
-          (await reader.readArtifactHeader(ref.serverId && isSameActionHomeId(ref.serverId)
-            ? { ...ref, serverId } : ref))?.header ?? null)), {
+        const addressed = refs.map(ref => ref.serverId && isSameActionHomeId(ref.serverId) ? { ...ref, serverId } : ref);
+        return withCliPromptLibraryArtifactReader(async reader =>
+          (await reader.readArtifactHeaders(addressed)).map(row => row?.header ?? null), {
           credentials: params.credentials, serverId, signal: context.signal,
         });
       },
     } } : {}),
     projectsWorkspaceUpdate: projectDeps.projectsWorkspaceUpdate,
+    linkCreatedProjectSource: projectDeps.linkCreatedProjectSource,
     projectsWorkspaceForget: projectDeps.projectsWorkspaceForget,
+    projectsServicesPin: projectDeps.projectsServicesPin,
     ...createCliProjectSourceActionDeps({
       serverHttpBaseUrl: todoHomeBaseUrl,
       admitAccount: admitAccountStorage,
       resolveRequestHeaders: resolveAccountStorageHeaders,
+      prepareDeploymentRecipients: async (input, context) => {
+        const ports = deploymentContentRecipientPorts(context);
+        if (!ports) return null;
+        const { prepareProjectSourceDeploymentRecipientsV1 } = await import('@happier-dev/deployments');
+        return prepareProjectSourceDeploymentRecipientsV1(ports, input, context);
+      },
       readArtifact: async (ref, options, context) => {
         if (context.externalActionExecutionAuthorization) return readProjectRequesterArtifact(ref, options, context);
         if (await projectAccountAdmission(projectHomeId, context) || !roleArtifactStore) return null;
@@ -1004,37 +1951,72 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...widgetDeps.input,
     widgetAccountScope: widgetDeps.widgetAccountScope,
     widgetCatalog: widgetDeps.widgetCatalog,
-    ...(roleArtifactStore && homeAccountId ? { appShellAction: createCliInboxReadAction({
+    ...(roleArtifactStore && homeAccountId && homeCredentials ? { appShellAction: createCliInboxReadAction({
       store: { list: options => withProjectHome(() => roleArtifactStore.list(options)),
-        readBodies: (items, signal) => withProjectHome(() => roleArtifactStore.readBodies(items, signal)) },
+        readBodies: (items, signal) => withProjectHome(() => roleArtifactStore.readBodies(items, signal)),
+        read: (artifactId, options) => withProjectHome(() => roleArtifactStore.read(artifactId, options)),
+        update: request => withProjectHome(() => roleArtifactStore.update(request)) },
       accountId: homeAccountId, serverId: todoHomeServerId,
+      readAutomationAttention: query => withProjectHome(async () => {
+        const { listAutomationAttentionRuns } = await import('@/api/automations');
+        return listAutomationAttentionRuns({ ...query, token: homeCredentials.token });
+      }),
       isCurrent: async () => !await projectHomeAdmission() && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
     }) } : {}),
     artifactAction: artifactsDeps.artifactAction,
+    cloudSocialPostAction: createCliCloudSocialPostAction({ home: todoHomeBaseUrl,
+      admit: context => admitAccountStorage(projectHomeId, context),
+      resolveHeaders: resolveAccountStorageHeaders, fetchImpl: (url, init) => fetch(url, init) }),
     artifactAccessAction: artifactsDeps.artifactAccessAction,
+    ...createCliBotTemplateActionDeps(params, { artifactCallerContext, homeAccountId, isSameActionHomeId,
+      content: promptsDeps,
+      registryPort: approvalsStore?.promptLibraryStore.organization,
+      roleArtifactStore, resolveServerRequestHeaders, resolveTransportForSession, readTransportSessionOwnerMetadata }),
     connectedServiceAction,
-    profileActionExecute: connectionsDeps.profileActionExecute,
-    mcpServerAction: connectionsDeps.mcpServerAction,
-    providerActionExecute: connectionsDeps.providerActionExecute,
-    remoteHostActionExecute: connectionsDeps.remoteHostActionExecute,
+    ...(params.credentials ? {
+      profileActionExecute: async (...args) => (await loadConnectionsDeps()).profileActionExecute!(...args),
+      mcpServerAction: async (...args) => (await loadConnectionsDeps()).mcpServerAction!(...args),
+      providerActionExecute: async (...args) => (await loadConnectionsDeps()).providerActionExecute!(...args),
+      remoteHostActionExecute: async (...args) => (await loadConnectionsDeps()).remoteHostActionExecute!(...args),
+    } : {}),
     launchProfilePublish: launchProfilesDeps.launchProfilePublish,
     resolveSessionSpawnAgentInventorySelection,
 
     ...createCliNotificationActionDeps(params, workflowAction),
+    ...(reportBoardDigest ? { reportsBoardDigest: reportBoardDigest } : {}),
     machineCommandRun: machineDeps.machineCommandRun,
     getCurrentWorkspaceWrites: rolesDeps.getCurrentWorkspaceWrites,
     roleActionExecute: rolesDeps.roleActionExecute,
     scmActionExecute: executeSessionBoundScmAction,
     ...executionRunActionDeps,
-    ...(reviewCommentAction
-      ? {
-        reviewCommentAction: async ({ actionId, input, reviewCommentPrincipal, signal }) =>
-          await reviewCommentAction(actionId, input, {
-            ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
-            ...(signal ? { signal } : {}),
-          }),
-      }
-      : {}),
+    ...(roleArtifactStore ? { reviewRecords: (context: ActionExecutorContext) => {
+      const binding = context.externalActionExecutionAuthorization?.binding;
+      // Contributed Review records use the native effect so the transport can select requester Account custody.
+      const effectActionId = binding?.actionId === ACTION_INVOKE_ACTION_ID_V1 && 'authentication' in binding
+        ? REVIEW_START_ACTION_ID_V1
+        : binding?.actionId ?? REVIEW_START_ACTION_ID_V1;
+      const authorizationHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+        resolveAccountStorageHeaders(context, effectActionId, request);
+      const invoke = <T>(operation: () => Promise<T>) => params.serverHttpBaseUrl
+        ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
+      return createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
+        withUpdate: (artifactId, operation, options) => invoke(() => roleArtifactStore.withUpdate(artifactId, operation,
+          { ...options, authorizationHeaders })),
+        read: (artifactId, options) => invoke(() => roleArtifactStore.read(artifactId, { ...options, authorizationHeaders })),
+        create: input => invoke(() => roleArtifactStore.create({ ...input, authorizationHeaders })),
+        update: input => invoke(() => roleArtifactStore.update({ ...input, authorizationHeaders })),
+      }));
+    } } : {}),
+    ...(loadReviewCommentAction ? {
+      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
+        (await loadReviewCommentAction())(actionId, input, {
+          ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
+          ...(signal ? { signal } : {}),
+        }), {
+        createBatch: async (...args: Parameters<NonNullable<Awaited<ReturnType<typeof loadReviewCommentAction>>['createBatch']>>) =>
+          (await loadReviewCommentAction()).createBatch!(...args),
+      }),
+    } : {}),
 
     ...createCliMemoryActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, notSupported }),
     ...(homeHubArtifactPort ? { homeHubArtifacts: {
@@ -1081,6 +2063,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     promptBundleUpdate: promptsDeps.promptBundleUpdate,
     promptRegistryInstall: promptsDeps.promptRegistryInstall,
     sessionOpen,
+    sessionDelete,
     sessionFork,
     sessionContinueWithReplay,
     sessionRollback,
@@ -1089,6 +2072,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionRestore,
     sessionHandoffTargetReplacementApprovalPreflight,
     workspaceSyncRelationshipCreate: workspaceSyncDeps.workspaceSyncRelationshipCreate,
+    workspaceSyncRelationshipObserveCreation: workspaceSyncDeps.workspaceSyncRelationshipObserveCreation,
     workspaceSyncRelationshipTerminate: workspaceSyncDeps.workspaceSyncRelationshipTerminate,
     workspaceSyncRelationshipDisable: workspaceSyncDeps.workspaceSyncRelationshipDisable,
     workspaceSyncRelationshipEnable: workspaceSyncDeps.workspaceSyncRelationshipEnable,
@@ -1098,18 +2082,29 @@ export function createCliActionDeps(params: CliActionDepsParams,
     workspaceSyncConflictsList: workspaceSyncDeps.workspaceSyncConflictsList,
     workspaceSyncConflictInspect: workspaceSyncDeps.workspaceSyncConflictInspect,
     sessionHandoffStart,
+    sessionWorkspaceReturn,
+    sessionHandoffStatusGet,
+    sessionHandoffPrepareTargetResume,
     resolveAgentStartContext,
-    ...spawnActionDeps,
+    prepareSessionSpawnProjectFilesReview: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnProjectFilesReview(...args),
+    prepareSessionSpawnNewInput: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnNewInput!(...args),
+    sessionSpawnNewDirectoryApprovalPreflight: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNewDirectoryApprovalPreflight!(...args),
+    sessionSpawnNew: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNew(...args),
     ...(artifactApprovalStore ?? {}),
     ...(approvalActionDeps.executionRunHostActionApprovalReplay ? { executionRunHostActionApprovalReplay: approvalActionDeps.executionRunHostActionApprovalReplay } : {}),
     ...(approvalActionDeps.recordApprovalRetirementWarning ? { recordApprovalRetirementWarning: approvalActionDeps.recordApprovalRetirementWarning } : {}),
     ...inventoryDeps,
     ...(params.credentials && approvalsStore ? createCliSessionCapabilitiesActionDeps({ credentials: params.credentials,
       serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-      operationContext: params.savedSecretOperationContext, skillRules: approvalsStore.skillRules,
+      resolveServerFeaturesSnapshot: readServerFeaturesSnapshot,
+      operationContext: params.savedSecretOperationContext,
+      skillRulesForContext: context => skillRulesForContext(context, 'session.capabilities.set') ?? approvalsStore.skillRules,
       callMachineAction,
       resolveAuthorizationHeaders: (actionId, context, request) => resolveServerRequestHeaders(context, actionId, request),
     }) : {}),
+    ...createCliProjectSessionDefaultsActionDeps({ projectAccountAdmission, projectHomeAdmission, projectRowsAuthority, withProjectHome, resolveProjectHomeIdentity },
+      () => readEffectiveDeps?.() ?? actionDeps),
+    projectsSetupSet: projectDeps.projectsSetupSet,
     projectsOrganizationUpdate: projectDeps.projectsOrganizationUpdate,
     projectsVisibilitySet: projectDeps.projectsVisibilitySet,
     projectsList: projectDeps.projectsList,
@@ -1118,17 +2113,22 @@ export function createCliActionDeps(params: CliActionDepsParams,
     projectDefinitionAction: projectDeps.projectDefinitionAction,
     machineWorkSummaryGet: machineDeps.machineWorkSummaryGet,
     machineStorageAction: machineResourceDeps.machineStorageAction,
+    machineScheduledAction: machineResourceDeps.machineScheduledAction,
     machineProcessesAction: machineResourceDeps.machineProcessesAction,
     machineVitalsAction: machineResourceDeps.machineVitalsAction,
     machineAgentIsolationAction: machineResourceDeps.machineAgentIsolationAction,
     machineServiceAction: machineResourceDeps.machineServiceAction,
     machineServiceScope: machineResourceDeps.machineServiceScope,
     machineServiceControl: machineResourceDeps.machineServiceControl,
+    machineServiceExec: machineResourceDeps.machineServiceExec,
     machineServiceLogsRead: machineResourceDeps.machineServiceLogsRead,
     machineAdminAccessAction: machineResourceDeps.machineAdminAccessAction,
+    machineReachabilityAction: machineResourceDeps.machineReachabilityAction,
     machineReboot: machineResourceDeps.machineReboot,
     machineRebootReferences,
     machineResourcesPolicyAction: machineResourceDeps.machineResourcesPolicyAction,
+    machineRolesAction: machineResourceDeps.machineRolesAction,
+    machineIsolationAction: machineResourceDeps.machineIsolationAction,
     machineGuardAction: machineResourceDeps.machineGuardAction,
     usageSourceAction: machineResourceDeps.usageSourceAction,
     projectsOpen: projectDeps.projectsOpen,
@@ -1141,22 +2141,104 @@ export function createCliActionDeps(params: CliActionDepsParams,
     workspaceFilesSearch: filesystemDeps.workspaceFilesSearch,
     workflowEventsList: machineInventoryDeps.workflowEventsList,
     machinesAgentsList: machineInventoryDeps.machinesAgentsList,
+    machinePluginProjectionRead: machineInventoryDeps.machinePluginProjectionRead,
     machineAgentSignInStart: machineInventoryDeps.machineAgentSignInStart,
     machineAgentSignInStatus: machineInventoryDeps.machineAgentSignInStatus,
     machineAgentSignInCancel: machineInventoryDeps.machineAgentSignInCancel,
     machineAgentSignInRestart: machineInventoryDeps.machineAgentSignInRestart,
     actionOperationAction: machineDeps.actionOperationAction,
+    machineActivityList: async ({ serverId = projectHomeId, ...query }, context) => {
+      const refused = await admitAccountStorage(serverId, context);
+      if (refused) return refused;
+      const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? homeAccountId;
+      if (!accountId) return executionRunActionFailure('not_authenticated');
+      const { readDeploymentActivityPageV1, projectDeploymentReceiptHistoryPageV1 } = await import('@happier-dev/deployments');
+      const machineIds = query.kind === 'receipt' || query.machineId ? [] : (
+        await inventoryDeps.machinesList!({ serverId }, context)
+      ).items.map(machine => machine.id);
+      const failure = (code: string) => createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+      return readDeploymentActivityPageV1({ scope: { serverId, accountId }, query, machineIds, signal: context.signal, owners: {
+        async listEnvironments(cursor) {
+          const raw = await deploymentStorage('deployments.environments.list', { serverId, cursor, projectSourceId: query.projectSourceId,
+            ...(query.environmentId ? { environmentIds: [query.environmentId] } : {}) }, context);
+          if ('errorCode' in raw) throw createActionExecuteFailureError(raw);
+          const page = DeploymentEnvironmentListResultV1Schema.parse(raw);
+          if (!page.ok) throw failure(page.error);
+          return page;
+        },
+        async listReceipts(environmentId, cursor, filters) {
+          const raw = await deploymentStorage('deployments.receipts.list', { serverId, environmentId, cursor, ...filters }, context);
+          if ('errorCode' in raw) throw createActionExecuteFailureError(raw);
+          const page = decodeDeploymentReceiptHistoryPageV1(raw, environmentId);
+          if (!page.ok) throw failure(page.error);
+          const artifactIds = [...new Set(page.items.filter(hasDeploymentReceiptContentV1).map(row => row.contentArtifactId))];
+          const batch = await readAdmittedDeploymentArtifacts(artifactIds, context);
+          const byId = new Map(artifactIds.map((id, index) => [id, batch[index]]));
+          context.signal?.throwIfAborted();
+          return projectDeploymentReceiptHistoryPageV1(page, page.items.map(row => {
+            if (!hasDeploymentReceiptContentV1(row)) return null;
+            const read = byId.get(row.contentArtifactId);
+            return read?.status === 'fulfilled' ? read.value : null;
+          }));
+        },
+        async listOperations(machineId, cursor, filters) {
+          const raw = await machineDeps.actionOperationAction!({ actionId: ACTION_OPERATION_LIST_ACTION_ID_V1,
+            input: { serverId, machineId, cursor, ...filters }, context, signal: context.signal });
+          const refused = readActionFailureEnvelope(raw);
+          if (refused) throw createActionExecuteFailureError(refused);
+          return ActionOperationListV1ResponseSchema.parse(raw);
+        },
+      } });
+    },
     machinePageAction: machineDeps.machinePageAction,
     machineTerminalAction: machineDeps.machineTerminalAction,
     machineAgentInstallStart: machineDeps.machineAgentInstallStart,
     machineAgentInstallRead: machineDeps.machineAgentInstallRead,
+    machineAgentInstallList: machineDeps.machineAgentInstallList,
     machineAgentInstallCancel: machineDeps.machineAgentInstallCancel,
     sessionContinuationInspect,
     sessionAgentTransition,
     ...messageActionDeps,
+    approvalRequestOutcomePublication: async ({ artifactId, request, context }) => {
+      const origin = request.executionOriginV1;
+      if (!params.credentials || origin.caller.kind !== 'session') return null;
+      const transport = await resolveTransportForSession(origin.caller.sessionId, context.signal,
+        { context, actionId: 'session.message.send' }, { serverId: origin.serverId, sessionId: origin.caller.sessionId });
+      if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
+      const { findTranscriptEncryptedMessageByLocalIdV2, isTranscriptSessionUnavailableError } = await import('@/api/session/transcriptMessageLookup');
+      const retained = await findTranscriptEncryptedMessageByLocalIdV2({
+        token: params.credentials.token, serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+        sessionId: transport.sessionId, localId: `approval-result:${artifactId}`,
+        ...(context.signal ? { signal: context.signal } : {}),
+        resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'session.message.send', request),
+      });
+      if (retained.type === 'not_found') return null;
+      if (retained.type !== 'found') {
+        if (isTranscriptSessionUnavailableError(retained.error)) {
+          return buildUnavailableSessionInputTargetFailureV1();
+        }
+        throw retained.error;
+      }
+      // The canonical retained input already reached the origin Session. Its
+      // materialized authority envelope is not the original admission request:
+      // re-authoring it can change its retry identity after the runtime stops.
+      const stored = UserMessageSchema.safeParse(openSessionMessageContent({
+        content: retained.message.content,
+        ...(transport.mode === 'plain' ? { mode: 'plain', ctx: null } as const
+          : { mode: 'e2ee', ctx: transport.ctx } as const),
+      }));
+      const observed = buildApprovalDecisionResult(request);
+      if (!observed.ok) return observed;
+      const message = JSON.stringify({ artifactId, actionId: request.actionId, ...readRecord(observed.result) });
+      if (!stored.success || stored.data.content.type !== 'text' || stored.data.content.text !== message) {
+        return { ok: false, errorCode: 'session_input_idempotency_conflict', error: 'session_input_idempotency_conflict' };
+      }
+      return observed;
+    },
     sessionExchangePrepare,
     sessionExchangeControl,
     sessionTurnCancel,
+    sessionCompact,
     sessionRuntimeRefresh,
     sessionStop,
     sessionUpdatePost,
@@ -1182,6 +2264,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionWorkStateGet,
     sessionTerminalComposerClear,
     sessionPendingInputInterruptAndRun,
+    sessionPendingRequeue,
     sessionPendingActionSet,
     sessionPendingWithdraw,
     sessionPendingMarkHandled,
@@ -1205,6 +2288,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...permissionActionDeps,
     sessionControlSwitch,
     sessionModeSet,
+    sessionConnectedServicesAuthSet,
+    sessionConnectedServicesAuthOptions,
+    sessionConfigOptionSet,
+    sessionConfigOptionChoices,
     sessionBoardAction: widgetDeps.sessionBoardAction,
     ...(widgetDeps.sessionBoardPrepareItem ? { sessionBoardPrepareItem: widgetDeps.sessionBoardPrepareItem } : {}),
     readAgentHtmlNetworkPolicy: async () => params.actionsSettingsProvider?.getAccountSettings?.()?.agentHtmlNetworkPolicy ?? 'ask',
@@ -1230,6 +2317,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       : async () => ({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' }),
 
     sessionList,
+    sessionRead,
     sessionFollowPreview,
 
     resolveSessionReference: async ({ sessionId, context, actionId, signal }) => {
@@ -1275,21 +2363,41 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionActivityGet: awarenessDeps.sessionActivityGet,
     sessionRecentMessagesGet: transcriptDeps.sessionRecentMessagesGet,
 
-    ...createCliSubagentActionDeps(),
+    ...createCliSubagentActionDeps({
+      subagentsList: async (...args) => {
+        const { createSessionSubagentActivityReads } = await import('@/session/subagents/readSessionSubagentActivity');
+        return createSessionSubagentActivityReads({
+          credentials: params.credentials, withHome: withProjectHome, isSameActionHomeId, readServerFeaturesSnapshot,
+          readTransportSessionOwnerMetadata, resolveServerRequestHeaders,
+        }).subagentsList(...args);
+      },
+      subagentsGet: async (...args) => {
+        const { createSessionSubagentActivityReads } = await import('@/session/subagents/readSessionSubagentActivity');
+        return createSessionSubagentActivityReads({
+          credentials: params.credentials, withHome: withProjectHome, isSameActionHomeId, readServerFeaturesSnapshot,
+          readTransportSessionOwnerMetadata, resolveServerRequestHeaders,
+        }).subagentsGet(...args);
+      },
+    }),
     pluginsDevLoopAction: pluginAdministrationDeps.pluginsDevLoopAction,
     pluginSettingsAdministrationAction: pluginAdministrationDeps.pluginSettingsAdministrationAction,
     pluginPermissionGrantAction: pluginAdministrationDeps.pluginPermissionGrantAction,
     pluginWebhookAction: pluginAdministrationDeps.pluginWebhookAction,
+    ...createCliPluginCollectionSharingActionDeps(params, { serverId: projectHomeId, serverHttpBaseUrl: todoHomeBaseUrl,
+      admitAccount: admitAccountStorage, resolveHeaders: resolveAccountStorageHeaders }),
 
     ...(automationEventAction ? {
       automationEventAction: async (args) => await automationEventAction(args),
     } : {}),
 
-    ...(readWorkflowApprovedOperation ? { readWorkflowApprovedOperation } : {}),
+    ...(readWorkflowApprovedOperation || params.readApprovedOperation ? { readApprovedOperation: async request => {
+      if (request.runId && readWorkflowApprovedOperation) return readWorkflowApprovedOperation({ ...request, runId: request.runId });
+      return await params.readApprovedOperation?.(request) ?? null;
+    } } : {}),
     workflowAction: workflowActionPort,
     automationOccurrenceAction: createCliOccurrenceAction(params, {
       serverId: projectHomeId, serverHttpBaseUrl: todoHomeBaseUrl, accountId: homeAccountId,
-    }),
+    }, resolveServerRequestHeaders),
 
     automationConversationAction: async (args) => automationConversationAction
       ? await automationConversationAction(args)
@@ -1303,6 +2411,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         reason: 'session-action',
         credentials: params.credentials,
         idOrPrefix: sessionId,
+        serverFeaturesSnapshot: await readServerFeaturesSnapshot(),
         resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request),
         ...(context.signal ? { signal: context.signal } : {}),
       });
@@ -1311,24 +2420,20 @@ export function createCliActionDeps(params: CliActionDepsParams,
         rawSession: transport.rawSession })?.machineId ?? null;
     },
 
-    hostExternalSessionAction: params.credentials ? createHostExternalSessionActionTransport({
-      credentials: params.credentials,
-      serverId: params.serverId ?? configuration.activeServerId,
-      serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
-      resolveSessionMachineId: async (sessionId, signal) => {
-        const transport = await resolveTransportForSession(sessionId, signal);
-        return transport.ok ? normalizeStringValue(readTransportSessionOwnerMetadata(transport)?.machineId) : null;
-      },
-    }) : undefined,
+    hostExternalSessionAction: externalSessionTransportParams ? async input => (
+      await import('./externalSessions/hostExternalSessionActionTransport')
+    ).createHostExternalSessionActionTransport(externalSessionTransportParams)(input) : undefined,
     externalSessionAction: pluginAdministrationDeps.externalSessionAction,
 
     managedMachineReferences,
     machineSetupPlan: setupDeps.machineSetupPlan,
+    machineSetupRemove: machineDeps.machineSetupRemove,
+    machineSetupUpdatesApply: machineDeps.machineSetupUpdatesApply,
+    machineSetupUpdatesRollout: updatesRolloutDeps.machineSetupUpdatesRollout,
     prepareMachineSetupApply: setupDeps.prepareMachineSetupApply,
-    machineSetupApply: request => request.context.actionCaller?.kind === 'workflowRun'
-      || request.context.externalActionExecutionAuthorization?.binding.workflowActionOrigin
-      || request.context.externalActionExecutionAuthorization?.binding.managedContinuation
-      ? machineDeps.machineSetupApply!(request) : setupDeps.machineSetupApply!(request),
+    machineSetupApply: createMachineSetupApplyDispatcher({ readDeps: () => readEffectiveDeps?.() ?? actionDeps,
+      ...(localMachineId ? { localMachineId } : {}),
+      native: machineDeps.machineSetupApply!, compose: setupDeps.machineSetupApply! }),
     buildApprovalPreview: approvalActionDeps.buildApprovalPreview,
     settingsDeclarationAction: settingsDeps.settingsDeclarationAction,
     resetGlobalVoiceAgent: () => {},

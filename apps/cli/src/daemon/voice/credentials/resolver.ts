@@ -1,4 +1,5 @@
-import type { VoiceCredentialBindingIdentityV1, VoiceCredentialSourceSelection } from '@happier-dev/protocol';
+import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
+import type { RecipientOperationV1, VoiceCredentialBindingIdentityV1, VoiceCredentialSourceSelection } from '@happier-dev/protocol';
 import { resolveSavedSecretCatalogVoiceCredentialSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -16,8 +17,9 @@ import {
   createSavedSecretMaterializerFromSnapshotV1,
   type SavedSecretResolutionV1,
 } from '@/settings/secrets/savedSecretCatalog';
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { savedSecretOperationAdmissionStatus, refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
+import { admitMediatedSavedSecretCredential, type MediatedCredentialAdmission, type MediatedCredentialGrantContext } from '@/plugins/runtime/credentials/mediatedCredentialAdmission';
 
 export type VoiceCredentialResolutionSource = 'account' | 'machine_override';
 
@@ -25,8 +27,7 @@ type VoiceCredentialReference = Readonly<{
   secretId: string;
   source: VoiceCredentialResolutionSource;
   materialFingerprint: string;
-  /** Retained only for unscoped snapshots, which cannot prove Account identity. */
-  snapshot: ActiveAccountSettingsSnapshot;
+  relationship: 'owner' | 'recipient';
 }>;
 
 export type VoiceCredentialMaterialStatus = SavedSecretResolutionV1['status'];
@@ -47,7 +48,8 @@ export type VoiceCredentialResolver = Readonly<{
   }>;
   withSecret<T>(params: Readonly<{
     identity: VoiceCredentialBindingIdentityV1;
-    recipientContractDigest?: string;
+    operationPurpose?: RecipientOperationV1['purpose'];
+    admission?: MediatedCredentialAdmission;
     use: (secret: string) => Promise<T>;
   }>): Promise<T>;
 }>;
@@ -78,7 +80,6 @@ function inspectReference(params: Readonly<{
   snapshot: ActiveAccountSettingsSnapshot | null;
   machineId: string | null;
   identity: VoiceCredentialBindingIdentityV1;
-  recipientContractDigest?: string;
 }>): VoiceCredentialReferenceInspection {
   if (!params.snapshot) return { status: 'missing' };
   const purposes = params.snapshot.connectedPurposeCatalog;
@@ -99,12 +100,6 @@ function inspectReference(params: Readonly<{
     return { status: 'missing' };
   }
   if (resolved.selection.kind !== 'savedSecret' || !resolved.savedSecret) return { status: 'missing' };
-  if (
-    params.recipientContractDigest
-    && resolved.approvedRecipientContractDigest !== params.recipientContractDigest
-  ) {
-    return { status: 'missing' };
-  }
   const secretId = resolved.savedSecret.secretId;
   const inspected = createSavedSecretMaterializerFromSnapshotV1(params.snapshot).inspect(secretId);
   if (inspected.status !== 'ready') return inspected;
@@ -114,31 +109,9 @@ function inspectReference(params: Readonly<{
       secretId,
       source: resolved.savedSecret.source,
       materialFingerprint: inspected.fingerprint,
-      snapshot: params.snapshot,
+      relationship: inspected.relationship,
     }),
   };
-}
-
-/**
- * A Settings version is the whole-document CAS revision, so unrelated Account
- * settings writes advance it.  This resolver instead fences the exact
- * selected SavedSecret record and source.  Unscoped snapshots cannot prove
- * they belong to the same Account and therefore retain the stricter identity
- * check; Account-lifetime changes are fenced separately by the publisher.
- */
-function sameCredentialReference(
-  before: VoiceCredentialReference,
-  after: VoiceCredentialReference,
-): boolean {
-  const beforeScopeKey = before.snapshot.scopeKey;
-  const afterScopeKey = after.snapshot.scopeKey;
-  if (beforeScopeKey === undefined || afterScopeKey === undefined) {
-    return before.snapshot === after.snapshot;
-  }
-  return beforeScopeKey === afterScopeKey
-    && before.secretId === after.secretId
-    && before.source === after.source
-    && before.materialFingerprint === after.materialFingerprint;
 }
 
 function readSelectedSource(params: Readonly<{
@@ -182,9 +155,12 @@ export function createVoiceCredentialResolver(params: Readonly<{
   credentials?: StoredCredentials;
   readCredentials?: () => Promise<StoredCredentials | null>;
   operationContext?: SavedSecretOperationContextV1;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  secretSources?: TargetSecretSourcesV1;
   ensureSnapshot?: () => Promise<void>;
+  credentialGrantContext?: MediatedCredentialGrantContext;
 }>): VoiceCredentialResolver {
-  const getSnapshot = params.getSnapshot ?? getActiveAccountSettingsSnapshot;
+  const getSnapshot = params.getSnapshot ?? params.operationContext?.readSnapshot ?? getActiveAccountSettingsSnapshot;
   const getLifetimeToken = params.getLifetimeToken ?? getActiveAccountSettingsSnapshotLifetimeToken;
   const refreshForOperation = params.refreshForOperation ?? refreshSavedSecretCatalogForOperation;
 
@@ -212,7 +188,7 @@ export function createVoiceCredentialResolver(params: Readonly<{
     await runWithServerHttpBaseUrl(home, async () => {
       if (!getSnapshot()) {
         if (params.ensureSnapshot) await params.ensureSnapshot();
-        else await warmActiveAccountSettingsSnapshotBestEffort({ credentials });
+        else await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' });
         assertCurrent();
       }
       const catalog = await readActiveConnectedAccountCatalog({ credentials, key: 'purposes', signal,
@@ -240,7 +216,8 @@ export function createVoiceCredentialResolver(params: Readonly<{
     const expectedScopeKey = snapshot.scopeKey;
     if (expectedScopeKey === undefined) return snapshot;
     try {
-      return await refreshForOperation({ expectedScopeKey, references: [{ ref }] });
+      const refresh = () => refreshForOperation({ expectedScopeKey, references: [{ ref }], operationContext: params.operationContext });
+      return params.operationContext ? await runWithServerHttpBaseUrl(params.operationContext.serverHttpBaseUrl, refresh) : await refresh();
     } catch (error) {
       if (error instanceof SavedSecretOperationAdmissionError) {
         throw Object.assign(
@@ -276,65 +253,58 @@ export function createVoiceCredentialResolver(params: Readonly<{
     },
     async withSecret<T>(input: Readonly<{
       identity: VoiceCredentialBindingIdentityV1;
-      recipientContractDigest?: string;
+      operationPurpose?: RecipientOperationV1['purpose'];
+      admission?: MediatedCredentialAdmission;
       use: (secret: string) => Promise<T>;
     }>): Promise<T> {
       if (!input.identity) throw unavailable();
       const snapshot = getSnapshot();
       const lifetimeToken = getLifetimeToken();
-      const inspected = inspectReference({
+      const selected = readSelectedSource({
         snapshot,
         machineId: params.machineId,
         identity: input.identity,
-        ...(input.recipientContractDigest
-          ? { recipientContractDigest: input.recipientContractDigest }
-          : {}),
       });
       if (!snapshot) throw unavailable();
-      if (inspected.status !== 'ready') throw unavailable(inspected.status);
-      const admittedSnapshot = await admitOperation(snapshot, inspected.reference.secretId);
-      const admittedInspection = admittedSnapshot === snapshot
-        ? inspected
-        : inspectReference({
-            snapshot: admittedSnapshot,
-            machineId: params.machineId,
-            identity: input.identity,
-            ...(input.recipientContractDigest
-              ? { recipientContractDigest: input.recipientContractDigest }
-              : {}),
-          });
+      if (selected?.selection.kind !== 'savedSecret' || !selected.savedSecret) throw unavailable();
+      // Admission owns acquiring shared material, including a cold daemon's
+      // first read. Inspect only the catalog returned by that owner.
+      const admittedSnapshot = await admitOperation(snapshot, selected.savedSecret.secretId);
+      const admittedInspection = inspectReference({
+        snapshot: admittedSnapshot,
+        machineId: params.machineId,
+        identity: input.identity,
+      });
       if (admittedInspection.status !== 'ready') throw unavailable(admittedInspection.status);
       const resolved = admittedInspection.reference;
+      await admitMediatedSavedSecretCredential({ identity: input.identity,
+        relationship: resolved.relationship,
+        snapshot: admittedSnapshot, machineId: params.machineId,
+        readCredentials: async () => params.operationContext?.credentials ?? params.credentials
+          ?? await (params.readCredentials ?? readStoredCredentials)(),
+        admission: input.admission, grantContext: params.credentialGrantContext });
       // The SavedSecret catalog is the only owner of "the material behind this
       // fingerprint moved"; ask it rather than re-deciding drift locally.
-      const material = createSavedSecretMaterializerFromSnapshotV1(admittedSnapshot)
+      const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot: admittedSnapshot,
+        references: [{ ref: resolved.secretId }], operationContext: params.operationContext, secretSources: params.secretSources,
+        machineAdmission: params.machineAdmission,
+        isCurrent: () => getSnapshot() === admittedSnapshot && getLifetimeToken() === lifetimeToken });
+      const material = materializer
         .recheck(resolved.secretId, resolved.materialFingerprint);
       if (material.status !== 'ready') throw unavailable(material.status);
       const result = await input.use(material.value);
+      // Finite admitted work finishes after same-Account selection or rotation.
+      // Its result still belongs to the Account lifetime that acquired it.
       const currentSnapshot = getSnapshot();
-      const currentInspection = inspectReference({
-        snapshot: currentSnapshot,
-        machineId: params.machineId,
-        identity: input.identity,
-        ...(input.recipientContractDigest
-          ? { recipientContractDigest: input.recipientContractDigest }
-          : {}),
-      });
-      // A client artifact minted from a superseded selected credential must
-      // not escape after an Account switch, source change, removal, rotation,
-      // or recipient-approval change. Account Settings' whole-document CAS
-      // version is deliberately not an authority fence here.
       if (
         getLifetimeToken() !== lifetimeToken
         || !currentSnapshot
-        || currentInspection.status !== 'ready'
-        || !sameCredentialReference(resolved, currentInspection.reference)
+        || (admittedSnapshot.scopeKey === undefined || currentSnapshot.scopeKey === undefined
+          ? currentSnapshot !== admittedSnapshot
+          : currentSnapshot.scopeKey !== admittedSnapshot.scopeKey)
       ) {
-        throw unavailable(currentInspection.status === 'ready' ? 'repair_required' : currentInspection.status);
+        throw unavailable('repair_required');
       }
-      const rechecked = createSavedSecretMaterializerFromSnapshotV1(currentSnapshot)
-        .recheck(resolved.secretId, resolved.materialFingerprint);
-      if (rechecked.status !== 'ready') throw unavailable(rechecked.status);
       return result;
     },
   });

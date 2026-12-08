@@ -9,7 +9,7 @@ import type { DecryptedArtifact } from './artifactTypes';
 
 const APPROVAL_PAGE_SIZE = 100;
 
-type ApprovalListItem = Readonly<{ artifactId: string; sessionId?: string | null }>;
+type ApprovalListItem = Readonly<{ artifactId: string; sessionId?: string | null; request?: unknown }>;
 type ApprovalListPage = Readonly<{
     items: readonly ApprovalListItem[];
     nextCursor?: string | null;
@@ -31,7 +31,7 @@ export async function fetchEmbedSessionApprovalArtifacts(input: Readonly<{
     let cursor: string | null | undefined;
     do {
         const listed = await executeApiTokenAction(transport, 'approval.request.list', {
-            status: 'open', limit: APPROVAL_PAGE_SIZE, ...(cursor ? { cursor } : {}),
+            status: 'open', limit: APPROVAL_PAGE_SIZE, includeRequests: true, ...(cursor ? { cursor } : {}),
         }, context);
         if (!listed.ok) throw Object.assign(new Error(listed.error), { code: listed.errorCode });
         const page = listed.result as ApprovalListPage;
@@ -39,16 +39,14 @@ export async function fetchEmbedSessionApprovalArtifacts(input: Readonly<{
         cursor = page.nextCursor;
     } while (cursor);
 
-    const artifacts = await Promise.all(items.map(async (item): Promise<DecryptedArtifact | null> => {
-        const read = await executeApiTokenAction(transport, 'approval.request.get', { artifactId: item.artifactId }, context);
-        if (!read.ok || typeof read.result !== 'object' || read.result === null || !('request' in read.result)) return null;
-        const builtIn = StoredApprovalRequestSchema.safeParse(read.result.request);
+    const artifacts = items.map((item): DecryptedArtifact | null => {
+        const builtIn = StoredApprovalRequestSchema.safeParse(item.request);
         const projected = builtIn.success ? {
             approval: builtIn.data,
             header: buildApprovalRequestArtifactHeaderV1(builtIn.data, { legacyServerId: input.serverId }),
             kindHint: APPROVAL_ARTIFACT_KINDS_V1.builtIn,
         } : (() => {
-            const targetAction = StoredTargetActionApprovalRequestV1Schema.safeParse(read.result.request);
+            const targetAction = StoredTargetActionApprovalRequestV1Schema.safeParse(item.request);
             return targetAction.success ? {
                 approval: targetAction.data,
                 header: buildTargetActionApprovalArtifactHeaderV1(targetAction.data),
@@ -79,6 +77,6 @@ export async function fetchEmbedSessionApprovalArtifacts(input: Readonly<{
             storageMode: 'plain',
             isDecrypted: true,
         } satisfies DecryptedArtifact;
-    }));
+    });
     return artifacts.filter((artifact): artifact is DecryptedArtifact => artifact !== null);
 }

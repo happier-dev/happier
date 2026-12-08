@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
+import { REVIEW_COMMENT_MUTATION_ACTION_IDS_V1 } from '../../actions/actionIds.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 
 import {
   isAccountScopedBlobCiphertextForKind,
@@ -20,6 +22,7 @@ import {
   ReviewCommentEditV1Schema,
   ReviewCommentEvidenceV1Schema,
   ReviewCommentEventV1Schema,
+  ReviewCommentEventPayloadV1Schema,
   ReviewCommentEventKindV1Schema,
   ReviewCommentFingerprintV1Schema,
   ReviewCommentLinkedRefV1Schema,
@@ -80,6 +83,8 @@ export const ReviewCommentStructuralV1Schema = lazyZodSchema(() => z.strictObjec
   id: z.string().check(z.minLength(1)),
   accountId: z.string().check(z.minLength(1)),
   ...ReviewCommentScopeV1Schema.shape,
+  roundOrdinal: ReviewCommentV1Schema.shape.roundOrdinal,
+  appearances: ReviewCommentV1Schema.shape.appearances,
   workspaceId: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.minLength(1))),
   runId: z.optional(z.string().check(z.minLength(1))),
@@ -115,7 +120,21 @@ export const ReviewCommentStructuralV1Schema = lazyZodSchema(() => z.strictObjec
 }).check(z.superRefine(validateReviewCommentScopeV1)));
 export type ReviewCommentStructuralV1 = z.infer<typeof ReviewCommentStructuralV1Schema>;
 
+export const REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 = 'happier:review-comment-resource-commitment:v1';
+
+/** Borrowed from the admitted Artifact; the comment author supplies neither its mode nor its key. */
+export type ReviewCommentResourceCryptoV1 = Readonly<{
+  reviewId: string;
+  mode: 'plain' | 'e2ee';
+  open(envelope: StoredJsonContentEnvelope): Promise<unknown>;
+  seal(value: unknown): Promise<StoredJsonContentEnvelope>;
+  commitment(purpose: 'effect' | 'create-equivalence' | 'list-filters', canonicalInput: string): string;
+}>;
+
 export const ReviewCommentSensitiveContentV1Schema = lazyZodSchema(() => z.strictObject({
+  scopeAttribution: ReviewCommentV1Schema.shape.scopeAttribution,
+  extensions: ReviewCommentV1Schema.shape.extensions,
+  finding: ReviewCommentV1Schema.shape.finding,
   anchor: ReviewCommentAnchorV1Schema,
   snapshot: ReviewCommentSnapshotV1Schema,
   body: z.string(),
@@ -250,6 +269,7 @@ function sensitiveBinding(structural: ReviewCommentStructuralV1): ReviewCommentS
   return {
     v: 1,
     accountId: structural.accountId,
+    ...(structural.reviewId === undefined ? {} : { reviewId: structural.reviewId }),
     projectId: structural.projectId,
     ...(structural.workspace === undefined ? {} : { workspace: structural.workspace }),
     commentId: structural.id,
@@ -275,10 +295,13 @@ function exactJson(left: unknown, right: unknown): boolean {
 export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewCommentSplitV1 {
   const comment = ReviewCommentV1Schema.parse(commentInput);
   return {
-    structural: ReviewCommentStructuralV1Schema.parse({
+    structural: {
       v: 1,
       id: comment.id,
       accountId: comment.accountId,
+      reviewId: comment.reviewId,
+      roundOrdinal: comment.roundOrdinal,
+      appearances: comment.appearances,
       projectId: comment.projectId,
       workspace: comment.workspace,
       workspaceId: comment.workspaceId,
@@ -314,7 +337,7 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       createdAt: comment.createdAt,
       updatedAt: comment.updatedAt,
       serverRevision: comment.serverRevision,
-    }),
+    },
     sensitive: ReviewCommentSensitiveContentV1Schema.parse({
       anchor: comment.anchor,
       snapshot: comment.snapshot,
@@ -327,6 +350,9 @@ export function splitReviewCommentV1(commentInput: ReviewCommentV1): ReviewComme
       linkedRefs: comment.linkedRefs,
       suggestedFix: comment.suggestedFix,
       metadata: comment.metadata,
+      scopeAttribution: comment.scopeAttribution,
+      extensions: comment.extensions,
+      finding: comment.finding,
     }),
   };
 }
@@ -335,14 +361,29 @@ function reconstructComment(
   structural: ReviewCommentStructuralV1,
   sensitive: ReviewCommentSensitiveContentV1,
 ): ReviewCommentV1 | null {
+  if (structural.anchorIndex.kind !== sensitive.anchor.kind) return null;
   if (structural.anchorIndex.filePath !== undefined && (!('filePath' in sensitive.anchor) || sensitive.anchor.filePath !== structural.anchorIndex.filePath)) return null;
   if (structural.anchorIndex.folderPath !== undefined && (!('folderPath' in sensitive.anchor) || sensitive.anchor.folderPath !== structural.anchorIndex.folderPath)) return null;
   if (structural.fingerprintIndex !== undefined && sensitive.fingerprint?.normalizedMessageHash !== structural.fingerprintIndex.normalizedMessageHash) return null;
+  if (structural.editHistory.length !== sensitive.edits.length
+    || sensitive.edits.some(({ editId, editedAt, editedBy }, index) => !exactJson(
+      { editId, editedAt, editedBy }, structural.editHistory[index],
+    ))) return null;
+  if (structural.transitionHistory.length !== sensitive.transitions.length
+    || sensitive.transitions.some(({ reason: _reason, evidence: _evidence, ...transition }, index) => !exactJson(
+      transition, structural.transitionHistory[index],
+    ))) return null;
+  const tombstone = sensitive.tombstone === undefined ? undefined
+    : (({ reason: _reason, ...metadata }) => metadata)(sensitive.tombstone);
+  if (!exactJson(tombstone, structural.tombstone)) return null;
   const parsed = ReviewCommentV1Schema.safeParse({
     v: 1,
     id: structural.id,
     accountId: structural.accountId,
-    projectId: structural.projectId,
+    ...(structural.reviewId === undefined ? {} : { reviewId: structural.reviewId }),
+    ...(structural.roundOrdinal === undefined ? {} : { roundOrdinal: structural.roundOrdinal }),
+    ...(structural.appearances === undefined ? {} : { appearances: structural.appearances }),
+    ...(structural.projectId === undefined ? {} : { projectId: structural.projectId }),
     ...(structural.workspace === undefined ? {} : { workspace: structural.workspace }),
     ...(structural.workspaceId === undefined ? {} : { workspaceId: structural.workspaceId }),
     ...(structural.sessionId === undefined ? {} : { sessionId: structural.sessionId }),
@@ -364,20 +405,21 @@ function reconstructComment(
     dispositions: structural.dispositions,
     ...(structural.parentCommentId === undefined ? {} : { parentCommentId: structural.parentCommentId }),
     threadId: structural.threadId,
-    evidence: sensitive.evidence,
+    ...(sensitive.evidence === undefined ? {} : { evidence: sensitive.evidence }),
     transitions: sensitive.transitions,
     ...(sensitive.tombstone === undefined ? {} : { tombstone: sensitive.tombstone }),
     ...(sensitive.fingerprint === undefined ? {} : { fingerprint: sensitive.fingerprint }),
     ...(sensitive.linkedRefs === undefined ? {} : { linkedRefs: sensitive.linkedRefs }),
     ...(sensitive.suggestedFix === undefined ? {} : { suggestedFix: sensitive.suggestedFix }),
     ...(sensitive.metadata === undefined ? {} : { metadata: sensitive.metadata }),
+    ...(sensitive.scopeAttribution === undefined ? {} : { scopeAttribution: sensitive.scopeAttribution }),
+    ...(sensitive.extensions === undefined ? {} : { extensions: sensitive.extensions }),
+    ...(sensitive.finding === undefined ? {} : { finding: sensitive.finding }),
     createdAt: structural.createdAt,
     updatedAt: structural.updatedAt,
     serverRevision: structural.serverRevision,
   });
   if (!parsed.success) return null;
-  const resplit = splitReviewCommentV1(parsed.data);
-  if (!exactJson(resplit.structural, { ...structural, anchorIndex: { kind: structural.anchorIndex.kind }, fingerprintIndex: undefined })) return null;
   return parsed.data;
 }
 
@@ -397,17 +439,18 @@ export function sealReviewCommentSensitiveEnvelopeV1(params: Readonly<{
   if (!reconstructComment(structural, sensitive)) {
     throw new Error('Review Comment structural and sensitive content do not match');
   }
-  const payload = ReviewCommentSensitivePayloadV1Schema.parse({
+  const payload: ReviewCommentSensitivePayloadV1 = {
     v: 1,
     binding: sensitiveBinding(structural),
     content: sensitive,
-  });
+  };
   if (params.mode === 'plain') {
     return StoredJsonContentEnvelopeSchema.parse({ t: 'plain', v: payload });
   }
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'review_comment_sensitive',
       material: params.material,
       payload,
@@ -424,6 +467,16 @@ export function openReviewCommentSensitiveEnvelopeV1(params: Readonly<{
 }>): ReviewCommentOpenResultV1 {
   const structural = createStoredReadSchema(ReviewCommentStructuralV1Schema).parse(params.structural);
   const envelope = StoredJsonContentEnvelopeSchema.parse(params.envelope);
+  return openParsedSensitiveEnvelope({ ...params, structural, envelope });
+}
+
+function openParsedSensitiveEnvelope(params: Readonly<{
+  structural: ReviewCommentStructuralV1;
+  envelope: StoredJsonContentEnvelope;
+  mode: 'plain' | 'e2ee';
+  material?: AccountScopedCryptoMaterial;
+}>): ReviewCommentOpenResultV1 {
+  const { structural, envelope } = params;
   if (
     (params.mode === 'plain' && envelope.t !== 'plain')
     || (params.mode === 'e2ee' && envelope.t !== 'encrypted')
@@ -475,7 +528,7 @@ export function openStoredReviewCommentV1(params: Readonly<{
     ...params.stored,
     sensitiveEnvelope: StoredJsonContentEnvelopeSchema.parse(params.stored.sensitiveEnvelope),
   });
-  return openReviewCommentSensitiveEnvelopeV1({
+  return openParsedSensitiveEnvelope({
     structural: stored.structural,
     envelope: stored.sensitiveEnvelope,
     mode: params.mode,
@@ -534,7 +587,7 @@ export async function openReviewCommentSensitiveMigrationSourceV1(
   }
   const source = createStoredReadSchema(ReviewCommentSensitiveMigrationSourceV1Schema).parse(params.source);
   if (source.layout === 'canonical_v1') {
-    const opened = openReviewCommentSensitiveEnvelopeV1({
+    const opened = openParsedSensitiveEnvelope({
       structural,
       envelope: source.envelope,
       mode: source.envelope.t === 'encrypted' ? 'e2ee' : 'plain',
@@ -628,16 +681,7 @@ export async function openReviewCommentSensitiveMigrationSourceV1(
     : { status: 'locked', reason: 'content_binding_mismatch', structural, source };
 }
 
-export const ReviewCommentMutationActionIdV1Schema = lazyZodSchema(() => z.enum([
-  'reviews.comments.create',
-  'reviews.comments.transition',
-  'reviews.comments.edit',
-  'reviews.comments.reply',
-  'reviews.comments.redact',
-  'reviews.comments.setDisposition',
-  'reviews.comments.attachEvidence',
-  'reviews.comments.bulkTransition',
-]));
+export const ReviewCommentMutationActionIdV1Schema = lazyZodSchema(() => z.enum(REVIEW_COMMENT_MUTATION_ACTION_IDS_V1));
 export type ReviewCommentMutationActionIdV1 = z.infer<typeof ReviewCommentMutationActionIdV1Schema>;
 
 const ReviewCommentEventRequestTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -721,6 +765,7 @@ function requiredBindingPositiveInteger(input: Record<string, unknown>, key: str
 
 export function buildReviewCommentEventRequestBindingV1(params: Readonly<{
   accountId: string;
+  reviewId?: string;
   projectId?: string;
   workspace?: ReviewCommentWorkspaceV1;
   actor: z.input<typeof ReviewCommentActorRefV1Schema>;
@@ -771,6 +816,8 @@ export function buildReviewCommentEventRequestBindingV1(params: Readonly<{
   return ReviewCommentEventRequestBindingV1Schema.parse({
     v: 1,
     accountId: params.accountId,
+    ...(params.reviewId === undefined && typeof params.input.reviewId !== 'string'
+      ? {} : { reviewId: params.reviewId ?? params.input.reviewId }),
     ...(params.projectId === undefined ? {} : { projectId: params.projectId }),
     ...(params.workspace === undefined ? {} : { workspace: params.workspace }),
     actionId,
@@ -785,7 +832,8 @@ export function buildReviewCommentEventRequestBindingV1(params: Readonly<{
 export const ReviewCommentEventSensitivePayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   requestBinding: ReviewCommentEventRequestBindingV1Schema,
-  details: z.record(z.string(), z.unknown()),
+  binding: z.optional(ReviewCommentEventSensitiveBindingV1Schema),
+  details: ReviewCommentEventPayloadV1Schema,
 }));
 export type ReviewCommentEventSensitivePayloadV1 = z.infer<typeof ReviewCommentEventSensitivePayloadV1Schema>;
 
@@ -843,6 +891,7 @@ function eventBinding(
     eventId: event.eventId,
     commentId: event.commentId,
     accountId: event.accountId,
+    ...(event.reviewId === undefined ? {} : { reviewId: event.reviewId }),
     projectId: event.projectId,
     workspace: event.workspace,
     eventKind: event.eventKind,
@@ -885,6 +934,7 @@ export function sealReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   return StoredJsonContentEnvelopeSchema.parse({
     t: 'encrypted',
     c: sealAccountScopedBlobCiphertext({
+      writeRule: 'predecessor',
       kind: 'review_comment_event_sensitive',
       material: params.material,
       payload,
@@ -893,15 +943,29 @@ export function sealReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   });
 }
 
+export function buildReviewCommentEventSensitivePayloadV1(params: Readonly<{
+  event: ReviewCommentEventV1;
+  requestBinding: ReviewCommentEventRequestBindingV1;
+  details: ReviewCommentEventV1['event'];
+}>): ReviewCommentEventSensitivePayloadV1 {
+  return ReviewCommentEventSensitivePayloadV1Schema.parse({
+    v: 1,
+    requestBinding: params.requestBinding,
+    ...(params.event.reviewId === undefined ? {} : { binding: eventBinding(params.event, params.requestBinding) }),
+    details: params.details,
+  });
+}
+
 export function reviewCommentMutationInputWithoutEventEnvelopeV1(
   input: Readonly<Record<string, unknown>>,
-): Record<string, unknown> {
+): ReviewCommentEventV1['event'] {
   const { eventEnvelope: _eventEnvelope, ...logicalInput } = input;
-  return logicalInput;
+  return ReviewCommentEventPayloadV1Schema.parse(projectNativeJsonValueForTransport(logicalInput));
 }
 
 export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
   accountId: string;
+  event?: ReviewCommentEventV1;
   actor: z.input<typeof ReviewCommentActorRefV1Schema>;
   actionId: z.input<typeof ReviewCommentMutationActionIdV1Schema>;
   input: Record<string, unknown>;
@@ -914,6 +978,7 @@ export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
     }>
 )): StoredJsonContentEnvelope {
   const scope = lazyZodSchema(() => ReviewCommentScopeV1Schema.check(z.superRefine(validateReviewCommentScopeV1))).parse({
+    reviewId: params.input.reviewId,
     projectId: params.input.projectId,
     workspace: params.input.workspace,
   });
@@ -928,6 +993,7 @@ export function buildReviewCommentMutationEventEnvelopeV1(params: Readonly<{
   const payload = ReviewCommentEventSensitivePayloadV1Schema.parse({
     v: 1,
     requestBinding,
+    ...(params.event?.reviewId === undefined ? {} : { binding: eventBinding(params.event, requestBinding) }),
     details,
   });
   return params.mode === 'plain'
@@ -1003,7 +1069,8 @@ export function openReviewCommentEventSensitiveEnvelopeV1(params: Readonly<{
   if (!payload.success) {
     return { status: 'locked', reason: 'content_unreadable', event, bound };
   }
-  if (!exactJson(payload.data.requestBinding, bound.binding.requestBinding)) {
+  if (!exactJson(payload.data.requestBinding, bound.binding.requestBinding)
+    || (event.reviewId !== undefined && !exactJson(payload.data.binding, bound.binding))) {
     return { status: 'locked', reason: 'event_binding_mismatch', event, bound };
   }
   return {

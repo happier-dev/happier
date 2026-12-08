@@ -29,16 +29,18 @@
  */
 
 import * as React from 'react';
+import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
   Banner,
-  Button,
   Row,
   Stack,
   Text,
   TextField,
-  useExecutePluginAction,
+  Action,
+  projectPluginActionControlExecutionV1,
   usePluginTranslation,
+  type PluginActionExecution,
   type PluginTranslate,
   type TextTone,
 } from '@happier-dev/plugin-ui';
@@ -49,6 +51,7 @@ import {
 import {
   describeTriageSourceFailureV1,
   type TriageDetailSurfaceInputV1,
+  type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -127,6 +130,12 @@ const ACTION_BY_WRITE = Object.freeze({
 
 /** What one settled write is presented as. */
 type SettledWriteV1 = Readonly<{ tone: TextTone; title: string; detail?: string }>;
+
+function describeWriteFailure(failure: TriageSourceFailureV1, title: string, text: PluginTranslate): string {
+  return [describeTriageSourceFailureV1(failure, title, text),
+    `${text('plugins.gitlab.ui.mutations.failure.code', 'Code')}: ${failure.code}`,
+    ...(failure.detail === undefined ? [] : [failure.detail])].join('\n');
+}
 
 function describeRefusal(
   reason: string,
@@ -277,7 +286,7 @@ function describeApplied(
 
 function projectSettledWrite(
   write: GitlabWriteIdV1,
-  outcome: GitlabWriteOutcomeV1 | null,
+  outcome: Exclude<GitlabWriteOutcomeV1, { kind: 'rejected' }> | null,
   text: PluginTranslate,
 ): SettledWriteV1 | null {
   if (outcome === null) return null;
@@ -299,8 +308,15 @@ function projectSettledWrite(
             'Nothing was written: this merge request changed after you read it. Reload and decide again.',
           ),
       };
-    case 'refused':
-      return { tone: 'warning', title: describeRefusal(outcome.reason, outcome.dispatched, text, issueWrite) };
+    case 'refused': {
+      const title = describeRefusal(outcome.reason, outcome.dispatched, text, issueWrite);
+      const detail = [
+        ...(outcome.failure === undefined ? [] : [describeWriteFailure(outcome.failure, title, text)]),
+        ...(outcome.messages ?? []),
+      ].join('\n');
+      return { tone: 'warning', title,
+        ...(detail === '' ? {} : { detail }) };
+    }
     case 'unconfirmed': {
       // The request reached GitLab and its effect is unproven. This must never
       // read as "nothing happened", and never as a simple retry.
@@ -321,7 +337,7 @@ function projectSettledWrite(
         'plugins.gitlab.ui.mutations.unavailable',
         'Nothing was attempted. GitLab could not be reached or would not allow this.',
       );
-      return { tone: 'danger', title, detail: describeTriageSourceFailureV1(outcome.failure, title, text) };
+      return { tone: 'danger', title, detail: describeWriteFailure(outcome.failure, title, text) };
     }
     case 'declined':
       return {
@@ -342,19 +358,6 @@ function projectSettledWrite(
           : text(
             'plugins.gitlab.ui.mutations.outcomeUnknown',
             'The outcome is unknown. Reload this merge request before trying again.',
-          ),
-      };
-    case 'rejected':
-      return {
-        tone: 'danger',
-        title: issueWrite
-          ? text(
-            'plugins.gitlab.ui.mutations.issue.rejected',
-            'This did not complete. Reload this issue to see where it stands.',
-          )
-          : text(
-            'plugins.gitlab.ui.mutations.rejected',
-            'This did not complete. Reload this merge request to see where it stands.',
           ),
       };
     default:
@@ -405,41 +408,38 @@ function GitlabWriteControl({
   variant: 'primary' | 'secondary';
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const controller = useExecutePluginAction(ACTION_BY_WRITE[write]);
+  const [controllerExecution, setControllerExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
   const completePostMutation = useTriagePostMutationCompletion();
-  const run = React.useCallback(() => {
-    if (input === null) return;
-    void (async () => {
-      const execution = await controller.execute(input);
-      await completeTriagePostMutationIfNeeded(
-        completePostMutation,
-        execution,
-        (settled) => gitlabWriteMayHaveChangedProviderStateV1(
-          projectGitlabWriteOutcomeV1(write, settled),
-        ),
-      );
-    })();
-  }, [completePostMutation, controller, input, write]);
+  const run: PluginUiActionControlController = {
+    prepare() {
+      if (input === null) return null;
+      setControllerExecution({ status: 'pending' });
+      return { input };
+    },
+    onSettled(execution) {
+      const settled = projectPluginActionControlExecutionV1(execution, text);
+      setControllerExecution(settled);
+      void completeTriagePostMutationIfNeeded(completePostMutation, settled, (execution) => gitlabWriteMayHaveChangedProviderStateV1(projectGitlabWriteOutcomeV1(write, execution)));
+    },
+  };
 
-  const settled = projectSettledWrite(
-    write,
-    projectGitlabWriteOutcomeV1(write, controller.execution),
-    text,
-  );
+  const outcome = projectGitlabWriteOutcomeV1(write, controllerExecution);
 
   return (
     <Stack gap="small">
       <Row gap="small">
-        <Button
+        <Action.Control
           title={label}
           {...(labelKey === undefined ? {} : { titleKey: labelKey })}
           variant={variant}
-          busy={controller.execution.status === 'pending'}
           disabled={input === null}
-          onPress={run}
+          action={ACTION_BY_WRITE[write]}
+          controller={run}
         />
       </Row>
-      <SettledWriteBanner settled={settled} />
+      {outcome?.kind === 'rejected'
+        ? <Action.Failure execution={outcome.execution} />
+        : <SettledWriteBanner settled={projectSettledWrite(write, outcome, text)} />}
     </Stack>
   );
 }

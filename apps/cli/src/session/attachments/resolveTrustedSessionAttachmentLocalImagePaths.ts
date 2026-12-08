@@ -7,6 +7,7 @@ import { readSessionAttachmentEnvelopeRecordsV1 } from '@happier-dev/protocol/ru
 import type { BrowserScreenshotMediaReferenceV1, SessionImageMediaReferenceV1, PluginSessionAccessScope } from '@happier-dev/protocol';
 import { hasPluginSessionAccess } from '@happier-dev/protocol/sessions/pluginAccess';
 import { normalizeSessionAttachmentUploadPath } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { configuration } from '@/configuration';
 
 import {
@@ -92,6 +93,12 @@ export function sessionMediaToStructuredImageInput(media: SessionImageMediaRefer
     };
 }
 
+export function messageAttachmentToStructuredImageInput(content: unknown, attachmentId: string) {
+    const meta = content && typeof content === 'object' && 'meta' in content ? content.meta : null;
+    const attachment = readSessionAttachmentEnvelopeRecordsV1(meta).find(record => record.id === attachmentId);
+    return attachment && { ...attachment, kind: 'localImage', provenance: { kind: 'sessionAttachmentUpload' } };
+}
+
 export function browserMediaToStructuredImageInput(media: BrowserScreenshotMediaReferenceV1) {
     if (!media.file) throw new BrowserMediaUnavailableError();
     const image = sessionMediaToStructuredImageInput(media);
@@ -137,7 +144,7 @@ export async function verifySessionStructuredImageInput(params: Readonly<{
             || (source.storage !== 'session' && source.storage !== 'daemon')) return { status: 'untrusted' };
         cwd = source.storage === 'daemon' ? configuration.happyHomeDir : params.cwd;
         const candidate = normalizeAttachmentPath(params.image.path);
-        const bucket = `.happier/uploads/artifacts/${params.sessionId}/`;
+        const bucket = `${buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory('artifacts'), params.sessionId)}/`;
         if (candidate?.startsWith(bucket) && !candidate.includes('\0')
             && !candidate.split('/').some((segment) => segment === '.' || segment === '..')) {
             uploadPath = candidate;

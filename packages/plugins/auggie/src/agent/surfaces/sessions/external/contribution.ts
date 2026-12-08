@@ -3,7 +3,8 @@ import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation
   AgentExternalSessionTranscriptItem, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
 import { listAuggieCandidates } from './candidates.js';
-import { AuggieSourceError, decode, encode, fingerprint, readSession, record, resolveAuggieStore, sessionIds } from './source.js';
+import { AuggieSourceError, decode, encode, fingerprint, readSession, readSessionStamp,
+  readSessionWithStamp, record, resolveAuggieStore, sessionIds, type AuggieFileStamp } from './source.js';
 import { projectAuggieTranscript } from './transcript.js';
 
 async function guarded<T>(request: AgentExternalSessionsInvocationBounds, work: () => Promise<T>): Promise<AgentExternalSessionsResult<T>> {
@@ -19,16 +20,78 @@ async function guarded<T>(request: AgentExternalSessionsInvocationBounds, work: 
     return { ok: false, code, message: `Auggie native history: ${code}.`, ...(code === 'unavailable' ? { retryable: true } : {}) };
   }
 }
-type Frontier = { v: 1; source: string; session: string; count: number; hash: string };
-function frontier(root: string, session: string, items: readonly AgentExternalSessionTranscriptItem[]): Frontier {
-  return { v: 1, source: fingerprint(root), session, count: items.length, hash: fingerprint(items) };
+
+type Frontier = {
+  v: 1; source: string; session: string; count: number; hash: string;
+  dev?: string; ino?: string; size?: number; mtimeNs?: string; ctimeNs?: string;
+  partial?: boolean; atEnd?: boolean;
+};
+
+function frontier(
+  sourceHash: string,
+  session: string,
+  items: readonly AgentExternalSessionTranscriptItem[],
+  count: number,
+  stamp: AuggieFileStamp,
+  partial: boolean,
+  atEnd: boolean,
+  precomputedHash?: string,
+): Frontier {
+  return {
+    v: 1, source: sourceHash, session, count,
+    hash: precomputedHash ?? fingerprint(items.slice(0, count)),
+    dev: stamp.dev, ino: stamp.ino, size: stamp.size, mtimeNs: stamp.mtimeNs, ctimeNs: stamp.ctimeNs,
+    partial, atEnd,
+  };
 }
-function parseFrontier(raw: string, root: string, session: string): Frontier | null {
+
+function parseFrontier(raw: string, sourceHash: string, session: string): Frontier | null {
   const v = decode(raw);
-  return v?.v === 1 && v.source === fingerprint(root) && v.session === session && Number.isSafeInteger(v.count) && Number(v.count) >= 0 && typeof v.hash === 'string'
-    ? { v: 1, source: String(v.source), session, count: Number(v.count), hash: v.hash } : null;
+  if (v?.v !== 1 || v.source !== sourceHash || v.session !== session
+    || !Number.isSafeInteger(v.count) || Number(v.count) < 0 || typeof v.hash !== 'string') return null;
+  return {
+    v: 1, source: String(v.source), session, count: Number(v.count), hash: v.hash,
+    ...(typeof v.dev === 'string' ? { dev: v.dev } : {}),
+    ...(typeof v.ino === 'string' ? { ino: v.ino } : {}),
+    ...(typeof v.size === 'number' && Number.isSafeInteger(v.size) && v.size >= 0 ? { size: v.size } : {}),
+    ...(typeof v.mtimeNs === 'string' ? { mtimeNs: v.mtimeNs } : {}),
+    ...(typeof v.ctimeNs === 'string' ? { ctimeNs: v.ctimeNs } : {}),
+    ...(typeof v.partial === 'boolean' ? { partial: v.partial } : {}),
+    ...(typeof v.atEnd === 'boolean' ? { atEnd: v.atEnd } : {}),
+  };
 }
-function fits(value: unknown, bytes: number) { return isAgentExternalSessionsResultWithinByteBudget({ ok: true, value }, bytes); }
+
+function fits(value: unknown, bytes: number | undefined) {
+  return isAgentExternalSessionsResultWithinByteBudget({ ok: true, value }, bytes);
+}
+
+/** O(P) per-item byte sizing replacing O(P*N) shrink fingerprint loops. */
+function selectItemsWithinByteBudget(
+  windowItems: readonly AgentExternalSessionTranscriptItem[],
+  fromEnd: boolean,
+  emptyEnvelopeBytes: number,
+  maxSerializedBytes: number | undefined,
+): number {
+  if (maxSerializedBytes === undefined || windowItems.length === 0) return windowItems.length;
+  let used = emptyEnvelopeBytes;
+  let count = 0;
+  if (fromEnd) {
+    for (let i = windowItems.length - 1; i >= 0; i -= 1) {
+      const itemBytes = Buffer.byteLength(JSON.stringify(windowItems[i]), 'utf8') + (count > 0 ? 1 : 0);
+      if (used + itemBytes > maxSerializedBytes) break;
+      used += itemBytes;
+      count += 1;
+    }
+  } else {
+    for (let i = 0; i < windowItems.length; i += 1) {
+      const itemBytes = Buffer.byteLength(JSON.stringify(windowItems[i]), 'utf8') + (count > 0 ? 1 : 0);
+      if (used + itemBytes > maxSerializedBytes) break;
+      used += itemBytes;
+      count += 1;
+    }
+  }
+  return count;
+}
 
 export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv = process.env): AgentExternalSessionsContribution {
   const identity: AgentExternalSessionsContribution['resolveLinkIdentity'] = request => guarded(request, async () => {
@@ -48,43 +111,141 @@ export function createAuggieExternalSessionsContribution(env: NodeJS.ProcessEnv 
       return listAuggieCandidates(await resolveAuggieStore(request.source, env), request);
     }),
     resolveLinkIdentity: identity, resolveLinkedIdentity: identity,
+
     pageTranscript: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new AuggieSourceError('invalid_request');
-      const store = await resolveAuggieStore(request.source, env); const session = await readSession(store, request.remoteSessionId, request.signal);
-      const projection = projectAuggieTranscript(session, request.signal); const items = projection.items;
-      const previous = request.cursor ? parseFrontier(request.cursor, store.root, session.id) : null;
-      if (request.cursor && (!previous || previous.count > items.length || fingerprint(items.slice(0, previous.count)) !== previous.hash)) throw new AuggieSourceError('source_invalid');
+      const store = await resolveAuggieStore(request.source, env);
+      const sourceHash = fingerprint(store.root);
+      const { session, stamp } = await readSessionWithStamp(store, request.remoteSessionId, request.signal);
+      const projection = projectAuggieTranscript(session, request.signal);
+      const items = projection.items;
+      const previous = request.cursor ? parseFrontier(request.cursor, sourceHash, session.id) : null;
+      if (request.cursor && (!previous || previous.count > items.length || fingerprint(items.slice(0, previous.count)) !== previous.hash)) {
+        throw new AuggieSourceError('source_invalid');
+      }
+      const older = request.direction === 'older';
       let start: number; let end: number;
-      if (request.direction === 'older') { end = previous?.count ?? items.length; start = Math.max(0, end - request.maxItems); }
+      if (older) { end = previous?.count ?? items.length; start = Math.max(0, end - request.maxItems); }
       else { start = previous?.count ?? 0; end = Math.min(items.length, start + request.maxItems); }
-      const build = (): AgentExternalSessionsTranscriptPage => {
-        const more = request.direction === 'older' ? start > 0 : end < items.length;
-        return { items: items.slice(start, end), hasMore: more,
-          nextCursor: more ? encode(frontier(store.root, session.id, items.slice(0, request.direction === 'older' ? start : end))) : null,
-          tailCursor: encode(frontier(store.root, session.id, items.slice(0, end))),
-          ...(projection.partial ? { diagnostics: [{ code: 'unsupported_record', severity: 'required', count: 1, positions: [] }] } : {}) };
+
+      const diagnostics = projection.partial ? [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }] : undefined;
+
+      // O(P) byte-budget sizing before computing final frontier hashes
+      if (request.maxSerializedBytes !== undefined && end > start) {
+        const probeCursor = encode(frontier(sourceHash, session.id, items, end, stamp, projection.partial, end === items.length, sourceHash));
+        const emptyBytes = Buffer.byteLength(JSON.stringify({
+          ok: true,
+          value: { items: [], hasMore: true, nextCursor: probeCursor, tailCursor: probeCursor, ...(diagnostics ? { diagnostics } : {}) },
+        }), 'utf8');
+        const windowItems = items.slice(start, end);
+        const fitCount = selectItemsWithinByteBudget(windowItems, older, emptyBytes, request.maxSerializedBytes);
+        if (fitCount < windowItems.length) {
+          const keep = Math.max(1, fitCount);
+          if (older) start = end - keep;
+          else end = start + keep;
+        }
+      }
+
+      const build = (s: number, e: number): AgentExternalSessionsTranscriptPage => {
+        const more = older ? s > 0 : e < items.length;
+        const tailHash = fingerprint(items.slice(0, e));
+        const nextCount = older ? s : e;
+        const nextHash = nextCount === e ? tailHash : fingerprint(items.slice(0, nextCount));
+        return {
+          items: items.slice(s, e),
+          hasMore: more,
+          nextCursor: more ? encode(frontier(sourceHash, session.id, items, nextCount, stamp, projection.partial, nextCount === items.length, nextHash)) : null,
+          tailCursor: encode(frontier(sourceHash, session.id, items, e, stamp, projection.partial, e === items.length, tailHash)),
+          ...(diagnostics ? { diagnostics } : {}),
+        };
       };
-      while (!fits(build(), request.maxSerializedBytes)) { if (end - start <= 1) throw new AuggieSourceError('agent_error'); if (request.direction === 'older') start++; else end--; }
-      return build();
+
+      while (true) {
+        const page = build(start, end);
+        if (fits(page, request.maxSerializedBytes)) return page;
+        if (end - start <= 1) throw new AuggieSourceError('agent_error');
+        if (older) start += 1; else end -= 1;
+      }
     }),
+
     readAfterTranscript: request => guarded(request, async () => {
       if (!Number.isSafeInteger(request.maxItems) || request.maxItems < 1) throw new AuggieSourceError('invalid_request');
       const store = await resolveAuggieStore(request.source, env);
-      let session;
-      try { session = await readSession(store, request.remoteSessionId, request.signal); }
-      catch (error) { if (record(error) && error.code === 'ENOENT') return { outcome: 'source_unavailable' as const }; throw error; }
-      const previous = parseFrontier(request.cursor, store.root, session.id);
+      const sourceHash = fingerprint(store.root);
+
+      // 1. O(1) lstat + symlink confinement check BEFORE any readFile!
+      let currentStamp: AuggieFileStamp;
+      try {
+        currentStamp = (await readSessionStamp(store, request.remoteSessionId)).stamp;
+      } catch (error) {
+        if (record(error) && error.code === 'ENOENT') return { outcome: 'source_unavailable' as const };
+        throw error;
+      }
+      const previous = parseFrontier(request.cursor, sourceHash, request.remoteSessionId);
       if (!previous) return { outcome: 'gap_or_cursor_expired' as const };
+
+      // 2. O(1) Idle fast-path: 0 readFile, 0 JSON.parse, 0 projectAuggieTranscript, 0 SHA-256!
+      if (previous.atEnd === true
+        && previous.partial === false
+        && previous.dev === currentStamp.dev
+        && previous.ino === currentStamp.ino
+        && previous.size === currentStamp.size
+        && previous.mtimeNs === currentStamp.mtimeNs
+        && previous.ctimeNs === currentStamp.ctimeNs) {
+        return { outcome: 'already_current' as const };
+      }
+
+      let session;
+      let stamp: AuggieFileStamp;
+      try {
+        const loaded = await readSessionWithStamp(store, request.remoteSessionId, request.signal);
+        session = loaded.session;
+        stamp = loaded.stamp;
+      } catch (error) {
+        if (record(error) && error.code === 'ENOENT') return { outcome: 'source_unavailable' as const };
+        throw error;
+      }
+
       const projection = projectAuggieTranscript(session, request.signal);
       const items = projection.items;
-      if (previous.count > items.length || fingerprint(items.slice(0, previous.count)) !== previous.hash) return { outcome: 'source_replaced' as const };
-      if (previous.count === items.length) return { outcome: projection.partial ? 'read_failed' as const : 'already_current' as const };
+      if (previous.count > items.length || fingerprint(items.slice(0, previous.count)) !== previous.hash) {
+        return { outcome: 'source_replaced' as const };
+      }
+      if (previous.count === items.length) {
+        return { outcome: projection.partial ? 'read_failed' as const : 'already_current' as const };
+      }
+
+      const boundary = fingerprint([store.root, session.id]);
+      const diagnostics = projection.partial ? [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }] : undefined;
       let end = Math.min(items.length, previous.count + request.maxItems);
-      const build = () => ({ outcome: 'advanced' as const, items: items.slice(previous.count, end),
-        nextCursor: encode(frontier(store.root, session.id, items.slice(0, end))), boundary: fingerprint([store.root, session.id]), hasMore: end < items.length,
-        ...(projection.partial ? { diagnostics: [{ code: 'unsupported_record', severity: 'required' as const, count: 1, positions: [] }] } : {}) });
-      while (!fits(build(), request.maxSerializedBytes)) { if (end - previous.count <= 1) throw new AuggieSourceError('agent_error'); end--; }
-      return build();
+
+      // O(P) byte-budget sizing before computing final frontier hash
+      if (request.maxSerializedBytes !== undefined && end > previous.count) {
+        const probeCursor = encode(frontier(sourceHash, session.id, items, end, stamp, projection.partial, end === items.length, sourceHash));
+        const emptyBytes = Buffer.byteLength(JSON.stringify({
+          ok: true,
+          value: { outcome: 'advanced' as const, items: [], nextCursor: probeCursor, boundary, hasMore: true, ...(diagnostics ? { diagnostics } : {}) },
+        }), 'utf8');
+        const windowItems = items.slice(previous.count, end);
+        const fitCount = selectItemsWithinByteBudget(windowItems, false, emptyBytes, request.maxSerializedBytes);
+        end = previous.count + Math.max(1, Math.min(windowItems.length, fitCount));
+      }
+
+      const build = (e: number) => ({
+        outcome: 'advanced' as const,
+        items: items.slice(previous.count, e),
+        nextCursor: encode(frontier(sourceHash, session.id, items, e, stamp, projection.partial, e === items.length)),
+        boundary,
+        hasMore: e < items.length,
+        ...(diagnostics ? { diagnostics } : {}),
+      });
+
+      while (true) {
+        const res = build(end);
+        if (fits(res, request.maxSerializedBytes)) return res;
+        if (end - previous.count <= 1) throw new AuggieSourceError('agent_error');
+        end -= 1;
+      }
     }),
   };
 }

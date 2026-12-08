@@ -18,7 +18,7 @@ vi.mock('node:fs/promises', async importOriginal => {
     return { ...actual, readdir: async (...args: Parameters<typeof actual.readdir>) => {
         const entries: unknown = await Reflect.apply(actual.readdir, undefined, args);
         return directoryBoundary.root && args[0] === directoryBoundary.root && Array.isArray(entries)
-            ? entries.filter((entry: unknown) => entry !== 'a') : entries;
+            ? entries.filter((entry: unknown) => entry !== 'a' && (entry as { name?: unknown } | null)?.name !== 'a') : entries;
     } };
 });
 
@@ -136,6 +136,86 @@ describe('raw checkpoint filesystem representation', () => {
             await materializeGitRepositoryCheckpoint({ cwd: directory, endpoint: git('rev-parse', 'HEAD'),
                 directory: join(directory, 'valid') });
             expect(readFileSync(join(directory, 'valid', 'dir', 'link'), 'utf8')).toBe('Captured bytes\n');
+        });
+    });
+});
+
+describe('checkpoint materialization through the workspace source', () => {
+    it('streams every blob through the source write stream and awaits asynchronous target writes', async () => {
+        const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+        const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
+        await withTempDir('happier-checkpoint-source-', async directory => {
+            const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+            git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
+            mkdirSync(join(directory, 'dir'));
+            writeFileSync(join(directory, 'dir', 'file.txt'), 'x'.repeat(200_000));
+            writeFileSync(join(directory, 'top.txt'), 'top\n');
+            git('add', '.'); git('commit', '-qm', 'tree');
+            const endpoint = git('rev-parse', 'HEAD');
+            const opened: string[] = [];
+            let pendingWrites = 0;
+            // A target stand-in on this disk whose writes settle later, like holder frames.
+            const source = { ...localWorkspaceSource, kind: 'target' as const, id: 'target:checkpoint',
+                openWrite: (path: string, options?: Readonly<{ mode?: number }>) => {
+                    opened.push(path);
+                    const local = localWorkspaceSource.openWrite(path, options);
+                    let chain = Promise.resolve();
+                    return {
+                        write: (bytes: Uint8Array) => {
+                            const copy = Buffer.from(bytes);
+                            pendingWrites++;
+                            return chain = chain.then(() => new Promise<void>(resolve => setTimeout(resolve, 1)))
+                                .then(() => { local.write(copy); pendingWrites--; });
+                        },
+                        close: () => chain = chain.then(() => { local.close(); }),
+                    };
+                } };
+            const target = join(directory, 'pinned');
+            await runWithWorkspaceSource(source, () => materializeGitRepositoryCheckpoint({ cwd: directory, endpoint, directory: target }));
+            expect(pendingWrites).toBe(0);
+            expect(opened.sort()).toEqual([join(target, 'dir', 'file.txt'), join(target, 'top.txt')]);
+            expect(readFileSync(join(target, 'dir', 'file.txt'), 'utf8')).toBe('x'.repeat(200_000));
+            expect(readFileSync(join(target, 'top.txt'), 'utf8')).toBe('top\n');
+        });
+    });
+
+    it('dedupes parent directory mkdir calls when materializing many files in the same directories', async () => {
+        const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
+        const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
+        await withTempDir('happier-checkpoint-mkdir-dedupe-', async directory => {
+            const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+            git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
+            mkdirSync(join(directory, 'alpha'));
+            mkdirSync(join(directory, 'beta'));
+            for (let i = 0; i < 10; i++) {
+                writeFileSync(join(directory, 'alpha', `file-${i}.txt`), `alpha-${i}\n`);
+                writeFileSync(join(directory, 'beta', `file-${i}.txt`), `beta-${i}\n`);
+            }
+            writeFileSync(join(directory, 'root-a.txt'), 'root-a\n');
+            writeFileSync(join(directory, 'root-b.txt'), 'root-b\n');
+            git('add', '.'); git('commit', '-qm', 'many files in shared directories');
+            const endpoint = git('rev-parse', 'HEAD');
+            const mkdirCalls: string[] = [];
+            const source = {
+                ...localWorkspaceSource,
+                kind: 'target' as const,
+                id: 'target:checkpoint-mkdir-dedupe',
+                mkdir: async (path: string, options?: Readonly<{ recursive?: boolean }>) => {
+                    mkdirCalls.push(path);
+                    return localWorkspaceSource.mkdir(path, options);
+                },
+            };
+            const target = join(directory, 'pinned');
+            await runWithWorkspaceSource(source, () => materializeGitRepositoryCheckpoint({ cwd: directory, endpoint, directory: target }));
+            const subdirCalls = mkdirCalls.filter(call => call !== target);
+            expect(subdirCalls).toEqual([join(target, 'alpha'), join(target, 'beta')]);
+            expect(mkdirCalls).toEqual([target, join(target, 'alpha'), join(target, 'beta')]);
+            expect(readFileSync(join(target, 'alpha', 'file-0.txt'), 'utf8')).toBe('alpha-0\n');
+            expect(readFileSync(join(target, 'alpha', 'file-9.txt'), 'utf8')).toBe('alpha-9\n');
+            expect(readFileSync(join(target, 'beta', 'file-0.txt'), 'utf8')).toBe('beta-0\n');
+            expect(readFileSync(join(target, 'beta', 'file-9.txt'), 'utf8')).toBe('beta-9\n');
+            expect(readFileSync(join(target, 'root-a.txt'), 'utf8')).toBe('root-a\n');
+            expect(readFileSync(join(target, 'root-b.txt'), 'utf8')).toBe('root-b\n');
         });
     });
 });

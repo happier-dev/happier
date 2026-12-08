@@ -8,6 +8,26 @@ import YAML from 'yaml';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 
+for (const name of ['nightly-dev.yml', 'nightly-alpha.yml']) test(`${name} replays admitted risk instead of a moved rolling baseline`, async () => {
+  const workflow = YAML.parse(await readFile(join(repoRoot, '.github', 'workflows', name), 'utf8'));
+  const risk = workflow.jobs.resolve_validation_risk;
+  const evaluate = (expression, admitted) => Function('needs', 'steps', 'fromJSON',
+    `return (${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+    { resolve_resume: { outputs: { verification_risks_json: admitted } } },
+    { risk: { outputs: { risk_cli_upgrade: 'true', risk_session_continuity: 'true' } } }, JSON.parse,
+  );
+  for (const admitted of [false, true]) {
+    const proof = JSON.stringify({ cliUpgrade: admitted, sessionContinuity: admitted, relayUpgrade: false });
+    assert.equal(evaluate(risk.outputs.risk_cli_upgrade, proof), String(admitted));
+    assert.equal(evaluate(risk.outputs.risk_session_continuity, proof), String(admitted));
+    const analyze = risk.steps.find(step => step.id === 'risk');
+    assert.equal(evaluate(analyze.if, proof), false, 'resume must not analyze a newly moved baseline');
+  }
+  assert.equal(evaluate(risk.outputs.risk_cli_upgrade, ''), 'true', 'fresh runs use current analysis');
+  assert.equal(evaluate(risk.steps.find(step => step.id === 'risk').if, ''), true);
+  assert.ok(risk.needs.includes('resolve_resume'));
+});
+
 test('nightly-dev verifies exact immutable candidates before promoting any user-consumed dev reference', async () => {
   const [raw, releaseVerifyRaw] = await Promise.all([
     readFile(join(repoRoot, '.github', 'workflows', 'nightly-dev.yml'), 'utf8'),
@@ -16,7 +36,7 @@ test('nightly-dev verifies exact immutable candidates before promoting any user-
   const workflow = YAML.parse(raw);
   const releaseVerifyWorkflow = YAML.parse(releaseVerifyRaw);
 
-  assert.deepEqual(workflow.jobs.release_verify.needs, ['prepare_release_candidate', 'cli', 'hstack', 'runner', 'server_runtime', 'ui_web', 'resolve_validation_risk', 'resolve_resume']);
+  assert.deepEqual(workflow.jobs.release_verify.needs, ['prepare_release_candidate', 'cli', 'hstack', 'runner', 'server_runtime', 'ui_web', 'resolve_validation_risk', 'resolve_resume', 'verify_source_ci']);
   assert.match(
     raw,
     /release_verify:[\s\S]*?channel:\s*dev/,
@@ -58,6 +78,23 @@ test('nightly-dev verifies exact immutable candidates before promoting any user-
     assert.equal(job.if, "${{ needs.prepare_release_candidate.outputs.release_needed == 'true' }}");
     assert.equal(job.with.source_ref, exactSha, `${jobName} must consume the exact nightly candidate SHA`);
   }
+
+  const npm = workflow.jobs.publish_npm;
+  assert.ok(npm, 'nightly must publish the promoted CLI candidate to npm');
+  assert.equal(npm.uses, './.github/workflows/release-npm.yml');
+  assert.deepEqual(npm.needs, ['prepare_release_candidate', 'cli', 'promote_cli', 'release_verify']);
+  assert.equal(npm.with.channel, 'dev');
+  assert.equal(npm.with.npm_tag, 'dev');
+  assert.equal(npm.with.source_ref, 'dev');
+  assert.equal(npm.with.authorized_sha, exactSha);
+  assert.equal(npm.with.cli_version, '${{ needs.cli.outputs.version }}');
+  assert.equal(npm.with.publish_cli, true);
+  assert.equal(npm.with.publish_stack, false);
+  assert.equal(npm.with.publish_server, false);
+  assert.match(String(npm.if), /needs\.release_verify\.result == 'success'/);
+  assert.match(String(npm.if), /needs\.promote_cli\.result == 'success'/);
+  assert.equal(npm.permissions?.['id-token'], 'write', 'npm provenance needs the caller to grant the OIDC token');
+  assert.ok(!workflow.jobs.verify_promoted.needs.includes('publish_npm'), 'an npm failure must not skip post-promotion verification');
   for (const jobName of ['cli', 'hstack', 'runner', 'server_runtime', 'ui_web', 'docker']) {
     assert.equal(
       workflow.jobs[jobName].with.authorized_sha,

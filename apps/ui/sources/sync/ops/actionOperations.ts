@@ -4,7 +4,7 @@ import {
     ActionOperationGetV1ResponseSchema,
     ActionOperationListV1ResponseSchema,
     type ActionOperationGetV1Response,
-    type ActionOperationListV1Request,
+    type ActionOperationListV2Request,
     type ActionOperationListV1Response,
 } from '@happier-dev/protocol/actions/operations/v1';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
@@ -92,13 +92,18 @@ async function readActionOperationObservation<Response, Request>(
 /** Connection/reconnection reconciliation; live notifications inspect the same owner with get. */
 export async function listActionOperations(
     params: ActionOperationTransportParams & Readonly<{
-        request?: ActionOperationListV1Request;
+        request?: ActionOperationListV2Request;
         requireCurrentDomainFacts?: true | (() => boolean);
     }>,
 ): Promise<ActionOperationListV1Response> {
+    const request = params.request;
+    const requiresCurrentRequest = request?.requestIdentity !== undefined
+        || request?.actorAccountId !== undefined
+        || request?.createdAtFromMs !== undefined
+        || request?.createdAtToMs !== undefined;
     return await readActionOperationObservation(params, params.request ?? {}, ActionOperationListV1ResponseSchema, {
         current: ACTION_OPERATION_RPC_METHODS_V2.list, predecessor: ACTION_OPERATION_RPC_METHODS_V1.list,
-    }, params.requireCurrentDomainFacts);
+    }, requiresCurrentRequest ? true : params.requireCurrentDomainFacts);
 }
 
 export async function getActionOperation(
@@ -110,11 +115,15 @@ export async function getActionOperation(
         refreshSetupReview?: true;
         /** Join the canonical runner; requester operations have no custodian push stream. */
         waitForTerminal?: true;
+        /** With `waitForTerminal`: return at the first revision after this one instead of only at settlement. */
+        sinceRevision?: number;
     }>,
 ): Promise<ActionOperationGetV1Response> {
     return await readActionOperationObservation(params, { operationId: params.operationId,
         ...(params.refreshSetupReview ? { refreshSetupReview: true } : {}),
-        ...(params.waitForTerminal ? { waitForTerminal: true } : {}) }, ActionOperationGetV1ResponseSchema, {
+        ...(params.waitForTerminal ? { waitForTerminal: true } : {}),
+        ...(params.waitForTerminal && params.sinceRevision !== undefined ? { sinceRevision: params.sinceRevision } : {}) },
+        ActionOperationGetV1ResponseSchema, {
         current: ACTION_OPERATION_RPC_METHODS_V2.get, predecessor: ACTION_OPERATION_RPC_METHODS_V1.get,
     }, params.requireCurrentDomainFacts === true || params.refreshSetupReview === true || params.waitForTerminal === true);
 }

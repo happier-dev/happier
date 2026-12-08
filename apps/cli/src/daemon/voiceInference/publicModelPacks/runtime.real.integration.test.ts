@@ -8,12 +8,12 @@ import { fileURLToPath } from 'node:url';
 import {
   deriveVoiceModelPackLicenseTextDigestV1,
   deriveVoiceModelPackManifestDigestV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
-import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
+import type { NodeModelPackDownloadTransport } from '../nodeModelPackInstallerHost';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
@@ -24,7 +24,7 @@ import {
   ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID,
 } from '@/plugins/testkit/voiceModelPackPackage';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { createObservedForkedWorkerProcessTracker } from '../forkedWorker/processTracker.testkit';
+import { createObservedForkedWorkerProcessTracker } from '@/daemon/inference/worker/processTracker.testkit';
 import { createNodeModelPackInstallerHost } from '../nodeModelPackInstallerHost';
 import { resolveVoiceInferencePaths } from '../voiceInferencePaths';
 import type { VoiceInferenceWorkerHandle } from '../voiceInferenceWorker';
@@ -85,7 +85,7 @@ type FixturePluginJson = {
   id: string;
   version: string;
   contributes: {
-    voiceModelPacks: Array<{
+    modelPacks: Array<{
       id: string;
       manifest: {
         version: string;
@@ -177,7 +177,7 @@ function createLocalPublishedAssetInstallerHost(
   assetPathByUrl: ReadonlyMap<string, string>,
 ) {
   return ({ packsRootDir, urlPolicy }: Parameters<typeof createNodeModelPackInstallerHost>[0]) => {
-    const transport: PinnedHttpStreamTransport = async (request) => {
+    const transport: NodeModelPackDownloadTransport = async (request) => {
       if (request.url.startsWith('https://github.com/')) {
         return {
           status: 302,
@@ -217,8 +217,7 @@ function createLocalPublishedAssetInstallerHost(
     return createNodeModelPackInstallerHost({
       packsRootDir,
       urlPolicy,
-      resolveAddresses: async () => ['93.184.216.34'],
-      pinnedTransport: transport,
+      transport: transport,
       resolveAvailableDiskBytes: async () => 1024 * 1024 * 1024,
       minFreeDiskHeadroomBytes: 0,
     });
@@ -254,7 +253,7 @@ async function materializePackedExternalPlugin(params: Readonly<{
 
   const pluginJsonPath = join(archiveRoot, '.happier-plugin', 'plugin.json');
   const pluginJson = JSON.parse(await readFile(pluginJsonPath, 'utf8')) as FixturePluginJson;
-  const contribution = pluginJson.contributes.voiceModelPacks[0]!;
+  const contribution = pluginJson.contributes.modelPacks[0]!;
   const exactLicenseText = await readFile(join(modelRoot, 'LICENSES', 'Apache-2.0.txt'), 'utf8');
   if (
     (process.platform !== 'darwin' && process.platform !== 'linux' && process.platform !== 'win32')
@@ -438,11 +437,11 @@ describe.runIf(integrationEnabled)('real daemon public Voice model-pack lifecycl
       },
       packVersion: '2023.2.17',
       manifestDigest: deriveVoiceModelPackManifestDigestV1(
-        packed.pluginJson.contributes.voiceModelPacks[0]!.manifest as Parameters<typeof deriveVoiceModelPackManifestDigestV1>[0],
+        packed.pluginJson.contributes.modelPacks[0]!.manifest as Parameters<typeof deriveVoiceModelPackManifestDigestV1>[0],
       ),
     });
     expect(installedEntry?.installedManifest?.files).toEqual(
-      packed.pluginJson.contributes.voiceModelPacks[0]!.manifest.files,
+      packed.pluginJson.contributes.modelPacks[0]!.manifest.files,
     );
 
     await mkdir(paths.tempDir, { recursive: true });

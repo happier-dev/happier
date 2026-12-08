@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, realpath, rmdir, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod/mini';
-import { TrashEntryV1Schema, type HappierStorageCategoryIdV1, type StorageReasonV1, type TrashEntryV1 } from '@happier-dev/protocol/storage/storageV1';
+import { TrashEntryV1Schema, type HappierStorageCategoryIdV1, type StorageReasonV1, type TrashEntryV1, type StorageVolumeCleanupV1 } from '@happier-dev/protocol/storage/storageV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
@@ -17,11 +18,14 @@ import { ensureProtectedLocalStateDirectory, readProtectedLocalStateFile, verify
 import { measureNativeDisk } from '../measure/nativeDiskMeasure';
 import { assertStoragePathIdentity, readStoragePathIdentity, removeStoragePath, type StoragePathIdentity } from './removeStoragePath';
 import { renameStoragePathNoReplace } from './renameStoragePath';
+import { isPermissionError } from '../categories/filesystem';
+import { storageSystemPartitionReason } from '../protection/protectedPaths';
 
 const execute = promisify(execFile);
 const component = z.string().check(z.regex(/^[A-Za-z0-9_-]+$/u));
 const identitySchema = z.strictObject({ dev: z.string().check(z.minLength(1)), ino: z.string().check(z.minLength(1)), kind: z.enum(['file', 'directory', 'symlink', 'other']) });
 const manifestSchema = z.strictObject({ v: z.literal(1), entry: TrashEntryV1Schema, identity: identitySchema,
+    payloadIdentityLeaf: z.optional(component),
     phase: z.enum(['prepared', 'moved', 'emptying', 'restoring']), ownerData: z.optional(StrictJsonValueSchema),
     restorePath: z.optional(z.string()), attribution: z.union([RequesterWorkAttributionV1Schema, z.strictObject({ kind: z.literal('unknown') })]),
     emptyAttribution: z.optional(z.union([RequesterWorkAttributionV1Schema, z.strictObject({ kind: z.literal('unknown') })])),
@@ -29,19 +33,34 @@ const manifestSchema = z.strictObject({ v: z.literal(1), entry: TrashEntryV1Sche
     movedReceiptRecorded: z._default(z.boolean(), false), emptiedReceiptRecorded: z._default(z.boolean(), false),
 });
 const storedManifestSchema = createStoredReadSchema(manifestSchema);
+function scheduledEmptyAt(entry: Pick<TrashEntryV1, 'categoryId' | 'movedAt'>, days: number | null): number | null {
+    // Older builds could retire a protected native transcript. Preserve the
+    // payload until its custodian decides whether to restore or empty it.
+    if (entry.categoryId === 'agentSessions' || days === null) return null;
+    return entry.movedAt + days * 86_400_000;
+}
+
 type Attribution = MachineGuardActivityEntryV1['attribution'];
 export type TrashSelection = Readonly<{ entryIds?: readonly string[]; batchId?: string; volumeId?: string }>;
 export type TrashEntryAuthorityCheck = (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<void>;
+export type TrashRollbackPrepared = (input: Readonly<{
+    payloadPath: string;
+    beforeEffect(): Promise<void>;
+    assertRestorePath(path: string): Promise<void>;
+}>) => Promise<void>;
 export type TrashOwnerAdapter = Readonly<{
+    rollbackPrepared?: TrashRollbackPrepared;
     requiresIdle?: boolean;
     retire?(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
-    reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
+    reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
+        assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
     discard(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
 }>;
 export type TrashStoreDeps = Readonly<{
     happyHomeDir: string; osUserId: string; target: Readonly<{ machineId: string; serverId?: string }>;
     readVolumes(): readonly Readonly<{ id: string; mount: string }>[];
-    activityLog: Pick<ActivityLog, 'append' | 'read' | 'markUndone'>;
+    refreshVolumes?(): Promise<void>;
+    activityLog: Pick<ActivityLog, 'append' | 'markUndone'>;
     attributionFor(accountId: string): Attribution;
     classifyRestorePath(path: string): Promise<StorageReasonV1 | null>;
     readEmptyAfterDays(): number | null;
@@ -52,6 +71,7 @@ export type TrashPrepareInput = Readonly<{
     path: string; batchId: string; title: string; categoryId?: HappierStorageCategoryIdV1;
     size: TrashEntryV1['size']; movedBy: TrashEntryV1['movedBy']; identity?: StoragePathIdentity; ownerData?: JsonValue;
     restorable?: boolean;
+    payloadIdentityLeaf?: string;
     assertCurrentAuthority?: () => Promise<void>;
 }>;
 export type TrashPreparedEntry = Readonly<{
@@ -81,10 +101,12 @@ export function createTrashStore(deps: TrashStoreDeps) {
     const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
     async function present(path: string) { try { await lstat(storagePathToFs(path)); return true; } catch (error) { if (missing(error)) return false; throw error; } }
     async function roots() {
+        return rootsForVolumes(deps.readVolumes());
+    }
+    async function rootsForVolumes(volumes: ReturnType<TrashStoreDeps['readVolumes']>) {
         const home = await realpath(deps.happyHomeDir);
-        const volumes = deps.readVolumes();
         const homeVolume = volumes.filter(volume => contains(volume.mount, home)).sort((a, b) => b.mount.length - a.mount.length)[0];
-        return volumes.map(volume => ({ volumeId: volume.id, mountPath: volume.mount,
+        return volumes.filter(volume => !storageSystemPartitionReason(volume.mount)).map(volume => ({ volumeId: volume.id, mountPath: volume.mount,
             path: volume.id === homeVolume?.id ? join(home, 'trash') : process.platform === 'win32'
                 ? join(volume.mount, '.happier-trash', deps.osUserId) : join(volume.mount, `.happier-trash-${deps.osUserId}`) }));
     }
@@ -98,10 +120,14 @@ export function createTrashStore(deps: TrashStoreDeps) {
         }
     }
     async function rootFor(path: string) {
+        assertCleanablePath(path);
         const physical = await physicalStoragePathWithoutFollowingLeaf(storageAbsolutePath(path));
         const root = (await roots()).filter(value => contains(value.mountPath, physical)).sort((a, b) => b.mountPath.length - a.mountPath.length)[0];
         if (!root) throw Object.assign(new Error('Item volume unavailable'), { code: 'trash_volume_unavailable' });
         await ensureRoot(root); return root;
+    }
+    function assertCleanablePath(path: string) {
+        if (storageSystemPartitionReason(path)) throw Object.assign(new Error('System partition cannot be cleaned'), { code: 'storage_system_partition' });
     }
     async function load(root: Awaited<ReturnType<typeof roots>>[number], entryId: string) {
         component.parse(entryId);
@@ -116,22 +142,35 @@ export function createTrashStore(deps: TrashStoreDeps) {
         return { root, directory, manifest, payloadPath: join(directory, 'payload') };
     }
     type Record = Awaited<ReturnType<typeof load>>;
-    async function records(selection: TrashSelection = {}): Promise<Record[]> {
+    async function records(selection: TrashSelection = {}, onPermissionDenied?: () => void): Promise<Record[]> {
         const result: Record[] = [];
+        await deps.refreshVolumes?.();
         for (const root of await roots()) {
-            if (selection.volumeId && selection.volumeId !== root.volumeId || !await present(root.path)) continue;
-            await verifyProtectedLocalStatePath(root.path, 'directory');
-            for (const entryId of await readdir(root.path)) {
+            if (selection.volumeId && selection.volumeId !== root.volumeId) continue;
+            let entryIds: string[];
+            try {
+                if (!await present(root.path)) continue;
+                await verifyProtectedLocalStatePath(root.path, 'directory');
+                entryIds = await readdir(root.path);
+            } catch (error) {
+                // Read projections disclose missing coverage; effects retain the
+                // strict enumeration path and never treat denied roots as empty.
+                if (!onPermissionDenied || !isPermissionError(error)) throw error;
+                onPermissionDenied();
+                continue;
+            }
+            for (const entryId of entryIds) {
                 if (activePreparations.has(entryId)) continue;
                 if (!component.safeParse(entryId).success || selection.entryIds && !selection.entryIds.includes(entryId)) continue;
                 try {
                     const record = await load(root, entryId);
                     if (!selection.batchId || selection.batchId === record.manifest.entry.batchId) result.push(record);
                 } catch (error) {
+                    if (onPermissionDenied && isPermissionError(error)) onPermissionDenied();
                     // An interrupted prepare can leave a directory without a manifest.
                     // Keep unknown bytes untouched: without the manifest neither owner
                     // authority nor safe recovery can be established for this entry.
-                    logger.warnLocalFile('[storage/trash] Retaining unreadable entry', { volumeId: root.volumeId, entryId, error });
+                    logger.warnLocalFile('[storage/trash] Retaining unreadable entry', { entryId });
                 }
             }
         }
@@ -141,8 +180,22 @@ export function createTrashStore(deps: TrashStoreDeps) {
         await writeProtectedLocalStateFileAtomic(join(record.directory, 'entry.json'), JSON.stringify(manifestSchema.parse(record.manifest)));
     }
     async function cleanup(record: Record, beforeEffect?: () => Promise<void>) {
-        await beforeEffect?.(); await unlink(join(record.directory, 'entry.json'));
+        await beforeEffect?.();
+        // A managed payload container can be empty when preparation was
+        // interrupted before moving its first member, or after restoration.
+        if (record.manifest.payloadIdentityLeaf && await present(record.payloadPath)) await rmdir(record.payloadPath);
+        await unlink(join(record.directory, 'entry.json'));
         await rmdir(record.directory);
+    }
+    function payloadIdentityPath(record: Record): string {
+        const leaf = record.manifest.payloadIdentityLeaf;
+        return leaf ? join(record.payloadPath, leaf) : record.payloadPath;
+    }
+    async function assertRestorePath(path: string): Promise<void> {
+        const physical = await physicalStoragePathWithoutFollowingLeaf(path);
+        if (!storagePathsEqual(physical, path)) throw Object.assign(new Error('Restore destination changed'), { code: 'changed_since_review' });
+        const reason = await deps.classifyRestorePath(path);
+        if (reason) throw Object.assign(new Error('Restore destination forbidden'), { code: reason.code });
     }
     async function measure(record: Record) {
         const measured = await measureNativeDisk({ paths: [record.payloadPath] });
@@ -156,7 +209,6 @@ export function createTrashStore(deps: TrashStoreDeps) {
         const flag = kind === 'trash_moved' ? 'movedReceiptRecorded' : 'emptiedReceiptRecorded';
         if (record.manifest[flag]) return;
         const id = `${record.manifest.entry.entryId}-${kind}`;
-        if (await deps.activityLog.read(id)) { await beforeEffect?.(); record.manifest[flag] = true; await save(record); return; }
         const entry = record.manifest.entry;
         await beforeEffect?.();
         await deps.activityLog.append({ v: 1, id, at: now(), kind, rule: 'approved_proposal', outcome: 'done',
@@ -173,13 +225,13 @@ export function createTrashStore(deps: TrashStoreDeps) {
     }
     async function restoredReceipt(record: Record, beforeEffect?: () => Promise<void>) {
         const ref = `${record.manifest.entry.entryId}-trash_moved`;
-        if ((await deps.activityLog.read(ref))?.undoneAt !== undefined) return;
         await beforeEffect?.();
         await deps.activityLog.markUndone({ id: `${record.manifest.entry.entryId}-restored`, at: now(), ref,
             attribution: record.manifest.restoreAttribution ?? { kind: 'unknown' } });
     }
     function failure(error: unknown): { status: 'refused' | 'failed'; reason: StorageReasonV1 } {
         const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'policy_unavailable') return { status: 'failed', reason: { code } };
         if (code === 'destination_occupied' || code === 'unauthorized' || code === 'changed_since_review' || code === 'in_use') return { status: 'refused', reason: { code } };
         if (['owner_unavailable', 'owner_data_invalid', 'restore_unsupported', 'restore_path_unsupported'].includes(code ?? '')) {
             return { status: 'refused', reason: { code: 'unsupported', detail: { cause: code! } } };
@@ -188,12 +240,39 @@ export function createTrashStore(deps: TrashStoreDeps) {
     }
     return {
         roots,
+        async volumeAvailability(): Promise<readonly Readonly<{ volumeId: string; cleanup: StorageVolumeCleanupV1; path?: string }>[]> {
+            await deps.refreshVolumes?.();
+            const volumes = deps.readVolumes();
+            const byVolume = new Map((await rootsForVolumes(volumes)).map(root => [root.volumeId, root]));
+            return Promise.all(volumes.map(async volume => {
+                const system = storageSystemPartitionReason(volume.mount);
+                if (system) return { volumeId: volume.id, cleanup: { kind: 'unavailable' as const, reason: system } };
+                const root = byVolume.get(volume.id)!;
+                try {
+                    // Observe writability without creating a Trash directory during a read.
+                    let writablePath = root.path;
+                    for (;;) {
+                        try { await access(writablePath, constants.W_OK | constants.X_OK); break; }
+                        catch (error) {
+                            if (!missing(error) || storagePathsEqual(writablePath, root.mountPath)) throw error;
+                            writablePath = storagePathDirname(writablePath);
+                        }
+                    }
+                    return { volumeId: volume.id, path: root.path, cleanup: { kind: 'available' as const } };
+                } catch (error) {
+                    const code = (error as NodeJS.ErrnoException).code;
+                    if (!isPermissionError(error) && code !== 'EROFS') throw error;
+                    return { volumeId: volume.id, cleanup: { kind: 'unavailable' as const,
+                        reason: code === 'EROFS' ? 'read_only' as const : 'permission_denied' as const } };
+                }
+            }));
+        },
         refreshRetention(days: number | null, input: Readonly<{ beforeEffect?: () => Promise<void> }> = {}) {
             return serialize(async () => {
                 let changed = false;
                 for (const record of await records()) {
                     const entry = record.manifest.entry;
-                    const emptiesAt = days === null ? null : entry.movedAt + days * 86_400_000;
+                    const emptiesAt = scheduledEmptyAt(entry, days);
                     if (entry.emptiesAt === emptiesAt) continue;
                     await input.beforeEffect?.(); entry.emptiesAt = emptiesAt; await save(record); changed = true;
                 }
@@ -206,6 +285,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 trashAvailable: false as const, reason: { code: 'facts_unavailable' as const } }; }
         },
         async prepare(input: TrashPrepareInput): Promise<TrashPreparedEntry> {
+            assertCleanablePath(input.path);
             const sourcePath = await physicalStoragePathWithoutFollowingLeaf(storageAbsolutePath(input.path));
             const root = await rootFor(sourcePath);
             const identity = input.identity ?? await readStoragePathIdentity(sourcePath);
@@ -216,10 +296,12 @@ export function createTrashStore(deps: TrashStoreDeps) {
             const movedAt = now(); const days = deps.readEmptyAfterDays();
             const entry = TrashEntryV1Schema.parse({ entryId: randomUUID(), batchId: input.batchId, volumeId: root.volumeId,
                 originalPath: sourcePath, title: input.title, categoryId: input.categoryId, size: input.size, movedAt,
-                movedBy: input.movedBy, emptiesAt: days === null ? null : movedAt + days * 86_400_000, restorable: input.restorable ?? true });
+                movedBy: input.movedBy, emptiesAt: scheduledEmptyAt({ categoryId: input.categoryId, movedAt }, days),
+                restorable: input.restorable ?? true });
             const directory = join(root.path, entry.entryId);
             const record: Record = { root, directory, payloadPath: join(directory, 'payload'), manifest: manifestSchema.parse({ v: 1,
                 entry, identity, phase: 'prepared', ...(input.ownerData === undefined ? {} : { ownerData: input.ownerData }),
+                ...(input.payloadIdentityLeaf ? { payloadIdentityLeaf: input.payloadIdentityLeaf } : {}),
                 attribution: deps.attributionFor(input.movedBy.accountId) }) };
             activePreparations.add(entry.entryId);
             try {
@@ -234,14 +316,17 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 const beforeEffect = async () => { await assertStoragePathIdentity(sourcePath, identity); await input.assertCurrentAuthority?.(); };
                 if (retire) await retire({ sourcePath, payloadPath: record.payloadPath, beforeEffect });
                 else { await beforeEffect(); await renameStoragePathNoReplace(sourcePath, record.payloadPath, undefined, identity); }
-                await assertStoragePathIdentity(record.payloadPath, identity);
-                await measure(record); record.manifest.phase = 'moved'; await save(record);
-                await receipt(record, 'trash_moved', 0); notify(); return record.manifest.entry;
+                await assertStoragePathIdentity(payloadIdentityPath(record), identity);
+                try {
+                    await measure(record); record.manifest.phase = 'moved'; await save(record);
+                    await receipt(record, 'trash_moved', 0); return record.manifest.entry;
+                } finally { notify(); }
             }).finally(() => { activePreparations.delete(entry.entryId); }) };
         },
-        async list(selection: TrashSelection = {}, visible?: (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<boolean>): Promise<TrashEntryV1[]> {
+        async list(selection: TrashSelection = {}, visible?: (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<boolean>,
+            onPermissionDenied?: () => void): Promise<TrashEntryV1[]> {
             const entries: TrashEntryV1[] = [];
-            for (const { manifest } of await records(selection)) {
+            for (const { manifest } of await records(selection, onPermissionDenied)) {
                 if (manifest.phase !== 'prepared' && (!visible || await visible(manifest.entry, manifest.ownerData))) entries.push(manifest.entry);
             }
             return entries;
@@ -249,6 +334,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
         async read(entryId: string): Promise<TrashEntryV1 | null> { return (await records({ entryIds: [entryId] }))[0]?.manifest.entry ?? null; },
         restore(selection: TrashSelection, input: Readonly<{ beside?: boolean; actorAccountId: string; custodianAccountId?: string; assertCurrentAuthority?: () => Promise<void>; assertEntryAuthority?: TrashEntryAuthorityCheck }>) {
             return serialize(async () => {
+                let changed = false;
                 const outcomes: { entryId: string; status: 'restored' | 'refused' | 'failed'; path?: string; reason?: StorageReasonV1 }[] = [];
                 // Owned children were retired first; their original parents must exist before reinstatement.
                 const restoring = (await records(selection)).sort((left, right) => Buffer.byteLength(storagePathToFs(left.manifest.entry.originalPath))
@@ -259,7 +345,8 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         if (!entry.restorable) {
                             outcomes.push({ entryId: entry.entryId, status: 'refused', reason: entry.reason ?? { code: 'unsupported' } }); continue;
                         }
-                        if (input.actorAccountId !== entry.movedBy.accountId && input.actorAccountId !== input.custodianAccountId) {
+                        if (input.assertEntryAuthority) await input.assertEntryAuthority(entry, record.manifest.ownerData);
+                        else if (input.actorAccountId !== entry.movedBy.accountId && input.actorAccountId !== input.custodianAccountId) {
                             outcomes.push({ entryId: entry.entryId, status: 'refused', reason: { code: 'unauthorized' } }); continue;
                         }
                         const leaf = storagePathLeaf(entry.originalPath);
@@ -273,40 +360,47 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         if (reason || await present(physical)) {
                             outcomes.push({ entryId: entry.entryId, status: 'refused', reason: reason ?? { code: 'destination_occupied' } }); continue;
                         }
-                        await assertStoragePathIdentity(record.payloadPath, record.manifest.identity);
+                        await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                         record.manifest.phase = 'restoring'; record.manifest.restorePath = physical;
                         record.manifest.restoreAttribution = deps.attributionFor(input.actorAccountId); await save(record);
                         const beforeEffect = async () => {
-                            await assertStoragePathIdentity(record.payloadPath, record.manifest.identity);
+                            await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                             if (await present(physical)) throw Object.assign(new Error('Restore destination occupied'), { code: 'destination_occupied' });
                             if (await deps.classifyRestorePath(physical)) throw new Error('Restore destination forbidden');
                             await input.assertCurrentAuthority?.();
-                            await input.assertEntryAuthority?.(entry, record.manifest.ownerData);
                         };
                         if (record.manifest.ownerData !== undefined) {
                             if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });
-                            await (await deps.resolveOwnerAdapter(entry.categoryId, record.manifest.ownerData)).reinstate({ payloadPath: record.payloadPath, restorePath: physical, beforeEffect });
+                            await (await deps.resolveOwnerAdapter(entry.categoryId, record.manifest.ownerData))
+                                .reinstate({ payloadPath: record.payloadPath, restorePath: physical, beforeEffect, assertRestorePath });
                         } else { await beforeEffect(); await renameStoragePathNoReplace(record.payloadPath, physical, undefined, record.manifest.identity); }
                         await assertStoragePathIdentity(physical, record.manifest.identity);
                         if (await present(record.payloadPath)) throw new Error('Trash reinstate left its payload behind');
+                        changed = true;
                         await restoredReceipt(record);
                         await cleanup(record); outcomes.push({ entryId: entry.entryId, status: 'restored', path: physical });
                     } catch (error) { outcomes.push({ entryId: entry.entryId, ...failure(error) }); }
                 }
-                notify(); return { outcomes };
+                if (changed) notify(); return { outcomes };
             });
         },
         empty(selection: TrashSelection, input: Readonly<{ actorAccountId: string; custodianAccountId: string; scheduled?: boolean; canRunOwnerOperation?: () => boolean | Promise<boolean>; assertCurrentAuthority?: () => Promise<void>; assertEntryAuthority?: TrashEntryAuthorityCheck }>) {
             return serialize(async () => {
+                let changed = false;
                 const outcomes: { entryId: string; status: 'deleted' | 'refused' | 'failed'; reason?: StorageReasonV1 }[] = [];
                 let freedBytes = 0;
                 for (const record of await records(selection)) {
                     const { entry } = record.manifest;
+                    if (input.scheduled && entry.categoryId === 'agentSessions') {
+                        outcomes.push({ entryId: entry.entryId, status: 'refused', reason: { code: 'facts_unavailable' } });
+                        continue;
+                    }
                     if (input.scheduled ? entry.emptiesAt === null || entry.emptiesAt > now()
-                        : input.actorAccountId !== entry.movedBy.accountId && input.actorAccountId !== input.custodianAccountId) {
+                        : !input.assertEntryAuthority && input.actorAccountId !== entry.movedBy.accountId && input.actorAccountId !== input.custodianAccountId) {
                         outcomes.push({ entryId: entry.entryId, status: 'refused', reason: { code: 'unauthorized' } }); continue;
                     }
                     try {
+                        await input.assertEntryAuthority?.(entry, record.manifest.ownerData);
                         await input.assertCurrentAuthority?.();
                         const adapter = record.manifest.ownerData !== undefined ? await (() => {
                             if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });
@@ -318,27 +412,27 @@ export function createTrashStore(deps: TrashStoreDeps) {
                             }
                         };
                         await assertEligible();
-                        await assertStoragePathIdentity(record.payloadPath, record.manifest.identity);
+                        await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                         const bytes = await measure(record);
                         record.manifest.phase = 'emptying'; record.manifest.emptyAttribution = deps.attributionFor(input.actorAccountId); await save(record);
                         const beforeEffect = async () => {
-                            await assertStoragePathIdentity(record.payloadPath, record.manifest.identity);
+                            await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                             if (input.scheduled) {
-                                const days = deps.readEmptyAfterDays();
-                                if (days === null || entry.movedAt + days * 86_400_000 > now()) throw Object.assign(new Error('Trash retention changed'), { code: 'unauthorized' });
+                                const emptiesAt = scheduledEmptyAt(entry, deps.readEmptyAfterDays());
+                                if (emptiesAt === null || emptiesAt > now()) throw Object.assign(new Error('Trash retention changed'), { code: 'unauthorized' });
                             }
                             await assertEligible();
                             await input.assertCurrentAuthority?.();
-                            await input.assertEntryAuthority?.(entry, record.manifest.ownerData);
                         };
                         if (adapter) await adapter.discard({ payloadPath: record.payloadPath, beforeEffect });
                         else await removeStoragePath(record.payloadPath, { allowedRoot: record.directory, expectedIdentity: record.manifest.identity, beforeEffect });
                         if (await present(record.payloadPath)) throw new Error('Trash discard left its payload behind');
+                        changed = true;
                         await receipt(record, 'trash_emptied', bytes); await cleanup(record);
                         freedBytes += bytes; outcomes.push({ entryId: entry.entryId, status: 'deleted' });
                     } catch (error) { outcomes.push({ entryId: entry.entryId, ...failure(error) }); }
                 }
-                notify(); return { outcomes, freedBytes };
+                if (changed) notify(); return { outcomes, freedBytes };
             });
         },
         reconcile(input: Readonly<{ canRunOwnerOperation?: () => boolean | Promise<boolean>; beforeEffect?: () => Promise<void> }> = {}) {
@@ -354,7 +448,21 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         await input.beforeEffect?.();
                     };
                     if (recoveryAdapter?.requiresIdle && input.canRunOwnerOperation && !await input.canRunOwnerOperation()) continue;
-                    if (!await present(record.payloadPath)) {
+                    if (record.manifest.phase === 'prepared' && recoveryAdapter?.rollbackPrepared) {
+                        try {
+                            if (await present(payloadIdentityPath(record))) {
+                                await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
+                            }
+                            await recoveryAdapter.rollbackPrepared({ payloadPath: record.payloadPath, beforeEffect: assertEligible, assertRestorePath });
+                            await cleanup(record, assertEligible);
+                            changed = true;
+                        } catch {
+                            logger.warnLocalFile('[storage/trash] Retaining interrupted retirement for recovery',
+                                { entryId: record.manifest.entry.entryId });
+                        }
+                        continue;
+                    }
+                    if (!await present(payloadIdentityPath(record))) {
                         if (record.manifest.phase === 'restoring') {
                             if (!record.manifest.restorePath) throw new Error('Missing restore destination');
                             await assertStoragePathIdentity(record.manifest.restorePath, record.manifest.identity);
@@ -364,20 +472,25 @@ export function createTrashStore(deps: TrashStoreDeps) {
                                 const restorePath = record.manifest.restorePath;
                                 const beforeEffect = async () => {
                                     await assertStoragePathIdentity(restorePath, record.manifest.identity);
-                                    if (await present(record.payloadPath)) throw Object.assign(new Error('Trash payload reappeared during restore recovery'), { code: 'changed_since_review' });
+                                    if (await present(payloadIdentityPath(record))) throw Object.assign(new Error('Trash payload reappeared during restore recovery'), { code: 'changed_since_review' });
                                     await assertEligible();
                                 };
                                 await (await deps.resolveOwnerAdapter(categoryId, record.manifest.ownerData))
-                                    .reinstate({ payloadPath: record.payloadPath, restorePath, beforeEffect });
+                                    .reinstate({ payloadPath: record.payloadPath, restorePath, beforeEffect, assertRestorePath });
                                 await beforeEffect();
                             }
                             await restoredReceipt(record, input.beforeEffect);
                         } else if (record.manifest.phase === 'emptying') {
+                            if (record.manifest.entry.categoryId === 'agentSessions' && await present(record.payloadPath)) {
+                                logger.warnLocalFile('[storage/trash] Retaining Agent session payload after an interrupted empty',
+                                    { entryId: record.manifest.entry.entryId });
+                                continue;
+                            }
                             if (record.manifest.ownerData !== undefined) {
                                 const { categoryId } = record.manifest.entry;
                                 if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });
                                 const beforeEffect = async () => {
-                                    if (await present(record.payloadPath)) throw Object.assign(new Error('Trash payload reappeared during empty recovery'), { code: 'changed_since_review' });
+                                    if (await present(payloadIdentityPath(record))) throw Object.assign(new Error('Trash payload reappeared during empty recovery'), { code: 'changed_since_review' });
                                     await assertEligible();
                                 };
                                 await (await deps.resolveOwnerAdapter(categoryId, record.manifest.ownerData))
@@ -389,7 +502,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         else if (record.manifest.phase === 'moved') throw new Error('Trash payload unexpectedly missing');
                         await cleanup(record, input.beforeEffect); changed = true; continue;
                     }
-                    await assertStoragePathIdentity(record.payloadPath, record.manifest.identity);
+                    await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                     if (record.manifest.phase === 'prepared') {
                         if (record.manifest.ownerData !== undefined) {
                             const { categoryId, originalPath } = record.manifest.entry;
@@ -397,7 +510,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
                             const adapter = await deps.resolveOwnerAdapter(categoryId, record.manifest.ownerData);
                             if (!adapter.retire) throw Object.assign(new Error('Trash retirement recovery unavailable'), { code: 'owner_unavailable' });
                             const beforeEffect = async () => {
-                                await assertStoragePathIdentity(record.payloadPath, record.manifest.identity);
+                                await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                                 if (await present(originalPath)) throw Object.assign(new Error('Original path reappeared during retirement recovery'), { code: 'changed_since_review' });
                                 await assertEligible();
                             };

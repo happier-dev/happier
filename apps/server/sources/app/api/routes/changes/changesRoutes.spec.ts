@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildHomeGovernanceChangeHintV1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 
 import { createDbMocks, createDbTransactionMock, installDbModuleMock, inTxPostgresControlStatementMock } from "../../testkit/dbMocks";
 import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
@@ -6,16 +7,18 @@ import { createRouteTestBuilder } from "../../testkit/routeTestBuilder";
 const { db, reset: resetDbMocks } = createDbMocks({
     account: ["findUnique"],
     accountChange: ["findMany", "findUnique"],
-    session: ["findUnique"],
-    sessionShare: ["findUnique"],
+    session: ["findUnique", "findMany"],
+    sessionGrant: ["findUnique"],
     sessionPendingMessage: ["findMany"],
+    teamMembership: ["findFirst"],
 });
 
 const accountFindUnique = db.account.findUnique;
 const accountChangeFindMany = db.accountChange.findMany;
 const accountChangeFindUnique = db.accountChange.findUnique;
 const sessionFindUnique = db.session.findUnique;
-const sessionShareFindUnique = db.sessionShare.findUnique;
+const sessionFindMany = db.session.findMany;
+const sessionShareFindUnique = db.sessionGrant.findUnique;
 const { transaction, wrapDb } = createDbTransactionMock(() => ({ ...inTxPostgresControlStatementMock, ...db }));
 
 const changesRequestsInc = vi.fn();
@@ -53,16 +56,16 @@ function hostedSession(accountId: string, id = "session-current") {
         materializationPublicationId: null,
         materializedThroughSourceAt: null,
         publishedThroughServerSeq: null,
-        shares: [],
-        teamGrants: [],
-        groupGrants: [],
+        grants: [],
+        
+        
     };
 }
 
 function credentialRestrictedTeamSession(accountId: string, id = "session-restricted") {
     return {
         ...hostedSession("owner", id),
-        teamGrants: [{
+        grants: [{ id: 'team-grant', principalKind: 'team', accountId: null, teamGroupId: null, account: null, teamGroup: null, 
             teamId: "team-restricted",
             effectiveAt: new Date(2),
             accessLevel: "view",
@@ -72,14 +75,15 @@ function credentialRestrictedTeamSession(accountId: string, id = "session-restri
                 // An unreadable policy is an indeterminate authentication
                 // boundary, not structural evidence that the grant vanished.
                 authenticationPolicy: { v: 999 },
-                memberships: [{ accountId, sessionAccessStartsAt: null }],
+                memberships: [{ accountId, role: "member", sessionAccessStartsAt: null }],
             },
-        }],
+         }],
     };
 }
 
 vi.mock("@/utils/logging/log", () => ({
     debug: debugSpy,
+    logger: { isLevelEnabled: (level: string) => level === "debug" },
     warn: warnSpy,
 }));
 
@@ -163,7 +167,7 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
             { cursor: 11, kind: "session", entityId: "s1", changedAt: new Date(1), hint: null },
             { cursor: 12, kind: "machine", entityId: "m1", changedAt: new Date(2), hint: { a: 1 } },
         ]);
-        sessionFindUnique.mockResolvedValue(hostedSession("u1", "s1"));
+        sessionFindMany.mockResolvedValue([hostedSession("u1", "s1")]);
 
         const route = createRouteTestBuilder({
             method: "GET",
@@ -188,6 +192,7 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                 { cursor: 12, kind: "machine", entityId: "m1", changedAt: 2, hint: { a: 1 } },
             ],
             nextCursor: 12,
+            full: false,
             sessionAccessWitness: {
                 v: 1,
                 throughCursor: 12,
@@ -197,8 +202,41 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
         expect(changesRequestsInc).toHaveBeenCalledWith({ result: "ok" });
         expect(changesReturnedInc).toHaveBeenCalledWith(2);
         expect(debugSpy).toHaveBeenCalledWith(
-            expect.objectContaining({ module: "changes", userId: "u1…", after: 10, nextCursor: 12, returned: 2, limit: 10 }),
-            expect.any(String),
+            {
+                module: "changes", userId: "u1…", after: 10, nextCursor: 12, returned: 2, limit: 10,
+                rows: [
+                    { kind: "session", count: 1, hintKeys: ["pendingExecutionRunIds"], otherHintKeys: false },
+                    { kind: "machine", count: 1, hintKeys: [], otherHintKeys: true },
+                ],
+            },
+            "Served /v2/changes",
+        );
+    });
+
+    it("logs only the protocol-owned governance facet for an Account change", async () => {
+        accountFindUnique.mockResolvedValue({ seq: 100, changesFloor: 0 });
+        const entityId = HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1;
+        accountChangeFindMany.mockResolvedValue([
+            { cursor: 11, kind: "account", entityId, changedAt: new Date(1), hint: buildHomeGovernanceChangeHintV1("profile") },
+            { cursor: 12, kind: "account", entityId, changedAt: new Date(2), hint: buildHomeGovernanceChangeHintV1("policy") },
+            { cursor: 13, kind: "account", entityId, changedAt: new Date(3), hint: { homeGovernance: { v: 1, facet: "private-value" } } },
+        ]);
+
+        const route = createRouteTestBuilder({
+            method: "GET",
+            path: "/v2/changes",
+            defaultRequest: { userId: "u1", authAuthority: "present_user", query: { after: 10, limit: 10 } },
+            registerRoutes(app) { changesRoutes(app as any); },
+        });
+        await route.invoke();
+
+        expect(debugSpy).toHaveBeenCalledWith(
+            expect.objectContaining({ rows: [
+                { kind: "account", accountProjection: entityId, homeGovernanceFacet: "profile", count: 1, hintKeys: [], otherHintKeys: false },
+                { kind: "account", accountProjection: entityId, homeGovernanceFacet: "policy", count: 1, hintKeys: [], otherHintKeys: false },
+                { kind: "account", accountProjection: entityId, count: 1, hintKeys: [], otherHintKeys: true },
+            ] }),
+            "Served /v2/changes",
         );
     });
 
@@ -209,8 +247,10 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
         ]);
         // The Session domain's canonical adapter recognizes this AccountChange
         // as a durable deletion tombstone after the Session foreign key clears.
-        sessionFindUnique.mockResolvedValue(null);
-        accountChangeFindUnique.mockResolvedValue({ sessionId: null });
+        sessionFindMany.mockResolvedValue([]);
+        accountChangeFindMany.mockResolvedValueOnce([
+            { cursor: 11, kind: "session", entityId: "session-deleted", changedAt: new Date(1), hint: null },
+        ]).mockResolvedValueOnce([{ entityId: "session-deleted", sessionId: null }]);
 
         const route = createRouteTestBuilder({
             method: "GET",
@@ -240,15 +280,9 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                 },
             },
         });
-        expect(accountChangeFindUnique).toHaveBeenCalledWith({
-            where: {
-                accountId_kind_entityId: {
-                    accountId: "u1",
-                    kind: "session",
-                    entityId: "session-deleted",
-                },
-            },
-            select: { sessionId: true },
+        expect(accountChangeFindMany).toHaveBeenLastCalledWith({
+            where: { accountId: "u1", kind: "session", entityId: { in: ["session-deleted"] } },
+            select: { entityId: true, sessionId: true },
         });
     });
 
@@ -257,9 +291,11 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
         accountChangeFindMany.mockResolvedValue([
             { cursor: 12, kind: "session", entityId: "session-revoked", changedAt: new Date(2), hint: null },
         ]);
-        sessionFindUnique.mockResolvedValue(hostedSession("owner", "session-revoked"));
+        sessionFindMany.mockResolvedValue([hostedSession("owner", "session-revoked")]);
         sessionShareFindUnique.mockResolvedValue(null);
-        accountChangeFindUnique.mockResolvedValue({ sessionId: "session-revoked" });
+        accountChangeFindMany.mockResolvedValueOnce([
+            { cursor: 12, kind: "session", entityId: "session-revoked", changedAt: new Date(2), hint: null },
+        ]).mockResolvedValueOnce([{ entityId: "session-revoked", sessionId: "session-revoked" }]);
 
         const route = createRouteTestBuilder({
             method: "GET",
@@ -292,31 +328,29 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
         expect(sessionShareFindUnique).not.toHaveBeenCalled();
     });
 
-    it("fails a change page recoverably instead of presenting indeterminate Team authentication as revocation", async () => {
-        accountFindUnique.mockResolvedValue({ seq: 100, changesFloor: 0 });
+    it.each([undefined, "machine"])("rejects a page when retention advances after its row read (kinds=%s)", async (kinds) => {
+        accountFindUnique.mockResolvedValueOnce({ seq: 100, changesFloor: 0 })
+            .mockResolvedValueOnce({ seq: 101, changesFloor: 11 });
         accountChangeFindMany.mockResolvedValue([
-            { cursor: 12, kind: "session", entityId: "session-restricted", changedAt: new Date(2), hint: null },
+            { cursor: 12, kind: "machine", entityId: "machine-current", changedAt: new Date(2), hint: null },
         ]);
-        sessionFindUnique.mockResolvedValue(credentialRestrictedTeamSession("recipient"));
-
         const route = createRouteTestBuilder({
             method: "GET",
             path: "/v2/changes",
             defaultRequest: {
                 userId: "recipient",
                 authAuthority: "present_user",
-                authTokenAuthenticationEvidence: [],
-                query: { after: 10, limit: 10 },
+                query: { after: 10, limit: 10, kinds },
                 accountStoredContentCompatibility: currentSessionAccessWitnessCompatibility,
             },
             registerRoutes(app) {
-                changesRoutes(app as any);
+                // The fixture implements Fastify's route-registration boundary.
+                changesRoutes(app as unknown as Parameters<typeof changesRoutes>[0]);
             },
         });
-
         const { reply, response } = await route.invoke();
-        expect(reply.code).toHaveBeenCalledWith(503);
-        expect(response).toEqual({ error: "session_access_authentication_unavailable" });
+        expect(reply.code).toHaveBeenCalledWith(410);
+        expect(response).toEqual({ error: "cursor-gone", currentCursor: 101 });
         expect(response).not.toHaveProperty("sessionAccessWitness");
     });
 
@@ -327,7 +361,7 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
             { cursor: 12, kind: "session", entityId: "session-1", changedAt: new Date(2), hint: null },
             { cursor: 13, kind: "machine", entityId: "m1", changedAt: new Date(3), hint: null },
         ]);
-        sessionFindUnique.mockResolvedValue(hostedSession("u1", "session-1"));
+        sessionFindMany.mockResolvedValue([hostedSession("u1", "session-1")]);
 
         const route = createRouteTestBuilder({
             method: "GET",
@@ -353,24 +387,15 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                 },
             },
         });
-        expect(sessionFindUnique).toHaveBeenCalledTimes(1);
+        expect(sessionFindMany).toHaveBeenCalledTimes(1);
     });
 
-    it("filters pluginDomain rows for V1/V2 clients while advancing across the raw page", async () => {
-        accountFindUnique.mockResolvedValue({ seq: 100, changesFloor: 0 });
-        accountChangeFindMany.mockResolvedValue([
-            {
-                cursor: 11,
-                kind: "pluginDomain",
-                entityId: "pluginDomain/example.tasks/availability",
-                changedAt: new Date(1),
-                hint: {
-                    pluginDomain: "availability",
-                    pluginId: "example.tasks",
-                },
-            },
-            { cursor: 12, kind: "session", entityId: "s1", changedAt: new Date(2), hint: null },
-        ]);
+    it("excludes pluginDomain rows from the V2 storage query and includes them for V3", async () => {
+        accountFindUnique.mockResolvedValue({ seq: 12, changesFloor: 0 });
+        const session = { cursor: 12, kind: "session", entityId: "s1", changedAt: new Date(2), hint: null };
+        const plugin = { cursor: 11, kind: "pluginDomain", entityId: "pluginDomain/example.tasks/availability",
+            changedAt: new Date(1), hint: { pluginDomain: "availability", pluginId: "example.tasks" } };
+        accountChangeFindMany.mockResolvedValueOnce([session]).mockResolvedValueOnce([plugin, session]);
 
         const route = createRouteTestBuilder({
             method: "GET",
@@ -400,6 +425,9 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                 nextCursor: 12,
             },
         });
+        expect(accountChangeFindMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: expect.objectContaining({
+            cursor: { gt: 10, lte: 12 }, kind: { notIn: expect.arrayContaining(['pluginDomain']) },
+        }) }));
         const legacyResponse = await route.invoke({
             accountStoredContentCompatibility: {
                 supportsCurrentProtocol: true,
@@ -428,13 +456,17 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
             ],
             nextCursor: 12,
         });
+        expect(accountChangeFindMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: expect.objectContaining({
+            kind: { notIn: expect.not.arrayContaining(['pluginDomain']) },
+        }) }));
         expect(legacyResponse.response).not.toHaveProperty("sessionAccessWitness");
     });
 
-    it("filters machinePool rows for pre-V4 clients while advancing across the raw page", async () => {
-        accountFindUnique.mockResolvedValue({ seq: 100, changesFloor: 0 });
-        accountChangeFindMany.mockResolvedValue([
-            { cursor: 11, kind: "machine", entityId: "m1", changedAt: new Date(1), hint: null },
+    it("excludes machinePool rows from the pre-V4 storage query and includes them for V4", async () => {
+        accountFindUnique.mockResolvedValue({ seq: 12, changesFloor: 0 });
+        const machine = { cursor: 11, kind: "machine", entityId: "m1", changedAt: new Date(1), hint: null };
+        accountChangeFindMany.mockResolvedValueOnce([machine]).mockResolvedValueOnce([
+            machine,
             { cursor: 12, kind: "machinePool", entityId: "pool-1", changedAt: new Date(2), hint: null },
         ]);
 
@@ -468,6 +500,9 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                 nextCursor: 12,
             },
         });
+        expect(accountChangeFindMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: expect.objectContaining({
+            kind: { notIn: expect.arrayContaining(['machinePool']) },
+        }) }));
 
         const currentResponse = await route.invoke({
             accountStoredContentCompatibility: {
@@ -490,10 +525,11 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
         });
     });
 
-    it("filters savedSecretResource rows for pre-V4 clients while advancing across the raw page", async () => {
-        accountFindUnique.mockResolvedValue({ seq: 100, changesFloor: 0 });
-        accountChangeFindMany.mockResolvedValue([
-            { cursor: 11, kind: "machine", entityId: "m1", changedAt: new Date(1), hint: null },
+    it("excludes savedSecretResource rows from the pre-V4 storage query and includes them for V4", async () => {
+        accountFindUnique.mockResolvedValue({ seq: 12, changesFloor: 0 });
+        const machine = { cursor: 11, kind: "machine", entityId: "m1", changedAt: new Date(1), hint: null };
+        accountChangeFindMany.mockResolvedValueOnce([machine]).mockResolvedValueOnce([
+            machine,
             { cursor: 12, kind: "savedSecretResource", entityId: "resource-1", changedAt: new Date(2), hint: null },
         ]);
 
@@ -523,6 +559,9 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
                 nextCursor: 12,
             },
         });
+        expect(accountChangeFindMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: expect.objectContaining({
+            kind: { notIn: expect.arrayContaining(['savedSecretResource']) },
+        }) }));
 
         await expect(route.invoke({
             accountStoredContentCompatibility: currentSessionAccessWitnessCompatibility,
@@ -561,13 +600,14 @@ describe("changesRoutes (/v2/changes cursor safety)", () => {
             expect.objectContaining({
                 where: { accountId: "u1", cursor: { gt: 50 } },
                 orderBy: [{ cursor: "asc" }, { kind: "asc" }, { entityId: "asc" }],
-                take: 3,
+                take: 4,
             }),
         );
 
         expect(response).toEqual({
             changes: [],
             nextCursor: 50,
+            full: false,
             sessionAccessWitness: {
                 v: 1,
                 throughCursor: 50,

@@ -21,7 +21,7 @@ import {
 
 /** Everything one bounded source invocation needs from the host, and nothing more. */
 export type BitbucketSourceRuntime = Readonly<{
-  connectedAccounts: ConnectedAccountsService;
+  connectedAccounts: Pick<ConnectedAccountsService, 'listAccounts' | 'getBinding' | 'materializeListedAccount'>;
   http: HttpService;
   now: () => number;
   signal?: AbortSignal;
@@ -96,9 +96,9 @@ export async function createAuthorizedBitbucketClient(
     // The host's rejection is never echoed: it can carry the very material it failed to deliver.
     return {
       ok: false,
-      failure: authorization.reason === 'cancelled' && runtime.signal?.aborted === true
+      failure: authorization.failure ?? (authorization.reason === 'cancelled' && runtime.signal?.aborted === true
         ? classifyBitbucketAbortSignal(runtime.signal)
-        : AUTHORIZATION_FAILURES[authorization.reason],
+        : AUTHORIZATION_FAILURES[authorization.reason]),
     };
   }
 

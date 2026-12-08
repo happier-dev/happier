@@ -197,6 +197,41 @@ describe('retired Settings fields are never pruned', () => {
         expect(record.readRawValues()).toMatchObject({ legacyMode: 'turbo' });
     });
 
+    it('reads released Account fields before defaults while scoped values including null win', async () => {
+        let persisted: Readonly<Record<string, JsonValue>> = {};
+        const host = createStablePluginSettingsHost({
+            declarations: [{ pluginId: 'acme.plugin', contribution: {
+                ...accountDeclaration(),
+                fields: [
+                    { id: 'theme', title: 'Theme', schema: { anyOf: [{ type: 'string', enum: ['light', 'dark'] }, { type: 'null' }] }, default: 'light', presentation: { control: 'json', hidden: true } },
+                    { id: 'analyticsOptOut', title: 'Owned host field', schema: { type: 'boolean' }, default: false },
+                ],
+            } }],
+            recordStore: createAccountSettingsBackedSettingsRecordStore({
+                async bindOperation() { return {
+                    async readRecord() { return { status: 'present' as const, revision: 1, values: persisted }; },
+                    async writeRecord() { throw new Error('Reading released fields cannot write a second record'); },
+                }; },
+            }),
+            broker: createStablePluginEventsBroker(),
+            onPluginSettingsUnavailable: ({ error }) => { throw error; },
+        });
+        const service = host.bind(seed(() => true))!.forScope({ kind: 'account' });
+        const releasedAccountSettings = {
+            settings: { theme: 'dark', analyticsOptOut: true },
+            hostDefaults: { analyticsOptOut: false },
+        };
+        await expect(readPluginSettingsValuesWithDefaults(service, { releasedAccountSettings })).resolves.toEqual({ theme: 'dark', analyticsOptOut: false });
+        persisted = { theme: null };
+        await expect(readPluginSettingsValuesWithDefaults(service, { releasedAccountSettings })).resolves.toEqual({ theme: null, analyticsOptOut: false });
+        persisted = { theme: 'light' };
+        await expect(readPluginSettingsValuesWithDefaults(service, { releasedAccountSettings })).resolves.toEqual({ theme: 'light', analyticsOptOut: false });
+        persisted = {};
+        await expect(readPluginSettingsValuesWithDefaults(service, { releasedAccountSettings: {
+            ...releasedAccountSettings, settings: { theme: { malformed: true } },
+        } })).rejects.toMatchObject({ code: 'plugin_settings_record_invalid' });
+    });
+
     it('projects declaration defaults with persisted non-secret fields while excluding secrets', async () => {
         const declaration = {
             ...accountDeclaration(),
@@ -518,7 +553,7 @@ describe('stable typed settings foundation', () => {
             });
     });
 
-    it('re-reads the reserved Account record after its content-free change notification', async () => {
+    it('delivers only selected Settings keys from Account change hints and local writes', async () => {
         let record: Readonly<{
             status: 'present';
             revision: number;
@@ -528,7 +563,7 @@ describe('stable typed settings foundation', () => {
             revision: 1,
             values: Object.freeze({ codexBackendMode: 'appServer' }),
         });
-        const subscribers = new Set<(hint: Readonly<{ revision: number }>) => void>();
+        const subscribers = new Set<(hint: Readonly<{ revision?: number }>) => void>();
         const readRevisions: number[] = [];
         const adapter = {
             // Account plugin Settings must not read host preference roots after
@@ -559,7 +594,7 @@ describe('stable typed settings foundation', () => {
                     },
                 };
             },
-            watchRecord(_model: unknown, listener: (hint: Readonly<{ revision: number }>) => void) {
+            watchRecord(_model: unknown, listener: (hint: Readonly<{ revision?: number }>) => void) {
                 subscribers.add(listener);
                 return () => subscribers.delete(listener);
             },
@@ -578,6 +613,11 @@ describe('stable typed settings foundation', () => {
                     title: 'Backend mode',
                     schema: { type: 'string', enum: ['appServer', 'acp'] },
                     default: 'appServer',
+                }, {
+                    id: 'other',
+                    title: 'Other',
+                    schema: { type: 'boolean' },
+                    default: false,
                 }],
                 presentation: { sections: [], subagentSections: [] },
             },
@@ -587,32 +627,37 @@ describe('stable typed settings foundation', () => {
             broker: createStablePluginEventsBroker(),
         }).bind({ model, seed: seed(() => true) });
         const changes: unknown[] = [];
-        const disposable = service.watch((change) => changes.push(change));
+        const disposable = service.watch((change) => changes.push(change), { keys: ['codexBackendMode'] });
         await vi.waitFor(() => expect(readRevisions).toEqual([1]));
 
-        record = Object.freeze({
-            status: 'present' as const,
-            revision: 2,
-            values: Object.freeze({ codexBackendMode: 'acp' }),
-        });
-        for (const listener of subscribers) listener({ revision: 2 });
+        // A broker write and a durable hint each change only an unrelated key.
+        await service.set('other', true, { expectedRevision: '1' });
+
+        record = { status: 'present', revision: 3, values: { codexBackendMode: 'appServer', other: false } };
+        for (const listener of subscribers) listener({ revision: 3 });
+
+        await vi.waitFor(() => expect(readRevisions).toContain(3));
+
+        // A content-free reconnect hint discovers changes to both fields.
+        record = { status: 'present', revision: 4, values: { codexBackendMode: 'acp', other: true } };
+        for (const listener of subscribers) listener({});
 
         await vi.waitFor(() => expect(changes).toEqual([{
             scope: { kind: 'account' },
-            revision: '2',
+            revision: '4',
             changedIds: ['codexBackendMode'],
             values: { codexBackendMode: 'acp' },
         }]));
-        await expect(service.set('codexBackendMode', 'appServer', { expectedRevision: '2' }))
-            .resolves.toEqual({ scope: { kind: 'account' }, revision: '3' });
+        await expect(service.set('codexBackendMode', 'appServer', { expectedRevision: '4' }))
+            .resolves.toEqual({ scope: { kind: 'account' }, revision: '5' });
         await vi.waitFor(() => expect(changes).toEqual([{
             scope: { kind: 'account' },
-            revision: '2',
+            revision: '4',
             changedIds: ['codexBackendMode'],
             values: { codexBackendMode: 'acp' },
         }, {
             scope: { kind: 'account' },
-            revision: '3',
+            revision: '5',
             changedIds: ['codexBackendMode'],
             values: { codexBackendMode: 'appServer' },
         }]));

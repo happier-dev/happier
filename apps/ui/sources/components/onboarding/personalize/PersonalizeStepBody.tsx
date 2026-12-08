@@ -1,3 +1,6 @@
+import { SESSION_ROW_LAYOUT_PRESETS } from '@happier-dev/protocol/account/settings/accountSettings';
+import { SessionRowLayoutPreview } from '@/components/sessions/shell/row/SessionRowLayoutPreview';
+import { useSessionRowDisplay } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -11,8 +14,8 @@ import { APPEARANCE_SETTINGS } from '@/components/settings/appearance/appearance
 import { GlassEffectiveStateLine, GlassPresetPreview } from '@/components/settings/appearance/GlassAppearanceControls';
 import { ThemeModePreview } from '@/components/settings/appearance/ThemeModePreview';
 import { buildSettingHref } from '@/components/settings/catalog/settingDeclarations';
-import { useTauriNotificationPermissionDiagnostics } from '@/components/settings/notifications/useTauriNotificationPermissionDiagnostics';
-import { SessionListDensityPreview, SessionListLayoutPreview, SessionListSample } from '@/components/settings/session/SessionListPreview';
+import { useTauriNotificationPermissionDiagnostics, type TauriNotificationPermissionDiagnosticsStatus } from '@/components/settings/notifications/useTauriNotificationPermissionDiagnostics';
+import { SessionListLayoutPreview } from '@/components/settings/session/SessionListPreview';
 import { ToolStylePreview, TranscriptLayoutPreview } from '@/components/settings/session/SessionSettingPreviews';
 import { THINKING_DISPLAY_CHOICES } from '@/components/settings/session/thinkingDisplayChoice';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -32,7 +35,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 
-import { buildPersonalizeListSample, PersonalizeStage } from './PersonalizeStage';
+import { PersonalizeStage } from './PersonalizeStage';
 import {
     PERSONALIZE_STEPS,
     STARTING_STYLES,
@@ -55,7 +58,7 @@ import {
 import type { PersonalizeFlow } from './usePersonalizeFlow';
 
 const GLASS_PRESETS: readonly GlassPreset[] = ['solid', 'auto', 'everywhere'];
-const ATTENTION_CHOICES: readonly AttentionPlacementChoice[] = ['off', 'withinGroups', 'global'];
+const ATTENTION_CHOICES: readonly AttentionPlacementChoice[] = ['both', 'top', 'inPlace'];
 
 /** A choice's section: its label, where the choice applies, and what it means. */
 function ChoiceSection(props: Readonly<{
@@ -156,7 +159,7 @@ export function LookChoices(props: Readonly<{ flow: Pick<PersonalizeFlow, 'draft
                         preview: <GlassPresetPreview preset={preset} settings={draft.glassSettings} palette={theme} />,
                     }))}
                 />
-                <GlassEffectiveStateLine inset="none" settings={draft.glass === 'custom' ? draft.glassSettings
+                <GlassEffectiveStateLine settings={draft.glass === 'custom' ? draft.glassSettings
                     : { ...draft.glassSettings, ...resolveGlassPresetSettingsDelta(draft.glassSettings, draft.glass) }} />
                 <View style={styles.inlineAction}>
                     <RoundButton
@@ -345,6 +348,7 @@ function ToolsStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
 
 function WorkStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
     const { flow } = props;
+    const { mark, words } = useSessionRowDisplay();
     return (
         <>
             <ChoiceSection title={t('personalize.listLayoutLabel')} scope="account" tiles>
@@ -358,7 +362,7 @@ function WorkStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
                     options={SESSION_LIST_LAYOUT_CHOICES.map((layout) => ({
                         id: layout,
                         title: personalizeLabels.listLayout(layout),
-                        preview: <SessionListLayoutPreview layout={`layout:${layout}`} />,
+                        preview: <SessionListLayoutPreview layout={layout} attention={flow.draft.attention} />,
                     }))}
                 />
             </ChoiceSection>
@@ -370,10 +374,10 @@ function WorkStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }>) {
                     testIdPrefix={`${props.testID}-rows`}
                     value={flow.draft.listDensity}
                     onChange={(next) => { if (next) flow.update({ listDensity: next }); }}
-                    options={(['detailed', 'cozy', 'narrow'] as const).map((density) => ({
+                    options={SESSION_ROW_LAYOUT_PRESETS.map((density) => ({
                         id: density,
                         title: personalizeLabels.listDensity(density),
-                        preview: <SessionListDensityPreview density={density} />,
+                        preview: <SessionRowLayoutPreview layout={{ preset: density }} mark={mark} words={words} />,
                     }))}
                 />
             </ChoiceSection>
@@ -396,13 +400,7 @@ function AttentionStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }
                     options={ATTENTION_CHOICES.map((placement) => ({
                         id: placement,
                         title: personalizeLabels.attention(placement),
-                        preview: (
-                            <View style={styles.listMiniatureViewport} pointerEvents="none">
-                                <View style={styles.listMiniatureCanvas}>
-                                    <SessionListSample density="narrow" groups={buildPersonalizeListSample(flow.draft.listLayout, placement)} width={280} />
-                                </View>
-                            </View>
-                        ),
+                        preview: <SessionListLayoutPreview layout={flow.draft.listLayout} attention={placement} />,
                     }))}
                 />
             </ChoiceSection>
@@ -412,14 +410,14 @@ function AttentionStep(props: Readonly<{ flow: PersonalizeFlow; testID: string }
 }
 
 type DeviceNotificationPermission = Readonly<{
-    status: 'checking' | 'granted' | 'notGranted' | 'unsupported';
+    status: TauriNotificationPermissionDiagnosticsStatus | 'unsupported';
     /** Asks the OS, framed in-app first. Only ever called from the explicit Allow button. */
     request: () => Promise<void>;
 }>;
 
 /** This device's OS notification permission, from the owner each host already uses. */
 function useDeviceNotificationPermission(): DeviceNotificationPermission {
-    const execution = useMountedActionExecution(useActiveServerAccountScope(), { openOnRequest: true });
+    const execution = useMountedActionExecution(useActiveServerAccountScope());
     const tauri = Platform.OS === 'web' && desktopHostKind() === 'tauri';
     const desktop = useTauriNotificationPermissionDiagnostics(tauri);
     const native = isPushNotificationRuntimeSupported();
@@ -429,7 +427,7 @@ function useDeviceNotificationPermission(): DeviceNotificationPermission {
         let cancelled = false;
         void readPushPermission().then((outcome) => {
             if (cancelled) return;
-            setNativeStatus(!outcome.ok || outcome.permission.status === 'unsupported' ? 'unsupported'
+            setNativeStatus(!outcome.ok ? 'error' : outcome.permission.status === 'unsupported' ? 'unsupported'
                 : outcome.permission.granted ? 'granted' : 'notGranted');
         });
         return () => { cancelled = true; };
@@ -451,7 +449,7 @@ function useDeviceNotificationPermission(): DeviceNotificationPermission {
     }, [execution.execute, execution.isCurrent]);
     if (tauri) {
         return {
-            status: desktop.status === 'error' ? 'notGranted' : desktop.status,
+            status: desktop.status,
             request: desktop.requestPermission,
         };
     }
@@ -467,7 +465,7 @@ function NotificationsStep(props: Readonly<{ flow: PersonalizeFlow; testID: stri
     }
     return (
         <>
-            {permission.status === 'granted' || permission.status === 'notGranted' ? (
+            {permission.status !== 'checking' ? (
                 <View testID={`${props.testID}-permission`} style={styles.permission}>
                     <Icon
                         name={permission.status === 'granted' ? 'check' : 'bell'}
@@ -475,9 +473,11 @@ function NotificationsStep(props: Readonly<{ flow: PersonalizeFlow; testID: stri
                         color={permission.status === 'granted' ? theme.colors.state.success.foreground : theme.colors.text.secondary}
                     />
                     <Text style={styles.permissionText}>
-                        {permission.status === 'granted' ? t('personalize.notificationsAllowed') : t('personalize.notificationsNotAllowed')}
+                        {permission.status === 'error'
+                            ? t('settingsNotifications.pushTroubleshooting.permission.runtimeUnavailableSubtitle')
+                            : permission.status === 'granted' ? t('personalize.notificationsAllowed') : t('personalize.notificationsNotAllowed')}
                     </Text>
-                    {permission.status === 'notGranted' ? (
+                    {permission.status !== 'granted' ? (
                         <RoundButton
                             testID={`${props.testID}-allow`}
                             size="small"
@@ -603,16 +603,6 @@ const styles = StyleSheet.create((theme) => ({
         width: STAGE_CANVAS.width,
         height: STAGE_CANVAS.height,
         transformOrigin: 'top left',
-    },
-    listMiniatureViewport: {
-        flex: 1,
-        overflow: 'hidden',
-    },
-    listMiniatureCanvas: {
-        width: 280,
-        transform: [{ scale: 0.5 }],
-        transformOrigin: 'top left',
-        paddingTop: theme.space.s8,
     },
     permission: {
         flexDirection: 'row',

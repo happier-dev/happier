@@ -212,7 +212,7 @@ describe('core e2e: daemon STT batch transcription', () => {
             const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
                 unwrapDataKeyRpcResult(
                     await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL}`,
+                        `${seeded.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
                         {
                             packId: sttPackId,
                         },

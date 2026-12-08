@@ -3,6 +3,7 @@ import { recordPromptPreparationFailure } from '@/agent/prompts/library/homeRead
 import { loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRoleOverrideMutationV1, type RoleOverrideMutationV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, PromptLibraryRowMutationV1Schema,
+  PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema,
   PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1,
   type PromptLibraryCatalogKeyV1, type PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -18,18 +19,16 @@ import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbac
 import { retainLegacyRoleArtifactsV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { normalizeAccountSettingsHistoryClientV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { randomBytes } from 'node:crypto';
+import { normalizeCliAccountSettingsHistoryAfterTransfer } from '@/settings/accountSettings/accountSettingsHistoryNormalization';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { captureSavedSecretReferencesForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { listSavedSecretReferenceCatalogRefsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ArtifactFolderActionPortV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
-import { runWithRequesterSessionCurrentnessCheckpoint, runWithoutRequesterSessionCurrentnessCheckpoint } from '@/daemon/sessionEncryption/requesterCurrentness';
+
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 /** Captures the incumbent Home/Account/key lifetime, without a parallel Settings publication. */
 export function createCliPromptLibraryStore(input: Readonly<{
@@ -39,15 +38,20 @@ export function createCliPromptLibraryStore(input: Readonly<{
   const base = (operation?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
   const scopeKey = runWithServerHttpBaseUrl(base, () => resolveAccountSettingsScopeKey(input.credentials));
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+  // Finite CLI operations own captured credentials even before Settings warms.
+  // Only a store borrowing an incumbent publication inherits that lifetime;
+  // later publication cannot retire or retarget a cold credential-bound store.
+  const usesActiveSnapshot = !operation && getActiveAccountSettingsSnapshot() !== null;
   const readSnapshot = () => operation ? operation.readSnapshot() : getActiveAccountSettingsSnapshot();
   const headers = { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
     'Content-Type': 'application/json' };
   const assertCurrent = () => {
     input.signal?.throwIfAborted();
-    if (readSnapshot()?.scopeKey !== scopeKey || (operation
-      ? operation.credentials.token !== input.credentials.token
-      : getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) {
-      throw Object.assign(new Error('Captured Prompt library Account retired'), { code: 'scope-retired' });
+    if (operation ? operation.readSnapshot()?.scopeKey !== scopeKey
+      || operation.credentials.token !== input.credentials.token
+      : usesActiveSnapshot && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
+        || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'Captured Prompt library Account retired' });
     }
   };
   const assertCredentialCurrent = async () => {
@@ -61,7 +65,8 @@ export function createCliPromptLibraryStore(input: Readonly<{
     const incumbent = readSnapshot();
     // A network read or durable cleanup receipt advances the existing Settings
     // owner, never a retired Account lifetime or an already newer winner.
-    if (incumbent?.scopeKey !== scopeKey || (!operation && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) return;
+    if (incumbent?.scopeKey !== scopeKey || (!operation && (!usesActiveSnapshot
+      || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken))) return;
     const next = { ...incumbent, source: 'network' as const, rawSettings: raw,
       settings: accountSettingsParse(raw), settingsVersion: version, loadedAtMs: Date.now() };
     if (operation) await operation.replaceAccountSettings(next);
@@ -106,7 +111,7 @@ export function createCliPromptLibraryStore(input: Readonly<{
     const catalog = await loadPromptLibraryCatalogV1({ ...context, signal: input.signal, ...options,
       readRows,
       skillMigration: {
-        writeRecord: value => runWithoutRequesterSessionCurrentnessCheckpoint(() => writeRecord(value)),
+        writeRecord: value => (() => writeRecord(value))(),
         readArtifact: ref => runWithServerHttpBaseUrl(base, async () => {
           if (ref.serverId !== undefined && ref.serverId !== base) {
             const capturedHomeId = input.credentials.requesterSessionCredentialScope?.serverId
@@ -120,16 +125,16 @@ export function createCliPromptLibraryStore(input: Readonly<{
           return result;
         }),
       },
-      ...(onReady ? { onReadyBeforeCleanup: async (catalog: PromptLibraryCatalogSnapshotV1) => runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
-        const admitted = await readStorageContext();
+      ...(onReady ? { onReadyBeforeCleanup: async (catalog: PromptLibraryCatalogSnapshotV1) => (async () => {
+        const admitted = await readStorageContext('identity');
         assertCurrent();
         if (admitted.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
         await onReady(catalog);
-      }) } : {}),
+      })() } : {}),
       transfer: {
-        readSourceSnapshot: () => runWithoutRequesterSessionCurrentnessCheckpoint(readSourceSnapshot),
-        initializeRecord: value => runWithoutRequesterSessionCurrentnessCheckpoint(() => writeRecord(value)),
-        replaceSource: async value => runWithoutRequesterSessionCurrentnessCheckpoint(async () => {
+        readSourceSnapshot: () => (readSourceSnapshot)(),
+        initializeRecords: value => (() => initializeRecords(value))(),
+        replaceSource: async value => (async () => {
           const current = await readStorageContext();
           if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });
           const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials,
@@ -143,8 +148,8 @@ export function createCliPromptLibraryStore(input: Readonly<{
           return response.success ? { status: 'applied', settingsVersion: response.version }
             : response.error === 'version-mismatch' ? { status: 'conflict', currentSettingsVersion: response.currentVersion }
               : { status: 'rejected' };
-        }),
-        retainLegacyRoleArtifacts: raw => runWithoutRequesterSessionCurrentnessCheckpoint(() => runWithServerHttpBaseUrl(base, async () => {
+        })(),
+        retainLegacyRoleArtifacts: raw => (() => runWithServerHttpBaseUrl(base, async () => {
           assertCurrent();
           const accountId = readAccountIdFromToken(input.credentials.token);
           if (!accountId) throw new Error('Account identity unavailable');
@@ -156,43 +161,38 @@ export function createCliPromptLibraryStore(input: Readonly<{
           } });
           assertCurrent();
           return receipts;
-        })),
-        normalizeHistory: value => runWithoutRequesterSessionCurrentnessCheckpoint(() => normalizeAccountSettingsHistoryClientV1({ destinationAuthority: value, ports: {
-          request: (path, value) => requestResponse(path, value.body),
-          readCurrentness: () => fetchAccountEncryptionCurrentness({ token: input.credentials.token, serverBaseUrl: base,
-            authorizationHeaders: headers, signal: input.signal }),
+        }))(),
+        normalizeHistory: value => normalizeCliAccountSettingsHistoryAfterTransfer({
+          credentials: input.credentials,
+          serverBaseUrl: base,
           isCurrent: async () => { try { await assertCredentialCurrent(); return true; } catch { return false; } },
-          resolveTransferMaterial: async mode => {
-            const current = await readStorageContext();
-            if (current.mode !== mode) throw new Error('Account history mode changed');
-            return current.material;
-          },
-          openSnapshot: async content => (await parseSettingsFromContent({ content, credentials: input.credentials,
-            emptyEnvelopeKind: content.t === 'plain' ? 'plain' : 'encrypted' })).raw,
-          resealSnapshot: (raw, recorded) => {
-            if (recorded.t === 'plain') return { t: 'plain', v: raw };
-            const encryption = input.credentials.encryption;
-            if (!encryption) throw new Error('Account history encryption material unavailable');
-            const material = encryption.type === 'legacy' ? { type: 'legacy' as const, secret: encryption.secret }
-              : { type: 'dataKey' as const, machineKey: encryption.machineKey };
-            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', material,
-              payload: raw, randomBytes: length => new Uint8Array(randomBytes(length)) }) };
-          },
-          unavailable: (_status, message) => { throw new Error(message); },
-        } })),
+          ...(input.signal ? { signal: input.signal } : {}),
+          destinationAuthority: value,
+        }),
       } });
     return { context, catalog };
   };
-  const readPromptLibraryCatalog = async (...args: Parameters<typeof preparePromptLibraryCatalog>) => {
+  const publishSelectedSkillRules = async (catalog: PromptLibraryCatalogSnapshotV1,
+    launchRead: (() => boolean) | undefined) => {
+    if (!launchRead?.() || !operation) return;
+    const snapshot = operation.readSnapshot();
+    if (snapshot) await operation.commitPromptLibraryCatalog({ expectedSettingsVersion: snapshot.settingsVersion, catalog, launchRead });
+  };
+  const readPromptLibraryCatalog = async (onReady?: Parameters<typeof preparePromptLibraryCatalog>[0],
+    options?: Readonly<{ maintainSource?: false; demandKey?: 'skill-rules' }>) => {
+    const { demandKey, ...preparationOptions } = options ?? {};
+    const launchRead = demandKey && operation?.captureLaunchCatalogRead?.('skillRules');
     // Only reads share requester evidence. Every transfer/migration callback
     // above that can publish or mutate leaves preparation before its fences.
-    const { context, catalog } = await runWithRequesterSessionCurrentnessCheckpoint(() => preparePromptLibraryCatalog(...args), { readOnly: true });
-    const admitted = await readStorageContext();
+    const { context, catalog } = await (() => preparePromptLibraryCatalog(onReady, preparationOptions))();
+    const admitted = await readStorageContext('identity');
     assertCurrent();
-    return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
+    const observed = admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
+    await publishSelectedSkillRules(observed, launchRead);
+    return observed;
   };
   const readSourceSnapshot = async () => {
-    const context = await readStorageContext();
+    const context = await readStorageContext('identity');
     const source = await readAccountSettingsV2Raw({ credentials: input.credentials, signal: input.signal, deps: {
       resolveAccountEncryptionMode: async () => context.mode,
       fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await request('/v2/account/settings')),
@@ -201,16 +201,19 @@ export function createCliPromptLibraryStore(input: Readonly<{
     await publishObservedSource(source.raw, source.version);
     return { ...source, ...context };
   };
+  const sealRecord = async (context: Awaited<ReturnType<typeof readStorageContext>>, record: PromptLibraryRecordV1) => {
+      const references=record.key==='registry-sources'?listSavedSecretReferenceCatalogRefsV1({profileRecords:[],registrySources:record.value}).map(ref=>ref.secretId):[];
+      const proofs=references.length?await runWithServerHttpBaseUrl(base,()=>captureSavedSecretReferencesForOperation({expectedScopeKey:scopeKey,
+        references:references.filter(ref=>parseSavedSecretRefV1(ref).kind==='shared_resource'),operationContext:operation,signal:input.signal})):null;
+      return { content: sealPromptLibraryContentV1({ ...context, record }),
+        ...(proofs?{referencedSavedSecretIds:references,savedSecretRevisions:proofs.savedSecretRevisions}:{}) };
+  };
   const writeRecord = async (value: Readonly<{ record: PromptLibraryRecordV1; expectedRevision: number | 'absent'; sourceSettingsVersion?: number }>) => {
       const context = await readStorageContext();
       if (value.expectedRevision === 'absent' && value.sourceSettingsVersion === undefined) throw new Error('source-currentness-unavailable');
-      const references=value.record.key==='registry-sources'?listSavedSecretReferenceCatalogRefsV1({profileRecords:[],registrySources:value.record.value}).map(ref=>ref.secretId):[];
-      const proofs=references.length?await runWithServerHttpBaseUrl(base,()=>captureSavedSecretReferencesForOperation({expectedScopeKey:scopeKey,
-        references:references.filter(ref=>parseSavedSecretRefV1(ref).kind==='shared_resource'),operationContext:operation,signal:input.signal})):null;
+      const sealed = await sealRecord(context, value.record);
       await assertCredentialCurrent();
-      const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision,
-        content: sealPromptLibraryContentV1({ ...context, record: value.record }),
-        ...(proofs?{referencedSavedSecretIds:references,savedSecretRevisions:proofs.savedSecretRevisions}:{}),
+      const mutation = PromptLibraryRowMutationV1Schema.parse({ expectedRevision: value.expectedRevision, ...sealed,
         ...(value.sourceSettingsVersion === undefined ? {} : { sourceSettingsVersion: value.sourceSettingsVersion }) });
       const response = PromptLibraryRowMutationResponseV1Schema.safeParse(await request(
         `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(value.record.key)}`, mutation));
@@ -218,9 +221,24 @@ export function createCliPromptLibraryStore(input: Readonly<{
       if (response.data.status === 'updated') catalogReads.clear();
       return response.data;
   };
+  /** Every absent row's first authority in one Account write. */
+  const initializeRecords = async (value: Readonly<{ records: readonly PromptLibraryRecordV1[]; sourceSettingsVersion: number }>) => {
+      const context = await readStorageContext();
+      const rows = [];
+      for (const record of value.records) rows.push({ key: record.key, ...await sealRecord(context, record) });
+      await assertCredentialCurrent();
+      const initialization = PromptLibraryRowsInitializationV1Schema.parse({ sourceSettingsVersion: value.sourceSettingsVersion, rows });
+      const response = PromptLibraryRowsInitializationResponseV1Schema.safeParse(await request(PROMPT_LIBRARY_ROWS_ROUTE_V1, initialization));
+      if (!response.success) throw Object.assign(new Error('Prompt library initialization outcome is unknown'), { code: 'outcome_unknown' });
+      if (response.data.status === 'updated') catalogReads.clear();
+      return response.data;
+  };
   // Join only concurrent reads in this captured store and cancellation lifetime. Nothing is retained
   // after settlement: the next invocation observes new rows, including remote edits/deletions.
-  const catalogReads = new Map<AbortSignal | undefined, Promise<PromptLibraryCatalogSnapshotV1>>();
+  const catalogReads = new Map<AbortSignal | undefined, Readonly<{
+    catalog: Promise<PromptLibraryCatalogSnapshotV1>;
+    launchRead?: () => boolean;
+  }>>();
   const readCatalog: ArtifactFolderActionPortV1['readCatalog'] = async (signal = input.signal, key = 'folders') => {
     assertCurrent(); signal?.throwIfAborted();
     const transport: Readonly<{ readPromptLibraryCatalog: typeof readPromptLibraryCatalog; readSourceSnapshot: typeof readSourceSnapshot }> =
@@ -228,12 +246,18 @@ export function createCliPromptLibraryStore(input: Readonly<{
       : createCliPromptLibraryStore({ ...input, signal });
     let pending = catalogReads.get(signal);
     if (!pending) {
-      const owned = transport.readPromptLibraryCatalog(undefined, { maintainSource: false })
-        .finally(() => { if (catalogReads.get(signal) === owned) catalogReads.delete(signal); });
+      const launchRead = operation?.captureLaunchCatalogRead?.('skillRules');
+      const owned = {
+        launchRead,
+        catalog: transport.readPromptLibraryCatalog(undefined, { maintainSource: false })
+          .finally(() => { if (catalogReads.get(signal) === owned) catalogReads.delete(signal); }),
+      };
       catalogReads.set(signal, owned);
       pending = owned;
     }
-    const catalog = await pending;
+    const catalog = await pending.catalog;
+    assertCurrent(); signal?.throwIfAborted();
+    if (key === 'skill-rules') await publishSelectedSkillRules(catalog, pending.launchRead);
     assertCurrent(); signal?.throwIfAborted();
     const occupied = (catalog.status === 'ready' || catalog.status === 'partial') &&
       (catalog.rows.some(row => row.record.key === key) || catalog.tombstones.some(row => row.key === key) ||

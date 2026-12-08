@@ -1,4 +1,5 @@
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,11 +23,141 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { createCliActionExecutorFromCredentials } from '../createCliActionExecutorFromCredentials';
 import { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createCurrentSessionProjectionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { DaemonProviderConnectionViewV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 describe('Provider default preference Action at its Account Settings boundary', () => {
   const originalRequirement = configuration.clientEncryptionRequirement;
   const originalActiveServerDir = configuration.activeServerDir;
   let directory: string | undefined;
+  it('prepares machine endpoint confirmation with the admitted mutation purpose and leaves cancellation unwritten', async () => {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'provider-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'providers.connections.endpoint.set', requestId: 'set-endpoint', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } });
+    const connection = DaemonProviderConnectionViewV1Schema.parse({ connectionId: 'pc_closed_port', contributionKey: null,
+      displayName: 'Own source', providerName: 'Custom', icon: null, role: 'named', displayNameMode: 'custom',
+      sourceStatus: 'available', probeCapability: 'catalog', manualModelPolicy: 'allowed', compatibility: [],
+      grants: { accountEnabled: false, enabledMachineIds: [] }, credential: null,
+      endpoints: [{ endpointTemplateId: 'openai-responses', protocol: 'openai-responses',
+        baseUrl: 'http://127.0.0.1:1/v1', defaultBaseUrl: 'http://127.0.0.1:1/v1', effectiveSource: 'template' }],
+      scope: 'machine', authorized: true, authorizationError: null, revision: 0,
+      runtime: { health: 'not_checked', modelCount: null, checkedAt: null },
+    });
+    const previews: unknown[] = [];
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {},
+      }),
+      presentUserActionConfirmation: async input => { previews.push(input.preview); return false; },
+      providerActionExecute: createCliProviderActionExecuteV1({ credentials: { token: 'owner', encryption: null },
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+        // Home/Machine delivery is the system boundary. Its effect policy stays real.
+        callMachineAction: async input => {
+          const binding = input.context?.externalActionExecutionAuthorization?.binding;
+          if (binding && (input.effectActionId !== binding.actionId
+            || resolveMachineRpcExternalActionEffectV1(input.method, binding,
+              { machineId: input.machineId, installationId: 'installation' }) !== input.effectActionId)) {
+            throw Object.assign(new Error('Action purpose refused'), { code: 'action_forbidden', status: 401 });
+          }
+          if (input.method !== RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE) throw new Error('Cancelled policy must not write');
+          return { status: 'success', connections: [connection], available: [], discoveryCandidates: [],
+            diagnosticsTruncated: false, diagnostics: [], availableTruncated: false };
+        } }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
+      externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target } as const;
+    // Control: an ordinary standalone describe still reaches the same network boundary.
+    expect(await executor.execute('providers.connections.describe', { machineId: 'machine', connectionId: connection.connectionId },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' }))
+      .toMatchObject({ ok: true, result: { connections: [{ connectionId: connection.connectionId }] } });
+    const canceled = await executor.execute('providers.connections.endpoint.set', { action: 'setEndpointOverride',
+      machineId: 'machine', connectionId: connection.connectionId, expectedRevision: 0, scope: 'machine',
+      endpointTemplateId: 'openai-responses', baseUrl: 'http://127.0.0.1:49997/v1' }, context);
+    expect(canceled, JSON.stringify(canceled))
+      .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(previews).toMatchObject([{ providerEndpointPolicyReview: { scope: 'machine', machineId: 'machine',
+      before: { baseUrl: 'http://127.0.0.1:1/v1' }, after: { baseUrl: 'http://127.0.0.1:49997/v1' } } }]);
+  });
+  it.each(['owner', 'missing'] as const)('reads the %s Session binding through authenticated MCP Action dispatch', async scenario => {
+    const credentials = { token: 'binding-reader-token', encryption: null };
+    const launchBinding = { v: 1, connectionId: 'pc_work', contributionKey: null, connectionRevision: 3,
+      protocol: 'openai-responses', materialization: 'engineConfig', compatibilityFingerprint: 'compatible',
+      bindingSecurityFingerprint: 'old-cli-binding', displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
+        connectionRole: 'named', connectionDisplayNameMode: 'custom' } } as const;
+    const selection = SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 5,
+      ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_work', modelId: 'model-a' } }).ref;
+    const metadata = { ...createTestMetadata({ machineId: 'machine-a' }), providerBindingV1: launchBinding,
+      modelSelectionIntentV1: { v: 1, updatedAt: 5, selection } };
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected valid owner metadata fixture');
+    const session = createCurrentSessionProjectionRecordFixture({ id: 'binding-session', encryptionMode: 'plain',
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })), metadataLayoutVersion: 1, share: null,
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+    vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+      expect(options?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (path === '/v2/sessions/binding-session') return scenario === 'missing'
+        ? { status: 404, data: { error: 'Session not found' } } : { status: 200, data: V2SessionByIdResponseSchema.parse({ session }) };
+      throw new Error(`Unexpected binding Action HTTP read: ${path}`);
+    });
+    const paired: unknown[] = [];
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      providerActionExecute: createCliProviderActionExecuteV1({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+        callMachineAction: async input => { paired.push(input.request);
+          return { status: 'changed', nextBindingSecurityFingerprint: 'new-cli-binding' }; } }),
+    });
+    const result = await executor.execute('providers.binding.status', { machineId: 'machine-a', sessionId: session.id },
+      { surface: 'mcp', authority: 'account_automation', serverId: 'home' });
+    if (scenario === 'owner') {
+      expect(result).toEqual({ ok: true, result: { status: 'changed', nextBindingSecurityFingerprint: 'new-cli-binding',
+        providerBindingSecurityChangeConfirmationV1: { v: 1, sessionId: session.id, connectionId: 'pc_work',
+          previousBindingSecurityFingerprint: 'old-cli-binding', nextBindingSecurityFingerprint: 'new-cli-binding' } } });
+      expect(paired).toEqual([{ machineId: 'machine-a', agentTargetKey: selection.agentTargetKey,
+        selection: { v: 1, updatedAt: 5, ref: selection }, launchBinding }]);
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
+      expect(paired).toEqual([]);
+    }
+  });
+  it('projects a Team batch without loading the recipient personal catalog across CLI and MCP', async () => {
+    const credentials = { token: 'recipient-token', encryption: null };
+    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
+      snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
+      serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true });
+    const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Team batches do not need the personal catalog'));
+    const execute = createCliProviderActionExecuteV1({ credentials, operationContext,
+      serverId: 'home', serverHttpBaseUrl: 'https://home.test',
+      projectModelsForAccount: async () => { throw new Error('Team batches belong to the worker projection'); },
+      // Machine RPC is the only substituted execution boundary.
+      callMachineAction: async input => {
+        expect(input.request).toMatchObject({ teamCredentialResources: [] });
+        return { status: 'success', agentTargetKey: 'agent:happier.agent.codex/codex', groups: [], teamCredentialResources: [] };
+      } });
+    for (const surface of ['cli', 'mcp'] as const) {
+      expect(await execute({ actionId: 'providers.models.projection', input: {
+        machineId: 'worker-machine', agentTargetKey: 'agent:happier.agent.codex/codex', teamCredentialResources: [],
+      } }, { surface, serverId: 'home' })).toMatchObject({ ok: true, result: { status: 'success', teamCredentialResources: [] } });
+    }
+    expect(http).not.toHaveBeenCalled();
+    expect(operationContext.readSnapshot()?.providerConnectionsCatalog).toBeUndefined();
+  });
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -62,6 +193,7 @@ describe('Provider default preference Action at its Account Settings boundary', 
       .map(scenario => ({ scenario, surface: 'cli' as const })),
     { scenario: 'present' as const, surface: 'mcp' as const },
   ])('executes standalone source visibility through the public frontend: $scenario / $surface', async ({ scenario, surface }) => {
+    installAxiosRequestMethodAdapter();
     directory = await mkdtemp(join(tmpdir(), 'happier-provider-action-'));
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'auto');
     Object.assign(configuration, { clientEncryptionRequirement: 'follow_account', activeServerDir: directory });
@@ -100,6 +232,7 @@ describe('Provider default preference Action at its Account Settings boundary', 
       expect(new URL(String(url)).origin).toBe(serverUrl);
       expect(options?.headers).toMatchObject({ Authorization: `Bearer ${credentials.token}` });
       const path = new URL(String(url)).pathname;
+      if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: { v: 1, rows: [] } };
       if (path === ACCOUNT_SECURITY_PATH_V1) return { status: 404, data: {} };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
         mode: 'plain', version: 1, settingsVersion: 4, signingKeyFingerprint: null,
@@ -134,28 +267,29 @@ describe('Provider default preference Action at its Account Settings boundary', 
       serverId: 'provider-home', serverApiUrl: serverUrl, serverIdentityId: 'provider-home-identity',
       readCredentials: async () => currentCredentials,
     });
+    const requestId = `provider-visibility-${scenario}-${surface}`;
     const result = await executor.execute('providers.models.source_visibility.set',
       { action: 'setConnectionVisibility', connectionId: 'pc_a', shown: false },
-      { surface, serverId: 'provider-home', actionCaller: { kind: 'host' } });
+      { surface, serverId: 'provider-home', actionCaller: { kind: 'host' }, actionRequestId: requestId });
     expect(source).toEqual(originalSource);
     if (scenario === 'ack-after-retirement') expect(getActiveAccountSettingsSnapshot()).toEqual(replacementSnapshot);
     if (scenario === 'absent') {
       expect(result).toEqual({ ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable',
-        details: { status: 'unavailable', reason: 'authority-not-confirmed' } });
+        details: { status: 'unavailable', reason: 'authority-not-confirmed' }, requestId });
       expect(post).not.toHaveBeenCalled();
       return;
     }
     if (scenario === 'retired') {
-      expect(result).toEqual({ ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' });
-      expect(post).not.toHaveBeenCalled();
-      return;
+      // This finite invocation was admitted with its original credential. A
+      // later ambient credential change does not replace that captured caller.
+      expect(currentCredentials).toBe(replacementCredentials);
     }
     expect(result).toEqual(scenario === 'conflict'
-      ? { ok: false, errorCode: 'provider_catalog_conflict', error: 'provider_catalog_conflict',
-        details: { status: 'conflict', revision: 8 } }
+      ? { ok: false, errorCode: 'provider_connection_changed', error: 'provider_connection_changed',
+        details: createProviderErrorV1('provider_connection_changed', { connectionId: 'pc_a' }), requestId }
       : scenario === 'unknown' || scenario === 'invalid-ack'
       ? { ok: false, errorCode: 'provider_catalog_outcome_unknown', error: 'provider_catalog_outcome_unknown',
-        details: { status: 'outcome_unknown' } }
+        details: { status: 'outcome_unknown' }, requestId }
       : { ok: true, result: { status: 'updated' } });
     expect(submitted).toEqual([{ expectedRevision: 7,
       content: { t: 'plain', v: { ...catalog, modelPickerVisibilityByConnectionId: { pc_b: true, pc_a: false } } },

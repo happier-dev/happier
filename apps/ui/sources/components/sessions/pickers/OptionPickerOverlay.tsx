@@ -1,11 +1,12 @@
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
+import type { SurfaceAddress } from '@happier-dev/plugin-ui';
+import type { CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
+import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presentation';
+import { Platform, Pressable, ScrollView, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Switch } from '@/components/ui/forms/Switch';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import {
     SELECTION_LIST_CARD_COLUMN_GAP_PX,
@@ -13,36 +14,34 @@ import {
     type SelectionListColumnsLayout,
     type SelectionListHeightBehavior,
     type SelectionListOption,
-    type SelectionListSectionDescriptor,
+    type SelectionListKeyboardHint,
+    type SelectionListQuickActionShortcut,
 } from '@/components/ui/selectionList';
+import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from '@/components/ui/selectionList/_constants';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import type {
     SessionConfigOptionControl,
     SessionConfigOptionValueId,
 } from '@/sync/domains/sessionControl/configOptionsControl';
-import {
-    isBooleanConfigOptionType,
-    resolveBooleanConfigOptionNextValue,
-    resolveBooleanConfigOptionValue,
-} from '@/sync/domains/sessionControl/configOptionsControl';
 import { t } from '@/text';
-import { Icon } from '@/components/ui/icons/Icon';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
-
-type WebHoverablePressableState = Readonly<{
-    pressed: boolean;
-    hovered?: boolean;
-}>;
+import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
+import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { OptionPickerPaneRow, OptionPickerPaneRowContent, optionPickerPaneRowStyles } from './OptionPickerPaneRow';
+import { OptionPickerPaneSlotsContext } from './optionPickerPaneSlots';
+import { optionPickerOptionKey, useOptionPickerSections } from './optionPickerSections';
+import { OptionPickerSelectedControls } from './OptionPickerSelectedControls';
+import { OPTION_PICKER_LIST_TEXT_INSET_PX, OptionPickerSelectedControlsContext, type OptionPickerSelectedBand } from './optionPickerSelectedControlsState';
+export type { OptionPickerSelectedBand } from './optionPickerSelectedControlsState';
+export { OptionPickerBandRow } from './OptionPickerSelectedControls';
 
 const CUSTOM_EDITOR_ESCAPE_PRIORITY = ESCAPE_LAYER_PRIORITIES.modal + 1;
 
-/**
- * No config option value normalizes to the empty string, so this highlights nothing — used when
- * an override forces a value this option has no segment for.
- */
-const NO_SEGMENT_HIGHLIGHTED = '';
+const SELECTED_OPTION_CONTROLS = <OptionPickerSelectedControls />;
 
 /**
  * Glyph square for the favourite star, in list rows and in a card's corner
@@ -68,10 +67,29 @@ const OPTION_INDICATOR_GAP_PX = 6;
  * header's own text; the real press target comes from the frame.
  */
 const HEADER_GLYPH_BOX_PX = 24;
-const HEADER_GLYPH_SIZE_PX = 16;
+/** The list rows' check glyph, so the header's glyphs read in the same column and weight as the rows' marks. */
+const HEADER_GLYPH_SIZE_PX = ICON_SIZE.sm;
 
-/** Gap inside `titleRowActions`, and so the refresh control's horizontal budget. */
-const TITLE_ROW_ACTION_GAP_PX = 4;
+/**
+ * Gap inside `titleRowActions`, and so the refresh control's horizontal budget. The boxes touch: each glyph keeps
+ * its own box's air, so a caller's favourite and the refresh read as one pair (owner 2026-11-10, PHONE-POPOVERS).
+ */
+const TITLE_ROW_ACTION_GAP_PX = 0;
+
+/**
+ * The metrics a caller's header action (`headerAccessory`) takes so it sits beside the refresh control as its twin.
+ */
+export const OPTION_PICKER_HEADER_ACTION_METRICS = Object.freeze({
+    boxPx: HEADER_GLYPH_BOX_PX,
+    glyphPx: HEADER_GLYPH_SIZE_PX,
+    interactiveTargetGapPx: TITLE_ROW_ACTION_GAP_PX,
+});
+
+/**
+ * A list's header actions end in the rows' check column: the last glyph's box hangs past the text edge by the air
+ * around its glyph, so the glyph centres over the check (a 16 glyph on the row's trailing padding).
+ */
+const LIST_HEADER_ACTIONS_END_OVERHANG_PX = (HEADER_GLYPH_BOX_PX - ICON_SIZE.sm) / 2;
 
 /**
  * The two-up card grid of the engine detail pane (0.2's model grid), opted into per caller.
@@ -96,14 +114,25 @@ const ENGINE_PANE_COLUMNS: SelectionListColumnsLayout = {
 
 export type OptionPickerOption<TValue = string> = Readonly<{
     value: TValue;
+    /**
+     * A status row's own identity (it has no value): the source it speaks for, so several sources' rows can
+     * share one section (the folded "Unavailable (n)" group) without collapsing into one.
+     */
+    key?: string;
     label: string;
     /** Quiet text after the label ("· via DeepSeek") that tells apart rows with the same name; searchable. */
     labelSuffix?: string;
     /** Search aliases that need not be displayed, such as a model's exact native id. */
     searchText?: string;
     icon?: React.ReactNode;
+    /** Informational content beside the title, through SelectionList's measured title slot. */
+    titleAccessory?: React.ReactNode;
     trailingStatusIcon?: React.ReactNode;
+    /** Where a default came from ("Team default"), quiet text in the trailing slot; picker rows only, never chips. */
+    attribution?: string | null;
     description?: string;
+    /** Item's existing text allowance; 0 shows the complete description. */
+    descriptionLines?: number;
     /**
      * A richer rendering of `description` (a purpose line over an engine line with its mark).
      * `description` stays the searchable plain text.
@@ -118,12 +147,16 @@ export type OptionPickerOption<TValue = string> = Readonly<{
 export type OptionPickerSection<TValue = string> = Readonly<{
     id: string;
     title?: string;
+    /** One closed disclosure row until pressed (`SelectionListSection.collapsible`). */
+    collapsible?: boolean;
     options: ReadonlyArray<OptionPickerOption<TValue>>;
 }>;
 
 export type OptionPickerProbeState = Readonly<{
     phase: 'idle' | 'loading' | 'refreshing';
     failed?: boolean;
+    refreshErrorMessage?: string;
+    failureCause?: CapabilityInvokeFailure['failureCause'];
     onRefresh?: () => void;
     refreshAccessibilityLabel?: string;
     loadingAccessibilityLabel?: string;
@@ -133,6 +166,7 @@ export type OptionPickerProbeState = Readonly<{
 export type OptionPickerFavoriteOptions<TValue = string> = Readonly<{
     /** Stable value keys, never display labels. */
     values: ReadonlySet<string>;
+    shortcutSlotByKey?: ReadonlyMap<string, number>;
     isFavoritable?: (option: OptionPickerOption<TValue>) => boolean;
     onToggle: (option: OptionPickerOption<TValue>) => void;
     getAccessibilityLabel?: (option: OptionPickerOption<TValue>, isFavorite: boolean) => string;
@@ -159,7 +193,11 @@ type CustomValueCompatibility<TValue> = TValue extends string
         | CustomValueEnabled<TValue>;
 
 export type OptionPickerOverlayProps<TValue = string> = Readonly<{
+    themeSurface?: ThemeSelectionSurfaceBinding;
+    selectedOptionControlsSurface?: SurfaceAddress;
     title: string;
+    /** Before the title (the way back while one source is browsed). */
+    titleLeading?: React.ReactNode;
     effectiveLabel?: string;
     notes?: ReadonlyArray<string>;
     summary?: React.ReactNode;
@@ -170,6 +208,8 @@ export type OptionPickerOverlayProps<TValue = string> = Readonly<{
     options: ReadonlyArray<OptionPickerOption<TValue>>;
     sections?: ReadonlyArray<OptionPickerSection<TValue>>;
     selectedValue: TValue;
+    /** No row reads as chosen: the picker writes to several targets whose values differ (Mixed). */
+    nothingSelected?: boolean;
     /**
      * Controlled multi-selection for policy/catalog surfaces. The incumbent
      * `selectedValue` remains the single-selection/custom-value owner; callers
@@ -179,6 +219,8 @@ export type OptionPickerOverlayProps<TValue = string> = Readonly<{
     getValueKey?: (value: TValue) => string;
     /** Says there is nothing to choose (shown only with no options); a search that matches none says "No matches". */
     emptyText: string;
+    /** An owning source's typed failure replaces the settled empty verdict. */
+    emptyContent?: React.ReactNode;
     customLabel?: string;
     customDescription?: string;
     searchPlaceholder?: string;
@@ -187,6 +229,8 @@ export type OptionPickerOverlayProps<TValue = string> = Readonly<{
     favoriteOptions?: OptionPickerFavoriteOptions<TValue>;
     selectedOptionControls?: ReadonlyArray<SessionConfigOptionControl>;
     onSelectOptionControlValue?: (configId: string, valueId: SessionConfigOptionValueId) => void;
+    /** Rows and notes the selected option's band carries beyond its own option controls (lab A2). */
+    selectedOptionBand?: OptionPickerSelectedBand;
     onSelect: (value: TValue) => void;
     probe?: OptionPickerProbeState;
     fillAvailableSpace?: boolean;
@@ -195,6 +239,9 @@ export type OptionPickerOverlayProps<TValue = string> = Readonly<{
     heightBehavior?: SelectionListHeightBehavior;
     autoFocusInputOnWeb?: boolean;
     onRequestClose?: () => void;
+    quickActionShortcuts?: readonly SelectionListQuickActionShortcut[];
+    /** The keys-only footer (↑↓ Move · ↵ Choose …). SelectionList shows it only with a hardware keyboard. */
+    footerHints?: readonly SelectionListKeyboardHint[];
     favoriteActionVisibility?: 'selected-or-favorite' | 'all';
     /**
      * Lay the options out as a two-up card grid when the surface is wide enough.
@@ -211,98 +258,16 @@ function defaultValueKey<TValue>(value: TValue): string {
     return value;
 }
 
-function SelectedOptionControls(props: Readonly<{
-    controls: ReadonlyArray<SessionConfigOptionControl>;
-    onSelect?: (configId: string, valueId: SessionConfigOptionValueId) => void;
-}>) {
-    if (props.controls.length === 0) return null;
-    return (
-        <View style={styles.inlineSelectedControls}>
-            {props.controls.map((control) => {
-                const option = control.option;
-                const controlAccessibilityLabel = t('modelPickerOverlay.optionControlA11y', {
-                    name: option.name,
-                });
-                const overriddenBy = control.disabled === true ? control.disabledByOptionName : undefined;
-                // The override note REPLACES the description: it is the operative fact about the
-                // control right now, and stacking both in a 9pt block just buries it.
-                const secondaryText = overriddenBy
-                    ? t('agentInput.acp.optionOverriddenBy', { name: overriddenBy })
-                    : option.description;
-                const secondaryTestID = overriddenBy
-                    ? `model-picker-overlay-selected-option-control-overridden:${option.id}`
-                    : undefined;
-                const secondary = secondaryText ? (
-                    <Text testID={secondaryTestID} style={styles.selectedControlDescription}>{secondaryText}</Text>
-                ) : null;
+/**
+ * Whether the list's quick-action modifier (Command or Control) is held, as SelectionList reports it.
+ * A context, so holding the key repaints only the slot hints and never rebuilds the option sections.
+ */
+const OptionPickerModifierHeldContext = React.createContext(false);
 
-                if (isBooleanConfigOptionType(option.type)) {
-                    const boolValue = resolveBooleanConfigOptionValue(
-                        option,
-                        String(control.effectiveValue) as SessionConfigOptionValueId,
-                    );
-                    return (
-                        <View
-                            key={option.id}
-                            testID={`model-picker-overlay-selected-option-control:${option.id}`}
-                            style={styles.selectedControlRow}
-                        >
-                            <View style={styles.selectedControlTextBlock}>
-                                <Text style={styles.selectedControlTitle}>{option.name}</Text>
-                                {secondary}
-                            </View>
-                            <Switch
-                                testID={`model-picker-overlay-selected-option-control-switch:${option.id}`}
-                                accessibilityLabel={controlAccessibilityLabel}
-                                value={boolValue}
-                                disabled={control.disabled === true}
-                                onValueChange={(next) => {
-                                    if (control.disabled === true) return;
-                                    props.onSelect?.(
-                                        option.id,
-                                        resolveBooleanConfigOptionNextValue(option, next),
-                                    );
-                                }}
-                                compact
-                            />
-                        </View>
-                    );
-                }
-
-                // While overridden, show what the agent is ACTUALLY running — not the stored
-                // value, which is the lie. When the forced value is not one of this option's
-                // choices the control dims with nothing highlighted rather than pointing at a
-                // segment that does not exist.
-                const highlightedValue = control.disabled === true
-                    ? control.overriddenEffectiveValue ?? NO_SEGMENT_HIGHLIGHTED
-                    : control.effectiveValue;
-                return (
-                    <View
-                        key={option.id}
-                        testID={`model-picker-overlay-selected-option-control:${option.id}`}
-                        style={styles.selectedControlGroup}
-                    >
-                        <Text style={styles.selectedControlTitle}>{option.name}</Text>
-                        {secondary}
-                        <SegmentedTabBar
-                            role="radiogroup"
-                            tabs={(option.options ?? []).map((choice) => ({ id: choice.value, label: choice.name }))}
-                            activeTabId={highlightedValue}
-                            disabled={control.disabled === true}
-                            onSelectTab={(tabId) => {
-                                if (control.disabled === true) return;
-                                props.onSelect?.(option.id, tabId as SessionConfigOptionValueId);
-                            }}
-                            testIDPrefix={`model-picker-overlay-selected-option-control-option:${option.id}`}
-                            accessibilityLabel={controlAccessibilityLabel}
-                            compact
-                            activeLabelStyle={Typography.default('semiBold')}
-                        />
-                    </View>
-                );
-            })}
-        </View>
-    );
+/** A favourite's shortcut digit at the end of its name line, drawn only while the modifier is held. */
+function FavoriteSlotHint(props: Readonly<{ slot: number; testID: string }>) {
+    const held = React.useContext(OptionPickerModifierHeldContext);
+    return held ? <KeyHint label={String(props.slot)} testID={props.testID} /> : null;
 }
 
 function OptionTrailingAccessory<TValue>(props: Readonly<{
@@ -339,6 +304,10 @@ function OptionTrailingAccessory<TValue>(props: Readonly<{
             pointerEvents="box-none"
             style={props.card ? styles.optionCardIndicatorStacked : styles.optionCardIndicator}
         >
+            {props.option.attribution ? (
+                <Text testID={`${props.optionTestIDPrefix}-attribution:${props.valueKey}`} numberOfLines={1}
+                    style={styles.optionAttribution}>{props.option.attribution}</Text>
+            ) : null}
             {(props.selected && props.drawsSelectionMark) || props.option.trailingStatusIcon ? (
                 <View
                     testID={`model-picker-overlay-option-selection-status:${props.valueKey}`}
@@ -391,7 +360,14 @@ function OptionTrailingAccessory<TValue>(props: Readonly<{
 }
 
 export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayProps<TValue>) {
+    if (props.selectedValues !== undefined && (props.selectedOptionControls?.length ?? 0) > 0) {
+        throw new Error('SelectionList multiple selection cannot be combined with expandedContent');
+    }
     const { theme } = useUnistyles();
+    // Phones recompose: a two-up grid on a phone sheet cuts the descriptions that tell models apart,
+    // so the grid is a wide-surface layout only, whatever a phone's measured pane would fit.
+    const { width: windowWidth } = useWindowDimensions();
+    const multiColumn = props.multiColumn === true && !isMobileLayoutWidth(windowWidth);
     const getValueKey = props.getValueKey ?? defaultValueKey<TValue>;
     const selectedValueKey = getValueKey(props.selectedValue);
     const selectedValueKeys = React.useMemo(
@@ -400,10 +376,18 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
             : new Set(props.selectedValues.map((value) => getValueKey(value))),
         [getValueKey, props.selectedValues],
     );
-    const notes = props.probe?.failed
-        ? [...(props.notes ?? []), t('agentInput.model.unavailable')]
-        : props.notes ?? [];
-    const headerNotes = props.multiColumn ? [] : notes;
+    // A filling picker scrolls as one pane: its title, search, options and status all travel together.
+    const wholePaneScrolls = props.fillAvailableSpace === true;
+    const paneSlots = React.useContext(OptionPickerPaneSlotsContext);
+    const probeFailureMessage = props.probe?.failed
+        ? props.probe.refreshErrorMessage ?? t('agentInput.model.unavailable')
+        : null;
+    const probeFailureCause = probeFailureMessage !== null ? props.probe?.failureCause : undefined;
+    const probeActionCause = probeFailureCause?.actionCause;
+    const probeFailureStatus = probeActionCause?.httpStatus ?? probeFailureCause?.httpStatus;
+    // The state line is the failure's one voice, in a pane and a popover alike: it has the Retry a note cannot carry.
+    const notes = props.notes ?? [];
+    const headerNotes = multiColumn ? [] : notes;
     const optionTestIDPrefix = props.optionTestIDPrefix ?? 'model-picker-overlay-option';
     const refreshTestID = props.refreshTestID ?? 'model-picker-overlay-refresh';
     // SelectionList treats root identity changes as scope replacement. Keep
@@ -430,6 +414,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
         ? selectedString
         : '';
     const customValueScopeKey = `${selectedValueKey}\u0000${selectedCustomValue.length > 0 ? 'custom' : 'listed'}`;
+    const [modifierHeld, setModifierHeld] = React.useState(false);
     const [customDraft, setCustomDraft] = React.useState<Readonly<{
         scopeKey: string;
         value: string;
@@ -523,101 +508,50 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     // than in a detached panel below the list — the same at every width, so narrow surfaces
     // get it without a second layout. Built lazily: `SelectionList` only resolves
     // `expandedContent` for the selected row, so the other rows never construct it.
-    const selectedControlsExpandedContent = React.useMemo(() => {
-        const controls = props.selectedOptionControls ?? [];
-        if (controls.length === 0) return undefined;
-        return () => (
-            <View
-                testID="model-picker-overlay-selected-controls"
-                style={[
-                    styles.selectedControlsPanel,
-                    // In card mode the card is the single owner of the selected
-                    // fill and clips this panel to its own corners, so the panel
-                    // contributes padding only. Continuing the fill here as well
-                    // would be a second decision-maker for one surface.
-                    props.multiColumn ? null : styles.selectedControlsPanelFill,
-                ]}
-            >
-                <SelectedOptionControls
-                    controls={controls}
-                    onSelect={props.onSelectOptionControlValue}
-                />
-            </View>
-        );
-    }, [props.multiColumn, props.onSelectOptionControlValue, props.selectedOptionControls]);
+    const selectedControlsExpandedContent = props.selectedValues === undefined ? SELECTED_OPTION_CONTROLS : undefined;
 
-    const selectionSections = React.useMemo<ReadonlyArray<SelectionListSectionDescriptor>>(() => {
-        const seen = new Set<string>();
-        return sourceSections.map((section) => ({
-            kind: 'static' as const,
-            id: section.id,
-            title: section.title,
-            virtualization: 'auto' as const,
-            options: section.options.flatMap((option): SelectionListOption[] => {
-                const valueKey = getValueKey(option.value);
-                if (seen.has(valueKey)) return [];
-                seen.add(valueKey);
-                const selected = selectedValueKeys?.has(valueKey) ?? valueKey === selectedValueKey;
-                const favorite = props.favoriteOptions?.values.has(valueKey) === true;
-                const canToggleFavorite = (
-                    props.favoriteActionVisibility === 'all'
-                    || selected
-                    || favorite
-                )
-                    && Boolean(props.favoriteOptions)
-                    && (props.favoriteOptions?.isFavoritable?.(option) ?? true);
-                return [{
-                    id: valueKey,
-                    testID: `${optionTestIDPrefix}:${valueKey}`,
-                    label: option.label,
-                    ...(option.labelSuffix ? { titleQualifier: option.labelSuffix } : {}),
-                    searchText: [option.searchText, option.labelSuffix].filter(Boolean).join(' '),
-                    onPressIn: () => {
-                        selectionPressPendingRef.current = true;
-                    },
-                    subtitle: option.description,
-                    subtitleContent: option.descriptionContent,
-                    accessibilityLabel: option.accessibilityLabel,
-                    disabled: option.disabled,
-                    icon: option.icon ? (
-                        <View
-                            testID={`${optionTestIDPrefix}-icon:${valueKey}`}
-                            style={styles.optionCardIconSlot}
-                        >
-                            {normalizeNodeForView(option.icon)}
-                        </View>
-                    ) : undefined,
-                    rightAccessory: selected || option.trailingStatusIcon || canToggleFavorite ? (
-                        <OptionTrailingAccessory
-                            option={option}
-                            valueKey={valueKey}
-                            selected={selected}
-                            drawsSelectionMark={props.multiColumn === true}
-                            favorite={favorite}
-                            canToggleFavorite={canToggleFavorite}
-                            optionTestIDPrefix={optionTestIDPrefix}
-                            favoriteOptions={props.favoriteOptions}
-                            card={props.multiColumn === true}
-                        />
-                    ) : undefined,
-                    rightAccessoryOutsidePressable: canToggleFavorite,
-                    expandedContent: selected ? selectedControlsExpandedContent : undefined,
-                }];
-            }),
-        }));
+    const renderOptionVisuals = React.useCallback((option: OptionPickerOption<TValue>, valueKey: string) => {
+        const favorite = props.favoriteOptions?.values.has(valueKey) === true;
+        const favoritable = Boolean(props.favoriteOptions)
+            && (props.favoriteOptions?.isFavoritable?.(option) ?? true);
+        const canToggleFavorite = (selected: boolean) => favoritable && (props.favoriteActionVisibility === 'all' || selected || favorite);
+        const rightAccessory: SelectionListOption['rightAccessory'] = row => {
+            const selected = row?.selected === true;
+            const canToggle = canToggleFavorite(selected);
+            if (!selected && !option.trailingStatusIcon && !option.attribution && !canToggle) return null;
+            return <OptionTrailingAccessory option={option} valueKey={valueKey} selected={selected}
+                drawsSelectionMark={multiColumn} favorite={favorite} canToggleFavorite={canToggle}
+                optionTestIDPrefix={optionTestIDPrefix} favoriteOptions={props.favoriteOptions} card={multiColumn} />;
+        };
+        const rightAccessoryOutsidePressable: SelectionListOption['rightAccessoryOutsidePressable'] = row => canToggleFavorite(row?.selected === true);
+        // The digit SelectionList dispatches for this favourite (one binding owner), named while the modifier is held.
+        const slot = props.favoriteOptions?.shortcutSlotByKey?.get(valueKey);
+        const slotHint = slot === undefined ? null
+            : <FavoriteSlotHint slot={slot} testID={`${optionTestIDPrefix}-slot-hint:${valueKey}`} />;
+        return {
+            titleAccessory: slotHint === null || !option.titleAccessory ? slotHint ?? option.titleAccessory : (
+                <View style={styles.optionTitleAccessoryRow}>{normalizeNodeForView(option.titleAccessory)}{slotHint}</View>
+            ),
+            icon: option.icon ? (
+                <View testID={`${optionTestIDPrefix}-icon:${valueKey}`} style={styles.optionCardIconSlot}>
+                    {normalizeNodeForView(option.icon)}
+                </View>
+            ) : undefined,
+            rightAccessory,
+            rightAccessoryOutsidePressable,
+        };
     }, [
-        getValueKey,
         optionTestIDPrefix,
         props.favoriteActionVisibility,
         props.favoriteOptions,
-        props.multiColumn,
-        selectedControlsExpandedContent,
-        selectedValueKey,
-        selectedValueKeys,
-        sourceSections,
+        multiColumn,
     ]);
+    const onOptionPressIn = React.useCallback(() => { selectionPressPendingRef.current = true; }, []);
+    const selectionSections = useOptionPickerSections({ sourceSections, getValueKey,
+        optionTestIDPrefix, selectedControlsExpandedContent,
+        renderVisuals: renderOptionVisuals, onPressIn: onOptionPressIn });
     const optionByKey = React.useMemo(() => new Map(
-        sourceSections.flatMap((section) => section.options.map((option) => [getValueKey(option.value), option] as const)),
+        sourceSections.flatMap((section) => section.options.map((option) => [optionPickerOptionKey(section.id, option, getValueKey), option] as const)),
     ), [getValueKey, sourceSections]);
     const selectionRootStep = React.useMemo(() => ({
         id: 'options',
@@ -627,7 +561,25 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
         // The list only renders with options, so its empty state is a search that matched none: the
         // list's own "No matches", never `emptyText`, which describes an empty catalog (DESIGN-9 N50).
         sections: selectionSections,
-    }), [props.searchPlaceholder, selectionSections, totalOptionCount]);
+        ...(props.footerHints ? { footerHints: props.footerHints } : {}),
+    }), [props.footerHints, props.searchPlaceholder, selectionSections, totalOptionCount]);
+
+    // Clear synchronously before the callback: the owner may unmount
+    // this picker inside onSelect, before passive effects can refresh.
+    const settleCustomEditorBeforeSelect = useEventCallback(() => {
+        abandonCustomDraft();
+        setCustomEditorIntent(selectedCustomValue.length > 0
+            ? { scopeKey: customValueScopeKey, kind: 'dismissed' }
+            : null);
+    });
+    const controlsContextValue = React.useMemo(() => ({
+        controls: props.selectedOptionControls,
+        effortSurface: props.selectedOptionControlsSurface,
+        onSelect: props.onSelectOptionControlValue,
+        multiColumn,
+        band: props.selectedOptionBand,
+    }), [multiColumn, props.onSelectOptionControlValue, props.selectedOptionBand, props.selectedOptionControls,
+        props.selectedOptionControlsSurface]);
 
     const probe = props.probe;
     const shouldRenderProbeControl = probe ? typeof probe.onRefresh === 'function' || probe.phase !== 'idle' : false;
@@ -662,23 +614,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
         if (!pending.visible) return;
         pending.commit(pending.value);
     }, []);
-    const customEntryHeader = (
-        <View style={styles.customEntryHeader}>
-            <View style={styles.customEntryTextBlock}>
-                <Text style={[styles.optionCardTitle, customEditorVisible ? styles.optionCardTitleSelected : null]}>
-                    {props.customLabel ?? t('modelPickerOverlay.customTitle')}
-                </Text>
-                {props.customDescription ? <Text style={styles.optionCardDescription}>{props.customDescription}</Text> : null}
-            </View>
-            {customEditorVisible ? <Icon name="check" size={14} color={theme.colors.text.primary} /> : null}
-        </View>
-    );
-
-    // The title, status and search stay pinned above the one scroll owner that
-    // carries the options and custom entry (D13 engine pane): scrolling to the
-    // selected card never scrolls away what the pane is or how to search it.
-    // Grid status has a reserved footer so arriving notices cannot move the
-    // cards' origin; ordinary lists retain their header notices.
+    // In a filling pane the title, status and search scroll with the options (0.2's engine pane):
+    // no band of the pane is fixed. A content-sized list keeps them pinned above its own scroll.
     const headerNode = (
         props.showTitle !== false
                 || props.summary
@@ -687,9 +624,14 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                 || probeHintText
                 || props.headerAccessory
                 || shouldRenderProbeControl ? (
-            <View testID="model-picker-overlay-title-row" style={styles.titleRowContainer}>
+            <View testID="model-picker-overlay-title-row" style={[styles.titleRowContainer, multiColumn ? null : styles.listTextEdge]}>
                 <View style={styles.titleRow}>
-                    {props.showTitle !== false ? <Text style={styles.title}>{props.title}</Text> : null}
+                    {props.showTitle !== false ? (
+                        <View style={styles.titleLine}>
+                            {props.titleLeading}
+                            <Text numberOfLines={1} style={styles.title}>{props.title}</Text>
+                        </View>
+                    ) : null}
                     {props.summary ? (
                         <View testID={props.summaryTestID ?? 'model-picker-overlay-summary'} style={styles.effectiveBlock}>
                             {typeof props.summary === 'string' ? <Text style={styles.noteText}>{props.summary}</Text> : props.summary}
@@ -705,7 +647,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     ) : null}
                 </View>
                 {props.headerAccessory || shouldRenderProbeControl ? (
-                    <View style={styles.titleRowActions}>
+                    <View style={[styles.titleRowActions, multiColumn ? null : styles.listTitleRowActions]}>
                         {props.headerAccessory ? <View style={styles.headerAccessory}>{props.headerAccessory}</View> : null}
                         {shouldRenderProbeControl && probe ? (
                             <IconButton
@@ -720,10 +662,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                                 size={HEADER_GLYPH_BOX_PX}
                                 iconSize={HEADER_GLYPH_SIZE_PX}
                                 interactiveTargetGapPx={TITLE_ROW_ACTION_GAP_PX}
-                                // While the catalog loads the same glyph stays put, held still:
-                                // the user's loading-style spinner (a dot grid) read as a
-                                // different control on the phone sheet.
-                                disabled={probe.phase !== 'idle'}
+                                // Press, the loader takes the glyph's place, and it settles back.
+                                busy={probe.phase !== 'idle'}
                                 onPress={() => probe.onRefresh?.()}
                             />
                         ) : null}
@@ -732,14 +672,20 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
             </View>
             ) : null
     );
+    const customLabel = props.customLabel ?? t('modelPickerOverlay.customTitle');
     const customNode = (
         props.canEnterCustomValue ? (
                 customEditorVisible ? (
                     <View
                         testID="model-picker-overlay-custom"
-                        style={[styles.customEntryRow, styles.customEntrySelected]}
+                        style={[optionPickerPaneRowStyles.row, multiColumn ? null : optionPickerPaneRowStyles.rowInList, optionPickerPaneRowStyles.selected]}
                     >
-                        {customEntryHeader}
+                        <OptionPickerPaneRowContent
+                            title={customLabel}
+                            titleSelected
+                            description={props.customDescription}
+                            trailing={<Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} />}
+                        />
                         <View style={styles.customEditor}>
                             <TextInput
                                 ref={customInputRef}
@@ -765,71 +711,102 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         </View>
                     </View>
                 ) : (
-                    <Pressable
+                    <OptionPickerPaneRow
                         ref={customTriggerRef}
                         testID="model-picker-overlay-custom"
-                        accessibilityRole="button"
-                        accessibilityLabel={props.customLabel ?? t('modelPickerOverlay.customTitle')}
+                        accessibilityLabel={customLabel}
+                        title={customLabel}
+                        description={props.customDescription}
                         onPress={() => {
                             selectionPressPendingRef.current = false;
                             focusCustomInputOnOpenRef.current = true;
                             setCustomDraft({ scopeKey: customValueScopeKey, value: selectedCustomValue });
                             setCustomEditorIntent({ scopeKey: customValueScopeKey, kind: 'manual' });
                         }}
-                        style={(state) => [
-                            styles.customEntryRow,
-                            (state as WebHoverablePressableState).hovered === true ? styles.customEntryHovered : null,
-                            state.pressed ? styles.customEntryPressed : null,
-                        ]}
-                    >
-                        {customEntryHeader}
-                    </Pressable>
+                    />
                 )
             ) : null
     );
-    // A grid shows its status line below the scroll area only while it has something to say. Notices can
-    // wrap without moving the cards' starting position or clipping the message; with none, the rows
-    // fill the pane down to its edge instead of stopping above an empty reserved band.
-    const hasFooterStatus = (props.multiColumn && notes.length > 0) || Boolean(props.footerContent);
-    const notesNode = hasFooterStatus ? (
+    // A grid shows its status line after the options only while it has something to say. In a content-sized
+    // grid it sits below the scroll area, so notices can wrap without moving the cards' starting position.
+    const hasFooterStatus = (multiColumn && notes.length > 0) || Boolean(props.footerContent) || probeFailureMessage !== null;
+    const noteLines = probeFailureMessage !== null || (wholePaneScrolls && multiColumn && notes.length > 0) ? (
+        <HappierBodyEdgeContext.Provider value>
+            <View style={[styles.paneLines, multiColumn ? null : styles.listTextEdge]}>
+                {probeFailureMessage !== null ? (
+                    <SurfaceStateCard
+                        testID="model-picker-overlay-probe-failure"
+                        size="line"
+                        kind="error"
+                        title={probeFailureMessage}
+                        diagnosticCode={probeFailureCause?.code ?? probeFailureCause?.providerErrorCode
+                            ?? probeActionCause?.errorCode ?? probeFailureCause?.failureReason}
+                        diagnosticDetail={probeFailureCause ? [
+                            probeActionCause?.phase ?? probeFailureCause.phase,
+                            probeActionCause?.errorClass,
+                            probeFailureStatus == null ? undefined : t('runs.runDetails.httpStatus', { status: probeFailureStatus }),
+                        ].filter(Boolean).join('\n') : undefined}
+                        action={probe?.onRefresh ? { label: t('common.retry'), onPress: probe.onRefresh } : undefined}
+                    />
+                ) : null}
+                {multiColumn && wholePaneScrolls ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
+            </View>
+        </HappierBodyEdgeContext.Provider>
+    ) : null;
+    const notesBody = hasFooterStatus ? (
+        <>
+            {noteLines}
+            {!wholePaneScrolls && multiColumn ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
+            {props.footerContent}
+        </>
+    ) : null;
+    const notesNode = notesBody === null ? null : (
         <View
             testID="model-picker-overlay-notes"
-            style={styles.notesFooter}
+            style={wholePaneScrolls ? styles.notesInPane : styles.notesFooter}
             accessibilityLiveRegion="polite"
         >
-            <View style={styles.notesFooterBody}>
-                {props.multiColumn ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
-                {props.footerContent}
-            </View>
+            {wholePaneScrolls ? notesBody : <View style={styles.notesFooterBody}>{notesBody}</View>}
         </View>
+    );
+    // Empty is a settled verdict: while the catalog loads, the header's loading line is the only status,
+    // and a failure says itself in its own state line rather than as an empty catalog.
+    const emptyStateNode = !props.canEnterCustomValue && probeInFlightLabel === null && probeFailureMessage === null ? (
+        props.emptyContent ?? <SurfaceStateCard testID="model-picker-overlay-empty" size="line" kind="empty" title={props.emptyText} />
     ) : null;
+    const paneLeading = wholePaneScrolls ? paneSlots?.leading : null;
+    const paneTrailing = wholePaneScrolls ? paneSlots?.trailing : null;
+    const paneHeader = wholePaneScrolls ? <View style={styles.paneHeader}>{paneLeading}{headerNode}</View> : undefined;
+    const paneFooter = wholePaneScrolls ? <View style={styles.paneFooter}>{customNode}{paneTrailing}{notesNode}</View> : undefined;
 
     return (
+        <OptionPickerSelectedControlsContext.Provider value={controlsContextValue}>
+        <OptionPickerModifierHeldContext.Provider value={modifierHeld}>
         <View
             testID="model-picker-overlay"
             style={[styles.section, props.fillAvailableSpace ? styles.sectionFill : null]}
         >
-            {totalOptionCount > 0 ? headerNode : null}
+            {totalOptionCount > 0 && !wholePaneScrolls ? headerNode : null}
             {totalOptionCount > 0 ? (
                 <SelectionList
+                    themeSurface={props.themeSurface}
                     testID="model-picker-overlay-selection-list"
-                    bodyFooter={customNode === null ? null : <View style={styles.bodyFooter}>{customNode}</View>}
+                    bodyHeader={paneHeader}
+                    bodyFooter={wholePaneScrolls
+                        ? paneFooter
+                        : customNode === null ? null : <View style={styles.bodyFooter}>{customNode}</View>}
+                    inputPlacement={wholePaneScrolls ? 'body' : undefined}
                     inputTestID="model-picker-overlay-search"
                     rootStep={selectionRootStep}
                     listAccessibilityLabel={props.title}
-                    selectedOptionId={customEditorVisible ? null : selectedValueKey}
+                    selectedOptionId={customEditorVisible || props.nothingSelected === true ? null : selectedValueKey}
                     selection={selectedValueKeys === null
                         ? undefined
                         : { kind: 'multiple', selectedIds: selectedValueKeys }}
                     onSelect={(id) => {
                         const option = optionByKey.get(id);
                         if (!option || option.disabled) return;
-                        // Clear synchronously before the callback: the owner may unmount
-                        // this picker inside onSelect, before passive effects can refresh.
-                        abandonCustomDraft();
-                        setCustomEditorIntent(selectedCustomValue.length > 0
-                            ? { scopeKey: customValueScopeKey, kind: 'dismissed' }
-                            : null);
+                        settleCustomEditorBeforeSelect();
                         if (option.onActivate) {
                             option.onActivate();
                             return;
@@ -837,18 +814,20 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         props.onSelect(option.value);
                     }}
                     onRequestClose={props.onRequestClose ?? (() => {})}
-                    keyboardHintsEnabled={false}
+                    quickActionShortcuts={props.quickActionShortcuts}
+                    onQuickActionModifierHeldChange={props.favoriteOptions?.shortcutSlotByKey ? setModifierHeld : undefined}
+                    keyboardHintsEnabled={props.footerHints !== undefined}
                     autoFocusInputOnWeb={props.autoFocusInputOnWeb ?? false}
                     disableTransitions
                     fillAvailableSpace={props.fillAvailableSpace}
                     maxHeight={props.maxHeight}
                     heightBehavior={props.heightBehavior}
-                    columns={props.multiColumn ? ENGINE_PANE_COLUMNS : undefined}
+                    columns={multiColumn ? ENGINE_PANE_COLUMNS : undefined}
                     // The card and the grid arrive together: a card is what
                     // gives a grid cell an edge, and the grid is the only
                     // layout where a per-option surface reads as a card rather
                     // than as a full-width band.
-                    optionPresentation={props.multiColumn ? 'card' : undefined}
+                    optionPresentation={multiColumn ? 'card' : undefined}
                     // A picker WIRED for inline option controls puts interactive
                     // segmented bars and switches inside the selected row, which
                     // makes the popup a grid rather than a listbox.
@@ -875,35 +854,51 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     // `multiColumn` off, where nothing else can force the grid.
                     optionsHostInlineControls={props.onSelectOptionControlValue !== undefined}
                 />
+            ) : wholePaneScrolls ? (
+                <ScrollView style={styles.sectionFill} keyboardShouldPersistTaps="handled">
+                    {paneHeader}
+                    {emptyStateNode}
+                    {paneFooter}
+                </ScrollView>
             ) : (
                 <>
                     {headerNode}
-                    {!props.canEnterCustomValue ? <Text style={styles.emptyText}>{props.emptyText}</Text> : null}
+                    {emptyStateNode}
                     {customNode}
                 </>
             )}
-            {notesNode}
+            {wholePaneScrolls ? null : notesNode}
         </View>
+        </OptionPickerModifierHeldContext.Provider>
+        </OptionPickerSelectedControlsContext.Provider>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
     section: { gap: theme.space.s6 },
+    /** The pane's own top and bottom inset travel with its content, so nothing stands fixed at either edge. */
+    paneHeader: { gap: theme.space.s6, paddingTop: theme.space.s12, paddingBottom: theme.space.s4 },
+    paneFooter: { gap: theme.space.s12, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },
     /** The "Custom…" entry keeps the pane's gap from the last row when it scrolls with them. */
     bodyFooter: { marginTop: theme.space.s6 },
     sectionFill: {
         flex: 1,
         minHeight: 0,
     },
-    titleRowContainer: { flexDirection: 'row', alignItems: 'flex-start', paddingLeft: theme.space.s6 },
-    titleRow: { flex: 1, minWidth: 0 },
+    /** Title and status start on the cards' text edge; the refresh glyph ends on their trailing one. */
+    titleRowContainer: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: SELECTION_LIST_CARD_CONTENT_INSET_PX },
+    /** A list's rows (a phone sheet) keep their text further in than a card's. */
+    listTextEdge: { paddingHorizontal: OPTION_PICKER_LIST_TEXT_INSET_PX },
+    titleRow: { flex: 1, minWidth: 0, gap: theme.space.s2 },
+    titleLine: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4, minHeight: HEADER_GLYPH_BOX_PX },
     titleRowActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexShrink: 0, gap: TITLE_ROW_ACTION_GAP_PX, marginLeft: theme.space.s8 },
+    listTitleRowActions: { marginRight: -LIST_HEADER_ACTIONS_END_OVERHANG_PX },
     headerAccessory: { flexShrink: 0 },
     /**
      * The pane's own name ("Model"), in sentence case: it heads the pane beside its favourite and
      * refresh controls, so it reads as a title (primary ink, semibold), not as an eyebrow.
      */
-    title: { flex: 1, ...Typography.variant('body', 'semiBold'),   color: theme.colors.text.primary },
+    title: { flex: 1, minWidth: 0, ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     effectiveBlock: { gap: 0 },
     /**
      * The status footer closes the pane the way the search header opens it: a divider, then the line
@@ -918,14 +913,16 @@ const styles = StyleSheet.create((theme) => ({
         borderTopColor: theme.colors.border.default,
     },
     notesFooterBody: { minHeight: Typography.variant('meta').lineHeight },
-    noteText: { fontSize: 11, color: theme.colors.text.tertiary },
+    notesInPane: { gap: theme.space.s10 },
+    /** Status lines stand on the cards' text edge. */
+    paneLines: { gap: theme.space.s4, paddingHorizontal: SELECTION_LIST_CARD_CONTENT_INSET_PX },
+    noteText: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
     optionCardIconSlot: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    optionTitleAccessoryRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     optionSelectionStatus: { alignItems: 'center', justifyContent: 'flex-start', gap: theme.space.s2 },
+    optionAttribution: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
     optionSelectionMark: { width: 20, height: 14, alignItems: 'center', justifyContent: 'center' },
     optionCardStatusIcon: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
-    optionCardTitle: { fontSize: 14, color: theme.colors.text.primary },
-    optionCardTitleSelected: { ...Typography.default('semiBold') },
-    optionCardDescription: { fontSize: 12, color: theme.colors.text.secondary },
     optionCardIndicator: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s6, zIndex: 2, elevation: 2 },
     /**
      * Card presentation: the selection mark sits ABOVE the favourite star.
@@ -933,28 +930,6 @@ const styles = StyleSheet.create((theme) => ({
      * overlay rather than in the row's flow.
      */
     optionCardIndicatorStacked: { alignItems: 'flex-end', justifyContent: 'flex-start', gap: theme.space.s6 },
-    /**
-     * Continues the selected row's fill downward so the row and its controls read as one
-     * card. `Item` keeps its per-density horizontal inset private; the three selectable
-     * densities span 12–16px, so this matches the shipped default (`cozy`, 14) and is at
-     * worst 2px off the row text. No top padding — the row's own bottom inset is the gap.
-     */
-    selectedControlsPanel: { paddingHorizontal: 14, paddingBottom: theme.space.s10 },
-    selectedControlsPanelFill: { backgroundColor: theme.colors.surface.selected },
-    inlineSelectedControls: { gap: theme.space.s10 },
-    selectedControlGroup: { gap: 3 },
-    selectedControlRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
-    selectedControlTextBlock: { flex: 1, gap: 1 },
-    /** A model option's name ("Thinking", "Speed") above its segmented control: sentence case, medium. */
-    selectedControlTitle: { ...Typography.variant('meta', 'medium'),   color: theme.colors.text.secondary },
-    selectedControlDescription: { fontSize: 11, lineHeight: 14, color: theme.colors.text.tertiary },
-    customEntryRow: { borderRadius: 12, paddingHorizontal: theme.space.s6, paddingVertical: theme.space.s6, backgroundColor: theme.colors.surface.base },
-    customEntrySelected: { backgroundColor: theme.colors.surface.selected },
-    customEntryHovered: { backgroundColor: theme.colors.surface.pressed },
-    customEntryPressed: { opacity: motionTokens.press.opacitySubtle },
-    customEntryHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: theme.space.s12 },
-    customEntryTextBlock: { flex: 1, minWidth: 0 },
     customEditor: { paddingTop: theme.space.s4 },
     customEditorInput: { minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, borderRadius: 12, borderWidth: 1, borderColor: theme.colors.border.default, paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s6, fontSize: 12, color: theme.colors.text.primary },
-    emptyText: { fontSize: 11, color: theme.colors.text.secondary, paddingHorizontal: theme.space.s6, paddingVertical: theme.space.s8 },
 }));

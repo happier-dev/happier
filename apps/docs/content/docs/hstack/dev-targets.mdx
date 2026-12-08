@@ -81,7 +81,7 @@ hstack dev-targets show linux --stack=repo-dev
 For a macOS or Linux target reachable over SSH, `add --host` owns the complete connection setup:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets add mac --host=100.98.30.76 --user=leeroy
+node ./apps/stack/scripts/repo_local.mjs dev-targets add mac --host='<host>' --user='<user>'
 ```
 
 The command:
@@ -103,10 +103,10 @@ By default the mirror is `<remote-home>/happier-dev` and target-local state is
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets add mac \
-  --host=100.98.30.76 \
-  --user=leeroy \
-  --repo-dir=/Volumes/Work/happier-dev \
-  --cli-home-dir=/Volumes/Work/.happier-mac
+  --host='<host>' \
+  --user='<user>' \
+  --repo-dir='<absolute-repo-path>' \
+  --cli-home-dir='<absolute-cli-home-path>'
 ```
 
 The discovered PATH is persisted with the target, so non-interactive commands can use installations
@@ -170,7 +170,7 @@ Unmanaged SSH enrollment never grows the root filesystem or installs passwordles
 Choose the workers and the changes you want:
 
 ```bash
-hstack dev-targets host prepare linux1 linux2 linux3 --grow-root --no-sleep --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a linux-worker-b linux-worker-c --grow-root --no-sleep --stack=repo-dev
 ```
 
 Use `--all-linux` instead of names to prepare every configured Linux target;
@@ -185,12 +185,12 @@ available while changing authentication or the firewall. The first command enrol
 the second explicitly chooses the machine changes:
 
 ```bash
-hstack dev-targets add nl1 --host=<ip> --user=root
-hstack dev-targets host prepare nl1 \
+hstack dev-targets add linux-worker-a --host='<host>' --user=root
+hstack dev-targets host prepare linux-worker-a \
   --create-user=happier --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
-hstack dev-targets qa setup nl1
-./apps/stack/bin/hstack-exec --target=nl1 -- true
+hstack dev-targets qa setup linux-worker-a
+./apps/stack/bin/hstack-exec --target=linux-worker-a -- true
 ```
 
 In the 0.3 development checkout, `--toolchain` reuses the Ubuntu worker provisioning profile:
@@ -198,6 +198,12 @@ NodeSource Node.js 24, npm, Go (used by CLI test setup), ripgrep,
 and `build-essential` plus `pkg-config` for native Rust/Iroh builds. Preparation verifies
 the C/C++ compilers, make, archiver, and package discovery alongside the other tools,
 then prepares the package-pinned Rust compiler under the selected SSH account.
+It also installs the existing Happier user resource slices under that final account's home
+and reloads its user manager when available. This gives Linux workers the same configured
+CPU/I/O scheduling policy as managed Lima guests. Existing processes keep their current
+priority and placement; newly launched background payloads use the shared executor policy.
+Source-local execution retains that policy when `--local` is required. CPU/I/O weights require the\ncorresponding Linux controllers to be delegated to the user manager.
+
 It checks the installed toolchain first. Use an Ubuntu host supported by that profile rather than
 assuming every Linux distribution has the same package setup. After source synchronization,
 dependency bootstrap installs the exact, integrity-checked pnpm version from the root
@@ -206,17 +212,17 @@ dependency bootstrap installs the exact, integrity-checked pnpm version from the
 `--create-user=happier` creates the non-root account, installs this target's dedicated public key,
 enables passwordless sudo for that account, and switches the target's SSH configuration to it.
 This account has general root access through sudo. For a matching home across your development
-machines, use `--create-user=leeroy.guest --home=/home/leeroy.guest`; `--home` must be absolute.
+machines, use `--create-user='<user>' --home='<absolute-home-path>'`; `--home` must be absolute.
 For a second worker with that account and home, run the same explicit recipe:
 
 ```bash
-hstack dev-targets add nl2 --host=<ip> --user=root
-hstack dev-targets host prepare nl2 \
-  --create-user=leeroy.guest --home=/home/leeroy.guest \
+hstack dev-targets add linux-worker-b --host='<host>' --user=root
+hstack dev-targets host prepare linux-worker-b \
+  --create-user='<user>' --home='<absolute-home-path>' \
   --toolchain --tailscale --lockdown=tailscale-only \
   --passwordless-sudo --no-sleep --disk-tmp --inotify --fleet-ssh --auto-updates
-hstack dev-targets qa setup nl2
-./apps/stack/bin/hstack-exec --target=nl2 -- true
+hstack dev-targets qa setup linux-worker-b
+./apps/stack/bin/hstack-exec --target=linux-worker-b -- true
 ```
 
 The default home is `/home/NAME`. An existing account must already use that home; preparation
@@ -224,7 +230,7 @@ refuses to move its data. It also refuses an existing UID-zero account alias or 
 already used by another account, including dot-path and symlink aliases, before changing SSH keys.
 Default mirror and CLI-home paths follow the new account's home, while
 explicit paths are preserved. The sudoers filename encodes the account name without dots, so names
-such as `leeroy.guest` work with sudo's included-directory rules. Before switching the target,
+such as `dev.user` work with sudo's included-directory rules. Before switching the target,
 preparation proves both fresh key login and `sudo -n true` through the candidate account.
 
 `--tailscale` installs through the official Tailscale package repository and joins the tailnet.
@@ -255,9 +261,10 @@ same preparation checks existing state and keeps the requested configuration.
 `qa setup` prepares the Agent CLIs, managed JavaScript runtime, and browser through the existing QA
 owner. The final exact-target command proves that the enrolled worker can execute a routed command.
 Choose its command or QA placement afterward through the existing placement settings on this page.
-New QA stacks created with `--qa` or an `agent-qa-` name include `nl1` and `nl2` among the default daemon and
-browser candidates. The daemon gets one initial Machine pin; browser lifetimes rank the candidate
-pool independently. Existing Machine pins and explicitly configured candidate pools are preserved.
+New QA stacks created with `--qa` or an `agent-qa-` name use the default daemon pool
+unless the repository stack supplies a default target. The daemon gets one initial Machine pin.
+Browser lifetimes rank their candidate pool independently. Existing Machine pins and explicitly
+configured candidate pools are preserved.
 
 #### Recover a key installation hidden by an SSH master
 
@@ -270,7 +277,7 @@ configuration and test a new key-only connection:
 ssh -F /absolute/path/to/generated/ssh.config \
   -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
   -o PreferredAuthentications=publickey -o IdentityAgent=none \
-  happier-dev-target-nl1 true
+  happier-dev-target-linux-worker-a true
 ```
 
 If that fails, rerun the target's `add --host` command while password login is available. If password
@@ -287,7 +294,7 @@ For a development fleet whose connections share one Tailscale source address,
 opt into its SSH server policy separately:
 
 ```bash
-hstack dev-targets host prepare linux1 linux2 linux3 --fleet-ssh --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a linux-worker-b linux-worker-c --fleet-ssh --stack=repo-dev
 ```
 
 `--fleet-ssh` installs `/etc/ssh/sshd_config.d/50-happier-fleet.conf` with
@@ -310,7 +317,7 @@ Run `ssh -O stop <alias>` with the same SSH configuration to make subsequent
 commands open a new connection:
 
 ```bash
-ssh -F /absolute/path/to/generated/ssh.config -O stop happier-dev-target-linux1
+ssh -F /absolute/path/to/generated/ssh.config -O stop happier-dev-target-linux-worker-a
 ```
 
 This [stops the master accepting new multiplexed sessions](https://man.openbsd.org/ssh#O)
@@ -326,7 +333,7 @@ For existing Linux workers or WSL Linux guests running many Agent processes,
 opt into persisted inotify instance capacity separately:
 
 ```bash
-hstack dev-targets host prepare linux1 windows1-linux --inotify --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a wsl-worker-a --inotify --stack=repo-dev
 ```
 
 Use the enrolled Linux guest's target name, not a native Windows host entry.
@@ -359,7 +366,7 @@ For Linux workers where systemd mounts `/tmp` as a RAM-backed filesystem, opt
 into disk-backed scratch separately:
 
 ```bash
-hstack dev-targets host prepare linux1 linux2 linux3 --disk-tmp --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a linux-worker-b linux-worker-c --disk-tmp --stack=repo-dev
 ```
 
 `--disk-tmp` masks `tmp.mount` and installs `/etc/tmpfiles.d/tmp.conf` containing
@@ -399,7 +406,7 @@ Initial unattended browser setup also needs package installation. Enable that
 separately and explicitly:
 
 ```bash
-hstack dev-targets host prepare linux1 --no-sleep --passwordless-sudo --passwordless-provisioning --stack=repo-dev
+hstack dev-targets host prepare linux-worker-a --no-sleep --passwordless-sudo --passwordless-provisioning --stack=repo-dev
 ```
 
 `--passwordless-provisioning` requires `--passwordless-sudo` and is effectively
@@ -446,33 +453,48 @@ these policies leaves an expanded root filesystem at its new size.
 ### Connect to a worker interactively
 
 In the 0.3 development checkout, generated SSH configs and the shared mirror
-configuration enable OpenSSH multiplexing. Short commands, probes and execution
-channels reuse the target's control socket, which remains available for ten idle
-minutes. Enrollment and controller-key verification authenticate independently
+configuration enable OpenSSH multiplexing for synchronization. Its control
+socket remains available for ten idle minutes. Native payloads and worker
+commands use dedicated connections, so a shared master's keepalive expiry cannot
+terminate unrelated admitted commands. Enrollment and controller-key verification authenticate independently
 so an existing master cannot hide a missing key or bypass strict host-key checks.
-Native execution uses that same configured socket, including managed
-Lima/WSL targets. Existing explicit SSH policies remain authoritative. Refresh
+Dedicated payload transport also applies to managed Lima/WSL targets. Existing
+host-key and connection setup policies remain authoritative. Admitted payloads
+probe the worker every 30 seconds and give up after 6 unanswered probes
+(`ssh_liveness.mjs`, the same budget as managed guests). The probe starts only
+after 30 seconds without output, so a quiet build on a live worker never
+expires, and a stall shorter than about three minutes does not end it. A worker
+that stops answering (powered off, rebooted or cut off) ends the command with
+exit 255 and `target unreachable (keepalive)` within about 3.5 minutes; a worker
+that reboots and comes back ends it at the next probe. The command is not
+replayed: automatic placement skips that worker for the unavailable TTL, so
+a rerun or a waiting coalesced follower goes elsewhere. A real connection loss
+still cancels the owned worker and fails preparation before readiness.
+Synchronization and short probes retain their own keepalive policies. Refresh
 an older enrolled target with its existing `add --host` command, or refresh the
 shared config with the normal synchronization-service setup.
 
 Stack service forwards and browser SOCKS/CDP forwards keep dedicated connections:
 their foreground owner must remove its listeners on stop without terminating
-another session's shared master. This leaves one connection per forward owner,
+another session's shared master. Persistent forwards use the same keepalive as
+payloads (30 s x 6): an idle forward on a live host stays up, and a forward to a
+host that stops answering exits within about 3.5 minutes instead of holding dead
+listeners. Actual transport loss or their owner's stop still closes them. This leaves one connection per forward owner,
 rather than one new authenticated connection for every readiness probe.
 
 The convenience command is a thin wrapper over the existing exact-target executor:
 
 ```bash
-hstack dev-targets ssh linux1 --stack=repo-dev
-hstack dev-targets exec linux1 --tty --stack=repo-dev -- bash -l
+hstack dev-targets ssh linux-worker-a --stack=repo-dev
+hstack dev-targets exec linux-worker-a --tty --stack=repo-dev -- bash -l
 ```
 
 Both use the configured target, source-sync barrier, and execution transport.
-If the mirror is unavailable, inspect `dev-targets show linux1 --stack=repo-dev`
+If the mirror is unavailable, inspect `dev-targets show linux-worker-a --stack=repo-dev`
 for its SSH configuration file and alias, then connect directly:
 
 ```bash
-ssh -F /absolute/path/to/generated/ssh.config happier-dev-target-linux1
+ssh -F /absolute/path/to/generated/ssh.config happier-dev-target-linux-worker-a
 ```
 
 ### Apply native NAT to a retained Lima worker
@@ -525,7 +547,7 @@ this policy.
 Configure both presets the first time and select the mode that should be active:
 
 ```bash
-hstack dev-targets capacity set mac3-linux dedicated \
+hstack dev-targets capacity set linux-vm-b dedicated \
   --shared-cpus=8 \
   --shared-memory-gib=24 \
   --dedicated-cpus=12 \
@@ -537,9 +559,9 @@ hstack dev-targets capacity set mac3-linux dedicated \
 After both presets exist, switching modes only needs the target, mode, and `--force`:
 
 ```bash
-hstack dev-targets capacity set mac3-linux shared --force --stack=repo-dev
-hstack dev-targets capacity set mac3-linux dedicated --force --stack=repo-dev
-hstack dev-targets capacity show mac3-linux --stack=repo-dev
+hstack dev-targets capacity set linux-vm-b shared --force --stack=repo-dev
+hstack dev-targets capacity set linux-vm-b dedicated --force --stack=repo-dev
+hstack dev-targets capacity show linux-vm-b --stack=repo-dev
 ```
 
 `--force` authorizes the exact managed worker VM to stop, apply its selected CPU and RAM values,
@@ -595,7 +617,7 @@ JSON:
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set expo mac
 
 # Route common commands across the least-loaded healthy targets.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto --targets=mac,mac2 --fallback=local
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto --targets=mac,mac-worker-b --fallback=local
 
 # Optional capabilities; keep the server local until its persistence is target-ready.
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon mac
@@ -608,11 +630,11 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build linux
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build ordered --targets=linux,mac --fallback=local
 
 # Development-only: build on a worker; pin a QA Machine only when explicitly needed.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build mac2-linux --stack=<producer>
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon mac3-linux --stack=<qa>
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set build linux-vm-a --stack=<producer>
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set daemon linux-vm-b --stack=<qa>
 
 # Override only this consumer, or restore its local execution.
-node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa ordered --targets=linux3,linux2 --fallback=local --stack=<qa>
+node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa ordered --targets=linux-worker-c,linux-worker-b --fallback=local --stack=<qa>
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set qa local --stack=<qa>
 
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement show
@@ -621,8 +643,8 @@ node ./apps/stack/scripts/repo_local.mjs dev-targets placement show
 Runtime surfaces accept `local` or one configured target name. `build` and `qa` also accept `ordered`
 with `--targets=NAME,...` and local fallback. `qa` additionally accepts `auto` over its configured
 pool, using the existing least-load command selector without competing local execution.
-New `--qa` and `agent-qa-*` stacks compare available memory after live reservations across linux3,
-linux2 and linux1. The placement owner chooses once before runtime selection and persists
+New `--qa` and `agent-qa-*` stacks compare available memory after live reservations across their initial
+daemon candidates. The placement owner chooses once before runtime selection and persists
 an explicit daemon pin. Existing stacks retain their placement until their owner changes it before
 the next restart. A daemon is the Machine identity for sessions,
 resume and writable workspaces; it cannot follow a command pool between starts. An explicit per-stack
@@ -666,8 +688,7 @@ that do not hold the shared publication lock during preparation or compilation.
 Configure `build` on the producer stack. Native AUTO selects from its command-execution pool,
 using the runtime-build memory envelope and artifact-target/toolchain capability; the Metro host
 is excluded. The older build target list does not limit that pool. Healthy busy workers cause a wait,
-not local compilation. Waiting builds retain host-global demand to prevent endless small-job backfill,
-and re-evaluate alternatives on the existing pressure cadence. Local fallback requires no healthy,
+not local compilation. Waiting builds retain their broker request and re-evaluate alternatives on the existing pressure cadence. Local fallback requires no healthy,
 reachable capable worker. The target publication lock is acquired only after worker admission.
 Each alternative checks current worker health and load, including workers that recovered since the
 build began. A slow synchronization flush on one alternative leaves other workers selectable.
@@ -702,10 +723,11 @@ workers and reports the reason. Busy workers remain queued through the existing 
 admission owner while alternatives are checked without waiting; alternative admission releases the
 original request. Busy results never authorize local fallback. Once
 compilation starts, a failure propagates without replaying the build elsewhere.
-On Linux and WSL, `dev-targets status NAME` and admission waiting messages show each authenticated
-holder's class, PID, age and approximate recent process-tree CPU use. Status samples again on the
-existing admission cadence when holders exist. Unknown CPU evidence stays unknown; low CPU alone
-does not establish a hang. These diagnostics do not stop holders or impose an admission deadline.
+In current 0.3 development, Linux `dev-targets status NAME` consumes the broker's cached
+available, reserved and queued memory with active/waiting counts. Queued commands block on
+sockets and can be observed through that status.
+Status does not resample holder process trees on an admission cadence. These diagnostics do not
+stop admitted work or impose an admission deadline.
 Native Windows worker placement is not supported by this build transport; matching WSL targets
 use the POSIX path. Build placement does not move running services or their databases.
 
@@ -714,23 +736,23 @@ disconnect or exit terminates the command's process group, including its descend
 commands retain their terminal input. Recovery uses the existing execution IDs and PID records to
 cancel positively identified abandoned commands, rather than killing unrelated SSH connections or
 matching jobs by name. Linux recovery checks process start identities before delayed cancellation.
-Heavyweight reservations are reclaimed after their owning processes exit. Native macOS cleanup is
+Heavyweight reservations end when the broker's peer connection to the client listener closes. Native macOS cleanup is
 incomplete for descendants that ignore termination: without a strong process-incarnation witness,
 delayed forced cancellation is skipped rather than risking a reused process ID.
 
 A synchronized target does not have to participate in automatic command
-execution. For example, a `mac-host` target can remain configured as the
+execution. For example, a `macos-worker` target can remain configured as the
 Mutagen mirror and macOS service-placement endpoint while the automatic pool
 uses only Linux workers plus local fallback:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto \
-  --targets=mac2-linux,mac3-linux \
+  --targets=linux-vm-a,linux-vm-b \
   --include-local \
   --fallback=local
 ```
 
-An exact `dev-targets exec mac-host` remains available when a command genuinely
+An exact `dev-targets exec macos-worker` remains available when a command genuinely
 requires macOS. Omitting it from `--targets` only removes it from automatic
 selection; it does not remove the target, synchronization, or service
 placement.
@@ -792,9 +814,12 @@ that target instead of starting a competing local Metro process. Local fallback 
 target that fails the reachability preflight. The stable local tunnel/port therefore remains the URL
 used by browsers and installed development clients.
 
-This borrowed endpoint is the default UI mode for controlled QA stacks. Their server and daemon
-still load shared runtime snapshots; static snapshot UI is reserved for explicitly strict or
-reproducible UI QA.
+In 0.3 development, controlled QA stacks first adopt an existing shared web export
+whose captured inputs, options and requested capture boundary match on the serving host.
+When none matches, they report why and fall back to this borrowed endpoint.
+`--ui=export` explicitly requests a finite producer export; `--ui=borrowed` selects
+live Expo. Default selection never rebuilds UI, and server/daemon source bundles
+remain independent of the UI provider.
 
 Remote server placement currently supports the light server with SQLite. Its database file belongs
 to the machine running the server; Stack does not mount or proxy a local SQLite file over SSH.
@@ -815,8 +840,8 @@ authority. A network database does not remove the light-server/SQLite placement 
 
 A [controlled QA stack](/hstack/stacks#controlled-stacks-for-agent-qa) started with
 `stack start --runtime` resolves `runtimePlacement.qa` from its own dev-targets
-config, defaulting to local server placement. New QA creation requests rank linux3, linux2,
-linux1, nl1 and nl2 by observed unreserved memory once and persist an explicit consumer `daemon` pin,
+config, defaulting to local server placement. New QA creation requests rank their daemon candidates
+by observed unreserved memory once and persist an explicit consumer `daemon` pin,
 independently of QA and command pools.
 Unmarked existing consumers keep their existing Machine placement.
 Build placement belongs to the producer: changing a consumer's `qa` chooses its runtime host,
@@ -850,22 +875,56 @@ has separate CLI state and a writable session workspace outside the one-way sour
 Observe the selected and remotely loaded snapshot identities before claiming remote QA success.
 
 Run `dev-targets qa setup <target> --stack=<qa>` for idempotent QA tools, scratch, power and retention
-preparation. Run `dev-targets browser start <lane-session> --stack=<qa> --url=<qa-ui-url>` in a retained foreground
+preparation. In 0.3 development, run `dev-targets browser start <lane-session> --stack=<qa>` in a retained foreground
 handle to start Chromium on the QA pool host with the most actually available memory after live
 reservations, without initializing or changing daemon placement. It uses
 `HAPPIER_STACK_QA_BROWSER_TARGETS` when nonempty, otherwise `HAPPIER_STACK_QA_DAEMON_TARGETS`,
-defaulting to the configured members of nl1, nl2, linux3, linux2,
-linux1, in that order. Explicit candidate lists remain exact and reject unknown targets; an empty default pool
-fails without a controller-local browser. Windows1 remains excluded while outer Windows C: disk
-health is unverified. Browser selection is only for that foreground
-lifetime and writes no persistent pin. Use the returned local CDP endpoint with agent-browser
-or Playwright on the controller, opening the returned browser-facing `url` with lane-owned ports.
+defaulting to the configured members of the built-in browser pool.
+Explicit candidate lists remain exact and reject unknown targets. An empty default pool
+fails without a controller-local browser. Automatic QA placement currently excludes WSL targets.
+Browser selection is only for that foreground
+lifetime and writes no persistent pin. Use the returned `cdpUrl` with agent-browser on the controller;
+Playwright accepts `cdpUrl` or `cdpHttpUrl`. Open the returned browser-facing `url` with lane-owned ports.
+Memory ranking is a launch-time observation: running browsers stay on their selected host as
+their memory use changes. Use `HAPPIER_STACK_QA_BROWSER_TARGETS` to separate browser work from a
+database host when that workload needs isolation; scheduling priority alone does not provide it.
+Browser start reads the current UI endpoint from Stack info, including the current Home port when
+borrowing Expo. Read the returned URL on each launch rather than copying ports across restarts.
+An explicit `--url=<qa-ui-url>` overrides this selection for diagnostics and is preserved as supplied.
+
+Keep the browser-start handle running for the whole QA journey; readiness output does not hand
+the browser to a separate keeper. Stop only your own handle when finished. In current 0.3
+development, identity-path enforcement is parked and fresh starts return an ordinary HTTP base
+URL. Keep the full returned URL: discovery also supports paths from already-running gateway sessions.
+
+In 0.3 development, sign an existing QA browser into an Account with
+`hstack dev-targets browser signin <session> --stack=<qa> --cdp=<returned-cdp-http-url>`, piping the Account
+secret key to stdin. Use the pool's returned CDP endpoint directly; the session name labels
+the existing browser and does not launch or discover another browser. The command opens the
+app's manual restore route with the Stack's canonical Home address selected through the normal connection gate,
+then submits its existing form, bypassing Welcome navigation. Use the QA Account's key for that Home.
+If the app has already returned to a signed-in Home, the command verifies that existing Account
+instead of filling the restore form; check the returned Account id prefix against your QA Account.
+If the app requires a Home-address confirmation, the command returns `restore_entry_unavailable`
+before filling the form. Review the Home connection in the browser and rerun the command.
+It reads the signed-in Account id from Account settings and returns the browser to Home.
+It leaves authentication and persistence to the app, and prints only a JSON success result with
+the Account id prefix, or a typed failure reason. When the key form shows an error, the command
+clears the key (and with it the form's message) and returns `restore_failed`. If the Home answered a
+key sign-in request with an error status, the result adds `detail: "home_http_status"` and the
+`status`; if a request never got an answer, it adds `detail: "home_request_failed"`. A 5xx or a
+failed request means the Home was unavailable: rerun the command once it answers. It never saves credentials or browser state
+outside the browser's normal storage. Interrupt a pending sign-in with Ctrl+C to receive the typed
+`cancelled` result. Keep the browser owner handle alive and close it after QA.
+
+If Stack info has no current UI endpoint, start fails with an error; check the stack's UI readiness
+or supply an explicit diagnostic URL.
 Dedicated QA-host Chromium uses `--no-sandbox` under the approved policy for Happier's own QA app.
 In current 0.3 development, request a headed GPU browser on a specific configured POSIX target
 with an active graphical login/display and hardware GPU:
 
 ```bash
-node ./apps/stack/scripts/repo_local.mjs dev-targets browser start design-gpu --stack=agent-qa-example --url=<qa-ui-url> --target=mac-host --gpu
+node ./apps/stack/scripts/repo_local.mjs dev-targets browser start design-gpu --stack=agent-qa-example --target=macos-worker --gpu
 ```
 
 `--target` selects only that host for the browser lifetime, without changing the Machine pin or
@@ -914,7 +973,7 @@ builds:
 
 ```bash
 node ./apps/stack/scripts/repo_local.mjs dev-targets status linux
-node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages .project/plans
+node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux -- rg -n "RunnerAgentExecutionGrant" apps packages
 node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --cwd=apps/cli -- pnpm run test
 node ./apps/stack/scripts/repo_local.mjs dev-targets exec linux --env=CI=1 -- pnpm run typecheck
 ```
@@ -944,6 +1003,21 @@ reserved for commands that genuinely require that machine. Capacity presets
 do not impose a fixed job-count limit: normal load and health observations
 continue to choose among local and remote executors.
 
+In the 0.3 development checkout, command preparation automatically refreshes
+changed install inputs with an in-place `pnpm install --frozen-lockfile`, then
+repairs mandatory UI postinstall outputs. Worker installs also prepare Prisma
+clients for every role; local preparation follows the consuming component's
+prerequisites. Starting commands wait for
+an install already running on that host. Running jobs do not block refresh; if
+an import fails during installation, rerun once the install finishes. An install
+failure reports the pnpm cause and leaves the readiness marker unchanged. Frozen
+lockfile validation failures preserve the tree; a later linking or lifecycle
+failure may already have changed files. Correct the cause, then rerun. Successful refresh
+reports running Stacks that need a restart, and development Expo restarts through
+its own reload owner after a successful install or output repair, including when
+install identity is unchanged. Failed attempts do not trigger that restart.
+Explicit refresh-disable flags still apply.
+
 In 0.3 development, concurrent commands for the same target can share a successful
 Mutagen flush only when it started after their synchronization requests. A command
 requested during a flush waits for a later cycle, preserving source files written
@@ -953,17 +1027,24 @@ On platforms without `flock`, each command performs its own flush.
 
 In current development, you can run commands from a sibling checkout through
 the 0.3 executor by putting `--repo=/absolute/path/to/checkout` before its other
-options. The sibling uses command-only mirrors on `mac2-linux` and
-`windows2-linux` by default. Both endpoints use `no-watch`; new mirrors need one
+options. The sibling uses command-only mirrors on its configured default workers.
+These endpoints use `no-watch`. New mirrors need one
 initial synchronization, and each dispatch crosses the selected target's normal
 flush barrier. Dependencies and mandatory UI postinstall outputs are prepared
 from that checkout's own lockfile and source.
+
+In current 0.3 development, command-only sibling mirrors participate in the worker's
+existing 24-hour retention policy. Dispatch refreshes their last use; reclamation
+requires every descendant to be old and the existing ownership and live-process
+checks to succeed. Primary mirrors, explicitly placed runtime repositories and
+unmarked directories stay protected. A later command recreates a retired mirror
+and resets only its named synchronization session before reseeding it.
 
 Set a different subset from 0.3 through the existing placement command:
 
 ```bash
 node apps/stack/scripts/repo_local.mjs dev-targets placement set commands auto \
-  --repo=/absolute/path/to/0.2 --targets=mac2-linux,windows2-linux --fallback=local
+  --repo=/absolute/path/to/0.2 --targets=linux-worker-c,wsl-worker-b --fallback=local
 ```
 
 The optional 0.2 `./apps/stack/bin/hstack-exec -- <command> [args...]` wrapper
@@ -979,15 +1060,47 @@ local implementations.
 For a broad command without a public package entry point, use the launcher directly:
 
 ```bash
-./apps/stack/bin/hstack-exec -- rg -n "RunnerAgentExecutionGrant" apps packages .project/plans
+./apps/stack/bin/hstack-exec -- rg -n "RunnerAgentExecutionGrant" apps packages
 ```
 
-`./apps/stack/bin/hstack-exec --local -- <command> [args...]` keeps one invocation local without
-pinning later descendant commands to the local host.
+`./apps/stack/bin/hstack-exec --local --local-reason=<reason> -- <command> [args...]` keeps one invocation local.
+On a Linux host configured to route commands to workers, give a nonblank reason that names the local state or resource the command needs. The launcher prints the reason before running the command.
 In current 0.3 development, heavyweight compilation on the Linux controller refuses this escape
 by default. Use AUTO by omitting `--local`, or explicitly authorize
-`--local --allow-local-compilation -- <command> [args...]`. The override retains memory admission
+`--local --local-reason=<reason> --allow-local-compilation -- <command> [args...]`. The override retains memory admission
 and the local floor, including under CI; already-placed workers do not require it.
+Test runs (Vitest, Jest, Playwright `test`, `node --test`, test package scripts, and shell batches
+whose phases run them) are refused under `--local` on a Linux host that routes commands to targets, and when a configured
+local fallback would run them there: run them routed by omitting `--local`, or pick a worker with
+`--target=<name>`. To debug one or two named test files locally, use
+`--local --allow-local-test=<reason> -- <command> <file> [<file>]`: the files must exist (no globs or
+directories), suites stay refused, and the reason and files are recorded in the execution provenance log. A run that regenerates tracked files (`vitest -u`, or an
+`env UPDATE_<NAME>=1` prefix after `--`) stays local, because a replica's writes never return; the
+launcher logs that reason. Already-placed workers, nested payloads and CI are unaffected. A private
+sibling worktree whose `node_modules` links to another checkout routes like any sibling: the
+controller publishes its Protocol exports with the lender's installed tools. In 0.3
+development, routed commands that read dependencies borrow the worker's matching dependency
+installation through a temporary view whose workspace links resolve to the private source.
+Different dependency inputs use the existing shared installation owner; they do not borrow
+an incompatible tree. Older private command installations are held intact while the command uses
+shared tools, then restored; a dependency reader does not refresh a private installation.
+Publishers and dependency writers keep their own preparation.
+
+The controller's synchronization owner automatically retires marked command replicas when
+their source checkout disappears, or after a day without a run, on a subsequent sibling
+dispatch. This reuses the existing recovery margin for builds and watchers.
+Admission and completion refresh activity;
+observed running commands retain their replica even after changing directory. Retirement
+and new admissions share custody for each source, so a resumed dispatch waits for an
+already-running retirement or makes the replica active before retirement selects it.
+Sources outside the retirement batch keep running while cleanup waits for an offline worker.
+Retirement
+retains replicas when worker process visibility is unavailable, including hosts without
+Linux process observation. A later dispatch recreates a retired replica.
+
+Creating a replica below the target's configured disk floor returns
+`WORKER_DISK_FLOOR_NOT_MET` with the floor and observed free space. Existing ready replicas
+skip this creation check; ordinary command placement and resource admission still apply.
 The checkout-local `./apps/stack/bin/hstack-exec -- ...` launcher exposes that same owner for
 potentially broad read-only repository work (`rg`, `find`, inventories/counts), tests, typechecks,
 lint/static analysis, and builds that write only ignored artifacts. Keep tracked-source or Git
@@ -1008,6 +1121,23 @@ target before applying `fallback=local|error`. Once a command starts, its result
 and is never replayed elsewhere. `includeLocal` controls whether local load normally competes; it is
 independent from allowing local fallback.
 
+In current 0.3 development, placement also resolves known payloads inside nested
+`hstack-exec -- ...`, `hstack-exec --script=...`, package scripts (including lifecycle hooks),
+and supported sequential `sh -c` chains. Their required tools reach the same selector.
+Shell syntax that changes directories, uses expansion or pipelines remains opaque.
+For an opaque Node wrapper, declare its hidden executable requirements on the existing admission
+wrapper while retaining its workload class:
+
+```bash
+./apps/stack/bin/hstack-exec -- ./apps/stack/bin/hstack-exec \
+  --heavyweight-admission --class=validation --required-tools=docker -- node lane/run.mjs
+```
+
+`--required-tools` accepts executable names separated by commas. The selector checks those tools
+before placement, and admission checks them before the payload starts. Invalid declarations fail
+with `HSTACK_COMMAND_REQUIREMENTS_INVALID`; missing executables fail with
+`HSTACK_COMMAND_REQUIREMENTS_MISSING`. Wrapper source is not inspected to guess requirements.
+
 In current 0.3 development source, dependency and workspace preparation finish before the payload
 reserves its heavyweight admission envelope. This lets a dependency or build lock holder obtain
 admission while another command waits for that lock. Preparation and payload stay in one cancellable
@@ -1018,22 +1148,29 @@ from automatic placement and tries another configured target. A pinned invocatio
 failure without switching hosts. Preparation failures and a payload's exit status, including 75,
 do not trigger replay.
 
-In current development, automatic placement also checks actual worker admission without queuing
+In current 0.3 development, automatic placement also checks worker admission without queuing
 there after preparation. A busy worker triggers re-evaluation of the remaining pool before the
-payload starts, without marking that worker unavailable. If all usable workers are busy, automatic placement
-waits and rechecks the pool instead of falling back locally. An explicitly pinned command retains
-its observable wait on that worker. Already-running launchers are not moved by this change.
+payload starts, without marking that worker unavailable. If all usable workers are busy, automatic
+placement retains one queued request on the selected worker rather than falling back locally.
+An explicitly pinned command retains its observable wait on that worker. Already-running launchers
+are not moved by this change.
 
 Before the selected remote command starts, the launcher flushes that target's named Mutagen session.
 If the flush fails, it releases the dispatch reservation and tries another configured target instead
 of running against an older checkout. Reachable synchronization failures do not permit local fallback.
 
-On Linux, recognized typecheck, Vitest, build-like, and direct dependency-install commands share a
-host-global admission queue without a fixed job-count ceiling. The launcher reports waiting
-provenance and pauses new starts below the class's available-memory floor, below 10% available
-memory, or at memory PSI `avg10` of 10 or higher. It also pauses when the runnable count is at least
-twice the online CPU count and CPU PSI `avg10` is at least 50. An interrupted command releases its
-admission record. Searches and ordinary control commands keep their normal dispatch path.
+In current 0.3 development, recognized Linux typecheck, Vitest, build-like and direct
+dependency-install commands share one host admission broker. It considers requests in arrival
+order and starts each request that fits its class's memory floor, without a fixed job-count ceiling
+or a backfill budget. Smaller fitting jobs can reuse released capacity until the
+oldest eligible waiter has waited 22m24s, a bound derived from measured command
+durations. Later releases then accumulate for that waiter to prevent starvation.
+The broker sample shows its age, reservation delay and whether pledging is active.
+Waiting commands block on their sockets rather than polling. The client keeps
+a pathname socket listener for the payload's lifetime; the reservation ends when the broker's
+peer connection to that listener closes. Admission
+adds no available-memory percentage, PSI or CPU-load denial. Searches and ordinary control commands
+keep their normal dispatch path.
 
 On the local controller, heavyweight admission also requires at least 8 GiB available memory,
 the observed floor below which browser and agent QA pauses. The local requirement is the larger
@@ -1055,61 +1192,42 @@ In 0.3 development, both modes compile captured package inputs. Edits during com
 hold completion behind a quiet checkout: the output record identifies the capture, and newer
 source remains eligible for the next build. Strict builds keep their live-input drift checks.
 
-In 0.3 development, the shared command policy sizes admission by workload. Measured cli-common
-and Protocol dist builds use the 6 GiB package-dist envelope. Canonical runtime worker requests
-use an 18 GiB runtime-build envelope: a successful full daemon build peaked at about
-15.68 GiB of process-tree RSS. Adding at least the measured package envelope's 1.53 GiB of
-spare headroom and rounding up to whole GiB gives 18 GiB. UI typechecks reserve 29 GiB after a
-controller check was stopped at 26.6 GB RSS; conservatively treating GB as GiB and adding that
-same measured headroom gives 29 GiB rounded up. A stopped run is a lower bound, not a proven
-maximum. A full CLI check peaked at about 21.62 GiB RSS; adding the same headroom and rounding
-up raises its reservation to 24 GiB. Server retains 21 GiB: its observed peak was about 12.02 GiB,
-but incomplete checks do not justify lowering the floor. Neither check completed without
-diagnostics. Unscoped/mixed-package checks and unmeasured builds reserve 29 GiB because they may
-include UI; serial projects in one package retain that package's reservation. Focused validation and dependency
-installation retain their existing 6 GiB envelope. Automatic routing excludes workers whose
-total RAM cannot hold the selected class, including cached samples and local candidates.
-Linux and WSL keep each admitted job's class envelope until exit or orphan reclamation, but subtract
-only its unused part from available memory: the envelope minus authenticated process-tree resident
-memory, floored at zero. In current 0.3 development source, service/browser and admitted trees use
-Linux PSS so shared pages contribute each process's share rather than being counted repeatedly.
-Native admission skips service page-table walks only when their summed RSS upper bound
-cannot constrain available memory or the selected class's physical capacity. Admitted-owner
-credits always retain exact PSS. Kernel generation checks do not spawn a process per PID;
-vanished processes contribute zero rather than stale RSS.
-Unavailable PSS for a live process falls back to RSS and reports the affected PIDs. Resident pages are already absent
-from available memory; missing memory observation retains the full envelope.
-Authenticated nested commands share their parent's reservation,
-and escalation credits its existing resident memory. Memory-wait and capacity-exclusion diagnostics name the
-class, required memory and existing reservations. These requirements reserve admission headroom;
+In 0.3 development, the shared command policy owns each workload's measured memory floor.
+Automatic routing excludes workers whose total physical RAM cannot hold the selected class,
+including cached samples and local candidates. A physically fitting class with insufficient
+current memory waits or returns a busy result; temporary pressure is not permanent incapacity.
+Each admitted job reserves only the unused part of its floor: the floor minus its observed
+process-tree PSS, floored at zero. Resident pages are already absent from available memory.
+Missing PSS evidence retains the full reservation. Service/browser memory remains diagnostic
+and adds no second reservation. Authenticated nested commands share their containing job's fixed
+floor; a larger nested request refuses instead of enlarging that floor or taking another slot.
+Admission refusals preserve a typed reason, and status consumes cached available, reserved and
+queued memory with active/waiting counts. These floors reserve admission headroom;
 they do not limit the command's actual memory use.
 
-In current development source, each Linux worker owns `/tmp/happier-heavyweight-admission-v1`.
-Task-private mirrors, caller admission roots and machine aliases cannot create independent queues.
-The configured execution account must own this directory; unavailable or foreign-account state fails
-closed rather than falling back to a private queue. Live older private-root owners are counted during
-cutover; already-loaded older launchers must drain before all writers use the new authority.
-Admission decisions reclaim dead owners and incomplete process-identity records under the existing
-capacity lock. Low CPU alone does not expire a live owner.
+In current 0.3 development source, each execution account's Linux broker owns
+`/tmp/happier-heavyweight-admission-v3-<uid>`. Task-private mirrors and machine aliases
+use this same authority. The account must own the private directory; foreign-owned or
+non-private state refuses instead of creating another queue. Broker restart recovers live
+client-held pathname socket listeners, while waiting clients reconnect. A separate startup-only kernel
+mutex protects listener replacement. During the old-launcher transition, the broker also keeps
+the existing old scheduler flock locked throughout its runtime; the cutover transfers the held
+lock without an unlock gap. Late old launchers remain queued and already-admitted old work finishes.
 
-Runtime service placements do not exclude a host from commands. The worker measures current
-server/Expo process-tree resident memory from existing Stack PID state and generation witnesses,
-including standalone Expo state. Total capacity reserves that memory without subtracting it twice
-from available memory. An active runtime build reserves its existing runtime-build envelope.
-Admission diagnostics expose both reservations; there is no separate service-host configuration list.
+Runtime service placements do not exclude a host from commands. Current server, Expo, daemon
+and browser memory already reduces OS available memory. The broker subtracts only unused
+admitted-work reservations, with no additional service-memory deduction. An active runtime build
+retains its runtime-build floor. Status and placement reuse the broker's cached memory and queued
+demand rather than walking admission records.
 
-Fitting small jobs can backfill a blocked larger queue head. Backfill stops after consuming that
-head's existing class envelope or when one candidate envelope would bridge its capacity gap.
-Only successful starts consume this allowance, not retries or readiness probes. This protects the
-older job from starvation without adding a timeout. Equal-or-larger queued classes cannot backfill;
-the owner rejects them before resource observation, avoiding serialized process scans that cannot
-admit those requests.
-Contended capacity-lock acquisitions wait in the existing kernel lock; `--no-wait` stays nonblocking.
-The existing retry cadence applies after an actual queue or resource-pressure decision.
+Workspace publishers try their declared leases without waiting after a capacity offer.
+A busy attempt releases partial leases and the offered capacity, retaining its queue order.
+Relevant resource changes wake that request. Ordinary admission and readiness do not take
+the startup mutex or reclaim owner/waiter records.
 
-Explicit `--local --allow-local-compilation` changes compilation placement and uses the same Linux admission owner: heavyweight work
+Explicit `--local --local-reason=<reason> --allow-local-compilation` changes compilation placement and uses the same Linux admission owner: heavyweight work
 waits for local memory to recover, while light commands run immediately. A class that cannot fit
-total local memory minus service reservations fails immediately with an instruction to route it
+total physical local memory fails immediately with an instruction to route it
 remotely. It does not bypass
 memory admission. macOS selection applies the class's total-capacity filter, but does not have
 the Linux admission queue or available-memory floor. Native Windows command execution remains local.
@@ -1124,10 +1242,10 @@ and already-running jobs are not resized. The reservation queue and PSI checks r
 
 Current development admission observes the Darwin host and its controller VM as one physical CPU
 domain. Darwin checks host-wide load, including its hypervisor; local VM admission reads that same
-configured `mac-host` through the existing read-only SSH probe when available. At the existing severe
+configured macOS host through the existing read-only SSH probe when available. At the existing severe
 two-runnable-tasks-per-CPU boundary, heavyweight work waits visibly before dispatch. An unavailable
 host observation does not fabricate pressure; the VM still applies its own memory and PSI guard.
-Independent Linux workers do not consume this host observation, and `mac-host` remains excluded from
+Independent Linux workers do not consume this host observation, and the macOS host remains excluded from
 the automatic command pool.
 
 Stack port allocation, listener discovery, Metro status, daemon ping, HTTP health and credential
@@ -1135,19 +1253,39 @@ readiness probes use the existing five-second observation budget. Containing rea
 deadlines still own the operation; probes consume their remaining time instead of adding private
 sub-second cutoffs. This does not shorten cold Metro compilation or migration deadlines.
 
-When a Linux target has a ready systemd user manager and a loaded `happier-jobs.slice`, an admitted
-job runs in a transient user scope in that slice at nice level 10. The launcher does not create or
-configure the slice; targets without that prepared boundary run the same admitted command directly.
+In current 0.3 development, Linux remote worker payloads, including ordinary commands and QA
+browsers, share the same scheduling owner as admitted validation jobs. When the systemd user manager
+is available and `happier-jobs.slice` is loaded, each payload enters that slice in a transient user
+scope. Descendants inherit it, so nested admission does not create another scope. This applies on
+the next job launch without restarting workers or moving existing processes.
+
+The Ubuntu provisioner's `resources` profile configures the slice with `CPUWeight=50`. With the CPU
+controller delegated, jobs receive a smaller CPU share than default-weight sibling groups during
+contention and can use idle CPU without a quota. Keep database services outside the jobs slice.
+Browser descendants also inherit the profile's existing `MemoryHigh=80%` reclaim/throttle threshold;
+this change adds no hard memory maximum. [Linux cgroup memory controls](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory)
+distinguish this threshold from a hard cap and from a database service's `MemoryLow` protection.
+Keep database protection under the database service owner. Neither CPU weighting nor the reclaim
+threshold guarantees database latency during host-wide memory exhaustion.
+The launcher does not configure slices or database services. If the prepared user slice is unavailable,
+jobs retain the existing nice-level floor of 10, preserving an inherited lower priority. Capacity
+admission, transaction deadlines, and retry policy are unchanged; niceness alone does not provide
+CPU group priority. macOS and Windows retain their existing execution paths.
 
 In current 0.3 development, Linux worker admission checks available bytes on the command's known
-write filesystems and refuses an already-exhausted filesystem. Cleanup tries stale
-staging across stacks, pnpm entries absent from protected lockfiles, then lane scratch older than
-24 hours. Unknown UID or same-UID holder visibility preserves data; processes whose status identifies
+write filesystems and refuses an already-exhausted filesystem. Validation also excludes the free-space
+boundary already observed to fail with `ENOSPC`, through the same policy at AUTO selection (including
+cached samples) and actual admission. This covers targeted, full, and native source validation;
+other classes retain exhaustion-only checks until their write demand is established. Cleanup tries old runtime
+staging across stacks and lane scratch through the existing 24-hour retention policy. The controller
+synchronization owner separately retires command replicas as described above. Unknown UID or same-UID holder visibility preserves data; processes whose status identifies
 only foreign UIDs do not block this user's reclamation. AUTO selects another worker for that command
 class if space is still insufficient; an explicit target reports the failure. `dev-targets status`
-shows available bytes and the admission reason. Routed POSIX commands default `TMPDIR` to `tmp`
-beneath the configured worker CLI home, on its disk-backed filesystem instead of RAM-backed `/tmp`;
-explicit `TMPDIR` is preserved. Source searches require a filesystem with free space but do not
+shows available bytes and the admission reason. Routed Linux commands get a private disk-backed
+`/var/tmp/hstack-*` lifetime root, even with an explicit `TMPDIR`. It supplies the default `TMPDIR`;
+an explicit `TMPDIR` is preserved and stays caller-owned. Dependency views can share installed tools
+when this lifetime root and the replica are on different filesystems. Other POSIX commands default
+`TMPDIR` to `tmp` beneath the configured worker CLI home. Source searches require a filesystem with free space but do not
 reserve a build envelope. These observations do not establish temporal
 install/build peaks or account for filesystem quotas; the development workflow still needs those
 live measurements before claiming protection against every `ENOSPC` failure.
@@ -1253,12 +1391,14 @@ and proof that no live same-UID process holds the root. Cache cleanup preserves 
 configured mirror sharing that cache, including the 0.2 command mirror, and retained build
 workspaces. Unknown UID or same-UID process visibility or unavailable lockfiles preserve data; a full worker may
 therefore require maintenance with sufficient process-observation permissions. Checkout-local
-logs and temporary outputs under `.project/logs` and `.project/tmp` are excluded from synchronization.
-Current development dispatch recovers scan-only problems on an otherwise connected, scanned session
-with a completed cycle by requesting a fresh rescan through the existing causal flush barrier.
-`status` reports the scan path/error and rescan eligibility. Dispatch admits only after fresh clean
-post-flush evidence; persistent scan problems, conflicts, transition problems and disconnected
-sessions remain unavailable. No mirror files are edited to recover a transient source rewrite.
+development logs and temporary outputs are excluded from synchronization.
+Current development dispatch rescans reported scan and transition problems through the
+existing causal flush barrier, including cached errors for paths that have since been removed.
+If a problem remains after the requested cycle, the barrier requests
+one fresh rescan, including when the problem first appeared during that cycle. `status` reports the
+path/error and rescan eligibility. Dispatch admits only after fresh clean post-flush evidence;
+persistent problems, malformed or excluded problem evidence, conflicts and disconnected sessions remain unavailable.
+No mirror files are edited to recover a stale scan error.
 A one-way replica can occasionally retain ignored generated files after their local source root is
 deleted. On startup, the sync service repairs that narrow conflict only when the local root is still
 absent and the remote residue is limited to target-local generated artifacts. Source conflicts,
@@ -1339,14 +1479,14 @@ ordinary `dist` directories, `.happier`, coverage output, Rust targets, CocoaPod
 review/build artifacts. Dependencies and build output are produced independently on every operating
 system. Tracked `dist` content used by the packed external-plugin test fixture is explicitly retained.
 
-The whole `.project` tree is not synchronized because this checkout can contain extremely large
+Synchronization excludes the full local project-state tree because a checkout can contain extremely large
 generated maps, transient state, binary QA evidence, and sensitive local journals. The searchable,
 source-like surfaces agents need are retained selectively:
 
-- `.project/*.md`;
-- `.project/plans/**`;
-- `.project/tasks/**`;
-- `.project/scripts/**`.
+- Markdown files at the root of the local project-state tree
+- plans
+- tasks
+- scripts
 
 Known giant generated maps, the local audit journal, images, recordings, HAR files, bytecode, logs,
 traces, and Finder metadata inside plans remain excluded. This keeps plan and task discovery usable
@@ -1379,6 +1519,31 @@ ssh -o BatchMode=yes happier-stack-windows "echo ok"
 Mutagen documents possible slow or stalled streams with Windows OpenSSH Server. Validate the real
 target with `doctor` and one complete `pnpm run tui` synchronization before relying on it for unattended
 QA.
+
+### AppArmor user namespaces on Linux (0.3 development)
+
+For hosts restricting unprivileged user namespaces, the explicit host-policy
+renderer is `apps/stack/scripts/utils/dev_targets/apparmor.mjs`. Run it from the
+checkout with the target user's absolute home directory:
+
+```bash
+node apps/stack/scripts/utils/dev_targets/apparmor.mjs /home/happier > /tmp/happier-sandbox-binaries
+```
+
+It renders one `flags=(unconfined)` profile granting `userns` to managed Codex,
+managed Chromium and Muse executables across stack names and build versions,
+plus standalone Codex and Muse installs in that home. Muse embeds Bubblewrap in
+`muse-bin-*`; it does not need an exception for system `/usr/bin/bwrap`.
+Rendering does not install anything. Host security changes need administrator
+approval: back up existing `happier-*` profiles, parse the generated file with
+`apparmor_parser -Q -T`, install it as `/etc/apparmor.d/happier-sandbox-binaries`
+and load with `apparmor_parser -r`. Only after loading succeeds, unload and remove
+superseded `happier-codex-bwrap` and `happier-managed-chromium-*` profiles. Restore
+the backups immediately if loading fails. Keep the backups and verify both
+agent namespaces and Chromium's sandbox before declaring setup complete.
+Keep `kernel.apparmor_restrict_unprivileged_userns=1` and the application
+sandboxes enabled. This explicit setup renderer does not alter the separate
+managed Ubuntu guest provisioner's system Bubblewrap profile.
 
 ## Troubleshooting
 

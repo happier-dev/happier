@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -12,18 +12,30 @@ import { ProjectWorkerStatusInputV1Schema } from '../actions/specs/projectWorker
 import { ProjectServicePlacementGetV1Schema, ProjectServicePlacementSetV1Schema } from './projectServicePlacementV1.js';
 import { ProjectExecutionChoiceV1Schema } from './projectWorkerPreferencesV1.js';
 import { ProjectDefinitionInspectInputSchema } from '../actions/projectDefinitionActionFamily.js';
+import { ProjectSetupReviewV1Schema } from '../actions/projectSetupConsentFailure.js';
+import { PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import type { HostReviewedParentV1 } from '../actions/executor/deploymentRoleChild.js';
 
 /** Reuses Local Services' exact managed identity; input never establishes control authority. */
 export const ProjectServiceRelocateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProjectServicePlacementGetV1Schema, {
   requestId: ActionOperationSnapshotV1Schema.shape.requestId._zod.def.innerType,
+  /** The reviewed source checkout Machine; the running service may be on another Machine. */
+  sourceMachineId: z.string().check(z.minLength(1)),
   currentTarget: LocalServiceActionTargetV1Schema._zod.def.options[1],
   /** The sibling-preserving placement CAS that must settle before native Stop. */
   desiredPlacement: ProjectServicePlacementSetV1Schema,
   destination: ProjectExecutionChoiceV1Schema,
   /** Exact target and native effect basis reviewed before approval; Auto is never re-ranked later. */
   selectedTarget: z.strictObject({ machineId: z.string().check(z.minLength(1)) }),
+  /** Incoming setup disclosed in this Move's review; the receiving setup owner remeasures it after Sync. */
+  setupReview: z.optional(ProjectSetupReviewV1Schema),
 })));
 export type ProjectServiceRelocateInputV1 = z.infer<typeof ProjectServiceRelocateInputV1Schema>;
+
+/** The private issuer retains the schema-admitted operand in its generic JSON parent projection. */
+export function readProjectServiceMoveFromAdmittedRootV1(parent: HostReviewedParentV1 | null): ProjectServiceRelocateInputV1 | null {
+  return parent?.actionId === PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 ? parent.input as ProjectServiceRelocateInputV1 : null;
+}
 
 /** The SOURCE runner consumes its active Move's Start admission; no durable replay ledger. */
 export const ProjectServiceMoveStartClaimV1Schema = lazyZodSchema(() => z.strictObject({
@@ -61,9 +73,13 @@ export function readProjectServiceMoveChildMachineV1(rootInput: unknown, actionI
 /** Sender and decrypted receiver share the exact reviewed service/destination decision. */
 export function isProjectServiceMoveChildInputV1(rootInput: unknown, actionId: string, machineId: string, value: unknown): boolean {
   const root = ProjectServiceRelocateInputV1Schema.safeParse(rootInput);
-  if (!root.success) return false;
-  const move = root.data;
-  if (actionId !== 'projects.inspect' && readProjectServiceMoveChildMachineV1(move, actionId) !== machineId) return false;
+  return root.success && isAdmittedProjectServiceMoveChildInputV1(root.data, actionId, machineId, value);
+}
+
+/** Bind an untrusted child operand to the Move already parsed by this host. */
+export function isAdmittedProjectServiceMoveChildInputV1(
+  move: ProjectServiceRelocateInputV1, actionId: string, machineId: string, value: unknown,
+): boolean {
   const wrapper = TargetedActionRpcRequestV1Schema.safeParse(value);
   if (wrapper.success && (wrapper.data.target.kind !== 'machine' || wrapper.data.target.machineId !== machineId)) return false;
   const input = wrapper.success ? wrapper.data.input : value;

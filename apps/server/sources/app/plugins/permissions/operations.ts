@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PluginPermissionGrantActorV1, PluginPermissionGrantAuditEventV1, PluginPermissionGrantAuthoritySourceV1, PluginPermissionGrantDismissRequestActionInputV1, PluginPermissionGrantDismissRequestActionOutputV1, PluginPermissionGrantGrantActionInputV1, PluginPermissionGrantGrantActionOutputV1, PluginPermissionGrantListActionInputV1, PluginPermissionGrantListActionOutputV1, PluginPermissionGrantRequestActionInputV1, PluginPermissionGrantRequestActionOutputV1, PluginPermissionGrantRequestV1, PluginPermissionSubjectV1, PluginPermissionGrantRevokeActionInputV1, PluginPermissionGrantRevokeActionOutputV1, PluginPermissionGrantV1 } from '@happier-dev/protocol/plugins/permissions/grants';
 import { PluginPermissionGrantDismissRequestActionOutputV1Schema, PluginPermissionGrantGrantActionOutputV1Schema, PluginPermissionGrantListActionOutputV1Schema, PluginPermissionGrantRequestActionOutputV1Schema, PluginPermissionGrantRevokeActionOutputV1Schema, pluginPermissionSubjectsEqualV1 } from '@happier-dev/protocol/plugins/permissions/grants';
 import { isPrismaUniqueConstraintError } from "@/storage/prisma";
+import type { CurrentPluginMaterializationCallerV1 } from "@/app/plugins/availability/callerMaterialization";
 
 import { PluginPermissionGrantOperationError } from "./errors";
 import {
@@ -27,9 +28,11 @@ export type PluginPermissionGrantOperations = Readonly<{
     request(params: Readonly<{
         accountId: string;
         userId: string;
-        publisher?: PluginPermissionGrantAuthoritySourceV1;
         input: PluginPermissionGrantRequestActionInputV1;
-    }>): Promise<PluginPermissionGrantRequestActionOutputV1>;
+    }> & (
+        | Readonly<{ admittedCaller: CurrentPluginMaterializationCallerV1; publisher?: never }>
+        | Readonly<{ admittedCaller?: never; publisher?: PluginPermissionGrantAuthoritySourceV1 }>
+    )): Promise<PluginPermissionGrantRequestActionOutputV1>;
     grant(params: Readonly<{
         accountId: string;
         userId: string;
@@ -134,47 +137,6 @@ function assertRequestIdentity(input: PluginPermissionGrantRequestActionInputV1)
     }
 }
 
-async function findActiveGrantForRequest(
-    store: PluginPermissionGrantStore,
-    request: PluginPermissionGrantRequestV1,
-): Promise<PluginPermissionGrantV1 | null> {
-    return (await store.list({
-        accountId: request.accountId,
-        pluginId: request.pluginId,
-        capability: request.capability,
-        targetScope: request.targetScope,
-        subject: request.subject,
-        authoritySource: request.authoritySource,
-        includeRevoked: false,
-        includeResolvedRequests: false,
-        limit: 1,
-    })).grants[0] ?? null;
-}
-
-async function findPendingRequestForIdentity(
-    store: PluginPermissionGrantStore,
-    params: Readonly<{
-        accountId: string;
-        pluginId: PluginPermissionGrantRequestV1["pluginId"];
-        capability: PluginPermissionGrantRequestV1["capability"];
-        targetScope: PluginPermissionGrantRequestV1["targetScope"];
-        subject: PluginPermissionGrantRequestV1["subject"];
-        authoritySource: PluginPermissionGrantRequestV1["authoritySource"];
-    }>,
-): Promise<PluginPermissionGrantRequestV1 | null> {
-    return (await store.list({
-        accountId: params.accountId,
-        pluginId: params.pluginId,
-        capability: params.capability,
-        targetScope: params.targetScope,
-        subject: params.subject,
-        authoritySource: params.authoritySource,
-        includeRevoked: false,
-        includeResolvedRequests: false,
-        limit: 1,
-    })).pendingRequests[0] ?? null;
-}
-
 async function readGrantedRequestOutcome(
     store: PluginPermissionGrantStore,
     request: PluginPermissionGrantRequestV1 | null,
@@ -265,13 +227,20 @@ export function createPluginPermissionGrantOperations(
             return PluginPermissionGrantListActionOutputV1Schema.parse(result);
         },
         async request(params) {
+            const caller = params.admittedCaller;
+            if (caller && (caller.accountId !== params.accountId || caller.pluginId !== params.input.pluginId)) {
+                throw new PluginPermissionGrantOperationError(
+                    "plugin_permission_grant_caller_mismatch",
+                    "Plugin permission operation identity does not match the proven caller materialization",
+                );
+            }
             assertRequestIdentity(params.input);
-            const authoritySource = await assertTrustedGrantAuthoritySource({
+            const authoritySource = caller?.authoritySource ?? await assertTrustedGrantAuthoritySource({
                 accountId: params.accountId,
                 authoritySource: params.publisher,
                 resolveAuthority,
             });
-            const existingPendingRequest = await findPendingRequestForIdentity(store, {
+            const existingPendingRequest = await store.findPendingRequest({
                 accountId: params.accountId,
                 pluginId: params.input.pluginId,
                 capability: params.input.capability,
@@ -321,7 +290,7 @@ export function createPluginPermissionGrantOperations(
                 if (!isPrismaUniqueConstraintError(error)) {
                     throw error;
                 }
-                const racedPendingRequest = await findPendingRequestForIdentity(store, {
+                const racedPendingRequest = await store.findPendingRequest({
                     accountId: params.accountId,
                     pluginId: params.input.pluginId,
                     capability: params.input.capability,
@@ -354,7 +323,7 @@ export function createPluginPermissionGrantOperations(
                 resolveAuthority,
             });
             const now = runtime.now();
-            const existingActiveGrant = await findActiveGrantForRequest(store, existing);
+            const existingActiveGrant = await store.findActiveGrant(existing);
             if (existingActiveGrant) {
                 const pendingRequest: PluginPermissionGrantRequestV1 = {
                     ...existing,
@@ -439,7 +408,7 @@ export function createPluginPermissionGrantOperations(
                 if (!isPrismaUniqueConstraintError(error)) {
                     throw error;
                 }
-                const racedActiveGrant = await findActiveGrantForRequest(store, existing);
+                const racedActiveGrant = await store.findActiveGrant(existing);
                 if (!racedActiveGrant) {
                     throw error;
                 }

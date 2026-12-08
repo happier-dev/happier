@@ -1,5 +1,6 @@
+import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { applyActionPolicyMutation } from '@happier-dev/protocol/actions/actionAudiencePolicy';
-import { isActionSettingsOptInPlacement, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionEnabledByActionsSettings, isActionSettingsOptInPlacement, type ActionSettingsActionId, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 import {
     resolveActionSettingsTargetDefinition,
@@ -25,7 +26,27 @@ export function getActionSettingsTargetPreferenceSelected(params: Readonly<{
         return actionEntry?.disabledPlacements.includes(target.placement) !== true;
     }
 
+    if (target.surface === 'foreign_session_html') return isActionEnabledByActionsSettings(
+        params.actionId, params.settings, { surface: 'ui', callerSurface: target.surface },
+    );
     return actionEntry?.disabledSurfaces.includes(target.surface) !== true;
+}
+
+/**
+ * The selection a target has when its Action carries only the shipped default (opt-in placements start off; a few
+ * human-decision Actions ship with their agent target off).
+ */
+export function getActionSettingsTargetDefaultSelected(params: Readonly<{
+    settings: ActionsSettingsV1;
+    actionId: ActionSettingsActionId;
+    targetId: ActionSettingsTargetId;
+    target?: ActionSettingsTargetDefinition;
+}>): boolean {
+    const { [params.actionId]: _ownChoice, ...actions } = params.settings.actions;
+    const shipped = (DEFAULT_ACTIONS_SETTINGS_V1.actions as ActionsSettingsV1['actions'])[params.actionId];
+    return getActionSettingsTargetPreferenceSelected({
+        ...params, settings: { ...params.settings, actions: shipped ? { ...actions, [params.actionId]: shipped } : actions },
+    });
 }
 
 export function getActionSettingsTargetSelected(params: Readonly<{

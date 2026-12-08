@@ -1,20 +1,24 @@
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
+import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
-import { ScmComparisonSchema, ScmComparisonSourceSchema, type ScmComparison } from './comparison.js';
+import { ScmComparisonSchema, ScmComparisonSourceSchema, scmComparisonSourceSupportsCommitPlan, type ScmComparison } from './comparison.js';
 import { ReviewLaunchFailureSchema } from '../reviews/reviewLaunchFailure.js';
 import { ReviewPublicationEvidenceSchema } from '../reviews/reviewPublicationEvidence.js';
 import { ExecutionRunTransportErrorCodeSchema } from '../execution/runs/runPrimitives.js';
-import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/admitAgentStartV1.js';
+import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
+import { SessionModelRefSchema } from '../providers/selection/v2.js';
+import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
+import { AcpConfigOptionOverridesV1Schema } from '../sessions/metadata/metadataOverridesV1.js';
 export * from './comparison.js';
 export * from './reviewedMarks.js';
 
 export const ScmDiffSummarySourceKindSchema = lazyZodSchema(() => z.enum([
   'turnCheckpoint',
   'workingTree',
-  'session', 'branch', 'commit', 'pullRequest',
+  'session', 'branch', 'commit', 'pullRequest', 'revisionRange',
 ]));
 export type ScmDiffSummarySourceKind =
   z.infer<typeof ScmDiffSummarySourceKindSchema>;
@@ -35,21 +39,24 @@ export const ScmDiffSummaryModelSelectorSchema = lazyZodSchema(() => z.strictObj
     profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     modelId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     backendTargetKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  }).check(z.refine((value) => Boolean(value.profileId || value.modelId || value.backendTargetKey), { message: 'modelSelector requires profileId, modelId, or backendTargetKey' })));
+    modelSelection: z.optional(SessionModelRefSchema),
+    connectedServices: z.optional(z.nullable(ConnectedServiceBindingsV2Schema)),
+    /** The runner's Agent config options (effort) for this run. */
+    sessionConfigOptionOverrides: z.optional(AcpConfigOptionOverridesV1Schema),
+  }).check(z.refine((value) => Boolean(value.profileId || value.modelId || value.backendTargetKey || value.modelSelection), { message: 'modelSelector requires a profile, model, or Agent target' }),
+    z.superRefine((value, context) => {
+      if (value.modelSelection && ((value.modelId !== undefined && value.modelId !== value.modelSelection.modelId)
+        || (value.backendTargetKey !== undefined && value.backendTargetKey !== value.modelSelection.agentTargetKey))) {
+        context.addIssue({ code: 'custom', path: ['modelSelection'], message: 'Model selection must match the selected Agent and model' });
+      }
+    })));
 export type ScmDiffSummaryModelSelector =
   z.infer<typeof ScmDiffSummaryModelSelectorSchema>;
 
 export const SCM_DIFF_SUMMARY_CACHE_SCHEMA_VERSION = 1;
 
-export const ScmDiffSummaryResolvedSelectorSchema = lazyZodSchema(() => z.strictObject({
-  catalogId: z.string().check(z.trim(), z.minLength(1)),
-}));
-export type ScmDiffSummaryResolvedSelector =
-  z.infer<typeof ScmDiffSummaryResolvedSelectorSchema>;
-
 export const ScmDiffSummaryCachePolicySchema = lazyZodSchema(() => z.strictObject({
-  mode: z.enum(['read_write', 'bypass']),
-  reason: z.optional(z.string().check(z.minLength(1))),
+  mode: z.literal('bypass'),
 }));
 export type ScmDiffSummaryCachePolicy =
   z.infer<typeof ScmDiffSummaryCachePolicySchema>;
@@ -104,7 +111,7 @@ export const ScmDiffSummaryGenerateInputSchema = lazyZodSchema(() => z.strictObj
         path: ['checkpointReceiptId'],
       });
     }
-    if (value.outputs?.includes('commitPlan') && value.source.kind !== 'workingTree') {
+    if (value.outputs?.includes('commitPlan') && !scmComparisonSourceSupportsCommitPlan(value.source)) {
       ctx.addIssue({ code: "custom", path: ['outputs'], message: 'Commit plans require a pending working-tree comparison' });
     }
     if (value.outputs && new Set(value.outputs).size !== value.outputs.length) {
@@ -124,42 +131,31 @@ export type ScmDiffSummaryGenerateInput =
 
 /** Capture current evidence, or read an exact retained comparison without model admission. */
 // Retain concrete identity for shared Control input JSON Schema references.
-export const ScmComparisonCaptureInputSchema = lazyZodSchema(() => z.strictObject({
-  cwd: z.string().check(z.minLength(1)), sessionId: z.optional(z.string().check(z.minLength(1))),
-  comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
-  backendPreference: z.optional(ScmBackendPreferenceSchema), source: ScmDiffSummarySourceSchema,
-  turnId: z.optional(z.string().check(z.minLength(1))), checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
-  turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
-}).check(z.superRefine((value, ctx) => {
-  const { comparisonId: _comparisonId, ...selectors } = value;
-  const parsed = ScmDiffSummaryGenerateInputSchema.safeParse(selectors);
-  if (!parsed.success) for (const issue of parsed.error.issues) {
-    ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
-  }
-})));
+export function createScmComparisonCaptureInputSchema<TSessionId extends z.ZodMiniType>(sessionId: TSessionId) {
+  return z.strictObject({
+    cwd: z.string().check(z.minLength(1)), sessionId: z.optional(sessionId),
+    comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+    projection: z.optional(z.strictObject({ kind: z.literal('index'),
+      cursor: z.optional(z.number().check(z.int(), z.nonnegative())),
+      limit: z.optional(z.number().check(z.int(), z.positive())),
+      path: z.optional(z.string().check(z.minLength(1))),
+    })),
+    backendPreference: z.optional(ScmBackendPreferenceSchema), source: z.optional(ScmDiffSummarySourceSchema),
+    turnId: z.optional(z.string().check(z.minLength(1))), checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
+    turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
+  }).check(z.superRefine((value, ctx) => {
+    if (value.comparisonId && !value.source) return;
+    const { comparisonId: _comparisonId, projection: _projection, ...selectors } = value;
+    // Public selectors are resolved by Action admission before this same check sees a concrete Session.
+    const parsed = ScmDiffSummaryGenerateInputSchema.safeParse({ ...selectors,
+      sessionId: typeof value.sessionId === 'string' ? value.sessionId : undefined });
+    if (!parsed.success) for (const issue of parsed.error.issues) {
+      ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+    }
+  }));
+}
+export const ScmComparisonCaptureInputSchema = lazyZodSchema(() => createScmComparisonCaptureInputSchema(z.string().check(z.minLength(1))));
 export type ScmComparisonCaptureInput = z.infer<typeof ScmComparisonCaptureInputSchema>;
-
-export const ScmDiffSummaryTruncationReasonSchema = lazyZodSchema(() => z.enum([
-  'fileBudget',
-  'diffBytes',
-  'fileCount',
-]));
-export type ScmDiffSummaryTruncationReason =
-  z.infer<typeof ScmDiffSummaryTruncationReasonSchema>;
-
-export const ScmDiffSummaryTruncationSchema = lazyZodSchema(() => z.looseObject({
-  reason: ScmDiffSummaryTruncationReasonSchema,
-  droppedFiles: z.optional(z.number().check(z.int(), z.nonnegative())),
-}));
-export type ScmDiffSummaryTruncation =
-  z.infer<typeof ScmDiffSummaryTruncationSchema>;
-
-export const ScmDiffSummaryGenerationStateSchema = lazyZodSchema(() => z.enum([
-  'complete',
-  'partial',
-]));
-export type ScmDiffSummaryGenerationState =
-  z.infer<typeof ScmDiffSummaryGenerationStateSchema>;
 
 export const ScmDiffSummaryCostMetadataSchema = lazyZodSchema(() => z.looseObject({
   inputTokens: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -227,6 +223,13 @@ export const ScmDiffSummaryWalkthroughSchema = lazyZodSchema(() => z.strictObjec
   stops: z.array(z.strictObject({
     id: z.string().check(z.minLength(1)), title: z.string().check(z.trim(), z.minLength(1)), explanationMarkdown: z.string().check(z.trim(), z.minLength(1)),
     changeRefs: z.array(z.string().check(z.minLength(1))), importance: z.optional(z.enum(['low', 'medium', 'high'])),
+    captions: z.optional(z.array(z.strictObject({
+      changeRef: z.string().check(z.minLength(1)),
+      side: z.enum(['before', 'after']),
+      startLine: z.number().check(z.int(), z.positive()),
+      endLine: z.number().check(z.int(), z.positive()),
+      text: z.string().check(z.trim(), z.minLength(1)),
+    }).check(z.refine(caption => caption.endLine >= caption.startLine, 'Invalid caption line range')))),
     findingRefs: z.optional(z.array(z.string().check(z.minLength(1)))),
     suggestedQuestions: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
     reviewExplanations: z.optional(z.array(ScmReviewExplanationSchema).check(z.minLength(1))),
@@ -252,7 +255,9 @@ export const ScmDiffSummaryFailureReasonCodeSchema = lazyZodSchema(() => z.union
   ExecutionRunTransportErrorCodeSchema,
   z.enum(AGENT_START_REFUSAL_CODES_V1),
   z.enum(['generation_cancelled', 'RPC_CLIENT_NOT_AVAILABLE', 'DIFF_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'SUMMARY_FAILED',
-    'action_failed', 'approval_required']),
+    'action_failed', 'approval_required', 'provider_input_too_large', 'provider_request_rejected', 'agent_context_window_exceeded',
+    // Auto found nothing ready on the Session's (or default) Agent.
+    'LLM_TASK_RUNNER_UNAVAILABLE']),
 ]));
 
 function progress<T extends z.ZodMiniType>(value: T) {
@@ -269,7 +274,7 @@ export type ScmDiffSummaryOutputs = z.infer<typeof ScmDiffSummaryOutputsSchema>;
 export const ScmDiffSummaryAnalysisCoverageSchema = lazyZodSchema(() => z.strictObject({
   suppliedChangeRefs: z.array(z.string().check(z.minLength(1))), analysedChangeRefs: z.array(z.string().check(z.minLength(1))),
   remainingChangeRefs: z.array(z.string().check(z.minLength(1))),
-  parts: z.optional(z.strictObject({ admitted: z.number().check(z.int(), z.nonnegative()), completed: z.number().check(z.int(), z.nonnegative()),
+  parts: z.optional(z.strictObject({ completed: z.number().check(z.int(), z.nonnegative()),
     total: z.number().check(z.int(), z.nonnegative()), phase: z.enum(['evidence', 'merge', 'done']),
   })),
 }));
@@ -326,7 +331,9 @@ export function normalizeScmDiffSummaryModelOutput(value: unknown, params: Reado
   }
   const comparison = ScmComparisonSchema.parse(params.comparison);
   const occurrences = comparison.inventory.files.flatMap((file) => file.occurrences);
-  const refs = new Map(occurrences.map((occurrence) => [params.referenceMode === 'canonical' ? occurrence.id : occurrence.alias, occurrence.id]));
+  const refs = new Map(occurrences.map(occurrence => [
+    params.referenceMode === 'canonical' ? occurrence.id : occurrence.alias, occurrence,
+  ]));
   const allowed = params.requestedOutputs ?? ['summary', 'walkthrough', 'commitPlan'];
   const carriesSummary = output.summaryMarkdown !== undefined || output.risks !== undefined
     || output.testImpact !== undefined || output.suggestedPrBody !== undefined;
@@ -336,7 +343,7 @@ export function normalizeScmDiffSummaryModelOutput(value: unknown, params: Reado
   function resolveGroup(groups: readonly (readonly string[])[], keepUnassignedInOtherChanges = false) {
     const used = new Set<string>();
     const resolved = groups.map((group) => group.map((ref) => {
-      const id = refs.get(ref);
+      const id = refs.get(ref)?.id;
       if (!id) throw new Error(`Unknown comparison change reference: ${ref}`);
       if (used.has(id)) throw new Error(`Duplicate comparison change reference: ${ref}`);
       used.add(id);
@@ -360,7 +367,7 @@ export function normalizeScmDiffSummaryModelOutput(value: unknown, params: Reado
     output.walkthrough = { ...output.walkthrough, stops: output.walkthrough.stops.map((stop, index) => ({ ...stop, changeRefs: resolved[index] })), otherChangeRefs: resolved[resolved.length - 1] };
   }
   if (output.commitPlan) {
-    if (comparison.source.kind !== 'workingTree') throw new Error('Historical comparisons cannot authorize commit proposals');
+    if (!scmComparisonSourceSupportsCommitPlan(comparison.source)) throw new Error('Commit proposals require a whole working-tree comparison');
     uniqueIds(output.commitPlan.groups.map((group) => group.id));
     const resolved = resolveGroup([...output.commitPlan.groups.map((group) => group.changeRefs), output.commitPlan.leftOutChangeRefs]);
     output.commitPlan = { ...output.commitPlan, groups: output.commitPlan.groups.map((group, index) => ({ ...group, changeRefs: resolved[index] })), leftOutChangeRefs: resolved[resolved.length - 1] };
@@ -376,8 +383,6 @@ export const ScmDiffSummaryGenerateSuccessSchema = lazyZodSchema(() => z.strictO
   sourceKey: z.string().check(z.minLength(1)),
   checkpointReceiptId: z.optional(z.string().check(z.minLength(1))),
   metadata: ScmDiffSummaryMetadataSchema,
-  truncation: z.optional(ScmDiffSummaryTruncationSchema),
-  generationState: z.optional(ScmDiffSummaryGenerationStateSchema),
   cost: z.optional(ScmDiffSummaryCostMetadataSchema),
   risks: z.optional(z.array(z.string().check(z.minLength(1)))),
   testImpact: z.optional(z.string().check(z.minLength(1))),
@@ -450,85 +455,17 @@ export type ScmDiffSummaryGenerateOutput =
   z.infer<typeof ScmDiffSummaryGenerateOutputSchema>;
 
 export const ScmComparisonCaptureOutputSchema = lazyZodSchema(() => z.discriminatedUnion('success', [
-  z.strictObject({ success: z.literal(true), comparison: ScmComparisonSchema, metadata: ScmDiffSummaryMetadataSchema }),
-  z.strictObject({ success: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: ScmDiffSummaryErrorCodeSchema }),
+  z.strictObject({ success: z.literal(true), comparison: ScmComparisonSchema, metadata: ScmDiffSummaryMetadataSchema,
+    /** Page coverage is distinct from the captured source inventory's coverage. */
+    page: z.optional(z.strictObject({ totalFiles: z.number().check(z.int(), z.nonnegative()),
+      nextCursor: z.nullable(z.number().check(z.int(), z.nonnegative())) })),
+  }),
+  z.strictObject({ success: z.literal(false), error: z.string().check(z.minLength(1)), errorCode: ScmDiffSummaryErrorCodeSchema,
+    failureCause: z.optional(ActionFailureCauseV1Schema), effectAttempted: z.optional(z.boolean()) }),
 ]));
 export type ScmComparisonCaptureOutput = z.infer<typeof ScmComparisonCaptureOutputSchema>;
 
-export const ScmDiffSummaryCacheKeyDescriptorSchema = lazyZodSchema(() => z.strictObject({
-    source: ScmDiffSummarySourceSchema,
-    checkpointReceiptId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    checkpointRef: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    volatileSourceVersion: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    comparisonId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    outputs: z.optional(z.array(ScmDiffSummaryOutputKindSchema).check(z.minLength(1))),
-    outputLanguage: z.optional(ScmDiffSummaryOutputLanguageSchema),
-    turnEvidenceMode: z.optional(ScmDiffSummaryTurnEvidenceModeSchema),
-    investigateSurroundingFiles: z.optional(z.boolean()),
-    summarySchemaVersion: z.number().check(z.int(), z.positive()),
-    resolvedSelector: ScmDiffSummaryResolvedSelectorSchema,
-  }).check(z.superRefine((value, ctx) => {
-    if (value.source.kind !== 'turnCheckpoint' && value.source.kind !== 'workingTree' && !value.comparisonId) {
-      ctx.addIssue({ code: "custom", path: ['comparisonId'], message: 'Historical sources require a captured comparison identity' });
-    }
-    if (value.source.kind === 'turnCheckpoint') {
-      if (!value.checkpointReceiptId) {
-        ctx.addIssue({
-          code: "custom",
-          path: ['checkpointReceiptId'],
-          message: 'turnCheckpoint cache descriptors require checkpointReceiptId',
-        });
-      }
-      if (!value.checkpointRef) {
-        ctx.addIssue({
-          code: "custom",
-          path: ['checkpointRef'],
-          message: 'turnCheckpoint cache descriptors require checkpointRef',
-        });
-      }
-      if (value.volatileSourceVersion) {
-        ctx.addIssue({
-          code: "custom",
-          path: ['volatileSourceVersion'],
-          message: 'turnCheckpoint cache descriptors must not use volatileSourceVersion',
-        });
-      }
-    }
-
-    if (value.source.kind === 'workingTree') {
-      if (!value.volatileSourceVersion) {
-        ctx.addIssue({
-          code: "custom",
-          path: ['volatileSourceVersion'],
-          message: 'workingTree cache descriptors require volatileSourceVersion',
-        });
-      }
-      if (value.checkpointReceiptId) {
-        ctx.addIssue({
-          code: "custom",
-          path: ['checkpointReceiptId'],
-          message: 'workingTree cache descriptors must not use checkpointReceiptId',
-        });
-      }
-    }
-  })));
-export type ScmDiffSummaryCacheKeyDescriptor =
-  z.infer<typeof ScmDiffSummaryCacheKeyDescriptorSchema>;
-
-export const ScmDiffSummaryCacheEntrySchema = lazyZodSchema(() => z.looseObject({
-  key: ScmDiffSummaryCacheKeyDescriptorSchema,
-  checkpointRef: z.optional(z.string().check(z.minLength(1))),
-  value: ScmDiffSummaryGenerateOutputSchema,
-  createdAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
-  updatedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
-}));
-export type ScmDiffSummaryCacheEntry =
-  z.infer<typeof ScmDiffSummaryCacheEntrySchema>;
-
-export type ScmDiffSummaryCacheSource =
-  | Readonly<{ kind: 'turnCheckpoint'; checkpointReceiptId: string; checkpointRef: string; turnEvidenceMode?: string }>
-  | Readonly<{ kind: 'workingTree'; volatileSourceVersion: string }>
-  | Readonly<{ kind: 'comparison'; comparisonId: string }>;
+export type ScmDiffSummaryCacheSource = Readonly<{ kind: 'comparison'; comparisonId: string }>;
 export type ScmDiffSummaryResolvedSelectorInput = Readonly<{ catalogId?: string; label?: string }>;
 export type ScmDiffSummaryCacheKeyInput = Readonly<{
   source: ScmDiffSummaryCacheSource; summarySchemaVersion: number;
@@ -537,7 +474,6 @@ export type ScmDiffSummaryCacheKeyInput = Readonly<{
   outputLanguage?: string;
   scopeKey?: string;
   investigateSurroundingFiles?: boolean;
-  volatileDiffDigest?: string;
 }>;
 
 export function buildScmDiffSummaryCacheKey(input: ScmDiffSummaryCacheKeyInput): string {
@@ -556,12 +492,6 @@ export function buildScmDiffSummaryCacheKey(input: ScmDiffSummaryCacheKeyInput):
   const outputSuffix = outputs.length === 1 && outputs[0] === 'summary' ? '' : `:outputs:${outputs.join(',')}`;
   const scopeSuffix = input.scopeKey ? `:scope:${part(input.scopeKey, 'scopeKey')}` : '';
   switch (input.source.kind) {
-    case 'turnCheckpoint': return `checkpoint:${part(input.source.checkpointRef, 'checkpointRef')}:receipt:${part(input.source.checkpointReceiptId, 'checkpointReceiptId')}:evidence:${part(input.source.turnEvidenceMode ?? 'reconciled', 'turnEvidenceMode')}:${suffix}${outputSuffix}${scopeSuffix}`;
-    case 'workingTree': return `volatile-working-tree:${part(input.source.volatileSourceVersion, 'volatileSourceVersion')}:${suffix}${outputSuffix}${scopeSuffix}`;
     case 'comparison': return `comparison:${part(input.source.comparisonId, 'comparisonId')}:${suffix}${outputSuffix}${scopeSuffix}`;
   }
-}
-
-export function isDurableScmDiffSummaryCacheKey(key: string): boolean {
-  return key.startsWith('checkpoint:') || key.startsWith('comparison:');
 }

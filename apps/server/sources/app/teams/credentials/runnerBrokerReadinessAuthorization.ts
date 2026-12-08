@@ -3,8 +3,8 @@ import { type RunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephem
 import { type TeamCredentialResourceReadinessV1, type RunnerBrokerReadinessProjectionV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { type RunnerCredentialSelectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/review';
 
-import { verifyRunnerBrokerReadinessCurrentnessInTx } from "@/app/ephemeralRunner/runnerBrokerReadinessVerification";
-import { inTx } from "@/storage/inTx";
+import { readVerifiedRunnerBrokerReadinessInTx } from "@/app/ephemeralRunner/runnerBrokerReadinessVerification";
+import { inReadSnapshot } from "@/storage/inTx";
 import type { Tx } from "@/storage/inTx";
 import { resolveTeamCredentialEntitlementInTx } from "./resourceAccess";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
@@ -15,6 +15,7 @@ import { readRunnerCreatorCurrentnessInTx } from "@/app/ephemeralRunner/activati
 import { readEligibleBrokerMachineInTx } from "./brokerMachineEligibility";
 import { isTeamCredentialBrokerPlacementBoundToMachineInTx } from "./brokerPlacementResolver";
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
+import { projectSourceAuthenticationReadiness } from './sourceReadiness';
 
 export type RunnerBrokerReadinessAuthorization = Readonly<{
     ok: true;
@@ -69,9 +70,10 @@ export async function readRunnerBrokerReadinessProjectionInTx(
     if (!qualification.ok) return null;
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success) return null;
-    if ((await resolveTeamCredentialResourceSourceInTx(tx, {
+    const sourceResolution = await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId, source: source.data,
-    })).status !== "current") return null;
+    });
+    if (sourceResolution.status !== "current") return null;
     // The broker is the exact Machine frozen into this activation's binding, not
     // the resource's placement column: a Pool placement has no column of its own.
     const eligibleBroker = await readEligibleBrokerMachineInTx(tx, {
@@ -90,7 +92,7 @@ export async function readRunnerBrokerReadinessProjectionInTx(
             ...(endpoint.directAddresses ? { directAddresses: [...endpoint.directAddresses] } : {}),
         },
         provider: { identity: input.selection.application.implementationIdentity, definitionRevision: 1 },
-        readiness: { kind: "available" },
+        readiness: projectSourceAuthenticationReadiness(sourceResolution) ?? { kind: "available" },
     } : null;
 }
 
@@ -101,11 +103,8 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
     request: unknown;
     authentication: TeamOperationAuthenticationContext;
 }>): Promise<RunnerBrokerReadinessAuthorization | null> {
-    return await inTx(async (tx) => {
-        const activation = await verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: (input.request as { activationId?: string } | null)?.activationId ?? "",
-            request: input.request,
-        });
+    return await inReadSnapshot(async (tx) => {
+        const activation = await readVerifiedRunnerBrokerReadinessInTx(tx, input.request);
         if (!activation || activation.resourceId !== input.resourceId) return null;
         const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
         if (!resource || resource.custodianAccountId !== input.custodianAccountId) return null;
@@ -141,10 +140,13 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
         }
         const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         if (!source.success && source.reason === 'invalid_json') return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "resource_unavailable" } };
-        if ((await resolveTeamCredentialResourceSourceInTx(tx, {
+        const sourceResolution = await resolveTeamCredentialResourceSourceInTx(tx, {
             custodianAccountId: resource.custodianAccountId,
             source: source.success ? source.data : null,
-        })).status !== "current") return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "source_unavailable" } };
+        });
+        if (sourceResolution.status !== "current") return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "source_unavailable" } };
+        const authenticationReadiness = projectSourceAuthenticationReadiness(sourceResolution);
+        if (authenticationReadiness) return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: authenticationReadiness };
         const eligibleBroker = await readEligibleBrokerMachineInTx(tx, {
             custodianAccountId: input.custodianAccountId,
             brokerMachineId: activation.brokerMachineId,
@@ -164,5 +166,5 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
             return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "broker_unavailable" } };
         }
         return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "available" } };
-    }, { isolationLevel: "Serializable" /* Runner readiness captures machine, source, resource and current entitlement together. */ });
+    });
 }

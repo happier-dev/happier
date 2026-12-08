@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FeaturesResponseSchema, UsageEventIngestRequestSchema, ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { UsageEventIngestRequestSchema, ingestPluginManifestV2 } from '@happier-dev/protocol';
 import { UsageSourceResultV1Schema, UsageSourcesListV1Schema, parseUsageSourceActionResult } from '@happier-dev/protocol/usage/usageSources';
+import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-pi/manifest';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
@@ -62,34 +63,40 @@ describe('native source Machine RPC with real capture custody', () => {
       let retireWhenConsented: string | undefined;
       const published: unknown[] = [];
       const deleted: unknown[] = [];
+      const deleteCaller = new AbortController();
+      const deleteCustody: unknown[] = [];
       const publisher = createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://server.test',
-        emitLegacyUsageReport: () => { throw new Error('Native usage cannot emit a Session report'); },
-        fetchServerFeaturesSnapshot: async () => supported ? { status: 'ready', features: FeaturesResponseSchema.parse({
-          features: {}, capabilities: { server: { usageAnalytics: { version: 1,
-            eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
-            legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } },
-        }) } : { status: 'unsupported', reason: 'endpoint_missing' },
-        // Authenticated HTTP is the boundary; codec, publication and custody remain real.
-        postJson: async request => { published.push(request.body); return { ok: true }; },
+        emitUsageEvent: () => null, // Authenticated HTTP is the boundary; codec, publication and custody remain real.
+        postJson: async ({ body }) => {
+          if (!supported) throw Object.assign(new Error('Not found'), { response: { status: 404 } });
+          published.push(body);
+          return { ok: true };
+        },
       });
       const activeServerDir = join(directory, 'home');
-      collector = createNativeUsageCollector({ authority, storage, store, publisher,
-        budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+      collector = createNativeUsageCollector({ authority, storage, store, publishNativeBatch: publisher.publishNativeBatch,
+        budgetRegistry: new ExecutionBudgetRegistry(),
         discoverSources: () => discoverNativeUsageSourceMetadata({ agents, account: { connectedServicesV2: [] },
           activeServerId: authority.serverId, activeServerDir, signal: lifetime.signal, resolveBoundary: async () => boundary }),
         resolveRoot: async (source, root) => {
           const resolved = await resolveNativeUsageSourceMetadata({ agents, agentId: 'pi', activeServerDir,
             boundary, signal: lifetime.signal, source: { kind: 'piAgentDir', agentDir,
               ...(root === null ? {} : { sessionsRoot: expandHomeDirPath(root) }) } });
-          if (!resolved) throw new Error('Root unavailable');
-          return { ...resolved.descriptor, rootKind: root === null ? 'default' : 'override' };
+          if (!resolved.ok) throw new Error(resolved.code);
+          return { ...resolved.value.descriptor, rootKind: root === null ? 'default' : 'override' };
         },
         readAccounting: async (source, signal) => bounded.readAccounting({ source: source.source, cursor: source.cursor, signal }),
         // File-event delivery is an OS boundary; no internal source service is mocked.
         subscribeSource: async () => ({ dispose() {} }),
         deleteHistory: async (source, dateRange) => {
+          const beforeDelete = await store.load();
+          deleteCustody.push(beforeDelete.sources.find(row => row.sourceId === source.sourceId));
           deleted.push({ machineId: authority.machineId, sourceRootKey: source.sourceId, dateRange });
-          return { success: true, deletedEventCount: 1 };
+          if (deleted.length === 1) {
+            deleteCaller.abort();
+            throw new Error('Home committed the deletion and the acknowledgement was lost');
+          }
+          return { success: true, deletedEventCount: 0 };
         },
       });
       // The transport registrar erases request generics; handlers validate their raw payload themselves.
@@ -118,6 +125,8 @@ describe('native source Machine RPC with real capture custody', () => {
       expect((await store.load()).sources[0]).toMatchObject({ pending: [] });
       expect(published).toEqual([]);
       const selected = { ...target, sourceId: discovered.sourceId };
+      expect(await call('usage.sources.root.set', { ...target, sourceId: 'missing-source', root: overrideDir }))
+        .toMatchObject({ ok: false, errorCode: 'usage_source_not_found' });
       expect(await call('usage.sources.consent.set', { ...selected, enabled: true }, { ...context,
         machineAdmission: { ...context.machineAdmission!, actorAccountId: 'other' } })).toMatchObject({ ok: false, errorCode: 'access_denied' });
       expect(await call('usage.sources.get', { ...selected, machineId: 'other' })).toMatchObject({ ok: false, errorCode: 'access_denied' });
@@ -142,10 +151,17 @@ describe('native source Machine RPC with real capture custody', () => {
       expect(replacement).toMatchObject({ root: { kind: 'override', path: overrideDir }, consent: 'disabled' });
       expect(replacement.sourceId).not.toBe(discovered.sourceId);
       expect(UsageSourcesListV1Schema.parse(await call('usage.sources.get', selected)).sources[0]?.pendingCount).toBe(1);
-      expect(await call('usage.sources.history.delete', { ...selected, dateRange: { startMs: observedAt, endMs: observedAt } }))
-        .toEqual({ success: true, deletedEventCount: 1 });
-      expect(deleted).toEqual([{ machineId: 'machine', sourceRootKey: discovered.sourceId, dateRange: { startMs: observedAt, endMs: observedAt } }]);
-      expect((await store.load()).sources.find(row => row.sourceId === discovered.sourceId)?.pending).toEqual([]);
+      const action = createUsageSourceActionPort({ serverId: target.serverId, assertCurrent() {},
+        rpc: request => call(request.actionId, request.input, { ...context, signal: deleteCaller.signal }) });
+      const deletion = { ...selected, dateRange: { startMs: observedAt, endMs: observedAt } };
+      const unacknowledged = await action({ actionId: 'usage.sources.history.delete', input: deletion }, { surface: 'cli' });
+      expect(deleteCustody).toMatchObject([{ consented: false, pending: [] }]);
+      expect(unacknowledged).toMatchObject({ ok: false, errorCode: 'usage_source_mutation_outcome_unknown' });
+      expect(UsageSourcesListV1Schema.parse(await call('usage.sources.get', selected)).sources[0])
+        .toMatchObject({ consent: 'disabled', pendingCount: 0 });
+      expect(await call('usage.sources.history.delete', deletion)).toEqual({ success: true, deletedEventCount: 0 });
+      const expectedDelete = { machineId: 'machine', sourceRootKey: discovered.sourceId, dateRange: deletion.dateRange };
+      expect(deleted).toEqual([expectedDelete, expectedDelete]);
       supported = true; retireWhenConsented = replacement.sourceId;
       const late = await call('usage.sources.consent.set', { ...target, sourceId: replacement.sourceId, enabled: true });
       expect(late).toMatchObject({ ok: false, errorCode: 'usage_source_mutation_acknowledged_scope_retired',
@@ -158,6 +174,11 @@ describe('native source Machine RPC with real capture custody', () => {
       expect(body.sessionId).toBeUndefined();
       expect(JSON.stringify(body)).not.toContain('private native content');
       expect(JSON.stringify(body)).not.toContain(overrideDir);
+
+      retireWhenConsented = undefined;
+      await collector.dispose();
+      expect(context.signal.aborted).toBe(false);
+      expect(await call('usage.sources.get', selected)).toMatchObject({ ok: false, errorCode: 'cancelled' });
     } finally {
       lifetime.abort(); await collector?.dispose(); await rm(directory, { recursive: true, force: true });
     }

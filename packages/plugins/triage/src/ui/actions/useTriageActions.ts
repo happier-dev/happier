@@ -1,13 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
-import { isPluginError } from '@happier-dev/plugin-sdk';
-import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { isPluginError, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 
-import type { TriageAdministerActionInputV1 } from '../../actions/actionsCatalogProtocol.js';
+import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
+import { TriageAdministerActionResultV1Schema, type TriageAdministerActionInputV1 } from '../../actions/actionsCatalogProtocol.js';
 import type { TriageActionV1, TriageActionsReadV1 } from '../../settings/actions.js';
-import { planTriageOfferableActionsV1, planTriageOfferedActionsV1 } from '../../settings/actions.js';
-import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  planTriageOfferableActionsV1,
+  planTriageOfferedActionsV1,
+  readTriageContributedActionDeclarationsV1,
+} from '../../settings/actions.js';
+import {
+  TRIAGE_AGENT_ACTIONS_CONTRIBUTION_POINT_ID_V1,
+  TRIAGE_AGENT_ACTIONS_CONTRIBUTION_PROTOCOL_ID_V1,
+  TRIAGE_AGENT_ACTIONS_CONTRIBUTION_PROTOCOL_VERSION_V1,
+  type TriageSourceWorkflowSubjectV1,
+} from '@happier-dev/triage-protocol/v1';
 import { useTriageDurableAccount } from '../durable/accountDurableState.js';
+import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   TRIAGE_UNREAD_ACTIONS_V1,
   createActionTriageActionsTransport,
@@ -40,6 +52,11 @@ export type TriageActionsNoticeV1 = Readonly<{
   tone: 'secondary' | 'warning';
   message: string;
 }>;
+
+type TriageActionResolutionV1 =
+  | Readonly<{ status: 'resolved'; action: TriageActionV1 }>
+  | Readonly<{ status: 'missing' }>
+  | Readonly<{ status: 'unavailable'; failure?: PluginError }>;
 
 export type TriageMountedActionsV1 = Readonly<{
   /** The authoritative catalog, or an empty unreadable projection until it answers. */
@@ -74,10 +91,7 @@ export type TriageMountedActionsV1 = Readonly<{
   resolveForExecution(
     actionId: string,
     workflowSubjects: readonly TriageSourceWorkflowSubjectV1[],
-  ): Promise<
-    | Readonly<{ status: 'resolved'; action: TriageActionV1 }>
-    | Readonly<{ status: 'missing' | 'unavailable' }>
-  >;
+  ): Promise<TriageActionResolutionV1>;
   /**
    * Run one explicit create/update/delete/reorder.
    *
@@ -85,6 +99,8 @@ export type TriageMountedActionsV1 = Readonly<{
    * the owner applied the write, and to `null` for every settled refusal — so a
    * caller never has to guess at the set a refusal left behind.
    */
+  prepareAdminister(input: TriageAdministerActionInputV1): Readonly<{ input: JsonValue }> | null;
+  settleAdminister(input: TriageAdministerActionInputV1, execution: PluginUiActionControlExecution): ReturnType<TriageMountedActionsV1['administer']>;
   administer(input: TriageAdministerActionInputV1): Promise<Readonly<{
     actions: readonly TriageActionV1[];
     revision: string | null;
@@ -97,16 +113,30 @@ const UNAVAILABLE_REASON =
 export function useTriageActions(): TriageMountedActionsV1 {
   const hostApi = usePluginHostApi();
   const durable = useTriageDurableAccount();
-  const readiness = usePluginHostReadiness(durable.actions === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
+  const { active } = usePluginSurfaceActivity();
+  const readiness = usePluginHostReadiness(active && durable.actions === null && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const text = usePluginTranslation();
+  const targeted = useSurfaceContext().targetedContributions;
+  // The declarations plugins contribute in this mount's admitted snapshot, keyed by value so a re-stamped snapshot
+  // with the same contributions neither rebuilds the transport nor re-reads the catalog.
+  const declarations = useMemo(() => readTriageContributedActionDeclarationsV1(targeted?.points
+    .find((point) => point.pointId === TRIAGE_AGENT_ACTIONS_CONTRIBUTION_POINT_ID_V1)?.protocols
+    .find((candidate) => candidate.protocol.id === TRIAGE_AGENT_ACTIONS_CONTRIBUTION_PROTOCOL_ID_V1
+      && candidate.protocol.version === TRIAGE_AGENT_ACTIONS_CONTRIBUTION_PROTOCOL_VERSION_V1)?.contributions ?? []),
+  [targeted]);
+  const declarationsKey = useMemo(() => JSON.stringify(declarations), [declarations]);
+  const stableDeclarations = useRef({ key: declarationsKey, declarations });
+  if (stableDeclarations.current.key !== declarationsKey) stableDeclarations.current = { key: declarationsKey, declarations };
+  const contributed = stableDeclarations.current.declarations;
   // One owner, two transports. Direct Account KV when this mount can
   // reach the Account — which is what keeps the configured actions readable and
   // editable while no daemon is — and the published Actions otherwise.
   const transport = useMemo<TriageActionsTransportV1>(
     () => durable.actions
-      ? createDirectTriageActionsTransport(durable.actions, hostApi)
+      ? createDirectTriageActionsTransport(durable.actions, hostApi, contributed)
       : createActionTriageActionsTransport(hostApi),
-    [durable.actions, hostApi],
+    // The Account Action reads contributions itself; a changed set still re-reads through either transport.
+    [durable.actions, hostApi, contributed],
   );
   const [read, setRead] = useState<TriageActionsReadV1>(TRIAGE_UNREAD_ACTIONS_V1);
   const [revision, setRevision] = useState<string | null>(null);
@@ -117,18 +147,18 @@ export function useTriageActions(): TriageMountedActionsV1 {
   // Reads settle out of order; only the newest one may publish.
   const generation = useRef(0);
 
-  const load = useCallback(async (signal: AbortSignal): Promise<void> => {
+  const load = useCallback(async (signal: AbortSignal, fresh?: true): Promise<void> => {
     if (readiness.pending || readiness.ready === false) return;
     generation.current += 1;
     const current = generation.current;
     try {
-      const projection = await transport.read({ signal });
+      const projection = await transport.read({ signal, fresh });
       if (signal.aborted || current !== generation.current) return;
       setRead(readTriageActionsProjectionV1(projection));
       setRevision(projection.revision);
       setLoaded(true);
       setUnavailableReason(null);
-    } catch {
+    } catch (error) {
       if (signal.aborted || current !== generation.current) return;
       // A stale catalog is not executable authority. Blanking it is how a
       // deleted remote action cannot remain pressable during an outage.
@@ -136,30 +166,29 @@ export function useTriageActions(): TriageMountedActionsV1 {
       setRevision(null);
       setLoaded(false);
       setUnavailableReason(text('plugins.triage.surface.actions.unavailable', UNAVAILABLE_REASON));
+      await presentTriageMountedUiActionFailure(hostApi, error, text);
     }
-  }, [text, transport, readiness.pending, readiness.ready]);
+  }, [hostApi, text, transport, readiness.pending, readiness.ready]);
 
+  const loadCatalog = useEffectEvent(load);
   useEffect(() => {
-    if (readiness.pending || readiness.ready === false) return;
+    if (!active || readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
-    void load(controller.signal);
+    void loadCatalog(controller.signal);
     return () => { controller.abort(); };
-  }, [load, readiness.pending, readiness.ready, readiness.revision]);
+  }, [active, transport, readiness.pending, readiness.ready, readiness.revision]);
 
   const retry = useCallback(() => {
     if (readiness.pending || readiness.ready === false) return;
     const controller = new AbortController();
     setUnavailableReason(null);
-    void load(controller.signal);
+    void load(controller.signal, true);
   }, [load, readiness.pending, readiness.ready]);
 
   const resolveForExecution = useCallback(async (
     actionId: string,
     workflowSubjects: readonly TriageSourceWorkflowSubjectV1[],
-  ): Promise<
-    | Readonly<{ status: 'resolved'; action: TriageActionV1 }>
-    | Readonly<{ status: 'missing' | 'unavailable' }>
-  > => {
+  ): Promise<TriageActionResolutionV1> => {
     if (readiness.pending || readiness.ready === false) return { status: 'unavailable' };
     const controller = new AbortController();
     try {
@@ -191,25 +220,40 @@ export function useTriageActions(): TriageMountedActionsV1 {
         return { status: 'missing' };
       }
       return { status: 'resolved', action };
-    } catch {
+    } catch (error) {
       setRead(TRIAGE_UNREAD_ACTIONS_V1);
       setRevision(null);
       setLoaded(false);
       setUnavailableReason(text('plugins.triage.surface.actions.unavailable', UNAVAILABLE_REASON));
-      return { status: 'unavailable' };
+      await presentTriageMountedUiActionFailure(hostApi, error, text);
+      return { status: 'unavailable', ...(isPluginError(error) ? { failure: error } : {}) };
     }
-  }, [text, transport, readiness.pending, readiness.ready]);
+  }, [hostApi, text, transport, readiness.pending, readiness.ready]);
 
-  const administer = useCallback(async (
-    input: TriageAdministerActionInputV1,
-  ): ReturnType<TriageMountedActionsV1['administer']> => {
+  const prepareAdminister = useCallback((input: TriageAdministerActionInputV1) => {
     if (busy || unavailableReason !== null) return null;
-    const controller = new AbortController();
     setBusy(true);
     setNotice(null);
+    return { input: input as unknown as JsonValue };
+  }, [busy, unavailableReason]);
+
+  const settleAdminister = useCallback(async (
+    input: TriageAdministerActionInputV1,
+    execution: PluginUiActionControlExecution,
+  ): ReturnType<TriageMountedActionsV1['administer']> => {
+    const controller = new AbortController();
     try {
-      const result = await transport.administer(input, { signal: controller.signal });
-      if (result === null) return null;
+      if (!execution.ok) {
+        // The host ActionControl carries the original JSON failure envelope.
+        const author = readPluginActionFailureAuthorPayload(execution.details as JsonValue | undefined);
+        throw new PluginError({ code: execution.errorCode, message: execution.error, ...author,
+          ...(execution.requestId === undefined ? {} : { details: {
+            ...(author.details !== null && typeof author.details === 'object' && !Array.isArray(author.details) ? author.details : {}),
+            requestId: execution.requestId,
+          } }),
+          ...(execution.failureCause === undefined ? {} : { failureCause: execution.failureCause }) });
+      }
+      const result = TriageAdministerActionResultV1Schema.parse(execution.result);
       if (result.status === 'applied') {
         // Restoring removes the stored set, so what is on screen is the shipped catalog again, not a configured one.
         const projection = readTriageActionsProjectionV1({
@@ -237,6 +281,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
       }
       return null;
     } catch (error) {
+      await presentTriageMountedUiActionFailure(hostApi, error, text);
       if (isPluginError(error) && error.code === 'denied') {
         setNotice({ tone: 'warning', message: text('happier.plugin-ui.action.error.denied', 'This isn’t allowed here.') });
         return null;
@@ -249,7 +294,24 @@ export function useTriageActions(): TriageMountedActionsV1 {
     } finally {
       setBusy(false);
     }
-  }, [busy, load, text, transport, unavailableReason]);
+  }, [hostApi, load, text]);
+
+  // Automation keeps its existing admission and transport. Person controls only
+  // prepare operands and consume the original host execution settlement.
+  const administer = useCallback(async (input: TriageAdministerActionInputV1): ReturnType<TriageMountedActionsV1['administer']> => {
+    if (prepareAdminister(input) === null) return null;
+    try {
+      const result = await transport.administer(input);
+      if (result === null) { setBusy(false); return null; }
+      return await settleAdminister(input, { ok: true, result });
+    } catch (error) {
+      return await settleAdminister(input, { ok: false,
+        errorCode: isPluginError(error) ? error.code : 'unavailable',
+        error: isPluginError(error) ? error.message : 'Account transport unavailable',
+        requestId: readPluginErrorRequestIdV1(error),
+        ...(isPluginError(error) ? { details: error.data } : {}) });
+    }
+  }, [prepareAdminister, settleAdminister, transport]);
 
   return useMemo(() => Object.freeze({
     read,
@@ -261,9 +323,13 @@ export function useTriageActions(): TriageMountedActionsV1 {
     unavailableReason: readiness.pending ? null : unavailableReason,
     retry,
     resolveForExecution,
+    prepareAdminister,
+    settleAdminister,
     administer,
   }), [
     administer,
+    prepareAdminister,
+    settleAdminister,
     busy,
     loaded,
     notice,

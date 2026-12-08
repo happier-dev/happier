@@ -11,7 +11,6 @@ import { terminalInputEventToPtyAction } from '@happier-dev/protocol/terminal/in
 import type {
   DaemonTerminalErrorCode,
   DaemonTerminalListEntryV1,
-  DaemonTerminalStreamEvent,
   TerminalStreamFrame,
   TerminalStreamReadRequest,
   TerminalStreamReadResponse,
@@ -38,9 +37,22 @@ import { createTerminalPtyMetrics, type TerminalPtyMetrics } from './metrics';
 import type { Disposable, PtyProvider, PtyProcess } from './provider';
 import type { TerminalLaunchProcess } from './launch';
 import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
+import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { resolveTerminalShell } from './shells';
+import { createTerminalNativeLaunch } from './nativeLaunch';
+import { withAgentLaunchOperationSelfRetirement } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { readAgentLaunchTerminalExecFailure } from '@/daemon/agentIsolation/agentLaunchDiagnostics';
+import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { createTerminalUrlDetector, type DetectedTerminalUrl } from './urlDetection';
 import { classifySpawnFailure, spawnFailureMessage, type SpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
+import { resolveWorkspacePtyTarget } from '@/daemon/sessions/sessionTargetWorkspaces';
+import type { WorkspaceSourcePlacement } from '@/workspaces/source/workspaceSource';
+import { resolveSessionProcessPtyTarget } from '@/subprocess/supervision/sessionHolder';
+import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
+import { spawnHolderPtyProcess, startAuxiliaryAgentPtyProcess, type HeldAgentPtyProcess, type HeldAgentPtyRequest } from './holderProcess';
+import { createTerminalServiceProcess } from './serviceProcess';
+import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
+import { PluginError } from '@happier-dev/plugin-sdk';
 
 type ErrorResult = Readonly<{
   ok: false;
@@ -50,7 +62,7 @@ type ErrorResult = Readonly<{
 }>;
 
 type EnsureOk = Readonly<{ ok: true; terminalId: string; reused: boolean }>;
-type ReadOk = Readonly<{ ok: true; terminalId: string; events: readonly DaemonTerminalStreamEvent[]; nextCursor: number; done: boolean }>;
+type EnsureResult = EnsureOk | ErrorResult | NonNullable<ReturnType<typeof readAgentLaunchTerminalExecFailure>>;
 type SimpleOk = Readonly<{ ok: true }>;
 
 export type TerminalProcessExitObservation =
@@ -64,6 +76,8 @@ type TerminalProcessExitEvent = TerminalProcessExitObservation | Readonly<{ kind
 
 /** Host-private accepted attribution. This is never parsed from a terminal request. */
 type TerminalPtyCustodyBase = Readonly<{
+  /** Immutable admitted Home; serverId remains the local routing profile. */
+  homeServerIdentityId?: string;
   serverId: string;
   requesterAccountId: string;
   machineId: string;
@@ -76,24 +90,40 @@ export type TerminalPtyProjectCustody = TerminalPtyCustodyBase & Readonly<{
   sessionId?: never;
   workspaceRefId: string;
   projectKey: string;
+  workspace?: WorkspaceSourcePlacement['workspace'];
 }>;
 export type TerminalPtySessionCustody = TerminalPtyCustodyBase & Readonly<{
-  kind: 'session'; sessionId: string; workspaceRefId?: never; projectKey?: never;
+  kind: 'session'; sessionId: string; requiresManagedTarget?: true; workspaceRefId?: never; projectKey?: never;
 }>;
 export type TerminalPtyMachineCustody = TerminalPtyCustodyBase & Readonly<{
   kind: 'machine'; sessionId?: never; workspaceRefId?: never; projectKey?: never;
 }>;
 export type TerminalPtyCustody = TerminalPtyProjectCustody | TerminalPtySessionCustody | TerminalPtyMachineCustody;
 
+type TerminalPtyInputOptions = Readonly<{
+  signal?: AbortSignal;
+  /** A viewer that types takes the size it last asked for (the most recently active viewer sets the size). */
+  viewerId?: string;
+}>;
+
 export type TerminalPtyEnsureInput = Readonly<{
   terminalKey: string;
   cwd: string;
   cols?: number;
   rows?: number;
-  initialCommand?: string;
   launchProcess?: TerminalLaunchProcess;
   /** Actual B4 final tuple, supplied only by the host Project preparation owner. */
   authorizedProjectLaunch?: HostAuthorizedPluginExecLaunch;
+  /** Output custody borrowed from an admitted service generation until the shell exits. */
+  outputRedaction?: ProviderRedactionLease;
+  /** Supervisor-only native launch; public terminal requests cannot create this classification. */
+  serviceProcess?: true;
+  /** Canonical finalizer output for an admitted non-Project person shell. */
+  authorizedNativeLaunch?: HostAuthorizedPluginExecLaunch;
+  /** The Session's existing launch owner supplies the native tuple for its auxiliary presenter. */
+  auxiliaryAgent?: true;
+  /** Observed OS tuple from the same prepared native-operation owner. */
+  nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
   sessionId?: string;
   /** Authenticated custody; supplied by the admitting owner, never a terminal request body. */
   requesterAccountId?: string;
@@ -102,12 +132,33 @@ export type TerminalPtyEnsureInput = Readonly<{
   holdUntilExit?: true;
   /** Raw Machine starts supply the canonical drain; accepted finite work has its own admission owner. */
   admissionDrain?: DaemonAdmissionDrain;
+  /**
+   * A Session's terminal-mode Agent (the PTY terminal host). Its launch environment is used
+   * as given, and the host's screen observes its output and exit from the moment it starts.
+   */
+  agent?: TerminalPtyAgentLaunch;
+  signal?: AbortSignal;
+}>;
+
+export type TerminalPtyAgentLaunch = Readonly<{
+  /**
+   * Starts the Agent as the Session holder's held primary, or adopts the one a previous
+   * runner started. Without it the manager's provider spawns the Agent (tests).
+   */
+  startHeld?: (request: HeldAgentPtyRequest) => Promise<HeldAgentPtyProcess>;
+  requiredFiles?: readonly string[];
+  /** Native launch material for a fresh Agent; an adopted Agent already consumed it. */
+  stdinPreamble?: Uint8Array;
+  onOutput(bytes: Uint8Array): void;
+  onExit(exit: Readonly<{ exitCode: number | null; signal: number | null }>): void;
+  /** The terminal took a new size (the host's screen model follows it). */
+  onResize(cols: number, rows: number): void;
 }>;
 
 function terminalStorageKey(input: TerminalPtyEnsureInput): string {
   const custody = input.custody;
   return custody ? JSON.stringify([custody.kind ?? 'project', custody.serverId, custody.requesterAccountId, custody.machineId, custody.installationId,
-    custody.kind === 'session' ? ['session', custody.sessionId] : custody.kind === 'machine' ? ['machine'] : [custody.workspaceRefId, custody.projectKey],
+    custody.kind === 'session' ? ['session', custody.sessionId] : custody.kind === 'machine' ? ['machine'] : [custody.workspaceRefId, custody.projectKey, ...(custody.workspace ? [custody.workspace.managedId] : [])],
     custody.rootPath, input.sessionId ?? null, input.terminalKey])
     : input.sessionId ? JSON.stringify(['session', input.sessionId, input.terminalKey]) : input.terminalKey;
 }
@@ -115,7 +166,6 @@ function terminalStorageKey(input: TerminalPtyEnsureInput): string {
 export type TerminalPtySessionManagerConfig = Readonly<{
   bufferMaxBytes: number;
   bufferMaxEvents: number;
-  bufferRetentionMs: number;
   urlParseBufferLimit: number;
   urlDedupeLimit?: number;
   maxWriteChunkBytes: number;
@@ -167,8 +217,8 @@ export type TerminalByteStreamAckRequest = Readonly<{
 export type TerminalByteStreamAckResponse = Readonly<{ ok: true }> | Readonly<{ ok: false; code: string; message: string }>;
 
 export type TerminalPtySessionManager = Readonly<{
-  prepare?: () => Promise<void>;
   list: () => DaemonTerminalListEntryV1[];
+  get: (terminalId: string) => DaemonTerminalListEntryV1 | undefined;
   getLiveWorkProducer: () => LiveWorkProducerV1;
   readGuardResources(): readonly TerminalGuardResource[];
   setGuardState(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number; state?: TerminalGuardStateV1; failedPolicy?: Readonly<{ afterMs: number; warnBeforeMs: number }> }>): boolean;
@@ -176,22 +226,32 @@ export type TerminalPtySessionManager = Readonly<{
   keepGuardRunning(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number }>): boolean;
   closeGuardIdle(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number; signal: AbortSignal; verifyCurrent(): Promise<boolean> }>): Promise<SimpleOk | ErrorResult>;
   getCustody: (terminalId: string) => TerminalPtyCustody | null;
+  getNativeExecutionIdentity?: (terminalId: string) => AgentIsolationMemberNativeIdentity | null;
   isFiniteHeld: (terminalId: string) => boolean;
-  ensure: (input: TerminalPtyEnsureInput) => EnsureOk | ErrorResult;
+  /** Born as admitted finite work (`holdUntilExit`); fixed for the terminal's life, unlike the settling hold. */
+  isFiniteRun: (terminalId: string) => boolean;
+  isServiceOwned: (terminalId: string) => boolean;
+  ensure: (input: TerminalPtyEnsureInput) => Promise<EnsureResult>;
+  spawnManagedService(input: Readonly<{ terminalKey: string; custody: TerminalPtyProjectCustody;
+    launch: HostAuthorizedPluginExecLaunch; signal?: AbortSignal }>): Promise<ReturnType<typeof createTerminalServiceProcess> & Readonly<{ terminalId: string; cwd: string; windowsJobName?: string }>>;
   waitForExit: (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>) => Promise<TerminalProcessExitObservation>;
   requestStop: (input: Readonly<{ terminalId: string }>) => Promise<TerminalProcessStopObservation>;
   /** Observe a bounded presentation of the existing retained output, never another log. */
   observeOutput: (input: Readonly<{ terminalId: string; maxLength: number; onOutput(line: string): void }>) => () => void;
-  read: (input: Readonly<{ terminalId: string; cursor: number; maxBytes: number; maxEvents: number }>) => ReadOk | ErrorResult;
   readBytes: (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>) => TerminalByteReadResult;
   readByteStream: (input: TerminalByteStreamReadRequest) => TerminalByteStreamReadResponse;
+  /** Settles on this terminal's next output, exit or removal; the caller re-reads. */
+  waitForByteStreamChange?: (input: Readonly<{ terminalId: string; signal: AbortSignal; remainingMs?: number }>) => Promise<'changed' | 'deadline' | 'aborted'>;
   acknowledgeByteStream: (input: TerminalByteStreamAckRequest) => TerminalByteStreamAckResponse;
-  inputEvent: (input: TerminalStreamInputRequest) => TerminalStreamInputResponse;
-  input: (input: Readonly<{ terminalId: string; data: string }>) => SimpleOk | ErrorResult;
-  resize: (input: Readonly<{ terminalId: string; cols: number; rows: number }>) => SimpleOk | ErrorResult;
+  inputEvent: (input: TerminalStreamInputRequest, options?: TerminalPtyInputOptions) => Promise<TerminalStreamInputResponse>;
+  input: (input: Readonly<{ terminalId: string; data: string }>, options?: TerminalPtyInputOptions) => Promise<SimpleOk | ErrorResult>;
+  /** With `viewerId`, the size is that viewer's until another viewer resizes or types. */
+  resize: (input: Readonly<{ terminalId: string; cols: number; rows: number; viewerId?: string }>) => SimpleOk | ErrorResult;
+  /** A viewer left; the terminal keeps its current size. */
+  forgetViewer: (input: Readonly<{ terminalId: string; viewerId: string }>) => void;
   close: (input: Readonly<{ terminalId: string }>) => SimpleOk | ErrorResult;
   dispose: () => void;
-  restart: (input: TerminalPtyEnsureInput) => EnsureOk | ErrorResult;
+  restart: (input: TerminalPtyEnsureInput) => Promise<EnsureResult>;
   metrics: () => ReturnType<TerminalPtyMetrics['snapshot']>;
 }>;
 
@@ -212,13 +272,20 @@ function isTerminalResizeUnavailableError(error: unknown): boolean {
   return error instanceof Error && error.message === 'terminal_resize_unavailable';
 }
 
+// Decoded output is retained locally for managed-service logs and output observers.
+type RetainedTerminalEvent =
+  | { t: 'data'; data: string }
+  | ({ t: 'url' } & DetectedTerminalUrl)
+  | { t: 'gap'; droppedBefore: number }
+  | { t: 'exit'; exitCode: number | null; signal: number | null };
+
 type EventBuffer = {
   baseCursor: number;
-  events: DaemonTerminalStreamEvent[];
+  events: RetainedTerminalEvent[];
   bytes: number;
 };
 
-function estimateEventBytes(event: DaemonTerminalStreamEvent): number {
+function estimateEventBytes(event: RetainedTerminalEvent): number {
   switch (event.t) {
     case 'data':
       return Buffer.byteLength(event.data ?? '', 'utf8');
@@ -231,7 +298,7 @@ function estimateEventBytes(event: DaemonTerminalStreamEvent): number {
   }
 }
 
-function pushEvent(buffer: EventBuffer, event: DaemonTerminalStreamEvent, limits: Pick<TerminalPtySessionManagerConfig, 'bufferMaxBytes' | 'bufferMaxEvents'>): void {
+function pushEvent(buffer: EventBuffer, event: RetainedTerminalEvent, limits: Pick<TerminalPtySessionManagerConfig, 'bufferMaxBytes' | 'bufferMaxEvents'>): void {
   buffer.events.push(event);
   buffer.bytes += estimateEventBytes(event);
 
@@ -252,7 +319,7 @@ function readFromBuffer(params: Readonly<{
   maxBytes: number;
   maxEvents: number;
   done: boolean;
-}>): { events: readonly DaemonTerminalStreamEvent[]; nextCursor: number; done: boolean } {
+}>): { events: readonly RetainedTerminalEvent[]; nextCursor: number; done: boolean } {
   const buffer = params.buffer;
   const baseCursor = buffer.baseCursor;
   const requested = normalizeLegacyCursor(params.cursor);
@@ -262,7 +329,7 @@ function readFromBuffer(params: Readonly<{
   const boundedMaxBytes = Math.max(1, Math.trunc(params.maxBytes));
   const boundedMaxEvents = Math.max(1, Math.trunc(params.maxEvents));
 
-  const out: DaemonTerminalStreamEvent[] = [];
+  const out: RetainedTerminalEvent[] = [];
   let returnedStoredEvents = 0;
   let bytes = 0;
 
@@ -303,12 +370,17 @@ type PtySession = {
   sessionId?: string;
   requesterAccountId?: string;
   custody?: TerminalPtyCustody;
+  finiteRun: boolean;
+  serviceOwned: boolean;
   finiteHold: boolean;
   stopPending: boolean;
   stopUnconfirmed: boolean;
   stopRequested: boolean;
   exitObservers: Set<(observation: TerminalProcessExitEvent) => void>;
+  byteStreamWakes: Set<() => void>;
   outputObservers: Set<() => void>;
+  processOutputObservers: Set<(chunk: PluginProcessOutput) => void>;
+  outputSequence: number;
   cols: number;
   rows: number;
   pty: PtyProcess;
@@ -328,6 +400,13 @@ type PtySession = {
   rendererAcks: Map<string, number>;
   ownerCapture?: Promise<OwnerRemainderCapture | undefined>;
   ownerRetirement?: Promise<void>;
+  nativeLaunch?: ReturnType<typeof createTerminalNativeLaunch>;
+  selfRetiredRuntimeHome?: boolean;
+  onOperationRuntimeSelfRetired?: () => void;
+  nativeExecutionIdentity?: AgentIsolationMemberNativeIdentity;
+  agent?: TerminalPtyAgentLaunch;
+  /** The size each viewer last asked for. */
+  viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
 };
 
 function splitByApproxBytesUtf8(input: string, maxBytes: number): string[] {
@@ -438,7 +517,8 @@ function latestRetainedOutputLine(buffer: EventBuffer, maxLength: number): strin
 }
 
 export function createTerminalPtySessionManager(params: Readonly<{
-  ptyProvider: PtyProvider;
+  /** Spawns terminals in this process; absent for a manager that holds only held Agents. */
+  ptyProvider?: PtyProvider;
   config: TerminalPtySessionManagerConfig;
   now?: () => number;
   env?: ProcessEnvInput;
@@ -486,11 +566,16 @@ export function createTerminalPtySessionManager(params: Readonly<{
       try { listener(); } catch { /* Observation cannot alter retained PTY custody. */ }
     }
   };
+  const wakeByteStreamReads = (session: PtySession) => {
+    for (const wake of session.byteStreamWakes) wake();
+    session.byteStreamWakes.clear();
+  };
   const recordIo = (session: PtySession) => {
+    wakeByteStreamReads(session);
     session.lastActivityAtMs = now();
     delete session.terminalGuardStateV1;
     delete session.guardWarningFailedPolicy;
-    notifyLiveWorkChanged();
+    // I/O renews only the local idle deadline; it is not a work transition.
   };
   const getLiveWorkProducer = (): LiveWorkProducerV1 => ({
     read: () => ({
@@ -498,12 +583,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
       items: Array.from(sessionsById.values(), (session): LiveWorkItemV1 => ({
         category: 'terminal',
         ownerRef: session.terminalId,
+        // Access-loss inventory is compared with the receiver's routing profile;
+        // Process roots below carry the separate immutable Home birth.
         attribution: session.custody ? {
           serverId: session.custody.serverId, accountId: session.custody.requesterAccountId,
           machineId: session.custody.machineId, installationId: session.custody.installationId,
         } : { kind: 'unknown' },
         state: session.stopUnconfirmed ? 'unknown' : session.stopPending || session.finiteHold || !session.ended ? 'active' : 'settled',
-        settledAt: session.lastActivityAtMs,
+        ...(session.ended ? { settledAt: session.lastActivityAtMs } : {}),
       })),
     }),
     subscribe: listener => {
@@ -530,15 +617,19 @@ export function createTerminalPtySessionManager(params: Readonly<{
     session.ownerRetirement = capture.then(async captured => {
       closePty?.();
       unregister();
-      await remainder.observeEnd({ kind: 'terminal', terminalId: session.terminalId,
-        ...(session.sessionId ? { sessionId: session.sessionId } : {}) }, captured);
+      await remainder.observeEnd(
+        { kind: 'terminal', terminalId: session.terminalId, ...(session.sessionId ? { sessionId: session.sessionId } : {}) },
+        captured,
+      );
     }).catch(() => { /* Shared observation owns diagnostics; terminal bytes never reach a durable sink. */ });
   };
 
   const removeSession = (session: PtySession): void => {
+    session.nativeLaunch?.finish();
     for (const observer of session.exitObservers) observer({ kind: 'unavailable' });
     session.exitObservers.clear();
     session.outputObservers.clear();
+    wakeByteStreamReads(session);
     retireSessionOwner(session, () => {
       try {
         session.pty.kill();
@@ -561,26 +652,27 @@ export function createTerminalPtySessionManager(params: Readonly<{
     notifyLiveWorkChanged();
   };
 
-  const closeById = (terminalId: string): SimpleOk | ErrorResult => {
+  const closeById = (terminalId: string): SimpleOk => {
     const session = sessionsById.get(terminalId);
-    if (!session) return okDisabled('terminal_not_found');
-    removeSession(session);
+    if (session) removeSession(session);
     return { ok: true };
   };
 
-  const ensure = (input: TerminalPtyEnsureInput): EnsureOk | ErrorResult => {
+  const ensure = async (input: TerminalPtyEnsureInput): Promise<EnsureResult> => {
     const requesterAccountId = input.custody?.requesterAccountId ?? input.requesterAccountId;
     // Interactive Project terminals start at the accepted root. Finite host
     // admission supplies the already-reviewed final cwd, which may be a script
     // subdirectory; its accepted root remains custody, not another cwd resolver.
-    if (input.custody && ((!input.holdUntilExit && input.cwd !== input.custody.rootPath)
+    if (input.custody && ((!input.holdUntilExit && !input.serviceProcess && input.cwd !== input.custody.rootPath)
       || input.requesterAccountId !== undefined && input.requesterAccountId !== requesterAccountId)) return okDisabled('terminal_forbidden');
     if (input.custody?.kind === 'session' && input.sessionId !== input.custody.sessionId) return okDisabled('terminal_forbidden');
     const storageKey = terminalStorageKey(input);
-    if (input.holdUntilExit && (!input.launchProcess || input.initialCommand || input.launchProcess.initialInput)) {
+    if (input.holdUntilExit && (!input.launchProcess || input.launchProcess.initialInput)) {
       return okDisabled('terminal_invalid_request');
     }
-    if (input.custody?.kind === 'session' && !terminalIdByKey.has(storageKey)) {
+    if (input.auxiliaryAgent && (!input.authorizedNativeLaunch || !input.sessionId)) return okDisabled('terminal_invalid_request');
+    if (input.nativeExecutionIdentity && !(input.authorizedNativeLaunch ?? input.authorizedProjectLaunch)?.stdinPreamble) return okDisabled('terminal_forbidden');
+    if (!input.nativeExecutionIdentity && input.custody?.kind === 'session' && !terminalIdByKey.has(storageKey)) {
       // Fresh exact Session authority can adopt its retained association.
       // Standalone legacy records have no resource witness and are never inferred.
       const legacyId = terminalIdByKey.get(terminalStorageKey({ ...input, custody: undefined, requesterAccountId: undefined }));
@@ -604,6 +696,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
     if (existingId) {
       const existing = sessionsById.get(existingId);
       if (existing && existing.requesterAccountId !== requesterAccountId) return okDisabled('terminal_not_found');
+      if (existing) {
+        const prior = existing.nativeExecutionIdentity, next = input.nativeExecutionIdentity;
+        if (!!prior !== !!next || prior && next && (prior.digest !== next.digest || prior.username !== next.username
+          || prior.agentUid !== next.agentUid || prior.agentGid !== next.agentGid || prior.home !== next.home)) return okDisabled('terminal_forbidden');
+      }
+      if (existing && existing.serviceOwned !== (input.serviceProcess === true)) return okDisabled('terminal_busy');
+      // A live Agent terminal has one host; a second start would leave its screen without output.
+      if (existing && !existing.ended && (input.agent || input.auxiliaryAgent)) return okDisabled('terminal_busy');
       if (existing?.ended && (existing.finiteHold || existing.stopPending || existing.stopUnconfirmed)) return okDisabled('terminal_busy');
       if (existing && !existing.ended) {
         const cols = typeof input.cols === 'number' && Number.isFinite(input.cols) ? Math.max(2, Math.trunc(input.cols)) : existing.cols;
@@ -613,6 +713,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
             existing.pty.resize(cols, rows);
             existing.cols = cols;
             existing.rows = rows;
+            existing.agent?.onResize(cols, rows);
           } catch (error) {
             return okDisabled(isTerminalResizeUnavailableError(error) ? 'terminal_resize_unavailable' : 'terminal_not_found');
           }
@@ -626,10 +727,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
     const terminalId = randomUUID();
     const cols = typeof input.cols === 'number' && Number.isFinite(input.cols) ? Math.max(2, Math.trunc(input.cols)) : config.defaultCols;
     const rows = typeof input.rows === 'number' && Number.isFinite(input.rows) ? Math.max(2, Math.trunc(input.rows)) : config.defaultRows;
-    const byteCapablePlatform = isByteCapablePlatform(platform);
+    const workspace = input.custody && input.custody.kind === undefined ? input.custody.workspace : undefined;
+    const byteCapablePlatform = isByteCapablePlatform(workspace ? 'linux' : platform);
 
-    const shell = resolveTerminalShell(env, platform);
-    const authorizedProjectLaunch = input.authorizedProjectLaunch;
+    const shell = workspace ? resolveTerminalShell({}, 'linux') : resolveTerminalShell(env, platform);
+    const authorizedProjectLaunch = input.authorizedNativeLaunch ?? input.authorizedProjectLaunch;
     const process: TerminalLaunchProcess = authorizedProjectLaunch
       ? { ...input.launchProcess, file: authorizedProjectLaunch.command, args: authorizedProjectLaunch.args,
         env: authorizedProjectLaunch.env, windowsVerbatimArguments: authorizedProjectLaunch.windowsVerbatimArguments }
@@ -637,31 +739,66 @@ export function createTerminalPtySessionManager(params: Readonly<{
     const cwd = authorizedProjectLaunch?.cwd ?? input.cwd;
 
     let pty: PtyProcess;
+    let held: HeldAgentPtyProcess | undefined;
     try {
       // Removing a prior terminal publishes an owner edge; recheck the same
       // admission decision at the actual native effect boundary.
       if (input.admissionDrain?.isQuiescing()) return okDisabled('terminal_busy');
-      pty = params.ptyProvider.spawn({
-        file: process.file,
-        args: platform === 'win32' && process.windowsVerbatimArguments
-          ? process.args.join(' ')
-          : [...process.args],
-        options: {
-          name: 'xterm-256color',
-          cols,
-          rows,
-          cwd,
-          // Finalized Project launches preserve native unsets without acquiring a
-          // finite hold. Ordinary shell/login launch overlays remain unchanged.
-          env: withProcessOwnerEnvironment(input.holdUntilExit
-            ? stripCliApiTokenEnvironment(process.env ?? env)
-            : resolveTerminalSpawnEnv(authorizedProjectLaunch ? authorizedProjectLaunch.env : { ...env, ...process.env }),
-            { kind: 'terminal', terminalId }, env.HAPPIER_HOME_DIR),
-          encoding: byteCapablePlatform ? null : 'utf8',
-        },
-        ...(input.holdUntilExit ? { finiteProcess: true } : {}),
-      });
+      const agentTerminal = input.agent || input.auxiliaryAgent;
+      const daemonTarget = !agentTerminal ? resolveWorkspacePtyTarget({
+        sessionId: input.sessionId, workspace, requesterAccountId: input.custody?.requesterAccountId,
+      }) : null;
+      if (workspace && !daemonTarget) return okDisabled('terminal_unavailable');
+      const scopedTarget = daemonTarget || agentTerminal ? null : resolveSessionProcessPtyTarget();
+      const target = daemonTarget ?? scopedTarget;
+      const startAgent = input.auxiliaryAgent ? startAuxiliaryAgentPtyProcess : input.agent?.startHeld;
+      if (startAgent) {
+        input.signal?.throwIfAborted();
+        const requiredFiles = authorizedProjectLaunch?.requiredFiles ?? input.agent?.requiredFiles;
+        held = await startAgent({ command: process.file, args: process.args,
+          cwd: authorizedProjectLaunch?.launcherCwd ?? cwd, env: process.env ?? {}, cols, rows,
+          ...(requiredFiles ? { requiredFiles } : {}),
+          ...(process.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) });
+        pty = held.pty;
+      } else if (target) {
+        const launch = resolveHolderWorkspaceCommand(target.rootPath, { command: process.file, args: process.args, cwd,
+          env: process.env });
+        const release = daemonTarget?.hold?.();
+        let holder: ReturnType<typeof target.openHolder>;
+        try { holder = target.openHolder(); }
+        catch (error) { release?.(); throw error; }
+        pty = await spawnHolderPtyProcess(holder, { ...launch, cols, rows },
+          scopedTarget ? () => holder.detach() : release);
+      } else {
+        if (input.custody?.kind === 'session' && input.custody.requiresManagedTarget) return okDisabled('terminal_unavailable');
+        if (!params.ptyProvider) throw new Error('This terminal owner spawns no local terminals');
+        await params.ptyProvider.prepare?.();
+        pty = params.ptyProvider.spawn({
+          file: process.file,
+          args: platform === 'win32' && process.windowsVerbatimArguments
+            ? process.args.join(' ')
+            : [...process.args],
+          options: {
+            name: 'xterm-256color',
+            cols,
+            rows,
+            cwd: authorizedProjectLaunch?.launcherCwd ?? cwd,
+            // Finalized Project launches preserve native unsets without acquiring a
+            // finite hold. Ordinary shell/login launch overlays remain unchanged.
+            env: input.serviceProcess ? { ...authorizedProjectLaunch!.env }
+              : input.agent ? { ...process.env }
+              : withProcessOwnerEnvironment(input.holdUntilExit
+              ? stripCliApiTokenEnvironment(process.env ?? env)
+              : resolveTerminalSpawnEnv(authorizedProjectLaunch ? authorizedProjectLaunch.env : { ...env, ...process.env }),
+              { kind: 'terminal', terminalId }, env.HAPPIER_HOME_DIR),
+            encoding: byteCapablePlatform ? null : 'utf8',
+          },
+          ...(input.holdUntilExit || input.serviceProcess ? { finiteProcess: true } : {}),
+        });
+      }
     } catch (error) {
+      // An Agent's host keeps the start's own typed refusal (e.g. the holder unavailable).
+      if (input.agent) throw error;
       const spawnFailure = classifySpawnFailure(error, { platform, limits: params.readSpawnFailureLimits?.() });
       return { ...okDisabled('terminal_spawn_failed'), error: spawnFailureMessage(spawnFailure, 'terminal_spawn_failed'), spawnFailure };
     }
@@ -670,14 +807,36 @@ export function createTerminalPtySessionManager(params: Readonly<{
     const byteRing = createTerminalByteRing({
       maxBytes: config.bufferMaxBytes,
       maxChunks: config.bufferMaxEvents,
-      maxAgeMs: config.bufferRetentionMs,
       now,
     });
     const urlDetector = createTerminalUrlDetector({
       bufferLimit: config.urlParseBufferLimit,
       seenLimit: config.urlDedupeLimit,
     });
+    // An adopted held Agent consumed its launch preamble when the previous runner started it.
+    const rawStdinPreamble = authorizedProjectLaunch?.stdinPreamble ?? (held?.adopted ? undefined : input.agent?.stdinPreamble);
+    const selfRetiringPreamble = input.holdUntilExit && authorizedProjectLaunch?.onOperationRuntimeSelfRetired && rawStdinPreamble?.byteLength
+      ? withAgentLaunchOperationSelfRetirement(rawStdinPreamble)
+      : null;
+    const stdinPreamble = selfRetiringPreamble ?? rawStdinPreamble;
+    const onSelfRetired = selfRetiringPreamble ? authorizedProjectLaunch?.onOperationRuntimeSelfRetired : undefined;
+    const nativeLaunch = stdinPreamble?.byteLength
+      ? createTerminalNativeLaunch(
+        stdinPreamble,
+        data => pty.write(data),
+        onSelfRetired ? {
+          onOperationRuntimeRetired: () => {
+            session.selfRetiredRuntimeHome = true;
+            onSelfRetired();
+          },
+        } : undefined,
+      )
+      : undefined;
     const session: PtySession = {
+      ...(nativeLaunch ? { nativeLaunch } : {}),
+      ...(onSelfRetired ? { onOperationRuntimeSelfRetired: onSelfRetired } : {}),
+      ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
+      ...(input.agent ? { agent: input.agent } : {}),
       terminalId,
       terminalKey: input.terminalKey,
       storageKey,
@@ -685,19 +844,25 @@ export function createTerminalPtySessionManager(params: Readonly<{
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(requesterAccountId ? { requesterAccountId } : {}),
       ...(input.custody ? { custody: Object.freeze({ ...input.custody }) } : {}),
+      finiteRun: input.holdUntilExit === true,
+      serviceOwned: input.serviceProcess === true,
       finiteHold: input.holdUntilExit === true,
       stopPending: false,
       stopUnconfirmed: false,
       stopRequested: false,
       exitObservers: new Set(),
+      byteStreamWakes: new Set(),
       outputObservers: new Set(),
+      processOutputObservers: new Set(),
+      outputSequence: 0,
       cols,
       rows,
       pty,
       disposables: [],
       buffer,
       byteRing,
-      byteMode: byteCapablePlatform
+      // The holder carries the terminal's own bytes on every OS (on Windows: the pseudoconsole's output).
+      byteMode: byteCapablePlatform || held
         ? { kind: 'bytes' }
         : { kind: 'legacyOnly', provider: 'windows-conpty', reason: 'Windows ConPTY raw byte fidelity has not been proven' },
       ended: false,
@@ -708,12 +873,13 @@ export function createTerminalPtySessionManager(params: Readonly<{
       controlFrames: [],
       nextControlFrameSeq: 0,
       rendererAcks: new Map(),
+      viewerSizes: new Map(),
     };
     if (session.byteMode.kind === 'legacyOnly') {
       metrics.recordLegacyOnlyProvider();
     }
 
-    const consumeBytes = (bytes: Buffer) => {
+    const consumePayloadBytes = (bytes: Buffer) => {
       if (!bytes.length) return;
       recordIo(session);
       const before = session.byteRing.bounds().chunkCount;
@@ -732,18 +898,39 @@ export function createTerminalPtySessionManager(params: Readonly<{
         config,
         written ? written.byteOffset + written.byteLength : session.byteRing.bounds().totalBytesWritten,
       );
+      const chunk: PluginProcessOutput = { sequence: session.outputSequence++, stream: 'stdout', data: bytes };
+      for (const observer of session.processOutputObservers) observer(chunk);
     };
 
+    // Mask before publishing to either terminal representation or inspecting URLs.
+    const outputSanitizer = input.outputRedaction?.createStreamingSanitizer();
+    const publishOutput = outputSanitizer
+      ? (bytes: Buffer) => consumePayloadBytes(Buffer.from(outputSanitizer.pushBytes(bytes)))
+      : consumePayloadBytes;
+    const consumeBytes = (bytes: Buffer) => nativeLaunch
+      ? nativeLaunch.consume(bytes, publishOutput) : publishOutput(bytes);
+
     const consumeLegacyString = (text: string) => {
-      if (text) recordIo(session);
+      if (nativeLaunch) { consumeBytes(Buffer.from(text, 'utf8')); return; }
       if (session.byteMode.kind === 'bytes') {
         session.byteMode = { kind: 'legacyOnly', provider: 'unknown', reason: 'PTY provider emitted decoded strings instead of raw bytes' };
         metrics.recordLegacyOnlyProvider();
       }
+      if (outputSanitizer) { consumeBytes(Buffer.from(text, 'utf8')); return; }
+      if (text) recordIo(session);
       pushDecodedText(session, String(text ?? ''), config);
+      if (text) {
+        const chunk: PluginProcessOutput = { sequence: session.outputSequence++, stream: 'stdout', data: Buffer.from(text) };
+        for (const observer of session.processOutputObservers) observer(chunk);
+      }
     };
 
-    if (byteCapablePlatform && typeof pty.onDataBytes === 'function') {
+    if (input.agent) {
+      const agent = input.agent;
+      session.processOutputObservers.add(chunk => agent.onOutput(chunk.data));
+    }
+
+    if ((byteCapablePlatform || held) && typeof pty.onDataBytes === 'function') {
       session.disposables.push(pty.onDataBytes((data) => {
         if (Buffer.isBuffer(data)) {
           consumeBytes(Buffer.from(data));
@@ -765,12 +952,15 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
     session.disposables.push(
       pty.onExit((e) => {
+        nativeLaunch?.finish(publishOutput);
+        if (outputSanitizer) consumePayloadBytes(Buffer.from(outputSanitizer.flushBytes()));
         session.lastActivityAtMs = now();
         const finalByteOffset = session.byteRing.bounds().totalBytesWritten;
         pushDecodedText(session, session.decoder.flush(), config, finalByteOffset);
         pushDetectedUrls(session, session.urlDetector.flush(), config, finalByteOffset);
         session.ended = true;
         session.exit = { exitCode: e.exitCode ?? null, signal: typeof e.signal === 'number' ? e.signal : null };
+        wakeByteStreamReads(session);
         if (!session.stopPending && !session.stopUnconfirmed) {
           const windowsCustody = session.pty.windowsJobCustody;
           const groupId = session.pty.ownedProcessGroupId;
@@ -811,6 +1001,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         }
         metrics.recordExit();
         pushEvent(session.buffer, { t: 'exit', ...session.exit }, config);
+        input.agent?.onExit(session.exit);
         // Preserve the first native witness before identity-checked unregister;
         // the canonical owner retains ended roots and observes surviving children.
         retireSessionOwner(session);
@@ -825,7 +1016,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     // Register on spawn (replace-by-terminalKey). sessionId is attribution metadata,
     // passed through when present. Skip when the backend could not supply a pid
     // (pid 0) — never register a bogus pid.
-    if (terminalRegistry && pty.pid) {
+    if (terminalRegistry && pty.pid && !session.serviceOwned) {
       terminalRegistry.registerTerminalProcesses({
         terminalKey: storageKey,
         workspacePath: input.cwd,
@@ -834,35 +1025,62 @@ export function createTerminalPtySessionManager(params: Readonly<{
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       });
       if (params.ownerRemainder) {
-        session.ownerCapture = params.ownerRemainder.capture({ kind: 'terminal', terminalId,
-          ...(input.sessionId ? { sessionId: input.sessionId } : {}) }).catch(() => {
+        session.ownerCapture = params.ownerRemainder.capture(
+          { kind: 'terminal', terminalId, ...(input.sessionId ? { sessionId: input.sessionId } : {}) },
+          session.finiteRun ? { pids: [pty.pid], includeDescendants: true } : undefined,
+        ).then(captured => {
+          // Presenter removal can precede the pending native census. Preserve
+          // the admitted birth only where that census could no longer read it.
+          const custody = session.custody;
+          const homeServerIdentityId = custody?.homeServerIdentityId;
+          if (!captured || !custody || !homeServerIdentityId) return captured;
+          return { ...captured, roots: captured.roots.map(root => root.owner.kind === 'terminal'
+            && root.owner.terminalId === terminalId && !root.requesterWorkAttributionV1
+            ? { ...root, requesterWorkAttributionV1: {
+              serverId: homeServerIdentityId, machineId: custody.machineId,
+              installationId: custody.installationId, accountId: custody.requesterAccountId,
+            } } : root) };
+        }).catch(() => {
           // Shared observation owns diagnostics; an unavailable census cannot block native close.
           return undefined;
         });
       }
     }
 
+    // A held Agent's output flows once every observer above is wired.
+    held?.start();
+    // An Agent's host returns at once; its screen observes the launch handshake.
+    if (nativeLaunch && !input.agent) {
+      const abort = () => { nativeLaunch.finish(); try { pty.kill('SIGTERM'); } catch { /* Exit remains unconfirmed. */ } };
+      input.signal?.addEventListener('abort', abort, { once: true });
+      if (input.signal?.aborted) abort();
+      const accepted = await nativeLaunch.ready;
+      input.signal?.removeEventListener('abort', abort);
+      if (!accepted || input.signal?.aborted) {
+        const stopped = await requestStop({ terminalId });
+        if (stopped.kind === 'requested') await waitForExit({ terminalId });
+        const forbidden = input.signal?.aborted;
+        // Finite work already owns native launch settlement and refusal recovery.
+        const failure = !forbidden && !input.holdUntilExit
+          ? readAgentLaunchTerminalExecFailure(Buffer.concat(session.byteRing.read({
+            byteOffset: 0, maxBytes: config.bufferMaxBytes, maxChunks: config.bufferMaxEvents,
+          }).chunks.map(chunk => chunk.bytes)).toString('utf8'))
+          : undefined;
+        if (stopped.kind !== 'unconfirmed') closeById(terminalId);
+        return failure ?? okDisabled(forbidden ? 'terminal_forbidden' : 'terminal_spawn_failed');
+      }
+    }
     if (input.launchProcess?.initialInput) {
-      try {
-        pty.write(input.launchProcess.initialInput);
-      } catch {
+      const sent = await inputData({ terminalId, data: input.launchProcess.initialInput }, { signal: input.signal });
+      if (!sent.ok) {
         closeById(terminalId);
-        return okDisabled('terminal_spawn_failed');
+        return sent.errorCode === 'terminal_forbidden' ? sent : okDisabled('terminal_spawn_failed');
       }
     }
-    if (input.initialCommand && input.initialCommand.trim()) {
-      const cmd = input.initialCommand.endsWith('\n') ? input.initialCommand : `${input.initialCommand}\n`;
-      try {
-        pty.write(cmd);
-      } catch {
-        // ignore
-      }
-    }
-
     return { ok: true, terminalId, reused: false };
   };
 
-  const restart = (input: TerminalPtyEnsureInput): EnsureOk | ErrorResult => {
+  const restart = async (input: TerminalPtyEnsureInput): Promise<EnsureResult> => {
     if (input.admissionDrain?.isQuiescing()) return okDisabled('terminal_busy');
     // Retain the predecessor's own unqualified restart only for one unambiguous
     // legacy record. It cannot select a Project/requester-attributed terminal.
@@ -873,25 +1091,12 @@ export function createTerminalPtySessionManager(params: Readonly<{
     const existing = terminalIdByKey.get(terminalStorageKey(input)) ?? legacy[0]?.terminalId ?? null;
     const previous = existing ? sessionsById.get(existing) : undefined;
     if (previous && previous.requesterAccountId !== (input.custody?.requesterAccountId ?? input.requesterAccountId)) return okDisabled('terminal_not_found');
-    if (previous?.finiteHold || previous?.stopPending || previous?.stopUnconfirmed) return okDisabled('terminal_busy');
+    if (previous?.serviceOwned || previous?.finiteHold || previous?.stopPending || previous?.stopUnconfirmed) return okDisabled('terminal_busy');
     const sessionId = input.sessionId ?? (existing ? sessionsById.get(existing)?.sessionId : undefined);
     if (existing) {
       closeById(existing);
     }
     return ensure({ ...input, ...(sessionId ? { sessionId } : {}) });
-  };
-
-  const read = (input: Readonly<{ terminalId: string; cursor: number; maxBytes: number; maxEvents: number }>): ReadOk | ErrorResult => {
-    const session = sessionsById.get(input.terminalId);
-    if (!session) return okDisabled('terminal_not_found');
-    const { events, nextCursor, done } = readFromBuffer({
-      buffer: session.buffer,
-      cursor: input.cursor,
-      maxBytes: input.maxBytes,
-      maxEvents: input.maxEvents,
-      done: session.ended,
-    });
-    return { ok: true, terminalId: input.terminalId, events, nextCursor, done };
   };
 
   const readBytes = (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>): TerminalByteReadResult => {
@@ -1151,10 +1356,22 @@ export function createTerminalPtySessionManager(params: Readonly<{
     return { ok: true };
   };
 
-  const inputData = (input: Readonly<{ terminalId: string; data: string }>): SimpleOk | ErrorResult => {
+  const inputData = async (input: Readonly<{ terminalId: string; data: string }>, options?: TerminalPtyInputOptions): Promise<SimpleOk | ErrorResult> => {
     const session = sessionsById.get(input.terminalId);
-    if (!session) return okDisabled('terminal_not_found');
-    if (session.ended) return okDisabled('terminal_not_found');
+    // A first command may exit the shell. Retain its actual native birth before
+    // making it writable, using the same witness already owned by retirement.
+    if (session?.ownerCapture) {
+      const outcome = await waitForChangeOrDeadline({ signal: options?.signal,
+        waitForChange: async () => { await session.ownerCapture; } });
+      if (outcome === 'aborted') return okDisabled('terminal_forbidden');
+    }
+    if (options?.signal?.aborted) return okDisabled('terminal_forbidden');
+    if (!session || sessionsById.get(input.terminalId) !== session || session.ended) return okDisabled('terminal_not_found');
+    const viewerSize = options?.viewerId ? session.viewerSizes.get(options.viewerId) : undefined;
+    if (viewerSize && (viewerSize.cols !== session.cols || viewerSize.rows !== session.rows)) {
+      const resized = applySize(session, viewerSize.cols, viewerSize.rows);
+      if (!resized.ok) return resized;
+    }
     try {
       session.pty.write(String(input.data ?? ''));
     } catch {
@@ -1164,8 +1381,11 @@ export function createTerminalPtySessionManager(params: Readonly<{
     return { ok: true };
   };
 
-  const inputEvent = (input: TerminalStreamInputRequest): TerminalStreamInputResponse => {
+  const inputEvent = async (input: TerminalStreamInputRequest, options?: TerminalPtyInputOptions): Promise<TerminalStreamInputResponse> => {
     const action = terminalInputEventToPtyAction(input.event);
+    if (options?.signal?.aborted) {
+      return { ok: false, code: 'terminal_forbidden', message: 'terminal_forbidden' };
+    }
     if (action.kind === 'unsupported') {
       return { ok: false, code: action.code, message: action.message };
     }
@@ -1173,25 +1393,25 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return { ok: true };
     }
     if (action.kind === 'resize') {
-      const result = resize({ terminalId: input.terminalId, cols: action.cols, rows: action.rows });
+      const result = resize({ terminalId: input.terminalId, cols: action.cols, rows: action.rows,
+        ...(options?.viewerId ? { viewerId: options.viewerId } : {}) });
       return result.ok
         ? { ok: true }
         : { ok: false, code: result.errorCode, message: result.error };
     }
-    const result = inputData({ terminalId: input.terminalId, data: action.data });
+    const result = await inputData({ terminalId: input.terminalId, data: action.data }, options);
     return result.ok
       ? { ok: true }
       : { ok: false, code: result.errorCode, message: result.error };
   };
 
-  const resize = (input: Readonly<{ terminalId: string; cols: number; rows: number }>): SimpleOk | ErrorResult => {
-    const session = sessionsById.get(input.terminalId);
-    if (!session) return okDisabled('terminal_not_found');
-    if (session.ended) return okDisabled('terminal_not_found');
+  /** The one place a terminal takes a size: the PTY, then the host's screen model. */
+  const applySize = (session: PtySession, cols: number, rows: number): SimpleOk | ErrorResult => {
     try {
-      session.pty.resize(input.cols, input.rows);
-      session.cols = input.cols;
-      session.rows = input.rows;
+      session.pty.resize(cols, rows);
+      session.cols = cols;
+      session.rows = rows;
+      session.agent?.onResize(cols, rows);
       return { ok: true };
     } catch (error) {
       if (isTerminalResizeUnavailableError(error)) {
@@ -1201,7 +1421,16 @@ export function createTerminalPtySessionManager(params: Readonly<{
     }
   };
 
-  const close = (input: Readonly<{ terminalId: string }>): SimpleOk | ErrorResult => closeById(input.terminalId);
+  const resize = (input: Readonly<{ terminalId: string; cols: number; rows: number; viewerId?: string }>): SimpleOk | ErrorResult => {
+    const session = sessionsById.get(input.terminalId);
+    if (!session) return okDisabled('terminal_not_found');
+    if (session.ended) return okDisabled('terminal_not_found');
+    if (input.viewerId) session.viewerSizes.set(input.viewerId, { cols: input.cols, rows: input.rows });
+    return applySize(session, input.cols, input.rows);
+  };
+
+  const close = (input: Readonly<{ terminalId: string }>): SimpleOk | ErrorResult => sessionsById.get(input.terminalId)?.serviceOwned
+    ? okDisabled('terminal_busy') : closeById(input.terminalId);
 
   const waitForExit = (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>): Promise<TerminalProcessExitObservation> => {
     const session = sessionsById.get(input.terminalId);
@@ -1231,8 +1460,15 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const requestStop = async (input: Readonly<{ terminalId: string }>): Promise<TerminalProcessStopObservation> => {
     const session = sessionsById.get(input.terminalId);
     if (!session) return { kind: 'unavailable' };
-    if (session.exit && !session.stopPending && !session.stopUnconfirmed) return { kind: 'exited' };
+    if (session.exit && !session.serviceOwned && !session.stopPending && !session.stopUnconfirmed) return { kind: 'exited' };
     if (session.stopPending) return { kind: 'requested' };
+    if (session.nativeLaunch && !session.exit) {
+      // sudo forwards this to the exact shim; that identity owns payload-tree
+      // termination. The daemon must not infer cross-UID cleanup from a carrier.
+      session.stopRequested = true;
+      try { session.pty.kill('SIGTERM'); return { kind: 'requested' }; }
+      catch { session.stopUnconfirmed = true; notifyLiveWorkChanged(); return { kind: 'unconfirmed' }; }
+    }
     const windowsCustody = session.pty.windowsJobCustody;
     if (windowsCustody) {
       session.stopRequested = true;
@@ -1280,6 +1516,23 @@ export function createTerminalPtySessionManager(params: Readonly<{
       notifyLiveWorkChanged();
       return { kind: 'exited' };
     }
+    if (session.pty.terminateTree) {
+      session.stopRequested = true;
+      session.stopPending = true;
+      notifyLiveWorkChanged();
+      try {
+        await session.pty.terminateTree();
+        // The target reports PTY closure, not descendant-group absence.
+        session.stopUnconfirmed = true;
+        return { kind: 'unconfirmed' };
+      } catch {
+        session.stopUnconfirmed = true;
+        return { kind: 'unconfirmed' };
+      } finally {
+        session.stopPending = false;
+        notifyLiveWorkChanged();
+      }
+    }
     if (!session.pty.pid) {
       session.stopUnconfirmed = true;
       notifyLiveWorkChanged();
@@ -1323,14 +1576,23 @@ export function createTerminalPtySessionManager(params: Readonly<{
 
   const guardCurrent = (input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number }>) => {
     const session = sessionsById.get(input.terminalId);
-    return session && !session.ended && !session.finiteHold && !session.stopPending && !session.stopUnconfirmed
+    return session && !session.serviceOwned && !session.ended && !session.finiteHold && !session.stopPending && !session.stopUnconfirmed
       && session.lastActivityAtMs === input.expectedLastActivityAtMs ? session : undefined;
   };
 
+  const projectListEntry = (session: PtySession): DaemonTerminalListEntryV1 => ({
+    terminalId: session.terminalId,
+    terminalKey: session.terminalKey,
+    cwd: session.cwd,
+    ...(session.sessionId ? { sessionId: session.sessionId } : {}),
+    ended: session.ended,
+    exit: session.exit ? { ...session.exit } : null,
+    ...(session.terminalGuardStateV1 ? { terminalGuardStateV1: session.terminalGuardStateV1 } : {}),
+  });
+
   return {
-    ...(params.ptyProvider.prepare ? { prepare: params.ptyProvider.prepare } : {}),
     getLiveWorkProducer,
-    readGuardResources: () => Array.from(sessionsById.values(), session => ({
+    readGuardResources: () => Array.from(sessionsById.values()).filter(session => !session.serviceOwned).map(session => ({
       terminalId: session.terminalId, terminalKey: session.terminalKey, pid: session.pty.pid, cwd: session.cwd,
       // Native relays expose their owned shell via the existing private control
       // port; their carrier's process group does not describe the PTY foreground.
@@ -1382,18 +1644,50 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return { ok: true };
     },
     // A read-only projection: listing neither reaps nor renews a terminal's activity.
-    list: () => Array.from(sessionsById.values(), (session) => ({
-      terminalId: session.terminalId,
-      terminalKey: session.terminalKey,
-      cwd: session.cwd,
-      ...(session.sessionId ? { sessionId: session.sessionId } : {}),
-      ended: session.ended,
-      exit: session.exit ? { ...session.exit } : null,
-      ...(session.terminalGuardStateV1 ? { terminalGuardStateV1: session.terminalGuardStateV1 } : {}),
-    })),
+    list: () => Array.from(sessionsById.values(), projectListEntry),
+    get: terminalId => {
+      const session = sessionsById.get(terminalId);
+      return session && projectListEntry(session);
+    },
     ensure,
+    async spawnManagedService(input) {
+      const opened = await ensure({ terminalKey: input.terminalKey, cwd: input.launch.cwd ?? input.custody.rootPath,
+        custody: input.custody, serviceProcess: true, authorizedProjectLaunch: input.launch, signal: input.signal });
+      if (!opened.ok) throw new PluginError({ code: opened.errorCode, message: opened.error });
+      const session = sessionsById.get(opened.terminalId)!;
+      const established = session.pty.windowsJobCustody ? await session.pty.windowsJobCustody.established : undefined;
+      if (session.pty.windowsJobCustody && !established) {
+        await requestStop({ terminalId: session.terminalId });
+        throw new PluginError({ code: 'plugin_exec_termination_incomplete', retryable: true });
+      }
+      const service = createTerminalServiceProcess({ terminalId: session.terminalId, pid: established?.pid ?? session.pty.pid,
+        write: data => inputData({ terminalId: session.terminalId, data }),
+        waitForExit: () => waitForExit({ terminalId: session.terminalId }),
+        requestStop: () => requestStop({ terminalId: session.terminalId }),
+        retainedOutput() {
+          if (session.byteMode.kind === 'bytes') {
+            const result = session.byteRing.read({ byteOffset: 0, maxBytes: config.bufferMaxBytes, maxChunks: config.bufferMaxEvents });
+            return { bytes: Buffer.concat(result.chunks.map(chunk => chunk.bytes)), truncated: !!result.gap };
+          }
+          return { bytes: Buffer.from(session.buffer.events.flatMap(event => event.t === 'data' ? [event.data] : []).join('')),
+            truncated: session.buffer.baseCursor > 0 };
+        },
+        onOutput(listener) { session.processOutputObservers.add(listener); return { dispose() { session.processOutputObservers.delete(listener); } }; },
+        readLog(cursor, maxBytes) {
+          const result = readFromBuffer({ buffer: session.buffer, cursor, maxBytes, maxEvents: config.bufferMaxEvents, done: session.ended });
+          return { text: result.events.flatMap(event => event.t === 'data' ? [event.data] : []).join(''),
+            nextCursor: result.nextCursor, truncated: result.events.some(event => event.t === 'gap') };
+        },
+        observeLog(listener) { session.outputObservers.add(listener); listener(); return () => { session.outputObservers.delete(listener); }; },
+      });
+      return { ...service, terminalId: session.terminalId, cwd: session.cwd,
+        ...(session.pty.windowsJobCustody ? { windowsJobName: session.pty.windowsJobCustody.jobName } : {}) };
+    },
     getCustody: (terminalId) => sessionsById.get(terminalId)?.custody ?? null,
+    getNativeExecutionIdentity: terminalId => sessionsById.get(terminalId)?.nativeExecutionIdentity ?? null,
     isFiniteHeld: (terminalId) => sessionsById.get(terminalId)?.finiteHold === true,
+    isFiniteRun: (terminalId) => sessionsById.get(terminalId)?.finiteRun === true,
+    isServiceOwned: (terminalId) => sessionsById.get(terminalId)?.serviceOwned === true,
     waitForExit,
     requestStop,
     observeOutput: ({ terminalId, maxLength, onOutput }) => {
@@ -1408,13 +1702,23 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return () => { session.outputObservers.delete(observe); };
     },
     restart,
-    read,
     readBytes,
     readByteStream,
+    waitForByteStreamChange: async ({ terminalId, signal, remainingMs }) => await waitForChangeOrDeadline({ signal,
+      ...(remainingMs === undefined ? {} : { remainingMs }),
+      waitForChange: async released => {
+        const session = sessionsById.get(terminalId);
+        if (!session) return;
+        await new Promise<void>(resolve => {
+          released.addEventListener('abort', () => { session.byteStreamWakes.delete(resolve); resolve(); }, { once: true });
+          session.byteStreamWakes.add(resolve);
+        });
+      } }),
     acknowledgeByteStream,
     inputEvent,
     input: inputData,
     resize,
+    forgetViewer: ({ terminalId, viewerId }) => { sessionsById.get(terminalId)?.viewerSizes.delete(viewerId); },
     close,
     dispose,
     metrics: () => metrics.snapshot(sessionsById.size),

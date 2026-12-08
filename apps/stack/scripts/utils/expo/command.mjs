@@ -1,10 +1,11 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { readdirSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
 import { ensureDepsInstalled, ensureWorkspacePackagesBuiltForComponent, hasUsableWorkspaceLastGreen, prepareWorkspaceComponentStartup, resolveDependencyInstallRoot } from '../proc/pm.mjs';
-import { inspectDependencyRefresh, SCRIPTLESS_DEPENDENCY_INSTALL_MODE, withDependencyConsumption } from '../proc/dependency_refresh.mjs';
+import { waitForDependencyRefresh } from '../proc/dependency_refresh.mjs';
 import { resolveWorkspaceToolBinDirs } from '../proc/workspace_tool_bins.mjs';
 import { run } from '../proc/proc.mjs';
 import { killProcessTree, spawnProc } from '../proc/proc.mjs';
@@ -16,6 +17,7 @@ import { applyExpoExportMaxWorkersArgs } from './exportWorkers.mjs';
 export { applyExpoExportMaxWorkersArgs } from './exportWorkers.mjs';
 import { repairExpoYarnPackageBinShims } from './expoPackageBinShims.mjs';
 import { ensureReactNativeLibsodiumNativeBuild } from './libsodiumNativeBuild.mjs';
+import { reapHistoricalTempRoots } from '../dev_targets/historical_temp_roots.mjs';
 import {
   ensureReactNativeSkiaAndroidBinaries,
   ensureReactNativeSkiaIosBinaries,
@@ -23,15 +25,41 @@ import {
 } from './skiaPrebuiltBinaries.mjs';
 
 const CANONICAL_UI_PREFLIGHT_ERROR_CODE = 'HAPPIER_EXPO_CANONICAL_UI_PREFLIGHT_FAILED';
+const activePreparationRoots = new Set();
+
+export function reapExpoPreparationRoots({ tmpDir, dryRun = false }) {
+  const retained = { reclaimedBytes: 0, reclaimedRoots: 0, reclaimableBytes: 0, reclaimableRoots: 0,
+    retainedRoots: 0, observationUnavailable: null };
+  try {
+    const parent = realpathSync(tmpDir);
+    const candidateNames = readdirSync(parent).filter(name => /^happier-expo-preparation-[A-Za-z0-9]{6}$/.test(name));
+    if (process.platform !== 'linux') {
+      return { ...retained, retainedRoots: candidateNames.length,
+        observationUnavailable: 'historical process references require Linux procfs' };
+    }
+    return reapHistoricalTempRoots(parent, '/proc', { candidateNames, dryRun,
+      retainCandidate: directory => activePreparationRoots.has(directory) });
+  } catch (error) {
+    retained.observationUnavailable = String(error.code ?? error.name);
+    console.warn(`[expo] historical preparation cleanup withheld: ${retained.observationUnavailable}`);
+    return retained;
+  }
+}
 
 export async function withExpoPreparationEnv(envIn, action) {
   if (typeof action !== 'function') {
     throw new TypeError('withExpoPreparationEnv requires an action function');
   }
   const env = { ...(envIn ?? process.env) };
-  const scratchBase = String(env.TMPDIR ?? env.TMP ?? env.TEMP ?? tmpdir()).trim() || tmpdir();
+  // Match QA browser IPC placement: inherited workspace/macOS temp roots can
+  // exceed sun_path once tools such as tsx append their socket names.
+  const scratchBase = process.platform === 'win32'
+    ? String(env.TMPDIR ?? env.TMP ?? env.TEMP ?? tmpdir()).trim() || tmpdir()
+    : '/tmp';
   await mkdir(scratchBase, { recursive: true });
-  const scratchDir = await mkdtemp(join(scratchBase, 'happier-expo-preparation-'));
+  reapExpoPreparationRoots({ tmpDir: scratchBase });
+  const scratchDir = await mkdtemp(join(realpathSync(scratchBase), 'happier-expo-preparation-'));
+  activePreparationRoots.add(scratchDir);
   env.TMPDIR = scratchDir;
   env.TMP = scratchDir;
   env.TEMP = scratchDir;
@@ -39,6 +67,7 @@ export async function withExpoPreparationEnv(envIn, action) {
     return await action(env);
   } finally {
     await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
+    activePreparationRoots.delete(scratchDir);
   }
 }
 
@@ -59,6 +88,20 @@ async function loadCanonicalUiPreflight(projectDir) {
   };
 }
 
+/** Retire Plugin UI graphs by reference: the inventory's graphs, graphs a live
+ * process uses and the owner's historical age margin stay; a live Metro does
+ * not pin superseded graphs (owner ruling 2026-11-15, growth fixes). */
+export async function reapExpoPluginUiArtifacts({ projectDir, inventoryPath, dryRun = false }) {
+  const canonical = await loadCanonicalUiPreflight(projectDir);
+  if (!inventoryPath || !canonical?.module.reapBundledPluginUiArtifactStore) return null;
+  return canonical.module.reapBundledPluginUiArtifactStore({
+    artifactStoreDir: join(dirname(inventoryPath), 'artifacts'),
+    inventoryPaths: [inventoryPath],
+    dryRun,
+    retainCandidate: () => false,
+  });
+}
+
 export async function hasUsableExpoWorkspaceLastGreen({ projectDir, env = process.env }) {
   const canonical = await loadCanonicalUiPreflight(projectDir);
   if (!canonical) return false;
@@ -76,7 +119,7 @@ export async function hasUsableExpoWorkspaceLastGreen({ projectDir, env = proces
   return await canonical.module.retainBundledPluginUiArtifactsInventory({ inventoryPath: producerFiles[0], outputPath: requested });
 }
 
-export async function resolveExpoBin(runnerDir) {
+export async function resolveExpoBin(runnerDir, { dependencyRootDir } = {}) {
   const workspaceToolBinDirs = await resolveWorkspaceToolBinDirs(runnerDir);
   for (const binDir of workspaceToolBinDirs) {
     const isolatedBin = join(binDir, 'expo');
@@ -92,7 +135,9 @@ export async function resolveExpoBin(runnerDir) {
   if (process.platform === 'win32' && (await pathExists(workspaceCmdBin))) return workspaceCmdBin;
   if (await pathExists(workspaceBin)) return workspaceBin;
 
-  const monorepoRoot = coerceHappyMonorepoRootFromPath(runnerDir);
+  // Revision installations retain dependencies without source manifests, so
+  // their consumer supplies the root it already selected at admission.
+  const monorepoRoot = dependencyRootDir ?? coerceHappyMonorepoRootFromPath(runnerDir);
   if (monorepoRoot) {
     const rootBin = join(monorepoRoot, 'node_modules', '.bin', 'expo');
     const rootCmdBin = `${rootBin}.cmd`;
@@ -169,6 +214,11 @@ export async function ensureExpoWorkspacePrepared({ projectDir, env = process.en
   return await ensureWorkspacePackagesBuiltForComponent(projectDir, { quiet, env });
 }
 
+export function withExpoStartProcessMode(env, { noDev = false } = {}) {
+  const mode = noDev ? 'production' : 'development';
+  return { ...env, NODE_ENV: mode, BABEL_ENV: mode };
+}
+
 export async function expoExec({
   dir,
   projectDir,
@@ -182,7 +232,10 @@ export async function expoExec({
   const workspaceDepsDir = projectDir ?? runnerDir;
   env = { ...(env ?? process.env) };
   const developmentStart = args?.[0] === 'start';
-  if (developmentStart) env.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS = '1';
+  if (developmentStart) {
+    env = withExpoStartProcessMode(env, { noDev: args.includes('--no-dev') });
+    env.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS = '1';
+  }
   await withExpoPreparationEnv(env, async (preparationEnv) => {
     await ensureDepsInstalled(runnerDir, ensureDepsLabel, { quiet, env: preparationEnv });
     await ensureExpoWorkspacePrepared({ projectDir: workspaceDepsDir, quiet, env: preparationEnv, startup: developmentStart });
@@ -195,6 +248,7 @@ export async function expoExec({
       await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
     }
     if (isAndroidRunCommand(args)) {
+      await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, platform: 'android', env: preparationEnv, quiet });
       await ensureReactNativeSkiaAndroidBinaries({
         runnerDir,
         projectDir: workspaceDepsDir,
@@ -210,6 +264,7 @@ export async function expoExec({
   });
   effectiveEnv.EXPO_UNSTABLE_WEB_MODAL = '1';
   const effectiveArgs = applyExpoExportMaxWorkersArgs(args, effectiveEnv);
+  await waitForDependencyRefresh({ installDir: resolveDependencyInstallRoot(runnerDir), env });
   await run(expoBin, effectiveArgs, { cwd, env: effectiveEnv, stdio: quiet ? 'ignore' : 'inherit' });
 }
 
@@ -223,6 +278,7 @@ export async function expoSpawn({
   quiet = false,
   workspacePrepared = false,
   onSpawned = null,
+  signal,
   options,
 }) {
   const runnerDir = dir;
@@ -230,11 +286,13 @@ export async function expoSpawn({
   const workspaceDepsDir = projectDir ?? runnerDir;
   env = { ...(env ?? process.env) };
   const developmentStart = args?.[0] === 'start';
-  if (developmentStart) env.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS = '1';
+  if (developmentStart) {
+    env = withExpoStartProcessMode(env, { noDev: args.includes('--no-dev') });
+    env.HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS = '1';
+  }
   await withExpoPreparationEnv(env, async (preparationEnv) => {
-    // Managed development already prepared dependencies before taking read
-    // custody. It must not upgrade that custody to a writer while spawning.
-    // Other commands still prepare mandatory component outputs here.
+    // Managed development already prepared dependencies. Other commands
+    // still prepare mandatory component outputs here.
     if (!workspacePrepared || !developmentStart) {
       await ensureDepsInstalled(runnerDir, ensureDepsLabel, {
         quiet,
@@ -260,48 +318,37 @@ export async function expoSpawn({
     }
   });
   const installDir = resolveDependencyInstallRoot(runnerDir);
-  return await withDependencyConsumption({ installDir, env }, async () => {
-    const readiness = await inspectDependencyRefresh({
-      installDir, componentDir: runnerDir, installMode: SCRIPTLESS_DEPENDENCY_INSTALL_MODE,
-    });
-    // Development serves installed bytes while source/manifest inputs move.
-    // Missing imports fail their bundle; they do not withdraw Metro availability.
-    if (!developmentStart && coerceHappyMonorepoRootFromPath(runnerDir) && !readiness.admitted) {
-      const error = new Error('[expo] dependencies are not ready; complete dependency refresh before starting Metro');
-      error.code = 'HAPPIER_EXPO_DEPENDENCIES_NOT_READY';
-      throw error;
+  await waitForDependencyRefresh({ installDir, env, signal });
+  await withExpoPreparationEnv(env, async (preparationEnv) => {
+    if (!developmentStart) await repairExpoYarnPackageBinShims({ runnerDir, projectDir: workspaceDepsDir });
+    if (isIosRunCommand(args)) {
+      await ensureReactNativeSkiaIosBinaries({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
+      await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
     }
-    await withExpoPreparationEnv(env, async (preparationEnv) => {
-      if (!developmentStart) await repairExpoYarnPackageBinShims({ runnerDir, projectDir: workspaceDepsDir });
-      if (isIosRunCommand(args)) {
-        await ensureReactNativeSkiaIosBinaries({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
-        await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, env: preparationEnv, quiet });
-      }
-      if (isAndroidRunCommand(args)) {
-        await ensureReactNativeSkiaAndroidBinaries({
-          runnerDir,
-          projectDir: workspaceDepsDir,
-          architectures: resolveReactNativeSkiaAndroidArchitecturesFromEnv(preparationEnv),
-          env: preparationEnv,
-          quiet,
-        });
-      }
-    });
-    const expoBin = await resolveExpoBin(runnerDir);
-    const effectiveEnv = applyExpoNodeHeapEnv(env, {
-      envKey: 'HAPPIER_STACK_EXPO_MAX_OLD_SPACE_SIZE_MB',
-    });
-    effectiveEnv.EXPO_UNSTABLE_WEB_MODAL = '1';
-    const effectiveArgs = applyExpoExportMaxWorkersArgs(args, effectiveEnv);
-    const proc = spawnProc(label, expoBin, effectiveArgs, effectiveEnv, { cwd, ...(options ?? {}) });
-    try {
-      // Publish the canonical PID before releasing the same lock installers
-      // acquire, so an install can never miss a newly launched managed reader.
-      await onSpawned?.(proc, { dependencyReady: readiness.admitted });
-      return proc;
-    } catch (error) {
-      await killProcessTree(proc, 'SIGTERM');
-      throw error;
+    if (isAndroidRunCommand(args)) {
+      await ensureReactNativeLibsodiumNativeBuild({ runnerDir, projectDir: workspaceDepsDir, platform: 'android', env: preparationEnv, quiet });
+      await ensureReactNativeSkiaAndroidBinaries({
+        runnerDir,
+        projectDir: workspaceDepsDir,
+        architectures: resolveReactNativeSkiaAndroidArchitecturesFromEnv(preparationEnv),
+        env: preparationEnv,
+        quiet,
+      });
     }
   });
+  const expoBin = await resolveExpoBin(runnerDir);
+  const effectiveEnv = applyExpoNodeHeapEnv(env, {
+    envKey: 'HAPPIER_STACK_EXPO_MAX_OLD_SPACE_SIZE_MB',
+  });
+  effectiveEnv.EXPO_UNSTABLE_WEB_MODAL = '1';
+  const effectiveArgs = applyExpoExportMaxWorkersArgs(args, effectiveEnv);
+  signal?.throwIfAborted();
+  const proc = spawnProc(label, expoBin, effectiveArgs, effectiveEnv, { cwd, ...(options ?? {}) });
+  try {
+    await onSpawned?.(proc);
+    return proc;
+  } catch (error) {
+    await killProcessTree(proc, 'SIGTERM');
+    throw error;
+  }
 }

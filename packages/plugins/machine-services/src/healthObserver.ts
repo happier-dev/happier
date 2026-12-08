@@ -1,0 +1,379 @@
+import { HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema,
+    HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema, HEALTH_CHECK_KINDS_V1,
+    computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual, readHealthCheckTransitionV1,
+    type HealthCheckSourceConfigV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
+    type PluginCheckpointedEventSourceAdapterV1 } from '@happier-dev/plugin-sdk/background-services';
+
+import { savedBuiltinHealthCheckActionId } from './actionIds.js';
+import { HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT, MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
+import { healthResultCheckpointKey, healthResultProjectionSchema, healthResultProjectionIdentity, retainHealthResult } from './healthResultProjection.js';
+import { fitHealthResultCheckpoint } from './healthResultCheckpoint.js';
+import { isMonitorCheck, monitorDefinitions, monitorKinds, monitorObserved, type MonitorKind } from './monitorDefinitions.js';
+export { HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT } from './healthSetup.js';
+import { healthTransitionCursorSchema as cursorSchema, healthTransitionCursorStoredSchema as cursorStoredSchema,
+    createSavedHealthTransitionReader, savedHealthTransitionSourceSchema, type SavedHealthTransitionSource,
+    type SavedHealthTransitionCheckpoint } from './healthSavedTransitions.js';
+export const healthTransition = HealthCheckTransitionV1ProtocolSchema;
+type Cursor = ReturnType<typeof cursorSchema.parse>;
+type Candidate = Readonly<{ key: string; expectedVersion: number | 'absent'; value: Cursor }>;
+
+/** The shared SDK runner owns lifecycle/adoption/wakes/admission. This finite
+ * adapter owns only due times, incomplete live streaks and transition custody. */
+function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
+    host?: BackgroundServiceContext['services']['events']['host'],
+    pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate> {
+    const live = new Map<string, { basis: string; source: HealthCheckSourceConfigV1;
+        due: Map<string, number | null>; failures: Map<string, number>; pendingChecks: Set<string>; monitorResults: Map<string, string>;
+        stored?: { version: number | 'absent'; value: Cursor } }>();
+    let syncSubscriptions: (() => void) | undefined;
+    return {
+        observeWhileAdmissionPending: true,
+        decode(definition) {
+            const eventIds: readonly string[] = [HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT];
+            if (!eventIds.includes(definition.eventRef.localId)) return null;
+            const parsed = HealthCheckSourceConfigV1ProtocolSchema.safeParse(definition.sourceConfig);
+            return parsed.success ? parsed.data : null;
+        },
+        async observe({ context, definition, definitions, source }) {
+            const storage = requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv;
+            const key = healthResultCheckpointKey(definition.sourceInstanceId);
+            const basis = createCanonicalJsonSigningInput({ sourceInstanceId: definition.sourceInstanceId,
+                sourceConfig: source, materialization: context.materialization ?? null });
+            let state = live.get(definition.sourceInstanceId);
+            if (state?.basis !== basis) {
+                state = { basis, source, due: new Map(), failures: new Map(), pendingChecks: new Set(), monitorResults: new Map() };
+                live.set(definition.sourceInstanceId, state);
+                syncSubscriptions?.();
+            }
+            const { due, failures, pendingChecks } = state;
+            const savedSource = { sourceInstanceId: definition.sourceInstanceId, subject: source.subject };
+            const time = now();
+            const selected = source.checks.filter(check => {
+                const deadline = due.get(check.checkId);
+                return pendingChecks.has(check.checkId) || deadline === undefined || deadline !== null && deadline <= time;
+            });
+            // Consume only hints admitted to this read. A receipt arriving
+            // during it remains pending for the next finite observation.
+            for (const check of selected) pendingChecks.delete(check.checkId);
+            const results = selected.length ? await context.services.healthChecks.read({
+                sourceInstanceId: definition.sourceInstanceId, checkIds: selected.map(check => check.checkId),
+            }, { signal: context.signal }) : [];
+            const commit = async (useCached: boolean) => {
+                let parsed: Cursor | undefined;
+                let version: number | 'absent';
+                if (useCached && state!.stored) {
+                    parsed = state!.stored.value;
+                    version = state!.stored.version;
+                } else {
+                    const retained = await storage.get(key, { signal: context.signal });
+                    parsed = retained && !('deleted' in retained) ? cursorStoredSchema.parse(retained.value) : undefined;
+                    version = retained?.version ?? 'absent';
+                }
+                const previous: Cursor = { ...(parsed?.basis === basis ? parsed : { basis, checks: [] }), source: savedSource };
+                const sourceChanged = version === 'absent' || !parsed?.source
+                    || createCanonicalJsonSigningInput(parsed.source) !== createCanonicalJsonSigningInput(savedSource);
+                const offeredChecks = new Map(previous.checks.map(value => [value.checkId, value]));
+                const transitions = new Map((previous.transitions ?? []).map(value => [value.checkId, value]));
+                const pending = [...(previous.pending ?? [])];
+                const replaying = pending.length > 0;
+                let baselineChanged = false;
+                let transitionsChanged = false;
+                // Current results settle independently of transition admission and alert thresholds.
+                const currentChecks = new Map((previous.current?.checks ?? []).map(value => [value.checkId, value]));
+                for (const observation of results) currentChecks.set(observation.checkId,
+                    retainHealthResult(currentChecks.get(observation.checkId), observation.checkId, observation.result));
+                const current = healthResultProjectionSchema.parse({ v: 1,
+                    members: definitions.map(member => ({ automationId: member.automationId, triggerId: member.triggerId,
+                        triggerRevision: member.triggerRevision, sourceSelectorId: member.sourceSelectorId })),
+                    checks: source.checks.flatMap(check => currentChecks.has(check.checkId) ? [currentChecks.get(check.checkId)!] : []),
+                });
+                const currentChanged = current.checks.length > 0 && (!previous.current
+                    || healthResultProjectionIdentity(previous.current) !== healthResultProjectionIdentity(current));
+                const shouldPersistCurrent = currentChanged || sourceChanged && current.checks.length > 0;
+                const retainedCurrent = shouldPersistCurrent ? current : previous.current;
+                const nextDue = new Map(due);
+                const nextFailures = new Map(failures);
+                const nextMonitorResults = new Map(state!.monitorResults);
+                const deferredMonitorChecks: string[] = [];
+                for (const check of selected) {
+                    const identity = check.checkId;
+                    const observation = results.find(value => value.checkId === check.checkId);
+                    // Named heartbeat liveness reuses this due loop: null before
+                    // the first ping; one true age deadline; person-chosen period
+                    // observations until D5 settles, then null until a receipt or
+                    // adoption/reconnect hint. No heartbeat means no extra idle work.
+                    nextDue.set(identity, observation?.nextEligibleAt === undefined ? time + check.periodMs : observation.nextEligibleAt);
+                    const result = observation?.result;
+                    if (!result) {
+                        if (shouldPersistCurrent) {
+                            const checkpoint = fitHealthResultCheckpoint({ ...previous, current });
+                            state!.stored = undefined;
+                            const written = await storage.set(key, checkpoint, { expectedVersion: version, signal: context.signal });
+                            state!.stored = { version: written.version, value: checkpoint };
+                        }
+                        due.clear(); for (const [k, v] of nextDue) due.set(k, v);
+                        throw new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
+                    }
+                    if (isMonitorCheck(check)) {
+                        nextDue.set(identity, null);
+                        // The shared runner parks this drain until pending admission settles.
+                        if (replaying) deferredMonitorChecks.push(identity);
+                        const identityOfResult = createCanonicalJsonSigningInput(result);
+                        if (nextMonitorResults.get(identity) === identityOfResult) continue;
+                        nextMonitorResults.set(identity, identityOfResult);
+                    }
+                    const offered = offeredChecks.get(identity);
+                    const latest = transitions.get(identity);
+                    const priorStatus = latest?.result.status ?? offered?.status;
+                    const change = readHealthCheckTransitionV1({
+                        status: result.status, previousStatus: priorStatus,
+                        consecutiveFailures: nextFailures.get(identity) ?? 0,
+                        threshold: check.consecutiveFailuresBeforeAlerting,
+                    });
+                    if (change.consecutiveFailures) nextFailures.set(identity, change.consecutiveFailures);
+                    else nextFailures.delete(identity);
+                    if (!change.settled) continue;
+                    if (!replaying && result.status !== 'up' && check.kind.localId === 'heartbeat') nextDue.set(identity, null);
+                    const ordinal = (latest?.ordinal ?? offered?.ordinal ?? 0) + 1;
+                    if (!priorStatus && result.status === 'up') {
+                        offeredChecks.set(identity, { checkId: identity, status: result.status, ordinal });
+                        baselineChanged = true;
+                        continue;
+                    }
+                    if (!change.transition) continue;
+                    transitions.set(identity, { checkId: identity, ordinal, result, receivedAt: time });
+                    transitionsChanged = true;
+                }
+                // Saved listeners read the latest transition even while the native
+                // admission still owns an older occurrence. Once it acknowledges,
+                // offer any newer retained transition to the native listener.
+                if (!replaying) {
+                    for (const value of transitions.values()) {
+                        const status = value.result.status;
+                        if (status === 'unknown' || (offeredChecks.get(value.checkId)?.ordinal ?? 0) >= value.ordinal) continue;
+                        offeredChecks.set(value.checkId, { checkId: value.checkId, status, ordinal: value.ordinal });
+                        pending.push(value);
+                    }
+                }
+                let cursor: Cursor = { ...previous, checks: [...offeredChecks.values()], transitions: [...transitions.values()],
+                    ...(pending.length ? { pending } : {}), ...(retainedCurrent ? { current: retainedCurrent } : {}) };
+                const shouldPersistTransitions = transitionsChanged || (!replaying && pending.length) || (replaying && baselineChanged);
+                if (shouldPersistCurrent || shouldPersistTransitions) {
+                    cursor = fitHealthResultCheckpoint(cursor);
+                    state!.stored = undefined;
+                    const written = await storage.set(key, cursor, { expectedVersion: version, signal: context.signal });
+                    version = written.version;
+                }
+                due.clear(); for (const [k, v] of nextDue) due.set(k, v);
+                failures.clear(); for (const [k, v] of nextFailures) failures.set(k, v);
+                state!.monitorResults.clear(); for (const [k, v] of nextMonitorResults) state!.monitorResults.set(k, v);
+                for (const v of deferredMonitorChecks) pendingChecks.add(v);
+                state!.stored = { version, value: cursor };
+                return { cursor, version, pending, replaying, baselineChanged };
+            };
+            const hadCached = Boolean(state.stored);
+            let settled: Awaited<ReturnType<typeof commit>>;
+            try {
+                settled = await commit(true);
+            } catch (error) {
+                state.stored = undefined;
+                if (hadCached && isPluginError(error) && error.code === 'plugin_account_kv_conflict') {
+                    settled = await commit(false);
+                } else {
+                    throw error;
+                }
+            }
+            const { cursor, version, pending, replaying, baselineChanged } = settled;
+            const observations = pending.flatMap(value => {
+                const localId = value.result.status === 'up' ? HEALTH_CHECK_RECOVERED_EVENT : HEALTH_CHECK_FAILED_EVENT;
+                // The incumbent health-status enrollment remains readable. All
+                // subscriptions share this producer, probe and occurrence cursor.
+                const subscribed = new Map(definitions.filter(member => member.eventRef.localId === localId
+                    || member.eventRef.localId === HEALTH_STATUS_EVENT).map(member => [member.eventRef.localId, member.eventRef]));
+                return [...subscribed.values()].map(eventRef => ({ eventRef,
+                    sourceInstanceId: definition.sourceInstanceId, sourceContractVersion: definition.sourceContractVersion,
+                    occurrenceId: computeCanonicalDomainSeparatedDigest('happier.health.transition.v1',
+                        [definition.sourceInstanceId, basis, value.checkId, String(value.ordinal), value.result.status]),
+                    occurredAt: value.result.observedAt, observationReceivedAt: value.receivedAt, observedDelta: replaying ? 0 as const : 1 as const,
+                    payload: healthTransition.parse({ sourceInstanceId: definition.sourceInstanceId,
+                        subject: source.subject, checkId: value.checkId,
+                        transition: value.result.status === 'up' ? 'recovered' : 'failed', observedAt: value.result.observedAt }),
+                }));
+            });
+            const deadlines = source.checks.map(check => due.has(check.checkId) ? due.get(check.checkId) : time + check.periodMs)
+                .filter((value): value is number => typeof value === 'number');
+            return { observations, complete: true,
+                nextEligibleAt: pendingChecks.size ? time : deadlines.length ? Math.min(...deadlines) : null,
+                ...(baselineChanged || pending.length ? { checkpoint: { key, expectedVersion: version, value: cursor } } : {}),
+            };
+        },
+        async save({ context, definition, checkpoint }) {
+            const state = live.get(definition.sourceInstanceId);
+            // Acknowledgement clears native custody while preserving the latest
+            // current results and transitions committed during admission.
+            const stored = state?.basis === checkpoint.value.basis ? state.stored : undefined;
+            const { pending: _pending, ...acknowledged } = stored?.value ?? checkpoint.value;
+            const value = fitHealthResultCheckpoint(acknowledged);
+            if (state) state.stored = undefined;
+            const written = await requireAccountStorage(context, { code: 'health_check_storage_unavailable', message: 'Health status storage is unavailable' }).kv.set(checkpoint.key, value,
+                { expectedVersion: stored?.version ?? checkpoint.expectedVersion, signal: context.signal });
+            if (state && stored) state.stored = { version: written.version, value };
+        },
+        async retire({ context, definitions }) {
+            const own = context.materialization;
+            const current = new Set(definitions.filter(definition => own !== undefined
+                && definition.eventRef.pluginId === context.plugin.id
+                && definition.observationTransport.kind === 'checkpointedPull'
+                && arePluginMachineMaterializationRefsEqual(own, definition.observationTransport.watcherMaterializationRef))
+                .map(definition => definition.sourceInstanceId));
+            const size = live.size;
+            for (const sourceInstanceId of live.keys()) if (!current.has(sourceInstanceId)) live.delete(sourceInstanceId);
+            if (live.size !== size) syncSubscriptions?.();
+            return { complete: true };
+        },
+        subscribeWake(wake) {
+            type Subscription = { dispose(): void };
+            const monitorSubscriptions = new Map<MonitorKind, Subscription>();
+            let receiptSubscription: Subscription | undefined;
+            let reconnectSubscription: Subscription | undefined;
+            const listenMonitor = (kind: MonitorKind) => pluginEvents?.subscribe({
+                pluginId: MACHINE_SERVICES_PLUGIN_ID, localId: monitorDefinitions[kind].observedEventId,
+            }, async event => {
+                const hint = monitorObserved.parse(event.payload);
+                const state = live.get(hint.sourceInstanceId);
+                const check = state?.source.checks.find(value => value.checkId === hint.checkId
+                    && isMonitorCheck(value) && value.kind.localId === kind);
+                const config = check?.config;
+                if (!state || !config || typeof config !== 'object' || Array.isArray(config)
+                    || config.webhookEndpointId !== hint.webhookEndpointId) return;
+                state.pendingChecks.add(hint.checkId);
+                await wake(hint.sourceInstanceId);
+            });
+            const listenHeartbeat = () => host?.subscribe({ eventId: '@happier/health-check/heartbeat-received', scope: { kind: 'account' } }, async event => {
+                const receipt = event.payload;
+                const state = live.get(receipt.sourceInstanceId);
+                const check = state?.source.checks.find(value => value.checkId === receipt.checkId && value.kind.localId === 'heartbeat');
+                const config = check?.config;
+                if (!state || !config || typeof config !== 'object' || Array.isArray(config)
+                    || config.webhookEndpointId !== receipt.webhookEndpointId) return;
+                state.pendingChecks.add(receipt.checkId);
+                await wake(receipt.sourceInstanceId);
+            });
+            const listenReconnect = () => host?.subscribe({ eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' } }, async event => {
+                if (!('reason' in event.payload) || event.payload.reason !== 'reconnect') return;
+                if (event.payload.pluginIds && !event.payload.pluginIds.includes(MACHINE_SERVICES_PLUGIN_ID)) return;
+                for (const state of live.values()) {
+                    for (const check of state.source.checks) {
+                        if (check.kind.localId === 'heartbeat' || isMonitorCheck(check)) state.pendingChecks.add(check.checkId);
+                    }
+                }
+                await wake();
+            });
+            syncSubscriptions = () => {
+                const monitors = new Set<MonitorKind>();
+                let heartbeat = false;
+                for (const { source } of live.values()) {
+                    for (const check of source.checks) {
+                        if (isMonitorCheck(check)) monitors.add(check.kind.localId);
+                        else if (check.kind.localId === 'heartbeat') heartbeat = true;
+                    }
+                }
+                for (const kind of monitorKinds) {
+                    const subscription = monitorSubscriptions.get(kind);
+                    if (!monitors.has(kind)) {
+                        subscription?.dispose();
+                        monitorSubscriptions.delete(kind);
+                    } else if (!subscription) {
+                        const listening = listenMonitor(kind);
+                        if (listening) monitorSubscriptions.set(kind, listening);
+                    }
+                }
+                if (heartbeat) receiptSubscription ??= listenHeartbeat();
+                else { receiptSubscription?.dispose(); receiptSubscription = undefined; }
+                if (heartbeat || monitors.size > 0) reconnectSubscription ??= listenReconnect();
+                else { reconnectSubscription?.dispose(); reconnectSubscription = undefined; }
+            };
+            syncSubscriptions();
+            return { dispose() {
+                syncSubscriptions = undefined;
+                receiptSubscription?.dispose();
+                reconnectSubscription?.dispose();
+                for (const subscription of monitorSubscriptions.values()) subscription.dispose();
+            } };
+        },
+        retryAt({ definition, error, now: time }) {
+            // Account KV deliberately exposes row contention to its author.
+            // Re-observe on the chosen probe period, reading the winning cursor.
+            if (isPluginError(error) && !error.retryable && error.code !== 'plugin_account_kv_conflict') return null;
+            const parsed = HealthCheckSourceConfigV1ProtocolSchema.safeParse(definition?.sourceConfig);
+            return parsed.success ? time + Math.min(...parsed.data.checks.map(check => check.periodMs)) : null;
+        },
+    };
+}
+
+type HealthSource = HealthCheckSourceConfigV1 | SavedHealthTransitionSource;
+type HealthCheckpoint = { kind: 'probe'; value: Candidate } | { kind: 'saved'; value: SavedHealthTransitionCheckpoint };
+
+/** Saved probes and saved-transition selection share the incumbent observer lifecycle. */
+export function createHealthCheckSourceAdapter(now: () => number = Date.now,
+    host?: BackgroundServiceContext['services']['events']['host'],
+    pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthSource, HealthCheckpoint> {
+    const probe = createNativeHealthCheckSourceAdapter(now, host, pluginEvents);
+    const saved = createSavedHealthTransitionReader(host);
+    return {
+        observeWhileAdmissionPending: true,
+        decode(definition) {
+            if (definition.eventRef.pluginId !== MACHINE_SERVICES_PLUGIN_ID) return null;
+            if (definition.eventRef.localId === HEALTH_CHECK_FAILED_EVENT || definition.eventRef.localId === HEALTH_CHECK_RECOVERED_EVENT) {
+                const parsed = savedHealthTransitionSourceSchema.safeParse(definition.sourceConfig);
+                if (parsed.success) return parsed.data;
+            }
+            return probe.decode(definition);
+        },
+        async observe(input) {
+            if ('checks' in input.source) {
+                const { checkpoint, ...result } = await probe.observe({ ...input, source: input.source });
+                return { ...result, ...(checkpoint ? { checkpoint: { kind: 'probe' as const, value: checkpoint } } : {}) };
+            }
+            const { checkpoint, ...result } = await saved.observe(input.context, input.definition, input.source);
+            return { ...result, ...(checkpoint ? { checkpoint: { kind: 'saved' as const, value: checkpoint } } : {}) };
+        },
+        async save(input) {
+            if (input.checkpoint.kind === 'saved') saved.save(input.checkpoint.value);
+            else if ('checks' in input.source) await probe.save({ ...input, source: input.source, checkpoint: input.checkpoint.value });
+        },
+        async retire(input) {
+            saved.retire(input.definitions);
+            return await probe.retire!(input);
+        },
+        retryAt(input) { return probe.retryAt(input); },
+        subscribeWake(wake) {
+            const native = probe.subscribeWake!(wake);
+            const transitions = saved.subscribeWake(wake);
+            return { dispose() { native.dispose(); transitions.dispose(); } };
+        },
+    };
+}
+
+export async function runHealthCheckObserver(context: BackgroundServiceContext): Promise<void> {
+    await runCheckpointedPluginEventObserverV1({ context, source: createHealthCheckSourceAdapter(Date.now,
+        context.services.events.host, context.services.events.plugin) });
+}
+
+export const savedHealthActions = Object.fromEntries(HEALTH_CHECK_KINDS_V1.map(kind => [savedBuiltinHealthCheckActionId(kind), {
+    title: `Check saved ${kind === 'http' ? 'HTTP' : kind === 'dns' ? 'DNS' : kind === 'tcp' ? 'TCP' : kind}`,
+    scopes: ['machine', 'global'] as const, surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'] as const,
+    dangerLevel: 'safe' as const, readOnly: true, execution: { target: 'daemon' as const },
+    inputSchema: SavedHealthCheckSelectorV1ProtocolSchema, resultSchema: HealthCheckResultV1ProtocolSchema,
+    async run(value: unknown, context: PluginInvocationContext): Promise<HealthCheckResultV1> {
+        const selector = SavedHealthCheckSelectorV1ProtocolSchema.parse(value);
+        const results = await context.services.healthChecks.read({ sourceInstanceId: selector.sourceInstanceId,
+            checkIds: [selector.checkId] }, { signal: context.signal });
+        const selected = results.find(check => check.checkId === selector.checkId);
+        if (!selected) throw new PluginError({ code: 'health_check_result_unavailable', message: 'The saved check did not return a result' });
+        return selected.result;
+    },
+}]));

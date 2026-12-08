@@ -2,15 +2,17 @@ import type { AccountEncryptionMode } from '../../features/payload/capabilities/
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
 import {
-  openAccountScopedBlobCiphertext,
+  createAccountScopedBlobOpener,
   sealAccountScopedBlobCiphertext,
-  type AccountScopedCryptoMaterial,
+  resolveAccountScopedWriteRule,
+  type AccountScopedContentCryptoMaterial,
+  type AccountScopedWritePolicy,
 } from '../../crypto/accountScopedCipher.js';
 import {
   SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
   SessionOwnerMetadataEnvelopeV1Schema,
   SessionOwnerMetadataV1Schema,
-  validateSessionOwnerMetadataEnvelopeForAccountModeV1,
+  validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
   type SessionOwnerMetadataV1,
   type SessionOwnerMetadataEnvelopeV1,
   type OpenSessionOwnerMetadataEnvelopeV1Result,
@@ -20,10 +22,10 @@ import {
 export * from './sessionMetadataSchemasV1.js';
 
 export function sealSessionOwnerMetadataV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ownerMetadata: SessionOwnerMetadataV1;
   randomBytes: (length: number) => Uint8Array;
-}>): string {
+}> & AccountScopedWritePolicy): string {
   const ownerMetadata = SessionOwnerMetadataV1Schema.parse(
     params.ownerMetadata,
   );
@@ -32,14 +34,15 @@ export function sealSessionOwnerMetadataV1(params: Readonly<{
     material: params.material,
     payload: ownerMetadata,
     randomBytes: params.randomBytes,
+    writeRule: resolveAccountScopedWriteRule({ accountScopedWriteV2At: params.accountScopedWriteV2At }),
   });
 }
 
 export function sealSessionOwnerMetadataEnvelopeV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ownerMetadata: SessionOwnerMetadataV1;
   randomBytes: (length: number) => Uint8Array;
-}>): SessionOwnerMetadataEnvelopeV1 {
+}> & AccountScopedWritePolicy): SessionOwnerMetadataEnvelopeV1 {
   return {
     t: 'encrypted',
     c: sealSessionOwnerMetadataV1(params),
@@ -49,7 +52,7 @@ export function sealSessionOwnerMetadataEnvelopeV1(params: Readonly<{
 export function openSessionOwnerMetadataEnvelopeV1(params: Readonly<{
   accountMode: AccountEncryptionMode;
   envelope: unknown;
-  material?: AccountScopedCryptoMaterial | null;
+  material?: AccountScopedContentCryptoMaterial | null;
 }>): OpenSessionOwnerMetadataEnvelopeV1Result {
   let normalized = params.envelope;
   try {
@@ -60,9 +63,17 @@ export function openSessionOwnerMetadataEnvelopeV1(params: Readonly<{
     return { ok: false, reason: 'invalid_envelope' };
   }
   const stored = createStoredReadSchema(SessionOwnerMetadataEnvelopeV1Schema).safeParse(normalized);
-  const validated = validateSessionOwnerMetadataEnvelopeForAccountModeV1(
-    { ...params, envelope: stored.success ? stored.data : params.envelope },
-  );
+  if (!stored.success) return { ok: false, reason: 'invalid_envelope' };
+  return openAdmittedSessionOwnerMetadataEnvelopeV1({ ...params, envelope: stored.data });
+}
+
+/** Opens a structurally admitted envelope under the current Account mode and material. */
+export function openAdmittedSessionOwnerMetadataEnvelopeV1(params: Readonly<{
+  accountMode: AccountEncryptionMode;
+  envelope: SessionOwnerMetadataEnvelopeV1;
+  material?: AccountScopedContentCryptoMaterial | null;
+}>): OpenSessionOwnerMetadataEnvelopeV1Result {
+  const validated = validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1(params);
   if (!validated.ok) return validated;
   if (validated.envelope.t === 'plain') {
     return { ok: true, ownerMetadata: validated.envelope.v };
@@ -80,35 +91,35 @@ export function openSessionOwnerMetadataEnvelopeV1(params: Readonly<{
 }
 
 export function openSessionOwnerMetadataV1(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): SessionOwnerMetadataV1 | null {
-  const opened = openAccountScopedBlobCiphertext({
-    kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
-    material: params.material,
-    ciphertext: params.ciphertext,
-  });
-  if (
-    !opened
-    || opened.format !== 'account_scoped_v1'
-    || opened.kindTag !== 'canonical'
-  ) {
-    return null;
-  }
-  try {
-    const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return createSessionOwnerMetadataOpenerV1(params.material)(params.ciphertext);
+}
+
+/** Opens owner metadata using one key derivation for this reader's finite batch. */
+export function createSessionOwnerMetadataOpenerV1(
+  material: AccountScopedContentCryptoMaterial,
+): (ciphertext: string) => SessionOwnerMetadataV1 | null {
+  const open = createAccountScopedBlobOpener({ kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, material });
+  return (ciphertext) => {
+    const opened = open(ciphertext);
+    if (!opened || opened.kindTag !== 'canonical') return null;
+    try {
+      const parsed = createStoredReadSchema(SessionOwnerMetadataV1Schema).safeParse(migrateRetainedSessionMetadataContextV1(opened.value));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 export function rewrapSessionOwnerMetadataV1(params: Readonly<{
-  sourceMaterial: AccountScopedCryptoMaterial;
-  targetMaterial: AccountScopedCryptoMaterial;
+  sourceMaterial: AccountScopedContentCryptoMaterial;
+  targetMaterial: AccountScopedContentCryptoMaterial;
   ciphertext: string;
   randomBytes: (length: number) => Uint8Array;
-}>): string | null {
+}> & AccountScopedWritePolicy): string | null {
   const ownerMetadata = openSessionOwnerMetadataV1({
     material: params.sourceMaterial,
     ciphertext: params.ciphertext,
@@ -118,5 +129,6 @@ export function rewrapSessionOwnerMetadataV1(params: Readonly<{
     material: params.targetMaterial,
     ownerMetadata,
     randomBytes: params.randomBytes,
+    accountScopedWriteV2At: params.accountScopedWriteV2At,
   });
 }

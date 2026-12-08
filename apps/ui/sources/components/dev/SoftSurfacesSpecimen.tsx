@@ -8,7 +8,7 @@ import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { MachineSetupTextField } from '@/components/ui/forms/MachineSetupTextField';
+import { MachineEnrollTextField } from '@/components/ui/forms/MachineEnrollTextField';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { AppShellMaterialFrame } from '@/components/navigation/shell/AppShellMaterialFrame';
 import { FilePageHeader } from '@/components/workspaces/files/file/FilePageHeader';
@@ -26,6 +26,7 @@ import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
+import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { applyThemeStyleScales, resolveThemeStyleScales } from '@/theme/themeStyleScales';
@@ -195,6 +196,9 @@ function Audit(props: Readonly<{ inputAudit?: boolean }>) {
     const [open, setOpen] = React.useState(false);
     return <ListPresentationProvider value="grouped">
         <PageHeader title="Glass paint audit" description="Rows, fields, buttons and floating surfaces over a detailed backdrop." />
+        <RoundButton testID="glass-audit-open-modal" title="Open modal" display="secondary" onPress={() => Modal.alert('Remove “New for you”?', 'You can add it again.', [
+            { text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive' },
+        ])} />
         <View ref={anchor} collapsable={false}><RoundButton testID="glass-audit-open" title="Open popover" display="secondary" onPress={() => setOpen(value => !value)} /></View>
         <Popover open={open} anchorRef={anchor} onRequestClose={() => setOpen(false)} minWidth={320} portal={{ web: true, matchAnchorWidth: false }}>
             {() => <FloatingOverlay scrollEnabled={false} maxHeight={520} header={<Text testID="glass-audit-popover-title" style={styles.groupTitle}>Harness updates available</Text>} footer={<Buttons />}>
@@ -205,7 +209,7 @@ function Audit(props: Readonly<{ inputAudit?: boolean }>) {
             <GlassSurface surfaceGroup={group} testID={`glass-audit-${group}`} style={styles.glass}>
                 <Text style={styles.groupTitle}>{group}</Text>
                 <CompactSearchField testID={`glass-audit-field-${group}`} value="settings" onChangeText={noop} placeholder="Search" />
-                {props.inputAudit ? <MachineSetupTextField testID={`glass-audit-machine-${group}`} label="Canonical styled input" value="Host field" onChangeText={noop} /> : null}
+                {props.inputAudit ? <MachineEnrollTextField testID={`glass-audit-machine-${group}`} label="Canonical styled input" value="Host field" onChangeText={noop} /> : null}
                 {props.inputAudit && group === 'floating' ? <FilePageHeader displayMode="file" onDisplayMode={noop}
                     diffMode="pending" onDiffMode={noop} hasPendingDelta={false} hasIncludedDelta={false} scmWriteEnabled={false}
                     includeExcludeEnabled={false} virtualSelectionEnabled={false} isSelectedForCommit={false} lineSelectionEnabled={false}

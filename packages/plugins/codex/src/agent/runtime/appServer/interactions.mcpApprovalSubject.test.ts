@@ -1,3 +1,4 @@
+import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -37,6 +38,8 @@ import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createCodexAppServerToolEventProjector } from './projection/toolEvents.js';
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls/identity';
+import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../providerBinding/adapter.js';
+import { composeProviderBindingMaterialization } from '@/providers/spawn/compose';
 
 // Isolate the OS-user startup lock, retaining the real client/socket/runtime.
 vi.mock('node:os', async importOriginal => {
@@ -200,6 +203,55 @@ describe('Codex MCP approval subjects through real session grants', () => {
     expect(tools[0]?.tool).toMatchObject({ id: 'exec-native-command', result: expect.objectContaining({ aggregatedOutput: '/workspace\n' }) });
   });
 
+  it('shows the pending approval on an already published script command', async () => {
+    const f = createFixture();
+    stops.push(f.stop);
+    const projector = createCodexAppServerToolEventProjector();
+    // Replay the recording's raw Script call, child start, and approval in wire order.
+    const scriptId = 'call_Pkc71j9ucbYuZ9MrnYu1Cpxh';
+    const commandId = 'exec-2b988c1b-b8ad-421a-8241-20cb2a08d8d5';
+    const project = (method: string, item: Record<string, unknown>) => projector.project({
+      method, scopeId: 'turn-1', codeModeOnly: true, notificationParams: { item },
+    });
+    const calls = [
+      ...project('rawResponseItem/completed', {
+        type: 'custom_tool_call', call_id: scriptId, name: 'exec',
+        input: 'const r = await tools.exec_command({"cmd":"pwd"});\ntext(r);\n',
+      }),
+      ...project('item/started', {
+        type: 'commandExecution', id: commandId, command: '/bin/bash -lc pwd',
+        cwd: '/workspace', status: 'inProgress',
+      }),
+    ];
+    const state = createReducer();
+    const messages = calls.map((event, index) => {
+      const { sidechainId, ...body } = event;
+      const message = normalizeRawMessage(`script-tool-${index}`, null, 1_000 + index, {
+        role: 'agent', content: { type: 'acp', agentId: 'codex',
+          data: { ...body, id: `script-tool-${index}`, ...(sidechainId ? { sidechainId } : {}) } },
+      });
+      if (!message) throw new Error('Native tool output must satisfy the transcript consumer');
+      return message;
+    });
+    const first = reducer(state, messages);
+    expect(first.messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      tool: expect.objectContaining({ id: scriptId }),
+      children: [expect.objectContaining({ tool: expect.objectContaining({ id: commandId }) })],
+    })]));
+    const reply = f.command(commandId);
+    const pending = await f.pending();
+    expect(pending.id).toBe(commandId);
+    const update = reducer(state, [], f.session.state);
+    await f.respond(pending.id, 'approved');
+    await expect(reply).resolves.toEqual({ decision: 'accept' });
+    expect(update.messages).toEqual([expect.objectContaining({
+      tool: expect.objectContaining({ id: scriptId }),
+      children: [expect.objectContaining({
+        tool: expect.objectContaining({ id: commandId, permission: expect.objectContaining({ status: 'pending' }) }),
+      })],
+    })]);
+  });
+
   it.each(['populated', 'empty', 'malformed'] as const)('publishes the native model list through the real host Session model publisher (%s)', async outcome => {
     let metadata: Metadata = createTestMetadata({ sessionModelsV1: {
       v: 1, agentId: 'codex', currentModelId: 'fixture-model',
@@ -253,6 +305,37 @@ describe('Codex MCP approval subjects through real session grants', () => {
         beforeTurnStartResponse: async () => { entered.resolve(); await release.promise; } });
     } finally { release.resolve(); publications.dispose(); }
   });
+  it('publishes Provider model readback without requesting or replacing the native catalog', async () => {
+    const publications = createNativeAgentSessionPublications({ agentId: 'codex', session: null,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: true });
+    const connectionId = 'pc_gateway';
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const model = { id: 'fixture-model', name: 'Gateway model' };
+    const materialized = await CODEX_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1,
+      prepared: CODEX_PROVIDER_BINDING_ADAPTER_V1.prepare({ v: 1, connectionId, agentTargetKey, model }),
+      binding: { v: 1, agentTargetKey, selection: { connectionId, model }, contributionKey: 'gateway/provider',
+        endpoint: { endpointTemplateId: 'responses', normalizedUrl: 'https://gateway.example/v1',
+          protocol: 'openai-responses', publicHeaders: {} }, runtimeCredentialTransport: null, compatibilityFingerprint: 'fixture' },
+      credential: { kind: 'none' } });
+    const { launchMaterialization: materialization } = await composeProviderBindingMaterialization({
+      materialization: materialized, materializationBaseDir: '/tmp/provider-readback-unused' });
+    const observed: unknown[] = [];
+    const subscription = publications.modelsSource.subscribe(snapshot => observed.push(snapshot));
+    try {
+      await withCodexNativeAttachFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
+        const session = await openConfiguredSession();
+        expect(publications.modelsSource.read()).toMatchObject({ models: null, currentModelId: model.id });
+        const atOpen = observed.length;
+        await session.send({ inputIds: ['provider-readback'], input: { text: 'Reply.' },
+          delivery: { kind: 'newTurn', turnId: 'provider-readback-turn' } });
+        expect(observed).toHaveLength(atOpen);
+        expect(requests.filter(request => request.method === 'model/list')).toHaveLength(0);
+        emitNotification('turn/completed', { threadId: 'fresh-thread', turn: { id: 'provider-turn-1', status: 'completed' } });
+      }, { models: publications.services.models, providerBinding: { connectionId, model,
+        upstream: { protocol: 'openai-responses', normalizedUrl: 'https://gateway.example/v1', credential: 'none' },
+        materialization } });
+    } finally { subscription.dispose(); publications.dispose(); }
+  });
   it.each(['in-flight', 'demanded', 'refresh-failed'] as const)(
     'waits for the real catalog owner after a revision change (%s) before publishing an MCP Ask',
     async phase => {
@@ -302,6 +385,7 @@ describe('Codex MCP approval subjects through real session grants', () => {
           const identities = assignMcpWireNames({ items: catalog.servers.map(server => ({
             name: server.name, serverId: server.id, serverTitle: server.title ?? server.name,
           })) });
+          const wireKey = identities.wireNamesByServerId['catalog-qa']!;
           const mcpServerKeys = assignInjectedServerKeys(['happier', ...Object.keys(identities.mcpServerIdentities)]);
           const getMcpToolContext = () => ({
             mcpServerIdentities: identities.mcpServerIdentities,
@@ -321,9 +405,9 @@ describe('Codex MCP approval subjects through real session grants', () => {
             : refreshActiveMcpServerCatalogAfterChange({ credentials, scopeKey, lifetimeToken });
           if (phase === 'demanded') beginActiveMcpServerCatalogRefresh({ scopeKey, lifetimeToken });
           const result = fixture.request('catalog-revision-change', {
-            server: mcpServerKeys.get('qa-boot3')!, tool: 'acknowledge', arguments: { note: 'fixture' },
+            server: mcpServerKeys.get(wireKey)!, tool: 'acknowledge', arguments: { note: 'fixture' },
           });
-          const runResult = run.handleToolCall('run-revision-change', 'mcp__qa-boot3__acknowledge', {});
+          const runResult = run.handleToolCall('run-revision-change', formatMcpToolWireNameV1(wireKey, 'acknowledge'), {});
           // On the broken demanded path the Ask publishes without ever demanding
           // a read. Release also when that public outcome wins, keeping RED finite.
           await Promise.race([issued.promise, fixture.pending()]);
@@ -340,7 +424,7 @@ describe('Codex MCP approval subjects through real session grants', () => {
           await expect(runResult).resolves.toEqual({ decision: 'denied' });
           if (phase === 'refresh-failed') expect(identity).toBeUndefined();
           else expect(ResolvedMcpToolIdentityV1Schema.parse(identity)).toMatchObject({
-            server: 'qa-boot3', tool: 'acknowledge', item: { serverId: 'catalog-qa' },
+            server: wireKey, tool: 'acknowledge', item: { serverId: 'catalog-qa' },
             serverTitle: 'Updated QA server', decision: { approval: 'ask' },
           });
           if (phase === 'refresh-failed') expect(runRequest?.mcpTool).toBeUndefined();
@@ -374,20 +458,21 @@ describe('Codex MCP approval subjects through real session grants', () => {
       const identities = assignMcpWireNames({ items: catalog.servers.map(server => ({
         name: server.name, serverId: server.id, serverTitle: server.title ?? server.name,
       })) });
-      const mcpServerKeys = assignInjectedServerKeys(['happier', ...Object.keys(identities.mcpServerIdentities)]);
+      const wireKey = identities.wireNamesByServerId['catalog-qa']!;
+    const mcpServerKeys = assignInjectedServerKeys(['happier', ...Object.keys(identities.mcpServerIdentities)]);
       let admitted = state !== 'unknown-wire-key';
       const fixture = createFixture({ pluginId: 'external.agent', mcpServerKeys, getMcpToolContext: () => ({
         mcpServerIdentities: admitted ? identities.mcpServerIdentities : {}, catalog: current,
       }) });
       stops.push(fixture.stop);
-      const source = { server: mcpServerKeys.get('qa-boot3')!, tool: 'acknowledge', arguments: { note: 'fixture' } };
+      const source = { server: mcpServerKeys.get(wireKey)!, tool: 'acknowledge', arguments: { note: 'fixture' } };
       const result = fixture.request('unresolved', source);
       // Stop at either public outcome so an accidental auto-denial fails directly.
       await vi.waitFor(() => expect(Object.keys(fixture.session.state.requests ?? {}).length
         + Object.keys(fixture.session.state.completedRequests ?? {}).length).toBe(1));
       expect(Object.values(fixture.session.state.completedRequests ?? {})).toHaveLength(0);
       const pending = await fixture.pending();
-      expect(pending.request.tool).toBe('mcp__qa-boot3__acknowledge');
+      expect(pending.request.tool).toBe(formatMcpToolWireNameV1(wireKey, 'acknowledge'));
       expect(pending.request.arguments).toEqual(source.arguments);
       expect(pending.request.mcpTool).toBeUndefined();
       await fixture.respond(pending.id, 'denied');
@@ -398,17 +483,19 @@ describe('Codex MCP approval subjects through real session grants', () => {
       const recovered = fixture.request('recovered', source);
       const resolved = await fixture.pending();
       expect(ResolvedMcpToolIdentityV1Schema.parse(resolved.request.mcpTool)).toMatchObject({
-        server: 'qa-boot3', tool: 'acknowledge', item: { serverId: 'catalog-qa' }, decision: { approval: 'ask' },
+        server: wireKey, tool: 'acknowledge', item: { serverId: 'catalog-qa' }, decision: { approval: 'ask' },
       });
       await fixture.respond(resolved.id, 'denied');
       await expect(recovered).resolves.toEqual(deniedAnswer);
     },
   );
 
-  it.each(['happier.codex', 'external.agent'])('resolves an injected server and its operands through %s host interactions', async pluginId => {
-    const mcpServerKeys = assignInjectedServerKeys(['happier', 'qa-boot3']);
+  it.each(['happier.codex', 'external.agent'])('offers catalog consent for an injected server through %s host interactions', async pluginId => {
+    const identities = assignMcpWireNames({ items: [{ name: 'qa-boot3', serverId: 'catalog-qa', serverTitle: 'QA server' }] });
+    const wireKey = identities.wireNamesByServerId['catalog-qa']!;
+    const mcpServerKeys = assignInjectedServerKeys(['happier', ...Object.keys(identities.mcpServerIdentities)]);
     const fixture = createFixture({ pluginId, mcpServerKeys, getMcpToolContext: () => ({
-      mcpServerIdentities: { 'qa-boot3': { serverId: 'catalog-qa', serverTitle: 'QA server' } },
+      mcpServerIdentities: identities.mcpServerIdentities,
       catalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: McpServerCatalogV1Schema.parse({ v: 1,
         servers: [{ id: 'catalog-qa', name: 'qa-boot3', title: 'QA server', transport: 'stdio',
           stdio: { command: 'fixture', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
@@ -418,17 +505,30 @@ describe('Codex MCP approval subjects through real session grants', () => {
     stops.push(fixture.stop);
     const operands = { note: 'Confirm the fixture' };
     const result = fixture.request('qa-call', {
-      server: mcpServerKeys.get('qa-boot3')!, tool: 'acknowledge', arguments: operands,
+      server: mcpServerKeys.get(wireKey)!, tool: 'acknowledge', arguments: operands,
     });
     const pending = await fixture.pending();
-    expect(pending.request.tool).toBe('mcp__qa-boot3__acknowledge');
+    expect(pending.request.tool).toBe(formatMcpToolWireNameV1(wireKey, 'acknowledge'));
     expect(pending.request.arguments).toEqual(operands);
     expect(ResolvedMcpToolIdentityV1Schema.parse(pending.request.mcpTool)).toMatchObject({
-      server: 'qa-boot3', tool: 'acknowledge', item: { serverId: 'catalog-qa' },
+      server: wireKey, tool: 'acknowledge', item: { serverId: 'catalog-qa' },
       serverTitle: 'QA server', toolTitle: 'Acknowledge', decision: { approval: 'ask' },
     });
-    await fixture.respond(pending.id, 'denied');
-    await expect(result).resolves.toEqual(deniedAnswer);
+    const offer = pending.request.nativeChoices;
+    expect(offer?.choices.find(choice => choice.id === 'mcp_always_allow')).toMatchObject({
+      decision: 'approved_for_session', scope: 'localPersistent',
+      response: { approved: true, decision: 'approved_for_session' },
+      followUp: { actionId: 'mcp.servers.tools.set', input: {
+        serverId: 'catalog-qa', tools: { acknowledge: 'allow' },
+      } },
+    });
+    const respond = fixture.session.rpcHandlerManager.handlers.get('permission');
+    if (!respond || !offer) throw new Error('Missing offered permission');
+    await respond({ id: pending.id, nativeChoice: {
+      requirementId: offer.requirementId, choiceId: 'mcp_always_allow',
+    } });
+    // Catalog consent remains a host grant: the native engine runs this call once.
+    await expect(result).resolves.toEqual(approvedAnswer);
   });
 
   it('keeps a grant on one server/tool from approving a different tool or server', async () => {

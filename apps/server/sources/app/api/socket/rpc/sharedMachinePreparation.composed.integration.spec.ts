@@ -5,6 +5,7 @@ import { io as connect } from 'socket.io-client';
 import { Server } from 'socket.io';
 import { join } from 'node:path';
 import { access } from 'node:fs/promises';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1,
@@ -55,15 +56,16 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
     const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(requesterKeys.publicKey) } });
     const installation = tweetnacl.sign.keyPair(), dataKey = tweetnacl.randomBytes(32);
-    const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+    const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: 'opaque',
         dataEncryptionKey: ownerEnvelope, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(installation.publicKey),
         active: true, lastActiveAt: new Date() } });
+    await makeShareEligibleForTest(owner.id, requester.id);
     expect(await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
         principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     const census = await inTx(tx => machineAccess.readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
     if ('kind' in census) throw new Error(census.code);
-    const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: requesterKeys.publicKey, randomBytes: tweetnacl.randomBytes });
+    const recipientEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: requesterKeys.publicKey, randomBytes: tweetnacl.randomBytes });
     expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
         actorAccountId: owner.id, machineId: machine.id,
         expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
@@ -76,7 +78,9 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     const projection = await inTx(async tx => {
         const access = await machineAccess.readAccessibleMachineAccessInTx(tx, actor);
         if (!access) throw new Error('Current requester access is required');
-        return serializeAccessibleMachineRow(machine, { access, owned: false,
+        const published = await tx.machine.findUniqueOrThrow({ where: { id: machine.id },
+            include: { managedResource: { select: { id: true, homeId: true } } } });
+        return serializeAccessibleMachineRow(published, { access, owned: false,
             callerDataEncryptionKey: await machineAccess.readMachineDataKeyForCallerInTx(tx, actor) });
     });
     expect(projection.dataEncryptionKey).not.toBe(projection.keyBasis.dataEncryptionKey);
@@ -88,8 +92,8 @@ it('composes requester bound-v2 client, real Home sockets and guest inventory/pr
     // by the UI's scoped Machine transport; owner write identity is not its opening key.
     expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: projection, viewerAccountId: requester.id,
         openedDataEncryptionKey: requesterMachineKey })).toEqual({ status: 'e2ee', dataKey });
-    const daemonToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
-    const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
+    const daemonToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+    const requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);

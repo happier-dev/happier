@@ -1,17 +1,20 @@
+import { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSummaryCache';
+export { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSummaryCache';
+import { HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { MMKV } from 'react-native-mmkv';
 import { ArtifactCoarseKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
 import { MachineKindFromLegacyProjectionSchema } from '@happier-dev/protocol/machines/machineKind';
-import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { normalizeLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { parseSessionRuntimeActivityProjectionFields, SessionRuntimeActivityStateSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
+import { CompatibleLinkedExternalSessionV1Schema } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { parseSessionRuntimeActivityProjectionFields, SessionRuntimeActivityStateSchema, SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { SessionAccessAccountSummaryV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
 import { SessionEffectiveAccessV1Schema } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
+import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionWorkspaceLocationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionAgentActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
@@ -21,8 +24,8 @@ import { SessionGuardNoticeStateV1Schema } from '@happier-dev/protocol/machines/
 import { SessionTerminalControlServiceabilityV1Schema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { ExternalAgentObservationSnapshotV1Schema } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { SessionOwnerDisplayV1Schema } from '@happier-dev/protocol';
-import { PendingActivationAuthorizationV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { SessionOwnerDisplayV1Schema, SessionSharedDisplayV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PluginUiTargetedContributionsV1Schema, type PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import { z } from 'zod/mini';
 import * as zMini from 'zod/mini';
@@ -31,13 +34,16 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happie
 import { MachinePublishedAgentInventoryV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { DaemonMcpServersDetectResponseSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
+import { AccountStatusV1Schema, HomeCapabilitiesV1Schema, HomeGovernanceSetupStateV1Schema, HomeRoleV1Schema } from '@happier-dev/protocol/home/governance';
 
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { prepareWarmCacheEncryptionKey, readResolvedWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
+import { deleteBrowserRecord, deleteBrowserRecordsByPrefix, listBrowserRecords, readBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
+import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
 import { MachineLockedReasonSchema } from './storageTypes';
-import { isServerProfilePersistenceSuspendedForDemo } from '@/sync/domains/server/serverProfiles';
-import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { normalizePluginUiProjection, resolvePluginUiProjectionPlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { PluginUiPlatformV1 } from '@happier-dev/protocol/plugins/ui';
@@ -74,6 +80,7 @@ let warmCacheStorageFailureReported = false;
 function attemptWarmCacheStorage<T>(
     operation: WarmCacheStorageFailure['operation'],
     action: () => T,
+    recordKey?: string,
 ): Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: WarmCacheStorageFailure }> {
     try {
         return { ok: true, value: action() };
@@ -85,6 +92,7 @@ function attemptWarmCacheStorage<T>(
                 ? 'quota_exceeded'
                 : 'storage_error',
         };
+        if (recordKey?.startsWith(HOME_HUB_LAYOUT_WARM_CACHE_PREFIX)) reportHomeLayoutCacheDrop(operation, failure.reason);
         if (!warmCacheStorageFailureReported) {
             warmCacheStorageFailureReported = true;
             // One diagnostic per process, without Account ids, cache contents or storage error prose.
@@ -171,8 +179,7 @@ function purgeLegacyPlaintextWarmCache(storageScope: string | null): void {
             legacyStorage.trim();
         }
     } catch {
-        // Nothing to purge is indistinguishable from nothing readable, and neither is worth a boot
-        // failure over derived state.
+        console.warn('[warm-cache] Could not retire legacy plaintext derived records.');
     }
 }
 
@@ -253,9 +260,9 @@ function getWarmCacheStorage(): MMKV | null {
 const SESSION_LIST_WARM_CACHE_PREFIX = 'session-list-warm-cache-v1';
 /**
  * The Home/Account-qualified last-known strict-query memberships: Session ids per corpus
- * (`buildSessionListQueryKey`), never rows. Rows stay owned by the session-list family above, so
- * an id whose row this device no longer holds renders nothing. A restored membership is last-known
- * and never a complete answer. Like the plugin UI family, no build ever wrote it into the legacy
+ * (`buildSessionListQueryKey`). Ordinary memberships point at the Session-list display cache above.
+ * An exhaustive Follow membership additionally carries its materialized projection and feed cursor.
+ * That projection stays opaque until the query owner can reconcile it. No build wrote this family into the legacy
  * shared plaintext instance, so it is absent from the purge list.
  */
 const SESSION_LIST_QUERY_WARM_CACHE_PREFIX = 'session-list-query-warm-cache-v1';
@@ -267,6 +274,7 @@ const MACHINE_DISPLAY_WARM_CACHE_PREFIX = 'machine-display-warm-cache-v1';
  * unencrypted instance, so there is nothing there to retire.
  */
 const PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX = 'plugin-ui-projection-warm-cache-v1';
+const HOME_HUB_LAYOUT_WARM_CACHE_PREFIX = 'home-hub-layout-warm-cache-v1';
 const ARTIFACT_INVENTORY_WARM_CACHE_PREFIX = 'artifact-inventory-warm-cache-v1';
 
 // Header-only projection: never persist content keys, key envelopes, bodies or
@@ -308,13 +316,36 @@ export function saveArtifactInventoryWarmCache(serverId: string, accountId: stri
 }
 
 subscribeHomeCredentialMutations(event => {
-    if (event.kind !== 'credentials_removed') return;
-    const prefix = `${ARTIFACT_INVENTORY_WARM_CACHE_PREFIX}:${event.serverId}:`;
+    if (event.kind === 'credentials_set') {
+        const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);
+        const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
+        if (previous && next && previous.accountId !== next.accountId) {
+            retireHomeHubLayoutWarmCache(previous.serverId, previous.accountId);
+            const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
+            if (key) {
+                forgetScopedRecord(key);
+                if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+                    void updateBrowserRecords([], () => ({
+                        deletePrefix: browserFollowCoverageAccountPrefix(key),
+                        values: new Map([[key, undefined]]), result: undefined,
+                    })).catch(() => warnBrowserFollowCoverageFailure('delete'));
+                }
+            }
+        }
+        return;
+    }
+    retireHomeHubLayoutWarmCache(event.serverId);
+    const prefixes = [ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, SESSION_LIST_QUERY_WARM_CACHE_PREFIX]
+        .map(prefix => `${prefix}:${event.serverId}:`);
+    if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+        void deleteBrowserRecordsByPrefix(`${SESSION_LIST_QUERY_WARM_CACHE_PREFIX}:${event.serverId}:`)
+            .catch(() => warnBrowserFollowCoverageFailure('delete'));
+    }
     const storage = getWarmCacheStorage();
     const storedKeys = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
     const keys = new Set([...warmCacheSavedValueByKey.keys(), ...(storedKeys.ok ? storedKeys.value : [])]);
     for (const key of keys) {
-        if (!key.startsWith(prefix)) continue;
+        if (!prefixes.some(prefix => key.startsWith(prefix))) continue;
         forgetScopedRecord(key);
     }
 });
@@ -344,6 +375,7 @@ export const SessionListCacheEntryV1Schema = z.object({
         admissionFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
         metadataVersion: z.number().check(z.int(), z.nonnegative()),
     })),
+    projectKey: z.optional(z.nullable(z.string())),
     ownerAccountId: z.optional(z.string()),
     seq: z.optional(z.number().check(z.int(), z.nonnegative())),
     metadataLayoutVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -361,11 +393,13 @@ export const SessionListCacheEntryV1Schema = z.object({
     pendingBlockedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingActivationAuthorization: zMini.optional(zMini.nullable(PendingActivationAuthorizationV1Schema)),
+    pendingActivationFailureDetails: zMini.optional(zMini.nullable(PendingActivationFailureDetailsV1Schema)),
     latestTurnStatus: zMini.optional(zMini.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     lastRuntimeIssue: zMini.optional(zMini.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityActiveCount: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     runtimeActivityState: zMini.optional(zMini.nullable(SessionRuntimeActivityStateSchema)),
+    runtimeActivityScheduledWake: zMini.optional(SessionRuntimeScheduledWakeSchema),
     runtimeActivityObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     runtimeActivityRevision: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     runtimeActivitySourceClass: z.optional(z.never()),
@@ -393,6 +427,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     guardState: zMini.optional(zMini.nullable(SessionGuardNoticeStateV1Schema)),
     forkV1: SessionOwnerDisplayV1Schema.shape.forkV1,
     lifecycleState: z.optional(z.string()),
+    sessionTurnProgressV1: SessionSharedDisplayV1Schema.shape.sessionTurnProgressV1,
     sessionUsageLimitRecoveryV1: zMini.optional(zMini.nullable(SessionUsageLimitRecoveryDisplayV1Schema)),
     externalAgentObservationV1: zMini.optional(zMini.nullable(ExternalAgentObservationSnapshotV1Schema)),
     readStateV1: zMini.optional(zMini.nullable(SessionOwnerCompatibilityViewV1Schema.shape.readStateV1)),
@@ -406,17 +441,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     host: z.optional(z.nullable(z.string())),
     machineId: z.optional(z.nullable(z.string())),
     flavor: z.optional(z.nullable(z.string())),
-    externalSessionV1: z.optional(z.nullable((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => normalizeLinkedExternalSessionMetadataV1({ externalSessionV1: value }, 'stored')
-            ?.externalSessionV1 ?? value), z.looseObject({
-            v: z.literal(1),
-            agentId: z.string().check(z.minLength(1)),
-            machineId: z.string().check(z.minLength(1)),
-            remoteSessionId: z.string().check(z.minLength(1)),
-            source: ExternalSessionsSourceSchema,
-            runtimeDescriptorV1: zMini.optional(RuntimeDescriptorV1Schema),
-            linkData: zMini.optional(PluginAgentExternalSessionLinkDataSchema),
-            codexBackendMode: z.optional(z.never()),
-        })))),
+    externalSessionV1: z.optional(z.nullable(CompatibleLinkedExternalSessionV1Schema)),
     hiddenSystemSession: z.optional(z.boolean()),
     // The Bot marker (`metadata.bot`), flattened like the fields above. Without it a cold-restored
     // Bot reads as an ordinary Session until its metadata changes, so the Bots roster loses it.
@@ -506,37 +531,6 @@ export const PluginUiProjectionCacheEntryV1Schema: z.ZodMiniType<PluginUiProject
         PluginUiTargetedContributionsV1Schema,
     )),
 });
-
-/**
- * The last usage summary this device saw for the Account (connected accounts' quota windows), with
- * the time it was read, so hubs show last-known usage and its "as of" on a cold start.
- */
-export const UsageSummaryCacheV1Schema = z.object({
-    v: z.literal(1),
-    entries: z.array(z.object({
-        key: z.string().check(z.minLength(1)),
-        /** Unknown when the producer has no reading time; never inferred from another account. */
-        fetchedAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
-        serviceLabel: z.string(),
-        /** Added with per-provider grouping; absent in values saved before it (still readable). */
-        serviceGroupKey: z.optional(z.string().check(z.minLength(1))),
-        legacyServiceId: z.optional(z.nullable(z.string())),
-        accountLabel: z.optional(z.string()),
-        /** Added with "Hide account emails and IDs": the raw identity the one presenter formats. */
-        accountEmail: z.optional(z.nullable(z.string())),
-        accountId: z.optional(z.nullable(z.string())),
-        profileLabel: z.nullable(z.string()),
-        planLabel: z.nullable(z.string()),
-        meters: z.array(z.object({
-            meterId: z.string().check(z.minLength(1)),
-            label: z.string(),
-            remainingPct: z.nullable(z.number()),
-            resetsAt: z.nullable(z.number()),
-        })),
-    })),
-});
-
-export type UsageSummaryCacheV1 = z.infer<typeof UsageSummaryCacheV1Schema>;
 
 /** Kind-keyed Found metadata, never bytes or reachability authority. */
 export const FoundCacheEntryV1Schema = z.discriminatedUnion('kind', [z.strictObject({
@@ -633,13 +627,216 @@ export function saveUsageSummaryWarmCache(
     saveScopedRecord(buildScopedKey(USAGE_SUMMARY_WARM_CACHE_PREFIX, serverId, accountId), value);
 }
 
+const HomeHubLayoutWarmCacheSchema = z.object({
+    headerVersion: z.number().check(z.int(), z.nonnegative()),
+    bodyVersion: z.number().check(z.int(), z.nonnegative()),
+    layout: HomeHubLayoutV1Schema,
+});
+export type HomeHubLayoutWarmCache = z.infer<typeof HomeHubLayoutWarmCacheSchema>;
+
+function homeLayoutCachePrefix(serverId: string): string {
+    return `${HOME_HUB_LAYOUT_WARM_CACHE_PREFIX}:${encodeURIComponent(serverId.trim())}:`;
+}
+
+function homeLayoutCacheKey(serverId: string, accountId: string): string | null {
+    return serverId.trim() && accountId.trim() ? homeLayoutCachePrefix(serverId) + encodeURIComponent(accountId.trim()) : null;
+}
+
+function reportHomeLayoutCacheDrop(operation: WarmCacheStorageFailure['operation'], reason: string, raw?: string): void {
+    console.warn('[warm-cache] Derived Home layout record dropped.', {
+        recordKey: HOME_HUB_LAYOUT_WARM_CACHE_PREFIX, operation, reason,
+        ...(raw === undefined ? {} : { bytes: utf8ByteLength(raw) }),
+    });
+}
+
+export function peekHomeHubLayoutWarmCache(serverId: string, accountId: string): HomeHubLayoutWarmCache | null {
+    return peekScopedRecord<HomeHubLayoutWarmCache>(homeLayoutCacheKey(serverId, accountId));
+}
+
+export async function loadHomeHubLayoutWarmCache(
+    serverId: string, accountId: string, isCurrent: () => boolean,
+): Promise<HomeHubLayoutWarmCache | null> {
+    const key = homeLayoutCacheKey(serverId, accountId);
+    if (!key || usesVolatileBrowserStorage()) return null;
+    if (!isWebRuntime()) {
+        if (!getWarmCacheStorage()) reportHomeLayoutCacheDrop('read', 'storage_unavailable');
+        return loadScopedRecord(key, HomeHubLayoutWarmCacheSchema);
+    }
+    try {
+        const raw = await readBrowserRecord(key);
+        if (!isCurrent() || raw === undefined) return null;
+        const held = warmCacheSavedValueByKey.get(key);
+        if (held?.raw === null) return null;
+        if (held?.raw === raw) return held.value as HomeHubLayoutWarmCache;
+        const parsed = createStoredReadSchema(HomeHubLayoutWarmCacheSchema).parse(JSON.parse(raw));
+        warmCacheSavedValueByKey.set(key, { raw, value: parsed });
+        return parsed;
+    } catch {
+        reportHomeLayoutCacheDrop('read', 'unavailable_or_invalid');
+        return null;
+    }
+}
+
+export async function saveHomeHubLayoutWarmCache(
+    serverId: string, accountId: string, projection: HomeHubLayoutWarmCache | null, isCurrent: () => boolean,
+): Promise<void> {
+    const key = homeLayoutCacheKey(serverId, accountId);
+    if (!key || !isCurrent() || usesVolatileBrowserStorage()) return;
+    if (!isWebRuntime()) {
+        if (!getWarmCacheStorage() && projection) reportHomeLayoutCacheDrop('write', 'storage_unavailable');
+        saveScopedRecord(key, projection ?? {});
+        return;
+    }
+    let raw: string | undefined;
+    try {
+        raw = projection ? JSON.stringify(projection) : undefined;
+        await updateBrowserRecords([key], current => ({
+            values: isCurrent() && current.get(key) !== raw ? new Map([[key, raw]]) : new Map(),
+            result: undefined,
+        }));
+        if (isCurrent()) {
+            if (projection && raw) warmCacheSavedValueByKey.set(key, { raw, value: projection });
+            else warmCacheSavedValueByKey.delete(key);
+        }
+    } catch {
+        reportHomeLayoutCacheDrop(projection ? 'write' : 'delete', 'storage_error', raw);
+    }
+}
+
+export function retireHomeHubLayoutWarmCache(serverId: string, accountId?: string): void {
+    if (!serverId || usesVolatileBrowserStorage()) return;
+    const prefix = homeLayoutCachePrefix(serverId);
+    const key = accountId ? homeLayoutCacheKey(serverId, accountId) : null;
+    if (isWebRuntime()) {
+        const keys = key ? [key] : Array.from(warmCacheSavedValueByKey.keys()).filter(candidate => candidate.startsWith(prefix));
+        const retired = { raw: null, value: EMPTY_WARM_CACHE_ENTRIES };
+        for (const candidate of keys) warmCacheSavedValueByKey.set(candidate, retired);
+        const deleted = key ? deleteBrowserRecord(key) : deleteBrowserRecordsByPrefix(prefix);
+        void deleted.then(() => {
+            for (const candidate of keys) {
+                if (warmCacheSavedValueByKey.get(candidate) === retired) warmCacheSavedValueByKey.delete(candidate);
+            }
+        }, () => reportHomeLayoutCacheDrop('delete', 'storage_error'));
+        return;
+    }
+    if (key) {
+        forgetScopedRecord(key);
+        return;
+    }
+    const storage = getWarmCacheStorage();
+    if (!storage) reportHomeLayoutCacheDrop('delete', 'storage_unavailable');
+    const storedKeys = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? [], HOME_HUB_LAYOUT_WARM_CACHE_PREFIX);
+    const keys = new Set([...warmCacheSavedValueByKey.keys(), ...(storedKeys.ok ? storedKeys.value : [])]);
+    for (const candidate of keys) {
+        if (candidate.startsWith(prefix)) forgetScopedRecord(candidate);
+    }
+}
+
+const HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX = 'home-governance-viewer-warm-cache-v1';
+
+/**
+ * How one Home last answered "who is this Account here": the viewer's role and status, its capabilities and whether
+ * the Home has an owner. Navigation that depends on it (the Home console rail, the Settings "Home administration"
+ * entry) draws from it with the first frame instead of growing when the Home answers. The Home's answer stays
+ * authoritative and replaces it; a refusal forgets it.
+ */
+const HomeGovernanceViewerWarmCacheSchema = z.object({
+    viewer: z.object({
+        accountId: z.string().check(z.minLength(1)),
+        homeRole: HomeRoleV1Schema,
+        status: AccountStatusV1Schema,
+    }),
+    capabilities: HomeCapabilitiesV1Schema,
+    setupState: HomeGovernanceSetupStateV1Schema,
+});
+export type HomeGovernanceViewerWarmCache = z.infer<typeof HomeGovernanceViewerWarmCacheSchema>;
+
+export function loadHomeGovernanceViewerWarmCache(serverId: string | null | undefined, accountId: string | null | undefined): HomeGovernanceViewerWarmCache | null {
+    return loadScopedRecord(buildScopedKey(HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX, serverId, accountId), HomeGovernanceViewerWarmCacheSchema);
+}
+
+/** `null` forgets the Account's last answer on this Home. */
+export function saveHomeGovernanceViewerWarmCache(
+    serverId: string | null | undefined,
+    accountId: string | null | undefined,
+    value: HomeGovernanceViewerWarmCache | null,
+): void {
+    saveScopedRecord(buildScopedKey(HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX, serverId, accountId), value ?? {});
+}
+
+const WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX = 'work-board-summaries-warm-cache-v1';
+
+/**
+ * The Account's Board headers as last read on this device (names, Sessions-list pinning), so chrome that
+ * shows them (boards pinned at the top of the Sessions column) paints them with the first frame instead of
+ * inserting them above the list when the inventory read returns. The read stays authoritative.
+ */
+const WorkBoardSummariesWarmCacheSchema = z.object({
+    boards: z.array(z.object({
+        id: z.string().check(z.minLength(1)),
+        name: z.string(),
+        pinnedInSessions: z.boolean(),
+        readsNeedsYou: z.boolean(),
+        // What the saved layout holds, so an index row paints its line with the first frame (absent on older records).
+        counts: z.optional(z.nullable(z.object({
+            widgets: z.number().check(z.int(), z.nonnegative()),
+            picked: z.number().check(z.int(), z.nonnegative()),
+            filtered: z.boolean(),
+        }))),
+    })),
+});
+export type WorkBoardSummariesWarmCache = z.infer<typeof WorkBoardSummariesWarmCacheSchema>;
+
+export function loadWorkBoardSummariesWarmCache(serverId: string | null | undefined, accountId: string | null | undefined): WorkBoardSummariesWarmCache | null {
+    return loadScopedRecord(buildScopedKey(WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX, serverId, accountId), WorkBoardSummariesWarmCacheSchema);
+}
+
+export function saveWorkBoardSummariesWarmCache(
+    serverId: string | null | undefined,
+    accountId: string | null | undefined,
+    value: WorkBoardSummariesWarmCache,
+): void {
+    saveScopedRecord(buildScopedKey(WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX, serverId, accountId), value);
+}
+
+export const SessionListQueryCoverageRowsSchema = z.array(z.intersection(SessionListCacheEntryV1Schema, z.object({
+    origin: z.optional(SessionAwarenessOriginV1Schema),
+})));
+export type SessionListQueryCoverageRows = z.infer<typeof SessionListQueryCoverageRowsSchema>;
+
+const SessionListQueryCoverageProjectionSchema = z.discriminatedUnion('t', [
+    z.object({ t: z.literal('encrypted'), c: z.string() }),
+    z.object({ t: z.literal('plain'), v: z.string() }),
+]);
+export type SessionListQueryCoverageProjection = z.infer<typeof SessionListQueryCoverageProjectionSchema>;
+
+const sessionListQueryCoverageBasis = {
+    cursor: z.string().check(z.regex(/^\d+$/)),
+    changesFloor: z.number().check(z.int(), z.nonnegative()),
+    binding: z.string(),
+};
+
 export const SessionListQueryMembershipCacheEntryV1Schema = z.object({
     /** The exact Home identifier the corpus was read under (the query key embeds the same one). */
     serverId: z.string().check(z.minLength(1)),
     sessionIds: z.array(z.string().check(z.minLength(1))),
+    coverage: z.optional(z.object({
+        ...sessionListQueryCoverageBasis,
+        projection: SessionListQueryCoverageProjectionSchema,
+    })),
 });
 
 export type SessionListQueryMembershipCacheEntryV1 = z.infer<typeof SessionListQueryMembershipCacheEntryV1Schema>;
+
+const BrowserFollowCoverageManifestSchema = z.object({
+    serverId: SessionListQueryMembershipCacheEntryV1Schema.shape.serverId,
+    sessionIds: SessionListQueryMembershipCacheEntryV1Schema.shape.sessionIds,
+    coverage: z.object(sessionListQueryCoverageBasis),
+});
+type BrowserFollowCoverageManifest = z.infer<typeof BrowserFollowCoverageManifestSchema>;
+type CoveredSessionListQueryWarmCacheEntry = Omit<BrowserFollowCoverageManifest, 'coverage'> & {
+    coverage: BrowserFollowCoverageManifest['coverage'] & { projections: SessionListQueryCoverageProjection[] };
+};
 
 const SessionListCacheEntriesSchema = z.record(z.string(), SessionListCacheEntryV1Schema);
 const SessionListQueryMembershipCacheEntriesSchema = z.record(z.string().check(z.minLength(1)), SessionListQueryMembershipCacheEntryV1Schema);
@@ -781,7 +978,7 @@ function loadScopedRecord<T>(
     if (cachedValue?.raw === null) return hasAnyOwnEntries(cachedValue.value) ? cachedValue.value as T : null;
     const storage = getWarmCacheStorage();
     if (!storage) return (cachedValue?.value as T | undefined) ?? null;
-    const read = attemptWarmCacheStorage('read', () => storage.getString(key));
+    const read = attemptWarmCacheStorage('read', () => storage.getString(key), key);
     if (!read.ok) return (cachedValue?.value as T | undefined) ?? null;
     const raw = read.value;
     if (!raw) {
@@ -797,30 +994,38 @@ function loadScopedRecord<T>(
         const parsedJson = deserialize(raw);
         const parsed = createStoredReadSchema(schema).safeParse(parsedJson);
         if (!parsed.success) {
+            warnDerivedCacheDropped(key);
             forgetScopedRecord(key);
             return null;
         }
         warmCacheSavedValueByKey.set(key, { raw, value: parsed.data as Record<string, unknown> });
         return parsed.data;
     } catch {
+        warnDerivedCacheDropped(key);
         forgetScopedRecord(key);
         return null;
     }
+}
+
+function warnDerivedCacheDropped(key: string): void {
+    console.warn('[warm-cache] Derived cache dropped.', { recordKey: key.split(':', 1)[0], reason: 'invalid_record' });
 }
 
 function forgetScopedRecord(key: string): void {
     // Keep a memory-only empty value until deletion succeeds, so failed removals cannot resurrect bytes.
     warmCacheSavedValueByKey.set(key, { raw: null, value: EMPTY_WARM_CACHE_ENTRIES });
     const storage = getWarmCacheStorage();
-    if (!storage) return;
+    if (!storage) {
+        if (key.startsWith(HOME_HUB_LAYOUT_WARM_CACHE_PREFIX)) reportHomeLayoutCacheDrop('delete', 'storage_unavailable');
+        return;
+    }
     const removed = attemptWarmCacheStorage('delete', () => {
         if (storage.getString(key) !== undefined) storage.delete(key);
-    });
+    }, key);
     if (removed.ok) warmCacheSavedValueByKey.delete(key);
 }
 
 function saveScopedRecord<T extends Record<string, unknown>>(key: string | null, value: T, serialize?: (value: T) => string): void {
-    if (isServerProfilePersistenceSuspendedForDemo()) return;
     persistScopedRecord(key, value, serialize);
 }
 
@@ -842,19 +1047,22 @@ function persistScopedRecord<T extends Record<string, unknown>>(key: string | nu
         return;
     }
     warmCacheSavedValueByKey.set(key, { raw: null, value });
-    const encoded = attemptWarmCacheStorage('serialize', () => serialize ? serialize(value) : JSON.stringify(value));
+    const encoded = attemptWarmCacheStorage('serialize', () => serialize ? serialize(value) : JSON.stringify(value), key);
     if (!encoded.ok) return;
     if (!storage) return;
     const written = attemptWarmCacheStorage('write', () => {
         if (storage.getString(key) !== encoded.value) storage.set(key, encoded.value);
-    });
+    }, key);
     if (written.ok) {
         warmCacheSavedValueByKey.set(key, { raw: encoded.value, value });
     } else if (written.failure.reason === 'quota_exceeded') {
         // An atomic rejected replacement leaves the older (potentially origin-filling) cache on
         // disk. Release only this derived record so it cannot crowd out settings, drafts or cursors.
         // The complete latest projection remains in memory above; no size/count cap or retry is needed.
-        attemptWarmCacheStorage('delete', () => storage.delete(key));
+        const retired = attemptWarmCacheStorage('delete', () => storage.delete(key));
+        console.warn('[warm-cache] Derived record exceeded storage quota.', {
+            recordKey: key.split(':', 1)[0], bytes: utf8ByteLength(encoded.value), retired: retired.ok,
+        });
     }
 }
 
@@ -903,7 +1111,117 @@ export function saveSessionListQueryMembershipWarmCacheEntries(
     accountId: string | null | undefined,
     entries: Record<string, SessionListQueryMembershipCacheEntryV1>,
 ): void {
-    saveScopedRecord(buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId), entries);
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (isWebRuntime()) {
+        saveScopedRecord(key, entries);
+        return;
+    }
+    const previous = loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId);
+    const covered = Object.fromEntries(Object.entries(previous).filter(([, entry]) => entry.coverage));
+    saveScopedRecord(key, { ...entries, ...covered });
+}
+
+function warnBrowserFollowCoverageFailure(operation: 'read' | 'write' | 'delete', bytes?: number): void {
+    console.warn('[warm-cache] Browser Follow coverage unavailable.', {
+        recordKey: SESSION_LIST_QUERY_WARM_CACHE_PREFIX, operation,
+        ...(bytes !== undefined ? { bytes } : {}),
+    });
+}
+
+function browserFollowCoverageAccountPrefix(key: string): string {
+    return `${key}\0`;
+}
+
+function browserFollowCoverageQueryPrefix(key: string, queryKey: string): string {
+    return `${browserFollowCoverageAccountPrefix(key)}${encodeURIComponent(queryKey)}\0`;
+}
+
+function browserFollowCoverageChunkCount(rowCount: number): number {
+    return Math.max(1, Math.ceil(rowCount / SESSION_LIST_PAGE_MAX_LIMIT));
+}
+
+/** Use the existing query page boundary for each separately sealed browser record. */
+export function splitSessionListQueryCoverageRows(rows: SessionListQueryCoverageRows): SessionListQueryCoverageRows[] {
+    if (!isWebRuntime() || rows.length <= SESSION_LIST_PAGE_MAX_LIMIT) return [rows];
+    return Array.from({ length: browserFollowCoverageChunkCount(rows.length) }, (_, index) =>
+        rows.slice(index * SESSION_LIST_PAGE_MAX_LIMIT, (index + 1) * SESSION_LIST_PAGE_MAX_LIMIT));
+}
+
+export async function loadCoveredSessionListQueryWarmCacheEntry(
+    serverId: string, accountId: string, queryKey: string, isCurrent: () => boolean,
+): Promise<CoveredSessionListQueryWarmCacheEntry | undefined> {
+    if (!isWebRuntime()) {
+        const entry = loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId)[queryKey];
+        if (!entry?.coverage) return undefined;
+        const { projection, ...basis } = entry.coverage;
+        return { ...entry, coverage: { ...basis, projections: [projection] } };
+    }
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key || usesVolatileBrowserStorage()) return undefined;
+    const prefix = browserFollowCoverageQueryPrefix(key, queryKey);
+    let records: Map<string, string> | undefined;
+    try {
+        records = await listBrowserRecords(prefix);
+        if (!isCurrent() || records.size === 0) return undefined;
+        const manifest = BrowserFollowCoverageManifestSchema.parse(JSON.parse(records.get(prefix) ?? 'null'));
+        const count = browserFollowCoverageChunkCount(manifest.sessionIds.length);
+        if (manifest.serverId !== serverId || records.size !== count + 1) throw new Error('Incomplete browser Follow coverage');
+        const projections: SessionListQueryCoverageProjection[] = [];
+        for (let index = 0; index < count; index++) {
+            if (index > 0) await yieldToEventLoop();
+            if (!isCurrent()) return undefined;
+            const projection = SessionListQueryCoverageProjectionSchema.parse(JSON.parse(records.get(`${prefix}${index}`) ?? 'null'));
+            if (index > 0 && projection.t !== projections[0]!.t) throw new Error('Inconsistent browser Follow coverage mode');
+            projections.push(projection);
+        }
+        return { ...manifest, coverage: { ...manifest.coverage, projections } };
+    } catch {
+        const bytes = records && Array.from(records.values()).reduce((size, raw) => size + utf8ByteLength(raw), 0);
+        warnBrowserFollowCoverageFailure('read', bytes);
+        return undefined;
+    }
+}
+
+export async function saveCoveredSessionListQueryWarmCacheEntry(
+    serverId: string, accountId: string, queryKey: string, entry: CoveredSessionListQueryWarmCacheEntry | null,
+    isCurrent: () => boolean,
+): Promise<void> {
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key || usesVolatileBrowserStorage() || !isCurrent()) return;
+    if (isWebRuntime()) {
+        const prefix = browserFollowCoverageQueryPrefix(key, queryKey);
+        const values = new Map<string, string | undefined>();
+        try {
+            if (entry) {
+                const { projections, ...basis } = entry.coverage;
+                if (projections.length !== browserFollowCoverageChunkCount(entry.sessionIds.length)) throw new Error('Incomplete browser Follow coverage');
+                // The old single record is disposable after a complete replacement commits.
+                values.set(key, undefined);
+                values.set(prefix, JSON.stringify({ ...entry, coverage: basis }));
+                for (const [index, projection] of projections.entries()) {
+                    if (index > 0) await yieldToEventLoop();
+                    if (!isCurrent()) return;
+                    values.set(`${prefix}${index}`, JSON.stringify(projection));
+                }
+            }
+            await updateBrowserRecords([], () => {
+                // Credential retirement may have queued deletion while the database was opening.
+                if (!isCurrent()) return { values: new Map(), result: undefined };
+                return { deletePrefix: prefix, values, result: undefined };
+            });
+        } catch {
+            const bytes = Array.from(values.values()).reduce((size, raw) => size + (raw ? utf8ByteLength(raw) : 0), 0);
+            warnBrowserFollowCoverageFailure('write', bytes);
+        }
+        return;
+    }
+    const entries = { ...loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId) };
+    if (entry) {
+        const { projections, ...basis } = entry.coverage;
+        if (projections.length !== 1) return;
+        entries[queryKey] = { ...entry, coverage: { ...basis, projection: projections[0]! } };
+    } else delete entries[queryKey];
+    saveScopedRecord(key, entries);
 }
 
 export function loadMachineDisplayWarmCacheEntries(serverId: string | null | undefined, accountId: string | null | undefined): Record<string, MachineDisplayCacheEntryV1> {
@@ -947,6 +1265,12 @@ export function loadPluginUiProjectionWarmCacheEntries(
 // are immutable. The exported presentation symbol alone is not admission.
 const publishedPluginUiProjectionEntries = new WeakSet<PluginUiProjectionCacheEntryV1>();
 
+function isPublishedPluginUiProjectionRecord(entries: Record<string, PluginUiProjectionCacheEntryV1>): boolean {
+    const platform = resolvePluginUiProjectionPlatform();
+    return Object.values(entries).every(entry => publishedPluginUiProjectionEntries.has(entry)
+        && entry[PLUGIN_UI_PROJECTION_PRESENTATION]?.platform === platform);
+}
+
 function publishPluginUiProjectionPresentations(
     entries: Record<string, PluginUiProjectionCacheEntryV1>,
     previous?: Record<string, PluginUiProjectionCacheEntryV1> | null,
@@ -989,6 +1313,11 @@ function publishPluginUiProjectionPresentations(
 /** Exact-scope hydration runs before the credential/Sync owner publishes consumers. */
 export function preparePluginUiProjectionWarmCacheEntries(serverId: string, accountId: string): void {
     const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId);
+    // Every credential binding of this scope calls here (one per mounted reader). Once the held
+    // value is this owner's publication, re-reading the whole stored record only re-proves it;
+    // readers still compare stored bytes, and other bytes they admit are prepared on the next call.
+    const held = key ? warmCacheSavedValueByKey.get(key)?.value : undefined;
+    if (held && isPublishedPluginUiProjectionRecord(held as Record<string, PluginUiProjectionCacheEntryV1>)) return;
     const entries = loadPluginUiProjectionWarmCacheEntries(serverId, accountId);
     const published = publishPluginUiProjectionPresentations(entries, entries);
     const cached = key ? warmCacheSavedValueByKey.get(key) : undefined;
@@ -1001,7 +1330,7 @@ export function savePluginUiProjectionWarmCacheEntries(
     entries: Record<string, PluginUiProjectionCacheEntryV1>,
 ): void {
     const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId);
-    if (!key || isEmbedWindowContext() || isServerProfilePersistenceSuspendedForDemo()) return;
+    if (!key || isEmbedWindowContext()) return;
     // A pending/unavailable keystore has not admitted retained custody. Do not
     // derive a presentation that the existing persistence owner cannot publish.
     if (!getWarmCacheStorage() && !warmCacheStorageUnopenable) return;
@@ -1028,7 +1357,6 @@ export function scheduleMachineDisplayWarmCacheEntriesSave(
     accountIdRaw: string | null | undefined,
     entries: Record<string, MachineDisplayCacheEntryV1>,
 ): void {
-    if (isServerProfilePersistenceSuspendedForDemo()) return;
     const serverId = normalizeScopePart(serverIdRaw);
     const accountId = normalizeScopePart(accountIdRaw);
     if (!serverId || !accountId) return;

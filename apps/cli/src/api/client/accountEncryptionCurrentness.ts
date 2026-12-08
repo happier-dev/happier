@@ -6,11 +6,20 @@ import type { AccountEncryptionCurrentnessResponse, AccountEncryptionCurrentness
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { readStoredCredentials } from '@/persistence';
+import { readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persistence';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
 import { createHttpStatusError } from './httpStatusError';
+import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
+import { admitCliReportedAccountMode } from './accountModeAdmission';
+import { requestOriginHeaders } from './requestOrigin';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+
+const CURRENTNESS_ORIGIN = {
+  owner: 'account-encryption', purpose: 'read-currentness',
+  callSite: 'api/client/accountEncryptionCurrentness.ts#fetchAccountEncryptionCurrentnessFromServer',
+} satisfies RequestOriginDeclaration;
 
 export class AccountEncryptionCurrentnessUnavailableError extends Error {
   readonly code = 'account_encryption_currentness_unavailable' as const;
@@ -35,7 +44,10 @@ export function isRetryableAccountEncryptionCurrentnessError(error: unknown): bo
 
 type AccountEncryptionCurrentnessRead = Readonly<{
   token: string;
+  /** The in-hand credential behind `token`; without it custody is read for the bearer. */
+  credentials?: AccountE2eeCustodyHolder;
   authorizationHeaders?: Readonly<Record<string, string>>;
+  requestOrigin?: RequestOriginDeclaration;
   /** Provisioning checks readiness without binding retained historical material. */
   allowCredentialRecovery?: boolean;
   request?: () => Promise<Readonly<{ status: number; data: unknown }>>;
@@ -45,21 +57,101 @@ type AccountEncryptionCurrentnessRead = Readonly<{
 }>;
 
 export async function fetchAccountEncryptionCurrentness(params: AccountEncryptionCurrentnessRead): Promise<AccountEncryptionCurrentnessResponse> {
-  // Exact witnesses include the Account-wide cursor. Identity observations
-  // cannot supply it: a claim advances that cursor before its socket wake.
+  // Writes and seals: exact witnesses include the Account-wide cursor. Identity
+  // observations cannot supply it: a claim advances that cursor before its
+  // socket wake. Read-only consumers use `readAccountEncryptionCurrentnessForRead`.
   return await fetchAccountEncryptionCurrentnessFromServer(params);
+}
+
+type InFlightCurrentnessEntry = {
+  promise: Promise<AccountEncryptionCurrentnessResponse>;
+  controller: AbortController;
+  waiters: number;
+};
+
+const inFlightCurrentnessReads = new Map<string, InFlightCurrentnessEntry>();
+
+function awaitWithAbortSignal<T>(
+  entry: { promise: Promise<T>; controller: AbortController; waiters: number },
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) {
+    entry.waiters += 1;
+    return entry.promise.finally(() => {
+      entry.waiters = Math.max(0, entry.waiters - 1);
+    });
+  }
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  }
+  entry.waiters += 1;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return false;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      entry.waiters = Math.max(0, entry.waiters - 1);
+      return true;
+    };
+    const onAbort = () => {
+      if (!finish()) return;
+      if (entry.waiters === 0) entry.controller.abort(signal.reason);
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.promise.then(
+      value => { if (finish()) resolve(value); },
+      error => { if (finish()) reject(error); },
+    );
+  });
 }
 
 /** The observation's initial/unknown/reconnect read; never consult its own pending fact. */
 export async function fetchAccountEncryptionCurrentnessFromServer(params: AccountEncryptionCurrentnessRead): Promise<AccountEncryptionCurrentnessResponse> {
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl())
     .replace(/\/+$/, '');
+  const canCoalesce = !params.request && !params.authorizationHeaders && params.timeoutMs === undefined;
+  if (canCoalesce) {
+    params.signal?.throwIfAborted();
+    const key = `${serverBaseUrl}\0${params.token}\0${params.allowCredentialRecovery === false ? '0' : '1'}`;
+    let entry = inFlightCurrentnessReads.get(key);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = fetchAccountEncryptionCurrentnessFromServerUncoalesced({
+        token: params.token,
+        allowCredentialRecovery: params.allowCredentialRecovery,
+        requestOrigin: params.requestOrigin,
+        serverBaseUrl,
+        signal: controller.signal,
+      }).finally(() => {
+        if (inFlightCurrentnessReads.get(key) === entry) {
+          inFlightCurrentnessReads.delete(key);
+        }
+      });
+      entry = { promise, controller, waiters: 0 };
+      inFlightCurrentnessReads.set(key, entry);
+    }
+    const parsed = await awaitWithAbortSignal(entry, params.signal);
+    if (params.credentials) await admitCliReportedAccountMode(parsed.mode, params.credentials);
+    return parsed;
+  }
+  return await fetchAccountEncryptionCurrentnessFromServerUncoalesced({ ...params, serverBaseUrl });
+}
+
+async function fetchAccountEncryptionCurrentnessFromServerUncoalesced(
+  params: AccountEncryptionCurrentnessRead & Readonly<{ serverBaseUrl: string }>,
+): Promise<AccountEncryptionCurrentnessResponse> {
+  const { serverBaseUrl } = params;
   const readCurrentness = params.request ?? (async () => await axios.get(
     `${serverBaseUrl}/v1/account/encryption/currentness`,
     {
-      headers: params.authorizationHeaders ?? {
-        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        Authorization: `Bearer ${params.token}`,
+      headers: {
+        ...(params.authorizationHeaders ?? {
+          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          Authorization: `Bearer ${params.token}`,
+        }),
+        ...requestOriginHeaders(params.requestOrigin ?? CURRENTNESS_ORIGIN),
       },
       timeout: params.timeoutMs ?? resolveConnectedServicesServerApiTimeoutMs(),
       validateStatus: () => true,
@@ -70,7 +162,8 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
   try {
     response = await readCurrentness();
   } catch (error) {
-    if (error instanceof CredentialRequestRedirectError) throw error;
+    // Home's typed refusal of a signed read is its result, not unavailability.
+    if (error instanceof CredentialRequestRedirectError || error instanceof SignedHomeAuthorizationHttpError) throw error;
     if (params.signal?.aborted) throw error;
     throw new AccountEncryptionCurrentnessUnavailableError(undefined, undefined, { cause: error });
   }
@@ -147,5 +240,6 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
       'Account encryption currentness response is invalid',
     );
   }
+  await admitCliReportedAccountMode(parsed.data.mode, params.credentials ?? { token: params.token });
   return parsed.data;
 }

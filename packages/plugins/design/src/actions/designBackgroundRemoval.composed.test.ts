@@ -1,0 +1,178 @@
+import { expect, it, vi } from 'vitest';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { ActionExecutionOptions, ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
+
+import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { activate, activateAccount, manifest } from '../manifest.js';
+import { DESIGN_ACTION_IDS } from './designActionIds.js';
+
+const ref = { serverId: 'home', artifactId: 'work' };
+const accountScope = { serverId: ref.serverId, accountId: 'requester' };
+const baseRevision = { headerVersion: 1, bodyVersion: 5 };
+const original = createDesignPackageAssetV1('image/png', Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64'));
+const cutout = createDesignPackageAssetV1('image/png', Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg==', 'base64'));
+const request = { ref, expectedRevision: baseRevision, frameId: 'frame', nodeId: 'subject' };
+
+async function fixture(run = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } }))) {
+    const work = DesignWorkV1Schema.parse({
+        v: 1, kind: 'design_work.v1', roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Preview', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 5, styles: {}, stylesheet: '',
+            layerTree: { roots: ['subject'], nodes: { subject: {
+                kind: 'element', namespace: 'html', tag: 'img', children: [],
+                attributes: { alt: 'Subject' }, styles: { 'object-fit': 'cover' }, assetId: original.assetId,
+            } } } } },
+        viewports: [], themeModes: [], assets: [original.assetId],
+    });
+    const header = { kind: work.kind, title: 'Preview' };
+    let revision = baseRevision;
+    let bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [original] });
+    const writes: Uint8Array[] = [];
+    const homes: { action: 'artifact.get' | 'artifact.update'; serverId: string | undefined }[] = [];
+    const actions = {
+        async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+            if (id === 'artifact.get' || id === 'artifact.update') {
+                const serverId = options?.artifactBinaryTransfer?.expectedHomeServerId;
+                homes.push({ action: id, serverId });
+                if (serverId !== undefined && serverId !== ref.serverId) {
+                    throw new PluginError({ code: 'server_scope_mismatch' });
+                }
+            }
+            if (id === 'artifact.get') {
+                const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+                expect(artifactId).toBe(ref.artifactId);
+                options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
+                return { artifact: { artifactId, header, revision, access: 'owner', body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+            }
+            if (id === 'artifact.update') {
+                const input = ArtifactActionInputSchemasV1[id].parse(value);
+                if (!('uploadHandle' in input)) throw new Error('Artifact update lost its local binary transfer');
+                if (input.expectedRevision.bodyVersion !== revision.bodyVersion) {
+                    throw new PluginError({ code: 'version_mismatch' });
+                }
+                const transfer = options?.artifactBinaryTransfer?.consume?.(input);
+                if (!transfer || transfer.mime !== DESIGN_PACKAGE_MIME_V1) throw new Error('Artifact binary package is unavailable');
+                bytes = transfer.bytes;
+                writes.push(bytes);
+                revision = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+                return { artifactId: input.artifactId, revision };
+            }
+            throw new Error(`Unexpected Artifact Action ${id}`);
+        },
+    } as ActionsService;
+    const localInference = { run, async status() { throw new Error('Remove background should run without a separate status call'); } };
+    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, localInference } });
+    return { kit, run, writes, homes, advanceRevision() { revision = { ...revision, bodyVersion: revision.bodyVersion + 1 }; } };
+}
+
+it('registers a daemon Action that saves the cutout and restores the original with its inverse edit', async () => {
+    const { kit, run, writes, homes } = await fixture();
+    try {
+        const reply = await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
+        const inverse = [{ op: 'set_asset', nodeId: 'subject', assetId: original.assetId }];
+        expect(reply).toMatchObject({ revision: { headerVersion: 1, bodyVersion: 6 }, frameRevision: 6, result: { inverse } });
+        expect(run).toHaveBeenCalledOnce();
+        expect(run).toHaveBeenCalledWith({ task: 'background-removal', input: {
+            image: { mimeType: original.mime, bytes: new Uint8Array(original.bytes) },
+        } }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        expect(homes).toEqual([
+            { action: 'artifact.get', serverId: ref.serverId },
+            { action: 'artifact.update', serverId: ref.serverId },
+        ]);
+        expect(writes).toHaveLength(1);
+        const packed = decodeDesignPackageV1(writes[0]!);
+        expect(packed.assets.get(original.assetId)?.bytes).toEqual(new Uint8Array(original.bytes));
+        expect(packed.assets.get(cutout.assetId)?.bytes).toEqual(new Uint8Array(cutout.bytes));
+        expect(JSON.parse(packed.snapshot).frames.frame.layerTree.nodes.subject).toMatchObject({
+            assetId: cutout.assetId, attributes: { alt: 'Subject' }, styles: { 'object-fit': 'cover' },
+        });
+
+        const committed = reply as { revision: typeof baseRevision; frameRevision: number; result: { inverse: JsonValue } };
+        const undone = await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref, expectedRevision: committed.revision, expectedFrameRevision: committed.frameRevision,
+            frameId: 'frame', mutationId: 'undo-cutout', operations: committed.result.inverse,
+        }, { accountScope, surface: 'ui' });
+        expect(writes).toHaveLength(2);
+        const restored = decodeDesignPackageV1(writes[1]!);
+        expect(JSON.parse(restored.snapshot).frames.frame.layerTree.nodes.subject.assetId).toBe(original.assetId);
+        expect(restored.assets.has(cutout.assetId)).toBe(true);
+        const redo = undone as typeof committed;
+        await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+            ref, expectedRevision: redo.revision, expectedFrameRevision: redo.frameRevision,
+            frameId: 'frame', mutationId: 'redo-cutout', operations: redo.result.inverse,
+        }, { accountScope, surface: 'ui' });
+        expect(writes).toHaveLength(3);
+        expect(JSON.parse(decodeDesignPackageV1(writes[2]!).snapshot).frames.frame.layerTree.nodes.subject.assetId).toBe(cutout.assetId);
+    } finally { await kit.dispose(); }
+});
+
+it('preserves a concurrent edit that wins the package revision during inference', async () => {
+    const run = vi.fn(async () => {
+        advanceRevision();
+        return { image: { mimeType: 'image/png' as const, bytes: cutout.bytes } };
+    });
+    const { kit, writes, advanceRevision } = await fixture(run);
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
+            { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(run).toHaveBeenCalledOnce();
+        expect(writes).toHaveLength(0);
+    } finally { await kit.dispose(); }
+});
+
+it('cancels one inference before commit while a peer can save the same selection', async () => {
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const run = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } }));
+    run.mockImplementationOnce(async () => {
+        entered.resolve();
+        await finish.promise;
+        return { image: { mimeType: 'image/png', bytes: cutout.bytes } };
+    });
+    const { kit, writes } = await fixture(run);
+    const cancel = new AbortController();
+    try {
+        const first = kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request,
+            { requesterAccount: accountScope, surface: 'ui', signal: cancel.signal }).catch((error: unknown) => error);
+        await Promise.race([first, entered.promise]);
+        cancel.abort();
+        await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
+        finish.resolve();
+        expect(await first).toBeInstanceOf(Error);
+        expect(writes).toHaveLength(1);
+    } finally { finish.resolve(); await kit.dispose(); }
+});
+
+it('preserves the Artifact Home refusal and skips inference for that selection', async () => {
+    const { kit, run, writes } = await fixture();
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
+            ...request, ref: { ...ref, serverId: 'other-home' },
+        }, { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: 'server_scope_mismatch' });
+        expect(run).not.toHaveBeenCalled();
+        expect(writes).toHaveLength(0);
+    } finally { await kit.dispose(); }
+});
+
+it('propagates a model refusal and skips work entirely for a stale selection', async () => {
+    const refused = new PluginError({ code: 'local_inference_license_required', details: { packId: 'approved-pack' } });
+    const run = vi.fn(async () => { throw refused; });
+    const { kit, writes } = await fixture(run);
+    try {
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, {
+            ...request, expectedRevision: { ...baseRevision, bodyVersion: 4 },
+        }, { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(run).not.toHaveBeenCalled();
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, { ...request, model: 'approved-pack' },
+            { requesterAccount: accountScope, surface: 'ui' })).rejects.toMatchObject({ code: refused.code, details: refused.details });
+        expect(run).toHaveBeenCalledWith(expect.objectContaining({ model: 'approved-pack' }), expect.anything());
+        expect(writes).toHaveLength(0);
+    } finally { await kit.dispose(); }
+});

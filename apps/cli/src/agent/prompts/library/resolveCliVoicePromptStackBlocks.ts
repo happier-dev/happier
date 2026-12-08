@@ -4,6 +4,9 @@ import {
 } from './resolveCliPromptStackSystemAppendBlocks';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { configuration } from '@/configuration';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { listDisabledActionIdsForSurface } from '@/settings/actionsSettings';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -24,7 +27,7 @@ import type { VoicePromptPreparation } from '@/agent/voice/agent/voiceAgentTypes
 import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -36,6 +39,10 @@ import { readActiveAccountRoleOverrides } from '@/settings/accountSettings/activ
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { recordPromptPreparationFailure, type PromptPreparationStep } from './homeReadPreparationError';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+
+const StoredVoiceBindingSchema = createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.voiceConversationBindingV1);
+const StoredSessionPromptStackSchema = createStoredReadSchema(SessionPromptStackV1Schema);
+const StoredDisabledInheritedEntryIdsSchema = createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema);
 
 export type CliVoicePromptStackInput = Omit<CliPromptStackSystemAppendInput, 'surface'> & Readonly<{
   sessionMetadata?: unknown;
@@ -68,7 +75,7 @@ function bindingUnavailable(code: VoicePromptTargetBindingCode, cause?: unknown)
 }
 
 function readTargetBinding(value: unknown) {
-  const binding = createStoredReadSchema(SessionOwnerCompatibilityViewV1Schema.shape.voiceConversationBindingV1).safeParse(value);
+  const binding = StoredVoiceBindingSchema.safeParse(value);
   if (!binding.success) throw bindingUnavailable('voice_target_binding_invalid', binding.error);
   if (!binding.data) throw bindingUnavailable('voice_target_binding_missing');
   return binding.data;
@@ -94,16 +101,29 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
     if (capturedAccount && (getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey
       || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)) throw unavailable('lifetime');
   };
+  // Reuse admission currentness only within this preparation and exact Account/Home.
+  const currentnessByScope = new Map<string, ReturnType<typeof readAccountEncryptionCurrentnessForRead>>();
+  const getCurrentness = (args: CliVoicePromptStackInput) => {
+    const key = JSON.stringify([resolveAccountSettingsScopeKey(args.credentials!), args.serverUrl ?? null]);
+    let currentness = currentnessByScope.get(key);
+    if (!currentness) {
+      currentness = readAccountEncryptionCurrentnessForRead({ credentials: args.credentials!, token: args.credentials!.token,
+        serverBaseUrl: args.serverUrl, signal: args.signal });
+      currentnessByScope.set(key, currentness);
+    }
+    return currentness;
+  };
   const read = async (sessionId: string, args: CliVoicePromptStackInput) => {
     if (!args.credentials) throw unavailable('target.credentials');
     assertAccountCurrent();
     let step: PromptPreparationStep = 'target.currentness';
     try {
-      const currentness = await fetchAccountEncryptionCurrentness({ token: args.credentials.token,
-        serverBaseUrl: args.serverUrl, signal: args.signal });
+      const [currentness, rawSession] = await Promise.all([
+        observePreparation('target.currentness', () => getCurrentness(args)),
+        observePreparation('target.session', () => fetchSessionById({ reason: 'session-content', token: args.credentials!.token, sessionId,
+          serverUrl: args.serverUrl, signal: args.signal })),
+      ]);
       step = 'target.session';
-      const rawSession = await fetchSessionById({ token: args.credentials.token, sessionId,
-        serverUrl: args.serverUrl, signal: args.signal });
       if (!rawSession || rawSession.id !== sessionId) throw unavailable('target.session');
       step = 'target.metadata';
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials: args.credentials,
@@ -113,7 +133,7 @@ async function prepareTarget(input?: CliVoicePromptStackInput) {
       assertAccountCurrent();
       return { metadata, rawSession };
     } catch (error) {
-      recordPromptPreparationFailure(step, error);
+      if (step !== 'target.currentness') recordPromptPreparationFailure(step, error);
       assertAccountCurrent();
       if (error instanceof PromptStackPreparationError) throw error;
       throw new PromptStackPreparationError('unavailable');
@@ -204,19 +224,18 @@ async function resolveBlocks(input?: CliVoicePromptStackInput) {
     const metadata = input.sessionMetadata;
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw unavailable('target.metadata');
     const work = migrateRetainedSessionWorkContextV1(Reflect.get(metadata, 'work'));
-    const projectEntries = input.projectEntries ?? (Reflect.get(metadata, 'workspaceId') === undefined
-      && Reflect.get(metadata, 'projectId') === undefined ? [] : input.credentials && input.machineId
-        ? await resolveSessionProjectPromptStack({ credentials: input.credentials, metadata,
-            signal: input.signal, machineId: input.machineId, directory: input.directory,
-            serverId: input.serverId ?? undefined }).then(project => project.entries)
-        : (() => { throw new PromptStackPreparationError('unavailable'); })());
+    const project = input.projectEntries !== undefined ? { entries: input.projectEntries, projectKey: null }
+      : input.credentials && input.machineId
+        ? await observePreparation('project', () => resolveSessionProjectPromptStack({ credentials: input.credentials!, metadata,
+            signal: input.signal, machineId: input.machineId!, directory: input.directory,
+            serverId: input.serverId ?? undefined }))
+        : (() => { throw unavailable('project'); })();
     const profileId: unknown = Reflect.get(metadata, 'profileId');
-    const projectKey: unknown = Reflect.get(metadata, 'projectId');
-    preparedInput = { ...input, profileId: typeof profileId === 'string' ? profileId : null, projectEntries,
-      scope: input.scope && input.projectEntries === undefined && typeof projectKey === 'string'
-        ? { ...input.scope, projectKey } : input.scope,
-      sessionEntries: createStoredReadSchema(SessionPromptStackV1Schema).parse(work.promptStack ?? []),
-      disabledInheritedEntryIds: createStoredReadSchema(SessionDisabledInheritedEntryIdsV1Schema).parse(work.disabledInheritedEntryIds ?? []),
+    preparedInput = { ...input, profileId: typeof profileId === 'string' ? profileId : null, projectEntries: project.entries,
+      scope: input.scope && input.projectEntries === undefined && project.projectKey
+        ? { ...input.scope, projectKey: project.projectKey } : input.scope,
+      sessionEntries: StoredSessionPromptStackSchema.parse(work.promptStack ?? []),
+      disabledInheritedEntryIds: StoredDisabledInheritedEntryIdsSchema.parse(work.disabledInheritedEntryIds ?? []),
       memoryEnabled: readSessionMemoryEnabledV1(metadata) };
   }
   const args = preparedInput;
@@ -308,7 +327,12 @@ export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStac
     const { blocks: systemAppendBlocks, admittedEntries } = await resolveBlocks(input);
     const hasSession = input?.sessionMetadata !== undefined && !isVoiceConversationSystemSessionMetadata(input.sessionMetadata);
     const memoryEnabled = !hasSession || readSessionMemoryEnabledV1(input?.sessionMetadata);
-    const memoryRecallGuidanceEnabled = memoryEnabled && await observePreparation('memory', () => resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['voice'] }));
+    const preparedSettings = input?.settings === undefined ? undefined : accountSettingsParse(input.settings);
+    const actionsSettingsProvider = createActionSettingsProvider({
+      ...(input?.credentials ? { scopeKey: resolveAccountSettingsScopeKey(input.credentials) } : {}),
+      ...(preparedSettings ? { getAccountSettings: () => preparedSettings, allowEnvironmentOverride: false } : {}),
+    });
+    const memoryRecallGuidanceEnabled = memoryEnabled && await observePreparation('memory', () => resolveCliMemoryRecallGuidanceEnabled({ surfaces: ['voice'], actionsSettingsProvider }));
     const preparedHomeIdentity = hasSession && input?.sessionId
       && admittedEntries.some(entry => entry.layer === 'session' && entry.entryId === 'session.instructions'
         && (entry.outcome === 'ready' || entry.outcome === 'valid-empty'))
@@ -318,7 +342,10 @@ export async function resolveCliVoicePromptPreparation(args?: CliVoicePromptStac
       ? { serverId: preparedHomeIdentity, sessionId: input.sessionId } : undefined;
     return { systemAppendBlocks, memoryRecallGuidanceEnabled,
       ...(preparedInstructionsFor ? { preparedInstructionsFor } : {}),
-      disabledActionIds: hasSession ? MEMORY_WRITE_ACTION_IDS_V1.filter(id => !isActionEnabledWithSessionMemory(id, memoryEnabled)) : [] };
+      disabledActionIds: [...new Set([
+        ...listDisabledActionIdsForSurface('voice', actionsSettingsProvider),
+        ...(hasSession ? MEMORY_WRITE_ACTION_IDS_V1.filter(id => !isActionEnabledWithSessionMemory(id, memoryEnabled)) : []),
+      ])] };
   };
   return input?.serverUrl ? await runWithServerHttpBaseUrl(input.serverUrl, run) : await run();
 }

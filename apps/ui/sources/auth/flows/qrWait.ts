@@ -1,11 +1,18 @@
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import { QRAuthKeyPair, type HomeQrEnrollmentTarget } from './qrStart';
+import type { QRAuthKeyPair, HomeQrEnrollmentTarget } from './qrStart';
 import { decryptBox } from '@/encryption/libsodium';
-import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES } from '@happier-dev/protocol/auth/accountDirectory';
+import { decodeHomeEnrollmentTokenOtherEnvelope, openHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
+import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { openTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
-import type { HomeQrInviteDirectionV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import {
+    HOME_QR_SECRET_V2_BYTES,
+    claimHomeQrProvisioningResponseV2,
+    type HomeQrProvisioningContextV2,
+} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import tweetnacl from 'tweetnacl';
+import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
     ENROLLMENT_POLL_IDLE_DELAY_MS,
     enrollmentPollingBackoffMs,
@@ -18,7 +25,8 @@ export type { HomeQrEnrollmentTarget } from './qrStart';
 /** Terminal, user-actionable wait outcomes. Credentials never appear in failures. */
 export type AuthQrWaitTerminalReason =
     | 'cancelled'
-    | 'expired'
+    | PairingProvisioningFailure
+    | typeof PAIRING_CONTENT_RELINK_REQUIRED
     | 'rejected'
     | 'wrong_target'
     | 'malformed_response'
@@ -35,14 +43,8 @@ export type AuthQrWaitOptions = Readonly<{
     signal?: AbortSignal;
     /** Enrollment deadline; polling never continues past it. */
     expiresAtMs?: number;
-    v2Context?: Readonly<{
-        direction: HomeQrInviteDirectionV2;
-        pairId: string;
-        homeServerIdentityId: string;
-        bindingSecret: Uint8Array;
+    v2Context?: Readonly<Omit<HomeQrProvisioningContextV2, 'requesterPublicKey'> & {
         bindingProof: string;
-        issuedAtMs: number;
-        expiresAtMs: number;
     }>;
 }>;
 
@@ -75,28 +77,57 @@ function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): 
     return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
-async function waitForNextPoll(ms: number, signal?: AbortSignal): Promise<boolean> {
-    if (!signal) {
-        await new Promise<void>((resolve) => setTimeout(resolve, ms));
-        return true;
-    }
-    if (signal.aborted) return false;
-
-    return new Promise<boolean>((resolve) => {
-        let settled = false;
-        const finish = (completed: boolean) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            signal.removeEventListener('abort', onAbort);
-            resolve(completed);
+export function waitForQrPollOrVisibilityChange(active: boolean, delayMs: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        const finish = (continueWaiting: boolean) => {
+            if (timer !== undefined) clearTimeout(timer);
+            unsubscribe();
+            signal?.removeEventListener('abort', onAbort);
+            resolve(continueWaiting);
         };
         const onAbort = () => finish(false);
-        const timer = setTimeout(() => finish(true), ms);
-        signal.addEventListener('abort', onAbort, { once: true });
-        // Abort can race the listener registration between the check above and this point.
-        if (signal.aborted) onAbort();
+        const onVisibilityChange = () => {
+            if (isRuntimeActive() !== active) finish(true);
+        };
+        const timer = active ? setTimeout(() => finish(true), delayMs) : undefined;
+        const unsubscribe = subscribeToRuntimeActiveChange(onVisibilityChange);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+        else onVisibilityChange();
     });
+}
+
+/** Both requester polling phases use the same foreground and deadline boundary. */
+export async function runVisibleQrPoll<T>(
+    request: (signal: AbortSignal) => Promise<T>,
+    expiresAtMs: number | undefined,
+    signal?: AbortSignal,
+): Promise<T | null> {
+    if (!isRuntimeActive() || signal?.aborted) return null;
+    const controller = new AbortController();
+    const abortRequest = () => controller.abort();
+    const deadline = expiresAtMs === undefined ? undefined : setTimeout(abortRequest, Math.max(0, expiresAtMs - Date.now()));
+    let hidden = false;
+    const stopWatching = subscribeToRuntimeActiveChange(() => {
+        if (isRuntimeActive()) return;
+        hidden = true;
+        if (deadline !== undefined) clearTimeout(deadline);
+        abortRequest();
+    });
+    signal?.addEventListener('abort', abortRequest, { once: true });
+    const expired = () => expiresAtMs !== undefined && Date.now() >= expiresAtMs;
+    try {
+        const result = await request(controller.signal);
+        return hidden || signal?.aborted || expired() ? null : result;
+    } catch (error) {
+        if (hidden || expired()) return null;
+        throw error;
+    } finally {
+        if (deadline !== undefined) clearTimeout(deadline);
+        signal?.removeEventListener('abort', abortRequest);
+        stopWatching();
+    }
 }
 
 function clampPollDelayToExpiry(delayMs: number, expiresAtMs: number | undefined): number {
@@ -124,7 +155,7 @@ export async function authQRWait(
         !context
         || !target.descriptor
         || context.homeServerIdentityId !== target.descriptor.homeServerIdentityId
-        || context.bindingSecret.length !== 32
+        || context.qrSecret.length !== HOME_QR_SECRET_V2_BYTES
         || !context.bindingProof
         || !Number.isSafeInteger(context.issuedAtMs)
         || !Number.isSafeInteger(context.expiresAtMs)
@@ -145,34 +176,26 @@ export async function authQRWait(
         if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) return terminal('expired');
 
         if (!isRuntimeActive()) {
-            const inactiveWaitMs = clampPollDelayToExpiry(1_000, expiresAtMs);
-            if (inactiveWaitMs === 0) return terminal('expired');
-            if (!await waitForNextPoll(inactiveWaitMs, signal)) return terminal('cancelled');
+            if (!await waitForQrPollOrVisibilityChange(false, 0, signal)) return terminal('cancelled');
             continue;
         }
 
         try {
-            const requestController = new AbortController();
-            const abortRequest = () => requestController.abort();
-            signal?.addEventListener('abort', abortRequest, { once: true });
-            const remainingMs = expiresAtMs === undefined ? null : Math.max(0, expiresAtMs - Date.now());
-            const deadlineTimer = remainingMs === null ? null : setTimeout(abortRequest, remainingMs);
-            let response: Response;
-            try {
-                response = await requestAtEndpoint('/v2/auth/account/request', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    publicKey: encodeBase64(keypair.publicKey),
-                    pairId: context.pairId,
-                    homeServerIdentityId: context.homeServerIdentityId,
-                }),
-                    signal: requestController.signal,
-                }, { includeAuth: false, retry: 'none' });
-            } finally {
-                if (deadlineTimer) clearTimeout(deadlineTimer);
-                signal?.removeEventListener('abort', abortRequest);
-            }
+            const response = await runVisibleQrPoll(
+                requestSignal => requestAtEndpoint('/v2/auth/account/request', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        publicKey: encodeBase64(keypair.publicKey),
+                        pairId: context.pairId,
+                        homeServerIdentityId: context.homeServerIdentityId,
+                    }),
+                    signal: requestSignal,
+                }, { includeAuth: false, retry: 'none' }),
+                expiresAtMs,
+                signal,
+            );
+            if (response === null) continue;
             if (!response.ok) {
                 if (response.status === 404 || response.status === 410) return terminal('expired');
                 if (response.status === 403) return terminal('wrong_target');
@@ -190,36 +213,60 @@ export async function authQRWait(
                 if (record.state === 'requested') {
                     if (!hasExactKeys(record, ['state'])) return terminal('malformed_response');
                     transientFailures = 0;
-                } else if (record.state === 'rejected') {
+                } else if (record.state === 'rejected' || record.state === PAIRING_CONTENT_RELINK_REQUIRED) {
                     if (!hasExactKeys(record, ['state'])) return terminal('malformed_response');
-                    return terminal('rejected');
+                    return terminal(record.state);
                 } else if (record.state === 'authorized') {
-                    if (!hasExactKeys(record, ['state', 'tokenEncrypted', 'response'])) {
+                    const protectedToken = keypair.publicKey.length === XWING_DRAFT11_PUBLIC_KEY_BYTES;
+                    if (!hasExactKeys(record, protectedToken
+                        ? ['state', 'homeAccountId', 'tokenEncrypted', 'response']
+                        : ['state', 'tokenEncrypted', 'response'])
+                        || typeof record.tokenEncrypted !== 'string') {
                         return terminal('malformed_response');
                     }
                     transientFailures = 0;
 
-                    const tokenEncryptedBytes = decodeBoundedBase64(record.tokenEncrypted, TOKEN_ENCRYPTED_MAX_CHARS);
-                    if (!tokenEncryptedBytes) return terminal('malformed_response');
-                    const openedToken = decryptBox(tokenEncryptedBytes, keypair.secretKey);
-                    if (!openedToken || openedToken.length === 0 || openedToken.length > 4_096) {
+                    const responseBytes = decodeBoundedBase64(record.response, RESPONSE_MAX_CHARS);
+                    if (!responseBytes) return terminal('malformed_response');
+                    const claim = claimHomeQrProvisioningResponseV2(
+                        { ...context, requesterPublicKey: keypair.publicKey },
+                        responseBytes,
+                        Date.now(),
+                    );
+                    if (!claim.ok) return terminal(claim.reason);
+                    const { material } = claim;
+
+                    const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_TOKEN_UTF8_BYTES;
+                    let openedToken: Uint8Array | null;
+                    if (protectedToken) {
+                        if (typeof record.homeAccountId !== 'string' || !record.homeAccountId.trim()) {
+                            return terminal('malformed_response');
+                        }
+                        const envelope = decodeHomeEnrollmentTokenOtherEnvelope(record.tokenEncrypted, 'base64', maxPlaintextBytes);
+                        if (!envelope) return terminal('malformed_response');
+                        openedToken = await openHomeEnrollmentTokenOther({
+                            purpose: 'qr-token',
+                            admission: {
+                                homeId: context.homeServerIdentityId,
+                                accountId: record.homeAccountId,
+                                admissionId: context.pairId,
+                            },
+                            envelope,
+                            recipient: keypair,
+                            maxPlaintextBytes,
+                        }).catch(() => null);
+                        if (signal?.aborted || shouldCancel?.()) return terminal('cancelled');
+                        if (Date.now() >= context.expiresAtMs) return terminal('expired');
+                        if (!isRuntimeActive()) continue;
+                    } else {
+                        const envelope = decodeBoundedBase64(record.tokenEncrypted, TOKEN_ENCRYPTED_MAX_CHARS);
+                        openedToken = envelope ? decryptBox(envelope, keypair.secretKey) : null;
+                    }
+                    if (!openedToken || openedToken.length === 0 || openedToken.length > maxPlaintextBytes) {
                         return terminal('malformed_response');
                     }
                     const token = decodeUtf8Strict(openedToken);
                     if (!token) return terminal('malformed_response');
-
-                    const responseBytes = decodeBoundedBase64(record.response, RESPONSE_MAX_CHARS);
-                    if (!responseBytes) return terminal('malformed_response');
-                    const material = openTerminalProvisioningV3Response({
-                        payload: responseBytes,
-                        recipientSecretKeyOrSeed: keypair.secretKey,
-                        terminalEphemeralPublicKey: keypair.publicKey,
-                        pairingSecret: context.bindingSecret,
-                        createdAtMs: context.issuedAtMs,
-                        expiresAtMs: context.expiresAtMs,
-                        nowMs: Date.now(),
-                    });
-                    if (!material) return terminal('malformed_response');
 
                     const credentials: AuthCredentials = material.type === 'tokenOnly'
                         ? { token }
@@ -227,6 +274,7 @@ export async function authQRWait(
                             token,
                             encryption: {
                                 machineKey: encodeBase64(material.key),
+                                contentRoot: encodeBase64(material.contentRoot),
                                 publicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(material.key).publicKey),
                             },
                         };
@@ -258,6 +306,6 @@ export async function authQRWait(
             : ENROLLMENT_POLL_IDLE_DELAY_MS;
         const boundedWaitMs = clampPollDelayToExpiry(waitMs, expiresAtMs);
         if (boundedWaitMs === 0) return terminal('expired');
-        if (!await waitForNextPoll(boundedWaitMs, signal)) return terminal('cancelled');
+        if (isRuntimeActive() && !await waitForQrPollOrVisibilityChange(true, boundedWaitMs, signal)) return terminal('cancelled');
     }
 }

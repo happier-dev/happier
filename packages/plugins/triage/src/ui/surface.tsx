@@ -4,9 +4,17 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 import { parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
 import { TriageListShell } from './shell/root.js';
+import { PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { TriageActionEditorLaunchInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageResourceSurface } from './resourceSurface.js';
+import { readTriageResourceIntent } from './contributions.js';
+import { useTriageTaskDraftLaunch } from './taskDraftLaunch.js';
+import { openTriageEntryDetails, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
+import { TriageTaskDraftLaunchV1Schema } from '../actions/tasksProtocol.js';
+import { readReviewDetailInput, ReviewDetail } from '../reviews/detail.js';
 
 /**
- * The PRs & Issues app-page artifact entry.
+ * The Triage list surface.
  *
  * Theme, locale, text scale, accessibility and safe-area all arrive through the
  * provider `defineUiSurface` installs, and the rows arrive through the one
@@ -34,6 +42,27 @@ import { TriageListShell } from './shell/root.js';
  * different page.
  */
 function TriageListSurface(context: RenderContext): React.ReactElement {
+  const resource = React.useMemo(() => {
+    const input = context.launchInput;
+    const parsed = PluginUiResourceIntentV1Schema.safeParse(typeof input === 'object' && input !== null && 'resource' in input ? input.resource : undefined);
+    if (parsed.success) return parsed.data;
+    if (context.subPath?.startsWith('resource/')) {
+      try {
+        const restored = PluginUiResourceIntentV1Schema.safeParse(JSON.parse(decodeURIComponent(context.subPath.slice('resource/'.length))));
+        if (restored.success) return restored.data;
+      } catch { /* A different or malformed page route retains the ordinary list. */ }
+    }
+    const mount = context.surface.mount;
+    return mount.kind === 'destination' && mount.instanceKey !== undefined ? readTriageResourceIntent(mount.instanceKey) ?? null : null;
+  }, [context.launchInput, context.subPath, context.surface.mount]);
+  React.useEffect(() => {
+    if (resource === null || context.surface.mount.kind !== 'destination' || context.surface.mount.container !== 'appPage') return;
+    const subPath = `resource/${encodeURIComponent(JSON.stringify(resource))}`;
+    if (context.subPath === subPath) return;
+    void context.hostApi.replacePageLocation(subPath, { signal: context.signal }).catch(() => {
+      if (!context.signal.aborted) return context.hostApi.openExternalLink(resource.url, { signal: context.signal });
+    });
+  }, [context.hostApi, context.signal, context.subPath, context.surface.mount, resource]);
   /**
    * Held across renders by the launch value's own identity: the host retains
    * one delivered open for as long as the page stays at the location it was
@@ -45,17 +74,76 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     return parsed.status === 'valid' ? parsed.input : undefined;
   }, [context.launchInput]);
 
-  // The two host facts this entry forwards: the plugin-local location the page
-  // was opened at, and the entry an opener asked it to open. Triage names no
+  /** Held by the launch value's identity, like the entry launch: each Edit action… is one delivered open. */
+  const actionEditor = React.useMemo(() => {
+    const parsed = TriageActionEditorLaunchInputV1Schema.safeParse(context.launchInput);
+    return parsed.success ? parsed.data : undefined;
+  }, [context.launchInput]);
+
+  // A task draft opened over a Session (a message's Create task) lands in this Session details tab: the Tasks lens
+  // with the draft as its open detail, through the same draft adoption as the Tasks page.
+  const draft = useTriageTaskDraftLaunch(context.launchInput);
+  // That details instance exists only for its draft. When the draft ends (Cancel, or Create handing the task to its
+  // source), the mount is settled so the pane owner returns the pane to what it showed before, and the whole Tasks
+  // list never takes the draft's place. `cancelled` because the mount hands no input back to its opener.
+  const draftLaunched = React.useMemo(() => TriageTaskDraftLaunchV1Schema.safeParse(context.launchInput).success, [context.launchInput]);
+  const [draftEnded, setDraftEnded] = React.useState(false);
+  const draftClose = draft.status === 'ready' ? draft.shellProps.onCreateDraftClose : null;
+  const endDraft = React.useCallback(() => {
+    draftClose?.();
+    setDraftEnded(true);
+    void context.hostApi.settleEphemeralInput({ kind: 'cancelled' }, { signal: context.signal }).catch(() => {
+      // A host that cannot settle this mount keeps its own close control; nothing else is drawn here.
+    });
+  }, [context.hostApi, context.signal, draftClose]);
+
+  if (resource !== null) return <TriageResourceSurface resource={resource} />;
+  if (draftLaunched) {
+    if (draftEnded) return <></>;
+    if (draft.status === 'unavailable') return draft.notice;
+    if (draft.status === 'ready') return <TriageListShell tasksPage {...draft.shellProps} onCreateDraftClose={endDraft}
+      onCreateDraftCreated={created => openTriageEntryDetails({ hostApi: context.hostApi,
+        entryRef: created.entryRef,
+        sourceInstance: { source: created.entryRef.source, sourceInstanceId: created.sourceInstanceId },
+        signal: context.signal,
+      })} />;
+    return <></>;
+  }
+
+  // Forward the host location and one-shot staged-open provenance alongside
+  // any validated qualified entry input. Triage names no
   // route; the shell reads the location once as its lens seed, adopts the
   // launch through the same selection it already owns, and writes both back
   // through the single route owner.
   return (
     <TriageListShell
       {...(context.subPath === undefined ? {} : { subPath: context.subPath })}
+      {...(context.launch === undefined ? {} : { pageLaunch: context.launch })}
       {...(launch === undefined ? {} : { launch })}
+      {...(actionEditor === undefined ? {} : { actionEditor })}
     />
   );
 }
 
-export const renderSurface: RenderSurface = defineUiSurface(TriageListSurface);
+function TriageTasksSurface(context: RenderContext): React.ReactElement {
+  const launch = React.useMemo(() => {
+    const parsed = parseTriageEntryDetailLaunchInput(context.launchInput);
+    return parsed.status === 'valid' ? parsed.input : undefined;
+  }, [context.launchInput]);
+  const draft = useTriageTaskDraftLaunch(context.launchInput);
+  if (draft.status === 'unavailable') return draft.notice;
+  return <TriageListShell tasksPage {...(context.subPath === undefined ? {} : { subPath: context.subPath })}
+    {...(context.launch === undefined ? {} : { pageLaunch: context.launch })}
+    {...(launch === undefined ? {} : { launch })}
+    {...(draft.status === 'ready' ? draft.shellProps : {})} />;
+}
+
+export const renderSurface: RenderSurface = defineUiSurface(context => {
+  const { mount } = context.surface;
+  if (mount.kind === 'destination' && mount.container === 'appPage'
+      && mount.destination.localId === TRIAGE_TASKS_PAGE_LOCAL_ID_V1) {
+    return <TriageTasksSurface {...context} />;
+  }
+  const review = readReviewDetailInput(context.launchInput);
+  return review === null ? <TriageListSurface {...context} /> : <ReviewDetail context={context} input={review} />;
+});

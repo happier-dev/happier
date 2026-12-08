@@ -1,8 +1,15 @@
+import { DaemonProviderModelProjectionRpcRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { DaemonProviderModelLoadResponseV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionMutationResponseV1Schema, DaemonProviderProbeRequestV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialRequestPolicySupportRequestV1Schema, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, DaemonProviderModelSettingsMutationRequestV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateRequestV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema, DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderProfileMigrationPreviewRequestV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmRequestV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema, DaemonProviderProfileMigrationConflictConfirmRequestV1Schema, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema, type DaemonProviderProfileMigrationPrepareSourceRequestV1, type DaemonProviderProfileMigrationPrepareSourceResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { verifySavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { DaemonProviderUsageRefreshRequestV1Schema, DaemonProviderUsageRefreshResponseV1Schema,
+  type DaemonProviderUsageRefreshRequestV1, type DaemonProviderUsageRefreshResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderCatalogRefreshResult } from '@/providers/probe/catalog';
+import type { RuntimeProviderServices } from '@/providers/probe/runtimeServices';
+import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import type {
   ProviderModelLoadRequest,
   ProviderModelLoadResult,
@@ -21,6 +28,7 @@ import type { DaemonProviderDraftProbeRequestV1 } from '@happier-dev/protocol/rp
 import type { DaemonProviderConnectionMutationRequestV1, DaemonProviderConnectionMutationResponseV1, DaemonProviderConnectionsDescribeRequestV1, DaemonProviderConnectionsDescribeResponseV1, DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1, DaemonProviderTeamCredentialRequestPolicySupportRequestV1, DaemonProviderTeamCredentialRequestPolicySupportResponseV1, DaemonProviderModelSettingsMutationRequestV1, DaemonProviderModelSettingsMutationResponseV1, DaemonProviderTeamCredentialResourceTestCandidateRequestV1, DaemonProviderTeamCredentialResourceTestCandidateResponseV1, DaemonProviderTeamCredentialBrokerEligibilityRequestV1, DaemonProviderTeamCredentialBrokerEligibilityResponseV1, DaemonProviderBindingStatusRequestV1, DaemonProviderBindingStatusResponseV1, DaemonProviderProfileMigrationPreviewRequestV1, DaemonProviderProfileMigrationPreviewResponseV1, DaemonProviderProfileMigrationConfirmRequestV1, DaemonProviderProfileMigrationConfirmResponseV1, DaemonProviderProfileMigrationConflictConfirmRequestV1, DaemonProviderProfileMigrationConflictConfirmResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 export type MachineProviderRpcServices = Readonly<{
+  refreshUsage(input: DaemonProviderUsageRefreshRequestV1, waiterLifetime?: ProviderProbeWaiterLifetime): Promise<DaemonProviderUsageRefreshResponseV1>;
   prepareProfileMigrationSource(input: DaemonProviderProfileMigrationPrepareSourceRequestV1, signal?: AbortSignal): Promise<DaemonProviderProfileMigrationPrepareSourceResponseV1>;
   probe(
     input: Readonly<{ connectionId: string; machineId: string }>,
@@ -30,16 +38,13 @@ export type MachineProviderRpcServices = Readonly<{
     input: DaemonProviderDraftProbeRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
   ): Promise<ProviderCatalogRefreshResult>;
-  models(input: Readonly<{ connectionId: string; machineId: string }>, signal?: AbortSignal): Promise<ProviderSavedModelsRpcResult>;
+  models: RuntimeProviderServices['models'];
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal): Promise<DaemonProviderConnectionsDescribeResponseV1>;
   mutateConnection(input: DaemonProviderConnectionMutationRequestV1): Promise<DaemonProviderConnectionMutationResponseV1>;
   projectModels(input: DaemonProviderModelProjectionRequestV1, signal?: AbortSignal, context?: RpcHandlerContext): Promise<DaemonProviderModelProjectionResponseV1>;
-  resolveTeamCredentialRequestPolicySupport(
-    input: DaemonProviderTeamCredentialRequestPolicySupportRequestV1,
-    signal?: AbortSignal,
-  ): Promise<DaemonProviderTeamCredentialRequestPolicySupportResponseV1>;
+  resolveTeamCredentialRequestPolicySupport: RuntimeProviderModelManagementServices['resolveTeamCredentialRequestPolicySupport'];
   resolveTeamCredentialResourceTestCandidate(
     input: DaemonProviderTeamCredentialResourceTestCandidateRequestV1,
     signal?: AbortSignal,
@@ -157,13 +162,21 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
   );
   input.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE,
-    async (raw) => {
+    async (raw, context) => {
       const request = DaemonProviderConnectionMutationRequestV1Schema.parse(raw);
       const result = !input.featureGate.isEnabled('providers')
         ? featureDisabled(request)
         : request.machineId !== input.machineId
           ? { status: 'error' as const, error: createProviderErrorV1('provider_not_enabled_on_machine', request) }
-          : await input.services.mutateConnection(request);
+          : await verifySavedProviderConnectionV1(
+              parseProviderActionRequestV1(PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1[request.action], request),
+              await input.services.mutateConnection(request), {
+                probe: value => input.services.probe(value, context?.signal ? {
+                  signal: context.signal, reportOperationDiagnostics: context.reportOperationDiagnostics,
+                } : undefined),
+                describe: value => input.services.describeConnections(value, context?.signal),
+              },
+            );
       return DaemonProviderConnectionMutationResponseV1Schema.parse(result);
     },
   );
@@ -193,6 +206,21 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
     },
   );
   input.rpcHandlerManager.registerHandler(
+    RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH,
+    async (raw, context) => {
+      const request = DaemonProviderUsageRefreshRequestV1Schema.parse(raw);
+      const identity = 'connectionId' in request ? request : { machineId: request.machineId };
+      const result = !input.featureGate.isEnabled('providers')
+        ? featureDisabled(identity)
+        : request.machineId !== input.machineId
+          ? { status: 'error' as const, error: createProviderErrorV1('provider_not_enabled_on_machine', identity) }
+          : await input.services.refreshUsage(request, context?.signal ? {
+              signal: context.signal, reportOperationDiagnostics: context.reportOperationDiagnostics,
+            } : undefined);
+      return DaemonProviderUsageRefreshResponseV1Schema.parse(result);
+    },
+  );
+  input.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_PROVIDERS_MODELS,
     async (raw, context) => DaemonProviderModelsResponseV1Schema.parse(
       await createProviderSavedModelsRpcHandler({
@@ -218,7 +246,12 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
   input.rpcHandlerManager.registerHandler(
     RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
     async (raw, context) => {
-      const request = DaemonProviderModelProjectionRequestV1Schema.parse(raw);
+      const request = DaemonProviderModelProjectionRpcRequestV1Schema.parse(raw);
+      if ('connectionId' in request) {
+        const result = !input.featureGate.isEnabled('providers') ? featureDisabled(request)
+          : await input.services.models({ machineId: request.machineId, connectionId: request.connectionId }, context?.signal, { forceRefresh: true });
+        return DaemonProviderModelsResponseV1Schema.parse(result);
+      }
       const result = !input.featureGate.isEnabled('providers')
         ? featureDisabled(request)
         : request.machineId !== input.machineId

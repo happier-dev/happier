@@ -1,6 +1,11 @@
-import * as zMini from 'zod/mini';
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { DeploymentPreviewTemplateRefV1Schema } from '../deployments/deploymentEnvironmentRefV1.js';
+import * as zMini from '../zodRuntimePolicy.js';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from './automationEventAdmissionSelectorV1.js';
+export { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from './automationEventAdmissionSelectorV1.js';
+import { AutomationSubjectV1Schema, AutomationSubjectContextV1Schema } from './automationSubjectV1.js';
+import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ACTION_ID_FAMILIES_V1 } from '../actions/actionIds.js';
@@ -77,6 +82,9 @@ export type AutomationEventSourceObservationTransportV1 = z.infer<
 >;
 
 export const AutomationEventSourceDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
+  deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
+  subject: z.optional(AutomationSubjectV1Schema),
+  observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
   triggerRevision: AutomationTriggerRevisionSchema,
@@ -195,11 +203,61 @@ export type AutomationEventCheckpointRetirementsV1 = z.infer<
 
 export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.strictObject({
   transport: AutomationEventSourcesListTransportV1Schema,
+  // Host-local exact definition identity, including the caller's trigger revision.
+  definition: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
+  // Occurrence admission selects at the adopted query owner; omission lists the catalog.
+  source: z.optional(z.strictObject({
+    eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+    sourceInstanceId: z.optional(AutomationEventSourceInstanceIdV1Schema),
+    sourceInstanceIds: z.optional(
+      z.array(AutomationEventSourceInstanceIdV1Schema).check(
+        z.minLength(1),
+        z.maxLength(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE),
+      ),
+    ),
+    sourceContractVersion: POSITIVE_SAFE_INTEGER_SCHEMA,
+  }).check(z.superRefine((source, context) => {
+    const normalized = normalizeAutomationEventSourcesListSourceInstanceIdsV1(source);
+    if (normalized.length === 0) {
+      context.addIssue({
+        code: "custom",
+        path: ['sourceInstanceIds'],
+        message: 'Exact source selection requires sourceInstanceId or sourceInstanceIds',
+      });
+      return;
+    }
+    if (normalized.length > MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE) {
+      context.addIssue({
+        code: "custom",
+        path: ['sourceInstanceIds'],
+        message: `Exact source selection cannot exceed ${MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE} distinct sourceInstanceIds`,
+      });
+    }
+  }))),
   pageSize: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE)), MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE),
   cursor: z.optional(OPAQUE_CURSOR_SCHEMA),
   knownRevision: zMini.optional(UNSIGNED_DECIMAL_BIGINT_SCHEMA),
+  // Host-local observer scheduling; the adopted owner never forwards this to
+  // the stored-definition HTTP reader.
+  catalogRefresh: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('refresh') }),
+    z.strictObject({ kind: z.literal('retry'), retryAt: z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)) }),
+  ])),
   checkpointRetirementCandidates: z.optional(z.array(AutomationEventCheckpointRetirementCandidateV1Schema).check(z.minLength(1), z.maxLength(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE), z.superRefine(addDuplicateCheckpointRetirementCandidateIssues))),
 }).check(z.superRefine((value, context) => {
+  if (value.definition !== undefined && (
+    value.transport.kind !== 'checkpointedPull'
+    || value.source !== undefined
+    || value.cursor !== undefined
+    || value.catalogRefresh !== undefined
+    || value.checkpointRetirementCandidates !== undefined
+  )) {
+    context.addIssue({
+      code: 'custom',
+      path: ['definition'],
+      message: 'Exact definitions require a checkpointed pull without catalog paging or reconciliation options',
+    });
+  }
   if (value.cursor !== undefined && value.knownRevision !== undefined) {
     context.addIssue({
       code: "custom",
@@ -231,6 +289,30 @@ export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.str
   }
 })));
 export type AutomationEventSourcesListInputV1 = z.infer<typeof AutomationEventSourcesListInputV1Schema>;
+
+/**
+ * Normalizes and deduplicates the exact source-instance filter in deterministic
+ * first-seen order so single-source and multi-source callers share one owner.
+ */
+export function normalizeAutomationEventSourcesListSourceInstanceIdsV1(
+  source: Readonly<{
+    sourceInstanceId?: string | undefined;
+    sourceInstanceIds?: readonly string[] | undefined;
+  }>,
+): readonly string[] {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  const add = (id: string | undefined) => {
+    if (id === undefined || seen.has(id)) return;
+    seen.add(id);
+    unique.push(id);
+  };
+  add(source.sourceInstanceId);
+  if (source.sourceInstanceIds !== undefined) {
+    for (const id of source.sourceInstanceIds) add(id);
+  }
+  return unique;
+}
 
 export const AutomationEventSourcesListResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
@@ -269,28 +351,28 @@ export function isAutomationEventSourcesListPageProgressingV1(
     || result.definitions.length > 0;
 }
 
-export const AutomationEventAdmitDefinitionSelectorV1Schema = lazyZodSchema(() => z.strictObject({
-  automationId: asProtocolZod(AutomationIdV1Schema),
-  triggerId: AutomationTriggerIdSchema,
-  triggerRevision: AutomationTriggerRevisionSchema,
-  sourceSelectorId: AutomationSourceSelectorIdV1Schema,
-}));
-export type AutomationEventAdmitDefinitionSelectorV1 = z.infer<
-  typeof AutomationEventAdmitDefinitionSelectorV1Schema
->;
-
-const AutomationEventAdmitInputFieldsV1 = {
+// Built inside the lazy schema factories: the event declaration schemas sit
+// behind an import cycle and are not initialized when this module loads.
+const automationEventAdmitInputFieldsV1 = () => ({
+  subjectContexts: z.optional(z.array(AutomationSubjectContextV1Schema)),
+  /** Native completion delivery needs no independently saved Event source. */
+  sourceInstanceId: z.optional(AutomationEventSourceInstanceIdV1Schema),
+  originRunId: z.optional(asProtocolZod(HostIdentifierV1Schema)),
   eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
   occurrenceId: AutomationEventSourceOrOccurrenceIdV1Schema,
   occurredAt: AutomationOccurredAtV1Schema,
   observationReceivedAt: NONNEGATIVE_SAFE_INTEGER_SCHEMA,
   payload: asProtocolZod(AutomationEventPayloadV1Schema),
-} as const;
+});
 
 export const AutomationEventAdmitInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...AutomationEventAdmitInputFieldsV1,
-  definitions: z.array(AutomationEventAdmitDefinitionSelectorV1Schema).check(z.minLength(1)),
-}));
+  ...automationEventAdmitInputFieldsV1(),
+  definitions: z.array(AutomationEventAdmitDefinitionSelectorV1Schema),
+}).check(z.superRefine((input, context) => {
+  if (input.definitions.length === 0 && input.sourceInstanceId === undefined) {
+    context.addIssue({ code: 'custom', path: ['definitions'], message: 'A native completion supplies its source identity' });
+  }
+})));
 export type AutomationEventAdmitInputV1 = z.infer<typeof AutomationEventAdmitInputV1Schema>;
 
 /**
@@ -300,7 +382,7 @@ export type AutomationEventAdmitInputV1 = z.infer<typeof AutomationEventAdmitInp
  * bounded by the owning server transport limit, not by a Protocol count.
  */
 export const AutomationEventAdmitHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...AutomationEventAdmitInputFieldsV1,
+  ...automationEventAdmitInputFieldsV1(),
   definitions: z.array(AutomationEventAdmitDefinitionSelectorV1Schema).check(z.minLength(1)),
 }));
 export type AutomationEventAdmitHttpInputV1 = z.infer<typeof AutomationEventAdmitHttpInputV1Schema>;
@@ -313,9 +395,10 @@ export {
 export const AutomationEventAdmitItemResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('admitted'), runId: asProtocolZod(HostIdentifierV1Schema), checkpointSafe: z.literal(true) }),
   z.strictObject({ kind: z.literal('rejoined'), runId: asProtocolZod(HostIdentifierV1Schema), checkpointSafe: z.literal(true) }),
+  z.strictObject({ kind: z.literal('observed'), checkpointSafe: z.literal(true) }),
   z.strictObject({
     kind: z.literal('skipped'),
-    reason: z.enum(['filtered', 'beforeObservationStart', 'outsideFreshness', 'definitionRetired', 'occurrenceRejected']),
+    reason: z.enum(['filtered', 'beforeObservationStart', 'outsideFreshness', 'definitionRetired', 'occurrenceRejected', 'bot_paused']),
     checkpointSafe: z.literal(true),
   }),
   zMini.extend(AutomationEventRefreshDefinitionStatusV1Schema, {
@@ -517,14 +600,14 @@ export const AUTOMATION_CONVERSATION_ACTION_IDS_V1 = ACTION_ID_FAMILIES_V1.autom
 export const AutomationConversationActionIdV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_CONVERSATION_ACTION_IDS_V1));
 export type AutomationConversationActionIdV1 = z.infer<typeof AutomationConversationActionIdV1Schema>;
 
-export const AutomationConversationActionInputSchemasV1 = Object.freeze({
+export const AutomationConversationActionInputSchemasV1 = lazyDefinition(() => Object.freeze({
   'automation.conversation.targets.list': AutomationConversationTargetsListInputV1Schema,
   'automation.conversation.target.verify': AutomationConversationTargetVerifyInputV1Schema,
   'automation.conversation.admit': AutomationConversationAdmitInputV1Schema,
-} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>));
 
-export const AutomationConversationActionOutputSchemasV1 = Object.freeze({
+export const AutomationConversationActionOutputSchemasV1 = lazyDefinition(() => Object.freeze({
   'automation.conversation.targets.list': AutomationConversationTargetsListResultV1Schema,
   'automation.conversation.target.verify': AutomationConversationTargetVerifyResultV1Schema,
   'automation.conversation.admit': AutomationConversationAdmitResultV1Schema,
-} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>);
+} as const satisfies Readonly<Record<AutomationConversationActionIdV1, z.ZodMiniType>>));

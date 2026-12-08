@@ -1,54 +1,69 @@
 import React from 'react';
 
-import { Item } from '@/components/ui/lists/Item';
-import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
-import { InstallableDepInstaller } from '@/components/machines/InstallableDepInstaller';
-import { Switch } from '@/components/ui/forms/Switch';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import type { SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useMachineCapabilitiesCache } from '@/hooks/server/useMachineCapabilitiesCache';
-import { useMachine, useSettings } from '@/sync/domains/state/storage';
+import { useMachine } from '@/sync/domains/state/storage';
+import { useSettingsSelector } from '@/sync/store/hooks';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { CAPABILITIES_REQUEST_MACHINE_DETAILS } from '@/capabilities/requests';
-import { getInstallablesRegistryEntries, type InstallableAutoUpdateMode } from '@/capabilities/installablesRegistry';
+import { getInstallablesRegistryEntries, INSTALLABLES_PROJECTION_SECTIONS, type InstallableAutoUpdateMode } from '@/capabilities/installablesRegistry';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveInstallablePolicy } from '@happier-dev/protocol/installablesPolicy';
 import { getPreferredLanguage, t } from '@/text';
 import { Modal } from '@/modal';
 
+import { MachineToolRow } from './MachineToolRow';
+
 function buildAutoUpdateModeOptions(): ReadonlyArray<SegmentedChoiceOption<InstallableAutoUpdateMode>> {
     return [
-        { id: 'off', label: t('machine.installables.autoUpdateModes.off') },
-        { id: 'notify', label: t('machine.installables.autoUpdateModes.notify') },
-        { id: 'auto', label: t('machine.installables.autoUpdateModes.auto') },
+        { id: 'off', label: t('machine.installables.autoUpdateModes.off'), description: t('machineDetailPage.toolsPage.autoUpdateOff') },
+        { id: 'notify', label: t('machine.installables.autoUpdateModes.notify'), description: t('machineDetailPage.toolsPage.autoUpdateNotify') },
+        { id: 'auto', label: t('machine.installables.autoUpdateModes.auto'), description: t('machineDetailPage.toolsPage.autoUpdateAuto') },
     ];
 }
 
 /**
- * The machine's tools that are not agents (Tools sub-page): each installable with its status, install
- * or update, and its auto-install and auto-update policy. Agents and their parts install from the
- * machine's Agents page (lab agent-setup M1).
+ * The machine's tools that are not agents (Tools sub-page, lab setup-over Tools): one row per tool with its
+ * version, state and next action; each row opens in place into its auto-install and auto-update policy.
+ * Agents and their parts install from the machine's Agents page (lab agent-setup M1).
  */
-export function MachineInstallablesSection(props: Readonly<{ machineId: string; serverId: string }>) {
-    const { machineId, serverId } = props;
+export function MachineInstallablesSection(props: Readonly<{ machineId: string; serverId: string; machineSentenceName: string; canManage?: boolean }>) {
+    const { machineId, serverId, machineSentenceName } = props;
+    const managedByOwner = useServerScopedMachine(serverId, machineId, canManageMachine);
+    const canManage = props.canManage ?? managedByOwner;
     const machine = useMachine(machineId);
     const presence = useMachinePresenceSummary(serverId, machineId);
     const isOnline = !!machine && presence.reachability === 'reachable';
 
-    const settings = useSettings();
-    const policyAction = useMountedActionExecution(serverId);
+    const machinePolicy = useSettingsSelector(settings => Object.hasOwn(settings.installablesPolicyByMachineId, machineId)
+        ? settings.installablesPolicyByMachineId[machineId] : undefined, ['installablesPolicyByMachineId']);
+    const { executeForPresentation } = useMountedActionExecution(serverId);
+    const accountBindings = useServerCredentialAccountScopeBindings([serverId]);
+    const accountLifetime = accountBindings.values().next().value ?? null;
 
     const { state: detectedCapabilities, refresh: refreshDetectedCapabilities } = useMachineCapabilitiesCache({
-        machineId: machineId ?? null,
-        serverId,
+        machineId: accountLifetime?.isCurrent() ? machineId : null,
+        serverId: accountLifetime?.scope.serverId ?? serverId,
+        accountLifetime: accountLifetime ?? undefined,
         enabled: Boolean(machineId && isOnline),
         request: CAPABILITIES_REQUEST_MACHINE_DETAILS,
     });
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        accountLifetime,
         machineId: machineId ?? null,
         serverId,
         // Offline, the last projected metadata stays visible (read-only); only an online machine is asked.
         enabled: Boolean(machineId),
         load: isOnline,
+        sections: INSTALLABLES_PROJECTION_SECTIONS,
     });
     // Stale metadata labels the rows; installing stays gated on the live capabilities status.
     const daemonMergedProjectionInputs = daemonMergedProjection.inputs;
@@ -71,18 +86,18 @@ export function MachineInstallablesSection(props: Readonly<{ machineId: string; 
         });
         const results = capabilitiesSnapshot?.response.results;
         return entries.map((entry) => {
-            const enabled = entry.enabledWhen(settings as any);
+            const enabled = entry.enabledWhen();
             const status = entry.getStatus(results);
             const detectResult = entry.getDetectResult(results);
             const policy = resolveInstallablePolicy({
-                settings: settings as any,
+                settings: { installablesPolicyByMachineId: { [machineId]: machinePolicy } },
                 machineId: machineId ?? '',
                 installableKey: entry.key,
                 defaults: entry.defaultPolicy,
             });
             return { entry, enabled, status, detectResult, policy };
         });
-    }, [capabilitiesSnapshot, daemonMergedProjectionInputs?.pluginProjectionV2, machineId, settings]);
+    }, [capabilitiesSnapshot, daemonMergedProjectionInputs?.pluginProjectionV2, machineId, machinePolicy]);
 
     React.useEffect(() => {
         if (!machineId) return;
@@ -103,75 +118,81 @@ export function MachineInstallablesSection(props: Readonly<{ machineId: string; 
         });
     }, [capabilitiesSnapshot, installables, isOnline, machineId, refreshDetectedCapabilities]);
 
+    const runToolAction = React.useCallback(async (...args: Parameters<typeof executeForPresentation>) => {
+        try {
+            const result = await executeForPresentation(...args);
+            if (result && !result.ok) {
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
+            }
+        } catch (error) {
+            Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('common.requestFailed')));
+        }
+    }, [executeForPresentation]);
     const setPolicyPatch = React.useCallback((installableKey: string, patch: { autoInstallWhenNeeded?: boolean; autoUpdateMode?: InstallableAutoUpdateMode }) => {
-        if (!machineId) return;
-        void policyAction.execute('settings.set', { anchor: 'machines.installables.policy', key: machineId,
-            value: { installableKey, patch } }).then(result => {
-            if (!result.ok) Modal.alert(t('common.error'), result.error);
-        }).catch(error => {
-            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.requestFailed'));
-        });
-    }, [machineId, policyAction.execute]);
+        if (!machineId || !canManage) return;
+        void runToolAction('settings.set', { anchor: 'machines.installables.policy', key: machineId,
+            value: { installableKey, patch } });
+    }, [canManage, machineId, runToolAction]);
 
     // Labels come from `t()`, so the options are rebuilt when the language changes.
     const preferredLanguage = getPreferredLanguage();
     const autoUpdateModeOptions = React.useMemo(buildAutoUpdateModeOptions, [preferredLanguage]);
 
+    const visible = installables.filter((d) => d.enabled);
+    const capabilitiesStatus = isOnline ? detectedCapabilities.status : 'idle';
+    const refreshStatus = React.useCallback(() => {
+        if (!canManage) return;
+        void runToolAction('machines.capabilities.detect', { serverId, machineId });
+    }, [canManage, machineId, runToolAction, serverId]);
+    const checking = isOnline && detectedCapabilities.status === 'loading';
+    // Like the machine's Agents: what is here, then what can be added. Only a finished answer makes a tool one
+    // "to install"; a tool still being checked stays with the machine's tools and says so.
+    const isAvailable = (d: (typeof visible)[number]) => d.status ? !d.status.installed : capabilitiesStatus === 'loaded';
+    const here = visible.filter((d) => !isAvailable(d));
+    const available = visible.filter(isAvailable);
+    const row = (d: (typeof visible)[number], index: number, list: readonly unknown[]) => (
+        <MachineToolRow
+            key={d.entry.key}
+            entry={d.entry}
+            machineId={machineId}
+            serverId={serverId}
+            status={d.status}
+            canManage={canManage}
+            capabilitiesStatus={capabilitiesStatus}
+            policy={d.policy}
+            autoUpdateModeOptions={autoUpdateModeOptions}
+            onPolicyChange={setPolicyPatch}
+            refreshStatus={refreshStatus}
+            refreshLatestVersion={canManage && isOnline
+                ? () => refreshDetectedCapabilities({ request: d.entry.buildLatestVersionDetectRequest(), timeoutMs: 12_000 })
+                : undefined}
+            showDivider={index < list.length - 1}
+        />
+    );
     return (
         <>
-            {installables.map(({ entry, enabled, status, policy }) => {
-                if (!enabled) return null;
-                return (
-                    <InstallableDepInstaller
-                        key={entry.key}
-                        machineId={machineId ?? ''}
-                        serverId={serverId}
-                        enabled={true}
-                        groupTitle={entry.experimental ? t('machine.installables.experimentalGroupTitle', { title: entry.title }) : entry.title}
-                        depId={entry.capabilityId}
-                        depTitle={entry.title}
-                        depSubtitle={entry.subtitle}
-                        depIconName={entry.iconName as any}
-                        setupUrl={entry.setupUrl}
-                        depStatus={status}
-                        capabilitiesStatus={isOnline ? detectedCapabilities.status : 'idle'}
-                        extraItems={
-                            <>
-                                <Item
-                                    title={t('machine.installables.autoInstallTitle')}
-                                    subtitle={t('machine.installables.autoInstallSubtitle')}
-                                    rightElement={<Switch value={policy.autoInstallWhenNeeded} onValueChange={(next) => setPolicyPatch(entry.key, { autoInstallWhenNeeded: next })} />}
-                                    showChevron={false}
-                                    onPress={() => setPolicyPatch(entry.key, { autoInstallWhenNeeded: !policy.autoInstallWhenNeeded })}
-                                />
-                                <SegmentedChoiceItem<InstallableAutoUpdateMode>
-                                    title={t('machine.installables.autoUpdateTitle')}
-                                    subtitle={t('machine.installables.autoUpdatePromptBody')}
-                                    options={autoUpdateModeOptions}
-                                    value={policy.autoUpdateMode}
-                                    onChange={(next) => setPolicyPatch(entry.key, { autoUpdateMode: next })}
-                                    testIDPrefix={`machine-installables-auto-update-${entry.key}`}
-                                />
-                            </>
-                        }
-                        installLabels={{
-                            install: entry.installLabels.install,
-                            update: entry.installLabels.update,
-                            reinstall: entry.installLabels.reinstall,
-                        }}
-                        installModal={{
-                            installTitle: entry.installModal.installTitle,
-                            updateTitle: entry.installModal.updateTitle,
-                            reinstallTitle: entry.installModal.reinstallTitle,
-                            description: entry.installModal.description,
-                        }}
-                        refreshStatus={() => refreshDetectedCapabilities()}
-                        refreshLatestVersion={isOnline
-                            ? () => refreshDetectedCapabilities({ request: entry.buildLatestVersionDetectRequest(), timeoutMs: 12_000 })
-                            : undefined}
+            <ItemGroup
+                description={machine ? t('machineDetailPage.toolsPage.description', { machine: machineSentenceName }) : undefined}
+                action={isOnline && canManage ? (
+                    // The section's quiet text action, as Security's Updates "Check again".
+                    <TextLinkButton
+                        testID="machine-tools-check-again"
+                        size="meta"
+                        label={t('machineDetailPage.toolsPage.checkAgain')}
+                        disabled={checking && capabilitiesSnapshot !== null}
+                        onPress={refreshStatus}
                     />
-                );
-            })}
+                ) : undefined}
+            >
+                {here.length > 0 ? here.map(row) : (
+                    <SurfaceStateCard testID="machine-tools-empty" size="line" kind="empty" title={t('machineDetailPage.toolsPage.emptyInstalled')} />
+                )}
+            </ItemGroup>
+            {available.length > 0 ? (
+                <ItemGroup title={t('machineDetailPage.toolsPage.availableTitle')} description={t('machineDetailPage.toolsPage.availableDescription')}>
+                    {available.map(row)}
+                </ItemGroup>
+            ) : null}
         </>
     );
 }

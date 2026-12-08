@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore, type PermissionResponseClaim } from './agentStateRequestStore';
 import { createPermissionRequestCoordinator } from './permissionRequestCoordinator';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { registerSessionTranscriptSecret, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 class FakeSession {
     sessionId = 'session-test';
@@ -372,13 +374,13 @@ describe('PermissionRequestCoordinator', () => {
         }
     });
 
-    it('rejoins occurrence questions without losing causal turn custody or surviving occurrence retirement', async () => {
+    it.each(['turn', 'occurrence'] as const)('rejoins %s lifetime requests with their original turn custody and retirement boundary', async (lifetime) => {
         const { coordinator, session, store } = createHarness();
         const request = {
             ...bashRequest,
             requestId: 'occurrence-rejoin',
             turnId: 'turn-1',
-            lifetime: 'occurrence',
+            ...(lifetime === 'occurrence' ? { lifetime } : {}),
             owner: { kind: 'plugin', pluginId: 'plugin-a' },
         } as const;
         const original = coordinator.requestDecision(request).catch(() => null);
@@ -388,8 +390,12 @@ describe('PermissionRequestCoordinator', () => {
         const reattached = reloaded.requestDecision(request).catch(() => null);
         try {
             await reloaded.cancelByPluginTurn('plugin-a', 'turn-1', 'turn ended');
-            expect(await settledState(reattached)).toBe('pending');
-            expect(session.agentState.requests?.[request.requestId]?.turnId).toBe('turn-1');
+            if (lifetime === 'occurrence') {
+                expect(await settledState(reattached)).toBe('pending');
+                expect(session.agentState.requests?.[request.requestId]?.turnId).toBe('turn-1');
+            } else {
+                await expect(reattached).resolves.toBeNull();
+            }
             await reloaded.cancelByPlugin('plugin-a', 'occurrence retired');
             await expect(reattached).resolves.toBeNull();
             expect(session.agentState.requests?.[request.requestId]).toBeUndefined();
@@ -973,6 +979,85 @@ describe('PermissionRequestCoordinator', () => {
         await expect(response).resolves.toBe(false);
         await expect(pending).rejects.toThrow('Applied request retired');
         expect(apply).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['approved_for_session', 'approved_execpolicy_amendment'] as const)(
+        'retains the accepted %s choice when native observation reports approval before its ACK', async decision => {
+        const { coordinator, session } = createHarness();
+        const pending = coordinator.requestDecision(bashRequest);
+        const context = coordinator.getResponseContext(bashRequest.requestId)!;
+        const submitted = { decision, nativeChoice: { requirementId: 'native-requirement', choiceId: 'offered-persistent-choice' } };
+        let observation: Promise<boolean> | undefined;
+        const response = coordinator.completeResponse({ context,
+            completion: { result: submitted, completedRequest: { status: 'approved', decision,
+                extraCompletedFields: { nativeChoice: submitted.nativeChoice } } },
+            acknowledgeDecisionApplication: async () => {
+                observation = coordinator.completeObservedResponse({ context, completion: {
+                    result: { decision: 'approved' }, completedRequest: { status: 'approved', decision: 'approved' },
+                } });
+            },
+        });
+        await expect(response).resolves.toBe(true);
+        await expect(observation).resolves.toBe(true);
+        await expect(pending).resolves.toEqual(submitted);
+        expect(session.agentState.requests?.[bashRequest.requestId]).toBeUndefined();
+        expect(session.agentState.completedRequests?.[bashRequest.requestId]).toMatchObject({
+            status: 'approved', decision, nativeChoice: submitted.nativeChoice,
+        });
+        await coordinator.dispose();
+    });
+
+    it.each(['conflict', 'refusal'] as const)('retains the actual observed native decision after application %s', async outcome => {
+        const { coordinator, session } = createHarness();
+        const pending = coordinator.requestDecision(bashRequest);
+        const context = coordinator.getResponseContext(bashRequest.requestId)!;
+        const observedCompletion = { result: { decision: 'denied' },
+            completedRequest: { status: 'denied', decision: 'denied' } };
+        const submitted = { decision: 'approved', nativeChoice: {
+            requirementId: 'native-requirement', choiceId: 'actual-submitted-choice',
+        } };
+        let observation: Promise<boolean> | undefined;
+        const response = coordinator.completeResponse({ context,
+            completion: { result: submitted, completedRequest: { status: 'approved', decision: 'approved' } },
+            acknowledgeDecisionApplication: async () => {
+                // The transport reader observes native facts independently of the command ACK.
+                observation = coordinator.completeObservedResponse({ context, completion: observedCompletion });
+                if (outcome === 'refusal') throw new Error('native application refused');
+            },
+        });
+        if (outcome === 'refusal') await expect(response).rejects.toThrow('native application refused');
+        else await expect(response).resolves.toBe(false);
+        await expect(observation).resolves.toBe(true);
+        await expect(pending).resolves.toEqual(observedCompletion.result);
+        expect(session.agentState.completedRequests?.[bashRequest.requestId]).toMatchObject({
+            status: 'denied', decision: 'denied',
+        });
+        expect(session.agentState.completedRequests?.[bashRequest.requestId]).not.toHaveProperty('nativeChoice');
+        await coordinator.dispose();
+    });
+
+    it.each([
+        { scope: 'hosted Session', enter: <T>(run: () => T) => runInHostedSessionScope({}, run) },
+        { scope: 'detached Run', enter: <T>(run: () => T) => runInExecutionRunTranscriptSecretScope(new Map(), run) },
+    ])('settles an answer delivered outside the $scope whose launch secret redacted the stored request', async ({ enter }) => {
+        const secret = 'fake-scoped-launch-secret-4c1e';
+        const { coordinator, session } = createHarness();
+        const request = { ...bashRequest, requestId: 'scoped-secret-request', toolInput: { command: ['bash', '-lc', `echo ${secret}`] } };
+        // Published inside its scope: the stored entry is redacted with that scope's secret.
+        const { pending, context } = await enter(async () => {
+            registerSessionTranscriptSecret(secret);
+            const pending = coordinator.requestDecision(request);
+            await vi.waitFor(() => expect(session.agentState.requests?.[request.requestId]).toBeDefined());
+            return { pending, context: coordinator.getResponseContext(request.requestId)! };
+        });
+        expect(JSON.stringify(session.agentState.requests?.[request.requestId])).not.toContain(secret);
+        // The native answer arrives on a callback outside that Session's scope.
+        const completion = { result: { decision: 'approved' }, completedRequest: { status: 'approved', decision: 'approved' } };
+        await expect(coordinator.completeObservedResponse({ context, completion })).resolves.toBe(true);
+        await expect(pending).resolves.toEqual(completion.result);
+        expect(session.agentState.requests?.[request.requestId]).toBeUndefined();
+        expect(session.agentState.completedRequests?.[request.requestId]).toMatchObject({ status: 'approved' });
+        await coordinator.dispose();
     });
 
     it('recovers the observed native result into the original waiter without granting a later request', async () => {

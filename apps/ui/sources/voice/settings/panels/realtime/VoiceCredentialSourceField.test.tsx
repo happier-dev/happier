@@ -5,7 +5,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { buildQualifiedPluginContributionKey, createRecipientContractDigestV1, createVoiceProviderRecipientContractFromCredentialsV1, PluginProjectionV2Schema, VoiceProviderContributionSchema, tryWriteServerEnabledBitInPlace, type PluginContributionIdentityV1, type PluginProjectionV2, type VoiceProviderContribution, type RecipientContractV1 } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
+import { createRecipientContractDigestV1, createVoiceProviderRecipientContractFromCredentialsV1, type RecipientContractV1 } from '@happier-dev/protocol/plugins/recipientContractV1';
+import { PluginProjectionV2Schema, type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { VoiceProviderContributionSchema, type VoiceProviderContribution} from '@happier-dev/protocol/plugins/contributions/voice';
+import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
+import { type PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
@@ -18,9 +23,11 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot, subscribeConnectedServiceRegistry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { waitForTestEvent } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { AppShellPluginUiProjectionProvider, useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { commitExternalVoiceProviderRegistration, resetExternalVoiceProviderRegistrationsForTests } from '@/voice/registry/externalVoiceProviderRegistrations';
 import { createVoiceProviderRegistry, projectVoiceProviderAccountCredentialSlot } from '@/voice/registry/providerRegistry';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
@@ -269,9 +276,11 @@ let projectedRecipientContract: RecipientContractV1 | null = null;
 let descriptorReplies: Array<ReturnType<typeof ConnectedAccountUiProjectionEntryV1Schema.parse>> = [];
 let reloadProjection: (() => void) | undefined;
 let runtimeLease: ReturnType<typeof createBundledConversationRuntimeHostLease> | undefined;
-let bundledRuntimes: ReturnType<typeof createBundledConversationRuntimes> = [];
+let bundledRuntimes: Awaited<ReturnType<typeof createBundledConversationRuntimes>> = [];
 function ProjectionReader() {
-  reloadProjection = useAppShellPluginUiProjection().reloadConnectedAccountProjection;
+  // Present the Machine source whose admitted descriptor AppShell observes.
+  usePluginUiProjectionCurrentness({ machineId: descriptorMachineId, serverId: account!.scope.serverId });
+  reloadProjection = useAppShellPluginUiProjection(value => value.reloadConnectedAccountProjection);
   return null;
 }
 async function waitForDescriptorReply() {
@@ -300,7 +309,7 @@ const projectionRequests = installSessionActionRpcBoundary(request => {
   const providerId = buildQualifiedPluginContributionKey({ pluginId: contribution.pluginId, localId: projectedDeclaration.id });
   return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
     projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, installedPackagesById: {},
-      agentsById: {}, actionsById: {}, toolsById: {}, commandsById: {}, resourcesById: {}, settingsById: {},
+      agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {},
       familiesById: {
         connectedAccounts: { family: 'connectedAccounts', entriesById: Object.fromEntries(descriptorReplies.map(entry => [
           buildQualifiedPluginContributionKey({ pluginId: entry.pluginId!, localId: entry.id }), entry,
@@ -337,7 +346,6 @@ let locks: ReturnType<typeof installWebLockManagerMock> | undefined;
 let purposes: ConnectedPurposeCatalogV1;
 let revision: number;
 let writes: Array<ReturnType<typeof ConnectedAccountCatalogRowMutationV1Schema.parse>>;
-let beforePurposeRead: (() => void) | undefined;
 let afterAcknowledgement: (() => void) | undefined;
 let omitSettingsReceipt: boolean;
 // Observation only: the real dispatcher still attaches its genuine error sink.
@@ -441,18 +449,19 @@ beforeEach(async () => {
   installCurrentDeclaration(declaration);
   await installCodexDescriptor();
   runtimeLease = createBundledConversationRuntimeHostLease();
-  bundledRuntimes = createBundledConversationRuntimes({
+  bundledRuntimes = (await createBundledConversationRuntimes({
     bundledEntries: BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES, host: runtimeLease.host,
-  });
+  }));
   purposes = { v: 1, bindings: [] };
   revision = 9;
   writes = [];
-  beforePurposeRead = undefined;
   afterAcknowledgement = undefined;
   omitSettingsReceipt = false;
-  const features = createRootLayoutFeaturesResponse({ features: { connectedServices: { enabled: true } } });
+  const serverIdentityId = `srv_voice_credential_${crypto.randomUUID()}`;
+  const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } },
+    features: { connectedServices: { enabled: true } } });
   if (!tryWriteServerEnabledBitInPlace(features, 'connectedServices.accountGroups', true)) throw new Error('Missing Connected Services feature fixture');
-  account = await createSecretSettingsTestHarness({ features, voiceEnabled: true, settings: settingsParse({
+  account = await createSecretSettingsTestHarness({ serverIdentityId, features, voiceEnabled: true, settings: settingsParse({
     schemaVersion: 7, secrets: [], voiceSettingsV1: { credentialBindings: [] },
   }) });
   account.catalogRows.set(PURPOSES_PATH, {
@@ -478,9 +487,6 @@ beforeEach(async () => {
     });
     if (path !== PURPOSES_PATH) return account!.request(url, init);
     if (init?.method !== 'POST') {
-      const callback = beforePurposeRead;
-      beforePurposeRead = undefined;
-      callback?.();
       return Response.json({ status: 'present', revision, content: { t: 'plain', v: { key: 'purposes', value: purposes } } });
     }
     const input = ConnectedAccountCatalogRowMutationV1Schema.parse(JSON.parse(String(init.body)));
@@ -508,9 +514,10 @@ beforeEach(async () => {
   });
   await refreshConnectedAccountCatalog(account.scope, 'purposes');
   await publishProfile();
-  storage.getState().applyMachines([createMachineFixture({ id: descriptorMachineId,
-    active: true, activeAt: Date.now(), daemonStateVersion: 1,
-  })], true, { sourceServerId: account.scope.serverId });
+  await publishMachineInventoryForTest(account.scope, [createHydratedPlainMachineFixture({
+    id: descriptorMachineId, accountId: account.scope.accountId,
+    machine: { active: true, activeAt: Date.now(), daemonStateVersion: 1 },
+  })]);
   gestureObservation = observeGesture();
 });
 afterEach(async () => {
@@ -602,7 +609,7 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     expect(account!.persistedSettings.connectedServicesDefaultProfileByServiceId).toEqual(defaults);
     expect(purposes).toEqual(originalPurposes);
   });
-  it.each(['ui', 'agent'] as const)('binds an exact Saved Secret for an API-key-only service, reviews and removes it through the Action owner on %s', async surface => {
+  it.each(['ui', 'agent'] as const)('links an own Saved Secret without another approval and removes it through the Action owner on %s', async surface => {
     const { SavedSecretResourceMaterialV1Schema, formatSavedSecretCatalogReferenceV1 } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
     const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
     const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
@@ -630,7 +637,6 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
     }));
     await refreshSavedSecretCatalog(account!.scope);
-    await renderField(apiOnly);
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { SettingsDeclarationActionOutputSchemasV1 } = await import('@happier-dev/protocol/actions/settingsDeclarationActionFamily');
     const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const,
@@ -670,26 +676,22 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
         ...(expectedRecipientContractDigest ? { expectedRecipientContractDigest } : {}),
         ...(machineId ? { machineId } : {}),
       } }, { ...context, actionsSettings: storage.getState().settings.actionsSettingsV1 });
-      expect(result.ok).toBe(true);
+      expect(result.ok, JSON.stringify(result)).toBe(true);
       if (!result.ok) throw new Error('Expected typed credential operation result');
       const receipt = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(result.result);
       expect(JSON.stringify(receipt)).not.toContain('private-fixture-material');
       return receipt;
     };
     const initialVersion = storage.getState().settingsVersion;
-    confirmation.mockResolvedValueOnce(false);
-    expect(await invoke('bind', null)).toMatchObject({ status: 'cancelled' });
-    expect(binding()).toBeUndefined();
     expect(await invoke('bind', null)).toMatchObject({ status: 'completed', value: { status: 'applied' } });
+    // The person's reversible selection needs no additional confirmation.
+    expect(confirmation).not.toHaveBeenCalled();
+    confirmation.mockReset().mockResolvedValue(true);
     expect(binding()).toMatchObject({ credentialSource: { kind: 'savedSecret' }, credentialBindings: { account: { api_key: secretId } } });
     const writesAfterBinding = writes.length;
     const settingsWritesAfterBinding = account!.settingsWrites.length;
     expect(await invoke('bind', null, initialVersion)).toMatchObject({ value: { status: 'conflict' } });
     expect(writes).toHaveLength(writesAfterBinding);
-    expect(await invoke('review', secretId, initialVersion)).toMatchObject({ value: { status: 'conflict' } });
-    expect(account!.settingsWrites).toHaveLength(settingsWritesAfterBinding);
-    expect(await invoke('review', secretId, undefined, `sha256:${'0'.repeat(64)}`))
-      .toMatchObject({ status: 'unavailable', reason: 'credential_contract_changed' });
     expect(account!.settingsWrites).toHaveLength(settingsWritesAfterBinding);
     await act(async () => { await refreshSavedSecretCatalog(account!.scope); });
     await flush();
@@ -699,14 +701,6 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     const readsBeforeInspect = materialInventoryReads();
     expect(await invoke('inspect', secretId)).toMatchObject({ status: 'completed', value: { secretId } });
     expect(materialInventoryReads()).toBe(readsBeforeInspect);
-    const approvedDigest = binding()?.approvedRecipientContractDigest;
-    expect(approvedDigest).toMatch(/^sha256:/);
-    account!.replaceSettings(settingsParse({ ...account!.persistedSettings, voiceSettingsV1: {
-      ...account!.persistedSettings.voiceSettingsV1, credentialBindings: account!.persistedSettings.voiceSettingsV1.credentialBindings.map(
-        ({ approvedRecipientContractDigest: _oldApproval, ...rest }) => rest),
-    } }), { version: (storage.getState().settingsVersion ?? 0) + 1 });
-    expect(await invoke('review', secretId)).toMatchObject({ status: 'completed', value: { status: 'applied' } });
-    expect(binding()?.approvedRecipientContractDigest).toBe(approvedDigest);
     expect(await invoke('bind', null, undefined, undefined, 'machine-a')).toMatchObject({ value: { status: 'applied' } });
     expect(binding()?.credentialBindings).toMatchObject({ account: { api_key: secretId }, byMachineId: {
       'machine-a': { api_key: secretId },
@@ -714,9 +708,36 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     expect(await invoke('remove', secretId, undefined, undefined, 'machine-a')).toMatchObject({ value: { status: 'applied' } });
     expect(binding()?.credentialBindings.account?.api_key).toBe(secretId);
     expect(binding()?.credentialBindings.byMachineId?.['machine-a']?.api_key).toBeUndefined();
-    expect(await invoke('remove', secretId)).toMatchObject({ status: 'completed', value: { status: 'applied' } });
+    const alternate = await account!.addOwnerResource('plain');
+    const beforeChangedSlot = account!.persistedSettings;
+    confirmation.mockImplementationOnce(async () => {
+      account!.replaceSettings(settingsParse({ ...beforeChangedSlot, voiceSettingsV1: {
+        ...beforeChangedSlot.voiceSettingsV1, credentialBindings: [{ contribution,
+          credentialSlotId: credentials.slot.id, credentialSource: { kind: 'savedSecret' },
+          credentialBindings: { account: { api_key: alternate.entry.ref } },
+        }],
+      } }));
+      return true;
+    });
+    const changedSlotRemoval = await executor.execute('settings.invoke', { anchor, input: {
+      kind: 'voice_saved_secret', operation: 'remove', credentialSlotId: credentials.slot.id,
+      expectedSettingsVersion: storage.getState().settingsVersion,
+      expectedSecretId: secretId, expectedSecretUpdatedAt: 1,
+    } }, { ...context, actionsSettings: storage.getState().settings.actionsSettingsV1 });
+    expect(changedSlotRemoval).not.toMatchObject({ ok: true, result: { status: 'completed', value: { status: 'applied' } } });
+    expect(binding()?.credentialBindings.account?.api_key).toBe(alternate.entry.ref);
+    account!.replaceSettings(beforeChangedSlot);
+    const removalVersion = storage.getState().settingsVersion;
+    confirmation.mockImplementationOnce(async () => {
+      // Another preference can change while the person confirms this exact slot.
+      account!.replaceSettings(settingsParse({ ...account!.persistedSettings, analyticsOptOut: true }),
+        { version: (storage.getState().settingsVersion ?? 0) + 1 });
+      return true;
+    });
+    expect(await invoke('remove', secretId, removalVersion)).toMatchObject({ status: 'completed', value: { status: 'applied' } });
+    expect(account!.persistedSettings.analyticsOptOut).toBe(true);
     expect(binding()?.credentialBindings.account?.api_key).toBeUndefined();
-    expect(account!.resources).toHaveLength(1);
+    expect(account!.resources).toHaveLength(2);
     expect(confirmation).toHaveBeenCalled();
   });
   it('refuses the exact source operation before either write while adjacent Settings writes remain allowed', async () => {
@@ -800,7 +821,8 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     const scope = createExternalVoiceProviderActivationScope({ pluginId: contribution.pluginId,
       occurrenceId: declarationOccurrenceId, declarations: [connectedOnly], hostPlatform: 'web' });
     onTestFinished(async () => { await scope.unwind(); });
-    runtime.activate(scope.api);
+    const { loadBundledVoiceRuntimeActivate } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+    (await loadBundledVoiceRuntimeActivate(runtime))(scope.api);
     await scope.commit();
     const providerId = buildQualifiedPluginContributionKey({ pluginId: contribution.pluginId, localId: connectedOnly.id });
     const activated = createDefaultVoiceProviderRegistry().get(providerId);
@@ -958,68 +980,6 @@ describe('VoiceCredentialSourceField → admitted Account purpose transaction', 
     await renderField();
     await choose(optionId(codexTarget));
     assertAccountSelection();
-  });
-  it('admits reordered raw grants and header-name sets', async () => {
-    const expected = VoiceProviderContributionSchema.parse({
-      ...declaration, credentials: { ...credentials, sources: credentials.sources.map(source =>
-        source.kind === 'connectedAccount' && typeof source.service !== 'string'
-          && source.service.localId === 'openai-codex' ? { ...source, rawGrants: [
-            { realm: 'web', phase: 'prepare', request: { kind: 'httpHeaders', origin: 'https://api.openai.com', headerNames: ['authorization', 'openai-organization'] } },
-            { realm: 'web', phase: 'connection', request: { kind: 'httpHeaders', origin: 'https://api.openai.com', headerNames: ['authorization'] } },
-          ] } : source) },
-    });
-    installCurrentDeclaration(VoiceProviderContributionSchema.parse({
-      ...expected, credentials: { ...expected.credentials!, sources: expected.credentials!.sources.map(source =>
-        source.kind === 'connectedAccount' && typeof source.service !== 'string'
-          && source.service.localId === 'openai-codex' ? { ...source, rawGrants: [...source.rawGrants!].reverse().map(grant =>
-            grant.request.kind === 'httpHeaders' ? { ...grant, request: { ...grant.request, headerNames: [...grant.request.headerNames].reverse() } } : grant) } : source) },
-    }));
-    await renderField(expected);
-    await choose(optionId(codexTarget));
-    assertAccountSelection();
-  });
-  it.each([
-    ['slot', { credentials: { ...credentials, slot: { ...credentials.slot, id: 'replacement_key' },
-      hostMediated: { operations: credentials.hostMediated!.operations.map(operation => ({ ...operation, credentialSlotId: 'replacement_key' })) } } }],
-    ['purpose', { credentials: { ...credentials, slot: { ...credentials.slot, purpose: 'voice.replacement' } } }],
-    ['service', { credentials: { ...credentials, sources: credentials.sources.map(source =>
-      source.kind === 'connectedAccount' && typeof source.service !== 'string' && source.service.localId === 'openai-codex'
-        ? { ...source, service: { pluginId: 'replacement.plugin', localId: 'replacement' } } : source) } }],
-    ['access contract', { credentials: { ...credentials, sources: credentials.sources.map(source =>
-      source.kind === 'connectedAccount' && typeof source.service !== 'string' && source.service.localId === 'openai-codex'
-        ? { ...source, rawGrants: [{ realm: 'web', phase: 'prepare', request: { kind: 'httpHeaders',
-          origin: 'https://replacement.example.com', headerNames: ['authorization'] } }] } : source) } }],
-  ])('refuses manifest %s drift after the gesture before admission', async (_kind, patch) => {
-    const drifted = VoiceProviderContributionSchema.parse({ ...declaration, ...patch });
-    await renderField();
-    beforePurposeRead = () => installCurrentDeclaration(drifted);
-    expect(await choose(optionId(codexTarget))).toMatchObject({ status: 'conflict' });
-    expect(beforePurposeRead).toBeUndefined();
-    await flush();
-    expect(binding()).toBeUndefined();
-    expect(purposes.bindings).toEqual([]);
-    expect(revision).toBe(9);
-  });
-  it.each([
-    ['path', { request: { pathTemplate: '/v1/realtime/replacement' } }],
-    ['method', { request: { method: 'PATCH' } }],
-    ['purpose', { purpose: 'voice.client-auth.revised' }],
-    ['bounds', { request: { maxBodyBytes: 32_768 }, response: { maxBytes: 32_768 } }],
-  ])('refuses host-mediated %s drift at admission', async (_kind, patch) => {
-    const operation = credentials.hostMediated!.operations[0]!;
-    const operationPatch = patch as Readonly<{ purpose?: string; request?: Partial<typeof operation.request>; response?: Partial<typeof operation.response> }>;
-    installCurrentDeclaration(VoiceProviderContributionSchema.parse({
-      ...declaration, credentials: { ...credentials, hostMediated: { operations: [{
-        ...operation, ...operationPatch, request: { ...operation.request, ...operationPatch.request },
-        response: { ...operation.response, ...operationPatch.response },
-      }] } },
-    }));
-    await renderField();
-    expect(await choose(optionId(codexTarget))).toMatchObject({ status: 'conflict' });
-    await flush();
-    expect(binding()).toBeUndefined();
-    expect(purposes.bindings).toEqual([]);
-    expect(revision).toBe(9);
   });
   it('keeps the applied receipt when the operation changes after acknowledged commit', async () => {
     const operation = credentials.hostMediated!.operations[0]!;

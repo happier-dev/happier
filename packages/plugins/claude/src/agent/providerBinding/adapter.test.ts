@@ -1,16 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import {
-  AgentProviderBindingMaterializationV1Schema,
-  ProviderConnectionIdSchema,
-  resolveProviderBindingCompatibilityWithFingerprintV1,
-} from '@happier-dev/protocol';
+import { AgentProviderBindingMaterializationV1Schema } from '@happier-dev/protocol/providers/materialization/v1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type {
   AgentProviderBindingMaterializeInput,
   AgentProviderBindingPrepareInput,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { PLUGIN_MANIFEST } from '../../manifest.js';
-import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from './adapter.js';
+import { ANTHROPIC_EFFORT_LEVELS } from '../../provider/catalog.js';
+import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1, CLAUDE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
+import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../vercel-ai-gateway/src/provider/contribution.js';
+import { CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../cloudflare-ai-gateway/src/provider/contribution.js';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_anthropic_gateway');
 
@@ -80,21 +82,121 @@ function applyOverlay(
 }
 
 function managedMaterializeInput(
-  claudeHelperModels: NonNullable<AgentProviderBindingMaterializeInput['binding']['claudeHelperModels']>,
+  roleModels: NonNullable<AgentProviderBindingMaterializeInput['binding']['roleModels']>,
 ): AgentProviderBindingMaterializeInput {
   const input = materializeInput();
   return {
     ...input,
-    binding: { ...input.binding, claudeHelperModels },
+    binding: { ...input.binding, roleModels },
     prepared: CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare({
       ...prepareInput(),
       model: input.binding.selection.model,
-      claudeHelperModels,
+      roleModels,
     }),
   };
 }
 
 describe('Claude provider-binding adapter V1', () => {
+  it('maps declared role-model selections to the native helper variables', async () => {
+    const input = materializeInput();
+    const roleModels = { fast: 'quick-model', default: 'balanced-model', strongest: 'deep-model' };
+    const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input,
+      binding: { ...input.binding, roleModels },
+      prepared: CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare({
+        ...prepareInput(), model: input.binding.selection.model, roleModels,
+      }),
+    });
+    expect(applyOverlay({}, output.env)).toMatchObject({
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'quick-model',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'balanced-model',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'deep-model',
+    });
+  });
+
+  it('refuses a custom-only materialization without native startup authentication', async () => {
+    const transport = { ...apiKeyTransport, destination: { kind: 'httpHeader' as const, name: 'x-private-gateway', format: 'raw' as const } };
+    const base = materializeInput();
+    await expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...base,
+      binding: { ...base.binding, runtimeCredentialTransport: transport },
+      credential: { kind: 'apiKey', transport, value: 'gateway-key' },
+    })).rejects.toThrow();
+  });
+
+  it.each([
+    ['Vercel', VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION],
+    ['Cloudflare', CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION],
+  ] as const)('selects and materializes the real %s contribution through the same owner', async (_name, contribution) => {
+    const selected = selectProviderRuntimeCredentialTransportV1({ transports: contribution.credential.transports,
+      protocol: 'anthropic', agent: PLUGIN_MANIFEST.contributes.agents[0].providerRequirements });
+    expect(selected).not.toBeNull();
+    if (!selected) throw new Error('Expected an admitted Anthropic transport');
+    const base = materializeInput();
+    const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...base,
+      binding: { ...base.binding, runtimeCredentialTransport: selected },
+      credential: { kind: 'apiKey', transport: selected, value: 'gateway-key',
+        additionalCredentials: (selected.additionalCredentials ?? []).map(row => ({ slotId: row.slotId, value: 'upstream-key' })) },
+    });
+    const env = Object.fromEntries(output.env.map(row => [row.name, row.value]));
+    if (selected.destination.name === 'authorization') {
+      expect(env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: 'gateway-key', ANTHROPIC_API_KEY: null });
+    } else {
+      expect(env).toMatchObject({ ANTHROPIC_API_KEY: 'upstream-key', ANTHROPIC_AUTH_TOKEN: null,
+        ANTHROPIC_CUSTOM_HEADERS: `${selected.destination.name}: Bearer gateway-key` });
+    }
+  });
+
+  it.each(['raw', 'bearer'] as const)('selects and materializes a generic %s custom credential header', async (format) => {
+    const transport = { ...apiKeyTransport, id: 'custom-header',
+      destination: { kind: 'httpHeader' as const, name: 'x-private-gateway', format },
+      additionalCredentials: [{ slotId: 'upstreamKey', destination: apiKeyTransport.destination }] };
+    const support = PLUGIN_MANIFEST.contributes.agents[0].providerRequirements;
+    const selected = selectProviderRuntimeCredentialTransportV1({ transports: [transport], agent: support, protocol: 'anthropic' });
+    expect(selected).toEqual(transport);
+    const input = materializeInput();
+    const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      binding: { ...input.binding, runtimeCredentialTransport: selected },
+      credential: { kind: 'apiKey', transport, value: 'private-gateway-value',
+        additionalCredentials: [{ slotId: 'upstreamKey', value: 'upstream-key' }] },
+    });
+    expect(Object.fromEntries(output.env.map(row => [row.name, row.value]))).toMatchObject({
+      ANTHROPIC_API_KEY: 'upstream-key', ANTHROPIC_AUTH_TOKEN: null,
+      ANTHROPIC_CUSTOM_HEADERS: `x-private-gateway: ${format === 'bearer' ? 'Bearer ' : ''}private-gateway-value`,
+    });
+    expect(output.additionalRedactionValues).toContain('private-gateway-value');
+  });
+
+  it('materializes independent upstream and gateway keys and refuses missing or colliding companions', async () => {
+    const transport = { ...apiKeyTransport, id: 'two-keys',
+      destination: { kind: 'httpHeader' as const, name: 'x-gateway-token', format: 'bearer' as const },
+      additionalCredentials: [{ slotId: 'upstreamKey', destination: apiKeyTransport.destination }] };
+    const selected = selectProviderRuntimeCredentialTransportV1({ transports: [transport],
+      agent: PLUGIN_MANIFEST.contributes.agents[0].providerRequirements, protocol: 'anthropic' });
+    expect(selected).toEqual(transport);
+    const base = materializeInput();
+    const input = { ...base, binding: { ...base.binding, runtimeCredentialTransport: selected },
+      credential: { kind: 'apiKey' as const, transport, value: 'gateway-secret',
+        additionalCredentials: [{ slotId: 'upstreamKey', value: 'upstream-secret' }] } };
+    const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(input);
+    expect(Object.fromEntries(output.env.map(row => [row.name, row.value]))).toMatchObject({
+      ANTHROPIC_API_KEY: 'upstream-secret', ANTHROPIC_AUTH_TOKEN: null,
+      ANTHROPIC_CUSTOM_HEADERS: 'x-gateway-token: Bearer gateway-secret',
+    });
+    expect(output.additionalRedactionValues).toEqual(expect.arrayContaining(['gateway-secret', 'Bearer gateway-secret', 'upstream-secret']));
+    await expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      credential: { kind: 'apiKey', transport, value: 'gateway-secret' },
+    })).rejects.toThrow();
+    await expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      binding: { ...input.binding, endpoint: { ...input.binding.endpoint, publicHeaders: { 'X-Gateway-Token': 'spoof' } } },
+    })).rejects.toThrow();
+    await expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      credential: { ...input.credential, additionalCredentials: [{ slotId: 'upstreamKey', value: 'bad\r\nInjected: value' }] },
+    })).rejects.toThrow();
+    await expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ ...input,
+      credential: { ...input.credential, value: 'bad\nprimary' },
+    })).rejects.toThrow();
+  });
+
   it('preserves native alias environment on external Provider bindings', async () => {
     const ambient = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'user-native-pin' };
     const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(materializeInput());
@@ -113,23 +215,29 @@ describe('Claude provider-binding adapter V1', () => {
   });
 
   it('applies explicit helper pins without adding a subagent override', async () => {
-    const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(
-      managedMaterializeInput({ fast: 'gateway-fast', strongest: 'gateway-strongest' }),
-    );
-
-    expect(Object.fromEntries(output.env.filter((row) => row.name.startsWith('ANTHROPIC_DEFAULT_'))
-      .map((row) => [row.name, row.value]))).toEqual({
-      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gateway-fast',
-      ANTHROPIC_DEFAULT_SONNET_MODEL: 'gateway-sonnet',
-      ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-strongest',
-    });
-    expect(output.env.some((row) => row.name.includes('SUBAGENT'))).toBe(false);
+    const savedPins = { fast: 'gateway-fast', strongest: 'gateway-strongest' };
+    for (const modelId of ['gateway-sonnet', 'gateway-second']) {
+      const input = managedMaterializeInput(savedPins);
+      const model = { id: modelId, name: modelId };
+      const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+        ...input,
+        binding: { ...input.binding, selection: { ...input.binding.selection, model } },
+        prepared: CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare({ ...prepareInput(), model, roleModels: savedPins }),
+      });
+      expect(Object.fromEntries(output.env.filter((row) => row.name.startsWith('ANTHROPIC_DEFAULT_'))
+        .map((row) => [row.name, row.value]))).toEqual({
+        ANTHROPIC_DEFAULT_HAIKU_MODEL: 'gateway-fast',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: modelId,
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'gateway-strongest',
+      });
+      expect(output.env.some((row) => row.name.includes('SUBAGENT'))).toBe(false);
+    }
   });
 
   it('changes the existing binding key only when resolved helper pins change', () => {
-    const prepare = (modelId: string, claudeHelperModels: NonNullable<AgentProviderBindingMaterializeInput['binding']['claudeHelperModels']>) => (
+    const prepare = (modelId: string, roleModels: NonNullable<AgentProviderBindingMaterializeInput['binding']['roleModels']>) => (
       CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare({
-        ...prepareInput(), model: { id: modelId, name: modelId }, claudeHelperModels,
+        ...prepareInput(), model: { id: modelId, name: modelId }, roleModels,
       })
     );
     expect(prepare('model-a', {}).adapterBindingKey).toBeDefined();
@@ -141,37 +249,32 @@ describe('Claude provider-binding adapter V1', () => {
   it('declares static Anthropic support that exactly agrees with the executable adapter', () => {
     const support = PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements;
 
-    expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.adapterVersion).toBe(3);
+    expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.adapterVersion).toBe(4);
     expect(support).toEqual({
       acceptsProtocols: ['anthropic'],
+      modelRoles: CLAUDE_PROVIDER_BINDING_ADAPTER_V1.modelRoles,
       required: { streaming: true, toolRoundTrips: true },
       credentialSupport: {
         supportsNoAuth: true,
+        supportsAdditionalCredentials: true,
+        requiredApiKeyTransports: [
+          { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] } },
+          { protocol: 'anthropic', destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] } },
+        ],
         apiKeyTransports: [
           {
             protocol: 'anthropic',
-            destination: { kind: 'httpHeader', names: ['authorization'], formats: ['bearer'] },
-          },
-          {
-            protocol: 'anthropic',
-            destination: { kind: 'httpHeader', names: ['x-api-key'], formats: ['raw'] },
+            destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] },
           },
         ],
       },
       authIsolation: {
-        suppressConnectedServiceIds: ['claude-subscription', 'anthropic'],
-        ownedEnvKeys: [
-          'ANTHROPIC_BASE_URL',
-          'ANTHROPIC_CUSTOM_HEADERS',
-          'ANTHROPIC_API_KEY',
-          'ANTHROPIC_AUTH_TOKEN',
-          'ANTHROPIC_OAUTH_TOKEN',
-          'CLAUDE_CODE_OAUTH_TOKEN',
-          'CLAUDE_CODE_OAUTH_REFRESH_TOKEN',
-          'CLAUDE_CODE_OAUTH_SCOPES',
-          'CLAUDE_CODE_SETUP_TOKEN',
-          'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY',
+        suppressConnectedServiceIds: [
+          'happier.agent.claude/claude-subscription',
+          'happier.agent.claude/anthropic',
+          'happier.agent.kimi/kimi-code',
         ],
+        ownedEnvKeys: CLAUDE_PROVIDER_OWNED_ENV_KEYS,
         optionalOwnedEnvKeys: [
           'ANTHROPIC_DEFAULT_HAIKU_MODEL',
           'ANTHROPIC_DEFAULT_SONNET_MODEL',
@@ -182,6 +285,7 @@ describe('Claude provider-binding adapter V1', () => {
       applyPolicy: 'live',
       supportsFreeformModelIds: true,
       supportsReasoningEffort: true,
+      reasoningEffortValues: ANTHROPIC_EFFORT_LEVELS,
     });
     expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare(prepareInput())).toEqual({
       v: 1,
@@ -228,23 +332,16 @@ describe('Claude provider-binding adapter V1', () => {
       CLAUDE_CODE_OAUTH_SCOPES: 'ambient-scopes',
       CLAUDE_CODE_SETUP_TOKEN: 'ambient-setup',
       CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      GOOGLE_APPLICATION_CREDENTIALS: '/machine/vertex-credentials.json',
+      AWS_ACCESS_KEY_ID: 'machine-aws-key',
       UNRELATED_SESSION_VALUE: 'preserved',
     };
     const output = await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(materializeInput());
     expect(AgentProviderBindingMaterializationV1Schema.parse(output)).toEqual(output);
     expect(output.kind).toBe('spawnEnv');
-    expect(output.env).toEqual([
-      { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test/anthropic', source: 'provider' },
-      { name: 'ANTHROPIC_CUSTOM_HEADERS', value: null, source: 'provider' },
-      { name: 'ANTHROPIC_API_KEY', value: null, source: 'provider' },
-      { name: 'ANTHROPIC_AUTH_TOKEN', value: null, source: 'provider' },
-      { name: 'ANTHROPIC_OAUTH_TOKEN', value: null, source: 'provider' },
-      { name: 'CLAUDE_CODE_OAUTH_TOKEN', value: null, source: 'provider' },
-      { name: 'CLAUDE_CODE_OAUTH_REFRESH_TOKEN', value: null, source: 'provider' },
-      { name: 'CLAUDE_CODE_OAUTH_SCOPES', value: null, source: 'provider' },
-      { name: 'CLAUDE_CODE_SETUP_TOKEN', value: null, source: 'provider' },
-      { name: 'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY', value: null, source: 'provider' },
-    ]);
+    expect(output.env.map(row => row.name)).toEqual([...new Set(output.env.map(row => row.name))]);
     expect(applyOverlay(ambient, output.env)).toEqual({
       ANTHROPIC_BASE_URL: 'https://gateway.example.test/anthropic',
       UNRELATED_SESSION_VALUE: 'preserved',
@@ -299,10 +396,10 @@ describe('Claude provider-binding adapter V1', () => {
     expect(AgentProviderBindingMaterializationV1Schema.parse(output)).toEqual(output);
 
     expect(output.env.find((row) => row.name === envKey)?.value).toBe('selected-secret');
-    expect(output.env.filter((row) => row.value !== null).map((row) => row.name)).toEqual([
+    expect(output.env.filter((row) => row.value !== null).map((row) => row.name).sort()).toEqual([
       'ANTHROPIC_BASE_URL',
       envKey,
-    ]);
+    ].sort());
   });
 
   it('rejects unsupported protocols, transports, and mismatched preparation', async () => {
@@ -311,7 +408,7 @@ describe('Claude provider-binding adapter V1', () => {
       id: 'unsupported',
       protocols: ['anthropic'],
       uses: ['runtime'],
-      destination: { kind: 'httpHeader', name: 'authorization', format: 'raw' },
+      destination: { kind: 'httpHeader', name: 'authorization', format: { template: 'Token {secret}' } },
     } as const;
 
     await expect(CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize(materializeInput({

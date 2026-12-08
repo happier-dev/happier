@@ -1,27 +1,45 @@
 import * as React from 'react';
+import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
+import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRuntime';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
-import { Platform, Pressable, View } from 'react-native';
-import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Modal } from '@/modal';
+import { Platform, View } from 'react-native';
+import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { InboxRowSelectionScope, InboxSelectionBar, useInboxSelection } from './InboxSelection';
+import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
+import { InboxDismissRowMenu } from './InboxRowMenu';
+import { alertInboxNoticeDismissalFailure } from './noticeDismissalFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { UsageNoticeInboxRow } from '@/components/inbox/cards/UsageNoticeInboxRow';
+import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
+import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
+import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
+import { VirtualizedList, type VirtualizedListRef } from '@/components/ui/lists/virtualized';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { FloatingOverlayScrollProps } from '@/components/ui/overlays/FloatingOverlay';
+import { PopoverScrollSourceProvider } from '@/components/ui/popover/PopoverScrollSource';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { UserCard } from '@/components/ui/cards/UserCard';
 import { Typography } from '@/constants/Typography';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { type InboxItemFocus } from './inboxItemFocus';
+import { InboxPluginAvailability } from './InboxPluginAvailability';
 import { t } from '@/text';
 import { trackFriendsProfileView } from '@/track';
 import { buildServerScopedSessionKey } from '@/sync/domains/session/navigation/sessionNavigationOrder';
@@ -30,13 +48,14 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListIdentityDisplay } from '@/components/sessions/shell/SessionListIdentity';
 
 import { ActionOperationRows } from './actionOperations/ActionOperationLedger';
-import { openActionOperation } from './actionOperations/actionOperationPresentationRuntime';
+import { actionOperationPresentationCoordinator, openActionOperation } from './actionOperations/actionOperationPresentationRuntime';
 import { InboxSection } from './InboxSection';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { countInboxUpdates, hasInboxNeedsYouRows } from './inboxCounts';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
 import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLine';
 import { createInboxItemRoute, isFocusedInboxWorkItem } from './inboxItemFocus';
-import { getInboxNeedsYouItemTypes, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView } from './inboxItems';
+import { INBOX_NEEDS_YOU_GROUPS, inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
 import { InboxPluginSessionLines } from './InboxPluginSessionLines';
 import type { InboxPluginSessionRow } from './inboxItemProjection';
@@ -48,6 +67,9 @@ import { getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { type SessionPresentationRecord,
     type SessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
+import { machinePageHref } from '@/components/machines/page/machinePageHref';
 
 export type InboxView = InboxItemView;
 
@@ -55,14 +77,19 @@ const ITEM_MARKS: Readonly<Record<InboxItemType, IconName>> = {
     approval: 'shield-check', decision: 'question', blocked: 'pause-circle', update: 'bell', mention: 'at',
 };
 
-/** Needs you reads by what is asked of the person (lab P4): approvals, then decisions, then what is blocked. */
-const NEEDS_YOU_TYPES = getInboxNeedsYouItemTypes().map(type => ({ type, icon: ITEM_MARKS[type], attention: type !== 'blocked' }));
+/** A notice that needs you (a failing service, a Machine about to be removed) is an alert, not blocked work. */
+const GROUP_MARKS: Readonly<Record<InboxItemType | InboxNeedsYouGroup, IconName>> = { ...ITEM_MARKS, alert: 'warning' };
+
+/** Needs you reads by what is asked of the person (lab P4): approvals, then decisions, then what is blocked, then alerts. */
+const NEEDS_YOU_TYPES = INBOX_NEEDS_YOU_GROUPS.map(type => ({ type, icon: GROUP_MARKS[type], attention: type === 'approval' || type === 'decision' }));
 
 const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     session: SessionPresentationRecord; presentationSource?: SessionListPresentationSource;
     serverId: string | null; identityDisplay: SessionListIdentityDisplay; title: string; subtitle?: string;
-    route?: string; pending: boolean; navigate: (route: string) => void; markRead: InboxModel['markRead'];
+    route?: string; pending: boolean; readUnavailableReason?: string;
+    navigate: (route: string) => void; markRead: InboxModel['markRead'];
     pluginSessionRows?: readonly InboxPluginSessionRow[]; invokePluginSessionControl?: InboxModel['invokePluginSessionControl'];
+    showDivider?: boolean;
 }>) {
     const { route, navigate, markRead, serverId } = props;
     const sessionId = props.session.id;
@@ -72,24 +99,39 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     const status = presentInboxSessionStatus(props.session, nowMs, props.presentationSource);
     return <InboxReadySessionRow session={props.session} presentationSource={props.presentationSource} identityDisplay={props.identityDisplay}
         connected={getSessionStatus(props.session, nowMs, { presentationSource: props.presentationSource }).isConnected} sessionId={sessionId} serverId={serverId}
-        title={props.title} subtitle={props.subtitle} statusWord={status.word} statusTone={status.tone} pending={props.pending} onOpen={open} onMarkRead={mark}
-        pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} />;
+        title={props.title} subtitle={props.subtitle} statusWord={status.word} statusTone={status.tone} pending={props.pending}
+        readUnavailableReason={props.readUnavailableReason} onOpen={open} onMarkRead={mark}
+        pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
 });
 
 /**
  * A row for an item no work owner draws (a stored notice, a Discussion message): the same Work row
  * anatomy as every other Inbox row (lab P4: one row for everything), opening the item's own page.
  */
+const NO_SESSION_ADDRESSES: readonly SessionAddress[] = Object.freeze([]);
+
 const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     item: InboxItem; selected: boolean; narrow: boolean; showDivider?: boolean;
     navigate: (route: string) => void; onSelectItem?: (focus: InboxItemFocus) => void;
     markOpened: InboxModel['markItemOpened'];
     /** A stored notice's one quick action, the same Dismiss every Inbox notice row carries. */
     dismissNotice: (item: InboxItem) => Promise<void>;
+    setNoticeReminder: InboxModel['setAccountNoticeReminder'];
     invokePluginSessionControl: InboxModel['invokePluginSessionControl'];
+    /** A stored notice's own recovery choices (roll back, or keep and fix forward), when it offers any. */
+    noticeEntry?: AccountNoticeArtifact;
+    noticeRecovery?: InboxModel['noticeInvestigation'];
+    /** A pending machine sign-in's answer; beneath the text on a phone's page, as the approval rows decide. */
+    confirmMachineSignIn?: InboxModel['confirmMachineSignIn'];
+    decideBelow?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const { item, navigate, onSelectItem, markOpened, dismissNotice } = props;
+    const noticeEntry = props.noticeEntry;
+    // The Session this row names its source from is demanded like a visible list row, only while the row shows.
+    const sourceSession = item.source.session;
+    const demandedSessions = React.useMemo(() => sourceSession ? [sourceSession] : NO_SESSION_ADDRESSES, [sourceSession]);
+    useSessionContentDemand(demandedSessions, { tag: 'inbox.hydrateItemSource', hydrate: 'unsettled' });
     // Lab P4 row: where it comes from, the title, what it says, and who. The excerpt is the detail
     // when the item carries one; a Discussion row without it says what happened.
     const fact = item.excerpt
@@ -108,24 +150,46 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     }, [item, navigate, onSelectItem, markOpened]);
     const dismiss = React.useCallback(async () => {
         try { await dismissNotice(item); }
-        catch { Modal.alert(t('common.error'), t('errors.unknownError')); }
+        catch (error) { alertInboxNoticeDismissalFailure(error); }
     }, [dismissNotice, item]);
-    return <InboxWorkRow testID={item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}` : `inbox.item.${item.key}`} title={item.title} facts={fact ? [fact] : []}
-        source={item.source.displayName ?? null} byline={byline}
+    // Where it comes from leads the line, unless the title already says it.
+    const source = item.sourceLabel ?? (item.source.displayName && item.source.displayName !== item.title ? item.source.displayName : null);
+    const confirmation = useMachineSignInConfirmation(item.machineSignIn, props.confirmMachineSignIn);
+    const signIn = item.machineSignIn && props.confirmMachineSignIn ? (
+        <MachineSignInAction confirmation={confirmation} onOpen={() => { void open(); }} testID={`inbox.item.${item.key}.confirm`} />
+    ) : undefined;
+    // A refused confirmation settles on its row: one line with its cause, its codes behind the row's own toggle.
+    const signInFailure = confirmation.failure ? (
+        <MachineSignInFailureLine failure={confirmation.failure} testID={`inbox.item.${item.key}.failure`} />
+    ) : undefined;
+    return <InboxWorkRow testID={item.machineSignIn ? `inbox.machine-sign-in.${item.machineSignIn.managedId}`
+        : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
+        : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={item.title}
+        facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null, fact]}
+        byline={byline}
         selected={props.selected} showDivider={props.showDivider} narrow={props.narrow}
         phase={item.phase ?? (item.view === 'needs_you' ? 'attention' : 'finished')} status={item.workStatus}
-        time={<InboxRelativeTime timestamp={item.createdAt} />}
-        mark={<Icon name={item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : ITEM_MARKS[item.type]} size={18}
+        time={item.createdAt > 0 ? <InboxRelativeTime timestamp={item.createdAt} /> : undefined}
+        // Who wrote it leads a written item (lab P4-Mp: the author's face); otherwise the item's type glyph.
+        mark={item.author?.avatar ? (
+            <Avatar id={item.author.avatar.id} imageUrl={item.author.avatar.imageUrl} size={SESSION_LIST_ROW_IDENTITY_METRICS.compact.slotSize} />
+        ) : item.workStatus?.tone === 'danger' ? (
+            // A failing item says so by its rose mark alone (InboxWorkRow keeps the word in quiet ink).
+            <WorkStatusRowMark status={item.workStatus} testIDSuffix={`inbox.item.${item.key}`} />
+        ) : <Icon name={item.focus.kind === 'execution_run' ? item.type === 'approval' ? 'hand' : 'play-circle' : GROUP_MARKS[inboxNeedsYouGroupOf(item) ?? item.type]} size={18}
             color={item.view === 'needs_you' ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />}
         trailingAccessory={item.producer === 'notice' ? (
-            <IconButton testID={`inbox.item.${item.key}.dismiss`} accessibilityLabel={t('inbox.actionOperations.dismiss')}
-                tooltip={t('inbox.actionOperations.dismiss')} iconName="x" variant="plain" size={28}
-                interactiveTargetGapPx={8}
-                onPress={dismiss} />
-        ) : undefined}
-        belowAccessory={item.pluginSessionRows?.length ? (
+            <InboxDismissRowMenu testID={`inbox.item.${item.key}.dismiss`} onDismiss={dismiss}
+                reminder={noticeEntry ? { entry: noticeEntry,
+                    onSetReminder: remindAt => props.setNoticeReminder(noticeEntry, remindAt) } : undefined} />
+        ) : props.decideBelow ? undefined : signIn}
+        belowAccessory={signInFailure || (props.decideBelow && signIn) ? <>{signInFailure}{props.decideBelow ? signIn : null}</>
+            : item.pluginSessionRows?.length ? (
             <InboxPluginSessionLines rows={item.pluginSessionRows} invoke={props.invokePluginSessionControl}
                 testID={`inbox.item.${item.key}.plugin_rows`} />
+        ) : props.noticeEntry && props.noticeRecovery ? (
+            <AccountNoticeRecoveryChoices entry={props.noticeEntry} recovery={props.noticeRecovery}
+                testID={`inbox.item.${item.key}.recovery`} />
         ) : undefined}
         onPress={open} />;
 });
@@ -138,16 +202,21 @@ function readInboxItemWorker(item: InboxItem) {
 type WorkRowSource = Readonly<{ item: InboxWorkItem; automationServerId: string | null }>;
 
 /**
- * The one non-scrolling Inbox body used by both screen and anchored popover.
- * Each host owns exactly one scroll container and supplies a callback that
- * closes transient chrome before any navigation begins.
- *
- * It draws the canonical item model (`model.items`, F4) in three views (lab P4): Needs you grouped by
- * type, Updates newest first by day, and Mentions. Rows keep their owners: a session's request keeps
- * its answer card, a run its Review, an approval its card; items no work owner draws (stored notices,
- * Discussion messages) take the same Work row. The popover shows Needs you and one line to Updates.
+ * A freshness line or state above the rows. On the page it sits in the same content column as the header,
+ * tabs and sections (a sheetless section); in a popover or pane it keeps the flat inset.
  */
-export const InboxContent = React.memo(function InboxContent(props: Readonly<{
+function FreshnessSlot(props: Readonly<{ page: boolean; children: React.ReactNode }>) {
+    return props.page ? (
+        // A quiet line under the page header, not a band: the rows it qualifies stay the page's weight.
+        <ItemGroup surface="none" header="none" style={styles.freshnessPage}>
+            <SurfaceFreshnessOnSheetProvider>{props.children}</SurfaceFreshnessOnSheetProvider>
+        </ItemGroup>
+    ) : (
+        <View style={styles.freshnessFlat}>{props.children}</View>
+    );
+}
+
+type InboxContentProps = Readonly<{
     model: InboxModel;
     onBeforeNavigate?: () => void;
     /** Popover only: opens the full Inbox from its Updates line. */
@@ -161,7 +230,10 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
      * without it (phones, the popover) a row opens its item's own page.
      */
     onSelectItem?: (focus: InboxItemFocus) => void;
-}>) {
+}>;
+
+/** Everything one Inbox view draws, as the chrome above its rows, the row sheets, and the chrome below. */
+function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     const router = useRouter();
     const { theme } = useUnistyles();
     const { model } = props;
@@ -169,23 +241,31 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
     const page = presentation === 'screen';
     const wide = useIsTablet();
     const view: InboxView = page ? (props.view ?? 'needs_you') : 'needs_you';
-    const sectionSurface = page ? 'page' : 'flat';
+    // A phone's Inbox is a browse list: its page sections lie flat on the page, still ruled.
+    const sectionSurface = page ? (wide ? 'page' : 'pageFlat') : 'flat';
     const identityDisplay = useSessionListIdentityDisplay();
 
     const navigate = React.useCallback((route: string | InboxModel['automationAttentionItems'][number]['route']) => {
         props.onBeforeNavigate?.();
         router.push(route as never);
     }, [props.onBeforeNavigate, router]);
-    const openOperation = React.useCallback((operation: Parameters<typeof openActionOperation>[0]) => {
-        props.onBeforeNavigate?.();
-        openActionOperation(operation);
-    }, [props.onBeforeNavigate]);
     const operationsByProjection = React.useMemo(() => {
         type OperationEntry = InboxModel['actionOperationEntries'][number];
         const entryByProjection = new Map<OperationEntry['operation'], OperationEntry>();
         for (const entry of model.actionOperationEntries) entryByProjection.set(entry.operation, entry);
         return entryByProjection;
     }, [model.actionOperationEntries]);
+    const operationAttempts = React.useMemo(() => new Map(model.actionOperationEntries.flatMap(entry =>
+        entry.attempts && entry.attempts.length > 1 ? [[entry.operation, entry.attempts] as const] : [])),
+    [model.actionOperationEntries]);
+    // A folded row opens its latest attempt, whose detail lists every attempt; the person has seen them all.
+    const openOperation = React.useCallback((operation: Parameters<typeof openActionOperation>[0]) => {
+        props.onBeforeNavigate?.();
+        openActionOperation(operation);
+        for (const attempt of operationAttempts.get(operation) ?? []) {
+            if (attempt !== operation) actionOperationPresentationCoordinator.acknowledgePresented(attempt);
+        }
+    }, [operationAttempts, props.onBeforeNavigate]);
     const operations = React.useMemo(
         () => model.actionOperationEntries.map((entry) => entry.operation),
         [model.actionOperationEntries],
@@ -219,12 +299,24 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
         return serverId ? [[`session:${serverId}:${candidate.sessionId}` as string, candidate] as const] : [];
     })), [model.sessionPresentation.readySessions]);
     const viewItems = React.useMemo(() => selectInboxItemsForView(model.items, view), [model.items, view]);
+    const selection = useInboxSelection(model.items, viewItems, view);
+    const pluginGroupHeads = React.useMemo(() => {
+        const heads = new Map<string, string>();
+        for (const item of viewItems) {
+            if (!item.source.pluginId) continue;
+            const sourceKey = JSON.stringify([item.source.serverId, item.source.pluginId]);
+            if (!heads.has(sourceKey)) heads.set(sourceKey, item.key);
+        }
+        return new Set(heads.values());
+    }, [viewItems]);
     const focusedRouteKey = props.focusedItem ? createInboxItemRoute(props.focusedItem).params.item : null;
     const { accountNotices, dismissAccountNotice } = model;
+    const accountNoticesById = React.useMemo(() => new Map(accountNotices.map(notice => [notice.artifact.id, notice])),
+        [accountNotices]);
     const dismissNotice = React.useCallback(async (item: InboxItem) => {
-        const entry = accountNotices.find((notice) => notice.artifact.id === item.source.id);
+        const entry = accountNoticesById.get(item.source.id);
         if (entry) await dismissAccountNotice(entry);
-    }, [accountNotices, dismissAccountNotice]);
+    }, [accountNoticesById, dismissAccountNotice]);
 
     const renderRow = (item: InboxItem, index: number, count: number) => {
         const showDivider = index < count - 1;
@@ -237,6 +329,8 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
                     spansHomes={model.spansHomes}
                     workflowServerId={model.workflowAttention.serverId}
                     automationServerId={work.automationServerId}
+                    automationItem={work.item.kind === 'automation_run' ? item : undefined}
+                    markItemOpened={work.item.kind === 'automation_run' ? model.markItemOpened : undefined}
                     settle={model.settle}
                     setReminder={model.setReminder}
                     identityDisplay={identityDisplay}
@@ -268,11 +362,13 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
                     title={ready.title}
                     subtitle={buildInboxSessionContextLine(ready, { showHome: model.spansHomes, showNeed: false, worker: readInboxItemWorker(item) })}
                     pending={model.pendingReadKeys.has(target.key)}
+                    readUnavailableReason={model.readUnavailableReasonBySessionAddress.get(target.key)}
                     route={ready.route}
                     navigate={navigate}
                     markRead={model.markRead}
                     pluginSessionRows={item.pluginSessionRows}
                     invokePluginSessionControl={model.invokePluginSessionControl}
+                    showDivider={showDivider}
                 />
             );
         }
@@ -280,12 +376,16 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
             <InboxItemRow key={item.key} item={item} narrow={!(page && wide)} showDivider={showDivider}
                 selected={focusedRouteKey !== null && createInboxItemRoute(item.focus).params.item === focusedRouteKey}
                 navigate={navigate} onSelectItem={props.onSelectItem} markOpened={model.markItemOpened} dismissNotice={dismissNotice}
-                invokePluginSessionControl={model.invokePluginSessionControl} />
+                setNoticeReminder={model.setAccountNoticeReminder}
+                invokePluginSessionControl={model.invokePluginSessionControl}
+                noticeEntry={item.producer === 'notice' ? accountNoticesById.get(item.source.id) : undefined}
+                noticeRecovery={model.noticeInvestigation}
+                confirmMachineSignIn={item.machineSignIn ? model.confirmMachineSignIn : undefined} decideBelow={page && !wide} />
         );
     };
 
     const needsYouSections = React.useMemo(() => NEEDS_YOU_TYPES
-        .map((entry) => ({ ...entry, items: viewItems.filter((item) => item.type === entry.type) }))
+        .map((entry) => ({ ...entry, items: viewItems.filter((item) => inboxNeedsYouGroupOf(item) === entry.type) }))
         .filter((entry) => entry.items.length > 0), [viewItems]);
     // Updates and Mentions read newest first under the day they arrived (lab P4 "Today").
     const daySections = React.useMemo(() => {
@@ -299,6 +399,12 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
         ].filter((entry) => entry.items.length > 0);
     }, [view, viewItems]);
 
+    // What this view itself shows. A partial or failed source is told against this, never against another
+    // view's rows: an empty Mentions tab beside a full Needs you is still a tab with nothing retained.
+    const viewHasRows = view === 'needs_you'
+        ? needsYouSections.length > 0 || model.actionOperationEntries.length > 0
+        : daySections.length > 0
+            || (view === 'updates' && (model.friendRequests.length > 0 || model.openUsageNotices.length > 0));
     const needsYouEmpty = !hasInboxNeedsYouRows(model);
     const updatesCount = countInboxUpdates(model);
     const workflowUnavailable = model.workflowAttention.available
@@ -310,75 +416,164 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
     const automationStale = automationUnavailable && model.automationAttention.phase === 'loaded'
         && model.automationAttention.runIds.length > 0;
 
-    const markAllRead = () => { void model.markRead(model.sessionPresentation.markAllReadTargets); };
-    const markAllReadAction = page ? (
+    // Incomplete is not empty: a source that could not be read (Artifacts, a followed Run) leaves this view
+    // unable to say "nothing here". The stale line or state below says so once; Retry exists where a retry does.
+    const artifactsIncomplete = model.artifactSource.phase === 'failed' || model.artifactSource.phase === 'partial';
+    const sourcesIncomplete = artifactsIncomplete || model.executionRunAttention.failed;
+    // One Retry for the view: it reads again each source that is incomplete, and only those.
+    const retryArtifacts = model.artifactSource.retry;
+    const retryRuns = model.executionRunAttention.retry;
+    const runsFailed = model.executionRunAttention.failed;
+    const sourcesRetry = sourcesIncomplete ? { label: t('common.retry'), onPress: () => {
+        if (artifactsIncomplete) retryArtifacts();
+        if (runsFailed) retryRuns();
+    } } : undefined;
+    const sourcesComplete = model.artifactSource.phase === 'current' && !model.executionRunAttention.failed;
+
+    const markAllReadDisabled = model.markAllPending || Boolean(model.markAllReadUnavailableReason);
+    const markAllRead = () => {
+        if (!markAllReadDisabled) void model.markRead(model.sessionPresentation.markAllReadTargets);
+    };
+    const markAllReadControl = page ? (
         <SectionActionButton
             testID="inbox.ready.mark_all_read"
             title={t('inbox.markAllRead')}
             icon="checks"
-            disabled={model.markAllPending}
+            disabled={markAllReadDisabled}
+            accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
             onPress={markAllRead}
         />
     ) : (
-        <Pressable
+        <HappierPressable
             testID="inbox.ready.mark_all_read"
             accessibilityRole="button"
             accessibilityLabel={t('inbox.markAllRead')}
-            accessibilityState={{ disabled: model.markAllPending }}
-            disabled={model.markAllPending}
-            hitSlop={Platform.select({ ios: 15, default: 17 })}
+            
+            disabled={markAllReadDisabled}
+            accessibilityHint={model.markAllReadUnavailableReason ?? undefined}
             onPress={markAllRead}
             style={({ pressed }) => [
                 styles.sectionAction,
                 pressed ? styles.sectionActionPressed : null,
-                model.markAllPending ? styles.sectionActionDisabled : null,
+                markAllReadDisabled ? styles.sectionActionDisabled : null,
             ]}
         >
             <Text style={styles.sectionActionLabel}>{t('inbox.markAllRead')}</Text>
-        </Pressable>
+        </HappierPressable>
+    );
+    const markAllReadAction = (
+        <Tooltip label={model.markAllReadUnavailableReason ?? t('inbox.markAllRead')}>
+            {markAllReadControl}
+        </Tooltip>
     );
 
     const renderEmpty = (title: string, subtitle: string, scene: HappierSceneId) => (page ? (
         // A sheetless page section, so the state sits in the page's content column.
         <ItemGroup surface="none">
-            <EmptyState testID="inbox.empty" layout="page" scene={scene} title={title} subtitle={subtitle} />
+            <InboxEmptyFocus title={title}><EmptyState testID="inbox.empty" layout="page" scene={scene} title={title} subtitle={subtitle} /></InboxEmptyFocus>
         </ItemGroup>
     ) : (
         <View style={styles.emptyContainer}>
-            <EmptyState testID="inbox.empty" scene={scene} title={title} subtitle={subtitle} />
+            <InboxEmptyFocus title={title}><EmptyState testID="inbox.empty" scene={scene} title={title} subtitle={subtitle} /></InboxEmptyFocus>
         </View>
     ));
 
-    const loading = model.isLoading && !model.hasPrimaryAttention;
+    const loading = model.isLoading && !viewHasRows;
     const typeCount = (count: number) => <Text style={styles.count}>{count}</Text>;
 
-    return (
-        <View testID="inbox.content" style={styles.container}>
-            {model.artifactSource.phase === 'failed' || model.artifactSource.phase === 'partial' ? (
-                <View style={page ? styles.freshnessPage : styles.freshnessFlat}>
-                    {model.hasPrimaryAttention ? (
-                        <SurfaceFreshnessLine testID="inbox.artifacts_stale" reason={t('inbox.work.stale.reason')}
-                            action={{ label: t('common.retry'), onPress: model.artifactSource.retry }} />
-                    ) : (
+    const segments = React.useMemo(() => buildInboxRowSegments(view === 'needs_you'
+        ? needsYouSections.map((section) => ({ key: `type:${section.type}`, items: section.items }))
+        : daySections.map((section) => ({ key: `day:${section.key}`, items: section.items })), segmentSize),
+    [daySections, needsYouSections, segmentSize, view]);
+    const renderSegment = (segment: InboxRowSegment) => {
+        const sectionIndex = segment.sectionIndex;
+        const virtualizedSegment = segment.first && segment.last ? undefined : { first: segment.first, last: segment.last };
+        const rows = segment.items.map((item, index) => {
+            const row = <InboxRowSelectionScope key={item.key} store={selection} item={item}>{renderRow(item, segment.start + index, segment.total)}</InboxRowSelectionScope>;
+            return item.source.pluginId && pluginGroupHeads.has(item.key)
+                ? <InboxPluginAvailability key={item.key} serverId={item.source.serverId} pluginId={item.source.pluginId}
+                    displayName={item.source.displayName}>{row}</InboxPluginAvailability>
+                : row;
+        });
+        if (view === 'needs_you') {
+            const section = needsYouSections[sectionIndex]!;
+            return (
+                <InboxSection
+                    key={segment.key}
+                    testID={segment.first ? `inbox.type.${section.type}` : `inbox.type.${section.type}:${segment.start}`}
+                    title={segment.first ? t(`inbox.work.types.${section.type}`) : undefined}
+                    surface={sectionSurface}
+                    spacingBefore={segment.first && sectionIndex > 0 ? 'separated' : undefined}
+                    leading={page && segment.first ? (
+                        <Icon name={section.icon} size={16}
+                            color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
+                    ) : undefined}
+                    meta={page && segment.first ? typeCount(section.items.length) : undefined}
+                    virtualizedSegment={virtualizedSegment}
+                >
+                    {rows}
+                </InboxSection>
+            );
+        }
+        const section = daySections[sectionIndex]!;
+        return (
+            <InboxSection
+                key={segment.key}
+                testID={segment.first ? `inbox.day.${section.key}` : `inbox.day.${section.key}:${segment.start}`}
+                title={segment.first ? section.title : undefined}
+                surface={sectionSurface}
+                spacingBefore={segment.first && sectionIndex > 0 ? 'separated' : undefined}
+                rightAccessory={segment.first && sectionIndex === 0 && view === 'updates' && model.sessionPresentation.markAllReadTargets.length > 0
+                    ? markAllReadAction : undefined}
+                virtualizedSegment={virtualizedSegment}
+            >
+                {rows}
+            </InboxSection>
+        );
+    };
+
+    const before = (
+        <>
+            {sourcesIncomplete ? (
+                viewHasRows ? (
+                    <FreshnessSlot page={page}>
+                        {/* The cause's own mark: a refresh arrow beside the Retry link read as a second Retry. */}
+                        <SurfaceFreshnessLine testID="inbox.artifacts_stale" reason={t('inbox.work.stale.sources')}
+                            glyph="warning" action={sourcesRetry} />
+                    </FreshnessSlot>
+                ) : page ? (
+                    // Nothing retained here: the page's own state block in its column, never a lone strip over blank space.
+                    <ItemGroup surface="none" header="none">
+                        <EmptyState testID="inbox.artifacts_unavailable" layout="page" scene="homeOffline"
+                            title={t('inbox.work.stale.sourcesTitle')} subtitle={t('inbox.work.stale.sources')}
+                            primaryAction={sourcesRetry && { ...sourcesRetry, testID: 'inbox.artifacts_retry' }} />
+                    </ItemGroup>
+                ) : (
+                    <FreshnessSlot page={page}>
                         <SurfaceStateCard testID="inbox.artifacts_unavailable" kind="unavailable" size="line"
-                            title={t('common.error')} reason={t('inbox.work.stale.reason')}
-                            action={{ label: t('common.retry'), onPress: model.artifactSource.retry, testID: 'inbox.artifacts_retry' }} />
-                    )}
-                </View>
-            ) : null}
+                            title={t('inbox.work.stale.sourcesTitle')} reason={t('inbox.work.stale.sources')}
+                            action={sourcesRetry && { ...sourcesRetry, testID: 'inbox.artifacts_retry' }} />
+                    </FreshnessSlot>
+                )
+            ) : loading || !model.isLoading ? null : (
+                // Rows already read stay put while the rest arrives; one quiet line says the list is not whole yet.
+                <FreshnessSlot page={page}>
+                    <SurfaceFreshnessLine testID="inbox.loading_rest" busy reason={t('inbox.work.loadingRest')} />
+                </FreshnessSlot>
+            )}
             {view === 'needs_you' ? (
                 <>
                     {workflowStale ? (
-                        <View style={page ? styles.freshnessPage : styles.freshnessFlat}>
+                        <FreshnessSlot page={page}>
                             <SurfaceFreshnessLine
                                 testID="inbox.workflow_stale"
                                 asOf={model.workflowAttention.knownAt}
                                 reason={t('inbox.work.stale.reason')}
                                 action={{ label: t('inbox.work.stale.retry'), onPress: model.workflowAttention.retry }}
                             />
-                        </View>
+                        </FreshnessSlot>
                     ) : workflowUnavailable ? (
-                        <View style={page ? styles.freshnessPage : styles.freshnessFlat}>
+                        <FreshnessSlot page={page}>
                             <SurfaceStateCard
                                 testID="inbox.workflow_unavailable"
                                 kind="unavailable"
@@ -387,46 +582,39 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
                                 reason={t('inbox.work.stale.reason')}
                                 action={{ label: t('inbox.work.stale.retry'), onPress: model.workflowAttention.retry, testID: 'inbox.workflow_retry' }}
                             />
-                        </View>
+                        </FreshnessSlot>
                     ) : null}
 
                     {automationStale ? (
-                        <View style={page ? styles.freshnessPage : styles.freshnessFlat}>
+                        <FreshnessSlot page={page}>
                             <SurfaceFreshnessLine testID="inbox.automation_stale"
                                 asOf={model.automationAttention.knownAt} reason={t('inbox.work.stale.reason')}
                                 action={{ label: t('common.retry'), onPress: model.automationAttention.retry }} />
-                        </View>
+                        </FreshnessSlot>
                     ) : automationUnavailable ? (
-                        <View style={page ? styles.freshnessPage : styles.freshnessFlat}>
+                        <FreshnessSlot page={page}>
                             <SurfaceStateCard testID="inbox.automation_unavailable" kind="unavailable" size="line"
                                 title={t('automations.session.failedToLoad')} reason={t('inbox.work.stale.reason')}
                                 action={{ label: t('common.retry'), onPress: model.automationAttention.retry, testID: 'inbox.automation_retry' }} />
-                        </View>
+                        </FreshnessSlot>
                     ) : null}
 
-                    {needsYouSections.map((section, index) => (
-                        <InboxSection
-                            key={section.type}
-                            testID={`inbox.type.${section.type}`}
-                            title={t(`inbox.work.types.${section.type}`)}
-                            surface={sectionSurface}
-                            spacingBefore={index > 0 ? 'separated' : undefined}
-                            leading={page ? (
-                                <Icon name={section.icon} size={16}
-                                    color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
-                            ) : undefined}
-                            meta={page ? typeCount(section.items.length) : undefined}
-                        >
-                            {section.items.map((item, rowIndex) => renderRow(item, rowIndex, section.items.length))}
-                        </InboxSection>
-                    ))}
-
+                </>
+            ) : null}
+        </>
+    );
+    const after = (
+        <>
+            {view === 'needs_you' ? (
+                <>
                     {operations.length > 0 ? (
                         <InboxSection testID="inbox.section.operations" title={t('inbox.actionOperations.sections.needsAttention')}
                             surface={sectionSurface} spacingBefore={needsYouSections.length > 0 ? 'separated' : undefined}>
                             <ActionOperationRows
                                 operations={operations}
+                                attempts={operationAttempts}
                                 presentation="inbox"
+                                narrow={!wide}
                                 onOpenOperation={openOperation}
                                 onDismissOperation={resolveOperation}
                             />
@@ -434,73 +622,63 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
                     ) : null}
 
                     {model.automationAttention.hasMore ? (
-                        <InboxSection testID="inbox.section.automations" title={t('navigation.automations')} surface={sectionSurface}>
-                            <SectionActionButton testID="inbox.automation_more" icon="caret-down"
-                                title={model.automationAttention.loadMoreFailed ? t('common.retry') : t('automations.detail.loadMoreRuns')}
-                                disabled={model.automationAttention.loadingMore} onPress={model.automationAttention.loadMore} />
-                        </InboxSection>
+                        <SectionActionButton testID="inbox.automation_more" icon="caret-down"
+                            title={model.automationAttention.loadMoreFailed ? t('common.retry') : t('automations.detail.loadMoreRuns')}
+                            disabled={model.automationAttention.loadingMore} onPress={model.automationAttention.loadMore} />
                     ) : null}
 
                     {!page && updatesCount > 0 ? (
                         <View style={needsYouSections.length > 0 ? styles.moreLines : undefined}>
-                            <Pressable
+                            <HappierPressable
                                 testID="inbox.popover.updates"
                                 accessibilityRole="button"
-                                onPress={props.onOpenInbox}
+                                onPress={() => props.onOpenInbox?.()}
                                 style={({ pressed }) => [styles.moreLine, pressed ? styles.sectionActionPressed : null]}
                             >
                                 <Text style={styles.moreLabel}>{t('inbox.work.popover.updates', { count: updatesCount })}</Text>
                                 <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
-                            </Pressable>
-                        </View>
-                    ) : null}
-
-                    {loading ? (
-                        <View style={styles.loadingContainer}>
-                            <ActivitySpinner size="large" color={theme.colors.text.secondary} />
+                            </HappierPressable>
                         </View>
                     ) : null}
 
                     {model.showCaughtUp && !automationUnavailable && needsYouEmpty && page
                         // Nothing anywhere: the page's calm caught-up state.
                         ? renderEmpty(t('inbox.emptyTitle'), t('inbox.emptyDescription'), 'inboxZero')
-                        : model.artifactSource.phase === 'current' && !model.isLoading && !workflowUnavailable && !automationUnavailable && needsYouEmpty && (page || updatesCount === 0)
+                        : sourcesComplete && !model.isLoading && !workflowUnavailable && !automationUnavailable && needsYouEmpty && (page || updatesCount === 0)
                             ? renderEmpty(t('inbox.work.empty.title'), t('inbox.work.empty.description'), 'inboxZero')
                             : null}
                 </>
             ) : (
                 <>
-                    {daySections.map((section, index) => (
-                        <InboxSection
-                            key={section.key}
-                            testID={`inbox.day.${section.key}`}
-                            title={section.title}
-                            surface={sectionSurface}
-                            spacingBefore={index > 0 ? 'separated' : undefined}
-                            rightAccessory={index === 0 && view === 'updates' && model.sessionPresentation.markAllReadTargets.length > 0
-                                ? markAllReadAction : undefined}
-                        >
-                            {section.items.map((item, rowIndex) => renderRow(item, rowIndex, section.items.length))}
-                        </InboxSection>
-                    ))}
 
-                    {view === 'updates' && notices.machines.length > 0 ? (
+                    {view === 'updates' && (notices.machines.length > 0 || model.machineReachabilityEntries.length > 0) ? (
                         <InboxSection testID="inbox.section.machines" title={t('settings.machines')}
                             surface={sectionSurface} spacingBefore={daySections.length > 0 ? 'separated' : undefined}>
                             {notices.machines.map(({ entry, notice }) => (
                                 <MachineVitalsNoticeInboxRow key={entry.artifact.id} entry={entry} notice={notice}
-                                    navigate={navigate}
+                                    navigate={navigate} narrow={!wide}
                                     onDismiss={model.dismissUsageNotice} />
+                            ))}
+                            {model.machineReachabilityEntries.map((entry, index) => (
+                                <InboxWorkRow key={entry.key} testID={`inbox.machine.${entry.machineId}`}
+                                    title={entry.name ?? t('common.machine')} phase="finished" narrow={!wide}
+                                    facts={[entry.reachability === 'reachable' ? t('settingsOverview.machineOnline')
+                                        : entry.reachability === 'unreachable' ? t('settingsOverview.machineUnreachableFromHome') : t('common.unknown'),
+                                        ...(entry.expectedDuring === 'reboot' ? [t('machineDetailPage.security.restartingReason')] : [])]}
+                                    mark={<Icon name="desktop" size={18} color={theme.colors.text.secondary} />}
+                                    showDivider={index < model.machineReachabilityEntries.length - 1}
+                                    onPress={() => navigate(machinePageHref({ door: 'rail',
+                                        target: { machineId: entry.machineId, serverId: entry.serverId } }))} />
                             ))}
                         </InboxSection>
                     ) : null}
 
                     {view === 'updates' && notices.usage.length > 0 ? (
                         <InboxSection testID="inbox.section.usage" title={t('settings.usage')}
-                            surface={sectionSurface} spacingBefore={daySections.length > 0 || notices.machines.length > 0 ? 'separated' : undefined}>
+                            surface={sectionSurface} spacingBefore={daySections.length > 0 || notices.machines.length > 0 || model.machineReachabilityEntries.length > 0 ? 'separated' : undefined}>
                             {notices.usage.map((entry) => (
                                 <UsageNoticeInboxRow key={entry.artifact.id} entry={entry}
-                                    onOpen={openUsage}
+                                    onOpen={openUsage} narrow={!wide}
                                     onDismiss={model.dismissUsageNotice} />
                             ))}
                         </InboxSection>
@@ -510,7 +688,7 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
                         <InboxSection
                             testID="inbox.section.friends"
                             title={t('inbox.friendRequests')}
-                            spacingBefore={daySections.length > 0 || model.openUsageNotices.length > 0 ? 'separated' : undefined}
+                            spacingBefore={daySections.length > 0 || model.openUsageNotices.length > 0 || model.machineReachabilityEntries.length > 0 ? 'separated' : undefined}
                             surface={sectionSurface}
                         >
                             {model.friendRequests.map((friend) => (
@@ -527,23 +705,180 @@ export const InboxContent = React.memo(function InboxContent(props: Readonly<{
                         </InboxSection>
                     ) : null}
 
-                    {model.artifactSource.phase === 'current' && !loading && view === 'updates' && daySections.length === 0 && model.friendRequests.length === 0 && model.openUsageNotices.length === 0
+                    {sourcesComplete && !loading && view === 'updates' && daySections.length === 0 && model.friendRequests.length === 0 && model.openUsageNotices.length === 0 && model.machineReachabilityEntries.length === 0
                         ? renderEmpty(t('inbox.work.updatesEmpty.title'), t('inbox.work.updatesEmpty.description'), 'agentFinished')
                         : null}
-                    {model.artifactSource.phase === 'current' && !loading && view === 'mentions' && daySections.length === 0
+                    {sourcesComplete && !loading && view === 'mentions' && daySections.length === 0
                         ? renderEmpty(t('inbox.work.mentionsEmpty.title'), t('inbox.work.mentionsEmpty.description'), 'inboxZero')
                         : null}
                 </>
             )}
-        </View>
+            {loading ? (
+                <View style={styles.loadingContainer}>
+                    <ActivitySpinner size="large" color={theme.colors.text.secondary} />
+                </View>
+            ) : null}
+        </>
+    );
+    // The page pins its bar over the list's bottom (nothing moves when a row is picked); a host that owns the scroll
+    // (the popover) keeps it above the rows.
+    const selectionBar = (placement: 'inline' | 'pinned') => <InboxSelectionBar store={selection} model={model} placement={placement} />;
+    return { before, after, segments, renderSegment, focusedRouteKey, selection, selectionBar };
+}
+
+type InboxRowSegment = Readonly<{
+    key: string;
+    sectionIndex: number;
+    items: readonly InboxItem[];
+    /** The first row's index in its section, and the section's row count (dividers, selection). */
+    start: number;
+    total: number;
+    first: boolean;
+    last: boolean;
+}>;
+
+/**
+ * A long section's sheet cut into runs, so a windowed host mounts only the runs near its viewport
+ * (`ItemGroup virtualizedSegment`). A host that draws everything passes no limit: one run per section.
+ */
+function buildInboxRowSegments(sections: ReadonlyArray<Readonly<{ key: string; items: readonly InboxItem[] }>>, segmentSize: number): readonly InboxRowSegment[] {
+    return sections.flatMap((section, sectionIndex) => {
+        const segments: InboxRowSegment[] = [];
+        for (let start = 0; start < section.items.length; start += segmentSize) {
+            segments.push({ key: `${section.key}:${start}`, sectionIndex, items: section.items.slice(start, start + segmentSize),
+                start, total: section.items.length, first: start === 0, last: start + segmentSize >= section.items.length });
+        }
+        return segments;
+    });
+}
+
+/** The row whose item is open beside the list, by its route key; `null` when none is open. */
+function readFocusedSegmentIndex(segments: readonly InboxRowSegment[], focusedRouteKey: string | null): number {
+    if (focusedRouteKey === null) return -1;
+    return segments.findIndex((segment) => segment.items.some((item) => createInboxItemRoute(item.focus).params.item === focusedRouteKey));
+}
+
+// Moving the selection by keyboard keeps its row in view; `nearest` leaves the list where it is when
+// the row is already visible, and an instant move is right for a repeated key press.
+function scrollFocusedRowIntoView(root: ParentNode | null | undefined): boolean {
+    const row = root?.querySelector?.('[aria-current="page"]') as { scrollIntoView?: (options: { block: 'nearest' }) => void } | null | undefined;
+    if (!row?.scrollIntoView) return false;
+    row.scrollIntoView({ block: 'nearest' });
+    return true;
+}
+
+/**
+ * The non-scrolling Inbox body for a host that already owns its scroll container.
+ * Each host owns exactly one scroll container and supplies a callback that closes transient chrome
+ * before any navigation begins.
+ *
+ * It draws the canonical item model (`model.items`, F4) in three views (lab P4): Needs you grouped by
+ * type, Updates newest first by day, and Mentions. Rows keep their owners: a session's request keeps
+ * its answer card, a run its Review, an approval its card; items no work owner draws (stored notices,
+ * Discussion messages) take the same Work row. The popover shows Needs you and one line to Updates.
+ */
+export const InboxContent = React.memo(function InboxContent(props: InboxContentProps) {
+    const parts = useInboxContentParts(props, Number.POSITIVE_INFINITY);
+    const contentRef = React.useRef<View>(null);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || parts.focusedRouteKey === null) return;
+        scrollFocusedRowIntoView(contentRef.current as unknown as ParentNode | null);
+    }, [parts.focusedRouteKey]);
+    return (
+        <CollectionRowSelectionScope store={parts.selection}><View ref={contentRef} testID="inbox.content" style={styles.container}>
+            {parts.selectionBar('inline')}
+            {parts.before}
+            {parts.segments.map(parts.renderSegment)}
+            {parts.after}
+        </View></CollectionRowSelectionScope>
     );
 });
+
+/** Rows per windowed run: a few rows' height, so a run mounts with the viewport, not with the section. */
+const INBOX_SEGMENT_ROWS = 8;
+
+/**
+ * The shared windowed Inbox: page chrome uses VirtualizedItemList; a popover keeps its floating
+ * presentation and supplies its existing scroll geometry and edge-cue handlers to VirtualizedList.
+ * Headers and footers stay in that one scroll viewport; only nearby runs of rows mount.
+ */
+export const InboxContentList = React.memo(function InboxContentList(props: InboxContentProps & Readonly<{
+    testID: string;
+    header: React.ReactNode;
+    pageColumn?: React.ComponentProps<typeof VirtualizedItemList>['pageColumn'];
+    scrollProps?: FloatingOverlayScrollProps;
+}>) {
+    const parts = useInboxContentParts(props, INBOX_SEGMENT_ROWS);
+    const listRef = React.useRef<VirtualizedListRef | null>(null);
+    const { segments, focusedRouteKey } = parts;
+    const revealSelectionRow = React.useCallback((key: string) => {
+        const index = segments.findIndex(segment => segment.items.some(item => item.key === key));
+        if (index >= 0) void listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+    }, [segments]);
+    const scrollSourceRef = React.useRef({
+        getScrollableNode: () => listRef.current?.getScrollableNode?.(),
+    });
+    const onPopoverLoad = React.useCallback(() => {
+        // Legend's web viewport reports content geometry on scroll, not onContentSizeChange.
+        // Seed the floating surface's existing edge cues when its first window has laid out.
+        if (Platform.OS !== 'web') return;
+        const node = listRef.current?.getScrollableNode?.();
+        if (node && typeof node === 'object' && 'scrollWidth' in node && 'scrollHeight' in node
+            && typeof node.scrollWidth === 'number' && typeof node.scrollHeight === 'number') {
+            props.scrollProps?.onContentSizeChange?.(node.scrollWidth, node.scrollHeight);
+        }
+    }, [props.scrollProps]);
+    React.useEffect(() => {
+        if (Platform.OS !== 'web' || focusedRouteKey === null) return;
+        const list = listRef.current;
+        if (scrollFocusedRowIntoView(list?.getScrollableNode?.() as ParentNode | null | undefined)) return;
+        // The row is outside the mounted window: bring its run in first.
+        const index = readFocusedSegmentIndex(segments, focusedRouteKey);
+        if (index >= 0) void list?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
+    }, [focusedRouteKey, segments]);
+    const renderItem = React.useCallback(({ item }: Readonly<{ item: InboxRowSegment }>) => parts.renderSegment(item),
+        // Rows read the whole Inbox model; a mounted run redraws when this host does, as the full page did.
+        [parts.renderSegment]);
+    const listProps = {
+        testID: props.testID,
+        data: segments,
+        keyExtractor: segmentKey,
+        renderItem,
+        extraData: parts.renderSegment,
+        ListHeaderComponent: <>{props.header}{props.presentation === 'popover' ? parts.selectionBar('inline') : null}{parts.before}</>,
+        ListFooterComponent: <View style={styles.listFooter}>{parts.after}{props.presentation === 'popover' ? null : <SelectionActionBarReserve store={parts.selection} />}</View>,
+        estimatedItemSize: INBOX_SEGMENT_ROWS * 64,
+        recycleItems: true,
+    };
+    if (props.presentation === 'popover') {
+        return <CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><PopoverScrollSourceProvider scrollSourceRef={scrollSourceRef}>
+            <VirtualizedList<InboxRowSegment> {...listProps} {...props.scrollProps} ref={listRef} onLoad={onPopoverLoad} />
+        </PopoverScrollSourceProvider></CollectionRowSelectionScope>;
+    }
+    return <CollectionRowSelectionScope store={parts.selection} onReveal={revealSelectionRow}><View style={styles.page}>
+        <VirtualizedItemList<InboxRowSegment> {...listProps} ref={listRef} pageColumn={props.pageColumn} />
+        {parts.selectionBar('pinned')}
+    </View></CollectionRowSelectionScope>;
+});
+
+function InboxEmptyFocus({ title, children }: React.PropsWithChildren<{ title: string }>) {
+    const ref = usePrimaryFocusReturn(useInboxEmptyFocusRequest(), useLayoutPresentationActive());
+    return <View ref={ref} tabIndex={-1} accessible accessibilityRole="header" accessibilityLabel={title}>{children}</View>;
+}
+
+const segmentKey = (segment: InboxRowSegment) => segment.key;
 
 const styles = StyleSheet.create((theme) => ({
     container: {
         width: '100%',
         flexGrow: 1,
         paddingBottom: theme.space.s16,
+    },
+    listFooter: {
+        paddingBottom: theme.space.s16,
+    },
+    page: {
+        flex: 1,
     },
     emptyContainer: {
         flexGrow: 1,

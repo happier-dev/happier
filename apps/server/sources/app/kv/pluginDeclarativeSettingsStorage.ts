@@ -7,7 +7,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { buildPluginDeclarativeSettingsPhysicalKey } from "./accountScopedKv";
 import {
     mutateReservedAccountScopedKvRowInTx,
-    readReservedAccountScopedKvRowInTx,
+    readReservedAccountScopedKvRowInSnapshot,
     readReservedAccountScopedKvRowMutationConflict,
     type ReservedAccountScopedKvRowDomain,
     type ReservedAccountScopedKvRowMutationResult,
@@ -40,6 +40,8 @@ export type PluginDeclarativeSettingsMutationResult = ReservedAccountScopedKvRow
 const pluginDeclarativeSettingsDomain: ReservedAccountScopedKvRowDomain<PluginDeclarativeSettingsEnvelope> =
     Object.freeze({
         label: "Plugin declarative Settings",
+        // The CLI exposes absent Settings as defaults at revision 0.
+        initialRevision: 1,
         // A stored record may predate the current ciphertext bound and must
         // stay readable; a new candidate must satisfy the writer grammar.
         parseStoredEnvelope: (value: unknown) => {
@@ -65,7 +67,7 @@ export async function readPluginDeclarativeSettingsInTx(
     tx: Tx,
     input: Readonly<{ accountId: string; pluginId: string }>,
 ): Promise<PluginDeclarativeSettingsReadResult> {
-    return await readReservedAccountScopedKvRowInTx(tx, {
+    return await readReservedAccountScopedKvRowInSnapshot(tx, {
         accountId: input.accountId,
         physicalKey: buildPluginDeclarativeSettingsPhysicalKey(input.pluginId),
         domain: pluginDeclarativeSettingsDomain,
@@ -75,8 +77,10 @@ export async function readPluginDeclarativeSettingsInTx(
 export async function readPluginDeclarativeSettings(
     input: Readonly<{ accountId: string; pluginId: string }>,
 ): Promise<PluginDeclarativeSettingsReadResult> {
-    return await inReadSnapshot(async (tx) =>
-        await readPluginDeclarativeSettingsInTx(tx, input));
+    return await inReadSnapshot(
+        tx => readPluginDeclarativeSettingsInTx(tx, input),
+        { singleStatementRead: true },
+    );
 }
 
 export async function mutatePluginDeclarativeSettingsInTx(

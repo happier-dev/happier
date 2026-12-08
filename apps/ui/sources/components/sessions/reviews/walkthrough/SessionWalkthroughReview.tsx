@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -7,11 +8,13 @@ import { SessionAgentPendingPrompts } from '@/components/sessions/agents/list/Se
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WalkthroughPhase } from '@/components/sessions/files/walkthrough/walkthroughReading';
 import { ReviewFindingDecisionControl, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { findCommentForFinding, readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
 import { useReviewSeverityColorResolver } from '@/components/sessions/reviews/findings/useReviewSeverityColors';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -22,6 +25,8 @@ import { useSessionAgentActivityRoster } from '@/hooks/session/useSessionAgentAc
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import type { WalkthroughFindingView } from './reviewWalkthroughOverlay';
 import type { WalkthroughReviewState } from './useWalkthroughReview';
@@ -75,7 +80,7 @@ export function useSessionWalkthroughReviewPresentation(params: Readonly<{
         if (!review || !scope || !sessionId) return null;
         const snapshot = review.comments[review.reviewRunIds.indexOf(view.runId)];
         const comment = snapshot ? findCommentForFinding(snapshot.comments, view.finding, view.runId) : null;
-        const decision = comment ? readReviewFindingDecision(snapshot?.pending[comment.id] ?? comment.reviewTriageStatus) : 'undecided';
+        const decision = comment ? readReviewFindingDecision(comment.reviewTriageStatus, comment.state, snapshot?.pending[comment.id]) : 'undecided';
         return (
             <ReviewFindingDecisionControl
                 testIDPrefix={`walkthrough-finding-triage:${view.findingId}`}
@@ -83,7 +88,15 @@ export function useSessionWalkthroughReviewPresentation(params: Readonly<{
                 disabled={!comment}
                 onDecide={(next: ReviewFindingDecision) => {
                     if (!comment) return;
-                    fireAndForget(decideReviewRunFinding({ scope, sessionId, runId: view.runId, commentId: comment.id, decision: next }), { tag: 'SessionWalkthroughReview.decide' });
+                    fireAndForget(decideReviewRunFinding({ scope, sessionId, runId: view.runId,
+                        ...(comment.reviewId ? { reviewId: comment.reviewId } : {}), commentId: comment.id, decision: next }).catch(error => {
+                        const failure = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+                        const presentation = failure ? presentActionExecutionFailure(failure, t('runPage.review.couldNotSaveChoice')) : null;
+                        alertActionFailure({ reason: presentation?.reason ?? t('runPage.review.couldNotSaveChoice'), code: failure?.errorCode ?? null,
+                            requestId: failure?.requestId, context: Object.fromEntries(presentation?.technicalDetails
+                                .filter(detail => detail.key !== 'code' && detail.key !== 'requestId')
+                                .map(detail => [detail.key, detail.value]) ?? []) });
+                    }), { tag: 'SessionWalkthroughReview.decide' });
                 }}
             />
         );
@@ -95,7 +108,16 @@ export function useSessionWalkthroughReviewPresentation(params: Readonly<{
         const reviewedAt = review.reviewedAtMs ? formatAsOfTime(review.reviewedAtMs) : null;
         const seeded = review.narrationMode === 'seeded_narrator';
         const reviewers = summary.engineLabels.join(t('reviewWalkthrough.and'));
-        const readNotice = summary.state === 'unavailable' ? (
+        const failures = Object.entries(review.failureByRunId ?? {});
+        const readNotice = failures.length > 0 ? <>{failures.map(([runId, failure]) => {
+            const presentation = presentActionExecutionFailure(failure);
+            return <SurfaceStateCard key={runId} kind="error" size="line"
+                title={review.reviewerLabelByRunId[runId] ?? t('common.error')} reason={presentation.reason}
+                diagnosticCode={failure.errorCode}
+                diagnosticDetail={presentation.technicalDetails.filter(detail => detail.key !== 'code')
+                    .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
+                action={{ label: t('common.retry'), onPress: () => { fireAndForget(review.retry(), { tag: 'SessionWalkthroughReview.retry' }); } }} />;
+        })}</> : summary.state === 'unavailable' ? (
             <AttentionBanner presentation="strip" testID="walkthrough-review-read-unavailable" tone="warning"
                 title={t('common.requestFailed')}
                 action={{ testID: 'walkthrough-review-read-retry', label: t('common.retry'),
@@ -117,9 +139,13 @@ export function useSessionWalkthroughReviewPresentation(params: Readonly<{
                 } : null}
             />
         ) : null;
+        const continuedComments = review.comments.find(comments => comments.cursor);
         const notice = <>
             {scope && sessionId ? <WalkthroughReviewPendingInputs scope={scope} sessionId={sessionId} runIds={review.reviewRunIds} /> : null}
             {readNotice}
+            {continuedComments ? <TextLinkButton testID="walkthrough-review-load-more-comments" disabled={continuedComments.loadingMore}
+                label={t(continuedComments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
+                onPress={() => fireAndForget(continuedComments.loadMore(), { tag: 'SessionWalkthroughReview.loadMoreComments' })} /> : null}
         </>;
         const findingsOnlyHandover = review.progress.narration?.kind === 'narrator_writing' ? review.progress.narration.narrator : null;
         const slots = buildWalkthroughReviewSlots({

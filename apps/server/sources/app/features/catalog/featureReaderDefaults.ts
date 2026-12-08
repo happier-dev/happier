@@ -1,6 +1,6 @@
 import { DEFAULT_LOCAL_SERVICE_PREVIEW_TOKEN_TTL_MS } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
 import { DEFAULT_MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES, MACHINE_TRANSFER_SERVER_ROUTED_MAX_BYTES_HARD_MAX } from '@happier-dev/protocol/features/payload/capabilities/machineTransferCapabilities';
-import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_BINARY_HEADER_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_CONCURRENT_SUBSTREAMS, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAMED_MESSAGE_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES, MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET_HARD_MAX, MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES_HARD_MAX } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
+import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_BINARY_HEADER_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAMED_MESSAGE_BYTES, DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES, MACHINE_TUNNEL_SERVER_ROUTED_MAX_FRAME_BYTES_HARD_MAX } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { PET_PACKAGE_LIMITS_V1 } from '@happier-dev/protocol/pets/constants';
 import { PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1, PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { type FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -42,13 +42,15 @@ const OFF = { type: 'boolean', default: false } as const;
 const LIVE_STREAM_CAP = { type: 'int', bounds: { min: 1 }, ...AT_STARTUP } as const;
 
 export const FEATURE_READER_DEFAULTS = {
+    communityIndexEnabled: { ...OFF, ...HOME },
     accountPublicProfilesEnabled: { ...ON, ...HOME },
     machinesPoolsEnabled: { ...ON, ...HOME },
     teamsEnabled: { ...ON, ...HOME },
     teamsCredentialResourcesEnabled: { ...ON, ...HOME },
     teamsCredentialResourcesExternalApiEnabled: { ...ON, ...HOME },
-    automationsEnabled: { ...ON, ...HOME },
-    workflowsEnabled: { ...ON, ...HOME },
+    workflowsEnabled: { ...ON, ...HOME, aliases: ['HAPPIER_FEATURE_AUTOMATIONS__ENABLED'] },
+    deploymentsEnabled: { ...ON, ...HOME },
+    botsEnabled: { ...ON, ...HOME },
 
     artifactRevisionRetentionCount: {
         type: 'int', default: 10, bounds: { min: 0 }, ...POLICY,
@@ -58,6 +60,16 @@ export const FEATURE_READER_DEFAULTS = {
         type: 'int', bounds: { min: 0 }, ...POLICY,
         description: 'Optional byte cap for an ordinary Artifact stored header, body and retained bodies; unset means unlimited.',
     },
+    plansEnabled: { type: 'boolean', default: true, sensitivity: 'plain', apply: 'live', editable: 'home' },
+    supporterEnabled: { type: 'boolean', default: true, sensitivity: 'plain', apply: 'live', editable: 'home' },
+    plansConfig: { type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home',
+        description: 'Deployment catalog defining paid plans, grace, Team limits and supporter offers. Existing Home catalog values still apply.' },
+    plansOverrides: { type: 'string', sensitivity: 'plain', apply: 'live', editable: 'home',
+        description: 'Plan limits and grace overrides saved through the Home Plans editor. An explicit deployment value locks the editor.' },
+    sessionPinsMax: { type: 'int', bounds: { min: 0 }, sensitivity: 'plain', apply: 'live', editable: 'home',
+        description: 'Maximum personal Session pins on the base tier.' },
+    teamsMaxMembers: { type: 'int', bounds: { min: 1 }, sensitivity: 'plain', apply: 'live', editable: 'home',
+        description: 'Maximum membership slots per Team, including the owner.' },
     artifactAccountLimitBytes: {
         type: 'int', bounds: { min: 0 }, ...POLICY,
         description: 'Optional Account byte budget for ordinary Artifact stored headers, bodies and retained bodies; unset means unlimited.',
@@ -108,12 +120,6 @@ export const FEATURE_READER_DEFAULTS = {
     },
 
     voiceEnabled: { ...ON, ...HOME },
-    voiceRequireSubscription: {
-        type: 'boolean',
-        ...HOME,
-        featureId: 'voice',
-        description: 'Require a subscription for voice. When unset: required in production, not otherwise.',
-    },
 
     connectedServicesQuotasEnabled: { ...ON, ...HOME },
     connectedServicesAccountGroupsEnabled: { ...ON, ...HOME },
@@ -177,6 +183,7 @@ export const FEATURE_READER_DEFAULTS = {
     sessionsHandoffEnabled: { ...ON, ...HOME },
     sessionsEphemeralRunnerEnabled: { ...ON, ...HOME },
     sessionsAgentSwitchingEnabled: { ...ON, ...HOME },
+    sessionsCodeModeEnabled: { ...ON, ...HOME },
     sessionsDraftsEnabled: { ...ON, ...HOME },
     sessionsFilteredListingEnabled: { ...ON, ...HOME },
     sessionsBoardEnabled: { ...ON, ...HOME },
@@ -207,8 +214,7 @@ export const FEATURE_READER_DEFAULTS = {
     machinesTunnelServerRoutedEnabled: { ...OFF, ...AT_STARTUP },
     machinesTunnelServerRoutedMaxActiveTunnelsPerSocket: {
         type: 'int',
-        default: DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET,
-        bounds: { min: 1, max: MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET_HARD_MAX },
+        bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'machines.tunnel.serverRouted',
         description: 'Most server-routed tunnels one socket may hold open.',
@@ -259,8 +265,7 @@ export const FEATURE_READER_DEFAULTS = {
     },
     machinesTunnelServerRoutedMaxConcurrentSubstreams: {
         type: 'int',
-        default: DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_CONCURRENT_SUBSTREAMS,
-        bounds: { min: 1, max: MACHINE_TUNNEL_SERVER_ROUTED_MAX_ACTIVE_TUNNELS_PER_SOCKET_HARD_MAX },
+        bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'machines.tunnel.serverRouted',
         description: 'Most substreams one tunnel runs at once.',
@@ -272,6 +277,11 @@ export const FEATURE_READER_DEFAULTS = {
         description: 'Ports tunnels may reach (comma or space separated); unset allows none beyond the defaults.',
     },
 
+    happierCloudRecommendSignInEnabled: { ...ON, ...HOME },
+    happierCloudPublishToCommunityEnabled: { ...ON, ...HOME },
+    happierCloudHostLinksEnabled: { ...ON, ...HOME },
+    happierCloudSuggestEnabled: { ...OFF, ...HOME },
+    happierCloudBuiltInContentServicesEnabled: { ...ON, ...HOME },
     localServicesEnabled: { ...ON, ...HOME },
     localServicesManagedEnabled: { ...ON, ...HOME },
     localServicesLauncherEnabled: { ...ON, ...HOME },
@@ -305,7 +315,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Longest a public preview stays exposed, in milliseconds. Unset leaves the protocol limit.',
+        description: 'Longest a public preview stays exposed, in milliseconds. Required before public or temporary previews can be shared.',
     },
     localServicesPublicPreviewMaxConcurrentExposures: {
         type: 'int',
@@ -388,6 +398,7 @@ export const FEATURE_READER_DEFAULTS = {
 
     pluginsEnabled: { ...ON, ...HOME },
     pluginsWebhooksEnabled: { ...OFF, ...HOME },
+    pluginsGithubChannelsAppEnabled: { ...OFF, ...HOME },
     pluginsWebhooksProcessMaxRequests: {
         type: 'int',
         default: 4,
@@ -409,7 +420,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1, max: 600 },
         ...AT_STARTUP,
         featureId: 'plugins.webhooks',
-        description: 'Webhook requests per minute on one route.',
+        description: 'Webhook requests per minute from one client IP, across routes.',
     },
     pluginsWebhooksRouteConcurrency: {
         type: 'int',
@@ -417,7 +428,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1, max: 16 },
         ...AT_STARTUP,
         featureId: 'plugins.webhooks',
-        description: 'Webhook requests in flight on one route.',
+        description: 'Webhook requests in flight from one client IP, across routes.',
     },
     pluginsWebhooksEndpointRatePerMinute: {
         type: 'int',

@@ -1,11 +1,14 @@
 import { t } from '@/text';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
+import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 
 /**
  * One presenter for the typed refusal vocabulary the repository already
  * classifies: the reason a person can act on, not a generic "Failed".
  */
 export function discussionFailureLabel(errorCode: string | undefined): string {
+    const transient = readTransientAvailabilityFailure(errorCode, { safeToRetry: true });
+    if (transient) return transient.message;
     switch (errorCode) {
         case 'outcome_unknown': return t('session.collaboration.discussion.deliveryUnknown');
         // A file the send could not read stays in the tray with its reason, as in a Session.
@@ -16,6 +19,8 @@ export function discussionFailureLabel(errorCode: string | undefined): string {
         case 'offline': return t('session.collaboration.discussion.offline');
         case 'locked': return t('session.access.preparing');
         case 'discussion_post_denied': return t('session.collaboration.discussion.postDenied');
+        case 'discussion_task_share_required': return t('session.collaboration.discussion.controls.taskShareRequired');
+        case 'discussion_access_forbidden':
         case 'discussion_manage_denied': return t('errors.permissionDenied');
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
         case 'discussion_invalid_content': return t('session.collaboration.discussion.invalidContent');

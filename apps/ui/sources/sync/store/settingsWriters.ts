@@ -1,5 +1,9 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { useSetting } from './settingsReadHooks';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { normalizeMachineIdentityString } from '@/sync/domains/machines/identity/machineIdentityTypes';
 
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type {
@@ -16,41 +20,23 @@ import type { ProfileBuiltinEnabledResultV1, ProfileOperationResult, ProfileRemo
 import type {
   CurrentSessionAuthoringSelectionsRuntimeProjection,
 } from '../domains/settings/sessionAuthoringSelectionPersistence';
-import { ModelFavoriteMutationV1Schema } from '@happier-dev/protocol/providers/modelFavoritesV1';
+import { favoriteModelRefIdentityKey, ModelFavoriteMutationV1Schema } from '@happier-dev/protocol/providers/modelFavoritesV1';
 import type { AuthoringMemory } from './domains/authoringMemory';
 import type { AuthoringMemoryDelta } from '@/sync/engine/authoringMemory/authoringMemorySync';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, type ProfileActionRequestV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import {
-  applySessionReminderPresetIntentToAccountSettings,
-  type SessionReminderPresetIntent,
-} from '../domains/session/organization/sessionReminderPreset';
+import type { SessionReminderPresetIntent } from '@happier-dev/protocol/account/settings/sessionReminderPresetsV1';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
-import { getStorage } from '@/sync/domains/state/storageStore';
-import { requireOneShotAccountSettingsMutationApplied } from '@/sync/engine/settings/syncSettings';
+import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-
-async function persistAccountSettingsOnce(
-  expectedSettingsScope: AccountSettingsScope | null,
-  expectedSettingsVersion: number | null,
-  mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>,
-): Promise<void> {
-  requireOneShotAccountSettingsMutationApplied(
-    await getSyncSingleton().mutateAccountSettingsOnce({
-      expectedSettingsScope,
-      expectedSettingsVersion,
-      rebaseOnConflict: true,
-      mutate: (raw) => ({ settings: mutate(raw), value: undefined }),
-    }),
-  );
-}
+import { requireActionSuccess, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 function applyLocalSettingsFromStore(delta: Partial<LocalSettings>, source: SettingsAnalyticsSource): void {
   getStorage().getState().applyLocalSettings(delta, { source });
@@ -61,14 +47,14 @@ export function applyLocalSettingsFromDesktopMcpBridge(delta: Partial<LocalSetti
 }
 
 export function useAccountSettingsScope(): AccountSettingsScope | null {
-  return getStorage()((state) => state.settingsScope);
+  return useStorage((state) => state.settingsScope);
 }
 
 function useAccountSettingsMutationSnapshot(): Readonly<{
   scope: AccountSettingsScope | null;
   version: number | null;
 }> {
-  return getStorage()(useShallow((state) => ({
+  return useStorage(useShallow((state) => ({
     scope: state.settingsScope,
     version: state.settingsVersion,
   })));
@@ -89,7 +75,7 @@ const directLocalSettingDeclarations = BUILT_IN_SETTINGS_DECLARATIONS_V1.filter(
     && binding.access === 'read_write' && !declaration.sensitive;
 });
 
-export function useApplySettings(): (change: SettingsWrite) => void {
+export function useApplySettings(): (change: SettingsWrite) => Promise<void> {
   const expectedSettingsScope = useAccountSettingsScope();
   const writeSetting = useSettingActionWriter();
   const apply = React.useCallback(async (change: SettingsWrite) => {
@@ -97,23 +83,28 @@ export function useApplySettings(): (change: SettingsWrite) => void {
     if (typeof change === 'function') {
       const current = getStorage().getState();
       if (!(current.settingsScope === null && expectedSettingsScope === null)
-        && !areAccountSettingsScopesEqual(expectedSettingsScope, current.settingsScope)) return;
+        && !areAccountSettingsScopesEqual(expectedSettingsScope, current.settingsScope)) {
+        throw new HappyError('action_account_scope_changed', false, { code: 'action_account_scope_changed' });
+      }
       const next = change(current.settings);
       if (!next) return;
       delta = next;
     } else {
       delta = change;
     }
-    const declaredWrites = (Object.keys(delta) as Array<keyof SettingsWriteDelta>).flatMap(key => {
+    const declaredWrites = (Object.keys(delta) as Array<keyof SettingsWriteDelta>).map(key => {
       // Equivalent declaration aliases share this same whole-value intent.
       const declaration = directAccountSettingDeclarations.find(candidate => candidate.storage?.key === key);
-      if (!declaration) return [];
+      if (!declaration) throw new HappyError('setting_not_found', false, { code: 'setting_not_found' });
       const stored = delta[key];
       const value = declaration.storage?.invertBoolean && typeof stored === 'boolean' ? !stored : stored;
       const parsed = SettingsDeclarationValueV1Schema.safeParse(value);
-      return parsed.success ? [{ declaration, value: parsed.data }] : [];
+      if (!parsed.success) throw new HappyError('invalid_setting_value', false, { code: 'invalid_setting_value' });
+      return { declaration, value: parsed.data };
     });
-    for (const { declaration, value } of declaredWrites) await writeSetting(declaration, value);
+    for (const { declaration, value } of declaredWrites) {
+      requireActionSuccess(await writeSetting(declaration, value));
+    }
   }, [expectedSettingsScope, writeSetting]);
   return React.useCallback((change: SettingsWrite) => {
     const operation = apply(change);
@@ -122,11 +113,41 @@ export function useApplySettings(): (change: SettingsWrite) => void {
   }, [apply]);
 }
 
+const pendingMachineFavoriteWrites = new Map<string, Promise<void>>();
+
+export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'last') {
+  const ids = useSetting('favoriteMachines');
+  const scope = useAccountSettingsScope();
+  const applySettings = useApplySettings();
+  const toggle = React.useCallback((id: string) => {
+    const machineId = normalizeMachineIdentityString(id);
+    if (!scope || !machineId) return;
+    const key = serverAccountScopeKeySuffix(scope);
+    const write = () => applySettings(({ favoriteMachines }) => {
+      if (favoriteMachines.includes(machineId)) {
+        return { favoriteMachines: favoriteMachines.filter(favoriteId => favoriteId !== machineId) };
+      }
+      return { favoriteMachines: newFavoritePosition === 'first'
+        ? [machineId, ...favoriteMachines]
+        : [...favoriteMachines, machineId] };
+    });
+    const previous = pendingMachineFavoriteWrites.get(key);
+    // The declared setting takes a whole value. Wait for its write to publish before
+    // reading the next value, including when the presses come from different pickers.
+    const settled = (previous ? previous.then(write) : write()).then(() => {}, () => {});
+    pendingMachineFavoriteWrites.set(key, settled);
+    void settled.then(() => {
+      if (pendingMachineFavoriteWrites.get(key) === settled) pendingMachineFavoriteWrites.delete(key);
+    });
+  }, [scope, applySettings, newFavoritePosition]);
+  return [ids, toggle] as const;
+}
+
 /** Voice editors submit their change, not a stale replacement of the Account-owned profile. */
 export function useApplyVoiceSettingsEdit(): (before: VoiceSettings, next: VoiceSettings) => Promise<void> {
   const expectedScope = useAccountSettingsScope();
-  const { execute } = useMountedActionExecution(expectedScope, { openOnRequest: true });
-  const providerId = getStorage()((state) => state.settings.voice.providerId);
+  const { execute } = useMountedActionExecution(expectedScope);
+  const providerId = useStorage((state) => state.settings.voice.providerId, { settings: ['voice'] });
   const registryRevision = React.useSyncExternalStore(
     voiceSettingsEditRegistry.subscribe ?? (() => () => {}),
     voiceSettingsEditRegistry.getRevision ?? (() => 0),
@@ -156,23 +177,19 @@ export function useApplyAuthoringMemoryDelta(): (delta: AuthoringMemoryDelta) =>
 }
 
 /**
- * Reminder-preset edits apply as an intent through the existing one-shot Account-settings write, so
- * the list the user ends up with is the current one plus their change — never a whole array
- * captured before a modal and a network round trip.
+ * Both reminder menus submit the same semantic Settings intent. Admission and approval precede
+ * the portable preset reducer and the existing Account CAS writer.
  */
 export function useApplySessionReminderPresetIntent(): (intent: SessionReminderPresetIntent) => Promise<void> {
   const expectedScope = useAccountSettingsScope();
+  const { execute } = useMountedActionExecution(expectedScope);
   return React.useCallback(async (intent: SessionReminderPresetIntent) => {
-    // The modal retains its Account, not the revision from before it opened. The semantic intent
-    // is applied to the canonical writer's current raw settings; replacement guards its own baseline.
     const current = getStorage().getState();
     if (!expectedScope || !areAccountSettingsScopesEqual(expectedScope, current.settingsScope)) {
       throw new Error('Account settings scope changed before saving reminder presets');
     }
-    await persistAccountSettingsOnce(expectedScope, current.settingsVersion, (raw) => (
-      applySessionReminderPresetIntentToAccountSettings(raw, intent)
-    ));
-  }, [expectedScope]);
+    requireActionSuccess(await execute('settings.set', { anchor: 'session.reminderPresets', value: intent }));
+  }, [execute, expectedScope]);
 }
 
 export type ProfileActionExecutionOptions = Readonly<{
@@ -202,9 +219,9 @@ export function useApplyProfileSave(options?: ProfileActionExecutionOptions): (i
 /** One thin mounted ingress; Profile decisions remain in the admitted domain owner. */
 export function useProfileActionExecute(options?: ProfileActionExecutionOptions) {
   const scope = useAccountSettingsScope();
-  const { execute } = useMountedActionExecution(scope, { ...options, openOnRequest: options?.onApprovalPending === undefined });
-  return React.useCallback(async (request: ProfileActionRequestV1): Promise<unknown> => {
-    const result = await execute(request.actionId, request.input);
+  const { execute } = useMountedActionExecution(scope, options);
+  return React.useCallback(async (request: ProfileActionRequestV1, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<unknown> => {
+    const result = await execute(request.actionId, request.input, operation);
     if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode, result });
     return result.result;
   }, [execute]);
@@ -213,7 +230,7 @@ export function useProfileActionExecute(options?: ProfileActionExecutionOptions)
 /** Favorite callers retain their Settings projection; each changed id is an admitted semantic intent. */
 export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
   (value: Settings['favoriteProfiles'] | ((current: Settings['favoriteProfiles']) => Settings['favoriteProfiles'] | null)) => Promise<void>] {
-  const favorites = getStorage()(state => state.settings.favoriteProfiles);
+  const favorites = useSetting('favoriteProfiles');
   const execute = useProfileActionExecute();
   const replace = React.useCallback(async (value: Settings['favoriteProfiles'] | ((current: Settings['favoriteProfiles']) => Settings['favoriteProfiles'] | null)) => {
     const next = typeof value === 'function' ? value(favorites) : value;
@@ -230,12 +247,13 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
   return [favorites, replace];
 }
 
-export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, expectedRevision?: number) => Promise<ProfileRemovalResult> {
+export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, expectedRevision?: number,
+  operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<ProfileRemovalResult> {
   const execute = useProfileActionExecute(options);
-  return React.useCallback(async (profileId: string, expectedRevision?: number) => {
+  return React.useCallback(async (profileId: string, expectedRevision?: number, operation?: Pick<UiActionOperation, 'confirmed'>) => {
     if (expectedRevision === undefined) throw new Error('profile_review_unavailable');
     const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
-      await execute({ actionId: 'launch_profiles.delete', input: { id: profileId, expectedRevision } }));
+      await execute({ actionId: 'launch_profiles.delete', input: { id: profileId, expectedRevision } }, operation));
     requireUpdatedProfileOperation(result);
     return result;
   }, [execute]);
@@ -249,7 +267,7 @@ export function requireUpdatedProfileOperation(result: ProfileOperationResult | 
 
 /**
  * Apply a typed Favorite replacement against the explicitly observed Account
- * Settings scope. Each changed membership enters the canonical favorite
+ * Settings scope. A membership or chosen effort change enters the canonical favorite
  * Action, whose Account CAS preserves opaque and unrelated favorites.
  */
 export function useApplyFavoriteModelSelectionReplacementIntent(): (
@@ -261,16 +279,18 @@ export function useApplyFavoriteModelSelectionReplacementIntent(): (
   const scope = useAccountSettingsScope();
   const { execute } = useMountedActionExecution(scope);
   return React.useCallback(async (input) => {
-    const key = (value: typeof input.base[number]) => JSON.stringify(value.selection.ref);
-    const before = new Set(input.base.map(key));
+    const key = (value: typeof input.base[number]) => favoriteModelRefIdentityKey(value.selection.ref);
+    const before = new Map(input.base.map(selection => [key(selection), selection]));
     const after = new Set(input.proposed.map(key));
     for (const selection of input.base.filter(value => !after.has(key(value)))) {
       const result = await execute('models.favorite.set', ModelFavoriteMutationV1Schema.parse({ selection, favorite: false }));
-      if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+      if (!result.ok) throw createActionExecuteFailureError(result);
     }
-    for (const selection of input.proposed.filter(value => !before.has(key(value)))) {
+    for (const selection of input.proposed) {
+      const previous = before.get(key(selection));
+      if (previous && (selection.reasoningEffort === undefined || previous.reasoningEffort === selection.reasoningEffort)) continue;
       const result = await execute('models.favorite.set', ModelFavoriteMutationV1Schema.parse({ selection, favorite: true }));
-      if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+      if (!result.ok) throw createActionExecuteFailureError(result);
     }
   }, [execute]);
 }

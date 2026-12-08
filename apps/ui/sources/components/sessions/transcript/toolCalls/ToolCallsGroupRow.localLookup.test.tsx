@@ -88,6 +88,7 @@ describe('ToolCallsGroupRow', () => {
       transcriptStreamingPartialOutputEnabled: true,
       transcriptStreamingSettleDelayMs: 0,
       transcriptStreamingSmoothingEnabled: false,
+      transcriptHideSuggestedRepliesAfterReply: true,
       workspacePath: null,
     } as const;
     const forkCommon = {
@@ -323,7 +324,7 @@ describe('ToolCallsGroupRow', () => {
               }),
             }),
           ],
-          status: 'permission_canceled',
+          status: 'refused',
         }),
       ]),
     );

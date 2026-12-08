@@ -1,29 +1,38 @@
+import { isSessionCollaborationEnabled } from '@/app/session/access/sessionAccess';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
 import {
   getTransactionContext,
   inReadSnapshot,
-  TransactionReplayRequiredError,
   type Tx,
 } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { getSessionLifecycleAutomationPublicationAudienceInTx } from '@/app/workflows/workflowPublicationAudience';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
+import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import {
-  acquireAccountChangePublicationLocksInTx,
-  assertAccountChangePublicationAudienceInTx,
-  beforeAccountChangePublication,
-} from '@/app/changes/markAccountChanged';
-import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
+  acquireAccountAndSessionFencesInTx,
+  hasManagedAccountAdmissionInTx,
+  markPostgresTransactionAttributionAppliedInTx,
+  postgresAccountLockMode,
+  readPendingPostgresTransactionAttributionNameInTx,
+  recordPostgresAccountAdmissionHeldInTx,
+  type AccountAdmissionIntent,
+} from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readSessionProviderBrokerCustodianAccountIdsInTx } from '@/app/providers/brokerConsumerChanges';
+import { readNativeCredentialPolicyPublicationAccountIdsInTx } from '@/app/teams/credentials/nativePolicyChanges';
 
 export type SessionAccountCursorLockOptions = Readonly<{
   includeLifecyclePublications?: boolean;
   intent?: AccountAdmissionIntent;
   /** Prospective recipients/authority scopes supplied by the mutation owner.
-   * Pure census only: every fence and publication recheck repeats this read. */
+   * Pure census only: the write's one census repeats this read on replay. */
   readAdditionalAccountIdsInTx?: (tx: Tx) => Promise<readonly string[]>;
+  /** The caller adds no audience of its own, so this attempt's held admission of the
+   * exact scope is enough; a grant committing later reaches the next write. A missing or
+   * different scope still runs the full census and fence. */
+  reuseHeldAudience?: boolean;
 }>;
 
 interface HeldSessionAudience {
@@ -41,6 +50,12 @@ type SessionAudienceContext = {
   [heldSessionAudiences]?: HeldSessionAudience[];
 };
 
+const admissionStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
+  content: 0,
+  serializing: 1,
+  exclusive: 2,
+};
+
 function sameIds(left: readonly string[], right: readonly string[]): boolean {
   return (
     left.length === right.length &&
@@ -56,6 +71,36 @@ export async function readSessionAccountCursorAudienceInTx(
   options?: SessionAccountCursorLockOptions,
 ) {
   const ids = [...new Set(sessionIds)].sort();
+  if (
+    resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres' &&
+    !options?.includeLifecyclePublications &&
+    ids.length <= POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS &&
+    typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function'
+  ) {
+    const fastAudience =
+      ids.length === 0
+        ? {
+            projectionSessionIds: [] as readonly string[],
+            accountIds: [...new Set(additionalAccountIds)].sort() as readonly string[],
+          }
+        : await readPostgresCursorAudienceOnTx(tx, ids, additionalAccountIds);
+    if (fastAudience !== null) {
+      const additionalAudience =
+        (await options?.readAdditionalAccountIdsInTx?.(tx)) ?? [];
+      if (additionalAudience.length === 0) {
+        return {
+          projectionSessionIds: [...fastAudience.projectionSessionIds],
+          accountIds: [...fastAudience.accountIds],
+        };
+      }
+      return {
+        projectionSessionIds: [...fastAudience.projectionSessionIds],
+        accountIds: [
+          ...new Set([...fastAudience.accountIds, ...additionalAudience]),
+        ].sort(),
+      };
+    }
+  }
   const lifecycle = options?.includeLifecyclePublications
     ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, ids)
     : { sessionIds: [], accountIds: [] };
@@ -108,34 +153,178 @@ export async function readSessionAccountCursorAudienceInTx(
   const brokerCustodians = options?.includeLifecyclePublications
     ? await readSessionProviderBrokerCustodianAccountIdsInTx(tx, ids)
     : [];
+  const nativeControllers = options?.includeLifecyclePublications
+    ? await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { sessionIds: ids }) : [];
   const accountIds = [
     ...new Set(
       [...recipients.values()]
         .flat()
         .concat([...additionalAccountIds], lifecycle.accountIds, [
-          ...additionalAudience, ...brokerCustodians,
+          ...additionalAudience, ...brokerCustodians, ...nativeControllers,
         ]),
     ),
   ].sort();
   return { projectionSessionIds, accountIds };
 }
 
-/** Discover outside the mutation snapshot; fence and verify inside each attempt. */
+type PostgresCursorAudienceGrant = Readonly<{
+  principalKind: string;
+  accountId: string | null;
+}>;
+
+type PostgresCursorAudienceRow = Readonly<{
+  sessionId: string;
+  ownerAccountId: string | null;
+  grants: readonly PostgresCursorAudienceGrant[] | null;
+}>;
+
+const POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS = 500;
+
+/**
+ * Single-statement PostgreSQL CTE audience discovery: collapses
+ * SessionFollowEdge + Session + SessionShare into one SQL round-trip.
+ * Returns null whenever any collective (team/group) grant is present so the
+ * caller falls back to the full membership horizon census.
+ */
+async function readPostgresCursorAudienceOnTx(
+  tx: Tx,
+  seedSessionIds: readonly string[],
+  additionalAccountIds: readonly string[],
+): Promise<Readonly<{
+  projectionSessionIds: readonly string[];
+  accountIds: readonly string[];
+}> | null> {
+  if (typeof tx.$queryRawUnsafe !== 'function') return null;
+  const collaborationEnabled = isSessionCollaborationEnabled();
+  const rows = await tx.$queryRawUnsafe<PostgresCursorAudienceRow[]>(
+    `WITH seed_ids AS (
+       SELECT unnest($1::text[]) AS id
+     ),
+     edges AS (
+       SELECT "sourceSessionId", "destinationSessionId"
+       FROM "SessionFollowEdge"
+       WHERE "sourceSessionId" = ANY($1::text[])
+          OR "sourceExecutionRunSessionId" = ANY($1::text[])
+          OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+     ),
+     proj_ids AS (
+       SELECT id FROM seed_ids
+       UNION
+       SELECT "destinationSessionId" AS id FROM edges
+       UNION
+       SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+     )
+     SELECT
+       p.id AS "sessionId",
+       s."accountId" AS "ownerAccountId",
+       CASE WHEN s."id" IS NULL THEN '[]'::jsonb ELSE COALESCE(
+         (SELECT jsonb_agg(jsonb_build_object(
+           'principalKind', g."principalKind",
+           'accountId', g."sharedWithUserId"
+         ))
+          FROM "SessionShare" g
+          LEFT JOIN "Team" t ON t."id" = g."teamId"
+          LEFT JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId"
+          LEFT JOIN "Team" tgt ON tgt."id" = tg."teamId"
+          WHERE g."sessionId" = p.id
+            AND (
+              g."principalKind" = 'account'
+              OR ($2::boolean AND g."principalKind" = 'team' AND t."archivedAt" IS NULL)
+              OR ($2::boolean AND g."principalKind" = 'group' AND tg."archivedAt" IS NULL AND tgt."archivedAt" IS NULL)
+            )
+         ),
+         '[]'::jsonb
+       ) END AS "grants"
+     FROM proj_ids p
+     LEFT JOIN "Session" s ON s."id" = p.id`,
+    seedSessionIds,
+    collaborationEnabled,
+  );
+  if (!Array.isArray(rows) || (rows.length > 0 && typeof rows[0]?.sessionId !== 'string')) return null;
+  const projectionSessionIds = new Set<string>(seedSessionIds);
+  const accountIds = new Set<string>(additionalAccountIds);
+  for (const row of rows) {
+    projectionSessionIds.add(row.sessionId);
+    if (typeof row.ownerAccountId === 'string' && row.ownerAccountId.length > 0) {
+      accountIds.add(row.ownerAccountId);
+    }
+    const grants = Array.isArray(row.grants) ? row.grants : [];
+    for (const grant of grants) {
+      if (grant.principalKind === 'team' || grant.principalKind === 'group') {
+        return null;
+      }
+      if (grant.principalKind === 'account' && typeof grant.accountId === 'string' && grant.accountId.length > 0) {
+        accountIds.add(grant.accountId);
+      }
+    }
+  }
+  return {
+    projectionSessionIds: [...projectionSessionIds].sort(),
+    accountIds: [...accountIds].sort(),
+  };
+}
+
+/**
+ * Single-statement MVCC audience discovery for PostgreSQL pre-transaction lock
+ * preparation: collapses SessionFollowEdge + Session + SessionShare into one
+ * atomic pooled read without opening an interactive REPEATABLE READ transaction.
+ */
+async function readSingleStatementPostgresCursorAudience(
+  seedSessionIds: readonly string[],
+  additionalAccountIds: readonly string[],
+): Promise<Readonly<{
+  projectionSessionIds: readonly string[];
+  accountIds: readonly string[];
+}> | null> {
+  return inReadSnapshot(
+    (tx) => readPostgresCursorAudienceOnTx(tx, seedSessionIds, additionalAccountIds),
+    { singleStatementRead: true },
+  );
+}
+
+/** Discover outside the mutation snapshot; each attempt locks that one census. */
 export async function prepareSessionAccountCursorLocks(
   sessionIds: readonly string[],
   additionalAccountIds: readonly string[] = [],
   options?: SessionAccountCursorLockOptions,
 ): Promise<(tx: Tx) => Promise<void>> {
-  if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite')
-    return async () => {};
-  const audience = await inReadSnapshot((tx) =>
-    readSessionAccountCursorAudienceInTx(
-      tx,
-      sessionIds,
-      additionalAccountIds,
-      options,
-    ),
+  const dialect = resolveDbSqlDialect(
+    getDbProviderFromEnv(process.env, 'postgres'),
   );
+  if (dialect === 'sqlite')
+    return async () => {};
+  const ids = [...new Set(sessionIds)].sort();
+  let fastAudience: Readonly<{
+    projectionSessionIds: readonly string[];
+    accountIds: readonly string[];
+  }> | null = null;
+  if (
+    dialect === 'postgres' &&
+    !options?.includeLifecyclePublications &&
+    !options?.readAdditionalAccountIdsInTx &&
+    ids.length <= POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS
+  ) {
+    fastAudience =
+      ids.length === 0
+        ? {
+            projectionSessionIds: [],
+            accountIds: [...new Set(additionalAccountIds)].sort(),
+          }
+        : await readSingleStatementPostgresCursorAudience(
+            ids,
+            additionalAccountIds,
+          );
+  }
+  const audience =
+    fastAudience ??
+    (await inReadSnapshot((tx) =>
+      readSessionAccountCursorAudienceInTx(
+        tx,
+        sessionIds,
+        additionalAccountIds,
+        options,
+      ),
+    ));
   return async (tx) => {
     await fenceSessionAccountCursorAudienceInTx(
       tx,
@@ -148,40 +337,240 @@ export async function prepareSessionAccountCursorLocks(
 }
 
 /**
+ * Whether `acquireSessionAccountCursorLocksInTx` leaves the attempt holding its Sessions'
+ * row locks (PostgreSQL `FOR NO KEY UPDATE`, MySQL `FOR UPDATE`). SQLite has one database
+ * writer rather than independently lockable rows, so it holds none.
+ */
+export function sessionAccountCursorLocksHoldSessionRows(): boolean {
+  return getDbProviderFromEnv(process.env, 'postgres') !== 'sqlite';
+}
+
+/**
  * Admit the complete Account audience before locking the Session resources.
  * PostgreSQL ordinary admission is compatible with unrelated cursor writers;
  * exclusive admission is selected at entry by transition/lifecycle owners.
  * Account cursor locks are acquired only by terminal publication. MySQL retains
  * exclusive entry admission, and SQLite retains its single-writer lifecycle.
  */
+type PostgresCombinedCursorAudienceAndFenceRow = Readonly<{
+  hasCollective: boolean;
+  projectionSessionIds: readonly string[];
+  accountIds: readonly string[];
+  presentAccountIds: readonly string[];
+  lockedSessionCount: number;
+}>;
+
+/**
+ * Single-statement PostgreSQL entry admission CTE: collapses
+ * SessionFollowEdge + Session + SessionShare audience discovery,
+ * local `application_name` attribution, and ordered Account + Session row locks
+ * into one wire round-trip. Acquires 0 locks and returns `null` when any
+ * collective (team/group) grant is present so the caller falls back to the full
+ * membership horizon census.
+ */
+async function tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
+  tx: Tx,
+  requestedSessionIds: readonly string[],
+  requestedAccountIds: readonly string[],
+  options?: SessionAccountCursorLockOptions,
+): Promise<readonly string[] | null> {
+  if (
+    resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres' ||
+    options?.includeLifecyclePublications === true ||
+    options?.readAdditionalAccountIdsInTx !== undefined ||
+    requestedSessionIds.length === 0 ||
+    requestedSessionIds.length > POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS ||
+    typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== 'function'
+  ) {
+    return null;
+  }
+  const context = getTransactionContext(tx, { optional: true }) as
+    | (ReturnType<typeof getTransactionContext> & SessionAudienceContext)
+    | undefined;
+  if (!context || context.readOnly || hasManagedAccountAdmissionInTx(tx)) {
+    return null;
+  }
+  if ((context[heldSessionAudiences]?.length ?? 0) > 0) {
+    return null;
+  }
+
+  const intent = options?.intent ?? 'content';
+  const mode = postgresAccountLockMode(intent);
+  const collaborationEnabled = isSessionCollaborationEnabled();
+  const applicationName = readPendingPostgresTransactionAttributionNameInTx(tx);
+  const rows = await tx.$queryRawUnsafe<PostgresCombinedCursorAudienceAndFenceRow[]>(
+    `WITH tx_attr AS MATERIALIZED (
+       SELECT CASE WHEN $4::text IS NULL THEN ''::text ELSE set_config('application_name', $4::text, true) END AS app_name
+     ),
+     seed_ids AS (
+       SELECT unnest($1::text[]) AS id
+     ),
+     edges AS (
+       SELECT "sourceSessionId", "destinationSessionId"
+       FROM "SessionFollowEdge"
+       WHERE "sourceSessionId" = ANY($1::text[])
+          OR "sourceExecutionRunSessionId" = ANY($1::text[])
+          OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+     ),
+     proj_ids AS MATERIALIZED (
+       SELECT id FROM seed_ids
+       UNION
+       SELECT "destinationSessionId" AS id FROM edges
+       UNION
+       SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+     ),
+     session_owners AS MATERIALIZED (
+       SELECT p.id AS session_id, s."accountId" AS owner_account_id
+       FROM proj_ids p
+       INNER JOIN "Session" s ON s."id" = p.id
+     ),
+     active_grants AS MATERIALIZED (
+       SELECT g."principalKind" AS principal_kind, g."sharedWithUserId" AS grant_account_id
+       FROM session_owners so
+       INNER JOIN "SessionShare" g ON g."sessionId" = so.session_id
+       LEFT JOIN "Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
+       LEFT JOIN "TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
+       LEFT JOIN "Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
+       WHERE g."principalKind" = 'account'
+          OR ($3::boolean AND g."principalKind" = 'team' AND t."id" IS NOT NULL AND t."archivedAt" IS NULL)
+          OR ($3::boolean AND g."principalKind" = 'group' AND tg."id" IS NOT NULL AND tg."archivedAt" IS NULL AND tgt."id" IS NOT NULL AND tgt."archivedAt" IS NULL)
+     ),
+     has_collective AS MATERIALIZED (
+       SELECT EXISTS (
+         SELECT 1 FROM active_grants WHERE principal_kind IN ('team', 'group')
+       ) AS flag
+     ),
+     target_accounts AS MATERIALIZED (
+       SELECT DISTINCT id
+       FROM (
+         SELECT unnest($2::text[]) AS id
+         UNION ALL
+         SELECT owner_account_id AS id FROM session_owners WHERE owner_account_id IS NOT NULL AND owner_account_id <> ''
+         UNION ALL
+         SELECT grant_account_id AS id FROM active_grants WHERE principal_kind = 'account' AND grant_account_id IS NOT NULL AND grant_account_id <> ''
+       ) raw_accounts
+       WHERE NOT (SELECT flag FROM has_collective)
+     ),
+     locked_accounts AS MATERIALIZED (
+       SELECT "id"
+       FROM "Account"
+       WHERE "id" = ANY(ARRAY(SELECT id FROM target_accounts))
+         AND (SELECT app_name FROM tx_attr) IS NOT NULL
+       ORDER BY "id"
+       FOR ${mode}
+     ),
+     locked_sessions AS MATERIALIZED (
+       SELECT "id"
+       FROM "Session"
+       WHERE "id" = ANY(ARRAY(SELECT id FROM proj_ids))
+         AND NOT (SELECT flag FROM has_collective)
+         AND (SELECT COUNT(*) FROM locked_accounts) >= 0
+         AND (SELECT app_name FROM tx_attr) IS NOT NULL
+       ORDER BY "id"
+       FOR NO KEY UPDATE
+     )
+     SELECT
+       (SELECT flag FROM has_collective) AS "hasCollective",
+       COALESCE((SELECT array_agg(id ORDER BY id) FROM proj_ids), ARRAY[]::text[]) AS "projectionSessionIds",
+       COALESCE((SELECT array_agg(id ORDER BY id) FROM target_accounts), ARRAY[]::text[]) AS "accountIds",
+       COALESCE((SELECT array_agg("id" ORDER BY "id") FROM locked_accounts), ARRAY[]::text[]) AS "presentAccountIds",
+       (SELECT COUNT(*)::int FROM locked_sessions) AS "lockedSessionCount"`,
+    requestedSessionIds,
+    requestedAccountIds,
+    collaborationEnabled,
+    applicationName,
+  );
+  const row = Array.isArray(rows) ? rows[0] : undefined;
+  if (
+    !row ||
+    typeof row.hasCollective !== 'boolean' ||
+    !Array.isArray(row.projectionSessionIds) ||
+    !Array.isArray(row.accountIds) ||
+    !Array.isArray(row.presentAccountIds)
+  ) {
+    return null;
+  }
+  if (applicationName !== null) {
+    markPostgresTransactionAttributionAppliedInTx(tx);
+  }
+  if (row.hasCollective) {
+    return null;
+  }
+
+  const projectionSessionIds = [...row.projectionSessionIds];
+  const accountIds = [...row.accountIds];
+  const presentAccountIds = [...row.presentAccountIds];
+  if (accountIds.length > 0) {
+    recordPostgresAccountAdmissionHeldInTx(tx, {
+      accountIds,
+      presentAccountIds,
+      intent,
+    });
+    // Register admitted Accounts with markAccountChanged's publication phase (0 SQLs).
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
+      includeSingleAccount: true,
+      intent,
+    });
+  }
+  (context[heldSessionAudiences] ??= []).push({
+    sessionIds: requestedSessionIds,
+    additionalAccountIds: requestedAccountIds,
+    intent,
+    includeLifecyclePublications: false,
+    readAdditionalAccountIdsInTx: undefined,
+    projectionSessionIds: new Set(projectionSessionIds),
+    accountIds: new Set(accountIds),
+  });
+  return accountIds;
+}
+
 export async function acquireSessionAccountCursorLocksInTx(
   tx: Tx,
   sessionIds: readonly string[],
   additionalAccountIds: readonly string[] = [],
   options?: SessionAccountCursorLockOptions,
 ): Promise<readonly string[]> {
-  const provider = getDbProviderFromEnv(process.env, 'postgres');
-  // SQLite has one database writer rather than independently lockable rows.
-  if (provider === 'sqlite') return [];
+  if (!sessionAccountCursorLocksHoldSessionRows()) return [];
+  const requestedSessionIds = [...new Set(sessionIds)].sort();
+  const requestedAccountIds = [...new Set(additionalAccountIds)].sort();
+  const requestedIntent = options?.intent ?? 'content';
+  const matchHeldScopes = (context: SessionAudienceContext | undefined) =>
+    context?.[heldSessionAudiences]?.filter(
+      (scope) =>
+        sameIds(scope.sessionIds, requestedSessionIds) &&
+        requestedAccountIds.every((id) => scope.accountIds.has(id)) &&
+        admissionStrength[scope.intent] >= admissionStrength[requestedIntent] &&
+        (options?.includeLifecyclePublications !== true ||
+          scope.includeLifecyclePublications) &&
+        (options?.readAdditionalAccountIdsInTx === undefined ||
+          scope.readAdditionalAccountIdsInTx ===
+            options.readAdditionalAccountIdsInTx),
+    );
+  if (options?.reuseHeldAudience) {
+    const reusable = matchHeldScopes(
+      getTransactionContext(tx, { optional: true }) as SessionAudienceContext | undefined,
+    )?.[0];
+    if (reusable) return [...reusable.accountIds];
+  }
+  const combinedFastAccounts = await tryAcquirePostgresSessionCursorAudienceAndFencesInTx(
+    tx,
+    requestedSessionIds,
+    requestedAccountIds,
+    options,
+  );
+  if (combinedFastAccounts !== null) {
+    return combinedFastAccounts;
+  }
   const audience = await readSessionAccountCursorAudienceInTx(
     tx,
     sessionIds,
     additionalAccountIds,
     options,
   );
-  const requestedSessionIds = [...new Set(sessionIds)].sort();
-  const requestedAccountIds = [...new Set(additionalAccountIds)].sort();
-  const held = (getTransactionContext(tx) as SessionAudienceContext)[
-    heldSessionAudiences
-  ]?.find(
+  const held = matchHeldScopes(
+    getTransactionContext(tx) as SessionAudienceContext,
+  )?.find(
     (scope) =>
-      sameIds(scope.sessionIds, requestedSessionIds) &&
-      sameIds(scope.additionalAccountIds, requestedAccountIds) &&
-      scope.intent === (options?.intent ?? 'content') &&
-      scope.includeLifecyclePublications ===
-        (options?.includeLifecyclePublications === true) &&
-      scope.readAdditionalAccountIdsInTx ===
-        options?.readAdditionalAccountIdsInTx &&
       audience.accountIds.every((id) => scope.accountIds.has(id)) &&
       audience.projectionSessionIds.every((id) =>
         scope.projectionSessionIds.has(id),
@@ -204,7 +593,13 @@ export async function acquireSessionAccountCursorLocksInTx(
   );
 }
 
-/** Reuse a complete captured audience without extending its resource lock set. */
+/**
+ * Lock one captured audience, Accounts before Sessions. A grant that commits after
+ * the census is not re-read here: this write's change row may miss the newcomer, who
+ * learns of it from their next change or open, and content stays authorized at each
+ * read (owner, 2026-10-31). A fan-out that does discover a new Account replays
+ * through the Account admission owner, which never extends its sorted lock set.
+ */
 export async function fenceSessionAccountCursorAudienceInTx(
   tx: Tx,
   {
@@ -219,61 +614,49 @@ export async function fenceSessionAccountCursorAudienceInTx(
   options?: SessionAccountCursorLockOptions,
 ): Promise<readonly string[]> {
   if (projectionSessionIds.length === 0 && accountIds.length === 0) return [];
-  await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
-    includeSingleAccount: true,
-    intent: options?.intent ?? 'content',
-  });
   const dialect = resolveDbSqlDialect(
     getDbProviderFromEnv(process.env, 'postgres'),
   );
-  // Direct captured-audience callers still reserve SQLite's single writer,
-  // without querying independently lockable resource scopes it does not have.
-  if (dialect === 'sqlite') return accountIds;
-  const admittedAccountIds = new Set(accountIds);
-  const admittedSessionIds = new Set(projectionSessionIds);
-  const validateInitialAudience = async () => {
-    const current = await readSessionAccountCursorAudienceInTx(
-      tx,
-      sessionIds,
-      additionalAccountIds,
-      options,
-    );
-    if (
-      current.accountIds.some((id) => !admittedAccountIds.has(id)) ||
-      current.projectionSessionIds.some((id) => !admittedSessionIds.has(id))
-    ) {
-      throw new TransactionReplayRequiredError(
-        'session-account-audience-changed',
-      );
-    }
-  };
-  await validateInitialAudience();
-  if (projectionSessionIds.length > 0) {
-    if (dialect === 'postgres') {
-      await tx.$queryRawUnsafe(
-        'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
-        projectionSessionIds,
-      );
-    } else if (dialect === 'mysql') {
-      await tx.$queryRawUnsafe(
-        `SELECT \`id\` FROM \`Session\` WHERE \`id\` IN (${projectionSessionIds.map(() => '?').join(', ')}) ORDER BY \`id\` FOR UPDATE`,
-        ...projectionSessionIds,
-      );
+  const intent = options?.intent ?? 'content';
+  if (
+    dialect === 'postgres' &&
+    !options?.includeLifecyclePublications &&
+    projectionSessionIds.length > 0 &&
+    accountIds.length > 0
+  ) {
+    await acquireAccountAndSessionFencesInTx(tx, {
+      accountIds,
+      sessionIds: projectionSessionIds,
+      intent,
+    });
+    // Register the admitted Account audience with markAccountChanged's
+    // publication phase; present Accounts are already held so this issues 0 SQLs.
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
+      includeSingleAccount: true,
+      intent,
+    });
+  } else {
+    await acquireAccountChangePublicationLocksInTx(tx, accountIds, {
+      includeSingleAccount: true,
+      intent,
+    });
+    // Direct captured-audience callers still reserve SQLite's single writer,
+    // without querying independently lockable resource scopes it does not have.
+    if (dialect === 'sqlite') return accountIds;
+    if (projectionSessionIds.length > 0) {
+      if (dialect === 'postgres') {
+        await tx.$queryRawUnsafe(
+          'SELECT "id" FROM "Session" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR NO KEY UPDATE',
+          projectionSessionIds,
+        );
+      } else if (dialect === 'mysql') {
+        await tx.$queryRawUnsafe(
+          `SELECT \`id\` FROM \`Session\` WHERE \`id\` IN (${projectionSessionIds.map(() => '?').join(', ')}) ORDER BY \`id\` FOR UPDATE`,
+          ...projectionSessionIds,
+        );
+      }
     }
   }
-  // ReadCommitted can admit a grant or manager change between discovery
-  // and lock acquisition. Never extend a captured lock set out of order:
-  // roll back and let inTx replay the complete transaction on its own budget.
-  await validateInitialAudience();
-  beforeAccountChangePublication(tx, accountIds, async (client) => {
-    const current = await readSessionAccountCursorAudienceInTx(
-      client,
-      sessionIds,
-      additionalAccountIds,
-      options,
-    );
-    assertAccountChangePublicationAudienceInTx(client, current.accountIds);
-  });
   const context = getTransactionContext(tx) as SessionAudienceContext;
   (context[heldSessionAudiences] ??= []).push({
     sessionIds: [...new Set(sessionIds)].sort(),
@@ -282,8 +665,8 @@ export async function fenceSessionAccountCursorAudienceInTx(
     includeLifecyclePublications:
       options?.includeLifecyclePublications === true,
     readAdditionalAccountIdsInTx: options?.readAdditionalAccountIdsInTx,
-    projectionSessionIds: admittedSessionIds,
-    accountIds: admittedAccountIds,
+    projectionSessionIds: new Set(projectionSessionIds),
+    accountIds: new Set(accountIds),
   });
   return accountIds;
 }

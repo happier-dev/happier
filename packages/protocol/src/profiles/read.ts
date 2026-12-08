@@ -1,3 +1,4 @@
+import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import {
@@ -15,14 +16,14 @@ import { ProfileRecordV1Schema, StoredProfileRecordV1Schema, ProfileSecretBindin
 export { resolveEffectiveProfileSecretBindingsV1 } from './profileRecordSchemaV1.js';
 import { PromptStackEntryV1Schema, type PromptStackEntryV1 } from '../prompts/library/promptStacksV1.js';
 import { CodingPromptBehaviorOverridesV1Schema, HistoricalCodingPromptBehaviorProfileOverrideV1Schema } from '../prompts/codingPromptBehaviorV1.js';
-import { ArtifactRevisionV1Schema } from '../artifacts/artifactActionsV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { ProfileTransferControlV1 } from './profileTransferV1.js';
 import type { ProviderContributionV1 } from '../providers/contributions/v1.js';
 import { listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1, requiresLegacyAiLaunchProfileProviderSourcePreparationV1 } from '../providers/migrations/legacyProfilesV1.js';
 import { LaunchProfileIdV2Schema } from './v2/profileId.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 export type AiLaunchProfileSourceV1 = Readonly<{
@@ -237,9 +238,10 @@ export function readEffectiveProfileSecretBindingsV1(record: ProfileRecordV1, op
   return resolveEffectiveProfileSecretBindingsV1(artifact.secretBindings, record.secretBindings);
 }
 
-/** The only new legacy body is an exact copy of a captured, still-unrepresentable source. */
+/** A captured legacy source retains its body and attachments while launch preferences may change. */
 export function createLegacyProfileCloneRecordV1(input: Readonly<{
   source: ProfileRecordV1; id: string; name: string; createdAt: number; updatedAt: number;
+  placement?: LaunchProfilePlacementPreferenceV1; checkout?: LaunchProfileCheckoutPreferenceV1;
   artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>;
 }>): ProfileRecordV1 | null {
   const artifact = input.source.definition.kind === 'artifact'
@@ -255,7 +257,9 @@ export function createLegacyProfileCloneRecordV1(input: Readonly<{
   if (!effective) return null;
   const clone = ProfileRecordV1Schema.safeParse({ ...input.source, id: input.id,
     definition: { kind: 'legacy', profile: { ...body, id: input.id, name: input.name,
-      isBuiltIn: false, createdAt: input.createdAt, updatedAt: input.updatedAt } },
+      isBuiltIn: false, createdAt: input.createdAt, updatedAt: input.updatedAt,
+      ...(input.placement !== undefined ? { placement: input.placement } : {}),
+      ...(input.checkout !== undefined ? { checkout: input.checkout } : {}) } },
     secretBindings: { ...effective, ...input.source.secretBindings } });
   return clone.success ? clone.data : null;
 }
@@ -266,7 +270,7 @@ export function isLegacyProfileSourcePreservingCloneV1(input: Readonly<{
   if (input.record.definition.kind !== 'legacy') return false;
   const body = input.record.definition.profile;
   const expected = createLegacyProfileCloneRecordV1({ ...input, id: input.record.id,
-    name: body.name, createdAt: body.createdAt, updatedAt: body.updatedAt });
+    name: body.name, createdAt: body.createdAt, updatedAt: body.updatedAt, placement: body.placement, checkout: body.checkout });
   return expected !== null && sameStrictJsonValue(projectNativeJsonValueForTransport(expected),
     projectNativeJsonValueForTransport(input.record));
 }
@@ -473,7 +477,7 @@ export function prepareLegacyProfileRecordsV1(raw: Readonly<Record<string, unkno
 export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly<{
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<ArtifactSharingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) =>
-    Promise<readonly (ArtifactSharingResourceV1 | null)[]>;
+    Promise<readonly PromiseSettledResult<ArtifactSharingResourceV1 | null>[]>;
   list?: (options: Readonly<{ limit: number; kind?: string; cursor?: string; signal?: AbortSignal }>) => Promise<Readonly<{
     items: readonly ArtifactSharingResourceV1[]; nextCursor?: string;
   }>>;
@@ -510,8 +514,10 @@ export async function loadAiLaunchProfileArtifacts(raw: unknown, store: Readonly
     const rows = await store.readMany(orderedIds, signal ? { signal } : undefined);
     signal?.throwIfAborted();
     if (rows.length !== orderedIds.length) throw new Error('artifact_read_batch_invalid');
-    rows.forEach((artifact, index) => {
-      if (artifact?.artifactId === orderedIds[index]) artifacts.set(orderedIds[index]!, artifact);
+    rows.forEach((settled, index) => {
+      if (settled.status === 'fulfilled' && settled.value?.artifactId === orderedIds[index]) {
+        artifacts.set(orderedIds[index]!, settled.value);
+      }
     });
   } else {
     for (const id of orderedIds) {

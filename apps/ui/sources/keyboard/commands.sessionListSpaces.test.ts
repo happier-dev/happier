@@ -12,7 +12,7 @@ function harness(platform: KeyboardPlatform, webHost: KeyboardWebHost, editable 
     const open = vi.fn();
     const tab = vi.fn();
     const dispatch = createKeyboardShortcutDispatcher({
-        enabled: true, platform, surface: 'web', webHost, singleKeyShortcutsEnabled: false,
+        platform, surface: 'web', webHost, singleKeyShortcutsEnabled: false,
         disabledCommandIds: [], overrides,
         handlers: { 'sessionList.space.select1': select, 'sessionList.filter.open': open, 'workspace.tab.select1': tab },
         getContext: () => ({ isEditableTarget: editable, isComposing: false }),
@@ -25,7 +25,7 @@ describe('session list space keyboard commands', () => {
         const { dispatch, select, tab } = harness('macos', host);
         expect(dispatch(chord('1', 'ctrl'))).toBe(true);
         expect(select).toHaveBeenCalledOnce();
-        expect(dispatch(chord('1', 'meta'))).toBe(true);
+        expect(dispatch({ ...chord('1', 'meta'), altKey: host === 'browser' })).toBe(true);
         expect(tab).toHaveBeenCalledOnce();
     });
 

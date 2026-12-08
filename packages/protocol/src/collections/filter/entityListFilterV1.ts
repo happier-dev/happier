@@ -1,19 +1,29 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import type { EntityFilterEvaluatorV1, EntityFilterMatchV1, EntityFilterRegistryV1 } from './fieldRegistryV1.js';
+import type { ReviewListFilterV1 } from '../../reviews/reviewListFilterV1.js';
 import type { SessionListFilterV1 } from '../../sessions/listFilter/sessionListFilterV1.js';
+import type { WorkflowRunListFilterV1 } from '../../workflows/listing/workflowRunListFilterV1.js';
 import type { WorkflowListFilterV1 } from '../../workflows/listing/workflowListFilterV1.js';
 import type { DiscussionListFilterV1 } from '../../discussions/listing/discussionListFilterV1.js';
+import type { DeploymentEnvironmentListFilterV1 } from '../../deployments/deploymentEnvironmentListFilterV1.js';
 
 export type CollectionFilterMapV1 = Readonly<{
     sessionWork: SessionListFilterV1;
+    review: ReviewListFilterV1;
     workflow: WorkflowListFilterV1;
+    workflowRun: WorkflowRunListFilterV1;
     discussion: DiscussionListFilterV1;
+    /** Services → Apps: the Account's Environments (owner D5). */
+    deploymentEnvironment: DeploymentEnvironmentListFilterV1;
 }>;
 export type EntityListFilterV1<E extends keyof CollectionFilterMapV1> = CollectionFilterMapV1[E];
 
 export type SetSelectionV1<T> = Readonly<{ include: readonly T[]; exclude: readonly T[] }>;
+export const StringSetSelectionV1Schema: z.ZodMiniType<SetSelectionV1<string>> = lazyZodSchema(() => z.strictObject({
+    include: z.array(z.string()), exclude: z.array(z.string()),
+}));
 export type UpdatedSelectionV1 =
     | Readonly<{ op: 'before' | 'after'; atMs: number }>
     | Readonly<{ op: 'between'; fromMs: number; toMs: number }>;
@@ -22,6 +32,9 @@ export type ExtensionSelectionV1 =
     | Readonly<{ kind: 'boolean'; value: boolean }>
     | Readonly<{ kind: 'time'; selection: UpdatedSelectionV1 }>;
 export type EntityFilterFactValueV1 = string | readonly string[] | boolean | number | null;
+export const EntityFilterFactValueV1Schema: z.ZodMiniType<EntityFilterFactValueV1> = lazyZodSchema(() => z.union([
+    z.string(), z.array(z.string()), z.boolean(), z.number(), z.null(),
+]));
 
 const TimeSchema = lazyZodSchema(() => z.number().check(z.int()));
 export const UpdatedSelectionV1Schema = lazyZodSchema(() => z.union([
@@ -88,18 +101,23 @@ export function matchEntityFilterExtensionV1(selection: ExtensionSelectionV1, va
 /** Compile only on filter edits; row evaluation never parses selections, fetches facts or calls a plugin. */
 export function compileEntityListFilterV1<Filter, Facts>(
     registry: EntityFilterRegistryV1<Filter, Facts>, filter: Filter, evaluator: EntityFilterEvaluatorV1 = 'list',
-): (facts: Facts) => EntityFilterMatchV1 {
+): (facts: Facts, onUnavailable?: (fieldIds: readonly string[]) => void) => EntityFilterMatchV1 {
     const active = registry.flatMap(field => {
         const match = field.compile(filter, evaluator);
-        return match ? [match] : [];
+        return match ? [{ id: field.id, match }] : [];
     });
-    return facts => {
+    return (facts, onUnavailable) => {
         let unavailable = false;
-        for (const match of active) {
+        const unavailableFields: string[] | undefined = onUnavailable ? [] : undefined;
+        for (const { id, match } of active) {
             const result = match(facts);
             if (result === 'miss') return 'miss';
             unavailable ||= result === 'unavailable';
+            if (result === 'unavailable') unavailableFields?.push(id);
         }
+        // Diagnose only a genuinely unknown result; a proven miss remains a miss even if
+        // another clause lacked evidence. Facts are evaluated once by this same predicate.
+        if (unavailableFields?.length) onUnavailable?.(unavailableFields);
         return unavailable ? 'unavailable' : 'match';
     };
 }

@@ -1,3 +1,4 @@
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { UsageAccountingMetadata, UsageNativeAccountingSubject, UsageObservationCost } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readUsageAccountingMetadata, readUsageRequestAttribution, UsageNativeAccountingSubjectSchema, UsageObservationCostSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -10,29 +11,56 @@ export interface ScopedUsageAccountingEvidence {
     subject: UsageNativeAccountingSubject | null;
 }
 
+export function isScopedUsageTurnDelta(row: Pick<ScopedUsageEventRow, 'scope' | 'isCumulative'>): boolean {
+    return row.scope === 'turn_delta' && !row.isCumulative;
+}
+
 const nativeSubjectReadSchema = createStoredReadSchema(UsageNativeAccountingSubjectSchema);
 
 /** Exclude known Team usage; unknown ownership keeps ordinary Usage reconciliation. */
-export function isPublicEligibleUsageRow(row: ScopedUsageEventRow): boolean {
+export function isPublicEligibleUsageRow(row: Pick<ScopedUsageEventRow, 'metadata' | 'teamCredentialResourceId'
+    | 'teamCredentialActorAccountId' | 'teamCredentialExternalApiKeyId' | 'teamCredentialSourceCredentialId'>): boolean {
     if (row.teamCredentialResourceId || row.teamCredentialActorAccountId
         || row.teamCredentialExternalApiKeyId || row.teamCredentialSourceCredentialId) return false;
     const attribution = readUsageRequestAttribution(row.metadata);
     return !(attribution?.source.kind === 'native' && attribution.source.accountScope === 'workspace');
 }
 
+function readNativeSubject(value: unknown): UsageNativeAccountingSubject | null {
+    if (value == null) return null;
+    const subject = nativeSubjectReadSchema.safeParse(value);
+    return subject.success ? subject.data : null;
+}
+
 /** Keep parsed evidence on the row, including the neutral parser's normalized JSON snapshots. */
 export function readScopedUsageAccountingEvidence(
     row: Pick<ScopedUsageEventRow, "metadata" | "accountingEvidence">,
 ): ScopedUsageAccountingEvidence {
+    return readScopedUsageAccountingEvidenceWithSubjectReader(row, readNativeSubject);
+}
+
+/** Only admitted native and runtime observations can supply an opaque thread key. */
+export function readKeyedUsageThread(
+    row: Pick<ScopedUsageEventRow, 'metadata' | 'accountingEvidence'>,
+): string | undefined {
+    const { accounting } = readScopedUsageAccountingEvidence(row);
+    return accounting?.path === 'native' || accounting?.path === 'runtime' ? accounting.nativeSessionKey : undefined;
+}
+
+function readScopedUsageAccountingEvidenceWithSubjectReader(
+    row: Pick<ScopedUsageEventRow, "metadata" | "accountingEvidence">,
+    readSubject: typeof readNativeSubject,
+): ScopedUsageAccountingEvidence {
     if (row.accountingEvidence) return row.accountingEvidence;
-    const metadata = row.metadata;
-    const subject = metadata && typeof metadata === "object" && !Array.isArray(metadata)
-        ? nativeSubjectReadSchema.safeParse(Reflect.get(metadata, "accountingSubject"))
-        : undefined;
-    return {
-        accounting: readUsageAccountingMetadata(metadata),
-        subject: subject?.success ? subject.data : null,
-    };
+    const metadata = parseUsageEventMetadata(row.metadata);
+    const subjectValue = metadata && typeof metadata === "object" && !Array.isArray(metadata)
+        ? Reflect.get(metadata, "accountingSubject") : undefined;
+    return { accounting: readUsageAccountingMetadata(metadata), subject: readSubject(subjectValue) };
+}
+
+function parseUsageEventMetadata(value: unknown): unknown {
+    if (typeof value !== 'string') return value;
+    try { return JSON.parse(value); } catch { return null; }
 }
 
 /**
@@ -66,15 +94,17 @@ export type ScopedUsageEventDbRow = Readonly<{
     brokerMachineId: string | null;
     credentialDeliveryMode: string | null;
     metadata?: unknown;
-    inputTokens: number;
-    outputTokens: number;
-    reasoningTokens: number;
-    cacheReadTokens: number;
-    cacheWriteTokens: number;
-    totalTokens: number;
-    reportedCostUsd: number;
-    estimatedCostUsd: number;
-    invoiceCostUsd: number;
+    /** Already admitted facts on a captured row shared by one accounting batch. */
+    accountingEvidence?: ScopedUsageAccountingEvidence;
+    inputTokens: number | null;
+    outputTokens: number | null;
+    reasoningTokens: number | null;
+    cacheReadTokens: number | null;
+    cacheWriteTokens: number | null;
+    totalTokens: number | null;
+    reportedCostUsd: number | null;
+    estimatedCostUsd: number | null;
+    invoiceCostUsd: number | null;
     billingContext: string | null;
     costSource: string | null;
     currency: string;
@@ -82,6 +112,73 @@ export type ScopedUsageEventDbRow = Readonly<{
     contextUsedTokens: number | null;
     contextWindowTokens: number | null;
 }>;
+
+type UsageEvidenceField = 'id' | 'sessionId' | 'observedAt' | 'createdAt' | 'agentId' | 'backendMode'
+    | 'modelId' | 'projectKey' | 'workspaceId' | 'machineId' | 'source' | 'metadata' | 'scope' | 'isCumulative'
+    | 'teamCredentialResourceId' | 'teamCredentialActorAccountId' | 'teamCredentialExternalApiKeyId'
+    | 'teamCredentialSourceCredentialId';
+
+export type ScopedUsageEvidenceDbRow = Pick<ScopedUsageEventDbRow, UsageEvidenceField | 'accountingEvidence'>
+    & { historicalEventCount?: number };
+export type ScopedUsageEvidenceRow = Pick<ScopedUsageEventRow, UsageEvidenceField>
+    & Pick<ScopedUsageEvidenceDbRow, 'historicalEventCount'>
+    & { accountingEvidence: ScopedUsageAccountingEvidence };
+
+function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedUsageAccountingEvidence, readSubject = readNativeSubject) {
+    const metadata = parseUsageEventMetadata(value);
+    const accountingEvidence = admittedEvidence ?? readScopedUsageAccountingEvidenceWithSubjectReader({ metadata }, readSubject);
+    const { accounting, subject: accountingSubject } = accountingEvidence;
+    // Copy diagnostics without re-reading the already admitted accounting fields.
+    let projectedMetadata: Record<string, unknown> | undefined;
+    if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+        const diagnostics = Object.keys(metadata).filter(key => key !== 'usageAccounting' && key !== 'accountingSubject');
+        if (diagnostics.length) {
+            projectedMetadata = Object.fromEntries(diagnostics.map(key => [key, Reflect.get(metadata, key)]));
+        }
+    }
+    if (accounting) (projectedMetadata ??= {}).usageAccounting = accounting;
+    if (accountingSubject) (projectedMetadata ??= {}).accountingSubject = accountingSubject;
+    return { metadata: projectedMetadata, accountingEvidence };
+}
+
+type ScopedUsageIdentityFields = Pick<ScopedUsageEvidenceDbRow, 'agentId' | 'metadata' | 'accountingEvidence'>;
+type AdmittedScopedUsageIdentityFields = Pick<ScopedUsageEvidenceRow, keyof ScopedUsageIdentityFields>;
+
+function normalizeScopedUsageIdentityFields(row: ScopedUsageIdentityFields, readSubject = readNativeSubject): AdmittedScopedUsageIdentityFields {
+    return {
+        agentId: row.agentId === null ? null : normalizeBundledAgentRoutingId(row.agentId),
+        ...normalizeScopedUsageMetadata(row.metadata, row.accountingEvidence, readSubject),
+    };
+}
+
+function normalizeScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(
+    row: Row, readSubject: typeof readNativeSubject,
+): Omit<Row, keyof ScopedUsageIdentityFields> & AdmittedScopedUsageIdentityFields {
+    const { agentId, metadata, accountingEvidence, ...remaining } = row;
+    return { ...remaining, ...normalizeScopedUsageIdentityFields({ agentId, metadata, accountingEvidence }, readSubject) };
+}
+
+/** Normalize historical identity and coverage without token or monetary row bodies. */
+export function toScopedUsageEvidenceRow<Row extends ScopedUsageIdentityFields>(row: Row) {
+    return normalizeScopedUsageEvidenceRow(row, readNativeSubject);
+}
+
+/** One batch shares admitted native identity while retaining each event's diagnostics and attribution. */
+export function createScopedUsageEvidenceRowNormalizer() {
+    const subjects = new Map<string, UsageNativeAccountingSubject | null>();
+    const readSubject: typeof readNativeSubject = value => {
+        if (value == null) return null;
+        const key = JSON.stringify(value);
+        if (key === undefined) return readNativeSubject(value);
+        let subject = subjects.get(key);
+        if (subject === undefined) {
+            subject = readNativeSubject(value);
+            subjects.set(key, subject);
+        }
+        return subject;
+    };
+    return <Row extends ScopedUsageIdentityFields>(row: Row) => normalizeScopedUsageEvidenceRow(row, readSubject);
+}
 
 function readCostBreakdown(value: string | null): Record<string, number> | undefined {
     if (!value) return undefined;
@@ -105,37 +202,33 @@ function readCostBreakdown(value: string | null): Record<string, number> | undef
  * honest unknown/none sentinels instead of failing a whole usage query or
  * inventing a cost fact.
  */
+const billingContexts = new Set(Object.values(
+    UsageObservationCostSchema.shape.billingContext._zod.def.innerType._zod.def.entries));
+const costSources = new Set(Object.values(
+    UsageObservationCostSchema.shape.costSource._zod.def.innerType._zod.def.entries));
+
+function includesStoredEnum<Value extends string>(values: ReadonlySet<Value>, value: string | null): value is Value {
+    return value !== null && (values as ReadonlySet<string>).has(value);
+}
+
 function readBillingContext(value: string | null): NonNullable<UsageObservationCost["billingContext"]> {
-    if (value === null) return "unknown";
-    const parsed = UsageObservationCostSchema.shape.billingContext.safeParse(value);
-    return parsed.success && parsed.data !== undefined ? parsed.data : "unknown";
+    return includesStoredEnum(billingContexts, value) ? value : "unknown";
 }
 
 function readCostSource(value: string | null, cost: UsageObservationCost): NonNullable<UsageObservationCost["costSource"]> {
     // Retained rows predate provenance columns. Positive named monetary columns
     // remain witnessed facts; zero defaults cannot establish a free price.
     const source = value === null ? resolveUsageCostBasis(cost, "auto")?.source ?? "none" : value;
-    const parsed = UsageObservationCostSchema.shape.costSource.safeParse(source);
-    return parsed.success && parsed.data !== undefined ? parsed.data : "none";
+    return includesStoredEnum(costSources, source) ? source : "none";
 }
 
 export function toScopedUsageEventRow(row: ScopedUsageEventDbRow): ScopedUsageEventRow {
-    let metadata: unknown = row.metadata;
-    if (typeof metadata === "string") {
-        try { metadata = JSON.parse(metadata); } catch { metadata = null; }
-    }
-    const accountingEvidence = readScopedUsageAccountingEvidence({ metadata });
-    const { accounting, subject: accountingSubject } = accountingEvidence;
-    // This internal mapper also serves Team usage coverage. Preserve its
-    // distinct evidence while normalizing only the accounting-owned fields.
-    const internalMetadata = metadata && typeof metadata === "object" && !Array.isArray(metadata)
-        ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== "usageAccounting" && key !== "accountingSubject"))
-        : {};
-    const projectedMetadata = {
-        ...internalMetadata,
-        ...(accounting ? { usageAccounting: accounting } : {}),
-        ...(accountingSubject ? { accountingSubject } : {}),
-    };
+    return toScopedUsageEventRowWithEvidence(row);
+}
+
+/** Captured thin evidence already owns metadata normalization for this row. */
+export function toScopedUsageEventRowWithEvidence(row: ScopedUsageEventDbRow, evidence?: ScopedUsageEvidenceRow): ScopedUsageEventRow {
+    const { agentId, metadata, accountingEvidence } = evidence ?? normalizeScopedUsageIdentityFields(row);
     const cost: UsageObservationCost = {
         reportedUsd: row.reportedCostUsd,
         estimatedUsd: row.estimatedCostUsd,
@@ -147,7 +240,7 @@ export function toScopedUsageEventRow(row: ScopedUsageEventDbRow): ScopedUsageEv
         sessionId: row.sessionId,
         observedAt: row.observedAt,
         createdAt: row.createdAt,
-        agentId: row.agentId,
+        agentId,
         backendMode: row.backendMode,
         modelId: row.modelId,
         projectKey: row.projectKey,
@@ -165,7 +258,7 @@ export function toScopedUsageEventRow(row: ScopedUsageEventDbRow): ScopedUsageEv
         teamCredentialSourceCredentialId: row.teamCredentialSourceCredentialId,
         brokerMachineId: row.brokerMachineId,
         credentialDeliveryMode: row.credentialDeliveryMode,
-        metadata: Object.keys(projectedMetadata).length > 0 ? projectedMetadata : undefined,
+        metadata,
         accountingEvidence,
         contextUsedTokens: row.contextUsedTokens,
         contextWindowTokens: row.contextWindowTokens,

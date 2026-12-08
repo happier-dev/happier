@@ -14,6 +14,8 @@ const nativeImagePickerModule = vi.hoisted(() => ({
 
 vi.mock('expo-image-picker', () => ({
     requestMediaLibraryPermissionsAsync: vi.fn(async () => ({ granted: true })),
+    requestCameraPermissionsAsync: vi.fn(),
+    launchCameraAsync: vi.fn(),
     launchImageLibraryAsync: vi.fn(async () => ({ canceled: true })),
     MediaTypeOptions: { Images: 'images' },
 }));
@@ -28,7 +30,7 @@ vi.mock('react-native', () => ({
 
 describe('nativePickImages', () => {
     beforeEach(async () => {
-        nativeImagePickerModule.current = { launchImageLibraryAsync: () => undefined };
+        nativeImagePickerModule.current = { launchImageLibraryAsync: () => undefined, launchCameraAsync: () => undefined };
         const ImagePicker = await import('expo-image-picker');
         vi.mocked(ImagePicker.requestMediaLibraryPermissionsAsync).mockReset();
         vi.mocked(ImagePicker.launchImageLibraryAsync).mockReset();
@@ -60,6 +62,26 @@ describe('nativePickImages', () => {
         expect(ImagePicker.launchImageLibraryAsync).not.toHaveBeenCalled();
     });
 
+    it.each(['captured', 'cancelled', 'denied'] as const)('handles a %s camera capture through the image picker', async outcome => {
+        const picker = await import('expo-image-picker');
+        vi.mocked(picker.requestCameraPermissionsAsync).mockReset();
+        vi.mocked(picker.launchCameraAsync).mockReset();
+        vi.mocked(picker.requestCameraPermissionsAsync).mockResolvedValue({
+            ...grantedMediaLibraryPermission, granted: outcome !== 'denied',
+        });
+        vi.mocked(picker.launchCameraAsync).mockResolvedValue(outcome === 'captured' ? {
+            canceled: false, assets: [{ uri: 'file:///camera/photo.jpg', width: 100, height: 100,
+                fileName: 'photo.jpg', fileSize: 50, mimeType: 'image/jpeg' }],
+        } : { canceled: true, assets: null });
+
+        const { nativePickImages } = await import('./nativePickImages');
+        await expect(nativePickImages({ source: 'camera' })).resolves.toEqual(outcome === 'captured' ? [
+            { kind: 'native', uri: 'file:///camera/photo.jpg', name: 'photo.jpg', sizeBytes: 50, mimeType: 'image/jpeg' },
+        ] : []);
+        expect(picker.requestMediaLibraryPermissionsAsync).not.toHaveBeenCalled();
+        if (outcome === 'denied') expect(picker.launchCameraAsync).not.toHaveBeenCalled();
+    });
+
     it('returns web File sources when expo-image-picker provides `asset.file`', async () => {
         const ImagePicker = await import('expo-image-picker');
         const file = new File([new Uint8Array([7, 8, 9])], 'photo.png', { type: 'image/png' });
@@ -84,6 +106,27 @@ describe('nativePickImages', () => {
         const picked = await nativePickImages({ multiple: false });
 
         expect(picked).toEqual([{ kind: 'web', file }]);
+    });
+
+    it('acquires a compatible JPEG representation of an iOS HEIC photo', async () => {
+        const ImagePicker = await import('expo-image-picker');
+        // Expo 55's iOS picker preserves the original HEIC with its current-mode
+        // fast path; compatible mode asks Photos for bytes our image consumers decode.
+        vi.mocked(ImagePicker.launchImageLibraryAsync).mockImplementationOnce(async options => {
+            const compatible = options?.preferredAssetRepresentationMode === 'compatible';
+            const extension = compatible ? 'jpg' : 'heic';
+            return { canceled: false, assets: [{
+                uri: `file:///picker/photo.${extension}`, fileName: `photo.${extension}`,
+                mimeType: compatible ? 'image/jpeg' : 'image/heic',
+                fileSize: 3452, width: 100, height: 100,
+            }] };
+        });
+
+        const { nativePickImages } = await import('./nativePickImages');
+        expect(await nativePickImages({ multiple: false })).toEqual([{
+            kind: 'native', uri: 'file:///picker/photo.jpg', name: 'photo.jpg',
+            sizeBytes: 3452, mimeType: 'image/jpeg',
+        }]);
     });
 
     it('returns no files when the native image picker module is unavailable', async () => {

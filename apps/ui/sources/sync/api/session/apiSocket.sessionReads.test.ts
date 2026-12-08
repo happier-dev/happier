@@ -3,18 +3,28 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit';
+import { storage as syncStorage } from '@/sync/domains/state/storage';
+import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { readSessionByIdHttp, resetSessionByIdHttpReadsForTests } from '@/sync/engine/sessions/sessionByIdHttp';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { StaleServerGenerationError } from '@/sync/http/client';
+import { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } from '@/sync/domains/server/serverProfiles';
 import { apiSocket } from './apiSocket';
 
 installTokenStorageWebPlatformMocks();
+const socketBoundary = vi.hoisted(() => ({ autoConnect: true, connect: undefined as (() => void) | undefined }));
 vi.mock('socket.io-client', async () => {
     const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
-    return { io: () => createSocketIoBoundaryStub().socket };
+    return { io: () => {
+        const boundary = createSocketIoBoundaryStub({ autoConnect: socketBoundary.autoConnect });
+        socketBoundary.connect = () => boundary.trigger('connect');
+        return boundary.socket;
+    } };
 });
 
 const oldToken = `e30.${Buffer.from(JSON.stringify({ sub: 'session-account' })).toString('base64url')}.signature`;
@@ -31,6 +41,8 @@ beforeEach(async () => {
     await TokenStorage.setCredentials({ token: oldToken });
 });
 afterEach(async () => {
+    socketBoundary.autoConnect = true;
+    socketBoundary.connect = undefined;
     apiSocket.disconnect();
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     await resetServerReachabilitySupervisors();
@@ -52,6 +64,73 @@ function prepare() {
     if (!readTransport) throw new Error('Expected an installed prepared read transport');
     return { target, request, readTransport };
 }
+
+it('shares one Account currentness read across prepared readers captured before the socket connects', async () => {
+    const { fetchAccountEncryptionIdentity, fetchBorrowedAccountEncryptionCurrentness,
+        invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    let reads = 0;
+    setRuntimeFetch(async input => {
+        if (new URL(String(input)).pathname !== '/v1/account/encryption/currentness') return Response.json({});
+        return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: ++reads }));
+    });
+    const credentials = { token: oldToken };
+    socketBoundary.autoConnect = false;
+    const { target, request } = prepare();
+    const projections = [request, apiSocket.createRequestForPreparedTarget(target)];
+    const connect = await vi.waitFor(() => {
+        if (!socketBoundary.connect) throw new Error('Waiting for the Account socket');
+        return socketBoundary.connect;
+    });
+    connect();
+    const readBoth = () => Promise.all([
+        fetchAccountEncryptionIdentity(credentials, { request: projections[0], usage: 'identity' }),
+        fetchBorrowedAccountEncryptionCurrentness(credentials, { request: projections[1] }),
+    ]);
+    expect((await readBoth()).map(fact => fact.updatedAt)).toEqual([1, 1]);
+    expect(reads).toBe(1);
+    invalidateAccountEncryptionModeCache({ serverId: target.serverId });
+    expect((await readBoth()).map(fact => fact.updatedAt)).toEqual([2, 2]);
+    expect(reads).toBe(2);
+});
+
+it('does not publish a retired Machine census as an unavailable Home and settles its replacement', async () => {
+    const initialState = syncStorage.getState();
+    const retired = prepare();
+    const replacement = prepare();
+    const serverId = replacement.target.serverId;
+    const row = createPlainMachineRowFixture({ id: 'restored-machine', accountId: 'session-account' });
+    setRuntimeFetch(async input => new URL(String(input)).pathname === '/v1/machines'
+        ? Response.json([row]) : Response.json({}));
+    syncStorage.setState({ machines: {}, machineListByServerId: {}, machineListStatusByServerId: { [serverId]: 'loading' } });
+    const params = {
+        credentials: { token: oldToken },
+        encryption: null,
+        expectedAccountMode: 'plain' as const,
+        machineDataKeys: new Map(),
+        sourceServerId: serverId,
+        throwOnError: true,
+        applyMachines: (machines: Parameters<typeof initialState.applyMachines>[0], replace: boolean) =>
+            syncStorage.getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+        onListComplete: () => syncStorage.getState().markMachineListSettled(serverId),
+        onListUnavailable: () => syncStorage.getState().markMachineListUnavailable(serverId),
+    };
+    try {
+        await fetchAndApplyMachines({ ...params, readTransport: retired.readTransport }).catch(error => {
+            if (!(error instanceof StaleServerGenerationError)) throw error;
+        });
+        expect(syncStorage.getState().machineListStatusByServerId[serverId]).toBe('loading');
+        await fetchAndApplyMachines({ ...params, readTransport: replacement.readTransport });
+        expect(syncStorage.getState().machineListStatusByServerId[serverId]).toBe('idle');
+        expect(syncStorage.getState().machines[row.id]?.availability?.kind).toBe('available');
+        setRuntimeFetch(async input => new URL(String(input)).pathname === '/v1/machines'
+            ? Response.json({ error: 'invalid_request' }, { status: 400 }) : Response.json({}));
+        await expect(fetchAndApplyMachines({ ...params, readTransport: replacement.readTransport }))
+            .rejects.toBeInstanceOf(Error);
+        expect(syncStorage.getState().machineListStatusByServerId[serverId]).toBe('error');
+    } finally {
+        syncStorage.setState(initialState, true);
+    }
+});
 
 function parts(init?: RequestInit) {
     const demand = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -170,5 +249,32 @@ it('uses the installed incumbent origin for a logical active read and refuses a 
     ]) {
         expect(() => apiSocket.createReadTransportForActiveServer(mismatch)).toThrow(StaleServerGenerationError);
     }
+    expect(reads).toHaveLength(1);
+});
+
+it('follows a same-Home native listener restart for a prepared Sync request instead of refusing it forever', async () => {
+    const snapshot = getActiveServerSnapshot();
+    const target = { endpoint, serverId: snapshot.serverId, generation: snapshot.generation };
+    const firstListener = 'http://127.0.0.1:47231';
+    const restartedListener = 'http://127.0.0.1:47299';
+    const runtimeTarget = captureActiveServerRuntimeTarget();
+    expect(publishActiveServerRuntimeOrigin({ target: runtimeTarget, leaseId: 'home-lease', runtimeOrigin: firstListener, carrier: 'iroh' })).toBe(true);
+    apiSocket.initialize({ ...target, runtimeOrigin: firstListener, carrier: 'iroh', token: oldToken, credentials: { token: oldToken } }, null);
+    const reads: string[] = [];
+    setRuntimeFetch(async input => {
+        if (new URL(String(input)).pathname !== '/v2/changes') return Response.json({});
+        reads.push(String(input));
+        return Response.json({ changes: [], nextCursor: 0 });
+    });
+    // Sync captures its applied target once per apply, as `createAppliedTransportRequest` does.
+    const prepared = apiSocket.createRequestForPreparedTarget({ ...target, runtimeOrigin: firstListener, carrier: 'iroh' });
+    // The native supervisor restarts the same lease's loopback listener: same Home, generation and carrier.
+    expect(publishActiveServerRuntimeOrigin({ target: runtimeTarget, leaseId: 'home-lease', runtimeOrigin: restartedListener, carrier: 'iroh' })).toBe(true);
+    const response = await prepared('/v2/changes', { method: 'GET' }, { retry: 'none' });
+    expect(response.ok).toBe(true);
+    expect(reads.map(read => new URL(read).origin)).toEqual([restartedListener]);
+    // A different Home generation still refuses before issuing HTTP.
+    const otherGeneration = apiSocket.createRequestForPreparedTarget({ ...target, generation: target.generation + 1, runtimeOrigin: restartedListener, carrier: 'iroh' });
+    await expect(otherGeneration('/v2/changes', { method: 'GET' }, { retry: 'none' })).rejects.toBeInstanceOf(StaleServerGenerationError);
     expect(reads).toHaveLength(1);
 });

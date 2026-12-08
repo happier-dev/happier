@@ -12,8 +12,13 @@ import {
     TeamGroupRefInputV1Schema,
     TeamGroupUpdateInputV1Schema,
     TeamGroupV1Schema,
+    TEAM_GROUPS_LIST_BATCH_PATH_V1,
+    TeamGroupsListBatchInputV1Schema,
+    TeamGroupsListBatchResultV1Schema,
     TeamGroupsListInputV1Schema,
     TeamGroupsPageV1Schema,
+    TeamLabelEnvelopeRepairsV1Schema,
+    TeamLabelEnvelopeWorkV1Schema,
     teamErrorHttpStatusV1,
     type TeamErrorCodeV1,
 } from "@happier-dev/protocol/teams";
@@ -26,11 +31,11 @@ import {
     readMembershipSessionDataKeyEnvelopePage,
     MEMBERSHIP_SESSION_DATA_KEY_ENVELOPE_ERROR_RESPONSES,
 } from "@/app/session/encryption/membershipSessionDataKeyEnvelopeService";
-import { inTx } from "@/storage/inTx";
-import { isPrismaUniqueConstraintError } from "@/storage/prisma";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
 import { createTeamRouteApp } from "../teamRouteApp";
+import { readTeamLabelEnvelopeWorkInTx, repairTeamLabelEnvelopesInTx } from '../labelEnvelopes';
 
 import {
     addTeamGroupMemberForActorInTx,
@@ -38,6 +43,7 @@ import {
     createTeamGroupForActorInTx,
     getTeamGroupForActorInTx,
     listTeamGroupMembersForActorInTx,
+    listTeamGroupsBatchForActorInTx,
     listTeamGroupsForActorInTx,
     removeTeamGroupMemberForActorInTx,
     restoreTeamGroupForActorInTx,
@@ -97,6 +103,26 @@ export function registerTeamGroupRoutes(app: Fastify) {
         reply.code(teamErrorHttpStatusV1(error)).send({ error });
     }
 
+    // One recipient-only repair owner for every Team-audience private label (Groups, credentials, Pools).
+    teamsApp.get('/v2/teams/label-envelopes', {
+        preHandler: app.authenticate,
+        schema: { response: { 200: TeamLabelEnvelopeWorkV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTeamLabelEnvelopeWorkInTx(tx,
+        request.userId, readTeamOperationAuthenticationFromRequest(request)))));
+
+    teamsApp.patch('/v2/teams/label-envelopes', {
+        preHandler: app.authenticate,
+        attachValidation: true,
+        schema: { body: TeamLabelEnvelopeRepairsV1Schema,
+            response: { 200: z.strictObject({ ok: z.literal(true) }), ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return fail(reply, 'invalid_team_input');
+        const result = await inTx(tx => repairTeamLabelEnvelopesInTx(tx, request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: 'ReadCommitted' });
+        if (result !== 'ready') return fail(reply, result);
+        return reply.send({ ok: true });
+    });
+
     teamsApp.post(homeDomainActionPathForMethod("teams.groups.list", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
@@ -109,7 +135,7 @@ export function registerTeamGroupRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => listTeamGroupsForActorInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamGroupsForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -121,6 +147,27 @@ export function registerTeamGroupRoutes(app: Fastify) {
         return reply.send(result.value);
     });
 
+    teamsApp.post(TEAM_GROUPS_LIST_BATCH_PATH_V1, {
+        preHandler: app.authenticate,
+        attachValidation: true,
+        schema: {
+            body: TeamGroupsListBatchInputV1Schema,
+            response: { 200: TeamGroupsListBatchResultV1Schema, ...TEAM_ERROR_RESPONSES },
+        },
+    }, async (request, reply) => {
+        if (request.validationError) return fail(reply, "invalid_team_input");
+        if (request.authTokenKind !== "account" || request.authAuthority !== "present_user") {
+            return fail(reply, "team_forbidden");
+        }
+        const results = await inReadSnapshot(tx => listTeamGroupsBatchForActorInTx(tx, {
+            actorAccountId: request.userId,
+            archived: request.body.archived,
+            items: request.body.items,
+            authentication: readTeamOperationAuthenticationFromRequest(request),
+        }));
+        return reply.send({ v: 1, results });
+    });
+
     teamsApp.post(homeDomainActionPathForMethod("teams.groups.get", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
@@ -130,7 +177,7 @@ export function registerTeamGroupRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => getTeamGroupForActorInTx(tx, {
+        const result = await inReadSnapshot(tx => getTeamGroupForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -153,6 +200,7 @@ export function registerTeamGroupRoutes(app: Fastify) {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
+            groupId: request.body.groupId,
             name: request.body.name,
             ...(request.body.description === undefined
                 ? {}
@@ -172,29 +220,16 @@ export function registerTeamGroupRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        let result;
-        try {
-            result = await inTx(async (tx) => updateTeamGroupForActorInTx(tx, {
-                teamId: request.body.teamId,
-                actorAccountId: request.userId,
-                authentication: readTeamOperationAuthenticationFromRequest(request),
-                groupId: request.body.groupId,
-                ...(request.body.name === undefined ? {} : { name: request.body.name }),
-                ...(request.body.description === undefined
-                    ? {}
-                    : { description: request.body.description }),
-            }), { isolationLevel: "ReadCommitted" /* Existing Team admission precedes current authority; the database owns same-Team name uniqueness. */ });
-        } catch (error) {
-            // A same-name concurrent rename is detected only by the database.
-            // Map it after `inTx` has rolled the transaction back; catching it
-            // inside the callback would try to continue a poisoned PostgreSQL
-            // transaction. This update changes no other unique field, so a
-            // uniqueness refusal has exactly one public meaning here.
-            if (isPrismaUniqueConstraintError(error)) {
-                return fail(reply, "group_name_taken");
-            }
-            throw error;
-        }
+        const result = await inTx(async (tx) => updateTeamGroupForActorInTx(tx, {
+            teamId: request.body.teamId,
+            actorAccountId: request.userId,
+            authentication: readTeamOperationAuthenticationFromRequest(request),
+            groupId: request.body.groupId,
+            ...(request.body.name === undefined ? {} : { name: request.body.name }),
+            ...(request.body.description === undefined
+                ? {}
+                : { description: request.body.description }),
+        }), { isolationLevel: "ReadCommitted" /* Existing Team admission precedes current authority and label-recipient admission. */ });
         if (!result.ok) return fail(reply, result.error);
         return reply.send(result.value);
     });
@@ -249,7 +284,7 @@ export function registerTeamGroupRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => listTeamGroupMembersForActorInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamGroupMembersForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),

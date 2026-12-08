@@ -1,3 +1,5 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance } from 'fastify';
 import nacl from 'tweetnacl';
@@ -21,12 +23,153 @@ import { addServerProfile, getServerProfile, resolveServerProfileHomeIdentityId 
 import { readStoredCredentials, readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { resolveActionCliCredentialTarget } from '@/cli/actions/actionServerTarget';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { handleActionsCommand } from '@/cli/commands/actions';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 
 let app: FastifyInstance | undefined;
 let restore: (() => void) | undefined;
 afterEach(async () => { restore?.(); restore = undefined; await app?.close(); app = undefined; });
 
 describe('Machine access headless Action transport', () => {
+  it.each([
+    { originProfileId: 'receiver-profile', savedDescriptor: true, targetHome: 'srv_machine_access', expected: 'unsupported_operation' },
+    { originProfileId: 'creator-profile', savedDescriptor: true, targetHome: 'srv_machine_access', expected: 'unsupported_operation' },
+    { originProfileId: 'receiver-profile', savedDescriptor: false, targetHome: 'srv_machine_access', expected: 'unsupported_operation' },
+    { originProfileId: 'receiver-profile', savedDescriptor: true, targetHome: 'srv_other_home', expected: 'server_target_mismatch' },
+  ])('replays approved key preparation for $originProfileId, descriptor=$savedDescriptor, target=$targetHome',
+    async ({ originProfileId, savedDescriptor, targetHome, expected }) => {
+      await withTempDir('machine-access-approval-home-', async home => {
+        const scope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+        try {
+          scope.patch({ HAPPIER_HOME_DIR: home });
+          reloadConfiguration();
+          const serverId = 'receiver-profile';
+          const serverIdentityId = 'srv_machine_access';
+          const serverHttpBaseUrl = 'https://machine-access.test';
+          if (savedDescriptor) await seedTestServerProfile({ id: serverId, homeId: serverIdentityId, serverUrl: serverHttpBaseUrl });
+          const machineId = 'owner-machine';
+          const actionId = 'machines.access.prepareKeys';
+          const token = 'fixture-token';
+          const credentials = { token, encryption: null };
+          let request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+            createdBy: { surface: 'system' }, requestedSurface: 'cli', actionId,
+            actionArgs: { serverId: targetHome, machineId: 'shared-machine' }, summary: 'Prepare secure machine access',
+            decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+              serverId: originProfileId, serverIdentityId, accountId: 'owner', machineId, actionId, requestId: 'key-ask' } });
+          app = fastify();
+          let censusReads = 0;
+          app.get('/v1/machines/shared-machine/data-key-envelopes', async (_, reply) => {
+            censusReads++;
+            return reply.code(501).send();
+          });
+          await app.ready();
+          restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+          const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            ...createAccountServerActionDeps({ token, credentials, serverId, serverIdentityId, serverHttpBaseUrl }),
+            approvalsGet: async () => structuredClone(request),
+            approvalsUpdate: async ({ request: next, expectedStatus }) => {
+              const transition = decideApprovalRequestTransition(request, next, { expectedStatus });
+              if (transition.ok) request = ApprovalRequestV2Schema.parse(next);
+              return transition;
+            },
+            isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({ accountId: 'owner', machineId, serverId,
+              resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
+              resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+              isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
+            }),
+          });
+          const replay = await executor.replayApprovedApprovalRequest({ artifactId: 'approval', callerAuthority: 'present_user' });
+          expect(request, JSON.stringify(replay)).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: expected } });
+          expect(censusReads).toBe(expected === 'unsupported_operation' ? 1 : 0);
+        } finally { scope.restore(); reloadConfiguration(); }
+      });
+    });
+
+  it('dispatches CLI machines.list for the owner beside key-pending Machines with withheld metadata', async () => {
+    await withTempDir('machine-inventory-dispatch-', async home => {
+      const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      const previousExitCode = process.exitCode;
+      let restoreStdout: (() => void) | undefined;
+      try {
+        scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const serverId = 'inventory-dispatch-home';
+        const homeId = 'srv_inventory_dispatch';
+        const origin = 'https://inventory-dispatch.example.test';
+        await seedTestServerProfile({ id: serverId, homeId, serverUrl: origin });
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob', session: 'fixture-inventory-owner' })).toString('base64url')}.signature`;
+        const secret = new Uint8Array(32).fill(9);
+        const credentials = { token, encryption: { type: 'legacy' as const, secret } };
+        const codec = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionVariant: 'legacy', encryptionKey: secret });
+        const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' };
+        const own = MachinePublishedRowV1Schema.parse({ id: 'own-machine', managedMachineRef: null,
+          metadata: codec.encodeStored(MachinePublishedMetadataV1Schema.parse({ host: 'own-computer', platform: 'linux',
+            happyCliVersion: 'test', homeDir: '/home/bob', happyHomeDir: '/home/bob/.happier' })),
+          metadataVersion: 1, daemonState: null, daemonStateVersion: 0, storageMode: 'e2ee', access,
+          active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null });
+        const pending = MachinePublishedRowV1Schema.parse({ ...own, id: 'shared-key-pending', metadata: null,
+          access: { ...access, custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', accessState: 'key_pending' } });
+        app = fastify();
+        let inventoryReads = 0;
+        app.get('/v1/machines', async request => {
+          expect(request.headers.authorization).toBe(`Bearer ${token}`);
+          inventoryReads++;
+          return [pending, own];
+        });
+        await app.ready();
+        restore = installAxiosFastifyAdapter({ app, origin });
+        let output = '';
+        // HTTP, stored credentials and stdout are the boundaries; CLI binding,
+        // credentialed dispatch, inventory parsing and content opening stay real.
+        const stdout = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...rest: unknown[]) => {
+          output += String(chunk);
+          // Both write overloads end with an optional completion callback.
+          rest.find((value): value is () => void => typeof value === 'function')?.();
+          return true;
+        });
+        restoreStdout = () => stdout.mockRestore();
+        await handleActionsCommand(['invoke', 'machines.list', '--server-id', serverId,
+          '--input-json', JSON.stringify({ serverId: homeId }), '--request-id', 'net-inventory-dispatch', '--json'], {
+          readCredentialsFn: async () => credentials,
+          readCredentialsForServerIdFn: async requested => requested === serverId ? credentials : null,
+        });
+        expect(JSON.parse(output), output).toMatchObject({ ok: true, data: { items: [
+          { serverId: homeId, machineId: pending.id, access: { accessState: 'key_pending' } },
+          { serverId: homeId, machineId: own.id, label: 'own-computer', access: { role: 'manage', accessState: 'ready' } },
+        ] } });
+        expect(inventoryReads).toBe(1);
+      } finally {
+        restoreStdout?.(); process.exitCode = previousExitCode;
+        scope.restore(); reloadConfiguration();
+      }
+    });
+  });
+  it.each(['alice', 'bob'])('executes the presence setup dependency for owner/Manage requester %s', async accountId => {
+    app = fastify();
+    const transitions = { v: 1, revision: 2, offline: null, online: { revision: 2, occurredAt: 1000 } };
+    const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    app.get('/v1/machines/machine/presence', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      expect(request.query).toEqual({});
+      return { kind: 'present', machineId: 'machine', transitions };
+    });
+    await app.ready();
+    restore = installAxiosFastifyAdapter({ app, origin: 'http://access.test' });
+    const executor = createActionExecutor({
+      ...createAccountServerActionDeps({ token, serverId: 'home', serverHttpBaseUrl: 'http://access.test' }),
+    } as unknown as ActionExecutorDeps);
+    expect(await executor.execute('machines.presence.read', { serverId: 'home', machineId: 'machine' }, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: accountId,
+    })).toEqual({ ok: true, result: { kind: 'present', machineId: 'machine', transitions } });
+  });
+
   it.each(['https', 'local-dial-alias'] as const)('admits a portable Home target after preparing a restored profile without a saved descriptor (%s)', async basis => {
     await withTempDir('requester-machine-access-home-', async home => {
       const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
@@ -98,7 +241,7 @@ describe('Machine access headless Action transport', () => {
       return [
         { id: 'local', metadata: JSON.stringify({ host: 'coordinator' }), active: true, revokedAt: null, replacedByMachineId: null },
         { id: 'remote', metadata: JSON.stringify({ host: 'remote-builder' }), active: true, revokedAt: null, replacedByMachineId: null },
-        { id: 'shared', active: false, revokedAt: null, replacedByMachineId: null,
+        { id: 'shared', metadata: null, active: false, revokedAt: null, replacedByMachineId: null,
           access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'e2ee', accessState: 'key_pending' } },
       ];
     });
@@ -122,7 +265,7 @@ describe('Machine access headless Action transport', () => {
       { value: 'local', label: 'coordinator' }, { value: 'remote', label: 'remote-builder' },
       { value: 'shared', label: 'shared' },
     ] } });
-    expect(await runWithServerHttpBaseUrl('http://access.test', () => deps.machinesList({ serverId: 'home', refresh: true })))
+    expect(await runWithServerHttpBaseUrl('http://access.test', () => deps.machinesList({ serverId: 'home', refresh: true }, context)))
       .toMatchObject({ items: expect.arrayContaining([
         expect.objectContaining({ serverId: 'home', machineId: 'shared', active: false, access: expect.objectContaining({ accessState: 'key_pending' }) }),
       ]) });
@@ -153,8 +296,9 @@ describe('Machine access headless Action transport', () => {
     await app.ready();
     restore = installAxiosFastifyAdapter({ app, origin: 'http://access.test' });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"machines.access.grants.list": Object.keys(ActionSurfaceSchema.shape), "machines.access.grant.set": Object.keys(ActionSurfaceSchema.shape), "machines.access.grant.remove": Object.keys(ActionSurfaceSchema.shape), "machines.access.leave": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createAccountServerActionDeps({ token: 'test-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' }),
-      isActionApprovalRequired: () => false,
+
     } as unknown as ActionExecutorDeps);
     const context = { surface: 'cli', authority: 'present_user', serverId: 'home' } as const;
     const target = { serverId: 'home', machineId: 'machine' };
@@ -191,7 +335,7 @@ describe('Machine access headless Action transport', () => {
     const grant = { machineId: 'machine', principal, level: 'view' } as const;
     const manager = nacl.box.keyPair();
     const dataKey = nacl.randomBytes(32);
-    const envelope = sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes });
+    const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes });
     const callerDataEncryptionKey = encodeBase64(envelope);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'manager' })).toString('base64url')}.signature`;
     const content = { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey' }).encodeStored({
@@ -218,9 +362,10 @@ describe('Machine access headless Action transport', () => {
     app.get('/v1/machines/machine/access', async () => ({ malformed: true }));
     await app.ready();
     restore = installAxiosFastifyAdapter({ app, origin: 'http://access.test' });
-    const executor = createActionExecutor({ ...createAccountServerActionDeps({ token,
+    const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"machines.access.prepareKeys": Object.keys(ActionSurfaceSchema.shape), "machines.access.grant.set": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createAccountServerActionDeps({ token,
       credentials: { token, encryption: { type: 'dataKey', publicKey: manager.publicKey, machineKey: manager.secretKey } },
-      serverId: 'home', serverHttpBaseUrl: 'http://access.test' }), isActionApprovalRequired: () => false,
+      serverId: 'home', serverHttpBaseUrl: 'http://access.test' }),
     } as unknown as ActionExecutorDeps);
     const target = { serverId: 'home', machineId: 'machine' };
     const context = { surface: 'cli', authority: 'present_user', serverId: 'home' } as const;

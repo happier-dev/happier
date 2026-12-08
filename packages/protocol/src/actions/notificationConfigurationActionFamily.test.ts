@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { getActionSpec } from './actionSpecs.js';
 import {
   NOTIFICATION_CONFIGURATION_ACTION_IDS,
   NotificationConfigurationActionInputSchemas,
@@ -9,6 +10,54 @@ import {
 } from './notificationConfigurationActionFamily.js';
 
 describe('notification signing secret Action input', () => {
+  it('requires disclosed approval for a controller-addressed saved health alert test and rejects arbitrary content', () => {
+    const actionId = 'notifications.test';
+    const spec = getActionSpec(actionId);
+    expect(spec.executionPlacement).toBe('machine');
+    expect(spec.safety).toBe('danger');
+    expect(spec.sideEffectClass).toBe('write');
+    const input = Object.entries(NotificationConfigurationActionInputSchemas).find(([id]) => id === actionId)?.[1];
+    const savedTarget = { serverId: 'home', machineId: 'controller', sourceInstanceId: 'subject',
+      channelId: 'happier.channel-slack/alerts', channelIndex: 0, expectedSourceRevision: 'revision-2' };
+    expect(input?.safeParse(savedTarget).success).toBe(true);
+    expect(input?.safeParse({ ...savedTarget, destination: 'other-room', content: 'caller-content' }).success).toBe(false);
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1 }), {
+        surface, authority: 'account_automation', actionCaller: { kind: 'host' },
+      })).toBe(true);
+    }
+    expect(resolveActionApprovalRouting({ actionId, spec, input: savedTarget,
+      settings: normalizeActionsSettingsV1({ v: 1 }), context: {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      } })).toMatchObject({ required: false, uiConfirmationRequired: true });
+  });
+  it('asks before an agent sends an external webhook test unless that surface has an explicit waiver', () => {
+    const actionId = 'notifications.webhooks.test';
+    const spec = getActionSpec(actionId);
+    expect(spec.executionPlacement).toBe('account');
+    for (const surface of ['agent', 'mcp'] as const) {
+      const context = { surface, authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
+      expect(isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1 }), context)).toBe(true);
+      expect(isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1,
+        approvalWaivedSurfaces: { [actionId]: [surface] } }), context)).toBe(false);
+    }
+    expect(resolveActionApprovalRouting({ actionId, spec, settings: normalizeActionsSettingsV1({ v: 1 }),
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+  });
+  it('addresses only a configured webhook for test delivery and requires a reason for failed outcomes', () => {
+    const input = Object.entries(NotificationConfigurationActionInputSchemas)
+      .find(([id]) => id === 'notifications.webhooks.test')?.[1];
+    const output = Object.entries(NotificationConfigurationActionOutputSchemas)
+      .find(([id]) => id === 'notifications.webhooks.test')?.[1];
+    expect(input?.safeParse({ channelId: 'hook' }).success).toBe(true);
+    expect(input?.safeParse({ channelId: 'hook', url: 'https://other.example', body: 'private' }).success).toBe(false);
+    expect(output?.safeParse({ status: 'delivered' }).success).toBe(true);
+    expect(output?.safeParse({ status: 'refused', reason: 'http_rejected', httpStatus: 503 }).success).toBe(true);
+    expect(output?.safeParse({ status: 'unreachable', reason: 'ECONNREFUSED' }).success).toBe(true);
+    expect(output?.safeParse({ status: 'refused' }).success).toBe(false);
+    expect(output?.safeParse({ status: 'unreachable' }).success).toBe(false);
+  });
   it('admits an explicit local-notifications permission purpose without changing the default push request', () => {
     const schema = NotificationConfigurationActionInputSchemas['notifications.push.permission.request'];
     expect(schema.parse({})).toEqual({});
@@ -31,8 +80,7 @@ describe('notification signing secret Action input', () => {
       // The answering client's native permission adapter is the process boundary.
       const executor = createActionExecutor({
         notificationConfigurationAction: async args => { effects.push(args); return result; },
-        isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id,
-          context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }), context),
+        readActionsSettings: context => context.actionsSettings ?? normalizeActionsSettingsV1({ v: 1 }),
       } as ActionExecutorDeps);
       for (const surface of ['agent', 'mcp'] as const) {
         const context = { surface, authority: 'account_automation', actionCaller: { kind: 'host' } } as const;

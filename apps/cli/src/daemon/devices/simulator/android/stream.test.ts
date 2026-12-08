@@ -312,4 +312,98 @@ describe('Android scrcpy raw H.264 stream parsing', () => {
             },
         });
     });
+
+    it('avoids quadratic buffer copying across chunked Annex-B streams and O(sliceBytes) RBSP copies on large slices', async () => {
+        const { createAndroidScrcpyAnnexBParser, createAndroidScrcpyAvccConverter } = await import('./stream');
+
+        // 1. Chunked 64 KiB NAL unit across 64 x 1 KiB chunks must copy O(N), never O(K^2).
+        const nalSize = 64 * 1024;
+        const streamBytes = new Uint8Array(4 + nalSize + 4 + 4);
+        streamBytes.set([0x00, 0x00, 0x00, 0x01, 0x65, 0x80], 0);
+        streamBytes.fill(0x2a, 6, 4 + nalSize);
+        streamBytes.set([0x00, 0x00, 0x00, 0x01, 0x41, 0x80, 0x01, 0x02], 4 + nalSize);
+
+        const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as Uint8Array;
+        const sliceDescriptor = Object.getOwnPropertyDescriptor(typedArrayProto, 'slice')!;
+        const origSlice = typedArrayProto.slice;
+        let slicedBytes = 0;
+        const parser = createAndroidScrcpyAnnexBParser({ maxBufferedBytes: 256 * 1024 });
+        const emittedNals: number[] = [];
+        Object.defineProperty(typedArrayProto, 'slice', {
+            ...sliceDescriptor,
+            value(this: Uint8Array, start?: number, end?: number) {
+                const out = origSlice.call(this, start, end);
+                slicedBytes += out.byteLength;
+                return out;
+            },
+        });
+        try {
+            for (let offset = 0; offset < streamBytes.length; offset += 1024) {
+                const chunk = streamBytes.subarray(offset, Math.min(streamBytes.length, offset + 1024));
+                const res = parser.push(chunk);
+                for (const nal of res.nalUnits) emittedNals.push(nal.payload.length);
+            }
+        } finally {
+            Object.defineProperty(typedArrayProto, 'slice', sliceDescriptor);
+        }
+        expect(emittedNals).toEqual([nalSize]);
+        // O(N) copy budget (old O(K^2) code copied > 2 MiB for a 64 KiB NAL).
+        expect(slicedBytes).toBeLessThanOrEqual(streamBytes.length * 2);
+
+        // 2. Large slices (64 KiB) with multi-slice continuation and emulation-prevention bytes must not
+        //    scan/copy the entire slice into a JS array just to read first_mb_in_slice.
+        const converter = createAndroidScrcpyAvccConverter({ maxBufferedBytes: 512 * 1024 });
+        const bigIdr1 = new Uint8Array(nalSize);
+        bigIdr1[0] = 0x65;
+        bigIdr1[1] = 0x80; // first_mb_in_slice = 0
+        bigIdr1.fill(0x11, 2);
+        const bigIdr2 = new Uint8Array(nalSize);
+        bigIdr2[0] = 0x65;
+        // first_mb_in_slice > 0 with an EPB (0x00 0x00 0x03) inside the Exp-Golomb header:
+        // raw bytes [0x00, 0x00, 0x03, 0x01, 0x80] -> RBSP [0x00, 0x00, 0x01, 0x80] (non-zero mb).
+        bigIdr2[1] = 0x00;
+        bigIdr2[2] = 0x00;
+        bigIdr2[3] = 0x03;
+        bigIdr2[4] = 0x01;
+        bigIdr2[5] = 0x80;
+        bigIdr2.fill(0x22, 6);
+        const nextDelta = new Uint8Array([0x41, 0x80, 0x9a]);
+        const trailer = new Uint8Array([0x41, 0x80, 0x9b]);
+
+        const total = 4 + 4 + 3 + 3 + 3 + bigIdr1.length + 3 + bigIdr2.length + 3 + nextDelta.length + 3 + trailer.length;
+        const payload = new Uint8Array(total);
+        let pos = 0;
+        const writePart = (sc: readonly number[], data: readonly number[] | Uint8Array) => {
+            payload.set(sc, pos); pos += sc.length;
+            payload.set(data, pos); pos += data.length;
+        };
+        writePart(startCode4(), [0x67, 0x64, 0x00, 0x1f]);
+        writePart(startCode3(), [0x68, 0xeb, 0xec]);
+        writePart(startCode3(), bigIdr1);
+        writePart(startCode3(), bigIdr2);
+        writePart(startCode3(), nextDelta);
+        writePart(startCode3(), trailer);
+
+        const pushDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'push')!;
+        const origPush = Array.prototype.push;
+        let arrayPushCount = 0;
+        Object.defineProperty(Array.prototype, 'push', {
+            ...pushDescriptor,
+            value(this: unknown[], ...items: unknown[]) {
+                arrayPushCount += items.length;
+                return origPush.apply(this, items);
+            },
+        });
+        let converted;
+        try {
+            converted = converter.push(payload);
+        } finally {
+            Object.defineProperty(Array.prototype, 'push', pushDescriptor);
+        }
+        // Both IDR slices grouped into one keyframe access unit (bigIdr2 had first_mb_in_slice > 0).
+        expect(converted.chunks.map((c) => c.type)).toEqual(['description', 'keyframe']);
+        expect(converted.chunks[1]!.payload.byteLength).toBe(5 + (4 + bigIdr1.length) + (4 + bigIdr2.length));
+        // Old code pushed every byte of both 64 KiB slices (> 130,000 pushes); fixed code does O(1) pushes.
+        expect(arrayPushCount).toBeLessThan(64);
+    });
 });

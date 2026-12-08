@@ -54,10 +54,9 @@ export interface SessionStateFacet {
 export interface MetadataUpdatePort {
   update(
     sessionId: string,
-    updater: (prev: SessionMetadata) => SessionMetadata,
+    updater: (prev: SessionMetadata, metadataRevision?: number) => SessionMetadata,
     opts: Readonly<{
       reason: string;
-      maxAttempts?: number;
     }>,
   ): Promise<
     | Readonly<{ ok: true; version: number }>
@@ -74,7 +73,7 @@ export type SessionStateStoredValue<F extends SessionStateFieldId> = Readonly<{
 export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
   F extends 'identity.runtimeDescriptor' | 'intent.role'
     ? SessionStateFieldValue<F> | null
-    : F extends 'runtime.workState'
+    : F extends 'runtime.workState' | 'runtime.turnProgress'
       ? SessionStateFieldValue<F> | null
     : F extends 'runtime.usageLimitRecovery'
       ? SessionStateFieldValue<F> | null
@@ -113,12 +112,15 @@ export type SessionStateFieldWriteValue<F extends SessionStateFieldId> =
         permissionMode: SessionStateFieldValue<F>['permissionMode'];
         updatedAt: number | null;
       }>
+    : F extends 'display.statusProgress'
+      ? SessionStateFieldValue<F> | 'clear'
     : F extends 'display.title'
       ? SessionStateFieldValue<F> | Readonly<{
         title: SessionStateFieldValue<F>;
         updatedAt?: number;
         staleBehavior?: TimestampedFieldStaleBehavior;
         preserveExistingValue?: boolean;
+        source?: 'background_task';
       }>
     : SessionStateFieldValue<F>;
 

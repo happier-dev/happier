@@ -1,4 +1,6 @@
 import type {
+  AgentSessionCompactRequest,
+  AgentSessionCompactResult,
   AgentSessionConversationRollbackRequest,
   AgentSessionConversationRollbackResult,
   AgentSessionConversationRollbackReconciliationResult,
@@ -7,6 +9,8 @@ import type {
   AgentSessionRuntime,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
+import type { ProviderErrorV1 } from '@happier-dev/plugin-sdk/providers';
+import type { JsonRpcApplicationRejectionDetails } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import type { sanitizeCodexAppServerRuntimeAuthClassification } from './turns/failure.js';
 
 export type CodexAppServerRuntimeIssue = SessionRuntimeIssueV1;
@@ -39,19 +43,23 @@ type NativeUsageObservation = Omit<
   'sequence' | 'sessionId' | 'emittedAtMs'
 >;
 
+type NativeCompactionObservation = Extract<AgentSessionRuntimeEvent, { kind: 'context-compaction' }> extends infer Event
+  ? Event extends { kind: 'context-compaction' }
+    ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>
+    : never
+  : never;
+
 export type CodexAppServerEvent =
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'skill-usage';
       skills: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>['skills'];
     }>)
-  | (CodexAppServerEventBase & Readonly<{
-      kind: 'context-compaction'; compactionId: string; turnId?: string;
-      phase: 'started' | 'completed'; trigger: 'unknown';
-    }>)
+  | (CodexAppServerEventBase & NativeCompactionObservation)
   | (CodexAppServerEventBase & Readonly<{
       kind: 'message-delta';
       turnId?: string;
       messageId?: string;
+      phase?: Extract<AgentSessionRuntimeEvent, { kind: 'message-delta' }>['phase'];
       delta: unknown;
     }>)
   | (CodexAppServerEventBase & Readonly<{
@@ -78,11 +86,15 @@ export type CodexAppServerEvent =
       kind: 'turn-start';
       startedBy?: string;
     }>)
-  | (CodexAppServerTurnEventBase & Readonly<{ kind: 'turn-progress' }>)
+  | (CodexAppServerTurnEventBase & Readonly<{
+      kind: 'turn-progress';
+      retry?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry'];
+    }>)
   | (CodexAppServerTurnEventBase & Readonly<{ kind: 'turn-complete' }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-failed';
       issue: CodexAppServerRuntimeIssue;
+      providerError?: ProviderErrorV1;
       runtimeAuthClassification?: ReturnType<typeof sanitizeCodexAppServerRuntimeAuthClassification>;
     }>)
   | (CodexAppServerTurnEventBase & Readonly<{
@@ -111,6 +123,7 @@ export type CodexAppServerEvent =
       kind: 'transcript-user-message-committed';
       localId: string;
       text: string;
+      nativeContent?: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' }>['nativeContent'];
       turnId?: string;
     }>)
   | (CodexAppServerEventBase & NativeUsageObservation)
@@ -135,14 +148,6 @@ export type CodexAppServerEvent =
       kind: 'session-id-publish';
       publishedSessionId: string;
       source: string;
-    }>)
-  | (CodexAppServerEventBase & Readonly<{
-      kind: 'descriptor-update';
-      descriptor: unknown;
-    }>)
-  | (CodexAppServerEventBase & Readonly<{
-      kind: 'backend-error';
-      error: Readonly<{ message: string; code?: string }>;
     }>);
 
 export type CodexAppServerEventInput = CodexAppServerEvent extends infer Event
@@ -154,6 +159,7 @@ export type CodexAppServerEventInput = CodexAppServerEvent extends infer Event
 export type CodexAppServerInput = Readonly<{
   text: string;
   structuredInput?: unknown;
+  outputSchema?: Parameters<AgentSessionRuntime['send']>[0]['input']['outputSchema'];
 }>;
 
 export type CodexAppServerSendOptions = Readonly<{
@@ -174,6 +180,9 @@ export type CodexAppServerSendResult = Readonly<{
   diagnostic?: string;
   /** A known refusal resolved before native input dispatch. */
   diagnosticCode?: string;
+  failureCause?: NonNullable<CodexAppServerRuntimeIssue['failureCause']>;
+  /** Content-free provider response identity for a semantic input refusal. */
+  rejection?: JsonRpcApplicationRejectionDetails;
   retryable?: boolean;
 }>;
 
@@ -194,6 +203,7 @@ export type CodexAppServerSession = Readonly<{
     options?: CodexAppServerSendOptions,
   ): Promise<CodexAppServerSendResult>;
   cancel?(expectedTurnId?: string): Promise<CodexAppServerCancelResult>;
+  compact(request: AgentSessionCompactRequest): Promise<AgentSessionCompactResult>;
   permissions?: Readonly<{ capability: 'inline' }>;
   updateConfig?(update: Readonly<{
     modelId?: string;

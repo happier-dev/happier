@@ -8,31 +8,31 @@ import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'settings.set': { enabled: true } } });
 
 describe('declared settings Actions', () => {
+  // No per-setting surface gate: former person-only settings (showToolCalls) follow the
+  // same per-Action default Ask and user waiver as every other Settings write.
   it.each([
-    { input: { anchor: 'transcript.agentHtmlNetworkPolicy', value: 'allowed' }, autonomous: true },
-    { input: { anchor: 'transcript.showToolCalls', value: false }, autonomous: false },
-  ])('enforces automated surface admission and approval waivers for $input.anchor', async ({ input, autonomous }) => {
+    { input: { anchor: 'transcript.agentHtmlNetworkPolicy', value: 'allowed' } },
+    { input: { anchor: 'transcript.showToolCalls', value: false } },
+  ])('asks agents by default and runs a waived write for $input.anchor', async ({ input }) => {
     const writes: unknown[] = [];
     // The answering Settings host is the process boundary; Action admission and policy stay real.
     const executor = createActionExecutor({ settingsDeclarationAction: async ({ input }: Parameters<NonNullable<ActionExecutorDeps['settingsDeclarationAction']>>[0]) => {
       writes.push(input);
       return { anchor: input.anchor, value: input.value };
-    }, isActionApprovalRequired: (id, context, admittedInput) =>
-      isApprovalRequiredByActionsSettings(id, context.actionsSettings ?? actionsSettings, context, undefined, undefined, admittedInput),
+    }, readActionsSettings: context => context.actionsSettings ?? actionsSettings,
     } as unknown as ActionExecutorDeps);
     for (const surface of ['agent', 'mcp'] as const) {
       expect(await executor.execute('settings.set', input, { surface, actionsSettings }))
-        .toMatchObject({ ok: false, errorCode: autonomous ? 'approvals_not_supported' : 'unsupported_action' });
+        .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
       expect(writes).toEqual([]);
     }
     const waived = ActionsSettingsV1Schema.parse({ v: 1,
       approvalWaivedSurfaces: { 'settings.set': ['agent', 'mcp'] } });
     for (const surface of ['agent', 'mcp'] as const) {
       const result = await executor.execute('settings.set', input, { surface, actionsSettings: waived });
-      if (autonomous) expect(result).toEqual({ ok: true, result: { anchor: input.anchor, value: input.value } });
-      else expect(result).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+      expect(result).toEqual({ ok: true, result: { anchor: input.anchor, value: input.value } });
     }
-    expect(writes).toEqual(autonomous ? [input, input] : []);
+    expect(writes).toEqual([input, input]);
   });
   it('applies a present user\'s own UI change directly while agents keep the approval default', () => {
     // A person changing their own preference in Settings is not an agent-initiated Action.
@@ -67,9 +67,13 @@ describe('declared settings Actions', () => {
       expect(input).toEqual({ anchor: 'voiceAdvanced.modelPackInstall', input: { kind: 'model_pack', packId: 'stt-small', machineId: 'machine-a' } });
       return { anchor: 'voiceAdvanced.modelPackInstall', status: 'completed', value: { packId: 'stt-small', installed: true } };
     } } as unknown as ActionExecutorDeps);
+    const input = { anchor: 'voiceAdvanced.modelPackInstall', input: { kind: 'model_pack', packId: 'stt-small', machineId: 'machine-a' } };
+    expect(await executor.execute('settings.invoke', input, { surface: 'agent', actionsSettings }))
+      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['agent'] } });
     expect(await executor.execute('settings.invoke', {
       anchor: 'voiceAdvanced.modelPackInstall', input: { kind: 'model_pack', packId: 'stt-small', machineId: 'machine-a' },
-    }, { surface: 'agent', actionsSettings })).toEqual({ ok: true, result: {
+    }, { surface: 'agent', actionsSettings: waived })).toEqual({ ok: true, result: {
       anchor: 'voiceAdvanced.modelPackInstall', status: 'completed', value: { packId: 'stt-small', installed: true },
     } });
     expect(await executor.execute('settings.invoke', { anchor: 'voiceAdvanced.modelPackInstall',
@@ -82,7 +86,7 @@ describe('declared settings Actions', () => {
       readable: true, writable: true, sensitive: false, storageScope: 'local' }];
     // The UI host is the process boundary; Protocol retains real admission and result validation.
     const deps = { settingsDeclarationAction: async ({ actionId }: { actionId: string }) => (
-      actionId === 'settings.list' ? { items } : actionId === 'settings.invoke' ? { anchor: 'appearance.density', status: 'interaction_opened' } : { anchor: 'appearance.density', value: 'compact' }
+      actionId === 'settings.list' ? { items } : actionId === 'settings.invoke' ? { anchor: 'appearance.personalize', status: 'interaction_opened' } : { anchor: 'appearance.density', value: 'compact' }
     ) } as unknown as ActionExecutorDeps;
     const executor = createActionExecutor(deps);
     expect(await executor.execute('settings.list' as ActionId, {}, { surface: 'agent', actionsSettings }))
@@ -95,8 +99,12 @@ describe('declared settings Actions', () => {
       surface: 'ui', actionsSettings, authority: 'present_user', presentUserConfirmation: { actionId: 'settings.set' },
     }))
       .toEqual({ ok: true, result: { anchor: 'appearance.density', value: 'compact' } });
-    expect(await executor.execute('settings.invoke' as ActionId, { anchor: 'appearance.density' }, { surface: 'agent', actionsSettings }))
-      .toEqual({ ok: true, result: { anchor: 'appearance.density', status: 'interaction_opened' } });
+    expect(await executor.execute('settings.invoke', { anchor: 'appearance.personalize' }, { surface: 'agent', actionsSettings }))
+      .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+    expect(await executor.execute('settings.invoke', { anchor: 'appearance.personalize' }, {
+      surface: 'ui', authority: 'present_user', actionsSettings,
+      presentUserConfirmation: { actionId: 'settings.invoke' },
+    })).toEqual({ ok: true, result: { anchor: 'appearance.personalize', status: 'interaction_opened' } });
     for (const id of ['settings.list', 'settings.get', 'settings.set']) {
       expect(getActionSpec(id as ActionId).surfaces).toMatchObject({ ui: true, agent: true, mcp: true, cli: true });
     }

@@ -10,6 +10,7 @@ import {
 import {
   AgentExternalSessionTranscriptRawRecordSchema,
   compareExternalSessionCandidatePrecedence,
+  createExternalSessionCandidateArrayByteCounter,
   getAgentExternalSessionsInvocationFailure as invocationFailure,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
@@ -171,25 +172,42 @@ async function readContentSourceIdentity(filePath: string): Promise<string> {
 
 function isLinkDataValue(
   value: unknown,
-  ancestors: ReadonlySet<object>,
+  ancestors: Set<object>,
 ): value is AgentExternalSessionLinkDataValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || ancestors.has(value)) return false;
-  const nextAncestors = new Set(ancestors).add(value);
-  if (Array.isArray(value)) {
-    return value.every((entry) => isLinkDataValue(entry, nextAncestors));
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (!isLinkDataValue(value[i], ancestors)) return false;
+      }
+      return true;
+    }
+    if (!isPlainObject(value)) return false;
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (typeof key !== 'string') return false;
+      if (!isLinkDataValue(value[key], ancestors)) return false;
+    }
+    return true;
+  } finally {
+    ancestors.delete(value);
   }
-  if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => typeof key !== 'string')) {
-    return false;
-  }
-  return Object.values(value).every((entry) => isLinkDataValue(entry, nextAncestors));
 }
 
 function isLinkData(value: unknown): value is AgentExternalSessionLinkData {
-  return isPlainObject(value)
-    && Reflect.ownKeys(value).every((key) => typeof key === 'string')
-    && Object.values(value).every((entry) => isLinkDataValue(entry, new Set([value])));
+  if (!isPlainObject(value)) return false;
+  const keys = Reflect.ownKeys(value);
+  const ancestors = new Set<object>([value]);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (typeof key !== 'string') return false;
+    if (!isLinkDataValue(value[key], ancestors)) return false;
+  }
+  return true;
 }
 
 /**
@@ -308,7 +326,7 @@ function serializedByteLength(value: unknown): number {
 }
 
 function transcriptFailure(error: unknown): AgentExternalSessionsResult<never> {
-  if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+  if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
   if (error instanceof OhMyPiExternalSessionSourceUnavailableError) {
     return failed('source_unreachable', error.message, true);
   }
@@ -368,7 +386,6 @@ function candidateResultFits(params: Readonly<{
   candidates: readonly ReturnType<typeof mapCandidate>[];
   nextCursor: string | null;
   searchIncomplete: boolean | undefined;
-  preparation: Readonly<{ kind: 'building_candidate_index'; scanned: number }> | undefined;
   maxSerializedBytes?: number;
   contentSearch?: boolean;
 }>): boolean {
@@ -376,9 +393,49 @@ function candidateResultFits(params: Readonly<{
     candidates: params.candidates,
     nextCursor: params.nextCursor,
     ...(params.searchIncomplete !== undefined ? { searchIncomplete: params.searchIncomplete } : {}),
-    ...(params.preparation !== undefined ? { preparation: params.preparation } : {}),
     ...(params.contentSearch ? { contentCoverage: 'complete' } : {}),
   })) <= params.maxSerializedBytes;
+}
+
+function createOhMyPiCandidateResultBudget(params: Readonly<{
+  maxSerializedBytes?: number;
+  contentSearch?: boolean;
+  wrapCursor?: (cursor: string | null) => string | null;
+}>) {
+  const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<OhMyPiExternalSessionCandidate>(
+    (candidate) => serializedByteLength(mapCandidate(candidate)),
+  );
+  const wrap = params.wrapCursor ?? ((cursor: string | null) => cursor);
+  const envelopeBytes = (nextCursor: string | null, searchIncomplete: boolean | undefined) => serializedByteLength(ok({
+    candidates: [],
+    nextCursor: wrap(nextCursor),
+    ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
+    ...(params.contentSearch ? { contentCoverage: 'complete' } : {}),
+  }));
+  return {
+    fits(
+      candidates: readonly OhMyPiExternalSessionCandidate[],
+      nextCursor: string | null,
+      searchIncomplete: boolean | undefined,
+    ): boolean {
+      return candidateResultFits({
+        candidates: candidates.map(mapCandidate),
+        nextCursor: wrap(nextCursor),
+        searchIncomplete,
+        maxSerializedBytes: params.maxSerializedBytes,
+        contentSearch: params.contentSearch,
+      });
+    },
+    fitsAppend(
+      candidates: readonly OhMyPiExternalSessionCandidate[],
+      proposed: OhMyPiExternalSessionCandidate,
+      nextCursor: string | null,
+      searchIncomplete: boolean | undefined,
+    ): boolean {
+      if (params.maxSerializedBytes === undefined) return true;
+      return envelopeBytes(nextCursor, searchIncomplete) + countCandidateBytes(candidates, proposed) <= params.maxSerializedBytes;
+    },
+  };
 }
 
 /**
@@ -403,17 +460,9 @@ async function resolveUnqualifiedOhMyPiCandidate(params: Readonly<{
       limit: 50,
       searchTerm: params.remoteSessionId,
       signal: params.invocation.signal,
-      resultBudget: {
-        fits(candidates, nextCursor, searchIncomplete, preparation) {
-          return candidateResultFits({
-            candidates: candidates.map(mapCandidate),
-            nextCursor,
-            searchIncomplete,
-            preparation,
-            maxSerializedBytes: params.invocation.maxSerializedBytes,
-          });
-        },
-      },
+      resultBudget: createOhMyPiCandidateResultBudget({
+        maxSerializedBytes: params.invocation.maxSerializedBytes,
+      }),
     });
     params.invocation.signal.throwIfAborted();
     for (const candidate of listed.candidates) {
@@ -523,6 +572,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
           cursor,
           limit: request.maxItems,
           searchTerm: request.searchTerm,
+          ...(request.updatedAfterMs === undefined ? {} : { updatedAfterMs: request.updatedAfterMs }),
           signal: request.signal,
           ...(control ? {
             async searchCandidate(candidate: OhMyPiExternalSessionCandidate) {
@@ -580,18 +630,11 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
                 ...(!searched.partial ? { messageCount: progress.page.itemCount } : {}) } : null;
             },
           } : {}),
-          resultBudget: {
-            fits(candidates, nextCursor, searchIncomplete, preparation) {
-              return candidateResultFits({
-                candidates: candidates.map(mapCandidate),
-                nextCursor: wrapCursor(nextCursor),
-                searchIncomplete,
-                preparation,
-                maxSerializedBytes: request.maxSerializedBytes,
-                contentSearch,
-              });
-            },
-          },
+          resultBudget: createOhMyPiCandidateResultBudget({
+            maxSerializedBytes: request.maxSerializedBytes,
+            contentSearch,
+            wrapCursor,
+          }),
         });
         request.signal.throwIfAborted();
         const after = invocationFailure(request);
@@ -603,7 +646,6 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
           ...(listed.searchIncomplete !== undefined
             ? { searchIncomplete: listed.searchIncomplete }
             : {}),
-          ...(listed.preparation !== undefined ? { preparation: listed.preparation } : {}),
         };
         const result = ok(value);
         if (serializedByteLength(result) <= request.maxSerializedBytes) return result;
@@ -617,7 +659,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = invocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof OhMyPiCandidateSourceChangedError) {
           return failed('source_invalid', error.message, true);
         }
@@ -760,7 +802,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = invocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof OhMyPiExternalSessionSourceUnavailableError) {
           return ok({ outcome: 'source_unavailable' });
         }

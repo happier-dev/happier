@@ -20,12 +20,13 @@ import { externalAgentObservationBinding } from './externalAgent.js';
 import { externalSessionOperationBinding } from './externalSessionOperation.js';
 import { sessionRunnerRuntimeBinding } from './sessionRunnerRuntime.js';
 import { sessionWorkStateBinding } from './workState.js';
+import { sessionTurnProgressBinding } from './turnProgress.js';
 import { sessionRoleBinding, sessionRoleConfigurationBinding } from './role.js';
 import { sessionUsageLimitRecoveryBinding } from './usageLimitRecovery.js';
 import { summaryTextBinding } from './summaryText.js';
-import { sessionBotBinding } from './sessionIdentity.js';
-import { sessionStatusReasonBinding } from './statusReason.js';
-import { sessionMemoryEnabledBinding, sessionContextBinding, sessionVoicePreferenceBinding } from './context.js';
+import { sessionBotBinding, sessionBotFaceBinding } from './sessionIdentity.js';
+import { sessionStatusProgressBinding, sessionStatusReasonBinding } from './statusReason.js';
+import { sessionMemoryEnabledBinding, sessionContextBinding, sessionVoicePreferenceBinding, sessionApprovalProfileBinding, sessionTemplateDraftRefBinding, sessionTemplateInstanceBinding } from './context.js';
 import { transcriptToolCallsBinding } from './transcriptToolCalls.js';
 import {
   getLegacyProviderSessionIdMetadataKeys,
@@ -40,16 +41,22 @@ const SESSION_STATE_METADATA_BINDINGS = {
   'intent.role': sessionRoleBinding,
   'intent.sessionRoles': sessionRoleConfigurationBinding,
   'intent.memoryEnabled': sessionMemoryEnabledBinding,
+  'intent.approvalProfileId': sessionApprovalProfileBinding,
   'intent.voicePreference': sessionVoicePreferenceBinding,
+  'intent.templateDraftRef': sessionTemplateDraftRefBinding,
+  'intent.templateInstance': sessionTemplateInstanceBinding,
   'intent.context': sessionContextBinding,
   'intent.permissionMode': permissionModeIntentBinding,
   'intent.acpSessionMode': acpSessionModeIntentBinding,
   'intent.acpConfigOption': acpConfigOptionIntentBinding,
   'display.title': summaryTextBinding,
   'display.bot': sessionBotBinding,
+  'display.botFace': sessionBotFaceBinding,
   'display.statusReason': sessionStatusReasonBinding,
+  'display.statusProgress': sessionStatusProgressBinding,
   'view.transcriptToolCalls': transcriptToolCallsBinding,
   'runtime.workState': sessionWorkStateBinding,
+  'runtime.turnProgress': sessionTurnProgressBinding,
   'runtime.activity': runtimeActivityBinding,
   'runtime.externalAgent': externalAgentObservationBinding,
   'runtime.externalSessionOperation': externalSessionOperationBinding,
@@ -128,6 +135,12 @@ export function clearSessionStateFieldFromMetadata(
       return sessionRoleBinding.write(metadata, { value: null });
     case 'intent.voicePreference':
       return sessionVoicePreferenceBinding.write(metadata, { value: null });
+    case 'intent.templateDraftRef':
+      return sessionTemplateDraftRefBinding.write(metadata, { value: null });
+    case 'intent.templateInstance':
+      return sessionTemplateInstanceBinding.write(metadata, { value: null });
+    case 'intent.approvalProfileId':
+      return sessionApprovalProfileBinding.write(metadata, { value: null });
     case 'intent.sessionRoles':
       return sessionRoleConfigurationBinding.write(metadata, { value: { overrides: {}, sessionRoles: {}, notes: '' } });
     case 'intent.acpConfigOption':
@@ -139,13 +152,19 @@ export function clearSessionStateFieldFromMetadata(
       break;
     case 'display.bot':
       return sessionBotBinding.write(metadata, { value: null });
+    case 'display.botFace':
+      return sessionBotFaceBinding.write(metadata, { value: null });
     case 'display.statusReason':
       return sessionStatusReasonBinding.write(metadata, { value: null });
+    case 'display.statusProgress':
+      return sessionStatusProgressBinding.write(metadata, { value: null });
     case 'view.transcriptToolCalls':
       return transcriptToolCallsBinding.write(metadata, { value: null });
     case 'runtime.workState':
       delete next.sessionWorkStateV1;
       break;
+    case 'runtime.turnProgress':
+      return sessionTurnProgressBinding.write(metadata, { value: null });
     case 'runtime.activity':
       delete next.runtimeActivityState;
       delete next.runtimeActivityActiveCount;
@@ -175,10 +194,29 @@ export function clearSessionStateFieldFromMetadata(
 export function createSessionStateFieldMetadataUpdater<F extends SessionStateFieldId>(
   fieldId: F,
   value: SessionStateFieldWriteValue<F>,
-): (metadata: SessionMetadata) => SessionMetadata {
+  expectedMetadataRevision?: number,
+  expectedValue?: SessionStateFieldValue<F> | null,
+): (metadata: SessionMetadata, metadataRevision?: number) => SessionMetadata {
   const binding = getBinding(fieldId);
+  const expected = expectedValue === undefined ? undefined : projectNativeJsonValueForTransport(expectedValue);
   let basis: JsonValue | undefined;
-  return (metadata) => {
+  let firstRead = true;
+  return (metadata, metadataRevision) => {
+    // A conditional inverse is admitted against every fresh CAS candidate.
+    // Omission is unconditional; null explicitly requires an absent field.
+    if (expected !== undefined && binding && !sameStrictJsonValue(expected,
+      projectNativeJsonValueForTransport(binding.read(metadata).value ?? null))) {
+      throw Object.assign(new Error('Session field no longer matches the expected value'), { code: 'conflict', retryable: false });
+    }
+    // Admission uses the caller's exact read, including approval replay. Once
+    // admitted, the field basis below permits unrelated tuple changes on retry.
+    if (firstRead && expectedMetadataRevision !== undefined && (
+      !Number.isSafeInteger(expectedMetadataRevision) || expectedMetadataRevision < 0
+      || metadataRevision !== expectedMetadataRevision
+    )) {
+      throw Object.assign(new Error('Reviewed Session metadata revision changed'), { code: 'conflict', retryable: false });
+    }
+    firstRead = false;
     if (binding?.readMutationBasis) {
       const current = projectNativeJsonValueForTransport(binding.readMutationBasis(metadata));
       if (basis !== undefined && !sameStrictJsonValue(basis, current)) {
@@ -219,7 +257,6 @@ type PublishSessionStateFieldToMetadataParams<F extends SessionStateFieldId> = R
   | Readonly<{
     metadataPort: MetadataUpdatePort;
     reason: string;
-    maxAttempts?: number;
   }>
 )>;
 
@@ -238,7 +275,6 @@ export async function publishSessionStateFieldToMetadata<F extends SessionStateF
       updater,
       {
         reason: params.reason,
-        ...(typeof params.maxAttempts === 'number' ? { maxAttempts: params.maxAttempts } : {}),
       },
     );
     if (!result.ok) {
@@ -267,7 +303,6 @@ type PublishSessionStateFieldMutationToMetadataParams<F extends SessionStateFiel
   | Readonly<{
     metadataPort: MetadataUpdatePort;
     reason: string;
-    maxAttempts?: number;
   }>
 )>;
 
@@ -291,7 +326,6 @@ export async function publishSessionStateFieldMutationToMetadata<F extends Sessi
       updater,
       {
         reason: params.reason,
-        ...(typeof params.maxAttempts === 'number' ? { maxAttempts: params.maxAttempts } : {}),
       },
     );
     if (!result.ok) {

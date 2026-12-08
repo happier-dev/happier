@@ -1,63 +1,74 @@
+import { resolveThemeSurfaceAddress, resolveThemeSurfaceState } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
+import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
+import type { SurfaceAddress } from '@happier-dev/plugin-ui';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';
 import { Platform, StyleProp, TextStyle, View, type ViewStyle } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { Typography } from '@/constants/Typography';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
-import { GradientSurface, type SurfaceGradient } from '@/components/ui/surfaces/GradientSurface';
+import { combinedWebGradientStyle, GradientSurface } from '@/components/ui/surfaces/GradientSurface';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
-import { resolveThemeControlEdge, resolveThemeGloss, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
+import { resolveAndroidTranslucentUnlift, resolveThemeControlEdge, resolveThemeGloss, resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { HappierSurfaceGradientLayer, happierSurfaceGradientWebStyle } from '@happier-dev/plugin-ui/presentation';
 import { usePressFeedback } from '@/components/ui/interactions/usePressFeedback';
-import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
+import { type HappierHitReach } from '@happier-dev/plugin-ui/environment';
 import { happierMaterialGradient, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
-import { parseThemeColor } from '@/theme/parseThemeColor';
+import { fixedThemePaint } from '@/theme/profiles/themePaint';
+import { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
+export { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 import { GlassBackedInkContext, glassThemeInkWebStyle, useGlassOwnFillOnPicture } from '@/components/ui/glass/glassBackedInk';
+import type { KeyboardCommandId } from '@/keyboard/types';
+import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { withShortcut } from '@/keyboard/withShortcut';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 
 
-/** How much of the primary shows while it cannot act (unified-work lab `.uwr-dis`, opacity .38). */
-const DISABLED_PRIMARY_PRESENCE = 0.38;
-const disabledPrimaryColors = new WeakMap<object, Readonly<{ backgroundColor: string; textColor: string }>>();
-
-/** The primary's fill and words at {@link DISABLED_PRIMARY_PRESENCE} over the page, as solid colours; memoized per theme. */
-function resolveDisabledPrimaryColors(theme: Readonly<{ colors: Readonly<{
-    surface: Readonly<{ base: string }>;
-    button: Readonly<{ primary: Readonly<{ background: string; tint: string; disabled: string }> }>;
-}> }>): Readonly<{ backgroundColor: string; textColor: string }> {
-    const existing = disabledPrimaryColors.get(theme);
-    if (existing) return existing;
-    const { surface, button } = theme.colors;
-    const page = parseThemeColor(surface.base);
-    const background = parseThemeColor(button.primary.background);
-    const tint = parseThemeColor(button.primary.tint);
-    const resolved = page && background && tint
-        ? {
-            backgroundColor: page.mix(background, DISABLED_PRIMARY_PRESENCE).rgb().string(),
-            textColor: page.mix(tint, DISABLED_PRIMARY_PRESENCE).rgb().string(),
-        }
-        // A custom theme value the parser cannot read keeps the theme's own disabled slab.
-        : { backgroundColor: button.primary.disabled, textColor: button.primary.tint };
-    disabledPrimaryColors.set(theme, resolved);
-    return resolved;
-}
-
-/** `mini` is the inline action inside a compact capsule (a live call's Retry), not a call to action. */
-export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini';
+/**
+ * Size says where a button stands; `display` says how much it matters. `normal` is the page control height: every
+ * page header action (`PageHeader` scopes it, so they pass no `size`) and every dialog or form action. `small` is inside
+ * the content: a row, a card, a section, a rail. `large` is a hero call to action. `mini` is the inline action inside a
+ * compact capsule (a live call's Retry), not a call to action. `sheet` is a phone flow sheet's footer action: the
+ * `normal` words at the 44 px touch height, full width (deploy-flow-final f-*-390); only that footer scopes it.
+ */
+export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet';
 const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
     size: RoundButtonSize;
     presentation: 'contextual' | 'uniform';
+    hitReach?: HappierHitReach;
+    /** The group's height wins over a member's own `size` (a flow footer's actions stand at one height). */
+    fixed?: boolean;
 }>>({ size: 'large', presentation: 'contextual' });
 
 export function RoundButtonSizeScope(props: Readonly<{
     size: RoundButtonSize;
     /** `uniform` gives an action group one geometry across primary, secondary and destructive fills. */
     presentation?: 'contextual' | 'uniform';
+    /**
+     * How far the group's hit areas may reach past their drawn pills: a group inside a pressable row keeps
+     * to the row's gaps (`{ top: 0, bottom: 0 }`). A nested scope keeps the enclosing group's bound.
+     */
+    hitReach?: HappierHitReach;
+    /**
+     * The group owns its members' height: a member's own `size` and a nested scope's size yield to it (a flow sheet's
+     * footer actions stand at the one control height, deploy-flow-final `.btn`). A phone footer's `sheet` still wins.
+     */
+    fixed?: boolean;
     children: React.ReactNode;
 }>) {
-    const value = React.useMemo(() => ({ size: props.size, presentation: props.presentation ?? 'contextual' }), [props.size, props.presentation]);
+    const enclosing = React.useContext(RoundButtonDefaultSizeContext);
+    const hitReach = props.hitReach ?? enclosing.hitReach;
+    // A phone footer owns its drawn touch height, including inside a consumer's nested default scope.
+    const size = enclosing.size === 'sheet' || enclosing.fixed === true ? enclosing.size : props.size;
+    const fixed = enclosing.fixed === true || props.fixed === true;
+    const value = React.useMemo(() => ({ size, presentation: props.presentation ?? 'contextual', hitReach, fixed }), [size, props.presentation, hitReach, fixed]);
     return <RoundButtonDefaultSizeContext.Provider value={value}>{props.children}</RoundButtonDefaultSizeContext.Provider>;
 }
 /**
@@ -67,11 +78,12 @@ export function RoundButtonSizeScope(props: Readonly<{
  * role a WebAlert action also uses, so all dialog actions are one family. `pad` is the native lift
  * measured against each platform's line box; web centres the role's line box as it is.
  */
-const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, hitSlop: number, pad: number } } = {
-    large: { role: 'heading', hitSlop: 0, pad: Platform.select({ ios: 0, android: -1, default: 0 }) },
-    normal: { role: 'label', hitSlop: 8, pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
-    small: { role: 'body', hitSlop: 12, pad: Platform.select({ ios: -1, android: -1, default: 0 }) },
-    mini: { role: 'meta', hitSlop: 8, pad: 0 },
+const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, pad: number } } = {
+    large: { role: 'heading', pad: Platform.select({ ios: 0, android: -1, default: 0 }) },
+    normal: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
+    sheet: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
+    small: { role: 'body', pad: Platform.select({ ios: -1, android: -1, default: 0 }) },
+    mini: { role: 'meta', pad: 0 },
 }
 /**
  * The drawn height of the sizes that follow the page control metrics, the same two the plugin-ui button
@@ -81,6 +93,7 @@ const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, hitSlop: numbe
 const DRAWN_HEIGHT_PX: { [key in RoundButtonSize]?: number } = {
     normal: HAPPIER_PAGE_METRICS.controlHeightPx,
     small: HAPPIER_PAGE_METRICS.smallControlHeightPx,
+    sheet: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
 };
 /** A contextual inline action (bordered, beside a label) never reads larger than `body`. */
 function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolean): HappierTypeRole {
@@ -90,19 +103,33 @@ function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolea
 /**
  * `default` is the filled primary action. `secondary` is the bordered inline action a configuration
  * row or page header carries (it matches the page field trigger). `destructive` is the same inline
- * action for an irreversible operation. `inverted` is a bare text button.
+ * action for an irreversible operation. `inverted` is a bare text button. `quietDestructive` is the bare
+ * text button in the danger ink: a leave or remove action beside the view's primary one (Turn off · Done).
+ * `ghost` is the quiet way back beside a primary (a flow sheet footer's Back or Cancel): the button's box and padding
+ * with no fill or edge, its words in the secondary ink (deploy-flow-final `.btn.ghost`).
  */
-export type RoundButtonDisplay = 'default' | 'secondary' | 'destructive' | 'inverted';
+
+const LABEL_INK_ROOM = (theme: Readonly<{ space: Readonly<{ s2: number }> }>) => theme.space.s2;
 
 const stylesheet = StyleSheet.create((theme) => ({
+    reasonAnchor: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+        pointerEvents: 'none',
+    },
     pill: {
-        flexGrow: 1,
+        // Native Yoga's stretch-flex-basis compatibility otherwise consumes the parent's height.
         justifyContent: 'center',
         borderWidth: 1,
         // A control: the `md` step of the one radius base.
         borderRadius: theme.borderRadius.md,
         overflow: 'hidden',
     },
+    joinedEnd: { borderTopEndRadius: 0, borderBottomEndRadius: 0 },
+    joinedStart: { borderTopStartRadius: 0, borderBottomStartRadius: 0 },
     loadingContainer: {
         position: 'absolute',
         top: 0,
@@ -116,6 +143,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: theme.space.s16,
+        paddingEnd: theme.space.s16 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s8,
         borderRadius: 9999,
     },
@@ -127,24 +155,36 @@ const stylesheet = StyleSheet.create((theme) => ({
     // (`body` words in the 32 control height).
     contentContainerSecondary: {
         paddingHorizontal: theme.space.s12,
+        paddingEnd: theme.space.s12 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s6,
     },
     // `normal` and `small` draw at the page control heights (see `DRAWN_HEIGHT_PX`); their label is centred
     // in that height, and a wrapped label still grows the pill.
     contentContainerNormal: {
+        paddingHorizontal: theme.space.s14,
+        paddingEnd: theme.space.s14 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s4,
     },
     contentContainerSmall: {
         paddingHorizontal: theme.space.s10,
+        paddingEnd: theme.space.s10 - LABEL_INK_ROOM(theme),
         paddingVertical: 0,
     },
     // The smallest inline action; inside a capsule it shares the capsule's height band instead.
     contentContainerMini: {
         paddingHorizontal: theme.space.s12,
+        paddingEnd: theme.space.s12 - LABEL_INK_ROOM(theme),
         paddingVertical: theme.space.s4,
     },
     contentContainerInCapsule: {
         paddingVertical: 0,
+    },
+    // A bare text button (a link, quiet danger text) has no pill to fill, so its words stand on the content
+    // edge; the hit area still reaches the touch target around them.
+    contentContainerQuietText: {
+        paddingHorizontal: 0,
+        paddingEnd: 0,
+        marginEnd: -LABEL_INK_ROOM(theme),
     },
     // Applied only when a mark is present, so a title-only button keeps the exact
     // single-child layout it has always had.
@@ -168,8 +208,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     capsuleBox: {
         justifyContent: 'center',
     },
+    // A one-line label clips at its own box, and its last glyph's ink (a "t" under the role's negative tracking) can
+    // reach past its advance: the label keeps that room after its words and the pill gives it back from its own end
+    // padding, so the pill and the words stay where they were and the label is never cut ("Open receip|t", R9 D5).
     text: {
         includeFontPadding: false,
+        paddingEnd: LABEL_INK_ROOM(theme),
     },
 }));
 
@@ -235,10 +279,12 @@ export const RoundButton = React.memo((props: {
      */
     capsuleHeight?: number,
     style?: RoundButtonStyle,
+    themeSurface?: SurfaceAddress,
     textStyle?: StyleProp<TextStyle>,
     disabled?: boolean,
     loading?: boolean,
     testID?: string,
+    shortcutCommandId?: KeyboardCommandId,
     accessibilityLabel?: string,
     /**
      * Why the button is in the state it is in — most usefully, why a disabled one
@@ -247,16 +293,35 @@ export const RoundButton = React.memo((props: {
      * action with no explanation.
      */
     accessibilityHint?: string,
+    /**
+     * Why a disabled button cannot be pressed, said at the button: its accessibility hint, and a tooltip on hover,
+     * keyboard focus or a touch press (the press shows the reason instead of acting). Ignored while enabled.
+     */
+    disabledReason?: string,
     /** Exposes the canonical focus handle to recovery surfaces without a raw Pressable ref. */
     controlRef?: HappierPressableProps['controlRef'],
     /** Disclosure state for buttons that reveal inline detail. */
     expanded?: boolean,
+    /** Bounds the hit area's reach past the pill (a button inside a pressable row keeps to its own gaps). */
+    hitReach?: HappierHitReach,
+    /**
+     * The side this pill shares with a sibling in a split button (Deploy | ⌄): that side is drawn square so the two
+     * read as one control. Logical, so it follows the reading direction.
+     */
+    joinedEdge?: 'start' | 'end',
+    preserveFocusOnPress?: HappierPressableProps['preserveFocusOnPress'],
     onPress?: HappierPressableProps['onPress'],
-    action?: () => Promise<any>
+    onLongPress?: HappierPressableProps['onLongPress'],
+    accessibilityActions?: HappierPressableProps['accessibilityActions'],
+    onAccessibilityAction?: HappierPressableProps['onAccessibilityAction'],
+    action?: (event?: Parameters<HappierPressableProps['onPress']>[0]) => Promise<unknown>
 }) => {
     const { theme } = useUnistyles();
     const scopedSizing = React.useContext(RoundButtonDefaultSizeContext);
     const styles = stylesheet;
+    // The primary's fill reaches through its transparent border: clipping to padding loses
+    // a pixel on each edge (30/42 ink in a 32/44 box, machine-pick and Deploy labs).
+    const clipToPaddingBox = !theme.dark && (props.display ?? 'default') !== 'default';
     /**
      * `onPress` wins and stays synchronous, exactly as before: only the `action`
      * prop opts into the pending lifecycle. Returning the action's promise is
@@ -269,64 +334,52 @@ export const RoundButton = React.memo((props: {
             props.onPress(event);
             return undefined;
         }
-        return props.action?.();
+        return props.action?.(event);
     }, [props.onPress, props.action]);
     const paintColor = useHappierMaterialColorResolver();
     const secondaryFill = paintColor(theme.colors.edge.fill);
-    const displays: { [key in RoundButtonDisplay]: {
-        textColor: string,
-        backgroundColor: string,
-        borderColor: string,
-        gradient?: SurfaceGradient,
-    } } = {
-        default: {
-            backgroundColor: theme.colors.button.primary.background,
-            gradient: theme.colors.button.primary.gradient,
-            borderColor: 'transparent',
-            textColor: theme.colors.button.primary.tint
-        },
-        secondary: {
-            backgroundColor: secondaryFill,
-            borderColor: theme.colors.border.strong,
-            textColor: theme.colors.text.primary,
-        },
-        destructive: {
-            backgroundColor: secondaryFill,
-            borderColor: theme.colors.state.danger.border,
-            textColor: theme.colors.state.danger.foreground,
-        },
-        inverted: {
-            backgroundColor: 'transparent',
-            borderColor: 'transparent',
-            textColor: theme.colors.text.primary,
-        }
-    }
 
     const pressFeedback = usePressFeedback();
+    const shortcut = useKeyboardShortcutLabel(props.shortcutCommandId);
+    const shortcutTitle = props.accessibilityLabel ?? (typeof props.title === 'string' ? props.title : undefined);
+    const shortcutTooltip = shortcut && shortcutTitle ? withShortcut(shortcutTitle, shortcut) : undefined;
+    const heldHintCommandId = Platform.OS === 'web' ? props.shortcutCommandId : undefined;
+    // A disabled button with a reason stays reachable: a pointer gets it on hover, the keyboard on focus, and a finger,
+    // which can only press, on a press. Leaving or blurring the button puts it away again.
+    const hasDisabledReason = props.disabled === true && Boolean(props.disabledReason);
+    const [reasonRevealed, setReasonRevealed] = React.useState(false);
+    const reasonAnchorRef = React.useRef<View | null>(null);
+    const revealReason = React.useCallback(() => setReasonRevealed(true), []);
+    const hideReasonWhenLeft = React.useCallback((active: boolean) => { if (!active) setReasonRevealed(false); }, []);
+    React.useEffect(() => { if (!hasDisabledReason) setReasonRevealed(false); }, [hasDisabledReason]);
     // A caller fill (for example a destructive tone) belongs to the pill that moves,
     // not to the static layout box behind it.
     const callerBackgroundColor = readSurfaceStyleProperty(props.style, 'backgroundColor');
-    const resolvedSize = props.size ?? scopedSizing.size;
+    const resolvedSize = scopedSizing.size === 'sheet' || scopedSizing.fixed === true ? scopedSizing.size : props.size ?? scopedSizing.size;
     const size = sizes[resolvedSize];
     // Contextual inline actions keep their compact presentation. A uniform action group owns one
-    // geometry regardless of fill; an explicit size still overrides the group's default size.
+    // geometry regardless of fill. Phone sheet footers own their touch height; elsewhere an explicit
+    // size still overrides the group's default size.
     const compactInlineDisplay = scopedSizing.presentation !== 'uniform'
         && (props.display === 'secondary' || props.display === 'destructive');
     const textTypography = Typography.variant(resolveRoundButtonTextRole(size.role, compactInlineDisplay), 'semiBold');
     // The pill draws at its design size under every pointer. Under a finger the shared Pressable reaches
     // the touch target with its hit area (native hitSlop, the web's invisible frame), never by growing
-    // the button (DESIGN.md → touch targets are hit areas). The slop below is a precise pointer's extra
-    // reach only, and none when a caller's own box (a header action) is already the target.
-    const callerMinHeight = readSurfaceStyleProperty(props.style, 'minHeight');
-    const slopDeclared = !(typeof callerMinHeight === 'number' && callerMinHeight >= HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE);
-    const baseDisplay = displays[props.display || 'default'];
+    // the button (DESIGN.md → touch targets are hit areas).
     // A disabled primary is still the primary: its own fill and words, receded into the page
     // (unified-work lab `.uwr-dis`), so the one action of a view stays recognisable while it waits
     // for its reason. Laid over the page as solid colours, it never shows floating material through.
     const disabledPrimary = props.disabled === true && (props.display ?? 'default') === 'default';
-    const display: (typeof displays)[RoundButtonDisplay] = disabledPrimary
-        ? { ...resolveDisabledPrimaryColors(theme), borderColor: 'transparent' }
-        : baseDisplay;
+    const displayPaint = resolveRoundButtonPaint(theme, {
+        display: props.display, disabled: props.disabled,
+        secondaryFill: fixedThemePaint(secondaryFill),
+    });
+    const display = {
+        backgroundColor: displayPaint.background.color,
+        textColor: displayPaint.foreground.color,
+        borderColor: displayPaint.border.color,
+        gradient: displayPaint.gradient,
+    };
     const textColor = (props.display ?? 'default') === 'default' && !disabledPrimary ? paintColor(display.textColor, theme.colors.text.primary, 'solidControl') : display.textColor;
     const pillBackgroundColor = callerBackgroundColor ?? display.backgroundColor;
     // A pill with its own fill on the Wallpaper picture keeps the theme's ink for its label and mark.
@@ -337,6 +390,10 @@ export const RoundButton = React.memo((props: {
     // A words-only or mark-only button has nothing to trade, so its spinner covers it at the same width.
     const busyTradesMark = props.leading != null && props.title != null && props.title !== '';
     const titleLines = props.titleNumberOfLines ?? 1;
+    const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
+    const themeSurface = props.themeSurface ?? { surface: 'button', part: 'root' } as const;
+    const disabledReason = props.disabled === true && props.disabledReason ? props.disabledReason : undefined;
+    const tooltip = disabledReason ?? shortcutTooltip;
     // `undefined` is React Native's "as many lines as it takes"; `0` is not portable
     // across the platforms this primitive renders on.
     const titleNumberOfLines = titleLines === 'complete' ? undefined : titleLines;
@@ -344,12 +401,27 @@ export const RoundButton = React.memo((props: {
         <HappierPressable
             testID={props.testID}
             accessibilityLabel={props.accessibilityLabel}
-            accessibilityHint={props.accessibilityHint}
+            accessibilityHint={disabledReason ?? props.accessibilityHint}
+            onDisabledPress={disabledReason ? revealReason : undefined}
+            onHoverChange={disabledReason ? hideReasonWhenLeft : undefined}
+            onFocusChange={disabledReason ? hideReasonWhenLeft : undefined}
+            overlay={tooltip || heldHintCommandId ? (state) => (
+                <>
+                    {heldHintCommandId ? <HeldKeyboardCommandHint commandId={heldHintCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} /> : null}
+                    {tooltip && (reasonRevealed || state.hovered || state.focused) ? (
+                        <>
+                            <View ref={reasonAnchorRef} style={styles.reasonAnchor} />
+                            <DeferredAnchoredTooltip hovered={state.hovered} focused={state.focused} immediate={reasonRevealed} activationKey={`${state.hovered}:${state.focused}:${reasonRevealed}`} anchorRef={reasonAnchorRef}
+                                label={tooltip} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+                        </>
+                    ) : null}
+                </>
+            ) : undefined}
             controlRef={props.controlRef}
             expanded={props.expanded}
             disabled={props.disabled}
             busy={props.loading}
-            hitSlop={slopDeclared ? size.hitSlop : undefined}
+            hitReach={props.hitReach ?? scopedSizing.hitReach}
             // The pressable keeps the caller's layout and the hit area; the visible
             // pill is the animated frame inside it, so the tactile press moves the
             // whole fill rather than only its label.
@@ -365,10 +437,20 @@ export const RoundButton = React.memo((props: {
             ]}
             onPressIn={pressFeedback.onPressIn}
             onPressOut={pressFeedback.onPressOut}
+            preserveFocusOnPress={props.preserveFocusOnPress}
             onPress={doAction}
+            onLongPress={props.onLongPress}
+            accessibilityActions={props.accessibilityActions}
+            onAccessibilityAction={props.onAccessibilityAction}
         >
-            {(state) => (
-                <Animated.View
+            {(state) => {
+                const surfaceAddress = resolveThemeSurfaceAddress(themeSurface, state);
+                const buttonState = resolveThemeSurfaceState('button', state);
+                const rootSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? surfaceAddress : undefined);
+                const labelSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'label', state: buttonState } : undefined);
+                const iconSurfaceStyle = themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'icon', state: buttonState } : undefined);
+                return <Animated.View
+                    {...{ dataSet: surfaceAddress }}
                     style={[
                         styles.pill,
                         {
@@ -376,40 +458,50 @@ export const RoundButton = React.memo((props: {
                             borderColor: display.borderColor,
                         },
                         props.capsuleHeight !== undefined
-                            ? { flexGrow: 0, height: props.capsuleHeight, borderRadius: props.capsuleHeight / 2 }
+                            ? { height: props.capsuleHeight, borderRadius: props.capsuleHeight / 2 }
                             : { minHeight: DRAWN_HEIGHT_PX[resolvedSize] },
+                        props.joinedEdge === 'end' ? styles.joinedEnd : props.joinedEdge === 'start' ? styles.joinedStart : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                         happierRaisedEdgeStyle(resolveRoundButtonEdge(theme, props.display ?? 'default', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })),
-                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' }), !theme.dark) : null,
+                        resolveAndroidTranslucentUnlift(typeof pillBackgroundColor === 'string' ? paintColor(pillBackgroundColor, undefined, paintRole) : pillBackgroundColor),
+                        Platform.OS === 'web' && display.gradient ? combinedWebGradientStyle(
+                            happierMaterialGradient(display.gradient, color => paintColor(color, undefined, 'solidControl')),
+                            resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled }),
+                            clipToPaddingBox,
+                        ) : null,
+                        Platform.OS === 'web' && !display.gradient ? happierSurfaceGradientWebStyle(resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' }), clipToPaddingBox) : null,
                         ownFillOnPicture && Platform.OS === 'web' ? glassThemeInkWebStyle(theme.colors.text) as ViewStyle : null,
                         pressFeedback.animatedStyle,
+                        rootSurfaceStyle,
                     ]}
                 >
                     <GlassBackedInkContext.Provider value={ownFillOnPicture ? null : inkScope}>
                     {/* The fill's gloss belongs to the pill, not to its content: when a touch floor or a
                         caller's layout makes the pill taller than its label, a gloss sized by the
                         content would draw a second, smaller pill inside the fill. */}
-                    {display.gradient ? (
+                    {display.gradient && Platform.OS !== 'web' ? (
                         <GradientSurface
+                            themeSurface={surfaceAddress}
                             fallbackColor={paintColor(display.backgroundColor, undefined, 'solidControl')}
                             gradient={happierMaterialGradient(display.gradient, color => paintColor(color, undefined, 'solidControl'))}
                             overlay={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })}
-                            clipToPaddingBox={!theme.dark}
+                            clipToPaddingBox={clipToPaddingBox}
                             borderRadius={theme.borderRadius.md}
                             style={StyleSheet.absoluteFillObject}
                         />
                     ) : null}
-                    {!display.gradient ? <HappierSurfaceGradientLayer gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
+                    {!display.gradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
                     <View
                         style={[
                             styles.contentContainer,
                             props.leading || props.trailing ? styles.contentContainerWithMark : null,
                             resolvedSize === 'large' ? styles.contentContainerLarge : null,
-                            resolvedSize === 'normal' ? styles.contentContainerNormal : null,
+                            resolvedSize === 'normal' || resolvedSize === 'sheet' ? styles.contentContainerNormal : null,
                             compactInlineDisplay ? styles.contentContainerSecondary : null,
                             resolvedSize === 'small' ? styles.contentContainerSmall : null,
                             props.size === 'mini' ? styles.contentContainerMini : null,
                             props.capsuleHeight !== undefined ? styles.contentContainerInCapsule : null,
+                            props.display === 'quietDestructive' || props.display === 'inverted' ? styles.contentContainerQuietText : null,
                         ]}
                     >
                         {state.busy && !busyTradesMark && (
@@ -418,13 +510,14 @@ export const RoundButton = React.memo((props: {
                             </View>
                         )}
                         {props.leading ? (
-                            <View style={[styles.markSlot, { opacity: state.busy && !busyTradesMark ? 0 : 1 }]}>
+                            <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyTradesMark ? 0 : 1 }, iconSurfaceStyle]}>
                                 {state.busy && busyTradesMark
                                     ? <ActivitySpinner color={textColor} size={iconMatchedSpinnerSize(BUSY_MARK_SIZE)} />
                                     : props.leading}
                             </View>
                         ) : null}
                         <Text
+                            {...{ dataSet: themeSurfaceDataSet('button', 'label', buttonState) }}
                             style={[
                                 textTypography,
                                 styles.text,
@@ -438,21 +531,22 @@ export const RoundButton = React.memo((props: {
                                 // hanging off the leading edge. Single-line buttons are
                                 // already centred by the container and are unaffected.
                                 titleLines === 1 ? null : { textAlign: 'center' as const, maxWidth: '100%' as const },
-                                props.textStyle
+                                props.textStyle,
+                                labelSurfaceStyle
                             ]}
                             numberOfLines={titleNumberOfLines}
                         >
                             {props.title}
                         </Text>
                         {props.trailing ? (
-                            <View style={[styles.markSlot, { opacity: state.busy && !busyTradesMark ? 0 : 1 }]}>
+                            <View {...{ dataSet: themeSurfaceDataSet('button', 'icon', buttonState) }} style={[styles.markSlot, { opacity: state.busy && !busyTradesMark ? 0 : 1 }, iconSurfaceStyle]}>
                                 {props.trailing}
                             </View>
                         ) : null}
                     </View>
                     </GlassBackedInkContext.Provider>
-                </Animated.View>
-            )}
+                </Animated.View>;
+            }}
         </HappierPressable>
     )
 });

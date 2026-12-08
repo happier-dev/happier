@@ -1,0 +1,20 @@
+{
+  "id": "discussion-thread-reply",
+  "intent": "Reply to a seeded human root message on the disposable desktop-web Discussion and wait for the observed reply quote. Bind the Discussion, first visible root message, and unique run ID in a per-run copy passed with --journey.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["eval", "(() => { if (['REPLACE_WITH_DISCUSSION_ID', 'REPLACE_WITH_ROOT_MESSAGE_ID', 'REPLACE_WITH_RUN_ID'].some(id => id.includes('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable Discussion, human root message, and run ID before capture'); return true; })()"] },
+    { "op": "open", "path": "/discussions/REPLACE_WITH_DISCUSSION_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-discussion-message-group-start-REPLACE_WITH_ROOT_MESSAGE_ID\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"session-discussion-composer-root\"] [data-testid=\"new-session-composer-input\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { const input = document.querySelector('[data-testid=\"session-discussion-composer-root\"] [data-testid=\"new-session-composer-input\"]'); if ((input.value || input.textContent || '').trim() || document.body.textContent.includes('Discussion fixture reply REPLACE_WITH_RUN_ID')) throw new Error('Use an empty draft and an unused run ID'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["hover", "[data-testid=\"session-discussion-message-group-start-REPLACE_WITH_ROOT_MESSAGE_ID\"]"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-discussion-reply-REPLACE_WITH_ROOT_MESSAGE_ID\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"discussion-composer-reply\"]"] },
+    { "op": "browser", "args": ["fill", "[data-testid=\"session-discussion-composer-root\"] [data-testid=\"new-session-composer-input\"]", "Discussion fixture reply REPLACE_WITH_RUN_ID"] },
+    { "op": "browser", "args": ["click", "[data-testid=\"session-discussion-composer-root\"] [data-testid=\"new-session-composer-send\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "[...document.querySelectorAll('[data-testid^=\"session-discussion-message-group-\"]')].some(row => row.textContent.includes('Discussion fixture reply REPLACE_WITH_RUN_ID') && row.querySelector('[data-testid^=\"discussion-reply-quote-\"]') && !row.querySelector('[data-testid^=\"session-discussion-message-status-\"]'))"] }
+  ]
+}

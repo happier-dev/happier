@@ -53,6 +53,20 @@ const contentPolicyInput = {
 const contentPolicy = { ...contentPolicyInput, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicyInput) };
 
 describe('workspace sync protocol schemas', () => {
+  it('binds content-only return exports into the signed content policy', () => {
+    const input = { ...contentPolicyInput, contentOnly: true as const };
+    const policy = { ...input, policyDigest: computeWorkspaceSyncPolicyDigest(input) };
+    expect(WorkspaceContentPolicyV1Schema.parse(policy)).toEqual(policy);
+    expect(policy.policyDigest).not.toBe(contentPolicy.policyDigest);
+    expect(WorkspaceContentPolicyV1Schema.safeParse({ ...contentPolicy, contentOnly: true }).success).toBe(false);
+  });
+
+  it('carries a nonblocking preserved-state diagnostic without implying a quarantine', () => {
+    const preserved = { status: 'preserved', path: '/home/example/workspace-replication' };
+    expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse(preserved)).toEqual(preserved);
+    expect(WorkspaceSyncLegacyStateInspectionV1Schema.safeParse({ ...preserved, quarantinePath: '/elsewhere' }).success).toBe(false);
+  });
+
   it('preserves coincident cross-owner copy locators until target qualification while relationships stay graph-local', () => {
     const operation = { v: 1, operationId: 'qualified-copy', controllerMachineId: 'physical-source',
       alphaWorkspaceRefId: 'coincident-row', betaWorkspaceRefId: 'coincident-row', contentPolicy };
@@ -853,10 +867,13 @@ describe('workspace sync protocol schemas', () => {
     };
 
     expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(request)).toEqual(request);
+    const { targetBootstrap: _bootstrap, targetReplacementApproval: _approval,
+      targetReplacementApprovalReceiptId: _receipt, targetReplacementApprovalActionInput: _input, ...reconnect } = request;
+    expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(reconnect)).toEqual(reconnect);
     expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse({
       ...request,
       targetReplacementApprovalReceiptId: undefined,
-    }).success).toBe(false);
+    }).success).toBe(true);
     expect(WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse({
       ...request,
       targetReplacementApprovalActionInput: undefined,

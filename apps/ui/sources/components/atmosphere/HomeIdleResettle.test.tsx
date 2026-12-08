@@ -20,6 +20,8 @@ afterEach(() => {
 it('admits an overdue resettle only when the desktop window becomes visible', async () => {
   browser = await installBrowserRuntimeForTests({ url: 'http://localhost/' });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
+  const epoch = 1_800_000_000_000;
+  vi.setSystemTime(epoch);
   let visibility: DocumentVisibilityState = 'hidden';
   // The desktop bridge and document are host boundaries; visibility policy stays real.
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke: () => undefined });

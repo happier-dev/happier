@@ -2,6 +2,7 @@ package dev.happier.activitynotifications
 
 import android.content.Context
 import android.system.Os
+import android.util.Base64
 import org.json.JSONObject
 import java.io.File
 
@@ -17,6 +18,7 @@ data class ActivityPreparedHomeContext(
   val registrationId: String,
   val pushToken: String,
   val previewCeiling: String,
+  val sessionSelfWrappingKey: String? = null,
 )
 
 object ActivityPreparedContext {
@@ -39,14 +41,27 @@ object ActivityPreparedContext {
       val credential = row.opt("credential") as? JSONObject ?: return null
       val token = credential.requiredString("token") ?: return null
       val mode = credential.requiredString("encryptionMode") ?: return null
+      var sessionSelfWrappingKey: String? = null
       val machineKey = when (mode) {
         "plain" -> {
           if (!credential.hasExactly("token", "encryptionMode")) return null
           null
         }
         "legacy_e2ee", "e2ee" -> {
-          if (!credential.hasExactly("token", "encryptionMode", "machineKey")) return null
-          credential.requiredString("machineKey") ?: return null
+          val keys = mutableListOf("token", "encryptionMode")
+          val recipient = if (credential.has("machineKey")) {
+            keys.add("machineKey")
+            credential.requiredString("machineKey") ?: return null
+          } else null
+          if (credential.has("sessionSelfWrappingKey")) {
+            keys.add("sessionSelfWrappingKey")
+            val text = credential.requiredString("sessionSelfWrappingKey") ?: return null
+            val bytes = try { Base64.decode(text, Base64.NO_WRAP) } catch (_: IllegalArgumentException) { return null }
+            if (bytes.size != 32 || Base64.encodeToString(bytes, Base64.NO_WRAP) != text) return null
+            sessionSelfWrappingKey = text
+          }
+          if (!credential.hasExactly(*keys.toTypedArray()) || (recipient == null && sessionSelfWrappingKey == null)) return null
+          recipient
         }
         else -> return null
       }
@@ -60,7 +75,7 @@ object ActivityPreparedContext {
       if (ceiling !in setOf("status_only", "title_only", "include_preview")) return null
       if (!seen.add("$serverId\u0000$accountId")) return null
       homes.add(ActivityPreparedHomeContext(serverId, endpoint, accountId, token, mode, machineKey,
-        settingsVersion, accountEncryptionVersion, registrationId, pushToken, ceiling))
+        settingsVersion, accountEncryptionVersion, registrationId, pushToken, ceiling, sessionSelfWrappingKey))
     }
     return homes
   }
@@ -124,6 +139,7 @@ object ActivityPreparedContext {
     .put("accountId", home.accountId)
     .put("credential", JSONObject().put("token", home.token).put("encryptionMode", home.encryptionMode).apply {
       if (home.machineKey != null) put("machineKey", home.machineKey)
+      if (home.sessionSelfWrappingKey != null) put("sessionSelfWrappingKey", home.sessionSelfWrappingKey)
     })
     .put("settingsVersion", home.settingsVersion)
     .put("accountEncryptionVersion", home.accountEncryptionVersion)

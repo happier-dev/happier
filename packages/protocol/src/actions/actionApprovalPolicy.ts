@@ -1,50 +1,137 @@
-import type { ActionApprovalScopeV1 } from './actionSettings.js';
 import { ACTION_IDS } from './actionIds.js';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
+import { resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
-import { ActionIdSchema, type ActionId } from './actionIds.js';
+import { ActionIdSchema, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
+import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
+import { resolveUnattendedPresetPreparationPolicyV1, type UnattendedPresetPreparationEvidenceV1, type UnattendedPresetPreparationPolicyV1 } from './managedPresetPreparationApproval.js';
 import type { ActionExecutorContext } from './actionExecutor.js';
-import type {
-  ActionSettingsActionId,
-  ActionsSettingsV1,
-  ActionSettingsOverride,
+import {
+  type ActionApprovalScopeV1,
+  type ActionSettingsActionId,
+  type ActionsSettingsV1,
 } from './actionSettings.js';
 import { resolveActionApprovalFlow, type ActionApprovalFlow, type ActionApprovalResult } from './actionApprovalMetadata.js';
-import { getActionSpec, resolveActionExecutionPlacementForInput, type ActionSpec } from './actionSpecs.js';
-import { isAgentOrUnresolvedSurface, resolveApprovalSurface } from './actionApprovalSurface.js';
-import { isProjectSetupTrustRequestV1 } from './projectActionFamily.js';
+import { getActionSpec, resolveActionExecutionPlacementForInput, resolveActionPermissionChangingV1, type ActionSpec } from './actionSpecs.js';
+import { lazyActionSpecArray } from './lazyActionSpecValue.js';
+import { isAgentOrUnresolvedSurface, resolveApprovalSurface, sharesAgentApprovalDefault } from './actionApprovalSurface.js';
+import { readBuiltInSettingDeclarationV1, readBuiltInSettingsPermissionChangingV1 } from './settings/settingsDeclarations.js';
+import { isSettingsDeclarationWriteActionIdV1 } from './settingsDeclarationActionIdsV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { matchesApprovedOperationStepV1 } from './approvedOperationV1.js';
+import { isApiTokenDeploymentGrantV1 } from '../auth/apiTokenGrant.js';
+import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitionV1.js';
+import { isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
+import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
+import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
+import { isApprovalRuleChangeActionId } from './actionPolicyActionIds.js';
+import { normalizeId } from './executor/inputReading.js';
+import { resolveSessionIdFromInput } from './executor/sessionScope.js';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 export { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 export { isAgentOrUnresolvedSurface } from './actionApprovalSurface.js';
 
 export type ActionApprovalRoutingDecision = Readonly<{
   required: boolean;
+  deciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
+  /** Local product review, presented by the UI host without an approval Artifact. */
+  uiConfirmationRequired?: true;
+  /** The executor can present this exact operation through its bound Session port. */
+  sessionConfirmation?: Readonly<{ sessionId: string; preview: unknown }>;
+  /** Actual missing confidential operands or binding choices use their existing acquisition lifecycle. */
+  inputRequired?: true;
   flow: ActionApprovalFlow;
   result: ActionApprovalResult;
-}>;
-export type ActionEnvironmentApprovalScopeAdmissionV1 = Readonly<{
-  /** The actual child owns authority/effects. Null is an admitted global-only operation. */
-  scope: Extract<ActionApprovalScopeV1, { kind: 'environment' }> | null;
-  previewTemplateEnvironmentId?: string;
-  /** A current nonwaivable custody hold, such as an unapproved exact fork head. */
-  mandatoryApprovalRequired?: true;
+  liveSideChatUiRoute?: ActionExecutorContext['sideChatUiRouteV1'];
+  profile?: ApprovalProfileResolutionV1;
+  unattendedPresetPreparation?: UnattendedPresetPreparationPolicyV1;
 }>;
 
-/** Only confirmation preferences inherit; scope authority remains with the child. */
-export function resolveActionApprovalPreferenceScopeV1(
-  scope: ActionApprovalScopeV1 | undefined,
-  previewTemplateEnvironmentId?: string,
-): ActionApprovalScopeV1 | undefined {
-  return scope?.kind === 'environment' && previewTemplateEnvironmentId
-    ? { kind: 'environment', environmentId: previewTemplateEnvironmentId }
-    : scope;
+/** Host-private scope and inheritance proved at admission; never caller-authored. */
+export type ActionApprovalPolicyScopeV1 =
+  | Extract<ActionApprovalScopeV1, { kind: 'machine' }>
+  | (Extract<ActionApprovalScopeV1, { kind: 'environment' }> & Readonly<{ inheritedEnvironmentId?: string }>);
+
+/** Host-private result of current Environment admission. */
+export type ActionEnvironmentApprovalScopeAdmissionV1 = Readonly<{
+  /** Retains the child identity and its admitted template. Null is an admitted global-only operation. */
+  scope: Extract<ActionApprovalPolicyScopeV1, { kind: 'environment' }> | null;
+  /** The admitted target's database agent level (D13), the AE 03 applier's Action-time target input. */
+  targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
+  /** A full, exact Environment GET whose transport can validate the result at immediate dispatch. */
+  readAdmittedEnvironment?: (context: ActionExecutorContext) => Extract<
+    import('../deployments/deploymentActionsV1.js').DeploymentEnvironmentGetResultV1, { ok: true }>;
+}>;
+
+/** A replay uses the admitted scope, including an admitted global-only target. */
+export function consumeApprovedEnvironmentApprovalScopeV1(
+  environmentScoped: boolean, scope: ActionEnvironmentApprovalScopeAdmissionV1['scope'] | undefined,
+): ActionEnvironmentApprovalScopeAdmissionV1 | import('./actionExecutionResult.js').ActionExecuteFailure | undefined {
+  if (environmentScoped !== (scope !== undefined)) {
+    return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+  }
+  return scope === undefined ? undefined : { scope };
+}
+
+type ApprovalInvocationContext = Pick<ActionExecutorContext,
+  'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
+  | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
+  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1'>;
+
+function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx?: ApprovalInvocationContext | null): boolean {
+  return ctx?.surface === 'plugin' && ctx.mountedHostedUiEffect === true
+    && (spec.id === ARTIFACT_CREATE_ACTION_ID_V1 || spec.id === ARTIFACT_UPDATE_ACTION_ID_V1)
+    && spec.approvalPolicy?.uiConfirmation === 'direct';
+}
+
+function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
+  if (ctx?.surface !== 'ui' || ctx.callerSurface === 'foreign_session_html') return false;
+  if (isPresentUserHostInvocation(ctx)) return true;
+  const builtIn = ActionIdSchema.safeParse(actionId);
+  return builtIn.success && isHomeAdmittedPresentUserHostInvocation(ctx, builtIn.data);
+}
+
+/** A signed CLI Machine share carries the person's direct grant review. */
+export function isSignedCliMachineGrantReviewInvocationV1(actionId: ActionId, ctx?: ApprovalInvocationContext | null): boolean {
+  const binding = ctx?.externalActionExecutionAuthorization?.binding;
+  return actionId === MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 && ctx?.surface === 'cli'
+    && !!binding && binding.accountId === binding.custodianAccountId
+    && isHomeAdmittedPresentUserHostInvocation(ctx, actionId);
 }
 
 export type ResolveActionApprovalRoutingArgs = Readonly<{
   actionId: ActionId;
+  /** Resolved contributed identity when the host Action delegates classification and Settings policy. */
+  profileActionId?: ActionSettingsActionId;
   spec: ActionSpec;
   input?: unknown;
   settings?: ActionsSettingsV1 | null;
-  context?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'presentUserConfirmation' | 'bypassApprovals' | 'actionCaller' | 'isPluginSettingsIntentCurrent'> | null;
+  /** Exact scope proved by the host's Action admission, never raw caller context. */
+  approvalScope?: ActionApprovalPolicyScopeV1;
+  /** Already admitted by the target owner; identity and scope come from this invocation. */
+  targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'actionsSettings' | 'sessionApprovalConsents'> | null;
   requiredByPolicy?: boolean;
+  /** A replay consumes the recorded decision instead of resolving a fresh Ask. */
+  approvalReplay?: boolean;
+  /** Trusted, invocation-specific requirement supplied by the admitting host. */
+  deciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
+  /** Prepared content requires its durable decision even for a present initiator. */
+  requiresPreparedPersonDecision?: true;
+  /** Host fact: the receiving signed root owns this invocation's Ask, so the local host creates none. */
+  approvalOwner?: 'receiver' | 'local';
+  /** Explicit Artifact creation requests approval, independently of target execution defaults. */
+  explicitApprovalRequest?: true;
+  /** Prepared child review belongs to this parent; a parent waiver does not answer it. */
+  childReviewRequired?: boolean;
+  /** A consequence discovered by the host, independent of a configurable confirmation default. */
+  reviewRequired?: boolean;
+  /** The input owner still needs a choice; a boolean review answer cannot supply it. */
+  inputRequired?: boolean;
+  /** The executor's exact admitted review answers this operation's approval. Never caller input. */
+  reviewAdmitted?: boolean;
   /** Host-proved contextual classification, resolved through the same settings/waiver owner. */
   defaultSafety?: ActionSpec['safety'];
   /** Host-proved exposure classification; Settings and execution authority still apply. */
@@ -53,28 +140,59 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   defaultConfirmation?: boolean;
   /** Fresh computer-owner consent, never a caller-authored grant. */
   computerConsentGranted?: boolean;
+  /** Private evidence retained by the exact Home-signed Prepare delivery. */
+  unattendedPresetPreparation?: UnattendedPresetPreparationEvidenceV1;
   /** Exact live host operation proved by the executor's private factory port. */
   retainHostOperationApproval?: boolean;
+  /** The executor has the live Session confirmation port. */
+  hasSessionActionConfirmation?: boolean;
+  /** Private operation opened from current admitted Run storage, never caller input. */
+  approvedOperation?: Pick<WorkflowApprovedOperationV1, 'parent' | 'steps'> | null;
 }>;
+
+/**
+ * Person-class Actions default to Ask on the automation request surfaces (agent, MCP, plugin
+ * and the declared carve-outs). Per-surface, never caller detection: CLI and UI follow their
+ * own surface defaults, and a saved waiver above this check lets the call run (owner ruling
+ * 2026-10-29, no present-user floors).
+ */
+function defaultsPersonClassActionToAsk(
+  ctx: Pick<ActionExecutorContext, 'surface'> | null | undefined,
+  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody'>,
+  input: unknown,
+): boolean {
+  return canRequestPresentUserApprovalForActionInputV1(spec, input)
+    && isAutomationApprovalRequestSurface(ctx?.surface, spec, input);
+}
+
+/** Consequential Settings are declared (sensitive, or explicit `agentSafety: 'danger'`); unannotated ones are not. */
+function isNonConsequentialSettingDeclaration(anchor: unknown): boolean {
+  const declaration = readBuiltInSettingDeclarationV1(anchor);
+  return declaration !== null && declaration.sensitive === false && declaration.agentSafety !== 'danger';
+}
 
 function isApprovalAction(actionId: ActionId): boolean {
   return getActionSpec(actionId).approvalPolicy?.control === true;
 }
 
-/** Published projections of the declaration-owned confirmation defaults. */
-export const EGRESS_SENSITIVE_AGENT_FLOOR: readonly ActionId[] = ACTION_IDS.filter(id => getActionSpec(id).approvalPolicy?.agentDefault === "egress");
-export const SURFACE_AUTHORITY_AGENT_FLOOR: readonly ActionId[] = ACTION_IDS.filter(id => getActionSpec(id).approvalPolicy?.agentDefault === "authority");
-export const AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS: readonly ActionId[] = ACTION_IDS.filter(id => {
-  const spec = getActionSpec(id);
-  return spec.approvalPolicy?.agentDefault !== undefined || (spec.safety === "danger" && spec.surfaces.agent && spec.approvalPolicy?.scopeAdmissionOwnsConfirmation !== true);
-});
+/**
+ * Published projections of the declaration-owned confirmation defaults. They are derived on
+ * first read: importing approval policy must not resolve every Action spec (module top level
+ * stays cheap to evaluate).
+ */
+export const EGRESS_SENSITIVE_AGENT_FLOOR: readonly ActionId[] = lazyActionSpecArray(() => Object.freeze(
+  ACTION_IDS.filter(id => getActionSpec(id).approvalPolicy?.agentDefault === "egress")));
+export const SURFACE_AUTHORITY_AGENT_FLOOR: readonly ActionId[] = lazyActionSpecArray(() => Object.freeze(
+  ACTION_IDS.filter(id => getActionSpec(id).approvalPolicy?.agentDefault === "authority")));
+export const AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS: readonly ActionId[] = lazyActionSpecArray(() => Object.freeze(
+  ACTION_IDS.filter(isAgentInitiatedApprovalRequiredByDefault)));
 
 /**
  * True when an Action result leaving the host on this surface must be redacted before it can
  * egress to an agent turn — the canonical owner of the egress-surface question (INV-1 / DEC-2).
  *
- * This is deliberately the SAME resolution as the agent approval floor above: consent and egress
- * are two halves of one agent trust boundary and must not disagree. It replaced two hand-rolled
+ * This resolves the agent trust boundary for result redaction. MCP also shares agent approval
+ * defaults, but retains its own result delivery. This replaced two hand-rolled
  * `context.surface === 'agent'` allowlists (the local-services runtime-action executors in the
  * daemon and in the UI sync domain) which failed OPEN — every surface value other than the exact
  * string `'agent'`, including `undefined`, received the unredacted payload.
@@ -96,52 +214,56 @@ export function requiresAgentEgressRedaction(
 export function isAgentInitiatedApprovalRequiredByDefault(actionId: ActionId): boolean {
   const spec = getActionSpec(actionId);
   return spec.approvalPolicy?.agentDefault !== undefined
-    || (spec.safety === 'danger' && spec.surfaces.agent === true && spec.approvalPolicy?.scopeAdmissionOwnsConfirmation !== true);
-}
-
-/** Whether persisted Action settings may waive this host-declared confirmation. */
-export function isActionApprovalWaivable(spec: Pick<ActionSpec, 'approvalPolicy'>): boolean {
-  return spec.approvalPolicy?.nonWaivable !== true;
+    || (spec.safety === 'danger' && spec.surfaces.agent === true);
 }
 
 function requiresDefaultApprovalFloor(
   actionId: ActionId,
-  ctx?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'presentUserConfirmation'> | null,
+  ctx?: ApprovalInvocationContext | null,
   defaultSafety?: ActionSpec['safety'],
   input?: unknown,
-  defaultUiConfirmation?: boolean,
 ): boolean {
   const surface = resolveApprovalSurface(ctx);
   const spec = getActionSpec(actionId);
   const policy = spec.approvalPolicy;
-  const uiPolicyConfirmation = defaultUiConfirmation
-    ?? policy?.uiConfirmationForInput?.(input) ?? (policy?.uiConfirmation === 'policy');
-  defaultSafety ??= spec.safetyForInput?.(input) ?? spec.safety;
+  const safety = defaultSafety ?? spec.safetyForInput?.(input) ?? spec.safety;
+  // The person's own UI press answers the automation approval floor. Product
+  // confirmations are a separate fact consumed only by the UI host below.
+  if (isOwnUiInvocation(actionId, ctx)) return false;
   if (policy?.pluginCaptureWaiver === true) return true;
   // Permission answers share the Agent default on MCP too; persisted surface
   // waivers remain resolved by the same ActionsSettings owner above this floor.
   if (surface.kind !== 'ambiguous' && policy?.requiredSurfaces?.includes(surface.surface)) return true;
-  // Scoped removal is dangerous metadata, but its own/led Session policy owns
-  // admission (FIN 03 §5.4/§5.7); it does not acquire the Account trigger approval floor.
-  if (policy?.scopeAdmissionOwnsConfirmation === true && surface.kind !== 'ambiguous') return false;
-  // Reversible UI intents and effects with their own UI review may explicitly
-  // declare direct admission. This changes only the present user's UI default;
-  // declared danger still governs automation and ambiguous callers.
-  // CLI and UI suppress the duplicate default when the host records a completed
+  if (usesMountedHostedUiDirectDefault(spec, ctx)) return false;
+  // Admitted Run cleanup retains its consent; the trigger owner restricts it
+  // to the exact firing trigger (FIN 03 §5.7). Ordinary own/led Session access
+  // authorizes execution but does not answer the dangerous Action's Ask default.
+  if (actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID
+    && ctx?.workflowTriggerMutationAdmission?.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID
+    && ctx.workflowTriggerMutationAdmission.exactFiringCleanup !== undefined) return false;
+  // Present-person hosts suppress the duplicate default after a completed
   // confirmation for this exact Action. Explicit settings are evaluated first
   // and still win.
   if (
     surface.kind === 'non_agent'
-    && (
-      (surface.surface === 'ui' && !uiPolicyConfirmation
-        && (defaultSafety !== 'danger' || policy?.uiConfirmation === 'direct'))
-      || ((surface.surface === 'cli' || surface.surface === 'ui') && ctx?.presentUserConfirmation?.actionId === actionId)
-    )
-    && ctx?.authority === 'present_user'
+    && ctx && isPresentUserHostInvocation(ctx)
+    && ctx.presentUserConfirmation?.actionId === actionId
   ) {
     return false;
   }
-  if (defaultSafety === 'danger') {
+  // A Voice Settings write needs the person's answer even when its reversible input
+  // is safe. Spoken confirmation answers this above; without delegation the
+  // existing approval request supplies the one-tap answer (owner 2026-10-30).
+  if (surface.kind === 'non_agent' && surface.surface === 'voice'
+    && isSettingsDeclarationWriteActionIdV1(actionId)) return true;
+  // CLI surface default (owner ruling 2026-10-29: per-Action, per-surface; the CLI asks only for
+  // consequential Actions). A Settings write is direct unless its declaration is consequential
+  // (permission-changing or sensitive). Keyed on the surface only, never on who is calling.
+  if (surface.kind === 'non_agent' && surface.surface === 'cli' && isSettingsDeclarationWriteActionIdV1(actionId)
+    && !readBuiltInSettingsPermissionChangingV1(input) && isNonConsequentialSettingDeclaration(readRecord(input).anchor)) {
+    return false;
+  }
+  if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
     // General RPC remains an internal transport surface. These new semantic
     // filesystem methods are directly reachable effect entry points, however,
@@ -151,9 +273,24 @@ function requiresDefaultApprovalFloor(
       return spec.surfaces[surface.surface] === true;
     }
   }
-  return isAgentOrUnresolvedSurface(ctx) && (defaultSafety === undefined
-    ? isAgentInitiatedApprovalRequiredByDefault(actionId)
-    : policy?.agentDefault !== undefined);
+  // Agent and external MCP share the declared agent default once here. Surface
+  // Require/Waive preferences are resolved above this floor (owner 2026-10-12/29).
+  return sharesAgentApprovalDefault(surface)
+    && (policy?.agentDefault !== undefined || Boolean(policy?.agentDefaultForInput?.(input)));
+}
+
+/**
+ * True when this surface's inherited answer asks only for some inputs (a declared
+ * `agentDefaultForInput` consequence). Settings presents that default and lets the person
+ * waive it explicitly, because the input-free answer alone reads as "does not ask".
+ */
+export function hasInputDependentAgentApprovalDefaultV1(
+  actionId: ActionSettingsActionId,
+  ctx?: Readonly<{ surface?: ActionExecutorContext['surface'] | null }> | null,
+): boolean {
+  const builtIn = ActionIdSchema.safeParse(actionId);
+  return builtIn.success && getActionSpec(builtIn.data).approvalPolicy?.agentDefaultForInput !== undefined
+    && sharesAgentApprovalDefault(resolveApprovalSurface(ctx));
 }
 
 /**
@@ -162,42 +299,66 @@ function requiresDefaultApprovalFloor(
  * Notes:
  * - This answers “should this action be routed through approvals on this surface?”
  * - It does not decide enablement (use `isActionEnabledByActionsSettings` separately).
- * - Missing/unknown surfaces fail closed by applying the danger/egress floor. Known exposed
- *   surfaces use the dangerous default unless a persisted waiver explicitly opts out.
+ * - Missing/unknown surfaces retain the danger/egress floor. A trusted person's direct UI
+ *   interaction answers Account Ask; designed confirmations and host-discovered consequences still apply.
  */
 export function isApprovalRequiredByActionsSettings(
   actionId: ActionSettingsActionId,
   settings: ActionsSettingsV1,
-  ctx?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'> | null,
+  ctx?: ApprovalInvocationContext | null,
   defaultSafety?: ActionSpec['safety'],
   /** Contributed Action manifest default, resolved by its shared admission owner. */
   contributedApprovalDefault?: boolean,
   input?: unknown,
-  defaultUiConfirmation?: boolean,
+  _defaultUiConfirmation?: boolean,
   defaultConfirmation?: boolean,
+  approvedOperation?: Pick<WorkflowApprovedOperationV1, 'parent' | 'steps'> | null,
+  approvalScope?: ActionApprovalPolicyScopeV1,
 ): boolean {
+  // The parent owner admitted this exact role at its natural
+  // preparation boundary. It is not a new independently approvable operation.
+  if (isHostAdmittedReviewedChildPolicyV1(approvedOperation, actionId, input)) return false;
   const requestActionId = ActionIdSchema.safeParse(actionId);
-  if (requestActionId.success && !isActionApprovalWaivable(getActionSpec(requestActionId.data))) return true;
-  const surface = resolveApprovalSurface(ctx);
-  const rawSurface = ctx?.surface;
-  const override: ActionSettingsOverride | undefined = settings.actions?.[actionId];
-  const required = Array.isArray(override?.approvalRequiredSurfaces) ? override.approvalRequiredSurfaces : [];
-  if (typeof rawSurface === 'string' && required.some((requiredSurface) => requiredSurface === rawSurface)) return true;
+  if (ctx?.mountedHostedUiEffect && requestActionId.success && usesMountedHostedUiDirectDefault(getActionSpec(requestActionId.data), ctx)
+    && readExplicitActionApprovalPreferenceV1(actionId, settings, { ...ctx, surface: 'ui' }, approvalScope) === true) return true;
+  const explicit = readExplicitActionApprovalPreferenceV1(actionId, settings, ctx, approvalScope);
+  if (explicit !== undefined) return explicit;
   if (requestActionId.success && getActionSpec(requestActionId.data).approvalPolicy?.pluginCaptureWaiver === true) {
     return ctx?.surface !== 'plugin' || ctx.actionCaller?.kind !== 'plugin'
       || settings.pluginHostCaptureApprovalWaived?.includes(ctx.actionCaller.pluginId) !== true;
   }
-  const waived = Array.isArray(settings.approvalWaivedSurfaces?.[actionId])
-    ? settings.approvalWaivedSurfaces[actionId]
-    : [];
-  if (surface.kind !== 'ambiguous' && waived.includes(surface.surface)) return false;
-  if (requestActionId.success && isAutomationApprovalRequestSurface(ctx?.surface, getActionSpec(requestActionId.data), input)
-    && canRequestPresentUserApprovalForActionInputV1(getActionSpec(requestActionId.data), input)) return true;
+  if (requestActionId.success && defaultsPersonClassActionToAsk(ctx, getActionSpec(requestActionId.data), input)) return true;
+
+  // The receiving host has opened the current Run/step through its admitted
+  // storage boundary. Only this exact effect receives the parent's consent;
+  // explicit Settings Require and nonwaivable authority remain above it.
+  // Saved variable bindings become execution consent only after host materialization.
+  if (approvedOperation?.steps.some(step => step.binding === undefined
+    && matchesApprovedOperationStepV1(step, actionId, input))) return false;
+
+  // The person saved this choice on the credential's exact Environment grant.
+  // Environment edits, including protection, do not withdraw that consent.
+  const grant = ctx?.externalActionCredential?.grant;
+  if (actionId === 'deployments.deploy' && grant?.deployApproval === 'automatic'
+    && isApiTokenDeploymentGrantV1(grant)
+    && grant.targets?.environments?.[0] === readRecord(input).environmentId) return false;
 
   const builtInActionId = ActionIdSchema.safeParse(actionId);
   return builtInActionId.success
-    ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInActionId.data, ctx, defaultSafety, input, defaultUiConfirmation)
+    ? defaultConfirmation === true || requiresDefaultApprovalFloor(builtInActionId.data, ctx, defaultSafety, input)
     : contributedApprovalDefault === true;
+}
+
+/** The explicit preference layer, shared by root preparation and ordinary execution. */
+export function readExplicitActionApprovalPreferenceV1(
+  actionId: ActionSettingsActionId,
+  settings: ActionsSettingsV1,
+  ctx?: ApprovalInvocationContext | null,
+  approvalScope?: ActionApprovalPolicyScopeV1,
+): boolean | undefined {
+  const builtIn = ActionIdSchema.safeParse(actionId);
+  const ignoreGlobalWaiver = builtIn.success && getActionSpec(builtIn.data).approvalPolicy?.pluginCaptureWaiver === true;
+  return readExplicitActionApprovalPreferenceFromSettingsV1(actionId, settings, ctx, approvalScope, ignoreGlobalWaiver);
 }
 
 /**
@@ -212,41 +373,147 @@ export function isApprovalRequiredByActionsSettings(
  */
 function resolveUnwiredApprovalDefault(
   actionId: ActionId,
-  context: Pick<ActionExecutorContext, 'surface' | 'authority' | 'presentUserConfirmation'> | null | undefined,
+  context: ApprovalInvocationContext | null | undefined,
   input?: unknown,
 ): boolean {
   return requiresDefaultApprovalFloor(actionId, context, undefined, input);
 }
 
+export function readSideChatUiApprovalRoute(
+  actionId: ActionId,
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'sideChatUiRouteV1'> | null,
+): ActionExecutorContext['sideChatUiRouteV1'] {
+  return context?.actionCaller?.kind === 'session' && isCurrentUiContextActionId(actionId)
+    ? context.sideChatUiRouteV1 : undefined;
+}
+
+export function readActionApprovalDeciderRequirement(spec: ActionSpec, input: unknown,
+  hostRequirement?: ActionExecutorContext['approvalDeciderRequirement']): ActionExecutorContext['approvalDeciderRequirement'] {
+  return hostRequirement ?? spec.approvalPolicy?.deciderRequirementForInput?.(input);
+}
+
+/**
+ * A permission-changing request from an Agent or unresolved surface needs a person, and no
+ * waiver answers it. External MCP shares that default, but the person's own Account waiver
+ * for this Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
+ * 2026-12-04). Other recognized surfaces keep their ordinary approval policy.
+ */
+function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs): boolean {
+  if (!resolveActionPermissionChangingV1(args.spec, args.input)) return false;
+  const surface = resolveApprovalSurface(args.context);
+  if (!sharesAgentApprovalDefault(surface)) return false;
+  return surface.kind !== 'non_agent' || !args.settings || readExplicitActionApprovalPreferenceV1(
+    args.profileActionId ?? args.actionId, args.settings, args.context, args.approvalScope) !== false;
+}
+
 export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingArgs): ActionApprovalRoutingDecision {
-  // A setup waiver authorizes an invocation, never a remembered human Trust decision.
-  if (isProjectSetupTrustRequestV1(args.actionId, args.input) && args.context?.authority !== 'present_user'
-    && args.context?.bypassApprovals !== true) return { required: true, flow: 'deferred', result: 'required' };
-  const presentUserRequest = isAutomationApprovalRequestSurface(args.context?.surface, args.spec, args.input)
-    && canRequestPresentUserApprovalForActionInputV1(args.spec, args.input);
+  const policy = args.spec.approvalPolicy;
+  const approvalControl = isApprovalAction(args.actionId);
+  const deciderRequirement = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl
+    ? undefined : args.requiresPreparedPersonDecision ? 'person'
+    : !args.explicitApprovalRequest && args.context?.authority === 'present_user' ? undefined
+    : requiresPermissionChangePersonDecision(args) ? 'person'
+    : readActionApprovalDeciderRequirement(args.spec, args.input, args.deciderRequirement);
+  const policyActionId = args.profileActionId ?? args.actionId;
+  // The caller's approval profile replaces the Account rows of the Actions it names. Everything
+  // below decides once on the merged settings, with the same floors and person-class defaults.
+  const profiled = args.settings || args.context?.approvalProfile?.profile || args.context?.sessionApprovalConsents?.rows.length
+    ? resolveProfiledActionsSettingsV1(args.settings ?? { v: 1, actions: {} }, args.context?.approvalProfileId, {
+    actionId: policyActionId,
+    boundProfile: args.context?.approvalProfile,
+    approvalProfileTeamOrGroupDerived: args.context?.approvalProfileTeamOrGroupDerived,
+    context: args.context ?? undefined,
+    ...(args.targetApproval ? { targetApproval: { actionId: policyActionId,
+      databaseAgentLevel: args.targetApproval.databaseAgentLevel, approvalScope: args.approvalScope } } : {}),
+  }) : undefined;
+  // A change to approval rules, including profile control, is decided on the person's
+  // Account settings only. No profile or Session row can waive it (owner Q6).
+  const settings = isApprovalRuleChangeActionId(args.actionId) ? args.settings : profiled?.settings ?? args.settings;
+  const profile = profiled?.profile ?? (args.context?.approvalProfileId
+    ? { status: 'missing' as const, requestedId: args.context.approvalProfileId } : undefined);
+  const unattendedPresetPreparation = args.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1
+    && args.unattendedPresetPreparation && !args.approvalReplay
+    ? resolveUnattendedPresetPreparationPolicyV1(args.context?.externalActionExecutionAuthorization, args.unattendedPresetPreparation, args.input,
+      Boolean(!args.settings || args.explicitApprovalRequest || deciderRequirement || args.requiredByPolicy || args.reviewRequired
+        || args.childReviewRequired || args.inputRequired || settings &&
+          readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true))
+    : undefined;
+  if (unattendedPresetPreparation) return {
+    required: unattendedPresetPreparation.kind !== 'unattended_local_preset_preparation',
+    flow: resolveActionApprovalFlow(args.spec.approval), result: args.spec.approval.result, unattendedPresetPreparation,
+  };
+  const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
+    || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context);
+  const explicitPreference = directReviewInvocation && settings ? readExplicitActionApprovalPreferenceV1(
+    policyActionId, settings, args.context, args.approvalScope) : undefined;
+  // Changing the carrier must not escape its selected profile through a broad
+  // child-start/Run-control waiver. All carriers share the existing profile
+  // control's preference and surface defaults, at this one routing owner.
+  const input = readRecord(args.input);
+  const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
+  const referenceInput = runProfileControl ? readRecord(input.input)
+    : args.actionId === 'workflow.trigger.update' ? readRecord(input.patch) : input;
+  const reference = referenceInput.approvalProfileId;
+  const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
+    && (value !== (args.context?.approvalProfileId ?? null)
+      // Accepting an inherited id clears tighten-only just as choosing another id does.
+      || typeof value === 'string' && args.context?.approvalProfileTeamOrGroupDerived === true);
+  // Editing a profile's rows or a Machine default changes what a running Session's profile means.
+  const triggerMutation = args.context?.workflowTriggerMutationAdmission;
+  const changesProfile = args.context?.approvalProfileChange === true || runProfileControl
+    || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
+    || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
+    || differsFromInherited(reference)
+    || (args.actionId === 'session.spawn_new' && Array.isArray(input.initialTriggers)
+      && input.initialTriggers.some(trigger => differsFromInherited(readRecord(trigger).approvalProfileId)));
+  // Account settings decide who may change profiles, never the profile being escaped.
+  const profileControlRequired = !args.reviewAdmitted && changesProfile
+    && isApprovalRequiredByActionsSettings('session.approval_profile.set', args.settings ?? { v: 1, actions: {} },
+      args.context, undefined, undefined, args.input, undefined, undefined, undefined, args.approvalScope);
+  // The person's profile-control Ask joins the carrier's native confirmation;
+  // a carrier waiver cannot waive that consequence or create self-approval.
+  // Erasing an Account must present its store cancellation disclosure even if ordinary UI confirmations were waived.
+  const preparedReviewRequired = !args.reviewAdmitted && (args.reviewRequired === true
+    || args.actionId === ACCOUNT_DELETE_ACTION_ID_V1 && args.context?.surface === 'ui');
+  const uiConfirmationRequired = !deciderRequirement && !args.inputRequired && directReviewInvocation && (preparedReviewRequired
+    || !args.reviewAdmitted && !args.context?.bypassApprovals
+    && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired || explicitPreference === true
+      // A legacy marker answers only the default; exact admitted consent answers Ask above.
+      || explicitPreference !== false && args.context?.presentUserConfirmation?.actionId !== args.actionId
+      && (args.defaultUiConfirmation ?? policy?.uiConfirmationForInput?.(args.input)
+        ?? (policy?.uiConfirmation === 'policy'
+          || policy?.uiConfirmation !== 'direct' && args.spec.irreversible === true
+          || args.defaultSafety === 'danger' || args.defaultConfirmation === true))));
+  const presentUserRequest = defaultsPersonClassActionToAsk(args.context, args.spec, args.input);
   const computerAction = args.spec.approvalPolicy?.computerConsent === true;
   const computerConsent = computerAction && args.computerConsentGranted === true
     && args.context?.authority !== 'present_user' && args.context?.bypassApprovals !== true;
-  const explicitComputerApproval = args.settings?.actions?.[args.actionId]?.approvalRequiredSurfaces
+  const explicitComputerApproval = settings?.actions?.[args.actionId]?.approvalRequiredSurfaces
     .some(surface => surface === args.context?.surface) === true;
-  const requiredByPolicy = computerConsent
+  const hasPolicyContext = Boolean(settings || args.approvedOperation || args.context?.externalActionCredential);
+  // The person's exact completed review answers Ask, including a saved preference.
+  // The executor withholds this admission when a new child consequence needs review.
+  const requiredByPolicy = args.reviewAdmitted === true || directReviewInvocation
+    ? false
+    : args.requiredByPolicy === true ? true : computerConsent
     ? explicitComputerApproval
     : args.defaultConfirmation === true
-    ? args.settings ? isApprovalRequiredByActionsSettings(args.actionId, args.settings, args.context,
-      args.defaultSafety, undefined, args.input, args.defaultUiConfirmation, true) : true
+    ? hasPolicyContext ? isApprovalRequiredByActionsSettings(policyActionId, settings ?? { v: 1, actions: {} }, args.context,
+      args.defaultSafety, args.defaultConfirmation, args.input, args.defaultUiConfirmation, true, args.approvedOperation, args.approvalScope) : true
     : typeof args.requiredByPolicy === 'boolean'
     ? args.requiredByPolicy
-    : args.settings
-      ? isApprovalRequiredByActionsSettings(args.actionId, args.settings, args.context, args.defaultSafety, undefined, args.input, args.defaultUiConfirmation)
+    : args.approvalOwner === 'receiver'
+    ? false
+    : hasPolicyContext
+      ? isApprovalRequiredByActionsSettings(policyActionId, settings ?? { v: 1, actions: {} }, args.context, args.defaultSafety, args.defaultConfirmation, args.input, args.defaultUiConfirmation, undefined, args.approvedOperation, args.approvalScope)
       : presentUserRequest || (args.defaultSafety !== undefined || args.defaultUiConfirmation !== undefined
-        ? requiresDefaultApprovalFloor(args.actionId, args.context, args.defaultSafety, args.input, args.defaultUiConfirmation)
+        ? requiresDefaultApprovalFloor(args.actionId, args.context, args.defaultSafety, args.input)
         : resolveUnwiredApprovalDefault(args.actionId, args.context, args.input));
-  // Waivers choose whether to request approval; execution authority remains
-  // independently enforced by the executor before preparation or effects.
-  const required = !isApprovalAction(args.actionId)
-    && (args.context?.bypassApprovals === true
+  // Approval replay answers the admitted operation once; a profile is never a new authority.
+  const required = deciderRequirement !== undefined || !approvalControl
+    && (args.inputRequired || !directReviewInvocation && preparedReviewRequired || (args.context?.bypassApprovals === true
       ? false
-      : !isActionApprovalWaivable(args.spec) || requiredByPolicy);
+      : requiredByPolicy || (!directReviewInvocation && profileControlRequired)));
 
   // The public Action API reports a created approval artifact to its caller;
   // it cannot retain an HTTP or server-relay request as the blocking waiter.
@@ -256,14 +523,18 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // while the original invocation returns immediately. CLI commands likewise
   // need the Artifact id before exiting, rather than a silent daemon HTTP
   // waiter whose response expires before a human can discover the approval.
-  // Live-only custody is
-  // the deliberate exception, on either side of the call: the exact invocation
-  // stays as the blocking waiter because its raw result — or its raw
-  // credential-bearing input — must never become durable Artifact custody.
-  // Keep required-result metadata for replay/settlement, and leave Agent/MCP
-  // blocking callers unchanged.
-  const custodyStaysOnLiveInvocation = args.spec.approvalResultCustody === 'live_only'
-    || args.spec.approvalInputCustody === 'live_only';
+  // Private inputs keep the exact invocation. A live-only result stays there
+  // only for the original person; automated durable-input requests defer so
+  // the deciding person receives the fresh result on their approval screen.
+  // Keep required-result metadata for replay/settlement. Durable Agent/MCP
+  // requests also return the Artifact unless this host retains live custody.
+  // Explicit proposal creation returns an Artifact and has no target invocation to retain.
+  const originalPersonOwnsLiveResult = args.explicitApprovalRequest !== true && !!args.context
+    && (isPresentUserHostInvocation(args.context)
+    || isHomeAdmittedPresentUserHostInvocation(args.context, args.actionId));
+  const liveSideChatUiRoute = args.explicitApprovalRequest ? undefined : readSideChatUiApprovalRoute(args.actionId, args.context);
+  const custodyStaysOnLiveInvocation = args.spec.approvalInputCustody === 'live_only'
+    || args.spec.approvalResultCustody === 'live_only' && originalPersonOwnsLiveResult || !!liveSideChatUiRoute;
   // A mounted Settings field already owns an exact declaration/target intent.
   // Retain that same closure with the incumbent human waiter; Artifact replay
   // cannot restore a host-private field assertion. Other UI/CLI callers keep
@@ -273,31 +544,40 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && typeof args.context.isPluginSettingsIntentCurrent === 'function'
     && args.spec.safety === 'danger'
     && args.spec.approvalPolicy?.retainUiFieldIntent === true;
-  const mustReturnApprovalCustody = !custodyStaysOnLiveInvocation
-    && (
-      args.context?.surface === 'api'
-      || args.context?.surface === 'cli'
-      || args.context?.surface === 'ui'
-      || args.defaultConfirmation === true
-    );
   // A mounted native read retains interest, not the Machine's replay authority.
   // Its durable operands/result still belong to the exact daemon. The original
   // host waits for that recorded receipt and can withdraw its abandoned intent.
   const retainedNativeRead = args.retainHostOperationApproval === true
     && args.context?.surface === 'ui' && (!args.context.actionCaller || args.context.actionCaller.kind === 'host')
     && args.spec.sideEffectClass === 'read' && !custodyStaysOnLiveInvocation
-    && resolveActionExecutionPlacementForInput(args.spec, args.input) === 'machine';
-  const flow = required && (args.retainHostOperationApproval === true && !retainedNativeRead || retainPluginSettingsFieldIntent
-    || custodyStaysOnLiveInvocation && args.spec.approval.flow === 'blocking')
-    ? 'blocking'
-    : required && (mustReturnApprovalCustody
-    || (presentUserRequest && args.spec.approvalInputCustody !== 'live_only'))
-    ? 'deferred'
+    && resolveActionExecutionPlacementForInput(args.spec, args.input, args.context.actionCaller, args.context.surface) === 'machine'
+    // The Resource observation cannot be reconstructed by detached Artifact
+    // replay. Only its executor-proved live invocation retains that callback.
+    && !(args.actionId === 'machines.services.logs.read' && args.context.machineServiceLogsResource);
+  const retainsLiveInvocation = custodyStaysOnLiveInvocation || retainPluginSettingsFieldIntent
+    || args.retainHostOperationApproval === true && !retainedNativeRead;
+  const flow = args.inputRequired || preparedReviewRequired ? 'deferred' : required || args.explicitApprovalRequest ? retainsLiveInvocation ? 'blocking' : 'deferred'
     : resolveActionApprovalFlow(args.spec.approval);
 
+  // A bound Session can answer its own permission through the native prompt.
+  // If that port has no live witness, Artifact fallback keeps its own flow.
+  const sessionId = !deciderRequirement && args.hasSessionActionConfirmation && required && !args.explicitApprovalRequest
+    && !args.inputRequired && !preparedReviewRequired && args.context?.surface === 'agent'
+    && args.context.authority === 'account_automation' && args.spec.executionPlacement === 'session'
+    && args.spec.approvalResultCustody !== 'live_only' && args.spec.projectSessionConfirmation
+    ? resolveSessionIdFromInput(args.input, args.context) : null;
+  const sessionPreview = sessionId && sessionId === normalizeId(args.context?.defaultSessionId)
+    ? args.spec.projectSessionConfirmation?.(args.input, { sessionId }) : null;
+
   return {
-    required,
+    required: required === true,
+    ...(deciderRequirement ? { deciderRequirement } : {}),
+    ...(uiConfirmationRequired ? { uiConfirmationRequired: true as const } : {}),
+    ...(sessionId && sessionPreview != null ? { sessionConfirmation: { sessionId, preview: sessionPreview } } : {}),
+    ...(args.inputRequired ? { inputRequired: true as const } : {}),
     flow,
-    result: args.spec.approval.result,
+    result: deciderRequirement || args.inputRequired || preparedReviewRequired ? 'required' : args.spec.approval.result,
+    ...(liveSideChatUiRoute ? { liveSideChatUiRoute } : {}),
+    ...(profile ? { profile } : {}),
   };
 }

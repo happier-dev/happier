@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -8,6 +10,7 @@ import { deleteTeamCredentialResourceInTx } from "./resourceDelete";
 import { updateTeamCredentialResourceInTx } from "./resourceUpdate";
 import { readTeamCredentialSourceResourceAdministrationInTx } from "./resourceRead";
 import { deleteMachinePool } from "@/app/machines/pools/machinePoolService";
+import { TeamCredentialSessionUsePolicyV1Schema } from "@happier-dev/protocol/teams/credentials/resourceV1";
 import { TeamCredentialSourceBindingV1Schema, TeamCredentialSourceLocatorV1Schema, type TeamCredentialBrokerPlacementV1 } from "@happier-dev/protocol/teams";
 
 const TEST_AUTHENTICATION = {
@@ -18,7 +21,7 @@ const EMPTY_CREATE_CONFIGURATION = {
     sessionUsePolicy: "personal_allowed" as const,
     brokerPlacement: null,
     requestPolicy: null,
-    allMembersDeliveryMode: null,
+    allMembersAllowedRoutes: null,
     groupGrants: [],
     memberGrants: [],
     usageLimits: [],
@@ -35,10 +38,10 @@ describe("Team credential resource lifecycle", () => {
         const team = await db.team.create({ data: { name: "Placement selection authority" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         const ownedPool = await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: custodian.id, name: "Empty repairable Pool",
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Empty repairable Pool"),
         } });
         const foreignPool = await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: foreign.id, name: "Foreign Pool",
+            id: crypto.randomUUID(), accountId: foreign.id, name: storedPlainPrivateLabel("Foreign Pool"),
         } });
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, metadata: "{}", active: false,
@@ -61,9 +64,9 @@ describe("Team credential resource lifecycle", () => {
                 const draft = {
                     ...EMPTY_CREATE_CONFIGURATION,
                     actorAccountId: custodian.id, authentication: TEST_AUTHENTICATION,
-                    teamId: team.id, resourceId, displayName: "Selected placement",
-                    disclosureCeiling: "direct_allowed" as const, source,
-                    allMembersDeliveryMode: deliveryMode,
+                    teamId: team.id, resourceId, displayName: plainPrivateLabel("Selected placement"),
+                    deliveryPolicy: { preferredAllowedModes: ["brokered" as const, "direct" as const] }, source,
+                    allMembersAllowedRoutes: deliveryMode === null ? null : [deliveryMode],
                 };
                 if (operation !== "create") {
                     await expect(inTx(tx => createTeamCredentialResourceInTx(tx, draft)))
@@ -79,9 +82,9 @@ describe("Team credential resource lifecycle", () => {
                                 replacement: {
                                     enabled: true, displayName: draft.displayName,
                                     sessionUsePolicy: draft.sessionUsePolicy, requestPolicy: null,
-                                    allMembersDeliveryMode: deliveryMode, groupGrants: [], memberGrants: [],
+                                    allMembersAllowedRoutes: deliveryMode === null ? null : [deliveryMode], groupGrants: [], memberGrants: [],
                                     usageLimitDelta: { upserts: [], deleteIds: [] },
-                                    custodian: { source, disclosureCeiling: draft.disclosureCeiling, brokerPlacement },
+                                    custodian: { source, deliveryPolicy: draft.deliveryPolicy, brokerPlacement },
                                 },
                             }),
                         },
@@ -119,7 +122,7 @@ describe("Team credential resource lifecycle", () => {
         const team = await db.team.create({ data: { name: "Placement repair" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         const pool = await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: custodian.id, name: "Retained Pool",
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Retained Pool"),
         } });
         const source = TeamCredentialSourceBindingV1Schema.parse({
             v: 1, kind: "provider_connection", connectionId: "placement-repair",
@@ -131,8 +134,8 @@ describe("Team credential resource lifecycle", () => {
             sourceBindingJson: JSON.stringify(source), brokerPoolId: pool.id,
         } });
         const replacement = {
-            enabled: true, displayName: "Renamed repair source", sessionUsePolicy: "personal_allowed" as const,
-            requestPolicy: null, allMembersDeliveryMode: null, groupGrants: [], memberGrants: [],
+            enabled: true, displayName: plainPrivateLabel("Renamed repair source"), sessionUsePolicy: "personal_allowed" as const,
+            requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
             usageLimitDelta: { upserts: [], deleteIds: [] },
         };
         const previous = process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED;
@@ -148,7 +151,7 @@ describe("Team credential resource lifecycle", () => {
                 actorAccountId: custodian.id, authentication: TEST_AUTHENTICATION,
                 patch: {
                     resourceId: resource.id, expectedRevision: 0,
-                    replacement: { ...replacement, custodian: { source, disclosureCeiling: "direct_allowed", brokerPlacement: null } },
+                    replacement: { ...replacement, custodian: { source, deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] }, brokerPlacement: null } },
                 },
             }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
             expect(await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } }))
@@ -179,8 +182,8 @@ describe("Team credential resource lifecycle", () => {
             teamId: team.id,
             resourceId: "malformed-policy-resource",
             authentication: TEST_AUTHENTICATION,
-            displayName: "Must not be created",
-            disclosureCeiling: "direct_allowed",
+            displayName: plainPrivateLabel("Must not be created"),
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
             source: { v: 1, kind: "connected_pool", target: { kind: "group", service, groupId }, poolIncarnation: pool.id },
         }))).resolves.toEqual({ ok: false, error: "team_authentication_policy_unavailable" });
         await expect(db.teamCredentialResource.findUnique({
@@ -203,7 +206,7 @@ describe("Team credential resource lifecycle", () => {
             ...EMPTY_CREATE_CONFIGURATION,
             actorAccountId: actor.id, teamId: team.id, resourceId: "resource-create-intent",
             authentication: TEST_AUTHENTICATION,
-            displayName: "Shared source", disclosureCeiling: "brokered_only" as const,
+            displayName: plainPrivateLabel("Shared source"), deliveryPolicy: { preferredAllowedModes: ["brokered" as const] },
             source: { v: 1 as const, kind: "connected_pool" as const,
                 target: { kind: "group" as const, service, groupId }, poolIncarnation: pool.id },
         };
@@ -212,8 +215,8 @@ describe("Team credential resource lifecycle", () => {
         await expect(db.teamCredentialResource.findUnique({ where: { id: input.resourceId } })).resolves.toMatchObject({
             teamId: team.id,
             custodianAccountId: actor.id,
-            displayName: input.displayName,
-            disclosureCeiling: input.disclosureCeiling,
+            displayName: storedPlainPrivateLabel("Shared source"),
+            disclosureCeiling: JSON.stringify({ policy: input.deliveryPolicy }),
             sessionUsePolicy: input.sessionUsePolicy,
             requestPolicyJson: null,
             brokerMachineId: null,
@@ -238,14 +241,14 @@ describe("Team credential resource lifecycle", () => {
         await expect(inTx(tx => createTeamCredentialResourceInTx(tx, {
             ...input,
             resourceId: "member-cannot-create-team-policy",
-            disclosureCeiling: "direct_allowed",
-            allMembersDeliveryMode: "direct",
+            deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
+            allMembersAllowedRoutes: ["direct"],
         }))).resolves.toEqual({ ok: false, error: "forbidden" });
         await expect(db.teamCredentialResource.count({ where: { id: "member-cannot-create-team-policy" } })).resolves.toBe(0);
         expect(await db.teamCredentialResource.findUnique({ where: { id: input.resourceId } })).toMatchObject({
             custodianAccountId: actor.id, allMembersDeliveryMode: null, sessionUsePolicy: "personal_allowed",
         });
-        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...input, displayName: "Different" })))
+        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...input, displayName: plainPrivateLabel("Different") })))
             .resolves.toEqual({ ok: false, error: "resource_changed" });
         await db.teamCredentialResource.update({
             where: { id: input.resourceId },
@@ -266,7 +269,7 @@ describe("Team credential resource lifecycle", () => {
         });
         expect(history.map(event => event.kind)).toEqual(["resource_created", "resource_deleted"]);
         expect(history.every(event => event.actorAccountId === actor.id
-            && event.teamId === team.id && event.subjectDisplayName === input.displayName)).toBe(true);
+            && event.teamId === team.id && event.subjectDisplayName === storedPlainPrivateLabel("Shared source"))).toBe(true);
     });
 
     it("source-lists only exact Account, Pool, and Provider resources after Team departure", async () => {
@@ -334,7 +337,7 @@ describe("Team credential resource lifecycle", () => {
                 manageAudience: false,
                 managePolicy: false,
                 manageLimits: false,
-                updateBrokerPlacement: true,
+                updateBrokerPlacement: false,
                 narrowDisclosure: true,
                 refreshDirectMaterial: false,
                 disable: true,
@@ -467,19 +470,19 @@ describe("Team credential resource lifecycle", () => {
         } });
         const base = {
             actorAccountId: actor.id, teamId: team.id, authentication: TEST_AUTHENTICATION,
-            displayName: "Atomic source", disclosureCeiling: "brokered_only" as const,
+            displayName: plainPrivateLabel("Atomic source"), deliveryPolicy: { preferredAllowedModes: ["brokered" as const] },
             source: { v: 1 as const, kind: "connected_pool" as const, target: { kind: "group" as const, service, groupId }, poolIncarnation: pool.id },
             sessionUsePolicy: "team_context_required" as const,
             brokerPlacement: { kind: "machine" as const, machineId: broker.id }, requestPolicy: {
                 allowedProtocolKinds: ["openai_responses" as const], allowedModelIds: ["gpt-5"], reasoningEffort: null,
-            }, allMembersDeliveryMode: null, groupGrants: [], memberGrants: [],
+            }, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
             usageLimits: [{ subjectKind: "resource" as const, subjectId: "", period: "month" as const, metric: "inference_requests" as const, maximum: "100", enabled: true }],
         };
         await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...base, resourceId: "atomic-complete" }))).resolves.toEqual({ ok: false, error: "invalid_limit" });
         await expect(db.teamCredentialResource.findUnique({ where: { id: "atomic-complete" } })).resolves.toBeNull();
         await expect(db.teamCredentialUsageLimit.count({ where: { resourceId: "atomic-complete" } })).resolves.toBe(0);
 
-        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...base, resourceId: "atomic-refused", groupGrants: [{ teamGroupId: "missing-group", deliveryMode: "brokered" }] }))).resolves.toEqual({ ok: false, error: "invalid_audience" });
+        await expect(inTx(tx => createTeamCredentialResourceInTx(tx, { ...base, resourceId: "atomic-refused", groupGrants: [{ teamGroupId: "missing-group", allowedRoutes: ["brokered"] }] }))).resolves.toEqual({ ok: false, error: "invalid_audience" });
         await expect(db.teamCredentialResource.count({ where: { id: "atomic-refused" } })).resolves.toBe(0);
         await expect(db.teamCredentialUsageLimit.count({ where: { resourceId: "atomic-refused" } })).resolves.toBe(0);
         await expect(db.teamCredentialActivityEvent.count({ where: { resourceId: "atomic-refused" } })).resolves.toBe(0);
@@ -507,13 +510,13 @@ describe("Team credential resource lifecycle", () => {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
             patch: { resourceId: resource.id, expectedRevision: 0, enabled: false,
-                disclosureCeiling: "brokered_only" },
+                deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
         // Narrowing the ceiling removes the direct audience; it never converts
         // a direct grant into broker authority the custodian never granted.
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
             enabled: false,
-            disclosureCeiling: "brokered_only",
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered"] } }),
             allMembersDeliveryMode: null,
             sessionUsePolicy: "personal_allowed",
         });
@@ -540,7 +543,7 @@ describe("Team credential resource lifecycle", () => {
             operationProtocolCapabilitiesRevision: 1,
         } });
         const pool = placementState === "deleted_pool" ? await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: custodian.id, name: "Withdrawn broker Pool",
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Withdrawn broker Pool"),
             members: { create: { machineId: broker.id, priorityTier: 0, enabled: true } },
         } }) : null;
         const resource = await db.teamCredentialResource.create({ data: {
@@ -573,13 +576,13 @@ describe("Team credential resource lifecycle", () => {
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
-            patch: { resourceId: resource.id, expectedRevision: revision + 1, enabled: true, disclosureCeiling: "brokered_only" },
+            patch: { resourceId: resource.id, expectedRevision: revision + 1, enabled: true, deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
         }))).resolves.toEqual({ ok: false, error: "broker_unavailable" });
         await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: custodian.id }, data: { role: "member" } });
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
-            patch: { resourceId: resource.id, expectedRevision: revision + 1, disclosureCeiling: "brokered_only" },
+            patch: { resourceId: resource.id, expectedRevision: revision + 1, deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: revision + 2 });
 
         // Selecting a new placement is still a selection and is validated.
@@ -609,7 +612,7 @@ describe("Team credential resource lifecycle", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "member" } });
         const directMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: directMember.id, role: "member" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: bothMember.id, role: "member" } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Both", nameKey: "both" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Both") } });
         const broker = await db.machine.create({ data: {
             id: `narrowing-broker-${custodian.id}`,
             accountId: custodian.id,
@@ -631,26 +634,26 @@ describe("Team credential resource lifecycle", () => {
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
-            patch: { resourceId: resource.id, expectedRevision: 0, disclosureCeiling: "brokered_only" },
+            patch: { resourceId: resource.id, expectedRevision: 0, deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
 
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
-            disclosureCeiling: "brokered_only",
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered"] } }),
             allMembersDeliveryMode: null,
             revision: 1,
         });
         await expect(db.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id } })).resolves.toEqual([]);
         await expect(db.teamCredentialGroupGrant.findMany({
             where: { resourceId: resource.id }, select: { teamGroupId: true, deliveryMode: true },
-        })).resolves.toEqual([{ teamGroupId: group.id, deliveryMode: "brokered" }]);
+        })).resolves.toEqual([{ teamGroupId: group.id, deliveryMode: JSON.stringify(["brokered"]) }]);
     });
 
     // The full editor's replacement narrows through the same rule as the PATCH
-    // above. A source custodian who is not a Team manager sends the audience it
-    // cannot edit unchanged; narrowing still withdraws only its direct half.
+    // above. A source custodian can omit the audience it cannot read or edit;
+    // narrowing still withdraws only its direct half.
     // A manager's deliberately chosen broker grant saved in the same
     // replacement is an explicit grant, not an automatic conversion.
-    it("applies the one narrowing rule when a full replacement narrows the ceiling", async () => {
+    it.each(["full", "custodian-only"] as const)("applies the one narrowing rule when a %s replacement narrows the ceiling", async (mode) => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const owner = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const directMember = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
@@ -658,7 +661,7 @@ describe("Team credential resource lifecycle", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "member" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
         const directMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: directMember.id, role: "member" } });
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Both", nameKey: "both" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Both") } });
         const brokerFor = (accountId: string) => db.machine.create({ data: {
             id: `replacement-narrowing-broker-${accountId}`, accountId, metadata: "{}", kind: "persistent",
             operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
@@ -674,14 +677,14 @@ describe("Team credential resource lifecycle", () => {
             groupGrants: { create: { teamGroupId: group.id, deliveryMode: "both" } },
         } });
         const replacementOf = (brokerMachineId: string) => ({
-            enabled: true, displayName: "Replacement narrowing",
+            enabled: true,
             sessionUsePolicy: "personal_allowed" as const, requestPolicy: null,
-            allMembersDeliveryMode: "direct" as const,
-            groupGrants: [{ teamGroupId: group.id, deliveryMode: "both" as const }],
-            memberGrants: [{ teamMembershipId: directMembership.id, deliveryMode: "direct" as const }],
+            allMembersAllowedRoutes: ["direct" as const],
+            groupGrants: [{ teamGroupId: group.id, allowedRoutes: ["brokered" as const, "direct" as const] }],
+            memberGrants: [{ teamMembershipId: directMembership.id, allowedRoutes: ["direct" as const] }],
             usageLimitDelta: { upserts: [], deleteIds: [] },
             custodian: {
-                source, disclosureCeiling: "brokered_only" as const,
+                source, deliveryPolicy: { preferredAllowedModes: ["brokered" as const] },
                 brokerPlacement: { kind: "machine" as const, machineId: brokerMachineId },
             },
         });
@@ -691,16 +694,18 @@ describe("Team credential resource lifecycle", () => {
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
-            patch: { resourceId: custodianResource.id, expectedRevision: 0, replacement: replacementOf(custodianBroker.id) },
+            patch: { resourceId: custodianResource.id, expectedRevision: 0, replacement: mode === "full"
+                ? replacementOf(custodianBroker.id)
+                : { custodian: replacementOf(custodianBroker.id).custodian } },
         }))).resolves.toEqual({ ok: true, resourceId: custodianResource.id, revision: 1 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: custodianResource.id } })).resolves.toMatchObject({
-            disclosureCeiling: "brokered_only",
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered"] } }),
             allMembersDeliveryMode: null,
         });
         await expect(db.teamCredentialMemberGrant.findMany({ where: { resourceId: custodianResource.id } })).resolves.toEqual([]);
         await expect(db.teamCredentialGroupGrant.findMany({
             where: { resourceId: custodianResource.id }, select: { teamGroupId: true, deliveryMode: true },
-        })).resolves.toEqual([{ teamGroupId: group.id, deliveryMode: "brokered" }]);
+        })).resolves.toEqual([{ teamGroupId: group.id, deliveryMode: JSON.stringify(["brokered"]) }]);
 
         const ownerBroker = await brokerFor(owner.id);
         const ownerResource = await createResource(owner.id, ownerBroker.id);
@@ -709,14 +714,14 @@ describe("Team credential resource lifecycle", () => {
             authentication: TEST_AUTHENTICATION,
             patch: { resourceId: ownerResource.id, expectedRevision: 0, replacement: {
                 ...replacementOf(ownerBroker.id),
-                allMembersDeliveryMode: null,
-                groupGrants: [{ teamGroupId: group.id, deliveryMode: "brokered" as const }],
-                memberGrants: [{ teamMembershipId: directMembership.id, deliveryMode: "brokered" as const }],
+                allMembersAllowedRoutes: null,
+                groupGrants: [{ teamGroupId: group.id, allowedRoutes: ["brokered" as const] }],
+                memberGrants: [{ teamMembershipId: directMembership.id, allowedRoutes: ["brokered" as const] }],
             } },
         }))).resolves.toEqual({ ok: true, resourceId: ownerResource.id, revision: 1 });
         await expect(db.teamCredentialMemberGrant.findMany({
             where: { resourceId: ownerResource.id }, select: { teamMembershipId: true, deliveryMode: true },
-        })).resolves.toEqual([{ teamMembershipId: directMembership.id, deliveryMode: "brokered" }]);
+        })).resolves.toEqual([{ teamMembershipId: directMembership.id, deliveryMode: JSON.stringify(["brokered"]) }]);
     });
 
     it("keeps exact broker Machine selection under the source custodian authority", async () => {
@@ -758,14 +763,48 @@ describe("Team credential resource lifecycle", () => {
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: manager.id,
             authentication: TEST_AUTHENTICATION,
-            patch: { resourceId: resource.id, expectedRevision: 0, disclosureCeiling: "brokered_only" },
+            patch: { resourceId: resource.id, expectedRevision: 0, deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
         }))).resolves.toEqual({ ok: false, error: "resource_forbidden" });
-        await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: custodian.id } });
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
             authentication: TEST_AUTHENTICATION,
             patch: { resourceId: resource.id, expectedRevision: 0, brokerPlacement: { kind: "machine", machineId: broker.id } },
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
+        // Selecting a broker location is current custodian consent: after leaving
+        // the Team the custodian may still withdraw, but no longer retarget.
+        await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: custodian.id } });
+        await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
+            actorAccountId: custodian.id,
+            authentication: TEST_AUTHENTICATION,
+            patch: { resourceId: resource.id, expectedRevision: 1, brokerPlacement: null },
+        }))).resolves.toEqual({ ok: false, error: "resource_forbidden" });
+    });
+
+    it("uses the admitted supplied request and session policies without decoding identical persisted bytes", async () => {
+        const actor = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Patch policy cost" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "owner" } });
+        const requestPolicy = { allowedProtocolKinds: null, allowedModelIds: ["model"], reasoningEffort: null };
+        const requestPolicyJson = JSON.stringify(requestPolicy);
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: actor.id, displayName: storedPlainPrivateLabel("Credential"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "patch-cost",
+                connectionSecurityFingerprint: "connection-security:v1:patch-cost", credentialSlotId: "apiKey" }),
+            requestPolicyJson,
+        } });
+        const parse = vi.spyOn(JSON, "parse");
+        const sessionParse = vi.spyOn(TeamCredentialSessionUsePolicyV1Schema, "safeParse");
+        const observed = await inTx(async tx => {
+            const result = await updateTeamCredentialResourceInTx(tx, {
+                actorAccountId: actor.id, authentication: TEST_AUTHENTICATION,
+                patch: { resourceId: resource.id, expectedRevision: 0, requestPolicy,
+                    sessionUsePolicy: "personal_allowed", deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
+            });
+            return { result, jsonParses: parse.mock.calls.filter(([value]) => value === requestPolicyJson).length,
+                sessionParses: sessionParse.mock.calls.length };
+        }).finally(() => { parse.mockRestore(); sessionParse.mockRestore(); });
+        expect(observed).toEqual({ result: { ok: true, resourceId: resource.id, revision: 0 }, jsonParses: 0, sessionParses: 0 });
     });
 
     it("replaces the complete resource document and a bounded limit delta at one CAS revision", async () => {
@@ -776,7 +815,7 @@ describe("Team credential resource lifecycle", () => {
             db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } }),
             db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: "member" } }),
         ]);
-        const group = await db.teamGroup.create({ data: { teamId: team.id, name: "Builders", nameKey: "builders" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Builders") } });
         const broker = await db.machine.create({ data: {
             id: `replacement-broker-${custodian.id}`, accountId: custodian.id, metadata: "{}", kind: "persistent",
             operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
@@ -802,41 +841,58 @@ describe("Team credential resource lifecycle", () => {
         ]);
         const replacement = {
             enabled: false,
-            displayName: "After",
+            displayName: plainPrivateLabel("After"),
             sessionUsePolicy: "team_context_required" as const,
             requestPolicy: null,
-            allMembersDeliveryMode: "brokered" as const,
-            groupGrants: [{ teamGroupId: group.id, deliveryMode: "brokered" as const }],
-            memberGrants: [{ teamMembershipId: recipientMembership.id, deliveryMode: "brokered" as const }],
+            allMembersAllowedRoutes: ["brokered" as const],
+            groupGrants: [{ teamGroupId: group.id, allowedRoutes: ["brokered" as const] }],
+            memberGrants: [{ teamMembershipId: recipientMembership.id, allowedRoutes: ["brokered" as const] }],
             usageLimitDelta: {
                 upserts: [
                     { id: changedLimit.id, subjectKind: "resource" as const, subjectId: "", period: "week" as const, metric: "inference_requests" as const, maximum: "15", enabled: true },
                     { subjectKind: "team_member" as const, subjectId: recipient.id, period: "month" as const, metric: "inference_requests" as const, maximum: "30", enabled: true },
+                    { subjectKind: "team_member" as const, subjectId: recipient.id, period: "week" as const, metric: "inference_requests" as const, maximum: "30", enabled: true },
+                    { subjectKind: "team_group" as const, subjectId: group.id, period: "month" as const, metric: "inference_requests" as const, maximum: "40", enabled: true },
+                    { subjectKind: "team_group" as const, subjectId: group.id, period: "week" as const, metric: "inference_requests" as const, maximum: "40", enabled: true },
                 ],
                 deleteIds: [deletedLimit.id],
             },
             custodian: {
                 source: nextSource,
-                disclosureCeiling: "brokered_only" as const,
+                deliveryPolicy: { preferredAllowedModes: ["brokered" as const] },
                 brokerPlacement: { kind: "machine" as const, machineId: broker.id },
             },
         };
 
+        let groupReads = 0;
+        let memberReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (!args || typeof args !== "object") return;
+            const where: unknown = Reflect.get(args, "where");
+            const select: unknown = Reflect.get(args, "select");
+            if (!where || typeof where !== "object" || !select || typeof select !== "object") return;
+            if (model === "TeamGroup" && (action === "findFirst" || action === "findMany")
+                && "id" in where && "teamId" in where && !("archivedAt" in where)) groupReads++;
+            if (model === "TeamMembership" && (action === "findUnique" && "teamId_accountId" in where && "id" in select && Object.keys(select).length === 1
+                || action === "findMany" && "teamId" in where && "accountId" in where && "accountId" in select
+                    && Object.keys(select).length === 1)) memberReads++;
+        } });
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id, authentication: TEST_AUTHENTICATION,
             patch: { resourceId: resource.id, expectedRevision: 0, replacement },
-        }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
+        })).finally(stop)).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
+        expect({ groupReads, memberReads }).toEqual({ groupReads: 1, memberReads: 1 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
-            enabled: false, displayName: "After", revision: 1, sourceBindingJson: JSON.stringify(nextSource),
-            disclosureCeiling: "brokered_only", sessionUsePolicy: "team_context_required",
-            brokerMachineId: broker.id, brokerPoolId: null, allMembersDeliveryMode: "brokered",
+            enabled: false, displayName: storedPlainPrivateLabel("After"), revision: 1, sourceBindingJson: JSON.stringify(nextSource),
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered"] } }), sessionUsePolicy: "team_context_required",
+            brokerMachineId: broker.id, brokerPoolId: null, allMembersDeliveryMode: JSON.stringify(["brokered"]),
             directSourceVersionsJson: null,
         });
         await expect(db.teamCredentialGroupGrant.findMany({ where: { resourceId: resource.id } })).resolves.toEqual([
-            expect.objectContaining({ teamGroupId: group.id, deliveryMode: "brokered" }),
+            expect.objectContaining({ teamGroupId: group.id, deliveryMode: JSON.stringify(["brokered"]) }),
         ]);
         await expect(db.teamCredentialMemberGrant.findMany({ where: { resourceId: resource.id } })).resolves.toEqual([
-            expect.objectContaining({ teamMembershipId: recipientMembership.id, deliveryMode: "brokered" }),
+            expect.objectContaining({ teamMembershipId: recipientMembership.id, deliveryMode: JSON.stringify(["brokered"]) }),
         ]);
         const limits = await db.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id } });
         expect(limits).toEqual(expect.arrayContaining([
@@ -868,11 +924,11 @@ describe("Team credential resource lifecycle", () => {
             metric: "inference_requests", maximum: "10",
         } });
         const replacement = {
-            enabled: true, displayName: "Must not persist",
+            enabled: true, displayName: plainPrivateLabel("Must not persist"),
             sessionUsePolicy: "personal_allowed" as const, requestPolicy: null,
-            allMembersDeliveryMode: null, groupGrants: [], memberGrants: [],
+            allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
             usageLimitDelta: { upserts: [], deleteIds: [] },
-            custodian: { source, disclosureCeiling: "brokered_only" as const, brokerPlacement: null },
+            custodian: { source, deliveryPolicy: { preferredAllowedModes: ["brokered" as const] }, brokerPlacement: null },
         };
         const assertUnchanged = async () => {
             await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
@@ -969,13 +1025,13 @@ describe("Team credential resource lifecycle", () => {
             models: requestPolicySupportModels,
         };
         const replacement = {
-            enabled: true, displayName: "Policy source",
+            enabled: true, displayName: plainPrivateLabel("Policy source"),
             sessionUsePolicy: "personal_allowed" as const, requestPolicy,
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
             groupGrants: [],
-            memberGrants: [{ teamMembershipId: recipientMembership.id, deliveryMode: "direct" as const }],
+            memberGrants: [{ teamMembershipId: recipientMembership.id, allowedRoutes: ["direct" as const] }],
             usageLimitDelta: { upserts: [], deleteIds: [] },
-            custodian: { source, disclosureCeiling: "direct_allowed" as const, brokerPlacement: null },
+            custodian: { source, deliveryPolicy: { preferredAllowedModes: ["brokered" as const, "direct" as const] }, brokerPlacement: null },
         };
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id,
@@ -1071,14 +1127,14 @@ describe("Team credential resource lifecycle", () => {
         } });
         const managerReplacement = {
             enabled: true,
-            displayName: "After manager edit",
+            displayName: plainPrivateLabel("After manager edit"),
             sessionUsePolicy: "team_context_required" as const,
             requestPolicy: {
                 allowedProtocolKinds: ["openai_responses" as const],
                 allowedModelIds: ["gpt-5"],
                 reasoningEffort: null,
             },
-            allMembersDeliveryMode: "brokered" as const,
+            allMembersAllowedRoutes: ["brokered" as const],
             groupGrants: [],
             memberGrants: [],
             usageLimitDelta: { upserts: [], deleteIds: [] },
@@ -1086,10 +1142,10 @@ describe("Team credential resource lifecycle", () => {
 
         const unchangedManagerDocument = {
             ...managerReplacement,
-            displayName: "Before manager edit",
+            displayName: plainPrivateLabel("Before manager edit"),
             sessionUsePolicy: "personal_allowed" as const,
             requestPolicy: null,
-            allMembersDeliveryMode: null,
+            allMembersAllowedRoutes: null,
         };
         const requestPolicySupportModels = [{
             descriptor: { id: "gpt-5", name: "GPT-5" },
@@ -1127,9 +1183,9 @@ describe("Team credential resource lifecycle", () => {
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
             revision: 1,
-            displayName: "After manager edit",
+            displayName: storedPlainPrivateLabel("After manager edit"),
             sourceBindingJson: JSON.stringify(source),
-            disclosureCeiling: "brokered_only",
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered"] } }),
             brokerMachineId: broker.id,
             brokerPoolId: null,
         });
@@ -1149,7 +1205,7 @@ describe("Team credential resource lifecycle", () => {
                 ...managerReplacement,
                 custodian: {
                     source,
-                    disclosureCeiling: "direct_allowed",
+                    deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
                     brokerPlacement: { kind: "machine", machineId: broker.id },
                 },
             } },
@@ -1166,14 +1222,14 @@ describe("Team credential resource lifecycle", () => {
                 ...managerReplacement,
                 custodian: {
                     source,
-                    disclosureCeiling: "direct_allowed",
+                    deliveryPolicy: { preferredAllowedModes: ["brokered", "direct"] },
                     brokerPlacement: { kind: "machine", machineId: broker.id },
                 },
             } },
         }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 2 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
             revision: 2,
-            disclosureCeiling: "direct_allowed",
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered", "direct"] } }),
             sourceBindingJson: JSON.stringify(source),
         });
     });

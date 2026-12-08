@@ -1,12 +1,21 @@
-import { rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { BrowserOpenViewCommandV1Schema, type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import { lstat, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { BrowserProfileV1Schema } from '@happier-dev/protocol/browser/profile/v1';
+import { BrowserProfileV1Schema, BrowserExtensionIdV1Schema, BrowserExtensionRecordV1Schema, type BrowserExtensionRecordV1 } from '@happier-dev/protocol/browser/profile/v1';
 import type { BrowserProfileOwnerV1, BrowserProfilePurgeFailureReasonCodeV1, BrowserProfileStorageModeV1, BrowserProfileV1 } from '@happier-dev/protocol';
+import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
+import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 import type { BrowserStoragePartitionOwner } from '../storage/partitions';
+import { readProfileExtensions, removeProfileExtension, writeProfileExtension } from './extensions';
 
 const PROFILE_STORAGE_DIRNAME = 'profiles';
+
+export function deriveSessionBrowserProfileId(sessionId: string): string {
+  return `browser_session_${createHash('sha256').update(sessionId).digest('hex')}`;
+}
 
 export type BrowserProfileRegistration = Readonly<{
   profileId: string;
@@ -23,7 +32,7 @@ export type BrowserProfilePurgeAuditRecord = Readonly<{
   kind: 'browser_profile_purged' | 'browser_profile_purge_failed';
   profileId: string;
   storageMode: BrowserProfileStorageModeV1;
-  reason: 'session_deleted' | 'logout' | 'runtime_stopped';
+  reason: 'session_deleted' | 'logout' | 'explicit_request';
   reasonCode?: BrowserProfilePurgeFailureReasonCodeV1;
   message?: string;
   occurredAt: number;
@@ -34,15 +43,34 @@ export type BrowserProfilePurgeOutcome = Readonly<{
   failedProfileIds: readonly string[];
 }>;
 
+export type BrowserPersistentProfileRegistration = BrowserProfileRegistration & Readonly<{ storageMode: 'user' | 'plugin' }>;
+
+export type BrowserProfileExtensionsResult =
+  | Readonly<{ ok: true; extensions: readonly BrowserExtensionRecordV1[] }>
+  | Readonly<{ ok: false; reason: 'profile_not_found' | 'profile_unavailable' | 'persistent_profile_required' }>;
+
+type BrowserProfileExtensionMutationResult = Readonly<{ ok: true }> | Extract<BrowserProfileExtensionsResult, { ok: false }>;
+
 export type BrowserProfileStore = Readonly<{
+  retainSessionPage(command: Extract<BrowserCommandV1, { kind: 'openView' }>): Promise<void>;
+  forgetSessionPage(sessionId: string): Promise<void>;
+  readRetainedSessionPages(): Promise<readonly Extract<BrowserCommandV1, { kind: 'openView' }>[]>;
   register(registration: BrowserProfileRegistration): BrowserProfileV1;
+  registerPersistentProfile(registration: BrowserPersistentProfileRegistration): Promise<BrowserProfileV1>;
+  loadPersistentProfile(profileId: string): Promise<BrowserProfileV1 | null>;
+  listPersistentProfiles(): Promise<readonly BrowserProfileV1[]>;
   getProfile(profileId: string): BrowserProfileV1 | null;
   listProfiles(): readonly BrowserProfileV1[];
   resolveProfileDirectory(profileId: string): string;
+  listExtensions(profileId: string, extensionIds?: readonly string[]): Promise<BrowserProfileExtensionsResult>;
+  setExtension(profileId: string, extension: BrowserExtensionRecordV1): Promise<BrowserProfileExtensionMutationResult>;
+  recordExtensionUpstream(profileId: string, extensionId: string, expectedVersion: string,
+    upstream: NonNullable<BrowserExtensionRecordV1['upstream']>): Promise<BrowserProfileExtensionMutationResult>;
+  removeExtension(profileId: string, extensionId: string): Promise<BrowserProfileExtensionMutationResult>;
   purgeForSessionDeleted(input: Readonly<{ sessionId: string }>): Promise<BrowserProfilePurgeOutcome>;
   purgeForLogout(): Promise<BrowserProfilePurgeOutcome>;
-  /** Stops only the named transient runtime profiles, not other profiles of a live session. */
-  purgeForRuntimeStopped(input: Readonly<{ profileIds: readonly string[] }>): Promise<BrowserProfilePurgeOutcome>;
+  /** Explicitly purges the named profiles, settling their native engines first. */
+  purgeForExplicitRequest(input: Readonly<{ profileIds: readonly string[] }>): Promise<BrowserProfilePurgeOutcome>;
 }>;
 
 export type BrowserProfileStoreOptions = Readonly<{
@@ -66,7 +94,67 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
   const profilesRoot = join(options.storageRootDirectory, PROFILE_STORAGE_DIRNAME);
 
   function resolveProfileDirectory(profileId: string): string {
+    if (!isPortableRelativePath(profileId) || profileId.includes('/')) {
+      throw new TypeError('Browser profile ID must be a portable path segment.');
+    }
     return join(profilesRoot, profileId);
+  }
+
+  function buildRegisteredProfile(registration: BrowserProfileRegistration): BrowserProfileV1 {
+    const timestamp = registration.createdAt ?? now();
+    const profile = BrowserProfileV1Schema.parse({
+      profileId: registration.profileId,
+      storageMode: registration.storageMode,
+      owner: registration.owner,
+      ...(registration.displayName !== undefined ? { displayName: registration.displayName } : {}),
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      lifecycleState: 'active',
+      ...(registration.cleanupOnSessionClose !== undefined ? { cleanupOnSessionClose: registration.cleanupOnSessionClose } : {}),
+    });
+    resolveProfileDirectory(profile.profileId);
+    return profile;
+  }
+
+  async function readProfileDirectory(profileId: string) {
+    const directory = resolveProfileDirectory(profileId);
+    const entry = await lstat(directory).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (entry && !entry.isDirectory()) throw new TypeError('Browser profile storage must be a directory, not a link.');
+    return { directory, exists: entry !== null };
+  }
+
+  async function readPersistentProfile(profileId: string): Promise<BrowserProfileV1 | null> {
+    const existing = profilesById.get(profileId);
+    if (existing) return existing.storageMode === 'user' || existing.storageMode === 'plugin' ? existing : null;
+    const { directory, exists } = await readProfileDirectory(profileId);
+    if (!exists) return null;
+    const content = await readFile(join(directory, 'profile.json'), 'utf8').catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (content === null) return null;
+    const profile = BrowserProfileV1Schema.parse(JSON.parse(content));
+    if (profile.profileId !== profileId || (profile.storageMode !== 'user' && profile.storageMode !== 'plugin')) {
+      throw new TypeError('Stored browser profile identity does not match its persistent directory.');
+    }
+    return profile;
+  }
+
+  async function loadPersistentProfile(profileId: string): Promise<BrowserProfileV1 | null> {
+    const profile = await readPersistentProfile(profileId);
+    if (profile) profilesById.set(profileId, profile);
+    return profile;
+  }
+
+  function admitExtensionStorage(profileId: string): Readonly<{ ok: true; directory: string; profile: BrowserProfileV1 }> | Extract<BrowserProfileExtensionsResult, { ok: false }> {
+    const profile = profilesById.get(profileId);
+    if (!profile) return { ok: false, reason: 'profile_not_found' };
+    if (profile.lifecycleState !== 'active') return { ok: false, reason: 'profile_unavailable' };
+    if (profile.storageMode !== 'user' && profile.storageMode !== 'plugin') return { ok: false, reason: 'persistent_profile_required' };
+    return { ok: true, directory: resolveProfileDirectory(profileId), profile };
   }
 
   function markUnusable(
@@ -79,8 +167,8 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     const unusable = BrowserProfileV1Schema.parse({
       ...profile,
       lifecycleState: 'unusable',
-      disabledReasons: [`${reasonCode}: ${message}`.slice(0, 128)],
-      purgeFailure: { reasonCode, message: message.slice(0, 512), occurredAt },
+      disabledReasons: [`${reasonCode}: ${message}`],
+      purgeFailure: { reasonCode, message, occurredAt },
       updatedAt: occurredAt,
     });
     profilesById.set(profile.profileId, unusable);
@@ -148,8 +236,8 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     const purgedProfileIds: string[] = [];
     const failedProfileIds: string[] = [];
     for (const profile of targets) {
-      // An admitted purge owns process settlement and deletion. Subordinate runtime
-      // cleanup must not re-enter it or wait back on the lifecycle cancelling it.
+      // An admitted purge owns process settlement and deletion. Concurrent purges
+      // must not re-enter it or wait back on the lifecycle cancelling it.
       if (profilesById.get(profile.profileId)?.lifecycleState !== 'active') continue;
       const purged = await purgeProfile(profile, reason);
       if (purged) {
@@ -161,24 +249,104 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     return { purgedProfileIds, failedProfileIds };
   }
 
+  async function forgetSessionPage(sessionId: string): Promise<void> {
+    await rm(join(resolveProfileDirectory(deriveSessionBrowserProfileId(sessionId)), 'session-page.json'), { force: true });
+  }
+
   return {
-    register(registration) {
-      const timestamp = registration.createdAt ?? now();
-      const profile = BrowserProfileV1Schema.parse({
-        profileId: registration.profileId,
-        storageMode: registration.storageMode,
-        owner: registration.owner,
-        ...(registration.displayName !== undefined ? { displayName: registration.displayName } : {}),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        lifecycleState: 'active',
-        ...(registration.cleanupOnSessionClose !== undefined
-          ? { cleanupOnSessionClose: registration.cleanupOnSessionClose }
-          : {}),
+    async retainSessionPage(command) {
+      await writeJsonAtomic(join(resolveProfileDirectory(deriveSessionBrowserProfileId(command.browserSessionId)), 'session-page.json'),
+        BrowserOpenViewCommandV1Schema.parse(command));
+    },
+    forgetSessionPage,
+    async readRetainedSessionPages() {
+      const entries = await readdir(profilesRoot, { withFileTypes: true }).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
       });
+      const pages = await Promise.allSettled(entries.filter(entry => entry.isDirectory()).map(async entry => {
+        const content = await readFile(join(profilesRoot, entry.name, 'session-page.json'), 'utf8').catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        });
+        return content ? BrowserOpenViewCommandV1Schema.parse(JSON.parse(content)) : null;
+      }));
+      return pages.flatMap(page => {
+        if (page.status === 'rejected') throw page.reason;
+        return page.value ? [page.value] : [];
+      });
+    },
+    register(registration) {
+      const profile = buildRegisteredProfile(registration);
       profilesById.set(profile.profileId, profile);
       if (registration.beforePurge) beforePurgeById.set(profile.profileId, registration.beforePurge);
       return profile;
+    },
+
+    async registerPersistentProfile(registration) {
+      const profile = buildRegisteredProfile({ ...registration, cleanupOnSessionClose: registration.cleanupOnSessionClose ?? false });
+      if (profile.storageMode !== 'user' && profile.storageMode !== 'plugin') throw new TypeError('Persistent browser profiles must be user or plugin owned.');
+      const { directory } = await readProfileDirectory(profile.profileId);
+      await writeJsonAtomic(join(directory, 'profile.json'), profile);
+      profilesById.set(profile.profileId, profile);
+      if (registration.beforePurge) beforePurgeById.set(profile.profileId, registration.beforePurge);
+      return profile;
+    },
+
+    loadPersistentProfile,
+
+    async listPersistentProfiles() {
+      const entries = await readdir(profilesRoot, { withFileTypes: true }).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+        throw error;
+      });
+      const loaded = await Promise.allSettled(entries.filter(entry => entry.isDirectory())
+        .map(entry => readPersistentProfile(entry.name)));
+      // Disk completion order must not change registration order or the prefix
+      // registered before a malformed profile stops the census.
+      for (const result of loaded) {
+        if (result.status === 'rejected') throw result.reason;
+        if (result.value) profilesById.set(result.value.profileId, result.value);
+      }
+      return [...profilesById.values()].filter(profile => profile.storageMode === 'user' || profile.storageMode === 'plugin');
+    },
+
+    async listExtensions(profileId, extensionIds) {
+      const storage = admitExtensionStorage(profileId);
+      if (!storage.ok) return storage;
+      return { ok: true, extensions: await readProfileExtensions(storage.directory, extensionIds) };
+    },
+
+    async setExtension(profileId, extension) {
+      const storage = admitExtensionStorage(profileId);
+      if (!storage.ok) return storage;
+      const record = BrowserExtensionRecordV1Schema.parse(extension);
+      // Existing synchronous registrations also become discoverable after restart
+      // once they own an installed extension.
+      await writeJsonAtomic(join(storage.directory, 'profile.json'), storage.profile);
+      await writeProfileExtension(storage.directory, record);
+      return { ok: true };
+    },
+
+    async recordExtensionUpstream(profileId, extensionId, expectedVersion, upstream) {
+      const storage = admitExtensionStorage(profileId);
+      if (!storage.ok) return storage;
+      const previous = await readProfileExtensions(storage.directory, [extensionId]);
+      const installed = previous.find(extension => extension.id === extensionId);
+      // An observation belongs to the version checked, never to a newer install
+      // or a removed record. Merge into the current record to retain user choices.
+      if (!installed || installed.version !== expectedVersion) return { ok: true };
+      const record = BrowserExtensionRecordV1Schema.parse({ ...installed, upstream });
+      await writeProfileExtension(storage.directory, record);
+      return { ok: true };
+    },
+
+    async removeExtension(profileId, extensionId) {
+      const storage = admitExtensionStorage(profileId);
+      if (!storage.ok) return storage;
+      const id = BrowserExtensionIdV1Schema.parse(extensionId);
+      await removeProfileExtension(storage.directory, id);
+      return { ok: true };
     },
 
     getProfile(profileId) {
@@ -192,6 +360,18 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
     resolveProfileDirectory,
 
     async purgeForSessionDeleted(input) {
+      const defaultProfileId = deriveSessionBrowserProfileId(input.sessionId);
+      if (!profilesById.has(defaultProfileId) && (await readProfileDirectory(defaultProfileId)).exists) {
+        // Default Session storage survives daemon restart without a registration.
+        // A saved profile may use the same ID: its existing metadata owns retention.
+        await loadPersistentProfile(defaultProfileId);
+        if (!profilesById.has(defaultProfileId)) {
+          profilesById.set(defaultProfileId, buildRegisteredProfile({
+            profileId: defaultProfileId, storageMode: 'ephemeral',
+            owner: { kind: 'session', id: input.sessionId }, cleanupOnSessionClose: true,
+          }));
+        }
+      }
       const targets = [...profilesById.values()].filter(
         (profile) => (profile.storageMode === 'session'
             || (profile.storageMode === 'ephemeral' && profile.cleanupOnSessionClose))
@@ -199,7 +379,14 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
           && profile.owner.id === input.sessionId
           && profile.lifecycleState !== 'unusable',
       );
-      return await purgeProfiles(targets, 'session_deleted');
+      const outcome = await purgeProfiles(targets, 'session_deleted');
+      try { await forgetSessionPage(input.sessionId); }
+      catch {
+        if (!outcome.failedProfileIds.includes(defaultProfileId)) {
+          return { ...outcome, failedProfileIds: [...outcome.failedProfileIds, defaultProfileId] };
+        }
+      }
+      return outcome;
     },
 
     async purgeForLogout() {
@@ -208,11 +395,11 @@ export function createBrowserProfileStore(options: BrowserProfileStoreOptions): 
       );
       return await purgeProfiles(targets, 'logout');
     },
-    async purgeForRuntimeStopped(input) {
+    async purgeForExplicitRequest(input) {
       const profileIds = new Set(input.profileIds);
       const targets = [...profilesById.values()].filter(profile => profileIds.has(profile.profileId)
-        && profile.storageMode === 'ephemeral' && profile.lifecycleState !== 'unusable');
-      return await purgeProfiles(targets, 'runtime_stopped');
+        && profile.lifecycleState !== 'unusable');
+      return await purgeProfiles(targets, 'explicit_request');
     },
   };
 }

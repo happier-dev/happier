@@ -12,6 +12,71 @@ describe('useLazyDirectoryTree', () => {
     const directory = (path: string): LazyDirectoryTreeEntry => ({ path, name: path.split('/').at(-1)!, type: 'directory' });
     const file = (path: string): LazyDirectoryTreeEntry => ({ path, name: path.split('/').at(-1)!, type: 'file' });
 
+    it('does not list preview ancestors while the selected identity roots are pending', async () => {
+        const home = '/var/lib/happier/members/member';
+        const reads: string[] = [];
+        let settle!: (result: LazyDirectoryTreeLoadResult) => void;
+        const pending = new Promise<LazyDirectoryTreeLoadResult>(resolve => { settle = resolve; });
+        const expandedPaths = ['/', '/var', '/var/lib', '/var/lib/happier', '/var/lib/happier/members', home];
+        const getCachedEntries = (path: string): LazyDirectoryTreeEntry[] | null => path === ''
+            ? [{ path: '/', name: '/', type: 'directory', source: 'preview' }] : null;
+        const loadDirectoryEntries = async (path: string): Promise<LazyDirectoryTreeLoadResult> => {
+            reads.push(path);
+            return path === '' ? pending : { ok: true, entries: [] };
+        };
+        const onExpandedPathsChange = () => {};
+        const hook = await renderHook(() => useLazyDirectoryTree({
+            scopeKey: 'member-preview', enabled: true, rootDirectoryPath: '', expandedPaths,
+            onExpandedPathsChange, getCachedEntries, loadDirectoryEntries,
+        }));
+        expect(reads).toEqual(['']);
+        await act(async () => {
+            settle({ ok: true, entries: [{ path: home, name: 'member', type: 'directory', source: 'remote' }] });
+        });
+        expect(reads).toEqual(['', home]);
+        expect(hook.getCurrent().nodes.map(node => node.path)).toContain(home);
+    });
+
+    it('loads independent expanded directories concurrently instead of strictly sequentially (F8)', async () => {
+        const started: string[] = [];
+        const resolvers = new Map<string, (result: LazyDirectoryTreeLoadResult) => void>();
+        const getCachedEntries = (path: string): LazyDirectoryTreeEntry[] | null => path === ''
+            ? [directory('a'), directory('b'), directory('c')] : null;
+        const loadDirectoryEntries = async (path: string): Promise<LazyDirectoryTreeLoadResult> => {
+            started.push(path);
+            if (path === '') return { ok: true, entries: [directory('a'), directory('b'), directory('c')] };
+            return await new Promise<LazyDirectoryTreeLoadResult>(resolve => { resolvers.set(path, resolve); });
+        };
+        const hook = await renderHook(() => useLazyDirectoryTree({
+            scopeKey: 'parallel-expanded',
+            enabled: true,
+            rootDirectoryPath: '',
+            expandedPaths: ['a', 'b', 'c'],
+            onExpandedPathsChange: () => {},
+            getCachedEntries,
+            loadDirectoryEntries,
+        }));
+        try {
+            // All three independent expanded sibling folders must start before any one of them settles.
+            await vi.waitFor(() => {
+                expect(started).toContain('a');
+                expect(started).toContain('b');
+                expect(started).toContain('c');
+            });
+            await act(async () => {
+                resolvers.get('c')?.({ ok: true, entries: [file('c/3.ts')] });
+                resolvers.get('a')?.({ ok: true, entries: [file('a/1.ts')] });
+                resolvers.get('b')?.({ ok: true, entries: [file('b/2.ts')] });
+            });
+            expect(hook.getCurrent().nodes.map(node => node.path)).toEqual([
+                'a', 'a/1.ts', 'b', 'b/2.ts', 'c', 'c/3.ts',
+            ]);
+        } finally {
+            for (const resolve of resolvers.values()) resolve({ ok: true, entries: [] });
+            await hook.unmount();
+        }
+    });
+
     it('reconciles only the nearest loaded ancestor and queues writes during an inline edit', async () => {
         const entries = new Map<string, LazyDirectoryTreeEntry[]>([
             ['', [directory('src'), directory('other')]],
@@ -58,6 +123,32 @@ describe('useLazyDirectoryTree', () => {
         await act(async () => { await hook.getCurrent().toggleDirectory('src'); });
         expect(loaded).toEqual(['src']);
         expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['src', 'src/new.ts']);
+    });
+
+    it('re-reads every expanded folder, nested ones included, on a reload (QA-BREADTH Q11 stale home)', async () => {
+        const entries = new Map<string, LazyDirectoryTreeEntry[]>([
+            ['', [directory('home')]],
+            ['home', [directory('home/me')]],
+            ['home/me', [directory('home/me/old')]],
+        ]);
+        const loaded: string[] = [];
+        const loadDirectoryEntries = async (path: string): Promise<LazyDirectoryTreeLoadResult> => {
+            loaded.push(path);
+            return { ok: true, entries: entries.get(path) ?? [] };
+        };
+        const getCachedEntries = () => null;
+        const hook = await renderHook(({ reloadToken }: { reloadToken: number }) => useLazyDirectoryTree({
+            scopeKey: 'machine', enabled: true, rootDirectoryPath: '', getCachedEntries,
+            loadDirectoryEntries, reloadToken,
+        }), { initialProps: { reloadToken: 0 } });
+        await act(async () => { await hook.getCurrent().toggleDirectory('home'); });
+        await act(async () => { await hook.getCurrent().toggleDirectory('home/me'); });
+        entries.set('home/me', [directory('home/me/new'), directory('home/me/old')]);
+        loaded.length = 0;
+        await hook.rerender({ reloadToken: 1 });
+        for (let index = 0; index < 5; index += 1) await act(async () => { await Promise.resolve(); });
+        expect(loaded.filter(path => path === 'home/me')).toHaveLength(1);
+        expect(hook.getCurrent().nodes.map(node => node.path)).toContain('home/me/new');
     });
 
     it('prunes removed directory descendants so recreating the directory cannot resurrect old rows', async () => {
@@ -189,8 +280,8 @@ describe('useLazyDirectoryTree', () => {
 
         await waitForNodePaths(api, ['src', 'src/index.ts']);
 
-        expect(loadDirectoryEntries).toHaveBeenCalledWith('', expect.any(AbortSignal));
-        expect(loadDirectoryEntries).toHaveBeenCalledWith('src', expect.any(AbortSignal));
+        expect(loadDirectoryEntries).toHaveBeenCalledWith('', expect.any(AbortSignal), undefined);
+        expect(loadDirectoryEntries).toHaveBeenCalledWith('src', expect.any(AbortSignal), undefined);
     });
 
     it('preserves absolute root directory paths so machine root rows can expand', async () => {
@@ -243,7 +334,7 @@ describe('useLazyDirectoryTree', () => {
 
         await waitForNodePaths(api, ['/', '/Users']);
 
-        expect(loadDirectoryEntries).toHaveBeenCalledWith('/', expect.any(AbortSignal));
+        expect(loadDirectoryEntries).toHaveBeenCalledWith('/', expect.any(AbortSignal), undefined);
     });
 
     it('renders nested absolute child directories after expanding them', async () => {
@@ -303,10 +394,10 @@ describe('useLazyDirectoryTree', () => {
 
         await waitForNodePaths(api, ['/', '/Users', '/Users/leeroy']);
 
-        expect(loadDirectoryEntries).toHaveBeenCalledWith('/Users', expect.any(AbortSignal));
+        expect(loadDirectoryEntries).toHaveBeenCalledWith('/Users', expect.any(AbortSignal), undefined);
     });
 
-    it('adds an informational node when a directory result is truncated', async () => {
+    it('shows the incomplete listing notice before a capped directory’s children', async () => {
         const getCachedEntries = vi.fn(() => null);
 
         const loadDirectoryEntries = vi.fn(async (directoryPath: string) => {
@@ -353,8 +444,8 @@ describe('useLazyDirectoryTree', () => {
         await vi.waitFor(() => {
             expect(api.nodes.map((node: any) => ({ type: node.type, path: node.path, count: node.entryCount }))).toEqual([
                 { type: 'directory', path: '/', count: undefined },
-                { type: 'directory', path: '/Users', count: undefined },
                 { type: 'info', path: '/#truncated', count: 1 },
+                { type: 'directory', path: '/Users', count: undefined },
             ]);
         });
 

@@ -10,11 +10,51 @@ import { mkdtemp, mkdir, open, readFile, rm, stat, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractGitHubReleaseAsset } from '../../../cli-common/src/agents/extractGitHubReleaseAsset.js';
+import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../kimi/src/manifest.js';
 import { PLUGIN_MANIFEST as OPENAI_PLUGIN_MANIFEST } from '../../openai/src/manifest.js';
 import { CODEX_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
+import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
 import { CODEX_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Codex plugin manifest', () => {
+  it('serializes the managed Muse Responses binding with only the local credential', async () => {
+    const { CODEX_PROVIDER_BINDING_ADAPTER_V1 } = await import('./agent/providerBinding/adapter.js');
+    const agentTargetKey = 'backend:codex:built_in';
+    const bindingKey = 'connected_account:muse';
+    const transport = { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+      destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } as const;
+    const materialized = await CODEX_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1,
+      prepared: CODEX_PROVIDER_BINDING_ADAPTER_V1.prepare({ v: 1, agentTargetKey, bindingKey }),
+      binding: { v: 1, agentTargetKey,
+        selection: { bindingKey, model: { id: 'muse-spark-1.3-contributor', name: 'Muse Spark', capabilities: {} } },
+        contributionKey: 'happier.provider.cliproxyapi/cliproxyapi',
+        endpoint: { endpointTemplateId: 'cliproxyapi-openai-responses',
+          normalizedUrl: 'http://127.0.0.1:5100/v1', protocol: 'openai-responses', publicHeaders: {} },
+        runtimeCredentialTransport: transport, compatibilityFingerprint: 'pcf1:muse' },
+      credential: { kind: 'apiKey', transport, value: 'fixture-downstream-bearer' },
+    });
+    expect(materialized).toMatchObject({ kind: 'engineConfig', engineConfig: { config: {
+      [`model_providers.${materialized.kind === 'engineConfig' ? materialized.engineConfig.modelProvider : ''}`]: {
+        base_url: 'http://127.0.0.1:5100/v1', wire_api: 'responses',
+        env_key: 'HAPPIER_CODEX_PROVIDER_API_KEY', requires_openai_auth: false,
+      },
+    } } });
+  });
+  it('leaves managed Muse source credentials and listing to the Provider catalog owner', async () => {
+    const { prepareCodexConnectedAccountKeyPreflight } = await import('./agent/runtime/connectedAccountKeys.js');
+    const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
+    const prepared = await prepareCodexConnectedAccountKeyPreflight({ environment: {},
+      modelId: 'meta/muse-spark-1.3-contributor', signal: new AbortController().signal,
+      connectedAccounts: {
+        async getBinding(purpose) { return purpose === 'meta-inference' ? { purpose, service,
+          account: { service, accountId: 'selected-muse' }, target: { kind: 'account', displayName: 'Muse' } } : null; },
+        async materialize() { throw new Error('Managed Muse credentials must stay with the Provider owner'); },
+        watch(_purpose, listener) { void listener({ kind: 'resync', authorityChanged: false }); return { dispose() {} }; },
+      },
+    });
+    try { expect(prepared.environment).toEqual({}); }
+    finally { await prepared.dispose(); }
+  });
   it('declares the plugin-cache skill pattern through canonical manifest ingestion', () => {
     const result = ingestPluginManifestV2(PLUGIN_MANIFEST);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
@@ -87,9 +127,15 @@ describe('Codex plugin manifest', () => {
     if (!openAiResult.ok) {
       throw new Error(`Expected the OpenAI plugin manifest to ingest: ${JSON.stringify(openAiResult.diagnostics)}`);
     }
+    const kimiResult = ingestPluginManifestV2(KIMI_PLUGIN_MANIFEST);
+    if (!kimiResult.ok) {
+      throw new Error(`Expected the Kimi plugin manifest to ingest: ${JSON.stringify(kimiResult.diagnostics)}`);
+    }
+    // Resolve each declared connected-account service against its descriptor owner.
     expect(resolvePluginManifestSetReferencesV2([
       result.manifest,
       openAiResult.manifest,
+      kimiResult.manifest,
     ])).toEqual({ ok: true });
     expect(ingestPluginManifestV2(JSON.stringify(PLUGIN_MANIFEST))).toEqual(result);
     const missingAgentResult = ingestPluginManifestV2({
@@ -115,11 +161,15 @@ describe('Codex plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.settings).toEqual([
       CODEX_AGENT_SETTINGS_CONTRIBUTION,
     ]);
-    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toEqual([{
+    expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toMatchObject([{
       id: 'openai-codex',
       title: 'ChatGPT',
+      // 2b5d853ffbb2: this service owns the Codex account usage identity.
+      usageIdentity: { providerId: 'openai-codex' },
+      metadata: CODEX_ACCOUNT_USAGE_PLAN_METADATA,
       recoveryCredits: { supported: true },
       authentication: {
+        account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
         defaultModeId: 'oauth',
         modes: [{
           id: 'oauth',
@@ -167,7 +217,7 @@ describe('Codex plugin manifest', () => {
     expect(PLUGIN_MANIFEST.hostAccess.required.find(
       (request) => request.id === 'codex-process',
     )?.scope).toMatchObject({
-      envKeys: ['CODEX_HOME', 'CODEX_SQLITE_HOME'],
+      envKeys: expect.arrayContaining(['CODEX_HOME', 'CODEX_SQLITE_HOME']),
     });
     expect(PLUGIN_MANIFEST.contributes.hooks?.map((hook) => hook.on)).toEqual([
       'agent.resolvePrerequisites', 'agent.spawnEnv.augment',
@@ -178,9 +228,13 @@ describe('Codex plugin manifest', () => {
       required: false,
       credentialKinds: ['oauth'],
       materializationKinds: ['files'],
-    }]);
+    },
+    expect.objectContaining({ purpose: 'kimi-code-api-key', credentialKinds: ['token'], materializationKinds: ['environment'] }),
+    expect.objectContaining({ purpose: 'openai-api-key', credentialKinds: ['token'], materializationKinds: ['environment'] }),
+    ]);
     expect(result.manifest.contributes.agents[0]?.capabilities.sessions.startupInstructions).toEqual({
       versions: [1],
+      revisionChanges: 'resume',
     });
     expect(result.manifest.contributes.agents[0]?.catalog?.codingPromptBehavior).toBeUndefined();
     expect(result.manifest.contributes.agents[0]?.catalog?.resumeChecklist).toEqual({
@@ -190,6 +244,8 @@ describe('Codex plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.voiceProviders).toEqual([{
       id: 'realtime-codex',
       title: 'Codex Realtime Voice',
+      // The canonical Voice declaration has carried this description since 03cfeee1e8.
+      description: { key: 'settingsVoice.mode.codexRealtimeSubtitle', fallback: 'Speak directly with the active Codex agent session.' },
       mark: { kind: 'agent', agentId: 'codex' },
       kind: 'conversation',
       roles: [
@@ -201,7 +257,7 @@ describe('Codex plugin manifest', () => {
       platforms: ['web', 'ios', 'android'],
       capabilities: {
         turn: { cancelResponse: false, bargeIn: false },
-        tools: { effectCalls: 'none' },
+
       },
       execution: {
         kind: 'experimental_agent_session_realtime',
@@ -210,14 +266,6 @@ describe('Codex plugin manifest', () => {
       settings: {
         schemaVersion: 2,
         fields: [],
-        privacyFacts: {
-          processor: 'Codex Live · OpenAI',
-          audioDestination: 'OpenAI',
-          retention: {
-            key: 'settingsVoice.pages.privacy.servicePolicy',
-            fallback: 'Follows your service account settings and terms.',
-          },
-        },
         privacyDisclosure: {
           key: 'settingsVoice.realtimeProviders.codex.privacyDisclosure',
           fallback: 'Audio and the Codex Live conversation are sent from this device to OpenAI using WebRTC. The selected Codex session and Connected Services account run through the selected machine. OpenAI may receive bounded startup and session context and delegated Codex results so the conversation can continue and responses can be spoken. Happier’s server and relay do not carry Codex Live audio; the Happier daemon/app-server still carries signaling, session lifecycle, delegation, tools, and permission control. Provider-operated network relays may participate. Codex or OpenAI may retain developer instructions, realtime conversation material, and related diagnostics in provider-native runtime storage according to the selected account and provider policies; Happier does not delete or rewrite that provider-native data.',

@@ -97,10 +97,11 @@ export const GitlabObservedHeadShaV1Schema = defineProtocolUtf8String({
 });
 
 /** Review verdicts whose complete provider semantics GitLab V1 can publish safely. */
-export const GITLAB_REVIEW_VERDICT_KINDS_V1 = Object.freeze(['approve', 'comment'] as const);
+export const GITLAB_REVIEW_VERDICT_KINDS_V1 = Object.freeze(['approve', 'comment', 'requestChanges'] as const);
 const GitlabReviewVerdictKindV1Schema = defineProtocolUnion([
   defineProtocolLiteral(GITLAB_REVIEW_VERDICT_KINDS_V1[0]),
   defineProtocolLiteral(GITLAB_REVIEW_VERDICT_KINDS_V1[1]),
+  defineProtocolLiteral(GITLAB_REVIEW_VERDICT_KINDS_V1[2]),
 ]);
 
 const GitlabReviewPublicationPlanV1Schema =
@@ -331,6 +332,8 @@ function defineGitlabMutationArms<TRowInput, TRowOutput>(
       observed: rowSchema.optional(),
       /** GitLab's own bounded explanation, when it supplied one. */
       messages: defineProtocolArray(ProviderMessageSchema).optional(),
+      /** Classified provider refusal, including available request diagnostics. */
+      failure: TriageSourceFailureV1Schema.optional(),
     }, { policy: 'closed' }),
     /**
      * The write was dispatched and its outcome is **not proven**.
@@ -383,6 +386,7 @@ export const GitlabMergeRequestMergeInputV1Schema = defineProtocolObject({
   localRef: TriageSourceEntryLocalRefV1Schema,
   routingToken: RoutingTokenSchema,
   observedHeadSha: GitlabObservedHeadShaV1Schema,
+  stripAgentCoAuthorTrailers: GitlabBooleanSchema.optional(),
 }, { policy: 'closed' });
 export type GitlabMergeRequestMergeInputV1 =
   ReturnType<typeof GitlabMergeRequestMergeInputV1Schema.parse>;

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol';
+import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol/identity/testDiagnostics';
 
 import { IdentityTestDiagnosticsGroup } from '@/components/settings/identity/IdentityTestDiagnosticsGroup';
 import { HOME_IDENTITY_PROVIDER_SETTINGS } from '@/components/settings/identity/identitySettings';
@@ -15,10 +15,11 @@ import {
 } from '@/components/settings/identity/signInConnectionStatus';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -68,6 +69,7 @@ const DetailContent = React.memo(function DetailContent(props: Readonly<{
         props.context.scope,
         { kind: 'home' },
         reportApprovalPending,
+        props.providerId,
     );
     // The shared OAuth route has already consumed the one-time server handle.
     // Its process-local handoff is claimed only by this exact Home, Account,
@@ -104,33 +106,38 @@ const DetailContent = React.memo(function DetailContent(props: Readonly<{
         }
     }, [mountedRef, props.context.scope.accountId, props.context.scope.serverId, props.providerId, refresh]);
     const copyFeedback = useHappierCopyFeedback();
+    const writeClipboard = useClipboardWrite(props.context.scope);
     const copyCallbackUrl = React.useCallback(async (url: string) => {
-        if (!await setClipboardStringSafe(url)) {
+        if (!await writeClipboard(url)) {
             await Modal.alertAsync(t('common.error'), t('items.failedToCopyToClipboard'));
             return;
         }
         copyFeedback.markCopied();
-    }, [copyFeedback]);
+    }, [copyFeedback, writeClipboard]);
 
     if (state.kind === 'loading') {
-        return <ItemGroup><SurfaceStateCard testID="identity-provider-loading" kind="loading" size="line" title={t('common.loading')} /></ItemGroup>;
+        return <ItemGroup><ItemLoadStateRows testID="identity-provider-loading" state={{ kind: 'loading' }} rows={2} accessibilityLabel={t('homeGovernance.signInProviders.companySignIn')} /></ItemGroup>;
     }
     if (state.kind === 'unavailable') {
+        // The People page's failed-read row: a read that failed says what could not be read.
         return (
             <ItemGroup>
-                <SurfaceStateCard
-                    testID="identity-provider-unavailable"
-                    kind="error"
-                    size="line"
-                    title={identityAdministrationFailureMessage(state.failure.code)}
-                    action={state.failure.retryable ? { testID: 'identity-provider-retry', label: t('common.retry'), onPress: refresh } : undefined}
+                <ItemLoadStateRows
+                    testID="identity-provider"
+                    state={{
+                        kind: 'failed',
+                        reason: state.failure.retryable ? t('identityAdministration.companySignInReadFailed')
+                            : identityAdministrationFailureMessage(state.failure.code, 'managed_provider_read'),
+                        onRetry: state.failure.retryable ? refresh : undefined,
+                        homeServerIds: state.failure.retryable ? [props.context.scope.serverId] : undefined,
+                    }}
                 />
             </ItemGroup>
         );
     }
     const provider = state.items.find((item) => item.id === props.providerId);
     if (!provider) {
-        return <ItemGroup><SurfaceStateCard testID="identity-provider-missing" kind="error" size="line" title={t('identityAdministration.error')} /></ItemGroup>;
+        return <ItemGroup><Item testID="identity-provider-missing" title={t('identityAdministration.errorMissing')} mode="info" showChevron={false} /></ItemGroup>;
     }
 
     const runLifecycle = async (actionId: 'identity.providers.enable' | 'identity.providers.disable') => {
@@ -259,14 +266,15 @@ const DetailContent = React.memo(function DetailContent(props: Readonly<{
     const busy = pending !== null || !props.context.mutationsAvailable || !projectionCurrent;
     return (
         <>
-            {state.stale ? (
+            {state.stale && state.failure ? (
                 <ItemGroup>
                     <SurfaceStateCard
                         testID="identity-provider-stale"
                         kind="error"
                         size="line"
-                        title={t('homeGovernance.offlineNotice')}
-                        action={{ testID: 'identity-provider-retry', label: t('common.retry'), onPress: refresh }}
+                        title={state.failure.retryable ? t('homeGovernance.offlineNotice')
+                            : identityAdministrationFailureMessage(state.failure.code, 'managed_provider_read')}
+                        action={state.failure.retryable ? { testID: 'identity-provider-retry', label: t('common.retry'), onPress: refresh } : undefined}
                     />
                 </ItemGroup>
             ) : null}
@@ -337,7 +345,7 @@ const DetailContent = React.memo(function DetailContent(props: Readonly<{
                     ))}
                 </ItemGroup></SettingAnchor>
             ) : null}
-            {provider.kind === 'oidc' && testDiagnostics ? <IdentityTestDiagnosticsGroup diagnostics={testDiagnostics} /> : null}
+            {provider.kind === 'oidc' && testDiagnostics ? <IdentityTestDiagnosticsGroup diagnostics={testDiagnostics} scope={props.context.scope} /> : null}
             {error ? <ItemGroup><Item testID="identity-provider-failure" title={identityAdministrationFailureMessage(error)} showChevron={false} /></ItemGroup> : null}
             <SettingSection section={HOME_IDENTITY_PROVIDER_SETTINGS.sectionRefs.actions}><ItemGroup title={t('identityAdministration.actions')}>
                 {provider.kind === 'oidc' ? (

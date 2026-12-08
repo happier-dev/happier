@@ -7,7 +7,6 @@ import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
-import { apiSocket } from '@/sync/api/session/apiSocket';
 import { ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS, scheduleDebouncedPendingSettingsFlush } from '@/sync/engine/pending/pendingSettings';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -15,7 +14,8 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import type { useWorkspaceState } from './useWorkspaceState';
-import type { WorkspaceAction } from './workspaceState';
+import type { WorkspaceAction, WorkspaceTab } from './workspaceState';
+import { findWorkspaceRestoredSessionTab, readWorkspaceColdSessionPreview, workspaceRestoredSessionKey } from './workspaceNavigationAdapter';
 import { collectWorkspaceTabIntents, projectWorkspaceSharedTabs, type SharedWorkspaceTabs, type WorkspaceTabIntent } from './workspaceSyncedTabs';
 import { createWorkspaceTabsSync, type WorkspaceTabsSyncSnapshot } from './workspaceTabsSync';
 import { createWorkspaceTabsHandoffPublisher, WorkspaceTabsHandoffSourceUnavailableError, type WorkspaceTabsHandoffSource, type WorkspaceTabsHandoffPublisher } from './workspaceTabsHandoff';
@@ -27,6 +27,7 @@ type Runtime = Readonly<{
     accept: (intents: readonly WorkspaceTabIntent[], projection: SharedWorkspaceTabs) => void;
     policyChanged: () => void;
     reconcileLocal: () => void;
+    retainTabAlias: (id: string, restoredId: string) => void;
 }>;
 type PublishedProjection = Readonly<{
     binding: string;
@@ -44,6 +45,7 @@ function enrollmentIntents(record: SharedWorkspaceTabs): readonly WorkspaceTabIn
 
 export function useWorkspaceTabSync(input: Readonly<{
     local: LocalOwner;
+    initialTab?: WorkspaceTab;
     catalog: readonly CompactAppDestination[];
     enabled: boolean;
 }>): LocalOwner & Readonly<{
@@ -111,7 +113,18 @@ export function useWorkspaceTabSync(input: Readonly<{
         const controller = syncEnabled ? createWorkspaceTabsSync({
             transport: createAccountKvJsonTransport({ credentials, request, key: 'workspace:tabs:v1', shouldContinue }),
             shouldContinue, normalizeRecord,
-            destinationIdentity: target => workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
+            destinationIdentity: target => workspaceRestoredSessionKey(target, scope)
+                ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
+            findRestoreAlias: record => {
+                const { initialTab, local } = latest.current;
+                if (!initialTab) return undefined;
+                const state = local.getState();
+                const current = readWorkspaceColdSessionPreview(state, initialTab.target, initialTab.id, scope);
+                if (!current || record.tabsById[current.id]) return undefined;
+                const restored = findWorkspaceRestoredSessionTab(current.target,
+                    record.order.map(id => record.tabsById[id]), scope);
+                return restored && !state.tabs[restored.id] ? { id: current.id, restoredId: restored.id } : undefined;
+            },
             getLocalRecord: () => projectWorkspaceSharedTabs(latest.current.local.getState()),
             onRecord: (_record, localRecord) => {
                 if (!shouldContinue()) return;
@@ -132,9 +145,13 @@ export function useWorkspaceTabSync(input: Readonly<{
             deliberateEnrollment.current = false;
         }
         let refreshRequested = true;
+        let pendingRefreshVersion: number | null = null;
         const sharedSync = new InvalidateSync(async () => {
             if (!controller || !shouldContinue()) return;
-            if (refreshRequested) {
+            const needsRefresh = refreshRequested
+                || (pendingRefreshVersion !== null && pendingRefreshVersion > controller.getVersion());
+            pendingRefreshVersion = null;
+            if (needsRefresh) {
                 refreshRequested = false;
                 try { await controller.refresh(); } catch (error) { refreshRequested = true; throw error; }
             }
@@ -159,12 +176,14 @@ export function useWorkspaceTabSync(input: Readonly<{
         let timer: ReturnType<typeof setTimeout> | null = null;
         let dirty = false;
         const refresh = () => { if (controller && shouldContinue()) { refreshRequested = true; sharedSync.invalidate(); } };
-        const mounted: Runtime = { reconcileLocal: () => {
+        const mounted: Runtime = { retainTabAlias: (id, restoredId) => {
+            if (shouldContinue()) controller?.retainTabAlias(id, restoredId);
+        }, reconcileLocal: () => {
             if (shouldContinue()) controller?.reconcileLocal();
         }, policyChanged: () => {
+            // Catalog policy normalizes the observed record locally; the shared record did not change.
             if (!shouldContinue()) return;
             controller?.reproject();
-            refresh();
         }, accept: (intents, projection) => {
             if (!shouldContinue()) return;
             controller?.enqueue(intents);
@@ -175,17 +194,37 @@ export function useWorkspaceTabSync(input: Readonly<{
                 delayMs: ACCOUNT_SETTINGS_QUIET_FLUSH_DELAY_MS });
         } };
         runtime.current = mounted;
+        // Socket pushes and the changes catch-up (a write made while away or reconnecting) both arrive
+        // here, so a reconnect that changed nothing reads nothing. Ignore self-write echoes already
+        // committed at or below the controller's observed CAS version (including pushes arriving before HTTP 200).
         const unsubscribeKv = subscribeKvPrefixChanges('workspace:', changes => {
-            if (changes.some(change => change.key === 'workspace:tabs:v1')) refresh();
+            if (!controller || !shouldContinue()) return;
+            let forceRefresh = false;
+            let maxVersion: number | null = null;
+            for (const change of changes) {
+                if (change.key !== null && change.key !== 'workspace:tabs:v1') continue;
+                if (change.key === null || change.version === null) {
+                    forceRefresh = true;
+                    break;
+                }
+                if (maxVersion === null || change.version > maxVersion) maxVersion = change.version;
+            }
+            if (forceRefresh) {
+                refresh();
+                return;
+            }
+            if (maxVersion !== null && maxVersion > controller.getVersion()) {
+                pendingRefreshVersion = pendingRefreshVersion === null ? maxVersion : Math.max(pendingRefreshVersion, maxVersion);
+                sharedSync.invalidate();
+            }
         }, { credentials, shouldContinue });
-        const unsubscribeReconnect = apiSocket.onReconnected(refresh);
         if (controller) sharedSync.invalidate();
         return () => {
             stopped = true;
             if (runtime.current === mounted) runtime.current = null;
             if (timer) clearTimeout(timer);
             sharedSync.stop(); handoffSync.stop(); controller?.stop(); publisher?.stop();
-            unsubscribeKv(); unsubscribeReconnect();
+            unsubscribeKv();
         };
     }, [binding, carrier, credentials]);
 
@@ -205,9 +244,10 @@ export function useWorkspaceTabSync(input: Readonly<{
     }, []);
     const restoreAction = React.useCallback((action: WorkspaceAction) => {
         latest.current.local.restoreAction(action);
+        if (action.type === 'adoptRestoredTab') runtime.current?.retainTabAlias(action.tabId, action.restoredTabId);
         runtime.current?.reconcileLocal();
     }, []);
-    const offProjection = React.useMemo(() => projectWorkspaceSharedTabs(input.local.state), [input.local.state]);
+    const offProjection = React.useMemo(() => syncEnabled ? null : projectWorkspaceSharedTabs(input.local.state), [input.local.state, syncEnabled]);
     const visible = published.binding === binding && published.credentials === credentials && (published.isCurrent?.() ?? true)
         ? published : null;
     return { ...input.local, dispatch, restoreAction, sharedTabs: syncEnabled ? visible?.snapshot.record ?? null : offProjection,

@@ -4,22 +4,26 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
 import { createPendingTerminalConnectOwner, type PendingTerminalConnectPersistence } from './pendingTerminalConnect.owner';
 
 const scope = readStorageScopeFromEnv();
-const storage = new MMKV({ id: scopedStorageId('pending-terminal-connect', scope) });
+const storageId = scopedStorageId('pending-terminal-connect', scope);
+let storage: MMKV | null = null;
+function getStorage(): MMKV {
+    return (storage ??= new MMKV({ id: storageId }));
+}
 const KEY_RECORD = 'record';
 const KEY_RECORD_PREFIX = 'record:v2';
 const KEY_PRE_AUTH_RECORD = 'record:pre-auth:v1';
 
 function read(key: string): string | null | undefined {
-    try { return storage.getString(key) ?? null; } catch { return undefined; }
+    try { return getStorage().getString(key) ?? null; } catch { return undefined; }
 }
 
 function write(key: string, value: string): boolean {
-    try { storage.set(key, value); return true; } catch { return false; }
+    try { getStorage().set(key, value); return true; } catch { return false; }
 }
 
 function clear(key: string): void {
-    try { storage.set(key, '{}'); } catch { /* best-effort tombstone */ }
-    try { storage.delete(key); } catch { /* tombstone remains */ }
+    try { getStorage().set(key, '{}'); } catch { /* best-effort tombstone */ }
+    try { getStorage().delete(key); } catch { /* tombstone remains */ }
 }
 
 const persistence: PendingTerminalConnectPersistence = {

@@ -1,9 +1,12 @@
+import type { TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageListSortV1Schema } from '@happier-dev/triage-protocol/v1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACCOUNT_STORAGE_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { createProtocolStoredReadSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
     normalizeTriageSingleLineV1,
+    TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -14,6 +17,7 @@ import {
 import {
     triageSourceFilterKeyV1,
     triageScopeFilterKeyV1,
+    TRIAGE_LIST_ORDERS_V1 as ORDERS,
     type CorpusSourceFilterValueV1,
     type CorpusScopeFilterValueV1,
     type CorpusTypeFilterValueV1,
@@ -27,10 +31,12 @@ import {
     TriageListSettledQueryV1Schema,
 } from '../actions/listEntriesProtocol.js';
 
-import { TriageSavedViewsCatalogValueV1Schema } from '../actions/savedViewsProtocol.js';
-import type { TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
+import { TriageSavedViewsCatalogValueV1Schema, TRIAGE_SAVED_VIEW_PRESENTATIONS_V1 } from '../actions/savedViewsProtocol.js';
+export { TRIAGE_SAVED_VIEW_PRESENTATIONS_V1 } from '../actions/savedViewsProtocol.js';
+import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from './accountKvCatalogStore.js';
 
 const storedTriageSavedViews = createProtocolStoredReadSchema(TriageSavedViewsCatalogValueV1Schema);
+const optionalSortSchema = TriageListSortV1Schema.optional();
 
 /**
  * The sole `triage.savedViews` owner: one typed Account KV value, read,
@@ -40,9 +46,8 @@ const storedTriageSavedViews = createProtocolStoredReadSchema(TriageSavedViewsCa
  * persists — so they carry the same discipline as a pin. A view is addressed by
  * its own minted opaque id and never by its position or its label, so renaming
  * a view, reordering the set, or saving two views under one name can never
- * silently move the user's selection onto a different lens. Selection is durable
- * account preference: on restart the shell re-reads `selectedViewId` and applies
- * the named view exactly.
+ * silently move the user's selection onto a different lens. Selection belongs
+ * to the device's host-restored page location, never to this Account value.
  *
  * The lens it stores is **source-neutral**. Every facet value is a canonical
  * private identity — an admitted qualified source, a source-neutral `kindId`, an
@@ -79,7 +84,6 @@ export const MAX_TRIAGE_SAVED_VIEWS_SERIALIZED_UTF8_BYTES_V1 =
  * List | Board, persisted per saved view"). It is remembered with the view, never as a layout Setting. A value
  * this build does not know makes the stored set unreadable rather than silently becoming List.
  */
-export const TRIAGE_SAVED_VIEW_PRESENTATIONS_V1 = Object.freeze(['list', 'board'] as const);
 export type TriageSavedViewPresentationV1 = (typeof TRIAGE_SAVED_VIEW_PRESENTATIONS_V1)[number];
 
 export type CorpusSavedViewV1 = Readonly<{
@@ -90,6 +94,7 @@ export type CorpusSavedViewV1 = Readonly<{
     query: string;
     filters: SurfaceFilterSelectionV1;
     order: TriageListOrderV1;
+    sort?: TriageListSortV1;
     /** Retained across a non-Smart order switch, consumed only when `order === 'smart'`. */
     smartPolicy: CorpusSmartPolicyV1;
     view: TriageSavedViewPresentationV1;
@@ -98,15 +103,12 @@ export type CorpusSavedViewV1 = Readonly<{
 export type CorpusSavedViewsCatalogV1 = Readonly<{
     v: 1;
     views: readonly CorpusSavedViewV1[];
-    /** `null` selects the deterministic unsaved default; otherwise it names exactly one member. */
-    selectedViewId: string | null;
 }>;
 
 /** The parsed absence and the effective default lens behind it. */
 export const CORPUS_EMPTY_SAVED_VIEWS_V1: CorpusSavedViewsCatalogV1 = Object.freeze({
     v: 1,
     views: Object.freeze([]),
-    selectedViewId: null,
 });
 
 /**
@@ -122,20 +124,14 @@ export type CorpusSavedViewsReadV1 = Readonly<{
     value: CorpusSavedViewsCatalogV1;
 }>;
 
-export type CorpusSavedViewsRejectionV1 =
-    | 'label'
-    | 'query'
-    | 'duplicateFacetValue'
-    | 'filterValue'
-    | 'order'
-    | 'smartPolicy'
-    | 'view'
-    | 'valueTooLarge';
+export type CorpusSavedViewsRejectionV1 = NonNullable<
+    import('../actions/savedViewsProtocol.js').TriageAdministerSavedViewResultV1['reason']
+>;
 
 export type CorpusSavedViewsMutationResultV1 =
     | Readonly<{
         status: 'applied';
-        viewId: string | null;
+        viewId: string;
         value: CorpusSavedViewsCatalogV1;
         revision: string;
     }>
@@ -146,7 +142,7 @@ export type CorpusSavedViewsMutationResultV1 =
     | Readonly<{ status: 'rejected'; reason: CorpusSavedViewsRejectionV1 }>;
 
 type CorpusSavedViewsAppliedPlanV1 =
-    | Readonly<{ status: 'applied'; viewId: string | null; value: CorpusSavedViewsCatalogV1 }>
+    | Readonly<{ status: 'applied'; viewId: string; value: CorpusSavedViewsCatalogV1 }>
     | Exclude<CorpusSavedViewsMutationResultV1, Readonly<{ status: 'applied' }>>;
 
 export type CorpusSavedViewDraftV1 = Readonly<{
@@ -154,6 +150,7 @@ export type CorpusSavedViewDraftV1 = Readonly<{
     query: string;
     filters: SurfaceFilterSelectionV1;
     order: TriageListOrderV1;
+    sort?: TriageListSortV1;
     smartPolicy: CorpusSmartPolicyV1;
     /** Absent from a writer that predates views; such a view presents as List. */
     view?: TriageSavedViewPresentationV1;
@@ -162,10 +159,9 @@ export type CorpusSavedViewDraftV1 = Readonly<{
 type CorpusSavedViewCommandBaseV1 = Readonly<{ expectedRevision: string }>;
 
 export type CorpusSavedViewCommandV1 = CorpusSavedViewCommandBaseV1 & (
-    | (CorpusSavedViewDraftV1 & Readonly<{ kind: 'create'; select?: boolean }>)
+    | (CorpusSavedViewDraftV1 & Readonly<{ kind: 'create' }>)
     | (CorpusSavedViewDraftV1 & Readonly<{ kind: 'update'; viewId: string }>)
     | Readonly<{ kind: 'delete'; viewId: string }>
-    | Readonly<{ kind: 'select'; viewId: string | null }>
 );
 
 export type CorpusSavedViewsDepsV1 = Readonly<{
@@ -181,9 +177,10 @@ function utf8ByteLength(value: string): number {
     return encoder.encode(value).byteLength;
 }
 
-const ORDERS: readonly TriageListOrderV1[] = Object.freeze(['newest', 'oldest', 'smart']);
+const SAVED_VIEW_LABEL_PATTERN = new RegExp(TRIAGE_SINGLE_LINE_STRING_PATTERN_V1, 'u');
+
 function readSingleLineString(value: unknown): string | null {
-    if (typeof value !== 'string') return null;
+    if (typeof value !== 'string' || !SAVED_VIEW_LABEL_PATTERN.test(value)) return null;
     const normalized = normalizeTriageSingleLineV1(value);
     return normalized.length === 0 ? null : normalized;
 }
@@ -217,15 +214,20 @@ type FiltersOutcome =
     | Readonly<{ ok: true; filters: SurfaceFilterSelectionV1 }>
     | Readonly<{ ok: false; reason: CorpusSavedViewsRejectionV1 }>;
 
+function hasDuplicateFilterFacetValues(filters: SurfaceFilterSelectionV1): boolean {
+    return hasDuplicateFacetValue<CorpusSourceFilterValueV1>(filters.sources, triageSourceFilterKeyV1)
+        || hasDuplicateFacetValue<CorpusTypeFilterValueV1>(filters.types, (value) => JSON.stringify([value.source.pluginId, value.source.localId, value.kindId]))
+        || hasDuplicateFacetValue<CorpusScopeFilterValueV1>(filters.scopes, triageScopeFilterKeyV1)
+        || hasDuplicateFacetValue<CorpusStateFilterValueV1>(filters.states, (value) => value)
+        || hasDuplicateFacetValue<CorpusAttentionFilterValueV1>(filters.attention, (value) => value)
+        || hasDuplicateFacetValue(filters.labels ?? [], value => value);
+}
+
 function readFilters(raw: unknown): FiltersOutcome {
     const parsed = TriageSurfaceFilterSelectionV1Schema.safeParse(raw);
     if (!parsed.success) return { ok: false, reason: 'filterValue' };
     const filters = parsed.data;
-    if (hasDuplicateFacetValue<CorpusSourceFilterValueV1>(filters.sources, triageSourceFilterKeyV1)
-        || hasDuplicateFacetValue<CorpusTypeFilterValueV1>(filters.types, (value) => JSON.stringify([value.source.pluginId, value.source.localId, value.kindId]))
-        || hasDuplicateFacetValue<CorpusScopeFilterValueV1>(filters.scopes, triageScopeFilterKeyV1)
-        || hasDuplicateFacetValue<CorpusStateFilterValueV1>(filters.states, (value) => value)
-        || hasDuplicateFacetValue<CorpusAttentionFilterValueV1>(filters.attention, (value) => value)) {
+    if (hasDuplicateFilterFacetValues(filters)) {
         return { ok: false, reason: 'duplicateFacetValue' };
     }
     return { ok: true, filters };
@@ -244,6 +246,7 @@ function readView(viewId: string, draft: Readonly<{
     query: unknown;
     filters: unknown;
     order: unknown;
+    sort?: unknown;
     smartPolicy: unknown;
     view?: unknown;
 }>): ViewOutcome {
@@ -255,6 +258,8 @@ function readView(viewId: string, draft: Readonly<{
     if (!query.success) return { ok: false, reason: 'query' };
     const order = readClosedValue(ORDERS)(draft.order);
     if (order === null) return { ok: false, reason: 'order' };
+    const sort = optionalSortSchema.safeParse(draft.sort);
+    if (!sort.success) return { ok: false, reason: 'sort' };
     const smartPolicy = parseCorpusSmartPolicy(draft.smartPolicy);
     if (smartPolicy === null) return { ok: false, reason: 'smartPolicy' };
     const filters = readFilters(draft.filters);
@@ -263,7 +268,7 @@ function readView(viewId: string, draft: Readonly<{
     if (view === null) return { ok: false, reason: 'view' };
     return {
         ok: true,
-        view: { viewId, label, query: query.data, filters: filters.filters, order, smartPolicy, view },
+        view: { viewId, label, query: query.data, filters: filters.filters, order, ...(sort.data === undefined ? {} : { sort: sort.data }), smartPolicy, view },
     };
 }
 
@@ -275,9 +280,8 @@ const VIEW_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
  *
  * Any member this build cannot understand makes the whole value `unreadable`
  * rather than dropping that member: silently discarding one view would lose
- * durable user state with no upstream owner to recover it from. A
- * `selectedViewId` naming no stored view is the one honest exception — the view
- * was deleted elsewhere, so the selection is cleared rather than restored.
+ * durable user state with no upstream owner to recover it from. A retired
+ * `selectedViewId` field is ignored by the stored-read projection.
  */
 export function parseTriageSavedViews(raw: unknown): CorpusSavedViewsReadV1 {
     if (raw === undefined || raw === null) return { kind: 'absent', value: CORPUS_EMPTY_SAVED_VIEWS_V1 };
@@ -304,28 +308,30 @@ export function parseTriageSavedViews(raw: unknown): CorpusSavedViewsReadV1 {
 
     const views: CorpusSavedViewV1[] = [];
     const ids = new Set<string>();
-    for (const member of candidate.views) {
-        // A view saved before views existed has no `view` member; it presents as List.
-        const view = member;
+    for (const view of candidate.views) {
         if (!VIEW_ID_PATTERN.test(view.viewId)) return unreadable;
         if (ids.has(view.viewId)) return unreadable;
         ids.add(view.viewId);
-        const parsed = readView(view.viewId, {
+        // `storedTriageSavedViews.safeParse(normalized)` already validated label, query,
+        // filters, order, sort, smartPolicy, and view; only cross-item / duplicate-facet
+        // and canonical smart-policy invariants remain.
+        if (hasDuplicateFilterFacetValues(view.filters)) return unreadable;
+        const smartPolicy = parseCorpusSmartPolicy(view.smartPolicy);
+        if (smartPolicy === null) return unreadable;
+        views.push({
+            viewId: view.viewId,
             label: view.label,
             query: view.query,
             filters: view.filters,
             order: view.order,
-            smartPolicy: view.smartPolicy,
-            ...(view.view === undefined ? {} : { view: view.view }),
+            ...(view.sort === undefined ? {} : { sort: view.sort }),
+            smartPolicy,
+            // A view saved before views existed has no `view` member; it presents as List.
+            view: view.view ?? 'list',
         });
-        if (!parsed.ok) return unreadable;
-        views.push(parsed.view);
     }
 
-    const selectedViewId = typeof candidate.selectedViewId === 'string' && ids.has(candidate.selectedViewId)
-        ? candidate.selectedViewId
-        : null;
-    return { kind: 'parsed', value: { v: 1, views, selectedViewId } };
+    return { kind: 'parsed', value: { v: 1, views } };
 }
 
 /**
@@ -359,20 +365,21 @@ function toStoredValue(value: CorpusSavedViewsCatalogV1): JsonValue {
                 })),
                 states: [...view.filters.states],
                 attention: [...view.filters.attention],
+                ...(view.filters.labels === undefined ? {} : { labels: [...view.filters.labels] }),
+                ...(view.filters.ready === undefined ? {} : { ready: view.filters.ready }),
             },
             order: view.order,
+            ...(view.sort === undefined ? {} : { sort: view.sort }),
             smartPolicy: { v: 1, precedence: [...view.smartPolicy.precedence] },
             view: view.view,
         })),
-        selectedViewId: value.selectedViewId,
     };
 }
 
 export async function readTriageSavedViews(deps: Readonly<{
     catalog: Pick<TriageCatalogStoreV1, 'read'>;
-    signal?: AbortSignal;
-}>): Promise<CorpusSavedViewsReadV1 & Readonly<{ revision: string }>> {
-    const snapshot = await deps.catalog.read(deps.signal ? { signal: deps.signal } : undefined);
+}> & TriageCatalogReadOptionsV1): Promise<CorpusSavedViewsReadV1 & Readonly<{ revision: string }>> {
+    const snapshot = await deps.catalog.read({ signal: deps.signal, fresh: deps.fresh });
     const read = parseTriageSavedViews(snapshot.value);
     return { ...read, revision: snapshot.revision };
 }
@@ -382,17 +389,6 @@ function applyCommand(
     command: CorpusSavedViewCommandV1,
     mintViewId: () => string,
 ): CorpusSavedViewsAppliedPlanV1 {
-    if (command.kind === 'select') {
-        if (command.viewId !== null && !current.views.some((view) => view.viewId === command.viewId)) {
-            return { status: 'unknownView' };
-        }
-        return {
-            status: 'applied',
-            viewId: command.viewId,
-            value: { ...current, selectedViewId: command.viewId },
-        };
-    }
-
     if (command.kind === 'delete') {
         if (!current.views.some((view) => view.viewId === command.viewId)) return { status: 'unknownView' };
         return {
@@ -401,10 +397,6 @@ function applyCommand(
             value: {
                 v: 1,
                 views: current.views.filter((view) => view.viewId !== command.viewId),
-                // Deleting the selected view clears the selection in the same
-                // write: a dangling selection would restore a view that no
-                // longer exists on the next start.
-                selectedViewId: current.selectedViewId === command.viewId ? null : current.selectedViewId,
             },
         };
     }
@@ -428,13 +420,12 @@ function applyCommand(
         value: {
             v: 1,
             views: [...current.views, parsed.view],
-            selectedViewId: command.select === true ? viewId : current.selectedViewId,
         },
     };
 }
 
 /**
- * The one typed create/update/delete/select write.
+ * The one typed create/update/delete write.
  *
  * It reads the authoritative record, validates the whole resulting value, and
  * writes it against the revision it read. A losing write returns the typed

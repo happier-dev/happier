@@ -1,48 +1,29 @@
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-import { ConversationPullRequestV1Schema, ConversationPullRequestStateV1Schema } from '../management/sessionPullRequestBindings.js';
 
 import {
+    ConversationEndpointAudienceV1ProtocolSchema,
+    ConversationEndpointDisplayLabelV1ProtocolSchema,
+    ConversationEndpointStableIdV1ProtocolSchema,
+    ConversationResolvedEndpointV1ProtocolSchema,
     defineProtocolLiteral,
     defineProtocolObject,
-    defineProtocolString,
     defineProtocolUnion,
     defineProtocolUtf8String,
     defineProtocolUniqueArray,
 } from '@happier-dev/plugin-sdk/protocol';
 
 import {
-    CONVERSATION_ENDPOINT_AUDIENCES_V1,
     CONVERSATION_ENDPOINT_KINDS_V1,
-    MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
     MAX_CONVERSATION_ENDPOINT_RESOLUTION_INPUT_UTF8_BYTES,
-    MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES,
     MAX_CONVERSATION_RESOLUTION_CANDIDATES,
 } from '../bounds.js';
 import { ConversationProviderFailureV1ProtocolSchema } from '../diagnostics.js';
 import { ConversationProviderConnectionInputV1Fields } from './connection.js';
 
-/** @internal Relative-only input for composed Channels protocol schemas. */
-export const ConversationEndpointStableIdV1ProtocolSchema = defineProtocolUtf8String({
-    maxUtf8Bytes: MAX_CONVERSATION_ENDPOINT_STABLE_ID_UTF8_BYTES,
-    minLength: 1,
-});
-
-/** @internal Relative-only input for composed Channels protocol schemas. */
-export const ConversationEndpointDisplayLabelV1ProtocolSchema = defineProtocolString({
-    minLength: 1,
-    maxLength: MAX_CONVERSATION_ENDPOINT_DISPLAY_LABEL_CODE_POINTS,
-});
-
-const endpointAudienceV1 = defineProtocolUnion([
-    defineProtocolLiteral(CONVERSATION_ENDPOINT_AUDIENCES_V1[0]),
-    defineProtocolLiteral(CONVERSATION_ENDPOINT_AUDIENCES_V1[1]),
-]);
-
-const endpointFields = {
-    id: ConversationEndpointStableIdV1ProtocolSchema,
-    parentId: ConversationEndpointStableIdV1ProtocolSchema.optional(),
-    label: ConversationEndpointDisplayLabelV1ProtocolSchema.optional(),
-    parentLabel: ConversationEndpointDisplayLabelV1ProtocolSchema.optional(),
+export {
+    ConversationEndpointStableIdV1ProtocolSchema,
+    ConversationEndpointDisplayLabelV1ProtocolSchema,
+    ConversationResolvedEndpointV1ProtocolSchema,
 };
 
 const endpointIdentityFields = {
@@ -50,51 +31,10 @@ const endpointIdentityFields = {
     parentId: ConversationEndpointStableIdV1ProtocolSchema.optional(),
 };
 
-const conversationResolvedDirectEndpointV1 = defineProtocolObject({
-    kind: defineProtocolLiteral('direct'),
-    audience: defineProtocolLiteral('direct'),
-    ...endpointFields,
-}, { policy: 'closed' });
-
-const conversationResolvedSharedEndpointV1 = defineProtocolObject({
-    kind: defineProtocolLiteral('shared'),
-    audience: defineProtocolLiteral('shared'),
-    ...endpointFields,
-}, { policy: 'closed' });
-
-const conversationResolvedThreadEndpointV1 = defineProtocolObject({
-    kind: defineProtocolLiteral('thread'),
-    audience: endpointAudienceV1,
-    ...endpointFields,
-}, { policy: 'closed' });
-
-const conversationResolvedGithubIssueEndpointV1 = defineProtocolObject({
-    kind: defineProtocolLiteral('githubIssue'),
-    audience: defineProtocolLiteral('shared'),
-    ...endpointFields,
-}, { policy: 'closed' });
-
-const conversationResolvedGithubPullRequestEndpointV1 = defineProtocolObject({
-    kind: defineProtocolLiteral('githubPullRequest'),
-    audience: defineProtocolLiteral('shared'),
-    ...endpointFields,
-    pullRequest: ConversationPullRequestV1Schema.optional(),
-    pullRequestState: ConversationPullRequestStateV1Schema.optional(),
-}, { policy: 'closed' });
-
-/** @internal Relative-only input for composed Channels protocol schemas. */
-export const ConversationResolvedEndpointV1ProtocolSchema = defineProtocolUnion([
-    conversationResolvedDirectEndpointV1,
-    conversationResolvedSharedEndpointV1,
-    conversationResolvedThreadEndpointV1,
-    conversationResolvedGithubIssueEndpointV1,
-    conversationResolvedGithubPullRequestEndpointV1,
-]);
-
 /** The bounded provider-authenticated endpoint shape used across Channels V1. */
 export const ConversationResolvedEndpointV1Schema = ConversationResolvedEndpointV1ProtocolSchema;
 export type ConversationResolvedEndpointV1 = ReturnType<typeof ConversationResolvedEndpointV1Schema.parse>;
-export const ConversationResolvedEndpointV1JsonSchema: PluginJsonSchema = ConversationResolvedEndpointV1Schema.jsonSchema;
+export const ConversationResolvedEndpointV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationResolvedEndpointV1Schema.jsonSchema)();
 
 const conversationEndpointIdentityDirectV1 = defineProtocolObject({
     kind: defineProtocolLiteral('direct'),
@@ -110,7 +50,7 @@ const conversationEndpointIdentitySharedV1 = defineProtocolObject({
 
 const conversationEndpointIdentityThreadV1 = defineProtocolObject({
     kind: defineProtocolLiteral('thread'),
-    audience: endpointAudienceV1,
+    audience: ConversationEndpointAudienceV1ProtocolSchema,
     ...endpointIdentityFields,
 }, { policy: 'closed' });
 
@@ -139,7 +79,7 @@ export const ConversationEndpointIdentityV1ProtocolSchema = defineProtocolUnion(
 export const ConversationEndpointIdentityV1Schema = ConversationEndpointIdentityV1ProtocolSchema;
 export type ConversationEndpointIdentityV1 = ReturnType<typeof ConversationEndpointIdentityV1Schema.parse>;
 export const ConversationEndpointIdentityV1JsonSchema: PluginJsonSchema =
-    ConversationEndpointIdentityV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationEndpointIdentityV1Schema.jsonSchema)();
 
 /** Compares only the provider-authenticated endpoint identity, never presentation labels. */
 export function areConversationEndpointIdentitiesEqual(
@@ -166,7 +106,7 @@ export const ConversationResolvedPrincipalV1ProtocolSchema = defineProtocolObjec
 /** The bounded immutable provider principal returned by provider resolution. */
 export const ConversationResolvedPrincipalV1Schema = ConversationResolvedPrincipalV1ProtocolSchema;
 export type ConversationResolvedPrincipalV1 = ReturnType<typeof ConversationResolvedPrincipalV1Schema.parse>;
-export const ConversationResolvedPrincipalV1JsonSchema: PluginJsonSchema = ConversationResolvedPrincipalV1Schema.jsonSchema;
+export const ConversationResolvedPrincipalV1JsonSchema: PluginJsonSchema = /* @__PURE__ */ (() => ConversationResolvedPrincipalV1Schema.jsonSchema)();
 
 /** @internal Relative-only bounded query shared by provider and management resolution schemas. */
 export const ConversationResolutionQueryV1ProtocolSchema = defineProtocolUtf8String({
@@ -198,7 +138,7 @@ export type ConversationEndpointResolveInputV1 = ReturnType<
     typeof ConversationEndpointResolveInputV1Schema.parse
 >;
 export const ConversationEndpointResolveInputV1JsonSchema: PluginJsonSchema =
-    ConversationEndpointResolveInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationEndpointResolveInputV1Schema.jsonSchema)();
 
 /** @internal Relative-only input for the optional principal-resolution role. */
 export const ConversationPrincipalResolveInputV1ProtocolSchema = defineProtocolObject({
@@ -212,7 +152,7 @@ export type ConversationPrincipalResolveInputV1 = ReturnType<
     typeof ConversationPrincipalResolveInputV1Schema.parse
 >;
 export const ConversationPrincipalResolveInputV1JsonSchema: PluginJsonSchema =
-    ConversationPrincipalResolveInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationPrincipalResolveInputV1Schema.jsonSchema)();
 
 /** Compares provider and management resolution candidates by canonical `(label, id)` order. */
 export function compareCanonicalConversationResolutionCandidatesV1<
@@ -280,7 +220,7 @@ export type ConversationEndpointResolveResultV1 = ReturnType<
     typeof ConversationEndpointResolveResultV1Schema.parse
 >;
 export const ConversationEndpointResolveResultV1JsonSchema: PluginJsonSchema =
-    ConversationEndpointResolveResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationEndpointResolveResultV1Schema.jsonSchema)();
 
 const conversationPrincipalResolveResolvedV1 = defineProtocolObject({
     kind: defineProtocolLiteral('resolved'),
@@ -299,4 +239,4 @@ export type ConversationPrincipalResolveResultV1 = ReturnType<
     typeof ConversationPrincipalResolveResultV1Schema.parse
 >;
 export const ConversationPrincipalResolveResultV1JsonSchema: PluginJsonSchema =
-    ConversationPrincipalResolveResultV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => ConversationPrincipalResolveResultV1Schema.jsonSchema)();

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema, type ActionId } from './actionIds.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
-import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+
 import { createProviderActionExecuteV1 } from '../providers/executeProviderActionV1.js';
+import { parseProviderActionRequestV1 } from '../providers/providerActionsV1.js';
 import { createProviderErrorV1 } from '../providers/errors.js';
 import { applyProviderDefaultModelSelectionV1, SessionModelSelectionV1Schema } from '../providers/selection/v1.js';
 import { createAccountProviderActionExecuteV1 } from '../providers/connections/accountProviderActionV1.js';
@@ -16,15 +17,119 @@ import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../plugins/cliproxyapi/
 import { DaemonProviderConnectionMutationResponseV1Schema } from '../rpc/providers.js';
 
 const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+const automationContext = { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
 
 describe('Provider Settings Actions', () => {
+  it.each(['ui', 'ui-ask', 'agent', 'mcp'] as const)('keeps %s custom Provider creation in its own approval class', async origin => {
+    const surface = origin === 'ui-ask' ? 'ui' : origin;
+    const approvals: ApprovalRequestV2[] = [];
+    let writes = 0;
+    let confirmations = 0;
+    const account = createAccountProviderActionExecuteV1({ assertCurrent() {},
+      now: () => 1_000,
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
+      readDefinitions: async () => [],
+      writeCatalog: async () => { writes++; return { status: 'updated' }; },
+    });
+    const executor = createActionExecutor({
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: Object.fromEntries(ActionIdSchema.options.map(actionId => [actionId, { approvalRequiredSurfaces: [context.surface ?? 'ui'] }])) }),
+      presentUserActionConfirmation: async () => { confirmations++; return true; },
+      approvalsCreate: async ({ request }) => {
+        approvals.push(ApprovalRequestV2Schema.parse(request));
+        return { artifactId: 'custom-provider-approval' };
+      },
+      providerActionExecute: account,
+    });
+    const result = await executor.execute('providers.connections.create_custom', {
+      action: 'createCustom', connectionId: 'pc_agent', savedSecretId: null, enable: false,
+      template: { v: 1, name: 'Agent source', endpointTemplates: [{ id: 'chat', protocol: 'openai-chat',
+        baseUrl: 'https://example.com/v1', capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown',
+          statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+        catalog: { source: 'manual', manualModelPolicy: 'allowed' } }, manualModels: [],
+    }, { surface, authority: surface === 'ui' ? 'present_user' : 'account_automation',
+      actionCaller: { kind: 'host' }, serverId: 'test-home', actionRequestId: 'custom-provider-request',
+      ...(origin === 'ui-ask' ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'providers.connections.create_custom': { approvalRequiredSurfaces: ['ui'] } } }) } : {}) });
+    if (surface === 'ui') {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { action: 'createCustom' } });
+      expect(approvals).toHaveLength(0);
+      expect(confirmations).toBe(1);
+      expect(writes).toBe(1);
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, result: { kind: 'approval_request_created',
+      actionId: 'providers.connections.create_custom' } });
+    expect(approvals).toHaveLength(1);
+    expect(approvals[0]).toMatchObject({ actionId: 'providers.connections.create_custom', status: 'open' });
+    expect(writes).toBe(0);
+    expect(confirmations).toBe(0);
+  });
+
+  it('preserves a forwarded refresh approval before parsing Provider output', async () => {
+    const input = { machineId: 'hub', agentTargetKey: 'agent:happier.agent.codex/codex',
+      forceRefresh: true as const };
+    const invocation = { ...automationContext, serverId: 'test-home', machineId: 'hub',
+      actionRequestId: 'refresh-request', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'providers.models.refresh': { approvalRequiredSurfaces: ['agent'] } },
+      }) };
+    const receiver = createActionExecutor({
+      approvalsCreate: async ({ request }) => {
+        ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'refresh-approval' };
+      },
+      providerActionExecute: async () => { throw new Error('Effect awaits approval'); },
+    });
+    const produced = await receiver.execute('providers.models.refresh', input, invocation);
+    expect(produced).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    if (!produced.ok) throw new Error('Expected real pending producer');
+    const forward = createProviderActionExecuteV1({
+      assertCurrent() {}, rpc: async () => produced.result,
+      setDefault: async () => ({ status: 'unchanged' }),
+    });
+    const request = parseProviderActionRequestV1('providers.models.refresh', input);
+    expect(await forward(request, invocation)).toEqual(produced);
+  });
+
+  it.each([
+    ['providers.probe', { connectionId: 'gateway', machineId: 'hub' }],
+    ['providers.models.load', { action: 'load', connectionId: 'gateway', machineId: 'hub', modelId: 'model' }],
+    ['providers.connections.enabled.set', { action: 'setEnabled', connectionId: 'gateway', machineId: 'hub', enabled: true, scope: 'machine' }],
+  ] as const)('preserves a forwarded %s approval without executing its effect', async (actionId, input) => {
+    for (const surface of ['agent', 'mcp'] as const) {
+      const invocation = { ...automationContext, surface,
+        serverId: 'test-home', machineId: 'hub', actionRequestId: 'forward-request',
+      };
+      const approvals: ApprovalRequestV2[] = [];
+      let rpcRequests = 0;
+      const receiver = createActionExecutor({
+        approvalsCreate: async ({ request }) => {
+          approvals.push(ApprovalRequestV2Schema.parse(request));
+          return { artifactId: 'forward-approval' };
+        },
+        providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
+          rpc: async () => { rpcRequests++; throw new Error('Effect awaits approval'); },
+          setDefault: async () => ({ status: 'unchanged' }),
+        }),
+      });
+      const produced = await receiver.execute(actionId, input, invocation);
+      expect(produced).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
+      expect(approvals).toHaveLength(1);
+      expect(approvals[0]).toMatchObject({ actionId, status: 'open' });
+      expect(rpcRequests).toBe(0);
+      if (!produced.ok) throw new Error('Expected real pending producer');
+      const forward = createProviderActionExecuteV1({ assertCurrent() {}, rpc: async () => produced.result,
+        setDefault: async () => ({ status: 'unchanged' }),
+      });
+      expect(await forward(parseProviderActionRequestV1(actionId, input), invocation)).toEqual(produced);
+    }
+  });
+
   it.each([
     ['MACHINE_RPC_TIMEOUT', 'agent_timeout'],
     ['RPC_METHOD_NOT_AVAILABLE', 'agent_unavailable'],
   ] as const)('preserves a returned daemon %s through Provider Action dispatch', async (errorCode, providerCode) => {
     const executor = createActionExecutor({ providerActionExecute: createProviderActionExecuteV1({
       assertCurrent() {}, setDefault: async () => ({ status: 'applied' }),
-      readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
       // The transport returns a daemon error inside a successful Home ACK.
       rpc: async () => ({ error: 'Daemon request failed', errorCode }),
     }) });
@@ -36,7 +141,9 @@ describe('Provider Settings Actions', () => {
 
   it('preserves the typed probe refusal through real Provider dispatch and approval decision observation', async () => {
     let stored: ApprovalRequestV2 | null = null;
-    const error = createProviderErrorV1('provider_endpoint_unavailable', { connectionId: 'gateway', machineId: 'hub' });
+    const error = createProviderErrorV1('provider_connection_invalid', {
+      connectionId: 'gateway', machineId: 'hub', reason: 'managed_purpose_bindings_missing',
+    });
     const executor = createActionExecutor({
       isApprovalExecutionOriginCurrent: async () => true,
       approvalsCreate: async ({ request }) => {
@@ -55,17 +162,21 @@ describe('Provider Settings Actions', () => {
       // Only Artifact persistence and daemon RPC are replaced; Provider result
       // parsing, approval transitions and observation projection remain real.
       providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         rpc: async () => ({ status: 'error', error }),
         setDefault: async () => ({ status: 'applied' }),
       }),
     });
-    const invocation = { ...context, serverId: 'test-home', actionRequestId: 'probe-request',
-      machineId: 'hub' };
+    const invocation = { ...automationContext, serverId: 'test-home', actionRequestId: 'probe-request',
+      machineId: 'hub', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'providers.probe': { approvalRequiredSurfaces: ['agent'] },
+      } }) };
     expect(await executor.execute('providers.probe', { connectionId: 'gateway', machineId: 'hub' }, invocation))
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    expect(await executor.execute('approval.request.decide', { artifactId: 'probe-approval', decision: 'approve' }, invocation))
-      .toMatchObject({ ok: true, result: { execution: { ok: true, result: { status: 'error', error } } } });
+    expect(await executor.execute('approval.request.decide', { artifactId: 'probe-approval', decision: 'approve' }, { ...invocation, ...context }))
+      .toMatchObject({ ok: true, result: { execution: { ok: false,
+        errorCode: error.code, details: error } } });
+    expect(await executor.execute('approval.request.get', { artifactId: 'probe-approval' }, { ...invocation, ...context }))
+      .toMatchObject({ ok: true, result: { request: { execution: { ok: false, errorCode: error.code, details: error } } } });
   });
   it.each(['updated', 'refused', 'conflict', 'terminal_lost'] as const)(
     'settles a deferred Account gateway slot approval with %s disposition without daemon replay', async disposition => {
@@ -105,10 +216,10 @@ describe('Provider Settings Actions', () => {
           return { artifactId: 'approval-gateway-slot' };
         },
         approvalsGet: async () => stored && structuredClone(stored),
-        approvalsUpdate: async ({ request }) => {
+        approvalsUpdate: async ({ request, expectedStatus }) => {
           if (!stored) throw new Error('Missing approval');
           const next = ApprovalRequestV2Schema.parse(request);
-          const transition = decideApprovalRequestTransition(stored, next);
+          const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
           if (!transition.ok) return transition;
           if (disposition === 'terminal_lost' && next.status === 'executed') {
             throw Object.assign(new Error('Lost terminal receipt'), { code: 'ECONNRESET' });
@@ -118,17 +229,20 @@ describe('Provider Settings Actions', () => {
           return { ok: true };
         },
         providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, account,
-          readAccountCatalog: async () => ({ status: 'ready', revision: catalogRevision, catalog }),
           rpc: async () => { throw new Error('Account slot edits must not invoke a daemon'); },
           setDefault: async () => ({ status: 'applied' }),
         }),
       });
-      const invocation = { ...context, serverId: 'test-home', actionRequestId: 'slot-request' };
+      const invocation = { ...automationContext, serverId: 'test-home', actionRequestId: 'slot-request',
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+          'providers.connections.update': { approvalRequiredSurfaces: ['agent'] },
+        } }) };
+      const decidingContext = { ...invocation, ...context };
       expect(await executor.execute('providers.connections.update', input, invocation))
         .toEqual(expect.objectContaining({ ok: true, result: expect.objectContaining({ kind: 'approval_request_created' }) }));
       const decided = await executor.execute('approval.request.decide', {
         artifactId: 'approval-gateway-slot', decision: 'approve',
-      }, invocation);
+      }, decidingContext);
       const readStored = (): ApprovalRequestV2 => {
         if (!stored) throw new Error('Missing persisted approval');
         return stored;
@@ -137,14 +251,14 @@ describe('Provider Settings Actions', () => {
         expect(decided).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown' });
         expect(readStored()).toMatchObject({ status: 'executing' });
         expect(readStored().execution).toBeUndefined();
-        expect(statuses).toEqual(['open', 'approved', 'executing']);
+        expect(statuses).toEqual(['open', 'executing']);
       } else {
         const failed = disposition === 'refused' || disposition === 'conflict';
         expect(decided).toMatchObject({ ok: true, result: { status: failed ? 'failed' : 'executed' } });
         expect(readStored().execution).toMatchObject(failed
-          ? { ok: false, errorCode: disposition === 'refused' ? 'provider_connection_invalid' : 'provider_catalog_conflict' }
+          ? { ok: false, errorCode: disposition === 'refused' ? 'provider_connection_invalid' : 'provider_connection_changed' }
           : { ok: true });
-        expect(statuses).toEqual(['open', 'approved', 'executing', failed ? 'failed' : 'executed']);
+        expect(statuses).toEqual(['open', 'executing', failed ? 'failed' : 'executed']);
       }
       expect(catalog.connections[0]?.purposeBindingDefaults).toEqual(
         disposition === 'updated' || disposition === 'terminal_lost' ? { 'anthropic-upstream': target } : undefined,
@@ -152,7 +266,7 @@ describe('Provider Settings Actions', () => {
       if (disposition === 'terminal_lost') {
         expect(await executor.execute('approval.request.decide', {
           artifactId: 'approval-gateway-slot', decision: 'approve',
-        }, invocation)).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown' });
+        }, decidingContext)).toMatchObject({ ok: false, errorCode: 'approval_execution_outcome_unknown' });
         expect(catalogRevision).toBe(2);
       }
     },
@@ -167,7 +281,6 @@ describe('Provider Settings Actions', () => {
     });
     const executor = createActionExecutor({ providerActionExecute: createProviderActionExecuteV1({
       assertCurrent() {}, account,
-      readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
       rpc: async () => { throw new Error('Account description must not read machine Provider state'); },
       setDefault: async () => ({ status: 'applied' }),
     }) });
@@ -185,7 +298,7 @@ describe('Provider Settings Actions', () => {
       ['providers.connections.update', { action: 'update', connectionId: 'pc_gateway', expectedRevision: 1,
         gatewayPlacement: { kind: 'machine', machineId: 'hub' } }, 'account'],
       ['providers.connections.update', { action: 'update', machineId: 'machine', connectionId: 'pc_gateway', expectedRevision: 1,
-        claudeHelperModels: { fast: 'model' } }, 'account'],
+        roleModels: { fast: 'model' } }, 'account'],
       ['providers.connections.enabled.set', { action: 'setEnabled', connectionId: 'pc_gateway', enabled: true, scope: 'account' }, 'account'],
       ['providers.connections.enabled.set', { action: 'setEnabled', machineId: 'machine', connectionId: 'pc_gateway', enabled: true, scope: 'machine' }, 'machine'],
       ['providers.models.list', { connectionId: 'pc_gateway' }, 'account'],
@@ -200,7 +313,7 @@ describe('Provider Settings Actions', () => {
     for (const { id, spec, input, expected } of admittedCases) {
       expect(spec.surfaces.agent, id).toBe(true);
       expect(spec.surfaces.cli, id).toBe(true);
-      expect(resolveActionExecutionPlacementForInput(spec, input), id).toBe(expected);
+      expect(resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui'), id).toBe(expected);
     }
     expect(getActionSpec('providers.connections.update').executionPlacement).toBe('account');
     expect(getActionSpec('providers.models.list').executionPlacement).toBe('account');
@@ -221,9 +334,8 @@ describe('Provider Settings Actions', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
       approvalWaivedSurfaces: { [actionId]: ['ui'] } });
     const executor = createActionExecutor({
-      isActionApprovalRequired: (id, ctx, input) => isApprovalRequiredByActionsSettings(id, settings, ctx, undefined, undefined, input),
+      readActionsSettings: () => (settings),
       providerActionExecute: createProviderActionExecuteV1({ assertCurrent: () => {}, setDefault: async () => ({ status: 'applied' }),
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         rpc: async ({ request }) => {
           // Only the daemon RPC transport is replaced; parsing, dispatch and outcome handling remain real.
           requests.push(request);
@@ -251,7 +363,22 @@ describe('Provider Settings Actions', () => {
     expect(getActionSpec('providers.connections.describe').safety).toBe('safe');
     expect(getActionSpec('providers.models.projection').inputSchema.safeParse({ machineId: 'machine',
       agentTargetKey: 'agent:codex', forceRefresh: true }).success).toBe(false);
-    expect(getActionSpec('providers.models.refresh').safety).toBe('danger');
+    // Refresh explicitly contacts the Provider; cached catalog reads stay safe.
+    const refreshSpec = getActionSpec('providers.models.refresh');
+    expect(refreshSpec.sideEffectClass).toBe('external');
+    expect(refreshSpec.safety).toBe('danger');
+    const projection = { status: 'success', agentTargetKey: 'agent:happier.agent.codex/codex', groups: [] };
+    const executor = createActionExecutor({ providerActionExecute: createProviderActionExecuteV1({
+      assertCurrent() {}, rpc: async () => projection, setDefault: async () => ({ status: 'unchanged' }),
+    }) });
+    for (const surface of ['ui', 'cli', 'agent', 'mcp'] as const) {
+      expect(resolveActionApprovalRouting({ actionId: refreshSpec.id, spec: refreshSpec,
+        context: { surface, authority: 'account_automation' } })).toMatchObject({ required: true });
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [refreshSpec.id]: [surface] } });
+      expect(await executor.execute(refreshSpec.id, { machineId: 'machine',
+        agentTargetKey: projection.agentTargetKey, forceRefresh: true },
+      { surface, authority: 'account_automation', actionsSettings })).toEqual({ ok: true, result: projection });
+    }
   }, 60_000);
 
   it('keeps default intent for an unavailable connection and refuses a different Agent target', async () => {
@@ -267,7 +394,6 @@ describe('Provider Settings Actions', () => {
     const { createActionExecutor } = await import('./actionExecutor.js');
     const executor = createActionExecutor({
       providerActionExecute: createProviderActionExecuteV1({ assertCurrent: () => {}, rpc: async () => { throw new Error('Default intent must not consult a daemon'); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         setDefault: async input => { stored = applyProviderDefaultModelSelectionV1(stored, input); return { status: 'applied' }; },
       }),
     });
@@ -285,10 +411,9 @@ describe('Provider Settings Actions', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
       approvalWaivedSurfaces: { 'providers.connections.start_local': ['ui'] } });
     const executor = createActionExecutor({
-      isActionApprovalRequired: (id, ctx, input) => isApprovalRequiredByActionsSettings(id, settings, ctx, undefined, undefined, input),
+      readActionsSettings: () => (settings),
       providerActionExecute: createProviderActionExecuteV1({
         assertCurrent: () => { if (!current) throw Object.assign(new Error('scope-retired'), { code: 'scope-retired' }); },
-        readAccountCatalog: async () => { throw new Error('Unexpected Team catalog read'); },
         rpc: async () => { current = false; return reply; }, setDefault: async () => ({ status: 'applied' }),
       }),
     });

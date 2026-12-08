@@ -199,6 +199,7 @@ describe('updateActivePluginAccountSettings', () => {
         });
         let settleUpdate!: (response: { success: true; version: number }) => void;
         const initialContent = sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: 'account_settings',
             material: {
                 type: 'legacy',

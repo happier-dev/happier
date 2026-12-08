@@ -1,0 +1,348 @@
+// @happier-test-preparation source
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { link, mkdtemp, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { devNull, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+
+import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+
+async function fixture(t) {
+  const parent = await mkdtemp(join(tmpdir(), 'happier-lane-worktree-test-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const repo = join(parent, 'repo');
+  await mkdir(repo);
+  const env = {
+    PATH: process.env.PATH,
+    TMPDIR: parent,
+    GIT_CONFIG_GLOBAL: devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+    HAPPIER_DEV_TARGET_EXECUTION: '1',
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' }).toString().trim();
+  git('init', '-q');
+  await writeFile(join(repo, 'source.txt'), 'base\n');
+  for (const directory of ['selected', 'omitted']) {
+    await mkdir(join(repo, directory));
+    await writeFile(join(repo, directory, 'source.txt'), `${directory}\n`);
+  }
+  git('add', '--', 'source.txt', 'selected', 'omitted');
+  git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'fixture');
+  return { repo, env, git, availableBytes: 2 * CONTROLLER_DISK_FLOOR_BYTES - 1 };
+}
+
+test('lane creator records its detached worktree and reports pressure before starting another', async (t) => {
+  const repo = await fixture(t);
+  const before = repo.git('rev-parse', 'HEAD');
+  const log = [];
+  const run = (...args) => runLaneWorktreeCommand({
+    ...repo, args, write: message => log.push(message),
+    observe: () => ({ availableBytes: repo.availableBytes }),
+    measure: async () => 4096,
+  });
+  const first = await run('create', 'LANE-ONE');
+  assert.equal(first.base, before);
+  assert.equal(first.path, join(dirname(repo.repo), '.lane-one'));
+  assert.equal(await readFile(join(first.path, 'source.txt'), 'utf8'), 'base\n');
+
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), ['LANE-ONE']);
+  await assert.rejects(run('create', 'lane-one'), /already exists/u);
+  await run('create', 'LANE-TWO');
+  assert.ok(log.some(message => /1 registered lane worktree.*4096 bytes/u.test(message)), log.join('\n'));
+  assert.ok(log.some(message => /64424509440 bytes/u.test(message)), log.join('\n'));
+  assert.equal(repo.git('rev-parse', 'HEAD'), before);
+});
+
+test('controller lane creator requires a reason for a full checkout', async (t) => {
+  const repo = await fixture(t);
+  const env = { ...repo.env };
+  delete env.HAPPIER_DEV_TARGET_EXECUTION;
+  const messages = [];
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write: message => messages.push(message) });
+  await assert.rejects(run('create', 'LANE-BARE'), /--allow-full-reason/u);
+  await assert.rejects(run('create', 'LANE-INSTALLED', '--with-install'), /--allow-full-reason/u);
+  await assert.rejects(run('create', 'LANE-EMPTY', '--allow-full-reason=   '), /--allow-full-reason/u);
+  assert.deepEqual(await run('list'), []);
+  const sparse = await run('create', 'LANE-SPARSE', '--sparse=selected');
+  await assert.rejects(readFile(join(sparse.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
+  const full = await run('create', 'LANE-EXCEPTION', '--allow-full-reason=need every workspace for fixture');
+  assert.equal(await readFile(join(full.path, 'omitted', 'source.txt'), 'utf8'), 'omitted\n');
+  assert.ok(messages.some(message => message.includes('need every workspace for fixture')));
+});
+
+test('lane creator refuses destination traversal', async (t) => {
+  const repo = await fixture(t);
+  await assert.rejects(runLaneWorktreeCommand({
+    ...repo, args: ['create', '../source'], write() {},
+  }), /invalid lane name/u);
+  assert.equal(repo.git('worktree', 'list', '--porcelain').match(/^worktree /gmu).length, 1);
+});
+
+test('lane creator materializes only the selected directory and does not enroll arbitrary worktrees', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const arbitrary = join(repo.repo, 'arbitrary-checkout');
+  repo.git('worktree', 'add', '--detach', '--', arbitrary);
+  const lane = await run('create', 'LANE-ONE', '--sparse=selected');
+  assert.equal(await readFile(join(lane.path, 'selected', 'source.txt'), 'utf8'), 'selected\n');
+  await assert.rejects(readFile(join(lane.path, 'omitted', 'source.txt')), { code: 'ENOENT' });
+  assert.deepEqual(await run('list'), [lane]);
+  assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('lane creator opts into an offline hard-link install in the registered checkout only', async t => {
+  const repo = await fixture(t);
+  const bin = join(dirname(repo.repo), 'bin');
+  const cache = join(dirname(repo.repo), 'host-cache');
+  await mkdir(bin);
+  await mkdir(join(cache, 'pnpm-store'), { recursive: true });
+  // The package manager is the process boundary. Record its request before returning.
+  await writeFile(join(bin, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$pnpm_config_store_dir" "$@" > install-request.txt\n',
+    { mode: 0o755 });
+  const env = { ...repo.env, PATH: `${bin}:${repo.env.PATH}`, HAPPIER_STACK_CANONICAL_HOME_DIR: cache };
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write() {} });
+  const bare = await run('create', 'LANE-BARE');
+  await assert.rejects(readFile(join(bare.path, 'install-request.txt')), { code: 'ENOENT' });
+  const installed = await run('create', 'LANE-INSTALLED', '--with-install');
+  const [cwd, store, command, ...flags] = (await readFile(join(installed.path, 'install-request.txt'), 'utf8')).trim().split('\n');
+  assert.equal(cwd, installed.path);
+  assert.equal(store, join(cache, 'pnpm-store'));
+  assert.equal(command, 'install');
+  for (const flag of ['--offline', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=hardlink']) {
+    assert.ok(flags.includes(flag));
+  }
+  assert.deepEqual(await run('list'), [bare, installed]);
+  await assert.rejects(readFile(join(repo.repo, 'install-request.txt')), { code: 'ENOENT' });
+  await assert.rejects(run('create', 'LANE-SPARSE', '--sparse=selected', '--with-install'), /full checkout/u);
+  await writeFile(join(bin, 'pnpm'), '#!/bin/sh\nexit 1\n');
+  await assert.rejects(run('create', 'LANE-INCOMPLETE', '--with-install'), /installation failed for registered lane/u);
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), ['LANE-BARE', 'LANE-INSTALLED', 'LANE-INCOMPLETE']);
+});
+
+test('sweep reports old idle unregistered worktrees without closing them', async (t) => {
+  const repo = await fixture(t);
+  const old = join(dirname(repo.repo), 'old-unregistered');
+  const held = join(dirname(repo.repo), 'held-unregistered');
+  for (const path of [old, held]) repo.git('worktree', 'add', '--detach', '--', path);
+  const heldFile = await open(join(held, 'source.txt'), 'r');
+  t.after(() => heldFile.close());
+  const reports = [];
+  let at = new Date();
+  const run = (...args) => runLaneWorktreeCommand({
+    ...repo, args, write() {},
+    now: () => at,
+    measure: async () => 4096,
+    postUnregistered: async ({ candidates }) => reports.push(candidates),
+  });
+  const registered = await run('create', 'LANE-REGISTERED');
+  assert.deepEqual((await run('sweep')).unregistered, []);
+  at = new Date(at.valueOf() + 4 * 3_600_000);
+  const sweep = await run('sweep');
+  assert.deepEqual(sweep.unregistered, [{ path: old, ageHours: 4, bytes: 4096 }]);
+  assert.deepEqual(sweep.removed, []);
+  assert.deepEqual(reports, [[], sweep.unregistered]);
+  for (const path of [old, held, registered.path]) {
+    assert.equal(await readFile(join(path, 'source.txt'), 'utf8'), 'base\n');
+  }
+});
+
+test('a pressure sweep only archives and removes a tree released by its lane', async (t) => {
+  const repo = await fixture(t);
+  let blockedPath;
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {},
+    isInUse: async path => path === blockedPath,
+  });
+  const released = await run('create', 'LANE-RELEASED');
+  const live = await run('create', 'LANE-LIVE');
+  const arbitrary = join(repo.repo, 'arbitrary-checkout');
+  repo.git('worktree', 'add', '--detach', '--', arbitrary);
+  await writeFile(join(released.path, 'source.txt'), 'staged\n');
+  repo.git('-C', released.path, 'add', '--', 'source.txt');
+  await writeFile(join(released.path, 'source.txt'), 'changed\n');
+  await mkdir(join(released.path, '.project', 'tmp'), { recursive: true });
+  await writeFile(join(released.path, '.project', 'tmp', 'notes.md'), 'recoverable scratch\n');
+
+  assert.deepEqual((await run('sweep')).removed, []);
+  await assert.rejects(run('release', arbitrary), /not a registered lane worktree/u);
+  await run('release', released.path);
+  blockedPath = released.path;
+  assert.deepEqual((await run('sweep')).removed, []);
+  blockedPath = undefined;
+  const { removed: [result] } = await run('sweep');
+  assert.equal(result.lane, released.lane);
+  assert.equal(await readFile(join(result.archive, 'HEAD'), 'utf8'), `${released.base}\n`);
+  assert.match(await readFile(join(result.archive, 'tracked.patch'), 'utf8'), /^\+changed$/mu);
+  assert.match(await readFile(join(result.archive, 'staged.patch'), 'utf8'), /^\+staged$/mu);
+  assert.equal(await readFile(join(result.archive, 'scratch', 'notes.md'), 'utf8'), 'recoverable scratch\n');
+  await assert.rejects(readFile(join(released.path, 'source.txt')), { code: 'ENOENT' });
+  assert.deepEqual(await run('list'), [live]);
+  assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
+});
+
+test('full checkout closeout accepts clean tracked fixtures and ignored build outputs', async (t) => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, 'instrumentation.log'), 'tracked fixture only\n');
+  const rustRelease = 'packages/iroh-native/rust/target/x86_64-unknown-linux-gnu/release';
+  const embeddedPolicies = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+  await writeFile(join(repo.repo, '.gitignore'), [
+    'node_modules/', 'dist/', 'unknown.bin', '*.sqlite', 'packages/iroh-native/rust/target/', embeddedPolicies, '',
+  ].join('\n'));
+  repo.git('add', '-f', '--', 'instrumentation.log', '.gitignore');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'closeout fixture');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-FULL');
+  for (const [file, contents] of [
+    ['node_modules/example/index.js', 'dependency'],
+    ['dist/index.js', 'compiled output'],
+    [`${rustRelease}/happier-session-holder.d`, 'Cargo dependency output'],
+    [`${rustRelease}/deps/happier_session_holder-9ba2f6ff861e66f6`, 'Cargo binary'],
+    [`${rustRelease}/.fingerprint/happier-session-holder-9ba2f6ff861e66f6/output-bin-happier-session-holder`, 'Cargo diagnostics'],
+    [`${rustRelease}/.fingerprint/happier-session-holder-9ba2f6ff861e66f6/session-transcript.jsonl`, 'protected session transcript'],
+    [embeddedPolicies, 'generated policy input'],
+    ['dist/session.sqlite', 'protected ignored database'],
+    ['unknown.bin', 'unclassified ignored content'],
+  ]) {
+    const target = join(item.path, file);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, contents);
+  }
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(join(item.path, 'unknown.bin'));
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(join(item.path, 'dist/session.sqlite'));
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(join(item.path, rustRelease, '.fingerprint/happier-session-holder-9ba2f6ff861e66f6/session-transcript.jsonl'));
+  const protectedFile = join(item.path, 'instrumentation.log');
+  await writeFile(protectedFile, 'local protected data\n');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await writeFile(protectedFile, 'tracked fixture only\n');
+  assert.equal((await run('remove', item.path)).lane, item.lane);
+  assert.deepEqual(await run('list'), []);
+});
+
+test('closeout accepts shared dependency fixtures and generated task state but holds private data', async (t) => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\n');
+  repo.git('add', '--', '.gitignore');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'dependency fixture');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-DEPENDENCIES');
+  const sharedFixture = 'node_modules/.pnpm/example@1.0.0/node_modules/example/sample.key';
+  await mkdir(dirname(join(repo.repo, sharedFixture)), { recursive: true });
+  await mkdir(dirname(join(item.path, sharedFixture)), { recursive: true });
+  await writeFile(join(repo.repo, sharedFixture), 'dependency fixture\n');
+  await link(join(repo.repo, sharedFixture), join(item.path, sharedFixture));
+  const taskState = join(item.path, 'node_modules', '.pnpm-task-run-state-v1');
+  await mkdir(taskState);
+  await writeFile(join(taskState, `${'a'.repeat(64)}.a1-123-0.jsonl`), '{}\n');
+  const privateData = join(taskState, 'session.jsonl');
+  await writeFile(privateData, '{}\n');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(privateData);
+  assert.equal((await run('remove', item.path)).lane, item.lane);
+  assert.equal(await readFile(join(repo.repo, sharedFixture), 'utf8'), 'dependency fixture\n');
+});
+
+test('list and sweep reconcile lanes already closed outside the registry', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const removed = await run('create', 'LANE-CLOSED');
+  const live = await run('create', 'LANE-LIVE');
+  await run('release', removed.path);
+  repo.git('worktree', 'remove', '--', removed.path);
+
+  assert.deepEqual(await run('list'), [live]);
+  assert.deepEqual((await run('sweep')).held, []);
+  assert.deepEqual(JSON.parse(await readFile(join(repo.repo, '.git', 'p03-lane-worktrees.json'), 'utf8')), [live]);
+});
+
+test('explicit closeout holds a protected file in place without archiving it', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-PROTECTED');
+  const db = join(item.path, '.project', 'tmp', 'data', 'cache.sqlite');
+  await mkdir(join(item.path, '.project', 'tmp', 'data'), { recursive: true });
+  await writeFile(db, 'fixture only');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), [item.lane]);
+  assert.equal(await readFile(db, 'utf8'), 'fixture only');
+});
+
+test('a transcript-like name overrides the scratch evidence extension', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-TRANSCRIPT');
+  const scratch = join(item.path, '.project', 'tmp');
+  await mkdir(scratch, { recursive: true });
+  await writeFile(join(scratch, 'agent-transcript.md'), 'synthetic fixture only\n');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), [item.lane]);
+});
+
+test('a removed tracked protected pathname blocks archiving its historical contents', async (t) => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, 'instrumentation.log'), 'ordinary test text\n');
+  repo.git('add', '--', 'instrumentation.log');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'log path fixture');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-TRACKED');
+  repo.git('-C', item.path, 'rm', '--', 'instrumentation.log');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await assert.rejects(readFile(join(repo.repo, '.git', 'p03-lane-archives')), { code: 'ENOENT' });
+});
+
+test('a real descriptor keeps a released worktree until its holder closes it', { skip: process.platform !== 'linux' }, async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+  const item = await run('create', 'LANE-HELD');
+  await run('release', item.path);
+  const descriptor = await open(join(item.path, 'source.txt'));
+  try {
+    await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u);
+  } finally {
+    await descriptor.close();
+  }
+  assert.equal((await run('remove', item.path)).lane, item.lane);
+});
+
+test('a hard-linked dependency used outside a released worktree does not hold it open',
+  { skip: process.platform !== 'linux' }, async (t) => {
+    const repo = await fixture(t);
+    await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\n');
+    repo.git('add', '.gitignore');
+    repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'ignored dependencies');
+    const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {} });
+    const item = await run('create', 'LANE-DEPENDENCIES');
+    const dependency = join(repo.repo, 'node_modules', 'package', 'script.js');
+    await mkdir(dirname(dependency), { recursive: true });
+    await writeFile(dependency, 'module.exports = true;\n');
+    const linked = join(item.path, 'node_modules', 'package', 'script.js');
+    await mkdir(dirname(linked), { recursive: true });
+    await link(dependency, linked);
+    const descriptor = await open(dependency);
+    try {
+      await run('release', item.path);
+      const laneDescriptor = await open(linked);
+      try { await assert.rejects(run('remove', item.path), /registered lane worktree is in use/u); }
+      finally { await laneDescriptor.close(); }
+      assert.equal((await run('remove', item.path)).lane, item.lane);
+      assert.equal(await descriptor.readFile('utf8'), 'module.exports = true;\n');
+    } finally { await descriptor.close(); }
+  });
+
+test('a nested worktree from the previous release remains registered for closeout', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const path = join(repo.repo, '.worktrees', 'p03-lanes', 'LANE-LEGACY');
+  await mkdir(dirname(path), { recursive: true });
+  repo.git('worktree', 'add', '--detach', '--', path);
+  const record = { lane: 'LANE-LEGACY', path, base: repo.git('rev-parse', 'HEAD'), createdAt: new Date().toISOString() };
+  await writeFile(join(repo.repo, '.git', 'p03-lane-worktrees.json'), JSON.stringify([record]));
+  assert.deepEqual(await run('list'), [record]);
+  await assert.rejects(run('create', 'lane-legacy'), /already exists/u);
+  assert.equal((await run('remove', path)).path, path);
+  await assert.rejects(readFile(join(path, 'source.txt')), { code: 'ENOENT' });
+  assert.equal((await run('create', 'LANE-LEGACY')).path, join(dirname(repo.repo), '.lane-legacy'));
+});

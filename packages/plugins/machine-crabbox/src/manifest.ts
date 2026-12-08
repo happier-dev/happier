@@ -1,19 +1,35 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { machinePresentationLabel, machineCheckPresentation } from './ui/translations.js';
+import { machinePresentationLabel } from './ui/translations.js';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { defineProtocolLiteral, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import {
-  defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
-  MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema,
+  MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
+  MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, defineMachineProvisionerPreparationSchemas,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerAuthorDefinitionV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { CRABBOX_PLUGIN_ID, CRABBOX_PROVISIONER_ID, CRABBOX_CONNECTION_PURPOSE, CRABBOX_CONNECTION_SERVICE } from './machine/constants.js';
-import { CrabboxLaunchV1Schema, CrabboxResourceV1Schema, CrabboxOptionsInputV1Schema } from './machine/schemas.js';
+import { CRABBOX_PLUGIN_ID, CRABBOX_PROVISIONER_ID, CRABBOX_COORDINATOR_PROVISIONER_ID, CRABBOX_CONNECTION_PURPOSE, CRABBOX_CONNECTION_SERVICE, CRABBOX_DEPENDENCY_ID } from './machine/constants.js';
+import { CrabboxLaunchV1Schema, CrabboxResourceV1Schema, CrabboxOptionsInputV1Schema,
+  CRABBOX_RECONCILIATION as reconciliation, CRABBOX_ROLE_SCHEMAS, type CrabboxResourceV1, type CrabboxLaunchV1 } from './machine/schemas.js';
 import { CRABBOX_OPTIONS_INPUT_HINTS } from './machine/configuration.js';
-import { CRABBOX_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+import { CRABBOX_COORDINATOR_ACTIONS } from './machine/account.js';
+import { CrabboxPreparationInputSchema, CrabboxPreparedArtifactSchema,
+  CrabboxPreparationOperationSchema, createCrabboxPreparation, crabboxPreparationGuest } from './machine/preparation.js';
+import { CRABBOX_CLOUD_PREPARATION, CrabboxCloudPreparationInputSchema, CrabboxCloudPreparedArtifactSchema,
+  CrabboxCloudPreparationOperationSchema, createCrabboxCloudPreparation } from './machine/cloudPreparation.js';
+import { prepareCrabboxConnection } from './machine/connection.js';
 
-const reconciliation = defineMachineProvisionerReconciliationSchemas({ launch: CrabboxLaunchV1Schema, resource: CrabboxResourceV1Schema, nativeOperation: CrabboxResourceV1Schema });
-export const CRABBOX_ROLE_SCHEMAS = { ...defineMachineProvisionerSchemas({ launch: CrabboxLaunchV1Schema, resource: CrabboxResourceV1Schema }), acquireResult: reconciliation.result };
+const localReference = { pluginId: CRABBOX_PLUGIN_ID, localId: CRABBOX_PROVISIONER_ID };
+const preparedArtifact = defineProtocolUnion([CrabboxPreparedArtifactSchema, CrabboxCloudPreparedArtifactSchema]);
+const preparationOperation = defineProtocolUnion([CrabboxPreparationOperationSchema, CrabboxCloudPreparationOperationSchema]);
+const CRABBOX_PREPARATION = defineMachineProvisionerPreparationSchemas({ input: CrabboxPreparationInputSchema,
+  launch: CrabboxLaunchV1Schema, artifact: preparedArtifact, nativeOperation: preparationOperation });
+async function cloudPreparation(context: PluginInvocationContext, local = false) {
+  const prepared = await prepareCrabboxConnection(context.services.connectedAccounts, context.services.http, context.signal);
+  return createCrabboxCloudPreparation(context, prepared, local ? localReference : undefined);
+}
+
+export { CRABBOX_ROLE_SCHEMAS } from './machine/schemas.js';
 const networkAccess = 'crabbox-native-http';
 const processAccess = 'crabbox-native-process';
 const defaults = { scopes: ['machine'], surfaces: ['plugin'], execution: { target: 'daemon' },
@@ -22,31 +38,59 @@ const effectConfirmation = { confirmation: { title: 'Approve this Crabbox operat
   body: 'Operate the reviewed native lease using its selected connection and host-owned SSH credential.', confirmLabel: 'Continue' } } as const;
 const destroyConfirmation = { confirmation: { title: 'Delete this Crabbox lease?',
   body: 'Request native cleanup of this exact lease. Its compute and non-retained filesystem will be lost when deletion completes.', confirmLabel: 'Delete lease' } } as const;
-const custodyUnavailable = 'crabbox_connection_custody_unavailable';
-
 async function inspectedProvider(context: PluginInvocationContext) {
-  const [{ prepareCrabboxConnection }, { createCrabboxProvider }] = await Promise.all([
-    import('./machine/connection.js'), import('./machine/provider.js'),
-  ]);
-  return createCrabboxProvider({ ...await prepareCrabboxConnection(context.services.connectedAccounts, context.services.http, context.signal),
-    observedAt: context.invokedAtMs, signal: context.signal });
+  return (await import('./machine/roles.js')).inspectedCrabboxProvider(context);
 }
 
 async function directProvider(context: PluginInvocationContext) {
   return (await import('./machine/direct.js')).createCrabboxDirectProvider(context);
 }
 
-export const CRABBOX_MACHINE_PROVISIONER = {
+async function nativeProvider(selection: CrabboxLaunchV1 | CrabboxResourceV1, context: PluginInvocationContext) {
+  return selection.transport === 'direct' ? directProvider(context) : inspectedProvider(context);
+}
+
+const CRABBOX_BASE_PROVISIONER = {
   title: 'Crabbox', icon: 'hard-drives', resourceKind: 'crabbox-lease', schemaVersion: 1,
+  enrollmentRole: 'sandbox',
   kindTitle: machinePresentationLabel('kind'), description: machinePresentationLabel('description'),
   launchSchema: CrabboxLaunchV1Schema.jsonSchema, resourceSchema: CrabboxResourceV1Schema.jsonSchema, resourceIdPath: 'leaseId',
-  platforms: ['darwin', 'linux', 'win32'], prerequisites: [],
-  billing: { location: 'cloud', stoppedBilling: 'unknown' }, retention: { supportedIntents: ['delete'] },
+  platforms: ['darwin', 'linux', 'win32'], browserReachable: false, prerequisites: [],
+  billing: { location: 'local', stoppedBilling: 'unknown' }, retention: { supportedIntents: ['delete'] },
   credentialPurposeRequirements: [{ purpose: CRABBOX_CONNECTION_PURPOSE, optionalWhen: { op: 'and', all: [
     { op: 'eq', path: 'transport', value: 'direct' }, { op: 'eq', path: 'backendId', value: 'local-container' },
   ] } }],
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' },
   reconciliation: { action: 'reconcile', nativeOperationSchema: CrabboxResourceV1Schema.jsonSchema },
+} satisfies MachineProvisionerAuthorDefinitionV1;
+
+export const CRABBOX_MACHINE_PROVISIONER = {
+  ...CRABBOX_BASE_PROVISIONER,
+  preparation: { inputSchema: CrabboxPreparationInputSchema.jsonSchema, artifactSchema: preparedArtifact.jsonSchema,
+    nativeOperationSchema: preparationOperation.jsonSchema, artifactLaunchPath: 'launch',
+    actions: { build: 'prepare-build', inspect: 'prepare-inspect', destroy: 'prepare-destroy' } },
+  // The same launch schema also admits explicit remote routes. Only direct
+  // local containers qualify for this controller's Isolation configuration.
+  sessionPlacement: { kind: 'controller-local', supportsAgentNativeSandbox: false,
+    when: { op: 'and', all: [
+      { op: 'eq', path: 'transport', value: 'direct' },
+      { op: 'eq', path: 'backendId', value: 'local-container' },
+    ] },
+  },
+} satisfies MachineProvisionerAuthorDefinitionV1;
+
+/** Existing native refs stay native; new Account leases retain their own role binding. */
+export const CRABBOX_COORDINATOR_PROVISIONER = {
+  ...CRABBOX_BASE_PROVISIONER,
+  title: 'Crabbox coordinator', bootstrapCredential: { kind: 'ssh' }, description: machinePresentationLabel('coordinatorDescription'),
+  enrollmentRole: 'server', billing: { location: 'cloud', stoppedBilling: 'unknown' },
+  credentialPurposeRequirements: [],
+  actions: { check: 'coordinator-check', options: 'coordinator-options', acquire: 'coordinator-acquire',
+    bootstrap: 'coordinator-bootstrap', inspect: 'coordinator-inspect', destroy: 'coordinator-destroy' },
+  reconciliation: { action: 'coordinator-reconcile', nativeOperationSchema: CrabboxResourceV1Schema.jsonSchema },
+  preparation: { inputSchema: CrabboxCloudPreparationInputSchema.jsonSchema, artifactSchema: CrabboxCloudPreparedArtifactSchema.jsonSchema,
+    nativeOperationSchema: CrabboxCloudPreparationOperationSchema.jsonSchema, artifactLaunchPath: 'launch',
+    actions: { build: 'coordinator-prepare-build', inspect: 'coordinator-prepare-inspect', destroy: 'coordinator-prepare-destroy' } },
 } satisfies MachineProvisionerAuthorDefinitionV1;
 
 export const CRABBOX_PLUGIN = definePlugin({
@@ -55,20 +99,54 @@ export const CRABBOX_PLUGIN = definePlugin({
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {
     'brand-icon': { kind: 'asset', path: 'assets/brand.png', contentType: 'image/png' },
-  },
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './.happier-plugin/daemon.js' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
+  }, entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: { required: [
     { id: processAccess, capability: 'process', reason: 'Operate the exact native retained lease from private non-repository staging.',
-      scope: { executables: [{ kind: 'managedDependency', id: 'crabbox-cli' }, { kind: 'systemTool', id: 'ssh-keyscan' }],
-        envKeys: ['PATH', 'Path', 'SystemRoot', 'XDG_STATE_HOME', 'CRABBOX_CONFIG', 'GIT_CEILING_DIRECTORIES'] } },
+      scope: { executables: [{ kind: 'managedDependency', id: CRABBOX_DEPENDENCY_ID },
+        { kind: 'managedDependency', id: 'docker' }, { kind: 'managedDependency', id: 'podman' }, { kind: 'systemTool', id: 'ssh-keyscan' }],
+        envKeys: ['PATH', 'Path', 'SystemRoot', 'XDG_STATE_HOME', 'CRABBOX_CONFIG', 'GIT_CEILING_DIRECTORIES',
+          'CRABBOX_COORDINATOR', 'CRABBOX_COORDINATOR_TOKEN', 'CRABBOX_COORDINATOR_MODE', 'CRABBOX_ORG',
+          'CRABBOX_AWS_AMI', 'CRABBOX_GCP_IMAGE', 'CRABBOX_GCP_PROJECT', 'CRABBOX_GCP_ZONE'] } },
     { id: CRABBOX_CONNECTION_PURPOSE, capability: 'connectedAccounts', reason: 'Use the reviewed Crabbox coordinator connection.',
       scope: { serviceRefs: [CRABBOX_CONNECTION_SERVICE.localId], operations: ['select', 'use'], materializationKinds: ['environment'] } },
     { id: networkAccess, capability: 'network', reason: 'Inspect the exact native lease on the selected coordinator.',
-      scope: { targets: [{ kind: 'connectedAccountOrigin', service: CRABBOX_CONNECTION_SERVICE.localId }], methods: ['GET', 'PUT', 'POST'] } },
+      scope: { targets: [{ kind: 'connectedAccountOrigin', service: CRABBOX_CONNECTION_SERVICE.localId }], methods: ['GET', 'PUT', 'POST', 'DELETE'] } },
   ], optional: [] },
-  managedDependencies: { 'crabbox-cli': { id: 'crabbox-cli', title: 'Crabbox', executable: 'crabbox',
+  managedDependencies: {
+    docker: { id: 'docker', title: 'Docker', executable: 'docker', sources: [{ kind: 'system', executableNames: ['docker'], versionArguments: ['--version'] }] },
+    podman: { id: 'podman', title: 'Podman', executable: 'podman', sources: [{ kind: 'system', executableNames: ['podman'], versionArguments: ['--version'] }] },
+    [CRABBOX_DEPENDENCY_ID]: { id: CRABBOX_DEPENDENCY_ID, title: 'Crabbox', executable: 'crabbox',
     platforms: ['macos', 'linux', 'windows'], architectures: ['x64', 'arm64'],
-    sources: [{ kind: 'system', executableNames: ['crabbox'], versionArguments: ['--version'] }] } },
+    sources: [{ kind: 'system', executableNames: ['crabbox'], versionArguments: ['--version'] }, {
+      // v0.72.0 release API digests and .goreleaser.yaml: retain the complete
+      // archive, including crabbox-runtime beside its real executable.
+      kind: 'pinnedArchive', installId: 'dep.crabbox', version: '0.72.0', assetsByPlatform: {
+        'darwin-x64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_darwin_amd64.tar.gz',
+          sha256: '10ed0d477faafa3b426ccf2891231f885f140622f8e71d845ad197536e4ae674', executableSubpath: 'crabbox' },
+        'darwin-arm64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_darwin_arm64.tar.gz',
+          sha256: '2bb34a557f89274ccdc186719452dda19038302a6eeeb54029a1e422336d78c2', executableSubpath: 'crabbox' },
+        'linux-x64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_linux_amd64.tar.gz',
+          sha256: 'aa984d3f0954bafc67eea534c2b2e2a47c3abe90edbe1395a709b451cef1d942', executableSubpath: 'crabbox' },
+        'linux-arm64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_linux_arm64.tar.gz',
+          sha256: '9e7f04d9869e357c36021bdf1f93783e3ae998979cce95f05ac15340e08c500b', executableSubpath: 'crabbox' },
+        'win32-x64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_windows_amd64.zip',
+          sha256: 'ed0b407ed7edb45bdf4f7eaf23096c971e46b8da264cc21ace2394d540898b19', executableSubpath: 'crabbox.exe' },
+        'win32-arm64': { archiveUrl: 'https://github.com/openclaw/crabbox/releases/download/v0.72.0/crabbox_0.72.0_windows_arm64.zip',
+          sha256: '3abcbebe121e111a5b1af782ceb518de4dea547e130308b731a03dcb742fa9a8', executableSubpath: 'crabbox.exe' },
+      },
+    }] } },
   systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },
   connectedAccountDescriptors: { coordinator: {
     declaration: {
@@ -76,6 +154,10 @@ export const CRABBOX_PLUGIN = definePlugin({
       ui: { category: 'cloud-machines' },
       authentication: {
         defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
+          setup: { url: 'https://crabbox.sh/commands/login.html', createKeyTitle: 'Read coordinator sign-in instructions',
+            checklist: ['Ask your Crabbox coordinator operator for its URL, organization namespace and a coordinator bearer token.', 'Enter that coordinator URL and namespace, then paste the token here.'],
+            shapeHint: 'Use a coordinator user or shared operator token, not a cloud-provider API key.' },
+          credentialFieldKeys: { token: 'token' },
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, outcomeReconciliation: 'none',
           configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
             { id: 'endpoint', title: 'Coordinator URL', semantic: 'connectedAccountBase', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
@@ -97,49 +179,71 @@ export const CRABBOX_PLUGIN = definePlugin({
       } } } },
     },
   } },
-  machineProvisioners: { [CRABBOX_PROVISIONER_ID]: CRABBOX_MACHINE_PROVISIONER },
+  machineProvisioners: { [CRABBOX_PROVISIONER_ID]: CRABBOX_MACHINE_PROVISIONER,
+    [CRABBOX_COORDINATOR_PROVISIONER_ID]: CRABBOX_COORDINATOR_PROVISIONER },
   actions: {
+    ...CRABBOX_COORDINATOR_ACTIONS,
+    'prepare-build': { ...defaults, title: 'Prepare Crabbox image', dangerLevel: 'writesRemote',
+      confirmation: { title: 'Build this prepared Crabbox image?', body: 'Run the reviewed CLI installation and Setup on a clean native builder. Cloud routes incur provider charges.' },
+      inputSchema: CRABBOX_PREPARATION.buildInput, resultSchema: CRABBOX_PREPARATION.buildResult,
+      async run(input, context) { return input.input.launch.choices.transport === 'coordinator'
+        ? (await cloudPreparation(context, true)).build(input.operationId, input.input)
+        : createCrabboxPreparation(context).build(input.operationId, input.input); } },
+    'prepare-inspect': { ...defaults, title: 'Inspect prepared Crabbox image', dangerLevel: 'safe',
+      inputSchema: CRABBOX_PREPARATION.inspectInput, resultSchema: CRABBOX_PREPARATION.inspectResult,
+      async run(input, context) {
+        const operation = 'nativeOperation' in input ? input.nativeOperation.value : { operationId: input.operationId, launch: input.launch };
+        return operation.launch.transport === 'coordinator'
+          ? (await cloudPreparation(context, true)).inspect(operation) : createCrabboxPreparation(context).inspect(operation);
+      } },
+    'prepare-destroy': { ...defaults, title: 'Delete owned prepared Crabbox image', dangerLevel: 'destructive',
+      confirmation: { title: 'Delete this prepared Crabbox image?' },
+      inputSchema: CRABBOX_PREPARATION.destroyInput, resultSchema: CRABBOX_PREPARATION.destroyResult,
+      async run(input, context) {
+        const operation = (input.artifact ?? input.nativeOperation!).value;
+        return operation.launch.transport === 'coordinator'
+          ? (await cloudPreparation(context, true)).destroy(operation) : createCrabboxPreparation(context).destroy(operation);
+      } },
+    'coordinator-prepare-build': { ...defaults, title: 'Prepare Crabbox cloud image', dangerLevel: 'writesRemote',
+      confirmation: { title: 'Build this prepared Crabbox cloud image?', body: 'Create a clean native builder and reusable image. Provider charges apply.' },
+      inputSchema: CRABBOX_CLOUD_PREPARATION.buildInput, resultSchema: CRABBOX_CLOUD_PREPARATION.buildResult,
+      async run(input, context) { return (await cloudPreparation(context)).build(input.operationId, input.input); } },
+    'coordinator-prepare-inspect': { ...defaults, title: 'Inspect prepared Crabbox cloud image', dangerLevel: 'safe',
+      inputSchema: CRABBOX_CLOUD_PREPARATION.inspectInput, resultSchema: CRABBOX_CLOUD_PREPARATION.inspectResult,
+      async run(input, context) { return (await cloudPreparation(context)).inspect('nativeOperation' in input
+        ? input.nativeOperation.value : { operationId: input.operationId, launch: input.launch }); } },
+    'coordinator-prepare-destroy': { ...defaults, title: 'Delete owned prepared Crabbox cloud image', dangerLevel: 'destructive',
+      confirmation: { title: 'Delete this prepared Crabbox cloud image?' },
+      inputSchema: CRABBOX_CLOUD_PREPARATION.destroyInput, resultSchema: CRABBOX_CLOUD_PREPARATION.destroyResult,
+      async run(input, context) { return (await cloudPreparation(context)).destroy((input.artifact ?? input.nativeOperation!).value); } },
+    install: { scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: 'Install Crabbox', dangerLevel: 'writesLocal',
+      confirmation: { title: 'Install Crabbox on this computer?', body: 'Download the complete verified Crabbox distribution for this computer.', confirmLabel: 'Install' },
+      inputSchema: CRABBOX_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
+      async run(_input, context) {
+        await context.services.managedServices.dependencies.ensure(CRABBOX_DEPENDENCY_ID, { signal: context.signal });
+        return null;
+      } },
     reconcile: { ...defaults, title: 'Recover exact Crabbox lease', dangerLevel: 'safe',
       inputSchema: reconciliation.input, resultSchema: reconciliation.result,
       async run(input, context) {
-        if (!('nativeOperation' in input)) return { kind: 'unknown' as const, recovery: {
-          reference: (await import('./machine/provider.js')).crabboxLeaseId(input.correlation.managedId), reason: 'native_correlation_unqualified' } };
-        try { return await (input.nativeOperation.transport === 'direct' ? await directProvider(context) : await inspectedProvider(context)).reconcile(input.nativeOperation); }
-        catch { return { kind: 'pending' as const, nativeOperationRef: { contributionRef: { pluginId: CRABBOX_PLUGIN_ID, localId: CRABBOX_PROVISIONER_ID },
-          schemaVersion: 1, value: input.nativeOperation } }; }
+        return (await import('./machine/roles.js')).reconcileCrabbox(input, context, nativeProvider);
       } },
-    check: { ...defaults, hostAccess: [processAccess, CRABBOX_CONNECTION_PURPOSE], title: 'Check Crabbox availability', dangerLevel: 'safe',
+    check: { ...defaults, hostAccess: [processAccess], title: 'Check Crabbox availability', dangerLevel: 'safe',
       inputSchema: CRABBOX_ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) {
-        try { await inspectedProvider(context); return machineCheckPresentation({ available: true }); }
-        catch {
-          try { await directProvider(context); return machineCheckPresentation({ available: true }); }
-          catch { return machineCheckPresentation({ available: false, code: 'credential_unavailable' }); }
-        }
+        return (await import('./machine/roles.js')).checkCrabboxDirect(() => directProvider(context));
       } },
     options: { ...defaults, title: 'List Crabbox native routes', dangerLevel: 'safe',
       inputSchema: CrabboxOptionsInputV1Schema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: CRABBOX_OPTIONS_INPUT_HINTS,
       async run(input, context) {
-        const query = CrabboxOptionsInputV1Schema.parse(input);
-        const titles = { aws: 'AWS', gcp: 'Google Cloud', hetzner: 'Hetzner', 'local-container': 'Local container', 'blacksmith-testbox': 'Blacksmith Testbox' };
-        const selected = CrabboxLaunchV1Schema.safeParse(query);
-        let coordinatorNamespace: string | undefined;
-        let localAvailable = false;
-        try { coordinatorNamespace = (await (await import('./machine/connection.js')).prepareCrabboxConnection(
-          context.services.connectedAccounts, context.services.http, context.signal)).connection.namespace; } catch { /* Missing selected credentials are native unavailability. */ }
-        try { await directProvider(context); localAvailable = true; } catch { /* No unqualified native executable fallback. */ }
-        if (query.backendId) {
-          const available = selected.success && (selected.data.transport === 'coordinator'
-            ? selected.data.namespace === coordinatorNamespace : selected.data.backendId === 'local-container' && localAvailable);
-          return { choices: [{ id: query.backendId, title: titles[query.backendId], available,
-            ...(available && selected.success ? { launch: selected.data } : {}) }] };
+        const result = await (await import('./machine/roles.js')).crabboxOptions(input, context, () => directProvider(context));
+        const guest = crabboxPreparationGuest();
+        if (result.base && input.backendId === 'local-container' && input.transport === 'direct' && guest) {
+          return { ...result, base: { ...result.base, nativeFacts: { ...result.base.nativeFacts,
+            preparationGuest: guest } } };
         }
-        return { choices: [
-          ...(['aws', 'gcp', 'hetzner'] as const).map(id => ({ id, title: titles[id], available: coordinatorNamespace !== undefined })),
-          { id: 'local-container', title: titles['local-container'], available: localAvailable },
-          { id: 'blacksmith-testbox', title: titles['blacksmith-testbox'], available: false },
-        ] };
+        return result;
       } },
     acquire: { ...defaults, ...effectConfirmation, title: 'Acquire Crabbox lease', dangerLevel: 'writesRemote',
       inputSchema: CRABBOX_ROLE_SCHEMAS.acquireInput, resultSchema: CRABBOX_ROLE_SCHEMAS.acquireResult,
@@ -147,33 +251,37 @@ export const CRABBOX_PLUGIN = definePlugin({
       // The public native resource cannot carry that private endpoint, and a
       // changed connection must not mint another resource after a dropped reply.
       async run(input, context) {
-        if (input.launch.transport === 'direct' && input.launch.backendId !== 'local-container') return { kind: 'rejected' as const, code: 'provider_unavailable' as const };
-        if (!input.managedId || !input.bootstrapPublicKey) return { kind: 'rejected' as const, code: 'invalid_request' as const };
-        try { return await (input.launch.transport === 'direct' ? await directProvider(context) : await inspectedProvider(context)).acquire(input); }
-        catch { return { kind: 'rejected' as const, code: 'credential_unavailable' as const }; }
+        return (await import('./machine/roles.js')).acquireCrabbox(input, context, nativeProvider);
       } },
     bootstrap: { ...defaults, ...effectConfirmation, title: 'Resolve private Crabbox SSH carrier', dangerLevel: 'writesRemote',
       inputSchema: CRABBOX_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) {
-        return await (input.resource.transport === 'direct' ? await directProvider(context) : await inspectedProvider(context)).bootstrap(input);
+        return (await import('./machine/roles.js')).bootstrapCrabbox(input, context, nativeProvider);
       } },
     inspect: { ...defaults, title: 'Inspect exact Crabbox lease', dangerLevel: 'safe',
       inputSchema: CRABBOX_ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) {
-        // A bound physical identity can be checked without assuming a changed
-        // coordinator points at the resource retained by a lost acquisition.
-        if (!input.resource.nativeInstanceId) return { observedAt: context.invokedAtMs, availability: 'unavailable' as const, reason: custodyUnavailable };
-        try { return await (input.resource.transport === 'direct' ? await directProvider(context) : await inspectedProvider(context)).inspect(input.resource); }
-        catch { return { observedAt: context.invokedAtMs, availability: 'unavailable' as const, reason: 'credential_unavailable' }; }
+        return (await import('./machine/roles.js')).inspectCrabbox(input, context, nativeProvider);
       } },
     destroy: { ...defaults, ...destroyConfirmation, title: 'Release exact Crabbox lease', dangerLevel: 'destructive',
-      inputSchema: reconciliation.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+      inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {
-        const resource = 'resource' in input ? input.resource : input.nativeOperation;
-        try { return await (resource.transport === 'direct' ? await directProvider(context) : await inspectedProvider(context)).destroy(resource); }
-        catch { return { kind: 'refused' as const, code: 'credential_unavailable' }; }
+        return (await import('./machine/roles.js')).destroyCrabbox(input, context, nativeProvider);
       } },
   },
-  ui: { translations: CRABBOX_UI_TRANSLATION_BUNDLES },
+  ui: { translations: [
+    { locale: "en", resourceId: "i18n-en" },
+    { locale: "de", resourceId: "i18n-de" },
+    { locale: "ru", resourceId: "i18n-ru" },
+    { locale: "pl", resourceId: "i18n-pl" },
+    { locale: "es", resourceId: "i18n-es" },
+    { locale: "fr", resourceId: "i18n-fr" },
+    { locale: "it", resourceId: "i18n-it" },
+    { locale: "pt", resourceId: "i18n-pt" },
+    { locale: "ca", resourceId: "i18n-ca" },
+    { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+    { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+    { locale: "ja", resourceId: "i18n-ja" },
+  ] },
 });
 export const PLUGIN_MANIFEST = CRABBOX_PLUGIN.manifest;

@@ -3,10 +3,12 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { FavoriteModelSelectionV1Schema } from '@/sync/domains/models/favoriteModelSelections';
 import {
-    createProviderErrorV1,
-    ProviderConnectionIdSchema,
+    createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import {
+    ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
+import {
     type ProviderBoundModelRef,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/providers/selection/v1';
 
 import { createResolvedAgentCatalogEntryFixture } from '@/dev/testkit/fixtures/agentCatalogFixtures';
 import { renderScreen } from '@/dev/testkit';
@@ -157,9 +159,11 @@ describe('NewSessionModelSelectionContent', () => {
 
     it('opens the compact canonical picker with the popover-owned list height contract', async () => {
         captured.pickerProps = null;
+        const onOpenChange = vi.fn();
         const screen = await renderScreen(
             <NewSessionModelSelectionContent
                 presentation="compact"
+                onOpenChange={onOpenChange}
                 providerProjectionAuthoritative
                 modelOptions={[
                     { value: 'default', label: 'Use CLI settings', description: '' },
@@ -180,6 +184,7 @@ describe('NewSessionModelSelectionContent', () => {
         expect(trigger?.props.subtitle).toBeUndefined();
         expect(trigger?.props.detail).toBeUndefined();
         expect(captured.pickerProps).toBeNull();
+        expect(onOpenChange).not.toHaveBeenCalled();
 
         await screen.pressByTestIdAsync('new-session-model-dropdown-trigger');
 
@@ -190,6 +195,26 @@ describe('NewSessionModelSelectionContent', () => {
             autoFocusInputOnWeb: true,
         });
         expect(typeof requirePickerProps().onRequestClose).toBe('function');
+        expect(onOpenChange.mock.calls).toEqual([[true]]);
+        await act(async () => { requirePickerProps().onRequestClose?.(); });
+        expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+    });
+
+    it('adapts a source-aware Team selection for the wizard picker', async () => {
+        const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
+        const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 123, ref: {
+            source: 'team_resource', teamId: 'team-1', resourceId: 'resource-1',
+            expectedResourceRevision: 2, deliveryMode: 'brokered',
+            agentTargetKey: CODEX_BACKEND_ENTRY.backendTargetKey, modelId: 'team-only-model',
+        } });
+        const screen = await renderScreen(<NewSessionModelSelectionContent
+            presentation="expanded" providerProjectionAuthoritative modelOptions={[]}
+            selectedModelId="team-only-model" selectedModelSelection={selection}
+            selectedIndicatorColor="#fff" selectedBackendEntry={CODEX_BACKEND_ENTRY} onSelectModel={() => {}}
+        />);
+        const { source: _source, ...ref } = selection.ref;
+        expect(requirePickerProps().selected).toEqual({ kind: 'team_credential_provider_model', ...ref });
+        await screen.unmount();
     });
 
     it('keeps the exact Provider connection distinguishable in the closed compact summary', async () => {

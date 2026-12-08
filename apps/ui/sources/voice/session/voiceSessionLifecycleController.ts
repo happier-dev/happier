@@ -1,7 +1,10 @@
+import { getCurrentAppShellVoiceProviderActivation } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getVoiceAdapterRegistry, resolveVoiceAdapterSurfaceCapabilities } from './voiceAdapterRegistry';
+import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
+import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { storage } from '@/sync/domains/state/storage';
 import { captureVoiceAttemptRecoveryTarget } from './voiceAttemptRecoveryTarget';
-import { canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, type VoiceSessionEndReason } from './voiceSessionStore';
+import { isVoiceSessionSnapshotEqual, canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, type VoiceSessionEndReason } from './voiceSessionStore';
 import type { VoiceAdapterController, VoiceAdapterId, VoiceSessionSnapshot } from './types';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -18,9 +21,19 @@ import {
 } from '@/voice/runtime/input/VoiceCaptureAdmissionController';
 import {
     readSafeVoiceRuntimeFailureCode,
+    readSafeVoiceRuntimeFailureFacts,
     recordVoiceRuntimeFailure,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
-import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { createVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { getBundledVoiceProviderEntry } from '@/voice/registry/internalContributions';
+import { resolveVoiceConversationAdapterMachineReadiness } from '@/voice/registry/readiness';
+import { projectVoiceExecutionMachineReadiness, resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
+import { recoverVoiceExecutionMachine } from '@/voice/runtime/execution/recoverVoiceExecutionMachine';
+import { VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE, type ResolvedVoiceConfiguredAgentTarget } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
+import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
+import { playWaitingCue } from '@/voice/output/playWaitingCue';
+import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import {
     areSessionAddressesEqual,
     type SessionAddress,
@@ -41,6 +54,7 @@ export type VoiceSessionLifecycleController = Readonly<{
         exactSessionAccountScopeChanged?: boolean;
         globalBindingAuthorityChanged?: boolean;
         agentDefaultAuthorityChanged?: boolean;
+        configuredAgentTarget?: ResolvedVoiceConfiguredAgentTarget | null;
         /** False for a default-only change: speech/provider credentials are independent. */
         providerCredentialAuthorityChanged?: boolean;
     }>) => void;
@@ -59,10 +73,11 @@ export type VoiceSessionLifecycleController = Readonly<{
     ) => Promise<VoiceOutputFocusApplication>;
     stop: (sessionId: string, reason?: Exclude<VoiceSessionEndReason, { kind: 'disconnected' }>) => Promise<void>;
     subscribe: (listener: () => void) => () => void;
-    toggle: (targetSessionAddress: SessionAddress | null) => Promise<void>;
+    toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection) => Promise<void>;
 }>;
 
 type PendingAdapterSwitch = Readonly<{
+    conversationSelection?: VoiceConversationSelection;
     sourceAdapterId: string;
     sessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
@@ -82,10 +97,12 @@ type StartingAdapter = {
 };
 
 type VoiceRecoveryBinding = Readonly<{
+    conversationSelection?: VoiceConversationSelection;
     providerId: VoiceAdapterId;
     sessionId: string;
     requestedTargetSessionAddress: SessionAddress | null;
     recoveryTarget?: VoiceSessionSnapshot['recoveryTarget'];
+    failure?: VoiceMachineError;
 }>;
 
 type MuteAttemptOwner = {
@@ -98,24 +115,25 @@ type MuteAttemptOwner = {
     tail: Promise<void>;
 };
 
-function createDisconnectedSnapshot(): VoiceSessionSnapshot {
+function createDisconnectedSnapshot(micMuted?: boolean): VoiceSessionSnapshot {
     return {
         adapterId: null,
         sessionId: null,
         status: 'disconnected',
         mode: 'idle',
         canStop: false,
+        ...(micMuted === true ? { micMuted: true } : {}),
     };
 }
 
 function createUnavailableConfiguredProviderSnapshot(
     providerId: VoiceAdapterId,
     sessionId: string,
-): VoiceSessionSnapshot {
-    const failure = createVoiceMachineError({
+    failure = createVoiceMachineError({
         kind: 'service_temporarily_unavailable',
         reason: 'voice_provider_adapter_not_registered',
-    });
+    }),
+): VoiceSessionSnapshot {
     return {
         adapterId: providerId,
         sessionId,
@@ -126,6 +144,7 @@ function createUnavailableConfiguredProviderSnapshot(
         errorMessage: failure.reason,
         errorRecoveryAction: failure.recoveryAction,
         errorPresentation: failure.presentation,
+        ...(failure.failureCause ? { errorFailureCause: failure.failureCause } : {}),
     };
 }
 
@@ -162,13 +181,14 @@ function requiresCurrentUiContextToolSetReplacement(adapter: VoiceAdapterControl
     // seeds its model session once, so either tool-catalog boundary needs to
     // replace it. Local direct lacks the Agent text-turn capability, hence no
     // model-session tool catalog to retire.
-    return adapter.engineKind === 'realtime' || typeof adapter.sendTextTurn === 'function';
+    return adapter.engineKind === 'realtime' || typeof adapter.prepareTextTurn === 'function';
 }
 
 export function createVoiceSessionLifecycleController(deps?: Readonly<{
     onSyncedConversationMessages?: (address: SessionAddress, messages: readonly Message[]) => void;
     captureAdmission?: VoiceCaptureAdmissionController;
     acquireConnectivityLease?: () => () => void;
+    activateProvider?: (providerId: string) => Promise<void>;
     getRegistry?: () => ReturnType<typeof getVoiceAdapterRegistry>;
     retiringAttempt?: Promise<void>;
     cancelRetiringAttempt?: () => void;
@@ -208,6 +228,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     let heldInput: Readonly<{ sessionId: string; adapter: VoiceAdapterController; handle: VoiceHeldInput }> | null = null;
     let disposed = false;
     let disposePromise: Promise<void> | null = null;
+    let attemptTargetSnapshot: SessionAddress | null = null;
     const listeners = new Set<() => void>();
     const adapterUnsubs = new Map<VoiceAdapterController, () => void>();
     const adapterStopPromises = new Map<string, {
@@ -219,6 +240,20 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         controller: AbortController;
         failed: boolean;
     }>();
+
+    const waitingPlayback = createVoicePlaybackController();
+    const reconcileWaitingCue = () => {
+        // The visual and audible presentations consume the same actual phase.
+        // A finite cue marks entry to processing; silence never manufactures work.
+        const phase = resolveVoiceSurfaceState(publishedSnapshot);
+        const providerId = publishedSnapshot.adapterId ?? 'voice';
+        void waitingPlayback.setWaitingCue(!disposed
+            && storage.getState().settings.voice.audibleWaitingCue === true
+            && (phase === 'transcribing' || phase === 'thinking'), playWaitingCue).catch((error) => {
+                recordVoiceRuntimeFailure(providerId, 'provider_error', 'tts_failed', 'audio_playback_failed',
+                    undefined, undefined, readSafeVoiceRuntimeFailureFacts(error).failureCause);
+            });
+    };
 
     const releaseRealtimeCaptureAdmission = (match?: Readonly<{
         adapterId?: string;
@@ -306,6 +341,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         sessionId: string,
         requestedTargetSessionAddress: SessionAddress | null,
         startAttempt = createStartingAdapter(adapter, sessionId, requestedTargetSessionAddress),
+        conversationSelection?: VoiceConversationSelection,
     ): Promise<void> => {
         heldInput = null;
         const ownedSessionId = startAttempt.expectedSnapshotSessionId;
@@ -313,12 +349,39 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             resolveVoiceAdapterSurfaceCapabilities(adapter.id, storage.getState().settings.voice),
             requestedTargetSessionAddress,
         );
+        let attemptBinding: VoiceRecoveryBinding = {
+            providerId: adapter.id, sessionId: ownedSessionId,
+            requestedTargetSessionAddress, recoveryTarget, conversationSelection,
+        };
+        const canUpdateAttemptBinding = () => !disposed && startingAdapter === startAttempt
+            && recoveryBinding === attemptBinding && configuredProviderId === adapter.id
+            && getRegistry().get(adapter.id) === adapter;
+        const onAgentSelection: NonNullable<Parameters<VoiceAdapterController['start']>[0]['onAgentSelection']> = (selection) => {
+            if (!canUpdateAttemptBinding()) return;
+            attemptBinding = { ...attemptBinding,
+                recoveryTarget: captureVoiceAttemptRecoveryTarget(null, null, selection) };
+            recoveryBinding = attemptBinding;
+        };
+        const onConversationSelection = (selection: VoiceConversationSelection): void => {
+            // Binding admission alone chooses policy and exact identity. Late
+            // results cannot restore recovery after End or an authority change.
+            if (!canUpdateAttemptBinding()) return;
+            attemptBinding = { ...attemptBinding, conversationSelection: selection };
+            recoveryBinding = attemptBinding;
+            const pending = pendingAdapterSwitch;
+            if (pending?.restartForCurrentUiContextTools
+                && !pending.startRequested
+                && pending.sourceAdapterId === adapter.id
+                && pending.sessionId === ownedSessionId) {
+                pendingAdapterSwitch = { ...pending, conversationSelection: selection };
+            }
+        };
         if (adapter.engineKind !== 'realtime') {
-            recoveryBinding = { providerId: adapter.id, sessionId: ownedSessionId, requestedTargetSessionAddress, recoveryTarget };
+            recoveryBinding = attemptBinding;
             ensureAttemptConnectivityLease(adapter, ownedSessionId, requestedTargetSessionAddress);
             startingAdapter = startAttempt;
             try {
-                await adapter.start({ sessionId, requestedTargetSessionAddress });
+                await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), onConversationSelection, onAgentSelection });
                 if (getRegistry().get(adapter.id) !== adapter) {
                     // Registration withdrawal is a synchronous authority
                     // boundary. A provider that finishes setup afterwards
@@ -356,7 +419,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             throw busy;
         }
         ensureAttemptConnectivityLease(adapter, ownedSessionId, requestedTargetSessionAddress);
-        recoveryBinding = { providerId: adapter.id, sessionId: ownedSessionId, requestedTargetSessionAddress, recoveryTarget };
+        recoveryBinding = attemptBinding;
         realtimeCaptureAdmission = {
             adapter,
             adapterId: adapter.id,
@@ -366,7 +429,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         retiredAttemptStopStarted = false;
         startingAdapter = startAttempt;
         try {
-            await adapter.start({ sessionId, requestedTargetSessionAddress });
+            await adapter.start({ sessionId, requestedTargetSessionAddress, ...(conversationSelection ? { conversationSelection } : {}), onConversationSelection });
             if (getRegistry().get(adapter.id) !== adapter) {
                 await stopAdapter(adapter, ownedSessionId);
                 return;
@@ -628,6 +691,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             return createUnavailableConfiguredProviderSnapshot(
                 unavailable.providerId,
                 unavailable.sessionId,
+                unavailable.failure,
             );
         }
 
@@ -638,15 +702,19 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         // lingering error) hijack the published session. Keep the configured
         // provider's error-bearing disconnected projection so recoverable
         // failures such as microphone denial remain visible after teardown.
-        const preferred = snapshots.find(
+        const configured = snapshots.find(
             (snapshot) => snapshot.adapterId === configuredProviderId
-                && (snapshot.status !== 'disconnected' || Boolean(snapshot.errorCode?.trim()))
                 && !(
                     snapshot.adapterId === suppressedTerminalFailureAdapterId
                     && canDismissVoiceSessionFailedAttempt(snapshot)
                 ),
         );
-        return preferred ?? createDisconnectedSnapshot();
+        if (!configured || (configured.status === 'disconnected' && !configured.errorCode?.trim())) {
+            // End releases the adapter and controls while preserving the
+            // runtime's final mute readback. A fresh Start owns its own mute.
+            return createDisconnectedSnapshot(configured?.micMuted);
+        }
+        return configured;
     };
 
     const reconcilePendingSwitch = () => {
@@ -678,6 +746,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 }
                 pendingAdapterSwitch = {
                     sourceAdapterId: targetAdapter.id,
+                    conversationSelection: recoveryBinding?.conversationSelection,
                     sessionId: pending.sessionId,
                     requestedTargetSessionAddress: pending.requestedTargetSessionAddress,
                     targetAdapterId: targetAdapter.id,
@@ -725,6 +794,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             const targetAdapter = getRegistry().get(targetAdapterId);
             if (!targetAdapter) {
                 pendingAdapterSwitch = null;
+                // The source has completed Stop. Admit the missing handoff leaf
+                // through the same activation and connecting projection as Start.
+                void startConfiguredAdapter(
+                    pending.requestedTargetSessionAddress,
+                    targetAdapterId === pending.sourceAdapterId ? pending.conversationSelection : undefined,
+                ).catch(() => {}).finally(() => { publishSnapshot(); });
                 return;
             }
 
@@ -742,6 +817,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 targetAdapter,
                 pending.sessionId,
                 pending.requestedTargetSessionAddress,
+                undefined,
+                targetAdapterId === pending.sourceAdapterId ? pending.conversationSelection : undefined,
             )
                 .catch(() => {
                     // A failed target start must not leave a dangling pending
@@ -869,7 +946,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 });
             }
         }
-        emitChange();
+        if (isVoiceSessionSnapshotEqual(previousSnapshot, publishedSnapshot)) {
+            publishedSnapshot = previousSnapshot;
+        } else {
+            reconcileWaitingCue();
+            emitChange();
+        }
         reconcilePendingSwitch();
         return publishedSnapshot;
     };
@@ -930,10 +1012,38 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return null;
     };
 
-    const startConfiguredAdapter = async (requestedTargetSessionAddress: SessionAddress | null): Promise<void> => {
+    const startConfiguredAdapter = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection): Promise<void> => {
         const sessionId = requestedTargetSessionAddress?.sessionId ?? '';
-        const adapter = resolveConfiguredAdapter();
-        if (!adapter) {
+        let adapter = resolveConfiguredAdapter();
+        const providerId = configuredProviderId;
+        const machine = !adapter ? resolveVoiceExecutionMachineSelectionFromState(storage.getState()) : null;
+        const readiness = machine && providerId && providerId !== 'off'
+            ? resolveVoiceConversationAdapterMachineReadiness({
+                entry: createDefaultVoiceProviderRegistry().get(providerId) ?? getBundledVoiceProviderEntry(providerId),
+                role: 'realtime_conversation',
+                executionMachine: projectVoiceExecutionMachineReadiness(machine.kind, machine.kind === 'none' ? null : machine.machineId),
+            }) : null;
+        let failure = readiness ? createVoiceMachineError({
+            kind: readiness.recoveryAction === 'select_execution_machine' ? 'execution_machine_unavailable' : 'service_temporarily_unavailable',
+            reason: readiness.code,
+        }) : undefined;
+        const activation = !failure && !adapter && providerId && providerId !== 'off'
+            ? getCurrentAppShellVoiceProviderActivation(providerId) ?? deps?.activateProvider?.(providerId) : null;
+        if (activation && providerId && providerId !== 'off') {
+            const request: VoiceRecoveryBinding = { providerId, conversationSelection,
+                sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID, requestedTargetSessionAddress };
+            pendingStart = request;
+            publishSnapshot();
+            try {
+                await activation;
+            } catch {
+                failure = createVoiceMachineError({ kind: 'service_temporarily_unavailable', reason: 'voice_provider_adapter_not_registered' });
+            }
+            if (disposed || pendingStart !== request || configuredProviderId !== providerId) return;
+            pendingStart = null;
+            adapter = resolveConfiguredAdapter();
+        }
+        if (failure || !adapter) {
             /*
              * A selected provider whose adapter is absent from the registry —
              * withdrawn while its plugin projection re-installs, or never
@@ -942,12 +1052,16 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
              */
             if (configuredProviderId !== null && configuredProviderId !== 'off') {
                 const unavailable: VoiceRecoveryBinding = {
+                    conversationSelection,
                     providerId: configuredProviderId,
                     sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID,
                     requestedTargetSessionAddress,
+                    failure,
                 };
                 if (
                     recoveryBinding?.providerId === unavailable.providerId
+                    && recoveryBinding.failure?.reason === failure?.reason
+                    && recoveryBinding.conversationSelection === conversationSelection
                     && recoveryBinding.sessionId === unavailable.sessionId
                     && (
                         recoveryBinding.requestedTargetSessionAddress
@@ -964,8 +1078,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 recordVoiceRuntimeFailure(
                     configuredProviderId,
                     'unstarted',
-                    'adapter_unavailable',
-                    'voice_provider_adapter_not_registered',
+                    failure?.kind ?? 'adapter_unavailable',
+                    failure?.reason ?? 'voice_provider_adapter_not_registered',
                 );
                 publishSnapshot();
             }
@@ -976,7 +1090,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
         const startAttempt = createStartingAdapter(adapter, sessionId, requestedTargetSessionAddress);
         try {
-            await startAdapter(adapter, sessionId, requestedTargetSessionAddress, startAttempt);
+            await startAdapter(adapter, sessionId, requestedTargetSessionAddress, startAttempt, conversationSelection);
         } catch (error) {
             const settledSnapshot = publishedSnapshot;
             const isCurrentPublishedFailure = configuredProviderId === adapter.id
@@ -1024,7 +1138,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return true;
     };
 
-    const toggle = async (requestedTargetSessionAddress: SessionAddress | null): Promise<void> => {
+    const toggle = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection): Promise<void> => {
         if (disposed || cancelPendingStart()) return;
         retirementFailure = null;
         const retiringStops = [...adapterStopPromises.values()].filter((stop) => stop.retireAttempt)
@@ -1035,6 +1149,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (retiringStops.length > 0) {
             if (configuredProviderId === null || configuredProviderId === 'off') return;
             const request = {
+                conversationSelection,
                 providerId: configuredProviderId,
                 sessionId: requestedTargetSessionAddress?.sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID,
                 requestedTargetSessionAddress,
@@ -1046,7 +1161,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 await Promise.all(retiringStops);
                 if (disposed || pendingStart !== request) return;
                 pendingStart = null;
-                await startConfiguredAdapter(request.requestedTargetSessionAddress);
+                await startConfiguredAdapter(request.requestedTargetSessionAddress, request.conversationSelection);
             } catch (error) {
                 if (disposed || configuredProviderId !== request.providerId
                     || (pendingStart !== request && recoveryBinding !== request)) return;
@@ -1055,13 +1170,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 // Cancelling a local cleanup wait is plain idle. A typed RPC
                 // refusal still means the preceding Stop was not acknowledged.
                 if (isAbortError(error) && failureCode === null) return;
-                const failure = createVoiceMachineError({ kind: 'service_temporarily_unavailable', reason: 'voice_previous_session_stop_failed' });
-                retirementFailure = { adapterId: request.providerId, sessionId: request.sessionId,
-                    status: 'error', mode: 'idle', canStop: false,
-                    errorCode: failure.kind, errorMessage: failure.reason,
-                    errorRecoveryAction: failure.recoveryAction, errorPresentation: failure.presentation };
+                const failure = createVoiceMachineError({ kind: 'service_temporarily_unavailable', reason: 'voice_previous_session_stop_failed', cause: error });
+                retirementFailure = createUnavailableConfiguredProviderSnapshot(request.providerId, request.sessionId, failure);
                 recordVoiceRuntimeFailure(request.providerId, 'unstarted', 'service_temporarily_unavailable',
-                    failureCode ?? 'voice_previous_session_stop_failed');
+                    failureCode ?? 'voice_previous_session_stop_failed', undefined, undefined, failure.failureCause);
             } finally {
                 if (pendingStart === request) pendingStart = null;
                 publishSnapshot();
@@ -1085,9 +1197,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             await endAdapterAttempt(pendingStartAttempt.adapter, pendingStartAttempt.sessionId);
             return;
         }
-        await startConfiguredAdapter(requestedTargetSessionAddress);
+        await startConfiguredAdapter(requestedTargetSessionAddress, conversationSelection);
     };
     refreshAdapterSubscriptions();
+    const unsubscribeWaitingPreference = storage.subscribe(reconcileWaitingCue, { settings: ['voice'] });
     const unsubscribeRegistry = getRegistry().subscribe?.(() => {
         refreshAdapterSubscriptions();
         const withdrawnStart = startingAdapter;
@@ -1165,6 +1278,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 });
             }
             disposed = true;
+            unsubscribeWaitingPreference();
+            waitingPlayback.interrupt();
             recoveryBinding = null;
             muteAttemptOwner = null;
             heldInput = null;
@@ -1201,10 +1316,18 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         },
         getSnapshot: () => publishedSnapshot,
         getAttemptTargetSessionAddress: () => {
-            if (pendingStart) return pendingStart.requestedTargetSessionAddress;
-            return startingAdapter?.requestedTargetSessionAddress
+            const binding = publishedSnapshot.sessionId ? resolveVoiceBindingBySessionId({
+                sessionId: publishedSnapshot.sessionId,
+                adapterId: publishedSnapshot.adapterId,
+            }) : null;
+            const target = pendingStart ? pendingStart.requestedTargetSessionAddress
+                : binding ? binding.targetSessionAddress
+                : startingAdapter?.requestedTargetSessionAddress
                 ?? attemptConnectivityLease?.requestedTargetSessionAddress
                 ?? recoveryBinding?.requestedTargetSessionAddress ?? null;
+            // Binding resolution normalizes addresses; external-store readers need a stable snapshot.
+            if (!areSessionAddressesEqual(attemptTargetSnapshot, target)) attemptTargetSnapshot = target;
+            return attemptTargetSnapshot;
         },
         getConfiguredProviderId: () => configuredProviderId,
         interrupt: async (sessionId) => {
@@ -1315,7 +1438,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 && publishedSnapshot.errorMessage === 'agent_signed_out';
             const providerAuthRepaired = options?.providerCredentialAuthorityChanged !== false
                 && isTerminalProviderAuthFailure(publishedSnapshot);
-            if (!providerAuthRepaired && !fixedAgentAuthRepaired) return;
+            const agentSelectionRepaired = options?.configuredAgentTarget?.ok === true
+                && publishedSnapshot.adapterId === 'local_conversation'
+                && canDismissVoiceSessionFailedAttempt(publishedSnapshot)
+                && publishedSnapshot.errorCode === 'provider_setup_required'
+                && publishedSnapshot.errorMessage?.toLowerCase() === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE;
+            if (!providerAuthRepaired && !fixedAgentAuthRepaired && !agentSelectionRepaired) return;
             suppressedTerminalFailureAdapterId = publishedSnapshot.adapterId;
             publishSnapshot();
         },
@@ -1332,13 +1460,11 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             adapter.sendContextUpdate({ sessionId, update });
         },
         setConfiguredProviderId: (providerId) => {
-            if (disposed) return;
-            if (providerId !== configuredProviderId) {
-                cancelPendingStart();
-                retirementFailure = null;
-                suppressedTerminalFailureAdapterId = null;
-                recoveryBinding = null;
-            }
+            if (disposed || providerId === configuredProviderId) return;
+            cancelPendingStart();
+            retirementFailure = null;
+            suppressedTerminalFailureAdapterId = null;
+            recoveryBinding = null;
             configuredProviderId = providerId;
             publishSnapshot();
         },
@@ -1397,6 +1523,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
              */
             pendingAdapterSwitch = {
                 sourceAdapterId: owned.adapter.id,
+                conversationSelection: recoveryBinding?.conversationSelection,
                 sessionId: owned.snapshot.sessionId,
                 requestedTargetSessionAddress:
                     attemptConnectivityLease?.adapter === owned.adapter
@@ -1499,9 +1626,15 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             }
             const binding = recoveryBinding;
             if (!binding || binding.providerId !== configuredProviderId) return;
+            // Only Machine admission failures populate this binding's failure;
+            // provider/adapter retries keep their own recovery path.
+            if (binding.failure?.recoveryAction === 'retry') {
+                await recoverVoiceExecutionMachine();
+                if (disposed || recoveryBinding !== binding) return;
+            }
             // The recovery surface's session id is a navigation hint, not
             // authority to retarget the failed attempt or change its Home.
-            await toggle(binding.requestedTargetSessionAddress);
+            await toggle(binding.requestedTargetSessionAddress, binding.conversationSelection);
         },
         setOutputFocusState: async (sessionId, state) => {
             if (disposed) return 'unsupported';

@@ -1,5 +1,11 @@
-import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import type { ServerFetchOptions } from '@/sync/http/client';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { z } from 'zod/mini';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { requestHomeDomain, type HomeDomainResult } from '@/sync/api/home/homeServerActionTransport';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -12,7 +18,8 @@ import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
 const selectedReads = createScopedBatchResolutionSingleFlight<MachinePublishedRowV1 | null>();
-const censusReads = createScopedResolutionSingleFlight<readonly FetchedMachineRow[]>();
+type MachineCensus = Readonly<{ rows: readonly FetchedMachineRow[] | null; validator: string | null }>;
+const censusReads = createScopedResolutionSingleFlight<MachineCensus>();
 const explicitReads = createScopedResolutionSingleFlight<unknown>();
 
 function machineRowTimeoutError() {
@@ -77,6 +84,7 @@ function assertMachineReadResponse(response: Response): void {
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
     signal?: AbortSignal;
+    projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 | typeof MACHINE_PREPARED_BIRTH_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
     fresh?: boolean;
 }>;
@@ -84,7 +92,8 @@ type MachineRowsReadOptions = Readonly<{
 /** Register the exact captured binding before awaiting Machine-specific preparation. */
 export function prepareMachineRows(params: MachineRowsReadOptions) {
     const transportKey = params.readTransport.key;
-    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey]), {
+    const projection = params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
+    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection]), {
         scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh,
     });
     return {
@@ -92,7 +101,7 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
         async read(machineIds: readonly string[], signal?: AbortSignal): Promise<ReadonlyMap<string, MachinePublishedRowV1 | null>> {
             try {
                 return await reservation.run(machineIds,
-                    (ids, sharedSignal) => readMachineRowsBatch(params.readTransport, ids, sharedSignal), signal);
+                    (ids, sharedSignal) => readMachineRowsBatch(params, ids, sharedSignal), signal);
             } finally { reservation.release(); }
         },
     };
@@ -100,11 +109,28 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
-export async function readMachineRows(params: MachineRowsReadOptions & Readonly<{ machineIds: readonly string[] }>): Promise<ReadonlyMap<string, MachinePublishedRowV1 | null>> {
-    return await prepareMachineRows(params).read(params.machineIds);
+type MachineRowsRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
+type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection'> & (
+    Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
+    | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
+);
+
+export async function readMachineRows(params: MachineRowsSource & Readonly<{ machineIds: readonly string[]; signal?: AbortSignal; fresh?: boolean }>): Promise<ReadonlyMap<string, MachinePublishedRowV1 | null>> {
+    if (params.readTransport) {
+        return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
+    }
+    // A request-only carrier proves equivalence for the same callable and exact selection.
+    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds]);
+    return await selectedReads.run(key, params.machineIds, (ids, signal) => readMachineRowsBatch(params, ids, signal),
+        { scope: params.request, signal: params.signal, fresh: params.fresh });
 }
 
-async function readMachineRowsBatch(readTransport: CapturedServerReadTransport, ids: readonly string[], signal: AbortSignal) {
+const REQUEST_ORIGIN = {
+    owner: 'machine-rows', purpose: 'read-machine-rows',
+    callSite: 'sync/api/machines/machineRowsApi.ts#readMachineRowsBatch',
+} satisfies RequestOriginDeclaration;
+
+async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly string[], signal?: AbortSignal) {
     const emptyBody = { machineIds: [] as string[] };
     const batches: string[][] = [];
     let budget = createServerHttpRequestBodyItemBudgetV1(emptyBody);
@@ -123,12 +149,18 @@ async function readMachineRowsBatch(readTransport: CapturedServerReadTransport, 
     const result = new Map<string, MachinePublishedRowV1 | null>();
     for (const machineIds of batches) {
         const input = MachineReadBatchRequestV1Schema.parse({ machineIds });
-        const body = await readTransport.read('/v1/machines/read-batch', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
-        }, undefined, async response => {
+        const init = {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Accept: source.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1 },
+            body: JSON.stringify(input), signal,
+        };
+        const consume = async (response: Response) => {
             assertMachineReadResponse(response);
             return MachineReadBatchResponseV1Schema.parse(await response.json());
-        });
+        };
+        const body = source.readTransport
+            ? await source.readTransport.read('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }, consume)
+            // Request-only API-token/embed Accounts have no shared read transport.
+            : await consume(await source.request!('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }));
         const expected = new Set(machineIds);
         for (const row of body.results) {
             if (!expected.delete(row.machineId) || (row.status === 'found' && row.machine.id !== row.machineId)) {
@@ -148,21 +180,52 @@ export async function readMachineCensus(params: Readonly<{
     headers: HeadersInit;
     signal?: AbortSignal;
     fresh?: boolean;
-}>): Promise<readonly FetchedMachineRow[]> {
-    const path = '/v1/machines?includeRevoked=true';
-    const consume = async (response: Response) => {
+    validator?: string;
+    compactRevoked?: true;
+    daemonStateScope?: 'active';
+}>): Promise<MachineCensus> {
+    const query = new URLSearchParams({ includeRevoked: 'true' });
+    if (params.compactRevoked) query.set('revokedProjection', 'compact');
+    if (params.daemonStateScope) query.set('daemonStateScope', params.daemonStateScope);
+    const path = `/v1/machines?${query}`;
+    const consume = async (response: Response): Promise<MachineCensus> => {
+        if (response.status === 304 && params.validator) return { rows: null, validator: params.validator };
         assertMachineReadResponse(response);
         // Incumbent census admission/opening validates these rows. This owner
         // shares only the physical observation, never a decrypted authority.
-        return await response.json() as FetchedMachineRow[];
+        const rows = await response.json() as FetchedMachineRow[];
+        return { validator: response.headers.get('ETag'), rows: rows.map(({
+            presenceTransitions, historicalContentOmitted: _clientState, ...row
+        }): FetchedMachineRow => {
+            // Full rows always have metadata, including when content is withheld.
+            const machine = params.compactRevoked && row.revokedAt != null && !Object.hasOwn(row, 'metadata')
+                ? { ...row, metadata: null, daemonState: null, historicalContentOmitted: true as const }
+                : row;
+            if (presenceTransitions === undefined) return machine;
+            if (presenceTransitions === null) return { ...machine, presenceTransitions };
+            const parsed = MachinePresenceTransitionsV1Schema.safeParse(presenceTransitions);
+            return parsed.success ? { ...machine, presenceTransitions: parsed.data } : machine;
+        }) };
     };
-    if (!params.readTransport) return consume(await params.request(path, { headers: params.headers, signal: params.signal }));
     const headers = new Headers(params.headers);
+    headers.set('Accept', MACHINE_PRESENCE_EVENTS_PROJECTION_V1);
+    if (params.validator) headers.set('If-None-Match', params.validator);
+    if (!params.readTransport) return consume(await params.request(path, { headers, signal: params.signal }));
     headers.delete('Authorization');
     const transportKey = params.readTransport.key;
-    return censusReads.run(JSON.stringify(['machine-census-include-revoked-v1', transportKey]), signal => params.readTransport!.read(path,
+    return censusReads.run(JSON.stringify(['machine-census-include-revoked-v1', path, transportKey, params.validator]), signal => params.readTransport!.read(path,
         { method: 'GET', headers, signal }, undefined, consume),
     { scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh });
+}
+
+/** Team discovery is an authoritative server query, separate from the Account census. */
+export function readTeamSharedMachineRows(params: Readonly<{
+    scope: ServerAccountScope; sharedWithTeamId: string; signal?: AbortSignal;
+}>): Promise<HomeDomainResult<readonly MachinePublishedRowV1[]>> {
+    return requestHomeDomain({ scope: params.scope,
+        path: `/v1/machines?sharedWithTeamId=${encodeURIComponent(params.sharedWithTeamId)}&daemonStateScope=active`,
+        method: 'GET', input: undefined, schema: z.array(MachinePublishedRowWireV1Schema),
+        effect: 'read', signal: params.signal });
 }
 
 export function resetMachineRowReadsForTests(): void {

@@ -1,9 +1,11 @@
 import { assertPluginProjectionFamilyIdsV2, listPluginProjectionFamilyIdsV2 } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { PluginProjectedFamilyV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import type { PluginContributionCatalogEntryV2, PluginMachineExecutionOriginV1, PluginProjectedFamilyEntryV2, PluginProjectedFamilyV2 } from '@happier-dev/protocol';
+import type { PluginContributionCatalogEntryV2, PluginMachineExecutionOriginV1, PluginProjectedFamilyEntryV2, PluginProjectedFamilyV2, PluginProjectionBrandAssetV2 } from '@happier-dev/protocol';
 
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import { isHostOwnedManagedDependency } from '@/plugins/projection/registry/managedDependencyExecutables';
+import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 
 export type PluginProjectionFamilyContextV2 = Readonly<{
     registry: ResolvedContributionRegistry;
@@ -31,6 +33,10 @@ export type PluginProjectionFamilyContextV2 = Readonly<{
      * narrowing", which is the shape an older client receives.
      */
     requestedLocale?: string;
+    /** Exact cold recipe demand; [] selects no declaration bodies. */
+    machineRecipeRefs?: readonly MachineRecipeReferenceV1[];
+    /** Existing Resource owner fact, read only for plugins in this family's demand. */
+    readPluginBrandAsset?: (pluginId: string) => PluginProjectionBrandAssetV2 | undefined;
     /** Invalid wire entries are omitted; the describe owner publishes their attributed diagnostics. */
     onInvalidEntry?: (failure: Readonly<{
         family: string;
@@ -64,20 +70,50 @@ export function definePluginProjectionFamilyCatalogV2(
     return Object.freeze(familyIds.map((family) => descriptorsByFamily.get(family)!));
 }
 
+type ProjectedFamilySchemaInfo = Readonly<{
+    entrySchema: (typeof PluginProjectedFamilyV2Schema._zod.def.options)[number]['shape']['entriesById']['_zod']['def']['innerType']['_zod']['def']['valueType'];
+    carriesOccurrence: boolean;
+}>;
+
+let projectedFamilySchemasByName: ReadonlyMap<string, ProjectedFamilySchemaInfo> | null = null;
+
+function resolveProjectedFamilySchemaInfo(family: string): ProjectedFamilySchemaInfo {
+    if (!projectedFamilySchemasByName) {
+        const indexed = new Map<string, ProjectedFamilySchemaInfo>();
+        for (const schema of PluginProjectedFamilyV2Schema._zod.def.options) {
+            const entrySchema = schema.shape.entriesById._zod.def.innerType._zod.def.valueType;
+            // Closed cold descriptors omit occurrences; existing union families keep their runtime custody.
+            const carriesOccurrence = !('shape' in entrySchema) || 'occurrenceId' in entrySchema.shape;
+            const info: ProjectedFamilySchemaInfo = { entrySchema, carriesOccurrence };
+            for (const familyName of schema.shape.family._zod.def.values) {
+                indexed.set(familyName, info);
+            }
+        }
+        projectedFamilySchemasByName = indexed;
+    }
+    const info = projectedFamilySchemasByName.get(family);
+    if (!info) throw new Error(`Missing canonical schema for projection family '${family}'`);
+    return info;
+}
+
 function freezeProjectedFamilyV2<Family extends PluginProjectedFamilyV2>(
     projected: Family,
-    occurrenceIdsByPluginId: ResolvedContributionRegistry['occurrenceIdsByPluginId'],
+    registry: ResolvedContributionRegistry,
     onInvalidEntry: PluginProjectionFamilyContextV2['onInvalidEntry'],
 ): Family {
-    const familySchema = PluginProjectedFamilyV2Schema._zod.def.options.find((schema) => (
-        schema.shape.family._zod.def.values.some((family) => family === projected.family)
-    ));
-    if (!familySchema) throw new Error(`Missing canonical schema for projection family '${projected.family}'`);
-    const entrySchema = familySchema.shape.entriesById._zod.def.innerType._zod.def.valueType;
+    const { entrySchema, carriesOccurrence } = resolveProjectedFamilySchemaInfo(projected.family);
+    const hostOwnedInstallableIds = projected.family === 'managedDependencies'
+        ? new Set((registry.managedDependencies ?? []).flatMap((contribution) => (
+            isHostOwnedManagedDependency(contribution) && 'key' in contribution.definition
+                ? [contribution.definition.key]
+                : []
+        )))
+        : undefined;
     const entriesById = Object.fromEntries(Object.entries(projected.entriesById).flatMap(([entryId, entry]) => {
         const pluginId = typeof entry.pluginId === 'string' ? entry.pluginId : null;
-        const occurrenceId = pluginId ? occurrenceIdsByPluginId?.[pluginId] : undefined;
-        if (pluginId && !occurrenceId) return [];
+        const hasRuntimeOwner = pluginId && !hostOwnedInstallableIds?.has(entryId);
+        const occurrenceId = carriesOccurrence && hasRuntimeOwner && pluginId ? registry.occurrenceIdsByPluginId?.[pluginId] : undefined;
+        if (carriesOccurrence && hasRuntimeOwner && !occurrenceId) return [];
         const stampedEntry = occurrenceId ? Object.freeze({ ...entry, occurrenceId }) : entry;
         const parsed = entrySchema.safeParse(stampedEntry);
         if (!parsed.success) {
@@ -108,7 +144,7 @@ export function buildPluginProjectionFamilyV2<Family extends PluginProjectedFami
     if (projected.family !== descriptor.family) {
         throw new Error(`Plugin projection family descriptor '${descriptor.family}' returned '${projected.family}'`);
     }
-    return freezeProjectedFamilyV2(projected, context.registry.occurrenceIdsByPluginId, context.onInvalidEntry);
+    return freezeProjectedFamilyV2(projected, context.registry, context.onInvalidEntry);
 }
 
 export function buildPluginProjectionFamiliesByIdV2(

@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readAgentStartupFailureCode, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 
 import { readProviderSessionIdSessionState } from '@happier-dev/agents';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -14,7 +16,6 @@ import {
     type NativeForkSource,
     type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
-import { isAmbiguousSpawnSessionFailure } from '@/session/shared/spawnNonce';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 
 import {
@@ -36,6 +37,9 @@ import type {
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
 import { prepareManagedForkDirectory } from './prepareManagedForkDirectory';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { readTeamCredentialLaunchFailureCode } from '@/session/services/sessionTeamCredentialLaunchError';
 
 function areNativeForkTargetsEquivalent(
     attested: Extract<
@@ -143,10 +147,11 @@ export async function attemptNativeForkOpen(params: Readonly<{
         target = Object.freeze(resolved);
     }
 
+    const managedDirectory = prepareManagedForkDirectory(params);
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,
         providerSessionId,
-        cwd: params.directory,
+        cwd: managedDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace?.rootPath ?? params.directory,
         ...(target ? { target } : {}),
     });
     const inheritedForkOverrides = createConnectedServiceForkLaunchContext({
@@ -162,14 +167,22 @@ export async function attemptNativeForkOpen(params: Readonly<{
         nativeForkSource,
         ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
         ...inheritedForkOverrides.spawn,
-        ...prepareManagedForkDirectory(params),
+        ...managedDirectory,
     } satisfies SpawnSessionOptions);
 
-    if (isAmbiguousSpawnSessionFailure(result)) {
+    if (result.type === 'error') {
+        const failure = projectSessionSpawnFailure({ ...result, agentId: params.forkBackendResolution.agentHintAgentId });
+        if (failure.code === 'spawn_failed' && failure.launchError
+            && (readTeamCredentialLaunchFailureCode(failure.launchError.code)
+                ?? readAgentStartupFailureCode(failure.launchError.code))) {
+            return { ok: false, errorCode: failure.launchError.code, errorMessage: failure.launchError.message,
+                ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}) };
+        }
         return {
             ok: false,
             errorCode: result.errorCode,
             errorMessage: result.errorMessage,
+            ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}),
         };
     }
     if (result.type !== 'success' || !result.sessionId) {
@@ -190,6 +203,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
 
     const childSessionId = result.sessionId;
     let expectedTrackedRunner: ExactTrackedRunnerStopWitness | undefined;
+    let launchError: SessionSpawnLaunchErrorV1 | undefined;
     const requestId = typeof params.requestId === 'string'
         && params.requestId.trim().length > 0
         ? params.requestId.trim()
@@ -213,7 +227,19 @@ export async function attemptNativeForkOpen(params: Readonly<{
                 errorMessage: 'Native fork outcome is unknown. Check the existing child session before retrying.',
             };
         }
-        if (openAttestation.status === 'runner_exited') {
+        if (openAttestation.status === 'runner_exited' || openAttestation.status === 'construction_failed') {
+            if (openAttestation.status === 'construction_failed') expectedTrackedRunner = openAttestation.expectedTrackedRunner;
+            const failure = openAttestation.status === 'construction_failed' ? openAttestation.failure : openAttestation;
+            if (failure.code) {
+                const message = readSessionStartupFailurePreview(failure.code,
+                    resolveAgentDisplayTitle(params.forkBackendResolution.agentHintAgentId), failure.failureCause)
+                    ?? (openAttestation.status === 'construction_failed'
+                        ? 'Child native Session construction failed'
+                        : 'Child runner exited before native fork open attestation');
+                launchError = { kind: 'launch_error', code: failure.code, message,
+                    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}) };
+                throw new Error(message);
+            }
             throw new Error('Child runner exited before native fork open attestation');
         }
         if (openAttestation.status === 'refused') {
@@ -235,6 +261,7 @@ export async function attemptNativeForkOpen(params: Readonly<{
         await updateSessionMetadataWithRetry({
             token: params.credentials.token,
             credentials: params.credentials,
+            currentness: { signal: params.signal },
             sessionId: childSessionId,
             rawSession: childRaw,
             updater: (metadata) => ({
@@ -261,7 +288,6 @@ export async function attemptNativeForkOpen(params: Readonly<{
                     },
                 },
             }),
-            maxAttempts: 6,
         });
     } catch (error) {
         if (
@@ -289,7 +315,8 @@ export async function attemptNativeForkOpen(params: Readonly<{
         }
         return {
             ok: false,
-            errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            errorCode: launchError?.code ?? SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            ...(launchError ? { errorDetail: launchError } : {}),
             errorMessage: error instanceof Error
                 ? error.message
                 : 'Failed to load native fork child session metadata',

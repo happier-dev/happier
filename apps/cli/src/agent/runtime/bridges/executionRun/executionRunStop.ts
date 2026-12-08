@@ -2,9 +2,33 @@ import type { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
-import { settleExecutionRunController } from './settleExecutionRunController';
+import { isExecutionRunControllerCurrent, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
+
+type ExecutionRunStopResult = {
+  ok: boolean;
+  status?: Exclude<ExecutionRunState['status'], 'running'>;
+  errorCode?: string;
+  error?: string;
+};
+
+function readStoppedRunResult(run: ExecutionRunState | undefined): ExecutionRunStopResult {
+  if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
+  if (run.status === 'running') {
+    return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run changed during Stop' };
+  }
+  return { ok: true, status: run.status };
+}
+
+async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt?: Promise<void>): Promise<ExecutionRunStopResult> {
+  try {
+    await attempt;
+    return result;
+  } catch {
+    return { ok: false, errorCode: 'execution_run_stop_unavailable', error: 'Run Agent process exit could not be verified' };
+  }
+}
 
 export async function stopExecutionRun(args: Readonly<{
   runId: string;
@@ -13,13 +37,28 @@ export async function stopExecutionRun(args: Readonly<{
   voiceAgentManager: VoiceAgentManager;
   getNowMs: () => number;
   finishRun: FinishExecutionRun;
+  closeQuestions?: (run: ExecutionRunState, controller: ExecutionRunController | undefined) => Promise<void>;
   onPublicStateUpdated?: (runId: string) => void;
-}>): Promise<{ ok: boolean; errorCode?: string; error?: string }> {
+  onStopped?: (run: ExecutionRunState) => Promise<void>;
+}>): Promise<ExecutionRunStopResult> {
   const run = args.runs.get(args.runId);
-  if (!run) return { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
-  if (run.status !== 'running') return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   const ctrl = args.controllers.get(args.runId);
+  const stopOwnedProcesses = (controller?: ExecutionRunController) => controller
+    ? requestExecutionRunOwnedProcessStop({ runId: args.runId, controller, controllers: args.controllers })
+    : undefined;
+  if (!run) return readStoppedRunResult(run);
+  if (run.status !== 'running') return await verifyStoppedRunProcesses(readStoppedRunResult(run), stopOwnedProcesses(ctrl));
   if (ctrl) {
+    if (ctrl.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed') {
+      // Completed input publication still owns the transcript until the existing
+      // host barrier drains. The Stop cleanup below still handles barrier failure.
+      await readExecutionRunControllerHostBarrier(ctrl)?.catch(() => undefined);
+      if (!isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl, controllers: args.controllers })) {
+        const current = args.controllers.get(args.runId);
+        return await verifyStoppedRunProcesses(readStoppedRunResult(args.runs.get(args.runId)),
+          current === ctrl ? stopOwnedProcesses(ctrl) : undefined);
+      }
+    }
     // Read the exact-input occurrence before cancellation revokes a retained
     // Run's live witness; it labels the cancelled turn retained below.
     const occurrenceId = projectExecutionRunInputTurns({
@@ -59,6 +98,14 @@ export async function stopExecutionRun(args: Readonly<{
     })().catch(() => {
       // Best effort: synchronous throws and async rejections are absorbed here.
     });
+  } else if (run.inputTurns?.current?.state === 'active') {
+    // A retained Run can outlive its controller. Stop is the host's terminal
+    // fact for that input too; otherwise the saved active witness survives the
+    // cancelled Run and its Workflow keeps waiting for a turn that cannot run.
+    const { current, ...turns } = run.inputTurns;
+    args.runs.set(args.runId, { ...run, inputTurns: {
+      ...turns, last: { ...current, state: 'cancelled' },
+    } });
   }
 
   const finishedAtMs = args.getNowMs();
@@ -74,7 +121,11 @@ export async function stopExecutionRun(args: Readonly<{
     finishedAtMs,
   };
 
+  let processStop: Promise<void> | undefined;
   try {
+    // The durable question may outlive its native waiter. Settle it while
+    // the exact input still owns its request store.
+    await args.closeQuestions?.(run, ctrl);
     if (ctrl?.kind === 'backend') {
       const pendingWorkflowFacts = readExecutionRunControllerHostBarrier(ctrl);
       if (pendingWorkflowFacts) await pendingWorkflowFacts;
@@ -82,13 +133,17 @@ export async function stopExecutionRun(args: Readonly<{
     await args.finishRun(args.runId, { status: 'cancelled', summary: 'Cancelled', finishedAtMs }, { output });
   } finally {
     if (ctrl) {
-      await settleExecutionRunController({
+      const settlement = settleExecutionRunController({
         runId: args.runId,
         controller: ctrl,
         controllers: args.controllers,
       });
+      processStop = stopOwnedProcesses(ctrl);
+      await settlement;
       args.onPublicStateUpdated?.(args.runId);
     }
   }
-  return { ok: true };
+  const result = readStoppedRunResult(args.runs.get(args.runId));
+  if (result.status === 'cancelled') await args.onStopped?.(run);
+  return await verifyStoppedRunProcesses(result, processStop);
 }

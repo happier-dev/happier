@@ -1,6 +1,6 @@
-import * as zMini from 'zod/mini';
+import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { PluginDiagnosticDataV1Schema } from '../../daemon/pluginContributionIntrospection.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
@@ -177,24 +177,24 @@ const PluginSessionHookSemanticTargetFieldsV1 = {
   agent: BoundedPluginContributionIdentityV1Schema,
 } as const;
 
-/**
- * Canonical Action input. Machine routing is host authority and is present only
- * on the released daemon RPC carrier above.
- */
+/** Status may name a Machine explicitly. The executing host still owns Machine admission. */
 export const PluginSessionHookStatusActionInputV1Schema = lazyZodSchema(() => z.discriminatedUnion(
   'intent',
   [
     z.strictObject({
+      machineId: z.optional(BoundedIdSchema),
       intent: z.literal('passive_inventory'),
       agent: zMini.optional(BoundedPluginContributionIdentityV1Schema),
       cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(4_096))),
       limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_ROWS)), PLUGIN_SESSION_HOOK_STATUS_INVENTORY_DEFAULT_LIMIT),
     }),
     z.strictObject({
+      machineId: z.optional(BoundedIdSchema),
       ...PluginSessionHookSemanticTargetFieldsV1,
       intent: z.literal('install_preview'),
     }),
     z.strictObject({
+      machineId: z.optional(BoundedIdSchema),
       ...PluginSessionHookSemanticTargetFieldsV1,
       intent: z.literal('installation_recheck'),
       installationId: BoundedIdSchema,
@@ -212,6 +212,16 @@ export const PluginSessionHookInstallActionInputV1Schema = lazyZodSchema(() => z
 export type PluginSessionHookInstallActionInputV1 = z.infer<
   typeof PluginSessionHookInstallActionInputV1Schema
 >;
+
+/** The executing Machine, rather than the tool caller, prepares the review for this proposal. */
+export const PluginSessionHookInstallProposalInputV1Schema = lazyZodSchema(() => z.strictObject(PluginSessionHookSemanticTargetFieldsV1));
+export type PluginSessionHookInstallProposalInputV1 = z.infer<typeof PluginSessionHookInstallProposalInputV1Schema>;
+
+/** Retained in the signed approval request by the Machine that prepared the review. */
+export const PluginSessionHookInstallPreparedInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...PluginSessionHookInstallActionInputV1Schema.shape,
+  installPreview: PluginSessionHookInstallPreviewV1Schema,
+}).check(z.refine((value) => value.installPreview.previewId === value.expectedPreviewId)));
 
 export const PluginSessionHookInstallationMutationActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...PluginSessionHookSemanticTargetFieldsV1,

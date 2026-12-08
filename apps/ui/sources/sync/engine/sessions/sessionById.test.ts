@@ -1,23 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+import { createRenderCommitCounter, renderHook, useRenderCommitCounter } from '@/dev/testkit';
+import { useSession, useSessionListRowRenderablesForItems, useSessionListRowsByServerId } from '@/sync/domains/state/storage';
+import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { areSessionValuesDeepEqual } from '@/sync/store/domains/areStoredSessionsEqual';
 import {
-  ExternalSessionOperationSharedPresentationV1Schema,
+  ExternalSessionOperationSharedPresentationV1Schema} from '@happier-dev/protocol/sessions/external/operationV1';
+import {
   createPlainSessionOwnerMetadataEnvelopeV1,
-  projectLegacySessionAccessCapabilitiesV1,
   projectSessionSharedMetadataV1,
-  sealSessionOwnerMetadataEnvelopeV1,
-  SessionOwnerMetadataV1Schema,
-  sealEncryptedDataKeyEnvelopeV1,
+  SessionOwnerMetadataV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+  projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import {
+  sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import {
+  sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
   type AccountEncryptionCurrentnessResponse,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/account/encryptionMode';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
 import { Encryption } from '@/sync/encryption/encryption';
 import { SessionEncryption } from '@/sync/encryption/sessionEncryption';
+import { createFakeCryptoWorker } from '@/sync/encryption/nativeCryptoWorker/fakeCryptoWorker';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -28,7 +41,14 @@ import {
 } from './sessionById';
 
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) }));
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
+    resetRuntimeFetch: () => runtimeFetch.mockReset(),
+    get runtimeFetchManualResponse() { return this.runtimeFetch; },
+};
+    return mocked;
+});
 
 function capturedSessionHttp(request: (path: string, init: RequestInit) => Promise<Response>) {
   runtimeFetch.mockReset();
@@ -131,7 +151,7 @@ describe('fetchAndApplySessionById', () => {
     if (encrypted) await encrypted.initializeSessions(new Map([['batch-session', key]]));
     const metadata = encrypted ? await encrypted.getSessionEncryption('batch-session')!.encryptRaw({ name: 'Batch' })
       : JSON.stringify({ name: 'Batch' });
-    const dataEncryptionKey = encrypted ? encodeBase64(await encrypted.encryptEncryptionKey(key), 'base64') : null;
+    const dataEncryptionKey = encrypted ? encodeBase64(await encrypted.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64') : null;
     const params = {
       sessionId: 'batch-session', credentials: encrypted ? { token: 't', secret: encodeBase64(secret, 'base64url') } : { token: 't' },
       accountCurrentness: encrypted ? E2EE_ACCOUNT_CURRENTNESS : PLAIN_ACCOUNT_CURRENTNESS,
@@ -158,7 +178,7 @@ describe('fetchAndApplySessionById', () => {
     const secret = new Uint8Array(32).fill(4);
     const encryption = await Encryption.create(secret);
     encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-    const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey()), 'base64');
+    const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey(), { suite: 'legacy', purpose: 'session' }), 'base64');
     const decryptKey = vi.spyOn(encryption, 'decryptEncryptionKey');
     const initialize = vi.spyOn(encryption, 'initializeSessions');
     const applySessions = vi.fn();
@@ -196,7 +216,15 @@ describe('fetchAndApplySessionById', () => {
       await author.initializeSessions(new Map([['draft-session', key]]));
       const payload = { draft: 'recovered without opening the Session' };
       const ciphertext = await author.getSessionEncryption('draft-session')!.encryptRaw(payload);
-      const envelope = encodeBase64(await author.encryptEncryptionKey(key), 'base64');
+      const envelope = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64');
+      const worker = createFakeCryptoWorker();
+      const keyOpenings: Array<{ workClass: string; count: number }> = [];
+      encryption.configureNativeCryptoWorker({ worker: { ...worker,
+        decryptDataKeyEnvelopeV1: async request => {
+          keyOpenings.push({ workClass: request.workClass ?? 'bulk', count: request.items.length });
+          return worker.decryptDataKeyEnvelopeV1(request);
+        },
+      }, routing: { mode: 'auto', minPayloadBytes: 0 } });
       const metadata = vi.spyOn(SessionEncryption.prototype, 'decryptMetadata');
       const metadataPayload = vi.spyOn(SessionEncryption.prototype, 'decryptMetadataPayload');
       const agentState = vi.spyOn(SessionEncryption.prototype, 'decryptAgentState');
@@ -220,6 +248,7 @@ describe('fetchAndApplySessionById', () => {
         expect(result).toMatchObject({ ok: true, encryptionMode: 'e2ee', session: null });
         expect(sessionDataKeys.get('draft-session')).toEqual(key);
         expect(sessionDataKeyEnvelopes.get('draft-session')).toBe(envelope);
+        expect(keyOpenings).toEqual([{ workClass: 'interactive', count: 1 }]);
         await expect(encryption.getSessionEncryption('draft-session')!.decryptRaw(ciphertext)).resolves.toEqual(payload);
         expect(metadata).not.toHaveBeenCalled();
         expect(metadataPayload).not.toHaveBeenCalled();
@@ -245,6 +274,27 @@ describe('fetchAndApplySessionById', () => {
       };
       await expect(fetchAndApplySessionById(params)).resolves.toMatchObject({ ok: true, encryptionMode: 'plain', session: null });
       expect(applySessions).not.toHaveBeenCalled();
+    });
+
+    it('refuses a Home-reported plain Session this device admitted as E2EE, or whose row carries an E2EE envelope', async () => {
+      // Persisted Session mode never transitions, so neither case may select plaintext writes.
+      const read = (row: Readonly<{ dataEncryptionKey: string | null }>, existing?: Session) => fetchAndApplySessionById({
+        sessionId: 'flipped', contentDemand: 'encryption-context', credentials: { token: 't' },
+        accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+        encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(),
+        ...(existing ? { getExistingSession: () => existing } : {}),
+        request: async () => Response.json({ session: {
+          id: 'flipped', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 0,
+          encryptionMode: 'plain', dataEncryptionKey: row.dataEncryptionKey, metadataLayoutVersion: 0,
+          metadataVersion: 1, metadata: 'not-json', agentStateVersion: 1, agentState: 'not-json', share: null,
+        } }),
+        applySessions: vi.fn(), log: { log: () => {} },
+      });
+      await expect(read({ dataEncryptionKey: 'c2Vzc2lvbi1lbnZlbG9wZQ==' })).resolves.toMatchObject({
+        ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
+      await expect(read({ dataEncryptionKey: null }, createSessionFixture({ id: 'flipped', encryptionMode: 'e2ee' }))).resolves.toMatchObject({
+        ok: false, session: null, errorCode: 'account_mode_downgrade_unverified' });
+      await expect(read({ dataEncryptionKey: null })).resolves.toMatchObject({ ok: true, encryptionMode: 'plain' });
     });
 
     it.each(['missing', 'invalid'] as const)('refuses a %s Session key without publishing a locked shell', async kind => {
@@ -273,7 +323,7 @@ describe('fetchAndApplySessionById', () => {
     it.each(['authority', 'key-rotation'] as const)('keeps an encryption-context read fenced when %s retires during key opening', async retirement => {
       const secret = new Uint8Array(32).fill(4);
       const encryption = await Encryption.create(secret);
-      const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey()), 'base64');
+      const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey(), { suite: 'legacy', purpose: 'session' }), 'base64');
       const started = createDeferred<void>();
       const release = createDeferred<void>();
       encryption.configureNativeCryptoWorker({
@@ -385,6 +435,8 @@ describe('fetchAndApplySessionById', () => {
     const frame = await createEmbedEncryption();
     const otherFrame = await createEmbedEncryption();
     const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey(), recipientPublicKey: decodeBase64(publicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(5),
     }), 'base64');
@@ -1511,7 +1563,58 @@ describe('fetchAndApplySessionById', () => {
     ]);
   });
 
-  it.each([401, 403] as const)('throws terminal auth for session-by-id status %s', async (status) => {
+  it.each([
+    [403, 'team_authentication_required'],
+    [503, 'team_authentication_unavailable'],
+  ] as const)('returns a per-Session Team authentication refusal (%s) instead of Account sign-out', async (status, error) => {
+    const applySessions = vi.fn();
+    const request = vi.fn(async () => Response.json({ error }, { status }));
+
+    await expect(fetchAndApplySessionById({
+      sessionId: 's_team_auth',
+      credentials: { token: 't', secret: 's' },
+      encryption: {
+        decryptEncryptionKey: async () => null,
+        initializeSessions: async () => {},
+        getSessionEncryption: () => null,
+      },
+      sessionDataKeys: new Map<string, Uint8Array>(),
+      request,
+      applySessions,
+      log: { log: () => {} },
+    })).resolves.toMatchObject({ ok: false, session: null, errorCode: error, httpStatus: status });
+
+    expect(applySessions).not.toHaveBeenCalled();
+  });
+
+  it('keeps an exact Session refusal scoped to that Session', async () => {
+    const request = vi.fn(async () => Response.json({ error: 'forbidden' }, { status: 403 }));
+    const applySessions = vi.fn();
+    await expect(fetchAndApplySessionById({
+      sessionId: 's_forbidden', credentials: { token: 't', secret: 's' },
+      encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION,
+      sessionDataKeys: new Map(), request, applySessions, log: { log: () => {} },
+    })).resolves.toMatchObject({ ok: false, session: null, errorCode: 'forbidden', httpStatus: 403 });
+    expect(applySessions).not.toHaveBeenCalled();
+    expect(request.mock.calls).toHaveLength(1);
+  });
+
+  it('keeps a forbidden optional turns projection scoped to that Session', async () => {
+    const session = createSessionFixture({ id: 'turns-forbidden', encryptionMode: 'plain' });
+    const request = vi.fn(async (path: string) => path.endsWith('/turns')
+      ? Response.json({ error: 'forbidden' }, { status: 403 })
+      : Response.json(createPlainSessionByIdResponseFixture(session)));
+    await expect(fetchAndApplySessionById({
+      sessionId: session.id, credentials: { token: 't' }, accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+      encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(),
+      request, applySessions: () => {}, log: { log() {} },
+    })).resolves.toMatchObject({ ok: true, session: { id: session.id } });
+    expect(request.mock.calls.map(([path]) => path)).toEqual([
+      `/v2/sessions/${session.id}`, `/v1/sessions/${session.id}/turns`,
+    ]);
+  });
+
+  it.each([401] as const)('throws terminal auth for session-by-id status %s', async (status) => {
     const applySessions = vi.fn();
     const request = vi.fn(async () => new Response(JSON.stringify({ error: 'auth failed' }), { status }));
 
@@ -1839,7 +1942,7 @@ describe('fetchAndApplySessionById', () => {
       log: { log: () => {} },
     });
 
-    expect(decryptEncryptionKey).toHaveBeenCalledWith('dek');
+    expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', { dataKeyPurpose: 'session', workClass: 'interactive' });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),
       { shouldContinue: expect.any(Function) },
@@ -2655,4 +2758,216 @@ describe('fetchAndApplySessionById', () => {
     }));
     expect(headers).not.toHaveProperty('X-Happier-Request-Purpose');
   });
+});
+
+
+it('publishes acquired turns beside a newer admitted Session tuple in the real store', async () => {
+  const initialState = storage.getState();
+  const session = createSessionFixture({ id: 'turn-publication', serverId: 'server-a',
+    metadataVersion: 38, agentStateVersion: 28 });
+  // Captured 2026-11-23 03:39:29.887 turn-demand-live-network.private.jsonl; identifiers redacted.
+  const turns = SessionTurnsProjectionV1Schema.parse({ v: 1, sessionId: session.id,
+    latestTurnId: 'native-turn-1', updatedAt: 1795404941916, turns: [{
+      turnId: 'native-turn-1', agentId: 'claude', status: 'completed', initiator: 'user', workDepth: 0,
+      automationLifecycleFacts: { launchProfileId: null, changedFiles: true },
+      startedAt: 1795363985942, updatedAt: 1795363992588, terminalAt: 1795363992588,
+      lastRuntimeIssue: null, transcriptAnchors: { startUserMessageSeq: 2, userMessageSeqs: [2],
+        startSeqInclusive: 2, endSeqInclusive: 12, finalAssistantMessageSeq: 9 },
+      lastMutationId: 'session-turn-mutation-1',
+    }] });
+  const hydrate = (metadataVersion: number, agentStateVersion: number, includeTurnsProjection: boolean) => fetchAndApplySessionById({
+    sessionId: session.id, serverId: 'server-a', credentials: { token: 'fixture-token' },
+    accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+    encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(), includeTurnsProjection,
+    request: async path => Response.json(path.endsWith('/turns') ? turns
+      : createPlainSessionByIdResponseFixture({ ...session, metadataVersion, agentStateVersion })),
+    applySessions: values => storage.getState().applySessions(values),
+    getExistingSession: id => storage.getState().sessions[id], log: { log() {} },
+  });
+  try {
+    storage.setState(storage.getInitialState(), true);
+    expect((await hydrate(38, 28, false)).ok).toBe(true);
+    const admitted = storage.getState().sessions[session.id]!;
+    expect(hasAuthoritativeSessionRouteData(admitted)).toBe(true);
+    expect(admitted.sessionTurns).toBeUndefined();
+    const result = await hydrate(37, 27, true);
+    expect(result.ok).toBe(true);
+    const stored = storage.getState().sessions[session.id]!;
+    expect(stored).toMatchObject({ metadataVersion: 38, agentStateVersion: 28, sessionTurns: turns });
+    expect(hasAuthoritativeSessionRouteData(stored)).toBe(true);
+    expect(result.session).toBe(stored);
+  } finally {
+    storage.setState(initialState, true);
+  }
+});
+
+it('refuses missing legacy metadata without publishing over an admitted Session', async () => {
+  const initialState = storage.getState();
+  const session = createSessionFixture({ id: 'missing-legacy-metadata', serverId: 'server-a' });
+  let missingMetadata = false;
+  const hydrate = () => fetchAndApplySessionById({
+    sessionId: session.id, serverId: 'server-a', credentials: { token: 'fixture-token' },
+    accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+    encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(), includeTurnsProjection: false,
+    request: async () => {
+      const response = createPlainSessionByIdResponseFixture(session);
+      // Malformed historical ingress: a legacy metadata document must still be opened.
+      const { ownerMetadata: _ownerMetadata, ...legacy } = response.session;
+      return Response.json(missingMetadata ? { session: { ...legacy,
+        metadataLayoutVersion: 0, metadata: 'null', metadataVersion: 2 } } : response);
+    },
+    applySessions: values => storage.getState().applySessions(values),
+    getExistingSession: id => storage.getState().sessions[id], log: { log() {} },
+  });
+  try {
+    storage.setState(storage.getInitialState(), true);
+    expect((await hydrate()).ok).toBe(true);
+    const admitted = storage.getState().sessions[session.id];
+    expect(hasAuthoritativeSessionRouteData(admitted)).toBe(true);
+    missingMetadata = true;
+    expect(await hydrate()).toMatchObject({ ok: false, errorCode: 'metadata_unavailable' });
+    expect(storage.getState().sessions[session.id]).toBe(admitted);
+  } finally {
+    storage.setState(initialState, true);
+  }
+});
+
+it('keeps identical by-ID hydration silent in a thousand-Session store', async () => {
+  const initialState = storage.getState();
+  const sessions = Array.from({ length: 1_000 }, (_, index) => createSessionFixture({
+    id: `publication-scale-${index}`, serverId: 'server-a', active: false,
+    metadata: { name: `Session ${index}`, machineId: 'machine-1', path: '/fixture', host: 'fixture-host', homeDir: '/fixture' },
+  }));
+  let incoming = sessions[7]!;
+  let attempts = 0;
+  let sessionPublications = 0;
+  let rowPublications = 0;
+  let stop: (() => void) | undefined;
+  const hydrate = () => fetchAndApplySessionById({
+    sessionId: incoming.id, serverId: 'server-a', credentials: { token: 'fixture-token' },
+    accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+    encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(),
+    includeTurnsProjection: false,
+    // HTTP is the boundary; hydration, admission and the destination store stay real.
+    request: async () => Response.json(createPlainSessionByIdResponseFixture(incoming)),
+    applySessions: values => { attempts += 1; storage.getState().applySessions(values); },
+    getExistingSession: id => storage.getState().sessions[id], log: { log() {} },
+  });
+  try {
+    storage.setState(storage.getInitialState(), true);
+    storage.getState().applySessions(sessions);
+    expect((await hydrate()).ok).toBe(true);
+    const baseline = storage.getState().sessions[incoming.id];
+    expect(Object.keys(storage.getState().sessions)).toHaveLength(1_000);
+    attempts = 0;
+    stop = storage.subscribe((next, previous) => {
+      if (next.sessions !== previous.sessions) sessionPublications += 1;
+      if (next.sessionListRowsByServerId !== previous.sessionListRowsByServerId) rowPublications += 1;
+    });
+    for (let replay = 0; replay < 20; replay += 1) expect((await hydrate()).ok).toBe(true);
+    const unchanged = { attempts, sessionPublications, rowPublications,
+      retained: storage.getState().sessions[incoming.id] === baseline };
+    expect(unchanged).toEqual({ attempts: 20, sessionPublications: 0, rowPublications: 0, retained: true });
+    if (!incoming.metadata) throw new Error('Session fixture must carry metadata');
+    incoming = { ...incoming, updatedAt: incoming.updatedAt + 1, metadataVersion: incoming.metadataVersion + 1,
+      metadata: { ...incoming.metadata, name: 'Changed title' } };
+    expect((await hydrate()).ok).toBe(true);
+    expect(storage.getState().sessions[incoming.id]?.metadataVersion).toBe(incoming.metadataVersion);
+    expect({ sessionPublications, rowPublications }).toEqual({ sessionPublications: 1, rowPublications: 1 });
+  } finally {
+    stop?.();
+    storage.setState(initialState, true);
+  }
+});
+
+
+it.each([1, 10, 50])('publishes one changed Session to mounted list readers across %i pre-frame read-batches', async batchCount => {
+  const serverId = 'server-a';
+  const previous = storage.getState();
+  const sessions = Array.from({ length: 4 }, (_, index) => createSessionFixture({
+    id: `cold-read-batch-${index}`, serverId, active: false,
+    metadata: { name: `Session ${index}`, path: '/fixture', host: 'fixture-host' },
+  }));
+  const items: SessionListIndexItem[] = sessions.map(({ id }) => ({ type: 'session', serverId, sessionId: id }));
+  const responses = new Map(sessions.map(session => [`/v2/sessions/${session.id}`, session]));
+  const readTransport = capturedSessionHttp(async path => {
+    const session = responses.get(path);
+    if (!session) throw new Error(`Unexpected Session read ${path}`);
+    return Response.json(createPlainSessionByIdResponseFixture(session));
+  });
+  const applySessions: Parameters<typeof fetchAndApplySessionById>[0]['applySessions'] =
+    values => storage.getState().applySessions(values);
+  const hydrate = () => Promise.all(sessions.map(({ id }) => fetchAndApplySessionById({
+    sessionId: id, serverId, credentials: { token: 't' }, accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+    encryption: PLAINTEXT_ACCOUNT_SESSION_ENCRYPTION, sessionDataKeys: new Map(), includeTurnsProjection: false,
+    readTransport, applySessions, getExistingSession: id => storage.getState().sessions[id], log: { log() {} },
+  })));
+  const readPhysicalBatches = () => runtimeFetch.mock.calls.filter(([input]) =>
+    new URL(String(input)).pathname === '/v2/sessions/read-batch').length;
+  storage.setState(storage.getInitialState(), true);
+  let hook: Awaited<ReturnType<typeof mountListReaders>> | undefined;
+  const counts = createRenderCommitCounter();
+  const watchedHomes = [serverId];
+  const mountListReaders = () => renderHook(() => {
+    useRenderCommitCounter(counts);
+    return {
+      rows: useSessionListRowRenderablesForItems(items),
+      rowsByServer: useSessionListRowsByServerId(watchedHomes),
+      retainedSession: useSession(sessions[1]!.id, serverId),
+    };
+  });
+  const publications: { changed: readonly string[]; hydrated: readonly string[]; storeChanges: readonly string[]; fields: readonly string[] }[] = [];
+  let stop: (() => void) | undefined;
+  try {
+    // Seed retained rows through the same physical HTTP and storage owners used by replay.
+    expect((await hydrate()).every(result => result.ok)).toBe(true);
+    const seededBatches = readPhysicalBatches();
+    expect(seededBatches).toBe(1);
+    hook = await mountListReaders();
+    const baselineCommits = counts.read().commits;
+    const retained = hook.getCurrent();
+    expect(retained.rows.size).toBe(sessions.length);
+    expect(retained.retainedSession?.id).toBe(sessions[1]!.id);
+    stop = storage.subscribe((next, previous) => {
+      if (next.sessionListRenderableDelta && next.sessionListRenderableDelta !== previous.sessionListRenderableDelta) {
+        const { changedSessionIds, hydratedSessionIds } = next.sessionListRenderableDelta;
+        const storeChanges = (Object.keys(next) as (keyof typeof next)[]).filter(key => next[key] !== previous[key]);
+        const fields = [...new Set([...(hydratedSessionIds ?? []), ...changedSessionIds].flatMap(id => {
+          const from = previous.sessions[id];
+          const to = next.sessions[id];
+          if (!from || !to) return ['record availability'];
+          return [...new Set([...Reflect.ownKeys(from), ...Reflect.ownKeys(to)])]
+            .filter(key => !areSessionValuesDeepEqual(Reflect.get(from, key), Reflect.get(to, key))
+              || Object.hasOwn(from, key) !== Object.hasOwn(to, key)).map(String);
+        }))];
+        publications.push({ changed: changedSessionIds, hydrated: hydratedSessionIds ?? [], storeChanges, fields });
+      }
+    });
+    for (let index = 0; index < batchCount; index++) {
+      // One real display change while the first frame is held; every other response repeats the retained rows.
+      if (index === Math.floor(batchCount / 2)) {
+        const session = sessions[0]!;
+        responses.set(`/v2/sessions/${session.id}`, {
+          ...session, metadataVersion: session.metadataVersion + 1, updatedAt: session.updatedAt + 1,
+          metadata: { ...session.metadata!, name: 'Changed title' },
+        });
+      }
+      await act(async () => { expect((await hydrate()).every(result => result.ok)).toBe(true); });
+    }
+    const visible = hook.getCurrent();
+    expect(readPhysicalBatches() - seededBatches).toBe(batchCount);
+    expect.soft(counts.read().commits - baselineCommits).toBe(1);
+    expect(visible.rowsByServer[serverId]?.[sessions[0]!.id]?.metadata?.name).toBe('Changed title');
+    for (const session of sessions.slice(1)) {
+      expect(visible.rowsByServer[serverId]?.[session.id]).toBe(retained.rowsByServer[serverId]?.[session.id]);
+    }
+    expect(visible.retainedSession).toBe(retained.retainedSession);
+    expect(publications, JSON.stringify(publications)).toEqual([
+      { changed: [sessions[0]!.id], hydrated: [], storeChanges: expect.arrayContaining(['sessions', 'sessionListRowsByServerId']), fields: expect.any(Array) },
+    ]);
+  } finally {
+    stop?.();
+    await hook?.unmount();
+    storage.setState(previous, true);
+  }
 });

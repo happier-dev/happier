@@ -28,12 +28,18 @@ export {
   type ParsedSshTarget,
 } from './ssh/sshTarget.js';
 export {
+  createDiscoverConfiguredSshHostsSystemTaskKind,
+  DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND,
+} from './ssh/discoverConfiguredSshHosts.js';
+export {
   buildRemoteBootstrapCommand,
   buildRemoteHappierInvocationCommand,
   type RemoteBootstrapCommandLabel,
 } from './ssh/remoteBootstrapCommandBuilder.js';
-export { isRemoteBootstrapUnauthenticatedCliResult, normalizeRemoteBootstrapCliJsonResult } from './executors/remoteSetupMachineRecipeExecutor.js';
+export { normalizeRemoteBootstrapCliJsonResult, readRemoteBootstrapAuthStatusRefusal } from './executors/remoteEnrollMachineFlowExecutor.js';
 export { installRemoteFirstPartyComponentPayload } from './kinds/remoteFirstPartyPayloadInstaller.js';
+export { createOpenSshRemoteCliTransport } from './ssh/openSshRemoteCliTransport.js';
+export { sshCommandError, sshCommandFailure } from './ssh/sshCommandFailure.js';
 export { materializeSshIdentityPrivateKeyToTempFile } from './ssh/materializeSshIdentityPrivateKeyToTempFile.js';
 export {
   buildRemoteSelfDownloadFirstPartyInstallCommand,
@@ -44,6 +50,7 @@ export {
 export {
   DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES,
   ensureLocalFirstPartyComponentCommand,
+  ensureLocalRelayServerInstallCommand,
   updateManagedLocalFirstPartyComponent,
   resolveExplicitOrInstalledLocalFirstPartyCommand,
   resolveRepoLocalFirstPartyCommandPath,
@@ -88,29 +95,30 @@ export {
 } from './executors/serverScope.js';
 
 export {
-  createSetupMachineRecipeExecutorFromHappierJsonExecutor,
+  createEnrollMachineFlowExecutorFromHappierJsonExecutor,
   serverHelpSupportsExplicitHomeSetup,
-  type SetupMachineRecipeExecutorOptions,
-} from './executors/setupMachineRecipeExecutor.js';
+  waitForMachineOnline,
+  type EnrollMachineFlowExecutorOptions,
+} from './executors/enrollMachineFlowExecutor.js';
 
 export {
-  runSetupMachineRecipe,
-  type SetupMachineAuthStatus,
-  type SetupMachineDaemonStatus,
-  type SetupMachineRecipeExecutor,
-  type SetupMachineRecipeEvent,
-  type SetupMachineRecipeResult,
-  type SetupMachineServiceAction,
-  type SetupMachineServiceCommandOptions,
-  type SetupMachineRecipeStepIds,
-  type SetupMachineRecipeSteps,
-  type SetupMachineRelayProfile,
-} from './recipes/setupMachineRecipe.js';
+  runEnrollMachineFlow,
+  type EnrollMachineAuthStatus,
+  type EnrollMachineDaemonStatus,
+  type EnrollMachineFlowExecutor,
+  type EnrollMachineFlowEvent,
+  type EnrollMachineFlowResult,
+  type EnrollMachineServiceAction,
+  type EnrollMachineServiceCommandOptions,
+  type EnrollMachineFlowStepIds,
+  type EnrollMachineFlowSteps,
+  type EnrollMachineRelayProfile,
+} from './flows/enrollMachineFlow.js';
 export {
-  runRemoteHomeEnrollmentRecipe,
+  runRemoteHomeEnrollmentFlow,
   type RemoteHomeEnrollmentPairingRequest,
   type RemoteHomeEnrollmentResult,
-} from './recipes/remoteHomeEnrollmentRecipe.js';
+} from './flows/remoteHomeEnrollmentFlow.js';
 export {
   applyBackgroundServiceSetupGuidance,
   resolveBackgroundServiceSetupGuidance,
@@ -137,3 +145,5 @@ export {
 } from './setupServiceGuidance/formatBackgroundServiceSetupPrompts.js';
 
 export * from './kinds/index.js';
+
+export { resolveInstalledLocalFirstPartyCommand } from './executors/happierJsonExecutor.js';

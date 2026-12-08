@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useHasMachineForGettingStartedGuidance } from './useHasMachineForGettingStartedGuidance';
 import { useSessionGettingStartedGuidanceBaseModel } from './useSessionGettingStartedGuidanceBaseModel';
+
+beforeEach(async () => { await selectActiveTestHomeForTests(); });
 
 afterEach(() => {
     standardCleanup();
@@ -63,6 +66,40 @@ describe('useHasMachineForGettingStartedGuidance', () => {
             await hook.unmount();
             storage.setState(previousState);
         }
+    });
+
+    it('does not re-read 400 rows to establish setup after a content publication', async () => {
+        const previous = storage.getState();
+        const serverId = activeServerId();
+        const foreignServerId = 'foreign-guidance-home';
+        const rows = Array.from({ length: 400 }, (_, index) => createMachineFixture({
+            id: `guidance-content-${index}`, revokedAt: index < 399 ? 1 : null,
+        }));
+        const push = (machines: typeof rows, home: string, replace: boolean) => {
+            storage.getState().applyMachines(machines, replace, { sourceServerId: home });
+        };
+        push(rows, serverId, true);
+        storage.getState().markMachineListSettled(serverId);
+        push([rows[399]!], foreignServerId, true);
+        storage.getState().markMachineListSettled(foreignServerId);
+        const owner = await import('./gettingStartedModel');
+        const read = vi.spyOn(owner, 'resolveSessionGettingStartedMachineSetupSatisfied');
+        const hook = await renderHook(useHasMachineForGettingStartedGuidance);
+        try {
+            expect(hook.getCurrent()).toBe(true);
+            read.mockClear();
+            const rename = (home: string) => {
+                const row = storage.getState().machineRecordsByServerId[home]![rows[399]!.id]!;
+                push([{ ...row, metadataVersion: row.metadataVersion + 1,
+                    metadata: { ...row.metadata!, displayName: 'Renamed' } }], home, false);
+            };
+            await act(async () => rename(serverId));
+            await act(async () => rename(foreignServerId));
+            expect(read).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(true);
+            await act(async () => push(rows.slice(0, 399), serverId, true));
+            expect(hook.getCurrent()).toBe(false);
+        } finally { read.mockRestore(); await hook.unmount(); storage.setState(previous); }
     });
 
     it('keeps setup consumers quiet across resource-only revisions while observing removal', async () => {

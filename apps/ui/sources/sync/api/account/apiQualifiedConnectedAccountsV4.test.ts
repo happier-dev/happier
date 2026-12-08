@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
-    parseQualifiedConnectedAccountV4StructuredQueryValue,
+    parseQualifiedConnectedAccountV4StructuredQueryValue} from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import {
     QualifiedConnectedAccountGroupRefSchema,
     QualifiedConnectedAccountServiceRefSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 
 const credentials: AuthCredentials = { token: 'token', secret: 'secret' };
 const service = {
@@ -42,8 +43,6 @@ function makeGroup(overrides: Record<string, unknown> = {}) {
             cooldownMs: 30_000,
             honorProviderResetsAt: true,
             autoRestorePrimaryWhenReset: false,
-            maxSwitchesPerTurn: 1,
-            maxSwitchesPerSessionHour: 3,
             softSwitchRemainingPercent: 15,
             probeIfSnapshotOlderThanMs: 300_000,
             preTurnProbeMode: 'when_stale',
@@ -81,6 +80,89 @@ afterEach(async () => {
 });
 
 describe('apiQualifiedConnectedAccountsV4', () => {
+    it('lists the qualified service through its captured Home with cancellation and no Machine read', async () => {
+        const api = await import('./apiQualifiedConnectedAccountsV4');
+        const controller = new AbortController();
+        const requests: string[] = [];
+        const request = async (path: string, init?: RequestInit) => {
+            const url = new URL(path, 'https://captured-home.test');
+            requests.push(url.pathname);
+            expect(init?.signal).toBe(controller.signal);
+            expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema,
+                url.searchParams.get('service')!)).toEqual(service);
+            expect(new Headers(init?.headers).get('X-Happier-Request-Purpose')).toBe('connected-accounts:persistence');
+            return Response.json({ service, accounts: [] });
+        };
+        await expect(api.listQualifiedConnectedAccountsV4(credentials, { service, request, signal: controller.signal,
+            requestPurpose: 'connected-accounts:persistence', retry: 'none' })).resolves.toEqual({ service, accounts: [] });
+        expect(requests).toEqual(['/v4/connect/qualified/accounts']);
+    });
+
+    it('lists groups through the captured Home request instead of the active Home', async () => {
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            if (isServerReadinessProbe(new URL(String(input)).pathname)) return Response.json({ ok: true });
+            return Response.json({ groups: [makeGroup()] });
+        }));
+        const params = { service, request: async () => Response.json({ groups: [] }) };
+        const { listQualifiedConnectedAccountGroupsV4 } = await import('./apiQualifiedConnectedAccountsV4');
+        await expect(listQualifiedConnectedAccountGroupsV4(credentials, params)).resolves.toEqual({ groups: [] });
+    });
+
+    it.each(['credential', 'configuration'] as const)('keeps a captured %s read on its cancellation and persistence purpose', async kind => {
+        const { getQualifiedConnectedAccountCredentialV4, getQualifiedConnectedAccountConfigurationV4 } = await import('./apiQualifiedConnectedAccountsV4');
+        const ref = { service, accountId: 'work' };
+        const controller = new AbortController();
+        let observedSignal: AbortSignal | null | undefined;
+        let observedPurpose: string | null = null;
+        const options = { signal: controller.signal, requestPurpose: 'connected-accounts:persistence' as const,
+            request: async (_path: string, init?: RequestInit) => {
+                observedSignal = init?.signal;
+                observedPurpose = new Headers(init?.headers).get('X-Happier-Request-Purpose');
+                const basis = { authenticationModeId: 'token', revisionSemantics: 'revisioned',
+                    credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'configuration' };
+                return Response.json(kind === 'credential' ? { ...basis, ref, content: { t: 'plain', v: {} }, metadata: { scopes: [] } }
+                    : { ...basis, target: { kind: 'account', ref }, configurationContent: { t: 'plain', v: {} } });
+            } };
+        await (kind === 'credential' ? getQualifiedConnectedAccountCredentialV4 : getQualifiedConnectedAccountConfigurationV4)(credentials, ref, options);
+        expect(observedSignal).toBe(controller.signal);
+        expect(observedPurpose).toBe('connected-accounts:persistence');
+    });
+
+    it('settles an explicitly single credential read failure without scheduling hidden retries', async () => {
+        const { getQualifiedConnectedAccountCredentialV4 } = await import('./apiQualifiedConnectedAccountsV4');
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        let requests = 0;
+        let failure: unknown;
+        try {
+            const options = { signal: controller.signal, retry: 'none' as const, request: async () => {
+                requests += 1;
+                return Response.json({ error: 'server_unreachable' }, { status: 503 });
+            } };
+            void getQualifiedConnectedAccountCredentialV4(credentials, { service, accountId: 'work' }, options).catch(error => { failure = error; });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(vi.getTimerCount()).toBe(0);
+            expect(requests).toBe(1);
+            expect(failure).toMatchObject({ code: 'server_unreachable' });
+        } finally {
+            controller.abort();
+            vi.clearAllTimers();
+            vi.useRealTimers();
+        }
+    });
+
+    it('preserves observed absence from the quota HTTP boundary as no snapshot', async () => {
+        const ref = { service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: 'work' };
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            const path = new URL(String(input)).pathname;
+            if (isServerReadinessProbe(path)) return Response.json({ ok: true });
+            expect(path).toBe('/v4/connect/qualified/quotas');
+            return Response.json({ error: 'no_usage_observed' }, { status: 404 });
+        }));
+        const api = await import('./apiQualifiedConnectedAccountsV4');
+        await expect(api.getQualifiedConnectedAccountQuotaV4(credentials, ref)).resolves.toBeNull();
+    });
+
     it('attributes credential, configuration and quota reads with existing diagnostic purposes', async () => {
         const ref = { service, accountId: 'work' };
         const credential = { ref, authenticationModeId: 'token', revisionSemantics: 'revisioned',
@@ -150,7 +232,7 @@ describe('apiQualifiedConnectedAccountsV4', () => {
         })).resolves.toBe(true);
     });
 
-    it('lists groups for a novel qualified service without flattening its identity', async () => {
+    it.each([false, true])('lists groups without flattening identity or retaining retired policy fields (predecessor=%s)', async (predecessor) => {
         const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
             const url = new URL(String(input));
             if (isServerReadinessProbe(url.pathname)) {
@@ -161,7 +243,11 @@ describe('apiQualifiedConnectedAccountsV4', () => {
                 QualifiedConnectedAccountServiceRefSchema,
                 url.searchParams.get('service') ?? '',
             )).toEqual(service);
-            return Response.json({ groups: [makeGroup()] });
+            const group = makeGroup();
+            // cli-v0.2.17/current ../0.2 policy output; no legacy mutation is sent.
+            return Response.json({ groups: [{ ...group, policy: predecessor
+                ? { ...group.policy, maxSwitchesPerTurn: 1, maxSwitchesPerSessionHour: 3 }
+                : group.policy }] });
         });
         vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
@@ -169,9 +255,11 @@ describe('apiQualifiedConnectedAccountsV4', () => {
         const result = await listQualifiedConnectedAccountGroupsV4(credentials, { service });
 
         expect(result.groups[0]?.ref).toEqual(groupRef);
+        expect(result.groups[0]?.policy).not.toHaveProperty('maxSwitchesPerTurn');
+        expect(result.groups[0]?.policy).not.toHaveProperty('maxSwitchesPerSessionHour');
     });
 
-    it('threads the current runtime-state revision through member, policy, and active-account mutations', async () => {
+    it('threads the current runtime-state revision through member and policy mutations', async () => {
         const observed: Array<{ path: string; method: string; body: unknown }> = [];
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = new URL(String(input));
@@ -190,7 +278,6 @@ describe('apiQualifiedConnectedAccountsV4', () => {
         const {
             addQualifiedConnectedAccountGroupMemberV4,
             patchQualifiedConnectedAccountGroupV4,
-            setQualifiedConnectedAccountGroupActiveAccountV4,
         } = await import('./apiQualifiedConnectedAccountsV4');
 
         await addQualifiedConnectedAccountGroupMemberV4(credentials, {
@@ -206,13 +293,6 @@ describe('apiQualifiedConnectedAccountsV4', () => {
             service,
             groupId: 'primary',
             policy: { autoSwitch: true },
-            expectedGeneration: 3,
-            expectedIncarnation: 'qualified-group-row-primary',
-            expectedRuntimeStateRevision: 7,
-        });
-        await setQualifiedConnectedAccountGroupActiveAccountV4(credentials, {
-            group: groupRef,
-            connectedAccountId: 'backup',
             expectedGeneration: 3,
             expectedIncarnation: 'qualified-group-row-primary',
             expectedRuntimeStateRevision: 7,
@@ -244,17 +324,6 @@ describe('apiQualifiedConnectedAccountsV4', () => {
                     expectedRuntimeStateRevision: 7,
                 }),
             }),
-            {
-                path: '/v4/connect/qualified/group/active-account',
-                method: 'POST',
-                body: {
-                    group: groupRef,
-                    connectedAccountId: 'backup',
-                    expectedGeneration: 3,
-                    expectedIncarnation: 'qualified-group-row-primary',
-                    expectedRuntimeStateRevision: 7,
-                },
-            },
         ]);
     });
 

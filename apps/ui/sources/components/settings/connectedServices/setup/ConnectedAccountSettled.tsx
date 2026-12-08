@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -13,14 +13,15 @@ import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connected
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import type { ConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
+import type { ConnectedAccountSetupFacts } from '../account/useConnectedAccountSetupCompletion';
 import type { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 import { selectConnectedAccountSettleOffer, type ConnectedAccountSettleOffer } from './selectConnectedAccountSettleOffer';
 import { suggestAgentDefaultForNewAccount } from './suggestAgentDefaultForNewAccount';
 import { ConnectedAccountActionApprovalNotice } from '../ConnectedAccountActionApprovalNotice';
+import { alertConnectedServiceSettingsFailure } from '../connectedServiceSettingsErrors';
 
 type AgentEntries = ReturnType<typeof useConnectedServicesIndex>['agentEntries'];
 
@@ -38,6 +39,7 @@ function sameService(left: Readonly<{ pluginId: string; localId: string }>, righ
  */
 export function ConnectedAccountSettled(props: Readonly<{
     account: QualifiedConnectedAccountRef;
+    completion?: ConnectedAccountSetupFacts;
     model: ConnectedServicesIndexModel;
     agents: AgentEntries;
     machineId?: string;
@@ -45,39 +47,30 @@ export function ConnectedAccountSettled(props: Readonly<{
     testID?: string;
 }>) {
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels);
-    const { catalog: purposeCatalog, legacySettings, mutateDefaults, execution } = useConnectedAccountPurposeDefaults();
+    const { catalog: purposeCatalog, mutateDefaults, execution } = useConnectedAccountPurposeDefaults();
     const { present } = useConnectedAccountIdentityPrivacy();
     const { account, onDismiss } = props;
     const sheet = props.model.sheets.find((candidate) => sameService(candidate.service, account.service)) ?? null;
     const profiles = sheet?.accounts.flatMap((candidate) => candidate.kind === 'qualified' ? [candidate.profile] : []) ?? [];
     const profile = profiles.find((candidate) => candidate.ref.accountId === account.accountId) ?? null;
 
-    const labelFor = (accountId: string): string | null => {
+    const nameFor = (accountId: string) => {
         const match = profiles.find((candidate) => candidate.ref.accountId === accountId);
         if (!match || !sheet) return null;
-        const presented = presentQualifiedConnectedAccountTarget({
+        return presentQualifiedConnectedAccountTarget({
             target: { kind: 'account', account: match.ref },
             accounts: [match],
             groups: [],
             labelsByKey,
             serviceTitle: sheet.label,
+            presentIdentity: present,
         });
-        return present({ label: presented.primaryLabel, labelKind: presented.primaryLabelKind }).label;
     };
-    const identity = profile
-        ? (() => {
-            const shown = present({
-                label: profile.displayName ?? null,
-                email: profile.providerIdentity?.email ?? null,
-                accountId: profile.providerIdentity?.accountId ?? null,
-            });
-            return shown.email ?? shown.label ?? shown.accountId;
-        })()
-        : null;
+    const name = profile ? nameFor(account.accountId) : null;
+    const identity = name?.identityLabel ?? name?.primaryLabel ?? null;
 
     const agentDefault = purposeCatalog.status === 'ready' && !purposeCatalog.stale && purposeCatalog.value ? suggestAgentDefaultForNewAccount({
         agents: props.agents,
-        settings: legacySettings,
         purposeBindings: purposeCatalog.value,
         account,
     }) : null;
@@ -85,7 +78,7 @@ export function ConnectedAccountSettled(props: Readonly<{
         account,
         pools: sheet?.pools ?? [],
         agentDefault,
-        labelFor,
+        labelFor: accountId => nameFor(accountId)?.primaryLabel ?? null,
     });
 
     const primaryAction = offer?.kind === 'pool' ? (
@@ -103,15 +96,15 @@ export function ConnectedAccountSettled(props: Readonly<{
                         selection: { source: 'connected', selection: 'profile', profileId: account.accountId }, onlyIfUnset: true,
                     } });
                     if (written) onDismiss();
-                } catch {
-                    Modal.alert(t('common.error'), t('widgetAdd.inputsUnavailable'));
+                } catch (error) {
+                    alertConnectedServiceSettingsFailure(error);
                 }
             }}
         />
     ) : null;
     return <>
         <ConnectedAccountActionApprovalNotice execution={execution} testID="connected-services-settle-approval-pending" />
-        <ConnectedAccountSettledView identity={identity} offer={offer} primaryAction={primaryAction} onDismiss={onDismiss} testID={props.testID} />
+        <ConnectedAccountSettledView identity={identity} includedApiKey={props.completion?.includesApiKey ?? profile?.includesApiKey} offer={offer} primaryAction={primaryAction} onDismiss={onDismiss} testID={props.testID} />
     </>;
 }
 
@@ -121,6 +114,8 @@ export function ConnectedAccountSettledView(props: Readonly<{
     offer: ConnectedAccountSettleOffer | null;
     primaryAction: React.ReactNode;
     onDismiss: () => void;
+    /** The connection also created an API key (a Muse device sign-in mints one): said once, as a fact. */
+    includedApiKey?: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
@@ -161,6 +156,16 @@ export function ConnectedAccountSettledView(props: Readonly<{
                 )}
                 {props.primaryAction}
             </View>
+            {props.includedApiKey ? (
+                // Its own line under the identity: the key glyph takes the check's column, so both texts
+                // share one left edge (the lab's storage line missed it by about 10 px).
+                <View testID={`${props.testID ?? 'connected-services-settle'}:included-api-key`} style={styles.note}>
+                    <View style={styles.noteGlyph}>
+                        <Icon name="key" size={13} color={theme.colors.text.secondary} />
+                    </View>
+                    <Text style={styles.text}>{t('connectedServicesSettings.settleAlsoCreatedApiKey')}</Text>
+                </View>
+            ) : null}
         </View>
     );
 }
@@ -232,5 +237,16 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    note: {
+        flexBasis: '100%',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s10,
+    },
+    noteGlyph: {
+        // The check's width, so the note's text starts where the identity's does.
+        width: 15,
+        alignItems: 'center',
     },
 }));

@@ -1,14 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import { createDaemonControlApp } from './controlServer';
 import { createDaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { createStopSession } from './sessions/stopSession';
 import { applyTrackedSessionTurnLifecycle } from './sessions/applyTrackedSessionTurnLifecycle';
 import type { TrackedSession } from './types';
 import { admitDaemonForegroundAgentRuntime, releaseDaemonForegroundAgentRuntime } from './controlClient';
 import { FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH, FOREGROUND_AGENT_RUNTIME_RELEASE_PATH } from './agentRuntime/foregroundAdmissionContract';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionConnectedServiceAuthSwitchReceiptSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const foregroundRequest = {
   v: 1 as const, attemptId: 'attempt-1', sessionId: 'session-1', foregroundPid: process.pid,
@@ -17,9 +21,50 @@ const foregroundRequest = {
 };
 
 describe('daemon control server quiescing producer routes', () => {
+  it.each(['before', 'during'] as const)('preserves another temporary drain acquired %s incomplete stop cleanup', async (ordering) => {
+    const admissionDrain = createDaemonAdmissionDrain();
+    let releaseOtherDrain = () => {};
+    if (ordering === 'before') releaseOtherDrain = admissionDrain.beginTemporaryDrain();
+    const tracked = new Map<SessionTrackingKey, TrackedSession>([[legacyPidSessionTrackingKey(44_001),
+      { trackingKey: legacyPidSessionTrackingKey(44_001), pid: 44_001, startedBy: 'daemon', happySessionId: 'pending-stop' }]]);
+    const stopSession = createStopSession({ trackedSessionsByKey: tracked,
+      // Unreadable topology is the filesystem boundary. Real Stop refuses before any native signal.
+      readHostAttachmentState: async () => {
+        if (ordering === 'during') releaseOtherDrain = admissionDrain.beginTemporaryDrain();
+        return { status: 'unreadable', reason: 'io_error' };
+      } });
+    const app = createDaemonControlApp({
+      getChildren: () => [...tracked.values()],
+      stopSession: sessionId => stopSession(sessionId),
+      spawnSession: async () => ({ type: 'success' as const, sessionId: 'unexpected-start' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      controlToken: 'test-token', machineId: 'machine-local', admissionDrain,
+      verifyRunMaterializeToken: token => token === 'run-token',
+    });
+    try {
+      await app.ready();
+      const stopped = await app.inject({ method: 'POST', url: '/stop',
+        headers: { 'x-happier-daemon-token': 'test-token' }, payload: { stopSessions: true } });
+      expect(stopped.json()).toEqual({
+        status: 'session_cleanup_incomplete',
+        sessionResults: [{ sessionId: 'pending-stop', result: { status: 'incomplete', reason: 'missing_topology_proof' } }],
+      });
+      expect(admissionDrain.isQuiescing()).toBe(true);
+      expect((await app.inject({ method: 'POST', url: '/execution-run/admission',
+        headers: { 'x-happier-daemon-token': 'run-token' }, payload: {} })).json())
+        .toEqual({ admitted: false, reason: 'daemon_draining' });
+      const spawn = app.inject({ method: 'POST', url: '/spawn-session',
+        headers: { 'x-happier-daemon-token': 'test-token' }, payload: { directory: '/repo' } }).then(response => response.json());
+      expect(admissionDrain.isFinalShutdown()).toBe(false);
+      releaseOtherDrain();
+      expect(await spawn).toMatchObject({ success: true, sessionId: 'unexpected-start' });
+      expect((await app.inject({ method: 'POST', url: '/execution-run/admission',
+        headers: { 'x-happier-daemon-token': 'run-token' }, payload: {} })).json()).toEqual({ admitted: true });
+    } finally { await app.close(); }
+  });
   it('reopens the same control ingress after a temporary drain without final teardown', async () => {
     const admissionDrain = createDaemonAdmissionDrain();
-    const tracked: TrackedSession = { pid: 44_001, startedBy: 'daemon', happySessionId: 'happy-test-123', activeTurnId: 'turn-test' };
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(44_001), pid: 44_001, startedBy: 'daemon', happySessionId: 'happy-test-123', activeTurnId: 'turn-test' };
     const app = createDaemonControlApp({
       getChildren: () => [],
       stopSession: async () => ({ status: 'not_found' as const }),
@@ -35,6 +80,10 @@ describe('daemon control server quiescing producer routes', () => {
           // Marker persistence is the filesystem boundary; turn custody stays real.
           updateSessionMarkerActiveTurn: async () => true }) }),
     });
+    const spawnReachedControl = createDeferred();
+    app.addHook('preHandler', async (request) => {
+      if (request.url === '/spawn-session') spawnReachedControl.resolve();
+    });
     try {
       await app.listen({ host: '127.0.0.1', port: 0 });
       const address = app.server.address();
@@ -46,7 +95,7 @@ describe('daemon control server quiescing producer routes', () => {
         headers: { 'x-happier-daemon-token': 'run-token' }, payload: {} });
       expect((await app.inject({ method: 'POST', url: '/execution-run/admission',
         headers: { 'x-happier-daemon-token': 'test-token' }, payload: {} })).statusCode).toBe(401);
-      admissionDrain.beginTemporaryDrain();
+      const releaseDrain = admissionDrain.beginTemporaryDrain();
       expect((await runAdmission()).json()).toEqual({ admitted: false, reason: 'daemon_draining' });
       expect((await app.inject({ method: 'POST', url: '/connected-service-turn-lifecycle',
         headers: { 'x-happier-daemon-token': 'test-token' },
@@ -58,6 +107,23 @@ describe('daemon control server quiescing producer routes', () => {
         payload: { sessionId: 'happy-test-123', turnId: 'turn-next', event: 'task_started' } })).json())
         .toMatchObject({ ok: true, result: { status: 'continue', turnCustody: { status: 'recorded', activeTurnId: 'turn-next' } } });
       expect(tracked.activeTurnId).toBe('turn-next');
+      await expect(admitDaemonForegroundAgentRuntime(foregroundRequest, clientOptions))
+        .rejects.toMatchObject({ code: 'daemon_draining' });
+      await expect(releaseDaemonForegroundAgentRuntime({ v: 1, attemptId: 'attempt-1', sessionId: 'session-1' }, clientOptions))
+        .rejects.toMatchObject({ code: 'daemon_draining' });
+      expect(admissionDrain.isPublicationQuiescing()).toBe(false);
+      let spawnSettled = false;
+      const parked = spawn().then(response => { spawnSettled = true; return response.json(); });
+      try {
+        await spawnReachedControl.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(spawnSettled).toBe(false);
+      } finally {
+        releaseDrain();
+      }
+      expect((await runAdmission()).json()).toEqual({ admitted: true });
+      expect(await parked).toMatchObject({ success: true, sessionId: 'happy-test-123' });
+      admissionDrain.beginUnusedStopDrain();
       const refused = await spawn();
       expect(refused.statusCode).toBe(503);
       expect(refused.json()).toMatchObject({ errorCode: 'daemon_draining' });
@@ -66,16 +132,9 @@ describe('daemon control server quiescing producer routes', () => {
       if (failure.status !== 'error') throw new Error('Expected typed spawn refusal');
       expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(failure)))
         .toMatchObject({ code: 'spawn_failed', launchError: { code: 'daemon_draining' } });
-      await expect(admitDaemonForegroundAgentRuntime(foregroundRequest, clientOptions))
-        .rejects.toMatchObject({ code: 'daemon_draining' });
-      await expect(releaseDaemonForegroundAgentRuntime({ v: 1, attemptId: 'attempt-1', sessionId: 'session-1' }, clientOptions))
-        .rejects.toMatchObject({ code: 'daemon_draining' });
-      expect(admissionDrain.isPublicationQuiescing()).toBe(false);
-      admissionDrain.resume();
-      expect((await runAdmission()).json()).toEqual({ admitted: true });
-      expect((await spawn()).json()).toMatchObject({ success: true, sessionId: 'happy-test-123' });
+      admissionDrain.resumeUnusedStop();
       admissionDrain.beginShutdown();
-      admissionDrain.resume();
+      releaseDrain();
       expect((await runAdmission()).json()).toEqual({ admitted: false, reason: 'daemon_shutting_down' });
       expect((await spawn()).json()).toMatchObject({ errorCode: 'daemon_shutting_down' });
       await expect(admitDaemonForegroundAgentRuntime(foregroundRequest, clientOptions))
@@ -84,10 +143,11 @@ describe('daemon control server quiescing producer routes', () => {
   });
   it.each(['temporary', 'unused-stop overlap', 'plugin handoff', 'final', 'legacy final'] as const)('rejects runtime producer routes with their %s drain cause', async (cause) => {
     const admissionDrain = createDaemonAdmissionDrain({ isPluginHandoffQuiescing: () => cause === 'plugin handoff' });
-    if (cause === 'temporary' || cause === 'unused-stop overlap') admissionDrain.beginTemporaryDrain();
-    if (cause === 'unused-stop overlap') { admissionDrain.beginUnusedStopDrain(); admissionDrain.resume(); }
+    const releaseDrain = cause === 'temporary' || cause === 'unused-stop overlap' ? admissionDrain.beginTemporaryDrain() : () => {};
+    if (cause === 'unused-stop overlap') { admissionDrain.beginUnusedStopDrain(); releaseDrain(); }
     if (cause === 'final') admissionDrain.beginShutdown();
-    const handleSessionConnectedServiceAuthSwitch = vi.fn(async () => ({ status: 'switched' }));
+    const handleSessionConnectedServiceAuthSwitch = vi.fn(async () =>
+      SessionConnectedServiceAuthSwitchReceiptSchema.parse({ ok: true, action: 'hot_applied' }));
     const handleSessionRunnerRestart = vi.fn(async () => ({
       ok: true as const,
       status: 'restarted' as const,
@@ -129,6 +189,7 @@ describe('daemon control server quiescing producer routes', () => {
       })),
       // The control server never watches; the double still satisfies the whole route contract.
       watchSnapshot: vi.fn(async () => ({ changed: false as const })),
+      watchLauncherSnapshot: vi.fn(async () => ({ changed: false as const })),
       watcherCount: vi.fn(() => 0),
       patchLabel: vi.fn(async () => ({ ok: true as const })),
     };
@@ -140,6 +201,8 @@ describe('daemon control server quiescing producer routes', () => {
         status: 'succeeded' as const,
         auditEvents: [],
       })),
+      // The control server never restarts a service in this fixture.
+      prepareRestart: vi.fn(async () => { throw new Error('Unexpected local service restart'); }),
     };
     const simulatorPreview = {
       getSnapshot: vi.fn(),
@@ -184,7 +247,7 @@ describe('daemon control server quiescing producer routes', () => {
       handleConnectedServiceTurnLifecycle,
       localServicesInventory,
       localServicesActions,
-      simulatorPreview,
+      resolveSimulatorPreview: () => simulatorPreview,
       sshTunnels,
     });
 
@@ -192,11 +255,10 @@ describe('daemon control server quiescing producer routes', () => {
       await app.ready();
       const headers = { 'x-happier-daemon-token': 'test-token' };
       const requests = [
-        {
-          url: '/spawn-session',
-          payload: {},
-        },
-        { url: '/continue-with-replay', payload: {} },
+        ...(cause === 'temporary' || cause === 'plugin handoff' ? [] : [
+          { url: '/spawn-session', payload: {} },
+          { url: '/continue-with-replay', payload: {} },
+        ]),
         { url: FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH, payload: foregroundRequest },
         { url: FOREGROUND_AGENT_RUNTIME_RELEASE_PATH, payload: { v: 1, attemptId: 'attempt-1', sessionId: 'session-1' } },
         {

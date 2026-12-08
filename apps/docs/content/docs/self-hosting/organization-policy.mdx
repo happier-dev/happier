@@ -1,0 +1,151 @@
+---
+title: Organization policy
+description: Set machine-level defaults and locks for Account services, Homes, and local setup on organization-managed desktops.
+---
+
+Give people on an organization-managed computer the right Account service and Home, and lock those choices when your deployment requires it. The desktop app and CLI/daemon share the policy installed on that machine.
+
+<Callout>
+  Organization policy and the `happier policy` commands are unreleased 0.3 development work.
+  The desktop app and CLI/daemon read local policy. Browser and mobile clients see
+  the target Machine's published summary.
+</Callout>
+
+## Before you deploy
+
+Use a desktop and CLI build that includes the policy version you deploy. Version 1 supports setup defaults and locks. Versions 2 and 3 support Session defaults. Version 3 adds new-Session launch limits. You need administrator access to deploy a Machine policy.
+
+Choose the URLs separately: the **Account service** handles identity and Account discovery; a **Home** hosts your Happier data and sessions; an **Iroh relay** helps transport connections. Setting one does not set the others. Deploy the services first using the [server quickstart](/self-hosting/quickstart) and [identity configuration](/self-hosting/auth).
+
+Keep credentials, tokens, and private keys out of the policy file. Policy configures the installed clients; it does not distribute itself or provide protection against modified clients.
+
+## Install the file
+
+Place a UTF-8 JSON document at the location for the computer's operating system:
+
+| Operating system | Location |
+| --- | --- |
+| macOS | `/Library/Application Support/Happier/policy.json` |
+| Linux | `/etc/happier/policy.json` |
+| Windows | `<KnownFolder ProgramFiles>\Happier\policy.json` |
+
+On Windows, Happier asks the operating system for its Program Files known folder. Changing the `ProgramFiles` environment variable does not change the policy location. Production builds do not accept a custom policy path.
+
+For example, this policy selects your organization's Account service and Home and locks both selections:
+
+```json
+{
+  "schemaVersion": 1,
+  "organization": "Example Organization",
+  "supportUrl": "https://support.example.com/happier",
+  "accountService": {
+    "url": "https://accounts.example.com",
+    "locked": true
+  },
+  "home": {
+    "url": "https://home.example.com",
+    "locked": true
+  }
+}
+```
+
+Replace the example URLs with reachable services you operate. Account-service, Home, and relay URLs must be absolute HTTP(S) URLs without embedded credentials, query strings, or fragments. The document is strict: spelling mistakes, unknown keys, unsupported schema versions, and invalid values produce a policy error. Every supplied `accountService`, `home`, or `personalHome` object requires a boolean `locked` field.
+
+Restart the desktop app and daemon after deploying a change. Each process reads policy at startup and keeps that snapshot while it runs.
+
+## Validate and deploy a macOS profile
+
+Use the local CLI to check a draft, generate an MDM configuration profile, and confirm the installed policy:
+
+```sh
+happier policy check --file ./policy.json
+happier policy templates --format mobileconfig --file ./policy.json --output-dir ./profiles
+happier policy show --json
+```
+
+Create the output directory first. The template command creates `happier-policy.mobileconfig` there and refuses to replace an existing file. Omit `--output-dir` to print the profile to stdout. Omit `--file` when generating a starter profile.
+
+Deploy the profile through your macOS management service on the device channel. It carries the policy JSON in the Happier application domain `dev.happier.app` under `OrganizationPolicy`. Happier reads the device-wide managed store. A managed payload takes precedence over the machine JSON file, including when the payload is invalid. The output of `policy show` identifies the effective source and whether it shadows a file.
+
+Run `happier policy check` without `--file` to validate the effective installed policy. The inspection commands run offline and accept `--json`. A failed check exits with status 1 and reports the schema field and issue code. On Windows, deploy the JSON file at the Program Files location above. The Windows template command reports that its Group Policy format is unavailable.
+
+## Choose defaults or locks
+
+Set `locked` to `false` to suggest a default. A person's explicit saved choice wins over that default. Set `locked` to `true` to fix the effective choice and prevent changing it.
+
+The order, from lowest to highest priority, is built-in defaults, the build's defaults, organization policy defaults, explicit user choices, then organization policy locks. A policy lock does not replace the saved choice. Setting `locked` to `false`, or removing the whole field, and restarting restores normal selection behavior.
+
+Locked controls display **Managed by `{organization}`**, with an accessible explanation and your support link when supplied. A Home lock also applies to alternate selection paths such as a URL or QR code; hiding the selection control is not its enforcement boundary.
+
+## Session defaults
+
+Version 2 adds `sessionDefaults`, with a `values` object and a boolean `locked`. The initial desktop integration applies permission intent on the new-Session screen; other Session-default fields require their owning integrations. For example, this document preselects read-only permission intent for new Claude Code Sessions:
+
+```json
+{
+  "schemaVersion": 2,
+  "organization": "Example Organization",
+  "sessionDefaults": {
+    "locked": false,
+    "values": {
+      "permissionModeByAgentTargetKey": {
+        "agent:happier.agent.claude/claude": "read-only"
+      }
+    }
+  }
+}
+```
+
+For each supplied Session choice, the priority from highest to lowest is a locked organization policy value, a person's explicit choice, a Group default, a Team default, a Home default, then an unlocked organization policy value. If applicable Groups disagree, their value is skipped and the Team default is considered. Team and Group defaults do not lock controls or replace Account preferences. A policy lock applies only to the choices present in `values`.
+
+An explicit permission choice in a draft, profile, or Account takes precedence over unlocked managed defaults. An implicit default remains eligible for Team and Group defaults that arrive after the new-Session screen opens. This machine file still applies only to desktop and CLI/daemon processes that load it.
+
+Version 3 can also specify `limits.allowedAgents` and `limits.permissionCeiling`. The target Machine applies both limits when an Agent process starts or resumes. The permission ceiling also applies when you change a running Session’s permission mode through Happier or select a mode for the next prompt. Use catalog Agent IDs in the allowlist. Omit a limit to leave that choice unrestricted by this policy. A locked permission default must fit the ceiling.
+
+In 0.3 development builds, each new [Claude unified terminal](/sessions/claude-unified-terminal) process uses Claude Code’s native settings to disable Bypass Permissions and Auto when the Machine ceiling excludes them. Shift+Tab can still select Accept Edits. When that mode exceeds the Machine ceiling, Claude asks for approval before running edit tools or Bash, including read-only Bash commands. The first such prompt of the turn explains the ceiling. Retained terminal processes use the settings and hooks installed at launch.
+
+## Personal Home creation
+
+`personalHome.value` chooses `auto`, `offer`, or `off`. `auto` permits automatic local setup where the desktop and setup policy allow it. `offer` waits for the person to choose Personal Home setup. `off` prevents new local Personal Home installations.
+
+This choice does not override a Home-selection lock or a setup gate that disallows local hosting. To offer Personal Home creation, leave Home selection available as well.
+
+An already installed Home remains available for its existing lifecycle and recovery. Policy does not stop it or delete its data. The `off` option is part of the development contract; its inclusion remains subject to final owner confirmation before release.
+
+## Disable features or configure local relays
+
+To deny a feature, add its existing [feature id](/extras/feature-flags) to `features.deny`:
+
+```json
+"features": {
+  "deny": ["voice"]
+}
+```
+
+This is a fragment to add to the main document. Policy can only deny features. It cannot enable a feature that the build or server disallows, and server feature decisions continue to narrow availability.
+
+For an enforced Iroh relay configuration on the local Home/daemon, add a `relays` object:
+
+```json
+"relays": {
+  "policy": "automatic",
+  "urls": ["https://relay.example.com"]
+}
+```
+
+Use `"policy": "disabled"` without `urls` to disable Iroh relay use there. These are transport relays, separate from the Happier sync server. The setting does not restrict which relay candidates the desktop uses to connect to other Homes. It does not configure editable relay defaults or user-added relays. See [Iroh transport relay](/self-hosting/iroh-relay) for the transport's deployment requirements.
+
+## Correct or remove a policy
+
+If no policy source exists, Happier uses its normal build defaults and user choices. If the effective source cannot be read or validated, Happier shows a policy diagnostic and blocks governed actions such as first-run installation and Account-service or Home selection.
+
+The diagnostic identifies the policy field and issue without displaying rejected values. Correct the file's syntax or field value, or remove the file if the machine should no longer have policy, then restart the affected processes. A locked-selection error means the file loaded successfully and the requested change conflicts with a lock; use the displayed organization support link for that change.
+
+Remove the active source and restart the affected processes to re-evaluate the installed policy. On macOS, removing the managed profile lets an existing machine JSON file take effect.
+
+## Related
+
+- [Setup and bootstrap policy](/self-hosting/setup-and-bootstrap-policy) — build and server controls for setup surfaces.
+- [Home owner setup and recovery](/self-hosting/home-owner) — establish or recover the Home's owner.
+- [Home administration](/self-hosting/home-administration) — manage people and policy inside a Home.
+- [First-run build profile](/development/app-env#first-run-build-profile-03-development) — defaults for distributors building Happier.

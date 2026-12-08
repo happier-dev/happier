@@ -3,7 +3,9 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -18,7 +20,6 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 
 import type { WorkflowInvocationDetailProps } from './WorkflowInvocationDetail';
 import type { WorkflowInvocationRecoveryPresentation } from './workflowRunDetailPresentation';
-import { projectWorkflowInvocationRecovery } from './workflowRunDetailPresentation';
 
 /**
  * A detached Workflow invocation's requests are answered through the SAME
@@ -53,6 +54,19 @@ vi.mock('@/utils/web/radixCjs', async () => {
 });
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 
+const catalogTransport = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return { ...original, createFrontDoorActionExecute: (...args: Parameters<typeof original.createFrontDoorActionExecute>) => {
+        const execute = original.createFrontDoorActionExecute(...args);
+        const dispatch = (...[actionId, input, context]: Parameters<typeof execute>): ReturnType<typeof execute> => {
+            if (catalogTransport.getMockImplementation() && actionId === 'action.invoke') return catalogTransport(input, context);
+            return execute(actionId, input, context);
+        };
+        return Object.assign(dispatch, execute);
+    } };
+});
+
 const sessionRequests = installSessionActionRpcBoundary(() => undefined);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -68,6 +82,10 @@ const { AppSessionTranscriptSourceProvider } = await import('@/components/sessio
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { PermissionPromptCard } = await import('@/components/tools/shell/permissions/PermissionPromptCard');
 const { WorkflowInvocationDetail } = await import('./WorkflowInvocationDetail');
+const { projectWorkflowInvocationRecovery } = await import('./workflowRunDetailPresentation');
+const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
+const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
 const { ModalProvider, useModal } = await import('@/modal');
 const originalState = storage.getState();
 const originalAppliedSnapshot = getAppliedActiveServerSnapshot();
@@ -146,11 +164,11 @@ async function renderDetail(overrides: Partial<WorkflowInvocationDetailProps>) {
         ...overrides,
     };
     const screen = await renderScreen(<WorkflowInvocationDetail {...props} />, {
-        wrapper: ({ children }) => <ModalProvider><ObserveModals /><AppPaneProvider>
+        wrapper: ({ children }) => <ModalProvider><ObserveModals /><AppPaneProvider><AccountNoticeInvestigationBoundary>
             <AppSessionTranscriptSourceProvider sessionId="exec-1" serverId={serverId}>
                 {children}
             </AppSessionTranscriptSourceProvider>
-        </AppPaneProvider></ModalProvider>,
+        </AccountNoticeInvestigationBoundary></AppPaneProvider></ModalProvider>,
     });
     /** A control the case requires; its absence fails the case rather than typing as nullable. */
     const get = (testID: string) => {
@@ -173,6 +191,15 @@ function expectNoSessionTransport() {
 }
 
 describe('WorkflowInvocationDetail canonical request cards', () => {
+    it('shows the investigation catalog refusal on a failed Run without offering a launch', async () => {
+        const screen = await renderDetail({ progress: null, lifecycle: 'failed',
+            investigationSubject: { kind: 'workflowRun', serverId, runId: 'failed-run' } });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('investigation.agentActions.unavailable')).not.toBeNull());
+            expect(screen.findAllByType(AgentActionButton)).toHaveLength(0);
+            expectNoSessionTransport();
+        } finally { await screen.unmount(); }
+    });
     beforeEach(async () => {
         await homes.reset();
         // The connection fixture restores its credential spy on disposal;
@@ -218,13 +245,134 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         const screen = await renderDetail({ progress, lifecycle: 'failed', recovery: projectWorkflowInvocationRecovery({
             run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
             invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }),
-            progress, machineHomeDirectory: null,
-        }) });
-        expect(screen.getTextContent()).toContain('Usage limit reached');
+            progress, machineHomeDirectory: null, nowMs: 1_899_999_999_999,
+            recoveryAvailability: {
+                reattach: { kind: 'unavailable', reason: 'invocation_not_recoverable' },
+                restoreWorkspace: { kind: 'unavailable', reason: 'workspace_unavailable' },
+                retry: { kind: 'available', causalInvocationIds: ['leaf'] },
+                continueSameConversation: { kind: 'available' }, continueFreshAgent: { kind: 'available' },
+            },
+        }), onRetryFreshAgent: vi.fn(), onRetrySameConversation: vi.fn(), onRunAgain: vi.fn(), noChoicesNext: 'run_again' });
+        expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.title');
         expect(screen.getTextContent()).not.toContain('Current turn failed');
+        expect(screen.findByTestId('workflow-run-retry-fresh')).toBeNull();
+        expect(screen.findByTestId('workflow-run-retry-same')).toBeNull();
+        expect(screen.findByTestId('workflow-run-recovery-run-again')).toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.recovery.usageLimitWait');
         expect(screen.findByTestId('workflow-run-runtime-issue-reset') !== null).toBe(resetAtMs !== null);
         if (resetAtMs !== null) expect(screen.getTextContent()).toContain('2030');
     });
+    it('shows the stored safe storage cause in the interrupted root technical details', async () => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'root',
+            invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: 'root',
+            reason: { code: 'storage_unavailable', message: 'Workflow storage is temporarily unavailable (database_transaction_timeout).',
+                failureCause: { phase: 'workflow.storage.invocations.admit', errorClass: 'Error',
+                    errorCode: 'database_transaction_timeout', httpStatus: 503 } } };
+        const screen = await renderDetail({ progress, lifecycle: 'needs_attention', recovery: projectWorkflowInvocationRecovery({
+            run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
+            invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'needs_attention' }), progress, machineHomeDirectory: null,
+        }) });
+        expect(screen.getTextContent()).not.toContain(progress.reason!.message);
+        expect(screen.getTextContent()).not.toContain('workflow.storage.invocations.admit');
+        await screen.pressByTestIdAsync('workflow-run-invocation-technical.header');
+        const text = screen.getTextContent();
+        expect(text).toContain('workflow.storage.invocations.admit');
+        expect(text).toContain('database_transaction_timeout');
+        expect(text).toContain('Error');
+        expect(text).toContain('503');
+    });
+    // DESIGN-ACCEPT-6 NF-10: the step pane leads with one filled action, never Investigate and Run again both filled.
+    it('fills one action in a failed step pane that offers Investigate and Run again', async () => {
+        const onRunAgain = vi.fn();
+        const binding = normalizePluginUiDestinationBindingV1({
+            pluginId: 'happier.triage', destinationId: 'triage', rendererId: 'actions-editor',
+            container: 'appPage', target: { kind: 'app' },
+        });
+        if (!binding) throw new Error('Expected the investigation contribution');
+        const unpublish = publishCommittedAppShellPluginUiProjection(() => ({
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            surfacePlacementsById: { triage: {
+                id: 'triage', pluginId: 'happier.triage', contributionKind: 'surfacePlacement', descriptorId: 'triage',
+                binding, target: binding.target, renderer: { kind: 'reactNative', contributionId: 'actions-editor' },
+                display: { developerFallback: 'Triage' }, availability: { state: 'available', reason: 'available', diagnostics: [] },
+                headerActions: [], failureActions: { action: 'native-failure/handle-v1' },
+            } },
+        }));
+        catalogTransport.mockResolvedValue({ ok: true, result: { kind: 'actions', actions: [] } });
+        const screen = await renderDetail({ progress: null, lifecycle: 'failed', onRunAgain, noChoicesNext: 'run_again',
+            investigationSubject: { kind: 'workflowRun', serverId, runId: 'failed-run' },
+            recovery: projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+                invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }), progress: null, machineHomeDirectory: null }) });
+        try {
+            const runAgain = screen.findByTestId('workflow-run-recovery-run-again');
+            expect(runAgain).not.toBeNull();
+            const agentActions = await vi.waitFor(() => {
+                const actions = screen.findAllByType(AgentActionButton);
+                expect(actions).toHaveLength(1);
+                return actions;
+            });
+            const filled = [runAgain!.props.display !== 'secondary', agentActions[0]!.props.emphasis !== 'secondary'];
+            expect(filled.filter(Boolean)).toHaveLength(1);
+            // One actions row holds both, the filled Run again first (FIN-DESIGN-ACCEPT-9 P4).
+            const { SectionContentRow } = await import('@/components/ui/lists/SectionContentRow');
+            const rows = screen.findAllByType(SectionContentRow)
+                .filter(row => row.findAll(node => node.props.testID === 'workflow-run-recovery-run-again').length > 0);
+            expect(rows).toHaveLength(1);
+            const order = rows[0]!.findAll(node => node.type === AgentActionButton || node.props.testID === 'workflow-run-recovery-run-again')
+                .map(node => node.type === AgentActionButton ? 'investigate' : 'runAgain');
+            expect([...new Set(order)]).toEqual(['runAgain', 'investigate']);
+        } finally {
+            await screen.unmount();
+            catalogTransport.mockReset();
+            unpublish();
+        }
+    });
+    it('explains the Machine source-runtime repair before offering another launch', async () => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'leaf',
+            reason: { code: 'SOURCE_RUNTIME_RELOAD_REQUIRED', message: 'SOURCE_RUNTIME_RELOAD_REQUIRED' } };
+        const onRunAgain = vi.fn();
+        const screen = await renderDetail({ progress, lifecycle: 'failed', onRunAgain, noChoicesNext: 'run_again',
+            recovery: projectWorkflowInvocationRecovery({ run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+                invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }), progress, machineHomeDirectory: null }) });
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED');
+        expect(screen.getTextContent()).toContain('workflows.recovery.reloadSourceRuntime');
+        // This harness renders translation keys; the raw producer code itself stays folded.
+        expect(screen.getTextContent().replace('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED', ''))
+            .not.toContain('SOURCE_RUNTIME_RELOAD_REQUIRED');
+        expect(screen.findByTestId('workflow-run-recovery-run-again')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-invocation-technical.header');
+        expect(screen.getTextContent().replace('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED', ''))
+            .toContain('SOURCE_RUNTIME_RELOAD_REQUIRED');
+        expect(onRunAgain).not.toHaveBeenCalled();
+    });
+    it.each(['failed', 'outcome_uncertain'] as const)('shows only the unreadable-content notice without a cause or recovery choice for %s (H3)', async lifecycle => {
+        const screen = await renderDetail({ progress: null, lifecycle, contentUnavailable: true,
+            recovery: { ...recovery, failureCause: null } });
+        expect(screen.findByTestId('workflow-run-content-unavailable')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-recovery-card')).toBeNull();
+    });
+
+    it.each(['cause', 'choice'] as const)('keeps a known recovery %s visible beside unreadable content (H3)', async known => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'leaf',
+            reason: { code: 'session_input_failed', message: 'The recorded turn failed' } };
+        const onRetry = vi.fn();
+        const screen = await renderDetail({ progress: null, lifecycle: 'failed', contentUnavailable: true,
+            recovery: known === 'cause' ? projectWorkflowInvocationRecovery({
+                run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
+                invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }),
+                progress, machineHomeDirectory: null,
+            }) : { ...recovery, failureCause: null, canRetry: true }, onRetry });
+        expect(screen.findByTestId('workflow-run-content-unavailable')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-recovery-card')).not.toBeNull();
+        if (known === 'cause') expect(screen.getTextContent()).toContain('The recorded turn failed');
+        else {
+            await screen.pressByTestIdAsync('workflow-run-retry');
+            expect(onRetry).toHaveBeenCalledOnce();
+        }
+    });
+
     it.each(['cancelled', 'cancel_requested'] as const)('keeps a stopped attempt\'s partial result as one card, its status left to the header, for %s (DESIGN-16 D4)', async lifecycle => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
             invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'stopped',
@@ -233,12 +381,49 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         // The pane's subtitle says the state and the time; the body never repeats them.
         expect(screen.findByTestId('workflow-run-invocation-status')).toBeNull();
         expect(screen.findByTestId('workflow-run-invocation-elapsed')).toBeNull();
-        expect(screen.get('workflow-run-invocation-result-value').props.children).toBe('Partial findings');
+        expect(screen.findByTestId('workflow-run-invocation-result-value')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Partial findings');
         // A stopped Wait that was never answered keeps its question, and says it went unanswered.
         const unanswered = await renderDetail({ progress: null, lifecycle, waitPrompt: 'Does #1482 fix the crash?' });
         expect(unanswered.getTextContent()).toContain('Does #1482 fix the crash?');
         expect(unanswered.findByTestId('workflow-run-invocation-unanswered')).not.toBeNull();
     });
+    it('puts a structured result\'s Copy in the Result region\'s header, never as a row inside the value (FIN-DESIGN-ACCEPT-2 F6)', async () => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'inspect', scope: [] }, attempt: '0', logicalInvocationRecordId: 'structured',
+            timing: { startedAt: '2026-10-12T10:00:00.000Z', finishedAt: '2026-10-12T10:01:00.000Z' }, result: { items: [], cursor: null } };
+        const screen = await renderDetail({ progress, lifecycle: 'completed' });
+        const { Item } = await import('@/components/ui/lists/Item');
+        expect(screen.root.findAllByType(Item).some((item) => item.props.testID === 'workflow-run-invocation-result-copy')).toBe(false);
+        const { IconButton } = await import('@/components/ui/buttons/IconButton');
+        expect(screen.root.findAllByType(IconButton).some((button) => button.props.testID === 'workflow-run-invocation-result-copy')).toBe(true);
+    });
+
+    it('reads a final output\'s fields as rows and keeps its nested records\' ids behind Technical details, one line each (DESIGN-REVIEW-DEPLOY-2 receipt)', async () => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'if',
+            invocationPath: { blockId: 'reviewedWriters', scope: [] }, attempt: '0', logicalInvocationRecordId: 'final',
+            timing: { startedAt: '2026-10-12T10:00:00.000Z', finishedAt: '2026-10-12T10:01:00.000Z' } };
+        const value = { destination: 'Reporting', counts: { restored: 3 }, writers: { web: { serviceId: 'svc-994c7bd6115012b1',
+            observed: { readiness: 'not_reported', intervalNs: 2000000000 } } } };
+        const screen = await renderDetail({ progress, lifecycle: 'completed', finalResult: { value } });
+        // The fields that read as words are the result's rows; the nested record is not one of them.
+        const { VirtualizedList } = await import('@/components/ui/lists/virtualized');
+        const rows = screen.root.findAllByType(VirtualizedList)[0]?.props.data as readonly { key: string; text: string }[];
+        expect(rows.map((row) => row.key)).toEqual(['destination', 'counts']);
+        expect(rows.map((row) => row.text)).toEqual(['Reporting', 'Restored: 3']);
+        const atRest = screen.getTextContent();
+        expect(atRest).not.toContain('svc-994c7bd6115012b1');
+        expect(atRest).not.toContain('2000000000');
+        await screen.pressByTestIdAsync('workflow-run-invocation-result-technical.header');
+        const lines = screen.findByTestId('workflow-run-invocation-result-technical.body');
+        // Each exact value is its own line under its path, never joined into one paragraph.
+        expect(lines?.findAll((node) => node.props.children === 'svc-994c7bd6115012b1').length).toBeGreaterThan(0);
+        expect(lines?.findAll((node) => node.props.children === '2000000000').length).toBeGreaterThan(0);
+        const { formatWorkflowFieldLabel } = await import('../presentation/workflowValuePresentation');
+        const path = ['writers', 'web', 'serviceId'].map((name) => formatWorkflowFieldLabel(name)).join(' · ');
+        expect(lines?.findAll((node) => node.props.children === path).length).toBeGreaterThan(0);
+    });
+
     it('keeps a completed Wait\'s question and says it was continued, never unanswered, when it carries no value', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'wait',
             invocationPath: { blockId: 'review', scope: [] }, attempt: '0', logicalInvocationRecordId: 'continued',
@@ -259,46 +444,6 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
             storage.setState(originalState, true);
             publishAppliedActiveServerSnapshot(originalAppliedSnapshot, originalRuntimeAvailable);
         }
-    });
-
-    it('opens an inputless Session through its recorded readiness without inventing a turn', async () => {
-        const onOpenSession = vi.fn();
-        const screen = await renderDetail({
-            progress: { ...permissionProgress, execution: { kind: 'session_ready', sessionId: 'session-without-input' }, interaction: undefined },
-            recovery: { ...recovery, canInspectExecution: true },
-            onOpenSession,
-        });
-        await screen.pressByTestIdAsync('workflow-run-open-session');
-        expect(onOpenSession).toHaveBeenCalledWith('session-without-input');
-        expectNoSessionTransport();
-    });
-
-    it('opens only a detached execution run, never an Action correspondence without a run identity', async () => {
-        const onOpenExecutionRun = vi.fn();
-        const actionScreen = await renderDetail({
-            progress: {
-                ...permissionProgress,
-                blockKind: 'action',
-                execution: {
-                    kind: 'action',
-                    actionId: 'mcp_servers.list',
-                    actionRequestId: 'request-1',
-                    input: {},
-                    localInputId: 'input-1',
-                },
-                interaction: { requests: {} },
-            },
-            recovery: { ...recovery, canInspectExecution: true },
-            onOpenExecutionRun,
-        });
-        expect(actionScreen.findByTestId('workflow-run-open-execution-run')).toBeNull();
-
-        const runScreen = await renderDetail({
-            recovery: { ...recovery, canInspectExecution: true },
-            onOpenExecutionRun,
-        });
-        await runScreen.pressByTestIdAsync('workflow-run-open-execution-run');
-        expect(onOpenExecutionRun).toHaveBeenCalledWith('exec-1');
     });
 
     it('answers a tool permission through the canonical card, addressed to the exact Execution Run', async () => {
@@ -337,8 +482,11 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(onRespondToRequest).toHaveBeenCalledTimes(1);
 
         await act(async () => { inFlight.reject(new Error('machine unreachable')); });
-        const failure = screen.get('permission-footer.action-error');
-        expect(failure.props.accessibilityRole).toBe('alert');
+        const announcement = screen.tree.root.findAll(node =>
+            node.props.role === 'alert' && node.props['aria-live'] === 'assertive'
+                && node.findAllByProps({ testID: 'permission-footer.action-error' }).length > 0,
+        );
+        expect(announcement).toHaveLength(1);
         expect(screen.get('permission-footer.allow').props.accessibilityState)
             .toMatchObject({ disabled: false });
         expectNoSessionTransport();
@@ -380,6 +528,26 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         // Answered: the canonical submitted summary replaces the form.
         expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
         expect(screen.getTextContent()).toContain('dev, release');
+        expectNoSessionTransport();
+    });
+
+    it('sends the native structured question IDs from the displayed choice', async () => {
+        const onRespondToRequest = vi.fn(async () => {});
+        const screen = await renderDetail({ onRespondToRequest, progress: progressWith({
+            'question-1': { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1, arguments: {
+                title: 'Claude question',
+                questions: [{ id: 'adulthood-age', question: 'Does adulthood begin at 18 or 21 for this review?',
+                    selection: 'single', required: true, allowCustom: true,
+                    options: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: '21' }] }],
+            } },
+        }) });
+
+        await act(async () => { screen.get('ask-user-question.option:0:0').props.onPress(); });
+        await act(async () => { screen.get('ask-user-question.submit').props.onPress(); });
+
+        expect(onRespondToRequest).toHaveBeenCalledWith({
+            requestId: 'question-1', answers: { 'adulthood-age': ['choice-1'] },
+        });
         expectNoSessionTransport();
     });
 

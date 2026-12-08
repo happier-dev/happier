@@ -322,6 +322,118 @@ describe('Popover (native keyboard)', () => {
         vi.useRealTimers();
     });
 
+    // Native QA 2026-11-10 (Session ⋯ on the Companion tab): a panel opened just under the header swallowed taps
+    // on the header's ⋯ and Back. Its content container carries the transparent shadow outset around the visible
+    // surface; that outset must let touches through to what lies under it, while the surface keeps them.
+    it('lets touches through the transparent shadow outset around a placed native popover', async () => {
+        vi.useFakeTimers();
+        const { Popover } = await import('./Popover');
+        const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
+        const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+        const portalRootNode = { measureInWindow: (cb: any) => cb(0, 0, 1000, 800) } as any;
+        const anchorNode = {
+            measureInWindow: (cb: any) => cb(800, 40, 40, 40),
+            measureLayout: (_relativeTo: any, onSuccess: any) => onSuccess(800, 40, 40, 40),
+        } as any;
+        const portalTarget = { rootRef: { current: portalRootNode }, layout: { width: 1000, height: 800 } } as const;
+        const screen = await renderScreen(
+            <PopoverPortalTargetContextProvider value={portalTarget}>
+                <OverlayPortalProvider>
+                    <Popover open anchorRef={{ current: anchorNode } as any} boundaryRef={null} portal={{ native: true }}
+                        placement="bottom" maxHeightCap={320} onRequestClose={() => {}}>
+                        {() => React.createElement('PopoverChild')}
+                    </Popover>
+                    <OverlayPortalHost />
+                </OverlayPortalProvider>
+            </PopoverPortalTargetContextProvider>,
+        );
+        await flushHookEffects({ cycles: 4, turns: 10, frames: 6, advanceTimersMs: 120 });
+        expect(screen.findByType('PopoverChild' as never)).toBeTruthy();
+        // The surface's own motion frame keeps taking touches; only the padded container around it passes them.
+        expect(findPopoverContentView(screen.tree)?.props.pointerEvents).toBe('box-none');
+        vi.useRealTimers();
+    });
+
+    // NATIVE-SWEEP-1110 L12: View options ran down over the floating tab bar. The shell's bottom chrome floats
+    // over the page and reserves nothing, so the popover bounds itself above it as it does above the keyboard.
+    it.each([[0, 'bottom', 320], [300, 'top', 200]] as const)(
+        'treats %i pt of floating bottom chrome like the keyboard (opens %s, %i tall)',
+        async (bottomChrome, expectedPlacement, expectedMaxHeight) => {
+            vi.useFakeTimers();
+            const { Popover } = await import('./Popover');
+            const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
+            const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+            const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+            const portalRootNode = { measureInWindow: (cb: any) => cb(0, 200, 1000, 600) } as any;
+            const anchorNode = {
+                measureInWindow: (cb: any) => cb(0, 400, 100, 40),
+                measureLayout: (_relativeTo: any, onSuccess: any) => onSuccess(0, 200, 100, 40),
+            } as any;
+            const portalTarget = { rootRef: { current: portalRootNode }, layout: { width: 1000, height: 600 } } as const;
+            let latestRenderProps: { placement?: string; maxHeight?: number } = {};
+            await renderScreen(
+                <SessionCockpitBottomChromeHeightContext.Provider value={bottomChrome}>
+                    <PopoverPortalTargetContextProvider value={portalTarget}>
+                        <OverlayPortalProvider>
+                            <Popover open anchorRef={{ current: anchorNode } as any} boundaryRef={null} portal={{ native: true }}
+                                placement="auto-vertical" gap={0} maxHeightCap={320} onRequestClose={() => {}}>
+                                {(renderProps) => {
+                                    latestRenderProps = renderProps;
+                                    return React.createElement('PopoverChild');
+                                }}
+                            </Popover>
+                            <OverlayPortalHost />
+                        </OverlayPortalProvider>
+                    </PopoverPortalTargetContextProvider>
+                </SessionCockpitBottomChromeHeightContext.Provider>,
+            );
+            await flushHookEffects({ cycles: 4, turns: 10, frames: 6, advanceTimersMs: 120 });
+            expect(latestRenderProps.placement).toBe(expectedPlacement);
+            expect(latestRenderProps.maxHeight).toBe(expectedMaxHeight);
+            vi.useRealTimers();
+        },
+    );
+
+    // Native QA (mac-outer, iPhone 17 Pro): the docked composer floats inside the bottom chrome, so its engine picker's
+    // room ran to the chip (578 pt) while the box's bottom was pinned to the chrome's top edge 101 pt higher, carrying
+    // the picker under the status bar. A popover opened from inside the bottom chrome ends at its own anchor.
+    it('ends a top-placed popover at its anchor when the anchor stands inside the floating bottom chrome', async () => {
+        vi.useFakeTimers();
+        const { Popover } = await import('./Popover');
+        const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
+        const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const portalRootNode = { measureInWindow: (cb: any) => cb(0, 0, 402, 874) } as any;
+        const anchorNode = {
+            measureInWindow: (cb: any) => cb(58, 710, 108, 32),
+            measureLayout: (_relativeTo: any, onSuccess: any) => onSuccess(58, 710, 108, 32),
+        } as any;
+        const portalTarget = { rootRef: { current: portalRootNode }, layout: { width: 402, height: 874 } } as const;
+        let latestRenderProps: { placement?: string; maxHeight?: number } = {};
+        const screen = await renderScreen(
+            <SessionCockpitBottomChromeHeightContext.Provider value={257}>
+                <PopoverPortalTargetContextProvider value={portalTarget}>
+                    <OverlayPortalProvider>
+                        <Popover open anchorRef={{ current: anchorNode } as any} boundaryRef={null} portal={{ native: true }}
+                            placement="top" gap={8} maxHeightCap={874} onRequestClose={() => {}}>
+                            {(renderProps) => {
+                                latestRenderProps = renderProps;
+                                return React.createElement('PopoverChild');
+                            }}
+                        </Popover>
+                        <OverlayPortalHost />
+                    </OverlayPortalProvider>
+                </PopoverPortalTargetContextProvider>
+            </SessionCockpitBottomChromeHeightContext.Provider>,
+        );
+        await flushHookEffects({ cycles: 4, turns: 10, frames: 6, advanceTimersMs: 120 });
+        expect(latestRenderProps.placement).toBe('top');
+        const style = flattenStyle(findPopoverContentView(screen)?.props?.style);
+        // The box's bottom edge stands the gap above the chip, where its room was measured to.
+        expect(874 - readStyleNumber(style, 'bottom') - readStyleNumber(style, 'paddingBottom')).toBe(710 - 8);
+        vi.useRealTimers();
+    });
+
     it('pins top placement to the keyboard-safe boundary when the anchor is under the keyboard', async () => {
         vi.useFakeTimers();
 
@@ -516,5 +628,48 @@ describe('Popover (native keyboard)', () => {
 
         expect(renderContent.mock.calls.length).toBe(rendersAfterFirstRecompute);
         vi.useRealTimers();
+    });
+    // Native QA r3n (docked Search): the keyboard was already up when the scope chooser opened, so no keyboard event
+    // reached the popover and it measured as if the bottom of the screen were free. It reads the keyboard's
+    // current frame when it opens.
+    it('reads a keyboard that is already up when it opens, without waiting for a keyboard event', async () => {
+        const rn = await import('react-native');
+        const keyboard = (rn as any).Keyboard as Record<string, unknown>;
+        const saved = { isVisible: keyboard.isVisible, metrics: keyboard.metrics, addListener: keyboard.addListener };
+        keyboard.addListener = () => ({ remove: () => {} });
+        keyboard.isVisible = () => true;
+        keyboard.metrics = () => ({ screenX: 0, screenY: 500, width: 1000, height: 300 });
+        try {
+            vi.useFakeTimers();
+            const { Popover } = await import('./Popover');
+            const { OverlayPortalProvider, OverlayPortalHost } = await import('./OverlayPortal');
+            const { PopoverPortalTargetContextProvider } = await import('./PopoverPortalTarget');
+            const portalRootNode = { measureInWindow: (cb: any) => cb(0, 0, 1000, 800) } as any;
+            const anchorNode = {
+                measureInWindow: (cb: any) => cb(0, 100, 100, 40),
+                measureLayout: (_relativeTo: any, onSuccess: any) => onSuccess(0, 100, 100, 40),
+            } as any;
+            const renders: number[] = [];
+            await renderScreen(
+                <PopoverPortalTargetContextProvider value={{ rootRef: { current: portalRootNode }, layout: { width: 1000, height: 800 } }}>
+                    <OverlayPortalProvider>
+                        <Popover open anchorRef={{ current: anchorNode } as any} boundaryRef={null} portal={{ native: true }}
+                            placement="bottom" flip={false} gap={0} onRequestClose={() => {}}>
+                            {({ maxHeight }) => {
+                                renders.push(maxHeight);
+                                return React.createElement('PopoverChild');
+                            }}
+                        </Popover>
+                        <OverlayPortalHost />
+                    </OverlayPortalProvider>
+                </PopoverPortalTargetContextProvider>,
+            );
+            await flushHookEffects({ cycles: 4, turns: 10, frames: 6, advanceTimersMs: 120 });
+            // Below the trigger: 800 - 300 (keyboard) - 140.
+            expect(renders.at(-1)).toBe(360);
+        } finally {
+            Object.assign(keyboard, saved);
+            vi.useRealTimers();
+        }
     });
 });

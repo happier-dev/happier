@@ -1,15 +1,4 @@
 import { printDoctorHelp } from './doctorHelp';
-import { readDaemonProcessesForDoctor, stopStaleDaemonForDoctor } from '@/daemon/doctor';
-import { inspectDaemonRunningStateAndCleanupStaleState, requestDaemonSignedRootActionExecution } from '@/daemon/controlClient';
-import { MachineProcessesCleanUpResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
-import { normalizeActionExecuteResult, unwrapCliActionSuccessPayload } from './session/shared/normalizeActionExecuteResult';
-import { tryHandleApprovalRequestCreated } from './session/shared/tryHandleApprovalRequestCreated';
-import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
-import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { runDoctorCommand } from '@/ui/doctor';
-import { buildDoctorSnapshot } from '@/ui/doctorSnapshot';
-import { renderHelpPage } from '@happier-dev/cli-common/output';
-import { handleServiceRepairCliCommand } from './service/repair/handleServiceRepairCliCommand';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
@@ -25,6 +14,7 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
   }
 
   if (args[1] === 'repair') {
+    const { handleServiceRepairCliCommand } = await import('./service/repair/handleServiceRepairCliCommand');
     await handleServiceRepairCliCommand({
       argv: ['repair', ...args.slice(2)],
       commandPath: 'happier doctor',
@@ -33,6 +23,13 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
   }
 
   if (args[1] === 'clean') {
+    const [
+      { readDaemonProcessesForDoctor, stopStaleDaemonForDoctor },
+      { inspectDaemonRunningStateAndCleanupStaleState, requestDaemonSignedRootActionExecution },
+    ] = await Promise.all([
+      import('@/daemon/doctor'),
+      import('@/daemon/controlClient'),
+    ]);
     const result = await stopStaleDaemonForDoctor();
     if (result.stopped) console.log(`Stopped ${result.stopped} stale daemon`);
     if (result.errors.length > 0) {
@@ -57,15 +54,26 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
       return;
     }
     for (const row of processes.answer.leftBehind) console.log(`PID ${row.pid}: ${row.name}`);
+    const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
     if (!isInteractiveTerminal()) {
       console.log('Use an interactive terminal to review this cleanup, or invoke happier machines processes clean-up with the confirmed refs.');
       return;
     }
+    const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');
     if (!await promptConfirmYesNo(`Clean up ${refs.length} confirmed left-behind processes?`, {
       default: 'no', ...(context.signal ? { signal: context.signal } : {}),
     })) return;
     // The terminal review selects the set; this normal Action ingress still owns
     // its approval setting and execution-time identity checks.
+    const [
+      { normalizeActionExecuteResult, unwrapCliActionSuccessPayload },
+      { tryHandleApprovalRequestCreated },
+      { MachineProcessesCleanUpResultV1Schema },
+    ] = await Promise.all([
+      import('./session/shared/normalizeActionExecuteResult'),
+      import('./session/shared/tryHandleApprovalRequestCreated'),
+      import('@happier-dev/protocol/machines/processes/machineProcessesV1'),
+    ]);
     const cleanup = normalizeActionExecuteResult(await requestDaemonSignedRootActionExecution({
       actionId: 'machines.processes.leftBehind.cleanUp',
       input: { machineId: processes.answer.machineId, refs }, surface: 'cli',
@@ -89,10 +97,20 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
   }
 
   if (args.includes('--json')) {
+    if (args.includes('--include-daemon-log')) {
+      const { collectBugReportMachineDiagnosticsSnapshotForBugReport } = await import('@/diagnostics/bugReportMachineDiagnosticsRecipe');
+      const snapshot = await collectBugReportMachineDiagnosticsSnapshotForBugReport({
+        logSelection: { daemon: true, session: false, provider: false },
+      }, { signal: context.signal });
+      await writeJsonStdout(snapshot, { pretty: true });
+      return;
+    }
+    const { buildDoctorSnapshot } = await import('@/ui/doctorSnapshot');
     const snapshot = await buildDoctorSnapshot();
     await writeJsonStdout(snapshot, { pretty: true });
     return;
   }
 
+  const { runDoctorCommand } = await import('@/ui/doctor');
   await runDoctorCommand();
 }

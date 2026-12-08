@@ -1,12 +1,13 @@
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { createCodexNativeAppServerClient } from '../../../runtime/appServer/client.js';
-import { assertCodexNativeProxyAvailable } from './nativeProxy.js';
-import { resolveCodexRuntimeHomeEnvironment } from '../../../auth/services/state/sharing/files.js';
-import { readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
+import { resolveCodexRuntimeStore } from '../../../auth/services/state/sharing/files.js';
+import { isMatchingCodexRolloutIdentity, readCodexSessionMetaFromRollout, resolveCodexLogicalRolloutPath } from '../../../rollout/discovery/indexData.js';
+import { withCodexCompressedRolloutReadView } from '../../../rollout/discovery/compressed.js';
+import { isCodexRolloutHistorySelfContained } from '../../../rollout/discovery/historyBase.js';
+import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
 import { decodeCodexNativeTranscriptCursor, pageCodexNativeTranscript } from './nativeTranscript.js';
 import { createHash } from 'node:crypto';
 import { open, stat, type FileHandle } from 'node:fs/promises';
-import { basename } from 'node:path';
 import { z } from 'zod/mini';
 
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
@@ -18,10 +19,12 @@ import {
   createExternalSessionContentSearchControl,
   searchExternalSessionContent,
   ExternalSessionContentSearchYield,
+  type JsonlScannerFileSystem,
+  type JsonlSourceDiagnostic,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { createCodexRolloutSemanticTracker, type CodexRolloutSemanticState } from '../../../rollout/semanticTracker.js';
-import { projectCodexRolloutRecord } from '../../../rollout/projection/actions.js';
+import { createCodexRolloutCompactionFilter, projectCodexRolloutRecord } from '../../../rollout/projection/actions.js';
 import { mapCodexRolloutLineToExternalMessages, readCodexRolloutLineTimestampMs } from '../../../rollout/projection/transcript.js';
 import {
   describeCodexRolloutFileSetResourceIdentity,
@@ -39,15 +42,15 @@ import {
   type CodexTranscriptSemanticCursor,
   type CodexTranscriptSemanticLocations,
 } from './transcript.js';
-import { CodexExternalSessionCandidateSourceChangedError } from './candidateSource.js';
+import { CodexExternalSessionCandidateSourceChangedError } from './candidates.js';
 import type {
   CodexExternalSessionSource,
   CodexExternalSessionTranscriptSourcePage,
 } from './models.js';
 import { isCodexExternalSessionLinkDataValue } from './models.js';
 import {
-  createCodexExternalSessionJsonlScannerFileSystem,
   throwIfCodexExternalSessionInvocationStopped,
+  withCodexExternalSessionJsonlScannerFileSystem,
   type CodexExternalSessionInvocationBounds,
 } from './invocationBounds.js';
 
@@ -70,7 +73,7 @@ type CodexExternalTranscriptRolloutStream = CodexRolloutFile & Readonly<{
 }>;
 
 type CodexProjectedTranscriptRecord = Readonly<{
-  item: AgentExternalSessionTranscriptItem;
+  item: AgentExternalSessionTranscriptItem & Readonly<{ createdAtMs: number }>;
   streamId: string;
   lineStartOffsetBytes: number;
   lineEndOffsetBytes: number;
@@ -108,16 +111,6 @@ export class CodexExternalTranscriptSourceUnavailableError extends Error {
   constructor() { super('Codex transcript source no longer exists.'); }
 }
 
-/** Private reader context; no source text or absolute path crosses this error. */
-export class CodexExternalTranscriptReadError extends Error {
-  readonly fileBasename: string;
-  constructor(readonly phase: 'page_scan' | 'timestamp_scan', filePath: string, readonly byteOffset: number) {
-    super('Codex transcript source contains malformed UTF-8.');
-    this.fileBasename = basename(filePath);
-  }
-  readonly code = 'CODEX_TRANSCRIPT_MALFORMED_UTF8';
-}
-
 /** Native rollback replay, shared by content, import and bounded older pages. */
 function selectCodexExternalTranscriptRows<T>(rows: readonly CodexProjectionRow<T>[], pendingTurns = 0) {
   const records: T[] = [];
@@ -142,71 +135,304 @@ type BestCodexHomeWithFiles = Readonly<{
   files: readonly CodexRolloutFile[];
 }>;
 
-async function readCodexExternalTranscriptProjection(params: Readonly<{
+async function readCodexCompactionFilterAtBoundary(params: Readonly<{
+  filePath: string;
+  offsetBytes: number;
+  sourceSizeBytes: number;
+  fileSystem?: JsonlScannerFileSystem;
+}> & CodexExternalSessionInvocationBounds) {
+  const filter = createCodexRolloutCompactionFilter();
+  if (params.offsetBytes >= params.sourceSizeBytes) return filter;
+  const foundBoundary = {};
+  const scan = async (fileSystem: JsonlScannerFileSystem | undefined) => {
+    try {
+      await readJsonlFileForwardLines({ filePath: params.filePath, offsetBytes: params.offsetBytes,
+        maxBytes: params.sourceSizeBytes - params.offsetBytes, maxItems: params.sourceSizeBytes,
+        signal: params.signal, fileSystem,
+        onLine(line) {
+          throwIfCodexExternalSessionInvocationStopped(params);
+          if (filter.observeFollowingRecord(line.value)) throw foundBoundary;
+        } });
+    } catch (error) {
+      if (error !== foundBoundary) throw error;
+    }
+  };
+  if (params.fileSystem !== undefined) await scan(params.fileSystem);
+  else await withCodexExternalSessionJsonlScannerFileSystem(params, scan);
+  return filter;
+}
+
+const CODEX_SEMANTIC_BOOTSTRAP_CHUNK_BYTES = 256 * 1024;
+const CODEX_SEMANTIC_BOOTSTRAP_NEEDLES = [
+  Buffer.from('thread_rolled_back'),
+  Buffer.from('collab_'),
+  Buffer.from('subagent_notification'),
+  Buffer.from('spawn_agent'),
+  Buffer.from('agent_id'),
+] as const;
+const CODEX_SEMANTIC_BOOTSTRAP_OVERLAP_BYTES = 24;
+
+function bufferContainsSemanticBootstrapNeedle(buffer: Buffer): boolean {
+  for (const needle of CODEX_SEMANTIC_BOOTSTRAP_NEEDLES) {
+    if (buffer.includes(needle)) return true;
+  }
+  return false;
+}
+
+function collectSemanticBootstrapNeedleOffsets(buffer: Buffer, baseOffset: number, minOffset: number, out: number[]): void {
+  for (const needle of CODEX_SEMANTIC_BOOTSTRAP_NEEDLES) {
+    let from = 0;
+    while (from < buffer.length) {
+      const idx = buffer.indexOf(needle, from);
+      if (idx < 0) break;
+      const abs = baseOffset + idx;
+      if (abs >= minOffset) out.push(abs);
+      from = idx + 1;
+    }
+  }
+}
+
+async function bootstrapCodexTranscriptSemanticStateAtOffset(params: Readonly<{
+  stream: CodexExternalTranscriptRolloutStream;
+  offsetBytes: number;
+  maxBytes: number;
+  fileSystem?: JsonlScannerFileSystem;
+}> & CodexExternalSessionInvocationBounds): Promise<CodexTranscriptSemanticCursor> {
+  if (params.offsetBytes <= 0) {
+    return { precedingTimestampMs: 0, locations: emptyCodexTranscriptSemanticLocations() };
+  }
+  // Step 1: Backward scan from offsetBytes for precedingTimestampMs and locations.assistant.
+  let precedingTimestampMs = 0;
+  let foundTimestamp = false;
+  let assistantCandidate: Readonly<{ text: string; row: z.infer<typeof ContentRowLocationSchema> }> | null = null;
+  let foundAssistantBoundary = false;
+  let endOffsetBytes = params.offsetBytes;
+  const backwardChunkBytes = Math.min(Math.max(1, params.maxBytes), 64 * 1024);
+  while (endOffsetBytes > 0 && (!foundTimestamp || !foundAssistantBoundary)) {
+    throwIfCodexExternalSessionInvocationStopped(params);
+    const page = await readJsonlFileBackwardPage({
+      filePath: params.stream.filePath,
+      endOffsetBytes,
+      maxBytes: backwardChunkBytes,
+      maxItems: backwardChunkBytes,
+      includeMalformedRecords: true,
+      signal: params.signal,
+      fileSystem: params.fileSystem,
+    });
+    for (let index = page.items.length - 1; index >= 0; index -= 1) {
+      throwIfCodexExternalSessionInvocationStopped(params);
+      const line = page.items[index]!;
+      if (!foundTimestamp) {
+        const ts = readCodexRolloutLineTimestampMs(line.value);
+        if (ts !== null) {
+          precedingTimestampMs = ts;
+          foundTimestamp = true;
+        }
+      }
+      if (!foundAssistantBoundary) {
+        const rollbackCount = readCodexExternalRollbackCount(line.value);
+        if (typeof rollbackCount === 'number') {
+          if (rollbackCount > 0) foundAssistantBoundary = true;
+        } else if (rollbackCount === null) {
+          foundAssistantBoundary = true;
+        } else {
+          const rolloutRecord = projectCodexRolloutRecord(line.value, { debug: true });
+          if (rolloutRecord.disposition === 'unsupported') {
+            foundAssistantBoundary = true;
+          } else {
+            for (let actionIndex = rolloutRecord.actions.length - 1; actionIndex >= 0; actionIndex -= 1) {
+              const action = rolloutRecord.actions[actionIndex]!;
+              if (action.type === 'debug') continue;
+              if (action.type === 'assistant-text') {
+                if (assistantCandidate === null || assistantCandidate.text === action.text) {
+                  assistantCandidate = {
+                    text: action.text,
+                    row: { startOffsetBytes: line.startOffsetBytes, endOffsetBytes: line.endOffsetBytes },
+                  };
+                } else {
+                  foundAssistantBoundary = true;
+                  break;
+                }
+              } else {
+                foundAssistantBoundary = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (foundTimestamp && foundAssistantBoundary) break;
+    }
+    if (page.reachedStart || page.nextEndOffsetBytes >= endOffsetBytes) break;
+    endOffsetBytes = page.nextEndOffsetBytes;
+  }
+
+  // Step 2: Raw chunk needle scan [0, offsetBytes) for collaboration/subagent/rollback lines.
+  const collabContext: CodexTranscriptSemanticContext = {
+    tracker: createCodexRolloutSemanticTracker(),
+    state: { precedingTimestampMs: 0, locations: emptyCodexTranscriptSemanticLocations() },
+  };
+  const ownedHandle: { current: FileHandle | null } = { current: null };
+  const readRange = async (position: number, length: number): Promise<Buffer> => {
+    if (length <= 0) return Buffer.alloc(0);
+    if (params.fileSystem) return await params.fileSystem.read(params.stream.filePath, position, length);
+    throwIfCodexExternalSessionInvocationStopped(params);
+    if (!ownedHandle.current) ownedHandle.current = await open(params.stream.filePath, 'r');
+    return await readFileRange(ownedHandle.current, position, length, params);
+  };
+  try {
+    let pos = 0;
+    let currentLineStart = 0;
+    let prevTail = Buffer.alloc(0);
+    let lastProcessedLineEnd = -1;
+    while (pos < params.offsetBytes) {
+      throwIfCodexExternalSessionInvocationStopped(params);
+      const readLen = Math.min(CODEX_SEMANTIC_BOOTSTRAP_CHUNK_BYTES, params.offsetBytes - pos);
+      const chunk = await readRange(pos, readLen);
+      if (chunk.length === 0) break;
+
+      const chunkMatched = bufferContainsSemanticBootstrapNeedle(chunk);
+      let bridge: Buffer | null = null;
+      let bridgeMatched = false;
+      if (prevTail.length > 0) {
+        const prefixLen = Math.min(chunk.length, CODEX_SEMANTIC_BOOTSTRAP_OVERLAP_BYTES);
+        bridge = Buffer.concat([prevTail, chunk.subarray(0, prefixLen)], prevTail.length + prefixLen);
+        bridgeMatched = bufferContainsSemanticBootstrapNeedle(bridge);
+      }
+
+      if (chunkMatched || bridgeMatched) {
+        const hitOffsets: number[] = [];
+        if (bridgeMatched && bridge) {
+          collectSemanticBootstrapNeedleOffsets(bridge, pos - prevTail.length, Math.max(currentLineStart, lastProcessedLineEnd), hitOffsets);
+        }
+        if (chunkMatched) {
+          collectSemanticBootstrapNeedleOffsets(chunk, pos, Math.max(0, lastProcessedLineEnd), hitOffsets);
+        }
+        hitOffsets.sort((left, right) => left - right);
+
+        for (const hitAbsOffset of hitOffsets) {
+          if (hitAbsOffset < lastProcessedLineEnd) continue;
+          let lineStart: number;
+          if (hitAbsOffset < pos) {
+            lineStart = currentLineStart;
+          } else {
+            const nlBefore = chunk.lastIndexOf(0x0a, hitAbsOffset - pos);
+            lineStart = nlBefore >= 0 ? pos + nlBefore + 1 : currentLineStart;
+          }
+          let lineEnd: number;
+          const searchStartInChunk = Math.max(0, hitAbsOffset - pos);
+          const nlAfter = chunk.indexOf(0x0a, searchStartInChunk);
+          if (nlAfter >= 0) {
+            lineEnd = pos + nlAfter;
+          } else {
+            // Line continues past this chunk; scan forward to its terminating newline or offsetBytes.
+            let scanPos = pos + chunk.length;
+            lineEnd = params.offsetBytes;
+            while (scanPos < params.offsetBytes) {
+              const tailChunk = await readRange(scanPos, Math.min(CODEX_SEMANTIC_BOOTSTRAP_CHUNK_BYTES, params.offsetBytes - scanPos));
+              if (tailChunk.length === 0) {
+                lineEnd = scanPos;
+                break;
+              }
+              const tailNl = tailChunk.indexOf(0x0a);
+              if (tailNl >= 0) {
+                lineEnd = scanPos + tailNl;
+                break;
+              }
+              scanPos += tailChunk.length;
+            }
+          }
+          lastProcessedLineEnd = lineEnd + 1;
+
+          const lineBuf = lineStart >= pos && lineEnd <= pos + chunk.length
+            ? chunk.subarray(lineStart - pos, lineEnd)
+            : await readRange(lineStart, lineEnd - lineStart);
+          const rawLine = lineBuf.toString('utf8').trim();
+          if (!rawLine) continue;
+          let parsedValue: unknown;
+          try {
+            parsedValue = JSON.parse(rawLine) as unknown;
+          } catch {
+            continue;
+          }
+          projectCodexTranscriptSemanticLine(
+            params.stream,
+            { value: parsedValue, startOffsetBytes: lineStart, endOffsetBytes: lineEnd },
+            collabContext,
+          );
+        }
+      }
+
+      const lastNl = chunk.lastIndexOf(0x0a);
+      if (lastNl >= 0) {
+        currentLineStart = pos + lastNl + 1;
+      }
+      const lineTailStart = Math.max(lastNl + 1, chunk.length - CODEX_SEMANTIC_BOOTSTRAP_OVERLAP_BYTES);
+      prevTail = lineTailStart < chunk.length ? Buffer.from(chunk.subarray(lineTailStart)) : Buffer.alloc(0);
+      pos += chunk.length;
+    }
+  } finally {
+    await ownedHandle.current?.close().catch(() => undefined);
+  }
+
+  return {
+    precedingTimestampMs,
+    locations: {
+      assistant: assistantCandidate?.row ?? null,
+      pending: collabContext.state.locations.pending,
+      startedThreadIds: collabContext.state.locations.startedThreadIds,
+      completedThreadIds: collabContext.state.locations.completedThreadIds,
+    },
+  };
+}
+
+async function computeCodexRetainedOffsetsForPartialPage(params: Readonly<{
   stream: CodexExternalTranscriptRolloutStream;
   requestedOffsets: ReadonlySet<number>;
   pageStartOffsetBytes: number;
-  pageEndOffsetBytes: number;
-  semanticState?: CodexTranscriptSemanticCursor;
   maxBytes: number;
-}> & CodexExternalSessionInvocationBounds) {
-  const records: CodexProjectedTranscriptRecord[] = [];
+  fileSystem?: JsonlScannerFileSystem;
+}> & CodexExternalSessionInvocationBounds): Promise<ReadonlySet<number>> {
   const sourceSizeBytes = await statFileSize(params.stream.filePath, params) ?? 0;
   const retainedOffsets = new Set<number>();
   let endOffsetBytes = sourceSizeBytes;
   let pendingTurns = 0;
-  // Older pages and direct search own the same native reverse rollback rule.
-  // Apply it to the unread suffix, retaining only this page's visible offsets.
+  const compactionFilter = createCodexRolloutCompactionFilter();
   while (endOffsetBytes > params.pageStartOffsetBytes) {
-    const page = await readJsonlFileBackwardPage({ filePath: params.stream.filePath, endOffsetBytes,
-      // One preceding newline establishes the first unread row's boundary;
-      // avoid decoding a whole page of already-consumed prefix for a tiny append.
+    const page = await readJsonlFileBackwardPage({
+      filePath: params.stream.filePath,
+      endOffsetBytes,
       maxBytes: Math.min(params.maxBytes, endOffsetBytes - Math.max(0, params.pageStartOffsetBytes - 1)),
-      maxItems: Math.max(1, sourceSizeBytes), includeMalformedRecords: true, signal: params.signal,
-      fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params),
+      maxItems: Math.max(1, sourceSizeBytes),
+      includeMalformedRecords: true,
+      signal: params.signal,
+      fileSystem: params.fileSystem,
       onLine(line) {
         throwIfCodexExternalSessionInvocationStopped(params);
         if (line.startOffsetBytes < params.pageStartOffsetBytes) return;
-        const projected = projectLine({ stream: params.stream, lineStartOffsetBytes: line.startOffsetBytes,
-          lineEndOffsetBytes: line.endOffsetBytes, lineValue: line.value, semanticTracker: createCodexRolloutSemanticTracker() });
-        const selected = selectCodexExternalTranscriptRows([{ startOffsetBytes: line.startOffsetBytes,
+        const projected = projectLine({
+          stream: params.stream,
+          lineStartOffsetBytes: line.startOffsetBytes,
+          lineEndOffsetBytes: line.endOffsetBytes,
+          lineValue: line.value,
+          semanticTracker: createCodexRolloutSemanticTracker(),
+        });
+        const selected = selectCodexExternalTranscriptRows([{
+          startOffsetBytes: line.startOffsetBytes,
           records: params.requestedOffsets.has(line.startOffsetBytes) ? [line.startOffsetBytes] : [],
-          hasUser: projected.records.some(record => record.item.raw.role === 'user'),
-          rollbackCount: readCodexExternalRollbackCount(line.value) }], pendingTurns);
+          hasUser: projected.records.some((record) => record.item.raw.role === 'user'),
+          rollbackCount: readCodexExternalRollbackCount(line.value),
+        }], pendingTurns);
         pendingTurns = selected.pendingTurns;
-        for (const offset of selected.records) retainedOffsets.add(offset);
-      } });
+        const internal = compactionFilter.isInternalInReverse(line.value);
+        if (!internal) for (const offset of selected.records) retainedOffsets.add(offset);
+      },
+    });
     if (page.reachedStart || page.nextEndOffsetBytes <= params.pageStartOffsetBytes) break;
     if (page.nextEndOffsetBytes >= endOffsetBytes) throw new Error('Codex transcript rollback selection cannot advance past an oversized native record.');
     endOffsetBytes = page.nextEndOffsetBytes;
   }
-  const context = await restoreCodexTranscriptSemanticContext(params.stream, params.semanticState, params);
-  let pageStartState = params.semanticState ? snapshotCodexTranscriptSemanticContext(context) : null;
-  let offsetBytes = params.semanticState ? params.pageStartOffsetBytes : 0;
-  // Old v7 watermarks bootstrap once from the prefix. A semantic cursor starts
-  // here directly; neither path retains bodies outside the requested page.
-  while (offsetBytes < params.pageEndOffsetBytes) {
-      throwIfCodexExternalSessionInvocationStopped(params);
-      const page = await readJsonlFileForwardLines({ filePath: params.stream.filePath, offsetBytes,
-        maxBytes: Math.min(params.maxBytes, params.pageEndOffsetBytes - offsetBytes),
-        maxItems: Math.max(1, sourceSizeBytes), signal: params.signal,
-        fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params),
-        onLine(line) {
-          throwIfCodexExternalSessionInvocationStopped(params);
-          if (line.startOffsetBytes >= params.pageStartOffsetBytes && pageStartState === null) {
-            pageStartState = snapshotCodexTranscriptSemanticContext(context);
-          }
-          if (line.value === null && line.rawLine !== 'null' && line.endOffsetBytes === sourceSizeBytes) {
-            return;
-          }
-          const projected = projectCodexTranscriptSemanticLine(params.stream, line, context);
-          if (retainedOffsets.has(line.startOffsetBytes)) records.push(...projected.records);
-        } });
-      if (page.reachedEnd) break;
-      if (page.nextOffsetBytes <= offsetBytes) throw new Error('Codex transcript semantic replay cannot advance past an oversized native record.');
-      offsetBytes = page.nextOffsetBytes;
-  }
-  return { records, pageStartState };
+  return retainedOffsets;
 }
 
 function emptyCodexTranscriptSemanticLocations(): CodexTranscriptSemanticLocations {
@@ -220,19 +446,28 @@ type CodexTranscriptSemanticContext = {
 
 function snapshotCodexTranscriptSemanticContext(context: CodexTranscriptSemanticContext): CodexTranscriptSemanticCursor {
   const locations = context.state.locations;
-  return { precedingTimestampMs: context.state.precedingTimestampMs, locations: {
-    assistant: locations.assistant, pending: [...locations.pending],
-    startedThreadIds: [...locations.startedThreadIds], completedThreadIds: [...locations.completedThreadIds],
-  } };
+  return {
+    precedingTimestampMs: context.state.precedingTimestampMs,
+    locations: {
+      assistant: locations.assistant,
+      pending: locations.pending,
+      startedThreadIds: locations.startedThreadIds,
+      completedThreadIds: locations.completedThreadIds,
+    },
+  };
 }
 
-async function restoreCodexTranscriptSemanticContext(stream: CodexExternalTranscriptRolloutStream,
-  state: CodexTranscriptSemanticCursor | undefined, bounds: CodexExternalSessionInvocationBounds): Promise<CodexTranscriptSemanticContext> {
+async function restoreCodexTranscriptSemanticContext(
+  stream: CodexExternalTranscriptRolloutStream,
+  state: CodexTranscriptSemanticCursor | undefined,
+  bounds: CodexExternalSessionInvocationBounds,
+  fileSystem?: JsonlScannerFileSystem,
+): Promise<CodexTranscriptSemanticContext> {
   const locations = state?.locations ?? emptyCodexTranscriptSemanticLocations();
   const readRow = async (row: z.infer<typeof ContentRowLocationSchema>) => {
     const page = await readJsonlFileForwardLines({ filePath: stream.filePath, offsetBytes: row.startOffsetBytes,
       maxBytes: Math.max(1, row.endOffsetBytes - row.startOffsetBytes), maxItems: 1,
-      signal: bounds.signal, fileSystem: createCodexExternalSessionJsonlScannerFileSystem(bounds) });
+      signal: bounds.signal, fileSystem });
     return page.items.find(line => line.startOffsetBytes === row.startOffsetBytes && line.endOffsetBytes === row.endOffsetBytes);
   };
   const assistantLine = locations.assistant ? await readRow(locations.assistant) : null;
@@ -273,15 +508,17 @@ function projectCodexTranscriptSemanticLine(stream: CodexExternalTranscriptRollo
         if (emitted) { locations.assistant = row; emittedAssistant = true; }
       } else if (action.type !== 'debug') locations.assistant = null;
       if (action.type === 'collaboration-tool-call' && action.name === 'spawn_agent') {
-        locations.pending = locations.pending.filter(pending => pending.callId !== action.callId);
-        locations.pending.push({ callId: action.callId, row });
+        locations.pending = [
+          ...locations.pending.filter(pending => pending.callId !== action.callId),
+          { callId: action.callId, row },
+        ];
       }
       if (action.type === 'collaboration-tool-result') locations.pending = locations.pending.filter(pending => pending.callId !== action.callId);
       // Only the canonical tracker decides which lifecycle transitions emit.
-      // Persist those facts without copying its lifetime sets on every row.
+      // Copy-on-write on lifecycle transitions makes per-line snapshots O(1).
       for (const normalized of emittedActions) {
-        if (normalized.type === 'subagent-spawn') locations.startedThreadIds.push(normalized.threadId);
-        if (normalized.type === 'subagent-complete') locations.completedThreadIds.push(normalized.threadId);
+        if (normalized.type === 'subagent-spawn') locations.startedThreadIds = [...locations.startedThreadIds, normalized.threadId];
+        if (normalized.type === 'subagent-complete') locations.completedThreadIds = [...locations.completedThreadIds, normalized.threadId];
       }
     } });
   if (projected.unsupportedRecord && !emittedAssistant) locations.assistant = null;
@@ -298,10 +535,11 @@ async function readCodexExternalContentSearchProjection(params: Readonly<{
   // A native row is indivisible. Commit its semantic facts and location before
   // yielding; native reads and final row verification still observe hard expiry.
   const nativeBounds = { signal: params.signal, deadlineAtMs: params.deadlineAtMs };
+  return await withCodexExternalSessionJsonlScannerFileSystem(nativeBounds, async (fileSystem) => {
   const readRow = async (stream: CodexExternalTranscriptRolloutStream, row: z.infer<typeof ContentRowLocationSchema>) => {
     const page = await readJsonlFileForwardLines({ filePath: stream.filePath, offsetBytes: row.startOffsetBytes,
       maxBytes: Math.max(1, row.endOffsetBytes - row.startOffsetBytes), maxItems: 1, signal: params.signal,
-      fileSystem: createCodexExternalSessionJsonlScannerFileSystem(nativeBounds) });
+      fileSystem });
     return page.items.find((line) => line.startOffsetBytes === row.startOffsetBytes && line.endOffsetBytes === row.endOffsetBytes);
   };
   const emptySemantic = emptyCodexTranscriptSemanticLocations;
@@ -312,11 +550,13 @@ async function readCodexExternalContentSearchProjection(params: Readonly<{
     for (let streamIndex = 0; streamIndex < params.streams.length; streamIndex += 1) {
       const stream = params.streams[streamIndex]!;
       const state = progress.streams[streamIndex]!;
+      const compactionFilter = await readCodexCompactionFilterAtBoundary({ ...nativeBounds,
+        filePath: stream.filePath, offsetBytes: state.selectionEndOffsetBytes, sourceSizeBytes: state.sizeBytes, fileSystem });
       while (state.selectionEndOffsetBytes > 0) {
         const initialEnd = state.selectionEndOffsetBytes;
         const page = await readJsonlFileBackwardPage({ filePath: stream.filePath, endOffsetBytes: initialEnd,
           maxBytes: Math.max(1, state.sizeBytes), maxItems: Math.max(1, state.sizeBytes), signal: params.signal,
-          fileSystem: createCodexExternalSessionJsonlScannerFileSystem(nativeBounds),
+          fileSystem,
           includeMalformedRecords: true,
           onDiagnostic: () => { progress.partial = true; },
           onLine(line, tailOffsetBytes) {
@@ -327,7 +567,8 @@ async function readCodexExternalContentSearchProjection(params: Readonly<{
             const count = readCodexExternalRollbackCount(line.value);
             const selected = selectCodexExternalTranscriptRows([{ startOffsetBytes: line.startOffsetBytes, records: [line],
               hasUser: projected.records.some((record) => record.item.raw.role === 'user'), rollbackCount: count }], state.pendingTurns);
-            const excluded = typeof count !== 'number' && selected.records.length === 0;
+            const internal = compactionFilter.isInternalInReverse(line.value);
+            const excluded = internal || (typeof count !== 'number' && selected.records.length === 0);
             if (excluded) {
               const previous = state.excluded.at(-1);
               if (previous && state.previousExcluded) previous.startOffsetBytes = line.startOffsetBytes;
@@ -355,13 +596,13 @@ async function readCodexExternalContentSearchProjection(params: Readonly<{
     const state = progress.streams[streamIndex]!;
     if (state.offsetBytes >= state.sizeBytes) continue;
     const context = await restoreCodexTranscriptSemanticContext(stream,
-      { precedingTimestampMs: state.precedingTimestampMs, locations: state.semantic }, nativeBounds);
+      { precedingTimestampMs: state.precedingTimestampMs, locations: state.semantic }, nativeBounds, fileSystem);
     while (state.offsetBytes < state.sizeBytes) {
       throwIfCodexExternalSessionInvocationStopped(nativeBounds);
       const initialOffsetBytes = state.offsetBytes;
       const page = await readJsonlFileForwardLines({
         filePath: stream.filePath, offsetBytes: state.offsetBytes, maxBytes: Math.max(1, state.sizeBytes), maxItems: Math.max(1, state.sizeBytes), signal: params.signal,
-        fileSystem: createCodexExternalSessionJsonlScannerFileSystem(nativeBounds),
+        fileSystem,
         onDiagnostic: () => { progress.partial = true; },
         onLine(line) {
           throwIfCodexExternalSessionInvocationStopped(nativeBounds);
@@ -418,6 +659,7 @@ async function readCodexExternalContentSearchProjection(params: Readonly<{
   const snippet = item ? params.matchText(transcriptSearchText(item) ?? '') : null;
   if (!item || snippet === null) throw new CodexExternalSessionCandidateSourceChangedError();
   return { records: [{ id: item.id, snippet, messageIndex: progress.messageIndex }], partial: progress.partial };
+  });
 }
 
 function transcriptSearchText(item: AgentExternalSessionTranscriptItem): string | null {
@@ -449,13 +691,27 @@ export async function searchCodexExternalTranscript(params: Readonly<{
   const files = params.files ?? (await resolveBestHomeWithFiles(params))?.files ?? [];
   const streams = collectTranscriptStreams({ rootSessionId: params.remoteSessionId, rootFamilyFiles: files });
   if (streams.length === 0) return { partial: true, unsearchable: true };
+  // Decoding a compressed stream is one indivisible source read. Keep the
+  // hard deadline/cancellation, and resume only at the semantic scan's frontier.
+  const readBounds = { signal: params.signal, deadlineAtMs: params.deadlineAtMs, logger: params.logger };
+  return await withCodexCompressedRolloutReadView(streams, readBounds, readable =>
+    searchCodexExternalTranscriptStreams(params, streams, readable));
+}
+
+async function searchCodexExternalTranscriptStreams(
+  params: Parameters<typeof searchCodexExternalTranscript>[0],
+  originals: readonly CodexExternalTranscriptRolloutStream[],
+  streams: readonly CodexExternalTranscriptRolloutStream[],
+) {
   const nativeBounds = { signal: params.signal, deadlineAtMs: params.deadlineAtMs };
   const readSources = (capturedSizes?: readonly number[]) => Promise.all(streams.map(async (stream, index) => {
     throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-    const file = await stat(stream.filePath, { bigint: true });
-    const contentFingerprint = await captureContentAnchor(stream.filePath, capturedSizes?.[index] ?? Number(file.size), nativeBounds);
+    const original = originals[index]!;
+    const file = await stat(original.filePath, { bigint: true });
+    const sizeBytes = original === stream ? Number(file.size) : (await statFileSize(stream.filePath, nativeBounds) ?? 0);
+    const contentFingerprint = await captureContentAnchor(stream.filePath, capturedSizes?.[index] ?? sizeBytes, nativeBounds);
     throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-    return { fileRelPath: stream.fileRelPath, sourceIdentity: `${file.dev}:${file.ino}:${file.birthtimeNs}:${file.mtimeNs}:${file.ctimeNs}`, sizeBytes: Number(file.size), contentFingerprint };
+    return { fileRelPath: stream.fileRelPath, sourceIdentity: `${file.dev}:${file.ino}:${file.birthtimeNs}:${file.mtimeNs}:${file.ctimeNs}`, sizeBytes, contentFingerprint };
   }));
   const sources = await readSources(params.progress?.streams.map(stream => stream.sizeBytes));
   // Reuse older-page content anchors and keep the captured end across native
@@ -484,7 +740,9 @@ export async function searchCodexExternalTranscript(params: Readonly<{
   // once any stream matches so source ordinals and normalization stay correct.
   try {
     const result = await searchExternalSessionContent({
-      query: params.query, ...(params.progress ? {} : { paths: streams.map((stream) => stream.filePath) }), ripgrep: params.ripgrep,
+      // The host's ripgrep receives only Agent-owned native paths. A read view
+      // goes directly to the same semantic decoder instead.
+      query: params.query, ...(params.progress || originals !== streams ? {} : { paths: streams.map((stream) => stream.filePath) }), ripgrep: params.ripgrep,
       control, isScanComplete: () => progress.phase === 'done',
       decode: async (matchText) => {
         let projection!: Awaited<ReturnType<typeof readCodexExternalContentSearchProjection>>;
@@ -1073,23 +1331,27 @@ async function readPrecedingCodexRolloutTimestamp(params: Readonly<{
   stream: CodexExternalTranscriptRolloutStream;
   beforeOffsetBytes: number;
   maxBytes: number;
+  fileSystem?: JsonlScannerFileSystem;
 }> & CodexExternalSessionInvocationBounds): Promise<number> {
-  let endOffsetBytes = params.beforeOffsetBytes;
-  while (endOffsetBytes > 0) {
-    throwIfCodexExternalSessionInvocationStopped(params);
-    const page = await readJsonlFileBackwardPage({ filePath: params.stream.filePath, endOffsetBytes,
-      maxBytes: params.maxBytes, maxItems: params.maxBytes, signal: params.signal,
-      fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params) });
-    if (page.diagnostics?.length) throw new CodexExternalTranscriptReadError('timestamp_scan', params.stream.filePath,
-      page.diagnostics[0]!.positions[0] ?? page.nextEndOffsetBytes);
-    for (let index = page.items.length - 1; index >= 0; index -= 1) {
-      const timestampMs = readCodexRolloutLineTimestampMs(page.items[index]!.value);
-      if (timestampMs !== null) return timestampMs;
+  const scan = async (fileSystem: JsonlScannerFileSystem | undefined): Promise<number> => {
+    let endOffsetBytes = params.beforeOffsetBytes;
+    while (endOffsetBytes > 0) {
+      throwIfCodexExternalSessionInvocationStopped(params);
+      const page = await readJsonlFileBackwardPage({ filePath: params.stream.filePath, endOffsetBytes,
+        maxBytes: params.maxBytes, maxItems: params.maxBytes, signal: params.signal,
+        fileSystem });
+      for (let index = page.items.length - 1; index >= 0; index -= 1) {
+        const timestampMs = readCodexRolloutLineTimestampMs(page.items[index]!.value);
+        if (timestampMs !== null) return timestampMs;
+      }
+      if (page.reachedStart || page.nextEndOffsetBytes >= endOffsetBytes) return 0;
+      endOffsetBytes = page.nextEndOffsetBytes;
     }
-    if (page.reachedStart || page.nextEndOffsetBytes >= endOffsetBytes) return 0;
-    endOffsetBytes = page.nextEndOffsetBytes;
-  }
-  return 0;
+    return 0;
+  };
+  return params.fileSystem !== undefined
+    ? await scan(params.fileSystem)
+    : await withCodexExternalSessionJsonlScannerFileSystem(params, scan);
 }
 
 function collectTranscriptStreams(params: Readonly<{
@@ -1098,6 +1360,7 @@ function collectTranscriptStreams(params: Readonly<{
 }>): readonly CodexExternalTranscriptRolloutStream[] {
   return params.rootFamilyFiles.map((file) => ({
       ...file,
+      fileRelPath: resolveCodexLogicalRolloutPath(file.fileRelPath),
       sidechainId: file.rootSessionId === params.rootSessionId
         && file.sessionId
         && file.sessionId !== params.rootSessionId
@@ -1218,22 +1481,29 @@ async function readCodexNativeTranscriptIfNeeded(
   follow: boolean,
 ): Promise<CodexExternalSessionTranscriptSourcePage | null> {
   const nativeCursor = decodeCodexNativeTranscriptCursor(params.cursor);
+  const releasedForward = params.cursor ? decodeCodexExternalForwardCursor(params.cursor) : null;
   // A rollout cursor identifies an existing file-backed conversation. Absence
   // after a complete inventory is removal, not a switch to native API history.
-  if (!selection.streams.length && params.cursor &&
-    (decodeCodexExternalBackwardCursor(params.cursor) || decodeCodexExternalForwardCursor(params.cursor)?.v === 7)) {
+  if (decodeCodexExternalBackwardCursor(params.cursor) || releasedForward?.v === 7) {
+    if (selection.streams.length) return null;
     if (!follow) throw new CodexExternalTranscriptSourceUnavailableError();
     return { items: [], nextCursor: null, tailCursor: null, truncated: false, readAfterOutcome: 'source_unavailable' };
   }
-  const metadata = await Promise.all(selection.streams
+  const metadata = nativeCursor ? [] : await Promise.all(selection.streams
     .map(stream => readCodexSessionMetaFromRollout(stream.filePath, params)));
   const hasPaginatedRollout = metadata.some(value => value?.history_mode === 'paginated');
-  if (!nativeCursor && selection.streams.length && !hasPaginatedRollout) return null;
-  const releasedForward = params.cursor ? decodeCodexExternalForwardCursor(params.cursor) : null;
-  if (!nativeCursor && params.cursor && params.cursor !== 'tail'
-    && (!follow || releasedForward?.kind === 'codexForwardStreamVector')) {
-    return { items: [], nextCursor: null, tailCursor: null, truncated: true,
-      ...(follow ? { readAfterOutcome: 'source_replaced' as const } : { hasMore: false }) };
+  const hasSelfContainedRolloutHistory = metadata.length > 0 && metadata.every(value => {
+    if (!value) return false;
+    const id = readExactCodexProviderSessionId(value.id);
+    // Discovery also matches filenames. Require the recorded identity before
+    // treating those bytes as a complete copy of this thread or its family.
+    return id !== null && (isMatchingCodexRolloutIdentity(id, params.remoteSessionId)
+      || isMatchingCodexRolloutIdentity(value.session_id, params.remoteSessionId))
+      && isCodexRolloutHistorySelfContained(value);
+  });
+  if (!hasPaginatedRollout && hasSelfContainedRolloutHistory) return null;
+  if (!nativeCursor && params.cursor && params.cursor !== 'tail' && !follow) {
+    return { items: [], nextCursor: null, tailCursor: null, truncated: true, hasMore: false };
   }
   const homes = await resolveHomeEntries(params);
   const selected = nativeCursor ? homes.filter(home => home.codexHome === nativeCursor.home)
@@ -1247,15 +1517,15 @@ async function readCodexNativeTranscriptIfNeeded(
       const requestOptions = () => ({ signal: params.signal,
         ...(params.deadlineAtMs === undefined ? {} : { timeoutMs: Math.max(1, params.deadlineAtMs - Date.now()) }) });
       const env = { ...process.env, ...params.env };
-      const processEnv = { ...env, ...await resolveCodexRuntimeHomeEnvironment({ env, codexHome: home.codexHome, home: home.source.home,
-        cwd: process.cwd(), expandHomePath: value => expandHomePath(value, resolveHomeDirFromEnvironment(env)) }) };
-      await assertCodexNativeProxyAvailable(processEnv, params.signal);
-      client = await createCodexNativeAppServerClient({ exec: params.exec, logger: params.logger, processEnv, signal: params.signal,
-        // History reads may connect to an existing server, but must not start
-        // one (which can backfill or migrate native storage before initialize).
-        transport: { kind: 'daemonProxy' }, initializeRequestOptions: requestOptions() });
+      const runtimeStore = await resolveCodexRuntimeStore({ env, codexHome: home.codexHome, home: home.source.home, cwd: process.cwd() });
+      const processEnv = { ...env, ...runtimeStore.environment };
+      client = await createCodexNativeAppServerClient({ exec: params.exec, logger: params.logger, processEnv, runtimeStore, signal: params.signal,
+        // History belongs to the selected native store, not a live Agent's
+        // control socket. The runtime owns binary resolution and this client.
+        transport: { kind: 'stdio' }, initializeRequestOptions: requestOptions() });
       const activeClient = client;
       const page = await pageCodexNativeTranscript({ ...params, hasPaginatedRollout, home: home.codexHome,
+        sqliteHome: runtimeStore.sqliteHome ?? await activeClient.readRuntimeSqliteHome?.(requestOptions()),
         client: { request: (method, value) => {
           throwIfCodexExternalSessionInvocationStopped(params);
           return activeClient.request(method, value, requestOptions());
@@ -1265,9 +1535,13 @@ async function readCodexNativeTranscriptIfNeeded(
       if (params.cursor && params.cursor !== 'tail' && !nativeCursor) return { ...page, items: [], truncated: true,
         ...(follow ? { readAfterOutcome: 'gap_or_cursor_expired' as const } : {}) };
       return page;
-    } catch (error) { failure = error; }
+    } catch (error) {
+      throwIfCodexExternalSessionInvocationStopped(params);
+      failure = error;
+    }
     finally { await client?.dispose(); }
   }
+  if ((!params.cursor || params.cursor === 'tail') && hasSelfContainedRolloutHistory) return null;
   throw failure;
 }
 
@@ -1277,6 +1551,7 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
   env: NodeJS.ProcessEnv;
   exec?: ExecService;
   remoteSessionId: string;
+  sourceItemId?: string;
   direction: 'older' | 'newer';
   cursor?: string;
   maxBytes: number;
@@ -1286,7 +1561,15 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
   const selection = await resolveTranscriptStreams(params);
   const nativePage = await readCodexNativeTranscriptIfNeeded({ ...params, direction: 'older' }, selection, false);
   if (nativePage) return nativePage;
-  const { streams, resourceIdentity } = selection;
+  return await withCodexCompressedRolloutReadView(selection.streams, params, streams =>
+    pageCodexRolloutTranscript(params, streams, selection.resourceIdentity));
+}
+
+async function pageCodexRolloutTranscript(
+  params: Parameters<typeof pageCodexExternalSessionTranscript>[0],
+  streams: readonly CodexExternalTranscriptRolloutStream[],
+  resourceIdentity: CodexSessionRolloutResourceIdentity | null,
+): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const tailCursor = resourceIdentity
     ? await buildTailCursorFromStreams(streams, resourceIdentity, params)
@@ -1323,7 +1606,9 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
   const originalEnds = new Map<string, number>();
   const scannedToStreamStart = new Set<string>();
   const unsupportedItemIds = new Set<string>();
+  const sourceDiagnostics: JsonlSourceDiagnostic[] = [];
 
+  const scanOutcome = await withCodexExternalSessionJsonlScannerFileSystem(params, async (fileSystem) => {
   for (const stream of streams) {
     throwIfCodexExternalSessionInvocationStopped(params);
     const fileSize = await statFileSize(stream.filePath, params) ?? 0;
@@ -1339,27 +1624,32 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
       maxItems: maxItems * 2,
       includeMalformedRecords: true,
       signal: params.signal,
-      fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params),
+      fileSystem,
     });
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-      throw new CodexExternalTranscriptReadError('page_scan', stream.filePath,
-        page.diagnostics.find(diagnostic => diagnostic.code === 'malformed_source_utf8')!.positions[0] ?? page.nextEndOffsetBytes);
-    }
+    sourceDiagnostics.push(...(page.diagnostics ?? []));
     if (!page.reachedStart && page.nextEndOffsetBytes >= endOffsetBytes) {
-      return { items: [], nextCursor: null, tailCursor, hasMore: false, truncated: true };
+      return { items: [], nextCursor: null, tailCursor, hasMore: false, truncated: true } satisfies CodexExternalSessionTranscriptSourcePage;
     }
     nextEnds.push({ fileRelPath: stream.fileRelPath, endOffsetBytes: page.nextEndOffsetBytes });
     if (page.reachedStart) scannedToStreamStart.add(stream.fileRelPath);
 
     const semanticTracker = createCodexRolloutSemanticTracker();
+    const compactionFilter = await readCodexCompactionFilterAtBoundary({ ...params,
+      filePath: stream.filePath, offsetBytes: endOffsetBytes, sourceSizeBytes: fileSize, fileSystem });
+    const internalOffsets = new Set<number>();
+    for (let index = page.items.length - 1; index >= 0; index -= 1) {
+      const line = page.items[index]!;
+      if (compactionFilter.isInternalInReverse(line.value)) internalOffsets.add(line.startOffsetBytes);
+    }
     const rows: CodexProjectionRow<CodexProjectedTranscriptRecord>[] = [];
     let precedingTimestampMs = page.items[0] && readCodexRolloutLineTimestampMs(page.items[0].value) === null && !page.reachedStart
-      ? await readPrecedingCodexRolloutTimestamp({ ...params, stream, beforeOffsetBytes: page.items[0].startOffsetBytes, maxBytes })
+      ? await readPrecedingCodexRolloutTimestamp({ ...params, stream, beforeOffsetBytes: page.items[0].startOffsetBytes, maxBytes, fileSystem })
       : 0;
     for (const line of page.items) {
       throwIfCodexExternalSessionInvocationStopped(params);
       precedingTimestampMs = readCodexRolloutLineTimestampMs(line.value) ?? precedingTimestampMs;
+      if (internalOffsets.has(line.startOffsetBytes)) continue;
       const projected = projectLine({
         stream,
         lineStartOffsetBytes: line.startOffsetBytes,
@@ -1377,6 +1667,9 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
     rollbackStates.set(stream.fileRelPath, { initial, final: selected.pendingTurns, byOffset: selected.rollbackTurnsByOffset });
     candidateRecords.push(...selected.records);
   }
+  return null;
+  });
+  if (scanOutcome) return scanOutcome;
 
   candidateRecords.sort(compareRecordsOldestFirst);
   const selected = selectRecordsWithinAggregateBudget(candidateRecords, {
@@ -1446,6 +1739,13 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
   }
   const unsupportedPositions = selected.filter((record) => unsupportedItemIds.has(record.item.id))
     .map((record) => record.lineStartOffsetBytes);
+  const diagnostics = [
+    ...sourceDiagnostics,
+    ...(unsupportedPositions.length > 0 ? [{
+      code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
+      count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200),
+    }] : []),
+  ];
   return {
     items: selected.map((record) => record.item),
     nextCursor,
@@ -1455,7 +1755,7 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
     // pagination, not a source truncation. The earlier missing-continuation
     // branch remains the fail-closed `truncated: true` outcome.
     truncated: false,
-    ...(unsupportedPositions.length > 0 ? { diagnostics: [{ code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const, count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200) }] } : {}),
+    ...(diagnostics.length ? { diagnostics } : {}),
   };
 }
 
@@ -1473,7 +1773,15 @@ export async function readAfterCodexExternalSessionTranscript(params: Readonly<{
   const selection = await resolveTranscriptStreams(params);
   const nativePage = await readCodexNativeTranscriptIfNeeded({ ...params, direction: 'older' }, selection, true);
   if (nativePage) return nativePage;
-  const { streams, resourceIdentity } = selection;
+  return await withCodexCompressedRolloutReadView(selection.streams, params, streams =>
+    readAfterCodexRolloutTranscript(params, streams, selection.resourceIdentity));
+}
+
+async function readAfterCodexRolloutTranscript(
+  params: Parameters<typeof readAfterCodexExternalSessionTranscript>[0],
+  streams: readonly CodexExternalTranscriptRolloutStream[],
+  resourceIdentity: CodexSessionRolloutResourceIdentity | null,
+): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const tailCursor = resourceIdentity
     ? await buildTailCursorFromStreams(streams, resourceIdentity, params)
@@ -1555,97 +1863,162 @@ export async function readAfterCodexExternalSessionTranscript(params: Readonly<{
   const maxItems = Math.max(1, Math.trunc(params.maxItems));
   const candidateRecords: CodexProjectedTranscriptRecord[] = [];
   const emptyScanAdvances = new Map<string, number>();
-  const semanticPages = new Map<string, Readonly<{
-    lines: readonly Readonly<{ value: unknown; startOffsetBytes: number; endOffsetBytes: number }>[];
+  const semanticSnapshotsByStream = new Map<string, Readonly<{
     startState: CodexTranscriptSemanticCursor;
+    snapshots: readonly Readonly<{ endOffsetBytes: number; state: CodexTranscriptSemanticCursor }>[];
   }>>();
   const knownNonTranscriptPositionsByStream = new Map<string, number[]>();
   const unsupportedPositionsByStream = new Map<string, number[]>();
-  const malformedSourceDiagnostics: Array<Readonly<{
-    code: 'malformed_source_utf8';
-    severity: 'required';
-    count: number;
-    positions: readonly number[];
-  }>> = [];
+  const malformedSourceDiagnostics: JsonlSourceDiagnostic[] = [];
   let truncated = false;
   let cursorContinuationInvalid = false;
 
-  for (const stream of streams) {
-    throwIfCodexExternalSessionInvocationStopped(params);
-    const progress = progressByStreamId.get(stream.fileRelPath) ?? {
-      nextOffsetBytes: 0,
-      subIndex: 0,
-      fingerprintOffsetBytes: 0,
-      semanticState: undefined,
-    };
-    const offsetBytes = progress.nextOffsetBytes;
-    const page = await readJsonlFileForward({
-      filePath: stream.filePath,
-      offsetBytes,
-      maxBytes,
-      maxItems: maxItems * 2,
-      includeMalformedRecords: true,
-      signal: params.signal,
-      fileSystem: createCodexExternalSessionJsonlScannerFileSystem(params),
-    });
-    throwIfCodexExternalSessionInvocationStopped(params);
-    malformedSourceDiagnostics.push(...(page.diagnostics ?? []).map((diagnostic) => ({
-      ...diagnostic,
-      severity: 'required' as const,
-    })));
-    if (!page.reachedEnd || page.truncated) truncated = true;
-    const retainedProjection = page.items.length > 0 ? await readCodexExternalTranscriptProjection({ ...params,
-      maxBytes, stream, requestedOffsets: new Set(page.items.map(line => line.startOffsetBytes)), pageStartOffsetBytes: offsetBytes,
-      pageEndOffsetBytes: page.nextOffsetBytes,
-      semanticState: progress.semanticState }) : null;
-    const retainedById = new Map(retainedProjection?.records.map(record => [record.item.id, record]));
-    if (retainedProjection?.pageStartState) semanticPages.set(stream.fileRelPath, {
-      lines: page.items, startState: retainedProjection.pageStartState,
-    });
-    let projectedCount = 0;
-    const streamKnownNonTranscriptPositions: number[] = [];
-    const streamUnsupportedPositions: number[] = [];
-    const semanticContext = await restoreCodexTranscriptSemanticContext(stream, retainedProjection?.pageStartState ?? undefined, params);
-    let cursorContinuationValidated = progress.subIndex === 0;
-    for (const line of page.items) {
+  await withCodexExternalSessionJsonlScannerFileSystem(params, async (fileSystem) => {
+    for (const stream of streams) {
       throwIfCodexExternalSessionInvocationStopped(params);
-      const projected = projectCodexTranscriptSemanticLine(stream, line, semanticContext);
-      if (projected.unsupportedRecord) streamUnsupportedPositions.push(line.startOffsetBytes);
+      const progress = progressByStreamId.get(stream.fileRelPath) ?? {
+        nextOffsetBytes: 0,
+        subIndex: 0,
+        fingerprintOffsetBytes: 0,
+        semanticState: undefined,
+      };
+      const offsetBytes = progress.nextOffsetBytes;
+      const page = await readJsonlFileForward({
+        filePath: stream.filePath,
+        offsetBytes,
+        maxBytes,
+        maxItems: maxItems * 2,
+        includeMalformedRecords: true,
+        signal: params.signal,
+        fileSystem,
+      });
+      throwIfCodexExternalSessionInvocationStopped(params);
+      malformedSourceDiagnostics.push(...(page.diagnostics ?? []));
+      if (!page.reachedEnd || page.truncated) truncated = true;
+
+      let projectedCount = 0;
+      const streamKnownNonTranscriptPositions: number[] = [];
+      const streamUnsupportedPositions: number[] = [];
+      let cursorContinuationValidated = progress.subIndex === 0;
+
+      if (page.items.length > 0) {
+        const pageStartState = progress.semanticState
+          ?? await bootstrapCodexTranscriptSemanticStateAtOffset({
+            ...params,
+            stream,
+            offsetBytes,
+            maxBytes,
+            fileSystem,
+          });
+        const semanticContext = await restoreCodexTranscriptSemanticContext(
+          stream,
+          pageStartState,
+          params,
+          fileSystem,
+        );
+        const projectedLines: Array<Readonly<{
+          line: typeof page.items[number];
+          projected: ReturnType<typeof projectCodexTranscriptSemanticLine>;
+          rollbackCount: number | null | undefined;
+        }>> = [];
+        const lineSnapshots: Array<Readonly<{ endOffsetBytes: number; state: CodexTranscriptSemanticCursor }>> = [];
+        let hasRollbackOrCompaction = false;
+
+        for (const line of page.items) {
+          throwIfCodexExternalSessionInvocationStopped(params);
+          const projected = projectCodexTranscriptSemanticLine(stream, line, semanticContext);
+          const rollbackCount = readCodexExternalRollbackCount(line.value);
+          if (rollbackCount !== undefined || (isTranscriptObject(line.value) && line.value.type === 'compacted')) {
+            hasRollbackOrCompaction = true;
+          }
+          projectedLines.push({ line, projected, rollbackCount });
+          lineSnapshots.push({
+            endOffsetBytes: line.endOffsetBytes,
+            state: snapshotCodexTranscriptSemanticContext(semanticContext),
+          });
+        }
+
+        semanticSnapshotsByStream.set(stream.fileRelPath, {
+          startState: pageStartState,
+          snapshots: lineSnapshots,
+        });
+
+        // Compute retainedOffsets: when page.reachedEnd is true, all complete records up to EOF
+        // are already in projectedLines — filter rollback + compaction in-memory with zero disk re-read.
+        let retainedOffsets: ReadonlySet<number> | null = null;
+        if (page.reachedEnd) {
+          if (hasRollbackOrCompaction) {
+            const retained = new Set<number>();
+            let pendingTurns = 0;
+            const compactionFilter = createCodexRolloutCompactionFilter();
+            for (let index = projectedLines.length - 1; index >= 0; index -= 1) {
+              throwIfCodexExternalSessionInvocationStopped(params);
+              const { line, projected, rollbackCount } = projectedLines[index]!;
+              const selected = selectCodexExternalTranscriptRows([{
+                startOffsetBytes: line.startOffsetBytes,
+                records: [line.startOffsetBytes],
+                hasUser: projected.records.some((record) => record.item.raw.role === 'user'),
+                rollbackCount,
+              }], pendingTurns);
+              pendingTurns = selected.pendingTurns;
+              const internal = compactionFilter.isInternalInReverse(line.value);
+              if (!internal) for (const offset of selected.records) retained.add(offset);
+            }
+            retainedOffsets = retained;
+          }
+        } else {
+          retainedOffsets = await computeCodexRetainedOffsetsForPartialPage({
+            ...params,
+            stream,
+            requestedOffsets: new Set(page.items.map((line) => line.startOffsetBytes)),
+            pageStartOffsetBytes: offsetBytes,
+            maxBytes,
+            fileSystem,
+          });
+        }
+
+        for (const { line, projected } of projectedLines) {
+          if (projected.unsupportedRecord) streamUnsupportedPositions.push(line.startOffsetBytes);
+          if (!cursorContinuationValidated) {
+            if (
+              line.startOffsetBytes !== offsetBytes
+              || line.endOffsetBytes !== progress.fingerprintOffsetBytes
+              || progress.subIndex <= 0
+              || progress.subIndex >= projected.records.length
+            ) {
+              cursorContinuationInvalid = true;
+            }
+            cursorContinuationValidated = true;
+          }
+          if (projected.records.length === 0) {
+            if (projected.knownNonTranscriptRecord) {
+              streamKnownNonTranscriptPositions.push(line.startOffsetBytes);
+            }
+          }
+          const records = line.startOffsetBytes === offsetBytes && progress.subIndex > 0
+            ? projected.records.filter((record) => record.subIndex >= progress.subIndex)
+            : projected.records;
+          const retainedRecords = retainedOffsets === null || retainedOffsets.has(line.startOffsetBytes)
+            ? records
+            : [];
+          projectedCount += retainedRecords.length;
+          candidateRecords.push(...retainedRecords);
+        }
+      }
+
       if (!cursorContinuationValidated) {
-        if (
-          line.startOffsetBytes !== offsetBytes
-          || line.endOffsetBytes !== progress.fingerprintOffsetBytes
-          || progress.subIndex <= 0
-          || progress.subIndex >= projected.records.length
-        ) {
-          cursorContinuationInvalid = true;
-        }
-        cursorContinuationValidated = true;
+        cursorContinuationInvalid = true;
       }
-      if (projected.records.length === 0) {
-        if (projected.knownNonTranscriptRecord) {
-          streamKnownNonTranscriptPositions.push(line.startOffsetBytes);
-        }
+      if (projectedCount === 0) {
+        emptyScanAdvances.set(stream.fileRelPath, page.nextOffsetBytes);
       }
-      const records = line.startOffsetBytes === offsetBytes && progress.subIndex > 0
-        ? projected.records.filter((record) => record.subIndex >= progress.subIndex)
-        : projected.records;
-      const retainedRecords = records.flatMap(record => retainedById.get(record.item.id) ?? []);
-      projectedCount += retainedRecords.length;
-      candidateRecords.push(...retainedRecords);
+      knownNonTranscriptPositionsByStream.set(
+        stream.fileRelPath,
+        streamKnownNonTranscriptPositions,
+      );
+      unsupportedPositionsByStream.set(stream.fileRelPath, streamUnsupportedPositions);
     }
-    if (!cursorContinuationValidated) {
-      cursorContinuationInvalid = true;
-    }
-    if (projectedCount === 0) {
-      emptyScanAdvances.set(stream.fileRelPath, page.nextOffsetBytes);
-    }
-    knownNonTranscriptPositionsByStream.set(
-      stream.fileRelPath,
-      streamKnownNonTranscriptPositions,
-    );
-    unsupportedPositionsByStream.set(stream.fileRelPath, streamUnsupportedPositions);
-  }
+  });
 
   if (cursorContinuationInvalid) {
     return {
@@ -1712,16 +2085,14 @@ export async function readAfterCodexExternalSessionTranscript(params: Readonly<{
     }),
   }));
   for (const entry of nextEntries) {
-    const semanticPage = semanticPages.get(entry.fileRelPath);
-    const stream = streams.find(stream => stream.fileRelPath === entry.fileRelPath);
-    if (!semanticPage || !stream) continue;
-    const context = await restoreCodexTranscriptSemanticContext(stream, semanticPage.startState, params);
-    for (const line of semanticPage.lines) {
-      if (line.endOffsetBytes > entry.nextOffsetBytes) break;
-      throwIfCodexExternalSessionInvocationStopped(params);
-      projectCodexTranscriptSemanticLine(stream, line, context);
+    const streamSnapshots = semanticSnapshotsByStream.get(entry.fileRelPath);
+    if (!streamSnapshots) continue;
+    let resolvedState = streamSnapshots.startState;
+    for (const snapshot of streamSnapshots.snapshots) {
+      if (snapshot.endOffsetBytes > entry.nextOffsetBytes) break;
+      resolvedState = snapshot.state;
     }
-    entry.semanticState = snapshotCodexTranscriptSemanticContext(context);
+    entry.semanticState = resolvedState;
   }
   const items = selected.map((record) => record.item);
   const selectedSkippedPositions = (

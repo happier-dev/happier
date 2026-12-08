@@ -1,32 +1,30 @@
 import type { SessionModelOptionsContext } from '@/sync/domains/models/modelOptions';
+import type { PushTokensRemoteAlertProjectionV2 } from '@happier-dev/protocol/push/pushTokenRegistration';
 import type { TodoState } from '@/sync/domains/todos/todoOps';
 
-import type { DecryptedArtifact } from '../domains/artifacts/artifactTypes';
 import type { FeedItem } from '../domains/social/feedTypes';
 import type { RelationshipUpdatedEvent, UserProfile } from '../domains/social/friendTypes';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { ReviewCommentDraft } from '../domains/input/reviewComments/reviewCommentTypes';
-import type { Session, Machine, ScmStatus, ScmWorkingSnapshot } from '../domains/state/storageTypes';
+import type { Session, ScmStatus, ScmWorkingSnapshot } from '../domains/state/storageTypes';
 import type { ScmCommitSelectionPatch } from '../domains/state/storageTypes';
 import type { PermissionMode } from '../domains/permissions/permissionTypes';
 import type { WorkflowRunsDomain } from './domains/workflowRuns';
 import type { AutomationsDomain } from './domains/automations';
 import type { Profile } from '../domains/profiles/profile';
-import type { Purchases } from '../domains/purchases/purchases';
-import type { AccountPetMetadata } from '../domains/pets/accountPetLibraryTypes';
-import type { LocalPetSourceMetadata } from '../domains/pets/localPetSourceTypes';
+import type { PetsDomain } from './domains/pets';
 import type { Settings } from '../domains/settings/settings';
 import type { AuthoringMemoryDomain } from './domains/authoringMemory';
+import type { ArtifactsDomain } from './domains/artifacts';
 import type { AccountSettingsSyncStatus } from '../domains/settings/accountSettingsSyncStatus';
 import type { AccountSettingsScope } from '../domains/settings/scope/accountSettingsScope';
 import type { ServerAccountScope } from '../domains/scope/serverAccountScope';
 import type { SessionListRenderableSession } from '../domains/session/listing/sessionListRenderable';
+import type { SessionPublicationSource } from '../domains/session/sessionRuntimeObservation';
 import type { ConcurrentSessionListCacheByServerId } from '../domains/session/listing/concurrentSessionListCache';
 import type { SessionListQueryMembership } from '../domains/session/listing/sessionListQueryController';
 import type { SessionListIndexItem } from '../domains/sessionList/sessionListIndex';
-import type { MachineDisplayRenderable } from '../domains/machines/machineDisplayRenderable';
-import type { CustomerInfo } from '../domains/purchases/types';
-import type { ApplyMachinesOptions, MachinePresence } from './domains/machines';
+import type { MachinesDomain } from './domains/machines';
 import type { MachinePoolsDomain } from './domains/machinePools';
 import type { ProjectAccountRowsDomain } from './domains/projectAccountRows';
 import type { MessagesDomain, SessionMessages } from './domains/messages';
@@ -38,8 +36,6 @@ import type {
     SocketStatus,
     SyncError,
 } from './domains/realtime';
-import type { SessionActionDraft } from '../domains/sessionActions/sessionActionDraftTypes';
-import type { SessionActionDraftStatus } from '../domains/sessionActions/sessionActionDraftTypes';
 import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 import type { WorkspaceScopeBase } from '../domains/workspaces/workspaceScope';
 import type { SessionOrganizationDomain } from './domains/sessionOrganization';
@@ -47,19 +43,21 @@ import type { SessionListRenderableDelta } from './domains/sessionListIndexFinal
 import type { TranscriptLoadingDomain } from './domains/transcriptLoading';
 import type { ProjectAuthoringSessionInputs } from './domains/projectAuthoringSessions';
 import type { SessionsDomain, SessionListRowPatchOperation } from './domains/sessions';
+import type { ActiveSessionMachineState } from './domains/activeSessionMachines';
 
-export type KnownEntitlements = 'voice' | 'pro';
 export type SessionModelMode = NonNullable<Session['modelMode']>;
 
 export interface SettingsDomainSlice {
     settings: Settings;
+    savedSecretReferenceSettings: import('./domains/settings').SettingsDomain['savedSecretReferenceSettings'];
     settingsVersion: number | null;
     settingsScope: AccountSettingsScope | null;
+    settingsRemoteAlertPolicyStatus: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'] | null;
     localSettings: LocalSettings;
-    applySettings: (settings: Settings, version: number) => void;
+    applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
-    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number) => void;
+    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     applySettingsLocal: (settings: Partial<Settings>) => void;
     applyLocalSettings: (settings: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource; persist?: boolean }) => void;
 }
@@ -67,16 +65,14 @@ export interface SettingsDomainSlice {
 export interface ProfileDomainSlice {
     profile: Profile;
     profileScope: ServerAccountScope | null;
-    purchases: Purchases;
-    applyPurchases: (customerInfo: CustomerInfo) => void;
     activateProfileScope: (scope: ServerAccountScope, legacyScopes?: readonly ServerAccountScope[]) => void;
     clearProfileScope: () => void;
     applyProfile: (profile: Profile) => void;
     applyProfileForScope: (scope: ServerAccountScope, profile: Profile) => void;
 }
 
-export interface SessionsDomainSlice extends Pick<SessionsDomain,
-    'sessionArchiveOperations' | 'beginSessionArchive' | 'finishSessionArchive' | 'clearSessionArchiveOperations'> {
+export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<SessionsDomain,
+    'sessionArchiveOperations' | 'beginSessionArchive' | 'finishSessionArchive' | 'clearSessionArchiveOperations' | 'sessionListBotRowsByServerId' | 'sessionRelationsByServerId'> {
     sessions: Record<string, Session>;
     projectAuthoringSessions: ProjectAuthoringSessionInputs;
     /**
@@ -107,7 +103,6 @@ export interface SessionsDomainSlice extends Pick<SessionsDomain,
     workspaceRepositoryTreeExpandedPathsByWorkspaceCacheKey: Record<string, string[]>;
     reviewCommentsDraftsBySessionId: Record<string, ReviewCommentDraft[]>;
     reviewCommentsDraftsByWorkspaceCacheKey: Record<string, ReviewCommentDraft[]>;
-    sessionActionDraftsByAddressKey: Record<string, SessionActionDraft[]>;
     sessionLocalStateScope: ServerAccountScope | null;
     /** Core Account projections; independent of draft hydration and outbox recovery. */
     isDataReady: boolean;
@@ -115,7 +110,7 @@ export interface SessionsDomainSlice extends Pick<SessionsDomain,
     isSessionDraftsReady: boolean;
     activateSessionLocalStateScope: (scope: ServerAccountScope) => void;
     clearSessionLocalStateScope: () => void;
-    applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: 'online' | number })[]) => void;
+    applySessions: (sessions: (Omit<Session, 'presence'> & { presence?: 'online' | number })[], source?: SessionPublicationSource) => void;
     applyServerScopedSessionListRows: SessionsDomain['applyServerScopedSessionListRows'];
     applyServerScopedSessionListRowPatches: (
         serverId: string,
@@ -150,31 +145,16 @@ export interface SessionsDomainSlice extends Pick<SessionsDomain,
     setWorkspaceReviewCommentDraftIncluded: (workspaceCacheKey: string, commentId: string, included: boolean) => void;
     deleteWorkspaceReviewCommentDraft: (workspaceCacheKey: string, commentId: string, expectedDraft?: ReviewCommentDraft) => void;
     clearWorkspaceReviewCommentDrafts: (workspaceCacheKey: string) => void;
-    createSessionActionDraft: (
-        scope: ServerAccountScope,
-        address: import('@/sync/domains/session/sessionAddress').SessionAddress,
-        draft: Readonly<{ actionId: string; input?: Record<string, unknown> }>,
-    ) => SessionActionDraft;
-    updateSessionActionDraftInput: (
-        scope: ServerAccountScope,
-        address: import('@/sync/domains/session/sessionAddress').SessionAddress,
-        draftId: string,
-        patch: Record<string, unknown>,
-    ) => void;
-    setSessionActionDraftStatus: (scope: ServerAccountScope, address: import('@/sync/domains/session/sessionAddress').SessionAddress, draftId: string, status: SessionActionDraftStatus, error?: string | null) => void;
-    deleteSessionActionDraft: (scope: ServerAccountScope, address: import('@/sync/domains/session/sessionAddress').SessionAddress, draftId: string) => void;
-    clearSessionActionDrafts: (scope: ServerAccountScope, address: import('@/sync/domains/session/sessionAddress').SessionAddress) => void;
     markSessionOptimisticThinking: (sessionId: string) => void;
     clearSessionOptimisticThinking: (sessionId: string) => void;
     markSessionResuming: (sessionId: string) => void;
     armSessionResumingFallback: (sessionId: string) => void;
     clearSessionResuming: (sessionId: string) => void;
-    clearSessionThinkingGrace: (sessionId: string) => void;
     applySessionTerminalLifecycle: (sessionId: string, turnCompletedAt: number | null) => void;
     markSessionViewed: (sessionId: string) => void;
     /** Applies the server's authoritative responsible Account after a committed mutation. */
-    applySessionResponsibleAccount: (sessionId: string, responsibleAccountId: string | null, scope: ServerAccountScope, responsibleAccount?: import('@happier-dev/protocol').SessionAccessAccountSummaryV1 | null) => void;
-    updateSessionPermissionMode: (sessionId: string, mode: PermissionMode) => void;
+    applySessionResponsibleAccount: (sessionId: string, responsibleAccountId: string | null, scope: ServerAccountScope, responsibleAccount?: import('@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1').SessionAccessAccountSummaryV1 | null) => void;
+    updateSessionPermissionMode: (sessionId: string, mode: PermissionMode, updatedAt?: number) => void;
     updateSessionModelMode: (sessionId: string, mode: SessionModelMode, context?: SessionModelOptionsContext) => void;
     /**
      * Retire a Session locally for ONE Home, or for every Home when `serverId` is
@@ -185,25 +165,12 @@ export interface SessionsDomainSlice extends Pick<SessionsDomain,
     deleteSession: (sessionId: string, serverId?: string | null) => void;
 }
 
-export interface MachinesDomainSlice {
-    machines: Record<string, Machine>;
-    machineDisplayById: Record<string, MachineDisplayRenderable>;
-    machinePresenceById: Record<string, MachinePresence>;
-    machinePresenceByServerId: Record<string, Record<string, MachinePresence>>;
-    /**
-     * Server-scoped machine lists used for multi-server group/picker contexts.
-     * Active server machines still live in `machines` (record) for fast lookup.
-     */
-    machineListByServerId: Record<string, Machine[] | null>;
-    machineListStatusByServerId: Record<string, 'idle' | 'loading' | 'signedOut' | 'error'>;
-    applyMachines: (machines: Machine[], replace?: boolean, options?: ApplyMachinesOptions) => void;
-    replaceMachineDisplays: import('./domains/machines').MachinesDomain['replaceMachineDisplays'];
-    markMachineListSettled: import('./domains/machines').MachinesDomain['markMachineListSettled'];
-    markMachineListUnavailable: (serverId: string) => void;
-}
+export type MachinesDomainSlice = MachinesDomain;
 
 export interface MessagesDomainSlice {
     sessionMessages: Record<string, SessionMessages>;
+    sessionMessageToolVersion: MessagesDomain['sessionMessageToolVersion'];
+    sessionUserMessageHistory: MessagesDomain['sessionUserMessageHistory'];
     sessionMessagesHistoryStartLoaded: Record<string, true>;
     markSessionMessagesHistoryStartLoaded: (sessionId: string) => void;
     applyMessages: MessagesDomain['applyMessages'];
@@ -228,6 +195,7 @@ export interface RealtimeDomainSlice {
     accountSettingsSyncStatus: AccountSettingsSyncStatus;
     lastSyncAt: number | null;
     endpointStatus: EndpointConnectivityStatus;
+    endpointOnlineRetained: boolean;
     endpointReason: string | null;
     endpointAttempt: number;
     endpointNextRetryAt: number | null;
@@ -254,17 +222,7 @@ export interface TodosDomainSlice {
     applyTodos: (todoState: TodoState) => void;
 }
 
-export interface ArtifactsDomainSlice {
-    artifacts: Record<string, DecryptedArtifact>;
-    artifactSkillRevisions: Record<string, string>;
-    artifactInventoryUnreadyCount: number;
-    artifactsLoaded: boolean;
-    artifactsStorageRevision: number;
-    applyArtifacts: (artifacts: DecryptedArtifact[], inventoryReadStartedWith?: Readonly<Record<string, DecryptedArtifact>>) => void;
-    addArtifact: (artifact: DecryptedArtifact) => void;
-    updateArtifact: (artifact: DecryptedArtifact) => void;
-    deleteArtifact: (artifactId: string) => void;
-}
+export type ArtifactsDomainSlice = ArtifactsDomain;
 
 /**
  * The one Account-scoped map of workflow Run bodies, keyed by `runId`. Every
@@ -275,15 +233,7 @@ export type WorkflowRunsDomainSlice = WorkflowRunsDomain;
 
 export type AutomationsDomainSlice = AutomationsDomain;
 
-export interface PetsDomainSlice {
-    accountPetsById: Record<string, AccountPetMetadata>;
-    localPetSourcesBySourceKey: Record<string, LocalPetSourceMetadata>;
-    applyAccountPets: (pets: AccountPetMetadata[]) => void;
-    upsertAccountPet: (pet: AccountPetMetadata) => void;
-    removeAccountPet: (petId: string) => void;
-    upsertLocalPetSources: (sources: readonly LocalPetSourceMetadata[]) => void;
-    removeLocalPetSource: (sourceKey: string) => void;
-}
+export type PetsDomainSlice = PetsDomain;
 
 export interface ProjectDomainSlice {
     getProject: (projectId: string) => import('../runtime/orchestration/projectManager').Project | null;
@@ -307,11 +257,9 @@ export interface ProjectDomainSlice {
             serverId?: string | null;
             snapshot: ScmWorkingSnapshot;
             status: ScmStatus | null;
+            options?: import('../runtime/orchestration/projectManager').ScmSnapshotPublicationOptions;
         }>>,
     ) => void;
-    getWorkspaceScmTouchedPathsForSession: (sessionId: string, serverId?: string | null) => string[];
-    markWorkspaceScmTouchedPathsForSession: (sessionId: string, paths: string[], serverId?: string | null) => void;
-    pruneWorkspaceScmTouchedPathsForSession: (sessionId: string, activePaths: Set<string>, serverId?: string | null) => void;
     getSessionProjectScmCommitSelectionPaths: (sessionId: string, serverId?: string | null) => string[];
     markSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
     unmarkSessionProjectScmCommitSelectionPaths: (sessionId: string, paths: string[], serverId?: string | null) => void;
@@ -341,14 +289,11 @@ export interface ProjectDomainSlice {
     updateWorkspaceScmStatus: (scope: WorkspaceScopeBase, status: ScmStatus | null) => void;
     getWorkspaceScmSnapshot: (scope: WorkspaceScopeBase) => ScmWorkingSnapshot | null;
     getWorkspaceScmSnapshotError: (scope: WorkspaceScopeBase) => import('../runtime/orchestration/projectManager').ProjectScmSnapshotError | null;
-    updateWorkspaceScmSnapshot: (scope: WorkspaceScopeBase, snapshot: ScmWorkingSnapshot | null) => void;
+    updateWorkspaceScmSnapshot: (scope: WorkspaceScopeBase, snapshot: ScmWorkingSnapshot | null, options?: import('../runtime/orchestration/projectManager').ScmSnapshotPublicationOptions) => void;
     updateWorkspaceScmSnapshotError: (
         scope: WorkspaceScopeBase,
         error: import('../runtime/orchestration/projectManager').ProjectScmSnapshotError | null
     ) => void;
-    getWorkspaceScmTouchedPaths: (scope: WorkspaceScopeBase) => string[];
-    markWorkspaceScmTouchedPaths: (scope: WorkspaceScopeBase, paths: string[], touchedAt?: number) => void;
-    pruneWorkspaceScmTouchedPaths: (scope: WorkspaceScopeBase, activePaths: Set<string>) => void;
     getWorkspaceScmCommitSelectionPaths: (scope: WorkspaceScopeBase) => string[];
     markWorkspaceScmCommitSelectionPaths: (scope: WorkspaceScopeBase, paths: string[], selectedAt?: number) => void;
     unmarkWorkspaceScmCommitSelectionPaths: (scope: WorkspaceScopeBase, paths: string[]) => void;

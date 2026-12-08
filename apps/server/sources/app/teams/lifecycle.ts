@@ -1,7 +1,9 @@
+import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/projectSourceQuery';
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "./memberships/sessionAccessEffects";
 import { createHash } from "node:crypto";
 
-import { NO_TEAM_CAPABILITIES_V1, validateTeamDescriptionV1, validateTeamNameV1 } from '@happier-dev/protocol/teams';
+import { NO_TEAM_CAPABILITIES_V1, validateTeamDescriptionV1, validateTeamNameV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -25,7 +27,8 @@ import { publishTeamChangedInTx, readTeamCreationPublicationAudienceInTx } from 
 import {
     acquireTeamMutationLockInTx,
     qualifyTeamOperationAuthenticationInTx,
-    qualifyTeamProjectionReadAuthenticationInTx,
+    qualifyTeamProjectionReadAuthenticationsInTx,
+    resolveTeamActorContextsInTx,
     resolveTeamActorContextForTeamInTx,
     resolveTeamActorContextInTx,
     type TeamOperationAuthenticationContext,
@@ -33,6 +36,8 @@ import {
 } from "./actorContext";
 import { toTeamViewer } from "./viewer";
 import { resolveTeamCapabilitiesV1 } from "./capabilities";
+import { resolveEffectiveTeamGroupIdsForAccountInTeamsInTx } from "./groups/effectiveGroupMembership";
+import { advanceBrokerJobRevisionsForTeamInTx } from './credentials/brokerJobWithdrawal';
 
 /**
  * The one Team lifecycle service.
@@ -63,10 +68,10 @@ export type TeamLifecycleError =
 
 export type TeamLifecycleResult<E extends TeamLifecycleError = TeamLifecycleError> =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
-    | Readonly<{ ok: false; error: E }>;
+    | Readonly<{ ok: false; error: E; details?: TeamErrorV1["details"] }>;
 
-function denied<E extends TeamLifecycleError>(error: E): Readonly<{ ok: false; error: E }> {
-    return { ok: false, error };
+function denied<E extends TeamLifecycleError>(error: E, details?: TeamErrorV1["details"]): Readonly<{ ok: false; error: E; details?: TeamErrorV1["details"] }> {
+    return { ok: false, error, ...(details === undefined ? {} : { details }) };
 }
 
 export type CreateTeamError =
@@ -145,20 +150,20 @@ export async function createTeamInTx(
     if (!teamsEnabled) return denied("teams_unavailable");
 
     const name = validateTeamNameV1(input.name);
-    if (name.status !== "ok") return denied("invalid_team_input");
+    if (name.status !== "ok") return denied("invalid_team_input", { field: "name", reason: name.reason });
     const description = validateTeamDescriptionV1(input.description);
-    if (description.status !== "ok") return denied("invalid_team_input");
+    if (description.status !== "ok") return denied("invalid_team_input", { field: "description", reason: description.reason });
 
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || actor.status !== AccountStatus.active) return denied("team_forbidden");
 
     const policy = await readHomeGovernancePolicyInTx(tx);
-    const mayCreate = resolveHomeTeamCreationCapability({
+    const creation = resolveHomeTeamCreationCapability({
         account: actor,
         teamCreationPolicy: policy.teamCreationPolicy,
         teamsEnabled,
     });
-    if (!mayCreate) return denied("team_forbidden");
+    if (!creation.allowed) return denied("team_forbidden", creation.details);
 
     // Under `managed_only` the creator is provisioning a Team for somebody, and
     // the product asks them to choose who. Silently falling back to the creator
@@ -166,7 +171,7 @@ export async function createTeamInTx(
     // another person. Naming themselves stays legal; self-service creation keeps
     // the fallback, and bootstrap already passes the owner explicitly.
     if (policy.teamCreationPolicy === "managed_only" && input.initialOwnerAccountId === undefined) {
-        return denied("invalid_team_input");
+        return denied("invalid_team_input", { field: "initialOwnerAccountId", reason: "required" });
     }
 
     const authority = resolveHomeGovernanceAuthority(actor);
@@ -182,7 +187,9 @@ export async function createTeamInTx(
     // disabled since the picker rendered must fail as input, not as a Team that
     // briefly existed without an owner.
     const initialOwner = await readHomeGovernanceAccountInTx(tx, initialOwnerAccountId);
-    if (!initialOwner || initialOwner.status !== AccountStatus.active) return denied("invalid_team_input");
+    if (!initialOwner || initialOwner.status !== AccountStatus.active) return denied("invalid_team_input", {
+        field: "initialOwnerAccountId", reason: initialOwner ? "account_ineligible" : "account_not_found",
+    });
 
     const dedupeKey = createRequestKey(actor.accountId, input.requestKey);
     const digest = createPayloadDigest({
@@ -209,6 +216,17 @@ export async function createTeamInTx(
             return denied(replayed.error);
         }
         return replayed;
+    }
+
+    if ((input.env ?? process.env).HAPPIER_PLANS__CONFIG?.trim() === 'cloud') {
+        const ownedFreeTeams = await tx.team.count({ where: {
+            archivedAt: null,
+            paidSeats: 0,
+            memberships: { some: { accountId: initialOwnerAccountId, role: "owner", status: "active" } },
+        } });
+        if (ownedFreeTeams >= HAPPIER_CLOUD_PLANS_CATALOG_V1.team.freeMaxWorkspacesPerOwner) {
+            return denied("team_conflict");
+        }
     }
 
     const created = await tx.team.create({
@@ -292,13 +310,14 @@ export async function updateTeamInTx(tx: Tx, input: UpdateTeamInput): Promise<Te
     }
     if (data.name === undefined && data.description === undefined) return denied("invalid_team_input");
 
-    const updated = await tx.team.update({
-        where: { id: input.teamId },
-        data,
-        select: TEAM_PROJECTION_SELECT,
-    });
-    await publishTeamChangedInTx(tx, { teamId: input.teamId });
-    return { ok: true, team: await projectForActorInTx(tx, updated, input.actorAccountId, input.authentication) };
+    const changed = (data.name !== undefined && data.name !== viewer.team.name)
+        || (data.description !== undefined && data.description !== viewer.team.description);
+    let team = viewer.team;
+    if (changed) {
+        team = await tx.team.update({ where: { id: input.teamId }, data, select: TEAM_PROJECTION_SELECT });
+        await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    }
+    return { ok: true, team: await projectForActorInTx(tx, team, input.actorAccountId, input.authentication) };
 }
 
 export type ArchiveTeamInput = Readonly<{
@@ -370,6 +389,7 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
             data: { archivedAt: now },
             select: TEAM_PROJECTION_SELECT,
         });
+        await advanceBrokerJobRevisionsForTeamInTx(tx, input.teamId);
         await revokeActiveTeamInvitationsForTeamInTx(tx, { teamId: input.teamId, now });
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
 
@@ -452,39 +472,100 @@ export async function projectForActorInTx(
     authentication?: TeamOperationAuthenticationContext,
 ): Promise<TeamSummaryV1> {
     const context = await resolveTeamActorContextForTeamInTx(tx, { team, actorAccountId });
-    return (await projectQualifiedTeamContextInTx(tx, context, authentication)).team;
+    return (await projectQualifiedTeamContextsInTx(tx, actorAccountId, [context], authentication)).get(team.id)!.team;
 }
 
-async function projectQualifiedTeamContextInTx(
+async function projectQualifiedTeamContextsInTx(
     tx: Tx,
-    context: TeamActorContext,
+    actorAccountId: string,
+    contexts: readonly TeamActorContext[],
     authentication?: TeamOperationAuthenticationContext,
 ) {
-    const qualification = context.teamCapabilities.viewTeam || !context.homeAuthority.manageAllTeams
-        ? await qualifyTeamProjectionReadAuthenticationInTx(tx, { context, ...authentication })
-        : { ok: true as const };
-    const counts = await readTeamSummaryCountsInTx(tx, [context.team.id]);
-    return {
-        qualification,
-        team: projectTeamSummaryV1({
-            counts: counts.get(context.team.id)!,
-            teamCapabilities: qualification.ok ? context.teamCapabilities : NO_TEAM_CAPABILITIES_V1,
-            team: context.team,
-            viewerRole: context.membership?.role ?? null,
-            capabilities: qualification.ok ? context.capabilities : resolveTeamCapabilitiesV1({
-                accountStatus: context.accountStatus,
-                homeAuthority: context.homeAuthority,
-                membership: null,
-                teamArchivedAt: context.team.archivedAt,
-                ownerRequired: context.ownerRequired,
-            }),
-            ownerRequired: context.ownerRequired,
-            homeAuthority: context.homeAuthority,
+    const projections = new Map<string, Readonly<{
+        qualification: { ok: true } | { ok: false; error: "team_authentication_required" | "team_authentication_unavailable" };
+        team: TeamSummaryV1;
+    }>>();
+    if (contexts.length === 0) return projections;
+
+    const [qualifications, counts, sources, homePolicy] = await Promise.all([
+        qualifyTeamProjectionReadAuthenticationsInTx(tx, {
+            ...authentication,
+            contexts: contexts.filter(context => context.teamCapabilities.viewTeam || !context.homeAuthority.manageAllTeams),
         }),
-    };
+        readTeamSummaryCountsInTx(tx, contexts.map(context => context.team.id)),
+        // Source presence uses ordinary credential qualification. The Team
+        // policy-repair exception grants access only to the Team projection.
+        readScopedTeamProjectSourcePresenceInTx(tx, { actorAccountId, authentication, admittedTeamActors: contexts }),
+        readHomeGovernancePolicyInTx(tx),
+    ]);
+    const groupIds = await resolveEffectiveTeamGroupIdsForAccountInTeamsInTx(tx, {
+        accountId: actorAccountId,
+        teamIds: contexts.filter(context => context.team.managedDefaults != null
+            && context.teamCapabilities.viewTeam && qualifications.get(context.team.id)?.ok).map(context => context.team.id),
+    });
+    for (const context of contexts) {
+        const teamId = context.team.id;
+        const qualification = qualifications.get(teamId)
+            ?? (!context.teamCapabilities.viewTeam && context.homeAuthority.manageAllTeams
+                ? { ok: true as const }
+                : { ok: false as const, error: "team_authentication_unavailable" as const });
+        projections.set(teamId, {
+            qualification,
+            team: projectTeamSummaryV1({
+                counts: counts.get(teamId)!,
+                managedDefaultsGroupIds: groupIds.get(teamId) ?? [],
+                teamCapabilities: qualification.ok ? context.teamCapabilities : NO_TEAM_CAPABILITIES_V1,
+                team: context.team,
+                viewerRole: context.membership?.role ?? null,
+                viewerJoinedAt: context.membership?.joinedAt ?? null,
+                hasSetup: sources.get(teamId) ?? null,
+                capabilities: qualification.ok ? context.capabilities : resolveTeamCapabilitiesV1({
+                    accountStatus: context.accountStatus,
+                    homeAuthority: context.homeAuthority,
+                    membership: null,
+                    teamArchivedAt: context.team.archivedAt,
+                    ownerRequired: context.ownerRequired,
+                }),
+                ownerRequired: context.ownerRequired,
+                homeAuthority: context.homeAuthority,
+                homeDefaults: homePolicy.sessionDefaults ?? null,
+            }),
+        });
+    }
+    return projections;
 }
 
-/** `teams.get`: the canonical readable projection, or `null` when unreadable. */
+type TeamSummaryReadError = "team_not_found" | "team_authentication_required" | "team_authentication_unavailable";
+type TeamSummaryReadResult = TeamLifecycleResult<TeamSummaryReadError>;
+
+/** Exact Team reads share one snapshot and preserve the request's first occurrence of each ID. */
+export async function readTeamSummariesForActorInTx(
+    tx: Tx,
+    input: Readonly<{
+        teamIds: readonly string[];
+        actorAccountId: string;
+        authentication?: TeamOperationAuthenticationContext;
+    }>,
+): Promise<ReadonlyMap<string, TeamSummaryReadResult>> {
+    const teamIds = [...new Set(input.teamIds)];
+    const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: input.actorAccountId, teamIds });
+    const visible = [...contexts.values()].filter(context => toTeamViewer(context) !== null);
+    const projected = await projectQualifiedTeamContextsInTx(tx, input.actorAccountId, visible, input.authentication);
+    const results = new Map<string, TeamSummaryReadResult>();
+    for (const teamId of teamIds) {
+        const entry = projected.get(teamId);
+        if (!entry) {
+            results.set(teamId, denied("team_not_found"));
+        } else if (!entry.qualification.ok && !contexts.get(teamId)!.homeAuthority.manageAllTeams) {
+            results.set(teamId, denied(entry.qualification.error));
+        } else {
+            results.set(teamId, { ok: true, team: entry.team });
+        }
+    }
+    return results;
+}
+
+/** `teams.get` uses the same exact-read projection as the batch route. */
 export async function readTeamSummaryForActorInTx(
     tx: Tx,
     input: Readonly<{
@@ -492,15 +573,6 @@ export async function readTeamSummaryForActorInTx(
         actorAccountId: string;
         authentication?: TeamOperationAuthenticationContext;
     }>,
-): Promise<TeamLifecycleResult<
-    "team_not_found" | "team_authentication_required" | "team_authentication_unavailable"
->> {
-    const context = await resolveTeamActorContextInTx(tx, input);
-    const viewer = toTeamViewer(context);
-    if (viewer === null) return denied("team_not_found");
-    const projected = await projectQualifiedTeamContextInTx(tx, context!, input.authentication);
-    if (!context!.homeAuthority.manageAllTeams && !projected.qualification.ok) {
-        return denied(projected.qualification.error);
-    }
-    return { ok: true, team: projected.team };
+): Promise<TeamSummaryReadResult> {
+    return (await readTeamSummariesForActorInTx(tx, { ...input, teamIds: [input.teamId] })).get(input.teamId)!;
 }

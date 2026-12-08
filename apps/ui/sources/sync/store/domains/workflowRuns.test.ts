@@ -18,13 +18,41 @@ import {
     resolveVisibleWorkflowInvocations,
     resolveWorkflowRunRows,
     selectWorkflowRunFirstFailedInvocation,
+    selectWorkflowRunMemberInvocation,
     selectWorkflowRunWindowInvocations,
+    selectWorkflowInvocationRecoveryAvailability,
     workflowRunRowFromAutomationRun,
     workflowRunRowFromSummary,
-    sessionWorkflowRunWindowId,
+    workflowRunListWindowStoreKey,
+    workflowRunStoreKey,
 } from './workflowRuns';
 
 type State = ReturnType<typeof createWorkflowRunsDomain>;
+
+it('keeps review edits with the exact Home, Account and Run until that Run is removed', () => {
+    const h = createHarness();
+    const scope = { serverId: 'home-a', accountId: 'account-a' };
+    const buffers = h.get().getWorkflowRunReviewBuffers('run-a', scope);
+    buffers.drafts.set('invocation', { text: 'unsaved', contentRevision: '7' });
+    expect(h.get().getWorkflowRunReviewBuffers('run-a', scope).drafts.get('invocation')?.text).toBe('unsaved');
+    for (const [runId, otherScope] of [
+        ['run-b', scope],
+        ['run-a', { ...scope, accountId: 'account-b' }],
+        ['run-a', { ...scope, serverId: 'home-b' }],
+    ] as const) {
+        expect(h.get().getWorkflowRunReviewBuffers(runId, otherScope).drafts.size).toBe(0);
+    }
+    h.get().removeWorkflowRun('run-a', scope);
+    expect(h.get().getWorkflowRunReviewBuffers('run-a', scope).drafts.size).toBe(0);
+});
+
+it('FIN selected hold projects the newest exact sibling from shared facts outside history', () => {
+    const old = createWorkflowInvocationIndexFixture({ id: 'old', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', attempt: '0' });
+    const current = createWorkflowInvocationIndexFixture({ id: 'current', parentRecordId: 'root', memberOrdinal: '0', sequence: '3', attempt: '1' });
+    const other = createWorkflowInvocationIndexFixture({ id: 'other', parentRecordId: 'another-root', memberOrdinal: '0', sequence: '4' });
+    expect(selectWorkflowRunMemberInvocation({ old, current, other }, 'root', '0')).toBe(current);
+    expect(selectWorkflowRunMemberInvocation({ old, current, other }, 'root', '1')).toBeNull();
+});
 
 function createHarness(): { state: State; get: () => State } {
     let state = {} as State;
@@ -71,6 +99,26 @@ function summary(input: Readonly<{
 }
 
 describe('workflow run body store', () => {
+    it('retains acknowledged failure facts across delayed equal-revision summaries while accepting independent holds', () => {
+        const failedAt = '2026-10-23T10:00:00.000Z';
+        const unseen = createWorkflowRunSummaryFixture({ id: 'failure-seen', state: 'failed', revision: 2,
+            finishedAt: failedAt, failureUnseen: true, attentionRequired: true });
+        const seen = { ...unseen, attentionSeenFailureAt: failedAt, failureUnseen: false, attentionRequired: false };
+        const harness = createHarness();
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(unseen)], null);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary(seen)], null);
+        expect(harness.get().workflowRunsById[unseen.id]?.summary).toMatchObject(seen);
+        harness.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...unseen, invocationAttentionRequired: true })], null);
+        expect(harness.get().workflowRunsById[unseen.id]?.summary).toMatchObject({
+            attentionSeenFailureAt: failedAt, failureUnseen: false, invocationAttentionRequired: true, attentionRequired: true,
+        });
+        const other = createHarness();
+        other.get().upsertWorkflowRuns([workflowRunRowFromSummary({ ...unseen, revision: 3 })], null);
+        other.get().upsertWorkflowRuns([workflowRunRowFromSummary(seen)], null);
+        expect(other.get().workflowRunsById[unseen.id]?.summary).toMatchObject({
+            revision: 3, failureUnseen: false, attentionSeenFailureAt: failedAt, attentionRequired: false,
+        });
+    });
     it('retains unrelated window and invocation maps when removing an exact-only Run', () => {
         const store = createStore<State>()((set, get) => createWorkflowRunsDomain({ set, get }));
         store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary({ id: 'exact-only' }))], null);
@@ -150,22 +198,22 @@ describe('workflow run body store', () => {
         const scopes = [{ serverId: 'home-a', accountId: 'account' }, { serverId: 'home-b', accountId: 'account' }];
         for (const [index, scope] of scopes.entries()) {
             store.getState().applyWorkflowRunListPage({
-                scope, windowId: sessionWorkflowRunWindowId(scope, 'session', 'origin'),
+                scope, windowId: workflowRunListWindowStoreKey('session-origin:session', scope),
                 runs: [summary({ id: 'same-run', revision: index + 1 }), summary({ id: 'same-run', revision: 1 })],
                 attentionRunIds: ['same-run'], lastSuccessfulReadAt: 100 + index,
                 mode: 'replace', nextCursor: null,
             });
         }
         for (const [index, scope] of scopes.entries()) {
-            const window = store.getState().workflowRunListWindows[sessionWorkflowRunWindowId(scope, 'session', 'origin')]!;
+            const window = store.getState().workflowRunListWindows[workflowRunListWindowStoreKey('session-origin:session', scope)]!;
             expect(window).toMatchObject({ runIds: ['same-run'], attentionRunIds: ['same-run'], lastSuccessfulReadAt: 100 + index });
             expect(resolveWorkflowRunRows(store.getState().workflowRunsById, window.runIds, scope)[0]?.revision).toBe(index + 1);
         }
-        const otherWindow = store.getState().workflowRunListWindows[sessionWorkflowRunWindowId(scopes[1]!, 'session', 'origin')];
+        const otherWindow = store.getState().workflowRunListWindows[workflowRunListWindowStoreKey('session-origin:session', scopes[1]!)];
         store.getState().removeWorkflowRun('same-run', scopes[0]);
-        expect(store.getState().workflowRunListWindows[sessionWorkflowRunWindowId(scopes[0]!, 'session', 'origin')])
+        expect(store.getState().workflowRunListWindows[workflowRunListWindowStoreKey('session-origin:session', scopes[0]!)])
             .toMatchObject({ runIds: [], attentionRunIds: [] });
-        expect(store.getState().workflowRunListWindows[sessionWorkflowRunWindowId(scopes[1]!, 'session', 'origin')]).toBe(otherWindow);
+        expect(store.getState().workflowRunListWindows[workflowRunListWindowStoreKey('session-origin:session', scopes[1]!)]).toBe(otherWindow);
     });
 
     it('keeps colliding Run ids and invocation histories independent across exact Homes and Accounts', () => {
@@ -175,11 +223,19 @@ describe('workflow run body store', () => {
         scopes.forEach((scope, index) => {
             const run = createWorkflowRunSummaryFixture({ id: 'same-run', revision: index + 1 });
             store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], scope);
-            store.getState().applyWorkflowRunInvocationPage({ runId: run.id, scope, invocations: [createWorkflowInvocationIndexFixture({
-                id: `step-${index}`, runId: run.id,
-            })], nextCursor: null, parentRevision: run.revision, mode: 'replace' });
+            const invocation = createWorkflowInvocationIndexFixture({ id: 'same-step', runId: run.id });
+            store.getState().applyWorkflowRunInvocationPage({ runId: run.id, scope, invocations: [invocation],
+                invocationDetails: [{ index: invocation, parentRevision: run.revision,
+                    progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait',
+                        invocationPath: { blockId: 'wait', scope: [] }, attempt: invocation.attempt,
+                        logicalInvocationRecordId: invocation.id } }],
+                nextCursor: null, parentRevision: run.revision, mode: 'replace' });
         });
-        scopes.forEach((scope, index) => expect(resolveWorkflowRunRows(store.getState().workflowRunsById, ['same-run'], scope)[0]?.revision).toBe(index + 1));
+        scopes.forEach((scope, index) => {
+            expect(resolveWorkflowRunRows(store.getState().workflowRunsById, ['same-run'], scope)[0]?.revision).toBe(index + 1);
+            expect(store.getState().workflowRunInvocationsByRunId[workflowRunStoreKey('same-run', scope)]?.openedReadMetadataById)
+                .toEqual({ 'same-step': { parentRevision: index + 1 } });
+        });
         store.getState().removeWorkflowRun('same-run', scopes[0]);
         expect(resolveWorkflowRunRows(store.getState().workflowRunsById, ['same-run'], scopes[0])).toEqual([]);
         expect(resolveWorkflowRunRows(store.getState().workflowRunsById, ['same-run'], scopes[1])[0]?.revision).toBe(2);
@@ -250,7 +306,8 @@ describe('workflow run body store', () => {
         const store = createStore<State>((set, get) => createWorkflowRunsDomain({ set, get }));
         const run = summary({ id: 'run-1', revision: 4 });
         const invocation = createWorkflowInvocationIndexFixture({ contentRevision: '4' });
-        const list = { windowId: 'all' as const, runs: [run], nextCursor: null, mode: 'replace' as const };
+        const list = { windowId: 'all' as const, runs: [run], nextCursor: null, mode: 'replace' as const,
+            metadataByRunId: { [run.id]: { kind: 'available' as const, value: { title: 'Fresh opinions' } } } };
         const page = { runId: run.id, invocations: [invocation], nextCursor: null, parentRevision: 4, mode: 'replace' as const };
         store.getState().applyWorkflowRunListPage(list);
         store.getState().applyWorkflowRunInvocationPage(page);
@@ -262,6 +319,11 @@ describe('workflow run body store', () => {
         store.getState().upsertWorkflowRunInvocation({ runId: run.id, invocation: structuredClone(invocation), parentRevision: 4 });
         expect(notifications).toBe(0);
         expect(store.getState()).toBe(before);
+        store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary({ id: 'unrelated-run' }))]);
+        expect(store.getState().workflowRunsById[run.id]).toBe(before.workflowRunsById[run.id]);
+        expect(store.getState().workflowRunsById[run.id]?.metadata).toBe(before.workflowRunsById[run.id]?.metadata);
+        expect(notifications).toBe(1);
+        notifications = 0;
         store.getState().upsertWorkflowRunInvocation({ runId: run.id, invocation: { ...invocation, contentRevision: '5', lifecycle: 'completed' }, parentRevision: 4 });
         expect(notifications).toBe(1);
         expect(store.getState().workflowRunInvocationsByRunId[run.id]?.factsById[invocation.id]?.lifecycle).toBe('completed');
@@ -298,12 +360,38 @@ describe('workflow run body store', () => {
         expect(publications).toHaveLength(1);
         const published = publications[0]!.workflowRunInvocationsByRunId['run-1']!;
         expect(published.history.invocationIds).toEqual(invocations.map(index => index.id));
-        expect(invocations.map(index => published.factsById[index.id]?.opened)).toEqual(invocationDetails);
+        expect(invocations.map(index => published.factsById[index.id]?.opened)).toEqual(invocationDetails.map(({ parentRevision: _parentRevision, ...content }) => content));
         const current = store.getState();
         store.getState().applyWorkflowRunInvocationPage(structuredClone(page));
         expect(publications).toHaveLength(1);
         expect(store.getState()).toBe(current);
         unsubscribe();
+    });
+
+    it('advances private read admission without republishing unchanged invocation content', () => {
+        const store = createStore<State>((set, get) => createWorkflowRunsDomain({ set, get }));
+        store.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'read-clock' }))], null);
+        const invocations = Array.from({ length: 500 }, (_, ordinal) => createWorkflowInvocationIndexFixture({
+            id: `held-${ordinal}`, sequence: String(ordinal), contentRevision: '1', lifecycle: 'waiting_for_review',
+        }));
+        const page = (parentRevision: number) => ({ runId: 'read-clock', scope: null, invocations,
+            invocationDetails: invocations.map(index => ({ index, parentRevision,
+                progress: { kind: 'happier.workflow-progress.v1' as const, blockKind: 'wait' as const,
+                    invocationPath: { blockId: index.id, scope: [] }, attempt: index.attempt,
+                    logicalInvocationRecordId: index.id } })),
+            nextCursor: null, parentRevision, mode: 'replace' as const });
+        store.getState().applyWorkflowRunInvocationPage(page(1));
+        const before = store.getState().workflowRunInvocationsByRunId['read-clock']!;
+        store.getState().applyWorkflowRunInvocationPage(structuredClone(page(2)));
+        const after = store.getState().workflowRunInvocationsByRunId['read-clock']!;
+        expect(Object.values(after.factsById).filter(fact => fact !== before.factsById[fact.id])).toHaveLength(0);
+        expect(after.openedReadMetadataById).toEqual(Object.fromEntries(invocations.map(row => [row.id, { parentRevision: 2 }])));
+        expect(after.history.parentRevision).toBe(2);
+        const published = store.getState();
+        store.getState().applyWorkflowRunInvocationPage(structuredClone(page(2)));
+        expect(store.getState()).toBe(published);
+        store.getState().removeWorkflowRun('read-clock', null);
+        expect(store.getState().workflowRunInvocationsByRunId['read-clock']).toBeUndefined();
     });
 
     it('keeps fresher invocation content when a page carries stale opened details', () => {
@@ -326,7 +414,7 @@ describe('workflow run body store', () => {
         store.getState().applyWorkflowRunInvocationPage({ runId: 'run-1', invocations: [{ ...index, contentRevision: '9007199254740994' }],
             invocationDetails: [stale], nextCursor: null, parentRevision: 4, mode: 'refresh' });
         const fact = store.getState().workflowRunInvocationsByRunId['run-1']!.factsById[index.id];
-        expect(known?.opened).toEqual(opened);
+        expect(known?.opened).toEqual({ index: opened.index, progress: opened.progress });
         expect(fact?.contentRevision).toBe('9007199254740994');
         expect(fact?.lifecycle).toBe('completed');
         expect(fact?.opened).toBe(known?.opened);
@@ -346,19 +434,41 @@ describe('workflow run body store', () => {
         const page = { runId: 'run-1', invocations: [index], invocationDetails: [contentOnly],
             nextCursor: null, parentRevision: 4, mode: 'replace' as const };
         store.getState().applyWorkflowRunInvocationPage(page);
-        expect(store.getState().workflowRunInvocationsByRunId['run-1']!.factsById[index.id]?.opened?.recoveryAvailability)
+        expect(store.getState().workflowRunInvocationsByRunId['run-1']!.openedReadMetadataById?.[index.id]?.recoveryAvailability)
             .toEqual(recoveryAvailability);
         store.getState().applyWorkflowRunInvocationPage({ ...page, parentRevision: 5,
             invocationDetails: [{ ...contentOnly, parentRevision: 5 }] });
-        expect(store.getState().workflowRunInvocationsByRunId['run-1']!.factsById[index.id]?.opened?.recoveryAvailability)
+        expect(store.getState().workflowRunInvocationsByRunId['run-1']!.openedReadMetadataById?.[index.id]?.recoveryAvailability)
             .toBeUndefined();
         store.getState().upsertWorkflowRunInvocation({ runId: 'run-1',
             invocation: { ...index, opened: { ...contentOnly, parentRevision: 5, recoveryAvailability } }, parentRevision: 5 });
         const nextIndex = { ...index, contentRevision: '5' };
         store.getState().applyWorkflowRunInvocationPage({ ...page, invocations: [nextIndex], parentRevision: 5,
             invocationDetails: [{ ...contentOnly, index: nextIndex, parentRevision: 5 }] });
-        expect(store.getState().workflowRunInvocationsByRunId['run-1']!.factsById[index.id]?.opened?.recoveryAvailability)
+        expect(store.getState().workflowRunInvocationsByRunId['run-1']!.openedReadMetadataById?.[index.id]?.recoveryAvailability)
             .toBeUndefined();
+    });
+
+    it('keeps newer exact recovery choices when an older content page arrives for the same row', () => {
+        const store = createStore<State>((set, get) => createWorkflowRunsDomain({ set, get }));
+        const index = createWorkflowInvocationIndexFixture({ contentRevision: '4', lifecycle: 'failed' });
+        const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
+        const recoveryAvailability = { reattach: unavailable,
+            retry: { kind: 'available' as const, causalInvocationIds: [index.id] },
+            continueSameConversation: { kind: 'available' as const },
+            continueFreshAgent: { kind: 'available' as const }, restoreWorkspace: unavailable };
+        const content = { index, progress: { kind: 'happier.workflow-progress.v1' as const,
+            blockKind: 'step' as const, invocationPath: { blockId: 'analyze', scope: [] }, attempt: index.attempt,
+            logicalInvocationRecordId: index.id, reason: { code: 'execution_run_input_failed' } } };
+        store.getState().upsertWorkflowRunInvocation({ runId: index.runId,
+            invocation: { ...index, opened: { ...content, parentRevision: 5, recoveryAvailability } }, parentRevision: 5 });
+        const exact = store.getState().workflowRunInvocationsByRunId[index.runId]!;
+        store.getState().applyWorkflowRunInvocationPage({ runId: index.runId, invocations: [index],
+            invocationDetails: [{ ...content, parentRevision: 4 }], parentRevision: 4, nextCursor: null, mode: 'replace' });
+        const latePage = store.getState().workflowRunInvocationsByRunId[index.runId]!;
+        expect(selectWorkflowInvocationRecoveryAvailability(latePage, index.id)).toEqual(recoveryAvailability);
+        expect(latePage.openedReadMetadataById).toBe(exact.openedReadMetadataById);
+        expect(latePage.factsById).toBe(exact.factsById);
     });
 
     it('holds Automation attention in the shared row owner and removes it on a complete refresh', () => {
@@ -398,7 +508,7 @@ describe('workflow run body store', () => {
             blockKind: 'step' as const, invocationPath: { blockId: 'analyze', scope: [] }, attempt: '0', logicalInvocationRecordId: index.id } };
         harness.get().upsertWorkflowRunInvocation({ runId: 'run-1', invocation: { ...index, opened }, parentRevision: 1 });
         harness.get().applyWorkflowRunInvocationPage({ runId: 'run-1', invocations: [{ ...index }], nextCursor: null, parentRevision: 1, mode: 'replace' });
-        expect(harness.get().workflowRunInvocationsByRunId['run-1']?.factsById[index.id]).toHaveProperty('opened', opened);
+        expect(harness.get().workflowRunInvocationsByRunId['run-1']?.factsById[index.id]).toHaveProperty('opened', { index: opened.index, progress: opened.progress });
     });
 
     it('keeps the newest invocation fact when a delayed page or exact response has the same parent revision', () => {
@@ -427,14 +537,16 @@ describe('workflow run body store', () => {
 
     it('refreshes server attention independently of unchanged parent revision and timestamp', () => {
         const run = summary({ id: 'run-1', revision: 4 });
-        const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary({ ...run, attentionRequired: false })]);
-        const needsYou = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, attentionRequired: true })]);
+        const clear = { ...run, invocationAttentionRequired: false, attentionRequired: false };
+        const waiting = { ...run, invocationAttentionRequired: true, attentionRequired: true };
+        const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(clear)]);
+        const needsYou = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary(waiting)]);
         expect(needsYou['run-1']?.summary).toMatchObject({ attentionRequired: true, revision: 4 });
-        const settled = mergeWorkflowRunBodies(needsYou, [workflowRunRowFromSummary({ ...run, attentionRequired: false })]);
+        const settled = mergeWorkflowRunBodies(needsYou, [workflowRunRowFromSummary(clear)]);
         expect(settled['run-1']?.summary).toMatchObject({ attentionRequired: false, revision: 4 });
-        expect(mergeWorkflowRunBodies(settled, [workflowRunRowFromSummary({ ...run, attentionRequired: false })])).toBe(settled);
-        expect(mergeWorkflowRunBodies(settled, [workflowRunRowFromSummary({ ...run, revision: 3, attentionRequired: true })])).toBe(settled);
-        expect(mergeWorkflowRunBodies(needsYou, [workflowRunRowFromSummary(run)])).toBe(needsYou);
+        expect(mergeWorkflowRunBodies(settled, [workflowRunRowFromSummary(clear)])).toBe(settled);
+        expect(mergeWorkflowRunBodies(settled, [workflowRunRowFromSummary({ ...waiting, revision: 3 })])).toBe(settled);
+        expect(mergeWorkflowRunBodies(needsYou, [workflowRunRowFromSummary(waiting)])).toBe(needsYou);
     });
 
     it('retains an opened Where across control projections and clears it on an unreadable list projection', () => {
@@ -490,6 +602,30 @@ describe('workflow run body store', () => {
         expect(mergeWorkflowRunBodies(unreadable, [workflowRunRowFromSummary(projected)])).toBe(unreadable);
     });
 
+    it('learns frozen source provenance at equal revision and retains it through lean control updates', () => {
+        const run = summary({ id: 'run-source', revision: 4 });
+        const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
+        const sourceSavedBy = { kind: 'person' as const, accountId: 'frozen-editor' };
+        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, sourceSavedBy })]);
+        expect(opened['run-source']?.summary?.sourceSavedBy).toEqual(sourceSavedBy);
+        const controlled = mergeWorkflowRunBodies(opened, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
+        expect(controlled['run-source']?.summary?.sourceSavedBy).toEqual(sourceSavedBy);
+        expect(mergeWorkflowRunBodies(controlled, [workflowRunRowFromSummary({ ...run, revision: 5,
+            sourceSavedBy: { ...sourceSavedBy } })])).toBe(controlled);
+    });
+
+    it('learns usageSummary at equal revision, preserves it across lean control updates, and avoids churning identical copies', () => {
+        const run = summary({ id: 'run-usage', revision: 4 });
+        const usageSummary = { inputTokens: 120, outputTokens: 30, costUsd: 0.04 };
+        const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
+        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, usageSummary })]);
+        expect(opened['run-usage']?.summary?.usageSummary).toEqual(usageSummary);
+        const controlled = mergeWorkflowRunBodies(opened, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
+        expect(controlled['run-usage']?.summary?.usageSummary).toEqual(usageSummary);
+        expect(mergeWorkflowRunBodies(controlled, [workflowRunRowFromSummary({ ...run, revision: 5,
+            usageSummary: { ...usageSummary } })])).toBe(controlled);
+    });
+
     it('orders authored progress by the existing root observation even when parent revision and time do not move', () => {
         const run = summary({ id: 'run-1', revision: 4 });
         const progress = (contentRevision: string, completed: number) => workflowRunRowFromSummary({
@@ -524,6 +660,7 @@ describe('workflow run body store', () => {
 
         expect(harness.get().workflowRunListWindows.attention).toEqual({
             runIds: ['run-1', 'run-2'], nextCursor: null, loaded: true,
+            sourceArtifactIdsByRunId: {},
             frontier: { id: 'run-2', createdAt: Date.parse(summary({ id: 'run-2' }).createdAt) },
         });
         expect(resolveWorkflowRunRows(
@@ -796,6 +933,7 @@ describe('workflow run body store', () => {
 
             expect(harness.get().workflowRunListWindows.all).toEqual({
                 runIds: ['run-5', 'run-4', 'run-2'],
+                sourceArtifactIdsByRunId: {},
                 nextCursor: 'fresh-tail',
                 loaded: true,
                 frontier: { id: 'run-2', createdAt: Date.parse('2026-09-08T10:00:02.000Z') },
@@ -816,6 +954,7 @@ describe('workflow run body store', () => {
 
             expect(harness.get().workflowRunListWindows.all).toEqual({
                 runIds: ['run-5'], nextCursor: null, loaded: true,
+                sourceArtifactIdsByRunId: {},
                 frontier: { id: 'run-5', createdAt: Date.parse('2026-09-08T10:00:05.000Z') },
             });
         });

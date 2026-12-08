@@ -1,0 +1,14 @@
+{
+  "id": "transcriptScrollOlder",
+  "intent": "Scroll upward through the initially loaded Session transcript and require a seeded older row to come into the real transcript viewport. Bind a known tail row and a row from the first older page in a fresh document.",
+  "prepare": [
+    { "op": "open", "path": "/session/REPLACE_WITH_SESSION_ID?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"transcript-item-REPLACE_WITH_TAIL_ROW_ID\"]"] },
+    { "op": "browser", "args": ["eval", "(() => { if (['REPLACE_WITH_SESSION_ID', 'REPLACE_WITH_TAIL_ROW_ID', 'REPLACE_WITH_OLDER_ROW_ID'].some(value => value.startsWith('REPLACE_' + 'WITH_'))) throw new Error('Bind the disposable transcript fixture'); if (document.querySelector('[data-testid=\"transcript-item-REPLACE_WITH_OLDER_ROW_ID\"]')) throw new Error('Older fixture row is already mounted'); return true; })()"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["scroll", "up", "100000", "--selector", "[data-testid=\"transcript-chat-list\"]"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"transcript-item-REPLACE_WITH_OLDER_ROW_ID\"]"] },
+    { "op": "browser", "args": ["wait", "--fn", "(() => { const row = document.querySelector('[data-testid=\"transcript-item-REPLACE_WITH_OLDER_ROW_ID\"]'); const list = document.querySelector('[data-testid=\"transcript-chat-list\"]'); if (!row || !list) return false; const r = row.getBoundingClientRect(); const v = list.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > Math.max(0, v.top) && r.top < Math.min(innerHeight, v.bottom); })()"] }
+  ]
+}

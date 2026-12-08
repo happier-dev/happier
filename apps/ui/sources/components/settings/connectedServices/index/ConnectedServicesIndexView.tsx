@@ -1,15 +1,17 @@
 import * as React from 'react';
+import type { PopoverAnchor } from '@/components/ui/popover/_types';
+import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 
 import { CardGrid } from '@/components/ui/cardGrid/CardGrid';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { ExpandableItem, type ExpandableItemHeaderState } from '@/components/ui/lists/ExpandableItem';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -29,27 +31,28 @@ import type {
     ConnectedServicesIndexPool,
     ConnectedServicesIndexSheet,
 } from '../model/buildConnectedServicesIndexModel';
-import { presentConnectedServicesIndexAccount, presentConnectedServicesIndexPool } from '../model/presentConnectedServicesIndexAccount';
-import { ConnectedAccountCardView } from './ConnectedAccountCard';
+import { CONNECTED_SERVICES_SEARCH_THRESHOLD, connectedServicesAccountMatchesSearch, presentConnectedServicesIndexAccount, presentConnectedServicesIndexPool } from '../model/presentConnectedServicesIndexAccount';
+import { ConnectedAccountCardView, ConnectedAccountNeedsYouCardView } from './ConnectedAccountCard';
+import { isConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
 import {
     ConnectedAccountIndexRowView,
     type ConnectedAccountIndexEntry,
     type ConnectedAccountIndexFacts,
     type ConnectedAccountIndexRole,
 } from './ConnectedAccountIndexRow';
-import { ConnectedServicesSummaryLine } from './ConnectedServicesSummaryLine';
-import type { ConnectedServicePoolIndexEntry } from './ConnectedServicePoolIndexItem';
+import { ConnectedServicesIndexSummary } from './ConnectedServicesSummaryLine';
+import type { ConnectedServicePoolIndexEntry, ConnectedServicePoolIndexMember } from './ConnectedServicePoolIndexItem';
 
-
-/**
- * Leading box that puts a section row's title on the account rows' edge: the accounts start on the heading's optical
- * inset with their mark column and gap, a page row on its own padding and gap.
- */
-const SUPPORT_DETAILS_LEADING_BOX_PX = PAGE_LIST_METRICS.headingOpticalInsetPx
-    + PAGE_LIST_METRICS.rowLeadingColumnPx
-    - PAGE_LIST_METRICS.rowPaddingHorizontalPx;
 
 export type ConnectedServicesIndexPresentation = 'list' | 'grid';
+
+/**
+ * A service's own state line, once it is known. While its description is still being read (`unknown`) it
+ * says nothing, so the sections keep their last-known line ("Used by …") instead of flashing "Loading…".
+ */
+function presentSheetStateLine(sheet: ConnectedServicesIndexSheet): string | null {
+    return sheet.installationState === 'unknown' ? null : sheet.statusLine;
+}
 
 export type ConnectedServicesIndexViewProps = Readonly<{
     model: ConnectedServicesIndexModel;
@@ -58,11 +61,14 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     now: number;
     presentation: ConnectedServicesIndexPresentation;
     onPresentationChange: (next: ConnectedServicesIndexPresentation) => void;
-    /** Phones (and a stacked collection): services expand in place; limits stack under identities. */
+    /** Phones (and a stacked collection): the same sections, limits beneath each identity, no switch. */
     compact: boolean;
     /** Phone header actions (the eye and "+", which the rail carries on wide screens). */
     headerActions?: React.ReactNode;
-    summary: Readonly<{ needsYouCount: number; asOf: number | null; onRefreshAll?: () => void }>;
+    summary: Readonly<{
+        needsYouCount: number;
+        onRefreshAll?: () => void;
+    }>;
     /** Above the services: a notice about the whole collection (services could not be read). */
     banner?: React.ReactNode;
     /** The set-up blocks ("Connect more", catalog and flows), mounted after the services. */
@@ -71,8 +77,15 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     gateways?: React.ReactNode;
     /** Team-shared accounts, after the pools. */
     sharedWithYou?: React.ReactNode;
-    /** Shared composer gauge preferences for all Connected accounts. */
-    preferences?: React.ReactNode;
+    sharedCredentialLabels?: Readonly<Record<string, string | null>>;
+    /** Saved Secrets not tied to one service (the credential seam's free-standing records). */
+    secrets?: React.ReactNode;
+    /** The last section, "In the composer": where the usage gauges beside the prompt are set. */
+    composer?: React.ReactNode;
+    /** Machine-owned npm credentials use Connect rather than an Account connected-service record. */
+    onOpenNpmProfiles?: () => void;
+    /** A section's "+" (Agent accounts, Code and tools): the add menu for that section; it renders its trigger. */
+    renderAddAccount?: (section: 'agents' | 'tools') => React.ReactNode;
     /** An open set-up panel holds the page's primary: row fixes step down. */
     fixProminence: 'primary' | 'secondary';
     /** A just-connected account settles into its row with the next step under it (A5). */
@@ -81,7 +94,7 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     renderAccount: (input: Readonly<{
         sheet: ConnectedServicesIndexSheet;
         account: ConnectedServicesIndexAccount;
-        render: (facts: ConnectedAccountIndexFacts) => React.ReactElement;
+        render: (facts: ConnectedAccountIndexFacts, now?: number) => React.ReactElement;
     }>) => React.ReactElement;
     renderPool: (input: Readonly<{
         sheet: ConnectedServicesIndexSheet;
@@ -92,35 +105,52 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     }>) => React.ReactElement;
     /** ★ for an account or pool (the per-agent default menu). */
     renderStar: (target: QualifiedConnectedAccountPurposeBindingTargetV1, testID: string) => React.ReactNode;
-    onAddAccount: (sheet: ConnectedServicesIndexSheet) => void;
-    onSignInAgain: (sheet: ConnectedServicesIndexSheet, accountId: string) => void;
+    onAddAccount: (sheet: ConnectedServicesIndexSheet, anchor?: PopoverAnchor) => void;
+    /** `anchor`: the row's Sign in again, so the Connect sheet hangs from it. */
+    onSignInAgain: (sheet: ConnectedServicesIndexSheet, accountId: string, anchor?: PopoverAnchor) => void;
     onOpenAccount: (sheet: ConnectedServicesIndexSheet, accountId: string) => void;
     onOpenPool: (sheet: ConnectedServicesIndexSheet, groupId: string) => void;
+    onOpenMultiProviderPools?: () => void;
     /** "New pool" (a menu of services when there are several); absent when no service can hold one. */
     renderNewPool?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
 }>;
 
 /**
- * All services (lab `csvc` C1 list, C2 grid): the collection's unselected detail. A summary line, then
- * every service with its accounts — identity on the left, every limit on the right (or as cards) — the
- * set-up blocks for what your agents could also use, the pools with what is left across each, and the
- * Team-shared accounts. Accounts, pools and usage are Account-level; nothing here waits on a machine.
+ * Credentials, the collection's overview (lab `cr` crHome A, owner 10-31): one presentation. Every section
+ * is a title, a description above and one sheet of the same rows (mark · name · one fact · one trailing
+ * thing); services are grouped only in the rail. Needs you, Agent accounts, Pools, Gateways, Code and tools,
+ * Secrets, Shared with you, then Connect more with its set-up blocks and In the composer. Cards keeps each service's accounts as
+ * cards. Accounts, pools and usage are Account-level; nothing here waits on a machine.
  */
 export const ConnectedServicesIndexView = React.memo(function ConnectedServicesIndexView(props: ConnectedServicesIndexViewProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
     // A service's diagnostics are its plugin's: Details opens that plugin's page, where they are read in full.
     const openDiagnostics = (sheet: ConnectedServicesIndexSheet) => router.push(buildPluginDetailRoute('settings', sheet.service.pluginId));
-    const { model, labelsByKey, present } = props;
-    const grid = !props.compact && props.presentation === 'grid';
-    const [expandedServiceKey, setExpandedServiceKey] = React.useState<string | null>(null);
-    React.useEffect(() => {
-        if (props.settled) setExpandedServiceKey(props.settled.serviceKey);
-    }, [props.settled?.serviceKey, props.settled?.accountId]);
+    const { labelsByKey, present } = props;
+    // Cards on every width, a phone included (R7); the device's view decides.
+    const grid = props.presentation === 'grid';
+    // A phone's cards are grouped by kind, two per row (R7, lab phone-system `p4-creds`): Needs you, Agent accounts,
+    // API keys. The page's "+" adds to any service, so the groups carry no Add of their own.
+    const kindCards = grid && props.compact;
+    const accountCount = props.model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
+    // The phone's root is this Overview (R6/R7), so the rail's search comes here: the same field, threshold and match.
+    const [query, setQuery] = React.useState('');
+    const searchable = props.compact && accountCount > CONNECTED_SERVICES_SEARCH_THRESHOLD;
+    const needle = searchable ? query.trim().toLowerCase() : '';
+    const model = React.useMemo(() => needle ? {
+        ...props.model,
+        sheets: props.model.sheets.flatMap((sheet) => {
+            const accounts = sheet.accounts.filter((account) => connectedServicesAccountMatchesSearch(
+                sheet, presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present), needle));
+            return accounts.length > 0 ? [{ ...sheet, accounts }] : [];
+        }),
+    } : props.model, [labelsByKey, needle, present, props.model]);
+    const matchCount = model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
+    // Only declared Agent usage places a service under Agent sign-in; unknown accounts stay visible with tools.
     const agentSheets = model.sheets.filter((sheet) => sheet.section === 'agents');
-    const toolSheets = model.sheets.filter((sheet) => sheet.section === 'tools');
-    const accountCount = model.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
-    const pooled = model.sheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
+    const toolSheets = model.sheets.filter((sheet) => sheet.section !== 'agents');
+    const pooled = props.model.sheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
 
     // Words, not glyphs: the segmented owner draws icon tabs without their labels.
     const presentationTabs = React.useMemo(() => [
@@ -151,44 +181,63 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                 active: membership.inUse,
             };
         });
-        const needsSignIn = normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth';
+        const needsSignIn = isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status));
         const target: QualifiedConnectedAccountPurposeBindingTargetV1 | null = account.kind === 'qualified'
             ? { kind: 'account', account: account.profile.ref }
             : null;
         const testID = `connected-services-account:${sheet.serviceKey}:${account.accountId}`;
         return {
             testID,
-            title: presentation.title,
-            identityLabel: presentation.identityLabel,
-            roles: props.compact && !grid ? indexRoles.filter((role) => role.active) : indexRoles,
+            // Every subscription reads by its email; a name someone gave it joins the plan (owner 10-31).
+            title: presentation.listTitle,
+            identityLabel: presentation.listName,
+            accessMode: presentation.accessMode,
+            roles: indexRoles,
             signedOut: needsSignIn ? {
-                reason: t('connectedServicesSettings.signedOutBy', { service: sheet.label }),
-                onSignInAgain: sheet.canAdd ? () => props.onSignInAgain(sheet, account.accountId) : null,
+                reason: resolveConnectedAccountCredentialStatusLabel('needs_reauth', account.kind === 'qualified' ? account.profile.statusReason : undefined),
+                onSignInAgain: sheet.canAdd ? (anchor) => props.onSignInAgain(sheet, account.accountId, anchor) : null,
             } : null,
             fixProminence: props.settled ? 'secondary' : props.fixProminence,
             legacyServiceId: sheet.legacyServiceId,
+            service: sheet.service,
+            pluginId: sheet.service.pluginId,
             accountId: account.accountId,
-            star: target ? props.renderStar(target, `${testID}:star`) : null,
+            // The default menu lives on cards and on the account; a list row keeps one trailing thing (R138).
+            star: grid && target ? props.renderStar(target, `${testID}:star`) : null,
             onOpen: () => props.onOpenAccount(sheet, account.accountId),
         };
     };
 
     const poolEntryFor = (sheet: ConnectedServicesIndexSheet, pool: ConnectedServicesIndexPool): ConnectedServicePoolIndexEntry => {
-        const members = pool.members.flatMap((member) => {
+        const members = pool.members.flatMap<ConnectedServicePoolIndexMember>((member) => {
+            if ('memberKey' in member) return [{
+                memberKey: member.memberKey,
+                title: props.sharedCredentialLabels?.[member.teamCredential.resourceId] || t('teams.credentials.sharedWithYou'),
+                enabled: member.enabled,
+                credentialStatus: undefined,
+            }];
             const account = sheet.accounts.find((candidate) => candidate.accountId === member.connectedAccountId);
             return account ? [{
                 accountId: account.accountId,
                 title: presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present).title,
                 enabled: member.enabled !== false,
+                credentialStatus: account.status,
             }] : [];
         });
-        const active = members.find((member) => member.accountId === pool.activeConnectedAccountId) ?? null;
-        // "since T" only when the pool owner ties the time to this very member (identity-bound).
-        const since = active && pool.state?.activeSince?.accountId === active.accountId ? pool.state.activeSince.atMs : null;
+        const active = members.find(member => 'memberKey' in member
+            ? member.memberKey === pool.activeTeamCredentialMemberKey
+            : member.accountId === pool.activeConnectedAccountId);
+        // The clock belongs to the exact active member identity.
+        const activeSince = pool.state?.activeSince;
+        const since = active && activeSince && ('memberKey' in activeSince
+            ? 'memberKey' in active && activeSince.memberKey === active.memberKey
+            : 'accountId' in active && activeSince.accountId === active.accountId) ? activeSince.atMs : null;
         const testID = `connected-services-pool:${sheet.serviceKey}:${pool.ref.groupId}`;
         return {
             testID,
             title: presentConnectedServicesIndexPool(sheet, pool, labelsByKey),
+            serviceTitle: sheet.label,
+            quotaLimitSelection: pool.policy.quotaLimitSelection,
             subtitle: [
                 sheet.label,
                 t('connectedServicesSettings.accountCount', { count: members.length }),
@@ -196,178 +245,190 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             ].join(' · '),
             activeTitle: active?.title ?? null,
             activeSinceMs: since,
-            activeAccountId: active?.accountId ?? null,
+            activeAccountId: pool.activeConnectedAccountId,
+            activeTeamCredentialMemberKey: pool.activeTeamCredentialMemberKey,
             members,
             star: props.renderStar({ kind: 'group', service: sheet.service, groupId: pool.ref.groupId }, `${testID}:star`),
             onOpen: () => props.onOpenPool(sheet, pool.ref.groupId),
         };
     };
 
-    const serviceHeader = (sheet: ConnectedServicesIndexSheet) => {
-        const summary = sheet.statusLine
-            ?? (sheet.usedBy.length > 0
-                ? t('connectedServicesSettings.usedBy', { names: formatAgentNames(sheet.usedBy) })
-                : undefined);
-        return {
-            summary,
-            addAccount: sheet.canAdd ? (
-                <SectionActionButton
-                    testID={`connected-services-service:${sheet.serviceKey}:add-account`}
-                    icon="plus"
-                    title={t('connectedServicesSettings.addAccount')}
-                    onPress={() => props.onAddAccount(sheet)}
-                />
-            ) : undefined,
-        };
-    };
+    const addAccountAction = (sheet: ConnectedServicesIndexSheet) => sheet.canAdd ? (
+        <SectionActionButton
+            testID={`connected-services-service:${sheet.serviceKey}:add-account`}
+            icon="plus"
+            title={t('connectedServicesSettings.addAccount')}
+            onPress={(event) => props.onAddAccount(sheet, resolvePressTriggerAnchor(event))}
+        />
+    ) : undefined;
 
-    // Signed-out accounts lead the page in Needs you (lab `s2svc:home`), each once; their services list the rest.
-    const isSignedOut = (account: ConnectedServicesIndexAccount) => normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth';
-    const flatList = !props.compact && !grid;
-    const listedAccounts = (sheet: ConnectedServicesIndexSheet) => flatList
-        ? sheet.accounts.filter((account) => !isSignedOut(account))
-        : sheet.accounts;
-    const renderAccounts = (sheet: ConnectedServicesIndexSheet, accounts: readonly ConnectedServicesIndexAccount[] = listedAccounts(sheet)) => (
-        <>
-            {accounts.map((account, index) => {
-                const entry = entryFor(sheet, account);
-                const settled = props.settled?.serviceKey === sheet.serviceKey && props.settled.accountId === account.accountId;
-                return (
-                    <View key={account.accountId} style={settled ? styles.settledRow : undefined}>
-                        {props.renderAccount({
-                            sheet,
-                            account,
-                            render: (facts) => (
-                                <ConnectedAccountIndexRowView {...entry} facts={facts} now={props.now} compact={props.compact} showDivider={!settled && (index < accounts.length - 1 || Boolean(sheet.supportDetails))} />
-                            ),
-                        })}
-                        {settled ? props.settled!.node : null}
-                    </View>
-                );
-            })}
-            {/* Rare detail last: the service's identity leads straight into its accounts. */}
-            {sheet.supportDetails ? (
-                <Item
-                    testID={`connected-services-index:${sheet.serviceKey}:support-details`}
-                    title={t('common.details')}
-                    // The service header already states its one fact; the row names what it opens.
-                    subtitle={t('settingsPlugins.diagnosticsTitle')}
-                    // A leading box that puts this title on the account names' edge (their mark column + gap).
-                    iconBoxSize={props.compact ? undefined : SUPPORT_DETAILS_LEADING_BOX_PX}
-                    // The sheet's leading column, widened so this title starts on the account names' edge
-                    // (measured live: 48 vs 58 px), not on the generic row's.
-                    onPress={() => openDiagnostics(sheet)}
-                />
-            ) : null}
-        </>
-    );
+    // Signed-out accounts lead the page in Needs you (lab `s2svc:home`), each once; their sections list the rest.
+    const isSignedOut = (account: ConnectedServicesIndexAccount) => isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status));
+    const listed = (sheets: readonly ConnectedServicesIndexSheet[]) => sheets.flatMap((sheet) => sheet.accounts
+        .filter((account) => (grid && !kindCards) || !isSignedOut(account))
+        .map((account) => ({ sheet, account })));
+    const needsYou = grid && !kindCards ? [] : model.sheets.flatMap((sheet) => sheet.accounts.filter(isSignedOut).map((account) => ({ sheet, account })));
 
-    const renderListSheetContent = (sheet: ConnectedServicesIndexSheet) => {
-        const header = serviceHeader(sheet);
-        const needsSignIn = sheet.accounts.some((account) => normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth');
-        const subtitle = props.compact ? [
-            t('connectedServicesSettings.accountCount', { count: sheet.accounts.length }),
-            needsSignIn ? t('connectedServicesSettings.signedOutBy', { service: sheet.label }) : null,
-            header.summary,
-        ].filter(Boolean).join(' · ') : header.summary;
-        const serviceRow = (disclosure?: ExpandableItemHeaderState) => (
-            <Item
-                {...disclosure?.headerProps}
-                testID={`connected-services-service:${sheet.serviceKey}`}
-                title={sheet.label}
-                subtitle={subtitle}
-                leftElement={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} size="row" />}
-                rightElement={props.compact ? (
-                    <Icon name={disclosure?.expanded ? 'caret-down' : 'caret-right'} size={theme.iconSize.medium} color={theme.colors.text.secondary} />
-                ) : header.addAccount}
-                rightElementOutsidePressable={!props.compact}
-                accessoryLayout={props.compact ? 'inline' : 'adaptive'}
-                showChevron={false}
-                mode={props.compact ? undefined : 'info'}
-            />
-        );
-        return props.compact ? (
-            <ExpandableItem
-                key={sheet.serviceKey}
-                testID={`connected-services-service:${sheet.serviceKey}:disclosure`}
-                expanded={expandedServiceKey === sheet.serviceKey}
-                onExpandedChange={(expanded) => setExpandedServiceKey(expanded ? sheet.serviceKey : null)}
-                header={serviceRow}
-            >
-                {renderAccounts(sheet)}
-                {header.addAccount ? <View>{header.addAccount}</View> : null}
-            </ExpandableItem>
-        ) : <React.Fragment key={sheet.serviceKey}>{serviceRow()}{renderAccounts(sheet)}</React.Fragment>;
-    };
-
-    // All services is a flat index (P7 W3 "browse flat", P8 §8): each service is a section headed by its mark,
-    // name, who uses it and Add account; its accounts are rows on the page, each led by the service's mark.
-    const renderListSheet = (sheet: ConnectedServicesIndexSheet) => {
-        const header = serviceHeader(sheet);
+    // One row per account, on a sheet that mixes services: the fact line names the service when no plan does.
+    const renderRows = (rows: ReadonlyArray<Readonly<{ sheet: ConnectedServicesIndexSheet; account: ConnectedServicesIndexAccount }>>, needs: boolean) => rows.map(({ sheet, account }, index) => {
+        const entry = entryFor(sheet, account);
+        const settled = props.settled?.serviceKey === sheet.serviceKey && props.settled.accountId === account.accountId;
+        // One primary per view: only the first fix in Needs you is filled; the rest stay secondary.
+        const fixProminence = needs && index > 0 ? 'secondary' : entry.fixProminence;
         return (
-            <ItemGroup
-                key={sheet.serviceKey}
-                testID={`connected-services-service:${sheet.serviceKey}`}
+            <React.Fragment key={`${sheet.serviceKey}:${account.accountId}`}>
+                {props.renderAccount({
+                    sheet,
+                    account,
+                    render: (facts, now = props.now) => (
+                        <ConnectedAccountIndexRowView
+                            {...entry}
+                            fixProminence={fixProminence}
+                            serviceFact={sheet.label}
+                            facts={facts}
+                            now={now}
+                            compact={props.compact}
+                            showDivider={index < rows.length - 1 || settled}
+                        />
+                    ),
+                })}
+                {settled ? props.settled!.node : null}
+            </React.Fragment>
+        );
+    });
+    // A service's own state (it can't run here yet, its diagnostics): one quiet row in its section, after the
+    // accounts (rare detail last). A service still being read says nothing; its accounts already show.
+    const renderSupportRows = (sheets: readonly ConnectedServicesIndexSheet[]) => sheets
+        .filter((sheet) => sheet.supportDetails || presentSheetStateLine(sheet))
+        .map((sheet) => (
+            <Item
+                key={`${sheet.serviceKey}:support-details`}
+                testID={`connected-services-index:${sheet.serviceKey}:${sheet.supportDetails ? 'support-details' : 'state'}`}
                 title={sheet.label}
-                titleLeading={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} size="inline" />}
-                description={header.summary}
-                action={header.addAccount}
-                surface="none"
-            >
-                {renderAccounts(sheet)}
-            </ItemGroup>
+                subtitle={presentSheetStateLine(sheet) ?? t('settingsPlugins.diagnosticsTitle')}
+                icon={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} service={sheet.service} size="inline" />}
+                mode={sheet.supportDetails ? undefined : 'info'}
+                onPress={sheet.supportDetails ? () => openDiagnostics(sheet) : undefined}
+            />
+        ));
+
+    // A phone's cards (R7 p4-creds): each account that needs you is one card across the row, Sign in at its end.
+    const renderNeedsYouCards = () => {
+        const settled = props.settled && needsYou.some(({ sheet, account }) =>
+            sheet.serviceKey === props.settled!.serviceKey && account.accountId === props.settled!.accountId) ? props.settled.node : null;
+        return (
+            <>
+                <CardGrid columns={1}>
+                    {needsYou.map(({ sheet, account }, index) => {
+                        const entry = entryFor(sheet, account);
+                        return entry.signedOut ? (
+                            <View key={`${sheet.serviceKey}:${account.accountId}`} style={styles.cardCell}>
+                                <ConnectedAccountNeedsYouCardView
+                                    {...entry}
+                                    signedOut={entry.signedOut}
+                                    // One primary per view: only the first fix in Needs you is filled.
+                                    fixProminence={index > 0 ? 'secondary' : entry.fixProminence}
+                                    legacyServiceMarkId={sheet.legacyServiceId}
+                                />
+                            </View>
+                        ) : null;
+                    })}
+                </CardGrid>
+                {settled ? <View style={styles.gridSettle}>{settled}</View> : null}
+            </>
         );
     };
-    const needsYou = flatList
-        ? model.sheets.flatMap((sheet) => sheet.accounts.filter(isSignedOut).map((account) => ({ sheet, account })))
-        : [];
     const needsYouGroup = needsYou.length > 0 ? (
-        <ItemGroup
-            testID="connected-services-index:needs-you"
-            title={t('connectedServicesCollection.needsYouGroup')}
-            surface="none"
-        >
-            {needsYou.map(({ sheet, account }, index) => {
-                const entry = entryFor(sheet, account);
-                // One primary per view: only the first fix in Needs you is filled; the rest stay secondary.
-                const fixProminence = index === 0 ? entry.fixProminence : 'secondary';
-                return (
-                    <React.Fragment key={`${sheet.serviceKey}:${account.accountId}`}>
-                        {props.renderAccount({
-                            sheet,
-                            account,
-                            render: (facts) => (
-                                <ConnectedAccountIndexRowView
-                                    {...entry}
-                                    fixProminence={fixProminence}
-                                    identityLabel={[sheet.label, entry.identityLabel].filter(Boolean).join(' · ')}
-                                    facts={facts}
-                                    now={props.now}
-                                    compact={false}
-                                    showDivider={index < needsYou.length - 1}
-                                />
-                            ),
-                        })}
-                    </React.Fragment>
-                );
-            })}
+        <ItemGroup testID="connected-services-index:needs-you" title={t('connectedServicesCollection.needsYouGroup')} surface="none">
+            {kindCards ? renderNeedsYouCards() : renderRows(needsYou, true)}
         </ItemGroup>
     ) : null;
 
+    const renderListSection = (input: Readonly<{
+        testID: string;
+        sheets: readonly ConnectedServicesIndexSheet[];
+        title: string;
+        description: string;
+        action?: React.ReactNode;
+        extraRows?: React.ReactNode;
+    }>) => {
+        const rows = listed(input.sheets);
+        const support = renderSupportRows(input.sheets);
+        if (rows.length === 0 && support.length === 0 && !input.extraRows) return null;
+        return (
+            <ItemGroup testID={input.testID} title={input.title} description={input.description} action={input.action} surface="none">
+                {renderRows(rows, false)}
+                {support}
+                {input.extraRows}
+            </ItemGroup>
+        );
+    };
+
+    const renderKindCards = (input: Readonly<{
+        testID: string;
+        title: string;
+        rows: ReadonlyArray<Readonly<{ sheet: ConnectedServicesIndexSheet; account: ConnectedServicesIndexAccount }>>;
+        sheets: readonly ConnectedServicesIndexSheet[];
+        extraRows?: React.ReactNode;
+    }>) => {
+        const support = renderSupportRows(input.sheets);
+        if (input.rows.length === 0 && support.length === 0 && !input.extraRows) return null;
+        const settled = props.settled && input.rows.some(({ sheet }) => sheet.serviceKey === props.settled!.serviceKey) ? props.settled.node : null;
+        return (
+            <ItemGroup testID={input.testID} title={input.title} surface="none">
+                {input.rows.length > 0 ? (
+                    <CardGrid columns={2} compact>
+                        {input.rows.map(({ sheet, account }) => {
+                            const entry = entryFor(sheet, account);
+                            const usedBy = sheet.usedByByAccountId?.[account.accountId]?.usedBy ?? sheet.usedBy;
+                            return (
+                                <View key={`${sheet.serviceKey}:${account.accountId}`} style={styles.cardCell}>
+                                    {props.renderAccount({
+                                        sheet,
+                                        account,
+                                        render: (facts, now = props.now) => (
+                                            <ConnectedAccountCardView
+                                                {...entry}
+                                                fixProminence="secondary"
+                                                facts={facts}
+                                                legacyServiceMarkId={sheet.legacyServiceId}
+                                                agentIds={sheet.usedByAgentIds}
+                                                now={now}
+                                                compact={{ usedBy }}
+                                            />
+                                        ),
+                                    })}
+                                </View>
+                            );
+                        })}
+                    </CardGrid>
+                ) : null}
+                {support}
+                {settled ? <View style={styles.gridSettle}>{settled}</View> : null}
+                {input.extraRows}
+            </ItemGroup>
+        );
+    };
+    const isApiKey = (sheet: ConnectedServicesIndexSheet, account: ConnectedServicesIndexAccount) =>
+        presentConnectedServicesIndexAccount(sheet, account, labelsByKey, present).accessMode?.kind === 'apiKey';
+
     const renderGridSheet = (sheet: ConnectedServicesIndexSheet, sectionTitle?: string) => {
-        const header = serviceHeader(sheet);
+        const summary = presentSheetStateLine(sheet)
+            ?? (sheet.usedBy.length > 0
+                ? t('connectedServicesSettings.usedBy', { names: formatAgentNames(sheet.usedBy) })
+                : undefined);
         return (
             <React.Fragment key={sheet.serviceKey}>
                 {sectionTitle ? <ItemGroup title={sectionTitle} surface="none">{null}</ItemGroup> : null}
                 <ItemGroup
                     title={sheet.label}
-                    description={header.summary}
-                    titleLeading={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} size="inline" />}
+                    description={summary}
+                    titleLeading={<ConnectedServiceMark legacyServiceId={sheet.legacyServiceId} service={sheet.service} size="inline" />}
                     titleAccessory={<Text style={styles.gridLabelCount}>{String(sheet.accounts.length)}</Text>}
-                    action={props.compact ? undefined : header.addAccount}
+                    action={addAccountAction(sheet)}
                     surface="none"
                 >
-                <CardGrid columns={props.compact ? 1 : 2}>
+                <CardGrid columns={2}>
                     {sheet.accounts.map((account) => {
                         const entry = entryFor(sheet, account);
                         return (
@@ -375,13 +436,15 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                                 {props.renderAccount({
                                     sheet,
                                     account,
-                                    render: (facts) => (
+                                    render: (facts, now = props.now) => (
                                         <ConnectedAccountCardView
                                             {...entry}
+                                            // The grid has no Needs you group: a sign-in to repair stays bordered beside its siblings.
+                                            fixProminence="secondary"
                                             facts={facts}
                                             legacyServiceMarkId={sheet.legacyServiceId}
                                             agentIds={sheet.usedByAgentIds}
-                                            now={props.now}
+                                            now={now}
                                         />
                                     ),
                                 })}
@@ -400,19 +463,6 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
         );
     };
 
-    // On a phone each service collapses to one disclosure row, so the services are rows of one sheet
-    // rather than a stack of one-row cards; wider panes give each service its own sheet of accounts.
-    const renderSheets = (sheets: readonly ConnectedServicesIndexSheet[], sectionTitle?: string) => props.compact && !grid
-        ? (sheets.length > 0 ? <ItemGroup title={sectionTitle}>{sheets.map(renderListSheetContent)}</ItemGroup> : null)
-        : grid
-            ? sheets.map((sheet, index) => renderGridSheet(sheet, index === 0 ? sectionTitle : undefined))
-            : sheets.length > 0 ? (
-                <>
-                    {sectionTitle ? <ItemGroup title={sectionTitle} surface="none">{null}</ItemGroup> : null}
-                    {sheets.map((sheet) => renderListSheet(sheet))}
-                </>
-            ) : null;
-
     const poolsTitle = t('connectedServicesCollection.poolsGroup');
     const newPool = props.renderNewPool ? props.renderNewPool((onPress) => (
         <SectionActionButton
@@ -422,15 +472,19 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             onPress={onPress}
         />
     )) : undefined;
-    const pools = pooled.length === 0 ? null : grid ? (
+    const multiProviderPools = props.onOpenMultiProviderPools && (!needle || t('multiProviderPools.title').toLowerCase().includes(needle))
+        ? <Item testID="connected-services-index:multi-provider-pools" title={t('multiProviderPools.title')}
+            subtitle={t('multiProviderPools.description')} onPress={props.onOpenMultiProviderPools} /> : null;
+    const pools = pooled.length === 0 && !multiProviderPools ? null : grid ? (
         <ItemGroup
             title={poolsTitle}
             titleLeading={<Icon name="stack" size={15} color={theme.colors.text.secondary} />}
             titleAccessory={<Text style={styles.gridLabelCount}>{String(pooled.length)}</Text>}
-            action={props.compact ? undefined : newPool}
+            action={newPool}
             surface="none"
         >
-            <CardGrid columns={props.compact ? 1 : 2}>
+            {multiProviderPools}
+            <CardGrid columns={2}>
                 {pooled.map(({ sheet, pool }) => (
                     <View key={`${sheet.serviceKey}:${pool.ref.groupId}`} style={styles.cardCell}>
                         {props.renderPool({ sheet, pool, entry: poolEntryFor(sheet, pool), presentation: 'card', showDivider: false })}
@@ -442,8 +496,10 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
         <ItemGroup
             title={poolsTitle}
             description={t('connectedServicesCollection.poolsDescription')}
-            action={props.compact ? undefined : newPool}
+            action={newPool}
+            surface="none"
         >
+            {multiProviderPools}
             {pooled.map(({ sheet, pool }, index) => (
                 <React.Fragment key={`${sheet.serviceKey}:${pool.ref.groupId}`}>
                     {props.renderPool({ sheet, pool, entry: poolEntryFor(sheet, pool), presentation: 'row', showDivider: index > 0 })}
@@ -452,38 +508,119 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
         </ItemGroup>
     );
 
+    const agentRows = kindCards ? listed(agentSheets) : [];
+    const agents = kindCards ? <>
+            {renderKindCards({
+                testID: 'connected-services-index:agent-accounts',
+                title: t('connectedServicesCollection.agentAccountsGroup'),
+                rows: agentRows.filter(({ sheet, account }) => !isApiKey(sheet, account)),
+                sheets: agentSheets,
+            })}
+            {renderKindCards({
+                testID: 'connected-services-index:api-keys',
+                title: t('connectedServicesCollection.apiKeysGroup'),
+                rows: agentRows.filter(({ sheet, account }) => isApiKey(sheet, account)),
+                sheets: [],
+            })}
+        </>
+        : grid
+        ? agentSheets.map((sheet) => renderGridSheet(sheet))
+        : renderListSection({
+            testID: 'connected-services-index:agent-accounts',
+            sheets: agentSheets,
+            title: t('connectedServicesCollection.agentAccountsGroup'),
+            description: t('connectedServicesCollection.agentAccountsDescription'),
+            action: props.renderAddAccount?.('agents'),
+        });
+    const npmProfiles = props.onOpenNpmProfiles && (!needle || t('settingsPlugins.registriesTitle').toLowerCase().includes(needle)) ? <Item
+        testID="credentials:npm-registry-profiles"
+        title={t('settingsPlugins.registriesTitle')}
+        subtitle={t('settingsPlugins.registriesFooter')}
+        icon={<Icon name="package" size={18} color={theme.colors.text.secondary} />}
+        onPress={props.onOpenNpmProfiles}
+    /> : null;
+    const tools = kindCards
+        ? renderKindCards({
+            testID: 'connected-services-index:code-and-tools',
+            title: t('connectedServicesSettings.codeAndToolsTitle'),
+            rows: listed(toolSheets),
+            sheets: toolSheets,
+            extraRows: npmProfiles,
+        })
+        : grid
+        ? <>{toolSheets.map((sheet, index) => renderGridSheet(sheet, index === 0 ? t('connectedServicesSettings.codeAndToolsTitle') : undefined))}
+            {npmProfiles ? <ItemGroup title={toolSheets.length === 0 ? t('connectedServicesSettings.codeAndToolsTitle') : undefined} surface="none">{npmProfiles}</ItemGroup> : null}</>
+        : renderListSection({
+            testID: 'connected-services-index:code-and-tools',
+            sheets: toolSheets,
+            title: t('connectedServicesSettings.codeAndToolsTitle'),
+            description: t('connectedServicesCollection.codeAndToolsDescription'),
+            action: props.renderAddAccount?.('tools'),
+            extraRows: npmProfiles,
+        });
+
     return (
         <ItemList pageColumn="wide">
             <SettingsPageHeader
-                {...(props.compact ? {} : {
+                {...(props.compact ? { description: t('connectedServicesCollection.phonePurpose') } : {
                     title: t('connectedServicesCollection.indexTitle'),
                     description: t('connectedServicesCollection.indexDescription'),
                 })}
                 detailsPlacement="column"
-                actions={props.compact ? props.headerActions : switcher}
+                // The phone's privacy eye and "+" are the list's frequent controls (crPhone): they stay
+                // visible at the navigation bar's edge instead of folding into its "…".
+                navigationTrailing={props.compact ? props.headerActions : undefined}
+                actions={props.compact ? undefined : switcher}
                 details={(
                     <View style={styles.details}>
+                        {/* A phone's purpose line replaces the count (lab `p4-creds`); old usage is still said here, once. */}
                         {accountCount > 0 ? (
-                            <ConnectedServicesSummaryLine
+                            <ConnectedServicesIndexSummary
                                 accountCount={accountCount}
                                 poolCount={pooled.length}
                                 needsYouCount={props.summary.needsYouCount}
-                                asOf={props.summary.asOf}
-                                onRefreshAll={props.compact ? undefined : props.summary.onRefreshAll}
+                                compact={props.compact}
+                                onRefreshAll={props.summary.onRefreshAll}
                             />
                         ) : null}
                     </View>
                 )}
             />
+            {searchable ? (
+                <CompactSearchField
+                    testID="connected-services-index:search"
+                    placement="page"
+                    value={query}
+                    onChangeText={setQuery}
+                    placeholder={t('connectedServicesCollection.searchCredentials')}
+                />
+            ) : null}
             {props.banner ?? null}
-            {needsYouGroup}
-            {renderSheets(agentSheets)}
-            {props.connectMore}
-            {pools}
-            {props.gateways ?? null}
-            {renderSheets(toolSheets, t('connectedServicesSettings.codeAndToolsTitle'))}
-            {props.sharedWithYou ?? null}
-            {props.preferences ?? null}
+            {needle && matchCount === 0 && !npmProfiles ? (
+                <EmptyState
+                    testID="connected-services-index:no-match"
+                    // "No credentials match “x” · Clear search": a quiet line with an inline link, never a button.
+                    layout="line"
+                    iconName="magnifying-glass"
+                    title={t('connectedServicesCollection.noCredentialsMatch', { query: query.trim() })}
+                    primaryAction={{ testID: 'connected-services-index:no-match-clear', label: t('common.clearSearch'), onPress: () => setQuery('') }}
+                />
+            ) : needle ? (
+                // A search lists the accounts it found; the page's other sections come back when it is cleared.
+                <>{needsYouGroup}{agents}{tools}</>
+            ) : (
+                <>
+                    {needsYouGroup}
+                    {agents}
+                    {pools}
+                    {props.gateways ?? null}
+                    {tools}
+                    {props.secrets ?? null}
+                    {props.sharedWithYou ?? null}
+                    {props.connectMore}
+                    {props.composer ?? null}
+                </>
+            )}
         </ItemList>
     );
 });
@@ -491,11 +628,6 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
 const styles = StyleSheet.create((theme) => ({
     details: {
         gap: 14,
-    },
-    settledRow: {
-        backgroundColor: theme.colors.state.success.background,
-        borderLeftWidth: 2,
-        borderLeftColor: theme.colors.state.success.foreground,
     },
     gridLabelCount: {
         ...Typography.variant('body'),

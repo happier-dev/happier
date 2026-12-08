@@ -1,25 +1,27 @@
-import { inTx, type Tx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/db";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
 import {
     decryptPluginWebhookCredentialSecretV1,
     encryptPluginWebhookCredentialSecretV1,
 } from "./credentialCipher";
 import { markPluginWebhookRouteAccountsChangedInTxV1 } from "./accountChange";
+import { isPluginWebhookSignedVerifierKindV1, type PluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 
 const PLUGIN_WEBHOOK_CREDENTIAL_OVERLAP_MS_V1 = 24 * 60 * 60 * 1_000;
 const DEFAULT_CREDENTIAL_RETIREMENT_BATCH_SIZE_V1 = 100;
 const MAX_CREDENTIAL_RETIREMENT_BATCH_SIZE_V1 = 500;
 
-function assertGitHubRoute(route: Readonly<{
+function assertSignedRoute(route: Readonly<{
     verifierKind: string;
     currentCredentialId: string | null;
     previousCredentialId: string | null;
 }> | null): asserts route is Readonly<{
-    verifierKind: "github_hmac_sha256_v1";
+    verifierKind: PluginWebhookSignedVerifierKindV1;
     currentCredentialId: string | null;
     previousCredentialId: string | null;
 }> {
-    if (!route || route.verifierKind !== "github_hmac_sha256_v1") {
+    if (!route || !isPluginWebhookSignedVerifierKindV1(route.verifierKind)) {
         throw new Error("Plugin webhook credential route is unavailable");
     }
 }
@@ -45,7 +47,7 @@ export async function createInitialPluginWebhookCredentialTxV1(tx: Tx, _params: 
                 previousCredentialId: true,
             },
         });
-        assertGitHubRoute(route);
+        assertSignedRoute(route);
         if (route.currentCredentialId !== null || route.previousCredentialId !== null) {
             throw new Error("Plugin webhook route already has credential custody");
         }
@@ -124,7 +126,7 @@ export async function rotatePluginWebhookCredentialTxV1(tx: Tx, _params: Readonl
                 currentCredential: { select: { credentialVersionId: true } },
             },
         });
-        assertGitHubRoute(route);
+        assertSignedRoute(route);
         if (!route.currentCredentialId || !route.currentCredential) {
             throw new Error("Plugin webhook route has no current credential");
         }
@@ -203,42 +205,49 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
     now?: Date;
 }>): Promise<ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>> {
     const now = _params.now ?? new Date();
-    const route = await inTx(async (tx) => {
-        const selected = await tx.pluginWebhookRoute.findFirst({
-            where: {
-                id: _params.routeId,
-                enabled: true,
-                revokedAt: null,
-            },
-            select: {
-                verifierKind: true,
-                currentCredential: {
-                    select: {
-                        credentialVersionId: true,
-                        verifierKind: true,
-                        encryptedSecret: true,
-                        state: true,
-                    },
-                },
-                previousCredential: {
-                    select: {
-                        id: true,
-                        routeId: true,
-                        credentialVersionId: true,
-                        verifierKind: true,
-                        encryptedSecret: true,
-                        state: true,
-                        acceptUntil: true,
-                    },
+    const read = (tx: Tx) => tx.pluginWebhookRoute.findFirst({
+        where: {
+            id: _params.routeId,
+            enabled: true,
+            revokedAt: null,
+        },
+        select: {
+            verifierKind: true,
+            currentCredential: {
+                select: {
+                    credentialVersionId: true,
+                    verifierKind: true,
+                    encryptedSecret: true,
+                    state: true,
                 },
             },
-        });
+            previousCredential: {
+                select: {
+                    id: true,
+                    routeId: true,
+                    credentialVersionId: true,
+                    verifierKind: true,
+                    encryptedSecret: true,
+                    state: true,
+                    acceptUntil: true,
+                },
+            },
+        },
+    });
+    const expiredPrevious = (selected: Awaited<ReturnType<typeof read>>) => {
         const previous = selected?.previousCredential;
-        if (
-            previous?.state === "previous"
+        return previous?.state === "previous"
             && previous.acceptUntil !== null
-            && previous.acceptUntil.getTime() <= now.getTime()
-        ) {
+            && previous.acceptUntil.getTime() <= now.getTime() ? previous : null;
+    };
+    // SQLite loads these relations as separate statements. Keep its read snapshot.
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    let route = await inReadSnapshot(read, { singleStatementRead: provider !== "sqlite" });
+    if (expiredPrevious(route)) {
+        route = await inTx(async (tx) => {
+            const selected = await read(tx);
+            const previous = expiredPrevious(selected);
+            if (!previous) return selected;
             const detached = await tx.pluginWebhookRoute.updateMany({
                 where: {
                     id: _params.routeId,
@@ -263,10 +272,10 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
             if (deleted.count > 0) {
                 await markPluginWebhookRouteAccountsChangedInTxV1(tx, _params.routeId);
             }
-        }
-        return selected;
-    });
-    if (!route || route.verifierKind !== "github_hmac_sha256_v1") return [];
+            return selected;
+        });
+    }
+    if (!route || !isPluginWebhookSignedVerifierKindV1(route.verifierKind)) return [];
 
     const credentials: Array<Readonly<{ credentialVersionId: string; secret: string }>> = [];
     const current = route.currentCredential;
@@ -382,7 +391,7 @@ export async function finishPluginWebhookCredentialRotationTxV1(tx: Tx, params: 
                 },
             },
         });
-        if (!route || route.verifierKind !== "github_hmac_sha256_v1") {
+        if (!route || !isPluginWebhookSignedVerifierKindV1(route.verifierKind)) {
             return { kind: "unavailable" };
         }
         if (route.previousCredentialId === null && route.previousCredential === null) {

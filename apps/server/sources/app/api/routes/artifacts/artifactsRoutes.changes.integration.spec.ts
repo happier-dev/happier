@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { log } from "@/utils/logging/log";
 
 import { db } from "@/storage/db";
 import {
@@ -7,12 +8,18 @@ import {
     encodePlainArtifactStoredContent,
     sealEncryptedDataKeyEnvelopeV1,
 } from "@happier-dev/protocol";
+import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { artifactsRoutes } from "./artifactsRoutes";
 import { withSqliteReadSnapshot } from '@/storage/prisma';
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1 } from '@happier-dev/transfers';
+import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
+import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
+import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 const { emitUpdate, randomKeyNaked } =
     vi.hoisted(() => ({
@@ -77,7 +84,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
     }
 
     it.each(['plain', 'e2ee'] as const)('batch reads selected %s details with the canonical recipient census and refuses foreign rows', async mode => {
-        const owner = await db.account.create({ data: { encryptionMode: mode,
+        const owner = await db.account.create({ data: { name: 'Maya Rowan', username: 'different-handle', encryptionMode: mode,
             ...(mode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
         const outsider = await seedAccount();
         const ids = ['77777777-7777-4777-8777-777777777771', '77777777-7777-4777-8777-777777777772'];
@@ -85,24 +92,33 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             header: Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ title: id }) : 'opaque-header', mode === 'plain' ? 'base64' : 'utf8'),
             body: Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ body: id }) : 'opaque-body', mode === 'plain' ? 'base64' : 'utf8'),
             dataEncryptionKey: mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                     recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
             headerVersion: 1, bodyVersion: 1, seq: 1 } });
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
             const headers = { 'x-test-user-id': owner.id };
             const exact = await app.inject({ method: 'GET', url: `/v1/artifacts/${ids[0]}`, headers });
             expect(exact.statusCode).toBe(200);
+            expect(exact.json()).toMatchObject({ ownerAccountId: owner.id, ownerDisplayName: 'Maya Rowan' });
             const selected = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers,
-                payload: { artifactIds: [ids[0], 'missing'] } });
+                payload: { artifactIds: [ids[0], ids[1], 'missing'] } });
             expect(selected.statusCode).toBe(200);
-            expect(selected.json().items).toEqual([
+            expect(ArtifactReadBatchResponseV1Schema.parse(selected.json()).items).toEqual([
                 { artifactId: ids[0], ok: true, artifact: exact.json(), recipientCensus: mode === 'plain' ? null : expect.any(Object) },
+                { artifactId: ids[1], ok: true, artifact: expect.objectContaining({ id: ids[1] }),
+                    recipientCensus: mode === 'plain' ? null : expect.any(Object) },
                 { artifactId: 'missing', ok: false, error: 'artifact_not_found', status: 404, retryable: false },
             ]);
             if (mode === 'e2ee') {
                 const census = await app.inject({ method: 'GET', url: `/v1/artifacts/${ids[0]}/access/recipients`, headers });
                 expect(selected.json().items[0].recipientCensus).toEqual(census.json());
             }
+            await db.account.update({ where: { id: owner.id }, data: { name: null, username: 'owner-handle' } });
+            const unnamed = await app.inject({ method: 'GET', url: `/v1/artifacts/${ids[0]}`, headers });
+            expect(unnamed.json().ownerDisplayName).toBe('owner-handle');
+            await db.account.update({ where: { id: owner.id }, data: { username: null } });
+            const unknown = await app.inject({ method: 'GET', url: `/v1/artifacts/${ids[0]}`, headers });
+            expect(unknown.json().ownerDisplayName).toBeNull();
             const denied = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers: { 'x-test-user-id': outsider.id },
                 payload: { artifactIds: ids } });
             expect(denied.statusCode).toBe(200);
@@ -119,7 +135,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         // The live failing batch had 500 documents; this is a workload, not a new product limit.
         const ids = Array.from({ length: 500 }, () => crypto.randomUUID());
         const key = mode === 'plain' ? Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64')
-            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
+            : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
         await db.artifact.createMany({ data: ids.map(id => ({ id, accountId: owner.id,
             header: Buffer.from(mode === 'plain' ? encodePlainArtifactStoredContent({ title: id }) : 'opaque-header', mode === 'plain' ? 'base64' : 'utf8'),
@@ -157,18 +173,20 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         }
     });
 
-    it.each(['grant', 'mode', 'recipient-key', 'census'] as const)('readmits batch content after a captured %s changes', async change => {
+    // A batch read admits once inside its capture snapshot. Access, mode, key and census
+    // changes take effect at the next request (owner ruling 2026-10-29), not mid-request.
+    it.each(['grant', 'mode', 'recipient-key', 'census'] as const)('admits the next batch read against the current %s', async change => {
         const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const viewer = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const late = await db.account.create({ data: { id: `0-${crypto.randomUUID()}`,
             encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const id = crypto.randomUUID();
         const dataKey = tweetnacl.randomBytes(32);
-        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+        const wrap = (publicKey: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
             recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }));
         await db.artifact.create({ data: { id, accountId: owner.id, header: Buffer.from('opaque header'), body: Buffer.from('opaque body'),
             dataEncryptionKey: wrap(owner.contentPublicKey!), headerVersion: 1, bodyVersion: 1 } });
-        await db.artifactAccountGrant.create({ data: { artifactId: id, accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: viewer.id, accessLevel: 'view', createdByAccountId: owner.id } });
         const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol');
         // Batch capture includes other recipients' envelopes. Admission must select the caller's tuple.
         await db.artifactKeyEnvelope.create({ data: { artifactId: id, recipientAccountId: late.id,
@@ -179,33 +197,23 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             const request = () => app.inject({ method: 'POST', url: '/v1/artifacts/read',
                 headers: { 'x-test-user-id': viewer.id }, payload: { artifactIds: [id] } });
             expect((await request()).json().items[0].ok).toBe(true);
-            const reader = await withSqliteReadSnapshot(async tx => tx);
-            const original = reader.$executeRawUnsafe.bind(reader);
-            let changed = false;
-            // Change the real writer after the capture snapshot closes, before policy readmission starts.
-            Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof original>) => {
-                    const result = await original(...args);
-                    if (args[0] === 'ROLLBACK;' && !changed) {
-                        changed = true;
-                        if (change === 'grant') await db.artifactAccountGrant.deleteMany({ where: { artifactId: id, accountId: viewer.id } });
-                        if (change === 'mode') await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
-                        if (change === 'recipient-key') await db.account.update({ where: { id: viewer.id }, data: createSignedAccountContentBinding() });
-                        if (change === 'census') await db.artifactAccountGrant.create({ data: { artifactId: id, accountId: late.id,
-                            accessLevel: 'view', createdByAccountId: owner.id } });
-                    }
-                    return result;
-                } });
-            try {
-                const response = await request();
-                expect(changed).toBe(true);
-                expect(response.statusCode, response.body).toBe(200);
-                expect(response.json().items).toEqual([{ artifactId: id, ok: false,
-                    error: change === 'grant' ? 'artifact_not_found' : 'artifact_content_unavailable',
-                    status: change === 'grant' ? 404 : 409, retryable: change === 'census' }]);
-            } finally {
-                Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true, value: original });
+            if (change === 'grant') await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId: id, accountId: viewer.id } });
+            if (change === 'mode') await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+            if (change === 'recipient-key') await db.account.update({ where: { id: viewer.id }, data: createSignedAccountContentBinding() });
+            if (change === 'census') await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: late.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            const response = await request();
+            expect(response.statusCode, response.body).toBe(200);
+            if (change === 'census') {
+                const [item] = response.json().items;
+                expect(item.ok).toBe(true);
+                expect(item.recipientCensus.recipients.map((recipient: { recipientAccountId: string }) => recipient.recipientAccountId))
+                    .toContain(late.id);
+                return;
             }
+            expect(response.json().items).toEqual([{ artifactId: id, ok: false,
+                error: change === 'grant' ? 'artifact_not_found' : 'artifact_content_unavailable',
+                status: change === 'grant' ? 404 : 409, retryable: false }]);
         });
     });
 
@@ -217,7 +225,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             header: Buffer.from(encodePlainArtifactStoredContent({ title: 'Profile', kind: 'launch-profile.v1' }), 'base64'),
             body: Buffer.from('unreadable stored body'), dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
             headerVersion: 1, bodyVersion: 1, seq: 1 } });
-        await db.artifactAccountGrant.create({ data: { artifactId: id, accountId: recipient.id,
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: id, accountId: recipient.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
             for (const caller of [owner, recipient]) {
@@ -233,7 +241,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         });
     });
 
-    async function assertArtifactChange(accountId: string, artifactId: string, deleted = false) {
+    async function assertArtifactChange(accountId: string, artifactId: string, deleted = false, artifactKind?: string) {
         const [account, change] = await Promise.all([
             db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } }),
             db.accountChange.findUniqueOrThrow({ where: {
@@ -246,11 +254,70 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({ userId: accountId,
             payload: expect.objectContaining({ seq: account.seq, body: {
                 t: "account-change", changeKinds: ["artifact"], entityIds: [artifactId],
+                ...(artifactKind === undefined ? {} : { artifactKinds: [artifactKind] }),
             } }),
             recipientFilter: { type: "account-stored-content-v3" },
         }));
         return account.seq;
     }
+
+    // Q1 theme delivery: inactive clients receive the existing bodyless change,
+    // while the writer's acknowledgement and ordinary document events stay intact.
+    it.each([
+        ['plain', 'http'], ['e2ee', 'http'], ['plain', 'socket'], ['e2ee', 'socket'],
+    ] as const)('publishes bodyless theme changes over %s Account %s mutations without changing document delivery', async (mode, transport) => {
+        const account = mode === 'e2ee' ? await seedAccount() : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const socket = createFakeSocket({ data: { userId: account.id, authTokenKind: 'account',
+            authAuthority: 'present_user', tokenEpoch: 0 } });
+        artifactUpdateHandler(account.id, socket as Parameters<typeof artifactUpdateHandler>[1]);
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            for (const kind of ['theme_profile.v1', 'ordinary-document.v1']) {
+                const id = crypto.randomUUID();
+                const header = { title: 'Saved item', kind };
+                const encode = (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
+                    : Buffer.from(JSON.stringify(value)).toString('base64');
+                const payload = { id, kind: deriveArtifactStoredKindV1(header), header: encode(header),
+                    body: encode({ body: 'private CSS content' }), dataEncryptionKey: mode === 'plain'
+                        ? ARTIFACT_PLAIN_DATA_KEY_MARKER : Buffer.from('opaque-data-key').toString('base64') };
+                emitUpdate.mockClear();
+                if (transport === 'http') {
+                    const response = await app.inject({ method: 'POST', url: '/v1/artifacts',
+                        headers: { 'x-test-user-id': account.id }, payload });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ id, bodyVersion: 1 });
+                } else {
+                    const callback = vi.fn();
+                    await getSocketHandler(socket, 'artifact-create')(payload, callback);
+                    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: 'success',
+                        artifact: expect.objectContaining({ id, bodyVersion: 1 }) }));
+                }
+                await assertArtifactChange(account.id, id, false, payload.kind);
+                const legacyEvents = () => emitUpdate.mock.calls.filter(([event]) =>
+                    event.payload.body.t === 'new-artifact' || event.payload.body.t === 'update-artifact');
+                expect(legacyEvents()).toHaveLength(kind === 'theme_profile.v1' ? 0 : 1);
+
+                emitUpdate.mockClear();
+                const body = encode({ body: 'revised private CSS content' });
+                // A body-only update must consume the admitted stored kind.
+                if (transport === 'http') {
+                    const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`,
+                        headers: { 'x-test-user-id': account.id }, payload: { body, expectedBodyVersion: 1 } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ success: true, bodyVersion: 2 });
+                } else {
+                    const callback = vi.fn();
+                    await getSocketHandler(socket, 'artifact-update')({ artifactId: id,
+                        body: { data: body, expectedVersion: 1 } }, callback);
+                    expect(callback).toHaveBeenCalledWith(expect.objectContaining({ result: 'success',
+                        body: { data: body, version: 2 } }));
+                }
+                await assertArtifactChange(account.id, id, false, payload.kind);
+                expect(legacyEvents()).toHaveLength(kind === 'theme_profile.v1' ? 0 : 1);
+                const stored = await db.artifact.findUniqueOrThrow({ where: { id } });
+                expect(stored.bodyVersion).toBe(2);
+            }
+        });
+    });
 
     it("bounds artifact listing with an explicit limit query", async () => {
         const account = await seedAccount();
@@ -444,7 +511,7 @@ describe("artifactsRoutes (AccountChange integration)", () => {
         );
     });
 
-    it("marks artifact create and emits new-artifact using returned cursor", async () => {
+    it("marks artifact create, publishes once and acknowledges new versus existing records", async () => {
         const account = await seedAccount();
         const artifactId = "11111111-1111-4111-8111-111111111111";
 
@@ -467,10 +534,29 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                 expect(res.json()).toEqual(
                     expect.objectContaining({
                         id: artifactId,
+                        created: true,
                         headerVersion: 1,
                         bodyVersion: 1,
                     }),
                 );
+
+                const socket = createFakeSocket({ data: { userId: account.id, authTokenKind: 'account',
+                    authAuthority: 'present_user', tokenEpoch: 0 } });
+                artifactUpdateHandler(account.id, socket as Parameters<typeof artifactUpdateHandler>[1]);
+                const retry = vi.fn();
+                await getSocketHandler(socket, 'artifact-create')({ id: artifactId,
+                    header: Buffer.from('different head').toString('base64'), body: Buffer.from('different body').toString('base64'),
+                    dataEncryptionKey: Buffer.from('key').toString('base64') }, retry);
+                expect(retry).toHaveBeenCalledWith(expect.objectContaining({ result: 'success', created: false,
+                    artifact: expect.objectContaining({ id: artifactId, body: Buffer.from('body').toString('base64') }) }));
+
+                const repeated = await app.inject({ method: 'POST', url: '/v1/artifacts',
+                    headers: { 'x-test-user-id': account.id }, payload: { id: artifactId,
+                        header: Buffer.from('different head').toString('base64'), body: Buffer.from('different body').toString('base64'),
+                        dataEncryptionKey: Buffer.from('key').toString('base64') } });
+                expect(repeated.statusCode, repeated.body).toBe(200);
+                expect(repeated.json()).toMatchObject({ id: artifactId, created: false,
+                    body: Buffer.from('body').toString('base64'), bodyVersion: 1 });
             },
         );
 
@@ -493,6 +579,39 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                 }),
             }),
         );
+    });
+
+    it.each(['plain', 'e2ee'] as const)('refuses a mismatched binary upload at initialization for a %s Account before mutation', async mode => {
+        const account = mode === 'e2ee' ? await seedAccount() : await db.account.create({
+            data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true },
+        });
+        const artifactId = '77777777-7777-4777-8777-777777777777';
+        const frame = encodeArtifactUploadFrameV1({ kind: 'create', artifactId,
+            blobId: '88888888-8888-4888-8888-888888888888', header: '', body: '', dataEncryptionKey: '' },
+        mode === 'plain' ? { t: 'encrypted', c: 'AQ==' } : { t: 'plain', v: 'AQ==' });
+        await withAuthenticatedTestApp(app => registerArtifactUploadRoutes(app), async app => {
+            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'x-test-user-id': account.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.from(frame) });
+            expect(response.statusCode).toBe(400);
+            expect(response.json()).toEqual({ error: 'artifact_account_mode_mismatch' });
+            // The host logs the closed refusal once; never content bytes.
+            expect(vi.mocked(log)).toHaveBeenCalledWith(expect.objectContaining({ module: 'artifact-upload',
+                statusCode: 400, error: 'artifact_account_mode_mismatch', failureCause: expect.objectContaining({ phase: 'artifact.upload' }) }));
+            expect(JSON.stringify(vi.mocked(log).mock.calls)).not.toContain('AQ==');
+            vi.mocked(log).mockClear();
+            const truncated = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'x-test-user-id': account.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.from('not an upload frame') });
+            expect(truncated.statusCode).toBe(400);
+            expect(truncated.json()).toEqual({ error: 'artifact_upload_failed' });
+            expect(vi.mocked(log)).toHaveBeenCalledTimes(1);
+            expect(vi.mocked(log)).toHaveBeenCalledWith(expect.objectContaining({ module: 'artifact-upload',
+                statusCode: 400, error: 'artifact_upload_failed', failureCause: expect.objectContaining({ phase: 'artifact.upload' }) }));
+        });
+        await expect(db.artifact.findUnique({ where: { id: artifactId } })).resolves.toBeNull();
+        expect(await db.accountChange.count({ where: { accountId: account.id } })).toBe(0);
+        expect(emitUpdate).not.toHaveBeenCalled();
     });
 
     it("rejects an encrypted Artifact for a plain account before mutation", async () => {
@@ -785,8 +904,9 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             for (let invocation = 0; invocation < 2; invocation += 1) {
                 const created = await app.inject({ method: "POST", url: "/v1/artifacts", headers, payload });
                 expect(created.statusCode).toBe(200);
-                expect(created.json()).toMatchObject({ id, header, body, ownerAccountId: account.id,
-                    access: "owner", encryptionMode: "plain" });
+                expect.soft(created.json(), invocation === 0 ? 'fresh create acknowledgement' : 'same-ID create acknowledgement')
+                    .toMatchObject({ id, header, body, ownerAccountId: account.id,
+                        access: "owner", encryptionMode: "plain", publicAudience: "none" });
             }
             const list = await app.inject({ method: "GET", url: "/v1/artifacts", headers });
             expect(list.statusCode).toBe(200);

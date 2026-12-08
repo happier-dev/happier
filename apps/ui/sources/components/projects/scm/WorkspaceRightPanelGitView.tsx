@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
 import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -29,6 +30,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SourceControlBranchIntegrationSection } from '@/components/workspaces/scm/update/SourceControlBranchIntegrationSection';
 import { SourceControlPullRequestSection } from '@/components/workspaces/scm/update/SourceControlPullRequestSection';
+import { ProjectScmPullRequestSurface } from '@/components/workspaces/scm/update/ScmPullRequestSurface';
 import { SourceControlPublishRepositorySection } from '@/components/workspaces/scm/update/SourceControlPublishRepositorySection';
 import { SourceControlRemotesSection } from '@/components/workspaces/scm/update/SourceControlRemotesSection';
 import type { ScmOperationState } from '@/sync/domains/state/storageTypes';
@@ -78,10 +80,11 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         serverId: props.serverId,
         machineId: props.machineId,
         rootPath: props.rootPath,
-    }), [props.machineId, props.rootPath, props.serverId]);
+        ...(props.workspace ? { workspace: props.workspace } : {}),
+    }), [props.machineId, props.rootPath, props.serverId, props.workspace]);
     const inFlightOperation = useWorkspaceScmInFlightOperation(scope);
     const scmOperationBusy = localScmOperationBusy || Boolean(inFlightOperation);
-    const scmCallOptions = React.useMemo(() => ({ serverId: scope.serverId }), [scope.serverId]);
+    const scmCallOptions = React.useMemo(() => ({ serverId: scope.serverId, ...(scope.workspace ? { workspace: scope.workspace } : {}) }), [scope.serverId, scope.workspace]);
     const { snapshot, loading, error, refresh } = useWorkspaceScmSnapshotController(scope);
     const commitSelectionPaths = useWorkspaceScmCommitSelectionPaths(scope);
     const commitSelectionPatches = useWorkspaceScmCommitSelectionPatches(scope);
@@ -106,11 +109,11 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         [snapshot],
     );
 
-    const { historyIdentity: commitHistoryIdentity, historyEntries, historyLoading, historyHasMore, loadCommitHistory } = useWorkspaceScmCommitHistory({
-        serverId: props.serverId,
-        machineId: props.machineId,
-        rootPath: props.rootPath,
+    const historyPaused = error?.errorCode === 'machine_offline';
+    const { historyIdentity: commitHistoryIdentity, historyEntries, historyLoading, historyError, historyHasMore, loadCommitHistory } = useWorkspaceScmCommitHistory({
+        ...scope,
         historyBranch: snapshot?.branch.head,
+        paused: historyPaused,
         readLogEnabled: snapshot?.repo.isRepo === true && (snapshot.capabilities?.readLog ?? true),
     });
     // HEAD can move on the same branch (commit or undo). Reload its page while retaining the pane's scroll identity.
@@ -118,12 +121,16 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
     const didInitCommitHistoryKeyRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
+        if (historyPaused) {
+            didInitCommitHistoryKeyRef.current = null;
+            return;
+        }
         if (paneLayout !== 'unified' && displayActiveSubTab !== 'history') return;
         if (didInitCommitHistoryKeyRef.current === commitHistoryInitKey) return;
         if (historyLoading) return;
         didInitCommitHistoryKeyRef.current = commitHistoryInitKey;
         void loadCommitHistory({ reset: true });
-    }, [paneLayout, displayActiveSubTab, commitHistoryInitKey, historyLoading, loadCommitHistory]);
+    }, [paneLayout, displayActiveSubTab, commitHistoryInitKey, historyLoading, historyPaused, loadCommitHistory]);
 
     const pullPreflight = React.useMemo(() => {
         return evaluateScmOperationPreflight({
@@ -139,10 +146,11 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
             intent: 'push',
             scmWriteEnabled,
             sessionPath: scope.rootPath,
+            workspace: scope.workspace,
             snapshot,
             commitStrategy: scmCommitStrategy,
         });
-    }, [scmCommitStrategy, scmWriteEnabled, scope.rootPath, snapshot]);
+    }, [scmCommitStrategy, scmWriteEnabled, scope.rootPath, scope.workspace, snapshot]);
     const leaseTarget = resolveForceWithLeaseTarget(snapshot);
     const forceWithLeasePreflight = evaluateScmOperationPreflight({
         intent: 'push', scmWriteEnabled, sessionPath: scope.rootPath, snapshot,
@@ -248,6 +256,9 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
 
     const loadMoreHistory = React.useCallback(() => {
         void loadCommitHistory();
+    }, [loadCommitHistory]);
+    const retryHistory = React.useCallback(() => {
+        void loadCommitHistory({ reset: true });
     }, [loadCommitHistory]);
     const runWorkspaceUpdateMutation = React.useCallback(async <T extends ScmMutationResponse>(input: {
         operation: ScmProjectOperationKind;
@@ -389,10 +400,10 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         [scope.machineId, scope.rootPath, scmCallOptions],
     );
     const openGitHubConnectedService = React.useCallback(() => {
-        router.push({ pathname: '/(app)/settings/connected-services/[serviceId]', params: { serviceId: 'github' } });
+        router.push(GITHUB_CONNECTED_SERVICE_ROUTE as never);
     }, []);
     const openMachineInstallables = React.useCallback(() => {
-        router.push(machinePageHref({ door: 'rail', target: { machineId: scope.machineId, serverId: scope.serverId }, page: 'installables' }) as never);
+        router.push(machinePageHref({ door: 'rail', target: { machineId: scope.machineId, serverId: scope.serverId }, tab: { id: 'setup', page: 'tools' } }) as never);
     }, [scope.machineId, scope.serverId]);
 
     if (error && !snapshot) {
@@ -400,7 +411,9 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
             <SourceControlUnavailableState
                 testID="workspace-rightpanel-git-unavailable"
                 details={error.message}
+                failure={error.failure}
                 errorCode={error.errorCode}
+                workspaceScope={scope}
                 onRetry={() => {
                     void refresh();
                 }}
@@ -419,6 +432,7 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         <SourceControlStaleSnapshotNotice
             testID="workspace-rightpanel-git-stale"
             error={error}
+            workspaceScope={scope}
             onRetry={() => {
                 void refresh();
             }}
@@ -439,17 +453,25 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         );
     }
 
+    const pullRequestSection = <SourceControlPullRequestSection
+        theme={theme}
+        snapshot={snapshot}
+        disabled={scmOperationBusy}
+        onOpenOrReuse={openOrReusePullRequest}
+        onOpenCompose={openComposePullRequest}
+        onCreateFeatureBranch={createFeatureBranch}
+        onRefresh={refresh}
+    />;
+    const detectedPullRequest = snapshot?.pullRequestStatus?.openPullRequest;
     const repositoryTools = (
         <ExpandableItem
             expanded={toolsExpanded}
             onExpandedChange={setToolsExpanded}
-            header={({ headerProps, expanded }) => (
+            header={({ headerProps }) => (
                 <Item
                     {...headerProps}
                     testID="project-git-tools"
                     title={t('sessionGitPane.flow.tools.title')}
-                    rightElement={<Icon name={expanded ? 'caret-up' : 'caret-down'} size={16} color={theme.colors.text.secondary} />}
-                    showChevron={false}
                 />
             )}
         >
@@ -472,15 +494,12 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
                     )}
                 />
             ) : null}
-            <SourceControlPullRequestSection
-                theme={theme}
-                snapshot={snapshot}
-                disabled={scmOperationBusy}
-                onOpenOrReuse={openOrReusePullRequest}
-                onOpenCompose={openComposePullRequest}
-                onCreateFeatureBranch={createFeatureBranch}
-                onRefresh={refresh}
-            />
+            {detectedPullRequest ? <ProjectScmPullRequestSurface
+                serverId={props.serverId}
+                machineId={props.machineId}
+                pullRequest={detectedPullRequest}
+                fallback={pullRequestSection}
+            /> : pullRequestSection}
             <SourceControlPublishRepositorySection
                 theme={theme}
                 snapshot={snapshot}
@@ -555,8 +574,10 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
             entries={historyEntries}
             incoming={null}
             loading={historyLoading}
+            error={historyError}
             hasMore={historyHasMore}
             onLoadMore={loadMoreHistory}
+            onRetry={retryHistory}
             onOpenCommit={props.onOpenCommit ?? (() => {})}
             landedSha={null}
         />

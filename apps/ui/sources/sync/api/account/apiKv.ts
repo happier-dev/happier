@@ -1,7 +1,29 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
+import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
+import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+
+async function readTerminalKvResponseError(response: Response, fallback: string): Promise<Error> {
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (isAuthenticationResponseStatus(response.status)) {
+        const denial = readActionCredentialScopeDeniedHttpFailureV1(response.status, payload);
+        if (denial) {
+            return Object.assign(createActionExecuteFailureError(denial), { status: response.status, retryable: false });
+        }
+        return createNotAuthenticatedError(response.status);
+    }
+    const message = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+        ? payload.error : '';
+    return new HappyError(message || fallback, false);
+}
 
 //
 // Types
@@ -68,43 +90,16 @@ export type KvMutateResponse = KvMutateSuccessResponse | KvMutateErrorResponse;
 //
 
 /**
- * Get a single value by key
+ * Read one optional value through the bulk route, where an absent key is a
+ * successful empty result rather than a browser resource error.
  */
 export async function kvGet(
     credentials: AuthCredentials,
     key: string,
     options: Pick<KvListParams, 'request' | 'retry'> = {},
 ): Promise<KvItem | null> {
-    const request = options.request ?? createServerFetchForActiveServer();
-    const run = async () => {
-        const response = await request(`/v1/kv/${encodeURIComponent(key)}`, {
-            headers: {
-                'Authorization': `Bearer ${credentials.token}`
-            }
-        }, { includeAuth: false, ...(options.retry ? { retry: options.retry } : {}) });
-
-        if (response.status === 404) {
-            return null;
-        }
-
-        if (!response.ok) {
-            if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to get KV value';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
-            }
-            throw new Error(`Failed to get KV value: ${response.status}`);
-        }
-
-        const data = await response.json() as KvItem;
-        return data;
-    };
-    return options.retry === 'none' ? await run() : await backoff(run);
+    const { values } = await kvBulkGet(credentials, [key], options);
+    return values.find(item => item.key === key) ?? null;
 }
 
 /**
@@ -137,14 +132,7 @@ export async function kvList(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to list KV items';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
+                throw await readTerminalKvResponseError(response, 'Failed to list KV items');
             }
             throw new Error(`Failed to list KV items: ${response.status}`);
         }
@@ -158,6 +146,13 @@ export async function kvList(
     }
 
     return await backoff(run);
+}
+
+const bulkReads = createScopedResolutionSingleFlight<KvBulkGetResponse>();
+
+/** A committed KV observation separates new demand from any pre-change response. */
+export function invalidateAccountKvBulkReads(credentials: AuthCredentials): void {
+    bulkReads.invalidate(resolveAuthCredentialsScopeKey(credentials));
 }
 
 /**
@@ -176,34 +171,33 @@ export async function kvBulkGet(
         throw new Error('Cannot bulk get more than 100 keys at once');
     }
 
-    const request = options.request ?? createServerFetchForActiveServer();
-    const run = async () => {
+    const active = getActiveServerSnapshot();
+    const request = options.request ?? createServerFetchForActiveServer(active);
+    // Custom requests can capture different Homes, credentials or cancellation
+    // guards. Only that exact request owner can share its physical response.
+    const scope = [resolveAuthCredentialsScopeKey(credentials), options.request ?? 'focused', String(active.generation)];
+    const body = JSON.stringify({ keys });
+    const run = () => bulkReads.run(JSON.stringify([body, options.retry ?? 'default']), async (signal) => {
         const response = await request('/v1/kv/bulk', {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${credentials.token}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ keys })
+            body,
+            signal
         }, { includeAuth: false, recoveryRead: 'unbounded', ...(options.retry ? { retry: options.retry } : {}) });
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to bulk get KV values';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
+                throw await readTerminalKvResponseError(response, 'Failed to bulk get KV values');
             }
-            throw new Error(`Failed to bulk get KV values: ${response.status}`);
+            throw new RetryableServerResponseError(response.status, `Failed to bulk get KV values: ${response.status}`);
         }
 
         const data = await response.json() as KvBulkGetResponse;
         return data;
-    };
+    }, { scope });
     return options.retry === 'none' ? await run() : await backoff(run);
 }
 
@@ -243,18 +237,12 @@ export async function kvMutate(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to mutate KV values';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
+                throw await readTerminalKvResponseError(response, 'Failed to mutate KV values');
             }
             throw new Error(`Failed to mutate KV values: ${response.status}`);
         }
 
+        invalidateAccountKvBulkReads(credentials);
         const data = await response.json() as KvMutateSuccessResponse;
         return data;
     };

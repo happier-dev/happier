@@ -1,11 +1,15 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import type { CapabilitiesDetectRequest } from './index.js';
 import type { PluginProjectionV2 } from '../daemon/contributionRegistryProjection.js';
 import { AcpBackendDefinitionV1Schema, AcpBackendLaunchV1Schema, type AcpBackendDefinitionV1 } from '../acp/catalog/settingsV1.js';
 import type { AcpCatalogSnapshotV1 } from '../acp/catalog/catalogRowsV1.js';
 import { AcpPlatformFitV1Schema } from '../acp/catalog/registry/acpPlatformFitV1.js';
+import { isNewerVersion } from '../updates/versionComparison.js';
+import { buildConfiguredAcpAgentSelectionV1, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '../agents/executionTargetV1.js';
+import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { buildQualifiedPluginContributionKey } from '../plugins/contributionKey.js';
 
 /** Caller-owned executable facts only. Inventory never carries environment or secret material. */
 export const MachineAcpInventoryDefinitionSchema = lazyZodSchema(() => z.strictObject({
@@ -26,7 +30,10 @@ type DefinitionInventoryInput = Readonly<{
 }>;
 
 export function buildMachineAgentInventoryKey(target: Readonly<{ agentId: string; definitionId?: string }>): string {
-  return target.definitionId === undefined ? target.agentId : JSON.stringify([target.agentId, target.definitionId]);
+  if (target.definitionId === undefined) return target.agentId;
+  const agentId = agentRoutingIdAddressesContributionIdentityV1(target.agentId, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1)
+    ? buildConfiguredAcpAgentSelectionV1(target.definitionId).agentId : target.agentId;
+  return JSON.stringify([agentId, target.definitionId]);
 }
 
 export function projectAcpCatalogForMachineInventory(catalog: AcpCatalogSnapshotV1 | undefined,
@@ -43,6 +50,8 @@ export function projectAcpCatalogForMachineInventory(catalog: AcpCatalogSnapshot
 }
 
 const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
+  /** Read-only cold inventory; deliberate install admission prepares this member. */
+  preparation: z.optional(z.literal('member_not_prepared')),
   installed: z.boolean(),
   managed: z.optional(z.boolean()),
   fit: z.optional(AcpPlatformFitV1Schema),
@@ -51,7 +60,7 @@ const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
   update: z.strictObject({ supported: z.boolean(), command: z.nullable(z.string()) }),
   signIn: z.strictObject({
     status: z.enum(['signedIn', 'signedOut', 'unknown']),
-    /** Omission retains required authentication for older inventory producers. */
+    /** Omission uses native login support; an explicit requirement takes precedence. */
     required: z.optional(z.boolean()),
     accountLabel: z.optional(z.string()),
     loginSupport: z.enum(['login_terminal', 'status_only', 'manual_only', 'unsupported']),
@@ -62,6 +71,7 @@ const MachineAgentFactsSchema = lazyZodSchema(() => z.object({
   ]),
   install: z.strictObject({
     available: z.boolean(),
+    executionScope: z.optional(z.enum(['machine', 'member'])),
     mode: z.enum(['managed', 'vendor_recipe', 'manual', 'none']),
     sizeBytes: z.nullable(z.number().check(z.nonnegative())),
     guideUrl: z.nullable(z.string()),
@@ -77,31 +87,85 @@ export const MachineAgentInventoryItemSchema = lazyZodSchema(() => (<T extends z
 })));
 export type MachineAgentInventoryItem = z.output<typeof MachineAgentInventoryItemSchema>;
 
+/** Unknown or non-comparable versions preserve an already installed executable. */
+export function resolveMachineAgentAcquireIntentV1(input: Pick<MachineAgentInventoryItem,
+  'installed' | 'version' | 'latestVersion'> & Readonly<{
+    update?: Readonly<Pick<MachineAgentInventoryItem['update'], 'supported'>> | null;
+  }>): 'install' | 'update' | null {
+  if (!input.installed) return 'install';
+  return input.update?.supported && isNewerVersion(input.version, input.latestVersion) ? 'update' : null;
+}
+
 /** Shared installation/authentication prerequisite, before UI update/job presentation. */
 export const MachineAgentExecutionStateV1Schema = lazyZodSchema(() => z.enum([
   'ready', 'needsSignIn', 'notInstalled', 'unsupported', 'checking', 'unknown',
 ]));
 export type MachineAgentExecutionStateV1 = z.infer<typeof MachineAgentExecutionStateV1Schema>;
 
-export function resolveMachineAgentExecutionStateV1(input: Pick<MachineAgentInventoryItem,
+export function resolveMachineAgentExecutionStateV1(input: Readonly<{
+  /** Inventory has already resolved the selected credential; strip only its display lifecycle overlays. */
+  inventoryState: MachineAgentExecutionStateV1 | 'updateAvailable' | 'installing' | 'failed';
+  known?: boolean;
+  checking?: boolean;
+}> | Pick<MachineAgentInventoryItem,
   'installed' | 'platform' | 'fit'> & Readonly<{
   dependencies: readonly Pick<MachineAgentInventoryItem['dependencies'][number], 'installed'>[];
-  signIn: Readonly<{ status: MachineAgentInventoryItem['signIn']['status']; native?: Readonly<{ required?: boolean }> }>;
+  signIn: Readonly<Pick<MachineAgentInventoryItem['signIn'], 'status'>
+    & Partial<Pick<MachineAgentInventoryItem['signIn'], 'required' | 'loginSupport'>>
+    & { native?: Readonly<Partial<Pick<MachineAgentInventoryItem['signIn'], 'required' | 'loginSupport'>>> }>;
   known?: boolean;
   checking?: boolean;
   credentialRouteReady?: boolean;
   authenticationRequired?: boolean;
 }>): MachineAgentExecutionStateV1 {
+  if ('inventoryState' in input) {
+    const state = input.inventoryState;
+    if (input.checking && (state === 'unknown' || state === 'checking')) return 'checking';
+    if (input.known === false) return 'unknown';
+    if (state === 'updateAvailable') return 'ready';
+    if (state === 'installing' || state === 'failed') return 'notInstalled';
+    return state;
+  }
   if (input.known === false) return input.checking ? 'checking' : 'unknown';
   if (input.fit?.kind === 'unknown') return 'unknown';
-  if (!input.platform.supported) return 'unsupported';
+  if (input.fit?.kind === 'cant_run' || !input.platform.supported) return 'unsupported';
   if (!input.installed || input.dependencies.some(dependency => !dependency.installed)) return 'notInstalled';
   if (input.credentialRouteReady === false) return 'unknown';
-  if (input.authenticationRequired ?? input.signIn.native?.required !== false) {
+  const nativeSignIn = input.signIn.native ?? input.signIn;
+  if (input.authenticationRequired ?? nativeSignIn.required ?? (nativeSignIn.loginSupport !== 'unsupported')) {
     if (input.signIn.status === 'signedOut') return 'needsSignIn';
     if (input.signIn.status !== 'signedIn') return 'unknown';
   }
   return 'ready';
+}
+
+/**
+ * A known prerequisite failure. The choice stays visible but is not offered as a
+ * fresh selection; `unknown` and `checking` never block, because no evidence
+ * says the Agent cannot run.
+ */
+export function isMachineAgentExecutionStateBlockingV1(
+  state: MachineAgentExecutionStateV1,
+): state is Extract<MachineAgentExecutionStateV1, 'needsSignIn' | 'notInstalled' | 'unsupported'> {
+  return state === 'needsSignIn' || state === 'notInstalled' || state === 'unsupported';
+}
+
+/** A selectable Agent target, in either the current or the retained backend vocabulary. */
+export type MachineAgentInventoryTargetV1 =
+  | Readonly<{ kind: 'agent'; identity: PluginContributionIdentityV1; definitionId?: string }>
+  | Readonly<{ kind: 'backend'; backendId: string; configuredBackendId?: string }>;
+
+/** The inventory row a target runs as; a plugin Agent may be keyed by its local or qualified id. */
+export function findMachineAgentInventoryItemForTargetV1<T extends Readonly<{ agentId: string; definitionId?: string }>>(
+  items: readonly T[],
+  target: MachineAgentInventoryTargetV1,
+): T | undefined {
+  const keys = new Set(target.kind === 'agent'
+    ? [target.identity.localId, buildQualifiedPluginContributionKey(target.identity)].map(agentId => buildMachineAgentInventoryKey({
+      agentId, ...(target.definitionId === undefined ? {} : { definitionId: target.definitionId }) }))
+    : [buildMachineAgentInventoryKey({ agentId: target.backendId,
+      ...(target.configuredBackendId === undefined ? {} : { definitionId: target.configuredBackendId }) })]);
+  return items.find(item => keys.has(buildMachineAgentInventoryKey(item)));
 }
 
 /** A failed probe carries no installation or readiness facts. */
@@ -131,15 +195,16 @@ export type MachinesAgentsListOutput = z.output<typeof MachinesAgentsListOutputS
 
 export type MachineAgentInventoryDescriptor = Readonly<{ agentId: string; definitionId?: string; title: string }>;
 
-/** The target machine's projected registry owns the session-capable roster. */
+/** The target Machine's projected registry owns its executable Agent roster. */
 export function buildMachineAgentInventoryDescriptors(
   projection: Pick<PluginProjectionV2, 'agentsById'>,
   definitions: readonly Pick<MachineAcpInventoryDefinition, 'definitionId' | 'title'>[] = [],
 ): readonly MachineAgentInventoryDescriptor[] {
   return [...Object.entries(projection.agentsById)
-    .filter(([, agent]) => Boolean(agent.capabilities?.sessions))
+    .filter(([, agent]) => Boolean(agent.capabilities?.sessions || agent.capabilities?.executionRuns))
     .map(([agentId, agent]) => ({ agentId, title: agent.title?.trim() || agentId })),
-    ...definitions.map(definition => ({ agentId: 'custom-acp', definitionId: definition.definitionId, title: definition.title }))];
+    ...definitions.map(definition => ({ agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId,
+      definitionId: definition.definitionId, title: definition.title }))];
 }
 
 /** Inventory readers share non-interactive facts; launch admission needs no vendor update lookup. */
@@ -147,11 +212,14 @@ export function buildMachineAgentsDetectRequest(input: Readonly<{
   agents: readonly MachineAgentInventoryDescriptor[];
   refresh?: boolean;
   includeLatestVersion?: boolean;
+  /** Launch consumes executable facts; login and version metadata stay optional. */
+  readinessOnly?: boolean;
 }> & DefinitionInventoryInput): Pick<CapabilitiesDetectRequest, 'requests' | 'bypassCache'> {
   return {
     requests: [...input.agents.filter(agent => agent.definitionId === undefined).map(({ agentId }) => ({
       id: `cli.${agentId}`,
-      params: { includeLoginStatus: true, ...(input.includeLatestVersion === false ? {} : { includeLatestVersion: true }) },
+      params: input.readinessOnly ? { includeVersion: false }
+        : { includeLoginStatus: true, ...(input.includeLatestVersion === false ? {} : { includeLatestVersion: true }) },
     }) as const), ...(input.definitions && !input.definitionCatalog
       ? [{ id: 'tool.acpAgentInventory' as const, params: MachineAcpInventoryRequestSchema.parse({ definitions: input.definitions }) }] : [])],
     ...(input.refresh === true ? { bypassCache: true } : {}),
@@ -215,14 +283,15 @@ export function projectMachineAgentsDetectResponse(input: Readonly<{
     const valid = response?.success && !response.data.unavailable && !response.data.definitionCatalog
       && response.data.items.length === expected.size
       && new Set(response.data.items.map(item => item.definitionId)).size === expected.size
-      && response.data.items.every(item => item.agentId === 'custom-acp' && item.definitionId !== undefined
+      && response.data.items.every(item => item.definitionId !== undefined
+        && item.agentId === buildConfiguredAcpAgentSelectionV1(item.definitionId).agentId
         && item.title === expected.get(item.definitionId)?.title && item.managed !== undefined && item.fit !== undefined);
     if (!input.definitionCatalog && valid && response.success) items.push(...response.data.items);
     else for (const definition of input.definitions) {
       const error = result && typeof result === 'object' ? Reflect.get(result, 'error') : undefined;
       const errorCode = input.definitionCatalog?.reason
         ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined);
-      unavailable.push({ agentId: 'custom-acp', definitionId: definition.definitionId,
+      unavailable.push({ agentId: buildConfiguredAcpAgentSelectionV1(definition.definitionId).agentId, definitionId: definition.definitionId,
         reason: input.definitionCatalog || result && typeof result === 'object' && Reflect.get(result, 'ok') === false
           ? 'probe_failed' : result === undefined ? 'missing_result' : 'invalid_facts',
         ...(typeof errorCode === 'string' ? { errorCode } : {}) });

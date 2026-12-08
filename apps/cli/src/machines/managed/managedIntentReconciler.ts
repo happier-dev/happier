@@ -1,27 +1,90 @@
-import { AcquireResultV1Schema, ProviderObservationV1Schema, type ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { ManagedControllerSubmitOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { MachineProvisionerCleanupObservationV1Schema, MachineProvisionerDestroyResultV1Schema, MachineProvisionerPowerResultV1Schema, MachineProvisionerRebuildResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { type SupportedNativeIntent } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { MachineProvisionerCleanupObservationV1Schema, MachineProvisionerDestroyResultV1Schema, MachineProvisionerRebuildResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedActivityBridgeResultV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedDeleteTailnetWarningV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { isDeepStrictEqual } from 'node:util';
-import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal } from './controllerErrors';
+import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeEffectGuardRefusal, ManagedRetentionWaitSuperseded, isUncertainManagedControllerRequest } from './controllerErrors';
 import { createManagedNativeInvocation, reconcileManagedAcquisitionIdentity, reconcileManagedMachine, type ManagedMachineReconciliationInput } from './reconcile';
 import { createManagedGuestActivityTransport } from './managedActivityTransport';
 import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
+import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from './managedRetentionPolicy';
+import { assertManagedDeleteNativeResult, canObserveAcceptedManagedDelete, observeAcceptedManagedDelete } from './deleteObservation';
+import { buildSubmittedManagedIntentCorrelation, createManagedNativeObservationWait, executeManagedMachinePowerIntent, executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, reconcileManagedBoundNativeIntent, settleManagedNativeIntent } from '@happier-dev/cli-common/machines/managed';
+import type { MachineProvisionerRenewResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
+import { retireManagedMachineProviderState } from './retireManagedMachineProviderState';
+import { logoutManagedDeleteGuest } from './deleteGuestTailnet';
+
+/** In-process host receipt settlement, never part of the plugin or wire context. */
+export type ManagedNativeOperationSettlement = Readonly<{
+    managedId: string;
+    controller: ManagedMachineFullV1['controller'];
+    resource?: ManagedMachineFullV1['resource'];
+    requestId: string;
+    intentRevision: number;
+    intent: Exclude<NonNullable<ManagedMachineFullV1['submittedNativeEffect']>['intent'], 'rebuild'>;
+    succeeded: boolean;
+}>;
+export type ManagedMachineOperationSettlementContext = ActionExecutorContext & Readonly<{
+    settleManagedNativeOperation?: (settlement: ManagedNativeOperationSettlement) => void;
+}>;
+
+/** The words a person reads on the machine while its native change runs: what happens to it, not the mechanism. */
+function describeNativeEffectProgress(desired: SupportedNativeIntent): string {
+    switch (desired) {
+        case 'start': return 'Starting the machine';
+        case 'resume': return 'Resuming the machine';
+        case 'stop': return 'Stopping the machine';
+        case 'suspend': return 'Suspending the machine';
+        case 'delete': return 'Deleting the machine';
+        case 'rebuild': return 'Rebuilding the machine';
+    }
+}
+
+/** Project only custody already settled by Home into the original operation. */
+export function publishSettledManagedNativeOperation(context: ManagedMachineOperationSettlementContext | undefined,
+    before: ManagedMachineFullV1, after: ManagedMachineFullV1,
+    outstanding: NonNullable<ManagedMachineFullV1['submittedNativeEffect']>) {
+    if (outstanding.intent === 'rebuild' || after.id !== before.id || after.homeId !== before.homeId
+        || after.submittedNativeEffect || !isDeepStrictEqual(after.controller, outstanding.controller)
+        || !isDeepStrictEqual(after.resource, before.resource)) return;
+    const observation = after.observation;
+    const succeeded = outstanding.intent === 'delete'
+        ? after.allocation === 'confirmed-absent' && observation?.availability === 'absent'
+        : observation?.availability === 'present' && observation.power === (
+            outstanding.intent === 'start' || outstanding.intent === 'resume' ? 'running'
+                : outstanding.intent === 'stop' ? 'stopped' : 'suspended');
+    if (outstanding.intent === 'delete' && !succeeded) return;
+    context?.settleManagedNativeOperation?.({ managedId: before.id, controller: outstanding.controller,
+        ...(before.resource ? { resource: before.resource } : {}),
+        requestId: outstanding.requestId, intentRevision: outstanding.intentRevision, intent: outstanding.intent, succeeded });
+    return succeeded;
+}
 
 /** Network observations only; the native intent decision remains in this owner. */
 export type ManagedGuestActivityTransport = Readonly<{
-    read(machine: ManagedMachineV1, signal?: AbortSignal): Promise<ManagedActivityBridgeResultV1>;
-    confirmIdle(machine: ManagedMachineV1, signal?: AbortSignal): Promise<ManagedActivityBridgeResultV1>;
-    reopen(machine: ManagedMachineV1): Promise<unknown>;
-    waitForChange(signal?: AbortSignal): Promise<'activity' | 'currentness' | void>;
+    read(machine: ManagedMachineFullV1, signal?: AbortSignal): Promise<ManagedActivityBridgeResultV1>;
+    confirmIdle(machine: ManagedMachineFullV1, signal?: AbortSignal): Promise<ManagedActivityBridgeResultV1>;
+    reopen(machine: ManagedMachineFullV1): Promise<unknown>;
+    waitForChange(signal?: AbortSignal): Promise<'activity' | void>;
     dispose?(): Promise<void>;
 }>;
 
 function assertLive(signal?: AbortSignal): void {
     if (signal?.aborted) throw new ManagedMachineControllerError('cancelled');
+}
+
+function isUnavailableGuestActivity(error: unknown): boolean {
+    const code = readRpcErrorCode(error);
+    return code === 'target_unavailable' || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
 }
 
 function remainingIdleDuration(activity: Extract<ManagedActivityBridgeResultV1, { kind: 'idle' }>, duration: number): number {
@@ -31,49 +94,72 @@ function remainingIdleDuration(activity: Extract<ManagedActivityBridgeResultV1, 
 }
 
 async function waitForIdle(params: Readonly<{
-    machine: ManagedMachineV1; bridge: ManagedGuestActivityTransport; duration: number; signal?: AbortSignal;
+    machine: ManagedMachineFullV1; bridge: ManagedGuestActivityTransport; duration: number; signal?: AbortSignal;
     isCurrent(): Promise<boolean>;
     onActivity(kind: 'busy' | 'unknown' | 'idle' | 'waiting'): void;
+    onWait?: (deadlineAt?: number) => Promise<number | undefined>;
 }>) {
-    let currentnessAlreadyVerified = false;
-    for (;;) {
+    const assertCurrent = async () => {
         assertLive(params.signal);
-        if (!currentnessAlreadyVerified && !await params.isCurrent()) throw new ManagedMachineControllerError('intent_changed');
-        currentnessAlreadyVerified = false;
-        const activity = await params.bridge.read(params.machine, params.signal);
-        if (activity.kind === 'refused') throw new ManagedMachineControllerError(activity.code);
+        if (!await params.isCurrent()) throw new ManagedMachineControllerError('intent_changed');
+    };
+    const waitForActivity = async (deadlineAt?: number) => {
+        const renewAt = await params.onWait?.(deadlineAt);
+        const wakeAt = deadlineAt === undefined ? renewAt : renewAt === undefined ? deadlineAt : Math.min(deadlineAt, renewAt);
+        return await waitForChangeOrDeadline({ waitForChange: async signal => {
+            try {
+                await params.bridge.waitForChange(signal);
+            } catch (error) {
+                assertLive(signal);
+                await params.onWait?.();
+                throw error;
+            }
+        }, signal: params.signal, remainingMs: wakeAt === undefined ? undefined : Math.max(0, wakeAt - Date.now()) });
+    };
+    for (;;) {
+        await assertCurrent();
+        let activity: ManagedActivityBridgeResultV1;
+        try {
+            activity = await params.bridge.read(params.machine, params.signal);
+        } catch (error) {
+            // A power-down reply can precede the scheduler's invalidation.
+            // Retired idle work settles through its currentness owner before
+            // any guest transport failure is classified for that old intent.
+            await assertCurrent();
+            // Losing coverage cannot retain an idle-shortened native lifetime,
+            // or leave this operation waiting for an optional reconnect wake.
+            await params.onWait?.();
+            throw error;
+        }
+        if (activity.kind === 'refused') {
+            await params.onWait?.();
+            throw new ManagedMachineControllerError(activity.code);
+        }
         // The guest read commits evidence under a reversible local probe and
         // releases it before replying. Waiting never retains guest admission.
         params.onActivity(activity.kind === 'idle' ? 'waiting' : activity.kind);
+        if (activity.kind === 'unknown') {
+            // Existing vendor renewals can keep the resource available while
+            // coverage is missing. Only a guest change calls for a new probe.
+            while (await waitForActivity() === 'deadline') await assertCurrent();
+            continue;
+        }
         let deadlineAt: number | undefined;
         if (activity.kind === 'idle') {
             const remaining = remainingIdleDuration(activity, params.duration);
+            deadlineAt = Date.now() + remaining;
             if (remaining === 0) {
+                await params.onWait?.(deadlineAt);
                 params.onActivity('idle');
                 return activity;
             }
-            deadlineAt = Date.now() + remaining;
         }
-        for (;;) {
-            let change: 'activity' | 'currentness' | void | undefined;
-            const outcome = await waitForChangeOrDeadline({ waitForChange: async signal => {
-                change = await params.bridge.waitForChange(signal);
-            }, signal: params.signal, remainingMs: deadlineAt === undefined ? undefined : Math.max(0, deadlineAt - Date.now()) });
-            assertLive(params.signal);
-            if (!await params.isCurrent()) throw new ManagedMachineControllerError('intent_changed');
-            // Account changes can retire the admitted policy row, but they do
-            // not make the guest's activity observation stale. Only this
-            // Machine's update, reconnect, or the idle deadline rereads it.
-            if (outcome === 'deadline' || change !== 'currentness') {
-                currentnessAlreadyVerified = true;
-                break;
-            }
-        }
+        await waitForActivity(deadlineAt);
     }
 }
 
 /** The operation describes the guest decision for this exact retained native resource. */
-function publishActivity(options: ManagedMachineReconciliationInput['options'], machine: ManagedMachineV1,
+function publishActivity(options: ManagedMachineReconciliationInput['options'], machine: ManagedMachineFullV1,
     kind: 'busy' | 'unknown' | 'idle' | 'waiting') {
     options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: machine.id,
         controller: machine.controller, ...(machine.resource ? { resource: machine.resource } : {}) },
@@ -86,25 +172,62 @@ function publishActivity(options: ManagedMachineReconciliationInput['options'], 
 /** Policy preparation shares the same selected timer, actual guest inventory and drain owner. */
 export async function prepareManagedRetentionPolicy(params: Readonly<{
     input: ManagedMachineReconciliationInput['input']; options: ManagedMachineReconciliationInput['options'];
-    machine: ManagedMachineV1; purpose: Extract<ManagedPolicyPurposeV1, { kind: 'retention' }>;
-}>): Promise<{ purpose: ManagedPolicyPurposeV1; bridge?: ManagedGuestActivityTransport }> {
-    const { machine, input, options, purpose } = params;
-    if (machine.retention.kind === 'until-delete') throw new ManagedMachineControllerError('intent_changed');
-    if (purpose.evidence || machine.submittedNativeEffect) return { purpose };
+    machine: ManagedMachineFullV1; structuralMachine: ManagedMachineV1;
+    purpose: Extract<ManagedPolicyPurposeV1, { kind: 'retention' }>;
+    renew?: (deadlineAt?: number) => Promise<MachineProvisionerRenewResultV1>;
+}>): Promise<{ purpose: ManagedPolicyPurposeV1; bridge?: ManagedGuestActivityTransport; nativeExpiry?: number;
+    onActivityChange?: () => Promise<boolean> }> {
+    const { machine, structuralMachine, input, options, purpose } = params;
+    if (machine.retention.kind === 'until-delete' && !params.renew) throw new ManagedMachineControllerError('intent_changed');
+    const continuesRetention = hasSubmittedManagedRetentionEffect(machine, options.retentionContinuationRequestId);
+    if (!canPrepareManagedRetentionPolicy(machine, options.retentionContinuationRequestId)) {
+        throw new ManagedMachineControllerError('admission_unavailable');
+    }
+    if (purpose.evidence || continuesRetention) return { purpose };
+    if (hasEndedBoundSessionDeletion(machine)) return { purpose };
     if (machine.retention.kind === 'unused' && !machine.enrolledMachineId) {
         throw new ManagedMachineControllerError('admission_unavailable');
     }
-    const bridge = input.managedGuestActivity ?? createManagedGuestActivityTransport(input, options, machine);
+    let renewal: Readonly<{ deadlineAt?: number; result: MachineProvisionerRenewResultV1 }> | undefined;
+    const maintainNativeLifetime = async (deadlineAt?: number) => {
+        if (!params.renew || renewal?.result.kind === 'unnecessary') return undefined;
+        if (!renewal || renewal.deadlineAt !== deadlineAt
+            || renewal.result.renewAt !== undefined && Date.now() >= renewal.result.renewAt) {
+            renewal = { deadlineAt, result: await params.renew(deadlineAt) };
+        }
+        return renewal.result.kind === 'renewed' ? renewal.result.renewAt : undefined;
+    };
+    const prepared = (nextPurpose: ManagedPolicyPurposeV1) => {
+        const nativeExpiry = renewal?.result.kind === 'renewed' ? renewal.result.nativeExpiry : undefined;
+        return { purpose: nextPurpose,
+            ...(nativeExpiry !== undefined && machine.retention.kind !== 'until-delete' && machine.retention.effect === 'stop'
+                ? { nativeExpiry } : {}) };
+    };
     const isCurrent = async () => {
         if (!input.readPolicyCurrent) throw new ManagedMachineControllerError('admission_unavailable');
         const current = await input.readPolicyCurrent(machine.id, options.signal);
-        const verified = Boolean(current && current.homeId === machine.homeId && current.intentRevision === machine.intentRevision
-            && isDeepStrictEqual(current.controller, machine.controller) && isDeepStrictEqual(current.resource, machine.resource)
-            && isDeepStrictEqual(current.retention, machine.retention) && current.creationState === 'active');
+        // The Home census omits native resource content from sealed preset rows.
+        const verified = Boolean(current && current.homeId === structuralMachine.homeId && current.intentRevision === structuralMachine.intentRevision
+            && isDeepStrictEqual(current.controller, structuralMachine.controller) && isDeepStrictEqual(current.resource, structuralMachine.resource)
+            && isDeepStrictEqual(current.retention, structuralMachine.retention) && current.creationState === 'active');
         if (verified && current) options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: current.id,
-            controller: current.controller, ...(current.resource ? { resource: current.resource } : {}) } });
+            controller: current.controller, ...(machine.resource ? { resource: machine.resource } : {}) } });
+        if (!verified) throw new ManagedRetentionWaitSuperseded();
         return verified;
     };
+    if (machine.retention.kind === 'until-delete') {
+        options.context?.operationOwnerUpdate?.update({ progress: { phase: 'managed.intent.waiting-deadline', label: 'Keeping machine available' } });
+        for (;;) {
+            assertLive(options.signal);
+            await isCurrent();
+            const nextRenewAt = await maintainNativeLifetime();
+            if (renewal?.result.kind !== 'renewed') return prepared(purpose);
+            // Keep forever has no activity dependency; policy changes cancel this owner.
+            await waitForChangeOrDeadline({ waitForChange: () => new Promise<void>(() => {}),
+                signal: options.signal, remainingMs: nextRenewAt === undefined ? undefined : Math.max(0, nextRenewAt - Date.now()) });
+        }
+    }
+    const bridge = input.managedGuestActivity ?? createManagedGuestActivityTransport(input, options, machine);
     try {
         if (machine.retention.kind === 'deadline') {
             options.context?.operationOwnerUpdate?.update({ progress: { phase: 'managed.intent.waiting-deadline', label: 'Waiting for selected deadline' } });
@@ -112,25 +235,63 @@ export async function prepareManagedRetentionPolicy(params: Readonly<{
                 assertLive(options.signal);
                 if (!await isCurrent()) throw new ManagedMachineControllerError('intent_changed');
                 const remaining = machine.retention.at - Date.now();
-                if (remaining <= 0) return { purpose, bridge };
+                const nextRenewAt = await maintainNativeLifetime(machine.retention.at);
+                if (remaining <= 0) return { ...prepared(purpose), bridge };
                 await waitForChangeOrDeadline({ waitForChange: async signal => { await bridge.waitForChange(signal); },
-                    signal: options.signal, remainingMs: remaining });
+                    signal: options.signal, remainingMs: nextRenewAt === undefined ? remaining : Math.min(remaining, Math.max(0, nextRenewAt - Date.now())) });
                 assertLive(options.signal);
             }
         }
         options.context?.operationOwnerUpdate?.update({ progress: { phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine' } });
-        const fresh = await waitForIdle({ machine, bridge, duration: machine.retention.afterMs, signal: options.signal,
-            isCurrent, onActivity: kind => publishActivity(options, machine, kind) });
-        if (!('evidence' in fresh)) throw new ManagedMachineControllerError('admission_unavailable');
-        return { purpose: { kind: 'retention', evidence: fresh.evidence }, bridge };
+        const duration = machine.retention.afterMs;
+        const waitUntilUnusedExpiry = async () => {
+            const fresh = await waitForIdle({ machine, bridge, duration, signal: options.signal,
+                isCurrent, onActivity: kind => publishActivity(options, machine, kind),
+                ...(params.renew ? { onWait: maintainNativeLifetime } : {}) });
+            if (!('evidence' in fresh)) throw new ManagedMachineControllerError('admission_unavailable');
+            return fresh;
+        };
+        const fresh = await waitUntilUnusedExpiry();
+        // A lost guest channel during delayed native lapse is a coverage change.
+        // The same unused owner restores the native TTL before settling its failure.
+        const observationBridge: ManagedGuestActivityTransport = params.renew ? {
+            read: (machine, signal) => bridge.read(machine, signal),
+            confirmIdle: (machine, signal) => bridge.confirmIdle(machine, signal),
+            reopen: machine => bridge.reopen(machine),
+            dispose: () => bridge.dispose?.() ?? Promise.resolve(),
+            waitForChange: async signal => {
+                try { return await bridge.waitForChange(signal); }
+                catch (error) {
+                    assertLive(signal);
+                    if (!isUnavailableGuestActivity(error)) throw error;
+                    return 'activity';
+                }
+            },
+        } : bridge;
+        return { ...prepared({ kind: 'retention', evidence: fresh.evidence }), bridge: observationBridge,
+            ...(params.renew ? { onActivityChange: async () => { await waitUntilUnusedExpiry(); return true; } } : {}) };
     } catch (error) {
         await bridge.dispose?.();
         throw error;
     }
 }
 
+type ManagedIntentReconciliation = ManagedMachineReconciliationInput & Readonly<{
+    nativeExecWake?: true;
+    onDeleteWarning?: (warning: ManagedDeleteTailnetWarningV1) => void;
+}>;
+
 /** One live admitted Action, one exact retained native resource, no replay queue. */
-export async function reconcileManagedIntent(params: ManagedMachineReconciliationInput): Promise<ManagedMachineV1> {
+export async function reconcileManagedIntent(params: ManagedIntentReconciliation): Promise<ManagedMachineFullV1> {
+    const machine = await runManagedIntent(params);
+    await retireManagedMachineProviderState(machine, {
+        credentials: params.input.credentials, serverUrl: params.input.serverUrl,
+        context: params.options.context, signal: params.options.signal,
+    });
+    return machine;
+}
+
+async function runManagedIntent(params: ManagedIntentReconciliation): Promise<ManagedMachineFullV1> {
     let machine = params.machine;
     const { client, options } = params;
     let bridge = params.input.managedGuestActivity;
@@ -139,98 +300,146 @@ export async function reconcileManagedIntent(params: ManagedMachineReconciliatio
     let releaseDrain = !machine.submittedNativeEffect;
     const admittedMachine = machine;
     let drainMachine = machine;
+    const publishSettledNativeOperation = (before: ManagedMachineFullV1, after: ManagedMachineFullV1,
+        outstanding: NonNullable<ManagedMachineFullV1['submittedNativeEffect']>) =>
+        publishSettledManagedNativeOperation(options.context, before, after, outstanding);
+    const reportIntent = async (report: unknown): Promise<ManagedMachineFullV1> => {
+        try { return await client.row('report-intent', report, null); }
+        catch (error) {
+            const outstanding = machine.submittedNativeEffect;
+            if (!outstanding || outstanding.intent === 'rebuild'
+                || !isUncertainManagedControllerRequest(error)) throw error;
+            // A lost reply or another observer can leave this exact intent
+            // already settled. Recover Home's fact once, without replaying
+            // native IO or the report; current owns exact-request correlation.
+            let current: ManagedMachineFullV1;
+            try {
+                current = await client.row('current', {
+                    ...buildSubmittedManagedIntentCorrelation(machine, outstanding), nativeRole: 'inspect',
+                }, null);
+            } catch { throw error; }
+            if (publishSettledManagedNativeOperation(undefined, machine, current, outstanding) !== true) throw error;
+            return current;
+        }
+    };
     try {
         client.assertConnection(machine);
+        options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: machine.id,
+            controller: machine.controller, ...(machine.resource ? { resource: machine.resource } : {}) } });
+        if (params.action === 'machines.managed.delete' && machine.desired === 'delete'
+            && machine.allocation === 'confirmed-absent') return machine;
         let effectContext = options.context;
         // Acquisition recovery and Remove use one native correlation reader.
-        const native = createManagedNativeInvocation({ ...params, options: { ...options, get context() { return effectContext; } } }, () => machine);
-        if (params.action === 'machines.managed.delete' && machine.desired === 'delete' && machine.desiredWhen === 'now'
-            && machine.allocation === 'may-exist' && !machine.resource && !machine.nativeOperationRef) {
-            machine = await reconcileManagedAcquisitionIdentity(params, machine, native);
-        }
+        let nativeOwner: ReturnType<typeof createManagedNativeInvocation> | undefined;
+        const native = () => nativeOwner ??= createManagedNativeInvocation({ ...params,
+            options: { ...options, get context() { return effectContext; } } }, () => machine);
+        // Home's Delete admission can replace the cleanup diagnostic without releasing native ownership.
         const canceledCleanup = params.action === 'machines.managed.delete'
-            && machine.creationState === 'canceled' && machine.desired === 'delete' && machine.desiredWhen === 'now' && machine.archivedAt === undefined;
+            && machine.creationState === 'canceled' && machine.desired === 'delete' && machine.desiredWhen === 'now'
+            && machine.archivedAt === undefined;
+        if (params.action === MANAGED_DELETE_ACTION_ID_V1) {
+            machine = await prepareManagedMachineDeleteIntent({ machine, requestId: options.requestId,
+                provisioner: native().contribution.definition, home: client, invoke: native().invoke, signal: options.signal });
+            if (machine.allocation === 'confirmed-absent') return machine;
+        }
         const pendingCleanup = machine.allocation === 'may-exist' && !machine.resource && Boolean(machine.nativeOperationRef)
             && (machine.desired === 'delete' || params.action === 'machines.managed.inspect' && machine.submittedNativeEffect?.intent === 'delete');
         if ((params.action !== 'machines.managed.inspect' && machine.creationState !== 'active' && !canceledCleanup)
             || (!pendingCleanup && (machine.allocation !== 'bound' || !machine.resource))) throw new ManagedMachineControllerError('native_resource_unavailable');
         if (pendingCleanup) {
             const retained = machine.nativeOperationRef!;
-            if (!native.contribution.definition.reconciliation) throw new ManagedMachineControllerError('provider_unavailable');
+            if (!native().contribution.definition.reconciliation) throw new ManagedMachineControllerError('provider_unavailable');
             if (retained.contributionRef.pluginId !== machine.launch.provider.pluginId
                 || retained.contributionRef.localId !== machine.launch.provider.localId
                 || retained.schemaVersion !== machine.launch.schemaVersion) throw new ManagedMachineControllerError('resource_mismatch');
         }
-        const reconcileOutstanding = async (outstanding: NonNullable<ManagedMachineV1['submittedNativeEffect']>) => {
-            const correlation = { homeId: machine.homeId, managedId: machine.id,
-                expectedIntentRevision: outstanding.intentRevision, requestId: outstanding.requestId, controller: outstanding.controller };
+        const reconcileOutstanding = async (outstanding: NonNullable<ManagedMachineFullV1['submittedNativeEffect']>) => {
+            const correlation = buildSubmittedManagedIntentCorrelation(machine, outstanding);
             // A bound resource's retained operation is deletion custody. An
             // unbound allocation still carries its acquisition/cleanup identity.
-            if (outstanding.intent === 'delete' && machine.resource && machine.nativeOperationRef) {
-                const result = MachineProvisionerDestroyResultV1Schema.parse(await native.invoke('destroy', {
+            if (params.action === 'machines.managed.delete' && outstanding.intent === 'delete' && machine.resource && machine.nativeOperationRef) {
+                const result = MachineProvisionerDestroyResultV1Schema.parse(await native().invoke('destroy', {
                     nativeOperation: machine.nativeOperationRef.value,
                 }));
-                return await client.row('report-intent', { ...correlation, result,
+                const reported = await reportIntent({ ...correlation, result,
                     ...(result.kind === 'confirmed' ? { observation: { observedAt: Date.now(), availability: 'absent' as const } } : {}),
-                }, null);
+                });
+                assertManagedDeleteNativeResult(result);
+                return { machine: reported, deleteResult: result };
             }
             if (outstanding.intent === 'delete' && !machine.resource && machine.nativeOperationRef
-                && native.contribution.definition.reconciliation?.cleanup) {
-                const observed = MachineProvisionerCleanupObservationV1Schema.parse(await native.invoke('cleanup', {
+                && native().contribution.definition.reconciliation?.cleanup) {
+                const observed = MachineProvisionerCleanupObservationV1Schema.parse(await native().invoke('cleanup', {
                     nativeOperation: machine.nativeOperationRef.value,
                 }));
-                let result: ReturnType<typeof MachineProvisionerPowerResultV1Schema.parse> = observed.kind === 'confirmed'
+                let result: ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse> = observed.kind === 'confirmed'
                     ? { kind: 'confirmed' } : { kind: 'unknown', code: observed.kind === 'unknown' ? observed.code : 'native_cleanup_unconfirmed' };
-                if (observed.kind === 'retryable' && params.action === 'machines.managed.delete'
-                    && outstanding.intentRevision === machine.intentRevision && machine.desired === 'delete') {
+                const continuesCleanup = observed.kind === 'retryable' && params.action === 'machines.managed.delete'
+                    && outstanding.intentRevision === machine.intentRevision && machine.desired === 'delete';
+                if (continuesCleanup) {
                     // The leaf qualified an exact idempotent continuation from
                     // fresh native facts. Reuse the original current submission;
                     // ordinary inspect and unqualified uncertainty never replay.
-                    result = MachineProvisionerPowerResultV1Schema.parse(await native.invoke('destroy', {
+                    result = MachineProvisionerDestroyResultV1Schema.parse(await native().invoke('destroy', {
                         nativeOperation: machine.nativeOperationRef.value,
                     }));
                 }
-                if (observed.kind !== 'unknown') return await client.row('report-intent', { ...correlation, result,
-                    ...(result.kind === 'confirmed' ? { observation: { observedAt: Date.now(), availability: 'absent' } } : {}),
-                }, null);
-            }
-            if (!machine.resource && machine.nativeOperationRef && native.contribution.definition.reconciliation) {
-                const recovered = AcquireResultV1Schema.parse(await native.invoke('reconcile', { nativeOperation: machine.nativeOperationRef.value }));
-                if (recovered.kind === 'bound' || recovered.kind === 'pending') {
-                    machine = await client.row('report', { ...client.correlation(machine), result: recovered }, null);
+                if (observed.kind !== 'unknown') {
+                    const reported = await reportIntent({ ...correlation, result,
+                        ...(result.kind === 'confirmed' ? { observation: { observedAt: Date.now(), availability: 'absent' } } : {}),
+                    });
+                    if (continuesCleanup) assertManagedDeleteNativeResult(result);
+                    return { machine: reported, deleteResult: continuesCleanup ? result : undefined };
                 }
-                if (!machine.resource) return await client.row('report-intent', { ...correlation,
-                    result: { kind: 'unknown', code: 'native_cleanup_unconfirmed' } }, null);
             }
-            if (outstanding.intent === 'rebuild' && native.contribution.definition.reconciliation) {
-                const value = machine.resource!.value;
-                // Retain the admitted rebuild's review even if a newer policy
-                // changed current admission while native delivery was unknown.
-                const nativeOperation = outstanding.reviewedEffectDigest && value !== null && typeof value === 'object' && !Array.isArray(value)
-                    ? { ...value, reviewedEffectDigest: outstanding.reviewedEffectDigest } : value;
-                const recovered = AcquireResultV1Schema.parse(await native.invoke('reconcile', { nativeOperation }));
-                const result = recovered.kind === 'bound' ? recovered : recovered.kind === 'unknown' ? recovered
-                    : { kind: 'unknown' as const, recovery: { reference: machine.recovery?.reference ?? outstanding.requestId,
-                        reason: recovered.kind === 'rejected' ? recovered.code : 'native_rebuild_unknown' } };
-                return await client.row('report-intent', { ...correlation, result }, null);
+            if (!machine.resource && machine.nativeOperationRef && native().contribution.definition.reconciliation) {
+                machine = await reconcileManagedAcquisitionIdentity(params, machine, native());
+                if (machine.allocation === 'confirmed-absent' && outstanding.intent === 'delete') {
+                    return { machine: await reportIntent({ ...correlation,
+                        result: { kind: 'confirmed' }, observation: machine.observation }), deleteResult: undefined };
+                }
+                if (!machine.resource) return { machine: await reportIntent({ ...correlation,
+                    result: { kind: 'unknown', code: 'native_cleanup_unconfirmed' } }), deleteResult: undefined };
+                if (params.action === 'machines.managed.inspect') {
+                    return { machine: await reportIntent({ ...correlation,
+                        result: { kind: 'unknown' }, observation: machine.observation }), deleteResult: undefined };
+                }
             }
-            const observation = ProviderObservationV1Schema.parse(await native.invoke('inspect', { resource: machine.resource!.value }));
-            return await client.row('report-intent', { ...correlation, result: { kind: 'unknown' }, observation }, null);
+            return { machine: await reconcileManagedBoundNativeIntent({ machine, resource: machine.resource!, outstanding,
+                provisioner: native().contribution.definition, home: {
+                    row: async (_path, body) => await reportIntent(body),
+                }, invoke: native().invoke }), deleteResult: undefined };
+        };
+        const observeDelete = () => observeAcceptedManagedDelete(params, machine, async (current, outstanding) => {
+            machine = current;
+            const observed = (await reconcileOutstanding(outstanding)).machine;
+            publishSettledNativeOperation(current, observed, outstanding);
+            return observed;
+        });
+        const settleDeleteObservation = async (result: ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse>) => {
+            if (machine.submittedNativeEffect) assertManagedDeleteNativeResult(result);
+            if (canObserveAcceptedManagedDelete(machine, result)) machine = await observeDelete();
         };
         if (params.action === 'machines.managed.inspect') {
             const outstanding = machine.submittedNativeEffect;
             if (!outstanding) return machine;
-            return await reconcileOutstanding(outstanding);
+            const observed = (await reconcileOutstanding(outstanding)).machine;
+            publishSettledNativeOperation(machine, observed, outstanding);
+            return observed;
         }
-        if (!native.contribution.definition.retention.supportedIntents.includes(machine.desired)) {
+        const localEffect = !machine.controller && options.policyPurpose?.kind === 'retention' && machine.desired === 'stop'
+            && machine.enrolledMachineId === params.input.controller.machineId
+            ? machine.reviewedFacts?.retentionCapabilities.guestLocalStop : undefined;
+        const localStop = localEffect ? await params.input.managedGuestLocalStop?.prepare(localEffect, options.signal) : null;
+        if (!localStop && !native().contribution.definition.retention.supportedIntents.includes(machine.desired)) {
             throw new ManagedMachineControllerError('native_intent_unsupported');
         }
         if (machine.desired === 'rebuild' && (!params.rebuild || params.rebuild.managedMachineId !== machine.id
-            || !native.contribution.definition.actions.rebuild)) {
+            || !native().contribution.definition.actions.rebuild)) {
             throw new ManagedMachineControllerError('admission_unavailable');
         }
         const unusedPolicy = options.policyPurpose?.kind === 'retention' && machine.retention.kind === 'unused';
-        const needsIdle = machine.desiredWhen === 'after-idle' || unusedPolicy;
+        const needsIdle = machine.desiredWhen === 'after-idle' || unusedPolicy && !hasEndedBoundSessionDeletion(machine);
         const idleDuration = unusedPolicy && machine.retention.kind === 'unused'
             ? machine.retention.afterMs : machine.desiredAfterMs ?? 0;
         for (;;) {
@@ -243,11 +452,11 @@ export async function reconcileManagedIntent(params: ManagedMachineReconciliatio
                 } });
                 bridge ??= createManagedGuestActivityTransport(params.input, options, machine);
                 await waitForIdle({ machine, bridge, duration: idleDuration, signal: options.signal,
-                    isCurrent: () => client.isCurrent(machine),
+                    isCurrent: async () => await client.readCurrent(machine) !== null,
                     onActivity: kind => publishActivity(options, machine, kind) });
             }
             let waitingForGuestWork = false;
-            const runApproved = async (context?: ActionExecutorContext): Promise<ManagedMachineV1> => {
+            const runApproved = async (context?: ActionExecutorContext): Promise<ManagedMachineFullV1> => {
                 if (context) {
                     if (context.operationAcceptance?.operationId !== options.context?.operationAcceptance?.operationId
                         || context.signal !== options.signal || context.operationOwnerUpdate !== options.context?.operationOwnerUpdate) {
@@ -256,18 +465,12 @@ export async function reconcileManagedIntent(params: ManagedMachineReconciliatio
                     effectContext = context;
                 }
                 assertLive(options.signal);
-                if (!await client.isCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
-                const submission = machine.desired === 'rebuild' ? await client.submitIntent(machine)
-                    : await client.post(
-                        '/v1/machines/managed/controller/submit-intent', client.correlation(machine),
-                        ManagedControllerSubmitOutputV1Schema);
+                const submission = await client.submitIntent(machine);
                 machine = submission.machine;
                 client.assertConnection(machine);
                 const outstanding = machine.submittedNativeEffect;
-                const correlation = outstanding ? {
-                    homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: outstanding.intentRevision,
-                    requestId: outstanding.requestId, controller: outstanding.controller,
-                } : client.correlation(admittedMachine);
+                const correlation = outstanding ? buildSubmittedManagedIntentCorrelation(machine, outstanding)
+                    : client.correlation(admittedMachine);
                 if (!submission.submitted) {
                     // Home retains settlement on this exact rebuild admission;
                     // retrying it cannot replace the already bound child again.
@@ -276,12 +479,25 @@ export async function reconcileManagedIntent(params: ManagedMachineReconciliatio
                     // Recovery observes the same native identity; an unknown delivery
                     // is not permission to issue the power/destroy role again.
                     if (outstanding) {
-                        machine = await reconcileOutstanding(outstanding);
+                        const before = machine;
+                        const observed = await reconcileOutstanding(outstanding);
+                        machine = observed.machine;
+                        publishSettledNativeOperation(before, machine, outstanding);
+                        if (admittedMachine.desired === 'delete' && observed.deleteResult) await settleDeleteObservation(observed.deleteResult);
                         if (!machine.submittedNativeEffect && outstanding.intentRevision !== admittedMachine.intentRevision) {
-                            if (!await client.isCurrent(admittedMachine)) throw new ManagedMachineControllerError('intent_changed');
+                            if (admittedMachine.desired === 'delete' && machine.allocation === 'confirmed-absent'
+                                && machine.observation?.availability === 'absent' && machine.id === admittedMachine.id
+                                && machine.homeId === admittedMachine.homeId && machine.intentRevision === admittedMachine.intentRevision
+                                && isDeepStrictEqual(machine.controller, admittedMachine.controller)
+                                && isDeepStrictEqual(machine.resource, admittedMachine.resource)) return machine;
+                            if (!await client.readCurrent(admittedMachine)) throw new ManagedMachineControllerError('intent_changed');
                             // Only the still-live new intent re-enters normal fresh
                             // admission. The old native effect is never resubmitted.
-                            return await reconcileManagedIntent({ ...params, machine });
+                            const retried = await runManagedIntent({ ...params, machine });
+                            // The fresh retry can prove the earlier Delete's
+                            // outcome too, but present-state retirement cannot.
+                            publishSettledNativeOperation(before, retried, outstanding);
+                            return retried;
                         }
                     }
                     if (!outstanding || machine.submittedNativeEffect) throw new ManagedMachineControllerError('native_intent_unconfirmed');
@@ -290,102 +506,117 @@ export async function reconcileManagedIntent(params: ManagedMachineReconciliatio
                 submitted = true;
                 try {
                     assertLive(options.signal);
-                    if (!await client.isCurrent(admittedMachine)) throw new ManagedMachineControllerError('intent_changed');
                 } catch (error) {
-                    await client.row('report-intent', { ...correlation, result: { kind: 'refused', code: options.signal?.aborted ? 'cancelled' : 'intent_changed' } }, null);
+                    await reportIntent({ ...correlation, result: { kind: 'refused', code: options.signal?.aborted ? 'cancelled' : 'intent_changed' } });
                     throw error;
                 }
-                let result: ReturnType<typeof MachineProvisionerPowerResultV1Schema.parse>
-                    | ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse>
-                    | ReturnType<typeof MachineProvisionerRebuildResultV1Schema.parse>;
-                try {
-                    options.context?.operationOwnerUpdate?.update({ progress: {
-                        phase: 'managed.intent.native-effect', label: 'Applying native machine intent',
-                    } });
-                    // Once native IO may have been issued, reopening guest admission
-                    // could let new work race a delayed Stop/Delete. Only definite
-                    // refusal releases this cause; observed power is separate truth.
-                    releaseDrain = false;
-                    const idleBridge = bridge;
-                    const invocationOptions = needsIdle && idleBridge ? { beforeNativeEffect: async () => {
-                        // The incumbent private custody calls this again at
-                        // beforeHandlerInvocation, after its async credentials
-                        // and currentness reads. Our passive preparation must
-                        // not count itself as colocated guest material.
+                const before = machine;
+                let refusalReported = false;
+                const outcome = await settleManagedNativeIntent({
+                    invoke: async () => {
                         options.context?.operationOwnerUpdate?.update({ progress: {
-                            phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine',
+                            phase: 'managed.intent.native-effect', label: describeNativeEffectProgress(machine.desired),
                         } });
-                        try {
-                            assertLive(options.signal);
-                            draining = true;
-                            drainMachine = machine;
-                            const fresh = await idleBridge.confirmIdle(machine, options.signal);
-                            if (fresh.kind === 'refused') throw new ManagedMachineControllerError(fresh.code);
-                            publishActivity(options, machine, fresh.kind);
-                            if (fresh.kind !== 'idle' || remainingIdleDuration(fresh, idleDuration) > 0) {
-                                throw new ManagedMachineControllerError('activity_changed');
+                        // Once native IO may have been issued, reopening guest admission
+                        // could let new work race a delayed Stop/Delete. Only definite
+                        // refusal releases this cause; observed power is separate truth.
+                        releaseDrain = false;
+                        const idleBridge = bridge;
+                        const invocationOptions = needsIdle && idleBridge ? { beforeNativeEffect: async () => {
+                            // The incumbent private custody calls this again at
+                            // beforeHandlerInvocation, after its async credentials
+                            // and currentness reads. Our passive preparation must
+                            // not count itself as colocated guest material.
+                            options.context?.operationOwnerUpdate?.update({ progress: {
+                                phase: 'managed.intent.waiting-idle', label: 'Waiting for unused machine',
+                            } });
+                            try {
+                                assertLive(options.signal);
+                                draining = true;
+                                drainMachine = machine;
+                                const fresh = await idleBridge.confirmIdle(machine, options.signal);
+                                if (fresh.kind === 'refused') throw new ManagedMachineControllerError(fresh.code);
+                                publishActivity(options, machine, fresh.kind);
+                                if (fresh.kind !== 'idle' || remainingIdleDuration(fresh, idleDuration) > 0) {
+                                    throw new ManagedMachineControllerError('activity_changed');
+                                }
+                                assertLive(options.signal);
+                            } catch (error) {
+                                throw new ManagedMachineNativeEffectGuardRefusal(options.signal?.aborted ? 'cancelled'
+                                    : error instanceof ManagedMachineControllerError ? error.code : 'admission_unavailable');
                             }
-                            assertLive(options.signal);
-                        } catch (error) {
-                            throw new ManagedMachineNativeEffectGuardRefusal(options.signal?.aborted ? 'cancelled'
-                                : error instanceof ManagedMachineControllerError ? error.code : 'admission_unavailable');
+                            options.context?.operationOwnerUpdate?.update({ progress: {
+                                phase: 'managed.intent.native-effect', label: describeNativeEffectProgress(machine.desired),
+                            } });
+                        } } : undefined;
+                        if (localStop) {
+                            await invocationOptions?.beforeNativeEffect();
+                            await localStop();
+                            // Shutdown leaves the dated observation for the next demanded Inspect.
+                            return undefined;
                         }
-                        options.context?.operationOwnerUpdate?.update({ progress: {
-                            phase: 'managed.intent.native-effect', label: 'Applying native machine intent',
-                        } });
-                    } } : undefined;
-                    result = machine.desired === 'rebuild'
-                        ? MachineProvisionerRebuildResultV1Schema.parse(await native.invoke('rebuild', {
-                            resource: machine.resource!.value, reviewedEffectDigest: params.rebuild!.reviewedEffectDigest,
-                        })) : machine.desired === 'delete'
-                            ? MachineProvisionerDestroyResultV1Schema.parse(await native.invoke('destroy',
-                                machine.resource ? { resource: machine.resource.value } : { nativeOperation: machine.nativeOperationRef!.value },
-                                invocationOptions))
-                            : MachineProvisionerPowerResultV1Schema.parse(await native.invoke('power',
-                                { resource: machine.resource!.value, intent: machine.desired }, invocationOptions));
-                } catch (error) {
-                    if (error instanceof ManagedMachineNativeEffectGuardRefusal) {
-                        // The actual private pre-handler refused before native IO.
-                        // Clear only this unused submission and keep the same
-                        // accepted operation waiting when new guest work won.
-                        machine = await client.row('report-intent', { ...correlation, result: { kind: 'refused', code: error.code } }, null);
+                        if (machine.desired === 'rebuild') {
+                            const result = MachineProvisionerRebuildResultV1Schema.parse(await native().invoke('rebuild', {
+                                resource: machine.resource!.value, reviewedEffectDigest: params.rebuild!.reviewedEffectDigest,
+                            }));
+                            if (result.kind === 'refused') releaseDrain = true;
+                            return { result };
+                        }
+                        const io = { ...invocationOptions, signal: options.signal };
+                        const effect = machine.desired === 'delete'
+                            ? await executeManagedMachineDeleteIntent({ machine, invoke: native().invoke, io: { ...io, beforeDestroy: async invokeGuestRole => {
+                                const warning = await logoutManagedDeleteGuest(machine, native(), invokeGuestRole, {
+                                    credentials: params.input.credentials, serverUrl: params.input.serverUrl,
+                                    context: effectContext, signal: options.signal,
+                                });
+                                assertLive(options.signal);
+                                if (warning) params.onDeleteWarning?.(warning);
+                            } } })
+                            : await executeManagedMachinePowerIntent({ machine, invoke: native().invoke, io,
+                                guestStartup: params.nativeExecWake ? undefined : { transport: native().contribution.definition.bootstrapTransport,
+                                    channel: resolveManagedCliReleaseChannelSync({ argv: process.argv, invokedPath: process.argv[1], processEnv: process.env }).label },
+                                waitForObservation: createManagedNativeObservationWait(options.signal) });
+                        if (effect.result.kind === 'refused') releaseDrain = true;
+                        return effect;
+                    },
+                    report: async ({ result, observation }) => {
+                        machine = result.kind === 'bound' ? await client.reportIssuedRebuildBound(machine, result)
+                            : await reportIntent({ ...correlation, result, ...(observation ? { observation } : {}) });
+                        if (result.kind === 'refused') refusalReported = true;
+                    },
+                    onReportFailure: error => logger.warn('[MANAGED MACHINE] Native outcome report failed',
+                        projectActionFailureCauseV1(error, params.action)),
+                }).catch(async error => {
+                    if (error instanceof ManagedMachineNativeEffectGuardRefusal && refusalReported) {
                         submitted = false;
                         releaseDrain = true;
                         if (error.code === 'activity_changed' && bridge) {
                             await bridge.reopen(drainMachine);
                             draining = false;
                             waitingForGuestWork = true;
-                            throw error;
                         }
-                        throw error;
                     }
-                    await client.row('report-intent', { ...correlation, result: { kind: 'unknown', code: 'native_intent_unconfirmed' } }, null);
                     throw error;
+                });
+                if (!outcome) return machine;
+                const { result } = outcome;
+                const settled = outstanding ? publishSettledNativeOperation(before, machine, outstanding) : undefined;
+                if (before.desired !== 'delete' && before.desired !== 'rebuild' && settled !== undefined) {
+                    if (!settled) throw new ManagedMachineNativeRefusal('native_intent_unconfirmed');
+                    return machine;
                 }
-                if (result.kind === 'refused') releaseDrain = true;
-                let observation: ProviderObservationV1 | undefined;
-                if (!options.signal?.aborted && result.kind !== 'refused' && machine.desired !== 'rebuild') {
-                    if (!machine.resource && result.kind === 'confirmed') {
-                        // Pending destroy confirms complete observed cleanup of
-                        // the exact owned attachments, not command acceptance.
-                        observation = ProviderObservationV1Schema.parse({ observedAt: Date.now(), availability: 'absent' });
-                    } else if (machine.resource) {
-                        try { observation = ProviderObservationV1Schema.parse(await native.invoke('inspect', { resource: machine.resource.value })); }
-                        catch { /* Command acceptance is still not an observed power/absence fact. */ }
-                    }
-                }
-                machine = result.kind === 'bound' ? await client.reportIssuedRebuildBound(machine, result)
-                    : await client.row('report-intent', { ...correlation, result, ...(observation ? { observation } : {}) }, null);
-                if (result.kind === 'refused') throw new ManagedMachineNativeRefusal(result.code);
                 if (result.kind === 'bound') {
                     // Persist replacement identity before ordinary fresh enrollment.
                     // Cancellation or newer intent can stop bootstrap, not erase it.
                     assertLive(options.signal);
-                    if (!await client.isCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
+                    if (!await client.readCurrent(machine)) throw new ManagedMachineControllerError('intent_changed');
                     await reconcileManagedMachine({ ...params, machine });
                     return await client.row('current', client.correlation(machine));
                 }
-                if (result.kind !== 'confirmed') throw new ManagedMachineControllerError('native_intent_unconfirmed');
+                if (before.desired === 'delete') await settleDeleteObservation(result);
+                if (result.kind !== 'confirmed' && !(before.desired === 'delete' && machine.allocation === 'confirmed-absent'
+                    && machine.observation?.availability === 'absent' && !machine.submittedNativeEffect)) throw new ManagedMachineControllerError('native_intent_unconfirmed', undefined,
+                    'nativeCause' in result && result.nativeCause ? { kind: 'managedNative', nativeCause: result.nativeCause } : undefined);
                 return machine;
             };
             try {
@@ -398,10 +629,11 @@ export async function reconcileManagedIntent(params: ManagedMachineReconciliatio
     } finally {
         // The exact guest bridge releases only unused-stop, never user refusal,
         // handoff or shutdown. A submitted effect also retains its native fact.
-        if (draining && releaseDrain) {
-            try { await bridge?.reopen(drainMachine); }
-            catch (error) { if (!submitted) throw error; }
-        }
-        await bridge?.dispose?.();
+        try {
+            if (draining && releaseDrain) {
+                try { await bridge?.reopen(drainMachine); }
+                catch (error) { if (!submitted) throw error; }
+            }
+        } finally { await bridge?.dispose?.(); }
     }
 }

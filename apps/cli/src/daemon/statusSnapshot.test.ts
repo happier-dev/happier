@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { StoredCredentials } from '@/persistence';
-import type { ActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 
 const {
     readCredentialsMock,
     readStoredCredentialsMock,
     readDaemonStateMock,
     resolveDaemonServiceInstallationSnapshotFromEnvMock,
-    resolveActiveServerAuthReadinessMock,
 } = vi.hoisted(() => ({
     readCredentialsMock: vi.fn(async () => null),
     readStoredCredentialsMock: vi.fn(
@@ -20,6 +19,7 @@ const {
         serviceLabel: string;
         // Optional on the persisted record, and the readiness fact is what separates a working
         // daemon from a live one that cannot serve a single machine RPC.
+        controlToken?: string;
         lastHeartbeatAt?: number;
         machineControlReady?: boolean;
     }>> => ({
@@ -34,27 +34,20 @@ const {
         installedPath: '/tmp/com.happier.cli.daemon.default.plist',
         label: 'com.happier.cli.daemon.default',
     })),
-    resolveActiveServerAuthReadinessMock: vi.fn(async (): Promise<ActiveServerAuthReadiness> => ({
-        credentials: null,
-        credentialState: 'missing' as const,
-        authenticated: false,
-        unusableReason: 'no-credentials' as const,
-        accountLabel: null,
-        machineId: null,
-        machineRegistrationState: 'no-local-id' as const,
-        machineRegistered: false,
-    })),
 }));
 
-vi.mock('@/configuration', () => ({
-    configuration: {
+vi.mock('@/configuration', async (importOriginal) => {
+    const { configuration } = await importOriginal<typeof import('@/configuration')>();
+    return { configuration: {
+        serversDir: configuration.serversDir,
+        settingsFile: configuration.settingsFile,
         activeServerId: 'cloud',
         serverUrl: 'http://127.0.0.1:53288',
         apiServerUrl: 'http://127.0.0.1:53288',
         publicServerUrl: 'http://127.0.0.1:53288',
         webappUrl: 'http://127.0.0.1:19364',
-    },
-}));
+    } };
+});
 
 vi.mock('@/persistence', () => ({
     readCredentials: () => readCredentialsMock(),
@@ -67,27 +60,15 @@ vi.mock('@/daemon/service/cli', () => ({
         resolveDaemonServiceInstallationSnapshotFromEnvMock(),
 }));
 
-vi.mock('@/auth/resolveActiveServerAuthReadiness', () => ({
-    resolveActiveServerAuthReadiness: () => resolveActiveServerAuthReadinessMock(),
-}));
-
 describe('readDaemonStatusSnapshot', () => {
-    afterEach(() => {
+    afterEach(async () => {
         readCredentialsMock.mockClear();
         readStoredCredentialsMock.mockClear();
         readDaemonStateMock.mockClear();
         resolveDaemonServiceInstallationSnapshotFromEnvMock.mockClear();
-        resolveActiveServerAuthReadinessMock.mockReset();
-        resolveActiveServerAuthReadinessMock.mockResolvedValue({
-            credentials: null,
-            credentialState: 'missing',
-            authenticated: false,
-            unusableReason: 'no-credentials',
-            accountLabel: null,
-            machineId: null,
-            machineRegistrationState: 'no-local-id',
-            machineRegistered: false,
-        });
+        await updateMachineRegistration(() => ({}));
+        readStoredCredentialsMock.mockReset();
+        vi.unstubAllGlobals();
         vi.resetModules();
     });
 
@@ -97,19 +78,8 @@ describe('readDaemonStatusSnapshot', () => {
             token: `header.${payload}.signature`,
             encryption: null,
         });
-        resolveActiveServerAuthReadinessMock.mockResolvedValueOnce({
-            credentials: {
-                token: `header.${payload}.signature`,
-                encryption: null,
-            },
-            credentialState: 'valid',
-            authenticated: true,
-            unusableReason: null,
-            accountLabel: 'alice',
-            machineId: 'machine-confirmed',
-            machineRegistrationState: 'server-confirmed',
-            machineRegistered: true,
-        });
+        await updateMachineRegistration(() => ({ machineId: 'machine-confirmed', confirmedByServer: true }));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'acct_status', username: 'alice' }), { status: 200 })));
 
         const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
 
@@ -123,25 +93,14 @@ describe('readDaemonStatusSnapshot', () => {
             machineRegistered: true,
             accountId: 'account-token-only',
         });
-        expect(resolveActiveServerAuthReadinessMock).toHaveBeenCalledOnce();
-        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+        expect(readStoredCredentialsMock).toHaveBeenCalledOnce();
         expect(readCredentialsMock).not.toHaveBeenCalled();
     });
 
     it('preserves unknown validation and local-only machine identity without declaring either ready', async () => {
-        resolveActiveServerAuthReadinessMock.mockResolvedValueOnce({
-            credentials: {
-                token: 'stored-token',
-                encryption: null,
-            },
-            credentialState: 'unknown',
-            authenticated: false,
-            unusableReason: null,
-            accountLabel: null,
-            machineId: 'machine-local',
-            machineRegistrationState: 'local-only',
-            machineRegistered: false,
-        });
+        readStoredCredentialsMock.mockResolvedValueOnce({ token: 'fixture-status', encryption: null });
+        await updateMachineRegistration(() => ({ machineId: 'machine-local', confirmedByServer: false }));
+        vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('connection refused'); }));
 
         const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
         const snapshot = await readDaemonStatusSnapshot();
@@ -156,7 +115,34 @@ describe('readDaemonStatusSnapshot', () => {
         });
     });
 
+    it.each(['unreachable', 'rejected', 'missing'] as const)('reports a confirmed Machine with %s sign-in accurately', async (state) => {
+        await updateMachineRegistration(() => ({ machineId: 'machine-confirmed', confirmedByServer: true }));
+        if (state !== 'missing') readStoredCredentialsMock.mockResolvedValueOnce({ token: 'fixture-status', encryption: null });
+        const fetch = vi.fn(async () => {
+            if (state === 'unreachable') throw new TypeError('connection refused');
+            return new Response('{}', { status: 401 });
+        });
+        vi.stubGlobal('fetch', fetch);
+        const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
+        const snapshot = await readDaemonStatusSnapshot();
+        expect(snapshot.auth).toMatchObject({
+            authenticated: false,
+            credentialState: state === 'unreachable' ? 'unknown' : state === 'rejected' ? 'invalid' : 'missing',
+            machineRegistrationState: 'server-confirmed', machineRegistered: true,
+            needsAuth: state !== 'unreachable',
+        });
+        expect(fetch).toHaveBeenCalledTimes(state === 'missing' ? 0 : 1);
+    });
+
     it('treats a matching running background-service owner as installed even when the filesystem probe lags', async () => {
+        readDaemonStateMock.mockResolvedValueOnce({
+            pid: process.pid,
+            httpPort: 53288,
+            startupSource: 'background-service',
+            serviceLabel: 'com.happier.cli.daemon.default',
+            controlToken: 'current-control-token',
+        });
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ status: 'ok' }))));
         const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
 
         const snapshot = await readDaemonStatusSnapshot();
@@ -170,7 +156,7 @@ describe('readDaemonStatusSnapshot', () => {
         });
     });
 
-    it('treats an EPERM signal probe as a live daemon owner', async () => {
+    it('reports process presence when the signal probe returns EPERM', async () => {
         const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number, signal?: NodeJS.Signals | number) => {
             if (pid === process.pid && signal === 0) {
                 throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
@@ -184,7 +170,7 @@ describe('readDaemonStatusSnapshot', () => {
             const snapshot = await readDaemonStatusSnapshot();
 
             expect(snapshot.daemon.running).toBe(true);
-            expect(snapshot.service.running).toBe(true);
+            expect(snapshot.service).toMatchObject({ installed: false, running: false });
         } finally {
             killSpy.mockRestore();
         }
@@ -214,23 +200,56 @@ describe('readDaemonStatusSnapshot', () => {
         expect(snapshot.daemon.healthy).toBe(false);
     });
 
-    it('reports a daemon that completed machine-control registration as healthy', async () => {
+    it('withholds readiness from a predecessor publication whose PID has been reused', async () => {
         readDaemonStateMock.mockResolvedValueOnce({
             pid: process.pid,
             httpPort: 53288,
             startupSource: 'background-service',
             serviceLabel: 'com.happier.cli.daemon.default',
-            lastHeartbeatAt: Date.now(),
+            controlToken: 'predecessor-control-token',
             machineControlReady: true,
         });
+        // The PID is live, but its predecessor's authenticated control endpoint is gone.
+        vi.stubGlobal('fetch', vi.fn(async () => {
+            throw new TypeError('connection refused', { cause: { code: 'ECONNREFUSED' } });
+        }));
 
         const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
 
         const snapshot = await readDaemonStatusSnapshot();
 
         expect(snapshot.daemon.running).toBe(true);
-        expect(snapshot.daemon.healthy).toBe(true);
+        expect(snapshot.daemon.healthy).toBeNull();
+        expect(snapshot.service).toMatchObject({ installed: false, running: false });
     });
+
+    it('checks authenticated daemon health while the platform service probe is pending', async () => {
+        readDaemonStateMock.mockResolvedValueOnce({
+            pid: process.pid,
+            httpPort: 53288,
+            startupSource: 'background-service',
+            serviceLabel: 'com.happier.cli.daemon.default',
+            controlToken: 'current-control-token',
+            lastHeartbeatAt: Date.now(),
+            machineControlReady: true,
+        });
+        const service = Promise.withResolvers<Awaited<ReturnType<typeof resolveDaemonServiceInstallationSnapshotFromEnvMock>>>();
+        resolveDaemonServiceInstallationSnapshotFromEnvMock.mockImplementationOnce(() => service.promise);
+        const ping = vi.fn(async () => Response.json({ status: 'ok' }));
+        vi.stubGlobal('fetch', ping);
+
+        const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
+        const status = readDaemonStatusSnapshot();
+        try {
+            await vi.waitFor(() => expect(resolveDaemonServiceInstallationSnapshotFromEnvMock).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(ping).toHaveBeenCalledOnce());
+        } finally {
+            service.resolve({ platform: 'darwin', installed: false,
+                installedPath: '/tmp/com.happier.cli.daemon.default.plist', label: 'com.happier.cli.daemon.default' });
+            await status;
+        }
+        expect((await status).daemon).toMatchObject({ running: true, healthy: true });
+    }, 120_000);
 
     // The inconclusive case must stay inconclusive. Two lanes in this program found the
     // opposite anti-pattern — an unknown observation acted on as a definite negative — so a

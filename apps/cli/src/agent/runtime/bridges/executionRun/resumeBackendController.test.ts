@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
+// The publication fixture imports fs; load it before replacing that OS boundary.
+const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
+  import('@/plugins/projection/registry/builtIn/locators.testkit')
+));
+
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
-import { resumeBackendControllerForResumableRun } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
+import { captureExecutionRunResumeMaterialization, resumeBackendControllerForResumableRun,
+  type ExecutionRunResumeMaterializationAuthority } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import { createTestExecutionRunHostRuntime } from './testkit/runtime';
 import { startExecutionRun } from './startExecutionRun';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -12,7 +18,6 @@ import { ExecutionRunConnectedServicesError } from './runtime/connectedServicesE
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
   return createBundledPluginPublicationFsFixture(actual);
 });
 
@@ -51,6 +56,7 @@ describe('resumeBackendControllerForResumableRun', () => {
     };
     const runs = new Map([[run.runId, run]]);
     const controllers = new Map();
+    const materializationAuthorities: ExecutionRunResumeMaterializationAuthority[] = [];
     const common = {
       runId: run.runId,
       run,
@@ -66,6 +72,11 @@ describe('resumeBackendControllerForResumableRun', () => {
           },
           provisionRuntime: async () => {
             provisionCount += 1;
+            const controller = controllers.get(run.runId);
+            const authority = captureExecutionRunResumeMaterialization({ runId: run.runId,
+              occurrenceId: controller.controllerOccurrenceId, controllers });
+            expect(authority).not.toBeNull();
+            if (authority) materializationAuthorities.push(authority);
             return { runtimeId: `runtime_${runtimeCount}` };
           },
         }).runtime;
@@ -93,6 +104,12 @@ describe('resumeBackendControllerForResumableRun', () => {
     expect(provisionCount).toBe(1);
     expect(controllers.get(run.runId)?.kind).toBe('backend');
     expect(runs.get(run.runId)?.error).toBeUndefined();
+    const authority = materializationAuthorities[0];
+    expect(captureExecutionRunResumeMaterialization({ runId: run.runId,
+      occurrenceId: authority.occurrenceId, controllers })).toBeNull();
+    expect(authority.isCurrent()).toBe(true);
+    controllers.get(run.runId)!.cancelled = true;
+    expect(authority.isCurrent()).toBe(false);
   });
 
   it('retires a provisioned runtime when the exact resume occurrence was stopped before provisioning settled', async () => {
@@ -221,10 +238,7 @@ describe('resumeBackendControllerForResumableRun', () => {
     };
     const runs = new Map([[run.runId, run]]);
     const controllers = new Map();
-    const budgetRegistry = new ExecutionBudgetRegistry({
-      maxConcurrentExecutionRuns: 1,
-      maxConcurrentOneShotTasks: null,
-    });
+    const budgetRegistry = new ExecutionBudgetRegistry();
 
     const resultPromise = resumeBackendControllerForResumableRun({
       runId: run.runId,
@@ -303,6 +317,10 @@ describe('resumeBackendControllerForResumableRun', () => {
       resumeFailureKind: 'permanent',
     });
 
+    const finishRun = vi.fn(async () => {});
+    const privateText = 'PRIVATE_RUN_RESUME_PROVIDER_BODY';
+    const failureCause = { code: 'provider_endpoint_unavailable', phase: 'thread_open', retryable: true,
+      requestId: 'native-resume-request', failureReason: 'unknown' } as const;
     const transientFailure = await resumeBackendControllerForResumableRun({
       ...common,
       runs: new Map([[run.runId, run]]),
@@ -310,15 +328,25 @@ describe('resumeBackendControllerForResumableRun', () => {
       createRuntime: () => createTestExecutionRunHostRuntime({
         readResumeSupport: async () => true,
         provisionRuntime: async () => {
-          throw new ExecutionRunConnectedServicesError('transport unavailable', 'connected_service_run_materialization_blocked');
+          throw Object.assign(new Error(privateText), { code: 'provider_endpoint_unavailable', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'provider_endpoint_unavailable', occurredAt: 1, sanitizedPreview: privateText,
+            failureCause: { ...failureCause, providerErrorMessage: privateText },
+          } });
         },
       }).runtime,
+      finishRun,
     });
     expect(transientFailure).toMatchObject({
       ok: false,
-      errorCode: 'execution_run_failed',
+      errorCode: 'provider_endpoint_unavailable',
       resumeFailureKind: 'indeterminate',
     });
+    expect(JSON.stringify(transientFailure)).not.toContain(privateText);
+    expect(finishRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({
+      error: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ failureCause: expect.objectContaining(failureCause) }) }),
+    }), expect.anything());
+    expect(JSON.stringify(finishRun.mock.calls)).not.toContain(privateText);
 
     const missingRuns = new Map([[run.runId, run]]);
     const missingControllers = new Map();

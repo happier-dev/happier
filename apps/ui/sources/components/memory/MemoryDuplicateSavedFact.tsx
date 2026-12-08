@@ -1,7 +1,7 @@
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
@@ -14,7 +14,9 @@ import { t } from '@/text';
 
 import type { DuplicateReview } from './MemoryDocumentBody';
 import { MemoryFactDetailSections } from './MemoryFactDetail';
+import { MemoryDocumentNotices } from './MemoryDocumentNotices';
 import { useMemoryDocument } from './useMemoryDocument';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * A duplicate review's look at one saved fact (C6 "Similar fact found"): the fact and its reason,
@@ -55,19 +57,18 @@ export function MemoryDuplicateSavedFact(
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
     <View testID={props.testID} style={styles.root}>
-      <Pressable
+      <HappierPressable
         testID={`${props.testID}.back`}
         accessibilityRole="button"
         accessibilityLabel={t('memoryContext.memory.duplicateBack')}
         onPress={props.onBack}
-        hitSlop={8}
         style={styles.back}
       >
         <Icon name="arrow-left" size={16} />
         <Text style={styles.backLabel}>
           {t('memoryContext.memory.duplicateBack')}
         </Text>
-      </Pressable>
+      </HappierPressable>
       {/* The saved words lead, as on the fact's own page; the reviewed text shows while it is read. */}
       <Text style={styles.title} accessibilityRole="header" selectable>
         {fact?.text ?? candidate?.text ?? ''}
@@ -83,7 +84,7 @@ export function MemoryDuplicateSavedFact(
           onOpenSession={props.onOpenSession}
           onOpenDiscussion={props.onOpenDiscussion}
         />
-      ) : document.status === 'loading' ? (
+      ) : document.status === 'loading' || document.status === 'refreshing' ? (
         <ItemLoadStateRows
           testID={`${props.testID}.loading`}
           state={{ kind: 'loading' }}
@@ -91,7 +92,22 @@ export function MemoryDuplicateSavedFact(
           lines={1}
           accessibilityLabel={t('common.loading')}
         />
-      ) : (
+      ) : document.status === 'unavailable' ? (
+        <MemoryDocumentNotices
+          testID={props.testID}
+          offline={false}
+          since={null}
+          source={document}
+          notice={null}
+        />
+      ) : document.status === 'locked' || document.status === 'invalid' ? (
+        <SurfaceStateCard
+          testID={`${props.testID}.${document.status}`}
+          size="line"
+          kind="error"
+          title={t(document.status === 'locked' ? 'memoryContext.memory.locked' : 'memoryContext.memory.invalid')}
+        />
+      ) : document.status === 'ready' || document.status === 'not_found' ? (
         // The fact changed or left since the review: say so; Back and saving still decide against the review.
         <SurfaceStateCard
           testID={`${props.testID}.missing`}
@@ -99,7 +115,7 @@ export function MemoryDuplicateSavedFact(
           kind="error"
           title={t('memoryContext.memory.duplicateSavedFactGone')}
         />
-      )}
+      ) : null}
     </View>
     </ListPresentationProvider>
   );

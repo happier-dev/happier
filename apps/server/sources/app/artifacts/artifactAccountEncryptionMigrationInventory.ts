@@ -4,6 +4,7 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { qualifyPluginArtifactAccountEncryptionMigrationInTx } from '@/app/plugins/availability/operations';
 import { artifactClassificationFromRelations } from './artifactClassification';
 import { readArtifactAccountEncryptionMigrationRowsInTx } from './artifactWriteService';
+import { projectArtifactPublicAudience } from './artifactAccessService';
 import { openArtifactStoredContentPair, openArtifactStoredContentBytes, openArtifactProvenanceBytes, artifactStoredProvenanceMatchesAccountMode } from './artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
 
@@ -44,11 +45,14 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
             : await qualifyPluginArtifactAccountEncryptionMigrationInTx({ tx: params.tx, accountId: params.accountId,
                 artifactId: row.id, uiRelease: row.pluginUiArtifact?.release ?? null, packageRelease: row.packageAssetRelease, envelopes });
         if (!ownership) return null;
-        items.push({ id: row.id, ownership, header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
+        items.push({ id: row.id, ownership, publicAudience: projectArtifactPublicAudience(row.publicShare ?? null, row.signedInLink != null),
+            header: Buffer.from(opened.header).toString('base64'), headerVersion: row.headerVersion,
             body: Buffer.from(opened.body).toString('base64'), bodyVersion: row.bodyVersion,
             dataEncryptionKey: Buffer.from(row.dataEncryptionKey).toString('base64'), revisions,
             provenance: provenance ? privacyKit.encodeBase64(provenance) : null,
-            provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ? privacyKit.encodeBase64(new Uint8Array(row.provenanceDataEncryptionKey)) : null });
+            provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ? privacyKit.encodeBase64(new Uint8Array(row.provenanceDataEncryptionKey)) : null,
+            ...(row.reviewGraph ? { reviewGraph: row.reviewGraph } : {}),
+            ...(row.actionTriggerDefinitions ? { actionTriggerDefinitions: row.actionTriggerDefinitions } : {}) });
     }
     return { ownerAccountId: params.accountId, encryptionMode: mode.mode, items,
         nextCursor: census.length > params.limit ? items.at(-1)!.id : null };

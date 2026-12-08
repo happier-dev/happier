@@ -1,5 +1,7 @@
+import { SessionIdSchema } from '../../idsV1.js';
+import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../../control/runtimeIssueV1.js';
 
 import {
@@ -8,6 +10,38 @@ import {
   ConnectedServiceQuotaRecoveryCreditsV1Schema,
 } from '../../../connect/connectedServiceSchemas.js';
 import { ConnectedAccountServiceKeyIngressSchema } from '../../../connect/connectedServiceBindings.js';
+import { MultiProviderPoolRecoveryV1Schema } from '../../../connect/multiProviderPoolV1.js';
+
+export const SESSION_USAGE_LIMIT_WAITS_PATH_V1 = '/v1/sessions/usage-limit-waits';
+
+const UsageLimitWaitDueAtV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+const UsageLimitArmedV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('armed'),
+  dueAtMs: z.nullable(UsageLimitWaitDueAtV1Schema),
+}));
+const UsageLimitClearedV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('cleared'),
+  dueAtMs: z.null(),
+}));
+export const SessionUsageLimitWaitStateV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  UsageLimitArmedV1Schema, UsageLimitClearedV1Schema,
+]));
+export type SessionUsageLimitWaitStateV1 = z.infer<typeof SessionUsageLimitWaitStateV1Schema>;
+
+const usageLimitWaitIdentityV1 = () => ({
+  sessionId: asProtocolZod(SessionIdSchema),
+  intentRevision: z.number().check(z.int(), z.nonnegative()),
+});
+export const SessionUsageLimitWaitV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ ...UsageLimitArmedV1Schema.shape, ...usageLimitWaitIdentityV1() }),
+  z.strictObject({ ...UsageLimitClearedV1Schema.shape, ...usageLimitWaitIdentityV1() }),
+]));
+export type SessionUsageLimitWaitV1 = z.infer<typeof SessionUsageLimitWaitV1Schema>;
+
+export const SessionUsageLimitWaitPageV1Schema = lazyZodSchema(() => z.strictObject({
+  waits: z.array(SessionUsageLimitWaitV1Schema),
+  nextCursor: z.nullable(asProtocolZod(SessionIdSchema)),
+}));
 
 export const SESSION_USAGE_LIMIT_RECOVERY_STATE_FIELD_ID = 'runtime.usageLimitRecovery' as const;
 export const SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY = 'sessionUsageLimitRecoveryV1' as const;
@@ -67,6 +101,7 @@ export const SessionUsageLimitRecoveryV1Schema = lazyZodSchema(() => z.strictObj
     lastProbeError: z.nullable(z.string().check(z.trim(), z.minLength(1))),
     selectedAuth: SessionUsageLimitRecoveryAuthSelectionV1Schema,
     recoveryCredits: z.optional(ConnectedServiceQuotaRecoveryCreditsV1Schema),
+    multiProviderPoolRecoveryV1: z.optional(MultiProviderPoolRecoveryV1Schema),
   }));
 export type SessionUsageLimitRecoveryV1 = z.infer<typeof SessionUsageLimitRecoveryV1Schema>;
 

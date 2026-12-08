@@ -1,7 +1,11 @@
+import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
+import { deleteSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
+import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { applySessionArchiveTransitionToManagerInTx } from "@/app/session/follow/sessionManagerService";
+import { applySessionArchiveWaitingTurnsInTx } from '@/app/session/sessionWriteService';
 import type { Tx } from "@/storage/inTx";
-import { admitSessionLifecycleAutomationRunsTx } from "@/app/automations/automationSessionLifecycleAdmission";
+import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelections } from "@/app/automations/automationSessionLifecycleAdmission";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 
@@ -14,10 +18,25 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
     meaningfulActivityAt?: Date;
     /** The HTTP owner has already verified this exact Run's Machine publisher. */
     originRunId?: string;
+    presetPoolSelections?: SessionLifecyclePoolSelections;
 }>) {
+    if (params.wasArchived === (params.archivedAt !== null) && params.meaningfulActivityAt === undefined) {
+        return {
+            session: await params.tx.session.findUniqueOrThrow({ where: { id: params.sessionId } }).then(decodeSessionStoredContent),
+            didWrite: false as const,
+        };
+    }
     await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId], [], {
         includeLifecyclePublications: !params.wasArchived && params.archivedAt !== null,
     });
+    if (!params.wasArchived && params.archivedAt !== null) {
+        const { accountId } = await params.tx.session.findUniqueOrThrow({
+            where: { id: params.sessionId }, select: { accountId: true },
+        });
+        await applySessionArchiveWaitingTurnsInTx({
+            tx: params.tx, sessionId: params.sessionId, ownerAccountId: accountId, archivedAt: params.archivedAt,
+        });
+    }
     const session = await params.tx.session.update({
         where: { id: params.sessionId },
         data: {
@@ -26,7 +45,7 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
                 ? { meaningfulActivityAt: params.meaningfulActivityAt }
                 : {}),
         },
-    });
+    }).then(decodeSessionStoredContent);
     await applySessionArchiveTransitionToFollowsInTx({
         tx: params.tx,
         sessionId: params.sessionId,
@@ -36,11 +55,18 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
     await applySessionArchiveTransitionToManagerInTx(params.tx, {
         sessionId: params.sessionId, wasArchived: params.wasArchived, isArchived: params.archivedAt !== null,
     });
+    if (params.wasArchived !== (params.archivedAt !== null)) {
+        await applyManagedCreationScopeEndInTx(params.tx, { managedId: session.managedCreationId, accountId: session.accountId,
+            source: { kind: 'session', sessionId: session.id }, endedAt: params.archivedAt?.getTime() ?? null });
+    }
     if (!params.wasArchived && params.archivedAt !== null) {
+        await deleteSessionSecretGrantsInTx(params.tx, params.sessionId);
         await publishSessionProviderBrokerConsumersChangedInTx(params.tx, params.sessionId);
         await admitSessionLifecycleAutomationRunsTx({
             tx: params.tx,
             accountId: session.accountId,
+            sourceSession: session, recipientAccountIds: [session.accountId],
+            presetPoolSelections: params.presetPoolSelections,
             occurrence: {
                 v: 1, kind: "sessionLifecycle", event: "sessionArchived",
                 sourceSessionId: session.id, occurredAt: params.archivedAt.getTime(),
@@ -48,5 +74,5 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
             },
         });
     }
-    return session;
+    return { session, didWrite: true as const };
 }

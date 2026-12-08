@@ -4,22 +4,38 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { normalizePluginUiDestinationBindingV1, PluginUiDestinationBindingV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginUiProjection, normalizePluginInstalledUiDeclarations, createPluginUiProjectedActionResolver, type PluginUiInstalledPackageProjection } from '@/sync/domains/plugins/ui/projection';
-import type { PluginProjectedActionV2 } from '@happier-dev/protocol';
+import type { PluginProjectedActionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { mergeInstalledPluginUiProjections, readPluginUiContributionSupplies, unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createDeferred, createMachineFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { DaemonPluginUiTargetedContributionsReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+    DaemonContributionRegistryProjectionDescribeRequestSchema,
+    DaemonContributionRegistryProjectionDescribeResponseSchema,
+    DaemonPluginUiTargetedContributionsReadResponseSchema,
+    PluginDeclaredUiEntryV1Schema,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import * as machineRpcBoundary from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
 import { useMountedTargetedContributions } from './mountedTargetedContributions';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import {
+    PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityIntentsListActionInputV1Schema,
+    PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAvailabilityMaterializationsReadActionInputV1Schema,
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+    PluginMachineMaterializationV1Schema,
+} from '@happier-dev/protocol/plugins/availability';
+import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
+import { isPluginSurfaceMachineBound, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -33,6 +49,7 @@ import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/mach
 import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { readPluginMachineExecutionLastUsedTarget, setPluginMachineExecutionOriginPreference } from '@/sync/domains/machines/administration/selectionPreferences';
 import { clearMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { widgetProjectionEntry, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -46,6 +63,214 @@ vi.mock('socket.io-client', async (importOriginal) => {
 
 describe('plugin surface execution requirement', () => {
     afterEach(async () => { await standardCleanup(); });
+
+    it('keeps the mounted wrapper quiet for unrelated Availability and cursor-only publications', async () => {
+        const scope = { serverId: 'surface-keyed-server', accountId: 'surface-keyed-account' };
+        storage.setState({ profileScope: scope, settingsScope: scope });
+        const materialization = { serverIdentityId: 'srv_fixture', machineId: 'machine-a', materializationId: 'surface-keyed',
+            pluginId: 'example.surface-keyed', version: '1.0.0', sourceClass: 'localPath' as const, portableRelease: false,
+            uiArtifacts: [], enabled: true, trustState: 'trusted' as const, observedAt: 1 };
+        const other = { ...materialization, pluginId: 'example.other', materializationId: 'surface-other' };
+        const snapshot = { availabilityCursor: 1, intentReads: [], snapshots: [], materializations: [materialization, other] };
+        replacePluginAccountAvailabilityProjection({ scope, snapshot });
+        let renders = 0;
+        const hook = await renderHook(() => {
+            renders++;
+            return usePluginSurfaceExecutionOrigin({ pluginId: materialization.pluginId,
+                projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: false });
+        });
+        try {
+            await flushHookEffects();
+            const settledRenders = renders;
+            for (let cursor = 2; cursor <= 5; cursor++) {
+                await act(async () => replacePluginAccountAvailabilityProjection({ scope, snapshot: { ...snapshot,
+                    availabilityCursor: cursor,
+                    materializations: [{ ...materialization, observedAt: cursor }, { ...other, enabled: cursor % 2 === 0 }],
+                } }));
+                expect(renders - settledRenders).toBe(0);
+            }
+            await act(async () => replacePluginAccountAvailabilityProjection({ scope, snapshot: { ...snapshot,
+                availabilityCursor: 6, materializations: [{ ...materialization, enabled: false }, other],
+            } }));
+            expect(renders).toBeGreaterThan(settledRenders);
+            expect(hook.getCurrent().selection).toBeDefined();
+        } finally {
+            await hook.unmount();
+            clearPluginAccountAvailabilityProjection();
+        }
+    });
+
+    it('keeps an unresolved candidate list pending until the Machine inventory settles', async () => {
+        const serverIdentityId = 'srv_surface_pending';
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://surface-pending.example.test',
+            serverIdentityId, accountId: 'account-surface-pending', credentials: { token: `e30.${Buffer.from(JSON.stringify({
+                sub: 'account-surface-pending', provenance: { v: 1, kind: 'account', authority: 'present_user' }, tokenEpoch: 0,
+            })).toString('base64url')}.signature` }, request: async url => new URL(String(url)).pathname === '/v1/machines'
+                ? Response.json({ machines: [] }) : null });
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
+        const materialization = { serverIdentityId, machineId: 'pending-source', materializationId: 'pending-installation',
+            pluginId: 'acme.surface-pending', version: '1.0.0', sourceClass: 'registryPackage' as const, portableRelease: true,
+            enabled: true, trustState: 'trusted' as const, observedAt: 1, uiArtifacts: [] };
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+            availabilityCursor: 1, intentReads: [], materializations: [materialization], snapshots: [],
+        } });
+        storage.setState({ machines: {}, machineListByServerId: {},
+            machineListStatusByServerId: { [connection.home.id]: 'loading', [serverIdentityId]: 'loading' } });
+        const hook = await renderHook(() => usePluginSurfaceExecutionOrigin({ pluginId: materialization.pluginId,
+            projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false }));
+        try {
+            // Publish after cold restoration's census turn, through the real inventory owner.
+            await act(async () => storage.setState({ machines: {}, machineListByServerId: {},
+                machineListStatusByServerId: { [connection.home.id]: 'loading', [serverIdentityId]: 'loading' } }));
+            expect(hook.getCurrent().selection.candidates).toHaveLength(1);
+            expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'unavailable', reasons: ['unknown'] });
+            expect(hook.getCurrent().selection.loading).toBe(true);
+            expect(hook.getCurrent().loading).toBe(true);
+            expect(hook.getCurrent().selection.canExecute).toBe(false);
+            await act(async () => storage.setState({ machineListByServerId: { [connection.home.id]: [], [serverIdentityId]: [] },
+                machineListStatusByServerId: { [connection.home.id]: 'idle', [serverIdentityId]: 'idle' } }));
+            expect(hook.getCurrent().selection.loading).toBe(false);
+            expect(hook.getCurrent().loading).toBe(false);
+            expect(hook.getCurrent().selection.canExecute).toBe(false);
+        } finally {
+            await hook.unmount();
+            clearPluginAccountAvailabilityProjection();
+        }
+    });
+
+    it.each(['present', 'missing', 'undiscovered'] as const)('reconciles %s Machine inventory on surface Retry', async scenario => {
+        const accountId = `surface-retry-${scenario}`;
+        const serverIdentityId = `srv_surface_retry_${scenario}`;
+        const pluginId = 'acme.surface-retry';
+        const siblingPluginId = 'acme.settled-surface';
+        const machineId = 'retry-candidate';
+        const hasCandidate = scenario !== 'undiscovered';
+        const candidate = createPlainMachineRowFixture({ id: machineId, accountId });
+        const otherRows = Array.from({ length: scenario === 'present' ? 685 : 1 }, (_, index) =>
+            createPlainMachineRowFixture({ id: `unrelated-${index}`, accountId }));
+        let rows = hasCandidate ? [candidate, ...otherRows] : otherRows;
+        const requests: Array<{ method: string; path: string; machineIds?: readonly string[] }> = [];
+        const availabilityReads: { path: string; pluginIds?: readonly string[] }[] = [];
+        const materialization = PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId, machineId, materializationId: 'retry-installation', pluginId,
+            version: '1.0.0', sourceClass: 'localPath', portableRelease: false, enabled: true,
+            trustState: 'trusted', observedAt: 1, uiArtifacts: [],
+        });
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://${accountId}.test`,
+            serverIdentityId, accountId, accountMode: 'plain' }], route: ({ method, path, body }) => {
+            if (path === '/v1/machines') {
+                requests.push({ method, path });
+                return Response.json(rows);
+            }
+            if (path === '/v1/machines/read-batch') {
+                requests.push({ method, path, machineIds: MachineReadBatchRequestV1Schema.parse(body).machineIds });
+                return createMachineReadBatchResponseFixture(body, id => rows.find(row => row.id === id) ?? null);
+            }
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                const { pluginIds } = PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(body);
+                availabilityReads.push({ path, pluginIds });
+                return Response.json(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 1,
+                    snapshots: hasCandidate ? [{ serverIdentityId, machineId,
+                        materializations: !pluginIds || pluginIds.includes(pluginId) ? [materialization] : [] }] : [] }));
+            }
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+                availabilityReads.push({ path, pluginIds });
+                const ids = pluginIds ?? [siblingPluginId, pluginId];
+                return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                    availabilityCursor: 1, pluginIds: ids, failedPluginIds: [],
+                    intentReads: ids.map(id => ({ pluginId: id, response: {
+                        availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+                        release: null, packageAssets: [], uiArtifacts: [],
+                    } })),
+                }));
+            }
+            return undefined;
+        } });
+        try {
+            const serverId = home.homes.home!.id;
+            const inventory = () => storage.getState().machineRecordsByServerId[serverId];
+            await waitForHomeGovernance(() => expect(inventory()?.[rows[0]!.id]).toBeDefined());
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshPluginAccountAvailability();
+            const hook = await renderHook(() => {
+                const primary = usePluginSurfaceExecutionOrigin({
+                    pluginId, projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false,
+                });
+                usePluginSurfaceExecutionOrigin({
+                    pluginId: siblingPluginId, projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false,
+                });
+                return primary;
+            });
+            try {
+                await flushHookEffects();
+                expect(hook.getCurrent().selection.candidates).toHaveLength(hasCandidate ? 1 : 0);
+                const retainedOther = inventory()?.['unrelated-0'];
+                availabilityReads.length = 0;
+                requests.length = 0;
+                rows = scenario === 'missing' ? otherRows : [{ ...candidate, metadataVersion: 2 }, ...otherRows];
+                await act(async () => hook.getCurrent().retry());
+                expect(requests).toEqual([
+                    ...(hasCandidate ? [{ method: 'POST', path: '/v1/machines/read-batch', machineIds: [machineId] }] : []),
+                    ...(scenario !== 'present' ? [{ method: 'GET', path: '/v1/machines' }] : []),
+                ]);
+
+                expect(inventory()?.['unrelated-0']).toBe(retainedOther);
+                if (scenario === 'missing') {
+                    expect(inventory()?.[machineId]).toBeUndefined();
+                    expect(hook.getCurrent().selection.canExecute).toBe(false);
+                } else {
+                    expect(inventory()?.[machineId]?.metadataVersion).toBe(2);
+                }
+                expect(availabilityReads).toEqual(expect.arrayContaining([
+                    { path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], pluginIds: [pluginId] },
+                    { path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], pluginIds: [pluginId] },
+                ]));
+                expect(availabilityReads).toHaveLength(2);
+            } finally {
+                await hook.unmount();
+            }
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it('publishes the mounted placement’s exact current supplier when the daemon adds Resource capability', () => {
+        const pluginId = 'acme.mounted-supply';
+        const serverIdentityId = 'srv_mounted_supply';
+        const machineId = 'mounted-supply-machine';
+        const occurrenceId = 'mounted-supply-occurrence';
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'mounted-supply-root' };
+        const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId,
+            sourceRef: { machineId, pluginId, sourceCustody } });
+        const widget = { pluginId, localId: 'home', target: 'app' as const, occurrenceId };
+        const { occurrenceId: _occurrenceId, ...declarationFields } = widgetProjectionEntry(widget);
+        const entry = PluginDeclaredUiEntryV1Schema.parse(declarationFields);
+        const declaration = normalizePluginInstalledUiDeclarations({ [entry.id]: entry }, 'web', {
+            id: pluginId, displayName: 'Mounted surface', enabled: true,
+            source: { kind: 'bundled', locator: `app-bundle:${pluginId}` },
+        });
+        const runtime = widgetProjectionOf([{ ...widget, executionOrigin }], {
+            [pluginId]: { id: pluginId, displayName: 'Mounted surface', enabled: true, version: '1.0.0', occurrenceId,
+                executionOrigin, sourceCustody, source: { kind: 'localPath', locator: sourceCustody.registeredRootId },
+                executionTarget: { default: 'installation' } },
+        });
+        const resourceCapability = { readable: true, dynamic: false };
+        const daemonProjection = { ...runtime, surfacePlacementsById: {
+            [entry.id]: { ...runtime.surfacePlacementsById[entry.id]!, runtime: { resourceCapability } },
+        } };
+        const publish = (projection: typeof runtime | null) => unionPluginUiProjections([{
+            machineId, serverId: 'mounted-supply-home', serverIdentityId, phase: 'current', interactionEnabled: true, projection,
+        }], new Map([[pluginId, executionOrigin]])).pluginUiProjection;
+        const mounted = publish(daemonProjection);
+        const currentSupply = { occurrenceId, executionOrigin, resourceCapability, phase: 'current', interactionEnabled: true };
+        expect(readPluginUiContributionSupplies(mounted?.surfacePlacementsById[entry.id]))
+            .toMatchObject([currentSupply]);
+
+        const committed = publish(mergeInstalledPluginUiProjections([declaration], daemonProjection));
+        expect(readPluginUiContributionSupplies(committed?.surfacePlacementsById[entry.id]))
+            .toMatchObject([currentSupply]);
+    });
 
     it('binds through real Account and machine owners and rejects a replaced occurrence before rerender', async () => {
         const census = ['machine-source', 'machine-other-source'].map(id => createPlainMachineRowFixture({
@@ -77,8 +302,8 @@ describe('plugin surface execution requirement', () => {
             sourceRef: { machineId, pluginId, sourceCustody } });
         const project = (occurrenceId: string, generation: number, phase: 'current' | 'establishing' | 'unavailable' = 'current',
             unavailableReasonCode?: string) => {
-            const model = normalizePluginUiProjection({ v: 2, generation, agentsById: {}, actionsById: {}, toolsById: {},
-                commandsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+            const model = normalizePluginUiProjection({ v: 2, generation, agentsById: {}, actionsById: {}, 
+                resourcesById: {}, settingsById: {}, diagnostics: [],
                 installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Source surface', version: '1.0.0',
                     enabled: true, source: { kind: 'localPath', locator: 'surface-source-root' }, occurrenceId, sourceCustody, executionOrigin,
                     declaresContributionPoints: true,
@@ -118,7 +343,7 @@ describe('plugin surface execution requirement', () => {
         storage.setState({ profileScope: scope, settingsScope: scope, isDataReady: true,
             machines: { [machineId]: machine }, machineListByServerId: { [connection.home.id]: [machine] },
             machineListStatusByServerId: { [connection.home.id]: 'idle', srv_surface_source: 'idle' },
-            settings: { ...storage.getState().settings, machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} } } });
+            settings: { ...storage.getState().settings } });
         function Wrapper({ children }: React.PropsWithChildren) {
             return React.createElement(AppShellPluginUiProjectionValueProvider, { value: {
                 pluginUiProjection: committedProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
@@ -225,6 +450,17 @@ describe('plugin surface execution requirement', () => {
             const targetedReply = createDeferred<unknown>();
             const targetSignals: AbortSignal[] = [];
             const transport = vi.spyOn(machineRpcBoundary, 'machineRpcWithServerScope').mockImplementation(async request => {
+                if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                    const selection = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(request.payload);
+                    expect(selection).toMatchObject({ selection: 'mountedActions',
+                        callers: [{ pluginId, occurrenceId: 'occurrence-a', sourceCustody }], actions: [] });
+                    return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+                        projection: { v: 2, generation: 1, installedPackagesById: {
+                            [pluginId]: { id: pluginId, displayName: 'Source surface', version: '1.0.0', enabled: true,
+                                source: { kind: 'localPath', locator: 'surface-source-root' },
+                                occurrenceId: 'occurrence-a', sourceCustody, executionOrigin },
+                        } } });
+                }
                 if (request.method !== RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ || !request.signal) {
                     throw new Error('The diagnostic expects only a signal-bound targeted Machine read');
                 }
@@ -368,6 +604,16 @@ describe('plugin surface execution requirement', () => {
             expect(hook.getCurrent().selection.canExecute).toBe(false);
             expect(hook.getCurrent().isExecutionOriginCurrent()).toBe(false);
             expect(hook.getCurrent().selectedSupply).toBe(mounted.selectedSupply);
+            // Offline settles the Run-on chip and body even while Account
+            // availability has not returned. No daemon read can finish offline.
+            committedProjection = projectionForRender = project('occurrence-a', 1, 'establishing');
+            pageEntryForRender = projectionForRender.surfacePlacementsById[entryId];
+            await hook.rerender();
+            expect(hook.getCurrent().selection.state).toMatchObject({ kind: 'unavailable', reasons: ['offline'] });
+            expect(hook.getCurrent().selection.loading).toBe(false);
+            expect(hook.getCurrent().loading).toBe(false);
+            committedProjection = projectionForRender = initialProjection;
+            pageEntryForRender = initialProjection.surfacePlacementsById[entryId];
             await act(async () => { storage.setState({ machines: { [machineId]: machine },
                 machineListByServerId: { [connection.home.id]: [machine] } }); });
             await hook.rerender();
@@ -412,8 +658,9 @@ describe('plugin surface execution requirement', () => {
             await act(async () => storage.setState({ settings: { ...storage.getState().settings,
                 machineAdministrationTargetsLocalV1: {} } }));
             const savedPreferences = { v: 1 as const, pluginExecutionOriginsByPluginId: { [pluginId]: savedOtherOrigin } };
+            const retiredAccountSettings = { machineAdministrationSelectionsV1: savedPreferences };
             await act(async () => storage.setState({ settingsVersion: 1, settings: { ...storage.getState().settings,
-                machineAdministrationSelectionsV1: savedPreferences } }));
+                ...retiredAccountSettings } }));
             let contextualMachineId = machineId;
             const contextual = await renderHook(() => usePluginSurfaceExecutionOrigin({ pluginId, projection: multiProjection,
                 entry: pageEntry, enabled: true, contextualTarget: { serverIdentityId: 'srv_surface_source', machineId: contextualMachineId } }), { wrapper: ContextualWrapper });
@@ -439,7 +686,7 @@ describe('plugin surface execution requirement', () => {
                 JSON.stringify({ state: contextual.getCurrent().selection.state, canExecute: contextual.getCurrent().selection.canExecute,
                     lifetimeCurrent: lifetime.isCurrent(), scope, settingsScope: storage.getState().settingsScope,
                     machines: storage.getState().machines })).toBe(otherMachineId);
-            expect(storage.getState().settings.machineAdministrationSelectionsV1).toBe(savedPreferences);
+            expect(storage.getState().settings).toMatchObject(retiredAccountSettings);
             expect(await invoke('plugins.execution_origin.set', { pluginId, contextualTarget,
                 origin: { ...savedOtherOrigin, sourceRef: { ...savedOtherOrigin.sourceRef, machineId: 'absent' } } })).toEqual({ status: 'unavailable' });
             await act(async () => { expect(await invoke('plugins.execution_origin.clear', { pluginId, contextualTarget })).toEqual({ status: 'applied' }); });
@@ -451,16 +698,19 @@ describe('plugin surface execution requirement', () => {
                 machineListByServerId: { [connection.home.id]: [machine, otherMachine] } }); });
             await act(async () => { expect(await contextual.getCurrent().selection.selectOrigin(savedOtherOrigin)).toMatchObject({ status: 'applied' }); });
             expect(contextual.getCurrent().selection.resolveExecutionOrigin()?.machineTarget.target.machineId).toBe(otherMachineId);
-            expect(storage.getState().settings.machineAdministrationSelectionsV1).toBe(savedPreferences);
+            expect(storage.getState().settings).toMatchObject(retiredAccountSettings);
             await act(async () => { await contextual.getCurrent().selection.clearOrigin(); });
             expect(contextual.getCurrent().selectedSupply?.machineId).toBe(machineId);
             const stalePicker = contextual.getCurrent().selection.selectOrigin;
             contextualMachineId = otherMachineId;
             await contextual.rerender();
+            expect(await invoke('plugins.execution_origin.list', { pluginId, contextualTarget })).toEqual({ status: 'unavailable',
+                reason: { code: 'contextual_target_unavailable', phase: 'selection', retryable: false } });
             expect(await invoke('plugins.execution_origin.clear', { pluginId, contextualTarget })).toEqual({ status: 'unavailable' });
             expect(await stalePicker(savedOtherOrigin)).toEqual({ status: 'unavailable' });
             await act(async () => { storage.setState({ settingsScope: { ...scope, accountId: 'other-account' } }); });
-            expect(await invoke('plugins.execution_origin.list', { pluginId, contextual: true })).toEqual({ status: 'unavailable' });
+            expect(await invoke('plugins.execution_origin.list', { pluginId, contextual: true })).toEqual({ status: 'unavailable',
+                reason: { code: 'account_scope_unavailable', phase: 'selection', retryable: false } });
             await act(async () => { storage.setState({ settingsScope: scope }); });
             await contextual.unmount();
             expect(await invoke('plugins.execution_origin.set', { pluginId, contextualTarget, origin: savedOtherOrigin })).toEqual({ status: 'unavailable' });
@@ -468,7 +718,7 @@ describe('plugin surface execution requirement', () => {
             await act(async () => {
                 clearMachineAdministrationTargetObservation(scope, `plugin.lastRunOn:${pluginId}`);
                 storage.setState({ settings: { ...storage.getState().settings,
-                    machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} } } });
+                    ...{ machineAdministrationSelectionsV1: { v: 1, pluginExecutionOriginsByPluginId: {} } } } });
             });
             committedProjection = initialProjection;
             await hook.rerender();
@@ -543,6 +793,61 @@ describe('plugin surface execution requirement', () => {
             projection: { ...projection, installedPackagesById: { [installed.id]: { ...installed,
                 declaredExecution: { daemonActions: false, contributionPoints: true } } } },
             surface: { renderer: { ...surface.renderer, requiredHostMethods: ['context'] } } })).toBe(true);
+    });
+    it('presents the bundled Environment Workbench before the Home selects its Action carrier', () => {
+        const pluginId = 'happier.database';
+        const installed = { id: pluginId, displayName: 'Database', enabled: true,
+            source: { kind: 'bundled', locator: 'app-bundle:happier.database' },
+            declaredExecution: { daemonActions: true, contributionPoints: false } } satisfies PluginUiInstalledPackageProjection;
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [pluginId]: installed } };
+        const surface = {
+            pluginId,
+            binding: { targetKind: 'deploymentEnvironment', destination: { pluginId, localId: 'database-environment-workbench' } },
+            renderer: { kind: 'reactNative', contributionId: 'database-workbench-native', requiredHostMethods: ['executeAction', 'actionControl'] },
+            hostAccountOrigin: { accountId: 'guest', serverId: 'home', custodyId: 'database-bundled',
+                sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-database-workbench' } } },
+        };
+        expect(readPluginSurfaceMachineDemand({ pluginId, projection, surface })).toBe('none');
+        expect(readPluginSurfaceMachineDemand({ pluginId, projection,
+            surface: { ...surface, binding: { ...surface.binding, targetKind: 'app' } } })).toBe('actions');
+    });
+
+    it('recognizes daemon-projected declaresDaemonActions when actionsById is stripped (warm cache)', () => {
+        const surface = { renderer: { kind: 'reactNative', contributionId: 'tickets', requiredHostMethods: ['context', 'executeAction'] } };
+        const installed = { id: 'fixture.other-external-tickets', displayName: 'Other Tickets', enabled: true,
+            source: { kind: 'localPath', locator: '/tmp/other-tickets' },
+            declaresContributionPoints: false,
+            declaresDaemonActions: true } satisfies PluginUiInstalledPackageProjection;
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [installed.id]: installed } };
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection, surface })).toBe('actions');
+        expect(isPluginSurfaceMachineBound({ pluginId: installed.id, projection, surface })).toBe(true);
+        expect(readPluginSurfaceMachineDemand({
+            pluginId: installed.id,
+            projection: { ...projection, installedPackagesById: { [installed.id]: { ...installed, declaresDaemonActions: false } } },
+            surface,
+        })).toBe('none');
+    });
+    it('tells a surface that reads its own data on a Machine from one bound only by its plugin\'s Actions or contributed sources', () => {
+        // Triage's My tasks: Account Actions and contributed task sources; its plugin also has daemon Actions.
+        const surface = { renderer: { kind: 'hostedHtml', contributionId: 'tasks', requiredHostMethods: ['executeAction', 'openSurface'] } };
+        const installed = { id: 'acme.tasks', displayName: 'Tasks', enabled: true,
+            source: { kind: 'bundled', locator: 'app-bundle:acme.tasks' },
+            declaredExecution: { daemonActions: false, contributionPoints: true } } satisfies PluginUiInstalledPackageProjection;
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { [installed.id]: installed } };
+        const withDaemonActions = { ...projection, installedPackagesById: {
+            [installed.id]: { ...installed, declaredExecution: { daemonActions: true, contributionPoints: true } } } };
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection, surface })).toBe('contributionPoints');
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection: withDaemonActions, surface })).toBe('actions');
+        // Still Machine-bound: contributed sources and daemon Actions run on the selected Machine.
+        expect(isPluginSurfaceMachineBound({ pluginId: installed.id, projection: withDaemonActions, surface })).toBe(true);
+        // Channels' Home widget: it declares the Resources it reads, before any supplier grants the capability.
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection: withDaemonActions,
+            surface: { ...surface, resources: [{ pluginId: installed.id, localId: 'bindings-v1' }] } })).toBe('data');
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection,
+            surface: { ...surface, runtime: { resourceCapability: { readable: true, dynamic: false } } } })).toBe('data');
+        // Declared Resources alone never make an unbound surface Machine-bound (Account-owned Resources).
+        expect(readPluginSurfaceMachineDemand({ pluginId: installed.id, projection: EMPTY_PLUGIN_UI_PROJECTION,
+            surface: { ...surface, resources: [{ pluginId: installed.id, localId: 'bindings-v1' }] } })).toBe('none');
     });
     it('derives Resource execution requirements from the selected surface descriptor', () => {
         const surface = {

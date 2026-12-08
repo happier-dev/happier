@@ -1,17 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createActionExecutor, getActionSpec, type ApprovalRequest,
-    ApprovalRequestSchema, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
+import { type ApprovalRequest,
+    ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, DaemonTerminalCloseResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isApprovalExecutionOriginCurrentForAccountContext } from '@/sync/ops/actions/defaultActionExecutor';
-import { requiresExactDaemonApprovalReplay } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { inspectMachineTerminalMemberApproval } from './machineTerminalApproval';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -19,6 +22,10 @@ import { resolveSessionTerminalIdentity } from './sessionTerminalMode';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { db } from '../../../../../server/sources/storage/db';
+import { inTx } from '../../../../../server/sources/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
+import { removeMachineAccessGrantInTx } from '../../../../../server/sources/app/machines/machineAccess';
+import { registerMachineSessionRpcHandlers } from '../../../../../cli/src/api/machine/rpcHandlers.sessions';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
 import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
@@ -32,7 +39,8 @@ import * as processGroupOsBoundary from '@happier-dev/cli-common/process';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { Fastify as AppFastify } from '../../../../../server/sources/app/api/types';
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { decodeBase64} from '@happier-dev/protocol/crypto/base64';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ApiClient } from '../../../../../cli/src/api/api';
 import { writeStoredCredentialsForServerId, readStoredCredentialsForServerId } from '../../../../../cli/src/persistence';
 import { createMachineContentCodec } from '../../../../../cli/src/api/machine/machineStoredContent';
@@ -45,6 +53,7 @@ import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1,
     sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -78,6 +87,7 @@ import { startSocket } from '../../../../../server/sources/app/api/socket';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { Modal } from '@/modal';
 import * as React from 'react';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -210,7 +220,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const policy = ActionsSettingsV1Schema.parse({ v: 1 });
         const producer = createActionExecutor({
             ...cliDeps,
-            isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, policy, context),
+            readActionsSettings: () => policy,
             approvalsCreate: async ({ request: approval }) => ({ artifactId: await account.createArtifact(
                 buildApprovalRequestArtifactHeaderV1(approval), JSON.stringify(ApprovalRequestSchema.parse(approval))) }),
             approvalsGet: async ({ artifactId }) => {
@@ -294,6 +304,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
     });
 
     it.each([
+        ['plain', 'restart', 'plain'], ['plain', 'own-restart', 'plain'],
+        ['e2ee', 'restart', 'plain'], ['e2ee', 'own-restart', 'e2ee'],
         ['plain', 'session', 'plain'], ['e2ee', 'session', 'plain'], ['plain', 'project', 'plain'], ['e2ee', 'project', 'plain'],
         ['e2ee', 'project', 'e2ee'], ['e2ee', 'own-session', 'e2ee'],
         ['e2ee', 'paired-terminal', 'plain'],
@@ -305,18 +317,18 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             ...(ownerMode === 'e2ee' ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}) } });
         const requesterSecret = new Uint8Array(32).fill(42);
         const requesterKeys = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret));
-        const requester = targetKind === 'own-session' ? owner : await db.account.create({ data: { encryptionMode: requesterMode,
+        const requester = targetKind === 'own-session' || targetKind === 'own-restart' ? owner : await db.account.create({ data: { encryptionMode: requesterMode,
             ...(requesterMode === 'e2ee' ? createSignedAccountContentBinding(requesterKeys.publicKey) : {}) } });
         const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
         const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user' });
         const requesterCredentials = { token: requesterToken,
-            ...(requesterMode === 'e2ee' ? { secret: encodeBase64(targetKind === 'own-session' ? ownerSecret : requesterSecret, 'base64') } : {}) };
+            ...(requesterMode === 'e2ee' ? { secret: encodeBase64(requester.id === owner.id ? ownerSecret : requesterSecret, 'base64') } : {}) };
         const ownerCredentials = { token: ownerToken, encryption: ownerMode === 'e2ee'
             ? { type: 'legacy' as const, secret: ownerSecret } : null };
         const homeId = await initializeServerIdentityCache();
         if (!homeId) throw new Error('Home startup identity missing');
         const machineKey = new Uint8Array(32).fill(44);
-        const ownerEnvelope = ownerMode === 'e2ee' ? sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+        const ownerEnvelope = ownerMode === 'e2ee' ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
             recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes }) : null;
         const codec = createMachineContentCodec(ownerMode === 'e2ee'
             ? { encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' } : { encryptionMode: 'plain' });
@@ -325,10 +337,10 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             metadata: codec.encodeStored({ host: 'r35-terminal', platform: 'linux', happyCliVersion: '0.3',
                 homeDir: database.baseDir, happyHomeDir: database.baseDir }),
             dataEncryptionKey: ownerEnvelope ?? new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
-        if (requester.id !== owner.id) await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: requester.id,
-            accessLevel: 'view', createdByAccountId: owner.id } });
+        if (requester.id !== owner.id) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
         if (ownerEnvelope && requester.id !== owner.id) await db.machineKeyEnvelope.create({ data: { machineId: machine.id,
-            recipientAccountId: requester.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+            recipientAccountId: requester.id, encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
                 recipientPublicKey: requesterKeys.publicKey, randomBytes: nacl.randomBytes }),
             machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(ownerEnvelope),
             recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(requesterKeys.publicKey) } });
@@ -434,9 +446,11 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         });
         context.onTestFinished(() => { probeProcessGroup.mockRestore(); });
         const ownerApi = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create(ownerCredentials));
+        const homeFeatures = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.getServerFeaturesSnapshot({ refresh: true }));
         const published = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.getMachine(machine.id));
         if (!published) throw new Error('Installed Machine read missing');
-        apiMachine = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.machineSyncClient(published));
+        apiMachine = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.machineSyncClient(published, undefined, {
+            resolveCurrentServerIdentityId: () => homeId, resolveServerFeaturesSnapshot: async () => homeFeatures }));
         const installed = apiMachine;
         context.onTestFinished(async () => { await installed.shutdown(); });
         const projectIo = createProjectNativeIo();
@@ -451,12 +465,13 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 environmentIo: projectIo.environmentIo, resolveWorkspaceExecutionConfig: async () => null };
         };
         const lifecycle = await runWithServerHttpBaseUrl(endpoint, () => installed.setRPCHandlers({
-            spawnSession: runtime.spawnSession, stopSession: runtime.stopSession,
+            spawnSession: runtime.spawnSession, sessionSpawnV1OutcomeRequired: true, stopSession: runtime.stopSession,
             isSessionActive: runtime.isSessionAlreadyRunning,
             requestShutdown: () => { throw new Error('Unexpected OS daemon shutdown request'); },
         }, { currentMachineId: machine.id, currentServerId: daemonProfileId, workingDirectory: database.baseDir,
             externalActionIngressOwner: runtime.externalActionIngressOwner,
             ...(targetKind === 'project' ? { createProjectFiniteRuntime } : {}) }));
+        registerMachineSessionRpcHandlers({ rpcHandlerManager: installed.getMachineRoleRpcHandlerManager(), ...lifecycle.sessionsRoleFamily });
         // The real Machine transport creates its signed installed Socket and
         // owns registration, generation checks and RpcHandlerManager dispatch.
         await runWithServerHttpBaseUrl(endpoint, () => new Promise<void>(resolve => {
@@ -492,6 +507,45 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             { serverId: learned.id }, requesterCredentials);
         if (!credentials) throw new Error('Requester credential missing');
         context.onTestFinished(async () => { if (!await credentials.rollback()) throw new Error('Requester credential rollback failed'); });
+        if (targetKind === 'restart' || targetKind === 'own-restart') {
+            const executor = createDefaultActionExecutor();
+            // Replace only the native dialog boundary for this restart journey.
+            const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const dialog = createModalModuleMock({ confirmResult: true });
+            const confirm = dialog.spies.confirm;
+            const nativeConfirm = vi.spyOn(Modal, 'confirm').mockImplementation(confirm);
+            const show = vi.spyOn(Modal, 'show').mockImplementation(dialog.spies.show);
+            const hide = vi.spyOn(Modal, 'hide').mockImplementation(dialog.spies.hide);
+            context.onTestFinished(() => { nativeConfirm.mockRestore(); show.mockRestore(); hide.mockRestore(); });
+            // Session custody provides the member's admitted folder without replacing native identity policy.
+            // The owner control uses the Machine Shell; both reach the browser's public terminal Action relay.
+            const input = { serverId: learned.id, machineId: machine.id, terminalKey: 'restart-after-exit', cwd: database.baseDir,
+                ...(targetKind === 'restart' ? { sessionId: session.id } : {}) };
+            const click = { surface: 'ui' as const, authority: 'present_user' as const, serverId: learned.id,
+                expectedAccountId: requester.id };
+            const opened = await executor.execute('machines.terminal.open', input, click);
+            expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { ok: true } });
+            if (!opened.ok) throw new Error('Initial Shell failed');
+            const first = DaemonTerminalEnsureResponseSchema.parse(opened.result);
+            if (!first.ok) throw new Error('Initial PTY absent');
+            const exit = lifecycle.getFiniteTerminalSessions().waitForExit({ terminalId: first.terminalId });
+            spawn.mock.results[0]!.value.kill();
+            expect(await exit).toMatchObject({ kind: 'exited', exit: { exitCode: 0 } });
+            confirm.mockResolvedValue(false);
+            expect(await executor.execute('machines.terminal.restart', input, click))
+                .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+            expect(spawn).toHaveBeenCalledTimes(1);
+            confirm.mockClear().mockResolvedValue(true);
+            const restarted = await executor.execute('machines.terminal.restart', input, click);
+            expect(restarted, JSON.stringify(restarted)).toMatchObject({ ok: true, result: { ok: true, reused: false } });
+            if (!restarted.ok) throw new Error('Approved restart failed');
+            const second = DaemonTerminalEnsureResponseSchema.parse(restarted.result);
+            if (!second.ok) throw new Error('Restart PTY absent');
+            expect(second.terminalId).not.toBe(first.terminalId);
+            expect(spawn).toHaveBeenCalledTimes(2);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            return;
+        }
         // Explicit Inbox policy keeps this journey independent of the default
         // direct-confirmation UI. The real settings writer seals E2EE content.
         const policyAccount = await captureLazyActionAccountContext(learned.id);
@@ -661,13 +715,14 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             await expect(wrongAccountCarrier.read({ terminalId: receipt.terminalId,
                 cursor: { mode: 'byte-offset', value: 0 } })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
             // A previously admitted stream must recheck current Machine Use.
-            await db.machineAccountGrant.deleteMany({ where: { machineId: machine.id, accountId: requester.id } });
+            await inTx(tx => removeMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
+                principal: { kind: 'account', accountId: requester.id } }));
             await expect(carrier.read({ terminalId: receipt.terminalId,
                 cursor: { mode: 'byte-offset', value: 0 } })).rejects.toMatchObject({ code: 'admission_unavailable' });
             await expect(carrier.sendInput(receipt.terminalId, { t: 'text', text: 'forbidden input' }))
                 .rejects.toMatchObject({ code: 'admission_unavailable' });
-            await db.machineAccountGrant.create({ data: { machineId: machine.id, accountId: requester.id,
-                accessLevel: 'view', createdByAccountId: owner.id } });
+            await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
             const exit = lifecycle.getFiniteTerminalSessions().waitForExit({ terminalId: receipt.terminalId });
             const closed = await executor.execute('machines.terminal.close', { serverId: learned.id, machineId: machine.id,
                 terminalId: receipt.terminalId }, { ...uiContext, actionRequestId: crypto.randomUUID(),
@@ -678,7 +733,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             const pendingClose = await account.fetchArtifact(closeApproval.artifactId);
             if (!pendingClose || typeof pendingClose.body !== 'string') throw new Error('Pending close approval missing');
             const closeOrigin = ApprovalRequestSchema.parse(JSON.parse(pendingClose.body));
-            expect(requiresExactDaemonApprovalReplay(closeOrigin)).toBe(true);
+            expect(resolveApprovalExecutor(closeOrigin)).toMatchObject({ kind: 'daemon', machineId: machine.id });
             if (closeOrigin.v !== 2) throw new Error('Exact close origin missing');
             expect(closeOrigin.executionOriginV1.externalActionExecutionAuthorization?.requesterAccountContext).toBeUndefined();
             const closeDecision = await executor.execute('approval.request.decide', { artifactId: closeApproval.artifactId, decision: 'approve' },
@@ -737,24 +792,30 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 encryptionMode: requesterMode, metadataLayoutVersion: 1,
                 metadata: projectSessionSharedMetadataV1({ metadata }), ownerMetadataView: metadata })]);
         }
-        const previousLocalSettings = store.getState().localSettings;
         const previousReadiness = store.getState().isDataReady;
-        store.setState({ isDataReady: true, localSettings: { ...previousLocalSettings,
-            workspaceLayoutV1: { ...previousLocalSettings.workspaceLayoutV1, [layoutKey]: serializeWorkspaceLayout(originalState) } } });
-        context.onTestFinished(() => { store.setState({ isDataReady: previousReadiness, localSettings: previousLocalSettings }); });
+        const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const previousLayout = workspaceLayoutsState.read(layoutKey);
+        workspaceLayoutsState.set(layoutKey, serializeWorkspaceLayout(originalState));
+        store.setState({ isDataReady: true });
+        context.onTestFinished(() => {
+            if (previousLayout === undefined) workspaceLayoutsState.remove(layoutKey);
+            else workspaceLayoutsState.set(layoutKey, previousLayout);
+            store.setState({ isDataReady: previousReadiness });
+        });
         let navigation!: WorkspaceNavigationContextValue;
         const scopeId = createSessionPaneScopeId(session.id, homeId, 'original-pane');
         const request = { terminalKey: resolveSessionTerminalIdentity({ sessionId: session.id, scopeId, terminal: member }).terminalKey,
             cwd: database.baseDir, sessionId: session.id };
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-        const wrapper: React.ComponentType<React.PropsWithChildren> = ({ children }) => React.createElement(WorkspaceProvider,
+        const wrapper: React.ComponentType<React.PropsWithChildren> = ({ children }) => React.createElement(InjectedAuthProvider,
+            { credentials: requesterCredentials }, React.createElement(WorkspaceProvider,
             { enabled: true, catalog, children: current => {
                 navigation = current;
                 return React.createElement(AppPaneProvider, null, React.createElement(DestinationInstanceHost,
                     { tabId: 'original-pane', ref: originalState.tabs['original-pane'].target,
                         pathname: navigationBoundary.pathname, focused: true, visible: true,
                         navigation: current.navigationForTab('original-pane') }, children));
-            } });
+            } }));
         const paneHost = await renderHook(() => useMachineTerminalActionAdmission({ terminalKey: request.terminalKey,
             machineId: machine.id, serverId: learned.id, scopeId, memberId: member.id }), { wrapper });
         context.onTestFinished(paneHost.unmount);
@@ -778,7 +839,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             return await dispatchOriginalAccountAction({ actionId: 'machines.terminal.close', input, requestId: crypto.randomUUID(),
                 target: { kind: 'machine', machineId: machine.id }, credentials: pairedCredentials,
                 serverHttpBaseUrl: endpoint, serverIdentityId: homeId, authority: 'account_automation',
-                onRequesterSessionCredentialDisclosure: () => true });
+                });
         };
         const source = paneHost;
         const sourceInterest = new AbortController();
@@ -867,16 +928,20 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         // The pane/member outlives its view. Both the returning view and its
         // remount recover actual requester custody through the real census;
         // neither carries a cached process id nor asks to approve another open.
-        for (const mount of targetKind === 'paired-terminal' ? [] : ['returning', 'reopened', 'phone-pane-params', 'cold-alias', 'phone-terminal', 'wide-terminal', 'wide-chat', 'phone-remount'] as const) {
+        for (const mount of targetKind === 'paired-terminal' ? [] : ['selected-recipient', 'selected-return', 'returning', 'reopened', 'phone-pane-params', 'cold-alias', 'phone-terminal', 'wide-terminal', 'wide-chat', 'phone-remount'] as const) {
             const href = buildScopedSessionRouteHref({ sessionId: session.id,
                 serverId: mount === 'reopened' ? homeId : browserProfileId });
             let coldHost: typeof paneHost | undefined;
-            if (mount === 'returning') {
+            if (mount.startsWith('selected-')) {
+                // A pane recipient owns a different destination window instance,
+                // while its selected slot retains the source's exact scope/member.
+            } else if (mount === 'returning') {
                 // ApprovalSessionContextCard uses the Expo URL ingress. Its
                 // return omits the original pane's bottom=terminal presentation.
                 await act(async () => { expect(navigation.openHref(`/inbox?item=${encodeURIComponent(`approval:${learned.id}:${artifactId}`)}`)).toBe(true); });
                 // Browser reload/restore uses the actual local layout producer.
-                expect(parseWorkspaceLayout(store.getState().localSettings.workspaceLayoutV1[layoutKey])?.tabs['original-pane']).toBeDefined();
+                const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+                expect(parseWorkspaceLayout(workspaceLayoutsState.read(layoutKey))?.tabs['original-pane']).toBeDefined();
                 expect(navigation.state.tabs[navigation.state.groups[navigation.state.focusedGroupId].activeTabId].target.kind).toBe('inbox');
                 // ApprovalSessionContextCard imports Expo's router directly.
                 // Deliver its produced bare URL through real provider adoption.
@@ -895,10 +960,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 // Full reload: retire the provider, round-trip its actual saved
                 // layout and mount from the alias URL with terminal presentation.
                 await paneHost.unmount();
-                const settings = store.getState().localSettings;
-                store.setState({ localSettings: { ...settings,
-                    workspaceLayoutV1: JSON.parse(JSON.stringify(settings.workspaceLayoutV1)) } });
-                expect(parseWorkspaceLayout(store.getState().localSettings.workspaceLayoutV1[layoutKey])?.tabs['original-pane'])
+                const { workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+                workspaceLayoutsState.set(layoutKey, JSON.parse(JSON.stringify(workspaceLayoutsState.read(layoutKey))));
+                expect(parseWorkspaceLayout(workspaceLayoutsState.read(layoutKey))?.tabs['original-pane'])
                     .toMatchObject({ preview: false, target: { params: { serverId: homeId, bottom: 'terminal' } } });
                 expoRouter.push(`${href}&bottom=terminal`);
                 coldHost = await renderHook(() => useMachineTerminalActionAdmission({ terminalKey: request.terminalKey,
@@ -924,15 +988,18 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 .toBe(request.terminalKey);
             const returningRequest = { ...request, terminalKey: resolveSessionTerminalIdentity({ sessionId: session.id,
                 scopeId: returningScope, terminal: member }).terminalKey };
-            const driverWrapper: React.ComponentType<React.PropsWithChildren> = ({ children }) => React.createElement(AppPaneProvider, null,
+            const driverWrapper: React.ComponentType<React.PropsWithChildren> = ({ children }) => React.createElement(InjectedAuthProvider,
+                { credentials: requesterCredentials }, React.createElement(AppPaneProvider, null,
                 React.createElement(DestinationInstanceHost,
-                    { tabId: pane.id, ref: pane.target, pathname: navigationBoundary.pathname, focused: true, visible: true,
-                        navigation: navigation.navigationForTab(pane.id) }, children));
+                    { tabId: mount === 'selected-recipient' ? 'recipient-instance' : pane.id, ref: pane.target, pathname: navigationBoundary.pathname, focused: true, visible: true,
+                        navigation: navigation.navigationForTab(pane.id) }, children)));
             if (targetKind === 'own-session') {
                 // Use the actual renderer controller and request producer, including
                 // its ready/resize lifecycle rather than manually invoking admission.
                 const renderer = await renderHook(() => {
-                    const driverScope = useRegisterSessionPaneDriver(session.id, pane.target.params.serverId);
+                    const driverScope = useRegisterSessionPaneDriver(session.id, pane.target.params.serverId, undefined,
+                        mount.startsWith('selected-') ? { scopeId } : undefined);
+                    expect(driverScope).toBe(scopeId);
                     const identity = resolveSessionTerminalIdentity({ sessionId: session.id, scopeId: driverScope, terminal: member });
                     return useSessionEmbeddedTerminalPaneModel({ sessionId: session.id, scopeId: driverScope,
                         currentDockLocation: mount.startsWith('phone') ? 'sidebar' : 'bottom',
@@ -948,7 +1015,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 } finally { await renderer.unmount(); }
             }
             const hook = await renderHook(() => {
-                const driverScope = useRegisterSessionPaneDriver(session.id, pane.target.params.serverId);
+                const driverScope = useRegisterSessionPaneDriver(session.id, pane.target.params.serverId, undefined,
+                    mount.startsWith('selected-') ? { scopeId } : undefined);
                 expect.soft(driverScope).toBe(scopeId);
                 const identity = resolveSessionTerminalIdentity({ sessionId: session.id, scopeId: driverScope, terminal: member });
                 return useMachineTerminalActionAdmission({ terminalKey: identity.terminalKey,

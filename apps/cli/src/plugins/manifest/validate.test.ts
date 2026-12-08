@@ -421,6 +421,21 @@ describe('validatePluginManifest', () => {
     }
   });
 
+  it('admits Happier npm scope without allowing bundled identity replacement', () => {
+    const registry = { sourceProvenance: 'registryCustodied' as const };
+    expect(validatePluginManifest(createManifest('happier.asciinema'), {
+      ...registry, registryPackageName: '@happier-dev/plugins-asciinema',
+    })).toMatchObject({ ok: true });
+    for (const registryPackageName of ['acme-x', '@acme/x', '@happier-dev-other/x', undefined]) {
+      expect(validatePluginManifest(createManifest('happier.asciinema'), {
+        ...registry, registryPackageName,
+      })).toMatchObject({ ok: false });
+    }
+    expect(validatePluginManifest(createManifest(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS[0]!.pluginId), {
+      ...registry, registryPackageName: '@happier-dev/impostor',
+    })).toMatchObject({ ok: false });
+  });
+
   it('scopes the reserved happier namespace to registry-custodied artifacts', () => {
     // The rule stops a *published* artifact from impersonating a first-party
     // plugin. A working tree on this machine is the maintainer's own dev loop:
@@ -441,17 +456,18 @@ describe('validatePluginManifest', () => {
     });
   });
 
-  it('scopes the release-stamped engine range to registry-custodied artifacts', () => {
+  it('enforces a declared engine range for local, registry and bundled sources', () => {
     const unsatisfiable = createManifest('acme.future-host');
     unsatisfiable.engines = { happier: '>=9999.0.0' };
 
-    expect(validatePluginManifest(unsatisfiable, {
-      sourceProvenance: 'localSource',
-    })).toEqual(expect.objectContaining({ ok: true }));
-
-    expect(diagnosticMessages(validatePluginManifest(unsatisfiable, {
-      sourceProvenance: 'registryCustodied',
-    }))).toEqual([INCOMPATIBLE_HAPPIER_ENGINE_MESSAGE]);
+    for (const options of [
+      { sourceProvenance: 'localSource' },
+      { sourceProvenance: 'registryCustodied' },
+      { sourceProvenance: 'localSource', manifestAuthority: 'bundled_first_party' },
+    ] as const) {
+      expect(validatePluginManifest(unsatisfiable, options)).toMatchObject({ ok: false,
+        diagnostics: [{ code: 'plugin_manifest_engine_incompatible', message: INCOMPATIBLE_HAPPIER_ENGINE_MESSAGE }] });
+    }
   });
 
   it('keeps every provenance-independent semantic rule enforced for a local source', () => {
@@ -505,7 +521,7 @@ describe('validatePluginManifest', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       const diagnostic = result.diagnostics.find((entry) => (
-        entry.code === 'plugin_manifest_semantic_invalid'
+        entry.code === 'plugin_manifest_engine_incompatible'
       ));
       expect(diagnostic?.message).toBe('Plugin manifest requires a compatible Happier CLI version');
       expect(diagnostic?.message).not.toContain(happierEngine);
@@ -559,7 +575,7 @@ describe('validatePluginManifest', () => {
     }
   });
 
-  it('leaves ACP system-tool reference resolution to canonical manifest ingestion', () => {
+  it('shares ACP system-tool reference resolution with canonical manifest ingestion', () => {
     const manifest = createManifest('acme.undeclared-acp-tool');
     manifest.contributes = {
       agents: [{
@@ -579,7 +595,8 @@ describe('validatePluginManifest', () => {
       }],
     };
 
-    expect(validatePluginManifest(manifest, { sourceProvenance: 'registryCustodied' })).toEqual(expect.objectContaining({ ok: true }));
+    expect(validatePluginManifest(manifest, { sourceProvenance: 'registryCustodied' })).toMatchObject({ ok: false,
+      diagnostics: [{ code: 'plugin_manifest_invalid', message: expect.stringContaining('runtime.transport.executable.id') }] });
     expect(ingestCanonicalPluginManifest(manifest, { sourceProvenance: 'registryCustodied' })).toEqual({
       ok: false,
       diagnostics: expect.arrayContaining([expect.objectContaining({

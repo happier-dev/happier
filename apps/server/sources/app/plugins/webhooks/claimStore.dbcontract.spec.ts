@@ -10,6 +10,7 @@ import {
 import { failPluginWebhookDeliveryV1 } from "@/app/plugins/webhooks/claimStore";
 import { readPluginWebhookAccountStatusV1 } from "@/app/plugins/webhooks/statusStore";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
+import { createPluginWebhookEndpointActionsV1 } from "./endpointActions";
 
 const PROVIDER = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "postgres")
     .trim()
@@ -78,8 +79,7 @@ describe("plugin webhook unresolved Automation native database contract", () => 
         const suffix = randomUUID();
         const accountId = `webhook-native-${suffix}`;
         const endpointId = formatPluginWebhookEndpointIdV1(randomBytes(16));
-        const routeId = `route-webhook-native-${suffix}`;
-        const deliveryId = `delivery-webhook-native-${suffix}`;
+        const opaqueRouteId = `opaque-webhook-native-${suffix}`;
         const manifest = {
             schemaVersion: 2,
             id: TARGET.materialization.pluginId,
@@ -170,14 +170,14 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                     observedAt: NOW,
                 },
             });
-            await db.pluginWebhookRoute.create({
+            const route = await db.pluginWebhookRoute.create({
                 data: {
-                    id: routeId,
-                    opaqueRouteId: `opaque-webhook-native-${suffix}`,
+                    opaqueRouteId,
                     verifierKind: "github_hmac_sha256_v1",
                     routingKind: "accountEndpoint",
                 },
             });
+            const routeId = route.id;
             const endpoint = await db.pluginWebhookEndpoint.create({
                 data: {
                     id: endpointId,
@@ -201,9 +201,8 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                 where: { id: routeId },
                 data: { accountEndpointId: endpoint.id },
             });
-            await db.pluginWebhookDelivery.create({
+            const delivery = await db.pluginWebhookDelivery.create({
                 data: {
-                    id: deliveryId,
                     endpointId: endpoint.id,
                     accountId,
                     routeId,
@@ -236,6 +235,7 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                     receivedAt: NOW,
                 },
             });
+            const deliveryId = delivery.id;
 
             await expect(failPluginWebhookDeliveryV1({
                 accountId,
@@ -266,15 +266,36 @@ describe("plugin webhook unresolved Automation native database contract", () => 
                     automationAdmissionUnresolved: AUTOMATION_ADMISSION_UNRESOLVED,
                 }],
             });
+
+            // The same native fixture exercises routing selection through the
+            // real Machine, Availability, declaration and endpoint owners.
+            await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id },
+                data: { targetMachineId: "retired-machine", targetMaterializationId: "retired-materialization" } });
+            const actions = createPluginWebhookEndpointActionsV1();
+            const input = {
+                webhookEndpointId: endpoint.id,
+                webhookContribution: { pluginId: TARGET.materialization.pluginId, localId: "github-events" },
+                sourceInstanceId: `source-webhook-native-${suffix}`,
+                setup: { kind: "accountEndpointV1", credential: "serverGenerated" },
+                desiredTargetRouting: { serverIdentityId: SERVER_IDENTITY_ID, machineId: TARGET.materialization.machineId },
+                targetIntentEpoch: 1,
+            } as const;
+            await expect(actions.convergeTarget({ accountId, callerPluginId: TARGET.materialization.pluginId, input }))
+                .resolves.toMatchObject({ kind: "converged", revision: 2, targetMaterialization: TARGET.materialization });
+            await expect(actions.convergeTarget({ accountId, callerPluginId: TARGET.materialization.pluginId, input }))
+                .resolves.toMatchObject({ kind: "converged", revision: 2, targetMaterialization: TARGET.materialization });
+            await db.machine.update({ where: { id: TARGET.materialization.machineId }, data: { revokedAt: NOW } });
+            await expect(actions.convergeTarget({ accountId, callerPluginId: TARGET.materialization.pluginId, input }))
+                .resolves.toEqual({ kind: "unavailable", code: "endpoint_unavailable" });
         } finally {
             await db.accountChange.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.pluginWebhookDelivery.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.pluginWebhookRoute.updateMany({
-                where: { id: routeId },
+                where: { opaqueRouteId },
                 data: { accountEndpointId: null },
             }).catch(() => undefined);
             await db.pluginWebhookEndpoint.deleteMany({ where: { accountId } }).catch(() => undefined);
-            await db.pluginWebhookRoute.deleteMany({ where: { id: routeId } }).catch(() => undefined);
+            await db.pluginWebhookRoute.deleteMany({ where: { opaqueRouteId } }).catch(() => undefined);
             await db.pluginMachineMaterialization.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.accountPluginRelease.deleteMany({ where: { accountId } }).catch(() => undefined);
             await db.accountPluginIntent.deleteMany({ where: { accountId } }).catch(() => undefined);

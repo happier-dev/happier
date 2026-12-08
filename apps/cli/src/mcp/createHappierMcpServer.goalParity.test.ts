@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -16,6 +17,19 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createHappierMcpServer } from './createHappierMcpServer';
 import type { HappyMcpSessionClient } from './startHappyServer';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
+import { createRoleSourceReader } from '@/session/roles/roleSources';
+import { bindHappierSessionTasks } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionWorkState';
+
+function goalSessionRoles(metadata: ReturnType<typeof createTestMetadata>) {
+  return createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}),
+    readRoleSources: createRoleSourceReader({}),
+    readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
+    readAppliedChildSelection: () => ({ status: 'applied',
+      backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+      modelId: 'fixture-model', connectedServices: null }),
+  });
+}
 
 describe('createHappierMcpServer goal parity', () => {
   afterEach(() => {
@@ -50,6 +64,7 @@ describe('createHappierMcpServer goal parity', () => {
   ] as const)('settles the real bound Goal handler on %s cancellation through %s', async (cancellation, toolName) => {
     const sessionId = 'bound-goal-cancellation';
     const metadata = createTestMetadata({ flavor: 'claude', machineId: 'machine-1', path: '/repo' });
+    const sessionRoles = goalSessionRoles(metadata);
     const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
     let releaseAcknowledgement!: () => void;
     const acknowledgement = new Promise<void>(resolve => { releaseAcknowledgement = resolve; });
@@ -72,13 +87,16 @@ describe('createHappierMcpServer goal parity', () => {
     const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager, updateMetadata() {},
       getServerBinding: () => ({ serverId: 'goal-home', serverUrl: 'https://goal.test' }),
       getMetadataSnapshot: () => metadata,
+      getBackendTarget: () => ({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }),
+      getSessionRoleContext: () => sessionRoles,
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
       getPermissionMode: () => 'default', getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
       getHostTurnAbortSignal: () => hostTurn.signal,
       getActiveTurnPermissionWitness: () => ({ turnId: 'goal-turn', causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
       } }),
-    }, { credentials: { token: 'goal-account', encryption: null }, accountSettings: admitAccountSettings('goal-account') });
+    }, { credentials: { token: 'goal-account', encryption: null }, accountSettings: admitAccountSettings('goal-account'),
+      requiredDirectActionIds: ['session.goal.set'] });
     const client = new Client({ name: 'goal-cancellation', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     let execution: Promise<unknown> | undefined;
@@ -123,9 +141,66 @@ describe('createHappierMcpServer goal parity', () => {
     }
   });
 
+  it('replaces the bound Session task list through MCP and preserves the provider goal', async () => {
+    const sessionId = 'native-task-list-session';
+    let metadata = createTestMetadata({
+      flavor: 'claude', machineId: 'machine-1', path: '/repo',
+      sessionWorkStateV1: {
+        v: 1, backendId: 'claude', updatedAt: 1,
+        items: [{ id: 'vendor-goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship', updatedAt: 1 }],
+      },
+    });
+    let writes = 0;
+    const session = { sessionId, async updateMetadata(update: (current: typeof metadata) => typeof metadata) {
+      writes++;
+      metadata = update(metadata);
+    } };
+    const runtime = createHappierMcpServer({
+      ...session,
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+      getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }),
+      publishHappierSessionTasks: bindHappierSessionTasks({ session, occurrenceId: 'task-runner', agentId: 'claude', isCurrent: () => true }),
+      getMetadataSnapshot: () => metadata,
+      getBackendTarget: () => ({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }),
+      getSessionRoleContext: () => goalSessionRoles(metadata),
+      getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
+      getPermissionMode: () => 'default', getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+      getActiveTurnPermissionWitness: () => ({ turnId: 'task-turn', causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+      } }),
+    }, {
+      credentials: { token: 'task-list-account', encryption: null },
+      accountSettings: admitAccountSettings('task-list-account'),
+    });
+    const replace = (items: readonly { title: string; status: string }[]) => runtime.executeTool({
+      toolName: 'action_execute', args: { actionId: 'session.tasks.set', input: { items } },
+    });
+    try {
+      const tasks = [{ title: 'Write test', status: 'complete' }, { title: 'Run test', status: 'active' }];
+      const result = await replace(tasks);
+      if (!result.ok) throw new Error(JSON.stringify(result));
+      expect(readSessionWorkStateV1FromMetadata(metadata)?.items).toEqual([
+        expect.objectContaining({ id: 'vendor-goal', kind: 'goal' }),
+        expect.objectContaining({ title: 'Write test', kind: 'task', origin: 'happier', status: 'complete' }),
+        expect.objectContaining({ title: 'Run test', kind: 'task', origin: 'happier', status: 'active' }),
+      ]);
+      expect(runtime.toolNames).toContain('session_tasks_set');
+      expect(await runtime.executeTool({ toolName: 'session_tasks_set', args: { items: tasks } })).toMatchObject({ ok: true });
+      expect(await runtime.executeTool({ toolName: 'action_execute', args: {
+        actionId: 'session.tasks.set', input: { sessionId: 'another-session', items: [] },
+      } })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(await replace([])).toMatchObject({ ok: true });
+      expect(readSessionWorkStateV1FromMetadata(metadata)?.items).toEqual([expect.objectContaining({ id: 'vendor-goal' })]);
+      expect(writes).toBe(2);
+    } finally {
+      await runtime.mcp.close();
+    }
+  });
+
   it('routes Claude runner goal tools through the bound live Session RPC', async () => {
     const sessionId = 'claude-live-goal-session';
     const metadata = createTestMetadata({ flavor: 'claude', machineId: 'machine-1', path: '/repo' });
+    const sessionRoles = goalSessionRoles(metadata);
     const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
     const setGoal = vi.fn(async (raw: unknown) => ({
       ok: true,
@@ -142,6 +217,8 @@ describe('createHappierMcpServer goal parity', () => {
       rpcHandlerManager,
       updateMetadata: () => undefined,
       getMetadataSnapshot: () => metadata,
+      getBackendTarget: () => ({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' }),
+      getSessionRoleContext: () => sessionRoles,
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
       getPermissionMode: () => 'default',
       getWorkDepth: () => 0,
@@ -154,6 +231,7 @@ describe('createHappierMcpServer goal parity', () => {
     const runtime = createHappierMcpServer(session, {
       credentials: { token: 'claude-goal-account', encryption: null },
       accountSettings: admitAccountSettings('claude-goal-account'),
+      requiredDirectActionIds: ['session.goal.set'],
     });
     try {
       const dedicated = await runtime.executeTool({

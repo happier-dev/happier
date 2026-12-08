@@ -1,24 +1,27 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
-import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { compareSessionMetadataRevisions, readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { isSessionAccessOwner, isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { classifySessionTupleApplyCurrentness } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { reconcileSessionLifecycleProjection, type SessionLifecycleProjection } from '../sessionLifecycleProjection';
 import { SESSION_OWNER_METADATA_PROJECTION, type SessionOwnerMetadataAuthority } from '../readSessionOwnerMetadataView';
 import { isSessionContentReadable, readSessionContentAvailability } from '../encryptedContentAvailability';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 import type { SessionListRenderableSession } from './sessionListRenderable';
 import type { Message } from '@happier-dev/session-core/messages';
+import { readSessionRequestCoverage } from '../pending/readSessionRequestCoverage';
 import { derivePendingRequestFlags, deriveLatestPendingRequestObservedAt, listPendingRequests,
     readSharedMetadataActionConfirmationState, listPendingPermissionRequests as listCorePermissionRequests,
     listPendingUserActionRequests as listCoreUserActionRequests, type PendingRequestFacts } from '@happier-dev/session-core/pending';
 import { readSessionPresentationCompletedRequests } from '../presentation/readSessionPresentationCompletedRequests';
 import { readPendingRequestFactsFromSession } from '../pending/listPendingSessionRequests';
+import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/daemonMergedProjectionCache';
+import { resolveSessionMachineId } from '../external/resolveSessionMachineId';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
 import { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual,
-    mergeSessionListDocumentObservations } from '../sessionDocumentAdmission';
+    mergeSessionListDocumentObservations, hasNewerObservedSessionMetadata } from '../sessionDocumentAdmission';
 
 export type SessionPresentationRecord = Session | SessionListRenderableSession;
 export type SessionPresentationInput = Readonly<{ record: SessionPresentationRecord; baseSession?: Session; serverId?: string }>;
@@ -95,9 +98,16 @@ function normalizeProjectionSeq(value: unknown): number {
 
 export function isSessionListRenderableNewerThanSession(
     renderable: SessionListRenderableSession,
-    session: Pick<Session, 'seq' | 'agentStateVersion'>,
+    session: Pick<Session, 'seq' | 'agentStateVersion' | 'metadataVersion' | 'metadataLayoutVersion'>,
 ): boolean {
+    const observation = hasNewerObservedSessionMetadata(renderable) ? renderable[SESSION_LIST_DOCUMENT_ADMISSION] : undefined;
     return normalizeProjectionSeq(renderable.seq) > normalizeProjectionSeq(session.seq)
+        || compareSessionMetadataRevisions({
+            incomingLayoutVersion: observation?.observedMetadataLayoutVersion ?? renderable.metadataLayoutVersion,
+            incomingMetadataVersion: observation?.observedMetadataVersion ?? renderable.metadataVersion,
+            storedLayoutVersion: session.metadataLayoutVersion,
+            storedMetadataVersion: session.metadataVersion,
+        }) > 0
         || !classifySessionTupleApplyCurrentness(renderable, {
             ...renderable,
             agentStateVersion: session.agentStateVersion,
@@ -134,7 +144,7 @@ export function readSessionListRenderableOwnerMetadataView(
     options?: Readonly<{
         /** Caller retains the canonical Account-encryption and Home/credential lifetime fences. */
         requireAdmitted: SessionOwnerMetadataAuthority & Readonly<{
-            accountCurrentness: AccountEncryptionCurrentnessResponse;
+            accountCurrentness: AccountEncryptionIdentity;
             isCurrent: () => boolean;
         }>;
     }>,
@@ -173,7 +183,7 @@ export function readSessionListRenderableSharedMetadata(
     if (cached) return cached;
     // `flavor` in a list row is projected from public agentPresentation, never the private owner flavor.
     const agentId = Reflect.get(metadata, 'flavor');
-    const displayMetadata = metadata as Metadata;
+    const { work: _ownerStatus, ...displayMetadata } = metadata as Metadata;
     const sharedMetadata = { ...displayMetadata, v: 1,
         agentPresentation: typeof agentId === 'string' && agentId ? { agentId } : undefined };
     sharedMetadataByDisplayMetadata.set(metadata, sharedMetadata);
@@ -225,12 +235,37 @@ function readMetadataField<K extends keyof Metadata>(metadata: Metadata | null |
     return Object.prototype.hasOwnProperty.call(metadata, key) ? metadata[key] : fallback?.[key];
 }
 
+type CachedDefaultPresentationSource = Readonly<{
+    fullPubObservedAt: number;
+    daemonProjectionInputs: unknown;
+    source: SessionListPresentationSource;
+}>;
+const defaultPresentationSourceByRow = new WeakMap<SessionListRenderableSession, CachedDefaultPresentationSource>();
+
 export function createSessionListPresentationSource(
     row: SessionListRenderableSession,
     options: Readonly<{ baseSession?: Session; serverId?: string | null;
         /** A matching summary must not turn its unread bit into new Ready evidence. */
         readyEvent?: Pick<Session, 'latestReadyEventSeq'> }> = {},
 ): SessionListPresentationSource {
+    const isDefaultOptions = options.baseSession === undefined && options.serverId === undefined && options.readyEvent === undefined;
+    let cacheFullPubObservedAt = 0;
+    let cacheDaemonProjectionInputs: unknown = undefined;
+    if (isDefaultOptions) {
+        cacheFullPubObservedAt = readSessionFullPublicationUpdatedAt({ id: row.id, serverId: row.serverId, updatedAt: row.updatedAt });
+        const machineId = resolveSessionMachineId(row.metadata);
+        cacheDaemonProjectionInputs = machineId
+            ? readDaemonMergedProjectionSummary({ machineId, serverId: row.serverId }).inputs
+            : undefined;
+        const retained = defaultPresentationSourceByRow.get(row);
+        if (
+            retained
+            && retained.fullPubObservedAt === cacheFullPubObservedAt
+            && retained.daemonProjectionInputs === cacheDaemonProjectionInputs
+        ) {
+            return retained.source;
+        }
+    }
     const baseSession = readAdmittedBaseSession(row, options.baseSession);
     const serverId = options.serverId?.trim() || baseSession?.serverId || row.serverId;
     const rowMetadata = readSessionListRenderableSharedMetadata(row);
@@ -244,18 +279,29 @@ export function createSessionListPresentationSource(
         thinking: row.thinking, thinkingAt: row.thinkingAt,
         latestTurnId: row.latestTurnId, latestTurnStatus: row.latestTurnStatus,
         latestTurnStatusObservedAt: row.latestTurnStatusObservedAt,
+        lifecycleStateReason: row.lifecycleStateReason,
         latestReadyEventSeq: options.readyEvent ? options.readyEvent.latestReadyEventSeq
             : row.hasUnreadMessages === true ? Math.max(1, seq) : row.latestReadyEventSeq,
         latestReadyEventAt: row.latestReadyEventAt,
         pendingVersion: row.pendingVersion, pendingCount: row.pendingCount,
         pendingBlockedCount: row.pendingBlockedCount, pendingActivationAuthorization: row.pendingActivationAuthorization,
+        pendingActivationFailureDetails: row.pendingActivationFailureDetails,
         runtimeActivityState: row.runtimeActivityState, runtimeActivityActiveCount: row.runtimeActivityActiveCount,
+        runtimeActivityScheduledWake: row.runtimeActivityScheduledWake,
         runtimeActivityObservedAt: row.runtimeActivityObservedAt, runtimeActivityRevision: row.runtimeActivityRevision,
     });
     const basePending = baseSession ? readPendingRequestFactsFromSession(baseSession) : undefined;
     const hasPendingSummary = typeof row.hasPendingPermissionRequests === 'boolean' || typeof row.hasPendingUserActionRequests === 'boolean';
     const pending: PendingRequestFacts = {
         sessionId: row.id, active: lifecycle.active,
+        archivedAt: row.archivedAt === undefined ? baseSession?.archivedAt ?? null : row.archivedAt,
+        sessionTurns: basePending?.sessionTurns ?? null,
+        latestTurnId: lifecycle.latestTurnId ?? null,
+        latestTurnStatus: lifecycle.latestTurnStatus ?? null,
+        requestCoverage: readSessionRequestCoverage({ serverId,
+            metadata: metadata.metadata, metadataLayoutVersion: metadata.metadataLayoutVersion,
+            ownerMetadataView: metadata.ownerMetadataView,
+        }),
         agentState: baseSession && classifySessionTupleApplyCurrentness(row, baseSession).agentStateCurrent ? baseSession.agentState : null,
         actionConfirmations: readSharedMetadataActionConfirmationState({
             actionConfirmationsV1: readMetadataField(metadata.metadata, metadata.metadataFallback, 'actionConfirmationsV1'),
@@ -270,12 +316,20 @@ export function createSessionListPresentationSource(
                 ? Math.trunc(readSessionFullPublicationUpdatedAt({ id: row.id, serverId, updatedAt: lifecycle.updatedAt })) : null,
         },
     };
-    return { row, baseSession, serverId, metadata: metadata.metadata, metadataLayoutVersion: metadata.metadataLayoutVersion,
+    const created: SessionListPresentationSource = { row, baseSession, serverId, metadata: metadata.metadata, metadataLayoutVersion: metadata.metadataLayoutVersion,
         metadataFromRow: metadata.metadataCurrent || !baseSession, ownerMetadataView: metadata.ownerMetadataView,
         metadataFallback: metadata.metadataFallback, ownerMetadataFallback: metadata.ownerMetadataFallback,
         relations: readPresentationRelations(row, baseSession), lifecycle, pending,
         pendingObserved: pending.agentState !== null || typeof pending.projected?.permissionCount === 'number'
             && typeof pending.projected?.userActionCount === 'number' };
+    if (isDefaultOptions) {
+        defaultPresentationSourceByRow.set(row, {
+            fullPubObservedAt: cacheFullPubObservedAt,
+            daemonProjectionInputs: cacheDaemonProjectionInputs,
+            source: created,
+        });
+    }
+    return created;
 }
 
 export function readSessionListPresentationOwnerMetadata(source: SessionListPresentationSource) {
@@ -285,7 +339,7 @@ export function readSessionListPresentationOwnerMetadata(source: SessionListPres
 export function readSessionListPresentationRuntime(source: SessionListPresentationSource) {
     return { ...source.lifecycle, id: source.row.id, serverId: source.serverId, archivedAt: source.row.archivedAt,
         presence: source.row.presence, optimisticThinkingAt: source.row.optimisticThinkingAt,
-        resumingAt: source.row.resumingAt, thinkingGraceUntil: source.row.thinkingGraceUntil, lastRuntimeIssue: source.row.lastRuntimeIssue };
+        resumingAt: source.row.resumingAt, lastRuntimeIssue: source.row.lastRuntimeIssue };
 }
 
 export function readSessionListPresentationPendingFlags(source: SessionListPresentationSource, messages = source.messages) {
@@ -382,6 +436,10 @@ export function buildSessionFromListRenderable(
             ? mergeSessionListDocumentObservations(heldFullDocuments[SESSION_LIST_DOCUMENT_ADMISSION]!, rowAdmission)
             : rowAdmission } : {}),
         id: renderable.id,
+        projectKey: renderable.projectKey,
+        botPausedAt: metadataCurrent || options.baseSession === undefined
+            ? renderable.botPausedAt
+            : options.baseSession.botPausedAt,
         viewer: renderable.viewer,
         encryptionMode: renderable.encryptionMode ?? options.baseSession?.encryptionMode,
         encryptedContentAvailability: renderable.encryptedContentAvailability !== undefined
@@ -399,6 +457,7 @@ export function buildSessionFromListRenderable(
         pendingCount: renderable.pendingCount,
         pendingBlockedCount: renderable.pendingBlockedCount,
         pendingActivationAuthorization: renderable.pendingActivationAuthorization ?? null,
+        pendingActivationFailureDetails: renderable.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: renderable.viewer !== undefined
             ? renderable.viewer.readState.state === 'tracking'
                 ? renderable.viewer.readState.lastViewedSessionSeq
@@ -420,8 +479,10 @@ export function buildSessionFromListRenderable(
         latestTurnId: renderable.latestTurnId ?? null,
         latestTurnStatus: renderable.latestTurnStatus ?? null,
         latestTurnStatusObservedAt: renderable.latestTurnStatusObservedAt ?? null,
+        lifecycleStateReason: renderable.lifecycleStateReason,
         runtimeActivityState: renderable.runtimeActivityState ?? 'unknown',
         runtimeActivityActiveCount: renderable.runtimeActivityActiveCount ?? null,
+        runtimeActivityScheduledWake: renderable.runtimeActivityScheduledWake,
         runtimeActivityObservedAt: renderable.runtimeActivityObservedAt ?? null,
         runtimeActivityRevision: renderable.runtimeActivityRevision ?? null,
         lastRuntimeIssue: renderable.lastRuntimeIssue ?? null,
@@ -453,7 +514,6 @@ export function buildSessionFromListRenderable(
         presence: renderable.presence,
         optimisticThinkingAt: renderable.optimisticThinkingAt,
         resumingAt: renderable.resumingAt,
-        thinkingGraceUntil: renderable.thinkingGraceUntil,
         owner: renderable.owner,
         access: renderable.access,
         ...(Object.prototype.hasOwnProperty.call(renderable, 'responsibleAccountId')

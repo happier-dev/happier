@@ -1,15 +1,17 @@
 import { z } from 'zod/mini';
+export { HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { BackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { ProfileRowRevisionV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type {
   AgentCliSessionCommandBuildInputV1,
@@ -20,6 +22,7 @@ import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protoc
 import { AgentRuntimeDaemonSessionDescriptorV1Schema, AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
 import { ProjectSetupReviewV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
+import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 
 const BoundedIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(256));
 
@@ -27,8 +30,6 @@ export const FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH =
   '/agent-runtime/foreground/admit';
 export const FOREGROUND_AGENT_RUNTIME_CLAIM_PATH =
   '/agent-runtime/foreground/claim';
-export const HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY =
-  'HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE';
 export const FOREGROUND_AGENT_RUNTIME_RELEASE_PATH =
   '/agent-runtime/foreground/release';
 export const FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH =
@@ -70,25 +71,28 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   /** Launch intent only; executable authority is still the admitted contribution. */
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
+  permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
+  permissionModeUpdatedAt: z.optional(z.number()),
   profileId: z.optional(BoundedIdSchema),
   profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   accountSettingsScopeKey: z.optional(z.string().check(z.minLength(1), z.maxLength(1_024))),
   accountSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
-  selection: z.optional(SessionModelSelectionV1Schema),
+  selection: z.optional(SessionModelSelectionSchema),
   previousBinding: z.optional(z.nullable(SessionProviderBindingMetadataV1Schema)),
   connectedServices: ConnectedServicesBindingsIngressSchema,
   vendorResumeId: z.optional(BoundedIdSchema),
+  /** Continuation locality only; this private intent never grants placement authority. */
+  nativeFork: z.optional(z.literal(true)),
   /**
    * Optional one-shot, value-free Saved Secret reference override for this
    * launch. It carries references and revisions only; the daemon materializer
    * stays the sole resolver and the selected Profile is never written.
    *
-   * This seam needs no capability negotiation: the admission client calls
-   * `ensureDaemonRunningForSessionCommand()` first, which restarts the daemon
-   * unless it already runs the exact installed CLI version
-   * (`isDaemonRunningCurrentlyInstalledHappyVersion`). A predecessor daemon
-   * therefore cannot receive this request, and this schema is `.strict()` so
-   * it would reject rather than silently launch with different credentials.
+   * The admission client checks daemon ownership with
+   * `ensureDaemonRunningForSessionCommand()` first. A conflicting or
+   * service-managed daemon may remain, so strict request parsing must reject
+   * unsupported credential intent rather than silently launch differently.
+   * The control client also refuses unsupported or invalid responses.
    */
   secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
 }).check(z.superRefine((value, ctx) => {
@@ -159,6 +163,8 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         teamCredentialBindings: SessionTeamCredentialBindingIntentsV1Schema,
       })),
       launchPolicy: z.strictObject({
+        permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
+        permissionModeUpdatedAt: z.optional(z.number()),
         reservedEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
         profileSecretRequirementNamesMissingBinding:
           z.array(BoundedIdSchema).check(z.maxLength(256)),
@@ -167,7 +173,9 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
     }),
     z.strictObject({
       ok: z.literal(false),
-      error: z.union([ProviderErrorV1Schema, ForegroundProjectAgentLaunchRefusalV1Schema]),
+      error: z.union([ProviderErrorV1Schema, ForegroundProjectAgentLaunchRefusalV1Schema, SessionSpawnLaunchErrorV1Schema]),
+      /** New terminal starts on a policy Machine use the canonical spawn Action. */
+      sessionSpawnRequired: z.optional(z.strictObject({ machineId: BoundedIdSchema })),
     }),
   ]);
 
@@ -202,6 +210,8 @@ export const ForegroundAgentRuntimeClaimResponseV1Schema =
       sessionConnectedAccounts: z.optional(AgentSessionConnectedAccountsV1Schema),
       unsetEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
       sensitiveEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
+      /** Secret values the daemon wrote outside the environment (runtime-home credentials), for transcript redaction. */
+      transcriptSecretValues: z.optional(z.array(z.string().check(z.minLength(1)))),
     }),
     z.strictObject({
       ok: z.literal(false),

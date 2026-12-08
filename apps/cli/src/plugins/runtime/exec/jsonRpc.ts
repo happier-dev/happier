@@ -8,6 +8,7 @@ import type {
     JsonRpcRequestOptionsV1,
 } from './privateContract';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { createJsonRpcApplicationError as createApplicationError, type JsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { createJsonlRequestCorrelator } from '@/plugins/runtime/jsonlRequestCorrelator';
 
 import { attachJsonlLineReader } from '@/agent/runtime/jsonl/attachJsonlLineReader';
@@ -25,13 +26,7 @@ import { attachWebSocketFrameReader } from './webSocketFraming';
 
 type JsonRpcObject = Record<string, unknown>;
 type JsonRpcNotificationReceipt = Readonly<{ method: string; params?: unknown; receivedAtMs: number }>;
-type JsonRpcApplicationError = Error & Readonly<{
-    code?: number | string;
-    data?: unknown;
-    method?: string;
-}>;
 const MAX_JSON_RPC_ERROR_MESSAGE_BYTES = 500;
-export const DEFAULT_JSON_RPC_MAX_FRAME_BYTES = 1024 * 1024;
 
 export type CreateJsonRpcProcessClientParams = Readonly<{
     stdout: NodeJS.ReadableStream;
@@ -152,23 +147,13 @@ function createJsonRpcApplicationError(params: Readonly<{
     const rawMessage = typeof errorRecord.message === 'string' && errorRecord.message.trim().length > 0
         ? errorRecord.message
         : 'JSON-RPC request failed';
-    const failure = new Error(
-        sanitizeExecDiagnosticText(rawMessage, MAX_JSON_RPC_ERROR_MESSAGE_BYTES),
-        { cause: params.error },
-    ) as JsonRpcApplicationError;
-    failure.name = 'JsonRpcApplicationError';
-
-    const code = readJsonRpcErrorCode(errorRecord.code);
-    if (code !== undefined) {
-        Object.defineProperty(failure, 'code', { value: code, enumerable: true });
-    }
-    if (params.method) {
-        Object.defineProperty(failure, 'method', { value: params.method, enumerable: true });
-    }
-    if (Object.prototype.hasOwnProperty.call(errorRecord, 'data')) {
-        Object.defineProperty(failure, 'data', { value: errorRecord.data, enumerable: true });
-    }
-    return failure;
+    return createApplicationError({
+        method: params.method,
+        code: readJsonRpcErrorCode(errorRecord.code),
+        message: sanitizeExecDiagnosticText(rawMessage, MAX_JSON_RPC_ERROR_MESSAGE_BYTES),
+        data: errorRecord.data,
+        cause: params.error,
+    });
 }
 
 function toErrorObject(error: unknown): Readonly<{ code: number; message: string }> {
@@ -193,6 +178,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
     const notificationHandlers = new Map<string, JsonRpcNotificationHandlerV1>();
     const notificationSubscribers = new Set<(message: Readonly<{ method: string; params?: unknown }>) => void | Promise<void>>();
     const notificationReceiptSubscribers = new Set<(message: JsonRpcNotificationReceipt) => void>();
+    const pendingWrites = new Set<(error: Error) => void>();
     const maxFrameBytes = params.maxFrameBytes;
     let nextId = 1;
     let disposedError: Error | null = null;
@@ -215,7 +201,23 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         if (disposedError) {
             throw disposedError;
         }
+        let rejectWrite!: (error: Error) => void;
+        const stopped = new Promise<never>((_resolve, reject) => { rejectWrite = reject; });
+        pendingWrites.add(rejectWrite);
+        try {
+            // Notifications have no request correlator. Their writes must also
+            // settle when the owning transport ends before an OS callback.
+            return await Promise.race([writeJsonToTransport(message), stopped]);
+        } finally {
+            pendingWrites.delete(rejectWrite);
+        }
+    }
+
+    async function writeJsonToTransport(message: JsonRpcObject): Promise<boolean> {
         const nextMessage = await applyJsonRpcMessageHook(message, 'outgoing');
+        if (disposedError) {
+            throw disposedError;
+        }
         if (!nextMessage) {
             return false;
         }
@@ -238,6 +240,8 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
             return;
         }
         disposedError = error;
+        for (const rejectWrite of pendingWrites) rejectWrite(error);
+        pendingWrites.clear();
         notificationReceiptSubscribers.clear();
         detachLineReader();
         correlator.close(error);

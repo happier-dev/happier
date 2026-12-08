@@ -1,9 +1,13 @@
-import { applyMachineReplacement, clearMachineReplacement } from "@/app/machines/applyMachineReplacement";
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
+import { applyMachineReplacement, clearMachineReplacement, MachineReplacementWriteConflictError } from "@/app/machines/applyMachineReplacement";
+import { readRestoredMachineRunLifecycleCandidateAutomationIds } from '@/app/automations/automationRunLifecycleAdmission';
+import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
 import {
     enforceCurrentAccountStoredContentCompatibilityForHttpRequest,
     readAccountStoredContentCompatibilityForHttpRequest,
 } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { serializeMachineRow } from "@/app/machines/machineSerialization";
+import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { hasExactMachineReadiness } from "@/app/machines/machineSocketReadiness";
 import { validateMachineReplacement } from "@/app/machines/validateMachineReplacement";
 import { recheckMachineStoredContentMutationAdmissionInTx } from '@/app/machines/machineMutations';
@@ -32,17 +36,19 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             readAccountStoredContentCompatibilityForHttpRequest(request)
                 .supportsCurrentProtocol;
 
-        if (!(await hasExactMachineReadiness(userId, replacementMachineId))) {
+        if (!(await hasExactMachineReadiness(userId, replacementMachineId, app.machineDaemonPresence))) {
             return reply.code(409).send({ error: "machine_not_ready", reason: "replacement_machine_not_connected" });
         }
 
         const result = await inTx(async (tx) => {
-            const oldMachine = await tx.machine.findFirst({
-                where: { accountId: userId, id: oldMachineId },
-            });
-            const replacementMachine = await tx.machine.findFirst({
-                where: { accountId: userId, id: replacementMachineId },
-            });
+            const machineIds = oldMachineId === replacementMachineId
+                ? [oldMachineId]
+                : [oldMachineId, replacementMachineId];
+            const machines = await tx.machine.findMany({
+                where: { accountId: userId, id: { in: machineIds } },
+            }).then(decodeMachineStoredContent);
+            const oldMachine = machines.find(machine => machine.id === oldMachineId) ?? null;
+            const replacementMachine = machines.find(machine => machine.id === replacementMachineId) ?? null;
             if (
                 isPlainMachineDataKeyMarker(oldMachine?.dataEncryptionKey)
                 && !supportsCurrentStoredContentProtocol
@@ -78,9 +84,15 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
 
             const updatedOldMachine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
-            });
+                include: { managedResource: true },
+            }).then(decodeMachineStoredContent);
 
-            return { kind: "ok" as const, machine: updatedOldMachine };
+            return { kind: "ok" as const, machine: updatedOldMachine
+                ? (await withManagedWakeAvailabilityInTx(tx, [updatedOldMachine]))[0] : null };
+        }).catch(error => {
+            if (error instanceof MachineReplacementWriteConflictError) return { kind: 'error' as const,
+                validation: { ok: false as const, statusCode: error.statusCode, reason: error.reason } };
+            throw error;
         });
 
         if (result.kind === "error") {
@@ -117,10 +129,17 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
             readAccountStoredContentCompatibilityForHttpRequest(request)
                 .supportsCurrentProtocol;
 
+        const candidateIds = await readRestoredMachineRunLifecycleCandidateAutomationIds({ accountId: userId,
+            machineId: oldMachineId });
+        const presetPoolSelections = await resolveAutomationPresetPoolSelections({ accountId: userId,
+            requests: candidateIds.map(automationId => ({ automationId,
+                requestKey: `machine-restored:${oldMachineId}:${automationId}` })),
+            io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
+
         const result = await inTx(async (tx) => {
             const machine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
-            });
+            }).then(decodeMachineStoredContent);
             if (!machine) {
                 return { kind: "not_found" as const };
             }
@@ -131,13 +150,15 @@ export function registerMachineReplacementRoutes(app: Fastify): void {
                 return { kind: "upgrade_required" as const };
             }
 
-            await clearMachineReplacement({ tx, accountId: userId, oldMachineId });
+            await clearMachineReplacement({ tx, accountId: userId, oldMachineId, presetPoolSelections });
 
             const updatedMachine = await tx.machine.findFirst({
                 where: { accountId: userId, id: oldMachineId },
-            });
+                include: { managedResource: true },
+            }).then(decodeMachineStoredContent);
 
-            return { kind: "ok" as const, machine: updatedMachine };
+            return { kind: "ok" as const, machine: updatedMachine
+                ? (await withManagedWakeAvailabilityInTx(tx, [updatedMachine]))[0] : null };
         });
 
         if (result.kind === "upgrade_required") {

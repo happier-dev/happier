@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { UsageAccountingMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildUsageSettingsRouteTarget } from './usageRouteParams';
@@ -17,7 +19,7 @@ export type UsageDrill = Readonly<{
   /** Whether the one filter row already holds this value. */
   selected(field: UsageDrillField, id: string): boolean;
   /** Adds the value to the one filter row, or takes it back out. False when it is not offered. */
-  toggle(field: UsageDrillField, id: string): boolean | Promise<boolean>;
+  toggle(field: UsageDrillField, id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): boolean | Promise<boolean>;
 }>;
 
 /**
@@ -31,12 +33,22 @@ export function usageDrillFromPageFilters(
   return {
     available: (field) => byField.has(field),
     selected: (field, id) => byField.get(field)?.selected.includes(id) ?? false,
-    toggle: (field, id) => byField.get(field)?.select(id) ?? false,
+    toggle: (field, id, callerContext, invocation) => byField.get(field)?.select(id, callerContext, invocation) ?? false,
   };
 }
 
 const UsageDrillContext = React.createContext<UsageDrill | null>(null);
 export const UsageDrillProvider = UsageDrillContext.Provider;
+
+/** Opens one named Usage view: in place on the Usage page (its route owns the selection), or the Usage page from elsewhere. */
+export function useUsageOpenView(layoutId: string): () => void {
+  const onPage = React.useContext(UsageDrillContext) !== null;
+  const router = useRouter();
+  return React.useCallback(() => {
+    if (onPage) router.setParams({ layoutId });
+    else router.push(buildUsageSettingsRouteTarget({ layoutId }) as Parameters<typeof router.push>[0]);
+  }, [onPage, router, layoutId]);
+}
 
 /**
  * A body's drill. On the Usage page it edits the page's filter row. Anywhere else (Home, a Project, a
@@ -55,11 +67,11 @@ export function useUsageDrill(query: UsageQuery): UsageDrill {
       query.session !== null &&
       (typeof query.session === 'string' || query.session.length > 0);
     return {
-      available: () => !sessionScoped,
+      available: (field) => !sessionScoped && field !== 'environments',
       selected: (field, id) =>
-        (query[field] as readonly string[]).includes(id),
+        field !== 'environments' && query[field].includes(id),
       toggle: (field, id) => {
-        if (sessionScoped) return false;
+        if (sessionScoped || field === 'environments') return false;
         router.push(
           buildUsageSettingsRouteTarget({
             scope: { ...readUsageWidgetPageScope(query), [field]: [id] },

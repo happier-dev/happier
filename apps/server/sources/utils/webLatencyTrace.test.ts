@@ -4,7 +4,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { symbols, type DestinationStream } from 'pino';
 
 import { logger, resolveServerLogLevelFromEnv } from './logging/log';
-import { annotateWebLatencyQuery, readWebLatencyRequestId, timeWebLatencyPhase, withWebLatencyTrace } from './webLatencyTrace';
+import { annotateWebLatencyQuery, readWebLatencyRequestId, timeWebLatencyPhase, withWebLatencyTrace, withWebLatencyProducerTrace } from './webLatencyTrace';
 import { enableMonitoring } from '@/app/api/utils/enableMonitoring';
 import type { Fastify as HappierFastify } from '@/app/api/types';
 
@@ -21,6 +21,62 @@ afterEach(() => {
 });
 
 describe('web latency request correlation', () => {
+    it('gives overlapping background producers distinct async roots only when detailed tracing is enabled', async () => {
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
+        expect(withWebLatencyProducerTrace('background.probe', readWebLatencyRequestId)).toBeUndefined();
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const observe = () => withWebLatencyProducerTrace('background.probe', async () => {
+            await Promise.resolve();
+            return readWebLatencyRequestId();
+        });
+        // A timer may inherit the request that originally armed it. Each later
+        // producer pass must still have its own root, without retaining that id.
+        const ids = await withWebLatencyTrace('req-timerorigin', async () => {
+            const observed = await Promise.all([observe(), observe()]);
+            expect(readWebLatencyRequestId()).toBe('req-timerorigin');
+            return observed;
+        });
+        expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/);
+        expect(ids[1]).toMatch(/^[0-9a-f-]{36}$/);
+        expect(ids[0]).not.toBe(ids[1]);
+        expect(readWebLatencyRequestId()).toBeUndefined();
+    });
+
+    it('keeps a session handler correlation when it enters an existing producer root', async () => {
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const sink = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+        await withWebLatencyProducerTrace('producer.socket.session-alive', () =>
+            withWebLatencyTrace('req-handler', () => timeWebLatencyPhase('socket.session-alive', async () => {
+                await Promise.resolve();
+            }), 'session-publisher'));
+        expect(sink).toHaveBeenCalledWith(expect.objectContaining({ phase: 'socket.session-alive',
+            sessionId: 'session-publisher', requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) }), expect.any(String));
+    });
+    it('keeps lazy promise work inside its phase without repeating the operation', async () => {
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const records: { phase?: string; spanId?: number; parentSpanId?: number }[] = [];
+        const stream = (logger as unknown as { [symbols.streamSym]: DestinationStream })[symbols.streamSym];
+        vi.spyOn(stream, 'write').mockImplementation(message => { records.push(JSON.parse(message)); });
+        // Prisma executes its lazy Promise when awaited, after the callback returns.
+        const lazy: PromiseLike<string> = {
+            then: (resolve, reject) => timeWebLatencyPhase('probe.lazy-query', () => 'ok').then(resolve, reject),
+        };
+        let operations = 0;
+        expect(await withWebLatencyTrace('req-lazy', () => timeWebLatencyPhase('probe.owner', () => {
+            operations += 1;
+            return lazy;
+        }))).toBe('ok');
+        expect(operations).toBe(1);
+        const owner = records.find(row => row.phase === 'probe.owner');
+        expect(owner?.spanId).toEqual(expect.any(Number));
+        expect(records.find(row => row.phase === 'probe.lazy-query')?.parentSpanId).toBe(owner?.spanId);
+
+        const failure = new Error('private');
+        const rejected: PromiseLike<never> = { then: (resolve, reject) => Promise.reject(failure).then(resolve, reject) };
+        await expect(withWebLatencyTrace('req-lazy-rejected', () => timeWebLatencyPhase('probe.rejected', () => rejected)))
+            .rejects.toBe(failure);
+    });
+
     it('runs operations without phase clocks or submissions when detailed tracing is disabled', async () => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '0');
         const clock = vi.spyOn(performance, 'now');
@@ -78,7 +134,7 @@ describe('web latency request correlation', () => {
         vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
         const sink = vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
         const requestId = '23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
-        const failure = Object.assign(new Error('private database input'), { code: 'P2010', meta: { code: '40P01' } });
+        const failure = Object.assign(new Error('private database input'), { code: 'P2010', meta: { driverAdapterError: { cause: { kind: 'TransactionWriteConflict', originalCode: '40P01' } } } });
         await expect(withWebLatencyTrace(requestId, () => timeWebLatencyPhase('db.transaction.attempt',
             () => timeWebLatencyPhase('db.raw.$queryRawUnsafe', () => { throw failure; }))))
             .rejects.toBe(failure);

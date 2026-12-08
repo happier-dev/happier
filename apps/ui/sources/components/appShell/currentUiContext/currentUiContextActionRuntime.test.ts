@@ -19,6 +19,33 @@ afterEach(() => {
 });
 
 describe('current UI context Action adapter', () => {
+    it('passes a parameterized host-local command its admitted JSON payload while preserving payload-free calls', async () => {
+        const received: unknown[] = [];
+        const command: CurrentUiContextResolvedCommand = {
+            id: 'current-ui:edit-listing', retirementSignal: new AbortController().signal,
+            command: { kind: 'hostLocal', invoke: async invocation => {
+                received.push(invocation.input);
+                return { ok: true, result: invocation.input ?? null };
+            } },
+        };
+        unregister = registerCurrentUiContextActionPort(surface => createCurrentUiContextVoiceToolPort({
+            invocationSurface: surface,
+            reader: { readCurrentUiContext: () => ({ navigation: { area: 'settings', screen: 'plugin-publication' },
+                commands: [{ id: command.id, title: 'Edit listing', description: 'Provide title and keywords.' }] }),
+                resolveCurrentUiCommand: id => id === command.id ? command : null, subscribe: () => () => {} },
+            readProjection: () => EMPTY_PLUGIN_UI_PROJECTION, readNavigationBinding: () => null,
+        }));
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            uiCurrentContextAction: request => executeCurrentUiContextAction(request),
+        }));
+        const input = { title: 'Reviewed title', keywords: ['automation'] };
+        expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id, input },
+            { surface: 'agent', authority: 'account_automation' })).toEqual({ ok: true, result: { value: input } });
+        expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id },
+            { surface: 'agent', authority: 'account_automation' })).toEqual({ ok: true, result: { value: null } });
+        expect(received).toEqual([input, undefined]);
+    });
+
     it('admits declared plugin Dictation effects without granting generic current-UI reads', async () => {
         const account = { serverId: 'dictation-home', accountId: 'dictation-account' };
         const command: CurrentUiContextResolvedCommand = {
@@ -90,7 +117,7 @@ describe('current UI context Action adapter', () => {
         // consent, so no dialog is raised and the mounted command runs once.
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id },
             { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId }))
-            .toEqual({ ok: true, result: { status: 'completed', dictationStatus: 'listening', inserted: false } });
+            .toEqual({ ok: true, result: { value: { status: 'completed', dictationStatus: 'listening', inserted: false } } });
         expect(requestedMicrophoneConsent).toBe(false);
         expect(captures).toBe(1);
         expect(await executor.execute('ui.voice_global.dictation.finish', { commandId: command.id },
@@ -136,7 +163,7 @@ describe('current UI context Action adapter', () => {
         expect(completed).toBe(0);
         await expect(executor.execute('ui.current_context.command.invoke', input,
             { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId }))
-            .resolves.toEqual({ ok: true, result: { status: 'completed' } });
+            .resolves.toEqual({ ok: true, result: { value: { status: 'completed' } } });
         expect(completed).toBe(1);
         await expect(executor.execute('account.home_continuation.invoke', {
             operation: 'choose', commandId: command.id, homeServerIdentityId: 'another-home',

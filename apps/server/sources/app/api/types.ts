@@ -1,4 +1,5 @@
 import { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { ForwardManagedPluginWebhookOperation } from "./socket/managedPluginWebhookDispatcher";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { IncomingMessage, Server, ServerResponse } from "http";
 import type { PeerTcpTunnelRelayTransportFactory } from "@/app/machines/peer/mediation/tunnel/peerRelayStreamTransport";
@@ -7,7 +8,7 @@ import type { PeerMediationViewerSocketOwnershipVerifier } from "@/app/api/socke
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import type { ExternalProviderBrokerDispatch } from "@/app/api/routes/providers/registerExternalProviderApiRoutes";
 import type { TeamCredentialResourceTestBrokerDispatch } from "@/app/api/routes/providers/externalProviderBrokerDispatcher";
-import type { VerifiedApiTokenPrincipal } from "@/app/auth/auth";
+import type { VerifiedApiTokenPrincipal, VerifiedAuthToken } from "@/app/auth/auth";
 import type { AccountStoredContentCompatibilityEvaluation } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import type { AutomationReplyHandoffDispatchResultV1 } from '@happier-dev/protocol/automations/event';
@@ -18,6 +19,11 @@ import type { ExternalActionTargetV1, ExternalActionExecutionAuthorizationBindin
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
+import type { RunFollowOccurrenceUnavailableCode } from '@/app/session/follow/sessionFollowEdgeService';
+import type { ExecutionRunFollowRpcUnavailableCode } from '@/app/session/follow/executionRunFollowSource';
+import type { SessionFollowRunRouteReleaseReasonV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import type { DeploymentChildMachineRead } from '@/app/deployments/deploymentChildAuthorization';
+import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 
 /**
  * Exact request field that names the Session an HTTP route acts on. A route
@@ -96,7 +102,7 @@ declare module 'fastify' {
         apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
         /** Account Directory tokens are denied unless a Directory route opts in. */
         allowAccountDirectoryToken?: true;
-        /** Released pre-provenance Home credentials are denied when a route family opts out. */
+        /** Released pre-provenance Home credentials are denied (403, never 401) when a route family opts out. */
         allowLegacyHomeToken?: false;
         /** Runner credentials are denied unless the route binds them to their exact Session/Machine. */
         restrictedCredentialBinding?: RestrictedCredentialRouteBinding;
@@ -116,6 +122,19 @@ declare module 'fastify' {
     }
     interface FastifyRequest {
         userId: string;
+        /** Route-produced ids/codes for the existing content-free completion record. */
+        followSourceRoute?: Readonly<{
+            sourceKind?: 'execution_run' | 'workflow_run' | 'discussion';
+            sourceSessionId?: string;
+            sourceRunId?: string;
+            sourceMachineId?: string;
+            sourceTargetMachineId?: string;
+            releaseReason?: SessionFollowRunRouteReleaseReasonV1;
+            sourceRpcCode?: ExecutionRunFollowRpcUnavailableCode;
+            sourceDiscussionId?: string;
+            resultCode: 'ok' | 'invalid_request' | 'forbidden' | 'source_unavailable' | 'unknown';
+            sourceReadCode?: 'ready' | 'target_unavailable' | 'rpc_unavailable' | 'rpc_invalid' | RunFollowOccurrenceUnavailableCode;
+        }>;
         /** Verified credential provenance; missing is never present-user authority. */
         authTokenKind?: "account" | "account_directory" | "terminal" | "api_token" | "ephemeral_session_runner";
         /** Server-stamped authority for Action ingress; never caller-provided input. */
@@ -124,6 +143,13 @@ declare module 'fastify' {
         authTokenLegacy?: boolean;
         /** Epoch of the exact verified signed bearer; never inferred from current Account state. */
         authTokenEpoch?: number;
+        authSignInId?: string;
+        /** Verified unscoped sign-in lifecycle, distinct from bearer format provenance. */
+        authLegacySignIn?: true;
+        /** A verified one-shot hardened terminal claim tied to the current sign-in. */
+        authTerminalPairingClaimConsumed?: true;
+        /** Verified terminal pairing and deployment enrollment facts. */
+        authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
         /** Server-produced method/provider facts carried by the verified credential. */
         authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         /** Request-local verified provenance for an admitted PAT; never a raw bearer. */
@@ -132,10 +158,13 @@ declare module 'fastify' {
         sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
         /** Exact Machine-bound external Action proof admitted this request. */
         externalActionExecutionAuthorized?: true;
+        externalActionCurrentnessResponse?: VerifiedExternalActionExecutionRequest['currentnessResponse'];
         /** All declared Session operands passed captured-resource admission at the signed owner. */
         externalActionSessionAccessAdmitted?: true;
         /** Exact immutable binding admitted by the installed execution proof. */
         externalActionExecutionAuthorizationBinding?: ExternalActionExecutionAuthorizationBindingV1;
+        /** Exact native child packet already verified by the template HTTP purpose owner. */
+        /** Exact native Apply consent consumed by the authorization issuer. */
         /** Immutable caller input ceiling from verified invocation admission, not a later PAT grant. */
         externalActionInputConstraints?: CallerInputConstraintsV1;
         /** Effect id from the verified Machine signature; never read from caller input. */
@@ -154,23 +183,36 @@ declare module 'fastify' {
         externalActionExecutionCustodianAccountId?: string;
         /** Home-derived retained guest scope; only verified controller signatures stamp it. */
         externalActionManagedGuestActivity?: Readonly<{ machineId: string; installationId: string; encryptionMode: 'plain' | 'e2ee' }>;
+        /** Exact original-requester codec read; the authenticated principal is unchanged. */
+        externalActionDeploymentChildMachineRead?: DeploymentChildMachineRead;
+        /** Installed receiver identity for the closed finite phase, never the original principal. */
+        externalActionDeploymentChildSigner?: VerifiedExternalActionExecutionRequest['deploymentChildSigner'];
+        /** Request-local admitted job facts, consumed by the secret owner without another admission. */
+        externalActionDeploymentChildAdmission?: VerifiedExternalActionExecutionRequest['deploymentChildAdmission'];
+        externalActionDeploymentTargetRetentionAdmission?: VerifiedExternalActionExecutionRequest['deploymentTargetRetentionAdmission'];
+        externalActionDeploymentChildArtifactRead?: VerifiedExternalActionExecutionRequest['deploymentChildArtifactRead'];
+        /** Exact HTTP read scope proven by this controller's accepted receipt. */
+        externalActionAcceptedDeploymentRead?: NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];
+        externalActionPlatformMaterialAdmission?: NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['platformMaterial'];
+        externalActionActionMaterialAdmission?: VerifiedExternalActionExecutionRequest['actionMaterialAdmission'];
+        externalActionActionBrokerAdmission?: VerifiedExternalActionExecutionRequest['actionBrokerAdmission'];
+        externalActionQuotaBrokerAdmission?: VerifiedExternalActionExecutionRequest['quotaBrokerAdmission'];
+        externalActionRegistryAppUpdateRead?: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'];
+        /** Exact metadata and admitted preparation capability; conveys no ordinary Source edit authority. */
+        externalActionDeploymentSourceRead?: VerifiedExternalActionExecutionRequest['deploymentPreparationSourceRead'];
+        /** Exact generic reviewed child after signature and admitted-job scope validation. */
+        externalActionReviewedChildAdmission?: NonNullable<VerifiedExternalActionExecutionRequest['reviewedChildAdmission']>
+            & Readonly<{ environmentId?: string }>;
         startTime?: number;
         accountStoredContentCompatibility?: AccountStoredContentCompatibilityEvaluation;
     }
     interface FastifyInstance {
         authenticate: any;
-        forwardRpcForUser: (params: {
-            userId: string;
-            method: string;
-            params: unknown;
-            timeoutMs?: number;
-        }) => Promise<
-            | { ok: true; result: unknown }
-            | { ok: false; error: string; errorCode?: string }
-        >;
+        forwardRpcForUser: import('./socket/serverRpcForwarder').ForwardRpcForUser;
         forwardAutomationReplyHandoffToMachine: (
             params: unknown,
         ) => Promise<AutomationReplyHandoffDispatchResultV1>;
+        forwardManagedPluginWebhookToMachine: ForwardManagedPluginWebhookOperation;
         forwardSessionServerStartToMachine: (
             params: unknown,
             options?: Readonly<{ signal?: AbortSignal }>,

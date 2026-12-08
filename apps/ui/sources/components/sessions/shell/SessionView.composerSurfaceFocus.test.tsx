@@ -1,10 +1,11 @@
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import renderer from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type { PluginUiHostApiRequestEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
@@ -49,7 +50,7 @@ vi.mock('react-native', async () => {
       Dimensions: {
         get: () => ({ width: 800, height: 600, scale: 2, fontScale: 1 }),
       },
-      useWindowDimensions: () => ({ width: 1200, height: 800 }),
+      useWindowDimensions: () => ({ width: 1440, height: 900 }),
       Platform: {
         OS: 'ios',
         select: (spec: Record<string, unknown>) =>
@@ -89,13 +90,9 @@ vi.mock('expo-linear-gradient', () => ({
 vi.mock('@expo/vector-icons', () => ({
   Ionicons: 'Ionicons',
 }));
-vi.mock('react-native-safe-area-context', () => ({
-  initialWindowMetrics: {
-    frame: { x: 0, y: 0, width: 0, height: 0 },
-    insets: { top: 0, bottom: 0, left: 0, right: 0 },
-  },
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
-}));
+vi.mock('react-native-safe-area-context', async () =>
+  (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock(),
+);
 
 vi.mock('@react-navigation/native', () => ({
     ...createReactNavigationNativeMock(),
@@ -106,8 +103,8 @@ vi.mock('@react-navigation/native', () => ({
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
   AgentContentView: (props: any) => React.createElement('AgentContentView', props, props.input ?? null),
 }));
-vi.mock('@/components/sessions/transcript/ChatHeaderView', () => ({
-  ChatHeaderView: () => null,
+vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
+  SessionPaneHeader: () => null,
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
   ChatList: () => null,
@@ -121,9 +118,7 @@ vi.mock('@/components/ui/forms/Deferred', () => ({
 vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({
   SessionHeaderActionMenu: () => null,
 }));
-vi.mock('@/components/voice/surface/VoiceSurface', () => ({
-  VoiceSurface: () => null,
-}));
+
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({
   AttachmentFilePicker: () => null,
 }));
@@ -200,7 +195,6 @@ vi.mock('@/utils/sessions/sessionUtils', async (importOriginal) => {
   const actual = await importOriginal<any>();
   return {
     ...actual,
-    useSessionStatus: () => ({ statusText: '', statusColor: '#000', statusDotColor: '#000' }),
     shouldShowAbortButtonForSessionState: () => false,
     getSessionAvatarId: () => '1',
     getSessionName: () => 'Session',
@@ -231,6 +225,10 @@ const { storage: shellStorage } = await import('@/sync/domains/state/storage');
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
 const accountRuntime = installSessionPaneRuntimeTestHarness();
 const { SessionView } = await import('./SessionView');
+const { SessionInPane } = await import('../panes/SessionInPane');
+const { getFocusedSessionAddress } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+const { NewSessionShellHostProvider, useNewSessionShellHost } = await import('../new/navigation/newSessionEntry');
+const { Pressable } = await import('react-native');
 const {
   createComposerPresentationHostHandlers,
   readComposerPresentationSnapshot,
@@ -291,7 +289,8 @@ describe('SessionView composer surface focus', () => {
   beforeEach(async () => {
     sessionState.session = createSessionFixture({
       id: 's1', serverId: accountRuntime.serverId, active: true,
-      metadata: { machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp' },
+      metadata: { machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
+        sideChatUiRouteV1: { rendererId: 'previous-renderer' } },
       agentState: { controlledByUser: true },
     });
     shellStorage.setState({
@@ -305,6 +304,52 @@ describe('SessionView composer surface focus', () => {
       serverId: accountRuntime.serverId, forceRefresh: true, hydrateMessages: false,
     })).kind).toBe('available');
   });
+  it('offers the Browser Action code and content-free cause in deliberate Technical details', async () => {
+    const { SessionBrowserContextRuntimeProvider } = await import('@/components/sessions/browser/sessionBrowserContextRuntime');
+    const oldContext = featureEnabledState['browser.context'];
+    featureEnabledState['browser.context'] = true;
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+      screen = await renderScreen(
+        <SessionView id="s1" routeServerId={accountRuntime.serverId} surfaceFocusedOverride surfaceVisibleOverride
+          contentOverride={<React.Fragment />} />
+      );
+      const runtime = screen.tree.findByType(SessionBrowserContextRuntimeProvider).props.runtime as
+        import('@/components/sessions/browser/sessionBrowserContextRuntime').SessionBrowserContextRuntime;
+      const reportUnavailable = runtime.browserShellContext.onAttachUnavailable;
+      if (!reportUnavailable) throw new Error('Session Browser failure presenter did not mount');
+      modalAlertSpy.mockClear();
+      reportUnavailable({ ok: false, errorCode: 'runtime_action_disabled',
+        error: 'private transport text', details: { reasonCode: 'browser_context_annotation_unavailable', path: '/private/path' },
+        failureCause: { phase: 'browser.context.annotation.start', errorClass: 'Error', errorCode: 'machine_socket_unavailable', httpStatus: null } });
+      const initialAlert = modalAlertSpy.mock.calls.at(-1)!;
+      expect(initialAlert[1]).toBe('browserContext.composer.contextUnavailable');
+      const buttons = initialAlert[2] as ReadonlyArray<{ text: string; onPress?: () => void }>;
+      const details = buttons?.find(button => button.text === 'approvals.technicalDetails');
+      expect(details).toBeDefined();
+      details?.onPress?.();
+      const revealed = readActionFailureDetails(modalAlertSpy.mock.calls.at(-1)![1]);
+      expect(revealed).toMatchObject({ code: 'runtime_action_disabled', phase: 'browser.context.annotation.start',
+        errorClass: 'Error', causeCode: 'machine_socket_unavailable', reasonCode: 'browser_context_annotation_unavailable' });
+      expect(revealed).not.toHaveProperty('path');
+      expect(JSON.stringify(revealed)).not.toContain('private transport text');
+      modalAlertSpy.mockClear();
+      reportUnavailable({ lifecycleState: 'adapterUnavailable', reasonCode: 'browser_context_adapter_unavailable',
+        message: 'private page text' });
+      const domainAlert = modalAlertSpy.mock.calls.at(-1)!;
+      expect(domainAlert[1]).toBe('browserContext.composer.contextUnavailable');
+      const domainButtons = domainAlert[2] as ReadonlyArray<{ text: string; onPress?: () => void }>;
+      const domainDetails = domainButtons.find(button => button.text === 'approvals.technicalDetails');
+      expect(domainDetails).toBeDefined();
+      domainDetails?.onPress?.();
+      const domainRevealed = readActionFailureDetails(modalAlertSpy.mock.calls.at(-1)![1]);
+      expect(domainRevealed).toEqual({ code: 'browser_context_adapter_unavailable', lifecycleState: 'adapterUnavailable' });
+      expect(JSON.stringify(domainRevealed)).not.toContain('private page text');
+    } finally {
+      await screen?.unmount();
+      featureEnabledState['browser.context'] = oldContext;
+    }
+  });
   it.each([
     ['available', true, true, true],
     ['uploads disabled', false, true, false],
@@ -312,6 +357,7 @@ describe('SessionView composer surface focus', () => {
   ] as const)('admits Browser annotation only when the composer upload path is available (%s)', async (_label, featureEnabled, available, shouldStart) => {
     const { SessionBrowserContextRuntimeProvider } = await import('@/components/sessions/browser/sessionBrowserContextRuntime');
     const { createBrowserContextAnnotationAdapter } = await import('@/sync/domains/browser/context/annotationAdapter');
+    const { createBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context/captureProvider');
     const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
     const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
     const oldContext = featureEnabledState['browser.context'];
@@ -340,9 +386,12 @@ describe('SessionView composer surface focus', () => {
           supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }),
       });
       const shell = runtime.browserShellContext;
+      const captureScreenshot = vi.fn(() => ({ ok: true as const, snapshot: {
+        bytes: new Uint8Array([1]), mimeType: 'image/png' as const, width: 100, height: 100, scale: 1, sizeBytes: 1,
+      } }));
       const adapter = createBrowserContextAnnotationAdapter({
         resolveBinding: () => ({ ...shell, view: state.viewsById.view ?? null, browserContextEnabled: shell.enabled === true,
-          captureProvider: { available: true, captureAnnotation: async () => { throw new Error('Start must not capture pixels'); } } }),
+          captureProvider: createBrowserAnnotationCaptureProvider({ captureScreenshot }) }),
         onStateChange: shell.onStateChange,
       });
       let result: Awaited<ReturnType<typeof adapter.dispatch>> | undefined;
@@ -350,6 +399,7 @@ describe('SessionView composer surface focus', () => {
       expect(result).toMatchObject(shouldStart
         ? { status: 'started' }
         : { status: 'unavailable', reason: { reasonCode: 'browser_context_attachment_uploads_disabled' } });
+      expect(captureScreenshot).toHaveBeenCalledTimes(shouldStart ? 1 : 0);
     } finally {
       await screen?.unmount();
       featureEnabledState['browser.context'] = oldContext;
@@ -376,6 +426,100 @@ describe('SessionView composer surface focus', () => {
     await full.unmount();
     expect(readSessionComposerPresentationTargetAtAddress(address)).toBeNull();
   });
+
+  it('moves one writable composer and its draft between Side Chat, the route and Peek', async () => {
+    const address = { serverId: accountRuntime.serverId, sessionId: 's1' };
+    shellStorage.getState().applySessions([{
+      ...sessionState.session,
+      pendingPermissionRequestCount: 1,
+      agentStateVersion: sessionState.session.agentStateVersion + 1,
+      agentState: {
+        controlledByUser: true,
+        requests: { 'side-chat-permission': { tool: 'Read', arguments: {}, createdAt: 1 } },
+      },
+    }]);
+    function Presentations({ main, peek = false }: { main: false | 'chat' | 'files'; peek?: boolean }) {
+      return <>
+        {main ? <SessionView id={address.sessionId} routeServerId={address.serverId} surfaceFocusedOverride surfaceVisibleOverride
+          contentOverride={main === 'files' ? <React.Fragment /> : undefined} /> : null}
+        {peek ? <SessionInPane {...address} active composer /> : null}
+        <SessionInPane {...address} active composer placement="sideChat" focused={!peek} />
+      </>;
+    }
+    const screen = await renderScreen(<Presentations main={false} />);
+    const composers = () => screen.tree.findAllByType('AgentInput' as never);
+    const composer = () => {
+      expect(composers()).toHaveLength(1);
+      return composers()[0]!;
+    };
+    try {
+      expect(screen.findByTestId('session-in-pane:s1')).not.toBeNull();
+      expect(composer().props.canApprovePermissions).toBe(true);
+      expect(composer().props.permissionRequests).toEqual([expect.objectContaining({ id: 'side-chat-permission' })]);
+      await renderer.act(async () => composer().props.onChangeText('Draft written in Side Chat'));
+      const sideChatTarget = readSessionComposerPresentationTargetAtAddress(address);
+      expect(sideChatTarget?.submitDraft).toBeTypeOf('function');
+
+      await screen.update(<Presentations main="chat" />);
+      expect(screen.findByTestId('session-in-pane:s1')).toBeNull();
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+      expect(composer().props.canApprovePermissions).toBe(true);
+      expect(composer().props.permissionRequests).toEqual([expect.objectContaining({ id: 'side-chat-permission' })]);
+      await expect(sideChatTarget?.submitDraft?.(undefined)).resolves.toMatchObject({
+        ok: false, errorCode: 'session_input_target_unavailable',
+      });
+
+      await screen.update(<Presentations main="chat" peek />);
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+
+      await screen.update(<Presentations main={false} peek />);
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+
+      await screen.update(<Presentations main={false} />);
+      expect(screen.findByTestId('session-in-pane:s1')).not.toBeNull();
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+
+      await screen.update(<Presentations main="files" />);
+      expect(screen.findByTestId('session-in-pane:s1')).not.toBeNull();
+      expect(composer().props.value.getPrompt()).toBe('Draft written in Side Chat');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('keeps local Side Chat focus out of the foreground Session identity', async () => {
+    const address = { serverId: accountRuntime.serverId, sessionId: 's1' };
+    const screen = await renderScreen(<SessionInPane {...address} active composer placement="sideChat" />);
+    try {
+      // The pane is open and can receive input, but the foreground reader has no Session route.
+      expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(1);
+      expect(getFocusedSessionAddress()).toBeNull();
+      await screen.update(surfaceElement({ surfaceFocused: true }));
+      expect(getFocusedSessionAddress()).toEqual(address);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('lets a Team viewer read the Side Chat without providing a writable composer', async () => {
+    const address = { serverId: accountRuntime.serverId, sessionId: 's1' };
+    shellStorage.getState().applySessions([{
+      ...sessionState.session,
+      access: {
+        ...createSessionAccessFixture('view'),
+        sources: [{ kind: 'team', teamId: 'team-viewers', requiredByTeamPolicy: true }],
+      },
+    }]);
+    const screen = await renderScreen(<SessionInPane {...address} active composer placement="sideChat" />);
+    try {
+      expect(screen.tree.findAllByType('AgentContentView' as never)).toHaveLength(1);
+      expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+      expect(readSessionComposerPresentationTargetAtAddress(address)?.submitDraft).toBeUndefined();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('stops being the active composer once its mounted surface is no longer focused', async () => {
     const screen = await renderSessionSurface({ surfaceFocused: true });
     await renderer.act(async () => {
@@ -397,6 +541,53 @@ describe('SessionView composer surface focus', () => {
     expect(handlers.activeComposer!(hostRequest('activeComposer'))).toEqual(sessionRef);
     handlers.dispose();
     await screen.unmount();
+  });
+
+  it('keeps the Session composer and attachments mounted while the dock owns focus', async () => {
+    function DockControls() {
+      const host = useNewSessionShellHost()!;
+      return <>
+        <Pressable testID="open-dock" onPress={() => host.open()} />
+        <Pressable testID="fold-dock" onPress={host.collapse} />
+      </>;
+    }
+    shellStorage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'docked' });
+    const oldUploads = featureEnabledState['attachments.uploads'];
+    featureEnabledState['attachments.uploads'] = true;
+    const screen = await renderScreen(<NewSessionShellHostProvider>
+      <DockControls />
+      {surfaceElement({ surfaceFocused: true })}
+    </NewSessionShellHostProvider>);
+    const handlers = createForeignSurfaceHandlers();
+    const composer = () => screen.tree.findByType('AgentInput' as never);
+    try {
+      await renderer.act(async () => {
+        composer().props.onChangeText('Keep this Session draft');
+        composer().props.onAttachmentsAdded([
+          { name: 'notes.txt', size: 1, type: 'text/plain', slice: () => new Blob(['a']) },
+        ]);
+        composer().props.onComposerFocusChange(true);
+      });
+      const attachments = () => composer().props.attachmentRowItems.map((item: { label: string }) => item.label);
+      expect(attachments()).toContain('notes.txt');
+      expect(handlers.activeComposer!(hostRequest('activeComposer'))).toEqual(sessionRef);
+
+      const pageComposer = composer();
+      await screen.pressByTestIdAsync('open-dock');
+      expect(composer()).toBe(pageComposer);
+      expect(composer().props.value.getPrompt()).toBe('Keep this Session draft');
+      expect(attachments()).toContain('notes.txt');
+      expect(handlers.activeComposer!(hostRequest('activeComposer'))).toBeNull();
+
+      await screen.pressByTestIdAsync('fold-dock');
+      expect(composer().props.value.getPrompt()).toBe('Keep this Session draft');
+      expect(attachments()).toContain('notes.txt');
+      expect(readComposerPresentationSnapshot(sessionRef)?.state.focused).toBe(false);
+    } finally {
+      handlers.dispose();
+      await screen.unmount();
+      featureEnabledState['attachments.uploads'] = oldUploads;
+    }
   });
 
   it('refuses semantic focus while the mounted surface is not focused', async () => {

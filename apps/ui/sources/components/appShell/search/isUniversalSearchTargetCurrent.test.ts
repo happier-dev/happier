@@ -6,6 +6,22 @@ import { isUniversalSearchTargetCurrent } from './isUniversalSearchTargetCurrent
 import type { UniversalSearchTarget } from './universalSearchResult';
 
 describe('isUniversalSearchTargetCurrent', () => {
+    it('activates only the saved managed filesystem that produced a file result', () => {
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'checkout', managedId: 'guest',
+            controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo' };
+        const ref = { ...workspace, id: workspace.workspaceId, createdAtMs: 1 };
+        const base = { accountScope: { serverId: 'home', accountId: 'account', current: true },
+            workspaces: [ref], settingsPages: new Map(), resolveSessionWorkspaceTarget: () => null, isWorkspaceScopeReachable: () => true };
+        const target = { kind: 'workspaceFile' as const, scope: { serverId: 'home', machineId: 'controller', rootPath: '/repo', workspace },
+            path: 'README.md', workspaceRefId: 'checkout', serverId: 'home', accountId: 'account', sessionId: null };
+        expect(isUniversalSearchTargetCurrent({ ...base, target })).toBe(true);
+        expect(isUniversalSearchTargetCurrent({ ...base, target: { ...target, scope: { ...target.scope,
+            workspace: { ...workspace, managedId: 'other-guest' } } } })).toBe(false);
+        const project = { kind: 'project' as const, ...target.scope, accountId: 'account', workspaceRefId: 'checkout' };
+        expect(isUniversalSearchTargetCurrent({ ...base, target: project })).toBe(true);
+        expect(isUniversalSearchTargetCurrent({ ...base, target: { ...project,
+            workspace: { ...workspace, managedId: 'other-guest' } } })).toBe(false);
+    });
     it('rejects duplicate saved checkout candidates before project or file activation', () => {
         const scope = { serverId: 'home', machineId: 'machine', rootPath: '/repo' };
         const ref = { id: 'workspace', ...scope, createdAtMs: 1 };
@@ -28,10 +44,14 @@ describe('isUniversalSearchTargetCurrent', () => {
         })).toBe(true);
     });
 
-    it('rejects the same unloaded result after its producing Home scope retires', () => {
+    it.each([
+        { serverId: 'home-a', accountId: 'account-b', current: true },
+        { serverId: 'home-b', accountId: 'account-a', current: true },
+        { serverId: 'home-b', accountId: 'account-b', current: false },
+    ])('rejects an unloaded result outside its producing scope: %j', (accountScope) => {
         expect(isUniversalSearchTargetCurrent({
             target: { kind: 'session', serverId: 'home-b', accountId: 'account-b', sessionId: 'archived-unloaded' },
-            accountScope: { serverId: 'home-a', accountId: 'account-a', current: true },
+            accountScope,
             workspaces: [],
             settingsPages: new Map(),
             resolveSessionWorkspaceTarget: () => null,

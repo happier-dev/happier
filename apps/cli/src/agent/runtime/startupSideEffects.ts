@@ -14,12 +14,15 @@ import { buildActiveTerminalHostHandleFromMetadata, resolveExistingTerminalHostL
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { buildTerminalFallbackMessage } from '@/terminal/attachment/terminalFallbackMessage';
 import { logger } from '@/ui/logger';
-import { resolveDaemonStartedSessionReportRetryPolicy } from '@/daemon/spawn/sessionWebhookTimeoutPolicy';
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SESSION_TRACKING_KEY_ENV } from '@/daemon/sessions/sessionTrackingKey';
+import { resolveSessionReportRetryPolicy } from '@/daemon/spawn/sessionWebhookTimeoutPolicy';
 import type {
     HostPrivatePersistedTakeoverAdmission,
     PersistedTakeoverAdmissionPhase,
 } from '@/daemon/spawn/persistedTakeoverAdmission';
 import type { SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 type DaemonReportDeps = {
     notifyDaemonSessionStartedFn?: typeof notifyDaemonSessionStarted;
@@ -44,9 +47,17 @@ const inFlightDaemonSessionReports = new Map<string, InFlightDaemonSessionReport
 export class DaemonSessionReadinessError extends Error {
     readonly code = 'native_agent_privileged_effect_outcome_unknown' as const;
 
-    constructor(message: string) {
+    readonly details: Readonly<{ failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> }>;
+
+    constructor(message: string, diagnostic: Pick<Awaited<ReturnType<typeof notifyDaemonSessionStarted>>, 'httpStatus' | 'transportErrorCode'> = {}) {
         super(`Daemon session readiness was not acknowledged: ${message || 'unknown daemon report failure'}`);
         this.name = 'DaemonSessionReadinessError';
+        this.details = { failureCause: {
+            phase: 'client_start',
+            failureReason: diagnostic.httpStatus === 401 || diagnostic.httpStatus === 403 ? 'permission_denied' : 'unknown',
+            ...(diagnostic.httpStatus !== undefined ? { httpStatus: diagnostic.httpStatus } : {}),
+            ...(diagnostic.transportErrorCode ? { code: diagnostic.transportErrorCode } : {}),
+        } };
     }
 }
 
@@ -190,19 +201,6 @@ function isTransientDaemonReportError(error: string): boolean {
     );
 }
 
-function resolveDaemonReportRetryValue(raw: string | undefined, fallback: number, bounds: { min: number; max: number }): number {
-    const value = (raw ?? '').trim();
-    if (!value) return fallback;
-    const parsed = Number.parseInt(value, 10);
-    if (!Number.isFinite(parsed)) return fallback;
-    return Math.min(bounds.max, Math.max(bounds.min, parsed));
-}
-
-function isTruthyEnvFlag(raw: string | undefined): boolean {
-    const normalized = (raw ?? '').trim().toLowerCase();
-    return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'y';
-}
-
 export function resolveTerminalAttachmentPersistenceBinding(
     terminal: NonNullable<Metadata['terminal']>,
 ): Readonly<{
@@ -285,53 +283,33 @@ async function runDaemonSessionReport(
         const metadata = state.latestMetadata;
         const sessionCreationOutcome = state.latestSessionCreationOutcome;
         const startedBy = String(metadata?.startedBy ?? '').trim().toLowerCase();
-        const daemonAutostartEnabled = isTruthyEnvFlag(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON);
-        const defaultRetryTimeoutMs =
-            startedBy === 'daemon'
-                ? 90_000
-                : daemonAutostartEnabled
-                    ? 30_000
-                    : 10_000;
-        const daemonStartedPolicy = startedBy === 'daemon'
-            ? resolveDaemonStartedSessionReportRetryPolicy(process.env)
-            : null;
-        const retryTimeoutMs =
-            deps.retryTimeoutMs ??
-            (daemonStartedPolicy?.retryTimeoutMs ?? resolveDaemonReportRetryValue(
-                process.env.HAPPIER_DAEMON_REPORT_SESSION_RETRY_TIMEOUT_MS,
-                defaultRetryTimeoutMs,
-                { min: 0, max: 120_000 },
-            ));
-        const retryIntervalMs =
-            deps.retryIntervalMs ??
-            (daemonStartedPolicy?.retryIntervalMs ?? resolveDaemonReportRetryValue(
-                process.env.HAPPIER_DAEMON_REPORT_SESSION_RETRY_INTERVAL_MS,
-                250,
-                { min: 50, max: 10_000 },
-            ));
-        const defaultReportAttemptTimeoutMs = startedBy === 'daemon' ? 10_000 : 2_500;
-        const reportAttemptTimeoutMs =
-            deps.reportAttemptTimeoutMs ??
-            (daemonStartedPolicy?.reportAttemptTimeoutMs ?? resolveDaemonReportRetryValue(
-                process.env.HAPPIER_DAEMON_REPORT_SESSION_HTTP_TIMEOUT_MS,
-                defaultReportAttemptTimeoutMs,
-                { min: 100, max: 30_000 },
-            ));
+        const policy = resolveSessionReportRetryPolicy(sessionProcessEnvironment(), startedBy);
+        const retryTimeoutMs = deps.retryTimeoutMs ?? policy.retryTimeoutMs;
+        const retryIntervalMs = deps.retryIntervalMs ?? policy.retryIntervalMs;
+        const reportAttemptTimeoutMs = deps.reportAttemptTimeoutMs ?? policy.reportAttemptTimeoutMs;
         const boundedAttemptTimeoutMs = Math.min(reportAttemptTimeoutMs, Math.max(100, retryTimeoutMs));
 
         let failure: unknown = null;
+        let diagnostic: Awaited<ReturnType<typeof notifyDaemonSessionStarted>> | undefined;
         try {
             logger.debug(`[START] Reporting session ${sessionId} to daemon (attempt ${attempt})`);
+            const trackingKey = sessionProcessEnvironment()[SESSION_TRACKING_KEY_ENV];
             const result = await notifyFn(sessionId, metadata, {
                 timeoutMs: boundedAttemptTimeoutMs,
                 ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
+                ...(trackingKey ? { trackingKey } : {}),
             });
             if (!result?.error) {
                 if (state.revision !== revision) continue;
+                const scope = readHostedSessionScope();
+                if (result?.status === 'ok' && scope?.runnerBootstrapStartedAt !== undefined) {
+                    scope.runnerDaemonReportAcknowledgedAt ??= { sessionId, monotonicMs: performance.now() };
+                }
                 logger.debug(`[START] Reported session ${sessionId} to daemon`);
                 return;
             }
             failure = result.error;
+            diagnostic = result;
         } catch (error) {
             failure = error;
         }
@@ -340,7 +318,7 @@ async function runDaemonSessionReport(
         if (!isTransientDaemonReportError(message) || timedOut) {
             logger.debug('[START] Failed to report to daemon (may not be running):', failure);
             if (state.requireDaemonAck) {
-                throw new DaemonSessionReadinessError(message);
+                throw new DaemonSessionReadinessError(message, diagnostic);
             }
             return;
         }

@@ -57,8 +57,10 @@ export function bindCurrentUiContextVoiceToolPortToAdmission(
         }
         : undefined;
 
+    // Host dependency observation is not part of an admitted Voice attempt.
+    const { observeAction: _observeAction, ...voicePort } = port;
     return Object.freeze({
-        ...port,
+        ...voicePort,
         readCurrentUiContext: () => isCurrent() ? port.readCurrentUiContext() : null,
         ...(port.readCurrentSessionId ? {
             readCurrentSessionId: () => isCurrent() ? port.readCurrentSessionId!() : null,
@@ -85,9 +87,9 @@ export function bindCurrentUiContextVoiceToolPortToAdmission(
         },
         ...(port.listCurrentContributedActionDefinitions
             ? {
-                listCurrentContributedActionDefinitions: () => isCurrent()
-                    ? port.listCurrentContributedActionDefinitions!()
-                    : [],
+                listCurrentContributedActionDefinitions: ((selection, exact) => isCurrent()
+                    ? port.listCurrentContributedActionDefinitions!(selection, exact)
+                    : []) satisfies NonNullable<CurrentUiContextVoiceToolPort['listCurrentContributedActionDefinitions']>,
             }
             : {}),
         ...(port.readCurrentContributedActionSchemas

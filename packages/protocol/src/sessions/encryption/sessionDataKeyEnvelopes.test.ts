@@ -4,6 +4,7 @@ import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '../../crypto/base64.js';
+import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '../../server/http/requestBodyBoundsV1.js';
 import {
@@ -13,6 +14,7 @@ import {
   SESSION_DATA_KEY_ENVELOPE_BYTES_V1,
   SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1,
   SESSION_DATA_KEY_ENVELOPE_RECIPIENT_ACCOUNT_ID_MAX_LENGTH_V1,
+  SessionDataKeyEnvelopeBytesV1Schema,
   SessionDataKeyEnvelopeErrorCodeV1Schema,
   SessionDataKeyEnvelopePageQueryV1Schema,
   SessionDataKeyEnvelopePageV1Schema,
@@ -34,6 +36,8 @@ const accountSigningPublicKeyHex = Buffer.from(signingKeyPair.publicKey).toStrin
 
 function sealedEnvelopeB64(): string {
   return encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+    purpose: 'session',
+    suite: 'legacy',
     dataKey: tweetnacl.randomBytes(32),
     recipientPublicKey: recipientBoxKeyPair.publicKey,
     randomBytes: (length) => tweetnacl.randomBytes(length),
@@ -50,6 +54,17 @@ const availableContentKey = {
 describe('session data-key envelope collection contract', () => {
   it('admits the approved 500-recipient atomic fanout page', () => {
     expect(SESSION_DATA_KEY_ENVELOPE_PAGE_MAX_ENTRIES_V1).toBe(500);
+  });
+
+  it('admits every allocated tag and length and rejects mismatched pairs', () => {
+    for (const [tag, { bytes }] of Object.entries(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES)) {
+      const envelope = new Uint8Array(bytes);
+      envelope[0] = Number(tag);
+      expect(SessionDataKeyEnvelopeBytesV1Schema.safeParse(encodeBase64(envelope)).success,
+        `tag ${tag}, ${bytes} bytes`).toBe(true);
+      envelope[0] = 0xff;
+      expect(SessionDataKeyEnvelopeBytesV1Schema.safeParse(encodeBase64(envelope)).success).toBe(false);
+    }
   });
 
   it('initializes from its direct entrypoint before the Action catalog', () => {
@@ -379,6 +394,19 @@ describe('SessionRecipientEnvelopeInputV1', () => {
       v: 1,
       encryptedDataKey,
     })).toEqual({ v: 1, encryptedDataKey });
+  });
+
+  it('requires an OTHER tag and its recipient fingerprint together', () => {
+    const envelope = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_OTHER_TAG].bytes);
+    envelope[0] = ENCRYPTED_DATA_KEY_OTHER_TAG;
+    const grant = { v: 1, encryptedDataKey: encodeBase64(envelope) };
+    expect(SessionRecipientEnvelopeInputV1Schema.safeParse(grant).success).toBe(false);
+    const recipientContentPublicKeyFingerprint = 'content-public-key-sha256:' + 'a'.repeat(64);
+    expect(SessionRecipientEnvelopeInputV1Schema.safeParse({ ...grant, recipientContentPublicKeyFingerprint }).success).toBe(true);
+    envelope[0] = 0;
+    expect(SessionRecipientEnvelopeInputV1Schema.safeParse({
+      ...grant, encryptedDataKey: encodeBase64(envelope), recipientContentPublicKeyFingerprint,
+    }).success).toBe(false);
   });
 
   it('rejects an unversioned or wrongly versioned input', () => {

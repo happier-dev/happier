@@ -1,3 +1,6 @@
+import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 import { fetchSessionByIdWithServerScope, createOperationAccountCurrentnessSource } from './fetchSessionByIdWithServerScope';
@@ -8,9 +11,10 @@ import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority'
 import { createTaskLimiter } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import type { SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
-import { readSessionBatchForAuthority } from './readSessionBatchForAuthority';
+import { readSessionBatchForAuthority, SessionPartsHttpError } from './readSessionBatchForAuthority';
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 
 type SessionSnapshot = Omit<Session, 'presence'> & { presence?: 'online' | number };
 type SnapshotHydrationContext = Pick<Parameters<typeof fetchSessionByIdWithServerScope>[0], 'getExistingSession'> & Readonly<{
@@ -18,6 +22,8 @@ type SnapshotHydrationContext = Pick<Parameters<typeof fetchSessionByIdWithServe
     sessionDataKeys?: Map<string, Uint8Array>;
     sessionDataKeyEnvelopes?: Map<string, string>;
     awaitDisplayProjectionMaintenance?: true;
+    /** Read-only full snapshots can omit tuple writer inputs and maintenance. */
+    includeMetadataTupleMutationSnapshot?: false;
 }>;
 
 /**
@@ -44,15 +50,18 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
     requireTurns?: boolean;
     /** Mode/key consumers need the Session, not its turn inventory. */
     includeTurns?: boolean;
+    includeServedKeyRow?: boolean;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;
 }> & SnapshotHydrationContext): Promise<Readonly<{ session: SessionSnapshot; callerDataKeyEnvelope: string | null;
+    servedKeyRow?: ServedSessionKeyRow;
     displayProjectionMaintenance?: 'satisfied' | 'deferred' }>> {
     const credentials = params.authority.context.credentials;
     if (!credentials) throw new Error('Session request requires credentials');
     const projection: { session: SessionSnapshot | null } = { session: null };
     const envelopes = params.sessionDataKeyEnvelopes ?? new Map<string, string>();
+    let servedKeyRow: ServedSessionKeyRow | undefined;
     let result: Awaited<ReturnType<typeof fetchSessionByIdWithServerScope>>;
     try {
         result = await fetchSessionByIdWithServerScope({
@@ -61,6 +70,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             sessionId: params.sessionId,
             prefetched: params.prefetched,
             awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
+            includeMetadataTupleMutationSnapshot: params.includeMetadataTupleMutationSnapshot,
             includeTurnsProjection: params.requireTurns ? 'required' : params.includeTurns,
             activeCredentials: credentials,
             activeRequest: params.authority.request,
@@ -72,6 +82,10 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             signal: params.signal,
             accountCurrentnessSource: params.accountCurrentnessSource,
             getExistingSession: params.getExistingSession,
+            onSessionObservation: params.includeServedKeyRow ? ({ session }) => {
+                const { dataEncryptionKey, metadata, metadataLayoutVersion } = session;
+                servedKeyRow = { dataEncryptionKey, metadata, metadataLayoutVersion };
+            } : undefined,
         });
     } catch (error) {
         if (isTerminalAuthError(error)) {
@@ -91,6 +105,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
         throw new SessionSnapshotReadError('turns_unavailable');
     }
     return { session: projection.session, callerDataKeyEnvelope: envelopes.get(params.sessionId) ?? null,
+        ...(servedKeyRow ? { servedKeyRow } : {}),
         ...(result.displayProjectionMaintenance ? { displayProjectionMaintenance: result.displayProjectionMaintenance } : {}) };
 }
 
@@ -135,6 +150,13 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
         try {
             assertCurrent();
             if (!detail) throw new SessionSnapshotReadError('invalid_response');
+            for (const part of [detail, ...(params.requireTurns && turns ? [turns] : [])]) {
+                if (part.status !== 200) {
+                    const requirement = OperationUpdateRequiredV1Schema.safeParse(part.body);
+                    if (requirement.success || params.requireTurns) throw new SessionPartsHttpError(part.status, part.body,
+                        requirement.success ? requirement.data : undefined);
+                }
+            }
             const snapshot = await readSessionSnapshotForAuthority({ ...params, sessionId,
                 accountCurrentnessSource: currentness, prefetched: { accessProjectionVersion: projectionVersion, detail, turns } });
             await currentness.ensureCurrent();
@@ -192,33 +214,41 @@ export async function ensureSessionDisplayProjectionsForRead(params: Readonly<{
     processingConcurrencyLimit?: number;
     isCurrent: () => boolean;
     signal?: AbortSignal;
-}>): Promise<boolean> {
+}>): Promise<'satisfied' | 'deferred' | 'unavailable'> {
     const sessionIds = [...new Set([...(params.prefetched?.keys() ?? []), ...(params.sessionIds ?? [])])];
-    if (!sessionIds.length) return true;
+    if (!sessionIds.length) return 'satisfied';
     if (!params.serverId || !params.isCurrent() || params.signal?.aborted
-        || readCredentialAuthorityKind(params.credentials.token) !== 'account') return false;
+        || readCredentialAuthorityKind(params.credentials.token) !== 'account') return 'unavailable';
+    if (!isLaunchUsable()) {
+        // List/query rows can already render. The captured full parts retain
+        // their original Account and cancellation checks after launch.
+        fireAndForget(whenLaunchUsable().then(() => ensureSessionDisplayProjectionsForRead(params)),
+            { tag: 'SessionDisplay.afterLaunch' });
+        return 'deferred';
+    }
     const scopeKey = resolveAuthCredentialsScopeKey(params.credentials);
     try {
         return await runWithServerRequestAuthorityForServerAccountScope({ serverId: params.serverId,
             activeRequest: (path, init) => params.request(path, init ?? {}) }, async authority => {
             if (!params.isCurrent() || !authority.context.credentials
-                || resolveAuthCredentialsScopeKey(authority.context.credentials) !== scopeKey) return false;
+                || resolveAuthCredentialsScopeKey(authority.context.credentials) !== scopeKey) return 'unavailable';
             const results = await readSessionSnapshotsForAuthority({ authority, sessionIds,
                 awaitDisplayProjectionMaintenance: true,
                 prefetched: params.prefetched, includeTurns: false, signal: params.signal,
                 processingConcurrencyLimit: params.processingConcurrencyLimit ?? loadSyncTuning().resumeConcurrencyLimit,
                 isCurrent: params.isCurrent });
-            const satisfied = params.isCurrent() && [...results.values()].every(result => result.ok
+            if (!params.isCurrent() || [...results.values()].some(result => !result.ok)) return 'unavailable';
+            const satisfied = [...results.values()].every(result => result.ok
                 && (result.snapshot.displayProjectionMaintenance === 'satisfied'
                     || isSessionAccessRecipient(result.snapshot.session.access, result.snapshot.session.accessLevel)));
             if (!satisfied && params.isCurrent()) {
                 console.warn('[SessionDisplay] Full tuple maintenance unavailable; readable list display retained');
             }
-            return satisfied;
+            return satisfied ? 'satisfied' : 'deferred';
         });
     } catch {
         console.warn('[SessionDisplay] Full tuple maintenance deferred; readable list display retained');
-        return false;
+        return 'unavailable';
     }
 }
 

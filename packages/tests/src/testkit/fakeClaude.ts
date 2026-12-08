@@ -22,6 +22,8 @@ export type FakeClaudeInvocation = {
 
 export type FakeClaudeLogEvent = Record<string, unknown>;
 
+export const FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS = 60_000;
+
 export function fakeClaudeEchoResponseText(promptText: string): string {
   return formatFakeClaudeEchoResponseText(promptText);
 }
@@ -40,9 +42,14 @@ export function fakeClaudeFixturePath(): string {
 
 export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   testDir: string;
-  invocationId: string;
+  /** Omit to retain the vendor fixture's distinct identity for every process. */
+  invocationId?: string;
   captureEnvironmentKeys: readonly string[];
   logFullStdin: boolean;
+  scenario?: string;
+  runtimeContinuityReleaseFile?: string;
+  /** Observe the native vendor's startup file before the runtime cleans it up. */
+  captureStartupInstructions?: boolean;
 }>): Promise<Readonly<{
   executablePath: string;
   logPath: string;
@@ -56,9 +63,13 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
 
   const controlledEnvironment = {
     HAPPIER_E2E_FAKE_CLAUDE_LOG: logPath,
-    HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: params.invocationId,
+    ...(params.invocationId === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: params.invocationId }),
     HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: params.logFullStdin ? '1' : '0',
     HAPPIER_E2E_FAKE_CLAUDE_CAPTURE_ENV_KEYS: params.captureEnvironmentKeys.join(','),
+    ...(params.scenario === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: params.scenario }),
+    ...(params.runtimeContinuityReleaseFile === undefined ? {} : {
+      HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE: params.runtimeContinuityReleaseFile,
+    }),
     CLAUDE_CONFIG_DIR: configDir,
   } satisfies Record<string, string>;
   const source = [
@@ -66,6 +77,23 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
     ...Object.entries(controlledEnvironment).map(
       ([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(value)};`,
     ),
+    ...(params.captureStartupInstructions ? [
+      "const { appendFileSync, readFileSync } = await import('node:fs');",
+      // Match the native parser's probes for these two undocumented flags.
+      "if (process.argv.includes('--system-prompt-snapshot') && process.argv.includes('happier-probe')) {",
+      "  process.stderr.write(\"error: option '--system-prompt-snapshot <on|off>' argument 'happier-probe' is invalid\\n\");",
+      "  process.exit(1);",
+      "}",
+      "const startupInstructionsIndex = process.argv.indexOf('--append-system-prompt-file');",
+      "if (startupInstructionsIndex >= 0) {",
+      "  const startupInstructionsPath = process.argv[startupInstructionsIndex + 1];",
+      "  if (!startupInstructionsPath) {",
+      "    process.stderr.write(\"error: option '--append-system-prompt-file <file>' argument missing\\n\");",
+      "    process.exit(1);",
+      "  }",
+      `  appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ type: 'startup_instructions', invocationId: ${JSON.stringify(params.invocationId)}, text: readFileSync(startupInstructionsPath, 'utf8') }) + '\\n');`,
+      "}",
+    ] : []),
     `await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});`,
     '',
   ].join('\n');
@@ -114,6 +142,15 @@ export async function readFakeClaudeLogEvents(path: string): Promise<FakeClaudeL
   });
 }
 
+export async function readFakeClaudeSessionMcpToolOutcome(
+  path: string,
+  commandId: string,
+): Promise<FakeClaudeLogEvent | undefined> {
+  const events = await readJsonlFile(path);
+  return asFakeClaudeLogEvent(events.find(event => event?.type === 'session_mcp_tool_outcome'
+    && event.commandId === commandId)) ?? undefined;
+}
+
 export async function countFakeClaudeEventsAfterCurrentRunSentinel(params: Readonly<{
   logPath: string;
   sinceMs: number;
@@ -142,7 +179,7 @@ export async function waitForFakeClaudeInvocation(
   predicate: (i: FakeClaudeInvocation) => boolean,
   opts?: { timeoutMs?: number; pollMs?: number },
 ): Promise<FakeClaudeInvocation> {
-  const timeoutMs = opts?.timeoutMs ?? 60_000;
+  const timeoutMs = opts?.timeoutMs ?? FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS;
   const pollMs = opts?.pollMs ?? 100;
   const startedAt = Date.now();
 
@@ -191,7 +228,7 @@ export async function waitForFakeClaudeUserText(
   predicate: (text: string) => boolean,
   opts?: { invocationId?: string; timeoutMs?: number; pollMs?: number },
 ): Promise<string> {
-  const timeoutMs = opts?.timeoutMs ?? 60_000;
+  const timeoutMs = opts?.timeoutMs ?? FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS;
   const pollMs = opts?.pollMs ?? 100;
   const startedAt = Date.now();
 

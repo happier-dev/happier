@@ -1,11 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { renderBundledDeclarationAsset } from '../../src/plugins/projection/registry/builtIn/declarationAssets.ts';
+import { readIndexedBundledDeclarationManifest } from '../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
 import { ModuleKind, transpileModule } from 'typescript';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { describe, expect, it, vi } from 'vitest';
 import { INTERNAL_CLAUDE_EVENT_TYPES } from '../../../../packages/plugins/claude/src/agent/transcripts/internalEventTypes';
 import * as piDefinition from '../../../../packages/plugins/pi/src/agent/definition';
 import * as codexDefinition from '../../../../packages/plugins/codex/src/agent/definition';
@@ -14,9 +16,9 @@ import * as ohMyPiDefinition from '../../../../packages/plugins/ohmypi/src/agent
 import { AGENT_DEFINITION as CUSTOM_ACP_DEFINITION } from '../../../../packages/plugins/custom-acp/src/agent/definition';
 import { KIRO_UI_DESCRIPTOR } from '../../../../packages/plugins/kiro/src/ui/descriptor';
 import { PLUGIN_MANIFEST as CUSTOM_ACP_MANIFEST } from '../../../../packages/plugins/custom-acp/src/manifest';
-import { collectBundledFirstPartyVoiceProjectionSources, collectBundledPluginUiTranslations, reconcileBundledPluginInstalledRuntime, readExternalSessionSourceDeclaration, renderRetainedCliBundledPluginImplementationEntriesTs, resolveGeneratorPackagedRuntimePreparation, selectCanonicalRuntimeWorkspacePackageRoots, publishBundledPluginSemanticProjection, readInheritedBundledPluginFailures } from './generateBundledPluginEntries.ts';
+import { collectBundledFirstPartyVoiceProjectionSources, collectBundledPluginUiTranslations, reconcileBundledPluginInstalledRuntime, readExternalSessionSourceDeclaration, renderRetainedCliBundledPluginImplementationEntriesTs, resolveGeneratorPackagedRuntimePreparation, selectCanonicalRuntimeWorkspacePackageRoots, publishBundledPluginEntries, publishBundledPluginSemanticProjection, readInheritedBundledPluginFailures } from './generateBundledPluginEntries.ts';
 import { renderBundledAgentDefinitionsTs } from './bundledPlugins/agentFacts.ts';
-import { renderBundledPluginTranslationsTs, renderUiBundledPluginEntriesTs } from './bundledPlugins/agentUi.ts';
+import { renderBundledPluginTranslationKeysTs, renderBundledPluginTranslationsTs, renderUiBundledPluginEntriesTs } from './bundledPlugins/agentUi.ts';
 import { prepareAcpCatalogTransferV2, type AcpCatalogTransferAgentDeclarationV2 } from '@happier-dev/protocol/acp/catalog/transferAcpCatalogV2';
 import { renderBundledVoiceEntriesTs, renderBundledVoiceRuntimeEntriesTs } from './bundledPlugins/voice.ts';
 import { readBundledAgentNativeHomeEnvironmentKeys } from '../../../stack/scripts/utils/env/scrub_env.mjs';
@@ -28,9 +30,11 @@ import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspa
 import { readBundledPluginPublicationFailures, writeBundledPluginPublicationFailures } from '../../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 import { requiresBundledPackagedRuntime } from './bundledPackagedRuntimeEligibility.ts';
 import { createPackageLayoutSandbox, writeBundledPluginSourceInputs, writeCliBundledHostPackage, writeWorkspacePackageFixture } from '../__tests__/testkit/packageLayoutSandbox';
+import { writeRetainedCatalogAgent } from '../__tests__/testkit/bundledPluginProjectionSandbox';
 import { prepareBundledWorkspaceDependenciesForCli } from '../buildSharedDeps.mjs';
 import { ensureWorkspacePackagesBuiltByName } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
-import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from '../../../../packages/agents/src/generated/bundledAgentDefinitions';
+import { PLUGIN_HOST_SHARED_RUNTIME_PACKAGES } from '../pluginHostSharedRuntimePackages.mjs';
+import { BUNDLED_AGENT_DEFINITIONS_BY_ID, BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS } from '../../../../packages/agents/src/generated/bundledAgentDefinitions';
 import { AGENT_IDS, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '../../../../packages/agents/src/generated/agentIds';
 import { collectBundledAgentContributionIdentities, importPluginAuthorRuntimeModules, main, runRuntimeConsumedAgentFactsPrivatePhase } from './generateBundledPluginEntries.ts';
 import { renderAgentIdsTs } from './bundledPlugins/agentFacts.ts';
@@ -43,10 +47,23 @@ import type { BundledPluginPackage } from './bundledPlugins/projectionFacts.ts';
 import { renderCliBundledAgentRegistrationBindingsTs } from './bundledPlugins/registry.ts';
 import { runAgentSkillDeliveryContract } from '@happier-dev/plugin-sdk/testing';
 import { serializeCanonicalPluginManifest } from '../../src/plugins/manifest/serialize';
+import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../packages/plugins/openrouter/src/provider/contribution';
+import { createAccountProviderActionExecuteV1, type AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
+import { resolveProviderConnectionForMachine } from '../../src/providers/registry';
+import type { ProviderContributionRegistryView } from '../../src/providers/registry';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { createRuntimeProviderServices } from '../../src/providers/probe/runtimeServices';
+import { createProviderProbeHttpClient, type ProviderProbeTransportRequest } from '../../src/providers/probe/client';
+import { parseOpenRouterKeyUsage, parseOpenRouterCredits } from '../../../../packages/plugins/openrouter/src/provider/usage/parsers';
+import { resolveAccountSettingsScopeKeyForToken } from '../../src/settings/accountSettings/accountSettingsScopeKey';
+import { encryptSecretStringV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 
 const generatorSource = readFileSync(new URL('./generateBundledPluginEntries.ts', import.meta.url), 'utf8');
 const registryRendererSource = readFileSync(new URL('./bundledPlugins/registry.ts', import.meta.url), 'utf8');
-const voiceRendererSource = readFileSync(new URL('./bundledPlugins/voice.ts', import.meta.url), 'utf8');
 const authoredAgentManifests = await importPluginAuthorRuntimeModules(sourceImport =>
   Promise.all(BUNDLED_FIRST_PARTY_PLUGIN_METADATA.filter(entry => entry.agentId).map(async metadata => ({
     metadata,
@@ -197,7 +214,7 @@ describe('generated output ownership', () => {
     }])};`);
     const declarationPath = join(happyCliDir, 'assets/bundled-plugin-manifests/custom-acp.json');
     mkdirSync(dirname(declarationPath), { recursive: true });
-    writeFileSync(declarationPath, JSON.stringify(CUSTOM_ACP_MANIFEST));
+    writeFileSync(declarationPath, renderBundledDeclarationAsset(JSON.stringify(CUSTOM_ACP_MANIFEST)));
     mkdirSync(join(packageRoot, 'src/agent'), { recursive: true });
     writeFileSync(join(packageRoot, 'src/agent/definition.ts'), `export const AGENT_DEFINITION = ${JSON.stringify(CUSTOM_ACP_DEFINITION)};`);
     writeFileSync(join(packageRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(CUSTOM_ACP_MANIFEST)};`);
@@ -215,12 +232,12 @@ describe('generated output ownership', () => {
     } finally { cleanup(); }
   });
 
-  it('loads public SDK source facts through the author runtime without compiler declaration aliases', async () => {
+  it('loads canonical Agent source facts through the author runtime without compiler declaration aliases', async () => {
     const { repoRoot, cleanup } = createPackageLayoutSandbox('happier-author-source-exports-');
     const entryPath = join(repoRoot, 'author-entry.ts');
     writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ name: 'author-source-fixture', type: 'module' }));
     writeFileSync(entryPath, [
-      "import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/plugin-sdk/first-party/connected-accounts';",
+      "import { ANTIGRAVITY_OAUTH_PROFILE } from '@happier-dev/protocol/agents/antigravity/oauth-profile';",
       "import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';",
       'export const PROFILE = ANTIGRAVITY_OAUTH_PROFILE;',
       "export const HOME_PATH = expandHomeDirPath('~/happier-loader-fixture');",
@@ -229,7 +246,7 @@ describe('generated output ownership', () => {
     try {
       const loaded = await importPluginAuthorRuntimeModules(async sourceImport => {
         const source = await sourceImport(new URL(
-          '../../../../packages/plugin-sdk/src/first-party/connected-accounts/index.ts',
+          '../../../../packages/protocol/src/agents/antigravity/oauthProfile.ts',
           import.meta.url,
         ).href, import.meta.url) as Readonly<{ ANTIGRAVITY_OAUTH_PROFILE: Readonly<{ callbackUrl: string }> }>;
         const entry = await sourceImport(pathToFileURL(entryPath).href, import.meta.url) as Readonly<{
@@ -281,11 +298,9 @@ describe('generated output ownership', () => {
 
   it('publishes core and session-mode facts for every catalog Agent despite an unavailable executable manifest', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-complete-agent-facts-');
-    const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter((entry) => {
-      const ingestion = ingestPluginManifestV2(readBundledPluginManifest(entry));
-      if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
-      return ingestion.manifest.contributes.agents?.length;
-    });
+    const agentPluginIds = new Set(Object.values(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES)
+      .map(identity => identity.pluginId));
+    const locators = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(entry => agentPluginIds.has(entry.pluginId));
     writeCliBundledHostPackage({ happyCliDir, bundledDependencies: locators.map((entry) => entry.sourceSpec.locator) });
     const projectionPath = join(happyCliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
     mkdirSync(dirname(projectionPath), { recursive: true });
@@ -300,7 +315,11 @@ describe('generated output ownership', () => {
       const agentId = AGENT_IDS.find((id) => BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[id].pluginId === locator.pluginId);
       if (!agentId) throw new Error(`Missing catalog identity for ${locator.pluginId}`);
       mkdirSync(join(packageRoot, 'src/agent'), { recursive: true });
-      writeFileSync(join(packageRoot, 'src/agent/definition.ts'), `export const AGENT_DEFINITION = ${JSON.stringify(BUNDLED_AGENT_DEFINITIONS_BY_ID[agentId])};`);
+      writeFileSync(join(packageRoot, 'src/agent/definition.ts'),
+        `export const AGENT_DEFINITION = ${JSON.stringify(BUNDLED_AGENT_DEFINITIONS_BY_ID[agentId])};`
+        + (agentId === 'codex'
+          ? `export const AGENT_STATE_SHARING_DESCRIPTOR = ${JSON.stringify(codexDefinition.AGENT_STATE_SHARING_DESCRIPTOR)};`
+          : ''));
       writeFileSync(join(packageRoot, 'src/manifest.ts'), agentId === 'opencode'
         ? 'throw new Error("OpenCode executable manifest unavailable");'
         : `export const PLUGIN_MANIFEST = ${JSON.stringify(manifest)};`);
@@ -352,24 +371,38 @@ describe('generated output ownership', () => {
     mkdirSync(join(packageRoot, 'src/ui'), { recursive: true });
     writeFileSync(join(packageRoot, 'src/ui/descriptor.ts'), 'throw new Error("UI is not an early Agent-facts input");');
     writeFileSync(join(unrelatedRoot, 'src/manifest.ts'), 'throw new Error("Non-Agent manifest is not an early Agent-facts input");');
+    const unrelatedManifest = { schemaVersion: 2, id: 'happier.unrelated', version: '0.0.0',
+      displayName: 'Unrelated', runtime: { apiVersion: 1 },
+      contributes: { agents: [], machineProvisioners: [{ id: 'stale-provisioner-contract' }] } };
+    expect(ingestPluginManifestV2(unrelatedManifest).ok).toBe(false);
+    writeFileSync(join(happyCliDir, 'assets/bundled-plugin-manifests/unrelated.json'), JSON.stringify(unrelatedManifest));
     const outPath = join(repoRoot, 'packages/agents/src/generated/bundledAgentDefinitions.ts');
     try {
-      await withWorkspaceBundleLock(async (lease) => {
-        await runRuntimeConsumedAgentFactsPrivatePhase(repoRoot, lease);
-      }, { lockPath: join(repoRoot, 'publication.lock') });
+      await main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']);
       const first = readFileSync(outPath, 'utf8');
       expect(first).toContain('Current authored Agent');
       expect(first).toContain('CLAUDE_CONFIG_DIR');
       writeFileSync(join(packageRoot, 'src/agent/definition.ts'), `export const AGENT_DEFINITION = ${JSON.stringify({ ...claudeDefinition.AGENT_DEFINITION, core: { ...claudeDefinition.AGENT_DEFINITION.core, cliSubcommand: 'updated-claude' } })}; export const AGENT_STATE_SHARING_DESCRIPTOR = ${JSON.stringify(claudeDefinition.AGENT_STATE_SHARING_DESCRIPTOR)};`);
-      await withWorkspaceBundleLock(async (lease) => {
-        await runRuntimeConsumedAgentFactsPrivatePhase(repoRoot, lease);
-      }, { lockPath: join(repoRoot, 'publication.lock') });
+      await main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']);
       expect(readFileSync(outPath, 'utf8')).toContain('updated-claude');
       const published = readFileSync(outPath, 'utf8');
+      for (const invalidManifest of [
+        { ...manifest, displayName: 42 },
+        { ...manifest, contributes: { ...manifest.contributes, agents: 'invalid' } },
+      ]) {
+        writeFileSync(manifestPath, JSON.stringify(invalidManifest));
+        await expect(main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']))
+          .rejects.toThrow(/Invalid PLUGIN_MANIFEST/u);
+        expect(readFileSync(outPath, 'utf8')).toBe(published);
+      }
+      writeFileSync(manifestPath, JSON.stringify(manifest));
       writeFileSync(join(packageRoot, 'src/agent/definition.ts'), 'throw new Error("Required Agent definition failed");');
-      await expect(withWorkspaceBundleLock(async (lease) => {
-        await runRuntimeConsumedAgentFactsPrivatePhase(repoRoot, lease);
-      }, { lockPath: join(repoRoot, 'publication.lock') })).rejects.toThrow(/Required Agent definition failed/u);
+      await expect(main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']))
+        .rejects.toThrow(/Required Agent definition failed/u);
+      expect(readFileSync(outPath, 'utf8')).toBe(published);
+      rmSync(join(packageRoot, 'src/agent/definition.ts'));
+      await expect(main(['--root', repoRoot, '--mode', 'write', '--agent-definitions']))
+        .rejects.toThrow(/Missing required agent definition/u);
       expect(readFileSync(outPath, 'utf8')).toBe(published);
     } finally { cleanup(); }
   }, 30_000);
@@ -417,6 +450,26 @@ describe('generated output ownership', () => {
       agentIds: [], agentDefinitionsById: {}, nativeHomeEnvironmentKeys: [],
     });
     expect(output).toContain('BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS: readonly string[] = Object.freeze([])');
+  });
+  it('projects native-home keys without loading the Agent runtime for comparison', () => {
+    const projection = sourceBetween('async function readSourceProjectionFacts(', 'async function readBundledPluginPackages(');
+    expect(projection).not.toContain('readBundledAgentRuntimeFacts(');
+    expect(projection).toContain('agentNativeHomeEnvironmentKeys: loadedAgentFacts.agentNativeHomeEnvironmentKeys');
+  });
+  it('preserves native-home projection bytes across every bundled Agent static source', async () => {
+    const keysByAgent = await importPluginAuthorRuntimeModules(sourceImport => Promise.all(
+      BUNDLED_FIRST_PARTY_PLUGIN_METADATA.filter(entry => entry.agentId).map(async metadata => {
+        const definition = await sourceImport(new URL(`../../../../packages/plugins/${metadata.pluginPackageId}/src/agent/definition.ts`, import.meta.url).href,
+          import.meta.url) as Readonly<Record<string, unknown>>;
+        return readAgentNativeHomeEnvironmentKeys(definition.AGENT_STATE_SHARING_DESCRIPTOR);
+      }),
+    ));
+    const keys = [...new Set(keysByAgent.flat())].sort();
+    expect(keys).toEqual(BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS);
+    const output = renderBundledAgentDefinitionsTs({ agentIds: [], agentDefinitionsById: {}, nativeHomeEnvironmentKeys: keys });
+    const declaration = (source: string) => source.match(/export const BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS[^;]+;/u)?.[0];
+    const published = readFileSync(new URL('../../../../packages/agents/src/generated/bundledAgentDefinitions.ts', import.meta.url), 'utf8');
+    expect(declaration(output)).toBe(declaration(published));
   });
   it('projects the released output reader declaration from the Claude private classifier', () => {
     expect(BUNDLED_AGENT_DEFINITIONS_BY_ID.claude?.releasedOutputTranscriptRecordReader?.nonTranscriptRecordTypes)
@@ -489,7 +542,111 @@ describe('packaged runtime eligibility', () => {
 });
 
 describe('bundled plugin installed runtime publication', () => {
-  it('replaces only marker-owned runtime outputs for declarative-only plugins', async () => {
+  it.each([
+    { executable: false, drift: false },
+    { executable: true, drift: false },
+    { executable: true, drift: true },
+  ])('target-owned publication materializes controller declarations (executable=$executable, drift=$drift)', async ({ executable, drift }) => {
+    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-target-owned-publication-');
+    try {
+      const packageRoot = writeWorkspacePackageFixture({ repoRoot,
+        workspacePath: 'packages/plugins/inspector', packageName: '@happier-dev/plugins-inspector',
+        manifestOverrides: { files: ['dist', 'assets', '.happier-plugin', ...(executable ? ['.happier-plugin-build'] : [])] },
+      });
+      writeBundledPluginSourceInputs({ repoRoot, pluginId: 'inspector', writePackageJson: false });
+      const manifest = { schemaVersion: 2, id: 'happier.inspector', version: '0.0.0', displayName: 'Inspector',
+        runtime: { apiVersion: 1 },
+        ...(executable ? { entrypoints: { daemon: '.happier-plugin-build/daemon.js' } } : {}),
+        contributes: { resources: [{ id: 'payload', kind: 'asset',
+          path: 'assets/payload.txt', contentType: 'text/plain' }],
+          ...(executable ? { actions: [{ id: 'inspect', title: 'Inspect', scopes: ['global'], surfaces: ['cli'],
+            execution: { target: 'daemon' }, dangerLevel: 'safe',
+            inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+            resultSchema: { type: 'object', additionalProperties: false, properties: {
+              first: { type: 'string', minLength: 1, description: 'A complete label supplied by the person for inspection.' },
+              second: { type: 'string', minLength: 1, description: 'A complete label supplied by the person for inspection.' },
+            }, required: ['first', 'second'] },
+          }] } : {}),
+        } };
+      if (executable) {
+        const runtimeManifest = structuredClone(manifest);
+        if (drift) {
+          const action = runtimeManifest.contributes.actions?.[0];
+          if (!action) throw new Error('Executable fixture requires its Action');
+          action.resultSchema.properties.first.minLength = 2;
+        }
+        writeFileSync(join(packageRoot, 'src/runtimeManifest.ts'),
+          `export const manifest = ${JSON.stringify(runtimeManifest)};`);
+        writeFileSync(join(packageRoot, 'src/index.ts'), [
+          'export { manifest } from "./runtimeManifest.js";',
+          'export function activate(api) { api.actions.register("inspect", async () => ({})); }',
+        ].join('\n'));
+      }
+      writeFileSync(join(packageRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(manifest)};`);
+      mkdirSync(join(packageRoot, 'dist'), { recursive: true });
+      mkdirSync(join(packageRoot, 'assets'), { recursive: true });
+      writeFileSync(join(packageRoot, 'dist/index.js'), 'export {};');
+      writeFileSync(join(packageRoot, 'assets/payload.txt'), 'payload');
+      const manifestPath = join(packageRoot, '.happier-plugin/plugin.json');
+      mkdirSync(dirname(manifestPath), { recursive: true });
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      const admitted = ingestPluginManifestV2(manifest);
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.diagnostics));
+      const pluginPackages: BundledPluginPackage[] = [{ pluginPackageId: 'inspector', pluginId: manifest.id,
+        packageName: '@happier-dev/plugins-inspector', packageVersion: '0.0.0', manifest: admitted.manifest }];
+      const uiPath = join(repoRoot, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts');
+      mkdirSync(dirname(uiPath), { recursive: true });
+      writeFileSync(uiPath, renderUiBundledPluginEntriesTs({ packageNames: pluginPackages.map(entry => entry.packageName), pluginPackages }));
+      writeRetainedCatalogAgent(repoRoot, happyCliDir);
+      if (executable) {
+        for (const packageName of PLUGIN_HOST_SHARED_RUNTIME_PACKAGES) {
+          writeWorkspacePackageFixture({ repoRoot,
+            workspacePath: `packages/${packageName.split('/').at(-1)}`, packageName });
+        }
+      }
+      writeCliBundledHostPackage({ happyCliDir,
+        bundledDependencies: ['@happier-dev/plugins-inspector', '@happier-dev/plugins-fixture-acp',
+          ...(executable ? PLUGIN_HOST_SHARED_RUNTIME_PACKAGES : [])] });
+      await withWorkspaceBundleLock(lease => publishBundledPluginSemanticProjection(
+        parseGeneratorCliArgs(['--root', repoRoot, '--mode', 'write', '--aggregate']),
+        { protocol: { ingestPluginManifestV2 } }, lease,
+      ), { lockPath: join(repoRoot, 'publication.lock') });
+      const declarationPath = join(happyCliDir, 'assets/bundled-plugin-manifests/inspector.json');
+      const declarationBytes = readFileSync(declarationPath, 'utf8');
+      if (executable) {
+        // The controller projection is intentionally different from authored runtime bytes.
+        expect(declarationBytes).toContain('#/definitions/schema');
+      }
+      const catalogPath = join(happyCliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
+      const catalogBytes = readFileSync(catalogPath, 'utf8');
+      rmSync(join(packageRoot, '.happier-plugin'), { recursive: true });
+      expect(existsSync(manifestPath)).toBe(false);
+      // Only admitted controller declarations are publication inputs on replicas.
+      writeFileSync(join(packageRoot, 'src/manifest.ts'), 'throw new Error("Unpublished source declaration");');
+      const publish = () => main(['--root', repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector',
+        '--package-artifacts', '--target-owned-only']);
+      const published = await publish();
+      if (drift) {
+        expect(published).toMatchObject({ failures: [expect.objectContaining({
+          packageName: '@happier-dev/plugins-inspector', diagnostic: expect.objectContaining({
+            code: 'plugin_package_build_failed',
+            message: expect.stringContaining('source manifest differs'),
+          }),
+        })] });
+        expect(existsSync(manifestPath)).toBe(false);
+        return;
+      }
+      expect(published).toMatchObject({ failures: [] });
+      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual(JSON.parse(declarationBytes));
+      writeFileSync(manifestPath, '{}');
+      await publish();
+      expect(JSON.parse(readFileSync(manifestPath, 'utf8'))).toEqual(JSON.parse(declarationBytes));
+      expect(readFileSync(declarationPath, 'utf8')).toBe(declarationBytes);
+      expect(readFileSync(catalogPath, 'utf8')).toBe(catalogBytes);
+    } finally { cleanup(); }
+  }, 120_000);
+
+  it('replaces marker-owned runtime outputs and the derived manifest for declarative-only plugins', async () => {
     const packageRoot = mkdtempSync(join(tmpdir(), 'happier-declarative-runtime-reconcile-'));
     const runtimeRoot = join(packageRoot, '.happier-plugin');
     try {
@@ -498,7 +655,7 @@ describe('bundled plugin installed runtime publication', () => {
       mkdirSync(join(runtimeRoot, 'agent/runtime'), { recursive: true });
       writeFileSync(join(packageRoot, 'assets/brand.png'), 'static package asset\n');
       writeFileSync(join(runtimeRoot, 'author-notes.txt'), 'author-owned runtime notes\n');
-      writeFileSync(join(runtimeRoot, 'plugin.json'), '{"id":"happier.agent.declarative"}\n');
+      writeFileSync(join(runtimeRoot, 'plugin.json'), '{"id":"stale.manifest"}\n');
       writeFileSync(join(runtimeRoot, 'daemon.js'), 'stale daemon\n');
       writeFileSync(join(runtimeRoot, '.happier-chunks/retired.js'), 'retired chunk\n');
       writeFileSync(join(runtimeRoot, 'agent/runtime/factory.js'), 'retired runner\n');
@@ -513,12 +670,12 @@ describe('bundled plugin installed runtime publication', () => {
 
       const expectedFiles = new Map([
         ['.happier-plugin/plugin.json', Buffer.from('{"id":"happier.agent.declarative"}\n')],
-        ['.happier-plugin/daemon.js', Buffer.from('current daemon\n')],
+        ['.happier-plugin-build/daemon.js', Buffer.from('current daemon\n')],
       ]);
       await expect(async () => await reconcileBundledPluginInstalledRuntime({
         packageRoot,
         pluginPackageId: 'declarative',
-        daemonRelativePath: '.happier-plugin/daemon.js',
+        daemonRelativePath: '.happier-plugin-build/daemon.js',
         expectedFiles,
         mode: 'check',
       })).rejects.toThrow(/generated runtime/u);
@@ -526,12 +683,15 @@ describe('bundled plugin installed runtime publication', () => {
       await reconcileBundledPluginInstalledRuntime({
         packageRoot,
         pluginPackageId: 'declarative',
-        daemonRelativePath: '.happier-plugin/daemon.js',
+        daemonRelativePath: '.happier-plugin-build/daemon.js',
         expectedFiles,
         mode: 'write',
       });
 
-      expect(readFileSync(join(runtimeRoot, 'daemon.js'), 'utf8')).toBe('current daemon\n');
+      expect(readFileSync(join(packageRoot, '.happier-plugin-build/daemon.js'), 'utf8')).toBe('current daemon\n');
+      expect(existsSync(join(runtimeRoot, 'daemon.js'))).toBe(false);
+      expect(readdirSync(runtimeRoot, { recursive: true }).filter(entry => !['author-notes.txt', 'plugin.json', '.happier-chunks', 'agent', 'agent/runtime'].includes(String(entry)))).toEqual([]);
+      expect(existsSync(join(packageRoot, '.happier-plugin-build/.happier-daemon-outputs.json'))).toBe(true);
       expect(existsSync(join(runtimeRoot, 'agent/runtime/factory.js'))).toBe(false);
       expect(existsSync(join(runtimeRoot, '.happier-chunks/retired.js'))).toBe(false);
       expect(readFileSync(join(runtimeRoot, 'plugin.json'), 'utf8'))
@@ -544,7 +704,7 @@ describe('bundled plugin installed runtime publication', () => {
       await expect(reconcileBundledPluginInstalledRuntime({
         packageRoot,
         pluginPackageId: 'declarative',
-        daemonRelativePath: '.happier-plugin/daemon.js',
+        daemonRelativePath: '.happier-plugin-build/daemon.js',
         expectedFiles,
         mode: 'check',
       })).resolves.toBeUndefined();
@@ -589,6 +749,44 @@ describe('bundled plugin installed runtime publication', () => {
       expect(readFileSync(join(runtimeRoot, 'agent/runtime/engine.js'), 'utf8')).toBe('new runner\n');
       expect(existsSync(join(runtimeRoot, '.happier-chunks/old.js'))).toBe(false);
       expect(existsSync(join(runtimeRoot, 'agent/runtime/factory.js'))).toBe(false);
+    } finally {
+      rmSync(packageRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('republishes only changed runtime files: an unchanged write rewrites nothing, one changed chunk rewrites only that chunk', async () => {
+    const packageRoot = mkdtempSync(join(tmpdir(), 'happier-runtime-unchanged-reconcile-'));
+    const runtimeRoot = join(packageRoot, '.happier-plugin');
+    const markerPath = join(packageRoot, '.happier-plugin-build/.happier-daemon-outputs.json');
+    const expectedFiles = new Map([
+      ['.happier-plugin/plugin.json', Buffer.from('{"id":"happier.agent.codex"}\n')],
+      ['.happier-plugin/daemon.js', Buffer.from('daemon\n')],
+      ['.happier-plugin/.happier-chunks/a.js', Buffer.from('chunk a\n')],
+      ['.happier-plugin/.happier-chunks/b.js', Buffer.from('chunk b\n')],
+    ]);
+    const reconcile = async (files: ReadonlyMap<string, Buffer>) => await reconcileBundledPluginInstalledRuntime({
+      packageRoot, pluginPackageId: 'codex', daemonRelativePath: '.happier-plugin/daemon.js', expectedFiles: files, mode: 'write',
+    });
+    const paths = [...[...expectedFiles.keys()].map(path => join(packageRoot, path)), markerPath];
+    const backdate = () => { for (const path of paths) utimesSync(path, 1_000_000, 1_000_000); };
+    const rewritten = () => paths.filter(path => existsSync(path) && statSync(path).mtimeMs !== 1_000_000_000)
+      .map(path => path.slice(packageRoot.length + 1)).sort();
+    try {
+      await reconcile(expectedFiles);
+      backdate();
+      await reconcile(expectedFiles);
+      expect(rewritten()).toEqual([]);
+
+      await reconcile(new Map(expectedFiles).set('.happier-plugin/.happier-chunks/b.js', Buffer.from('chunk b2\n')));
+      expect(rewritten()).toEqual(['.happier-plugin/.happier-chunks/b.js']);
+      expect(readFileSync(join(runtimeRoot, '.happier-chunks/b.js'), 'utf8')).toBe('chunk b2\n');
+
+      backdate();
+      const withoutA = new Map(expectedFiles);
+      withoutA.delete('.happier-plugin/.happier-chunks/a.js');
+      await reconcile(withoutA);
+      expect(existsSync(join(runtimeRoot, '.happier-chunks/a.js'))).toBe(false);
+      expect(rewritten()).toEqual(['.happier-plugin-build/.happier-daemon-outputs.json', '.happier-plugin/.happier-chunks/b.js']);
     } finally {
       rmSync(packageRoot, { recursive: true, force: true });
     }
@@ -774,7 +972,7 @@ describe('bundled plugin installed runtime publication', () => {
     }
   });
 
-  it('does not resolve source staging through ignored plugin package outputs', () => {
+  it('includes public producer Plugin exports in the canonical runtime workspace closure', () => {
     expect(selectCanonicalRuntimeWorkspacePackageRoots([
       {
         packageName: '@happier-dev/plugin-sdk',
@@ -790,6 +988,8 @@ describe('bundled plugin installed runtime publication', () => {
       },
     ])).toEqual({
       '@happier-dev/plugin-sdk': '/repo/packages/plugin-sdk',
+      '@happier-dev/plugins-codex': '/repo/packages/plugins/codex',
+      '@happier-dev/plugins-kimi': '/repo/apps/cli/node_modules/@happier-dev/plugins-kimi',
     });
   });
 
@@ -896,34 +1096,40 @@ describe('bundled plugin UI translation aggregation', () => {
     const messages = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [
       `plugins.example.message${index}`, `${index}: ${'translated text '.repeat(40)}`,
     ]));
-    const source = renderBundledPluginTranslationsTs({ en: messages, fr: { 'plugins.example.frenchOnly': 'Bonjour' } });
-    const generated = join(root, 'translations.ts');
+    const translations = { en: messages, fr: { 'plugins.example.frenchOnly': 'Bonjour' } };
+    const source = renderBundledPluginTranslationsTs(translations, 'en');
+    const keys = join(root, 'bundledPluginTranslationKeys.generated.ts');
+    mkdirSync(join(root, 'bundledPluginTranslations'));
+    const generated = join(root, 'bundledPluginTranslations/en.generated.ts');
+    writeFileSync(keys, renderBundledPluginTranslationKeysTs(translations));
     const consumer = join(root, 'consumer.ts');
     writeFileSync(generated, source);
     writeFileSync(consumer, [
-      "import { BUNDLED_PLUGIN_TRANSLATIONS, type BundledPluginTranslationKey } from './translations';",
+      "import { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/en.generated';",
+      "import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';",
       'type Assert<T extends true> = T;',
       "type Known = Assert<'plugins.example.message599' extends BundledPluginTranslationKey ? true : false>;",
       "type OtherLocale = Assert<'plugins.example.frenchOnly' extends BundledPluginTranslationKey ? true : false>;",
       "type Unknown = Assert<'plugins.example.missing' extends BundledPluginTranslationKey ? false : true>;",
-      "export const translated: string | undefined = BUNDLED_PLUGIN_TRANSLATIONS.en['plugins.example.message599'];",
-      "export const missing: string | undefined = BUNDLED_PLUGIN_TRANSLATIONS.en['plugins.example.frenchOnly'];",
+      "export const translated: string | undefined = BUNDLED_PLUGIN_TRANSLATIONS['plugins.example.message599'];",
+      "export const missing: string | undefined = BUNDLED_PLUGIN_TRANSLATIONS['plugins.example.frenchOnly'];",
       '// @ts-expect-error A locale may omit a key present in another locale.',
-      "export const required: string = BUNDLED_PLUGIN_TRANSLATIONS.en['plugins.example.frenchOnly'];",
+      "export const required: string = BUNDLED_PLUGIN_TRANSLATIONS['plugins.example.frenchOnly'];",
     ].join('\n'));
     try {
       execFileSync(process.execPath, [
-        'scripts/workspaces/runTypeScriptCli.mjs', '--strict', '--declaration', '--emitDeclarationOnly',
+        fileURLToPath(new URL('../../../../scripts/workspaces/runTypeScriptCli.mjs', import.meta.url)),
+        '--strict', '--declaration', '--emitDeclarationOnly',
         '--target', 'ES2022', '--module', 'ESNext', '--moduleResolution', 'Bundler',
         '--skipLibCheck', '--outDir', join(root, 'declarations'), generated, consumer,
       ], {
-        cwd: new URL('../../../../', import.meta.url), stdio: 'inherit',
+        cwd: root, stdio: 'inherit',
         // This isolated declaration fixture runs within the admitted test suite,
         // not the full-workspace compiler's separate capacity reservation.
         env: { ...process.env, CI: 'true', GITHUB_ACTIONS: 'true',
           HAPPIER_DEV_TARGET_EXECUTION: '0', HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: '' },
       });
-      const declaration = readFileSync(join(root, 'declarations/translations.d.ts'), 'utf8');
+      const declaration = readFileSync(join(root, 'declarations/bundledPluginTranslations/en.generated.d.ts'), 'utf8');
       expect(declaration.length).toBeLessThan(source.length / 4);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -939,6 +1145,31 @@ describe('bundled plugin UI translation aggregation', () => {
         }],
       },
     },
+  });
+
+  it('reads packaged locale Resource JSON alongside transitional inline bundles', () => {
+    const root = mkdtempSync(join(tmpdir(), 'happier-translation-resource-'));
+    const localeDirectory = join(root, 'packages/plugins/example/assets/i18n');
+    mkdirSync(localeDirectory, { recursive: true });
+    writeFileSync(join(localeDirectory, 'fr.json'), JSON.stringify({
+      'plugins.example.title': 'Canaux',
+      'plugins.example.empty': '',
+    }));
+    try {
+      expect(collectBundledPluginUiTranslations([{
+        pluginPackageId: 'example',
+        manifest: { contributes: {
+          resources: [{ id: 'i18n.fr', kind: 'asset', path: 'assets/i18n/fr.json', contentType: 'application/json' }],
+          ui: { translations: [
+            { locale: 'en', messages: { 'plugins.example.title': 'Channels' } },
+            { locale: 'fr', resourceId: 'i18n.fr' },
+          ] },
+        } },
+      }], root)).toEqual({
+        en: { 'plugins.example.title': 'Channels' },
+        fr: { 'plugins.example.empty': '', 'plugins.example.title': 'Canaux' },
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('coalesces byte-identical shared translations independently of package order', () => {
@@ -989,51 +1220,196 @@ describe('bundled plugin UI translation aggregation', () => {
 });
 
 describe('CLI bundled plugin registry projection', () => {
-  function writeRetainedCatalogAgent(repoRoot: string, happyCliDir: string) {
-    // A declarative ACP Agent supplies a real retained identity without a
-    // custom runtime/factory graph unrelated to semantic publication.
-    const manifest = {
-      schemaVersion: 2, id: 'happier.fixture-acp', version: '0.0.0', displayName: 'Fixture ACP',
-      runtime: { apiVersion: 1 }, contributes: { agents: [{
-        ...CUSTOM_ACP_MANIFEST.contributes.agents![0]!, id: 'fixture-acp',
-        runtime: { kind: 'acp', transport: { kind: 'webSocket', url: 'ws://localhost/fixture' } },
-      }] },
-    };
-    const ingestion = ingestPluginManifestV2(manifest);
-    if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
-    const packageRoot = writeWorkspacePackageFixture({
-      repoRoot, workspacePath: 'packages/plugins/fixture-acp', packageName: '@happier-dev/plugins-fixture-acp',
+  it('declares enrollment roles for every bundled Machine provisioner', () => {
+    const provisioners = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.flatMap(locator => {
+      const ingestion = ingestPluginManifestV2(readBundledPluginManifest(locator));
+      if (!ingestion.ok) throw new Error(`${locator.pluginId}: ${JSON.stringify(ingestion.diagnostics)}`);
+      return (ingestion.manifest.contributes.machineProvisioners ?? []).map(provisioner => ({
+        pluginId: locator.pluginId,
+        provisioner,
+      }));
     });
-    writeBundledPluginSourceInputs({ repoRoot, pluginId: 'fixture-acp', writePackageJson: false });
-    writeFileSync(join(packageRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify(manifest)};`);
-    writeFileSync(join(packageRoot, 'src/index.ts'), `export { PLUGIN_MANIFEST as manifest } from './manifest.js'; export function activate() {}`);
-    mkdirSync(join(packageRoot, 'src/agent'), { recursive: true });
-    writeFileSync(join(packageRoot, 'src/agent/definition.ts'), `export const AGENT_DEFINITION = ${JSON.stringify({
-      ...CUSTOM_ACP_DEFINITION, id: 'fixture-acp', core: {
-        ...CUSTOM_ACP_DEFINITION.core, id: 'fixture-acp', cliSubcommand: 'fixture-acp', detectKey: 'fixture-acp',
-      },
-    })};`);
-    mkdirSync(join(packageRoot, '.happier-plugin'), { recursive: true });
-    writeFileSync(join(packageRoot, '.happier-plugin/plugin.json'), JSON.stringify(manifest));
-    const bindingsPath = join(happyCliDir, 'src/plugins/projection/registry/sources/generatedBundledPlugins.ts');
-    mkdirSync(dirname(bindingsPath), { recursive: true });
-    writeFileSync(bindingsPath, renderCliBundledAgentRegistrationBindingsTs([{
-      pluginId: manifest.id, localId: 'fixture-acp',
-      implementationOwnerId: 'fixture-acp', registrationFamily: 'agents',
-    }]));
-  }
 
-  it.each([false, true])('scoped publication projects authored peers despite stale package artifacts (packageArtifacts=%s)', async (packageArtifacts) => {
+    expect(provisioners.length).toBeGreaterThan(0);
+    for (const { pluginId, provisioner } of provisioners) {
+      expect(provisioner, `${pluginId}/${provisioner.id}`).toMatchObject({
+        enrollmentRole: expect.stringMatching(/^(server|personal|sandbox)$/u),
+      });
+    }
+  });
+
+  it.each(['scoped', 'aggregate'] as const)('%s publication refreshes retained-storage facts in the UI machine catalog', async mode => {
+    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-machine-declaration-twin-');
+    try {
+      const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === 'happier.machine.fly');
+      if (!locator) throw new Error('Missing bundled Fly fixture');
+      const ingestion = ingestPluginManifestV2(readBundledPluginManifest(locator));
+      if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+      const manifest = ingestion.manifest;
+      const descriptor = manifest.contributes.machineProvisioners![0]!;
+      expect(descriptor.billing.storageCharges?.length).toBeGreaterThan(0);
+      const packageName = '@happier-dev/plugins-machine-fly';
+      const packageRoot = writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/plugins/machine-fly', packageName });
+      writeBundledPluginSourceInputs({ repoRoot, pluginId: 'machine-fly', writePackageJson: false });
+      for (const resource of manifest.contributes.resources ?? []) {
+        if (!('path' in resource) || typeof resource.path !== 'string' || !resource.path.startsWith('assets/i18n/')) continue;
+        const target = join(packageRoot, resource.path);
+        mkdirSync(dirname(target), { recursive: true });
+        cpSync(new URL(`../../../../packages/plugins/machine-fly/${resource.path}`, import.meta.url), target);
+      }
+      writeCliBundledHostPackage({ happyCliDir, bundledDependencies: [packageName] });
+      mkdirSync(join(packageRoot, '.happier-plugin'), { recursive: true });
+      writeFileSync(join(packageRoot, '.happier-plugin/plugin.json'), serializeCanonicalPluginManifest(manifest));
+      const uiPath = join(repoRoot, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts');
+      mkdirSync(dirname(uiPath), { recursive: true });
+      writeFileSync(uiPath, renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages: [{
+        pluginPackageId: 'machine-fly', pluginId: manifest.id, packageName, packageVersion: '0.0.0',
+        manifest: { ...manifest, contributes: { ...manifest.contributes, machineProvisioners: [{ ...descriptor,
+          billing: { location: 'cloud', stoppedBilling: 'not-billed' },
+        }] } },
+      }] }));
+      await withWorkspaceBundleLock(lease => publishBundledPluginSemanticProjection(
+        parseGeneratorCliArgs(['--root', repoRoot, '--mode', 'write',
+          ...(mode === 'aggregate' ? ['--aggregate'] : ['--workspace', 'plugins-machine-fly'])]),
+        { protocol: { ingestPluginManifestV2 } }, lease,
+      ), { lockPath: join(repoRoot, 'publication.lock') });
+      const block = sourceBetween('export const BUNDLED_MACHINE_PROVISIONER_DECLARATIONS', '\n});', readFileSync(uiPath, 'utf8')) + '\n});';
+      const exports: Record<string, Record<string, { descriptor: typeof descriptor }>> = {};
+      runInNewContext(transpileModule(block, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, { exports });
+      expect(exports.BUNDLED_MACHINE_PROVISIONER_DECLARATIONS?.[`${manifest.id}/${descriptor.id}`]?.descriptor).toEqual(descriptor);
+    } finally { cleanup(); }
+  });
+
+  it.each(['scoped', 'aggregate'] as const)('%s publication keeps UI-issued OpenRouter Account grants current at daemon admission', async mode => {
+    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-provider-declaration-twin-');
+    try {
+      const contributionKey = 'happier.provider.openrouter/openrouter';
+      const definition = ProviderContributionV1Schema.parse(OPENROUTER_PROVIDER_CONTRIBUTION);
+      const { usageSources: _usageSources, ...staleDefinition } = definition;
+      const packageRoot = writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/plugins/openrouter',
+        packageName: '@happier-dev/plugins-openrouter' });
+      writeBundledPluginSourceInputs({ repoRoot, pluginId: 'openrouter', writePackageJson: false });
+      writeCliBundledHostPackage({ happyCliDir, bundledDependencies: ['@happier-dev/plugins-openrouter'] });
+      const ingestion = ingestPluginManifestV2({ schemaVersion: 2, id: 'happier.provider.openrouter', version: '0.0.0',
+        displayName: 'OpenRouter', runtime: { apiVersion: 1 }, contributes: { providers: [definition] } });
+      if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+      mkdirSync(join(packageRoot, '.happier-plugin'), { recursive: true });
+      writeFileSync(join(packageRoot, '.happier-plugin/plugin.json'), serializeCanonicalPluginManifest(ingestion.manifest));
+      const uiPath = join(repoRoot, 'apps/ui/sources/agents/registry/generatedBundledPluginEntries.ts');
+      mkdirSync(dirname(uiPath), { recursive: true });
+      const oldUi = renderUiBundledPluginEntriesTs({ packageNames: [], pluginPackages: [{
+        pluginPackageId: 'openrouter', pluginId: ingestion.manifest.id, packageName: '@happier-dev/plugins-openrouter',
+        packageVersion: '0.0.0', manifest: { ...ingestion.manifest, contributes: { providers: [staleDefinition] } },
+      }] });
+      writeFileSync(uiPath, oldUi);
+      const readUiDeclarations = (): readonly AccountProviderDeclarationV1[] => {
+        const source = readFileSync(uiPath, 'utf8');
+        const block = sourceBetween('export const BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS',
+          'export const BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS', source);
+        const exports: Record<string, Record<string, AccountProviderDeclarationV1>> = {};
+        runInNewContext(transpileModule(block, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText, { exports });
+        return Object.values(exports.BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS!);
+      };
+      let catalog = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+      const account = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+        readCatalog: async () => ({ status: 'ready', revision: 1, catalog }), readDefinitions: async () => readUiDeclarations(),
+        // Account catalog persistence is the only substituted boundary.
+        writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; },
+      });
+      const executor = createActionExecutor({ providerActionExecute: createProviderActionExecuteV1({
+        assertCurrent() {}, account, async rpc() { throw new Error('Account authoring must not use Machine RPC'); },
+        async setDefault() { throw new Error('No model default mutation expected'); },
+      }) });
+      const context = { surface: 'ui' as const, bypassApprovals: true };
+      expect(await executor.execute('providers.connections.create_contribution', {
+        action: 'createContribution', connectionId: 'pc_ui_openrouter', contributionKey,
+        displayName: null, savedSecretId: 'ss_dummy', enable: false,
+      }, context)).toMatchObject({ ok: true });
+      const enable = () => executor.execute('providers.connections.enabled.set', {
+        action: 'setEnabled', connectionId: 'pc_ui_openrouter', scope: 'account', enabled: true,
+      }, context);
+      const readDaemonRegistry = () => {
+        const current = ingestPluginManifestV2(readIndexedBundledDeclarationManifest(join(happyCliDir,
+          'assets/bundled-plugin-manifests/openrouter.json')));
+        if (!current.ok) throw new Error(JSON.stringify(current.diagnostics));
+        return { providersByContributionKey: new Map([[contributionKey, { pluginId: current.manifest.id,
+            identity: { pluginId: current.manifest.id, localId: 'openrouter' }, provenance: 'first_party',
+            source: { kind: 'bundled' }, definition: current.manifest.contributes.providers![0]! }]]),
+          providerActivationOccurrenceIdsByPluginId: new Map([[current.manifest.id, 'openrouter-test-occurrence']]),
+        } satisfies ProviderContributionRegistryView;
+      };
+      const admit = () => resolveProviderConnectionForMachine({ connectionId: 'pc_ui_openrouter', machineId: 'machine-a',
+        providerSettings: composeProviderSettingsV1(catalog, {}), registry: readDaemonRegistry(),
+        dnsEvidenceByEndpointUrl: new Map([['https://openrouter.ai/api/v1', ['1.1.1.1']]]),
+      });
+      await withWorkspaceBundleLock(lease => publishBundledPluginSemanticProjection(
+        parseGeneratorCliArgs(['--root', repoRoot, '--mode', 'write',
+          ...(mode === 'aggregate' ? ['--aggregate'] : ['--workspace', 'plugins-openrouter'])]),
+        { protocol: { ingestPluginManifestV2 } }, lease,
+      ), { lockPath: join(repoRoot, 'publication.lock') });
+      expect(await enable()).toMatchObject({ ok: true });
+      expect(admit()).toMatchObject({ status: 'resolved', record: { authorization: { authorized: true, grantKind: 'account' } } });
+      expect(readUiDeclarations()[0]?.definition.usageSources).toEqual(definition.usageSources);
+      const requests: ProviderProbeTransportRequest[] = [];
+      const settingsKey = new Uint8Array(32).fill(7);
+      const snapshot = { source: 'cache' as const,
+        settings: AccountSettingsSchema.parse({ secrets: [{ id: 'ss_dummy', name: 'Dummy OpenRouter key', kind: 'apiKey',
+          encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1('dummy-openrouter-key',
+            settingsKey, length => new Uint8Array(length).fill(5)) } }] }),
+        providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [settingsKey],
+        scopeKey: resolveAccountSettingsScopeKeyForToken('openrouter-fixture-account'),
+      };
+      const services = createRuntimeProviderServices({ machineId: 'machine-a', happyHomeDir: join(repoRoot, 'runtime'),
+        registry: readDaemonRegistry(), getAccountSettingsSnapshot: () => snapshot,
+        featureGate: { isEnabled: () => true }, resolveAddresses: async () => ['1.1.1.1'],
+        client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async request => {
+          requests.push(request); return { status: 401, headers: {}, body: Buffer.alloc(0) };
+        } }),
+        resolveContributedUsageParsers: async () => ({ activationOccurrenceId: 'openrouter-test-occurrence',
+          isCurrent: () => true, parsersByFormat: { 'openrouter-key-usage': parseOpenRouterKeyUsage,
+            'openrouter-account-credits': parseOpenRouterCredits } }),
+      });
+      const usage = await services.refreshUsage({ connectionId: 'pc_ui_openrouter', machineId: 'machine-a' });
+      expect(usage, JSON.stringify(usage)).toMatchObject({ status: 'success', sources: [
+        { sourceId: 'key-usage', status: 'error', error: { code: 'provider_endpoint_unauthorized' } },
+        { sourceId: 'account-credits', status: 'not_configured' },
+      ] });
+      expect(requests.map(request => request.url)).toEqual(['https://openrouter.ai/api/v1/key']);
+      expect(requests[0]?.headers.authorization).toBe('Bearer dummy-openrouter-key');
+      // The semantic publication must preserve the executable/UI portions it did not derive.
+      const stripProviders = (source: string) => source.replace(sourceBetween('export const BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS',
+        'export const BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS', source), '');
+      expect(stripProviders(readFileSync(uiPath, 'utf8'))).toBe(stripProviders(oldUi));
+      // A genuine declaration change still revokes authority: never weaken the grant validator.
+      writeFileSync(uiPath, oldUi);
+      expect(await enable()).toMatchObject({ ok: true });
+      expect(admit()).toMatchObject({ status: 'resolved', record: { authorization: {
+        authorized: false, errorCode: 'provider_account_grant_stale' } } });
+      await expect(withWorkspaceBundleLock(lease => publishBundledPluginSemanticProjection(
+        parseGeneratorCliArgs(['--root', repoRoot, '--mode', 'check', '--aggregate']),
+        { protocol: { ingestPluginManifestV2 } }, lease,
+      ), { lockPath: join(repoRoot, 'publication.lock') })).rejects.toThrow(/generated output differs: .*generatedBundledPluginEntries\.ts/u);
+    } finally { cleanup(); }
+  });
+
+  it.each([false, true])('scoped publication retains published peers and strict source checks (packageArtifacts=%s)', async (packageArtifacts) => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-authored-projection-');
-    const packages = ['inspector', 'neighbor'];
-    for (const id of packages) {
+    const packages = ['inspector', 'neighbor', ...(packageArtifacts ? ['producer'] : [])];
+    for (const id of [...packages, 'retired']) {
       const packageRoot = writeWorkspacePackageFixture({
         repoRoot, workspacePath: `packages/plugins/${id}`, packageName: `@happier-dev/plugins-${id}`,
+        ...(packageArtifacts ? { manifestOverrides: {
+          scripts: { build: 'fixture compiler' },
+          files: ['dist', '.happier-plugin', 'runtime.mjs'],
+          ...(id === 'inspector' ? { dependencies: { '@happier-dev/plugins-producer': 'workspace:*' } } : {}),
+        }, files: { 'src/index.ts': `export const fresh = 42;\n`, 'tsconfig.json': '{}\n' } } : {}),
       });
       writeBundledPluginSourceInputs({ repoRoot, pluginId: id, writePackageJson: false });
       writeFileSync(join(packageRoot, 'src/manifest.ts'), `export const PLUGIN_MANIFEST = ${JSON.stringify({
         schemaVersion: 2, id: `happier.${id}`, version: '0.0.0', displayName: `Authored ${id}`,
         engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
+        ...(packageArtifacts && id === 'inspector' ? { entrypoints: { daemon: './runtime.mjs' } } : {}),
         hostAccess: { required: [], optional: [] }, contributes: {},
       })};`);
       mkdirSync(join(packageRoot, '.happier-plugin'), { recursive: true });
@@ -1044,38 +1420,111 @@ describe('CLI bundled plugin registry projection', () => {
       }));
     }
     writeRetainedCatalogAgent(repoRoot, happyCliDir);
-    writeCliBundledHostPackage({ happyCliDir, bundledDependencies: [...packages, 'fixture-acp'].map(id => `@happier-dev/plugins-${id}`) });
+    const priorNpmExecPath = process.env.npm_execpath;
+    if (packageArtifacts) {
+      for (const app of ['ui', 'server']) {
+        mkdirSync(join(repoRoot, 'apps', app), { recursive: true });
+        writeFileSync(join(repoRoot, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}` }));
+      }
+      writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ private: true,
+        workspaces: ['apps/*', 'packages/*', 'packages/plugins/*'] }));
+      writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/attention', packageName: '@happier-dev/attention',
+        manifestOverrides: { scripts: { build: 'fixture compiler' } },
+        files: { 'src/index.ts': 'export const shared = 1;\n', 'tsconfig.json': '{}\n' } });
+      for (const packageName of PLUGIN_HOST_SHARED_RUNTIME_PACKAGES) {
+        writeWorkspacePackageFixture({ repoRoot, workspacePath: `packages/${packageName.split('/').at(-1)}`, packageName,
+          manifestOverrides: { scripts: { build: 'fixture compiler' } },
+          files: { 'src/index.ts': 'export {};\n', 'tsconfig.json': '{}\n' } });
+      }
+      const agentPackagePath = join(repoRoot, 'packages/plugins/fixture-acp/package.json');
+      writeFileSync(agentPackagePath, JSON.stringify({ ...JSON.parse(readFileSync(agentPackagePath, 'utf8')),
+        scripts: { build: 'fixture compiler' } }));
+      writeFileSync(join(repoRoot, 'packages/plugins/fixture-acp/tsconfig.json'), '{}\n');
+      writeFileSync(join(repoRoot, 'packages/plugins/inspector/src/index.ts'),
+        `export { PLUGIN_MANIFEST as manifest } from './manifest.js';\n`
+        + `export function activate() {}\n`
+        + `export async function readFresh() { return (await import('@happier-dev/plugins-producer')).fresh; }\n`);
+      // Replace only the package-manager/compiler OS boundary. Main still owns
+      // real dependency closure, freshness, locks, staging and publication.
+      const compilerPath = join(repoRoot, 'fixture-compiler.mjs');
+      writeFileSync(compilerPath, `import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+assert.deepEqual(process.argv.slice(2), ['run', '--silent', 'build']);
+const { name } = JSON.parse(readFileSync('package.json', 'utf8'));
+if (name === '@happier-dev/plugins-neighbor') throw new Error('unrelated plugin cannot compile');
+const output = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
+assert.ok(output);
+mkdirSync(output, { recursive: true });
+for (const entry of readdirSync('src')) {
+  if (entry.endsWith('.ts')) writeFileSync(join(output, entry.replace(/\\.ts$/u, '.js')), readFileSync(join('src', entry)));
+}
+writeFileSync(join(output, 'index.d.ts'), 'export declare const fresh: number;\\n');
+`);
+      vi.stubEnv('npm_execpath', compilerPath);
+    }
+    writeCliBundledHostPackage({ happyCliDir, bundledDependencies: [
+      ...[...packages, 'fixture-acp'].map(id => `@happier-dev/plugins-${id}`),
+      ...(packageArtifacts ? ['@happier-dev/attention', ...PLUGIN_HOST_SHARED_RUNTIME_PACKAGES] : []),
+    ] });
     try {
-      await main(['--root', repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector',
+      await withWorkspaceBundleLock(lease => publishBundledPluginSemanticProjection(
+        parseGeneratorCliArgs(['--root', repoRoot, '--mode', 'write', '--aggregate']),
+        { protocol: { ingestPluginManifestV2 } }, lease,
+      ), { lockPath: join(repoRoot, 'publication.lock') });
+      const metadataPath = join(happyCliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
+      expect(readFileSync(metadataPath, 'utf8')).toContain('@happier-dev/plugins-retired');
+      rmSync(join(repoRoot, 'packages/plugins/retired'), { recursive: true });
+      rmSync(join(happyCliDir, 'assets/bundled-plugin-manifests/retired.json'));
+      const publication = await main(['--root', repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector',
         ...(packageArtifacts ? ['--package-artifacts'] : [])]);
+      expect(publication, JSON.stringify(publication)).toMatchObject({ failures: [] });
+      expect(readFileSync(metadataPath, 'utf8')).not.toContain('@happier-dev/plugins-retired');
       for (const id of packages) {
-        expect(JSON.parse(readFileSync(join(happyCliDir, `assets/bundled-plugin-manifests/${id}.json`), 'utf8')))
-          .toMatchObject({ id: `happier.${id}`, displayName: `Authored ${id}` });
+        expect(readIndexedBundledDeclarationManifest(join(happyCliDir, `assets/bundled-plugin-manifests/${id}.json`)))
+          .toMatchObject({ id: `happier.${id}`, displayName: `${id === 'inspector' ? 'Authored' : 'Stale'} ${id}` });
         expect(JSON.parse(readFileSync(join(repoRoot, `packages/plugins/${id}/.happier-plugin/plugin.json`), 'utf8')))
           .toMatchObject({ displayName: packageArtifacts && id === 'inspector' ? `Authored ${id}` : `Stale ${id}` });
       }
-      // Governance must also reject drift in a committed/installed serialized
-      // peer even when its source-derived host projection is already current.
+      if (packageArtifacts) {
+        const runtime = await import(pathToFileURL(join(repoRoot, 'packages/plugins/inspector/runtime.mjs')).href);
+        expect(await runtime.readFresh()).toBe(42);
+        expect(readFileSync(join(repoRoot, 'packages/plugins/producer/dist/index.js'), 'utf8')).toContain('fresh = 42');
+        expect(readFileSync(join(repoRoot, 'packages/attention/dist/index.js'), 'utf8')).toContain('shared = 1');
+      }
+      // Check mode still reads all current source and rejects serialized drift.
       await expect(main(['--root', repoRoot, '--mode', 'check', '--scope', 'projections', '--workspace', 'plugins-inspector']))
-        .rejects.toThrow(/plugin\.json.*Run .*generateBundledPluginEntries\.ts.*--package-artifacts/u);
-      // Repair serialized declarations using the canonical serializer and the
-      // real source projection already emitted above, then prove check recovery.
+        .rejects.toThrow(/generated output differs:.*bundled-plugin-manifests[/\\]neighbor\.json/u);
+      // Align the peer's authored facts with its retained publication, then
+      // repair the package artifacts through the canonical serializer.
+      for (const id of packages.filter(id => id !== 'inspector')) {
+        const peerSource = join(repoRoot, `packages/plugins/${id}/src/manifest.ts`);
+        writeFileSync(peerSource, readFileSync(peerSource, 'utf8').replace(`Authored ${id}`, `Stale ${id}`));
+      }
       for (const id of [...packages, 'fixture-acp']) {
-        const ingestion = ingestPluginManifestV2(JSON.parse(readFileSync(join(happyCliDir,
-          `assets/bundled-plugin-manifests/${id}.json`), 'utf8')));
+        const ingestion = ingestPluginManifestV2(readIndexedBundledDeclarationManifest(join(happyCliDir,
+          `assets/bundled-plugin-manifests/${id}.json`)));
         if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
         writeFileSync(join(repoRoot, `packages/plugins/${id}/.happier-plugin/plugin.json`),
           serializeCanonicalPluginManifest(ingestion.manifest));
       }
       await main(['--root', repoRoot, '--mode', 'check', '--scope', 'projections', '--workspace', 'plugins-inspector']);
-    } finally { cleanup(); }
+      // Current members must retain their published declaration; a missing
+      // active peer is corruption, whereas a retired member is no longer a peer.
+      rmSync(join(happyCliDir, 'assets/bundled-plugin-manifests/neighbor.json'));
+      await expect(main(['--root', repoRoot, '--mode', 'write', '--workspace', 'plugins-inspector']))
+        .rejects.toThrow(/ENOENT.*bundled-plugin-manifests[/\\]neighbor\.json/u);
+    } finally {
+      if (packageArtifacts) vi.stubEnv('npm_execpath', priorNpmExecPath);
+      cleanup();
+    }
   });
 
   it.each([
     ['full', []],
     ['scoped', ['--workspace', 'plugins-inspector']],
     ['aggregate', ['--aggregate']],
-  ] as const)('%s publication rejects an invalid declaration without replacing usable membership', async (_label, selector) => {
+  ] as const)('%s publication rejects an invalid declaration when the retained catalog is unreadable', async (_label, selector) => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happier-invalid-projection-');
     const packageRoot = writeWorkspacePackageFixture({
       repoRoot, workspacePath: 'packages/plugins/inspector', packageName: '@happier-dev/plugins-inspector',
@@ -1101,8 +1550,11 @@ describe('CLI bundled plugin registry projection', () => {
     mkdirSync(join(packageRoot, '.happier-plugin'), { recursive: true });
     writeFileSync(join(packageRoot, '.happier-plugin/plugin.json'), JSON.stringify({ id: 'happier.inspector', schemaVersion: 0 }));
     try {
-      await expect(main(['--root', repoRoot, '--mode', 'write', ...selector]))
-        .rejects.toThrow(/plugins-inspector/u);
+      // PUBLISH-ISOLATE-1110 permits per-plugin recovery with a valid prior
+      // catalog. These deliberately unreadable prior bytes cannot be retained.
+      await expect(withWorkspaceBundleLock(lease => publishBundledPluginEntries(
+        parseGeneratorCliArgs(['--root', repoRoot, '--mode', 'write', ...selector]), lease,
+      ), { lockPath: join(repoRoot, 'publication.lock') })).rejects.toThrow();
       expect(readFileSync(outPath, 'utf8')).toBe('previous usable membership');
     } finally { cleanup(); }
   });
@@ -1115,11 +1567,7 @@ describe('CLI bundled plugin registry projection', () => {
   });
 
   it('emits the contribution-identity owner subpath instead of the Protocol root barrel', () => {
-    const registrationRenderer = sourceBetween(
-      'function renderCliBundledAgentRegistrationBindingsTs(',
-      'function renderCliBundledPluginEntriesTs(',
-      registryRendererSource,
-    );
+    const registrationRenderer = renderCliBundledAgentRegistrationBindingsTs([]);
 
     expect(registrationRenderer).toContain(
       "@happier-dev/protocol/plugins/contribution-identity",
@@ -1132,7 +1580,7 @@ describe('CLI bundled plugin registry projection', () => {
   it('keeps generated manifest locators data-only without target semantic sidecars', () => {
     const registryRenderer = sourceBetween(
       'function renderCliBundledPluginManifestEntriesTs(',
-      'function renderCliBundledAgentRegistrationBindingsTs(',
+      'function renderCliBundledActionCliHelpAssets(',
       registryRendererSource,
     );
 
@@ -1205,7 +1653,7 @@ describe('CLI bundled plugin registry projection', () => {
         readBundledPluginPublicationFailures(repoRoot),
       ), { lockPath: join(repoRoot, 'publication.lock') });
       const output = readFileSync(join(happyCliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'), 'utf8');
-      expect(JSON.parse(readFileSync(join(happyCliDir, 'assets/bundled-plugin-manifests/healthy.json'), 'utf8')))
+      expect(readIndexedBundledDeclarationManifest(join(happyCliDir, 'assets/bundled-plugin-manifests/healthy.json')))
         .toMatchObject({ id: 'happier.healthy', displayName: 'Healthy changed' });
       expect(output).not.toContain('Healthy changed');
       expect(output).toContain('happier.inspector');
@@ -1308,7 +1756,7 @@ describe('CLI bundled plugin registry projection', () => {
             runtime: { apiVersion: 1 as const }, contributes: { voiceProviders: [{
               id: 'openai', title: 'OpenAI', kind: 'conversation' as const,
               roles: ['realtime_conversation' as const], platforms: ['web' as const, 'ios' as const],
-              capabilities: { turn: { cancelResponse: false, bargeIn: false }, tools: { effectCalls: 'none' as const } },
+              capabilities: { turn: { cancelResponse: false, bargeIn: false } },
               client: { artifactId: 'voice-runtime', exportName: 'activate' },
             }] },
           },
@@ -1420,7 +1868,7 @@ describe('CLI bundled plugin registry projection', () => {
             runtime: { apiVersion: 1 as const }, contributes: { voiceProviders: [{
               id, title: id, kind: 'conversation' as const,
               roles: ['realtime_conversation' as const], platforms: ['web' as const],
-              capabilities: { turn: { cancelResponse: false, bargeIn: false }, tools: { effectCalls: 'none' as const } },
+              capabilities: { turn: { cancelResponse: false, bargeIn: false } },
               client: { artifactId: 'voice-runtime', exportName: 'activate' },
             }] },
           },
@@ -1490,7 +1938,7 @@ describe('CLI bundled plugin registry projection', () => {
           contributes: { voiceProviders: [{
             id: 'realtime-openai', title: 'OpenAI Voice', kind: 'conversation',
             roles: ['realtime_conversation'], platforms: ['web', 'ios', 'android'],
-            capabilities: { turn: { cancelResponse: false, bargeIn: false }, tools: { effectCalls: 'none' } },
+            capabilities: { turn: { cancelResponse: false, bargeIn: false } },
             client: { artifactId: 'voice-runtime', exportName: 'activate' },
           }] },
         }));
@@ -1773,35 +2221,38 @@ describe('bundled Voice UI declaration projection', () => {
     expect(renderBundledVoiceRuntimeEntriesTs(webOnly, 'ios')).not.toContain('CODEX_BUNDLED_VOICE_ACTIVATE');
     expect(renderBundledVoiceRuntimeEntriesTs(webOnly, 'web')).toContain('CODEX_BUNDLED_VOICE_ACTIVATE');
   });
-  it('projects manifest JSON without a plugin manifest-module import and retains only executable UI imports', () => {
-    const manifestProjection = sourceBetween(
-      'function renderBundledVoiceManifestProjectionConstant(',
-      'function renderBundledVoiceEntriesTs(',
-      voiceRendererSource,
-    );
-    const metadataRenderer = sourceBetween(
-      'function renderBundledVoiceEntriesTs(',
-      'function renderBundledVoiceRuntimeEntriesTs(',
-      voiceRendererSource,
-    );
-    const runtimeRenderer = voiceRendererSource.slice(voiceRendererSource.indexOf('function renderBundledVoiceRuntimeEntriesTs('));
-
-    expect(manifestProjection).toContain('Object.freeze(');
-    expect(manifestProjection).toContain('renderJsonLiteral(source.manifest');
-    expect(metadataRenderer).not.toContain('${source.packageName}/manifest');
-    expect(metadataRenderer).toContain('renderBundledVoiceManifestProjectionConstant(source)');
-    expect(metadataRenderer).toContain('createBundledVoiceProviderPresentations');
-    expect(metadataRenderer).not.toContain('activate as');
-    expect(runtimeRenderer).not.toContain('${source.packageName}/manifest');
-    expect(runtimeRenderer).toContain('renderBundledVoiceManifestProjectionConstant(source)');
-    expect(runtimeRenderer).toContain(
-      '${source.conversationClient.exportName} as ${prefix}_BUNDLED_VOICE_ACTIVATE',
-    );
+  it('emits only admitted Voice declarations and reuses them in the executable projection', () => {
+    const authored = authoredAgentManifests.find(entry => entry.metadata.pluginPackageId === 'codex');
+    if (!authored) throw new Error('Missing bundled Codex declaration');
+    const ingestion = ingestPluginManifestV2(authored.authored.PLUGIN_MANIFEST);
+    if (!ingestion.ok) throw new Error(JSON.stringify(ingestion.diagnostics));
+    const packages = [{ pluginPackageId: 'codex', packageName: authored.metadata.packageName,
+      packageVersion: authored.metadata.packageVersion, pluginId: ingestion.manifest.id, manifest: ingestion.manifest,
+      hasConversationProvider: true, conversationClient: { artifactId: 'voice-runtime-web', exportName: 'activate' },
+      conversationPlatforms: ['web', 'ios', 'android'], presentations: [],
+    }] satisfies Parameters<typeof renderBundledVoiceEntriesTs>[0];
+    const metadata = renderBundledVoiceEntriesTs(packages);
+    const runtime = renderBundledVoiceRuntimeEntriesTs(packages, 'web');
+    const projected: Array<{ id: string; contributes: { voiceProviders: unknown[] } }> = [];
+    const js = transpileModule(metadata, { compilerOptions: { module: ModuleKind.CommonJS } }).outputText;
+    runInNewContext(js, { exports: {}, require: (id: string) => {
+      if (id.includes('bundledVoiceManifestProjection')) return {
+        projectBundledVoiceManifestContributions: (value: typeof projected[number]) => { projected.push(value); return []; },
+        createBundledVoiceProviderPresentations: () => [],
+      };
+      if (id.includes('generatedBundledVoiceSelectionOptions')) return { BUNDLED_FIRST_PARTY_VOICE_SELECTION_OPTIONS: {} };
+      throw new Error(`Unexpected generated dependency: ${id}`);
+    } });
+    expect(projected).toEqual(packages.map(({ manifest }) => ({ id: manifest.id,
+      contributes: { voiceProviders: manifest.contributes.voiceProviders } })));
+    expect(runtime).toContain("from './generatedBundledVoiceEntries'");
+    expect(runtime).not.toContain('"voiceProviders":');
+    expect(runtime).not.toContain('/manifest');
   });
 
   it('reads committed manifest bytes through the canonical Protocol parser and reports invalid artifacts', () => {
     const manifestReader = sourceBetween(
-      'function readCommittedBundledPluginManifest(',
+      'function readSerializedBundledPluginManifest(',
       'async function synchronizeSerializedPluginManifest(',
     );
     const manifestNormalizer = sourceBetween(
@@ -1818,7 +2269,7 @@ describe('bundled Voice UI declaration projection', () => {
   it('reads every bundled plugin manifest through one isolated-module loader', () => {
     const manifestLoader = sourceBetween(
       'async function loadPluginManifest(',
-      'function readCommittedBundledPluginManifest(',
+      'function readSerializedBundledPluginManifest(',
     );
 
     expect(manifestLoader).toContain('importTypescriptModule(manifestPath');

@@ -1,5 +1,8 @@
 import { normalizeInputByFieldHints as normalizeActionInputByFieldHints, resolveEffectiveInputFields as resolveEffectiveActionInputFields, seedInputByFieldHints, type EffectiveInputField as EffectiveActionInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { InputHints as ActionInputHints } from '@happier-dev/protocol/inputs/inputFields';
+import type { PluginUiHostApiErrorPayloadV1 } from '@happier-dev/protocol/plugins/ui';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 
@@ -8,9 +11,30 @@ export type ActionInputFormPresentation = Readonly<{
     description: string | null;
     /** The already-normalized Protocol descriptor; this form never infers fields from a schema. */
     inputHints: ActionInputHints;
+    /**
+     * The host resolved one of this form's choices from the person's Connected Accounts, so the form can offer
+     * adding one beside it. Resolution removes the field's own marker, so the host states it here.
+     */
+    choosesConnectedAccount?: true;
+    /** The Action's typed execution realm, so a refusal says where it could not run (an Account Action names no Machine). */
+    executionTarget?: PluginActionExecutionV2['target'];
 }>;
 
-export type ActionInputFormSubmissionResult = Readonly<{ ok: boolean }>;
+export type ActionInputFormSubmissionResult = Readonly<{
+    ok: boolean;
+    /** A declined review leaves the form editable without announcing a failure. */
+    cancelled?: true;
+    /** Displayed as diagnostic text. Action owners may provide their own operation phase. */
+    phase?: string;
+    /**
+     * The settled Action's result, present only when the submit ran an Action. The form confirms that
+     * Action once and never draws the result; a form that only selected a value leaves it out.
+     */
+    result?: unknown;
+}
+    & Partial<Pick<PluginUiHostApiErrorPayloadV1,
+        'code' | 'layer' | 'retryable' | 'message' | 'remediation'>>
+    & Pick<ActionExecuteFailure, 'details' | 'requestId' | 'effectAttempted' | 'failureCause'>>;
 
 /**
  * The transient form signal is distinct from the Action invocation signal.

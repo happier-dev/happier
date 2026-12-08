@@ -1,25 +1,39 @@
+import { createBrokerProviderRegistry } from './providerBroker.testkit';
+import { resolveProviderConnectionBrokerDownstreamUrl } from './providerConnectionBrokerApplication';
+import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointDiscovery';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { activate, PLUGIN_MANIFEST } from '@happier-dev/plugins-cliproxyapi';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import tweetnacl from 'tweetnacl';
 import { evaluateTeamCredentialRequestPolicyV1 } from './requestPolicyV1';
-import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
+import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from './providerBrokerPrivateProtocol';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
-import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams';
-import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
-import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
-import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
-import { ProviderModelBindingSourceV1Schema, ProviderModelConfirmationSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
+import { TeamCredentialDirectMaterialPayloadV1Schema, type TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { resolveTeamCredentialModelCompatibility } from './teamCredentialModelCompatibility';
-import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshotLifetimeToken, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
+import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerOpenResponseV1Schema, ProviderBrokerAdmissionFailureCodeV1Schema, createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
+import type { DaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
+import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
+import {
+  normalizeSessionTeamCredentialLaunch,
+  readSessionTeamCredentialResourceCatalog,
+  SessionTeamCredentialLaunchUnavailableError,
+} from '@/session/services/sessionTeamCredentialLaunch';
 import { logger } from '@/ui/logger';
+import { logger as materializationLogger } from '@/utils/logger';
+import { observeConnectedServiceMaterializationPhase } from '@/daemon/connectedServices/materialize/materializationPhase';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER } from './providerBrokerApplicationServer';
+import { PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER, writeProviderBrokerApplicationFailure } from './providerBrokerApplicationServer';
+import { KIMI_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/kimi/src/agent/connectedAccount';
 
 import {
   openExactSessionTeamCredentialProviderBinding,
@@ -31,6 +45,7 @@ type ProviderAdapter = NonNullable<NonNullable<Parameters<PluginApi['agents']['r
 type ExactOpenBroker = NonNullable<Parameters<typeof openExactSessionTeamCredentialProviderBinding>[0]['openBroker']>;
 
 const prepareSpawnEnv: ProviderAdapter['prepare'] = () => ({ v: 1, materialization: 'spawnEnv' });
+const prepareConfigFile: ProviderAdapter['prepare'] = () => ({ v: 1, materialization: 'configFile' });
 const materializeEmptySpawnEnv: ProviderAdapter['materialize'] = () => ({ v: 1, kind: 'spawnEnv', env: [] });
 const materializeBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (input) => ({
   v: 1,
@@ -41,13 +56,22 @@ const materializeBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (inpu
     source: 'provider',
   }],
 });
+const selectedTeamNativeConfig = 'default_model = "selected-team-model"\n';
+const materializeBrokerAuthorityConfigFile: ProviderAdapter['materialize'] = input => ({
+  v: 1,
+  kind: 'configFile',
+  nativeHome: true,
+  env: materializeBrokerAuthoritySpawnEnv(input).env,
+  files: [{ relativePath: 'config.toml', utf8: selectedTeamNativeConfig }],
+});
 const materializeNullBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = () => ({
   v: 1,
   kind: 'spawnEnv',
   env: [{ name: 'BROKER_AUTHORITY', value: null, source: 'provider' }],
 });
 
-function lease(adapter: ProviderAdapter, protocol = 'openai-responses'): PluginRuntimeRegistryLease {
+function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credentialHeader?: string,
+  connectedAccountLaunch?: typeof KIMI_CONNECTED_ACCOUNT_LAUNCH): PluginRuntimeRegistryLease {
   const registry = {
     contributes: {
       agentDefinitionsById: new Map([['codex', { definition: {
@@ -56,16 +80,17 @@ function lease(adapter: ProviderAdapter, protocol = 'openai-responses'): PluginR
           acceptsProtocols: [protocol], required: { streaming: true, toolRoundTrips: true },
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{
             protocol,
-            destination: { kind: 'httpHeader', names: 'anyValidated', formats: ['raw', 'bearer'] },
+            destination: { kind: 'httpHeader', names: credentialHeader ? [credentialHeader] : 'anyValidated', formats: credentialHeader ? [credentialHeader === 'authorization' ? 'bearer' : 'raw'] : ['raw', 'bearer'] },
           }] },
           authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: ['BROKER_AUTHORITY'] },
-          materialization: 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false,
+          materialization: connectedAccountLaunch ? 'configFile' : 'spawnEnv', applyPolicy: 'restart_session', supportsFreeformModelIds: false,
         },
       }, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }]]),
     },
     agentRuntimesByAgentId: new Map([['codex', {
       pluginId: 'happier.agent.codex', pluginVersion: '1', agentId: 'codex', generation: '1',
       providerBinding: adapter, isCurrent: () => true,
+      ...(connectedAccountLaunch ? { connectedAccountLaunch } : {}),
       retirementSignal: new AbortController().signal,
       createRuntime: vi.fn(),
     }]]),
@@ -97,8 +122,6 @@ const row = {
     compatibilityOverrides: [{ agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', status: 'verified',
       reason: 'Fixture contract', evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-20' } }],
   }),
-  confirmationSource: ProviderModelConfirmationSourceV1Schema.parse({ connectionId: 'connected-source:fixture',
-    catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: ProviderConnectionIdSchema.parse('connected-source:fixture') }) }),
 } as const;
 
 const authority = {
@@ -119,6 +142,330 @@ const authority = {
 describe('Session Team credential Provider binding', () => {
   afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
+  it.each(['authorization', 'x-api-key', 'x-goog-api-key'])('delivers a Team broker capability through the worker declared %s transport across owner and member Accounts', async header => {
+    const worker = lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv,
+      materialize(input) {
+        expect(input.credential).toMatchObject({ kind: 'apiKey', transport: {
+          destination: { kind: 'httpHeader', name: header, format: header === 'authorization' ? 'bearer' : 'raw' },
+        } });
+        return materializeBrokerAuthoritySpawnEnv(input);
+      } }, 'openai-responses', header);
+    const opened = await openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: worker, materializationBaseDir: '/tmp/happier-team-bearer', signal: new AbortController().signal,
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+      openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
+        retire: async () => undefined, close: async () => undefined }),
+    });
+    try {
+      expect(opened.environmentOverlay).toContainEqual({ name: 'BROKER_AUTHORITY', value: 'c'.repeat(64), source: 'provider' });
+      expect(opened.additionalRedactionValues).toContain('c'.repeat(64));
+    } finally { await opened.cleanup(); }
+  });
+
+  it.each(['session', 'execution_run'] as const)('uses the admitted requester at the borrowed broker after rotating a %s pool', async kind => {
+    vi.unstubAllGlobals();
+    const consumer = kind === 'session' ? authority.payload.consumer
+      : { kind: 'execution_run' as const, executionRunId: 'detached-run' };
+    const pool = { ...authority, payload: { ...authority.payload, consumer, connectedPool: true as const,
+      ...(kind === 'execution_run' ? { executionRunOccurrenceId: 'run-occurrence' } : {}) } };
+    const poolMachine = { custodianAccountId: 'account-2', brokerMachineId: 'broker-1',
+      endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } };
+    const upstreamMachine = { custodianAccountId: 'upstream-owner', brokerMachineId: 'upstream-broker',
+      endpointId: 'd'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'd'.repeat(64) } };
+    const disposition = { borrowed: false, allowed: false };
+    const observations: string[] = [];
+    const poolReceipt = 'opaque-admitted-request';
+    const poolServer = createServer((request, response) => {
+      if (request.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+        return response.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' }).end();
+      }
+      if (!disposition.borrowed) {
+        return response.writeHead(200).end('owned output');
+      }
+      response.writeHead(204, { 'x-happier-provider-broker-pool-usage-event': poolReceipt }).end();
+    });
+    const upstreamServer = createServer((request, response) => {
+      expect(request.url).toBe('/v1/responses');
+      expect(request.headers.authorization).toBeUndefined();
+      observations.push('provider');
+      response.writeHead(200).end('borrowed output');
+    });
+    for (const server of [poolServer, upstreamServer]) {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); }));
+    }
+    const worker = await openExactSessionTeamCredentialProviderBinding({
+      consumer, machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv },
+        'openai-responses', 'authorization'),
+      materializationBaseDir: '/tmp/happier-team-borrowed-pool', signal: new AbortController().signal,
+      async openBroker(request) {
+        if (!request.poolMember) return { ok: true, authority: pool, target: poolMachine };
+        expect(request.poolMember).toEqual({ authority: pool, usageEventId: poolReceipt });
+        expect(request.consumer).toEqual(consumer);
+        expect(request.initiatorMachineId).toBe('worker-1');
+        observations.push(`Home:${pool.payload.initiator.accountId}`);
+        if (!disposition.allowed) return { ok: false, reasonCode: 'access_removed' };
+        const upstream = { ...pool, payload: {
+          ...authority.payload, consumer, teamId: 'upstream-team', resourceId: 'upstream-resource',
+          ...('executionRunOccurrenceId' in pool.payload ? { executionRunOccurrenceId: pool.payload.executionRunOccurrenceId } : {}),
+          target: { custodianAccountId: upstreamMachine.custodianAccountId,
+            machineId: upstreamMachine.brokerMachineId, endpointId: upstreamMachine.endpointId },
+          poolRequest: { resourceId: pool.payload.resourceId, usageEventId: poolReceipt, modelId: 'gpt-5', turnId: null },
+        } };
+        return { ok: true, authority: upstream, target: upstreamMachine };
+      },
+      async openTunnel({ brokerOpen }) {
+        const upstream = brokerOpen.target.brokerMachineId === 'upstream-broker';
+        if (upstream) observations.push(`carrier:${brokerOpen.authority.payload.initiator.accountId}`);
+        const address = (upstream ? upstreamServer : poolServer).address();
+        if (!address || typeof address === 'string') throw new Error('test broker is not listening');
+        return { localPort: address.port, localCapability: 'carrier-capability', observedPath: 'direct',
+          retire: async () => {}, close: async () => {} };
+      },
+    });
+    const agentCredential = worker.environmentOverlay.find(entry => entry.name === 'BROKER_AUTHORITY')?.value;
+    const endpointUrl = worker.providerBinding.upstream.normalizedUrl;
+    const send = async () => await fetch(`${endpointUrl}/responses`, {
+      method: 'POST', headers: { authorization: `Bearer ${agentCredential}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-5', input: 'hello' }),
+    });
+    try {
+      expect(await (await send()).text()).toBe('owned output');
+      disposition.borrowed = true;
+      const denial = await send();
+      expect(denial.status).toBe(400);
+      expect(denial.headers.get(PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER)).toBe('access_removed');
+      expect(denial.headers.get('x-happier-provider-broker-pool-usage-event')).toBeNull();
+      const body = await denial.text();
+      expect(body).not.toMatch(/upstream-(resource|team|owner)/u);
+      expect(observations).toEqual(['Home:account-1']);
+      disposition.allowed = true;
+      expect(await (await send()).text()).toBe('borrowed output');
+      expect(observations).toEqual(['Home:account-1', 'Home:account-1', 'carrier:account-1', 'provider']);
+    } finally { await worker.cleanup(); }
+  });
+
+  it('materializes the broker path at the placed Agent endpoint and releases that exposure with the binding', async () => {
+    const diagnostic = vi.spyOn(materializationLogger, 'infoFile').mockImplementation(() => {});
+    onTestFinished(() => diagnostic.mockRestore());
+    let materializedUrl: string | undefined;
+    let controllerUrl: string | undefined;
+    let exposureClosed = false;
+    const exposeEndpoint = async ({ endpointUrl }: { endpointUrl: string }) => {
+      controllerUrl = endpointUrl;
+      return { endpointUrl: 'http://127.0.0.1:43210', cleanup: async () => { exposureClosed = true; } };
+    };
+    const opened = await observeConnectedServiceMaterializationPhase(
+      { agentId: 'codex', materializationKey: 'session-1' },
+      'credential_binding_resolution',
+      () => openExactSessionTeamCredentialProviderBinding({
+        sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+        selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+          sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+        lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize(input) {
+          materializedUrl = input.binding.endpoint.normalizedUrl;
+          return materializeBrokerAuthoritySpawnEnv(input);
+        } }),
+        materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+        exposeEndpoint,
+        openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+          brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+        openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
+          retire: async () => undefined, close: async () => undefined }),
+      }),
+    );
+    try {
+      expect(controllerUrl).toBe('http://127.0.0.1:43123');
+      expect(materializedUrl).toBe('http://127.0.0.1:43210/v1');
+      expect(opened.providerBinding.upstream.normalizedUrl).toBe(materializedUrl);
+      expect(opened.environmentOverlay).toContainEqual({ name: 'BROKER_AUTHORITY', value: 'c'.repeat(64), source: 'provider' });
+      const records = diagnostic.mock.calls.map(([, fields]) => fields as Record<string, unknown>);
+      const root = records.find(record => record.phase === 'credential_binding_resolution' && record.status === 'started');
+      const spans = records.filter(record => record.parentPhaseId === root?.phaseId);
+      const phases = ['broker_carrier_open', 'broker_endpoint_resolve', 'broker_consumer_endpoint_expose', 'broker_agent_materialize'];
+      for (const phase of phases) {
+        expect(spans).toContainEqual(expect.objectContaining({ phase, status: 'started' }));
+        expect(spans).toContainEqual(expect.objectContaining({ phase, status: 'completed' }));
+      }
+      expect(JSON.stringify(records)).not.toMatch(/127\.0\.0\.1|c{64}|A{86}/);
+    } finally { await opened.cleanup(); }
+    expect(exposureClosed).toBe(true);
+  });
+
+  it('overlaps broker_endpoint_resolve and broker_consumer_endpoint_expose in one wave and cleans up exposure on endpoint failure', async () => {
+    vi.unstubAllGlobals();
+    const bothStarted = Promise.withResolvers<void>();
+    let endpointStarted = false;
+    let exposeStarted = false;
+    let exposureClosed = false;
+    let exposeAborted = false;
+    const server = createServer((req, res) => {
+      if (req.url === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
+        endpointStarted = true;
+        if (exposeStarted) bothStarted.resolve();
+        void Promise.race([
+          bothStarted.promise,
+          new Promise<void>((_, reject) => setTimeout(() => reject(new Error('Phases ran sequentially')), 250)),
+        ]).then(() => {
+          res.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' });
+          res.end();
+        }, () => {
+          res.writeHead(500);
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+    const port = (server.address() as { port: number }).port;
+    const opened = await openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+      exposeEndpoint: async ({ endpointUrl }) => {
+        expect(endpointUrl).toBe(`http://127.0.0.1:${port}`);
+        exposeStarted = true;
+        if (endpointStarted) bothStarted.resolve();
+        await Promise.race([
+          bothStarted.promise,
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Phases ran sequentially')), 250)),
+        ]);
+        return { endpointUrl: 'http://127.0.0.1:43211', cleanup: async () => { exposureClosed = true; } };
+      },
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+      openTunnel: async () => ({ localPort: port, localCapability: 'c'.repeat(64), observedPath: 'relay',
+        retire: async () => undefined, close: async () => undefined }),
+    });
+    try {
+      expect(opened.providerBinding.upstream.normalizedUrl).toBe('http://127.0.0.1:43211/v1');
+    } finally { await opened.cleanup(); }
+    expect(exposureClosed).toBe(true);
+
+    // Endpoint failure aborts in-flight exposure and preserves the endpoint refusal.
+    const failingServer = createServer((_req, res) => {
+      res.writeHead(403, { [PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]: 'model_not_allowed' });
+      res.end();
+    });
+    await new Promise<void>(resolve => failingServer.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => { await new Promise<void>(resolve => failingServer.close(() => resolve())); });
+    const failingPort = (failingServer.address() as { port: number }).port;
+    await expect(openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
+      exposeEndpoint: async ({ signal }) => await new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => { exposeAborted = true; reject(signal.reason); }, { once: true });
+      }),
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
+      openTunnel: async () => ({ localPort: failingPort, localCapability: 'c'.repeat(64), observedPath: 'relay',
+        retire: async () => undefined, close: async () => undefined }),
+    })).rejects.toThrow();
+    expect(exposeAborted).toBe(true);
+  });
+
+  it.each(['brokered', 'direct', 'vendor-native'] as const)('admits an experimental Team pairing without anyone confirming (%s)', async deliveryMode => {
+    const sourceFacts = { ...row.sourceFacts, compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({
+      ...override, status: 'experimental' as const,
+    })) };
+    const workerLease = lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeEmptySpawnEnv });
+    const { compatibility: unconfirmed } = await resolveTeamCredentialModelCompatibility({ lease: workerLease, agentId: 'codex',
+      model: { ...row, sourceFacts, deliveryMode } });
+    expect(unconfirmed).toMatchObject({ result: { status: 'experimental' }, confirmed: true });
+  });
+
+  it('reuses the installed native placeholder without a controller catalog and awaits local release', async () => {
+    const credentialTransport = row.sourceFacts.credential?.transports[0];
+    if (!credentialTransport) throw new Error('Expected the native credential transport');
+    const nativeDelivery = { managedId: 'managed-1', controllerInstallationId: 'controller-installation',
+      guestInstallationId: 'guest-installation', bindingKey: 'binding-native', placeholderRef: 'placeholder-ref',
+      sourceRevision: row.sourceRevision, providerTicket: 't'.repeat(43) };
+    const offered = { ...row, selection: { ...row.selection, deliveryMode: 'vendor-native' as const },
+      nativeSource: { providerTicket: nativeDelivery.providerTicket } };
+    let currentModel: TeamCredentialProviderModelCatalogEntryV1 = offered;
+    const placeholder = 'binding-placeholder';
+    const publicHeaders = { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' };
+    let released = false;
+    const open = () => openSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId,
+        expectedResourceRevision: 3, deliveryMode: 'vendor-native', nativeDelivery },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareConfigFile, materialize: input => {
+        expect(input.binding.endpoint.publicHeaders).toEqual(publicHeaders);
+        return materializeBrokerAuthorityConfigFile(input);
+      } }, 'openai-responses', undefined, KIMI_CONNECTED_ACCOUNT_LAUNCH),
+      materializationBaseDir: '/tmp/happier-team-native', signal: new AbortController().signal,
+      readCatalog: async () => { throw new Error('Installed native use must not reread the controller catalog'); },
+      openVendorNative: async () => ({ model: currentModel, endpoint: { endpointTemplateId: row.application.endpointTemplateId,
+        normalizedUrl: 'https://gateway.example.test/v1', protocol: row.application.protocol, publicHeaders },
+        credentialTransport, placeholder,
+        cleanup: async () => { await Promise.resolve(); released = true; } }),
+      openBroker: async () => { throw new Error('Native cannot acquire broker authority'); },
+      openTeamDirect: async () => { throw new Error('Native cannot resolve company plaintext'); },
+    });
+    const opened = await open();
+    expect(opened?.providerBinding.upstream?.normalizedUrl).toBe('https://gateway.example.test/v1');
+    expect(opened?.environmentOverlay).toEqual(expect.arrayContaining([
+      { name: 'BROKER_AUTHORITY', value: placeholder, source: 'provider' },
+      expect.objectContaining({ name: 'KIMI_CODE_HOME', source: 'provider' }),
+    ]));
+    expect(opened?.memberNativeConfig).toEqual([{ relativePath: 'config.toml',
+      contentBase64: Buffer.from(selectedTeamNativeConfig).toString('base64') }]);
+    await opened?.cleanup();
+    expect(released).toBe(true);
+    for (const substituted of [
+      { ...offered, selection: { ...offered.selection, resourceId: 'another-resource' } },
+      { ...offered, sourceRevision: 'changed-source' },
+      { ...offered, nativeSource: { providerTicket: 'x'.repeat(43) } },
+    ]) {
+      currentModel = substituted;
+      released = false;
+      await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+      expect(released).toBe(true);
+    }
+  });
+
+  it.each(['vendor-native', 'future-route'])('refuses an unsupported %s route without opening a broker or direct material', async deliveryMode => {
+    const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: row.selection.resourceId,
+      expectedResourceRevision: 3, deliveryMode: 'brokered' as const };
+    const offered = { ...row, selection: { ...row.selection } };
+    // Exercise an untrusted/future route at the catalog/intent ingress boundary.
+    Reflect.set(binding, 'deliveryMode', deliveryMode);
+    Reflect.set(offered.selection, 'deliveryMode', deliveryMode);
+    let brokerOpens = 0;
+    let directOpens = 0;
+    const open = openSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId, binding,
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeEmptySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-unsupported-route', signal: new AbortController().signal,
+      readCatalog: async () => [offered],
+      openBroker: async () => { brokerOpens++; return { ok: false, reasonCode: 'broker_unavailable' }; },
+      openTunnel: async () => { throw new Error('Unsupported delivery cannot open a tunnel'); },
+      openTeamDirect: async () => { directOpens++; return { ok: false, reason: 'temporarily_unavailable' }; },
+    });
+    await expect(open).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+    expect(brokerOpens).toBe(0);
+    expect(directOpens).toBe(0);
+  });
+
   it.each(ProviderBrokerAdmissionFailureCodeV1Schema.options)('retains exact broker-open refusal %s as a typed launch error', async code => {
     const refused = await openExactSessionTeamCredentialProviderBinding({
       sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
@@ -126,30 +473,63 @@ describe('Session Team credential Provider binding', () => {
         sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
       lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeEmptySpawnEnv }),
       materializationBaseDir: '/tmp/happier-team-broker-refusal', signal: new AbortController().signal,
-      openBroker: async () => ({ ok: false, reasonCode: code }),
+      openBroker: async () => ProviderBrokerOpenResponseV1Schema.parse({ ok: false, reasonCode: code,
+        failureCause: projectActionFailureCauseV1(Object.assign(new TypeError('Bearer private-fixture'), { code: 'ECONNREFUSED' })) }),
       openTunnel: async () => { throw new Error('Refused broker must not open tunnel'); },
     }).then(() => null, (error: unknown) => error);
     expect(refused).toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
-    expect(refused).toMatchObject({ code, message: code });
+    expect(refused).toMatchObject({ code, failureCause: { code, phase: 'authentication',
+      actionCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } } });
+    expect(JSON.stringify(refused)).not.toContain('private-fixture');
   });
 
-  it('requires the recipient confirmation and recomputes compatibility with the worker adapter', async () => {
+  it('preserves the Team policy refusal in the terminal projection of a standalone detached Run', async () => {
+    const consumer = { kind: 'execution_run', executionRunId: 'standalone-run' } as const;
+    // The Home checked this Run's authority and found no admitted Team Session origin.
+    const openBroker = vi.fn<ExactOpenBroker>(async () => ProviderBrokerOpenResponseV1Schema.parse({
+      ok: false,
+      reasonCode: 'resource_forbidden',
+      failureCause: {
+        phase: PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE,
+        errorClass: 'Error',
+        errorCode: 'team_context_required',
+        httpStatus: null,
+      },
+    }));
+    const open = openExactSessionTeamCredentialProviderBinding({
+      consumer, machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeEmptySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-broker-refusal', signal: new AbortController().signal,
+      openBroker,
+      openTunnel: async () => { throw new Error('Refused broker must not open tunnel'); },
+    });
+
+    await expect(open.then(() => null, error => projectExecutionRunError(error))).resolves.toMatchObject({
+      code: 'session_team_credential_binding_rejected',
+      details: { reason: 'team_context_required' },
+    });
+    expect(openBroker.mock.calls[0]?.[0].consumer).toEqual(consumer);
+  });
+
+  it('launches experimental Team models without consent and recomputes hard compatibility with the worker adapter', async () => {
     const sourceFacts = { ...row.sourceFacts, compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({
       ...override, status: 'experimental' as const,
     })) };
-    // A forged/foreign source confirmation can never authorize this worker.
+    // The worker recomputes compatibility even if the source claimed verified.
     const offered = { ...row, sourceFacts, compatibility: { result: { status: 'verified' as const,
       selectedProtocol: 'openai-responses', evidence: row.sourceFacts.compatibilityOverrides![0]!.evidence! },
       compatibilityFingerprint: 'compatibility:v1:foreign', confirmed: true } };
-    let settings = ProviderSettingsV1Schema.parse(DEFAULT_PROVIDER_SETTINGS_V1);
+    const settings = ProviderSettingsV1Schema.parse(DEFAULT_PROVIDER_SETTINGS_V1);
     const publish = () => setActiveAccountSettingsSnapshot({ source: 'cache', scopeKey: 'recipient-account',
       settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog } });
     publish();
     const adapter = { v: 1 as const, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv };
     const workerLease = lease(adapter);
-    const compatibility = await resolveTeamCredentialModelCompatibility({ lease: workerLease, agentId: 'codex',
-      model: { ...offered, deliveryMode: 'brokered' }, providerSettings: settings });
+    const { compatibility } = await resolveTeamCredentialModelCompatibility({ lease: workerLease, agentId: 'codex',
+      model: { ...offered, deliveryMode: 'brokered' } });
     const open = (selectedLease = workerLease) => openSessionTeamCredentialProviderBinding({
       sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex', agentTargetKey: row.selection.agentTargetKey,
       modelId: row.selection.modelId, binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId,
@@ -161,19 +541,13 @@ describe('Session Team credential Provider binding', () => {
       openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'relay',
         retire: async () => undefined, close: async () => undefined }),
     });
-    await expect(open()).rejects.toMatchObject({ code: 'provider_compatibility_unverified' });
     if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental worker binding');
-    settings = setProviderExperimentalConfirmationV1(settings, { ...row.confirmationSource,
-      agentTargetKey: row.selection.agentTargetKey,
-      modelId: compatibility.result.confirmationScope.kind === 'model' ? row.descriptor.id : null,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 });
-    expect(commitActiveProviderConnectionsCatalog({ scopeKey: 'recipient-account',
-      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
-      catalog: { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog } })).toBe(true);
+    expect(settings.experimentalBindingConfirmations).toEqual([]);
     const opened = await open();
     if (!opened) throw new Error('Expected admitted Team Provider binding');
     await opened.cleanup();
-    await expect(open(lease({ ...adapter, adapterVersion: 2 }))).rejects.toMatchObject({ code: 'provider_compatibility_unverified' });
+    const changedAdapter = await open(lease({ ...adapter, adapterVersion: 2 }));
+    await changedAdapter?.cleanup();
     await expect(open(lease(adapter, 'anthropic'))).rejects.toMatchObject({ code: 'provider_incompatible_with_agent' });
   });
   // The tunnel's HTTP transport is the system boundary; ordinary custody cases
@@ -187,33 +561,12 @@ describe('Session Team credential Provider binding', () => {
     ['openai-responses', 'cliproxyapi-openai-responses', '/v1/responses'],
     ['openai-chat', 'cliproxyapi-openai-chat', '/v1/chat/completions'],
   ] as const)('composes the declared Team %s endpoint with the real Agent SDK and request policy', async (protocol, endpointTemplateId, expectedPath) => {
-    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
-    const runtime = activation.registration('providers', 'cliproxyapi')?.managedRuntime;
-    if (!runtime) throw new Error('missing managed runtime');
-    const snapshot = { id: 'cliproxyapi-managed', state: 'healthy' as const, mode: 'spawn' as const,
-      baseUrl: 'http://127.0.0.1:45123', startedAtMs: 1, lastHealthyAtMs: 2, diagnostics: [], diagnosticsTruncated: false };
-    const service = {
-      snapshot: () => snapshot, waitUntilHealthy: async () => snapshot, observe: () => ({ dispose() {} }),
-      request: async () => ({ ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
-        body: Response.json({ v: 1, contractVersion: 'happier.cliproxyapi-managed/v2', sdkVersion: 'v7.2.95',
-          wrapperBuildVersion: 'test', protocols: [protocol], purposes: [], modelListEnabled: false,
-          sourceClass: 'provider_connection' }).body }),
-      stop: async () => ({ status: 'stopped' as const }), dispose: async () => undefined,
-    };
-    const declared = await runtime.start({ reason: 'explicitStartLocal', endpointTemplateIds: [endpointTemplateId] }, {
-      signal: new AbortController().signal,
-      connectedAccounts: {
-        getBinding: async () => null,
-      },
-      managedServices: { supervise: async () => service },
-      // Only managed-process and Connected Account service boundaries are
-      // supplied; the public plugin start and endpoint declaration stay real.
-    } as never);
-    await activation.dispose();
-    const endpoint = declared.endpoints.find(candidate => candidate.endpointTemplateId === endpointTemplateId);
-    if (!endpoint || endpoint.endpoint.kind !== 'servicePath') throw new Error('missing service endpoint');
-    const declaredPath = endpoint.endpoint.path;
-    const application = { ...row.application, endpointTemplateId, protocol };
+    const application = { ...row.application, implementationIdentity: {
+      pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi',
+    }, endpointTemplateId, protocol };
+    const downstreamUrl = resolveProviderConnectionBrokerDownstreamUrl(createBrokerProviderRegistry(), application);
+    if (!downstreamUrl) throw new Error('Missing declared endpoint');
+    const declaredPath = new URL(downstreamUrl).pathname;
     const selectedAuthority = { ...authority, payload: { ...authority.payload, application } };
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => new Response(null, {
       status: 204, headers: { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: declaredPath },
@@ -224,7 +577,6 @@ describe('Session Team credential Provider binding', () => {
         agentTargetKey: row.selection.agentTargetKey, modelId: row.descriptor.id, descriptor: row.descriptor,
         sourceFacts: { ...row.sourceFacts, endpoint: { ...row.sourceFacts.endpoint, id: endpointTemplateId, protocol },
           compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({ ...override, protocol })) },
-        confirmationSource: row.confirmationSource,
         application, sourceRevision: row.sourceRevision },
       lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }, protocol),
       materializationBaseDir: '/tmp/happier-team-endpoint-test', signal: new AbortController().signal,
@@ -269,12 +621,15 @@ describe('Session Team credential Provider binding', () => {
       consumerInput: { consumer: { kind: 'execution_run' as const, executionRunId: 'run-1' } },
       expectedConsumer: { kind: 'execution_run' as const, executionRunId: 'run-1' },
     },
-  ])('opens exact direct material for a $name and feeds it through the canonical Agent Provider materializer', async ({
+  ])('opens experimental direct material without confirmation for a $name through the canonical Agent Provider materializer', async ({
     consumerInput,
     expectedConsumer,
   }) => {
     const directRow = {
       ...row,
+      sourceFacts: { ...row.sourceFacts, compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({
+        ...override, status: 'experimental' as const,
+      })) },
       selection: { ...row.selection, deliveryMode: 'direct' as const },
       direct: {
         sourceMemberKey: 'provider:source-member',
@@ -283,7 +638,11 @@ describe('Session Team credential Provider binding', () => {
     };
     const openBroker = vi.fn();
     const openTunnel = vi.fn();
-    const openTeamDirect = vi.fn<SessionTeamCredentialDirectOpen>(async () => ({
+    let disclosed = false;
+    const readCatalog = vi.fn(async () => disclosed ? [] : [directRow]);
+    const openTeamDirect = vi.fn<SessionTeamCredentialDirectOpen>(async () => {
+      disclosed = true;
+      return {
       ok: true as const,
       payload: TeamCredentialDirectMaterialPayloadV1Schema.parse({
         v: 1 as const,
@@ -314,20 +673,21 @@ describe('Session Team credential Provider binding', () => {
         },
         },
       }),
-    }));
+      };
+    });
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
-      prepare: vi.fn(prepareSpawnEnv),
-      materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
+      prepare: vi.fn(prepareConfigFile),
+      materialize: vi.fn(materializeBrokerAuthorityConfigFile),
     };
 
     const opened = await openSessionTeamCredentialProviderBinding({
       ...consumerInput, machineId: 'worker-1', agentId: 'codex',
       agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
       binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'direct' },
-      lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-direct-test',
+      lease: lease(adapter, 'openai-responses', undefined, KIMI_CONNECTED_ACCOUNT_LAUNCH), materializationBaseDir: '/tmp/happier-team-direct-test',
       signal: new AbortController().signal,
-      readCatalog: async () => [directRow], openBroker: openBroker as never, openTunnel: openTunnel as never,
+      readCatalog, openBroker: openBroker as never, openTunnel: openTunnel as never,
       openTeamDirect,
     });
 
@@ -337,6 +697,7 @@ describe('Session Team credential Provider binding', () => {
       consumer: expectedConsumer,
     });
     expect(openBroker).not.toHaveBeenCalled();
+    expect(readCatalog).toHaveBeenCalledOnce();
     expect(openTunnel).not.toHaveBeenCalled();
     expect(adapter.materialize).toHaveBeenCalledWith(expect.objectContaining({
       credential: expect.objectContaining({ kind: 'apiKey', value: 'recipient-secret' }),
@@ -348,6 +709,8 @@ describe('Session Team credential Provider binding', () => {
       bindingKey: 'team_resource:resource-1:revision:3:route:direct',
     }));
     expect(opened?.providerBinding.upstream.normalizedUrl).toBe('https://api.example.test/v1');
+    expect(opened?.memberNativeConfig).toEqual([{ relativePath: 'config.toml',
+      contentBase64: Buffer.from(selectedTeamNativeConfig).toString('base64') }]);
     expect(opened?.additionalRedactionValues).toContain('recipient-secret');
     await opened?.cleanup();
   });
@@ -467,7 +830,7 @@ describe('Session Team credential Provider binding', () => {
     expect(openBroker).not.toHaveBeenCalled();
   });
 
-  it('opens one exact broker/tunnel, revalidates current catalog, and closes Session custody once', async () => {
+  it.each([0, 1])('opens a fresh Team Session once after %i share revision bumps', async revisionBumps => {
     const closeOrder: string[] = [];
     const retire = vi.fn(async () => { closeOrder.push('retire'); });
     const close = vi.fn(async () => undefined);
@@ -490,19 +853,49 @@ describe('Session Team credential Provider binding', () => {
     const signal = new AbortController().signal;
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
-      prepare: vi.fn(prepareSpawnEnv),
-      materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
+      prepare: vi.fn(prepareConfigFile),
+      materialize: vi.fn(materializeBrokerAuthorityConfigFile),
     };
+
+    const worker = lease(adapter, 'openai-responses', undefined, KIMI_CONNECTED_ACCOUNT_LAUNCH);
+    const { kind: _kind, ...selectedModel } = row.selection;
+    const homeDomainAction = vi.fn(async () => ({
+      resources: [{
+        id: row.selection.resourceId, teamId: row.selection.teamId, resourceRevision: row.selection.expectedResourceRevision,
+        displayName: { content: { t: 'plain', v: 'Shared Pool' }, recipientEnvelope: null },
+        readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+        directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+        sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+        connectedServiceSelections: [], providerModels: [row],
+      }],
+      nextCursor: null,
+    }));
+    const launch = await normalizeSessionTeamCredentialLaunch({
+      options: {
+        directory: '/tmp/happier-team-broker-test',
+        modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...selectedModel,
+          expectedResourceRevision: selectedModel.expectedResourceRevision - revisionBumps } },
+      },
+      agentId: 'codex', agentTargetKey: selectedModel.agentTargetKey, applications: [row.application],
+      contributions: worker.registry.contributes,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction }),
+    });
+    const binding = launch.options.teamCredentialBindings?.[0];
+    if (!binding) throw new Error('Expected the admitted Team model binding');
+    expect(binding.expectedResourceRevision).toBe(selectedModel.expectedResourceRevision);
 
     const opened = await openSessionTeamCredentialProviderBinding({
       sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
-      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
-      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'brokered' },
-      lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-broker-test',
+      agentTargetKey: selectedModel.agentTargetKey, modelId: selectedModel.modelId, binding,
+      lease: worker, materializationBaseDir: '/tmp/happier-team-broker-test',
       signal, readCatalog, openBroker, openTunnel,
     });
 
-    expect(openBroker).toHaveBeenCalledOnce();
+    expect(homeDomainAction).toHaveBeenCalledOnce();
+    expect(openBroker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      expectedResourceRevision: selectedModel.expectedResourceRevision,
+    }), signal);
+    expect(readCatalog).toHaveBeenCalledOnce();
     expect(openTunnel).toHaveBeenCalledWith(expect.objectContaining({
       brokerOpen: brokerOpened,
       refreshBrokerOpen: expect.any(Function),
@@ -515,13 +908,15 @@ describe('Session Team credential Provider binding', () => {
       source: { kind: 'team_resource', resourceId: 'resource-1', resourceRevision: 3 },
       upstream: { normalizedUrl: 'http://127.0.0.1:43123/v1' },
     });
+    expect(opened?.memberNativeConfig).toEqual([{ relativePath: 'config.toml',
+      contentBase64: Buffer.from(selectedTeamNativeConfig).toString('base64') }]);
     // The Agent receives only its loopback endpoint and the tunnel's local
-    // capability through its raw credential header. Home-signed authority stays
+    // capability through its declared credential header. Home-signed authority stays
     // with the trusted transport owner and never enters Agent configuration.
     expect(adapter.materialize).toHaveBeenCalledWith(expect.objectContaining({
       binding: expect.objectContaining({ endpoint: expect.objectContaining({ publicHeaders: {} }) }),
       credential: { kind: 'apiKey', transport: expect.objectContaining({
-        destination: { kind: 'httpHeader', name: 'x-happier-machine-local-capability', format: 'raw' },
+        destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
       }), value: 'c'.repeat(64) },
     }));
     expect(JSON.stringify(vi.mocked(adapter.materialize).mock.calls)).not.toContain(authority.signature.valueBase64Url);
@@ -535,14 +930,19 @@ describe('Session Team credential Provider binding', () => {
     expect(closeOrder).toEqual(['retire', 'close']);
   });
 
-  it('opens a fresh binding at the revision the catalog owner reports now, not the stale selection revision', async () => {
+  it.each([
+    { kind: 'session', sessionId: 'session-1' },
+    { kind: 'execution_run', executionRunId: 'run-1' },
+  ] as const)('opens a fresh brokered $kind binding after a resource edit', async (consumer) => {
     // The Session selected revision 3; a policy edit since advanced the
     // resource to 8. The revision is a mutation precondition of the selection,
     // not identity (`04-private-iroh-broker-transport.md:272`, 10.11 A2(4)), so
     // the open re-reads it through the catalog owner and the Home rechecks it.
     const current = { ...row, selection: { ...row.selection, expectedResourceRevision: 8 } };
     const readCatalog = vi.fn(async () => [current]);
-    const openBroker = vi.fn(async () => ({ ok: true as const, authority,
+    const openBroker = vi.fn(async () => ({ ok: true as const,
+      authority: { ...authority, payload: { ...authority.payload, consumer,
+        ...(consumer.kind === 'execution_run' ? { executionRunOccurrenceId: 'occurrence-1' } : {}) } },
       target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }));
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
@@ -551,7 +951,7 @@ describe('Session Team credential Provider binding', () => {
     };
 
     const opened = await openSessionTeamCredentialProviderBinding({
-      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      sessionId: 'session-1', consumer, machineId: 'worker-1', agentId: 'codex',
       agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
       binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'brokered' },
       lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-broker-test',
@@ -560,6 +960,7 @@ describe('Session Team credential Provider binding', () => {
     });
 
     expect(openBroker).toHaveBeenCalledWith(expect.objectContaining({
+      consumer,
       resourceId: 'resource-1',
       expectedResourceRevision: 8,
     }), expect.anything());
@@ -576,13 +977,13 @@ describe('Session Team credential Provider binding', () => {
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
       prepare: vi.fn(prepareSpawnEnv),
-      materialize: vi.fn(materializeEmptySpawnEnv),
+      materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
     };
     const readCatalog = vi.fn()
       .mockResolvedValueOnce([row])
       .mockResolvedValueOnce([directTwin]);
 
-    await expect(openSessionTeamCredentialProviderBinding({
+    const opened = await openSessionTeamCredentialProviderBinding({
       sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
       agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
       binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'brokered' },
@@ -591,8 +992,11 @@ describe('Session Team credential Provider binding', () => {
       openBroker: async () => ({ ok: true, authority,
         target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
       openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'direct', retire: async () => undefined, close: async () => undefined }),
-    })).rejects.toThrow('team_credential_provider_selection_changed');
-    expect(adapter.materialize).not.toHaveBeenCalled();
+    });
+    expect(readCatalog).toHaveBeenCalledOnce();
+    expect(adapter.materialize).toHaveBeenCalledOnce();
+    expect(opened?.providerBinding.source).toMatchObject({ resourceId: row.selection.resourceId });
+    await opened?.cleanup();
   });
 
   it('retains the native transport when the target retirement acknowledgement is lost, so a retry can still reach it', async () => {
@@ -633,7 +1037,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -662,16 +1065,14 @@ describe('Session Team credential Provider binding', () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it('fails currentness before acquiring the carrier or materializing the Agent', async () => {
+  it('refuses a withdrawn catalog selection at the next open before acquiring the carrier or materializing the Agent', async () => {
     const close = vi.fn(async () => undefined);
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
       prepare: vi.fn(prepareSpawnEnv),
       materialize: vi.fn(materializeNullBrokerAuthoritySpawnEnv),
     };
-    const readCatalog = vi.fn()
-      .mockResolvedValueOnce([row])
-      .mockResolvedValueOnce([{ ...row, sourceRevision: 'catalog:changed' }]);
+    const readCatalog = vi.fn(async () => []);
     const openTunnel = vi.fn(async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'direct' as const,
       retire: async () => undefined, close }));
     await expect(openSessionTeamCredentialProviderBinding({
@@ -683,13 +1084,13 @@ describe('Session Team credential Provider binding', () => {
       openBroker: async () => ({ ok: true, authority,
         target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
       openTunnel,
-    })).rejects.toThrow('selection_changed');
+    })).rejects.toThrow('team_credential_provider_selection_not_current');
     expect(adapter.materialize).not.toHaveBeenCalled();
     expect(openTunnel).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
   });
 
-  it.each(['missing declaration', 'non-204', 'non-204 unknown reason', 'cancelled', 'selection changed'] as const)(
+  it.each(['missing declaration', 'non-204', 'non-204 unknown reason', 'cancelled'] as const)(
     'does not publish Team custody when endpoint discovery is %s', async (failure) => {
       const diagnostic = vi.spyOn(logger, 'warnLocalFile');
       onTestFinished(() => diagnostic.mockRestore());
@@ -700,9 +1101,7 @@ describe('Session Team credential Provider binding', () => {
         v: 1, adapterVersion: 1, prepare: prepareSpawnEnv,
         materialize: vi.fn(materializeBrokerAuthoritySpawnEnv),
       };
-      let discoveryFinished = false;
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => {
-        discoveryFinished = true;
         if (failure === 'cancelled') controller.abort(new Error('cancelled-during-endpoint-discovery'));
         return new Response(null, { status: failure.startsWith('non-204') ? 403 : 204,
           headers: failure === 'missing declaration' ? {} : { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1',
@@ -715,8 +1114,7 @@ describe('Session Team credential Provider binding', () => {
         binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'brokered' },
         lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-broker-test', signal: controller.signal,
         // Home catalog and the tunnel HTTP transport are external boundaries.
-        readCatalog: async () => failure === 'selection changed' && discoveryFinished
-          ? [{ ...row, sourceRevision: 'catalog:changed' }] : [row],
+        readCatalog: async () => [row],
         openBroker: async () => ({ ok: true, authority,
           target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1,
             endpoint: { endpointId: 'b'.repeat(64) } } }),
@@ -739,11 +1137,118 @@ describe('Session Team credential Provider binding', () => {
         });
       } else {
         expect(refused).toBeInstanceOf(Error);
-        expect(refused).toHaveProperty('message', failure === 'cancelled'
-          ? 'cancelled-during-endpoint-discovery' : 'team_credential_provider_selection_changed');
+        expect(refused).toHaveProperty('message', 'cancelled-during-endpoint-discovery');
       }
       expect(adapter.materialize).not.toHaveBeenCalled();
       expect(close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['refresh before dial', 'refresh socket close', 'refresh HTTP refusal', 'first stream socket close', 'HTTP refusal'] as const)(
+    'preserves the discovery refusal through the real carrier: %s', async failure => {
+      const originalCause = projectActionFailureCauseV1(Object.assign(new TypeError('Bearer private-http-refusal'), { code: 'ECONNREFUSED' }));
+      const diagnostic = vi.spyOn(logger, 'warnLocalFile');
+      onTestFinished(() => diagnostic.mockRestore());
+      const readFailureDiagnostic = vi.fn(async () => ({ closingSide: 'initiator' as const, closingStage: 'stream_decision' as const }));
+      const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+      const payload = { ...authority.payload, issuedAt: 100, expiresAt: 10_000 };
+      const signed = { payload, signature: { alg: 'Ed25519' as const, keyId: 'home',
+        valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+          Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), key.secretKey,
+        )).toString('base64url') } };
+      const opened = { ok: true as const, authority: signed,
+        target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64),
+          endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } };
+      let transport: Parameters<DaemonMachineIrohRuntime['openHttpTunnel']>[0] | undefined;
+      let homeReads = 0;
+      let nativeOpens = 0;
+      let endpointReads = 0;
+      const close = vi.fn(async () => undefined);
+      // Native HTTP forwarding is the transport boundary. Keep signing,
+      // verification, refresh, discovery and the Team consumer real.
+      const listener = createServer(async (request, response) => {
+        endpointReads++;
+        try {
+          await transport?.handshakeProvider?.();
+          if (failure === 'refresh socket close' || failure === 'refresh HTTP refusal') await transport?.handshakeProvider?.();
+          if (failure === 'HTTP refusal') {
+            writeProviderBrokerApplicationFailure({
+              header: (name, value) => response.setHeader(name, value),
+              code: status => ({ send: body => response.writeHead(status).end(JSON.stringify(body)) }),
+            }, { ok: false, reasonCode: 'resource_unavailable', failureCause: originalCause }, 'resource-1');
+            return;
+          }
+        } catch (error) {
+          // Current native forwards the real carrier refusal body with fixed
+          // HTTP framing; older native closes the socket instead.
+          if (failure === 'refresh HTTP refusal' && error instanceof MachineCarrierError && error.httpRefusal) {
+            response.writeHead(403, { 'content-type': 'application/json' }).end(error.httpRefusal.responseBody);
+            return;
+          }
+        }
+        request.socket.destroy();
+      });
+      listener.listen(0, '127.0.0.1');
+      await once(listener, 'listening');
+      onTestFinished(() => new Promise<void>(resolve => listener.close(() => resolve())));
+      const address = listener.address();
+      if (!address || typeof address === 'string') throw new Error('Missing native HTTP listener');
+      const openTunnel = createProviderBrokerMachineCarrierTunnelOpen({
+        accountId: 'account-1', localMachineId: 'worker-1', nowMs: () => 200,
+        resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
+        runtime: { endpoint: { endpointId: 'a'.repeat(64) }, openHttpTunnel: async input => {
+          nativeOpens++;
+          transport = input;
+          return { localPort: address.port, localCapability: 'c'.repeat(64), remoteEndpointId: 'b'.repeat(64),
+            observedPath: 'direct', readFailureDiagnostic, close };
+        } },
+        fetchImpl: async () => new Response(null, { status: 204 }),
+      });
+      const adapter: ProviderAdapter = { v: 1, adapterVersion: 1, prepare: prepareSpawnEnv,
+        materialize: vi.fn(materializeBrokerAuthoritySpawnEnv) };
+      // Use real loopback fetch, including its UND_ERR_SOCKET cause.
+      vi.unstubAllGlobals();
+      const refused = await openExactSessionTeamCredentialProviderBinding({
+        sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+        selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+          sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+        lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-broker-refusal',
+        signal: new AbortController().signal,
+        openBroker: async () => {
+          homeReads++;
+          return (failure === 'refresh before dial' && homeReads === 2)
+            || ((failure === 'refresh socket close' || failure === 'refresh HTTP refusal') && homeReads === 2)
+            ? { ok: false, reasonCode: 'resource_unavailable' } : opened;
+        },
+        // Exercise the transport's ordinary pre-opened path as well as the
+        // immediate Session dial through the same typed refusal boundary.
+        openTunnel: request => openTunnel(failure === 'refresh before dial'
+          ? { brokerOpen: request.brokerOpen, refreshBrokerOpen: request.refreshBrokerOpen, signal: request.signal }
+          : request),
+      }).then(() => null, (error: unknown) => error);
+      const code = failure === 'first stream socket close' ? 'provider_endpoint_unavailable' : 'resource_unavailable';
+      expect(refused).toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
+      expect(refused).toMatchObject({ code });
+      if (failure === 'HTTP refusal') {
+        expect(refused).toMatchObject({ failureCause: { actionCause: originalCause } });
+        expect(JSON.stringify(refused)).not.toContain('private-http-refusal');
+      }
+      expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused }))
+        .toMatchObject({ source: failure === 'first stream socket close' ? 'agent_session_error' : 'team_credential', code });
+      expect(adapter.materialize).not.toHaveBeenCalled();
+      // The fresh Session grant serves the first stream. A pre-opened
+      // grant or a subsequent stream still checks Home.
+      expect(homeReads).toBe(failure === 'first stream socket close' || failure === 'HTTP refusal' ? 1 : 2);
+      expect(endpointReads).toBe(failure === 'refresh before dial' ? 0 : 1);
+      expect(nativeOpens).toBe(failure === 'refresh before dial' ? 0 : 2);
+      expect(close).toHaveBeenCalledTimes(failure === 'refresh before dial' ? 0 : 2);
+      expect(readFailureDiagnostic).toHaveBeenCalledTimes(failure === 'first stream socket close' ? 1 : 0);
+      if (failure === 'first stream socket close') expect(diagnostic).toHaveBeenCalledWith(
+        '[ProviderBroker] Endpoint discovery refused', expect.objectContaining({
+          discoveryCause: 'socket_closed', refreshOutcome: 'not_requested',
+          closingSide: 'initiator', closingStage: 'stream_decision',
+        }),
+      );
     },
   );
 
@@ -775,7 +1280,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -834,7 +1338,7 @@ describe('Session Team credential Provider binding', () => {
         resourceId: row.selection.resourceId, brokerMachineId: 'broker-1',
         expectedResourceRevision: row.selection.expectedResourceRevision,
         agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
-        descriptor: row.descriptor, sourceFacts: row.sourceFacts, confirmationSource: row.confirmationSource,
+        descriptor: row.descriptor, sourceFacts: row.sourceFacts,
         application: row.application, sourceRevision: row.sourceRevision,
       },
       lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-broker-test',
@@ -875,7 +1379,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -916,7 +1419,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -956,7 +1458,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -992,7 +1493,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -1040,6 +1540,22 @@ describe('Session Team credential Provider binding', () => {
     expect(adapter.prepare).not.toHaveBeenCalled();
   });
 
+  it('rejects an incoherent catalog model before asking Home for broker authority', async () => {
+    const openBroker = vi.fn<ExactOpenBroker>(async () => ({ ok: false, reasonCode: 'broker_unavailable' }));
+    await expect(openSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId,
+        expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode: 'brokered' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeEmptySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-broker-test', signal: new AbortController().signal,
+      readCatalog: async () => [{ ...row, descriptor: { ...row.descriptor, id: 'different-model' } }],
+      openBroker,
+      openTunnel: async () => { throw new Error('Unexpected broker tunnel'); },
+    })).rejects.toThrow('team_credential_provider_selection_invalid');
+    expect(openBroker).not.toHaveBeenCalled();
+  });
+
   it('closes the exact carrier when Agent materialization fails', async () => {
     const close = vi.fn(async () => undefined);
     const adapter: ProviderAdapter = {
@@ -1058,7 +1574,6 @@ describe('Session Team credential Provider binding', () => {
         modelId: row.selection.modelId,
         descriptor: row.descriptor,
         sourceFacts: row.sourceFacts,
-        confirmationSource: row.confirmationSource,
         application: row.application,
         sourceRevision: row.sourceRevision,
       },
@@ -1069,5 +1584,28 @@ describe('Session Team credential Provider binding', () => {
       openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'direct', retire: async () => undefined, close }),
     })).rejects.toThrow('Agent provider binding materialization failed');
     expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('broker endpoint discovery failure provenance', () => {
+  it.each(['refused', 'failed'] as const)('retains the %s refresh cause through native tunnel failure', async outcome => {
+    const discovery = createProviderBrokerEndpointDiscovery();
+    const signal = new AbortController().signal;
+    const source = Object.assign(new TypeError('Bearer private-refresh-fixture'), { code: 'ECONNREFUSED' });
+    if (outcome === 'refused') {
+      await discovery.refreshBrokerOpen(async () => ProviderBrokerOpenResponseV1Schema.parse({
+        ok: false, reasonCode: 'resource_unavailable', failureCause: projectActionFailureCauseV1(source),
+      }), signal);
+    } else {
+      await expect(discovery.refreshBrokerOpen(async () => { throw source; }, signal)).rejects.toBe(source);
+    }
+    const transportError = new Error('native socket closed');
+    const failure = await discovery.openTunnel(async () => { throw transportError; }, signal).catch(error => error);
+    expect(failure).toMatchObject({
+      code: outcome === 'refused' ? 'resource_unavailable' : 'provider_endpoint_unavailable',
+      failureCause: { phase: 'authentication', actionCause: { errorClass: 'TypeError', errorCode: 'ECONNREFUSED' } },
+    });
+    expect(JSON.stringify(failure)).not.toContain('private-refresh-fixture');
   });
 });

@@ -4,7 +4,7 @@ import { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localePath, t
 import { en } from './messages/en';
 import { messagesFor, type Messages } from './messages/registry';
 
-export { DEFAULT_LOCALE, LOCALES, LOCALE_META, SITE_ORIGIN, localeFromPathname, localePath, localeRoutes, localeUrl, suggestLocale } from './locales';
+export { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localePath, localeRoutes, localeUrl, suggestLocale } from './locales';
 export type { Locale, LocaleMeta } from './locales';
 export { messagesFor } from './messages/registry';
 export type { Messages } from './messages/en';

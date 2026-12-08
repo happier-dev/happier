@@ -31,14 +31,14 @@
  *   pending, last row:  top inset 16 + scroll paddingTop 6 + gap 0             = 22.000
  *   committed:          `userMessageWrapper.paddingBottom` 22                  = 22.000
  *
- * so the crossover does not step at all. (The inset is where the "Pending messages (N)" header sat
- * until the queue's size moved to the composer's status line; it was 14.625, a 1.375px UP step.) The gap under
+ * so the crossover does not step at all. (The titled "Pending messages (N)" header is drawn INSIDE this
+ * inset, so restoring it (owner 11-10) adds no height; 0.2 stacked it above, a 14.625px band.) The gap under
  * a pending bubble exists to separate it from the row BELOW it, so the last row in the scroll
  * content paints none — which is what buys the 8px that used to make this step a 6.625px DOWN.
  *
  * PLATFORM CAVEAT, stated rather than papered over: that arithmetic holds on NATIVE. Web
  * additionally paints the in-flow action row under every pending bubble
- * (`paintsPendingMessageActionRow`, 20px), so its pending chrome is 40.625 against the committed
+ * (`paintsPendingMessageActionRow`, 22px), so its pending chrome is 44 against the committed
  * row's 22 and the web crossover still steps DOWN. Web has never shown the symptom — its renderer
  * corrects synchronously — so this is recorded as a known asymmetry to be closed with a MEASURED
  * web capture, not with a second derivation. The committed row's own action row is absolutely
@@ -50,13 +50,13 @@
  */
 import { HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_SPACE_STEPS } from '@happier-dev/plugin-ui/environment';
-import type { PendingMessagePresentation } from './pendingMessageVisualState';
+import { paintsPendingMessageActionRow, type PendingMessagePresentation } from './pendingMessageVisualState';
 
 export type PendingQueueMessagePresentation = 'head' | 'backlog';
 
 /**
  * The space above the queue. With the scroll box's padding it equals the committed row's 22px
- * (see "No DOWNWARD step" above); the queue itself carries no header.
+ * (see "No DOWNWARD step" above); the queue's titled header is drawn inside it.
  */
 export const PENDING_QUEUE_TOP_INSET_PX = 16;
 /** `contentContainerStyle.paddingTop` on the block's scroll box. */
@@ -65,12 +65,8 @@ export const PENDING_QUEUE_SCROLL_PADDING_TOP_PX = 6;
 export const PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX = 16;
 /** `userMessageWrapper.paddingBottom` — separates stacked rows. Zero under the last one. */
 export const PENDING_QUEUE_MESSAGE_GAP_PX = 8;
-export const PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX = 20;
-/** Chip box only: the existing text/padding/border estimate, without its ordinary top margin. */
-export const PENDING_MESSAGE_BLOCKED_NOTICE_CHIP_HEIGHT_PX = 25;
-export const PENDING_MESSAGE_BLOCKED_NOTICE_MARGIN_TOP_PX = 8;
-export const PENDING_MESSAGE_BLOCKED_NOTICE_HEIGHT_PX =
-    PENDING_MESSAGE_BLOCKED_NOTICE_CHIP_HEIGHT_PX + PENDING_MESSAGE_BLOCKED_NOTICE_MARGIN_TOP_PX;
+/** The drawn 18 px actions plus the band's 4 px top margin (`PendingMessagesTranscriptBlock` `messageActionContainer`). */
+export const PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX = 22;
 
 /** Shared with the renderer; callers with a theme retain its density-specific spacing. */
 export function resolvePendingFollowNoticePullUpPx(space: Readonly<{ s16: number }> = HAPPIER_SPACE_STEPS): number {
@@ -84,19 +80,18 @@ export function estimatePendingFollowNoticeBodyHeightPx(needsYou: boolean): numb
 
 /** Source-derived notice geometry, shared by the scroll box's initial size and the list estimate.
  * TranscriptEventRow has 22px below its label; attention adds a meta line and s2. The status band
- * pulls up by s16, and a blocked notice's reason chip takes that pull instead, so either way the delivery
- * band reads under the notice's own words; its source action uses RoundButton small.
+ * pulls up by s16, so the delivery band (a blocked reason included, on its one line) reads under the
+ * notice's own words; its source action uses RoundButton small.
  * The estimate assumes one source-label line; natural onLayout owns actual localized wrapping.
  */
 export function estimatePendingFollowNoticeHeightPx(
-    row: Pick<PendingMessagePresentation, 'needsYou' | 'opensSourceSession' | 'heightBearingChrome' | 'canMutate' | 'canReorder'>,
+    row: Pick<PendingMessagePresentation, 'needsYou' | 'opensSourceSession' | 'canMutate' | 'canReorder'>,
     platformIsWeb: boolean,
     queueCanReorder: boolean,
 ): number {
     const actionBand = row.canMutate && (platformIsWeb || (queueCanReorder && row.canReorder)) ? PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX : 0;
     return estimatePendingFollowNoticeBodyHeightPx(row.needsYou)
         - resolvePendingFollowNoticePullUpPx()
-        + (row.heightBearingChrome === 'blocked-notice' ? PENDING_MESSAGE_BLOCKED_NOTICE_CHIP_HEIGHT_PX : 0)
         + Math.max(HAPPIER_TYPE_SCALE.meta.lineHeight, actionBand,
             row.opensSourceSession ? HAPPIER_PAGE_METRICS.smallControlHeightPx : 0);
 }
@@ -129,11 +124,29 @@ export function resolvePendingMessageGapPx(params: Readonly<{ isLastInScrollCont
     return params.isLastInScrollContent ? 0 : PENDING_QUEUE_MESSAGE_GAP_PX;
 }
 
-/** The head's own bound: {@link PENDING_QUEUE_HEAD_MAX_LINES} painted lines plus its bubble padding. */
-export function resolvePendingQueueHeadMaxHeightPx(lineHeightPx: number): number {
+/**
+ * The status and action strip one pending utterance paints under its bubble (0 when it paints none). The block's
+ * bound and the size estimate read this one answer, so the bound never cuts the strip off its row.
+ */
+export function resolvePendingMessageActionBandPx(
+    row: Pick<PendingMessagePresentation, 'canMutate' | 'canReorder' | 'isHostInput'>,
+    platformIsWeb: boolean,
+    queueLength: number,
+): number {
+    return paintsPendingMessageActionRow({ platformIsWeb, canReorderPendingMessages: queueLength > 1 && row.canReorder })
+        && row.canMutate && !row.isHostInput ? PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX : 0;
+}
+
+/**
+ * The head's own bound: {@link PENDING_QUEUE_HEAD_MAX_LINES} painted lines plus its bubble padding, then the
+ * status and action strip the head paints under them, so a head that fits its lines is a whole row (its
+ * status and the way forward never sit behind the inner scroll).
+ */
+export function resolvePendingQueueHeadMaxHeightPx(lineHeightPx: number, headActionBandPx: number): number {
     return PENDING_QUEUE_SCROLL_PADDING_TOP_PX
         + PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX
-        + PENDING_QUEUE_HEAD_MAX_LINES * lineHeightPx;
+        + PENDING_QUEUE_HEAD_MAX_LINES * lineHeightPx
+        + headActionBandPx;
 }
 
 /**
@@ -148,8 +161,10 @@ export function resolvePendingQueueScrollMaxHeightPx(params: Readonly<{
     discardedCount: number;
     queueMaxHeightPx: number;
     lineHeightPx: number;
+    /** {@link resolvePendingMessageActionBandPx} for the head row. */
+    headActionBandPx: number;
 }>): number {
-    const headMaxHeightPx = resolvePendingQueueHeadMaxHeightPx(params.lineHeightPx);
+    const headMaxHeightPx = resolvePendingQueueHeadMaxHeightPx(params.lineHeightPx, params.headActionBandPx);
     const isSoleUtterance = params.pendingCount === 1 && params.discardedCount === 0;
     return isSoleUtterance ? headMaxHeightPx : headMaxHeightPx + params.queueMaxHeightPx;
 }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ApprovalRequest } from '@happier-dev/protocol';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import type { ReachDecisionV1 } from '@happier-dev/protocol/reach/resolveReachV1';
@@ -18,7 +18,7 @@ import { resolveReachV1 } from '@happier-dev/protocol/reach/resolveReachV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 
-import { readCapabilityEnableApproval } from './capabilityEnableApproval';
+import { readCapabilityEnableApproval } from './capabilityEnableApprovalModel';
 import {
   CapabilityEnableApprovalView,
   CapabilityEnableDecisionBar,

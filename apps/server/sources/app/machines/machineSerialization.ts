@@ -8,9 +8,16 @@ import { type AccessibleMachineAccessV1 } from '@happier-dev/protocol/machines/m
 import * as privacyKit from 'privacy-kit';
 import type { MachineKeyBasisV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
+import type { ManagedMachineRefV1, ManagedMachineInputRuntimeV1, ManagedMachineNewSessionWakeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { resolveManagedAsleepWakeV1, resolveManagedMachineRuntimeV1, resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { projectManagedMachine } from './managed/managedMachineProjection';
+import type { StoredManagedMachine } from './managed/managedRows';
+import type { DeploymentAppMachineAssociationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 
 export type MachineSerializationRow = Readonly<{
     id: string;
+    managedResource: Readonly<{ id: string; homeId: string }> | StoredManagedMachine | null;
+    managedWakeAvailability?: ManagedMachineNewSessionWakeV1;
     kind?: MachineKind;
     metadata: string;
     metadataVersion: number;
@@ -36,6 +43,30 @@ export type MachineSerializationRow = Readonly<{
     updatedAt: Date;
 }>;
 
+export function serializeManagedMachineRef(row: Pick<MachineSerializationRow, 'managedResource'>): ManagedMachineRefV1 | null {
+    return row.managedResource === null ? null : { homeId: row.managedResource.homeId, managedId: row.managedResource.id };
+}
+
+/** The managed lifecycle owner decides native eligibility; Machine readers receive no custody data. */
+export function serializeManagedInputRuntime(row: Pick<MachineSerializationRow, 'id' | 'managedResource'>
+    & Partial<Pick<MachineSerializationRow, 'revokedAt' | 'replacedByMachineId' | 'managedWakeAvailability'>>): ManagedMachineInputRuntimeV1 | null {
+    const managed = row.managedResource;
+    if (row.revokedAt || row.replacedByMachineId || !managed || !('wakeOnAcceptedMessage' in managed)
+        || managed.enrolledMachineId !== row.id) return null;
+    try {
+        // Factor native qualification from connectivity. The guest presence
+        // owner still decides whether this exact enrolled daemon is reachable.
+        const projection = projectManagedMachine(managed);
+        const runtime = resolveManagedMachineRuntimeV1(projection, row.id, true);
+        const wakeState = managed.wakeOnAcceptedMessage ? runtime.wakeState : null;
+        const newSessionWake = row.managedWakeAvailability ?? resolveManagedWakeAvailabilityV1(projection.controller, undefined);
+        return { nativeReady: runtime.ready, wakeState, newSessionWake,
+            state: runtime.state,
+            ...(runtime.state === 'asleep' ? { asleepWake: resolveManagedAsleepWakeV1(wakeState === 'asleep', newSessionWake) } : {}) };
+    }
+    catch { return null; }
+}
+
 /** Publish the owner envelope, never the caller's recipient-specific wrapping. */
 export function serializeMachineKeyBasis(
     row: Pick<MachineSerializationRow, 'dataEncryptionKey' | 'metadataVersion' | 'daemonStateVersion'>,
@@ -47,12 +78,18 @@ export function serializeMachineKeyBasis(
     };
 }
 
+/** Every Home Machine projection carries the same liveness authority. */
+export function serializeMachinePresence(row: Readonly<{ active: boolean; lastActiveAt: Date }>) {
+    return { active: row.active, activeAt: row.lastActiveAt.getTime(), presenceProtocolVersion: 1 as const };
+}
+
 export function serializeMachineRow(
     row: MachineSerializationRow,
     options: Readonly<{
         recipientAccountStoredContentProtocolVersion?: number | null;
         storageMode?: "plain" | "e2ee";
         devcontainerChild?: DevcontainerChildProjectionV1 | null;
+        deploymentApp?: DeploymentAppMachineAssociationV1 | null;
     }> = {},
 ) {
     const kind = MachineKindFromLegacyProjectionSchema.parse(row.kind);
@@ -99,7 +136,10 @@ export function serializeMachineRow(
     const dataEncryptionKey = keyBasis.dataEncryptionKey;
     return {
         id: row.id,
+        managedMachineRef: serializeManagedMachineRef(row),
+        managedInputRuntime: serializeManagedInputRuntime(row),
         devcontainerChild: row.revokedAt === null && row.replacedByMachineId == null ? options.devcontainerChild ?? null : null,
+        deploymentApp: row.revokedAt === null && row.replacedByMachineId == null ? options.deploymentApp ?? null : null,
         kind,
         ...(options.storageMode ? { storageMode: options.storageMode } : {}),
         metadata: row.metadata,
@@ -124,12 +164,22 @@ export function serializeMachineRow(
         replacementSource: row.replacementSource ?? null,
         replacementActorUserId: row.replacementActorUserId ?? null,
         seq: row.seq,
-        active: row.active,
-        activeAt: row.lastActiveAt.getTime(),
+        ...serializeMachinePresence(row),
         revokedAt: row.revokedAt ? row.revokedAt.getTime() : null,
         createdAt: row.createdAt.getTime(),
         updatedAt: row.updatedAt.getTime(),
     };
+}
+
+/** Finite host selection consumes admitted identity, access and presence, never private bodies or wrapping keys. */
+export function serializeMachineHostFacts(
+    row: Pick<MachineSerializationRow, 'id' | 'managedResource' | 'managedWakeAvailability' | 'kind' | 'active' | 'lastActiveAt' | 'revokedAt' | 'replacedByMachineId'>,
+    access: AccessibleMachineAccessV1,
+) {
+    return { id: row.id, managedMachineRef: serializeManagedMachineRef(row), managedInputRuntime: serializeManagedInputRuntime(row),
+        kind: MachineKindFromLegacyProjectionSchema.parse(row.kind), ...serializeMachinePresence(row),
+        revokedAt: row.revokedAt?.getTime() ?? null,
+        replacedByMachineId: row.replacedByMachineId ?? null, access };
 }
 
 /** Access is server-derived; foreign rows carry only their own current resource envelope. */
@@ -139,17 +189,21 @@ export function serializeAccessibleMachineRow(
         access: AccessibleMachineAccessV1;
         owned: boolean;
         callerDataEncryptionKey: Uint8Array | null;
+        omitBodies?: boolean;
         recipientWorkPending?: boolean;
         recipientWorkCursor?: number;
         devcontainerChild?: DevcontainerChildProjectionV1 | null;
+        deploymentApp?: DeploymentAppMachineAssociationV1 | null;
         recipientAccountStoredContentProtocolVersion?: number | null;
     }>,
 ) {
-    const projection = serializeMachineRow(row, {
+    const serialized = serializeMachineRow(row, {
         storageMode: options.access.resourceMode,
         recipientAccountStoredContentProtocolVersion: options.recipientAccountStoredContentProtocolVersion,
         devcontainerChild: options.devcontainerChild,
+        deploymentApp: options.deploymentApp,
     });
+    const projection = options.omitBodies ? { ...serialized, metadata: null, daemonState: null } : serialized;
     const recipientWork = options.access.role === 'manage' && options.recipientWorkPending !== undefined
         ? { recipientWorkPending: options.recipientWorkPending, recipientWorkCursor: options.recipientWorkCursor } : {};
     if (options.owned && options.access.accessState === 'ready') return { ...projection, access: options.access, ...recipientWork };
@@ -168,6 +222,7 @@ export function serializeAccessibleMachineRow(
         access: options.access,
         metadata: canReadContent ? projection.metadata : null,
         devcontainerChild: canReadContent ? projection.devcontainerChild : null,
+        deploymentApp: canReadContent ? projection.deploymentApp : null,
         daemonState: canReadContent ? projection.daemonState : null,
         dataEncryptionKey,
         runnerContentKeyBinding: null,
@@ -195,7 +250,7 @@ function runnerClaim(value: unknown) {
 export function serializeExternalActionMachineBootstrapRow(
     row: Pick<
         MachineSerializationRow,
-        "id" | "active" | "revokedAt" | "replacedByMachineId"
+        "id" | "managedResource" | "active" | "revokedAt" | "replacedByMachineId"
     > & Partial<Pick<
         MachineSerializationRow,
         "kind" | "installationId" | "dataEncryptionKey" | "runnerContentKeyBinding"
@@ -211,6 +266,7 @@ export function serializeExternalActionMachineBootstrapRow(
         : null;
     return ExternalActionMachineBootstrapV1Schema.parse({
         id: row.id,
+        managedMachineRef: serializeManagedMachineRef(row),
         active: row.active,
         revokedAt: row.revokedAt ? row.revokedAt.getTime() : null,
         replacedByMachineId: row.replacedByMachineId ?? null,

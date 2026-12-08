@@ -3,6 +3,24 @@ import * as socketProtocol from './socket.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import { resolveMachineRpcRoutePolicy } from '../machines/peer/mediation/rpc/routePolicyV1.js';
 
+it('retains Home admission for fresh starts while a trusted admitted start receives Session scope', () => {
+  const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
+  expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'session-a')).toBeNull();
+  expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(method, 'session-a', { admittedAgentStart: true }))
+    .toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
+  // Admission of a start supplies neither a permission actor nor another Session's access.
+  expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(RPC_METHODS.SESSION_PERMISSION_RESPOND,
+    'session-a', { admittedAgentStart: true })).toBeNull();
+});
+
+it('keeps the native applied-selection read on the exact Session owner', () => {
+  expect(socketProtocol.resolveSocketRpcSessionAuthorization('session.agentStart.selection.read.v1'))
+    .toMatchObject({ authority: 'sessionOwner', routeToSessionOwnerDaemon: true });
+  expect(resolveMachineRpcRoutePolicy(SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1))
+    .toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'custodian_only', rpcClassification: 'internal_only',
+      scope: { accountRequired: true, machineRequired: true, serverRequired: true } });
+});
+
 it('keeps Home Machine-read authority closed and outside generic client authorization', () => {
   const authority = socketProtocol.SocketRpcMachineReadServerOriginAuthorizationContextV1Schema.parse({
     kind: 'machine.read.serverOrigin', accountId: 'alice', machineId: 'machine-a',
@@ -20,9 +38,10 @@ it('classifies detached execution reads without weakening Session authority or t
     expect(socketProtocol.resolveSocketRpcSessionAuthorization(method)).toMatchObject({
       authority: 'readTranscript', routeToSessionOwnerDaemon: true, machineScope: true,
     });
-    expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'custodian_only',
-      scope: { sessionRequired: false } });
+    expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'use' });
   }
+  expect(resolveMachineRpcRoutePolicy(SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER))
+    .toMatchObject({ routeClass: 'server_required', sharedMachineAccess: 'custodian_only' });
   expect(socketProtocol.resolveSocketRpcSessionAuthorization(SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1))
     .toMatchObject({ authority: 'sessionOwner', routeToSessionOwnerDaemon: true });
   expect(socketProtocol.resolveSocketRpcSessionAuthorization(SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1)?.machineScope).toBeUndefined();
@@ -42,7 +61,6 @@ it('keeps explicit replies on the exact publisher Session with Action authority 
   expect(socketProtocol.isSessionActionRpcMethodV1(`session-a:${method}`)).toBe(true);
   expect(resolveMachineRpcRoutePolicy(method)).toMatchObject({
     routeClass: 'server_required', sharedMachineAccess: 'custodian_only',
-    scope: { sessionRequired: true },
   });
 });
 
@@ -62,6 +80,15 @@ it('admits optional exact Session read proof on PR evidence without changing Mac
   }
 });
 
+it('keeps batched SCM evidence on Home admission and excludes its stamp from generic caller proof', () => {
+  expect(socketProtocol.resolveSocketRpcSessionAuthorization(`machine:${RPC_METHODS.SCM_WORK_EVIDENCE_READ}`))
+    .toMatchObject({ authority: 'readTranscript', routeToSessionOwnerDaemon: false });
+  expect(resolveMachineRpcRoutePolicy(RPC_METHODS.SCM_WORK_EVIDENCE_READ))
+    .toMatchObject({ routeClass: 'server_required', readOnly: true, rpcClassification: 'internal_only' });
+  expect(socketProtocol.parseSocketRpcAuthorizationContext({ kind: 'scm.workEvidence.admitted',
+    admissions: [{ kind: 'session.write', sessionId: 'other-session' }] })).toBeNull();
+});
+
 it('keeps Machine access-loss custody server-origin private and closed', () => {
   const marker = { kind: 'machine.accessLoss.serverOrigin' };
   expect(socketProtocol.isSocketRpcMachineAccessLossServerOriginAuthorizationContext(marker)).toBe(true);
@@ -77,6 +104,16 @@ it('preserves the predecessor Session-write shape and rejects additional authori
     .toBeNull();
   expect(socketProtocol.parseSocketRpcAuthorizationContext(Object.assign([], authorization))).toBeNull();
   expect(socketProtocol.parseSocketRpcAuthorizationContext(Object.create(authorization))).toBeNull();
+});
+
+it('keeps Session-read proof separate from write and owner authority', () => {
+  const authorization = { kind: 'session.read', sessionId: ' session-a ' };
+  expect(socketProtocol.parseSocketRpcAuthorizationContext(authorization))
+    .toEqual({ kind: 'session.read', sessionId: 'session-a' });
+  for (const invalid of [{ ...authorization, authority: 'sessionOwner' }, { ...authorization, accountId: 'other' },
+    { ...authorization, sessionId: '' }, Object.create(authorization)]) {
+    expect(socketProtocol.parseSocketRpcAuthorizationContext(invalid)).toBeNull();
+  }
 });
 
 it('retains only the literal server-proven Session-owner authority in the closed Session-write carrier', () => {
@@ -124,12 +161,14 @@ describe('SOCKET_RPC_EVENTS wire ABI', () => {
     expect(SOCKET_RPC_EVENTS).toEqual({
       REGISTER: 'rpc-register',
       REGISTERED: 'rpc-registered',
+      REGISTERED_BATCH: 'rpc-registered-batch',
       UNREGISTER: 'rpc-unregister',
       UNREGISTERED: 'rpc-unregistered',
       ERROR: 'rpc-error',
       CALL: 'rpc-call',
       REQUEST: 'rpc-request',
       CANCEL: 'rpc-cancel',
+      CONTINUATION: 'rpc-continuation',
       MACHINE_TRANSFER_ENVELOPE: 'machine-transfer-envelope',
     });
   });
@@ -190,5 +229,30 @@ describe('SocketRpcTransportResponseEnvelopeV1Schema', () => {
         status: 'stopped',
       },
     }).success).toBe(false);
+  });
+});
+
+describe('isSignedWorkspaceSyncHandoffReleaseV1', () => {
+  const buildAuth = (actionId: string, accountId = 'guest', custodianAccountId = 'owner') =>
+    ({ binding: { actionId, accountId, custodianAccountId } }) as Parameters<typeof socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1>[1];
+
+  it('matches release routing paired with a session.handoff authorization across both routing shapes', () => {
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ phase: 'release' }, buildAuth('session.handoff'))).toBe(true);
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ target: { phase: 'release' } }, buildAuth('session.handoff'))).toBe(true);
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ target: { phase: 'release' } }, buildAuth('session.handoff', 'owner', 'owner'))).toBe(true);
+  });
+
+  it('returns false for non-release phases, missing routing or authorization, and non-handoff actions', () => {
+    for (const phase of ['preflight', 'prepare', 'inspect', 'dependencies', 'remove'] as const) {
+      expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ phase }, buildAuth('session.handoff'))).toBe(false);
+      expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ target: { phase } }, buildAuth('session.handoff'))).toBe(false);
+    }
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ target: { phase: 'release' } }, undefined)).toBe(false);
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ target: { phase: 'release' } }, null)).toBe(false);
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1(undefined, buildAuth('session.handoff'))).toBe(false);
+    expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1(null, buildAuth('session.handoff'))).toBe(false);
+    for (const actionId of ['projects.open', 'workspace.sync.relationship.create', 'workspace.sync.relationship.replace']) {
+      expect(socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1({ target: { phase: 'release' } }, buildAuth(actionId))).toBe(false);
+    }
   });
 });

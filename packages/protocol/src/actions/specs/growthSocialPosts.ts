@@ -1,0 +1,30 @@
+import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '../../growth/actionIdsSocialPostsV1.js';
+import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostActionOutputSchemasV1 } from '../../growth/socialScheduledPostActionsV1.js';
+import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import type { PreNormalizedActionSpec } from './definition.js';
+
+/** Payload transfer is in-process; these declarations contain metadata only. */
+export const SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & Readonly<{
+  requiredAuthority: 'account_automation';
+}>)[] = lazyActionSpecArray(() => SOCIAL_SCHEDULED_POST_ACTION_IDS_V1.map(id => {
+  const read = id === SOCIAL_SCHEDULED_POST_ACTION_V1.get || id === SOCIAL_SCHEDULED_POST_ACTION_V1.list;
+  return {
+    id,
+    title: id === SOCIAL_SCHEDULED_POST_ACTION_V1.create ? 'Save Cloud scheduled post'
+      : id === SOCIAL_SCHEDULED_POST_ACTION_V1.get ? 'Read Cloud scheduled post'
+        : id === SOCIAL_SCHEDULED_POST_ACTION_V1.list ? 'List Cloud scheduled posts'
+          : id === SOCIAL_SCHEDULED_POST_ACTION_V1.put ? 'Update Cloud scheduled post' : 'Delete Cloud scheduled post',
+    description: 'Manage a Cloud scheduled Social post on its authenticated Home.',
+    safety: read ? 'safe' as const : 'danger' as const,
+    sideEffectClass: read ? 'read' as const : 'write' as const,
+    requiredAuthority: 'account_automation' as const,
+    executionPlacement: 'account' as const,
+    approval: { result: 'required' as const },
+    approvalPolicy: { uiConfirmation: 'direct' as const },
+    placements: [],
+    bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_') },
+    surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: false },
+    inputSchema: SocialScheduledPostActionInputSchemasV1[id],
+    outputSchema: SocialScheduledPostActionOutputSchemasV1[id],
+  };
+}));

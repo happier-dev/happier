@@ -9,15 +9,13 @@ describe('serverReachability remediation web entrypoint', () => {
 
         expect(getEndpointReachabilityProvider('https://example.ts.net')).toBe('tailscale');
 
-        const remediation = resolveEndpointReachabilityRemediation({
+        const remediation = await resolveEndpointReachabilityRemediation({
             endpointUrl: 'https://example.ts.net',
             isDesktopShell: false,
-            platformOs: 'web',
             readiness: { status: 'server_unreachable' },
         });
 
-        expect(remediation).not.toBeNull();
-        expect(remediation?.bodyKey).toBe('server.reachabilityRemediation.tailscale.webBody');
+        expect(remediation).toBeNull();
     });
 
     it('can be imported as an ESM file entrypoint without hitting a directory import cycle', async () => {

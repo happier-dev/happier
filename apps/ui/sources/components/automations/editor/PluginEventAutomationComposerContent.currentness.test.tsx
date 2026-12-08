@@ -2,13 +2,14 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPassThroughModule } from '@/dev/testkit/mocks/components';
-import type { PluginMachineExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { getPluginExecutionOriginCandidateOrigin, type PluginMachineExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 
 import type { PluginEventAutomationComposerModel } from './usePluginEventAutomationComposer';
+import { readPluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { installAutomationComponentCommonModuleMocks } from '../automationComponentTestHelpers';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -20,9 +21,6 @@ installAutomationComponentCommonModuleMocks({
     },
 });
 
-vi.mock('@/components/plugins/shared/InstalledPluginBrandMark', () => ({
-    InstalledPluginBrandMark: () => null,
-}));
 vi.mock('@/components/plugins/shared/installedPluginBrandPresentation', () => ({
     useInstalledPluginBrandPresentation: () => null,
 }));
@@ -34,6 +32,8 @@ vi.mock('@/components/ui/text/Text', () => createPassThroughModule(['Text', 'Tex
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: () => null,
 }));
+
+const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
 
 function createModel(options: Readonly<{
     eventAvailable?: boolean;
@@ -105,6 +105,7 @@ function createModel(options: Readonly<{
         eventCatalogStatus: 'ready',
         selectedEvent: event,
         selectEvent: vi.fn(),
+        getEventPresentation: (candidate: { event: { title: string; description: string | null } }) => ({ title: candidate.event.title, description: candidate.event.description }),
         getPluginPresentation: () => ({
             eventKey: 'acme.github:events/repository',
             displayName: 'Acme GitHub',
@@ -128,6 +129,10 @@ function createModel(options: Readonly<{
         webhookEndpointRefreshing: options.webhookEndpointRefreshing ?? false,
         configureSource: vi.fn(),
         watcherCandidates,
+        watcherFailures: watcherCandidates.flatMap(candidate => {
+            const failure = readPluginEventAutomationWatcherFailure(candidate, event);
+            return failure ? [{ ...failure, origin: getPluginExecutionOriginCandidateOrigin(candidate) }] : [];
+        }),
         selectedWatcherOrigin: {
             serverIdentityId: 'srv_account_a',
             materializationRef: {
@@ -138,7 +143,7 @@ function createModel(options: Readonly<{
         },
         selectWatcher: vi.fn(),
         payloadBrowser: {
-            fields: [{ pointer: '/action', scalarKind: 'string', sampleValue: 'opened' }],
+            fields: [{ pointer: '/action', label: 'Action', scalarKind: 'string', sampleValue: 'opened' }],
             samplePayload: { action: 'opened' },
         },
         filterClauses: [],
@@ -162,8 +167,16 @@ describe('PluginEventAutomationComposerContent currentness', () => {
         standardCleanup();
     });
 
+    it('keeps a retained selection pending while its catalog and watcher candidates load', async () => {
+        const current = createModel({ eventAvailable: true });
+        const model: PluginEventAutomationComposerModel = { ...current, eventCatalogStatus: 'loading', watcherCandidates: [],
+            getPluginPresentation: event => ({ ...current.getPluginPresentation(event), availability: 'loading' }) };
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={model} />);
+        expect(screen.getTextContent()).toContain('automations.form.trigger.eventCatalogLoading');
+        expect(screen.getTextContent()).not.toContain('automations.form.trigger.sourceUnavailable');
+    });
+
     it('offers only the existing watcher chooser for pending Event intent before catalog admission', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const current = createModel();
         const model = { ...current, eligibleEvents: [], selectedEvent: null, selectedWatcherOrigin: null,
             eventCatalogStatus: 'unavailable' as const, pendingEventRef: current.selectedEvent!.event.identity };
@@ -175,7 +188,6 @@ describe('PluginEventAutomationComposerContent currentness', () => {
     });
 
     it('stops disclosing the one-time webhook secret once the configured source is no longer current', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const webhookEndpoint = {
             publicUrl: 'https://ingress.example/hooks/abc',
             oneTimeGeneratedSecret: 'whsec-account-a-private',
@@ -205,7 +217,6 @@ describe('PluginEventAutomationComposerContent currentness', () => {
     });
 
     it('offers a recheck beside the unconfirmed webhook alert and withdraws both once it reports ready', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const refreshWebhookEndpoint = vi.fn();
         const endpoint = (readiness: string) => ({
             webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAQ',
@@ -247,7 +258,6 @@ describe('PluginEventAutomationComposerContent currentness', () => {
     });
 
     it('marks the webhook recheck busy rather than admitting a second concurrent reread', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const refreshWebhookEndpoint = vi.fn();
 
         const screen = await renderScreen(
@@ -273,7 +283,6 @@ describe('PluginEventAutomationComposerContent currentness', () => {
     });
 
     it('does not present a stale configured source as ready to reconfigure', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
 
         const screen = await renderScreen(<PluginEventAutomationComposerContent model={createModel()} />);
 
@@ -283,7 +292,6 @@ describe('PluginEventAutomationComposerContent currentness', () => {
     });
 
     it('keeps the recovery state honest when the selected watcher is no longer admitted', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
 
         const screen = await renderScreen(
             <PluginEventAutomationComposerContent model={createModel({ eventAvailable: true, watcherCurrent: false })} />,
@@ -291,11 +299,23 @@ describe('PluginEventAutomationComposerContent currentness', () => {
 
         expect(screen.findByProps({ testID: 'automation-event-configure-source' }).props.disabled).toBe(true);
         expect(screen.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
-            .toBe('automations.form.trigger.sourceUnavailable');
+            .toBe('settingsProviders.detail.machineOffline');
+    });
+
+    it('presents the Machine refusal carried by the source setup Action', async () => {
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={{
+            ...createModel({ eventAvailable: true }),
+            sourceStatus: 'unavailable',
+            sourceFailure: { code: 'target_unavailable', reason: 'machine_offline' },
+        }} />);
+
+        expect(screen.findByProps({ testID: 'automation-event-source-unavailable' }).props.children)
+            .toBe('errors.machineNotAnswering');
+        expect(screen.findByProps({ testID: 'automation-event-configure-source' }).props.accessibilityHint)
+            .toBe('errors.machineNotAnswering');
     });
 
     it('does not invite a source setup Action while the Event filter is invalid', async () => {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
 
         const screen = await renderScreen(
             <PluginEventAutomationComposerContent model={createModel({
@@ -322,7 +342,6 @@ describe('PluginEventAutomationComposerContent webhook endpoint readiness', () =
     async function renderWithEndpoint(
         endpoint: PluginEventAutomationComposerModel['webhookEndpoint'],
     ): Promise<Awaited<ReturnType<typeof renderScreen>>> {
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         return await renderScreen(
             <PluginEventAutomationComposerContent
                 model={createModel({ eventAvailable: true, watcherCurrent: true, webhookEndpoint: endpoint })}
@@ -379,7 +398,7 @@ describe('PluginEventAutomationComposerContent webhook endpoint readiness', () =
 
     it('does not label a secret field that has nothing to show under it', async () => {
         // Suppressing the rotation instruction for a confirmed endpoint must not
-        // leave its "SECRET (SHOWN ONCE)" label standing over an empty field.
+        // leave its "Secret (shown once)" label standing over an empty field.
         const confirmed = await renderWithEndpoint({
             webhookEndpointId: 'whep_a',
             publicUrl: 'https://ingress.example/hooks/abc',
@@ -398,5 +417,15 @@ describe('PluginEventAutomationComposerContent webhook endpoint readiness', () =
         });
         expect(disclosed.getTextContent())
             .toContain('automations.form.trigger.webhookEndpointSecret');
+    });
+    it('speaks to people: the watcher by its Machine name; payload fields, raw ids and JSON only under Technical details (#184 F3, MF-4)', async () => {
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={createModel({ eventAvailable: true })} />);
+        const text = screen.getTextContent();
+        // Raw identifiers and the sample JSON never read as the editor's words.
+        for (const raw of ['watcher-machine', 'github-materialization', 'acme.github', '/action', '"action"']) {
+            expect(text).not.toContain(raw);
+        }
+        // They remain reachable on request, behind the one Technical details fold.
+        expect(screen.findByTestId('automation-event-technical-details')).not.toBeNull();
     });
 });

@@ -1,12 +1,14 @@
-import type { LocalServiceActionRequestV1, DaemonLocalServiceLauncherStartRequestV1, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
-import type { ActionPrepareResult } from '@happier-dev/protocol/actions/executor/types';
+import type { LocalServiceActionRequestV1, RuntimeActionExecuteArgs } from '@happier-dev/protocol';
+import type { HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 
 import type { LocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import type { TerminateDetectedService } from './terminate';
-import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import type { ProjectManagedServiceHandle, WorkspaceProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { LocalServiceLauncherHistoryStore } from '../launch/leaves';
 
 export type ResolvedLocalServiceActionTarget =
@@ -20,10 +22,12 @@ export type LocalServiceActionExecutionOutcome =
 export type LocalServiceActionExecutionContext = Readonly<{
     ingress?: RpcHandlerContext;
     actionContext: RuntimeActionExecuteArgs['context'];
-    prepareStartAction?: (request: DaemonLocalServiceLauncherStartRequestV1, context: RuntimeActionExecuteArgs['context']) => Promise<ActionPrepareResult>;
 }>;
-export type RestartProjectManagedService = (request: LocalServiceActionRequestV1, handle: ProjectManagedServiceHandle,
+export type RestartProjectManagedService = (request: LocalServiceActionRequestV1, handle: WorkspaceProjectManagedServiceHandle,
     context: LocalServiceActionExecutionContext) => Promise<LocalServiceActionExecutionOutcome>;
+export type PrepareRestartProjectManagedService = (request: LocalServiceActionRequestV1, handle: WorkspaceProjectManagedServiceHandle,
+    context: LocalServiceActionExecutionContext) => Promise<HostReviewedChildrenPreparationV1 | LocalServiceActionExecutionOutcome>;
+export const PROJECT_SERVICE_RESTART_START_ROLE = 'service.restart.start';
 
 /** Exact retained-resource cleanup; serving/new-effect admission is a separate contract. */
 export async function stopProjectManagedService(handle: ProjectManagedServiceHandle, signal?: AbortSignal): Promise<LocalServiceActionExecutionOutcome> {
@@ -32,6 +36,7 @@ export async function stopProjectManagedService(handle: ProjectManagedServiceHan
         return stopped.status === 'stopped' ? { status: 'succeeded' }
             : { status: 'denied', reasonCode: 'managed_service_stop_unconfirmed' };
     } catch (error) {
+        logger.warnLocalFile('[Local service] Stop failed', projectActionFailureCauseV1(error, 'local_service.stop', { allowUnknownErrorCode: false }));
         return { status: 'failed', reasonCode: error instanceof Error && 'code' in error && typeof error.code === 'string'
             ? error.code : 'managed_service_stop_unconfirmed' };
     }
@@ -75,13 +80,14 @@ export async function executeLocalServiceAction(input: Readonly<{
                 : { status: 'succeeded', undoKey: result.undoKey };
         }
         case 'stop_managed': {
-            if (input.target.kind !== 'managed_service') return { status: 'denied', reasonCode: 'wrong_target_kind' };
+            if (input.target.kind !== 'managed_service' || input.target.handle.kind !== 'workspace')
+                return { status: 'denied', reasonCode: 'wrong_target_kind' };
             const signals = [input.execution?.ingress?.signal, input.execution?.actionContext.signal]
                 .filter((signal): signal is AbortSignal => signal !== undefined);
             return await stopProjectManagedService(input.target.handle, signals.length ? AbortSignal.any(signals) : undefined);
         }
         case 'restart_managed':
-            if (input.target.kind === 'managed_service' && input.restartManagedService && input.execution)
+            if (input.target.kind === 'managed_service' && input.target.handle.kind === 'workspace' && input.restartManagedService && input.execution)
                 return await input.restartManagedService(input.request, input.target.handle, input.execution);
             return { status: 'denied', reasonCode: input.target.kind === 'managed_service' ? 'managed_service_restart_admission_required' : 'wrong_target_kind' };
         case 'terminate_detected': {
@@ -95,7 +101,8 @@ export async function executeLocalServiceAction(input: Readonly<{
                     entry: input.target.entry,
                     now: input.now,
                 });
-            } catch {
+            } catch (error) {
+                logger.warnLocalFile('[Local service] Termination failed', projectActionFailureCauseV1(error, 'local_service.terminate.execute', { allowUnknownErrorCode: false }));
                 return { status: 'failed', reasonCode: 'terminate_detected_executor_failed' };
             }
         }

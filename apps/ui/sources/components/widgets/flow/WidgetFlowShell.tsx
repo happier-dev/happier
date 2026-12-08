@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { Platform, View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
@@ -10,14 +10,18 @@ import { slideTransitionTokens } from '@/components/ui/motion/slideTransitionTok
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { WidgetFlowHeightBoundContext } from '@/components/widgets/flow/WidgetFlowPanel';
 import { Popover } from '@/components/ui/popover';
+import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover/OverlayPortal';
+import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { BaseModal } from '@/modal/components/BaseModal';
+import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
 
 /**
  * The widget flows' widths: an Edit inputs / repair step holds its inputs column and the preview
@@ -75,7 +79,7 @@ export function AnchoredWidgetShell(props: Readonly<{
                 <View style={{ alignSelf: 'flex-start', width: Math.min(props.width, maxWidth) }}>
                     <CrampedReport cramped={maxWidth < props.width} onChange={setCramped} />
                     {/* The flow scrolls its own body inside this room, so its header and footer stay put. */}
-                    <FloatingOverlay role="panel" maxHeight={maxHeight} scrollEnabled={false} keyboardShouldPersistTaps="always">
+                    <FloatingOverlay maxHeight={maxHeight} scrollEnabled={false} keyboardShouldPersistTaps="always">
                         <WidgetFlowHeightBoundContext.Provider value={maxHeight}>
                             {props.children}
                         </WidgetFlowHeightBoundContext.Provider>
@@ -115,13 +119,18 @@ export function WidgetSheetShell(props: Readonly<{
     onRequestClose: () => void;
     testID: string;
     children: React.ReactNode;
-}>): React.ReactElement {
+}>): React.ReactElement | null {
     const insets = useChromeSafeAreaInsets();
     const { height: windowHeight } = useWindowDimensions();
+    const layerPortal = useLayerOverlayPortal();
+    const nearestPortal = useOverlayPortal();
+    const overlayPortal = layerPortal ?? nearestPortal;
+    const portalId = React.useId();
+    const native = Platform.OS !== 'web';
     // A flow in the sheet keeps its header and footer in reach and scrolls only its body: the room is the sheet's own
     // ceiling less the safe area and the grabber, never the length of the list inside it.
     const flowMaxHeight = Math.max(0, Math.floor(windowHeight * SHEET_MAX_HEIGHT_RATIO) - insets.bottom - SHEET_GRABBER_ROOM_PX);
-    return (
+    const content = (
         <BaseModal
             visible
             placement="bottom"
@@ -152,6 +161,8 @@ export function WidgetSheetShell(props: Readonly<{
             </ModalCardFrame>
         </BaseModal>
     );
+    useNativeOverlayPortalNode({ overlayPortal, portalId, enabled: native, content });
+    return native && overlayPortal ? null : content;
 }
 
 /**
@@ -186,14 +197,23 @@ export function WidgetFlowShell(props: Readonly<{
     children: React.ReactNode;
 }>): React.ReactElement {
     const phone = useDeviceType() === 'phone';
-    return phone ? (
-        <WidgetSheetShell title={props.title} onRequestClose={props.onRequestClose} testID={`${props.testID}.sheet`}>{props.children}</WidgetSheetShell>
-    ) : (
-        <AnchoredWidgetShell anchorRef={props.anchorRef} placement={props.placement} width={props.width ?? WIDGET_FLOW_WIDTH_PX.panel}
-            onRequestClose={props.onRequestClose}>
-            {props.children}
-        </AnchoredWidgetShell>
-    );
+    const retained = useRetainedPlacement<number | null>(height => (
+        <WidgetFlowHeightBoundContext.Provider value={height}>{props.children}</WidgetFlowHeightBoundContext.Provider>
+    ));
+    const body = <WidgetFlowBodySlot mount={retained.mount} />;
+    return <>
+        {phone ? (
+            <WidgetSheetShell title={props.title} onRequestClose={props.onRequestClose} testID={`${props.testID}.sheet`}>{body}</WidgetSheetShell>
+        ) : (
+            <AnchoredWidgetShell anchorRef={props.anchorRef} placement={props.placement} width={props.width ?? WIDGET_FLOW_WIDTH_PX.panel}
+                onRequestClose={props.onRequestClose}>{body}</AnchoredWidgetShell>
+        )}
+        {retained.body}
+    </>;
+}
+
+function WidgetFlowBodySlot(props: Readonly<{ mount: (height: number | null) => React.ReactElement }>): React.ReactElement {
+    return props.mount(React.useContext(WidgetFlowHeightBoundContext));
 }
 
 /**
@@ -229,17 +249,17 @@ const FILL = { flex: 1, minHeight: 0 } as const;
 const STEP_TRAVEL_PX = slideTransitionTokens.routine.timed.translatePx;
 
 const sheetStyles = StyleSheet.create((theme) => ({
-    // The header's text starts on the menu rows' text column (the menu inset plus a row's own padding).
+    // The header's text starts on the menu rows' text column (a row's own padding).
     heading: {
         flexDirection: 'row',
         alignItems: 'baseline',
         gap: theme.space.s8,
-        paddingLeft: MENU_ROW_METRICS.insetPx + MENU_ROW_METRICS.paddingHorizontalPx,
-        paddingRight: MENU_ROW_METRICS.insetPx + MENU_ROW_METRICS.paddingHorizontalPx - 6,
+        paddingLeft: MENU_ROW_METRICS.paddingHorizontalPx,
+        paddingRight: MENU_ROW_METRICS.paddingHorizontalPx - 6,
     },
     headingTitle: { ...Typography.default('semiBold'), ...happierPageTextMetrics('sectionTitle'), color: theme.colors.text.primary, flexShrink: 1 },
     headingMeta: { ...Typography.default(), ...happierPageTextMetrics('meta'), color: theme.colors.text.tertiary, flexShrink: 1 },
     headingGrow: { flex: 1 },
-    done: { paddingHorizontal: theme.space.s6, paddingVertical: theme.space.s8, borderRadius: MENU_ROW_METRICS.radiusPx },
+    done: { paddingHorizontal: theme.space.s6, paddingVertical: theme.space.s8, borderRadius: HAPPIER_RADIUS_V1.sm },
     doneLabel: { ...Typography.default('semiBold'), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.link },
 }));

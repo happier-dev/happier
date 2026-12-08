@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 
 import { createWorkflowRunCommittedNotificationHandler } from './dispatchWorkflowRunUpdateNotification';
 
@@ -7,12 +9,16 @@ describe('createWorkflowRunCommittedNotificationHandler', () => {
   it.each([['disabled', 404, 'feature_unavailable', true], ['unavailable', 503, 'internal', false]] as const)(
     'keeps implicit Workflow notifications separate from %s Follow support', async (_kind, status, error, delivers) => {
       const transport = vi.spyOn(axios, 'get').mockResolvedValue({ status, data: { error } });
-      const dispatch = vi.fn(async () => ({ attemptedChannels: 1, deliveredChannels: 1 }));
+      const sendToAllDevicesAsync = vi.fn(async () => true);
+      const channel = NotificationChannelRecordV1Schema.parse({ v: 1, kind: 'expo_push', id: 'push', enabled: true, topics: {} });
       try {
-        const handler = createWorkflowRunCommittedNotificationHandler({ dispatch, getSettingsSnapshot: () => ({ settings: null }),
+        const handler = createWorkflowRunCommittedNotificationHandler({ expoPushSender: { sendToAllDevicesAsync },
+          getSettingsSnapshot: () => ({ settings: accountSettingsParse({}),
+            notificationChannelCatalog: { status: 'ready', channels: [channel], revision: 1, diagnostics: [] } }),
           followSource: { token: 'token', serverHttpBaseUrl: 'https://home.test' } });
-        await handler({ run: { id: 'run-1' }, result: { state: 'failed' } });
-        expect(dispatch).toHaveBeenCalledTimes(delivers ? 1 : 0);
+        await handler({ run: { id: `run-${status}` }, result: { state: 'failed' } });
+        expect(transport).toHaveBeenCalledOnce();
+        expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(delivers ? 1 : 0);
       } finally { transport.mockRestore(); }
     },
   );

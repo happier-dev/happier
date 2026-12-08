@@ -7,6 +7,90 @@ import {
 } from './providerFailureDiagnostic';
 
 describe('readPiProviderFailureDiagnostic', () => {
+  // A4 r1115f retained invalid_api_key without an HTTP status. Credential fully redacted.
+  it.each([
+    { message: '[REDACTED]', type: 'invalid_request_error', param: null, code: 'invalid_api_key' },
+    { error: { code: 'invalid_api_key', type: 'invalid_request_error', param: null,
+      message: 'Incorrect API key provided: [REDACTED].' } },
+    { type: 'error', code: 'invalid_api_key', param: null, message: 'Request rejected' },
+  ])('projects OpenAI credential refusals without relying on status or prose', (body) => {
+    const errorMessage = JSON.stringify(body);
+    expect(readPiProviderFailureDiagnostic({ type: 'message_end', message: {
+      role: 'assistant', provider: 'openai', model: 'gpt-4.1-nano',
+      stopReason: 'error', errorMessage,
+    } })).toMatchObject({ code: 'invalid_api_key', piRetryable: false,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required',
+        providerErrorCode: 'invalid_api_key' } });
+    expect(readPiPromptRejectionDiagnostic(errorMessage)?.failureCause).toMatchObject({
+      failureReason: 'authentication_required', providerErrorCode: 'invalid_api_key',
+    });
+  });
+
+  it.each(['API_KEY_INVALID', 'INVALID_ARGUMENT'])('decodes the Google SDK HTTP 400 wrapper with reason %s', (reason) => {
+    // Native row 31: error.message is the JSON body inside the SDK's HTTP envelope.
+    const errorMessage = JSON.stringify({ error: { message: JSON.stringify({ error: {
+      code: 400, message: '[REDACTED]', status: 'INVALID_ARGUMENT', details: [
+        { '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason,
+          domain: '[REDACTED]', metadata: { service: '[REDACTED]' } },
+        { '@type': 'type.googleapis.com/google.rpc.LocalizedMessage', locale: 'en-US', message: '[REDACTED]' },
+      ],
+    } }), code: 400, status: 'Bad Request' } });
+    const diagnostic = readPiProviderFailureDiagnostic({ type: 'message_end', message: {
+      role: 'assistant', provider: 'google', model: 'gemini-2.5-flash', stopReason: 'error', errorMessage,
+    } });
+    expect(diagnostic?.failureCause).toMatchObject(reason === 'API_KEY_INVALID'
+      ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: reason, httpStatus: 400 }
+      : { failureReason: 'unknown', httpStatus: 400 });
+  });
+
+  it('does not classify unrelated OpenAI request errors as authentication', () => {
+    expect(readPiProviderFailureDiagnostic({ type: 'message_end', message: {
+      role: 'assistant', stopReason: 'error', errorMessage: JSON.stringify({ error: {
+        code: 'invalid_request_error', type: 'invalid_request_error', message: 'Request rejected',
+      } }),
+    } })?.failureCause).toMatchObject({ failureReason: 'unknown' });
+  });
+
+  it.each([401, 403])('CC6 projects a code-less HTTP %s through the shared cause owner', (status) => {
+    const record = { type: 'turn_failed', errorMessage: `${status} Provider refused the request` };
+    expect(readPiProviderFailureDiagnostic(record)).toMatchObject({
+      failureCause: { failureReason: 'authentication_required', httpStatus: status },
+    });
+    expect(readPiPromptRejectionDiagnostic(record.errorMessage)).toMatchObject({
+      failureCause: { failureReason: 'authentication_required', httpStatus: status },
+    });
+  });
+
+  it('retains the code-less direct Responses refusal emitted by managed Pi 1.8', () => {
+    const errorMessage = 'happier-provider API error (401): {"message":"Fixture authentication refused"}';
+    const record = {
+      type: 'message_end',
+      message: { role: 'assistant', provider: 'happier-provider', api: 'openai-responses',
+        stopReason: 'error', errorMessage },
+    };
+    expect(readPiProviderFailureDiagnostic(record)?.failureCause).toMatchObject({
+      phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+    });
+  });
+
+  it.each([
+    ['github-copilot', 403, 'Forbidden: 403 Forbidden. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).'],
+    ['openai-codex', 401, 'Unauthorized'],
+  ] as const)('retains the native HTTP status inside the %s OAuth exchange wrapper', (provider, status, detail) => {
+    // Row38's sanitized native refusal: Pi wraps the upstream response before RPC delivery.
+    const errorMessage = `OAuth refresh failed for ${provider}: ${status} ${detail}`;
+    const diagnostic = readPiProviderFailureDiagnostic({ type: 'message_end', message: {
+      role: 'assistant', provider, stopReason: 'error', errorMessage,
+    } });
+    expect(diagnostic).toMatchObject({ piRetryable: false,
+      sanitizedPreview: errorMessage,
+      failureCause: { httpStatus: status },
+    });
+    expect(readPiPromptRejectionDiagnostic(errorMessage)).toMatchObject({
+      piRetryable: false, failureCause: { httpStatus: status },
+    });
+  });
+
   it('preserves and classifies provider timeouts as retryable', () => {
     expect(readPiProviderFailureDiagnostic({
       type: 'message_end',
@@ -22,6 +106,7 @@ describe('readPiProviderFailureDiagnostic', () => {
       code: 'provider_timeout',
       sanitizedPreview: 'Request timed out.',
       piRetryable: true,
+      failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'unknown' }),
     });
   });
 
@@ -36,6 +121,7 @@ describe('readPiProviderFailureDiagnostic', () => {
       code: 'rate_limit_exceeded',
       sanitizedPreview: 'Service temporarily unavailable. Please retry.',
       piRetryable: true,
+      failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'unknown', httpStatus: 429 }),
     });
   });
 
@@ -71,6 +157,7 @@ describe('readPiProviderFailureDiagnostic', () => {
       code: 'provider_auth_failed',
       sanitizedPreview: 'Credential [REDACTED] was rejected',
       piRetryable: false,
+      failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'unknown' }),
     });
     expect(JSON.stringify(diagnostic)).not.toContain('sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
   });

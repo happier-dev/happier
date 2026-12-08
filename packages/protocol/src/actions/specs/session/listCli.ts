@@ -1,5 +1,6 @@
+import { lazyActionSpecRecord } from '../../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 
 import {
   SESSION_LIST_PAGE_MAX_LIMIT,
@@ -133,8 +134,8 @@ export function bindSessionListCliInput(
         scope: value.scope ?? (audiences.length > 0 || value.underSessionId ? 'all_accessible' : 'my_work'),
         attention: value.attention ? 'needs_my_attention' : 'any',
         ...(value.bot === undefined ? {} : { bot: value.bot }),
-        audiences,
-        tagIds: value.tag ?? [],
+        audiences: { include: audiences, exclude: [] },
+        tagIds: { include: value.tag ?? [], exclude: [] },
         ...(value.underSessionId === undefined ? {} : { underSessionId: value.underSessionId }),
         ...(value.cursor === undefined ? {} : { cursor: value.cursor }),
         ...(value.attentionCursor === undefined ? {} : { attentionCursor: value.attentionCursor }),
@@ -160,7 +161,7 @@ export function bindSessionListCliInput(
   };
 }
 
-export const SESSION_LIST_CLI_PROJECTION: ActionCliProjection = {
+export const SESSION_LIST_CLI_PROJECTION: ActionCliProjection = lazyActionSpecRecord(() => ({
   commands: [
     { path: ['session', 'list'], visibility: 'canonical' },
     { path: ['list'], visibility: 'alias' },
@@ -201,4 +202,4 @@ export const SESSION_LIST_CLI_PROJECTION: ActionCliProjection = {
     { path: 'resumableOnly', aliases: ['--resumable'] },
   ],
   bindInput: (value, context) => bindSessionListCliInput(value as SessionListCliInput, context),
-};
+}));

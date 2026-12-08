@@ -1,10 +1,14 @@
 import type * as React from 'react';
 import { resolveEffectiveApiTokenModelRefV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { serializeModelVisibilityRefV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { ComposerInputLockSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 
 import type { PermissionMode } from '@/constants/PermissionModes';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import type { ComposerKeyboardScaffoldProps } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardScaffoldTypes';
+
+type EmbeddedComposerKeyboardLayout = Pick<ComposerKeyboardScaffoldProps, 'keyboardLiftSuppressed' | 'reportPageComposerChrome'>;
 
 /**
  * The embedded presentation of the one Session renderer (`SessionView`).
@@ -21,6 +25,10 @@ export type SessionViewEmbeddedPresentation = Readonly<{
     composer: 'auto' | 'none';
     /** Default `'minimal'`. The trusted app peek retains the Session's existing goal/MCP/plugin controls. */
     composerControls?: 'minimal' | 'session';
+    /** App panes share the composer seat. Side Chat keeps its focus local to the overlay. */
+    panePlacement?: 'peek' | 'sideChat';
+    /** A shell pane can provide its own keyboard clearance and page chrome. */
+    composerKeyboardLayout?: EmbeddedComposerKeyboardLayout;
     /** Retains the input and its edits while authenticated submission reconnects. */
     composerInputLocked?: boolean;
     /** Default `true`. `false` removes the attachment affordance; it never adds one. */
@@ -44,6 +52,8 @@ export type SessionViewEmbeddedPresentation = Readonly<{
     readOnlyNotice?: 'openSession' | 'readOnly';
     /** One quiet line under the composer, saying where replies go (the peek). */
     repliesBanner?: React.ReactNode;
+    /** What an empty composer asks in this host (a Workflow step: "Reply in this step…"). Default: the Session's own. */
+    composerPlaceholder?: string;
 }>;
 
 export type SessionViewPresentation =
@@ -74,40 +84,42 @@ export function readEmbeddedSessionPresentation(
  */
 export function resolveEmbeddedComposerControls(
     presentation: SessionViewEmbeddedPresentation | null,
-): Readonly<{ voiceAffordance: 'none'; engineControls: 'auto' | 'none'; attachments: boolean }> | null {
+): Readonly<{ voiceAffordance: 'none'; engineControls: 'auto' | 'none'; attachments: boolean; allowPlacementCustomization: false }> | null {
     if (!presentation) return null;
     return {
         voiceAffordance: 'none',
         engineControls: presentation.modelPicker === true ? 'auto' : 'none',
         attachments: presentation.attachments !== false,
+        allowPlacementCustomization: false,
     };
 }
 
 /**
- * The embedded arm's one interaction narrowing: the minimum of the Session's own access and the
- * arm's read-only choice. It is applied once, where `SessionView` derives its interaction; no row
- * re-decides it. Composer targeting never narrows interaction.
+ * `SessionView` narrows the Session's own access once for each presentation. The composer seat
+ * and embedded options can withhold mutation affordances while leaving the transcript readable.
  */
 export function narrowTranscriptInteractionForPresentation(
     interaction: TranscriptInteraction,
     presentation: SessionViewEmbeddedPresentation | null,
+    ownsComposerSeat = true,
 ): TranscriptInteraction {
-    if (!presentation) return interaction;
-    const readOnly = presentation.composer === 'none';
-    const canSendMessages = interaction.canSendMessages && !readOnly && !presentation.composerInputLocked;
+    if (!presentation && ownsComposerSeat) return interaction;
+    const readOnly = !ownsComposerSeat || presentation?.composer === 'none';
+    const canSendMessages = interaction.canSendMessages && !readOnly && !presentation?.composerInputLocked;
     const canApprovePermissions = interaction.canApprovePermissions && !readOnly;
     if (canSendMessages && canApprovePermissions) return interaction;
-    // An inactive Session keeps its own reason: nothing can be answered anywhere, so pointing the
-    // viewer at the full Session would promise an action that does not exist.
+    // Native prompts keep their inactive reason; Action decisions retain their independent grant
+    // only in writable presentations.
     const permissionDisabledReason = interaction.permissionDisabledReason === 'inactive'
         ? 'inactive'
-        : presentation.readOnlyNotice === 'readOnly'
+        : presentation?.readOnlyNotice === 'readOnly'
             ? 'readOnly'
             : 'openSession';
     return {
         ...interaction,
         canSendMessages,
         canApprovePermissions,
+        canApproveActions: (interaction.canApproveActions ?? interaction.canApprovePermissions) && !readOnly,
         canFork: canSendMessages && interaction.canFork === true,
         permissionDisabledReason,
     };
@@ -120,7 +132,7 @@ export function narrowTranscriptInteractionForPresentation(
  * are dropped by the same key. `null` (or no list) means no extra narrowing. Nothing is added.
  */
 export function narrowSessionModelPickerToAllowedModels<
-    TGroup extends Readonly<{ rows: readonly Readonly<{ ref: ProviderBoundModelRef }>[] }>,
+    TGroup extends Readonly<{ rows: readonly Readonly<{ ref: PersonalSessionModelRef }>[] }>,
 >(input: Readonly<{
     allowedModels: readonly ProviderBoundModelRef[] | null | undefined;
     agentTargetKey: string | null | undefined;
@@ -146,7 +158,7 @@ export function narrowSessionModelPickerToAllowedModels<
         if (!allowed.has(key)) hiddenNativeModelKeys.add(key);
     }
     const providerGroups = input.providerGroups.map((group) => {
-        const rows = group.rows.filter((row) => allowed.has(toModelVisibilityKey(row.ref)));
+        const rows = group.rows.filter((row) => 'providerConnectionId' in row.ref && allowed.has(toModelVisibilityKey(row.ref)));
         return rows.length === group.rows.length ? group : { ...group, rows };
     });
     return { hiddenNativeModelKeys, providerGroups, allowAutomatic: false, canEnterCustomValue: false };

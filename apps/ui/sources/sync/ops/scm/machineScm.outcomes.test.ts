@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createScmCapabilities } from '@happier-dev/protocol/scm';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -39,6 +39,59 @@ beforeEach(async () => {
 afterEach(() => { standardCleanup(); });
 
 describe('SCM mutation transport outcomes', () => {
+    it('keeps both the capability read and the admitted commit in the selected managed Project', async () => {
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'remote-project', managedId: 'guest',
+            controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo' } as const;
+        const expectedHeadOid = 'a'.repeat(40);
+        const expectedRef = 'refs/heads/main';
+        rpc.mockImplementation(async (input: { method: string }) => input.method === RPC_METHODS.SCM_BACKEND_DESCRIBE
+            ? { success: true, capabilities: createScmCapabilities({ writeCommit: true, writeCommitExpectedBase: true }) }
+            : { success: true, commitSha: 'b'.repeat(40) });
+        const result = await machineScmCommitCreate('controller', { cwd: '/repo', message: 'commit', expectedHeadOid, expectedRef }, { serverId, workspace });
+        expect(result).toMatchObject({ success: true, commitSha: 'b'.repeat(40) });
+        expect(rpc.mock.calls.map(([request]) => ({ method: request.method, target: request.payload.target, machineId: request.machineId })))
+            .toEqual([RPC_METHODS.SCM_BACKEND_DESCRIBE, RPC_METHODS.SCM_COMMIT_CREATE]
+                .map(method => ({ method, target: workspace, machineId: 'controller' })));
+    });
+    it('returns the managed Project source recovery from the exact Push admission', async () => {
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'remote-project', managedId: 'guest',
+            controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo' } as const;
+        const outcome = { v: 1, kind: 'needs_input', errorCode: 'REMOTE_AUTH_REQUIRED',
+            nextActions: [{ kind: 'connect_repository' }] } as const;
+        rpc.mockResolvedValue({ success: false, errorCode: outcome.errorCode, outcome });
+
+        const result = await machineScmRemotePush('controller', { cwd: workspace.rootPath }, { serverId, workspace });
+        expect(result).toMatchObject({ success: false, outcome });
+        expect(rpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            method: RPC_METHODS.SCM_REMOTE_PUSH,
+            machineId: workspace.controller.machineId,
+            payload: { v: 1, kind: 'targeted_action_rpc', target: workspace,
+                input: { cwd: workspace.rootPath, outcomeVersion: 1 } },
+        }));
+    });
+    it('returns the guest commit when the controller has a different repository at the same path', async () => {
+        const { searchWorkspaceCommits } = await import('@/scm/search/searchWorkspaceCommits');
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'remote-project', managedId: 'guest',
+            controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo' } as const;
+        rpc.mockImplementation(async (request: { payload: { target?: unknown } }) => {
+            const isGuest = request.payload.target !== undefined;
+            const sha = (isGuest ? 'b' : 'a').repeat(40);
+            return { success: true, queryApplied: true, entries: [{
+                sha, shortSha: sha.slice(0, 12), authorName: 'Test Author', authorEmail: 'author@example.test',
+                timestamp: 1_767_225_600_000, subject: 'matching commit', body: '',
+            }] };
+        });
+        const scope = { serverId, machineId: workspace.controller.machineId, rootPath: workspace.rootPath };
+        await expect(searchWorkspaceCommits({ scope, query: 'matching' })).resolves.toMatchObject({
+            status: 'matches', entries: [{ sha: 'a'.repeat(40) }],
+        });
+        await expect(searchWorkspaceCommits({ scope: { ...scope, workspace }, query: 'matching' })).resolves.toMatchObject({
+            status: 'matches', entries: [{ sha: 'b'.repeat(40) }],
+        });
+        expect(rpc).toHaveBeenLastCalledWith(expect.objectContaining({
+            method: RPC_METHODS.SCM_LOG_LIST, payload: expect.objectContaining({ target: workspace }),
+        }));
+    });
     it('refuses explicit commit-base authority when the target cannot honor it before sending a mutation', async () => {
         rpc.mockResolvedValue({ success: true, capabilities: createScmCapabilities({ writeCommit: true }) });
         const request = { cwd: '/repo', message: 'commit', expectedHeadOid: 'a'.repeat(40), expectedRef: 'refs/heads/main' };

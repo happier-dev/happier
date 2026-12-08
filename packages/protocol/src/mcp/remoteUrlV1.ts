@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 const MCP_CREDENTIAL_KEYS = new Set([
   'auth',
@@ -35,6 +35,8 @@ function isMcpCredentialKey(key: string): boolean {
     || normalized.endsWith('credential')
     || normalized.endsWith('credentials');
 }
+
+export const McpRemoteOAuthAuthV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('oauth') }));
 
 export const McpRemoteUrlV1Schema = lazyZodSchema(() => z.string().check(z.url(), z.superRefine((value, ctx) => {
   let url: URL;

@@ -6,7 +6,7 @@ import {
     EXTERNAL_SESSION_OPERATION_TIMELINES_V1,
     ExternalSessionOperationProgressV1Schema,
     type ExternalSessionOperationProgressV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/external/operationV1';
 
 import { renderScreen } from '@/dev/testkit';
 
@@ -80,6 +80,24 @@ vi.mock('@/components/ui/lists/Item', () => ({
             return undefined;
         });
         return React.createElement('Item', props, props.children);
+    },
+}));
+
+vi.mock('@/components/ui/buttons/RoundButton', () => ({
+    // Test boundary, as for Item above: the card's decisions are RoundButtons whose `controlRef` is the focus
+    // handle focus restoration uses; the host element keeps the props the card passed (a real button role).
+    RoundButton: ({ controlRef, ...props }: Record<string, unknown> & { controlRef?: unknown; testID?: string }) => {
+        const testID = props.testID ?? '';
+        const node = itemFocusNodes.get(testID) ?? { focus: vi.fn() };
+        itemFocusNodes.set(testID, node);
+        React.useEffect(() => {
+            if (typeof controlRef === 'function') {
+                (controlRef as (value: unknown) => void)(node);
+                return () => (controlRef as (value: unknown) => void)(null);
+            }
+            return undefined;
+        });
+        return React.createElement('RoundButton', { accessibilityRole: 'button', ...props });
     },
 }));
 
@@ -371,11 +389,9 @@ describe('ExternalImportProgressCard', () => {
             onCancel,
         }));
 
-        // The operation's phases paint as the shared ordered steps; the paused phase waits for the reader.
-        const stepIds = screen.findAll((node) => typeof node.props.testID === 'string'
-            && node.props.testID.startsWith('external-session-operation-step-')
-            && typeof node.type === 'string').map((node) => node.props.testID as string);
-        expect(stepIds.some((id) => id.startsWith('external-session-operation-step-waiting-'))).toBe(true);
+        // Paused work keeps its reported phase visible and asks the reader to resume.
+        expect(screen.getTextContent()).toContain('inbox.needsYou');
+        expect(screen.findByTestId('external-session-operation-step-row-importing')).not.toBeNull();
         expect(onResume).not.toHaveBeenCalled();
         expect(onCancel).not.toHaveBeenCalled();
 
@@ -682,4 +698,15 @@ describe('ExternalImportProgressCard', () => {
             undefined,
         );
     });
+});
+
+
+it('shows the safe publication refusal code in the import recovery detail', async () => {
+    const progress = createProgress({ status: 'awaiting_user_resume', retryTargetPhase: 'importing',
+        error: { code: 'historical_import_failed', retryable: true, occurredAtMs: 1_700_000_000_000,
+            publicationErrorCode: 'batch_conflict' } });
+    const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+        progress, observationContext: 'live', originAvailability: 'online', onDismiss: vi.fn(), onResume: vi.fn(),
+    }));
+    expect(screen.findByTestId('external-session-operation-status-awaiting_user_resume')?.props.accessibilityLabel).toContain('batch_conflict');
 });

@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { flattenLazyDirectoryTree } from './flattenLazyDirectoryTree';
+import { isLoadedDirectory } from './lazyDirectoryTreeEntries';
 import { reuseLazyDirectoryTreeNodes } from './reuseLazyDirectoryTreeNodes';
 import { collectLazyDirectoryTreeMutationPaths, replaceLazyDirectoryTreeDirectory, resolveLazyDirectoryTreeMutationDirectories } from './reconcileLazyDirectoryTree';
 import type { LazyDirectoryTreeEntry, LazyDirectoryTreeLoadResult, LazyDirectoryTreeNode } from './lazyDirectoryTreeTypes';
@@ -28,6 +29,7 @@ function normalizeExpandedPaths(paths: readonly string[]): string[] {
     return out;
 }
 
+/** Placeholder entries (the way to an initial folder) paint at once but still need the real listing. */
 function seedDirectoryEntriesByPathFromCache(input: Readonly<{
     rootDirectoryPath: string;
     expandedPaths: readonly string[] | null;
@@ -73,19 +75,22 @@ function seedDirectoryTruncationByPathFromCache(input: Readonly<{
     return map;
 }
 
-export function useLazyDirectoryTree(input: {
+export function useLazyDirectoryTree<LoadContext = undefined>(input: {
     scopeKey: string;
     enabled: boolean;
     /** An offline workspace keeps authorized cached rows without issuing reads. */
     retainNodesWhenDisabled?: boolean;
+    /** A second presentation of this directory can reuse the listing already held by its owner. */
+    reuseCachedRootOnEntry?: boolean;
     rootDirectoryPath: string;
     expandedPaths?: readonly string[];
     onExpandedPathsChange?: (paths: string[]) => void;
     reloadToken?: string | number | null;
     getCachedEntries: (directoryPath: string) => LazyDirectoryTreeEntry[] | null;
     getCachedDirectoryMetadata?: (directoryPath: string) => Readonly<{ truncated?: boolean }> | null;
-    loadDirectoryEntries: (directoryPath: string, signal: AbortSignal) => Promise<LazyDirectoryTreeLoadResult>;
-    warmDirectoryEntries?: ((directoryPath: string, signal: AbortSignal) => Promise<LazyDirectoryTreeLoadResult>) | null;
+    loadContext?: LoadContext;
+    loadDirectoryEntries: (directoryPath: string, signal: AbortSignal, context?: LoadContext) => Promise<LazyDirectoryTreeLoadResult>;
+    warmDirectoryEntries?: ((directoryPath: string, signal: AbortSignal, context?: LoadContext) => Promise<LazyDirectoryTreeLoadResult>) | null;
     warmChildDirectoriesLimit?: number;
     /** Keep settled file mutations queued while a create/rename field owns the tree. */
     reconciliationPaused?: boolean;
@@ -119,7 +124,8 @@ export function useLazyDirectoryTree(input: {
     }, [expandedPaths, onExpandedPathsChange, useExternalExpanded]);
 
     const [rootLoading, setRootLoading] = React.useState(false);
-    const [rootError, setRootError] = React.useState<string | null>(null);
+    const [rootFailure, setRootFailure] = React.useState<{ error: string; code?: string } | null>(null);
+    const rootError = rootFailure?.error ?? null;
     const [directoryEntriesByPath, setDirectoryEntriesByPath] = React.useState<Map<string, LazyDirectoryTreeEntry[]>>(() => {
         const seedExpandedPaths = useExternalExpanded ? normalizeExpandedPaths(expandedPaths!) : null;
         return seedDirectoryEntriesByPathFromCache({ rootDirectoryPath, expandedPaths: seedExpandedPaths, getCachedEntries });
@@ -179,14 +185,16 @@ export function useLazyDirectoryTree(input: {
         setInternalExpandedPaths([]);
         setLoadingDirectories(new Set());
         setDirectoryErrors(new Map());
-        setRootError(null);
+        setRootFailure(null);
         setArrivedPaths(new Set());
         staleDirectoriesRef.current.clear();
         queuedMutationPathsRef.current.clear();
     }, [getCachedDirectoryMetadata, getCachedEntries, rootDirectoryPath, scopeKey]);
 
     const loadingRef = React.useRef<Set<string>>(new Set());
-    const pendingForcedReloadsRef = React.useRef<Set<string>>(new Set());
+    const pendingForcedReloadsRef = React.useRef(new Map<string, LoadContext | undefined>());
+    const loadContextRef = React.useRef(input.loadContext);
+    loadContextRef.current = input.loadContext;
     const previousNodesRef = React.useRef<readonly LazyDirectoryTreeNode[]>([]);
     const directoryEntriesByPathRef = React.useRef(directoryEntriesByPath);
     const directoryErrorsRef = React.useRef(directoryErrors);
@@ -212,13 +220,19 @@ export function useLazyDirectoryTree(input: {
         rootDirectoryPathRef.current = rootDirectoryPath;
     }, [directoryEntriesByPath, directoryErrors, rootDirectoryPath]);
     React.useEffect(() => {
+        if (previousReloadTokenRef.current !== reloadToken) {
+            // A reload covers every expanded folder. The expanded-folder pass below is cancelled and
+            // re-run whenever a listing lands, so a one-render force flag alone left nested folders
+            // stale; marking them stale lets any later pass re-read them once.
+            for (const path of expandedDirectoriesRef.current) staleDirectoriesRef.current.add(path);
+        }
         previousReloadTokenRef.current = reloadToken;
     }, [reloadToken]);
 
     const applyDirectoryLoadResult = React.useCallback((directoryPath: string, result: LazyDirectoryTreeLoadResult) => {
         if (result.ok) {
             staleDirectoriesRef.current.delete(directoryPath);
-            if (directoryPath === rootDirectoryPathRef.current) setRootError(null);
+            if (directoryPath === rootDirectoryPathRef.current) setRootFailure(null);
             const reconciled = replaceLazyDirectoryTreeDirectory({ directoryEntriesByPath: directoryEntriesByPathRef.current,
                 directoryPath, entries: result.entries });
             const pruned = (path: string) => reconciled.prunedDirectoryRoots.some(root => path === root || path.startsWith(`${root}/`));
@@ -241,7 +255,9 @@ export function useLazyDirectoryTree(input: {
         }
 
         const message = typeof result.error === 'string' ? result.error.trim() : '';
-        if (directoryPath === rootDirectoryPathRef.current) setRootError(message || 'unknown_error');
+        if (directoryPath === rootDirectoryPathRef.current) {
+            setRootFailure({ error: message || 'unknown_error', code: result.errorCode });
+        }
         setDirectoryErrors((prev) => {
             const next = new Map(prev);
             next.set(directoryPath, message || 'unknown_error');
@@ -253,7 +269,7 @@ export function useLazyDirectoryTree(input: {
         pendingForcedReloadsRef.current.clear();
     }, [scopeKey]);
 
-    const warmChildren = React.useCallback((entries: readonly LazyDirectoryTreeEntry[]) => {
+    const warmChildren = React.useCallback((entries: readonly LazyDirectoryTreeEntry[], context?: LoadContext) => {
         if (!warmDirectoryEntries || warmChildDirectoriesLimit <= 0) return;
         const signal = requestLifetimeRef.current?.signal;
         if (!signal || signal.aborted) return;
@@ -262,7 +278,7 @@ export function useLazyDirectoryTree(input: {
             .slice(0, warmChildDirectoriesLimit);
         for (const entry of childDirectories) {
             // Warming is optional; foreground loading reports its own failures.
-            void warmDirectoryEntries(entry.path, signal).catch(() => {});
+            void warmDirectoryEntries(entry.path, signal, context).catch(() => {});
         }
     }, [warmChildDirectoriesLimit, warmDirectoryEntries]);
     const loadDirectoryEntriesRef = React.useRef(loadDirectoryEntries);
@@ -274,18 +290,19 @@ export function useLazyDirectoryTree(input: {
         expandedDirectoriesRef.current = expandedDirectories;
     }, [expandedDirectories, loadDirectoryEntries, warmChildren]);
 
-    const loadDirectory = React.useCallback(async (directoryPath: string, options?: Readonly<{ forceReload?: boolean }>) => {
+    const loadDirectory = React.useCallback(async (directoryPath: string, options?: Readonly<{ forceReload?: boolean; context?: LoadContext }>) => {
         const rootDirectoryPath = rootDirectoryPathRef.current;
         const clean = directoryPath === rootDirectoryPath ? rootDirectoryPath : normalizeDirectoryPath(directoryPath);
         if (!clean && clean !== rootDirectoryPath) return;
+        const context = options && 'context' in options ? options.context : loadContextRef.current;
         if (loadingRef.current.has(clean)) {
             if (options?.forceReload) {
-                pendingForcedReloadsRef.current.add(clean);
+                pendingForcedReloadsRef.current.set(clean, context);
             }
             return;
         }
         if (options?.forceReload !== true && !staleDirectoriesRef.current.has(clean)
-            && (directoryEntriesByPathRef.current.has(clean) || directoryErrorsRef.current.has(clean))) {
+            && (isLoadedDirectory(directoryEntriesByPathRef.current.get(clean)) || directoryErrorsRef.current.has(clean))) {
             return;
         }
 
@@ -301,13 +318,13 @@ export function useLazyDirectoryTree(input: {
         });
 
         try {
-            const result = await loadDirectoryEntriesRef.current(clean, signal);
+            const result = await loadDirectoryEntriesRef.current(clean, signal, context);
             if (signal.aborted || scopeKeyRef.current !== requestScopeKey) {
                 return;
             }
             applyDirectoryLoadResult(clean, result);
             if (result.ok) {
-                warmChildrenRef.current(result.entries);
+                warmChildrenRef.current(result.entries, context);
             }
         } catch (error) {
             if (!signal.aborted) applyDirectoryLoadResult(clean, { ok: false, error: error instanceof Error ? error.message : 'unknown_error' });
@@ -320,16 +337,23 @@ export function useLazyDirectoryTree(input: {
                 next.delete(clean);
                 return next;
             });
-            if (pendingForcedReloadsRef.current.delete(clean) && scopeKeyRef.current === requestScopeKey) {
-                void loadDirectory(clean, { forceReload: true });
+            if (pendingForcedReloadsRef.current.has(clean) && scopeKeyRef.current === requestScopeKey) {
+                const pendingContext = pendingForcedReloadsRef.current.get(clean);
+                pendingForcedReloadsRef.current.delete(clean);
+                void loadDirectory(clean, { forceReload: true, context: pendingContext });
             }
         }
     }, [applyDirectoryLoadResult]);
 
+    const previousRootRead = React.useRef<{ scopeKey: string; rootDirectoryPath: string } | null>(null);
     React.useEffect(() => {
         if (!enabled) return;
+        const previous = previousRootRead.current;
+        previousRootRead.current = { scopeKey, rootDirectoryPath };
+        const entering = previous?.scopeKey !== scopeKey || previous.rootDirectoryPath !== rootDirectoryPath;
+        if (input.reuseCachedRootOnEntry && entering && isLoadedDirectory(getCachedEntries(rootDirectoryPath) ?? undefined)) return;
         void loadDirectory(rootDirectoryPath, { forceReload: true });
-    }, [enabled, loadDirectory, loadDirectoryEntries, reloadToken, rootDirectoryPath, scopeKey, warmChildren]);
+    }, [enabled, getCachedEntries, input.reuseCachedRootOnEntry, loadDirectory, loadDirectoryEntries, reloadToken, rootDirectoryPath, scopeKey, warmChildren]);
 
     const reconcilePaths = React.useCallback((paths: readonly string[]) => {
         const batch = collectLazyDirectoryTreeMutationPaths({ paths, pendingPaths: queuedMutationPathsRef.current,
@@ -348,7 +372,7 @@ export function useLazyDirectoryTree(input: {
         reconcilePaths([]);
     }, [enabled, input.reconciliationPaused, reconcilePaths]);
 
-    const toggleDirectory = React.useCallback(async (path: string) => {
+    const toggleDirectory = React.useCallback(async (path: string, context?: LoadContext) => {
         const clean = normalizeDirectoryPath(path);
         if (!clean) return;
 
@@ -359,19 +383,25 @@ export function useLazyDirectoryTree(input: {
         }
 
         setExpandedPaths((prev) => [...prev, clean]);
-        await loadDirectory(clean);
+        await loadDirectory(clean, { context });
     }, [loadDirectory, setExpandedPaths]);
 
     const collapseAll = React.useCallback(() => {
         setExpandedPaths([]);
     }, [setExpandedPaths]);
 
-    const retryRoot = React.useCallback(async () => {
-        setRootError(null);
-        await loadDirectory(rootDirectoryPath, { forceReload: true });
+    const retryRoot = React.useCallback(async (context?: LoadContext) => {
+        setRootFailure(null);
+        // A failed root speaks for every folder that failed with it, so its one retry clears them all:
+        // once the root answers, the expanded folders load again.
+        if (directoryErrorsRef.current.size > 0) {
+            directoryErrorsRef.current = new Map();
+            setDirectoryErrors(directoryErrorsRef.current);
+        }
+        await loadDirectory(rootDirectoryPath, { forceReload: true, context });
     }, [loadDirectory, rootDirectoryPath]);
 
-    const retryDirectory = React.useCallback(async (directoryPath: string) => {
+    const retryDirectory = React.useCallback(async (directoryPath: string, context?: LoadContext) => {
         const clean = normalizeDirectoryPath(directoryPath);
         if (!clean) return;
         setDirectoryErrors((prev) => {
@@ -380,7 +410,7 @@ export function useLazyDirectoryTree(input: {
             next.delete(clean);
             return next;
         });
-        await loadDirectory(clean, { forceReload: true });
+        await loadDirectory(clean, { forceReload: true, context });
     }, [loadDirectory]);
 
     React.useEffect(() => {
@@ -389,12 +419,18 @@ export function useLazyDirectoryTree(input: {
 
         let cancelled = false;
         const loadExpandedDirectories = async () => {
+            const readyDirs: string[] = [];
             for (const dir of expandedDirectories) {
-                if (cancelled) return;
                 if (!dir) continue;
-                if (![...directoryEntriesByPath.values()].some(entries => entries.some(entry => entry.type === 'directory' && entry.path === dir))) continue;
-                await loadDirectory(dir, { forceReload: shouldForceReloadExpandedDirectories });
+                // A preview path is presentation only; wait for the selected
+                // identity's directory listing before expanding it remotely.
+                if (![...directoryEntriesByPath.values()].some(entries => entries.some(entry => entry.type === 'directory'
+                    && entry.source !== 'preview' && entry.path === dir))) continue;
+                readyDirs.push(dir);
             }
+            if (cancelled || readyDirs.length === 0) return;
+            await Promise.all(readyDirs.map(dir =>
+                loadDirectory(dir, { forceReload: shouldForceReloadExpandedDirectories })));
         };
 
         void loadExpandedDirectories();
@@ -413,9 +449,10 @@ export function useLazyDirectoryTree(input: {
             expandedDirectories,
             loadingDirectories,
             directoryErrors,
+            rootFailed: rootError != null,
             visited: new Set<string>(),
         });
-    }, [directoryEntriesByPath, directoryErrors, directoryTruncationByPath, enabled, input.retainNodesWhenDisabled, expandedDirectories, loadingDirectories, rootDirectoryPath, scopeKey]);
+    }, [directoryEntriesByPath, directoryErrors, directoryTruncationByPath, enabled, input.retainNodesWhenDisabled, expandedDirectories, loadingDirectories, rootDirectoryPath, rootError, scopeKey]);
 
     const nodes = React.useMemo(() => {
         const reusedNodes = reuseLazyDirectoryTreeNodes(flattenedNodes, previousNodesRef.current);
@@ -426,6 +463,7 @@ export function useLazyDirectoryTree(input: {
     return {
         rootLoading: scopeKeyRef.current === scopeKey && rootLoading,
         rootError: scopeKeyRef.current === scopeKey ? rootError : null,
+        rootErrorCode: scopeKeyRef.current === scopeKey ? rootFailure?.code ?? null : null,
         rootLoaded: scopeKeyRef.current === scopeKey && directoryEntriesByPath.has(rootDirectoryPath),
         nodes,
         toggleDirectory,

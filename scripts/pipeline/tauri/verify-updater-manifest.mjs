@@ -20,7 +20,7 @@ import { resolveTauriChannelConfigFile } from './channel-config.mjs';
 
 /**
  * The updater public key (minisign key line) an environment's app embeds.
- * @param {{ tauriDir: string; environment: 'production' | 'preview' | 'publicdev' }} params
+ * @param {{ tauriDir: string; environment: 'production' | 'preview' | 'publicdev' | 'alpha' }} params
  */
 export function readUpdaterPublicKey({ tauriDir, environment }) {
   const read = (/** @type {string} */ name) => JSON.parse(fs.readFileSync(path.join(tauriDir, name), 'utf8'))?.plugins?.updater?.pubkey;
@@ -98,7 +98,7 @@ function main() {
     allowPositionals: false,
   });
   const ring = normalizePublicReleaseChannel(String(values.environment ?? '').trim());
-  if (!ring) throw new Error(`--environment must be dev|preview|production (got: ${values.environment ?? '<empty>'})`);
+  if (!ring) throw new Error(`--environment must be dev|preview|alpha|production (got: ${values.environment ?? '<empty>'})`);
   const environment = ring === 'stable' ? 'production' : ring;
   const verified = verifyUpdaterManifestSignatures({
     latestJsonPath: path.resolve(String(values['latest-json'])),

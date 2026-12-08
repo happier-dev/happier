@@ -1,0 +1,115 @@
+import * as React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+
+import { WorkflowSentenceView } from './WorkflowSentenceView';
+
+afterEach(standardCleanup);
+
+const wait = (id: string) => ({
+  kind: 'wait',
+  id,
+  document: { text: `Check ${id}`, references: [], attachments: [] },
+});
+const step = (id: string) => ({
+  kind: 'step',
+  id,
+  document: { text: `Do ${id}`, references: [], attachments: [] },
+  input: [],
+  result: { kind: 'text' },
+});
+
+// One workflow using every nested and failure shape the Sentence has to read (Plan D UD3, OD-D4).
+const definition = WorkflowDefinitionV1Schema.parse({
+  version: 1,
+  inputs: [],
+  defaults: {},
+  blocks: [
+    step('draft'),
+    {
+      kind: 'loop',
+      id: 'each-card',
+      repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+      body: [wait('review-card')],
+    },
+    {
+      kind: 'group',
+      id: 'publish',
+      body: [wait('post')],
+      always: [wait('clean-up')],
+    },
+    {
+      ...step('ship'),
+      onFailure: { then: 'continue', steps: [wait('notify')] },
+    },
+  ],
+  onRunFailure: [wait('page-owner')],
+  alwaysAtEnd: [wait('archive')],
+});
+const draft: WorkflowEditorDraft = {
+  draftId: 'nested',
+  name: 'Nested',
+  ...definition,
+};
+
+function Sentence(
+  props: Readonly<{ onSelectBlock: (blockId: string) => void }>,
+) {
+  const draftStore = useControlledWorkflowEditorDraftStore(draft);
+  return (
+    <WorkflowSentenceView
+      draftStore={draftStore}
+      onChange={vi.fn()}
+      documentEditable
+      selectedBlockId="draft"
+      onSelectBlock={props.onSelectBlock}
+      renderStepCard={() => null}
+      place={{
+        target: { machineId: 'machine-1', directory: '~' },
+        machineName: null,
+      }}
+      testIDPrefix="s"
+    />
+  );
+}
+
+describe('WorkflowSentenceView nested and failure clauses (Plan D UD3)', () => {
+  it('reads loop bodies, group cleanup, step failure handlers and the workflow end rows as their own clauses', async () => {
+    const onSelectBlock = vi.fn();
+    const screen = await renderScreen(
+      <Sentence onSelectBlock={onSelectBlock} />,
+    );
+    for (const clause of [
+      's-sentence-clause:each-card:body',
+      's-sentence-clause:publish:body',
+      's-sentence-clause:publish:always',
+      's-sentence-clause:ship:onFailure',
+      's-sentence-end:onRunFailure',
+      's-sentence-end:alwaysAtEnd',
+    ]) {
+      expect(screen.findByTestId(clause), clause).not.toBeNull();
+    }
+    for (const nested of [
+      'review-card',
+      'post',
+      'clean-up',
+      'notify',
+      'page-owner',
+      'archive',
+    ]) {
+      expect(
+        screen.findByTestId(`s-sentence-step:${nested}`),
+        nested,
+      ).not.toBeNull();
+    }
+    // A nested step is selected like any other, in the editor's one selection.
+    await screen.pressByTestIdAsync('s-sentence-step:clean-up');
+    expect(onSelectBlock).toHaveBeenLastCalledWith('clean-up');
+    await screen.unmount();
+  });
+});

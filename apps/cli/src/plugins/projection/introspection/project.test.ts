@@ -139,10 +139,10 @@ describe('plugin contribution lifecycle introspection', () => {
         action,
         {
           ...action,
-          family: 'commands',
-          identity: { kind: 'localId', localId: 'run-command' },
+          family: 'roles',
+          identity: { kind: 'localId', localId: 'reviewer' },
           registration: 'notRequired',
-          consumer: 'cli-commands',
+          consumer: 'role-catalog',
           platforms: ['cli'],
         },
       ],
@@ -157,7 +157,7 @@ describe('plugin contribution lifecycle introspection', () => {
       projection: { state: 'projected' },
     });
     expect(projection.contributions[1]).toMatchObject({
-      contribution: { qualifiedId: 'acme.example/commands/run-command' },
+      contribution: { qualifiedId: 'acme.example/roles/reviewer' },
       registration: { requirement: 'notRequired', state: 'notRequired' },
       activation: { state: 'notRequired' },
       projection: { state: 'projected' },
@@ -185,10 +185,10 @@ describe('plugin contribution lifecycle introspection', () => {
         },
         {
           ...action,
-          family: 'voiceModelPacks',
+          family: 'modelPacks',
           identity: { kind: 'localId', localId: 'english-small' },
           registration: 'notRequired',
-          consumer: 'voice-model-catalog',
+          consumer: 'model-pack-catalog',
         },
       ],
       diagnostics: [],
@@ -197,7 +197,7 @@ describe('plugin contribution lifecycle introspection', () => {
     expect(projection.contributions.map((entry) => entry.contribution)).toEqual([
       expect.objectContaining({ kind: 'delegatedDomain', family: 'providers', domainId: 'gateway' }),
       expect.objectContaining({ kind: 'locale', family: 'ui.translations', locale: 'en-US' }),
-      expect.objectContaining({ kind: 'localId', family: 'voiceModelPacks', localId: 'english-small' }),
+      expect.objectContaining({ kind: 'localId', family: 'modelPacks', localId: 'english-small' }),
     ]);
   });
 

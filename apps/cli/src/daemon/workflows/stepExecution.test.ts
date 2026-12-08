@@ -27,7 +27,10 @@ import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const machineRpc = vi.hoisted(() => ({ callMachineRpc: vi.fn() }));
 const machineSockets = vi.hoisted(() => ({ connect: vi.fn() }));
-vi.mock('axios', () => ({ default: { ...http, isAxiosError: () => false } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, ...http } };
+});
 vi.mock('@/api/session/sockets', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/session/sockets')>(),
   createUserScopedSocketConnection: machineSockets.connect,
@@ -44,12 +47,15 @@ import {
   observeWorkflowSessionInputResult,
   classifyWorkflowSessionInputResult,
   observeWorkflowDetachedExecutionRunInput,
-
-  sendWorkflowDetachedExecutionRunInput,
 } from './stepExecution';
 import { createProductionWorkflowSessionStepExecutor } from './sessionStepExecutor';
 
 describe('Workflow Session step execution', () => {
+  it('CC1 carries a fulfilled quota failure into the Workflow reason', () => {
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, failureCause: { phase: 'client_start', failureReason: 'usage_limit', retryable: false } } as const;
+    const outcome = { kind: 'failed' as const, runtimeIssueV1 };
+    expect(classifyWorkflowSessionInputResult({ kind: 'fulfilled', outcome })).toMatchObject({ kind: 'needs_attention', runtimeIssueV1 });
+  });
   it.each([
     { outcome: { kind: 'pass' as const }, expected: { kind: 'completed', result: '' } },
     { outcome: { kind: 'terminal_no_result' as const }, expected: { kind: 'needs_attention', code: 'session_input_result_unavailable' } },
@@ -100,17 +106,20 @@ describe('Workflow Session step execution', () => {
   });
 
   it.each([
-    { outcome: { kind: 'pass' as const }, classified: { kind: 'completed', result: '' } },
+    { outcome: { kind: 'pass' as const }, acceptedTurnId: 'accepted-turn', classified: { kind: 'completed', result: '' } },
     { outcome: { kind: 'answer' as const, publicationRef: { kind: 'session' as const,
       session: { serverId: 'home', sessionId: 'other-session' }, messageId: 'explicit-publication' } },
+      acceptedTurnId: 'accepted-turn',
       classified: { kind: 'needs_attention', code: 'session_input_result_unavailable' } },
-  ])('admits a Workflow reply under its existing V2 local id and rejoins explicit $outcome.kind', async ({ outcome, classified }) => {
+    { outcome: { kind: 'failed' as const }, acceptedTurnId: undefined, classified: { kind: 'failed', code: 'session_input_failed' } },
+  ])('admits a Workflow reply under its existing V2 local id and rejoins explicit $outcome.kind', async ({ outcome, acceptedTurnId, classified }) => {
     const previousGet = http.get.getMockImplementation()!;
+    const workflow = { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'reply-invocation' } as const;
     let originalLocalId = '';
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
       if (url.endsWith(`/by-local-id/${encodeURIComponent(originalLocalId)}/reply`)) return { status: 200, data: { v: 1, status: 'available',
-        progress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'accepted-turn', outcome } } };
+        progress: { v: 1, mode: 'wait', disposition: 'observing', workflow, ...(acceptedTurnId ? { acceptedTurnId } : {}), outcome } } };
       if (url.endsWith(`/by-local-id/${encodeURIComponent(originalLocalId)}`)) return { status: 200, data: { message: {
         id: 'original-row', localId: originalLocalId, seq: 1, createdAt: 100, updatedAt: 100,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Review' } } },
@@ -119,14 +128,14 @@ describe('Workflow Session step execution', () => {
     });
     const admitted: unknown[] = [];
     const admission = await enqueueWorkflowSessionInput({ credentials: { token: 'token', encryption: null }, sessionId,
-      workflow: { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'reply-invocation' }, text: 'Review',
+      workflow, text: 'Review',
       machineAdmissionTransport: async request => {
         originalLocalId = request.localId;
         admitted.push(request);
         return { status: 'accepted', localId: request.localId };
       } });
     expect(admission).toEqual({ status: 'accepted', localId: originalLocalId });
-    expect(admitted).toEqual([expect.objectContaining({ reply: { mode: 'wait' }, content: { t: 'plain', v: expect.objectContaining({
+    expect(admitted).toEqual([expect.objectContaining({ reply: { mode: 'wait', workflow }, content: { t: 'plain', v: expect.objectContaining({
       meta: expect.objectContaining({ happierInputRequestV1: expect.objectContaining({ v: 2, producer: 'workflow',
         workflow: { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'reply-invocation' }, replyIntent: { mode: 'wait' } }) }),
     }) } })]);
@@ -139,6 +148,35 @@ describe('Workflow Session step execution', () => {
     expect(classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome)).toMatchObject({ ...classified, replyOutcome: outcome });
     await expect(observe()).resolves.toMatchObject({ ok: true, localId: originalLocalId, replyOutcome: outcome });
     expect(admitted).toHaveLength(1);
+  });
+
+  it('reattaches an observing Workflow reply after the immediate recovery read', async () => {
+    const previousGet = http.get.getMockImplementation()!;
+    const localId = 'retained-workflow-input';
+    const workflow = { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'reply-invocation' } as const;
+    let replied = false;
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith(`/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available',
+        progress: { v: 1, mode: 'wait', disposition: 'observing', workflow, acceptedTurnId: 'retained-turn',
+          ...(replied ? { outcome: { kind: 'pass' } } : {}) } } };
+      if (url.endsWith(`/by-local-id/${localId}`)) return { status: 200, data: { message: {
+        id: 'retained-user-row', localId, seq: 1, createdAt: 100, updatedAt: 100,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Review' } } },
+      } } };
+      return previousGet(url);
+    });
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      actionExecutor: { execute: async () => { throw new Error('Recovery cannot replay an Action'); } } });
+    const input = { progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+      invocationPath: { blockId: 'step', scope: [] }, attempt: '0', logicalInvocationRecordId: workflow.invocationRecordId,
+      execution: { kind: 'session', sessionId, localInputId: localId } }, terminalParent: false, cancellationRequested: false } as const;
+
+    const pending = await observe(input);
+    expect(pending).toMatchObject({ kind: 'unresolved', code: 'session_input_pending', waitForCompletion: expect.any(Function) });
+    if (pending.kind !== 'unresolved' || !pending.waitForCompletion) throw new Error('Missing exact reply observation');
+    replied = true;
+    await pending.waitForCompletion();
+    await expect(observe(input)).resolves.toMatchObject({ kind: 'completed', result: '', replyOutcome: { kind: 'pass' } });
   });
 
   it('resumes an offline Workflow target with frozen native launch intent through Session input admission', async () => {
@@ -192,7 +230,7 @@ describe('Workflow Session step execution', () => {
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'ready', scope: [] }, attempt: '0', logicalInvocationRecordId: 'logical' },
       input: { text: '', references: [], attachments: [], values: [] },
       execution: { conversation: { kind: 'existing_session', sessionId, machineId: 'machine-1' },
-        launchEnvironment: { values: { PREDECESSOR_RUN: 'literal value' }, unset: [] }, providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'incoming-native' },
+        environmentVariables: { PREDECESSOR_RUN: 'literal value' }, providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'incoming-native' },
         profileId: 'incoming-profile', acpSessionModeId: 'incoming-mode', transcriptStorage: 'persisted',
         terminal: { mode: 'plain' }, windowsRemoteSessionLaunchMode: 'windows_terminal', windowsTerminalWindowName: 'Incoming window',
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
@@ -238,7 +276,7 @@ describe('Workflow Session step execution', () => {
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'logical' },
       input: { text: 'Work', references: [], attachments: [], values: [] },
       execution: { conversation: { kind: 'existing_session', sessionId, machineId: 'machine-1' },
-        launchEnvironment: { values: { PREDECESSOR_RUN: 'literal value' }, unset: [] } },
+        environmentVariables: { PREDECESSOR_RUN: 'literal value' } },
       executionTarget: { kind: 'session' }, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' }, beforeInputAdmission: async () => {},
       signal: interruption.signal,
@@ -308,7 +346,7 @@ describe('Workflow Session step execution', () => {
       machineAdmissionTransport });
     await expect(deps.sessionSendMessage!({ sessionId, message: 'Work', callerSurface: 'cli',
       actionCaller: { kind: 'host' }, context: { surface: 'cli', authority: 'present_user' },
-      localId: 'ordinary-model-input', wait: false, requestedAction: { v: 1, kind: 'enqueue' },
+      localId: 'ordinary-model-input', reply: 'none', requestedAction: { v: 1, kind: 'enqueue' },
       modelOverride: modelId, ...(providerConnectionId === undefined ? {} : { providerConnectionId }),
     })).resolves.toMatchObject({ status: 'accepted' });
     await expect(enqueueWorkflowSessionInput({ credentials, sessionId, text: 'Work',
@@ -334,6 +372,36 @@ describe('Workflow Session step execution', () => {
   });
 
 
+
+  it('carries an explicit current Team V2 choice into the active Session raw input', async () => {
+    const previousGet = http.get.getMockImplementation()!;
+    http.get.mockImplementation(async (url: string) => url.endsWith(`/v2/sessions/${sessionId}`)
+      ? { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: true,
+          encryptionMode: 'plain', machineId: 'machine-1',
+          metadata: JSON.stringify({ machineId: 'machine-1', flavor: 'codex' }),
+        }) } } : previousGet(url));
+    const ref = { source: 'team_resource' as const, teamId: 'team-1', resourceId: 'resource-1',
+      expectedResourceRevision: 2, deliveryMode: 'brokered' as const,
+      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'muse-current' };
+    let admitted = false;
+    await expect(enqueueWorkflowSessionInput({
+      credentials: { token: 'token', encryption: null }, sessionId, text: 'Work',
+      workflow: { purpose: 'invocation', runId: 'run-1', invocationRecordId: 'team-current' },
+      modelSelectionInput: ref, modelSelectionUpdatedAt: 42,
+      machineAdmissionTransport: async request => {
+        expect(request.content.t).toBe('plain');
+        if (request.content.t !== 'plain') throw new Error('Expected plain Account input');
+        const message = request.content.v;
+        if (!message || typeof message !== 'object' || !('meta' in message)) throw new Error('Expected raw message');
+        expect(readSessionMessageModelSelectionV1(message.meta)).toEqual({ status: 'valid',
+          selection: { v: 2, updatedAt: 42, ref } });
+        expect(message.meta).not.toHaveProperty('model');
+        admitted = true;
+        return { status: 'accepted', localId: request.localId };
+      },
+    })).resolves.toMatchObject({ status: 'accepted' });
+    expect(admitted).toBe(true);
+  });
 
   it('authors portable attachments in the canonical raw Session structured-input envelope', async () => {
     const attachment = {
@@ -438,12 +506,19 @@ describe('Workflow detached Execution Run step execution', () => {
         error: { code: 'execution_run_failed', message: 'Launch failed before native input admission' } } }),
     })).toEqual({ kind: 'outcome_uncertain', code: 'execution_run_input_not_observed' });
   });
-  it('retires terminal-parent custody without attributing a later input failure to completed A', async () => {
+  it('reports exact detached Claude turn failures and retires unmatched terminal-parent custody', async () => {
     let nativeInput: string | undefined;
+    const nativeFailureCause = {
+      phase: 'turn', failureReason: 'authentication_required', requestId: 'native-request-b',
+    } as const;
     const { runtime } = createTestExecutionRunHostRuntime({
       deliverInput: async (_runtimeId, _input, meta) => { nativeInput = meta?.localId ?? undefined; return { status: 'admitted' }; },
       waitForTurnCompletion: async () => {
-        if (nativeInput === 'B') throw createExecutionRunCodedError('claude_authentication_failed', 'OAuth token revoked');
+        if (nativeInput === 'B') {
+          throw Object.assign(createExecutionRunCodedError('claude_authentication_failed', 'Authentication required'), {
+            details: { failureCause: nativeFailureCause },
+          });
+        }
       },
     });
     const run: ExecutionRunState = {
@@ -465,36 +540,42 @@ describe('Workflow detached Execution Run step execution', () => {
     let firstFailureObservation: ReturnType<typeof observeWorkflowDetachedExecutionRunInput> | undefined;
     // Native execution, transcript/marker I/O and Home storage are the only substituted boundaries.
     // Admission, turn replacement, terminalization, projection, observation and recovery stay real.
-    const send = (localInputId: string) => sendWorkflowDetachedExecutionRunInput({
-      runId: run.runId, localInputId, text: `Work on ${localInputId}`, resultContract: { kind: 'text' },
-      send: async request => await sendBackendLongLivedRun({
-        runId: request.runId, params: { message: request.message, delivery: request.delivery,
-          localInputId: request.localInputId, resultContract: request.resultContract }, runs, controllers,
-        budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 2,
-        finishRun: async (runId, next, toolResult) => { await finishExecutionRun({ runId, next, toolResult,
-          runs, controllers, budgetRegistry: null, parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
-          enqueueMarkerWrite: async () => {}, terminalMarkerWritePromises: new Map() }); },
-        sendAcp: async () => {}, parentProvider: 'daemon.executionRuns', streamedTranscriptSession: null,
-        writeActivityMarker: async () => {},
-        onPublicStateUpdated: () => {
-          if (runs.get(run.runId)?.inputTurns?.last?.state === 'failed') {
-            firstFailureObservation ??= observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'B', get });
-          }
-        },
-      }),
+    const send = (localInputId: string, resultContract: NonNullable<ExecutionRunState['resultContract']> = { kind: 'text' }) => sendBackendLongLivedRun({
+      runId: run.runId, params: { message: `Work on ${localInputId}`, delivery: 'prompt',
+        localInputId, resultContract }, runs, controllers,
+      budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 2,
+      finishRun: async (runId, next, toolResult) => { await finishExecutionRun({ runId, next, toolResult,
+        runs, controllers, budgetRegistry: null, parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
+        enqueueMarkerWrite: async () => {}, terminalMarkerWritePromises: new Map() }); },
+      sendAcp: async () => {}, parentProvider: 'daemon.executionRuns', streamedTranscriptSession: null,
+      writeActivityMarker: async () => {},
+      onPublicStateUpdated: () => {
+        const turn = runs.get(run.runId)?.inputTurns?.last;
+        if (turn?.state === 'failed' && turn.inputIds.includes('B')) {
+          firstFailureObservation ??= observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'B', get });
+        }
+      },
     });
     try {
       expect(await send('A')).toEqual({ ok: true });
       await vi.waitFor(() => expect(runs.get(run.runId)?.inputTurns?.last?.state).toBe('completed'));
       expect(await observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'A', get }))
         .toEqual({ kind: 'completed', result: '' });
+      expect(await send('invalid-result', { kind: 'json', schema: { type: 'object' } })).toEqual({ ok: true });
+      await vi.waitFor(() => expect(runs.get(run.runId)?.inputTurns?.last).toMatchObject({
+        inputIds: ['invalid-result'], state: 'failed',
+      }));
+      expect((await get()).run.status).toBe('running');
+      await expect(observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'invalid-result', get }))
+        .resolves.toMatchObject({ kind: 'failed', code: 'invalid_output', message: expect.stringContaining('not_json') });
       expect(await send('B')).toEqual({ ok: true });
       await vi.waitFor(() => expect(runs.get(run.runId)?.status).toBe('failed'));
-      expect(await firstFailureObservation)
-        .toEqual({ kind: 'failed', code: 'claude_authentication_failed', message: 'OAuth token revoked' });
+      const expectedNativeFailure = { kind: 'failed', code: 'claude_authentication_failed',
+        message: 'Authentication required', runtimeIssueV1: { failureCause: nativeFailureCause } };
+      expect(await firstFailureObservation).toMatchObject(expectedNativeFailure);
       expect((await get()).run.inputTurns?.last).toMatchObject({ inputIds: ['B'], state: 'failed' });
       expect(await observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'B', get }))
-        .toEqual({ kind: 'failed', code: 'claude_authentication_failed', message: 'OAuth token revoked' });
+        .toMatchObject(expectedNativeFailure);
       expect(await observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'A', get }))
         .toEqual({ kind: 'outcome_uncertain', code: 'execution_run_input_not_observed' });
 
@@ -562,24 +643,6 @@ describe('Workflow detached Execution Run step execution', () => {
       expect(retired?.progress.reason).not.toHaveProperty('message');
     } finally { await runtime.dispose(); }
   });
-  it('sends the exact workflow input identity and execution-owned result contract', async () => {
-    const send = vi.fn(async () => ({ ok: true as const }));
-    await expect(sendWorkflowDetachedExecutionRunInput({
-      runId: 'run-1',
-      text: 'Do the work',
-      localInputId: 'workflow-input-1',
-      resultContract: { kind: 'decision', decisions: ['continue', 'stop'] },
-      send,
-    })).resolves.toEqual({ ok: true });
-    expect(send).toHaveBeenCalledWith({
-      runId: 'run-1',
-      message: 'Do the work',
-      delivery: 'prompt',
-      localInputId: 'workflow-input-1',
-      resultContract: { kind: 'decision', decisions: ['continue', 'stop'] },
-    });
-  });
-
   it('rejoins only the exact input turn and returns its typed result', async () => {
     const get = vi.fn(async () => ({
       run: {

@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
 
 import { describe, expect, it } from "vitest";
 
-import { createOutboundFetch, createOutboundIdentityFetch, type OutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
+import { createOutboundFetch, createOutboundIdentityFetch, probeOutboundTcp, type OutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
 import {
     OutboundIdentityEndpointError,
     type OutboundAddressPolicy,
@@ -120,6 +120,37 @@ async function denial(
 }
 
 describe("outbound identity endpoint policy: shared/cloud denials", () => {
+    it("allows plaintext HTTP status probes without reading the body or following redirects", async () => {
+        await withIssuer(async (issuer) => {
+            issuer.setHandler((_request, reply) => {
+                reply.writeHead(302, { location: "http://169.254.169.254/", "content-length": "10" });
+                reply.flushHeaders();
+            });
+            await withFetch(createOutboundFetch({
+                policy: policy({ kind: "deploymentConfigured" }, { allowLoopbackHttp: true }),
+                statusOnly: true,
+            }), async (outbound) => {
+                const result = await outbound.fetch(`http://127.0.0.1:${issuer.port}/monitor`);
+                expect(result.status).toBe(302);
+                expect(result.headers.get("location")).toBeNull();
+                expect(await result.text()).toBe("");
+                expect(issuer.observed.map(({ path }) => path)).toEqual(["/monitor"]);
+            });
+        }, { secure: false });
+    });
+
+    it.each(["169.254.169.254", "10.0.0.1"])("refuses a non-public monitor destination over HTTP and TCP (%s)", async (host) => {
+        const publicPolicy = {
+            ...policy({ kind: "publicOnly" }),
+            allowPublicHttp: true,
+        } as const;
+        await withFetch(createOutboundFetch({ policy: publicPolicy, statusOnly: true }), async (outbound) => {
+            expect((await denial(outbound, `http://${host}/monitor`)).code).toBe("outbound_address_forbidden");
+        });
+        await expect(probeOutboundTcp({ host, port: 80, signal: new AbortController().signal }))
+            .rejects.toMatchObject({ code: "outbound_address_forbidden" });
+    });
+
     it("lets public-data consumers reuse peer-pinned transport without identity-specific body or deadline bounds", async () => {
         await withIssuer(async (issuer) => {
             const body = "x".repeat(1024 * 1024 + 1);

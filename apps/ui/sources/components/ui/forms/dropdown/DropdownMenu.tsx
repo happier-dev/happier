@@ -1,16 +1,18 @@
 import * as React from 'react';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { Platform, View, ViewStyle, StyleProp, TextStyle, type AccessibilityState, type LayoutChangeEvent } from 'react-native';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { Popover, type PopoverAnchor, type PopoverPlacement } from '@/components/ui/popover';
+import { Popover, type PopoverAnchor, type PopoverPlacement, type PopoverRenderProps } from '@/components/ui/popover';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/overlays/FloatingOverlay';
 import { t } from '@/text';
 import type { SelectableRowVariant } from '@/components/ui/lists/SelectableRow';
 import { SelectableMenuResults, type SelectableMenuResultsHandle } from '@/components/ui/forms/dropdown/SelectableMenuResults';
-import type { SelectableMenuCategoryDecorations, SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
+import type { MenuItemSource, SelectableMenuItemSource, SelectableMenuCategoryDecorations, SelectableMenuItem, SelectableMenuSegments, SelectableMenuSwatch } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { useSelectableMenu, CREATE_ITEM_ID } from '@/components/ui/forms/dropdown/useSelectableMenu';
+import { openedFromKeyboard } from '@/components/ui/forms/dropdown/dropdownKeyboardOpen';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { useListPresentation } from '@/components/ui/lists/listPresentation';
 import { useResolvedItemDensity } from '@/components/ui/lists/useResolvedItemDensity';
@@ -19,21 +21,49 @@ import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
+import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { Typography } from '@/constants/Typography';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { iconMatchedSpinnerSize } from '@happier-dev/plugin-ui/presentation';
+import { handleSubmenuBackKey, SUBMENU_POPOVER_GAP_PX, useSubmenuHoverIntent } from '@/components/ui/forms/dropdown/useSubmenuHoverIntent';
 
 const DROPDOWN_ACTION_FRAME_FALLBACK_MS = 100;
 
 
+
 /** A menu that is not tied to its trigger's width reads as a menu, not a sheet: this is its widest. */
 export const DROPDOWN_MENU_MAX_WIDTH_PX = 320;
+/**
+ * A menu that hangs from a chip or button stands this far from it (WF-ACCEPT-1118B item 9, as the filter chip's own
+ * chooser does); a field's menu, matched to the field's width, hangs flush from the field.
+ */
+const DROPDOWN_MENU_TRIGGER_GAP_PX = 6;
+/**
+ * A field's menu whose rows explain themselves (a subtitle under each choice) needs room to read them: a narrow
+ * field hangs it at least this wide, from the edge facing the room (lab machine-sandboxes-1115 F1, 440).
+ */
+export const DESCRIBED_FIELD_MENU_MIN_WIDTH_PX = 440;
+/** A subtitle this short is a fact, not an explanation: it fits a field-width menu row on one line. */
+const SHORT_FIELD_MENU_SUBTITLE_CHARS = 36;
+/**
+ * A field's menu whose rows end in a state ("Connected", "Signed out") or that closes with a note reads a name, its
+ * state and that note on one line each: a narrow field hangs it at least this wide (lab machine-pick-1204 o-2acc, 300).
+ * On a phone it is the screen-wide panel instead of the field's width.
+ */
+export const STATED_FIELD_MENU_MIN_WIDTH_PX = 300;
 
 export type DropdownMenuItem = Readonly<{
     id: string;
     testID?: string;
     title: string;
     subtitle?: string;
+    /** The subtitle's line clamp: a one-line preview rather than a description that wraps. */
+    subtitleLines?: number;
     accessibilityLabel?: string;
     category?: string;
     icon?: React.ReactNode;
@@ -45,17 +75,54 @@ export type DropdownMenuItem = Readonly<{
     destructive?: boolean;
     /** Current choice state, independent of keyboard highlight. */
     checked?: boolean;
+    /** The empty trigger's placeholder ("Choose a branch"). Only actual choices appear in the menu. */
+    prompt?: boolean;
+    /**
+     * One of several independent on/off choices (a menu's filters): a box that checks, announced as a checkbox,
+     * so siblings that are on together never read as one radio choice.
+     */
+    multiSelect?: boolean;
     submenu?: DropdownMenuSubmenu;
+    /** The row opens more than itself (a chooser's sheet) without a submenu: it takes the submenu row's own "›". */
+    opensMore?: boolean;
+    /** Present the item as a round colour choice instead of a text row (`title` stays its label). */
+    swatch?: SelectableMenuSwatch;
+    /**
+     * 2–4 short choices of one setting as one segmented row (Lines 1 · 2 · 3), `title` naming it: choosing a segment
+     * calls `onSelect` with the segment's id and leaves the menu open.
+     */
+    segments?: SelectableMenuSegments;
+    /**
+     * The item finishes its own work before the menu closes (it loads something first): selecting it
+     * leaves this menu and its parents open; the owner closes them when it is ready.
+     */
+    keepMenuOpen?: boolean;
+    /** The item's work is under way: its trailing slot shows the app's activity spinner. */
+    loading?: boolean;
 }>;
+
+export type DropdownMenuSelection = Readonly<{ anchor: PopoverAnchor }>;
+
+export type DropdownMenuFooterNote = Readonly<{ icon: React.ComponentProps<typeof Icon>['name']; text: string; testID?: string }>;
 
 export type DropdownMenuSubmenu = Readonly<{
     items: ReadonlyArray<DropdownMenuItem>;
+    readChoices?: () => ReadonlyArray<DropdownMenuItem>;
+    /**
+     * Content instead of items (a filter editor beside its row): drawn in the submenu's own surface. Choices
+     * inside it leave the submenu open; Escape, Left and the pointer leaving return to the menu.
+     */
+    renderContent?: (layout: PopoverRenderProps) => React.ReactNode;
+    /** `none`: the content carries its own header, so a phone sheet's band shows only its Back. */
+    sheetHeader?: 'none';
     placement?: PopoverPlacement;
     search?: boolean;
     searchPlaceholder?: string;
     emptyLabel?: string | null;
     maxHeightCap?: number;
     maxWidthCap?: number;
+    /** Intent signal: the submenu is opening (preload what its items will need). Hover may repeat it. */
+    onOpen?: () => void;
     /** Draw this submenu's category titles (a chooser titled by what it acts on), whatever its parent does. */
     showCategoryTitles?: boolean;
     /** Draw a hairline between this submenu's groups ("Sections" | New section…, Back to project). */
@@ -123,7 +190,14 @@ export type DropdownMenuItemTriggerConfig = Readonly<{
 export type DropdownMenuProps = Readonly<{
     testID?: string;
     header?: React.ReactNode;
-    footer?: React.ReactNode;
+    footer?: React.ReactNode | ((selection: DropdownMenuSelection) => React.ReactNode);
+    /**
+     * One quiet line under the rows (where an account's key stays), set on the rows' own columns: its glyph in the
+     * row-glyph column, its words just before the row titles, with the rows' own inset around it.
+     */
+    footerNote?: DropdownMenuFooterNote;
+    /** Replace rows with a domain chooser inside this menu's existing overlay and dismissal lifecycle. */
+    renderContent?: (layout: PopoverRenderProps) => React.ReactNode;
     /**
      * The trigger element.
      * Prefer the render-prop form so DropdownMenu can provide a consistent `toggle()` helper.
@@ -147,7 +221,13 @@ export type DropdownMenuProps = Readonly<{
     onOpenChange: (next: boolean) => void;
 
     items: ReadonlyArray<DropdownMenuItem>;
-    onSelect: (itemId: string) => void;
+    /** A large admitted inventory supplies lightweight metadata and materializes only demanded rows. */
+    itemSource?: MenuItemSource<DropdownMenuItem>;
+    /**
+     * `selection.anchor` is what the menu hung from (its trigger, or `popoverAnchor`): an item that opens a
+     * surface (Share…) hangs that surface from the same control once the menu has closed.
+     */
+    onSelect: (itemId: string, selection?: DropdownMenuSelection) => void;
     /** Destination row decoration defers web activation until press, leaving mouse-down available for dragging. */
     wrapItem?: (item: SelectableMenuItem, content: React.ReactNode) => React.ReactNode;
     /** When false, selecting an item does not close the popover (useful for multi-select menus). */
@@ -168,7 +248,10 @@ export type DropdownMenuProps = Readonly<{
     /** When true, shows a search field and enables keyboard navigation on web. */
     search?: boolean;
     searchPlaceholder?: string;
-    emptyLabel?: string | null;
+    /** Optional directory-owned query; ordinary menus retain their local search. */
+    searchControl?: Parameters<typeof useSelectableMenu>[0]['searchControl'];
+    /** What an empty menu says: a sentence, or a composed empty state; `null` draws nothing. */
+    emptyLabel?: React.ReactNode;
     placement?: PopoverPlacement;
     /** Gap between the trigger and the menu (default 0 for dropdown feel). */
     gap?: number;
@@ -178,10 +261,18 @@ export type DropdownMenuProps = Readonly<{
     matchTriggerWidth?: boolean;
     popoverBoundaryRef?: React.RefObject<any> | null;
     /**
+     * The drawn field box of a page field select whose trigger the caller draws itself (`trigger`): its choices hang
+     * from that box at its width, as an `itemTrigger` page field's do, on every screen.
+     */
+    fieldAnchorRef?: React.RefObject<View | null>;
+    /**
      * Optional: anchor the popover to an external ref instead of the internal trigger host.
      * Useful for context menus that open from right-click/long-press on a row.
      */
     popoverAnchorRef?: React.RefObject<any> | null;
+    /** A public trigger can own its focus target independently of the measurable anchor. */
+    popoverFocusReturnRef?: React.RefObject<unknown>;
+    popoverFollowScrollRef?: React.RefObject<unknown>;
     /**
      * Optional measured anchor supplied directly to Popover. Rect anchors are useful for menus
      * opened from a press inside a much larger or partially clipped trigger.
@@ -193,14 +284,30 @@ export type DropdownMenuProps = Readonly<{
      * Set to 'body' to allow menus to escape overflow-clipped modals.
      */
     popoverPortalWebTarget?: 'body' | 'modal' | 'boundary';
-    /** On a phone, present the menu as the shared bottom sheet (named by `popoverAccessibilityLabel`). */
-    popoverPhonePresentation?: 'sheet';
+    /**
+     * See `Popover.phonePresentation`: `sheet` makes a form-like menu (its own footer) the shared bottom sheet
+     * on a phone, named by `popoverAccessibilityLabel`; otherwise every menu is the phone `panel`, and its
+     * submenus push inside it. `anchored` keeps a short menu floating from its trigger on a phone, even inside
+     * another panel, instead of replacing that panel's content (the model picker's source menu, owner 2026-11-18).
+     */
+    popoverPhonePresentation?: 'sheet' | 'panel' | 'anchored';
     popoverAccessibilityLabel?: string;
     /** The phone sheet's line under its title. */
     popoverSheetSubtitle?: string;
+    /** The existing phone-sheet owner pins this below its scrolling menu rows. */
+    popoverSheetFooter?: React.ReactNode;
+    /** See `Popover.sheetHeader`. */
+    popoverSheetHeader?: 'band' | 'none';
     overlayStyle?: ViewStyle;
+    /** Optional layout constraint for the internal trigger anchor wrapper (for example `maxWidth: '100%', flexShrink: 1, minWidth: 0` in a flex-row). */
+    triggerWrapperStyle?: StyleProp<ViewStyle>;
     /** When true, category titles like "General" are rendered (default false). */
     showCategoryTitles?: boolean;
+    /**
+     * Titles for some category keys ("Pinned"); the other keys stay untitled sections. Giving it draws those
+     * titles without turning every key into a heading.
+     */
+    categoryTitles?: Readonly<Record<string, string>>;
     /** Draw a hairline between untitled categories (choices, then operations). */
     separateCategories?: boolean;
     /** Per titled category (keyed by its title): an identity mark beside the title and one quiet note under its rows. */
@@ -248,25 +355,44 @@ export type DropdownMenuProps = Readonly<{
      * When omitted, a simple string label is used.
      */
     createItemDisplay?: ((query: string) => DropdownMenuCreateItemDisplay) | null;
+    /** Set by a parent menu on its submenu: keyboard Left from the submenu returns to the parent. */
+    onKeyboardBack?: () => void;
+    /** Set by a parent menu on its submenu: the pointer entered or left this submenu's surface. */
+    onSurfacePointerChange?: (inside: boolean, event: unknown) => void;
 }>;
 
 type DropdownTriggerAccessibilityProps = Readonly<{
+    accessibilityRole?: unknown;
+    role?: unknown;
     expanded?: boolean;
     accessibilityState?: AccessibilityState;
     'aria-expanded'?: boolean;
 }>;
 
-/** A sheet titled by `title` drops the category heading that only repeats it; the category's rows stay. */
-export function untitleSheetCategories<Category extends Readonly<{ title: string }>>(
+/**
+ * A sheet titled by `title` drops the category heading that only repeats it; the category's rows stay.
+ * Only while no titled group is drawn above it: after one, the heading is what keeps its rows out of that group.
+ */
+export function untitleSheetCategories<Category extends Readonly<{ title: string; items?: readonly unknown[] }>>(
     categories: readonly Category[],
     title: string | undefined,
 ): readonly Category[] {
     if (!title) return categories;
-    return categories.map((category) => (category.title === title ? { ...category, title: '' } : category));
+    let titledAbove = false;
+    return categories.map((category) => {
+        const drawn = category.items === undefined || category.items.length > 0;
+        if (category.title === title && !titledAbove) return { ...category, title: '' };
+        if (drawn && category.title.trim().length > 0) titledAbove = true;
+        return category;
+    });
 }
 
 function withExpandedTriggerState(trigger: React.ReactNode, open: boolean): React.ReactNode {
     if (!React.isValidElement<DropdownTriggerAccessibilityProps>(trigger)) return trigger;
+    // A role-less layout box around the real control (a header holding a grip and a ⋯) is not the
+    // control: aria-expanded on it is never announced (axe aria-allowed-attr). The control inside
+    // carries its own expanded state.
+    if (trigger.type === View && trigger.props.accessibilityRole == null && trigger.props.role == null) return trigger;
 
     if (typeof trigger.type === 'string' && trigger.type === trigger.type.toLowerCase()) {
         return React.cloneElement(trigger, { 'aria-expanded': open });
@@ -282,32 +408,88 @@ function withExpandedTriggerState(trigger: React.ReactNode, open: boolean): Reac
     });
 }
 
+const NO_SELECTABLE_ITEMS: ReadonlyArray<SelectableMenuItem> = Object.freeze([]);
+const TRIGGER_WRAPPER_STYLE: ViewStyle = { position: 'relative' };
+
+/** A content submenu's surface: Left from inside it returns to its row (`handleSubmenuBackKey`). */
+function renderSubmenuContent(
+    render: (layout: PopoverRenderProps) => React.ReactNode,
+    back: () => void,
+): (layout: PopoverRenderProps) => React.ReactNode {
+    return (layout) => (
+        <View
+            testID="dropdown-submenu-content"
+            // react-native-web forwards key events on a View; RN's ViewProps does not declare them.
+            {...{ onKeyDown: (event: unknown) => { handleSubmenuBackKey(event, back); } }}
+        >
+            {render(layout)}
+        </View>
+    );
+}
+/** In a sheet a row's submenu opens by press only (hover would push it under the pointer). */
+const IGNORE_SHEET_HOVER = () => {};
+
 export function DropdownMenu(props: DropdownMenuProps) {
     const { theme } = useUnistyles();
+    // Keycaps name a key: with no hardware keyboard they only take width from the row.
+    const hasHardwareKeyboard = useHardwareKeyboard();
     const reducedMotion = useReducedMotionPreference();
     const anchorRef = React.useRef<View>(null);
-    const resolvedAnchorRef = props.popoverAnchorRef ?? anchorRef;
+    // Configuration selects keep one bordered field treatment at every width. Item's measured
+    // adaptive layout moves the field below the label when the row has no room beside it.
+    // Menus, sheets and grouped lists retain their grouped trigger.
+    const isPagePresentation = useListPresentation() === 'page';
+    const pageTrigger = isPagePresentation ? 'field' : null;
+    // A page field's choices hang from the drawn field box at its width, not from the whole row around it.
+    const fieldBoxRef = React.useRef<View>(null);
+    // A page field's choices hang below their drawn field box at its width on every screen; on a phone too, where the
+    // screen-wide panel opening upward covered the field's own label (lab dt12-cf-accountp; R3 D2). A caller that names
+    // a phone presentation keeps it.
+    const phone = useDeviceType() === 'phone';
+    const fieldAnchored = (Boolean(props.itemTrigger) && pageTrigger === 'field' || Boolean(props.fieldAnchorRef)) && !props.popoverAnchor;
+    const phoneField = fieldAnchored && phone && props.popoverPhonePresentation === undefined;
+    const menuItems = props.itemSource?.items ?? props.items;
+    // Rows that end in a state, or a closing note, need room to read on one line (STATED_FIELD_MENU_MIN_WIDTH_PX).
+    const statedFieldMenu = fieldAnchored && (props.footerNote !== undefined || menuItems.some((item) => item.rightElement !== undefined));
+    const resolvedAnchorRef = props.popoverAnchorRef ?? (fieldAnchored ? props.fieldAnchorRef ?? fieldBoxRef : anchorRef);
+    const selection = React.useMemo<DropdownMenuSelection>(() => ({ anchor: props.popoverAnchor ?? { kind: 'view', ref: resolvedAnchorRef } }),
+        [props.popoverAnchor, resolvedAnchorRef]);
+    const submenuAnchorsRef = React.useRef(new Map<string, React.RefObject<unknown>>());
     const [activeSubmenu, setActiveSubmenu] = React.useState<{
         itemId: string;
         anchorRef: React.RefObject<unknown>;
     } | null>(null);
+    // On a phone every menu is the anchored panel (owner R2): above or below its trigger, spanning the screen
+    // less its gutters, with submenus pushing inside it. A desktop width or a side placement left a plain menu
+    // narrow, or at the top of the screen beside a trigger near the bottom (NATIVE-SWEEP L10).
+    // `anchored` is the plain anchored popover path, which leaves `Popover` without a phone presentation.
+    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField && !statedFieldMenu ? 'anchored' : 'panel');
+    const phonePresentation = requestedPhonePresentation === 'anchored' ? undefined : requestedPhonePresentation;
+    const findMenuItem = React.useCallback((id: string) => {
+        if (!props.itemSource) return menuItems.find((item) => item.id === id);
+        const index = props.itemSource.indexById.get(id);
+        return index === undefined ? undefined : props.itemSource.getItem(index);
+    }, [menuItems, props.itemSource]);
 
     const rowVariant: SelectableRowVariant = props.variant ?? 'slim';
     const resolvedTriggerDensity = useResolvedItemDensity(props.itemTrigger?.itemProps?.density);
     const createItemDisplay = props.createItemDisplay ?? null;
     const matchTriggerWidth = props.matchTriggerWidth ?? true;
     const maxWidthCap = props.maxWidthCap ?? (matchTriggerWidth ? 1024 : DROPDOWN_MENU_MAX_WIDTH_PX);
+    // Only rows that explain themselves need the wider menu; a short fact under a choice (an email, "Deployed Nov 29")
+    // reads at the field's own width, hanging flush from it (DESIGN-ACCEPT-WIZARD-1201 #10/#11).
+    const describedFieldMenu = matchTriggerWidth && menuItems.some((item) => !item.prompt
+        && typeof item.subtitle === 'string' && item.subtitle.length > SHORT_FIELD_MENU_SUBTITLE_CHARS);
     // A menu is as tall as its content and the window allow (the Popover clamps to the room on its
     // side); it never cuts a list off at a fixed height. A caller's explicit cap still wins.
     const { height: windowHeight } = usePresentationWindowDimensions();
     const maxHeightCap = props.maxHeightCap ?? windowHeight;
     const placementMinSpace = props.maxHeightCap ?? POPOVER_PREFERRED_ROOM_PX;
-    const emptyLabel = props.emptyLabel === undefined ? t('common.noMatches') : props.emptyLabel;
     const contentPadding = rowVariant === 'slim' ? 12 : 16;
     const resultsPaddingBottom = typeof props.resultsPaddingBottom === 'number'
         ? props.resultsPaddingBottom
         : (props.search ? contentPadding : 0);
-    const requestedPlacement = props.placement ?? 'auto-vertical';
+    const requestedPlacement = props.placement ?? (phoneField ? 'bottom' : 'auto-vertical');
     const edgePadding = React.useMemo(() => {
         // Popover `edgePadding` is implemented as container padding (transparent background).
         // For left/right menus this creates visible empty space above/below the overlay, which looks
@@ -320,35 +502,80 @@ export function DropdownMenu(props: DropdownMenuProps) {
         return { vertical: 8, horizontal: 8 } as const;
     }, [matchTriggerWidth, props.connectToTrigger, requestedPlacement]);
 
-    const selectableItems = React.useMemo((): SelectableMenuItem[] => {
-        return props.items.map((item) => {
-            const hasSubmenu = Boolean(item.submenu && item.submenu.items.length > 0);
+    // A select (an item trigger naming a value) checks its current value as the one choice among its rows, searched or
+    // not. An empty value is a choice too when a row stands for it (an explicit "None"); otherwise it means nothing is chosen.
+    const selectedId = typeof props.selectedId === 'string' ? props.selectedId.trim() : null;
+    const currentRow = selectedId === null ? undefined : findMenuItem(selectedId);
+    const selectCheckedId = props.itemTrigger && selectedId !== null && !currentRow?.prompt && (selectedId !== '' || currentRow)
+        ? selectedId : null;
+    const triggerPrompt = props.itemTrigger
+        ? currentRow?.prompt ? currentRow : !selectedId && !currentRow ? menuItems.find(item => item.prompt) : undefined
+        : undefined;
+    const toSelectableItem = (item: DropdownMenuItem): SelectableMenuItem => {
+            // A submenu with no rows still opens when it says why (its empty line) or loads them on open.
+            const hasSubmenu = Boolean(item.submenu && (item.submenu.items.length > 0 || item.submenu.readChoices || item.submenu.renderContent
+                || item.submenu.emptyLabel || item.submenu.onOpen));
             return {
                 id: item.id,
                 testID: item.testID,
                 title: item.title,
                 subtitle: item.subtitle,
+                ...(item.subtitleLines !== undefined ? { rowSubtitleLines: item.subtitleLines } : {}),
                 accessibilityLabel: item.accessibilityLabel,
                 category: item.category,
                 disabled: item.disabled,
-                checked: item.checked,
-                left: item.icon ?? null,
+                checked: item.checked ?? (selectCheckedId === null ? undefined : item.id === selectCheckedId),
+                multiSelect: item.multiSelect,
+                swatch: item.swatch,
+                segments: item.segments,
+                // A pending row with an icon draws its spinner in the icon's place, so the title and subtitle keep
+                // their width and nothing re-wraps while it works; a row without one takes it on the trailing edge.
+                left: item.loading && item.icon
+                    ? <ActivitySpinner size={iconMatchedSpinnerSize(16)} color={theme.colors.text.secondary} />
+                    : item.icon ?? null,
                 rowContainerStyle: item.rowContainerStyle,
-                ...(item.destructive ? { rowTitleStyle: { color: theme.colors.state.danger.foreground } } : {}),
-                right: item.rightElement
+                // A field's choices are values like the one its box shows: one line each, cut at the field's width.
+                ...(fieldAnchored ? { rowTitleLines: 1 } : {}),
+                ...(item.destructive ? { rowTitleStyle: { color: theme.colors.state.danger.textForeground } } : {}),
+                right: item.loading && !item.icon
+                    ? <ActivitySpinner size={iconMatchedSpinnerSize(16)} color={theme.colors.text.secondary} />
+                    : item.rightElement
                     ? item.rightElement
-                    : hasSubmenu
+                    : hasSubmenu || item.opensMore
                         ? <Icon name="caret-right" size={16} color={theme.colors.text.secondary} />
-                        : item.shortcut
+                        : item.shortcut && hasHardwareKeyboard
                             ? <KeyHint label={item.shortcut} />
                             : null,
                 hasSubmenu,
             };
-        });
-    }, [props.items, theme.colors.state.danger.foreground, theme.colors.text.secondary]);
+    };
+    // A shut menu is a trigger: its rows are built when it opens (a row menu per list row would otherwise
+    // build and group every row's items at rest). The trigger reads the raw items only for the selected one.
+    const selectableItems = React.useMemo(() => {
+        if (!props.open) return NO_SELECTABLE_ITEMS;
+        const items: SelectableMenuItem[] = [];
+        for (const item of menuItems) {
+            if (!item.prompt) items.push(toSelectableItem(item));
+        }
+        return items;
+    }, [fieldAnchored, hasHardwareKeyboard, menuItems, props.open, selectCheckedId, theme.colors.state.danger.textForeground, theme.colors.text.secondary]);
+    const itemSource = props.itemSource;
+    const sourceHasPrompts = selectableItems.length !== menuItems.length;
+    const selectableItemSource: SelectableMenuItemSource | undefined = props.open && itemSource ? {
+        items: selectableItems,
+        indexById: sourceHasPrompts ? new Map(selectableItems.map((item, index) => [item.id, index])) : itemSource.indexById,
+        getItem(index) {
+            const visibleItem = selectableItems[index];
+            if (!visibleItem) return undefined;
+            const sourceIndex = sourceHasPrompts ? itemSource.indexById.get(visibleItem.id) : index;
+            const item = sourceIndex === undefined ? undefined : itemSource.getItem(sourceIndex);
+            return item ? toSelectableItem(item) : undefined;
+        },
+    } : undefined;
 
     const closeOnSelect = props.closeOnSelect !== false;
     const onRequestClose = React.useCallback(() => props.onOpenChange(false), [props]);
+    const requestPopoverCloseRef = React.useRef<PopoverRenderProps['requestClose']>(onRequestClose);
     const schedule = React.useCallback((cb: () => void, fallbackDelayMs = 0) => {
         // Let the current press and any menu teardown finish before opening or committing.
         // Note: some runtimes can throttle or suppress `requestAnimationFrame` (background tabs,
@@ -390,58 +617,46 @@ export function DropdownMenu(props: DropdownMenuProps) {
         openMenu();
     }, [openMenu, props]);
 
-    const selectedItemForTrigger = React.useMemo((): DropdownMenuItem | null => {
-        const selectedId = typeof props.selectedId === 'string' ? props.selectedId.trim() : '';
-        if (!selectedId) return null;
-        const found = props.items.find((it) => it.id === selectedId) ?? null;
-        if (!found || found.disabled) return null;
-        return found;
-    }, [props.items, props.selectedId]);
+    const selectedItemForTrigger = selectedId && currentRow && !currentRow.disabled ? currentRow : null;
     const activeSubmenuItem = React.useMemo((): DropdownMenuItem | null => {
         if (!activeSubmenu) return null;
-        return props.items.find((item) => item.id === activeSubmenu.itemId) ?? null;
-    }, [activeSubmenu, props.items]);
+        return findMenuItem(activeSubmenu.itemId) ?? null;
+    }, [activeSubmenu, findMenuItem]);
+    const openSubmenu = props.open ? activeSubmenuItem?.submenu : undefined;
+    const activeSubmenuItems = React.useMemo(() => openSubmenu?.readChoices?.() ?? openSubmenu?.items,
+        [openSubmenu]);
     React.useEffect(() => {
         if (!props.open && activeSubmenu) {
             setActiveSubmenu(null);
         }
     }, [activeSubmenu, props.open]);
 
-    // Configuration selects keep one bordered field treatment at every width. Item's measured
-    // adaptive layout moves the field below the label when the row has no room beside it.
-    // Menus, sheets and grouped lists retain their grouped trigger.
-    const isPagePresentation = useListPresentation() === 'page';
-    const pageTrigger = isPagePresentation ? 'field' : null;
     const fieldInvalid = props.itemTrigger?.field?.invalid === true;
+    const itemTriggerTestId = props.itemTrigger ? (props.itemTrigger.itemProps?.testID ?? props.testID) : undefined;
+    const triggerWrapperTestId = props.itemTrigger && !props.itemTrigger.itemProps?.testID ? undefined : props.testID;
     const fieldColors = React.useMemo(
         () => (pageTrigger === 'field' ? resolveFieldBoxColors(theme, fieldInvalid ? 'invalid' : 'idle') : undefined),
         [fieldInvalid, pageTrigger, theme],
     );
     // A page field names whatever is stored, including an option that can no longer be chosen; only
     // an empty selection asks for a choice.
-    const pageSelectedItem = React.useMemo((): DropdownMenuItem | null => {
-        if (!pageTrigger) return null;
-        const selectedId = typeof props.selectedId === 'string' ? props.selectedId.trim() : '';
-        if (!selectedId) return null;
-        return props.items.find((it) => it.id === selectedId) ?? null;
-    }, [pageTrigger, props.items, props.selectedId]);
+    const pageSelectedItem = pageTrigger && selectedId ? currentRow : undefined;
     const triggerNode = React.useMemo(() => {
         if (props.itemTrigger) {
             const cfg = props.itemTrigger;
             const showSelectedDetail = cfg.showSelectedDetail !== false;
             const showSelectedSubtitle = cfg.showSelectedSubtitle !== false;
-            const formattedDetail = showSelectedDetail
-                ? (cfg.detailFormatter
-                    ? cfg.detailFormatter(selectedItemForTrigger)
-                    : (selectedItemForTrigger?.title ?? null))
+            const selectedOption = triggerPrompt ? null : selectedItemForTrigger;
+            const formattedDetail = !triggerPrompt && (showSelectedDetail || pageTrigger)
+                ? (cfg.detailFormatter ? cfg.detailFormatter(selectedOption) : selectedOption?.title ?? null)
                 : null;
             // A page field always shows the value; `showSelectedDetail: false` only means the grouped
             // row carries it in its description instead.
-            const detail = pageTrigger ? (formattedDetail || pageSelectedItem?.title || null) : formattedDetail;
+            const detail = pageTrigger && !triggerPrompt ? (formattedDetail || pageSelectedItem?.title || null) : formattedDetail;
             const resolvedSubtitle =
                 cfg.subtitleFormatter
-                    ? cfg.subtitleFormatter(selectedItemForTrigger)
-                    : (showSelectedSubtitle ? (selectedItemForTrigger?.subtitle ?? cfg.subtitle ?? null) : (cfg.subtitle ?? null));
+                    ? cfg.subtitleFormatter(selectedOption)
+                    : (showSelectedSubtitle ? (selectedOption?.subtitle ?? cfg.subtitle ?? null) : (cfg.subtitle ?? null));
             // The field shows the value, so a description that only restates it is dropped.
             const subtitle = pageTrigger && detail && resolvedSubtitle === detail ? null : resolvedSubtitle;
 
@@ -458,7 +673,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
                         chevronColor: theme.colors.text.secondary,
                         detailDensity: resolvedTriggerDensity,
                         field: fieldColors,
-                        placeholder: pageTrigger ? cfg.placeholder ?? t('common.choose') : undefined,
+                        boxRef: fieldAnchored ? fieldBoxRef : undefined,
+                        placeholder: triggerPrompt?.title ?? (pageTrigger ? cfg.placeholder ?? t('common.choose') : undefined),
                         placeholderColor: theme.colors.input.placeholder,
                         // A field its row places under the label spans the row, like every stacked control.
                         fieldSpan: cfg.itemProps?.accessoryLayout === 'stacked' ? 'row' : pageTrigger ? 'column' : 'content',
@@ -478,6 +694,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     showChevron={false}
                     selected={false}
                     {...(cfg.itemProps ?? {})}
+                    {...(itemTriggerTestId !== undefined ? { testID: itemTriggerTestId } : {})}
                     accessibilityExpanded={props.open}
                     webRole={cfg.itemProps?.webRole ?? 'button'}
                     density={resolvedTriggerDensity}
@@ -495,13 +712,13 @@ export function DropdownMenu(props: DropdownMenuProps) {
             }), props.open);
         }
         return withExpandedTriggerState(props.trigger, props.open);
-    }, [closeMenu, fieldColors, openMenu, pageSelectedItem, pageTrigger, props.itemTrigger, props.open, props.trigger, resolvedTriggerDensity, selectedItemForTrigger, theme.colors.input.placeholder, theme.colors.text.secondary, theme.colors.text.tertiary, toggle]);
+    }, [closeMenu, fieldAnchored, fieldColors, itemTriggerTestId, openMenu, pageSelectedItem, pageTrigger, props.itemTrigger, props.open, props.trigger, resolvedTriggerDensity, selectedItemForTrigger, theme.colors.input.placeholder, theme.colors.text.secondary, theme.colors.text.tertiary, toggle, triggerPrompt]);
 
     const resultsRef = React.useRef<SelectableMenuResultsHandle>(null);
-    // The highlighted row scrolls into view only once the user moves it (or when it is the menu's current choice):
+    // The highlighted row scrolls into view only when the keyboard moves it (or on opening its current choice):
     // a menu that opens on its first row stays at its top, so its first heading is never scrolled under the fade.
-    const [highlightMoved, setHighlightMoved] = React.useState(false);
-    React.useEffect(() => { if (!props.open) setHighlightMoved(false); }, [props.open]);
+    const [highlightOrigin, setHighlightOrigin] = React.useState<'opening' | 'keyboard' | 'pointer'>('opening');
+    React.useEffect(() => { if (!props.open) setHighlightOrigin('opening'); }, [props.open]);
     const searchable = props.search === true;
     // A searched menu keeps the height it opened at: narrowing to a few rows (or none) never shrinks the
     // overlay, so it neither jumps away from its trigger nor re-places itself while the person types.
@@ -512,25 +729,29 @@ export function DropdownMenu(props: DropdownMenuProps) {
         setResultsMinHeight((current) => (height > current ? height : current));
     }, []);
     const followKeyboardSelection = React.useCallback((index: number) => {
-        setHighlightMoved(true);
+        setHighlightOrigin('keyboard');
         if (!searchable) resultsRef.current?.focusItem(index);
     }, [searchable]);
     const {
         searchQuery,
         selectedIndex,
         filteredCategories,
+        allItems: filteredItems,
         inputRef,
         handleSearchChange,
         handleKeyPress,
         setSelectedIndex,
     } = useSelectableMenu({
         items: selectableItems,
+        itemSource: selectableItemSource,
         onRequestClose,
+        categoryTitles: props.categoryTitles,
         open: props.open,
         initialSelectedId: props.selectedId ?? null,
         onCreateItem: props.onCreateItem ?? null,
         allowEmptySelection: props.allowEmptySelection ?? false,
         enableTypeahead: props.search !== true,
+        searchControl: props.searchControl,
         onKeyboardSelectionChange: followKeyboardSelection,
         createItemFactory: createItemDisplay
             ? ((query) => {
@@ -552,31 +773,81 @@ export function DropdownMenu(props: DropdownMenuProps) {
             })
             : null,
     });
+    // An empty list says what is missing ("No labels yet"); a search that finds nothing says only that.
+    const emptyLabel = props.emptyLabel !== null && searchQuery.trim() !== '' ? t('common.noMatches')
+        : props.emptyLabel === undefined ? t('common.noMatches') : props.emptyLabel;
 
-    const highlightedId = filteredCategories.flatMap((category) => category.items)[selectedIndex]?.id ?? null;
+    // The menu's results keep one identity per filter result, so its row structure is rebuilt only when they change.
+    const sheetCategories = React.useMemo(
+        () => untitleSheetCategories(filteredCategories, props.popoverAccessibilityLabel),
+        [filteredCategories, props.popoverAccessibilityLabel],
+    );
+    const highlightedId = filteredItems[selectedIndex]?.id ?? null;
+    // A pointer open highlights no row until the person hovers or uses the keyboard: a resting highlight on the first
+    // row reads as a choice already made. A menu opened from the keyboard shows where the keys will move from.
+    const [highlightVisible, setHighlightVisible] = React.useState(false);
+    React.useLayoutEffect(() => {
+        if (!props.open) {
+            setHighlightVisible(false);
+            return;
+        }
+        if (Platform.OS === 'web' && openedFromKeyboard(typeof document === 'undefined' ? null : document.activeElement)) setHighlightVisible(true);
+    }, [props.open]);
+    const handleResultsSelectionChange = React.useCallback((index: number) => {
+        setHighlightVisible(true);
+        setHighlightOrigin('pointer');
+        setSelectedIndex(index);
+    }, [setSelectedIndex]);
+
     const resultScroll = useScrollRectIntoViewRegistry({
-        activeKey: highlightMoved || (highlightedId !== null && highlightedId === props.selectedId) ? highlightedId : null,
+        activeKey: highlightOrigin === 'keyboard' || (highlightOrigin === 'opening' && highlightedId !== null && highlightedId === props.selectedId) ? highlightedId : null,
         padding: theme.space.s8,
         animated: !reducedMotion,
+        // Revealed once per highlighted row: a long menu mounts rows as the person scrolls, and those layouts must
+        // not pull them back to a highlight they scrolled away from.
+        once: true,
     });
 
     const handleCreate = React.useCallback(() => {
         const query = searchQuery.trim();
         if (!query || !props.onCreateItem) return;
-        props.onOpenChange(false);
+        requestPopoverCloseRef.current('selection');
         schedule(() => props.onCreateItem?.(query), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [props, schedule, searchQuery]);
     const commitSelection = React.useCallback((itemId: string) => {
-        if (!closeOnSelect) {
-            props.onSelect(itemId);
+        if (!closeOnSelect || findMenuItem(itemId)?.keepMenuOpen) {
+            props.onSelect(itemId, selection);
             return;
         }
-        props.onOpenChange(false);
-        schedule(() => props.onSelect(itemId), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
-    }, [closeOnSelect, props, schedule]);
+        // Restore through the same owner as Escape, before the item's deferred action
+        // can deliberately move focus into its own dialog or pane.
+        requestPopoverCloseRef.current('selection');
+        schedule(() => props.onSelect(itemId, selection), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
+    }, [closeOnSelect, findMenuItem, props, schedule, selection]);
 
+    // Assigned once handleOpenSubmenu exists below; keyboard opening uses the pointer's own anchor.
+    const handleOpenSubmenuRef = React.useRef<(itemId: string, anchorRef: React.RefObject<unknown>) => void>(() => undefined);
+    const openSubmenuFromKeyboard = React.useCallback((itemId: string) => {
+        const anchorRef = submenuAnchorsRef.current.get(itemId);
+        if (anchorRef) handleOpenSubmenuRef.current(itemId, anchorRef);
+    }, []);
+    // Outside a swatch row, Right opens the highlighted submenu and Left returns to the parent menu.
+    const handleSubmenuCrossKey = React.useCallback((key: string): boolean => {
+        if (key === 'ArrowRight') {
+            const item = filteredItems[selectedIndex];
+            if (!item?.hasSubmenu || item.disabled) return false;
+            openSubmenuFromKeyboard(item.id);
+            return true;
+        }
+        if (key === 'ArrowLeft' && props.onKeyboardBack) {
+            props.onKeyboardBack();
+            return true;
+        }
+        return false;
+    }, [filteredItems, openSubmenuFromKeyboard, props.onKeyboardBack, selectedIndex]);
     const handleKeyDown = React.useCallback((e: any) => {
         if (Platform.OS !== 'web') return;
+        setHighlightVisible(true);
         const key = e?.nativeEvent?.key;
         if (typeof key !== 'string') return;
         // Search fields own ordinary typed text. An unsearched dropdown instead
@@ -587,16 +858,22 @@ export function DropdownMenu(props: DropdownMenuProps) {
                 handleCreate();
                 return;
             }
-            if (item.hasSubmenu) return;
+            if (item.hasSubmenu) {
+                openSubmenuFromKeyboard(item.id);
+                return;
+            }
+            // A segmented row is chosen in its own control (its arrows); the row itself names a setting, not a choice.
+            if (item.segments) return;
             commitSelection(item.id);
-        });
+        }) || (!props.search && handleSubmenuCrossKey(key));
         if (!handled) return;
         e.preventDefault?.();
         e.stopPropagation?.();
-    }, [commitSelection, handleCreate, handleKeyPress, props.search]);
+    }, [commitSelection, handleCreate, handleKeyPress, handleSubmenuCrossKey, openSubmenuFromKeyboard, props.search]);
     const handleOpenSubmenu = React.useCallback((itemId: string, itemAnchorRef: React.RefObject<unknown>) => {
-        const item = props.items.find((candidate) => candidate.id === itemId);
+        const item = findMenuItem(itemId);
         if (!item?.submenu || item.disabled) return;
+        item.submenu.onOpen?.();
         const openFromAnchor = () => {
             setActiveSubmenu({ itemId, anchorRef: itemAnchorRef });
         };
@@ -617,19 +894,43 @@ export function DropdownMenu(props: DropdownMenuProps) {
             setTimeout(() => retryWhenAnchorSettles(attempt + 1), 0);
         };
         retryWhenAnchorSettles(0);
-    }, [isSubmenuAnchorReady, props.items]);
+    }, [findMenuItem, isSubmenuAnchorReady]);
+    handleOpenSubmenuRef.current = handleOpenSubmenu;
+    const closeActiveSubmenu = React.useCallback(() => setActiveSubmenu(null), []);
+    const submenuHover = useSubmenuHoverIntent({
+        activeItemId: activeSubmenu?.itemId ?? null,
+        enabled: props.open,
+        closeSubmenu: closeActiveSubmenu,
+    });
+    // The pointer rests on a row: the shared hover intent opens its submenu after a dwell, or closes
+    // another open one after the grace period.
+    const handleHoverItem = React.useCallback((item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => {
+        const opensSubmenu = item.hasSubmenu === true && item.disabled !== true;
+        submenuHover.hoverItem(item.id, opensSubmenu ? () => handleOpenSubmenu(item.id, anchorRef) : null);
+    }, [handleOpenSubmenu, submenuHover]);
+    const handleSubmenuSurfacePointerChange = submenuHover.surfacePointerChange;
+
     const handlePressMenuItem = React.useCallback((item: SelectableMenuItem) => {
         if (item.id === CREATE_ITEM_ID) {
             handleCreate();
             return;
         }
         if (item.hasSubmenu) return;
+        // A segment of a segmented row: the setting changes in place, so the menu stays open to show it.
+        if (item.segments) {
+            props.onSelect(item.id, selection);
+            return;
+        }
         commitSelection(item.id);
-    }, [commitSelection, handleCreate]);
+    }, [commitSelection, handleCreate, props, selection]);
     const handleSubmenuSelect = React.useCallback((itemId: string) => {
+        if (activeSubmenuItems?.some((item) => item.id === itemId && item.keepMenuOpen)) {
+            props.onSelect(itemId, selection);
+            return;
+        }
         setActiveSubmenu(null);
         commitSelection(itemId);
-    }, [commitSelection]);
+    }, [activeSubmenuItems, commitSelection, props, selection]);
 
     const overlayArrowCfg = React.useMemo((): Omit<Exclude<FloatingOverlayArrow, boolean>, 'placement'> | null => {
         const arrow = props.overlayArrow;
@@ -645,10 +946,11 @@ export function DropdownMenu(props: DropdownMenuProps) {
             paddingBottom: rowVariant === 'slim' ? 4 : 8,
         }}>
             <CompactSearchField
+                menuSearch
                 inputRef={inputRef}
                 value={searchQuery}
                 onChangeText={handleSearchChange}
-                placeholder={props.searchPlaceholder ?? t('commandPalette.placeholder')}
+                placeholder={props.searchPlaceholder ?? t('common.search')}
                 onKeyPress={handleKeyDown}
             />
         </View>
@@ -657,22 +959,26 @@ export function DropdownMenu(props: DropdownMenuProps) {
     return (
         <View
             ref={anchorRef}
-            testID={props.testID}
+            testID={triggerWrapperTestId}
             // Ensure this wrapper exists in the native hierarchy so `measureInWindow` is reliable.
             // Without this, RN can "collapse" the View and measurement can return 0x0, causing
             // dropdowns to overlap their trigger (notably on iOS).
             collapsable={false}
-            style={{ position: 'relative' }}
+            style={props.triggerWrapperStyle ? [TRIGGER_WRAPPER_STYLE, props.triggerWrapperStyle] : TRIGGER_WRAPPER_STYLE}
         >
             {triggerNode}
             {props.open ? (
                 <Popover
                     open={props.open}
                     anchorRef={resolvedAnchorRef}
+                    focusReturnRef={props.popoverFocusReturnRef}
+                    followScrollRef={props.popoverFollowScrollRef}
                     anchor={props.popoverAnchor}
                     autoFocusOnOpen
                     placement={requestedPlacement}
-                    gap={props.gap ?? 0}
+                    // A phone field's choices stay below it and take the room there, never flipping over its label (R3 D2).
+                    {...(phoneField ? { flip: false } : {})}
+                    gap={props.gap ?? (matchTriggerWidth ? 0 : DROPDOWN_MENU_TRIGGER_GAP_PX)}
                     maxHeightCap={maxHeightCap}
                     placementMinSpace={placementMinSpace}
                     maxWidthCap={maxWidthCap}
@@ -681,21 +987,45 @@ export function DropdownMenu(props: DropdownMenuProps) {
                         web: props.popoverPortalWebTarget ? { target: props.popoverPortalWebTarget } : true,
                         native: true,
                         matchAnchorWidth: matchTriggerWidth,
-                        anchorAlign: props.popoverAnchorAlign,
+                        ...(describedFieldMenu ? { anchoredMinWidth: DESCRIBED_FIELD_MENU_MIN_WIDTH_PX }
+                            : statedFieldMenu ? { anchoredMinWidth: STATED_FIELD_MENU_MIN_WIDTH_PX } : {}),
+                        anchorAlign: props.popoverAnchorAlign ?? (describedFieldMenu || statedFieldMenu ? 'auto' : undefined),
                         anchorAlignVertical: props.popoverAnchorAlignVertical ?? 'start',
                     }}
                     boundaryRef={props.popoverBoundaryRef}
-                    phonePresentation={props.popoverPhonePresentation}
+                    phonePresentation={phonePresentation}
+                    sheetFooter={props.popoverSheetFooter}
                     accessibilityLabel={props.popoverAccessibilityLabel}
                     sheetSubtitle={props.popoverSheetSubtitle}
+                    sheetHeader={props.popoverSheetHeader}
                     onRequestClose={onRequestClose}
                 >
-                    {({ maxHeight, maxWidth, placement, presentation }) => (<>
+                    {({ maxHeight, maxWidth, placement, presentation, pushesSubmenus, requestClose }) => {
+                        requestPopoverCloseRef.current = requestClose;
+                        // A phone's menu pushes its submenus in place: no hover intent opens or closes them.
+                        const hoverIntent = presentation !== 'sheet' && pushesSubmenus !== true;
+                        return <>
+                        {/* Pointer presence on this surface drives submenu hover intent (web pointers only). */}
+                        <View
+                            collapsable={false}
+                            testID={props.onSurfacePointerChange ? 'dropdown-submenu-surface' : undefined}
+                            // A pushed submenu leaves only by Back, never by the pointer leaving its menu.
+                            onPointerEnter={hoverIntent && (Platform.OS === 'web' || props.onSurfacePointerChange) ? (event: unknown) => {
+                                props.onSurfacePointerChange?.(true, event);
+                            } : undefined}
+                            onPointerLeave={hoverIntent && (Platform.OS === 'web' || props.onSurfacePointerChange) ? (event: unknown) => {
+                                props.onSurfacePointerChange?.(false, event);
+                                // Leaving this menu for anywhere but its open submenu closes that submenu after the grace.
+                                submenuHover.scheduleClose(event);
+                            } : undefined}
+                        >
                         <FloatingOverlay
+                            themeSurface={{ surface: 'menu', part: 'root' }}
                             // The search field stays pinned above the scrolling results, so a long list scrolled to
                             // its current choice never carries the field out of view.
                             header={props.header || props.search ? <>{props.header}{searchField}</> : undefined}
-                            footer={props.footer}
+                            footer={props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
+                                : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
                             maxHeight={maxHeight}
                             edgeFades={{ top: true, bottom: true }}
                             edgeIndicators={{ size: 14, opacity: 0.35 }}
@@ -724,46 +1054,51 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                 props.overlayStyle ?? null,
                             ]}
                         >
-                            <View
+                            {props.renderContent ? props.renderContent({ maxHeight, maxWidth, placement, presentation, requestClose }) : <View
                                 onLayout={searchable ? onResultsLayout : undefined}
                                 style={{ paddingBottom: resultsPaddingBottom, minHeight: searchable ? resultsMinHeight : undefined }}
                             >
                                 <SelectableMenuResults
                                     ref={resultsRef}
+                                    itemSource={selectableItemSource}
                                     wrapItem={props.wrapItem}
                                     // A sheet is titled already: a category that repeats its title is not drawn twice.
-                                    categories={presentation === 'sheet'
-                                        ? untitleSheetCategories(filteredCategories, props.popoverAccessibilityLabel)
-                                        : filteredCategories}
+                                    categories={presentation === 'sheet' ? sheetCategories : filteredCategories}
                                     selectedIndex={selectedIndex}
-                                    onSelectionChange={setSelectedIndex}
+                                    onSelectionChange={handleResultsSelectionChange}
+                                    highlightVisible={highlightVisible}
                                     onPressItem={(item) => {
                                         handlePressMenuItem(item);
                                     }}
                                     onOpenSubmenu={handleOpenSubmenu}
+                                    onHoverItem={hoverIntent ? handleHoverItem : IGNORE_SHEET_HOVER}
                                     rowVariant={rowVariant}
                                     emptyLabel={emptyLabel}
-                                    showCategoryTitles={props.showCategoryTitles ?? false}
+                                    showCategoryTitles={props.showCategoryTitles ?? props.categoryTitles !== undefined}
                                     separateCategories={props.separateCategories}
                                     categoryDecorations={props.categoryDecorations}
                                     rowKind={props.rowKind}
                                     itemProps={props.itemRowProps}
                                     registerItemLayout={resultScroll.registerItemLayout}
+                                    viewport={resultScroll.viewport}
+                                    initialViewportHeight={maxHeight}
                                     onKeyDown={handleKeyDown}
+                                    submenuAnchorRegistry={submenuAnchorsRef.current}
                                 />
-                            </View>
+                            </View>}
                         </FloatingOverlay>
+                        </View>
                         {activeSubmenu && activeSubmenuItem?.submenu ? (
                             <DropdownMenu
                                 open={true}
                                 onOpenChange={(next) => {
                                     if (!next) setActiveSubmenu(null);
                                 }}
-                                items={activeSubmenuItem.submenu.items}
+                                items={activeSubmenuItems ?? activeSubmenuItem.submenu.items}
                                 onSelect={handleSubmenuSelect}
                                 trigger={null}
                                 placement={activeSubmenuItem.submenu.placement ?? 'auto-horizontal'}
-                                gap={4}
+                                gap={SUBMENU_POPOVER_GAP_PX}
                                 maxHeightCap={activeSubmenuItem.submenu.maxHeightCap ?? props.maxHeightCap}
                                 maxWidthCap={activeSubmenuItem.submenu.maxWidthCap ?? props.maxWidthCap}
                                 matchTriggerWidth={false}
@@ -778,14 +1113,45 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                 showCategoryTitles={activeSubmenuItem.submenu.showCategoryTitles ?? props.showCategoryTitles}
                                 separateCategories={activeSubmenuItem.submenu.separateCategories ?? props.separateCategories}
                                 allowEmptySelection={props.allowEmptySelection}
-                                // A menu that is a sheet on a phone opens its submenus as sheets too.
-                                popoverPhonePresentation={props.popoverPhonePresentation}
+                                // On a phone a submenu pushes inside its menu (`phoneSheetPush`).
+                                popoverPhonePresentation="panel"
                                 popoverAccessibilityLabel={activeSubmenuItem.submenu.title ?? activeSubmenuItem.title}
+                                {...(activeSubmenuItem.submenu.sheetHeader ? { popoverSheetHeader: activeSubmenuItem.submenu.sheetHeader } : {})}
+                                {...(activeSubmenuItem.submenu.renderContent ? {
+                                    renderContent: renderSubmenuContent(activeSubmenuItem.submenu.renderContent, () => setActiveSubmenu(null)),
+                                } : {})}
+                                onKeyboardBack={() => setActiveSubmenu(null)}
+                                onSurfacePointerChange={handleSubmenuSurfacePointerChange}
                             />
                         ) : null}
-                    </>)}
+                    </>;
+                    }}
                 </Popover>
             ) : null}
+        </View>
+    );
+}
+
+/** The note's glyph centres on its first line. */
+const NOTE_GLYPH_LINE = Typography.variant('meta');
+
+/** A menu's closing note on its rows' columns (`footerNote`). */
+function DropdownMenuFooterNoteLine(props: Readonly<{ note: DropdownMenuFooterNote }>) {
+    const { theme } = useUnistyles();
+    return (
+        <View testID={props.note.testID} style={{
+            flexDirection: 'row',
+            alignItems: 'flex-start',
+            paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+            paddingTop: MENU_ROW_METRICS.sectionPaddingVerticalPx,
+            paddingBottom: MENU_ROW_METRICS.paddingVerticalPx,
+            // The words start just before the row titles: the glyph column, then the title gap less one small step.
+            gap: MENU_ROW_METRICS.iconMarginRightPx - theme.space.s6,
+        }}>
+            <View style={{ width: MENU_ROW_METRICS.iconBoxSizePx, height: NOTE_GLYPH_LINE.lineHeight, alignItems: 'center', justifyContent: 'center' }}>
+                <Icon name={props.note.icon} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            </View>
+            <Text variant="meta" style={{ flex: 1, minWidth: 0, color: theme.colors.text.secondary }}>{props.note.text}</Text>
         </View>
     );
 }

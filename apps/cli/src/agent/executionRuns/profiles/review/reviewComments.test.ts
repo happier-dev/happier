@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -6,9 +8,12 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
+  readBackendTargetRefV2,
+  buildBackendTargetKeyV2,
   ReviewCommentCreateRequestV1Schema,
   ReviewCommentPrincipalHeaderV1Schema,
   ReviewCommentTransitionRequestV1Schema,
+  ReviewCommentActionInputSchemasV1,
   ReviewCommentV1Schema,
   ReviewCommentPrepareMutationRequestV1Schema,
   ReviewCommentCommitMutationRequestV1Schema,
@@ -23,28 +28,53 @@ import {
   type ActionExecutorDeps,
   type ReviewCommentV1,
 } from '@happier-dev/protocol';
-import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
+import { type ReviewCommentActionExecutor, createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
+import { createExecutionRunRpcApprovalDeps } from '@/rpc/handlers/executionRuns/createExecutionRunRpcApprovalDeps';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { configuration } from '@/configuration';
 import { finishExecutionRun } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
+import { readExecutionRunErrorMessage } from '@/agent/runtime/bridges/executionRun/errors';
 import { publishExecutionRunTurn } from '@/agent/runtime/bridges/executionRun/publishExecutionRunTurn';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import { projectExecutionRunPublicState, projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { applyExecutionRunAction } from '@/agent/runtime/bridges/executionRun/executionRunApplyAction';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
-import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunManagerStartParams, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { createReviewRunCommentService, projectReviewRunTriage } from './reviewComments';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
-import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { buildReviewFindingsV2Payload } from '@/agent/reviews/normalize/buildReviewFindingsV2Payload';
+import { ReviewProfile } from './ReviewProfile';
+import { buildExecutionRunProfileCatalog } from '../intentRegistry';
+import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } from '@/api/artifacts/accountArtifactStore';
 
 // Only HTTP and environment configuration are substituted. Snapshot, protocol,
 // signing, event envelopes, triage mapping, and terminalization remain real.
-vi.mock('axios', () => ({ default: { post: vi.fn(), get: vi.fn(), patch: vi.fn() } }));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, post: vi.fn(), get: vi.fn(), patch: vi.fn() } };
+});
+// Count content acquisition at the filesystem boundary; snapshot policy stays real.
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 const environment = vi.hoisted(() => ({ homeDir: '' }));
 vi.mock('@/configuration', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/configuration')>();
-  return { ...actual, configuration: { ...actual.configuration, get happyHomeDir() { return environment.homeDir; } } };
+  return { ...actual, configuration: { ...actual.configuration,
+    get happyHomeDir() { return environment.homeDir; },
+    get serversDir() { return join(environment.homeDir, 'servers'); },
+    get settingsFile() { return join(environment.homeDir, 'settings.json'); },
+    get installationIdentityFile() { return join(environment.homeDir, 'installation-identity.json'); },
+  } };
 });
 
 let root = '';
@@ -63,13 +93,13 @@ function run(): ExecutionRunState {
     intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
     instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
     ioMode: 'request_response', status: 'running', startedAtMs: 1,
-    intentInput: { reviewedFingerprint: 'launch-fingerprint' }, display: { groupId: 'panel-1' },
+    intentInput: { reviewedFingerprint: 'launch-fingerprint', reviewReviewerId: 'claude' }, display: { groupId: 'panel-1' },
   };
 }
 
 function commentForCreate(body: unknown, state: ReviewCommentV1['state'] = 'proposed'): ReviewCommentV1 {
   const input = ReviewCommentCreateRequestV1Schema.parse(body);
-  const { eventEnvelope, authorIntent, clientMutationId, ...fields } = input;
+  const { eventEnvelope, authorIntent, clientMutationId, appearance, ...fields } = input;
   return ReviewCommentV1Schema.parse({
     ...fields,
     v: 1, id: `comment-${input.findingId}`, threadId: `comment-${input.findingId}`, accountId: 'account-1',
@@ -78,17 +108,46 @@ function commentForCreate(body: unknown, state: ReviewCommentV1['state'] = 'prop
   });
 }
 
-function transport() {
-  return createCliReviewCommentActionExecutorFromCredentials({
-    credentials: { token: 'token-1', encryption: null },
+/** Individual HTTP fixtures retain their existing wire boundary; batch acceptance uses the real executor below. */
+function individualHttpFixture(execute: ReviewCommentActionExecutor): ReviewCommentActionExecutor {
+  execute.createBatch = async items => {
+    const results = [];
+    for (const { input, principal } of items) {
+      try {
+        const output = await execute('reviews.comments.create', input, { principal });
+        const parsed = output as { comment: ReviewCommentV1; replayed: boolean };
+        results.push({ ok: true as const, ...parsed });
+      } catch (error) {
+        results.push({ ok: false as const, errorCode: error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+          ? error.code : 'review_comment_request_failed' });
+      }
+    }
+    return results;
+  };
+  return execute;
+}
+
+function transport(batch = false, mode: 'plain' | 'e2ee' = 'plain') {
+  const execute = createCliReviewCommentActionExecutorFromCredentials({
+    credentials: { token: 'token-1', encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(5) } },
     resolveAccountId: () => 'account-1',
     // Account mode and installation signing key are genuine server/OS boundaries.
-    resolveAccountEncryptionMode: async () => 'plain',
+    resolveAccountEncryptionMode: async () => mode,
     resolvePrincipalSigningContext: async () => ({
       machineId: workspace.machineId, installationId: 'installation-1',
       privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url'),
     }),
   });
+  return batch ? execute : individualHttpFixture(execute);
+}
+
+async function prepareReviewArtifact() {
+  const boundary = createPlainAccountArtifactHttpBoundary();
+  const artifacts = createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' });
+  const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(artifacts));
+  await records.start({ reviewId: 'review-1', title: 'Review', subjectKind: 'comparison', sourceKind: 'direct',
+    reviewerIds: ['claude', 'reviewer-model-selection-2'], startedAt: 1 });
+  vi.mocked(axios.post).mockClear();
 }
 
 function plainStoredComment(comment: ReviewCommentV1) {
@@ -102,6 +161,7 @@ function service() {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  vi.mocked(readFile).mockImplementation((await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).readFile);
   root = await mkdtemp(join(tmpdir(), 'happier-review-comments-'));
   environment.homeDir = root;
   await writeFile(join(root, 'a.ts'), 'input();\n', 'utf8');
@@ -113,7 +173,530 @@ afterEach(async () => {
 });
 
 describe('canonical review Run comments', () => {
+  it('reads each working-tree file once per materialization while preserving distinct finding windows', async () => {
+    await writeFile(join(root, 'a.ts'), 'first\nsecond\n');
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,
+      data: { comment: commentForCreate(body), replayed: false } }));
+    vi.mocked(readFile).mockClear();
+    const result = await service().materialize({ run: run(), reviewedFingerprint: null,
+      findings: [findings[0], { ...findings[0], id: 'second', startLine: 2 }] });
+    expect(result).toMatchObject({ status: 'materialized', commentIds: ['comment-file-finding', 'comment-second'] });
+    expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path) === join(root, 'a.ts'))).toHaveLength(1);
+    expect(vi.mocked(axios.post).mock.calls.map(([, body]) => (body as { snapshot: unknown }).snapshot))
+      .toMatchObject([{ selectedLines: ['first'] }, { selectedLines: ['second'] }]);
+    await writeFile(join(root, 'a.ts'), 'next operation\n');
+    await service().materialize({ run: run(), reviewedFingerprint: null, findings: [findings[0]] });
+    expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path) === join(root, 'a.ts'))).toHaveLength(2);
+    expect(vi.mocked(axios.post).mock.calls.at(-1)?.[1]).toMatchObject({ snapshot: { selectedLines: ['next operation'] } });
+  });
+
+  it('starts independent snapshot reads together and keeps findings ordered when one read fails', async () => {
+    await writeFile(join(root, 'b.ts'), 'second file\n');
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const acquired = new Set<string>();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(readFile).mockImplementation(async (...args: Parameters<typeof actual.readFile>) => {
+      const path = String(args[0]);
+      if (path === join(root, 'a.ts') || path === join(root, 'b.ts')) {
+        acquired.add(path);
+        await held;
+        if (path === join(root, 'a.ts')) throw Object.assign(new Error('File disappeared'), { code: 'ENOENT' });
+      }
+      return actual.readFile(...args);
+    });
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,
+      data: { comment: commentForCreate(body), replayed: false } }));
+    const materialization = service().materialize({ run: run(), reviewedFingerprint: null,
+      findings: [findings[0], { ...findings[0], id: 'second', filePath: 'b.ts' }] });
+    try {
+      await vi.waitFor(() => expect(acquired.size).toBe(2));
+    } finally {
+      release();
+    }
+    expect(await materialization).toMatchObject({ status: 'materialized', commentIds: ['comment-file-finding', 'comment-second'] });
+    expect(vi.mocked(axios.post).mock.calls.map(([, body]) => body)).toMatchObject([
+      { anchor: { kind: 'finding', findingId: 'file-finding' }, snapshot: { kind: 'none' } },
+      { anchor: { kind: 'line', filePath: 'b.ts' }, snapshot: { kind: 'text', selectedLines: ['second file'] } },
+    ]);
+    vi.mocked(readFile).mockImplementation(actual.readFile);
+  });
+
+  it('triages uniform findings with one targeted read and one bulk mutation, retaining per-comment CAS', async () => {
+    const comments = [0, 1, 2].map(index => ({ ...commentForCreate({ workspace, sessionId: 'session-1',
+      runId: 'review-run', findingId: `finding-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `finding-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: `fixture-${index}` }), serverRevision: index + 3 }));
+    vi.mocked(axios.get).mockImplementation(async (_url, config) => {
+      expect(config?.params).toMatchObject({ commentIds: JSON.stringify(comments.map(comment => comment.id)), includeHistory: true });
+      return { status: 200, data: { items: comments.map(plainStoredComment), cursor: null } };
+    });
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      expect(String(url)).toContain('/bulkTransition');
+      expect(body).toMatchObject({ commentIds: comments.map(comment => comment.id), expectedState: 'proposed',
+        toState: 'open', reviewTriageStatus: 'accept', expectedServerRevisions: Object.fromEntries(comments.map(comment => [comment.id, comment.serverRevision])) });
+      return { status: 200, data: { bulkActionId: 'bulk-1', updated: comments.map(comment => ({ ...comment, state: 'open',
+        reviewTriageStatus: 'accept', serverRevision: comment.serverRevision + 1 })), failed: [] } };
+    });
+    const result = await service().triage('review-run', { findings: comments.map((comment, index) => ({
+      id: `finding-${index}`, commentId: comment.id, status: 'accept' })) });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { commentIds: comments.map(comment => comment.id),
+      triage: { findings: comments.map((_, index) => ({ id: `finding-${index}`, status: 'accept' })) } } });
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['updated', 'refused'] as const)('starts missing triage comment reads together and preserves their first result: %s', async outcome => {
+    const comments = [0, 1].map(index => commentForCreate({ workspace, sessionId: 'session-1', runId: 'review-run',
+      findingId: `finding-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `finding-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: `fixture-${index}` }));
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started: string[] = [];
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/v1/reviews/comments')) return { status: 200, data: { items: [], cursor: null } };
+      const id = String(url).split('/').at(-1)!;
+      started.push(id);
+      if (id === comments[0]!.id) await pending;
+      if (outcome === 'refused') return { status: id === comments[0]!.id ? 403 : 404, data: { ok: false,
+        errorCode: id === comments[0]!.id ? 'review_comment_permission_denied' : 'review_comment_not_found', error: id } };
+      return { status: 200, data: { comment: plainStoredComment(comments.find(comment => comment.id === id)!) } };
+    });
+    vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { bulkActionId: 'bulk-fallback', failed: [],
+      updated: comments.toReversed().map(comment => ({ ...comment, state: 'open', reviewTriageStatus: 'accept', serverRevision: 4 })) } });
+    const running = service().triage('review-run', { findings: comments.map((comment, index) => ({
+      id: `finding-${index}`, commentId: comment.id, status: 'accept' })) });
+    try { await vi.waitFor(() => expect(started).toEqual(comments.map(comment => comment.id))); }
+    finally { release(); }
+    expect(await running).toMatchObject(outcome === 'refused'
+      ? { ok: false, errorCode: 'review_comment_permission_denied', error: comments[0]!.id }
+      : { ok: true, result: { commentIds: comments.map(comment => comment.id), triage: { findings: [
+        { id: 'finding-0', status: 'accept' }, { id: 'finding-1', status: 'accept' },
+      ] } } });
+    expect(axios.post).toHaveBeenCalledTimes(outcome === 'refused' ? 0 : 1);
+  });
+
+  it.each(['updated', 'conflict', 'permission-denied'] as const)('triages mixed decisions in parallel bulk groups with ordered CAS outcomes: %s', async outcome => {
+    const comments = Array.from({ length: 6 }, (_, index) => ({ ...commentForCreate({ workspace, sessionId: 'session-1',
+      runId: 'review-run', findingId: `finding-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `finding-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: `fixture-${index}` }), serverRevision: index + 3 }));
+    const decisions = ['accept', 'reject', 'defer'] as const;
+    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { items: comments.map(plainStoredComment), cursor: null } });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const started: string[] = [];
+    const refusal = { ok: false as const, errorCode: 'review_comment_permission_denied', error: 'Triage custody refused',
+      requestId: 'triage-custody', failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError',
+        errorCode: 'review_comment_permission_denied', httpStatus: 403 } };
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      expect(String(url)).toContain('/bulkTransition');
+      const request = ReviewCommentActionInputSchemasV1['reviews.comments.bulkTransition'].parse(body);
+      started.push(request.reviewTriageStatus!);
+      const group = comments.filter((_, index) => decisions[index % decisions.length] === request.reviewTriageStatus);
+      expect(request.commentIds).toEqual(group.map(comment => comment.id));
+      expect(request.expectedServerRevisions).toEqual(Object.fromEntries(group.map(comment => [comment.id, comment.serverRevision])));
+      if (request.reviewTriageStatus === 'accept') await pending;
+      if (outcome === 'permission-denied' && request.reviewTriageStatus === 'accept') return { status: 403, data: refusal };
+      const failed = outcome === 'conflict' && request.reviewTriageStatus === 'accept'
+        ? [{ commentId: group[0]!.id, errorCode: 'review_comment_conflict', error: 'First decision conflicted' }]
+        : outcome === 'conflict' && request.reviewTriageStatus === 'reject'
+          ? [{ commentId: group[0]!.id, errorCode: 'review_comment_permission_denied', error: 'Later decision refused' }] : [];
+      return { status: 200, data: { bulkActionId: `bulk-${request.reviewTriageStatus}`, failed,
+        updated: group.toReversed().filter(comment => !failed.some(failure => failure.commentId === comment.id)).map(comment => ({ ...comment,
+          state: request.toState, reviewTriageStatus: request.reviewTriageStatus, serverRevision: comment.serverRevision + 1 })) } };
+    });
+    const running = service().triage('review-run', { findings: comments.map((comment, index) => ({
+      id: `finding-${index}`, commentId: comment.id, status: decisions[index % decisions.length] })) });
+    try { await vi.waitFor(() => expect(started).toEqual(['accept', 'reject', 'defer'])); }
+    finally { release(); }
+    expect(await running).toMatchObject(outcome === 'permission-denied' ? refusal : outcome === 'conflict'
+      ? { ok: false, errorCode: 'review_comment_conflict', error: 'First decision conflicted' }
+      : { ok: true, result: { commentIds: comments.map(comment => comment.id), triage: { findings: comments.map((_, index) => ({
+        id: `finding-${index}`, status: decisions[index % decisions.length] })) } } });
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.post).toHaveBeenCalledTimes(3);
+  });
+
+  it('opens targeted ID-only pages through each Review resource once and still refuses foreign Account content', async () => runWithScmAccountScope('review-list-context', async () => {
+    await prepareReviewArtifact();
+    const artifactGet = vi.mocked(axios.get).getMockImplementation()!;
+    const comments = [0, 1].map(index => ({ ...commentForCreate({ workspace, sessionId: 'session-1',
+      runId: 'review-run', findingId: `bound-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `bound-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Bound finding', clientMutationId: `bound-${index}` }), reviewId: 'review-1' }));
+    vi.mocked(axios.get).mockClear().mockImplementation(async (url, config) => {
+      if (!String(url).endsWith('/v1/reviews/comments')) return artifactGet(url, config);
+      const second = Boolean(config?.params?.cursor);
+      return { status: 200, data: { items: [plainStoredComment(comments[second ? 1 : 0]!)], cursor: second ? null : 'next' } };
+    });
+    const execute = transport();
+    expect(await execute('reviews.comments.list', { commentIds: comments.map(comment => comment.id), includeHistory: true, allPages: true }))
+      .toMatchObject({ items: comments, cursor: null });
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v1/artifacts/review-1'))).toHaveLength(1);
+    const foreign = { ...comments[0]!, reviewId: undefined, accountId: 'other-account' };
+    vi.mocked(axios.get).mockResolvedValueOnce({ status: 200, data: { items: [plainStoredComment(foreign)], cursor: null } });
+    await expect(execute('reviews.comments.list', { commentIds: [foreign.id], includeHistory: true }))
+      .rejects.toMatchObject({ code: 'review_comment_content_binding_mismatch' });
+  }));
+
+  it('keeps distinct triage notes per comment and advances CAS when several findings share one comment', async () => {
+    const initial = [0, 1].map(index => commentForCreate({ workspace, sessionId: 'session-1', runId: 'review-run',
+      findingId: `finding-${index}`, anchor: { kind: 'finding', runId: 'review-run', findingId: `finding-${index}` },
+      snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: `fixture-${index}` }));
+    const current = new Map(initial.map(comment => [comment.id, comment]));
+    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/reviews/comments')
+      ? { items: initial.map(plainStoredComment), cursor: null } : { comment: plainStoredComment(current.get(String(url).split('/').at(-1)!)!) } }));
+    const notes: string[] = [];
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      const id = String(url).split('/').at(-2)!;
+      const request = ReviewCommentTransitionRequestV1Schema.parse({ ...(body as object), commentId: id });
+      const previous = current.get(id)!;
+      expect(request).toMatchObject({ expectedState: previous.state, expectedServerRevision: previous.serverRevision });
+      notes.push(request.reason!);
+      const comment = { ...previous, state: request.toState, reviewTriageStatus: request.reviewTriageStatus,
+        serverRevision: previous.serverRevision + 1 };
+      current.set(id, comment);
+      return { status: 200, data: { comment } };
+    });
+    expect(await service().triage('review-run', { findings: [
+      { id: 'finding-0', commentId: initial[0]!.id, status: 'accept', comment: 'First note' },
+      { id: 'finding-1', commentId: initial[1]!.id, status: 'accept', comment: 'Second note' },
+      { id: 'same-comment', commentId: initial[0]!.id, status: 'reject', comment: 'Reconsidered' },
+    ] })).toMatchObject({ ok: true, result: { triage: { findings: [
+      { id: 'finding-0', status: 'accept' }, { id: 'finding-1', status: 'accept' }, { id: 'same-comment', status: 'reject' },
+    ] } } });
+    expect(notes).toEqual(['First note', 'Second note', 'Reconsidered']);
+    expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v1/reviews/comments'))).toHaveLength(1);
+  });
+
+  it('reads one immutable blob for several captured finding windows without falling back to changed working-tree bytes', async () => runWithScmAccountScope('snapshot-batch', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-snapshot-batch-' });
+    repositories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'captured first\ncaptured second\n');
+    const { comparison } = await captureScmComparison({ cwd: fixture.rootPath, source: { kind: 'workingTree', area: 'both' } });
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'changed after capture\n');
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,
+      data: { comment: commentForCreate(body), replayed: false } }));
+    vi.mocked(readFile).mockClear();
+    const result = await service().materialize({ run: { ...run(), launch: { cwd: fixture.rootPath } }, comparison,
+      reviewedFingerprint: null, findings: [1, 2].map(line => ({ ...findings[0], id: `captured-${line}`,
+        filePath: fixture.trackedPath, startLine: line })) });
+    expect(result).toMatchObject({ status: 'materialized', commentIds: ['comment-captured-1', 'comment-captured-2'] });
+    expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path).includes('happier-review-blob-'))).toHaveLength(0);
+    expect(vi.mocked(axios.post).mock.calls.map(([, body]) => (body as { snapshot: unknown }).snapshot))
+      .toMatchObject([{ source: 'diffSide', selectedLines: ['captured first'] }, { source: 'diffSide', selectedLines: ['captured second'] }]);
+  }));
+
+  it.each([
+    { mode: 'plain' as const, attached: false }, { mode: 'e2ee' as const, attached: false },
+    { mode: 'plain' as const, attached: true },
+  ])('ingests fifteen $mode findings (attached: $attached) with two mutation requests and cold Artifact/Account-mode reads when attached', async ({ mode, attached }) => {
+    return runWithScmAccountScope('account', async () => {
+    if (attached) await prepareReviewArtifact();
+    vi.mocked(axios.get).mockClear();
+    const prepared = new Map<string, ReviewCommentPreparedRecordV1[]>();
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      if (String(url).endsWith('/v1/reviews/comments')) return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+      const items = (body as { items: { input: unknown; principalHeader: string }[] }).items;
+      return { status: 200, data: { items: items.map(({ input, principalHeader }, index) => {
+        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(principalHeader, 'base64url').toString('utf8')));
+        const { signatureBase64Url, ...proof } = principal.proof!;
+        expect(proof.path).toBe(String(url).endsWith('/prepareBatch') ? '/v1/reviews/comments/mutations/prepare' : '/v1/reviews/comments/mutations/commit');
+        expect(tweetnacl.sign.detached.verify(createReviewCommentPrincipalSigningInputV1({ actor: principal.actor,
+          currentIntent: principal.currentIntent, proof }), Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey)).toBe(true);
+        if (String(url).endsWith('/prepareBatch')) {
+          if (index === 1) return { ok: false, errorCode: 'review_comment_permission_denied', error: 'Refused' };
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(input);
+          expect(principal.currentIntent?.effectBodySha256Base64Url).toBe(request.contentCommitment);
+          const records = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1', actor: principal.actor,
+            current: [], runtime: { now: () => 1, createId: prefix => `${prefix}-${index}` } }).records;
+          prepared.set(`receipt-${index}`, records);
+          return { ok: true, value: { v: 1, receipt: `receipt-${index}`, request, records, replayed: false, failed: [] } };
+        }
+        const request = ReviewCommentCommitMutationRequestV1Schema.parse(input);
+        return { ok: true, value: { v: 1, comments: request.records.map(record => ({ v: 1,
+          structural: prepared.get(request.receipt)!.find(item => item.structural.id === record.commentId)!.structural,
+          sensitiveEnvelope: record.sensitiveEnvelope })), replayed: false, failed: [] } };
+      }) } };
+    });
+    const scaled = Array.from({ length: 15 }, (_, index) => ({ ...findings[1], id: `finding-${index}`, title: `Finding ${index}` }));
+    let execute = transport(true, mode);
+    if (attached) {
+      // Exercise the real RPC factory's credential and disk-identity path, including its batch port.
+      await updateMachineRegistration(() => ({ machineId: workspace.machineId }));
+      await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
+        installationId: 'installation-1', createdAt: 1,
+        publicKey: Buffer.from(signingKeys.publicKey).toString('base64url'),
+        privateKey: Buffer.from(signingKeys.secretKey).toString('base64url'),
+      }));
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
+      const action = createExecutionRunRpcApprovalDeps({ readCredentials: async () => credentials }).reviewCommentAction!;
+      const forward: ReviewCommentActionExecutor = (actionId, input, options) => action({ actionId, input,
+        ...(options?.principal ? { reviewCommentPrincipal: options.principal } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}) });
+      execute = Object.assign(forward, { createBatch: action.createBatch });
+    }
+    const result = await createReviewRunCommentService({ cwd: root, scope: { workspace }, execute })
+      .materialize({ run: run(), findings: scaled, reviewedFingerprint: null,
+        ...(attached ? { review: { reviewId: 'review-1', roundOrdinal: 1 } } : {}) });
+    expect(vi.mocked(axios.get).mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(attached
+      ? ['/v1/artifacts/review-1', '/v1/account/encryption'] : []);
+    expect(axios.post).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ status: 'partial', failures: [{ findingId: 'finding-1', errorCode: 'review_comment_permission_denied' }] });
+    expect(result.commentIds).toHaveLength(14);
+    if (mode === 'e2ee') expect(JSON.stringify(vi.mocked(axios.post).mock.calls)).not.toContain(findings[1].summary);
+    });
+  });
+  it('links every PR finding and snapshots reported lines from retained hosted patches without local blobs', async () => {
+    const comparison = ScmComparisonSchema.parse({ id: 'hosted-pr',
+      source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'hapier-qa/reviews-fixture-1125', number: 1 } },
+      repository: { rootPath: root }, endpoints: { before: 'a'.repeat(40), after: 'b'.repeat(40) },
+      inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified', binary: false,
+        generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-old input();\n+reviewed input();' }, occurrences: [] }] } });
+    const url = 'https://github.com/hapier-qa/reviews-fixture-1125/pull/1';
+    const requests: unknown[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      requests.push(body);
+      return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+    });
+    const result = await service().materialize({ run: run(), findings: [...findings, { ...findings[1], id: 'file-only', filePath: 'a.ts' }], reviewedFingerprint: null,
+      comparison: { ...comparison, pullRequest: { baseOid: 'a'.repeat(40), url } } });
+    expect(result).toMatchObject({ status: 'materialized', failures: [] });
+    expect(requests).toMatchObject([
+      { linkedRefs: expect.arrayContaining([{ kind: 'pullRequest', url }]),
+        anchor: { kind: 'line', filePath: 'a.ts', line: 1, side: 'after' },
+        snapshot: { kind: 'text', selectedLines: ['reviewed input();'], source: 'diffSide',
+          diffContext: { baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), side: 'after' } } },
+      { linkedRefs: expect.arrayContaining([{ kind: 'pullRequest', url }]), anchor: { kind: 'finding' } },
+      { linkedRefs: expect.arrayContaining([{ kind: 'pullRequest', url }]), anchor: { kind: 'file', filePath: 'a.ts' },
+        snapshot: { kind: 'text', selectedLines: ['reviewed input();'], source: 'diffSide' } },
+    ]);
+  });
+
+  it('keeps a PR finding on its line when the transported file index defers the hosted patch', async () => {
+    // A Workflow Session reviewer receives the prepared round's file index: hosted patches are deferred and
+    // there are no local blobs, but the captured hunk coordinates still place a reported line in the change.
+    const comparison = ScmComparisonSchema.parse({ id: 'f'.repeat(64),
+      source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'hapier-qa/reviews-fixture-1125', number: 1 } },
+      repository: { rootPath: root }, endpoints: { before: 'a'.repeat(40), after: 'b'.repeat(40) },
+      inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified', binary: false,
+        generated: false, lockfile: false, evidence: { state: 'deferred', reason: 'Captured file evidence is fetched when opened.' },
+        occurrences: [{ id: 'f'.repeat(64) + ':a.ts', alias: 'change-1', path: 'a.ts', position: 0, layer: 'combined',
+          before: { startLine: 4, lineCount: 7 }, after: { startLine: 4, lineCount: 7 } }] }] } });
+    const requests: unknown[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      requests.push(body);
+      return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+    });
+    const result = await service().materialize({ run: run(), reviewedFingerprint: null, comparison, findings: [
+      { ...findings[0], id: 'in-change', startLine: 7 },
+      { ...findings[0], id: 'outside-change', startLine: 40 },
+    ] });
+    expect(result).toMatchObject({ status: 'materialized', failures: [] });
+    expect(requests).toMatchObject([
+      { anchor: { kind: 'line', filePath: 'a.ts', line: 7, side: 'after' }, snapshot: { kind: 'none' } },
+      { anchor: { kind: 'finding' }, snapshot: { kind: 'none' } },
+    ]);
+  });
+
+  it.each(['ephemeral', 'resumable', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
+    repositories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'first round();\n');
+    const first = await captureScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' } });
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let creates = 0;
+    let updates = 0;
+    let launchRefused = false;
+    const records = createReviewRecordPortV1({ read: async () => row,
+      create: async input => { creates++; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
+      update: async input => {
+        if (mode === 'launch-cleanup-failed' && launchRefused) throw new Error('Review store unavailable during cleanup');
+        updates++; row = { ...input, revision: { headerVersion: updates + 1, bodyVersion: updates + 1 } }; return { ok: true, revision: row.revision }; },
+    });
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'stable-review', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: first.comparison.id, startedAt: 1 });
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'second round();\n');
+    const comments = createReviewRunCommentService({ cwd: fixture.rootPath,
+      scope: { workspace: { machineId: 'machine-1', path: fixture.rootPath } }, execute: transport(), reviewRecords: records });
+    const initial: ExecutionRunState = { ...run(), status: 'succeeded',
+      requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
+      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
+      ...(mode === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
+        backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'claude' }), providerSessionId: 'original-conversation' } } : {}),
+      launch: { cwd: fixture.rootPath, modelId: 'selected-model', connectedServicesSelection: null, reviewOutputSelection: null,
+        sessionConfigOptionOverrides: { v: 1, updatedAt: 1, overrides: { effort: { updatedAt: 1, value: 'high' } } } },
+      ...(mode === 'fresh' ? {} : { structuredMeta: { kind: 'review_findings.v2', payload: {
+        ...buildReviewFindingsV2Payload({ runId: 'review-run', callId: 'review-call', backendId: 'claude',
+          summary: 'Prior round found missing validation.', findings, generatedAtMs: 2 }), reviewOutcome: 'partial' } } }),
+      intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id },
+    };
+    const paid = mode.startsWith('paid-');
+    const freshConsent = mode === 'paid-consented';
+    const reviewerEngineId = mode === 'paid-alias-unconfirmed'
+      ? buildBackendTargetKeyV2(readBackendTargetRefV2(initial.backendTarget)) : 'claude';
+    const profileCatalog = buildExecutionRunProfileCatalog(paid ? [{
+      id: 'paid-review', intent: 'review', title: 'Paid reviewer', promptAsset: 'review-prompt', compatibleAgents: ['claude'],
+      defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+      metadata: { reviewCostConsentOption: 'acceptCharge' },
+      optionsSchema: { type: 'object', properties: { acceptCharge: { type: 'boolean', title: 'Accept estimate' } } },
+    }] : []);
+    if (paid) {
+      initial.profileId = 'paid-review';
+      initial.intentInput = { ...initial.intentInput, acceptCharge: true,
+        engines: { claude: { acceptCharge: true, effort: 'high' }, [reviewerEngineId]: { acceptCharge: true, effort: 'high' } },
+        reviewers: [{ kind: 'engine', engineId: reviewerEngineId, options: { acceptCharge: true, effort: 'high' } }] };
+    }
+    const started: ExecutionRunManagerStartParams[] = [];
+    const result = await runWithScmAccountScope('different-live-account', () => applyExecutionRunAction({ runId: initial.runId,
+      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : freshConsent ? { costConsent: true } : {} },
+      runs: new Map([[initial.runId, initial]]), controllers: new Map(), parentProvider: 'claude',
+      voiceAgentManager: {} as import('@/agent/voice/agent/VoiceAgentManager').VoiceAgentManager,
+      profileCatalog, reviewComments: comments, startRun: async input => { started.push(input);
+        if (mode === 'launch-cleanup-failed') { launchRefused = true; throw Object.assign(new Error('Selected model cannot write structured output'), { code: 'model_structured_output_unsupported' }); }
+        if (mode === 'launch-failed') throw Object.assign(new Error('Provider unavailable'), { code: 'execution_run_failed' });
+        return { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain' }; },
+    }));
+    if (paid) {
+      expect(result).toMatchObject({ ok: true });
+      expect(started[0]).toMatchObject({ profileId: 'paid-review' });
+      const profileSourceCustody = { kind: 'development', registeredRootId: '/private/review-plugin' } as const;
+      const header = projectExecutionRunPublicState({ ...initial, profileSourceCustody });
+      expect(header).toMatchObject({ profileId: 'paid-review', profileSourceCustody });
+      const sessionUpdate = projectExecutionRunSessionUpdateState(header);
+      expect(sessionUpdate).not.toHaveProperty('profileId');
+      expect(sessionUpdate).not.toHaveProperty('profileSourceCustody');
+      expect(JSON.stringify(sessionUpdate)).not.toContain(profileSourceCustody.registeredRootId);
+      expect(started[0]?.intentInput).toMatchObject({ acceptCharge: freshConsent,
+        engines: { claude: { acceptCharge: freshConsent, effort: 'high' }, [reviewerEngineId]: { acceptCharge: freshConsent, effort: 'high' } },
+        reviewers: [{ options: { acceptCharge: freshConsent, effort: 'high' } }] });
+    }
+    if (mode === 'launch-cleanup-failed') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported' });
+      expect(started).toHaveLength(1);
+      return;
+    }
+    if (mode === 'launch-failed') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'action_failed' });
+      expect((await records.read('stable-review'))?.rounds[1]).toMatchObject({ state: 'failed', runs: [] });
+      expect(started).toHaveLength(1);
+      return;
+    }
+    expect(result).toMatchObject({ ok: true, result: { runId: 'next-run', reviewRound: { reviewId: 'stable-review', roundOrdinal: 2 } } });
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ modelId: 'selected-model', connectedServices: null,
+      sessionConfigOptionOverrides: { overrides: { effort: { value: 'high' } } }, parentRunId: initial.runId,
+      intentInput: { reviewRound: { reviewId: 'stable-review', roundOrdinal: 2 }, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution' } });
+    expect(started[0]?.resumeHandle ?? null).toEqual(mode === 'resumable' ? initial.resumeHandle : null);
+    const prompt = ReviewProfile.buildPrompt({ ...initial, intentInput: started[0]?.intentInput });
+    expect(prompt).toContain('"reviewId":"stable-review"');
+    expect(prompt).toContain('"roundOrdinal":1');
+    if (mode === 'fresh') expect(prompt).toContain('"reviewFindings":null');
+    else {
+      expect(prompt).toContain('"runId":"review-run"');
+      expect(prompt).toContain('"reviewOutcome":"partial"');
+      expect(prompt).toContain('Reject invalid input.');
+    }
+    const nextInput = started[0]?.intentInput as { comparisonId: string };
+    expect(nextInput.comparisonId).not.toBe(first.comparison.id);
+    const next = await readCapturedScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', comparisonId: nextInput.comparisonId });
+    expect(JSON.stringify(next?.comparison.inventory)).toContain('second round();');
+    expect(await records.read('stable-review')).toMatchObject({ rounds: [
+      { ordinal: 1, comparisonId: first.comparison.id }, { ordinal: 2, comparisonId: nextInput.comparisonId,
+        comparisonCapture: { target: { kind: 'machine', machineId: 'machine-1' }, input: {
+          cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' }, comparisonId: nextInput.comparisonId,
+        } } },
+    ] });
+    expect({ creates, updates }).toEqual({ creates: 1, updates: 1 });
+  }));
+  it.each([
+    { reviewOutcome: 'complete', materialization: { kind: 'failed', errorCode: 'artifact_content_unavailable' }, expected: 'failed' },
+    { reviewOutcome: 'partial', materialization: { kind: 'complete' }, expected: 'partial' },
+  ] as const)('settles native $reviewOutcome output and $materialization.kind publication as $expected coverage', async ({ reviewOutcome, materialization, expected }) => {
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    const records = createReviewRecordPortV1({ read: async () => row,
+      create: async input => { row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
+      update: async input => { row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
+    });
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'incomplete-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
+    const comments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records });
+    await comments.settleRound({ ...run(), status: 'succeeded', intentInput: {
+      reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'first',
+    }, latestToolResult: { reviewOutcome, materialization } });
+    expect((await records.read(reviewRound.reviewId))?.rounds[0]?.state).toBe(expected);
+  });
+  it('surfaces the Artifact content failure when a bound round cannot be published', async () => {
+    const comments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport() });
+    await expect(comments.settleRound({ ...run(), status: 'succeeded', intentInput: {
+      reviewRound: { reviewId: 'review-without-transport', roundOrdinal: 1 }, reviewRoundSettlement: 'execution',
+    } })).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+  });
+  it.each([
+    { status: 'succeeded', summary: undefined, unchanged: true },
+    { status: 'succeeded', summary: 'Updated terminal summary', unchanged: false },
+    { status: 'failed', summary: undefined, unchanged: false },
+    { status: 'cancelled', summary: undefined, unchanged: false },
+  ] as const)('settles a retained clean Review once on unchanged close, and settles a changed $status outcome ($summary)', async ({ status, summary, unchanged }) => {
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let writes = 0;
+    let reads = 0;
+    const records = createReviewRecordPortV1({ read: async () => { reads++; return row; },
+      create: async input => { writes++; row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
+      update: async input => { writes++; row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
+    });
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'retained-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['claude'], startedAt: 1 });
+    const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const,
+      intentInput: { reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'claude' } };
+    const runs = new Map([[initial.runId, initial]]);
+    // Provider identity and output are the native runtime boundary.
+    const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+    const comments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records });
+    await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller,
+      controllers: new Map([[initial.runId, controller]]), runs, rawText: JSON.stringify({
+        reviewOutcome: 'complete', summary: 'Clean', overviewMarkdown: 'Clean', findings: [], questions: [], assumptions: [],
+      }),
+      finishedAtMs: 2, parentProvider: 'claude', reviewComments: comments, sendAcp: async () => {
+        expect((await records.read(reviewRound.reviewId))?.rounds[0]?.state).toBe('completed');
+      } });
+    expect(runs.get(initial.runId)?.status).toBe('running');
+    expect(writes).toBe(2);
+    const beforeClose = reads;
+    const published = runs.get(initial.runId)!;
+    await finishExecutionRun({ runId: initial.runId, next: { status, finishedAtMs: 3, ...(summary ? { summary } : {}) },
+      toolResult: { output: published.latestToolResult }, structuredMeta: published.structuredMeta,
+      runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+      enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments: comments });
+    if (unchanged) expect(reads - beforeClose).toBe(0);
+    else expect(reads - beforeClose).toBeGreaterThan(0);
+  });
+  it.each(['succeeded', 'failed', 'cancelled'] as const)('settles a durable zero-finding Review on the real %s terminal path', async status => {
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    const records = createReviewRecordPortV1({ read: async () => row,
+      create: async input => { row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }; return row; },
+      update: async input => { row = { ...input, revision: { headerVersion: 2, bodyVersion: 2 } }; return { ok: true, revision: row.revision }; },
+    });
+    const { reviewRound: reviewRound } = await records.start({ reviewId: 'review-record', title: 'Review', subjectKind: 'comparison',
+      sourceKind: 'direct', reviewerIds: ['claude'], startedAt: 1 });
+    const initial = { ...run(), intentInput: { reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: 'claude' } };
+    const runs = new Map([[initial.runId, initial]]);
+    const comments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records });
+    await finishExecutionRun({ runId: initial.runId, next: { status, finishedAtMs: 2 }, toolResult: { output: { findings: [] } },
+      ...(status === 'succeeded' ? { structuredMeta: { kind: 'review_findings.v2', payload: {
+        runRef: { runId: initial.runId, callId: initial.callId, backendId: initial.backendId }, summary: 'Clean',
+        overviewMarkdown: 'Clean', findings: [], questions: [{ id: 'q', text: 'Boundary?', status: 'open' }], assumptions: [{ id: 'a', text: 'Single writer' }], generatedAtMs: 2 } } } : {}),
+      runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+      enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments: comments });
+    expect((await records.read(reviewRound.reviewId))?.rounds[0]).toMatchObject({
+      state: status === 'succeeded' ? 'completed' : status,
+      reviewerQuestionSummaries: status === 'succeeded' ? [{ reviewerId: 'claude',
+        runRef: { runId: initial.runId, callId: initial.callId, backendId: initial.backendId },
+        questions: [{ id: 'q', text: 'Boundary?', status: 'open' }], assumptions: [{ id: 'a', text: 'Single writer' }] }] : [],
+      runs: [{ kind: 'execution', runId: initial.runId, machineId: workspace.machineId, sessionId: initial.sessionId }],
+    });
+  });
   it.each(['moved', 'changed', 'deleted'] as const)('publishes a finding against its captured comparison after the file is %s', async (change) => {
+    return runWithScmAccountScope('account', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-historical-' });
     repositories.push(fixture.rootPath);
     await writeFile(join(fixture.rootPath, fixture.trackedPath), 'historical input();\n');
@@ -141,9 +724,165 @@ describe('canonical review Run comments', () => {
     expect(runs.get(initial.runId)?.latestToolResult).toMatchObject({ materialization: { kind: 'complete' },
       findings: [{ comment: { id: 'comment-file-finding' } }] });
     expect(runs.get(initial.runId)?.error).toBeUndefined();
+    });
   });
 
-  it.each(['deleted', 'renamed'] as const)('uses the before side when the comparison path was %s', async (change) => {
+  it('stores no Project secret the review Agent echoed once its launch registration is released', async () => {
+    return runWithScmAccountScope('account', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-secret-' });
+    repositories.push(fixture.rootPath);
+    await writeFile(join(fixture.rootPath, fixture.trackedPath), 'reviewed input();\n');
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' } });
+    const requests: unknown[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      requests.push(body);
+      return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+    });
+    const secret = 'synthetic-review-project-value';
+    const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const,
+      launch: { cwd: fixture.rootPath },
+      intentInput: { cwd: fixture.rootPath, comparisonId: captured.comparison.id, comparison: captured.comparison } };
+    const manager = new ExecutionRunHostBridge({ cwd: root, parentProvider: 'claude', sendAcp: async () => {} });
+    const host = manager as unknown as { runs: Map<string, ExecutionRunState>; controllers: Map<string, ExecutionRunBackendController> };
+    // Provider output is the native boundary; profile, findings, comment transport and Run reads are real.
+    const controller = { kind: 'backend', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
+    host.runs.set(initial.runId, initial);
+    host.controllers.set(initial.runId, controller);
+    // The runner registers the launch's Project secret while the Agent process lives.
+    const releaseLaunch = registerTranscriptSecret(secret);
+    await publishExecutionRunTurn({ runId: initial.runId, turnId: 'secret-review', controller,
+      controllers: host.controllers, runs: host.runs,
+      rawText: JSON.stringify({ summary: `Saw ${secret} control-summary`,
+        findings: [{ ...findings[0], filePath: fixture.trackedPath, summary: `Token ${secret} control-finding` }] }),
+      finishedAtMs: 2, parentProvider: 'claude', reviewComments: service(), sendAcp: async () => {} });
+    releaseLaunch();
+    // The Workflow step captures its result through this same execution.run.get read.
+    const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: 'session-1', cwd: root }, isExecutionRunsEnabled: () => true,
+      policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+        allowIoModes: new Set(['streaming', 'request_response']) } });
+    const read = JSON.stringify(await rpc.executionRunGet!('session-1', { runId: initial.runId, includeStructured: true }));
+    expect(read).not.toContain(secret);
+    expect(read).toContain('control-summary');
+    expect(JSON.stringify(requests)).not.toContain(secret);
+    expect(JSON.stringify(requests)).toContain('control-finding');
+    });
+  });
+
+  it('stores no Project secret in a terminal Run result once its launch registration is released', async () => {
+    const secret = 'synthetic-terminal-project-value';
+    const initial = run();
+    const manager = new ExecutionRunHostBridge({ cwd: root, parentProvider: 'claude', sendAcp: async () => {} });
+    const host = manager as unknown as { runs: Map<string, ExecutionRunState> };
+    host.runs.set(initial.runId, initial);
+    const releaseLaunch = registerTranscriptSecret(secret);
+    // Run error messages reach the terminal writer through the one error message reader.
+    const error = { code: 'execution_run_failed', message: readExecutionRunErrorMessage(new Error(`Provider said ${secret} control-error`)) };
+    await finishExecutionRun({ runId: initial.runId,
+      next: { status: 'failed', finishedAtMs: 2, summary: `Summary ${secret} control-summary`, error },
+      // A host-composed terminal envelope; Agent output inside it is masked by the profile that decoded it.
+      toolResult: { output: { status: 'failed', summary: `Answer ${secret} control-answer`, error } },
+      runs: host.runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+      enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites });
+    releaseLaunch();
+    const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: 'session-1', cwd: root }, isExecutionRunsEnabled: () => true,
+      policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+        allowIoModes: new Set(['streaming', 'request_response']) } });
+    const read = JSON.stringify(await rpc.executionRunGet!('session-1', { runId: initial.runId, includeStructured: true }));
+    expect(read).not.toContain(secret);
+    expect(read).toContain('control-answer');
+    expect(read).toContain('control-error');
+  });
+
+  it('keeps Review references exact and masks only prose when short secrets are registered', async () => {
+    return runWithScmAccountScope('account', async () => {
+    const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-short-' });
+    repositories.push(fixture.rootPath);
+    const path = 'packages/postgres/a.ts';
+    await mkdir(join(fixture.rootPath, 'packages/postgres'), { recursive: true });
+    await writeFile(join(fixture.rootPath, path), Array.from({ length: 15 }, (_, line) => `line${line}();`).join('\n') + '\n');
+    execFileSync('git', ['add', path], { cwd: fixture.rootPath });
+    const captured = await captureScmComparison({ cwd: fixture.rootPath, sessionId: 'session-1', source: { kind: 'workingTree' } });
+    const requests: unknown[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      requests.push(body);
+      return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+    });
+    const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const,
+      launch: { cwd: fixture.rootPath },
+      intentInput: { cwd: fixture.rootPath, comparisonId: captured.comparison.id, comparison: captured.comparison } };
+    const manager = new ExecutionRunHostBridge({ cwd: root, parentProvider: 'claude', sendAcp: async () => {} });
+    const host = manager as unknown as { runs: Map<string, ExecutionRunState>; controllers: Map<string, ExecutionRunBackendController> };
+    const controller = { kind: 'backend', cancelled: false, backend: { readPendingPermissionRequestIds: () => [] } } as unknown as ExecutionRunBackendController;
+    host.runs.set(initial.runId, initial);
+    host.controllers.set(initial.runId, controller);
+    const releases = ['native', 'postgres', '1', 'secret', 'true'].map(registerTranscriptSecret);
+    try {
+      await publishExecutionRunTurn({ runId: initial.runId, turnId: 'short-secret-review', controller,
+        controllers: host.controllers, runs: host.runs,
+        rawText: JSON.stringify({ summary: 'The native driver logs the secret', findings: [{ id: 'f1', title: 'Leaks secret',
+          severity: 'high', category: 'correctness', filePath: path, startLine: 12, endLine: 12, summary: 'postgres password is printed' }] }),
+        finishedAtMs: 2, parentProvider: 'claude', reviewComments: service(), sendAcp: async () => {} });
+    } finally {
+      releases.forEach(release => release());
+    }
+    const stored = host.runs.get(initial.runId)!;
+    expect(stored.error).toBeUndefined();
+    const payload = stored.structuredMeta?.payload as { summary: string; findings: Array<Record<string, unknown>> };
+    expect(payload.summary).toBe(`The ${TRANSCRIPT_SECRET_REDACTED} driver logs the ${TRANSCRIPT_SECRET_REDACTED}`);
+    expect(payload.findings[0]).toMatchObject({ id: 'f1', severity: 'high', category: 'correctness', filePath: path,
+      startLine: 12, endLine: 12, title: `Leaks ${TRANSCRIPT_SECRET_REDACTED}`, summary: `${TRANSCRIPT_SECRET_REDACTED} password is printed` });
+    expect(JSON.stringify(requests)).toContain(path);
+    expect(JSON.stringify(requests)).not.toContain('postgres password');
+    });
+  });
+
+  it('keeps a Run error code and terminal output identity exact while masking its message', async () => {
+    const initial = { ...run(), runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1' };
+    const runs = new Map([[initial.runId, initial]]);
+    const releases = ['native', 'postgres', '1', 'secret', 'true'].map(registerTranscriptSecret);
+    try {
+      const error = { code: 'connected_service_secret_unavailable', message: readExecutionRunErrorMessage(new Error('the secret was refused')) };
+      await finishExecutionRun({ runId: initial.runId,
+        next: { status: 'failed', finishedAtMs: 2, summary: 'native secret refused', error },
+        toolResult: { output: { status: 'failed', summary: 'native secret refused', runId: 'run-1', callId: 'call-1',
+          sidechainId: 'sidechain-1', error } },
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+        enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites });
+    } finally {
+      releases.forEach(release => release());
+    }
+    const stored = runs.get(initial.runId)!;
+    expect(stored.error).toEqual({ code: 'connected_service_secret_unavailable', message: `the ${TRANSCRIPT_SECRET_REDACTED} was refused` });
+    expect(stored.summary).toBe(`${TRANSCRIPT_SECRET_REDACTED} ${TRANSCRIPT_SECRET_REDACTED} refused`);
+    expect(stored.latestToolResult).toMatchObject({ status: 'failed', summary: `${TRANSCRIPT_SECRET_REDACTED} ${TRANSCRIPT_SECRET_REDACTED} refused`,
+      runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1',
+      error: { code: 'connected_service_secret_unavailable', message: `the ${TRANSCRIPT_SECRET_REDACTED} was refused` } });
+  });
+
+  it('uses the prepared comparison for a Session finding after the live file is deleted', async () => {
+    return runWithScmAccountScope('account', async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session-historical-' });
+      repositories.push(fixture.rootPath);
+      await writeFile(join(fixture.rootPath, fixture.trackedPath), 'historical Session input();\n');
+      const captured = await captureScmComparison({ cwd: fixture.rootPath, sessionId: 'source-session', source: { kind: 'workingTree' } });
+      await rm(join(fixture.rootPath, fixture.trackedPath));
+      const requests: unknown[] = [];
+      vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+        requests.push(body);
+        return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+      });
+      const result = await service().materialize({ session: { sessionId: 'reviewer-session', localInputId: 'input',
+        workflowRunId: 'workflow', stepId: 'review', invocationId: 'invocation', agentId: 'claude', reviewerId: 'selection', cwd: fixture.rootPath },
+        comparison: captured.comparison, findings: [{ ...findings[0], filePath: fixture.trackedPath }], reviewedFingerprint: null });
+      expect(result).toMatchObject({ status: 'materialized' });
+      expect(requests).toMatchObject([{ anchor: { kind: 'line', filePath: fixture.trackedPath, side: 'after' },
+        snapshot: { kind: 'text', source: 'diffSide', selectedLines: ['historical Session input();'] } }]);
+    });
+  });
+
+  it.each([{ change: 'deleted', fileOnly: false }, { change: 'renamed', fileOnly: false },
+    { change: 'renamed', fileOnly: true }] as const)('uses the before side when the comparison path was %j', async ({ change, fileOnly }) => {
+    return runWithScmAccountScope('account', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-before-' });
     repositories.push(fixture.rootPath);
     const original = await readFile(join(fixture.rootPath, fixture.trackedPath), 'utf8');
@@ -157,13 +896,17 @@ describe('canonical review Run comments', () => {
       return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
     });
     const result = await service().materialize({ run: { ...run(), launch: { cwd: fixture.rootPath },
-      intentInput: { comparisonId: captured.comparison.id } }, findings: [{ ...findings[0], filePath: fixture.trackedPath }], reviewedFingerprint: null });
+      intentInput: { comparisonId: captured.comparison.id } }, findings: [{ ...findings[0], filePath: fixture.trackedPath,
+        ...(fileOnly ? { startLine: undefined } : {}) }], reviewedFingerprint: null });
     expect(result).toMatchObject({ status: 'materialized', failures: [] });
-    expect(requests).toMatchObject([{ anchor: { kind: 'line', filePath: fixture.trackedPath, line: 1, side: 'before' },
+    expect(requests).toMatchObject([{ anchor: fileOnly ? { kind: 'file', filePath: fixture.trackedPath }
+      : { kind: 'line', filePath: fixture.trackedPath, line: 1, side: 'before' },
       snapshot: { kind: 'text', source: 'diffSide', selectedLines: [original.split(/\r?\n/)[0]], diffContext: { side: 'before' } } }]);
+    });
   });
 
   it('never substitutes current bytes when the selected comparison is unavailable', async () => {
+    return runWithScmAccountScope('account', async () => {
     const requests: unknown[] = [];
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       requests.push(body);
@@ -173,9 +916,11 @@ describe('canonical review Run comments', () => {
       findings: [findings[0]], reviewedFingerprint: null });
     expect(result).toMatchObject({ status: 'materialized', failures: [] });
     expect(requests).toMatchObject([{ anchor: { kind: 'finding', runId: 'review-run', findingId: 'file-finding' }, snapshot: { kind: 'none' } }]);
+    });
   });
 
-  it.each(['bounded', 'retained'] as const)('preserves admitted target invocation scope through %s findings and re-raise transport', async (mode) => {
+  it.each(['bounded', 'retained'] as const)('preserves admitted target invocation scope and the existing decision through %s materialization', async (mode) => {
+    return runWithScmAccountScope('account', async () => {
     const workflowScope = { actionRequestId: 'workflow-1/invocation-1/0', invocationId: 'invocation-1',
       sessions: [{ serverId: 'home', sessionId: 'target-B' }] };
     const initial = { ...run(), sessionId: 'target-B',
@@ -193,11 +938,7 @@ describe('canonical review Run comments', () => {
       expect(tweetnacl.sign.detached.verify(createReviewCommentPrincipalSigningInputV1({
         actor: principal.actor, currentIntent: principal.currentIntent, workflowScope: principal.workflowScope, proof,
       }), Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey)).toBe(true);
-      if (String(url).endsWith('/transition')) {
-        admitted.push('transition');
-        expect(body).toMatchObject({ expectedState: 'dismissed', toState: 'open' });
-        return { status: 200, data: { comment: { ...stored, state: 'open', serverRevision: 4 } } };
-      }
+      expect(String(url)).not.toContain('/transition');
       admitted.push('create');
       expect(principal.currentIntent).toMatchObject({ sessionId: 'target-B', workflowRunId: 'workflow-1' });
       expect(body).toMatchObject({ sessionId: 'target-B' });
@@ -220,12 +961,14 @@ describe('canonical review Run comments', () => {
         parentProvider: 'claude', reviewComments: service(), sendAcp: async () => {},
         enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites });
     }
-    expect(admitted).toEqual(['create', 'transition']);
+    expect(admitted).toEqual(['create']);
     expect(runs.get(initial.runId)?.latestToolResult).toMatchObject({ materialization: { kind: 'complete' },
-      findings: [{ comment: { sessionId: 'target-B', state: 'open' } }] });
+      findings: [{ comment: { sessionId: 'target-B', state: 'dismissed' } }] });
+    });
   });
 
   it('does not manufacture missing invocation scope from authored review input', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, _body, config) => {
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
         String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
@@ -236,10 +979,12 @@ describe('canonical review Run comments', () => {
       intentInput: { workflowScope: { actionRequestId: 'workflow-1/invocation-1/0', invocationId: 'invocation-1',
         sessions: [{ serverId: 'home', sessionId: 'target-B' }] } } },
       findings: [findings[1]], reviewedFingerprint: null, workflowRunId: 'workflow-1' });
-    expect(result).toMatchObject({ status: 'failed', commentIds: [], failures: [{ errorCode: 'not_authenticated' }] });
+    expect(result).toMatchObject({ status: 'failed', commentIds: [], failures: [{ errorCode: 'review_comment_permission_denied' }] });
+    });
   });
 
   it('exposes saved publication refusal through public Run/get without replacing the manual output, then clears only superseded operation errors', async () => {
+    return runWithScmAccountScope('account', async () => {
     const comparison = ScmComparisonSchema.parse({ id: 'comparison', source: { kind: 'workingTree' },
       repository: { rootPath: root }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
     const output = ScmDiffSummaryGenerateOutputSchema.parse({ success: true, sourceKey: comparison.id, comparison,
@@ -258,7 +1003,7 @@ describe('canonical review Run comments', () => {
     host.runs.set(initial.runId, initial);
     host.controllers.set(initial.runId, controller);
     const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: 'session-1', cwd: root }, isExecutionRunsEnabled: () => true,
-      policy: { maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
+      policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null,
         allowIoModes: new Set(['streaming', 'request_response']) } });
     await scmDiffSummaryResultStore.beginInput({ ...scope, inputId: 'stale-input', expectedRevision: saved.revision });
     const edited = await scmDiffSummaryResultStore.edit({ ...scope, expectedRevision: saved.revision,
@@ -289,8 +1034,10 @@ describe('canonical review Run comments', () => {
       await publishCurrent(code);
       expect(manager.get(initial.runId)?.error?.code).toBe(code === 'execution_run_send_outcome_unknown' ? undefined : code);
     }
+    });
   });
   it('persists retained review findings before transcript publication through the same signed comment owner', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200, data: { comment: commentForCreate(body), replayed: false } }));
     const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const };
     const runs = new Map([[initial.runId, initial]]);
@@ -306,8 +1053,10 @@ describe('canonical review Run comments', () => {
       findings: [{ comment: { id: 'comment-file-finding' } }, { comment: { id: 'comment-global-finding' } }],
     } }]);
     expect(runs.get(initial.runId)).toMatchObject({ status: 'running', latestToolResult: { materialization: { kind: 'complete' } } });
+    });
   });
   it('carries persisted findings and partial materialization into the same retained narration input', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       const input = ReviewCommentCreateRequestV1Schema.parse(body);
       return input.findingId === 'global-finding'
@@ -334,8 +1083,10 @@ describe('canonical review Run comments', () => {
       provenance: { reviewedRuns: [{ runId: initial.runId, status: 'failed', hasOutput: true, reviewOutcome: 'partial' }] },
     } } });
     expect(runs.get(initial.runId)?.intentInput).not.toHaveProperty('reviewStatus');
+    });
   });
-  it('retains the original review publication receipts after the same Run publishes its walkthrough', async () => {
+  it('admits review narration without an admission publication and retains the original review receipts', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200, data: { comment: commentForCreate(body), replayed: false } }));
     const comparison = ScmComparisonSchema.parse({ id: 'receipt-comparison', source: { kind: 'workingTree' },
       repository: { rootPath: root }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
@@ -347,11 +1098,14 @@ describe('canonical review Run comments', () => {
     const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
     const controllers = new Map([[initial.runId, controller]]);
     let nextLocalId = '';
-    await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller, controllers, runs,
+    const publications: unknown[] = [];
+    await expect(publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller, controllers, runs,
       rawText: JSON.stringify({ summary: 'Findings', findings }), finishedAtMs: 2, parentProvider: 'claude',
-      reviewComments: service(), sendAcp: async () => {},
+      reviewComments: service(), sendAcp: async (_provider, message) => { publications.push(message); },
       admitNextInput: async (input) => { nextLocalId = input.localId; return { status: 'accepted' }; },
-    });
+    })).resolves.toBe(true);
+    expect(nextLocalId).not.toBe('');
+    expect(publications).toHaveLength(1);
     expect(runs.get(initial.runId)?.latestToolResult).toMatchObject({ commentIds: ['comment-file-finding', 'comment-global-finding'] });
     await publishExecutionRunTurn({ runId: initial.runId, turnId: 'walkthrough-turn', inputIds: [nextLocalId],
       controller, controllers, runs, rawText: JSON.stringify({ walkthrough: { title: 'Reading', intro: '', stops: [], otherChangeRefs: [] } }),
@@ -361,8 +1115,10 @@ describe('canonical review Run comments', () => {
       runId: initial.runId, reviewedFingerprint: 'launch-fingerprint',
       commentIds: ['comment-file-finding', 'comment-global-finding'], materialization: { kind: 'complete' },
     }] } });
+    });
   });
   it('persists valid findings from a failed retained review without claiming a complete review', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200, data: { comment: commentForCreate(body), replayed: false } }));
     const initial = { ...run(), runClass: 'long_lived' as const, retentionPolicy: 'resumable' as const };
     const runs = new Map([[initial.runId, initial]]);
@@ -375,11 +1131,14 @@ describe('canonical review Run comments', () => {
       reviewOutcome: 'failed', materialization: { kind: 'complete' }, commentIds: ['comment-file-finding', 'comment-global-finding'],
       perEngineOutcome: [{ key: initial.backendId, runId: initial.runId, outcome: 'failed' }],
     } }, latestToolResult: { status: 'failed', perEngineOutcome: [{ key: initial.backendId, runId: initial.runId, outcome: 'failed' }] } });
+    });
   });
   it('keeps an admitted Workflow identity in private exact-daemon transport context, not request JSON', async () => {
+    return runWithScmAccountScope('account', async () => {
     let observed = false;
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
     const deps = createCliActionDeps({
-      sessionId: 'cli-global', token: 'token-1', credentials: { token: 'token-1', encryption: null }, mode: 'plain', ctx: null,
+      sessionId: 'cli-global', token, credentials: { token, encryption: null }, mode: 'plain', ctx: null,
       // The direct daemon invocation is the process transport boundary.
       machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async (_method, request, options) => {
         observed = true;
@@ -393,13 +1152,17 @@ describe('canonical review Run comments', () => {
       sessions: [{ serverId: 'home', sessionId: 'target-B' }] };
     await deps.executionRunStart(null, { intent: 'review' }, { exactMachineId: 'machine-1', workflowRunId: 'workflow-1', workflowScope });
     expect(observed).toBe(true);
+    });
   });
   it('does not infer user acceptance from an automatically opened comment', () => {
+    return runWithScmAccountScope('account', () => {
     const comment = commentForCreate({ workspace, sessionId: 'session-1', runId: 'review-run', findingId: 'file-finding', anchor: { kind: 'finding', runId: 'review-run', findingId: 'file-finding' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: 'fixture' }, 'open');
     expect(projectReviewRunTriage([comment])).toEqual({ findings: [] });
+    });
   });
 
   it.each([{ filePath: 'missing.ts' }, { filePath: 'a.ts', startLine: 999 }])('keeps an unanchorable finding reachable without claiming exact code: %j', async (location) => {
+    return runWithScmAccountScope('account', async () => {
     const requests: unknown[] = [];
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       requests.push(body);
@@ -408,10 +1171,13 @@ describe('canonical review Run comments', () => {
     const result = await service().materialize({ run: run(), findings: [{ ...findings[0], ...location }], reviewedFingerprint: null });
     expect(result).toMatchObject({ status: 'materialized', commentIds: ['comment-file-finding'], failures: [] });
     expect(requests).toMatchObject([{ anchor: { kind: 'finding', runId: 'review-run', findingId: 'file-finding' }, snapshot: { kind: 'none' } }]);
+    });
   });
   it('records a live run\'s triage only in ReviewComment and never rewrites or re-publishes the review result', async () => {
+    return runWithScmAccountScope('account', async () => {
     const created = commentForCreate({ workspace, sessionId: 'session-1', runId: 'review-run', engineId: 'claude', findingId: 'file-finding', anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Reject invalid input.', clientMutationId: 'fixture' }, 'proposed');
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { comment: plainStoredComment(created) } });
+    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/reviews/comments')
+      ? { items: [plainStoredComment(created)], cursor: null } : { comment: plainStoredComment(created) } }));
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       const request = ReviewCommentTransitionRequestV1Schema.parse({ ...(body as object), commentId: created.id });
       expect(request).toMatchObject({ expectedState: 'proposed', toState: 'open', reviewTriageStatus: 'accept' });
@@ -431,8 +1197,10 @@ describe('canonical review Run comments', () => {
     expect(runs.get(live.runId)?.structuredMeta).toEqual(live.structuredMeta);
     expect((runs.get(live.runId)?.structuredMeta?.payload as { triage?: unknown }).triage).toBeUndefined();
     expect(committed).toEqual([]);
+    });
   });
   it('uses the live host Agent principal through real tool dispatch and signed HTTP, never input identity', async () => {
+    return runWithScmAccountScope('account', async () => {
     const execute = transport();
     // Unreached network/RPC ports are omitted from this boundary fixture.
     const executor = createActionExecutor({ reviewCommentAction: async (args) => execute(args.actionId, args.input, {
@@ -448,30 +1216,63 @@ describe('canonical review Run comments', () => {
     expect(await bridge.executeActionByToolName('action_execute', { actionId: 'reviews.comments.list', input: { runId: 'review-run' }, agentId: 'forged' }, 'session-1')).toMatchObject({ ok: true });
     const unbound = createActionToolExecutorBridge({ executor, surface: 'agent' });
     expect(await unbound.executeActionByToolName('action_execute', { actionId: 'reviews.comments.list', input: {} }, 'session-1')).toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
+    });
   });
-  it('materializes every finding with actual engine identity, launch fingerprint, snapshots and a signed host intent', async () => {
+  it.each(['execution', 'session'] as const)('materializes every finding with actual engine identity, launch fingerprint, snapshots and a signed host intent (%s)', async source => {
+    return runWithScmAccountScope('account', async () => {
+    await prepareReviewArtifact();
     const posted: unknown[] = [];
-    vi.mocked(axios.post).mockImplementation(async (_url, body, config) => {
+    let prepared: ReviewCommentPreparedRecordV1[] = [];
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
       posted.push(body);
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
-      expect(principal.currentIntent).toMatchObject({ kind: 'review_findings_materialization', sessionId: 'session-1', runId: 'review-run', agentId: 'claude', workspace });
+      expect(principal.currentIntent).toMatchObject({ kind: 'review_findings_materialization', sessionId: 'session-1',
+        runId: source === 'execution' ? 'review-run' : 'workflow-1', agentId: 'claude', workspace });
       const proof = principal.proof!;
       const { signatureBase64Url, ...unsignedProof } = proof;
       expect(tweetnacl.sign.detached.verify(
         createReviewCommentPrincipalSigningInputV1({ actor: principal.actor, currentIntent: principal.currentIntent, proof: unsignedProof }),
         Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey,
       )).toBe(true);
-      return { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+      if (String(url).endsWith('/prepare')) {
+        const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+        prepared = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1',
+          actor: principal.actor, current: [], runtime: { now: () => 100,
+            createId: kind => kind === 'review-comment' ? `comment-${request.mutation.actionId === 'reviews.comments.create' ? request.mutation.input.findingId : ''}` : `${kind}-1` } }).records;
+        return { status: 200, data: { v: 1, receipt: 'receipt', request, records: prepared, replayed: false, failed: [] } };
+      }
+      const request = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+      return { status: 200, data: { v: 1, comments: request.records.map(record => ({ v: 1,
+        structural: prepared.find(item => item.structural.id === record.commentId)!.structural,
+        sensitiveEnvelope: record.sensitiveEnvelope })), replayed: false, failed: [] } };
     });
 
-    const result = await service().materialize({ run: run(), findings, reviewedFingerprint: 'launch-fingerprint' });
+    const extensions = { 'acme.reviewer': { evidence: 'Plugin finding evidence' } };
+    const result = await service().materialize({ ...(source === 'execution'
+      ? { run: { ...run(), intentInput: { reviewReviewerId: 'reviewer-model-selection-2' } } }
+      : { session: { sessionId: 'session-1', localInputId: 'actual-input', workflowRunId: 'workflow-1',
+        stepId: 'review-step', invocationId: 'physical-invocation', agentId: 'claude', reviewerId: 'reviewer-model-selection-2' },
+        workflowRunId: 'workflow-1' }), findings: findings.map(finding => ({ ...finding,
+      scopeAttribution: 'pre_existing' as const, extensions, patch: '- input();\n+ validate(input);' })), review: { reviewId: 'review-1', roundOrdinal: 1 }, reviewedFingerprint: 'launch-fingerprint' });
 
+    expect(result.failures).toEqual([]);
     expect(result).toMatchObject({ status: 'materialized', commentIds: ['comment-file-finding', 'comment-global-finding'], engineId: 'claude' });
-    expect(posted[0]).toMatchObject({ engineId: 'claude', reviewedFingerprint: 'launch-fingerprint', snapshot: { kind: 'text', selectedLines: ['input();'] }, metadata: { reviewGroupIds: ['panel-1'] } });
-    expect(posted[1]).toMatchObject({ snapshot: { kind: 'none' }, findingIdentity: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(posted[0]).toMatchObject({ mutation: { input: { engineId: 'claude', reviewedFingerprint: 'launch-fingerprint', reviewId: 'review-1', appearance: { roundOrdinal: 1, reviewerId: 'reviewer-model-selection-2',
+      runId: source === 'execution' ? 'review-run' : 'workflow-1', machineId: workspace.machineId, sessionId: 'session-1' } } } });
+    if (source === 'session') expect(posted[1]).toMatchObject({ records: [{ sensitiveEnvelope: { t: 'plain', v: { content: { linkedRefs: [{ kind: 'session', id: 'session-1' }] } } } }] });
+    expect(posted[0]).not.toHaveProperty('mutation.input.scopeAttribution');
+    expect(posted[0]).not.toHaveProperty('mutation.input.extensions');
+    expect(posted[0]).not.toHaveProperty('mutation.input.finding');
+    expect(posted[1]).toMatchObject({ records: [{ sensitiveEnvelope: { t: 'plain', v: { content: { finding: {
+      ...findings[0], scopeAttribution: 'pre_existing', extensions, patch: '- input();\n+ validate(input);',
+    } } } } }] });
+    expect(posted[1]).toMatchObject({ records: [{ sensitiveEnvelope: { t: 'plain', v: { content: { snapshot: { kind: 'text', selectedLines: ['input();'] }, scopeAttribution: 'pre_existing', extensions } } } }] });
+    expect(posted[2]).toMatchObject({ mutation: { input: { findingIdentity: expect.stringMatching(/^[a-f0-9]{64}$/) } } });
+    });
   });
 
   it('materializes automatic E2EE findings through signed authorized structure without disclosing sensitive bytes', async () => {
+    return runWithScmAccountScope('account', async () => {
     const posted: unknown[] = [];
     let prepared: ReviewCommentPreparedRecordV1[] = [];
     let commitment = '';
@@ -505,54 +1306,46 @@ describe('canonical review Run comments', () => {
         privateKeyBase64Url: Buffer.from(signingKeys.secretKey).toString('base64url'),
       }),
     });
-    const result = await createReviewRunCommentService({ cwd: root, scope: { workspace }, execute })
+    const result = await createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: individualHttpFixture(execute) })
       .materialize({ run: run(), findings: [findings[0]], reviewedFingerprint: null });
     const wire = JSON.stringify(posted);
     expect(wire).not.toContain(findings[0].summary);
     expect(wire).not.toContain('input();');
     expect(posted).toHaveLength(2);
     expect(result).toMatchObject({ status: 'materialized', commentIds: ['comment-file-finding'] });
-  });
-
-  it('adds current panel membership to a deduplicated comment through a separately signed CAS transition', async () => {
-    const existing = commentForCreate({ workspace, sessionId: 'session-1', runId: 'older-run', engineId: 'codex', findingId: 'file-finding',
-      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: 'older' });
-    let attached = false;
-    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
-      if (!String(url).endsWith('/transition')) return { status: 200, data: { comment: existing, replayed: true } };
-      const request = ReviewCommentTransitionRequestV1Schema.parse({ ...(body as object), commentId: existing.id });
-      expect(request).toMatchObject({ expectedState: 'proposed', toState: 'proposed', expectedServerRevision: 3,
-        reviewGroupId: 'panel-1' });
-      const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
-      expect(principal.actor).toEqual({ kind: 'agent', agentId: 'claude', sessionId: 'session-1' });
-      attached = true;
-      return { status: 200, data: { comment: { ...existing, serverRevision: 4, metadata: { reviewGroupIds: [request.reviewGroupId] } } } };
     });
-    expect(await service().materialize({ run: run(), findings: [findings[0]], reviewedFingerprint: null }))
-      .toMatchObject({ status: 'materialized', commentIds: [existing.id], comments: [{ comment: { serverRevision: 4 } }] });
-    expect(attached).toBe(true);
   });
 
-  it.each([
-    { currentState: 'open' as const, groups: ['panel-1'], expected: 'materialized' },
-    { currentState: 'open' as const, groups: ['another-panel'], expected: 'failed' },
-    { currentState: 'dismissed' as const, groups: ['panel-1'], expected: 'failed' },
-  ])('accepts a concurrent re-raise only with proven membership and reopening: $currentState / $groups', async ({ currentState, groups, expected }) => {
-    const existing = commentForCreate({ workspace, sessionId: 'session-1', runId: 'older-run', engineId: 'codex', findingId: 'file-finding',
-      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: 'older' }, 'dismissed');
-    vi.mocked(axios.post).mockImplementation(async (url) => String(url).endsWith('/transition')
-      ? { status: 409, data: { error: 'review_comment_conflict' } }
-      : { status: 200, data: { comment: existing, replayed: true } });
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { comment: plainStoredComment({
-      ...existing, state: currentState, serverRevision: 4, metadata: { reviewGroupIds: groups },
-    }) } });
-    const result = await service().materialize({ run: run(), findings: [findings[0]], reviewedFingerprint: null });
-    expect(result.status).toBe(expected);
-    if (expected === 'materialized') expect(result).toMatchObject({ commentIds: [existing.id], comments: [{ comment: { state: 'open', serverRevision: 4 } }] });
-    else expect(result).toMatchObject({ commentIds: [], failures: [{ errorCode: 'review_comment_conflict' }] });
+  it('keeps a deduplicated ignored finding unchanged while attaching the new round at create', async () => {
+    return runWithScmAccountScope('account', async () => {
+      await prepareReviewArtifact();
+      let roundOrdinal = 2;
+      const mutationIds: string[] = [];
+      const existing = { ...commentForCreate({ workspace: { machineId: 'older-machine', path: '/other-worktree' }, sessionId: 'older-session', runId: 'older-run', engineId: 'codex', findingId: 'file-finding',
+        anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Finding', clientMutationId: 'older' }, 'dismissed'),
+        reviewId: 'review-1', reviewTriageStatus: 'reject' as const };
+      vi.mocked(axios.post).mockImplementation(async (url, body) => {
+        expect(String(url)).not.toContain('/transition');
+        if (String(url).endsWith('/prepare')) {
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+          expect(request).toMatchObject({ mutation: { input: { reviewId: 'review-1', appearance: { roundOrdinal, reviewerId: 'claude', machineId: workspace.machineId, sessionId: 'session-1' } } } });
+          mutationIds.push(request.mutation.input.clientMutationId);
+          return { status: 200, data: { v: 1, receipt: 'receipt', request, records: [{ structural: splitReviewCommentV1(existing).structural, previous: { structural: splitReviewCommentV1(existing).structural, source: { v: 1, layout: 'canonical_v1', envelope: plainStoredComment(existing).sensitiveEnvelope } } }], replayed: true, failed: [] } };
+        }
+        return { status: 200, data: { v: 1, comments: [plainStoredComment(existing)], replayed: true, failed: [] } };
+      });
+      const result = await service().materialize({ run: run(), review: { reviewId: 'review-1', roundOrdinal: 2 }, findings: [findings[0]], reviewedFingerprint: null });
+      expect(result).toMatchObject({ status: 'materialized', commentIds: [existing.id], comments: [{ comment: { state: 'dismissed', serverRevision: 3 } }] });
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v1/reviews/comments'))).toEqual([]);
+      roundOrdinal = 3;
+      expect(await service().materialize({ run: run(), review: { reviewId: 'review-1', roundOrdinal }, findings: [findings[0]], reviewedFingerprint: null })).toMatchObject({ status: 'materialized', commentIds: [existing.id] });
+      expect(new Set(mutationIds).size).toBe(2);
+    });
   });
 
   it('materializes a detached workflow review with only its admitted Workflow identity, without synthesizing a Session', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body, config) => {
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
       expect(principal.actor).toEqual({ kind: 'workflow', runId: 'workflow-1' });
@@ -562,27 +1355,16 @@ describe('canonical review Run comments', () => {
       return { status: 200, data: { comment: { ...commentForCreate(body), author: principal.actor }, replayed: false } };
     });
     expect(await service().materialize({ run: { ...run(), sessionId: null }, findings: [findings[1]], reviewedFingerprint: null, workflowRunId: 'workflow-1' })).toMatchObject({ status: 'materialized', commentIds: ['comment-global-finding'] });
-  });
-
-  it('reuses a canonical dismissed finding and re-raises it with fresh CAS rather than creating another comment', async () => {
-    let dismissed: ReviewCommentV1 | undefined;
-    vi.mocked(axios.post).mockImplementation(async (url, body) => {
-      if (!String(url).endsWith('/transition')) {
-        dismissed = { ...commentForCreate(body, 'dismissed'), id: 'retained-comment', threadId: 'retained-comment', serverRevision: 8 };
-        return { status: 200, data: { comment: dismissed, replayed: true } };
-      }
-      expect(body).toMatchObject({ expectedState: 'dismissed', expectedServerRevision: 8, toState: 'open' });
-      return { status: 200, data: { comment: { ...dismissed, state: 'open', serverRevision: 9, flags: { disputed: true } } } };
     });
-    const result = await service().materialize({ run: run(), findings: [findings[1]], reviewedFingerprint: null });
-    expect(result).toMatchObject({ status: 'materialized', commentIds: ['retained-comment'], comments: [{ findingId: 'global-finding', comment: { id: 'retained-comment', state: 'open', serverRevision: 9 } }] });
   });
 
   it('preserves defer under same-state CAS after the run is evicted, and propagates a real HTTP CAS conflict', async () => {
+    return runWithScmAccountScope('account', async () => {
     // A fresh host has no in-memory Run; durable references must remain usable.
     const bridge = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: root, sendAcp: async () => {}, reviewComments: service() });
     const created = commentForCreate({ workspace, sessionId: 'session-1', runId: 'review-run', engineId: 'claude', findingId: 'file-finding', anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Reject invalid input.', clientMutationId: 'fixture' }, 'open');
-    vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { comment: plainStoredComment(created) } });
+    vi.mocked(axios.get).mockImplementation(async url => ({ status: 200, data: String(url).endsWith('/v1/reviews/comments')
+      ? { items: [plainStoredComment(created)], cursor: null } : { comment: plainStoredComment(created) } }));
     vi.mocked(axios.post).mockImplementation(async (_url, body, config) => {
       if (!body || typeof body !== 'object') throw new Error('Missing transition body');
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
@@ -595,12 +1377,17 @@ describe('canonical review Run comments', () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => {
       if (!body || typeof body !== 'object') throw new Error('Missing transition body');
       expect(ReviewCommentTransitionRequestV1Schema.parse({ ...body, commentId: created.id })).toMatchObject({ toState: 'dismissed', expectedServerRevision: 3, reviewTriageStatus: 'reject', reason: 'Not reachable.' });
-      return { status: 409, data: { error: 'review_comment_conflict' } };
+      return { status: 409, data: { ok: false, errorCode: 'review_comment_conflict', error: 'The finding changed before triage could be saved.',
+        requestId: 'triage-conflict-request', failureCause: { phase: 'review.comments.transition', errorClass: 'HttpStatusError', errorCode: 'review_comment_conflict', httpStatus: 409 } } };
     });
-    expect(await bridge.applyAction('review-run', { actionId: 'review.triage', input: { findings: [{ id: 'file-finding', commentId: created.id, status: 'reject', comment: 'Not reachable.' }] } })).toMatchObject({ ok: false, errorCode: 'review_comment_conflict' });
+    expect(await bridge.applyAction('review-run', { actionId: 'review.triage', input: { findings: [{ id: 'file-finding', commentId: created.id, status: 'reject', comment: 'Not reachable.' }] } })).toMatchObject({ ok: false, errorCode: 'review_comment_conflict',
+      error: 'The finding changed before triage could be saved.', requestId: 'triage-conflict-request',
+      failureCause: { phase: 'review.comments.transition', errorCode: 'review_comment_conflict', httpStatus: 409 } });
+    });
   });
 
   it('keeps terminal success unobservable until canonical materialization completes', async () => {
+    return runWithScmAccountScope('account', async () => {
     let release!: () => void;
     let observedRequest!: () => void;
     const requested = new Promise<void>((resolve) => { observedRequest = resolve; });
@@ -630,9 +1417,11 @@ describe('canonical review Run comments', () => {
     expect(runs.get(initial.runId)).toMatchObject({ status: 'succeeded', latestToolResult: { commentIds: ['comment-file-finding', 'comment-global-finding'], reviewedFingerprint: 'launch-fingerprint', materialization: { kind: 'complete' } } });
     expect(runs.get(initial.runId)?.structuredMeta?.payload).toMatchObject({ findings: [{ comment: { id: 'comment-file-finding', state: 'proposed', serverRevision: 3 } }, { comment: { id: 'comment-global-finding' } }] });
     expect(published).toEqual([expect.objectContaining({ type: 'tool-result', output: expect.objectContaining({ reviewedFingerprint: 'launch-fingerprint', commentIds: ['comment-file-finding', 'comment-global-finding'] }) })]);
+    });
   });
 
   it.each(['launch-fingerprint', null])('retains launch fingerprint %s when invalid findings prevent review success', async (reviewedFingerprint) => {
+    return runWithScmAccountScope('account', async () => {
     const initial = { ...run(), intentInput: { reviewedFingerprint } };
     const runs = new Map([[initial.runId, initial]]);
     await finishExecutionRun({
@@ -642,8 +1431,10 @@ describe('canonical review Run comments', () => {
     });
     expect(runs.get(initial.runId)).toMatchObject({ status: 'failed', error: { code: 'review_comment_materialization_failed' }, latestToolResult: { reviewedFingerprint, commentIds: [] } });
     expect(axios.post).not.toHaveBeenCalled();
+    });
   });
   it('rejects finding attribution to a different Run before persisting comments', async () => {
+    return runWithScmAccountScope('account', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200, data: { comment: commentForCreate(body), replayed: false } }));
     const initial = run();
     const runs = new Map([[initial.runId, initial]]);
@@ -654,8 +1445,10 @@ describe('canonical review Run comments', () => {
       enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments: service() });
     expect(runs.get(initial.runId)).toMatchObject({ status: 'failed', latestToolResult: { materialization: { errorCode: 'review_findings_invalid' } } });
     expect(axios.post).not.toHaveBeenCalled();
+    });
   });
   it('retains a strict walkthrough envelope when a review narrator is terminalized', async () => {
+    return runWithScmAccountScope('account', async () => {
     const initial = run();
     const comparison = ScmComparisonSchema.parse({ id: 'comparison', source: { kind: 'workingTree' },
       repository: { rootPath: root }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [] } });
@@ -671,14 +1464,32 @@ describe('canonical review Run comments', () => {
     expect(runs.get(initial.runId)).toMatchObject({ status: 'succeeded', latestToolResult: output });
     expect(ScmDiffSummaryGenerateOutputSchema.safeParse(runs.get(initial.runId)?.latestToolResult).success).toBe(true);
     expect(axios.post).not.toHaveBeenCalled();
+    });
   });
 
   it('retains successfully persisted comment ids when another finding fails materialization', async () => {
-    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
-      const request = ReviewCommentCreateRequestV1Schema.parse(body);
-      return request.findingId === 'global-finding'
-        ? { status: 409, data: { error: 'review_comment_conflict' } }
-        : { status: 200, data: { comment: commentForCreate(body), replayed: false } };
+    return runWithScmAccountScope('account', async () => {
+    const prepared = new Map<string, ReviewCommentPreparedRecordV1[]>();
+    vi.mocked(axios.post).mockImplementation(async (url, body) => {
+      const items = (body as { items: { input: unknown; principalHeader: string }[] }).items;
+      return { status: 200, data: { items: items.map(({ input, principalHeader }) => {
+        if (String(url).endsWith('/prepareBatch')) {
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(input);
+          if (request.mutation.actionId !== 'reviews.comments.create') throw new Error('Expected a create mutation');
+          if (request.mutation.input.findingId === 'global-finding') return { ok: false, errorCode: 'review_comment_conflict',
+            error: 'The finding changed before it could be saved.', requestId: 'materialization-conflict-request',
+            failureCause: { phase: 'review.comments.create', errorClass: 'HttpStatusError', errorCode: 'review_comment_conflict', httpStatus: 409 } };
+          const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(principalHeader, 'base64url').toString('utf8')));
+          const records = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'account-1', actor: principal.actor,
+            current: [], runtime: { now: () => 1, createId: () => 'comment-file-finding' } }).records;
+          prepared.set('materialization-receipt', records);
+          return { ok: true, value: { v: 1, receipt: 'materialization-receipt', request, records, replayed: false, failed: [] } };
+        }
+        const request = ReviewCommentCommitMutationRequestV1Schema.parse(input);
+        return { ok: true, value: { v: 1, comments: request.records.map(record => ({ v: 1,
+          structural: prepared.get(request.receipt)!.find(item => item.structural.id === record.commentId)!.structural,
+          sensitiveEnvelope: record.sensitiveEnvelope })), replayed: false, failed: [] } };
+      }) } };
     });
     const initial = run();
     const runs = new Map([[initial.runId, initial]]);
@@ -686,15 +1497,20 @@ describe('canonical review Run comments', () => {
       runId: initial.runId, next: { status: 'succeeded', finishedAtMs: 2 }, toolResult: { output: { findings } },
       structuredMeta: { kind: 'review_findings.v2', payload: { runRef: { runId: initial.runId, callId: initial.callId, backendId: 'claude' }, summary: 'Findings', overviewMarkdown: 'Findings', findings, questions: [], assumptions: [], generatedAtMs: 2 } },
       runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
-      enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments: service(),
+      enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites,
+      reviewComments: createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(true) }),
     });
     expect(runs.get(initial.runId)).toMatchObject({ status: 'failed', latestToolResult: {
       reviewedFingerprint: 'launch-fingerprint', commentIds: ['comment-file-finding'],
-      materialization: { kind: 'partial' }, materializationFailures: [{ findingId: 'global-finding', errorCode: 'review_comment_conflict' }],
+      materialization: { kind: 'partial' }, materializationFailures: [{ findingId: 'global-finding', errorCode: 'review_comment_conflict',
+        error: 'The finding changed before it could be saved.', requestId: 'materialization-conflict-request',
+        failureCause: { phase: 'review.comments.create', errorCode: 'review_comment_conflict', httpStatus: 409 } }],
     } });
+    });
   });
 
   it.each(['failed', 'cancelled', 'timeout'] as const)('retains the launch fingerprint on a %s review without claiming materialization', async (status) => {
+    return runWithScmAccountScope('account', async () => {
     const initial = run();
     const runs = new Map([[initial.runId, initial]]);
     await finishExecutionRun({
@@ -704,5 +1520,6 @@ describe('canonical review Run comments', () => {
     });
     expect(runs.get(initial.runId)).toMatchObject({ status, latestToolResult: { reviewedFingerprint: 'launch-fingerprint', error: { code: 'invalid_output' } } });
     expect(axios.post).not.toHaveBeenCalled();
+    });
   });
 });

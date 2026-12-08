@@ -1,3 +1,5 @@
+import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
+import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -6,8 +8,8 @@ import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMac
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1,
   MachineUpdateOperationProtocolCapabilitiesRequestV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { StoredCredentials } from '@/persistence';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { bindApiSessionSocketMock, bindApiSessionSocketSequenceMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { bindApiSessionSocketMock, bindApiSessionSocketSequenceMock, createApiSessionSocketStub, createSessionCreationTargetPreparationRpcResult } from '@/testkit/backends/apiSessionSocketHarness';
 import { ApiMachineClient } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -33,11 +35,16 @@ import type { TrackedSession } from '@/daemon/types';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { createProductionFreshWorkflowSessionConversation, createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
+import { createProductionWorkflowSessionStepExecutor } from '@/daemon/workflows/sessionStepExecutor';
+import { createAdmittedFreshWorkflowSessionConversation as createProductionFreshWorkflowSessionConversation } from '@/daemon/workflows/workflowSessionStartup.testkit';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { ConnectedAccountCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import fs from 'node:fs/promises';
+import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const os = vi.hoisted(() => ({ identity: null as import('@happier-dev/protocol').MachineInstallationIdentityV1 | null,
   credentials: null as StoredCredentials | null }));
@@ -45,6 +52,7 @@ const io = vi.hoisted(() => vi.fn());
 // Only Socket.IO and the persisted installation/credential files are replaced.
 vi.mock('socket.io-client', () => ({ io }));
 vi.mock('@/persistence', async original => ({ ...await original<typeof import('@/persistence')>(),
+  readStoredCredentials: async () => os.credentials,
   readStoredCredentialsForServerId: async () => os.credentials }));
 vi.mock('@/daemon/identity/store', async original => ({ ...await original<typeof import('@/daemon/identity/store')>(),
   readInstallationIdentityIfExistsSync: () => os.identity }));
@@ -77,14 +85,24 @@ function acknowledgeRegistration(event: string, args: unknown[], socket: ReturnT
 }
 
 it('carries an accepted Workflow terminal return through the Machine publication schema without a live Session', async () => {
+  const recoveryWakes: string[] = [];
+  let outcome: 'unavailable' | 'committed' | 'unknown' = 'unavailable';
   const client = new ApiMachineClient('token', { id: 'machine', encryptionMode: 'plain', metadata: null,
-    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+    metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
+      onWorkflowReplyReturned: async id => { recoveryWakes.push(id); },
+    });
   onTestFinished(() => client.shutdown());
   const packets: unknown[] = [];
   const socket = createApiSessionSocketStub({ connected: true, emitWithAck: (event, raw) => {
     if (event !== DISCUSSION_AGENT_POST_EVENT_V1) throw new Error('Unexpected transport operation');
     const packet = DiscussionMachinePublicationV2Schema.parse(raw);
     packets.push(packet);
+    if (outcome === 'unknown') return { v: 1, ok: false, error: 'outcome_unknown' };
+    if (outcome === 'committed') return { v: 1, ok: true, value: { messageSeq: 2, message: {
+      id: 'returned', discussionId: 'discussion', localId: packet.publication.request.localId, seq: 2,
+      authorAccountId: 'account', accountActor: { v: 1, accountId: 'account', profile: null }, producerV1: null,
+      content: packet.publication.request.content, mentionedAccountIds: [], createdAt: 1,
+    } } };
     return { v: 1, ok: false, error: 'discussions_unavailable' };
   } });
   Reflect.set(client, 'socket', socket);
@@ -97,24 +115,85 @@ it('carries an accepted Workflow terminal return through the Machine publication
   expect(packets).toHaveLength(1);
   expect(packets[0]).toMatchObject({ v: 2, operation: 'terminal_return', machineId: 'machine', publication: reply });
   expect(await client.postAgentDiscussionMessage({ ...reply, replyReturn: { ...reply.replyReturn, workflow: undefined } }))
-    .toMatchObject({ ok: false, error: 'discussion_post_denied' });
+    .toMatchObject({ ok: false, error: 'discussion_machine_publication_invalid' });
   expect(packets).toHaveLength(1);
   expect(await client.postAgentDiscussionMessage({ ...reply, draftReview: { artifactId: 'approved', decidingAccountId: 'account' } }))
     .toMatchObject({ ok: false, error: 'discussions_unavailable' });
   expect(packets[1]).toMatchObject({ v: 1, operation: 'approved_replay' });
+  expect(recoveryWakes).toEqual([]);
+  outcome = 'committed';
+  expect(await client.postAgentDiscussionMessage(reply)).toMatchObject({ ok: true });
+  expect(recoveryWakes).toEqual(['run']);
+  const reviewed = { ...reply, draftReview: { artifactId: 'approved', decidingAccountId: 'account' } };
+  expect(await client.postAgentDiscussionMessage(reviewed)).toMatchObject({ ok: true });
+  expect(recoveryWakes).toEqual(['run', 'run']);
+  expect(await client.postAgentDiscussionMessage({ ...reviewed, replyReturn: { ...reply.replyReturn, workflow: undefined } }))
+    .toMatchObject({ ok: true });
+  expect(recoveryWakes).toEqual(['run', 'run']);
+  outcome = 'unknown';
+  await expect(client.postAgentDiscussionMessage(reply)).rejects.toMatchObject({ code: 'outcome_unknown' });
+  expect(recoveryWakes).toEqual(['run', 'run']);
 });
 
-it('recovers a refused reply advertisement and delivers a fresh Workflow leaf through Session input admission', async () => {
+it('wakes retained Workflow publication only for a current Workflow original-reply hint', async () => {
   vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
   const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
   os.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
     publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
-  const credentials = { token: 'owner-token', encryption: null };
+  os.credentials = { token: 'owner-token', encryption: null };
+  let inventoryReads = 0;
+  const workflowWakes: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.includes('/session-message-replies/pending')) {
+      inventoryReads++;
+      return { status: 200, data: { v: 1, entries: [], nextAfter: null } };
+    }
+    return { status: 200, data: { id: 'owner', settings: null, settingsVersion: 0 } };
+  });
+  const socket = createApiSessionSocketStub({ emit: acknowledgeRegistration, emitWithAck: (event, raw) => {
+    if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) return { v: 1, result: 'success', revision: 1 };
+    return { result: 'success', version: 1, daemonState: raw && typeof raw === 'object' && 'daemonState' in raw ? raw.daemonState : null };
+  } });
+  bindApiSessionSocketMock(io, socket);
+  const client = new ApiMachineClient(os.credentials.token, { id: 'target-machine', encryptionMode: 'plain',
+    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
+      onWorkflowReplyReturned: async id => { workflowWakes.push(id); },
+    });
+  installControlRegistrations(client);
+  const hint = { type: 'session-message-reply-pending-v1', v: 1, sessionId: 'c' + '2'.repeat(24), requestLocalId: 'original' };
+  try {
+    client.connect();
+    await vi.waitFor(() => expect(inventoryReads).toBeGreaterThan(0));
+    await Reflect.get(client, 'sessionMessageReplyRecovery')?.promise;
+    const beforeHint = inventoryReads;
+    socket.trigger('ephemeral', hint);
+    await vi.waitFor(() => expect(inventoryReads).toBeGreaterThan(beforeHint));
+    await Reflect.get(client, 'sessionMessageReplyRecovery')?.promise;
+    expect(workflowWakes).toEqual([]);
+    socket.trigger('ephemeral', { ...hint, workflowRunId: 'run-1' });
+    await vi.waitFor(() => expect(workflowWakes).toEqual(['run-1']));
+    await client.shutdown();
+    socket.trigger('ephemeral', { ...hint, workflowRunId: 'run-1' });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(workflowWakes).toEqual(['run-1']);
+  } finally { await client.shutdown(); }
+});
+
+it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the first fresh Workflow input after %s without a target update', async scenario => {
+  vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
+  const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+  os.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
+    publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
   os.credentials = credentials;
   const sessionId = 'c' + '9'.repeat(24);
   let published: ReturnType<typeof MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse>['capabilities'] = {};
-  let refuseAdvertisement = true;
+  let refuseAdvertisement = scenario === 'refused_advertisement';
   let refused = false;
+  let holdFeatures = false;
+  let releaseFeatures: () => void = () => {};
+  let earlierPublication: Promise<void> | undefined;
+  let publishEarlier: (() => Promise<void>) | undefined;
   let birth: ReturnType<typeof buildCommittedLaunchMetadata> | undefined;
   let localId = '';
   const admitted: unknown[] = [];
@@ -146,9 +225,21 @@ it('recovers a refused reply advertisement and delivers a fresh Workflow leaf th
   const session = () => createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
     machineId: 'target-machine', metadata: JSON.stringify({ machineId: 'target-machine', path: '/repo', ...birth }) });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
-    if (url.includes('/session-message-replies/pending')) return { status: 200, data: { v: 1, entries: [], nextAfter: null } };
-    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
-      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (url.includes('/session-message-replies/pending')) {
+      if (scenario === 'late_feature_snapshot' && !earlierPublication) {
+        holdFeatures = true;
+        earlierPublication = publishEarlier!();
+        holdFeatures = false;
+      }
+      return { status: 200, data: { v: 1, entries: [], nextAfter: null } };
+    }
+    if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 0, content: { t: 'plain', v: {} } } };
+    if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
+    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }) };
+    if (url.endsWith('/v1/account/entity-rows/connected-accounts/purposes')) return { status: 200,
+      data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
+        content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } }) };
     if (url.endsWith('/v1/machines/target-machine')) return { status: 200, data: { machine: { id: 'target-machine',
       revokedAt: null, replacedByMachineId: null, operationProtocolCapabilitiesRevision: 2, operationProtocolCapabilities: published } } };
     if (url.endsWith(`/v2/sessions/${sessionId}/messages/reply-capability`)) return { status: 200, data: { v: 1, protocolVersions: [1] } };
@@ -162,36 +253,68 @@ it('recovers a refused reply advertisement and delivers a fresh Workflow leaf th
     if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: birth ? [session()] : [] } };
     throw new Error('Unexpected Workflow HTTP write');
   });
+  vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+    if (new URL(String(url)).pathname === '/v1/home/governance/get') return { status: 200,
+      data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+    throw new Error('Unexpected Home Action');
+  });
   vi.spyOn(fs, 'access').mockResolvedValue(undefined);
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'owner' }), { status: 200 })));
-  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async ({ method, request }) => {
+  const machineBoundary: typeof machineRpc.callExactMachineRpc = async ({ method, request }) => {
+    if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
+      protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+        claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+      } },
+    };
+    if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: { 'cli.claude': {
+      ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+        platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+    } } };
+    if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+      return createSessionCreationTargetPreparationRpcResult(SessionCreationTargetPreparationRequestV1Schema.parse(request));
+    }
     if (method !== RPC_METHODS.SPAWN_HAPPY_SESSION) throw new Error('Unexpected native launch');
     const spawn = SpawnDaemonSessionRequestSchema.parse(request);
     birth = buildCommittedLaunchMetadata({ options: spawn, directory: '/repo', accountSettings: {} });
     return { type: 'success', sessionId, sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
-  });
+  };
+  vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(machineBoundary);
+  vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(machineBoundary);
   const client = new ApiMachineClient(credentials.token, { id: 'target-machine', encryptionKey: new Uint8Array(32),
-    encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
-  client.setRPCHandlers({ spawnSession: async () => { throw new Error('Launch uses the exact Machine process boundary'); },
+    encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined, {
+      resolveServerFeaturesSnapshot: async () => {
+        if (holdFeatures) await new Promise<void>(resolve => { releaseFeatures = resolve; });
+        return undefined;
+      },
+    });
+  publishEarlier = () => client.setProjectFiniteExecutionLive(true);
+  await activateSessionsRoleForMachineClient(client, client.setRPCHandlers({ spawnSession: async () => { throw new Error('Launch uses the exact Machine process boundary'); },
     sessionSpawnV1OutcomeRequired: true,
     resolveSpawnSessionByNonce: async () => { throw new Error('No replacement launch'); },
-    stopSession: async () => true, requestShutdown: () => {} });
+    stopSession: async () => true, requestShutdown: () => {} }));
   installControlRegistrations(client);
   try {
     client.connect();
-    await vi.waitFor(() => expect(refused).toBe(true));
-    expect(published.sessionMessageReply).toBeUndefined();
-    refuseAdvertisement = false;
+    if (scenario === 'refused_advertisement') {
+      await vi.waitFor(() => expect(refused).toBe(true));
+      expect(published.sessionMessageReply).toBeUndefined();
+      refuseAdvertisement = false;
+    }
     // The existing publication scheduler must recover without a new Session,
     // reconnect, input hint or caller retry to manufacture another opportunity.
     await vi.waitFor(() => expect(published.sessionMessageReply).toEqual({ protocolVersions: [1] }), { timeout: 5_000 });
+    // A publication started before reply readiness must not overwrite the
+    // acknowledged target while its Home feature read was in flight.
+    releaseFeatures();
+    await earlierPublication;
     const machineAdmissionTransport = client.enqueueSessionPendingByMachine.bind(client);
     const execute = createProductionWorkflowSessionStepExecutor({ credentials, machineId: 'target-machine', machineAdmissionTransport,
       createFreshConversation: createProductionFreshWorkflowSessionConversation({ credentials,
         serverId: configuration.activeServerId, machineId: 'target-machine', workDepth: 0, originRunId: 'run-1', machineAdmissionTransport }),
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => null });
-    const result = await execute({ runId: 'run-1', step: { kind: 'step', id: 'work', document: { text: 'Review', references: [], attachments: [] },
+    const stepInput: Parameters<typeof execute>[0] = { runId: 'run-1', step: { kind: 'step', id: 'work', document: { text: 'Review', references: [], attachments: [] },
       input: [], result: { kind: 'text' } }, invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
         invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'inv-1' },
       input: { text: 'Review', references: [], attachments: [], values: [] },
@@ -199,14 +322,20 @@ it('recovers a refused reply advertisement and delivers a fresh Workflow leaf th
         connectedServices: { v: 2, bindingsByServiceId: {} } }, executionTarget: { kind: 'session' },
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
       workspace: { machineId: 'target-machine', directory: '/repo', checkoutRootPath: '/repo' },
-      beforeInputAdmission: async () => {}, onInputAccepted: async () => {} });
+      beforeInputAdmission: async () => {}, onInputAccepted: async () => {} };
+    const result = await execute(stepInput);
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: '' });
     expect(birth).toBeDefined();
-    expect(admitted).toEqual([expect.objectContaining({ sessionId, targetMachineId: 'target-machine', reply: { mode: 'wait' } })]);
-  } finally { await client.shutdown(); }
+    expect(admitted).toEqual([expect.objectContaining({ sessionId, targetMachineId: 'target-machine', reply: { mode: 'wait',
+      workflow: { purpose: 'invocation', runId: stepInput.runId, invocationRecordId: stepInput.invocation.logicalInvocationRecordId } } })]);
+  } finally { releaseFeatures(); await client.shutdown(); }
 });
 
-it.each([false, true])('recovers a Discussion result through the actual Session publisher without admitting a new Session input (hosted requester: %s)', async hostedRequester => {
+it.each([
+  { hostedRequester: false, retainedTransient: false },
+  { hostedRequester: true, retainedTransient: false },
+  { hostedRequester: false, retainedTransient: true },
+])('recovers a Discussion result through the actual Session publisher without admitting a new Session input (hosted requester: $hostedRequester, retained transient: $retainedTransient)', async ({ hostedRequester, retainedTransient }) => {
   vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
   const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
   os.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
@@ -229,7 +358,10 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
     participantSessionId: requestSessionId };
   let returned = false;
   const progress = () => ({ v: 1, mode: 'return', disposition: returned ? 'returned' : 'return_pending',
-    acceptedTurnId: 'accepted-turn', discussion, outcome: { kind: 'pass' } });
+    acceptedTurnId: 'accepted-turn', discussion, outcome: { kind: 'pass' },
+    ...(retainedTransient && !returned ? { returnPublication: { kind: 'failed', failure: {
+      code: 'discussions_unavailable', phase: 'session_transport', retryable: true,
+    } } } : {}) });
   const accountId = hostedRequester ? 'bob' : 'owner';
   const actionRequestAttributionV1 = materializeActionRequestAttributionV1({ requestRef: 'original',
     requester: { serverId: configuration.activeServerId, accountId },
@@ -323,7 +455,7 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
     await requesterHost?.dispose();
     if (directory) await rm(directory, { recursive: true, force: true });
   });
-  const trackedSessions = new Map<number, TrackedSession>();
+  const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
   if (directory) {
     const serverId = configuration.activeServerId, serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const registry = new ConnectedServiceRuntimeRegistry();
@@ -339,16 +471,16 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'owner', machineId: 'target-machine',
           installationId: os.identity!.installationId, role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => requesterCurrent } });
     if (!admitted) throw new Error('Missing real requester bootstrap');
-    requesterRuntime = await createRequesterSessionRuntimeContext({ bootstrap: admitted.admitted, activeServerDir: directory,
+    requesterRuntime = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: admitted.admitted, activeServerDir: directory,
       connectedServicesMaterializationBaseDir: join(directory, 'materialized'), resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
       coordinatorInput: { machineId: 'target-machine', machineIdProvider: () => 'target-machine', runtimeId: 'return-runtime',
         happyHomeDir: directory, logger: { debug() {}, info() {}, warn() {} },
         processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
-        pidToTrackedSession: trackedSessions, connectedServiceRuntimeRegistry: registry,
+        trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
         connectedServiceAuthGroupPreTurnSwitchCoordinator: requesterHost.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator } });
     if (!requesterRuntime) throw new Error('Missing real requester runtime');
     expect(requesterRuntime.readAccountSettingsSnapshot().settings.actionsSettingsV1.approvalWaivedSurfaces?.['discussion.reply']).toEqual(['agent']);
-    trackedSessions.set(process.pid, { pid: process.pid, happySessionId: requestSessionId, startedBy: 'daemon',
+    trackedSessions.set(legacyPidSessionTrackingKey(process.pid), { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, happySessionId: requestSessionId, startedBy: 'daemon',
       requesterWorkAttributionV1: requesterRuntime.bootstrap.attribution, requesterSessionRuntimeContext: requesterRuntime });
   }
   const requesterResolver = createRequesterSessionRuntimeContextResolver({ trackedSessions,
@@ -380,6 +512,16 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
       resourceReads: vi.mocked(axios.request).mock.calls.map(([request]) => ({ method: request.method, url: request.url })),
     })).toHaveLength(1));
     expect(returned).toBe(true);
+    if (retainedTransient) {
+      returned = false;
+      const before = installedReads;
+      machineSocket.trigger('ephemeral', { type: 'session-message-reply-pending-v1', v: 1,
+        sessionId: requestSessionId, requestLocalId: 'original' });
+      await vi.waitFor(() => expect(installedReads).toBeGreaterThan(before));
+      await Reflect.get(client, 'sessionMessageReplyRecovery')?.promise;
+      expect(publications).toHaveLength(1);
+      returned = true;
+    }
     if (hostedRequester) {
       expect(requesterReads).toBeGreaterThan(0);
       await Reflect.get(client, 'sessionMessageReplyRecovery')?.promise;
@@ -389,10 +531,11 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
       returned = false;
       const beforeRevocation = requesterReads;
       await client.requestSessionMessageReplyRecoveryForSession(requestSessionId);
-      expect(requesterReads).toBe(beforeRevocation);
-      expect(publications).toHaveLength(1);
-      expect(returned).toBe(false);
-      requesterCurrent = true;
+      // Recovery finishes the admitted return using retained Session custody;
+      // Machine withdrawal is checked by the next fresh admission.
+      expect(requesterReads).toBeGreaterThan(beforeRevocation);
+      expect(publications).toHaveLength(2);
+      expect(returned).toBe(true);
       await requesterRuntime!.dispose();
       const before = installedReads, priorRequesterReads = requesterReads;
       returned = false;
@@ -400,7 +543,7 @@ it.each([false, true])('recovers a Discussion result through the actual Session 
         sessionId: requestSessionId, requestLocalId: 'original' });
       await vi.waitFor(() => expect(installedReads).toBeGreaterThan(before));
       expect(requesterReads).toBe(priorRequesterReads);
-      expect(publications).toHaveLength(1);
+      expect(publications).toHaveLength(2);
       expect(returned).toBe(false);
     }
   } finally {

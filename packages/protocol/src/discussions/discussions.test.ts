@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema, SessionMessageReplyMutationV1Schema } from '../sessions/messages/sessionMessageReplyV1.js';
 import { ChangeKindSchema } from '../changes/index.js';
+import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 
 import {
   SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 as DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1,
@@ -11,6 +12,7 @@ import {
   DISCUSSION_HTTP_PATHS_V1,
   DISCUSSION_AGENT_POST_EVENT_V1,
   buildDiscussionMutationRequestBodyV1,
+  DiscussionAttentionQueryV1Schema,
   DiscussionAgentPostRequestV1Schema,
   DiscussionAgentPostResponseV1Schema,
   DiscussionAgentApprovedReplayPublicationV1Schema,
@@ -34,19 +36,21 @@ import {
   DiscussionAddressV1Schema,
   DiscussionProducerV1Schema,
   DiscussionMessageContentV1StoredSchema,
+  readDiscussionAttachmentReferencesV1,
   readDiscussionMentionedParticipantIdsV1,
   readDiscussionMessagePartsV1,
 } from './content.js';
 import { areCoordinationMessageRefsEqualV1, areDiscussionMessageRefsEqualV1, CoordinationMessageRefV1Schema,
   createDiscussionMessageRefV1, DiscussionMessageRefV1Schema, parseCoordinationMessageRefV1 } from './messageRefs.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
-import { DiscussionInviteRequestV1Schema, DiscussionMessageAddressingV1Schema } from './participants.js';
+import { DiscussionInviteRequestV1Schema, DiscussionMessageAddressingV1Schema, DiscussionParticipantsListResponseV1Schema } from './participants.js';
 import { DiscussionAnchorV1Schema, DiscussionDocPassageReplyTargetV1Schema, DiscussionReplyTargetV1Schema } from './replyTargets.js';
 import { DiscussionDocEditProposalContentV1Schema } from './content.js';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { serializeDiscussionMutationEqualityIntentV1 } from './equality.js';
-import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
+import { INTERNAL_TASK_SOURCE_V1, TriageEntryRefV1Schema, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { readDiscussionChangeHintV1 } from './changes.js';
 import {
   DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1,
   DiscussionLatestMessageV1Schema,
@@ -61,6 +65,34 @@ const plainMessage = {
 };
 
 describe('session discussion content', () => {
+  it('round-trips channel provenance inside ordinary message content without exposing credentials', () => {
+    const content = { v: 1, parts: [{ t: 'text', text: 'Hello from outside' }],
+      externalSource: { kind: 'channel', providerPluginId: 'happier.channel.telegram',
+        conversationDisplayName: 'Support', senderDisplayName: 'Ada', inputLocalId: 'channels:input-1' } };
+    expect(DiscussionMessageContentV1Schema.parse(content)).toEqual(content);
+    expect(DiscussionMessageContentV1StoredSchema.parse(content)).toEqual(content);
+    expect(readDiscussionMessagePartsV1(DiscussionMessageContentV1Schema.parse(content))).toEqual(content.parts);
+    expect(DiscussionMessageContentV1Schema.safeParse({ ...content,
+      externalSource: { ...content.externalSource, credentialRef: 'forbidden' } }).success).toBe(false);
+  });
+
+  it('limits the loaded attention frontier to exact Discussion selection', () => {
+    expect(DiscussionAttentionQueryV1Schema.parse({})).toEqual({});
+    const exact = { discussionId: 'discussion-a', afterCursor: 'loaded-frontier', cursor: 'page', limit: '1' };
+    expect(DiscussionAttentionQueryV1Schema.parse(exact)).toEqual({ ...exact, limit: 1 });
+    expect(DiscussionAttentionQueryV1Schema.safeParse({ afterCursor: exact.afterCursor }).success).toBe(false);
+    expect(DiscussionAttentionQueryV1Schema.safeParse({ ...exact, future: true }).success).toBe(false);
+  });
+  it('admits only bounded nonempty Discussion change flags so malformed hints cannot suppress refresh', () => {
+    for (const changes of [{ readState: true }, { resource: true }, { readState: true, resource: true }]) {
+      const hint = { v: 1, discussions: true, changes };
+      expect(readDiscussionChangeHintV1(hint)).toEqual(hint);
+    }
+    for (const changes of [{}, { readState: false }, { readState: true, future: true }]) {
+      expect(readDiscussionChangeHintV1({ v: 1, discussions: true, changes })).toBeNull();
+    }
+    expect(readDiscussionChangeHintV1({ v: 1, discussions: true })).toBeNull();
+  });
   it('admits attachment-only files and complete folder trees through strict writes and tolerant stored reads', () => {
     const file = { blobId: '00000000-0000-4000-8000-000000000001', mime: 'image/png', sizeBytes: 4, sha256: 'a'.repeat(64) };
     const attachment = { kind: 'folder', id: '00000000-0000-4000-8000-000000000002', name: 'Pictures',
@@ -200,6 +232,24 @@ describe('session discussion content', () => {
     expect(DiscussionMessageContentV1StoredSchema.parse({ v: 1, future: 'inert', parts: [{ t: 'reference', reference: {
       ...reference, future: 'inert', composerReference: { ...reference.composerReference, future: 'inert' },
     } }] })).toEqual(content);
+  });
+
+  it('retains a Triage composer attachment in posted and stored content without binary or routing effects', () => {
+    const source = { pluginId: 'acme.issues', localId: 'issues' };
+    const entry = { source, kindId: 'issue', collisionScope: 'repo', entryId: '42' };
+    const content = { v: 1, parts: [{ t: 'triage_entry', entry }] };
+    const message = DiscussionPostRequestV1Schema.parse({ ...plainMessage, content: { t: 'plain', v: content } });
+    expect(message.content).toEqual({ t: 'plain', v: content });
+    const stored = DiscussionMessageContentV1StoredSchema.parse(content);
+    expect(stored).toEqual(content);
+    expect(readDiscussionMentionedParticipantIdsV1(stored)).toEqual({ mentionedAccountIds: [], mentionedSessionIds: [] });
+    expect(readDiscussionAttachmentReferencesV1(stored)).toEqual([]);
+    for (const refused of [{ ...entry, title: 'Private title' }, { ...entry, lastKnownLocator: { routingToken: 'private' } },
+      { ...entry, source: { ...entry.source, accountId: 'forged' } },
+      { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-42') }]) {
+      expect(DiscussionMessageContentV1Schema.safeParse({ v: 1, parts: [{ t: 'triage_entry', entry: refused }] }).success)
+        .toBe(false);
+    }
   });
 
   it('retains an exact Home-qualified Doc anchor without admitting source content or grants', () => {
@@ -425,9 +475,26 @@ describe('session discussion presentation projections', () => {
       recentAuthorAccountIds: ['account-1', 'account-2', 'account-3', 'account-4'],
     }).success).toBe(false);
   });
+
+  it('accepts an optional recipient-key preparation demand without requiring it from older Homes', () => {
+    const wire = { ...summary, recentAuthorAccountIds: [] };
+    expect(DiscussionSummaryV1Schema.parse(wire)).not.toHaveProperty('recipientKeyPreparationRequired');
+    expect(DiscussionSummaryV1Schema.parse({ ...wire, recipientKeyPreparationRequired: true }))
+      .toMatchObject({ recipientKeyPreparationRequired: true });
+    expect(DiscussionSummaryV1Schema.parse({ ...wire, recipientKeyPreparationRequired: false }))
+      .toMatchObject({ recipientKeyPreparationRequired: false });
+  });
 });
 
 describe('session discussion API schemas', () => {
+  it('carries explicit current/former Account actors in the strict participant roster projection', () => {
+    const actor = { v: 1 as const, accountId: 'former-account', accessibility: 'former' as const,
+      profile: { name: 'Retained Person', firstName: null, lastName: null, username: null, avatarUrl: null } };
+    expect(DiscussionParticipantsListResponseV1Schema.parse({
+      discussionId: 'discussion', ownerAccountId: 'owner', access: 'owner', grants: [], participants: [], accountActors: [actor],
+    }).accountActors).toEqual([actor]);
+  });
+
   it('derives only the proposal initialization marker from authored content before sealing', () => {
     const revision = { headerVersion: 1, bodyVersion: 2 };
     const proposal = DiscussionMessageContentV1Schema.parse({ kind: 'doc_edit_proposal', proposal: {
@@ -493,6 +560,24 @@ describe('session discussion API schemas', () => {
     expect(DiscussionCreateRequestV1Schema.safeParse({ ...encrypted, expectedOwnerContentPublicKeyFingerprint: undefined }).success).toBe(false);
     expect(DiscussionCreateRequestV1Schema.safeParse({ ...encrypted, recipientKeyEnvelopes: [...encrypted.recipientKeyEnvelopes, ...encrypted.recipientKeyEnvelopes] }).success).toBe(false);
   });
+  it('accepts encrypted Task keys only as canonical base64 longer than the raw data key', () => {
+    const evidence = { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) };
+    const request = {
+      creationLocalId: 'encrypted-task-thread',
+      creationEqualityEvidenceV1: evidence,
+      anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'owner-1') } },
+      titleContent: { t: 'encrypted', c: 'opaque-title' },
+      firstMessage: { ...plainMessage, content: { t: 'encrypted', c: 'opaque-first' }, requestEqualityEvidenceV1: evidence },
+    };
+    const wrapped = Buffer.alloc(ENCRYPTED_DATA_KEY_V1_BYTES + 2).toString('base64');
+    const parse = (wrappedDiscussionKey: string) =>
+      DiscussionCreateRequestV1Schema.safeParse({ ...request, taskKey: { wrappedDiscussionKey } });
+    expect(parse(wrapped).success).toBe(true);
+    for (const malformed of ['x', wrapped.replace(/=+$/u, ''), Buffer.alloc(ENCRYPTED_DATA_KEY_V1_BYTES).toString('base64')]) {
+      expect(parse(malformed).success).toBe(false);
+    }
+  });
+
   it('admits ambient watchers only as a deduplicated subset of committed recipients', () => {
     const snapshot = { throughSeq: 2, participantSessionIds: ['asked', 'watcher'], watcherSessionIds: ['watcher'] };
     expect(DiscussionMessageAddressingV1Schema.parse(snapshot)).toEqual(snapshot);
@@ -503,11 +588,13 @@ describe('session discussion API schemas', () => {
     expect(DISCUSSION_HTTP_PATHS_V1).toEqual({
       collection: '/v1/discussions',
       attention: '/v1/discussions/attention',
+      readBatch: '/v1/discussions/read-batch',
       discussion: '/v1/discussions/:discussionId',
       archive: '/v1/discussions/:discussionId/archive',
       restore: '/v1/discussions/:discussionId/restore',
       settings: '/v1/discussions/:discussionId/settings',
       messages: '/v1/discussions/:discussionId/messages',
+      exactMessages: '/v1/discussions/messages/read',
       upload: '/v1/discussions/upload',
       attachment: '/v1/discussions/:discussionId/messages/:messageId/attachments/:blobId',
       attachmentUpload: '/v1/discussions/attachments/uploads/:uploadId',

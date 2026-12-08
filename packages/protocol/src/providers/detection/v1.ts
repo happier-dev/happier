@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { ProviderEndpointUrlSyntaxSchema } from '../endpointUrlSchema.js';
 import { canonicalizeProviderContributionKeyV1 } from '../contributionIdentityV1.js';
@@ -12,14 +12,9 @@ import {
 } from '../ids.js';
 
 export {
-  BUNDLED_PROVIDER_COMMAND_CATALOG_PARSERS_V1,
-  BundledProviderCommandCatalogParserV1Schema,
   ProviderCatalogCommandFallbackV1Schema,
   ProviderCommandCatalogParserV1Schema,
   ProviderDetectionDescriptorV1Schema,
-  isBundledProviderCommandCatalogParserV1,
-  readBundledProviderCommandCatalogParserFactV1,
-  type BundledProviderCommandCatalogParserV1,
   type ProviderCatalogCommandFallbackV1,
   type ProviderCommandCatalogParserV1,
   type ProviderDetectionDescriptorV1,

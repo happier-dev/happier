@@ -64,6 +64,17 @@ const survivorShellArgs = (foreground: string): readonly string[] => ([
 ]);
 
 describe('execFileWithDeadline', () => {
+  it('streams complete stdout to the caller without retaining the output', async () => {
+    let token = '';
+    const result = await execFileWithDeadline(process.execPath, ['-e', "process.stdout.write(' '.repeat(100_000)); process.stdout.write('k'.repeat(16_384) + '\\r\\n');"], {
+      onStdoutChunk: chunk => { token += chunk; },
+      inputBytes: new Uint8Array(),
+    });
+    expect(token.trim()).toBe('k'.repeat(16_384));
+    expect(String(result.stdout)).toBe('');
+    expect(String(result.stderr)).toBe('');
+  });
+
   it.each([0, 7])('retains caller-budgeted Unicode-safe output suffixes without stopping a noisy command (exit %s)', async exitCode => {
     const outputTailMaxBytes = 128;
     const pending = execFileWithDeadline(process.execPath, ['-e', `
@@ -93,7 +104,7 @@ describe('execFileWithDeadline', () => {
     let terminatorCalled = false;
     const pending = execFileWithDeadline('/bin/sh', ['-c', 'trap "exit 0" TERM; echo started; while :; do sleep 0.1; done'], {
       timeout: 250,
-      ...(suppliedTerminator ? { terminateOnAbort: async (child: import('node:child_process').ChildProcess) => { terminatorCalled = true; child.kill(); } } : {}),
+      ...(suppliedTerminator ? { terminateOnAbort: async (child) => { terminatorCalled = true; child.kill(); } } : {}),
     });
     await expect(pending).rejects.toMatchObject({ killed: true, stdout: expect.stringContaining('started') });
     expect(terminatorCalled).toBe(suppliedTerminator);
@@ -226,7 +237,7 @@ describe('execFileWithDeadline', () => {
     const pending = execFileWithDeadline(echoCommand, echoArgs, {
       timeout: 200,
       maxBuffer: 1024 * 1024,
-      ...(suppliedTerminator ? { terminateOnAbort: async (child: import('node:child_process').ChildProcess) => { child.kill(); } } : {}),
+      ...(suppliedTerminator ? { terminateOnAbort: async (child) => { child.kill(); } } : {}),
     });
 
     stallEventLoop(1_500);

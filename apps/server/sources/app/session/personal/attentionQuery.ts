@@ -1,4 +1,8 @@
 import type { Prisma } from "@prisma/client";
+import { discussionHasUnreadMessageSql } from "@/app/discussions/attentionFacts";
+import { discussionSqlName as name, discussionSqlTimestamp } from "@/app/discussions/readSql";
+import type { Tx } from "@/storage/inTx";
+import { prismaRuntime as sql } from "@/storage/prisma";
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 
 /**
@@ -69,4 +73,68 @@ export function createSessionPersonalAttentionCandidateWhere(params: Readonly<{
     // Tracking, due reminders and one-shot custody form the provider-safe
     // candidate superset; bounded projection applies the exact attention policy.
     return { OR: [createSessionPersonallyTrackedWhere(params.accountId), dueReminderWhere, onceWhere] };
+}
+
+/**
+ * A keyset of Sessions with a possible attention signal. Sequence comparisons
+ * use upper bounds until publication and capabilities can be applied to admitted
+ * rows. Access and exact attention are resolved by the caller in this snapshot.
+ */
+export async function readSessionAttentionSignalPageInTx(tx: Tx, input: Readonly<{
+    accountIds: readonly string[];
+    now: Date;
+    activeOnly?: boolean;
+    cursor?: string;
+    take: number;
+}>) {
+    if (input.accountIds.length === 0) return [];
+    const accounts = sql.join(input.accountIds);
+    const after = (id: Prisma.Sql) => input.cursor === undefined ? sql.empty : sql.sql`AND ${id} > ${input.cursor}`;
+    const nativePressure = sql.sql`
+        (s.${name('pendingBlockedCount')} > 0 OR s.${name('pendingActivationStatus')} = 'failed'
+            OR s.${name('pendingSharedActionConfirmationCount')} > 0
+            OR (s.active = true AND (s.${name('pendingPermissionRequestCount')} > 0
+                OR s.${name('pendingUserActionRequestCount')} > 0)))`;
+    // Start each signal at its Account-keyed source instead of probing every
+    // Session on the Home for every cursor and follow relation.
+    return await tx.$queryRaw<Array<{ id: string }>>(sql.sql`
+        WITH signal_ids AS (
+            SELECT r.${name('sessionId')} AS id
+            FROM ${name('AccountSessionReadState')} r
+            JOIN ${name('Session')} s ON s.id = r.${name('sessionId')}
+            WHERE r.${name('accountId')} IN (${accounts}) ${after(sql.sql`r.${name('sessionId')}`)}
+                AND (r.${name('lastViewedSessionSeq')} < s.seq
+                    OR r.${name('lastViewedSessionSeq')} < s.${name('latestReadyEventSeq')}
+                    OR s.seq < s.${name('latestReadyEventSeq')})
+            UNION
+            SELECT d.${name('anchorSessionId')} AS id
+            FROM ${name('DiscussionReadState')} c
+            JOIN ${name('Discussion')} d ON d.id = c.${name('discussionId')}
+            WHERE c.${name('accountId')} IN (${accounts}) AND d.${name('archivedAt')} IS NULL
+                AND d.${name('anchorSessionId')} IS NOT NULL ${after(sql.sql`d.${name('anchorSessionId')}`)}
+                AND ${discussionHasUnreadMessageSql({
+                    discussionId: sql.sql`c.${name('discussionId')}`, accountId: sql.sql`c.${name('accountId')}`,
+                    lastReadSeq: sql.sql`c.${name('lastReadSeq')}`,
+                })}
+            UNION
+            SELECT a.${name('sessionId')} AS id FROM ${name('SessionAttentionStanding')} a
+            WHERE a.${name('accountId')} IN (${accounts}) ${after(sql.sql`a.${name('sessionId')}`)}
+                AND (a.standing = true OR a.${name('remindAt')} <= ${discussionSqlTimestamp(input.now)})
+            UNION
+            SELECT f.${name('sessionId')} AS id FROM ${name('AccountSessionFollow')} f
+            WHERE f.${name('accountId')} IN (${accounts}) AND f.${name('sessionId')} IS NOT NULL
+                AND f.${name('notifyOnce')} IS NOT NULL ${after(sql.sql`f.${name('sessionId')}`)}
+            UNION
+            SELECT s.id FROM ${name('Session')} s
+            WHERE s.${name('accountId')} IN (${accounts}) AND ${nativePressure} ${after(sql.sql`s.id`)}
+            UNION
+            SELECT f.${name('sessionId')} AS id FROM ${name('AccountSessionFollow')} f
+            JOIN ${name('Session')} s ON s.id = f.${name('sessionId')}
+            WHERE f.${name('accountId')} IN (${accounts}) AND f.following = true AND f.${name('hasPersistentFollow')} = true
+                AND ${nativePressure} ${after(sql.sql`f.${name('sessionId')}`)}
+        )
+        SELECT ids.id FROM signal_ids ids JOIN ${name('Session')} s ON s.id = ids.id
+        ${input.activeOnly ? sql.sql`WHERE s.${name('archivedAt')} IS NULL` : sql.empty}
+        ORDER BY ids.id ASC LIMIT ${input.take}
+    `);
 }

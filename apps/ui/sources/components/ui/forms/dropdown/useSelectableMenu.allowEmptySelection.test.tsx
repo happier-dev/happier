@@ -11,6 +11,61 @@ import { installDropdownCommonModuleMocks } from './dropdownTestHelpers';
 installDropdownCommonModuleMocks();
 
 describe('useSelectableMenu (allowEmptySelection)', () => {
+  it('finds the selected late arrival across groups, searches it, and restores it after clearing', async () => {
+    const { useSelectableMenu } = await import('./useSelectableMenu');
+    const selected: SelectableMenuItem = { id: 'chosen', title: 'Shared model', category: 'team' };
+    const hook = await renderHook(({ items }: { items: readonly SelectableMenuItem[] }) => useSelectableMenu({
+      items, initialSelectedId: selected.id, onRequestClose: () => {}, open: true,
+    }), { initialProps: { items: [] as readonly SelectableMenuItem[] } });
+    try {
+      expect(hook.getCurrent().selectedIndex).toBe(-1);
+      expect(hook.getCurrent().filteredCategories).toEqual([]);
+      await hook.rerender({ items: [
+        { id: 'own', title: 'Own model', category: 'own' }, selected,
+        { id: 'native', title: 'Native model', category: 'native' },
+      ] });
+      expect(hook.getCurrent().allItems[hook.getCurrent().selectedIndex]?.id).toBe(selected.id);
+      expect(hook.getCurrent().filteredCategories.map(group => group.id)).toEqual(['own', 'team', 'native']);
+      await act(async () => { hook.getCurrent().handleSearchChange('SHARED'); });
+      expect(hook.getCurrent().allItems).toEqual([selected]);
+      expect(hook.getCurrent().selectedIndex).toBe(0);
+      await act(async () => { hook.getCurrent().handleSearchChange(''); });
+      expect(hook.getCurrent().allItems[hook.getCurrent().selectedIndex]?.id).toBe(selected.id);
+    } finally { await hook.unmount(); }
+  });
+  it('keeps keyboard selection work local in a 54,935-item source and admits a real replacement', async () => {
+    const { useSelectableMenu } = await import('./useSelectableMenu');
+    let identityReads = 0;
+    const makeItem = (id: string, title: string): SelectableMenuItem => ({
+      get id() { identityReads += 1; return id; }, title,
+    });
+    const items = Array.from({ length: 54_935 }, (_, index) => makeItem(`file-${index}`, `File ${index}`));
+    const makeSource = (rows: readonly SelectableMenuItem[]) => ({
+      items: rows,
+      indexById: new Map(rows.map((item, index) => [item.id, index])),
+      getItem: (index: number) => rows[index],
+    });
+    let itemSource = makeSource(items);
+    const hook = await renderHook(() => useSelectableMenu({
+      items: itemSource.items, itemSource, initialSelectedId: 'file-54934', open: true, onRequestClose: () => {},
+    }));
+    try {
+      expect(hook.getCurrent().selectedIndex).toBe(54_934);
+      identityReads = 0;
+      await act(async () => { hook.getCurrent().handleKeyPress('ArrowUp', () => {}); });
+      expect(hook.getCurrent().selectedIndex).toBe(54_933);
+      expect(identityReads).toBeLessThanOrEqual(8);
+      const changed = [...items];
+      changed[54_933] = makeItem('file-54933', 'Freshly renamed file');
+      itemSource = makeSource(changed);
+      await hook.rerender();
+      let activated: SelectableMenuItem | undefined;
+      await act(async () => { hook.getCurrent().handleKeyPress('Enter', item => { activated = item; }); });
+      expect(activated?.title).toBe('Freshly renamed file');
+      expect(hook.getCurrent().filteredCategories[0]?.items).toHaveLength(54_935);
+    } finally { await hook.unmount(); }
+  });
+
   it('starts with no highlighted item when enabled and no preferred id exists', async () => {
     const { useSelectableMenu } = await import('./useSelectableMenu');
     const items: SelectableMenuItem[] = [
@@ -41,6 +96,19 @@ describe('useSelectableMenu (allowEmptySelection)', () => {
     const hook = await renderHook(() => useSelectableMenu({ items, onRequestClose: () => {} }));
     const ids = hook.getCurrent().filteredCategories.map((category) => category.id);
     expect(new Set(ids).size).toBe(4);
+    await hook.unmount();
+  });
+
+  it('titles only the groups a caller names, keeping every keyed group its own section', async () => {
+    const { useSelectableMenu } = await import('./useSelectableMenu');
+    const items: SelectableMenuItem[] = [
+      { id: 'a', title: 'Files', category: 'more', left: null, right: null },
+      { id: 'b', title: 'Git', category: 'pinned', left: null, right: null },
+      { id: 'c', title: 'Customize', category: 'customize', left: null, right: null },
+    ];
+    const hook = await renderHook(() => useSelectableMenu({ items, onRequestClose: () => {}, categoryTitles: { pinned: 'Pinned' } }));
+    expect(hook.getCurrent().filteredCategories.map((category) => [category.id, category.title]))
+      .toEqual([['more', ''], ['pinned', 'Pinned'], ['customize', '']]);
     await hook.unmount();
   });
 
@@ -239,6 +307,27 @@ describe('useSelectableMenu (allowEmptySelection)', () => {
     expect(hook.getCurrent().menu.selectedIndex).toBe(2);
     expect(scrollTo).not.toHaveBeenCalled();
     await hook.unmount();
+  });
+
+  it('reopens a searched menu with an empty query and lists title matches before description matches', async () => {
+    const { useSelectableMenu } = await import('./useSelectableMenu');
+    const items: SelectableMenuItem[] = [
+      { id: 'navigate', title: 'Navigate a page', subtitle: 'Open a page in the browser view', category: 'Browser', left: null, right: null },
+      { id: 'open', title: 'Open browser view', subtitle: 'Show a page beside the Session', category: 'Browser', left: null, right: null },
+      { id: 'files', title: 'Read files', subtitle: 'Open a file from the folder', category: 'Files', left: null, right: null },
+    ];
+    const hook = await renderHook(
+      ({ open }: { open: boolean }) => useSelectableMenu({ items, onRequestClose: () => {}, open }),
+      { initialProps: { open: true } },
+    );
+    try {
+      await act(async () => { hook.getCurrent().handleSearchChange('open'); });
+      expect(hook.getCurrent().allItems.map(item => item.id)).toEqual(['open', 'navigate', 'files']);
+      await hook.rerender({ open: false });
+      await hook.rerender({ open: true });
+      expect(hook.getCurrent().searchQuery).toBe('');
+      expect(hook.getCurrent().allItems).toHaveLength(3);
+    } finally { await hook.unmount(); }
   });
 
   it('clears typeahead when a controlled menu closes before reopening', async () => {

@@ -1,12 +1,21 @@
 import * as React from 'react';
 
 import type { MachineFreshness } from '@/components/machines/page/MachineFreshnessChip';
-import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFacts';
 import { useMachineGuardView, type MachineGuardActivityHookResult } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 const LIVE: MachineFreshness = { kind: 'live' };
 const NONE: MachineFreshness = { kind: 'none' };
+
+/** Activity's successful query answer owns the age of the receipts held by every surface. */
+export function readGuardActivityFreshness(activity: Pick<MachineGuardActivityHookResult, 'list' | 'status' | 'offline' | 'retry'>): MachineFreshness {
+    const { list, status, offline, retry } = activity;
+    const at = list?.asOf ?? null;
+    if (offline) return at === null ? NONE : { kind: 'offline', at };
+    if (list && (status === 'error' || status === 'not_reported')) return { kind: 'stale', at: list.asOf, onRetry: retry };
+    if (status === 'loading') return { kind: 'checking', at };
+    return list ? LIVE : NONE;
+}
 
 /** Activity is a distinct reader: its selected query and successful answer time own its freshness. */
 export function useGuardActivityFreshness(activity: MachineGuardActivityHookResult, input: Readonly<{ serverId: string; machineId: string }>): MachineFreshness {
@@ -14,11 +23,7 @@ export function useGuardActivityFreshness(activity: MachineGuardActivityHookResu
     const { reachability } = useMachinePresenceSummary(input.serverId, input.machineId);
     return React.useMemo<MachineFreshness>(() => {
         if (reachability === 'unknown') return NONE;
-        const at = list?.asOf ?? null;
-        if (offline) return at === null ? NONE : { kind: 'offline', at };
-        if (list && (status === 'error' || status === 'not_reported')) return { kind: 'stale', at: list.asOf, onRetry: retry };
-        if (status === 'loading') return { kind: 'checking', at };
-        return list ? LIVE : NONE;
+        return readGuardActivityFreshness({ list, status, offline, retry });
     }, [list, offline, reachability, retry, status]);
 }
 
@@ -31,16 +36,17 @@ export function useGuardActivityFreshness(activity: MachineGuardActivityHookResu
  */
 export function useGuardFreshness(input: Readonly<{ serverId: string; machineId: string }>): MachineFreshness {
     const guard = useMachineGuardView(input);
-    const { reachability } = useMachinePresenceSummary(input.serverId, input.machineId);
-    const { lastSeenAt } = useMachineTabFacts(input.serverId, input.machineId);
+    const { reachability, lastSeenAt = null, nativeState } = useMachinePresenceSummary(input.serverId, input.machineId);
     const { view, offline, status, pending, receivedAtMs, retry } = guard;
+    const asleep = nativeState === 'asleep';
     return React.useMemo((): MachineFreshness => {
         if (reachability === 'unknown') return NONE;
-        if (offline) return lastSeenAt !== null ? { kind: 'offline', at: lastSeenAt } : NONE;
+        // An asleep machine's notice already says what these settings are from; the time is said once.
+        if (offline) return lastSeenAt !== null && !asleep ? { kind: 'offline', at: lastSeenAt } : NONE;
         if (status === 'not_reported') return NONE;
         if (view === null) return status === 'error' ? NONE : { kind: 'checking', at: null };
         if (status === 'error' && receivedAtMs !== null) return { kind: 'stale', at: receivedAtMs, onRetry: retry };
         if (pending || status === 'loading') return { kind: 'checking', at: receivedAtMs };
         return LIVE;
-    }, [lastSeenAt, offline, pending, reachability, receivedAtMs, retry, status, view]);
+    }, [asleep, lastSeenAt, offline, pending, reachability, receivedAtMs, retry, status, view]);
 }

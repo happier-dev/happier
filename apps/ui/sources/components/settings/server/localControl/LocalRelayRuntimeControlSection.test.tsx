@@ -150,7 +150,7 @@ describe('LocalRelayRuntimeControlSection', () => {
 
     it('loads relay runtime status on mount and surfaces the latest local state', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
-        const { SystemTaskSpecSchema } = await import('@happier-dev/protocol');
+        const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
 
         let nextTaskId = 1;
         const listeners = new Map<string, {
@@ -216,7 +216,7 @@ describe('LocalRelayRuntimeControlSection', () => {
 
     it('starts install and stop tasks from the control rows and renders task progress', async () => {
         const { createSystemTaskRunner } = await import('@/components/systemTasks/createSystemTaskRunner');
-        const { SystemTaskSpecSchema } = await import('@happier-dev/protocol');
+        const { SystemTaskSpecSchema} = await import('@happier-dev/protocol/system/tasks/spec');
 
         let nextTaskId = 1;
         const listeners = new Map<string, {
@@ -291,7 +291,8 @@ describe('LocalRelayRuntimeControlSection', () => {
         });
 
         expect(screen.findByTestId('system-task-progress-card')).toBeTruthy();
-        expect(screen.findByTestId('system-task-step-label')?.props.children).toBe('settings.localRelayRuntime.progressStepInstall');
+        // The running step is the checklist's row; the card has no separate current-step line.
+        expect(screen.findByTestId('system-task-progress-checklist-step-row-relay.install')).toBeTruthy();
         await screen.pressByTestIdAsync('system-task-progress-cancel');
         expect(cancelMock).toHaveBeenCalledWith('task_2:relay.runtime.installOrUpdate.v1');
 

@@ -15,22 +15,17 @@ const (
 )
 
 type ManagedPurposeConfiguration struct {
-	V                  int                                         `json:"v"`
-	ModelListEnabled   bool                                        `json:"modelListEnabled"`
-	Purposes           []ManagedPurposeConfigurationRow            `json:"purposes"`
-	ProviderConnection *ProviderConnectionPassThroughConfiguration `json:"providerConnection,omitempty"`
+	V                int                              `json:"v"`
+	ModelListEnabled bool                             `json:"modelListEnabled"`
+	WireProjection   bool                             `json:"wireProjection,omitempty"`
+	Purposes         []ManagedPurposeConfigurationRow `json:"purposes"`
 }
 
 type managedPurposeConfigurationWire struct {
-	V                  int                                         `json:"v"`
-	ModelListEnabled   *bool                                       `json:"modelListEnabled"`
-	Purposes           []ManagedPurposeConfigurationRow            `json:"purposes"`
-	ProviderConnection *ProviderConnectionPassThroughConfiguration `json:"providerConnection,omitempty"`
-}
-
-type ProviderConnectionPassThroughConfiguration struct {
-	Protocol           ProviderProtocol `json:"protocol"`
-	DownstreamBasePath string           `json:"downstreamBasePath"`
+	V                int                              `json:"v"`
+	ModelListEnabled *bool                            `json:"modelListEnabled"`
+	WireProjection   bool                             `json:"wireProjection,omitempty"`
+	Purposes         []ManagedPurposeConfigurationRow `json:"purposes"`
 }
 
 // ManagedPurposeConfigurationRow is a non-secret selected purpose family
@@ -38,12 +33,12 @@ type ProviderConnectionPassThroughConfiguration struct {
 // validates and consumes the exact selected rows; it does not keep a second
 // purpose-to-provider or purpose-to-protocol table.
 type ManagedPurposeConfigurationRow struct {
-	ID                 string               `json:"id"`
-	Provider           Provider             `json:"provider"`
-	Consumer           ContributionIdentity `json:"consumer"`
-	Purpose            string               `json:"purpose"`
-	AllowedHTTPSOrigin string               `json:"allowedHttpsOrigin"`
-	Protocols          []ProviderProtocol   `json:"protocols"`
+	ID                  string               `json:"id"`
+	Provider            Provider             `json:"provider"`
+	Consumer            ContributionIdentity `json:"consumer"`
+	Purpose             string               `json:"purpose"`
+	AllowedHTTPSOrigins []string             `json:"allowedHttpsOrigins"`
+	Protocols           []ProviderProtocol   `json:"protocols"`
 }
 
 // ParseManagedPurposeConfiguration accepts only the non-secret, host-created
@@ -63,10 +58,10 @@ func ParseManagedPurposeConfiguration(value string) (ManagedPurposeConfiguration
 		return ManagedPurposeConfiguration{}, fmt.Errorf("managed purpose configuration is invalid")
 	}
 	return normalizeManagedPurposeConfiguration(ManagedPurposeConfiguration{
-		V:                  wire.V,
-		ModelListEnabled:   *wire.ModelListEnabled,
-		Purposes:           wire.Purposes,
-		ProviderConnection: wire.ProviderConnection,
+		V:                wire.V,
+		ModelListEnabled: *wire.ModelListEnabled,
+		WireProjection:   wire.WireProjection,
+		Purposes:         wire.Purposes,
 	})
 }
 
@@ -91,10 +86,10 @@ func ImmutableGatewayConfig(
 	seenProtocols := make(map[ProviderProtocol]struct{})
 	for _, row := range normalizedPurposeConfiguration.Purposes {
 		authEntries = append(authEntries, AuthEntry{
-			ID:                 row.ID,
-			Provider:           row.Provider,
-			Purpose:            QualifiedPurpose{Consumer: row.Consumer, Purpose: row.Purpose},
-			AllowedHTTPSOrigin: row.AllowedHTTPSOrigin,
+			ID:                  row.ID,
+			Provider:            row.Provider,
+			Purpose:             QualifiedPurpose{Consumer: row.Consumer, Purpose: row.Purpose},
+			AllowedHTTPSOrigins: row.AllowedHTTPSOrigins,
 		})
 		for _, protocol := range row.Protocols {
 			if _, exists := seenProtocols[protocol]; !exists {
@@ -103,18 +98,15 @@ func ImmutableGatewayConfig(
 			}
 		}
 	}
-	if normalizedPurposeConfiguration.ProviderConnection != nil {
-		protocols = append(protocols, normalizedPurposeConfiguration.ProviderConnection.Protocol)
-	}
 	config := Config{
-		Host:               host,
-		Port:               port,
-		DownstreamBearer:   downstreamBearer,
-		RuntimeDir:         runtimeDir,
-		AuthEntries:        authEntries,
-		Protocols:          protocols,
-		ModelListEnabled:   normalizedPurposeConfiguration.ModelListEnabled,
-		ProviderConnection: normalizedPurposeConfiguration.ProviderConnection,
+		Host:             host,
+		Port:             port,
+		DownstreamBearer: downstreamBearer,
+		RuntimeDir:       runtimeDir,
+		AuthEntries:      authEntries,
+		Protocols:        protocols,
+		ModelListEnabled: normalizedPurposeConfiguration.ModelListEnabled,
+		WireProjection:   normalizedPurposeConfiguration.WireProjection,
 	}
 	if err := config.Validate(); err != nil {
 		return Config{}, err
@@ -125,23 +117,8 @@ func ImmutableGatewayConfig(
 func normalizeManagedPurposeConfiguration(
 	configuration ManagedPurposeConfiguration,
 ) (ManagedPurposeConfiguration, error) {
-	if configuration.V != 3 {
+	if configuration.V != 3 || len(configuration.Purposes) == 0 {
 		return ManagedPurposeConfiguration{}, fmt.Errorf("managed purpose configuration is invalid")
-	}
-	providerConnection := configuration.ProviderConnection
-	if (providerConnection == nil) == (len(configuration.Purposes) == 0) {
-		return ManagedPurposeConfiguration{}, fmt.Errorf("managed purpose configuration is invalid")
-	}
-	if providerConnection != nil {
-		if configuration.ModelListEnabled || providerConnection.validate() != nil {
-			return ManagedPurposeConfiguration{}, fmt.Errorf("managed purpose configuration is invalid")
-		}
-		return ManagedPurposeConfiguration{
-			V:                  3,
-			ModelListEnabled:   false,
-			Purposes:           []ManagedPurposeConfigurationRow{},
-			ProviderConnection: providerConnection.clone(),
-		}, nil
 	}
 	seenIDs := make(map[string]struct{}, len(configuration.Purposes))
 	seenProviders := make(map[Provider]struct{}, len(configuration.Purposes))
@@ -149,10 +126,10 @@ func normalizeManagedPurposeConfiguration(
 	purposes := make([]ManagedPurposeConfigurationRow, 0, len(configuration.Purposes))
 	for _, row := range configuration.Purposes {
 		entry := AuthEntry{
-			ID:                 row.ID,
-			Provider:           row.Provider,
-			Purpose:            QualifiedPurpose{Consumer: row.Consumer, Purpose: row.Purpose},
-			AllowedHTTPSOrigin: row.AllowedHTTPSOrigin,
+			ID:                  row.ID,
+			Provider:            row.Provider,
+			Purpose:             QualifiedPurpose{Consumer: row.Consumer, Purpose: row.Purpose},
+			AllowedHTTPSOrigins: row.AllowedHTTPSOrigins,
 		}
 		if err := entry.validate(); err != nil || len(row.Protocols) == 0 {
 			return ManagedPurposeConfiguration{}, fmt.Errorf("managed purpose configuration is invalid")
@@ -182,17 +159,18 @@ func normalizeManagedPurposeConfiguration(
 			protocols = append(protocols, protocol)
 		}
 		purposes = append(purposes, ManagedPurposeConfigurationRow{
-			ID:                 row.ID,
-			Provider:           row.Provider,
-			Consumer:           row.Consumer,
-			Purpose:            row.Purpose,
-			AllowedHTTPSOrigin: row.AllowedHTTPSOrigin,
-			Protocols:          protocols,
+			ID:                  row.ID,
+			Provider:            row.Provider,
+			Consumer:            row.Consumer,
+			Purpose:             row.Purpose,
+			AllowedHTTPSOrigins: row.AllowedHTTPSOrigins,
+			Protocols:           protocols,
 		})
 	}
 	return ManagedPurposeConfiguration{
 		V:                3,
 		ModelListEnabled: configuration.ModelListEnabled,
+		WireProjection:   configuration.WireProjection,
 		Purposes:         purposes,
 	}, nil
 }

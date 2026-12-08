@@ -1,25 +1,33 @@
+import { buildHydratedSessionFromRowState, normalizeAccessLevel, normalizePlainSessionRow, normalizeSessionListSeq } from '@/sync/domains/session/normalizePlainSessionRow';
 import { normalizeSessionAccessProjection, readSessionAccessRole } from './normalizeSessionAccessProjection';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { SessionSnapshotObservation } from './snapshotMembership';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import {
     captureSessionListRetirementFence,
     wasSessionRetiredSinceFence,
 } from '@/sync/store/domains/sessions';
-import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
+import { admitReportedSessionMode } from '@happier-dev/sync-client';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { V2SessionListResponse, V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { matchSessionListStartedByV1, readSessionListStartedByV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { resolveSessionListDocumentAdmissionScope as resolveDocumentAdmissionScope,
+import { resolveSessionListDocumentAdmissionScopes as resolveDocumentAdmissionScope,
+    type SessionListDocumentAdmissionScopes,
     admitOpenedSessionListDisplayMetadata, admitOpenedSessionListAgentState, mergeSessionListDocumentObservations,
     hasCurrentSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
+import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
 import { readSessionParts } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { serverFetch } from '@/sync/http/client';
-import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
     deriveSessionContentAvailability,
     isSessionContentReadable,
@@ -30,14 +38,13 @@ import {
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { reportNewAgentRequestsFromSessionTransition } from '@/voice/context/reportNewAgentRequestsFromSessionTransition';
 import { classifySessionTupleApplyCurrentness } from '@/sync/domains/session/sessionTupleApplyCurrentness';
-import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
+import { readSessionFullPublicationUpdatedAt, type SessionPublicationSource } from '@/sync/domains/session/sessionRuntimeObservation';
 import { runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import type {
     SessionListRenderableSession,
     SessionListRenderableSource,
 } from '@/sync/domains/session/listing/sessionListRenderable';
-import { preserveSessionRuntimeLocalMetadata } from '@/sync/domains/session/preserveSessionRuntimeLocalMetadata';
 import {
     buildSessionListRenderableFromSession,
     applySessionListRenderablePatch,
@@ -46,8 +53,7 @@ import {
     type SessionListDocumentAdmission,
     areSessionListDocumentAdmissionsEqual,
 } from '@/sync/domains/session/listing/sessionListRenderable';
-import { resolveSessionRuntimePresenceFields } from '@/sync/domains/session/attention/runtimePresentation';
-import { readRollbackEligibleTurnStarts } from '@/sync/domains/session/rollback/rollbackEligibleTurnStarts';
+import { areCollectionSessionRequestIdentitiesEqual } from '@/components/ui/lists/collection/collectionRequestRef';
 import type { SessionListCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import { buildSessionListRenderableFromCacheEntry, readSessionListWarmCacheDisplay } from '@/sync/domains/state/warmCacheAdapters';
 import {
@@ -73,15 +79,22 @@ import {
 import {
     DEFAULT_SESSION_LIST_PATH,
     fetchSessionListPageCompat,
+    type SessionListPageCompat,
     type SessionListPageSource,
 } from './sessionHttpCompat';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { orderRowsForSessionListHydration } from './sessionListHydrationPriority';
 import { createHydrationApplyQueue, type HydrationApplyFlushReason } from '../hydrationApplyQueue';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
-import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol';
-import { createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
-import { admitOpenedSessionListDisplayProjection } from '@/sync/domains/session/sessionDocumentAdmission';
+import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
+import { createSessionListOwnerContentReader, createSessionDisplayCrypto } from '@/sync/encryption/sessionDisplayCrypto';
+import { isSessionListRowVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
+import { admitOpenedSessionListDisplayProjection, SESSION_LIST_OPENED_OWNER_DISPLAY } from '@/sync/domains/session/sessionDocumentAdmission';
 import {
     buildSessionOwnerMetadataUnavailableShell,
     projectSessionLayout1LockedOwnerVisibility,
@@ -111,6 +124,7 @@ type SessionEncryption = {
 type SessionDataKeyEnvelopeCache = Map<string, string>;
 
 export type SessionListEncryption = SessionDataKeyHydrationEncryption & {
+    borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
     initializeSessions: (
         sessionKeys: Map<string, Uint8Array | null>,
         scope?: SessionEncryptionScopeInput,
@@ -129,7 +143,7 @@ type HydratedSession = Omit<Session, 'presence'> & {
     [SESSION_AGENT_STATE_OPEN_RESULT]?: AgentStateOpenResult;
 };
 
-function admitOpenedSessionDocuments(row: V2SessionRecord, scope: string, session: HydratedSession,
+function admitOpenedSessionDocuments(row: V2SessionRecord, scope: SessionListDocumentAdmissionScopes, session: HydratedSession,
     previous?: SessionListDocumentAdmission): SessionListDocumentAdmission {
     const metadataAdmission = admitOpenedSessionListDisplayMetadata(documentAdmission(row, scope), session);
     const opened = session[SESSION_AGENT_STATE_OPEN_RESULT]?.status === 'available'
@@ -141,14 +155,17 @@ function isCompactSessionListRow(row: SessionListRow): row is CompactSessionList
     return 'documents' in row && row.documents === 'omitted';
 }
 
-function documentAdmission(row: SessionListRow, scope: string): SessionListDocumentAdmission {
-    return { scope, encryptionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-        metadataLayoutVersion: readSessionMetadataLayoutVersion(row.metadataLayoutVersion),
+function documentAdmission(row: SessionListRow, scopes: SessionListDocumentAdmissionScopes): SessionListDocumentAdmission {
+    const metadataAudience = isCompactSessionListRow(row) ? row.metadataAudience
+        : readSessionAccessRole(row, { allowLegacy: true }) === 'owner' ? 'owner' : 'shared';
+    const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
+    // Only layout-1 owner content uses Account material; legacy content uses the Session key too.
+    return { scope: metadataLayoutVersion === 1 ? scopes[metadataAudience] : scopes.shared,
+        encryptionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee', metadataLayoutVersion,
         observedMetadataVersion: row.metadataVersion,
         observedAgentStateVersion: row.agentStateVersion ?? 0,
         dataEncryptionKey: row.dataEncryptionKey ?? null,
-        metadataAudience: isCompactSessionListRow(row) ? row.metadataAudience
-            : readSessionAccessRole(row, { allowLegacy: true }) === 'owner' ? 'owner' : 'shared' };
+        metadataAudience };
 }
 
 /** Exact and list readers issue the same memory-only document custody witness. */
@@ -156,7 +173,7 @@ export function createSessionListDocumentAdmission(params: Readonly<{
     row: V2SessionRecord;
     serverId?: string | null;
     credentials: AuthCredentials;
-    accountCurrentness?: AccountEncryptionCurrentnessResponse;
+    accountCurrentness?: AccountEncryptionIdentity;
 }>): SessionListDocumentAdmission {
     return documentAdmission(params.row, resolveDocumentAdmissionScope(params.serverId, params.credentials, params.accountCurrentness));
 }
@@ -183,6 +200,9 @@ export type SessionListFetchResult = Readonly<{
      * means the pages were read to the end yet the corpus is not whole.
      */
     metadataUpgradeRequiredCount?: number;
+    membershipUnavailableReason?: SessionListQueryResponseV1['membershipUnavailableReason'];
+    /** Client selection could not decide at least one hydrated summary's membership. */
+    selectionUnavailable?: boolean;
 }>;
 type CurrentSessionListRenderableLookup = (sessionId: string) => SessionListRenderableSession | null | undefined;
 type HydratedSessionApplyBatcherStats = Readonly<{
@@ -242,45 +262,6 @@ function buildSessionListInitialPath(params: {
     return query.length > 0 ? `/v2/sessions?${query.join('&')}` : undefined;
 }
 
-function normalizeAccessLevel(accessLevel: unknown): 'view' | 'edit' | 'admin' | undefined {
-    return accessLevel === 'view' || accessLevel === 'edit' || accessLevel === 'admin' ? accessLevel : undefined;
-}
-
-function normalizeLastViewedSessionSeq(value: number | null | undefined): number | null {
-    return normalizeSessionListSeq(value);
-}
-
-function normalizeSessionListSeq(value: number | null | undefined): number | null {
-    return typeof value === 'number' && Number.isFinite(value)
-        ? Math.max(0, Math.trunc(value))
-        : null;
-}
-
-function normalizeSessionListTimestamp(value: number | null | undefined): number | null {
-    return typeof value === 'number' && Number.isFinite(value)
-        ? Math.max(0, Math.trunc(value))
-        : null;
-}
-
-function readCompleteRuntimeActivityProjection(
-    value: unknown,
-): Partial<Pick<
-    SessionListRenderableSession,
-    'runtimeActivityState'
-    | 'runtimeActivityActiveCount'
-    | 'runtimeActivityObservedAt'
-    | 'runtimeActivityRevision'
->> {
-    const parsed = parseSessionRuntimeActivityProjectionFields(value);
-    if (parsed.kind !== 'valid') return {};
-    return {
-        runtimeActivityState: parsed.projection.state,
-        runtimeActivityActiveCount: parsed.projection.activeCount,
-        runtimeActivityObservedAt: parsed.projection.observedAt,
-        runtimeActivityRevision: parsed.projection.revision,
-    };
-}
-
 function isSessionListRowAttentionHydrationPriority(row: SessionListRow): boolean {
     if ((row.pendingPermissionRequestCount ?? 0) > 0 || (row.pendingUserActionRequestCount ?? 0) > 0) {
         return true;
@@ -293,95 +274,12 @@ function isSessionListRowAttentionHydrationPriority(row: SessionListRow): boolea
         && latestReadyEventSeq > (normalizeSessionListSeq(row.lastViewedSessionSeq) ?? 0);
 }
 
-function buildHydratedSessionFromRowState(params: {
-    row: V2SessionRecord;
-    encryptionMode: 'e2ee' | 'plain';
-    metadata: any;
-    agentState: any;
-    ownerMetadataView?: Session['ownerMetadataView'];
-    ownerMetadataProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
-    composerOptionsInput?: Session['composerOptionsInput'];
-    cachedEntry?: SessionListCacheEntryV1;
-    serverId?: string | null;
-    encryptedContentAvailability?: SessionContentAvailability;
-}): HydratedSession {
-    const { row, cachedEntry } = params;
-    const {
-        ownerMetadata: _ownerMetadataEnvelope,
-        // This title is produced only by the in-process Session store after an authorized read.
-        // The HTTP schema preserves additive fields, but a plaintext wire value is not provenance.
-        lockedDisplayTitle: _wireLockedDisplayTitle,
-        ...sessionRow
-    } = row;
-    const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
-    const mergedMetadata = metadataLayoutVersion === 1
-        ? params.metadata
-        : preserveSessionRuntimeLocalMetadata(
-            cachedEntry
-                ? {
-                    path: cachedEntry.path,
-                    homeDir: cachedEntry.homeDir ?? undefined,
-                    host: cachedEntry.host ?? undefined,
-                    machineId: cachedEntry.machineId ?? undefined,
-                    flavor: cachedEntry.flavor ?? undefined,
-                    externalSessionV1: cachedEntry.externalSessionV1 ?? undefined,
-                }
-                : null,
-            params.metadata,
-        );
-
-    const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
-    const latestTurnStatus = row.latestTurnStatus;
-    const latestTurnStatusObservedAt = row.latestTurnStatusObservedAt;
-    const runtimePresence = resolveSessionRuntimePresenceFields({
-        thinking: row.thinking === true,
-        thinkingAt: normalizeSessionListTimestamp(row.thinkingAt) ?? 0,
-        ...(latestTurnStatus !== undefined ? { latestTurnStatus } : {}),
-        ...(latestTurnStatusObservedAt !== undefined ? { latestTurnStatusObservedAt } : {}),
-    });
-
-    return {
-        ...sessionRow,
-        serverId: typeof params.serverId === 'string' && params.serverId.trim().length > 0
-            ? params.serverId.trim()
-            : undefined,
-        encryptionMode: params.encryptionMode,
-        encryptedContentAvailability: params.encryptedContentAvailability
-            ?? (params.encryptionMode === 'plain' ? 'ready' : undefined),
-        ...(metadataLayoutVersion > 0 ? { metadataLayoutVersion } : {}),
-        thinking: runtimePresence.thinking,
-        thinkingAt: runtimePresence.thinkingAt,
-        metadata: mergedMetadata,
-        metadataProjection: undefined,
-        ownerMetadataView: metadataLayoutVersion === 0 ? undefined : params.ownerMetadataView ?? null,
-        [SESSION_OWNER_METADATA_PROJECTION]: params.ownerMetadataProjection ?? null,
-        composerOptionsInput: params.composerOptionsInput ?? (metadataLayoutVersion === 0 && mergedMetadata
-            ? projectComposerOptionsInputV1(mergedMetadata) : null),
-        agentState: params.agentState,
-        agentStateVersion: readSessionListRowAgentStateVersion(row),
-        metadataUnavailable: row.metadata != null && mergedMetadata == null,
-        access,
-        ...('responsibleAccountId' in row ? { responsibleAccountId: row.responsibleAccountId } : {}),
-        ...('responsibleAccount' in row ? { responsibleAccount: (row as { responsibleAccount?: unknown }).responsibleAccount as never } : {}),
-        accessLevel: normalizeAccessLevel(access?.level),
-        canApprovePermissions: access?.capabilities.approveRuntimePermissions,
-        ...(latestTurnStatus !== undefined ? { latestTurnStatus } : {}),
-        ...(latestTurnStatusObservedAt !== undefined ? { latestTurnStatusObservedAt } : {}),
-        ...readCompleteRuntimeActivityProjection(row),
-        latestReadyEventSeq: normalizeLastViewedSessionSeq(row.latestReadyEventSeq),
-        latestReadyEventAt: normalizeSessionListTimestamp(row.latestReadyEventAt),
-        rollbackEligibleTurnStarts: readRollbackEligibleTurnStarts(
-            (row as Record<string, unknown>).rollbackEligibleTurnStarts,
-        ) ?? null,
-        pendingRequestObservedAt: normalizeSessionListTimestamp(row.pendingRequestObservedAt),
-    };
-}
-
 function readSessionListRowOwnerMetadata(params: Readonly<{
     row: V2SessionRecord;
     credentials: AuthCredentials;
-    accountCurrentness: AccountEncryptionCurrentnessResponse | undefined;
+    accountCurrentness: AccountEncryptionIdentity | undefined;
     previousProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
+    ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>;
 }>): SessionLayout1OwnerMetadataRead | null {
     if (readSessionMetadataLayoutVersion(params.row.metadataLayoutVersion) !== 1) {
         return null;
@@ -390,9 +288,12 @@ function readSessionListRowOwnerMetadata(params: Readonly<{
         access: normalizeSessionAccessProjection(params.row, { allowLegacy: true }),
         accountMode: params.accountCurrentness?.mode,
         accountCurrentness: params.accountCurrentness,
+        ownerMetadataAdmission: 'stored',
         ownerMetadataEnvelope: params.row.ownerMetadata,
         credentials: params.credentials,
         previousProjection: params.previousProjection,
+        readAccountMaterial: params.ownerContentReader?.readAccountMaterial,
+        openAccountOwnerMetadata: params.ownerContentReader?.openAccountOwnerMetadata,
     });
 }
 
@@ -419,60 +320,28 @@ function buildLockedHydratedSessionFromRow(
 function buildPlainHydratedSessionFromRow(
     row: V2SessionRecord,
     credentials: AuthCredentials,
-    accountCurrentness: AccountEncryptionCurrentnessResponse | undefined,
+    accountCurrentness: AccountEncryptionIdentity | undefined,
     cachedEntry?: SessionListCacheEntryV1,
     serverId?: string | null,
     ownerMetadataRead: SessionLayout1OwnerMetadataRead | null = readSessionListRowOwnerMetadata({ row, credentials, accountCurrentness }),
 ): HydratedSession {
-    const metadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
-    const metadata = parsePlainSessionMetadata(row.metadata, row.metadataLayoutVersion);
-    const sharedMetadata = metadataLayoutVersion === 1
-        ? StoredSessionSharedMetadataV1Schema.safeParse(metadata)
-        : null;
-    const ownerProjection = sharedMetadata?.success && ownerMetadataRead
-        ? projectSessionLayout1OwnerMetadata({
-            sharedMetadata: sharedMetadata.data,
-            ownerMetadataRead,
-            metadataVersion: row.metadataVersion,
-        })
-        : null;
-    const isOwner = ownerProjection?.kind === 'owner';
-    const readableMetadata = ownerProjection?.kind === 'unavailable'
-        ? null
-        : metadata;
-    const hydratedSession = buildHydratedSessionFromRowState({
-        row,
-        encryptionMode: 'plain',
-        metadata: readableMetadata,
-        ownerMetadataView: isOwner ? ownerProjection.ownerMetadataView : null,
-        ownerMetadataProjection: isOwner ? ownerProjection : null,
-        composerOptionsInput: isOwner ? ownerProjection.composerOptionsInput : null,
-        agentState: row.agentState == null
-            ? null
-            : metadataLayoutVersion === 1
-                ? isOwner
-                    ? parsePlainSessionAgentState(row.agentState)
-                    : null
-                : parsePlainSessionAgentState(row.agentState),
-        cachedEntry,
-        serverId,
-    });
-    return ownerProjection?.kind === 'unavailable'
-        ? buildSessionOwnerMetadataUnavailableShell(hydratedSession)
-        : hydratedSession;
+    return normalizePlainSessionRow(row, { cachedEntry, serverId, ownerMetadataRead });
 }
 
 export function buildRenderableFromRowAndCache(
     row: SessionListRow,
     credentials: AuthCredentials,
-    accountCurrentness: AccountEncryptionCurrentnessResponse | undefined,
+    accountCurrentness: AccountEncryptionIdentity | undefined,
     cachedEntry: SessionListCacheEntryV1 | undefined,
     existingSession?: Session | null | undefined,
     currentRenderable?: SessionListRenderableSession | null | undefined,
-    admissionScope?: string,
+    admissionScope?: SessionListDocumentAdmissionScopes,
+    ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>,
+    precomputedAdmission?: SessionListDocumentAdmission,
 ): SessionListRenderableSession {
     if (isCompactSessionListRow(row)) {
-        const admission = documentAdmission(row, admissionScope ?? '');
+        const admission = precomputedAdmission ?? documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
+            currentRenderable?.serverId ?? existingSession?.serverId, credentials, accountCurrentness));
         const existingAdmission = (existingSession as HydratedSession | undefined)?.[SESSION_LIST_DOCUMENT_ADMISSION];
         const existingRenderable = existingSession && sameDocumentAdmission(existingAdmission, admission)
             ? buildSessionListRenderableFromSession(existingSession, currentRenderable ?? undefined) : undefined;
@@ -494,7 +363,6 @@ export function buildRenderableFromRowAndCache(
             presence: currentRenderable?.presence ?? previous?.presence,
             optimisticThinkingAt: currentRenderable?.optimisticThinkingAt ?? previous?.optimisticThinkingAt,
             resumingAt: currentRenderable?.resumingAt ?? previous?.resumingAt,
-            thinkingGraceUntil: currentRenderable?.thinkingGraceUntil ?? previous?.thinkingGraceUntil,
             [SESSION_LIST_DOCUMENT_ADMISSION]: previous
                 ? mergeSessionListDocumentObservations(previous[SESSION_LIST_DOCUMENT_ADMISSION]!, admission) : admission,
         } as SessionListRenderableSource;
@@ -508,9 +376,10 @@ export function buildRenderableFromRowAndCache(
             workflowHeadline: previous.workflowHeadline,
             guardState: previous.guardState,
             workerQuestionHandling: previous.workerQuestionHandling,
+            currentRequestRef: previous.currentRequestRef,
+            asksTopic: previous.asksTopic,
         }) : renderable;
     }
-    const rowMetadataLayoutVersion = readSessionMetadataLayoutVersion(row.metadataLayoutVersion);
     const existingSessionRenderable = existingSession
         ? buildSessionListRenderableFromSession(existingSession, currentRenderable ?? undefined)
         : undefined;
@@ -529,6 +398,7 @@ export function buildRenderableFromRowAndCache(
         accountCurrentness,
         previousProjection: currentRenderable?.[SESSION_OWNER_METADATA_PROJECTION]
             ?? existingSession?.[SESSION_OWNER_METADATA_PROJECTION],
+        ownerContentReader,
     });
     if (ownerMetadataRead?.kind === 'unavailable') {
         const lockedSession = buildSessionOwnerMetadataUnavailableShell(buildLockedHydratedSessionFromRow(
@@ -566,17 +436,13 @@ export function buildRenderableFromRowAndCache(
     // The Session key and shared content stay unopened, while the Account-owned envelope
     // can independently prove visibility. Keep same-layout readable details from the matching
     // cache/Session projection or the applied row, retaining their truthful metadata revision.
-    const cachedProjectionUsable = cachedRenderable?.metadata != null
-        && readSessionMetadataLayoutVersion(cachedEntry?.metadataLayoutVersion) === rowMetadataLayoutVersion;
-    const existingSessionProjectionMatches = existingSessionRenderable?.metadata != null
-        && readSessionMetadataLayoutVersion(existingSession?.metadataLayoutVersion) === rowMetadataLayoutVersion
-        && existingSession?.metadataVersion === row.metadataVersion;
-    // Hydrated metadata retains identity evidence that older compact cache rows omitted.
-    const projectionSource = existingSessionProjectionMatches
-        ? existingSessionRenderable
-        : cachedProjectionUsable
-            ? cachedRenderable
-            : undefined;
+    const admission = precomputedAdmission ?? documentAdmission(row, admissionScope ?? resolveDocumentAdmissionScope(
+        currentRenderable?.serverId ?? existingSession?.serverId, credentials, accountCurrentness));
+    const admittedCurrent = sameDocumentAdmission(currentRenderable?.[SESSION_LIST_DOCUMENT_ADMISSION], admission)
+        ? currentRenderable : undefined;
+    const admittedSession = sameDocumentAdmission(existingSession?.[SESSION_LIST_DOCUMENT_ADMISSION], admission)
+        ? existingSessionRenderable : undefined;
+    const projectionSource = admittedCurrent ?? admittedSession ?? readSessionListWarmCacheDisplay(cachedEntry, admission, row);
     const undecidedSession: SessionListRenderableSource = {
         ...buildHydratedSessionFromRowState({
             row,
@@ -591,9 +457,12 @@ export function buildRenderableFromRowAndCache(
         // Carry only that memory projection; buildHydratedSessionFromRowState stripped wire input.
         lockedDisplayTitle: currentRenderable?.lockedDisplayTitle,
         metadataUndecided: true,
+        // Exact offscreen reads omit shared content too. Keep its existing admission
+        // with the retained display, so a later compact refresh can reuse it.
+        [SESSION_LIST_DOCUMENT_ADMISSION]: projectionSource?.[SESSION_LIST_DOCUMENT_ADMISSION]
+            ? mergeSessionListDocumentObservations(projectionSource[SESSION_LIST_DOCUMENT_ADMISSION], admission) : admission,
     };
-    return buildSessionListRenderableFromSession(undecidedSession, projectionSource
-        ?? (ownerMetadataRead?.kind === 'owner' ? existingRenderable : undefined));
+    return buildSessionListRenderableFromSession(undecidedSession, projectionSource ?? undefined);
 }
 
 function buildRenderableFromCachedEntry(cachedEntry: SessionListCacheEntryV1): SessionListRenderableSession {
@@ -633,27 +502,43 @@ function needsWarmHydration(params: {
     currentRenderable?: SessionListRenderableSession | null | undefined;
     isRequiredHydrationRow?: boolean;
     isAttentionHydrationRow?: boolean;
-    admissionScope?: string;
+    admissionScope: SessionListDocumentAdmissionScopes;
+    precomputedAdmission?: SessionListDocumentAdmission;
     fullDocumentDemand?: boolean;
+    ownerMetadataDemand?: Readonly<{ credentials: AuthCredentials; accountCurrentness: AccountEncryptionIdentity; isCurrent: () => boolean }>;
 }): boolean {
     const { row, cachedEntry, existingSession } = params;
     if (isCompactSessionListRow(row)) {
-        const admission = documentAdmission(row, params.admissionScope ?? '');
+        const admission = params.precomputedAdmission ?? documentAdmission(row, params.admissionScope);
         const existing = existingSession as HydratedSession | undefined;
         const current = params.currentRenderable
             ?? (existing && sameDocumentAdmission(existing[SESSION_LIST_DOCUMENT_ADMISSION], admission)
                 ? buildSessionListRenderableFromSession(existing) : undefined)
             ?? readSessionListWarmCacheDisplay(cachedEntry, admission, row);
+        const existingCurrentness = existing && classifySessionTupleApplyCurrentness(row, {
+            metadataLayoutVersion: existing.metadataLayoutVersion,
+            metadataVersion: existing.metadataVersion,
+            agentStateVersion: existing[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion,
+        });
+        const currentCurrentness = current && classifySessionTupleApplyCurrentness(row, {
+            metadataLayoutVersion: current.metadataLayoutVersion,
+            metadataVersion: current.metadataVersion,
+            agentStateVersion: current[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion,
+        });
         const fullCurrent = sameDocumentAdmission(existing?.[SESSION_LIST_DOCUMENT_ADMISSION], admission)
-            && existing != null && hasCurrentSessionListDisplayMetadata(existing) && existing.metadataVersion === row.metadataVersion
-            && existing[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion === row.agentStateVersion;
+            && existing != null && hasCurrentSessionListDisplayMetadata(existing) && existingCurrentness?.fullyCurrent;
         if (params.isRequiredHydrationRow) return !fullCurrent;
         if (params.fullDocumentDemand && (!existing || !sameDocumentAdmission(existing[SESSION_LIST_DOCUMENT_ADMISSION], admission)
-            || !hasCurrentSessionListDisplayMetadata(existing) || existing.metadataVersion !== row.metadataVersion)) return true;
+            || !hasCurrentSessionListDisplayMetadata(existing) || !existingCurrentness?.metadataCurrent)) return true;
         if (!sameDocumentAdmission(current?.[SESSION_LIST_DOCUMENT_ADMISSION], admission)
-            || !current || !hasCurrentSessionListDisplayMetadata(current) || current.metadataVersion !== row.metadataVersion) return true;
+            || !current || !hasCurrentSessionListDisplayMetadata(current) || !currentCurrentness?.metadataCurrent) return true;
+        if (params.ownerMetadataDemand && row.archivedAt == null && row.metadataLayoutVersion === 1
+            && row.metadataAudience === 'owner' && isUserFacingSession(current)
+            && !readSessionListRenderableOwnerMetadataView(current, { requireAdmitted: params.ownerMetadataDemand })) return true;
+        // Counts answer the basic badge. Its request address is a real detail demand.
         return row.active && ((row.pendingPermissionRequestCount ?? 0) > 0 || (row.pendingUserActionRequestCount ?? 0) > 0)
-            && current[SESSION_LIST_DOCUMENT_ADMISSION]?.openedAgentStateVersion !== row.agentStateVersion;
+            && (current.currentRequestRef === undefined
+                || !currentCurrentness?.agentStateCurrent);
     }
     if (params.isRequiredHydrationRow) return true;
     if (!existingSession) {
@@ -898,8 +783,11 @@ function buildHydratedSessionRenderablePatch(
 ): SessionListRenderablePatch | null {
     if (!currentRenderable) return null;
     if ((currentRenderable.archivedAt ?? null) !== (session.archivedAt ?? null)) return null;
+    // Skip full renderable projection when neither metadata nor agent-state tuple is current.
+    const earlyTupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, session);
+    if (!earlyTupleCurrentness.metadataCurrent && !earlyTupleCurrentness.agentStateCurrent) return null;
 
-    const hydratedRenderable = buildSessionListRenderableFromSession(session as Session);
+    const hydratedRenderable = buildSessionListRenderableFromSession(session as Session, currentRenderable);
     const patch: Partial<Omit<SessionListRenderableSession, 'id'>> = {};
     const tupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, hydratedRenderable);
     const metadataRevisionAdvances = tupleCurrentness.metadataCurrent
@@ -936,8 +824,12 @@ function buildHydratedSessionRenderablePatch(
         if (hydratedRenderable.metadata != null && hydratedRenderable.agentTargetKey !== currentRenderable.agentTargetKey) {
             patch.agentTargetKey = hydratedRenderable.agentTargetKey;
         }
+        if (hydratedRenderable.metadata != null && hydratedRenderable.imageInputAvailability !== currentRenderable.imageInputAvailability) {
+            patch.imageInputAvailability = hydratedRenderable.imageInputAvailability;
+        }
         if (hydratedRenderable.metadata != null
-            && JSON.stringify(hydratedRenderable.forkV1 ?? null) !== JSON.stringify(currentRenderable.forkV1 ?? null)) {
+            && hydratedRenderable.forkV1 !== currentRenderable.forkV1
+            && !sameStrictJsonValue(hydratedRenderable.forkV1 ?? null, currentRenderable.forkV1 ?? null)) {
             patch.forkV1 = hydratedRenderable.forkV1;
         }
         if (hydratedRenderable.metadata != null
@@ -963,8 +855,11 @@ function buildHydratedSessionRenderablePatch(
             patch[SESSION_OWNER_METADATA_PROJECTION] = hydratedRenderable[SESSION_OWNER_METADATA_PROJECTION];
         }
         const patchSummary = <K extends 'workDisplay' | 'workflowHeadline' | 'agentActivityHeadline' | 'guardState'>(field: K) => {
-            if (JSON.stringify(hydratedRenderable[field] ?? null) !== JSON.stringify(currentRenderable[field] ?? null)) {
-                patch[field] = hydratedRenderable[field];
+            const nextValue = hydratedRenderable[field];
+            const prevValue = currentRenderable[field];
+            if (nextValue === prevValue || (nextValue == null && prevValue == null)) return;
+            if (!sameStrictJsonValue(nextValue ?? null, prevValue ?? null)) {
+                patch[field] = nextValue;
             }
         };
         patchSummary('workDisplay');
@@ -990,6 +885,17 @@ function buildHydratedSessionRenderablePatch(
         if (typeof hydratedRenderable.hasPendingUserActionRequests === 'boolean') {
             patch.hasPendingUserActionRequests = hydratedRenderable.hasPendingUserActionRequests;
         }
+    }
+    // Same-version list hydration can reveal a request address after its public flags. Publish
+    // that compact fact independently; equal addresses retain the current row's reference.
+    if (tupleCurrentness.agentStateCurrent
+        && !areCollectionSessionRequestIdentitiesEqual(hydratedRenderable.currentRequestRef, currentRenderable.currentRequestRef)) {
+        patch.currentRequestRef = hydratedRenderable.currentRequestRef;
+        patch.agentStateVersion = hydratedRenderable.agentStateVersion;
+    }
+    if (tupleCurrentness.agentStateCurrent && hydratedRenderable.asksTopic !== currentRenderable.asksTopic) {
+        patch.asksTopic = hydratedRenderable.asksTopic;
+        patch.agentStateVersion = hydratedRenderable.agentStateVersion;
     }
 
     if (Reflect.ownKeys(patch).length === 0) return null;
@@ -1070,11 +976,11 @@ function buildMetadataUnavailableRenderablePatches(params: Readonly<{
     return patches;
 }
 
-function buildFailedHydrationUnavailableRenderablePatch(
-    row: SessionListRow,
+export function buildFailedHydrationUnavailableRenderablePatch(
+    row: Readonly<{ id: string; metadata?: unknown; documents?: 'omitted' }>,
     currentRenderable: SessionListRenderableSession | null | undefined,
 ): SessionListRenderablePatch | null {
-    if (!isCompactSessionListRow(row) && row.metadata == null) return null;
+    if (row.documents !== 'omitted' && row.metadata == null) return null;
     if (currentRenderable?.metadata != null) return null;
     if (currentRenderable?.metadataUnavailable === true) return null;
 
@@ -1111,15 +1017,19 @@ function reportStaleHydratedSessionsSkipped(params: Readonly<{
 async function decryptSessionRow(
     row: V2SessionRecord,
     credentials: AuthCredentials,
-    accountCurrentness: AccountEncryptionCurrentnessResponse | undefined,
+    accountCurrentness: AccountEncryptionIdentity | undefined,
     encryption: SessionListEncryption | null,
     serverId?: string | null,
     cachedEntry?: SessionListCacheEntryV1,
     hydrationState: SessionDataKeyHydrationState = 'missing_envelope',
     recipientReadiness?: RecipientEncryptionReadiness,
     previousProjection?: Session[typeof SESSION_OWNER_METADATA_PROJECTION],
-    includeAgentState = true,
+    options?: Readonly<{
+        includeAgentState?: boolean;
+        ownerContentReader?: ReturnType<typeof createSessionListOwnerContentReader>;
+    }>,
 ): Promise<HydratedSession | null> {
+    const includeAgentState = options?.includeAgentState ?? true;
     return syncPerformanceTelemetry.measureAsync(
         'sync.sessions.snapshot.decryptRow',
         {
@@ -1127,7 +1037,17 @@ async function decryptSessionRow(
             plain: row.encryptionMode === 'plain' ? 1 : 0,
         },
         async () => {
-            const encryptionMode: 'e2ee' | 'plain' = row.encryptionMode === 'plain' ? 'plain' : 'e2ee';
+            let encryptionMode: 'e2ee' | 'plain';
+            try {
+                encryptionMode = admitReportedSessionMode({ reported: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+                    dataEncryptionKey: row.dataEncryptionKey,
+                    // Only a reported `plain` can be refused; an E2EE row needs no reader lookup.
+                    admittedE2ee: row.encryptionMode === 'plain' && (cachedEntry?.encryptionMode === 'e2ee'
+                        || Boolean(encryption?.getSessionEncryption(row.id))) });
+            } catch {
+                // A refused downgrade stays a locked E2EE Session: nothing is written in plaintext.
+                return buildLockedHydratedSessionFromRow(row, 'e2ee', cachedEntry, serverId, 'encrypted_content_unavailable');
+            }
             const contentAvailability = deriveSessionContentAvailability({
                 hydrationState,
                 recipientReadiness,
@@ -1140,6 +1060,7 @@ async function decryptSessionRow(
                 credentials,
                 accountCurrentness,
                 previousProjection,
+                ownerContentReader: options?.ownerContentReader,
             });
             const lockedOwnerVisibility = projectSessionLayout1LockedOwnerVisibility(
                 ownerMetadataRead,
@@ -1283,7 +1204,7 @@ async function decryptSessionRow(
                 }
                 return session;
             } catch (error) {
-                console.error(`[sessionsSnapshot] Failed to decrypt session ${row.id}`, error);
+                console.info(`[sessionsSnapshot] Failed to decrypt session ${row.id}`, error);
                 return null;
             }
         },
@@ -1341,7 +1262,7 @@ function applyHydratedSessions(params: {
         phase: 'flush', batchSize: params.batchSize ?? currentSessions.length, flushDelayMs: params.flushDelayMs ?? 0 });
     const publishableSessions = currentSessions.flatMap(session => {
         if (session[SESSION_AGENT_STATE_OPEN_RESULT]?.status !== 'unavailable') return [session];
-        console.error(`[sessionsSnapshot] Agent state unavailable for ${session.id}`);
+        console.info(`[sessionsSnapshot] Agent state unavailable for ${session.id}`);
         const previous = params.getExistingSession?.(session.id);
         const admission = session[SESSION_LIST_DOCUMENT_ADMISSION];
         if (!previous || !admission || !sameDocumentAdmission(previous[SESSION_LIST_DOCUMENT_ADMISSION], admission)) return [];
@@ -1388,6 +1309,7 @@ function createHydratedSessionApplyBatcher(params: {
     batchSize: number;
     flushDelayMs: number;
     coalesceRequiredRows?: boolean;
+    shouldScheduleFlush?: () => boolean;
 }): {
     enqueue: (session: HydratedSession, options?: { required?: boolean }) => void;
     flush: (reason?: HydrationApplyFlushReason) => void;
@@ -1462,6 +1384,7 @@ function createHydratedSessionApplyBatcher(params: {
 
     const queue = createHydrationApplyQueue({
         apply, batchSize, flushDelayMs,
+        shouldScheduleFlush: params.shouldScheduleFlush,
         flushRequiredRowsImmediately: () => pendingRequiredRows > 0 && params.coalesceRequiredRows !== true,
         coalesceRequiredRows: () => pendingRequiredRows > 0 && params.coalesceRequiredRows === true,
     });
@@ -1493,11 +1416,26 @@ function createHydratedSessionApplyBatcher(params: {
     };
 }
 
+/** A shared read outlives one of its callers; that caller stops waiting when it is cancelled. */
+function awaitUnlessAborted<T>(read: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (!signal) return read;
+    throwIfAborted(signal);
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+            try { throwIfAborted(signal); } catch (error) { reject(error); }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        read.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    });
+}
+
 export async function fetchAndApplySessions(params: {
     serverId?: string | null;
     source?: SessionListPageSource;
-    /** Explicit inventory readers need settled summaries, not opened Session entities. */
-    contentDemand?: 'session' | 'list-projection';
+    /** Inline display opens list-page data without acquiring more Session documents. */
+    contentDemand?: 'session' | 'list-projection' | 'list-display';
+    /** The explicit metadata inventory admits private continuation facts alongside the display. */
+    requireListOwnerMetadata?: boolean;
     /** Query-only predicate demand: proven public provenance misses need no private summary. */
     candidateStartedBy?: Readonly<{ selection: SessionListFilterV1['startedBy']; viewerAccountId: string }>;
     sessionListPath?: string;
@@ -1508,6 +1446,8 @@ export async function fetchAndApplySessions(params: {
     sessionListPageSize?: number;
     sessionListMaxPages?: number;
     sessionListAttentionMaxPages?: number;
+    /** This acquisition's first list page, already being read by the Home's shared page-one read. */
+    firstPage?: Promise<SessionListPageCompat>;
     includeActiveSessionRows?: boolean;
     includeSessionListAttentionRows?: boolean;
     priorityHydrationSessionIds?: ReadonlyArray<string>;
@@ -1518,7 +1458,9 @@ export async function fetchAndApplySessions(params: {
     sessionDataKeyEnvelopes?: SessionDataKeyEnvelopeCache;
     request?: (path: string, init: RequestInit) => Promise<Response>;
     readTransport?: CapturedServerReadTransport;
-    applySessions: (sessions: HydratedSession[]) => void;
+    applySessions: (sessions: HydratedSession[], source?: SessionPublicationSource) => void;
+    /** Valid page membership, before asynchronous Account/content processing. */
+    onSnapshotObserved?: (sessionIds: string[], observation: SessionSnapshotObservation) => void;
     onSnapshotFetched?: (sessionIds: string[]) => void;
     applySessionListRenderables?: (sessions: SessionListRenderableSession[], options?: { replace?: boolean }) => void;
     cachedSessionListEntries?: Record<string, SessionListCacheEntryV1>;
@@ -1531,6 +1473,7 @@ export async function fetchAndApplySessions(params: {
     hydrateRequiredSessions?: (sessionIds: readonly string[], accountCurrentness: AccountEncryptionCurrentnessResponse | undefined,
         prefetched?: SessionListFetchResult['prefetchedFullSessionReads']) => Promise<void>;
     awaitSessionListHydration?: boolean;
+    publishHydrationWhenComplete?: boolean;
     sessionListEagerHydrationCount?: number;
     sessionListHydrationConcurrencyLimit?: number;
     sessionListBackgroundHydrationConcurrencyLimit?: number;
@@ -1548,7 +1491,8 @@ export async function fetchAndApplySessions(params: {
 }): Promise<SessionListFetchResult> {
     const { credentials, encryption, sessionDataKeys } = params;
     const isQuerySource = params.source?.kind === 'query';
-    const isListProjectionDemand = isQuerySource || params.contentDemand === 'list-projection';
+    const inlineDisplayOnly = params.contentDemand === 'list-display';
+    const isListProjectionDemand = isQuerySource || inlineDisplayOnly || params.contentDemand === 'list-projection';
     // Query pages and explicit metadata inventories own list rows, not opened Sessions. Their
     // decryption still has to publish the readable summary through the same tuple-aware
     // patcher used when a heartbeat overtakes hydration; discarding it leaves cold reports
@@ -1573,10 +1517,10 @@ export async function fetchAndApplySessions(params: {
     const performRequest =
         params.request
         ?? ((path: string, init: RequestInit) => serverFetch(path, init, { includeAuth: false }));
-    const request = (path: string, init: RequestInit) => performRequest(path, {
+    const request = bindAccountEncryptionObservation((path: string, init: RequestInit) => performRequest(path, {
         ...init,
         ...(params.signal ? { signal: params.signal } : {}),
-    });
+    }), readAccountEncryptionObservationBinding(performRequest, credentials) ?? undefined);
 
     const sessionListPageSize = Math.max(1, Math.min(200, Math.trunc(params.sessionListPageSize ?? 50)));
     const sessionListMaxPages = Math.max(1, Math.trunc(params.sessionListMaxPages ?? 1));
@@ -1593,7 +1537,13 @@ export async function fetchAndApplySessions(params: {
     const sessions: V2SessionListResponse['sessions'] = [];
     const seenSessionIds = new Set<string>();
     const concurrencyLimit = Math.max(1, Math.trunc(params.sessionListHydrationConcurrencyLimit ?? 4));
-    const backgroundHydrationConcurrencyLimit = Math.max(1, Math.trunc(params.sessionListBackgroundHydrationConcurrencyLimit ?? 1));
+    const backgroundHydrationConcurrencyLimit = Math.max(
+        1,
+        Math.trunc(
+            params.sessionListBackgroundHydrationConcurrencyLimit
+            ?? (isListProjectionDemand && params.awaitSessionListHydration === true ? concurrencyLimit : 1),
+        ),
+    );
     const backgroundHydrationYieldEveryRows = Math.max(1, Math.trunc(params.sessionListBackgroundHydrationYieldEveryRows ?? 1));
     const backgroundHydrationApplyBatchSize = Math.max(1, Math.trunc(params.sessionListBackgroundHydrationApplyBatchSize ?? 1));
     const backgroundHydrationApplyFlushDelayMs = Math.max(0, Math.trunc(params.sessionListBackgroundHydrationApplyFlushDelayMs ?? 16));
@@ -1604,8 +1554,9 @@ export async function fetchAndApplySessions(params: {
     const dataKeyHydrationAbortController = params.signal ? null : new AbortController();
     const dataKeyHydrationSignal = params.signal ?? dataKeyHydrationAbortController!.signal;
     const rawShouldContinue = params.shouldContinue ?? (() => true);
+    let requiredHydrationFailed = false;
     const shouldContinue = () => {
-        if (dataKeyHydrationSignal.aborted) return false;
+        if (requiredHydrationFailed || dataKeyHydrationSignal.aborted) return false;
         const canContinue = rawShouldContinue();
         if (!canContinue) {
             dataKeyHydrationAbortController?.abort();
@@ -1636,29 +1587,33 @@ export async function fetchAndApplySessions(params: {
     let attentionHasNext = false;
     let fetchedAttentionPages = 0;
     let source: 'v2' | 'v1' = 'v2';
-    let accountCurrentness = params.accountCurrentness;
-    // Strict query rows may carry Account-scoped owner metadata. Its fresh
-    // authority and the page are independent reads: do not add their network
-    // latency before publishing choices. Retain a rejected read as a value until
-    // owner projection or missing-key readiness establishes that it is needed.
-    const queryCurrentnessRead = isQuerySource && !accountCurrentness
-        ? fetchAccountEncryptionCurrentness(credentials, { request }).then(
-            value => ({ ok: true as const, value }),
-            (error: unknown) => ({ ok: false as const, error }),
-        )
-        : null;
-    const readAccountCurrentness = async () => {
-        if (!queryCurrentnessRead) return fetchAccountEncryptionCurrentness(credentials, { request });
-        const result = await queryCurrentnessRead;
-        if (!result.ok) throw result.error;
-        return result.value;
-    };
+    let accountCurrentness: AccountEncryptionCurrentnessResponse | AccountEncryptionIdentity | undefined = params.accountCurrentness;
+    const ownerContentReader = createSessionListOwnerContentReader({
+        credentials, serverId: params.serverId, readCurrentness: () => accountCurrentness,
+    });
+    // Acquire only when returned rows need owner metadata or recipient readiness.
+    // The Session server already admits mode before disclosure. Reuse its live
+    // socket identity; independent/unsubscribed reads retain the HTTP fallback.
+    let currentnessRead: Promise<AccountEncryptionIdentity> | undefined;
+    const readAccountCurrentness = () => currentnessRead ??= fetchAccountEncryptionIdentity(credentials, {
+        request, usage: 'identity', signal: params.signal,
+    });
     let metadataUpgradeRequiredCount = 0;
+    let membershipUnavailableReason: SessionListFetchResult['membershipUnavailableReason'];
+    let snapshotObservationCursor: number | undefined;
     const fullRows = new Map<string, V2SessionRecord>();
+    const fullReadObservationCursors = new Map<string, number>();
+    const currentProjectionReadIds = new Set<string>();
     const failedFullSessionReads = new Map<string, import('./sessionById').SessionByIdPrefetchedRead>();
     const buildFetchResult = (): SessionListFetchResult => ({
-        prefetchedFullSessionReads: new Map([...fullRows].map(([id, row]) => [id,
-            { detail: { status: 200, body: { session: row } } }])),
+        prefetchedFullSessionReads: new Map([
+            ...failedFullSessionReads,
+            ...[...fullRows].map(([id, row]) => [id,
+                {
+                    detail: { status: 200 as const, body: { session: row, observationCursor: fullReadObservationCursors.get(id) } },
+                    ...(currentProjectionReadIds.has(id) ? { accessProjectionVersion: 1 as const } : {}),
+                }] as const),
+        ]),
         sessionIds: sessions.map((session) => session.id).filter(isSessionCurrent),
         isSessionCurrent,
         nextCursor: nextCursorForMore,
@@ -1667,8 +1622,11 @@ export async function fetchAndApplySessions(params: {
         attentionHasNext,
         current: shouldContinue(),
         source,
-        ...(accountCurrentness ? { accountCurrentness } : {}),
+        // An identity has no Account/Settings cursors and cannot seed an exact
+        // operation. Only an explicitly supplied witness may leave as one.
+        ...(params.accountCurrentness ? { accountCurrentness: params.accountCurrentness } : {}),
         metadataUpgradeRequiredCount,
+        membershipUnavailableReason,
     });
     const appendRows = (rows: V2SessionListResponse['sessions']): void => {
         for (const row of rows) {
@@ -1688,12 +1646,12 @@ export async function fetchAndApplySessions(params: {
             includeAttentionRows: includeSessionListAttentionRows,
         })
         : undefined;
-    const getPreviousOwnerMetadataEnvelope = (sessionId: string) => (
-        params.getCurrentSessionListRenderable?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION]
-        ?? params.getExistingSession?.(sessionId)?.[SESSION_OWNER_METADATA_PROJECTION]
-    )?.ownerMetadataEnvelope;
 
-    if (!isQuerySource && params.includeActiveSessionRows === true && !cursor && !params.sessionListPath) {
+    const needsActiveSessionRows = !isQuerySource && params.includeActiveSessionRows === true && !cursor && !params.sessionListPath;
+    const carriedPage = needsActiveSessionRows && params.firstPage
+        ? await awaitUnlessAborted(params.firstPage, params.signal)
+        : undefined;
+    if (needsActiveSessionRows && carriedPage?.includedActive !== true) {
         const activePageFields = {
             loadedSessions: sessions.length,
             limit: 500,
@@ -1712,11 +1670,11 @@ export async function fetchAndApplySessions(params: {
                 limit: 500,
                 allowLegacyV1Fallback: false,
                 telemetryFields: activePageFields,
-                getPreviousOwnerMetadataEnvelope,
             }),
         );
         appendRows(activePage.sessions);
         metadataUpgradeRequiredCount += activePage.metadataUpgradeRequiredCount;
+        membershipUnavailableReason ??= activePage.membershipUnavailableReason;
     }
 
     while (fetchedPages < sessionListMaxPages) {
@@ -1728,7 +1686,8 @@ export async function fetchAndApplySessions(params: {
             activePage: 0,
             listPage: 1,
         };
-        const page = await syncPerformanceTelemetry.measureAsync(
+        const firstPage = fetchedPages === 0 ? params.firstPage : undefined;
+        const page = (fetchedPages === 0 ? carriedPage : undefined) ?? (firstPage ? await awaitUnlessAborted(firstPage, params.signal) : await syncPerformanceTelemetry.measureAsync(
             'sync.sessions.snapshot.fetchPage',
             fetchPageFields,
             async () => fetchSessionListPageCompat({
@@ -1741,9 +1700,8 @@ export async function fetchAndApplySessions(params: {
                 limit: pageLimit,
                 allowLegacyV1Fallback: (params.sessionListPath ?? initialSessionListPath) ? false : undefined,
                 telemetryFields: fetchPageFields,
-                getPreviousOwnerMetadataEnvelope,
             }),
-        );
+        ));
 
         let shouldStopAfterPage = false;
         let nextCursor: string | null = cursor;
@@ -1760,7 +1718,12 @@ export async function fetchAndApplySessions(params: {
             },
             () => {
                 appendRows(page.sessions);
+                if (fetchedPages === 0) snapshotObservationCursor = page.observationCursor;
+                else if (snapshotObservationCursor !== undefined && page.observationCursor !== undefined) {
+                    snapshotObservationCursor = Math.min(snapshotObservationCursor, page.observationCursor);
+                } else snapshotObservationCursor = undefined;
                 metadataUpgradeRequiredCount += page.metadataUpgradeRequiredCount;
+                membershipUnavailableReason ??= page.membershipUnavailableReason;
                 source = page.source;
                 if (page.source === 'v1') {
                     usedLegacyV1Snapshot = true;
@@ -1814,10 +1777,10 @@ export async function fetchAndApplySessions(params: {
                 attentionCursor: attentionNextCursor,
                 limit: sessionListPageSize,
                 allowLegacyV1Fallback: false,
-                getPreviousOwnerMetadataEnvelope,
             });
             appendRows(attentionPage.sessions);
             metadataUpgradeRequiredCount += attentionPage.metadataUpgradeRequiredCount;
+            membershipUnavailableReason ??= attentionPage.membershipUnavailableReason;
             fetchedAttentionPages += 1;
             attentionNextCursor = attentionPage.attentionNextCursor;
             attentionHasNext = attentionPage.attentionHasNext;
@@ -1845,6 +1808,15 @@ export async function fetchAndApplySessions(params: {
             && isSessionCurrent(sessionId)
         ))
         : [];
+    if (!isQuerySource && shouldContinue()) {
+        params.onSnapshotObserved?.([...fetchedSessionIds.filter(isSessionCurrent), ...retainedCachedSessionIds], {
+            observationCursor: snapshotObservationCursor,
+            hasNext: hasNextForMore,
+            nextCursor: nextCursorForMore,
+            metadataUpgradeRequiredCount,
+            append: Boolean(params.sessionListCursor || params.sessionListAttentionCursor),
+        });
+    }
 
     if (
         !accountCurrentness
@@ -1859,9 +1831,18 @@ export async function fetchAndApplySessions(params: {
         if (!shouldContinue()) return buildFetchResult();
     }
 
+    if (accountCurrentness?.rotatedContentKeyFingerprint && sessions.some(row =>
+        row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
+        await ownerContentReader.prepareRotatedMaterial(encryption);
+        if (!shouldContinue()) return buildFetchResult();
+    }
+
     const sessionsNeedingEncryption = sessions.filter((session) => session.encryptionMode !== 'plain');
     const sessionDataKeyEnvelopes = params.sessionDataKeyEnvelopes;
     const admissionScope = resolveDocumentAdmissionScope(params.serverId, credentials, accountCurrentness);
+    const ownerMetadataDemand = params.requireListOwnerMetadata && accountCurrentness
+        ? { credentials, accountCurrentness, isCurrent: shouldContinue }
+        : undefined;
 
     // Account processing may have yielded after the membership observation.
     // A retirement in that interval also fences retained legacy rows.
@@ -1895,10 +1876,18 @@ export async function fetchAndApplySessions(params: {
     if (!isQuerySource) {
         params.onSnapshotFetched?.([...sessions.map((row) => row.id), ...retainedCachedSessionIds]);
     }
+    const admissionByRow = new WeakMap<SessionListRow, SessionListDocumentAdmission>();
+    const readRowAdmission = (row: SessionListRow): SessionListDocumentAdmission => {
+        const cached = admissionByRow.get(row);
+        if (cached) return cached;
+        const computed = documentAdmission(row, admissionScope);
+        admissionByRow.set(row, computed);
+        return computed;
+    };
     const observedSessions = sessions.flatMap(row => {
         const existing = params.getExistingSession?.(row.id);
         const previous = existing?.[SESSION_LIST_DOCUMENT_ADMISSION];
-        const descriptor = documentAdmission(row, admissionScope);
+        const descriptor = readRowAdmission(row);
         if (!existing || !previous || !sameDocumentAdmission(previous, descriptor)) return [];
         const observed = mergeSessionListDocumentObservations(previous, descriptor);
         if (observed.observedMetadataVersion === previous.observedMetadataVersion
@@ -1906,30 +1895,23 @@ export async function fetchAndApplySessions(params: {
         return [{ ...existing, [SESSION_LIST_DOCUMENT_ADMISSION]: observed }];
     });
     // Descriptor demand changes no opened document, tuple, or publication clock.
-    if (observedSessions.length) params.applySessions(observedSessions);
-    if (shouldApplyRenderables) {
-        const renderables = syncPerformanceTelemetry.measure(
-            'sync.sessions.snapshot.renderableBuild',
-            {
-                sessions: sessions.length,
-                cachedEntries: Object.keys(cachedSessionListEntries).length,
-                retainedCachedSessions: retainedCachedSessionIds.length,
-                requiredRows: requiredSnapshotRows,
-                backgroundRows: backgroundSnapshotRows,
-            },
-            () => [
-                ...sessions.map((row) => buildRenderableFromRowAndCache(
-                    row,
-                    credentials,
-                    accountCurrentness,
-                    cachedSessionListEntries[row.id],
-                    params.getExistingSession?.(row.id),
-                    params.getCurrentSessionListRenderable?.(row.id),
-                    admissionScope,
-                )),
-                ...retainedCachedSessionIds.map((sessionId) => buildRenderableFromCachedEntry(cachedSessionListEntries[sessionId]!)),
-            ],
-        );
+    if (observedSessions.length) params.applySessions(observedSessions, 'projection');
+    const queryDisplayBases = isQuerySource && params.getCurrentSessionListRenderable
+        ? new Map<string, Readonly<{
+            renderable: SessionListRenderableSession;
+            previous: ReturnType<CurrentSessionListRenderableLookup>;
+        }>>()
+        : undefined;
+    const readPageRow = (row: SessionListRow) => {
+        const previous = params.getCurrentSessionListRenderable?.(row.id);
+        const staged = queryDisplayBases?.get(row.id);
+        if (staged && staged.previous === previous) return staged.renderable;
+        const renderable = buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
+            params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader, readRowAdmission(row));
+        queryDisplayBases?.set(row.id, { renderable, previous });
+        return renderable;
+    };
+    const publishRenderablePage = (renderables: SessionListRenderableSession[]) => {
         appliedRenderableCount = renderables.length;
         const staleMetadataPreservedRows = countStaleMetadataPreservedRows(
             renderables,
@@ -1953,6 +1935,27 @@ export async function fetchAndApplySessions(params: {
             staleMetadataPreservedRows,
             serverIdPresent: typeof params.serverId === 'string' && params.serverId.trim().length > 0 ? 1 : 0,
         });
+    };
+    const buildRenderablePage = (
+        pageRows: SessionListRow[],
+        cachedIds: string[],
+        readRenderable: (row: SessionListRow) => SessionListRenderableSession,
+    ) => syncPerformanceTelemetry.measure(
+        'sync.sessions.snapshot.renderableBuild',
+        {
+            sessions: pageRows.length,
+            cachedEntries: Object.keys(cachedSessionListEntries).length,
+            retainedCachedSessions: cachedIds.length,
+            requiredRows: requiredSnapshotRows,
+            backgroundRows: backgroundSnapshotRows,
+        },
+        () => [
+            ...pageRows.map(readRenderable),
+            ...cachedIds.map(id => buildRenderableFromCachedEntry(cachedSessionListEntries[id]!)),
+        ],
+    );
+    if (shouldApplyRenderables && !queryDisplayBases) {
+        publishRenderablePage(buildRenderablePage(sessions, retainedCachedSessionIds, readPageRow));
     }
 
     if (!shouldContinue()) {
@@ -1970,10 +1973,15 @@ export async function fetchAndApplySessions(params: {
         maxBackgroundHydrationRows: params.sessionListBackgroundHydrationMaxRows,
     });
     const demandedSessionIds = new Set(hydrationPriority.rows.map(row => row.id));
+    const hasDisplayDemand = (id: string) => isListProjectionDemand || demandedSessionIds.has(id)
+        || isSessionListRowVisible(id, params.serverId)
+        || resolveSessionLiveConsumption(id, params.serverId).isFullContentConsumer;
     // Gather before awaiting: compact omissions never enter the full-document opener.
     // The transport owner chunks at the real body boundary and shares pending reads.
     const openedDisplayRows = new Map<string, SessionListRenderableSession>();
-    const readCurrentDisplay = (id: string) => params.getCurrentSessionListRenderable?.(id) ?? openedDisplayRows.get(id);
+    const readCurrentDisplay = (id: string) => openedDisplayRows.get(id) ?? params.getCurrentSessionListRenderable?.(id);
+    const readInlineDisplayBase = (row: SessionListRow) =>
+        queryDisplayBases ? readPageRow(row) : readCurrentDisplay(row.id);
     const encryptionScope: EncryptionScopeInput = typeof params.serverId === 'string' && params.serverId.trim().length > 0
         ? { serverId: params.serverId.trim() } : {};
     let capturedEncryptionGeneration = encryption?.getCurrentEncryptionGenerationScope?.(encryptionScope) ?? null;
@@ -1982,42 +1990,89 @@ export async function fetchAndApplySessions(params: {
     const dataKeyHydrationScope: EncryptionScopeInput = { ...encryptionScope, signal: dataKeyHydrationSignal,
         shouldContinue: isDataKeyHydrationCurrent };
     // Both display and full-document demand use the same speculative key publication owner.
-    const stagedSessionDataKeys = new Map(sessionDataKeys);
-    const stagedSessionDataKeyEnvelopes = sessionDataKeyEnvelopes ? new Map(sessionDataKeyEnvelopes) : undefined;
+    // Clone lazily on the first non-empty key-hydration pass so cache-warm / plain lists skip Map copies.
+    let stagedSessionDataKeys: Map<string, Uint8Array> | undefined;
+    let stagedSessionDataKeyEnvelopes: SessionDataKeyEnvelopeCache | undefined;
+    const getStagedSessionDataKeys = () => (stagedSessionDataKeys ??= new Map(sessionDataKeys));
+    const getStagedSessionDataKeyEnvelopes = () => (
+        sessionDataKeyEnvelopes
+            ? (stagedSessionDataKeyEnvelopes ??= new Map(sessionDataKeyEnvelopes))
+            : undefined
+    );
     const displayCandidates = sessions.flatMap(row => {
         if (!shouldApplyRenderables || !isCompactSessionListRow(row) || !isSessionCurrent(row.id)
             || row.displayProjectionV1 == null
             || !needsWarmHydration({ row, cachedEntry: cachedSessionListEntries[row.id],
-                existingSession: params.getExistingSession?.(row.id), currentRenderable: readCurrentDisplay(row.id), admissionScope })) return [];
+                existingSession: params.getExistingSession?.(row.id), currentRenderable: readInlineDisplayBase(row),
+                admissionScope, precomputedAdmission: readRowAdmission(row) })) return [];
         const admitted = validateSessionDisplayProjectionV1({ projection: row.displayProjectionV1,
             metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
             sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee', accountMode: accountCurrentness?.mode });
         return admitted.ok && (row.metadataAudience !== 'owner' || admitted.projection.owner != null)
             ? [{ row, projection: admitted.projection }] : [];
     });
-    const encryptedDisplayRows = displayCandidates.filter(({ row }) => row.encryptionMode !== 'plain').map(({ row }) => row);
+    const encryptedDisplayRows = displayCandidates.filter(({ row }) => row.encryptionMode !== 'plain'
+        && hasDisplayDemand(row.id)).map(({ row }) => row);
     if (encryptedDisplayRows.length && !(await hydrateDataKeyRows(encryptedDisplayRows))) return buildFetchResult();
     for (const { row, projection } of displayCandidates) {
-        if (!isDataKeyHydrationCurrent() || !isSessionCurrent(row.id)) return buildFetchResult();
+        if (!isDataKeyHydrationCurrent()) return buildFetchResult();
+        if (!isSessionCurrent(row.id)) continue;
+        const descriptor = readRowAdmission(row);
+        const readPrevious = () => {
+            const incumbent = readInlineDisplayBase(row);
+            return sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
+        };
+        let previous = readPrevious();
+        if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
+        const previousOwner = previous?.[SESSION_LIST_DOCUMENT_ADMISSION]?.[SESSION_LIST_OPENED_OWNER_DISPLAY];
+        const ownerCiphertext = projection.owner?.t === 'encrypted' ? projection.owner.c : undefined;
         const crypto = createSessionDisplayCrypto({ sessionMode: row.encryptionMode === 'plain' ? 'plain' : 'e2ee',
             accountMode: accountCurrentness?.mode, credentials, sessionEncryption: encryption?.getSessionEncryption(row.id) });
-        const shared = await crypto.openSharedDisplay(projection.shared);
-        if (!isDataKeyHydrationCurrent() || !isSessionCurrent(row.id)) return buildFetchResult();
+        // The admission scope binds the exact Home, credentials, Account identity and Session audience.
+        // Compare ciphertext bytes across decoded wire objects; a visible row's shared leaf is admitted separately.
         const owner = row.metadataAudience === 'owner'
-            ? accountCurrentness ? crypto.openOwnerDisplay(projection.owner, accountCurrentness)
-                : { ok: false as const, reason: 'crypto_unavailable' as const }
+            ? previousOwner && previousOwner.ciphertext === ownerCiphertext
+                ? { ok: true as const, display: previousOwner.display }
+                : accountCurrentness ? ownerContentReader.openOwnerDisplay(projection.owner)
+                    : { ok: false as const, reason: 'crypto_unavailable' as const }
             : undefined;
-        if (!shared.ok || (owner && !owner.ok)) {
-            console.warn(`[sessionsSnapshot] Display projection unavailable for ${row.id}: ${!shared.ok ? shared.reason : owner && !owner.ok ? owner.reason : 'invalid_envelope'}`);
+        const openedOwner = owner?.ok && ownerCiphertext !== undefined
+            ? previousOwner?.ciphertext === ownerCiphertext ? previousOwner : { ciphertext: ownerCiphertext, display: owner.display }
+            : undefined;
+        const displayDemanded = row.encryptionMode === 'plain' || hasDisplayDemand(row.id);
+        // Account-owned names/visibility do not demand the independent Session cipher.
+        // An owner-only semantic projection carries no opened shared-document witness.
+        if (!displayDemanded) {
+            if (!owner?.ok) continue;
+            if (openedOwner === previousOwner && openedOwner !== undefined) continue;
+            const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
+            const source = { ...row, serverId: params.serverId ?? previous?.serverId,
+                metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,
+                metadataVersion: previous?.metadataVersion ?? 0, agentStateVersion: previous?.agentStateVersion ?? 0,
+                access, accessLevel: normalizeAccessLevel(access?.level), canApprovePermissions: access?.capabilities.approveRuntimePermissions,
+                thinking: row.thinking === true, thinkingAt: row.thinkingAt ?? 0,
+                presence: previous?.presence, optimisticThinkingAt: previous?.optimisticThinkingAt ?? null,
+                encryptedContentAvailability: previous?.encryptedContentAvailability,
+                [SESSION_OWNER_METADATA_PROJECTION]: null,
+                [SESSION_LIST_DOCUMENT_ADMISSION]: openedOwner ? { ...descriptor, [SESSION_LIST_OPENED_OWNER_DISPLAY]: openedOwner } : descriptor,
+            } as SessionListRenderableSource;
+            openedDisplayRows.set(row.id, buildSessionListRenderableFromSession(source, previous ?? undefined, undefined, undefined,
+                { shared: { v: 1 }, owner: { v: 1, name: owner.display.name, hiddenSystemSession: owner.display.hiddenSystemSession,
+                    systemSessionKind: owner.display.systemSessionKind } }));
             continue;
         }
-        const descriptor = documentAdmission(row, admissionScope);
-        const incumbent = readCurrentDisplay(row.id);
-        const previous = sameDocumentAdmission(incumbent?.[SESSION_LIST_DOCUMENT_ADMISSION], descriptor) ? incumbent : undefined;
+        const shared = await crypto.openSharedDisplay(projection.shared);
+        if (!isDataKeyHydrationCurrent()) return buildFetchResult();
+        if (!isSessionCurrent(row.id)) continue;
+        if (!shared.ok || (owner && !owner.ok)) {
+            console.info(`[sessionsSnapshot] Display projection unavailable for ${row.id}: ${!shared.ok ? shared.reason : owner && !owner.ok ? owner.reason : 'invalid_envelope'}`);
+            continue;
+        }
+        previous = readPrevious();
         if (previous && !classifySessionTupleApplyCurrentness(previous, row).metadataCurrent) continue;
-        const previousAdmission = previous?.[SESSION_LIST_DOCUMENT_ADMISSION];
-        const admission = admitOpenedSessionListDisplayProjection(
-            mergeSessionListDocumentObservations(previousAdmission ?? descriptor, descriptor), row.metadataVersion);
+        const observed = mergeSessionListDocumentObservations(previous?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? descriptor, descriptor);
+        const admission = admitOpenedSessionListDisplayProjection(openedOwner === observed[SESSION_LIST_OPENED_OWNER_DISPLAY] ? observed
+            : { ...observed, [SESSION_LIST_OPENED_OWNER_DISPLAY]: openedOwner }, row.metadataVersion);
         const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
         const source = { ...row, serverId: params.serverId ?? previous?.serverId,
             metadata: null, ownerMetadataView: null, agentState: null, metadataUndecided: true,
@@ -2031,33 +2086,45 @@ export async function fetchAndApplySessions(params: {
         openedDisplayRows.set(row.id, buildSessionListRenderableFromSession(source, previous ?? undefined, undefined, undefined,
             { shared: shared.display, ...(owner?.ok ? { owner: owner.display } : {}) }));
     }
-    if (openedDisplayRows.size && shouldContinue()) {
-        if (params.applySessionListRenderablePatches) {
-            applySessionListRenderablePatches?.([...openedDisplayRows.values()].map(row => ({ sessionId: row.id, patch: row })));
-        } else {
-            params.applySessionListRenderables?.(sessions.map(row => openedDisplayRows.get(row.id)
-                ?? params.getCurrentSessionListRenderable?.(row.id)
-                ?? buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
-                    params.getExistingSession?.(row.id), undefined, admissionScope)), { replace: true });
-        }
+    if (shouldApplyRenderables && queryDisplayBases) {
+        if (!isDataKeyHydrationCurrent()) return buildFetchResult();
+        // Only inline displays need a base before this point. Build the remaining rows
+        // against the live store once, after any overlapping reads have been admitted.
+        const renderables = buildRenderablePage(
+            sessions.filter(row => isSessionCurrent(row.id)),
+            retainedCachedSessionIds.filter(isSessionCurrent),
+            (row) => {
+                const base = readPageRow(row);
+                const opened = openedDisplayRows.get(row.id);
+                return opened ? applySessionListRenderablePatch(base, opened) : base;
+            },
+        );
+        queryDisplayBases.clear();
+        openedDisplayRows.clear();
+        publishRenderablePage(renderables);
     }
-    const displayDemand = sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
+    const displayDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
+        // A missing sidecar is not demand for a Session body. The viewport,
+        // route or explicit query owns the first read; its tuple writer persists
+        // the display so later list reads can use the sidecar directly.
+        && hasDisplayDemand(row.id)
         && shouldApplyRenderables && needsWarmHydration({ row,
             cachedEntry: cachedSessionListEntries[row.id], existingSession: params.getExistingSession?.(row.id),
             currentRenderable: readCurrentDisplay(row.id),
-            admissionScope }));
+            admissionScope, precomputedAdmission: readRowAdmission(row) }));
     const displayDemandIds = new Set(displayDemand.map(row => row.id));
-    const compactDemand = sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
+    const compactDemand = inlineDisplayOnly ? [] : sessions.filter(row => isCompactSessionListRow(row) && isSessionCurrent(row.id)
         && (!shouldApplyRenderables || displayDemandIds.has(row.id)
             || (demandedSessionIds.has(row.id) && needsWarmHydration({ row,
                 cachedEntry: cachedSessionListEntries[row.id], existingSession: params.getExistingSession?.(row.id),
                 currentRenderable: readCurrentDisplay(row.id),
                 isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
-                fullDocumentDemand: !isListProjectionDemand, admissionScope }))));
+                fullDocumentDemand: !isListProjectionDemand, admissionScope, precomputedAdmission: readRowAdmission(row), ownerMetadataDemand }))));
     if (compactDemand.length) {
+        const accessProjectionVersion = readSessionDetailAccessProjectionVersion(params.serverId);
         const parts = await readSessionParts({ request: (path, init) => request(path, { ...init,
             headers: { ...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${credentials.token}` } }),
-            readTransport: params.readTransport, sessionIds: compactDemand.map(row => row.id),
+            readTransport: params.readTransport, sessionIds: compactDemand.map(row => row.id), accessProjectionVersion,
             includeSnapshot: true, includeTurns: false, includeMessages: false, signal: params.signal,
             assertCurrent: () => { if (!shouldContinue()) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' }); },
         });
@@ -2065,10 +2132,12 @@ export async function fetchAndApplySessions(params: {
             const detail = parts.get(row.id)?.detail;
             if (!isSessionCurrent(row.id)) continue;
             if (detail?.status !== 200) {
-                if (detail) failedFullSessionReads.set(row.id, { detail });
+                if (detail) failedFullSessionReads.set(row.id, { detail, accessProjectionVersion });
                 continue;
             }
             fullRows.set(row.id, detail.body.session);
+            if (accessProjectionVersion === 1) currentProjectionReadIds.add(row.id);
+            if (detail.body.observationCursor !== undefined) fullReadObservationCursors.set(row.id, detail.body.observationCursor);
         }
     }
     for (const row of sessions) {
@@ -2080,13 +2149,51 @@ export async function fetchAndApplySessions(params: {
         accountCurrentness = await readAccountCurrentness();
         if (!shouldContinue()) return buildFetchResult();
     }
+    if (accountCurrentness?.rotatedContentKeyFingerprint && [...fullRows.values()].some(row =>
+        row.metadataLayoutVersion === 1 && readSessionAccessRole(row, { allowLegacy: true }) === 'owner')) {
+        await ownerContentReader.prepareRotatedMaterial(encryption);
+    }
+    if (!isDataKeyHydrationCurrent()) return buildFetchResult();
 
+    // Older/missing sidecars still use the same admitted full transport parts for
+    // owner names. Project their Account envelope without opening shared content.
+    for (const row of displayDemand) {
+        if (row.encryptionMode === 'plain' || hasDisplayDemand(row.id)) continue;
+        const fullRow = fullRows.get(row.id);
+        if (!fullRow || !isSessionCurrent(row.id) || !shouldContinue()) continue;
+        const previous = readCurrentDisplay(row.id);
+        if (previous && !classifySessionTupleApplyCurrentness(previous, fullRow).metadataCurrent) continue;
+        openedDisplayRows.set(row.id, {
+            ...buildRenderableFromRowAndCache(fullRow, credentials, accountCurrentness,
+                cachedSessionListEntries[row.id], params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader),
+            [SESSION_LIST_DOCUMENT_ADMISSION]: documentAdmission(row, admissionScope),
+        });
+    }
+    if (openedDisplayRows.size && shouldContinue()) {
+        if (params.applySessionListRenderablePatches) {
+            applySessionListRenderablePatches?.([...openedDisplayRows.values()].map(row => ({ sessionId: row.id, patch: row })));
+        } else {
+            params.applySessionListRenderables?.(sessions.map(row => openedDisplayRows.get(row.id)
+                ?? params.getCurrentSessionListRenderable?.(row.id)
+                ?? buildRenderableFromRowAndCache(row, credentials, accountCurrentness, cachedSessionListEntries[row.id],
+                    params.getExistingSession?.(row.id), undefined, admissionScope, ownerContentReader)), { replace: true });
+        }
+    }
     const hydratedKeys = await hydrateDataKeyRows([...fullRows.values()].filter(session => !shouldApplyRenderables
-        || demandedSessionIds.has(session.id) || displayDemandIds.has(session.id)));
+        || demandedSessionIds.has(session.id) || (displayDemandIds.has(session.id)
+            && (session.encryptionMode === 'plain' || hasDisplayDemand(session.id)))));
     if (!hydratedKeys) return buildFetchResult();
     const { missingEncryptedDataKeySessionIds, hydrationStates } = hydratedKeys;
 
     async function hydrateDataKeyRows(rows: readonly SessionListRow[]) {
+    if (rows.length === 0) {
+        return {
+            missingEncryptedDataKeySessionIds: new Set<string>() as ReadonlySet<string>,
+            hydrationStates: new Map<string, SessionDataKeyHydrationState>() as ReadonlyMap<string, SessionDataKeyHydrationState>,
+        };
+    }
+    const stagedKeys = getStagedSessionDataKeys();
+    const stagedEnvelopes = getStagedSessionDataKeyEnvelopes();
     // Choose demand from the full page before removing already hydrated rows.
     // Otherwise each refresh promotes another eager slice of historical Sessions.
     const dataKeyHydrationPlan = createSessionDataKeyHydrationPlan({
@@ -2099,8 +2206,8 @@ export async function fetchAndApplySessions(params: {
             viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
         })),
         credentialKind: readSessionDataKeyCredentialKind(credentials),
-        sessionDataKeys: stagedSessionDataKeys,
-        sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+        sessionDataKeys: stagedKeys,
+        sessionDataKeyEnvelopes: stagedEnvelopes,
     });
     let missingEncryptedDataKeySessionIds: ReadonlySet<string>;
     let hydrationStates: ReadonlyMap<string, SessionDataKeyHydrationState>;
@@ -2118,9 +2225,10 @@ export async function fetchAndApplySessions(params: {
             async () => hydrateSessionDataKeys({
                 plan: dataKeyHydrationPlan,
                 encryption,
-                sessionDataKeys: stagedSessionDataKeys,
-                sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+                sessionDataKeys: stagedKeys,
+                sessionDataKeyEnvelopes: stagedEnvelopes,
                 scope: dataKeyHydrationScope,
+                capturedScope: capturedEncryptionGeneration,
                 shouldContinue: isDataKeyHydrationCurrent,
             }),
         );
@@ -2145,11 +2253,11 @@ export async function fetchAndApplySessions(params: {
 
         for (const entry of dataKeyHydrationPlan.entries) {
             if (!isSessionCurrent(entry.sessionId)) continue;
-            const stagedKey = stagedSessionDataKeys.get(entry.sessionId);
+            const stagedKey = stagedKeys.get(entry.sessionId);
             if (stagedKey) sessionDataKeys.set(entry.sessionId, stagedKey);
             else sessionDataKeys.delete(entry.sessionId);
             if (sessionDataKeyEnvelopes) {
-                const stagedEnvelope = stagedSessionDataKeyEnvelopes?.get(entry.sessionId);
+                const stagedEnvelope = stagedEnvelopes?.get(entry.sessionId);
                 if (stagedEnvelope) sessionDataKeyEnvelopes.set(entry.sessionId, stagedEnvelope);
                 else sessionDataKeyEnvelopes.delete(entry.sessionId);
             }
@@ -2166,19 +2274,19 @@ export async function fetchAndApplySessions(params: {
             encryption: {
                 decryptEncryptionKeys: async (values) => values.map(() => null),
             },
-            sessionDataKeys: stagedSessionDataKeys,
-            sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
+            sessionDataKeys: stagedKeys,
+            sessionDataKeyEnvelopes: stagedEnvelopes,
             scope: dataKeyHydrationScope,
             shouldContinue,
         });
         if (keyHydration.stale || !shouldContinue()) return null;
         for (const entry of dataKeyHydrationPlan.entries) {
             if (!isSessionCurrent(entry.sessionId)) continue;
-            const stagedKey = stagedSessionDataKeys.get(entry.sessionId);
+            const stagedKey = stagedKeys.get(entry.sessionId);
             if (stagedKey) sessionDataKeys.set(entry.sessionId, stagedKey);
             else sessionDataKeys.delete(entry.sessionId);
             if (sessionDataKeyEnvelopes) {
-                const stagedEnvelope = stagedSessionDataKeyEnvelopes?.get(entry.sessionId);
+                const stagedEnvelope = stagedEnvelopes?.get(entry.sessionId);
                 if (stagedEnvelope) sessionDataKeyEnvelopes.set(entry.sessionId, stagedEnvelope);
                 else sessionDataKeyEnvelopes.delete(entry.sessionId);
             }
@@ -2210,6 +2318,7 @@ export async function fetchAndApplySessions(params: {
     if (displayDemand.length > 0) {
         const displaySessions = await runTasksWithLimit(displayDemand.map(row => async () => {
             if (!shouldContinue() || !isSessionCurrent(row.id)) return null;
+            if (row.encryptionMode !== 'plain' && !hasDisplayDemand(row.id)) return null;
             const fullRow = fullRows.get(row.id);
             if (!fullRow) return null;
             const previous = params.getCurrentSessionListRenderable?.(row.id);
@@ -2217,7 +2326,7 @@ export async function fetchAndApplySessions(params: {
                 || (row.pendingUserActionRequestCount ?? 0) > 0);
             const opened = await decryptSessionRow(fullRow, credentials, accountCurrentness, encryption,
                 params.serverId, undefined, hydrationStates.get(row.id), recipientReadiness,
-                previous?.[SESSION_OWNER_METADATA_PROJECTION], needsRequestDetails);
+                previous?.[SESSION_OWNER_METADATA_PROJECTION], { includeAgentState: needsRequestDetails, ownerContentReader });
             if (!opened || !shouldContinue() || !isSessionCurrent(row.id)) return null;
             // The list descriptor observes remote Agent-state revision; only an opened state
             // or a privacy tombstone can advance the display's request-document revision.
@@ -2232,11 +2341,27 @@ export async function fetchAndApplySessions(params: {
         if (applySessionListRenderablePatches && params.getCurrentSessionListRenderable) {
             const previousRenderables = new Map(openedDisplays.map(session => [session.id,
                 params.getCurrentSessionListRenderable?.(session.id)]));
-            applyHydratedSessionRenderablePatches({ sessions: openedDisplays,
-                getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
-                applySessionListRenderablePatches, phase: 'flush', batchSize: openedDisplays.length, flushDelayMs: 0 });
+            const displayPatches: SessionListRenderablePatch[] = [];
+            for (const session of openedDisplays) {
+                const patch = buildHydratedSessionRenderablePatch(session, previousRenderables.get(session.id));
+                if (patch) displayPatches.push(patch);
+            }
             const unavailablePatches = buildMetadataUnavailableRenderablePatches({ sessions: openedDisplays, previousRenderables });
-            if (unavailablePatches.length) applySessionListRenderablePatches(unavailablePatches);
+            const combinedPatches = unavailablePatches.length > 0
+                ? [...displayPatches, ...unavailablePatches]
+                : displayPatches;
+            if (combinedPatches.length > 0) {
+                applySessionListRenderablePatches(combinedPatches);
+            }
+            if (displayPatches.length > 0) {
+                syncPerformanceTelemetry.count('sync.sessions.snapshot.hydrationApply.displayPatch', {
+                    sessions: displayPatches.length,
+                    batchSize: openedDisplays.length,
+                    flushDelayMs: 0,
+                    beforeEnqueue: 0,
+                    flush: 1,
+                });
+            }
         } else if (params.applySessionListRenderables && shouldContinue()) {
             const openedById = new Map(openedDisplays.map(session => [session.id, session]));
             params.applySessionListRenderables(sessions.filter(row => isSessionCurrent(row.id)).map(row => {
@@ -2245,7 +2370,7 @@ export async function fetchAndApplySessions(params: {
                 const previous = sameDocumentAdmission(current?.[SESSION_LIST_DOCUMENT_ADMISSION],
                     opened?.[SESSION_LIST_DOCUMENT_ADMISSION] ?? documentAdmission(row, admissionScope)) ? current : undefined;
                 if (!opened) return previous ?? buildRenderableFromRowAndCache(row, credentials, accountCurrentness,
-                    undefined, params.getExistingSession?.(row.id), previous, admissionScope);
+                    undefined, params.getExistingSession?.(row.id), previous, admissionScope, ownerContentReader);
                 if (!previous) return buildSessionListRenderableFromSession(opened);
                 const patch = buildHydratedSessionRenderablePatch(opened, previous);
                 const projected = patch ? applySessionListRenderablePatch(previous, patch.patch) : previous;
@@ -2258,7 +2383,7 @@ export async function fetchAndApplySessions(params: {
 
     if (shouldApplyRenderables) {
         const rowsNeedingHydration = hydrationPriority.rows.filter((row) =>
-                isSessionCurrent(row.id) && needsWarmHydration({
+                isSessionCurrent(row.id) && (!inlineDisplayOnly || fullRows.has(row.id)) && needsWarmHydration({
                     row,
                     cachedEntry: cachedSessionListEntries[row.id],
                     existingSession: params.getExistingSession?.(row.id),
@@ -2266,7 +2391,9 @@ export async function fetchAndApplySessions(params: {
                     isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
                     isAttentionHydrationRow: isSessionListRowAttentionHydrationPriority(row),
                     admissionScope,
+                    precomputedAdmission: readRowAdmission(row),
                     fullDocumentDemand: !isListProjectionDemand,
+                    ownerMetadataDemand,
                 }),
             );
         const skippedBackgroundHydrationRows = hydrationPriority.reasonCounts.skippedBackground;
@@ -2334,6 +2461,15 @@ export async function fetchAndApplySessions(params: {
                 pendingRequiredHydrationIds.clear();
                 rejectRequiredHydration(error);
             };
+            // Cold Home can already render the display page while its full documents open.
+            // Awaited list-projection reads settle their whole required slice before returning:
+            // hold intermediate timer flushes while required rows remain in flight so all hydrated
+            // summaries commit in one batched store update instead of N fragmented index rebuilds.
+            let holdHydrationPublication = params.publishHydrationWhenComplete === true
+                && params.awaitSessionListHydration !== true;
+            const holdAwaitedListProjectionFlushes = params.awaitSessionListHydration === true
+                && isListProjectionDemand
+                && pendingRequiredHydrationIds.size > 0;
             const hydratedSessionBatcher = createHydratedSessionApplyBatcher({
                 applySessions,
                 applySessionListRenderablePatches,
@@ -2344,6 +2480,8 @@ export async function fetchAndApplySessions(params: {
                 batchSize: backgroundHydrationApplyBatchSize,
                 flushDelayMs: backgroundHydrationApplyFlushDelayMs,
                 coalesceRequiredRows: params.awaitSessionListHydration === true,
+                shouldScheduleFlush: () => !holdHydrationPublication
+                    && !(holdAwaitedListProjectionFlushes && pendingRequiredHydrationIds.size > 0),
             });
             const hydrationAttribution = createBackgroundHydrationAttribution();
             const hydrationPromise = syncPerformanceTelemetry.measureAsync(
@@ -2370,6 +2508,19 @@ export async function fetchAndApplySessions(params: {
                     };
                     const markBackgroundRowProcessed = (): void => {
                         backgroundRowsSinceLastYield += 1;
+                    };
+                    const pendingStaleBeforeEnqueueSessions: HydratedSession[] = [];
+                    const flushPendingStaleBeforeEnqueuePatches = (): void => {
+                        if (pendingStaleBeforeEnqueueSessions.length === 0) return;
+                        const batch = pendingStaleBeforeEnqueueSessions.splice(0, pendingStaleBeforeEnqueueSessions.length);
+                        applyHydratedSessionRenderablePatches({
+                            sessions: batch,
+                            getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
+                            applySessionListRenderablePatches,
+                            phase: 'beforeEnqueue',
+                            batchSize: backgroundHydrationApplyBatchSize,
+                            flushDelayMs: backgroundHydrationApplyFlushDelayMs,
+                        });
                     };
                     const results = await runTasksWithLimit(
                         rowsNeedingHydration.map((row) => async () => {
@@ -2457,6 +2608,7 @@ export async function fetchAndApplySessions(params: {
                                             recipientReadiness,
                                             params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                                                 ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION],
+                                            { ownerContentReader },
                                         ) : null;
                                         if (decryptedSession) decryptedSession[SESSION_LIST_DOCUMENT_ADMISSION] = admitOpenedSessionDocuments(fullRow!, admissionScope, decryptedSession,
                                             params.getExistingSession?.(row.id)?.[SESSION_LIST_DOCUMENT_ADMISSION]);
@@ -2495,14 +2647,20 @@ export async function fetchAndApplySessions(params: {
                                             params.getCurrentSessionListRenderable,
                                             decryptedSession.updatedAt,
                                         )) {
-                                            applyHydratedSessionRenderablePatches({
-                                                sessions: [decryptedSession],
-                                                getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
-                                                applySessionListRenderablePatches,
-                                                phase: 'beforeEnqueue',
-                                                batchSize: backgroundHydrationApplyBatchSize,
-                                                flushDelayMs: backgroundHydrationApplyFlushDelayMs,
-                                            });
+                                            pendingStaleBeforeEnqueueSessions.push(decryptedSession);
+                                            const shouldDeferStaleFlush = holdAwaitedListProjectionFlushes
+                                                && pendingRequiredHydrationIds.size > 1;
+                                            // Required list-projection rows evaluate completeness against the projected patch;
+                                            // deferring the store write until the awaited batch completes avoids N per-row rebuilds.
+                                            if (
+                                                !shouldDeferStaleFlush
+                                                && (
+                                                    (isListProjectionDemand && isRequiredHydrationRow)
+                                                    || pendingStaleBeforeEnqueueSessions.length >= backgroundHydrationApplyBatchSize
+                                                )
+                                            ) {
+                                                flushPendingStaleBeforeEnqueuePatches();
+                                            }
                                             reportStaleHydratedSessionsSkipped({
                                                 sessions: 1,
                                                 phase: 'beforeEnqueue',
@@ -2514,11 +2672,21 @@ export async function fetchAndApplySessions(params: {
                                             // List-projection demand owns the settled summary, not an opened
                                             // Session entity. A heartbeat may supersede the snapshot while
                                             // its tuple-current summary patch still satisfies that demand.
-                                            const currentRenderable = params.getCurrentSessionListRenderable?.(row.id);
+                                            let currentRenderable = params.getCurrentSessionListRenderable?.(row.id);
+                                            if (isListProjectionDemand && isRequiredHydrationRow && currentRenderable && shouldDeferStaleFlush) {
+                                                const previewPatch = buildHydratedSessionRenderablePatch(decryptedSession, currentRenderable);
+                                                if (previewPatch) {
+                                                    currentRenderable = applySessionListRenderablePatch(currentRenderable, previewPatch.patch);
+                                                }
+                                            }
                                             if (isListProjectionDemand && isRequiredHydrationRow && currentRenderable
                                                 && readSessionContentAvailability(currentRenderable) !== null
                                                 && isCurrentRenderableCompleteForWarmHydration(row, currentRenderable)) {
                                                 markRequiredHydrationResult(row, decryptedSession);
+                                                if (pendingRequiredHydrationIds.size === 0) {
+                                                    flushPendingStaleBeforeEnqueuePatches();
+                                                    hydratedSessionBatcher.flush('required');
+                                                }
                                                 return null;
                                             }
                                             // A newer opened Session may already have satisfied this
@@ -2551,6 +2719,7 @@ export async function fetchAndApplySessions(params: {
                                             && params.awaitSessionListHydration === true
                                             && pendingRequiredHydrationIds.size === 0
                                         ) {
+                                            flushPendingStaleBeforeEnqueuePatches();
                                             hydratedSessionBatcher.flush('required');
                                         }
                                         return decryptedSession;
@@ -2561,7 +2730,7 @@ export async function fetchAndApplySessions(params: {
                                         processingRequiredHydrationIds.delete(row.id);
                                         if (isRequiredHydrationRow && processingRequiredHydrationIds.size === 0 && requiredHydrationRepairs.size > 0) {
                                             try {
-                                                await params.hydrateRequiredSessions!([...requiredHydrationRepairs.keys()], accountCurrentness,
+                                                await params.hydrateRequiredSessions!([...requiredHydrationRepairs.keys()], params.accountCurrentness,
                                                     failedFullSessionReads);
                                                 for (const { row: requiredRow, readCurrentSession } of requiredHydrationRepairs.values()) {
                                                     markRequiredHydrationResult(requiredRow, shouldContinue() && isSessionCurrent(requiredRow.id)
@@ -2589,11 +2758,13 @@ export async function fetchAndApplySessions(params: {
                     );
                     const finalFlushStartedAtMs = nowMs();
                     if (
-                        params.awaitSessionListHydration !== true
+                        !holdHydrationPublication
+                        && params.awaitSessionListHydration !== true
                         && backgroundHydrationApplyFlushDelayMs > 0
                     ) {
                         await yieldToSessionListBackgroundHydration(backgroundHydrationApplyFlushDelayMs);
                     }
+                    flushPendingStaleBeforeEnqueuePatches();
                     hydratedSessionBatcher.flush('final');
                     addBackgroundHydrationDuration(
                         hydrationAttribution,
@@ -2628,40 +2799,50 @@ export async function fetchAndApplySessions(params: {
                     return results;
                 },
             ).catch((error) => {
+                if (holdHydrationPublication || holdAwaitedListProjectionFlushes) {
+                    // Keep successful siblings, including workers still finishing after the failure.
+                    holdHydrationPublication = false;
+                    flushPendingStaleBeforeEnqueuePatches();
+                    hydratedSessionBatcher.flush('final');
+                }
                 rejectPendingRequiredHydration(error);
                 throw error;
             });
-            const logBackgroundHydrationError = (error: unknown): void => {
-                console.error('[sessionsSnapshot] Background hydration failed', error);
-            };
+            fireAndForget(hydrationPromise, { tag: 'sessionsSnapshot.backgroundHydration' });
 
             if (params.awaitSessionListHydration === true) {
-                void hydrationPromise.catch(logBackgroundHydrationError);
-                const hydratedSessions = await syncPerformanceTelemetry.measureAsync(
-                    'sync.sessions.snapshot.requiredHydration.wait',
-                    {
-                        requiredRows: requiredRowsNeedingHydration.length,
-                        hydrationRows: rowsNeedingHydration.length,
-                    },
-                    async () => requiredHydrationPromise,
-                );
-                if (!shouldContinue()) {
-                    return buildFetchResult();
-                }
-                hydratedSessionBatcher.flush('required');
-                if (requiredRowsNeedingHydration.length > 0) {
-                    const hydratedSessionIds = new Set(
-                        hydratedSessions
-                            .filter((session): session is HydratedSession => Boolean(session))
-                            .map((session) => session.id),
+                try {
+                    const hydratedSessions = await syncPerformanceTelemetry.measureAsync(
+                        'sync.sessions.snapshot.requiredHydration.wait',
+                        {
+                            requiredRows: requiredRowsNeedingHydration.length,
+                            hydrationRows: rowsNeedingHydration.length,
+                        },
+                        async () => requiredHydrationPromise,
                     );
-                    const missingRequiredHydration = requiredRowsNeedingHydration.find((row) => isSessionCurrent(row.id) && !hydratedSessionIds.has(row.id));
-                    if (missingRequiredHydration) {
-                        throw new Error(`Required session hydration failed for ${missingRequiredHydration.id}`);
+                    if (!shouldContinue()) {
+                        return buildFetchResult();
                     }
+                    hydratedSessionBatcher.flush('required');
+                    // List projections settle unreadable summaries as unavailable;
+                    // they do not require an opened Session entity. A containing
+                    // hydration owner decides which full-document failures reject
+                    // its operation; standalone document reads stay strict.
+                    if (!isListProjectionDemand && requiredRowsNeedingHydration.length > 0 && !params.hydrateRequiredSessions) {
+                        const hydratedSessionIds = new Set(
+                            hydratedSessions
+                                .filter((session): session is HydratedSession => Boolean(session))
+                                .map((session) => session.id),
+                        );
+                        const missingRequiredHydration = requiredRowsNeedingHydration.find((row) => isSessionCurrent(row.id) && !hydratedSessionIds.has(row.id));
+                        if (missingRequiredHydration) {
+                            throw new Error(`Required session hydration failed for ${missingRequiredHydration.id}`);
+                        }
+                    }
+                } catch (error) {
+                    requiredHydrationFailed = true;
+                    throw error;
                 }
-            } else {
-                void hydrationPromise.catch(logBackgroundHydrationError);
             }
         }
 
@@ -2688,6 +2869,7 @@ export async function fetchAndApplySessions(params: {
                     recipientReadiness,
                     params.getCurrentSessionListRenderable?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION]
                         ?? params.getExistingSession?.(row.id)?.[SESSION_OWNER_METADATA_PROJECTION],
+                    { ownerContentReader },
                     );
                     if (session) session[SESSION_LIST_DOCUMENT_ADMISSION] = admitOpenedSessionDocuments(fullRow, admissionScope, session,
                         params.getExistingSession?.(row.id)?.[SESSION_LIST_DOCUMENT_ADMISSION]);

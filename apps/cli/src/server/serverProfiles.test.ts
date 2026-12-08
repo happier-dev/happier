@@ -1,9 +1,10 @@
+import { readMachineRegistration, updateMachineRegistration, type MachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readCredentials, readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { readAccountChangesCursors, writeAccountChangesCursor, readCredentials, readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { deriveServerIdFromName, deriveServerIdFromUrl } from '@/server/serverId';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -159,7 +160,7 @@ describe('server profiles', () => {
       });
     });
 
-  it.each(['refresh', 'alias', 'other-home', 'stale', 'conflict', 'public', 'unsafe-http'] as const)('reconciles a changed descriptor endpoint through authenticated Home publication: %s', async (scenario) => {
+  it.each(['refresh', 'alias', 'other-home', 'stale', 'conflict', 'public', 'signed-out', 'unsafe-http'] as const)('reconciles a changed descriptor endpoint through authenticated Home publication: %s', async (scenario) => {
     await withTempDir('happier-cli-profile-port-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
         HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
@@ -189,6 +190,7 @@ describe('server profiles', () => {
       // Only the network boundary is mocked; schema parsing, credential lookup,
       // identity verification, revision admission and profile persistence are real.
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
+        if (scenario === 'signed-out') return new Response(null, { status: 401 });
         if (scenario === 'unsafe-http') throw new Error('Unsafe carrier must not receive a credential');
         if (scenario === 'public' && String(url).endsWith('/authenticated')) return new Response(null, { status: 404 });
         if (scenario === 'public') return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: published.homeServerIdentityId } }, homeConnectionDescriptor: published });
@@ -206,6 +208,8 @@ describe('server profiles', () => {
       } else {
         if (scenario === 'stale') await expect(update).rejects.toMatchObject({ code: 'stale_home_descriptor' });
         else if (scenario === 'conflict') await expect(update).rejects.toMatchObject({ code: 'home_descriptor_conflict' });
+        else if (scenario === 'signed-out') await expect(update).rejects.toMatchObject({ code: 'not_authenticated' });
+        else if (scenario === 'public') await expect(update).rejects.toMatchObject({ code: 'server_identity_unavailable' });
         else if (scenario === 'other-home') await expect(update).rejects.toMatchObject({ code: 'HOME_AUTHORITY_MISMATCH' });
         else await expect(update).rejects.toThrow();
         expect(await getServerProfile(id)).toMatchObject({ serverUrl: oldOrigin, homeConnectionDescriptor: oldDescriptor });
@@ -230,9 +234,10 @@ describe('server profiles', () => {
         listServerProfiles,
       } = await import('./serverProfiles');
 
-      const before = await getActiveServerProfile();
-      expect(before.id).toBe('cloud');
-      expect(before.name).toBe('Happier Cloud');
+      const initialIds = (await listServerProfiles()).map(profile => profile.id);
+      const before = await addServerProfile({ name: 'first', serverUrl: 'https://first.example.test',
+        webappUrl: 'https://first.example.test', use: true });
+      expect((await getActiveServerProfile()).id).toBe(before.id);
 
       const created = await addServerProfile({
         name: 'selfhost',
@@ -245,14 +250,14 @@ describe('server profiles', () => {
       const active = await getActiveServerProfile();
       expect(active.id).toBe('selfhost');
 
-      await useServerProfile('cloud');
-      expect((await getActiveServerProfile()).id).toBe('cloud');
+      await useServerProfile(before.id);
+      expect((await getActiveServerProfile()).id).toBe(before.id);
 
       await useServerProfile('SelfHost');
       expect((await getActiveServerProfile()).id).toBe('selfhost');
 
       const list = await listServerProfiles();
-      expect(list.map((s: { id: string }) => s.id).sort()).toEqual(['cloud', 'selfhost']);
+      expect(list.map((s: { id: string }) => s.id).sort()).toEqual([...initialIds, before.id, created.id].sort());
     });
   });
 
@@ -354,6 +359,7 @@ describe('server profiles', () => {
       const original = await addServerProfile({
         name: 'Studio', serverUrl: 'https://old.example.test', webappUrl: 'https://app.example.test', use: true,
       });
+      const profileIds = (await listServerProfiles()).map(profile => profile.id).sort();
       const credentialDir = join(homeDir, 'servers', original.id);
       mkdirSync(credentialDir, { recursive: true });
       await import('node:fs/promises').then(({ writeFile }) => writeFile(join(credentialDir, 'access.key'), 'immutable-owner'));
@@ -376,7 +382,7 @@ describe('server profiles', () => {
       expect(updated.profile.homeConnectionDescriptor?.endpoints).toEqual([{
         kind: 'iroh', endpointId: 'b'.repeat(64), relayUrls: ['https://relay.example.test/'],
       }]);
-      expect(await listServerProfiles()).toHaveLength(2);
+      expect((await listServerProfiles()).map(profile => profile.id).sort()).toEqual(profileIds);
       expect(await readFile(join(credentialDir, 'access.key'), 'utf8')).toBe('immutable-owner');
     });
   });
@@ -416,7 +422,8 @@ describe('server profiles', () => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
       vi.resetModules();
       const { adoptServerProfileHomeConnectionDescriptor, listServerProfiles,
-        upsertServerProfileByUrl, setServerProfileEndpointsById, getServerProfile } = await import('./serverProfiles');
+        upsertServerProfileByUrl, setServerProfileEndpointsById, getServerProfile,
+        readExactServerProfileForHomeIdentity } = await import('./serverProfiles');
       const base = { v: 1 as const, canonicalServerUrl: 'https://shared.example.test', revision: 1, endpoints: [{ kind: 'https' as const, url: 'https://shared.example.test' }] };
       const first = await adoptServerProfileHomeConnectionDescriptor({
         descriptor: { ...base, homeServerIdentityId: 'srv_home_alpha' }, suggestedName: 'Alpha', observation: 'exact',
@@ -425,10 +432,15 @@ describe('server profiles', () => {
       mkdirSync(firstCredentialDir, { recursive: true });
       await import('node:fs/promises').then(({ writeFile }) => writeFile(join(firstCredentialDir, 'access.key'), 'alpha-secret'));
       const second = await adoptServerProfileHomeConnectionDescriptor({
-        descriptor: { ...base, homeServerIdentityId: 'srv_home_beta' }, suggestedName: 'Beta', observation: 'exact',
+        descriptor: { ...base, homeServerIdentityId: 'srv_home_beta' }, suggestedName: 'Alpha', observation: 'exact',
       });
 
       expect(second.profile.id).not.toBe(first.profile.id);
+      expect(await readExactServerProfileForHomeIdentity('srv_home_beta')).toMatchObject({ id: second.profile.id });
+      expect(await readExactServerProfileForHomeIdentity('Alpha')).toBeNull();
+      await expect(adoptServerProfileHomeConnectionDescriptor({
+        descriptor: second.profile.homeConnectionDescriptor!, expectedProfileId: first.profile.id, observation: 'exact',
+      })).rejects.toMatchObject({ code: 'identity_mismatch' });
       expect((await listServerProfiles()).filter((profile) => profile.serverUrl === 'https://shared.example.test')).toHaveLength(2);
       expect(existsSync(join(homeDir, 'servers', second.profile.id, 'access.key'))).toBe(false);
       expect(await readFile(join(firstCredentialDir, 'access.key'), 'utf8')).toBe('alpha-secret');
@@ -491,7 +503,6 @@ describe('server profiles', () => {
             webappUrl: serverUrl,
             createdAt: 1,
             updatedAt: 1,
-            lastUsedAt: 1,
             homeConnectionDescriptor: {
               v: 1,
               homeServerIdentityId: 'srv_corrupt_home',
@@ -533,7 +544,11 @@ describe('server profiles', () => {
       });
 
       vi.resetModules();
-      const { addServerProfile, getActiveServerProfile, removeServerProfile } = await import('./serverProfiles');
+      const { addServerProfile, getActiveServerProfile, removeServerProfile, setServerProfileEndpointsById } = await import('./serverProfiles');
+
+      // This covers retained Cloud profiles; fresh build defaults no longer create one (4cb6c60bd1).
+      await setServerProfileEndpointsById({ id: 'cloud', serverUrl: 'https://api.happier.dev',
+        webappUrl: 'https://cloud.happier.dev', use: true });
 
       await addServerProfile({
         name: 'selfhost',
@@ -664,6 +679,7 @@ describe('server profiles', () => {
         webappUrl: 'https://app.example.test',
         use: false,
       });
+      const profileIds = (await listServerProfiles()).map(profile => profile.id).sort();
 
       const updated = await upsertServerProfileByUrl({
         name: 'custom',
@@ -675,7 +691,7 @@ describe('server profiles', () => {
 
       expect(updated.id).toBe(created.id);
       expect(updated.localServerUrl).toBe('http://127.0.0.1:3012');
-      expect(await listServerProfiles()).toHaveLength(2);
+      expect((await listServerProfiles()).map(profile => profile.id).sort()).toEqual(profileIds);
     });
   });
 
@@ -716,11 +732,6 @@ describe('server profiles', () => {
         }
         return {
           ...current,
-          machineIdByServerId: {
-            ...(current.machineIdByServerId ?? {}),
-            [stackProfile.id]: 'stack-machine',
-            [userProfile.id]: 'user-machine',
-          },
           servers: {
             ...servers,
             [stackProfile.id]: { ...servers[stackProfile.id], preservedStackField: 'keep-stack' },
@@ -729,6 +740,8 @@ describe('server profiles', () => {
         };
       });
 
+      await updateMachineRegistration(() => ({ machineId: 'stack-machine' }), stackProfile.id);
+      await updateMachineRegistration(() => ({ machineId: 'user-machine' }), userProfile.id);
       const updated = await setServerProfileEndpointsById({
         id: stackProfile.id,
         serverUrl: 'http://127.0.0.1:3010',
@@ -752,10 +765,8 @@ describe('server profiles', () => {
       const raw = JSON.parse(await readFile(join(homeDir, 'settings.json'), 'utf-8'));
       expect(raw.servers[stackProfile.id]).toMatchObject({ preservedStackField: 'keep-stack' });
       expect(raw.servers[userProfile.id]).toMatchObject({ preservedUserField: 'keep-user' });
-      expect(raw.machineIdByServerId).toEqual({
-        [stackProfile.id]: 'stack-machine',
-        [userProfile.id]: 'user-machine',
-      });
+      await expect(readMachineRegistration(stackProfile.id)).resolves.toMatchObject({ machineId: 'stack-machine' });
+      await expect(readMachineRegistration(userProfile.id)).resolves.toMatchObject({ machineId: 'user-machine' });
     });
   });
 
@@ -826,24 +837,21 @@ describe('server profiles', () => {
       expect(existsSync(join(homeDir, 'servers', envDerivedServerId, 'access.key'))).toBe(true);
 
       const adoptedState = {
-        machineIdByServerId: 'machine-adopted',
-        machineIdByServerIdByAccountId: { 'account-adopted': 'machine-adopted' },
-        lastTokenSubByServerId: 'account-adopted',
-        machineIdConfirmedByServerByServerId: true,
-        lastChangesCursorByServerIdByAccountId: { 'account-adopted': 42 },
-        machineReplacementCandidatesByServerIdByAccountId: { 'account-adopted': { machineId: 'machine-before-adoption', replacementReason: 'reauth', createdAt: 1 } },
-      };
+        machineId: 'machine-adopted',
+        machineIdByAccountId: { 'account-adopted': 'machine-adopted' },
+        accountId: 'account-adopted',
+        confirmedByServer: true,
+        replacementCandidates: { 'account-adopted': { machineId: 'machine-before-adoption', replacementReason: 'reauth', createdAt: 1 } },
+      } satisfies MachineRegistration;
       const targetId = deriveServerIdFromName(name);
       await updateSettings((current) => ({
         ...current,
-        ...(name === 'constructor' ? { servers: { ...current.servers, [targetId]: { id: targetId, name, serverUrl: 'http://localhost:33005', localServerUrl: 'http://127.0.0.1:3005', webappUrl: 'http://localhost:33005', createdAt: 0, updatedAt: 0, lastUsedAt: 0 } } } : {}),
-        machineIdByServerId: { [envDerivedServerId]: adoptedState.machineIdByServerId, ...(destinationHasState ? { [targetId]: 'machine-existing' } : {}) },
-        machineIdByServerIdByAccountId: { [envDerivedServerId]: adoptedState.machineIdByServerIdByAccountId },
-        lastTokenSubByServerId: { [envDerivedServerId]: adoptedState.lastTokenSubByServerId },
-        machineIdConfirmedByServerByServerId: { [envDerivedServerId]: adoptedState.machineIdConfirmedByServerByServerId },
-        lastChangesCursorByServerIdByAccountId: { [envDerivedServerId]: adoptedState.lastChangesCursorByServerIdByAccountId },
-        machineReplacementCandidatesByServerIdByAccountId: { [envDerivedServerId]: adoptedState.machineReplacementCandidatesByServerIdByAccountId },
+        ...(name === 'constructor' ? { servers: { ...current.servers, [targetId]: { id: targetId, name, serverUrl: 'http://localhost:33005', localServerUrl: 'http://127.0.0.1:3005', webappUrl: 'http://localhost:33005', createdAt: 0, updatedAt: 0 } } } : {}),
       }));
+      await updateMachineRegistration(() => adoptedState, envDerivedServerId);
+      if (destinationHasState) await updateMachineRegistration(() => ({ machineId: 'machine-existing' }), targetId);
+
+      await writeAccountChangesCursor('account-adopted', 42);
 
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
@@ -869,13 +877,13 @@ describe('server profiles', () => {
       expect(created.id).toBe(targetId);
       reloadConfiguration();
       expect(existsSync(join(homeDir, 'servers', created.id, 'access.key'))).toBe(!destinationHasState);
-      const settings = await readSettings();
-      for (const key of Object.keys(adoptedState) as Array<keyof typeof adoptedState>) {
-        expect(settings[key]?.[created.id]).toEqual(destinationHasState
-          ? (key === 'machineIdByServerId' ? 'machine-existing' : undefined)
-          : adoptedState[key]);
-        expect(settings[key]?.[envDerivedServerId]).toEqual(adoptedState[key]);
-      }
+      const cursors = await readAccountChangesCursors();
+      expect(cursors[envDerivedServerId]).toEqual({ 'account-adopted': 42 });
+      expect(cursors[created.id]).toEqual(destinationHasState ? undefined : { 'account-adopted': 42 });
+      await expect(readMachineRegistration(created.id)).resolves.toEqual(
+        destinationHasState ? { machineId: 'machine-existing' } : adoptedState,
+      );
+      await expect(readMachineRegistration(envDerivedServerId)).resolves.toEqual(adoptedState);
     });
   });
 

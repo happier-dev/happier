@@ -72,10 +72,26 @@ describe('the saved-view lens status', () => {
         })).toBe('modified');
     });
 
+    it('compares Ready and label facets when deciding if a saved view changed', () => {
+        const selected = { ...STORED, filters: { ...STORED.filters, labels: ['bug', 'design'], ready: true } };
+        const status = (labels: string[], ready: boolean) => readTriageSavedViewLensStatusV1({
+            selected, lens: { ...STORED_LENS, filters: { ...selected.filters, labels, ready } },
+        });
+        expect(status(['design', 'bug'], true)).toBe('saved');
+        expect(status(['bug', 'urgent'], true)).toBe('modified');
+        expect(status(['design', 'bug'], false)).toBe('modified');
+    });
+
     it('says nothing about a lens no saved view is behind', () => {
         expect(readTriageSavedViewLensStatusV1({
             selected: null,
             lens: STORED_LENS,
         })).toBe('unsaved');
     });
+});
+
+it('marks a changed source-owned field sort as a modified saved view', () => {
+ const sort = { field: 'created', direction: 'asc' } as const;
+ expect(readTriageSavedViewLensStatusV1({ selected: { ...STORED, sort }, lens: { ...STORED_LENS, sort, view: 'list' } })).toBe('saved');
+ expect(readTriageSavedViewLensStatusV1({ selected: { ...STORED, sort }, lens: { ...STORED_LENS, sort: { ...sort, direction: 'desc' }, view: 'list' } })).toBe('modified');
 });

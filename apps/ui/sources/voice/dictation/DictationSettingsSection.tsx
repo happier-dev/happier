@@ -1,17 +1,20 @@
 import * as React from 'react';
 import type { VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import {
   VoiceRuntimePlatformSchema,
   type VoiceRuntimePlatform,
 } from '@happier-dev/protocol/voice/realtime/capabilities';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { useUnistyles } from 'react-native-unistyles';
 
-import { LANGUAGES } from '@/constants/Languages';
+import { getLanguageDisplayNameForCode, LANGUAGES } from '@/constants/Languages';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Item } from '@/components/ui/lists/Item';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { VOICE_DICTATION_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
@@ -20,14 +23,12 @@ import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations
 import { getVoiceLocalNeuralSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
 import {
-  writeLocalDirectVoiceSettings,
-  writeLocalConversationVoiceSettings,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { t, tLoose } from '@/text';
+import { getPreferredLanguage, t, tLoose } from '@/text';
 import {
   getLocalSttProviderSpec,
   useLocalSttProviderSpecs,
@@ -37,8 +38,11 @@ import type {
   VoiceProviderLocalAvailability,
 } from '@/voice/settings/voiceProviderLocalAvailability';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { useVoiceProviderDeclarationDemand } from '@/voice/registry/useVoiceProviderDeclarationDemand';
 import { translateVoiceReadiness } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { applyVoiceDictationEngineChoice } from '@/voice/registry/providerSelection';
+import { resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/settings/providerSelection';
+import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import type { VoiceReadinessFact, VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { resolveLocalVoiceAdapterSettings } from '@/voice/local/localVoiceSettings';
 import { inspectVoiceDictationSettingsReadiness, projectVoiceRawSpeechReadinessTargets } from '@/voice/settings/voiceProviderReadinessInspection';
@@ -51,14 +55,20 @@ import {
   resolveVoiceDictationReadiness,
 } from './voiceDictationReadiness';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { StatusDot } from '@/components/ui/status/StatusDot';
-import { Text } from '@/components/ui/text/Text';
-import { Typography } from '@/constants/Typography';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
+import { presentVoicePipeline, resolveVoiceReadinessTone, resolveVoiceReadinessWord } from '@/voice/settings/pipeline/presentVoicePipeline';
 import { buildVoiceDictationPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
 import { asIconName } from '@/components/ui/icons/asIconName';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { getSherpaSttPackOptions } from '@/voice/sherpa/stt/sherpaStreamingSttPacks';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
+import { useHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
+import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
@@ -107,7 +117,8 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
   const [openMenu, setOpenMenu] = React.useState<null | 'language'>(null);
   const [readinessCheck, setReadinessCheck] = React.useState<DictationReadinessCheck | null>(null);
   const nativeModelCheckInFlight = React.useRef(false);
-  const providerControlRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
+  // The engine list's host: a recovery that asks to switch engine returns focus there (on web, to the chosen radio).
+  const providerControlRef = React.useRef<View | null>(null);
   const platform = resolveRuntimePlatform();
   const readinessSettings = { ...accountSettings, voice: props.voice };
   const nativeModelSelection = resolveVoiceDictationNativeLocalNeuralModelSelection({
@@ -170,14 +181,21 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
   const recoveryActionHandler = recoveryAction === 'none'
     ? null
     : props.onRecoveryAction ?? null;
-  const selectedId = dictation.sttBinding === 'same_as_local'
-    ? 'same_as_local'
+  const selectedId = dictation.sttBinding === 'same_as_local' || dictation.sttBinding === 'hosted'
+    ? dictation.sttBinding
     : dictation.stt.provider;
+  // Which speech Dictation actually uses (the binding, or what "Same as voice conversations" follows): one owner.
+  const hostedStt = resolveVoiceDictationSttSource(props.voice, voiceProviderRegistry) === 'hosted';
   const localAdapter = resolveLocalVoiceAdapterSettings({ voice: props.voice });
   const selectedStt = dictation.sttBinding === 'explicit'
     ? dictation.stt
     : localAdapter.config.stt;
-  const providerSpec = getLocalSttProviderSpec(selectedStt.provider, 'dictation_stt');
+  const providerSpec = hostedStt ? undefined : providerSpecs.find(spec => spec.id === selectedStt.provider);
+  /** The speech step every Dictation pipeline names (the page's card and the Voice hub). */
+  const pipelineStt = hostedStt
+    ? { providerId: 'hosted', title: t('settingsVoice.pages.dictation.hostedTitle'), localNeuralExecution: null }
+    : { providerId: selectedStt.provider, title: providerSpec?.title ?? selectedStt.provider,
+        localNeuralExecution: selectedStt.localNeural?.execution ?? null };
   const setDictation = (next: typeof dictation): void => {
     setReadinessCheck((current) => current?.status === 'checking' ? current : null);
     props.setVoice({ ...props.voice, dictation: next });
@@ -232,30 +250,39 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
     recoveryActionHandler(recoveryAction);
   }, [recoveryAction, recoveryActionHandler]);
 
+  // What "Same as voice conversations" follows, in one line: the engine and, for a speech model, its pack (lab v12).
+  const followedStt = localAdapter.config.stt;
+  const followsHosted = resolveVoiceDictationSttSource({
+    ...props.voice, dictation: { ...props.voice.dictation, sttBinding: 'same_as_local' },
+  }, voiceProviderRegistry) === 'hosted';
+  const followedEngineTitle = getLocalSttProviderSpec(followedStt.provider)?.title ?? followedStt.provider;
+  const followedPackTitle = followedStt.provider === 'local_neural'
+    ? getSherpaSttPackOptions({ streamingOnly: false }).find((pack) => pack.id === followedStt.localNeural?.assetId)?.title ?? null
+    : null;
   const engineOptions: ReadonlyArray<Readonly<{ id: string; title: string; subtitle?: string; iconName: IconName }>> = [
+    {
+      id: 'same_as_local',
+      title: t('settingsVoice.pages.dictation.sameAsConversations'),
+      subtitle: t('settingsVoice.pages.dictation.sameAsConversationsUses', {
+        engine: followsHosted ? t('settingsVoice.pages.dictation.hostedTitle')
+          : followedPackTitle ? `${followedEngineTitle} · ${followedPackTitle}` : followedEngineTitle,
+      }),
+      iconName: 'link',
+    },
+    // Happier Voice as a speech-to-text engine (lab v12): second, after what Voice conversations uses.
+    {
+      id: 'hosted',
+      title: t('settingsVoice.pages.dictation.hostedTitle'),
+      subtitle: t('settingsVoice.pages.minutes.managed'),
+      iconName: 'microphone',
+    },
     ...providerSpecs.map((spec) => ({
       id: spec.id,
       title: spec.title,
       subtitle: spec.subtitle,
       iconName: asIconName(spec.iconName) ?? 'microphone',
     })),
-    {
-      id: 'same_as_local',
-      title: t('settingsVoice.pages.dictation.sameAsConversations'),
-      subtitle: t('settingsVoice.pages.dictation.sameAsConversationsUses', {
-        engine: getLocalSttProviderSpec(localAdapter.config.stt.provider)?.title ?? localAdapter.config.stt.provider,
-      }),
-      iconName: 'link',
-    },
   ];
-  const selectEngine = (id: string) => {
-    if (id === selectedId) return;
-    const voice = applyVoiceDictationEngineChoice(props.voice, voiceProviderRegistry, id);
-    if (!voice) return;
-    setReadinessCheck((current) => current?.status === 'checking' ? current : null);
-    props.setVoice(voice);
-  };
-
   const projectReadiness = (settings: typeof readinessSettings) => resolveVoiceDictationReadiness({
     connectedPurposes,
     registry: voiceProviderRegistry, settings, platform,
@@ -268,29 +295,49 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
   /** What choosing this engine would need, from the same readiness owner as the card. Only the page asks. */
   const readinessForEngine = (id: string): VoiceRoleReadiness | null => {
     if (id === selectedId) return readiness;
-    const voice = applyVoiceDictationEngineChoice(props.voice, voiceProviderRegistry, id);
+    const voice = applyVoiceDictationEngineChoice(props.voice, voiceProviderRegistry, id,
+      resolveLocalNeuralExecutionPolicy({ requestedExecution: props.voice.dictation.stt.localNeural.execution, platformOs: platform }).preferredExecution);
     return voice ? projectReadiness({ ...accountSettings, voice }) : null;
+  };
+  const engineChoices = engineOptions.map((option) => {
+    const engineReadiness = readinessForEngine(option.id);
+    return {
+      ...option,
+      readiness: engineReadiness,
+      // Setup still needs selection to expose model/credential controls. A
+      // disabled speech service cannot use those controls until policy changes.
+      selectable: engineReadiness !== null && engineReadiness.code !== 'server_feature_disabled',
+    };
+  // Happier Voice is offered only where this server runs it; a chosen one stays visible to say so.
+  }).filter((option) => option.id !== 'hosted' || option.selectable || option.id === selectedId);
+  const selectEngine = (id: string) => {
+    if (id === selectedId || !engineChoices.find((option) => option.id === id)?.selectable) return;
+    const voice = applyVoiceDictationEngineChoice(props.voice, voiceProviderRegistry, id,
+      resolveLocalNeuralExecutionPolicy({ requestedExecution: props.voice.dictation.stt.localNeural.execution, platformOs: platform }).preferredExecution);
+    if (!voice) return;
+    setReadinessCheck((current) => current?.status === 'checking' ? current : null);
+    props.setVoice(voice);
   };
 
   return {
-    engineOptions, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt,
+    engineOptions: engineChoices, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt, pipelineStt,
     dictation, setDictation, setReadinessCheck, localAdapter, openMenu, setOpenMenu,
     isCheckingReadiness, checkSetup, checkedReadiness, recoveryActionHandler, handleRecoveryAction,
     readinessCheckKey: JSON.stringify([nativeModelSelection.providerId, nativeModelSelection.packId, rawAuthorizationKey]),
     isCurrentReadinessCheck,
     readiness,
-    readinessForEngine,
   };
 }
 
 export function DictationSettingsSection(props: Parameters<typeof useVoiceDictationReadinessModel>[0]) {
+  useVoiceProviderDeclarationDemand();
   const searchPrerequisite = useVoiceSettingsSearchPrerequisite();
   const declarations = useVoiceContributedSettingsDeclarations('voiceDictation');
   const {
-    engineOptions, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt,
-    dictation, setDictation, setReadinessCheck, localAdapter, openMenu, setOpenMenu,
+    engineOptions, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt, pipelineStt,
+    dictation, setDictation, openMenu, setOpenMenu,
     isCheckingReadiness, checkSetup, recoveryActionHandler, handleRecoveryAction, readiness,
-    readinessCheckKey, isCurrentReadinessCheck, readinessForEngine,
+    readinessCheckKey, isCurrentReadinessCheck,
   } = useVoiceDictationReadinessModel(props);
   // Always-on card readiness (lab D): the model's passive check runs when this page opens and whenever
   // the engine, model pack or credential it checks changes. The hub reads the same model and never
@@ -302,94 +349,126 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
   }, [readinessCheckKey, isCurrentReadinessCheck, isCheckingReadiness]);
   const executionMachine = useVoiceExecutionMachinePresentation();
   const dictationPipeline = React.useMemo(() => buildVoiceDictationPipeline({
-    sttProviderId: selectedStt.provider,
-    sttTitle: providerSpec?.title ?? selectedStt.provider,
-    localNeuralExecution: selectedStt.localNeural?.execution ?? null,
+    sttProviderId: pipelineStt.providerId,
+    sttTitle: pipelineStt.title,
+    localNeuralExecution: pipelineStt.localNeuralExecution,
     readiness,
     machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
-  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, providerSpec?.title, readiness, selectedStt]);
+  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, pipelineStt.localNeuralExecution, pipelineStt.providerId, pipelineStt.title, readiness]);
+  // The hosted balance is read only while this page presents a Happier Voice choice.
+  const hostedOffered = engineOptions.some((option) => option.id === 'hosted');
+  const minutes = useHappierVoiceMinutes(useLayoutPresentationActive() && hostedOffered);
+  const hostedHasMinutes = minutes === null ? null : minutes.leftMinutes > 0;
+  const hostedSubtitle = minutes === null ? t('settingsVoice.pages.minutes.managed')
+    : hostedHasMinutes ? t('settingsVoice.pages.minutes.minLeft', { minutes: minutes.leftMinutes })
+    : t('settingsVoice.pages.minutes.noMinutesMeta');
+
+  const router = useRouter();
+  const cleanupOn = useSetting('voiceCleanupRunnerV1') != null;
+  // The chosen engine's own options open inside its row (lab v12); "Same as voice conversations" has none of its
+  // own: its controls live on Voice conversations, so it stays one summary line.
+  const renderSelectedEngineSettings = () => {
+    if (dictation.sttBinding !== 'explicit' || !providerSpec?.Settings) return null;
+    const Settings = providerSpec.Settings;
+    return (
+      <FieldCardRowsContext.Provider value>
+      <View style={{ gap: theme.space.s16, minWidth: 0 }}>
+      <Settings
+        hideLanguage
+        cfgStt={selectedStt}
+        setStt={(stt) => setDictation({ ...dictation, stt })}
+        voice={props.voice}
+        setVoice={props.setVoice}
+        popoverBoundaryRef={props.popoverBoundaryRef}
+        daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
+      />
+      </View>
+      </FieldCardRowsContext.Provider>
+    );
+  };
+
+  // The chosen engine's readiness, with the one action that fixes each open fact, opens first in its row (lab v12):
+  // the row names the engine, so no card above the list repeats it. A ready engine's row stays collapsed.
+  const readinessOpen = React.useMemo(() => {
+    const presentation = presentVoicePipeline(dictationPipeline, translateVoiceReadiness);
+    return presentation.card !== null || presentation.steps.some((step) => step.readiness !== null);
+  }, [dictationPipeline]);
+  const pluginTheme = usePluginUiTheme(theme);
+  const choices = engineOptions.map((option) => {
+    const selected = option.id === selectedId;
+    const hosted = option.id === 'hosted';
+    const hostedOut = hosted && hostedHasMinutes === false;
+    const addMinutes = hostedOut && selected && minutes?.canPurchaseTopUp ? (
+      <View style={{ alignItems: 'flex-start' }}>
+        <RoundButton
+          testID="settings.voice.dictation.engine.hosted.add-minutes"
+          size="small"
+          display="secondary"
+          title={t('settingsVoice.pages.minutes.addMinutes')}
+          onPress={() => showHappierVoiceMinutesSheet()}
+        />
+      </View>
+    ) : null;
+    const settings = selected ? renderSelectedEngineSettings() : null;
+    const open = selected && (readinessOpen || addMinutes !== null || settings !== null);
+    return {
+      id: option.id,
+      title: option.title,
+      description: hosted ? hostedSubtitle : option.subtitle,
+      leading: hosted ? <VoiceMarkArt pose="ready" size={16} still /> : <Icon name={option.iconName} size={16} color={theme.colors.text.secondary} />,
+      // Each engine's state in one quiet word at the row's end (lab v12), chosen or not; what it needs and the fix
+      // open in the chosen row. The end slot leaves a long title its full width.
+      trailing: hostedOut ? t('settingsVoice.pages.minutes.noMinutesMeta') : resolveVoiceReadinessWord(resolveVoiceReadinessTone(option.readiness)) ?? undefined,
+      trailingTone: 'quiet' as const,
+      disabled: !option.selectable,
+      testID: `settings.voice.dictation.engine.${encodeURIComponent(option.id)}`,
+      detail: open ? (
+        <>
+          {readinessOpen ? (
+            <VoicePipelineView
+              presentation="readiness"
+              testID="settings.voice.dictation.pipeline"
+              title={t('settingsVoice.intents.dictation.title')}
+              purpose={t('settingsVoice.pages.dictation.pipelinePurpose')}
+              pipeline={dictationPipeline}
+              // The model's handler also returns focus to the engine list.
+              onRecoveryAction={recoveryActionHandler ? () => handleRecoveryAction() : undefined}
+            />
+          ) : null}
+          {addMinutes}
+          {settings}
+        </>
+      ) : undefined,
+    };
+  });
 
   return (
     <View testID="settings.voice.section.dictation">
       <SettingAnchor setting={VOICE_DICTATION_SETTINGS.settings.readiness}>
-      <ItemGroup surface="none">
-        <VoicePipelineView
-          testID="settings.voice.dictation.pipeline"
-          title={t('settingsVoice.intents.dictation.title')}
-          purpose={t('settingsVoice.pages.dictation.pipelinePurpose')}
-          pipeline={dictationPipeline}
-          // The card carries the readiness and its recovery; the model's handler also returns focus.
-          onRecoveryAction={recoveryActionHandler ? () => handleRecoveryAction() : undefined}
-        />
-      </ItemGroup>
-      </SettingAnchor>
       <SettingAnchor setting={VOICE_DICTATION_SETTINGS.settings.provider}>
       <ItemGroup
         title={t('settingsVoice.pages.dictation.engineTitle')}
         description={t('settingsVoice.pages.dictation.engineDescription')}
-        accessibilityRole="radiogroup"
-        accessibilityLabel={t('settingsVoice.pages.dictation.engineTitle')}
+        surface="none"
       >
-        {engineOptions.map((option) => {
-          const selected = option.id === selectedId;
-          const engineReadiness = readinessForEngine(option.id);
-          const needsYou = engineReadiness && engineReadiness.status !== 'ready' ? engineReadiness : null;
-          return (
-            <Item
-              key={option.id}
-              testID={`settings.voice.dictation.engine.${encodeURIComponent(option.id)}`}
-              icon={<Icon name={option.iconName} size={20} color={theme.colors.text.secondary} />}
-              title={option.title}
-              subtitle={option.subtitle}
-              subtitleLines={0}
-              subtitleAccessory={needsYou ? (
-                <View
-                  testID={`settings.voice.dictation.engine.${encodeURIComponent(option.id)}.needs`}
-                  style={styles.engineNeeds}
-                >
-                  <StatusDot color={theme.colors.state.warning.foreground} size={6} />
-                  <Text style={styles.engineNeedsText}>{translateVoiceReadiness(needsYou.reasonKey, { service: option.title })}</Text>
-                </View>
-              ) : undefined}
-              accessibilityRole="radio"
-              webRole="radio"
-              selected={selected}
-              pressableRef={selected ? providerControlRef : undefined}
-              rightElement={selected ? <Icon name="check-circle" size={22} color={theme.colors.text.primary} /> : null}
-              showChevron={false}
-              onPress={() => selectEngine(option.id)}
+        <View ref={providerControlRef} testID="settings.voice.dictation.engines">
+          <CorePluginUiPresentationScope>
+            <HappierRadioChoiceList<string>
+              presentation="rows"
+              accessibilityLabel={t('settingsVoice.pages.dictation.engineTitle')}
+              value={selectedId}
+              onChange={selectEngine}
+              theme={pluginTheme}
+              options={choices}
             />
-          );
-        })}
-
-        {providerSpec ? (
-          <providerSpec.Settings
-            cfgStt={selectedStt}
-            setStt={(stt) => {
-              if (dictation.sttBinding === 'explicit') {
-                setDictation({ ...dictation, stt });
-                return;
-              }
-              setReadinessCheck((current) => current?.status === 'checking' ? current : null);
-              const nextLocalAdapterSettings = {
-                ...localAdapter.config,
-                stt,
-              };
-              props.setVoice(localAdapter.adapterId === 'local_direct'
-                ? writeLocalDirectVoiceSettings(props.voice, nextLocalAdapterSettings)
-                : writeLocalConversationVoiceSettings(props.voice, nextLocalAdapterSettings));
-            }}
-            voice={props.voice}
-            setVoice={props.setVoice}
-            popoverBoundaryRef={props.popoverBoundaryRef}
-            daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
-          />
-        ) : null}
+          </CorePluginUiPresentationScope>
+        </View>
         {providerSpecs.filter((spec) => spec.id !== providerSpec?.id).map((spec) => (
           searchPrerequisite({ settings: [...getVoiceContributedSettingRefs(declarations, spec.id),
               ...(spec.id === 'local_neural' ? getVoiceLocalNeuralSttSettingRefs(VOICE_DICTATION_SETTINGS.settings) : [])], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.dictation.provider') }) })
         ))}
       </ItemGroup>
+      </SettingAnchor>
       </SettingAnchor>
 
       <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
@@ -400,8 +479,9 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
             variant="selectable"
             search={true}
             searchPlaceholder={t('settingsVoice.preferredLanguage')}
-            // An empty id reads as "nothing chosen"; automatic is a real choice with its own id.
-            selectedId={dictation.language ?? AUTOMATIC_LANGUAGE_ID}
+            // An empty id reads as "nothing chosen"; automatic is a real choice with its own id,
+            // and an unset language (null or empty) is automatic.
+            selectedId={dictation.language || AUTOMATIC_LANGUAGE_ID}
             showCategoryTitles={false}
             matchTriggerWidth={true}
             connectToTrigger={true}
@@ -422,6 +502,18 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
                   <Icon name="sparkle" size={20} color={theme.colors.text.secondary} />
                 ),
               },
+              // A stored tag outside the list (a base tag like "en", written by another surface or an
+              // Action) is still the choice: it reads by its name, never as "Choose…".
+              ...(dictation.language && !LANGUAGES.some((language) => language.code === dictation.language)
+                ? [{
+                    id: dictation.language,
+                    title: getLanguageDisplayNameForCode(dictation.language, getPreferredLanguage()),
+                    subtitle: dictation.language,
+                    icon: (
+                      <Icon name="translate" size={20} color={theme.colors.text.secondary} />
+                    ),
+                  }]
+                : []),
               ...LANGUAGES.flatMap((language) => typeof language.code === 'string' && language.code
                 ? [{
                     id: language.code,
@@ -441,20 +533,18 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
         </SettingAnchor>
       </ItemGroup>
 
+      <ItemGroup title={t('settingsVoice.pages.dictation.relatedTitle')}>
+        <Item
+          testID="settings.voice.dictation.cleanup"
+          icon={<Icon name="sparkle" size={16} color={theme.colors.text.secondary} />}
+          title={t('settingsVoice.pages.dictation.cleanupTitle')}
+          subtitle={t('settingsVoice.pages.dictation.cleanupDescription')}
+          detail={cleanupOn ? t('common.on') : t('common.off')}
+          accessibilityRole="button"
+          onPress={() => router.push(SETTINGS_ROUTES.backgroundTasks as never)}
+        />
+      </ItemGroup>
     </View>
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  engineNeeds: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s6,
-  },
-  engineNeedsText: {
-    ...Typography.default(),
-    ...happierPageTextMetrics('rowDescription'),
-    flexShrink: 1,
-    color: theme.colors.state.warning.foreground,
-  },
-}));

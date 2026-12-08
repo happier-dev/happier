@@ -3,8 +3,11 @@ import type { ManagedConnectionState } from '@happier-dev/connection-supervisor'
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { parseToken } from '@/utils/auth/parseToken';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 const ioSpy = vi.hoisted(() => vi.fn());
 let activeSocket: typeof import('./apiSocket')['apiSocket'] | undefined;
@@ -45,14 +48,24 @@ async function readCurrentRpcRequestDisposition(error: unknown) {
     const { readRpcRequestDisposition } = await import('@happier-dev/sync-client');
     return readRpcRequestDisposition(error);
 }
-async function boot(options: Readonly<{ autoConnect?: boolean; token?: string; credentials?: AuthCredentials }> = {}) {
+function pushCurrentness(boundary: ReturnType<typeof createSocketIoBoundaryStub>, credentials: AuthCredentials,
+    witness: AccountEncryptionCurrentnessResponse = createPlainAccountEncryptionCurrentnessFixture()) {
+    boundary.trigger('update', { id: 'connect-currentness', seq: witness.version, createdAt: witness.updatedAt,
+        body: { t: 'update-account', id: parseToken(credentials.token), encryptionCurrentness: witness } });
+}
+async function boot(options: Readonly<{ autoConnect?: boolean; token?: string; credentials?: AuthCredentials; serverId?: string;
+    currentness?: AccountEncryptionCurrentnessResponse }> = {}) {
     const boundary = createSocketIoBoundaryStub(options);
     ioSpy.mockReturnValue(boundary.socket);
     const { apiSocket } = await import('./apiSocket');
     activeSocket = apiSocket;
     const config = { endpoint, token: options.token ?? options.credentials?.token ?? 'token-1',
+        ...(options.serverId ? { serverId: options.serverId } : {}),
         ...(options.credentials ? { credentials: options.credentials } : {}) };
     apiSocket.initialize(config, null);
+    if (options.credentials) boundary.socket.on('connect', () => {
+        queueMicrotask(() => { if (boundary.socket.connected) pushCurrentness(boundary, options.credentials!, options.currentness); });
+    });
     return { apiSocket, ...boundary };
 }
 async function connect(socket: ReturnType<typeof createSocketIoBoundaryStub>['socket']) {
@@ -84,6 +97,47 @@ describe('apiSocket reconnect semantics', () => {
             expect(disclosure.isCurrent()).toBe(true);
             expect(getAccountEncryptionModeCacheRevision()).toBeGreaterThan(revision);
         } finally { disclosure.dispose(); }
+    });
+
+    it('settles a pushed Plain refusal without throwing and retires it on explicit custody adoption', async () => {
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { fetchAccountEncryptionMode } = await import('../account/apiAccountEncryptionMode');
+        const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+        const { UpdateContainerSchema } = await import('@happier-dev/protocol/updates');
+        const secret = new Uint8Array(32).fill(31);
+        const credentials = { token: `hdr.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'socket-account' })), 'base64')}.sig`,
+            secret: encodeBase64(secret, 'base64url') };
+        let reported = createLegacyAccountEncryptionCurrentnessFixture({ secret });
+        setRuntimeFetch(async () => Response.json(reported));
+        const first = await boot({ credentials, currentness: reported });
+        await connect(first.socket);
+        const binding = first.apiSocket.getAccountEncryptionObservationBinding(credentials)!;
+        await expect(binding.read()).resolves.toMatchObject({ mode: 'e2ee' });
+        reported = createPlainAccountEncryptionCurrentnessFixture({ version: 2, updatedAt: 2 });
+        const publication = UpdateContainerSchema.parse({ id: 'conversion-update', seq: 2, createdAt: 2,
+            body: { t: 'update-account', id: 'socket-account', encryptionCurrentness: reported } });
+
+        // The server may publish before the converter receives its HTTP acknowledgement.
+        // Refuse disclosure without throwing from Socket.IO or preventing sign-out.
+        expect(() => first.trigger('update', publication)).not.toThrow();
+        await expect(binding.read()).rejects.toMatchObject({ code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, canTryAgain: false });
+        expect(first.socket.connected).toBe(true);
+
+        // The acknowledged conversion adopts historical custody as a new credential scope.
+        const historical = { ...credentials, custody: 'historical' as const };
+        const next = await boot({ credentials: historical });
+        await connect(next.socket);
+        const adopted = next.apiSocket.getAccountEncryptionObservationBinding(historical)!;
+        const request = createServerFetchAtEndpoint({ endpointUrl: endpoint, credentials: historical,
+            accountEncryptionObservation: adopted });
+        expect(() => next.trigger('update', publication)).not.toThrow();
+        await expect(fetchAccountEncryptionMode(historical, { request, usage: 'identity' })).resolves.toMatchObject({ mode: 'plain' });
+        expect(first.socket.connected).toBe(false);
+        expect(() => next.apiSocket.disconnect()).not.toThrow();
+        expect(next.socket.connected).toBe(false);
     });
 
     it('keeps authentication failure terminal for finite Account currentness', async () => {
@@ -150,9 +204,9 @@ describe('apiSocket reconnect semantics', () => {
         expect(await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' })).toMatchObject({ mode: 'plain' });
         clock.mockReturnValue(now + 6_000);
         expect(await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' })).toMatchObject({ mode: 'plain' });
-        expect(reads).toEqual(['/v1/account/encryption/currentness']);
+        expect(reads).toEqual([]);
         expect(await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' })).toMatchObject({ mode: 'plain' });
-        expect(reads).toHaveLength(1);
+        expect(reads).toHaveLength(0);
         const { UpdateContainerSchema } = await import('@happier-dev/protocol/updates');
         const updated = createPlainAccountEncryptionCurrentnessFixture({ version: 2, updatedAt: 2 });
         trigger('update', UpdateContainerSchema.parse({ id: 'other-update', seq: 2, createdAt: 2,
@@ -161,34 +215,36 @@ describe('apiSocket reconnect semantics', () => {
         trigger('update', UpdateContainerSchema.parse({ id: 'own-update', seq: 2, createdAt: 2,
             body: { t: 'update-account', id: 'socket-account', encryptionCurrentness: updated } }));
         expect(await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' })).toMatchObject({ updatedAt: 2 });
-        expect(reads).toHaveLength(1);
+        expect(reads).toHaveLength(0);
         // A final authority check cannot borrow the still-connected socket fact.
         expect(await fetchAccountEncryptionMode(credentials, { request, usage: 'fresh-authority' })).toMatchObject({ updatedAt: 1 });
-        expect(reads).toEqual(['/v1/account/encryption/currentness', '/v1/account/encryption']);
+        expect(reads).toEqual(['/v1/account/encryption']);
         const foreignRequest = createServerFetchAtEndpoint({ endpointUrl: 'https://other-account-home.test', credentials,
             ...(binding ? { accountEncryptionObservation: binding } : {}) });
         await fetchAccountEncryptionMode(credentials, { request: foreignRequest, usage: 'identity' });
         await fetchAccountEncryptionMode({ ...credentials }, { request, usage: 'identity' });
-        expect(reads).toHaveLength(3);
-        await fetchAccountEncryptionMode({ ...credentials, secret: 'changed-key-material' }, { request, usage: 'identity' });
+        expect(reads).toHaveLength(2);
+        // Different key material reads afresh; active keys never accept a plain report.
+        await expect(fetchAccountEncryptionMode({ ...credentials, secret: 'changed-key-material' }, { request, usage: 'identity' }))
+            .rejects.toMatchObject({ code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
         await fetchAccountEncryptionMode({ token: `${credentials.token}-forged` }, { request, usage: 'identity' });
-        expect(reads).toHaveLength(5);
+        expect(reads).toHaveLength(4);
         const changedOriginRequest = createServerFetchAtEndpoint({ endpointUrl: endpoint, runtimeOrigin: 'https://another-carrier.test', credentials,
             ...(binding ? { accountEncryptionObservation: binding } : {}) });
         await fetchAccountEncryptionMode(credentials, { request: changedOriginRequest, usage: 'identity' });
-        expect(reads).toHaveLength(6);
+        expect(reads).toHaveLength(5);
         const cancelled = new AbortController();
         const cancelledRequest = createServerFetchAtEndpoint({ endpointUrl: endpoint, credentials, signal: cancelled.signal,
             ...(binding ? { accountEncryptionObservation: binding } : {}) });
         cancelled.abort();
         await expect(fetchAccountEncryptionMode(credentials, { request: cancelledRequest, usage: 'identity' })).rejects.toMatchObject({ name: 'AbortError' });
         expect(await fetchAccountEncryptionMode(credentials, { request, usage: 'identity' })).toMatchObject({ updatedAt: 2 });
-        expect(reads).toHaveLength(6);
+        expect(reads).toHaveLength(5);
         trigger('disconnect', 'transport close');
         await expect(fetchAccountEncryptionMode(credentials, { request, usage: 'identity' })).rejects.toMatchObject({
             code: 'account-encryption-currentness-unavailable',
         });
-        expect(reads).toHaveLength(6);
+        expect(reads).toHaveLength(5);
     });
 
     it.each(['revoked', 'invalid-token'] as const)('retires the explicit frame authority on %s without Account supervision', async (failure) => {
@@ -379,17 +435,19 @@ describe('apiSocket reconnect semantics', () => {
 
     it.each(['socket-drop', 'home-outage', 'first-connection', 'daemon-restart'] as const)('recovers a demanded retired inventory watch through the focused Home connection (%s)', async recovery => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'self' })).toString('base64')}.signature`;
-        const { socket, trigger } = await boot({ token });
+        const serverId = 'inventory-reconnect-home';
+        const { apiSocket, socket, trigger } = await boot({ token, serverId });
         if (recovery !== 'first-connection') await connect(socket);
-        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const inventory = await import('@/sync/domains/local/services/inventory/sharedStore');
-        const key = { serverId: getActiveServerSnapshot().serverId, machineId: 'inventory-machine' };
+        const key = { serverId, machineId: 'inventory-machine' };
+        expect(apiSocket.getMachineRequestScope()).toEqual({ serverId: key.serverId, accountId: 'self' });
         const snapshot = { v: 1 as const, machineId: key.machineId, generatedAt: 1,
             refreshState: 'idle' as const, entries: [], diagnostics: [] };
         let watches = 0;
         const dispose = inventory.subscribeLocalServiceInventoryStore(key, () => {}, {
             snapshotClient: async () => ({ ok: true, snapshot }),
-            watchClient: async () => {
+            watchClient: async input => {
+                if (input.observationOnly) return new Promise(() => {});
                 if (++watches === 1) return { ok: false, reason: 'request_failed' };
                 if (watches === 2) return { ok: true, changed: true, snapshot: { ...snapshot, generatedAt: 2 } };
                 return new Promise(() => {});
@@ -521,5 +579,139 @@ describe('apiSocket reconnect semantics', () => {
         const listener = vi.fn(); ownedSubscriptions.push(apiSocket.onStatusChange(listener)); listener.mockClear();
         apiSocket.connect();
         expect(listener).not.toHaveBeenCalledWith('connecting');
+    });
+
+    async function bootForForegroundVerification() {
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        await upsertAndActivateServer({ serverUrl: endpoint, scope: 'device' });
+        setRuntimeFetch(async () => Response.json(createPlainAccountEncryptionCurrentnessFixture()));
+        const credentials = { token: createAccountTokenForTests('resume-account') };
+        const result = await boot({ credentials });
+        await connect(result.socket);
+        const observation = result.apiSocket.getAccountEncryptionObservationBinding(credentials);
+        if (!observation) throw new Error('Expected the incumbent Account observation');
+        await observation.read();
+        return { ...result, credentials, observation };
+    }
+
+    it('does not dial a replacement when the incumbent acknowledges before the resume grace period', async () => {
+        const { apiSocket, socket } = await bootForForegroundVerification();
+        const initialDials = ioSpy.mock.calls.length;
+        vi.useFakeTimers();
+
+        apiSocket.connect({ verifyExisting: true });
+        await vi.advanceTimersByTimeAsync(150);
+
+        expect(socket.emitWithAck).toHaveBeenCalledWith('ping');
+        expect(ioSpy).toHaveBeenCalledTimes(initialDials);
+        expect(socket.connected).toBe(true);
+    });
+
+    it.each(['incumbent', 'candidate'] as const)('keeps the UI connected when the %s answers the resume race first', async (winner) => {
+        const { apiSocket, socket, credentials } = await bootForForegroundVerification();
+        const candidate = createSocketIoBoundaryStub({ autoConnect: false });
+        ioSpy.mockReturnValue(candidate.socket);
+        const status = vi.fn();
+        const reconnected = vi.fn();
+        ownedSubscriptions.push(apiSocket.onStatusChange(status), apiSocket.onReconnected(reconnected));
+        status.mockClear();
+        vi.useFakeTimers();
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const incumbentProbe = createDeferred<Record<string, never>>();
+        socket.emitWithAck.mockImplementation((event) => event === 'ping' ? incumbentProbe.promise : Promise.resolve({}));
+
+        apiSocket.connect({ verifyExisting: true });
+        await vi.advanceTimersByTimeAsync(150);
+        expect(candidate.socket.active).toBe(true);
+        expect(socket.connected).toBe(true);
+
+        if (winner === 'candidate') {
+            const candidateProbe = createDeferred<Record<string, never>>();
+            candidate.socket.emitWithAck.mockImplementation((event) => event === 'ping' ? candidateProbe.promise : Promise.resolve({}));
+            candidate.trigger('connect');
+            await vi.advanceTimersByTimeAsync(0);
+            pushCurrentness(candidate, credentials);
+            await vi.advanceTimersByTimeAsync(12);
+            expect(socket.connected).toBe(true);
+            expect(reconnected).not.toHaveBeenCalled();
+            candidateProbe.resolve({});
+            await vi.advanceTimersByTimeAsync(0);
+            expect(reconnected).toHaveBeenCalledTimes(1);
+        } else {
+            incumbentProbe.resolve({});
+            await vi.advanceTimersByTimeAsync(12);
+            expect(reconnected).not.toHaveBeenCalled();
+        }
+        expect(socket.connected).toBe(winner === 'incumbent');
+        expect(candidate.socket.connected).toBe(winner === 'candidate');
+        expect(candidate.socket.active).toBe(winner === 'candidate');
+        expect(status).not.toHaveBeenCalled();
+    });
+
+    it('holds the replacement socket snapshot until its protected-room ACK before detaching the incumbent', async () => {
+        const { apiSocket, socket, credentials, observation } = await bootForForegroundVerification();
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const replacement = createSocketIoBoundaryStub({ autoConnect: false });
+        const oldPing = createDeferred<Record<string, never>>();
+        const newPing = createDeferred<Record<string, never>>();
+        const read = vi.fn();
+        const reconnected = vi.fn();
+        ownedSubscriptions.push(apiSocket.onReconnected(reconnected));
+        ioSpy.mockReturnValue(replacement.socket);
+        socket.emitWithAck.mockReturnValue(oldPing.promise);
+        replacement.socket.emitWithAck.mockReturnValue(newPing.promise);
+        setRuntimeFetch(read);
+        vi.useFakeTimers();
+
+        apiSocket.connect({ verifyExisting: true });
+        await vi.advanceTimersByTimeAsync(150);
+        replacement.trigger('connect');
+        await vi.advanceTimersByTimeAsync(0);
+        pushCurrentness(replacement, credentials, createPlainAccountEncryptionCurrentnessFixture({ version: 2, updatedAt: 2 }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).not.toHaveBeenCalled();
+        expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).toBe(observation);
+
+        newPing.resolve({});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(reconnected).toHaveBeenCalledTimes(1);
+        expect(apiSocket.getAccountEncryptionObservationBinding(credentials)).not.toBe(observation);
+        await expect(apiSocket.getAccountEncryptionObservationBinding(credentials)?.readWitness()).resolves.toMatchObject({ version: 2 });
+        expect(socket.connected).toBe(false);
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it.each(['background', 'liveness deadline'] as const)('disposes the unadmitted candidate and its demanded HTTP fallback on %s', async (retirement) => {
+        const { apiSocket, socket } = await bootForForegroundVerification();
+        const candidate = createSocketIoBoundaryStub({ autoConnect: false });
+        ioSpy.mockReturnValue(candidate.socket);
+        const reconnected = vi.fn();
+        ownedSubscriptions.push(apiSocket.onReconnected(reconnected));
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const probe = createDeferred<Record<string, never>>();
+        let fallbackSignal: AbortSignal | null | undefined;
+        const read = vi.fn((_url: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+            fallbackSignal = init?.signal;
+            fallbackSignal?.addEventListener('abort', () => reject(fallbackSignal?.reason), { once: true });
+        }));
+        setRuntimeFetch(read);
+        socket.emitWithAck.mockReturnValue(probe.promise);
+        const signal = new AbortController();
+        vi.useFakeTimers();
+
+        apiSocket.connect({ verifyExisting: true, signal: signal.signal });
+        await vi.advanceTimersByTimeAsync(150);
+        candidate.trigger('connect');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledTimes(1);
+        if (retirement === 'background') signal.abort();
+        else await vi.advanceTimersByTimeAsync(60_000);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(candidate.socket.active).toBe(false);
+        expect(fallbackSignal?.aborted).toBe(true);
+        expect(socket.connected).toBe(true);
+        expect(reconnected).not.toHaveBeenCalled();
     });
 });

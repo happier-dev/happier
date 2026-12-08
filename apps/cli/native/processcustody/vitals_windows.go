@@ -98,7 +98,7 @@ func readNativeVitals(extras bool) (vitalsNativeSample, error) {
 		return s, err
 	}
 	s.Clusters = readWindowsVitalsClusters(len(s.CPU))
-	s.Volumes, err = readWindowsVitalsVolumes()
+	s.Volumes, err = readNativeVitalsVolumes()
 	if err != nil {
 		return s, err
 	}
@@ -106,9 +106,16 @@ func readNativeVitals(extras bool) (vitalsNativeSample, error) {
 	if err != nil {
 		return s, err
 	}
+	s.Power, s.Battery = readNativeVitalsPower(extras)
+	return s, nil
+}
+
+func readNativeVitalsPower(extras bool) (*vitalsPower, *vitalsBattery) {
+	var ac *vitalsPower
+	var battery *vitalsBattery
 	power := vitalsPowerStatus{}
 	if ok, _, _ := procVitalsPower.Call(uintptr(unsafe.Pointer(&power))); ok != 0 && power.ACLineStatus <= 1 {
-		s.Power = &vitalsPower{OnAC: power.ACLineStatus == 1}
+		ac = &vitalsPower{OnAC: power.ACLineStatus == 1}
 		if extras && power.BatteryFlag&128 == 0 && power.BatteryLifePercent <= 100 {
 			state := "discharging"
 			if power.BatteryFlag&8 != 0 {
@@ -116,14 +123,14 @@ func readNativeVitals(extras bool) (vitalsNativeSample, error) {
 			} else if power.ACLineStatus == 1 {
 				state = "full"
 			}
-			s.Battery = &vitalsBattery{Pct: power.BatteryLifePercent, State: state, OnAC: power.ACLineStatus == 1}
+			battery = &vitalsBattery{Pct: power.BatteryLifePercent, State: state, OnAC: power.ACLineStatus == 1}
 			if power.BatteryLifeTime != 0xffffffff {
 				minutes := power.BatteryLifeTime / 60
-				s.Battery.MinutesToEmpty = &minutes
+				battery.MinutesToEmpty = &minutes
 			}
 		}
 	}
-	return s, nil
+	return ac, battery
 }
 
 func readWindowsVitalsCPU() ([]vitalsCPU, error) {
@@ -216,7 +223,7 @@ func readWindowsVitalsClusters(count int) []string {
 	return clusters
 }
 
-func readWindowsVitalsVolumes() ([]vitalsVolume, error) {
+func readNativeVitalsVolumes() ([]vitalsVolume, error) {
 	mask, _, err := procVitalsDrives.Call()
 	if mask == 0 {
 		return nil, fmt.Errorf("GetLogicalDrives: %w", err)

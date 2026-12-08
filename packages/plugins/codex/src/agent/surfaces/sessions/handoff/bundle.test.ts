@@ -31,10 +31,13 @@ describe('codex session handoff bundle', () => {
   it('transfers the paginated history base chain, including archived ancestors', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-lineage-'));
     const targetHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-lineage-target-'));
+    const rootThread = '019df7d0-a069-7480-9e09-9ef182d9fd10';
+    const rootPhysicalId = '019df7d2-a069-7480-9e09-9ef182d9fd10';
+    const rootFilenameId = `${rootThread}_${rootPhysicalId}`;
     const rollouts = [
-      { id: 'root', dir: 'archived_sessions', base: null },
-      { id: 'parent', dir: 'sessions', base: 'root' },
-      { id: 'child', dir: 'sessions', base: 'parent' },
+      { id: rootThread, physicalId: rootPhysicalId, filenameId: rootFilenameId, dir: 'archived_sessions', base: null },
+      { id: 'parent', physicalId: 'parent', filenameId: 'parent', dir: 'sessions', base: rootPhysicalId },
+      { id: 'child', physicalId: 'child', filenameId: 'child', dir: 'sessions', base: 'parent' },
     ];
     const prefixes = new Map<string, Buffer>();
     for (const rollout of rollouts) {
@@ -47,8 +50,8 @@ describe('codex session handoff bundle', () => {
           history_base: rollout.base ? { thread_id: rollout.base, end_ordinal_exclusive: 1, end_byte_offset: prefixes.get(rollout.base)!.length } : null,
         },
       }) + '\n');
-      prefixes.set(rollout.id, prefix);
-      await writeFile(join(dir, `rollout-2026-03-08T10-00-00-${rollout.id}.jsonl`), Buffer.concat([
+      prefixes.set(rollout.physicalId, prefix);
+      await writeFile(join(dir, `rollout-2026-03-08T10-00-00-${rollout.filenameId}.jsonl`), Buffer.concat([
         prefix, ...(rollout.id === 'child' ? [] : [Buffer.from('{"later":"outside the inherited prefix"}\n')]),
       ]));
     }
@@ -56,17 +59,17 @@ describe('codex session handoff bundle', () => {
       metadata: {}, remoteSessionId: 'child', env: { CODEX_HOME: codexHome }, activeServerDir: '/active-server',
     });
     expect(bundle.files.map((file) => file.relativePath).sort()).toEqual([
-      'archived_sessions/2026/03/08/rollout-2026-03-08T10-00-00-root.jsonl',
+      `archived_sessions/2026/03/08/rollout-2026-03-08T10-00-00-${rootFilenameId}.jsonl`,
       'sessions/2026/03/08/rollout-2026-03-08T10-00-00-child.jsonl',
       'sessions/2026/03/08/rollout-2026-03-08T10-00-00-parent.jsonl',
     ]);
     await importCodexSessionBundle({ bundle, targetPath: '/target', env: { CODEX_HOME: targetHome } });
     for (const file of bundle.files) {
-      const id = file.relativePath.match(/-([a-z]+)\.jsonl$/)![1];
+      const id = rollouts.find(rollout => file.relativePath.endsWith(`-${rollout.filenameId}.jsonl`))!.physicalId;
       expect(await readFile(join(targetHome, file.relativePath))).toEqual(prefixes.get(id));
     }
-    const rootPath = join(targetHome, bundle.files.find((file) => file.relativePath.includes('-root.jsonl'))!.relativePath);
-    const longerRoot = Buffer.concat([prefixes.get('root')!, Buffer.from('{"later":"destination history"}\n')]);
+    const rootPath = join(targetHome, bundle.files.find((file) => file.relativePath.endsWith(`-${rootFilenameId}.jsonl`))!.relativePath);
+    const longerRoot = Buffer.concat([prefixes.get(rootPhysicalId)!, Buffer.from('{"later":"destination history"}\n')]);
     await writeFile(rootPath, longerRoot);
     await importCodexSessionBundle({ bundle, targetPath: '/target', env: { CODEX_HOME: targetHome } });
     expect(await readFile(rootPath)).toEqual(longerRoot);
@@ -579,7 +582,6 @@ describe('codex session handoff bundle', () => {
       directory: targetPath,
       environmentVariables: {
         CODEX_HOME: codexHome,
-        CODEX_SQLITE_HOME: codexHome,
       },
     });
 

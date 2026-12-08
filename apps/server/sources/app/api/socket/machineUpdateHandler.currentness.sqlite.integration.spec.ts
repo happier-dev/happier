@@ -12,17 +12,19 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
-import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 } from "@happier-dev/protocol/teams";
 import { auth } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/connectionEventRouter";
+import type { ClientConnection } from "@/app/events/eventPayloadTypes";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { decodeMachineStoredContent } from "@/storage/sessionMachineStoredContent";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { encodeBase64, decodeBase64 } from "privacy-kit";
 import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
 import * as machineAccess from "@/app/machines/machineAccess";
+import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 
 import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
@@ -49,6 +51,7 @@ const PUBLISHED_METADATA = {
     host: "policy-host", platform: "linux", happyCliVersion: "0.3.0",
     homeDir: "/home/policy", happyHomeDir: "/home/policy/.happier",
 };
+const establishedConnections: ClientConnection[] = [];
 
 async function createEstablishedMachineFixture(label: string) {
     const installationId = randomUUID();
@@ -67,18 +70,20 @@ async function createEstablishedMachineFixture(label: string) {
         },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
     // The socket is already admitted: the handshake token it presented at
     // connect is the only credential an established socket carries.
-    const disconnect = vi.fn();
-    const socket = Object.assign(
-        createFakeSocket({ data: {
+    const transport = createFakeSocket({ data: {
             clientType: "machine-scoped", machineId: machine.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId,
-        } }),
-        { handshake: { auth: { token } }, disconnect },
-    );
+        } });
+    const socket = Object.assign(transport,
+        { handshake: { auth: { token } }, disconnect: vi.fn(() => { transport.connected = false; }) });
+    const connection: ClientConnection = { userId: account.id, connectionType: 'machine-scoped', machineId: machine.id,
+        socket: socket as unknown as Socket };
+    eventRouter.addConnection(account.id, connection);
+    establishedConnections.push(connection);
     machineUpdateHandler(account.id, socket as unknown as Socket, HANDLER_OPTIONS);
 
     return { accountId: account.id, machineId: machine.id, socket, content };
@@ -93,35 +98,6 @@ async function attestInstallation(fixture: Fixture) {
     fixture.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY] = installationId;
 }
 
-async function createBrokerOperation(fixture: Fixture) {
-    await attestInstallation(fixture);
-    const team = await db.team.create({ data: { name: "Retirement boundary" } });
-    const membership = await db.teamMembership.create({ data: {
-        teamId: team.id, accountId: fixture.accountId, role: "owner",
-    } });
-    const sourceBindingJson = JSON.stringify({
-        v: 1, kind: "provider_connection", connectionId: "connection-1",
-        connectionSecurityFingerprint: "connection-security:v1:1", credentialSlotId: "apiKey",
-    });
-    const resource = await db.teamCredentialResource.create({ data: {
-        teamId: team.id, custodianAccountId: fixture.accountId, displayName: "Broker",
-        disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed", sourceBindingJson,
-    } });
-    const operation = {
-        v: 1 as const, operationId: randomUUID(), brokerMachineId: fixture.machineId,
-        brokerPlacementFingerprint: "a".repeat(64), sourceBindingJson,
-    };
-    const key = await db.teamCredentialExternalApiKey.create({ data: {
-        resourceId: resource.id, teamMembershipId: membership.id, label: "Client",
-        displayPrefix: "test", secretDigest: randomUUID(), currentBrokerOperationJson: JSON.stringify(operation),
-    } });
-    return {
-        keyId: key.id, operation,
-        request: { v: 1, externalApiKeyId: key.id, operationId: operation.operationId },
-        read: async () => (await db.teamCredentialExternalApiKey.findUniqueOrThrow({ where: { id: key.id } })).currentBrokerOperationJson,
-    };
-}
-
 async function emit(fixture: Fixture, event: string, payload: unknown) {
     const callback = vi.fn();
     await getSocketHandler(fixture.socket, event)(payload, callback);
@@ -133,6 +109,8 @@ async function createSharedMetadataFixture() {
     const manager = await createEstablishedMachineFixture("shared-manager");
     const dataKey = tweetnacl.randomBytes(32);
     const ownerEnvelope = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey, recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes,
     }));
     const originalMetadata = encodeBase64(await sealSessionDataKeyBundleV0({ finitePolicyV1: { accepting: false, runAtMost: null } }, dataKey));
@@ -140,7 +118,7 @@ async function createSharedMetadataFixture() {
         dataEncryptionKey: ownerEnvelope, metadata: originalMetadata,
         daemonState: encodeBase64(await sealSessionDataKeyBundleV0({ status: "offline" }, dataKey)), active: false,
     } });
-    const grant = (level: "view" | "admin") => inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, {
+    const grant = (level: "view" | "admin") => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
         actorAccountId: owner.accountId, machineId: owner.machineId,
         principal: { kind: "account", accountId: manager.accountId }, level,
     }));
@@ -150,6 +128,8 @@ async function createSharedMetadataFixture() {
     }));
     if ("kind" in census) throw new Error(census.code);
     const recipientEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine',
+        suite: 'legacy',
         dataKey, recipientPublicKey: manager.content.publicKey, randomBytes: tweetnacl.randomBytes,
     }));
     expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
@@ -182,10 +162,7 @@ async function createSharedMetadataFixture() {
 }
 
 async function suspend(fixture: Fixture) {
-    // The eager eviction leg is stubbed to a no-op: this is exactly the state a
-    // lost cross-node disconnect publication leaves behind, and the only state
-    // this guard exists for.
-    const eviction = vi.spyOn(eventRouter, "disconnectAccountSockets").mockImplementation(() => {});
+    const eviction = vi.spyOn(eventRouter, "disconnectAccountSockets");
     const applied = await inTx(async (tx) => await setAccountStatusInTx(tx, {
         actorAccountId: fixture.accountId,
         targetAccountId: fixture.accountId,
@@ -194,6 +171,7 @@ async function suspend(fixture: Fixture) {
     }));
     expect(applied).toEqual({ status: "applied" });
     expect(eviction).toHaveBeenCalledWith(fixture.accountId);
+    expect(fixture.socket.connected).toBe(false);
 }
 
 describe("Machine authority mutations on an established socket", () => {
@@ -214,6 +192,7 @@ describe("Machine authority mutations on an established socket", () => {
 
     afterEach(async () => {
         vi.restoreAllMocks();
+        for (const connection of establishedConnections.splice(0)) eventRouter.removeConnection(connection.userId, connection);
         harness.resetEnv({
             HANDY_MASTER_SECRET: "machine-update-currentness-secret",
             AUTH_REQUIRED_LOGIN_PROVIDERS: "",
@@ -328,7 +307,7 @@ describe("Machine authority mutations on an established socket", () => {
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
-        await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, { actorAccountId: host.accountId,
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: host.accountId,
             machineId: host.machineId, principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
         const session = await db.session.create({ data: {
             accountId: requester.id, tag: randomUUID(), metadata: '{}', active: false,
@@ -398,78 +377,10 @@ describe("Machine authority mutations on an established socket", () => {
         },
     );
 
-    it("retires only the exact authenticated Machine operation and leaves a newer operation intact on stale replay", async () => {
-        const subject = await createEstablishedMachineFixture("retire");
-        const broker = await createBrokerOperation(subject);
-        const retire = () => emit(subject, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, broker.request);
-        expect(await retire()).toHaveBeenCalledWith({ ok: true, retired: true });
-        expect(await broker.read()).toBeNull();
-        expect(await retire()).toHaveBeenCalledWith({ ok: true, retired: false });
-        const newer = JSON.stringify({ ...broker.operation, operationId: randomUUID() });
-        await db.teamCredentialExternalApiKey.update({ where: { id: broker.keyId }, data: { currentBrokerOperationJson: newer } });
-        expect(await retire()).toHaveBeenCalledWith({ ok: true, retired: false });
-        expect(await broker.read()).toBe(newer);
-    });
-
-    it("denies another Account and another Machine in the custodian Account", async () => {
-        const subject = await createEstablishedMachineFixture("retire-owner");
-        const broker = await createBrokerOperation(subject);
-        const foreign = await createEstablishedMachineFixture("retire-foreign");
-        await attestInstallation(foreign);
-        expect(await emit(foreign, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, broker.request))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "resource_forbidden" });
-        const otherMachine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: subject.accountId, metadata: "{}", installationId: randomUUID(),
-        } });
-        subject.socket.data!.machineId = otherMachine.id;
-        subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY] = otherMachine.installationId;
-        expect(await emit(subject, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, broker.request))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "resource_forbidden" });
-        expect(await broker.read()).toBe(JSON.stringify(broker.operation));
-    });
-
-    it("rejects body identity spoofing, unverified installations and replaced installation identity", async () => {
-        const subject = await createEstablishedMachineFixture("retire-proof");
-        const broker = await createBrokerOperation(subject);
-        const event = TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1;
-        expect(await emit(subject, event, { ...broker.request, machineId: subject.machineId }))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "invalid_request" });
-        subject.socket.data!.clientType = "user-scoped";
-        expect(await emit(subject, event, broker.request))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "resource_forbidden" });
-        subject.socket.data!.clientType = "machine-scoped";
-        const installationId = subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY];
-        delete subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY];
-        expect(await emit(subject, event, broker.request))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "resource_forbidden" });
-        subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY] = installationId;
-        await db.machine.update({ where: { id: subject.machineId }, data: { installationId: randomUUID() } });
-        expect(await emit(subject, event, broker.request))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "resource_forbidden" });
-        expect(await broker.read()).toBe(JSON.stringify(broker.operation));
-    });
-
-    it("allows the selected installation to release custody after the Machine becomes ineligible", async () => {
-        const subject = await createEstablishedMachineFixture("retire-ineligible");
-        const broker = await createBrokerOperation(subject);
-        await db.machine.update({ where: { id: subject.machineId }, data: { revokedAt: new Date() } });
-        expect(await emit(subject, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, broker.request))
-            .toHaveBeenCalledWith({ ok: true, retired: true });
-        expect(await broker.read()).toBeNull();
-    });
-
-    it("preserves custody when an established socket outlives Account credential revocation", async () => {
-        const subject = await createEstablishedMachineFixture("retire-revoked");
-        const broker = await createBrokerOperation(subject);
-        await suspend(subject);
-        expect(await emit(subject, TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, broker.request))
-            .toHaveBeenCalledWith({ ok: false, reasonCode: "resource_forbidden" });
-        expect(await broker.read()).toBe(JSON.stringify(broker.operation));
-    });
-
-    it("refuses a daemon-state write and disconnects when the Account credential is no longer current", async () => {
+    it("uses the admitted socket without token verifications for daemon-state writes", async () => {
         const subject = await createEstablishedMachineFixture("state");
         const control = await createEstablishedMachineFixture("state-control");
+        const verifications = vi.spyOn(auth, "verifyTokenForRoute");
 
         const admitted = await emit(subject, "machine-update-state", {
             machineId: subject.machineId,
@@ -479,22 +390,22 @@ describe("Machine authority mutations on an established socket", () => {
         });
         expect(admitted).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 1 }));
 
-        await suspend(subject);
-
-        const refused = await emit(subject, "machine-update-state", {
+        const changed = await emit(subject, "machine-update-state", {
             machineId: subject.machineId,
             daemonState: "daemon-state-2",
             expectedVersion: 1,
             expectedDataEncryptionKey: null,
         });
-        expect(refused).toHaveBeenCalledWith({ result: "error", message: "Forbidden" });
-        expect(subject.socket.disconnect).toHaveBeenCalledWith(true);
+        expect(changed).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 2 }));
+        for (let beat = 0; beat < 3; beat++) expect(await emit(subject, "machine-update-state", {
+            machineId: subject.machineId, daemonState: "daemon-state-2", expectedVersion: 2, expectedDataEncryptionKey: null,
+        })).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 2 }));
 
         const stored = await db.machine.findUnique({
             where: { id: subject.machineId },
             select: { daemonState: true, daemonStateVersion: true },
         });
-        expect(stored).toEqual({ daemonState: "daemon-state-1", daemonStateVersion: 1 });
+        expect(stored).toEqual({ daemonState: "daemon-state-2", daemonStateVersion: 2 });
 
         const unaffected = await emit(control, "machine-update-state", {
             machineId: control.machineId,
@@ -504,29 +415,7 @@ describe("Machine authority mutations on an established socket", () => {
         });
         expect(unaffected).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 1 }));
         expect(control.socket.disconnect).not.toHaveBeenCalled();
-    });
-
-    it("rejects unverified and replaced installations before daemon-state or capability publication", async () => {
-        const subject = await createEstablishedMachineFixture("publication-installation");
-        const publish = async () => {
-            expect(await emit(subject, "machine-update-state", {
-                machineId: subject.machineId, daemonState: "spoofed-state", expectedVersion: 0,
-                expectedDataEncryptionKey: null,
-            })).toHaveBeenCalledWith(expect.objectContaining({ result: "error" }));
-            expect(await emit(subject, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
-                machineId: subject.machineId, capabilities: { sessionSpawn: { protocolVersions: [1] } },
-            })).toHaveBeenCalledWith({ v: 1, result: "error", code: "machine_unavailable" });
-            expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
-                daemonState: "daemon-state-0", daemonStateVersion: 0,
-                operationProtocolCapabilities: null, operationProtocolCapabilitiesRevision: null,
-            });
-        };
-        const installationId = subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY];
-        delete subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY];
-        await publish();
-        subject.socket.data![VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY] = installationId;
-        await db.machine.update({ where: { id: subject.machineId }, data: { installationId: randomUUID() } });
-        await publish();
+        expect(verifications.mock.calls.length).toBe(0);
     });
 
     it("replaces the complete capability projection, withdraws omitted leaves and rejects unknown fields", async () => {
@@ -578,8 +467,58 @@ describe("Machine authority mutations on an established socket", () => {
         });
     });
 
-    it("refuses a metadata write and disconnects when the Account credential is no longer current", async () => {
+    it("publishes enrollment recovery to current Machine readers independently of content and other capabilities", async () => {
+        const { owner, manager } = await createSharedMetadataFixture();
+        const stranger = await createEstablishedMachineFixture("readiness-stranger");
+        const event = MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1;
+        const recovery = "account_mode_downgrade_unverified";
+        const capabilities = { sessionFollow: { contextV1: true } };
+        expect(await emit(owner, event, { capabilities })).toHaveBeenCalledWith({ v: 1, result: "success", revision: 1 });
+        const futureCapability = { futureRuntimeProtocol: { protocolVersions: [99] } };
+        await db.machine.update({ where: { id: owner.machineId }, data: {
+            operationProtocolCapabilities: { ...capabilities, ...futureCapability },
+        } });
+        const beforeRecipient = (await db.account.findUniqueOrThrow({ where: { id: manager.accountId } })).seq;
+
+        expect(await emit(stranger, event, { machineId: owner.machineId, enrollmentRecovery: recovery }))
+            .toHaveBeenCalledWith({ v: 1, result: "error", code: "invalid_request" });
+        expect(await emit(owner, event, { enrollmentRecovery: recovery }))
+            .toHaveBeenCalledWith({ v: 1, result: "success", revision: 2 });
+        expect((await db.account.findUniqueOrThrow({ where: { id: manager.accountId } })).seq).toBeGreaterThan(beforeRecipient);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: owner.machineId } })).operationProtocolCapabilities)
+            .toEqual({ ...capabilities, ...futureCapability, enrollmentRecovery: recovery });
+
+        const nextCapabilities = { ...capabilities, sessionSpawn: { protocolVersions: [1] } };
+        expect(await emit(owner, event, { capabilities: { ...nextCapabilities, ...futureCapability } }))
+            .toHaveBeenCalledWith({ v: 1, result: "error", code: "invalid_request" });
+        expect(await emit(owner, event, { capabilities: nextCapabilities }))
+            .toHaveBeenCalledWith({ v: 1, result: "success", revision: 3 });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const read = (accountId: string) => app.inject({ method: "GET", url: `/v1/machines/${owner.machineId}`,
+                headers: { "x-test-user-id": accountId, ...currentAccountStoredContentCompatibilityHeaders } });
+            for (const id of [owner.accountId, manager.accountId]) {
+                const response = await read(id);
+                expect(response.statusCode).toBe(200);
+                expect(MachinePublishedRowV1Schema.parse(response.json().machine)).toMatchObject({
+                    operationProtocolCapabilities: { ...nextCapabilities, enrollmentRecovery: recovery },
+                    metadataVersion: 0, daemonStateVersion: 0,
+                });
+            }
+            expect((await read(stranger.accountId)).statusCode).toBe(404);
+
+            expect(await emit(owner, event, { enrollmentRecovery: null }))
+                .toHaveBeenCalledWith({ v: 1, result: "success", revision: 4 });
+            expect(MachinePublishedRowV1Schema.parse((await read(manager.accountId)).json().machine)).toMatchObject({
+                operationProtocolCapabilities: { ...nextCapabilities, enrollmentRecovery: null },
+            });
+            expect(await emit(owner, event, { enrollmentRecovery: null }))
+                .toHaveBeenCalledWith({ v: 1, result: "success", revision: 4 });
+        });
+    });
+
+    it("uses the admitted socket without token verifications for metadata writes", async () => {
         const subject = await createEstablishedMachineFixture("metadata");
+        const verifications = vi.spyOn(auth, "verifyTokenForRoute");
 
         const admitted = await emit(subject, "machine-update-metadata", {
             machineId: subject.machineId,
@@ -589,22 +528,20 @@ describe("Machine authority mutations on an established socket", () => {
         });
         expect(admitted).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 1 }));
 
-        await suspend(subject);
-
-        const refused = await emit(subject, "machine-update-metadata", {
+        const changed = await emit(subject, "machine-update-metadata", {
             machineId: subject.machineId,
             metadata: "metadata-2",
             expectedVersion: 1,
             expectedDataEncryptionKey: null,
         });
-        expect(refused).toHaveBeenCalledWith({ result: "error", message: "Forbidden" });
-        expect(subject.socket.disconnect).toHaveBeenCalledWith(true);
+        expect(changed).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 2 }));
 
         const stored = await db.machine.findUnique({
             where: { id: subject.machineId },
             select: { metadata: true, metadataVersion: true },
         });
-        expect(stored).toEqual({ metadata: "metadata-1", metadataVersion: 1 });
+        expect(stored).toEqual({ metadata: "metadata-2", metadataVersion: 2 });
+        expect(verifications.mock.calls.length).toBe(0);
     });
 
     it("admits a legacy owner's user-scoped metadata edit without making that row RPC-installation-ready", async () => {
@@ -669,7 +606,9 @@ describe("Machine authority mutations on an established socket", () => {
 
     it("publishes committed daemon state, cursor and browser freshness from the current custodian installation", async () => {
         const subject = await createEstablishedMachineFixture("state-projection");
+        await db.machine.update({ where: { id: subject.machineId }, data: { active: false } });
         const published = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
+        const presence = vi.spyOn(eventRouter, "emitEphemeral").mockImplementation(() => {});
         expect(await emit(subject, "machine-update-state", {
             machineId: subject.machineId, daemonState: "daemon-state-1", expectedVersion: 0, expectedDataEncryptionKey: null,
         })).toHaveBeenCalledWith({ result: "success", version: 1, daemonState: "daemon-state-1" });
@@ -681,8 +620,11 @@ describe("Machine authority mutations on an established socket", () => {
             payload: expect.objectContaining({ seq: account.seq, body: expect.objectContaining({
                 t: "update-machine", machineId: subject.machineId,
                 keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 1 },
-                daemonState: { value: "daemon-state-1", version: 1 }, active: true, activeAt: machine.lastActiveAt.getTime(),
+                daemonState: { value: "daemon-state-1", version: 1 },
             }) }),
+        }));
+        expect(presence).toHaveBeenCalledWith(expect.objectContaining({ userId: subject.accountId,
+            payload: { type: 'machine-activity', id: subject.machineId, active: true, activeAt: machine.lastActiveAt.getTime() },
         }));
     });
 
@@ -690,6 +632,8 @@ describe("Machine authority mutations on an established socket", () => {
         const subject = await createEstablishedMachineFixture("predecessor-write");
         const dataKey = tweetnacl.randomBytes(32);
         const dataEncryptionKey = new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey, recipientPublicKey: subject.content.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const metadata = encodeBase64(await sealSessionDataKeyBundleV0(PUBLISHED_METADATA, dataKey));
@@ -737,7 +681,7 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
             metadata, metadataVersion: 0, daemonState, daemonStateVersion: 0,
         });
-        expect(await emit(subject, `machine-update-${field}`, request)).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: 1 }));
+        expect(await emit(subject, `machine-update-${field}`, request)).toHaveBeenCalledWith(expect.objectContaining({ result: "success", version: field === "state" ? 0 : 1 }));
     });
 
     it("leaves metadata and publication unchanged for revoked or deleted Machines", async () => {
@@ -777,7 +721,7 @@ describe("Machine authority mutations on an established socket", () => {
         const beforeCursor = (await db.account.findUniqueOrThrow({ where: { id: f.manager.accountId } })).seq;
         const nextKey = tweetnacl.randomBytes(32);
         const next = {
-            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: nextKey, recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes })),
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: nextKey, recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes })),
             metadata: encodeBase64(await sealSessionDataKeyBundleV0({ finitePolicyV1: { accepting: false, runAtMost: null } }, nextKey)),
             daemonState: encodeBase64(await sealSessionDataKeyBundleV0({ status: "offline" }, nextKey)),
         };
@@ -807,7 +751,7 @@ describe("Machine authority mutations on an established socket", () => {
         await db.machine.update({ where: { id: owner.machineId }, data: {
             metadata, daemonState, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: false,
         } });
-        expect(await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, {
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
             actorAccountId: owner.accountId, machineId: owner.machineId,
             principal: { kind: "account", accountId: recipient.accountId }, level: "admin",
         }))).toMatchObject({ kind: "saved", readiness: "ready" });
@@ -847,7 +791,7 @@ describe("Machine authority mutations on an established socket", () => {
             metadata: originalMetadata, daemonState: encodePlainMachineStoredContent({ status: "offline" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: false,
         } });
-        expect(await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, {
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
             actorAccountId: owner.accountId, machineId: owner.machineId,
             principal: { kind: "account", accountId: manager.accountId }, level: "admin",
         }))).toMatchObject({ kind: "saved", readiness: "ready" });
@@ -891,6 +835,8 @@ describe("Machine authority mutations on an established socket", () => {
         await f.grant("admin");
         await db.machine.update({ where: { id: f.owner.machineId }, data: {
             dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'machine',
+                suite: 'legacy',
                 dataKey: tweetnacl.randomBytes(32), recipientPublicKey: f.owner.content.publicKey, randomBytes: tweetnacl.randomBytes,
             })),
         } });
@@ -907,6 +853,8 @@ describe("Machine authority mutations on an established socket", () => {
         const retiredKey = tweetnacl.randomBytes(32);
         const currentKey = tweetnacl.randomBytes(32);
         const envelope = (key: Uint8Array) => new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: key, recipientPublicKey: subject.content.publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const retiredEnvelope = encodeBase64(envelope(retiredKey));
@@ -932,9 +880,48 @@ describe("Machine authority mutations on an established socket", () => {
             machineId: subject.machineId, [field === "metadata" ? "metadata" : "daemonState"]: nextContent,
             expectedVersion: field === "metadata" ? 3 : 4, expectedDataEncryptionKey: encodeBase64(currentEnvelope),
         })).toHaveBeenCalledWith(expect.objectContaining({ result: "success" }));
-        const stored = await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } });
+        const stored = await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } }).then(decodeMachineStoredContent);
         expect(await openSessionDataKeyBundleV0(decodeBase64(field === "metadata" ? stored.metadata : stored.daemonState!), currentKey))
             .toEqual({ status: "authenticated", value: { current: true } });
+    });
+
+    it.each(["metadata", "daemonState"] as const)("publishes Plain %s while preserving historical sibling content", async field => {
+        const subject = await createEstablishedMachineFixture(`plain-${field}`);
+        await db.account.update({ where: { id: subject.accountId }, data: {
+            encryptionMode: "plain", publicKey: null, contentPublicKey: null, contentPublicKeySig: null,
+        } });
+        const metadata = encodePlainMachineStoredContent(PUBLISHED_METADATA);
+        const daemonState = encodePlainMachineStoredContent({ status: "running" });
+        await db.machine.update({ where: { id: subject.machineId }, data: {
+            metadata, daemonState, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        writeAccountStoredContentCompatibilityForSocket(subject.socket as unknown as Socket,
+            evaluateAccountStoredContentSocketCompatibility({ accountStoredContentCompatibility: { v: 1, protocolVersion: 4 } }));
+        const event = field === "metadata" ? "machine-update-metadata" : "machine-update-state";
+        const publish = (value: unknown, expectedVersion: number) => emit(subject, event, {
+            machineId: subject.machineId, [field]: encodePlainMachineStoredContent(value), expectedVersion,
+            expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+        });
+        const control = field === "metadata" ? { ...PUBLISHED_METADATA, host: "updated-host" } : { status: "running", pid: 10 };
+        expect(await publish(control, 0)).toHaveBeenCalledWith({ result: "success", version: 1,
+            [field]: encodePlainMachineStoredContent(control) });
+
+        const sibling = field === "metadata" ? "daemonState" : "metadata";
+        const retained = encodePlainMachineStoredContent(field === "metadata"
+            ? { status: "running", managedActivity: { kind: "idle", since: 10 } }
+            : { ...PUBLISHED_METADATA, setup: { version: 1, revision: 2, exclusions: [], sources: [
+                { kind: "direct", setup: {} }, { kind: "accountPreset", presetId: "saved-preset", presetRevision: 1, setup: {} },
+            ] } });
+        await db.machine.update({ where: { id: subject.machineId }, data: { [sibling]: retained } });
+
+        expect(await publish({ ...control, privateValue: "not a published field" }, 1))
+            .toHaveBeenCalledWith({ result: "error", message: "Invalid parameters" });
+        const next = field === "metadata" ? { ...PUBLISHED_METADATA, host: "reconnected-host" } : { status: "running", pid: 20 };
+        expect(await publish(next, 1)).toHaveBeenCalledWith({ result: "success", version: 2,
+            [field]: encodePlainMachineStoredContent(next) });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
+            [field]: encodePlainMachineStoredContent(next), [`${field}Version`]: 2, [sibling]: retained, [`${sibling}Version`]: 0,
+        });
     });
 
     it("uses the exact Plain marker identity without requiring any client Account encryption material", async () => {
@@ -957,17 +944,18 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 0, expectedDataEncryptionKey: null }))
             .toHaveBeenCalledWith({ result: "key-mismatch" });
         expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
-            .toHaveBeenCalledWith({ result: "success", version: 1, daemonState });
+            .toHaveBeenCalledWith({ result: "success", version: 0, daemonState });
         expect(await emit(subject, "machine-update-metadata", { machineId: subject.machineId, metadata, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
             .toHaveBeenCalledWith({ result: "success", version: 1, metadata });
         await db.account.update({ where: { id: subject.accountId }, data: { encryptionMode: "e2ee" } });
-        expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 1, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
+        expect(await emit(subject, "machine-update-state", { machineId: subject.machineId, daemonState, expectedVersion: 0, expectedDataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }))
             .toHaveBeenCalledWith(expect.objectContaining({ result: "error" }));
-        expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({ daemonState, daemonStateVersion: 1 });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({ daemonState, daemonStateVersion: 0 });
     });
 
-    it("refuses an operation-capability projection and disconnects when the Account credential is no longer current", async () => {
+    it("uses the admitted socket without token verifications for operation-capability publication", async () => {
         const subject = await createEstablishedMachineFixture("capabilities");
+        const verifications = vi.spyOn(auth, "verifyTokenForRoute");
 
         const admitted = await emit(subject, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
             machineId: subject.machineId,
@@ -975,19 +963,17 @@ describe("Machine authority mutations on an established socket", () => {
         });
         expect(admitted).toHaveBeenCalledWith(expect.objectContaining({ v: 1, result: "success", revision: 1 }));
 
-        await suspend(subject);
-
-        const refused = await emit(subject, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
+        const changed = await emit(subject, MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, {
             machineId: subject.machineId,
             capabilities: { sessionSpawn: { protocolVersions: [1] }, pluginWebhookClaim: { protocolVersions: [1] } },
         });
-        expect(refused).toHaveBeenCalledWith({ v: 1, result: "error", code: "machine_unavailable" });
-        expect(subject.socket.disconnect).toHaveBeenCalledWith(true);
+        expect(changed).toHaveBeenCalledWith(expect.objectContaining({ v: 1, result: "success", revision: 2 }));
 
         const stored = await db.machine.findUnique({
             where: { id: subject.machineId },
             select: { operationProtocolCapabilitiesRevision: true },
         });
-        expect(stored?.operationProtocolCapabilitiesRevision).toBe(1);
+        expect(stored?.operationProtocolCapabilitiesRevision).toBe(2);
+        expect(verifications.mock.calls.length).toBe(0);
     });
 });

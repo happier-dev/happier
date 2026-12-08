@@ -1,5 +1,5 @@
-import { act, cloneElement, Fragment, StrictMode, isValidElement, useLayoutEffect, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
-import { Pressable, Text as NativeText, View } from 'react-native';
+import { act, cloneElement, Fragment, StrictMode, isValidElement, useLayoutEffect, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
+import { Pressable, Text as NativeText, TextInput, View } from 'react-native';
 
 import {
   PluginUiSemanticRoleSchema,
@@ -14,11 +14,17 @@ import type {
   PluginUiSemanticTarget,
 } from '@happier-dev/plugin-sdk/testing';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
+import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
 import type { HappierFocusable } from '../presentation/portableTypes.js';
 import type { PluginUiEphemeralSharedScope } from '../hostApi/ephemeralSharedScope.public.js';
 import type { FindSurfaceRegistrationHost } from '../presentation/find/useFindSurfaceRegistration.js';
+import type { HappierChangedFilesReviewRequest } from '../presentation/content/ChangedFilesReview.js';
 
 import { Text } from '../components/Text.js';
+import type { WorkerUpdateCardProps } from '../components/WorkerUpdateCard.js';
+import type { AnchoredDiscussionThreadProps } from '../components/AnchoredDiscussionThread.js';
+import { createPluginUiActionBindingPresentation, type PluginUiActionBindingCommit } from '../presentationHost/actionBindingPresentation.js';
 import {
   PluginUiPresentationHostProviderInternal,
   type PluginUiDetailsPaneHost,
@@ -42,6 +48,8 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    * host renders only the trigger.
    */
   overlays?: boolean;
+  /** Explicit host gesture boundary shared with the SDK Action-control test host. */
+  actionBindings?: Readonly<{ commit: PluginUiActionBindingCommit }>;
   /** Test-environment physical focus owner used by public logical focus targets. */
   physicalFocus?: (target: HappierFocusable) => boolean;
   /**
@@ -52,6 +60,34 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    * `fallback`, as in any host that cannot present a Session.
    */
   sessions?: boolean;
+  /**
+   * Present the host-backed work primitives the way a same-realm Happier host does, as semantic stand-ins: a
+   * `WorkerUpdateCard` becomes a `group` named "Run report <runId>", and an `AnchoredDiscussionThread` a `group`
+   * named "Comments on <entryId>" (", internal" for an Internal thread, ", read only" without a composer) holding a
+   * "Comment" text box and a "Send" button (which reports a committed comment through `onPosted`) unless read only. The host's real card and Discussion are app composition and never run
+   * here. Omitted, both render the author's `fallback`.
+   */
+  hostWork?: boolean;
+  /**
+   * The host's Viewed owner for a pull request (`useScmFileViewed`): the source a same-realm host would join for
+   * this request. Omitted, the surface has no Viewed source, as in a host without one.
+   */
+  scmFileViewed?: (request: ScmFileViewedRequest) => ScmFileViewedSource | null;
+  scmIncludeCoAuthoredBy?: boolean;
+  /**
+   * The host's collaboration people directory (`useHostPeopleDirectory`), called as the same-realm hook would be.
+   * Omitted, the surface has none, as in a host without one.
+   */
+  peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
+  /**
+   * Present `ChangedFilesReview` the way a same-realm host does, as a semantic stand-in: a `group` named by its
+   * label listing every file, each an "Open <path>" button that reads that one file through `loadDiff` and shows
+   * its diff (or its reason). The host's real review (index, tree/list, prefetch window) is app composition and
+   * never runs here. Omitted, the component renders its author fallback (the paths only).
+   */
+  changedFilesReview?: boolean;
+  /** Observe the actual host request when the semantic changed-files review is enabled. */
+  observeChangedFilesReview?: (request: HappierChangedFilesReviewRequest) => void;
   /** Optional host-owned scope shared by the artifact mounts under test. */
   ephemeralSharedScope?: PluginUiEphemeralSharedScope;
   /** Existing host Find registration boundary; the fixture supplies no parallel registry. */
@@ -67,7 +103,8 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
   /**
    * Mount the surface as the host mounts a session tab: under the pane header the host draws for it. What the
    * surface's `PaneHeaderContent` publishes then renders in a host header OUTSIDE the surface's React tree — a
-   * `group` named "Pane header" with the live line and the actions. Omitted, the surface has no pane header.
+   * `group` named "Pane header" with the widget-frame caption, the live line and the actions. Omitted, the surface has
+   * no pane header.
    */
   paneHeader?: boolean;
   targetedSurfaces?: Readonly<{
@@ -80,7 +117,7 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
      * still runs first; this only lets a source-side test component exercise
      * target-provided React context such as mutation completion.
      */
-    renderAdmittedContent?: (input: Readonly<{ content: ReactNode }>) => ReactNode;
+    renderAdmittedContent?: (input: Readonly<{ content: ReactNode; launchInput: PluginUiTargetedSurfacePresentation['input'] }>) => ReactNode;
   }>;
 }>;
 
@@ -101,6 +138,81 @@ function renderSemanticSessionPart(input: PluginUiSessionPartPresentation): Reac
   );
 }
 
+function renderSemanticWorkerUpdateCard(input: WorkerUpdateCardProps): ReactNode {
+  return <View role="group" aria-label={`Run report ${input.run.runId}`}><Text value="Run report" /></View>;
+}
+
+function renderSemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadProps, 'fallback'>): ReactNode {
+  return <SemanticAnchoredDiscussionThread {...input} />;
+}
+
+function SemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadProps, 'fallback'>): ReactElement {
+  const [draft, setDraft] = useState('');
+  // The host's footer choice on an item with an external side: Internal | the source, opening on the source.
+  const [mode, setMode] = useState<'internal' | 'external'>('external');
+  const external = mode === 'external' ? input.externalComment : undefined;
+  const name = `Comments on ${input.anchor.entryId}${input.audience === 'internal' && !external ? ', internal' : ''}${input.readOnly ? ', read only' : ''}`;
+  const sendLabel = external?.sendLabel ?? 'Send';
+  return (
+    <View role="group" aria-label={name}>
+      {input.readOnly ? null : <>
+        <TextInput aria-label="Comment" placeholder={external?.placeholder} value={draft} onChangeText={setDraft} />
+        {input.externalComment === undefined ? null : (
+          <View role="radiogroup" aria-label="Where this comment goes">
+            {(['internal', 'external'] as const).map((option) => (
+              <Pressable key={option} role="radio" aria-checked={mode === option}
+                aria-label={option === 'internal' ? 'Internal' : input.sourceName ?? 'Public'} onPress={() => setMode(option)}>
+                <NativeText>{option === 'internal' ? 'Internal' : input.sourceName ?? 'Public'}</NativeText>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        <Pressable role="button" aria-label={sendLabel} disabled={external?.disabled || external?.pending} onPress={() => {
+          if (external) {
+            void external.onSend(draft).then(sent => { if (sent) setDraft(''); });
+          } else {
+            setDraft('');
+            input.onPosted?.();
+          }
+        }}><NativeText>{sendLabel}</NativeText></Pressable>
+        {external?.unavailableReason ? <NativeText>{external.unavailableReason}</NativeText> : null}
+      </>}
+    </View>
+  );
+}
+
+function SemanticChangedFile(props: Readonly<{ request: HappierChangedFilesReviewRequest; path: string }>) {
+  const [shown, setShown] = useState<string | null>(null);
+  const focused = props.request.focusPath === props.path;
+  // The host's review opens a focused file; the stand-in reads it the same way a press does.
+  useLayoutEffect(() => { if (focused) open(); }, [focused]);
+  function open() {
+    void props.request.loadDiff(props.path, new AbortController().signal).then((diff) => {
+      setShown(diff.state === 'unavailable' ? diff.reason
+        : diff.state === 'truncated' ? `${diff.unifiedDiff}\n${diff.reason}` : diff.unifiedDiff);
+    });
+  }
+  return (
+    <View>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Open ${props.path}`} onPress={open}>
+        <NativeText>{props.path}</NativeText>
+      </Pressable>
+      {shown === null ? null : <NativeText testID={`changed-file-diff:${props.path}`}>{shown}</NativeText>}
+    </View>
+  );
+}
+
+function SemanticChangedFilesReview(props: Readonly<{ request: HappierChangedFilesReviewRequest }>) {
+  const { request } = props;
+  return (
+    <View role="group" aria-label={request.label}>
+      {request.leadingContent}
+      {request.files.map((file) => <SemanticChangedFile key={file.path} request={request} path={file.path} />)}
+      {request.trailingContent}
+    </View>
+  );
+}
+
 function createSemanticPresentationHost(input: Readonly<{
   options: PluginUiRnwSemanticSurfaceAdapterOptions;
   readCurrentContext(): RenderContext;
@@ -108,8 +220,27 @@ function createSemanticPresentationHost(input: Readonly<{
   paneHeader?: PluginUiPaneHeaderHost;
 }>): PluginUiPresentationHost {
   return Object.freeze({
+    ...(input.options.actionBindings === undefined ? {} : createPluginUiActionBindingPresentation(input.options.actionBindings.commit)),
     ...(input.options.find === undefined ? {} : { find: input.options.find }),
-    ...(input.detailsPane === undefined ? {} : { detailsPane: input.detailsPane }),
+    ...(input.options.scmFileViewed === undefined ? {} : { useScmFileViewed: input.options.scmFileViewed }),
+    ...(input.options.scmIncludeCoAuthoredBy === undefined ? {} : {
+      useScmIncludeCoAuthoredBy: () => input.options.scmIncludeCoAuthoredBy === true,
+    }),
+    ...(input.options.peopleDirectory === undefined ? {} : { usePeopleDirectory: input.options.peopleDirectory }),
+    ...(input.options.changedFilesReview === true ? { renderChangedFilesReview: (request: HappierChangedFilesReviewRequest) => {
+      input.options.observeChangedFilesReview?.(request);
+      return <SemanticChangedFilesReview request={request} />;
+    } } : {}),
+    ...(input.detailsPane === undefined ? {} : {
+      detailsPane: input.detailsPane,
+      // The host's shared Open as page control, as a plain host-drawn button the test presses by name.
+      renderDetailsPaneOpenAsPageButton: (button: Readonly<{ onPress: () => unknown; disabled?: boolean; accessibilityLabel?: string }>) => (
+        <Pressable accessibilityRole="button" accessibilityLabel={button.accessibilityLabel ?? 'Open as page'}
+          disabled={button.disabled === true} onPress={() => { void button.onPress(); }}>
+          <NativeText>Open as page</NativeText>
+        </Pressable>
+      ),
+    }),
     ...(input.paneHeader === undefined ? {} : { paneHeader: input.paneHeader }),
     ...(input.options.physicalFocus === undefined
       ? {}
@@ -120,11 +251,18 @@ function createSemanticPresentationHost(input: Readonly<{
     renderCodeBlock: () => null,
     renderPopover: input.options.overlays === true
       ? (popover: Parameters<PluginUiPresentationHost['renderPopover']>[0]) => (popover.open
-        ? popover.content({ requestClose: () => popover.onRequestClose(), maxHeight: 10_000 })
+        ? popover.content({ requestClose: () => popover.onRequestClose(), maxHeight: 10_000,
+            ...(input.options.actionBindings === undefined ? {} : { commitActionBinding: input.options.actionBindings.commit }),
+          })
         : null)
       : () => null,
-    renderIcon: () => null,
+    // A glyph draws nothing here; one its author named keeps that name, so a test can find which mark was chosen.
+    renderIcon: (icon: Readonly<{ testID?: string }>) => icon.testID === undefined ? null : <View testID={icon.testID} />,
     ...(input.options.sessions === true ? { renderSessionPart: renderSemanticSessionPart } : {}),
+    ...(input.options.hostWork === true ? {
+      renderWorkerUpdateCard: renderSemanticWorkerUpdateCard,
+      renderAnchoredDiscussionThread: renderSemanticAnchoredDiscussionThread,
+    } : {}),
     renderTargetedSurface(presentation: PluginUiTargetedSurfacePresentation) {
       const context = input.readCurrentContext();
       const targetedSurfaces = input.options.targetedSurfaces;
@@ -143,7 +281,7 @@ function createSemanticPresentationHost(input: Readonly<{
       const content = <Text value={admission.content.text} />;
       return (
         <Fragment key={admission.key}>
-          {targetedSurfaces.renderAdmittedContent?.({ content }) ?? content}
+          {targetedSurfaces.renderAdmittedContent?.({ content, launchInput: presentation.input }) ?? content}
         </Fragment>
       );
     },
@@ -226,10 +364,18 @@ function createSemanticPaneHeader(): Readonly<{ binding: PluginUiPaneHeaderHost;
     const input = useSyncExternalStore(subscribe, read, read);
     if (input === null) return null;
     return (
-      <View role="group" aria-label="Pane header">
-        {input.line === null ? null : <NativeText>{input.line.map((part) => typeof part === 'string' ? part : part.text).join(' · ')}</NativeText>}
-        {input.actions}
-      </View>
+      <>
+        <View role="group" aria-label="Pane header">
+          {input.caption == null ? null : <NativeText>{input.caption}</NativeText>}
+          {input.line === null ? null : <NativeText>{input.line.map((part) => typeof part === 'string' ? part : part.text).join(' · ')}</NativeText>}
+          {input.actions}
+        </View>
+        {input.open == null || input.caption == null ? null : (
+          <NativeText role="link" aria-label={`${input.openAttention ? `${input.openAttention} · ` : ''}Open ${input.caption}`} onPress={input.open}>
+            {input.openAttention ? `${input.openAttention} · ` : ''}Open {input.caption}
+          </NativeText>
+        )}
+      </>
     );
   }
   return {
@@ -476,7 +622,9 @@ async function mountRnw(element: ReactNode): Promise<SemanticRnwMount> {
     container,
     async render(next) {
       if (unmounted) throw new Error('The Plugin UI semantic surface is no longer current.');
-      await act(async () => { mountedRoot.render(next); });
+      // Publishing context is synchronous. Separate async act scopes overlap
+      // when host publications arrive together and strand later React updates.
+      act(() => { mountedRoot.render(next); });
     },
     unmount() {
       if (unmounted) return;
@@ -508,10 +656,16 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
         : createSemanticDetailsPane(options.detailsPane);
       const paneHeader = options.paneHeader === true ? createSemanticPaneHeader() : undefined;
       const presentationHost = options.targetedSurfaces === undefined
+        && options.scmFileViewed === undefined
+        && options.scmIncludeCoAuthoredBy === undefined
+        && options.peopleDirectory === undefined
+        && options.changedFilesReview !== true
         && options.find === undefined
         && options.physicalFocus === undefined
+        && options.actionBindings === undefined
         && options.overlays !== true
         && options.sessions !== true
+        && options.hostWork !== true
         && detailsPane === undefined
         && paneHeader === undefined
         ? undefined

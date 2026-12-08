@@ -1,21 +1,30 @@
 import { REVIEW_SCM_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/reviewStart';
+import { SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY } from '@happier-dev/protocol/reviews/scmPullRequestScope';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { ScmDiffSummaryModelOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmDiffSummaryReviewProvenance } from '@happier-dev/protocol';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import type { ExecutionRunIntentProfile } from '../ExecutionRunIntentProfile';
 import { buildReviewGuidanceBlock, buildStandardReviewPrompt } from '../../../reviews/prompt/buildStandardReviewPrompt';
 import { normalizeReviewOutput } from '../../../reviews/normalize/normalizeReviewOutput';
-import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
+import { createStructuredSidechainTextProjection, stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
 import { resolveReviewScmScope } from '../../../reviews/scope/resolve';
 import { readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { ScmDiffSummaryProfile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/ScmDiffSummaryProfile';
-import { readScmDiffSummaryIntent, readInitialScmDiffSummaryInputId } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
+import { readInitialScmDiffSummaryInputId } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/publishSavedScmDiffSummaryTurn';
+import { readScmDiffSummaryIntent } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/readScmDiffSummaryIntent';
 import { prepareSavedReviewWalkthroughInput, readReviewNarration } from './reviewWalkthroughTurn';
 import { scmDiffSummaryResultStore } from '../../tasks/scmDiffSummary/results/resultStore';
 import { readRetainedReviewFindings } from '../../../reviews/normalize/readRetainedReviewFindings';
 import { presentScmDiffSummaryModelContext } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/presentScmDiffSummaryModelContext';
+import { readExecutionRunErrorCode } from '@/agent/runtime/bridges/executionRun/errors';
+import { bindScmExecutionRunProfileAccountScope } from '@/agent/runtime/bridges/executionRun/profileStart';
+import { buildNativeReviewOutputSchema } from '../../../reviews/normalize/nativeReviewOutputSchema';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 function requestsWalkthrough(input: unknown) {
   const outputs = readScmDiffSummaryIntent(input).outputs;
@@ -28,42 +37,73 @@ function readIntentInputRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 
-export const ReviewProfile: ExecutionRunIntentProfile = {
+const REVIEW_OUTPUT_KEYS = [
+  'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
+  'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits',
+  ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
+];
+
+export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfileAccountScope({
   intent: 'review',
   supportsDetached: true,
   transcriptMaterialization: 'full',
   emitFinalSidechainMessageWhenStreamed: true,
+  buildNativeOutputSchema: ({ intentInput }) => readReviewNarration(intentInput)
+    ? undefined : buildNativeReviewOutputSchema(intentInput),
   prepareStartParams: async ({ request, cwd, sessionId, contextWindowTokens, resolveReviewScmScope: resolveScope = resolveReviewScmScope }) => {
     const existing = readIntentInputRecord(request.intentInput);
     delete existing.scmContextWindowTokens;
+    delete existing.scmMaxInputUnicodeCharacters;
+    delete existing.scmAnalysisPrompt;
     delete existing.reviewNarration;
     delete existing.comparison;
     delete existing.metadata;
     delete existing.resultGenerator;
     delete existing.resultBaseRevision;
-    const scmReviewScope = await resolveScope({
-      cwd,
-      intentInput: existing,
-    });
     // The comparison identity is the sole caller selector; reread its machine evidence.
-    const captured = typeof existing.comparisonId === 'string'
+    let captured = typeof existing.comparisonId === 'string'
       ? await readCapturedScmComparison({ cwd, comparisonId: existing.comparisonId, ...(sessionId ? { sessionId } : {}) }) : null;
+    const scmReviewScope = await resolveScope({ cwd,
+      intentInput: { ...existing, ...(captured ? { comparison: captured.comparison } : {}) } });
+    if (!captured && scmReviewScope.comparison) {
+      captured = await readCapturedScmComparison({ cwd, comparisonId: scmReviewScope.comparison.id, ...(sessionId ? { sessionId } : {}) });
+    }
+    if (scmReviewScope.status === 'unsupported'
+      && (existing.comparisonId !== undefined || existing[SCM_PULL_REQUEST_REVIEW_SCOPE_INPUT_KEY] !== undefined
+        || existing.selectedPaths !== undefined || existing.selectedFiles !== undefined)) {
+      const diagnostic = scmReviewScope.diagnostics[0];
+      throw Object.assign(new Error(diagnostic?.message ?? 'The selected review scope is unavailable.'), {
+        code: diagnostic?.code ?? 'scm_status_unavailable',
+      });
+    }
+    const selectedPaths = new Set(scmReviewScope.selectedPaths);
+    const comparison = captured ? { ...captured.comparison, inventory: { ...captured.comparison.inventory,
+      files: captured.comparison.inventory.files.filter(file => selectedPaths.has(file.path)) } } : undefined;
     if (requestsWalkthrough(existing) && !captured) throw new Error('Review narration requires a captured comparison');
     const analysis = requestsWalkthrough(existing) && captured ? await ScmDiffSummaryProfile.prepareStartParams!({ cwd, sessionId,
+      contextWindowTokens, capturedScmComparison: captured,
       request: { ...request, intent: 'scm_diff_summary', intentInput: {
         cwd, source: captured.comparison.source, comparisonId: captured.comparison.id, outputs: ['walkthrough'],
-        cachePolicy: { mode: 'bypass' },
       } } }) : null;
     return {
       intentInput: {
         ...existing,
-        ...(captured ? { comparisonId: captured.comparison.id, comparison: captured.comparison,
+        ...(captured ? { comparisonId: captured.comparison.id,
           metadata: captured.metadata, cwd, source: captured.comparison.source } : {}),
         ...(analysis ? readScmDiffSummaryIntent(analysis.intentInput) : {}),
+        ...(comparison ? { comparison } : {}),
         ...(contextWindowTokens ? { scmContextWindowTokens: contextWindowTokens } : {}),
         [REVIEW_SCM_SCOPE_INPUT_KEY]: scmReviewScope,
       },
     };
+  },
+  finalizeStartParams: async ({ request, maxInputUnicodeCharacters, resolveMaxInputUnicodeCharacters }) => {
+    if (!requestsWalkthrough(request.intentInput)) return undefined;
+    maxInputUnicodeCharacters ??= await resolveMaxInputUnicodeCharacters?.();
+    const { scmAnalysisPrompt: _preparedPrompt, scmAnalysis: _earlyAnalysis,
+      scmMaxInputUnicodeCharacters: _oldCapacity, ...input } = readIntentInputRecord(request.intentInput);
+    return { instructions: request.instructions, intentInput: { ...input,
+      ...(maxInputUnicodeCharacters !== undefined ? { scmMaxInputUnicodeCharacters: maxInputUnicodeCharacters } : {}) } };
   },
   buildPrompt: (params) => {
     if (readReviewNarration(params.intentInput)) return params.instructions;
@@ -74,8 +114,6 @@ export const ReviewProfile: ExecutionRunIntentProfile = {
   onStarted: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onStarted!(params) : null,
   onBeforeRetainedInput: (params) => requestsWalkthrough(params.start.intentInput)
     ? ScmDiffSummaryProfile.onBeforeRetainedInput!(params) : Promise.resolve(),
-  onRetainedInputAdmitted: (params) => readReviewNarration(params.start.intentInput)
-    ? ScmDiffSummaryProfile.onRetainedInputAdmitted!(params) : Promise.resolve(null),
   buildInitialInputContext: (params) => {
     const narration = readReviewNarration(params.start.intentInput);
     if (!narration) return ReviewProfile.buildPrompt({ ...params.start, instructions: '' });
@@ -111,21 +149,22 @@ export const ReviewProfile: ExecutionRunIntentProfile = {
         reviewNarration: { phase: 'writing', resultId: nextInput.intentInput.resultId,
           runId: params.start.runId, ...provenance } } };
     } catch (error) {
+      const failure = normalizeActionExecutorThrownError(error, 'review.narration.prepare');
+      const message = redactTranscriptSecrets(failure.error);
+      await ScmDiffSummaryProfile.onTerminal!({ start: params.start, status: 'failed', finishedAtMs: params.finishedAtMs,
+        diagnostic: { code: readExecutionRunErrorCode(error) ?? 'SUMMARY_FAILED',
+          message } });
       return { ...completed, toolResultMeta: { ...completed.toolResultMeta,
-        reviewNarration: { phase: 'failed', errorCode: 'review_narration_failed',
-          error: error instanceof Error ? error.message : 'Review narration preparation failed',
+        reviewNarration: { phase: 'failed', ...failure,
+          error: message,
           resultId: input.resultId, runId: params.start.runId, ...provenance } } };
     }
   },
   onTurnFailed: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTurnFailed!(params) : null,
   onTerminal: (params) => requestsWalkthrough(params.start.intentInput) ? ScmDiffSummaryProfile.onTerminal!(params) : null,
-  computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, [
-    'reviewOutcome', 'status', 'summary', 'overviewMarkdown', 'findings', 'answerMarkdown',
-    'updatedFindings', 'questions', 'assumptions', 'proposedComments', 'limits',
-    ...Object.keys(ScmDiffSummaryModelOutputSchema.shape),
-  ]),
-  buildInvalidOutputRepairPrompt: ({ start, rawText }) => readReviewNarration(start.intentInput)
-    ? ScmDiffSummaryProfile.buildInvalidOutputRepairPrompt!({ start, rawText }) : [
+  createSidechainStreamText: () => createStructuredSidechainTextProjection(REVIEW_OUTPUT_KEYS),
+  computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText, REVIEW_OUTPUT_KEYS),
+  buildInvalidOutputRepairPrompt: ({ rawText }) => [
     'Your previous response did not include the required final JSON object.',
     'If you have already completed the review, convert your conclusions into the required JSON now.',
     'If you have not yet inspected the workspace or gathered enough evidence, continue the review first using the available read-only tools, then return ONLY valid JSON (parsable by JSON.parse).',
@@ -142,6 +181,7 @@ export const ReviewProfile: ExecutionRunIntentProfile = {
     return [
       'review.triage',
       ...(start.retentionPolicy === 'resumable' && !readReviewNarration(start.intentInput) ? ['review.follow_up'] : []),
+      ...(ReviewRoundBindingV1Schema.safeParse(input.reviewRound).success ? [REVIEW_NEW_ROUND_ACTION_ID_V1] : []),
       ...(typeof input.comparisonId === 'string' ? ['review.walkthrough'] : []),
       ...(typeof input.resultId === 'string' ? ['review.explain_findings'] : []),
     ];
@@ -161,4 +201,4 @@ export const ReviewProfile: ExecutionRunIntentProfile = {
     }),
   // review.triage (a ReviewComment transition) and review.follow_up (a resumed run) are handled by
   // the execution-run runtime; the review's result is never rewritten by an action.
-};
+});

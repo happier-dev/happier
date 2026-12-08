@@ -6,7 +6,7 @@ import { isProfileCompatibleWithAgent } from './profileCompatibility.js';
 import { isLaunchProfileV2, type AiLaunchProfile } from './read.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
 import { LaunchProfileV2Schema } from './v2/schema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProfileRecordIdV1Schema } from './profileRecordSchemaV1.js';
 
@@ -61,11 +61,7 @@ export function mapAiLaunchProfileToListItemV1(
     name: profile.name,
     isBuiltIn: slim ? false : profile.isBuiltIn === true,
     ...(profile.description ? { description: profile.description } : {}),
-    supportedAgentIds: params.agentIds.filter((agentId) => (slim
-      ? profile.compatibilityByTargetKey[`agent:${agentId}`] !== false
-        && (Object.keys(profile.compatibilityByTargetKey).length === 0
-          || profile.compatibilityByTargetKey[`agent:${agentId}`] === true)
-      : isProfileCompatibleWithAgent(profile, agentId))),
+    supportedAgentIds: params.agentIds.filter(agentId => isProfileCompatibleWithAgent(profile, agentId)),
     requiredSecretEnvVarNames: slim ? [] : getRequiredSecretEnvVarNames(profile),
     requiredConfigEnvVarNames: slim ? [] : getRequiredConfigEnvVarNames(profile),
     ...(!slim && profile.authMode ? { authMode: profile.authMode } : {}),
@@ -78,8 +74,8 @@ export function mapAiLaunchProfileToListItemV1(
     ...(slim && profile.preferredAgentTargetKey !== undefined
       ? { preferredAgentTargetKey: profile.preferredAgentTargetKey }
       : {}),
-    ...(slim && profile.placement !== undefined ? { placement: profile.placement } : {}),
-    ...(slim && profile.checkout !== undefined ? { checkout: profile.checkout } : {}),
+    ...(profile.placement !== undefined ? { placement: profile.placement } : {}),
+    ...(profile.checkout !== undefined ? { checkout: profile.checkout } : {}),
   };
 }
 

@@ -24,10 +24,13 @@ describe('WorkBoard widget domain adapter', () => {
     const storedRef = { surface: storedSurface, instanceId: instance.id };
     const key = buildWorkBoardWidgetKeyV1(storedRef);
     await boards.apply({ kind: 'set_positions', boardId: 'b1', positionsByItemRef: { [key]: { x: 48, y: 24 } } });
+    await boards.apply({ kind: 'board_inputs', boardId: 'b1', bindings: { period: { kind: 'value', value: 'last_30_days' } } });
     const deps = { widgetAccountScope: () => callerSurface, workBoardArtifacts: boards };
     expect(await readWidgetActionSurfaceAdmissionV1(deps, storedSurface, callerContext)).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(await readWidgetActionSurfaceAdmissionV1(deps, { ...callerSurface, accountId: 'other' }, callerContext)).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
-    expect(await readWidgetActionSurfaceAdmissionV1(deps, callerSurface, callerContext)).toMatchObject({ ok: true, read: { surface: callerSurface, instances: [{ instance }] } });
+    expect(await readWidgetActionSurfaceAdmissionV1(deps, callerSurface, callerContext)).toMatchObject({ ok: true, read: {
+      surface: callerSurface, instances: [{ instance }], context: { period: { kind: 'value', value: 'last_30_days' } },
+    } });
     expect(await port.captureMove!(callerSurface, instance.id, callerContext)).toMatchObject({ expectedInstance: instance, expectedPresentation: { canvasPosition: [48, 24] } });
     expect(await port.apply(callerSurface, { kind: 'rename', instanceId: instance.id, displayName: 'From CLI' }, callerContext)).toMatchObject({
       ok: true, result: { ref: { surface: callerSurface, instanceId: instance.id }, instance: { displayName: 'From CLI' } },

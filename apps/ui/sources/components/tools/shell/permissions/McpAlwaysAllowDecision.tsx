@@ -10,6 +10,14 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { t } from '@/text';
 
 import { useMcpAlwaysAllow } from './useMcpAlwaysAllow';
+import type { McpAlwaysAllowInput } from './useMcpAlwaysAllow';
+
+/**
+ * A host that already states the decision (the timeline row's header outcome) yields to the settled line while
+ * it renders, so one decision is said once. The line's state is the request-owned receipt, so only the line
+ * knows when it shows.
+ */
+export const McpAlwaysAllowSettledLineReporter = React.createContext<((shown: boolean) => void) | null>(null);
 
 /**
  * The MCP tool card's Always allow (P8 U8.5, lab xa A): before an answer, the footer draws its own ghost
@@ -26,19 +34,39 @@ export function McpAlwaysAllowDecision(
     canWriteCatalog: boolean;
     pending: boolean;
     answerForSession(): Promise<void>;
+    followUp?: McpAlwaysAllowInput['followUp'];
+    choiceId?: string;
     renderDecision(
       decision: Readonly<{ label: string; busy: boolean; onPress: () => void }>,
     ): React.ReactNode;
   }>,
 ) {
-  const { theme } = useUnistyles();
   const always = useMcpAlwaysAllow(props);
+  return <McpAlwaysAllowDecisionView {...props} controller={always} />;
+}
+
+/** Existing settled line can consume the same controller as an offered-choice button. */
+export function McpAlwaysAllowDecisionView(props: Readonly<{
+  identity: ResolvedMcpToolIdentityV1;
+  pending: boolean;
+  controller: ReturnType<typeof useMcpAlwaysAllow>;
+  renderDecision(decision: Readonly<{ label: string; busy: boolean; onPress: () => void }>): React.ReactNode;
+}>) {
+  const { theme } = useUnistyles();
+  const always = props.controller;
   const tool = props.identity.toolTitle ?? props.identity.tool;
-  if (
-    always.status === 'saved' ||
-    always.status === 'saving' ||
-    always.status === 'save_failed'
-  ) {
+  // Native submit awaits both the answer and its follow-up. After the tool confirms
+  // approval, an in-flight submit is waiting for the catalog save.
+  const saving = always.status === 'saving' || (!props.pending && always.status === 'answering');
+  const settled = always.status === 'saved' || saving || always.status === 'save_failed';
+  const reportSettledLine = React.useContext(McpAlwaysAllowSettledLineReporter);
+  // Before paint, so the row never shows the decision twice for a frame.
+  React.useLayoutEffect(() => {
+    if (!reportSettledLine || !settled) return;
+    reportSettledLine(true);
+    return () => reportSettledLine(false);
+  }, [reportSettledLine, settled]);
+  if (settled) {
     const failed = always.status === 'save_failed';
     return (
       <View testID="permission-footer.always-allow-settled" style={styles.line}>
@@ -58,7 +86,7 @@ export function McpAlwaysAllowDecision(
           {` · ${
             failed
               ? t('capabilities.session.toolAsk.couldntSave')
-              : always.status === 'saving'
+              : saving
                 ? t('capabilities.session.ask.saving')
                 : t('capabilities.session.toolAsk.savedIn', {
                     server: props.identity.serverTitle,
@@ -71,6 +99,7 @@ export function McpAlwaysAllowDecision(
             size="meta"
             tone="strong"
             label={t('capabilities.session.ask.tryAgain')}
+            disabled={!always.available}
             onPress={() => {
               void always.retrySave();
             }}

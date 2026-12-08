@@ -1,7 +1,9 @@
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { ReviewRoundBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import {
     defineProtocolArray,
+    defineProtocolJsonValue,
     defineProtocolLiteral,
     defineProtocolNumber,
     defineProtocolObject,
@@ -17,10 +19,12 @@ import {
     TriageTextV1ProtocolSchema,
 } from './identity.js';
 import { TriageConfiguredSourceInstanceV1Schema } from './instances.js';
+import { TriageDetailPanelScrollOwnerV1Schema } from './descriptor.js';
 import {
     TriageSourceEntrySnapshotV1Schema,
     TriageSourceViewerFactsV1Schema,
 } from './observations.js';
+import { TriageReviewSkipV1Schema } from './reviewSkip.js';
 
 /**
  * One retained Triage entry-to-Session link. A link whose generic Session
@@ -37,6 +41,15 @@ export const TriageLinkedSessionProjectionV1Schema = defineProtocolObject({
 export type TriageLinkedSessionProjectionV1 = ReturnType<
     typeof TriageLinkedSessionProjectionV1Schema.parse
 >;
+
+/**
+ * The exact Review and round the entry's latest pull-request review start
+ * admitted, read from the canonical fan-out receipt and recorded by Triage.
+ * Absent means no start was admitted through Triage; a consumer never infers
+ * one from a linked Session, a title or a timestamp.
+ */
+export const TriageAdmittedReviewV1Schema = ReviewRoundBindingV1ProtocolSchema;
+export type TriageAdmittedReviewV1 = ReturnType<typeof TriageAdmittedReviewV1Schema.parse>;
 
 /**
  * The mounted detail input: the exact configured instance, the host-applied
@@ -68,6 +81,8 @@ export type TriageLinkedSessionProjectionV1 = ReturnType<
 export const TriageDetailSurfaceInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
     instance: TriageConfiguredSourceInstanceV1Schema,
+    /** Transient exact-read presentation; only the source interprets its contents. */
+    detailData: defineProtocolJsonValue().optional(),
     observation: defineProtocolObject({
         entryRef: TriageEntryRefV1Schema,
         observedAtMs: defineProtocolNumber({ integer: true }),
@@ -80,6 +95,10 @@ export const TriageDetailSurfaceInputV1Schema = defineProtocolObject({
     linkedSessions: defineProtocolArray(TriageLinkedSessionProjectionV1Schema, {
         maxItems: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1,
     }),
+    /** Outside the closed linked-Session item so a source pinned to an older copy stays renderable. */
+    admittedReview: TriageAdmittedReviewV1Schema.optional(),
+    /** The entry's latest skipped Review, present only while it judged the observed head. */
+    reviewSkip: TriageReviewSkipV1Schema.optional(),
     /**
      * The one detail tab the target asks the source to render as a panel
      * (r0.42): a shared tab id or one of the source's own declared tab ids.
@@ -87,6 +106,8 @@ export const TriageDetailSurfaceInputV1Schema = defineProtocolObject({
      * receives it.
      */
     panel: TriageIdentifierV1ProtocolSchema.optional(),
+    /** The selected source tab's presentation declaration; omission keeps frame scrolling. */
+    panelScrollOwner: TriageDetailPanelScrollOwnerV1Schema.optional(),
     linkedSessionsHasMore: defineProtocolUnion([
         defineProtocolLiteral(true),
         defineProtocolLiteral(false),
@@ -96,4 +117,4 @@ export type TriageDetailSurfaceInputV1 = ReturnType<
     typeof TriageDetailSurfaceInputV1Schema.parse
 >;
 export const TriageDetailSurfaceInputV1JsonSchema: PluginJsonSchema =
-    TriageDetailSurfaceInputV1Schema.jsonSchema;
+    /* @__PURE__ */ (() => TriageDetailSurfaceInputV1Schema.jsonSchema)();

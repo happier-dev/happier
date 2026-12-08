@@ -4,12 +4,13 @@ import {
   createWebPcmCapture,
   type WebPcmCaptureError,
 } from '@/voice/runtime/input/WebPcmCapture.web';
-import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import type { MicSession } from '@/voice/runtime/mic/MicSession';
 
 export type WebDaemonSpeechPcmCaptureOptions = Readonly<{
   micSession: MicSession;
   capturePurpose?: 'dictation' | 'conversation';
+  sampleRate?: number;
   onAudioStarted: () => void;
   onChunk: (pcm16Bytes: Uint8Array) => Promise<void>;
   onError?: (error: ReturnType<typeof createVoiceMachineError>) => void;
@@ -31,6 +32,8 @@ const FRAME_MS = 20;
 
 function mapCaptureError(error: WebPcmCaptureError): string {
   switch (error) {
+    case 'audio_user_gesture_required':
+      return error;
     case 'pcm_capture_backpressure':
       return 'daemon_streaming_stt_pcm_backpressure';
     case 'pcm_capture_chunk_failed':
@@ -60,7 +63,7 @@ export function createWebDaemonSpeechPcmCapture(
   return createWebPcmCapture({
     mic: options.micSession,
     format: {
-      sampleRate: VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz,
+      sampleRate: options.sampleRate ?? VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.sampleRateHz,
       channels: VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT.channelCount,
       encoding: 'pcm16le',
     },
@@ -77,10 +80,10 @@ export function createWebDaemonSpeechPcmCapture(
       }
       await options.onChunk(bytes);
     },
-    onError(error) {
-      options.onError?.(createVoiceMachineError({
-        kind: 'provider_error',
-        reason: mapCaptureError(error),
+    onError(error, cause) {
+      const reason = mapCaptureError(error);
+      options.onError?.(classifyVoiceMachineError(cause ?? { code: reason }, {
+        reason,
       }));
     },
   });

@@ -12,6 +12,24 @@ afterEach(() => {
 const credentials: AuthCredentials = { token: 'test-token', secret: 'test-secret' };
 
 describe('apiUsage v2 analytics query', () => {
+    it('queries All personal usage without inventing an epoch start', async () => {
+        const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+        await upsertAndActivateServer({ serverUrl: 'https://api.example.test' });
+        const reads: unknown[] = [];
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (String(input).includes('/v2/usage/query')) reads.push(JSON.parse(String(init?.body)));
+            return Response.json({ v: 1, totals: { eventCount: 0,
+                tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } } });
+        });
+        const { getUsageForPeriod } = await import('./apiUsage');
+        await getUsageForPeriod(credentials, 'all');
+        expect(reads).toHaveLength(1);
+        const request = UsageAnalyticsQueryRequestSchema.parse(reads[0]);
+        expect(request.dateRange?.endMs).toEqual(expect.any(Number));
+        expect(request.dateRange).not.toHaveProperty('startMs');
+    });
+
     it('admits analytics once at HTTP and still refuses malformed responses', async () => {
         const { queryUsageAnalytics } = await import('./apiUsage');
         const { UsageAnalyticsQueryResponseSchema } = await import('@happier-dev/protocol/usage/usageAnalyticsContracts');
@@ -33,6 +51,31 @@ describe('apiUsage v2 analytics query', () => {
         await expect(queryUsageAnalytics(credentials, UsageAnalyticsQueryRequestSchema.parse({}), {
             request: async () => Response.json({ error: 'forbidden' }, { status: 403 }),
         })).rejects.toMatchObject({ code: 'denied', kind: 'auth', status: 403 });
+    });
+
+    it.each([
+        { body: { error: 'credential_scope_denied', details: { reason: 'environment_not_granted' } }, status: 403,
+            code: 'credential_scope_denied' },
+        { body: { error: 'present_user_required' }, status: 403, code: 'present_user_required' },
+        { body: { error: 'database_transaction_timeout', statusCode: 503 }, status: 503, code: 'database_transaction_timeout' },
+        { body: { error: 'upstream_error' }, status: 503, code: 'upstream_error' },
+    ])('preserves a whole-response $code from Home accounting', async ({ body, status, code }) => {
+        const { queryUsageAnalytics } = await import('./apiUsage');
+        await expect(queryUsageAnalytics(credentials, UsageAnalyticsQueryRequestSchema.parse({}), {
+            request: async () => Response.json(body, { status }),
+        })).rejects.toMatchObject({ code, status, ...(status === 503 ? { canTryAgain: true } : {}),
+            ...('details' in body ? { details: body.details } : {}) });
+    });
+
+    it.each([
+        { status: 404, body: {}, code: 'unsupported', canTryAgain: false },
+        { status: 404, body: { error: 'Session not found' }, code: 'denied', canTryAgain: false },
+        { status: 429, body: {}, code: 'usage_query_failed', canTryAgain: true },
+    ])('classifies untyped accounting status $status with $code', async ({ status, body, code, canTryAgain }) => {
+        const { queryUsageAnalytics } = await import('./apiUsage');
+        await expect(queryUsageAnalytics(credentials, UsageAnalyticsQueryRequestSchema.parse({}), {
+            request: async () => Response.json(body, { status }),
+        })).rejects.toMatchObject({ status, code, canTryAgain });
     });
 
     it('refuses unsupported filter clauses rather than returning unfiltered HTTP facts', async () => {
@@ -145,7 +188,7 @@ describe('apiUsage v2 analytics query', () => {
         expect(urls.some((url) => url.includes('/v1/usage/query'))).toBe(true);
     });
 
-    it('uses a year-long date range with month granularity for the year filter and downgrades legacy fallback grouping to day', async () => {
+    it('uses weekly granularity over the year period and keeps legacy fallback grouping daily', async () => {
         vi.stubEnv('TZ', 'UTC');
         const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
         await upsertAndActivateServer({ serverUrl: 'https://api.example.test' });
@@ -178,7 +221,7 @@ describe('apiUsage v2 analytics query', () => {
         const [, v2Options] = v2Call;
         const v2Body = JSON.parse(String(v2Options?.body));
         expect(v2Body).toMatchObject({
-            granularity: 'month',
+            granularity: 'week',
         });
         expect(v2Body.dateRange).toEqual({
             // The canonical relative year includes today among its 365 calendar dates.

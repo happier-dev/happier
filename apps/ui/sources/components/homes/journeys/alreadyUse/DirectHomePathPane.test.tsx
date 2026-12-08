@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -8,19 +8,21 @@ import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystem
 import { renderScreen } from '@/dev/testkit';
 import type { SystemTasksBridge } from '@/components/systemTasks/types';
 import { t } from '@/text';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { DirectHomePathPane } from './DirectHomePathPane';
 
 const network = vi.hoisted(() => ({ fetch: vi.fn() }));
 const os = vi.hoisted(() => ({ bridge: null as SystemTasksBridge | null }));
 installTokenStorageWebPlatformMocks();
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: network.fetch }));
 // Only the desktop OS bridge is simulated. The task runner, progress subscription and retry owner are real.
 vi.mock('@/components/systemTasks/createTauriSystemTaskBridge', () => ({
     createTauriSystemTaskBridge: () => os.bridge,
 }));
 
 describe('Direct Home address outcome', () => {
+    beforeEach(() => setRuntimeFetch(network.fetch));
+
     afterEach(() => {
         network.fetch.mockReset();
         os.bridge = null;
@@ -31,6 +33,10 @@ describe('Direct Home address outcome', () => {
         const manual = createManualSystemTaskRunner('tauri');
         os.bridge = manual.bridge;
         vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
+            if (command === 'desktop_secure_storage_read') return null;
+            throw new Error(`Unexpected desktop command: ${command}`);
+        } });
         vi.stubGlobal('location', { protocol: 'https:' });
         network.fetch.mockImplementation(async () => new Response('{}', { status: 404 }));
         const screen = await renderScreen(
@@ -41,6 +47,7 @@ describe('Direct Home address outcome', () => {
             />,
         );
 
+        await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
         await screen.pressByTestIdAsync('already-use-happier.home-connect');
         await vi.waitFor(() => expect(screen.findByTestId('server-settings-add-remediation-action-prepare_tailscale')).not.toBeNull());
         await screen.pressByTestIdAsync('server-settings-add-remediation-action-prepare_tailscale');

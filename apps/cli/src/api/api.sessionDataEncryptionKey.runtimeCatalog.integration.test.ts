@@ -1,8 +1,20 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import nacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
+import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId,
+  writeStoredCredentialsForServerId } from '@/persistence';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { ApiClient } from './api';
+import * as sessionKeyOpener from './client/openSessionDataEncryptionKey';
 import {
   encodeBase64,
   encrypt,
@@ -10,10 +22,16 @@ import {
   libsodiumPublicKeyFromSecretKey,
 } from './encryption';
 
-const { mockPost, mockGet } = vi.hoisted(() => ({ mockPost: vi.fn(), mockGet: vi.fn() }));
+const { mockPost, mockGet, testHome } = vi.hoisted(() => ({ mockPost: vi.fn(), mockGet: vi.fn(),
+  testHome: { directory: '', serverId: 'native-home' },
+}));
+
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
 vi.mock('axios', () => ({
   default: {
+    defaults: {},
+    interceptors: { request: { use: vi.fn() } },
     post: mockPost,
     get: mockGet,
     isAxiosError: () => false,
@@ -21,10 +39,18 @@ vi.mock('axios', () => ({
   isAxiosError: () => false,
 }));
 
+vi.mock('@/daemon/identity/store', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/identity/store')>(),
+  readInstallationIdentityIfExistsSync: () => ({ version: 1, createdAt: 1, installationId: 'exact-installation' }),
+}));
+
 vi.mock('@/configuration', () => ({
   configuration: {
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
+    get happyHomeDir() { return testHome.directory; },
+    get serversDir() { return testHome.directory; },
+    get activeServerId() { return testHome.serverId; },
   },
 }));
 
@@ -36,6 +62,7 @@ vi.mock('@/ui/logger', () => ({
 
 describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
   beforeEach(() => {
+    vi.spyOn(sessionKeyOpener, 'openSessionDataEncryptionKey');
     mockPost.mockReset();
     mockGet.mockReset();
     mockGet.mockResolvedValue({ status: 200, data: {
@@ -53,9 +80,16 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       },
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.mocked(sessionKeyOpener.openSessionDataEncryptionKey).mockRestore();
+    vi.unstubAllGlobals();
+  });
 
-  it.each(['dataKey', 'legacy'] as const)('opens server-provided session.dataEncryptionKey with %s credentials and decrypts metadata', async (credentialKind) => {
+  it.each([
+    { credentialKind: 'dataKey', created: false },
+    { credentialKind: 'dataKey', created: true },
+    { credentialKind: 'legacy', created: false },
+  ] as const)('opens the returned key with $credentialKind credentials when the submitted envelope differs (created: $created)', async ({ credentialKind, created }) => {
     const machineSeed = new Uint8Array(32).fill(11);
     const publicKey = credentialKind === 'legacy'
       ? nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(machineSeed)).publicKey
@@ -90,8 +124,10 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
 
     mockPost.mockResolvedValue({
       data: {
+        created,
         session: {
           id: 'session-1',
+          projectKey: 'accepted-project',
           seq: 1,
           metadata: encryptedMetadata,
           metadataVersion: 1,
@@ -117,6 +153,111 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session.encryptionVariant).toBe('dataKey');
     expect(Array.from(session.encryptionKey)).toEqual(Array.from(sessionDataKey));
     expect(session.metadata).toEqual(metadata);
+    expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(1);
+    expect(session).toMatchObject({ projectKey: 'accepted-project' });
+  });
+
+  it.each(['recovery', 'paired'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
+    const secret = new Uint8Array(32).fill(17);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const publicKey = kind === 'recovery' ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
+      : libsodiumPublicKeyFromSecretKey(secret);
+    const token = 'token-test';
+    testHome.directory = await mkdtemp(join(tmpdir(), 'happier-session-self-birth-'));
+    try {
+      let api: ApiClient;
+      if (kind === 'paired') {
+        await writeStoredCredentialsForServerId(testHome.serverId, { token, encryption: { type: 'dataKey', publicKey, machineKey: secret } });
+        const predecessor = await readStoredCredentialsForServerId(testHome.serverId);
+        if (!predecessor) throw new Error('Expected installed predecessor credentials');
+        api = await ApiClient.create(predecessor);
+        expect(await commitMachineContentRootToCredentials(testHome.serverId, predecessor, contentRoot)).toBe(true);
+      } else {
+        api = await ApiClient.create({ token, encryption: { type: 'legacy', secret } });
+      }
+      api.setLocalMachineId('installed-machine');
+      mockGet.mockResolvedValue({ status: 200, data: {
+        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
+        recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
+        accountScopedWriteV2At: 1,
+      } });
+      const metadata = {
+        path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
+        happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
+      };
+      mockPost.mockImplementationOnce(async (_path: string, body: {
+        dataEncryptionKey: string;
+        ownerMetadata: unknown;
+        displayProjectionV1?: { owner: unknown };
+      }, config: { headers: Record<string, string> }) => {
+        const material = { type: 'contentRoot' as const, contentRoot };
+        expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: body.ownerMetadata, material })).toMatchObject({ ok: true });
+        expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: 'e2ee', envelope: body.displayProjectionV1?.owner, material })).toMatchObject({ ok: true });
+        expect(config.headers[SESSION_LAUNCH_HEADER_V1]).toBe(JSON.stringify({ machineId: 'installed-machine', installationId: 'exact-installation' }));
+        const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(body.dataEncryptionKey);
+        if (!envelope) throw new Error('Expected canonical Session key envelope');
+        expect(envelope[0]).toBe(1);
+        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, contentRoot, purpose: 'session' });
+        if (!dataKey) throw new Error('Expected a Session DEK for the selected writer');
+        return { data: { created: true, machineAccessBindingCommittedFor: 'installed-machine', session: {
+          id: 'allocated-by-home', seq: 1, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
+          metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey,
+          createdAt: Date.now(), updatedAt: Date.now(),
+        } } };
+      });
+      await expect(api.getOrCreateSession({ tag: 'self-without-id', metadata, state: null }))
+        .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
+      expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(0);
+    } finally {
+      await rm(testHome.directory, { recursive: true, force: true });
+      testHome.directory = '';
+    }
+  });
+
+  it('attaches from the exact opened birth even when the daemon still holds its predecessor credential', async () => {
+    const currentSecret = new Uint8Array(32).fill(17);
+    const current = { token: 'token-test', encryption: { type: 'legacy' as const, secret: currentSecret } };
+    const incumbent = { ...current, encryption: { ...current.encryption, secret: new Uint8Array(32).fill(10) } };
+    const api = await ApiClient.create(current);
+    mockPost.mockImplementationOnce(async (_path: string, body: {
+      sharedMetadata: { ciphertext: string }; ownerMetadata: unknown; agentState: string; dataEncryptionKey: string;
+    }) => ({ data: {
+      created: true,
+      organizationPlacement: { folderId: null, tagIds: [] },
+      launchWitness: { v: 1, accountEncryptionMode: 'e2ee', acceptedTeamCredentialBinding: null,
+        projectKey: 'admitted-project', pendingExecutionRunIds: [] },
+      session: {
+        id: 'allocated-by-home', seq: 1, active: false, activeAt: 0, metadata: body.sharedMetadata.ciphertext,
+        share: null,
+        ownerMetadata: body.ownerMetadata, metadataLayoutVersion: 1, metadataVersion: 1,
+        agentState: body.agentState, agentStateVersion: 1, dataEncryptionKey: body.dataEncryptionKey,
+        encryptionMode: 'e2ee', createdAt: 1, updatedAt: 1,
+      },
+    } }));
+
+    await expect(commitDaemonLaunchSession({
+      api, credentials: incumbent, accountSettings: {}, directory: '/exact-birth',
+      options: { directory: '/exact-birth' },
+    })).resolves.toMatchObject({
+      ok: true, session: { sessionId: 'allocated-by-home', created: true, attachPayload: {
+        encryptionMode: 'e2ee', snapshot: { metadataLayoutVersion: 1, metadataVersion: 1,
+          agentState: { controlledByUser: false }, agentStateVersion: 1, projectKey: 'admitted-project' },
+      } },
+    });
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('preserves birth outcome when the exact Machine is pending (earlier response loss: %s)', async (lostResponse) => {
+    const api = await ApiClient.create({ token: 'token-test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(17) } });
+    const metadata = {
+      path: '/tmp', host: 'localhost', homeDir: '/home/user', happyHomeDir: '/home/user/.happy',
+      happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
+    };
+    if (lostResponse) mockPost.mockRejectedValueOnce(Object.assign(new Error('Response lost'), { code: 'ECONNRESET' }));
+    mockPost.mockResolvedValueOnce({ status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } });
+
+    await expect(api.getOrCreateSession({ tag: 'pending-installation', metadata, state: null }))
+      .rejects.toMatchObject({ code: lostResponse ? 'outcome_unknown' : SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE });
   });
 
   it.each(['AAECAw==', '', 123])('throws when a present server envelope is unusable (%j), even when Account fallback could decrypt the metadata', async (invalidEnvelope) => {

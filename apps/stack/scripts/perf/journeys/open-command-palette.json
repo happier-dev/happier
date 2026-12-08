@@ -1,0 +1,14 @@
+{
+  "id": "open-command-palette",
+  "intent": "Open the Command Palette with Control+k on desktop web and type Settings to filter.",
+  "prepare": [
+    { "op": "open", "path": "/?happier_hmr=0" },
+    { "op": "browser", "args": ["wait", "[data-testid=\"app-rail\"]"] }
+  ],
+  "steps": [
+    { "op": "browser", "args": ["press", "Control+k"] },
+    { "op": "browser", "args": ["wait", "[data-testid=\"universal-search-host\"] input"] },
+    { "op": "browser", "args": ["type", "[data-testid=\"universal-search-host\"] input", "Settings"] },
+    { "op": "browser", "args": ["wait", "--fn", "document.querySelector('[data-testid=\"universal-search-host\"] input')?.value === 'Settings' && [...document.querySelectorAll('[data-testid^=\"universal-search:option:\"]')].some(row => row.getClientRects().length && row.textContent.includes('Settings'))"] }
+  ]
+}

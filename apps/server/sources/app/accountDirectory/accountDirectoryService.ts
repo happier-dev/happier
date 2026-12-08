@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import type { Prisma } from "@prisma/client";
 import tweetnacl from "tweetnacl";
 import { db } from "@/storage/db";
@@ -41,10 +42,19 @@ import {
     mintHomeLoginAssertion,
     verifyHomeLoginAssertionSignature,
 } from "./accountDirectorySigner";
-import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES, createHomeCredentialDestinationDigestV1, createHomeLoginAssertionSigningBytesV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import {
+    ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+    createHomeCredentialDestinationDigestV1,
+    createHomeLoginAssertionSigningBytesV1,
+    getHomeLoginAdmissionId,
+} from '@happier-dev/protocol/auth/accountDirectory';
+import { serializePrivateLabelStoredV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { isValidBoxBundlePublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
+import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { admitAccountPrivateLabelWriteInTx, projectAccountPrivateLabelForRecipientV1 } from '@/app/encryption/accountPrivateLabelContent';
 
 const HOME_DIRECTORY_ENTRY_SELECT = {
     homeServerIdentityId: true,
@@ -111,13 +121,41 @@ function mapDescriptor(value: unknown): HomeConnectionDescriptorV1 {
     return parsed.data;
 }
 
-function mapHomeRow(row: HomeDirectoryEntryRow, preferredHomeServerIdentityId: string | null) {
+function requireAdmittedHomeLabel(
+    admitted: Awaited<ReturnType<typeof admitAccountPrivateLabelWriteInTx>>,
+): PrivateLabelStoredV1 {
+    if (admitted.kind === "available") {
+        return admitted.stored;
+    }
+    if (admitted.kind === "mode_mismatch") {
+        throw new AccountDirectoryError("label_mode_mismatch", "Home label encryption mode does not match the Account");
+    }
+    throw new AccountDirectoryError("invalid_request", "Invalid Home label");
+}
+
+function mapHomeRow(
+    row: HomeDirectoryEntryRow,
+    preferredHomeServerIdentityId: string | null,
+    account: Readonly<{ id: string; encryptionMode: "plain" | "e2ee" }>,
+) {
     const descriptor = mapDescriptor(row.connectionDescriptor);
+    const label = row.label === "" ? null : (() => {
+        const projected = projectAccountPrivateLabelForRecipientV1({
+            serialized: row.label,
+            mode: account.encryptionMode,
+            recipientAccountId: account.id,
+        });
+        if (projected.kind === "available") return projected.label;
+        if (projected.kind === "mode_mismatch") {
+            throw new AccountDirectoryError("label_mode_mismatch", "Stored Home label encryption mode does not match the Account");
+        }
+        throw new AccountDirectoryError("invalid_request", "Invalid stored Home label");
+    })();
     const mapped = {
         v: 1 as const,
         homeServerIdentityId: row.homeServerIdentityId,
         canonicalServerUrl: row.canonicalServerUrl,
-        label: row.label,
+        label,
         connectionDescriptor: descriptor,
         createdAtMs: row.createdAt.getTime(),
         updatedAtMs: row.updatedAt.getTime(),
@@ -150,6 +188,7 @@ export async function readAccountDirectoryMe(accountId: string): Promise<Account
     return AccountDirectoryMeResponseSchema.parse({
         v: 1,
         accountId: user.id,
+        encryptionMode: user.encryptionMode,
         displayName,
         avatar: (() => {
             const avatar = user.avatar;
@@ -175,7 +214,11 @@ export async function readAccountDirectoryMe(accountId: string): Promise<Account
 
 export async function listAccountHomeDirectory(accountId: string) {
     return inReadSnapshot(async (tx) => {
-        const account = await tx.account.findUnique({ where: { id: accountId }, select: { preferredHomeServerIdentityId: true } });
+        const account = await tx.account.findUnique({ where: { id: accountId }, select: {
+            id: true,
+            encryptionMode: true,
+            preferredHomeServerIdentityId: true,
+        } });
         if (!account) throw new AccountDirectoryError("not_found", "Account not found");
         const rows = await tx.accountHomeDirectoryEntry.findMany({
             where: { accountId },
@@ -185,7 +228,7 @@ export async function listAccountHomeDirectory(accountId: string) {
         return AccountDirectoryHomesResponseV1Schema.parse({
             v: 1 as const,
             preferredHomeServerIdentityId: account.preferredHomeServerIdentityId ?? null,
-            homes: rows.map((row) => mapHomeRow(row, account.preferredHomeServerIdentityId ?? null)),
+            homes: rows.map((row) => mapHomeRow(row, account.preferredHomeServerIdentityId ?? null, account)),
         });
     });
 }
@@ -195,7 +238,7 @@ async function upsertAccountHomeDirectoryEntryInTx(
     params: Readonly<{
         accountId: string;
         homeServerIdentityId: string;
-        label: string;
+        label: PrivateLabelStoredV1 | null;
         preserveExistingLabel?: boolean;
         connectionDescriptor: HomeConnectionDescriptorV1;
     }>,
@@ -203,7 +246,11 @@ async function upsertAccountHomeDirectoryEntryInTx(
     // All directory writers share this admission before reading descriptor
     // revisions, first-Home predicates, or the current preference.
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [params.accountId], "exclusive");
-    const account = await tx.account.findUnique({ where: { id: params.accountId }, select: { preferredHomeServerIdentityId: true } });
+    const account = await tx.account.findUnique({ where: { id: params.accountId }, select: {
+        id: true,
+        encryptionMode: true,
+        preferredHomeServerIdentityId: true,
+    } });
     if (!account) throw new AccountDirectoryError("not_found", "Account not found");
     const where = { accountId_homeServerIdentityId: { accountId: params.accountId, homeServerIdentityId: params.homeServerIdentityId } };
     const existing = await tx.accountHomeDirectoryEntry.findUnique({
@@ -212,7 +259,15 @@ async function upsertAccountHomeDirectoryEntryInTx(
     });
     const label = params.preserveExistingLabel && existing
         ? existing.label
-        : params.label;
+        : params.label === null
+            ? ""
+            : serializePrivateLabelStoredV1(requireAdmittedHomeLabel(
+                await admitAccountPrivateLabelWriteInTx(tx, {
+                    accountId: params.accountId,
+                    mode: account.encryptionMode,
+                    stored: params.label,
+                }),
+            ));
     const data = {
         canonicalServerUrl: params.connectionDescriptor.canonicalServerUrl,
         label,
@@ -268,13 +323,13 @@ async function upsertAccountHomeDirectoryEntryInTx(
             preferredHomeServerIdentityId = refreshed?.preferredHomeServerIdentityId ?? null;
         }
     }
-    return mapHomeRow(row, preferredHomeServerIdentityId);
+    return mapHomeRow(row, preferredHomeServerIdentityId, account);
 }
 
 export async function upsertAccountHomeDirectoryEntry(params: Readonly<{
     accountId: string;
     homeServerIdentityId: string;
-    label: string;
+    label: PrivateLabelStoredV1;
     connectionDescriptor: unknown;
 }>): Promise<ReturnType<typeof mapHomeRow>> {
     const body = AccountDirectoryHomePutRequestSchema.parse({
@@ -572,7 +627,10 @@ export async function ensureSameServiceHomeEntryInTx(
     const home = await upsertAccountHomeDirectoryEntryInTx(tx, {
         accountId: params.accountId,
         homeServerIdentityId: preparation.serverIdentityId,
-        label: "Home",
+        // Bootstrap runs before an E2EE client key may exist. The empty stored
+        // representation is projected as `null`, leaving clients to render
+        // their neutral Home fallback or later seal an intentional label.
+        label: null,
         preserveExistingLabel: true,
         connectionDescriptor: preparation.homeConnectionDescriptor,
     });
@@ -589,20 +647,8 @@ export async function mintAccountHomeLoginAssertion(params: Readonly<{
     clientBoxPublicKeyBase64: string;
     env?: NodeJS.ProcessEnv;
 }>): Promise<HomeLoginAssertionV1> {
-    let clientKey: Uint8Array;
-    try {
-        clientKey = decodeBase64(params.clientBoxPublicKeyBase64, "base64");
-    } catch {
-        throw new AccountDirectoryError("invalid_request", "Invalid client public key");
-    }
-    if (
-        clientKey.length !== tweetnacl.box.publicKeyLength
-        || encodeBase64(clientKey, "base64") !== params.clientBoxPublicKeyBase64
-    ) throw new AccountDirectoryError("invalid_request", "Invalid client public key");
-    // A syntactically canonical low-order key would seal the assertion to a
-    // shared secret unrelated private scalars can derive; reject it before
-    // any directory work or signing.
-    if (!isValidBoxBundlePublicKey(clientKey)) {
+    const recipient = readHomeEnrollmentTokenRecipient(params.clientBoxPublicKeyBase64);
+    if (!recipient || recipient.profile !== getHomeEnrollmentTokenRecipientProfile()) {
         throw new AccountDirectoryError("invalid_client_key", "Invalid client public key", 400);
     }
     const entry = await db.accountHomeDirectoryEntry.findUnique({
@@ -738,18 +784,17 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
         throw new AccountDirectoryError(issuerLink ? "invalid_subject" : "directory_link_not_found");
     }
     validateAssertionAgainstLink(assertion, link, params.nowMs);
-    let clientPublicKey: Uint8Array;
-    try { clientPublicKey = decodeBase64(assertion.clientBoxPublicKeyBase64, "base64"); } catch { throw new AccountDirectoryError("invalid_client_key"); }
-    // The sealed token must be bound to this exact high-order client key;
-    // low-order keys defeat that binding and are rejected before the approval
-    // gate or any token issuance.
-    if (!isValidBoxBundlePublicKey(clientPublicKey)) throw new AccountDirectoryError("invalid_client_key");
+    const recipient = readHomeEnrollmentTokenRecipient(assertion.clientBoxPublicKeyBase64);
+    if (!recipient || (!params.approvalId && recipient.profile !== getHomeEnrollmentTokenRecipientProfile())) {
+        throw new AccountDirectoryError("invalid_client_key");
+    }
+    const protectedToken = recipient.profile === "xwing-other";
     const resolveHomeConnectionDescriptor = params.resolveHomeConnectionDescriptor
         ?? createCurrentHomeConnectionDescriptorResolver(params.env ?? process.env);
     const preparedHomeConnectionDescriptor = await validateCredentialDestination(assertion, resolveHomeConnectionDescriptor);
     const eligibility = await enforceLoginEligibility({
         accountId: link.accountId,
-        env: params.env ?? process.env,
+        readEnv: async () => params.env ?? await readHomeLoginEligibilityEnv(),
     });
     if (!eligibility.ok) {
         if (eligibility.error === "account-disabled") throw new AccountDirectoryError("account_disabled");
@@ -776,6 +821,7 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
             v: 1,
             outcome: "approval_required",
             homeServerIdentityId: currentServerIdentityId,
+            ...(protectedToken ? { homeAccountId: link.accountId } : {}),
             approvalId: decision.request.approvalId,
             deviceLabel: decision.request.deviceLabel,
             expiresAtMs: Math.min(decision.request.expiresAtMs, assertion.expiresAtMs),
@@ -789,10 +835,11 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
                 : "approval_invalid";
         throw new AccountDirectoryError(code);
     }
+    if (params.approvalId && !decision.approvedRequest) throw new AccountDirectoryError("approval_invalid");
     const issueHomeToken = params.issueHomeToken;
     if (!issueHomeToken) throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer is unavailable");
     const issuedAtMs = params.nowMs ?? Date.now();
-    const token = await inReadSnapshot(async (tx) => {
+    return await inTx(async (tx) => {
         const currentLink: AccountDirectoryLinkRow | null = await tx.accountDirectoryLink.findUnique({
             where: { issuerServerIdentityId_issuerSubjectId: { issuerServerIdentityId: assertion.issuerServerIdentityId, issuerSubjectId: assertion.issuerSubjectId } },
             select: ACCOUNT_DIRECTORY_LINK_SELECT,
@@ -865,33 +912,49 @@ export async function redeemHomeLoginAssertion(params: Readonly<{
         const account = await tx.account.findUniqueOrThrow({ where: { id: currentLink.accountId }, select: { status: true } });
         try {
             assertAccountActive(account.status);
-            return await issueHomeToken(tx, currentLink.accountId);
+            const token = await issueHomeToken(tx, currentLink.accountId);
+            const credentialPayload = HomeLoginCredentialPayloadV1Schema.safeParse({ token });
+            if (!credentialPayload.success) {
+                throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer returned invalid credentials");
+            }
+            const credentialPlaintext = new TextEncoder().encode(JSON.stringify(credentialPayload.data));
+            if (credentialPlaintext.byteLength > ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) {
+                throw new AccountDirectoryError("home_redemption_unavailable", "Home credential payload exceeds its plaintext bound");
+            }
+            const produceRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
+            const tokenEnvelope = protectedToken
+                ? await sealHomeEnrollmentTokenOther({
+                    purpose: "home-directory-approval",
+                    admission: {
+                        homeId: currentServerIdentityId,
+                        accountId: currentLink.accountId,
+                        admissionId: getHomeLoginAdmissionId(assertion, decision.approvedRequest?.approvalId),
+                    },
+                    plaintext: credentialPlaintext,
+                    maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+                    recipientPublicKey: recipient.publicKey,
+                    randomBytes: produceRandomBytes,
+                }).catch(() => {
+                    throw new AccountDirectoryError("home_redemption_unavailable", "Home token protection failed");
+                })
+                : sealBoxBundle({
+                    plaintext: credentialPlaintext,
+                    recipientPublicKey: recipient.publicKey,
+                    randomBytes: produceRandomBytes,
+                });
+            return HomeLoginRedemptionResponseV1Schema.parse({
+                v: 1,
+                homeServerIdentityId: currentServerIdentityId,
+                ...(protectedToken ? { homeAccountId: currentLink.accountId } : {}),
+                sealedHomeTokenBase64Url: encodeBase64(tokenEnvelope, "base64url"),
+                issuedAtMs,
+                expiresAtMs: assertion.expiresAtMs,
+            });
         } catch (error) {
             // This path has validated the fresh assertion, destination and
             // approval. Only this proof-complete boundary may reveal status.
             if (error instanceof InactiveAccountError) throw new AccountDirectoryError("account_disabled");
             throw error;
         }
-    });
-    const credentialPayload = HomeLoginCredentialPayloadV1Schema.safeParse({ token });
-    if (!credentialPayload.success) {
-        throw new AccountDirectoryError("home_redemption_unavailable", "Home token issuer returned invalid credentials");
-    }
-    const credentialPlaintext = new TextEncoder().encode(JSON.stringify(credentialPayload.data));
-    if (credentialPlaintext.byteLength > ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) {
-        throw new AccountDirectoryError("home_redemption_unavailable", "Home credential payload exceeds its plaintext bound");
-    }
-    return HomeLoginRedemptionResponseV1Schema.parse({
-        v: 1,
-        homeServerIdentityId: currentServerIdentityId,
-        sealedHomeTokenBase64Url: encodeBase64(sealBoxBundle({
-            plaintext: credentialPlaintext,
-            recipientPublicKey: clientPublicKey,
-            randomBytes: (length) => new Uint8Array(randomBytes(length)),
-        }), "base64url"),
-        issuedAtMs,
-        // The wire name is locked. This is the assertion/redemption validity
-        // window; the ordinary Home credential itself remains durable.
-        expiresAtMs: assertion.expiresAtMs,
-    });
+    }, { isolationLevel: "Serializable" });
 }

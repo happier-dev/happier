@@ -41,15 +41,15 @@ function createCountableLocator(params: Readonly<{
   };
 }
 
-// Model the visible textarea at the browser boundary while retaining each
-// fixture's existing visibility and fill behavior.
+// Model the visible composer element (textarea or contenteditable editor) at the
+// browser boundary while retaining each fixture's existing visibility and fill behavior.
 function withVisibleComposerBoundary(page: {
   getByTestId: (testId: string) => unknown;
   locator: (selector: string) => unknown;
 }) {
   return {
     ...page,
-    locator: (selector: string) => selector === 'textarea[data-testid="new-session-composer-input"]:visible'
+    locator: (selector: string) => selector === '[data-testid="new-session-composer-input"]:visible'
       ? { first: () => page.getByTestId('new-session-composer-input') }
       : page.locator(selector),
   };

@@ -3,7 +3,11 @@ import { CHECKLIST_IDS } from '@happier-dev/protocol/checklists';
 import { describe, expect, it } from 'vitest';
 
 import { buildProviderCliCapabilityId } from './cliCapabilityId';
-import { CAPABILITIES_REQUEST_MACHINE_DETAILS, buildUpdatesCapabilitiesRequest } from './requests';
+import {
+    CAPABILITIES_REQUEST_MACHINE_DETAILS,
+    buildMachineTerminalCapabilitiesRequest,
+    buildUpdatesCapabilitiesRequest,
+} from './requests';
 
 describe('CAPABILITIES_REQUEST_MACHINE_DETAILS', () => {
     it('asks for the machine-details checklist and login status only for agents whose auth check is background-safe', () => {
@@ -25,5 +29,25 @@ describe('buildUpdatesCapabilitiesRequest', () => {
             { id: 'tool.systemTasks' },
             { id: 'dep.gh', params: { includeLatestVersion: true } },
         ]);
+    });
+});
+
+describe('buildMachineTerminalCapabilitiesRequest', () => {
+    it('requests only tool.tmux on non-Windows platforms with stable reference and no CLI/auth probes', () => {
+        const first = buildMachineTerminalCapabilitiesRequest('darwin');
+        const second = buildMachineTerminalCapabilitiesRequest('linux');
+        expect(first).toBe(second);
+        expect(first).toEqual({ requests: [{ id: 'tool.tmux' }] });
+        expect(first.checklistId).toBeUndefined();
+        expect(first.overrides).toBeUndefined();
+    });
+
+    it('requests only tool.tmux and tool.windowsTerminal on win32 with stable reference', () => {
+        const first = buildMachineTerminalCapabilitiesRequest('win32');
+        const second = buildMachineTerminalCapabilitiesRequest('win32');
+        expect(first).toBe(second);
+        expect(first).toEqual({ requests: [{ id: 'tool.tmux' }, { id: 'tool.windowsTerminal' }] });
+        expect(first.checklistId).toBeUndefined();
+        expect(first.overrides).toBeUndefined();
     });
 });

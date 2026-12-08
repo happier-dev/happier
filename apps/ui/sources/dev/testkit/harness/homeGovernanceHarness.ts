@@ -1,6 +1,8 @@
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
-import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { readServerEnabledBit, tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { vi } from 'vitest';
+import { HomeGovernanceEligibilityV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import type { ActionSurfaceKey } from '@happier-dev/protocol/actions/actionSettings';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -15,6 +17,10 @@ import {
     setActiveServerId,
     upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import {
+    ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+    AccountErasurePreviewResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountErasureReview';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -25,15 +31,22 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/acco
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { parseToken } from '@/utils/auth/parseToken';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { waitForNetworkResponseForTests } from '../mocks/runtimeFetch';
 import { loadSyncSingletonForTests } from './syncSingletonLoader';
+import { setSocketInitialCurrentnessBoundary } from './serverAccountConnectionHarness';
+import { testResetsForTests } from '@/dev/vitestTestResets';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { createSessionReadBatchHttpBoundary } from './sessionReadBatchHttpBoundary';
-import type { ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { ActionExecutorContext, WorkflowActionExecute } from '@happier-dev/protocol';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema,
+    AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
+import { createUsageQueryBatchHttpBoundary } from './usageQueryBatchHttpBoundary';
+import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1,
+    type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { UiAccountActionExecute } from '@/sync/ops/actions/accountActionTransport';
 import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionPostRequestV1Schema,
     type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema,
@@ -85,6 +98,12 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
                 id: 'committed-thread', ownerAccountId: accountId, encryptionMode: options.mode ?? 'plain', anchor: request.anchor ?? null, access: 'owner',
                 keyReadiness: true, dataEncryptionKey: request.dataEncryptionKey ?? null, creationLocalId: request.creationLocalId,
                 titleContent: request.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0,
+                // Mirror the server's write-time Doc-root fact, including E2EE
+                // roots whose public reply target carries the admitted source.
+                openCommentCount: request.anchor?.kind === 'doc'
+                    ? request.firstMessage.replyTarget?.kind === 'doc_passage'
+                        && request.firstMessage.replyTarget.doc.ref.artifactId === request.anchor.doc.ref.artifactId ? 1 : 0
+                    : null,
                 recentAuthorAccountIds: [accountId], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
                     restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
             }, firstMessage });
@@ -109,6 +128,10 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
                 mentionedAccountIds: request.mentionedAccountIds,
                 ...(request.docEditProposal ? { docEditProposalDispositionV1: { state: 'open' as const } } : {}) };
             messages.push(message);
+            if (stored.discussion.anchor?.kind === 'doc' && request.replyTarget?.kind === 'doc_passage'
+                && request.replyTarget.doc.ref.artifactId === stored.discussion.anchor.doc.ref.artifactId) {
+                stored.discussion.openCommentCount = (stored.discussion.openCommentCount ?? 0) + 1;
+            }
         }
         if (losePost) { losePost = false; return { dispatchThenFail: true }; }
         return { body: { message, messageSeq: messages.length } };
@@ -116,16 +139,16 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
     return { messages, deny: () => { readDenied = true; }, stored: () => stored };
 }
 
-/** Keep the real Workflow transport in its UI program during cross-program tests. */
-export async function loadWorkflowActionTransportForTests() {
-    const transportSource = '@/sync/ops/actions/workflowActionTransport';
-    return vi.importActual<{ createUiWorkflowActionTransport(params: Readonly<{
+/** Keep the real Account transport in its UI program during cross-program tests. */
+export async function loadAccountActionTransportForTests() {
+    const transportSource = '@/sync/ops/actions/accountActionTransport';
+    return vi.importActual<{ createUiAccountActionTransport(params: Readonly<{
         account: Readonly<{ serverId: string; accountId: string; assertCurrent(): void }>;
         resolveFallbackMachineId(): string | null;
         transport(input: Readonly<{ machineId: string; method: string; payload: unknown;
             target: Extract<NonNullable<ActionExecutorContext['externalActionTarget']>, { kind: 'machine' }>;
             signal?: AbortSignal; operationTimeoutMs?: null }>): Promise<unknown>;
-    }>): WorkflowActionExecute }>(transportSource);
+    }>): UiAccountActionExecute }>(transportSource);
 }
 
 /** Cross-program compositions load UI owners in Vitest, under the UI resolver. */
@@ -179,10 +202,13 @@ export type HomeDomainAnswer = Readonly<{
         init: RequestInit | undefined;
     }>) => HomeDomainAnswer | undefined | Promise<HomeDomainAnswer | undefined>;
     status?: number;
+    headers?: HeadersInit;
     /** Sent as the JSON body. Omit for an empty body. */
     body?: unknown;
     /** Holds this genuine network boundary open until the test releases it. */
     respondAfter?: PromiseLike<void>;
+    /** Delivers headers immediately while holding the JSON response body. */
+    bodyAfter?: PromiseLike<void>;
     /**
      * The request reaches the network and then no answer comes back.
      *
@@ -220,6 +246,8 @@ export type AddHomeOptions = Readonly<{
     accountId?: string | null;
     /** Explicit genuine encryption material for encrypted Account fixtures. Plain defaults are token-only. */
     credentials?: AuthCredentials;
+    /** Seeds the canonical hosted Voice feature decision for that Home. */
+    hostedVoiceEnabled?: boolean;
     /** Seeds the canonical `teams` feature decision for that Home. */
     teamsEnabled?: boolean;
     /**
@@ -236,6 +264,14 @@ export type AddHomeOptions = Readonly<{
     credentialResourcesExternalApiAvailability?: unknown;
     /** Seeds the canonical personal Machine Pool decision for that Home. */
     machinePoolsEnabled?: boolean;
+    /** Seeds the canonical Bot template admission decision for that Home. */
+    botsEnabled?: boolean;
+    /** Seeds the canonical `plans` decision (a Home with plan limits and use to show) for that Home. */
+    plansEnabled?: boolean;
+    /** Seeds the canonical `plans.paid` decision (a Home that sells a paid plan or Team seats) for that Home. */
+    paidPlansEnabled?: boolean;
+    /** Seeds the canonical `localServices` decision for that Home (the fixture default is off). */
+    localServicesEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
     active?: boolean;
     /**
@@ -285,20 +321,19 @@ export type HomeGovernanceHarness = Readonly<{
     /**
      * Makes the named Actions explicitly approval-required for this Home's
      * Account, through the real persisted Actions policy the shared Action front
-     * door reads. That requirement is what turns an ordinary mutation into an
-     * approval request instead of an immediate Home call, so a case asserting
-     * approval routing exercises the shipped policy rather than a stub.
+     * door reads. An ordinary UI invocation then waits for its native confirmation;
+     * explicit approval proposals create Inbox Artifacts through the approval Action.
+     * Both paths exercise the shipped policy rather than a stub.
      *
      * The harness owns this write because it also owns undoing it: the policy
      * lives in the shared Account settings baseline, which no other reset owner
-     * clears, and a leftover requirement silently defers the *next* test's
-     * mutation into an approval Artifact its Home was never asked to answer for
-     * — which surfaces as a domain failure rather than the isolation defect it
-     * is. `reset` therefore removes exactly what this seeded.
+     * clears, and a leftover requirement silently prompts the *next* test's
+     * invocation. `reset` therefore removes exactly what this seeded.
      */
     requireUiApproval(serverId: string, actionId: string | readonly string[]): Promise<void>;
     /** Seed the same persisted policy for another real invocation surface. */
     requireActionApproval(serverId: string, actionId: string | readonly string[], surface: ActionSurfaceKey): Promise<void>;
+    setActionPolicy(serverId: string, actionId: string | readonly string[], surface: ActionSurfaceKey, mode: 'off' | 'ask' | 'allowed'): Promise<void>;
     /** Requests recorded for one path, for asserting what was asked and where. */
     requestsFor(path: string): RecordedHomeRequest[];
     /** Observe physical Home request admission and response settlement. */
@@ -326,6 +361,21 @@ export type HomeGovernanceHarness = Readonly<{
 }>;
 
 const installed = vi.hoisted(() => ({ current: null as HomeGovernanceHarness | null }));
+
+function bindHomeGovernanceHttpBoundary(harness: HomeGovernanceHarness): void {
+    installed.current = harness;
+    setRuntimeFetch((input, init) => requireHarness().request(input, init));
+    setSocketInitialCurrentnessBoundary((serverUrl, token) => {
+        const home = harness.findByServerUrl(serverUrl);
+        return home?.token === token ? home.answers.get('/v1/account/encryption/currentness')?.body : undefined;
+    });
+}
+
+// The global test cleanup clears runtimeFetch after every case. Reclaim the
+// installed HTTP boundary before the next case without clearing its fixtures.
+testResetsForTests.set('homeGovernanceHttpBoundary', () => {
+    if (installed.current) bindHomeGovernanceHttpBoundary(installed.current);
+});
 
 function base64Url(value: string): string {
     return globalThis.btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -414,15 +464,48 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             record.answers.set(ACCOUNT_SETTINGS_V2_PATH, { body: { content: null, version: 0 } });
             record.answers.set('/health', { body: {} });
             record.answers.set('/v1/auth/ping', { body: {} });
+            // Explicit Machine execution resolves its managed association before
+            // dispatch. An unseeded Home has no managed Machines; cases may override it.
+            record.answers.set(managedMachineActionEndpointPathV1('machines.managed.list'), {
+                body: ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse({ machines: [] }),
+            });
             // Artifact persistence also answers the Account cursor/change feed,
             // including the managed Socket's authenticated cursor probe.
             if ((options.accountEncryptionMode ?? 'plain') === 'plain') {
                 record.answers.set('/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
             }
             record.answers.set(`GET ${AUTHORING_MEMORY_ROUTE_V1}`, { body: AuthoringMemoryListResponseV1Schema.parse({ rows: [] }) });
+            record.answers.set(`GET ${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`, {
+                body: AccountErasurePreviewResponseV1Schema.parse({ sharedEnvironments: [] }),
+            });
             // Workflow library summaries ask only for one structural page's
             // definition ids; an unseeded Home has no Automation rows.
-            record.answers.set('POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
+            record.answers.set('POST /v3/automations/query', { select: async (input, request) => {
+                if (!input || typeof input !== 'object' || !('details' in input) || input.details !== true) {
+                    return { body: { automations: [], nextCursor: null } };
+                }
+                const { details: _details, ...selection } = AutomationDefinitionDetailsRequestSchema.parse(input);
+                // Compose one physical private-page response from the existing HTTP row fixtures.
+                // Resolving fixture parts below does not issue synthetic network requests.
+                const search = new URLSearchParams(Object.entries(selection).map(([key, value]) => [key, String(value)]));
+                const path = `/v3/automations?${search}`;
+                const seed = await selectHomeDomainAnswer(record, path, 'GET', null, new URL(path, request.url).href, request.init);
+                if (!seed) return { body: { automations: [], nextCursor: null } };
+                const response = await renderHomeDomainAnswer(seed, path, 'GET', null, request.signal);
+                if (!response.ok) return { status: response.status, body: await response.json() };
+                const page = AutomationDefinitionListResponseSchema.parse(await response.json());
+                const rows = [];
+                for (const row of page.automations) {
+                    const exactPath = `/v3/automations/${encodeURIComponent(row.id)}`;
+                    const detail = await selectHomeDomainAnswer(record, exactPath, 'GET', null,
+                        new URL(exactPath, request.url).href, request.init);
+                    if (!detail) return { status: 404, body: { error: 'automation_not_found' } };
+                    const result = await renderHomeDomainAnswer(detail, exactPath, 'GET', null, request.signal);
+                    if (!result.ok) return { status: result.status, body: await result.json() };
+                    rows.push(await result.json());
+                }
+                return { body: AutomationDefinitionDetailsResponseSchema.parse({ automations: rows, nextCursor: page.nextCursor }) };
+            } });
             if ((options.accountEncryptionMode ?? 'plain') === 'plain') {
                 record.answers.set(`POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture() });
             }
@@ -430,11 +513,37 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             const features = createRootLayoutFeaturesResponse({ capabilities: {
                 serverIdentity: { serverIdentityId: options.serverIdentityId ?? null },
             } });
-            if (options.teamsEnabled !== undefined
+            if (options.hostedVoiceEnabled !== undefined
+                || options.teamsEnabled !== undefined
                 || options.credentialResourcesEnabled !== undefined
                 || options.credentialResourcesExternalApiEnabled !== undefined
                 || options.credentialResourcesExternalApiAvailability !== undefined
-                || options.machinePoolsEnabled !== undefined) {
+                || options.machinePoolsEnabled !== undefined
+                || options.botsEnabled !== undefined
+                || options.plansEnabled !== undefined
+                || options.paidPlansEnabled !== undefined
+                || options.localServicesEnabled !== undefined) {
+                if (options.hostedVoiceEnabled !== undefined
+                    && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
+                        || !tryWriteServerEnabledBitInPlace(features, 'voice.happierVoice', options.hostedVoiceEnabled))) {
+                    throw new Error('The hosted Voice feature bits could not be written by their own writer');
+                }
+                if (options.localServicesEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'localServices', options.localServicesEnabled)) {
+                    throw new Error('The localServices feature bit could not be written by its own writer');
+                }
+                if (options.botsEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'bots', options.botsEnabled)) {
+                    throw new Error('The bots feature bit could not be written by its own writer');
+                }
+                if (options.plansEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'plans', options.plansEnabled)) {
+                    throw new Error('The plans feature bit could not be written by its own writer');
+                }
+                if (options.paidPlansEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'plans.paid', options.paidPlansEnabled)) {
+                    throw new Error('The plans.paid feature bit could not be written by its own writer');
+                }
                 if (options.teamsEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'teams', options.teamsEnabled)) {
                     throw new Error('The teams feature bit could not be written by its own writer');
@@ -485,6 +594,9 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             // old Home during mutation tests.
             record.answers.set('/v1/features', { body: features });
             record.answers.set('/v1/features/authenticated', { body: features });
+            if (readServerEnabledBit(features, 'workflows') === true) {
+                record.answers.set(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+            }
 
             if (record.token) {
                 const write = await TokenStorage.setCredentialsForServerUrlWithRollback(
@@ -508,6 +620,9 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             await this.requireActionApproval(serverId, actionId, 'ui');
         },
         async requireActionApproval(serverId: string, actionId: string | readonly string[], surface: ActionSurfaceKey): Promise<void> {
+            await this.setActionPolicy(serverId, actionId, surface, 'ask');
+        },
+        async setActionPolicy(serverId: string, actionId: string | readonly string[], surface: ActionSurfaceKey, mode: 'off' | 'ask' | 'allowed'): Promise<void> {
             const record = findHomeRecord(serverId);
             if (!record) throw new Error(`No Home saved for ${serverId}`);
             if (!record.accountId) {
@@ -515,7 +630,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             }
             const { storage } = await import('@/sync/domains/state/storage');
             const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
-            const { normalizeActionsSettingsV1 } = await import('@happier-dev/protocol/actions/actionSettings');
+            const { normalizeActionsSettingsV1, normalizeActionSettingsActionId, setActionApprovalOverride } = await import('@happier-dev/protocol/actions/actionSettings');
             const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
             const { areAccountSettingsScopesEqual } = await import('@/sync/domains/settings/scope/accountSettingsScope');
             const targetScope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: record.accountId };
@@ -537,18 +652,19 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 ? settingsParse(homeSnapshot.data.content.v)
                 : current;
             const version = (homeSnapshot.success ? homeSnapshot.data.version : persisted.version ?? 0) + 1;
-            const settings = settingsParse({
-                ...current,
-                actionsSettingsV1: normalizeActionsSettingsV1({
-                    v: 1,
-                    actions: {
-                        ...homeSettings.actionsSettingsV1.actions,
-                        ...current.actionsSettingsV1.actions,
-                        ...Object.fromEntries((typeof actionId === 'string' ? [actionId] : actionId)
-                            .map(id => [id, { approvalRequiredSurfaces: [surface] }])),
-                    },
-                }),
-            });
+            let policy = normalizeActionsSettingsV1({ ...homeSettings.actionsSettingsV1,
+                actions: { ...homeSettings.actionsSettingsV1.actions, ...current.actionsSettingsV1.actions } });
+            for (const rawId of typeof actionId === 'string' ? [actionId] : actionId) {
+                const id = normalizeActionSettingsActionId(rawId);
+                if (!id) throw new Error('Unknown Action policy fixture');
+                policy = setActionApprovalOverride({ settings: policy, actionId: id, surface,
+                    approvalRequired: mode === 'ask' ? true : mode === 'allowed' ? false : null });
+                const prior = policy.actions[id];
+                policy = normalizeActionsSettingsV1({ ...policy, actions: { ...policy.actions,
+                    [id]: { ...prior, disabledSurfaces: [...(prior?.disabledSurfaces ?? []).filter(value => value !== surface),
+                        ...(mode === 'off' ? [surface] : [])] } } });
+            }
+            const settings = settingsParse({ ...current, actionsSettingsV1: policy });
             // A local settings publication can only belong to an actually
             // restored Account. Persisted target policy below also serves a
             // saved/nonfocused Home without forging a focused Account scope.
@@ -621,13 +737,13 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             return homesByServerUrl.get(serverUrl) ?? null;
         },
         async reset(): Promise<void> {
+            compactSessionLists.delete(harness);
             // Vitest may collect several Home-governance suites in one worker.
             // Each suite installs its own harness at module evaluation, so the
             // last collected suite would otherwise own every shared boundary.
             // `beforeEach` always resets the suite-local harness; reclaim the
             // boundary here so execution order cannot redirect its requests.
-            installed.current = harness;
-            setRuntimeFetch((input, init) => requireHarness().request(input, init));
+            bindHomeGovernanceHttpBoundary(harness);
             const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
             const active = getActiveServerAccountScope();
             if (seededApprovalRequirement && active?.serverId === seededApprovalRequirement.serverId
@@ -692,8 +808,19 @@ async function renderHomeDomainAnswer(answer: HomeDomainAnswer, path: string, me
         && !Array.isArray(answer.body)
         ? { ...(answer.body as Record<string, unknown>), id: (input as { id?: unknown }).id }
         : answer.body;
-    return new Response(responseBody === undefined ? '' : JSON.stringify(responseBody),
-        { status: answer.status ?? 200, headers: { 'content-type': 'application/json' } });
+    const serialized = responseBody === undefined ? '' : JSON.stringify(responseBody);
+    const bodyAfter = answer.bodyAfter;
+    const body = bodyAfter ? new ReadableStream<Uint8Array>({
+        start(controller) {
+            void waitForNetworkResponseForTests(bodyAfter, signal).then(() => {
+                controller.enqueue(new TextEncoder().encode(serialized));
+                controller.close();
+            }, error => controller.error(error));
+        },
+    }) : serialized;
+    const headers = new Headers(answer.headers);
+    if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+    return new Response(body, { status: answer.status ?? 200, headers });
 }
 
 /**
@@ -702,14 +829,25 @@ async function renderHomeDomainAnswer(answer: HomeDomainAnswer, path: string, me
  * Shared by both network boundaries so a Home has exactly one set of answers no
  * matter which transport a path arrives on.
  */
+const compactSessionLists = new WeakMap<HomeGovernanceHarness, RuntimeFetch>();
+
 async function answerForEndpoint(
     current: HomeGovernanceHarness,
-    serverUrl: string,
+    _serverUrl: string,
     url: string,
     init: RequestInit | undefined,
-    token: string | null,
+    _token: string | null,
 ): Promise<Response> {
-    try { return await answerForEndpointBody(current, serverUrl, url, init, token); }
+    let request = compactSessionLists.get(current);
+    if (!request) {
+        request = createCompactSessionListFetchBoundary(async (path, requestInit) => {
+            const origin = new URL(path).origin;
+            const bearer = new Headers(requestInit.headers).get('authorization');
+            return answerForEndpointBody(current, origin, path, requestInit, bearer?.replace(/^Bearer /, '') ?? null);
+        }, { preferExactSnapshot: true });
+        compactSessionLists.set(current, request);
+    }
+    try { return await request(url, init ?? {}); }
     finally { notifyHomeRequests(current); }
 }
 
@@ -719,7 +857,7 @@ async function answerForEndpointBody(
     url: string,
     init: RequestInit | undefined,
     token: string | null,
-): Promise<Response> {
+): Promise<Response | undefined> {
     const body = init?.body;
     const record = current.findByServerUrl(serverUrl);
     const path = url.startsWith(serverUrl) ? url.slice(serverUrl.length) : url;
@@ -743,6 +881,16 @@ async function answerForEndpointBody(
 
     const route = new URL(path, serverUrl).pathname;
     const answer = await selectHomeDomainAnswer(record, path, method, input, url, init);
+    if (!answer && record && method === 'POST' && route === '/v2/usage/query-batch') {
+        const batch = createUsageQueryBatchHttpBoundary(async request => {
+            if (request.path === '/v2/usage/query-batch') return undefined;
+            const selected = await selectHomeDomainAnswer(record, request.path, request.method, request.body,
+                request.url.href, init);
+            return selected ? renderHomeDomainAnswer(selected, request.path, request.method, request.body, request.signal) : undefined;
+        }, []);
+        return batch({ home: record.serverId, method, path: route, url: new URL(url), accountId: record.accountId,
+            headers: new Headers(init?.headers), body: input, signal: init?.signal });
+    }
     if (!answer && record && method === 'POST' && route === '/v1/machines/read-batch') {
         const demand = MachineReadBatchRequestV1Schema.parse(input);
         const results: unknown[] = [];
@@ -764,18 +912,9 @@ async function answerForEndpointBody(
         return Response.json(MachineReadBatchResponseV1Schema.parse({ results }));
     }
     if (!answer && record && method === 'POST' && route === '/v2/sessions/read-batch') {
-        // Session parts are the same external facts the per-Session paths answer; each part is recorded as its own request.
-        const parts = createSessionReadBatchHttpBoundary(async component => {
-            const partPath = `${component.url.pathname}${component.url.search}`;
-            current.requests.push(Object.freeze({ serverId: record.serverId, serverUrl, path: partPath, method: 'GET', input: null, token }));
-            notifyHomeRequests(current);
-            const selected = await selectHomeDomainAnswer(record, partPath, 'GET', null, component.url.href, { ...init, method: 'GET', body: undefined });
-            return selected ? await renderHomeDomainAnswer(selected, partPath, 'GET', null, init?.signal) : undefined;
-        });
-        return (await parts.handle({ home: serverUrl, method, path: route, url: new URL(url), accountId: null,
-            headers: new Headers(init?.headers), body: input, signal: init?.signal }))!;
+        return undefined;
     }
-    if (!answer && path === '/v1/account/profile') {
+    if (!answer && method === 'GET' && route === '/v1/account/profile') {
         let accountId: string | null = null;
         try { accountId = token ? parseToken(token) : null; } catch { /* Invalid external bearer stays unauthenticated. */ }
         return accountId ? Response.json(AccountProfileSchema.parse({ id: accountId }))
@@ -784,6 +923,16 @@ async function answerForEndpointBody(
     if (!answer) {
         const artifactResponse = record?.artifacts.handle(path, init);
         if (artifactResponse) return await artifactResponse;
+    }
+    if (!answer && /^\/v2\/sessions\/[^/]+$/.test(route)) return undefined;
+    // A Home decides eligibility's `homeAdministration` with the same check as its governance read, so a case that
+    // answers only that read is modelling a Home that serves it (its answer may still be a refusal). A case that
+    // answers eligibility itself, or neither, keeps its own answer.
+    if (!answer && record && route === '/v1/home/governance/eligibility/get'
+        && (record.answers.has('/v1/home/governance/get') || record.answers.has('POST /v1/home/governance/get'))) {
+        return Response.json(HomeGovernanceEligibilityV1Schema.parse({
+            teamsEnabled: false, createTeam: false, createTeamForChosenAccount: false, homeAdministration: true,
+        }));
     }
     // A Home that was given no answer for this path behaves like one that does
     // not serve it, rather than silently succeeding.
@@ -797,8 +946,7 @@ async function answerForEndpointBody(
  * captured-Account retirement cannot be bypassed by this fixture.
  */
 export function installHomeGovernanceBoundaries(harness: HomeGovernanceHarness): void {
-    installed.current = harness;
-    setRuntimeFetch((input, init) => requireHarness().request(input, init));
+    bindHomeGovernanceHttpBoundary(harness);
 
     vi.doUnmock('@/sync/http/client');
     vi.doUnmock('@/sync/runtime/connectivity/serverReachabilityRuntimeFetch');

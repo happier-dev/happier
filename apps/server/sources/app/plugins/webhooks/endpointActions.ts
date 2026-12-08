@@ -1,12 +1,17 @@
+import { isManagedGithubEndpointKey } from "./endpointStore";
+import { updatePluginWebhookEndpointRoutingPolicyV1 } from './endpointRoutingPolicyUpdate';
 import { PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, type PluginWebhookEndpointCredentialConfigureInputV1, type PluginWebhookEndpointCredentialConfigureResultV1, type PluginWebhookEndpointCredentialFinishRotationInputV1, type PluginWebhookEndpointCredentialFinishRotationResultV1, type PluginWebhookEndpointCredentialRotateInputV1, type PluginWebhookEndpointCredentialRotateResultV1, type PluginWebhookDeliveryMovePendingInputV1, type PluginWebhookEndpointCheckCorrespondenceInputV1, type PluginWebhookEndpointCheckCorrespondenceResultV1, type PluginWebhookEndpointConvergeTargetInputV1, type PluginWebhookEndpointConvergeTargetResultV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointReadInputV1, type PluginWebhookEndpointRetargetInputV1, type PluginWebhookEndpointRevokeInputV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { isPluginIntentSelectingDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
+import { validateHostedTelegramStatusNoticeBinding } from "@/app/workers/hostedWorkerExecution";
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
+import { readPluginWebhookHeartbeatReceiptV1 } from './heartbeat';
+import { managePluginWebhookHeartbeatV1 } from './heartbeatManagement';
 import { movePendingPluginWebhookDeliveriesV1 } from "./deliveryStore";
 import {
     createInitialPluginWebhookCredentialTxV1,
@@ -14,6 +19,7 @@ import {
     rotatePluginWebhookCredentialTxV1,
 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
+import { readInboundEmailWebhookSigningKeyV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
 import { resolveCurrentPluginWebhookContributionTxV1 } from "./currentContribution";
 import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "./endpointCorrespondence";
@@ -27,6 +33,20 @@ import {
 } from "./endpointStore";
 
 type CredentialRandomBytesV1 = (length: number) => Uint8Array;
+
+function prepareEndpointSigningSecret(verifierKind: string, providerSigningSecret: string | undefined, randomBytes?: CredentialRandomBytesV1) {
+    const usesProviderSecret = usesProviderWebhookSigningSecretV1(verifierKind);
+    if (usesProviderSecret !== (providerSigningSecret !== undefined)
+        || (providerSigningSecret !== undefined && !readInboundEmailWebhookSigningKeyV1(providerSigningSecret))) {
+        throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+    }
+    const generated = createGeneratedPluginWebhookCredentialMaterialV1({ ...(randomBytes ? { randomBytes } : {}) });
+    return {
+        credentialVersionId: generated.credentialVersionId,
+        secret: providerSigningSecret ?? generated.secret,
+        disclose: !usesProviderSecret,
+    };
+}
 
 export async function configurePluginWebhookEndpointCredentialV1(params: Readonly<{
     accountId: string;
@@ -44,6 +64,7 @@ export async function configurePluginWebhookEndpointCredentialV1(params: Readonl
                 routeId: true,
                 route: {
                     select: {
+                        verifierKind: true,
                         currentCredential: { select: { credentialVersionId: true } },
                     },
                 },
@@ -69,9 +90,7 @@ export async function configurePluginWebhookEndpointCredentialV1(params: Readonl
         if (endpoint.revision !== params.input.expectedRevision) {
             throw new PluginWebhookEndpointStoreError("idempotency_conflict");
         }
-        const material = createGeneratedPluginWebhookCredentialMaterialV1({
-            ...(params.randomBytes ? { randomBytes: params.randomBytes } : {}),
-        });
+        const material = prepareEndpointSigningSecret(endpoint.route.verifierKind, params.input.providerSigningSecret, params.randomBytes);
         await createInitialPluginWebhookCredentialTxV1(tx, {
             routeId: endpoint.routeId,
             credentialVersionId: material.credentialVersionId,
@@ -91,7 +110,7 @@ export async function configurePluginWebhookEndpointCredentialV1(params: Readonl
             webhookEndpointId: params.input.webhookEndpointId,
             revision: endpoint.revision + 1,
             credentialVersionId: material.credentialVersionId,
-            oneTimeGeneratedSecret: material.secret,
+            ...(material.disclose ? { oneTimeGeneratedSecret: material.secret } : {}),
         });
     }, { isolationLevel: "ReadCommitted" });
 }
@@ -111,9 +130,11 @@ export async function rotatePluginWebhookEndpointCredentialV1(params: Readonly<{
                 revokedAt: true,
                 routingKind: true,
                 routeId: true,
+                route: { select: { verifierKind: true } },
+                ensureIdempotencyKey: true,
             },
         });
-        if (!endpoint || !endpoint.enabled || endpoint.revokedAt !== null || endpoint.routingKind !== "accountEndpoint") {
+        if (!endpoint || isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey) || !endpoint.enabled || endpoint.revokedAt !== null || endpoint.routingKind !== "accountEndpoint") {
             throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
         }
         // Rotation carries no operation identity, so `expectedRevision + 1`
@@ -128,9 +149,7 @@ export async function rotatePluginWebhookEndpointCredentialV1(params: Readonly<{
         if (endpoint.revision !== params.input.expectedRevision) {
             throw new PluginWebhookEndpointStoreError("idempotency_conflict");
         }
-        const material = createGeneratedPluginWebhookCredentialMaterialV1({
-            ...(params.randomBytes ? { randomBytes: params.randomBytes } : {}),
-        });
+        const material = prepareEndpointSigningSecret(endpoint.route.verifierKind, params.input.providerSigningSecret, params.randomBytes);
         const rotated = await rotatePluginWebhookCredentialTxV1(tx, {
             routeId: endpoint.routeId,
             credentialVersionId: material.credentialVersionId,
@@ -153,7 +172,7 @@ export async function rotatePluginWebhookEndpointCredentialV1(params: Readonly<{
             credentialVersionId: rotated.credentialVersionId,
             previousCredentialVersionId: rotated.previousCredentialVersionId,
             previousAcceptUntilMs: rotated.previousAcceptUntil.getTime(),
-            oneTimeGeneratedSecret: rotated.secret,
+            ...(material.disclose ? { oneTimeGeneratedSecret: rotated.secret } : {}),
         });
     }, { /* Endpoint revision and credential rotation/retirement participate with authority readers. */ isolationLevel: "Serializable" });
 }
@@ -232,7 +251,7 @@ async function resolveCurrentWebhookTargetV1(serverIdentityId: string, params: R
             target: params.target,
         });
     }
-    return await inTx(async (tx) => await resolveCurrentPluginWebhookTargetTxV1({
+    return await inReadSnapshot(async (tx) => await resolveCurrentPluginWebhookTargetTxV1({
         tx,
         serverIdentityId,
         accountId: params.accountId,
@@ -254,7 +273,7 @@ async function resolveCurrentWebhookContributionV1(params: Readonly<{
             target: params.target,
         });
     }
-    return await inTx(async (tx) => await resolveCurrentPluginWebhookContributionTxV1({
+    return await inReadSnapshot(async (tx) => await resolveCurrentPluginWebhookContributionTxV1({
         tx,
         accountId: params.accountId,
         contribution: params.contribution,
@@ -288,12 +307,22 @@ export function createPluginWebhookEndpointActionsV1(options: Readonly<{
         resolveTarget: async (params) => await resolveCurrentWebhookTargetV1(serverIdentityId, params),
         resolveContribution: resolveCurrentWebhookContributionV1,
         resolvePublicBaseUrl: () => publicBaseUrl,
+        validateTelegramStatusNoticeBinding: validateHostedTelegramStatusNoticeBinding,
         ...(options.authorizeSharedInstallation
             ? { authorizeSharedInstallation: options.authorizeSharedInstallation }
             : {}),
     });
 
     return {
+        ensureHeartbeat: async (params: Readonly<{ accountId: string; callerPluginId: string; input: PluginWebhookEndpointEnsureInputV1 }>) => {
+            if (params.input.setup.kind !== "capabilityUrlV1" || params.callerPluginId !== params.input.webhookContribution.pluginId) {
+                throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+            }
+            const store = await createStore(await getOrCreateServerIdentityId(process.env));
+            return await store.ensure({ accountId: params.accountId, ...params.input });
+        },
+        readHeartbeat: readPluginWebhookHeartbeatReceiptV1,
+        manageHeartbeat: managePluginWebhookHeartbeatV1,
         ensure: async (params: Readonly<{ accountId: string; input: PluginWebhookEndpointEnsureInputV1 }>) => {
             const store = await createStore(await getOrCreateServerIdentityId(process.env));
             return await store.ensure({ accountId: params.accountId, ...params.input });
@@ -309,6 +338,7 @@ export function createPluginWebhookEndpointActionsV1(options: Readonly<{
             const store = await createStore(await getOrCreateServerIdentityId(process.env));
             return await store.retarget({ accountId: params.accountId, ...params.input });
         },
+        updateRoutingPolicy: updatePluginWebhookEndpointRoutingPolicyV1,
         movePending: async (params: Readonly<{
             accountId: string;
             input: PluginWebhookDeliveryMovePendingInputV1;
@@ -333,11 +363,14 @@ export function createPluginWebhookEndpointActionsV1(options: Readonly<{
                 return { kind: "unavailable", code: "endpoint_unavailable" };
             }
             const serverIdentityId = await getOrCreateServerIdentityId(process.env);
-            return await inTx(async (tx) => await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
+            const publicBaseUrl = params.input.includePublicUrl && params.input.setup.kind === "accountEndpointV1"
+                ? resolveConfiguredPublicServerUrl(await readHomeConfigEnv()) : undefined;
+            return await inReadSnapshot(async (tx) => await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
                 tx,
                 serverIdentityId,
                 accountId: params.accountId,
                 input: params.input,
+                ...(publicBaseUrl ? { publicBaseUrl } : {}),
             }));
         },
         /**

@@ -3,12 +3,12 @@ import * as React from 'react';
 import { isAttachedSessionTerminalAvailableForSession } from '@/agents/registry/registryUiBehavior';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
-import { useSessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import { getStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useReadSessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useStorage, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
 
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
-import { useSessionTerminalAvailability } from './useSessionTerminalAvailability';
+import { useSessionTerminalAvailability, type TerminalDisabledReason } from './useSessionTerminalAvailability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -19,7 +19,7 @@ export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
     | 'session_not_attachable'
     | 'missing_machine'
-    | 'terminal_disabled'
+    | TerminalDisabledReason
     | 'cli_update_required';
 
 /**
@@ -34,8 +34,12 @@ export function resolveAttachedTerminalUnavailableMessage(
     switch (reason) {
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
-        case 'terminal_disabled':
-            return t('terminalEmbedded.errors.disabled');
+        case 'terminal_disabled_local':
+            return t('terminalEmbedded.errors.disabledLocal');
+        case 'terminal_disabled_server':
+            return t('terminalEmbedded.errors.disabledServer');
+        case 'terminal_disabled_unavailable':
+            return t('terminalEmbedded.errors.disabledUnavailable');
         case 'cli_update_required':
             return t('deps.ui.notAvailableUpdateCli');
         case 'session_not_attachable':
@@ -53,13 +57,13 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
     const normalizedSessionId = sessionId?.trim() ?? '';
     const normalizedServerId = serverId?.trim() || null;
     const pane = useAppPaneScope(useDestinationPaneScopeId(createSessionPaneScopeId(normalizedSessionId, normalizedServerId)));
-    const cockpitChrome = useSessionCockpitChromeRegistration();
+    const readCockpitChrome = useReadSessionCockpitChromeRegistration();
     // Subscription width: this hook feeds `SessionHeaderRightElement`, whose
     // `onSelectExtraItem` identity gates `SessionHeaderActionMenu`'s comparator. Subscribing
     // to the whole `Session` record re-rendered the header chrome on every turn-lifecycle
     // field a send touches (thinking, agentState, agentStateVersion, updatedAt, seq), none of
     // which can change attachability. Select the decision itself, not the record.
-    const sessionAttachability = getStorage()((state): 'missing_session' | 'session_not_attachable' | null => {
+    const sessionAttachability = useStorage((state): 'missing_session' | 'session_not_attachable' | null => {
         if (!normalizedSessionId) return 'missing_session';
         const suppliedSessionMatches = suppliedSession?.id === normalizedSessionId
             && (!normalizedServerId || areServerProfileIdentifiersEquivalent(suppliedSession.serverId, normalizedServerId));
@@ -75,16 +79,16 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
     const unavailableReason: AttachedSessionTerminalUnavailableReason | null = sessionAttachability !== null
         ? sessionAttachability
         : !machineTarget
-                    ? 'missing_machine'
-                    : !terminalAvailability.terminalEnabled
-                        ? 'terminal_disabled'
-                        : machine?.metadata?.daemonTerminalSessionAttachSupported !== true
-                            ? 'cli_update_required'
-                            : null;
+            ? 'missing_machine'
+            : terminalAvailability.terminalDisabledReason
+                ?? (machine?.metadata?.daemonTerminalSessionAttachSupported !== true
+                    ? 'cli_update_required'
+                    : null);
     const available = unavailableReason === null;
     const open = React.useCallback(() => {
         if (!available) return;
         setSessionTerminalMode(normalizedSessionId, 'session_attach', normalizedServerId, pane.scopeId);
+        const cockpitChrome = readCockpitChrome();
         if (
             cockpitChrome?.sessionId === normalizedSessionId
             && (!normalizedServerId || areServerProfileIdentifiersEquivalent(cockpitChrome.serverId, normalizedServerId))
@@ -94,6 +98,6 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
             return;
         }
         openEmbeddedTerminalInDockLocation({ pane, dockLocation: terminalAvailability.dockLocation });
-    }, [available, cockpitChrome, normalizedSessionId, normalizedServerId, pane, terminalAvailability.dockLocation]);
+    }, [available, readCockpitChrome, normalizedSessionId, normalizedServerId, pane, terminalAvailability.dockLocation]);
     return React.useMemo(() => ({ available, unavailableReason, open }), [available, open, unavailableReason]);
 }

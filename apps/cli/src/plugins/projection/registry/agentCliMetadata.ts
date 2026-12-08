@@ -12,8 +12,9 @@ export { projectNativeAgentCliRuntimeDescriptor } from './agentCliRuntimeDescrip
 export { readDeclaredAgentTitle } from '@happier-dev/agents/declaredAgentTitle';
 
 import type { CliAuthSpec, CliAuthStatusDraft } from '@/capabilities/cliAuth/types';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readJsonFileSafe } from '@/capabilities/cliAuth/shared';
-import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { resolveNativeAgentCliAuthPaths } from '@/capabilities/cliAuth/resolveNativeAgentCliAuthPaths';
 import { readAgentExecutionRunCapabilities, readAgentSessionCapabilities } from './agentContributionDefinition';
 import { resolveFirstPartyLegacyAgentConnectedAccountServiceId } from './connectedAccountPurposeCompatibility';
 import type { ResolvedCatalogEntry, ResolvedContributionProvenance } from './types';
@@ -51,9 +52,9 @@ function recordHasCredentialToken(record: Record<string, unknown>, depth = 0): b
     return false;
 }
 
-function hasFileCredential(credentialPaths: readonly string[], processEnv: NodeJS.ProcessEnv): boolean {
+function hasFileCredential(credentialPaths: readonly string[]): boolean {
     return credentialPaths.some((path) => {
-        const record = readJsonFileSafe(expandHomeDirPath(path, processEnv, process.platform));
+        const record = readJsonFileSafe(path);
         return record !== null && typeof record === 'object' && !Array.isArray(record)
             && recordHasCredentialToken(record as Record<string, unknown>);
     });
@@ -65,6 +66,7 @@ function hasFileCredential(credentialPaths: readonly string[], processEnv: NodeJ
  */
 export function createNativeAgentCliAuthStaticProbe(
     cli: PluginAgentCliMetadata,
+    nativeHome?: Parameters<typeof resolveNativeAgentCliAuthPaths>[1],
 ): NativeAgentCliAuthStaticProbe | null {
     const environmentVariables = cli.auth.environmentVariables ?? [];
     const credentialPaths = cli.auth.credentialPaths ?? [];
@@ -74,11 +76,14 @@ export function createNativeAgentCliAuthStaticProbe(
         ? { state: 'unknown', reason: 'unsupported' }
         : { state: 'logged_out', reason: 'missing_credentials' };
     return Object.freeze({
-        readPresentCredential: (processEnv = process.env): CliAuthStatusDraft | null => {
+        readPresentCredential: (processEnv = sessionProcessEnvironment()): CliAuthStatusDraft | null => {
             if (hasEnvironmentCredential(environmentVariables, processEnv)) {
                 return { state: 'logged_in', method: 'api_key_env', source: 'env' };
             }
-            if (hasFileCredential(credentialPaths, processEnv)) {
+            let paths: readonly string[];
+            try { paths = resolveNativeAgentCliAuthPaths(credentialPaths, nativeHome, processEnv); }
+            catch { return { state: 'unknown', reason: 'probe_failed' }; }
+            if (hasFileCredential(paths)) {
                 return { state: 'logged_in', method: 'credentials_file', source: 'file' };
             }
             return null;
@@ -87,8 +92,11 @@ export function createNativeAgentCliAuthStaticProbe(
     });
 }
 
-export function createNativeAgentCliAuthSpec(cli: PluginAgentCliMetadata): CliAuthSpec {
-    const staticProbe = createNativeAgentCliAuthStaticProbe(cli);
+export function createNativeAgentCliAuthSpec(
+    cli: PluginAgentCliMetadata,
+    nativeHome?: Parameters<typeof resolveNativeAgentCliAuthPaths>[1],
+): CliAuthSpec {
+    const staticProbe = createNativeAgentCliAuthStaticProbe(cli, nativeHome);
     return {
         binaryNames: [
             cli.executable.binaryName,
@@ -97,8 +105,9 @@ export function createNativeAgentCliAuthSpec(cli: PluginAgentCliMetadata): CliAu
         isSafeForBackgroundChecks: isPluginAgentCliAuthBackgroundCheckSafe(cli),
         ...(staticProbe
             ? {
-                detectAuthStatus: async ({ processEnv }) => (
-                    staticProbe.readPresentCredential(processEnv) ?? staticProbe.missingCredentialStatus()
+                detectAuthStatus: async ({ processEnv, nativeExecution }): Promise<CliAuthStatusDraft> => (
+                    nativeExecution ? { state: 'unknown', reason: 'unsupported' }
+                        : staticProbe.readPresentCredential(processEnv) ?? staticProbe.missingCredentialStatus()
                 ),
             }
             : {}),
@@ -191,16 +200,13 @@ export function createManifestAgentCatalogEntry(params: Readonly<{
         ...(toolFacts?.mcpToolControl ? { mcpToolControl: toolFacts.mcpToolControl } : {}),
         ...(toolFacts?.mcpToolLoading ? { mcpToolLoading: toolFacts.mcpToolLoading } : {}),
         ...(toolFacts?.mcpToolCallIdMetaKey ? { mcpToolCallIdMetaKey: toolFacts.mcpToolCallIdMetaKey } : {}),
+        ...(toolFacts?.nativeCodeMode === true ? { nativeCodeMode: true } : {}),
         ...(skills ? { skills } : {}),
         ...(connectedServiceIds.length > 0 ? { connectedServiceIds } : {}),
         ...(connectedAccountServiceIds.length > 0 ? { connectedAccountServiceIds } : {}),
         ...(cli
             ? {
                 ...(cli.commandPolicy ? { cliCommandPolicy: Object.freeze({ ...cli.commandPolicy }) } : {}),
-                getCliDetect: async () => ({
-                    versionArgsToTry: [['--version'], ['version'], ['-v']],
-                    loginStatusArgs: null,
-                }),
                 getCliAuthSpec: async () => createNativeAgentCliAuthSpec(cli),
             }
             : {}),

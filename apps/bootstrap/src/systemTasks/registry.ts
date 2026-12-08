@@ -19,6 +19,7 @@ import {
   createDaemonServiceStatusHandler,
   createDaemonServiceStopHandler,
 } from './kinds/daemonService.js';
+import { createDaemonSshTunnelRegistryEntries } from './kinds/daemonSshTunnel.js';
 import { createCliUpdateHandler } from './kinds/cliUpdate.js';
 import {
   createCliPathExposureEnsureHandler,
@@ -91,7 +92,7 @@ type RemoteSshBootstrapDeps = systemTasks.RemoteSshBootstrapMachineDeps;
 type RelayAccessDeps = Readonly<{
   readConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget }>) => Promise<relayAccess.RelayAccessConfig | null>;
   writeConfig: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; config: relayAccess.RelayAccessConfig | null }>) => Promise<void>;
-  getProvider: (providerId: relayAccess.RelayAccessProviderId) => relayAccess.RelayAccessProvider;
+  getProvider: (provider: relayAccess.RelayAccessConfig['provider']) => relayAccess.RelayAccessProvider;
   createExecutionContext: (params: Readonly<{ target: systemTasks.RelayAccessTaskTarget; upstreamUrl: string | null }>) => relayAccess.RelayAccessExecutionContext;
 }>;
 
@@ -200,6 +201,11 @@ export function createHsetupSystemTaskRegistry(deps: HsetupRegistryDeps = {}): S
   const daemonServiceRelayDisconnectHandler = createDaemonServiceRelayDisconnectHandler();
 
   return systemTasks.createSystemTaskRegistry([
+    {
+      kind: systemTasks.DISCOVER_CONFIGURED_SSH_HOSTS_SYSTEM_TASK_KIND,
+      handler: systemTasks.createExecutionRunnerFromKind(systemTasks.createDiscoverConfiguredSshHostsSystemTaskKind()),
+    },
+    ...createDaemonSshTunnelRegistryEntries(),
     { kind: 'daemon.service.autostart.set.v1', handler: createDaemonServiceAutostartSetHandler() },
     {
       kind: 'daemon.service.status.v1',
@@ -532,6 +538,7 @@ function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAcces
       const ssh = params.target.ssh;
       return {
         ...base,
+        env: { NODE_ENV: process.env.NODE_ENV },
         resolveCommandOnPath: (command: string) => command,
         runCommand: async ({ command, args, env, timeoutMs }: RunCommandParams): Promise<RunCommandResult> => {
           const remoteCommand = [command, ...args].map(shellQuote).join(' ');

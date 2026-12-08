@@ -1,21 +1,17 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { renderScreen } from '@/dev/testkit';
 import type { WorkspaceSyncRelationshipSummary } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { resetWorkspaceSyncStatusStoreForTests } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
 import { installSessionHandoffCommonModuleMocks } from '@/components/sessions/handoff/sessionHandoffTestHelpers';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const openDefaultDetailsSpy = vi.hoisted(() => vi.fn());
-const relationshipActionSpies = vi.hoisted(() => ({
-    disable: vi.fn(async () => ({ ok: true, v: 1, relationshipId: 'relationship-1', enabled: false })),
-    enable: vi.fn(async () => ({ ok: true, v: 1, relationshipId: 'relationship-1', enabled: true })),
-    flush: vi.fn(async () => ({ ok: true, v: 1, relationshipId: 'relationship-1', status: null })),
-    terminate: vi.fn(async () => ({ ok: true, v: 1, relationshipId: 'relationship-1', terminated: true })),
-}));
 const mountedExecuteSpy = vi.hoisted(() => vi.fn());
 const mountedExecution = vi.hoisted(() => ({ current: true }));
 
@@ -32,22 +28,13 @@ installSessionHandoffCommonModuleMocks({
                 useMachineDisplayNamesById: () => ({}),
         });
     },
-    text: async () => ({
-        t: (key: string, params?: Record<string, unknown>) => params
-            ? `${key}:${JSON.stringify(params)}`
-            : key,
+    text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key,
     }),
 });
 
 vi.mock('@/components/approvals/useMountedActionExecution', () => ({
     useMountedActionExecution: () => ({ execute: mountedExecuteSpy, ready: true, isCurrent: () => mountedExecution.current }),
-}));
-
-vi.mock('@/sync/ops/actions/workspaceSyncRelationshipActions', () => ({
-    disableWorkspaceSyncRelationshipAction: relationshipActionSpies.disable,
-    enableWorkspaceSyncRelationshipAction: relationshipActionSpies.enable,
-    flushWorkspaceSyncRelationshipAction: relationshipActionSpies.flush,
-    terminateWorkspaceSyncRelationship: relationshipActionSpies.terminate,
 }));
 
 vi.mock('expo-router', async () => {
@@ -65,6 +52,7 @@ vi.mock('@/components/ui/lists/Item', () => ({
         props,
         props.children,
         props.rightElement as React.ReactNode,
+        props.bottomElement as React.ReactNode,
     ),
 }));
 
@@ -142,53 +130,118 @@ function createSummary(
     };
 }
 
+const { WorkspaceSyncRelationshipRow, WorkspaceSyncRelationshipList } = await import('./WorkspaceSyncRelationshipList');
+
+type RenderedScreen = Awaited<ReturnType<typeof renderScreen>>;
+/** The row's secondary line: its folders (when machines lead the title) and its mode. */
+function metaLineOf(screen: RenderedScreen): string {
+    return screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.subtitle as string;
+}
+/** The row's one status line, as presented. */
+function statusOf(screen: RenderedScreen): Readonly<{ text: string; tone: string; action: string | null }> {
+    return screen.findAll((node) => node.props.testID === 'workspace-sync-relationship-relationship-1-status' && 'model' in node.props)[0]?.props.model;
+}
+
 describe('WorkspaceSyncRelationshipRow', () => {
+    // A failed lifecycle Action records its error in the shared status snapshot; no row test inherits another's.
+    beforeEach(() => {
+        mountedExecuteSpy.mockClear();
+        resetWorkspaceSyncStatusStoreForTests();
+    });
+
+    it('publishes the complete row navigation inventory and retires its opaque addresses', async () => {
+        const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://sync-controls.test', accountId: 'account-a', currentAccount: true }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        let reader: CurrentUiContextReader | null = null;
+        function Observe() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const { createCommittedFiberRenderCounter, readTestRendererRoot } = await import('@/dev/testkit/performance/committedFiberCounts');
+        const counter = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const opened: string[] = [];
+        const summary = createSummary(0);
+        const onOpenDetails = (value: WorkspaceSyncRelationshipSummary) => { opened.push(value.relationshipId); };
+        const tree = (unrelated: string) => <React.Profiler id="sync-row" onRender={() => { if (readRoot) counter.onCommitRoot(readRoot()); }}>
+            <Observe /><span>{unrelated}</span><WorkspaceSyncRelationshipRow summary={summary} onOpenDetails={onOpenDetails} />
+        </React.Profiler>;
+        const screen = await renderMountedCurrentUiContext(tree('before'));
+        readRoot = readTestRendererRoot(screen.tree.root);
+        try {
+            counter.start();
+            await screen.update(tree('unrelated'));
+            counter.stop();
+            expect(counter.read().rendersFor(WorkspaceSyncRelationshipRow)).toBe(0);
+            console.info('Sync unrelated-update row renders:', counter.read().rendersFor(WorkspaceSyncRelationshipRow));
+            const current = reader!;
+            expect(current.readCurrentUiContext()!.commands.map(row => row.title)).toEqual([
+                `approvals.details: ${screen.findByTestId('workspace-sync-relationship-relationship-1')!.props.title}`,
+            ]);
+            const address = current.readCurrentUiContext()!.commands[0]!.id;
+            const command = current.resolveCurrentUiCommand(address)!;
+            if (command.command.kind !== 'hostLocal') throw new Error('Expected mounted local command');
+            const mountedCommand = command.command;
+            await act(async () => {
+                expect(await mountedCommand.invoke({ signal: command.retirementSignal, context: { surface: 'agent' } })).toMatchObject({ ok: true });
+            });
+            expect(opened).toEqual(['relationship-1']);
+            await act(async () => { screen.findByTestId('workspace-sync-relationship-relationship-1')!.props.onPress(); });
+            expect(opened).toEqual(['relationship-1', 'relationship-1']);
+            await screen.update(<Observe />);
+            expect(current.readCurrentUiContext()!.commands).toEqual([]);
+            expect(current.resolveCurrentUiCommand(address)).toBeNull();
+            expect(command.retirementSignal.aborted).toBe(true);
+        } finally { await screen.unmount(); await home.dispose(); }
+    });
+
     it('routes termination through its Action even when a private modal would refuse', async () => {
-        for (const spy of Object.values(relationshipActionSpies)) spy.mockClear();
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
+        mountedExecuteSpy.mockResolvedValueOnce({ ok: true, result: { v: 1, relationshipId: 'relationship-1', terminated: true } });
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={createSummary(0)} />);
         const menu = screen.findAllByType('DropdownMenu')[0];
 
         await act(async () => { menu?.props.onSelect('terminate'); });
-        await vi.waitFor(() => expect(relationshipActionSpies.terminate).toHaveBeenCalledWith({
+        expect(mountedExecuteSpy).toHaveBeenCalledWith('workspace.sync.relationship.terminate', {
             controllerMachineId: 'machine-alpha',
             relationshipId: 'relationship-1',
-        }, null, mountedExecuteSpy));
+        });
     });
 
-    it('presents a refused lifecycle Action as its own refusal instead of a generic failure', async () => {
+    it('shows the Sync owner refusal when the Action envelope has a generic code', async () => {
         const { Modal } = await import('@/modal');
+        const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
         vi.mocked(Modal.alert).mockClear();
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={createSummary(0)} />);
         const menu = screen.findAllByType('DropdownMenu')[0];
 
-        relationshipActionSpies.enable.mockResolvedValueOnce({ ok: false, errorCode: 'target_bootstrap_required', error: 'Git workspace sync target requires an explicit SCM bootstrap source' } as never);
+        mountedExecuteSpy.mockResolvedValueOnce({ ok: false, errorCode: 'credential_scope_denied', error: 'Request refused',
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: null } });
         await act(async () => { menu?.props.onSelect('enable'); });
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'workspaceSync.error.destinationNeedsPreparation'));
-
-        vi.mocked(Modal.alert).mockClear();
-        relationshipActionSpies.enable.mockResolvedValueOnce({ ok: false, errorCode: 'something_unmapped', error: 'x' } as never);
-        await act(async () => { menu?.props.onSelect('enable'); });
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'errors.operationFailed'));
+        const alert = vi.mocked(Modal.alert);
+        await vi.waitFor(() => expect(alert.mock.lastCall?.[1]).toBe('workspaceSync.error.manageRequired'));
+        const details = alert.mock.lastCall?.[2]?.find(action => action.text === 'approvals.technicalDetails');
+        expect(details?.onPress).toBeTypeOf('function');
+        details?.onPress?.();
+        expect(readActionFailureDetails(alert.mock.lastCall?.[1])).toMatchObject({
+            code: 'credential_scope_denied', causeCode: 'machine_manage_required',
+        });
     });
 
     it('presents nothing when the row left the list before its own Stop settled', async () => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.alert).mockClear();
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={createSummary(0)} />);
         const menu = screen.findAllByType('DropdownMenu')[0];
 
         // The daemon removes the relationship before its Stop settles, so the list drops the row and
         // retires the row's mounted Action interest; the cancelled settle is not a failed Stop.
-        relationshipActionSpies.terminate.mockImplementationOnce(async () => {
+        mountedExecuteSpy.mockImplementationOnce(async () => {
             mountedExecution.current = false;
-            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' } as never;
+            return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' };
         });
         try {
             await act(async () => { menu?.props.onSelect('terminate'); });
-            await vi.waitFor(() => expect(relationshipActionSpies.terminate).toHaveBeenCalled());
+            expect(mountedExecuteSpy).toHaveBeenCalledWith('workspace.sync.relationship.terminate', expect.anything());
         } finally {
             mountedExecution.current = true;
         }
@@ -196,7 +249,6 @@ describe('WorkspaceSyncRelationshipRow', () => {
     });
 
     it('opens general details from every row while keeping conflict attention and actions row-scoped', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const openDetails = vi.fn();
         const openConflicts = vi.fn();
         const summary = createSummary(2);
@@ -215,12 +267,13 @@ describe('WorkspaceSyncRelationshipRow', () => {
         expect(openDetails).toHaveBeenCalledWith(summary);
         expect(openConflicts).not.toHaveBeenCalled();
 
-        await screen.pressByTestIdAsync('workspace-sync-relationship-relationship-1-conflicts');
+        // Conflicts are the row's status line, in tone, with Review as its one next step.
+        expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.conflictCount:{"count":2}', tone: 'warn', action: 'review' });
+        await act(async () => { screen.findAll((node) => node.props.testID === 'workspace-sync-relationship-relationship-1-status' && 'onReview' in node.props)[0]?.props.onReview(); });
         expect(openConflicts).toHaveBeenCalledWith(summary);
     });
 
     it('opens general details for a healthy relationship and does not invent conflict attention', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const openDetails = vi.fn();
         const summary = createSummary(0);
         const screen = await renderScreen(
@@ -229,38 +282,41 @@ describe('WorkspaceSyncRelationshipRow', () => {
 
         await screen.pressByTestIdAsync('workspace-sync-relationship-relationship-1');
         expect(openDetails).toHaveBeenCalledWith(summary);
-        expect(screen.findByTestId('workspace-sync-relationship-relationship-1-conflicts')).toBeNull();
+        expect(statusOf(screen)).toMatchObject({ tone: 'quiet', action: null });
+        expect(statusOf(screen).text).toContain('workspaceSync.state.watching');
     });
 
     it('omits Last checked when no cycle observation exists', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const summary = createSummary(0);
         if (!summary.status) throw new Error('expected relationship status fixture');
         summary.status.lastCycleObservedAtMs = null;
 
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={summary} />);
 
-        expect(screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.subtitle)
-            .not.toContain('workspaceSync.lastChecked');
+        expect(statusOf(screen).text).not.toContain('workspaceSync.lastChecked');
     });
 
     it('uses one-way direction and machine display names for relationship and open actions', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const summary = createSummary(0, 'keep_synced');
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={summary} />);
 
-        expect(screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.title).toBe('Alpha → Beta');
-        expect(screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.subtitle).toContain('Alpha Mac → Beta workstation');
+        // Plan 02 §5.2: the machines lead; the folders are the secondary line.
+        expect(screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.title).toBe('Alpha Mac → Beta workstation');
+        expect(metaLineOf(screen)).toContain('Alpha → Beta');
         const menu = screen.findAllByType('DropdownMenu')[0];
         expect(menu?.props.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'open-alpha', title: 'workspaceSync.actions.openOnMachine:{"machine":"Alpha Mac"}' }),
             expect.objectContaining({ id: 'open-beta', title: 'workspaceSync.actions.openOnMachine:{"machine":"Beta workstation"}' }),
-            expect.objectContaining({ id: 'terminate', title: 'workspaceSync.actions.terminate' }),
+            expect.objectContaining({ id: 'terminate', title: 'workspaceSync.actions.terminate', destructive: true }),
         ]));
+        // Stopping the link is set apart from the routine actions.
+        expect(menu?.props.separateCategories).toBe(true);
+        const items = menu?.props.items as ReadonlyArray<{ id: string; category?: string }>;
+        expect(new Set(items.filter((item) => item.id !== 'terminate').map((item) => item.category))).toEqual(new Set(['link']));
+        expect(items.at(-1)).toMatchObject({ id: 'terminate', category: 'stop' });
     });
 
     it('tells two folders on the same machine apart in the open actions', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const summary = createSummary(0, 'keep_synced');
         const sameNameSummary = {
             ...summary,
@@ -276,7 +332,6 @@ describe('WorkspaceSyncRelationshipRow', () => {
     });
 
     it('names the machine once when both folders live on the same machine', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const summary = createSummary(0, 'keep_synced');
         const onOneMachine = {
             ...summary,
@@ -288,26 +343,22 @@ describe('WorkspaceSyncRelationshipRow', () => {
         };
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={onOneMachine} />);
 
-        const subtitle = screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.subtitle as string;
-        expect(subtitle).toContain('Alpha Mac');
-        expect(subtitle).not.toContain('Alpha Mac → Alpha Mac');
-        expect(subtitle).not.toContain('Alpha Mac · Alpha Mac');
+        expect(screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.title).toBe('Alpha Mac');
+        expect(metaLineOf(screen)).toContain('Alpha → Beta');
+        expect(metaLineOf(screen)).not.toContain('Alpha Mac');
     });
 
     it('keeps a generic attention message for an unmapped daemon error code', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const summary = createSummary(0);
         if (!summary.status) throw new Error('expected relationship status fixture');
         summary.status.errorCode = 'indeterminate';
 
         const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={summary} />);
 
-        expect(screen.findByTestId('workspace-sync-relationship-relationship-1')?.props.subtitle)
-            .toContain('workspaceSync.error.needsAttention');
+        expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.error.needsAttention', tone: 'bad', action: 'retry' });
     });
 
     it('uses the existing details destination when its host surface has no pane callback', async () => {
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
         const summary = createSummary(0);
         const screen = await renderScreen(
             <WorkspaceSyncRelationshipRow summary={summary} localWorkspaceRefId="workspace-alpha" />,
@@ -320,7 +371,7 @@ describe('WorkspaceSyncRelationshipRow', () => {
     it('reveals only the endpoint rooted on this computer in the OS file manager', async () => {
         desktopHostState.isDesktop = true;
         invokeDesktopHostSpy.mockClear();
-        const { WorkspaceSyncRelationshipRow } = await import('./WorkspaceSyncRelationshipList');
+        mountedExecuteSpy.mockClear();
         const summary = createSummary(0);
         const screen = await renderScreen(
             <WorkspaceSyncRelationshipRow summary={summary} localMachineId="machine-alpha" />,
@@ -334,7 +385,8 @@ describe('WorkspaceSyncRelationshipRow', () => {
         expect(items.some((item) => item.id === 'reveal-beta')).toBe(false);
 
         menu?.props.onSelect('reveal-alpha');
-        expect(invokeDesktopHostSpy).toHaveBeenCalledWith('system_tasks_open_log_path', { path: '/alpha' });
+        expect(mountedExecuteSpy).toHaveBeenCalledWith('relay.runtime.open_path', { path: '/alpha' });
+        expect(invokeDesktopHostSpy).not.toHaveBeenCalled();
 
         desktopHostState.isDesktop = false;
     });
@@ -342,7 +394,6 @@ describe('WorkspaceSyncRelationshipRow', () => {
 
 describe('WorkspaceSyncRelationshipList', () => {
     it('opens Add machine from Project availability without creating a Session', async () => {
-        const { WorkspaceSyncRelationshipList } = await import('./WorkspaceSyncRelationshipList');
         const onAddMachine = vi.fn();
         const screen = await renderScreen(
             <WorkspaceSyncRelationshipList workspaceRefId="workspace-alpha" onAddMachine={onAddMachine} />,
@@ -353,7 +404,6 @@ describe('WorkspaceSyncRelationshipList', () => {
     });
 
     it('says what sync does and offers only its action when nothing is linked yet', async () => {
-        const { WorkspaceSyncRelationshipList } = await import('./WorkspaceSyncRelationshipList');
         const screen = await renderScreen(
             <WorkspaceSyncRelationshipList workspaceRefId="workspace-alpha" onAddMachine={vi.fn()} />,
         );
@@ -368,7 +418,6 @@ describe('WorkspaceSyncRelationshipList', () => {
     });
 
     it('keeps a quiet empty line where no action can be offered', async () => {
-        const { WorkspaceSyncRelationshipList } = await import('./WorkspaceSyncRelationshipList');
         const screen = await renderScreen(<WorkspaceSyncRelationshipList />);
 
         expect(screen.findByTestId('workspace-sync-none')).toBeTruthy();

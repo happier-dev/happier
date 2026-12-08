@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { HomeHubLayoutIntent } from '@happier-dev/protocol/home';
+import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, flattenWidgetLayoutWidgetsV1, type WidgetLayoutItemV1, type WidgetLayoutGroupV1, type WidgetInstanceV1, type WidgetInputBindingsV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { applyHomeHubLayoutIntent, resolveHomeHubLayout, listHiddenHomeSetupSteps, HOME_HUB_BUILTIN_DEFINITIONS, type HomeHubSection } from './homeHubLayout';
@@ -22,6 +23,7 @@ export type HomeHubLayout = Readonly<{
     hiddenSetupStepCount: number;
     status: 'loading' | 'ready' | 'error';
     hasSnapshot: boolean;
+    preview: boolean;
     errorCode?: string;
     retry: () => Promise<void>;
     canCancelFailedIntent: boolean;
@@ -41,18 +43,20 @@ export type HomeHubLayout = Readonly<{
     rename: (instanceId: string, displayName?: string) => Promise<void>;
     setInputs: (instanceId: string, bindings: WidgetInputBindingsV1) => Promise<void>;
     setSize: (instanceId: string, size: WidgetSizeV1) => Promise<void>;
+    /** An HTML copy's network access, through the universal `widgets.item.network.set`. */
+    setNetwork: (instanceId: string, network: UiSurfaceNetworkRequestV1) => Promise<void>;
     createGroup: (groupId: string, instanceIds: readonly string[]) => Promise<void>;
     ungroup: (instanceId: string) => Promise<void>;
     setGroup: (instanceId: string, options: Pick<Partial<WidgetLayoutGroupV1>, 'width' | 'dividers'>) => Promise<void>;
     setGroupInputs: (instanceId: string, bindings: WidgetInputBindingsV1) => Promise<void>;
     moveItem: (instanceId: string, toIndex: number, groupId?: string | null) => Promise<void>;
 }>;
-/** Projection only: acknowledged Account Artifact layout plus stable, unpersisted defaults. */
-export function useHomeHubLayout(): HomeHubLayout {
-    const state = useHomeHubArtifactLayout();
-    const widgets = useHomeWidgetCandidates();
+/** One read-only projection for Home and references to its saved items. */
+function useHomeHubLayoutProjection(enabled = true, prepaint = false) {
+    const state = useHomeHubArtifactLayout(enabled, prepaint);
+    const widgets = useHomeWidgetCandidates(undefined, undefined, enabled);
     const layout = state.layout;
-    const scope = useActiveServerAccountScope();
+    const scope = useActiveServerAccountScope(undefined, enabled && !prepaint && !state.preview);
     const instances = React.useMemo(() => flattenWidgetLayoutWidgetsV1(layout.items).map(item => item.instance), [layout.items]);
     const descriptors = useWidgetInstanceDescriptors(scope, instances, widgets);
     const layoutWidgets = React.useMemo(() => {
@@ -62,6 +66,23 @@ export function useHomeHubLayout(): HomeHubLayout {
         return next;
     }, [widgets, descriptors]);
     const resolved = React.useMemo(() => resolveHomeHubLayout(layout, HOME_HUB_BUILTIN_DEFINITIONS, layoutWidgets), [layout, layoutWidgets]);
+    return { state, layout, scope, layoutWidgets, resolved };
+}
+
+const NO_SECTIONS: readonly HomeHubSection<WidgetCandidate>[] = Object.freeze([]);
+const NO_ITEMS: readonly WidgetLayoutItemV1[] = Object.freeze([]);
+
+/** Uses Home's existing Account store; a disabled consumer acquires no layout read. */
+export function useHomeHubLayoutReading(enabled = true) {
+    const { state, layout, resolved } = useHomeHubLayoutProjection(enabled);
+    const hasLiveLayout = state.hasSnapshot && !state.preview;
+    return { sections: hasLiveLayout ? resolved.sections : NO_SECTIONS,
+        items: hasLiveLayout ? layout.items : NO_ITEMS, status: state.preview ? 'loading' as const : state.status };
+}
+
+/** Projection only: acknowledged Account Artifact layout plus stable, unpersisted defaults. */
+export function useHomeHubLayout(prepaint = false): HomeHubLayout {
+    const { state, layout, scope, layoutWidgets, resolved } = useHomeHubLayoutProjection(true, prepaint);
     const write = state.dispatch;
     const noticeKey = scope ? `home-layout-write:${serverAccountScopeKeySuffix(scope)}` : null;
     React.useEffect(() => {
@@ -89,7 +110,7 @@ export function useHomeHubLayout(): HomeHubLayout {
         order: state.hasSnapshot ? resolved.order : [], sections: state.hasSnapshot ? resolved.sections : [], available: resolved.available,
         isDefault: layout.order.length === 0 && layout.hidden.length === 0 && layout.items.length === 0 && !layout.sections,
         hiddenSetupStepCount: listHiddenHomeSetupSteps(layout).length,
-        status: state.status, hasSnapshot: state.hasSnapshot, ...(state.errorCode ? { errorCode: state.errorCode } : {}), retry: state.retry,
+        status: state.status, hasSnapshot: state.hasSnapshot, preview: state.preview, ...(state.errorCode ? { errorCode: state.errorCode } : {}), retry: state.retry,
         canCancelFailedIntent: Boolean(state.failedIntent), cancelFailedIntent: state.cancelFailedIntent,
         move: (sectionId, step) => dispatch({ kind: 'move', sectionId, step }),
         moveTo: (sectionId, position) => dispatch({ kind: 'move_to', sectionId, position }),
@@ -106,10 +127,11 @@ export function useHomeHubLayout(): HomeHubLayout {
         rename: (instanceId, displayName) => dispatch({ kind: 'rename', instanceId, displayName: displayName ?? null }),
         setInputs: (instanceId, bindings) => dispatch({ kind: 'widget_inputs', instanceId, bindings }),
         setSize: (instanceId, size) => dispatch({ kind: 'widget_size', instanceId, size }),
+        setNetwork: (instanceId, network) => dispatch({ kind: 'network', instanceId, network }),
         createGroup: (groupId, instanceIds) => dispatch({ kind: 'group_create', groupId, instanceIds: [...instanceIds] }),
         ungroup: instanceId => dispatch({ kind: 'group_ungroup', instanceId }),
         setGroup: (instanceId, options) => dispatch({ kind: 'group_set', instanceId, ...options }),
         setGroupInputs: (instanceId, bindings) => dispatch({ kind: 'group_inputs', instanceId, bindings }),
         moveItem: (instanceId, toIndex, groupId) => dispatch({ kind: 'move', instanceId, toIndex, ...(groupId === undefined ? {} : { groupId }) }),
-    }), [dispatch, layout, layoutWidgets, resolved, state.cancelFailedIntent, state.errorCode, state.failedIntent, state.hasSnapshot, state.retry, state.status]);
+    }), [dispatch, layout, layoutWidgets, resolved, state.cancelFailedIntent, state.errorCode, state.failedIntent, state.hasSnapshot, state.preview, state.retry, state.status]);
 }

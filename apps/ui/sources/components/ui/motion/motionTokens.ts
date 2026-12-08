@@ -1,15 +1,11 @@
 import { HAPPIER_MOTION_V1, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { Easing } from 'react-native';
+import { gestureTokens } from './gestureTokens';
+import { stepMotionTiming } from './stepMotion/stepMotionTiming';
 
 export const motionTokens = {
-    gesture: {
-        /** Shared movement tolerance before a tap becomes a drag. */
-        slopPx: 12,
-        doubleTapMs: 300,
-        /** A held on-screen key (the editor's arrow keys) repeats like a hardware key: first after the delay, then every interval. */
-        keyRepeatDelayMs: 400,
-        keyRepeatIntervalMs: 60,
-    },
+    gesture: gestureTokens,
+    stepMotion: stepMotionTiming,
     durationMs: {
         instant: 0,
         /** Press acknowledgement: fast enough to feel immediate under the finger. */
@@ -44,10 +40,12 @@ export const motionTokens = {
         opacitySubtle: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle,
         opacitySurface: HAPPIER_PRESS_FEEDBACK_V1.opacitySurface,
     },
+    /** How long a done-with-Undo line stays before it leaves on its own (owner ruling: 5 s). A pointer resting on it holds it. */
+    undoHoldMs: 5_000,
     overlay: {
         popover: {
             enterMs: 140,
-            exitMs: 120,
+            exitMs: HAPPIER_MOTION_V1.overlayExitMs,
             fromScale: 0.98,
             fromDistance: 8,
             /**
@@ -55,6 +53,12 @@ export const motionTokens = {
              * Long enough that passing over the button does not flash it open.
              */
             hoverOpenDelayMs: 300,
+            /**
+             * The app rail is a dock: resting this long on one of its icons previews it. A pointer
+             * crossing the rail spends well under this on each icon (a ~40 px pitch), so a pass does
+             * not flash; once a rail preview shows, the next icon answers at once (`HoverPreviewScope`).
+             */
+            dockHoverOpenDelayMs: 140,
         },
         /**
          * Popovers and menus grow from their trigger and leave faster than they arrive; dialogs fade
@@ -76,6 +80,8 @@ export const motionTokens = {
             enterMs: HAPPIER_MOTION_V1.baseMs,
             exitMs: HAPPIER_MOTION_V1.fastMs,
             reducedMotionFadeMs: HAPPIER_MOTION_V1.fastMs,
+            /** A panel standing in another's place (a peek over the open column) cross-fades with it, both ways. */
+            crossfadeMs: HAPPIER_MOTION_V1.fastMs,
         },
     },
     /**
@@ -125,6 +131,20 @@ export const motionTokens = {
         reducedCrossFadeMs: 120,
     },
     /**
+     * The first Publish of a public profile (lab ppmotion M1), the page's one signature: after success the band's
+     * planet comes up by `travelShare` of the band over `riseMs` on an ease-out cubic while its light goes from
+     * `shadowOpacity` to ready; the result line enters after it over `lineEnterMs` from `lineRisePx`. Reduced
+     * motion: the band is already risen and band and line share one `reducedCrossFadeMs` cross-fade.
+     */
+    publishRise: {
+        riseMs: 900,
+        travelShare: 0.35,
+        shadowOpacity: 0.35,
+        lineEnterMs: 220,
+        lineRisePx: 8,
+        reducedCrossFadeMs: 140,
+    },
+    /**
      * Home's atmosphere (plan R-10, R-13): a picture arrives over `readyFadeMs` and never holds Home's
      * content; on send the ordered fade climbs the band over `sendDissolveMs`. Any other leaving (a
      * picture taking over, a moment holding the planet) is a quicker `leaveFadeMs` fade on the exit
@@ -135,6 +155,14 @@ export const motionTokens = {
         leaveFadeMs: 300,
         sendDissolveMs: 600,
         reducedCrossFadeMs: 140,
+    },
+    /**
+     * A message the person just sent rises into its place in the thread, already in its final form
+     * (face, name, words); confirmation changes only the time beside the name. Reduced motion: no rise.
+     */
+    sentMessage: {
+        riseMs: HAPPIER_MOTION_V1.baseMs,
+        risePx: 8,
     },
     /**
      * A Session's guard moments (plan 50 GM, lab `rg`): the composer status line cross-fades between
@@ -180,6 +208,7 @@ export const motionTokens = {
     easingCss: {
         standard: HAPPIER_MOTION_V1.standardEasingCss,
         exit: 'cubic-bezier(0.4, 0, 1, 1)',
+        stageCamera: 'cubic-bezier(0.22, 0.82, 0.2, 1)',
     },
 } as const;
 

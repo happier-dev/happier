@@ -2,6 +2,35 @@
 
 This document describes the Happier wire protocol as implemented in `apps/server`. The protocol is intentionally small: JSON over HTTP for reads/actions and Socket.IO for real-time sync. Persisted content uses explicit plain or encrypted domain representations; see `encryption.md` for mode, key-ownership, and encoding boundaries. For the full HTTP surface and auth flows, see `api.md`.
 
+## Personal Session and Project colours (0.3 development)
+
+Personal colours use the existing organization display envelope: `{ color }`, with
+either an accent key from `theme/accentColors.ts` or a normalized opaque hex colour.
+The UI domain owner is `sync/domains/session/organization/appearanceColor.ts`;
+Session overrides take precedence over workspace colours. Workspace displays merge
+name and colour without replacing the other field. In 0.3, Project names retain
+their separate Project Action owner; Project-header colours use the header's existing
+`legacyWorkspaceKey` and captured Home, not another Project-name writer.
+
+Session appearances use `PUT /v2/session-organization/appearances/:sessionId`;
+`display: null` clears the override. List snapshots request `includeSessionAppearances`.
+An actual requested snapshot without `sessionAppearances` marks that Home unsupported
+for Session appearance actions, without disabling workspace colours. Display sealing
+uses the captured Home's Account mode and preserves keyless plain Accounts. These are
+development data interfaces; this section makes no claim about rendered colour controls.
+
+For UI consumers, `components/sessions/shell/useSessionListViewState.tsx` exposes
+`setWorkspaceColor(workspaceKey, color, { serverId })` and
+`setSessionAppearance(sessionId, color, { serverId })` through the existing mutation
+error path. `hooks/session/useSessionAppearance.ts` exposes
+`useSessionAppearancesSupported`, `useSessionOwnAppearanceColor`,
+`useEffectiveSessionAppearanceColor`, and `useCustomSessionAppearanceColors`.
+Detailed picker subscriptions can be disabled with `{ enabled: false }`; custom
+colours are distinct values currently in use, not a chronological history.
+The evolved row owner is `sessionListRowViewModels.ts` rather than 0.2's
+`buildSessionListRowModel.ts`; both it and the Project-header model expose
+`appearanceColor` without deciding how to render it.
+
 ## Transport and versioning
 - HTTP API: JSON requests/responses on `/v1` and `/v2` routes.
 - WebSocket: Socket.IO server at path `/v1/updates` (transports: websocket, polling).
@@ -25,15 +54,19 @@ same explicit opt-out rather than inherit buffered compression behavior.
 
 The HTTP request owner retains read cancellation through response consumption,
 including captured Home/Account requests and read-only POST operations. Web reads
-use an inactivity window, reset when nonempty body chunks arrive, rather than a
-total transfer deadline. The default is the server peer-liveness window (15s ping
-interval plus 45s timeout); `EXPO_PUBLIC_HAPPIER_SERVER_READ_INACTIVITY_TIMEOUT_MS`
+use an inactivity window while waiting for a nonempty response-body chunk.
+Waiting for response headers has no computation deadline: a healthy query may
+produce no bytes while computing. The timer stops between transport reads
+and at EOF; opening, projecting and persisting received data remain cancellable
+without counting consumer work as network inactivity. The default is the server
+peer-liveness window (15s ping interval plus 45s timeout);
+`EXPO_PUBLIC_HAPPIER_SERVER_READ_INACTIVITY_TIMEOUT_MS`
 can override it with a positive timer-safe millisecond value. Timeout activation
 is logged without request content or credentials.
 
-Native fetch may expose no progress until the whole response arrives. Only
-owner-declared server-bounded pages acquire a deadline in that phase; large,
-unpaged reads remain cancellable without a total deadline. Read recovery never
+Native fetch may expose no progress until the whole response arrives. Reads
+remain cancellable without a deadline in that phase, including bounded pages.
+Read recovery never
 opts mutations into cancellation or retry. HTTP readiness remains independent of
 socket-only failures: the socket transport retains its own managed retry demand,
 and suspends dialing when HTTP reachability is genuinely unavailable.
@@ -48,6 +81,20 @@ A superseded in-flight read is replaced within that cycle without consuming its
 failure budget or adding backoff. Issued mutations and user-request leases remain
 intact; configuration retirement and other hard boundaries keep their existing
 behavior. This describes 0.3 development source.
+
+Routine backgrounding (a hidden web tab, a backgrounded app) disconnects the
+socket once the user-request leases held at that moment are released. Socket
+requests a hidden page issues afterwards, such as background reads and
+acknowledgements, never extend that wait; a user flow that must finish in the
+background acquires its lease before it starts. A parked long poll, such as a
+plugin Resource watch `next`, is not a request in flight: its owner cancels it at
+hide. Pagehide, freeze and explicit
+disconnect do not wait. This describes 0.3 development source.
+
+When the server processes the client's Socket.IO disconnect packet (`41`),
+the `/v1/updates` transport retires and discards its pending Engine.IO and
+WebSocket writes. Bytes already handed to the network cannot be recalled.
+This cleanup is in 0.3 development source and adds no timer or size limit.
 
 ## Protocol design motivations
 The protocol is designed to stay minimal, explicit, and resilient under intermittent connectivity. A few guiding principles shape naming, payloads, and versioning:
@@ -75,6 +122,18 @@ NUL-bearing object keys and ciphertext are rejected: rewriting
 keys could merge distinct fields, and encrypted content is opaque. This correction
 is development source behavior; release availability is tracked separately.
 
+## SessionMessage physical storage (0.3 development)
+
+The logical plain/encrypted message envelopes and API responses are unchanged.
+`apps/server/sources/storage/sessionMessageContent.ts` stores canonical Base64
+ciphertext as raw `SessionMessage.contentBytes`, with JSON null in `content`.
+Plain envelopes and accepted noncanonical ciphertext strings remain JSON so
+round trips preserve their exact values. Historical JSON rows remain readable.
+Query owners decode physical rows before passing logical content to consumers;
+Usage's SQL projection classifies byte-backed rows as encrypted without opening
+them. The nullable column is additive across PostgreSQL, SQLite, and MySQL;
+MySQL uses LongBlob to avoid narrowing previously accepted message sizes.
+
 ## Authentication
 Most endpoints require `Authorization: Bearer <token>`. The same token is also used in the Socket.IO handshake. Full auth flows and endpoints are documented in `api.md`.
 
@@ -93,6 +152,19 @@ process-terminal fact remains separate. Current requests, explicit resume and
 runtime serviceability failures retain precedence; List, Map and report counts
 consume the same decision.
 
+When a fresh Session has no turn or operational demand and manual standing is
+the viewer's only attention reason, the shared presentation gives it quiet
+waiting with the **kept in attention** label while its runtime is unknown or
+idle. The list keeps it in its normal position through both observations.
+
+Two runtime facts stay distinct. *Running* (`isSessionRuntimeRunningV1`) means durable
+`active` with no observed detach. An unobserved presence, as on a freshly opened client
+before the runtime next publishes, is not a stop. Send, steer, pending wake, resume copy,
+voice targeting and manager-question availability read it through the UI's
+`isSessionRuntimeRunning`. *Live* (`isLiveSessionRuntimeV1`, UI `isLiveSessionRuntime`)
+means this device currently observes the runtime's connection. Freshness, `working`
+from a thinking sample, and live-tick reuse read it.
+
 Pending permission and user-action counts are session-wide projections of the
 acknowledged Agent state. Its legacy and metadata-tuple writers normalize and
 publish those counts, including explicit clears when requests settle. Foreground
@@ -110,6 +182,18 @@ without claiming encrypted detail has been decrypted; newer hydrated request
 flags can settle independently of newer metadata. Composer status observes the
 canonical pending flags so transcript-only settlement reaches a mounted composer.
 
+Cache-only socket updates in development source apply envelope timestamp/sequence
+ordering only to unversioned row fields. Independently ordered lifecycle and tuple
+facts reach the same merge owners used by detailed Sessions, even behind a newer
+row timestamp. Runtime Activity uses its revision, turn status its observation,
+and ready state its cursor. List patches and replacement snapshots derive unread
+from the accepted facts and current viewer semantics, including after rejecting
+older metadata. Missing transcript evidence cannot clear previously proven unread
+on its own; accepted read-cursor advances still take effect. The queue retains the envelope timestamp through patch pruning;
+removing an unchanged field must not remove its ordering evidence. Existing
+layout/privacy and document-admission rules remain authoritative. No wire fields
+or timeout-based retirement are added.
+
 The `session.list` Action keeps its default summary response. An explicit
 `view: 'awareness'` request requires a response carrying both `view: 'awareness'`
 and `projectionVersion: 1`; an unmarked response from a host that ignores the option
@@ -120,11 +204,71 @@ the query produces the operation-scoped `session_list_query_update_required` fai
 Filtered lists retain the server's ordinary and attention continuation fields
 separately, and a marked awareness result may carry both paired continuation families.
 
+In 0.3 development, exact Session query admission examines a response-sized
+candidate window per request, reusing the existing attention batch derived from
+the protocol's maximum response limit. Initial ordinary and attention reads each
+use one batch; a continuation can spend both batches on its single cursor family,
+preserving the initial request's total candidate budget. A page can contain fewer than `limit` rows, or
+none, while `hasNext` and `nextCursor` still identify unexamined candidates.
+Only an exhausted cursor proves completion. The cursor advances after the last
+examined candidate; when admitted rows overflow the output limit it advances
+after the last emitted row instead. Ordinary and supplemental attention keep
+their independent cursors. Existing cursor-driven readers remain valid; the
+progressive query controller continues short pages until its visible page fills
+or both cursors end. Opt-in Session list `Server-Timing` includes
+`happier_v2_sessions_candidates`, whose description reports examined candidates
+over their response-derived budget. Access and exact personal admission remain
+server-owned; continuation never admits an otherwise excluded Session.
+
 The development `SessionListQueryV1` accepts optional `folderIds` beside
 `tagIds`. Each selector matches any supplied id in the viewer's own assignments;
 supplying both combines them with AND. Folder selection is exact membership,
 not a descendant walk. An unknown id matches no assignment. Existing access,
 storage, audience, attention and cursor predicates still apply.
+
+UI clients re-read a mounted Session list only for gaps, membership or
+organization changes, unknown kinds, or a selection the row cannot decide. A
+row-level Session write (transcript, Agent state, readiness, read cursor,
+metadata, activity or archive state) on the focused Home is batch-read through the exact
+row owner, whether or not the row is loaded, and then placed in place. The row's
+`viewer.relevance.relevant`, `viewer.attention.needsAttention` and owner-or-direct
+relevance reasons are the Home's own `my_work`, `needs_my_attention` and ordinary
+corpus decisions (parity: `personal/listMembershipParity.sqlite.integration.spec.ts`).
+Native approval and user-input summaries contribute to viewer attention while
+the Session runtime is running. Shared Action confirmations can still require
+attention after the runtime detaches and clear when the confirmation settles.
+Lists that select only scope (`my_work` or `all_accessible`), storage, attention
+and liveness insert, move or remove the row by `meaningfulActivityAt` then id,
+descending. A row older than every loaded row stays with an unread page. A Space
+membership (`filter_or_manual`) whose smart filter selects only scope and attention
+is placed the same way when the filter matches the row, because a row write never
+moves tag assignments; when the filter misses and the Space has manual tags, the
+batch-read row cannot show that tag membership, so that list re-reads. Other
+selections keep the facet rule: the change planner names the inputs the hints can
+move (attention always, metadata for metadata versions, liveness for activity
+hints), and a fully read corpus re-reads only if it selects one of them. A row
+without a current viewer projection keeps the conservative re-read. Focused-Home
+Machine rows and Connected Service credential-source changes leave Session lists
+current. An addressed Account row with an unrecognized entity uses the
+Account projection recovery. Team membership, Home authority and legacy
+Account currentness still trigger Session-list recovery when they can change
+qualified membership.
+
+In 0.3 development, a focused client ignores a Session-only advisory wake when
+every named Session already applied that exact Account cursor and the wake
+explicitly excludes System-record changes. This does not advance the durable
+feed cursor: an uncovered wake or reconnect still consumes the history. Missing
+routing facts, mixed kinds and record changes retain catch-up. Home catalog
+relevance comes from the existing change planner, so known Session traffic does
+not widen into Settings, Profile or Workflow catalog refreshes.
+
+Metadata writers that publish a committed current view retain the durable
+change row and send its advisory wake only to sockets outside that current-view
+audience. Machine sockets and other Session sockets retain their wake; layout-0
+shared recipients do too because flat private metadata is owner-only. Mixed
+transaction wakes remain conservative. A failed current-view projection wakes
+its recipients for ordinary cursor recovery. Writers without a current-view
+publisher, including historical import, keep the ordinary wake.
 
 **Lane 07 correction in progress (0.3 development):** the server's optional
 nonnegative `metadataUpgradeRequiredCount` must survive the existing summary and
@@ -169,15 +313,74 @@ These development contracts do not establish released availability.
 
 ## Session changes (0.3 development source)
 
+A committed Account Usage accounting write advances the existing Account
+Changes cursor with the content-free `account` entity `usage-accounting`.
+A native ingest batch publishes once for its committed changes. Mounted Usage
+reads consume this publication and recover missed writes through Changes
+catch-up without reacquiring accounting on an empty reconnect. The legacy
+numeric usage socket event retains its scope and gains optional
+`accountingChangeRecorded: true` when this durable publication exists. Updated
+clients use Changes for accounting when that field is present and retain
+legacy socket invalidation for older Homes. Provider-connection invalidations
+still use their existing socket path.
+
+Current development servers advertise `capabilities.changes.cursorHeaderVersion: 1`.
+When that exact transport version is known for the requested Home, clients may send
+`GET /v2/changes?limit=...&sessionId=...` with
+`x-happier-changes-after: <nonnegative integer>` instead of the `after` query.
+The URL then stays stable as the cursor advances, allowing browsers to reuse
+their CORS preflight permission. Authorization still requires an initial
+preflight; browsers may expire that permission before the server's max-age.
+The server allows the header through CORS, echoes it in the response and exposes
+the echo to browser Fetch. Header clients reject an absent or mismatched echo
+before consuming a page or a `410` recovery cursor. Responses use
+`Cache-Control: no-store`; preflight permission caching never caches feed data.
+Conflicting header and query cursors return `400 invalid_params`.
+
+Missing, unknown or malformed support keeps the released query shape below;
+clients must not send a header cursor to an older Home. UI requests injected
+without a Home identity also retain query cursors. Protocol's
+`buildChangesReadRequest` is the common URL builder for UI, CLI, SDK and test clients;
+the CLI and SDK retain query cursors. Native HTTP does not preflight, and SDK
+readers do not acquire this Home capability or expose a cursor-header transport binding. This is
+an additive development wire extension with no new route or persisted format.
+This negotiates an equivalent request representation; it never gates change-feed
+availability and creates no feature id or Account preference.
+
 `GET /v2/changes?after=...&sessionId=...` filters the existing Account change
 page to `session` and `share` rows whose `entityId` is that exact Session.
-`nextCursor` is computed from the raw Account page, including when the filtered
-page is empty. Consumers must checkpoint that cursor rather than the last
-visible row. The existing retention/future-cursor and post-read retention checks
+The optional comma-separated `kinds` query selects canonical change kinds at the
+database query, intersecting with the exact Session selection when both are
+present. Empty or unknown kinds return `400 invalid_params`. Selected queries
+read only cursors above `after` and through the captured Account cursor. A full
+page advances to its last selected row; a short or empty page advances through
+that captured cursor, skipping unrelated activity. Consumers checkpoint
+`nextCursor` rather than the last visible row. Omitted selectors retain the
+ordinary Account feed. The existing retention/future-cursor and post-read retention checks
 still return `410 cursor-gone`, requiring a snapshot rebuild.
 
+A Session or share row revised in place at an unchanged seq carries
+`{ updatedMessageSeq, updatedMessageId?, updatedMessageUpdatedAt? }`.
+`updatedMessageUpdatedAt` is the committed Message row's `updatedAt` in
+milliseconds, the same value its live `message-updated` frame carries. The
+publication policy admits it only beside a published `updatedMessageSeq`. A UI
+or SDK reader whose received-row watermark already holds that Message at or
+beyond this revision treats it as materialized and issues no transcript read; a
+reader that is behind, lacks the row, or receives a hint without the revision
+repairs it through one targeted read. This is an additive 0.3 development hint
+field with no persisted format change.
+
+Session coalescing replaces a revision hint with a later append hint, so the
+coalesced row also retains the revision's own Account cursor as
+`transcriptRevisedAtCursor` (server-written; a writer cannot supply it).
+`readSessionTranscriptRevisedV1(change, after)` reports a revision only when
+the row is itself a revision or that cursor lies above `after`. The daemon
+hands only such rows to the Memory revision reader; a plain append reaches
+Memory through its Session change and pushed transcript seq. Share rows carry
+no such fact and stay conservative.
+
 `sessionAccessSessionId` remains the separate exact-access probe. Supplying it
-together with `sessionId` returns `400 invalid_params`; filtering does not create
+together with `sessionId` or `kinds` returns `400 invalid_params`; filtering does not create
 a second access or token-admission owner.
 
 ## WebSocket connection
@@ -254,6 +457,29 @@ Field names below match on-wire payloads.
   - `body`: `{ t: "update-session", id, metadata?, agentState? }`
   - `metadata`: `{ value, version }` or null
   - `agentState`: `{ value, version }` or null
+  - In 0.3 development, a metadata mutation whose stored owner and shared parts are both unchanged commits
+    nothing. The writer compares those stored parts, not the local compatibility view, because the view adds
+    predecessor aliases (for example `provider` on `sessionModelsV1`) that a field producer never writes.
+  - In 0.3 development, a layout-1 owner tuple write publishes only the parts it changed. `metadata` (shared,
+    which carries the tuple revision) is always present. `ownerMetadata` and `agentState` are present only when
+    this commit changed their stored bytes; an omitted part kept its version, so a reader that holds the
+    previous revision already has it, and a reader with a sequence gap recovers through its ordinary cursor
+    read. Writers re-send the exact retained owner envelope when no owner fact changed, and an Agent-state
+    write leaves the owner envelope out (≈18 KB of a ≈21 KB approval frame before this rule). Agent
+    transitions and Account-encryption migrations still publish the whole tuple. The UI owner reader
+    carries its retained owner read forward when a frame omits the envelope at exactly the next shared
+    revision (re-projected with the frame's shared metadata, so the owner view and shared revision
+    advance together). A revision gap, a present envelope or an unreadable input keeps the targeted
+    exact-Home owner re-read.
+  - In 0.3 development, a non-consuming UI socket admitted as the Session owner receives changed metadata as
+    `metadataDocument: "omitted"` with `metadataLayoutVersion` and `metadataVersion`.
+    This arm rejects both `metadata` and `ownerMetadata` documents. Status scalars
+    and the full `agentState` document retain their existing shape. Recipient sockets
+    keep full metadata because shared completion and Action-confirmation facts live there.
+    Newer observations refresh visible rows through the targeted display/read-batch owner,
+    and opened consumers through an exact-Home document read. Offscreen rows defer reads
+    until shown; metadata hints alone never trigger a whole-list reload. Structural or
+    unknown membership changes retain the list reconciliation path.
 
 - `delete-session`
   - `body`: `{ t: "delete-session", sid }`
@@ -261,6 +487,8 @@ Field names below match on-wire payloads.
 - `new-message`
   - 0.3 development `body`: `{ t: "new-message", sid, delivery: "full" | "hint", message }`. `message-updated` uses the same delivery arms.
   - `full` carries the existing complete message row. `hint` carries only message identity, sequence, timestamps, optional role/sidechain/source provenance, and required attention impact. It contains no content, actor profile or delivery-resolution detail.
+  - `message-updated` has a third arm, `delta`: `{ t: "message-updated", sid, delivery: "delta", message, base: { updatedAt, length } }`. `message` is the new revision's row (its `updatedAt` is the new revision) whose `content` record carries only the text appended since `base`. A streamed segment's publisher names the base: its transcript observation may carry `append { content, baseLength, baseUpdatedAt }`, the text added since its last Home-acknowledged commit of that localId. Home still stores the full `content`, and relays the append only when the stored row it replaces has that source `updatedAt`; `base.updatedAt` is that stored row's `updatedAt`. Only the app's `sync` socket receives `delta`; every other full-body consumer (SDK followers, runners, cache sockets) receives the full row, and non-consumers the hint. The receiver applies `delta` only when it holds exactly `base` (row `updatedAt` and text length); otherwise it treats the frame as a hint and reads the full message.
+  - 0.3 development: a runner publishes transcript rows with `transcript-observation-v1` or, for a contiguous run of ready rows, `transcript-observation-batch-v1` `{ v: 1, sessionId, observations }`. Home observes the members in order through the same single-observation write, stops at the first refusal and answers `{ ok: true, acks }` for the observed prefix; later members stay queued on the runner. Each row's `new-message`/`message-updated` still follows its own commit. A frame stays under `SESSION_TRANSCRIPT_OBSERVATION_BATCH_MAX_ENCODED_BYTES_V1`, derived from the Socket.IO buffer floor Home enforces at startup.
 
 - `update-account`
   - `body`: `{ t: "update-account", id, settings?, github? }`
@@ -291,6 +519,16 @@ Field names below match on-wire payloads.
 
 ### Session content consumption (0.3 development)
 
+Transcript reads with `projection=turns` or `projection=externalShareableV1`
+prepare predecessor turn-anchor scalars on demand. The server admits transcript
+access once, converts only that Session's version-zero rows in bounded,
+independently committed pages, then captures the transcript and publication
+facts in a read snapshot. Denied reads do not convert rows. Current writers
+publish anchors and their scalar projection together; repeated reads query only
+the remaining predecessor range. Server startup does no turn inventory scan,
+and interrupted conversion resumes on the next projected read. Existing
+per-row consistency checks still withhold inconsistent external snapshots.
+
 UI sockets with purpose `sync` or `concurrent-server-cache` replace their own current
 content demand through `session-consumption-replace`:
 `{ v: 1, liveSessionIds: string[], durableSessionIds: string[] }`. The response is
@@ -309,6 +547,35 @@ an active attempt. A refused or partial declaration logs a warning on either
 Home transport without changing connected status; demand changes and reconnects
 remain the re-declaration triggers.
 `ui-focus` and human-presence declarations retain their separate meanings.
+
+A publisher socket reads its Session audience on its first event and holds it. A
+declaring UI socket holds its admitted live-segment demand. Other live deliveries
+share pending access reads for the same Session. Each socket holds decisions for
+declared Sessions and can reuse its most recent decision for one undeclared Session.
+Closing a view releases its held decision. An eligible broad execution-run update
+can finish while its view closes. The committed Session access-change push,
+published across API nodes, retires the publisher audience and viewer access
+decisions. An ephemeral frame awaiting a retired viewer decision is dropped. The
+next event rereads access in the affected Session. Grants, Team and Group
+changes, Account status, Session delete and the hosted boundary of transcript
+publication all reach this push. A UI consumer whose re-admission cannot read
+storage is disconnected, so reconnect re-admits it.
+
+The push is at-most-once across API nodes, so two other boundaries cover what it can
+miss. A publisher rereads its audience at each new segment (tick 1, or every
+checkpoint from a publisher that sends no tick), so a lost push costs at most the rest
+of that segment. Withdrawals that change only a credential's qualification, such as
+identity eligibility loss, identity unlink or a Home method policy change, publish no
+push: the next durable delivery that refuses a socket also withdraws that socket's
+demand and held answer for the Session.
+
+The same classifier selects `update-session` metadata delivery. Either consumption
+set admits full metadata; other UI sockets receive its layout/revision observation.
+Agent state remains fully delivered so request and control consumers keep their
+existing input. Observing a metadata revision does not open the document or advance
+its opened revision. It refreshes the compact list/display projection, while fresh
+full metadata is acquired through the existing exact-Home snapshot reader when
+live consumption is admitted, including for a retained Session carrier.
 
 After existing recipient/publication admission, each receiving API node uses the
 shared Protocol delivery classifier with its local socket's demand. Live consumers
@@ -331,9 +598,22 @@ exact reader. Actual secondary content demand enters the same transcript/SCM own
 with that Home's captured request authority and cipher. Delayed content and hint
 markers cannot cross into another Home's same-id full carrier. Rebinding that
 single full carrier to a different known Home retires its old transcript state;
-same-Home refresh and revision repair preserve older pages. A live stream without
-an accepted checkpoint drops deltas until a
-later checkpoint; paused publishers have no promised periodic checkpoint.
+same-Home refresh and revision repair preserve older pages. A streamed segment
+sends one full snapshot when it opens (and again only after a rewrite, a failed
+live send or a connection-epoch change); every other live emission, the terminal
+one included, is an append delta. There is no periodic full checkpoint. A consumer
+whose delta chain breaks buffers the contiguous deltas that follow and rejoins
+exactly once a durable revision of the same row and the same rewrite generation
+(`happierStreamSegmentV1.textGeneration`, bumped by every non-append rewrite)
+covers the buffer's start (within a generation the text is append-only, so the
+durable prefix is the live prefix). A terminal live frame ends only the live
+chain; the held durable base stays for the terminal revision's append. An append's
+binding to its message and base is sealed inside the encrypted record (see
+[encryption](encryption.md#durable-transcript-appends-03-development)). The
+publisher sends `append` on a commit's first delivery attempt only; a retry is
+the plain full-body write. The consumer's
+streamed-segment owner (`session-core` `transcriptStreamSegmentAssembly`) holds
+both the live text and the durable base that appends apply to.
 
 This is canonical unreleased 0.3 wire behavior, with no feature gate or mixed
 0.2/0.3 component support. Stored message/metadata/key formats are unchanged, so
@@ -348,6 +628,17 @@ section does not certify loaded-runtime or deployment validation.
 - `machine-status`: `{ type: "machine-status", machineId, online, timestamp }`
 
 ### Client -> server WebSocket events
+In 0.3 development source, ingress follows the authenticated connection type.
+Session metadata and legacy message writers use the User or Session transport.
+Publisher activity, transcript streaming, and publisher custody operations use
+the Session transport and still require the exact publisher admission. The
+released User `session-end` request retains its compatibility response.
+Machine publication and legacy Machine transfer use the Machine transport.
+Machine metadata also accepts User edits. Live Machine streams accept Machine
+publishers and User viewers. Registered operations still apply their existing
+credential, resource, and payload checks. An event outside its registered
+connection types receives no response.
+
 - `ping` -> callback `{}`
 
 - `update-metadata`
@@ -387,6 +678,12 @@ section does not certify loaded-runtime or deployment validation.
 - `machine-update-state`
   - `{ machineId, daemonState, expectedVersion }`
   - Response: `{ result: "success", version, daemonState }` or `{ result: "version-mismatch", version, daemonState }`
+  - In 0.3 development source, an admitted request at the current version with
+    byte-identical stored state succeeds at that same version, without a content
+    write, Account change or liveness update. The daemon suppresses equal opened
+    projections before encoding; the server cannot compare the plaintext of
+    separately encrypted ciphertext. Changed state retains the version CAS and
+    publishes to the current Machine audience after commit.
 
 - `artifact-read`
   - `{ artifactId }`
@@ -417,13 +714,23 @@ section does not certify loaded-runtime or deployment validation.
     Machine availability, and internal failures remain retryable.
   - The CLI suppresses registration replay after an explicitly non-retryable,
     correlated rejection within the current relay connection. Each new connection
-    clears that suppression and submits the handler for fresh admission; explicit
-    handler replacement also clears it. Missing correlation or retry classification
-    retains ordinary retry behavior. Rejection logs contain only known method
-    names and bounded error labels, not arbitrary server response fields.
+    clears that suppression and submits each current method for receiver
+    registration. Replacing a local handler for an existing method preserves its
+    acknowledgement or rejection and emits no registration. Adding a method,
+    including removing and re-adding one, submits a new registration. Missing
+    correlation or retry classification retains ordinary retry behavior. Rejection
+    logs contain only known method names and bounded error labels, not arbitrary
+    server response fields.
 
 - `rpc-unregister`
   - `{ method }` -> server emits `rpc-unregistered`
+  - In 0.3 development source, Machine-room copies of registration events
+    describe effective UI handler availability. Duplicate registrations keep
+    their source-socket ACK without another Machine-room broadcast. A new UI
+    owner broadcasts availability only when the prior method room is proven
+    empty; withdrawal broadcasts loss only when no owner remains. A failed
+    census proves neither presence nor absence. Reconnecting Machine sockets
+    receive direct positive hydration without rebroadcasting to the Machine room.
 
 - `rpc-call`
   - `{ method, params }` -> callback `{ ok, result? | error? }`
@@ -457,7 +764,9 @@ protects and materializes it on fresh spawn. See
 [managed directory ownership](./cli-architecture.md#managed-session-directories-planned-03-development-behavior).
 
 Owner metadata retains a real `path` for machine RPC and adds the optional strict
-`sessionDirectoryV1: { v: 1, kind: 'managed' }` marker. The Protocol classifier
+`sessionDirectoryV1: { v: 1, kind: 'managed' }` marker. The daemon writes it with
+the birth metadata (`buildCommittedLaunchMetadata`), so a Session whose runner never
+starts is still classified as managed. The Protocol classifier
 `readSessionDirectoryKind` owns interpretation for presentation and resume routing.
 Absent or malformed markers retain ordinary path-session behavior, including
 released 0.2 session data. The marker never establishes filesystem ownership;
@@ -485,6 +794,64 @@ Agent's OS-user permissions.
 
 ## HTTP endpoints by area
 See `api.md` for the full HTTP endpoint catalog and auth flows.
+
+## Personal organization color Actions (0.3 development)
+
+The client-placed `session.organization.appearance.set` and
+`projects.organization.color.set` Actions expose saved personal colors to agents,
+MCP and CLI through the same captured Account mutation owner. They accept a named
+accent or an opaque hex color normalized by the existing theme color owner;
+`color: null` resets the override. The
+Project-group intent uses its existing `workspaceKey` and merges only color,
+preserving its label and other display fields. Both need a connected signed-in
+client; they retain the existing display-envelope encryption and HTTP contracts.
+
+## Workflow section changes (0.3 development)
+
+Workflow section moves publish an Account change keyed by the saved Workflow
+identifier. Folder structure changes use the existing folder change key, and
+Session-only edits retain the Session organization key. This keeps a Workflow
+move discoverable when a Session edit follows it before the next feed read.
+The Workflow section reader uses `entityKind=workflow` and `assignmentEntityIds`
+for specific moves. On first presentation and folder structure changes, it
+reads the full Workflow section snapshot.
+
+## Session organization appearances (0.3 development)
+
+The account-scoped organization owner stores per-session appearance separately
+from workspace/group labels. `PUT /v2/session-organization/appearances/:sessionId`
+accepts `{ display }`, returns `{ appearance: { sessionId, display, updatedAt } }`,
+and accepts `display: null` to delete the override idempotently. The display is an
+opaque organization content envelope matching the current Account encryption mode.
+Malformed bodies use the existing Fastify 400 `invalid-params` path; handler-level
+validation uses `invalid-session-appearance`. Inaccessible sessions return 404
+`Session not found`, and creating beyond 1,000 visible, unarchived appearances returns 409
+`session-appearance-limit-exceeded`. Existing rows remain updateable and clearable
+at that bound; archived sessions remain clearable through the existing access rule.
+Retained appearances for archived or inaccessible sessions do not consume quota.
+
+`GET /v2/session-organization?includeSessionAppearances=true` returns the optional
+`sessionAppearances` collection. Omission means it was not requested or the server
+does not support it. Reads use the existing authenticated visibility and current
+admission owners, including revalidation before disclosure. Unreadable or
+mode-mismatched appearance content follows the existing display projection:
+`display: null` with `displayState: { status: 'unavailable', reason }`. Readable
+entries retain the 0.2 shape; the existing current-content compatibility admission
+protects older strict readers from the unavailable projection.
+
+Mutations use the existing Account aggregate admission, checkpoint and change-feed
+owner with scope `sessionAppearances`. Repeating identical bytes or clearing a
+missing row publishes no change. Account/session foreign keys cascade deletion
+across PostgreSQL, SQLite and MySQL. The Account encryption-transition inventory,
+conversion, completeness check and replay matcher include appearances; clients
+must carry the optional `sessionAppearances` directive when rows exist.
+Appearance conversion includes every retained row, including archived Sessions;
+the existing aggregate Account conversion request-byte limit applies, not the
+1,000-visible-appearance write quota.
+
+Protocol exports retain their 0.2 names under `sessions/organization/appearances`.
+This describes unreleased 0.3 source; UI authoring and presentation belong to the
+separate UI port.
 
 ## Sequencing and concurrency
 - `UpdatePayload.seq` is the per-user update sequence (monotonic) used for sync ordering.
@@ -527,7 +894,7 @@ Live socket rows, including sidechain rows, remain visible while canonical defer
 
 Sparse repair uses bounded affected ranges identified by message identities and available sequence hints, rather than replaying between distant edits. Each group uses the configured page size and may refresh already-materialized neighbors without inserting unseen, unrequested spill rows; only explicitly hinted rows receive authoritative replacement semantics. Repair suppresses historical lifecycle events without changing target-window or forward paging cursors, and missing or unavailable rows remain outstanding. Completion acknowledges the captured immutable stale-message map, retaining newer marks that arrive during the request. Account-change hints are coalesced per Session and retain only the latest hint, not a complete edit journal, so bounded repair cannot certify the freshness of every historical row outside the fetched ranges.
 
-### Personal Machine Pool changes (0.3 development)
+### Machine Pool changes (0.3 development)
 
 `machinePool` is an additive known `AccountChange.kind`. Each committed Pool
 definition mutation advances the existing Account change cursor with the Pool ID
@@ -545,6 +912,18 @@ teaching them Pool semantics.
 
 The Pool wire schemas live in `packages/protocol/src/machines/pools/v1.ts`. A
 `MachinePoolViewV1` separates the saved definition from observed availability.
+Its optional audience identifies private or Team publication; its access projection
+decides management, ordinary resolution and roster visibility. The Account remains
+the custodian. Active Team members receive the public summary with no member
+Machine identities and aggregate availability (unknown when presence cannot be
+observed), never a controller grant or direct Pool dispatch permission.
+The existing Team actor and resource audience owners decide membership and sharing.
+A custodian who leaves or loses active Team membership withdraws the Pool from
+other Team members' reads. New delegated preset acquisition, for either a Pool
+or an exact controller, also requires that controller's custodian to remain an
+active member of the preset's Team. The admission owner decides this once; work
+already admitted keeps its existing lifecycle and the custodian retains their
+own compute authority.
 Member state can be `connected`, `offline`, `revoked`, `replaced`, `temporary`, or
 `unknown`; an unavailable observation is not rewritten as offline. Pool-level
 availability is the separate `{ state: 'known', connectedCount, enabledCount }` or
@@ -562,6 +941,34 @@ membership, request key, candidate list, or authority, and is omitted before fir
 dispatch when the negotiated Machine-operation compatibility projection does not
 positively support it. The exact target remains authoritative; Pool selection policy
 does not enter the daemon/session spawn protocol.
+
+Pool-backed managed presets retain `controllerPoolId` in their public routing
+fields; the display label belongs to private content. The reference survives Pool
+deletion and becomes unavailable rather than turning into a controller-free
+preset. The `managed-preset` purpose on the existing resolve Action binds an exact
+controller and its scoped installation custody before signed acquisition. Exact
+presets obtain the same custody through authenticated
+`POST /v1/machines/presets/resolve-acquire`, using the selected revision and exact
+controller. Both resolve through the preset acquire admission owner; the response
+lets the client encrypt to the installation without a controller grant. Saved
+preset replies carry no custody tuple or native readiness. The installed custodian
+opens the admitted private content and decides launch compatibility and native
+prerequisites. There is no Pool candidate list or placement policy in daemon dispatch.
+
+Preset acquire inputs may omit `retention`, `wakeOnAcceptedMessage`, and the
+sealed `presetContentOverride`; one-off inputs retain their required reviewed
+policy. Missing preset policy is resolved once by the native custodian before
+the non-null Home allocation is created. This admission adds `presetPolicy` and
+the unchanged `originalActionEnvelope` as ephemeral proof, bound by the existing
+execution authorization and public compute projection. It does not replace the
+signed requester input. Replays hydrate the Home-retained private snapshot and
+its original override rather than a later source-preset read.
+
+These audience and preset additions belong to unreleased 0.3. Stable 0.2 has no
+Machine Pool or managed-preset contract; the existing 0.3 upgrade requirement
+applies rather than adding a mixed-version Pool fallback. The nullable Pool Team
+relation is additive for SQLite, PostgreSQL and MySQL; existing Pools remain
+private. No retained database is reset or re-created to adopt it.
 
 The corresponding user intents are exactly `machines.pools.list`,
 `machines.pools.get`, `machines.pools.create`, `machines.pools.update`,
@@ -669,14 +1076,45 @@ the facet grants neither approval rights nor owner-metadata access. Existing
 0.2-created Sessions start with a zero contribution. This is an unreleased
 layout-1 contract change, not a mixed-0.3-version or rollback representation.
 
-Current 0.3 development source treats a Bot as an ordinary Session with a reversible
-`work.bot: { kind: 'bot' }` owner marker. Its shared projection contains only `bot`;
-the immutable creation fact `work.createdAsBot: true`, memory choice and
-`work.viewPreferences.showToolCalls` remain owner-private. The local compatibility
-view keeps `bot` and `createdAsBot` flat and retains other private fields under `work`.
+Current unreleased 0.3 development source treats a Bot as an ordinary Session with
+a reversible owner `work.bot: { kind: 'bot' }` marker and recipient-safe shared
+`bot` projection. Its optional shared-only `botFace` contains deliberate cosmetic
+overrides: style, body, palette colour, seed and an optional version-1 `shape`.
+The shape carries closed fill paths, optional round-capped `[path, width]`
+strokes, optional fill/stroke cuts, and a `[x, y, scale]` mouth anchor. Its
+optional `origin` is `custom` or `surprise`. Shape takes precedence over body in
+Dither, Solid, Pixel and Dots. Planet always uses the standard planet with the
+Bot's palette and mouth, ignoring body and shape art. The body remains the
+fallback for readers without custom-shape rendering. Generated
+faces store their concrete outline, so generator changes cannot alter saved art.
+`BotFaceBodySchema` contains the
+34 Round-3 roster ids shipped by R6; `BotFacePaletteSchema` owns colour choices.
+Solid uses matte, and there is no configurable finish field.
+`SessionSharedMetadataV1` and `SessionSharedDisplayV1` carry both fields to
+authorized viewers; the face adds no private `work` field. The immutable creation
+fact `work.createdAsBot: true`, memory choice and
+`work.viewPreferences.showToolCalls` remain owner-private. The local
+compatibility view exposes `bot`, `botFace` and `createdAsBot` flat and retains
+other private fields under `work`.
 Stored owner/shared reads recursively discard unknown extensions and validate known
 fields through the canonical stored-read projection. Creation, Actions and writes
 still use strict admission schemas. No separate Bot entity or runtime is introduced.
+
+The existing `projectSessionSummaryV1` owner includes the admitted marker and face
+in `session.list` and status summaries; unavailable metadata supplies neither.
+The face fields carry no completion result, Habit label or provenance. Face
+edits update the shared metadata tuple through the registered `display.botFace`
+field; they preserve the marker, creation facts, memory and execution state.
+Custom outline admission and centring use one shared face-authoring schema at
+face Action, template authoring/release and birth boundaries. A face Action may
+also request `shape: { generate: 'surprise', seed: <integer> }`; its shared Protocol
+generator resolves that request to a concrete outline before the metadata writer.
+Stored metadata and template readers carry the
+admitted outline without repeating geometry validation. The complete face Action
+input reuses the existing public Action request-byte bound; the metadata tuple
+continues to use the API server's complete HTTP request-body bound.
+Demotion retains the face for a later promotion. See [Actions](actions.md#session-bot-marker-development)
+for the mutation and Account-default contracts.
 
 In that development source, transcript visibility resolves an explicit Session
 `showToolCalls` choice first, then the Bot-hidden default, then the Account

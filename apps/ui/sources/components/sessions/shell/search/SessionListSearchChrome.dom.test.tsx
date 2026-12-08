@@ -37,7 +37,7 @@ let latestQuery = '';
 function Harness() {
     const [query, setQuery] = React.useState('');
     latestQuery = query;
-    return <SessionListSearchChrome searchQuery={query} onSearchQueryChange={setQuery} />;
+    return <SessionListSearchChrome rowLayout={{ preset: 'calm' }} searchQuery={query} onSearchQueryChange={setQuery} />;
 }
 
 const byTestId = (testID: string) => container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
@@ -102,6 +102,18 @@ describe('SessionListSearchChrome (DOM)', () => {
         const close = byTestId('session-list-search-close');
         if (!close) throw new Error('missing close');
         expect(getComputedStyle(close).height).toBe('20px');
+    });
+
+    it('starts a new session from the column header, beside search and at its size', async () => {
+        const compose = byTestId('session-list-new-session');
+        if (!compose) throw new Error('missing new session');
+        expect(compose.getAttribute('aria-label')).toBe('newSession.title');
+        expect(getComputedStyle(compose).height).toBe('30px');
+        const { useRouter } = await import('expo-router');
+        const push = vi.mocked(useRouter().push);
+        push.mockClear();
+        await act(async () => { compose.click(); });
+        expect(push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' }));
     });
 
     it('closes from the trailing close button and returns focus to the search button', async () => {

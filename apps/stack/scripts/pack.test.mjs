@@ -83,7 +83,7 @@ async function createHoistedRuntimePackFixture({
     workspaces: ['apps/*', 'packages/*'],
   }));
   await writeFile(join(monorepoRoot, 'pnpm-lock.yaml'), '# lock');
-  await writeFile(join(monorepoRoot, 'pnpm-workspace.yaml'), 'packages: []\n');
+  await writeFile(join(monorepoRoot, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n');
   await writeFile(
     join(monorepoRoot, 'apps', 'cli', 'package.json'),
     JSON.stringify({ name: '@happier-dev/cli' }),
@@ -424,7 +424,7 @@ test('exportPackSandboxTarball transforms and validates a public SDK tarball onl
       publication: {
         expectedPackageName: '@happier-dev/plugin-ui',
         dependencyVersions: { '@happier-dev/plugin-sdk': candidateVersion },
-        requiredFiles: ['API.md', 'api-declarations.md'],
+        requiredFiles: ['API.md', 'dist/index.d.ts'],
         expectedPeerDependencies: { react: '19.2.0' },
       },
       createPackSandboxImpl: async () => sandboxRoot,
@@ -452,7 +452,7 @@ test('exportPackSandboxTarball transforms and validates a public SDK tarball onl
             'package/package.json',
             'package/dist/index.js',
             'package/API.md',
-            'package/api-declarations.md',
+            'package/dist/index.d.ts',
           ].join('\n');
         }
         if (command === 'tar' && args[0] === '-xOf') {
@@ -735,7 +735,7 @@ test('exportPackSandboxTarball aligns the staged Plugin SDK manifest before Plug
       publication: {
         expectedPackageName: '@happier-dev/plugin-ui',
         dependencyVersions: { '@happier-dev/plugin-sdk': candidateVersion },
-        requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+        requiredFiles: ['API.md', 'dist/index.d.ts'],
         apiGovernance: { profileId: 'plugin-ui' },
       },
       createPackSandboxImpl: async () => sandboxRoot,
@@ -801,8 +801,7 @@ test('exportPackSandboxTarball aligns the staged Plugin SDK manifest before Plug
           return [
             'package/package.json',
             'package/API.md',
-            'package/api-declarations.md',
-            'package/api-surface.json',
+            'package/dist/index.d.ts',
           ].join('\n');
         }
         if (command === 'tar' && args[0] === '-xOf') {
@@ -980,7 +979,7 @@ test('exportPackSandboxTarball runs public API governance against the transforme
       packageVersion: candidateVersion,
       publication: {
         expectedPackageName: '@happier-dev/plugin-ui',
-        requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+        requiredFiles: ['API.md', 'dist/index.d.ts'],
         apiGovernance: { profileId: 'plugin-ui' },
       },
       createPackSandboxImpl: async () => sandboxRoot,
@@ -1025,8 +1024,7 @@ test('exportPackSandboxTarball runs public API governance against the transforme
           return [
             'package/package.json',
             'package/API.md',
-            'package/api-declarations.md',
-            'package/api-surface.json',
+            'package/dist/index.d.ts',
           ].join('\n');
         }
         if (command === 'tar' && args[0] === '-xOf') {
@@ -1118,7 +1116,7 @@ test('exportPackSandboxTarball rejects API declaration drift introduced only in 
         packageVersion: candidateVersion,
         publication: {
           expectedPackageName: '@happier-dev/plugin-ui',
-          requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+          requiredFiles: ['API.md', 'dist/index.d.ts'],
           apiGovernance: { profileId: 'plugin-ui' },
         },
         createPackSandboxImpl: async () => sandboxRoot,
@@ -1150,8 +1148,6 @@ test('exportPackSandboxTarball rejects API declaration drift introduced only in 
             for (const relativePath of [
               'package.json',
               'API.md',
-              'api-declarations.md',
-              'api-surface.json',
               'dist',
             ]) {
               await cp(join(sandboxPackDir, relativePath), join(archivePackageDir, relativePath), {
@@ -1199,7 +1195,7 @@ test('exportPackSandboxTarball runs the declared public candidate lifecycle befo
       packageVersion: candidateVersion,
       publication: {
         expectedPackageName: '@happier-dev/sdk',
-        requiredFiles: ['API.md', 'api-declarations.md', 'api-surface.json'],
+        requiredFiles: ['API.md', 'dist/index.d.ts'],
         apiGovernance: { profileId: 'sdk', candidatePreparation: 'prepack' },
       },
       createPackSandboxImpl: async () => sandboxRoot,
@@ -1240,8 +1236,7 @@ test('exportPackSandboxTarball runs the declared public candidate lifecycle befo
           return [
             'package/package.json',
             'package/API.md',
-            'package/api-declarations.md',
-            'package/api-surface.json',
+            'package/dist/index.d.ts',
             'package/node_modules/@happier-dev/protocol/package.json',
           ].join('\n');
         }
@@ -1412,8 +1407,7 @@ test('exportPackSandboxTarball materializes plugin-sdk governance in a source-co
         expectedPackageName: '@happier-dev/plugin-sdk',
         requiredFiles: [
           'API.md',
-          'api-declarations.md',
-          'api-surface.json',
+          'dist/index.d.ts',
           'capability-matrix.json',
         ],
         apiGovernance: { profileId: 'plugin-sdk' },
@@ -1437,8 +1431,7 @@ test('exportPackSandboxTarball materializes plugin-sdk governance in a source-co
           return [
             'package/package.json',
             'package/API.md',
-            'package/api-declarations.md',
-            'package/api-surface.json',
+            'package/dist/index.d.ts',
             'package/capability-matrix.json',
           ].join('\n');
         }
@@ -1766,7 +1759,7 @@ test('createPackSandbox copies every internal workspace required by the packed p
       workspaces: ['apps/*', 'packages/*', 'packages/plugins/*'],
     }));
     await writeFile(join(root, 'pnpm-lock.yaml'), '# lock');
-    await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages: []\n');
+    await writeFile(join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n  - packages/*\n  - packages/plugins/*\n');
     for (const [appDir, packageName] of [
       ['ui', '@happier-dev/app'],
       ['server', '@happier-dev/server'],

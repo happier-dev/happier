@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { VoiceProviderContribution } from '@happier-dev/protocol';
 
@@ -96,7 +97,7 @@ function voiceDeclaration(): ConversationVoiceProviderContribution {
         cancelResponse: false,
         bargeIn: false,
       },
-      tools: { effectCalls: 'none' },
+
     },
     execution: {
       kind: 'experimental_agent_session_realtime' as const,
@@ -532,10 +533,7 @@ describe('runner Agent daemon facet adapters', () => {
     expect(voice?.resolveConversation({
       provider: voiceProvider,
       runtime: {
-        send: vi.fn(),
-        watch: vi.fn(),
-        dispose: vi.fn(),
-        realtimeConversation: conversation,
+        readAgentSessionRealtimeConversation: () => conversation,
       },
     })).toMatchObject({ conversation });
 
@@ -1134,7 +1132,20 @@ describe('runner Agent daemon facet adapters', () => {
     now.mockRestore();
   });
 
-  it('executes only the retained runner companion when the daemon follow owner requests transcript work', async () => {
+  it.each([
+    [16, 4_096, true],
+    [17, 4_096, false],
+    [16, 4_097, false],
+  ] as const)('carries retained Follow transcript work and checks %i media roots of up to %i units (accepted: %s)',
+  async (count, length, accepted) => {
+    const source = { kind: 'syntheticSource', value: 'g' };
+    const remoteSessionId = 'remote-session-1';
+    const rootPrefix = resolve('/tmp', 'x');
+    const longRoot = rootPrefix + 'x'.repeat(length - rootPrefix.length - '🙂'.length) + '🙂';
+    const transcriptMediaReadRoots = [
+      longRoot,
+      ...Array.from({ length: count - 1 }, (_, index) => resolve('/tmp', `external-media-${index}`)),
+    ];
     const admissionDeadlineAtMs = Date.now() + 30_000;
     let providerSignal: AbortSignal | undefined;
     const pageTranscript = vi.fn<
@@ -1157,15 +1168,36 @@ describe('runner Agent daemon facet adapters', () => {
     >(async ({ source }) => ({
       ok: true as const,
       source,
+      transcriptMediaReadRoots,
     }));
     const resolveLinkIdentity = vi.fn<
       RunnerAgentExternalSessionProviderOps['resolveLinkIdentity']
     >(async (request) => ({
       source: request.source,
       remoteSessionId: request.remoteSessionId,
+      transcriptMediaReadRoots,
     }));
     const providerRequestId = 'provider-request-g';
     let openSettled = false;
+    const requests = [
+      { kind: 'validateSource', source },
+      { kind: 'resolveLinkIdentity', source, remoteSessionId },
+      {
+        kind: 'pageTranscript', source, remoteSessionId, direction: 'older',
+        maxBytes: 524_288, maxItems: 1, deadlineAtMs: admissionDeadlineAtMs,
+      },
+    ] as const;
+    let providerRequestIndex = 0;
+    const rootResponses: unknown[] = [];
+    const requestProvider = (followId: string): AgentRuntimeDaemonServiceResponseV1 => ({
+      ok: true,
+      result: {
+        kind: 'external_session.follow.provider_request',
+        followId,
+        providerRequestId,
+        request: requests[providerRequestIndex]!,
+      },
+    });
     const dispatch = vi.fn(async (input): Promise<
       AgentRuntimeDaemonServiceResponseV1
     > => {
@@ -1185,26 +1217,16 @@ describe('runner Agent daemon facet adapters', () => {
           initialReplay: true,
           admissionDeadlineAtMs,
         });
-        return {
-          ok: true,
-          result: {
-            kind: 'external_session.follow.provider_request',
-            followId: request.operation.followId,
-            providerRequestId,
-            request: {
-              kind: 'pageTranscript',
-              source: { kind: 'syntheticSource', value: 'g' },
-              remoteSessionId: 'remote-session-1',
-              direction: 'older',
-              maxBytes: 524_288,
-              maxItems: 1,
-              deadlineAtMs: admissionDeadlineAtMs,
-            },
-          },
-        };
+        return requestProvider(request.operation.followId);
       }
       if (request.operation.kind === 'external_session.follow.next') {
         if (!openSettled) {
+          const providerRequest = requests[providerRequestIndex]!;
+          if (providerRequest.kind !== 'pageTranscript') {
+            rootResponses.push(request.operation.providerResponse);
+            providerRequestIndex += 1;
+            return requestProvider(request.operation.followId);
+          }
           openSettled = true;
           expect(Reflect.get(request.operation, 'providerResponse'))
             .toMatchObject({
@@ -1271,9 +1293,9 @@ describe('runner Agent daemon facet adapters', () => {
       ref: {
         agentId: runnerFixture.binding.localAgentId,
         sourceId: 'default',
-        remoteSessionId: 'remote-session-1',
+        remoteSessionId,
       },
-      source: { kind: 'syntheticSource', value: 'g' },
+      source,
       options: {
         initialReplay: true,
         admissionDeadlineAtMs,
@@ -1290,10 +1312,16 @@ describe('runner Agent daemon facet adapters', () => {
       deadlineAtMs: admissionDeadlineAtMs,
     }));
     expect(readAfterTranscript).not.toHaveBeenCalled();
-    expect(providerSignal?.aborted).toBe(false);
-    caller.abort(new Error('caller retired follow'));
+    expect(caller.signal.aborted).toBe(false);
     expect(providerSignal?.aborted).toBe(true);
+    caller.abort(new Error('caller retired follow'));
     await facets.dispose();
+    expect(rootResponses).toMatchObject(['validateSource', 'resolveLinkIdentity'].map(kind => accepted
+      ? {
+          providerRequestId, status: 'success',
+          result: { kind, value: { transcriptMediaReadRoots } },
+        }
+      : { providerRequestId, status: 'failure', code: 'plugin_external_follow_provider_failed' }));
   });
 
   it('closes the provisional daemon follow when the caller aborts during retained companion work', async () => {
@@ -1653,12 +1681,13 @@ describe('runner Agent daemon facet adapters', () => {
     await facets.dispose();
   });
 
-  it('bounds close transport to six seconds and retirement retries the same follow id once', async () => {
+  it('joins physical close settlement and retirement retries the same follow id after failure', async () => {
     vi.useFakeTimers();
     try {
       const closeFollowIds: string[] = [];
       const closeTimeouts: Array<number | null | undefined> = [];
       let closeCount = 0;
+      let finishClose!: () => void;
       const dispatch = vi.fn(async (input): Promise<
         AgentRuntimeDaemonServiceResponseV1
       > => {
@@ -1695,11 +1724,12 @@ describe('runner Agent daemon facet adapters', () => {
           closeCount += 1;
           closeFollowIds.push(request.operation.followId);
           closeTimeouts.push(input.timeoutMs);
+          const attempt = closeCount;
           return await new Promise<AgentRuntimeDaemonServiceResponseV1>(
             (resolve) => {
-              setTimeout(() => {
+              finishClose = () => {
                 resolve(
-                  closeCount === 1
+                  attempt === 1
                     ? {
                         ok: false,
                         error: {
@@ -1715,7 +1745,7 @@ describe('runner Agent daemon facet adapters', () => {
                         },
                       },
                 );
-              }, input.timeoutMs ?? 300_000);
+              };
             },
           );
         }
@@ -1756,18 +1786,18 @@ describe('runner Agent daemon facet adapters', () => {
         retirementOutcome = 'resolved';
       });
 
-      await vi.advanceTimersByTimeAsync(5_999);
+      await vi.advanceTimersByTimeAsync(6_001);
       expect(explicitOutcome).toBe('pending');
       expect(retirementOutcome).toBe('pending');
-      await vi.advanceTimersByTimeAsync(1);
+      finishClose();
       await explicitClose;
       expect(explicitOutcome).toBe('rejected');
       expect(retirementOutcome).toBe('pending');
       expect(closeFollowIds).toHaveLength(2);
-      await vi.advanceTimersByTimeAsync(6_000);
+      finishClose();
       await retirement;
       expect(retirementOutcome).toBe('resolved');
-      expect(closeTimeouts).toEqual([6_000, 6_000]);
+      expect(closeTimeouts).toEqual([null, null]);
       expect(new Set(closeFollowIds).size).toBe(1);
       expect(closeCount).toBe(2);
       await facets.dispose();

@@ -3,6 +3,8 @@ import type { ImapFlow } from 'imapflow';
 import type SMTPConnection from 'nodemailer/lib/smtp-connection/index.js';
 import type { ConversationDeliveryResultV1 } from '@happier-dev/channels-protocol/v1';
 import type { EmailTransportListSinceResultV1 } from '@happier-dev/email-transports-protocol/v1';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 
 export type ImapSmtpAccount = Readonly<{
   mailbox: string; imapHost: string; imapPort: number; smtpHost: string; smtpPort: number;
@@ -26,7 +28,8 @@ function smtpResponseCode(error: unknown): number | undefined {
   return undefined;
 }
 
-export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: ConnectionOptions) {
+export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: ConnectionOptions,
+  logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'>) {
   const tlsOptions = account.tlsCaPem ? { ...tls, ca: account.tlsCaPem } : tls;
   async function withImap<T>(work: (client: ImapFlow) => Promise<T>, signal?: AbortSignal): Promise<T> {
     signal?.throwIfAborted();
@@ -182,14 +185,16 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
     },
     async submitRaw(mime: Uint8Array, envelope: Readonly<{ from: string; to: readonly string[] }>, messageId: string, signal?: AbortSignal): Promise<ConversationDeliveryResultV1> {
       let submissionStarted = false;
-      let confirmed = false;
+      let acceptedResult: ConversationDeliveryResultV1 | undefined;
       try {
         const info = await withSmtp((client) => new Promise<SMTPConnection.SentMessageInfo>((resolve, reject) => {
           submissionStarted = true;
           client.send({ from: envelope.from, to: [...envelope.to] }, Buffer.from(mime), (error, result) => error ? reject(error) : resolve(result));
         }), signal);
-        confirmed = info.accepted.length > 0;
-        if (!confirmed) return { kind: 'notDelivered', retry: 'never', code: 'noRecipientsAccepted' };
+        if (info.accepted.length === 0) return { kind: 'notDelivered', retry: 'never' };
+        acceptedResult = info.rejected.length
+          ? { kind: 'partial', providerMessageIds: [messageId], failedChunk: 0 }
+          : { kind: 'delivered', providerMessageIds: [messageId] };
         // Observe the server's actual Sent copy for this delivery; no vendor-name rule.
         await withImap(async (client) => {
           const folder = await sentFolder(client);
@@ -198,16 +203,23 @@ export function createImapSmtpTransport(account: ImapSmtpAccount, tls?: Connecti
             if (!appended) throw new Error('Sent append did not complete');
           }
         }, signal);
-        if (info.rejected.length) return { kind: 'partial', providerMessageIds: [messageId], failedChunk: 0, retrySafe: false };
-        return { kind: 'delivered', providerMessageIds: [messageId] };
+        return acceptedResult;
       } catch (error) {
+        logger?.warn(acceptedResult === undefined ? '[Email] SMTP submission failed'
+          : '[Email] Could not save the accepted message in Sent.', {
+          ...(acceptedResult === undefined ? {} : { code: 'sentCopyUnconfirmed' }),
+          failureCause: projectActionFailureCauseV1(error, 'email.smtp_submit', { allowUnknownErrorCode: false }),
+        });
+        // SMTP acceptance remains authoritative when best-effort Sent work
+        // fails or is cancelled. A failed copy never authorizes another send.
+        if (acceptedResult !== undefined) {
+          return acceptedResult;
+        }
         signal?.throwIfAborted();
-        if (confirmed) return { kind: 'outcomeUnknown', providerMessageIds: [messageId], code: 'sentCopyUnconfirmed' };
         const code = smtpResponseCode(error);
-        if (code !== undefined && code >= 400 && code < 600) return { kind: 'notDelivered', retry: code < 500 ? 'safe' : 'never',
-          code: code === 535 ? 'credentialInvalid' : code < 500 ? 'submissionTemporarilyRejected' : 'submissionRejected' };
-        return submissionStarted ? { kind: 'outcomeUnknown', code: 'submissionOutcomeUnknown' }
-          : { kind: 'notDelivered', retry: 'safe', code: 'submissionNotStarted' };
+        if (code !== undefined && code >= 400 && code < 600) return { kind: 'notDelivered', retry: code < 500 ? 'safe' : 'never' };
+        return submissionStarted ? { kind: 'outcomeUnknown' }
+          : { kind: 'notDelivered', retry: 'safe' };
       }
     },
     async findSent(messageId: string, signal?: AbortSignal): Promise<boolean> {

@@ -1,6 +1,12 @@
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../../zodRuntimePolicy.js';
 import { localServiceListenerGroupKey } from './listeners.js';
+import {
+  DaemonLocalServiceLauncherSnapshotRequestV1Schema,
+  LocalServiceLauncherScopeV1Schema,
+  LocalServiceLauncherSnapshotV1Schema,
+  LocalServiceLaunchTargetV1Schema,
+} from '../launcher/v1.js';
 
 export const LocalServiceAddressFamilyV1Schema = lazyZodSchema(() => z.enum(['ipv4', 'ipv6', 'unknown']));
 export type LocalServiceAddressFamilyV1 = z.infer<typeof LocalServiceAddressFamilyV1Schema>;
@@ -134,6 +140,8 @@ export const LocalServiceInventorySnapshotV1Schema = lazyZodSchema(() => z.stric
   v: z.literal(1),
   machineId: z.string().check(z.trim(), z.minLength(1)),
   generatedAt: z.number().check(z.int(), z.nonnegative()),
+  /** Inventory generation of the last private Preview registration change; 0 means none. */
+  previewChangedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   refreshState: LocalServiceInventoryRefreshStateV1Schema,
   entries: z.array(LocalServiceInventoryEntryV1Schema),
   diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
@@ -153,11 +161,29 @@ export const LocalServiceMachineSummaryV1Schema = lazyZodSchema(() => z.discrimi
 ]));
 export type LocalServiceMachineSummaryV1 = z.infer<typeof LocalServiceMachineSummaryV1Schema>;
 
+/** Listing a Happier-owned listener does not infer its runtime or endpoint scheme. */
+export function isLocalServiceInventoryTargetV1(entry: Readonly<{
+  classification?: unknown;
+  provenance?: unknown;
+}>): boolean {
+  const classification = entry.classification;
+  if (classification && typeof classification === 'object') {
+    if (('kind' in classification && classification.kind === 'happier')
+      || ('lowSignal' in classification && classification.lowSignal === true)) return false;
+    if ('kind' in classification && typeof classification.kind === 'string' && classification.kind.length > 0) return true;
+  }
+  const provenance = entry.provenance;
+  if (!provenance || typeof provenance !== 'object') return false;
+  const workspace = 'workspace' in provenance ? provenance.workspace : undefined;
+  return !!workspace && typeof workspace === 'object' && 'association' in workspace && workspace.association === 'process_tree';
+}
+
 /** Shared by the daemon publication and admitted client inventory snapshots. */
 export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   generatedAt: number;
   refreshState: string;
-  entries: readonly (Parameters<typeof localServiceListenerGroupKey>[0] & Readonly<{ state: string; classification?: unknown }>)[];
+  entries: readonly (Parameters<typeof localServiceListenerGroupKey>[0] & Parameters<typeof isLocalServiceInventoryTargetV1>[0]
+    & Readonly<{ state: string }>)[];
   diagnostics: readonly unknown[];
 }>): LocalServiceMachineSummaryV1 {
   const codes = snapshot.diagnostics.flatMap(diagnostic => diagnostic && typeof diagnostic === 'object'
@@ -165,8 +191,7 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   if (snapshot.refreshState === 'error') return { v: 1, state: codes.includes('local_services_inventory_probe_failed') ? 'unknown' : 'error' };
   if (codes.some(code => code.startsWith('local_services_inventory_'))) return { v: 1, state: 'disabled' };
   if (snapshot.generatedAt === 0) return { v: 1, state: 'unknown' };
-  const listeners = new Set(snapshot.entries.filter(entry => entry.state === 'listening'
-    && !(entry.classification && typeof entry.classification === 'object' && 'kind' in entry.classification && entry.classification.kind === 'happier'))
+  const listeners = new Set(snapshot.entries.filter(entry => entry.state === 'listening' && isLocalServiceInventoryTargetV1(entry))
     .map(localServiceListenerGroupKey));
   return { v: 1, state: 'ready', runningCount: listeners.size };
 }
@@ -243,6 +268,20 @@ export type LocalServiceInventoryUpdateEventV1 = z.infer<typeof LocalServiceInve
 
 export const DaemonLocalServiceInventoryWatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+  /** Hold observation demand until transport cancellation, independently of snapshot replies. */
+  observationOnly: z.optional(z.literal(true)),
+  /** Current Workspace launchers sharing this observation; cancellation releases their demand. */
+  launcherScopes: z.optional(z.array(LocalServiceLauncherScopeV1Schema)),
+  /** Compare only this admitted launcher projection; no Machine inventory facts leave this watch. */
+  launcherProjection: z.optional(z.strictObject({
+    request: z.pick(DaemonLocalServiceLauncherSnapshotRequestV1Schema, {
+      sessionId: true, scope: true, workspaceRoot: true, projection: true,
+    }),
+    // The caller already holds these targets. Echoing them closes the read/watch gap
+    // without introducing a retained cursor or exposing unrelated inventory changes.
+    targets: z.array(LocalServiceLaunchTargetV1Schema),
+    worktreePorts: LocalServiceLauncherSnapshotV1Schema.shape.worktreePorts,
+  })),
   /**
    * The `generatedAt` of the snapshot the caller already holds. The daemon answers immediately
    * when it has produced a newer snapshot, which closes the gap between a caller's snapshot read
@@ -254,11 +293,36 @@ export type DaemonLocalServiceInventoryWatchRequestV1 = z.infer<
   typeof DaemonLocalServiceInventoryWatchRequestV1Schema
 >;
 
-export const DaemonLocalServiceInventoryWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+/**
+ * A watch answer relative to the snapshot the caller holds (`sinceGeneratedAt`): only entries
+ * whose material facts changed, the removed ids, and the entry order when it is not the held
+ * order minus removals plus new ids appended. Scan observations (`lastSeenAt`, `probedAt`) are
+ * not material; a caller keeps its held values for unchanged entries.
+ */
+export const LocalServiceInventorySnapshotDeltaV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  machineId: z.string().check(z.trim(), z.minLength(1)),
+  baseGeneratedAt: z.number().check(z.int(), z.nonnegative()),
+  generatedAt: z.number().check(z.int(), z.nonnegative()),
+  previewChangedAt: LocalServiceInventorySnapshotV1Schema.shape.previewChangedAt,
+  refreshState: LocalServiceInventoryRefreshStateV1Schema,
+  upserts: z.array(LocalServiceInventoryEntryV1Schema),
+  removedIds: z.array(z.string().check(z.trim(), z.minLength(1))),
+  order: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
+  diagnostics: z._default(z.array(LocalServiceInventoryDiagnosticV1Schema), []),
+}));
+export type LocalServiceInventorySnapshotDeltaV1 = z.infer<typeof LocalServiceInventorySnapshotDeltaV1Schema>;
+
+export const DaemonLocalServiceInventoryWatchResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     protocolVersion: z.literal(1),
     changed: z.literal(true),
     snapshot: LocalServiceInventorySnapshotV1Schema,
+  }),
+  z.strictObject({
+    protocolVersion: z.literal(1),
+    changed: z.literal(true),
+    delta: LocalServiceInventorySnapshotDeltaV1Schema,
   }),
   z.strictObject({
     protocolVersion: z.literal(1),
@@ -267,4 +331,13 @@ export const DaemonLocalServiceInventoryWatchResponseV1Schema = lazyZodSchema(()
 ]));
 export type DaemonLocalServiceInventoryWatchResponseV1 = z.infer<
   typeof DaemonLocalServiceInventoryWatchResponseV1Schema
+>;
+
+/** The existing watch's launcherProjection replies with the launcher's existing snapshot contract. */
+export const DaemonLocalServiceInventoryLauncherWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+  z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), snapshot: LocalServiceLauncherSnapshotV1Schema }),
+  z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(false) }),
+]));
+export type DaemonLocalServiceInventoryLauncherWatchResponseV1 = z.infer<
+  typeof DaemonLocalServiceInventoryLauncherWatchResponseV1Schema
 >;

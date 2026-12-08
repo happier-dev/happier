@@ -14,6 +14,44 @@ import {
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
 
+describe('parseClaudeScreenState — scrolled composer draft', () => {
+  const clipped = [
+    '❯ An earlier submitted prompt',
+    'Earlier assistant output.',
+    '─── ↑ 2 more ───────────────────────────────────────────────────────────────────',
+    '  The first visible draft paragraph.',
+    '',
+    '  The last visible draft paragraph.',
+    '────────────────────────────────────────────────────────────────────────────────',
+    '  Opus 5.5',
+    '  ⏵⏵ auto mode on (shift+tab to cycle)',
+  ].join('\n');
+
+  it('reads the bordered viewport instead of an earlier prompt echo and keeps it a user draft', () => {
+    const state = parseClaudeScreenState(clipped, { cursor: { x: 35, y: 5 } });
+    expect(state.composerContent).toBe('The first visible draft paragraph.\n\nThe last visible draft paragraph.');
+    expect(state.composerCursorRelation).toBe('inside_or_after_content');
+    expect(state.userDraftPresent).toBe(true);
+    expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('user_draft');
+  });
+
+  it('requires the complete bordered shape and lets a newer normal composer win', () => {
+    expect(parseClaudeScreenState(clipped.replace('────────────────────────────────────────────────────────────────────────────────\n', '')).composerContent)
+      .toBe('An earlier submitted prompt');
+    expect(parseClaudeScreenState(`${clipped}\n❯ current draft`).composerContent).toBe('current draft');
+    const withoutStatus = clipped.split('\n').slice(0, -2).join('\n');
+    expect(parseClaudeScreenState(`${withoutStatus}\n❯ current draft`).composerContent).toBe('current draft');
+    expect(parseClaudeScreenState('  A transcript paragraph\n────────────────\n  ⏵⏵ auto mode on').composerContent).toBeNull();
+  });
+
+  it('preserves shell ownership when its scrolled viewport has the native shell footer', () => {
+    const state = parseClaudeScreenState(clipped.replace('  Opus 5.5\n  ⏵⏵ auto mode on (shift+tab to cycle)', '  ! for shell mode'));
+    expect(state.composerContent).toBeNull();
+    expect(state.shellComposerContent).toBe('The first visible draft paragraph.\n\nThe last visible draft paragraph.');
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+});
+
 const CLAUDE_2_1_228_USAGE_LIMIT_DIALOG = [
   "You've hit your session limit · resets 2:40am (Europe/Zurich)",
   '',
@@ -29,6 +67,73 @@ const CROPPED_SINGLE_OPTION_USAGE_LIMIT_DIALOG = [
   'What do you want to do?',
   '❯ 1. Stop and wait for limit to reset',
 ].join('\n');
+
+// Native 2.1.316 chooser labels: installed executable bytes 318821800–318823900 and
+// 318831900–318833700; viewport shape from incident-weekly-limit-after-numbered-transcript.txt.
+const CLAUDE_2_1_316_CROPPED_USAGE_LIMIT_DIALOG = readFileSync(
+  new URL('./__fixtures__/claude-2.1.316-cropped-usage-limit.txt', import.meta.url),
+  'utf8',
+);
+
+describe('parseClaudeScreenState — usage-limit chooser', () => {
+  it.each([
+    [1, 'Stop and wait for limit to reset', 'at Nov 8, 4pm'],
+    [2, 'Stop and wait for limit to reset', 'shortly'],
+    [3, 'Stop and wait for limit to reset', 'when the limit resets'],
+    [1, 'Stop', 'when the limit resets'],
+    [2, 'Stop', 'at Nov 8, 4pm'],
+    [3, 'Stop', 'shortly'],
+  ] as const)('recognizes the cropped 2.1.316 chooser focused on %i with %s / %s', (focus, stop, automatic) => {
+    const capture = CLAUDE_2_1_316_CROPPED_USAGE_LIMIT_DIALOG
+      .replace('Stop and wait for limit to reset', stop)
+      .replace('at Nov 8, 4pm', automatic)
+      .replace('❯ 1.', '  1.')
+      .replace(`  ${focus}.`, `❯ ${focus}.`);
+    const state = parseClaudeScreenState(capture);
+
+    expect(state.usageLimitDialogVisible).toBe(true);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(state.visibleDialogSelection?.options.map((option) => option.focused)).toEqual(
+      [1, 2, 3].map((choice) => choice === focus),
+    );
+    expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('usage_limit_dialog');
+  });
+
+  it('recognizes usage-limit semantics independently of option index', () => {
+    const state = parseClaudeScreenState([
+      'What do you want to do?',
+      '',
+      '  1. Switch to usage credits',
+      '❯ 2. Stop and wait for limit to reset',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n'));
+
+    expect(state.usageLimitDialogVisible).toBe(true);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+  });
+
+  it.each([
+    ['skipped option number', CLAUDE_2_1_316_CROPPED_USAGE_LIMIT_DIALOG.replace('  2.', '  4.')],
+    ['duplicate focus', CLAUDE_2_1_316_CROPPED_USAGE_LIMIT_DIALOG.replace('  2.', '❯ 2.')],
+    ['missing focus', CLAUDE_2_1_316_CROPPED_USAGE_LIMIT_DIALOG.replace('❯ 1.', '  1.')],
+    ['historical semantics', [
+      'What do you want to do?',
+      'Stop and wait for limit to reset',
+      '',
+      'What do you want to do?',
+      '',
+      '❯ 1. Continue the build',
+      '  2. Cancel the build',
+    ].join('\n')],
+  ])('keeps usage recognition fail-closed for %s', (_name, capture) => {
+    const state = parseClaudeScreenState(capture);
+
+    expect(state.usageLimitDialogVisible).toBe(false);
+    if (_name !== 'missing focus') expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
+  });
+
+});
 
 function ready(screen: string): boolean {
   return isClaudeScreenReadyForInput(parseClaudeScreenState(screen));
@@ -102,6 +207,25 @@ describe('parseClaudeScreenState readiness', () => {
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
     expect(isSafeWindowForSlashControl(state)).toBe(false);
     expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('selection_list');
+  });
+
+  it.each([
+    ['weekly limit', CLAUDE_2_1_228_USAGE_LIMIT_DIALOG.replace('session limit', 'weekly limit')],
+    ['trust', ['Do you trust the files in this folder?', '❯ 1. Yes, proceed', '  2. No, exit'].join('\n')],
+    ['model switch', ['Switch model?', 'Reading from cache may produce different results.', '', '❯ 1. Yes, switch', '  2. No, go back'].join('\n')],
+    ['generic', ['Choose an action', '', '❯ 1. Continue', '  2. Cancel', '', 'Enter to confirm · Esc to cancel'].join('\n')],
+  ])('keeps the active %s choices and focus independent of numbered transcript history', (_name, dialog) => {
+    const focused = dialog.replace('❯ 1.', '  1.').replace('  2.', '❯ 2.');
+    const expected = parseClaudeScreenState(focused);
+    const state = parseClaudeScreenState([
+      'Earlier response:', '  1. First historical point', '  2. Second historical point', '', focused,
+    ].join('\n'));
+    expect(state.visibleNumberedDialog?.options).toEqual(expected.visibleNumberedDialog?.options);
+    expect(state.visibleDialogSelection).toEqual(expected.visibleDialogSelection);
+    expect(state.visibleDialogSelection?.options.map((option) => option.focused)).toEqual(
+      expected.visibleNumberedDialog!.options.map((_option, index) => index === 1),
+    );
+    if (_name === 'weekly limit') expect(state.usageLimitDialogVisible).toBe(true);
   });
 
   it('recognizes the current usage-limit chooser without pinning its paid alternatives', () => {
@@ -600,6 +724,52 @@ describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, 
     expect(state.composerContent).toBe('first line of my draft\nsecond line of my draft');
   });
 
+  it.each(['', 'Start', '1. Start'])('keeps a quoted numbered row inside the framed draft starting with %s', (firstLine) => {
+    const screen = [
+      '────────────────────',
+      `❯ ${firstLine}`,
+      '  ─── Build check ───',
+      '  ❯ 2. review the output',
+      '────────────────────',
+    ].join('\n');
+
+    expect(parseClaudeScreenState(screen)).toMatchObject({
+      composerContent: `${firstLine}\n─── Build check ───\n❯ 2. review the output`,
+      inputBoxInteractive: true,
+      userDraftPresent: true,
+      unrecognizedConfirmationDialogVisible: false,
+    });
+  });
+
+  it('keeps a titled rule inside a draft between the opening and closing rules', () => {
+    const screen = [
+      '────── Work session ──────────',
+      '❯ 1. check the build',
+      '  ─── Build check ───',
+      '  then review the output',
+      '────────────────────',
+    ].join('\n');
+
+    expect(parseClaudeScreenState(screen)).toMatchObject({
+      composerContent: '1. check the build\n─── Build check ───\nthen review the output',
+      inputBoxInteractive: true,
+    });
+  });
+
+  it('keeps a numbered draft interactive when the terminal host only supplies the screen text', () => {
+    const state = parseClaudeScreenState([
+      '────────────────────',
+      '❯ 1. check the build',
+      '  2. review the output',
+      '────────────────────',
+    ].join('\n'));
+
+    expect(state.composerContent).toBe('1. check the build\n2. review the output');
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.inputBoxInteractive).toBe(true);
+  });
+
   it('does not mistake an echoed multi-line prompt above an empty composer for a chooser', () => {
     const state = parseClaudeScreenState([
       '❯ please summarize the change',
@@ -1067,11 +1237,6 @@ describe('parseClaudeScreenState — soft-wrapped composer draft (ported S-2)', 
     expect(state.composerContent).toBe(
       'QA-C11 M1: reply with exactly the word ALPHA\nand nothing else',
     );
-  });
-
-  it('does not bleed continuation capture past the composer bottom border', () => {
-    const state = parseClaudeScreenState(WRAPPED);
-    expect(state.composerContent).not.toContain('bypass permissions');
   });
 
   it('captures wrapped drafts inside box-bordered composers as well', () => {

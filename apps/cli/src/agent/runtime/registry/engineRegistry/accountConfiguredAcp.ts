@@ -1,18 +1,21 @@
-import { isCustomAcpAgentContributionIdentityV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { buildConfiguredAcpAgentSelectionV1, isCustomAcpAgentContributionIdentityV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { agentRoutingIdAddressesContributionIdentityV1, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
-import { readSettings, readStoredCredentials } from '@/persistence';
+import { readStoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
-import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
+import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { type SavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { SavedSecretResolutionError } from '@/settings/secrets/savedSecretCatalog';
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
+import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { materializeConfiguredAcpEnvironment } from '@/agent/acp/catalog/configured/materializeEnvironment';
 import { AcpCatalogUnavailableError, requireReadyAcpCatalog, resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
@@ -29,6 +32,7 @@ export async function resolveAccountConfiguredAcpLaunch(
   definitionId: string,
   savedSecretOperationContext?: SavedSecretOperationContextV1,
 ) {
+  const selection = buildConfiguredAcpAgentSelectionV1(definitionId);
   const readSnapshot = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
   let accountSnapshot = readSnapshot();
   if (!accountSnapshot?.scopeKey || accountSnapshot.source === 'none') throw new AcpCatalogUnavailableError('account-settings-unavailable');
@@ -46,25 +50,33 @@ export async function resolveAccountConfiguredAcpLaunch(
     ? runWithServerHttpBaseUrl(savedSecretOperationContext.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials))
     : resolveAccountSettingsScopeKey(credentials));
   if (!credentials || credentialScope !== scopeKey) throw new AcpCatalogUnavailableError('credentials-unavailable');
-  if (accountSnapshot.acpCatalog?.status !== 'ready') await refreshActiveAcpCatalog({ credentials, operationContext: savedSecretOperationContext });
+  // The runner's ready projection may predate a definition saved after its
+  // Account snapshot was captured. Select launch data from the owning row.
+  await refreshActiveAcpCatalog({ credentials, operationContext: savedSecretOperationContext });
   await assertAccountCurrent();
   accountSnapshot = readSnapshot()!;
   if (accountSnapshot.source === 'none') throw new AcpCatalogUnavailableError('account-settings-unavailable');
   const catalog = requireReadyAcpCatalog(accountSnapshot.acpCatalog);
   const configuredBackend = resolveConfiguredAcpBackendFromAccountSettings(accountSnapshot.settings, definitionId, catalog);
   if (!configuredBackend) throw new AcpCatalogUnavailableError('definition-not-found');
+  // This launch retains its selected definition; later catalog reads configure
+  // the next launch without withdrawing this one's captured configuration.
   const runtimeDefinition: AgentAcpRuntimeDefinition = Object.freeze(configuredAcpRuntimeConfiguration(configuredBackend));
+  const configurationDefaults = configuredBackend.defaultMode || configuredBackend.defaultModel ? Object.freeze({
+    ...(configuredBackend.defaultMode ? { mode: configuredBackend.defaultMode } : {}),
+    ...(configuredBackend.defaultModel ? { model: configuredBackend.defaultModel } : {}),
+  }) : undefined;
   const sessionCapabilities: AgentSessionCapabilities = {
     open: ['create', ...(configuredBackend.capabilities.supportsLoadSession ? ['resume' as const] : [])],
     delivery: ['newTurn', 'steer', 'followUp'], cancel: true, configuration: true,
     executionRunContext: { versions: [1] },
   };
   const sessionProjection = Object.freeze({
-    flavor: 'custom-acp',
-    agentMessageType: 'custom-acp',
+    flavor: selection.flavor,
+    agentMessageType: selection.agentId,
     augmentSessionMetadata: (metadata) => ({
       ...metadata,
-      flavor: 'custom-acp',
+      flavor: selection.flavor,
       ...buildConfiguredAcpBackendSessionMetadata({ backendId: configuredBackend.backendId, title: configuredBackend.title }),
     }),
   } satisfies Readonly<{
@@ -74,12 +86,11 @@ export async function resolveAccountConfiguredAcpLaunch(
   }>);
   const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {
     await assertAccountCurrent();
-    if (readSnapshot()?.acpCatalog !== catalog) throw new AcpCatalogUnavailableError('catalog-stale');
     if (configuredBackend.launch.kind !== 'command') {
       const admission = savedSecretOperationContext?.machineAdmission;
       if (savedSecretOperationContext
         ? !admission?.actorAccountId
-        : credentials.requesterSessionCredentialScope || process.env.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) {
+        : credentials.requesterSessionCredentialScope || sessionProcessEnvironment().HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE !== undefined) {
         throw new AcpCatalogUnavailableError('managed-install-account-unavailable');
       }
     }
@@ -105,27 +116,32 @@ export async function resolveAccountConfiguredAcpLaunch(
       }
     }
     await assertAccountCurrent();
-    const launchSnapshot = readSnapshot();
-    if (launchSnapshot?.acpCatalog !== catalog) throw new AcpCatalogUnavailableError('catalog-stale');
+    const launchSnapshot = readSnapshot()!;
+    const processEnv = buildScopedProcessEnv({
+      baseEnv: sessionProcessEnvironment(),
+      explicitEnv: request.launchEnvironment?.values,
+      unsetEnvKeys: request.launchEnvironment?.unset,
+    });
     const launchEnv = materializeConfiguredAcpEnvironment({
+        processEnv,
         backend: configuredBackend, accountSettings: launchSnapshot.settings, credentials,
         savedSecretResources: launchSnapshot.savedSecretResources,
+        savedSecretMaterializer: await acquireSavedSecretMaterializerForOperation({ snapshot: launchSnapshot, references,
+          operationContext: savedSecretOperationContext }),
     });
     const resolved = await ensureAcpLaunchForSession({
       accountId: savedSecretOperationContext?.machineAdmission?.actorAccountId ?? readAccountIdFromToken(credentials.token) ?? undefined,
       definition: { id: configuredBackend.backendId, title: configuredBackend.title, launch: configuredBackend.launch },
-      platform: process.platform, arch: process.arch, env: process.env,
+      platform: process.platform, arch: process.arch, env: processEnv,
       launchEnv,
-      settings: launchSnapshot.settings, machineId: (await readSettings()).machineId ?? '',
+      settings: launchSnapshot.settings, machineId: await readActiveMachineId() ?? '',
     });
     await assertAccountCurrent();
-    if (readSnapshot()?.acpCatalog !== catalog) throw new AcpCatalogUnavailableError('catalog-stale');
     const launchDefinition = normalizeConfiguredAcpDefinition({
       backend: configuredBackend, launch: resolved, launchEnv,
     });
-    const launch = await resolveAcpRuntimeLaunch({ definition: launchDefinition, cwd: request.cwd });
+    const launch = await resolveAcpRuntimeLaunch({ definition: launchDefinition, cwd: request.cwd, processEnv });
     await assertAccountCurrent();
-    if (readSnapshot()?.acpCatalog !== catalog) throw new AcpCatalogUnavailableError('catalog-stale');
     return Object.freeze({
       command: launch.command, args: Object.freeze([...launch.args]), env: Object.freeze({ ...launch.env }),
       unsetEnv: Object.freeze([]),
@@ -133,8 +149,7 @@ export async function resolveAccountConfiguredAcpLaunch(
     });
   };
   await assertAccountCurrent();
-  if (readSnapshot()?.acpCatalog !== catalog) throw new AcpCatalogUnavailableError('catalog-stale');
-  return Object.freeze({ definitionId, configuredBackend, runtimeDefinition, sessionCapabilities, sessionProjection, resolveHostLaunch });
+  return Object.freeze({ ...selection, definitionId, configuredBackend, runtimeDefinition, configurationDefaults, sessionCapabilities, sessionProjection, resolveHostLaunch });
 }
 
 /** The declared ACP contribution binds an instance, never a synthetic Agent. */
@@ -161,5 +176,14 @@ export async function resolveAccountConfiguredAcpLaunchForAgent(params: Readonly
   }
   const definitionId = selectedDefinitionId ?? describedDefinitionId;
   if (!definitionId) throw new AcpCatalogUnavailableError('definition-required');
-  return await resolveAccountConfiguredAcpLaunch(definitionId, params.savedSecretOperationContext);
+  const launch = await resolveAccountConfiguredAcpLaunch(definitionId, params.savedSecretOperationContext);
+  if (!params.startupRuntimeDescriptorV1) return launch;
+  return Object.freeze({
+    ...launch,
+    runtimeDescriptorV1: {
+      ...params.startupRuntimeDescriptorV1,
+      ...launch.runtimeDescriptorV1,
+      agent: { ...params.startupRuntimeDescriptorV1.agent, ...launch.runtimeDescriptorV1.agent },
+    },
+  });
 }

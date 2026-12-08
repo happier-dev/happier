@@ -1,10 +1,14 @@
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { reduceWorkspaceState, type WorkspaceAction, type WorkspaceState } from './workspaceState';
+import { reduceWorkspaceState, sameDestinationRef, type WorkspaceAction, type WorkspaceState } from './workspaceState';
 
 export type WorkspaceNavigationEntry = Readonly<{
     tabId: string;
     groupId: string;
     target: DestinationRef;
+    /** The selected app section can differ from an ordinary item's destination. */
+    sectionPathname?: string | null;
+    /** The preceding entry owns the mounted editor that opened this destination. */
+    retainedFromTabId?: string;
 }>;
 
 export type WorkspaceNavigationHistory = Readonly<{
@@ -24,9 +28,8 @@ export function recordWorkspaceNavigation(
     if (current
         && current.tabId === entry.tabId
         && current.groupId === entry.groupId
-        && current.target.kind === entry.target.kind
-        && Object.keys(current.target.params).length === Object.keys(entry.target.params).length
-        && Object.entries(current.target.params).every(([key, value]) => entry.target.params[key] === value)) {
+        && current.sectionPathname === entry.sectionPathname
+        && sameDestinationRef(current.target, entry.target)) {
         return history;
     }
     const entries = [...history.entries.slice(0, history.index + 1), entry];

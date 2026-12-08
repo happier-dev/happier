@@ -8,8 +8,8 @@
  * different environment.
  *
  * There is deliberately no template for `error_tracking/issues/exists/`: the published
- * contract gives it no item selector and no response body, so it cannot answer an
- * item-level presence question and the source never probes it.
+ * route only reports whether the environment has any issues. Exact presence comes
+ * from the existing read addressed to the issue id.
  */
 
 export type PosthogTeamRouteId = number & { readonly __posthogTeamRouteId: unique symbol };
@@ -30,6 +30,11 @@ export function resolvePosthogTeamRouteId(value: number): PosthogTeamRouteIdReso
 
 function errorTrackingBase(teamRouteId: PosthogTeamRouteId): string {
     return `/api/projects/${String(teamRouteId)}/error_tracking`;
+}
+
+export function savedInsightsPath(teamRouteId: PosthogTeamRouteId, insightId?: number): string {
+    const collection = `/api/projects/${String(teamRouteId)}/insights/`;
+    return insightId === undefined ? collection : `${collection}${String(insightId)}/`;
 }
 
 /** POST — the one scan plane. Body carries every narrowing input explicitly. */

@@ -1,5 +1,14 @@
+import Fastify from 'fastify';
+import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { accountSettingsParse } from '@happier-dev/protocol';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+
+const settingsFixture = vi.hoisted(() => ({ homeDir: '', confirm: 'y' }));
 
 const {
   clearCredentialsMock,
@@ -8,7 +17,6 @@ const {
   rmSyncMock,
   stopDaemonMock,
   stopAllDaemonsBestEffortMock,
-  updateSettingsMock,
 } = vi.hoisted(() => ({
   clearCredentialsMock: vi.fn(async () => undefined),
   isDaemonStopIncompleteErrorMock: vi.fn((error: unknown) => (
@@ -16,14 +24,13 @@ const {
     && error !== null
     && (error as { code?: unknown }).code === 'daemon_stop_incomplete'
   )),
-  readStoredCredentialsMock: vi.fn(async () => ({
+  readStoredCredentialsMock: vi.fn<() => Promise<StoredCredentials | null>>(async () => ({
     token: 'plain-token',
     encryption: null as null,
   })),
   rmSyncMock: vi.fn(),
   stopDaemonMock: vi.fn(async () => ({ status: 'stopped' as const, method: 'graceful' as const })),
   stopAllDaemonsBestEffortMock: vi.fn(async () => undefined),
-  updateSettingsMock: vi.fn(async (_mutate: unknown) => undefined),
 }));
 
 vi.mock('node:fs', async (importOriginal) => ({
@@ -37,22 +44,26 @@ vi.mock('node:readline', async () => {
   const { EventEmitter } = await import('node:events');
   return {
     createInterface: () => Object.assign(new EventEmitter(), {
-      question: (_prompt: string, resolve: (answer: string) => void) => resolve('y'),
+      question: (_prompt: string, resolve: (answer: string) => void) => resolve(settingsFixture.confirm),
       close: vi.fn(),
     }),
   };
 });
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/persistence')>()),
   clearCredentials: () => clearCredentialsMock(),
   readStoredCredentials: () => readStoredCredentialsMock(),
-  updateSettings: (mutate: unknown) => updateSettingsMock(mutate),
 }));
 
 vi.mock('@/configuration', () => ({
   configuration: {
     activeServerId: 'plain-server',
-    happyHomeDir: '/tmp/happier-logout-token-only-test',
+    apiServerUrl: 'https://home.test',
+    get happyHomeDir() { return settingsFixture.homeDir; },
+    get serversDir() { return join(settingsFixture.homeDir, 'servers'); },
+    get settingsFile() { return join(settingsFixture.homeDir, 'settings.json'); },
+    get privateKeyFile() { return join(settingsFixture.homeDir, 'access.key'); },
   },
 }));
 
@@ -65,11 +76,12 @@ vi.mock('@/daemon/multiDaemon', () => ({
   stopAllDaemonsBestEffort: () => stopAllDaemonsBestEffortMock(),
 }));
 
-vi.mock('./clearServerScopedAuthState', () => ({
-  clearServerScopedAuthStateInSettings: (settings: unknown) => settings,
-}));
-
+import { createCliAccountLifecycleAction } from '@/session/actions/cliActionDeps/accountLifecycle';
+import { createCliTerminalClientActionExecutor } from '@/session/actions/cliActionDeps/terminalClientActions';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { handleAuthLogout } from './logout';
+import { readAccountChangesCursors, type StoredCredentials } from '@/persistence';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import {
   getActiveAccountSettingsSnapshot,
   resetActiveAccountSettingsSnapshotForTests,
@@ -77,7 +89,16 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 describe('happier auth logout token-only authentication', () => {
-  afterEach(() => {
+  beforeEach(async () => {
+    settingsFixture.homeDir = await createTempDir('happier-plain-logout-');
+    await writeFile(join(settingsFixture.homeDir, 'settings.json'), JSON.stringify({
+      schemaVersion: 6, onboardingCompleted: true, machineIdByServerId: { 'plain-server': 'machine' },
+      lastChangesCursorByServerIdByAccountId: { 'plain-server': { account: 7 }, other: { account: 9 } },
+    }));
+  });
+
+  afterEach(async () => {
+    await removeTempDir(settingsFixture.homeDir);
     resetActiveAccountSettingsSnapshotForTests();
     isDaemonStopIncompleteErrorMock.mockClear();
     stopDaemonMock.mockReset();
@@ -85,6 +106,87 @@ describe('happier auth logout token-only authentication', () => {
     stopAllDaemonsBestEffortMock.mockReset();
     stopAllDaemonsBestEffortMock.mockResolvedValue(undefined);
     rmSyncMock.mockReset();
+  });
+
+  it.each([
+    ['account.signOut', {}, { status: 'signed_out' }],
+    ['account.credentials.forgetAll', { scope: 'all-credentials' }, { status: 'forgotten' }],
+  ] as const)('runs standalone terminal %s through CLI logout retirement', async (actionId, extra, result) => {
+    const serverId = 'plain-server';
+    const accountId = 'account';
+    const payload = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+    const credentials: StoredCredentials = {
+      token: `header.${payload}.signature`,
+      encryption: null,
+      credentialProvenance: 'stored_session',
+    };
+    readStoredCredentialsMock.mockResolvedValueOnce(credentials);
+    const home = Fastify();
+    let signOuts = 0;
+    home.post(ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, async () => {
+      signOuts++;
+      return AccountSignInsRevokeOutputSchema.parse({ status: 'signed_out' });
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'https://home.test' });
+    const input = { serverId, accountId, ...extra };
+    const action = createCliAccountLifecycleAction({
+      credentials, serverId, serverHttpBaseUrl: () => 'https://home.test', retireLocalSignIn: async () => {},
+    });
+    const dispatch = createCliTerminalClientActionExecutor(undefined, { accountLifecycle: true });
+    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+    try {
+      const tokenAction = createCliAccountLifecycleAction({
+        credentials: { ...credentials, credentialProvenance: 'api_token' },
+        serverId, serverHttpBaseUrl: () => 'https://home.test', retireLocalSignIn: async () => {},
+      });
+      await expect(tokenAction({ actionId, input, context }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+      await expect(dispatch({ actionId, input, context, execute: () => action({ actionId, input, context }) }))
+        .resolves.toEqual({ ok: true, result });
+      if (actionId === 'account.signOut') {
+        expect(signOuts).toBe(1);
+        expect(clearCredentialsMock).toHaveBeenCalledOnce();
+        expect(await readAccountChangesCursors()).toEqual({ other: { account: 9 } });
+        expect(rmSyncMock).not.toHaveBeenCalled();
+      } else {
+        expect(signOuts).toBe(0);
+        expect(rmSyncMock).toHaveBeenCalledWith(settingsFixture.homeDir, { recursive: true, force: true });
+      }
+    } finally {
+      restoreHttp();
+      await home.close();
+      readStoredCredentialsMock.mockReset().mockResolvedValue({ token: 'plain-token', encryption: null });
+    }
+  });
+
+  it('clears an obsolete stored credential only after confirmation', async () => {
+    const persistence = await vi.importActual<typeof import('@/persistence')>('@/persistence');
+    const env = createEnvKeyScope(['HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
+    env.patch({ HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const keyPath = join(settingsFixture.homeDir, 'access.key');
+    const payload = Buffer.from(JSON.stringify({ sub: 'obsolete-account', extras: {} })).toString('base64url');
+    const obsoleteKey = JSON.stringify({ token: `hdr.${payload}.sig` });
+    readStoredCredentialsMock
+      .mockImplementationOnce(persistence.readStoredCredentials)
+      .mockImplementationOnce(persistence.readStoredCredentials);
+    clearCredentialsMock.mockImplementationOnce(persistence.clearCredentials);
+    try {
+      await writeFile(keyPath, obsoleteKey);
+      settingsFixture.confirm = 'n';
+      await handleAuthLogout([]);
+      await expect(readFile(keyPath, 'utf8')).resolves.toBe(obsoleteKey);
+
+      settingsFixture.confirm = 'y';
+      await handleAuthLogout([]);
+      await expect(readFile(keyPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      settingsFixture.confirm = 'y';
+      readStoredCredentialsMock.mockReset().mockResolvedValue({ token: 'plain-token', encryption: null });
+      clearCredentialsMock.mockReset().mockResolvedValue(undefined);
+      log.mockRestore();
+      env.restore();
+    }
   });
 
   it('clears a token-only credential instead of reporting logged out', async () => {
@@ -96,7 +198,8 @@ describe('happier auth logout token-only authentication', () => {
       expect(readStoredCredentialsMock).toHaveBeenCalledTimes(1);
       expect(stopDaemonMock).toHaveBeenCalledTimes(1);
       expect(clearCredentialsMock).toHaveBeenCalledTimes(1);
-      expect(updateSettingsMock).toHaveBeenCalledTimes(1);
+      await expect(readMachineRegistration('plain-server')).resolves.toEqual({});
+      expect(await readAccountChangesCursors()).toEqual({ other: { account: 9 } });
       expect(rmSyncMock).not.toHaveBeenCalled();
       expect(logSpy.mock.calls.flat().join(' ')).not.toContain('Not currently authenticated');
     } finally {
@@ -164,7 +267,7 @@ describe('happier auth logout token-only authentication', () => {
 
       expect(stopAllDaemonsBestEffortMock).toHaveBeenCalledTimes(1);
       expect(rmSyncMock).toHaveBeenCalledExactlyOnceWith(
-        '/tmp/happier-logout-token-only-test',
+        settingsFixture.homeDir,
         { recursive: true, force: true },
       );
       expect(

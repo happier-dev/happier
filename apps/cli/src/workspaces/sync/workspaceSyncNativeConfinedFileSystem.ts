@@ -1,8 +1,10 @@
 import { spawn as nodeSpawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { Readable, Writable } from 'node:stream';
+import { basename, dirname, join } from 'node:path';
+import { Readable, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
+import { create as createTar } from 'tar';
 
 import { WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES, WorkspaceSyncEntryExpectationV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncEntryExpectationV1 } from '@happier-dev/protocol';
@@ -70,9 +72,11 @@ export type RunNativeConfinedApplyInput = WorkspaceSyncNativeConfinedCommonInput
   expectedDestination: WorkspaceSyncEntryExpectationV1;
   selectedExpectation: WorkspaceSyncEntryExpectationV1;
   materialPath: string | null;
-  recoveryDirectory: string;
   operationId: string;
-}>;
+}> & (
+  | Readonly<{ recoveryDirectory: string; stageOnTarget?: never }>
+  | Readonly<{ recoveryDirectory?: never; stageOnTarget: AbortSignal }>
+);
 
 export type NativeConfinedApplyOutcome =
   | Readonly<{ status: 'installed' | 'restored' }>
@@ -175,7 +179,7 @@ function nativeDomainError(record: Record<string, unknown>): Error {
   });
 }
 
-function parseReadResult(line: string): NativeConfinedReadOutcome {
+function parseReadResult(line: string, maxBytes: number): NativeConfinedReadOutcome {
   const record = parseRecord(line);
   if (record.v !== 1 || record.t !== 'workspace-confined-result' || typeof record.status !== 'string') {
     throw unsafe('native workspace confinement returned an invalid preview result');
@@ -207,8 +211,8 @@ function parseReadResult(line: string): NativeConfinedReadOutcome {
         || !isDigest(record.digest)
       ) break;
       const content = parseBase64(record.contentBase64);
-      if (content.byteLength !== record.size || content.byteLength > WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES) {
-        throw unsafe('native workspace confinement returned content outside the preview bound');
+      if (content.byteLength !== record.size || content.byteLength > maxBytes) {
+        throw unsafe('native workspace confinement returned content outside the requested bound');
       }
       return { status: 'content', content, digest: record.digest, size: record.size };
     }
@@ -335,11 +339,12 @@ async function runExchange<T>(input: Readonly<{
   request: Readonly<Record<string, unknown>>;
   assertCurrentAuthority?: () => Promise<void>;
   parseResult(line: string): T;
+  maxContentBytes?: number;
+  targetStage?: Readonly<{ path: string | null; signal: AbortSignal }>;
   dependencies: WorkspaceSyncNativeConfinedDependencies;
 }>): Promise<T> {
   const platform = input.dependencies.platform ?? process.platform;
-  const linuxPromotionCommand = input.command === 'workspace-confined-apply' || input.command === 'workspace-confined-inspect' || input.command === 'workspace-confined-recover';
-  if (platform !== 'win32' && platform !== 'darwin' && !(platform === 'linux' && linuxPromotionCommand)) {
+  if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
     throw unsafe(`native workspace filesystem confinement is unavailable on ${platform}`);
   }
   const resolveExecutable = input.dependencies.resolveExecutable ?? resolveProcessCustodySupportExecutable;
@@ -347,9 +352,10 @@ async function runExchange<T>(input: Readonly<{
   if (!executablePath) throw unsafe('native workspace filesystem confinement is unavailable');
   const spawnChild: SpawnChild = input.dependencies.spawnChild
     ?? ((path, args, options) => nodeSpawn(path, args, options));
+  const autoCommit = input.assertCurrentAuthority === undefined;
   let child: WorkspaceSyncNativeConfinedChild;
   try {
-    child = spawnChild(executablePath, [input.command], {
+    child = spawnChild(executablePath, autoCommit ? [input.command, '--auto-commit'] : [input.command], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -366,7 +372,7 @@ async function runExchange<T>(input: Readonly<{
     let stderr = '';
     let stderrBytes = 0;
     const stderrDecoder = new StringDecoder('utf8');
-    let result: Readonly<{ value: T }> | undefined;
+    let result: Readonly<{ value: T }> | Readonly<{ error: unknown }> | undefined;
     let processing = Promise.resolve();
 
     const finishReject = (error: unknown, kill = true) => {
@@ -378,13 +384,28 @@ async function runExchange<T>(input: Readonly<{
 
     const handleLine = async (line: string) => {
       if (phase === 'preparing') {
+        if (autoCommit) {
+          const record = parseRecord(line);
+          if (record.v === 1 && record.t === 'workspace-confined-result') {
+            result = { value: input.parseResult(line) };
+            phase = 'closing';
+            if (!child.stdin.writableEnded) child.stdin.end();
+            return;
+          }
+        }
         parsePrepared(line);
         phase = 'authority';
         try {
           await input.assertCurrentAuthority?.();
         } catch (error) {
           child.stdin.end(`${JSON.stringify({ v: 1, decision: 'abort' })}\n`);
-          finishReject(error);
+          if (input.targetStage) {
+            // Let the helper release its guest staging before the holder is released.
+            result = { error };
+            phase = 'closing';
+          } else {
+            finishReject(error);
+          }
           return;
         }
         phase = 'result';
@@ -400,7 +421,9 @@ async function runExchange<T>(input: Readonly<{
       if (settled) return;
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       stdoutBytes += bytes.byteLength;
-      if (stdoutBytes > STDOUT_MAX_BYTES) {
+      const stdoutLimit = input.maxContentBytes === undefined ? STDOUT_MAX_BYTES
+        : Math.ceil(input.maxContentBytes * 4 / 3) + 64 * 1024;
+      if (stdoutBytes > stdoutLimit) {
         finishReject(unsafe('native workspace confinement exceeded its output bound'));
         return;
       }
@@ -423,13 +446,17 @@ async function runExchange<T>(input: Readonly<{
       }
       stderr += stderrDecoder.write(bytes);
     });
-    child.stdin.on('error', (error: Error) => finishReject(unsafe('native workspace confinement input failed', error)));
+    child.stdin.on('error', (error: Error) => { if (phase === 'closing') return; finishReject(unsafe('native workspace confinement input failed', error)); });
     child.on('error', (error: Error) => finishReject(unsafe('native workspace confinement process failed', error), false));
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
       stdoutBuffer += stdoutDecoder.end();
       stderr += stderrDecoder.end();
       void processing.then(() => {
         if (settled) return;
+        if (result && 'error' in result) {
+          finishReject(result.error, false);
+          return;
+        }
         if (code !== 0 || signal !== null || phase !== 'closing' || stdoutBuffer.trim() !== '' || result === undefined) {
           const diagnostic = stderr.trim();
           finishReject(unsafe(diagnostic
@@ -445,6 +472,16 @@ async function runExchange<T>(input: Readonly<{
     child.stdin.write(`${JSON.stringify(input.request)}\n`, (error?: Error | null) => {
       if (error) finishReject(unsafe('native workspace confinement request failed', error));
     });
+    if (input.targetStage?.path) {
+      const { path, signal } = input.targetStage;
+      const archive = Readable.from(createTar({ cwd: dirname(path), portable: true }, [`./${basename(path)}`]));
+      void pipeline(archive, child.stdin, { end: false, signal }).catch((error: unknown) => {
+        if (settled) return;
+        result ??= { error };
+        phase = 'closing';
+        child.stdin.end();
+      });
+    }
   });
 }
 
@@ -454,6 +491,7 @@ export async function runNativeConfinedWorkspaceSyncRead(
 ): Promise<NativeConfinedReadOutcome> {
   return await runExchange({
     command: 'workspace-confined-read',
+    maxContentBytes: input.maxBytes,
     request: {
       v: 1,
       rootPath: input.rootPath,
@@ -462,7 +500,7 @@ export async function runNativeConfinedWorkspaceSyncRead(
       ...(input.expectedDigest === undefined ? {} : { expectedDigest: input.expectedDigest }),
     },
     ...(input.assertCurrentAuthority ? { assertCurrentAuthority: input.assertCurrentAuthority } : {}),
-    parseResult: parseReadResult,
+    parseResult: line => parseReadResult(line, input.maxBytes),
     dependencies,
   });
 }
@@ -540,16 +578,20 @@ export async function runNativeConfinedWorkspaceSyncApply(
   if ((input.selectedExpectation.kind === 'missing') !== (input.materialPath === null)) {
     throw unsafe('native workspace confinement apply material does not match the selected entry');
   }
+  input.stageOnTarget?.throwIfAborted();
   return await runExchange({
     command: 'workspace-confined-apply',
+    ...(input.stageOnTarget
+      ? { targetStage: { path: input.materialPath, signal: input.stageOnTarget } } : {}),
     request: {
       v: 1,
       rootPath: input.rootPath,
       relativePath: input.relativePath,
       expectedDestination: input.expectedDestination,
       selectedExpectation: input.selectedExpectation,
-      materialPath: input.materialPath,
-      recoveryDirectory: input.recoveryDirectory,
+      ...(input.stageOnTarget
+        ? { stageOnTarget: true, materialPath: input.materialPath === null ? null : basename(input.materialPath) }
+        : { materialPath: input.materialPath, recoveryDirectory: input.recoveryDirectory }),
       operationId: input.operationId,
     },
     ...(input.assertCurrentAuthority ? { assertCurrentAuthority: input.assertCurrentAuthority } : {}),

@@ -1,19 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    derivePluginCollectionIdentityTagV1,
-    FeaturesResponseSchema,
+    derivePluginCollectionIdentityTagV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
+import {
+    FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import {
     measurePluginCollectionMutationRequestEncodedBytesV1,
     normalizePluginAccountCollectionContractV1,
-    PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1,
-    PluginAccountStorageMutationRequestV1Schema,
-    PluginAccountCollectionContributionV1Schema,
-    PluginCollectionMutationRequestV1Schema,
+    PluginCollectionMutationRequestV1Schema} from '@happier-dev/protocol/plugins/data/collectionsV1';
+import {
+    PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1} from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import {
+    PluginAccountStorageMutationRequestV1Schema} from '@happier-dev/protocol/plugins/data/accountKvV1';
+import {
+    PluginAccountCollectionContributionV1Schema} from '@happier-dev/protocol/plugins/data/collectionContributionV1';
+import {
     PluginManifestV2Schema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/manifest/v2';
 import {
     type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/host/registration';
+import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
 import {
     defineAccountCollection,
 } from '@happier-dev/plugin-sdk/collections';
@@ -259,7 +265,7 @@ async function loadClient(options: Readonly<{
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
         captureServerRequestAuthorityForServerAccountScope: async () => ({
             scope: lifetime.scope,
-            context: { token: 'account-token' },
+            context: { token: 'account-token', targetServerUrl: 'https://server.example' },
             request: transport,
             release: async () => undefined,
         }),
@@ -278,13 +284,16 @@ async function loadClient(options: Readonly<{
             declarationTransport: 'http-header-and-socket-auth-v1',
         },
     });
+    const createClient = () => createPluginUiDataClient({
+        pluginId,
+        accountLifetime: lifetime,
+        readAvailability: options.readAvailability
+            ?? (() => options.availabilityReader ?? createAvailabilityReader()),
+    });
     return {
-        client: createPluginUiDataClient({
-            pluginId,
-            accountLifetime: lifetime,
-            readAvailability: options.readAvailability
-                ?? (() => options.availabilityReader ?? createAvailabilityReader()),
-        }),
+        client: createClient(),
+        /** Another binding of the same loaded module, as a fresh Action invocation gets. */
+        createClient,
         transport,
         accountKvWrites,
         retire: () => {
@@ -295,6 +304,97 @@ async function loadClient(options: Readonly<{
 }
 
 describe('Plugin UI Data client', () => {
+    it('starts only the requested Collection row reads during a list open', async () => {
+        let serverAllowsRead = true;
+        const { client, transport } = await loadClient({
+            collectionRead: () => serverAllowsRead
+                ? Response.json({ rows: [], changeCursor: 9 })
+                : Response.json({ error: 'collection_unavailable' }, { status: 404 }),
+        });
+        client.collection(defineAccountCollection({ ...collectionDefinition, id: 'unopened' }));
+        const collection = client.collection(collectionDefinition);
+        const query = { index: 'by-status', prefix: ['open'], order: 'asc' } as const;
+        // Model sequential acquisitions across the observed 26 contract starts.
+        for (let index = 0; index < 26; index++) {
+            await expect(collection.query(query)).resolves.toMatchObject({ rows: [], changeCursor: 9 });
+        }
+        const contractReads = transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/contract');
+        const rowReads = transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query');
+        expect({ contracts: contractReads.length, rows: rowReads.length }).toEqual({ contracts: 0, rows: 26 });
+        expect(rowReads.every(([, init]) => JSON.parse(String(init?.body)).readerContext.contractDigest === ref.contractDigest)).toBe(true);
+
+        serverAllowsRead = false;
+        await expect(collection.query(query)).rejects.toMatchObject({ code: 'plugin_collection_undeclared' });
+    });
+
+    it('carries one prefix-set query through the public Account Collection adapter', async () => {
+        const { client, transport } = await loadClient();
+        const prefixes = [['open'], ['closed']];
+        await expect(client.collection(collectionDefinition).query({ index: 'by-status', prefixes, order: 'asc' }))
+            .resolves.toMatchObject({ rows: [], changeCursor: 1 });
+        const reads = transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query');
+        expect(reads).toHaveLength(1);
+        expect(JSON.parse(String(reads[0]?.[1]?.body))).toMatchObject({ indexId: 'by-status', prefixes });
+    });
+    it('can request a server row-recency page without declaring an index', async () => {
+        const { client, transport } = await loadClient();
+        await expect(client.collection(collectionDefinition).query({
+            index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', limit: 3,
+        })).resolves.toMatchObject({ rows: [], changeCursor: 1 });
+        const reads = transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query');
+        expect(reads).toHaveLength(1);
+        expect(JSON.parse(String(reads[0]?.[1]?.body))).toMatchObject({
+            indexId: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc', limit: 3,
+        });
+    });
+
+    it('normalizes one Collection definition once, however many bindings and operations reach it', async () => {
+        // Channels calls `collection(DEFINITION)` per operation, from a fresh binding per Action
+        // invocation; each normalization digests the whole contract (a 322 KB schema for Channels).
+        let definitionReads = 0;
+        const counted = new Proxy(collectionDefinition, {
+            get(target, key, receiver) { definitionReads++; return Reflect.get(target, key, receiver); },
+            ownKeys(target) { definitionReads++; return Reflect.ownKeys(target); },
+        });
+        const first = await loadClient();
+        first.client.collection(counted);
+        const firstNormalization = definitionReads;
+        first.client.collection(counted);
+        const second = { client: first.createClient() };
+        second.client.collection(counted);
+        second.client.collection(counted);
+        expect({ firstNormalization: firstNormalization > 0, repeatedReads: definitionReads - firstNormalization })
+            .toEqual({ firstNormalization: true, repeatedReads: 0 });
+        // The held normalization still addresses the admitted contract.
+        await expect(second.client.collection(counted).query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
+            .resolves.toMatchObject({ rows: [] });
+        // A different definition object is normalized on its own (and refused when the release does not admit it).
+        expect(() => second.client.collection(forgedCollectionDefinition)).not.toThrow();
+    });
+    it('normalizes an equal Collection declaration once when every bridge message carries a fresh copy', async () => {
+        // The hosted-web bridge parses the declaration out of each message, so no two operations share an object.
+        const harness = await loadClient();
+        const contracts = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+        const normalizations = vi.spyOn(contracts, 'normalizePluginAccountCollectionContractV1');
+        const declared = JSON.stringify(projectPluginAccountCollectionDeclaration(collectionDefinition.id, collectionDefinition));
+        const message = () => JSON.parse(declared) as typeof collectionDefinition;
+        try {
+            // Workload: 1 cold operation, then 10 messages with equal declarations.
+            harness.client.collection(message());
+            const cold = normalizations.mock.calls.length;
+            for (let index = 0; index < 10; index += 1) harness.client.collection(message());
+            expect({ cold, repeated: normalizations.mock.calls.length - cold }).toEqual({ cold: 1, repeated: 0 });
+            await expect(harness.client.collection(message()).query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
+                .resolves.toMatchObject({ rows: [] });
+            // A changed declaration under the same id is judged again, never answered from the held one
+            // (this one lacks its migration, so the release cannot declare it).
+            const changed = { ...message(), schemaVersion: 3, readableSchemaVersions: [1, 2, 3] };
+            expect(() => harness.client.collection(changed as typeof collectionDefinition)).toThrow('not declared');
+            // The entry follows the latest declaration: returning to the original prepares it once more.
+            harness.client.collection(message());
+            expect(normalizations.mock.calls.length - cold).toBe(1);
+        } finally { normalizations.mockRestore(); }
+    });
     it.each(['cancelled', 'retired', 'lost', 'malformed'] as const)('settles issued Account KV transactions without replay when %s', async (settlement) => {
         const cancellation = new AbortController();
         let retire: () => void = () => undefined;
@@ -891,8 +991,8 @@ describe('Plugin UI Data client', () => {
         const collection = client.collection(collectionDefinition);
         await expect(collection.get('task-1')).resolves.toEqual({ rowId: 'task-1', revision: 3,
             value: { id: 'task-1', title: 'Retained row', status: 'open' } });
-        const contractCall = transport.mock.calls.find(([path]) => path === '/v1/plugins/data/contract');
-        expect(JSON.parse(String(contractCall?.[1]?.body))).toMatchObject({ ref });
+        const rowCall = transport.mock.calls.find(([path]) => path === '/v1/plugins/data/get');
+        expect(JSON.parse(String(rowCall?.[1]?.body))).toMatchObject({ readerContext: ref });
         await expect(collection.put({ id: 'task-1', title: 'Retained', status: 'open' }, { expectedRevision: 'absent' }))
             .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
         expect(transport.mock.calls.some(([path]) => path === '/v1/plugins/data/mutate')).toBe(false);
@@ -1065,6 +1165,32 @@ describe('Plugin UI Data client', () => {
         });
         expect(transport.mock.calls.some(([path]) => path === '/v1/plugins/data/mutate')).toBe(false);
     });
+    it.each(['contract', 'rows'] as const)(
+        'keeps a Collection HTTP 503 retryable at the public %s boundary and recovers',
+        async boundary => {
+            let unavailable = true;
+            const outage = () => new Response(JSON.stringify({ error: 'database_connection_unavailable' }), {
+                status: 503,
+                headers: { 'Content-Type': 'application/json' },
+            });
+            const { client } = await loadClient(boundary === 'contract' ? {
+                collectionContractRead: () => unavailable
+                    ? outage() : Response.json({ access: 'writable', contract }),
+            } : {
+                collectionRead: () => unavailable
+                    ? outage() : Response.json({ rows: [], changeCursor: 1 }),
+            });
+            const collection = client.collection(collectionDefinition);
+            const read = () => boundary === 'contract' ? collection.limits()
+                : collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' });
+            await expect(read())
+                .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable', retryable: true });
+            unavailable = false;
+            await expect(read()).resolves.toMatchObject(boundary === 'contract'
+                ? PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1 : { rows: [], changeCursor: 1 });
+        },
+    );
+
     it.each([
         'collection_index_not_ready', 'collection_update_required',
         'collection_content_mode_mismatch', 'collection_contract_inconsistent',
@@ -1077,7 +1203,8 @@ describe('Plugin UI Data client', () => {
         await expect(collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
             .rejects.toMatchObject({ code, retryable: false });
         expect(transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/get')).toHaveLength(1);
-        expect(transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query')).toHaveLength(1);
+        expect(transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query'))
+            .toHaveLength(code === 'collection_update_required' ? 0 : 1);
     });
 
     it('keeps the exact compiled reader refusal visible to a bundled plugin UI', async () => {
@@ -1139,4 +1266,119 @@ describe('Plugin UI Data client', () => {
             details: { dimension: 'maxBatchBytes', effectiveMaximum: 4 * 1024 * 1024 },
         });
     });
+});
+
+
+it('pushes configured health result batches without per-row reads or equal-result publications', async () => {
+    const current = (id: string, status = 'up', observedAt = 1, history?: import('@happier-dev/plugins-machine-services/health-results').HealthResultProjection['checks'][number]['history']) => ({ v: 1,
+        members: [{ automationId: id, triggerId: id, triggerRevision: 1, sourceSelectorId: 'selector-' + id }],
+        checks: [{ checkId: 'http', ...(history ? { history } : {}), result: { status, observedAt, evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'http' }, author: { kind: 'process' }, text: 'result' }] } } }] });
+    let values = { 'health:a': { version: 1, value: { current: current('a') } },
+        'health:b': { version: 1, value: { current: current('b') } } };
+    const harness = await loadClient({ accountKvRead: () => Response.json({ status: 'present', revision: 1,
+        content: { t: 'plain', v: { v: 1, values } } }) });
+    const { observeConfiguredHealthResults, configuredHealthResultKey, configuredHealthResultsForTrigger } = await import('@/components/store/inventory/configuredHealthResults');
+    const { registerActivePluginCollectionChangeWatch, publishActivePluginCollectionChanges } = await import('./pluginCollectionChangeWatch');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const controller = new AbortController();
+    const published: Parameters<Parameters<typeof observeConfiguredHealthResults>[0]['publish']>[0][] = [];
+    const dispose = observeConfiguredHealthResults({ kv: harness.client.accountKv, signal: controller.signal,
+        subscribe: listener => {
+            const watch = registerActivePluginCollectionChangeWatch({ pluginId, kvPrefix: 'health:', lifetime, onInvalidated: listener });
+            return () => watch.dispose();
+        }, publish: value => published.push(value) });
+    const reads = () => harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId).length;
+    const { buildPluginDomainAccountChangeEntityId, PluginDomainChangeEntrySchema } = await import('@happier-dev/protocol/changes');
+    const hint = (cursor: number, id: string) => publishActivePluginCollectionChanges([PluginDomainChangeEntrySchema.parse({ kind: 'pluginDomain', changedAt: 1,
+        entityId: buildPluginDomainAccountChangeEntityId({ pluginDomain: 'dataKv', pluginId, keys: [id] }),
+        cursor, hint: { pluginDomain: 'dataKv', pluginId, keys: [id] } })]);
+    try {
+        await vi.waitFor(() => expect(published).toHaveLength(1));
+        expect(reads()).toBe(1);
+        const first = published[0]!;
+        if ('kind' in first) throw Error('Expected health result page');
+        expect(configuredHealthResultsForTrigger(first, 'a', { id: 'a', revision: 2, sourceSelectorId: 'selector-a' })).toEqual({ kind: 'neverObserved' });
+        expect(configuredHealthResultsForTrigger(first, 'a', { id: 'a', revision: 1, sourceSelectorId: 'other-selector' })).toEqual({ kind: 'neverObserved' });
+        hint(10, 'other-domain:row'); await Promise.resolve();
+        expect(reads()).toBe(1);
+        values = { ...values, 'health:a': { version: 2, value: { current: current('a', 'up', 2) } } };
+        hint(11, 'health:a');
+        await vi.waitFor(() => expect(reads()).toBe(2));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(published).toHaveLength(1);
+        values = { ...values, 'health:a': { version: 3, value: { current: current('a', 'down', 3) } } };
+        hint(12, 'health:a');
+        await vi.waitFor(() => expect(published).toHaveLength(2));
+        const second = published[1]!;
+        if ('kind' in second) throw Error('Expected health result page');
+        expect(second.results.get(configuredHealthResultKey('a', 'a'))?.state).toMatchObject({ kind: 'available', checks: [{ result: { status: 'down' } }] });
+        expect(second.results.get(configuredHealthResultKey('b', 'b'))).toBe(first.results.get(configuredHealthResultKey('b', 'b')));
+        const { retainHealthResult, healthResultProjectionSchema } = await import('@happier-dev/plugins-machine-services/health-results');
+        const sample = healthResultProjectionSchema.parse(current('a', 'down', Date.now())).checks[0]!;
+        const retained = retainHealthResult(undefined, sample.checkId, sample.result);
+        values = { ...values, 'health:a': { version: 4, value: { current: current('a', 'down', sample.result.observedAt, retained.history) } } };
+        hint(13, 'health:a');
+        await vi.waitFor(() => expect(published).toHaveLength(3));
+        const third = published[2]!;
+        if ('kind' in third) throw Error('Expected health result page');
+        expect(third.results.get(configuredHealthResultKey('a', 'a'))?.state).toMatchObject({ kind: 'available',
+            checks: [{ history: { uptimePercent: 0, days: [{ down: 1 }] } }] });
+        hint(14, 'health:a');
+        await vi.waitFor(() => expect(reads()).toBe(5));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(published).toHaveLength(3);
+        harness.retire();
+        hint(15, 'health:a'); await Promise.resolve();
+        expect(reads()).toBe(5);
+    } finally { controller.abort(); dispose.dispose(); }
+});
+
+
+it('acquires one health result page until explicit continuation and marks missing partial results notLoaded', async () => {
+    const { PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1 } = await import('@happier-dev/protocol/plugins/data/accountKvValueV1');
+    const total = PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1.maximumLogicalKeys;
+    const values = Object.fromEntries(Array.from({ length: total }, (_, index) => {
+        const id = String(index).padStart(5, '0');
+        return ['health:' + id, { version: 1, value: { current: { v: 1,
+            members: [{ automationId: id, triggerId: id, triggerRevision: 1, sourceSelectorId: id }],
+            checks: [{ checkId: 'http', result: { status: 'up', observedAt: 1,
+                evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'http' }, author: { kind: 'process' }, text: 'up' }] } } }] } } }];
+    }));
+    const harness = await loadClient({ accountKvRead: () => Response.json({ status: 'present', revision: 1,
+        content: { t: 'plain', v: { v: 1, values } } }) });
+    const { observeConfiguredHealthResults, configuredHealthResultsForTrigger } = await import('@/components/store/inventory/configuredHealthResults');
+    const controller = new AbortController();
+    const published: Parameters<Parameters<typeof observeConfiguredHealthResults>[0]['publish']>[0][] = [];
+    const observer = observeConfiguredHealthResults({ kv: harness.client.accountKv, signal: controller.signal,
+        subscribe: () => () => {}, publish: page => published.push(page) });
+    const reads = () => harness.transport.mock.calls.filter(([path]) => path === '/v1/account/plugin-storage/' + pluginId).length;
+    try {
+        await vi.waitFor(() => expect(published).toHaveLength(1));
+        expect(reads()).toBe(1);
+        const first = published[0]!;
+        if ('kind' in first) throw Error('Expected health result page');
+        expect(first.results.size).toBeGreaterThan(0);
+        expect(first.results.size).toBeLessThan(total);
+        expect(first.nextCursor).toBeDefined();
+        const id = String(total - 1).padStart(5, '0');
+        expect(configuredHealthResultsForTrigger(first, id, { id, revision: 1, sourceSelectorId: id })).toEqual({ kind: 'notLoaded' });
+        let current = first;
+        let expectedReads = 1;
+        while (current.nextCursor) {
+            observer.loadNext();
+            expectedReads += 1;
+            await vi.waitFor(() => expect(published).toHaveLength(expectedReads));
+            expect(reads()).toBe(expectedReads);
+            const next = published.at(-1)!;
+            if ('kind' in next) throw Error('Expected health result page');
+            current = next;
+        }
+        const last = current;
+        if ('kind' in last) throw Error('Expected health result page');
+        expect(last.preceding).toBe(true);
+        expect(last.nextCursor).toBeUndefined();
+        expect(configuredHealthResultsForTrigger(last, id, { id, revision: 1, sourceSelectorId: id })).toMatchObject({ kind: 'available' });
+        expect(configuredHealthResultsForTrigger(last, '00000', { id: '00000', revision: 1, sourceSelectorId: '00000' })).toEqual({ kind: 'notLoaded' });
+    } finally { controller.abort(); observer.dispose(); }
 });

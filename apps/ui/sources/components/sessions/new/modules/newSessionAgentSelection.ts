@@ -1,13 +1,14 @@
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { isMachineAgentReady, resolveMachineAgentState } from '@/agents/machineAgents/resolveMachineAgentState';
+import { resolveMachineAgentState } from '@/agents/machineAgents/resolveMachineAgentState';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import { isMachineAgentUnchecked, resolveMachineAgentStatus } from '@/components/machines/agents/machineAgentPresentation';
+import { resolveAgentSessionStartBlock, resolveMachineAgentStatus } from '@/components/machines/agents/machineAgentPresentation';
 import { formatMachineAgentStatus } from '@/components/machines/agents/machineAgentCopy';
+import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { t } from '@/text';
 
 export type NewSessionSelectableBackendEntry = Pick<
@@ -17,6 +18,7 @@ export type NewSessionSelectableBackendEntry = Pick<
 
 type BaseSelectionParams = Readonly<{
     machineAgentsById: Readonly<Record<string, MachineAgent | undefined>>;
+    machineAgentsStatus?: MachineAgentsSnapshot['status'];
 }>;
 
 /** Launch admission is separate from picker eligibility and retains unresolved draft intent. */
@@ -28,8 +30,15 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     agentLabel: string;
     selectedCredentialMachineAgent: MachineAgent | null | undefined;
     machineAgentsStatus: MachineAgentsSnapshot['status'];
+    machineAgentsFailure?: MachineAgentsSnapshot['failure'];
     agentStartBlock: Readonly<{ text: string }> | null;
+    /** Exact Agent target successfully resolved by an injected creation host. */
+    resolvedHostAgentTargetKey?: string | null;
 }>): string | null {
+    if (params.resolvedHostAgentTargetKey
+        && resolveBackendTargetKeyV2(params.backendTarget) === params.resolvedHostAgentTargetKey) {
+        return null;
+    }
     if (params.selectedBackendEntry === null) {
         const configuredTarget = params.backendTarget.kind === 'agent'
             ? params.backendTarget.definitionId !== undefined
@@ -40,15 +49,15 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
         return catalogLoading ? t('machineAgents.checking') : t('newSession.selectAiBackendTitle');
     }
     return params.selectedBackendEntry.capabilities?.session?.supported === false ? `${params.agentLabel} · ${t('common.unavailable')}`
-        : params.selectedBackendEntry.kind === 'configuredBackend' || isMachineAgentReady(params.selectedCredentialMachineAgent) ? null
-        // An unused embedded composer waits for the check without claiming one is running.
-        : isMachineAgentUnchecked(params.selectedCredentialMachineAgent ?? null, params.machineAgentsStatus) ? ''
+        : params.selectedBackendEntry.kind === 'configuredBackend'
+            || resolveAgentSessionStartBlock(params.selectedCredentialMachineAgent ?? null) === null ? null
         : params.agentStartBlock?.text ?? `${params.agentLabel} · ${formatMachineAgentStatus(resolveMachineAgentStatus(
-            params.selectedCredentialMachineAgent ?? null, undefined, params.machineAgentsStatus,
+            params.selectedCredentialMachineAgent ?? null, undefined, params.machineAgentsStatus, params.machineAgentsFailure,
         ))}`;
 }
 
 export type NewSessionProfileAvailabilityReason =
+    | import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1
     | 'no-supported-cli'
     | 'cli-not-detected:any'
     | `cli-not-detected:${AgentId}`
@@ -59,16 +68,16 @@ export type NewSessionProfileAvailabilityReason =
 
 /** Choosing an executable is not credential admission; Start checks the exact binding. */
 function isAgentExecutableSelectable(agent: MachineAgent | undefined): boolean {
-    if (isMachineAgentReady(agent)) return true;
-    if (!agent || agent.stale || (agent.state !== 'needsSignIn'
-        && !(agent.state === 'unknown' && agent.signIn.status === 'unknown'))) return false;
-    return isMachineAgentReady({ ...agent, state: resolveMachineAgentState({ ...agent, authenticationRequired: false }) });
+    if (resolveAgentSessionStartBlock(agent ?? null) === null) return true;
+    if (!agent || agent.state !== 'needsSignIn') return false;
+    return resolveAgentSessionStartBlock({ ...agent, state: resolveMachineAgentState({ ...agent, authenticationRequired: false }) }) === null;
 }
 
 function resolveAgentUnavailabilityReasonForNewSession(
     params: BaseSelectionParams & Readonly<{ agentId: AgentId }>,
 ): Exclude<NewSessionProfileAvailabilityReason, 'no-supported-cli' | 'cli-not-detected:any' | 'agent-not-ready:any' | 'logged-out:any'> | null {
     const agent = params.machineAgentsById[params.agentId];
+    if (params.machineAgentsStatus === 'offline') return `agent-not-ready:${params.agentId}`;
     if (isAgentExecutableSelectable(agent)) return null;
     if (!agent || agent.stale) return `agent-not-ready:${params.agentId}`;
     if (agent.state === 'needsSignIn') return `logged-out:${params.agentId}`;
@@ -85,20 +94,20 @@ export function resolveBackendEntryUnavailabilityReasonForNewSession(
 
     const agentId = params.entry.kind === 'pluginBackend' ? params.entry.agentId : params.entry.builtInAgentId;
     if (!agentId) return 'no-supported-cli';
-    return resolveAgentUnavailabilityReasonForNewSession({ agentId, machineAgentsById: params.machineAgentsById });
+    return resolveAgentUnavailabilityReasonForNewSession({ ...params, agentId });
 }
 
 export function isAgentSelectableForNewSession(
     params: BaseSelectionParams & Readonly<{ agentId: AgentId }>,
 ): boolean {
-    return isAgentExecutableSelectable(params.machineAgentsById[params.agentId]);
+    return resolveAgentUnavailabilityReasonForNewSession(params) === null;
 }
 
 export function getSelectableAgentIdsForNewSession(
     params: BaseSelectionParams & Readonly<{ candidateAgentIds: ReadonlyArray<AgentId> }>,
 ): AgentId[] {
     return params.candidateAgentIds.filter((agentId) => isAgentSelectableForNewSession({
-        agentId, machineAgentsById: params.machineAgentsById,
+        ...params, agentId,
     }));
 }
 
@@ -112,7 +121,7 @@ export function getSelectableBackendEntriesForNewSession(
     params: BaseSelectionParams & Readonly<{ candidateBackendEntries: ReadonlyArray<NewSessionSelectableBackendEntry> }>,
 ): NewSessionSelectableBackendEntry[] {
     return params.candidateBackendEntries.filter((entry) => isBackendEntrySelectableForNewSession({
-        entry, machineAgentsById: params.machineAgentsById,
+        ...params, entry,
     }));
 }
 
@@ -122,7 +131,7 @@ export function resolveProfileAvailabilityForNewSession(
     if (params.candidateBackendEntries.length === 0) return { available: false, reason: 'no-supported-cli' };
 
     const unavailabilityReasons = params.candidateBackendEntries.map((entry) =>
-        resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById: params.machineAgentsById }),
+        resolveBackendEntryUnavailabilityReasonForNewSession({ ...params, entry }),
     );
     if (unavailabilityReasons.some((reason) => reason === null)) return { available: true };
     if (unavailabilityReasons.length === 1) {
@@ -164,7 +173,7 @@ export function resolveNextSelectableAgentForNewSession(
     const currentIndex = candidates.indexOf(params.currentAgentId);
     for (let step = 1; step <= candidates.length; step += 1) {
         const agentId = candidates[(currentIndex + step) % candidates.length];
-        if (agentId && isAgentSelectableForNewSession({ agentId, machineAgentsById: params.machineAgentsById })) {
+        if (agentId && isAgentSelectableForNewSession({ ...params, agentId })) {
             return agentId;
         }
     }

@@ -1,3 +1,4 @@
+import { CLIPBOARD_ACTION_IDS } from '@happier-dev/protocol/actions/clipboardActionIdsV1';
 import * as React from 'react';
 import {
   normalizeUsageQuery,
@@ -46,7 +47,7 @@ export function useUsageQueryActions(
 ): void {
   const key = query ? JSON.stringify(normalizeUsageQuery(query)) : null;
   const lifetime = query ? captureActiveServerAccountScopeLifetime() : null;
-  const execution = useMountedActionExecution(lifetime?.scope, { openOnRequest: true });
+  const execution = useMountedActionExecution(lifetime?.scope);
   const actions = React.useMemo((): readonly ItemAction[] | null => {
     if (!query || !lifetime?.isCurrent()) return null;
     const base: ItemAction[] = [
@@ -56,21 +57,15 @@ export function useUsageQueryActions(
         icon: 'chat-circle',
         onPress: async () => {
           if (!lifetime.isCurrent()) return;
-          const outcome = await openSessionAuthoringAction({
+          // The authoring owner shows a refusal or a waiting approval itself.
+          await openSessionAuthoringAction({
             seed: {
               prompt: buildUsageAskPrompt({
                 widget: t(`usage.widgets.${id}`),
                 query,
               }),
             },
-          }, lifetime, undefined, execution.execute);
-          if (!lifetime.isCurrent()) return;
-          if (outcome.kind !== 'opened')
-            publishPresentationNotice({
-              key: `usage-ask:${id}`,
-              severity: 'error',
-              message: t('usage.board.page.askUnavailable'),
-            });
+          }, lifetime, { executeAction: execution.execute });
         },
       },
       {
@@ -81,7 +76,7 @@ export function useUsageQueryActions(
           if (!lifetime.isCurrent()) return;
           let copied = false;
           try {
-            copied = (await execution.execute('clipboard.write', {
+            copied = (await execution.execute(CLIPBOARD_ACTION_IDS[0], {
               text: formatUsageQueryForHandoff(query),
             })).ok;
           } catch {

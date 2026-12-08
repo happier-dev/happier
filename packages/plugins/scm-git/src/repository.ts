@@ -1,4 +1,4 @@
-import { readUntrackedFileStats } from '@happier-dev/plugin-sdk/scm/backend';
+import { readCurrentBackendRuntimeServices, readUntrackedFileStats } from '@happier-dev/plugin-sdk/scm/backend';
 import type { ScmRepoDetection, ScmBackendContext } from './types.js';
 import type {
   ScmStatusSnapshotRequest,
@@ -8,14 +8,15 @@ import type {
 } from '@happier-dev/plugin-sdk/scm';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
-import { runScmCommand, type ScmExecResult } from './runtime.js';
+import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from './runtime.js';
 import { buildGitSnapshot } from './statusSnapshot.js';
-import { inspectGitCheckoutIdentity, readGitCommonDirPath } from './checkoutIdentity.js';
+import { inspectGitCheckoutIdentity, resolveGitMainWorktreePath } from './checkoutIdentity.js';
 import { enrichGitWorktreesWithStatus, readWorktreeStatusEnrichmentForPaths } from './worktreeStatusEnricher.js';
-import { realpath } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { tmpdir } from 'node:os';
-import { readGitBranchOperationState } from './operations/branchOperationState.js';
+import { readRepositoryFileSystem } from './repositoryFileSystem.js';
+import {
+  readGitBranchOperationStateFromResolvedPaths,
+  resolveGitBranchOperationStatePaths,
+} from './operations/branchOperationState.js';
 import { parseGitStatusPorcelainV2Z } from './statusParser.js';
 import { parseGitWorktreeListPorcelain } from './worktreeListParser.js';
 import { inspectGitOrphanWorktree, readGitRetentionFacts, resolveGitRetainedWorktreeRepository } from './operations/worktreeRetentionFacts.js';
@@ -25,17 +26,28 @@ const NOT_A_REPOSITORY: ScmRepoDetection = { isRepo: false, rootPath: null, mode
 
 export type GitExecutionFeatures = Readonly<{ hookRun: boolean; stagedIntentMerge: boolean }>;
 
-/** One executable-version observation per backend occurrence, shared by its commit callers. */
-export function createGitExecutionFeatureDetector(): () => Promise<GitExecutionFeatures> {
-    let pending: Promise<GitExecutionFeatures> | undefined;
-    return () => pending ??= (async () => {
-        const result = await runScmCommand({ bin: 'git', cwd: tmpdir(), args: ['--version'] });
-        const version = result.success ? /^git version (\d+)\.(\d+)(?:\.|\s|$)/.exec(result.stdout.trim()) : null;
-        if (!version) throw detectionUnavailable(result.stderr || 'Could not determine the Git executable version');
-        const major = Number(version[1]);
-        const minor = Number(version[2]);
-        return { hookRun: major > 2 || (major === 2 && minor >= 36), stagedIntentMerge: major > 2 || (major === 2 && minor >= 40) };
-    })();
+/** Observe the Git version once per backend and admitted command source. */
+export function createGitExecutionFeatureDetector(): (cwd: string) => Promise<GitExecutionFeatures> {
+    const localCommandSource = {};
+    const pending = new WeakMap<object, Promise<GitExecutionFeatures>>();
+    return (cwd) => {
+        const commandSource = readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths ?? localCommandSource;
+        const cached = pending.get(commandSource);
+        if (cached) return cached;
+        const probe = readGitExecutionFeatures(cwd);
+        pending.set(commandSource, probe);
+        return probe;
+    };
+}
+
+/** Interpret the Git version from the same command source as this commit. */
+export async function readGitExecutionFeatures(cwd: string): Promise<GitExecutionFeatures> {
+    const result = await runScmCommand({ bin: 'git', cwd, args: ['--version'] });
+    const version = result.success ? /^git version (\d+)\.(\d+)(?:\.|\s|$)/.exec(result.stdout.trim()) : null;
+    if (!version) throw detectionUnavailable(result.stderr || 'Could not determine the Git executable version');
+    const major = Number(version[1]);
+    const minor = Number(version[2]);
+    return { hookRun: major > 2 || (major === 2 && minor >= 36), stagedIntentMerge: major > 2 || (major === 2 && minor >= 40) };
 }
 
 /**
@@ -47,18 +59,16 @@ export function createGitExecutionFeatureDetector(): () => Promise<GitExecutionF
  */
 function detectionUnavailable(detail: string): Error {
     return Object.assign(
-        new Error(`Unable to determine whether this path is a Git repository: ${detail}`),
+        new Error(/^fatal: detected dubious ownership in repository at /u.test(detail)
+            ? 'git_dubious_ownership'
+            : `Unable to determine whether this path is a Git repository: ${detail}`),
         { errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE },
     );
 }
 
-/** True when the command did not run to completion, so its exit code carries no meaning. */
-function commandProducedNoAnswer(result: ScmExecResult): boolean {
-    return result.timedOut === true || result.outputLimitExceeded === true || result.exitCode < 0;
-}
-
 export async function detectGitRepo(input: { cwd: string; includeRetainedWorktrees?: boolean }): Promise<ScmRepoDetection> {
-    if (input.includeRetainedWorktrees) {
+    const paths = readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths;
+    if (input.includeRetainedWorktrees && !paths) {
         const rootPath = await resolveGitRetainedWorktreeRepository(input.cwd);
         if (rootPath) return { isRepo: true, rootPath, mode: '.git' };
     }
@@ -81,7 +91,7 @@ export async function detectGitRepo(input: { cwd: string; includeRetainedWorktre
             errorCode: SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED,
         });
     }
-    if (commandProducedNoAnswer(gitRepoCheck)) {
+    if (getScmCommandIndeterminateErrorCode(gitRepoCheck)) {
         throw detectionUnavailable(gitRepoCheck.stderr.trim() || 'the repository probe did not complete');
     }
     const discoveryAnswer = /^(true|false)\r?\n/.exec(gitRepoCheck.stdout);
@@ -99,85 +109,198 @@ export async function detectGitRepo(input: { cwd: string; includeRetainedWorktre
         throw detectionUnavailable(diagnostic || 'the repository probe was refused');
     }
 
+    // Bare repositories answer false before --show-toplevel fails.
+    const discoveredRoot = gitRepoCheck.success && discoveryAnswer
+        ? gitRepoCheck.stdout.slice(discoveryAnswer[0].length).trim()
+        : '';
     return {
         isRepo: true,
-        // Bare repositories answer false before --show-toplevel fails. Preserve their
-        // existing repository detection without inventing a worktree root.
-        rootPath: gitRepoCheck.success && discoveryAnswer
-            ? gitRepoCheck.stdout.slice(discoveryAnswer[0].length).trim() || null
-            : null,
+        rootPath: discoveredRoot ? paths?.fromCommandPath(discoveredRoot) ?? discoveredRoot : null,
         mode: '.git',
     };
 }
 
+function hasMeaningfulTrackedChange(statusChar: string): boolean {
+    return statusChar !== ' ' && statusChar !== '.' && statusChar !== '?';
+}
+
 export async function getGitSnapshot(input: {
     context: ScmBackendContext;
-    request?: Pick<ScmStatusSnapshotRequest, 'includeWorktreeStatus' | 'operationStateVersion'>;
+    request?: Pick<ScmStatusSnapshotRequest, 'includeWorktreeStatus' | 'operationStateVersion' | 'detail'>;
     resolveHostingProviderRegistry?: () => Promise<PullRequestStatusProjectionRegistry>;
 }): Promise<ScmStatusSnapshotResponse> {
     const { context, request } = input;
     const repoRoot = context.detection.rootPath ?? context.cwd;
+    // A facts reader (checkout picker) reads root, branch, worktrees and remotes: answer from
+    // ref queries and never walk the working copy (no status, numstat or untracked reads).
+    const factsOnly = request?.detail === 'facts';
+    const noScan: ScmExecResult = { success: true, stdout: '', stderr: '', exitCode: 0 };
 
-    const statusResult = await runScmCommand({
-        bin: 'git',
-        cwd: context.cwd,
-        args: ['status', '--porcelain=v2', '-z', '--branch', '--show-stash', '--untracked-files=all'],
-        timeoutMs: 10_000,
-    });
-    if (!statusResult.success) {
-        return {
-            success: false,
-            errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
-            error: statusResult.stderr || 'Failed to read repository status',
-        };
+    let statusResult: ScmExecResult;
+    let worktreesResult: ScmExecResult;
+    let remotesResult: ScmExecResult;
+    let remoteHeadRefsResult: ScmExecResult;
+    let includedResult: ScmExecResult = noScan;
+    let pendingResult: ScmExecResult = noScan;
+    let operationState: Awaited<ReturnType<typeof readGitBranchOperationStateFromResolvedPaths>> = null;
+    let upstreamOidResult: ScmExecResult | null = null;
+    let untrackedStatsByPath: Record<string, { pendingAdded: number; isBinary: boolean }> = {};
+    let mainWorktreePath: string | null = null;
+
+    if (factsOnly) {
+        // Dispatch all ref and repository-facts queries in one wave so placed
+        // workspaces pay a single channel round trip for `detail: 'facts'`.
+        const [
+            headResult,
+            branchResult,
+            upstreamResult,
+            countsResult,
+            worktrees,
+            remotes,
+            remoteHeadRefs,
+        ] = await Promise.all([
+            runScmCommand({ bin: 'git', cwd: context.cwd, args: ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'] }),
+            runScmCommand({ bin: 'git', cwd: context.cwd, args: ['symbolic-ref', '--quiet', '--short', 'HEAD'] }),
+            runScmCommand({ bin: 'git', cwd: context.cwd, args: ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'] }),
+            runScmCommand({ bin: 'git', cwd: context.cwd, args: ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}'] }),
+            runScmCommand({
+                bin: 'git',
+                cwd: repoRoot,
+                args: ['worktree', 'list', '--porcelain', '-z'],
+                timeoutMs: 10_000,
+            }),
+            runScmCommand({
+                bin: 'git',
+                cwd: repoRoot,
+                args: ['remote', '-v'],
+                timeoutMs: 10_000,
+            }),
+            runScmCommand({
+                bin: 'git',
+                cwd: repoRoot,
+                args: ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'],
+                timeoutMs: 10_000,
+            }),
+        ]);
+        statusResult = buildGitBranchHeaderStatus({
+            head: headResult,
+            branch: branchResult,
+            upstream: upstreamResult,
+            counts: countsResult,
+        });
+        if (!statusResult.success) {
+            return {
+                success: false,
+                errorCode: getScmCommandIndeterminateErrorCode(statusResult) ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                error: statusResult.stderr || 'Failed to read repository status',
+            };
+        }
+        worktreesResult = worktrees;
+        remotesResult = remotes;
+        remoteHeadRefsResult = remoteHeadRefs;
+        mainWorktreePath = worktreesResult.success ? await resolveGitMainWorktreePath({
+            worktreesOutput: worktreesResult.stdout, currentWorktreePath: context.detection.rootPath,
+        }) : null;
+    } else {
+        // Wave 1: dispatch status together with all status-independent repository
+        // queries and operation-state path resolution.
+        const [
+            status,
+            worktrees,
+            remotes,
+            remoteHeadRefs,
+            statePathsResult,
+        ] = await Promise.all([
+            runScmCommand({
+                bin: 'git',
+                cwd: context.cwd,
+                args: ['status', '--porcelain=v2', '-z', '--branch', '--show-stash', '--untracked-files=all'],
+                timeoutMs: 10_000,
+            }),
+            runScmCommand({
+                bin: 'git',
+                cwd: repoRoot,
+                args: ['worktree', 'list', '--porcelain', '-z'],
+                timeoutMs: 10_000,
+            }),
+            runScmCommand({
+                bin: 'git',
+                cwd: repoRoot,
+                args: ['remote', '-v'],
+                timeoutMs: 10_000,
+            }),
+            runScmCommand({
+                bin: 'git',
+                cwd: repoRoot,
+                args: ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'],
+                timeoutMs: 10_000,
+            }),
+            resolveGitBranchOperationStatePaths(context).then(
+                (paths) => ({ ok: true as const, paths }),
+                (error: unknown) => ({ ok: false as const, error }),
+            ),
+        ]);
+        if (!status.success) {
+            return {
+                success: false,
+                errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+                error: status.stderr || 'Failed to read repository status',
+            };
+        }
+        if (!statePathsResult.ok) {
+            throw statePathsResult.error;
+        }
+        statusResult = status;
+        worktreesResult = worktrees;
+        remotesResult = remotes;
+        remoteHeadRefsResult = remoteHeadRefs;
+
+        const parsedStatus = parseGitStatusPorcelainV2Z(statusResult.stdout ?? '');
+        const hasIncludedTrackedChanges = parsedStatus.files.some((entry) => hasMeaningfulTrackedChange(entry.index));
+        const hasPendingTrackedChanges = parsedStatus.files.some((entry) => hasMeaningfulTrackedChange(entry.workingDir));
+
+        // Wave 2: dispatch status-dependent reads (conditional numstats, parallel
+        // operation-state FS probes, upstream OID, untracked stats, main worktree proof).
+        [
+            includedResult,
+            pendingResult,
+            operationState,
+            upstreamOidResult,
+            untrackedStatsByPath,
+            mainWorktreePath,
+        ] = await Promise.all([
+            hasIncludedTrackedChanges ? runScmCommand({
+                bin: 'git',
+                cwd: context.cwd,
+                args: ['diff', '--cached', '--numstat', '-z'],
+                timeoutMs: 10_000,
+            }) : noScan,
+            hasPendingTrackedChanges ? runScmCommand({
+                bin: 'git',
+                cwd: context.cwd,
+                args: ['diff', '--numstat', '-z'],
+                timeoutMs: 10_000,
+            }) : noScan,
+            readGitBranchOperationStateFromResolvedPaths(context, statePathsResult.paths, parsedStatus.branch.oid),
+            parsedStatus.branch.upstream ? runScmCommand({
+                bin: 'git', cwd: context.cwd, args: ['rev-parse', '--verify', '@{upstream}^{commit}'],
+            }) : null,
+            repoRoot && parsedStatus.notAdded.length > 0
+                ? readUntrackedFileStats(repoRoot, parsedStatus.notAdded) : {},
+            worktreesResult.success ? resolveGitMainWorktreePath({
+                worktreesOutput: worktreesResult.stdout, currentWorktreePath: context.detection.rootPath,
+            }) : null,
+        ]);
     }
 
-    const includedResult = await runScmCommand({
-        bin: 'git',
-        cwd: context.cwd,
-        args: ['diff', '--cached', '--numstat', '-z'],
-        timeoutMs: 10_000,
-    });
-    const pendingResult = await runScmCommand({
-        bin: 'git',
-        cwd: context.cwd,
-        args: ['diff', '--numstat', '-z'],
-        timeoutMs: 10_000,
-    });
-    const worktreesResult = await runScmCommand({
-        bin: 'git',
-        cwd: repoRoot,
-        args: ['worktree', 'list', '--porcelain', '-z'],
-        timeoutMs: 10_000,
-    });
-    const remotesResult = await runScmCommand({
-        bin: 'git',
-        cwd: repoRoot,
-        args: ['remote', '-v'],
-        timeoutMs: 10_000,
-    });
-    const remoteHeadRefsResult = await runScmCommand({
-        bin: 'git',
-        cwd: repoRoot,
-        args: ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD'],
-        timeoutMs: 10_000,
-    });
-    const commonDirPath = await readGitCommonDirPath({ cwd: context.cwd });
-    const statusRaw = statusResult.stdout ?? '';
-    const parsedStatus = parseGitStatusPorcelainV2Z(statusRaw);
-    const operationState = await readGitBranchOperationState(context, parsedStatus.branch.oid);
-    const upstreamOidResult = parsedStatus.branch.upstream ? await runScmCommand({
-        bin: 'git', cwd: context.cwd, args: ['rev-parse', '--verify', '@{upstream}^{commit}'],
-    }) : null;
-    const untrackedPaths = parsedStatus.notAdded;
-    const untrackedStatsByPath = repoRoot && untrackedPaths.length > 0 ? await readUntrackedFileStats(repoRoot, untrackedPaths) : {};
+    const commandPaths = readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths;
 
     const baseSnapshot = buildGitSnapshot({
         projectKey: context.projectKey,
         fetchedAt: Date.now(),
         rootPath: context.detection.rootPath,
         currentWorktreePath: context.cwd,
-        mainWorktreePath: commonDirPath ? dirname(commonDirPath) : null,
+        mainWorktreePath,
         statusOutput: statusResult.stdout ?? '',
         ...(upstreamOidResult?.success ? { upstreamOid: upstreamOidResult.stdout.trim() } : {}),
         includedNumStatOutput: includedResult.success ? (includedResult.stdout ?? '') : '',
@@ -186,6 +309,7 @@ export async function getGitSnapshot(input: {
         pendingNumStatSuccess: pendingResult.success,
         untrackedStatsByPath,
         worktreesOutput: worktreesResult.success ? (worktreesResult.stdout ?? '') : '',
+        fromCommandPath: commandPaths?.fromCommandPath,
         remotesOutput: remotesResult.success ? (remotesResult.stdout ?? '') : '',
         remoteHeadRefsOutput: remoteHeadRefsResult.success ? (remoteHeadRefsResult.stdout ?? '') : '',
         operationState: request?.operationStateVersion === 1 ? operationState : operationState && (operationState.kind === 'merge' || operationState.kind === 'rebase') ? { kind: operationState.kind, sourceRef: operationState.sourceRef, canContinue: operationState.canContinue, canAbort: operationState.canAbort } : null,
@@ -209,6 +333,7 @@ export async function getGitSnapshot(input: {
             success: true,
             snapshot: {
                 ...snapshot,
+                ...(factsOnly ? { detail: 'facts' as const } : {}),
                 repo: {
                     ...snapshot.repo,
                     worktrees,
@@ -219,8 +344,43 @@ export async function getGitSnapshot(input: {
 
     return {
         success: true,
-        snapshot,
+        snapshot: factsOnly ? { ...snapshot, detail: 'facts' } : snapshot,
     };
+}
+
+/**
+ * The porcelain v2 branch header (`# branch.oid/head/upstream/ab`) from ref queries alone, so the
+ * canonical status parser builds the branch facts without a working-copy walk.
+ */
+function buildGitBranchHeaderStatus(input: Readonly<{
+    head: ScmExecResult;
+    branch: ScmExecResult;
+    upstream: ScmExecResult;
+    counts: ScmExecResult;
+}>): ScmExecResult {
+    const { head, branch, upstream, counts } = input;
+    if (getScmCommandIndeterminateErrorCode(head)) return head;
+    if (getScmCommandIndeterminateErrorCode(branch)) return branch;
+    if (!head.success && !branch.success) {
+        // Neither a commit nor a branch: not a readable repository state.
+        return head;
+    }
+    const lines = [
+        `# branch.oid ${head.success ? head.stdout.trim() : '(initial)'}`,
+        `# branch.head ${branch.success ? branch.stdout.trim() : '(detached)'}`,
+    ];
+    if (branch.success) {
+        if (getScmCommandIndeterminateErrorCode(upstream)) return upstream;
+        if (upstream.success && upstream.stdout.trim()) {
+            lines.push(`# branch.upstream ${upstream.stdout.trim()}`);
+            if (head.success) {
+                if (getScmCommandIndeterminateErrorCode(counts)) return counts;
+                const [ahead, behind] = counts.success ? counts.stdout.trim().split(/\s+/) : [];
+                if (ahead !== undefined && behind !== undefined) lines.push(`# branch.ab +${ahead} -${behind}`);
+            }
+        }
+    }
+    return { success: true, stdout: lines.map(line => `${line}\0`).join(''), stderr: '', exitCode: 0 };
 }
 
 async function canonicalizeWorktreePathForCompare(path: string): Promise<string> {
@@ -229,7 +389,7 @@ async function canonicalizeWorktreePathForCompare(path: string): Promise<string>
         ? path
         : (path.endsWith('/') || path.endsWith('\\') ? path.slice(0, -1) : path);
     try {
-        return await realpath(trimmed);
+        return await readRepositoryFileSystem().realpath(trimmed);
     } catch {
         return trimmed;
     }
@@ -263,6 +423,7 @@ export async function getGitWorktreesEnrichment(input: {
         worktreesOutput: worktreesList.stdout ?? '',
         currentWorktreePath: input.context.cwd,
         mainWorktreePath: repoRoot,
+        fromCommandPath: readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths?.fromCommandPath,
     });
     const canonicalToRegisteredPath = new Map<string, string>();
     const knownCanonicalEntries = await Promise.all(knownWorktrees.map(async (worktree) => ({

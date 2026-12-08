@@ -54,9 +54,7 @@ type BuildSessionListIndexWithServerScopeParams = Readonly<{
     sessionRecords?: Record<string, Session>;
     machines: Record<string, MachineDisplayRenderable>;
     machineRecords?: Record<string, Machine>;
-    activeGroupingV1?: 'project' | 'date';
-    inactiveGroupingV1?: 'project' | 'date';
-    sectionModeV1?: 'activity' | 'single';
+    layoutV1?: 'projects' | 'recent_activity';
     getProjectForSession?: (sessionId: string, serverId?: string | null) => ProjectLookupResult;
     previousIndex?: ReadonlyArray<SessionListIndexItem> | null;
     serverScope: Readonly<{
@@ -90,9 +88,7 @@ export function buildSessionListIndexWithServerScope(
         reachableSessions,
         params.machines,
         {
-            activeGroupingV1: params.activeGroupingV1,
-            inactiveGroupingV1: params.inactiveGroupingV1,
-            sectionModeV1: params.sectionModeV1,
+            layoutV1: params.layoutV1,
             sessionTargetState: params.sessionRecords && params.machineRecords
                 ? {
                     sessions: params.sessionRecords,
@@ -116,19 +112,25 @@ export function buildSessionListIndexWithServerScope(
         },
     );
 
+    // The store is a view-neutral creation seed; mounted append order belongs to the visible owner.
     return buildSessionListIndexFromViewData(viewData, params.previousIndex ?? null) ?? [];
 }
 
 export function buildActiveServerSessionListIndex(
     params: Omit<BuildSessionListIndexWithServerScopeParams, 'serverScope'>,
 ): SessionListIndexItem[] {
+    if (Object.keys(params.sessions).length === 0) {
+        // Machine warm hydration may run before the first Session rows arrive.
+        return buildSessionListIndexFromViewData([], params.previousIndex) ?? [];
+    }
+
     const snapshot = getActiveServerSnapshot();
     const profile = getServerProfileById(snapshot.serverId);
     return buildSessionListIndexWithServerScope({
         ...params,
         serverScope: {
             serverId: snapshot.serverId,
-            serverName: resolveHomeDisplayLabel(profile, snapshot.serverId),
+            serverName: resolveHomeDisplayLabel(profile, snapshot.serverId, snapshot.serverId),
         },
     });
 }

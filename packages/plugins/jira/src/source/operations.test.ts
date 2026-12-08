@@ -1,5 +1,8 @@
+import { listJiraCreationPlaces } from './creationPlaces.js';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate as activateAccount } from '../accountRuntime.js';
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     TriageGetResultV1Schema, TriageListInstancesResultV1Schema, TriageScanResultV1Schema,
     TriageListScopeUnitsResultV1Schema,
@@ -14,6 +17,8 @@ import { runTriageScanPass } from '../../../triage/src/projection/scanPass.js';
 import { createJiraIssue, editJiraIssue, transitionJiraIssue, commentJiraIssue } from './writes.js';
 import { TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { readJiraConfiguration } from './model.js';
+import { JIRA_ACTIONS } from '../contracts.js';
+import { JIRA_TASK_FIELDS } from './metadata.js';
 
 const origin = 'https://work.atlassian.net';
 const account = { service: { pluginId: 'happier.jira', localId: 'jira-account' }, accountId: 'account-1' };
@@ -69,6 +74,167 @@ export function host(respond: (url: URL, body: unknown) => { status?: number; bo
 }
 
 describe('Jira source through provider HTTP', () => {
+    it('reports empty discovery when Jira has no Connected Account binding', async () => {
+        const base = host(() => { throw new Error('Jira HTTP must not be used for an unbound purpose'); });
+        base.listAccounts.mockRejectedValue(new PluginError({ code: 'plugin_connected_account_binding_unavailable' }));
+        const context = { ...base.context, services: { ...base.context.services, connectedAccounts: {
+            ...base.context.services.connectedAccounts, getBinding: async () => null,
+        } } };
+        await expect(listJiraInstances({ v: 1 }, context)).resolves.toEqual({ kind: 'complete', candidates: [], failures: [] });
+    });
+
+    it('lists issue subjects with the configured Jira site in the identity', async () => {
+        const h = host((url) => {
+            expect(url.origin).toBe(origin);
+            return url.pathname === '/rest/api/3/myself' ? { body: { accountId: 'person-1' } }
+                : { body: { isLast: true, issues: [issue] } };
+        });
+        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: JIRA_PLUGIN, services: {
+            ...h.context.services,
+            actions: { ...h.context.services.actions, execute: async () => ({ kind: 'read', status: 'complete', instances: [
+                { v: 1, lifecycle: 'active', configured: instance },
+            ] }) },
+        } });
+        try {
+            const kind = PLUGIN_MANIFEST.contributes.subjectKinds?.find(entry => entry.id === 'issue');
+            expect(kind).toBeDefined();
+            if (!kind) throw new Error('Missing Jira issue subjects');
+            expect(await kit.invokeAction(kind.listAction, { query: 'ABC-123', limit: 1 })).toMatchObject({
+                items: [{ identity: ref, label: expect.stringContaining('ABC-123') }], nextCursor: null,
+            });
+            expect(h.request).toHaveBeenCalledTimes(2);
+        } finally { await kit.dispose(); }
+    });
+
+    it('advertises only approval facts supported by the Jira create write', () => {
+      const declared = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === JIRA_ACTIONS.create);
+      const facts = declared?.confirmation?.inputFields ?? [];
+      expect(facts.map(fact => fact.path)).toEqual([
+        'instance.locator.displayLabel', 'kindId', ...JIRA_TASK_FIELDS.map(field => `fields.${field}`), 'placeId',
+      ]);
+      expect(facts.every(fact => Boolean(fact.title))).toBe(true);
+    });
+    it.each([
+        ['updated', 'asc', 'updated ASC'], ['updated', 'desc', 'updated DESC'],
+        ['created', 'asc', 'created ASC'], ['created', 'desc', 'created DESC'],
+    ] as const)('orders %s %s in Jira before each provider page', async (field, direction, order) => {
+        const searches: unknown[] = [];
+        const h = host((url, body) => {
+            if (url.pathname === '/rest/api/3/myself') return { body: { accountId: 'person-1' } };
+            searches.push(body);
+            return { body: { isLast: searches.length === 2, ...(searches.length === 1 ? { nextPageToken: 'sorted-next' } : {}), issues: [issue] } };
+        });
+        const sort = { field, direction };
+        const first = await scanJiraSource({ v: 1, instance, sort, page: { kind: 'initial', limit: 1 } }, h.context);
+        expect(first.kind).toBe('page');
+        if (first.kind !== 'page') throw new Error('Expected Jira continuation');
+        expect(await scanJiraSource({ v: 1, instance, sort, page: { kind: 'continuation', continuation: first.continuation } }, h.context))
+            .toMatchObject({ kind: 'complete', observations: [{ localRef: { entryId: issue.id } }] });
+        expect(searches).toEqual([
+            expect.objectContaining({ jql: expect.stringContaining('ORDER BY ' + order + ', id ' + direction.toUpperCase()), maxResults: 1 }),
+            expect.objectContaining({ jql: expect.stringContaining('ORDER BY ' + order + ', id ' + direction.toUpperCase()), maxResults: 1, nextPageToken: 'sorted-next' }),
+        ]);
+        expect(await scanJiraSource({ v: 1, instance, sort: { field, direction: direction === 'asc' ? 'desc' : 'asc' },
+            page: { kind: 'continuation', continuation: first.continuation } }, h.context)).toMatchObject({ kind: 'failed' });
+        expect(searches).toHaveLength(2);
+    });
+
+    it.each(['asc', 'desc'] as const)('orders Jira due %s through dated then missing native pages', async (direction) => {
+        const dated = [
+            { ...issue, id: '10009', fields: { ...issue.fields, duedate: '2026-10-10' } },
+            { ...issue, id: '10003', fields: { ...issue.fields, duedate: '2026-10-20' } },
+            { ...issue, id: '10005', fields: { ...issue.fields, duedate: '2026-10-30' } },
+        ];
+        const ordered = direction === 'asc' ? dated : [...dated].reverse();
+        const missing = ['10007', '10008', '10011'].map(id => ({ ...issue, id, fields: { ...issue.fields, duedate: null } }));
+        let searches = 0;
+        const h = host((url, body) => {
+            if (url.pathname === '/rest/api/3/myself') return { body: { accountId: 'person-1' } };
+            const request = body as { jql: string; nextPageToken?: string; maxResults: number };
+            const empty = request.jql.includes('duedate IS EMPTY');
+            expect(request.jql).toContain(empty ? 'duedate IS EMPTY' : 'duedate IS NOT EMPTY');
+            expect(request.jql).toContain('ORDER BY duedate ' + direction.toUpperCase());
+            expect(request.maxResults).toBe(2);
+            const continued = request.nextPageToken !== undefined;
+            if (continued) expect(request.nextPageToken).toBe(empty ? 'missing-next' : 'dated-next');
+            const rows = empty ? missing : ordered;
+            searches++;
+            return { body: { issues: rows.slice(continued ? 2 : 0, continued ? 3 : 2), isLast: continued,
+                ...(continued ? {} : { nextPageToken: empty ? 'missing-next' : 'dated-next' }) } };
+        });
+        const sort = { field: 'due', direction } as const;
+        let input: Parameters<typeof scanJiraSource>[0] = { v: 1, instance, sort, page: { kind: 'initial', limit: 2 } };
+        const seen: { id: string; due: string | null }[] = [];
+        let firstContinuation: { v: 1; token: string } | undefined;
+        for (let pageIndex = 0; pageIndex < 4; pageIndex++) {
+            const result = TriageScanResultV1Schema.parse(await scanJiraSource(input, h.context));
+            expect(searches).toBe(pageIndex + 1); // one bounded native query per source page, including the phase transition
+            if (result.kind !== 'page' && result.kind !== 'complete') throw new Error('Expected readable Jira due page');
+            expect(result.observations.length).toBeLessThanOrEqual(2);
+            for (const observation of result.observations) {
+                if (observation.kind !== 'present') throw new Error('Expected Jira issue');
+                seen.push({ id: observation.localRef.entryId, due: observation.snapshot.dueDate ?? null });
+            }
+            expect(result.kind).toBe(pageIndex === 3 ? 'complete' : 'page');
+            if (result.kind === 'page') {
+                firstContinuation ??= result.continuation;
+                input = { v: 1, instance, sort, page: { kind: 'continuation', continuation: result.continuation } };
+            }
+        }
+        expect(seen).toEqual([...ordered.map(row => ({ id: row.id, due: row.fields.duedate })),
+            ...missing.map(row => ({ id: row.id, due: null }))]);
+        if (firstContinuation === undefined) throw new Error('Expected Jira due continuation');
+        const invalidPhase = { ...JSON.parse(firstContinuation.token), duePhase: 'nulls-first' };
+        expect(await scanJiraSource({ v: 1, instance, sort,
+            page: { kind: 'continuation', continuation: { v: 1, token: JSON.stringify(invalidPhase) } } }, h.context))
+            .toMatchObject({ kind: 'failed', failure: { class: 'unsupportedContract' } });
+        expect(await scanJiraSource({ v: 1, instance, sort: { field: 'created', direction },
+            page: { kind: 'continuation', continuation: firstContinuation } }, h.context)).toMatchObject({ kind: 'failed' });
+        expect(searches).toBe(4);
+    });
+
+    it('advances an empty dated Jira partition without eagerly querying missing dates', async () => {
+        let searches = 0;
+        const h = host((url, body) => {
+            if (url.pathname === '/rest/api/3/myself') return { body: { accountId: 'person-1' } };
+            searches++;
+            expect(body).toMatchObject({ jql: expect.stringContaining(searches === 1 ? 'duedate IS NOT EMPTY' : 'duedate IS EMPTY') });
+            return { body: { isLast: true, issues: searches === 1 ? [] : [issue] } };
+        });
+        const sort = { field: 'due', direction: 'desc' } as const;
+        const first = await scanJiraSource({ v: 1, instance, sort, page: { kind: 'initial', limit: 2 } }, h.context);
+        expect(first).toMatchObject({ kind: 'page', observations: [] });
+        expect(searches).toBe(1);
+        if (first.kind !== 'page') throw new Error('Expected missing-date phase');
+        expect(await scanJiraSource({ v: 1, instance, sort,
+            page: { kind: 'continuation', continuation: first.continuation } }, h.context))
+            .toMatchObject({ kind: 'complete', observations: [{ localRef: { entryId: issue.id } }] });
+        expect(searches).toBe(2);
+    });
+
+    it.each([
+        ['connected_service_credential_reconnect_required', 'authentication'],
+        ['plugin_connected_account_settings_unavailable', 'transient'],
+    ] as const)('preserves typed host refusal %s and request ID without HTTP', async (code, classification) => {
+        const h = host(() => ({ body: {} }));
+        h.materializeListedAccount.mockRejectedValue(Object.assign(new Error('private credential'), {
+            code, retryable: false, details: { requestId: 'jira-host-refusal' },
+        }));
+        expect(await scanJiraSource({ v: 1, instance, page: { kind: 'initial', limit: 20 } }, h.context))
+            .toMatchObject({ kind: 'failed', failure: { class: classification, code, detail: 'Happier Request ID: jira-host-refusal' } });
+        expect(h.request).not.toHaveBeenCalled();
+    });
+
+    it('executes the Account scan through registration and HTTP without a Machine', async () => {
+        const h = host((url) => ({ body: url.pathname.endsWith('/myself') ? { accountId: 'person-1' } : { isLast: true, issues: [issue] } }));
+        const kit = await createPluginTestkit({ manifest: JIRA_PLUGIN.manifest,
+            module: { activate: JIRA_PLUGIN.activate, activateAccount }, services: h.context.services });
+        try {
+            expect(await kit.invokeAction(JIRA_ACTIONS.scan, { v: 1, instance: instance, page: { kind: 'initial', limit: 3 } }))
+                .toMatchObject({ kind: 'complete', observations: [{ kind: 'present', snapshot: { title: 'Repair the queue without losing work' } }] });
+            expect(h.request).toHaveBeenCalledTimes(2);
+        } finally { await kit.dispose(); }
+    });
     it('bounds completed task reads through native JQL while retaining project, involvement and provider paging', async () => {
         const sinceMs = Date.parse('2026-10-19T00:00:00Z');
         const completed = { kindIds: ['issue'], sinceMs };
@@ -155,7 +321,7 @@ describe('Jira source through provider HTTP', () => {
     it('lists searched project choices through the activated safe scope Action and projects configured choices without provider access', async () => {
         type Handler = (input: unknown, context: PluginInvocationContext) => Promise<unknown>;
         const handlers = new Map<string, Handler>();
-        JIRA_PLUGIN.activate({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
+        activateAccount({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
             connectedAccounts: { register: () => {} },
         } as unknown as PluginApi);
         const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
@@ -269,10 +435,13 @@ describe('Jira source through provider HTTP', () => {
 
     it('keeps malformed-provider rows visible as incomplete coverage while accepting valid siblings', async () => {
         const h = host((url) => ({ body: url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' }
-            : { issues: [{ key: 'MALFORMED-1', fields: {} }, issue], isLast: true } }));
+            : { issues: [{ key: 'MALFORMED-1', fields: {} }, issue,
+                { ...issue, fields: null }, { ...issue, id: '10002', key: 'ABC-124' }], isLast: true } }));
         const result = TriageScanResultV1Schema.parse(await scanJiraSource({ v: 1, instance, page: { kind: 'initial', limit: 10 } }, h.context));
-        expect(result).toMatchObject({ kind: 'complete', observations: [{ localRef: ref }],
-            evidence: { kind: 'partial', omittedItemCount: 1 } });
+        expect(result).toMatchObject({ kind: 'complete',
+            evidence: { kind: 'partial', omittedItemCount: 2 } });
+        if (result.kind === 'failed') throw new Error('Expected valid siblings');
+        expect(result.observations.map(row => row.localRef.entryId)).toEqual(['10001', '10002']);
     });
 
     it('refuses a cross-site reference before materializing credentials', async () => {
@@ -300,7 +469,7 @@ describe('Jira source through provider HTTP', () => {
         type Handler = (input: unknown, context: PluginInvocationContext) => Promise<unknown>;
         const handlers = new Map<string, Handler>();
         // Genuine host registration boundary; SDK activation and source handlers remain real.
-        JIRA_PLUGIN.activate({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
+        activateAccount({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
             connectedAccounts: { register: () => {} },
         } as unknown as PluginApi);
         const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
@@ -319,9 +488,12 @@ describe('Jira source through provider HTTP', () => {
         expect(result.lanes[0]).toMatchObject({ exhausted: true });
     });
 
-    it('creates once using configured issue type and provider required-field metadata, then verifies the returned issue', async () => {
+    it('creates once using the selected creation place and provider required-field metadata, then verifies the returned issue', async () => {
         const configured = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1, projectId: '10000', involvement: 'mine', issueTypeId: '10002' }) } };
         const h = host((url, body) => {
+            if (url.pathname.endsWith('/10000/issuetypes')) return {
+                body: { issueTypes: [{ id: '10002', name: 'Task' }], startAt: 0, maxResults: 50, total: 1 },
+            };
             if (url.pathname.includes('/createmeta/')) return { body: { fields: [
                 { fieldId: 'summary', required: true, operations: ['set'] },
                 { fieldId: 'project', required: true, operations: ['set'] },
@@ -334,7 +506,14 @@ describe('Jira source through provider HTTP', () => {
             return { body: url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' }
                 : { ...issue, fields: { ...issue.fields, summary: 'Repair custody' } } };
         });
-        const result = TriageTaskWriteResultV1Schema.parse(await createJiraIssue({ v: 1, instance: configured, kindId: 'issue', fields: { title: 'Repair custody' } }, h.context));
+        expect(await createJiraIssue({ v: 1, instance: configured, kindId: 'issue', initialStatusId: 'native-state',
+            fields: { title: 'Repair custody' } }, h.context)).toEqual({ kind: 'refused', reason: 'jira/unsupportedField' });
+        expect(h.request).not.toHaveBeenCalled();
+        const directory = await listJiraCreationPlaces({ v: 1, instance, scopeId: '10000' }, h.context);
+        if (directory.kind !== 'page') throw new Error('Expected Jira issue types');
+        const placeId = directory.places[0]?.placeId;
+        expect(placeId).toBe('10000/10002');
+        const result = TriageTaskWriteResultV1Schema.parse(await createJiraIssue({ v: 1, instance, kindId: 'issue', placeId, fields: { title: 'Repair custody' } }, h.context));
         expect(result).toMatchObject({ kind: 'applied', observation: { localRef: ref, snapshot: { title: 'Repair custody' } } });
         expect(h.request.mock.calls.filter(([r]) => new URL(r.url).pathname === '/rest/api/3/issue')).toHaveLength(1);
     });
@@ -355,8 +534,37 @@ describe('Jira source through provider HTTP', () => {
             return { body: url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' }
                 : { ...issue, fields: { ...issue.fields, ...(edited ? { summary: 'New title', description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'New body' }] }] } } : {}) } } };
         });
-        expect(await editJiraIssue({ v: 1, instance, localRef: ref, fields: { title: 'New title', body: 'New body' } }, h.context)).toMatchObject({ kind: 'applied', observation: { snapshot: { title: 'New title' } } });
-        expect(h.request.mock.calls.filter(([r]) => r.body)).toHaveLength(1);
+        const kit = await createPluginTestkit({ manifest: JIRA_PLUGIN.manifest,
+            module: { activate: JIRA_PLUGIN.activate, activateAccount }, services: h.context.services });
+        try {
+            expect(await kit.invokeAction(JIRA_ACTIONS.edit, { v: 1, instance, localRef: ref, fields: { title: 'New title', body: 'New body' } }))
+                .toMatchObject({ kind: 'applied', observation: { snapshot: { title: 'New title' } } });
+            expect(h.request.mock.calls.filter(([r]) => r.body)).toHaveLength(1);
+            h.request.mockClear();
+            h.materializeListedAccount.mockRejectedValue(new Error('selected account unavailable'));
+            expect(await kit.invokeAction(JIRA_ACTIONS.edit, { v: 1, instance, localRef: ref, fields: { title: 'Another title' } }))
+                .toMatchObject({ kind: 'failed', failure: { class: 'authentication' } });
+            expect(h.request).not.toHaveBeenCalled();
+        } finally { await kit.dispose(); }
+    });
+
+    it('keeps an Account Jira edit cancelled after dispatch uncertain without replay', async () => {
+        const controller = new AbortController();
+        const h = host((url, body) => {
+            if (url.pathname.endsWith('/editmeta')) return { body: { fields: { summary: { operations: ['set'] } } } };
+            if (body) { controller.abort(); throw new Error('cancelled after send'); }
+            return { body: url.pathname.endsWith('/myself') ? { accountId: 'person-1' } : issue };
+        });
+        const kit = await createPluginTestkit({ manifest: JIRA_PLUGIN.manifest,
+            module: { activate: JIRA_PLUGIN.activate, activateAccount }, services: h.context.services });
+        try {
+            const handler = kit.registration('actions', JIRA_ACTIONS.edit);
+            if (!handler) throw new Error('Missing Account edit Action');
+            // Observe source settlement before the Action RPC discards an aborted reply.
+            expect(await handler({ v: 1, instance, localRef: ref, fields: { title: 'New title' } }, { ...h.context, signal: controller.signal }))
+                .toMatchObject({ kind: 'uncertain' });
+            expect(h.request.mock.calls.filter(([r]) => r.body)).toHaveLength(1);
+        } finally { await kit.dispose(); }
     });
 
     it('uses an offered native transition id and does not replay an uncertain write', async () => {
@@ -436,15 +644,90 @@ describe('Jira source through provider HTTP', () => {
         }
     });
 
-    it('exposes only executable native transitions and offered edit fields on an exact read', async () => {
+    it('exposes native transitions with required inputs and offered edit fields on an exact read', async () => {
         const h = host((url) => ({ body: url.pathname.endsWith('/transitions') ? { transitions: [
             { id: '31', name: 'Complete', to: { id: '5', name: 'Done', statusCategory: { key: 'done' } }, fields: {} },
-            { id: '41', name: 'Require approval', to: { id: '6' }, fields: { customfield_1: { required: true, hasDefaultValue: false } } },
+            { id: '41', name: 'Require approval', to: { id: '6' }, fields: { resolution: { name: 'Resolution', required: true,
+                hasDefaultValue: false, operations: ['set'], schema: { type: 'resolution' }, allowedValues: [{ id: '1', name: 'Fixed' }] } } },
+            { id: '51', name: 'Native application step', to: { id: '7' }, fields: { customfield_13000: { name: 'Application data',
+                required: true, operations: ['set'], schema: { type: 'json' } } } },
         ] } : url.pathname.endsWith('/editmeta') ? { fields: { summary: { operations: ['set'] }, priority: { operations: ['set'] } } }
             : url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' } : issue }));
-        expect(await getJiraEntry({ v: 1, instance, localRef: ref }, h.context)).toMatchObject({ kind: 'present', snapshot: {
-            taskCapabilities: { editFields: ['title', 'priority'], completingTransitionId: '31', transitions: [{ id: '31', label: 'Complete', state: { presentation: 'resolved', completionReason: 'completed' } }] },
+        const read = TriageGetResultV1Schema.parse(await getJiraEntry({ v: 1, instance, localRef: ref }, h.context));
+        expect(read).toMatchObject({ kind: 'present', snapshot: {
+            taskCapabilities: { editFields: ['title', 'priority'], transitions: [
+                { id: '31', label: 'Complete', state: { presentation: 'resolved', completionReason: 'completed' } },
+                { id: '41', label: 'Require approval', requiredFields: [{ id: 'resolution', label: 'Resolution', kind: 'choice', options: [{ id: '1', label: 'Fixed' }] }] },
+                { id: '51', label: 'Native application step', requiredFields: [{ id: 'customfield_13000', label: 'Application data', kind: 'unsupported' }] },
+            ] },
         } });
+        expect(read).not.toHaveProperty('snapshot.taskCapabilities.completingTransitionId');
+    });
+
+    it.each(['applied', 'missing', 'invalid', 'duplicate', 'unoffered', 'provider-refusal', 'lost-response', 'unconfirmed-fields'] as const)(
+        'collects required native transition inputs, validates fresh metadata and writes at most once: %s', async (scenario) => {
+        let writes = 0;
+        const fields = { resolution: { name: 'Resolution', required: true, hasDefaultValue: false, operations: ['set'],
+            schema: { type: 'resolution' }, allowedValues: [{ id: '1', name: 'Fixed' }] },
+            customfield_12000: { name: 'Reason', required: true, operations: ['set'], schema: { type: 'string' } } };
+        const h = host((url, body) => {
+            if (url.pathname.endsWith('/transitions')) {
+                if (!body) return { body: { transitions: [{ id: '31', name: 'Done', to: { id: '5', name: 'Done', statusCategory: { key: 'done' } }, fields }] } };
+                writes += 1;
+                expect(body).toEqual({ transition: { id: '31' }, fields: { resolution: { id: '1' }, customfield_12000: 'Verified' } });
+                return { status: scenario === 'provider-refusal' ? 400 : scenario === 'lost-response' ? 503 : 204, body: null };
+            }
+            return { body: url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' } : {
+                ...issue, fields: { ...issue.fields, ...(writes > 0 && (scenario === 'applied' || scenario === 'unconfirmed-fields')
+                    ? { status: { id: '5', name: 'Done', statusCategory: { key: 'done' } },
+                        ...(scenario === 'applied' ? { resolution: { id: '1' }, customfield_12000: 'Verified' } : {}) } : {}) },
+            } };
+        });
+        const fieldValues = [{ fieldId: 'resolution', value: scenario === 'invalid' ? 'obsolete' : '1' },
+            { fieldId: 'customfield_12000', value: 'Verified' }];
+        if (scenario === 'missing') fieldValues.pop();
+        if (scenario === 'duplicate') fieldValues.push(fieldValues[0]!);
+        if (scenario === 'unoffered') fieldValues.push({ fieldId: 'description', value: 'Not on this transition screen' });
+        const result = TriageTaskWriteResultV1Schema.parse(await transitionJiraIssue({ v: 1, instance, localRef: ref, transitionId: '31', fieldValues }, h.context));
+        expect(result.kind).toBe(scenario === 'applied' ? 'applied' : scenario === 'provider-refusal' ? 'failed'
+            : scenario === 'lost-response' || scenario === 'unconfirmed-fields' ? 'uncertain' : 'refused');
+        if (scenario === 'provider-refusal') expect(result).toMatchObject({ failure: { code: 'jira/http400' } });
+        expect(writes).toBe(['applied', 'provider-refusal', 'lost-response', 'unconfirmed-fields'].includes(scenario) ? 1 : 0);
+    });
+
+    it.each([false, true])('uses the declared native transition Action and verifies typed number, option-list and ADF inputs (changed options: %s)', async (changedOptions) => {
+        type Handler = (input: unknown, context: PluginInvocationContext) => Promise<unknown>;
+        const handlers = new Map<string, Handler>();
+        activateAccount({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
+            connectedAccounts: { register: () => {} },
+        } as unknown as PluginApi);
+        const contribution = PLUGIN_MANIFEST.contributes.targetedPluginContributions[0];
+        const transition = handlers.get(contribution?.operations.transition ?? '');
+        if (transition === undefined) throw new Error('Declared native transition Action was not activated');
+        let stored: Record<string, unknown> = {};
+        const h = host((url, body) => {
+            if (url.pathname.endsWith('/transitions')) {
+                if (!body) return { body: { transitions: [{ id: '31', name: 'Done', to: { id: '5' }, fields: {
+                    description: { name: 'Reason', required: true, operations: ['set'], schema: { type: 'string' } },
+                    customfield_12000: { name: 'Effort', required: true, operations: ['set'], schema: { type: 'number' } },
+                    fixVersions: { name: 'Fix versions', required: true, operations: ['set'], schema: { type: 'array', items: 'version' },
+                        allowedValues: [{ id: '11', name: '1.1' }, { id: '12', name: '1.2' }] },
+                } }] } };
+                expect(body).toMatchObject({ transition: { id: '31' }, fields: { customfield_12000: 3, fixVersions: [{ id: '11' }, { id: '12' }],
+                    description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Verified' }] }] } } });
+                stored = { ...(body as { fields: Record<string, unknown> }).fields,
+                    ...(changedOptions ? { fixVersions: [{ id: '11' }, { id: '11' }] } : {}) };
+                return { status: 204, body: null };
+            }
+            return { body: url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' } : {
+                ...issue, fields: { ...issue.fields, ...stored,
+                    ...(Object.keys(stored).length === 0 ? {} : { status: { id: '5', name: 'Done', statusCategory: { key: 'done' } } }) },
+            } };
+        });
+        expect(await transition({ v: 1, instance, localRef: ref, transitionId: '31', fieldValues: [
+            { fieldId: 'description', value: 'Verified' }, { fieldId: 'customfield_12000', value: 3 }, { fieldId: 'fixVersions', value: ['11', '12'] },
+        ] }, h.context)).toMatchObject({ kind: changedOptions ? 'uncertain' : 'applied' });
+        expect(h.request.mock.calls.filter(([request]) => request.method === 'POST')).toHaveLength(1);
     });
 
     it('accepts the canonical string priority id and confirms the native transition outcome', async () => {
@@ -469,7 +752,7 @@ describe('Jira source through provider HTTP', () => {
     it('offers every native issue type through its activated exact-account configuration Action', async () => {
         type Handler = (input: unknown, context: PluginInvocationContext) => Promise<unknown>;
         const handlers = new Map<string, Handler>();
-        JIRA_PLUGIN.activate({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
+        activateAccount({ actions: { register: (id: string, handler: Handler) => handlers.set(id, handler) },
             connectedAccounts: { register: () => {} },
         } as unknown as PluginApi);
         const h = host((url) => ({ body: { startAt: Number(url.searchParams.get('startAt')), maxResults: 1, total: 2,
@@ -479,4 +762,57 @@ describe('Jira source through provider HTTP', () => {
         expect(await read?.({ binding: instance.binding, localInstanceKey: instance.localInstanceKey, configuration: instance.configuration }, h.context))
             .toEqual({ kind: 'complete', issueTypes: [{ id: '10002', name: 'Task' }, { id: '10003', name: 'Task' }] });
     });
+});
+
+describe('Jira task creation places', () => {
+  it.each([
+    ['20000/10002', 'jira/projectMismatch'],
+    ['10000/not-a-type', 'jira/createPlaceInvalid'],
+  ])('refuses an invalid selected place %s before a provider write', async (placeId, reason) => {
+    const h = host(() => { throw new Error('An invalid place must not reach Jira'); });
+    expect(await createJiraIssue({ v: 1, instance, kindId: 'issue', placeId, fields: { title: 'Repair queue' } }, h.context))
+      .toEqual({ kind: 'refused', reason });
+    expect(h.request).not.toHaveBeenCalled();
+  });
+  it.each([undefined, '10002'])('offers named projects and preserves the configured issue type %s', async (issueTypeId) => {
+    const h = host(() => ({ body: { startAt: 0, maxResults: 2, isLast: true, values: [
+      { id: '10000', name: 'Platform', key: 'ABC' }, { id: '20000', name: 'Service', key: 'SVC' },
+    ] } }));
+    const configured = { ...instance, configuration: { v: 1, token: JSON.stringify({ v: 1, projectId: '10000', involvement: 'mine', issueTypeId }) } };
+    const result = await listJiraCreationPlaces({ v: 1, instance: configured }, h.context);
+    expect(result).toMatchObject({ kind: 'page', status: 'complete', places: [
+      { id: '10000', label: 'Platform', childScopeId: '10000',
+        ...(issueTypeId === undefined ? { refusal: { reason: 'jira/issueTypeRequired' } } : { placeId: '10000/10002' }) },
+      { id: '20000', label: 'Service', refusal: { reason: 'jira/projectMismatch' } },
+    ] });
+    if (result.kind !== 'page') throw new Error('Expected creation directory');
+    expect(result.places[0]!.refusal?.reason).toBe(issueTypeId === undefined ? 'jira/issueTypeRequired' : undefined);
+    expect(h.request).toHaveBeenCalledTimes(1);
+  });
+  it('produces a source-owned place operand for the selected project and issue type', async () => {
+    const h = host(url => {
+      expect(url.pathname).toBe('/rest/api/3/issue/createmeta/10000/issuetypes');
+      return { body: { startAt: 0, maxResults: 1, total: 1, issueTypes: [{ id: '10002', name: 'Task' }] } };
+    });
+    const result = await listJiraCreationPlaces({ v: 1, instance, scopeId: '10000' }, h.context);
+    expect(result).toMatchObject({ kind: 'page', status: 'complete', places: [{ id: '10000/10002', placeId: '10000/10002', label: 'Task', kindId: 'issue' }] });
+    if (result.kind !== 'page') throw new Error('Expected creation directory');
+    expect(result.places[0]!.placeId).toBe('10000/10002');
+    expect(h.request).toHaveBeenCalledTimes(1);
+  });
+  it('reads one native issue-type page per picker request and resumes only on demand', async () => {
+    const h = host(url => {
+      const startAt = Number(url.searchParams.get('startAt'));
+      return { body: { startAt, maxResults: 1, total: 2, issueTypes: [
+        { id: startAt === 0 ? '10002' : '10003', name: startAt === 0 ? 'Task' : 'Bug' },
+      ] } };
+    });
+    const first = await listJiraCreationPlaces({ v: 1, instance, scopeId: '10000' }, h.context);
+    expect(first).toMatchObject({ kind: 'page', status: 'partial', places: [{ label: 'Task' }], nextCursor: { token: '1' } });
+    expect(h.request).toHaveBeenCalledTimes(1);
+    if (first.kind !== 'page') throw new Error('Expected creation directory');
+    expect(await listJiraCreationPlaces({ v: 1, instance, scopeId: '10000', cursor: first.nextCursor }, h.context))
+      .toMatchObject({ kind: 'page', status: 'complete', places: [{ label: 'Bug' }] });
+    expect(h.request).toHaveBeenCalledTimes(2);
+  });
 });

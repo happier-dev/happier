@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ProviderBrokerRouteGrantPayloadV1Schema,
+  ProviderBrokerModelRouteGrantPayloadV1Schema,
   SignedProviderBrokerRouteGrantV1Schema,
   IrohProviderBrokerHandshakeV1Schema,
   ProviderBrokerOpenRequestV1Schema,
@@ -38,6 +39,49 @@ const payload = {
 const authority = { payload, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } };
 
 describe('Provider broker authority V1', () => {
+  it('retains sanitized source failure facts through both broker open and finite Action refusals', async () => {
+    const { ProviderBrokerActionExecuteResponseV3Schema } = await import('./brokerRouteGrantV1.js');
+    const failureCause = { phase: 'providers.source_open', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: 503 };
+    const refusal = { ok: false, reasonCode: 'broker_unavailable', failureCause };
+    for (const schema of [ProviderBrokerOpenResponseV1Schema, ProviderBrokerActionExecuteResponseV3Schema]) {
+      expect(schema.parse(JSON.parse(JSON.stringify(refusal)))).toEqual(refusal);
+      expect(schema.safeParse({ ...refusal, failureCause: { ...failureCause, message: 'PRIVATE_SOURCE_OUTPUT' } }).success).toBe(false);
+    }
+  });
+
+  it('preserves closed source-open reasons while accepting refusals without diagnostic fields', () => {
+    const legacy = { ok: false, reasonCode: 'resource_unavailable' };
+    expect(ProviderBrokerOpenResponseV1Schema.parse(legacy)).toEqual(legacy);
+    const failure = { ...legacy, sourceOpenFailureReason: 'managed_custody_unavailable' };
+    expect(ProviderBrokerOpenResponseV1Schema.parse(failure)).toEqual(failure);
+    expect(ProviderBrokerOpenResponseV1Schema.safeParse({
+      ...legacy, sourceOpenFailureReason: 'private upstream exception',
+    }).success).toBe(false);
+  });
+
+  it('carries finite Action identity through the canonical consumer and admitted-operation response', async () => {
+    const { ProviderBrokerConsumerV1Schema } = await import('./brokerRouteGrantV1.js');
+    const operation = { kind: 'action_operation', operationId: 'request-1', actionId: 'example.cloud/actions/options', pluginVersion: '1.0.0',
+      purpose: { consumer: { pluginId: 'example.cloud', localId: 'options' }, purpose: 'cloud-api' } };
+    expect(ProviderBrokerConsumerV1Schema.safeParse(operation).success).toBe(true);
+    expect(ProviderBrokerRequestAdmissionResponseV1Schema.parse({ ok: true, resourceId: 'resource',
+      brokerMachineId: 'broker', source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: {
+        service: { pluginId: 'example.cloud', localId: 'cloud' }, accountId: 'owner-account' } },
+        credentialIncarnation: 'source-1' }, operation, usageEventId: null, quotaVisible: false })).toMatchObject({
+      operation, quotaVisible: false,
+    });
+  });
+
+  it('carries same-Machine Team authority through encoding and the exact carrier handshake', () => {
+    const localAuthority = { ...authority, payload: { ...payload,
+      target: { ...payload.target, machineId: payload.initiator.machineId, endpointId: payload.initiator.endpointId },
+    } };
+    const admitted = SignedProviderBrokerRouteGrantV1Schema.parse(localAuthority);
+    expect(decodeProviderBrokerAuthorityV1(encodeProviderBrokerAuthorityV1(admitted))).toEqual(admitted);
+    expect(IrohProviderBrokerHandshakeV1Schema.parse({ v: 1, kind: 'provider_broker', authority: admitted }))
+      .toMatchObject({ authority: admitted });
+  });
+
   it('refuses a personal hub open directed back to the initiating Machine', () => {
     expect(ProviderBrokerAccountOpenRequestV2Schema.safeParse({
       v: 2, source: { kind: 'account_connection', connectionId: 'personal-connection',
@@ -101,7 +145,7 @@ describe('Provider broker authority V1', () => {
     expect(ProviderBrokerRouteGrantPayloadV1Schema.safeParse(missingPlacement).success).toBe(false);
     expect(ProviderBrokerRouteGrantPayloadV1Schema.safeParse({ ...payload, brokerPlacementFingerprint: 'pool-id' }).success).toBe(false);
     expect(ProviderBrokerRouteGrantPayloadV1Schema.safeParse({ ...payload, brokerPoolId: 'pool-id' }).success).toBe(false);
-    expect(ProviderBrokerRouteGrantPayloadV1Schema.parse(payload).brokerPlacementFingerprint).toBe(brokerPlacementFingerprint);
+    expect(ProviderBrokerModelRouteGrantPayloadV1Schema.parse(payload).brokerPlacementFingerprint).toBe(brokerPlacementFingerprint);
   });
 
   it('requires an exact occurrence on signed Run authority while open resolves it daemon-side', () => {

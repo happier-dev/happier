@@ -1,5 +1,9 @@
+import type { AutomationQualifiedPluginContributionRefV1 } from '../automations/automationEventDeclarationV1.js';
+import type { AutomationActionRunEvidenceV1 } from '../automations/automationActionOccurrenceV1.js';
+import { AutomationActionPhaseV1Schema } from '../automations/automationActionIdentityV1.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -28,6 +32,15 @@ export const WorkflowBlockIdSchema = asProtocolZod(WorkflowBlockIdProtocolSchema
 
 /** Declared workflow input names use identifier syntax so they can be named in evidence bindings. */
 export const WorkflowInputNameSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z][A-Za-z0-9_]*$/)));
+
+export const WorkflowResolvedInputsV1Schema = lazyZodSchema(() => z.record(z.string(), StrictJsonValueSchema).check(z.superRefine((inputs, context) => {
+  for (const inputName of Object.keys(inputs)) {
+    if (!WorkflowInputNameSchema.safeParse(inputName).success) {
+      context.addIssue({ code: 'custom', path: [inputName], message: 'Invalid Workflow input name' });
+    }
+  }
+})));
+export type WorkflowResolvedInputsV1 = z.infer<typeof WorkflowResolvedInputsV1Schema>;
 
 export const WorkflowReferenceScopeSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('current') }),
@@ -117,7 +130,25 @@ export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.st
 }));
 export type WorkflowLoopTrailingCountReference = z.infer<typeof WorkflowLoopTrailingCountReferenceSchema>;
 
+export type WorkflowTriggerEventIdentityV1 = AutomationQualifiedPluginContributionRefV1
+  | Readonly<{ kind: 'action'; phase: AutomationActionRunEvidenceV1['phase'] }>;
+
+export const WorkflowActionTriggerEventIdentityV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('action'), phase: AutomationActionPhaseV1Schema,
+}));
+export const WorkflowTriggerEventIdentityV1Schema = lazyZodSchema(() => z.union([
+  asProtocolZod(PluginContributionIdentityV1Schema), WorkflowActionTriggerEventIdentityV1Schema,
+]));
+
+export type WorkflowTriggerEventReferenceV1 = Readonly<{ kind: 'trigger_event'; event: WorkflowTriggerEventIdentityV1; path: (string | number)[] }>;
+
+export const WorkflowTriggerEventReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('trigger_event'), event: WorkflowTriggerEventIdentityV1Schema,
+  path: WorkflowResultPathSchema,
+}));
+
 export type WorkflowValueReference =
+  | WorkflowTriggerEventReferenceV1
   | Readonly<{ kind: 'literal'; value: JsonValue }>
   | Readonly<{ kind: 'input'; name: string; path?: (string | number)[] }>
   | WorkflowAuthoredResultReference
@@ -127,7 +158,9 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'session_context'; recentTurns: number }>
   | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
-  | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>;
+  | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
+  | Readonly<{ kind: 'metric_series_range'; granularity: 'hour' | 'day' | 'week';
+    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }>;
 
 /** Shared path selection for frozen admission facts and invocation-time inputs. */
 export function readWorkflowValuePathV1(value: JsonValue, path: readonly (string | number)[]): JsonValue | undefined {
@@ -146,9 +179,10 @@ export const WorkflowInputReferenceV1Schema = z.strictObject({
   kind: z.literal('input'), name: WorkflowInputNameSchema, path: z.optional(WorkflowResultPathSchema),
 });
 
-export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = z.discriminatedUnion('kind', [
+export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
+  WorkflowTriggerEventReferenceV1Schema,
   WorkflowAuthoredResultReferenceSchema,
   WorkflowAuthoredWorkspaceReferenceSchema,
   WorkflowLoopTrailingCountReferenceSchema,
@@ -162,7 +196,9 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
       }
     })),
   z.strictObject({ kind: z.literal('iteration'), field: z.enum(['index', 'position', 'count', 'stopReason']) }),
-]) as unknown as z.ZodMiniType<WorkflowValueReference>;
+  z.strictObject({ kind: z.literal('metric_series_range'), granularity: z.enum(['hour', 'day', 'week']),
+    seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']), previewDays: z.literal(30) }),
+]) as unknown as z.ZodMiniType<WorkflowValueReference>));
 
 export const WORKFLOW_COMPARE_OPERATORS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const;
 export type WorkflowCompareOperator = (typeof WORKFLOW_COMPARE_OPERATORS)[number];
@@ -175,6 +211,9 @@ export type WorkflowCondition =
     left: WorkflowValueReference;
     right: WorkflowValueReference;
   }>
+  | Readonly<{ kind: 'anomaly'; series: WorkflowAuthoredResultReference;
+    robustScoreThreshold: number; minAbsoluteChange: number; minPercentChange: number;
+    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; cooldownMs: number }>
   | Readonly<{ kind: 'all'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'any'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'not'; condition: WorkflowCondition }>;
@@ -187,10 +226,18 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
     left: WorkflowValueReferenceSchema,
     right: WorkflowValueReferenceSchema,
   });
+  const anomaly = z.strictObject({
+    kind: z.literal('anomaly'), series: WorkflowAuthoredResultReferenceSchema,
+    robustScoreThreshold: z.number().check(z.nonnegative()),
+    minAbsoluteChange: z.number().check(z.nonnegative()),
+    minPercentChange: z.number().check(z.nonnegative()),
+    seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']),
+    cooldownMs: z.number().check(z.int(), z.nonnegative()),
+  });
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const canonicalShallow = z.discriminatedUnion('kind', [exists, compare, all, any, not]);
+  const canonicalShallow = z.discriminatedUnion('kind', [exists, compare, anomaly, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
   // explicit stack, retaining paths lazily so a valid deep chain stays linear.
@@ -242,7 +289,7 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
   }));
   // Export the same recursive declaration graph to Action/SDK JSON Schema
   // consumers, without making it a competing recursive runtime parser.
-  const projection: z.ZodMiniType<WorkflowCondition> = z.lazy(() => z.discriminatedUnion('kind', [exists, compare,
+  const projection: z.ZodMiniType<WorkflowCondition> = z.lazy(() => z.discriminatedUnion('kind', [exists, compare, anomaly,
     z.extend(all, { conditions: z.array(schema).check(z.minLength(1)) }),
     z.extend(any, { conditions: z.array(schema).check(z.minLength(1)) }),
     z.extend(not, { condition: schema }),
@@ -291,6 +338,9 @@ export function collectWorkflowConditionValueReferences(
         break;
       case 'compare':
         collected.push(current.left, current.right);
+        break;
+      case 'anomaly':
+        collected.push(current.series);
         break;
       case 'all':
       case 'any':

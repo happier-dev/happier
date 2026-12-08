@@ -1,27 +1,35 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCountLong } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { usageSeriesColor } from '../usageAccent';
 import {
   UsageBodyInsufficient,
+  UsageBodyPageLine,
+  UsageBodyNote,
   UsageCoverageLine,
   useUsagePluginTheme,
   type UsageBodyProps,
+  joinUsageCaption, useUsageCardCaptionFacts, readUsagePageWorkOffline,
 } from './usageBodyKit';
-import { useUsageWork } from './useUsageWork';
+import { useUsageWork, useUsageWorkSessionCommands, useUsageWorkSessionNavigation } from './useUsageWork';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
-import { partitionUsageWorkMoneyRows, type UsageWorkOutcomeRow } from './usageWorkPresentation';
+import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
 import {
   UsageWorkDisclosure,
   UsageWorkMarks,
+  UsageWorkPendingNotice,
+  UsageWorkReading,
   UsageWorkRowLead,
   UsageWorkSectionTitle,
   UsageWorkSessionRows,
   usageWorkPullRequestState,
+  usageWorkLinksNotice,
+  usageWorkPageEmptyLine,
   usageWorkPullRequestTitle,
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
@@ -29,13 +37,8 @@ import { UsageShippedStyleBody } from './UsageChartStyleBodies';
 
 /** Open to merged, from the host's own two timestamps; absent when either was not reported. */
 function mergedIn(row: UsageWorkOutcomeRow): string | null {
-  const { state, createdAtMs, mergedAtMs } = row.outcome.pullRequest;
-  return state === 'merged' &&
-    createdAtMs !== undefined &&
-    mergedAtMs !== undefined &&
-    mergedAtMs >= createdAtMs
-    ? t('usage.board.work.mergedIn', { duration: formatUsageDuration(mergedAtMs - createdAtMs) })
-    : null;
+  const duration = usageWorkMergeDurationMs(row.outcome.pullRequest);
+  return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatUsageDuration(duration) });
 }
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
@@ -47,28 +50,36 @@ export function UsageOutcomesWidget(props: UsageBodyProps) {
 
 /** Sessions → merged PRs, and the exact amount each linked PR consumed. A PR opens into its Sessions. */
 function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
-  const theme = useUsagePluginTheme();
-  const { theme: appTheme } = useUnistyles();
-  const { summary, format, cell, basisLabel, sessionLabel, openSession } = useUsageWork(
-    props.slice,
-    props.query,
-    props.serverId,
-  );
-  const disclosures = useUsageWorkDisclosures();
-  useWidgetFrameBodyCaption(
-    summary
-      ? t('usage.board.work.outcomesCaption', {
-          count: summary.outcomes.length,
-        })
-      : null,
-  );
-  if (!summary)
+  const presentation = readUsageWorkOutcomesPresentation(props.slice);
+  return presentation.kind === 'ready'
+    ? <UsageOutcomesFacts {...props} />
+    : <UsageOutcomesEmpty {...props} presentation={presentation} />;
+}
+
+function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
+  presentation: Exclude<ReturnType<typeof readUsageWorkOutcomesPresentation>, Readonly<{ kind: 'ready' }>>;
+}>) {
+  const { presentation } = props;
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const { sessionLabel, navigateSession } = useUsageWorkSessionNavigation(presentation.sessions, props.query, props.serverId, presentation.machineIds);
+  // Empty Outcomes preserves the direct Action for known Sessions without a rendered row list.
+  useUsageWorkSessionCommands(presentation.sessions, sessionLabel, navigateSession);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(presentation.kind === 'unavailable' || presentation.kind === 'partial' || presentation.kind === 'reading' ? joinUsageCaption(period)
+    : t('usage.board.page.noneLinkedByEvidence'));
+  if (presentation.kind === 'reading')
+    return <UsageWorkReading slice={props.slice} testID={props.testID} />;
+  if (presentation.kind === 'unavailable' || presentation.kind === 'partial') {
+    // On the Usage page the header says the Work read with its Details and Retry; this body keeps one quiet line in
+    // the header's word and never repeats the cause (USAGE-DESIGN-PASS-57 #8).
+    if (pageHasDetail) return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageEmptyLine(readUsagePageWorkOffline([props.slice]))} />;
+    const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
     return (
       <View style={styles.body}>
         <UsageBodyInsufficient
           testID={`${props.testID}.workUnavailable`}
-          title={t('usage.board.work.workUnavailableTitle')}
-          reason={t('usage.board.work.workUnavailableReason')}
+          title={notice.title}
+          reason={notice.cause ?? t('usage.board.work.workUnavailableReason')}
         />
         <UsageCoverageLine
           slice={props.slice}
@@ -78,7 +89,8 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
         />
       </View>
     );
-  if (summary.sessions.length === 0)
+  }
+  if (presentation.kind === 'empty')
     return (
       <UsageBodyInsufficient
         testID={`${props.testID}.empty`}
@@ -86,24 +98,43 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
         reason={t('usage.board.work.emptyReason')}
       />
     );
+  const { cause } = usageWorkLinksNotice(props.slice, pageHasDetail);
+  return (
+    <View style={styles.body} testID={`${props.testID}.outcomes`}>
+      {/* The measured-empty caption and the existing quiet line stay in the same slots. */}
+      <UsageBodyInsufficient
+        testID={`${props.testID}.noPrs`}
+        replacesContent={false}
+        title={t('usage.board.work.noPrsTitle')}
+        reason={cause ?? t('usage.board.work.noPrsReason')}
+      />
+      <UsageCoverageLine
+        slice={props.slice}
+        sources={['work']}
+        onRetry={props.model.refresh}
+        testID={`${props.testID}.coverage`}
+      />
+    </View>
+  );
+}
+
+function UsageOutcomesFacts(props: UsageBodyProps) {
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const theme = useUsagePluginTheme();
+  const { theme: appTheme } = useUnistyles();
+  const { summary: projected, format, cell, datum, basisLabel, captioned, sessionLabel, navigateSession } = useUsageWork(
+    props.slice, props.query, props.serverId,
+  );
+  // The presentation owner mounted facts only after admitting this Work population.
+  const summary = projected!;
+  const disclosures = useUsageWorkDisclosures(summary.outcomes.map(row => ({
+    id: row.key, title: usageWorkPullRequestTitle(row.outcome.pullRequest),
+  })));
+  const linkedCount = summary.outcomes.length;
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(props.slice.workSummary?.pullRequestsRead !== true ? joinUsageCaption(period)
+    : linkedCount === 0 ? t('usage.board.page.noneLinkedByEvidence') : t('usage.board.work.outcomesCaption', { count: linkedCount }));
   const { funnel } = summary;
-  // Sessions with no PR evidence at all would draw a funnel that stops at its first step: the one honest empty state.
-  if (summary.outcomes.length === 0 && funnel.witnessed === 0)
-    return (
-      <View style={styles.body} testID={`${props.testID}.outcomes`}>
-        <UsageBodyInsufficient
-          testID={`${props.testID}.noPrs`}
-          title={t('usage.board.work.noPrsTitle')}
-          reason={t('usage.board.work.noPrsReason')}
-        />
-        <UsageCoverageLine
-          slice={props.slice}
-          sources={['work']}
-          onRetry={props.model.refresh}
-          testID={`${props.testID}.coverage`}
-        />
-      </View>
-    );
   const accent = usageSeriesColor(appTheme, 0);
   const byKey = new Map(summary.outcomes.map((row) => [row.key, row]));
   const moneyGroups = partitionUsageWorkMoneyRows(summary.outcomes, props.query.metric);
@@ -135,7 +166,7 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
           {
             id: 'merged',
             label: t('usage.board.work.funnelMerged'),
-            value: funnel.merged,
+            value: props.slice.workSummary?.mergedSessionCount ?? null,
             color: accent,
           },
         ],
@@ -143,7 +174,7 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
       groups: moneyGroups.map((group): Extract<UsageOutcomesModel, { kind: 'work' }>['groups'][number] => ({
             id: group.key,
             label: t('usage.board.work.prLabel'),
-            valueFormatter: value => format(value, group.moneyBasis),
+            valueFormatter: value => captioned(value, group.moneyBasis),
             basis: basisLabel(group.moneyBasis),
             unknownLabel: format(null),
             testID: `${props.testID}.prs`,
@@ -170,30 +201,30 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
             ),
             rows: group.rows.map((row) => {
               const pullRequest = row.outcome.pullRequest;
+              // "merged in 3 min" already says the state, so the line names it once (lab fidelity D12).
+              const merged = mergedIn(row);
               return {
                 id: row.key,
                 value: row.amount,
                 color: pullRequest.state === 'merged' ? accent : usageSeriesColor(appTheme, 4),
                 label: usageWorkPullRequestTitle(pullRequest),
-                annotation: [
-                  t('usage.board.work.prLine', {
-                    sessions: row.sessions.length,
-                    state: usageWorkPullRequestState(pullRequest),
-                  }),
-                  mergedIn(row),
-                ]
-                  .filter(Boolean)
-                  .join(' · '),
+                annotation: merged
+                  ? `${t('usage.board.page.sessionsCount', { count: row.sessions.length })} · ${merged}`
+                  : t('usage.board.work.prLine', { sessions: row.sessions.length, state: usageWorkPullRequestState(pullRequest) }),
               };
             }),
+            rowDatums: group.rows.map(row => datum(usageWorkPullRequestTitle(row.outcome.pullRequest), row.amount, row.moneyBasis)),
+            renderIdentity: (ranked, visual) => {
+              const row = byKey.get(ranked.id)!;
+              return <HappierPressable accessibilityLabel={ranked.label} expanded={disclosures.isOpen(row.key)}
+                testID={`${props.testID}.pr.${row.key}.toggle`} onPress={() => disclosures.toggle(row.key)}>{visual}</HappierPressable>;
+            },
             renderRow: (ranked, visual) => {
               const row = byKey.get(ranked.id)!;
               const testID = `${props.testID}.pr.${row.key}`;
               return (
                 <UsageWorkDisclosure
                   expanded={disclosures.isOpen(row.key)}
-                  onToggle={() => disclosures.toggle(row.key)}
-                  label={ranked.label}
                   testID={testID}
                   detail={() => (
                     <UsageWorkSessionRows
@@ -201,8 +232,9 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
                       summary={summary}
                       format={format}
                       cell={cell}
+                      datum={datum}
                       sessionLabel={sessionLabel}
-                      openSession={openSession}
+                      navigateSession={navigateSession}
                       serverId={props.serverId}
                       testID={`${testID}.session`}
                     />
@@ -214,16 +246,19 @@ function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
             },
           })),
   };
+  const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   return <UsageOutcomesBody theme={theme} model={model} sectionGap={appTheme.space.s10} testID={`${props.testID}.outcomes`}
-      sectionTitle={<UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>}
+      sectionTitle={<>
+        <UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>
+      </>}
       empty={<UsageBodyInsufficient testID={`${props.testID}.noPrs`} replacesContent={false}
-        title={t('usage.board.work.noPrsTitle')} reason={t('usage.board.work.noPrsReason')} />}
-      coverage={<UsageCoverageLine
+        title={t('usage.board.work.noPrsTitle')} reason={notice.cause ?? t('usage.board.work.noPrsReason')} />}
+      coverage={<UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} fallback={<UsageCoverageLine
         slice={props.slice}
         sources={['work']}
         onRetry={props.model.refresh}
         testID={`${props.testID}.coverage`}
-      />} />;
+      />} />} />;
 }
 
 const styles = StyleSheet.create(() => ({

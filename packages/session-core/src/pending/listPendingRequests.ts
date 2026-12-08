@@ -1,19 +1,30 @@
 import type { Message } from "../messages/messageTypes.js";
 import type { AgentState } from "../state/agentState.js";
 import { isRequestInterruptedPlaceholder } from "./requestInterruptedPlaceholder.js";
-import { isAgentStateRequestCoveredByCompletedRequests, resolveAgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
+import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { SessionPublicCompletedRequestV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
-import type { AgentRequestKind, SessionActionConfirmationsV1 } from '@happier-dev/protocol';
+import type { AgentRequestKind, SessionActionConfirmationsV1, SessionStatusResult } from '@happier-dev/protocol';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
+import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import type { SessionTurnLifecycleStatusV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnLifecycleStatusV1';
 
 export type PendingRequestFacts = Readonly<{
     sessionId: string;
     active: boolean;
+    archivedAt?: number | null;
+    sessionTurns?: SessionTurnsProjectionV1 | null;
+    latestTurnId?: string | null;
+    latestTurnStatus?: SessionTurnLifecycleStatusV1 | null;
     agentState: AgentState | null;
+    permissionRelationship?: 'owner' | 'sharedApprover' | null;
+    permissionOwnerLabel?: string;
+    requestCoverage?: AgentStateRequestCoverageOptions;
     actionConfirmations: SessionActionConfirmationsV1 | null;
     presentationCompletedRequests: Readonly<Record<string, unknown>> | null;
     projected: Readonly<{
@@ -26,6 +37,9 @@ export type PendingRequestFacts = Readonly<{
 }>;
 
 export type SessionPendingRequest = Readonly<{
+    nativeChoices?: NativePermissionChoicesV1;
+    nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
+    permissionOwnerLabel?: string;
     id: string;
     turnId?: string;
     source?: string;
@@ -39,6 +53,40 @@ export type SessionPendingRequest = Readonly<{
     permissionSuggestions?: unknown;
     mcpTool?: ResolvedMcpToolIdentityV1;
 }>;
+
+/** Status projects opened pending content, including native operands before transcript publication. */
+export function projectSessionStatusPendingRequestsV1(
+    requests: readonly SessionPendingRequest[],
+): NonNullable<SessionStatusResult['pendingRequests']> {
+    return requests.map(request => ({
+        requestId: request.id,
+        ...(request.turnId ? { turnId: request.turnId } : {}),
+        kind: request.kind,
+        tool: request.tool,
+        ...(request.arguments !== undefined ? { arguments: request.arguments } : {}),
+        ...(request.nativeChoices ? { nativeChoices: {
+            ...request.nativeChoices,
+            choices: request.nativeChoices.choices.map(choice => ({ ...choice, response: { ...choice.response } })),
+        } } : {}),
+        ...(request.nativeChoiceAvailability ? { nativeChoiceAvailability: [...request.nativeChoiceAvailability] } : {}),
+        ...(request.permissionOwnerLabel ? { permissionOwnerLabel: request.permissionOwnerLabel } : {}),
+    }));
+}
+
+function projectNativeChoiceAvailability(request: SessionPendingRequest, facts: PendingRequestFacts): SessionPendingRequest {
+    if (!request.nativeChoices) return request;
+    const hostAvailability = new Map(request.nativeChoiceAvailability?.map(value => [value.choiceId, value]));
+    return { ...request, ...(facts.permissionOwnerLabel ? { permissionOwnerLabel: facts.permissionOwnerLabel } : {}),
+        nativeChoiceAvailability: request.nativeChoices.choices.map(choice => {
+            const host = hostAvailability.get(choice.id);
+            // Host policy refusals survive; a host allow still needs this viewer's authority.
+            if (host?.allowed === false) return host;
+            return { choiceId: choice.id,
+                ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
+                    relationship: facts.permissionRelationship }),
+            };
+        }) };
+}
 
 /** Request age never falls back to session activity; unknown dates follow known dates. */
 export function comparePendingRequestsByAge(
@@ -72,10 +120,6 @@ export type SessionPendingRequestLists = Readonly<{
     permissionRequests: readonly SessionPendingRequest[];
     userActionRequests: readonly SessionPendingRequest[];
 }>;
-
-const PENDING_REQUEST_COVERAGE_OPTIONS = resolveAgentStateRequestCoverageOptions({
-    kind: 'localPermissionBridge',
-});
 
 export type TranscriptRequestState =
     | Readonly<{
@@ -139,6 +183,8 @@ function mergePendingRequestMetadata(
 ): SessionPendingRequest {
     return {
         ...preferred,
+        ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
+        ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
         // AgentState is the current-handler authority, even beside a retained transcript row.
         ...(secondary.currentHandler ?? preferred.currentHandler ? { currentHandler: secondary.currentHandler ?? preferred.currentHandler } : {}),
@@ -171,12 +217,13 @@ function isPendingRequestCoveredByCompleted(
     requestId: string,
     createdAt: number | null,
     request?: unknown,
+    requestCoverage?: AgentStateRequestCoverageOptions,
 ): boolean {
     if (isAgentStateRequestCoveredByCompletedRequests({
         requestId,
         request: request ?? { createdAt: createdAt ?? 0 },
         completedRequests,
-        options: PENDING_REQUEST_COVERAGE_OPTIONS,
+        options: requestCoverage,
     })) {
         return true;
     }
@@ -248,6 +295,7 @@ export function collectTranscriptRequestStates(
     messages: ReadonlyArray<Message> | null | undefined,
     completedRequests: Record<string, unknown> | null | undefined,
     states: Map<string, TranscriptRequestState>,
+    requestCoverage?: AgentStateRequestCoverageOptions,
 ): void {
     if (!Array.isArray(messages) || messages.length === 0) return;
 
@@ -270,10 +318,11 @@ export function collectTranscriptRequestStates(
                 && !isPendingRequestCoveredByCompleted(completedRequests, requestId, createdAt, {
                     tool: toolName,
                     turnId: permission.turnId,
+                    source: permission.source,
                     kind: permission.kind,
                     arguments: message.tool?.input,
                     createdAt,
-                })
+                }, requestCoverage)
             ) {
                 updateTranscriptRequestState(states, requestId, {
                     status: 'pending',
@@ -282,6 +331,8 @@ export function collectTranscriptRequestStates(
                         id: requestId,
                         ...(permission.turnId !== undefined ? { turnId: permission.turnId } : {}),
                         ...(permission.source !== undefined ? { source: permission.source } : {}),
+                        ...(permission.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
+                        ...(permission.nativeChoiceAvailability ? { nativeChoiceAvailability: permission.nativeChoiceAvailability } : {}),
                         tool: toolName,
                         kind: resolveAgentRequestKind({ toolName, requestKind: permission.kind }),
                         arguments: message.tool?.input,
@@ -306,7 +357,7 @@ export function collectTranscriptRequestStates(
             }
         }
 
-        collectTranscriptRequestStates(message.children ?? [], completedRequests, states);
+        collectTranscriptRequestStates(message.children ?? [], completedRequests, states, requestCoverage);
     }
 }
 
@@ -324,6 +375,7 @@ function getTranscriptRequestStates(
         transcriptMessages,
         facts.presentationCompletedRequests,
         states,
+        facts.requestCoverage,
     );
     if (statesCache) {
         statesCache.states = states;
@@ -334,19 +386,25 @@ function getTranscriptRequestStates(
 export function listPendingTranscriptRequests(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
+    statesCache?: TranscriptRequestStatesCache,
 ): SessionPendingRequest[] {
-    return Array.from(getTranscriptRequestStates(facts, messages).values())
-        .flatMap((state) => (state.status === 'pending' ? [state.request] : []));
+    const isQuestionOpen = createPendingQuestionOpenPredicate(facts);
+    return Array.from(getTranscriptRequestStates(facts, messages, statesCache).values())
+        .flatMap((state) => (state.status === 'pending' && isQuestionOpen(state.request)
+            ? [projectNativeChoiceAvailability(state.request, facts)] : []));
 }
 
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
         'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
-        | 'questionV1' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'>>> | null;
-    completedRequests?: AgentState['completedRequests'];
+        | 'questionV1' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
+    completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
-function listPendingAgentStateRequests(agentState: PendingAgentStateRequestFacts | SessionActionConfirmationsV1 | null | undefined): SessionPendingRequest[] {
+function listPendingAgentStateRequests(
+    agentState: PendingAgentStateRequestFacts | SessionActionConfirmationsV1 | null | undefined,
+    requestCoverage?: AgentStateRequestCoverageOptions,
+): SessionPendingRequest[] {
     const requests = agentState?.requests;
     if (!requests) return [];
     const completed = agentState?.completedRequests ?? null;
@@ -356,7 +414,7 @@ function listPendingAgentStateRequests(agentState: PendingAgentStateRequestFacts
         const toolName = typeof request.tool === 'string' ? request.tool.trim() : '';
         if (!toolName) return [];
         const createdAt = typeof request.createdAt === 'number' ? request.createdAt : null;
-        if (isPendingRequestCoveredByCompleted(completed as Record<string, unknown> | null | undefined, id, createdAt, request)) return [];
+        if (isPendingRequestCoveredByCompleted(completed as Record<string, unknown> | null | undefined, id, createdAt, request, requestCoverage)) return [];
         const mcpTool = ResolvedMcpToolIdentityV1Schema.safeParse('mcpTool' in request ? request.mcpTool : undefined);
         const question = SessionQuestionContextV1Schema.safeParse('questionV1' in request ? request.questionV1 : undefined);
         const handler = SessionQuestionHandlerV1Schema.safeParse('currentHandler' in request ? request.currentHandler : undefined);
@@ -380,14 +438,22 @@ function listPendingAgentStateRequests(agentState: PendingAgentStateRequestFacts
             ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
             ...(question.success ? { questionV1: question.data } : {}),
             ...(handler.success ? { currentHandler: handler.data } : {}),
+            ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
+            ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             createdAt,
             ...(getRequestPermissionSuggestions(request) ? { permissionSuggestions: getRequestPermissionSuggestions(request) } : {}),
         }];
     });
 }
 
-export function derivePendingRequestFlagsFromAgentState(agentState: PendingAgentStateRequestFacts | SessionActionConfirmationsV1 | null | undefined): PendingRequestFlags {
-    const requests = listPendingAgentStateRequests(agentState);
+export function derivePendingRequestFlagsFromAgentState(
+    agentState: PendingAgentStateRequestFacts | SessionActionConfirmationsV1 | null | undefined,
+    requestCoverage?: AgentStateRequestCoverageOptions,
+): PendingRequestFlags {
+    return derivePendingRequestFlagsFromRequests(listPendingAgentStateRequests(agentState, requestCoverage));
+}
+
+function derivePendingRequestFlagsFromRequests(requests: readonly SessionPendingRequest[]): PendingRequestFlags {
     if (requests.length === 0) {
         return EMPTY_PENDING_REQUEST_FLAGS;
     }
@@ -435,14 +501,16 @@ function hasProjectedPendingRequestCounts(facts: PendingRequestFacts): boolean {
 }
 
 function hasPendingAgentRequests(facts: PendingRequestFacts): boolean {
-    return listPendingAgentStateRequests(facts.agentState).length > 0
+    return listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).length > 0
         || listPendingAgentStateRequests(facts.actionConfirmations).length > 0;
 }
 
-function readProjectedPendingRequestFlags(facts: PendingRequestFacts): PendingRequestFlags {
+function readProjectedPendingRequestFlags(facts: PendingRequestFacts, hasOpenAgentQuestions: boolean): PendingRequestFlags {
     return {
         hasPendingPermissionRequests: (facts.projected?.permissionCount ?? 0) > 0,
-        hasPendingUserActionRequests: (facts.projected?.userActionCount ?? 0) > 0,
+        hasPendingUserActionRequests: facts.agentState != null
+            ? hasOpenAgentQuestions
+            : facts.archivedAt == null && (facts.projected?.userActionCount ?? 0) > 0,
     };
 }
 
@@ -504,13 +572,15 @@ export function listPendingRequests(
     statesCache?: TranscriptRequestStatesCache,
 ): SessionPendingRequest[] {
     const sharedActionState = facts.actionConfirmations;
+    const isQuestionOpen = createPendingQuestionOpenPredicate(facts);
     const pendingAgentStateRequests = [
-        ...listPendingAgentStateRequests(facts.agentState),
+        ...listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).filter(isQuestionOpen),
         ...listPendingAgentStateRequests(sharedActionState),
     ];
 
     if (facts.active !== true) {
-        return pendingAgentStateRequests.filter((request) => request.kind === 'user_action');
+        return pendingAgentStateRequests.filter((request) => request.kind === 'user_action')
+            .map(request => projectNativeChoiceAvailability(request, facts));
     }
 
     // A pre-filled states cache stands in for the transcript, so the
@@ -526,7 +596,7 @@ export function listPendingRequests(
     const transcriptStates = getTranscriptRequestStates(facts, messages, statesCache);
     const pending = new Map<string, SessionPendingRequest>();
     const pendingTranscriptRequests = Array.from(transcriptStates.values())
-        .flatMap((state) => (state.status === 'pending' && isPendingRequestCurrent(facts, state.request, state) ? [state.request] : []));
+        .flatMap((state) => (state.status === 'pending' && isPendingRequestCurrent(facts, state.request, state, isQuestionOpen) ? [state.request] : []));
 
     for (const request of pendingTranscriptRequests) {
         pending.set(request.id, request);
@@ -535,7 +605,7 @@ export function listPendingRequests(
     if (pendingAgentStateRequests.length > 0) {
         for (const request of pendingAgentStateRequests) {
             const transcriptState = transcriptStates.get(request.id);
-            if (!isPendingRequestCurrent(facts, request, transcriptState)) {
+            if (!isPendingRequestCurrent(facts, request, transcriptState, isQuestionOpen)) {
                 continue;
             }
 
@@ -557,10 +627,12 @@ export function listPendingRequests(
         }
     }
 
-    return Array.from(pending.values());
+    return Array.from(pending.values(), request => projectNativeChoiceAvailability(request, facts));
 }
 
-function isPendingRequestCurrent(facts: PendingRequestFacts, request: SessionPendingRequest, state: TranscriptRequestState | undefined): boolean {
+function isPendingRequestCurrent(facts: PendingRequestFacts, request: SessionPendingRequest, state: TranscriptRequestState | undefined,
+    isQuestionOpen: (request: SessionPendingRequest) => boolean): boolean {
+    if (!isQuestionOpen(request)) return false;
     if (state?.status === 'terminal' && state.terminalKind === 'hard' && (request.createdAt ?? 0) <= state.createdAt) return false;
     if (isSessionActionConfirmationRequest(request) || resolvePendingRequestAttentionReasonV1(request) !== 'permission_required'
         || facts.projected?.permissionCount !== 0) return true;
@@ -568,18 +640,43 @@ function isPendingRequestCurrent(facts: PendingRequestFacts, request: SessionPen
     return observedAt === null || (request.createdAt !== null && request.createdAt > observedAt);
 }
 
+/** The request ledger owns membership; Archive and Turn cancellation own whether a question can remain open. */
+function createPendingQuestionOpenPredicate(facts: PendingRequestFacts): (request: SessionPendingRequest) => boolean {
+    let cancelledTurnIds: Set<string> | undefined;
+    return request => {
+        if (resolvePendingRequestAttentionReasonV1(request) !== 'user_action_required') return true;
+        const current = facts.agentState?.requests?.[request.id];
+        if (facts.archivedAt != null || current === undefined) return false;
+        const turnId = current.turnId?.trim();
+        if (!turnId) return true;
+        if (!cancelledTurnIds) {
+            cancelledTurnIds = new Set<string>();
+            // Only Turn cancellation (Stop/Archive) closes Turn-bound questions; continue/lasting questions outlive completed/failed Turns.
+            for (const turn of facts.sessionTurns?.turns ?? []) {
+                if (turn.status === 'cancelled') cancelledTurnIds.add(turn.turnId);
+            }
+            if (facts.latestTurnId && facts.latestTurnStatus === 'cancelled') {
+                cancelledTurnIds.add(facts.latestTurnId);
+            }
+        }
+        return !cancelledTurnIds.has(turnId);
+    };
+}
+
 /** An unstamped summary cannot retire a native request; a newer stamped observation or exact completion can. */
-function hasUnprojectedAgentPermissionRequest(facts: PendingRequestFacts, transcriptStates: Map<string, TranscriptRequestState>): boolean {
-    return listPendingAgentStateRequests(facts.agentState).some(request =>
+function hasUnprojectedAgentPermissionRequest(facts: PendingRequestFacts, transcriptStates: Map<string, TranscriptRequestState>,
+    isQuestionOpen: (request: SessionPendingRequest) => boolean): boolean {
+    return listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).some(request =>
         resolvePendingRequestAttentionReasonV1(request) === 'permission_required'
-        && isPendingRequestCurrent(facts, request, transcriptStates.get(request.id)));
+        && isPendingRequestCurrent(facts, request, transcriptStates.get(request.id), isQuestionOpen));
 }
 
 export function listPendingPermissionRequests(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
+    statesCache?: TranscriptRequestStatesCache,
 ): SessionPendingRequest[] {
-    return listPendingRequests(facts, messages).filter((request) =>
+    return listPendingRequests(facts, messages, statesCache).filter((request) =>
         resolveAgentRequestKind({ toolName: request.tool, requestKind: request.kind }) !== 'user_action'
     );
 }
@@ -587,8 +684,9 @@ export function listPendingPermissionRequests(
 export function listPendingUserActionRequests(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
+    statesCache?: TranscriptRequestStatesCache,
 ): SessionPendingRequest[] {
-    return listPendingRequests(facts, messages).filter((request) => request.kind === 'user_action');
+    return listPendingRequests(facts, messages, statesCache).filter((request) => request.kind === 'user_action');
 }
 
 function latestPendingRequestCreatedAt(requests: readonly SessionPendingRequest[]): number | null {
@@ -607,9 +705,7 @@ export function deriveLatestPendingRequestObservedAt(
     statesCache?: TranscriptRequestStatesCache,
 ): number | null {
     if (facts.active !== true) {
-        return latestPendingRequestCreatedAt(
-            listPendingAgentStateRequests(facts.agentState).filter((request) => request.kind === 'user_action'),
-        );
+        return latestPendingRequestCreatedAt(listPendingRequests(facts, messages, statesCache));
     }
 
     if (hasProjectedPendingRequestCounts(facts)) {
@@ -631,8 +727,9 @@ export function deriveLatestPendingRequestObservedAt(
 export function listPendingRequestLists(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
+    statesCache?: TranscriptRequestStatesCache,
 ): SessionPendingRequestLists {
-    const requests = listPendingRequests(facts, messages);
+    const requests = listPendingRequests(facts, messages, statesCache);
     if (requests.length === 0) {
         return {
             permissionRequests: [],
@@ -654,28 +751,27 @@ export function derivePendingRequestFlags(
     statesCache?: TranscriptRequestStatesCache,
 ): PendingRequestFlags {
     if (facts.active !== true) {
-        const agentStateFlags = derivePendingRequestFlagsFromAgentState(facts.agentState);
-        return {
-            hasPendingPermissionRequests: false,
-            hasPendingUserActionRequests: agentStateFlags.hasPendingUserActionRequests,
-        };
+        return derivePendingRequestFlagsFromRequests(listPendingRequests(facts, messages, statesCache));
     }
 
     const actionFlags = derivePendingRequestFlagsFromAgentState(
         facts.actionConfirmations,
     );
+    const isQuestionOpen = createPendingQuestionOpenPredicate(facts);
+    const agentStateFlags = derivePendingRequestFlagsFromRequests(
+        listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).filter(isQuestionOpen),
+    );
 
     if (hasProjectedPendingRequestCounts(facts)) {
         const transcriptStates = getTranscriptRequestStates(facts, messages, statesCache);
-        const agentPermissionRequired = hasUnprojectedAgentPermissionRequest(facts, transcriptStates);
+        const agentPermissionRequired = hasUnprojectedAgentPermissionRequest(facts, transcriptStates, isQuestionOpen);
         if (shouldUseProjectedPendingRequestCounts(facts, transcriptStates)) {
-            const projectedFlags = readProjectedPendingRequestFlags(facts);
-            const agentStateFlags = derivePendingRequestFlagsFromAgentState(facts.agentState);
+            const projectedFlags = readProjectedPendingRequestFlags(facts, agentStateFlags.hasPendingUserActionRequests);
             return {
                 hasPendingPermissionRequests:
                     projectedFlags.hasPendingPermissionRequests
                     || agentPermissionRequired
-                    || listPendingAgentStateRequests(facts.agentState).some(isSessionActionConfirmationRequest)
+                    || listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).some(isSessionActionConfirmationRequest)
                     || actionFlags.hasPendingPermissionRequests,
                 hasPendingUserActionRequests:
                     projectedFlags.hasPendingUserActionRequests
@@ -684,7 +780,7 @@ export function derivePendingRequestFlags(
             };
         }
         const pendingTranscriptRequests = Array.from(transcriptStates.values())
-            .flatMap((state) => (state.status === 'pending' && isPendingRequestCurrent(facts, state.request, state) ? [state.request] : []));
+            .flatMap((state) => (state.status === 'pending' && isPendingRequestCurrent(facts, state.request, state, isQuestionOpen) ? [state.request] : []));
         if (pendingTranscriptRequests.length === 0) {
             return agentPermissionRequired ? { ...actionFlags, hasPendingPermissionRequests: true } : actionFlags;
         }
@@ -701,7 +797,7 @@ export function derivePendingRequestFlags(
 
     const transcriptStates = getTranscriptRequestStates(facts, messages, statesCache);
     if (shouldUseProjectedPendingRequestCounts(facts, transcriptStates)) {
-        const projectedFlags = readProjectedPendingRequestFlags(facts);
+        const projectedFlags = readProjectedPendingRequestFlags(facts, agentStateFlags.hasPendingUserActionRequests);
         return {
             hasPendingPermissionRequests:
                 projectedFlags.hasPendingPermissionRequests || actionFlags.hasPendingPermissionRequests,

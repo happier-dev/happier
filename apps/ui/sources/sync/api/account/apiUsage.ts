@@ -1,3 +1,5 @@
+import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
+import { createUsageHomeHttpReadError } from './usageReadFailure';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
@@ -8,13 +10,15 @@ import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/u
 import type {
     UsageAnalyticsQueryRequest,
     UsageAnalyticsQueryResponse,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
+import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildUsageFocusFilters } from './usageFocusFilters';
+import { normalizeLegacyUsageTokens } from '@happier-dev/protocol/usage/legacyUsageTokens';
+import { addUsageMeasurements } from '@happier-dev/protocol/usage/usageAggregation';
 export { buildUsageFocusFilters } from './usageFocusFilters';
 import {
     getUsagePeriodDefinition,
-    resolveUsagePeriodStartTimeSeconds,
     type UsageLegacyPeriodGranularity,
     type UsagePeriod,
     type UsagePeriodGranularity,
@@ -53,10 +57,10 @@ export interface UsageQueryParams {
 export type UsageResponse = UsageAnalyticsQueryResponse | UsageDataPoint[];
 
 export interface UsageTotals {
-    totalTokens: number;
-    totalCost: number;
-    tokenBreakdown: Record<string, number>;
-    costBreakdown: Record<string, number>;
+    totalTokens: number | null;
+    totalCost: number | null;
+    tokenBreakdown: Record<string, number | null>;
+    costBreakdown: Record<string, number | null>;
     reportCount: number;
     eventCount: number;
     activeDays: number | null;
@@ -69,18 +73,18 @@ function isTotalKey(key: string): boolean {
     return key === 'total' || key.endsWith('Total') || key.endsWith('_total');
 }
 
-export function sumRecordValues(record: Record<string, number>): number {
-    let total = 0;
+export function sumRecordValues(record: Record<string, number>): number | null {
+    let total: number | null = null;
     for (const [key, value] of Object.entries(record)) {
         if (typeof value !== 'number' || !Number.isFinite(value) || isTotalKey(key)) {
             continue;
         }
-        total += value;
+        total = addUsageMeasurements(total, value);
     }
     return total;
 }
 
-export function getRecordTotal(record: Record<string, number>): number {
+export function getRecordTotal(record: Record<string, number>): number | null {
     const explicit = record.total;
     if (typeof explicit === 'number' && Number.isFinite(explicit)) {
         return explicit;
@@ -114,11 +118,7 @@ export async function queryUsage(
                     endMs: typeof params.endTime === 'number' ? params.endTime * 1000 : undefined,
                 }
                 : undefined,
-            granularity: params.groupBy === 'hour'
-                ? 'hour'
-                : params.groupBy === 'month'
-                    ? 'month'
-                    : 'day',
+            granularity: params.groupBy ?? 'day',
             timeZoneOffsetMinutes: params.timeZoneOffsetMinutes ?? 0,
             costMode: params.costMode ?? 'auto',
             includeInsights: true,
@@ -156,26 +156,14 @@ export async function queryUsage(
 
         const consume = async (response: Response) => {
             if (!response.ok) {
-                let message = 'Failed to query usage';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-
-                if (response.status === 404 && !options?.analyticsRequest && !params.focus && message !== 'Session not found') {
+                const body: unknown = await response.json().catch(() => null);
+                const failure = classifyUsageHomeHttpFailure(response.status, body, { route: 'accounting' });
+                const message = readUsageErrorMessage(body);
+                if (!failure.refusal && response.status === 404 && !options?.analyticsRequest && !params.focus && message !== 'Session not found') {
                     return await queryLegacyUsage(credentials, params, requestUsage);
                 }
-                if (response.status === 404 && params.sessionId) {
-                    throw new HappyError('Session not found', false, { status: 404, kind: 'config' });
-                }
-                if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                    const authorityRefused = response.status === 401 || response.status === 403;
-                    throw new HappyError(message, false, { status: response.status, kind: authorityRefused ? 'auth' : 'config',
-                        ...(options?.analyticsRequest && authorityRefused ? { code: 'denied' } : {}) });
-                }
-                throw new Error(`Failed to query usage: ${response.status}`);
+                throw createUsageHomeHttpReadError(response.status, failure,
+                    response.status === 404 && params.sessionId ? 'Session not found' : message, 'usage_query_failed');
             }
 
             const data: unknown = await response.json();
@@ -200,6 +188,11 @@ export async function queryUsageAnalytics(
     return await queryUsage(credentials, {}, { ...options, analyticsRequest: request });
 }
 
+function readUsageErrorMessage(body: unknown): string {
+    return body && typeof body === 'object' && 'error' in body && typeof body.error === 'string'
+        ? body.error : 'Failed to query usage';
+}
+
 async function queryLegacyUsage(
     credentials: AuthCredentials,
     params: UsageQueryParams,
@@ -221,18 +214,9 @@ async function queryLegacyUsage(
     }, { includeAuth: false, recoveryRead: 'unbounded' });
 
     if (!response.ok) {
-        if (response.status === 404 && params.sessionId) {
-            throw new HappyError('Session not found', false, { status: 404, kind: 'config' });
-        }
-
-        let message = 'Failed to query usage';
-        try {
-            const error = await response.json();
-            if (error?.error) message = error.error;
-        } catch {
-            // ignore
-        }
-        throw new HappyError(message, false, { status: response.status, kind: response.status === 401 || response.status === 403 ? 'auth' : 'config' });
+        const body: unknown = await response.json().catch(() => null);
+        throw createUsageHomeHttpReadError(response.status, classifyUsageHomeHttpFailure(response.status, body, { route: 'accounting' }),
+            response.status === 404 && params.sessionId ? 'Session not found' : readUsageErrorMessage(body), 'usage_query_failed');
     }
 
     const data = await response.json() as {
@@ -265,7 +249,8 @@ export async function getUsageForPeriod(
     const nowMs = Date.now();
     const timeZoneOffsetMinutes = -new Date(nowMs).getTimezoneOffset();
     const definition = getUsagePeriodDefinition(period);
-    const startTime = resolveUsagePeriodStartTimeSeconds(period, nowMs, timeZoneOffsetMinutes);
+    const range = resolveUsageQueryPeriod({ period: { relative: period }, timeZoneOffsetMinutes }, nowMs);
+    const startTime = range.startMs === undefined ? undefined : range.startMs / 1000;
     const endTime = Math.floor(nowMs / 1000);
 
     return queryUsage(credentials, {
@@ -283,8 +268,8 @@ export async function getUsageForPeriod(
  * Calculate total tokens and cost from usage data
  */
 export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?: number): {
-    totalTokens: number;
-    totalCost: number;
+    totalTokens: number | null;
+    totalCost: number | null;
     tokensByModel: Record<string, number>;
     costByModel: Record<string, number>;
     tokenBreakdown: Record<string, number>;
@@ -293,8 +278,8 @@ export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?:
     activeDays: number;
 } {
     const result = {
-        totalTokens: 0,
-        totalCost: 0,
+        totalTokens: usage.length === 0 ? 0 : null,
+        totalCost: usage.length === 0 ? 0 : null,
         tokensByModel: {} as Record<string, number>,
         costByModel: {} as Record<string, number>,
         tokenBreakdown: {} as Record<string, number>,
@@ -305,8 +290,8 @@ export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?:
     const activeDayKeys = new Set<string>();
     
     for (const dataPoint of usage) {
-        result.totalTokens += getRecordTotal(dataPoint.tokens);
-        result.totalCost += getRecordTotal(dataPoint.cost);
+        result.totalTokens = addUsageMeasurements(result.totalTokens, normalizeLegacyUsageTokens(dataPoint.tokens).total);
+        result.totalCost = addUsageMeasurements(result.totalCost, getRecordTotal(dataPoint.cost));
         result.reportCount += Number.isFinite(dataPoint.reportCount) ? dataPoint.reportCount : 0;
 
         const timestampMs = dataPoint.timestamp * 1000;

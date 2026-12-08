@@ -11,8 +11,8 @@ import {
 } from '@happier-dev/protocol/sessions';
 
 import { randomUUID } from '@/platform/randomUUID';
-import { apiSocket } from '@/sync/api/session/apiSocket';
-import { storage } from '@/sync/domains/state/storage';
+import { apiSocket, type SyncSocketState } from '@/sync/api/session/apiSocket';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import {
     getFocusedSessionAddress,
     subscribeSessionSurfaceVisibility,
@@ -25,7 +25,10 @@ import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from 
 import { sessionRpcWithPreferredSessionScope } from '@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSessionScope';
 
 import { applyCurrentSessionPresentationCommand } from './applyCurrentSessionPresentationCommand';
-import { PresentationNoticeHost } from './PresentationNoticeHost';
+import { desktopHostKind } from '@/utils/platform/desktopHost';
+import { observeDesktopAppWindowSurfaces, publishDesktopAppWindowSurface } from '@/desktop/window/appWindowSurface';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { useMountedClientActionMethods } from '@/components/appShell/runtime/mountedClientActionAddresses';
 import { publishPresentationNotice } from './presentationNotices';
 import {
     readSessionComposerPresentationTargetAtAddress,
@@ -60,6 +63,39 @@ type PresentationSyncBinding = Readonly<{
 
 export const CurrentSessionPresentationRuntime = React.memo(function CurrentSessionPresentationRuntime() {
     const clientIdRef = React.useRef<string>(randomUUID());
+    const scope = useStorage(state => state.profileScope);
+    const methods = useMountedClientActionMethods(scope?.serverId ?? null, scope?.accountId ?? null);
+
+    React.useEffect(() => {
+        if (desktopHostKind() !== 'tauri') return;
+        let previous: Parameters<typeof publishDesktopAppWindowSurface>[0] | undefined;
+        const publish = () => {
+            if (!scope) return;
+            const focused = getFocusedSessionAddress();
+            const next = { homeId: scope.serverId, accountId: scope.accountId,
+                sessionId: focused && areServerProfileIdentifiersEquivalent(focused.serverId, scope.serverId) ? focused.sessionId : null,
+                methods };
+            if (previous?.homeId === next.homeId && previous.accountId === next.accountId && previous.sessionId === next.sessionId) return;
+            previous = next;
+            fireAndForget(publishDesktopAppWindowSurface(next), { tag: 'appWindow.surface' });
+        };
+        publish();
+        const stopVisibility = subscribeSessionSurfaceVisibility(publish);
+        return stopVisibility;
+    }, [scope, methods]);
+
+    React.useEffect(() => {
+        if (desktopHostKind() !== 'tauri') return;
+        let disposed = false;
+        let stopObservation: (() => void) | undefined;
+        fireAndForget(observeDesktopAppWindowSurfaces().then(stop => {
+            if (disposed) stop(); else stopObservation = stop;
+        }), { tag: 'appWindow.focus' });
+        return () => {
+            disposed = true;
+            stopObservation?.();
+        };
+    }, []);
 
     React.useEffect(() => {
         const clientId = clientIdRef.current;
@@ -299,7 +335,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
         };
 
         syncAll();
-        let previousSocketStatus: 'disconnected' | 'connecting' | 'connected' | 'error' | null = null;
+        let previousSocketStatus: SyncSocketState['connectionStatus'] | null = null;
         const unsubscribeSocketStatus = apiSocket.onStatusChange((status) => {
             const previous = previousSocketStatus;
             previousSocketStatus = status;
@@ -311,7 +347,8 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
                 syncAll();
             }
         });
-        const unsubscribeStorage = storage.subscribe(syncAll);
+        const unsubscribeStorage = storage.subscribe(syncAll, { sessions: true, sessionListRowsByServerId: true,
+            sessionListIndexByServerId: true, profileScope: true });
         const unsubscribeVisibility = subscribeSessionSurfaceVisibility(syncAll);
         const unsubscribeComposer = subscribeSessionComposerPresentationTargets(syncAll);
         return () => {
@@ -328,5 +365,5 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
     // the daemon command stream above, mounted plugin UI's `notify` host method
     // (§3.4) and Board/Companion feedback; this component only keeps it mounted
     // app-globally.
-    return <PresentationNoticeHost />;
+    return null;
 });

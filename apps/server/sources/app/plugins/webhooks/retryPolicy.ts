@@ -1,3 +1,5 @@
+import { resolveEqualJitterRetryDelayMs } from "@/app/workers/retryBackoff";
+
 const BASE_RETRY_CAP_MS_V1 = 5_000;
 const MAX_RETRY_CAP_MS_V1 = 3 * 60 * 60 * 1_000;
 
@@ -9,14 +11,10 @@ export function resolvePluginWebhookRetryDelayMsV1(params: Readonly<{
     if (!Number.isSafeInteger(params.attempt) || params.attempt < 1 || params.attempt > 12) {
         throw new TypeError("Plugin webhook retry attempt must be an integer from 1 through 12");
     }
-    const random = (params.random ?? Math.random)();
-    if (!Number.isFinite(random) || random < 0 || random >= 1) {
-        throw new TypeError("Plugin webhook retry randomness must be in [0, 1)");
-    }
-    const capMs = Math.min(
-        MAX_RETRY_CAP_MS_V1,
-        BASE_RETRY_CAP_MS_V1 * (2 ** (params.attempt - 1)),
-    );
-    const floorMs = Math.ceil(capMs / 2);
-    return floorMs + Math.floor(random * (capMs - floorMs + 1));
+    return resolveEqualJitterRetryDelayMs({
+        attempt: params.attempt,
+        baseCapMs: BASE_RETRY_CAP_MS_V1,
+        maxCapMs: MAX_RETRY_CAP_MS_V1,
+        random: params.random,
+    });
 }

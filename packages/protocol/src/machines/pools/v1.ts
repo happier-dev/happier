@@ -1,7 +1,18 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import type { TeamErrorCodeV1 } from '../../teams/errors.js';
+import { z } from '../../zodRuntimePolicy.js';
+import { ResourceTeamShareScopeV1Schema } from '../../teams/resourceGrantAccessV1.js';
 import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectMemoryDemandV1Schema } from '../../workspaces/projectSetup/projectMemoryDemandV1.js';
+import { ManagedControllerV1Schema, ManagedControllerAccessV1Schema, ReusableRetentionV1Schema } from '../managed/managedMachineV1.js';
+import { ManagedRefusalCodeV1Schema } from '../managed/providerFactsV1.js';
+import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
+import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
+import {
+  PrivateLabelReadV1Schema,
+  PrivateLabelStoredV1Schema,
+  type PrivateLabelStoredV1,
+} from '../../crypto/privateLabelSchemaV1.js';
 
 /** Closed purpose model: automation and Boards remain own-Machine destinations. */
 export const MachineDestinationPurposeV1Schema = lazyZodSchema(() => z.enum([
@@ -13,18 +24,33 @@ export const MachinePoolPlacementPurposeV1Schema = lazyZodSchema(() => z.enum(['
 export type MachinePoolPlacementPurposeV1 = z.infer<typeof MachinePoolPlacementPurposeV1Schema>;
 
 /**
- * Personal Machine Pool wire model.
+ * Machine Pool wire model.
  *
- * A pool is a reusable named set of the Account's own persistent Machines on one Home. It confers
- * no Team, Session, Machine or credential authority: membership is a saved preference that later
- * exact dispatch still revalidates at its own canonical owners. Nothing here carries Account
- * ownership supplied by a caller — the authenticated Account is the owner — and no candidate list,
- * request key, score or selection result is part of the persisted definition.
+ * A pool is a reusable named set of its custodian's persistent Machines on one Home. It confers
+ * no Session, Machine or credential authority: sharing exposes metadata to its Team. Membership
+ * is a saved preference that later exact dispatch revalidates at its own canonical owners.
+ * Creation derives custody from the authenticated Account, never a caller-supplied owner field.
+ * No candidate list, request key, score or selection result is part of the persisted definition.
  */
 
 /** The stable pool identity. The authoring host mints it once and reuses it for retry. */
 export const MachinePoolIdV1Schema = lazyZodSchema(() => z.string().check(z.uuid()));
 export type MachinePoolIdV1 = z.infer<typeof MachinePoolIdV1Schema>;
+
+/** Sharing permits preset discovery; it never grants access to a controller Machine. */
+export const MachinePoolAudienceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('private') }),
+  z.strictObject({ kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) }),
+]));
+export type MachinePoolAudienceV1 = z.infer<typeof MachinePoolAudienceV1Schema>;
+
+/** The pool owner projects these permissions once; consumers do not infer them from audience. */
+export const MachinePoolAccessV1Schema = lazyZodSchema(() => z.strictObject({
+  canManage: z.boolean(),
+  canResolve: z.boolean(),
+  canViewMembers: z.boolean(),
+}));
+export type MachinePoolAccessV1 = z.infer<typeof MachinePoolAccessV1Schema>;
 
 /** Informational provenance retained after a pool has resolved to an exact Machine. */
 export const MachinePoolSelectionOriginV1Schema = lazyZodSchema(() => z.strictObject({
@@ -33,14 +59,25 @@ export const MachinePoolSelectionOriginV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type MachinePoolSelectionOriginV1 = z.infer<typeof MachinePoolSelectionOriginV1Schema>;
 
-/**
- * Trimmed nonempty display text. Duplicate names are permitted: identity is the pool ID, never the
- * name, so no case-folding policy or unique-name index approximates identity here.
- */
+/** Client-side plaintext validation before a private Pool label is sealed. */
 export const MachinePoolNameV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 
-/** Empty description text normalizes to null at the domain owner. */
+/** Client-side plaintext validation before an optional private Pool label is sealed. */
 export const MachinePoolDescriptionV1Schema = lazyZodSchema(() => z.string().check(z.trim()));
+
+/** Opaque label storage supplied to the server; no Pool label plaintext crosses this boundary. */
+export const MachinePoolPrivateLabelStoredV1Schema = PrivateLabelStoredV1Schema;
+export type MachinePoolPrivateLabelStoredV1 = PrivateLabelStoredV1;
+
+/**
+ * A recipient-only private-label projection. Invalid historical/foreign rows deliberately carry
+ * no content arm, so structural Pool routing remains available without reinterpreting old text.
+ */
+export const MachinePoolPrivateLabelProjectionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('available'), label: PrivateLabelReadV1Schema }),
+  z.strictObject({ kind: z.literal('unavailable') }),
+]));
+export type MachinePoolPrivateLabelProjectionV1 = z.infer<typeof MachinePoolPrivateLabelProjectionV1Schema>;
 
 /**
  * A nonnegative ordinal compared by numeric order. The editor serializes contiguous ordinals; the
@@ -95,7 +132,7 @@ export const MachinePoolMemberV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type MachinePoolMemberV1 = z.infer<typeof MachinePoolMemberV1Schema>;
 
-/** The saved definition plus its current member projection. */
+/** The locally opened definition a client renders after its recipient projection is decrypted. */
 export const MachinePoolSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   id: MachinePoolIdV1Schema,
   name: MachinePoolNameV1Schema,
@@ -103,9 +140,23 @@ export const MachinePoolSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   revision: z.number().check(z.int(), z.nonnegative()),
   createdAt: z.number().check(z.int(), z.nonnegative()),
   updatedAt: z.number().check(z.int(), z.nonnegative()),
+  audience: z.optional(MachinePoolAudienceV1Schema),
   members: z.array(MachinePoolMemberV1Schema),
 }));
 export type MachinePoolSummaryV1 = z.infer<typeof MachinePoolSummaryV1Schema>;
+
+/** The server wire definition: labels stay recipient-scoped until the client opens them. */
+export const MachinePoolPrivateSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  id: MachinePoolIdV1Schema,
+  name: MachinePoolPrivateLabelProjectionV1Schema,
+  description: z.nullable(MachinePoolPrivateLabelProjectionV1Schema),
+  revision: z.number().check(z.int(), z.nonnegative()),
+  createdAt: z.number().check(z.int(), z.nonnegative()),
+  updatedAt: z.number().check(z.int(), z.nonnegative()),
+  audience: z.optional(MachinePoolAudienceV1Schema),
+  members: z.array(MachinePoolMemberV1Schema),
+}));
+export type MachinePoolPrivateSummaryV1 = z.infer<typeof MachinePoolPrivateSummaryV1Schema>;
 
 /**
  * Reachability is an observation, not stored state. `connectedCount` counts enabled, current,
@@ -122,12 +173,51 @@ export const MachinePoolAvailabilityV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type MachinePoolAvailabilityV1 = z.infer<typeof MachinePoolAvailabilityV1Schema>;
 
-/** What a client renders: one definition and its separately observed availability. */
+/** What a client renders after opening Pool labels: one definition and its observed availability. */
 export const MachinePoolViewV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   pool: MachinePoolSummaryV1Schema,
   availability: MachinePoolAvailabilityV1Schema,
+  access: z.optional(MachinePoolAccessV1Schema),
 }));
 export type MachinePoolViewV1 = z.infer<typeof MachinePoolViewV1Schema>;
+
+/** The opaque server response, deliberately distinct from the client-rendered Pool view. */
+export const MachinePoolPrivateViewV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
+  pool: MachinePoolPrivateSummaryV1Schema,
+  availability: MachinePoolAvailabilityV1Schema,
+  access: z.optional(MachinePoolAccessV1Schema),
+}));
+export type MachinePoolPrivateViewV1 = z.infer<typeof MachinePoolPrivateViewV1Schema>;
+
+/**
+ * The placement executor needs only persistent membership and current reachability. Derive this
+ * from the private wire owner and strip labels so routing never reads, retains, or validates them.
+ */
+export const MachinePoolRoutingViewV1Schema = lazyZodSchema(() => z.object({
+  pool: z.object(z.pick(MachinePoolPrivateSummaryV1Schema, { id: true, members: true }).shape),
+  availability: MachinePoolAvailabilityV1Schema,
+}));
+export type MachinePoolRoutingViewV1 = z.infer<typeof MachinePoolRoutingViewV1Schema>;
+
+/**
+ * A resolved Pool carries only the Preset facts needed to bind its structural controller route.
+ * Preset content, provisioner selection, setup, and reviewed configuration remain in the
+ * admission/context carrier and never pass through this server-readable Pool projection.
+ */
+export const MachinePoolManagedPresetProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  preset: z.strictObject({
+    id: z.string().check(z.trim(), z.minLength(1)),
+    revision: z.number().check(z.int(), z.nonnegative()),
+    contentEncryptionMode: AccountEncryptionModeSchema,
+  }),
+  controller: ManagedControllerV1Schema,
+  controllerAccess: ManagedControllerAccessV1Schema,
+  retention: z.optional(ReusableRetentionV1Schema),
+  wakeOnAcceptedMessage: z.optional(z.boolean()),
+}));
+export type MachinePoolManagedPresetProjectionV1 = z.infer<typeof MachinePoolManagedPresetProjectionV1Schema>;
 
 /**
  * The Home-local selection result. `machineId` alone is returned; the caller binds its own captured
@@ -139,11 +229,14 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
     poolId: MachinePoolIdV1Schema,
     machineId: z.string().check(z.minLength(1)),
     priorityTier: MachinePoolPriorityTierV1Schema,
+    managedPreset: z.optional(MachinePoolManagedPresetProjectionV1Schema),
+    repositoryLocality: z.optional(z.enum(['matched', 'not_found', 'unavailable'])),
   }),
   z.strictObject({
     kind: z.literal('unavailable'),
     poolId: MachinePoolIdV1Schema,
-    reason: z.enum(['empty', 'no_available_machine', 'presence_unavailable', 'worker_status_unavailable']),
+    reason: z.enum(['empty', 'no_available_machine', 'presence_unavailable', 'worker_status_unavailable', 'managed_preset_unavailable']),
+    code: z.optional(ManagedRefusalCodeV1Schema),
   }),
 ]));
 export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResultV1Schema>;
@@ -156,7 +249,8 @@ export type MachinePoolResolveResultV1 = z.infer<typeof MachinePoolResolveResult
 export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion('code', [
   z.strictObject({ code: z.literal('invalid_request'), message: z.string().check(z.minLength(1)) }),
   z.strictObject({ code: z.literal('pool_not_found') }),
-  z.strictObject({ code: z.literal('pool_changed'), current: z.optional(MachinePoolViewV1Schema) }),
+  z.strictObject({ code: z.literal('team_seat_required') }),
+  z.strictObject({ code: z.literal('pool_changed'), current: z.optional(MachinePoolPrivateViewV1Schema) }),
   z.strictObject({
     code: z.literal('member_machine_not_eligible'),
     machineIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
@@ -164,18 +258,52 @@ export const MachinePoolErrorV1Schema = lazyZodSchema(() => z.discriminatedUnion
 ]));
 export type MachinePoolErrorV1 = z.infer<typeof MachinePoolErrorV1Schema>;
 
-export const MachinePoolListInputV1Schema = lazyZodSchema(() => z.strictObject({}));
+/** New-reference admission only; saved unavailable references retain their edit semantics. */
+export const MachinePoolMemberEligibilityV1Schema = lazyZodSchema(() => z.discriminatedUnion('eligible', [
+  z.strictObject({ machineId: z.string(), eligible: z.literal(true) }),
+  z.strictObject({
+    machineId: z.string(),
+    eligible: z.literal(false),
+    reason: z.enum(['not_owned_or_missing', 'temporary', 'revoked', 'replaced']),
+  }),
+]));
+export type MachinePoolMemberEligibilityV1 = z.infer<typeof MachinePoolMemberEligibilityV1Schema>;
+
+export const MachinePoolListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  sharedWithTeamId: z.optional(z.string().check(z.minLength(1))),
+  memberMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  projection: z.optional(z.literal('eligibility')),
+}));
 export type MachinePoolListInputV1 = z.infer<typeof MachinePoolListInputV1Schema>;
 
+/** A current member's Team authentication refusal can accompany their own Pool rows. */
+const machinePoolTeamUnavailableCodes = [
+  'team_authentication_required', 'team_authentication_unavailable',
+  'team_seat_required',
+] as const satisfies ReadonlyArray<TeamErrorCodeV1>;
 export const MachinePoolListOutputV1Schema = lazyZodSchema(() => z.strictObject({
-  pools: z.array(MachinePoolViewV1Schema),
+  pools: z.array(MachinePoolPrivateViewV1Schema),
+  memberEligibility: z.optional(z.array(MachinePoolMemberEligibilityV1Schema)),
+  teamUnavailable: z.optional(z.enum(machinePoolTeamUnavailableCodes)),
 }));
 export type MachinePoolListOutputV1 = z.infer<typeof MachinePoolListOutputV1Schema>;
+
+/** Client Action results use the same list contract after the label owner opens each Pool. */
+export const MachinePoolOpenedListOutputV1Schema = lazyZodSchema(() => z.extend(MachinePoolListOutputV1Schema, {
+  pools: z.array(MachinePoolViewV1Schema),
+}));
+export type MachinePoolOpenedListOutputV1 = z.infer<typeof MachinePoolOpenedListOutputV1Schema>;
 
 export const MachinePoolGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   poolId: MachinePoolIdV1Schema,
 }));
 export type MachinePoolGetInputV1 = z.infer<typeof MachinePoolGetInputV1Schema>;
+
+export const MachinePoolBrokerAssignmentConsequenceV1Schema = lazyZodSchema(() => z.strictObject({
+  assignmentCount: z.number().check(z.int(), z.positive()),
+  visibleTeamNames: z.array(z.string()),
+}));
+export type MachinePoolBrokerAssignmentConsequenceV1 = z.infer<typeof MachinePoolBrokerAssignmentConsequenceV1Schema>;
 
 /**
  * The authoring host supplies the pool ID so a lost response can be reconciled by replaying the
@@ -184,8 +312,9 @@ export type MachinePoolGetInputV1 = z.infer<typeof MachinePoolGetInputV1Schema>;
  */
 export const MachinePoolCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
   poolId: MachinePoolIdV1Schema,
-  name: MachinePoolNameV1Schema,
-  description: z.optional(z.nullable(MachinePoolDescriptionV1Schema)),
+  name: MachinePoolPrivateLabelStoredV1Schema,
+  description: z.optional(z.nullable(MachinePoolPrivateLabelStoredV1Schema)),
+  audience: z.optional(MachinePoolAudienceV1Schema),
   members: MachinePoolMembersInputV1Schema,
 }));
 export type MachinePoolCreateInputV1 = z.infer<typeof MachinePoolCreateInputV1Schema>;
@@ -194,23 +323,61 @@ export type MachinePoolCreateInputV1 = z.infer<typeof MachinePoolCreateInputV1Sc
 export const MachinePoolUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
   poolId: MachinePoolIdV1Schema,
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
-  name: MachinePoolNameV1Schema,
-  description: z.optional(z.nullable(MachinePoolDescriptionV1Schema)),
+  name: MachinePoolPrivateLabelStoredV1Schema,
+  description: z.optional(z.nullable(MachinePoolPrivateLabelStoredV1Schema)),
+  audience: z.optional(MachinePoolAudienceV1Schema),
   members: MachinePoolMembersInputV1Schema,
 }));
 export type MachinePoolUpdateInputV1 = z.infer<typeof MachinePoolUpdateInputV1Schema>;
 
+/**
+ * Authored Action intent. A name or description may be plain text, which the captured Account host
+ * seals for the Account mode and Pool audience before the strict HTTP write, or an already sealed label.
+ */
+const MachinePoolAuthoredLabelV1Schema = lazyZodSchema(() => z.union([MachinePoolPrivateLabelStoredV1Schema, MachinePoolDescriptionV1Schema]));
+export const MachinePoolCreateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachinePoolCreateInputV1Schema.shape,
+  name: z.union([MachinePoolPrivateLabelStoredV1Schema, MachinePoolNameV1Schema]),
+  description: z.optional(z.nullable(MachinePoolAuthoredLabelV1Schema)),
+}));
+export type MachinePoolCreateActionInputV1 = z.infer<typeof MachinePoolCreateActionInputV1Schema>;
+export const MachinePoolUpdateActionInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachinePoolUpdateInputV1Schema.shape,
+  name: z.union([MachinePoolPrivateLabelStoredV1Schema, MachinePoolNameV1Schema]),
+  description: z.optional(z.nullable(MachinePoolAuthoredLabelV1Schema)),
+}));
+export type MachinePoolUpdateActionInputV1 = z.infer<typeof MachinePoolUpdateActionInputV1Schema>;
+
 export const MachinePoolDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
   poolId: MachinePoolIdV1Schema,
   expectedRevision: z.number().check(z.int(), z.nonnegative()),
+  expectedBrokerReferencesWitness: z.optional(z.string().check(z.minLength(1))),
 }));
 export type MachinePoolDeleteInputV1 = z.infer<typeof MachinePoolDeleteInputV1Schema>;
+
+export const MachinePoolDeletePreparationInputV1Schema = lazyZodSchema(() => z.strictObject({
+  poolId: MachinePoolIdV1Schema,
+  prepareDelete: z.literal(true),
+}));
+export const MachinePoolDeleteWireInputV1Schema = lazyZodSchema(() => z.union([
+  MachinePoolDeleteInputV1Schema, MachinePoolDeletePreparationInputV1Schema,
+]));
+
+export const MachinePoolDeleteReviewV1Schema = lazyZodSchema(() => z.strictObject({
+  witness: z.string().check(z.minLength(1)),
+  teamCredentialBrokerAssignments: z.optional(MachinePoolBrokerAssignmentConsequenceV1Schema),
+}));
+export type MachinePoolDeleteReviewV1 = z.infer<typeof MachinePoolDeleteReviewV1Schema>;
 
 export const MachinePoolDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({
   poolId: MachinePoolIdV1Schema,
   deleted: z.literal(true),
 }));
 export type MachinePoolDeleteOutputV1 = z.infer<typeof MachinePoolDeleteOutputV1Schema>;
+
+export const MachinePoolDeleteWireOutputV1Schema = lazyZodSchema(() => z.union([
+  MachinePoolDeleteOutputV1Schema, MachinePoolDeleteReviewV1Schema,
+]));
 
 /**
  * `requestKey` is required: the caller's existing selection identity spreads independent requests
@@ -221,7 +388,16 @@ export const MachinePoolResolveInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
+    purpose: z.literal('managed-preset'),
+    preset: z.strictObject({ homeId: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)),
+      revision: z.number().check(z.int(), z.nonnegative()) }),
+    repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
+  }),
+  z.strictObject({
+    poolId: MachinePoolIdV1Schema,
+    requestKey: z.string().check(z.minLength(1)),
     purpose: z.optional(z.literal('session')),
+    repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
   }),
   z.strictObject({
     poolId: MachinePoolIdV1Schema,

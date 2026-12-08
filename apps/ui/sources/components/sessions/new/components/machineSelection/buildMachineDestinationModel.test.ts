@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createMachineFixture } from '@/dev/testkit';
-import { ProjectWorkerStatusResultV1Schema, type MachinePoolViewV1, type ProjectWorkerStatusResultV1 } from '@happier-dev/protocol';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { ProjectWorkerStatusResultV1Schema, type ProjectWorkerStatusResultV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
+import { type MachinePoolViewV1} from '@happier-dev/protocol/machines/pools/v1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 import {
@@ -24,7 +26,7 @@ function buildMachineDestinationModel(input: Parameters<typeof buildScopedMachin
 }
 
 function machine(id: string, overrides: Partial<Machine> = {}): Machine & { serverId: string; serverName: string } {
-    return {
+    const result = {
         ...createMachineFixture({ id }),
         active: true,
         activeAt: Date.now(),
@@ -32,6 +34,8 @@ function machine(id: string, overrides: Partial<Machine> = {}): Machine & { serv
         serverId: 'server-a',
         serverName: 'Server A',
     } as Machine & { serverId: string; serverName: string };
+    publishMachineActivityForTest([result]);
+    return result;
 }
 
 function group(overrides: Partial<Parameters<typeof buildMachineDestinationModel>[0]['groups'][number]> = {}) {
@@ -152,14 +156,22 @@ describe('buildMachineDestinationModel', () => {
             .toEqual({ eligible: false, reason: 'worker_refused', worker: refused });
     });
 
-    it.each(['workflow', 'trigger', 'background', 'boards'] as const)('keeps shared Machines visible but unclaimable for %s', (purpose) => {
-        const model = buildMachineDestinationModel({
-            purpose,
-            groups: [group()],
-            resolveMachinePlacementFacts: () => ({ ownership: 'shared' }),
-        });
-        expect(model.machineRowCount).toBe(1);
-        expect(model.soleSelectableDestination).toBeNull();
+    it.each(['finite', 'service-start'] as const)('offers copy setup without admitting an unrunnable %s worker', purpose => {
+        const worker = { eligible: false, candidate: null, load: { kind: 'unknown' }, explanation: 'worker_copy_missing',
+            workerCopy: { serverId: 'server-a', sourceWorkspaceRefId: 'source', sourceMachineId: 'source-machine',
+                targetMachineId: 'machine-1' } } satisfies ProjectWorkerStatusResultV1;
+        const facts = { ownership: 'owned', worker } as const;
+        expect(resolveMachineDestinationPurposeEligibility(purpose, facts, machine('machine-1')))
+            .toMatchObject({ eligible: false, reason: 'needs_copy', action: { kind: 'worker_copy_setup', workerCopy: worker.workerCopy } });
+        expect(buildMachineDestinationModel({ purpose, groups: [group()], resolveMachinePlacementFacts: () => facts })
+            .soleSelectableDestination).toBeNull();
+        expect(resolveMachineDestinationPurposeEligibility(purpose, facts, machine('machine-1', { active: false, activeAt: 0 })))
+            .not.toHaveProperty('action');
+        expect(resolveMachineDestinationPurposeEligibility(purpose, { ownership: 'owned', worker: {
+            eligible: false, candidate: null, load: { kind: 'unknown' }, explanation: 'forbidden',
+        } }, machine('machine-1'))).toEqual({ eligible: false, reason: 'worker_refused', worker: {
+            eligible: false, candidate: null, load: { kind: 'unknown' }, explanation: 'forbidden',
+        } });
     });
 
     it('does not infer finite capability or load from Session presence', () => {
@@ -177,19 +189,6 @@ describe('buildMachineDestinationModel', () => {
         }
     });
 
-    it.each(['workflow', 'trigger', 'background', 'boards'] as const)('keeps shared %s targets visible but unsupported', (purpose) => {
-        const shared = machine('shared', { isShared: true, access: {
-            custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
-            resourceMode: 'plain', accessState: 'ready',
-        } });
-        const model = buildMachineDestinationModel({ groups: [group({ machines: [shared] })], purpose });
-        expect(model.machineRowCount).toBe(1);
-        expect(resolveMachineDestinationPurposeEligibility(purpose, undefined, shared)).toEqual({
-            eligible: false, reason: 'shared_unsupported',
-        });
-        expect(model.soleSelectableDestination).toBeNull();
-    });
-
     it('keeps a ready shared permission visible but disabled until current content is hydrated', () => {
         const shared = machine('shared', { isShared: true, metadata: null, access: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready',
@@ -200,16 +199,16 @@ describe('buildMachineDestinationModel', () => {
         expect(model.soleSelectableDestination).toBeNull();
         expect(resolveMachineDestinationPurposeEligibility('session', undefined, shared)).toEqual({ eligible: false, reason: 'content_unavailable' });
     });
-    it('does not let worker admission widen an offline shared Machine into a selectable target', () => {
-        const shared = machine('shared', { active: false, activeAt: 0, isShared: true, access: {
+    it.each([false, true])('does not let worker admission select an offline Machine (shared=%s)', isShared => {
+        const candidate = machine('offline', { active: false, activeAt: 0, isShared, access: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
         } });
-        expect(resolveMachineDestinationPurposeEligibility('finite', {
-            ownership: 'shared', worker: eligibleWorker('shared'),
-        }, shared)).toEqual({ eligible: false, reason: 'machine_unavailable' });
+        expect(buildMachineDestinationModel({ purpose: 'finite', groups: [group({ machines: [candidate] })],
+            resolveMachinePlacementFacts: () => ({ ownership: isShared ? 'shared' : 'owned', worker: eligibleWorker(candidate.id) }),
+        }).soleSelectableDestination).toBeNull();
     });
 
-    it.each(['session', 'finite', 'service-start'] as const)('admits a ready shared exact target for %s', (purpose) => {
+    it.each(['session', 'finite', 'service-start', 'workflow', 'trigger', 'background', 'boards'] as const)('admits a ready shared exact target for %s', (purpose) => {
         const shared = machine('shared', { isShared: true, access: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
             resourceMode: 'plain', accessState: 'ready',
@@ -219,6 +218,31 @@ describe('buildMachineDestinationModel', () => {
             resolveMachinePlacementFacts: () => ({ ownership: 'shared', worker: eligibleWorker('shared') }),
         })
             .soleSelectableDestination?.machine).toBe(shared);
+    });
+
+    it.each(['asleep', 'starting'] as const)('admits a shared %s Session from its admitted wake fact', managedWake => {
+        const shared = machine('shared', { active: false, activeAt: 0, isShared: true, access: {
+            custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use',
+            resourceMode: 'plain', accessState: 'ready',
+        }, managedInputRuntime: { nativeReady: false, wakeState: managedWake, newSessionWake: { kind: 'available' } } });
+        const facts = { ownership: 'shared', managedWake } as const;
+        const eligibility = resolveMachineDestinationPurposeEligibility('session', facts, shared);
+        expect(eligibility).toEqual({ eligible: true, managedWake });
+        expect(describeMachineDestinationWorkerFacts(eligibility, undefined, 'session'))
+            .toBe(managedWake === 'asleep' ? t('managedWake.startsOnSend') : undefined);
+        expect(buildMachineDestinationModel({ purpose: 'session', groups: [group({ machines: [shared] })],
+            managedMachineProjection: { state: 'unavailable', rowCount: 0 },
+            resolveMachinePlacementFacts: () => facts }).soleSelectableDestination?.machine).toBe(shared);
+        const selectable = (candidate: Machine) => buildMachineDestinationModel({ purpose: 'session',
+            groups: [group({ machines: [candidate] })], managedMachineProjection: { state: 'unavailable', rowCount: 0 },
+            resolveMachinePlacementFacts: () => facts }).soleSelectableDestination;
+        expect(selectable({ ...shared, managedInputRuntime: undefined })).toBeNull();
+        for (const blocked of [
+            { ...shared, metadata: null },
+            { ...shared, access: { ...shared.access!, accessState: 'key_pending' as const } },
+            { ...shared, revokedAt: 1 },
+            { ...shared, replacedByMachineId: 'replacement' },
+        ]) expect(selectable(blocked)).toBeNull();
     });
 
     it.each(['key_pending', 'refused'] as const)('does not turn online shared %s into a usable destination', (accessState) => {
@@ -432,11 +456,11 @@ describe('describeMachineDestinationWorkerFacts', () => {
         }
     });
 
-    it('says an asleep worker starts for this run and a starting one is starting, never offline', () => {
+    it('explains what a Run will do with a wakeable worker without supplying its power word', () => {
         const wake = (managedWake: 'asleep' | 'starting') => describeMachineDestinationWorkerFacts(
-            resolveMachineDestinationPurposeEligibility('finite', { ownership: 'owned', managedWake }), { scriptName: 'test' }, 'finite', 'hz-build-2');
-        expect(wake('asleep')).toBe(`${t('managedPower.asleep')} · ${t('projectWorkers.wakeForRun')}`);
-        expect(wake('starting')).toBe(`${t('managedWake.starting', { machine: 'hz-build-2' })} · ${t('projectWorkers.runAfterWake')}`);
+            resolveMachineDestinationPurposeEligibility('finite', { ownership: 'owned', managedWake }));
+        expect(wake('asleep')).toBe(t('projectWorkers.wakeForRun'));
+        expect(wake('starting')).toBe(t('projectWorkers.runAfterWake'));
     });
 
     it('adds the last clean copy to an eligible worker only when that fact is known', () => {
@@ -464,16 +488,18 @@ describe('describeMachineDestinationWorkerFacts', () => {
         expect(describeMachineDestinationWorkerFacts(refused('not_accepting'))).toBe(t('projectWorkers.notAccepting'));
         expect(describeMachineDestinationWorkerFacts(refused('draining'))).toBe(t('projectWorkers.draining'));
         expect(describeMachineDestinationWorkerFacts(refused('forbidden'))).toBe(t('projectWorkers.accessRefused'));
+        expect(describeMachineDestinationWorkerFacts(refused('workspace_sync_paused'))).toBe(t('projectWorkers.syncPaused'));
+        expect(describeMachineDestinationWorkerFacts(refused('workspace_sync_conflicted'))).toBe(t('projectWorkers.syncConflicted'));
         expect(describeMachineDestinationWorkerFacts(refused('memory_insufficient'), subject))
-            .toBe(t('projectWorkers.tooSmall', { script: 'test', need: '8 GB' }));
+            .toBe(t('projectWorkers.tooSmall', { script: 'test', need: '8\u00A0GiB' }));
         const observedMemory = { totalBytes: 4 * 1024 ** 3, availableBytes: 1024 ** 3 };
-        const interpolation = { script: 'test', need: '8 GB', available: '4 GB' };
+        const interpolation = { script: 'test', need: '8\u00A0GiB', available: '4\u00A0GiB' };
         const tooSmall = describeMachineDestinationWorkerFacts(refused('memory_insufficient', observedMemory), subject);
         expect(tooSmall).toBe(t('projectWorkers.tooSmall', interpolation));
         // The numeric fact is the contract, not the translated wording. Comparing
         // only t(...) would miss a locale that also drops the available argument.
-        expect(tooSmall).toContain('4 GB');
-        expect(tooSmall).not.toContain('1 GB');
+        expect(tooSmall).toContain('4\u00A0GiB');
+        expect(tooSmall).not.toContain('1\u00A0GiB');
         expect(describeMachineDestinationWorkerFacts(refused('memory_unavailable'), subject))
             .toBe(t('projectWorkers.memoryUnavailable'));
         expect(describeMachineDestinationWorkerFacts(resolveMachineDestinationPurposeEligibility('finite', { ownership: 'owned' })))

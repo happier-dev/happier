@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import {
-    buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1, WorkBoardActionInputSchemasV1,
+    buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1,
     WorkBoardsV1Schema, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1, type WorkBoardWidgetPlacementV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/boards/workBoardV1';
+import { WorkBoardActionInputSchemasV1} from '@happier-dev/protocol/boards/actionsV1';
 import { widgetCandidateDefinitionV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -18,10 +19,14 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
+import { WidgetSetupPopover } from '@/components/widgets/add/WidgetSetupPopover';
 
 import { BoardByStatus } from './byStatus/BoardByStatus';
 import { BoardCanvas, type BoardCanvasWidget, type BoardCanvasWidgetRender } from './canvas/BoardCanvas';
 import { BoardWidgetCard } from './cards/BoardWidgetCard';
+import { BoardWidgetFilters } from './header/BoardWidgetFilters';
 import type { BoardCard } from './model/boardCards';
 import { BOARD_CANVAS_METRICS } from './model/boardCanvasGeometry';
 import { projectBoardMembership } from './model/boardMembership';
@@ -54,6 +59,9 @@ vi.mock('@legendapp/list/react-native', async original => (await import('@/dev/t
 // subscriptions, descriptor lookup and card admission all remain real.
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
+// The app entry loads the real Sync owner before visible Session cards demand content.
+await import('@/sync/syncEngine');
 
 const searchRuntime = { open: () => {}, buildCommands: () => [] };
 function Wrapper({ children }: React.PropsWithChildren) {
@@ -130,6 +138,62 @@ function flatStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('WorkBoard widgets', () => {
+    it('offers the Board filter value to a following widget input', async () => {
+        const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
+        const b = boardStore(boardWith([placed]));
+        await b.store.refresh();
+        const screen = await renderScreen(<BoardWidgetCard boardId="b1" placement={placed} scope={surface}
+            boardContext={{ branch: { kind: 'value', value: 'release' } }} descriptor={CHECKS} size={placed.size}
+            index={0} count={1} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:filtered" />, { wrapper: Wrapper });
+        const actions = (screen.tree.findAll(node => (node.props as { overflowTriggerTestID?: string }).overflowTriggerTestID === 'board-widget:filtered.menu')
+            .at(-1)?.props as { actions: ReadonlyArray<{ id: string; onPress: () => void }> }).actions;
+        await act(async () => { actions.find(action => action.id === 'editInputs')!.onPress(); });
+        const popover = screen.tree.findAll(node => node.type === WidgetSetupPopover).at(-1);
+        expect(popover).toBeDefined();
+        const setup = (popover!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
+        expect(setup.resolve(setup.initial)).toMatchObject({ status: 'ready', input: { branch: 'release' } });
+    });
+    it('saves a Board filter through the Board Action writer without rewriting its widget', async () => {
+        const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
+        const b = boardStore(boardWith([placed]));
+        await b.store.refresh();
+        const screen = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[CHECKS]}
+            dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
+        await screen.pressByTestIdAsync('board-filters:b1.edit');
+        const popover = screen.tree.findAll(node => node.type === WidgetSetupPopover).at(-1);
+        expect(popover).toBeDefined();
+        const setup = (popover!.props as React.ComponentProps<typeof WidgetSetupPopover>).setup();
+        await act(async () => { expect(await setup.submit({ bindings: { branch: { kind: 'value', value: 'release' } } })).toMatchObject({ ok: true }); });
+        await vi.waitFor(() => expect(b.board().context).toEqual({ branch: { kind: 'value', value: 'release' } }));
+        expect(b.board().widgets?.[0]?.instance.bindings).toEqual(placed.instance.bindings);
+    });
+    it.each(['canvas', 'status'] as const)('windows a data-sized widget body on the physical %s Board', async view => {
+        const placed = placement(copy('windowed'));
+        const board = boardWith([placed], { [keyOf(placed)]: { x: 0, y: 0 } });
+        const b = boardStore(board);
+        await b.store.refresh();
+        const widgets = canvasWidgets(board);
+        const renderWidget: BoardCanvasWidgetRender = () => <>{Array.from({ length: 400 }, (_, index) =>
+            <NearViewportWindow key={index} id={String(index)} testID={`shell:${index}`}
+                pinned={false} estimatedTop={index * 200} estimatedHeight={200}>
+                <View testID={`body:${index}`} />
+            </NearViewportWindow>)}</>;
+        const screen = await renderScreen(view === 'canvas'
+            ? <BoardCanvas cards={[]} widgets={widgets} renderWidget={renderWidget}
+                positionsByItemRef={board.positionsByItemRef} snap={false} binding={canvasBinding(b, [])} onOpen={() => {}} />
+            : <BoardByStatus cards={[]} widgets={widgets} renderWidget={renderWidget} onOpen={() => {}} stacked />);
+        try {
+            if (view === 'canvas') {
+                await act(async () => screen.findHostByTestId('board-canvas')!.props.onLayout({
+                    nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 420 } },
+                }));
+            }
+            expect(screen.findHostByTestId('body:0')).not.toBeNull();
+            expect(screen.findHostByTestId('shell:399')).not.toBeNull();
+            expect(screen.findHostByTestId('body:399')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
     it('defers a retained placement until the Board supplies its admitted runtime scope', async () => {
         const placed = placement(copy('remote'));
         const b = boardStore(boardWith([placed]));
@@ -230,13 +294,13 @@ describe('WorkBoard widgets', () => {
                         index={0} count={1} dispatch={b.store.queue.dispatch} active testID="board-widget:gone" />
                 </AppShellPluginUiProjectionValueProvider>, { wrapper: Wrapper });
             const loading = screen.findAll(node => node.props?.accessibilityLabel === t('common.loading')).length > 0;
-            const text = screen.getTextContent();
+            const title = screen.findAllByType(WidgetFrame)[0]!.props.title;
             await act(async () => { screen.tree.unmount(); });
-            return { loading, text };
+            return { loading, title };
         };
         const settled = await titleOf('current');
         expect(settled.loading).toBe(false);
-        expect(settled.text).toContain(t('boards.widgets.kind'));
+        expect(settled.title).toBe(t('sessionBoard.item.pluginUnavailable.title'));
         const pending = await titleOf('establishing');
         expect(pending.loading).toBe(true);
     });
@@ -339,6 +403,34 @@ describe('WorkBoard widgets', () => {
             && /^(board-by-status:column:|stub:)/.test(node.props.testID as string)).map(node => node.props.testID as string);
         const unique = order.filter((id, index) => order.indexOf(id) === index);
         expect(unique).toEqual(['board-by-status:column:widgets', 'stub:c2', 'stub:c1', 'board-by-status:column:working']);
+    });
+
+    it('keeps configured By status widget controls independent and its edited body mounted across work updates', async () => {
+        let mounts = 0;
+        const menu = vi.fn();
+        const onOpen = vi.fn();
+        function Notes() {
+            const [draft, setDraft] = React.useState('Initial note');
+            React.useEffect(() => { mounts += 1; }, []);
+            return <WidgetFrame testID="board-notes" frameStyle="card" placement="board" title="Notes" bodyHeight="content"
+                menu={<Pressable testID="board-notes-menu" onPress={menu}><Text>Configure</Text></Pressable>}
+                body={{ kind: 'content', children: <Pressable testID="board-notes-edit" onPress={() => setDraft('Edited note')}><Text>{draft}</Text></Pressable> }} />;
+        }
+        const board = boardWith([placement(copy('notes', NOTES))]);
+        const widgets = canvasWidgets(board);
+        const renderWidget: BoardCanvasWidgetRender = () => <Notes />;
+        const render = (title: string) => <BoardByStatus cards={[{ ...workCard(), title }]} widgets={widgets}
+            renderWidget={renderWidget} onOpen={onOpen} stacked />;
+        const screen = await renderScreen(render('Checkout'), { wrapper: Wrapper });
+        const control = screen.findHostByTestId('board-notes-edit');
+        await screen.pressByTestIdAsync('board-notes-edit');
+        await screen.pressByTestIdAsync('board-notes-menu');
+        await screen.update(render('Checkout updated'));
+        expect(screen.findHostByTestId('board-notes-edit')).toBe(control);
+        expect(screen.getTextContent()).toContain('Edited note');
+        expect(mounts).toBe(1);
+        expect(menu).toHaveBeenCalledOnce();
+        expect(onOpen).not.toHaveBeenCalled();
     });
 
     it.each(['rename', 'inputs', 'size', 'frame', 'order', 'position'] as const)(

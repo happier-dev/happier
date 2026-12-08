@@ -14,9 +14,8 @@
  * are summoned to code the acting user never saw.
  */
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { buildGitlabGraphqlUrl, requestGitlabJson } from '../http/gitlabClient.js';
-import { projectGitlabSourceFailure } from '../sourceFailure.js';
 import {
   GitlabMergeRequestMarkReadyInputV1Schema,
   type GitlabMergeRequestMarkReadyResultV1,
@@ -29,6 +28,7 @@ import {
   confirmGitlabItemMutation,
   gitlabWriteAnswerLost,
   preflightGitlabItemMutation,
+  settleGitlabWriteRefusal,
   GITLAB_MUTATION_INPUT_INVALID_FAILURE,
 } from './preflight.js';
 
@@ -45,7 +45,7 @@ const SET_DRAFT_DOCUMENT = `mutation HappierMergeRequestSetDraft($projectPath: I
 
 export async function markGitlabMergeRequestReady(
   input: unknown,
-  context: PluginInvocationContext,
+  context: PluginAccountActionContext,
 ): Promise<GitlabMergeRequestMarkReadyResultV1> {
   const parsed = GitlabMergeRequestMarkReadyInputV1Schema.safeParse(input);
   if (!parsed.success) {
@@ -92,7 +92,7 @@ export async function markGitlabMergeRequestReady(
   });
   if (write.kind === 'failed') {
     if (!gitlabWriteAnswerLost(write)) {
-      return { kind: 'unavailable', failure: projectGitlabSourceFailure(write.failure) };
+      return settleGitlabWriteRefusal(write);
     }
     // The mutation left this process and no answer came back, so the draft may
     // already have cleared and its reviewer notifications may already have gone

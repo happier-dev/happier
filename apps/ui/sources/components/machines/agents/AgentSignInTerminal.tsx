@@ -2,15 +2,17 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { machineAgentSignInTerminalKey } from '@happier-dev/protocol/daemon/agentSignIn';
 
+import { readAgentSignInDeviceCode } from '@/agents/catalog/localAuth/agentLocalAuthCatalog';
 import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
 import type { EmbeddedTerminalRendererHandle } from '@/components/terminal/embedded/embeddedTerminalRendererHandle';
 import { useMachineTerminalSession } from '@/hooks/machine/useMachineTerminalSession';
 import { useMachine } from '@/sync/domains/state/storage';
+import { useMachineField } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { describeMachineSignInScope, reviewMachineSignInLaunch } from '@/components/machines/setup/machineSignInScope';
 
 import { AgentSignInTerminalView } from './AgentSignInTerminalView';
 import { MachineAgentMark } from './MachineAgentMark';
@@ -31,11 +33,24 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
     onTerminalExit?: () => void;
 }>) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId };
-    const signIn = useAgentSignIn(target);
+    const hostUser = useMachineField(props.machineId, 'metadata', 'username', { serverId: props.serverId });
+    // Restarting here prepares a new launch: a shared OS user is confirmed again before it starts.
+    const reviewNativeSignInLaunch = React.useMemo(() => reviewMachineSignInLaunch({ tool: props.agentTitle,
+        account: props.agentTitle, machine: props.machineName, hostUser }), [hostUser, props.agentTitle, props.machineName]);
+    const signIn = useAgentSignIn(target, { reviewNativeSignInLaunch });
     const machine = useMachine(props.machineId);
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
     const terminalRef = React.useRef<EmbeddedTerminalRendererHandle | null>(null);
     const notifiedExitTerminalRef = React.useRef<string | null>(null);
+    const [deviceCode, setDeviceCode] = React.useState<{ terminalId: string; code: string } | null>(null);
+    const recognizedTerminal = React.useRef<string | null>(null);
+    const onAttachedOutput = React.useCallback((terminalId: string, preview: string) => {
+        if (recognizedTerminal.current === terminalId) return;
+        const code = readAgentSignInDeviceCode(props.agentId, preview);
+        if (!code) return;
+        recognizedTerminal.current = terminalId;
+        setDeviceCode({ terminalId, code });
+    }, [props.agentId]);
     const terminalKey = signIn.terminalKey ?? agentSignInTerminalKey(props.machineId, props.agentId);
     const launch = React.useMemo(() => ({ kind: 'agent_login' as const, agentId: props.agentId }), [props.agentId]);
     const controller = useMachineTerminalSession({
@@ -47,6 +62,7 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
         machineRpcTargetAvailable: true,
         terminalKey,
         attachedTerminalId: signIn.terminalId,
+        onAttachedOutput,
         terminalRef,
         closeOnUnmount: false,
     });
@@ -91,10 +107,18 @@ export const AgentSignInTerminal = React.memo(function AgentSignInTerminal(props
             machineName={props.machineName}
             session={signIn}
             accountLabel={signIn.accountLabel}
+            sharedUserWarning={describeMachineSignInScope({ scope: signIn.signInScope, account: props.agentTitle, hostUser })}
+            deviceCode={signIn.phase === 'waiting' && deviceCode?.terminalId === signIn.terminalId ? deviceCode.code : null}
             terminal={terminal}
             handlers={{
-                onOpenUrl: (url) => { fireAndForget(openExternalUrl(url), { tag: 'AgentSignInTerminal.openUrl' }); },
+                onOpenUrl: () => {
+                    const opening = signIn.openTerminalUrl();
+                    if (opening) fireAndForget(opening, { tag: 'AgentSignInTerminal.openUrl' });
+                },
                 onCheckAgain: () => { fireAndForget(signIn.checkAgain(), { tag: 'AgentSignInTerminal.checkAgain' }); },
+                onCopyDeviceCode: () => {
+                    if (deviceCode) fireAndForget(signIn.copyTerminalDeviceCode(deviceCode.terminalId, deviceCode.code), { tag: 'AgentSignInTerminal.copyDeviceCode', logError: false });
+                },
                 onClose: close,
                 ...(props.onStartSession ? { onStartSession: props.onStartSession } : {}),
             }}

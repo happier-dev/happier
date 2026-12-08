@@ -1,0 +1,68 @@
+import { readDeploymentActivityPageV1 } from '@happier-dev/deployments';
+import { DeploymentReceiptHistoryV1Schema } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentActivityQueryV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { listActionOperations } from '@/sync/ops/actionOperations';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { createDeploymentReadTransport } from './deploymentReadTransport';
+
+/** One finite history read for Services, Project and Machine; presentation owns its existing push demand.
+ * machineIds is the mounted host's authenticated Machine inventory, never another discovery registry. */
+export async function readDeploymentActivityPage(lifetime: ServerAccountScopeLifetime,
+    query: DeploymentActivityQueryV1, machineIds: readonly string[], options: Readonly<{ signal?: AbortSignal }>) {
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    if (options.signal?.aborted) cancel();
+    const retirement = lifetime.onRetire(cancel);
+    const readOptions = { signal: controller.signal };
+    const transport = createDeploymentReadTransport(lifetime);
+    const scope = { ...lifetime.scope, projectSourceId: query.projectSourceId };
+    const unwrap = <T>(result: { ok: true; value: T } | { ok: false; failure: { code: string } }): T => {
+        if (!result.ok) throw Object.assign(new Error(result.failure.code), { code: result.failure.code });
+        return result.value;
+    };
+    try {
+        if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+        const page = await readDeploymentActivityPageV1({ scope, query, machineIds, signal: controller.signal, owners: {
+            async listEnvironments(cursor) {
+                return unwrap(await transport.listEnvironmentHeaders(scope,
+                    { cursor, ...(query.environmentId ? { environmentIds: [query.environmentId] } : {}) }, readOptions));
+            },
+            async listReceipts(environmentId, cursor, filters) {
+                return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(scope, environmentId,
+                    { cursor, ...filters }, readOptions)));
+            },
+            async listReceiptHeadersBatch(environmentIds, filters) {
+                return unwrap(await transport.listReceiptHeadersBatch(scope,
+                    { environmentIds: [...environmentIds], ...filters }, readOptions));
+            },
+            async openReceipts(receipts) {
+                return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.openReceiptHeaders(scope, receipts, readOptions)));
+            },
+            async listOperations(machineId, cursor, filters) {
+                const machine = resolveServerScopedMachine(storage.getState(), lifetime.scope.serverId, machineId);
+                // Operations live on the daemon. Keep unavailable history explicit without
+                // sending a request that the known-offline Machine cannot answer.
+                if (machine && resolveMachineReachability(lifetime.scope, machine) === 'unreachable') {
+                    throw Object.assign(new Error('machine_rpc_unavailable'), { code: 'machine_rpc_unavailable' });
+                }
+                return listActionOperations({ ...lifetime.scope, machineId, request: { cursor, ...filters },
+                    requireCurrentDomainFacts: true, signal: controller.signal });
+            },
+        } });
+        controller.signal.throwIfAborted();
+        if (!lifetime.isCurrent()) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+        // Activity and Details consume the same projection, including a cold history read
+        // whose requester operation never arrived through the custodian's push stream.
+        actionOperationStore.mergeSnapshots({ serverId: lifetime.scope.serverId,
+            snapshots: page.items.flatMap(item => item.kind === 'operation' ? [item.operation] : []) });
+        return page;
+    } finally {
+        retirement.dispose();
+        options.signal?.removeEventListener('abort', cancel);
+    }
+}

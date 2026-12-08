@@ -1,26 +1,36 @@
-import { isValidElement, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, isValidElement, useContext, useRef, useState, type ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
-import { HappierBodyEdgeContext, useHappierColumnEdgePx } from '../layout/columnEdge.js';
-import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
+import { HappierBodyEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
+import { HAPPIER_COLLECTION_LIST_METRICS, useHappierCollectionListRow } from '../collection/CollectionList.js';
 import { HappierText } from '../text/Text.js';
+import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 import { HAPPIER_BALANCED_TEXT_WRAP } from '../text/balancedTextWrap.js';
 import type { HappierTone } from '../semantics.js';
-import { HappierPressable } from '../interaction/Pressable.js';
 import { HAPPIER_MENU_ROW_METRICS } from '../interaction/Menu.js';
-import { happierDiscretePressStyle, happierPressTransitionStyle } from '../interaction/pressFeedback.js';
-import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import { HappierDisclosureToggle, type HappierDisclosureToggleProps } from '../collection/DisclosureToggle.js';
+import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 export type HappierSurfaceStateKind = 'empty' | 'loading' | 'success' | 'error' | 'warning' | 'unavailable' | 'denied';
 
-/** Failure kind and layout select one semantic glyph, resolved by the icon adapter. */
-export function resolveHappierStateFailureGlyph(kind: HappierSurfaceStateKind, line = false) {
-  if (kind === 'error') return line ? 'warning' as const : 'failure' as const;
+/** A failure kind selects one semantic glyph, in a card and a line alike, resolved by the icon adapter. */
+export function resolveHappierStateFailureGlyph(kind: HappierSurfaceStateKind) {
+  if (kind === 'error') return 'failure' as const;
   if (kind === 'unavailable') return 'unavailable' as const;
   if (kind === 'denied') return 'denied' as const;
   return undefined;
+}
+
+/**
+ * The one tint of a state line's glyph: rose for a failure and amber for a warning (DESIGN: amber needs you, rose
+ * failed); everything else is muted. A card keeps its glyph calm; its words carry the trouble.
+ */
+export function resolveHappierStateLineGlyphTone(kind: HappierSurfaceStateKind): HappierTone {
+  if (kind === 'error') return 'danger';
+  if (kind === 'warning') return 'warning';
+  return 'muted';
 }
 
 /** Static cards stay quiet; the lifecycle caller owns the urgency of a transition. */
@@ -33,32 +43,64 @@ export function resolveHappierStateAnnouncement(semantics?: 'status' | 'alert') 
   };
 }
 
+/**
+ * How the container around a sized state is sized: `fill` (a pane or page, the default) has room to spare, so the
+ * state sits a little above its centre (`liftPx`); `content` (a popover or window that shrink-wraps the state) has
+ * none, so the lift would only read as slack below it. The container declares it; the frame decides the lift.
+ */
+export const HappierSurfaceStateFit = createContext<'fill' | 'content'>('fill');
+/** Inside a `start` frame the frame owns the state's vertical room; the tile draws none of its own (page variant). */
+const HappierSurfaceStateStartFrame = createContext(false);
+
 /** The container owns placement; adapters supply themed content, never a second frame. */
 export function HappierSurfaceStateFrame(props: Readonly<{
   size?: HappierStateSize;
+  /**
+   * `start`: under a page's own header and tabs the state stands where the first section would be (the page
+   * variant, `HAPPIER_EMPTY_STATE_FRAME.page`), never floated in the middle of a tall page. Default `center`.
+   */
+  placement?: 'center' | 'start';
   testID?: string;
   accessibilitySemantics?: 'status' | 'alert';
   children: ReactNode;
 }>) {
   const metrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
+  const lift = useContext(HappierSurfaceStateFit) === 'content' ? 0 : metrics?.liftPx ?? 0;
+  const start = props.placement === 'start';
+  const horizontalPadding = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
   return (
-    <View testID={props.testID} {...resolveHappierStateAnnouncement(props.accessibilitySemantics)} style={metrics
-      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, paddingTop: 24, paddingBottom: 24 + metrics.liftPx }
+    <View testID={props.testID} {...resolveHappierStateAnnouncement(props.accessibilitySemantics)} style={start
+      ? { flex: 1, alignItems: 'center', justifyContent: 'flex-start', paddingHorizontal: horizontalPadding,
+          paddingTop: HAPPIER_EMPTY_STATE_FRAME.page.paddingTop, paddingBottom: HAPPIER_EMPTY_STATE_FRAME.page.paddingBottom }
+      : metrics
+      ? { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: horizontalPadding, paddingTop: 24, paddingBottom: 24 + lift }
       : { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      <HappierSurfaceStateStartFrame.Provider value={start}>
       <View testID={props.testID ? `${props.testID}-card` : undefined} style={metrics
-        ? { width: '100%', alignItems: 'center', maxWidth: metrics.measurePx }
-        : { maxWidth: 560, alignSelf: 'center', padding: 24 }}>
+        ? { width: '100%', alignItems: 'center', maxWidth: start ? undefined : metrics.measurePx }
+        // Unsized, the card still takes its frame's width up to the measure: a centred card with no width
+        // shrink-wraps, and on iOS its words then lay out at their natural width past the screen's edges.
+        : { width: '100%', maxWidth: start ? undefined : 560, alignSelf: 'center', padding: start ? 0 : 24 }}>
         {props.children}
       </View>
+      </HappierSurfaceStateStartFrame.Provider>
     </View>
   );
 }
 
 /**
- * The room a line's sentence asks for before its recovery moves under it: enough for a short cause on
- * one or two lines, so a Small widget card keeps "Couldn't read this machine · Retry" one block.
+ * The room a freshness line's words ask for before its recoveries move under them: enough for a short
+ * reason on one or two lines.
  */
 const LINE_TEXT_BASIS_PX = 180;
+/**
+ * The room a state line's sentence keeps beside its recoveries. On a phone a lone "Retry" still fits beside a
+ * readable sentence, also in a section's sheet with its glyph column (DESIGN-ACCEPT-4 M2: 260 put it beneath there),
+ * while a pair ("Retry · Details") would squeeze it to three lines, so the pair moves beneath,
+ * on the sentence's edge (phones recompose: only a short value stays right of its words). A menu's line keeps the
+ * shorter room: its rows are narrow by design and its recovery stays on the row.
+ */
+const STATE_LINE_TEXT_BASIS_PX = 220;
 
 /**
  * The one in-list state line (lab 0 "N"): one compact sentence, glyph and inline recovery; diagnostic
@@ -71,12 +113,27 @@ export function HappierStateLine(props: Readonly<{
   icon?: ReactNode;
   children: ReactNode;
   action?: ReactNode;
+  /** Opened detail of the line (a failure's code), on the next line at the sentence's edge. */
+  below?: ReactNode;
+  /**
+   * `trailing` (default): the recovery on the line's end, the sentence wrapping beside it. `below`: a failure
+   * that carries Details is a small block, so its actions form one row under the sentence, on its edge
+   * (owner 11-08), and the opened code follows them. `after`: the way forward follows its sentence, on the
+   * same line while both fit and beneath the words when the sentence needs the row, never at the far end of a
+   * wide column (WAVE-ACCEPT-1117C: "Show all kinds" floated ~460 px from its sentence). `end`: a door-width notice's
+   * one round recovery (first-open notices): flush on the line's far end and centred on the whole text block, never
+   * moved beneath it, so a title and its second line read beside one button.
+   */
+  actionPlacement?: 'trailing' | 'below' | 'after' | 'end';
+  /** The sentence's line height, so the glyph centres on its first line; absent, the line text's. */
+  textLineHeightPx?: number;
   accessibilitySemantics?: 'status' | 'alert';
   /**
    * `menu`: the line sits among a transient menu's rows, so it takes the menu row's height, inset and
-   * glyph column, and its sentence starts on the options' label edge.
+   * glyph column, and its sentence starts on the options' label edge. `catalog`: it sits among described
+   * catalog records (an Add dialog's list), so its glyph takes their mark column and the sentence their titles' edge.
    */
-  density?: 'menu';
+  density?: 'menu' | 'catalog';
 }>) {
   const metrics = HAPPIER_STATE_LINE_METRICS;
   const menu = props.density === 'menu';
@@ -88,72 +145,123 @@ export function HappierStateLine(props: Readonly<{
   const columnEdgePx = useHappierColumnEdgePx();
   // In a body that draws its own content edge (a widget body) the line stands on that edge.
   const onBodyEdge = useContext(HappierBodyEdgeContext);
+  // Among a collection list's rows the line takes their glyph box and inset. Anywhere else with no row edge of its
+  // own (loose on a page, beside the page's titles) there are no rows to align with: it stands on the page's text
+  // edge, its glyph on that edge (OWNER-UI-1115B A2).
+  const inCollectionList = useHappierCollectionListRow();
+  const loosePage = !menu && props.density !== 'catalog' && !onBodyEdge && !pageSection && !inCollectionList;
   // The glyph sits in the leading column of the rows around it, so the sentence starts on their titles'
-  // edge: a menu's icon box, a page section's leading column, or a collection row's glyph box.
+  // edge: a menu's icon box, a page section's leading column, or a collection row's glyph box. A body that
+  // draws its own edge has no glyph column, so there the glyph itself stands on that edge.
   const glyphColumn = menu
     ? { boxPx: HAPPIER_MENU_ROW_METRICS.iconBoxSizePx, gapPx: HAPPIER_MENU_ROW_METRICS.iconMarginRightPx }
+    : props.density === 'catalog'
+      ? { boxPx: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox, gapPx: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap }
+    : onBodyEdge || loosePage
+      ? { boxPx: metrics.glyphPx, gapPx: metrics.gapPx }
     : pageSection
       ? { boxPx: HAPPIER_PAGE_METRICS.rowLeadingColumnPx, gapPx: HAPPIER_PAGE_METRICS.rowLeadingGapPx }
       : { boxPx: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, gapPx: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap };
+  const sentenceEdgePx = props.icon ? glyphColumn.boxPx + glyphColumn.gapPx : 0;
+  const actionsBelow = props.actionPlacement === 'below';
+  const actionsAfter = props.actionPlacement === 'after' && props.action != null;
+  const actionsEnd = props.actionPlacement === 'end' && props.action != null;
   return (
     <View testID={props.testID} {...resolveHappierStateAnnouncement(props.accessibilitySemantics)} style={{
       minHeight: menu ? HAPPIER_MENU_ROW_METRICS.minHeightPx : metrics.minHeightPx,
+      // A menu row stands inset in its list and then pads its content, so a line among them sits on that same edge.
       paddingHorizontal: menu
         ? HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx
         : onBodyEdge
           ? 0
           : pageSection?.rowInsetPx
-          ?? (columnEdgePx > 0 ? Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx) : metrics.paddingHorizontalPx),
+          ?? (columnEdgePx > 0 || loosePage ? Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx) : metrics.paddingHorizontalPx),
       paddingVertical: metrics.paddingVerticalPx,
       // One line that wraps its sentence, never its parts: the glyph and the recovery stay beside the
       // text in a narrow column instead of stacking above and below it.
       flexDirection: 'row',
-      // A sentence that needs more than the room beside its glyph puts the recovery under it, instead of
-      // wrapping the sentence to four lines in a column left by the recovery.
-      flexWrap: 'wrap',
+      // The recovery stays on the line's trailing edge and the sentence wraps beside it (owner 11-06: Retry
+      // belongs on the right of its error). Only a column too narrow for a readable sentence beside it puts
+      // the recovery under the words.
+      flexWrap: actionsEnd ? 'nowrap' : 'wrap',
       alignItems: 'center',
       gap: metrics.gapPx,
     }}>
-      {/* The glyph and its sentence wrap as one unit, so a narrow column never leaves the glyph alone above the text. */}
+      {/* The glyph and its sentence wrap as one unit, so a narrow column never leaves the glyph alone above the text.
+          The glyph stands on the sentence's first line, never centred on a wrapped paragraph. */}
       <View style={{
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: glyphColumn.gapPx,
         flexShrink: 1,
         minWidth: 0,
-        ...(props.action ? { flexGrow: 1, flexBasis: LINE_TEXT_BASIS_PX } : {}),
+        // The sentence takes the room the recovery leaves and wraps there; it moves the recovery beneath only
+        // when that room is narrower than a readable sentence.
+        ...(props.action && !actionsAfter ? actionsBelow ? { flexBasis: '100%' } : actionsEnd ? { flexGrow: 1, flexBasis: 0 }
+          : { flexGrow: 1, flexBasis: menu ? LINE_TEXT_BASIS_PX : STATE_LINE_TEXT_BASIS_PX } : {}),
       }}>
-        {props.icon ? <View style={{ flexShrink: 0, width: glyphColumn.boxPx, alignItems: 'center' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{props.icon}</View> : null}
-        <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>
+        {props.icon ? <View style={{ flexShrink: 0, width: glyphColumn.boxPx, height: props.textLineHeightPx ?? metrics.text.lineHeight, alignItems: 'center', justifyContent: 'center' }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{props.icon}</View> : null}
+        {actionsAfter ? (
+          // The words and their way forward wrap as one run: side by side while they fit, the action beneath on the
+          // sentence's edge once the sentence takes the row.
+          <View style={{ flexShrink: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: metrics.gapPx }}>
+            <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>
+            {/* One text line tall, so the run stays on the sentence's first line and the glyph stays centred on it. */}
+            <View style={{ flexShrink: 0, height: props.textLineHeightPx ?? metrics.text.lineHeight, justifyContent: 'center' }}>{props.action}</View>
+          </View>
+        ) : <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>}
       </View>
-      {props.action ? <View style={{ flexShrink: 0, marginLeft: 'auto' }}>{props.action}</View> : null}
+      {/* Beside the sentence the growing sentence leaves it at the line's end; moved beneath, it starts on the
+          sentence's edge, under the words it recovers, rather than alone at the far end of its own row. */}
+      {/* On the trailing edge the recovery stands on the sentence's first line, like the glyph, never centred on a
+          wrapped paragraph (LABPARITY-ACCEPT-B-1118 fix 11): a box one text line tall centres it there. */}
+      {actionsEnd ? <View style={{ flexShrink: 0, alignSelf: 'center' }}>{props.action}</View> : null}
+      {props.action && !actionsAfter && !actionsEnd ? <View style={actionsBelow ? { flexBasis: '100%', paddingLeft: sentenceEdgePx } : {
+        flexShrink: 0, marginLeft: sentenceEdgePx, alignSelf: 'flex-start',
+        height: props.textLineHeightPx ?? metrics.text.lineHeight, justifyContent: 'center',
+      }}>{props.action}</View> : null}
+      {props.below ? <View style={{ flexBasis: '100%', paddingLeft: sentenceEdgePx }}>{props.below}</View> : null}
     </View>
   );
 }
 
-/** Disclosure lifetime and keyboard semantics are shared; text and glyphs remain host bindings. */
+/**
+ * A state's diagnostic, folded behind the shared in-place disclosure ("› Details"). The open bit is local; the code
+ * appears in place. The caret, label text and code are host bindings; the toggle is {@link HappierDisclosureToggle}.
+ */
 export function HappierStateDetails(props: Readonly<{
   testID?: string;
   markerTestID?: string;
   label: string;
   details: string;
-  renderToggle?: (open: boolean) => ReactNode;
+  /** The compact caret for the open state (the host's caret, or the drawn chevron without a host). */
+  renderCaret: (open: boolean) => ReactNode;
+  /** The label in the host's meta text; absent, the environment's. */
+  renderLabel?: (label: string) => ReactNode;
+  focusColor?: string;
   renderDetails?: (details: string) => ReactNode;
+  /** Bind the existing disclosure intent without moving its open state into the adapter. */
+  renderToggle?: (props: HappierDisclosureToggleProps) => ReactNode;
   /** `start` for a state that stands on a left edge (an inline state): the disclosure joins that edge. */
   align?: 'start' | 'center';
 }>) {
   const start = props.align === 'start';
   const [open, setOpen] = useState(false);
-  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? true;
+  const toggleProps: HappierDisclosureToggleProps = {
+    testID: props.testID ? `${props.testID}-details-toggle` : undefined,
+    label: props.label,
+    open,
+    onPress: () => setOpen(value => !value),
+    caret: props.renderCaret(open),
+    renderLabel: props.renderLabel,
+    focusColor: props.focusColor,
+    align: start ? 'start' : 'center',
+    // The action above owns the gap: the toggle's hit area never reaches back into it.
+    hitReach: { top: 0 },
+  };
   return (
   <View testID={props.markerTestID} style={{ alignItems: start ? 'flex-start' : 'center', marginTop: start ? 4 : 12, gap: 6 }}>
-    <HappierPressable testID={props.testID ? `${props.testID}-details-toggle` : undefined} accessibilityRole="button" accessibilityLabel={props.label} expanded={open} hitSlop={8} onPress={() => setOpen((value) => !value)} style={(state) => [
-      { minHeight: 32, paddingHorizontal: start ? 0 : 8, paddingVertical: 4, flexDirection: 'row', alignItems: 'center', gap: 4 },
-      happierDiscretePressStyle(state.pressed, reducedMotion),
-      happierPressTransitionStyle(state.pressed, ['transform', 'opacity'], reducedMotion),
-    ]}>
-      {props.renderToggle?.(open) ?? <HappierText accessible={false} variant="micro" tone="secondary">{props.label}</HappierText>}
-    </HappierPressable>
+    {props.renderToggle ? props.renderToggle(toggleProps) : <HappierDisclosureToggle {...toggleProps} />}
     {open ? props.renderDetails?.(props.details) ?? <HappierText testID={props.testID ? `${props.testID}-details-code` : undefined} variant="code" tone="secondary" selectable style={{ textAlign: 'center' }}>{props.details}</HappierText> : null}
   </View>
   );
@@ -175,35 +283,53 @@ export function HappierFreshnessLine(props: Readonly<{
   /**
    * `line` (default): the strip under a surface's header. `chip`: the same facts as one inline status at a
    * header's or tab bar's end ("● Live", "As of 10:42 · Retry"), sized to its words, with no strip.
+   * `inline`: a page header's facts line, as tall as its words; the recovery follows the sentence and wraps with it.
    */
-  presentation?: 'line' | 'chip';
+  presentation?: 'line' | 'chip' | 'inline';
   /** Chip only: a quiet clause before the glyph ("Sampled only while you're looking"). */
   lead?: ReactNode;
 }>) {
   const metrics = HAPPIER_FRESHNESS_LINE_METRICS;
+  const paintColor = useHappierMaterialColorResolver();
   const chip = props.presentation === 'chip';
-  const plain = chip || props.onSheet === true;
+  const inline = props.presentation === 'inline';
+  const plain = chip || inline || props.onSheet === true;
+  const pageSection = useHappierPageSection();
   return (
     <View testID={props.testID} accessibilityRole="text" accessibilityLiveRegion="polite" role="status" aria-live="polite" aria-busy={props.busy || undefined} style={{
+      // The line is a quiet box among the list's boxes (owner 2026-11-11, phone 01): on the rows' inset in a page
+      // section, else on the list's box edge (its search field's), a header gap clear of its neighbours; never a
+      // full-bleed band with hard edges.
+      ...(plain ? null : {
+        marginHorizontal: pageSection ? pageSection.rowInsetPx : HAPPIER_COLLECTION_LIST_METRICS.toolsInset,
+        marginVertical: HAPPIER_COLLECTION_LIST_METRICS.headerGap,
+        borderRadius: HAPPIER_COLLECTION_LIST_METRICS.rowRadius,
+        borderWidth: StyleSheet.hairlineWidth,
+      }),
       flexDirection: 'row',
       alignItems: 'center',
       gap: chip ? metrics.chip.gapPx : metrics.gapPx,
-      minHeight: chip ? metrics.chip.minHeightPx : metrics.minHeightPx,
+      minHeight: inline ? undefined : chip ? metrics.chip.minHeightPx : metrics.minHeightPx,
       flexShrink: chip ? 1 : undefined,
       minWidth: chip ? 0 : undefined,
       paddingLeft: plain ? 0 : metrics.paddingStartPx,
       paddingRight: plain ? 0 : metrics.paddingEndPx,
-      paddingVertical: chip ? 0 : metrics.paddingVerticalPx,
-      backgroundColor: plain ? 'transparent' : props.colors.background,
-      borderTopWidth: plain ? 0 : StyleSheet.hairlineWidth,
-      borderBottomWidth: plain ? 0 : StyleSheet.hairlineWidth,
+      paddingVertical: chip || inline ? 0 : metrics.paddingVerticalPx,
+      backgroundColor: plain ? 'transparent' : paintColor(props.colors.background),
       borderColor: props.colors.border,
       // A line whose recoveries no longer fit beside its words moves them beneath (time over reason over
-      // actions), never squeezing the sentence to an ellipsis.
-      flexWrap: chip ? undefined : 'wrap',
+      // actions), never squeezing the sentence to an ellipsis. A page header's facts line (`inline`) is one row:
+      // its words shrink to one line and its recovery stays beside them, so the header never grows (R139).
+      flexWrap: chip || inline ? undefined : 'wrap',
     }}>
       {chip ? props.lead ?? null : null}
-      {chip ? (
+      {inline ? (
+        <>
+          {props.icon}
+          <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>
+          {props.action ? <View style={{ flexShrink: 0 }}>{props.action}</View> : null}
+        </>
+      ) : chip ? (
         <>
           {props.icon}
           <View style={{ flexShrink: 1, minWidth: 0 }}>{props.children}</View>
@@ -211,9 +337,10 @@ export function HappierFreshnessLine(props: Readonly<{
         </>
       ) : (
         <>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: metrics.gapPx, flexGrow: 1, flexShrink: 1, minWidth: 0,
+          {/* The glyph sits on the first line of the words, never centred on a block that stacked to several lines. */}
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: metrics.gapPx, flexGrow: 1, flexShrink: 1, minWidth: 0,
             flexBasis: props.action ? LINE_TEXT_BASIS_PX : 'auto' }}>
-            {props.icon}
+            <View style={{ height: metrics.text.lineHeight, justifyContent: 'center' }}>{props.icon}</View>
             <View style={{ flex: 1, minWidth: 0 }}>{props.children}</View>
           </View>
           {props.action ? <View style={{ flexShrink: 0, marginLeft: 'auto' }}>{props.action}</View> : null}
@@ -280,6 +407,13 @@ const INFO_STATE_VERTICAL_PADDING = 32;
 const INFO_STATE_HORIZONTAL_PADDING = 16;
 const INFO_STATE_TITLE_GAP = 6;
 const INFO_STATE_ACTION_GAP = 16;
+
+/**
+ * Set by an unsized {@link HappierInfoState} with an action: the state pads itself as one block, so its
+ * tile draws no vertical padding and the action sits one action gap under the copy, not under a padded
+ * tile (lab p5 files: Try again 16 below the reason).
+ */
+const InfoStateFramesTile = createContext(false);
 
 /**
  * The container a state sits in (pane-states lab 0). One composition, stepped by container so every
@@ -395,10 +529,11 @@ export const HAPPIER_FRESHNESS_LINE_METRICS = Object.freeze({
 export const HAPPIER_STATE_LINE_METRICS = Object.freeze({
   minHeightPx: 32,
   paddingHorizontalPx: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
-  paddingVerticalPx: 7,
+  /** The meta step's line plus this air on each side makes the 32 pt line (DR4 D7: on the type and spacing scales). */
+  paddingVerticalPx: 8,
   gapPx: 8,
   glyphPx: 14,
-  text: Object.freeze({ fontSize: 12.5, lineHeight: 17 }),
+  text: Object.freeze({ fontSize: HAPPIER_TYPE_SCALE.meta.fontSize, lineHeight: HAPPIER_TYPE_SCALE.meta.lineHeight }),
 });
 
 export type HappierInfoTileProps = Readonly<{
@@ -408,6 +543,8 @@ export type HappierInfoTileProps = Readonly<{
   description?: ReactNode;
   /** Semantic colour for string slots. Ignored for slots the caller renders itself. */
   tone?: HappierTone;
+  /** A wait is not an event: its words read as one quiet body line, never with a heading's weight (lab `es-kit` K0). */
+  quietTitle?: boolean;
   paddingHorizontal?: number;
   /** Overrides the column's vertical padding (a framed page state supplies its own). */
   paddingVertical?: number;
@@ -432,7 +569,7 @@ export type HappierInfoStateProps = Readonly<{
 function renderSlot(
   slot: ReactNode,
   semantic: Readonly<{
-    variant: 'heading' | 'meta';
+    variant: 'heading' | 'meta' | 'body';
     tone: HappierTone;
     gap: number;
     /** A sized state's type step (`HAPPIER_STATE_SIZE_METRICS`); unsized keeps the variant's own. */
@@ -464,28 +601,31 @@ export function HappierInfoTile({
   title,
   description,
   tone,
+  quietTitle,
   paddingHorizontal,
   paddingVertical,
   size,
 }: HappierInfoTileProps) {
   const measure = size ? HAPPIER_STATE_SIZE_METRICS[size].measurePx : INFO_STATE_MEASURE;
+  const framed = useContext(InfoStateFramesTile);
+  const startFrame = useContext(HappierSurfaceStateStartFrame);
   return (
     <View
       style={{
         width: '100%',
         alignItems: 'center',
         // A sized state is placed by its container (`SurfaceStateCard`), so it draws no padding of its own.
-        paddingVertical: paddingVertical ?? (size ? 0 : INFO_STATE_VERTICAL_PADDING),
-        paddingHorizontal: paddingHorizontal ?? INFO_STATE_HORIZONTAL_PADDING,
+        paddingVertical: paddingVertical ?? (size || framed ? 0 : INFO_STATE_VERTICAL_PADDING),
+        paddingHorizontal: paddingHorizontal ?? (size || startFrame ? 0 : INFO_STATE_HORIZONTAL_PADDING),
       }}
     >
       {icon}
-      <View style={{ width: '100%', maxWidth: measure }}>
+      <View style={{ width: '100%', maxWidth: startFrame ? undefined : measure }}>
         {renderSlot(title, {
-          variant: 'heading',
-          tone: tone ?? 'neutral',
+          variant: quietTitle ? 'body' : 'heading',
+          tone: tone ?? (quietTitle ? 'secondary' : 'neutral'),
           gap: size ? HAPPIER_STATE_SIZE_METRICS[size].bodyGapPx : INFO_STATE_TITLE_GAP,
-          type: size ? HAPPIER_STATE_SIZE_METRICS[size].title : undefined,
+          type: size ? HAPPIER_STATE_SIZE_METRICS[size][quietTitle ? 'body' : 'title'] : undefined,
         })}
         {renderSlot(description, {
           variant: 'meta',
@@ -518,6 +658,10 @@ export function HappierInfoState({
   size,
 }: HappierInfoStateProps) {
   const metrics = size ? HAPPIER_STATE_SIZE_METRICS[size] : null;
+  const hasAction = action !== null && action !== undefined;
+  // Unsized: the padding wraps copy and action together, never the copy alone; a `start` frame owns that room itself.
+  const frames = hasAction && !size;
+  const startFrame = useContext(HappierSurfaceStateStartFrame);
   return (
     <View
       testID={testID}
@@ -527,15 +671,15 @@ export function HappierInfoState({
       accessibilityState={busy === true ? { busy: true } : undefined}
       aria-live={accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion}
       aria-busy={busy || undefined}
-      style={{ width: '100%', alignItems: 'center' }}
+      style={{ width: '100%', alignItems: 'center', paddingVertical: frames && !startFrame ? INFO_STATE_VERTICAL_PADDING : 0 }}
     >
-      {children}
-      {action !== null && action !== undefined ? (
+      <InfoStateFramesTile.Provider value={frames}>{children}</InfoStateFramesTile.Provider>
+      {hasAction ? (
         <View
           testID={actionTestID}
           style={{
             width: '100%',
-            maxWidth: metrics?.measurePx ?? INFO_STATE_MEASURE,
+            maxWidth: startFrame ? undefined : metrics?.measurePx ?? INFO_STATE_MEASURE,
             alignItems: metrics?.fullWidthActions ? 'stretch' : 'center',
             marginTop: metrics?.actionGapPx ?? INFO_STATE_ACTION_GAP,
           }}

@@ -1,16 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, unlink } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { z } from 'zod/mini';
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { runWithScmCommandOperation } from '../commandOperation';
+import { rm, unlink } from 'node:fs/promises';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
-import { ScmDiffSummaryMetadataSchema } from '@happier-dev/protocol/scm/diffSummary';
 import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
 import type { ScmDiffSummaryTurnEvidenceMode } from '@happier-dev/protocol/scm';
 import { configuration } from '@/configuration';
-import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
+import { logger } from '@/ui/logger';
 import { gitCheckpointAdapter, resolveGitCheckpointBackendContext } from '../checkpoints/gitCheckpointAdapter';
-import { runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
+import { createScmTemporaryIndex, runGitCheckpointCommand } from '../checkpoints/gitCheckpointCommands';
 import { buildRepositoryCheckpointRefs, encodeRepositoryCheckpointScope, parseRepositoryCheckpointRef } from '../checkpoints/refs';
 import { findRepositoryCheckpointTurnEvidenceByReceipt, readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointTurnEvidence } from '../checkpoints/sessionEvidence';
 import { readGitComparisonFiles, type GitComparisonFile } from './readGitComparisonFiles';
@@ -24,9 +24,65 @@ import { recoverRepositoryCheckpointEvidence } from '../checkpoints/recoverRepos
 import { readPullRequestComparison, type ReadPullRequestComparisonPage } from './readPullRequestComparisonPage';
 import type { ScmDiffSummaryPromptFile } from '@/agent/runtime/bridges/executionRun/kinds/scmDiffSummary/buildDiffSummaryPrompt';
 import { materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
-import { createGitTemporaryIndex } from '@happier-dev/cli-common/scm/gitTemporaryIndex';
 import { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedDiffByFile';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { projectCapturedComparisonIndex } from './projectCapturedComparison';
+import { StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
+import type { StoredScmComparison, StoredScmComparisonReader } from './comparisonStorage';
+import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { readScmComparisonOperations } from './comparisonOperations';
+import { readScmWorkflowOriginSessionId, resolveScmAccountStorageKey } from '../accountScope';
+import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
+import { copyWorkspaceTree } from '@/workspaces/source/copyWorkspaceTree';
+import { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceMaterializationPath } from '../workspace/workspaceMaterializationSafety';
+
+type ComparisonShelfScope = Readonly<{ comparisonId: string; sessionId?: string }>;
+type EndpointWriter = Readonly<{
+  directory(path: string): Promise<void>;
+  file(path: string, bytes: Uint8Array): Promise<void>;
+  link(path: string, target: string): Promise<void>;
+}>;
+export type ScmComparisonShelf = Readonly<{
+  refNamespace: string;
+  materializeEndpoints(scope: ComparisonShelfScope, writer: EndpointWriter): Promise<void>;
+  withStored<T>(scope: ComparisonShelfScope,
+    consume: (reader: StoredScmComparisonReader, sessionId: string | undefined) => Promise<T>): Promise<T>;
+  write(scope: ComparisonShelfScope, stored: StoredScmComparison, identity?: Parameters<typeof buildScmComparisonIdentity>[0]): Promise<void>;
+  remove(scope: ComparisonShelfScope, stored?: StoredScmComparison): Promise<void>;
+}>;
+const comparisonShelf = new AsyncLocalStorage<ScmComparisonShelf>();
+
+/** The worker receives only this request's evidence shelf, never Account credentials. */
+export function runWithScmComparisonShelf<T>(shelf: ScmComparisonShelf, effect: () => T): T {
+  return comparisonShelf.run(shelf, effect);
+}
+
+export const hostScmComparisonShelf: ScmComparisonShelf = {
+  get refNamespace() { return resolveScmAccountStorageKey(); },
+  materializeEndpoints: async (scope, writer) => {
+    const directory = resolveStoredScmComparisonEndpointsPath(comparisonPath(scope.comparisonId, scope.sessionId));
+    const name = (path: string) => relative(directory, path).split(sep).join('/');
+    // Reuse the tree owner's file and safe-link transfer; only its three writes cross the private bridge.
+    await copyWorkspaceTree({ from: { source: localWorkspaceSource, path: directory },
+      to: { path: directory, source: { ...localWorkspaceSource, kind: 'target', id: scope.comparisonId,
+        mkdir: async path => writer.directory(name(path)),
+        writeFile: async (path, bytes) => writer.file(name(path), bytes),
+        symlink: async (target, path) => writer.link(name(path), target),
+      } } });
+  },
+  withStored: (scope, consume) => withHostStoredComparison(scope, consume),
+  write: (scope, stored) => writeStoredScmComparison(comparisonPath(scope.comparisonId, scope.sessionId), stored),
+  remove: async (scope, stored) => {
+    const path = comparisonPath(scope.comparisonId, scope.sessionId);
+    await unlink(path);
+    if (stored?.workspaceReturn) await rm(resolveStoredScmComparisonEndpointsPath(path), { recursive: true, force: true });
+  },
+};
+
+function writeComparison(scope: ComparisonShelfScope, stored: StoredScmComparison, identity?: Parameters<typeof buildScmComparisonIdentity>[0]): Promise<void> {
+  return (comparisonShelf.getStore() ?? hostScmComparisonShelf).write(scope, stored, identity);
+}
 
 export type CapturedScmComparison = Readonly<{
   metadata: ScmDiffSummaryMetadata;
@@ -34,6 +90,7 @@ export type CapturedScmComparison = Readonly<{
   comparison: ScmComparison;
 }>;
 export type CaptureScmComparisonInput = Readonly<{
+  signal?: AbortSignal;
   cwd: string; source: ScmComparisonSource; sessionId?: string; turnId?: string;
   registry?: ScmBackendRegistry;
   captureCommitTarget?: (cwd: string) => Promise<ScmCommitTargetCaptureResponse>;
@@ -53,44 +110,83 @@ export function captureScmComparisonCommitTarget(input: Readonly<{ cwd: string; 
   });
 }
 
-const StoredComparisonSchema = z.strictObject({
-  sessionId: z.optional(z.string()), metadata: ScmDiffSummaryMetadataSchema, comparison: ScmComparisonSchema,
-  retainedRefs: z.array(z.strictObject({ ref: z.string(), oid: z.string() })),
-});
-const StoredComparisonReadSchema = createStoredReadSchema(StoredComparisonSchema);
-
 function comparisonNamespace(sessionId?: string): string {
-  return sessionId ? encodeRepositoryCheckpointScope(sessionId) : 'repository';
+  const account = (comparisonShelf.getStore() ?? hostScmComparisonShelf).refNamespace;
+  return `${account}/${sessionId ? encodeRepositoryCheckpointScope(sessionId) : 'repository'}`;
+}
+
+export function resolveCapturedScmComparisonRefPrefix(input: Readonly<{ comparisonId: string; sessionId?: string }>): string {
+  return `refs/happier/comparisons/${comparisonNamespace(input.sessionId)}/${input.comparisonId}/`;
 }
 
 function comparisonPath(id: string, sessionId?: string): string {
-  if (!/^[a-f0-9]{64}$/.test(id)) {
-    throw Object.assign(new Error('Captured comparison identity is invalid'), { code: 'DIFF_UNAVAILABLE' });
+  return resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir, comparisonId: id, sessionId });
+}
+
+async function withStoredComparison<T>(input: Readonly<{ comparisonId: string; sessionId?: string }>,
+  consume: (reader: StoredScmComparisonReader, sessionId: string | undefined) => Promise<T>): Promise<T> {
+  return (comparisonShelf.getStore() ?? hostScmComparisonShelf).withStored(input, consume);
+}
+
+async function withHostStoredComparison<T>(input: Readonly<{ comparisonId: string; sessionId?: string }>,
+  consume: (reader: StoredScmComparisonReader, sessionId: string | undefined) => Promise<T>): Promise<T> {
+  let opened = false;
+  try { return await withStoredScmComparison(comparisonPath(input.comparisonId, input.sessionId), reader => {
+    opened = true;
+    return consume(reader, input.sessionId);
+  }); }
+  catch (error) {
+    // Never search other Session namespaces or hide a corrupt/private capture.
+    if (opened || !input.sessionId || !(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
+    return withStoredScmComparison(comparisonPath(input.comparisonId), reader => {
+      const stored = reader.stored;
+      if (stored.sessionId !== undefined || stored.comparison.source.kind === 'session'
+        || stored.comparison.source.kind === 'turnCheckpoint') throw new Error('Repository capture has Session-only scope');
+      return consume(reader, undefined);
+    });
   }
-  return join(configuration.activeServerDir, 'runtime', 'scm', 'comparisons', comparisonNamespace(sessionId), `${id}.json`);
 }
 
 async function readStoredComparison(input: Readonly<{ comparisonId: string; sessionId?: string }>) {
-  let content: string;
-  try { content = await readFile(comparisonPath(input.comparisonId, input.sessionId), 'utf8'); }
-  catch (error) {
-    // A repository capture belongs to this Machine/Home, rather than one Session.
-    // Never search other Session namespaces or hide a corrupt/private capture.
-    if (!input.sessionId || !(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
-    content = await readFile(comparisonPath(input.comparisonId), 'utf8');
-    const stored = StoredComparisonReadSchema.parse(JSON.parse(content));
-    if (stored.sessionId !== undefined || stored.comparison.source.kind === 'session'
-      || stored.comparison.source.kind === 'turnCheckpoint') throw new Error('Repository capture has Session-only scope');
-    return { stored, sessionId: undefined };
-  }
-  return { stored: StoredComparisonReadSchema.parse(JSON.parse(content)), sessionId: input.sessionId };
+  return withStoredComparison(input, async (reader, sessionId) => {
+    const files = [];
+    for (let position = 0; position < reader.totalFiles; position++) files.push(await reader.readFile(position, 'full'));
+    return { stored: { ...reader.stored, comparison: { ...reader.stored.comparison,
+      inventory: { ...reader.stored.comparison.inventory, files } } }, sessionId };
+  });
 }
 
 /** The capture owner supplies both immutable surrounding-file endpoints to an analysis Run. */
-export async function prepareCapturedScmComparisonInvestigation(input: Readonly<{
+export async function prepareCapturedScmComparisonInvestigation(requested: Readonly<{
   cwd: string; comparisonId: string; sessionId?: string; directory: string;
 }>): Promise<Readonly<{ beforeDirectory: string; afterDirectory: string }>> {
+  const input = withAdmittedReadScope(requested);
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.investigate(input);
   const captured = await readCapturedScmComparison(input);
+  const { stored, sessionId } = await withStoredComparison(input, async (reader, sessionId) => ({ stored: reader.stored, sessionId }));
+  if (stored.workspaceReturn) {
+    const shelf = comparisonShelf.getStore();
+    if (shelf) {
+      const path = (name: string) => name === '' ? input.directory : resolveContainedWorkspaceMaterializationPath({
+        workspaceRoot: input.directory, candidatePath: name, pathRepresentation: 'native_literal',
+        errorMessage: 'Captured endpoint path escapes its investigation directory' });
+      await shelf.materializeEndpoints({ comparisonId: input.comparisonId, sessionId }, {
+        directory: async name => { await localWorkspaceSource.mkdir(path(name), { recursive: true }); },
+        file: async (name, bytes) => localWorkspaceSource.writeFile(path(name), bytes),
+        link: async (name, target) => {
+          const linkPath = path(name);
+          assertWorkspaceMaterializationSymlinkTarget({ workspaceRoot: input.directory, linkPath, target, pathRepresentation: 'native_literal' });
+          await localWorkspaceSource.symlink(target, linkPath);
+        },
+      });
+      return { beforeDirectory: join(input.directory, 'before'), afterDirectory: join(input.directory, 'after') };
+    }
+    if (currentWorkspaceSource().kind === 'target') throw Object.assign(
+      new Error('The captured native endpoints are unavailable on this execution target'), { code: 'DIFF_UNAVAILABLE' });
+    const directory = resolveStoredScmComparisonEndpointsPath(comparisonPath(input.comparisonId, sessionId));
+    return { beforeDirectory: join(directory, 'before'), afterDirectory: join(directory, 'after') };
+  }
   const endpoints = captured.comparison.endpoints;
   if (!endpoints.before || !endpoints.after) throw Object.assign(new Error('Captured endpoint objects are unavailable for surrounding-file investigation'), { code: 'DIFF_UNAVAILABLE' });
   // Retained pre-fix captures may contain replacement-influenced patches under
@@ -102,11 +198,11 @@ export async function prepareCapturedScmComparisonInvestigation(input: Readonly<
       let index: string | undefined;
       if (captured.comparison.source.kind === 'workingTree') {
         const { stored } = await readStoredComparison(input);
-        const indexRef = `refs/happier/comparisons/${comparisonNamespace(stored.sessionId)}/${input.comparisonId}/index`;
+        const indexRef = `${resolveCapturedScmComparisonRefPrefix({ ...input, sessionId: stored.sessionId })}index`;
         index = stored.retainedRefs.find(ref => ref.ref === indexRef)?.oid;
         if (!index) throw new Error('Captured staged lineage is unavailable');
       }
-      const created = await createGitTemporaryIndex({ cwd: repository, seed: { kind: 'tree', treeOid: endpoints.before }, runGit: runGitCheckpointCommand });
+      const created = await createScmTemporaryIndex({ cwd: repository, seed: { kind: 'tree', treeOid: endpoints.before } });
       if (!created.success) throw new Error(created.error);
       try {
         for (const file of captured.comparison.inventory.files) {
@@ -132,35 +228,38 @@ export async function prepareCapturedScmComparisonInvestigation(input: Readonly<
             if (!witness.success || witness.stdout !== '') throw new Error('Captured comparison evidence does not agree with its raw endpoint lineage');
           }
         }
-      } finally { created.tempIndex.cleanup(); }
+      } finally { await created.tempIndex.cleanup(); }
     } catch (error) {
       throw Object.assign(new Error('Captured comparison evidence is unavailable for surrounding-file investigation', { cause: error }), { code: 'DIFF_UNAVAILABLE' });
     }
   }
   const root = input.directory;
-  await mkdir(root, { recursive: true });
-  if (!(await lstat(root)).isDirectory()) throw Object.assign(new Error('The pinned investigation root is unavailable'), { code: 'DIFF_UNAVAILABLE' });
+  // The pinned investigation tree lives where the Agent reads: the admitted workspace source.
+  const source = currentWorkspaceSource();
+  await source.mkdir(root, { recursive: true });
+  if (!(await source.lstat(root)).isDirectory()) throw Object.assign(new Error('The pinned investigation root is unavailable'), { code: 'DIFF_UNAVAILABLE' });
   const pinned = join(root, 'pinned');
-  const existing = await lstat(pinned).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+  const existing = await source.lstat(pinned).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
   if (existing) {
-    const before = await lstat(join(pinned, 'before')).catch(() => null);
-    const after = await lstat(join(pinned, 'after')).catch(() => null);
+    const before = await source.lstat(join(pinned, 'before')).catch(() => null);
+    const after = await source.lstat(join(pinned, 'after')).catch(() => null);
     if (!existing.isDirectory() || !before?.isDirectory() || !after?.isDirectory()) {
       throw Object.assign(new Error('The pinned investigation directory is unavailable'), { code: 'DIFF_UNAVAILABLE' });
     }
     return { beforeDirectory: join(pinned, 'before'), afterDirectory: join(pinned, 'after') };
   }
-  const directory = await mkdtemp(join(root, 'preparing-'));
+  const directory = join(root, `preparing-${randomUUID()}`);
+  await source.mkdir(directory);
   const beforeDirectory = join(directory, 'before');
   const afterDirectory = join(directory, 'after');
   try {
     for (const [endpoint, target] of [[endpoints.before, beforeDirectory], [endpoints.after, afterDirectory]] as const) {
       await materializeGitRepositoryCheckpoint({ cwd: captured.comparison.repository.rootPath, endpoint, directory: target });
     }
-    await rename(directory, pinned);
+    await source.rename(directory, pinned);
     return { beforeDirectory: join(pinned, 'before'), afterDirectory: join(pinned, 'after') };
   } catch (error) {
-    await rm(directory, { recursive: true, force: true });
+    await source.rm(directory, { recursive: true, force: true });
     throw Object.assign(new Error('Captured endpoint objects are unavailable for surrounding-file investigation', { cause: error }), { code: 'DIFF_UNAVAILABLE' });
   }
 }
@@ -185,25 +284,41 @@ export function resolveCapturedScmComparisonSource(source: ScmComparisonSource, 
     ...(checkpointReceiptId ? { checkpointReceiptId } : {}), evidenceMode: source.evidenceMode ?? context.turnEvidenceMode ?? 'checkpoint' };
 }
 
-export async function readCapturedScmComparison(input: Readonly<{
+type ReadCapturedScmComparisonInput = Readonly<{
   cwd: string; comparisonId: string; sessionId?: string; source?: ScmComparisonSource;
   turnId?: string; checkpointReceiptId?: string; turnEvidenceMode?: ScmDiffSummaryTurnEvidenceMode;
-}>): Promise<CapturedScmComparison> {
-  let stored: z.infer<typeof StoredComparisonSchema>;
-  let storageSessionId: string | undefined;
-  try {
-    const captured = await readStoredComparison(input);
-    stored = captured.stored;
-    storageSessionId = captured.sessionId;
-  }
-  catch (error) { throw Object.assign(new Error('Captured comparison evidence is unavailable', { cause: error }), { code: 'DIFF_UNAVAILABLE' }); }
+}>;
+
+async function resolveCanonicalGitCommonDir(cwd: string): Promise<string | null> {
+  const result = await runGitCheckpointCommand({ cwd, args: ['--no-replace-objects', 'rev-parse', '--git-common-dir'] });
+  if (!result.success) return null;
+  const raw = result.stdout.trim();
+  if (!raw) return null;
+  const source = currentWorkspaceSource();
+  const addressed = isAbsolute(raw) ? source.commandPaths?.fromCommandPath(raw) ?? raw : resolve(cwd, raw);
+  return await source.realpath(addressed).catch(() => null);
+}
+
+async function sharesGitCommonDir(leftCwd: string, rightCwd: string): Promise<boolean> {
+  const [left, right] = await Promise.all([
+    resolveCanonicalGitCommonDir(leftCwd),
+    resolveCanonicalGitCommonDir(rightCwd),
+  ]);
+  return left !== null && left === right;
+}
+
+async function qualifyCapturedScmComparison(input: ReadCapturedScmComparisonInput, stored: StoredScmComparison,
+  storageSessionId: string | undefined): Promise<CapturedScmComparison> {
   const projectedSourceIdentity = (source: ScmComparisonSource) => buildScmComparisonIdentity({ source,
     repositoryRootPath: stored.comparison.repository.rootPath, beforeOid: stored.comparison.endpoints.before,
     afterOid: stored.comparison.endpoints.after, sessionId: stored.sessionId, turnId: stored.metadata.turnId,
     checkpointReceiptId: stored.metadata.checkpointReceiptId, turnEvidenceMode: stored.metadata.turnEvidenceMode });
   const requestedSource = input.source ? ScmComparisonSourceSchema.parse(input.source) : undefined;
   const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
-  if ((context?.detection.rootPath ?? resolve(input.cwd)) !== stored.comparison.repository.rootPath
+  const requestedRoot = context?.detection.rootPath ?? resolve(input.cwd);
+  const sameRepository = requestedRoot === stored.comparison.repository.rootPath
+    || (context !== null && await sharesGitCommonDir(requestedRoot, stored.comparison.repository.rootPath));
+  if (!sameRepository
     || stored.comparison.id !== input.comparisonId || stored.metadata.sourceKey !== input.comparisonId
     || stored.sessionId !== storageSessionId
     || ((requestedSource?.kind === 'session' || requestedSource?.kind === 'turnCheckpoint')
@@ -223,17 +338,96 @@ export async function readCapturedScmComparison(input: Readonly<{
     turnId: stored.metadata.turnId, checkpointReceiptId: stored.metadata.checkpointReceiptId,
     turnEvidenceMode: stored.metadata.turnEvidenceMode });
   const comparison = { ...stored.comparison, source };
-  return { metadata: { ...stored.metadata, source }, comparison, files: promptFiles(comparison) };
+  return { metadata: { ...stored.metadata, source }, comparison, files: [] };
+}
+
+async function withCapturedScmComparison<T>(input: ReadCapturedScmComparisonInput,
+  consume: (captured: CapturedScmComparison, reader: StoredScmComparisonReader) => Promise<T>): Promise<T> {
+  try {
+    return await withStoredComparison(input, async (reader, sessionId) => {
+      // Validate the retained authority once before disclosing selected records.
+      const captured = await qualifyCapturedScmComparison(input, reader.stored, sessionId);
+      return await consume(captured, reader);
+    });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'DIFF_UNAVAILABLE') throw error;
+    throw Object.assign(new Error('Captured comparison evidence is unavailable', { cause: error }), { code: 'DIFF_UNAVAILABLE' });
+  }
+}
+
+async function readCapturedFiles(input: ReadCapturedScmComparisonInput, kind: 'full' | 'index', path?: string): Promise<CapturedScmComparison> {
+  return withCapturedScmComparison(input, async (captured, reader) => {
+    const files = [];
+    if (path !== undefined) {
+      const position = await reader.findFile(path);
+      if (position !== undefined) files.push(await reader.readFile(position, kind));
+    } else {
+      for (let position = 0; position < reader.totalFiles; position++) files.push(await reader.readFile(position, kind));
+    }
+    const comparison = { ...captured.comparison, inventory: { ...captured.comparison.inventory, files } };
+    return { ...captured, comparison, files: kind === 'full' ? promptFiles(comparison) : [] };
+  });
+}
+
+/**
+ * A detached Workflow Run reads in its admitted origin Session's namespace: the
+ * same selector, namespace and qualification as its starter's direct read of
+ * that Session. An explicit selector wins; there is no other fallback.
+ */
+function withAdmittedReadScope<Input extends Readonly<{ sessionId?: string }>>(input: Input): Input {
+  if (input.sessionId) return input;
+  const sessionId = readScmWorkflowOriginSessionId();
+  return sessionId ? { ...input, sessionId } : input;
+}
+
+export async function readCapturedScmComparison(requested: ReadCapturedScmComparisonInput): Promise<CapturedScmComparison> {
+  const input = withAdmittedReadScope(requested);
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.read(input);
+  return readCapturedFiles(input, 'full');
+}
+
+export async function readCapturedScmComparisonIndex(requested: ReadCapturedScmComparisonInput): Promise<CapturedScmComparison> {
+  const input = withAdmittedReadScope(requested);
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.index(input);
+  return readCapturedFiles(input, 'index');
+}
+
+export async function readCapturedScmComparisonPage(requested: ReadCapturedScmComparisonInput & Readonly<{
+  projection: NonNullable<ScmComparisonCaptureInput['projection']>;
+}>): Promise<ScmComparisonCaptureOutput> {
+  const input = withAdmittedReadScope(requested);
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.page(input);
+  return withCapturedScmComparison(input, async (captured, reader) => {
+    const position = input.projection.path ? await reader.findFile(input.projection.path) : undefined;
+    const filtered = Boolean(input.projection.path);
+    return projectCapturedComparisonIndex(captured, {
+      totalFiles: filtered ? (position === undefined ? 0 : 1) : reader.totalFiles,
+      cursor: input.projection.cursor,
+      limit: input.projection.limit,
+      readFile: index => reader.readFile(filtered ? position! : index, 'index'),
+    });
+  });
+}
+
+export async function readCapturedScmComparisonFile(requested: ReadCapturedScmComparisonInput & Readonly<{ path: string }>): Promise<CapturedScmComparison> {
+  const input = withAdmittedReadScope(requested);
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.file(input);
+  return readCapturedFiles(input, 'full', input.path);
 }
 
 /** Explicit captured-comparison deletion disposes only pins recorded by this owner. */
 export async function deleteCapturedScmComparison(input: Readonly<{
   cwd: string; comparisonId: string; sessionId?: string;
 }>): Promise<void> {
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.delete(input);
   await readCapturedScmComparison(input);
-  const path = comparisonPath(input.comparisonId, input.sessionId);
-  const stored = StoredComparisonReadSchema.parse(JSON.parse(await readFile(path, 'utf8')));
-  const prefix = `refs/happier/comparisons/${comparisonNamespace(input.sessionId)}/${input.comparisonId}/`;
+  const { stored } = await readStoredComparison(input);
+  const prefix = resolveCapturedScmComparisonRefPrefix(input);
   // Validate every target before deleting any of them; session checkpoint pins are never targets.
   for (const retained of stored.retainedRefs) {
     if (['before', 'after', 'index'].some((role) => retained.ref === `${prefix}${role}`)) continue;
@@ -247,7 +441,7 @@ export async function deleteCapturedScmComparison(input: Readonly<{
       args: ['update-ref', '-d', retained.ref, retained.oid] });
     if (!removed.success) throw new Error(removed.stderr || 'Saved comparison pin could not be deleted');
   }
-  await unlink(path);
+  await (comparisonShelf.getStore() ?? hostScmComparisonShelf).remove(input, stored);
 }
 
 type Layer = 'staged' | 'unstaged' | 'untracked' | 'combined';
@@ -322,6 +516,13 @@ export async function captureScmPendingTree(cwd: string): Promise<string> {
 }
 
 export async function captureScmComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
+  const selected = readScmComparisonOperations();
+  if (selected) return selected.capture(input);
+  return runWithScmCommandOperation(input.signal, () => captureComparison(input));
+}
+
+async function captureComparison(input: CaptureScmComparisonInput): Promise<CapturedScmComparison> {
+  input.signal?.throwIfAborted();
   const source = ScmComparisonSourceSchema.parse(input.source);
   // Exact ranges attest existing objects; promisor fallback is not fetch authority.
   const rangeEnvironment = source.kind === 'revisionRange' ? { GIT_NO_LAZY_FETCH: '1' } : undefined;
@@ -450,13 +651,15 @@ export async function captureScmComparison(input: CaptureScmComparisonInput): Pr
       const index = await runGitCheckpointCommand({ cwd: rootPath, args: ['write-tree'] });
       if (!index.success || !index.stdout.trim()) throw new Error(index.stderr || 'Staged comparison endpoint is unavailable');
       indexOid = index.stdout.trim();
-      after = await snapshot();
-      const staged = await readGitComparisonFiles({ cwd: rootPath, before, after: index.stdout.trim() });
-      const unstaged = await readGitComparisonFiles({ cwd: rootPath, before: index.stdout.trim(), after });
-      files = [...staged.files.map((file) => ({ ...file, layer: 'staged' as const })),
-        ...unstaged.files.map((file) => ({ ...file, layer: file.beforeBlobId ? 'unstaged' as const : 'untracked' as const }))];
-      reasons.push(...staged.reasons, ...unstaged.reasons);
-      if (!staged.enumerationComplete || !unstaged.enumerationComplete) state = files.length ? 'incomplete' : 'unavailable';
+      const area = source.area ?? 'both';
+      after = area === 'included' ? indexOid : await snapshot();
+      if (area === 'pending') before = indexOid;
+      const staged = area === 'pending' ? undefined : await readGitComparisonFiles({ cwd: rootPath, before, after: indexOid });
+      const unstaged = area === 'included' ? undefined : await readGitComparisonFiles({ cwd: rootPath, before: indexOid, after });
+      files = [...(staged?.files ?? []).map((file) => ({ ...file, layer: 'staged' as const })),
+        ...(unstaged?.files ?? []).map((file) => ({ ...file, layer: file.beforeBlobId ? 'unstaged' as const : 'untracked' as const }))];
+      reasons.push(...(staged?.reasons ?? []), ...(unstaged?.reasons ?? []));
+      if (staged?.enumerationComplete === false || unstaged?.enumerationComplete === false) state = files.length ? 'incomplete' : 'unavailable';
     }
     if (source.kind !== 'workingTree' && source.kind !== 'pullRequest' && before && after) {
       const read = await readGitComparisonFiles({ cwd: rootPath, before, after, env: rangeEnvironment });
@@ -465,11 +668,14 @@ export async function captureScmComparison(input: CaptureScmComparisonInput): Pr
     }
     if (reasons.length && state === 'complete') state = 'incomplete';
   } catch (error) {
+    input.signal?.throwIfAborted();
+    if (isActionExecuteFailure(error)) throw error;
     reasons.push(error instanceof Error ? error.message : 'Comparison evidence is unavailable'); state = files.length ? 'incomplete' : 'unavailable';
   }
-  const id = buildScmComparisonIdentity({ source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,
+  const identity = { source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,
     ...((source.kind === 'session' || source.kind === 'turnCheckpoint') && sessionId ? { sessionId } : {}),
-    turnId, checkpointReceiptId: receiptId, turnEvidenceMode: evidenceMode, evidenceIdentity });
+    turnId, checkpointReceiptId: receiptId, turnEvidenceMode: evidenceMode, evidenceIdentity };
+  const id = buildScmComparisonIdentity(identity);
   const capturedSource = resolveCapturedScmComparisonSource(source, { sessionId, turnId, checkpointReceiptId: receiptId, turnEvidenceMode: evidenceMode });
   const comparison = ScmComparisonSchema.parse({ id, source: capturedSource, repository: { rootPath },
     ...(commitTarget ? { commitTarget } : {}),
@@ -481,23 +687,41 @@ export async function captureScmComparison(input: CaptureScmComparisonInput): Pr
     ...(turnId ? { turnId } : {}), ...(receiptId ? { checkpointReceiptId: receiptId } : {}),
     ...(evidenceMode ? { turnEvidenceMode: evidenceMode } : {}), contentConfidence: state === 'complete' ? 'exact' : 'unavailable', attributionScope };
   const retainedRefs: Array<{ ref: string; oid: string }> = [];
-  try {
   for (const [role, oid] of [['before', before], ['after', after], ['index', indexOid]] as const) {
     if (!oid || source.kind === 'pullRequest') continue;
-    const ref = `refs/happier/comparisons/${comparisonNamespace(sessionId)}/${id}/${role}`;
-    const previous = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['rev-parse', '--verify', ref] });
-    if (previous.success && previous.stdout.trim() !== oid) throw new Error('Retained comparison endpoint conflicts with its exact identity');
-    if (!previous.success) {
-      const pinned = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['update-ref', ref, oid, ''] });
-      if (!pinned.success) {
-        const existing = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['rev-parse', '--verify', ref] });
-        if (!existing.success || existing.stdout.trim() !== oid) throw new Error(pinned.stderr || 'Comparison endpoint could not be retained');
-      }
-    }
+    const ref = `${resolveCapturedScmComparisonRefPrefix({ comparisonId: id, sessionId })}${role}`;
     retainedRefs.push({ ref, oid });
   }
-  await writeJsonAtomic(comparisonPath(id, sessionId), StoredComparisonSchema.parse({
-    ...(sessionId ? { sessionId } : {}), comparison, metadata, retainedRefs }));
+  const pinRefs = async (disposeTemporary: boolean) => {
+    const previous = await runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment,
+      args: ['for-each-ref', '--format=%(refname) %(objectname)', resolveCapturedScmComparisonRefPrefix({ comparisonId: id, sessionId })] });
+    if (!previous.success) throw new Error(previous.stderr || 'Comparison endpoints could not be read');
+    const existing = new Map(previous.stdout.trim().split('\n').filter(Boolean).map(line => {
+      const [ref, oid] = line.split(' ');
+      return [ref, oid] as const;
+    }));
+    const commands = retainedRefs.map(({ ref, oid }) => {
+      const previousOid = existing.get(ref);
+      if (previousOid && previousOid !== oid) throw new Error('Retained comparison endpoint conflicts with its exact identity');
+      return `${previousOid ? 'verify' : 'create'} ${ref} ${oid}`;
+    });
+    if (disposeTemporary) commands.push(...temporaryRefs.map(temporary => `delete ${temporary.checkpointRef.ref} ${temporary.expectedOid}`));
+    return runGitCheckpointCommand({ cwd: rootPath, env: rangeEnvironment, args: ['update-ref', '--stdin'],
+      stdin: ['start', ...commands, 'prepare', 'commit', ''].join('\n') });
+  };
+  try {
+  if (retainedRefs.length) {
+    const pinned = await pinRefs(true);
+    if (pinned.success) temporaryRefs.length = 0;
+    else {
+      // A concurrent identical capture can win creation, or temporary cleanup can fail.
+      // Re-read once and pin without disposal; the existing cleanup path retains any refused temporary ref.
+      const recovered = await pinRefs(false);
+      if (!recovered.success) throw new Error(pinned.stderr || 'Comparison endpoint could not be retained');
+    }
+  }
+  await writeComparison({ comparisonId: id, sessionId }, StoredScmComparisonSchema.parse({
+    ...(sessionId ? { sessionId } : {}), comparison, metadata, retainedRefs }), identity);
   let retainedTemporary = false;
   for (const temporary of temporaryRefs) {
     try { await disposeOwnedRepositoryCheckpointRef({ cwd: rootPath, ...temporary }); }
@@ -506,8 +730,8 @@ export async function captureScmComparison(input: CaptureScmComparisonInput): Pr
       retainedRefs.push({ ref: temporary.checkpointRef.ref, oid: temporary.expectedOid }); retainedTemporary = true;
     }
   }
-  if (retainedTemporary) await writeJsonAtomic(comparisonPath(id, sessionId), StoredComparisonSchema.parse({
-    ...(sessionId ? { sessionId } : {}), comparison, metadata, retainedRefs }));
+  if (retainedTemporary) await writeComparison({ comparisonId: id, sessionId }, StoredScmComparisonSchema.parse({
+    ...(sessionId ? { sessionId } : {}), comparison, metadata, retainedRefs }), identity);
   } catch (error) {
     const cleanupFailures: unknown[] = [];
     for (const temporary of temporaryRefs) {

@@ -97,6 +97,8 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                     ...(immediate.success && 'mountId' in immediate.data ? { mountId: immediate.data.mountId } : {}), cancellation: new AbortController() };
                 operations.add(operation);
                 const cancellation = mergeAbortSignals([operation.cancellation.signal, options?.signal]);
+                let releaseDemand: (() => void) | undefined;
+                let demandMounted = false;
                 const result = pendingCommands.then(async (): Promise<PluginUiJsonValueV1> => {
                 if (!current()) return createPluginSurfaceHostApiError('unavailable');
                 if (operation.cancellation.signal.aborted || options?.signal?.aborted) return { accepted: false };
@@ -113,12 +115,14 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                     return { accepted: true };
                 }
                 if (command.kind === 'mountSource') {
+                    releaseDemand = input.binding.demandSource(command.sourceId);
                     if (!await input.binding.waitForSourceRegistration(command.sourceId, cancellation.signal)) return { accepted: false };
                     mounts.get(command.mountId)?.dispose();
                     mounts.delete(command.mountId);
                     const source = input.binding.mountSource(command);
                     if (!source) return { accepted: false };
-                    mounts.set(command.mountId, { id: source.id, dispose: source.dispose, source });
+                    mounts.set(command.mountId, { id: source.id, dispose: () => { source.dispose(); releaseDemand?.(); }, source });
+                    demandMounted = true;
                     return { accepted: true };
                 }
                 if (command.kind === 'destinations') {
@@ -157,6 +161,7 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                 readFrameBounds = options?.getHostedFrameBounds ?? readFrameBounds;
                 if (!readFrameBounds) return createPluginSurfaceHostApiError('unavailable', ['hosted-drag-measurement-unavailable']);
                 if (command.kind === 'mountTarget') {
+                    releaseDemand = input.binding.demandTarget(command.targetId);
                     if (!await input.binding.waitForTargetRegistration(command.targetId, cancellation.signal)) return { accepted: false };
                     mounts.get(command.mountId)?.dispose();
                     mounts.delete(command.mountId);
@@ -172,7 +177,8 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                             return start && end ? { ...start, width: end.x - start.x, height: end.y - start.y } : null;
                         } });
                     if (!target) return { accepted: false };
-                    mounts.set(command.mountId, { id: target.id, dispose: target.dispose, target, layout });
+                    mounts.set(command.mountId, { id: target.id, dispose: () => { target.dispose(); releaseDemand?.(); }, target, layout });
+                    demandMounted = true;
                     return { accepted: true };
                 }
                 if (command.kind === 'layout') {
@@ -211,6 +217,7 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                 if (carry === active) carry = null;
                 return { accepted: outcome !== null, outcome };
                 });
+                void result.finally(() => { if (!demandMounted) releaseDemand?.(); }).catch(() => {});
                 pendingCommands = result.then(() => { operations.delete(operation); cancellation.dispose(); }, () => { operations.delete(operation); cancellation.dispose(); });
                 return result;
             },

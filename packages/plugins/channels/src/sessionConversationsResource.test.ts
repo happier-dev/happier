@@ -1,10 +1,13 @@
+import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import { MemoryCollection as MemoryAccountCollection } from './testkit/memoryCollection.js';
 import { ComposerControlStateV1Schema } from '@happier-dev/plugin-sdk/ui';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   CHANNEL_STATE_COLLECTION,
+  CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
 import {
@@ -13,12 +16,12 @@ import {
 } from './outwardDelivery.js';
 import {
   SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+  SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
   SESSION_CONVERSATIONS_RESOURCE_RUNTIME,
 } from './sessionConversationsResource.js';
 import { SESSION_INFO_RESOURCE_RUNTIME } from './sessionInfoResource.js';
 import { createConversationSessionProjectionFrontierRow } from './sessionProjection.js';
-import { assertChannelsTestCollectionQueryLimit } from './testkit/collectionQueryBound.js';
 import {
   createCurrentConversationConnectionFixture,
   type ConversationConnectionFixtureAuthority,
@@ -26,92 +29,7 @@ import {
 import { resourceText } from './testkit/resourceContract.js';
 import type { ConversationDeliveryCustodyState } from './deliveryCustody.js';
 
-class MemoryAccountCollection {
-  readonly rows = new Map<string, Readonly<{
-    rowId: string;
-    revision: number;
-    value: Record<string, unknown>;
-  }>>();
-
-  async get(rowId: string) {
-    return this.rows.get(rowId) ?? null;
-  }
-
-  async put(value: Record<string, unknown>, input: Readonly<{
-    expectedRevision: number | 'absent';
-  }>) {
-    const rowId = value.id;
-    if (typeof rowId !== 'string') throw new Error('row id is required');
-    const current = this.rows.get(rowId);
-    if ((input.expectedRevision === 'absent' && current !== undefined)
-      || (typeof input.expectedRevision === 'number'
-        && (current === undefined || current.revision !== input.expectedRevision))) {
-      throw new Error('conflict');
-    }
-    const row = { rowId, revision: (current?.revision ?? 0) + 1, value };
-    this.rows.set(rowId, row);
-    return row;
-  }
-
-  async query(request: Readonly<{
-    index?: string;
-    prefix?: readonly string[];
-    cursor?: string;
-    limit?: number;
-  }>) {
-    assertChannelsTestCollectionQueryLimit(request.limit);
-    const matching = [...this.rows.values()]
-      .filter((row) => {
-        if (request.index === 'by-kind') {
-          return row.value['record-kind'] === request.prefix?.[0];
-        }
-        if (request.index === 'by-owner-attention') {
-          return row.value['connection-id'] === request.prefix?.[0]
-            && row.value['binding-id'] === request.prefix?.[1];
-        }
-        if (request.index === 'by-connection-binding-v2') {
-          return row.value['connection-id'] === request.prefix?.[0]
-            && (row.value['binding-id'] ?? null) === (request.prefix?.[1] ?? null)
-            && row.value['record-kind'] === request.prefix?.[2]
-            && row.value.attention === request.prefix?.[3];
-        }
-        return true;
-      })
-      .sort((left, right) => left.rowId.localeCompare(right.rowId));
-    const start = request.cursor === undefined
-      ? 0
-      : matching.findIndex((row) => row.rowId === request.cursor) + 1;
-    const limit = request.limit ?? matching.length;
-    const rows = matching.slice(Math.max(0, start), Math.max(0, start) + limit);
-    const next = matching[Math.max(0, start) + limit];
-    return {
-      rows,
-      ...(next === undefined ? {} : { nextCursor: rows.at(-1)?.rowId }),
-      changeCursor: 1,
-    };
-  }
-}
-
-class WatchableMemoryAccountCollection extends MemoryAccountCollection {
-  private readonly listeners = new Set<() => void>();
-
-  override async put(value: Record<string, unknown>, input: Readonly<{
-    expectedRevision: number | 'absent';
-  }>) {
-    const row = await super.put(value, input);
-    for (const listener of [...this.listeners]) listener();
-    return row;
-  }
-
-  watch(_request: unknown, next: () => void) {
-    this.listeners.add(next);
-    return {
-      dispose: () => {
-        this.listeners.delete(next);
-      },
-    };
-  }
-}
+class WatchableMemoryAccountCollection extends MemoryAccountCollection {}
 
 function sessionBindingRecord(bindingId: string, sessionId: string): Record<string, unknown> {
   return {
@@ -120,6 +38,7 @@ function sessionBindingRecord(bindingId: string, sessionId: string): Record<stri
     v: 1,
     'connection-id': 'connection-1',
     'binding-id': bindingId,
+    'session-id': sessionId,
     'created-at': 1,
     'updated-at': 1,
     payload: {
@@ -163,7 +82,7 @@ function bindingDeliveryObligation(
     endpoint: { kind: 'direct', audience: 'direct', id: 'chat-1' },
     content: { text: `Private delivery body for ${controlId}.` },
     deliveryKey: `delivery:${controlId}`,
-    mentionPolicy: 'suppress',
+
     linkPreviewPolicy: 'suppress',
   };
 }
@@ -199,28 +118,18 @@ function accountStorageFor(state: unknown, deliveries: unknown): PluginAccountSt
 }
 
 function createWatchableCollection() {
-  const listeners = new Set<() => void>();
+  const collection = new MemoryAccountCollection();
+  const originalWatch = collection.watch.bind(collection);
   const dispose = vi.fn();
-  return {
-    watch: vi.fn((_request: unknown, next: () => void) => {
-      listeners.add(next);
-      return {
-        dispose() {
-          listeners.delete(next);
-          dispose();
-        },
-      };
+  return Object.assign(collection, {
+    watch: vi.fn((...args: Parameters<MemoryAccountCollection['watch']>) => {
+      const observation = originalWatch(...args);
+      return { dispose: () => { dispose(); observation.dispose(); } };
     }),
-    emit() {
-      for (const listener of [...listeners]) listener();
-    },
-    emitWatch(index: number) {
-      [...listeners][index]?.();
-    },
+    emit: () => collection.resetObservation(),
     dispose,
-  };
+  });
 }
-
 async function seedBoundSession(): Promise<Readonly<{
   state: MemoryAccountCollection;
   deliveries: MemoryAccountCollection;
@@ -245,11 +154,11 @@ async function readControlStates(
   deliveries: MemoryAccountCollection,
   sessionId: string,
 ): Promise<Readonly<{ chip: unknown; attention: unknown }>> {
-  const options = {
+  const options = createTestResourceInvocationContext({
     signal: new AbortController().signal,
     context: { kind: 'session' as const, sessionId },
     accountStorage: accountStorageFor(state, deliveries),
-  };
+  });
   return {
     chip: ComposerControlStateV1Schema.parse(JSON.parse(resourceText(
       await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(options),
@@ -275,7 +184,7 @@ describe('Channels Session conversations Composer control state', () => {
 
     expect(await readControlStates(state, deliveries, 'session-a')).toEqual({
       chip: { visible: true, count: 1 },
-      attention: { visible: false, count: 1 },
+      attention: { visible: false, count: 0 },
     });
   });
 
@@ -296,6 +205,15 @@ describe('Channels Session conversations Composer control state', () => {
     });
     if (failed.kind !== 'updated') throw new Error('Expected a canonical custody state update.');
 
+    const readTabCount = async (sessionId: string) => JSON.parse(resourceText(
+      await SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+        signal: new AbortController().signal,
+        context: { kind: 'session', sessionId },
+        accountStorage: accountStorageFor(state, deliveries),
+      })),
+    ));
+    expect(await readTabCount('session-b')).toEqual({ count: 1 });
+    expect(await readTabCount('session-a')).toEqual({ count: 0 });
     // The failed delivery belongs to `session-b`; `session-a` must stay healthy.
     expect(await readControlStates(state, deliveries, 'session-b')).toEqual({
       chip: { visible: false, count: 1 },
@@ -303,22 +221,50 @@ describe('Channels Session conversations Composer control state', () => {
     });
     expect(await readControlStates(state, deliveries, 'session-a')).toEqual({
       chip: { visible: true, count: 1 },
-      attention: { visible: false, count: 1 },
+      attention: { visible: false, count: 0 },
+    });
+  });
+
+  it('counts only the failed conversation when a Session has healthy bindings too', async () => {
+    const { state, deliveries } = await seedBoundSession();
+    await state.put(sessionBindingRecord('binding-c', 'session-a'), { expectedRevision: 'absent' });
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never, deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal, now: () => 100,
+    });
+    const created = await store.ensure(bindingDeliveryObligation('binding-a', 'session-a'));
+    if (created.kind !== 'created') throw new Error('Expected a canonical custody row.');
+    expect(await store.compareAndSwap({
+      custodyId: created.record.custodyId, expectedRevision: created.record.revision,
+      custody: { state: 'partial', attemptCount: 1, providerMessageIds: ['provider-private'], failedChunk: 1 },
+    })).toMatchObject({ kind: 'updated' });
+
+    expect(await readControlStates(state, deliveries, 'session-a')).toEqual({
+      chip: { visible: false, count: 2 },
+      attention: { visible: true, count: 1 },
+    });
+    const result = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal, context: { kind: 'session', sessionId: 'session-a' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+    expect(JSON.parse(resourceText(result))).toMatchObject({
+      attention: [{ bindingId: 'binding-a', reason: 'deliveryFailed' }],
+      lastDeliveries: [{ bindingId: 'binding-a', outcome: 'unknown' }],
     });
   });
 
   it('publishes no external conversation content, principal, or foreign Session identity', async () => {
     const { state, deliveries } = await seedBoundSession();
-    const serialized = await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
 
     expect(resourceText(serialized)).toBe('{"visible":true,"count":1}');
   });
 
-  it('requires a host-stamped Session context and invalidates only through existing Collections', () => {
+  it('requires a host-stamped Session context and invalidates only through existing Collections', async () => {
     const state = createWatchableCollection();
     const deliveries = createWatchableCollection();
     const accountStorage = accountStorageFor(state, deliveries);
@@ -328,59 +274,66 @@ describe('Channels Session conversations Composer control state', () => {
       SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
       SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
     ]) {
-      expect(() => runtime.observe(invalidate, {
+      expect(() => runtime.observe(invalidate, createTestResourceInvocationContext({
         signal: new AbortController().signal,
         context: { kind: 'global' },
         accountStorage,
-      })).toThrow(expect.objectContaining({
+      }))).toThrow(expect.objectContaining({
         code: 'channels_session_conversations_resource_session_context_required',
       }));
     }
 
-    const observation = SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.observe(invalidate, {
+    const observation = await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.observe(invalidate, createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage,
-    });
+    }));
     state.emit();
     deliveries.emit();
-    expect(invalidate).toHaveBeenCalledTimes(4);
+    expect(invalidate).toHaveBeenCalledTimes(1);
     expect(state.watch).toHaveBeenNthCalledWith(1, {
-      index: 'by-kind',
-      prefix: [CHANNEL_STATE_RECORD_KIND.binding],
+      index: 'by-session-kind-binding-update-v1',
+      prefix: ['session-a', CHANNEL_STATE_RECORD_KIND.binding],
       order: 'asc',
     }, expect.any(Function));
-    expect(state.watch).toHaveBeenNthCalledWith(2, {
-      index: 'by-kind',
-      prefix: [CHANNEL_STATE_RECORD_KIND.connection],
-      order: 'asc',
-    }, expect.any(Function));
-    expect(state.watch).toHaveBeenNthCalledWith(3, {
-      index: 'by-kind',
-      prefix: [CHANNEL_STATE_RECORD_KIND.projectionFrontier],
-      order: 'asc',
-    }, expect.any(Function));
-    expect(deliveries.watch).toHaveBeenCalledWith({ kind: 'collection' }, expect.any(Function));
+    expect(state.watch).toHaveBeenCalledOnce();
+    expect(deliveries.watch).not.toHaveBeenCalled();
 
-    observation.dispose();
+    await observation.dispose();
     state.emit();
     deliveries.emit();
-    expect(invalidate).toHaveBeenCalledTimes(4);
-    expect(state.dispose).toHaveBeenCalledTimes(3);
-    expect(deliveries.dispose).toHaveBeenCalledOnce();
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(state.dispose).toHaveBeenCalledOnce();
+    expect(deliveries.dispose).not.toHaveBeenCalled();
   });
 
   it('refuses the Composer control state when Account storage was not admitted', async () => {
-    await expect(SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read({
+    await expect(SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
-    })).rejects.toMatchObject({
+    }))).rejects.toMatchObject({
       code: 'channels_session_conversations_resource_account_storage_unavailable',
     });
   });
 });
 
 describe('Channels Session conversations Resource', () => {
+  it('exposes producer-set external facts using only provider and conversation display names', async () => {
+    const { state, deliveries } = await seedBoundSession();
+    const options = createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-a' },
+      accountStorage: accountStorageFor(state, deliveries),
+    });
+    const result = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(options)));
+    expect(result.externalConversations).toEqual([{
+      bindingId: 'binding-a',
+      providerPluginId: 'example.channel.provider',
+      conversationDisplayName: 'External conversation',
+    }]);
+    expect(JSON.stringify(result.externalConversations)).not.toMatch(/recipe-private|principal-private|endpoint-private|provider-connection-1|session-b/);
+  });
+
   it('selects the latest custody across every page of the retained binding index', async () => {
     const { state, deliveries } = await seedBoundSession();
     const store = createConversationOutwardDeliveryCollectionStore({
@@ -401,11 +354,11 @@ describe('Channels Session conversations Resource', () => {
         value: { ...template.value, id: rowId, 'updated-at': 200 + index },
       });
     }
-    const result = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    const result = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    }))) as Readonly<{ lastDeliveries?: unknown }>;
+    })))) as Readonly<{ lastDeliveries?: unknown }>;
     expect(result.lastDeliveries).toEqual([{
       bindingId: 'binding-a', atMs: 200 + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, outcome: 'pending',
     }]);
@@ -424,21 +377,21 @@ describe('Channels Session conversations Resource', () => {
     const row = deliveries.rows.get(created.record.custodyId);
     if (row === undefined) throw new Error('Expected retained collection row.');
     deliveries.rows.set(row.rowId, { ...row, value: { ...row.value, 'updated-at': 'unreadable' } });
-    await expect(SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    await expect(SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    })).rejects.toMatchObject({ code: 'channels_session_conversations_resource_delivery_row_invalid' });
+    }))).rejects.toMatchObject({ code: 'channels_session_conversations_resource_delivery_row_invalid' });
   });
 
   it('rereads the mounted list after canonical delivery custody settles', async () => {
     const { state, deliveries } = await seedBoundSession();
     let now = 100;
-    const options = {
+    const options = createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session' as const, sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    };
+    });
     const store = createConversationOutwardDeliveryCollectionStore({
       stateCollection: state as never,
       deliveriesCollection: deliveries as never,
@@ -448,7 +401,7 @@ describe('Channels Session conversations Resource', () => {
     const created = await store.ensure(bindingDeliveryObligation('binding-a', 'mounted'));
     if (created.kind !== 'created') throw new Error('Expected canonical custody.');
     let refreshed: Promise<unknown> | undefined;
-    const observation = SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe(() => {
+    const observation = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe(() => {
       refreshed = Promise.resolve(SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(options)).then((result) => (
         (JSON.parse(resourceText(result)) as Readonly<{ lastDeliveries?: unknown }>).lastDeliveries
       ));
@@ -461,7 +414,7 @@ describe('Channels Session conversations Resource', () => {
     });
     expect(refreshed).toBeDefined();
     await expect(refreshed).resolves.toEqual([{ bindingId: 'binding-a', atMs: 200, outcome: 'delivered' }]);
-    observation.dispose();
+    await observation.dispose();
   });
 
   it.each([
@@ -505,11 +458,11 @@ describe('Channels Session conversations Resource', () => {
         },
       });
       if (changed.kind !== 'updated') throw new Error('Expected canonical custody update.');
-      const serialized = resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+      const serialized = resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
         signal: new AbortController().signal,
         context: { kind: 'session', sessionId: 'session-a' },
         accountStorage: accountStorageFor(state, deliveries),
-      }));
+      })));
       const projection = JSON.parse(serialized) as Readonly<{ lastDeliveries?: unknown }>;
       expect(projection.lastDeliveries).toEqual([{ bindingId: 'binding-a', atMs: 300, outcome }]);
       expect(serialized).not.toContain('Private delivery body');
@@ -520,11 +473,11 @@ describe('Channels Session conversations Resource', () => {
   it('projects the current Session conversation counts through the shared declarative grammar', async () => {
     const { state, deliveries } = await seedBoundSession();
 
-    const serialized = await SESSION_INFO_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_INFO_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
 
     expect(JSON.parse(resourceText(serialized))).toEqual({
       version: 1,
@@ -543,11 +496,11 @@ describe('Channels Session conversations Resource', () => {
   it('publishes only the bindings whose canonical target is exactly this Session', async () => {
     const { state, deliveries } = await seedBoundSession();
 
-    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
 
     expect(JSON.parse(resourceText(serialized))).toEqual({
       bindings: [{
@@ -562,11 +515,39 @@ describe('Channels Session conversations Resource', () => {
         enabled: true,
         deletionState: 'none',
       }],
+      connections: [expect.objectContaining({
+        connectionId: 'connection-1',
+        providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
+        deletionState: 'none',
+      })],
       attention: [],
+      externalConversations: [{ bindingId: 'binding-a', providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
+        conversationDisplayName: 'External conversation' }],
     });
     expect(resourceText(serialized)).not.toContain('session-b');
     expect(resourceText(serialized)).not.toContain('principal-private');
     expect(resourceText(serialized)).not.toContain('recipe-private');
+  });
+
+  it('projects connected bots on the Session conversations resource even when no conversation is linked yet', async () => {
+    const { state, deliveries } = await seedBoundSession();
+
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session', sessionId: 'session-unbound' },
+      accountStorage: accountStorageFor(state, deliveries),
+    }));
+
+    expect(JSON.parse(resourceText(serialized))).toEqual({
+      bindings: [],
+      connections: [expect.objectContaining({
+        connectionId: 'connection-1',
+        providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
+        deletionState: 'none',
+      })],
+      attention: [],
+      externalConversations: [],
+    });
   });
 
   it('names the exact conversation and reason when its connection lost provider authority', async () => {
@@ -582,11 +563,11 @@ describe('Channels Session conversations Resource', () => {
     }), { expectedRevision: 'absent' });
     await state.put(sessionBindingRecord('binding-a', 'session-a'), { expectedRevision: 'absent' });
 
-    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
     expect((JSON.parse(resourceText(serialized)) as Readonly<{ attention: unknown }>).attention).toEqual([
       { bindingId: 'binding-a', reason: 'providerCredentialInvalid' },
     ]);
@@ -596,7 +577,7 @@ describe('Channels Session conversations Resource', () => {
     expect(states.chip).toEqual({ visible: false, count: 1 });
   });
 
-  it('reports a paused binding as attention rather than a healthy conversation', async () => {
+  it('keeps a deliberately paused binding out of the attention chip', async () => {
     const state = new MemoryAccountCollection();
     const deliveries = new MemoryAccountCollection();
     await state.put(createCurrentConversationConnectionFixture({
@@ -609,16 +590,16 @@ describe('Channels Session conversations Resource', () => {
       payload: { ...(paused.payload as Record<string, unknown>), enabled: false },
     }, { expectedRevision: 'absent' });
 
-    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
     expect((JSON.parse(resourceText(serialized)) as Readonly<{ attention: unknown }>).attention).toEqual([
       { bindingId: 'binding-a', reason: 'bindingDisabled' },
     ]);
     const states = await readControlStates(state, deliveries, 'session-a');
-    expect(states.attention).toEqual({ visible: true, count: 1 });
+    expect(states.attention).toEqual({ visible: false, count: 0 });
   });
 
   it('projects one paused transcript frontier with the exact recovery revisions', async () => {
@@ -638,11 +619,11 @@ describe('Channels Session conversations Resource', () => {
       now: 100,
     }), { expectedRevision: 'absent' });
 
-    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
     expect((JSON.parse(resourceText(serialized)) as Readonly<{ attention: unknown }>).attention).toEqual([
       {
         bindingId: 'binding-a',
@@ -664,56 +645,16 @@ describe('Channels Session conversations Resource', () => {
     await state.put(sessionBindingRecord('binding-long', longSessionId), { expectedRevision: 'absent' });
     await state.put(sessionBindingRecord('binding-sibling', siblingSessionId), { expectedRevision: 'absent' });
 
-    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read({
+    const serialized = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session', sessionId: longSessionId },
       accountStorage: accountStorageFor(state, deliveries),
-    });
+    }));
     const parsed = JSON.parse(resourceText(serialized)) as Readonly<{
       bindings: readonly Readonly<{ bindingId: string }>[];
     }>;
 
     expect(parsed.bindings.map(({ bindingId }) => bindingId)).toEqual(['binding-long']);
-  });
-
-  it('invalidates the Session list when binding, connection, or delivery custody changes', () => {
-    const state = createWatchableCollection();
-    const deliveries = createWatchableCollection();
-    const invalidate = vi.fn();
-
-    const observation = SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe(invalidate, {
-      signal: new AbortController().signal,
-      context: { kind: 'session', sessionId: 'session-a' },
-      accountStorage: accountStorageFor(state, deliveries),
-    });
-
-    expect(deliveries.watch).toHaveBeenCalledWith({ kind: 'collection' }, expect.any(Function));
-    expect(state.watch).toHaveBeenNthCalledWith(1, {
-      index: 'by-kind',
-      prefix: [CHANNEL_STATE_RECORD_KIND.binding],
-      order: 'asc',
-    }, expect.any(Function));
-    expect(state.watch).toHaveBeenNthCalledWith(2, {
-      index: 'by-kind',
-      prefix: [CHANNEL_STATE_RECORD_KIND.connection],
-      order: 'asc',
-    }, expect.any(Function));
-    expect(state.watch).toHaveBeenNthCalledWith(3, {
-      index: 'by-kind',
-      prefix: [CHANNEL_STATE_RECORD_KIND.projectionFrontier],
-      order: 'asc',
-    }, expect.any(Function));
-    state.emitWatch(0);
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    state.emitWatch(1);
-    expect(invalidate).toHaveBeenCalledTimes(2);
-    deliveries.emit();
-    expect(invalidate).toHaveBeenCalledTimes(3);
-    observation.dispose();
-    expect(state.dispose).toHaveBeenCalledTimes(3);
-    expect(deliveries.dispose).toHaveBeenCalledOnce();
-    deliveries.emit();
-    expect(invalidate).toHaveBeenCalledTimes(3);
   });
 
   it('rereads the mounted Session projection after a connection-only state change', async () => {
@@ -728,13 +669,13 @@ describe('Channels Session conversations Resource', () => {
       outboundTextLimit: { maximum: 4_096, unit: 'unicodeCodePoints' },
     }), { expectedRevision: 'absent' });
     await state.put(sessionBindingRecord('binding-a', 'session-a'), { expectedRevision: 'absent' });
-    const options = {
+    const options = createTestResourceInvocationContext({
       signal: new AbortController().signal,
       context: { kind: 'session' as const, sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
-    };
+    });
     let refreshed: Promise<Readonly<{ attention: readonly unknown[] }>> | undefined;
-    const observation = SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe(() => {
+    const observation = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe(() => {
       refreshed = Promise.resolve(SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(options)).then((result) => (
         JSON.parse(resourceText(result)) as Readonly<{ attention: readonly unknown[] }>
       ));
@@ -750,13 +691,227 @@ describe('Channels Session conversations Resource', () => {
       },
     }, { expectedRevision: connection.revision });
 
+    await vi.waitFor(() => expect(refreshed).toBeDefined());
     if (refreshed === undefined) {
       throw new Error('Expected the connection watch to refresh the mounted Session projection.');
     }
     await expect(refreshed).resolves.toEqual({
       bindings: expect.any(Array),
+      connections: [expect.objectContaining({ connectionId: 'connection-1', enabled: false })],
       attention: [{ bindingId: 'binding-a', reason: 'connectionDisabled' }],
+      externalConversations: [{ bindingId: 'binding-a', providerPluginId: CONNECTION_AUTHORITY.providerPluginId,
+        conversationDisplayName: 'External conversation' }],
     });
-    observation.dispose();
+    await observation.dispose();
+  });
+
+  it('bounds delivery queries and shares one producer across all 5 Session resources over 500 retained deliveries', async () => {
+    const state = new WatchableMemoryAccountCollection();
+    const deliveries = new WatchableMemoryAccountCollection();
+    await state.put(createCurrentConversationConnectionFixture({
+      connectionId: 'connection-1',
+      authority: CONNECTION_AUTHORITY,
+    }), { expectedRevision: 'absent' });
+    await state.put(sessionBindingRecord('binding-a', 'session-a'), { expectedRevision: 'absent' });
+    await state.put(sessionBindingRecord('binding-b', 'session-a'), { expectedRevision: 'absent' });
+    let now = 1_000;
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never,
+      deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal,
+      now: () => now,
+    });
+    for (let index = 0; index < 250; index += 1) {
+      now = 1_000 + index;
+      for (const bindingId of ['binding-a', 'binding-b'] as const) {
+        const created = await store.ensure(bindingDeliveryObligation(bindingId, `d-${index}`));
+        if (created.kind !== 'created') throw new Error('Expected delivery custody seed.');
+        await store.compareAndSwap({
+          custodyId: created.record.custodyId,
+          expectedRevision: created.record.revision,
+          custody: { state: 'delivered', attemptCount: 1, providerMessageIds: [`msg-${index}`] },
+        });
+      }
+    }
+
+    const storage = accountStorageFor(state, deliveries);
+    const deliveryQuerySpy = vi.spyOn(deliveries, 'query');
+    const stateWatchSpy = vi.spyOn(state, 'watch');
+    const deliveryWatchSpy = vi.spyOn(deliveries, 'watch');
+    const makeOptions = () => createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session' as const, sessionId: 'session-a' },
+      accountStorage: storage,
+    });
+    const runtimes = [
+      SESSION_CONVERSATIONS_RESOURCE_RUNTIME,
+      SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME,
+      SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME,
+      SESSION_CONVERSATIONS_ATTENTION_COUNT_RESOURCE_RUNTIME,
+      SESSION_INFO_RESOURCE_RUNTIME,
+    ];
+    const observations = await Promise.all(runtimes.map((runtime) => runtime.observe!(() => {}, makeOptions())));
+    try {
+      // One shared observer across all 5 resources (no dead ingressCensus watch, 1 batched delivery watch).
+      expect(deliveryWatchSpy).toHaveBeenCalledTimes(1);
+      expect(stateWatchSpy.mock.calls.some(([sel]) => JSON.stringify(sel).includes('ingress-census'))).toBe(false);
+
+      const results = await Promise.all(runtimes.map((runtime) => runtime.read(makeOptions())));
+      const conversations = JSON.parse(resourceText(results[0]!)) as Readonly<{
+        bindings: readonly unknown[];
+        lastDeliveries?: readonly Readonly<{ bindingId: string; atMs: number; outcome: string }>[];
+      }>;
+      expect(conversations.bindings).toHaveLength(2);
+      expect(conversations.lastDeliveries).toEqual(expect.arrayContaining([
+        { bindingId: 'binding-a', atMs: 1_249, outcome: 'delivered' },
+        { bindingId: 'binding-b', atMs: 1_249, outcome: 'delivered' },
+      ]));
+      const rowsReturned = (await Promise.all(deliveryQuerySpy.mock.results.map((r) => r.value)))
+        .reduce((sum, page) => sum + page.rows.length, 0);
+      expect(deliveryQuerySpy.mock.calls.length).toBeLessThanOrEqual(6);
+      expect(rowsReturned).toBeLessThanOrEqual(4);
+    } finally {
+      for (const obs of observations) await obs.dispose();
+    }
+  });
+
+  it('reuses the observer initial binding query on first read and refreshes on a real binding change', async () => {
+    const state = createWatchableCollection();
+    const deliveries = createWatchableCollection();
+    const storage = accountStorageFor(state, deliveries);
+    const stateQuerySpy = vi.spyOn(state, 'query');
+    const makeOptions = () => createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session' as const, sessionId: 'session-empty' },
+      accountStorage: storage,
+    });
+
+    const invalidations: number[] = [];
+    const observation = await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.observe!(
+      () => { invalidations.push(Date.now()); },
+      makeOptions(),
+    );
+    try {
+      const initial = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(makeOptions()))) as {
+        bindings: readonly unknown[];
+      };
+      expect(initial.bindings).toEqual([]);
+      // Observe + first read must share the single session-binding query instead of querying twice
+      // (plus the 1 connection query that projects connected bots for the empty-state link button).
+      const bindingQueries = stateQuerySpy.mock.calls.filter(([query]) => JSON.stringify(query).includes('session-empty'));
+      expect(bindingQueries).toHaveLength(1);
+      expect(stateQuerySpy).toHaveBeenCalledTimes(2);
+
+      // A genuine binding arrival invalidates the observer and is visible on the next read.
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId: 'connection-1',
+        authority: CONNECTION_AUTHORITY,
+      }), { expectedRevision: 'absent' });
+      await state.put(sessionBindingRecord('binding-new', 'session-empty'), { expectedRevision: 'absent' });
+      expect(invalidations.length).toBeGreaterThanOrEqual(1);
+
+      const afterArrival = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(makeOptions()))) as {
+        bindings: readonly Readonly<{ bindingId: string }>[];
+      };
+      expect(afterArrival.bindings.map((binding) => binding.bindingId)).toEqual(['binding-new']);
+    } finally {
+      await observation.dispose();
+    }
+  });
+
+  it('batches multi-connection management lookups into one prefixed query for composer control state', async () => {
+    const state = createWatchableCollection();
+    const deliveries = createWatchableCollection();
+    for (const index of [1, 2, 3]) {
+      const connectionId = `connection-${index}`;
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId,
+        authority: CONNECTION_AUTHORITY,
+      }), { expectedRevision: 'absent' });
+      const binding = sessionBindingRecord(`binding-${index}`, 'session-multi');
+      binding['connection-id'] = connectionId;
+      await state.put(binding, { expectedRevision: 'absent' });
+    }
+    const storage = accountStorageFor(state, deliveries);
+    const stateQuerySpy = vi.spyOn(state, 'query');
+    const result = await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session' as const, sessionId: 'session-multi' },
+      accountStorage: storage,
+    }));
+
+    expect(ComposerControlStateV1Schema.parse(JSON.parse(resourceText(result)))).toBeTruthy();
+    const connectionQueries = stateQuerySpy.mock.calls.filter(([query]) =>
+      query.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2
+      && query.prefixes?.some((prefix) => prefix[2] === CHANNEL_STATE_RECORD_KIND.connection),
+    );
+    expect(connectionQueries).toHaveLength(1);
+  });
+
+  it('batches frontier and delivery-attention lookups into O(1) prefixed queries for composer control state', async () => {
+    const state = createWatchableCollection();
+    const deliveries = createWatchableCollection();
+    for (const index of [1, 2, 3]) {
+      const connectionId = `connection-${index}`;
+      const bindingId = `binding-${index}`;
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId,
+        authority: CONNECTION_AUTHORITY,
+      }), { expectedRevision: 'absent' });
+      const binding = sessionBindingRecord(bindingId, 'session-batched');
+      binding['connection-id'] = connectionId;
+      await state.put(binding, { expectedRevision: 'absent' });
+      await state.put(createConversationSessionProjectionFrontierRow({
+        bindingId,
+        targetSessionId: 'session-batched',
+        transcriptCursor: index === 2 ? { kind: 'historyGap', reason: 'cursorRejected', reportedAt: 100 } : null,
+        lastScannedSeq: 1,
+        revision: 1,
+        now: 100,
+      }), { expectedRevision: 'absent' });
+    }
+    const custody = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: state as never,
+      deliveriesCollection: deliveries as never,
+      signal: new AbortController().signal,
+      now: () => 200,
+    });
+    const created = await custody.ensure({
+      connectionId: 'connection-3',
+      bindingId: 'binding-3',
+      routeAuthority: { connectionAuthorityEpoch: 1, bindingRevision: 1, bindingAuthorityEpoch: 1 },
+      source: { kind: 'controlResponse', controlId: 'control-1', controlKind: 'newSession' },
+      endpoint: { kind: 'direct', audience: 'direct', id: 'chat-3' },
+      content: { text: 'Failed delivery' },
+      deliveryKey: 'delivery-failed-3',
+      linkPreviewPolicy: 'suppress',
+    });
+    if (created.kind !== 'created') throw new Error('Expected retained delivery custody');
+    await custody.compareAndSwap({
+      custodyId: created.record.custodyId,
+      expectedRevision: created.record.revision,
+      custody: {
+        state: 'notDelivered',
+        attemptCount: 1,
+        reason: 'providerRejected',
+        providerMessageIds: [],
+      },
+    });
+
+    const storage = accountStorageFor(state, deliveries);
+    const stateGetSpy = vi.spyOn(state, 'get');
+    const deliveryQuerySpy = vi.spyOn(deliveries, 'query');
+    const result = await SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME.read(
+      createTestResourceInvocationContext({
+        signal: new AbortController().signal,
+        context: { kind: 'session' as const, sessionId: 'session-batched' },
+        accountStorage: storage,
+      }),
+    );
+
+    const parsed = ComposerControlStateV1Schema.parse(JSON.parse(resourceText(result)));
+    expect(parsed).toEqual({ visible: true, count: 2 });
+    expect(stateGetSpy).toHaveBeenCalledTimes(0);
+    expect(deliveryQuerySpy).toHaveBeenCalledTimes(1);
   });
 });

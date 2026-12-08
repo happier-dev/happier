@@ -226,6 +226,8 @@ describe('core e2e: inactive Voice History transcript canonical persistence', ()
       const dataKey = new Uint8Array(randomBytes(32));
       const encryptedDataKeyEnvelope = mode === 'e2ee'
         ? sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey,
             recipientPublicKey: deriveBoxPublicKeyFromSeed(auth.accountMachineKey),
             randomBytes: (length) => new Uint8Array(randomBytes(length)),

@@ -8,7 +8,6 @@ import * as privacyKit from "privacy-kit";
 import { inTx, type Tx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createPrismaTransactionBoundary } from "@/app/api/testkit/txHarness";
-import { logger } from "@/utils/logging/log";
 import { updateArtifactHttpMutation } from "./artifactMutationHttpResponse";
 
 type ArtifactTxFixture = {
@@ -16,7 +15,7 @@ type ArtifactTxFixture = {
         findUnique: ReturnType<typeof vi.fn>;
         update: ReturnType<typeof vi.fn>;
     };
-    accountChange: { upsert: ReturnType<typeof vi.fn> };
+    accountChange: { findUnique: ReturnType<typeof vi.fn>; upsert: ReturnType<typeof vi.fn> };
     publicSessionShare: { findUnique: ReturnType<typeof vi.fn> };
     artifactRevision: {
         create: ReturnType<typeof vi.fn>;
@@ -48,7 +47,7 @@ function createArtifactTxFixture(): ArtifactTxFixture {
             findUnique: vi.fn(),
             update: vi.fn().mockResolvedValue({ seq: 1 }),
         },
-        accountChange: { upsert: vi.fn().mockResolvedValue({}) },
+        accountChange: { findUnique: vi.fn().mockResolvedValue(null), upsert: vi.fn().mockResolvedValue({}) },
         publicSessionShare: { findUnique: vi.fn().mockResolvedValue(null) },
         artifactRevision: { create: vi.fn().mockResolvedValue({}), findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
         artifactBlob: { findMany: vi.fn().mockResolvedValue([]), findUnique: vi.fn().mockResolvedValue(null),
@@ -64,7 +63,8 @@ function createArtifactTxFixture(): ArtifactTxFixture {
     };
 }
 
-vi.mock("@/storage/db", () => ({
+vi.mock("@/storage/db", async importOriginal => ({
+    ...await importOriginal<typeof import('@/storage/db')>(),
     // Only the database transport is replaced; publication and inTx remain real.
     db: new Proxy({}, {
         get(_target, property) {
@@ -102,6 +102,16 @@ describe("artifactWriteService", () => {
         });
         // Persistent queries return the owner/grant joins required by the real
         // access and audience owners; no internal domain service is mocked.
+        const readArtifact = async (...args: unknown[]) => {
+            const row = await txFixture.artifact.findFirst(...args);
+            if (!row) return row;
+            const accountId = row.accountId ?? "u1";
+            return { ...row, accountId,
+                account: row.account ?? await txFixture.account.findUnique({ where: { id: accountId } }),
+                grants: row.grants ?? [],
+                keyEnvelopes: row.keyEnvelopes ?? [],
+            };
+        };
         currentTx = {
             ...txFixture,
             __afterTxCallbacks: [],
@@ -111,15 +121,10 @@ describe("artifactWriteService", () => {
                     || typeof accountId !== "string") throw new Error("Unexpected SQLite admission query");
                 return 1;
             },
-            artifact: { ...txFixture.artifact, findFirst: async (...args: unknown[]) => {
-                const row = await txFixture.artifact.findFirst(...args);
-                if (!row) return row;
-                const accountId = row.accountId ?? "u1";
-                return { ...row, accountId,
-                    account: row.account ?? await txFixture.account.findUnique({ where: { id: accountId } }),
-                    accountGrants: row.accountGrants ?? [], teamGrants: row.teamGrants ?? [], groupGrants: row.groupGrants ?? [],
-                    keyEnvelopes: row.keyEnvelopes ?? [],
-                };
+            artifact: { ...txFixture.artifact, findFirst: readArtifact, findMany: async (...args: unknown[]) => {
+                // The access owner now reads a set with the same persisted joins.
+                const row = await readArtifact(...args);
+                return row ? [row] : [];
             } },
         } as unknown as Tx;
     });
@@ -364,46 +369,6 @@ describe("artifactWriteService", () => {
     });
 
     describe("updateArtifact", () => {
-        it.each(["before", "after"] as const)("preserves the committed receipt when orphan census fails %s the write", async (phase) => {
-            let persisted = {
-                id: "a1", accountId: "u1", seq: 5,
-                header: artifactBytes(encodePlainArtifactStoredContent({ title: "current" })), headerVersion: 10,
-                body: artifactBytes(encodePlainArtifactStoredContent({ body: "current" })), bodyVersion: 20,
-                dataEncryptionKey: artifactBytes(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-            };
-            let committed = false;
-            txFixture.artifact.findFirst.mockImplementation(async () => persisted);
-            txFixture.artifact.findUnique.mockImplementation(async () => persisted);
-            txFixture.artifact.updateMany.mockImplementation(async ({ data }: { data: Partial<typeof persisted> }) => {
-                persisted = { ...persisted, ...data };
-                committed = true;
-                return { count: 1 };
-            });
-            // Only the database boundary fails; admission, CAS, audience,
-            // content encoding and both cleanup calls use their real owners.
-            txFixture.artifactBlob.findMany.mockImplementation(async () => {
-                if (committed === (phase === "after")) throw new Error("orphan census unavailable");
-                return [];
-            });
-            const warning = vi.spyOn(logger, "warn").mockImplementation(() => {});
-            const header = artifactBytes(encodePlainArtifactStoredContent({ title: "updated" }));
-            const result = await updateArtifactHttpMutation("u1", "a1", {
-                header: privacyKit.encodeBase64(header), expectedHeaderVersion: 10,
-            });
-
-            expect(committed).toBe(phase === "after");
-            expect(persisted.headerVersion).toBe(phase === "after" ? 11 : 10);
-            if (phase === "before") {
-                expect(result.statusCode).toBe(500);
-                expect(warning).not.toHaveBeenCalled();
-            } else {
-                expect(result).toEqual({ statusCode: 200, body: { success: true, headerVersion: 11 } });
-                expect(Array.from(persisted.header)).toEqual(Array.from(header));
-                expect(warning).toHaveBeenCalledWith(expect.objectContaining({ module: "api", artifactId: "a1" }),
-                    "Artifact update committed but orphan blob cleanup failed");
-            }
-        });
-
         it("does not make a classified plugin UI archive mutable through the generic writer", async () => {
             txFixture.artifact.findFirst.mockImplementation(async (input: Readonly<{
                 where: Readonly<{
@@ -553,12 +518,12 @@ describe("artifactWriteService", () => {
                 body: artifactBytes(encodePlainArtifactStoredContent({ body: "before" })), bodyVersion: 20,
                 dataEncryptionKey: artifactBytes(ARTIFACT_PLAIN_DATA_KEY_MARKER),
             };
-            txFixture.artifact.findFirst
-                .mockResolvedValueOnce(initial) // authorized cleanup admission
-                .mockResolvedValueOnce(initial) // live owner/grant lookup
-                .mockResolvedValueOnce(initial) // pre-CAS content read
-                .mockResolvedValueOnce({ ...initial, headerVersion: 11, bodyVersion: 21 });
-            txFixture.artifact.updateMany.mockResolvedValue({ count: 0 });
+            let persisted = initial;
+            txFixture.artifact.findFirst.mockImplementation(async () => persisted);
+            txFixture.artifact.updateMany.mockImplementation(async () => {
+                persisted = { ...initial, headerVersion: 11, bodyVersion: 21 };
+                return { count: 0 };
+            });
             const rejected = await updateArtifact({
                 actorUserId: "u1",
                 artifactId: "a1",

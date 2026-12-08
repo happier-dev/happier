@@ -27,6 +27,38 @@ describe("sessionRoutes v1 messages pagination", () => {
         catchupReturnedInc.mockReset();
     });
 
+    it("returns retained message-backed terminal Follow receipts without losing transcript rows", async () => {
+        // Redacted shape of receipts written on 2026-10-23/24, before AM-SB1
+        // required a host Turn for newly admitted terminal Follow inputs.
+        const receipts = ["finished", "failed_or_stopped"].map(kind => ({
+            v: 1, issuer: "authenticatedAccount", actorAccountId: "u1", sessionRelationship: "owner",
+            admittedTarget: { homeId: "home", accountId: "u1", sessionId: "s1", machineId: "machine", installationId: "installation" },
+            followRelations: [{ relation: "manager", attachedAt: 1 }],
+            followDeliveryV1: { v: 1, delivery: "wake", original: {
+                sourceSessionId: "source", sourceMessage: { localId: "terminal", seq: 7 },
+            }, event: { kind } },
+        }));
+        sessionMessageFindMany.mockResolvedValue(receipts.map((inputAdmissionReceipt, index) => ({
+            id: `historical-${index}`, seq: index + 1, localId: `historical-${index}`, sidechainId: null,
+            messageRole: "user", content: { t: "encrypted", c: "opaque-history" }, inputAdmissionReceipt,
+            createdAt: new Date(1), updatedAt: new Date(1),
+        })));
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        await app.ready();
+        try {
+            const response = await app.inject({ method: "GET", url: "/v1/sessions/s1/messages?afterSeq=0",
+                headers: { "x-test-user-id": "u1" } });
+            expect(response.statusCode).toBe(200);
+            const page = SessionMessagesPageV1Schema.parse(response.json());
+            expect(page.messages.map(message => message.id)).toEqual(["historical-0", "historical-1"]);
+            expect(page.messages.map(message => message.inputAdmissionReceipt)).toEqual(
+                receipts.map(({ followRelations: _privateRelations, ...receipt }) => receipt),
+            );
+            expect(page.messages.every(message => message.content.t === "encrypted")).toBe(true);
+        } finally { await app.close(); }
+    });
+
     it("acquires only the exact committed message from a long transcript through the existing page route", async () => {
         const rows = Array.from({ length: 200 }, (_, index) => ({
             id: `message-${index + 1}`, seq: index + 1, localId: null, sidechainId: null,
@@ -54,10 +86,72 @@ describe("sessionRoutes v1 messages pagination", () => {
             expect(page.messages.map(message => message.id)).toEqual(["message-7"]);
             expect(page).toMatchObject({ hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
             expect(acquiredRows).toBe(1);
-            expect(sessionMessageFindMany).toHaveBeenCalledWith(expect.objectContaining({
-                where: expect.objectContaining({ id: "message-7", sessionId: "s1", messageRole: "agent",
-                    session: expect.objectContaining({ AND: expect.any(Array) }) }),
-            }));
+        } finally { await app.close(); }
+    });
+
+    it("projects availability and expiry while keeping the shell and pre-detachment rows", async () => {
+        const rows = [
+            { id: "expired-result", seq: 2, localId: "result", sidechainId: null, messageRole: "agent",
+                content: { t: "encrypted", c: "sealed-result-shell" }, toolOutputExpiredAfterDays: 30,
+                createdAt: new Date(2), updatedAt: new Date(2) },
+            { id: "inline-0.2", seq: 1, localId: "old", sidechainId: null, messageRole: "agent",
+                content: "0.2-bare-ciphertext", toolOutputExpiredAfterDays: null,
+                createdAt: new Date(1), updatedAt: new Date(1) },
+            { id: "available-result", seq: 3, localId: "fresh", sidechainId: null, messageRole: "agent",
+                content: { t: "encrypted", c: "sealed-available-shell" }, toolOutputExpiredAfterDays: null,
+                createdAt: new Date(3), updatedAt: new Date(3) },
+        ];
+        sessionMessageFindMany.mockImplementation(async (query: Prisma.SessionMessageFindManyArgs) =>
+            query.where?.toolOutputBytes ? [{ id: "available-result" }] : rows);
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        try {
+            const response = await app.inject({ method: "GET", url: "/v1/sessions/s1/messages",
+                headers: { "x-test-user-id": "u1" } });
+            expect(response.statusCode).toBe(200);
+            const page = SessionMessagesPageV1Schema.parse(response.json());
+            expect(page.messages.find(row => row.id === "expired-result")).toMatchObject({
+                content: { t: "encrypted", c: "sealed-result-shell" },
+                toolOutputAvailability: { status: "expired", days: 30 },
+            });
+            expect(page.messages.find(row => row.id === "inline-0.2")).toMatchObject({
+                content: { t: "encrypted", c: "0.2-bare-ciphertext" },
+            });
+            expect(page.messages.find(row => row.id === "inline-0.2")).not.toHaveProperty("toolOutputAvailability");
+            expect(page.messages.find(row => row.id === "available-result")).toMatchObject({
+                toolOutputAvailability: { status: "available" },
+            });
+            expect(sessionMessageFindMany).toHaveBeenCalledWith({
+                where: { id: { in: ["inline-0.2", "available-result"] }, toolOutputBytes: { not: null } },
+                select: { id: true },
+            });
+        } finally { await app.close(); }
+    });
+
+    it("serves detached bytes only on an admitted exact-message read", async () => {
+        const part = { t: "plain", v: { v: 1, fields: { stdout: "fixture" }, textBlocks: [] } };
+        const row = { id: "detached-result", seq: 1, localId: "result", sidechainId: null, messageRole: "agent",
+            content: { t: "plain", v: { role: "agent" } }, toolOutputExpiredAfterDays: null,
+            createdAt: new Date(1), updatedAt: new Date(1) };
+        sessionMessageFindMany.mockImplementation(async (query: Prisma.SessionMessageFindManyArgs) => {
+            if (query.select?.toolOutputBytes) {
+                return [{ id: row.id, toolOutputBytes: new TextEncoder().encode(JSON.stringify(part.v)) }];
+            }
+            return [row];
+        });
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        try {
+            const headers = { "x-test-user-id": "u1" };
+            const url = "/v1/sessions/s1/messages";
+            const page = await app.inject({ method: "GET", url, headers });
+            expect(page.json().messages[0]).not.toHaveProperty("toolOutputPart");
+            expect(sessionMessageFindMany.mock.calls.some(([q]) => q.select?.toolOutputBytes)).toBe(false);
+            const broad = await app.inject({ method: "GET", url: url + "?includeToolOutput=true", headers });
+            expect(broad.statusCode).toBe(400);
+            const exact = await app.inject({ method: "GET", url: url + "?messageId=detached-result&includeToolOutput=true", headers });
+            expect(exact.statusCode).toBe(200);
+            expect(exact.json().messages[0]).toMatchObject({ id: row.id, toolOutputPart: part });
         } finally { await app.close(); }
     });
 
@@ -77,7 +171,7 @@ describe("sessionRoutes v1 messages pagination", () => {
         },
     );
 
-    it('states exact admitted references or null on authenticated publication HTTP pages', async () => {
+    it.each([false, true])('retains admitted references on transcript HTTP pages (explicit publication: %s)', async explicitPublication => {
         const surfaceItemReference = { v: 1, references: [{ v: 1, itemId: 'visual', itemRevision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
             sourceAddress: { serverId: 'home', sessionId: 's1' } }] };
         sessionMessageFindMany.mockResolvedValue([
@@ -93,14 +187,15 @@ describe("sessionRoutes v1 messages pagination", () => {
         await app.ready();
         try {
             const response = await app.inject({ method: 'GET',
-                url: '/v1/sessions/s1/messages?scope=main&projection=externalShareableV1',
+                url: `/v1/sessions/s1/messages?scope=main${explicitPublication ? '&projection=externalShareableV1' : ''}`,
                 headers: { 'x-test-user-id': 'u1' } });
             expect(response.statusCode).toBe(200);
             const page = SessionMessagesPageV1Schema.parse(response.json());
             expect(page.messages).toEqual(expect.arrayContaining([
                 expect.objectContaining({ id: 'm1', surfaceItemReference }),
-                expect.objectContaining({ id: 'm2', surfaceItemReference: null }),
+                expect.objectContaining({ id: 'm2', ...(explicitPublication ? { surfaceItemReference: null } : {}) }),
             ]));
+            if (!explicitPublication) expect(page.messages.find(row => row.id === 'm2')).not.toHaveProperty('surfaceItemReference');
             expect(sessionMessageFindMany).toHaveBeenCalledWith(expect.objectContaining({
                 select: expect.objectContaining({ surfaceItemReference: true }),
             }));

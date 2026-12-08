@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
 const SELF_HOST_INSTALL_TIMEOUT_MS = 420_000;
 
@@ -11,7 +12,7 @@ import { commandExists, extractBinaryFromArtifact, reserveLocalhostPort, run, wa
 
 function runAsRoot(cmd, args, { cwd, env, timeoutMs = 0, allowFail = false, stdio = 'pipe' } = {}) {
   const mergedEnv = {
-    ...process.env,
+    ...sanitizeStackTestRunnerEnv(process.env),
     ...(env ?? {}),
   };
   if (typeof process.getuid === 'function' && process.getuid() === 0) {
@@ -24,7 +25,7 @@ function runAsRoot(cmd, args, { cwd, env, timeoutMs = 0, allowFail = false, stdi
   return run('sudo', ['-E', 'env', ...envArgs, cmd, ...args], {
     label: 'self-host-systemd',
     cwd,
-    env: process.env,
+    env: mergedEnv,
     timeoutMs,
     allowFail,
     stdio,
@@ -136,8 +137,13 @@ test(
 
     const serviceName = `happier-server-e2e-${Date.now().toString(36).slice(-6)}`;
     const serverPort = await reserveLocalhostPort();
+    const configDir = join(sandboxDir, 'config');
+    const logDir = join(sandboxDir, 'logs');
     const commonEnv = {
-      PATH: process.env.PATH ?? '',
+      ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandboxDir }),
+      HAPPIER_SELF_HOST_CONFIG_DIR: configDir,
+      HAPPIER_SELF_HOST_DATA_DIR: join(sandboxDir, 'data'),
+      HAPPIER_SELF_HOST_LOG_DIR: logDir,
       HAPPIER_SELF_HOST_INSTALL_ROOT: installRoot,
       HAPPIER_SELF_HOST_BIN_DIR: binDir,
       HAPPIER_SELF_HOST_SERVICE_NAME: serviceName,
@@ -149,8 +155,6 @@ test(
       HAPPIER_SERVER_PORT: String(serverPort),
       HAPPIER_SERVER_HOST: '127.0.0.1',
     };
-    const configDir = String(commonEnv.HAPPIER_SELF_HOST_CONFIG_DIR ?? '/etc/happier');
-    const logDir = String(commonEnv.HAPPIER_SELF_HOST_LOG_DIR ?? '/var/log/happier');
     const serverEnvPath = join(configDir, 'server.env');
     const serverLogPath = join(logDir, 'server.log');
 

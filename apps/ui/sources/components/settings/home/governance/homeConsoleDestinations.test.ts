@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
+
+import { isHomeConsoleDestinationAvailable, resolveActiveHomeConsoleDestination, resolveHomeConsoleViewer } from './homeConsoleDestinations';
+
+const owner = {
+  viewer: {
+    accountId: 'acc_1',
+    homeRole: 'owner' as const,
+    status: 'active' as const,
+  },
+  capabilities: {
+    ...NO_HOME_CAPABILITIES_V1,
+    viewAdministration: true,
+    manageAccounts: true,
+  },
+  setupState: 'owned' as const,
+};
+const member = {
+  viewer: {
+    accountId: 'acc_1',
+    homeRole: 'member' as const,
+    status: 'active' as const,
+  },
+  capabilities: NO_HOME_CAPABILITIES_V1,
+  setupState: 'owned' as const,
+};
+const ids = (viewer: ReturnType<typeof resolveHomeConsoleViewer>) =>
+  viewer.destinations.flat().map((destination) => destination.id);
+
+describe('the Home console viewer', () => {
+  it('stands on the last-known answer while the Home has not answered: role and destinations from the first frame', () => {
+    const viewer = resolveHomeConsoleViewer({
+      answered: false,
+      setupRequired: false,
+      access: owner,
+    });
+    expect(viewer.role).toBe('owner');
+    expect(ids(viewer)).toEqual(
+      expect.arrayContaining(['overview', 'people', 'features', 'data']),
+    );
+  });
+
+  it('holds the role line and offers only Overview when nothing is known yet', () => {
+    const viewer = resolveHomeConsoleViewer({
+      answered: false,
+      setupRequired: false,
+      access: null,
+    });
+    expect(viewer.role).toBe('pending');
+    expect(ids(viewer)).toEqual(['overview']);
+  });
+
+  it('never advertises administration to a viewer whose last-known role was not an administrator', () => {
+    const viewer = resolveHomeConsoleViewer({
+      answered: false,
+      setupRequired: false,
+      access: member,
+    });
+    expect(ids(viewer)).toEqual(['overview']);
+    expect(viewer.role).toBeNull();
+  });
+
+  it('removes the destinations the moment a fresh answer withdraws the role', () => {
+    const viewer = resolveHomeConsoleViewer({
+      answered: true,
+      setupRequired: false,
+      access: null,
+    });
+    expect(viewer.role).toBeNull();
+    expect(ids(viewer)).toEqual(['overview']);
+  });
+
+  it('names an ownerless Home and offers only Overview', () => {
+    const viewer = resolveHomeConsoleViewer({
+      answered: true,
+      setupRequired: true,
+      access: owner,
+    });
+    expect(viewer.role).toBe('noOwner');
+    expect(ids(viewer)).toEqual(['overview']);
+  });
+
+  it.each(['billing', 'economics'] as const)('offers %s only to an owner of a Home that sells a plan or Team seats', (page) => {
+    const answered = { answered: true, setupRequired: false } as const;
+    const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
+    const admin = { ...owner, viewer: { ...owner.viewer, homeRole: 'admin' as const } };
+    const selling = { paidPlans: true };
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: selling }))).toContain(page);
+    // A Home that sells nothing has no money to read; an administrator who is not an owner never reads it.
+    expect(
+      ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner, features: { ...selling, paidPlans: false } })),
+    ).not.toContain(page);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: homeOwner }))).not.toContain(page);
+    expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features: selling }))).not.toContain(page);
+    expect(isHomeConsoleDestinationAvailable(page, homeOwner, selling)).toBe(true);
+    expect(isHomeConsoleDestinationAvailable(page, homeOwner, { ...selling, paidPlans: false })).toBe(false);
+  });
+
+  it('places Plans between Billing and Economics, where the Home’s money is read', () => {
+    const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
+    const selling = { paidPlans: true };
+    const rail = ids(resolveHomeConsoleViewer({ answered: true, setupRequired: false, access: homeOwner, features: selling }));
+    expect(rail.slice(rail.indexOf('billing'), rail.indexOf('economics') + 1)).toEqual(['billing', 'plans', 'economics']);
+    expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/plans', 'home-a')).toBe('plans');
+  });
+});

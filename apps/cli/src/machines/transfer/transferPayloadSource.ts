@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import { createTransferManifestHash } from '@happier-dev/transfers/node';
 
@@ -11,9 +11,18 @@ type TransferPayloadSourceBase = Readonly<{
   manifestHash?: string;
   name?: string;
   dispose?: TransferPayloadDispose;
+  /** Retained native authority; checked even when open/chunk bytes are cached. */
+  assertCurrentAuthority?: () => Promise<void>;
 }>;
 
 export type TransferPayloadSource =
+  | Readonly<TransferPayloadSourceBase & {
+      /** The native filesystem child owns every descriptor and temporary file. */
+      kind: 'native';
+      sizeBytes: number;
+      manifestHash: string;
+      readChunk: (input: Readonly<{ offset: number; length: number }>) => Promise<Buffer>;
+    }>
   | Readonly<TransferPayloadSourceBase & {
       kind: 'buffer';
       payload: Buffer;
@@ -24,7 +33,7 @@ export type TransferPayloadSource =
       sourceOffsetBytes?: number;
     }>;
 
-export function createBufferTransferPayloadSource(payload: Buffer): TransferPayloadSource {
+export function createBufferTransferPayloadSource(payload: Buffer): Extract<TransferPayloadSource, { kind: 'buffer' }> {
   return {
     kind: 'buffer',
     payload,
@@ -40,7 +49,7 @@ export function createFileTransferPayloadSource(input: Readonly<{
   name?: string;
   sourceOffsetBytes?: number;
   dispose?: TransferPayloadDispose;
-}>): TransferPayloadSource {
+}>): Extract<TransferPayloadSource, { kind: 'file' }> {
   const sizeBytes =
     typeof input.sizeBytes === 'number' && Number.isFinite(input.sizeBytes) && input.sizeBytes >= 0
       ? Math.floor(input.sizeBytes)
@@ -61,6 +70,7 @@ export function createFileTransferPayloadSource(input: Readonly<{
 }
 
 export async function resolveTransferPayloadSizeBytes(source: TransferPayloadSource): Promise<number> {
+  if (source.kind === 'native') return source.sizeBytes;
   if (source.kind === 'buffer') {
     return typeof source.sizeBytes === 'number' && Number.isFinite(source.sizeBytes) && source.sizeBytes >= 0
       ? source.sizeBytes
@@ -78,6 +88,7 @@ export async function resolveTransferPayloadSizeBytes(source: TransferPayloadSou
 }
 
 export async function resolveTransferPayloadManifestHash(source: TransferPayloadSource): Promise<string> {
+  if (source.kind === 'native') return source.manifestHash;
   if (typeof source.manifestHash === 'string' && source.manifestHash.length > 0) {
     return source.manifestHash;
   }
@@ -108,6 +119,71 @@ async function createTransferManifestHashFromFile(filePath: string, sourceOffset
   return `sha256:${hash.digest('hex')}`;
 }
 
+export type TransferPayloadChunkReader = Readonly<{
+  readChunk: (input: Readonly<{ offset: number; length: number }>) => Promise<Buffer>;
+  close: () => Promise<void>;
+}>;
+
+/**
+ * Reusable chunk reader that resolves size once and keeps a single open FileHandle
+ * across multi-chunk file transfers instead of repeating stat+open+close per chunk.
+ */
+export function createTransferPayloadChunkReader(
+  source: TransferPayloadSource,
+  preResolvedSizeBytes?: number,
+): TransferPayloadChunkReader {
+  let cachedSizeBytes =
+    typeof preResolvedSizeBytes === 'number' && Number.isSafeInteger(preResolvedSizeBytes) && preResolvedSizeBytes >= 0
+      ? preResolvedSizeBytes
+      : null;
+  let fileHandle: FileHandle | null = null;
+  let closed = false;
+
+  return {
+    async readChunk(input) {
+      if (closed) {
+        throw new Error('Transfer payload chunk reader already closed');
+      }
+      if (source.kind === 'buffer') {
+        if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= source.payload.length || input.length <= 0) {
+          return Buffer.alloc(0);
+        }
+        return source.payload.subarray(input.offset, input.offset + input.length);
+      }
+      if (cachedSizeBytes === null) {
+        cachedSizeBytes = await resolveTransferPayloadSizeBytes(source);
+      }
+      if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset >= cachedSizeBytes || input.length <= 0) {
+        return Buffer.alloc(0);
+      }
+      const boundedLength = Math.min(input.length, cachedSizeBytes - input.offset);
+      if (source.kind === 'native') {
+        return await source.readChunk({ offset: input.offset, length: boundedLength });
+      }
+      if (!fileHandle) {
+        fileHandle = await open(source.filePath, 'r');
+      }
+      const chunkBuffer = Buffer.allocUnsafe(boundedLength);
+      const { bytesRead } = await fileHandle.read(
+        chunkBuffer,
+        0,
+        boundedLength,
+        (source.sourceOffsetBytes ?? 0) + input.offset,
+      );
+      return chunkBuffer.subarray(0, bytesRead);
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      const handle = fileHandle;
+      fileHandle = null;
+      if (handle) {
+        await handle.close();
+      }
+    },
+  };
+}
+
 export async function readTransferPayloadChunk(input: Readonly<{
   source: TransferPayloadSource;
   offset: number;
@@ -121,6 +197,7 @@ export async function readTransferPayloadChunk(input: Readonly<{
     return Buffer.alloc(0);
   }
   const boundedLength = Math.min(input.length, sizeBytes - input.offset);
+  if (input.source.kind === 'native') return await input.source.readChunk({ offset: input.offset, length: boundedLength });
   const file = await open(input.source.filePath, 'r');
   try {
     const chunkBuffer = Buffer.allocUnsafe(boundedLength);

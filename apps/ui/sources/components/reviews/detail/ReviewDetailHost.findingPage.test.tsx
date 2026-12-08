@@ -1,0 +1,395 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { standardCleanup } from '@/dev/testkit';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import {
+  createSessionFilesViewFixture,
+  installSessionFilesViewBoundaries,
+  prepareSessionFilesViewTestkit,
+} from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import {
+  buildReviewCommentFixture,
+  storePlainReviewCommentFixture,
+} from '@/dev/testkit/fixtures/reviewComments';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+
+// A phone: the opened finding is pushed as its own page (lab `detail-finding-390`).
+installSessionFilesViewBoundaries({
+  platformOS: 'web',
+  reactNativeOverrides: {
+    useWindowDimensions: () => ({
+      width: 390,
+      height: 844,
+      scale: 2,
+      fontScale: 1,
+    }),
+  },
+});
+await prepareSessionFilesViewTestkit();
+let fixture:
+  | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
+  | undefined;
+afterEach(async () => {
+  standardCleanup();
+  await fixture?.dispose();
+  fixture = undefined;
+});
+
+it.each(['finding', 'overview'] as const)('shows the typed decision refusal safely on the %s page', async page => {
+  const reviewId = `decision-refusal-${page}`;
+  const root = buildReviewCommentFixture({ id: 'refused-root', threadId: 'refused-root', reviewId,
+    accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: 'd'.repeat(64),
+    finding: { id: 'refused-finding', title: 'Retained finding', summary: 'Still needs a decision', severity: 'high', category: 'correctness' } });
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+    if (path.endsWith('/transition') || path.endsWith('/bulkTransition') || path.endsWith('/mutations/prepare')) {
+      return Response.json({ error: 'review_comment_conflict', details: { privateDiagnostic: 'secret transport detail' },
+        failureCause: { phase: 'reviews.comments.transition', errorClass: 'HttpStatusError', errorCode: 'review_comment_conflict', httpStatus: 409 } }, { status: 409 });
+    }
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Refused decision', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Refused decision' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}}
+    focusThreadId={page === 'finding' ? root.id : undefined} />);
+  try {
+    if (page === 'overview') {
+      await vi.waitFor(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
+      await screen.pressByTestIdAsync('happier-list-selection-mode');
+      await screen.pressByTestIdAsync(`review-findings:select:${root.id}`);
+    }
+    const decision = page === 'finding' ? 'review-detail:decision:reject' : 'review-detail:bulk:reject';
+    await vi.waitFor(() => expect(screen.findHostByTestId(decision)).not.toBeNull());
+    await screen.pressByTestIdAsync(decision);
+    await vi.waitFor(() => {
+      const notice = screen.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === 'review_comment_conflict');
+      expect(notice).toBeDefined();
+      expect(notice?.props.diagnosticDetail).toContain('reviews.comments.transition');
+      expect(notice?.props.diagnosticDetail).not.toContain('secret transport detail');
+    });
+    expect(screen.getTextContent()).toContain(root.finding!.title);
+    expect(screen.getTextContent()).not.toContain('secret transport detail');
+    // A refused decision releases pending state, so the same visible choice remains available.
+    await vi.waitFor(() => expect(screen.findHostByTestId(decision)?.props.accessibilityState?.disabled).not.toBe(true));
+  } finally { await screen.unmount(); }
+});
+
+it('titles a pushed finding with the finding itself under its severity and place, and pins its decision bar', async () => {
+  const reviewId = 'pushed-finding-review';
+  const first = buildReviewCommentFixture({
+    id: 'first-root',
+    threadId: 'first-root',
+    reviewId,
+    accountId: 'alice',
+    state: 'open',
+    roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64),
+    finding: {
+      id: 'first-finding',
+      title: 'Settings modal remounts',
+      summary: 'Remounts on every tab',
+      severity: 'blocker',
+      category: 'correctness',
+    },
+  });
+  const opened = buildReviewCommentFixture({
+    id: 'opened-root',
+    threadId: 'opened-root',
+    reviewId,
+    accountId: 'alice',
+    state: 'open',
+    reviewTriageStatus: 'accept',
+    roundOrdinal: 1,
+    findingIdentity: 'b'.repeat(64),
+    finding: {
+      id: 'opened-finding',
+      title: 'Effect re-subscribes every render',
+      summary: 'No dependency list',
+      severity: 'high',
+      category: 'correctness',
+    },
+  });
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://pushed-finding-review.test',
+    request: async (url) => {
+      if (new URL(String(url)).pathname === '/v1/reviews/comments')
+        return Response.json({
+          items: [first, opened].map(storePlainReviewCommentFixture),
+          cursor: null,
+        });
+      return Response.json({}, { status: 404 });
+    },
+  });
+  const artifact: DecryptedArtifact = {
+    id: reviewId,
+    sourceServerId: fixture.scope.serverId,
+    title: 'Pushed finding',
+    isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Pushed finding' },
+    body: JSON.stringify({
+      v: 1,
+      rounds: [
+        {
+          ordinal: 1,
+          state: 'completed',
+          startedAt: 1,
+          finishedAt: 2,
+          reviewerIds: [],
+          runs: [],
+        },
+      ],
+    }),
+    ownerAccountId: 'alice',
+    access: 'owner',
+    storageMode: 'plain',
+    headerVersion: 1,
+    bodyVersion: 1,
+    seq: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  fixture.artifacts.replaceStoredRow(
+    createPlainArtifactHttpFixture(artifact, 'alice'),
+  );
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(
+    <ReviewDetailHost
+      artifact={artifact}
+      bodyState="ready"
+      onRetry={() => {}}
+      focusThreadId="opened-root"
+    />,
+  );
+  try {
+    await vi.waitFor(() =>
+      expect(
+        screen.findHostByTestId('review-detail:finding-page'),
+      ).not.toBeNull(),
+    );
+    const header = screen.findByType(PageHeader);
+    // The finding is the page's title; the Review's own title is not repeated over it.
+    expect(header.props.title).toBe('Effect re-subscribes every render');
+    expect(header.props.kicker).toContain(
+      t('reviewWalkthrough.detail.findingPosition', { index: 2, total: 2 }),
+    );
+    // Its decision waits in the one bottom bar, the persisted decision chosen.
+    expect(
+      screen.findHostByTestId('review-detail:decision-bar'),
+    ).not.toBeNull();
+    expect(
+      screen.findHostByTestId('review-detail:decision:accept')?.props
+        .accessibilityState.checked,
+    ).toBe(true);
+    expect(
+      screen.findHostByTestId('review-detail:decision:reject')?.props
+        .accessibilityState.checked,
+    ).toBe(false);
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('shows the Action refusal when Create task is selected from a pushed finding', async () => {
+  const reviewId = 'pushed-finding-review';
+  const first = buildReviewCommentFixture({
+    id: 'first-root',
+    threadId: 'first-root',
+    reviewId,
+    accountId: 'alice',
+    state: 'open',
+    roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64),
+    finding: {
+      id: 'first-finding',
+      title: 'Settings modal remounts',
+      summary: 'Remounts on every tab',
+      severity: 'blocker',
+      category: 'correctness',
+    },
+  });
+  const opened = buildReviewCommentFixture({
+    id: 'opened-root',
+    threadId: 'opened-root',
+    reviewId,
+    accountId: 'alice',
+    state: 'open',
+    reviewTriageStatus: 'accept',
+    roundOrdinal: 1,
+    findingIdentity: 'b'.repeat(64),
+    finding: {
+      id: 'opened-finding',
+      title: 'Effect re-subscribes every render',
+      summary: 'No dependency list',
+      severity: 'high',
+      category: 'correctness',
+    },
+  });
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://pushed-finding-review.test',
+    request: async (url) => {
+      if (new URL(String(url)).pathname === '/v1/reviews/comments')
+        return Response.json({
+          items: [first, opened].map(storePlainReviewCommentFixture),
+          cursor: null,
+        });
+      return Response.json({}, { status: 404 });
+    },
+  });
+  const artifact: DecryptedArtifact = {
+    id: reviewId,
+    sourceServerId: fixture.scope.serverId,
+    title: 'Pushed finding',
+    isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Pushed finding' },
+    body: JSON.stringify({
+      v: 1,
+      rounds: [
+        {
+          ordinal: 1,
+          state: 'completed',
+          startedAt: 1,
+          finishedAt: 2,
+          reviewerIds: [],
+          runs: [],
+        },
+      ],
+    }),
+    ownerAccountId: 'alice',
+    access: 'owner',
+    storageMode: 'plain',
+    headerVersion: 1,
+    bodyVersion: 1,
+    seq: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  fixture.artifacts.replaceStoredRow(
+    createPlainArtifactHttpFixture(artifact, 'alice'),
+  );
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(
+    <ReviewDetailHost
+      artifact={artifact}
+      bodyState="ready"
+      onRetry={() => {}}
+      focusThreadId="opened-root"
+    />,
+  );
+  try {
+    await vi.waitFor(() =>
+      expect(
+        screen.findHostByTestId('review-detail:finding-page'),
+      ).not.toBeNull(),
+    );
+    const taskTestID = 'review-detail:decision:create-task';
+    const menu = screen.tree.root.findAllByType(DropdownMenu).find(node =>
+      node.props.items.some((item: { testID?: string }) => item.testID === taskTestID));
+    expect(menu).toBeDefined();
+    const item = menu!.props.items.find((entry: { testID?: string }) => entry.testID === taskTestID);
+    expect(item).toBeDefined();
+    const { act } = await import('react-test-renderer');
+    // No Triage installation is advertised through the Account transport fixture.
+    // Select the actual menu item and let the mounted host dispatch and settle.
+    const before = screen.getTextContent();
+    await act(async () => { menu!.props.onSelect(item!.id); });
+    await vi.waitFor(() => {
+      const text = screen.getTextContent();
+      expect(text).not.toBe(before);
+      expect(text).toContain(t('common.error'));
+    });
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('heads a pushed fixed finding as Fixed under "Review" in the bar, names its reviewer, and says its title and fix once', async () => {
+  const reviewId = 'pushed-fixed-review';
+  const title = 'Effect re-subscribes every render';
+  const suggestion = 'Keep the subscription in a ref';
+  const opened = buildReviewCommentFixture({
+    id: 'fixed-root',
+    threadId: 'fixed-root',
+    reviewId,
+    accountId: 'alice',
+    state: 'resolved',
+    reviewTriageStatus: 'accept',
+    roundOrdinal: 1,
+    findingIdentity: 'c'.repeat(64),
+    appearances: [{ roundOrdinal: 1, runId: 'run-1', reviewerId: 'step-1-reviewer-1' }],
+    // The fix Session resolved it with the commit that fixed it.
+    transitions: [{ transitionId: 'fixed-resolve', fromState: 'open', toState: 'resolved', transitionedAt: 2,
+      transitionedBy: { kind: 'user', userId: 'alice' }, serverRevision: 2,
+      evidence: [{ kind: 'commit', sha: 'a5c09e2b7f0d4c1e9a8b6c5d4e3f2a1b0c9d8e7f' }] }],
+    // The first body is the reviewer's finding written out (title, summary, fix); its fields already say it.
+    body: [title, 'No dependency list', suggestion].join('\n\n'),
+    bodyVersion: 1,
+    finding: {
+      id: 'fixed-finding',
+      title,
+      summary: 'No dependency list',
+      suggestion,
+      severity: 'high',
+      category: 'correctness',
+    },
+  });
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://pushed-fixed-review.test',
+    request: async (url) => {
+      if (new URL(String(url)).pathname === '/v1/reviews/comments')
+        return Response.json({ items: [storePlainReviewCommentFixture(opened)], cursor: null });
+      return Response.json({}, { status: 404 });
+    },
+  });
+  const artifact: DecryptedArtifact = {
+    id: reviewId,
+    sourceServerId: fixture.scope.serverId,
+    title: 'Pushed fixed finding',
+    isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Pushed fixed finding' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2,
+      reviewerIds: ['step-1-reviewer-1'], runs: [] }] }),
+    ownerAccountId: 'alice',
+    access: 'owner',
+    storageMode: 'plain',
+    headerVersion: 1,
+    bodyVersion: 1,
+    seq: 1,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(
+    <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} focusThreadId="fixed-root" />,
+  );
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:finding-page')).not.toBeNull());
+    const header = screen.findByType(PageHeader);
+    // The bar above names where Back goes, not the generic Artifacts destination.
+    expect(header.props.navigationTitle).toBe(t('detailsSurface.review.title'));
+    // A fixed finding says so on its own page, as its row does; nothing is left to decide.
+    expect(header.props.meta.map((fact: { text: string }) => fact.text)).toContain(t('reviewWalkthrough.detail.fixedIn', { sha: 'a5c09e2' }));
+    expect(screen.findHostByTestId('review-detail:decision-bar')).toBeNull();
+    const text = screen.getTextContent();
+    // The reviewer reads by its name or "Reviewer 1", never its positional id.
+    expect(text).toContain(t('runPage.review.foundIt', { reviewer: t('reviewWalkthrough.detail.reviewerRun', { count: 1 }) }));
+    expect(text).not.toContain('step-1-reviewer-1');
+    // The title is the page's; the body does not open with it again, and the fix is said once.
+    expect(text.split(title)).toHaveLength(2);
+    expect(text.split(suggestion)).toHaveLength(2);
+  } finally {
+    await screen.unmount();
+  }
+});

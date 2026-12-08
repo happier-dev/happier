@@ -1,12 +1,16 @@
-import { PluginProjectionV2Schema, type PluginSourceCustodyV1 } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PluginUiTargetedContributionsV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = new Map<string, string>();
+// Storage reads at the MMKV boundary: each one copies the whole retained record into JS.
+const storageReads = new Map<string, number>();
 
 vi.mock('react-native-mmkv', () => {
     class MMKV {
         getString(key: string) {
+            storageReads.set(key, (storageReads.get(key) ?? 0) + 1);
             return store.get(key);
         }
 
@@ -51,6 +55,40 @@ const ACCOUNT_A = { serverId: 'server-a', accountId: 'account-a' } as const;
 const ACCOUNT_B = { serverId: 'server-a', accountId: 'account-b' } as const;
 const MACHINE_ID = 'machine-1';
 const TARGET_KEY = pluginUiProjectionAdmissionTargetKey({ serverId: 'server-1', machineId: MACHINE_ID });
+
+it('admits 100 Machine snapshots without reparsing transport-admitted projections, and never rewrites equal replays', async () => {
+    await prepareWarmCacheEncryptionKey();
+    const scope = { serverId: 'restore-home', accountId: 'restore-account' };
+    forgetPluginUiProjectionAdmissionSnapshots(scope);
+    const projection = projectionAtGeneration('restore-admitted', 77);
+    const machines = Array.from({ length: 100 }, (_, index) => `restore-machine-${index}`);
+    const parse = vi.spyOn(PluginProjectionV2Schema, 'safeParse');
+    try {
+        for (const machineId of machines) savePluginUiProjectionAdmissionSnapshot({ scope, machineId,
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId: scope.serverId, machineId }), projection });
+        expect.soft(parse).toHaveBeenCalledTimes(0);
+        const previous = loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
+        const normalize = vi.spyOn(projectionNormalizer, 'normalizePluginUiProjection');
+        const stringify = vi.spyOn(JSON, 'stringify');
+        try {
+            for (const machineId of machines) savePluginUiProjectionAdmissionSnapshot({ scope, machineId,
+                targetKey: pluginUiProjectionAdmissionTargetKey({ serverId: scope.serverId, machineId }), projection: structuredClone(projection) });
+            expect(stringify).not.toHaveBeenCalled();
+            expect(normalize).not.toHaveBeenCalled();
+            expect(loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId)).toBe(previous);
+            const changedMachine = machines[0]!;
+            savePluginUiProjectionAdmissionSnapshot({ scope, machineId: changedMachine,
+                targetKey: pluginUiProjectionAdmissionTargetKey({ serverId: scope.serverId, machineId: changedMachine }),
+                projection: { ...projection, generation: 78 } });
+            expect(normalize).toHaveBeenCalledTimes(1);
+            const after = loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
+            for (const machineId of machines.slice(1)) {
+                const key = pluginUiProjectionAdmissionTargetKey({ serverId: scope.serverId, machineId });
+                expect(after[key]).toBe(previous[key]);
+            }
+        } finally { normalize.mockRestore(); stringify.mockRestore(); }
+    } finally { parse.mockRestore(); forgetPluginUiProjectionAdmissionSnapshots(scope); }
+});
 
 it('serializes retained plugin UI state only when published content changes', async () => {
     await prepareWarmCacheEncryptionKey();
@@ -167,7 +205,13 @@ it('publishes retained presentation before reads and observes replacement, platf
         preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
         const first = readPluginUiProjectionAdmissionSnapshot(input);
         expect(first).not.toBeNull();
-        const repeated = Array.from({ length: 100 }, () => readPluginUiProjectionAdmissionSnapshot(input));
+        const entries = loadPluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+        const repeated = Array.from({ length: 100 }, () => {
+            // Every newly bound credential reader prepares this same exact scope before publication.
+            preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+            expect(loadPluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId)).toBe(entries);
+            return readPluginUiProjectionAdmissionSnapshot(input);
+        });
         expect(normalize).not.toHaveBeenCalled();
         expect(repeated.every(value => value === first)).toBe(true);
         expect(readPluginUiProjectionAdmissionSnapshot({ ...input, platform: input.platform === 'ios' ? 'web' : 'ios' })).toBeNull();
@@ -179,6 +223,34 @@ it('publishes retained presentation before reads and observes replacement, platf
     } finally {
         normalize.mockRestore();
     }
+});
+
+it('prepares a retained scope once per process, not once per credential binding, and re-prepares bytes it did not write', async () => {
+    await prepareWarmCacheEncryptionKey();
+    store.clear();
+    forgetPluginUiProjectionAdmissionSnapshots(ACCOUNT_A);
+    const key = `plugin-ui-projection-warm-cache-v1:${ACCOUNT_A.serverId}:${ACCOUNT_A.accountId}`;
+    const input = { scope: ACCOUNT_A, targetKey: TARGET_KEY, machineId: MACHINE_ID, platform: projectionNormalizer.resolvePluginUiProjectionPlatform() };
+    savePluginUiProjectionAdmissionSnapshot({ ...input, projection: projectionAtGeneration('bind-once-a', 1) });
+    const olderBytes = store.get(key)!;
+    savePluginUiProjectionAdmissionSnapshot({ ...input, projection: projectionAtGeneration('bind-once-a', 2) });
+    preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+    const prepared = readPluginUiProjectionAdmissionSnapshot(input);
+    expect(prepared).not.toBeNull();
+
+    // Workload: 213 credential bindings of one scope during an 8-swipe Session list scroll (iOS, 2026-11-12).
+    const readsBefore = storageReads.get(key) ?? 0;
+    for (let index = 0; index < 213; index += 1) preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+    expect(storageReads.get(key) ?? 0).toBe(readsBefore);
+    expect(readPluginUiProjectionAdmissionSnapshot(input)).toBe(prepared);
+
+    // Bytes another writer left behind are still observed by readers, and the next binding prepares them.
+    store.set(key, olderBytes);
+    expect(readPluginUiProjectionAdmissionSnapshot(input)).toBeNull();
+    preparePluginUiProjectionWarmCacheEntries(ACCOUNT_A.serverId, ACCOUNT_A.accountId);
+    const restored = readPluginUiProjectionAdmissionSnapshot(input);
+    expect(restored).not.toBeNull();
+    expect(restored).not.toBe(prepared);
 });
 
 function managedSourceCustody(immutableGenerationId: string): PluginSourceCustodyV1 {

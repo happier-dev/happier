@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import type { BrowserViewTargetV1 } from '@happier-dev/protocol';
+import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
+import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type {
     PluginSurfaceTarget,
     PluginUiPlatform,
@@ -9,22 +10,42 @@ import type {
 } from '@happier-dev/plugin-sdk/ui';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { useHighContrastPreference } from '@/hooks/ui/useHighContrastPreference';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useScreenReaderEnabled } from '@/hooks/ui/useScreenReaderEnabled';
 import {
     fetchAccountEncryptionMode,
     getAccountEncryptionModeCacheRevision,
+    readAccountEncryptionModeReadiness,
     subscribeAccountEncryptionModeCacheInvalidation,
+    type AccountEncryptionModeReadinessUnavailable,
 } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useLocalSetting } from '@/sync/store/settingsReadHooks';
-import { usePreferredLanguage } from '@/text';
+import { useLocalSetting, usePersistedAccountSettingsValues, useSetting, useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
+import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import type { PluginSurfaceTargetKind } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
 import type { PluginSurfaceTargetUndeclaredReason } from '@/sync/domains/plugins/ui/scope/resolveResourceScope';
 
 import { usePluginUiTheme } from './pluginUiThemeProjection';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
+import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { getEnabledAgentIds } from '@/agents/catalog/enabled';
+import { readLastUsedBackendSelection, useLastUsedBackendSelectionForScope, type LastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
+import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
+import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { readProjectRepositoryIdentityV1, type ProjectScmContextSnapshotV1, type ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
+import { storage, useActiveServerAccountScopeLifetime, useSessionProjectScmSummarySnapshot } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { HappyError } from '@/utils/errors/errors';
+import { PluginCompanionOpenedFromContext, PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 
 function freezeOwnedContext<T>(value: T): T {
     if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -56,6 +77,9 @@ export type PluginSurfaceEnvironment = Readonly<{
     safeAreaInsets: SurfaceContext['safeAreaInsets'];
     theme: SurfaceContext['theme'];
     columnVisible: boolean;
+    pageNavigation?: NonNullable<SurfaceContext['page']>['navigation'];
+    /** Present only for a companion opened from its page's own item (`AppScopeRightSidebar`). */
+    openedFrom?: SurfaceContext['openedFrom'];
 }>;
 
 /**
@@ -71,8 +95,16 @@ export type PluginSurfaceTargetFacts = Readonly<{
     targetKind: PluginSurfaceTargetKind | null;
     sessionId?: string | null;
     agentId?: string | null;
-    /** Exact WorkspaceRef.id for checkout grants, never the stable presentation projectKey. */
-    projectId?: string | null;
+    snapshot?: ProjectScmContextSnapshotV1 | null;
+    session?: Extract<PluginSurfaceTarget, { kind: 'session' }> | null;
+    /** Supplied by the canonical admitted Project context, never a checkout-address alias. */
+    project?: ProjectSurfaceTargetV1 | null;
+    deploymentEnvironment?: Extract<PluginSurfaceTarget, { kind: 'deploymentEnvironment' }>;
+    /** The addressed Machine, independently of the plugin's selected execution origin. */
+    serverId?: string | null;
+    machineId?: string | null;
+    homeId?: string | null;
+    installationId?: string | null;
     browserTarget?: BrowserViewTargetV1 | null;
 }>;
 
@@ -106,6 +138,8 @@ export type PluginSurfaceTargetUnavailableReason =
     | PluginSurfaceTargetUndeclaredReason
     | 'session_target_identity_unavailable'
     | 'project_target_identity_unavailable'
+    | 'machine_target_identity_unavailable'
+    | 'deployment_environment_target_identity_unavailable'
     | 'browser_target_identity_unavailable';
 
 /**
@@ -153,13 +187,20 @@ export function resolvePluginSurfaceTarget(
         case 'session': {
             const sessionId = readId(facts.sessionId);
             if (!sessionId) return unresolvedTarget('session_target_identity_unavailable');
+            if (facts.session && facts.session.sessionId !== sessionId) return unresolvedTarget('session_target_identity_unavailable');
             const agentId = readId(facts.agentId);
-            return resolvedTarget({ kind: 'session', sessionId, ...(agentId ? { agentId } : {}) });
+            const repository = readProjectRepositoryIdentityV1({ snapshot: facts.snapshot });
+            const branch = facts.snapshot?.branch;
+            const currentBranch = branch && !branch.detached ? readId(branch.head) : undefined;
+            const headOid = readId(branch?.headOid);
+            const target = facts.session ?? { kind: 'session' as const, sessionId, ...(agentId ? { agentId } : {}),
+                ...(repository ? { repository } : {}), ...(currentBranch ? { branch: currentBranch } : {}), ...(headOid ? { headOid } : {}) };
+            const installationId = readId(facts.installationId);
+            return resolvedTarget({ ...target, ...(facts.project ? { project: facts.project } : {}), ...(installationId ? { installationId } : {}) });
         }
         case 'project': {
-            const projectId = readId(facts.projectId);
-            return projectId
-                ? resolvedTarget({ kind: 'project', projectId })
+            return facts.project && readId(facts.project.projectKey)
+                ? resolvedTarget(readId(facts.installationId) ? { ...facts.project, installationId: readId(facts.installationId) } : facts.project)
                 : unresolvedTarget('project_target_identity_unavailable');
         }
         case 'browser': {
@@ -171,14 +212,66 @@ export function resolvePluginSurfaceTarget(
             const origin = readBrowserOrigin(browserTarget);
             return resolvedTarget({ kind: 'browser', targetId, ...(origin ? { origin } : {}) });
         }
+        case 'machine': {
+            const serverId = readId(facts.serverId);
+            const machineId = readId(facts.machineId);
+            const homeId = readId(facts.homeId);
+            const installationId = readId(facts.installationId);
+            return serverId && machineId
+                ? resolvedTarget({ kind: 'machine', serverId, machineId,
+                    ...(homeId ? { homeId } : {}), ...(installationId ? { installationId } : {}) })
+                : unresolvedTarget('machine_target_identity_unavailable');
+        }
+        case 'deploymentEnvironment':
+            return facts.deploymentEnvironment
+                ? resolvedTarget(facts.deploymentEnvironment)
+                : unresolvedTarget('deployment_environment_target_identity_unavailable');
         case 'services':
-            return resolvedTarget({ kind: 'services' });
+            return resolvedTarget({ kind: 'services',
+                ...(facts.project ? { project: facts.project } : {}),
+                ...(readId(facts.installationId) ? { installationId: readId(facts.installationId) } : {}),
+            });
         case 'app':
             return resolvedTarget({ kind: 'app' });
         case null:
         default:
             return unresolvedTarget('surface_target_undeclared');
     }
+}
+
+/** Existing admitted SCM subscriptions only; never starts repository observation or loads a body. */
+export function usePluginSessionSurfaceTarget(input: Readonly<{
+    sessionId: string | null | undefined;
+    serverId: string | null | undefined;
+    agentId?: string | null;
+    authority?: ActiveServerAccountScopeLifetime | null;
+    project?: ProjectSurfaceTargetV1 | null;
+    installationId?: string | null;
+}>): Extract<PluginSurfaceTarget, { kind: 'session' }> | null {
+    const active = useActiveServerAccountScopeLifetime();
+    const authority = input.authority === undefined ? active : input.authority;
+    const current = authority?.isCurrent() === true && Boolean(input.serverId)
+        && areServerProfileIdentifiersEquivalent(authority.scope.serverId, input.serverId!);
+    const snapshot = useSessionProjectScmSummarySnapshot(current ? input.sessionId ?? null : null, input.serverId);
+    const provider = snapshot?.hostingProvider;
+    const branch = snapshot?.branch;
+    const baseline = React.useRef<Readonly<{ authority: typeof authority; serverId: typeof input.serverId;
+        target: Extract<PluginSurfaceTarget, { kind: 'session' }> }> | null>(null);
+    return React.useMemo(() => {
+        if (!current) { baseline.current = null; return null; }
+        const resolved = resolvePluginSurfaceTarget({ targetKind: 'session', sessionId: input.sessionId, agentId: input.agentId, snapshot,
+            project: input.project, installationId: input.installationId });
+        if (!resolved.resolved || resolved.target.kind !== 'session') return null;
+        const previous = baseline.current?.authority === authority && baseline.current.serverId === input.serverId
+            && baseline.current.target.sessionId === input.sessionId ? baseline.current.target : null;
+        const repository = previous?.repository && sameStrictJsonValue(previous.repository, resolved.target.repository)
+            ? previous.repository : resolved.target.repository;
+        const target = previous && sameStrictJsonValue(previous, resolved.target) ? previous
+            : Object.freeze({ ...resolved.target, ...(repository ? { repository } : {}) });
+        baseline.current = { authority, serverId: input.serverId, target };
+        return target;
+    }, [authority, current, input.sessionId, input.serverId, input.agentId, input.project, input.installationId, provider?.kind, provider?.baseUrl, provider?.nameWithOwner,
+        branch?.head, branch?.headOid, branch?.detached]);
 }
 
 /**
@@ -190,15 +283,34 @@ export function resolvePluginSurfaceTarget(
 export function getPluginSurfaceTargetAuthorityKey(target: PluginSurfaceTarget): string {
     switch (target.kind) {
         case 'app':
-        case 'services':
             return JSON.stringify([target.kind]);
+        case 'services':
+            return JSON.stringify([target.kind, target.project?.projectKey ?? null,
+                target.project?.checkout?.serverId ?? null, target.project?.checkout?.machineId ?? null,
+                target.project?.checkout?.id ?? null, target.project?.checkout?.rootPath ?? null,
+                target.installationId ?? null]);
         case 'session':
             return JSON.stringify([target.kind, target.sessionId, target.agentId ?? null]);
         case 'project':
-            return JSON.stringify([target.kind, target.projectId]);
+            // Account/Home and exact-checkout resource authority have their own
+            // lifetimes. Enrichment does not replace the logical Project page.
+            return JSON.stringify([target.kind, target.projectKey]);
+        case 'machine':
+            return JSON.stringify([target.kind, target.serverId, target.machineId, target.homeId ?? null, target.installationId ?? null]);
+        case 'deploymentEnvironment':
+            return JSON.stringify([target.kind, target.serverId, target.projectSourceId, target.environmentId,
+                target.controllerMachineId, target.machineId ?? null]);
         case 'browser':
             return JSON.stringify([target.kind, target.targetId, target.origin ?? null]);
     }
+}
+
+/** Exact checkout changes replace physical content; branch/HEAD facts replace only Resource demand. */
+export function getPluginSurfaceTargetMountKey(target: PluginSurfaceTarget): string {
+    const checkout = target.kind === 'project' ? target.checkout : target.kind === 'session' ? target.project?.checkout : undefined;
+    return JSON.stringify([getPluginSurfaceTargetAuthorityKey(target),
+        checkout ? [checkout.serverId, checkout.id, checkout.machineId, checkout.rootPath] : null,
+        target.kind === 'session' || target.kind === 'project' ? target.installationId ?? null : null]);
 }
 
 /**
@@ -215,6 +327,8 @@ export function usePluginSurfaceEnvironment(
     const screenReaderEnabled = useScreenReaderEnabled();
     const highContrast = useHighContrastPreference();
     const columnVisible = useAppShellColumn().columnVisible;
+    const pageNavigation = React.useContext(PluginPageNavigationContext);
+    const openedFrom = React.useContext(PluginCompanionOpenedFromContext);
     const locale = usePreferredLanguage();
     const resolvedPlatform = normalizePluginSurfacePlatform(platform);
     const spinnerStyle = useLocalSetting('loadingIndicatorStyle');
@@ -243,8 +357,12 @@ export function usePluginSurfaceEnvironment(
         }),
         theme: pluginTheme,
         columnVisible,
+        ...(pageNavigation ? { pageNavigation } : {}),
+        ...(openedFrom ? { openedFrom } : {}),
     }), [
         columnVisible,
+        pageNavigation,
+        openedFrom,
         highContrast,
         locale,
         pluginTheme,
@@ -261,16 +379,60 @@ export function usePluginSurfaceEnvironment(
     ]);
 }
 
+type PreferredAgent = NonNullable<SurfaceContext['preferredAgent']>;
+type PreferredAgentLifetime = Pick<ActiveServerAccountScopeLifetime, 'scope' | 'isCurrent'> | null | undefined;
+
+function projectPreferredAgent(selection: LastUsedBackendSelection, backendEnabledByTargetKey: Record<string, boolean> | null | undefined,
+    acpCatalogSnapshot?: AcpCatalogSnapshotV1): PreferredAgent | null {
+    const entries = getResolvedBackendCatalogEntries({
+        enabledAgentIds: getEnabledAgentIds({ backendEnabledByTargetKey }),
+        backendEnabledByTargetKey,
+        acpCatalogSnapshot,
+        collapseConfiguredBackendProviderSentinels: true,
+    });
+    const target = resolvePreferredBackendTarget({ ...selection, availableBackendTargets: entries.map(entry => entry.backendTarget) });
+    const targetKey = buildBackendTargetKeyV2(target);
+    const entry = entries.find(candidate => candidate.backendTargetKey === targetKey);
+    const label = entry?.title.trim();
+    return label ? Object.freeze({ targetKey, label }) : null;
+}
+
+function readBackendEnablement(scope: ActiveServerAccountScopeLifetime['scope']) {
+    const { settingsScope: focusedScope, settings: focusedSettings } = storage.getState();
+    return readAccountSettingsForScope({ scope, focusedScope, focusedSettings }).backendEnabledByTargetKey;
+}
+
+/** Consume the same Account catalog and remembered selection as New Session. */
+export function usePluginSurfacePreferredAgent(lifetime: PreferredAgentLifetime): PreferredAgent | null {
+    const scope = lifetime?.isCurrent() === true ? lifetime.scope : null;
+    const focusedScope = useAccountSettingsScope();
+    const backgroundScope = areAccountSettingsScopesEqual(scope, focusedScope) ? null : scope;
+    const focused = scope !== null && backgroundScope === null;
+    const focusedEnablement = useSettingsSelector(settings => focused ? settings.backendEnabledByTargetKey : undefined,
+        focused ? ['backendEnabledByTargetKey'] : []);
+    const backgroundSettings = usePersistedAccountSettingsValues(backgroundScope, ['backendEnabledByTargetKey']);
+    const enablement = backgroundSettings?.backendEnabledByTargetKey ?? focusedEnablement;
+    const { snapshot } = useAcpCatalog(scope);
+    const selection = useLastUsedBackendSelectionForScope(scope, scope !== null);
+    return React.useMemo(() => scope ? projectPreferredAgent(selection, enablement, snapshot?.catalog) : null,
+        [scope, selection, enablement, snapshot?.catalog]);
+}
+
 /**
  * Compose the public snapshot from the host-stamped public mount fact. The
  * physical mount binding derives destination mounts from the admitted Registry
  * binding; embedded mounts enter through their own normalized producer.
  */
 export function createPluginSurfaceContext(input: Readonly<{
+    /** The existing physical renderer's instance id, not a descriptor or container identity. */
+    mountId?: SurfaceContext['mountId'];
     mount: SurfaceContext['mount'];
     target: PluginSurfaceTarget;
     /** Resolved by the Account-lifetime-bound host admission path. */
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
+    /** The physical mount's admitted lifetime, never the globally focused Account. */
+    accountLifetime?: PreferredAgentLifetime;
+    preferredAgent?: PreferredAgent | null;
     environment: PluginSurfaceEnvironment;
     translations: Readonly<Record<string, string>>;
     /** Exact target-scoped snapshot; an admitted empty `points` array is valid. */
@@ -280,12 +442,20 @@ export function createPluginSurfaceContext(input: Readonly<{
     machineExecutionReady?: SurfaceContext['machineExecutionReady'];
     requesterExecutionReady?: SurfaceContext['requesterExecutionReady'];
 }>): SurfaceContext {
+    const scope = input.accountLifetime?.isCurrent() === true ? input.accountLifetime.scope : null;
     return freezeOwnedContext({
+        ...(input.mountId === undefined ? {} : { mountId: input.mountId }),
         mount: input.mount,
         target: input.target,
+        ...(scope ? { accountScope: scope } : {}),
         ...(input.mount.kind === 'destination' && input.mount.container === 'appPage'
-            ? { page: Object.freeze({ columnVisible: input.environment.columnVisible }) }
+            ? { page: Object.freeze({ columnVisible: input.environment.columnVisible,
+                ...(input.environment.pageNavigation ? { navigation: input.environment.pageNavigation } : {}) }) }
             : {}),
+        ...(input.environment.openedFrom ? { openedFrom: input.environment.openedFrom } : {}),
+        preferredAgent: !scope ? null : input.preferredAgent === undefined
+            ? projectPreferredAgent(readLastUsedBackendSelection(scope), readBackendEnablement(scope), getAcpCatalogSnapshot(scope)?.catalog)
+            : input.preferredAgent,
         accountEncryptionMode: input.accountEncryptionMode,
         platform: input.environment.platform,
         locale: input.environment.locale,
@@ -306,9 +476,13 @@ export function createPluginSurfaceContext(input: Readonly<{
     });
 }
 
+/** A failed read carries `retry`: it runs the same read again now, keeping this state until it answers. */
+type AccountEncryptionModeRetry = Readonly<{ retry?: () => void }>;
+
 export type PluginSurfaceAccountEncryptionModeReadiness =
     | Readonly<{ status: 'loading' }>
-    | Readonly<{ status: 'unavailable' }>
+    | (Readonly<{ status: 'unavailable'; retrying?: false }> & AccountEncryptionModeRetry)
+    | (AccountEncryptionModeReadinessUnavailable & AccountEncryptionModeRetry)
     | Readonly<{ status: 'ready'; mode: SurfaceContext['accountEncryptionMode'] }>;
 
 const ACCOUNT_MODE_LOADING = Object.freeze({ status: 'loading' as const });
@@ -316,7 +490,7 @@ const ACCOUNT_MODE_UNAVAILABLE = Object.freeze({ status: 'unavailable' as const 
 
 type ResolvedAccountEncryptionMode = Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime;
-    credentials: AuthCredentials | null | undefined;
+    credentialScopeKey: string | null;
     resolveMode: ((signal: AbortSignal) => Promise<SurfaceContext['accountEncryptionMode']>) | undefined;
     cacheRevision: number;
     result: Exclude<PluginSurfaceAccountEncryptionModeReadiness, { status: 'loading' }>;
@@ -324,7 +498,7 @@ type ResolvedAccountEncryptionMode = Readonly<{
 
 /**
  * Resolve public disclosure through the canonical Account-mode reader while
- * keeping request currentness local to this physical surface mount. This state
+ * binding disclosure to its captured Account lifetime. This state
  * is not a second cache: invalidation immediately withholds the value, and an
  * exact-Home reader uses its captured transport instead of the focused Home.
  */
@@ -333,33 +507,37 @@ export function usePluginSurfaceAccountEncryptionMode(input: Readonly<{
     credentials?: AuthCredentials | null;
     /** An exact-Home reader uses the same disclosure lifetime, never the focused Home's transport. */
     resolveMode?: (signal: AbortSignal) => Promise<SurfaceContext['accountEncryptionMode']>;
-    /** Gates disclosure through the incumbent physical mount. */
-    isCurrent: () => boolean;
 }>): PluginSurfaceAccountEncryptionModeReadiness {
+    const serverId = input.accountLifetime?.scope.serverId;
+    const subscribe = React.useCallback((listener: () => void) =>
+        subscribeAccountEncryptionModeCacheInvalidation(listener, serverId), [serverId]);
+    const getRevision = React.useCallback(() => getAccountEncryptionModeCacheRevision(serverId), [serverId]);
     const cacheRevision = React.useSyncExternalStore(
-        subscribeAccountEncryptionModeCacheInvalidation,
-        getAccountEncryptionModeCacheRevision,
-        getAccountEncryptionModeCacheRevision,
+        subscribe,
+        getRevision,
+        getRevision,
     );
     const requestRevisionRef = React.useRef(0);
-    const isCurrentRef = React.useRef(input.isCurrent);
-    isCurrentRef.current = input.isCurrent;
+    const credentialScopeKey = input.credentials ? resolveAuthCredentialsScopeKey(input.credentials) : null;
+    const credentialsRef = React.useRef(input.credentials);
+    credentialsRef.current = input.credentials;
     const [resolved, setResolved] = React.useState<ResolvedAccountEncryptionMode | null>(null);
-    // Currentness callbacks can retain their identity while their captured
-    // mount becomes ready or retires. Reconcile that transition on this render.
-    const canReadMode = input.accountLifetime?.isCurrent() === true
-        && Boolean(input.credentials || input.resolveMode)
-        && input.isCurrent();
+    // A person's Retry restarts the read; the settled state stays until the new attempt answers.
+    const [attempt, setAttempt] = React.useState(0);
+    const retry = React.useCallback(() => setAttempt(value => value + 1), []);
+    // Source execution readiness cannot withdraw the persisted Account mode.
+    // This hook owns its request cancellation; the Account owns disclosure.
+    const canReadMode = input.accountLifetime?.isCurrent() === true;
 
     React.useEffect(() => {
         const accountLifetime = input.accountLifetime;
-        const credentials = input.credentials;
+        const credentials = credentialsRef.current;
         const resolveMode = input.resolveMode;
         const requestRevision = requestRevisionRef.current + 1;
         requestRevisionRef.current = requestRevision;
         setResolved((previous) => (
             previous?.accountLifetime === accountLifetime
-            && previous.credentials === credentials
+            && previous.credentialScopeKey === credentialScopeKey
             && previous.resolveMode === resolveMode
             && previous.cacheRevision === cacheRevision
                 ? previous
@@ -381,25 +559,55 @@ export function usePluginSurfaceAccountEncryptionMode(input: Readonly<{
                 previous?.accountLifetime === accountLifetime ? null : previous
             ));
         });
-        const modeRead = resolveMode ? resolveMode(readAbort.signal) : fetchAccountEncryptionMode(credentials!).then(({ mode }) => mode);
+        // Explicit credential callers retain their bound adapter. Ordinary
+        // mounts acquire the same exact-Home Account context used by Actions;
+        // ambient Sync focus is not this surface's Account authority.
+        const readCapturedMode = async () => {
+            const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, readAbort.signal);
+            try {
+                if (!accountLifetime.isCurrent() || account.accountId !== accountLifetime.scope.accountId) {
+                    throw new HappyError('Account mode scope retired', false);
+                }
+                return await account.resolveAccountMode(readAbort.signal);
+            } finally { account.dispose(); }
+        };
+        const onUnavailable = (result: AccountEncryptionModeReadinessUnavailable) => {
+            if (requestRevisionRef.current === requestRevision && !readAbort.signal.aborted
+                && accountLifetime.isCurrent()) {
+                setResolved(previous => previous?.accountLifetime === accountLifetime && previous.result.status === 'unavailable'
+                    && previous.result.retrying === true && previous.credentialScopeKey === credentialScopeKey
+                    && previous.resolveMode === resolveMode && previous.cacheRevision === cacheRevision
+                    ? previous
+                    : { accountLifetime, credentialScopeKey, resolveMode, cacheRevision, result: { ...result, retry } });
+            }
+        };
+        const modeRead = credentials && !resolveMode
+            ? fetchAccountEncryptionMode(credentials, { onUnavailable }).then(({ mode }) => mode)
+            : readAccountEncryptionModeReadiness(
+                () => resolveMode ? resolveMode(readAbort.signal) : readCapturedMode(),
+                () => !readAbort.signal.aborted && accountLifetime.isCurrent()
+                    && cacheRevision === getAccountEncryptionModeCacheRevision(accountLifetime.scope.serverId),
+                onUnavailable,
+            );
         void modeRead.then(
             (mode) => {
                 if (
                     requestRevisionRef.current !== requestRevision
                     || !accountLifetime.isCurrent()
-                    || !isCurrentRef.current()
                 ) {
                     return;
                 }
-                setResolved({ accountLifetime, credentials, resolveMode, cacheRevision, result: { status: 'ready', mode } });
+                setResolved({ accountLifetime, credentialScopeKey, resolveMode, cacheRevision, result: { status: 'ready', mode } });
             },
             () => {
                 if (
                     requestRevisionRef.current === requestRevision
                     && accountLifetime.isCurrent()
-                    && isCurrentRef.current()
                 ) {
-                    setResolved({ accountLifetime, credentials, resolveMode, cacheRevision, result: { status: 'unavailable' } });
+                    setResolved({ accountLifetime, credentialScopeKey, resolveMode, cacheRevision, result: {
+                        status: 'unavailable',
+                        retry,
+                    } });
                 }
             },
         );
@@ -408,17 +616,19 @@ export function usePluginSurfaceAccountEncryptionMode(input: Readonly<{
             requestRevisionRef.current += 1;
             retirement.dispose();
         };
-    }, [cacheRevision, canReadMode, input.accountLifetime, input.credentials, input.resolveMode, input.isCurrent]);
+        // Material/Account/transport changes restart acquisition. Reallocating
+        // equal credentials change no encryption fact; disclosure checks the
+        // captured Account lifetime on render and settlement.
+    }, [attempt, cacheRevision, canReadMode, credentialScopeKey, input.accountLifetime, input.resolveMode, retry]);
 
     if (!canReadMode) return ACCOUNT_MODE_UNAVAILABLE;
 
     return resolved
         && resolved.accountLifetime === input.accountLifetime
-        && resolved.credentials === input.credentials
+        && resolved.credentialScopeKey === credentialScopeKey
         && resolved.resolveMode === input.resolveMode
         && resolved.cacheRevision === cacheRevision
         && input.accountLifetime?.isCurrent() === true
-        && isCurrentRef.current()
         ? resolved.result
         : ACCOUNT_MODE_LOADING;
 }

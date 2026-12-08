@@ -1,45 +1,50 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform, View, useWindowDimensions, type ViewStyle } from 'react-native';
+import { useRouter } from 'expo-router';
 
 import { isRunningOnMac } from '@/utils/platform/platform';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { isWebMobileLikeQrScannerHost } from '@/utils/platform/webMobileHeuristics';
+import { StepEntranceBody } from '@/components/ui/motion/stepMotion/StepEntranceBody';
+import { StepMotionLayer, useFirstRunRouteMove, useFirstRunWorkflowMotion } from '@/components/ui/motion/stepMotion/StepMotionLayer';
+import { StepTransitionFrame, type StepTransitionDirection } from '@/components/ui/motion/StepTransitionFrame';
+import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 
-import { RestoreQrView } from '@/components/account/restore/RestoreQrView';
+import { RestoreQrView, type RestoreQrViewProps } from '@/components/account/restore/RestoreQrView';
+import { PairingLinkEntryForm } from '@/components/account/restore/PairingLinkEntryForm';
 import {
     RestoreScanComputerQrView,
     type RestoreScanComputerQrViewProps,
 } from '@/components/account/restore/RestoreScanComputerQrView';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
-import { PairingLinkEntryForm } from '@/components/account/restore/PairingLinkEntryForm';
-import { buildHomeConnectionDescriptorForProfile, listServerProfiles } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 
-/**
- * The requester-displayed direction needs one unambiguous saved Home to display a
- * QR for. Resolve it from the saved profiles this device already knows, and only
- * when exactly one of them can produce an established connection descriptor;
- * ambiguity stays on the scanner rather than guessing an enrollment target.
- */
-export function resolveReverseQrTargetProfileId(): string | null {
-    let resolved: string | null = null;
-    for (const profile of listServerProfiles()) {
-        const descriptor = buildHomeConnectionDescriptorForProfile(profile);
-        if (!descriptor || profile.serverIdentityId !== descriptor.homeServerIdentityId) continue;
-        if (resolved) return null;
-        resolved = profile.id;
-    }
-    return resolved;
-}
+import { resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from './loginWays';
+import { UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
+import { StepRowWayButton, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
+import { StepWaysRow } from '@/components/onboarding/unauthShell/StepFormParts';
+import { t } from '@/text';
+
+type RestoreView = 'qr' | 'scanner' | 'paste';
+type RestoreWay = RestoreView | 'terminal_link';
+const RESTORE_WAY_LAYER = 'restore-way';
+/** Each way is its own step: its heading, then its body a section below (the step frame's rhythm). */
+const VIEW_STYLE: ViewStyle = { width: '100%', gap: 24 };
 
 export type RestoreIndexEmbeddedProps = Readonly<{
     entryIntent: HomeQrEntryIntent;
-    initialView?: 'qr' | 'scanner';
+    /** `paste` when the entry the person chose promised link entry (a device that cannot scan). */
+    initialView?: RestoreView;
     reverseTargetProfileId?: string | null;
+    repairAccountId?: string;
     onBack: () => void;
     onOpenSecretKeyLogin?: () => void;
+    renderAdditionalSignInWays?: RestoreQrViewProps['renderAdditionalSignInWays'];
     initialPairingLink?: string | null;
+    initialResult?: RestoreScanComputerQrViewProps['initialResult'];
     onNavigationLockChange?: (locked: boolean) => void;
+    onOpenLostAccess?: () => void;
     onInviteDirectionChange?: RestoreScanComputerQrViewProps['onInviteDirectionChange'];
 }>;
 
@@ -74,64 +79,161 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     // Production entry point for the requester-displayed direction: an explicit
     // caller target wins, otherwise this device's own unambiguous saved Home.
     const reverseTargetProfileId = React.useMemo(
-        () => props.reverseTargetProfileId ?? resolveReverseQrTargetProfileId(),
-        [props.reverseTargetProfileId],
+        () => props.reverseTargetProfileId ?? (props.repairAccountId ? null : resolveReverseQrTargetProfileId(props.initialView === 'qr' ? getActiveServerId() : undefined)),
+        [props.initialView, props.repairAccountId, props.reverseTargetProfileId],
     );
-    // A pasted link is handed to the embedded scanner, the one owner that
-    // classifies and enrolls scanned and pasted links alike.
-    const [pastedPairingLink, setPastedPairingLink] = React.useState<string | null>(null);
     const showScannerFirst =
         Boolean(props.initialPairingLink)
+        || Boolean(props.initialResult)
         || props.entryIntent === 'add_home'
         || !reverseTargetProfileId
         || isNativePhone
         || isWebPhoneWithCamera;
-    const [currentView, setCurrentView] = React.useState<'qr' | 'scanner' | 'paste' | null>(null);
+    const firstRun = useFirstRunWorkflowMotion();
+    const [ways, setWays] = React.useState<Readonly<{ history: readonly RestoreWay[]; direction: StepTransitionDirection; pastedLink?: string }>>({
+        history: [], direction: 'replace',
+    });
+    // The camera says where to point it while it is live; a scan's result titles itself as a problem step.
+    const [scannerHeading, setScannerHeading] = React.useState<'camera' | 'result' | null>(() => (
+        props.initialResult ? 'result' : props.initialPairingLink ? null : 'camera'
+    ));
     const defaultView = props.initialView ?? (showScannerFirst ? 'scanner' : 'qr');
-    const activeView = currentView ?? defaultView;
-    const pasteReturnViewRef = React.useRef<'qr' | 'scanner'>(defaultView);
-    const openPasteEntry = React.useCallback((returnView: 'qr' | 'scanner') => {
-        pasteReturnViewRef.current = returnView;
-        setCurrentView('paste');
-    }, []);
+    const activeView = ways.history.at(-1) ?? defaultView;
+    const move = (kind: 'step' | 'back', history: readonly RestoreWay[], pastedLink?: string) => {
+        const commit = () => setWays({ history, direction: kind === 'step' ? 'forward' : 'backward', pastedLink });
+        if (firstRun) runStepMove({ layer: RESTORE_WAY_LAYER, kind, commit });
+        else commit();
+    };
+    const openWay = (view: RestoreWay, link?: string) => {
+        if (view !== activeView || link) move('step', [...ways.history, view], link);
+    };
+    const previousWay = ways.history.length > 0 ? () => move('back', ways.history.slice(0, -1)) : undefined;
+    const backSlot = useStepBackOverride(previousWay);
+    const onBack = backSlot?.onBack ?? previousWay ?? props.onBack;
+    const openPasteEntry = () => openWay('paste');
+    const phone = useLoginLeadsWithLink();
+    const router = useRouter();
+    const moveToRoute = useFirstRunRouteMove();
+    // The recovery key is its own step: the wizard's, or the standalone key route.
+    const openSecretKeyLogin = props.onOpenSecretKeyLogin ?? (() => moveToRoute(() => router.push('/restore/manual')));
+    const openScanner = canUseScanner ? () => openWay('scanner') : undefined;
+    const openQr = reverseTargetProfileId ? () => openWay('qr') : undefined;
 
-    const submitPastedPairingLink = React.useCallback(async (link: string) => {
-        setPastedPairingLink(link);
-        setCurrentView('scanner');
+    // The embedded scanner remains the owner of scanned and pasted link enrollment.
+    const submitPastedPairingLink = async (link: string) => {
+        openWay('scanner', link);
         return true;
-    }, []);
+    };
 
-    if (activeView === 'paste') {
+    const firstOpenEntry = firstRun && props.entryIntent === 'enter_home';
+    const renderPasteEntry = (submit: (link: string) => Promise<boolean>) => {
+        const help = t(phone && openScanner ? 'connect.signInPairingLinkHelpScan' : 'connect.signInPairingLinkHelp');
+        const subtitle = firstOpenEntry && !openQr ? `${help}\n\n${t('connect.signInPairingLinkNeedsHttps')}` : help;
         return (
-            <PairingLinkEntryForm
-                onBack={() => setCurrentView(pasteReturnViewRef.current)}
-                onSubmit={submitPastedPairingLink}
-            />
+            <View style={VIEW_STYLE}>
+                <UnauthenticatedStepHeading title={t('connect.pairingLinkPlaceholder')} subtitle={subtitle} />
+                <PairingLinkEntryForm
+                    embedded
+                    onSubmit={submit}
+                    onBack={backSlot ? undefined : onBack}
+                    // A phone focuses nothing: its keyboard would cover the ways beneath.
+                    autoFocus={!phone}
+                />
+                {(() => {
+                    const ways = <>
+                        {props.entryIntent === 'enter_home' ? (
+                            <StepRowWayButton testID="restore-open-manual" iconName="key"
+                                accessibilityLabel={t('connect.secretKeyInputLabel')} tooltip={t('connect.secretKeyInputLabel')}
+                                onPress={openSecretKeyLogin} />
+                        ) : null}
+                        {openScanner ? (
+                            <StepRowWayButton testID="restore-sign-in-use-camera" iconName="camera"
+                                accessibilityLabel={t('homesJourneys.useCamera')} tooltip={t('homesJourneys.useCamera')}
+                                onPress={openScanner} />
+                        ) : null}
+                        {openQr ? (
+                            <StepRowWayButton testID="restore-sign-in-show-qr" iconName="qr-code"
+                                accessibilityLabel={t('connect.signInShowQr')} tooltip={t('connect.signInShowQr')}
+                                onPress={openQr} />
+                        ) : null}
+                    </>;
+                    return props.renderAdditionalSignInWays
+                        ? props.renderAdditionalSignInWays(undefined, ways)
+                        : props.entryIntent === 'enter_home' || openScanner || openQr ? <StepWaysRow>{ways}</StepWaysRow> : null;
+                })()}
+            </View>
         );
-    }
-
-    return activeView === 'scanner' ? (
+    };
+    const renderScanner = (renderPairingLinkEntry?: RestoreScanComputerQrViewProps['renderPairingLinkEntry']) => (
         <RestoreScanComputerQrView
             entryIntent={props.entryIntent}
             embedded
-            initialPairingLink={pastedPairingLink ?? props.initialPairingLink}
-            onBack={props.onBack}
+            initialPairingLink={ways.pastedLink ?? props.initialPairingLink}
+            initialResult={props.initialResult}
+            renderPairingLinkEntry={renderPairingLinkEntry}
+            onBack={onBack}
+            showBack={false}
             onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
-            onOpenPairingLinkEntry={() => openPasteEntry('scanner')}
-            onShowQrInstead={reverseTargetProfileId ? () => setCurrentView('qr') : undefined}
+            renderAdditionalSignInWays={props.renderAdditionalSignInWays}
+            onOpenLostAccess={props.onOpenLostAccess}
+            onHeadingChange={setScannerHeading}
+            onOpenPairingLinkEntry={openPasteEntry}
+            onShowQrInstead={openQr}
             onNavigationLockChange={props.onNavigationLockChange}
             onInviteDirectionChange={props.onInviteDirectionChange}
         />
-    ) : (
-        <RestoreQrView
-            entryIntent={props.entryIntent}
-            targetProfileId={reverseTargetProfileId}
-            embedded
-            onBack={props.onBack}
-            onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
-            onOpenScanQr={canUseScanner ? () => setCurrentView('scanner') : undefined}
-            onOpenPairingLinkEntry={() => openPasteEntry('qr')}
-            onNavigationLockChange={props.onNavigationLockChange}
-        />
     );
+
+    const content = <>
+        {activeView === 'terminal_link' ? (
+            <View style={VIEW_STYLE}>
+                <UnauthenticatedStepHeading title={t('terminal.connectTerminal')} />
+                <PairingLinkEntryForm
+                    embedded
+                    fieldLabel={t('connect.enterUrlManually')}
+                    placeholder={t('connect.terminalUrlPlaceholder')}
+                    onSubmit={submitPastedPairingLink}
+                    onBack={backSlot ? undefined : onBack}
+                />
+            </View>
+        ) : activeView === 'paste' ? (
+            firstOpenEntry
+                ? renderScanner(renderPasteEntry)
+                : renderPasteEntry(submitPastedPairingLink)
+        ) : activeView === 'scanner' ? (
+            <View style={VIEW_STYLE}>
+            {scannerHeading === 'result' ? null : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
+                ? <UnauthenticatedStepHeading title={t('connect.pointAtComputerTitle')} subtitle={t('connect.pointAtComputerSubtitle')} />
+                : firstOpenEntry ? null
+                    : <UnauthenticatedStepHeading title={t('setupOnboarding.authRestoreTitle')} subtitle={t('setupOnboarding.authRestoreSubtitle')} />}
+            <StepEntranceBody>
+                {renderScanner()}
+            </StepEntranceBody>
+            </View>
+        ) : (
+            <View style={VIEW_STYLE}>
+            <UnauthenticatedStepHeading title={t('connect.approveFromDeviceTitle')} subtitle={t('connect.approveFromDeviceSubtitle')} />
+            <StepEntranceBody>
+                <RestoreQrView
+                    entryIntent={props.entryIntent}
+                    targetProfileId={reverseTargetProfileId}
+                    repairAccountId={props.repairAccountId}
+                    embedded
+                    onBack={onBack}
+                    onOpenSecretKeyLogin={props.onOpenSecretKeyLogin}
+                    renderAdditionalSignInWays={props.renderAdditionalSignInWays}
+                    onOpenScanQr={props.repairAccountId ? undefined : openScanner}
+                    onOpenPairingLinkEntry={props.repairAccountId ? undefined : openPasteEntry}
+                    onNavigationLockChange={props.onNavigationLockChange}
+                    onOpenLostAccess={props.onOpenLostAccess}
+                    onOpenTerminalLink={props.repairAccountId ? undefined : () => openWay('terminal_link')}
+                />
+            </StepEntranceBody>
+            </View>
+        )}
+    </>;
+
+    return firstRun
+        ? <StepMotionLayer layerKey={RESTORE_WAY_LAYER} stepKey={activeView} shareFocalWithParent>{content}</StepMotionLayer>
+        : <StepTransitionFrame transitionKey={activeView} direction={ways.direction}>{content}</StepTransitionFrame>;
 });

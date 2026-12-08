@@ -13,6 +13,7 @@ import {
 } from './permissionBridge.js';
 import { normalizeOpenCodeV2PermissionRequest } from './openCodeV2Wire.js';
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
+import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 const ASK = {
   requestId: 'permission-1',
@@ -23,6 +24,12 @@ const ASK = {
 } as const;
 
 describe('OpenCode native tool approval bridge', () => {
+  it('presents native tool operands through the shared permission summary', () => {
+    const request = buildOpenCodePermissionApprovalRequest(ASK);
+    if (request.subject.kind !== 'tool') throw new Error('Expected a tool approval subject');
+    expect(formatPermissionRequestSummary({ toolName: request.subject.name, toolInput: request.subject.input }))
+      .toBe('Run: git status');
+  });
   it('translates native MCP aliases to the exact open-request server key', () => {
     const projection = buildOpenCodeSessionMcpProjection('session-a', {
       'docs.team__prod': { command: '/fixture/mcp' },
@@ -42,7 +49,7 @@ describe('OpenCode native tool approval bridge', () => {
     expect(buildOpenCodePermissionApprovalRequest(ask, projection, { docs: { unlisted: 'ask', tools: { 'file.read': 'off', 'file/read': 'allow' } } }).subject)
       .toMatchObject({ name: ask.permission });
   });
-  it('builds only the public tool-approval intent and requests session persistence explicitly', () => {
+  it('offers the supported native replies with occurrence-owned canonical payloads', () => {
     expect(buildOpenCodePermissionApprovalRequest(ASK)).toEqual({
       kind: 'approval',
       title: 'Allow OpenCode to use bash?',
@@ -50,14 +57,20 @@ describe('OpenCode native tool approval bridge', () => {
       subject: {
         kind: 'tool',
         name: 'bash',
-        input: {
-          providerSessionId: 'provider-session-1',
-          permission: 'bash',
-          patterns: ['git status'],
-          metadata: { command: 'git status' },
-        },
+        input: { command: 'git status' },
       },
       allowSessionPersistence: true,
+      nativeChoices: {
+        requirementId: ASK.requestId,
+        source: 'opencode',
+        choices: [
+          { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
+          { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session',
+            response: { approved: true, decision: 'approved_for_session', allowedTools: ['bash'] } },
+          { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
+          { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
+        ],
+      },
     } satisfies InteractionTransientApprovalAuthorRequestV1);
   });
 

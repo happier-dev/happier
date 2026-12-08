@@ -5,9 +5,9 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { usageAnalyticsRequestToQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { usageWidgetSurfaceContext, readUsageWidgetPageContext, readUsageWidgetPageScope } from '@/components/settings/usage/usageWidgetPageContext';
-import { proposeWidgetSetupDraft } from '@/components/widgets/add/widgetSetupModel';
+import { describeWidgetSetupRow, proposeWidgetSetupDraft } from '@/components/widgets/add/widgetSetupModel';
 import { t } from '@/text';
-import { buildWidgetCandidateSetup, runAcknowledgedWidgetSetupCommand, widgetProvidedContext, widgetSetupFieldsForCandidate } from './widgetSurfaceSetup';
+import { widgetGroupSurfaceContext, buildWidgetCandidateSetup, runAcknowledgedWidgetSetupCommand, widgetProvidedContext, widgetSetupFieldsForCandidate } from './widgetSurfaceSetup';
 import type { WidgetCandidate } from '../widgetCatalog';
 
 describe('public-profile snapshot setup', () => {
@@ -30,9 +30,9 @@ describe('Usage declared inputs on every host', () => {
     const copiedInput = { ...readUsageWidgetPageScope(query), period: projectNativeJsonValueForTransport(query.period),
         metric: query.metric, breakdown: query.breakdown };
     const sessionId = accounting.contributions!.find(row => row.sessionId !== null)!.sessionId!;
-    const page = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope(query)), '7days');
-    const session = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })), '7days', sessionId);
-    const filteredPage = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })), '7days');
+    const page = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope(query)));
+    const session = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })), sessionId);
+    const filteredPage = usageWidgetSurfaceContext(readUsageWidgetPageContext(readUsageWidgetPageScope({ ...query, session: sessionId })));
     const contexts = { Usage: page, 'Usage with a Session filter': filteredPage, Home: {}, Project: { slots: { projects: { label: 'This project',
         value: { value: ['qa-project'], label: 'QA project' } } } }, Session: session };
     for (const [host, context] of Object.entries(contexts)) {
@@ -66,6 +66,50 @@ describe('Usage declared inputs on every host', () => {
             });
         }
     }
+});
+
+it('uses the typed value and declared field labels in a grouped widget’s Edit inputs menu', () => {
+    const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: 'usage_period_summary' })!;
+    const period = descriptor.inputs!.fields.find(field => field.path === 'period')!;
+    const candidate: WidgetCandidate = { ...descriptor, pluginName: 'Usage', sharedPluginName: false, inputSchema: undefined,
+        inputs: { fields: [period, { path: 'calendarKey', title: 'Calendar', widget: 'select', contextMode: 'follow' }] } };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'summary', definition: descriptor.definition, bindings: {
+        period: { kind: 'context', slot: 'period' },
+        calendarKey: { kind: 'context', slot: 'calendarKey' },
+    } };
+    const periodOnly = widgetGroupSurfaceContext({}, {
+        period: { kind: 'value', value: { relative: '90days' } },
+    }, { fields: [], byChild: new Map(), labels: { period: t('usage.last90Days') } });
+    const context = widgetGroupSurfaceContext(periodOnly, {
+        calendarKey: { kind: 'value', value: { opaque: true } },
+    }, { fields: [], byChild: new Map(), labels: { calendarKey: null } });
+    const build = (placed: WidgetInstanceV1, surface = context) => buildWidgetCandidateSetup({
+        candidate, context: surface, audience: 'personal', mode: { kind: 'edit', instance: placed }, submit: async () => ({ ok: true }),
+    });
+    const setup = build(instance);
+    expect.soft(setup.fields.map(({ follow }) => follow?.values[0]?.label)).toEqual([t('usage.last90Days'), 'Calendar']);
+
+    const alias = build({ ...instance, bindings: { ...instance.bindings, calendarKey: { kind: 'context', slot: 'period' } } }, { slots: { period: { label: 'This page', value: { value: { relative: '90days' }, label: null }, offered: false } } });
+    const row = describeWidgetSetupRow({ entry: alias.fields[1]!, draft: alias.initial,
+        resolution: alias.resolve(alias.initial), options: [] });
+    expect(row).toMatchObject({ kind: 'follows', valueLabel: 'Calendar' });
+});
+
+it.each([true, false])('offers the runtime group alias with or without a same-named page slot (%s)', (includePageSlot) => {
+    const field = { path: 'period', title: 'Period', widget: 'text' } as const;
+    const candidate: WidgetCandidate = { key: 'alias', title: 'Alias', pluginName: 'Usage', sharedPluginName: false,
+        icon: 'squares-four', homeDefault: 'available', target: 'app', inputs: { fields: [field] } };
+    const instance: WidgetInstanceV1 = { v: 1, id: 'child', definition: { kind: 'builtin', id: 'usage_period_summary' },
+        bindings: { period: { kind: 'context', slot: 'first' } } };
+    const group = { first: { kind: 'context', slot: 'second' } } as const;
+    const context = widgetGroupSurfaceContext({ slots: {
+        ...(includePageSlot ? { first: { label: 'Old slot', value: { value: 'old', label: 'Old value' } } } : {}),
+        second: { label: 'Current slot', value: { value: 'current', label: 'Current value' } },
+    } }, group, { fields: [{ field, slot: 'first', sessionTarget: false }], byChild: new Map(), labels: {} });
+    const setup = buildWidgetCandidateSetup({ candidate, context, audience: 'personal',
+        mode: { kind: 'edit', instance }, submit: async () => ({ ok: true }) });
+    expect(setup.resolve(setup.initial)).toEqual({ status: 'ready', input: { period: 'current' } });
+    expect(setup.fields[0]?.follow).toMatchObject({ slot: 'first', values: [{ value: 'current', label: 'Current value' }] });
 });
 
 describe('Widget setup schema defaults', () => {

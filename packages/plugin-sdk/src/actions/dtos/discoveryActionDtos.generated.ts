@@ -2,13 +2,15 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { InputPredicate, PluginJsonSchemaV2, WidgetDefinitionBodyV1Input } from './pluginActionDtoSupport.generated.js';
+import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_1a22d276909b7092, ActionDtoShape_1b2eb3767de35ee2, ActionDtoShape_2449f675af95acc5, ActionDtoShape_2687aca147114626, ActionDtoShape_2e7ff9d4c96cbcf6, ActionDtoShape_35dbca9b1a7aae24, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_6ab73ba5424bf516, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_7f1a4f1c93c14edb, ActionDtoShape_88af1857d3fdd169, ActionDtoShape_90b861d015d745ac, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_96c45db62f01ff0c, ActionDtoShape_97cce9e0cd1ae864, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_9db675f71a04db42, ActionDtoShape_a0388d01a67f0972, ActionDtoShape_a533c664dedf9813, ActionDtoShape_a7306727a7466e3c, ActionDtoShape_b23deda4778049d3, ActionDtoShape_b3f991d747f9b23e, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_bcb05a15fbc484b3, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_c98c4161d9ce6cf1, ActionDtoShape_ced0351403049665, ActionDtoShape_e160e74cf4d261c2, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927, ActionDtoShape_edcda4e11e34ae38 } from './pluginActionDtoShapes.generated.js';
+import type { InputPredicate, PluginJsonSchemaV2 } from './pluginActionDtoSupport.generated.js';
 
 export type DiscoveryActionInputById = {
     readonly "action.spec.search": {
         [x: string]: unknown;
         query?: string | undefined;
-        limit?: number | undefined;
+        limit?: null | number | undefined;
+        purpose?: 'automation' | 'workflow_step' | undefined;
     };
     readonly "action.spec.get": {
         [x: string]: unknown;
@@ -20,171 +22,24 @@ export type DiscoveryActionInputById = {
         [x: string]: unknown;
         actionId?: string | undefined;
         fieldPath?: string | undefined;
-        consumer?: {
+        consumer?: undefined | {
+            kind: 'widget';
+            surface: ActionDtoShape_964ce6373ebb5217;
+            definition: ActionDtoShape_2687aca147114626;
+            selectedSession?: ActionDtoShape_6ea5395eb7bfa696;
+        } | {
             kind: 'workflow';
             workflow: string;
-        } | {
-            kind: 'widget';
-            surface: {
-                serverId: string;
-                accountId: string;
-                owner: {
-                    kind: 'home';
-                } | {
-                    kind: 'sessionBoard';
-                    sessionId: string;
-                } | {
-                    kind: 'companion';
-                    sessionId: string;
-                } | {
-                    kind: 'workBoard';
-                    boardId: string;
-                } | {
-                    kind: 'project';
-                    projectId: string;
-                    layoutId?: string | undefined;
-                } | {
-                    kind: 'pluginArea';
-                    pluginId: string;
-                    pageId: string;
-                    area: string;
-                    layoutId?: string | undefined;
-                } | {
-                    kind: 'corePage';
-                    pageId: string;
-                    area: string;
-                    layoutId?: string | undefined;
-                };
-                artifactId?: string | undefined;
-            };
-            definition: {
-                kind: 'installed';
-                surface: {
-                    pluginId: string;
-                    localId: string;
-                };
-            } | {
-                kind: 'builtin';
-                id: string;
-            } | {
-                kind: 'artifact';
-                artifactId: string;
-            } | {
-                kind: 'inline';
-                definition: {
-                    provenance: {
-                        source: {
-                            kind: 'authored';
-                        } | {
-                            kind: 'session';
-                            serverId: string;
-                            sessionId: string;
-                            itemId: string;
-                        };
-                        authorAccountId?: string | undefined;
-                        author?: {
-                            kind: 'person' | 'agent' | 'plugin';
-                        } | undefined;
-                        createdAt?: number | undefined;
-                    };
-                    sizeDeclaration: {
-                        sizes: ('small' | 'medium' | 'wide' | 'full' | 'tall' | 'large')[];
-                        defaultSize: 'small' | 'medium' | 'wide' | 'full' | 'tall' | 'large';
-                    };
-                    name: string;
-                    body: WidgetDefinitionBodyV1Input<true>;
-                    inputs: {
-                        title?: string | undefined;
-                        description?: string | undefined;
-                        submitLabel?: string | undefined;
-                        fields?: readonly {
-                            path: string;
-                            widget: 'number' | 'boolean' | 'url' | 'text' | 'secret' | 'textarea' | 'integer' | 'text_list' | 'select' | 'multiselect' | 'json';
-                            title: string;
-                            inputType?: {
-                                pluginId: string;
-                                localId: string;
-                            } | {
-                                hostType: 'usageQuery';
-                                field?: 'period' | 'session' | undefined;
-                            } | {
-                                hostType: 'session' | 'workspace' | 'machine' | 'agentParticipant';
-                            } | undefined;
-                            contextMode?: 'follow' | 'own' | undefined;
-                            required?: boolean | undefined;
-                            requireExplicitSelection?: boolean | undefined;
-                            listSeparator?: 'comma' | 'newline' | undefined;
-                            maxSelections?: number | undefined;
-                            defaultValue?: unknown;
-                            unit?: 'bytes' | undefined;
-                            visibleWhen?: unknown;
-                            visibleWhenContextSlot?: string | undefined;
-                            requiredWhen?: unknown;
-                            disabledWhen?: unknown;
-                            optionsSourceId?: string | undefined;
-                            connectedAccountOptions?: true | undefined;
-                            resolvedEmptyConnectedAccountOptions?: true | undefined;
-                            prompt?: string | undefined;
-                            description?: string | undefined;
-                            placeholder?: string | undefined;
-                            options?: readonly {
-                                value: unknown;
-                                label: string;
-                                labelKey?: string | undefined;
-                                description?: string | undefined;
-                                disabled?: boolean | undefined;
-                            }[] | undefined;
-                        }[] | undefined;
-                    };
-                    inputSchema: unknown;
-                    v: 1;
-                    id: string;
-                    description?: string | undefined;
-                    publicPresentation?: {
-                        kind: 'declarative';
-                        document: unknown;
-                    } | undefined;
-                    sessionInputPath?: string | undefined;
-                    connectedAccountPurposeBindings?: {
-                        path: string;
-                        purpose: string;
-                        consumer: {
-                            pluginId: string;
-                            localId: string;
-                        };
-                        nativeServicePath?: string | undefined;
-                    }[] | undefined;
-                    networkOverride?: {
-                        networkOrigins?: string[] | undefined;
-                        network?: 'none' | 'open' | undefined;
-                    } | undefined;
-                };
-            };
-            selectedSession?: {
-                serverId: string;
-                sessionId: string;
-            } | undefined;
-        } | undefined;
+        };
         optionsSourceId?: string | undefined;
         sessionId?: string | undefined;
         limit?: number | undefined;
         query?: string | undefined;
-        values?: unknown[] | undefined;
+        cursor?: string | undefined;
+        values?: undefined | unknown[];
         draftInput?: Record<string, unknown> | undefined;
     };
-    readonly "action.invoke": Omit<{
-        action: {
-            pluginId: string;
-            localId: string;
-        };
-        input?: JsonValue;
-        messageActionReference?: {
-            v: 1;
-            sessionId: string;
-            messageId: string;
-            observedRevision: string;
-        };
-    }, 'input'> & {
+    readonly "action.invoke": Omit<ActionDtoShape_a7306727a7466e3c, 'input'> & {
         input?: unknown;
     };
 };
@@ -193,732 +48,186 @@ export type DiscoveryActionResultById = {
         actionSpecs: {
             id: string;
             title: string;
-            description: string | null;
-            safety: 'safe' | 'danger';
-            placements: ('command_palette' | 'browser_context' | 'agent_input_chips' | 'session_header' | 'session_info' | 'session_action_menu' | 'pending_messages' | 'slash_command' | 'voice_panel' | 'run_list' | 'run_card')[];
-            surfaces: {
-                ui: boolean;
-                voice: boolean;
-                agent: boolean;
-                mcp: boolean;
-                cli: boolean;
-                rpc: boolean;
-                api: boolean;
-                plugin: boolean;
-            };
-            inputHints: {
-                fields: readonly {
-                    path: string;
-                    widget: 'number' | 'boolean' | 'url' | 'text' | 'secret' | 'textarea' | 'integer' | 'text_list' | 'select' | 'multiselect' | 'json';
-                    title: string;
-                    inputType?: {
-                        pluginId: string;
-                        localId: string;
-                    } | {
-                        hostType: 'usageQuery';
-                        field?: 'period' | 'session' | undefined;
-                    } | {
-                        hostType: 'session' | 'workspace' | 'machine' | 'agentParticipant';
-                    } | undefined;
-                    contextMode?: 'follow' | 'own' | undefined;
-                    required?: boolean | undefined;
-                    requireExplicitSelection?: boolean | undefined;
-                    listSeparator?: 'comma' | 'newline' | undefined;
-                    maxSelections?: number | undefined;
-                    defaultValue?: JsonValue | undefined;
-                    unit?: 'bytes' | undefined;
-                    visibleWhen?: InputPredicate | undefined;
-                    visibleWhenContextSlot?: string | undefined;
-                    requiredWhen?: InputPredicate | undefined;
-                    disabledWhen?: InputPredicate | undefined;
-                    optionsSourceId?: string | undefined;
-                    connectedAccountOptions?: true | undefined;
-                    resolvedEmptyConnectedAccountOptions?: true | undefined;
-                    prompt?: string | undefined;
-                    description?: string | undefined;
-                    placeholder?: string | undefined;
-                    options?: readonly {
-                        value: JsonValue;
-                        label: string;
-                        labelKey?: string | undefined;
-                        description?: string | undefined;
-                        disabled?: boolean | undefined;
-                    }[] | undefined;
-                }[];
-                title?: string | undefined;
-                description?: string | undefined;
-                submitLabel?: string | undefined;
-            } | null;
-            slash: {
+            description: null | string;
+            safety: 'danger' | 'safe';
+            placements: ('agent_input_chips' | 'browser_context' | 'command_palette' | 'pending_messages' | 'run_card' | 'run_list' | 'session_action_menu' | 'session_header' | 'session_info' | 'slash_command' | 'voice_panel')[];
+            surfaces: ActionDtoShape_c1cce9fd6219c69a;
+            inputHints: ActionDtoShape_c98c4161d9ce6cf1;
+            slash: null | {
                 tokens: string[];
-            } | null;
-            bindings: {
-                voiceClientToolName?: string | undefined;
-                mcpToolName?: string | undefined;
-                sdkMethod?: string | undefined;
-                rpcMethod?: string | undefined;
-                rpcMethodAliases?: string[] | undefined;
-            } | null;
-            examples: {
-                voice?: {
-                    argsExample?: string | undefined;
-                } | null | undefined;
-                mcp?: {
-                    argsExample?: string | undefined;
-                } | null | undefined;
-                sdk?: {
-                    codeExample?: string | undefined;
-                } | null | undefined;
-            } | null;
-            confirmVerb?: string | {
-                key: string;
-                fallback: string;
-            } | undefined;
+            };
+            bindings: ActionDtoShape_4564ecd07263851c;
+            examples: ActionDtoShape_ecb6bc217d030927;
+            confirmVerb?: ActionDtoShape_ec3d938d82ac1079;
             irreversible?: true | undefined;
-            approval?: {
-                result: 'optional' | 'required' | 'none';
-                flow?: 'blocking' | 'deferred' | undefined;
-            } | undefined;
+            permissionChanging?: true | undefined;
+            approval?: ActionDtoShape_a533c664dedf9813;
+            approvalScope?: ActionDtoShape_1a22d276909b7092;
+            subjectKindDefinition?: ActionDtoShape_548d1d3794336e82;
             requiredAuthority?: 'account_automation' | 'present_user' | undefined;
-            executionPlacement?: 'session' | 'machine' | 'account' | 'client' | undefined;
-            toolExposure?: {
-                agent?: 'direct' | 'discoverable_only' | undefined;
-                mcp?: 'direct' | 'discoverable_only' | undefined;
-                cli?: 'direct' | 'discoverable_only' | undefined;
-            } | undefined;
-            prompting?: {
-                voiceHotPath?: boolean | undefined;
-                agentGuidance?: string | undefined;
-            } | undefined;
-            contextualDefaults?: {
-                sessionId?: 'current_session' | undefined;
-                machineId?: 'current_session_machine' | undefined;
-                rootPath?: 'current_session_root' | undefined;
-            } | undefined;
-            sessionTarget?: {
-                field: string;
-                cardinality: 'one' | 'many';
-            } | undefined;
+            executionPlacement?: 'account' | 'client' | 'machine' | 'session' | undefined;
+            toolExposure?: ActionDtoShape_5a392adb71490b24;
+            prompting?: ActionDtoShape_35dbca9b1a7aae24;
+            contextualDefaults?: ActionDtoShape_2449f675af95acc5;
+            sessionTarget?: ActionDtoShape_990e9ea08a665e3a;
             outputSchema?: Record<string, unknown> | undefined;
-            sideEffectClass?: 'read' | 'none' | 'danger' | 'write' | 'external' | undefined;
-            operation?: {
-                version: 1;
-                visibility: 'activity';
-                progress: 'indeterminate' | 'reported';
-                presentation: {
-                    onStart: 'activity' | 'current' | 'detail';
-                };
-            } | undefined;
-            execution?: {
-                handler?: string | {
-                    target: 'plugin' | 'host' | 'daemon';
-                    exportName?: string | undefined;
-                    registrationId?: string | undefined;
-                } | undefined;
-                transport?: 'plugin' | 'rpc' | 'api' | 'host' | undefined;
-                routing?: string | undefined;
-                approvalPolicy?: string | undefined;
-                resultSchema?: Record<string, unknown> | undefined;
-            } | undefined;
+            sideEffectClass?: 'danger' | 'external' | 'none' | 'read' | 'write' | undefined;
+            automation?: ActionDtoShape_c912f5a5d5ab95c9;
+            operation?: ActionDtoShape_765d37687891704a;
+            execution?: ActionDtoShape_90b861d015d745ac;
         }[];
     };
     readonly "action.spec.get": {
         actionSpec: {
             id: string;
             title: string;
-            description: string | null;
-            safety: 'safe' | 'danger';
-            placements: ('command_palette' | 'browser_context' | 'agent_input_chips' | 'session_header' | 'session_info' | 'session_action_menu' | 'pending_messages' | 'slash_command' | 'voice_panel' | 'run_list' | 'run_card')[];
-            surfaces: {
-                ui: boolean;
-                voice: boolean;
-                agent: boolean;
-                mcp: boolean;
-                cli: boolean;
-                rpc: boolean;
-                api: boolean;
-                plugin: boolean;
-            };
-            inputHints: {
-                fields: readonly {
-                    path: string;
-                    widget: 'number' | 'boolean' | 'url' | 'text' | 'secret' | 'textarea' | 'integer' | 'text_list' | 'select' | 'multiselect' | 'json';
-                    title: string;
-                    inputType?: {
-                        pluginId: string;
-                        localId: string;
-                    } | {
-                        hostType: 'usageQuery';
-                        field?: 'period' | 'session' | undefined;
-                    } | {
-                        hostType: 'session' | 'workspace' | 'machine' | 'agentParticipant';
-                    } | undefined;
-                    contextMode?: 'follow' | 'own' | undefined;
-                    required?: boolean | undefined;
-                    requireExplicitSelection?: boolean | undefined;
-                    listSeparator?: 'comma' | 'newline' | undefined;
-                    maxSelections?: number | undefined;
-                    defaultValue?: JsonValue | undefined;
-                    unit?: 'bytes' | undefined;
-                    visibleWhen?: InputPredicate | undefined;
-                    visibleWhenContextSlot?: string | undefined;
-                    requiredWhen?: InputPredicate | undefined;
-                    disabledWhen?: InputPredicate | undefined;
-                    optionsSourceId?: string | undefined;
-                    connectedAccountOptions?: true | undefined;
-                    resolvedEmptyConnectedAccountOptions?: true | undefined;
-                    prompt?: string | undefined;
-                    description?: string | undefined;
-                    placeholder?: string | undefined;
-                    options?: readonly {
-                        value: JsonValue;
-                        label: string;
-                        labelKey?: string | undefined;
-                        description?: string | undefined;
-                        disabled?: boolean | undefined;
-                    }[] | undefined;
-                }[];
-                title?: string | undefined;
-                description?: string | undefined;
-                submitLabel?: string | undefined;
-            } | null;
-            slash: {
+            description: null | string;
+            safety: 'danger' | 'safe';
+            placements: ('agent_input_chips' | 'browser_context' | 'command_palette' | 'pending_messages' | 'run_card' | 'run_list' | 'session_action_menu' | 'session_header' | 'session_info' | 'slash_command' | 'voice_panel')[];
+            surfaces: ActionDtoShape_c1cce9fd6219c69a;
+            inputHints: ActionDtoShape_c98c4161d9ce6cf1;
+            slash: null | {
                 tokens: string[];
-            } | null;
-            bindings: {
-                voiceClientToolName?: string | undefined;
-                mcpToolName?: string | undefined;
-                sdkMethod?: string | undefined;
-                rpcMethod?: string | undefined;
-                rpcMethodAliases?: string[] | undefined;
-            } | null;
-            examples: {
-                voice?: {
-                    argsExample?: string | undefined;
-                } | null | undefined;
-                mcp?: {
-                    argsExample?: string | undefined;
-                } | null | undefined;
-                sdk?: {
-                    codeExample?: string | undefined;
-                } | null | undefined;
-            } | null;
+            };
+            bindings: ActionDtoShape_4564ecd07263851c;
+            examples: ActionDtoShape_ecb6bc217d030927;
             kindVersion: 1;
             inputSchema: Record<string, unknown>;
-            confirmVerb?: string | {
-                key: string;
-                fallback: string;
-            } | undefined;
+            confirmVerb?: ActionDtoShape_ec3d938d82ac1079;
             irreversible?: true | undefined;
-            approval?: {
-                result: 'optional' | 'required' | 'none';
-                flow?: 'blocking' | 'deferred' | undefined;
-            } | undefined;
+            permissionChanging?: true | undefined;
+            approval?: ActionDtoShape_a533c664dedf9813;
+            approvalScope?: ActionDtoShape_1a22d276909b7092;
+            subjectKindDefinition?: ActionDtoShape_548d1d3794336e82;
             requiredAuthority?: 'account_automation' | 'present_user' | undefined;
-            executionPlacement?: 'session' | 'machine' | 'account' | 'client' | undefined;
-            toolExposure?: {
-                agent?: 'direct' | 'discoverable_only' | undefined;
-                mcp?: 'direct' | 'discoverable_only' | undefined;
-                cli?: 'direct' | 'discoverable_only' | undefined;
-            } | undefined;
-            prompting?: {
-                voiceHotPath?: boolean | undefined;
-                agentGuidance?: string | undefined;
-            } | undefined;
-            contextualDefaults?: {
-                sessionId?: 'current_session' | undefined;
-                machineId?: 'current_session_machine' | undefined;
-                rootPath?: 'current_session_root' | undefined;
-            } | undefined;
-            sessionTarget?: {
-                field: string;
-                cardinality: 'one' | 'many';
-            } | undefined;
+            executionPlacement?: 'account' | 'client' | 'machine' | 'session' | undefined;
+            toolExposure?: ActionDtoShape_5a392adb71490b24;
+            prompting?: ActionDtoShape_35dbca9b1a7aae24;
+            contextualDefaults?: ActionDtoShape_2449f675af95acc5;
+            sessionTarget?: ActionDtoShape_990e9ea08a665e3a;
             outputSchema?: Record<string, unknown> | undefined;
-            sideEffectClass?: 'read' | 'none' | 'danger' | 'write' | 'external' | undefined;
-            operation?: {
-                version: 1;
-                visibility: 'activity';
-                progress: 'indeterminate' | 'reported';
-                presentation: {
-                    onStart: 'activity' | 'current' | 'detail';
-                };
-            } | undefined;
-            execution?: {
-                handler?: string | {
-                    target: 'plugin' | 'host' | 'daemon';
-                    exportName?: string | undefined;
-                    registrationId?: string | undefined;
-                } | undefined;
-                transport?: 'plugin' | 'rpc' | 'api' | 'host' | undefined;
-                routing?: string | undefined;
-                approvalPolicy?: string | undefined;
-                resultSchema?: Record<string, unknown> | undefined;
-            } | undefined;
-            completion?: {
-                awaits: 'execution_runs' | 'action_operations';
+            sideEffectClass?: 'danger' | 'external' | 'none' | 'read' | 'write' | undefined;
+            automation?: ActionDtoShape_c912f5a5d5ab95c9;
+            operation?: ActionDtoShape_765d37687891704a;
+            execution?: ActionDtoShape_90b861d015d745ac;
+            completion?: undefined | {
+                awaits: 'action_operations' | 'execution_runs' | 'workflow_runs';
                 terminalOutputSchema: PluginJsonSchemaV2;
-            } | undefined;
+            };
             compatibility?: Record<string, unknown> | undefined;
         };
-        schemaSections?: {
+        schemaSections?: undefined | {
             path: string;
             description: string;
-        }[] | undefined;
-        schemaSection?: {
+        }[];
+        schemaSection?: undefined | {
             path: string;
             schema: Record<string, unknown>;
-        } | undefined;
-        invocationContext?: {
+        };
+        invocationContext?: undefined | {
             sessionId?: string | undefined;
-            widgetSurface?: {
-                serverId: string;
-                accountId: string;
-                owner: {
-                    kind: 'home';
-                } | {
-                    kind: 'sessionBoard';
-                    sessionId: string;
-                } | {
-                    kind: 'companion';
-                    sessionId: string;
-                } | {
-                    kind: 'workBoard';
-                    boardId: string;
-                } | {
-                    kind: 'project';
-                    projectId: string;
-                    layoutId?: string | undefined;
-                } | {
-                    kind: 'pluginArea';
-                    pluginId: string;
-                    pageId: string;
-                    area: string;
-                    layoutId?: string | undefined;
-                } | {
-                    kind: 'corePage';
-                    pageId: string;
-                    area: string;
-                    layoutId?: string | undefined;
-                };
-                artifactId?: string | undefined;
-            } | undefined;
-        } | undefined;
+            widgetSurface?: ActionDtoShape_b694d6562eb378d0;
+        };
     };
     readonly "action.options.resolve": {
-        actionId: string | null;
-        fieldPath: string | null;
-        optionsSourceId: string | null;
-        options: readonly {
-            value: JsonValue;
-            label: string;
-            labelKey?: string | undefined;
-            description?: string | undefined;
-            disabled?: boolean | undefined;
-        }[];
-        modelCatalog?: {
+        actionId: null | string;
+        fieldPath: null | string;
+        optionsSourceId: null | string;
+        options: readonly ActionDtoShape_a0388d01a67f0972[];
+        nextCursor?: string | undefined;
+        emptyAction?: undefined | {
+            label: ActionDtoShape_008fc4aa50175919;
+            destination: ActionDtoShape_ced0351403049665;
+        };
+        machineRecipeDetails?: readonly {
+            id: string;
+            pluginId: string;
+            pluginVersion: string;
+            definition: {
+                id: string;
+                revision: string;
+                title: ActionDtoShape_008fc4aa50175919;
+                inputSchema: PluginJsonSchemaV2;
+                steps: (ActionDtoShape_6ab73ba5424bf516)[];
+                description?: ActionDtoShape_ec3d938d82ac1079;
+                icon?: 'action' | 'add' | 'asset' | 'assigned' | 'attention' | 'back' | 'board' | 'bolt' | 'book' | 'branch' | 'browser' | 'bug' | 'change-complete' | 'change-open' | 'chart' | 'chat' | 'check' | 'close' | 'cloud' | 'commit' | 'conversations' | 'copy' | 'database' | 'delete' | 'denied' | 'desktop' | 'download' | 'edit' | 'error' | 'escalating' | 'external' | 'failure' | 'file' | 'filter' | 'flag' | 'flask' | 'folder' | 'forward' | 'generate' | 'globe' | 'grid' | 'heart' | 'info' | 'issue' | 'laptop' | 'link' | 'list' | 'locked' | 'mention' | 'merge-ready' | 'mic' | 'more' | 'neutral' | 'new' | 'pause' | 'pin' | 'preview' | 'pulse' | 'refresh' | 'review' | 'rocket' | 'run' | 'search' | 'send' | 'server' | 'settings' | 'shield' | 'star' | 'stop' | 'table' | 'tag' | 'target' | 'task' | 'terminal' | 'unavailable' | 'undo' | 'view' | 'waiting' | 'warning' | 'watch' | 'waveform' | 'workflow' | undefined;
+                software?: true | undefined;
+                inputHints?: undefined | {
+                    fields: readonly {
+                        path: string;
+                        widget: 'boolean' | 'integer' | 'json' | 'multiselect' | 'number' | 'secret' | 'select' | 'text' | 'text_list' | 'textarea' | 'url';
+                        title: ActionDtoShape_008fc4aa50175919;
+                        inputType?: ActionDtoShape_1b2eb3767de35ee2;
+                        contextMode?: 'follow' | 'own' | undefined;
+                        required?: boolean | undefined;
+                        requireExplicitSelection?: boolean | undefined;
+                        allowCustomValue?: boolean | undefined;
+                        listSeparator?: 'comma' | 'newline' | undefined;
+                        maxSelections?: number | undefined;
+                        defaultValue?: JsonValue | undefined;
+                        unit?: 'bytes' | 'milliseconds' | undefined;
+                        role?: 'cpu' | 'disk' | 'image' | 'memory' | undefined;
+                        visibleWhen?: InputPredicate | undefined;
+                        visibleWhenContextSlot?: string | undefined;
+                        requiredWhen?: InputPredicate | undefined;
+                        disabledWhen?: InputPredicate | undefined;
+                        prompt?: ActionDtoShape_ec3d938d82ac1079;
+                        description?: ActionDtoShape_ec3d938d82ac1079;
+                        placeholder?: ActionDtoShape_ec3d938d82ac1079;
+                        unsetLabel?: ActionDtoShape_ec3d938d82ac1079;
+                        options?: ActionDtoShape_e160e74cf4d261c2;
+                    }[];
+                    title?: ActionDtoShape_ec3d938d82ac1079;
+                    description?: ActionDtoShape_ec3d938d82ac1079;
+                    submitLabel?: ActionDtoShape_ec3d938d82ac1079;
+                };
+                inputConstraints?: undefined | {
+                    kind: 'pathWithin';
+                    path: string;
+                    root: string;
+                }[];
+                checks?: ({
+                    args: ActionDtoShape_2e7ff9d4c96cbcf6;
+                    check: ActionDtoShape_88af1857d3fdd169;
+                    executable: string;
+                    kind: 'command';
+                    id: string;
+                    remove?: ActionDtoShape_97cce9e0cd1ae864;
+                    affects?: ActionDtoShape_9db675f71a04db42;
+                    requiredFacts?: ActionDtoShape_96c45db62f01ff0c;
+                    review?: ActionDtoShape_b3f991d747f9b23e;
+                } | {
+                    kind: 'kernel';
+                    capability: string;
+                    id: string;
+                    architectures?: ActionDtoShape_b23deda4778049d3;
+                } | {
+                    manager: ActionDtoShape_7f1a4f1c93c14edb;
+                    packages: ActionDtoShape_bcb05a15fbc484b3;
+                    kind: 'package';
+                    id: string;
+                    state?: 'absent' | 'present' | undefined;
+                    requiredFacts?: ActionDtoShape_96c45db62f01ff0c;
+                    review?: ActionDtoShape_b3f991d747f9b23e;
+                })[] | undefined;
+                removeSteps?: (ActionDtoShape_6ab73ba5424bf516)[] | undefined;
+                appliesWhen?: undefined | {
+                    posture: 'publicSshOpen';
+                };
+            };
+            occurrenceId?: string | undefined;
+            executionOrigin?: undefined | ActionDtoShape_0320584ffd6049cf | ActionDtoShape_76b7b65f319795f5;
+            source?: ActionDtoShape_5f3dbf3d6ccd0479;
+            brand?: ActionDtoShape_6c3d9b3193aa8afd;
+        }[] | undefined;
+        modelCatalog?: undefined | {
             nativeModels: readonly {
                 value: string;
                 label: string;
                 description?: string | undefined;
             }[];
-            providerProjection: {
-                status: 'success';
-                agentTargetKey: string;
-                groups: {
-                    connectionId: string;
-                    providerName: string;
-                    connectionName: string;
-                    connectionRole: 'default' | 'named';
-                    connectionDisplayNameMode: 'custom' | 'automatic';
-                    connectionRevision: number;
-                    modelLoadAction: 'available' | 'descriptor_absent' | 'feature_disabled' | 'machine_required';
-                    authorization: {
-                        authorized: true;
-                    } | {
-                        authorized: false;
-                        error: {
-                            v: 1;
-                            code: 'model_not_granted' | 'permission_mode_not_granted' | 'provider_feature_disabled' | 'provider_connection_not_found' | 'provider_connection_changed' | 'provider_contribution_unavailable' | 'provider_connection_disabled' | 'provider_account_grant_stale' | 'provider_not_enabled_on_machine' | 'provider_machine_grant_stale' | 'provider_incompatible_with_agent' | 'provider_compatibility_unverified' | 'provider_secret_missing' | 'provider_secret_unavailable' | 'provider_credential_transport_unavailable' | 'provider_run_credential_selection_required' | 'provider_endpoint_unreachable' | 'provider_endpoint_unavailable' | 'provider_machine_unavailable' | 'machine_offline' | 'agent_unavailable' | 'agent_timeout' | 'agent_error' | 'provider_probe_capacity_exhausted' | 'provider_catalog_unavailable' | 'provider_rpc_response_invalid' | 'provider_rpc_mutation_outcome_unknown' | 'provider_endpoint_rate_limited' | 'provider_endpoint_auth_required' | 'provider_endpoint_unauthorized' | 'provider_probe_response_invalid' | 'provider_model_not_found' | 'provider_model_unloaded' | 'provider_authorization_changed' | 'provider_binding_changed' | 'provider_switch_unsupported' | 'provider_agent_runtime_unsupported' | 'provider_managed_requires_daemon' | 'provider_materialization_failed' | 'provider_probe_authorization_invalid' | 'provider_settings_limit_exceeded' | 'provider_settings_invalid' | 'provider_connection_invalid' | 'provider_profile_migration_source_changed' | 'provider_profile_migration_source_not_found' | 'provider_profile_migration_conflict';
-                            retryable: boolean;
-                            action: 'review_features' | 'choose_connection' | 'restore_plugin' | 'enable_connection' | 'review_account_grant' | 'enable_on_machine' | 'review_machine_grant' | 'review_compatibility' | 'add_secret' | 'review_credential_transport' | 'review_connection' | 'retry' | 'replace_secret' | 'choose_model' | 'load_model' | 'review_and_restart' | 'restart_probe' | 'reduce_provider_settings' | 'review_profile_migration' | 'review_current_state';
-                            connectionId?: (string) | undefined;
-                            machineId?: string | undefined;
-                            sourceProfileId?: string | undefined;
-                            retryAfterMs?: number | undefined;
-                        };
-                    };
-                    manualModelPolicy: 'allowed' | 'catalog-only';
-                    supportsFreeformModelIds: boolean;
-                    suppressedConnectedServiceIds: ('openai-codex' | 'openai' | 'anthropic' | 'claude-subscription' | 'gemini' | 'github' | 'bitbucket')[];
-                    rows: {
-                        ref: {
-                            agentTargetKey: string;
-                            providerConnectionId: null;
-                            modelId: string;
-                        } | {
-                            agentTargetKey: string;
-                            providerConnectionId: string;
-                            modelId: string;
-                        };
-                        descriptor: {
-                            id: string;
-                            name: string;
-                            costTier?: 'low' | 'standard' | 'premium' | undefined;
-                            aliases?: string[] | undefined;
-                            description?: string | undefined;
-                            contextWindowTokens?: number | undefined;
-                            inlineCompletion?: {
-                                operationId: string;
-                                tokenAccounting: 'utf8-bytes';
-                                promptOverheadTokens: number;
-                                outputTokens?: number | undefined;
-                                maxOutputTokens?: number | undefined;
-                                rawFimTemplate?: {
-                                    prefix: string;
-                                    suffix: string;
-                                    middle: string;
-                                } | undefined;
-                            } | undefined;
-                            extendedContextModelId?: string | undefined;
-                            modelOptions?: {
-                                id: string;
-                                name: string;
-                                type: string;
-                                currentValue: string;
-                                description?: string | undefined;
-                                options?: {
-                                    value: string;
-                                    name: string;
-                                    description?: string | undefined;
-                                }[] | undefined;
-                                overridesWhenOn?: {
-                                    optionIds: string[];
-                                    forcedValue?: string | undefined;
-                                } | undefined;
-                            }[] | undefined;
-                            capabilities?: {
-                                toolRoundTrips?: 'unknown' | 'supported' | 'unsupported' | undefined;
-                                reasoningControls?: 'unknown' | 'supported' | 'unsupported' | undefined;
-                                structuredOutput?: 'unknown' | 'supported' | 'unsupported' | undefined;
-                            } | undefined;
-                        };
-                        sources: {
-                            manual: boolean;
-                            static: boolean;
-                            probe: boolean;
-                        };
-                        confidence: 'probe' | 'manual' | 'verified_static' | 'account_unverified';
-                        compatibility: {
-                            result: {
-                                status: 'verified';
-                                selectedProtocol: string;
-                                evidence: {
-                                    sourceUrls: string[];
-                                    verifiedAt: string;
-                                    providerVersion?: string | undefined;
-                                    agentVersion?: string | undefined;
-                                    testIds?: string[] | undefined;
-                                };
-                            } | {
-                                status: 'experimental';
-                                selectedProtocol: string;
-                                reasons: ('no_compatible_protocol' | 'no_auth_unsupported' | 'credential_transport_unavailable' | 'optional_credential_no_auth_unsupported' | 'capability_streaming_unsupported' | 'capability_streaming_unknown' | 'capability_toolRoundTrips_unsupported' | 'capability_toolRoundTrips_unknown' | 'capability_statefulResponses_unsupported' | 'capability_statefulResponses_unknown' | 'capability_reasoningControls_unsupported' | 'capability_reasoningControls_unknown' | 'model_required_for_capability_resolution' | 'model_capability_toolRoundTrips_unsupported' | 'model_capability_toolRoundTrips_unknown' | 'model_capability_reasoningControls_unsupported' | 'model_capability_reasoningControls_unknown' | 'compatibility_override_incompatible' | 'compatibility_override_experimental' | 'compatibility_evidence_missing' | 'model_capability_evidence_required' | 'agent_external_providers_unsupported' | 'adapter_contract_invalid')[];
-                                confirmationScope: {
-                                    kind: 'connection';
-                                } | {
-                                    kind: 'model';
-                                    modelId: string;
-                                };
-                                evidence?: {
-                                    sourceUrls: string[];
-                                    verifiedAt: string;
-                                    providerVersion?: string | undefined;
-                                    agentVersion?: string | undefined;
-                                    testIds?: string[] | undefined;
-                                } | undefined;
-                            } | {
-                                status: 'incompatible';
-                                reasons: ('no_compatible_protocol' | 'no_auth_unsupported' | 'credential_transport_unavailable' | 'optional_credential_no_auth_unsupported' | 'capability_streaming_unsupported' | 'capability_streaming_unknown' | 'capability_toolRoundTrips_unsupported' | 'capability_toolRoundTrips_unknown' | 'capability_statefulResponses_unsupported' | 'capability_statefulResponses_unknown' | 'capability_reasoningControls_unsupported' | 'capability_reasoningControls_unknown' | 'model_required_for_capability_resolution' | 'model_capability_toolRoundTrips_unsupported' | 'model_capability_toolRoundTrips_unknown' | 'model_capability_reasoningControls_unsupported' | 'model_capability_reasoningControls_unknown' | 'compatibility_override_incompatible' | 'compatibility_override_experimental' | 'compatibility_evidence_missing' | 'model_capability_evidence_required' | 'agent_external_providers_unsupported' | 'adapter_contract_invalid')[];
-                            };
-                            compatibilityFingerprint: string;
-                            confirmed: boolean;
-                        };
-                        endpointHealth: 'available' | 'not_checked' | 'unreachable' | 'temporarily_unavailable' | 'rate_limited' | 'unauthorized' | 'invalid_response';
-                        catalog: {
-                            stale: boolean;
-                            observedAt?: number | undefined;
-                            staleAt?: number | undefined;
-                        };
-                        loadState: 'unknown' | 'loaded' | 'unloaded';
-                        visibility: 'visible' | 'hidden_agent' | 'hidden_all_agents' | 'hidden_current_selection';
-                        gatewaySlots?: {
-                            purpose: {
-                                consumer: {
-                                    pluginId: string;
-                                    localId: string;
-                                };
-                                purpose: string;
-                            };
-                            target: {
-                                kind: 'account';
-                                account: {
-                                    service: {
-                                        pluginId: string;
-                                        localId: string;
-                                    };
-                                    accountId: string;
-                                };
-                            } | {
-                                kind: 'group';
-                                service: {
-                                    pluginId: string;
-                                    localId: string;
-                                } | {
-                                    pluginId: 'happier';
-                                    localId: 'mcp-sign-in';
-                                };
-                                groupId: string;
-                            };
-                        }[] | undefined;
-                        application?: {
-                            agentTargetKey: string;
-                            implementationIdentity: {
-                                pluginId: string;
-                                localId: string;
-                            };
-                            endpointTemplateId: string;
-                            protocol: string;
-                        } | undefined;
-                        sourceFacts?: {
-                            endpoint: {
-                                id: string;
-                                protocol: string;
-                                capabilities: {
-                                    streaming: 'unknown' | 'supported' | 'unsupported';
-                                    toolRoundTrips: 'unknown' | 'supported' | 'unsupported';
-                                    statefulResponses: 'unknown' | 'supported' | 'unsupported';
-                                    reasoningControls: 'unknown' | 'supported' | 'unsupported';
-                                };
-                            };
-                            credential?: {
-                                kind: 'apiKey';
-                                slotId: 'apiKey';
-                                required: boolean;
-                                transports: {
-                                    id: string;
-                                    protocols: string[];
-                                    uses: ('probe' | 'runtime' | 'management')[];
-                                    destination: {
-                                        kind: 'httpHeader';
-                                        name: string;
-                                        format: 'raw' | 'bearer' | {
-                                            template: string;
-                                        };
-                                    } | {
-                                        kind: 'queryParam';
-                                        name: string;
-                                        format: 'raw' | 'bearer' | {
-                                            template: string;
-                                        };
-                                    };
-                                }[];
-                                keyUrl?: string | undefined;
-                            } | undefined;
-                            compatibilityOverrides?: {
-                                agentTargetKey: string;
-                                protocol: string;
-                                status: 'verified' | 'experimental' | 'incompatible';
-                                reason: string;
-                                evidence?: {
-                                    sourceUrls: string[];
-                                    verifiedAt: string;
-                                    providerVersion?: string | undefined;
-                                    agentVersion?: string | undefined;
-                                    testIds?: string[] | undefined;
-                                } | undefined;
-                            }[] | undefined;
-                        } | undefined;
-                        confirmationSource?: {
-                            connectionId: string;
-                            catalogSourceKey: string;
-                        } | undefined;
-                        requestPolicySupport?: {
-                            descriptor: {
-                                id: string;
-                                name: string;
-                                costTier?: 'low' | 'standard' | 'premium' | undefined;
-                                aliases?: string[] | undefined;
-                                description?: string | undefined;
-                                contextWindowTokens?: number | undefined;
-                                inlineCompletion?: {
-                                    operationId: string;
-                                    tokenAccounting: 'utf8-bytes';
-                                    promptOverheadTokens: number;
-                                    outputTokens?: number | undefined;
-                                    maxOutputTokens?: number | undefined;
-                                    rawFimTemplate?: {
-                                        prefix: string;
-                                        suffix: string;
-                                        middle: string;
-                                    } | undefined;
-                                } | undefined;
-                                extendedContextModelId?: string | undefined;
-                                modelOptions?: {
-                                    id: string;
-                                    name: string;
-                                    type: string;
-                                    currentValue: string;
-                                    description?: string | undefined;
-                                    options?: {
-                                        value: string;
-                                        name: string;
-                                        description?: string | undefined;
-                                    }[] | undefined;
-                                    overridesWhenOn?: {
-                                        optionIds: string[];
-                                        forcedValue?: string | undefined;
-                                    } | undefined;
-                                }[] | undefined;
-                                capabilities?: {
-                                    toolRoundTrips?: 'unknown' | 'supported' | 'unsupported' | undefined;
-                                    reasoningControls?: 'unknown' | 'supported' | 'unsupported' | undefined;
-                                    structuredOutput?: 'unknown' | 'supported' | 'unsupported' | undefined;
-                                } | undefined;
-                            };
-                            application: {
-                                agentTargetKey: string;
-                                implementationIdentity: {
-                                    pluginId: string;
-                                    localId: string;
-                                };
-                                endpointTemplateId: string;
-                                protocol: string;
-                            };
-                            sourceRevision: string;
-                            protocolKind: 'openai_responses' | 'openai_chat_completions' | 'anthropic_messages';
-                            model: {
-                                canonicalId: string;
-                                aliases: string[];
-                            };
-                            reasoningEffort: {
-                                supported: true;
-                                allowedValues: string[];
-                                defaultValue: string;
-                            } | {
-                                supported: false;
-                            };
-                        } | undefined;
-                        directMaterialization?: {
-                            endpoint: {
-                                endpointTemplateId: string;
-                                normalizedUrl: string;
-                                protocol: string;
-                                publicHeaders: Record<string, string>;
-                            };
-                            credentialTransport: {
-                                id: string;
-                                protocols: string[];
-                                uses: ('probe' | 'runtime' | 'management')[];
-                                destination: {
-                                    kind: 'httpHeader';
-                                    name: string;
-                                    format: 'raw' | 'bearer' | {
-                                        template: string;
-                                    };
-                                } | {
-                                    kind: 'queryParam';
-                                    name: string;
-                                    format: 'raw' | 'bearer' | {
-                                        template: string;
-                                    };
-                                };
-                            };
-                        } | undefined;
-                    }[];
-                    connectedAccountTarget?: {
-                        kind: 'account';
-                        account: {
-                            service: {
-                                pluginId: string;
-                                localId: string;
-                            };
-                            accountId: string;
-                        };
-                    } | {
-                        kind: 'group';
-                        service: {
-                            pluginId: string;
-                            localId: string;
-                        } | {
-                            pluginId: 'happier';
-                            localId: 'mcp-sign-in';
-                        };
-                        groupId: string;
-                    } | undefined;
-                    sourceAuthority?: {
-                        provider: {
-                            identity: {
-                                pluginId: string;
-                                localId: string;
-                            };
-                            definitionRevision: 1;
-                        };
-                        connectionSecurityFingerprint: string;
-                    } | undefined;
-                    sourceRevision?: string | undefined;
-                    modelLoadPreflightPolicy?: 'required' | 'advisory' | null | undefined;
-                }[];
-                hiddenSources?: {
-                    connectionId: string;
-                    providerName: string;
-                    connectionName: string;
-                    connectionRole: 'default' | 'named';
-                    connectionDisplayNameMode: 'custom' | 'automatic';
-                    modelCount: number;
-                }[] | undefined;
-                currentSelectionRecovery?: {
-                    kind: 'contribution_unavailable' | 'connection_deleted' | 'connection_missing' | 'model_not_found';
-                    ref: {
-                        agentTargetKey: string;
-                        providerConnectionId: null;
-                        modelId: string;
-                    } | {
-                        agentTargetKey: string;
-                        providerConnectionId: string;
-                        modelId: string;
-                    };
-                    error: {
-                        v: 1;
-                        code: 'model_not_granted' | 'permission_mode_not_granted' | 'provider_feature_disabled' | 'provider_connection_not_found' | 'provider_connection_changed' | 'provider_contribution_unavailable' | 'provider_connection_disabled' | 'provider_account_grant_stale' | 'provider_not_enabled_on_machine' | 'provider_machine_grant_stale' | 'provider_incompatible_with_agent' | 'provider_compatibility_unverified' | 'provider_secret_missing' | 'provider_secret_unavailable' | 'provider_credential_transport_unavailable' | 'provider_run_credential_selection_required' | 'provider_endpoint_unreachable' | 'provider_endpoint_unavailable' | 'provider_machine_unavailable' | 'machine_offline' | 'agent_unavailable' | 'agent_timeout' | 'agent_error' | 'provider_probe_capacity_exhausted' | 'provider_catalog_unavailable' | 'provider_rpc_response_invalid' | 'provider_rpc_mutation_outcome_unknown' | 'provider_endpoint_rate_limited' | 'provider_endpoint_auth_required' | 'provider_endpoint_unauthorized' | 'provider_probe_response_invalid' | 'provider_model_not_found' | 'provider_model_unloaded' | 'provider_authorization_changed' | 'provider_binding_changed' | 'provider_switch_unsupported' | 'provider_agent_runtime_unsupported' | 'provider_managed_requires_daemon' | 'provider_materialization_failed' | 'provider_probe_authorization_invalid' | 'provider_settings_limit_exceeded' | 'provider_settings_invalid' | 'provider_connection_invalid' | 'provider_profile_migration_source_changed' | 'provider_profile_migration_source_not_found' | 'provider_profile_migration_conflict';
-                        retryable: boolean;
-                        action: 'review_features' | 'choose_connection' | 'restore_plugin' | 'enable_connection' | 'review_account_grant' | 'enable_on_machine' | 'review_machine_grant' | 'review_compatibility' | 'add_secret' | 'review_credential_transport' | 'review_connection' | 'retry' | 'replace_secret' | 'choose_model' | 'load_model' | 'review_and_restart' | 'restart_probe' | 'reduce_provider_settings' | 'review_profile_migration' | 'review_current_state';
-                        connectionId?: (string) | undefined;
-                        machineId?: string | undefined;
-                        sourceProfileId?: string | undefined;
-                        retryAfterMs?: number | undefined;
-                    };
-                    displaySnapshot: {
-                        providerName?: string | undefined;
-                        connectionName?: string | undefined;
-                        modelName?: string | undefined;
-                    } | null;
-                } | null | undefined;
-                refreshFailures?: {
-                    connectionId: string;
-                    error: {
-                        v: 1;
-                        code: 'model_not_granted' | 'permission_mode_not_granted' | 'provider_feature_disabled' | 'provider_connection_not_found' | 'provider_connection_changed' | 'provider_contribution_unavailable' | 'provider_connection_disabled' | 'provider_account_grant_stale' | 'provider_not_enabled_on_machine' | 'provider_machine_grant_stale' | 'provider_incompatible_with_agent' | 'provider_compatibility_unverified' | 'provider_secret_missing' | 'provider_secret_unavailable' | 'provider_credential_transport_unavailable' | 'provider_run_credential_selection_required' | 'provider_endpoint_unreachable' | 'provider_endpoint_unavailable' | 'provider_machine_unavailable' | 'machine_offline' | 'agent_unavailable' | 'agent_timeout' | 'agent_error' | 'provider_probe_capacity_exhausted' | 'provider_catalog_unavailable' | 'provider_rpc_response_invalid' | 'provider_rpc_mutation_outcome_unknown' | 'provider_endpoint_rate_limited' | 'provider_endpoint_auth_required' | 'provider_endpoint_unauthorized' | 'provider_probe_response_invalid' | 'provider_model_not_found' | 'provider_model_unloaded' | 'provider_authorization_changed' | 'provider_binding_changed' | 'provider_switch_unsupported' | 'provider_agent_runtime_unsupported' | 'provider_managed_requires_daemon' | 'provider_materialization_failed' | 'provider_probe_authorization_invalid' | 'provider_settings_limit_exceeded' | 'provider_settings_invalid' | 'provider_connection_invalid' | 'provider_profile_migration_source_changed' | 'provider_profile_migration_source_not_found' | 'provider_profile_migration_conflict';
-                        retryable: boolean;
-                        action: 'review_features' | 'choose_connection' | 'restore_plugin' | 'enable_connection' | 'review_account_grant' | 'enable_on_machine' | 'review_machine_grant' | 'review_compatibility' | 'add_secret' | 'review_credential_transport' | 'review_connection' | 'retry' | 'replace_secret' | 'choose_model' | 'load_model' | 'review_and_restart' | 'restart_probe' | 'reduce_provider_settings' | 'review_profile_migration' | 'review_current_state';
-                        connectionId?: (string) | undefined;
-                        machineId?: string | undefined;
-                        sourceProfileId?: string | undefined;
-                        retryAfterMs?: number | undefined;
-                    };
-                }[] | undefined;
-            } | null;
-        } | undefined;
+            providerProjection: null | ActionDtoShape_edcda4e11e34ae38;
+        };
     };
-    readonly "action.invoke": JsonValue;
+    readonly "action.invoke": ActionDtoShape_018437f8f05070dd;
 };

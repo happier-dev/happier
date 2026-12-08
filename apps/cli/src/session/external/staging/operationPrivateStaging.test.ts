@@ -6,13 +6,12 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
-import { stageSessionMediaMetadataForHistoricalImport } from '@/session/media/adoption';
 import { garbageCollectUncommittedSessionMedia } from '@/session/media/garbageCollect';
+import { resolveExternalSessionOperationAccountScope } from '@/session/actions/externalSessions/operationRecordStore';
 
 import {
     classifyExternalSessionStagingSourceRead,
     createExternalSessionOperationPrivateStagingStore,
-    measureExternalSessionStagingPageGroup,
     type ExternalSessionOperationPrivateStagingStore,
 } from './operationPrivateStaging';
 
@@ -92,10 +91,6 @@ describe('operation-private External Sessions staging', () => {
         const operationId = 'operation-abandoned';
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 20, maxBytes: 20_000 },
-            },
         });
         const media = [{
             workingDirectory: '/workspace',
@@ -116,10 +111,6 @@ describe('operation-private External Sessions staging', () => {
 
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 20, maxBytes: 20_000 },
-            },
         });
         await expect(restarted.cleanupAbandonedOperation({ operationId }))
             .resolves.toEqual({ status: 'missing' });
@@ -129,10 +120,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot('happier-staging-capture-evidence-');
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 20, maxBytes: 20_000 },
-            },
         });
 
         await store.beginOperation({
@@ -169,13 +156,8 @@ describe('operation-private External Sessions staging', () => {
             }
             await writeJsonAtomic(path, value);
         };
-        const limits = {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-        } as const;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: { writeJsonAtomic: crashingWriter },
         });
 
@@ -195,7 +177,6 @@ describe('operation-private External Sessions staging', () => {
 
         const restartedStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
         });
         expect(await restartedStore.appendPageGroup({
             operationId: 'operation-1',
@@ -272,13 +253,8 @@ describe('operation-private External Sessions staging', () => {
             }
             await writeJsonAtomic(path, value);
         };
-        const limits = {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-        } as const;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: { writeJsonAtomic: crashingWriter },
         });
         expect(await crashingStore.beginOperation({
@@ -297,7 +273,6 @@ describe('operation-private External Sessions staging', () => {
         // The resumed capture reads its source from the newest page again.
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
         });
         expect(await restarted.appendPageGroup({
             operationId: 'operation-lost-fold',
@@ -328,13 +303,9 @@ describe('operation-private External Sessions staging', () => {
 
     it('repairs an acknowledged row fact after the header fold is lost during replay recovery', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-lost-ack-fold-');
-        const limits = {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-        } as const;
         const operationId = 'operation-lost-ack-fold';
         const groupId = 'only-page';
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({ operationId, representation: 'content', capturedSource });
         await store.appendPageGroup({
             operationId,
@@ -349,7 +320,6 @@ describe('operation-private External Sessions staging', () => {
         let failHeaderFoldOnce = true;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     const normalized = path.replaceAll('\\', '/');
@@ -381,7 +351,7 @@ describe('operation-private External Sessions staging', () => {
             acceptedThroughServerSeq: 2,
         })).rejects.toThrow('simulated crash before acknowledged header fold');
 
-        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await expect(restarted.readReplayState(operationId)).resolves.toEqual({
             status: 'ready',
             lifecycle: 'active',
@@ -395,13 +365,9 @@ describe('operation-private External Sessions staging', () => {
 
     it('repairs an acknowledged row fact during an idempotent acknowledgement', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-idempotent-ack-fold-');
-        const limits = {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-        } as const;
         const operationId = 'operation-idempotent-ack-fold';
         const groupId = 'only-page';
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({ operationId, representation: 'content', capturedSource });
         await store.appendPageGroup({
             operationId,
@@ -416,7 +382,6 @@ describe('operation-private External Sessions staging', () => {
         let failHeaderFoldOnce = true;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     const normalized = path.replaceAll('\\', '/');
@@ -448,7 +413,7 @@ describe('operation-private External Sessions staging', () => {
             acceptedThroughServerSeq: 1,
         })).rejects.toThrow('simulated crash before acknowledged header fold');
 
-        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await expect(restarted.acknowledgeReplayGroup({
             operationId,
             captureIndex: 0,
@@ -475,13 +440,9 @@ describe('operation-private External Sessions staging', () => {
 
     it('repairs an acknowledged row fact before terminal cleanup decides readiness', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-cleanup-ack-fold-');
-        const limits = {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-        } as const;
         const operationId = 'operation-cleanup-ack-fold';
         const groupId = 'only-page';
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({ operationId, representation: 'content', capturedSource });
         await store.appendPageGroup({
             operationId,
@@ -496,7 +457,6 @@ describe('operation-private External Sessions staging', () => {
         let failHeaderFoldOnce = true;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     const normalized = path.replaceAll('\\', '/');
@@ -528,7 +488,7 @@ describe('operation-private External Sessions staging', () => {
             acceptedThroughServerSeq: 1,
         })).rejects.toThrow('simulated crash before acknowledged header fold');
 
-        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         // Without the header fold repair, stale acknowledgedGroupCount is zero
         // and terminal cleanup incorrectly reports not_ready despite the row.
         await expect(restarted.cleanupTerminalOperation({ operationId }))
@@ -537,12 +497,8 @@ describe('operation-private External Sessions staging', () => {
 
     it('preserves the row-count fold across insert, state transitions, extension rollback, and restart', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-row-count-fold-');
-        const limits = {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-        } as const;
         const operationId = 'operation-row-count-fold';
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({ operationId, representation: 'content', capturedSource });
         await store.appendPageGroup({
             operationId,
@@ -573,7 +529,7 @@ describe('operation-private External Sessions staging', () => {
         });
         await store.rollbackUnacknowledgedCaptureExtension({ operationId });
 
-        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await expect(restarted.readCaptureCheckpoint({ operationId })).resolves.toEqual({
             status: 'ready',
             captureState: 'complete',
@@ -593,17 +549,12 @@ describe('operation-private External Sessions staging', () => {
         ['after removing tail payloads and before publishing the contracted header', false],
         ['after publishing the contracted header and before metadata cleanup', true],
     ] as const)(
-        'keeps private extension payloads charged or removed when rollback crashes %s',
+        'removes private extension payloads when rollback crashes %s',
         async (_crashWindow, persistContractedHeaderBeforeFailure) => {
             const activeServerDir = await createPrivateRoot('happier-external-staging-rollback-order-');
-            const limits = {
-                perOperation: { maxItems: 20, maxBytes: 50_000 },
-                aggregate: { maxItems: 40, maxBytes: 100_000 },
-            } as const;
             const operationId = `operation-rollback-${String(persistContractedHeaderBeforeFailure)}`;
             const store = createExternalSessionOperationPrivateStagingStore({
                 activeServerDir,
-                limits,
             });
             await store.beginOperation({ operationId, representation: 'content', capturedSource });
             await store.appendPageGroup({
@@ -659,7 +610,6 @@ describe('operation-private External Sessions staging', () => {
             let armRollbackFailure = false;
             const crashingStore = createExternalSessionOperationPrivateStagingStore({
                 activeServerDir,
-                limits,
                 persistence: {
                     writeJsonAtomic: async (path, value) => {
                         const header = value as Readonly<{
@@ -690,9 +640,8 @@ describe('operation-private External Sessions staging', () => {
                         ? { captureState: 'complete', summary: { groupCount: 1 } }
                         : { captureState: 'capturing', summary: { groupCount: 2 } },
                 );
-            // If the contracted header made it durable, neither private payload
-            // may remain outside its capacity fold. Before it is durable, the
-            // old header still retains both charges until a retry finishes.
+            // Dropped page and replay bytes are removed before the contracted
+            // header can hide the tail groups from a restarted cleanup.
             await expect(stat(join(operationDirectory, 'page-000000000001.json')))
                 .rejects.toMatchObject({ code: 'ENOENT' });
             await expect(stat(join(operationDirectory, 'prepared-000000000001.json')))
@@ -700,7 +649,6 @@ describe('operation-private External Sessions staging', () => {
 
             const restarted = createExternalSessionOperationPrivateStagingStore({
                 activeServerDir,
-                limits,
             });
             await restarted.rollbackUnacknowledgedCaptureExtension({ operationId });
             // A restart after the contracted header must finish the low-cost row
@@ -727,12 +675,8 @@ describe('operation-private External Sessions staging', () => {
         },
     );
 
-    it('retains an exact prepared replay receipt through restart without creating another staging owner', async () => {
+    it('retains an exact prepared replay receipt when resuming a legacy v1 manifest', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-prepared-replay-');
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 50_000 },
-            aggregate: { maxItems: 20, maxBytes: 100_000 },
-        } as const;
         const operationId = 'operation-prepared-replay';
         const groupId = 'prepared-page';
         const staged = [{ id: 'raw-item' }];
@@ -742,7 +686,7 @@ describe('operation-private External Sessions staging', () => {
             messageRole: 'agent',
             content: { t: 'encrypted', c: 'ciphertext-v1' },
         }];
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({ operationId, representation: 'content', capturedSource });
         await store.appendPageGroup({
             operationId,
@@ -760,7 +704,28 @@ describe('operation-private External Sessions staging', () => {
             items: prepared,
         })).resolves.toMatchObject({ status: 'stored' });
 
-        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const operationDirectory = join(
+            stagingRootFor(activeServerDir),
+            createHash('sha256').update(operationId, 'utf8').digest('hex'),
+        );
+        const headerPath = join(operationDirectory, 'manifest.json');
+        const header = JSON.parse(await readFile(headerPath, 'utf8')) as {
+            summary: Record<string, unknown>;
+        };
+        const rawBytes = (await stat(join(operationDirectory, 'page-000000000000.json'))).size;
+        const row = JSON.parse(await readFile(
+            join(operationDirectory, 'group-000000000000.json'),
+            'utf8',
+        )) as { preparedReplay: { serializedBytes: number; contentSha256: string } };
+        // The pre-simplification v1 writer published the prepared row before
+        // rolling its pending byte charge into the header total.
+        await writeJsonAtomic(headerPath, {
+            ...header,
+            summary: { ...header.summary, serializedBytes: rawBytes },
+            pendingPreparedReplay: { captureIndex: 0, groupId, ...row.preparedReplay },
+        });
+
+        const restarted = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await expect(readReplayGroups(restarted, operationId)).resolves.toEqual([
             expect.objectContaining({
                 groupId,
@@ -787,11 +752,11 @@ describe('operation-private External Sessions staging', () => {
         ]);
     });
 
-    it('keeps a crash-durable prepared replay charged and repairs it on the exact operation retry', async () => {
+    it('recovers a prepared replay interrupted before the page row was published', async () => {
         const activeServerDir = await createPrivateRoot(
-            'happier-external-staging-prepared-crash-charge-',
+            'happier-external-staging-prepared-crash-',
         );
-        const operationId = 'operation-prepared-crash-charge';
+        const operationId = 'operation-prepared-crash';
         const groupId = 'prepared-page';
         const staged = [{ id: 'raw-item' }];
         const prepared = [{
@@ -800,24 +765,9 @@ describe('operation-private External Sessions staging', () => {
             messageRole: 'agent',
             content: { t: 'encrypted', c: 'ciphertext-v1' },
         }];
-        const rawBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId,
-            items: staged,
-        }).serializedBytes;
-        const preparedBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId,
-            items: prepared,
-        }).serializedBytes;
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: rawBytes + preparedBytes },
-            aggregate: { maxItems: 20, maxBytes: rawBytes + preparedBytes },
-        } as const;
         let failAfterPreparedPayloadOnce = true;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     await writeJsonAtomic(path, value);
@@ -856,24 +806,7 @@ describe('operation-private External Sessions staging', () => {
 
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
         });
-        await restarted.beginOperation({
-            operationId: 'operation-capacity-probe',
-            representation: 'content',
-            capturedSource,
-        });
-        await expect(restarted.appendPageGroup({
-            operationId: 'operation-capacity-probe',
-            captureIndex: 0,
-            groupId: 'capacity-probe-page',
-            items: [{ id: 'must-not-fit' }],
-            sourceRead: { ...sameSourceRead, eof: true },
-        })).resolves.toEqual({
-            status: 'refused',
-            reason: 'aggregate_byte_capacity',
-        });
-
         await expect(restarted.persistPreparedReplayGroup({
             operationId,
             captureIndex: 0,
@@ -885,7 +818,7 @@ describe('operation-private External Sessions staging', () => {
         ]);
     });
 
-    it('releases a crash-durable prepared replay charge when cleanup clears the prepared row', async () => {
+    it('removes an orphaned prepared replay after interruption between clearing its row and payload', async () => {
         const activeServerDir = await createPrivateRoot(
             'happier-external-staging-prepared-crash-clear-',
         );
@@ -898,25 +831,9 @@ describe('operation-private External Sessions staging', () => {
             messageRole: 'agent',
             content: { t: 'encrypted', c: 'ciphertext-v1' },
         }];
-        const probeItems = [{ id: 'capacity-probe', content: 'x'.repeat(1_000) }];
-        const rawBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId,
-            items: staged,
-        }).serializedBytes;
-        const probeBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId: 'capacity-probe-page',
-            items: probeItems,
-        }).serializedBytes;
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: rawBytes + probeBytes },
-            aggregate: { maxItems: 20, maxBytes: rawBytes + probeBytes },
-        } as const;
         let failAfterPreparedRowOnce = true;
         const crashingStore = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     await writeJsonAtomic(path, value);
@@ -955,7 +872,6 @@ describe('operation-private External Sessions staging', () => {
         let failAfterClearedRowOnce = true;
         const interruptedClear = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     await writeJsonAtomic(path, value);
@@ -980,71 +896,21 @@ describe('operation-private External Sessions staging', () => {
 
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
         });
         await restarted.clearPreparedReplayGroup({
             operationId,
             captureIndex: 0,
             groupId,
         });
-        await restarted.beginOperation({
-            operationId: 'operation-capacity-probe-after-clear',
-            representation: 'content',
-            capturedSource,
-        });
-        await expect(restarted.appendPageGroup({
-            operationId: 'operation-capacity-probe-after-clear',
-            captureIndex: 0,
-            groupId: 'capacity-probe-page',
-            items: probeItems,
-            sourceRead: { ...sameSourceRead, eof: true },
-        })).resolves.toMatchObject({ status: 'stored' });
-    });
-
-    it('refuses prepared replay bytes at the same operation capacity ceiling before a server effect', async () => {
-        const activeServerDir = await createPrivateRoot('happier-external-staging-prepared-capacity-');
-        const operationId = 'operation-prepared-capacity';
-        const groupId = 'prepared-page';
-        const staged = [{ id: 'raw-item' }];
-        const rawBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId,
-            items: staged,
-        }).serializedBytes;
-        const store = createExternalSessionOperationPrivateStagingStore({
-            activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: rawBytes },
-                aggregate: { maxItems: 20, maxBytes: 100_000 },
-            },
-        });
-        await store.beginOperation({ operationId, representation: 'content', capturedSource });
-        await store.appendPageGroup({
-            operationId,
-            captureIndex: 0,
-            groupId,
-            items: staged,
-            sourceRead: { ...sameSourceRead, eof: true },
-        });
-        await store.completeCapture({ operationId });
-
-        await expect(store.persistPreparedReplayGroup({
-            operationId,
-            captureIndex: 0,
-            groupId,
-            items: [{
-                localId: 'history:raw-item',
-                sidechainId: null,
-                messageRole: 'agent',
-                content: { t: 'encrypted', c: 'ciphertext-v1' },
-            }],
-        })).resolves.toEqual({
-            status: 'refused',
-            reason: 'per_operation_byte_capacity',
-        });
-        await expect(readReplayGroups(store, operationId)).resolves.toEqual([
+        await expect(readReplayGroups(restarted, operationId)).resolves.toEqual([
             expect.objectContaining({ groupId, items: staged }),
         ]);
+        const operationDirectory = join(
+            stagingRootFor(activeServerDir),
+            createHash('sha256').update(operationId, 'utf8').digest('hex'),
+        );
+        await expect(stat(join(operationDirectory, 'prepared-000000000000.json')))
+            .rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it.each([
@@ -1060,10 +926,6 @@ describe('operation-private External Sessions staging', () => {
             const groupId = 'prepared-page';
             const store = createExternalSessionOperationPrivateStagingStore({
                 activeServerDir,
-                limits: {
-                    perOperation: { maxItems: 10, maxBytes: 50_000 },
-                    aggregate: { maxItems: 20, maxBytes: 100_000 },
-                },
             });
             await store.beginOperation({ operationId, representation: 'content', capturedSource });
             await store.appendPageGroup({
@@ -1117,10 +979,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-stream-');
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 20, maxBytes: 50_000 },
-                aggregate: { maxItems: 40, maxBytes: 100_000 },
-            },
         });
         await store.beginOperation({
             operationId: 'operation-stream',
@@ -1166,208 +1024,11 @@ describe('operation-private External Sessions staging', () => {
         );
     });
 
-    it('admits exact per-operation item and byte ceilings and refuses max-plus-one before reserving work', async () => {
-        const activeServerDir = await createPrivateRoot('happier-external-staging-capacity-');
-        const exactItems = [{ id: 'one' }, { id: 'two' }];
-        const exactBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId: 'page-1',
-            items: exactItems,
-        }).serializedBytes;
-        const store = createExternalSessionOperationPrivateStagingStore({
-            activeServerDir,
-            limits: {
-                perOperation: { maxItems: exactItems.length, maxBytes: exactBytes },
-                aggregate: { maxItems: 100, maxBytes: 1_000_000 },
-            },
-        });
-        await store.beginOperation({
-            operationId: 'operation-exact',
-            representation: 'content',
-            capturedSource,
-        });
-
-        expect(await store.appendPageGroup({
-            operationId: 'operation-exact',
-            captureIndex: 0,
-            groupId: 'page-1',
-            items: exactItems,
-            sourceRead: { ...sameSourceRead, eof: true },
-        })).toEqual(expect.objectContaining({ status: 'stored' }));
-        expect(await store.appendPageGroup({
-            operationId: 'operation-exact',
-            captureIndex: 1,
-            groupId: 'page-2',
-            items: [{ id: 'extra' }],
-            sourceRead: sameSourceRead,
-        })).toEqual({
-            status: 'refused',
-            reason: 'per_operation_item_capacity',
-        });
-        await store.completeCapture({ operationId: 'operation-exact' });
-
-        expect(await store.readReplayState('operation-exact')).toEqual(expect.objectContaining({
-            status: 'ready',
-        }));
-        expect(await readReplayGroups(store, 'operation-exact')).toEqual([
-            expect.objectContaining({ groupId: 'page-1' }),
-        ]);
-
-        await store.beginOperation({
-            operationId: 'operation-byte-plus-one',
-            representation: 'content',
-            capturedSource,
-        });
-        expect(await store.appendPageGroup({
-            operationId: 'operation-byte-plus-one',
-            captureIndex: 0,
-            groupId: 'page-too-large',
-            items: [{ id: 'one', padding: 'x'.repeat(exactBytes) }],
-            sourceRead: sameSourceRead,
-        })).toEqual({
-            status: 'refused',
-            reason: 'per_operation_byte_capacity',
-        });
-        expect(await store.readReplayState('operation-byte-plus-one')).toEqual({
-            status: 'capture_incomplete',
-            lifecycle: 'active',
-            acceptedThroughServerSeq: null,
-            acknowledgedItemCount: 0,
-        });
-    });
-
-    it('counts immutable media bytes in the same pre-admission capacity decision without publishing workspace media', async () => {
-        const activeServerDir = await createPrivateRoot('happier-external-staging-media-capacity-');
-        const workingDirectory = await createPrivateRoot('happier-external-staging-media-source-');
-        const sourcePath = join(workingDirectory, 'source.png');
-        await writeFile(sourcePath, Buffer.from(
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlS0AAAAASUVORK5CYII=',
-            'base64',
-        ));
-        const itemWithoutMedia = { id: 'message-1', raw: { text: 'fits alone' } };
-        const stagedRaw = await stageSessionMediaMetadataForHistoricalImport({
-            raw: {
-                text: 'fits alone',
-                meta: {
-                    happier: {
-                        kind: 'session_media.v1',
-                        payload: {
-                            media: [{
-                                role: 'output',
-                                category: 'generated',
-                                path: sourcePath,
-                                mimeType: 'image/png',
-                                name: 'source.png',
-                            }],
-                        },
-                    },
-                },
-            },
-            workingDirectory,
-            sourceReadRoots: [],
-        });
-        const itemWithMedia = { id: 'message-1', raw: stagedRaw };
-        const itemOnlyBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId: 'page',
-            items: [itemWithoutMedia],
-        }).serializedBytes;
-        const store = createExternalSessionOperationPrivateStagingStore({
-            activeServerDir,
-            limits: {
-                perOperation: { maxItems: 1, maxBytes: itemOnlyBytes },
-                aggregate: { maxItems: 10, maxBytes: 1_000_000 },
-            },
-        });
-        await store.beginOperation({
-            operationId: 'operation-media-capacity',
-            representation: 'content',
-            capturedSource,
-        });
-
-        await expect(store.appendPageGroup({
-            operationId: 'operation-media-capacity',
-            captureIndex: 0,
-            groupId: 'page',
-            items: [itemWithMedia],
-            sourceRead: sameSourceRead,
-        })).resolves.toEqual({
-            status: 'refused',
-            reason: 'per_operation_byte_capacity',
-        });
-        await expect(stat(join(workingDirectory, '.happier', 'uploads')))
-            .rejects.toMatchObject({ code: 'ENOENT' });
-    });
-
-    it('enforces aggregate capacity across operations without a second mutable quota ledger', async () => {
-        const activeServerDir = await createPrivateRoot('happier-external-staging-aggregate-');
-        const firstItems = [{ id: 'first' }];
-        const secondItems = [{ id: 'second' }];
-        const firstBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId: 'page-first',
-            items: firstItems,
-        }).serializedBytes;
-        const secondBytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId: 'page-second',
-            items: secondItems,
-        }).serializedBytes;
-        const store = createExternalSessionOperationPrivateStagingStore({
-            activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 2, maxBytes: firstBytes + secondBytes },
-            },
-        });
-        for (const operationId of ['operation-a', 'operation-b', 'operation-c']) {
-            await store.beginOperation({
-                operationId,
-                representation: 'content',
-                capturedSource,
-            });
-        }
-
-        expect((await store.appendPageGroup({
-            operationId: 'operation-a',
-            captureIndex: 0,
-            groupId: 'page-first',
-            items: firstItems,
-            sourceRead: sameSourceRead,
-        })).status).toBe('stored');
-        expect((await store.appendPageGroup({
-            operationId: 'operation-b',
-            captureIndex: 0,
-            groupId: 'page-second',
-            items: secondItems,
-            sourceRead: sameSourceRead,
-        })).status).toBe('stored');
-        expect(await store.appendPageGroup({
-            operationId: 'operation-c',
-            captureIndex: 0,
-            groupId: 'page-plus-one',
-            items: [{ id: 'third' }],
-            sourceRead: sameSourceRead,
-        })).toEqual({
-            status: 'refused',
-            reason: 'aggregate_item_capacity',
-        });
-    });
-
-    it('binds staging and its capacity budget to the same Account scope as operation records', async () => {
+    it('binds staging to the same Account scope as operation records', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-account-');
         const items = [{ id: 'account-a-page' }];
-        const bytes = measureExternalSessionStagingPageGroup({
-            captureIndex: 0,
-            groupId: 'page-account-a',
-            items,
-        }).serializedBytes;
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 1, maxBytes: bytes },
-            },
         });
 
         useAccount('account-a');
@@ -1390,7 +1051,6 @@ describe('operation-private External Sessions staging', () => {
             representation: 'content',
             capturedSource,
         });
-        // Account A's retained staging must not consume Account B's budget.
         expect((await store.appendPageGroup({
             operationId: 'operation-account-b',
             captureIndex: 0,
@@ -1405,21 +1065,27 @@ describe('operation-private External Sessions staging', () => {
         // staging is not reachable from Account B even by exact operation id.
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 1, maxBytes: bytes },
-            },
         });
         expect(await restarted.readCapturedSource({
             operationId: 'operation-account-a',
         })).toEqual({ status: 'missing' });
+        const admittedScope = resolveExternalSessionOperationAccountScope(activeServerDir, accountToken('account-a'))!;
+        const admittedRead = () => createExternalSessionOperationPrivateStagingStore({
+            activeServerDir,
+        });
+        // A retained operation already admitted under A keeps A's staging even
+        // when B becomes ambient before its first read in a restarted process.
+        expect(await admittedRead().readCapturedSource({
+            operationId: 'operation-account-a',
+            accountScope: admittedScope,
+        })).toEqual({ status: 'ready', capturedSource });
+        expect(await admittedRead().readReplayState('operation-account-a', admittedScope)).toMatchObject({
+            status: 'capture_incomplete',
+            acknowledgedItemCount: 0,
+        });
         useAccount('account-a');
         expect(await createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 1, maxBytes: bytes },
-            },
         }).readCapturedSource({
             operationId: 'operation-account-a',
         })).toEqual({ status: 'ready', capturedSource });
@@ -1477,10 +1143,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-source-');
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 10, maxBytes: 10_000 },
-            },
         });
         await store.beginOperation({
             operationId: 'operation-source',
@@ -1511,10 +1173,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-expiry-');
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 10, maxBytes: 10_000 },
-            },
         });
         await store.beginOperation({
             operationId: 'operation-paused',
@@ -1553,10 +1211,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-discard-cleanup-');
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 10, maxBytes: 10_000 },
-            },
         });
         await store.beginOperation({
             operationId: 'operation-discard-cleanup',
@@ -1615,22 +1269,17 @@ describe('operation-private External Sessions staging', () => {
 
     it('persists created-media cleanup ownership across restart until deletion is acknowledged', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-media-owner-');
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 10_000 },
-            aggregate: { maxItems: 10, maxBytes: 10_000 },
-        } as const;
         const operationId = 'operation-media-owner';
         const owned = [{
             workingDirectory: '/workspace',
             candidateWorkspaceRelativePath: '.happier/uploads/generated/session/message/file.png',
         }] as const;
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({ operationId, representation: 'content', capturedSource });
         await store.recordCreatedWorkspaceMedia({ operationId, media: owned });
 
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
         });
         await expect(restarted.readCreatedWorkspaceMediaForCleanup({ operationId }))
             .resolves.toEqual(owned);
@@ -1651,10 +1300,6 @@ describe('operation-private External Sessions staging', () => {
 
     it('moves canonical Windows-path cleanup authority from a discarded predecessor to its active successor', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-media-transfer-');
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 10_000 },
-            aggregate: { maxItems: 20, maxBytes: 20_000 },
-        } as const;
         const predecessorOperationId = 'operation-media-predecessor';
         const successorOperationId = 'operation-media-successor';
         const predecessorMedia = [{
@@ -1665,7 +1310,7 @@ describe('operation-private External Sessions staging', () => {
             workingDirectory: 'c:/workspace/project',
             candidateWorkspaceRelativePath: '.happier/uploads/generated/session/message/shared.png',
         }] as const;
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({
             operationId: predecessorOperationId,
             representation: 'content',
@@ -1704,10 +1349,6 @@ describe('operation-private External Sessions staging', () => {
 
     it('preserves ambiguous exact-path authority when another non-discarded owner remains', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-media-ambiguous-');
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 10_000 },
-            aggregate: { maxItems: 30, maxBytes: 30_000 },
-        } as const;
         const discardedOperationId = 'operation-media-discarded';
         const activeOwnerOperationId = 'operation-media-active-owner';
         const successorOperationId = 'operation-media-ambiguous-successor';
@@ -1715,7 +1356,7 @@ describe('operation-private External Sessions staging', () => {
             workingDirectory: '/workspace',
             candidateWorkspaceRelativePath: '.happier/uploads/generated/session/message/shared.png',
         }] as const;
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         for (const operationId of [
             discardedOperationId,
             activeOwnerOperationId,
@@ -1751,10 +1392,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot(
             'happier-external-staging-media-malformed-',
         );
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 10_000 },
-            aggregate: { maxItems: 20, maxBytes: 20_000 },
-        } as const;
         const predecessorOperationId = 'operation-media-malformed-predecessor';
         const successorOperationId = 'operation-media-malformed-successor';
         const predecessorMedia = [{
@@ -1765,7 +1402,7 @@ describe('operation-private External Sessions staging', () => {
             workingDirectory: '/workspace',
             candidateWorkspaceRelativePath: '../shared.png',
         }] as const;
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({
             operationId: predecessorOperationId,
             representation: 'content',
@@ -1803,10 +1440,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot(
             'happier-external-staging-media-posix-root-',
         );
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 10_000 },
-            aggregate: { maxItems: 20, maxBytes: 20_000 },
-        } as const;
         const predecessorOperationId = 'operation-media-posix-root-predecessor';
         const successorOperationId = 'operation-media-posix-root-successor';
         const predecessorMedia = [{
@@ -1817,7 +1450,7 @@ describe('operation-private External Sessions staging', () => {
             workingDirectory: '/',
             candidateWorkspaceRelativePath: '.happier/uploads/generated/session/message/file.png',
         }] as const;
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({
             operationId: predecessorOperationId,
             representation: 'content',
@@ -1854,10 +1487,6 @@ describe('operation-private External Sessions staging', () => {
     it('keeps duplicate-safe ownership after a crash between successor publication and predecessor discharge', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-media-crash-');
         const workingDirectory = await createPrivateRoot('happier-external-staging-media-workspace-');
-        const limits = {
-            perOperation: { maxItems: 10, maxBytes: 10_000 },
-            aggregate: { maxItems: 20, maxBytes: 20_000 },
-        } as const;
         const predecessorOperationId = 'operation-media-crash-predecessor';
         const successorOperationId = 'operation-media-crash-successor';
         const relativePath = '.happier/uploads/generated/session/message/shared.png';
@@ -1874,7 +1503,7 @@ describe('operation-private External Sessions staging', () => {
         });
         await writeFile(join(workingDirectory, relativePath), 'shared');
 
-        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir, limits });
+        const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
         await store.beginOperation({
             operationId: predecessorOperationId,
             representation: 'content',
@@ -1898,7 +1527,6 @@ describe('operation-private External Sessions staging', () => {
         let successorReceiptWritten = false;
         const crashing = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: {
                 writeJsonAtomic: async (path, value) => {
                     const manifest = value as {
@@ -1931,7 +1559,6 @@ describe('operation-private External Sessions staging', () => {
 
         const restarted = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
         });
         // Either duplicate may be discharged first, but that cleanup pass must preserve the file.
         await expect(restarted.readCreatedWorkspaceMediaForCleanup({
@@ -1973,10 +1600,6 @@ describe('operation-private External Sessions staging', () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-reference-');
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 10, maxBytes: 10_000 },
-            },
         });
 
         expect(await store.beginOperation({
@@ -1996,10 +1619,6 @@ describe('operation-private External Sessions staging', () => {
         await mkdir(activeServerDir, { recursive: true, mode: 0o777 });
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-                perOperation: { maxItems: 10, maxBytes: 10_000 },
-                aggregate: { maxItems: 20, maxBytes: 20_000 },
-            },
         });
         for (const operationId of ['../escape/../../operation', 'C:\\Users\\alice2\\..\\secret']) {
             await store.beginOperation({
@@ -2030,7 +1649,7 @@ describe('operation-private External Sessions staging', () => {
         // The accepted import ceiling is thousands of pages. If capturing a page
         // republishes every earlier page's metadata, the newest page of a long
         // capture costs proportionally more than the newest page of a short one
-        // and the whole import becomes quadratic under the Account capacity lock.
+        // and the whole import becomes quadratic under the Account staging lock.
         const measureFinalPageMetadataBytes = async (pageCount: number) => {
             const activeServerDir = await createPrivateRoot(
                 `happier-external-staging-page-cost-${pageCount}-`,
@@ -2055,10 +1674,6 @@ describe('operation-private External Sessions staging', () => {
             };
             const store = createExternalSessionOperationPrivateStagingStore({
                 activeServerDir,
-                limits: {
-                    perOperation: { maxItems: 1_000, maxBytes: 4_000_000 },
-                    aggregate: { maxItems: 2_000, maxBytes: 8_000_000 },
-                },
                 persistence: { writeJsonAtomic: measuringWriter },
             });
             await store.beginOperation({
@@ -2089,12 +1704,8 @@ describe('operation-private External Sessions staging', () => {
         expect(longCapture).toBeLessThan(shortCapture * 2);
     });
 
-    it('serializes concurrent same-Account page appends behind the one staging capacity lock', async () => {
+    it('serializes concurrent same-Account page appends behind the one Account staging lock', async () => {
         const activeServerDir = await createPrivateRoot('happier-external-staging-concurrent-lock-');
-        const limits = {
-            perOperation: { maxItems: 200, maxBytes: 2_000_000 },
-            aggregate: { maxItems: 400, maxBytes: 4_000_000 },
-        } as const;
         // Every staged mutation runs under one Account-partition `.capacity.lock`.
         // Observing the manifest writes is how a lost or per-operation lock becomes
         // visible: two operations' manifest writes would then interleave.
@@ -2121,7 +1732,6 @@ describe('operation-private External Sessions staging', () => {
         };
         const store = createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits,
             persistence: { writeJsonAtomic: observingWriter },
         });
 
@@ -2153,7 +1763,7 @@ describe('operation-private External Sessions staging', () => {
             operationIds.map((operationId) => appendPages(operationId)),
         );
 
-        // No waiter may be refused: a capacity-lock timeout surfaces as a throw.
+        // No waiter may be refused: a lock timeout surfaces as a throw.
         expect(firstOutcomes).toEqual(Array.from({ length: 8 }, () => 'stored'));
         expect(secondOutcomes).toEqual(Array.from({ length: 8 }, () => 'stored'));
         expect(observedManifestWrites).toBeGreaterThan(0);
@@ -2172,7 +1782,7 @@ describe('operation-private External Sessions staging', () => {
 describe.runIf(process.env.HAPPIER_RUN_EXTERNAL_SESSION_BENCHMARK === '1')(
     'External Sessions private-staging page metadata growth benchmark',
     () => {
-        // Every page mutation runs under the Account-partition capacity lock and
+        // Every page mutation runs under the Account staging lock and
         // republishes the operation's page metadata. This measures every
         // metadata byte one accepted import serializes as its page count grows
         // — the operation header AND the per-page reservation rows, so moving a
@@ -2205,10 +1815,6 @@ describe.runIf(process.env.HAPPIER_RUN_EXTERNAL_SESSION_BENCHMARK === '1')(
                 };
                 const store = createExternalSessionOperationPrivateStagingStore({
                     activeServerDir,
-                    limits: {
-                        perOperation: { maxItems: 100_000, maxBytes: 512 * 1024 * 1024 },
-                        aggregate: { maxItems: 500_000, maxBytes: 2 * 1024 * 1024 * 1024 },
-                    },
                     persistence: { writeJsonAtomic: measuringWriter },
                 });
                 await store.beginOperation({

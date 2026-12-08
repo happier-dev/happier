@@ -1,9 +1,11 @@
 import { projectPluginMachineMaterializationReportFactsV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
-import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import type { StoredCredentials } from '@/persistence';
 import type { DaemonPluginAvailabilityReporter } from '@/plugins/daemon/runtimeOwner';
 import { logger } from '@/ui/logger';
+import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
+
+import { publishInstalledAccountExecutables } from './accountExecutablePublication';
 
 import {
   createServerPluginAvailabilityPublisher,
@@ -26,8 +28,9 @@ type DrainResult =
  */
 export function createDaemonPluginAvailabilityReporter(params: Readonly<{
   credentials: StoredCredentials;
-  serverFeaturesSnapshotStore: Pick<ServerFeaturesSnapshotStore, 'getSnapshot'>;
+  getHomeServerIdentityId: () => string | null;
   getMachineId: () => string;
+  resolveServerUrl?: () => string;
   signal?: AbortSignal;
 }>): DaemonPluginAvailabilityReporter {
   const publisher = createServerPluginAvailabilityPublisher({
@@ -39,28 +42,45 @@ export function createDaemonPluginAvailabilityReporter(params: Readonly<{
   let inFlight: Promise<void> | null = null;
   let lastAcknowledgedBody: string | null = null;
   let lastAcknowledgedServerRevision: number | null = null;
+  const acknowledgedReleaseKeys = new Set<string>();
 
   const reportOne = async (initial: PendingAvailabilityReport): Promise<void> => {
     let current = initial;
     while (true) {
       params.signal?.throwIfAborted();
-      const features = params.serverFeaturesSnapshotStore.getSnapshot();
-      const serverIdentityId = features?.status === 'ready'
-        ? features.features.capabilities.serverIdentity.serverIdentityId
-        : null;
-      if (!serverIdentityId) return;
+      const serverIdentityId = params.getHomeServerIdentityId();
+      if (!serverIdentityId) throw new Error('Machine Availability has no ready Home identity');
 
-      for (const release of current.inventory.releasePublications) {
+      const pendingReleases = current.inventory.releasePublications.flatMap((release) => {
+        const key = JSON.stringify([serverIdentityId, release]);
+        return acknowledgedReleaseKeys.has(key) ? [] : [{ release, key }];
+      });
+      const handleReleaseError = (release: typeof pendingReleases[number]['release'], key: string, error: unknown): void => {
+        if (!isPluginAvailabilityReleaseContentConflictError(error)) throw error;
+        acknowledgedReleaseKeys.add(key);
+        const { pluginId, version } = release.facts.ref;
+        logger.warn('[PLUGIN AVAILABILITY] Release-content conflict retained for Account availability classification; publish a new version', {
+          pluginId,
+          version,
+        });
+      };
+      if (pendingReleases.length === 1) {
+        const { release, key } = pendingReleases[0]!;
         try {
           await publisher.publishRelease(release, ...publicationOptions);
+          acknowledgedReleaseKeys.add(key);
         } catch (error) {
-          if (!isPluginAvailabilityReleaseContentConflictError(error)) throw error;
-          const { pluginId, version } = release.facts.ref;
-          logger.warn('[PLUGIN AVAILABILITY] Release-content conflict retained for Account availability classification; publish a new version', {
-            pluginId,
-            version,
-          });
+          handleReleaseError(release, key, error);
         }
+      } else if (pendingReleases.length > 1) {
+        await Promise.all(pendingReleases.map(async ({ release, key }) => {
+          try {
+            await publisher.publishRelease(release, ...publicationOptions);
+            acknowledgedReleaseKeys.add(key);
+          } catch (error) {
+            handleReleaseError(release, key, error);
+          }
+        }));
       }
 
       const machineId = params.getMachineId();
@@ -139,6 +159,13 @@ export function createDaemonPluginAvailabilityReporter(params: Readonly<{
   }
 
   return Object.freeze({
+    publishAccountExecutables(sources) {
+      return publishInstalledAccountExecutables({
+        credentials: params.credentials,
+        serverUrl: (params.resolveServerUrl ?? resolveServerHttpBaseUrl)(),
+        signal: params.signal,
+      }, sources);
+    },
     report(inventory) {
       pendingLatest = { inventory };
       if (!inFlight) {

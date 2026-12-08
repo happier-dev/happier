@@ -11,7 +11,6 @@ export const CURSOR_UI_DESCRIPTOR = Object.freeze({
     connectedService: { serviceId: null, labelKey: 'agentInput.agent.cursor', connectRoute: null },
     flavorAliases: ['cursor', 'cursor-agent'],
     permissions: {
-      modeGroup: 'codexLike',
       promptProtocol: 'codexDecision',
     },
     resume: {
@@ -39,9 +38,18 @@ export const CURSOR_UI_DESCRIPTOR = Object.freeze({
     modelSelection: 'experimental',
     resume: 'experimental',
   },
-  behavior: {},
+  behavior: {
+    externalSessions: {
+      browse: {
+        sourceOptions: [
+          { key: 'cursor:cli', labelKey: 'externalSessions.browseSourceCursorCli', source: { kind: 'cursorHome' } },
+          { key: 'cursor:app', labelKey: 'externalSessions.browseSourceCursorApp', source: { kind: 'cursorApp' } },
+        ],
+      },
+    },
+  },
   components: { slots: [] },
   assets: {
-    svgIcon: { assetId: 'cursor' },
+    svgIcon: { path: 'assets/agent-mark.svg' },
   },
 });

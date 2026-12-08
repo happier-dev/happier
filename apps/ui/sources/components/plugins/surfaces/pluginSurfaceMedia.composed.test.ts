@@ -4,8 +4,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
-import { createActionExecutor, isApprovalRequiredByActionsSettings, normalizeActionsSettingsV1,
-    type ApprovalRequest, type SessionImageMediaReferenceV1 } from '@happier-dev/protocol';
+import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+
+import { normalizeActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
+import {
+    type ApprovalRequest} from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { type SessionImageMediaReferenceV1 } from '@happier-dev/protocol/sessions/media/imageReferenceV1';
 import { PluginHostedWebBridgeEnvelopeV1Schema, PluginUiJsonValueV1Schema,
     type PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -21,7 +25,7 @@ import { registerDaemonContributionRegistryProjectionHandler } from '../../../..
 import type { RpcHandler } from '../../../../../cli/src/api/rpc/types';
 import { createMachineLiveStreamCaptureRegistry } from '../../../../../cli/src/daemon/peer/mediation/stream/captureRegistry';
 import { unavailableMachineLiveStreamCaptureAdapter } from '../../../../../cli/src/daemon/peer/mediation/stream/captureAdapter';
-import { resolveExecutablePluginRuntimeRegistry } from '../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
 import { createPluginSurfaceLiveStreamOwner } from './pluginSurfaceLiveStream';
 import { createPluginSurfaceStoredImageOwner } from './pluginSurfaceStoredImage';
@@ -60,7 +64,7 @@ it('uses the public UI client of installed external plugins for per-view consent
     const image: SessionImageMediaReferenceV1 = { mediaId: 'session-image', mediaKind: 'image', width: 1, height: 1,
         sizeBytes: bytes.byteLength, file: { sessionId: 'session-media', storage: 'session', path: imagePath,
             sha256: createHash('sha256').update(bytes).digest('hex'), mimeType: 'image/png' } };
-    let runtime: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | undefined;
+    let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
     try {
         const credentials = { token: 'fixture-media-account', encryption: null };
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -69,7 +73,7 @@ it('uses the public UI client of installed external plugins for per-view consent
             await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
             await writeFile(join(pluginRoot, '.happier-plugin/plugin.json'), JSON.stringify({
                 schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'External media viewer',
-                engines: { happier: '^0.2.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
+                engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 }, entrypoints: { daemon: './daemon.mjs' },
                 activation: { events: [{ kind: 'startup' }] },
                 hostAccess: { required: pluginId === ids[0] ? [{ id: 'session-images', capability: 'sessions',
                     reason: 'Read Session images', scope: { access: ['read'] } }] : [], optional: [] },
@@ -123,7 +127,7 @@ it('uses the public UI client of installed external plugins for per-view consent
                 approvalsUpdate: async () => ({ ok: true }),
                 approvalsWaitForDecision: async ({ request }) => ({ decision, request }),
                 isApprovalExecutionOriginCurrent: async () => true,
-                isActionApprovalRequired: (id, context) => isApprovalRequiredByActionsSettings(id, normalizeActionsSettingsV1({ v: 1 }), context),
+                readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
             }));
             const lifetime = new AbortController();
             const admissions: unknown[] = [];

@@ -92,7 +92,7 @@ export type QualifiedExternalSessionHookDurableCredentialIdentity = Readonly<{
 }>;
 
 export type QualifiedExternalSessionHookOwnedEntry = Readonly<{
-    matcher: string | null;
+    matcher?: string;
     hooks: readonly Readonly<{
         type: 'command';
         command: string;
@@ -459,7 +459,7 @@ export async function startQualifiedExternalSessionHookListener(
             secretFile,
         ], event.command.shellDialect);
         return Object.freeze({
-            matcher: event.command.matcher ?? null,
+            ...(event.command.matcher === undefined ? {} : { matcher: event.command.matcher }),
             hooks: Object.freeze([Object.freeze({
                 type: 'command' as const,
                 command,

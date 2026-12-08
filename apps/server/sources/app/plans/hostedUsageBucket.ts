@@ -1,0 +1,244 @@
+import type { Tx } from '@/storage/inTx';
+import { storageSql } from '@/storage/storageSql';
+
+export const MAX_HOSTED_USAGE_BUCKET_UNITS = 2_147_483_647;
+
+export type HostedUsageBucketMetric =
+    | 'hosted_ingress_events'
+    | 'server_monitor_probes'
+    | 'growth_crawl_pages'
+    | 'growth_gsc_syncs'
+    | 'growth_social_jobs'
+    | 'analytics_events';
+
+export const RESETTABLE_HOSTED_USAGE_BUCKET_METRICS = [
+    'hosted_ingress_events', 'growth_crawl_pages', 'growth_gsc_syncs', 'growth_social_jobs', 'analytics_events',
+] as const satisfies readonly HostedUsageBucketMetric[];
+
+export function utcUsagePeriodExpiresAt(now: Date): Date {
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+/** Current-period grant amount for the bucket and entitlement preflight. */
+export async function readHostedUsageGrantAmountInTx(tx: Tx, key: HostedUsageBucketKey, now: Date): Promise<number> {
+    if (key.metric === 'server_monitor_probes') return 0;
+    const grant = await tx.usageGrant.aggregate({
+        where: { ownerKind: key.ownerKind, ownerId: key.ownerId, meter: key.metric, period: key.period,
+            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
+        _sum: { amount: true },
+    });
+    return grant._sum.amount ?? 0;
+}
+
+export async function readHostedUsageEffectiveLimitInTx(tx: Tx, key: HostedUsageBucketKey,
+    baseLimit: number, now: Date): Promise<number> {
+    return Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS,
+        Math.max(0, Math.floor(baseLimit)) + await readHostedUsageGrantAmountInTx(tx, key, now));
+}
+
+export type HostedUsageBucketKey = Readonly<{
+    ownerKind: 'account' | 'team';
+    ownerId: string;
+    /** UTC billing period `YYYY-MM`. */
+    period: string;
+    metric: HostedUsageBucketMetric;
+}>;
+
+export type HostedUsageBucketRecord = HostedUsageBucketKey & Readonly<{
+    reserved: number;
+    settled: number;
+}>;
+
+export function formatUtcUsagePeriod(now: Date): string {
+    const year = now.getUTCFullYear();
+    const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+    return `${year}-${month}`;
+}
+
+export type HostedUsageBucketReserveResult =
+    | Readonly<{ ok: true; bucket: HostedUsageBucketRecord }>
+    | Readonly<{ ok: false; error: 'bucket_limit_exceeded'; limit: number; used: number }>;
+
+/**
+ * Reads the current durable `HostedUsageBucket` row for `(ownerKind, ownerId, period, metric)`,
+ * returning `{ reserved: 0, settled: 0 }` when no usage has been recorded for the period yet.
+ */
+export async function readHostedUsageBucketInTx(
+    tx: Tx,
+    key: HostedUsageBucketKey,
+): Promise<HostedUsageBucketRecord> {
+    const row = await tx.hostedUsageBucket.findUnique({
+        where: {
+            ownerKind_ownerId_period_metric: {
+                ownerKind: key.ownerKind,
+                ownerId: key.ownerId,
+                period: key.period,
+                metric: key.metric,
+            },
+        },
+        select: { ownerKind: true, ownerId: true, period: true, metric: true, reserved: true, settled: true },
+    });
+    if (!row) return { ...key, reserved: 0, settled: 0 };
+    return {
+        ownerKind: key.ownerKind,
+        ownerId: key.ownerId,
+        period: row.period,
+        metric: key.metric,
+        reserved: row.reserved,
+        settled: row.settled,
+    };
+}
+
+/**
+ * Atomically reserves `delta` units (or settles them immediately when `settleImmediately: true`)
+ * under `Read Committed` isolation across PostgreSQL, SQLite, and MySQL.
+ *
+ * Uses an idempotent 0/0 row seed followed by a single conditional SQL `UPDATE` whose `WHERE`
+ * clause enforces `(reserved + settled + delta) <= limit` under the row write lock, so concurrent
+ * transactions can never exceed `limit` or lose updates.
+ */
+export async function reserveHostedUsageBucketInTx(
+    tx: Tx,
+    input: Readonly<{
+        ownerKind: 'account' | 'team';
+        ownerId: string;
+        metric: HostedUsageBucketMetric;
+        delta: number;
+        limit: number;
+        settleImmediately?: true;
+        now?: Date;
+        period?: string;
+        accountId?: string;
+    }>,
+): Promise<HostedUsageBucketReserveResult> {
+    const now = input.now ?? new Date();
+    const delta = Math.max(0, Math.floor(input.delta));
+    const baseLimit = Math.max(0, Math.floor(input.limit));
+    const period = input.period ?? formatUtcUsagePeriod(now);
+    const key: HostedUsageBucketKey = {
+        ownerKind: input.ownerKind,
+        ownerId: input.ownerId,
+        period,
+        metric: input.metric,
+    };
+    const effectiveLimit = await readHostedUsageEffectiveLimitInTx(tx, key, baseLimit, now);
+    if (delta === 0) {
+        return { ok: true, bucket: await readHostedUsageBucketInTx(tx, key) };
+    }
+    if (delta > effectiveLimit) {
+        const current = await readHostedUsageBucketInTx(tx, key);
+        return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used: current.reserved + current.settled };
+    }
+
+    const { sql, identifier: id, mysql } = storageSql();
+    // Seed a 0/0 row idempotently so the conditional UPDATE below always has a row to lock.
+    if (mysql) {
+        await tx.$executeRaw(sql.sql`
+            INSERT IGNORE INTO ${id('HostedUsageBucket')}
+                (${id('ownerKind')}, ${id('ownerId')}, ${id('period')}, ${id('metric')}, ${id('reserved')}, ${id('settled')}, ${id('createdAt')}, ${id('updatedAt')})
+            VALUES (${key.ownerKind}, ${key.ownerId}, ${key.period}, ${key.metric}, 0, 0, ${now}, ${now})
+        `);
+    } else {
+        await tx.$executeRaw(sql.sql`
+            INSERT INTO ${id('HostedUsageBucket')}
+                (${id('ownerKind')}, ${id('ownerId')}, ${id('period')}, ${id('metric')}, ${id('reserved')}, ${id('settled')}, ${id('createdAt')}, ${id('updatedAt')})
+            VALUES (${key.ownerKind}, ${key.ownerId}, ${key.period}, ${key.metric}, 0, 0, ${now}, ${now})
+            ON CONFLICT (${id('ownerKind')}, ${id('ownerId')}, ${id('period')}, ${id('metric')}) DO NOTHING
+        `);
+    }
+
+    const counterCol = id(input.settleImmediately ? 'settled' : 'reserved');
+    const updatedCount = await tx.$executeRaw(sql.sql`
+        UPDATE ${id('HostedUsageBucket')}
+        SET ${counterCol} = ${counterCol} + ${delta},
+            ${id('updatedAt')} = ${now}
+        WHERE ${id('ownerKind')} = ${key.ownerKind}
+          AND ${id('ownerId')} = ${key.ownerId}
+          AND ${id('period')} = ${key.period}
+          AND ${id('metric')} = ${key.metric}
+          AND (${id('reserved')} + ${id('settled')} + ${delta}) <= ${effectiveLimit}
+    `);
+
+    const bucket = await readHostedUsageBucketInTx(tx, key);
+    if (updatedCount === 0) {
+        return { ok: false, error: 'bucket_limit_exceeded', limit: effectiveLimit, used: bucket.reserved + bucket.settled };
+    }
+    if (input.ownerKind === 'team' && input.accountId) {
+        await tx.hostedUsageAttribution.upsert({
+            where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
+            create: { ...key, accountId: input.accountId,
+                reserved: input.settleImmediately ? 0 : delta, settled: input.settleImmediately ? delta : 0 },
+            update: { [input.settleImmediately ? 'settled' : 'reserved']: { increment: delta } },
+        });
+    }
+    return { ok: true, bucket };
+}
+
+/**
+ * Moves `reservedDelta` out of `reserved` and adds `settledDelta` to `settled` in one atomic
+ * SQL-side `UPDATE` (no read-modify-write lost updates under `Read Committed`).
+ * Settlement after erasure affects 0 rows and leaves the bucket absent.
+ */
+export async function settleHostedUsageBucketInTx(
+    tx: Tx,
+    input: Readonly<{
+        ownerKind: 'account' | 'team';
+        ownerId: string;
+        metric: HostedUsageBucketMetric;
+        reservedDelta: number;
+        settledDelta: number;
+        now?: Date;
+        period?: string;
+        accountId?: string;
+    }>,
+): Promise<HostedUsageBucketRecord> {
+    const now = input.now ?? new Date();
+    const period = input.period ?? formatUtcUsagePeriod(now);
+    const reservedDelta = Math.max(0, Math.floor(input.reservedDelta));
+    const settledDelta = Math.max(0, Math.floor(input.settledDelta));
+    const key: HostedUsageBucketKey = {
+        ownerKind: input.ownerKind,
+        ownerId: input.ownerId,
+        period,
+        metric: input.metric,
+    };
+
+    const { sql, identifier: id } = storageSql();
+    const updatedCount = await tx.$executeRaw(sql.sql`
+        UPDATE ${id('HostedUsageBucket')}
+        SET ${id('reserved')} = CASE WHEN ${id('reserved')} > ${reservedDelta} THEN ${id('reserved')} - ${reservedDelta} ELSE 0 END,
+            ${id('settled')} = ${id('settled')} + ${settledDelta},
+            ${id('updatedAt')} = ${now}
+        WHERE ${id('ownerKind')} = ${key.ownerKind}
+          AND ${id('ownerId')} = ${key.ownerId}
+          AND ${id('period')} = ${key.period}
+          AND ${id('metric')} = ${key.metric}
+          AND ${id('reserved')} > 0
+    `);
+
+    if (updatedCount > 0 && input.ownerKind === 'team' && input.accountId) {
+        await tx.hostedUsageAttribution.upsert({
+            where: { ownerKind_ownerId_period_metric_accountId: { ...key, accountId: input.accountId } },
+            create: { ...key, accountId: input.accountId, reserved: 0, settled: settledDelta },
+            update: { reserved: { decrement: reservedDelta }, settled: { increment: settledDelta } },
+        });
+    }
+
+    return await readHostedUsageBucketInTx(tx, key);
+}
+
+/** Releases previously reserved units without settling (e.g. aborted before work ran). */
+export async function releaseHostedUsageBucketInTx(
+    tx: Tx,
+    input: Readonly<{
+        ownerKind: 'account' | 'team';
+        ownerId: string;
+        metric: HostedUsageBucketMetric;
+        reservedDelta: number;
+        now?: Date;
+        period?: string;
+        accountId?: string;
+    }>,
+): Promise<HostedUsageBucketRecord> {
+    return await settleHostedUsageBucketInTx(tx, { ...input, settledDelta: 0 });
+}

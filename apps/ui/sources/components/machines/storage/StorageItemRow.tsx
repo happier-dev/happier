@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { CapacityBar, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { StorageSizeBar } from '@/components/storage/StorageSizeBar';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -15,24 +15,9 @@ import { t } from '@/text';
 import type { StorageVerdictChip } from './storageReasonPresentation';
 import { StorageCollectToggle } from './StorageCollectToggle';
 import type { StorageCollectState } from './storagePileModel';
+import { formatStorageSize } from './storageViewModel';
 
 const BAR_WIDTH = 64;
-
-/**
- * The one size bar of Storage rows (lab `rs` `.rss-row > .br`): a thing's size against the largest beside
- * it, in ink (`color` only for Happier's own), hatched once it is in the pile or the Trash. A wide row
- * draws it a step thicker than a phone row, so the hatch reads at a glance.
- */
-export function StorageSizeBar(props: Readonly<{ label: string; bytes: number; largest: number; hatched: boolean; compact: boolean; color?: string }>) {
-    const { theme } = useUnistyles();
-    const pluginTheme = usePluginUiTheme(theme);
-    return (
-        <CapacityBar theme={pluginTheme} label={props.label} value={props.bytes} capacity={Math.max(1, props.largest)}
-            size="inline" height={props.compact ? undefined : theme.space.s6} showCaption={false}
-            color={props.color ?? theme.colors.text.secondary} trackColor={theme.colors.border.default}
-            pattern={props.hatched ? 'hatched' : 'solid'} />
-    );
-}
 
 /**
  * One storage item, the same shape on every page behind the breakdown (lab `rs` SUB: "the row never
@@ -44,7 +29,8 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     testID: string;
     title: string;
     evidence: string;
-    bytes: number;
+    /** Null when the owner did not measure it: the row draws no bar and no size, never a zero. */
+    bytes: number | null;
     /** Part of it could not be read: the size is a floor. */
     atLeast: boolean;
     largest: number;
@@ -60,14 +46,13 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     trailing?: React.ReactNode;
     dim?: boolean;
 }>) {
-    const size = formatMachineBytes(props.bytes, 'storage');
-    const sizeText = props.atLeast ? `≥ ${size}` : size;
-    const bar = (
+    const sizeText = props.bytes === null ? '' : formatStorageSize(props.bytes, props.atLeast);
+    const bar = props.bytes === null ? null : (
         <StorageSizeBar label={props.title} bytes={props.bytes} largest={props.largest} compact={props.compact}
             hatched={props.hatched === true || props.collect?.state === 'collected' || props.collect?.state === 'inside'} />
     );
     const chip = props.trailing ?? (props.chip ? <StorageVerdictPill chip={props.chip} /> : null);
-    const frees = props.freesBytes !== undefined && props.freesBytes < props.bytes
+    const frees = props.freesBytes !== undefined && props.bytes !== null && props.freesBytes < props.bytes
         ? t('machineStorage.page.frees', { amount: formatMachineBytes(props.freesBytes, 'storage') }) : null;
     const box = props.collect ? (
         <StorageCollectToggle state={props.collect.state} onPress={props.collect.onToggle} onKeyDown={props.collect.onKeyDown}
@@ -87,6 +72,8 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
         <Item testID={props.testID} title={props.title} subtitle={props.evidence || undefined} subtitleLines={1} mode="info"
             accessibilityLabel={label} showDivider={props.showDivider}
             leftElement={box} style={props.dim ? styles.dim : undefined}
+            // The meta column is facts that are never cut: the title gives way with an ellipsis instead.
+            accessoryMaxWidth="row"
             rightElement={
                 <View style={styles.figures}>
                     <View style={styles.bar}>{bar}</View>
@@ -117,7 +104,7 @@ export function StorageVerdictPill(props: Readonly<{ chip: StorageVerdictChip }>
             label={split ? props.chip.word! : props.chip.label} detail={split ? props.chip.detail : undefined}
             foregroundColor={attention ? tint : theme.colors.text.primary}
             detailColor={attention ? tint : theme.colors.text.secondary}
-            labelStyle={styles.chipLabel} labelNumberOfLines={1} accessibilityLabel={props.chip.label}
+            labelStyle={styles.chipLabel} labelNumberOfLines={1} accessibilityLabel={props.chip.label} style={styles.pillFit}
             leading={props.chip.icon ? <Icon name={props.chip.icon} size={12} color={tint} /> : undefined} />
     );
 }
@@ -154,9 +141,13 @@ const styles = StyleSheet.create((theme) => ({
     dim: {
         opacity: 0.6,
     },
+    // One meta column on every row; a long verdict truncates its reason inside it, never past the card.
     chipColumn: {
         width: 196,
         alignItems: 'flex-start',
+    },
+    pillFit: {
+        maxWidth: '100%',
     },
     compactBottom: {
         gap: theme.space.s6,

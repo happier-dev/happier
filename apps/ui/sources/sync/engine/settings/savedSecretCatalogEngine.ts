@@ -1,6 +1,6 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readSavedSecretCatalogInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
@@ -8,13 +8,15 @@ import type { SavedSecretLegacyImportResult } from '@/sync/domains/settings/save
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { sync } from '@/sync/sync';
-import { isArtifactOnlyHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
+import { homeAccountChangeAffectsSavedSecretCatalog } from '@/sync/runtime/orchestration/changesPlanner';
 import {
     applySavedSecretCatalogFailure,
     applySavedSecretCatalogPage,
     beginSavedSecretCatalogLoad,
     getSavedSecretCatalogSnapshot,
     invalidateSavedSecretCatalog,
+    invalidateSavedSecretCatalogMaterial,
     invalidateSavedSecretCatalogsForServer,
     removeDeletedSavedSecretCatalogResource,
     applyAcknowledgedSavedSecretCatalogEntry,
@@ -23,7 +25,7 @@ import {
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
 type CatalogProjection =
     | Readonly<{ ok: true; materialized: Awaited<ReturnType<typeof materializeSavedSecretResources>>;
-        legacyImport?: SavedSecretLegacyImportResult; observedAt: number }>
+        includesMaterial: boolean; legacyImport?: SavedSecretLegacyImportResult; observedAt: number }>
     | Readonly<{ ok: false; error: ScopedSnapshotError }>;
 
 const targetFor = (scope: ServerAccountScope): Target => ({
@@ -32,8 +34,32 @@ const targetFor = (scope: ServerAccountScope): Target => ({
     scope,
 });
 
+/** Material consumers share the same loader and snapshot as metadata-only pickers. */
+const materialDemand = new Map<string, number>();
+const referenceCensusDemand = new Map<string, number>();
+function retainDemand(demand: Map<string, number>, scope: ServerAccountScope): () => void {
+    const key = targetFor(scope).key;
+    demand.set(key, (demand.get(key) ?? 0) + 1);
+    return () => {
+        const remaining = (demand.get(key) ?? 1) - 1;
+        if (remaining > 0) demand.set(key, remaining);
+        else demand.delete(key);
+    };
+}
+
+function storageFailure(error: unknown): CatalogProjection {
+    const code = classifyAccountStorageReadFailure(error);
+    const kind = code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'unreachable'
+        ? code : 'invalid';
+    return { ok: false, error: { kind, code, retryable: kind === 'unreachable' } };
+}
+
 const loader = createScopedSnapshotLoader<Target>({
     load: async ({ scope }, context) => {
+        // Maintenance belongs to the foreground read that acquired this demand.
+        // A one-shot refresh may release its caller before maintenance settles.
+        const includeMaterial = materialDemand.has(targetFor(scope).key);
+        const includeReferenceCensus = referenceCensusDemand.has(targetFor(scope).key);
         beginSavedSecretCatalogLoad(scope);
         return context.readWithMaintenance<CatalogProjection>({
             read: async publication => {
@@ -45,9 +71,30 @@ const loader = createScopedSnapshotLoader<Target>({
                     const captured = account;
                     await sync.awaitBootstrapForegroundAcquisition();
                     captured.assertCurrent();
-                    const mode = await captured.resolveAccountMode();
+                    const mode = includeMaterial ? await captured.resolveAccountMode(context.signal) : null;
+                    const assertCurrentMode = async () => {
+                        const { mode: currentMode } = await captured.readBorrowedAccountEncryptionCurrentness(context.signal);
+                        captured.assertCurrent();
+                        if (currentMode !== mode) throw new Error('account-mode-mismatch');
+                    };
                     const project = async (legacyImport?: SavedSecretLegacyImportResult): Promise<CatalogProjection> => {
-                        const outcome = await readSavedSecretCatalogInContext(captured);
+                        if (!includeMaterial) {
+                            const outcome = await readSavedSecretCatalogMetadataInContext(captured, context.signal);
+                            captured.assertCurrent();
+                            if (!outcome.ok) return { ok: false, error: {
+                                kind: outcome.failure.kind === 'conflict' || outcome.failure.kind === 'outcome_unknown'
+                                    ? 'unknown' : outcome.failure.kind,
+                                retryable: outcome.failure.retryable, code: outcome.failure.code,
+                            } };
+                            return { ok: true, includesMaterial: false, materialized: {
+                                entries: outcome.resources.filter(row => row.materialStatus !== 'resource_corrupt'),
+                                corruptEntries: outcome.resources.filter(row => row.materialStatus === 'resource_corrupt'),
+                                materializedSecrets: [],
+                                materialErrors: {},
+                                contents: new Map(),
+                            }, observedAt: Date.now() };
+                        }
+                        const outcome = await readSavedSecretCatalogInContext(captured, context.signal, includeReferenceCensus ? { includeReferenceCensus: true } : undefined);
                         if (!outcome.ok) return { ok: false, error: {
                             kind: outcome.failure.kind === 'conflict' || outcome.failure.kind === 'outcome_unknown'
                                 ? 'unknown' : outcome.failure.kind,
@@ -64,12 +111,10 @@ const loader = createScopedSnapshotLoader<Target>({
                                 decryptDataKeyEnvelope: async encryptedDataKey => encryption
                                     ? encryption.decryptEncryptionKey(encryptedDataKey, scope) : null,
                             });
-                            const currentMode = (await fetchAccountEncryptionMode(captured.credentials, { request: captured.request })).mode;
-                            captured.assertCurrent();
-                            if (currentMode !== mode) throw new Error('account-mode-mismatch');
-                            return { ok: true, materialized, ...(legacyImport ? { legacyImport } : {}), observedAt: Date.now() };
-                        } catch {
-                            return { ok: false, error: { kind: 'invalid', retryable: false } };
+                            await assertCurrentMode();
+                            return { ok: true, materialized, includesMaterial: true, ...(legacyImport ? { legacyImport } : {}), observedAt: Date.now() };
+                        } catch (error) {
+                            return storageFailure(error);
                         }
                     };
                     // Wakes may withdraw publication authority, but never prevent the
@@ -77,19 +122,26 @@ const loader = createScopedSnapshotLoader<Target>({
                     const foreground = await project();
                     if (!foreground.ok) return foreground;
                     publication.onReady(foreground, captured.accountLifetime.isCurrent);
+                    if (mode === null || !foreground.includesMaterial) return foreground;
                     if (publication.hasPendingCleanup()) return foreground;
                     const { importLegacySavedSecretsInContext } = await import('@/sync/ops/settings/savedSecretResourceOperations');
                     let legacyImport: SavedSecretLegacyImportResult;
+                    let materialChanged = false;
                     try {
-                        legacyImport = await importLegacySavedSecretsInContext(captured, mode, scope, undefined, undefined, 'current-read');
+                        legacyImport = await importLegacySavedSecretsInContext(captured, mode, scope, undefined, undefined, 'current-read',
+                            () => { materialChanged = true; });
                     } catch {
                         // Pending approval/import cannot withdraw valid foreground material.
                         legacyImport = { status: 'pending', reason: 'source-unavailable' };
                     }
                     captured.assertCurrent();
-                    return await project(legacyImport);
-                } catch {
-                    return { ok: false, error: { kind: 'unreachable', retryable: true } };
+                    if (materialChanged) return await project(legacyImport);
+                    // Import diagnostics do not change resource material. Keep the
+                    // same final mode proof without issuing another material read.
+                    await assertCurrentMode();
+                    return { ...foreground, legacyImport };
+                } catch (error) {
+                    return storageFailure(error);
                 } finally {
                     // Maintenance retains the same captured Account, including its watches.
                     account?.dispose();
@@ -104,6 +156,7 @@ const loader = createScopedSnapshotLoader<Target>({
                     throw new Error(`Saved Secret material catalog read failed: ${projection.error.kind}`);
                 }
                 applySavedSecretCatalogPage({ scope, ...projection.materialized,
+                    includesMaterial: projection.includesMaterial,
                     ...(projection.legacyImport ? { legacyImport: projection.legacyImport } : {}),
                     observedAt: projection.observedAt, current });
             },
@@ -114,23 +167,61 @@ const loader = createScopedSnapshotLoader<Target>({
         const snapshot = getSavedSecretCatalogSnapshot(scope);
         return !snapshot || snapshot.stale || (snapshot.data === null && snapshot.status !== 'loading');
     },
+    // Like the other Account catalogs, a released observation keeps its Home wake and credential invalidation, so a
+    // return to a page hidden through Activity reads nothing unless the material changed. Finite reads keep none:
+    // a 401 they receive still settles as the retired Home scope, and a legacy import they run still publishes.
+    subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
+    retainFiniteReads: false,
     invalidateServer: invalidateSavedSecretCatalogsForServer,
     invalidateTarget: ({ scope }) => invalidateSavedSecretCatalog(scope),
     // Resources and legacy Settings own this material. Artifact receipts also
     // wake Profile bodies, but do not change Saved Secrets or their source.
     // Coarse secondary wakes retain revalidation when no exact domains exist.
     matchesWake: event => event.savedSecretResourcesRefreshStarted !== true
-        && !isArtifactOnlyHomeAccountChange(event) && event.profileCatalogAffects !== false,
+        && homeAccountChangeAffectsSavedSecretCatalog(event),
+    prepareWake: (event, { scope, key }) => {
+        if (event.settingsDocumentChange !== 'only' || materialDemand.has(key)) return true;
+        const snapshot = getSavedSecretCatalogSnapshot(scope);
+        // A pending material read can outlive its last observer. Let the loader
+        // retire that publication before deciding the next read's actual demand.
+        if (snapshot?.status === 'loading' || snapshot?.status === 'refreshing') return true;
+        invalidateSavedSecretCatalogMaterial(scope);
+        return false;
+    },
 });
 
-export function observeSavedSecretCatalog(scope: ServerAccountScope): () => void {
-    return loader.observe(targetFor(scope));
+export function observeSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean; includeReferenceCensus?: boolean }>): () => void {
+    const includeMaterial = options?.includeMaterial !== false;
+    const upgrade = includeMaterial && !materialDemand.has(targetFor(scope).key)
+        && getSavedSecretCatalogSnapshot(scope)?.includesMaterial === false;
+    const releaseMaterial = includeMaterial ? retainDemand(materialDemand, scope) : () => {};
+    const censusUpgrade = options?.includeReferenceCensus === true
+        && !referenceCensusDemand.has(targetFor(scope).key)
+        && getSavedSecretCatalogSnapshot(scope)?.includesMaterial === true;
+    const releaseCensus = options?.includeReferenceCensus === true ? retainDemand(referenceCensusDemand, scope) : () => {};
+    const releaseObservation = loader.observe(targetFor(scope));
+    if (upgrade || censusUpgrade) fireAndForget(loader.invalidate(targetFor(scope)), { tag: 'savedSecretCatalog.materialDemand' });
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        releaseMaterial();
+        releaseCensus();
+        releaseObservation();
+    };
 }
 
-export function refreshSavedSecretCatalog(scope: ServerAccountScope): Promise<void> {
+/** Join the catalog producer without requesting resource bodies. */
+export async function awaitSavedSecretCatalogMetadata(scope: ServerAccountScope): Promise<void> {
+    await loader.refresh(targetFor(scope));
+}
+
+export async function refreshSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean }>): Promise<void> {
     // Mutation completions also use this entry point. A read begun before the
     // write must not satisfy their reload; the loader owns the trailing reread.
-    return loader.invalidate(targetFor(scope));
+    const releaseMaterial = options?.includeMaterial !== false ? retainDemand(materialDemand, scope) : () => {};
+    try { await loader.invalidate(targetFor(scope)); }
+    finally { releaseMaterial(); }
 }
 
 export function invalidateSavedSecretCatalogProjection(scope: ServerAccountScope): Promise<void> {
@@ -158,4 +249,6 @@ export async function applySavedSecretCatalogDeletion(scope: ServerAccountScope,
 
 export function resetSavedSecretCatalogEngineForTests(): void {
     loader.resetForTests();
+    materialDemand.clear();
+    referenceCensusDemand.clear();
 }

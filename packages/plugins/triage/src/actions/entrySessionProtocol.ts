@@ -1,7 +1,12 @@
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ActionFailureCauseV1ProtocolSchema } from '@happier-dev/plugin-sdk/errors';
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/plugin-sdk/contributions';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
+import { ReviewFindingSeverityProtocolSchema } from '@happier-dev/plugin-sdk/reviews';
+import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionInputForgeEvidenceV1Schema, SessionMessageSendResultV1ProtocolSchema, ActionSessionAddressV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { AgentExecutionTargetV1Schema } from '@happier-dev/plugin-sdk/agents';
 import {
     defineProtocolArray,
     defineProtocolJsonValue,
@@ -10,21 +15,64 @@ import {
     defineProtocolString,
     defineProtocolUnion,
     ProtocolLaunchProfileIdV2Schema,
+    ProtocolWorkspaceAddressV1Schema,
+    type ProtocolComposableSchema,
+    type ProtocolSchemaInput,
+    type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
+    PULL_REQUEST_REVIEW_STEP_RULE_MEMBERS_V1,
     TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
+    PullRequestReviewAuthorKindV1Schema,
+    PullRequestReviewResolvedRulesV1Schema,
+    PullRequestReviewSkipReasonV1Schema,
+    TriageAdmittedReviewV1Schema,
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
+    TriagePullRequestReviewTargetV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
     TriageReviewWorkspaceCurrentnessV1Schema,
     TriageReviewWorkspaceObservedRevisionV1Schema,
     TriageSelectedWorkspaceScopeV1Schema,
     TriageSourceInstanceIdV1Schema,
+    TriagePrepareReviewWorkspaceResultV1Schema,
+    TriageVerifyReviewWorkspaceResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
 import { TriageEntrySessionLinkDisplayV1Schema } from './sessionLinksProtocol.js';
+import { TriageNewSessionFailureV1Schema } from '../ui/header/newSessionSeedCommand.js';
+import { TriageWorkspaceModeV1Schema } from '../sessions/entrySessionWorkspace.js';
+import { TriageProjectedObservationV1Schema } from './listEntriesProtocol.js';
+
+const reviewOccurrenceText = defineProtocolString({ minLength: 1 });
+const reviewOccurrenceBoolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
+
+const PullRequestReviewRuleOccurrenceV1Schema = defineProtocolObject({
+    baseRef: reviewOccurrenceText.optional(),
+    author: defineProtocolObject({ kind: PullRequestReviewAuthorKindV1Schema }, { policy: 'additive-open/drop' }).optional(),
+    draft: reviewOccurrenceBoolean.optional(),
+}, { policy: 'additive-open/drop' });
+export type PullRequestReviewRuleOccurrenceV1 = ReturnType<typeof PullRequestReviewRuleOccurrenceV1Schema.parse>;
+
+// Trigger filters belong to AutomationEventFilterV1. This schema carries only the Review step's own options.
+const PullRequestReviewStepRulesV1Schema = defineProtocolObject(PULL_REQUEST_REVIEW_STEP_RULE_MEMBERS_V1, { policy: 'closed' });
+export type PullRequestReviewStepRulesV1 = ReturnType<typeof PullRequestReviewStepRulesV1Schema.parse>;
+
+export const TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1 = 'entries/verify-existing-review-workspace-v1';
+/** Read-only proof, not another Session selection or creation entry point. */
+export const TriageVerifyExistingReviewWorkspaceInputV1Schema = defineProtocolObject({
+    v: defineProtocolLiteral(1), session: ActionSessionAddressV1Schema,
+    entryRef: TriageEntryRefV1Schema, sourceInstanceId: TriageSourceInstanceIdV1Schema,
+    lastKnownLocator: TriageEntryLocatorV1Schema, observed: TriageReviewWorkspaceObservedRevisionV1Schema,
+}, { policy: 'closed' });
+export type TriageVerifyExistingReviewWorkspaceInputV1 = ReturnType<typeof TriageVerifyExistingReviewWorkspaceInputV1Schema.parse>;
+export const TriageVerifyExistingReviewWorkspaceResultV1Schema = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('verified'), checkout: ProtocolWorkspaceAddressV1Schema }, { policy: 'closed' }),
+    defineProtocolObject({ kind: defineProtocolLiteral('unavailable'), failure: TriageNewSessionFailureV1Schema.optional() }, { policy: 'closed' }),
+]);
+export type TriageVerifyExistingReviewWorkspaceResultV1 = ReturnType<typeof TriageVerifyExistingReviewWorkspaceResultV1Schema.parse>;
 
 /**
  * The strict contract of the two Session Actions the common header presses.
@@ -74,7 +122,7 @@ const reviewEngineId = defineProtocolString({
 });
 
 /** How the canonical creator settled one start: created, rejoined, or already there. */
-const triageDisposition = defineProtocolUnion([
+export const TriageEntrySessionDispositionV1Schema = defineProtocolUnion([
     defineProtocolLiteral('created'),
     defineProtocolLiteral('rejoined'),
     defineProtocolLiteral('existing'),
@@ -106,13 +154,7 @@ const TriageSessionExecutionTargetV1Schema = defineProtocolObject({
     machineId: triageIdentifier,
 }, { policy: 'closed' });
 
-const TriageAgentExecutionTargetV1Schema = defineProtocolObject({
-    kind: defineProtocolLiteral('agent'),
-    identity: defineProtocolObject({
-        pluginId: triageIdentifier,
-        localId: triageIdentifier,
-    }, { policy: 'closed' }),
-}, { policy: 'closed' });
+const TriageAgentExecutionTargetV1Schema = AgentExecutionTargetV1Schema;
 
 /**
  * Choices already authored by the host's recipe controls, carried unchanged to
@@ -129,17 +171,23 @@ const settledSessionChoices = {
     agentModeId: defineProtocolJsonValue().optional(),
     configuration: defineProtocolJsonValue().optional(),
     connectedServices: defineProtocolJsonValue().optional(),
+    teamCredentialBindings: defineProtocolJsonValue().optional(),
     capabilitySelection: defineProtocolJsonValue().optional(),
     allowedTools: defineProtocolJsonValue().optional(),
     unlistedTools: defineProtocolJsonValue().optional(),
     organizationPlacement: defineProtocolJsonValue().optional(),
 };
 
-const TriageNewSessionSpawnV1Schema = defineProtocolObject({
+const newSessionSpawnMembers = {
     executionTarget: TriageSessionExecutionTargetV1Schema,
     agentTarget: TriageAgentExecutionTargetV1Schema,
     ...settledSessionChoices,
-}, { policy: 'closed' });
+};
+type NewSessionSpawnSchema = ReturnType<typeof defineProtocolObject<typeof newSessionSpawnMembers, { readonly policy: 'closed' }>>;
+export interface TriageNewSessionSpawnAuthoredV1 extends ProtocolSchemaInput<NewSessionSpawnSchema> {}
+export interface TriageNewSessionSpawnV1 extends ProtocolSchemaOutput<NewSessionSpawnSchema> {}
+const TriageNewSessionSpawnV1Schema: ProtocolComposableSchema<Readonly<TriageNewSessionSpawnAuthoredV1>, Readonly<TriageNewSessionSpawnV1>> =
+    defineProtocolObject(newSessionSpawnMembers, { policy: 'closed' });
 
 /**
  * The narrow materialization projection of an admitted host new-Session draft.
@@ -166,12 +214,11 @@ const TriageNewSessionSpawnV1Schema = defineProtocolObject({
 export const TriageStartEntrySessionSettledDraftV1Schema = defineProtocolObject({
     executionTarget: TriageSessionExecutionTargetV1Schema,
     agentTarget: TriageAgentExecutionTargetV1Schema,
-    // Consumer admission for materializations that require a concrete path.
     // Managed-directory resolution remains exclusively with the Session owner.
-    directory: defineProtocolObject({
-        kind: defineProtocolLiteral('path'),
-        path: triageText,
-    }, { policy: 'closed' }),
+    directory: defineProtocolUnion([
+        defineProtocolObject({ kind: defineProtocolLiteral('path'), path: triageText }, { policy: 'closed' }),
+        defineProtocolObject({ kind: defineProtocolLiteral('managed') }, { policy: 'closed' }),
+    ]),
     ...settledSessionChoices,
 }, { policy: 'additive-open/drop' });
 export type TriageStartEntrySessionSettledDraftV1 =
@@ -214,7 +261,8 @@ const TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema = definePro
 const TriageStartEntrySessionMaterializationV1Schema = defineProtocolUnion([
     defineProtocolObject({
         kind: defineProtocolLiteral('referenceOnly'),
-        directory: triageText,
+        directory: defineProtocolUnion([triageText,
+            defineProtocolObject({ kind: defineProtocolLiteral('managed') }, { policy: 'closed' })]),
     }, { policy: 'closed' }),
     defineProtocolObject({
         kind: defineProtocolLiteral('selectedProject'),
@@ -233,7 +281,7 @@ const TriageStartEntrySessionMaterializationV1Schema = defineProtocolUnion([
  * `SessionCreationKeyV1`, the only identity for one logical new-Session request,
  * and this Action mints none of its own.
  */
-const TriageStartEntrySessionDestinationV1Schema = defineProtocolUnion([
+const startEntrySessionDestination = defineProtocolUnion([
     defineProtocolObject({
         kind: defineProtocolLiteral('existing'),
         sessionId: triageSessionId,
@@ -245,6 +293,11 @@ const TriageStartEntrySessionDestinationV1Schema = defineProtocolUnion([
         materialization: TriageStartEntrySessionMaterializationV1Schema,
     }, { policy: 'closed' }),
 ]);
+export type TriageStartEntrySessionDestinationAuthoredV1 = ProtocolSchemaInput<typeof startEntrySessionDestination>;
+export type TriageStartEntrySessionDestinationV1 = ProtocolSchemaOutput<typeof startEntrySessionDestination>;
+export const TriageStartEntrySessionDestinationV1Schema: ProtocolComposableSchema<
+    TriageStartEntrySessionDestinationAuthoredV1, TriageStartEntrySessionDestinationV1
+> = startEntrySessionDestination;
 
 /**
  * What the pressed action declared it needs on disk (`PLAN.md` §0a A3).
@@ -259,11 +312,7 @@ const TriageStartEntrySessionDestinationV1Schema = defineProtocolUnion([
  * surviving reader is the source-owned preparation request, which carries its
  * own.
  */
-const TriageStartEntrySessionWorkspaceModeV1Schema = defineProtocolUnion([
-    defineProtocolLiteral('reference_only'),
-    defineProtocolLiteral('repository'),
-    defineProtocolLiteral('pull_request'),
-]);
+const TriageStartEntrySessionWorkspaceModeV1Schema = TriageWorkspaceModeV1Schema;
 
 /**
  * The resolved prompt body has no Triage-owned size quota. The canonical
@@ -308,7 +357,7 @@ const TriageStartEntrySessionDeliveryAttachmentV1Schema = defineProtocolObject({
     title: triageAttachmentFallbackTitle,
 }, { policy: 'closed' });
 
-const TriageStartEntrySessionDeliveryV1Schema = defineProtocolObject({
+export const TriageStartEntrySessionDeliveryV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('send'),
     /** Absent when the action names no prompt; the entry attachment still goes. */
     text: triagePromptBody.optional(),
@@ -330,6 +379,8 @@ const TriageStartEntrySessionDeliveryV1Schema = defineProtocolObject({
      * dedupe it away.
      */
     idempotencyKey: triageIdentifier,
+    forgeEvidence: SessionInputForgeEvidenceV1Schema.optional(),
+    returnResult: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 
 const triageSettledDeliveryOutcomeMembers = [
@@ -383,7 +434,7 @@ const TriageStartEntrySessionPreparedReviewWorkspaceV1Schema = defineProtocolObj
  * caller's retained keys, and the canonical creator and the idempotent link
  * already make repeating a phase safe.
  */
-const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
+export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
     defineProtocolObject({
         phase: defineProtocolLiteral('creationPending'),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
@@ -394,7 +445,7 @@ const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
             defineProtocolLiteral('openPending'),
         ]),
         sessionId: triageSessionId,
-        disposition: triageDisposition,
+        disposition: TriageEntrySessionDispositionV1Schema,
         /** A genuinely unknown admission must resume through its identity owner. */
         delivery: triageSettledDeliveryOutcome.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
@@ -413,7 +464,7 @@ const TriageStartEntrySessionFinalOpenV1Schema = defineProtocolUnion([
     defineProtocolLiteral('suppressed'),
 ]);
 
-export const TriageStartEntrySessionInputV1Schema = defineProtocolObject({
+const startEntrySessionInputMembers = {
     v: defineProtocolLiteral(1),
     workspaceMode: TriageStartEntrySessionWorkspaceModeV1Schema,
     entryRef: TriageEntryRefV1Schema,
@@ -436,9 +487,13 @@ export const TriageStartEntrySessionInputV1Schema = defineProtocolObject({
      */
     prepareReviewWorkspaceSelection: TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema.optional(),
     resume: TriageStartEntrySessionResumeV1Schema.optional(),
-}, { policy: 'closed' });
-export type TriageStartEntrySessionInputV1 =
-    ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>;
+};
+type StartEntrySessionInputSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionInputMembers, { readonly policy: 'closed' }>>;
+export interface TriageStartEntrySessionAuthoredInputV1 extends ProtocolSchemaInput<StartEntrySessionInputSchema> {}
+export interface TriageStartEntrySessionInputV1 extends ProtocolSchemaOutput<StartEntrySessionInputSchema> {}
+export const TriageStartEntrySessionInputV1Schema: ProtocolComposableSchema<
+    Readonly<TriageStartEntrySessionAuthoredInputV1>, Readonly<TriageStartEntrySessionInputV1>
+> = defineProtocolObject(startEntrySessionInputMembers, { policy: 'closed' });
 
 /**
  * The bounded live review continuation a newly opened selected-PR Session can
@@ -454,13 +509,63 @@ const TriageStartEntrySessionReviewContextV1Schema = defineProtocolObject({
     workspace: TriageSelectedWorkspaceScopeV1Schema,
     repositoryPath: triageText,
     pullRequest: defineProtocolJsonValue(),
+    selectedPaths: defineProtocolArray(triageText, { minItems: 1 }).optional(),
+    inlineThreshold: ReviewFindingSeverityProtocolSchema.optional(),
 }, { policy: 'closed' });
 
+/** Workflow preparation shares the selected-source operand with Session start. */
+export const TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 = 'entries/prepare-pull-request-review-v1';
+const TriagePrepareSelectedPullRequestReviewInputV1Schema = defineProtocolObject({
+    v: defineProtocolLiteral(1),
+    request: TriageStartEntrySessionReviewWorkspaceRequestV1Schema,
+    prepareReviewWorkspaceSelection: TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema,
+    expectedHeadSha: triageIdentifier,
+    sessionId: triageSessionId,
+    reviewTarget: TriagePullRequestReviewTargetV1Schema,
+    ruleOccurrence: PullRequestReviewRuleOccurrenceV1Schema.optional(),
+    reviewRules: PullRequestReviewStepRulesV1Schema.optional(),
+}, { policy: 'closed' });
+export const TriagePreparePullRequestReviewInputV1Schema = defineProtocolUnion([
+    TriagePrepareSelectedPullRequestReviewInputV1Schema,
+    defineProtocolObject({
+        v: defineProtocolLiteral(1),
+        kind: defineProtocolLiteral('resolvedPullRequestForSession'),
+        sessionId: triageSessionId,
+        instance: TriageConfiguredSourceInstanceV1Schema,
+        entryRef: TriageEntryRefV1Schema,
+        observation: TriageProjectedObservationV1Schema,
+        comparisonSource: ScmComparisonSourceProtocolSchema,
+    }, { policy: 'closed' }),
+]);
+export type TriagePreparePullRequestReviewInputV1 = ReturnType<typeof TriagePreparePullRequestReviewInputV1Schema.parse>;
+export const TriagePreparePullRequestReviewResultV1Schema = defineProtocolUnion([
+    defineProtocolObject({
+        v: defineProtocolLiteral(1), status: defineProtocolLiteral('prepared'),
+        review: TriageStartEntrySessionReviewContextV1Schema,
+        preparedWorkspace: TriagePrepareReviewWorkspaceResultV1Schema,
+        /** Opaque transport of the strict scope produced by the canonical SCM owner. */
+        scmPullRequestReviewScope: defineProtocolJsonValue(),
+        comparisonId: triageIdentifier,
+        comparisonSource: ScmComparisonSourceProtocolSchema,
+        rules: PullRequestReviewResolvedRulesV1Schema.optional(),
+    }, { policy: 'closed' }),
+    defineProtocolObject({
+        v: defineProtocolLiteral(1), status: defineProtocolLiteral('skipped'),
+        reason: PullRequestReviewSkipReasonV1Schema,
+        rules: PullRequestReviewResolvedRulesV1Schema,
+    }, { policy: 'closed' }),
+    defineProtocolObject({
+        v: defineProtocolLiteral(1), status: defineProtocolUnion([defineProtocolLiteral('refused'), defineProtocolLiteral('unavailable')]),
+        reason: triageIdentifier,
+        sourceResult: defineProtocolUnion([TriagePrepareReviewWorkspaceResultV1Schema, TriageVerifyReviewWorkspaceResultV1Schema]).optional(),
+        failure: TriageNewSessionFailureV1Schema.optional(),
+    }, { policy: 'closed' }),
+]);
+export type TriagePreparePullRequestReviewResultV1 = ReturnType<typeof TriagePreparePullRequestReviewResultV1Schema.parse>;
+
 /**
- * The mounted review chooser's final request. The engine list is intentionally
- * not carried or reinterpreted here: its generic owner listed it before the
- * person selected, while this Action immediately rereads the selected source
- * and delegates the one fan-out to `review.start`.
+ * Explicit engine choices for configured callers. The mounted chooser instead
+ * relays the shared Review composition through the reviewInput arm below.
  */
 export const TRIAGE_PULL_REQUEST_REVIEW_CHOICE_MEMBERS_V1 = {
     engineIds: defineProtocolArray(reviewEngineId, { minItems: 1 }),
@@ -476,13 +581,23 @@ export const TriagePullRequestReviewChoiceV1Schema = defineProtocolObject(
 );
 export type TriagePullRequestReviewChoiceV1 = ReturnType<typeof TriagePullRequestReviewChoiceV1Schema.parse>;
 
-export const TriageStartPullRequestReviewInputV1Schema = defineProtocolObject({
+const TriageSelectedPullRequestReviewInputMembersV1 = {
     v: defineProtocolLiteral(1),
     sessionId: triageSessionId,
     review: TriageStartEntrySessionReviewContextV1Schema,
+} as const;
+
+export const TriageStartPullRequestReviewInputV1Schema = defineProtocolUnion([defineProtocolObject({
+    ...TriageSelectedPullRequestReviewInputMembersV1,
     instructions: triagePromptBody,
     ...TRIAGE_PULL_REQUEST_REVIEW_CHOICE_MEMBERS_V1,
-}, { policy: 'closed' });
+}, { policy: 'closed' }), defineProtocolObject({
+    ...TriageSelectedPullRequestReviewInputMembersV1,
+    /** The canonical review.start owner admits the complete editable composition. */
+    reviewInput: defineProtocolJsonValue(),
+    comparisonId: triageIdentifier.optional(),
+    comparisonSource: ScmComparisonSourceProtocolSchema.optional(),
+}, { policy: 'closed' })]);
 export type TriageStartPullRequestReviewInputV1 = ReturnType<
     typeof TriageStartPullRequestReviewInputV1Schema.parse
 >;
@@ -500,13 +615,25 @@ export type TriageStartPullRequestReviewInputV1 = ReturnType<
 export const TriageStartPullRequestReviewResultV1Schema = defineProtocolUnion([
     defineProtocolObject({
         v: defineProtocolLiteral(1),
+        status: defineProtocolLiteral('accepted'),
+        /** Canonical Review admission receipt, including a workflow-backed composition. */
+        reviewResult: defineProtocolJsonValue(),
+        review: TriageAdmittedReviewV1Schema.optional(),
+        /** The Review is admitted even when recording its entry relation failed. */
+        failure: TriageNewSessionFailureV1Schema.optional(),
+    }, { policy: 'closed' }),
+    defineProtocolObject({
+        v: defineProtocolLiteral(1),
         status: defineProtocolLiteral('started'),
         startedEngineIds: defineProtocolArray(reviewEngineId, { minItems: 1 }),
         failedEngineIds: defineProtocolArray(reviewEngineId),
+        review: TriageAdmittedReviewV1Schema.optional(),
+        failure: TriageNewSessionFailureV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         status: defineProtocolLiteral('refused'),
+        failure: TriageNewSessionFailureV1Schema.optional(),
         reason: defineProtocolUnion([
             defineProtocolLiteral('sourceUnavailable'),
             defineProtocolLiteral('sourceMismatch'),
@@ -542,12 +669,15 @@ export type TriageStartPullRequestReviewResultV1 = ReturnType<
  * a refusal and an unknown outcome are the two the previous surface reported as
  * success, having awaited the send and discarded its value.
  */
-export const TriageStartEntrySessionResultV1Schema = defineProtocolUnion([
+const startEntrySessionResult = defineProtocolUnion([
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         type: defineProtocolLiteral('opened'),
+        linkTag: triageIdentifier.optional(),
+        sessionAddress: ActionSessionAddressV1Schema.optional(),
+        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
         sessionId: triageSessionId,
-        disposition: triageDisposition,
+        disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome,
         review: TriageStartEntrySessionReviewContextV1Schema.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
@@ -556,8 +686,11 @@ export const TriageStartEntrySessionResultV1Schema = defineProtocolUnion([
         v: defineProtocolLiteral(1),
         /** Linked and delivered; the batch owner retained final navigation. */
         type: defineProtocolLiteral('linked'),
+        linkTag: triageIdentifier.optional(),
+        sessionAddress: ActionSessionAddressV1Schema.optional(),
+        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
         sessionId: triageSessionId,
-        disposition: triageDisposition,
+        disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome,
         finalOpen: TriageStartEntrySessionFinalOpenV1Schema,
         review: TriageStartEntrySessionReviewContextV1Schema.optional(),
@@ -567,8 +700,11 @@ export const TriageStartEntrySessionResultV1Schema = defineProtocolUnion([
         v: defineProtocolLiteral(1),
         /** The Session exists; the link did not commit. Retry links, then opens. */
         type: defineProtocolLiteral('linkPending'),
+        failure: TriageNewSessionFailureV1Schema.optional(),
+        sessionAddress: ActionSessionAddressV1Schema.optional(),
+        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
         sessionId: triageSessionId,
-        disposition: triageDisposition,
+        disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
@@ -576,8 +712,12 @@ export const TriageStartEntrySessionResultV1Schema = defineProtocolUnion([
         v: defineProtocolLiteral(1),
         /** Linked and delivered, but navigation failed. Retry re-opens. */
         type: defineProtocolLiteral('openPending'),
+        linkTag: triageIdentifier.optional(),
+        failure: TriageNewSessionFailureV1Schema.optional(),
+        sessionAddress: ActionSessionAddressV1Schema.optional(),
+        deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
         sessionId: triageSessionId,
-        disposition: triageDisposition,
+        disposition: TriageEntrySessionDispositionV1Schema,
         delivery: triageDeliveryOutcome,
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
@@ -593,15 +733,17 @@ export const TriageStartEntrySessionResultV1Schema = defineProtocolUnion([
     }, { policy: 'closed' }),
     defineProtocolObject({
         v: defineProtocolLiteral(1),
-        /**
-         * Terminal for this attempt. No Session id is disclosed even by a
-         * creation conflict, so none can be fabricated, linked or opened.
-         */
         type: defineProtocolLiteral('creationFailed'),
+        failureCode: defineProtocolString().optional(),
+        failureCause: ActionFailureCauseV1ProtocolSchema.optional(),
+        spawnFailure: defineProtocolJsonValue().optional(),
+        /** The creator committed the Session. Retry its launch with the admitted workspace and the same key. */
+        preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         type: defineProtocolLiteral('workspacePreparationFailed'),
+        failure: TriageNewSessionFailureV1Schema.optional(),
         reason: defineProtocolUnion([
             defineProtocolLiteral('refused'),
             defineProtocolLiteral('failed'),
@@ -625,8 +767,11 @@ export const TriageStartEntrySessionResultV1Schema = defineProtocolUnion([
         ]),
     }, { policy: 'closed' }),
 ]);
-export type TriageStartEntrySessionResultV1 =
-    ReturnType<typeof TriageStartEntrySessionResultV1Schema.parse>;
+export type TriageStartEntrySessionAuthoredResultV1 = ProtocolSchemaInput<typeof startEntrySessionResult>;
+export type TriageStartEntrySessionResultV1 = ProtocolSchemaOutput<typeof startEntrySessionResult>;
+export const TriageStartEntrySessionResultV1Schema: ProtocolComposableSchema<
+    TriageStartEntrySessionAuthoredResultV1, TriageStartEntrySessionResultV1
+> = startEntrySessionResult;
 
 /**
  * The explicit undo.
@@ -639,7 +784,7 @@ export type TriageStartEntrySessionResultV1 =
  */
 export const TriageUnlinkEntryFromSessionActionInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
-    sessionId: triageSessionId,
+    sessionId: SessionTargetV1Schema,
     entryRef: TriageEntryRefV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
 }, { policy: 'closed' });

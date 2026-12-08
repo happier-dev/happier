@@ -5,18 +5,25 @@ import { captureProcessTree, createProcessTreeTerminator, type ProcessTreeTermin
 import type { ProcessCensusSnapshot, ProcessStartIdentity } from '@/processes/census/processCensus';
 import { logger } from '@/ui/logger';
 import { descendantsOf, indexCensus, membersOfCgroup, membersOfJob } from '@/processes/tree/processTree';
+import type { SessionStopProcessFailure } from '@happier-dev/protocol/sessionStop';
 
 export type OwnerRemainderCapture = Readonly<{
     roots: readonly HappierProcessRoot[];
     ownership: readonly ResolvedProcessOwnership[];
     scope?: 'owner' | 'subtree';
+    processFailure?: SessionStopProcessFailure;
 }>;
 export type OwnerRemainderResult = Readonly<{
     status: 'complete' | 'incomplete' | 'unavailable';
     outcomes: ProcessTreeTerminationResult['outcomes'];
+    processFailure?: SessionStopProcessFailure;
+}>;
+export type OwnerRemainderTargetedReadOptions = Readonly<{
+    pids?: readonly number[];
+    includeDescendants?: boolean;
 }>;
 export type OwnerRemainderPort = Readonly<{
-    capture(owner: ProcessOwnerRef): Promise<OwnerRemainderCapture | undefined>;
+    capture(owner: ProcessOwnerRef, options?: OwnerRemainderTargetedReadOptions): Promise<OwnerRemainderCapture | undefined>;
     captureTree(owner: ProcessOwnerRef, root: Readonly<{ pid: number; start?: ProcessStartIdentity }>): Promise<OwnerRemainderCapture | undefined>;
     end(owner: ProcessOwnerRef, captured?: OwnerRemainderCapture): Promise<OwnerRemainderResult>;
     /** Terminal close leaves nohup survivors alive, retaining evidence for LeftBehind. */
@@ -28,14 +35,23 @@ export function createEndOwnerRemainder(input: Readonly<{
     processOwnershipRuntime: ReturnType<typeof createProcessOwnershipRuntime>;
     daemonScopeKey: string;
     platform?: NodeJS.Platform;
-    firstPass(owner: ProcessOwnerRef): void | Promise<void>;
+    firstPass(
+        owner: ProcessOwnerRef,
+        view?: Awaited<ReturnType<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>>,
+    ): void | Promise<void>;
     retainEndedRoots?(roots: readonly HappierProcessRoot[]): void;
     /** OS boundary used by the canonical terminator, not a replacement ownership/signal path. */
     systemBoundary?: Parameters<typeof createProcessTreeTerminator>[0];
 }>): OwnerRemainderPort {
     const terminate = createProcessTreeTerminator(input.systemBoundary);
-    const reportUnavailable = () => logger.infoFile('[process-remainder] Native owner observation unavailable',
-        { code: 'process_owner_observation_unavailable' });
+    const reportUnavailable = (phase: SessionStopProcessFailure['phase'], reason: string): SessionStopProcessFailure => {
+        const failure = { phase, reason };
+        logger.infoFile('[process-remainder] Native owner observation unavailable',
+            { code: 'process_owner_observation_unavailable', ...failure });
+        return failure;
+    };
+    const unavailableCapture = (phase: SessionStopProcessFailure['phase'], reason: string): OwnerRemainderCapture =>
+        ({ roots: [], ownership: [], processFailure: reportUnavailable(phase, reason) });
     function mergeCapturedRoots(current: readonly HappierProcessRoot[], captured: readonly HappierProcessRoot[], key: string) {
         const roots = [...current];
         for (const root of captured) {
@@ -56,8 +72,11 @@ export function createEndOwnerRemainder(input: Readonly<{
         input.retainEndedRoots?.(ended);
         return { roots, ended };
     }
-    async function firstPass(owner: ProcessOwnerRef) {
-        await Promise.resolve().then(() => input.firstPass(owner)).catch(() => {
+    async function firstPass(
+        owner: ProcessOwnerRef,
+        view?: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>>,
+    ) {
+        await Promise.resolve().then(() => input.firstPass(owner, view)).catch(() => {
             logger.infoFile('[process-remainder] Left-behind observation unavailable', { code: 'left_behind_observation_unavailable' });
         });
     }
@@ -76,18 +95,21 @@ export function createEndOwnerRemainder(input: Readonly<{
         return new Set([...live.map(root => root.pid), ...descendantsOf(index, live.map(root => root.pid)).map(row => row.pid)]);
     }
     return {
-        async capture(owner) {
-            const view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
-            if (view.status !== 'ok') { reportUnavailable(); return undefined; }
+        async capture(owner, options) {
+            const view = await input.processOwnershipRuntime.readOwners({
+                freshness: 'fresh', requesterAttribution: 'retained',
+                ...(options?.pids?.length ? { pids: options.pids, includeDescendants: options.includeDescendants === true } : {}),
+            });
+            if (view.status !== 'ok') return unavailableCapture('ownership_view', view.reason);
             const key = processOwnerKey(owner);
             return { roots: view.roots.filter(root => processOwnerKey(root.owner) === key),
                 ownership: view.rows.filter(row => row.owner && processOwnerKey(row.owner) === key) };
         },
         async captureTree(owner, root) {
             const capture = await captureProcessTree(root);
-            if (capture.status !== 'ok') { reportUnavailable(); return undefined; }
+            if (capture.status !== 'ok') return unavailableCapture('tree_capture', capture.reason);
             const view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
-            if (view.status !== 'ok') { reportUnavailable(); return undefined; }
+            if (view.status !== 'ok') return unavailableCapture('ownership_view', view.reason);
             // Aliases of the retiring owner are one lifetime. Independently tracked
             // descendant roots and their subtrees keep their own lifecycle.
             const independent = liveCapturedTreePids(owner, view.roots, view.snapshot,
@@ -121,28 +143,55 @@ export function createEndOwnerRemainder(input: Readonly<{
             }) };
         },
         async observeEnd(owner, captured) {
+            let observedView: Awaited<ReturnType<typeof input.processOwnershipRuntime.readOwners>> | undefined;
             try {
-                const view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
-                if (view.status !== 'ok') reportUnavailable();
+                // Full-host census scoped to Happier-owned UIDs (failing open when unknown)
+                // detects setsid/double-fork and member-UID survivors while keeping
+                // leftBehindPass's global candidate set intact without a second scan.
+                const view = await input.processOwnershipRuntime.readOwners({
+                    freshness: 'fresh',
+                    requesterAttribution: 'retained',
+                    fields: ['cgroup', 'ownershipEnvironment'],
+                    principalFilter: 'happier',
+                });
+                observedView = view;
+                const processFailure = view.status !== 'ok' ? reportUnavailable('ownership_view', view.reason) : captured?.processFailure;
                 const key = processOwnerKey(owner);
                 if (captured?.scope === 'subtree') {
                     // These exact native generations ended with their own spawner;
                     // the shared daemon owner and its unrelated peers remain live.
                     endedRoots([], key, captured);
-                    return { status: view.status === 'ok' ? 'complete' : 'unavailable', outcomes: [] };
+                    if (view.status === 'ok') {
+                        observedView = await input.processOwnershipRuntime.resolveSnapshot(view.snapshot, undefined, { requesterAttribution: 'retained' });
+                    }
+                    return { status: processFailure ? 'unavailable' : 'complete', outcomes: [], ...(processFailure ? { processFailure } : {}) };
                 }
                 if (view.status === 'ok' && view.roots.some(root => root.live && processOwnerKey(root.owner) === key
                     && view.snapshot.rows.some(row => row.pid === root.pid && row.state !== 'zombie' && equalProcessStart(row.start, root.start)))) {
                     return { status: 'complete', outcomes: [] };
                 }
                 endedRoots(view.status === 'ok' ? view.roots : [], key, captured);
-                return { status: view.status === 'ok' ? 'complete' : 'unavailable', outcomes: [] };
-            } finally { await firstPass(owner); }
+                // Re-resolve the already-captured OS snapshot against the newly-ended
+                // roots in memory so leftBehindPass observes ownerEnded without a second /proc scan.
+                if (view.status === 'ok') {
+                    observedView = await input.processOwnershipRuntime.resolveSnapshot(view.snapshot, undefined, { requesterAttribution: 'retained' });
+                }
+                return { status: processFailure ? 'unavailable' : 'complete', outcomes: [], ...(processFailure ? { processFailure } : {}) };
+            } finally {
+                // Defensive guard: never forward a pids-filtered partial view to leftBehindPass.
+                const reusableView = observedView && (observedView.status !== 'ok' || !observedView.scopedToPids)
+                    ? observedView
+                    : undefined;
+                await firstPass(owner, reusableView);
+            }
         },
         async end(owner, captured) {
             let departedCapturedTreeWithoutOtherMembers = false;
             let treeResult: OwnerRemainderResult | undefined;
             const withTreeResult = (result: OwnerRemainderResult): OwnerRemainderResult => {
+                // A later logical census cannot reconstruct ancestry missed at
+                // capture. Retain that uncertainty without retaining a dead runner.
+                if (captured?.processFailure) result = { ...result, status: 'unavailable', processFailure: captured.processFailure };
                 if (!treeResult) return result;
                 const outcomes = new Map(treeResult.outcomes.map(outcome => [outcome.pid, outcome]));
                 const updated = new Set(result.outcomes.map(outcome => outcome.pid));
@@ -156,11 +205,13 @@ export function createEndOwnerRemainder(input: Readonly<{
                     || treeResult.outcomes.some(outcome => outcome.outcome === 'refused' && !updated.has(outcome.pid)));
                 return { status: result.status === 'unavailable' || unresolvedUnavailable ? 'unavailable'
                     : result.status === 'incomplete' || [...outcomes.values()].some(outcome => outcome.outcome === 'refused' || outcome.outcome === 'survived')
-                        ? 'incomplete' : 'complete', outcomes: [...outcomes.values()] };
+                        ? 'incomplete' : 'complete', outcomes: [...outcomes.values()],
+                    ...(result.processFailure ?? treeResult.processFailure ? { processFailure: result.processFailure ?? treeResult.processFailure } : {}) };
             };
             try {
                 let view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
-                if (view.status !== 'ok') { reportUnavailable(); return { status: 'unavailable', outcomes: [] }; }
+                if (view.status !== 'ok') return withTreeResult({ status: 'unavailable', outcomes: [],
+                    processFailure: reportUnavailable('ownership_view', view.reason) });
                 const key = processOwnerKey(owner);
                 if (captured?.scope === 'subtree') {
                     const live = liveCapturedTreePids(owner, view.roots, view.snapshot, captured.roots);
@@ -211,13 +262,14 @@ export function createEndOwnerRemainder(input: Readonly<{
                     const outlyingEvidence = captured.ownership.some(row => !capturedStarts.has(row.pid)
                         && row.level !== 'unknown' && row.evidence.some(evidence => evidence.state === 'met'
                             && (evidence.kind === 'marker' || evidence.kind === 'parent_chain')));
-                    if (!captured.roots.some(root => root.containment) && !outlyingEvidence) return treeResult;
+                    if (!captured.roots.some(root => root.containment) && !outlyingEvidence) return withTreeResult(treeResult);
                     // Detached, empty-environment members can leave the tree before
                     // capture. The same owner/fence terminator still owns their end,
                     // including fresh members forked during its gentle/force rounds.
                     departedCapturedTreeWithoutOtherMembers = false;
                     view = await input.processOwnershipRuntime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
-                    if (view.status !== 'ok') { reportUnavailable(); return withTreeResult({ status: 'unavailable', outcomes: [] }); }
+                    if (view.status !== 'ok') return withTreeResult({ status: 'unavailable', outcomes: [],
+                        processFailure: reportUnavailable('ownership_view', view.reason) });
                 }
                 // A resumed owner reowns its tagged processes. An older exit cannot retire it.
                 const liveOwner = view.roots.some(root => root.live && processOwnerKey(root.owner) === key
@@ -249,6 +301,13 @@ export function createEndOwnerRemainder(input: Readonly<{
                 // a swapped live owner in an old physical fence is an exact-identity sweep instead.
                 const exclusiveContainment = containment && members.every(member => targets.some(target =>
                     target.pid === member.pid && equalProcessStart(target.start, member.start))) ? containment : undefined;
+                // This fresh view proves nothing remains to signal: the terminator's
+                // rounds would re-read the whole machine to change nothing. A Windows
+                // Job's members appear only in the terminator's verified Job read.
+                if (targets.length === 0 && members.length === 0 && containment?.kind !== 'windows_job'
+                    && !(containment && view.snapshot.partial?.some(row => row.missing.includes('cgroup')))) {
+                    return withTreeResult({ status: ownedRows.length > 0 ? 'incomplete' : 'complete', outcomes: [] });
+                }
                 let authorizedSnapshot = view.snapshot;
                 const authorize = async (snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }>) => {
                     const current = await input.processOwnershipRuntime.resolveSnapshot(snapshot, undefined, { requesterAttribution: 'retained' });

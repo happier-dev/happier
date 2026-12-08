@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createAccountScopedCryptoMaterialSnapshotV1,
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   sealAccountScopedBlobCiphertext,
 } from '../crypto/accountScopedCipher.js';
 import {
@@ -67,6 +67,7 @@ describe('Automation Session-start request envelope V1', () => {
     const envelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind: 'automation_session_start_request',
         material: material.material,
         payload: { opaqueToServer: true },
@@ -92,6 +93,7 @@ describe('Automation Session-start request envelope V1', () => {
     const envelope = {
       t: 'encrypted' as const,
       c: sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
         kind,
         material: material.material,
         payload: input,
@@ -154,7 +156,7 @@ describe('Automation Session-start request envelope V1', () => {
     }).success).toBe(false);
 
     expect(AUTOMATION_SESSION_START_REQUEST_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES_V1).toBe(
-      getAccountScopedBlobCiphertextBase64LengthV1(
+      getAccountScopedBlobCiphertextLengthV2(
         AUTOMATION_SESSION_START_REQUEST_MAX_RAW_UTF8_BYTES_V1,
       ),
     );

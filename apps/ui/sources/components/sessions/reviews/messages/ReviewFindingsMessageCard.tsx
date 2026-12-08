@@ -4,52 +4,37 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 
 import type {
-    ReviewCommentV1,
-    ReviewFindingsV1,
-    ReviewFindingsV2,
-    ReviewQuestion,
+    ReviewCommentV1} from '@happier-dev/protocol/reviews/comments/v1';
+import type {
+    ReviewFindingsV1} from '@happier-dev/protocol/messages/structured/reviewFindingsV1';
+import type {
+    ReviewFindingsV2} from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
+import type {
     ReviewTriageStatus,
-} from '@happier-dev/protocol';
-import { REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '@happier-dev/protocol/reviews/reviewFindingsApplyInputV1';
-import { ReviewFollowUpFailureCodeSchema } from '@happier-dev/protocol/execution/runs/index';
+} from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { ReviewFindingRow, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
-import type {
-    ReviewFindingAskContext,
-    ReviewFindingThreadEntryView,
-} from '@/components/sessions/reviews/findings/ReviewFindingThread';
+import { ReviewQuestions, ReviewFollowUpDock } from '@/components/reviews/finding/ReviewQuestions';
 import {
-    ReviewFollowUpComposer,
-    type ReviewFollowUpRecipient,
-} from '@/components/sessions/reviews/findings/ReviewFollowUpComposer';
-import {
+    formatReviewFindingLocation,
     formatReviewFindingsHeadline,
     isHighReviewSeverity,
 } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
-import {
-    formatReviewerSet,
-    mergeReviewFindings,
-    sortReviewFindingRows,
-    type ReviewFindingRowModel,
-    type ReviewFindingSource,
-    type ReviewMember,
-} from '@/components/sessions/reviews/findings/reviewFindingsMerge';
-import {
-    describeReviewFollowUpFailure,
-    resolveReviewFollowUpAvailability,
-    type ReviewFollowUpAvailability,
-} from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
+import { resolveReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
+import { useReviewFindingsModel, type ReviewFindingsMember, type ReviewFindingDecisionTarget } from '@/components/reviews/finding/useReviewFindingsModel';
+import { ReviewSummary } from '@/components/reviews/summary/ReviewSummary';
+import { ReviewSummaryHost } from '@/components/reviews/summary/ReviewSummaryHost';
+import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import { useReviewGroupSiblings } from '@/components/sessions/reviews/findings/useReviewGroupSiblings';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { resolveEffectiveReviewFindings } from '@/components/sessions/reviews/messages/resolveEffectiveReviewFindings';
-import { findCommentForFinding, readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
-import { REVIEW_SEVERITY_COLUMN_WIDTH_PX, ReviewFindingLine, ReviewSeveritySummary } from '@/components/sessions/reviews/findings/ReviewSeverity';
+import { parseHappierMetaEnvelope } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
+import { REVIEW_SEVERITY_COLUMN_WIDTH_PX, ReviewSeveritySummary } from '@/components/sessions/reviews/findings/ReviewSeverity';
 import { ReviewWalkMeThroughButton, ReviewWalkthroughEntryHint } from '@/components/sessions/reviews/walkthrough/ReviewWalkthroughEntry';
 import {
     ExecutionRunResultLayout,
@@ -60,17 +45,16 @@ import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Typography } from '@/constants/Typography';
 import { useSessionMessages } from '@/sync/domains/state/storage';
 import {
-    decideReviewRunFinding,
-    loadReviewRunComments,
-    readReviewRunComments,
+    reviewRunCommentsTargetFromFindings,
 } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
-import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { SessionRunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -87,8 +71,6 @@ type NormalizedReviewPayload = ReturnType<typeof normalizeReviewFindingsMessageP
 
 /** The transcript card shows this many findings before "N more findings" (lab R2 `card`). */
 const CARD_VISIBLE_FINDINGS = REVIEW_CARD_VISIBLE_FINDINGS;
-const EMPTY_THREAD: readonly never[] = [];
-const EMPTY_PENDING: Readonly<Record<string, ReviewTriageStatus>> = Object.freeze({});
 /** A reviewer run that stopped in one of these has no result: it didn't finish its review. */
 const UNFINISHED_RUN_STATUSES: ReadonlySet<string> = new Set(['failed', 'cancelled', 'timeout']);
 
@@ -106,54 +88,9 @@ function useReviewAccountLifetime(sessionId: string, serverId: string | null): S
 }
 
 /** A reviewer of this result as the card shows it: its run, latest findings, decisions and threads. */
-type CardMember = ReviewMember & Readonly<{
-    runRef: ReviewFindingsV2['runRef'];
+type CardMember = ReviewFindingsMember & Readonly<{
     normalized: NormalizedReviewPayload;
-    followUp: ReviewFollowUpAvailability;
-    threadRefsByFindingId: Readonly<Record<string, readonly string[]>>;
-    pending: Readonly<Record<string, ReviewTriageStatus>>;
 }>;
-
-function reviewerLabelOf(runRef: ReviewFindingsV2['runRef']): string {
-    return resolveExecutionRunBackendLabel(runRef.backendTarget ?? { kind: 'backend', backendId: runRef.backendId }) ?? runRef.backendId;
-}
-
-function sourceDecision(source: ReviewFindingSource, pending: Readonly<Record<string, ReviewTriageStatus>>): ReviewFindingDecision | 'undecided' {
-    if (!source.comment) return 'undecided';
-    return readReviewFindingDecision(pending[source.comment.id] ?? source.comment.reviewTriageStatus);
-}
-
-/** A merged row's decision is its sources' decision when they agree; otherwise none is shown. */
-function rowDecision(row: ReviewFindingRowModel, pendingOf: (runId: string) => Readonly<Record<string, ReviewTriageStatus>>): ReviewFindingDecision | 'undecided' {
-    const decided = row.sources.filter((source) => source.comment !== null);
-    if (decided.length === 0) return 'undecided';
-    const first = sourceDecision(decided[0]!, pendingOf(decided[0]!.member.runId));
-    return decided.every((source) => sourceDecision(source, pendingOf(source.member.runId)) === first) ? first : 'undecided';
-}
-
-const FOLLOW_UP_AVAILABLE: ReviewFollowUpAvailability = Object.freeze({ available: true });
-
-/** Questions go to every reviewer named, so any of them that can't take one decides. */
-function followUpOf(members: readonly CardMember[]): ReviewFollowUpAvailability {
-    return members.find((member) => !member.followUp.available)?.followUp ?? FOLLOW_UP_AVAILABLE;
-}
-
-function recipientOf(members: readonly CardMember[]): ReviewFollowUpRecipient {
-    const labels = members.map((member) => member.reviewerLabel);
-    return {
-        label: formatReviewerSet(labels),
-        accessibilityLabel: labels.length === 1
-            ? t('runPage.review.toReviewer', { reviewer: labels[0]! })
-            : t('runPage.review.followUpsGoToAll', { count: labels.length }),
-        backendIds: members.map((member) => member.backendId),
-    };
-}
-
-function waitingLabelOf(members: readonly CardMember[]): string {
-    return members.length === 1
-        ? t('runPage.review.waitingForAnswer', { reviewer: members[0]!.reviewerLabel })
-        : t('runPage.review.waitingForAnswers');
-}
 
 /**
  * A review's result, result first (lab R1/R2): the summary, who reviewed, the findings most severe
@@ -189,9 +126,20 @@ export function ReviewFindingsMessageCard(props: ReviewFindingsMessageCardProps)
     return source ? <TranscriptReviewFindingsCard {...props} source={source} /> : <PageReviewFindingsCard {...props} />;
 }
 
+function retainNonReviewFollowUpMessage(previous: Message, next: Message): boolean {
+    if (previous.meta === next.meta) return true;
+    return parseHappierMetaEnvelope(previous.meta)?.kind !== 'review_follow_up.v1'
+        && parseHappierMetaEnvelope(next.meta)?.kind !== 'review_follow_up.v1';
+}
+
+const REVIEW_FINDINGS_TRANSCRIPT_MESSAGES_OPTIONS = Object.freeze({
+    retain: retainNonReviewFollowUpMessage,
+});
+
 function TranscriptReviewFindingsCard(props: ReviewFindingsMessageCardProps & Readonly<{ source: SessionTranscriptSource }>) {
     const ids = props.source.useMessageIdsOldestFirst();
-    const sourceMessages = props.source.useMessagesByIds(ids);
+    // Finding state reads structured review_follow_up.v1 meta, never streamed agent text.
+    const sourceMessages = props.source.useMessagesByIds(ids, REVIEW_FINDINGS_TRANSCRIPT_MESSAGES_OPTIONS);
     const sessionMessages = React.useMemo(() => sourceMessages.filter((message): message is Message => message !== null), [sourceMessages]);
     const { viewerScope } = props.source.useAuthorship();
     const { binding } = useServerCredentialAccountScopeBinding(viewerScope?.serverId);
@@ -203,7 +151,8 @@ function TranscriptReviewFindingsCard(props: ReviewFindingsMessageCardProps & Re
 function PageReviewFindingsCard(props: ReviewFindingsMessageCardProps) {
     const accountLifetime = useReviewAccountLifetime(props.sessionId, props.serverId ?? null);
     const scope = accountLifetime?.scope ?? null;
-    const { messages } = useSessionMessages(props.sessionId);
+    // Finding state reads structured follow-up meta, never streamed text.
+    const { messages } = useSessionMessages(props.sessionId, { textUpdates: false });
     return <ReviewFindingsCardContent {...props} transcriptSource={null} scope={scope} accountLifetime={accountLifetime} sessionMessages={messages} workspacePath={null} />;
 }
 
@@ -220,7 +169,6 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     const isPage = presentation === 'page';
     const { transcriptSource, scope, accountLifetime, sessionMessages, workspacePath } = props;
     const router = useRouter();
-    const followUpExecution = useMountedActionExecution(scope);
     const find = useStructuredFindState();
     const notifyLayout = useTranscriptRowLayoutMutation();
     const openFindingsHref = buildSessionExecutionRunRouteHref({ sessionId: props.sessionId, runId: props.payload.runRef.runId, serverId: props.serverId ?? null });
@@ -228,11 +176,6 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     const sessionId = props.sessionId;
     const serverId = props.serverId ?? null;
     const canAct = props.canSendMessages === true;
-    const canActRef = React.useRef(canAct);
-    React.useLayoutEffect(() => {
-        canActRef.current = canAct;
-    }, [canAct]);
-
     const normalized = React.useMemo(() => normalizePayload(props.payload), [props.payload]);
     const runId = normalized.runRef.runId;
     const siblings = useReviewGroupSiblings({ sessionId, scope, groupId: isPage ? props.groupId ?? null : null, selfRunId: runId });
@@ -242,329 +185,119 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     ], [normalized, siblings]);
     const waitingSiblings = React.useMemo(() => siblings.filter((sibling) => sibling.payload === null), [siblings]);
     const memberRunIds = React.useMemo(() => resultMembers.map((member) => member.runRef.runId), [resultMembers]);
+    const reviewIdsByRunId = React.useMemo(() => Object.fromEntries(resultMembers.map(member => {
+        const target = reviewRunCommentsTargetFromFindings(member);
+        return [target.runId, target.reviewId];
+    })), [resultMembers]);
     const commentIdsByRunId = React.useMemo(() => Object.fromEntries(resultMembers.map((member) => [
         member.runRef.runId, member.findings.flatMap((finding) => finding.comment ? [finding.comment.id] : []),
     ])), [resultMembers]);
     const hasFindings = resultMembers.some((member) => member.findings.length > 0);
 
     // Read-only viewers need the same canonical finding identity for the merged result.
-    const commentSnapshots = useReviewRunsComments({ scope, sessionId, runIds: memberRunIds, commentIdsByRunId, enabled: hasFindings, refresh: isPage });
+    const commentSnapshots = useReviewRunsComments({ scope, sessionId, runIds: memberRunIds, reviewIdsByRunId, commentIdsByRunId, enabled: hasFindings, refresh: isPage });
     const allComments = React.useMemo(() => commentSnapshots.flatMap((snapshot) => snapshot.comments), [commentSnapshots]);
     const allPending = React.useMemo(() => Object.assign({}, ...commentSnapshots.map((snapshot) => snapshot.pending)) as Readonly<Record<string, ReviewTriageStatus>>, [commentSnapshots]);
-    const members = React.useMemo<readonly CardMember[]>(() => resultMembers.map((member) => {
-        const effective = resolveEffectiveReviewFindings({
-            runRef: member.runRef,
-            initialFindings: member.findings,
-            messages: sessionMessages,
-        });
-        const commentByFindingId = new Map<string, ReviewCommentV1>();
-        for (const finding of effective.findings) {
-            const comment = findCommentForFinding(allComments, finding, member.runRef.runId);
-            if (comment) commentByFindingId.set(finding.id, comment);
+    const members = React.useMemo<readonly CardMember[]>(() => {
+        const commentsById = new Map<string, ReviewCommentV1>();
+        const topLevelByRunAndFinding = new Map<string, ReviewCommentV1>();
+        for (const comment of allComments) {
+            if (!commentsById.has(comment.id)) commentsById.set(comment.id, comment);
+            if (!comment.parentCommentId && comment.runId && comment.findingId) {
+                const key = `${comment.runId}\0${comment.findingId}`;
+                if (!topLevelByRunAndFinding.has(key)) topLevelByRunAndFinding.set(key, comment);
+            }
         }
-        return {
-            runId: member.runRef.runId,
-            backendId: member.runRef.backendId,
-            reviewerLabel: reviewerLabelOf(member.runRef),
-            findings: effective.findings,
-            commentByFindingId,
-            originalByFindingId: effective.originalByFindingId,
-            threadsByFindingId: effective.threadsByFindingId,
-            threadRefsByFindingId: effective.threadRefsByFindingId,
-            runRef: member.runRef,
-            normalized: member,
-            followUp: resolveReviewFollowUpAvailability(member.runRef),
-            pending: allPending,
-        };
-    }), [allComments, allPending, resultMembers, sessionMessages]);
+        return resultMembers.map((member) => {
+            const effective = resolveEffectiveReviewFindings({
+                runRef: member.runRef,
+                initialFindings: member.findings,
+                initialQuestions: member.questions,
+                messages: sessionMessages,
+            });
+            const commentByFindingId = new Map<string, ReviewCommentV1>();
+            for (const finding of effective.findings) {
+                const comment = (finding.comment ? commentsById.get(finding.comment.id) : undefined)
+                    ?? topLevelByRunAndFinding.get(`${member.runRef.runId}\0${finding.id}`)
+                    ?? null;
+                if (comment) commentByFindingId.set(finding.id, comment);
+            }
+            return {
+                runId: member.runRef.runId,
+                backendId: member.runRef.backendId,
+                reviewerLabel: resolveExecutionRunBackendLabel(member.runRef.backendTarget ?? { kind: 'backend', backendId: member.runRef.backendId }) ?? member.runRef.backendId,
+                findings: effective.findings,
+                commentByFindingId,
+                originalByFindingId: effective.originalByFindingId,
+                threadsByFindingId: effective.threadsByFindingId,
+                threadRefsByFindingId: effective.threadRefsByFindingId,
+                sessionId,
+                questions: effective.questions,
+                assumptions: member.assumptions,
+                normalized: member,
+                followUp: resolveReviewFollowUpAvailability(member.runRef),
+            };
+        });
+    }, [allComments, resultMembers, sessionId, sessionMessages]);
     const reviewerCount = members.length + waitingSiblings.length;
     const multiReviewer = reviewerCount > 1;
-    const memberByRunId = React.useMemo(() => new Map(members.map((member) => [member.runId, member] as const)), [members]);
-    const pendingOf = React.useCallback(
-        (memberRunId: string) => memberByRunId.get(memberRunId)?.pending ?? EMPTY_PENDING,
-        [memberByRunId],
-    );
-    const rows = React.useMemo(() => sortReviewFindingRows(mergeReviewFindings(members)), [members]);
-    const rowById = React.useMemo(() => new Map(rows.map((row) => [row.rowId, row] as const)), [rows]);
+    const onDecideComment = React.useCallback((source: ReviewFindingDecisionTarget, decision: ReviewFindingDecision) => {
+        if (!source.runId) return Promise.resolve(false);
+        return commentSnapshots[memberRunIds.indexOf(source.runId)]?.decide(source.comment.id, decision) ?? Promise.resolve(false);
+    }, [commentSnapshots, memberRunIds]);
+    const model = useReviewFindingsModel({
+        members, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId: runId,
+        canAct, pending: allPending, onDecideComment,
+    });
+    const { rows, followUp, implement, dockMembers, dockRecipient, error, failure, approval } = model;
+    const failurePresentation = failure ? presentActionExecutionFailure(failure) : null;
     const rowFindings = React.useMemo(() => rows.map((row) => row.finding), [rows]);
     const headline = React.useMemo(() => formatReviewFindingsHeadline(rowFindings), [rowFindings]);
     const highCount = React.useMemo(() => rowFindings.filter((finding) => isHighReviewSeverity(finding.severity)).length, [rowFindings]);
-    const commentsStatus = commentSnapshots[0]?.status ?? 'idle';
+    const commentsComplete = commentSnapshots.length > 0
+        && commentSnapshots.every(snapshot => snapshot.status === 'loaded' && snapshot.cursor === null);
     const decisionsFailed = commentSnapshots.some((snapshot) => snapshot.status === 'failed');
-    const acceptedRows = React.useMemo(
-        () => rows.filter((row) => rowDecision(row, pendingOf) === 'accept'),
-        [pendingOf, rows],
-    );
-    const followUp = React.useMemo(() => followUpOf(members), [members]);
-
+    const continuingComments = commentSnapshots.filter(snapshot => snapshot.cursor !== null);
     const [showAllFindings, setShowAllFindings] = React.useState(false);
     const [openThreadRowId, setOpenThreadRowId] = React.useState<string | null>(null);
-    const [pendingQuestionByRowId, setPendingQuestionByRowId] = React.useState<Readonly<Record<string, string>>>({});
-    const [replyToQuestion, setReplyToQuestion] = React.useState<Readonly<{ runId: string; question: ReviewQuestion }> | null>(null);
-    const [error, setError] = React.useState<string | null>(null);
-    const [isApplying, setIsApplying] = React.useState(false);
     const findDisplay = React.useMemo(() => buildReviewFindingsMessageDisplay(props.payload, {
         canNavigate: compact, canSendMessages: canAct, hasWorkspacePath: Boolean(workspacePath), sessionMessages,
-        acceptedFindingsCount: acceptedRows.length,
-    }, members[0]), [props.payload, compact, canAct, workspacePath, sessionMessages, acceptedRows.length, members]);
+        acceptedFindingsCount: implement.count,
+    }, members[0]), [props.payload, compact, canAct, workspacePath, sessionMessages, implement.count, members]);
     React.useLayoutEffect(() => {
         if (isPage || compact || !find.revealBlockId?.startsWith('structured-review-finding:')) return;
         const row = [...rows].sort((left, right) => right.rowId.length - left.rowId.length)
             .find((candidate) => find.revealBlockId?.startsWith(`structured-review-finding:${candidate.rowId}:`));
         if (!row) return;
-        const hidden = rows.indexOf(row) >= CARD_VISIBLE_FINDINGS && !showAllFindings;
+        const hidden = rows.findIndex(candidate => candidate.rowId === row.rowId) >= CARD_VISIBLE_FINDINGS && !showAllFindings;
         const revealThread = find.revealBlockId.startsWith(`structured-review-finding:${row.rowId}:thread:`) || find.revealBlockId === `structured-review-finding:${row.rowId}:quote`;
         if (hidden || (revealThread && openThreadRowId !== row.rowId)) notifyLayout({ reason: 'expand', sourceId: 'review-findings' });
         if (hidden) setShowAllFindings(true);
         if (revealThread) setOpenThreadRowId(row.rowId);
     }, [compact, find.revealBlockId, find.revealRequestId, isPage, notifyLayout, openThreadRowId, rows, showAllFindings]);
 
-    const threadEntriesByRowId = React.useMemo(() => {
-        const entriesByRowId = new Map<string, readonly ReviewFindingThreadEntryView[]>();
-        for (const row of rows) {
-            const entries = row.sources.flatMap((source) => (source.member.threadsByFindingId[source.finding.id] ?? [])
-                .map((entry) => ({ ...entry, reviewerLabel: source.member.reviewerLabel })));
-            if (entries.length > 0) entriesByRowId.set(row.rowId, entries.sort((left, right) => left.generatedAtMs - right.generatedAtMs));
-        }
-        return entriesByRowId;
-    }, [rows]);
-
-    // A question's pending echo gives way once its answer has arrived in the thread.
-    const threadCountByRowIdRef = React.useRef<Readonly<Record<string, number>>>({});
-    React.useEffect(() => {
-        const previous = threadCountByRowIdRef.current;
-        const answered = Object.keys(pendingQuestionByRowId).filter(
-            (rowId) => (threadEntriesByRowId.get(rowId)?.length ?? 0) > (previous[rowId] ?? 0),
-        );
-        threadCountByRowIdRef.current = Object.fromEntries(
-            Array.from(threadEntriesByRowId.entries()).map(([rowId, entries]) => [rowId, entries.length]),
-        );
-        if (answered.length === 0) return;
-        setPendingQuestionByRowId((current) => {
-            const next = { ...current };
-            for (const rowId of answered) delete next[rowId];
-            return next;
-        });
-    }, [pendingQuestionByRowId, threadEntriesByRowId]);
-
-    const decide = React.useCallback((rowId: string, decision: ReviewFindingDecision) => {
-        if (!canActRef.current || !scope) return;
-        const row = rowById.get(rowId);
-        if (!row) return;
-        setError(null);
-        // A merged row's decision is recorded on every reviewer's comment for it.
-        const decidedIds = new Set<string>();
-        for (const source of row.sources) {
-            if (!source.comment || sourceDecision(source, pendingOf(source.member.runId)) === decision) continue;
-            if (decidedIds.has(source.comment.id)) continue;
-            decidedIds.add(source.comment.id);
-            fireAndForget(
-                decideReviewRunFinding({ scope, sessionId, runId: source.member.runId, commentId: source.comment.id, decision }).then((saved) => {
-                    if (!saved) setError(t('runPage.review.couldNotSaveChoice'));
-                }),
-                { tag: 'ReviewFindingsMessageCard.decide' },
-            );
-        }
-    }, [pendingOf, rowById, scope, sessionId]);
-
-    const sendFollowUp = React.useCallback(async (params: Readonly<{
-        runId: string;
-        findingIds: readonly string[];
-        messageMarkdown: string;
-        threadId?: string;
-        replyToQuestionId?: string;
-    }>): Promise<boolean> => {
-        if (!scope || !accountLifetime?.isCurrent()) return false;
-        try {
-            // The question goes to the review run that reported the finding.
-            const result = await followUpExecution.execute('execution.run.action', {
-                sessionId,
-                runId: params.runId,
-                actionId: 'review.follow_up',
-                input: {
-                    findingIds: [...params.findingIds],
-                    ...(params.threadId ? { threadId: params.threadId } : {}),
-                    ...(params.replyToQuestionId ? { replyToQuestionId: params.replyToQuestionId } : {}),
-                    messageMarkdown: params.messageMarkdown,
-                },
-            });
-            if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return false;
-            if (!result.ok) {
-                const code = ReviewFollowUpFailureCodeSchema.safeParse('errorCode' in result ? result.errorCode : undefined);
-                setError(describeReviewFollowUpFailure(code.success ? code.data : undefined));
-                return false;
-            }
-            return true;
-        } catch {
-            if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return false;
-            setError(describeReviewFollowUpFailure(undefined));
-            return false;
-        }
-    }, [accountLifetime, followUpExecution.execute, followUpExecution.isCurrent, sessionId, scope]);
-
-    /** Sends to each target; accepted when at least one reviewer took it (the others say why not). */
-    const sendToEach = React.useCallback(async (targets: readonly Parameters<typeof sendFollowUp>[0][]) => {
-        if (!canActRef.current || targets.length === 0) return false;
-        setError(null);
-        const sent = await Promise.all(targets.map((target) => sendFollowUp(target)));
-        return sent.some(Boolean);
-    }, [sendFollowUp]);
-
-    const askAboutRow = React.useCallback(async (rowId: string, messageMarkdown: string) => {
-        const row = rowById.get(rowId);
-        if (!row) return false;
-        // One thread per finding and reviewer: a merged row asks each reviewer in its own thread.
-        const sent = await sendToEach(row.sources.map((source) => {
-            const threadId = source.member.threadsByFindingId[source.finding.id]?.at(-1)?.threadId;
-            return { runId: source.member.runId, findingIds: [source.finding.id], messageMarkdown, ...(threadId ? { threadId } : {}) };
-        }));
-        if (sent) setPendingQuestionByRowId((current) => ({ ...current, [rowId]: messageMarkdown }));
-        return sent;
-    }, [rowById, sendToEach]);
-
-    const askReviewers = React.useCallback(async (messageMarkdown: string) => {
-        const targets = replyToQuestion
-            ? [{
-                runId: replyToQuestion.runId,
-                findingIds: replyToQuestion.question.findingIds ?? [],
-                messageMarkdown,
-                replyToQuestionId: replyToQuestion.question.id,
-            }]
-            : members.map((member) => ({ runId: member.runId, findingIds: [], messageMarkdown }));
-        const sent = await sendToEach(targets);
-        if (sent) setReplyToQuestion(null);
-        return sent;
-    }, [members, replyToQuestion, sendToEach]);
-
     const toggleThread = React.useCallback((rowId: string) => {
         setOpenThreadRowId((current) => (current === rowId ? null : rowId));
     }, []);
 
-    const implementFixes = React.useCallback(() => {
-        const capturedLifetime = accountLifetime;
-        if (!canActRef.current || !scope || !capturedLifetime?.isCurrent() || acceptedRows.length === 0) return;
-        fireAndForget((async () => {
-            setError(null);
-            setIsApplying(true);
-            try {
-                // Read the comments' current revisions and decisions: the verify step writes each
-                // verdict under CAS, and a choice changed meanwhile (here or on another surface) wins.
-                await Promise.all(memberRunIds.map((memberRunId) => loadReviewRunComments({ scope, sessionId, runId: memberRunId, commentIds: commentIdsByRunId[memberRunId] })));
-                const fresh = (memberRunId: string) => readReviewRunComments({ scope, sessionId, runId: memberRunId });
-                const freshComments = memberRunIds.flatMap((memberRunId) => fresh(memberRunId).comments);
-                const freshRows = rows.map((row) => ({
-                    ...row,
-                    sources: row.sources.map((source) => ({
-                        ...source,
-                        comment: findCommentForFinding(freshComments, source.finding, source.member.runId),
-                    })),
-                }));
-                const accepted = freshRows.filter((row) => rowDecision(row, (memberRunId) => fresh(memberRunId).pending) === 'accept');
-                if (accepted.length === 0) return;
-                // Each reviewer's finding goes with its own comment, so every comment gets its verdict.
-                const includedCommentIds = new Set<string>();
-                const findings = accepted.flatMap((row) => row.sources.flatMap((source) => {
-                    const comment = source.comment;
-                    if (comment && includedCommentIds.has(comment.id)) return [];
-                    if (comment) includedCommentIds.add(comment.id);
-                    const member = memberByRunId.get(source.member.runId);
-                    return [{
-                        ...source.finding,
-                        ...(comment ? { comment, flags: comment.flags, engineId: comment.engineId } : {}),
-                        ...(typeof source.finding.attributionConfidence === 'string' ? { attributionConfidence: source.finding.attributionConfidence } : {}),
-                        threadRefs: member?.threadRefsByFindingId[source.finding.id] ?? [],
-                    }];
-                }));
-                const text = `${REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1}\n\n${renderReviewFindingsForVerifyV1(findings)}`;
-                if (!canActRef.current || !capturedLifetime.isCurrent()) return;
-                await sync.submitMessage(
-                    sessionId,
-                    text,
-                    t('session.reviewFindings.actions.applyAcceptedFindings'),
-                    undefined,
-                    { serverId: scope.serverId, accountLifetime: capturedLifetime, callerSurface: 'review_findings_apply' },
-                );
-            } catch (e) {
-                setError(e instanceof Error ? e.message : t('session.reviewFindings.errors.applyAcceptedFailed'));
-            } finally {
-                setIsApplying(false);
-            }
-        })(), { tag: 'ReviewFindingsMessageCard.implementFixes' });
-    }, [acceptedRows.length, accountLifetime, commentIdsByRunId, memberByRunId, memberRunIds, rows, scope, sessionId]);
-
     const visibleRows = !isPage && !showAllFindings ? rows.slice(0, CARD_VISIBLE_FINDINGS) : rows;
     const hiddenCount = rows.length - visibleRows.length;
-    const openQuestions = members.flatMap((member) => member.normalized.questions
-        .filter((question) => question.status !== 'superseded')
-        .map((question) => ({ member, question })));
-    const dockMembers = replyToQuestion
-        ? members.filter((member) => member.runId === replyToQuestion.runId)
-        : members;
-    const dockRecipient = React.useMemo(() => recipientOf(dockMembers), [dockMembers]);
-    const askContextByRowId = React.useMemo(() => {
-        const contexts = new Map<string, ReviewFindingAskContext>();
-        for (const row of rows) {
-            const rowMembers = row.sources.map((source) => memberByRunId.get(source.member.runId)!).filter(Boolean);
-            contexts.set(row.rowId, {
-                sessionId,
-                serverId,
-                draftRunId: runId,
-                recipient: recipientOf(rowMembers),
-                waitingLabel: waitingLabelOf(rowMembers),
-            });
-        }
-        return contexts;
-    }, [memberByRunId, rows, runId, serverId, sessionId]);
-    const attributionByRowId = React.useMemo(() => {
-        const attributions = new Map<string, Readonly<{ label: string; backendIds: readonly string[] }>>();
-        if (!multiReviewer) return attributions;
-        for (const row of rows) {
-            attributions.set(row.rowId, {
-                label: formatReviewerSet(row.sources.map((source) => source.member.reviewerLabel)),
-                backendIds: row.sources.map((source) => source.member.backendId),
-            });
-        }
-        return attributions;
-    }, [multiReviewer, rows]);
-
     const implementButton = canAct && rows.length > 0 ? (
         <RoundButton
             testID="review-findings-publish-accepted"
             size="small"
             display={isPage ? 'default' : 'secondary'}
-            title={isPage ? t('runPage.review.implementFixes', { count: acceptedRows.length }) : <StructuredFindText blockId="structured-review:implement" text={findDisplay.implement?.text ?? t('runPage.review.implementFixes', { count: acceptedRows.length })} useDefaultTypography={false} />}
+            title={isPage ? t('runPage.review.implementFixes', { count: implement.count }) : <StructuredFindText blockId="structured-review:implement" text={findDisplay.implement?.text ?? t('runPage.review.implementFixes', { count: implement.count })} useDefaultTypography={false} />}
             titleNumberOfLines={find.revealBlockId === 'structured-review:implement' ? 'complete' : 1}
-            disabled={acceptedRows.length === 0 || isApplying}
-            loading={isApplying}
-            onPress={implementFixes}
+            disabled={implement.disabled}
+            loading={implement.busy}
+            onPress={implement.run}
         />
     ) : null;
 
     const dock = isPage && canAct && openThreadRowId === null ? (
-        <View style={styles.dock}>
-            {followUp.available ? (
-                <>
-                    <ReviewFollowUpComposer
-                        testID="review-findings-follow-up"
-                        sessionId={sessionId}
-                        serverId={serverId}
-                        draftRunId={runId}
-                        placeholder={dockMembers.length > 1
-                            ? t('runPage.review.askReviewersPlaceholder')
-                            : t('runPage.review.askReviewerPlaceholder')}
-                        recipient={dockRecipient}
-                        onSend={askReviewers}
-                    />
-                    <Text style={styles.caption}>
-                        {dockMembers.length > 1
-                            ? t('runPage.review.followUpsGoToAll', { count: dockMembers.length })
-                            : t('runPage.review.followUpsGoTo', { reviewer: dockMembers[0]!.reviewerLabel })}
-                    </Text>
-                </>
-            ) : (
-                <Text testID="review-findings-follow-up-unavailable" style={styles.caption}>{followUp.reason}</Text>
-            )}
-        </View>
+        <ReviewFollowUpDock sessionId={sessionId} serverId={serverId} accountLifetime={accountLifetime}
+            draftRunId={runId} members={dockMembers} recipient={dockRecipient} followUp={followUp} onSend={model.askReviewers} />
     ) : null;
 
     const groupHeadline = multiReviewer
@@ -575,6 +308,22 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     // press away: decisions, questions and Implement fixes live there. Without that page, the full card stays.
     if (compact) {
         const compactRows = rows.slice(0, CARD_VISIBLE_FINDINGS);
+        const reviewId = reviewRunCommentsTargetFromFindings(normalized).reviewId;
+        const href = reviewId ? artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, serverId ?? undefined) : openFindingsHref;
+        const open = () => { if (href) transcriptSource?.navigate?.(href); };
+        const summaryProps = {
+            subject: null,
+            rows: compactRows.map(row => ({ rowId: row.rowId, severity: row.finding.severity, title: row.finding.title,
+                findBlockPrefix: `structured-review-finding:${row.rowId}`, location: formatReviewFindingLocation(row.finding),
+                decision: row.decision,
+                reviewer: row.reviewers.map(reviewer => reviewer.label).join(t('reviewWalkthrough.and')) })),
+            more: rows.length > compactRows.length ? { label: findDisplay.more?.text ?? '', onPress: open } : null,
+            reviewers: members.map(member => ({ label: member.reviewerLabel, backendId: member.backendId })),
+            onOpenReview: open,
+            // The walkthrough is one more way on from the Review, so it sits in the card's footer beside Open review.
+            footerAction: canAct ? <ReviewWalkMeThroughButton presentation="link" sessionId={sessionId} serverId={serverId} runId={runId}
+                reviewRunIds={memberRunIds} comparisonId={normalized.comparisonId} /> : null,
+        };
         return (
             <>
             {normalized.fileCount !== null ? (
@@ -583,45 +332,9 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
             <ExecutionRunResultLayout
                 presentation="message"
                 testID="review-findings"
-                footActions={(
-                    <>
-                        <ReviewOpenResultButton sessionId={sessionId} runId={runId} serverId={serverId} />
-                        {canAct ? (
-                            <ReviewWalkMeThroughButton sessionId={sessionId} serverId={serverId} runId={runId}
-                                reviewRunIds={memberRunIds} comparisonId={normalized.comparisonId} />
-                        ) : null}
-                    </>
-                )}
-                footHint={canAct ? (
-                    <ReviewWalkthroughEntryHint continues={members.some((member) => member.followUp.available)} findingsCount={rows.length} />
-                ) : null}
             >
-                <View testID="review-findings-finished-header" style={styles.finishedHead}>
-                    <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                    <StructuredFindText blockId={findDisplay.finished.id} text={findDisplay.finished.text} style={styles.finishedTitle} numberOfLines={1} />
-                    <StructuredFindText blockId={findDisplay.meta.id} text={findDisplay.meta.text} style={styles.finishedMeta} numberOfLines={1} />
-                    <View style={styles.grow} />
-                    {rows.length > 0 ? <StructuredFindText blockId={findDisplay.count.id} text={findDisplay.count.text} style={styles.finishedCount} numberOfLines={1} /> : null}
-                </View>
-                {rows.length > 0 ? <ReviewSeveritySummary testID="review-findings-severity-summary" findings={rowFindings} findBlockPrefix="structured-review:count" /> : null}
-                {compactRows.length > 0 ? (
-                    <View style={styles.compactRows}>
-                        {compactRows.map((row) => (
-                            <ReviewFindingLine
-                                key={row.rowId}
-                                testID={`review-finding-compact:${row.rowId}`}
-                                severity={row.finding.severity}
-                                title={row.finding.title}
-                                reviewer={row.sources.map((source) => source.member.reviewerLabel).join(t('reviewWalkthrough.and'))}
-                                findBlockPrefix={`structured-review-finding:${row.rowId}`}
-                            />
-                        ))}
-                        {rows.length > compactRows.length ? (
-                            <StructuredFindText blockId="structured-review:more" text={findDisplay.more?.text ?? ''} testID="review-findings-more" style={styles.compactMore} />
-                        ) : null}
-                    </View>
-                ) : null}
-                <View style={styles.compactDivider} />
+                {reviewId ? <ReviewSummaryHost {...summaryProps} reviewId={reviewId} scope={scope} />
+                    : <ReviewSummary {...summaryProps} glance={{ sentence: headline, tone: highCount > 0 ? 'attention' : 'quiet', facts: [] }} />}
             </ExecutionRunResultLayout>
             </>
         );
@@ -634,12 +347,12 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
             after={props.after}
             footNote={isPage
                 ? (canAct && rows.length > 0
-                    ? (acceptedRows.length > 0
-                        ? t('runPage.review.fixesToImplement', { count: acceptedRows.length })
+                    ? (implement.count > 0
+                        ? t('runPage.review.fixesToImplement', { count: implement.count })
                         : t('runPage.review.noFixesSelected'))
                     : null)
                 : (rows.length > 0 ? <StructuredFindText blockId={findDisplay.count.id} text={findDisplay.count.text} useDefaultTypography={false} /> : null)}
-            footDetail={isPage && canAct && acceptedRows.length > 0 ? t('runPage.review.verifiedFirst') : null}
+            footDetail={isPage && canAct && implement.count > 0 ? t('runPage.review.verifiedFirst') : null}
             footActions={isPage ? implementButton : (
                 rows.length > 0 || canAct ? (
                     <>
@@ -717,29 +430,32 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                     ) : null}
                     <View style={isPage ? styles.sheet : null}>
                         {visibleRows.map((row, index) => {
-                            const decidable = row.sources.some((source) => source.comment !== null);
-                            const rowMembers = row.sources.map((source) => memberByRunId.get(source.member.runId)!);
                             return (
                                 <ReviewFindingRow
                                     key={row.rowId}
                                     rowId={row.rowId}
                                     finding={row.finding}
-                                    attribution={attributionByRowId.get(row.rowId) ?? null}
-                                    original={row.sources.find((source) => source.finding === row.finding)?.member.originalByFindingId[row.finding.id] ?? null}
+                                    currentBodyMarkdown={row.currentBodyMarkdown}
+                                    attribution={row.attribution}
+                                    reviewers={row.reviewers}
+                                    original={row.original}
                                     density={isPage ? 'page' : 'card'}
                                     findBlockPrefix={isPage ? undefined : `structured-review-finding:${row.rowId}`}
                                     divided={index > 0}
-                                    decision={canAct ? rowDecision(row, pendingOf) : null}
-                                    decisionDisabled={!decidable}
-                                    decisionNote={commentsStatus === 'loaded' && !decidable ? t('runPage.review.notSaved') : null}
-                                    onDecide={decide}
-                                    followUp={canAct ? followUpOf(rowMembers) : null}
-                                    threadEntries={threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD}
-                                    pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
-                                    threadOpen={openThreadRowId === row.rowId}
-                                    onToggleThread={toggleThread}
-                                    askContext={askContextByRowId.get(row.rowId)!}
-                                    onAsk={askAboutRow}
+                                    decision={row.decision}
+                                    decisionEditable={row.decisionEditable}
+                                    decisionDisabled={!row.decidable}
+                                    decisionNote={commentsComplete && !row.decidable ? t('runPage.review.notSaved') : null}
+                                    onDecide={model.onDecide}
+                                    followUp={canAct ? row.followUp : null}
+                                    threadEntries={row.threadEntries}
+                                    pendingQuestion={model.pendingQuestionByRowId[row.rowId] ?? null}
+                                    expanded={openThreadRowId === row.rowId}
+                                    onToggleExpanded={toggleThread}
+                                    askContext={row.askContext!}
+                                    onAsk={model.onAsk}
+                                    onCreateTask={canAct && row.taskOrigin ? model.onCreateTask : undefined}
+                                    taskScope={scope}
                                 />
                             );
                         })}
@@ -761,9 +477,8 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                                 testID="review-findings-reload-decisions"
                                 accessibilityRole="button"
                                 onPress={() => {
-                                    for (const memberRunId of memberRunIds) {
-                                        if (!scope) continue;
-                                        fireAndForget(loadReviewRunComments({ scope, sessionId, runId: memberRunId }).catch(() => undefined), { tag: 'ReviewFindingsMessageCard.reload' });
+                                    for (const snapshot of commentSnapshots) {
+                                        fireAndForget(snapshot.refresh(), { tag: 'ReviewFindingsMessageCard.reload' });
                                     }
                                 }}
                             >
@@ -777,32 +492,17 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 </View>
             ) : null}
 
-            {isPage ? openQuestions.map(({ member, question }) => (
-                <View key={`${member.runId}:${question.id}`} testID={`review-question:${question.id}`} style={styles.question}>
-                    <Icon name="question" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-                    <View style={styles.questionBody}>
-                        <Text style={styles.questionEyebrow}>
-                            {multiReviewer ? `${member.reviewerLabel} · ${t('runPage.review.reviewerAsks')}` : t('runPage.review.reviewerAsks')}
-                        </Text>
-                        <Text selectable style={styles.questionText}>
-                            {question.text}
-                            {canAct && member.followUp.available && question.status === 'open' ? (
-                                <>
-                                    {'  '}
-                                    <Text
-                                        testID={`review-question-answer:${question.id}`}
-                                        accessibilityRole="button"
-                                        onPress={() => setReplyToQuestion({ runId: member.runId, question })}
-                                        style={styles.inlineLinkText}
-                                    >
-                                        {t('runPage.review.answer')}
-                                    </Text>
-                                </>
-                            ) : null}
-                        </Text>
-                    </View>
-                </View>
-            )) : null}
+            {continuingComments.length > 0 ? (
+                <RoundButton testID="review-findings-load-more-comments" size="small" display="secondary"
+                    title={continuingComments.some(snapshot => snapshot.loadMoreFailed) ? t('common.retry') : t('files.reviewComments.durable.showMore')}
+                    loading={continuingComments.some(snapshot => snapshot.loadingMore)}
+                    disabled={continuingComments.some(snapshot => snapshot.loadingMore)}
+                    onPress={() => { fireAndForget(Promise.all(continuingComments.map(snapshot => snapshot.loadMore())),
+                        { tag: 'ReviewFindingsMessageCard.loadMore' }); }} />
+            ) : null}
+
+            {isPage ? <ReviewQuestions questions={model.questions} multiReviewer={multiReviewer}
+                canAct={canAct} onAnswer={model.setReplyToQuestion} /> : null}
 
             {isPage ? members.filter((member) => member.normalized.assumptions.length > 0).map((member) => (
                 <View key={`assumptions:${member.runId}`} style={styles.section}>
@@ -817,12 +517,15 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 </View>
             )) : null}
 
-            {followUpExecution.approval.approvalPending && followUpExecution.approval.approvalId && scope ? (
+            {approval.approvalPending && approval.approvalId && scope ? (
                 <ActionApprovalPendingNotice testID="review-findings-follow-up-approval"
                     message={t('approvals.title')}
-                    onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(followUpExecution.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} />
+                    onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} />
             ) : null}
-            {error ? <Text style={styles.errorText}>{error}</Text> : null}
+            {error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')} reason={error}
+                diagnosticCode={failure?.errorCode}
+                diagnosticDetail={failurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
+                    .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null}
         </ExecutionRunResultLayout>
     );
 }
@@ -848,15 +551,6 @@ function ReviewOpenResultButton(props: Readonly<{ sessionId: string; runId: stri
 const stylesheet = StyleSheet.create((theme) => ({
     startedReview: {  color: theme.colors.text.tertiary, ...Typography.variant('body'),  marginBottom: theme.space.s8 },
     grow: { flex: 1 },
-    finishedHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
-    // One line at every width (lab WT5-R8p): the title and the count keep their words; only the meta truncates.
-    finishedTitle: {  flexShrink: 0, color: theme.colors.text.primary, ...Typography.variant('heading') },
-    finishedMeta: { ...Typography.default(), flexShrink: 1, color: theme.colors.text.tertiary, fontSize: 14 },
-    finishedCount: { ...Typography.default(), flexShrink: 0, color: theme.colors.text.tertiary, fontSize: 14, fontVariant: ['tabular-nums'] },
-    compactRows: { gap: theme.space.s2 },
-    // Under the titles, on their shared edge (severity column + the line's gap).
-    compactMore: {  paddingLeft: REVIEW_SEVERITY_COLUMN_WIDTH_PX + 12, paddingTop: theme.space.s2, color: theme.colors.text.tertiary, ...Typography.variant('body') },
-    compactDivider: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.border.default },
     lead: {
         ...Typography.default(),
         color: theme.colors.text.primary,
@@ -925,28 +619,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
     },
-    question: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: theme.space.s10,
-        padding: 14,
-        borderRadius: 12,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border.default,
-    },
-    questionBody: {
-        flex: 1,
-        minWidth: 0,
-        gap: theme.space.s4,
-    },
-    questionEyebrow: {
-        color: theme.colors.text.secondary,
-        ...Typography.variant('body', 'semiBold'),
-    },
-    questionText: {
-        color: theme.colors.text.primary,
-        ...Typography.variant('reading'),
-    },
     quiet: {
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
@@ -955,15 +627,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.default('semiBold'),
         color: theme.colors.text.secondary,
     },
-    dock: {
-        gap: theme.space.s6,
-    },
     caption: {
         color: theme.colors.text.secondary,
         ...Typography.variant('meta'),
-    },
-    errorText: {
-        color: theme.colors.state.danger.foreground,
-        ...Typography.variant('body'),
     },
 }));

@@ -5,7 +5,12 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 import type { AgentId } from '@happier-dev/agents';
-import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol';
+import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
+import type { AgentNativeResumeIdentityV1 } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
+import {
+    ConnectedAccountServiceKeyIngressSchema,
+    ConnectedServiceProfileIdSchema,
+} from '@happier-dev/protocol/connect/connected-service-bindings';
 import { z } from 'zod/mini';
 
 import {
@@ -32,6 +37,13 @@ function buildAgentNativeResumeRecordFingerprint(
         .digest('hex');
 }
 
+const LocalAgentNativeResumeAuthSchema = lazyZodSchema(() => z.strictObject({
+    profilesByServiceId: z.record(ConnectedAccountServiceKeyIngressSchema, ConnectedServiceProfileIdSchema),
+    materializationIdentity: z.optional(ConnectedServiceMaterializationIdentityV1Schema),
+}));
+
+export type LocalAgentNativeResumeAuth = z.infer<typeof LocalAgentNativeResumeAuthSchema>;
+
 /**
  * Machine-local record of an INACTIVE Agent's native conversation.
  *
@@ -40,8 +52,8 @@ function buildAgentNativeResumeRecordFingerprint(
  * unusable everywhere it could be read (`REQ-PRIVACY-01`). It is scope, not
  * secrecy.
  *
- * It carries two facts and nothing else: WHICH conversation to resume, and HOW
- * FAR that conversation had seen this Session's transcript when the Agent left.
+ * It carries the conversation, its transcript boundary, and the non-secret
+ * connected account and state home associated with that conversation.
  * There is no continuity proof and no id/proof atomicity obligation (`AM-24`):
  * whether a recorded id still resumes is answered by resuming it, which fails
  * loudly in both Agents that support native resume. No model, Provider ref,
@@ -75,6 +87,7 @@ const StoredLocalAgentResumeRecordV1Schema = lazyZodSchema(() => z.strictObject(
      * this record is already read on return.
      */
     departureSeqInclusive: z.number().check(z.int(), z.nonnegative()),
+    auth: z.optional(LocalAgentNativeResumeAuthSchema),
 }));
 
 type StoredLocalAgentResumeRecordV1 = z.infer<typeof StoredLocalAgentResumeRecordV1Schema>;
@@ -84,10 +97,11 @@ export type LocalAgentNativeResumeRecordKey = Readonly<{
     agentId: AgentId;
 }>;
 
-/** Both facts the record carries, read as one value. */
+/** The conversation and its continuity metadata, read as one value. */
 export type LocalAgentNativeResumeRecordV1 = Readonly<{
     identity: AgentNativeResumeIdentityV1;
     departureSeqInclusive: number;
+    auth?: LocalAgentNativeResumeAuth;
 }>;
 
 export function createLocalSessionHandoffMetadataStore(params: Readonly<{
@@ -103,24 +117,32 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
 
     const readAgentNativeResumeRecordFile = async (
         key: LocalAgentNativeResumeRecordKey,
+        requireConclusiveAbsence: boolean,
     ): Promise<StoredLocalAgentResumeRecordV1 | null> => {
+        const unreadable = () => {
+            if (requireConclusiveAbsence) throw new Error('Cannot establish whether a native return record exists');
+            return null;
+        };
         const happierSessionId = key.happierSessionId.trim();
-        if (!happierSessionId) return null;
+        if (!happierSessionId) return unreadable();
 
         const raw = await readProtectedLocalStateFile(
             resolveAgentNativeResumeRecordPath(key),
-        ).catch(() => null);
-        if (!raw) return null;
+        ).catch((error: unknown) => {
+            if (typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'ENOENT') return null;
+            return unreadable();
+        });
+        if (raw === null) return null;
 
         let parsedJson: unknown;
         try {
             parsedJson = JSON.parse(raw);
         } catch {
-            return null;
+            return unreadable();
         }
 
         const parsed = createStoredReadSchema(StoredLocalAgentResumeRecordV1Schema).safeParse(parsedJson);
-        if (!parsed.success) return null;
+        if (!parsed.success) return unreadable();
 
         // The filename is a hash, so the plaintext keys are the only thing that
         // proves this record belongs to the requested Session and Agent. A
@@ -129,7 +151,7 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
             parsed.data.happierSessionId !== happierSessionId
             || parsed.data.agentId !== key.agentId
         ) {
-            return null;
+            return unreadable();
         }
 
         return parsed.data;
@@ -146,12 +168,14 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
          */
         async readAgentNativeResumeRecord(
             key: LocalAgentNativeResumeRecordKey,
+            options?: Readonly<{ requireConclusiveAbsence?: boolean }>,
         ): Promise<LocalAgentNativeResumeRecordV1 | null> {
-            const record = await readAgentNativeResumeRecordFile(key);
+            const record = await readAgentNativeResumeRecordFile(key, options?.requireConclusiveAbsence === true);
             if (!record) return null;
             return {
                 identity: { v: 1, vendorResumeId: record.vendorResumeId },
                 departureSeqInclusive: record.departureSeqInclusive,
+                ...(record.auth ? { auth: record.auth } : {}),
             };
         },
 
@@ -168,6 +192,7 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
         async writeAgentNativeResumeRecord(input: LocalAgentNativeResumeRecordKey & Readonly<{
             identity: AgentNativeResumeIdentityV1 | null;
             departureSeqInclusive: number;
+            auth?: LocalAgentNativeResumeAuth;
         }>): Promise<void> {
             const happierSessionId = input.happierSessionId.trim();
             if (!happierSessionId) return;
@@ -184,6 +209,7 @@ export function createLocalSessionHandoffMetadataStore(params: Readonly<{
                 agentId: input.agentId,
                 vendorResumeId: input.identity.vendorResumeId,
                 departureSeqInclusive: input.departureSeqInclusive,
+                auth: input.auth,
             });
             if (!candidate.success) return;
 

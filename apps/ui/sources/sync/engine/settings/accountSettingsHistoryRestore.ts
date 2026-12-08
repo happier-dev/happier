@@ -1,24 +1,26 @@
-import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryMutationRequestSchema, AccountSettingsV2HistoryMutationResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryMutationRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { applyAccountSettingsHistoryRestoreV1, type AccountSettingsHistoryDestinationAuthorityV1, type AccountSettingsHistoryRestoreInvalidReasonV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryRestoreV1';
 import { captureAccountSettingsHistoryDestinationAuthorityV1, normalizeAccountSettingsHistoryClientV1,
-    areAccountSettingsHistoryRecoveryInputsEqualV1,
+    areAccountSettingsHistoryRecoveryInputsEqualV1, mutateAccountSettingsHistoryVersionsV1,
     type AccountSettingsHistoryClientPortsV1, type AccountSettingsHistoryCleanupResultV1,
     type AccountSettingsHistoryNormalizationCheckpointV1,
     type AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { SettingsDeclarationOperationInputV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
 import { z } from 'zod/mini';
 
-import { areCredentialsEqual, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { areCredentialsEqual, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { captureAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
 import type { ServerFetch } from '@/sync/http/client';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
+import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import {
@@ -26,7 +28,10 @@ import {
     type OpenedAccountSettingsStoredContent,
 } from '@/sync/domains/settings/accountSettingsNormalization';
 
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { syncSettings } from './syncSettings';
+import { readObservedAccountSettingsHeadVersion } from './accountSettingsRawSnapshot';
+import { readAccountSettingsWriteMaterial } from './accountSettingsWriteMaterial';
 
 /**
  * Client-side classification-aware Account Settings history restore (SET-07).
@@ -143,32 +148,235 @@ function captureDestinationAuthority(params: Readonly<{
 
 export type AccountSettingsHistoryCleanupResult = AccountSettingsHistoryCleanupResultV1;
 
-// Catalogs share live Account-wide maintenance. Completed evidence below can skip
-// history scans only after Protocol freshly recaptures currentness and destination rows.
-const pendingHistoryNormalizations = new Set<Readonly<{
-    params: Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0];
-    isCurrent: () => boolean;
-    result: Promise<AccountSettingsHistoryCleanupResult>;
-}>>();
+type HistoryNormalizationParams = Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0];
 
-// One checkpoint per Account, scoped to the same credentials, cipher and receipts
-// as live sharing. Protocol re-reads head/transfer/destinations before using it.
+// Catalogs share live Account-wide maintenance, one pass per Account at a time. A trigger reuses a pass only when
+// that pass covers its inputs (a superset) and starts after the trigger and every trigger already sharing it, so a
+// shared pass is never older than what any of its triggers observed (freshness of the transferred-secret purge).
+// Completed evidence below can skip history scans only after Protocol freshly recaptures currentness and destination rows.
+// A trailing pass that has not started absorbs later triggers whose inputs merge (see `mergeHistoryNormalization`).
+type HistoryNormalizationPass = {
+    /** Replaced only while the pass is still trailing, by merging a later trigger's inputs. */
+    params: HistoryNormalizationParams;
+    readonly isCurrent: () => boolean;
+    readonly result: Promise<AccountSettingsHistoryCleanupResult>;
+    /** Latest trigger sharing this pass; the pass may serve it only by starting after it. */
+    latestTrigger: number;
+    /** Set when the pass starts; null while it is still a trailing pass. */
+    startedAt: number | null;
+    /** Catalog roots of every trigger this pass serves; recorded as normalized when it completes. */
+    roots: Set<string>;
+    /**
+     * Snapshot details this pass fetched (by request path), handed only to the pass that waited on it. A
+     * retained row changes only through normalize/purge, so the waiting pass judges the same recorded bytes
+     * under its own inputs instead of fetching every row again; its mutations still carry the recorded
+     * content as CAS, and a row this pass mutated is dropped. Released with the pass.
+     */
+    readonly fetched: Map<string, Readonly<{ status: number; data: unknown }>>;
+};
+const historyNormalizationPasses = new Set<HistoryNormalizationPass>();
+let historyNormalizationClock = 0;
+
+// One checkpoint per Account, scoped to the same credentials and cipher. Protocol
+// re-reads head/transfer/destinations and compares proofs before using it.
 const completedHistoryNormalizations = new Map<string, Readonly<{
     params: Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0];
     isCurrent: () => boolean;
     checkpoint: AccountSettingsHistoryNormalizationCheckpointV1;
 }>>();
 
-function sameHistoryNormalizationContext(a: Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0],
+function sameHistoryNormalizationAccount(a: Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0],
     b: Parameters<typeof normalizeAccountSettingsHistoryAfterTransfer>[0]): boolean {
     return areAccountSettingsScopesEqual(a.settingsScope, b.settingsScope)
         && areCredentialsEqual(a.credentials, b.credentials)
         && (a.encryption === b.encryption || (a.encryption !== null && b.encryption !== null
-            && tweetnacl.verify(a.encryption.getContentPrivateKey(), b.encryption.getContentPrivateKey())))
-        && a.expectedProfileTransferRevision === b.expectedProfileTransferRevision
-        && areAccountSettingsHistoryRecoveryInputsEqualV1(a.savedSecretRecovery, b.savedSecretRecovery)
-        && sameStrictJsonValue(a.destinationAuthority.savedSecretTransfers, b.destinationAuthority.savedSecretTransfers)
-        && sameStrictJsonValue(a.destinationAuthority.legacyRoleArtifactTransfers, b.destinationAuthority.legacyRoleArtifactTransfers);
+            && tweetnacl.verify(a.encryption.getContentPrivateKey(), b.encryption.getContentPrivateKey())));
+}
+
+function includesEvery<T>(pass: readonly T[] | undefined, trigger: readonly T[] | undefined): boolean {
+    return (trigger ?? []).every(entry => (pass ?? []).some(candidate => sameStrictJsonValue(candidate, entry)));
+}
+
+/**
+ * Whether a pass with `pass` inputs does every read and normalization a pass with `trigger` inputs would. Only the
+ * caller-supplied transfers feed the pass (Protocol recaptures roots, currentness and catalog rows itself); legacy Role
+ * guidance transfers add their history roots when present, so a pass without them never covers a trigger with them.
+ */
+function coversHistoryNormalization(pass: HistoryNormalizationParams, trigger: HistoryNormalizationParams): boolean {
+    return sameHistoryNormalizationAccount(pass, trigger)
+        && pass.expectedProfileTransferRevision === trigger.expectedProfileTransferRevision
+        && areAccountSettingsHistoryRecoveryInputsEqualV1(pass.savedSecretRecovery, trigger.savedSecretRecovery)
+        && includesEvery(pass.destinationAuthority.savedSecretTransfers, trigger.destinationAuthority.savedSecretTransfers)
+        && (trigger.destinationAuthority.legacyRoleArtifactTransfers === undefined
+            || (pass.destinationAuthority.legacyRoleArtifactTransfers !== undefined
+                && includesEvery(pass.destinationAuthority.legacyRoleArtifactTransfers, trigger.destinationAuthority.legacyRoleArtifactTransfers)));
+}
+
+/** A pass that serves `params` triggered at `trigger`: covering, current, and not started before that trigger. */
+function coveringHistoryNormalization(params: HistoryNormalizationParams, trigger: number, except?: HistoryNormalizationPass) {
+    return [...historyNormalizationPasses].find(pass => pass !== except && pass.isCurrent()
+        && (pass.startedAt === null || pass.startedAt > trigger) && coversHistoryNormalization(pass.params, params));
+}
+
+function unionOf<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): T[] | undefined {
+    if (a === undefined && b === undefined) return undefined;
+    return [...(a ?? []), ...(b ?? []).filter(entry => !(a ?? []).some(candidate => sameStrictJsonValue(candidate, entry)))];
+}
+
+/**
+ * The inputs of one pass that serves both, when they differ only in catalog roots (Protocol recaptures those) and
+ * legacy Role receipts (the prompt library carries them; other catalogs do not). Receipts only add evidence, so the
+ * merged pass does every read and
+ * normalization either would. Different transfer proofs, recovery inputs or Saved Secret transfers stay apart.
+ */
+function mergeHistoryNormalization(pass: HistoryNormalizationParams, trigger: HistoryNormalizationParams): HistoryNormalizationParams | null {
+    if (!sameHistoryNormalizationAccount(pass, trigger)
+        || pass.expectedProfileTransferRevision !== trigger.expectedProfileTransferRevision
+        || !areAccountSettingsHistoryRecoveryInputsEqualV1(pass.savedSecretRecovery, trigger.savedSecretRecovery)
+        || !includesEvery(pass.destinationAuthority.savedSecretTransfers, trigger.destinationAuthority.savedSecretTransfers)
+        || !includesEvery(trigger.destinationAuthority.savedSecretTransfers, pass.destinationAuthority.savedSecretTransfers)) return null;
+    const legacyRoleArtifactTransfers = unionOf(pass.destinationAuthority.legacyRoleArtifactTransfers,
+        trigger.destinationAuthority.legacyRoleArtifactTransfers);
+    return { ...pass, destinationAuthority: { ...pass.destinationAuthority,
+        activeTransferredRoots: unionOf(pass.destinationAuthority.activeTransferredRoots, trigger.destinationAuthority.activeTransferredRoots)!,
+        ...(legacyRoleArtifactTransfers === undefined ? {} : { legacyRoleArtifactTransfers }) } };
+}
+
+/** A trailing pass of this Account that can absorb `params` (it starts after this trigger by construction). */
+function mergeableTrailingPass(params: HistoryNormalizationParams) {
+    for (const pass of historyNormalizationPasses) {
+        if (pass.startedAt !== null || !pass.isCurrent()) continue;
+        const merged = mergeHistoryNormalization(pass.params, params);
+        if (merged) return { pass, merged };
+    }
+    return null;
+}
+
+const HISTORY_SNAPSHOT_PATH = /^\/v2\/account\/settings\/history\/(\d+)(\/mutate)?$/;
+
+/** Reads each snapshot once per pass chain: inherited details first, and a mutated row is never served from memory. */
+function withHandedSnapshots(ports: ReturnType<typeof createHistoryCapturePorts>, fetched: HistoryNormalizationPass['fetched']) {
+    return { ...ports, request: async (path: string, input: Parameters<typeof ports.request>[1]) => {
+        const snapshot = HISTORY_SNAPSHOT_PATH.exec(path);
+        if (!snapshot) return ports.request(path, input);
+        const detailPath = `/v2/account/settings/history/${snapshot[1]}`;
+        if (snapshot[2] !== undefined || input.method !== 'GET') {
+            fetched.delete(detailPath);
+            return ports.request(path, input);
+        }
+        const handed = fetched.get(path);
+        if (handed) return handed;
+        const response = await ports.request(path, input);
+        if (response.status >= 200 && response.status < 300) fetched.set(path, response);
+        return response;
+    } };
+}
+
+function runningAccountPass(params: HistoryNormalizationParams) {
+    return [...historyNormalizationPasses].find(pass => pass.startedAt !== null && pass.isCurrent()
+        && sameHistoryNormalizationAccount(pass.params, params));
+}
+
+// A history row is immutable except for normalize/purge, which only remove transferred content,
+// so "read and found clean under these verdict inputs" stays true for that version on later app
+// starts. Device-local reuse of that verdict spares re-reading every retained row per launch; new
+// rows and changed verdict inputs (key fingerprints, transferred roots) are still read.
+const VERIFIED_HISTORY_ROWS_STORAGE_PREFIX = 'account-settings-history-verified-v1:';
+const VerifiedHistoryRowsSchema = z.record(z.string(), z.array(z.number().check(z.int(), z.nonnegative())));
+
+function readVerifiedHistoryRows(scopeKey: string): Map<string, Set<number>> {
+    try {
+        const raw = getPersistenceStorage().getString(VERIFIED_HISTORY_ROWS_STORAGE_PREFIX + scopeKey);
+        const parsed = raw === undefined ? null : VerifiedHistoryRowsSchema.safeParse(JSON.parse(raw));
+        return new Map(parsed?.success ? Object.entries(parsed.data).map(([verdict, rows]) => [verdict, new Set(rows)]) : []);
+    } catch (error) {
+        console.warn('[settings-history] Verified history rows could not be read; rows will be re-verified.', error);
+        return new Map();
+    }
+}
+
+function writeVerifiedHistoryRows(scopeKey: string, verified: Map<string, Set<number>> | undefined): void {
+    const entries = [...(verified ?? [])].filter(([, rows]) => rows.size > 0);
+    try {
+        const storage = getPersistenceStorage();
+        if (entries.length === 0) storage.delete(VERIFIED_HISTORY_ROWS_STORAGE_PREFIX + scopeKey);
+        else storage.set(VERIFIED_HISTORY_ROWS_STORAGE_PREFIX + scopeKey,
+            JSON.stringify(Object.fromEntries(entries.map(([verdict, rows]) => [verdict, [...rows]]))));
+    } catch (error) {
+        console.warn('[settings-history] Verified history rows could not be saved; the next launch re-verifies them.', error);
+    }
+}
+
+// Owner ruling 2026-11-15 ("Settings-history normalization runs only on change"): a catalog load
+// normalizes only after a Settings write this client observed (its own or a pushed one, both admitted
+// as the head) or when one of its roots is newly active. History rows are created only by Settings
+// writes, so an unchanged head with already-normalized roots has nothing new to purge. Device-local:
+// a missing or unreadable record, an unverified head, or pass inputs this head has not seen run the pass.
+// A transfer that rewrites the source moves the head, so its own CAS always runs the pass again.
+const NORMALIZED_HISTORY_STORAGE_PREFIX = 'account-settings-history-normalized-v1:';
+const NormalizedHistoryRecordSchema = z.object({
+    headVersion: z.number().check(z.int(), z.nonnegative()),
+    roots: z.array(z.string()),
+    /**
+     * The pass inputs a completed pass used at this head beyond its roots: Saved Secret recovery, the Profile
+     * transfer revision, Saved Secret transfers and legacy Role receipts (identities and revisions only, no values).
+     */
+    inputs: z.optional(z.array(z.string())),
+    /** History versions the last pass at this head left cleanup-pending; reported again until Settings change. */
+    pendingVersions: z.optional(z.array(z.number().check(z.int(), z.nonnegative()))),
+});
+type NormalizedHistoryRecord = z.infer<typeof NormalizedHistoryRecordSchema>;
+
+function readNormalizedHistoryRecord(scopeKey: string): NormalizedHistoryRecord | null {
+    try {
+        const raw = getPersistenceStorage().getString(NORMALIZED_HISTORY_STORAGE_PREFIX + scopeKey);
+        const parsed = raw === undefined ? null : NormalizedHistoryRecordSchema.safeParse(JSON.parse(raw));
+        return parsed?.success ? parsed.data : null;
+    } catch (error) {
+        console.warn('[settings-history] Normalized-history record could not be read; the next catalog load normalizes.', error);
+        return null;
+    }
+}
+
+function writeNormalizedHistoryRecord(scopeKey: string, record: NormalizedHistoryRecord): void {
+    try {
+        getPersistenceStorage().set(NORMALIZED_HISTORY_STORAGE_PREFIX + scopeKey, JSON.stringify(record));
+    } catch (error) {
+        console.warn('[settings-history] Normalized-history record could not be saved; the next catalog load normalizes.', error);
+    }
+}
+
+const sortedJson = (entries: readonly unknown[] | undefined) => entries?.map(entry => JSON.stringify(entry)).sort();
+
+/**
+ * The identity of what a pass decided beyond head and roots: the recovery fields that decide recovery equality
+ * (without the source document) and the transfer proofs it carried. The Profile catalog passes its active
+ * transfer revision on every load, so it is an input like the others, not a reason to run every time.
+ */
+function historyPassInputsIdentity(params: HistoryNormalizationParams): string | null {
+    const recovery = params.savedSecretRecovery;
+    const { savedSecretTransfers, legacyRoleArtifactTransfers } = params.destinationAuthority;
+    const identity = {
+        ...(recovery ? { recovery: { accountId: recovery.accountId, sourceVersion: recovery.source.version,
+            resources: recovery.resources.map(({ resourceId, ownerAccountId, revision, materialStatus }) => ({ resourceId, ownerAccountId, revision, materialStatus })),
+            resolver: Boolean(recovery.resolveResourceValue) } } : {}),
+        ...(params.expectedProfileTransferRevision === undefined ? {} : { profileTransferRevision: params.expectedProfileTransferRevision }),
+        ...(savedSecretTransfers?.length ? { savedSecretTransfers: sortedJson(savedSecretTransfers) } : {}),
+        ...(legacyRoleArtifactTransfers === undefined ? {} : { legacyRoleArtifactTransfers: sortedJson(legacyRoleArtifactTransfers) }),
+    };
+    return Object.keys(identity).length ? JSON.stringify(identity) : null;
+}
+
+/** Nothing new since the last recorded pass: same observed head and every root already normalized. Returns that pass's result. */
+function readUnchangedHistoryNormalization(params: HistoryNormalizationParams, headVersion: number | null): AccountSettingsHistoryCleanupResult | null {
+    if (headVersion === null) return null;
+    const record = readNormalizedHistoryRecord(accountSettingsScopeKeySuffix(params.settingsScope));
+    if (!record || record.headVersion !== headVersion) return null;
+    const inputs = historyPassInputsIdentity(params);
+    if (inputs !== null && !(record.inputs ?? []).includes(inputs)) return null;
+    const normalized = new Set(record.roots);
+    if (!params.destinationAuthority.activeTransferredRoots.every(root => normalized.has(root))) return null;
+    return record.pendingVersions?.length ? { status: 'cleanup-pending', versions: record.pendingVersions } : { status: 'complete' };
 }
 
 /** Private transport for the incumbent approved, exact-version purge intent. */
@@ -195,15 +403,19 @@ export async function purgeAccountSettingsHistoryVersions(params: Readonly<{
             expectedProfileTransferRevision: control.status === 'absent' ? 'absent' : control.revision,
             expectedEncryptionCurrentness: { mode: currentness.mode, signingKeyFingerprint: currentness.signingKeyFingerprint,
                 contentKeyFingerprint: currentness.contentKeyFingerprint }, operation: { kind: 'purge' } });
-        for (const version of new Set(admitted.versions)) {
-            try {
-                if (!captured.isCurrent() || params.signal?.aborted) { pending.add(version); continue; }
-                const response = await captured.request(`/v2/account/settings/history/${version}/mutate`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation), signal: params.signal,
+        const versions = [...new Set(admitted.versions)];
+        const results = await mutateAccountSettingsHistoryVersionsV1({
+            isCurrent: () => captured.isCurrent() && !params.signal?.aborted,
+            request: async (path, { method, body }) => {
+                const response = await captured.request(path, {
+                    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: params.signal,
                 }, { retry: 'none' });
-                const result = AccountSettingsV2HistoryMutationResponseSchema.safeParse(await response.json());
-                if (!response.ok || !result.success || (result.data.status !== 'applied' && result.data.status !== 'not_found')) pending.add(version);
-            } catch { pending.add(version); }
+                return { status: response.status, data: await response.json().catch(() => null) };
+            },
+        }, versions.map(version => ({ version, mutation })));
+        for (const version of versions) {
+            const status = results.get(version);
+            if (status !== 'applied' && status !== 'not_found') pending.add(version);
         }
         return pending.size ? { status: 'cleanup-pending', versions: [...pending] } : { status: 'complete' };
     } finally { captured.dispose?.(); }
@@ -222,39 +434,133 @@ export async function normalizeAccountSettingsHistoryAfterTransfer(params: Reado
     if (!captured) throwStaleRestoreScope();
     try {
         if (!captured.isCurrent()) throwStaleRestoreScope();
+        const observedHead = readObservedAccountSettingsHeadVersion(params.settingsScope, { credentials: params.credentials, request: captured.request });
+        const unchanged = readUnchangedHistoryNormalization(params, observedHead);
+        if (unchanged) return unchanged;
         for (const [key, entry] of completedHistoryNormalizations) {
             if (!entry.isCurrent()) completedHistoryNormalizations.delete(key);
         }
-        const incumbent = [...pendingHistoryNormalizations].find(entry => entry.isCurrent()
-            && sameHistoryNormalizationContext(entry.params, params));
-        if (incumbent) {
-            const result = await incumbent.result;
+        const trigger = ++historyNormalizationClock;
+        const shared = coveringHistoryNormalization(params, trigger);
+        if (shared) {
+            shared.latestTrigger = Math.max(shared.latestTrigger, trigger);
+            params.destinationAuthority.activeTransferredRoots.forEach(root => shared.roots.add(root));
+            const result = await shared.result;
             if (!captured.isCurrent()) throwStaleRestoreScope();
             return result;
         }
-        const key = accountSettingsScopeKeySuffix(params.settingsScope);
-        const previous = completedHistoryNormalizations.get(key);
-        const checkpoint: AccountSettingsHistoryNormalizationCheckpointV1 = previous
-            && sameHistoryNormalizationContext(previous.params, params) ? { ...previous.checkpoint } : {};
-        const result = normalizeAccountSettingsHistoryClientV1({ destinationAuthority: params.destinationAuthority, checkpoint,
-            ...(params.savedSecretRecovery ? { savedSecretRecovery: params.savedSecretRecovery } : {}),
-            ...(params.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: params.expectedProfileTransferRevision }), ports: {
-            ...createHistoryCapturePorts({ ...params, ...captured }),
-            openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
-            resealSnapshot: (raw, recorded) => recorded.t === 'plain' ? { t: 'plain', v: raw }
-                : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
-                    material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
-                    payload: raw, randomBytes: getRandomBytes }) },
-        } });
-        const entry = { params, isCurrent: captured.isCurrent, result };
-        pendingHistoryNormalizations.add(entry);
-        try {
-            const completed = await result;
+        const waiting = mergeableTrailingPass(params);
+        if (waiting) {
+            waiting.pass.params = waiting.merged;
+            waiting.pass.latestTrigger = Math.max(waiting.pass.latestTrigger, trigger);
+            params.destinationAuthority.activeTransferredRoots.forEach(root => waiting.pass.roots.add(root));
+            const result = await waiting.pass.result;
             if (!captured.isCurrent()) throwStaleRestoreScope();
-            if (completed.status === 'complete') completedHistoryNormalizations.set(key, { params, isCurrent: captured.isCurrent, checkpoint });
-            return completed;
-        } finally { pendingHistoryNormalizations.delete(entry); }
+            return result;
+        }
+        let settle!: { resolve(result: AccountSettingsHistoryCleanupResult): void; reject(error: unknown): void };
+        const own: HistoryNormalizationPass = { params, isCurrent: captured.isCurrent, latestTrigger: trigger, startedAt: null,
+            roots: new Set(params.destinationAuthority.activeTransferredRoots), fetched: new Map(),
+            result: new Promise((resolve, reject) => { settle = { resolve, reject }; }) };
+        own.result.catch(() => undefined);
+        historyNormalizationPasses.add(own);
+        try {
+            settle.resolve(await runTrailingHistoryNormalization(own, captured));
+        } catch (error) {
+            settle.reject(error);
+        } finally {
+            historyNormalizationPasses.delete(own);
+        }
+        return await own.result;
     } finally { captured.dispose?.(); }
+}
+
+/** Waits for the Account's running pass, then defers to a covering later pass or runs its own. */
+async function runTrailingHistoryNormalization(own: HistoryNormalizationPass,
+    captured: Readonly<{ request: ServerFetch; isCurrent(): boolean }>): Promise<AccountSettingsHistoryCleanupResult> {
+    while (true) {
+        const running = runningAccountPass(own.params);
+        if (running) {
+            await running.result.catch(() => undefined);
+            if (!captured.isCurrent()) throwStaleRestoreScope();
+            running.fetched.forEach((response, path) => own.fetched.set(path, response));
+            continue;
+        }
+        // Another trailing pass that covers this one (and starts after all its triggers) serves them all.
+        const covering = coveringHistoryNormalization(own.params, own.latestTrigger, own);
+        if (!covering) break;
+        historyNormalizationPasses.delete(own);
+        covering.latestTrigger = Math.max(covering.latestTrigger, own.latestTrigger);
+        own.roots.forEach(root => covering.roots.add(root));
+        const result = await covering.result;
+        if (!captured.isCurrent()) throwStaleRestoreScope();
+        return result;
+    }
+    own.startedAt = ++historyNormalizationClock;
+    const params = own.params;
+    const key = accountSettingsScopeKeySuffix(params.settingsScope);
+    // The head this pass starts from; a write during the pass is reported pending and records nothing.
+    const headAtStart = readObservedAccountSettingsHeadVersion(params.settingsScope, { credentials: params.credentials, request: captured.request });
+    const previous = completedHistoryNormalizations.get(key);
+    const checkpoint: AccountSettingsHistoryNormalizationCheckpointV1 = previous
+        && sameHistoryNormalizationAccount(previous.params, params) ? { ...previous.checkpoint }
+        : { verifiedUnchanged: readVerifiedHistoryRows(key) };
+    const result = normalizeAccountSettingsHistoryClientV1({ destinationAuthority: params.destinationAuthority, checkpoint,
+        ...(params.savedSecretRecovery ? { savedSecretRecovery: params.savedSecretRecovery } : {}),
+        ...(params.expectedProfileTransferRevision === undefined ? {} : { expectedProfileTransferRevision: params.expectedProfileTransferRevision }), ports: {
+        ...withHandedSnapshots(createHistoryCapturePorts({ ...params, ...captured }), own.fetched),
+        readObservedCurrentness: async () => {
+            if (headAtStart === null) return null;
+            const binding = readAccountEncryptionObservationBinding(captured.request, params.credentials);
+            if (!binding) return null;
+            const witness = await binding.readWitness().catch(() => null);
+            if (!witness || !captured.isCurrent() || readObservedAccountSettingsHeadVersion(params.settingsScope, {
+                credentials: params.credentials, request: captured.request,
+            }) !== headAtStart) return null;
+            admitReportedAccountMode({ reported: witness.mode, custody: readAccountE2eeCustody(params.credentials) });
+            // Settings writes can advance independently of the encryption witness.
+            return { ...witness, settingsVersion: headAtStart };
+        },
+        openSnapshot: content => openAccountSettingsStoredContent({ content, encryption: params.encryption }).raw,
+        resealSnapshot: async (raw, recorded, currentness) => {
+            if (recorded.t === 'plain') return { t: 'plain', v: raw };
+            if (usesAccountScopedV2Writes(currentness)) {
+                const admitted = await readAccountSettingsWriteMaterial({
+                    ...params, request: captured.request, expectedMode: 'e2ee', admittedWriteCurrentness: currentness,
+                });
+                admitted.assertCurrent();
+                if (!admitted.material) throw new AccountSettingsHistoryRestoreUnavailableError(0, 'Account Settings write material unavailable');
+                return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
+                    material: admitted.material, ...admitted.writePolicy, writeRule: resolveAccountScopedWriteRule(admitted.writePolicy), payload: raw, randomBytes: getRandomBytes }) };
+            }
+            return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'account_settings',
+                material: { type: 'dataKey', machineKey: params.encryption!.getContentPrivateKey() },
+                payload: raw, randomBytes: getRandomBytes }) };
+        },
+    } });
+    const completed = await result;
+    if (!captured.isCurrent()) throwStaleRestoreScope();
+    // Verified-unchanged rows are evidence too: a later head move re-reads only new rows.
+    if (checkpoint.completed || checkpoint.settledPending || checkpoint.verifiedUnchanged?.size) {
+        completedHistoryNormalizations.set(key, { params, isCurrent: captured.isCurrent, checkpoint });
+    }
+    writeVerifiedHistoryRows(key, checkpoint.verifiedUnchanged);
+    // A pending row (one this client cannot open, or a refused normalize) does not change until Settings change:
+    // retrying it on every catalog load repeats the same reads (owner ruling 2026-11-15, "runs only on change").
+    // The pass is recorded at its head either way; the next Settings write runs it again.
+    if ((completed.status === 'complete' || completed.status === 'cleanup-pending') && headAtStart !== null) {
+        const previous = readNormalizedHistoryRecord(key);
+        const sameHead = previous?.headVersion === headAtStart;
+        const roots = new Set(sameHead ? previous.roots : []);
+        own.roots.forEach(root => roots.add(root));
+        const inputs = new Set(sameHead ? previous.inputs ?? [] : []);
+        const identity = historyPassInputsIdentity(params);
+        if (identity !== null) inputs.add(identity);
+        writeNormalizedHistoryRecord(key, { headVersion: headAtStart, roots: [...roots].sort(),
+            ...(inputs.size ? { inputs: [...inputs].sort() } : {}),
+            ...(completed.status === 'cleanup-pending' ? { pendingVersions: [...completed.versions] } : {}) });
+    }
+    return completed;
 }
 
 export type RestoreAccountSettingsFromHistorySnapshotParams = Readonly<{
@@ -285,10 +591,13 @@ export async function restoreAccountSettingsFromHistorySnapshot(
 
     try {
         const detail = await fetchHistorySnapshot(request, params.historyVersion, isCurrent);
+        if (detail.content?.t === 'plain') {
+            // A Home-supplied Plain row carries no authenticated evidence of a Plain period.
+            admitReportedAccountMode({ reported: 'plain', custody: readAccountE2eeCustody(params.credentials) });
+        }
         const destination = await captureDestinationAuthority({ ...params, request, isCurrent });
-        // Open in the RECORDED mode — no expected mode is asserted — so a snapshot
-        // recorded before an Account encryption-mode transition still opens. The
-        // ordinary writer below reseals the merged document to the CURRENT mode.
+        // Open an admitted snapshot in its recorded mode. The ordinary writer
+        // below reseals the merged document to the current Account mode.
         let opened: OpenedAccountSettingsStoredContent;
         try {
             opened = openAccountSettingsStoredContent({ content: detail.content, encryption: params.encryption });

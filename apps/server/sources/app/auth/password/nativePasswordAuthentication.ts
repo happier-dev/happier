@@ -13,7 +13,7 @@ import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
 import { performDummyPasswordWork, verifyPasswordMaterial } from "./passwordMaterialVerifier";
-import { isE2eePasswordCredentialBoundToAccount } from "./e2eePasswordCredentialAccountBinding";
+import { isCurrentE2eePasswordEnvelopeBindingInTx, isE2eePasswordCredentialBoundToAccount } from "./e2eePasswordCredentialAccountBinding";
 
 /** Native identities alone locate logins; mailbox evidence is deliberately nonunique. */
 export async function findNativePasswordAccount(email: string, reader: Pick<Tx, "accountIdentity"> = db) {
@@ -64,7 +64,7 @@ export async function loginWithNativePlainPassword(params: Readonly<{
     if (!await verifyPasswordMaterial(candidate.parsed.credential.hash, text.utf8)) {
         return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
     }
-    const eligible = await enforceLoginEligibility({ accountId: candidate.account.id, env: params.env });
+    const eligible = await enforceLoginEligibility({ accountId: candidate.account.id, readEnv: async () => params.env });
     if (!eligible.ok) return eligible;
     const sameServicePreparation = tokenKind === "account_directory"
         ? await prepareSameServiceHomeEntry({ env: params.env })
@@ -92,7 +92,7 @@ export async function loginWithNativePlainPassword(params: Readonly<{
                     env: params.env,
                 });
             }
-            const token = await auth.createTokenInTx(tx, candidate.account.id, undefined, {
+            const token = await auth.createTokenInTx(tx, candidate.account.id, undefined, { signIn: "new", signInMethod: "email_password",
                 kind: tokenKind, authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
                 authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
             });
@@ -137,7 +137,7 @@ export async function unlockNativeE2eePassword(params: Readonly<{
     if (!await verifyPasswordMaterial(candidate.parsed.credential.authVerifier.hash, params.authKey)) {
         return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
     }
-    const eligible = await enforceLoginEligibility({ accountId: candidate.account.id, env: params.env });
+    const eligible = await enforceLoginEligibility({ accountId: candidate.account.id, readEnv: async () => params.env });
     if (!eligible.ok) return eligible;
     try {
         const result = await inTx(async (tx) => {
@@ -148,6 +148,11 @@ export async function unlockNativeE2eePassword(params: Readonly<{
                 return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
             }
             assertAccountActive(current.account.status);
+            if (!await isCurrentE2eePasswordEnvelopeBindingInTx(tx, {
+                accountId: current.account.id,
+                publicKey: current.account.publicKey,
+                envelope: current.parsed.credential.envelope,
+            })) return { ok: false, statusCode: 401, error: "authentication_failed" } as const;
             if (!await params.admitInTx(tx)) {
                 return { ok: false, statusCode: 403, error: "method_not_available" } as const;
             }
@@ -160,11 +165,15 @@ export async function unlockNativeE2eePassword(params: Readonly<{
                 writer: tx,
             });
             if (!challenge) return { ok: false, statusCode: 503, error: "challenge_unavailable" } as const;
+            const verifier = await tx.account.findUniqueOrThrow({
+                where: { id: current.account.id }, select: { pqSigningPublicKey: true },
+            });
             return {
                 ok: true,
                 envelope: current.parsed.credential.envelope,
                 expectedAccountId: current.account.id,
                 challenge,
+                proofSuite: verifier.pqSigningPublicKey === null ? undefined : "ml-dsa-65",
             } as const;
         });
         if (!result.ok) return result;

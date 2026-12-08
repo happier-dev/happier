@@ -85,6 +85,7 @@ describe('Connected Account configuration and purpose catalogs (SQLite)', () => 
             ? { ...fixture.v.value, retainedCatalog: { color: 'green' }, entries: configurations.v.value.entries.map(entry => ({ ...entry, retainedEntry: { color: 'red' } })) }
             : { ...fixture.v.value, retainedCatalog: { color: 'green' }, bindings: purposes.v.value.bindings.map(binding => ({ ...binding, retainedEntry: { color: 'red' } })) } };
         const source = { t: 'encrypted', retainedEnvelope: { color: 'orange' }, c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
             kind: connectedAccountCatalogCipherKindV1(key), material: { type: 'legacy', secret: new Uint8Array(32).fill(41) },
             payload, randomBytes: length => new Uint8Array(length).fill(35),
         }) };

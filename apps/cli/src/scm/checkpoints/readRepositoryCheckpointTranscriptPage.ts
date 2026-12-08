@@ -4,13 +4,21 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { TurnChangeSet } from '@happier-dev/protocol';
+
+export type RepositoryCheckpointTranscriptEvidence = Readonly<{
+    earliestUserPrompt?: Readonly<{ seq: number; localId?: string | null }>;
+    turns: readonly TurnChangeSet[];
+}>;
+export type RepositoryCheckpointTranscriptPage = Readonly<{
+    hasMore: boolean; nextAfterSeq: number | null;
+}> & (Readonly<{
+    messages: readonly Readonly<{ content: unknown; seq: number; createdAt: number; localId?: string | null }>[];
+}> | Readonly<{ evidence: RepositoryCheckpointTranscriptEvidence }>);
 
 export type ReadRepositoryCheckpointTranscriptPage = (input: Readonly<{
-    sessionId: string; afterSeq?: number;
-}>) => Promise<Readonly<{
-    messages: readonly Readonly<{ content: unknown; seq: number; createdAt: number; localId?: string | null }>[];
-    hasMore: boolean; nextAfterSeq: number | null;
-}>>;
+    sessionId: string; scopeId?: string; afterSeq?: number;
+}>) => Promise<RepositoryCheckpointTranscriptPage>;
 
 /** Transport adapter: reuse currentness, authorization and the one mode-aware content opener. */
 export function createRepositoryCheckpointTranscriptPageReader(input: Readonly<{
@@ -19,7 +27,7 @@ export function createRepositoryCheckpointTranscriptPageReader(input: Readonly<{
     signal?: AbortSignal;
 }>): ReadRepositoryCheckpointTranscriptPage {
     return async ({ sessionId, afterSeq }) => {
-        const target = await resolveSessionTransportContext({ ...input, idOrPrefix: sessionId });
+        const target = await resolveSessionTransportContext({ reason: 'session-content', ...input, idOrPrefix: sessionId });
         if (!target.ok || target.sessionId !== sessionId) throw new Error(target.ok ? 'Checkpoint transcript resolved a different session' : target.code);
         const page = await fetchEncryptedTranscriptMessagesPage({ token: input.credentials.token, sessionId,
             limit: SESSION_TRANSCRIPT_GET_MAX_LIMIT, afterSeq: afterSeq ?? 0, scope: 'main',

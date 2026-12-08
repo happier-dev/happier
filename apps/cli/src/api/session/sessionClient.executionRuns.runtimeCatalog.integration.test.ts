@@ -17,9 +17,11 @@ import { ApiSessionClient } from './sessionClient';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { EphemeralUpdateSchema, normalizeActionsSettingsV1, type ExecutionRunPublicState } from '@happier-dev/protocol';
+import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
 import { SessionMetadataOwnerMigrationPatchV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { randomUUID } from 'node:crypto';
+import { serialize } from 'node:v8';
 import axios from 'axios';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -37,6 +39,7 @@ const sessionSocketStubState = vi.hoisted(() => ({
   sessionSocketStub: null as any,
   userSocketStub: null as any,
   executionRunHandlerContext: null as any,
+  onSessionSocketConnected: null as (() => Promise<void> | void) | null,
   createExecutionRunRuntimeMock: vi.fn(),
   fetchSessionByIdCompatMock: vi.fn(),
   patchSessionMetadataEnvelopeTupleMock: vi.fn<typeof import('@/session/transport/http/sessionsHttp').patchSessionMetadataEnvelopeTuple>(),
@@ -91,6 +94,7 @@ vi.mock('@happier-dev/connection-supervisor', () => ({
   createManagedConnectionSupervisor: (params: { createTransport: () => unknown; onConnected?: () => Promise<void> | void }) => ({
     start: async () => {
       params.createTransport();
+      sessionSocketStubState.onSessionSocketConnected = params.onConnected ?? null;
       await params.onConnected?.();
     },
     stop: async () => {},
@@ -196,6 +200,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     sessionSocketStubState.sessionSocketStub = createApiSessionSocketStub({ id: 'session-socket', connected: true });
     sessionSocketStubState.userSocketStub = createApiSessionSocketStub({ id: 'user-socket', connected: false });
     sessionSocketStubState.executionRunHandlerContext = null;
+    sessionSocketStubState.onSessionSocketConnected = null;
     sessionSocketStubState.createExecutionRunRuntimeMock.mockReset();
     sessionSocketStubState.fetchSessionByIdCompatMock.mockReset();
     sessionSocketStubState.patchSessionMetadataEnvelopeTupleMock.mockReset();
@@ -371,6 +376,9 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     await expect(sessionSocketStubState.executionRunHandlerContext.sessionInteractionHost
       .composeRunToolBinding({
         runId: 'run-1',
+        agentId: 'pi',
+        agentCatalogEntry: undefined,
+        workDepth: 0,
         cwd: '/tmp/runner-project/run-1',
         signal: runSignal,
         isCurrent: () => true,
@@ -455,7 +463,6 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       context: sessionSocketStubState.executionRunHandlerContext,
       policy: resolveExecutionRunPolicy({
         defaults: {
-          maxConcurrentRuns: null,
           boundedTimeoutMs: null,
           reviewBoundedTimeoutMs: null,
           maxTurns: null,
@@ -471,8 +478,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       includeInactive: false,
       attention: 'any',
       scope: 'all_accessible',
-      audiences: [],
-      tagIds: [],
+      audiences: { include: [], exclude: [] },
+      tagIds: { include: [], exclude: [] },
       limit: 17,
     } as const;
 
@@ -513,8 +520,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       query: {
         ...supportedQuery,
         scope: 'assigned_to_me',
-        audiences: [{ kind: 'team', teamId: 'team-sensitive-selector' }],
-        tagIds: ['tag-sensitive-selector'],
+        audiences: { include: [{ kind: 'team', teamId: 'team-sensitive-selector' }], exclude: [] },
+        tagIds: { include: ['tag-sensitive-selector'], exclude: [] },
       },
       view: 'summary',
     }, {
@@ -553,8 +560,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         listPublicForRequest: vi.fn(() => []),
       } as never,
       context: { ...sessionSocketStubState.executionRunHandlerContext, sessionId: null },
-      policy: resolveExecutionRunPolicy({ defaults: {
-        maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
         maxTurns: null,
       } }),
       isExecutionRunsEnabled: () => true,
@@ -640,8 +646,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         listPublicForRequest: vi.fn(() => []),
       } as never,
       context: sessionSocketStubState.executionRunHandlerContext,
-      policy: resolveExecutionRunPolicy({ defaults: {
-        maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
         maxTurns: null,
       } }),
       isExecutionRunsEnabled: () => true,
@@ -674,8 +679,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         includeInactive: true,
         scope: 'assigned_to_me',
         attention: 'any',
-        audiences: [],
-        tagIds: [],
+        audiences: { include: [], exclude: [] },
+        tagIds: { include: [], exclude: [] },
       },
     }, {
       surface: 'agent', authority: 'account_automation', bypassApprovals: true,
@@ -690,8 +695,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         includeInactive: true,
         scope: 'all_accessible',
         attention: 'any',
-        audiences: [],
-        tagIds: [],
+        audiences: { include: [], exclude: [] },
+        tagIds: { include: [], exclude: [] },
       },
     }, {
       surface: 'agent', authority: 'account_automation', bypassApprovals: true,
@@ -802,8 +807,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         listPublicForRequest: vi.fn(() => []),
       } as never,
       context: sessionSocketStubState.executionRunHandlerContext,
-      policy: resolveExecutionRunPolicy({ defaults: {
-        maxConcurrentRuns: null, boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
         maxTurns: null,
       } }),
       isExecutionRunsEnabled: () => true,
@@ -1189,6 +1193,87 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       unsubscribe();
       await client.close();
     }
+  });
+
+  it('keeps a long-lived turn\'s text out of the E2EE Session\'s execution-run-updated frame', async () => {
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const turnText = 'Agent output that only E2EE readers may see';
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', {
+      ...createPlainSessionFixture({ id: 's1', metadata: createTestMetadata({ path: '/tmp/project' }) }),
+      encryptionMode: 'e2ee', encryptionKey, encryptionVariant: 'dataKey',
+    });
+    const publish = sessionSocketStubState.executionRunHandlerContext.onExecutionRunPublicStateUpdated as
+      (run: ExecutionRunPublicState) => void;
+    const inputTurns = {
+      occurrenceId: 'occurrence-1',
+      last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'completed' as const, result: { kind: 'text' as const, value: turnText } },
+    };
+    try {
+      publish(projectExecutionRunPublicState({
+        runId: 'run-1', callId: 'call-1', sidechainId: 'side-1', sessionId: 's1', intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+        retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status: 'running',
+        startedAtMs: 1, inputTurns,
+      } as Parameters<typeof projectExecutionRunPublicState>[0]));
+
+      const socket: ReturnType<typeof createApiSessionSocketStub> = sessionSocketStubState.sessionSocketStub;
+      const frames = socket.emit.mock.calls
+        .filter(([event]) => event === 'execution-run-updated').map(([, frame]) => frame as { sid: string; run: unknown });
+      expect(frames).toHaveLength(1);
+      expect(JSON.stringify(frames[0])).not.toContain(turnText);
+      // The content-free turn witness is what Session followers settle on.
+      expect(EphemeralUpdateSchema.parse({ type: 'execution-run-updated', sessionId: frames[0]!.sid, run: frames[0]!.run }))
+        .toMatchObject({ run: { runId: 'run-1', inputTurns: { occurrenceId: 'occurrence-1',
+          last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'completed' } } } });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('deduplicates running and terminal frames and retains only compact delivery facts', async () => {
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1', metadata: createTestMetadata({ path: '/tmp/project' }) }));
+    const publish = sessionSocketStubState.executionRunHandlerContext.onExecutionRunPublicStateUpdated as
+      (run: ExecutionRunPublicState) => void;
+    const run = (index: number, status: 'running' | 'succeeded', finishedAtMs = 2) => projectExecutionRunPublicState({
+      runId: `run-${index}`, callId: `call-${index}`, sidechainId: `side-${index}`, sessionId: 's1', intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', status,
+      startedAtMs: 1, ...(status === 'succeeded' ? { finishedAtMs } : {}),
+    } as Parameters<typeof projectExecutionRunPublicState>[0]);
+    try {
+      const completedRuns = 512;
+      for (let index = 0; index < completedRuns; index += 1) {
+        for (let report = 0; report < 4; report += 1) publish(run(index, 'running'));
+        publish(run(index, 'succeeded'));
+        publish(run(index, 'succeeded'));
+      }
+      publish(run(0, 'succeeded'));
+      publish(run(0, 'succeeded', 3));
+      publish(run(0, 'succeeded', 3));
+
+      const socket: ReturnType<typeof createApiSessionSocketStub> = sessionSocketStubState.sessionSocketStub;
+      const frames = socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated');
+      expect(frames).toHaveLength(completedRuns * 2 + 1);
+      const delivered = client['deliveredExecutionRunUpdates'];
+      const retainedBytes = serialize(delivered).byteLength;
+      console.info(`NA-13 runs=${completedRuns} frames=${frames.length} retained serialized bytes=${retainedBytes}`);
+      expect(retainedBytes).toBeLessThanOrEqual(completedRuns * 80);
+
+      socket.disconnect();
+      publish(run(0, 'succeeded', 3));
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated')).toHaveLength(frames.length);
+      socket.connect();
+      const onConnected = sessionSocketStubState.onSessionSocketConnected;
+      if (!onConnected) throw new Error('Expected the Session socket connection handler');
+      await onConnected();
+      expect(delivered.size).toBe(0);
+      publish(run(0, 'succeeded', 3));
+      publish(run(0, 'succeeded', 3));
+      expect(socket.emit.mock.calls.filter(([event]) => event === 'execution-run-updated')).toHaveLength(frames.length + 1);
+    } finally {
+      await client.close();
+    }
+    expect(client['deliveredExecutionRunUpdates'].size).toBe(0);
   });
 
   it('publishes a terminal zero after execution-run activity finishes', async () => {

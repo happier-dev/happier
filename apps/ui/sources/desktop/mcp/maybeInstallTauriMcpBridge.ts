@@ -1,7 +1,5 @@
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
-import { installTauriMcpWebviewDriverScripts } from './installTauriMcpWebviewDriverScripts';
-
 type McpBridgeWindowLike = typeof globalThis;
 
 /**
@@ -24,13 +22,17 @@ function isDevBuildBundle(): boolean {
  * the same gate. Without it a shipped desktop app publishes `window.__MCP__` commands that pause a
  * durable Personal Home bootstrap mutation, stop the daemon, and uninstall the Personal Home
  * runtime. No product code reads `__MCP__`; only the QA scripts under `apps/ui/scripts/qa/` do.
+ *
+ * The driver module is loaded lazily inside the `__DEV__` guard rather than statically imported so
+ * web browsers and production desktop builds never bundle or evaluate the QA driver and its
+ * action-executor dependency chain at cold boot.
  */
 export function maybeInstallTauriMcpBridge(options?: Readonly<{
     isDesktopShell?: boolean;
     isDevBuild?: boolean;
     documentObj?: Document;
     windowObj?: McpBridgeWindowLike;
-}>) {
+}>): Promise<void> | void {
     const isDesktopShell = options?.isDesktopShell ?? isDesktopHost();
     if (!isDesktopShell) {
         return;
@@ -38,10 +40,14 @@ export function maybeInstallTauriMcpBridge(options?: Readonly<{
     if (!(options?.isDevBuild ?? isDevBuildBundle())) {
         return;
     }
-    installTauriMcpWebviewDriverScripts({
-        windowObj: options?.windowObj,
-        documentObj: options?.documentObj,
-    });
+    if (typeof __DEV__ === 'boolean' && __DEV__) {
+        return import('./installTauriMcpWebviewDriverScripts').then(({ installTauriMcpWebviewDriverScripts }) => {
+            installTauriMcpWebviewDriverScripts({
+                windowObj: options?.windowObj,
+                documentObj: options?.documentObj,
+            });
+        });
+    }
 }
 
 export function installTauriMcpBridgeOnce(options?: Readonly<{
@@ -49,7 +55,7 @@ export function installTauriMcpBridgeOnce(options?: Readonly<{
     isDevBuild?: boolean;
     documentObj?: Document;
     windowObj?: McpBridgeWindowLike;
-}>) {
+}>): Promise<void> | void {
     const g = globalThis as unknown as Record<string, unknown> | undefined;
     if (!g) {
         return;
@@ -59,6 +65,6 @@ export function installTauriMcpBridgeOnce(options?: Readonly<{
         return;
     }
     g[key] = true;
-    maybeInstallTauriMcpBridge(options);
+    return maybeInstallTauriMcpBridge(options);
 }
 

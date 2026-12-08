@@ -1,3 +1,4 @@
+import type { SessionContextUsageSnapshotV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ClaudeEffectiveModelEvidence } from '../runtime/effectiveModelEvidence.js';
 import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
 import type { ClaudeStatuslinePayload } from './payload.js';
@@ -22,19 +23,13 @@ export type ClaudeStatuslineApplierLogger = Readonly<{
 }>;
 
 /**
- * Verified effective runtime truth observed on the statusline (the `lastVerified` analogue):
+ * Effective runtime truth observed from native statusline, assistant or verified controls:
  * what the live TUI is ACTUALLY running. Consumers may fold this into convergence baselines
  * only — never into desired-state surfaces.
  */
 export type ClaudeStatuslineRuntimeTruth = Readonly<{
     modelId: string | null;
     effortLevel: string | null;
-}>;
-
-export type ClaudeEffectiveModelChange = Readonly<{
-    modelId: string;
-    previousModelId: string | null;
-    eventId: string;
 }>;
 
 function readString(value: unknown): string | null {
@@ -65,12 +60,15 @@ function matchesSession(identity: ClaudeStatuslineIdentity, payload: ClaudeStatu
 export function createClaudeStatuslineApplier(params: Readonly<{
     logger: ClaudeStatuslineApplierLogger;
     readIdentity: () => ClaudeStatuslineIdentity;
+    onQuotaEvidence?: (payload: ClaudeStatuslinePayload) => void;
     onRuntimeTruth?: (truth: ClaudeStatuslineRuntimeTruth) => void;
     onEffectiveModel?: (evidence: ClaudeEffectiveModelEvidence) => void;
-    onModelChanged?: (change: ClaudeEffectiveModelChange) => void | Promise<void>;
+    onContextUsage?: (snapshot: SessionContextUsageSnapshotV1) => void;
 }>): Readonly<{
     apply(payload: ClaudeStatuslinePayload): Promise<void>;
+    readRuntimeTruth(): ClaudeStatuslineRuntimeTruth;
     applyModelEvidence(input: Readonly<{
+        source: 'assistant' | 'control';
         modelId: string | null;
         displayName?: string | null | undefined;
         contextWindowTokens?: number | null | undefined;
@@ -78,18 +76,25 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     }>): Promise<void>;
 }> {
     let lastModelKey: string | null = null;
+    let lastContextKey: string | null = null;
     let lastCanaryKey: string | null = null;
     let lastRuntimeTruthKey: string | null = null;
     let lastObservedModelId: string | null = null;
-    const publishedModelChangeEventIds = new Set<string>();
+    let lastObservedEffortLevel: string | null = null;
+    let hasStatuslineModel = false;
+    const readRuntimeTruth = (): ClaudeStatuslineRuntimeTruth => ({
+        modelId: lastObservedModelId,
+        effortLevel: lastObservedEffortLevel,
+    });
 
-    const maybeAdoptModelAndWindow = async (input: Readonly<{
+    const maybeAdoptModelAndWindow = (input: Readonly<{
         modelId: string | null;
         displayName?: string | null | undefined;
         contextWindowTokens?: number | null | undefined;
         reasoningEffort?: string | null | undefined;
-    }>): Promise<void> => {
-        const modelId = readString(input.modelId);
+    }>): void => {
+        const modelId = readString(input.modelId)
+            ?? (readString(input.reasoningEffort) ? lastObservedModelId : null);
         if (!modelId) return;
         const contextWindowTokens = readPositiveTokens(input.contextWindowTokens);
         const displayName = readString(input.displayName);
@@ -98,36 +103,56 @@ export function createClaudeStatuslineApplier(params: Readonly<{
         // Dedupe: identical payloads (~300ms debounce upstream, but state changes repeat the same
         // model/window) must not spam metadata writes.
         const modelKey = `${modelId}|${contextWindowTokens ?? ''}|${reasoningEffort ?? ''}`;
-        if (modelKey === lastModelKey) return;
-        params.onEffectiveModel?.({
-            modelId,
-            ...(displayName ? { displayName } : {}),
-            ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
-            ...(reasoningEffort ? { reasoningEffort } : {}),
-        });
-        const previousModelId = lastObservedModelId;
-        if (params.onModelChanged && previousModelId !== null && previousModelId !== modelId) {
-            const eventId = `claude-model-changed:${previousModelId}:${modelId}`;
-            if (!publishedModelChangeEventIds.has(eventId)) {
-                await params.onModelChanged({ modelId, previousModelId, eventId });
-                publishedModelChangeEventIds.add(eventId);
-            }
+        if (modelKey !== lastModelKey) {
+            lastObservedEffortLevel = reasoningEffort
+                ?? (modelId === lastObservedModelId ? lastObservedEffortLevel : null);
+            // Observation and its dedupe key move together, before any durable notification wait.
+            lastObservedModelId = modelId;
+            lastModelKey = modelKey;
+            maybeFeedRuntimeTruth();
+            params.onEffectiveModel?.({
+                modelId,
+                ...(displayName ? { displayName } : {}),
+                ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
+                ...(reasoningEffort ? { reasoningEffort } : {}),
+            });
         }
-        lastModelKey = modelKey;
-        lastObservedModelId = modelId;
     };
 
-    const maybeFeedRuntimeTruth = (payload: ClaudeStatuslinePayload): void => {
+    const maybeFeedRuntimeTruth = (): void => {
         if (!params.onRuntimeTruth) return;
-        const modelId = readString(payload.model?.id);
-        const effortLevel = readString(payload.effort?.level);
-        if (!modelId && !effortLevel) return;
+        const { modelId, effortLevel } = readRuntimeTruth();
+        if (!modelId) return;
         // Own dedup key: the metadata dedup (`model|window`) cannot see effort changes, so the
         // runtime-truth feed keys on `model|effort` to keep convergence baselines current.
         const truthKey = `${modelId ?? ''}|${effortLevel ?? ''}`;
         if (truthKey === lastRuntimeTruthKey) return;
         lastRuntimeTruthKey = truthKey;
         params.onRuntimeTruth({ modelId, effortLevel });
+    };
+
+    const maybePublishContext = (payload: ClaudeStatuslinePayload): void => {
+        if (!params.onContextUsage) return;
+        // Claude's combined input count includes cache reads and writes for the current window.
+        const usedTokens = payload.context_window?.total_input_tokens;
+        const windowTokens = readPositiveTokens(payload.context_window?.context_window_size);
+        if (typeof usedTokens !== 'number' || !Number.isSafeInteger(usedTokens) || usedTokens < 0 || windowTokens === null) return;
+        const modelId = readString(payload.model?.id) ?? lastObservedModelId;
+        const contextKey = `${modelId ?? ''}|${usedTokens}|${windowTokens}`;
+        if (lastContextKey === contextKey) return;
+        lastContextKey = contextKey;
+        params.onContextUsage({
+            v: 1,
+            modelId,
+            usedTokens,
+            windowTokens,
+            totalProcessedTokens: null,
+            baselineTokens: null,
+            isAutoCompactEnabled: null,
+            categories: null,
+            observedAtMs: Date.now(),
+            source: 'provider_live',
+        });
     };
 
     const maybeLogRuntimeCanary = (payload: ClaudeStatuslinePayload): void => {
@@ -146,6 +171,7 @@ export function createClaudeStatuslineApplier(params: Readonly<{
     };
 
     return {
+        readRuntimeTruth,
         async apply(payload) {
             if (!matchesSession(params.readIdentity(), payload)) {
                 params.logger.debug('[ClaudeStatusline] ignoring statusline payload from foreign/stale Claude session', {
@@ -154,17 +180,23 @@ export function createClaudeStatuslineApplier(params: Readonly<{
                 });
                 return;
             }
-            await maybeAdoptModelAndWindow({
+            params.onQuotaEvidence?.(payload);
+            if (readString(payload.model?.id)) hasStatuslineModel = true;
+            maybePublishContext(payload);
+            maybeAdoptModelAndWindow({
                 modelId: payload.model?.id ?? null,
                 displayName: payload.model?.display_name ?? null,
                 contextWindowTokens: payload.context_window?.context_window_size ?? null,
                 reasoningEffort: payload.effort?.level ?? null,
             });
-            maybeFeedRuntimeTruth(payload);
             maybeLogRuntimeCanary(payload);
         },
         async applyModelEvidence(input) {
-            await maybeAdoptModelAndWindow(input);
+            // Assistant rows identify an inference deployment (often a dated id), not
+            // the native model selection. Use them only until statusline selection
+            // arrives; verified controls still describe a real selection change.
+            if (input.source === 'assistant' && hasStatuslineModel) return;
+            maybeAdoptModelAndWindow(input);
         },
     };
 }

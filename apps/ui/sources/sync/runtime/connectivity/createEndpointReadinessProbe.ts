@@ -1,14 +1,18 @@
 import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { Platform } from 'react-native';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sanitizeEndpointErrorMessage } from './sanitizeEndpointErrorMessage';
-import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import { isRuntimeActive, waitForRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 import { acquireServerReachabilitySupervisor, subscribeServerReachabilityState } from './serverReachabilitySupervisorPool';
 
 /** Probe-local browser refusal detail, independent of the message shown to people. */
 export type EndpointReadinessProbeResult = ReadinessProbeResult & Readonly<{
-    blockedBy?: 'mixed_content';
+    blockedBy?: 'inactive' | 'mixed_content';
 }>;
+
+type EndpointReadinessProbePurpose = 'home_address_connection' | 'home_carrier_admission';
 
 function normalizeAbsoluteHttpBaseUrl(raw: string): string | null {
     const value = String(raw ?? '').trim();
@@ -30,7 +34,7 @@ function normalizeAbsoluteHttpBaseUrl(raw: string): string | null {
     }
 }
 
-function isWebMixedContentBlocked(baseUrl: string): boolean {
+export function isWebMixedContentBlocked(baseUrl: string): boolean {
     if (Platform.OS !== 'web') return false;
     let endpointProtocol: string | null = null;
     try {
@@ -57,13 +61,18 @@ export function readEndpointReadinessResultFromState(state: ManagedConnectionSta
             ...detail,
         };
     }
-    return { status: 'server_unreachable', ...detail };
+    return { status: 'server_unreachable', ...detail, ...(state.failure ? { failure: state.failure } : {}) };
 }
 
-export function readEndpointReadinessBlockedResult(endpoint: string): EndpointReadinessProbeResult | null {
+export function readEndpointReadinessBlockedResult(
+    endpoint: string,
+    purpose?: EndpointReadinessProbePurpose,
+): EndpointReadinessProbeResult | null {
     const backgroundRetryAfterMs = 60_000;
-    if (!isRuntimeActive()) {
-        return { status: 'retry_later', retryAfterMs: backgroundRetryAfterMs, errorMessage: 'Runtime is inactive' };
+    // A desktop app window can acquire its Home before native reveals the window.
+    const canVerifyHiddenCarrier = purpose === 'home_carrier_admission' && isDesktopHost();
+    if (!canVerifyHiddenCarrier && !isRuntimeActive()) {
+        return { status: 'retry_later', retryAfterMs: backgroundRetryAfterMs, blockedBy: 'inactive', errorMessage: 'Runtime is inactive' };
     }
     const normalized = normalizeAbsoluteHttpBaseUrl(endpoint);
     if (!normalized) return { status: 'server_unreachable', errorMessage: 'Invalid endpoint URL' };
@@ -82,6 +91,8 @@ export function createEndpointReadinessProbe(params: Readonly<{
     endpoint: string;
     token: string | null | (() => string | null) | (() => Promise<string | null>);
     signal?: AbortSignal;
+    purpose?: EndpointReadinessProbePurpose;
+    onAdmitted?: () => void;
 }>): () => Promise<EndpointReadinessProbeResult> {
     const endpoint = normalizeAbsoluteHttpBaseUrl(params.endpoint);
     const resolveToken = async (): Promise<string | null> => {
@@ -96,10 +107,18 @@ export function createEndpointReadinessProbe(params: Readonly<{
     };
 
     return async () => {
-        const blocked = readEndpointReadinessBlockedResult(params.endpoint);
+        let blocked = readEndpointReadinessBlockedResult(params.endpoint, params.purpose);
+        // Keep an explicit Home connection pending until it can observe readiness.
+        while (params.purpose === 'home_address_connection' && blocked?.blockedBy === 'inactive') {
+            await waitForRuntimeActive(params.signal);
+            throwIfAborted(params.signal);
+            blocked = readEndpointReadinessBlockedResult(params.endpoint, params.purpose);
+        }
         if (blocked) return blocked;
         // The guard above establishes an absolute HTTP endpoint.
         if (!endpoint) throw new Error('Invalid endpoint URL');
+        throwIfAborted(params.signal);
+        params.onAdmitted?.();
         return await new Promise<EndpointReadinessProbeResult>((resolve, reject) => {
             let settled = false;
             let unsubscribe = () => {};
@@ -126,7 +145,9 @@ export function createEndpointReadinessProbe(params: Readonly<{
                 if (settled) return;
                 // The Home pool owns the network probe. This caller observes its
                 // verdict and releases only its own demand, including on abort.
-                const leasePromise = acquireServerReachabilitySupervisor({ serverUrl: endpoint, token, signal: params.signal });
+                // An endpoint probe names its exact address: it is the transport.
+                const leasePromise = acquireServerReachabilitySupervisor({ serverUrl: endpoint, token, runtimeOrigin: endpoint,
+                    signal: params.signal });
                 release = () => {
                     void leasePromise.then((lease) => lease.release()).catch(() => {});
                 };

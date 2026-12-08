@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import {
   buildSessionModelRoutingHint,
+  observeSessionModelRoutingHintSelections,
   sessionModelRoutingHintPoolKey,
   type SessionModelRoutingHintTarget,
 } from './sessionModelRoutingHintModel';
@@ -90,6 +91,29 @@ describe('Routing hint in the agent/model picker', () => {
   });
   const selections = new Map([[sessionModelRoutingHintPoolKey(pool), ready]]);
 
+  it('publishes the pools ready together once and leaves the outstanding pool loading', async () => {
+    const targets = Array.from({ length: 13 }, (_, index) => ({ ...pool, groupId: `pool-${index}` }));
+    const keys = targets.map(sessionModelRoutingHintPoolKey);
+    const answer = { ok: true, result: ready } as const;
+    const slow = Promise.withResolvers<typeof answer>();
+    const publications: Array<ReturnType<typeof buildSessionModelRoutingHint>> = [];
+    observeSessionModelRoutingHintSelections(
+      keys.map((key, index) => [key, index === 12 ? slow.promise : Promise.resolve(answer)] as const),
+      () => true,
+      (selections) => publications.push(buildSessionModelRoutingHint({ enabled: true, targets, selections })),
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length)).toEqual([12]);
+    expect(publications[0]?.pools[12]?.state).toBe('loading');
+
+    slow.resolve(answer);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(publications.map((hint) => hint?.pools.filter(({ state }) => state === 'ready').length)).toEqual([12, 13]);
+  });
+
   it('says nothing when the setting is off, whatever the selector knows', () => {
     expect(
       buildSessionModelRoutingHint({
@@ -138,18 +162,45 @@ describe('Routing hint in the agent/model picker', () => {
     ]);
   });
 
-  it('keeps an unanswered selector read as unknown rather than guessing an order', () => {
+  it.each([
+    ['pending', undefined, 'loading'],
+    ['failed', 'failed' as const, 'failed'],
+    ['owner unavailable', ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      status: 'unavailable', code: 'connected_account_daemon_owner_unavailable',
+    }), 'failed'],
+    ['runtime unavailable', ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      status: 'unavailable', code: 'connected_account_daemon_runtime_unavailable',
+    }), 'failed'],
+    ['invalid response', ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      status: 'unavailable', code: 'connected_account_daemon_response_invalid',
+    }), 'failed'],
+    ['unsupported read', ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      status: 'unavailable', code: 'unsupported',
+    }), 'failed'],
+  ] as const)('keeps a %s selector read distinct without guessing an order', (_kind, response, state) => {
     const hint = buildSessionModelRoutingHint({
       enabled: true,
       targets: [pool],
-      selections: new Map([
-        [sessionModelRoutingHintPoolKey(pool), 'failed' as const],
-      ]),
+      selections: response ? new Map([[sessionModelRoutingHintPoolKey(pool), response]]) : new Map(),
     });
     expect(hint!.pools[0]).toMatchObject({
-      state: 'unavailable',
+      state,
       selected: null,
       next: [],
     });
+  });
+
+  it('preserves an answered pool with no eligible account as a settled selector result', () => {
+    if (!('selection' in ready)) throw new Error('Expected selector evidence');
+    const response = ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      ...ready,
+      selection: { ...ready.selection, selected: null, reason: 'no_eligible_members',
+        decisionTrace: { ...ready.selection.decisionTrace, activeProfileId: null,
+          reason: 'no_eligible_members', selectionBasis: 'no_eligible_members', sticky: false,
+          orderedEligibleCandidates: [], candidates: [] } },
+    });
+    expect(buildSessionModelRoutingHint({ enabled: true, targets: [pool],
+      selections: new Map([[sessionModelRoutingHintPoolKey(pool), response]]),
+    })!.pools[0]).toMatchObject({ state: 'ready', selected: null, next: [] });
   });
 });

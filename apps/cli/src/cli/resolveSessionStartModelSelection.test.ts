@@ -1,9 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 
 import { resolveSessionStartModelSelection } from './resolveSessionStartModelSelection';
 
 describe('resolveSessionStartModelSelection', () => {
+  it('retains the qualified Agent identity for a managed Provider binding', () => {
+    const identity = { pluginId: 'qa.row120610.agent', localId: 'agent' };
+    const selection = SessionModelSelectionSchema.parse({
+      v: 2,
+      updatedAt: 30,
+      ref: {
+        source: 'account_provider_connection',
+        agentTargetKey: 'agent:qa.row120610.agent/agent',
+        providerConnectionId: 'pc_gateway',
+        modelId: 'row10-dummy-tool',
+      },
+    });
+
+    expect(resolveSessionStartModelSelection({
+      backendTarget: { kind: 'agent', identity },
+      canonicalSelection: selection,
+    })).toEqual(selection);
+    expect(() => resolveSessionStartModelSelection({
+      backendTarget: { kind: 'agent', identity: { ...identity, localId: 'different-agent' } },
+      canonicalSelection: selection,
+    })).toThrowError(expect.objectContaining({ code: 'model_selection_agent_target_mismatch' }));
+  });
+
   it.each(['qa-a-acp-alpha', 'qa-c-exact-args'])('retains the admitted Custom ACP definition %s at model ingress', (definitionId) => {
     const target = {
       kind: 'agent' as const,
@@ -25,6 +49,14 @@ describe('resolveSessionStartModelSelection', () => {
       backendTarget: { ...target, definitionId: 'another-definition' },
       canonicalSelection: selection,
     })).toThrowError(expect.objectContaining({ code: 'model_selection_agent_target_mismatch' }));
+  });
+
+  it('retains a typed Team source and its exact revision before native runtime admission', () => {
+    const selection = { v: 2 as const, updatedAt: 12, ref: { source: 'team_resource' as const,
+      agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', resourceId: 'resource',
+      teamId: 'team', expectedResourceRevision: 7, deliveryMode: 'brokered' as const } };
+    expect(resolveSessionStartModelSelection({ backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      canonicalSelection: selection, legacyModelId: 'ignored-native' })).toEqual(selection);
   });
 
   it('binds separate model and provider-connection flags into one structured selection', () => {

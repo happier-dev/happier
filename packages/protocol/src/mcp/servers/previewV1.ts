@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import { McpDetectedProviderV1Schema } from './daemonRpcV1.js';
 import type { ResolveSessionCapabilitiesV1Result, ResolvedMcpServerV1 } from '../../reach/resolveSessionCapabilitiesV1.js';
@@ -8,7 +8,7 @@ import type { CapabilitySelectionReasonV1 } from '../../reach/sessionCapabilityS
 import type { ReachPlaceV1 } from '../../reach/reachPlaceV1.js';
 import type { McpServersSettingsV1, McpServerCatalogEntryV1 } from './settingsV1.js';
 import { inferMcpServerAuthModeV1 } from './authModeV1.js';
-import { McpServerCatalogEntryTransportV1Schema } from './settingsV1.js';
+import { McpServerCatalogEntryTransportV1Schema, McpToolLoadingV1Schema, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { SessionMcpSelectionV1Schema, type SessionMcpSelectionV1 } from './sessionSelectionV1.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { SpawnCapabilitiesPreviewSuccessV1Schema } from '../../actions/specs/sessionCapabilities.js';
@@ -42,9 +42,17 @@ export function projectManagedMcpSelectionV1(result: ResolveSessionCapabilitiesV
   const selection = SessionMcpSelectionV1Schema.parse(input.selection ?? {});
   const itemsByName: Record<string, ManagedMcpProjectionItemV1> = {};
   const selectedServersByName: Record<string, ResolvedMcpServerV1> = {};
+  const rulesByServerId = new Map<string, McpServersSettingsV1['bindings'][number][]>();
+  for (const rule of input.settings.bindings) {
+    if (rule.agentId !== undefined && rule.agentId !== input.context.agentId) continue;
+    const serverId = rule.serverId;
+    const existing = rulesByServerId.get(serverId);
+    if (existing) existing.push(rule);
+    else rulesByServerId.set(serverId, [rule]);
+  }
   for (const item of result.mcp.items) {
     const name = input.wireNamesByServerId?.[item.id] ?? item.name;
-    const rules = input.settings.bindings.filter(rule => rule.serverId === item.id && (rule.agentId === undefined || rule.agentId === input.context.agentId));
+    const rules = rulesByServerId.get(item.id) ?? [];
     const portable = isReachPortableV1(rules);
     const binding = rules.find(rule => rule.id === item.decidedBy?.ruleId);
     itemsByName[name] = { serverId: item.id, name, ...(item.title ? { title: item.title } : {}), transport: item.effectiveConfig.transport,
@@ -64,6 +72,7 @@ export function projectManagedMcpPreviewEntriesV1(selection: ManagedMcpSelection
     ...(item.title ? { title: item.title } : {}), transport: item.transport, authMode: inferMcpServerAuthModeV1(item.effectiveConfig),
     selected: item.selected, selectable: item.selectable, availability: item.availability, sourceKind: 'managed' as const,
     scopeKind: item.bindingTargetKind === 'project' ? 'allMachines' as const : item.bindingTargetKind ?? (item.portability === 'portable' ? 'allMachines' as const : 'machine' as const),
+    loading: resolveMcpToolLoadingV1(item.effectiveConfig.tools),
     reasonCode: item.reasonCode, portability: item.portability, defaultSelected: item.defaultSelected,
   })).sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -150,6 +159,7 @@ export const ManagedMcpPreviewEntryV1Schema = lazyZodSchema(() => z.extend(McpPr
   reasonCode: ManagedSessionMcpReasonCodeV1Schema,
   portability: ManagedSessionMcpPortabilityV1Schema,
   defaultSelected: z.boolean(),
+  loading: z.optional(McpToolLoadingV1Schema),
 }));
 export type ManagedMcpPreviewEntryV1 = z.infer<typeof ManagedMcpPreviewEntryV1Schema>;
 

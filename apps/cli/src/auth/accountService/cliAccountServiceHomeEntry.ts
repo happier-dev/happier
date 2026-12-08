@@ -8,6 +8,9 @@
 
 import { enrollmentPollingBackoffMs } from '@happier-dev/cli-common/homeEnrollment';
 import type { AccountServiceDirectoryAdoptionTarget } from '@happier-dev/cli-common/accountService';
+import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
+import type { CliAccountServiceRecoveryKey } from './cliAccountServiceAuth';
+import type { CliAccountServiceRestrictedCredential as SessionCliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
 
 export type CliAccountServiceRequestedMethod =
   | Readonly<{ kind: 'key'; action?: 'login' | 'provision'; mode?: 'keyed' }>
@@ -28,9 +31,7 @@ export type CliAccountServiceTarget = Readonly<{
   serverIdentityId: string;
 }>;
 
-export type CliAccountServiceRestrictedCredential = Readonly<{
-  token: string;
-}>;
+export type CliAccountServiceRestrictedCredential = SessionCliAccountServiceRestrictedCredential;
 
 export type CliAccountServiceHomeEntryOutcome =
   | Readonly<{
@@ -120,7 +121,7 @@ export type CliAccountServiceHomeEntryPorts = Readonly<{
   authenticateExactMethod(input: Readonly<{
     service: CliAccountServiceSelection;
     method: CliAccountServiceRequestedMethod;
-    key?: Uint8Array;
+    key?: CliAccountServiceRecoveryKey;
     signal?: AbortSignal;
     timeoutMs?: number;
   }>): Promise<CliAccountServiceAuthenticationOutcome>;
@@ -175,7 +176,7 @@ export type CliAccountServiceHomeEntryInput = CliAccountServiceHomeEntryInputBas
   | Readonly<{
       existingAuthentication?: never;
       method: CliAccountServiceRequestedMethod;
-      key?: Uint8Array;
+      key?: CliAccountServiceRecoveryKey;
     }>
 );
 
@@ -226,7 +227,8 @@ async function finalizeHomeEntered(
   let continued: Awaited<ReturnType<CliAccountServiceHomeEntryPorts['continueMachineAndService']>>;
   try {
     continued = await ports.continueMachineAndService(home);
-  } catch {
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return committedEnterFailure(home);
   }
   if (continued.kind !== 'continued') {

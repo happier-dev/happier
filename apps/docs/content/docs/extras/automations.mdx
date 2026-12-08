@@ -1,21 +1,31 @@
 ---
-title: Automations
+title: Workflows
 description: Run one reusable recipe from automatic triggers, a connected conversation, or an explicit Run now action.
 ---
 
 Some work is worth doing on a timer rather than when you remember it: a nightly
 dependency check, a Monday-morning triage pass, a recurring prompt against a
-repository you watch. Automations run that work on your machines without you
+repository you watch. Workflows run that work on your machines without you
 opening the app.
 
 <Callout type="warn">
   The Workflow instructions below describe current 0.3 development source,
   not certified stable or preview availability. Use matching development
-  components. In that source, **Automations** has graduated: its preference
+  components. In that source, the **Workflows** preference has graduated: it
   defaults on and does not require **Experiments**. The server still needs the
-  `automations` and dependent `workflows` feature gates; a missing or disabled
-  server gate keeps execution unavailable.
+  single `workflows` feature gate; a missing or disabled canonical server bit
+  keeps execution unavailable. Released `automations` configuration names are
+  compatibility aliases, not a second switch.
 </Callout>
+
+A current client hides Workflows when connected to a 0.2 Home: that Home's
+released `automations` bit does not advertise the `/v3` API required by the 0.3
+Workflow surfaces. Use a matching 0.3 development Home for this guide.
+
+**Workflow** is the UI name for reusable work, replacing **Automation**. A
+trigger is a setting on a Workflow that chooses when it starts, rather than a
+separate kind of work. Existing API and configuration names can still contain
+`automation` for compatibility.
 
 Open **Workflows** from the app's navigation. This is the one destination for
 definitions, their triggers, built-ins, and Runs. Choose **New workflow**, write
@@ -23,27 +33,83 @@ its first prompt, select where it runs, and save explicitly. **Run now** opens
 the run composer to review the inputs and target before starting. **Run settings**
 in this destination controls capacity and retention.
 
-Existing schedule automations created by released 0.2 clients remain readable.
-Current 0.3 development source converts them to Workflows through the canonical
+In 0.3 development, you can place a saved Workflow in a Section from its row
+menu. Section and Project placement are private to you, including for shared
+Workflows. In **Runs**, use search, filters or Spaces to narrow the history.
+
+Before **Start**, the Run composer identifies the selected shared Machine and
+who owns it. Check that disclosure before sending your work and sign-in there.
+
+In unreleased 0.3 development, you can also choose a Machine shared with you
+with **Can use** access for a Workflow or schedule. The review explains that
+your full Happier sign-in is stored on that Machine: for a direct Run, while it
+runs; for a schedule, while its trigger exists. Disabling or deleting the trigger
+retires the sign-in after admitted Runs finish. People with terminal or Agent
+access there may use it to access your Account; read the
+[Machine-sharing disclosure](/accounts/session-sharing) before continuing.
+
+Choose your own Connected Account credentials for the Agent. The Machine owner's
+profile and native login are refused with a typed message; select a profile in
+your own Account and update the Workflow's Connected Account selection. Machine
+access does not give its owner server access to your private Runs or give you
+access to theirs. Revocation refuses the next Run or scheduled occurrence while
+admitted Runs can finish. If the Machine loses your saved sign-in context, the
+typed refusal asks you to re-save the schedule on that Machine, or start a direct
+Run again.
+
+If you own the shared Machine, open its Machine page and find **Other people’s
+Runs**. You can choose **Stop** and confirm for an active Run started there by a
+guest or Team member. The starter can see that you stopped it.
+
+In current development source, saving an unchanged workflow writes nothing and
+keeps its saved revision. **Discard changes** on a saved workflow restores its
+saved version immediately, with **Undo** available; it does not ask for another
+confirmation. Discarding a new, unsaved workflow still asks before losing it.
+Your own in-flow confirmation supplies the approval for that operation; an
+explicit **Ask first** preference still applies.
+
+In unreleased 0.3 development source, the editor's **Settings** opens on desktop
+and phone. Remembering your personal project target is best effort: if that
+memory is unavailable or cannot be written, it does not block Save or its
+trigger changes.
+
+In unreleased 0.3 source, a step's Agent/model control opens the shared model
+picker. Its heading is **Model**, without a separate **Effective** row. For
+Agents that expose Thinking, larger or long-labelled choice sets use a select;
+short sets can use segments. The choices come from the selected Agent and model.
+
+Existing scheduled recipes created by released 0.2 clients remain readable.
+Current 0.3 development source converts them to saved-step Workflows through the canonical
 trigger reader, with the retained encrypted case requiring your review below.
 Current clients use the V3 Automation transport; this data compatibility does
 not require a V2 route.
 
-In current 0.3 development source, an older encrypted Automation attached to an
+In current 0.3 development source, an older encrypted Workflow attached to an
 encrypted Session on a now-plain Account pauses as **Needs your review** in
 Workflows. Open its trigger to review it on a device that still has the old
 encryption key. Opening does not save or run it. **Save** stores the reviewed
 workflow without end-to-end encryption and resumes its enabled triggers; the
 Session itself stays end-to-end encrypted. If the key is unavailable or review
-fails, the Automation stays paused.
+fails, the Workflow stays paused.
 
 In current 0.3 development source, an Agent can also request this conversion
 through the existing Workflow trigger Action, including from MCP or the CLI.
 The request presents the reviewed Workflow and project for your approval.
 Conversion runs only after you approve that exact request; **Always allow**
-cannot bypass this confirmation. A denied request leaves the Automation
+cannot bypass this confirmation. A denied request leaves the Workflow
 unchanged. If the reviewed revision has changed, review it again before
 requesting conversion. Automatic recovery does not confirm conversion for you.
+
+### Run a workflow once from a session
+
+In unreleased 0.3 development, ask an Agent with Happier Workflow Actions to
+prepare a one-off Run. Describe the steps, where they should run, and where you
+want to review the result.
+
+The Agent uses an inline definition with `workflow.run.start`. The operation
+creates a Run in history without saving a reusable Workflow or enabling a trigger.
+Review the proposed steps and target when prompted, then follow the Run for
+results and approvals. Ask for a saved Workflow if you plan to use it again.
 
 ### Create or edit with an Agent
 
@@ -68,11 +134,61 @@ status, output preview, and elapsed interval from creation to last update,
 including admission and waiting. This is not execution-only time. Open the step's
 details to review the full retained result or respond when the run needs you.
 
+In current 0.3 development source, a finished Run's producing step shows its
+final output. A Session started without a launch profile can be reused by a
+Workflow that also selects no profile; a different named profile still needs
+correction.
+
+If **Start** is refused, open **Technical details** beside the failure for its
+**Failure code** and, when supplied, **Cause**. If an Agent step cannot start,
+an unavailable Connected Account profile can report
+`connected_service_auth_group_authority_active_profile_missing`: choose a profile
+in your own Account and update the Workflow before a new Run. A missing
+credential requires reconnecting your own Connected Account.
+After Machine access is revoked, choose another Machine or ask its owner to
+restore access; a new Start can report `target_unavailable`. Revocation also
+refuses the next Machine read. Your own private Run history remains yours.
+
 **Start from an example** includes recipes to notify you when an agent waits,
 send a daily summary into a selected session, create a worktree and install
 dependencies there, or run tests after a selected session's turns. Review the
 editable commands, session, and trigger before saving; choosing a template
 alone does not start work.
+
+The 0.3 development examples also cover failed GitHub pull request checks, a
+review when a pull request opens, a weekly dependency check, and investigating
+new Sentry issues. Selecting one opens a workflow draft. For GitHub and Sentry,
+choose a source in the Event setup. For the weekly check, choose a project and
+turn on the schedule when ready.
+
+Two maintenance starters are also available in 0.3 development source.
+**Daily self-repair** looks for your failed Workflow Runs and files follow-up
+Tasks through the normal Action approval flow. Choose a project and add a daily
+schedule to run it automatically. **Repo hygiene sweep** uses the repository-wide
+Hunt workflow. Choose a repository, reviewers, and checks before starting it.
+
+**Work a labelled queue** starts from the native Task label event and matches the
+exact label `agent-ok`. Choose a Home in Event setup, a project, a base branch,
+and a reviewer. Enable the Workflow when you are ready for it to claim matching
+Tasks, subject to your Action approval settings. Each Run uses a new worktree
+and reviews the committed fix before pushing the branch and opening a pull request.
+
+**Fix an incident** takes a Task ID, its owning Account ID, and the linked Sentry
+issue ID. Choose a project, base branch, review engine, and Session transcript.
+The draft investigates the Task, reviews the investigation and transcript, then
+fixes the issue in a new worktree and opens a pull request. The Task handoff
+records the Sentry issue ID alongside the pull request.
+
+After either workflow opens a pull request, the Run links it to the Task and
+leaves the Task **Ready for review**. The Run releases the claim if work finishes
+without a pull request. If you stop the Run or the work Session becomes
+unavailable before handoff, check the claim in Tasks. Use the linked work
+Session to [watch the pull request](#watch-a-linked-pull-request) with a separate Workflow.
+
+Sentry and PostHog issue workflows list the sources connected to your Account.
+If the Source list is empty, open **PRs & Issues → Connect** and add a source.
+To start an agent automatically when an issue opens, choose **Start an investigation**
+and select a configured Action for that source.
 
 Between ordered steps, **Run when** chooses **Success** (the default), **Failure**,
 or **Always**, relative to the preceding step in that sequence. You set it in the
@@ -81,6 +197,61 @@ the default ("If it fails", "Either way"). A failure handler
 does not erase the failed step. Cancellation, an uncertain outcome, or a step
 waiting for your input is not a definitive failure and does not start a handler.
 
+## Run a collaboration pattern (development source)
+
+In current 0.3 development source, **Run…** in a Session or Discussion composer
+opens the same Workflow picker and typed inputs. Choose Fresh opinions,
+Answer + review, Debate, Plan with a panel, Parallel implementations, Review & converge, or an accessible
+saved or plugin Workflow. Review the question, participants, roles and target
+before starting. Browsing choices does not create a participant Session.
+
+**Parallel implementations** starts with three editable branches. Choose a model
+for each: each Agent implements the same request in a new worktree from the
+project's original committed revision. Uncommitted source changes stay in the
+source checkout. Duplicate the Workflow to add or remove branches and their
+participant inputs. The first model then compares the candidate diffs in a
+read-only step and recommends a result, which waits for your review. Open each
+candidate in the existing SCM review controls to choose and apply the winner.
+Keeping or removing the other worktrees is your choice; the starter never
+deletes them automatically.
+
+A participant can be an existing Session or a model choice. Existing Sessions
+keep their selected Agent and model; model choices use the ordinary Session
+startup path and may require an invitation approval. Discussion references
+remain scoped to their Home and Discussion, and access is checked before their
+content is read or a result is posted. A supplied context boundary does not
+erase an existing native Agent conversation's earlier history.
+
+The inline Run band opens the exact Run. Available Pause, Resume and Stop
+controls use its normal control Actions; a requested stop is not yet a settled
+stop. Accepted answers appear independently, with their source attribution.
+Answer + review attaches the review to the exact answer. Failed or stopped
+work remains distinguishable from an answer or an explicit pass.
+
+After Fresh opinions, Debate or Panel ends, **Another round** starts a new Run
+with the same participants and authorized previous-round context. It leaves
+the earlier results intact. If a start response is lost, the client reconciles
+that same Run rather than starting another one.
+
+### Save an exchange as a pattern
+
+Use **Save as pattern** on a finished exchange or select the messages to capture
+from its Discussion. Review each selected message's role, dependency,
+instruction and per-run inputs. Unlinked or ambiguous messages need an explicit
+choice before opening the editor; unrelated messages are not copied.
+
+**Open editor** creates an editable, unsaved ordinary Workflow. Review and Save
+it, then choose it from either composer with a new question or participant
+choices. Capture alone does not save, share or start work. Cancel and failed
+capture retain the review state so you can repair it. Existing Session
+**Make this repeatable** remains an editable, unsent authoring request.
+
+Plugin authors contribute these definitions through the existing Workflow
+contribution and use the same typed Actions for start, controls, capture and
+save. The [SDK and Action API](/extending/sdk#workflow-actions-development-source)
+describes that public boundary. These are development-source contracts;
+loaded-runtime and whole-page validation are separate from source availability.
+
 ## Roles for this run
 
 In 0.3 development, a workflow whose steps select roles offers **Roles for
@@ -88,17 +259,25 @@ this run** in its Run now composer. Change the Agent/model or whether the
 role runs in a session or background run, then review before starting.
 **Use your role** removes the run-local choice. A test or rehearsal is a real
 execution, not a simulation. The accepted run freezes the resolved choices;
-later Account or workflow edits do not rewrite them.
+later Account or workflow edits do not rewrite them. A saved Workflow's
+default Role lives at `defaults.roleId`. The start review shows the Role
+by name and keeps the Roles control visible for changes to this Run.
 
 `workflow.run.start` accepts these choices as `roleOverrides`; the shared
 role resolver applies them above workflow pins, session choices and Account
 defaults, per field. Read [Roles](/agents/roles#roles-for-this-run) for precedence,
 repeat behavior and effort-picker limits. Other workflow tasks use
-`workflow.definition.*`, `workflow.trigger.*`, `session.trigger.*` and
+`workflow.definition.*`, `workflow.trigger.*` and
 `workflow.run.*` through the same Actions front door. See the
 [host Action reference](/plugins/api/host-actions) for their exact schemas,
 approval requirements and surfaces. A successful start is admission of a
 run; observe that run before claiming its work completed.
+
+Cancel a queued or started Run through its normal cancel control. UI, CLI,
+MCP and Agent callers all use `workflow.run.cancel`. Cancelling keeps the Run's
+record, and you can start another Run from the recipe. It asks for approval
+only when the Action policy says **Ask first**; there is no additional destructive
+confirmation. A started Run may show cancellation requested while its work stops.
 
 ## One recipe, several ways to start it
 
@@ -108,22 +287,27 @@ that saved Workflow or contains an inline prompt or Action. A referenced
 Workflow is read when the daemon claims the occurrence, so saving a change
 changes what future claims execute. An admitted Run keeps its frozen definition.
 It can start a new Session, continue an existing Session, or run detached work,
-depending on the authored target.
+depending on the authored target. A detached **Background run** step runs
+outside the Session transcript and keeps its result on the Workflow Run.
 
-For Workflow-backed Automations in current 0.3 development source,
+For Workflows backed by saved definitions in current 0.3 development source,
 **Runs in: existing session** writes into
 that conversation rather than starting another Agent. These writes do not use
-machine start capacity, whether the Automation belongs to the Account or is
+machine start capacity, whether the Workflow belongs to the Account or is
 attached to a Session. Session-attached triggers keep their Session scope.
 Run queries can select the destination Session separately from the Session that
-started the Run; both kinds of Automation use that same destination relation.
+started the Run; both kinds of Workflow use that same destination relation.
 
 ### See scheduled work in a Session
 
-In current 0.3 development source, the Session's **Work** tab shows its habits
-under **Triggers**: the schedule, next occurrence, last known Run status,
+In unreleased 0.3 development source, open the Session's **Info** page and its
+**Habits** section for the schedule, next occurrence, last known Run status,
 **History**, **Run now**, and the on/off switch. History uses the same Run rows
 as Workflows. Run now is separate from resuming the automatic schedule.
+
+In current development source, **Last run** means the latest Run that actually
+started, whatever its outcome. A Run cancelled or skipped before starting does
+not replace it. Those unstarted Runs remain visible in history.
 
 **Writes here** lists active Runs by their accepted destination, even when
 another Session started them, alongside enabled schedules targeting this
@@ -154,54 +338,182 @@ earlier Agent step's whole text result; other authored conditions are kept. It
 cannot be turned on for a literal message, a JSON result, or a result that is not
 reachable from that Action.
 
-The same Automation can own no automatic triggers, one trigger, or several.
+The same Workflow can own no automatic triggers, one trigger, or several.
 Every enabled trigger is independent: if any one of them fires, the recipe
 runs. There is no ordering or requirement that several triggers fire together.
 An admitted Run keeps the recipe and assignments resolved for it; later edits
 do not rewrite that Run.
 
-An enabled Automation must keep at least one enabled machine assignment — a
+An enabled Workflow must keep at least one enabled machine assignment — a
 Run freezes the assignments it was admitted with, so a Run with no machine
 could never start. You can save a paused draft with no assignments and assign
 machines before enabling it; removing or disabling the last enabled assignment
-of a running Automation is refused until you pause it first.
+of a running Workflow is refused until you pause it first. If someone saved
+a newer trigger revision while you were editing, reopen the trigger and
+review that revision before saving again. An Agent editing a saved Workflow
+can only make changes within its own permission ceiling. A requested increase
+beyond that ceiling is refused and leaves the saved recipe intact.
+
+### Schedule a service job from an Environment
+
+In unreleased 0.3 development source, open an Environment's **Triggers** section
+and choose **Run a job on a schedule**. Select a current service that supports
+commands, enter the command arguments, choose the schedule, and save. Opening
+setup runs no command and starts no Agent. The saved job uses the ordinary
+Workflow trigger and Action approval path; changing its command or target does
+not inherit approval for the previous exact operation.
+
+For a repository Environment with a linked runtime target, the same section
+offers **Deploy on push or merge**. Configure the repository event and optional
+branch filter, then save. The default is **Automatic** for a non-production
+Environment and **Ask** for Production; you can choose either explicitly for
+that trigger. Each admitted event supplies its exact commit. Later edits to the
+fixed deployment destination need their own approval rather than borrowing the
+previous trigger's consent.
 
 ## What can trigger one
 
-A timer is only one of three automatic sources that can start an Automation.
+A timer is one automatic source that can start a Workflow.
 
 | Trigger | What starts the run |
 | --- | --- |
-| **Schedule** | A cron expression or an interval. |
+| **Schedule** | A one-time date and time, a cron expression, or an interval. |
 | **Plugin event** | Something a plugin observed — a new issue, a push, a review request. |
 | **Session turn finished** | Completion of the exact active parent turn selected while authoring. |
 
-**Run now is an operation, not a trigger.** An Automation with no automatic
+**Run now is an operation, not a trigger.** A Workflow with no automatic
 triggers can still run when you choose **Run now**, invoke it from the CLI, or
 admit an authorized bound conversation.
 
+In unreleased 0.3 development source, selecting a Run lifecycle fact in
+**Events** and choosing **Automate this…** preselects that Run and the observed
+lifecycle condition in a new Workflow draft. Opening the draft does not save a
+trigger or replay the observed event. Machine presence facts do not yet offer
+this shortcut.
+
+### Before and after Actions (development work in progress)
+
+Unreleased 0.3 development work adds Workflow triggers around effectful Happier
+Actions. For example, a commit can start a review Workflow after the commit
+settles. A trigger can cover an Action kind or one selected subject. Read-only
+Actions do not run these checks. A plugin Action whose input chooses between a
+preview and a write is checked only for its write operation.
+
+Before checks can wait for a Workflow or start a notification without waiting
+for its result. A passing check lets the original Action continue. With
+`ask`, you can choose to continue if the check fails or ends without a verdict.
+A stopped check or one Happier cannot confirm has ended keeps the Action blocked.
+The Action's normal approval still applies. When you start an Action, one card
+covers its matching shared Before and After triggers that need your consent.
+These Workflows run in your Account on your Machine. An After trigger you
+allow runs only if the eventual outcome matches its **Only when** condition.
+Skipping a shared check applies to that invocation, and changes to reviewed
+steps require consent again.
+
+An Action that runs on a Machine you pick, such as opening a terminal, runs
+its checks on that Machine, whether you start it from the app, Voice, the CLI
+or an Agent.
+
+When an Account Action has no execution Machine, its before and after checks
+show a Skip explaining that the Workflow needs a Machine. The Account Action
+continues. A Machine configured on the Workflow does not replace the missing
+execution Machine for that Action.
+
+These Workflows can use safe Action event values, such as the original request
+identifier and the Action that ran. After values also describe its terminal
+outcome. A Workflow triggered by several Action kinds receives the actual
+invoked Action's identity. Only referenced scalar values are retained in the
+private Run snapshot; raw Action inputs, outputs and exception text are not
+available as event values. Before and after values stay separate, and Run now
+has no Action event values.
+
+These paths are still being integrated and tested in development source; they
+are not certified stable or preview availability. They cover Actions invoked
+through Happier, not arbitrary shell commands or direct service requests.
+For an Action that returns a background operation, “after” follows its terminal
+event rather than the initial accepted receipt.
+The link remains one trigger. Use **Only when** on its `outcome` value to select
+only failures, successes, cancellations, or unknown outcomes. A failure filter
+does not create another trigger or change the Action's own result.
+
+In 0.3 development source, plugins can also declare their own subjects, such as
+a ticket, for Event and Action triggers. A selected plugin subject applies only
+to your own occurrences, even when its Workflow is shared. Equal resource ids
+from different plugins or Homes remain separate. Plugin authors can use the
+[subject-kind contribution](/plugins/api/actions-tools-commands#plugin-subject-identities-03-development-source)
+to supply these identities and their resource list.
+
+In unreleased 0.3 development, a deployment-managed Database subject identifies
+one logical database by its Environment, linked target and database name. A
+linked target can contain several databases, so the deployment read keeps their
+subjects separately. For Action triggers, selecting one scopes the trigger to
+your own Actions; sharing the Environment does not establish a shared Database
+grant.
+
 ### Schedule
 
-A schedule is either an interval — every *n* minutes — or a cron expression,
-with presets for the common cases (**Every hour**, **Daily midnight**). Cron
-schedules run against a timezone you set, so a "daily at midnight" automation
+A schedule can run once at a date and time, repeat at an interval — every *n*
+minutes — or use a cron expression, with presets for the common cases
+(**Every hour**, **Daily midnight**). Cron
+schedules run against a timezone you set, so a "daily at midnight" workflow
 means midnight where you are rather than wherever the machine thinks it is.
+
+In unreleased 0.3 development source, a one-time schedule saves one absolute
+instant. Choose a date and time, or enter a relative delay such as **in 20 min**;
+the delay is resolved when you confirm the trigger. Save the Workflow to keep
+the schedule. You can edit or cancel it before it is due.
+After its occurrence, the schedule shows **Done** and stays available with its
+Run history. If its target Machine is offline when it is due, History records
+the occurrence as **Missed** with that reason. Reconnecting the Machine does
+not run that missed occurrence later; schedule another time or use **Run now**.
+If processing was delayed and later reconnects have erased the Machine's
+presence at the scheduled time, the occurrence is also marked **Missed**, with
+a reason explaining that the due-time presence is unavailable.
 
 ### Plugin events
 
-This is the one that makes automations more than a scheduler. A plugin declares
-events it can observe, and an automation binds to one — so a GitHub repository
+This is the one that makes workflows more than a scheduler. A plugin declares
+events it can observe, and a workflow binds to one — so a GitHub repository
 event can start a session on your machine without you or a timer involved.
 
-The GitHub plugin exposes semantic events for a repository push, an issue being
-opened, a pull request being opened, and a pull request being merged. Polling
-and webhook delivery normalize into those same event identities, so changing
-the observation transport does not change what the Automation means.
+The GitHub plugin exposes events for repository pushes, opened issues, and pull
+request activity. In unreleased 0.3 development source, **GitHub issue labeled**
+also fires when a label is added to an issue. Both repository polling and
+webhook delivery use the same event definitions.
+
+In unreleased 0.3 development source, Linear can start a Workflow when an
+issue is assigned to the configured user or a comment contains the configured
+mention phrase (default `@happier`). Select a team and Linear account, then
+allow the actor IDs whose assignments or comments may start work. The comment
+trigger includes the issue identifier, title, URL, team, actor, and comment body.
+
+Issue and pull request payloads include `labels` and `assignees` when GitHub
+supplies them. These arrays contain label names and GitHub logins. To match
+an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
+specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
+and match `/label` to `agent-ok`.
 
 In current 0.3 development source, choose **Plugin event** under a trigger's
 **When**, then **Set up event**. Search by the event's name or exact event ID;
 each result shows both. The plugin's current setup form collects the source,
 and you can then adjust its filter and maximum observation age before saving.
+
+The unreleased 0.3 Machine services catalog includes **Backup failed**,
+**Backup succeeded**, and **Machine pressure changed**. Backup events select
+an Environment on a Machine and describe a run's settled outcome. Pressure
+events follow that Machine's existing enabled memory, CPU and disk alert rules,
+including recovery. These sources observe live daemon transitions: keep the
+watcher running to receive them. Their checkpointed observer does not replay
+transitions missed while stopped, and it does not detect missing backup runs.
+
+The unreleased 0.3 Machine offline/online path uses the server's native presence
+transition to select matching Event kinds and Machine subjects. The trigger
+owner's connected client evaluates the private filter before a Run is admitted,
+using Account keys for encrypted Accounts. Plaintext Accounts require no Account
+keys, and the server never opens encrypted filters. This path is still being
+integrated and tested. It has no separate daemon presence observer, and the
+latest retained offline/online pair cannot recover overwritten transitions or
+guarantee delivery while that client is absent.
 
 An existing Run detail with readable event evidence also offers **Create a
 trigger from this event**. This preselects the event, not its private source
@@ -231,10 +543,45 @@ operationally:
   when the provider permits it; if that session cannot be resumed, the trigger
   reports a history gap instead of pretending the missed interval was observed.
 
+#### Database sampling events in 0.3 development source
+
+When Workflows offers **When this database is sampled** for the selected
+database, choose the database and its statistics scope before saving the
+trigger. The trigger waits for an admitted statistics read to finish on that
+source. To check delivery, refresh that scope in Insights and look in the
+Workflow's Run history for the matching trigger. Access to the selected
+database and a running Database Workbench plugin are required to produce an
+observation.
+
+Enabling the trigger does not schedule reads or start database capture.
+For periodic samples, configure a separate schedule that runs the database's
+statistics read Action. Replaying the same observation does not start another
+Run.
+
 #### Setting up durable push
 
-Pick **Webhook** when the composer offers the choice, then configure the source
-as usual. Happier creates the endpoint for you and shows two values:
+For Linear, create a webhook in Linear for Issue and Comment events using the
+endpoint URL and signing secret shown by Happier during Event setup. Happier
+verifies each delivery and the configured actor allow list before admitting it.
+
+For **Deploy on push or merge**, Happier can register a repository webhook
+when GitHub can reach the Home over HTTPS. The selected GitHub Connected Account
+needs permission to write Webhooks on that repository. Reconnect it with that
+permission if setup asks you to. **Waiting for verified delivery** means the
+hook is registered and Happier is waiting for a signed delivery. **Webhook**
+means Happier has verified a delivery. If the Home has no public HTTPS
+address, Happier refuses to save the push trigger. Make the Home reachable
+from GitHub, deploy manually, or ask an agent to deploy.
+
+When a Home advertises a public HTTPS address but GitHub refuses webhook
+registration, Happier reports the refusal in the Save result.
+
+When you remove the last trigger using a managed webhook, Happier tries to
+delete the GitHub hook and retires its Home route. If GitHub removal fails,
+delete the leftover hook in the repository's Webhooks settings.
+
+When the composer offers manual setup, Happier creates the endpoint for you
+and shows two values:
 
 - a **payload URL** on your Happier server, and
 - a **secret**, shown once and never again.
@@ -243,14 +590,74 @@ Nothing arrives until you add that webhook at the source yourself. In GitHub,
 open the repository or organization settings, select **Webhooks**, then choose
 **Add webhook**. Paste the payload URL, paste the secret into **Secret**, set the content type to
 `application/json`, and choose the events you want. Happier verifies every
-delivery against that secret and drops anything that does not match, so a
-mistyped secret looks like silence rather than an error.
+delivery against that secret. A mistyped secret rejects the delivery; check
+GitHub's delivery response when nothing appears in Happier.
 
-Happier does not create the webhook for you and does not need a GitHub App: a
-plain repository or organization webhook is the whole setup. If you lose the
-secret, rotate the endpoint credential from its webhook settings rather than
-creating a second automation — a new secret means editing the same GitHub
-webhook again.
+#### Verify delivery, then verify the Run
+
+Save and enable the Workflow trigger before generating an event you expect to
+start a Run. Keep its selected Machine and GitHub plugin available. The steps
+below describe the current 0.3 development path; webhook ingress also requires
+the server's `plugins.webhooks` feature and its `plugins` dependency.
+
+1. In GitHub, open the configured webhook's **Recent deliveries**. Inspect the
+   initial `ping`, or choose a recent delivery's GUID and **Redeliver**. These
+   controls and permissions are described in
+   [GitHub's redelivery instructions](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks).
+   An empty `202 Accepted` response means Happier verified and durably accepted
+   the delivery, not that a Workflow started.
+2. Return to the event setup form and choose **Recheck webhook**. This reads the
+   existing endpoint readiness. You can also open **Settings → Plugins → Plugin
+   webhooks**, in the Plugins developer links, and find the endpoint by its id
+   and source. Its status includes readiness, the exact Machine/plugin target,
+   and queue counts. `providerConfirmationRequired` means no delivery signed
+   with the current secret has been committed yet; `ready` confirms that
+   delivery and a currently available binding. `routeUnavailable` or
+   `targetUnavailable` needs endpoint or target recovery, rather than repeated
+   GitHub setup. Readiness alone does not prove a matching event or a Run.
+3. Generate a fresh event of the kind the saved trigger observes. For example,
+   open an issue in the configured repository for an issue-opened trigger, with
+   **Issues** selected in GitHub's webhook events. GitHub's `ping` checks the
+   delivery path but does not start that Workflow. A delivery for another event
+   kind or repository, or one excluded by the trigger's filter or maximum
+   observation age, also need not start a Run.
+4. Open the Workflow's Run history and the resulting Run. Inspect its cause,
+   trigger identity, source, event reference, and occurrence key. Where private
+   event evidence is readable, compare its source, event time, and payload
+   (for example, the issue number) with the GitHub delivery. The occurrence key
+   is an opaque digest, not GitHub's delivery GUID; keep the
+   `X-GitHub-Delivery` GUID in GitHub's delivery details for provider-side
+   troubleshooting. Follow the
+   linked Workflow Run or Session to inspect execution and results; admission
+   is separate from successful execution.
+
+Where the Run retains readable event evidence, **Test this trigger** checks a
+draft against that observation without starting another Run. It does not send
+a provider test. Redelivering an already admitted occurrence should not create
+a second Run for the same trigger; use a fresh matching event when checking
+first execution.
+
+If GitHub shows a failed response, correct its URL or secret and request
+redelivery there. If delivery was accepted but processing fails, use **Plugin
+webhooks** to inspect queue counts and dead-letter metadata. **Replay delivery**
+retries a retained dead letter after you address its failure; it cannot recover
+a request Happier never committed. Delivery bodies are not shown on that screen.
+
+#### Recover a lost signing secret
+
+The original secret cannot be read again. In **Settings → Plugins → Plugin
+webhooks**, find the same endpoint and choose **Rotate signing credential**.
+Save the new secret from **Save the new signing secret** before closing the
+message, then replace **Secret** on the existing GitHub webhook and save it.
+Keep its payload URL and the Workflow unchanged.
+
+Rotation clears provider confirmation. Send a fresh matching GitHub event or
+request redelivery, then recheck until the endpoint reports `ready` under the
+new secret. **Finish credential rotation** stops accepting the previous secret;
+use it after confirming the provider uses the replacement. If the new one-time
+disclosure is lost too, rotate again rather than creating another Workflow.
+
+#### When missed events matter
 
 Two limits matter before you rely on webhook delivery. Happier holds a
 delivery durably only after it has verified and committed it, so a delivery
@@ -259,6 +666,17 @@ never resends on its own; a redelivery happens only when you request one for
 that specific delivery, to the same URL. And when completeness matters more
 than latency, checkpointed pull is the transport that records a cursor as it
 goes and reports a history gap when a missed range is no longer available.
+Choose **Poll for changes** in the event setup form for checkpointed pull and
+keep its selected watcher Machine available. Its saved checkpoint supports
+catch-up after an outage while GitHub still retains the missed history; a
+history gap needs explicit recovery. Switching transports is not proof that
+earlier missed webhook deliveries have been recovered. Verify the resulting
+Run/event evidence for the occurrences you need.
+
+In 0.3 development source, you can ask an agent to start a new baseline for
+the affected GitHub trigger on its watcher Machine. The Action asks for
+approval by default. After approval, the watcher records the current head
+from GitHub and continues from there. Events in the skipped interval stay skipped.
 
 An event trigger can also carry a **filter**, and a maximum observation age —
 past which an event is considered too old to act on rather than triggering a
@@ -277,10 +695,10 @@ one or more of those events, then choose how long the trigger remains active:
 - **Current turn only** binds to the exact active parent turn and can run once.
 - **First matching event** waits for the first selected event in that Session.
 - **Next matches** runs for the number of matching occurrences you choose.
-- **Every matching event** keeps running while the trigger and Automation are
+- **Every matching event** keeps running while the trigger and Workflow are
   enabled.
 
-From a Session, open **Triggers** in its Work tab to attach a scoped trigger.
+From a Session, open **Habits** on its Info page to attach a scoped trigger.
 The **When this turn finishes…** shortcut preselects the active turn. If that
 turn changes before you save a current-turn trigger, the editor asks you to
 use the new current turn instead.
@@ -303,7 +721,7 @@ offline does not move matching into a client-side watcher.
   as skipped. Review Workflows can opt into skipping an unchanged worktree, but
   only when the previous successful Run's final review panel certified the same
   fingerprint. Missing certification always runs the review. Deleting the
-  Session retires its scoped Automations without removing retained Run history.
+  Session retires its scoped Workflows without removing retained Run history.
 
   Session-start attachment is not yet complete.
   Keep going attachment is refused when the opened Agent already owns native
@@ -312,15 +730,18 @@ offline does not move matching into a client-side watcher.
   is not established by the current source.
 </Callout>
 
-In current development source, the Session's Triggers section offers PR comments
+In current development source, the Session's Habits section offers PR comments
 and CI failures. Choose a pull request from the Session repository; a single
 existing link is preselected. Attaching either kind records that Session↔PR link.
 Opening or reusing a pull request through Happier also records the link when the
-operation has an origin Session. Removing a trigger retains the link but stops
-that trigger's conversation ingress.
+operation has an origin Session. Disabling a PR trigger also disables its
+scoped Channels bindings, including explicit attachments. Removing a trigger
+or its set stops conversation ingress for bindings that Save created
+automatically. Both operations preserve the Session's PR link. Explicit
+attachments for a removed trigger can be managed from Channels.
 
 If the Session's pull request links cannot be read, ordinary scoped triggers
-remain available. The Triggers section shows a separate link-read warning with
+remain available. The Habits section shows a separate link-read warning with
 a retry action; a failed read is not treated as an empty list of links.
 
 PR comments admit only repository writers. CI observations require the selected
@@ -333,35 +754,66 @@ For plugin authors using 0.3 development builds, the separate
 `@happier/runtime/turn-start`, `@happier/runtime/turn-complete`,
 `@happier/runtime/turn-failed`, and `@happier/runtime/turn-cancelled` Host Event
 hooks are daemon-local, in-memory, best-effort notifications. They are not
-replayed and do not create Automation Runs. Durable lifecycle triggers are
+replayed and do not create Workflow Runs. Durable lifecycle triggers are
 admitted from persisted Session settlement and minimal pending-request
 identity instead.
 
 ### Conversation bindings
 
-A channel can bind a conversation to an existing automation. A message admitted
+A channel can bind a conversation to an existing workflow. A message admitted
 through that binding starts a Run with an immutable conversation cause. The
 binding is an invocation path, not another automatic trigger row.
 
 ### Active and paused
 
-Each Automation is **Active** or **Paused**, and each automatic trigger can also
-be enabled independently. Pausing the Automation keeps its recipe and every
+Each Workflow is **Active** or **Paused**, and each automatic trigger can also
+be enabled independently. Pausing the Workflow keeps its recipe and every
 trigger but prevents all automatic admission. Disabling one trigger leaves its
 siblings active.
+
+## Find your Workflows and Runs (development source)
+
+The Workflows page lists your Workflows as a **Table** or as **Cards**. The
+sidebar beside it and the phone page list them as rows. **Runs** lists every Run
+you started, grouped by date, project or Workflow.
+
+Each list has one **View** menu:
+
+- **Group by** sorts the list into groups: Source or Project for Workflows;
+  Date, Project or Workflow for Runs.
+- **Columns** (the Table) chooses which columns show. A column a plugin adds can
+  be turned on here.
+- **Lines** (rows) sets how much each row says: 1 line is the name; 2 lines add
+  the trigger (a Workflow) or the subject (a Run); 3 lines add a third line with
+  the details you turn on.
+- **Row details** (rows and Cards) turns those details on or off: for a
+  Workflow, its icons, trigger, steps, last run, next run and last eight runs;
+  for a Run, who started it and how long it took. Details a plugin adds appear in
+  the same list. A Workflow's next run reads as a time, as "Runs when it
+  happens" when it starts on an event, or as "No next run" when it is off or
+  its schedule has none left.
+
+On a phone, View opens as a sheet with the same choices, and **Filter** at the
+top. The full examples picker has a search field and groups the examples by how
+they start: when you press Run now, on a schedule, or when something happens.
 
 ## Running one now
 
 For a Workflow, **Run now** starts the reviewed definition directly, without
-waiting for a trigger. Retained 0.2 Automations also support an explicit manual
+waiting for a trigger. Retained 0.2 Workflows also support an explicit manual
 Run through the CLI below.
 
-It does not create a durable Manual trigger and does not require the Automation
+It does not create a durable Manual trigger and does not require the Workflow
 to have any automatic trigger rows.
 
 It queues rather than executing synchronously: the assigned daemon picks it up
 when it is available. If the machine is asleep, the run waits rather than
 failing.
+
+In 0.3 development, an occurrence that no Machine has claimed stays queued.
+Open it to see why it is waiting. To end the wait, choose **Stop** in the Run
+list or **Cancel** in the occurrence details. If the Run is waiting for capacity,
+its status reads **Waits for a free start slot on** followed by the Machine name.
 
 From a terminal:
 
@@ -370,10 +822,10 @@ happier automation list [--cursor <opaque>] [--json]
 happier automation run <automation-id> [--idempotency-key <key>] [--json]
 ```
 
-Use `automation list` to find the stable Automation ID accepted by `run`.
+Use `automation list` to find the retained workflow's stable `automationId` accepted by `run`.
 Human output includes each ID, name, and active or paused state. `--json`
 returns the structured definition-list page, including its continuation cursor
-when more Automations are available. To continue, pass that cursor back without
+when more Workflows are available. To continue, pass that cursor back without
 changing it:
 
 ```bash
@@ -381,13 +833,38 @@ happier automation list --cursor <opaque>
 ```
 
 Pass `--idempotency-key` when the caller might retry — a repeated key will not
-run the automation twice.
+run the workflow twice.
+
+### Watch a linked pull request
+
+In 0.3 development source, use `watch-pr` when a Session has one linked pull
+request. Choose a saved Workflow that can use that Session and pick
+`ciFailed` for failed checks or `prComment` for a pull request comment.
+
+```bash
+happier automation watch-pr --session <session-id> --workflow <workflow-ref> \
+  --on ciFailed --once --by 2027-01-15T12:00:00Z
+```
+
+Set `--by` to your deadline in ISO 8601 format with a timezone. The Workflow
+starts on the first matching event or at the deadline, whichever comes first.
+Add `--json` for a structured result.
 
 ## Structured workflows (development source)
 
+Saved Workflows appear by name in Search and in **Settings → Keyboard shortcuts**
+in unreleased 0.3 development source. Assign a shortcut to run one from the current
+Session. Required inputs use their declared defaults, including the invoking
+Session; if more information is needed, the existing start preparation opens.
+Complete inputs start the Run immediately, with ordinary approvals and paid-run
+confirmation still applied. A review saved through **Advanced → Save as workflow**
+keeps its detached review behavior and takes the current Session as its source.
+Deleted recipes leave configured shortcuts available for repair and never fall
+back to another recipe.
+
 A Workflow is a JSON-compatible program that can be started directly, referenced
 by a trigger, or authored inline in a trigger. A direct Run has its own Account-scoped identity and does
-not create a hidden Session or Automation. An Automation Run also keeps its
+not create a hidden Session or saved Workflow. A triggered Run also keeps its
 immutable trigger cause. Editing or deleting a saved definition does not rewrite
 an admitted Run. A managed Run is executable from its frozen snapshot; observed
 Agent activity is read-only history and cannot be run, edited, or saved without
@@ -400,11 +877,35 @@ Definitions have four leaf kinds:
   Each step can run in a Session or as a background run.
 - **Action** invokes one declared host or plugin Action with typed input bindings.
   An Action that declares execution-run completion waits for those Runs and uses
-  its terminal result.
+  its terminal result. Plugin Actions available to Agents can run as steps
+  when placed on a Machine or an Account.
 - **Run a workflow** executes another definition as an inline nested frame in
   the same Run. Its inputs and child definition are frozen at admission.
 - **Wait for you** waits for a human response without starting an Agent. If it
   declares a result contract, the response must satisfy it.
+
+A **Wait for you** step can offer named choices, mark a choice as requiring a
+reason, and link to resources for the decision. Open the request from Inbox,
+the Run, or its Session. In the Run's **Needs you** section, use the kind chips
+to find the request. The completed step keeps the answer, its reason, and who
+answered when those details are available.
+
+**Withdraw request** closes just that wait without supplying an answer. Other
+lanes can keep running. A step that requires the withdrawn answer fails with
+a missing input, so declare the reference optional if that step can proceed
+without an answer.
+
+A step that acts on a Session uses the permissions of whoever started the Run.
+The Action keeps its usual approval rules, with no additional approval for
+running it from a Workflow.
+
+In current 0.3 development source, an Action's text field can also hold workflow
+values inside its words, such as `https://example.com/builds?branch=` followed by
+an input, or a sentence that names an earlier step's result. Values are filled in
+when the step runs: as plain text by default, percent-encoded in a field declared
+as a URL, and written as JSON in a field that takes JSON (an object, list, number
+or yes/no), whose whole text must then read as JSON. Saving checks every value in
+the text against what that step can reach, like a prompt's values.
 
 In current 0.3 development source, **Call a webhook** and **Run a command** are
 presets of the same Action leaf, also available through Action discovery and MCP.
@@ -418,8 +919,11 @@ Activity notifications retain their public-destination HTTPS requirement.
 
 A command runs on the Run's Machine in the step workspace, with the Machine's
 normal user permissions. Write shell syntax as literal text and pass dynamic
-values through the `env` field; reference those variables using your shell's
-syntax. Input or event values cannot become command text. The result retains
+values through `stdin` as JSON or through the `env` field; reference environment
+variables using your shell's syntax. The command receives the complete JSON value
+on standard input, followed by end-of-input. A trigger's safe event payload can
+bind to `stdin` and to declared `HAPPIER_*` environment fields. Input or event
+values cannot become command text. The result retains
 `exitCode`, `stdout`, and `stderr`, including output from a failed command.
 Stopping the Run retains any definitive command response already returned.
 These are trusted-user operations, not a sandbox, and add no default step
@@ -456,7 +960,7 @@ Session reads the latest committed Run state and result as worker context, not
 as a new user message. A finished Run does not stay unfinished while waiting for
 the Session to consume its result.
 
-A scoped Automation also uses its bound Session as the Workflow origin. In
+A scoped Workflow also uses its bound Session as the Workflow origin. In
 development source, returning results to that Session is opt-in on the trigger;
 keeping an origin for steps or context does not enable result return by itself.
 
@@ -494,11 +998,19 @@ The development CLI projects the canonical Actions directly:
 
 ```bash
 hdev workflow validate --definition-json @workflow.json --json
-hdev workflow run start --run-id <uuid> --source-json '{"kind":"inline","definition":{...}}' --machine-id <machine-id> --json
+hdev workflow run start --run-id <uuid> --source-json '{"kind":"inline","definition":{...}}' --machine-id <machine-id> --project-directory /path/to/project --json
 hdev workflow run get --run-id <uuid> --json
 hdev workflow run wait --run-id <uuid> --timeout-seconds 60 --json
 hdev workflow run invocations list --run-id <uuid> --cursor <opaque> --json
 ```
+
+Workflow commands use the same target routing as `hdev actions invoke`: select
+an exact Home with `--server-id`, the machine with `--machine-id`, and its project
+with `--project-directory`.
+Add `--workspace-ref-id` when binding an exact workspace reference; it requires
+both selectors. These options route the Action and are separate from its input.
+For `workflow run list` and `workflow events list`, use `--action-machine-id`
+to filter the returned rows independently of the execution machine.
 
 Keep the caller-generated `runId` when admission is uncertain. Repeating it with
 the same normalized request rejoins the Run; changing the definition, inputs,
@@ -516,12 +1028,37 @@ Pause prevents later work from being admitted while accepted work settles.
 Cancel records durable intent but is not a receipt that an offline process
 stopped. Recovery may reattach an owner-supported execution or require an
 explicit same-conversation or fresh-agent continuation; ambiguous effects are
-never silently replayed.
+never silently replayed. If contact is lost while starting, Happier looks up
+that exact Run and can retry admission with the same reviewed request. If it
+still cannot confirm the outcome, **Try again** rejoins the same request.
+**Run workflow again** explicitly starts a new Run.
+
+In unreleased 0.3 development source, an interrupted invocation's offered
+fresh-agent retry can use its frozen original input. It does not rebuild that
+input from later Workflow edits or conversation history. On daemon startup,
+recovery also finishes a cancelled Run's remaining cleanup once child work and
+required result publication have settled, without restarting completed work.
 
 Saved definitions use Account Artifacts and whole-document revision checks. JSON
 import/export preserves portable authored content only. Local file handles, raw
 credentials, checkpoints, and provider resume state are not portable definition
-data. YAML is not supported.
+data.
+
+In unreleased 0.3 development source, Workflows can also read YAML documents
+from an addressed checkout's `.happier/workflows/` directory. Choose the
+checkout in the Library to view its definitions. A fresh Run from that catalog
+asks you to review new or changed file content. Approval applies to the version
+shown in the review and remembers that version for future starts from the same
+Project. This also applies when you approve a Start requested by an Agent or
+MCP client. If an Agent or MCP client edits the file, the new version still
+requires a separate Start review. The Library can copy an existing definition
+to that directory while keeping the original Library entry.
+
+While you edit one of those files, **Compare with file** in the editor's menu
+reads the file as it is on disk now and lists what your unsaved changes would
+change, step by step, the same way the save status compares a draft. In the
+YAML view it compares the raw text instead. Nothing is saved or merged by
+comparing.
 
 ### Review and manual Pause
 
@@ -532,6 +1069,17 @@ value; **Generate result and continue** asks the existing Agent conversation for
 a new result and continues automatically when it is valid. A failed generation
 keeps the previous reviewable value available. A Wait-for-you step accepts a
 human response and cannot generate one.
+
+If an Agent publishes a newer result while you are editing, **Keep my edits**
+acknowledges that publication while preserving your draft. In unreleased 0.3
+development source, **Use this result** then accepts your draft as a human
+answer. Another publication warns you again before acceptance; **Use newer**
+replaces your draft with the newer result instead.
+
+In unreleased 0.3 source, a human-accepted answer shows **Answered by** using
+the authorized People profile for that Home. Your own answer reads **Answered by you**;
+an unavailable profile stays anonymous. An Agent result is not attributed to
+the person who started the Run.
 
 Independent work can continue while a step awaits review. When only human holds
 remain, the Run reads **Waiting for your review** and releases its worker slot;
@@ -548,7 +1096,8 @@ its holds.
 ### Team visibility
 
 Share a Workflow definition through its access controls. Recipients keep their
-own triggers and run on their own machines. A personal definition share lets
+own triggers and choose Machines they own or, in unreleased 0.3 development,
+have **Can use** access to. A personal definition share lets
 the recipient use the Workflow but does not expose the owner's Runs.
 
 A Run from a Team-shared Workflow freezes its visible Team when admitted. When
@@ -561,20 +1110,40 @@ review holds; view-only recipients cannot. Human answers record who answered.
 E2EE content still requires the recipient's key envelope: a visible row with
 unavailable keys stays locked.
 
+In unreleased 0.3 development source, teammates can open a Team-visible
+trigger's **History** from its schedule row. It includes only Runs visible to
+that Team; the owner's private Runs stay excluded.
+
 ## Built-in workflows (development source)
 
 Open the **Built-in** section of Workflows. Session-bound recipes offer
 **Choose a session…**; the others offer **Run now**, with workspace and inputs
 reviewed in the run composer. Built-in definitions are read-only; copy one into
-an unsaved draft when you want to change its recipe.
+an unsaved draft when you want to change its recipe. The **Examples** picker
+also opens editable starters, such as Ask once and Morning digest. Review and
+save the draft to keep it. Choosing an example does not start a Run.
 
 ### Keep going until done
+
+In unreleased 0.3 source, Agents without native goal controls use a
+Happier-owned goal. Goal controls also work for retained Sessions when their
+Machine is reachable and supports Happier's goal controls.
 
 Choose a Session and set its goal through the Goal control. Where the opened
 Agent supports native goal continuation, the control uses that; otherwise it
 attaches Keep going. A new Keep going attachment is refused when the Agent
 already owns native goal continuation; an existing conflict is shown rather
 than presenting a second continuation control.
+
+Keep going also checks whether the selected Agent can enforce read-only access
+for its Judge and optional Second opinion. A proven refusal prevents arming.
+If the check is unavailable, such as on a stopped Session, you can still arm it.
+If the Agent cannot enforce the policy when the Run starts, the Run shows the
+reason. You can use Keep going with an Agent that supports the read-only policy.
+
+In unreleased 0.3 source, Claude's native Goal updates publish into the same
+Session Goal state through its native owner. They do not need a Keep going
+attachment.
 
 After a matching turn ends, a read-only Judge checks the goal and the latest
 turn. It continues the Session, then checks again, until the goal is done, the
@@ -597,29 +1166,26 @@ step; an already running turn is not interrupted.
 
 ### Review & converge
 
-Choose a Session, open its Triggers section, and attach this recipe to a matching
-turn-end event. Select the review engines. A panel reviews the changes in
-parallel, then a read-only convergence check reads the persisted review comments
-and each engine's outcome. Missing or failed coverage cannot count as convergence.
+In the unreleased 0.3 development version, choose the **Session to review**.
+When opened from a Session, the start review offers that Session by default.
+A new Review runs its authored steps once. Choose reviewers and instructions
+for each Review or verification step.
+Executable reviewers can use engines, existing Sessions or models; people receive
+separate required or optional review requests.
 
-**Verify and fix** is the default mode. Later rounds first ask the Session to
-verify and fix the previous findings, then run a new panel. The prefilled,
-editable cap is **3 rounds**: at most three panels and two verify turns.
-**Verify only** uses one panel and asks the Session to verify remaining findings
-without fixing them. The default focus is “Review the changes made in this
-session.”
+Verification checks findings without changing the code and saves its decisions
+and evidence on the review comments. The result shows persisted findings,
+execution coverage and outstanding human requests. An empty successful review
+remains distinct from a failed or incomplete reviewer. Required human requests
+remain visible without holding the Workflow open.
 
-The optional Judge is off by default. When enabled, it rules on disputed findings;
-its verdicts must be written to the canonical review comments before the
-convergence check reads them. Pending user input delays the next Session verify
-turn under the same admission ordering as Keep going.
+Choose **Fix** explicitly to send accepted findings to a Session for one
+verification-and-fix pass. It does not automatically run another review. Start
+another round when you want fresh review coverage over the current changes.
 
-If the round cap is reached without convergence, **Review didn't converge**
-sends **Notify me** and completes the Run. It does not hold for review or create
-an Inbox item just because it exhausted its rounds. An unchanged-worktree skip
-is allowed only when the final successful panel certified that exact fingerprint;
-without certification it reviews again. A firing during an active Run leaves
-at most one pending occurrence.
+Existing saved and accepted Workflows keep their authored behavior, including
+older automatic verify/fix loops, Judge steps and round limits. Updating the
+starter does not rewrite those saved graphs.
 
 ### Plan with a panel
 
@@ -694,32 +1260,48 @@ Resolve those issues before saving, exporting, or running it. YAML is not suppor
 
 ## Concurrency and run history
 
-Each machine runs up to four automation Runs at once by default. Change that
+Each machine runs up to four workflow Runs at once by default. Change that
 Account setting in Workflows' **Run settings** when the machine should take
 more or less work concurrently.
 
 Completed Run history is retained for 30 days by default. Turn on **Keep run
 history forever** in the same settings screen to retain it indefinitely, unless
-the self-hosted server operator has configured a shorter Automation retention
-policy. This setting controls the server-owned history lifecycle; it is not a
-second client-side cache.
+the self-hosted server operator has configured a shorter Workflow retention
+policy. In unreleased 0.3 development source, removing an Automation or trigger
+preserves past Runs under the same retention policy, including **Keep run history
+forever**. History needed by an active Run or Workflow turn remains retained until
+that work settles. This setting controls the server-owned history lifecycle;
+it is not a second client-side cache.
 
-Retained Automation detail screens also offer **Clear run history** in their
+Retained Workflow detail screens also offer **Clear run history** in their
 header menu. It removes only server-eligible terminal history for that
-Automation, not active work.
+Workflow, not active work.
+
+In unreleased 0.3 development source, Runs recorded before the development
+history-format cut show **History not readable**: “This run was recorded by an
+earlier development build of Happier, so its history cannot be opened. Start a
+new run to continue.”
 
 Every automatic Run records the stable trigger identity and revision plus an
 immutable bounded cause. Editing or removing the current trigger therefore does
-not rewrite what historical Runs say happened.
+not rewrite what historical Runs say happened. In **Inbox**, repeated failed
+Action attempts for the same work item appear as one **Failed N×** row at
+the latest failure. Open it to see the individual attempts.
 
-Deleting or disabling an Automation stops future admission; a Run admitted
+In unreleased 0.3 development source, **History** in an Account schedule popover
+or a saved Workflow's trigger row opens History filtered to that trigger.
+Each occurrence's **Edited by** byline comes from the version accepted for that
+Run, so later edits do not change its attribution.
+
+Deleting or disabling a Workflow stops future admission; a Run admitted
 before that change keeps its frozen recipe and assignments and continues
 through the normal Run lifecycle.
 
 ## Related
 
+- [Start a Workflow from CI](/extras/workflows-ci) — run a repository definition through authenticated Actions.
 - [Starting a session](/sessions/new-session-shortcuts) — where scheduled sessions are created.
 - [Agent autonomy](/extending/agent-autonomy) — agents creating sessions themselves.
-- [Feature flags](/extras/feature-flags) — the `automations` gate and its dependent `workflows` gate.
-- [Webhook ingress](/plugins/guides/webhooks) — declaring the events an automation can bind to.
+- [Feature flags](/extras/feature-flags) — the `workflows` gate and its released compatibility alias.
+- [Webhook ingress](/plugins/guides/webhooks) — declaring the events a workflow can bind to.
 - [CLI](/apps/cli)

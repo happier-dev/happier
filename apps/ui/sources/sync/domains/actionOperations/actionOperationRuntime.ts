@@ -4,19 +4,25 @@ import type {
     ActionOperationListV1Request,
     ActionOperationListV1Response,
     ActionOperationSnapshotV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/actions/operations/v1';
 import { projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import { storage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 
 import { getActionOperation, listActionOperations } from '@/sync/ops/actionOperations';
-import { useActiveServerAccountScope, useAllMachines, useSocketStatus } from '@/sync/domains/state/storage';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
+import { useActiveServerAccountScope, useAllMachines, useIsMachineListSettled, useSocketStatus } from '@/sync/domains/state/storage';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ActionOperationObservation } from './actionOperationStore';
-import { actionOperationStore, isActionOperationTerminal, type ActionOperationStore } from './actionOperationStore';
+import { actionOperationStore, isActionOperationTerminal, type ActionOperationStore, type MachineRebootReadFacts } from './actionOperationStore';
 import { selectTerminalActionOperation, type TerminalActionOperationQuery } from './actionOperationSelectors';
 import { refreshActionOperationSnapshot } from './consumeActionOperationSnapshotPush';
 import {
@@ -29,6 +35,60 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 const terminalExitReads = new WeakMap<ActiveServerAccountScopeLifetime, Map<string, Promise<void>>>();
 
 /** Exit wakes the same daemon reader as a push, including for a Stop on another device. */
+type SharedMachineOperationRead = (params: Readonly<{ serverId: string; accountId: string; machineId: string; operationId: string;
+    waitForTerminal: true; sinceRevision: number; signal: AbortSignal }>) => Promise<import('@happier-dev/protocol/actions/operations/v1').ActionOperationGetV1Response>;
+
+/**
+ * A request on another Account's Machine gets no Account push (the host never publishes into the requester's
+ * Account). The requester holds its own read of the next revision instead: one held read per open operation it
+ * requested there, asked again after each answer until the operation is terminal. A refused or failed read ends
+ * that loop (a withdrawn grant stops at its next read); owner-Account operations keep the push untouched.
+ */
+export function followSharedMachineActionOperations(params: Readonly<{
+    scope: Readonly<{ serverId: string; accountId: string }>;
+    sharedMachineIds: ReadonlySet<string>;
+    store?: ActionOperationStore;
+    read?: SharedMachineOperationRead;
+}>): Readonly<{ dispose(): void }> {
+    const store = params.store ?? actionOperationStore;
+    const read = params.read ?? getActionOperation;
+    const controller = new AbortController();
+    const following = new Set<string>();
+    const ended = new Set<string>();
+    const follow = async (key: string) => {
+        following.add(key);
+        try {
+            for (;;) {
+                const current = store.getSnapshot().operationsByKey.get(key);
+                if (!current || controller.signal.aborted || isActionOperationTerminal(current.snapshot.state)) return;
+                const { machineId } = current.snapshot.scope;
+                const seen = current.snapshot.revision;
+                await refreshActionOperationSnapshot({ operation: current, store,
+                    shouldContinue: () => !controller.signal.aborted,
+                    readSnapshot: operationId => read({ serverId: current.serverId, accountId: params.scope.accountId, machineId,
+                        operationId, waitForTerminal: true, sinceRevision: seen, signal: controller.signal }),
+                    onSnapshot: value => actionOperationPresentationCoordinator.observe(value) });
+                const next = store.getSnapshot().operationsByKey.get(key);
+                // No newer revision means the read was refused, unavailable or not found: stop until a new request.
+                if (!next || next.snapshot.revision <= seen) { ended.add(key); return; }
+            }
+        } finally { following.delete(key); }
+    };
+    const inspect = () => {
+        if (controller.signal.aborted) return;
+        for (const [key, entry] of store.getSnapshot().operationsByKey) {
+            if (following.has(key) || ended.has(key) || isActionOperationTerminal(entry.snapshot.state)
+                || entry.snapshot.scope.accountId !== params.scope.accountId
+                || !params.sharedMachineIds.has(entry.snapshot.scope.machineId)
+                || !areServerProfileIdentifiersEquivalent(entry.serverId, params.scope.serverId)) continue;
+            void follow(key);
+        }
+    };
+    const unsubscribe = store.subscribe(inspect);
+    inspect();
+    return { dispose() { controller.abort(); unsubscribe(); } };
+}
+
 export function refreshTerminalActionOperation(query: TerminalActionOperationQuery, lifetime: ActiveServerAccountScopeLifetime): Promise<void> {
     if (!lifetime.isCurrent() || lifetime.scope.accountId !== query.accountId || lifetime.scope.serverId !== query.serverId) return Promise.resolve();
     const operation = selectTerminalActionOperation(actionOperationStore.getSnapshot(), query);
@@ -74,6 +134,7 @@ type ListActionOperations = (params: Readonly<{
     accountId: string;
     requireCurrentDomainFacts: () => boolean;
     request?: ActionOperationListV1Request;
+    signal?: AbortSignal;
 }>) => Promise<ActionOperationListV1Response>;
 
 function runtimeScopeKey(scope: ActionOperationMachineRuntimeScope): string {
@@ -89,12 +150,45 @@ function belongsToScope(
         && operation.snapshot.scope.machineId === scope.machineId;
 }
 
+function readMachineRebootHost(scope: ActionOperationMachineRuntimeScope): Omit<MachineRebootReadFacts, 'services'> | null {
+    const machine = resolveServerScopedMachine(storage.getState(), scope.serverId, scope.machineId);
+    if (!machine || machine.revokedAt || machine.availability?.kind === 'locked'
+        || machine.access && machine.access.accessState !== 'ready') return null;
+    const daemonState: unknown = machine.daemonState;
+    const resources = daemonState && typeof daemonState === 'object' && 'resources' in daemonState
+        ? MachinePublishedResourceSummaryV1Schema.safeParse(daemonState.resources) : null;
+    return { installationId: machine.installationId ?? null,
+        bootedAt: resources?.success ? resources.data.host?.bootedAt ?? null : null };
+}
+
+type ReadRebootFacts = (input: ActionOperationMachineRuntimeScope & Readonly<{ signal?: AbortSignal }>) => Promise<MachineRebootReadFacts | null>;
+
+/** One finite ordinary Action read per recovery wake, never a reboot poll. */
+const readMachineRebootFacts: ReadRebootFacts = async input => {
+    const before = readMachineRebootHost(input);
+    if (!before) return null;
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const { MachineServicesListResultV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
+    const outcome = await createFrontDoorActionExecute()('machines.services.list', { serverId: input.serverId, machineId: input.machineId }, {
+        surface: 'ui', serverId: input.serverId, expectedAccountId: input.accountId, ...(input.signal ? { signal: input.signal } : {}),
+    });
+    const after = readMachineRebootHost(input);
+    if (!after || before.installationId !== after.installationId || before.bootedAt !== after.bootedAt) return null;
+    const parsed = outcome.ok ? MachineServicesListResultV1Schema.safeParse(outcome.result) : null;
+    return { ...after, services: parsed?.success && parsed.data.kind === 'snapshot' ? parsed.data.services : null };
+};
+
 export async function reconcileActionOperationsOnce(params: Readonly<{
     scope: ActionOperationMachineRuntimeScope;
+    /** A resource-scoped reader must not reconcile the controller's other receipts. */
+    managedId?: string;
     store?: ActionOperationStore;
     list?: ListActionOperations;
     shouldContinue?: () => boolean;
     requireCurrentDomainFacts?: true;
+    signal?: AbortSignal;
+    /** Genuine Machine read boundary; lifecycle, classification and retention stay in this owner. */
+    readRebootFacts?: ReadRebootFacts;
 }>): Promise<void> {
     const store = params.store ?? actionOperationStore;
     const list = params.list ?? listActionOperations;
@@ -103,7 +197,9 @@ export async function reconcileActionOperationsOnce(params: Readonly<{
     if (!serverId) return;
     const knownOperationKeys = new Set(
         [...store.getSnapshot().operationsByKey.values()]
-            .filter((operation) => belongsToScope(operation, { ...params.scope, serverId }))
+            .filter((operation) => belongsToScope(operation, { ...params.scope, serverId })
+                && (!params.managedId || operation.snapshot.domainRef?.kind === 'managedMachine'
+                    && operation.snapshot.domainRef.id === params.managedId))
             .map((operation) => actionOperationAddressKey({
                 serverId: operation.serverId,
                 operationId: operation.snapshot.operationId,
@@ -124,12 +220,14 @@ export async function reconcileActionOperationsOnce(params: Readonly<{
             accountId: params.scope.accountId,
             requireCurrentDomainFacts,
             request: cursor ? { cursor } : {},
+            ...(params.signal ? { signal: params.signal } : {}),
         });
         if (!shouldContinue()) return;
 
         const scopedSnapshots = response.items.filter((snapshot) => (
             snapshot.scope.accountId === params.scope.accountId
             && snapshot.scope.machineId === params.scope.machineId
+            && (!params.managedId || snapshot.domainRef?.kind === 'managedMachine' && snapshot.domainRef.id === params.managedId)
         ));
         listedSnapshots.push(...scopedSnapshots);
 
@@ -146,6 +244,20 @@ export async function reconcileActionOperationsOnce(params: Readonly<{
         snapshots: listedSnapshots,
         knownOperationKeys,
     });
+    // A managed-allocation query owns only that resource, not the controller's
+    // unrelated Machine reboot receipts or their service reads.
+    if (params.managedId) return;
+    const lostReboots = [...store.getSnapshot().operationsByKey.entries()].filter(([key, operation]) => (
+        store.getSnapshot().unavailableOperationKeys.has(key) && belongsToScope(operation, { ...params.scope, serverId })
+        && operation.snapshot.actionId === 'machines.reboot' && !isActionOperationTerminal(operation.snapshot.state)
+    ));
+    if (lostReboots.length === 0) return;
+    let facts: MachineRebootReadFacts | null = null;
+    try { facts = await (params.readRebootFacts ?? readMachineRebootFacts)({ ...params.scope, serverId, signal: params.signal }); }
+    catch { params.signal?.throwIfAborted(); }
+    if (!shouldContinue()) return;
+    for (const [, operation] of lostReboots) store.reobserveMachineReboot({ ...params.scope, serverId,
+        operationId: operation.snapshot.operationId, facts });
 }
 
 export type ActionOperationMachineObserver = Readonly<{
@@ -160,33 +272,60 @@ function createActionOperationMachineObserver(params: Readonly<{
 }>): ActionOperationMachineObserver {
     const store = params.store ?? actionOperationStore;
     const reconcileOnce = params.reconcileOnce ?? reconcileActionOperationsOnce;
-    let stopped = true;
-
-    const run = async (): Promise<void> => {
-        try {
-            await reconcileOnce({
-                scope: params.scope,
-                store,
-                shouldContinue: () => !stopped,
-            });
-        } catch {
-            if (stopped) return;
-            store.setMachineObservation(
-                { serverId: params.scope.serverId, machineId: params.scope.machineId },
-                'reconnecting',
-            );
-        }
-    };
+    let stop: (() => void) | null = null;
 
     return {
         start() {
-            if (!stopped) return;
-            stopped = false;
+            if (stop) return;
+            const controller = new AbortController();
+            let reading = false;
+            let recoveryPending = false;
+            const run = async (): Promise<void> => {
+                if (controller.signal.aborted) return;
+                if (reading) {
+                    recoveryPending = true;
+                    return;
+                }
+                reading = true;
+                try {
+                    await reconcileOnce({ scope: params.scope, store, signal: controller.signal,
+                        shouldContinue: () => !controller.signal.aborted });
+                } catch {
+                    if (controller.signal.aborted) return;
+                    store.setMachineObservation(
+                        { serverId: params.scope.serverId, machineId: params.scope.machineId },
+                        'reconnecting',
+                    );
+                } finally {
+                    reading = false;
+                    if (recoveryPending) {
+                        recoveryPending = false;
+                        void run();
+                    }
+                }
+            };
+            const unsubscribe = subscribeMachineRpcRecovery({ ...params.scope, expectedAccountId: params.scope.accountId }, () => {
+                void run();
+            });
+            let host = readMachineRebootHost(params.scope);
+            const releaseMachineFacts = subscribeMachineUpdates((serverId, machineIds) => {
+                if (!areServerProfileIdentifiersEquivalent(serverId, params.scope.serverId) || !machineIds.includes(params.scope.machineId)) return;
+                const next = readMachineRebootHost(params.scope);
+                if (next?.installationId === host?.installationId && next?.bootedAt === host?.bootedAt) return;
+                host = next;
+                const retained = store.getSnapshot();
+                if ([...retained.unavailableOperationKeys].some(key => {
+                    const operation = retained.operationsByKey.get(key);
+                    return operation && belongsToScope(operation, params.scope) && operation.snapshot.actionId === 'machines.reboot'
+                        && !isActionOperationTerminal(operation.snapshot.state);
+                })) void run();
+            });
+            stop = () => { controller.abort(); unsubscribe(); releaseMachineFacts(); };
             void run();
         },
         stop() {
-            if (stopped) return;
-            stopped = true;
+            stop?.();
+            stop = null;
         },
     };
 }
@@ -236,8 +375,12 @@ export function bindActionOperationRuntimeToAccountLifetime(params: Readonly<{
 
 export function ActionOperationRuntime(): null {
     const accountScope = useActiveServerAccountScope();
+    const isMachineListSettled = useIsMachineListSettled(accountScope?.serverId ?? null);
     const membership = useMachinePresenceMembership(accountScope?.serverId ?? null);
     const machineIds = useAllMachines(machines => machines.map(machine => machine.id).sort());
+    // Machines held by another Account: this Account's requests there get no push, so they hold their own read.
+    const sharedMachineIds = useAllMachines(machines => machines.flatMap(machine => machine.isShared ? [machine.id] : []).sort());
+    const sharedMachineIdsKey = sharedMachineIds.join('\u0001');
     const socket = useSocketStatus();
     const coordinator = React.useMemo(() => createActionOperationRuntimeCoordinator(), []);
     const accountLifetimeRef = React.useRef<ActiveServerAccountScopeLifetime | null>(null);
@@ -271,13 +414,20 @@ export function ActionOperationRuntime(): null {
     }, [accountId, coordinator, scopes, serverId]);
 
     React.useEffect(() => {
-        if (!accountId || !serverId) return;
+        if (!accountId || !serverId || sharedMachineIds.length === 0) return;
+        const follower = followSharedMachineActionOperations({ scope: { serverId, accountId },
+            sharedMachineIds: new Set(sharedMachineIds) });
+        return () => follower.dispose();
+    }, [accountId, serverId, sharedMachineIdsKey]);
+
+    React.useEffect(() => {
+        if (!accountId || !serverId || !isMachineListSettled) return;
         actionOperationStore.retainAccountMachines({
             accountId,
             serverId,
             machineIds: new Set(machineIds),
         });
-    }, [accountId, machineIds, serverId]);
+    }, [accountId, isMachineListSettled, machineIds, serverId]);
 
     React.useEffect(() => {
         if (!accountId || !serverId || socket.status === 'connected') return;

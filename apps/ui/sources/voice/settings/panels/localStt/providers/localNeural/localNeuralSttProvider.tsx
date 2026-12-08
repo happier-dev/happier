@@ -7,7 +7,7 @@ import { LocalNeuralSttSettings } from './LocalNeuralSttSettings';
 
 import type { LocalSttProviderSpec } from '../_types';
 
-const LocalNeuralProviderSettings: LocalSttProviderSpec['Settings'] = (props) => {
+const LocalNeuralProviderSettings: NonNullable<LocalSttProviderSpec['Settings']> = (props) => {
   const cfg = props.cfgStt as VoiceLocalSttSettings;
   return (
     <LocalNeuralSttSettings
@@ -15,16 +15,17 @@ const LocalNeuralProviderSettings: LocalSttProviderSpec['Settings'] = (props) =>
       setCfg={props.setStt as any}
       popoverBoundaryRef={props.popoverBoundaryRef}
       daemonRouteDiagnosticReason={props.daemonRouteDiagnosticReason}
+      hideLanguage={props.hideLanguage}
     />
   );
 };
 
 export const localNeuralSttProviderSpec: LocalSttProviderSpec = {
   id: 'local_neural',
-  title: t('settingsVoice.local.localNeuralStt.provider.title'),
-  subtitle: t('settingsVoice.local.localNeuralStt.provider.subtitle'),
+  get title() { return t('settingsVoice.local.localNeuralStt.provider.title'); },
+  get subtitle() { return t('settingsVoice.local.localNeuralStt.provider.subtitle'); },
   iconName: 'sparkle',
-  detail: t('settingsVoice.local.localNeuralStt.provider.detail'),
+  get detail() { return t('settingsVoice.local.localNeuralStt.provider.detail'); },
   Settings: LocalNeuralProviderSettings,
   resolvePreferredExecution: (requestedExecution) => resolveLocalNeuralExecutionPolicy({ requestedExecution }).preferredExecution,
 };

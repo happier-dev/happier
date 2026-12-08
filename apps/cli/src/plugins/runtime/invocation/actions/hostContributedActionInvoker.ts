@@ -2,11 +2,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { resolvePluginInvocationCallerExecutionOrigin } from '../services/actionCaller';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginActionHandlerNotStartedError } from '@happier-dev/plugin-sdk/host/registration';
-import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
+import { projectContributedActionFailure } from './contributedActionFailure';
 
 import type { InvokeContributedAction } from '../services/actions';
 import type {
@@ -83,12 +80,15 @@ export function createHostContributedActionInvoker(params: Readonly<{
         if (executionOrigin === null) return callerNoLongerCurrent();
         const result = await params.invokeContributedAction({
             action,
+            ...(context.operationRequestId === undefined ? {} : { requestId: context.operationRequestId }),
             ...(requiredDangerLevel ? { requiredDangerLevel } : {}),
             ...(parsedInput === undefined ? { input: undefined } : { input: parsedInput.data }),
             surface: 'plugin',
             ...(caller.originSurface ? { originSurface: caller.originSurface } : {}),
             initiatingActionCaller: caller,
             approvalContext: context,
+            ...(context.expectedContributedActionOccurrenceId === undefined ? {} : {
+                expectedContributorOccurrenceId: context.expectedContributedActionOccurrenceId }),
             ...(context.contributedActionExecutionOrigin ? {
                 captureExecutionOrigin: true as const,
                 ...(context.contributedActionExecutionOrigin.expectedExecutionOrigin === undefined ? {} : {
@@ -117,27 +117,15 @@ export function createHostContributedActionInvoker(params: Readonly<{
             ...(context.defaultSessionId ? { sessionId: context.defaultSessionId } : {}),
             signal: invocationSignal,
         });
-        if (!await isCallerCurrent()) {
-            return callerNoLongerCurrent();
-        }
-        if (executionOrigin !== undefined) {
-            const current = await resolvePluginInvocationCallerExecutionOrigin(caller, resolveCurrentOrigin, invocationSignal);
-            if (!current || !arePluginMachineExecutionOriginsEqual(executionOrigin, current)) return callerNoLongerCurrent();
-        }
+        // The caller was admitted above; its later retirement applies at its
+        // next call, never to a settlement whose effect already ran.
         if (result.status === 'executed') {
             if (result.executionOrigin) context.contributedActionExecutionOrigin?.onExecuted(result.executionOrigin);
             return { ok: true, result: result.value };
         }
-        const failure = { code: result.code, message: result.message,
+        return projectContributedActionFailure({ errorCode: result.code, error: result.message,
             ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
-            ...readPluginActionFailureAuthorPayload(result.data) };
-        const error = result.actionHandlerInvocation === 'notStarted'
-            ? createPluginActionHandlerNotStartedError(failure) : new PluginError(failure);
-        return {
-            ok: false,
-            errorCode: result.code,
-            error: result.message,
-            details: error.data,
-        };
+            ...(result.data === undefined ? {} : { data: result.data }),
+            ...(result.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: result.actionHandlerInvocation }) });
     };
 }

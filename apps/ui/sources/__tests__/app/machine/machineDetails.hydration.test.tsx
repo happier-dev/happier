@@ -8,9 +8,12 @@ import { arrangeMachineDetailsHomeForTests, initializeMachineDetailsRuntimeForTe
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { DaemonExecutionRunEntrySchema } from '@happier-dev/protocol';
+import { DaemonExecutionRunEntrySchema } from '@happier-dev/protocol/daemon/executionRuns';
+import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
+import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 const stopDialogs = vi.hoisted(() => ({ alert: vi.fn(), confirm: vi.fn(async () => true),
     alertAsync: vi.fn<typeof import('@/modal').Modal.alertAsync>() }));
@@ -26,7 +29,6 @@ const network = await initializeMachineDetailsRuntimeForTests();
 const disposeActionExecutorLoader = await installRealActionExecutorModuleLoader();
 afterAll(disposeActionExecutorLoader);
 const MachineDetailScreen = (await import('@/components/machines/page/MachinePageScreen')).MachinePageScreen;
-const { MachineSubPageScreen } = await import('@/components/machines/page/MachineSubPageScreen');
 stopDialogs.alertAsync.mockImplementation(async (title, message, buttons) => {
     stopDialogs.alert(title, message, buttons);
     buttons?.find(button => button.text === 'runs.stop.stopSession')?.onPress?.();
@@ -40,7 +42,6 @@ afterEach(async () => {
     await standardCleanup();
     await home?.dispose();
     home = undefined;
-    network.resetRequests();
     stopDialogs.alert.mockClear();
     stopDialogs.confirm.mockClear();
     routeParams.current = { id: 'machine-missing' };
@@ -119,10 +120,11 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 }
                 expect(account.accountLifetime.isCurrent()).toBe(false);
                 released.resolve();
-                // The explicit-stop hold fails before any physical Stop, so an aborted caller gets the typed
-                // "Stop control unavailable" refusal (sessionStopWithServerScope) rather than a rejection.
-                if (interruption === 'abort') expect(await stopped).toMatchObject({ ok: true,
-                    result: { success: false, stopped: false, code: 'session_stop_control_unavailable' } });
+                // The Action carries the typed cause from the superseded hold publication.
+                if (interruption === 'abort') expect(await stopped).toMatchObject({
+                    ok: false, errorCode: 'session_metadata_publication_superseded',
+                    details: { success: false, stopped: false, holdRecorded: false },
+                });
                 else expect(await stopped).toMatchObject({ success: false, reason: 'failed', errorCode: 'action_account_scope_changed' });
                 expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION
                     || request.method === 'killSession')).toEqual([]);
@@ -146,9 +148,9 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 serverUrl: `https://machine-stop-${settlement}.example.test`, machines: [machine], sessions: [session],
                 settings: { actionsSettingsV1 },
             });
-            routeParams.current = { id: machine.id, page: 'work' };
+            routeParams.current = { id: machine.id, tab: 'overview' };
             if (settlement === 'route-home') {
-                routeParams.current = { id: machine.id, serverId: home.home.id, page: 'work' };
+                routeParams.current = { id: machine.id, serverId: home.home.id, tab: 'overview' };
                 const focused = await network.addHome('https://machine-stop-focused-elsewhere.example.test', 'focused-account');
                 const { setActiveServerId, getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
                 const { resolveRoutineServerSelectionScope } = await import('@/sync/domains/server/selection/serverSelectionScope');
@@ -184,26 +186,47 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                     : {};
                 return await socketRpcCodec.encodeResponse({ mode: 'plain' }, response, decoded.callId);
             });
-            const screen = await home.render(MachineSubPageScreen);
+            const fallbackConfirmation = createDeferred<void>();
+            stopDialogs.alertAsync.mockImplementationOnce(async (title, message, buttons) => {
+                stopDialogs.alert(title, message, buttons);
+                await fallbackConfirmation.promise;
+                buttons?.find(button => button.text === 'runs.stop.stopSession')?.onPress?.();
+            });
+            const screen = await home.render(MachineDetailScreen);
             await vi.waitFor(() => expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' }).length).toBeGreaterThan(0));
             const stop = screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.onPress;
-            await act(async () => {
-                await stop();
-                await flushHookEffects({ cycles: 2, turns: 2 });
-            });
+            let stopping: Promise<void> | undefined;
+            try {
+                await act(async () => {
+                    stopping = stop();
+                    await flushHookEffects({ cycles: 2, turns: 2 });
+                });
+                await vi.waitFor(() => expect(stopDialogs.alert).toHaveBeenCalledWith(
+                    'runs.stop.stopRunFailedTitle', 'runs.stop.stopRunFailedBody',
+                    expect.arrayContaining([expect.objectContaining({ text: 'runs.stop.stopSession', onPress: expect.any(Function) })]),
+                ));
+                expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([]);
+            } finally {
+                await act(async () => {
+                    fallbackConfirmation.resolve();
+                    await stopping;
+                    await flushHookEffects({ cycles: 2, turns: 2 });
+                });
+            }
             // A genuine issued run failure, not a pre-issuance policy/setup refusal, offers fallback.
             expect(network.requests.some(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toBe(true);
             expect(network.requests.filter(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP
                 || request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST).every(request => request.serverUrl === home!.home.serverUrl)).toBe(true);
-            expect(stopDialogs.alert).toHaveBeenCalledWith('runs.stop.stopRunFailedTitle', 'runs.stop.stopRunFailedBody',
-                expect.arrayContaining([expect.objectContaining({ text: 'runs.stop.stopSession', onPress: expect.any(Function) })]));
             expect(stopDialogs.confirm).not.toHaveBeenCalled();
             const stopEffects = network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION);
             if (settlement === 'disabled') {
                 expect(stopEffects).toEqual([]);
-                expect(stopDialogs.alert).toHaveBeenCalledWith('common.error', expect.stringContaining('action_disabled'));
+                expect(stopDialogs.alert).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
             } else {
-                expect(stopEffects.map(request => ({ serverUrl: request.serverUrl, machineId: request.targetId })), JSON.stringify(stopDialogs.alert.mock.calls))
+                expect(stopEffects.map(request => ({ serverUrl: request.serverUrl, machineId: request.targetId })), JSON.stringify({
+                    alerts: stopDialogs.alert.mock.calls,
+                    sessionReads: network.httpRequests.map(request => request.url).filter(url => url.includes(`/sessions/${session.id}`)),
+                }))
                     .toEqual([{ serverUrl: home.home.serverUrl, machineId: machine.id }]);
                 if (settlement === 'refused') expect(stopDialogs.alert).toHaveBeenCalledWith('common.error',
                     'Session stop incomplete: destroy_failed');
@@ -221,6 +244,11 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
                 } else {
                     // A request receipt is not evidence that the process became inactive.
                     expect(state.sessions[session.id]?.active).toBe(true);
+                    // The real session.stop Action must preserve lifecycle_control semantics:
+                    // accepting this fallback must not fence the next ordinary-message wake.
+                    expect(readSessionOwnerMetadataView(state.sessions[session.id])?.sessionExplicitStopV1).toBeUndefined();
+                    expect(resolveSessionAutoResumeAdmissionV1({ metadata: readSessionOwnerMetadataView(state.sessions[session.id]),
+                        archivedAt: null, authorityAvailable: true, machineAvailable: true })).toBe('eligible');
                 }
             }
             expect(screen.findAllByProps({ accessibilityLabel: 'runs.stop.stopRunA11y' })[0]!.props.disabled).toBe(false);
@@ -283,6 +311,38 @@ describe('MachineDetailScreen hydration', () => {
         expect(home.storage.getState().machines['machine-missing']?.metadata?.displayName).toBe('Recovered Machine');
     });
 
+    // A cold page can hold a Machine's row before its details open (a presence update arrived first). Its name is not
+    // known yet, so the header holds the name's and the facts' places, draws no actions, and the tabs and sections wait:
+    // everything lands once, under the name the page keeps (UI refinements ruling 2026-11-26, Machine header at 390).
+    it('holds the identity places and lands tabs, actions and sections once the Machine name opens', async () => {
+        routeParams.current = { id: 'machine-name-opening' };
+        home = await arrangeMachineDetailsHomeForTests(network, { serverUrl: 'https://machine-name-opening.example.test' });
+        deferred = createDeferred<readonly Machine[]>();
+        home.state.readMachines = () => deferred!.promise;
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const named = createMachineFixture({ id: 'machine-name-opening', active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Opened Machine', host: 'opened-host', platform: 'darwin' } });
+        // What a presence update leaves before the Machine's details open: no metadata and no availability verdict yet.
+        const opening: Machine = { ...named, metadata: null, daemonState: null, daemonStateVersion: 0, availability: undefined };
+        home.storage.getState().applyMachines([opening], false, { sourceServerId: getActiveServerSnapshot().serverId });
+        const screen = await home.render(MachineDetailScreen);
+        await vi.waitFor(() => expect(screen.findByTestId('page-header-title-pending'), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('Opened Machine');
+        expect(screen.findByTestId('machine-detail-loading')).not.toBeNull();
+        for (const later of ['machine-detail-start-session', 'machine-detail-menu', 'machine-page-tabs', 'machine-overview']) {
+            expect(screen.findByTestId(later), later).toBeNull();
+        }
+        await act(async () => {
+            deferred!.resolve([named]);
+            home!.storage.getState().applyMachines([named], false, { sourceServerId: getActiveServerSnapshot().serverId });
+            await flushHookEffects({ cycles: 2, turns: 2 });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('page-header-title-pending')).toBeNull());
+        expect(screen.getTextContent()).toContain('Opened Machine');
+        expect(screen.findByTestId('machine-detail-loading')).toBeNull();
+        expect(screen.findByTestId('machine-detail-menu')).not.toBeNull();
+    });
+
     it('retains the page header with not-found after a real successful empty refresh', async () => {
         home = await arrangeMachineDetailsHomeForTests(network, { serverUrl: 'https://machine-hydration-empty.example.test' });
         const screen = await home.render(MachineDetailScreen);
@@ -303,18 +363,30 @@ describe('MachineDetailScreen hydration', () => {
                 lists: home.storage.getState().machineListByServerId })).toBe('Offline Machine');
         const screen = await home.render(MachineDetailScreen);
         await vi.waitFor(() => expect(screen.findByTestId('machine-vitals-offline')).not.toBeNull());
-        deferred = createDeferred<readonly Machine[]>();
-        home.state.readMachines = () => deferred!.promise;
-        const beforeRequests = home.state.machineListRequests;
-        const action = () => screen.findAllByProps({ testID: 'machine-vitals-offline' })[0]!.props.action;
+        const reply = createDeferred<void>();
+        const retryReads: string[][] = [];
+        const homeOrigin = new URL(home.home.serverUrl).origin;
+        home.state.beforeRequest = async (url, init) => {
+            if (url.origin !== homeOrigin || url.pathname !== '/v1/machines/read-batch' || init?.method !== 'POST') return;
+            retryReads.push(MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init.body))).machineIds);
+            await reply.promise;
+        };
+        const fleetReadsBeforeRetry = home.state.machineListRequests;
+        const action = () => screen.findAllByProps({ testID: 'machine-vitals-offline' })
+            .find(node => node.props.action?.testID === 'machine-vitals-offline-retry')!.props.action;
         const refreshing = () => screen.tree.root.findAll(node => Boolean(node.props.refreshControl))[0]!.props.refreshControl.props.refreshing;
-        expect(action().loading).toBeFalsy();
-        await act(async () => { action().onPress(); await flushHookEffects({ cycles: 1, turns: 1 }); });
-        await vi.waitFor(() => expect(home!.state.machineListRequests).toBeGreaterThan(beforeRequests));
-        expect(action().loading).toBe(true);
-        expect(refreshing()).toBe(false);
-        await act(async () => { deferred!.resolve([offline]); await flushHookEffects({ cycles: 2, turns: 2 }); });
+        try {
+            expect(action().loading).toBeFalsy();
+            await act(async () => { action().onPress(); await flushHookEffects({ cycles: 1, turns: 1 }); });
+            await vi.waitFor(() => expect(retryReads).toEqual([[offline.id]]));
+            expect(action().loading).toBe(true);
+            expect(refreshing()).toBe(false);
+        } finally {
+            await act(async () => { reply.resolve(); await flushHookEffects({ cycles: 2, turns: 2 }); });
+        }
         await vi.waitFor(() => expect(action().loading).toBe(false));
         expect(refreshing()).toBe(false);
+        expect(retryReads).toEqual([[offline.id]]);
+        expect(home.state.machineListRequests).toBe(fleetReadsBeforeRetry);
     });
 });

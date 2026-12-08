@@ -17,10 +17,13 @@ export function resolvePreparedSessionDirectory(input: Readonly<{
     const sessionCreationTag = input.normalizedExistingSessionId && !trustedManagedCreation
         ? input.ownerMetadata?.system?.sessionCreationCorrespondenceV1?.sessionCreationTag
         : input.options.sessionCreationTag;
+    const directory = replacementRuntimeIdentity
+        ? input.options.directory
+        : input.existingSessionWorkspacePath ?? input.options.directory;
     return {
-        directory: replacementRuntimeIdentity
-            ? input.options.directory
-            : input.existingSessionWorkspacePath ?? input.options.directory,
+        // Home intent belongs to the selected execution identity. Native
+        // directory preparation resolves it after member selection.
+        directory,
         directoryKind,
         ...(sessionCreationTag ? { sessionCreationTag } : {}),
     };

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { View } from 'react-native';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ComposerContentHandleV1Schema, type ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
@@ -7,6 +8,9 @@ import { ComposerOperationV1Schema, ComposerTransactionV1Schema, type ComposerDe
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import type { NewSessionDraftAgentIntent, NewSessionDraftModelIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type {
     CurrentSessionPresentationIntentResultV1,
@@ -37,12 +41,15 @@ import {
 import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/composerSnapshotProjection';
 import { planComposerAttachmentReferenceRemoval } from '@/components/sessions/composer/composerAttachmentReferences';
 import { planComposerReferenceInsertion, recordComposerReferencePublication, snapComposerReferenceOffset } from '@/components/sessions/composer/composerReferenceInsertion';
+import { planComposerAttachmentAppend, type ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
+export type { ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
 import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
-import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { createExistingSessionComposerDocumentOwner, type SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import type { ComposerPresentationDocumentMutation } from '@/components/sessions/composer/composerDocumentOwner';
 export type { ComposerPresentationDocumentMutation } from '@/components/sessions/composer/composerDocumentOwner';
 import { randomUUID } from '@/platform/randomUUID';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { pickAndStageComposerMedia } from '@/sync/domains/transfers/ops/pickAndStageComposerMedia';
 import {
     getComposerMediaContentAvailability,
@@ -56,6 +63,7 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storage';
+import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
@@ -67,6 +75,7 @@ import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionCompanionMutationObserver } from '@/components/sessions/companion/presentation/sessionCompanionPresentationAdapter';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import type { PromptPickerActionPort } from '@/components/sessions/agentInput/commandMenu/promptPickerActionPort';
 
 type ComposerMentionRef = ComposerSnapshotV1['references'][number];
 
@@ -170,7 +179,16 @@ export type ComposerPresentationAttachmentComposition = Readonly<{
  * replace pair stays until the daemon presentation command migrates through
  * the same transaction grammar.
  */
+export type ComposerPickedAttachmentsPort = Readonly<{
+    getDraftsSnapshot: () => readonly AttachmentDraft[];
+    replaceDrafts: (drafts: readonly AttachmentDraft[]) => void;
+}>;
+
 export type ComposerPresentationTarget = Readonly<{
+    /** Picked-file occurrences remain with the incumbent transfer draft manager. */
+    readPickedAttachments?: () => ComposerPickedAttachmentsPort | null;
+    /** Settles through this mounted composer's incumbent submission owner. */
+    submitDraft?: (options?: import('@/components/sessions/agentInput').AgentInputSendOptions) => Promise<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteResult>;
     readRevision: () => number;
     replace: (text: string, expectedRevision: number) => number;
     /**
@@ -206,8 +224,12 @@ export type ComposerPresentationTarget = Readonly<{
     createAttachmentInstanceId?: () => string;
     /** Focuses the exact visual input; `false` means this target is not editable. */
     focusComposer?: () => boolean | void;
+    /** Blurs the exact mounted input, including while its document is locked. */
+    blurComposer?: () => boolean | void;
     /** Opens this mounted input's picker without reading or changing its draft. */
     openPromptPicker?: () => boolean;
+    /** Current open leaf only; closed composers retain no prompt/history detail owner. */
+    readPromptPicker?: () => PromptPickerActionPort | null;
     /** Opens the incumbent file picker; selection and staging remain with its attachment owner. */
     openAttachmentPicker?: () => boolean;
     /**
@@ -215,11 +237,18 @@ export type ComposerPresentationTarget = Readonly<{
      * surface, such as the Work tab opening the Goal control. `false` while the chip is absent or the
      * input is not on screen; the request then waits for that same input.
      */
-    openActionChip?: (chipKey: string) => boolean;
+    openActionChip?: (chipKey: string, anchorRef?: React.RefObject<View | null>) => boolean;
     /** Whether this input offers the action chip now; read by surfaces that offer to open it. */
     hasActionChip?: (chipKey: string) => boolean;
+    /** The account's favourite models this Session can switch to, each applied as the model picker applies it. */
+    readModelFavorites?: () => readonly SessionComposerModelFavorite[];
     /** The mounted New Session directory owner; never a launch or filesystem write. */
     applyNewSessionDirectoryIntent?: (intent: SessionDirectoryIntentV1, expectedScope?: Readonly<Partial<ServerAccountScope>>) => boolean;
+    applyNewSessionModelIntent?: (intent: NewSessionDraftModelIntent, expectedScope?: Readonly<Partial<ServerAccountScope>>) => Promise<boolean>;
+    applyNewSessionAgentIntent?: (intent: NewSessionDraftAgentIntent, expectedScope?: Readonly<Partial<ServerAccountScope>>) => Promise<boolean>;
+    /** Mounted Session continuation picker; edits its draft without a runtime transition. */
+    applyDraftModelIntent?: (intent: NewSessionDraftModelIntent, expectedScope?: Readonly<Partial<ServerAccountScope>>) => Promise<boolean>;
+    applyDraftAgentIntent?: (intent: NewSessionDraftAgentIntent, expectedScope?: Readonly<Partial<ServerAccountScope>>) => Promise<boolean>;
     /**
      * Projects an ephemeral, owner-scoped decoration into the incumbent input.
      * The owner plus key is the visual identity; it must not mutate text,
@@ -264,16 +293,35 @@ function isCommittableComposerPresentationTarget(
  * that must not unregister the target and retire its own ephemeral effects.
  */
 export function useStableComposerPresentationTarget(
-    ref: ComposerRefV1,
+    ref: ComposerRefV1 | null,
     target: ComposerPresentationTarget,
 ): ComposerPresentationTarget {
     const latestTargetRef = React.useRef(target);
     latestTargetRef.current = target;
-    const targetKey = composerRefV1Key(ref);
+    const targetKey = ref ? composerRefV1Key(ref) : null;
     const stableTargetRef = React.useRef<Readonly<{
-        targetKey: string;
+        targetKey: string | null;
         target: ComposerPresentationTarget;
     }> | null>(null);
+    const publishedScopeRef = React.useRef<Readonly<{
+        targetKey: string | null;
+        scope: ServerAccountScope | null;
+    }> | null>(null);
+
+    React.useLayoutEffect(() => {
+        let scope: ServerAccountScope | null = null;
+        try { scope = latestTargetRef.current.readScope?.() ?? null; }
+        catch { /* Unavailable scope remains closed until the producer updates. */ }
+        const previous = publishedScopeRef.current;
+        if (previous?.targetKey === targetKey && (
+            (previous.scope === null && scope === null)
+            || areServerAccountScopesEqual(previous.scope, scope)
+        )) return;
+        publishedScopeRef.current = { targetKey, scope: scope ? { ...scope } : null };
+        // Registration publishes the initial document. Later scope hydration
+        // changes admission without editing it or replacing its stable adapter.
+        if (ref && previous?.targetKey === targetKey) emit(ref);
+    });
 
     if (stableTargetRef.current?.targetKey !== targetKey) {
         const readCurrent = () => latestTargetRef.current;
@@ -282,10 +330,12 @@ export function useStableComposerPresentationTarget(
             target: {
                 readRevision: () => readCurrent().readRevision(),
                 replace: (text, expectedRevision) => readCurrent().replace(text, expectedRevision),
+                ...(target.submitDraft ? { submitDraft: (options) => readCurrent().submitDraft!(options) } : {}),
                 ...(target.isCurrent ? {
                     isCurrent: () => readCurrent().isCurrent?.() ?? true,
                 } : {}),
                 ...(target.readScope ? { readScope: () => readCurrent().readScope?.() ?? null } : {}),
+                ...(target.readPickedAttachments ? { readPickedAttachments: () => readCurrent().readPickedAttachments?.() ?? null } : {}),
                 ...(target.readReferenceWorkspace ? { readReferenceWorkspace: () => readCurrent().readReferenceWorkspace?.() ?? null } : {}),
                 ...(target.isPresented ? {
                     isPresented: () => readCurrent().isPresented?.() ?? true,
@@ -308,20 +358,41 @@ export function useStableComposerPresentationTarget(
                 ...(target.focusComposer ? {
                     focusComposer: () => readCurrent().focusComposer!(),
                 } : {}),
+                ...(target.blurComposer ? {
+                    blurComposer: () => readCurrent().blurComposer!(),
+                } : {}),
                 ...(target.openPromptPicker ? {
                     openPromptPicker: () => readCurrent().openPromptPicker?.() ?? false,
+                } : {}),
+                ...(target.readPromptPicker ? {
+                    readPromptPicker: () => readCurrent().readPromptPicker?.() ?? null,
                 } : {}),
                 ...(target.openAttachmentPicker ? {
                     openAttachmentPicker: () => readCurrent().openAttachmentPicker?.() ?? false,
                 } : {}),
                 ...(target.openActionChip ? {
-                    openActionChip: (chipKey) => readCurrent().openActionChip?.(chipKey) ?? false,
+                    openActionChip: (chipKey, anchorRef) => readCurrent().openActionChip?.(chipKey, anchorRef) ?? false,
                 } : {}),
                 ...(target.hasActionChip ? {
                     hasActionChip: (chipKey) => readCurrent().hasActionChip?.(chipKey) ?? false,
                 } : {}),
+                ...(target.readModelFavorites ? {
+                    readModelFavorites: () => readCurrent().readModelFavorites?.() ?? [],
+                } : {}),
                 ...(target.applyNewSessionDirectoryIntent ? {
                     applyNewSessionDirectoryIntent: (intent, expectedScope) => readCurrent().applyNewSessionDirectoryIntent?.(intent, expectedScope) ?? false,
+                } : {}),
+                ...(target.applyNewSessionModelIntent ? {
+                    applyNewSessionModelIntent: async (intent, expectedScope) => await readCurrent().applyNewSessionModelIntent?.(intent, expectedScope) ?? false,
+                } : {}),
+                ...(target.applyNewSessionAgentIntent ? {
+                    applyNewSessionAgentIntent: async (intent, expectedScope) => await readCurrent().applyNewSessionAgentIntent?.(intent, expectedScope) ?? false,
+                } : {}),
+                ...(target.applyDraftAgentIntent ? {
+                    applyDraftAgentIntent: async (intent, expectedScope) => await readCurrent().applyDraftAgentIntent?.(intent, expectedScope) ?? false,
+                } : {}),
+                ...(target.applyDraftModelIntent ? {
+                    applyDraftModelIntent: async (intent, expectedScope) => await readCurrent().applyDraftModelIntent?.(intent, expectedScope) ?? false,
                 } : {}),
                 ...(target.setComposerDecorations ? {
                     setComposerDecorations: (input) => readCurrent().setComposerDecorations!(input),
@@ -342,6 +413,8 @@ export function useStableComposerPresentationTarget(
 export type ComposerPresentationTargetRead = Readonly<{
     revision: number;
     replace: ComposerPresentationTarget['replace'];
+    readScope?: NonNullable<ComposerPresentationTarget['readScope']>;
+    submitDraft?: NonNullable<ComposerPresentationTarget['submitDraft']>;
     /**
      * The adapter's own current document view, when it publishes one. A viewer-local
      * caller that must APPEND rather than overwrite needs the text it is appending
@@ -365,10 +438,102 @@ const targets = new Map<string | symbol, ComposerPresentationFocusTarget[]>();
 // public document identity, while navigation focus must distinguish Homes that
 // contain the same raw Session id.
 const qualifiedSessionTargets = new Map<string, ComposerPresentationTarget[]>();
+const modelFavoriteListenersByAddress = new Map<string, Set<() => void>>();
 let pendingSessionComposerFocusAddressKey: string | null = null;
-let pendingSessionComposerActionChip: Readonly<{ addressKey: string; chipKey: string }> | null = null;
+let pendingSessionComposerActionChip: Readonly<{ addressKey: string; chipKey: string; anchorRef?: React.RefObject<View | null> }> | null = null;
 const listeners = new Set<() => void>();
 const listenersByTargetKey = new Map<string, Set<() => void>>();
+
+type SessionComposerPlacement = 'route' | 'pane';
+type SessionComposerSeatPresence = Readonly<{
+    placement: SessionComposerPlacement;
+    presented: boolean;
+    focused: boolean;
+}>;
+const FOCUSED_ROUTE_PRIORITY = 3;
+type SessionComposerSeatClaim = Readonly<{ id: symbol; priority: number }>;
+type SessionComposerSeatElection = Readonly<{
+    claims: readonly SessionComposerSeatClaim[];
+    owner: SessionComposerSeatClaim;
+}>;
+
+/** The elected presentation owns the visual composer and its actionable transcript prompts. */
+type SessionComposerSeat = Readonly<{
+    get: () => boolean;
+    subscribe: (listener: () => void) => () => void;
+}>;
+const UNCONTESTED_SESSION_COMPOSER_SEAT: SessionComposerSeat = { get: () => true, subscribe: () => () => {} };
+export const SessionComposerSeatContext = React.createContext(UNCONTESTED_SESSION_COMPOSER_SEAT);
+
+// Claims precede the composer target registrations below: when the full route takes over,
+// the duplicate overlay body must be able to withdraw before it hydrates a composer.
+const sessionComposerSeats = new Map<string, SessionComposerSeatElection>();
+const sessionComposerSeatListeners = new Map<string, Set<() => void>>();
+
+function sessionComposerSeatPriority(presence: SessionComposerSeatPresence): number {
+    if (!presence.presented) return 0;
+    if (!presence.focused) return 1;
+    return presence.placement === 'route' ? FOCUSED_ROUTE_PRIORITY : 2;
+}
+
+function setSessionComposerSeatClaims(key: string, claims: readonly SessionComposerSeatClaim[]): void {
+    const previous = sessionComposerSeats.get(key)?.owner;
+    // Equal-priority presenters follow the existing latest-registration rule.
+    const owner = claims.reduce<SessionComposerSeatClaim | undefined>((current, claim) => (
+        !current || claim.priority >= current.priority ? claim : current
+    ), undefined);
+    if (owner) sessionComposerSeats.set(key, { claims, owner });
+    else sessionComposerSeats.delete(key);
+    if (owner !== previous) {
+        for (const listener of sessionComposerSeatListeners.get(key) ?? []) listener();
+    }
+}
+
+function useSessionComposerSeatSubscription(key: string | null): SessionComposerSeat['subscribe'] {
+    return React.useCallback((listener: () => void) => {
+        if (key === null) return () => {};
+        const listeners = sessionComposerSeatListeners.get(key) ?? new Set();
+        sessionComposerSeatListeners.set(key, listeners);
+        listeners.add(listener);
+        return () => {
+            listeners.delete(listener);
+            if (listeners.size === 0) sessionComposerSeatListeners.delete(key);
+        };
+    }, [key]);
+}
+
+export function useSessionComposerSeat(address: SessionAddress | null, input: SessionComposerSeatPresence): SessionComposerSeat {
+    const key = address ? sessionAddressKey(address) : null;
+    const priority = sessionComposerSeatPriority(input);
+    // Focus and visibility can change while the same input stays mounted.
+    const [id] = React.useState(() => Symbol());
+    React.useLayoutEffect(() => {
+        if (key === null) return;
+        const claim = { id, priority };
+        setSessionComposerSeatClaims(key, [...(sessionComposerSeats.get(key)?.claims ?? []), claim]);
+        return () => {
+            const election = sessionComposerSeats.get(key);
+            if (election) setSessionComposerSeatClaims(key, election.claims.filter(candidate => candidate !== claim));
+        };
+    }, [id, key, priority]);
+    const subscribe = useSessionComposerSeatSubscription(key);
+    return React.useMemo(() => key === null ? UNCONTESTED_SESSION_COMPOSER_SEAT : {
+        get: () => sessionComposerSeats.get(key)?.owner.id === id,
+        subscribe,
+    }, [id, key, subscribe]);
+}
+
+export function readSideChatBodyTakenOver(address: SessionAddress | null): boolean {
+    return address !== null && sessionComposerSeats.get(sessionAddressKey(address))?.owner.priority === FOCUSED_ROUTE_PRIORITY;
+}
+
+/** The shell, pane, and Actions read the same composer seat election. */
+export function useSideChatBodyTakenOver(address: SessionAddress | null): boolean {
+    const key = address ? sessionAddressKey(address) : null;
+    const subscribe = useSessionComposerSeatSubscription(key);
+    const getSnapshot = () => readSideChatBodyTakenOver(address);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
 
 function emit(ref?: ComposerRefV1): void {
     for (const listener of listeners) listener();
@@ -476,28 +641,42 @@ function capturePersistentSessionDraftScope(ref: ComposerRefV1): ServerAccountSc
     return scope;
 }
 
+/**
+ * The chooser offers every listed Session, and most aren't hydrated: the list row carries the same access
+ * fact, so a listed Session stays writable without being opened first.
+ */
+function readPersistentSession(
+    state: ReturnType<typeof storage.getState>,
+    scope: ServerAccountScope,
+    sessionId: string,
+) {
+    return state.sessions[sessionId]
+        ?? findSessionListLookupSession(state, { serverId: scope.serverId, sessionId })?.session;
+}
+
 function persistentSessionDraftStateSignature(
     scope: ServerAccountScope,
     sessionId: string,
 ): string {
     const state = storage.getState();
     if (!isPersistentSessionDraftCurrent(scope, sessionId)) return 'unavailable';
-    const editable = state.sessions[sessionId]?.access?.capabilities.submitAgentInput === true;
+    const editable = readPersistentSession(state, scope, sessionId)?.access?.capabilities.submitAgentInput === true;
     return `available:${editable}`;
 }
 
 function createPersistentSessionComposerTarget(
     ref: Extract<ComposerRefV1, Readonly<{ kind: 'session' }>>,
+    binding?: SessionComposerDocumentBinding,
 ): ComposerPresentationTarget | null {
-    const scope = capturePersistentSessionDraftScope(ref);
+    const scope = binding?.scope ?? capturePersistentSessionDraftScope(ref);
     const sessionId = readPersistentSessionId(ref);
     if (!scope || !sessionId) return null;
 
-    const isCurrent = () => isPersistentSessionDraftCurrent(scope, sessionId);
+    const isCurrent = binding?.isCurrent ?? (() => isPersistentSessionDraftCurrent(scope, sessionId));
     const owner = createExistingSessionComposerDocumentOwner({ scope, ref, isCurrent });
     const readSnapshot = (): ComposerSnapshotV1 => {
-    const state = storage.getState();
-        const editable = state.sessions[sessionId]?.access?.capabilities.submitAgentInput === true;
+        const session = binding?.session ?? readPersistentSession(storage.getState(), scope, sessionId);
+        const editable = session?.access?.capabilities.submitAgentInput === true;
         return projectComposerDocumentSnapshot({
             owner,
             attachmentCatalog: { entriesById: null },
@@ -507,7 +686,7 @@ function createPersistentSessionComposerTarget(
                 editable,
                 submittable: editable,
                 submitting: false,
-                running: state.sessions[sessionId]?.active === true,
+                running: session?.active === true,
             },
         });
     };
@@ -533,10 +712,13 @@ function createPersistentSessionComposerTarget(
     });
 }
 
-function readTarget(ref: ComposerRefV1): ComposerPresentationTarget | null {
-    const registered = readRegisteredTarget(ref);
+function readTarget(ref: ComposerRefV1, scope?: ServerAccountScope, binding?: SessionComposerDocumentBinding): ComposerPresentationTarget | null {
+    const active = !scope || areServerAccountScopesEqual(getActiveServerAccountScope(), scope);
+    if (!active && !binding) return null;
+    const registered = active ? (scope ? resolveScopedMountedComposerTarget(ref, scope) : readRegisteredTarget(ref)) : null;
     if (registered) return registered;
-    return ref.kind === 'session' ? createPersistentSessionComposerTarget(ref) : null;
+    const persistent = ref.kind === 'session' ? createPersistentSessionComposerTarget(ref, binding) : null;
+    return persistent && (!scope || areServerAccountScopesEqual(persistent.readScope?.(), scope)) ? persistent : null;
 }
 
 function equalContributionIdentity(
@@ -1156,7 +1338,7 @@ type PreparedComposerPresentationTransactionApply = Readonly<{
 }>;
 
 function readReviewCommentWorkspace(target: ComposerPresentationTarget, ref: ComposerRefV1): WorkspaceScopeBase | null {
-    // The mounted document names the Account and the Session owns placement.
+    // The document names the Account and the Session owns placement.
     // An author cannot redirect a review chip to an arbitrary workspace.
     if (ref.kind !== 'session') return null;
     const scope = target.readScope?.();
@@ -1183,6 +1365,7 @@ function prepareComposerPresentationTransactionApply(input: Readonly<{
      * registered-only refusal.
      */
     target?: ComposerPresentationTarget | null;
+    reviewDraftOnly?: boolean;
 }>):
     | Readonly<{ ok: true; prepared: PreparedComposerPresentationTransactionApply }>
     | Readonly<{ ok: false; result: ComposerTransactionResultV1 }> {
@@ -1196,6 +1379,10 @@ function prepareComposerPresentationTransactionApply(input: Readonly<{
     const transaction = ComposerTransactionV1Schema.safeParse(request.transaction);
     if (!transaction.success) {
         return { ok: false, result: invalidOperation(0, 'invalid_transaction') };
+    }
+    if (input.reviewDraftOnly && (transaction.data.operations.length === 0
+        || transaction.data.operations.some(operation => operation.kind !== 'reviewComment.add'))) {
+        return { ok: false, result: { status: 'composerUnavailable' } };
     }
     const snapshot = target.readSnapshot();
     if (snapshot.revision !== transaction.data.expectedRevision) {
@@ -1265,7 +1452,11 @@ function prepareComposerPresentationTransactionApply(input: Readonly<{
     const cleanedReferences = resolveReferences({ snapshot: cleanupSnapshot, operations: cleanupOperations,
         nextText: cleanedText.text, edits: cleanedText.edits });
     if (!cleanedReferences.ok) return { ok: false, result: cleanedReferences.result };
-    const selection = clampSelection(snapshot.selection, text.text.length);
+    // Unchanged text and references keep the original reference array. Leave
+    // the editor's selection alone when neither was edited.
+    const selection = cleanedReferences.references === snapshot.references
+        ? undefined
+        : clampSelection(snapshot.selection, text.text.length);
     const mapSelectionOffset = (offset: number) => offset - cleanedText.edits.reduce((removed, edit) => (
         removed + Math.max(0, Math.min(offset, edit.end) - edit.start)
     ), 0);
@@ -1298,6 +1489,7 @@ function commitComposerPresentationTransactionApply(
         handle: ComposerContentHandleV1;
         claimant: Readonly<{ composer: ComposerRefV1; attachmentInstanceId: string }>;
     }>[] = [],
+    discussionSource?: ComposerPresentationDocumentMutation['sessionDiscussionSelectionSourceV1'],
 ): ComposerTransactionResultV1 {
     if (prepared.reviewComments) {
         const currentWorkspace = readReviewCommentWorkspace(prepared.target, ref);
@@ -1312,6 +1504,7 @@ function commitComposerPresentationTransactionApply(
             ...(prepared.selection ? { selection: prepared.selection } : {}),
             references: prepared.references,
             attachments: prepared.attachments,
+            ...(discussionSource ? { sessionDiscussionSelectionSourceV1: discussionSource } : {}),
         },
     });
     if (committed.status !== 'applied') return committed;
@@ -1373,7 +1566,9 @@ function applyComposerPresentationTransactionAtOwner(input: Readonly<{
     admittedContributor: ComposerPresentationAdmittedContributor | null;
     executionTarget?: SessionExecutionTargetV1;
     target?: ComposerPresentationTarget | null;
+    reviewDraftOnly?: boolean;
     isTargetCurrent?: (target: ComposerPresentationTarget) => boolean;
+    discussionSource?: ComposerPresentationDocumentMutation['sessionDiscussionSelectionSourceV1'];
 }>): ComposerTransactionResultV1 {
     if (input.target && input.isTargetCurrent?.(input.target) === false) {
         return { status: 'composerUnavailable' };
@@ -1386,7 +1581,7 @@ function applyComposerPresentationTransactionAtOwner(input: Readonly<{
     if (prepared.prepared.stagedMediaClaims.length > 0) {
         return invalidOperation(prepared.prepared.stagedMediaClaims[0]!.operationIndex, 'staged_media_custody_required');
     }
-    return commitComposerPresentationTransactionApply(prepared.prepared, input.request.ref);
+    return commitComposerPresentationTransactionApply(prepared.prepared, input.request.ref, [], input.discussionSource);
 }
 
 /**
@@ -1547,7 +1742,7 @@ export function createComposerPresentationTransactionApplier(input: Readonly<{
         target: ComposerPresentationTarget | null;
         isTargetCurrent: (target: ComposerPresentationTarget) => boolean;
     }> | undefined => {
-        if (ref.kind === 'discussion' && input.scope !== undefined) {
+        if (ref.kind !== 'session' && input.scope !== undefined) {
             const scope = input.scope;
             const target = scope ? resolveScopedMountedComposerTarget(ref, scope) : null;
             return {
@@ -1561,13 +1756,18 @@ export function createComposerPresentationTransactionApplier(input: Readonly<{
             return Object.freeze({ target: null, isTargetCurrent: () => false });
         }
         const addressKey = sessionAddressKey(address);
-        const target = resolveQualifiedSessionTarget(addressKey);
+        const readExactTarget = (): ComposerPresentationTarget | null => input.scope === undefined
+            ? resolveQualifiedSessionTarget(addressKey)
+            : input.scope && sessionAddressKey({ serverId: input.scope.serverId, sessionId: ref.sessionId }) === addressKey
+                ? resolveScopedMountedComposerTarget(ref, input.scope)
+                : null;
+        const target = readExactTarget();
         return Object.freeze({
             target,
             isTargetCurrent: (candidate) => (
                 target !== null
                 && candidate === target
-                && resolveQualifiedSessionTarget(addressKey) === target
+                && readExactTarget() === target
                 && isComposerPresentationTargetCurrent(target)
             ),
         });
@@ -1626,7 +1826,11 @@ export function applyComposerPresentationTransaction(
     });
 }
 
-function resolveScopedMountedComposerTarget(ref: ComposerRefV1, scope: ServerAccountScope): ComposerPresentationTarget | null {
+function resolveScopedMountedComposerTarget(
+    ref: ComposerRefV1,
+    scope: ServerAccountScope,
+    requirePresented = true,
+): ComposerPresentationTarget | null {
     const registrations = ref.kind === 'session'
         ? qualifiedSessionTargets.get(sessionAddressKey({ serverId: scope.serverId, sessionId: ref.sessionId }))
         : targets.get(composerRefV1Key(ref));
@@ -1635,20 +1839,44 @@ function resolveScopedMountedComposerTarget(ref: ComposerRefV1, scope: ServerAcc
         try { return areServerAccountScopesEqual(candidate.readScope(), scope); }
         catch { return false; }
     }));
-    return target && isComposerPresentationTargetPresented(target) ? target : null;
+    return target && (!requirePresented || isComposerPresentationTargetPresented(target)) ? target : null;
 }
 
-function readScopedMountedComposerTarget(ref: ComposerRefV1, scope: ServerAccountScope): ComposerPresentationTarget | null {
+/** Snapshot reads retain exact New Session documents across navigation; effects still require presentation. */
+function resolveScopedMountedComposerSnapshotTarget(ref: ComposerRefV1, scope: ServerAccountScope): ComposerPresentationTarget | null {
+    return resolveScopedMountedComposerTarget(ref, scope, ref.kind !== 'newSession');
+}
+
+/** Scope-ready physical retention is independent of visibility; document operations keep their presented-only fences. */
+export function isScopedMountedComposerPresentationTargetReady(
+    ref: ComposerRefV1,
+    scope: ServerAccountScope | null | undefined,
+): boolean {
+    return scope != null && resolveScopedMountedComposerTarget(ref, scope, false) !== null;
+}
+
+function readScopedMountedComposerTarget(ref: ComposerRefV1, scope: ServerAccountScope, snapshot = false): ComposerPresentationTarget | null {
     if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) return null;
-    return resolveScopedMountedComposerTarget(ref, scope);
+    return snapshot ? resolveScopedMountedComposerSnapshotTarget(ref, scope) : resolveScopedMountedComposerTarget(ref, scope);
 }
 
-/** Scoped mounted admission reads the same owner the client Action will mutate. */
+/** Reads the exact live document without treating a retained New Session opener as closed. */
 export function readMountedComposerPresentationSnapshot(request: Readonly<{
     ref: ComposerRefV1;
     scope: ServerAccountScope;
 }>): ComposerSnapshotV1 | null {
-    return readScopedMountedComposerTarget(request.ref, request.scope)?.readSnapshot?.() ?? null;
+    return readScopedMountedComposerTarget(request.ref, request.scope, true)?.readSnapshot?.() ?? null;
+}
+
+/** Annotation resolves through the same scoped mounted registration as composer transactions. */
+export function readMountedComposerPickedAttachments(request: Readonly<{
+    ref: ComposerRefV1;
+    scope: ServerAccountScope;
+    editable: boolean;
+}>): ComposerPickedAttachmentsPort | null {
+    const target = readScopedMountedComposerTarget(request.ref, request.scope);
+    if (!target || (request.editable && target.readSnapshot?.().state.editable !== true)) return null;
+    return target.readPickedAttachments?.() ?? null;
 }
 
 export function readMountedComposerAttachmentComposition(request: Readonly<{
@@ -1659,13 +1887,14 @@ export function readMountedComposerAttachmentComposition(request: Readonly<{
     catch { return null; }
 }
 
-/** Agent/UI parity uses the same transaction core, with actual mounted placement required. */
+/** Placement needs a mounted composer; review drafts also use the retained Session document. */
 export function applyMountedComposerPresentationTransaction(request: ComposerPresentationTransactionRequest & Readonly<{
     scope: ServerAccountScope;
     signal?: AbortSignal;
     attachmentContributor?: PluginContributionIdentityV1;
 }>): ComposerTransactionResultV1 {
-    const target = readScopedMountedComposerTarget(request.ref, request.scope);
+    const mounted = readScopedMountedComposerTarget(request.ref, request.scope);
+    const target = mounted ?? (request.ref.kind === 'session' ? readTarget(request.ref, request.scope) : null);
     if (!target || request.signal?.aborted) return { status: 'composerUnavailable' };
     const composition = readMountedComposerAttachmentComposition(request);
     const selected = request.attachmentContributor;
@@ -1677,27 +1906,67 @@ export function applyMountedComposerPresentationTransaction(request: ComposerPre
     const attachmentAuthorityResolver = admitted && composition && entry
         ? createAttachmentAuthorityResolver({ ...composition, composerAttachmentsById: { [entry.id]: entry } }) : null;
     return applyComposerPresentationTransactionAtOwner({
-        request, target, attachmentAuthorityResolver, admittedContributor: admitted,
-        isTargetCurrent: candidate => !request.signal?.aborted
-            && readScopedMountedComposerTarget(request.ref, request.scope) === candidate,
+        request, target, attachmentAuthorityResolver, admittedContributor: admitted, reviewDraftOnly: !mounted,
+        isTargetCurrent: candidate => !request.signal?.aborted && (mounted
+            ? readScopedMountedComposerTarget(request.ref, request.scope) === candidate
+            : isComposerPresentationTargetCurrent(candidate)),
     });
 }
 
-/** Upload drafts live outside the portable document; their chips still use its transaction owner. */
-export function insertMountedComposerAttachmentReferences(input: Readonly<{
+export function insertComposerAttachmentReferences(input: Readonly<{
     ref: ComposerRefV1;
     scope: ServerAccountScope;
-    drafts: readonly AttachmentDraft[];
+    items: readonly ComposerAttachmentInsertionItem[];
+    placement?: 'caret' | 'appendParagraph';
+    sessionBinding?: SessionComposerDocumentBinding;
+    discussionSource?: ComposerPresentationDocumentMutation['sessionDiscussionSelectionSourceV1'];
 }>): ComposerTransactionResultV1 {
-    const snapshot = readMountedComposerPresentationSnapshot(input);
+    const target = readTarget(input.ref, input.scope, input.sessionBinding);
+    const snapshot = target?.readSnapshot?.();
     if (!snapshot) return { status: 'composerUnavailable' };
-    if (input.drafts.length === 0) return { status: 'applied', revision: snapshot.revision };
+    if (input.items.length === 0) return { status: 'applied', revision: snapshot.revision };
+    if (input.placement === 'appendParagraph') {
+        const next = planComposerAttachmentAppend({ snapshot, items: input.items });
+        const text = next.text.slice(snapshot.text.length);
+        const inserted = next.references.slice(snapshot.references.length);
+        if (!text && inserted.length === 0) return { status: 'applied', revision: snapshot.revision };
+        return applyComposerPresentationTransactionAtOwner({
+            request: { ref: input.ref, transaction: { expectedRevision: snapshot.revision,
+                operations: [{ kind: 'text.insert', position: { offset: snapshot.text.length }, text },
+                    ...inserted.map(reference => ({ kind: 'reference.insert' as const, reference }))] } },
+            target, attachmentAuthorityResolver: null, admittedContributor: null,
+            discussionSource: input.discussionSource,
+        });
+    }
     let working = snapshot;
     let firstEdit: ReturnType<typeof planComposerReferenceInsertion>[0] | undefined;
     const inserted: ComposerMentionRef[] = [];
+    const insertText = (value: string): ComposerTransactionResultV1 | null => {
+        if (!value) return null;
+        const range = working.selection ?? { start: working.text.length, end: working.text.length };
+        const edit = { kind: 'text.replaceRange' as const, range, text: value };
+        const text = resolveTextMutation({ snapshot: working, operations: [edit] });
+        if (!text.ok) return text.result;
+        const references = resolveReferences({ snapshot: working, operations: [edit], nextText: text.text, edits: text.edits });
+        if (!references.ok) return references.result;
+        firstEdit ??= edit;
+        const cursor = range.start + value.length;
+        working = { ...working, text: text.text, references: [...references.references], selection: { start: cursor, end: cursor } };
+        return null;
+    };
     // Compose all receipts against one private working snapshot, then publish once. The
     // insertion planner and transaction validator still own boundaries, spacing and rebasing.
-    for (const draft of input.drafts) {
+    for (const [index, item] of input.items.entries()) {
+        if ('text' in item) {
+            const refusal = insertText(item.text);
+            if (refusal) return refusal;
+            if (item.text && index < input.items.length - 1) {
+                const separatorRefusal = insertText('\n\n');
+                if (separatorRefusal) return separatorRefusal;
+            }
+            continue;
+        }
+        const draft = item.draft;
         const operations = planComposerReferenceInsertion({ snapshot: working, at: { kind: 'caret' },
             reference: { kind: INLINE_REFERENCE_ATTACHMENT_SCHEME_V1,
                 ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
@@ -1712,17 +1981,24 @@ export function insertMountedComposerAttachmentReferences(input: Readonly<{
         const cursor = start + edit.text.length;
         working = { ...working, text: text.text, references: [...references.references], selection: { start: cursor, end: cursor } };
         inserted.push(operations[1].reference);
+        if (item.note) {
+            const refusal = insertText(item.note + (index < input.items.length - 1 ? '\n\n' : ''));
+            if (refusal) return refusal;
+        }
     }
     if (!firstEdit) return { status: 'applied', revision: snapshot.revision };
     const range = firstEdit.kind === 'text.insert'
         ? { start: firstEdit.position.offset, end: firstEdit.position.offset } : firstEdit.range;
     const text = working.text.slice(range.start, working.text.length - (snapshot.text.length - range.end));
     const edit = { ...firstEdit, text };
-    const result = applyMountedComposerPresentationTransaction({ ref: input.ref, scope: input.scope,
-        transaction: { expectedRevision: snapshot.revision,
-            operations: [edit, ...inserted.map(reference => ({ kind: 'reference.insert' as const, reference }))] } });
+    const result = applyComposerPresentationTransactionAtOwner({
+        request: { ref: input.ref, transaction: { expectedRevision: snapshot.revision,
+            operations: [edit, ...inserted.map(reference => ({ kind: 'reference.insert' as const, reference }))] } },
+        target, attachmentAuthorityResolver: null, admittedContributor: null,
+        discussionSource: input.discussionSource,
+    });
     if (result.status === 'applied') {
-        tryFocusVisualSessionComposer(readScopedMountedComposerTarget(input.ref, input.scope));
+        tryFocusVisualSessionComposer(target);
     }
     return result;
 }
@@ -1781,6 +2057,26 @@ export function requestRegisteredComposerFocus(ref: ComposerRefV1 | symbol): boo
 }
 
 /**
+ * Sends one exact mounted composer's draft through that composer's own submission owner, for a host whose
+ * primary sits outside the input (a sheet footer's Start). Null when no current composer can submit.
+ * The host retains that composer's Account scope even when another Home has global focus.
+ */
+export function requestRegisteredComposerSubmit(request: Readonly<{
+    ref: ComposerRefV1;
+    scope: ServerAccountScope;
+    /** The send's own options (a host that draws the input itself names the text it sends). */
+    options?: Parameters<NonNullable<ComposerPresentationTarget['submitDraft']>>[0];
+}>): ReturnType<NonNullable<ComposerPresentationTarget['submitDraft']>> | null {
+    return resolveScopedMountedComposerTarget(request.ref, request.scope)?.submitDraft?.(request.options) ?? null;
+}
+
+/** Dismisses the keyboard through the exact incumbent input's own native command. */
+export function requestRegisteredComposerBlur(ref: ComposerRefV1): boolean {
+    const target = readRegisteredTarget(ref);
+    return target?.blurComposer ? target.blurComposer() !== false : false;
+}
+
+/**
  * A host-local caller-input field has no addressable Composer document. Keep its
  * exact mounted focus target in the same registry without inventing a protocol
  * ref or exposing document/transaction authority for it.
@@ -1788,6 +2084,30 @@ export function requestRegisteredComposerFocus(ref: ComposerRefV1 | symbol): boo
 export function registerComposerFocusTarget(ref: symbol, target: ComposerPresentationFocusTarget): () => void {
     const remove = addTargetRegistration(targets, ref, target);
     return () => { remove(); };
+}
+
+/** Resolve exact Account and visual identity using the existing document registry. */
+export function readRegisteredComposerPromptPickerTarget(options: Readonly<{
+    ref?: ComposerRefV1;
+    scope: ServerAccountScope;
+}>): Readonly<{ composerRef: ComposerRefV1; target: ComposerPresentationTarget }> | null {
+    const read = (target: ComposerPresentationTarget | null, focusedOnly: boolean) => {
+        if (!target || !isComposerPresentationTargetCurrent(target) || !isComposerPresentationTargetPresented(target)
+            || !areServerAccountScopesEqual(target.readScope?.(), options.scope)) return null;
+        const snapshot = target.readSnapshot?.();
+        return snapshot && (!focusedOnly || snapshot.state.focused)
+            ? { composerRef: snapshot.ref, target } : null;
+    };
+    if (options.ref) return read(readScopedMountedComposerTarget(options.ref, options.scope), false);
+    for (const registrations of Array.from(targets.values()).reverse()) {
+        for (let index = registrations.length - 1; index >= 0; index -= 1) {
+            const target = registrations[index]!;
+            if (!isDocumentPresentationTarget(target)) continue;
+            const found = read(target, true);
+            if (found) return found;
+        }
+    }
+    return null;
 }
 
 /** Prompt display uses the same mounted document/address owner as focus and edits. */
@@ -1826,9 +2146,27 @@ export function applyRegisteredNewSessionDirectoryIntent(ref: ComposerRefV1, int
     if (ref.kind !== 'newSession') return false;
     const target = readRegisteredTarget(ref);
     if (!target || !isComposerPresentationTargetPresented(target)) return false;
-    const snapshot = target.readSnapshot?.();
-    if (!snapshot?.state.editable || snapshot.state.submitting) return false;
     return target.applyNewSessionDirectoryIntent?.(intent, expectedScope) === true;
+}
+
+export async function applyRegisteredNewSessionModelIntent(ref: ComposerRefV1, intent: NewSessionDraftModelIntent, expectedScope?: Readonly<Partial<ServerAccountScope>>): Promise<boolean> {
+    if (ref.kind !== 'newSession' && ref.kind !== 'session') return false;
+    const target = expectedScope?.serverId && expectedScope.accountId
+        ? resolveScopedMountedComposerTarget(ref, { serverId: expectedScope.serverId, accountId: expectedScope.accountId })
+        : readRegisteredTarget(ref);
+    if (!target || !isComposerPresentationTargetPresented(target)) return false;
+    if (ref.kind === 'session') return await target.applyDraftModelIntent?.(intent, expectedScope) === true;
+    return await target.applyNewSessionModelIntent?.(intent, expectedScope) === true;
+}
+
+export async function applyRegisteredNewSessionAgentIntent(ref: ComposerRefV1, intent: NewSessionDraftAgentIntent, expectedScope?: Readonly<Partial<ServerAccountScope>>): Promise<boolean> {
+    if (ref.kind !== 'newSession' && ref.kind !== 'session') return false;
+    const target = expectedScope?.serverId && expectedScope.accountId
+        ? resolveScopedMountedComposerTarget(ref, { serverId: expectedScope.serverId, accountId: expectedScope.accountId })
+        : readRegisteredTarget(ref);
+    if (!target || !isComposerPresentationTargetPresented(target)) return false;
+    if (ref.kind === 'session') return await target.applyDraftAgentIntent?.(intent, expectedScope) === true;
+    return await target.applyNewSessionAgentIntent?.(intent, expectedScope) === true;
 }
 
 /**
@@ -1836,8 +2174,13 @@ export function applyRegisteredNewSessionDirectoryIntent(ref: ComposerRefV1, int
  * draft when that Session has no mounted visual owner.
  */
 export function readComposerPresentationSnapshot(ref: ComposerRefV1, scope?: ServerAccountScope | null): ComposerSnapshotV1 | null {
-    const target = scope === undefined ? readTarget(ref) : scope ? resolveScopedMountedComposerTarget(ref, scope) : null;
+    const target = scope === undefined ? readTarget(ref) : scope ? resolveScopedMountedComposerSnapshotTarget(ref, scope) : null;
     return target?.readSnapshot?.() ?? null;
+}
+
+/** Exact-account draft observation uses the same mounted-or-persisted Session target as document Actions. */
+export function readSessionDraftComposerSnapshot(ref: Extract<ComposerRefV1, { kind: 'session' }>, scope: ServerAccountScope): ComposerSnapshotV1 | null {
+    return readTarget(ref, scope)?.readSnapshot?.() ?? null;
 }
 
 /**
@@ -1870,7 +2213,7 @@ function subscribePersistentSessionComposerTarget(
         signature = nextSignature;
         if (readRegisteredTarget(ref)) return;
         listener();
-    });
+    }, { sessions: [sessionId], deletedSessionIds: [sessionId], sessionLocalStateScope: true });
     return () => {
         unsubscribeSemanticRevision();
         unsubscribeStorage();
@@ -1886,12 +2229,13 @@ function subscribePersistentSessionComposerTarget(
 export function subscribeComposerPresentationTarget(
     ref: ComposerRefV1,
     listener: () => void,
+    options?: Readonly<{ includePersistentSession?: boolean }>,
 ): () => void {
     const key = composerRefV1Key(ref);
     const scopedListeners = listenersByTargetKey.get(key) ?? new Set<() => void>();
     scopedListeners.add(listener);
     listenersByTargetKey.set(key, scopedListeners);
-    const unsubscribePersistentSession = ref.kind === 'session'
+    const unsubscribePersistentSession = ref.kind === 'session' && options?.includePersistentSession !== false
         ? subscribePersistentSessionComposerTarget(ref, listener)
         : () => undefined;
     return () => {
@@ -1925,6 +2269,8 @@ export type ComposerPresentationHostHandlers = Pick<
 export type CreateComposerPresentationHostHandlersInput = Readonly<{
     /** Captured by the mounted connection, never accepted from guest payloads. */
     scope?: ServerAccountScope | null;
+    /** The admitted Composer surface's opener, independent of DOM focus. */
+    mountedComposer?: ComposerRefV1;
     /**
      * This must come from the mounted surface's admitted contribution and
      * generation, never an author payload. Invalid source facts install no
@@ -2091,11 +2437,19 @@ export function createComposerPresentationHostHandlers(
     }
     const activeOwner = owner;
     const capturedScope = input.scope ?? getActiveServerAccountScope();
-    const readHostTarget = (ref: ComposerRefV1): ComposerPresentationTarget | null => ref.kind === 'discussion'
-        ? capturedScope ? resolveScopedMountedComposerTarget(ref, capturedScope) : null
-        : readTarget(ref);
+    const readHostTarget = (ref: ComposerRefV1, snapshot = false): ComposerPresentationTarget | null => {
+        if (input.mountedComposer) {
+            if (composerRefV1Key(ref) !== composerRefV1Key(input.mountedComposer)) return null;
+            if (!capturedScope) return null;
+            return snapshot ? resolveScopedMountedComposerSnapshotTarget(ref, capturedScope)
+                : resolveScopedMountedComposerTarget(ref, capturedScope);
+        }
+        return ref.kind === 'discussion'
+            ? capturedScope ? resolveScopedMountedComposerTarget(ref, capturedScope) : null
+            : readTarget(ref);
+    };
     const readHostSnapshot = (ref: ComposerRefV1): ComposerSnapshotV1 | null => {
-        const target = readHostTarget(ref);
+        const target = readHostTarget(ref, true);
         return target ? readComposerSnapshot(target) : null;
     };
 
@@ -2257,7 +2611,7 @@ export function createComposerPresentationHostHandlers(
         const snapshot = readHostSnapshot(parsed.data.ref);
         return PluginUiJsonValueV1Schema.parse(snapshot
             ? { status: 'ready', snapshot }
-            : { status: 'unavailable', reason: 'scopeClosed' });
+            : { status: 'unavailable', reason: 'scopeClosed', requestId: request.requestId });
     };
     const handlers = {
         activeComposer: (
@@ -2266,6 +2620,7 @@ export function createComposerPresentationHostHandlers(
         ): PluginUiJsonValueV1 => {
             const refusal = requestRefusal(options, 'composer_active_cancelled');
             if (refusal) return refusal;
+            if (input.mountedComposer) return readHostSnapshot(input.mountedComposer)?.ref ?? null;
             let active: ComposerRefV1 | null = null;
             for (const targetKey of Array.from(targets.keys())) {
                 if (typeof targetKey !== 'string') continue;
@@ -2341,10 +2696,13 @@ export function createComposerPresentationHostHandlers(
             if (refusal) return Promise.resolve(refusal);
             const parsed = PluginUiApplyComposerRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return Promise.resolve(composerHostInvalidPayload('composer_apply_payload_invalid'));
+            if (input.mountedComposer && !readHostTarget(parsed.data.ref)) {
+                return Promise.resolve({ status: 'composerUnavailable' });
+            }
             const apply = async (): Promise<PluginUiJsonValueV1> => {
                 const ref = parsed.data.ref;
-                const target = ref.kind === 'discussion' ? readHostTarget(ref) : null;
-                const result = ref.kind === 'discussion'
+                const target = ref.kind === 'discussion' || input.mountedComposer ? readHostTarget(ref) : null;
+                const result = ref.kind === 'discussion' || (input.mountedComposer && !input.transactionApplier)
                     ? target ? applyComposerPresentationTransactionAtOwner({
                         request: parsed.data, target, attachmentAuthorityResolver: null, admittedContributor,
                         isTargetCurrent: candidate => requestRefusal(options, 'composer_apply_cancelled') === null && readHostTarget(ref) === candidate,
@@ -2358,7 +2716,8 @@ export function createComposerPresentationHostHandlers(
                             ? { executionTarget: composerMediaExecutionTarget }
                             : {}),
                         ...(options?.signal ? { signal: options.signal } : {}),
-                        isCurrent: () => requestRefusal(options, 'composer_apply_cancelled') === null,
+                        isCurrent: () => requestRefusal(options, 'composer_apply_cancelled') === null
+                            && (!input.mountedComposer || readHostTarget(ref) === target),
                     })
                     : applyComposerPresentationTransaction(parsed.data);
                 const lateRefusal = requestRefusal(options, 'composer_apply_cancelled');
@@ -2378,55 +2737,81 @@ export function createComposerPresentationHostHandlers(
                     if (refusal) return refusal;
                     const parsed = PluginUiPickComposerMediaRequestV1Schema.safeParse(request.payload);
                     if (!parsed.success) return composerHostInvalidPayload('composer_media_pick_payload_invalid');
+                    const target = input.mountedComposer ? readHostTarget(parsed.data.ref) : null;
+                    if (input.mountedComposer && (!target || !readComposerSnapshot(target))) {
+                        return composerHostUnavailable('composer_media_pick_unavailable');
+                    }
                     const attachmentOwner = readAdmittedComposerMediaAttachmentOwner(
                         parsed.data.request.attachmentLocalId,
                     );
                     if (!attachmentOwner) return composerHostUnavailable('composer_media_attachment_unavailable');
 
+                    // The document can retire while its containing route stays
+                    // mounted. Reuse the registry's push edge to cancel the
+                    // existing picker/transfer pipeline, including its own
+                    // asynchronous capability preflight, without another timer.
+                    const targetRetirement = input.mountedComposer ? new AbortController() : null;
+                    const unsubscribeTarget = targetRetirement
+                        ? subscribeComposerPresentationTarget(parsed.data.ref, () => {
+                            if (readHostTarget(parsed.data.ref) !== target) targetRetirement.abort();
+                        })
+                        : undefined;
+                    const mergedSignal = targetRetirement
+                        ? mergeAbortSignals([targetRetirement.signal, options?.signal])
+                        : null;
+                    const mediaOptions = mergedSignal ? { ...options, signal: mergedSignal.signal } : options;
                     try {
-                        const availability = await getComposerMediaContentAvailability({
-                            executionTarget: composerMediaExecutionTarget,
-                            signal: options?.signal ?? null,
-                        });
-                        if (!availability.available) {
+                        try {
+                            const availability = await getComposerMediaContentAvailability({
+                                executionTarget: composerMediaExecutionTarget,
+                                signal: mediaOptions?.signal ?? null,
+                            });
+                            if (!availability.available) {
+                                return composerHostUnavailable('composer_media_capability_unavailable');
+                            }
+                        } catch {
                             return composerHostUnavailable('composer_media_capability_unavailable');
                         }
-                    } catch {
-                        return composerHostUnavailable('composer_media_capability_unavailable');
-                    }
-                    // Capability negotiation is asynchronous. Recheck the same
-                    // mount before selection so a retired host cannot open its
-                    // picker after the target daemon answered.
-                    const capabilityRefusal = requestRefusal(options, 'composer_media_pick_cancelled');
-                    if (capabilityRefusal) return capabilityRefusal;
+                        // Capability negotiation is asynchronous. Recheck the same
+                        // mount before selection so a retired host cannot open its
+                        // picker after the target daemon answered.
+                        const capabilityRefusal = requestRefusal(mediaOptions, 'composer_media_pick_cancelled');
+                        if (capabilityRefusal) return capabilityRefusal;
+                        if (input.mountedComposer && readHostTarget(parsed.data.ref) !== target) {
+                            return composerHostUnavailable('composer_media_pick_unavailable');
+                        }
 
-                    let staged: ComposerContentHandleV1 | null;
-                    try {
-                        staged = await pickAndStageComposerMedia({
-                            executionTarget: composerMediaExecutionTarget,
-                            owner: attachmentOwner,
-                            kinds: parsed.data.request.kinds,
-                            signal: options?.signal ?? null,
-                        });
-                    } catch {
-                        return composerHostUnavailable('composer_media_stage_unavailable');
-                    }
-                    if (!staged) return composerHostUnavailable('composer_media_stage_unavailable');
+                        let staged: ComposerContentHandleV1 | null;
+                        try {
+                            staged = await pickAndStageComposerMedia({
+                                executionTarget: composerMediaExecutionTarget,
+                                owner: attachmentOwner,
+                                kinds: parsed.data.request.kinds,
+                                signal: mediaOptions?.signal ?? null,
+                            });
+                        } catch {
+                            return composerHostUnavailable('composer_media_stage_unavailable');
+                        }
+                        if (!staged) return composerHostUnavailable('composer_media_stage_unavailable');
 
-                    const canonicalStage = ComposerContentHandleV1Schema.safeParse(staged);
-                    if (!canonicalStage.success || !isMountedComposerMediaHandle(canonicalStage.data)) {
-                        return composerHostUnavailable('composer_media_stage_unavailable');
+                        const canonicalStage = ComposerContentHandleV1Schema.safeParse(staged);
+                        if (!canonicalStage.success || !isMountedComposerMediaHandle(canonicalStage.data)) {
+                            return composerHostUnavailable('composer_media_stage_unavailable');
+                        }
+                        if (!parsed.data.request.kinds.includes(canonicalStage.data.mediaKind)) {
+                            releaseComposerStagedMedia(canonicalStage.data);
+                            return composerHostUnavailable('composer_media_stage_unavailable');
+                        }
+                        const lateRefusal = requestRefusal(mediaOptions, 'composer_media_pick_cancelled');
+                        if (lateRefusal || (input.mountedComposer && readHostTarget(parsed.data.ref) !== target)) {
+                            releaseComposerStagedMedia(canonicalStage.data);
+                            return lateRefusal ?? composerHostUnavailable('composer_media_pick_unavailable');
+                        }
+                        return PluginUiJsonValueV1Schema.parse(canonicalStage.data);
+                    } finally {
+                        unsubscribeTarget?.();
+                        mergedSignal?.dispose();
                     }
-                    if (!parsed.data.request.kinds.includes(canonicalStage.data.mediaKind)) {
-                        releaseComposerStagedMedia(canonicalStage.data);
-                        return composerHostUnavailable('composer_media_stage_unavailable');
-                    }
-                    const lateRefusal = requestRefusal(options, 'composer_media_pick_cancelled');
-                    if (lateRefusal) {
-                        releaseComposerStagedMedia(canonicalStage.data);
-                        return lateRefusal;
-                    }
-                    return PluginUiJsonValueV1Schema.parse(canonicalStage.data);
                 },
                 inspectComposerContent: async (
                     request: PluginUiHostApiRequestEnvelopeV1,
@@ -2703,11 +3088,13 @@ export function registerSessionComposerPresentationTarget(
     const unregister = registerComposerPresentationTarget({ kind: 'session', sessionId: address.sessionId }, target);
     deliverPendingSessionComposerFocus(addressKey, target);
     deliverPendingSessionComposerActionChip(addressKey, target);
+    if (target.readModelFavorites) notifySessionComposerModelFavoritesChanged(address);
     return () => {
         // Remove the qualified entry first so the generic observers woken by `unregister` already
         // resolve to the restored presentation.
         removeQualified();
         unregister();
+        if (target.readModelFavorites) notifySessionComposerModelFavoritesChanged(address);
     };
 }
 
@@ -2741,6 +3128,11 @@ export function readSessionComposerPresentationTargetAtAddress(
                 ? target.replace(text, expectedRevision)
                 : expectedRevision
         ),
+        ...(target.readScope ? { readScope: target.readScope } : {}),
+        ...(target.submitDraft ? { submitDraft: (options: Parameters<NonNullable<ComposerPresentationTarget['submitDraft']>>[0]) => (
+            isExactTargetCurrent() ? target.submitDraft!(options) : Promise.resolve({ ok: false as const,
+                errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable' })
+        ) } : {}),
         ...(target.readSnapshot ? { readSnapshot: target.readSnapshot } : {}),
         ...(target.applySessionPresentationIntent
             ? {
@@ -2809,10 +3201,10 @@ export function flushPendingRegisteredSessionComposerFocus(addressRaw: SessionAd
     return target ? deliverPendingSessionComposerFocus(addressKey, target) : false;
 }
 
-function tryOpenSessionComposerActionChip(target: ComposerPresentationTarget | null, chipKey: string): boolean {
+function tryOpenSessionComposerActionChip(target: ComposerPresentationTarget | null, chipKey: string, anchorRef?: React.RefObject<View | null>): boolean {
     if (!target?.openActionChip || target.isCurrent?.() === false) return false;
     try {
-        return target.openActionChip(chipKey) === true;
+        return target.openActionChip(chipKey, anchorRef) === true;
     } catch {
         return false;
     }
@@ -2822,7 +3214,7 @@ function deliverPendingSessionComposerActionChip(addressKey: string, target: Com
     const pending = pendingSessionComposerActionChip;
     if (pending?.addressKey !== addressKey) return false;
     if (resolveQualifiedSessionTarget(addressKey) !== target) return false;
-    if (!tryOpenSessionComposerActionChip(target, pending.chipKey)) return false;
+    if (!tryOpenSessionComposerActionChip(target, pending.chipKey, pending.anchorRef)) return false;
     pendingSessionComposerActionChip = null;
     return true;
 }
@@ -2832,15 +3224,15 @@ function deliverPendingSessionComposerActionChip(addressKey: string, target: Com
  * composer's goal chip), or retains one qualified request until that same Home/Session composer can
  * open it. Like focus, this is presentation state only: no navigation owner and no persistence.
  */
-export function requestRegisteredSessionComposerActionChip(addressRaw: SessionAddress, chipKey: string): boolean {
+export function requestRegisteredSessionComposerActionChip(addressRaw: SessionAddress, chipKey: string, anchorRef?: React.RefObject<View | null>): boolean {
     const address = normalizeSessionAddress(addressRaw.serverId, addressRaw.sessionId);
     if (!address) return false;
     const addressKey = sessionAddressKey(address);
-    if (tryOpenSessionComposerActionChip(resolveQualifiedSessionTarget(addressKey), chipKey)) {
+    if (tryOpenSessionComposerActionChip(resolveQualifiedSessionTarget(addressKey), chipKey, anchorRef)) {
         pendingSessionComposerActionChip = null;
         return true;
     }
-    pendingSessionComposerActionChip = { addressKey, chipKey };
+    pendingSessionComposerActionChip = { addressKey, chipKey, ...(anchorRef ? { anchorRef } : {}) };
     return false;
 }
 
@@ -2853,16 +3245,63 @@ export function flushPendingRegisteredSessionComposerActionChip(addressRaw: Sess
     return target ? deliverPendingSessionComposerActionChip(addressKey, target) : false;
 }
 
-/** Whether the exact Session composer offers the action chip (subscribe with `subscribeSessionComposerPresentationTargets`). */
-export function readSessionComposerActionChipAvailable(addressRaw: SessionAddress, chipKey: string): boolean {
+/**
+ * What the exact Session composer says about an action chip (subscribe with
+ * `subscribeSessionComposerPresentationTargets`): `offered`, `not_offered`, or `no_composer` while none
+ * is mounted for that Home/Session (a phone's Work page stands apart from the Chat surface).
+ */
+export type SessionComposerActionChipOffer = 'offered' | 'not_offered' | 'no_composer';
+
+/** A favourite model as an open Session's composer offers it (Search lists these by name). */
+export type SessionComposerModelFavorite = Readonly<{
+    key: string;
+    label: string;
+    reasoningEffort?: string;
+    /** The Provider connection the favourite saved; null for the Agent's own models. */
+    sourceLabel: string | null;
+    /** The Session already runs on it. */
+    current: boolean;
+    requiresRestart?: boolean;
+    unavailableReason?: string;
+    /** Switches the Session to this model through the composer's model selection (`session.model.set`). */
+    apply: () => Promise<boolean>;
+    invokeAction?: (context: ActionExecutorContext) => Promise<ActionExecuteResult>;
+}>;
+
+/** The exact Session composer's favourite models; none without a composer. */
+export function readSessionComposerModelFavorites(addressRaw: SessionAddress): readonly SessionComposerModelFavorite[] {
     const address = normalizeSessionAddress(addressRaw.serverId, addressRaw.sessionId);
-    if (!address) return false;
+    if (!address) return [];
     const target = resolveQualifiedSessionTarget(sessionAddressKey(address));
-    if (!target?.hasActionChip || target.isCurrent?.() === false) return false;
+    if (!target?.readModelFavorites || target.isCurrent?.() === false) return [];
+    return target.readModelFavorites();
+}
+
+/** Keep an open Search on this Home and Session in step with its composer. */
+export function subscribeSessionComposerModelFavorites(address: SessionAddress, listener: () => void): () => void {
+    const key = sessionAddressKey(address);
+    const scopedListeners = modelFavoriteListenersByAddress.get(key) ?? new Set<() => void>();
+    scopedListeners.add(listener);
+    modelFavoriteListenersByAddress.set(key, scopedListeners);
+    return () => {
+        scopedListeners.delete(listener);
+        if (scopedListeners.size === 0) modelFavoriteListenersByAddress.delete(key);
+    };
+}
+
+export function notifySessionComposerModelFavoritesChanged(address: SessionAddress): void {
+    modelFavoriteListenersByAddress.get(sessionAddressKey(address))?.forEach(listener => listener());
+}
+
+export function readSessionComposerActionChipOffer(addressRaw: SessionAddress, chipKey: string): SessionComposerActionChipOffer {
+    const address = normalizeSessionAddress(addressRaw.serverId, addressRaw.sessionId);
+    if (!address) return 'no_composer';
+    const target = resolveQualifiedSessionTarget(sessionAddressKey(address));
+    if (!target?.hasActionChip || target.isCurrent?.() === false) return 'no_composer';
     try {
-        return target.hasActionChip(chipKey) === true;
+        return target.hasActionChip(chipKey) === true ? 'offered' : 'not_offered';
     } catch {
-        return false;
+        return 'not_offered';
     }
 }
 

@@ -1,10 +1,12 @@
-import { AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { t } from '@/text';
 import {
     isCompletedAccountPostAuthResult,
     type AccountPostAuthFailureCode,
     type AccountPostAuthResult,
 } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
+import type { AuthenticatedHomeLinkRevocationResult } from '@/sync/ops/accountDirectory/provisionAuthenticatedHomeLink';
 
 /** Failures the OAuth callback route computes before a post-auth continuation exists. */
 export type AccountServiceOAuthCallbackFailureCode =
@@ -71,6 +73,7 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
                 case 'assertion_expired':
                 case 'assertion_clock_skew':
                 case 'descriptor_revision_conflict':
+                case 'label_mode_mismatch':
                     return oauthError('homeLink');
                 case 'approval_rejected':
                     return homeEnrollmentFailure(t('connect.pairingRejectedBody'));
@@ -139,6 +142,92 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
         default:
             return unreachable(code);
     }
+}
+
+/** Classify the OAuth redirect using fixed copy and the provider's standard cancellation signal. */
+export function classifyOAuthProviderRejection(code: string): AccountServiceFailureCode | 'cancelled' {
+    switch (code) {
+        case 'access_denied':
+            return 'cancelled';
+        case 'invalid_state':
+            return { source: 'oauth_callback', code: 'invalid_request' };
+        case 'server_error':
+        case 'temporarily_unavailable':
+        case 'oauth_not_configured':
+        case 'workos_platform_unavailable':
+            return { source: 'oauth_callback', code: 'service_unavailable' };
+        default:
+            return { source: 'oauth_callback', code: 'provider_failed' };
+    }
+}
+
+/** The button starts a new attempt, retries a transient failure, or leaves a disabled account. */
+export function describeOAuthSignInFailure(code: AccountServiceFailureCode, homeUrl?: string) {
+    const presentation = describeAccountServiceFailure(code);
+    if (code.source === 'directory' && code.code === 'account-disabled') {
+        return {
+            ...presentation,
+            body: homeUrl ? t('errors.accountDisabled', { home: homeUrl }) : presentation.body,
+            action: { kind: 'leave', label: t('common.done') },
+        } as const;
+    }
+    const unavailable = code.source === 'oauth_callback' && code.code === 'service_unavailable'
+        || code.source === 'directory' && (code.code === 'directory_unavailable' || code.code === 'home_unavailable' || code.code === 'rate_limited');
+    return {
+        ...presentation,
+        action: { kind: 'restart', label: unavailable ? t('common.retry') : t('settingsAccount.accountServiceOAuth.actions.startAgain') },
+    } as const;
+}
+
+/** Present the Home's finalization response without treating its status as an Account Service credential result. */
+export function describeHomeOAuthFinalizeFailure(code: string, status: number, homeUrl?: string) {
+    if (code === 'signup-disabled') {
+        return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled'), action: { kind: 'leave', label: t('common.done') } } as const;
+    }
+    const failure = classifyAccountServiceOAuthCallbackFailure(code);
+    if (failure.source === 'oauth_callback' && failure.code === 'token_exchange_failed') {
+        return describeOAuthSignInFailure({
+            source: 'oauth_callback',
+            code: status >= 500 ? 'service_unavailable' : 'provider_failed',
+        });
+    }
+    return describeOAuthSignInFailure(failure, homeUrl);
+}
+
+/** A Directory write can refuse a stale target or leave the outcome unconfirmed. */
+export function describeAccountDirectoryMutationFailure(error: unknown, operation: 'set_preferred' | 'remove'): string {
+    if (!(error instanceof AccountDirectoryRequestError)) return t('errors.operationFailed');
+    if (error.code === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken) return t('settingsAccount.accountServiceReconnectDescription');
+    if (operation === 'set_preferred' && error.status === 404 && error.code === ACCOUNT_DIRECTORY_ERROR_CODES_V1.directoryUnavailable) {
+        return t('settingsAccount.accountServicePreferredHomeMissing');
+    }
+    if (error.status === 408 || error.status >= 500) return t('errors.scmOutcomeUnknown');
+    return error.code ? describeAccountServiceFailure({ source: 'directory', code: error.code }).body : t('errors.operationFailed');
+}
+
+export function describeAccountHomeUnlinkFailure(
+    result: Exclude<AuthenticatedHomeLinkRevocationResult, { kind: 'unlinked' }>,
+    homeName: string,
+): string {
+    if (result.kind === 'unavailable') {
+        switch (result.reason) {
+            case 'home_credentials_unavailable':
+                return t('server.homes.signInAgainTitle', { name: homeName });
+            case 'home_profile_unavailable':
+                return t('connect.scanExistingHomeQrTitle');
+            case 'home_transport_unavailable':
+                return t('server.homes.unavailableTitle', { name: homeName });
+            default:
+                return unreachable(result.reason);
+        }
+    }
+    if (result.error instanceof AccountDirectoryRequestError) {
+        if (result.error.status === 401) return t('server.homes.signInAgainTitle', { name: homeName });
+        if (result.error.status === 403) return t('errors.permissionDenied');
+        if (result.error.status === 408 || result.error.status >= 500) return t('errors.scmOutcomeUnknown');
+        if (result.error.code) return describeAccountServiceFailure({ source: 'directory', code: result.error.code }).body;
+    }
+    return t('errors.operationFailed');
 }
 
 /**

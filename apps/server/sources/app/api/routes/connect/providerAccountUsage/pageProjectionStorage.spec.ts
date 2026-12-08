@@ -27,15 +27,14 @@ function storedRecord(metadata: unknown) {
 
 function databaseBoundary() {
     const findUnique = vi.fn().mockResolvedValue(storedRecord({ materialFingerprint: 'retained', pageProjection: value }));
-    const count = vi.fn().mockResolvedValue(1);
-    const findFirst = vi.fn().mockImplementation(async args => args.select.observedAt
-        ? { id: frontier.id, observedAt: new Date(frontier.observedAtMs) } : null);
+    const readCoverage = vi.fn().mockResolvedValue([{ ...frontier, observationCount: 1 }]);
+    const findFirst = vi.fn().mockResolvedValue(null);
     const update = vi.fn().mockResolvedValue({ count: 1 });
     // Prisma is the genuine database boundary. The integration suite owns SQL,
     // transaction/source admission and exact immutable witness verification.
-    const storage = { providerAccountUsageRecord: { findUnique, update, updateMany: update }, providerAccountUsageHistory: { count, findFirst } } as unknown as
-        Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory'>;
-    return { storage, findUnique, count, findFirst, update };
+    const storage = { providerAccountUsageRecord: { findUnique, update, updateMany: update }, providerAccountUsageHistory: { findFirst }, $queryRaw: readCoverage } as unknown as
+        Pick<TransactionClient, 'providerAccountUsageRecord' | 'providerAccountUsageHistory' | '$queryRaw'>;
+    return { storage, findUnique, readCoverage, findFirst, update };
 }
 
 describe('B page projection persistence', () => {
@@ -48,42 +47,36 @@ describe('B page projection persistence', () => {
             db.findUnique.mockResolvedValueOnce({ metadata: {} });
             await readProviderAccountUsagePageProjection(params, db.storage);
             if (value.content.t !== 'plain') throw new Error('Expected plain fixture');
-            const superseded = { ...Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'encoding')),
-                content: { t: 'plain', v: Object.fromEntries(Object.entries(value.content.v).filter(([key]) => key !== 'encoding')) } };
-            db.findUnique.mockResolvedValueOnce({ metadata: { pageProjection: superseded } });
-            await readProviderAccountUsagePageProjection(params, db.storage);
             db.findUnique.mockResolvedValueOnce({ metadata: { pageProjection: { ...value,
                 demand: { ...demand, range: { startAtMs: 1, endAtMs: 3 } },
                 content: { ...value.content, v: { ...value.content.v, range: { startAtMs: 1, endAtMs: 3 } } } } } });
             await readProviderAccountUsagePageProjection(params, db.storage);
-            db.count.mockResolvedValue(2);
+            db.readCoverage.mockResolvedValue([{ ...frontier, observationCount: 2 }]);
             await readProviderAccountUsagePageProjection(params, db.storage);
             const diagnostics = output.mock.calls.map(([entry]) => entry);
-            expect(diagnostics).toEqual(['absent', 'superseded', 'range', 'prefix'].map(reason => ({
+            expect(diagnostics).toEqual(['absent', 'range', 'prefix'].map(reason => ({
                 module: 'provider-account-usage', event: 'page_projection_read', recordId: snapshot.recordId,
                 reason, range: demand.range,
             })));
         } finally { output.mockRestore(); }
     });
-    it('backfills and replaces superseded development encodings even when accepted coverage is unchanged', async () => {
+    it('refuses unsupported development bodies as invalid content without writing a replacement', async () => {
         const db = databaseBoundary();
         if (value.content.t !== 'plain') throw new Error('Expected plain fixture');
-        const superseded = { ...Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'encoding')),
+        const unsupported = { ...Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'encoding')),
             content: { t: 'plain', v: Object.fromEntries(Object.entries(value.content.v).filter(([key]) => key !== 'encoding')) } };
-        db.findUnique.mockResolvedValue(storedRecord({ materialFingerprint: 'retained', pageProjection: superseded }));
-        expect(await readProviderAccountUsagePageProjection({ accountId: 'owner', recordId: snapshot.recordId, projection: demand }, db.storage))
-            .toEqual({ projection: null, complete: false });
-        expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toEqual(value);
-        expect(db.update.mock.calls[0]?.[0].data.metadata).toEqual({ materialFingerprint: 'retained', pageProjection: value });
+        db.findUnique.mockResolvedValue(storedRecord({ materialFingerprint: 'retained', pageProjection: unsupported }));
+        await expect(readProviderAccountUsagePageProjection({ accountId: 'owner', recordId: snapshot.recordId, projection: demand }, db.storage))
+            .rejects.toBeInstanceOf(ProviderAccountUsagePayloadInvariantError);
+        expect(db.update).not.toHaveBeenCalled();
     });
     it('reuses a complete admitted prefix and distinguishes a new tail from a changed prefix', async () => {
         const db = databaseBoundary();
         const params = { accountId: 'owner', recordId: snapshot.recordId, projection: demand };
         expect(await readProviderAccountUsagePageProjection(params, db.storage)).toEqual({ projection: value, complete: true });
-        db.findFirst.mockResolvedValueOnce({ id: frontier.id, observedAt: new Date(frontier.observedAtMs) })
-            .mockResolvedValueOnce({ id: 'tail', observedAt: new Date(2) });
+        db.findFirst.mockResolvedValueOnce({ id: 'tail' });
         expect(await readProviderAccountUsagePageProjection(params, db.storage)).toEqual({ projection: value, complete: false });
-        db.count.mockReset().mockResolvedValue(2);
+        db.readCoverage.mockResolvedValue([{ ...frontier, observationCount: 2 }]);
         expect(await readProviderAccountUsagePageProjection(params, db.storage)).toEqual({ projection: null, complete: false });
         expect(await readProviderAccountUsagePageProjection({ ...params, projection: { ...demand, range: { startAtMs: 0, endAtMs: 5 } } }, db.storage))
             .toEqual({ projection: null, complete: false });
@@ -96,11 +89,10 @@ describe('B page projection persistence', () => {
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toEqual(value);
         expect(db.update.mock.calls[0]?.[0].data.metadata).toEqual({ ...metadata, pageProjection: value });
         db.update.mockClear();
-        db.count.mockResolvedValue(2);
+        db.readCoverage.mockResolvedValue([{ ...frontier, observationCount: 2 }]);
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toBeNull();
         expect(db.update).not.toHaveBeenCalled();
-        db.count.mockResolvedValue(1);
-        db.findFirst.mockResolvedValue({ id: 'different', observedAt: new Date(1) });
+        db.readCoverage.mockResolvedValue([{ id: 'different', observedAtMs: 1, observationCount: 1 }]);
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value }, db.storage)).toBeNull();
         expect(db.update).not.toHaveBeenCalled();
     });
@@ -121,8 +113,7 @@ describe('B page projection persistence', () => {
                     randomBytes: length => new Uint8Array(length).fill(index + 2) }) } }, db.storage)).toEqual(sealed);
         }
         expect(db.update).not.toHaveBeenCalled();
-        db.count.mockResolvedValue(2);
-        db.findFirst.mockResolvedValue({ id: 'next', observedAt: new Date(2) });
+        db.readCoverage.mockResolvedValue([{ id: 'next', observedAtMs: 2, observationCount: 2 }]);
         expect(await writeProviderAccountUsagePageProjection({ accountId: 'owner', value: { ...sealed,
             observationCount: 2, frontier: { id: 'next', observedAtMs: 2 },
             content: sealProviderAccountUsagePageProjectionV1({ projection: buildProviderAccountUsagePageProjectionV1({ recordId: snapshot.recordId,

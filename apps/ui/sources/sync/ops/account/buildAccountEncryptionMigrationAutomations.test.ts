@@ -5,8 +5,8 @@ import { deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphert
 import { AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { openAutomationTemplateStoredForMigrationV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
-import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import {
     AUTOMATION_TEMPLATE_V02_ENCRYPTED,
@@ -27,6 +27,18 @@ const retainedSession = async (sessionId: string) => ({ sessionId, encryptionMod
 const row = (templateCiphertext: string) => ({ automationId: 'automation-old', expectedTemplateVersion: 4, templateCiphertext });
 
 describe('Account transition Automation recovery', () => {
+    it('preserves observation-only intent while advancing the existing definition revision on a mode change', async () => {
+        const observationOnly = JSON.stringify({ kind: 'observationOnly', templateVersion: 4 });
+        const converted = await convertAccountEncryptionMigrationTemplate({ id: 'monitor',
+            templateCiphertext: observationOnly, toMode: 'e2ee' });
+        expect(JSON.parse(converted)).toEqual({ kind: 'observationOnly', templateVersion: 5 });
+        const writes: string[] = [];
+        expect(await recoverAccountEncryptionMigrationAutomations({ templates: [row(observationOnly)],
+            historicalMaterial, resolveSession: plainSession,
+            commitTemplate: async (_id, _version, content) => { writes.push(content); },
+        })).toEqual([{ automationId: 'automation-old', status: 'already_plain' }]);
+        expect(writes).toEqual([]);
+    });
     it('normalizes retained occurrence evidence before deriving transition equality', async () => {
         const targetCredentials = { token: 'target', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
         const knownEvidence = { v: 1 as const, kind: 'schedule' as const, scheduledFor: 1234 };
@@ -37,7 +49,7 @@ describe('Account transition Automation recovery', () => {
             runId: 'run-a', expectedRunRevision: 1, automationId: 'automation-a',
             occurrenceKey, triggerId,
             summaryCiphertext: null, triggerEvidenceEnvelope: JSON.stringify({ t: 'encrypted',
-                c: sealAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence', material: historicalMaterial,
+                c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_trigger_evidence', material: historicalMaterial,
                     payload: knownEvidence, randomBytes: length => new Uint8Array(length).fill(9) }) }),
             occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null, resultEnvelope: null,
             replyContextEnvelope: null, failureDetailEnvelope: null,
@@ -93,9 +105,7 @@ describe('Account transition Automation recovery', () => {
     it('leaves valid current plain recipes untouched without treating current encrypted or malformed recipes as recovered', async () => {
         const definition = { v: 1, templateVersion: 2,
             template: { t: 'plain', v: { v: 1, prompt: 'Current task' } }, triggerEvidence: null,
-            target: { kind: 'executionRun', request: { intent: 'task',
-                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } } };
+            target: { kind: 'existingSession', sessionId: 'session-1' } };
         const workflow = { v: 2, templateVersion: 3,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } },
             triggerEvidence: null };
@@ -122,6 +132,85 @@ describe('Account transition Automation recovery', () => {
             })).toEqual([{ automationId: 'automation-old', status: 'locked' }]);
         }
         expect(writes).toEqual([]);
+    });
+
+    it.each([
+        {
+            kind: 'Action',
+            serialize: () => serializeAutomationStoredDefinitionExecutionRecipeV1({
+                v: 1,
+                templateVersion: 2,
+                template: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
+                    kind: 'automation_template_payload', material: historicalMaterial,
+                    payload: { v: 1, prompt: 'Current task', display: { name: 'Private action', description: null } },
+                    randomBytes: length => new Uint8Array(length).fill(3),
+                }) },
+                triggerEvidence: null,
+                target: { kind: 'existingSession', sessionId: 'session-1' },
+            }),
+            readDisplay: (serialized: string) => {
+                const parsed = parseAutomationStoredDefinitionExecutionRecipeV1(serialized);
+                if (parsed.kind !== 'available' || parsed.recipe.template.t !== 'plain') throw new Error('expected plain Action recipe');
+                const payload = parsed.recipe.template.v;
+                if (payload === null || typeof payload !== 'object' || Array.isArray(payload) || !('display' in payload)) throw new Error('expected Action display');
+                return payload.display;
+            },
+        },
+        {
+            kind: 'Workflow',
+            serialize: () => serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                v: 2,
+                templateVersion: 2,
+                workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                    writeRule: 'predecessor',
+                    kind: 'automation_template_payload', material: historicalMaterial,
+                    payload: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                        display: { name: 'Private workflow', description: 'Keep this title private' } },
+                    randomBytes: length => new Uint8Array(length).fill(3),
+                }) },
+                triggerEvidence: null,
+            }),
+            readDisplay: (serialized: string) => {
+                const parsed = parseAutomationStoredWorkflowDefinitionRecipeV2(serialized);
+                if (parsed.kind !== 'available' || parsed.recipe.workflow.t !== 'plain') throw new Error('expected plain Workflow recipe');
+                const payload = parsed.recipe.workflow.v;
+                if (payload === null || typeof payload !== 'object' || Array.isArray(payload) || !('display' in payload)) throw new Error('expected Workflow display');
+                return payload.display;
+            },
+        },
+    ])('converts the current $kind display carrier with the existing Account transition', async ({ serialize, readDisplay }) => {
+        const recipe = serialize();
+        if (recipe.kind !== 'available') throw new Error('expected current recipe');
+        const retainedOuterField = { introducedByANewerWriter: true };
+        const retainedRecipe = JSON.stringify({ ...JSON.parse(recipe.serialized), retainedOuterField });
+        const sourceCredentials = { token: 'source', secret: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url') };
+        const eventDisplay = { name: 'Private event monitor', description: 'Keep this Event title private' };
+        const triggerEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writeRule: 'predecessor',
+            kind: 'automation_trigger_definition', material: historicalMaterial,
+            payload: { v: 1, binding: { v: 1, automationId: 'automation-current', triggerId: 'trigger-current',
+                triggerRevision: 1, triggerKind: 'pluginEvent',
+                eventRef: { pluginId: 'com.example.events', localId: 'changed' },
+                sourceSelectorId: '11111111-1111-4111-8111-111111111111' },
+            definition: { v: 1, automationDisplay: eventDisplay } },
+            randomBytes: length => new Uint8Array(length).fill(4),
+        }) });
+        const directive = await buildAccountEncryptionMigrationAutomations({
+            accountId: 'account-current', fromMode: 'e2ee', toMode: 'plain',
+            inventory: { templates: [{ ...row(retainedRecipe), automationId: 'automation-current',
+                triggerDefinitionEnvelopes: [{ triggerId: AutomationTriggerIdSchema.parse('trigger-current'), triggerRevision: 1,
+                    envelope: triggerEnvelope }] }], runs: [] },
+            sourceCredentials, targetCredentials: null, sourceEncryption: null, targetEncryption: null,
+        });
+        if (directive.action !== 'migrate') throw new Error('expected migration directive');
+        expect(readDisplay(directive.templates[0]!.templateCiphertext)).toMatchObject({ name: expect.stringMatching(/^Private /) });
+        expect(JSON.parse(directive.templates[0]!.templateCiphertext)).toMatchObject({ retainedOuterField });
+        const migratedTrigger = AutomationStoredContentEnvelopeV1Schema.parse(
+            JSON.parse(directive.templates[0]!.triggerDefinitionEnvelopes[0]!.envelope),
+        );
+        if (migratedTrigger.t !== 'plain') throw new Error('expected plain Event envelope');
+        expect(migratedTrigger.v).toMatchObject({ definition: { automationDisplay: eventDisplay } });
     });
 
     it.each([AUTOMATION_TEMPLATE_V02_ENCRYPTED, AUTOMATION_TEMPLATE_V02_RAW_ENCRYPTED,
@@ -176,7 +265,7 @@ describe('Account transition Automation recovery', () => {
         expect(opened.ok).toBe(true);
         if (!opened.ok) throw new Error('Pinned predecessor fixture unavailable');
         const encrypted = JSON.stringify({ kind: 'happier_automation_template_encrypted_v1', existingSessionId: 'session-old',
-            payloadCiphertext: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', material: historicalMaterial,
+            payloadCiphertext: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'automation_template_payload', material: historicalMaterial,
                 payload: { ...opened.template, sessionEncryptionMode: 'e2ee', sessionEncryptionKeyBase64: 'old-session-key' },
                 randomBytes: (size) => new Uint8Array(size).fill(1) }),
         });

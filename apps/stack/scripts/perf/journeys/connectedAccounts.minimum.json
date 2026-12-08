@@ -1,0 +1,58 @@
+{
+  "basis": "Cut 91, owned small Provider Account, signed-in warm document with retained rows. One READ per displayed unit. Byte limits are the larger legitimate paired request plus decoded response for that unit; no count margin.",
+  "responseBytes": "decodedBytes",
+  "operations": [
+    {
+      "id": "home-eligibility",
+      "consumer": "Home governance eligibility owner for settings",
+      "reason": "security",
+      "why": "Read the active Home\u2019s authority once when absent so settings expose only admitted controls.",
+      "http": [
+        {
+          "endpoint": "POST /v1/home/governance/eligibility/get",
+          "count": 1,
+          "bytes": 205
+        }
+      ]
+    },
+    {
+      "id": "installation-presentation",
+      "consumer": "Plugin Availability materialization reader",
+      "reason": "feature",
+      "why": "Read the retained Account\u2019s plugin status for visible rows once when absent.",
+      "http": [
+        {
+          "endpoint": "POST /v1/plugins/availability/materializations/read",
+          "count": 1,
+          "bytes": 896
+        }
+      ]
+    },
+    {
+      "id": "gateway-rows",
+      "consumer": "ConnectedServicesSettingsView / ConnectedServicesGatewaysGroup",
+      "reason": "feature",
+      "why": "Read the Account\u2019s Provider gateway descriptors once for the enabled Gateways group.",
+      "http": [
+        {
+          "endpoint": "GET /v1/account/entity-rows/provider-connections",
+          "count": 1,
+          "bytes": 416
+        }
+      ]
+    },
+    {
+      "id": "credential-metadata",
+      "consumer": "ConnectedServicesSettingsView / CredentialsSecretsGroup",
+      "reason": "feature",
+      "why": "Read safe Saved Secret metadata for the mounted Credentials group.",
+      "http": [
+        {
+          "endpoint": "GET /v1/account/saved-secrets/resources",
+          "count": 1,
+          "bytes": 16
+        }
+      ]
+    }
+  ]
+}

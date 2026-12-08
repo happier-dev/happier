@@ -21,6 +21,23 @@ bounded `AgentSessionRuntimeContext`. The host supplies authorized launch
 environment, timestamped scalar configuration, connected-account references,
 MCP launch data, and supported session services when applicable.
 
+In the current Developer Preview source, the host sets
+`context.session.executionRunId` when a Session-owned Execution Run opens a
+native conversation, including retained conversations and resumes. Interactive
+Sessions omit it. The Session keeps `context.session.id` and its Session event
+identity; the Run id grants no additional host authority. This field requires
+matching development host and plugin source.
+
+An Agent adapter can use that fact to select its native Run retry policy:
+
+```ts
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+
+function isExecutionRun(context: AgentSessionRuntimeContext): boolean {
+  return context.session.executionRunId !== undefined;
+}
+```
+
 `send` receives the canonical host delivery request. Publish strict canonical
 events through `watch`; keep raw provider payloads inside the Agent adapter.
 Unsupported optional operations return the documented typed unsupported or
@@ -28,6 +45,96 @@ unavailable result rather than silently dropping behavior.
 
 `dispose` is idempotent and releases only Agent-owned session resources. It
 does not delete host session state, queued input, or transcript state.
+
+## Usage measurements (0.3 development)
+
+The SDK's `usage-observed` payload comes from the shared
+`@happier-dev/protocol/runtime/agentUsageObservedPayloadV1` contract, also used by
+finite Runs. Report a child Session's own witnessed `accounting.nativeSessionId`
+even when its counted prompt or total is unavailable. Omit unavailable token or
+cost objects; within a supplied object, use `null` for unavailable numeric fields.
+Keep measured zero as `0`. Raw input, output and cache counts do not establish a
+counted total, and absent counter semantics remain absent. Usage retains the
+source identity and presents incomplete measurements through accounting coverage.
+
+## Idle compaction (0.3 development)
+
+Declare `sessions.compaction.idle.mode: 'host'` when the runtime implements
+`compact({ compactionId, trigger: 'idle' })`. Add `manual: true` only when the
+same control also accepts manual requests. The host owns the per-Agent defaults
+and reads them once when a Session starts; host mode receives no native idle
+configuration operand.
+
+Report `usage-observed.promptCache: { lastUseAtMs, ttlMs? }` from the last
+provider request. A clock alone is valid: a person's cache-window override can
+supply the window. Omit `ttlMs` unless the request's route and cache lifetime
+are known. The strict public runtime and Usage capture schemas accept this
+field; it does not create another accounting observation.
+
+```ts
+import {
+  PROMPT_CACHE_DURATIONS,
+  resolvePromptCacheLastUseAtMs,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+
+const lastUseAtMs = resolvePromptCacheLastUseAtMs({
+  turnStartedAtMs,
+  lastNonModelItemCompletedAtMs,
+});
+// Use a duration only after observing the applicable request lifetime class.
+const oneHourMs = PROMPT_CACHE_DURATIONS.anthropic.longTtlMs;
+```
+
+The helper selects the last non-model item's completion, otherwise the turn's
+start, otherwise no clock. Usage receipt and model completion are later than
+cache use and cannot supply this fact. A runtime with a genuine provider
+request-start event uses that clock directly.
+
+The host retains the latest cache and context-size facts independently, so they
+can arrive on separate usage events. A changed fact replaces the Session's one
+timer when the pair qualifies; an event carrying neither leaves it alone. The
+timer consumes its cache fact and reads live work only when it fires.
+Busy or unknown work skips that attempt; disposal
+clears the timer. Publish the admitted compaction lifecycle with `trigger:
+'idle'` and the same `compactionId` so it folds into one quiet transcript row.
+Completed events may include measured `tokenCountBefore` and
+`tokenCountAfter` with `tokenCountSource: 'providerReported'`. Idle maintenance
+starts no foreground turn or ready
+notification. New ordinary input keeps its existing lifecycle.
+
+## Native lifecycle observations
+
+In the current Developer Preview source, an Agent that receives lifecycle hooks
+through its owned native stream can pass them directly to the Session hook
+service. This method requires matching development host and SDK source.
+
+```ts
+import type {
+  AgentSessionHookProviderPayload,
+  AgentSessionRuntimeContext,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+
+async function observeNativeHook(
+  context: AgentSessionRuntimeContext,
+  providerSessionId: string,
+  payload: AgentSessionHookProviderPayload,
+): Promise<void> {
+  await context.session.services.sessionHooks.observeSessionHook({
+    providerSessionId,
+    payload,
+  });
+}
+```
+
+Preserve the native payload's lifecycle event and transcript path, and await this
+call before consuming that observation in the adapter. The host binds it to the
+opened Session and applies the same transcript-path grant rule as its authenticated
+command-hook service. The call does not publish transcript rows or approve tools;
+use the existing transcript and permission services for those operations.
+
+Claude's SDK adapter uses this path for native stream callbacks. Its confined
+permission hooks and unified terminal command hooks retain their existing
+transport and permission handlers.
 
 ## Selected-session terminal preparation
 

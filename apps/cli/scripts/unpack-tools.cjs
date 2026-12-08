@@ -400,8 +400,8 @@ async function unpackManifestEntry(entry, archivesDir, unpackedPath, checksums) 
 
 /**
  * Record the materialized runtime asset through the one CLI build-manifest
- * owner. The manifest carries exactly one runtime asset, so a distribution that
- * staged more than one leaf for this platform is incoherent and fails closed.
+ * owner. This archive channel supplies one managed-runtime leaf per platform;
+ * independently packaged native assets retain their own records in that manifest.
  */
 function recordCliRuntimeAsset(toolsDir, entries) {
     if (entries.length === 0) return;
@@ -446,11 +446,11 @@ async function unpackTools(options = {}) {
             // the launch resolver reads. Re-record so an already-extracted tree
             // can never present the wrapper without its integrity entry.
             recordCliRuntimeAsset(toolsDir, getStagedRuntimeAssetsForPlatform(archivesDir, platformDir));
-            console.log(`Tools already unpacked for ${platformDir}`);
+            console.error(`Tools already unpacked for ${platformDir}`);
             return { success: true, alreadyUnpacked: true };
         }
 
-        console.log(`Unpacking tools for ${platformDir}...`);
+        console.error(`Unpacking tools for ${platformDir}...`);
 
         if (!fs.existsSync(unpackedPath)) {
             fs.mkdirSync(unpackedPath, { recursive: true });
@@ -468,7 +468,7 @@ async function unpackTools(options = {}) {
         recordCliRuntimeAsset(toolsDir, runtimeAssetEntries);
         writeVersionMarker(unpackedPath, platformDir, [...entries, ...runtimeAssetEntries]);
 
-        console.log(`Tools unpacked successfully to ${unpackedPath}`);
+        console.error(`Tools unpacked successfully to ${unpackedPath}`);
         return { success: true, alreadyUnpacked: false };
     } catch (error) {
         console.error('Failed to unpack tools:', error.message);

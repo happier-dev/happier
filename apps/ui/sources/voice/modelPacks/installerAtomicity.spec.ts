@@ -10,8 +10,8 @@ import {
 } from '@/voice/modelPacks/installer.native';
 import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';
 import { createExpoModelPackInstallerHost, reconcileExpoModelPackPromotion } from '@/voice/modelPacks/installer/host.native';
-import { deriveModelPackStagingPlan } from '@happier-dev/voice-modelpacks';
-import type { ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { deriveModelPackStagingPlan } from '@happier-dev/model-packs';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { createDeferred } from '@/dev/testkit';
 
 function sha256Hex(bytes: Uint8Array): string {

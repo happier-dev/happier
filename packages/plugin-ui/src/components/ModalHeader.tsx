@@ -1,12 +1,16 @@
 import type { ReactElement, ReactNode } from 'react';
 
-import { HappierModalHeader } from '../presentation/layout/ModalHeader.js';
+import { HappierModalHeader, type HappierModalHeaderPresentation } from '../presentation/layout/ModalHeader.js';
 import { IconButton } from './Button.js';
 import { Icon } from './Icon.js';
 import { usePluginTranslation } from './PluginUiProvider.js';
 import { resolveAuthorText } from './resolveAuthorText.js';
 
 export type ModalHeaderProps = Readonly<{
+  /** `question`: a flow sheet's head, the step's question centred with its lead under it. Absent, the title band. */
+  presentation?: HappierModalHeaderPresentation;
+  /** `question` only: above the title (your flow's `HappierStepDots kind="flow"`, a `HappierFlowResultLine`). */
+  top?: ReactNode;
   /** The dialog's name ("Link a pull request"). */
   title?: string;
   titleKey?: string;
@@ -39,6 +43,8 @@ export function ModalHeader(props: ModalHeaderProps): ReactElement | null {
     translate('happier.plugin-ui.modalHeader.close', 'Close');
   return (
     <HappierModalHeader
+      presentation={props.presentation}
+      top={props.top}
       leading={props.leading}
       title={title}
       subtitle={subtitle}

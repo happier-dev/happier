@@ -11,30 +11,30 @@ import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/cre
 import { useMachineListForServer } from '@/sync/domains/state/storage';
 import { resolveExecutableModelParticipantDisplay } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { watchMountedDiscussions } from '@/sync/domains/discussions/discussionChangeWatch';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
 type Participant = DiscussionParticipantsListResponseV1['participants'][number];
-function retainRosterRows<T>(previous: T[], incoming: T[], key: (row: T) => string): T[] {
-    const byKey = new Map(previous.map(row => [key(row), row]));
-    const rows = incoming.map(row => {
-        const known = byKey.get(key(row));
-        return known !== undefined && sameStrictJsonValue(known, row) ? known : row;
-    });
-    return rows.length === previous.length && rows.every((row, index) => row === previous[index]) ? previous : rows;
-}
-
+/** The reconciled UI projection retains the structural-sharing owner's immutable row arrays. */
+export type DiscussionParticipantRoster = Omit<DiscussionParticipantsListResponseV1, 'participants' | 'grants' | 'accountActors'> & Readonly<{
+    participants: readonly DiscussionParticipantsListResponseV1['participants'][number][];
+    grants: readonly DiscussionParticipantsListResponseV1['grants'][number][];
+    accountActors?: readonly NonNullable<DiscussionParticipantsListResponseV1['accountActors']>[number][];
+}>;
 /** Admitted roster rows keep their identity across fresh reads and membership reordering. */
-function reconcileRoster(previous: DiscussionParticipantsListResponseV1, incoming: DiscussionParticipantsListResponseV1): DiscussionParticipantsListResponseV1 {
-    const participants = retainRosterRows(previous.participants, incoming.participants, row => row.participant.kind === 'session'
+export function reconcileDiscussionParticipantRoster(previous: DiscussionParticipantRoster, incoming: DiscussionParticipantRoster): DiscussionParticipantRoster {
+    const participants = retainKeyedRows(previous.participants, incoming.participants, row => row.participant.kind === 'session'
         ? `session:${row.participant.sessionId}` : `model:${row.participant.participantSlotId}`);
-    const grants = retainRosterRows(previous.grants, incoming.grants, row => {
+    const grants = retainKeyedRows(previous.grants, incoming.grants, row => {
         const principal = row.principal;
         return JSON.stringify(principal.kind === 'account' ? [principal.kind, principal.accountId]
             : principal.kind === 'team' ? [principal.kind, principal.teamId] : [principal.kind, principal.teamId, principal.groupId]);
     });
-    return participants === previous.participants && grants === previous.grants
+    const accountActors = incoming.accountActors === undefined ? undefined
+        : retainKeyedRows(previous.accountActors ?? [], incoming.accountActors, actor => actor.accountId);
+    return participants === previous.participants && grants === previous.grants && accountActors === previous.accountActors
         && previous.ownerAccountId === incoming.ownerAccountId && previous.access === incoming.access
-        && previous.discussionId === incoming.discussionId ? previous : { ...incoming, participants, grants };
+        && previous.discussionId === incoming.discussionId ? previous : { ...incoming, participants, grants,
+            ...(accountActors === undefined ? {} : { accountActors }) };
 }
 type PolicyParticipant = Parameters<DiscussionRepository['setParticipantPolicy']>[0]['participant'];
 type RemovedParticipant = Parameters<DiscussionRepository['removeParticipant']>[0]['participant'];
@@ -76,7 +76,7 @@ export type DiscussionModelParticipantViewModel = Readonly<{
 /** The demanded roster remains bound to the same captured Account as its Discussion repository. */
 export function useDiscussionParticipantManagement(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime | null;
-    discussionId: string;
+    discussionId: string | null;
     repository: DiscussionRepository;
     enabled: boolean;
     summary: DiscussionOpenedSummaryV1 | null;
@@ -97,13 +97,15 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const [load, setLoad] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null; discussionId: string;
         status: 'loading' | 'ready' | 'error'; errorCode: string | null }> | null>(null);
     const [projection, setProjection] = React.useState<Readonly<{
-        accountLifetime: ServerAccountScopeLifetime; discussionId: string; roster: DiscussionParticipantsListResponseV1;
+        accountLifetime: ServerAccountScopeLifetime; discussionId: string; roster: DiscussionParticipantRoster;
     }> | null>(null);
     const roster = projection?.accountLifetime === accountLifetime && projection.discussionId === discussionId
         && input.enabled && live ? projection.roster : null;
     const latestRead = React.useRef<ReturnType<DiscussionRepository['participants']> | null>(null);
+    const admitted = React.useRef<typeof projection>(null);
+    const demand = React.useRef(0);
     const refresh = React.useCallback(async (signal?: AbortSignal) => {
-        if (!isCurrent() || !accountLifetime || signal?.aborted) return;
+        if (discussionId === null || !isCurrent() || !accountLifetime || signal?.aborted) return;
         setLoad(previous => previous?.accountLifetime === accountLifetime && previous.discussionId === discussionId
             && previous.errorCode === null ? previous : { accountLifetime, discussionId, status: 'loading', errorCode: null });
         const read = repository.participants(discussionId, signal);
@@ -113,15 +115,17 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             // An earlier read cannot undo a newer membership/policy admission.
             if (latestRead.current !== read || !isCurrent() || signal?.aborted) return;
             if (outcome.kind === 'succeeded') {
+                admitted.current = { accountLifetime, discussionId, roster: outcome.value };
                 setProjection(previous => {
                     const sameDiscussion = previous?.accountLifetime === accountLifetime && previous.discussionId === discussionId;
-                    const roster = sameDiscussion ? reconcileRoster(previous.roster, outcome.value) : outcome.value;
+                    const roster = sameDiscussion ? reconcileDiscussionParticipantRoster(previous.roster, outcome.value) : outcome.value;
                     return sameDiscussion && roster === previous.roster ? previous : { accountLifetime, discussionId, roster };
                 });
                 setLoad(previous => previous?.accountLifetime === accountLifetime && previous.discussionId === discussionId
                     && previous.status === 'ready' && previous.errorCode === null ? previous
                     : { accountLifetime, discussionId, status: 'ready', errorCode: null });
             } else {
+                admitted.current = null;
                 if (repository.getSnapshot().threads[discussionId]?.status === 'revoked') setProjection(null);
                 setLoad({ accountLifetime, discussionId, status: 'error', errorCode: outcome.kind === 'failed' ? outcome.errorCode : 'approval_request_created' });
             }
@@ -130,16 +134,44 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             if (latestRead.current === read && isCurrent() && !signal?.aborted) setLoad({ accountLifetime, discussionId, status: 'error', errorCode: 'offline' });
         } finally { if (latestRead.current === read) latestRead.current = null; }
     }, [accountLifetime, discussionId, isCurrent, repository]);
+    const ensureRoster = React.useCallback(async () => {
+        if (!isCurrent()) return null;
+        const retained = admitted.current;
+        if (retained?.accountLifetime === accountLifetime && retained.discussionId === discussionId) return retained.roster;
+        try { await (latestRead.current ?? refresh()); }
+        catch { return null; }
+        const currentRoster = admitted.current;
+        return isCurrent() && currentRoster?.accountLifetime === accountLifetime && currentRoster.discussionId === discussionId
+            ? currentRoster.roster : null;
+    }, [accountLifetime, discussionId, isCurrent, refresh]);
+    const watchRoster = React.useCallback(() => {
+        demand.current += 1;
+        if (demand.current === 1 && !latestRead.current) void refresh();
+        return () => { demand.current -= 1; };
+    }, [refresh]);
     React.useEffect(() => {
-        if (!input.enabled || !accountLifetime?.isCurrent()) return;
+        if (discussionId === null || !input.enabled || !accountLifetime?.isCurrent()) return;
         const abort = new AbortController();
         const retirement = accountLifetime.onRetire(() => abort.abort());
-        // AccountChange coalesces by resource, not mutation subtype. The exact
-        // Discussion invalidation must re-admit its roster, including policy/access.
+        // Resource changes still re-admit the roster, including policy/access.
         const watch = watchMountedDiscussions({ scope: accountLifetime.scope, address: { serverId: accountLifetime.scope.serverId },
-            onInvalidated: discussionIds => { if (discussionIds.includes(discussionId)) void refresh(abort.signal); } });
-        void refresh(abort.signal);
-        return () => { watch.dispose(); retirement.dispose(); abort.abort(); };
+            onInvalidated: (discussionIds, _revisions, _readStateOnlyIds, _docArtifactIds, messageChanges) => {
+                const change = messageChanges?.get(discussionId);
+                if (!discussionIds.includes(discussionId) || change?.exactOnly || change?.appendedSeq !== undefined) return;
+                admitted.current = null;
+                if (demand.current > 0) void refresh(abort.signal);
+                else {
+                    latestRead.current = null;
+                    setProjection(null);
+                }
+            } });
+        return () => {
+            watch.dispose();
+            retirement.dispose();
+            abort.abort();
+            admitted.current = null;
+            latestRead.current = null;
+        };
     }, [accountLifetime, discussionId, input.enabled, refresh]);
     const [result, setResult] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null;
         discussionId: string; operation: DiscussionParticipantManagementOperation; modelAttempt?: ModelAttempt }> | null>(null);
@@ -163,10 +195,10 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     }, [accountLifetime, discussionId, input.enabled]);
     const [leaveResolution, setLeaveResolution] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null; discussionId: string }> | null>(null);
     const publish = React.useCallback((next: DiscussionParticipantManagementOperation, modelAttempt?: ModelAttempt) => {
-        if (isCurrent()) setResult({ accountLifetime, discussionId, operation: next, ...(modelAttempt ? { modelAttempt } : {}) });
+        if (discussionId !== null && isCurrent()) setResult({ accountLifetime, discussionId, operation: next, ...(modelAttempt ? { modelAttempt } : {}) });
     }, [accountLifetime, discussionId, isCurrent]);
     const run = React.useCallback(async (intent: Intent): Promise<Outcome | undefined> => {
-        if (!isCurrent() || !accountLifetime || busy.current?.accountLifetime === accountLifetime && busy.current.discussionId === discussionId) return;
+        if (discussionId === null || !isCurrent() || !accountLifetime || busy.current?.accountLifetime === accountLifetime && busy.current.discussionId === discussionId) return;
         const attempt = { accountLifetime, discussionId, abort: new AbortController() };
         const signal = attempt.abort.signal;
         const retirement = accountLifetime.onRetire(() => attempt.abort.abort());
@@ -232,7 +264,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         }
     }, [accountLifetime, discussionId, isCurrent, publish, refresh, repository]);
     const requestLeave = React.useCallback(async () => {
-        if (!isCurrent() || !roster) return;
+        if (discussionId === null || !isCurrent() || !roster) return;
         if (roster.ownerAccountId === accountLifetime?.scope.accountId) setLeaveResolution({ accountLifetime, discussionId });
         else return run({ kind: 'leave' });
     }, [accountLifetime, discussionId, isCurrent, roster, run]);
@@ -244,12 +276,12 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             // These are existing invitees to choose from, not a second eligibility policy.
             // The transfer Action rechecks active membership, mode and recipient-key readiness.
             transferCandidates: roster.grants.flatMap(grant => grant.principal.kind === 'account'
-                && grant.principal.accountId !== roster.ownerAccountId ? [{ accountId: grant.principal.accountId, name: grant.display.name }] : []),
+                && grant.principal.accountId !== roster.ownerAccountId ? [{ accountId: grant.principal.accountId }] : []),
             canArchive: input.summary?.capabilities.archive === true,
             canCancel: !unresolvedOwnerEffect,
         } : { kind: 'closed' as const }, [accountLifetime, discussionId, input.summary?.capabilities.archive, leaveResolution, live, roster, unresolvedOwnerEffect]);
     const inviteExecutable = React.useCallback((selection: ExecutableParticipantSelectionV1,
-        options?: Readonly<{ participantSlotId?: string; answerPolicy?: DiscussionAnswerPolicyV1 }>) => run({ kind: 'invite', input: {
+        options?: Readonly<{ participantSlotId?: string; answerPolicy?: DiscussionAnswerPolicyV1 }>) => discussionId === null ? Promise.resolve(undefined) : run({ kind: 'invite', input: {
             discussionId, selection, ...(selection.kind === 'model' ? { participantSlotId: options?.participantSlotId ?? randomUUID() } : {}),
             ...(options?.answerPolicy ? { answerPolicy: options.answerPolicy } : {}),
         } }), [discussionId, run]);
@@ -276,7 +308,9 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             : 'sessionId' in participant ? participant.sessionId : null;
         return sessionId ? { serverId: accountLifetime.scope.serverId, sessionId } : null;
     }, [accountLifetime]);
-    const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '');
+    // Only a model participant's label reads Machine names; a roster without one demands no Machine inventory.
+    const namesModel = roster?.participants.some(participant => participant.participant.kind === 'model') === true;
+    const machines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', namesModel);
     const modelParticipants = React.useMemo<readonly DiscussionModelParticipantViewModel[]>(() => {
         if (!roster || !accountLifetime?.isCurrent()) return [];
         const unsettled = operation.kind === 'working' || operation.kind === 'approval_pending';
@@ -301,6 +335,6 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     }, [accountLifetime, currentResult, input.summary?.capabilities.manageAccess, machines, operation, roster]);
     const currentLoad = load?.accountLifetime === accountLifetime && load.discussionId === discussionId && live ? load : null;
     return { roster, status: currentLoad?.status ?? 'idle', errorCode: currentLoad?.errorCode ?? null,
-        operation, modelParticipants, ownerLeave, refresh, inviteExecutable, setPolicy, remove, sessionAddress,
+        operation, modelParticipants, ownerLeave, refresh, ensureRoster, watchRoster, inviteExecutable, setPolicy, remove, sessionAddress,
         requestLeave, transferAndLeave, archiveInsteadOfLeave, cancelLeave, retry };
 }

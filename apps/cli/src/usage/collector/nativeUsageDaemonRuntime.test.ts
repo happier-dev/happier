@@ -1,27 +1,544 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
+import { FeaturesResponseSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
+import { createDaemonConnectivityCoordinator } from '@/daemon/connection/createDaemonConnectivityCoordinator';
+import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
 import { createExternalSessionObservationDaemonProjection } from '@/api/session/external/leases/createExternalSessionObservationDaemonProjection';
 import { createNativeUsageDaemonRuntime } from './nativeUsageDaemonRuntime';
 import { createNativeUsageCaptureStore } from './nativeUsageCaptureState';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
+import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
+import { publishPluginAccountSettingsWatchInvalidation } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
+
+vi.mock('node:fs', async importOriginal => {
+    const filesystem = await importOriginal<typeof import('node:fs')>();
+    const realpathSync = Object.assign(vi.fn(filesystem.realpathSync), { native: filesystem.realpathSync.native });
+    return { ...filesystem, realpathSync };
+});
 
 describe('native usage daemon lifetime', () => {
+    it('resumes independent connectivity consumers while a consented usage publication is held', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-reconnect-'));
+        const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+            value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
+        const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
+            source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
+        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
+            nativeSessionId: 'native', observedAt: 10,
+            observation: { provider: 'fixture', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'model',
+                tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                cost: null, contextUsedTokens: null, contextWindowTokens: null },
+        }] }] });
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async () => {
+            await held;
+            return { status: 200, data: { ok: true } };
+        });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' },
+                query: { path: '/v2/usage/query' }, legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const registration = registerMachineExternalSessionsRpcHandlers({
+            rpcHandlerManager: { registerHandler: vi.fn() } as never,
+            nativeUsage: { authority, installationId: 'installation', activeServerDir: directory,
+                serverHttpBaseUrl: 'https://native-reconnect.test', token, storage,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() },
+        });
+        const nextResume = vi.fn();
+        const coordinator = createDaemonConnectivityCoordinator({ resources: [registration.connectivityResource!,
+            { name: 'next', pause: () => {}, resume: nextResume }] });
+        const state = { attempt: 0, nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null };
+        let reconnect: Promise<void> | undefined;
+        try {
+            await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+            await coordinator.applyState({ ...state, phase: 'offline', reason: 'server_unreachable' });
+            reconnect = coordinator.applyState({ ...state, phase: 'online', reason: 'initial_connect' });
+            await vi.waitFor(() => expect(nextResume).toHaveBeenCalledOnce());
+            expect(post).toHaveBeenCalledOnce();
+            release();
+            await reconnect;
+            await vi.waitFor(async () => expect((await store.load()).sources[0].pending).toHaveLength(0));
+            expect(post).toHaveBeenCalledOnce();
+        } finally {
+            release();
+            await reconnect;
+            await registration.dispose();
+            post.mockRestore(); features.mockRestore();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('discovers a fresh OpenCode source from the Account plugin settings record for this Home', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-opencode-settings-'));
+        const serverId = configuration.activeServerId;
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        let endpoint = 'http://127.0.0.1:41011';
+        let revision = 2;
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [] });
+        const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => credentials,
+            isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://native-opencode.test',
+            http: {
+                get: vi.fn(async (url: string) => ({ status: 200, data: url.endsWith('/encryption')
+                    ? { mode: 'plain', updatedAt: 1 }
+                    : { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: {
+                        opencodeServerBaseUrl: 'http://127.0.0.1:41010',
+                        opencodeServerBaseUrlByServerIdV1: { [serverId]: endpoint },
+                    } } } } })),
+                post: vi.fn(),
+            },
+        });
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.opencode'], accountSettingsRecordAdapter } });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const settings = admitted.registry.createPluginSettingsService?.({ pluginId: 'happier.agent.opencode', scope: { kind: 'account' } });
+            expect((await settings?.snapshot())?.values.opencodeServerBaseUrlByServerIdV1).toEqual({ [serverId]: 'http://127.0.0.1:41011' });
+            runtime = createNativeUsageDaemonRuntime({ authority: { serverId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-opencode.test', token,
+                storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                readCredentials: async () => credentials, budgetRegistry: new ExecutionBudgetRegistry() });
+            const sources = (await runtime.owner.service.discover()).filter(row => row.agent.pluginId === 'happier.agent.opencode');
+            expect(sources).toEqual([expect.objectContaining({ consent: 'disabled', root: { kind: 'configured', path: null },
+                externalSessionSource: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:41011' } })]);
+            endpoint = 'http://127.0.0.1:41012';
+            revision++;
+            publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: 'happier.agent.opencode', revision });
+            await vi.waitFor(async () => expect(await runtime!.owner.service.get()).toContainEqual(expect.objectContaining({
+                consent: 'disabled', externalSessionSource: { kind: 'opencodeServer', baseUrl: endpoint },
+            })));
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            resetActiveAccountSettingsSnapshotForTests();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('releases parsed Codex records after publishing while the consented capture stays active', async () => {
+        // Match the observation memory checks: GC runs in the test worker only.
+        setFlagsFromString('--expose_gc');
+        const collect: unknown = runInNewContext('gc');
+        setFlagsFromString('--no-expose_gc');
+        if (typeof collect !== 'function') throw new Error('Retention check requires test-worker GC');
+        const collectAfterRead = async () => {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            collect();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            collect();
+        };
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-codex-retention-'));
+        vi.stubEnv('CODEX_HOME', directory);
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+        const observation = createExternalSessionObservationDaemonProjection({
+            publishField: async () => {}, watchFile: () => () => {}, watchTopologyDirectory: () => () => {},
+        });
+        const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
+                legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const published: unknown[] = [];
+        let lookups = 0;
+        let ingestRequests = 0;
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const path = new URL(url).pathname;
+            if (path === '/v2/sessions/lookup-by-tags') {
+                lookups++;
+                return { status: 200, data: { sessions: [], externalIdentities: [] } };
+            }
+            ingestRequests++;
+            if (path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                const events = (body as { events: UsageEventIngestRequest[] }).events;
+                published.push(...events);
+                return { status: 200, data: { acknowledgedCount: events.length } };
+            }
+            if (path !== '/v2/usage-events') throw new Error('Unexpected capture HTTP request');
+            published.push(body);
+            return { status: 200, data: { ok: true } };
+        });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const native = join(directory, 'sessions');
+            await mkdir(native);
+            const sessionId = 'qa-native-retention';
+            const timestamp = '2026-11-20T10:00:00.000Z';
+            const marker = 'qa-retention-observed-record';
+            const transcript = [
+                { type: 'session_meta', timestamp, payload: { id: sessionId } },
+                ...Array.from({ length: 5 }, () => ({ type: 'response_item', timestamp,
+                    payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'x'.repeat(900_000) }] }, marker })),
+                { type: 'token_usage_record', timestamp, marker, payload: { thread_id: sessionId, response_id: 'qa-one-inference',
+                    model: 'gpt-5.4', usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 } } },
+            ].map(record => JSON.stringify(record)).join('\n') + '\n';
+            await writeFile(join(native, 'rollout-retention.jsonl'), transcript);
+            const otherThread = 'qa-second-native-thread';
+            await writeFile(join(native, 'rollout-second.jsonl'), [
+                { type: 'session_meta', timestamp, payload: { id: otherThread } },
+                { type: 'token_usage_record', timestamp, payload: { thread_id: otherThread, response_id: 'qa-second-inference',
+                    model: 'gpt-5.4', usage: { input_tokens: 14, output_tokens: 8, total_tokens: 22 } } },
+            ].map(record => JSON.stringify(record)).join('\n') + '\n');
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+            runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-retention.test', token,
+                storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                waitForExternalSessionIdentityBackfill: async () => true,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() });
+            const source = (await runtime.owner.service.discover()).find(row => row.agent.pluginId === 'happier.agent.codex');
+            if (!source) throw new Error('Codex source must be discoverable');
+            const parsedRecords: WeakRef<object>[] = [];
+            const parsedPayloads: WeakRef<object>[] = [];
+            const positiveControl: object[] = [];
+            const parse = JSON.parse;
+            // Observe the real parser without a mock that records strong references to its return values.
+            JSON.parse = (text, reviver) => {
+                const value: unknown = parse(text, reviver);
+                if (value && typeof value === 'object' && 'marker' in value && value.marker === marker
+                    && 'payload' in value && value.payload && typeof value.payload === 'object') {
+                    parsedRecords.push(new WeakRef(value));
+                    parsedPayloads.push(new WeakRef(value.payload));
+                    if (positiveControl.length === 0) positiveControl.push(value);
+                }
+                return value;
+            };
+            try {
+                await runtime.owner.service.setConsent(source.sourceId, true);
+                await runtime.flushPending();
+            } finally {
+                JSON.parse = parse;
+            }
+            expect(published).toMatchObject([{ tokens: { total: 20 } }, { tokens: { total: 22 } }]);
+            expect((await runtime.owner.service.get(source.sourceId))[0]).toMatchObject({ status: 'ready', consent: 'enabled', pendingCount: 0 });
+            expect(parsedRecords).toHaveLength(6);
+            await collectAfterRead();
+            expect(parsedRecords[0]!.deref()).toBe(positiveControl[0]);
+            positiveControl.length = 0;
+            await collectAfterRead();
+            expect(parsedRecords.map(ref => ref.deref() === undefined)).toEqual(Array(6).fill(true));
+            expect(parsedPayloads.map(ref => ref.deref() === undefined)).toEqual(Array(6).fill(true));
+            expect(lookups).toBe(1);
+            expect(ingestRequests).toBe(1);
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('changes and resets an isolated OpenCode directory through the daemon source owner', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-opencode-root-'));
+        vi.stubEnv('CODEX_HOME', directory);
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.agent.codex'] } });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+        const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+            runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-opencode.test', token,
+                storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry() });
+            const acquireRegistry = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry');
+            let sources: Awaited<ReturnType<typeof runtime.owner.service.discover>>;
+            try {
+                sources = await runtime.owner.service.discover();
+                expect(sources.map(source => source.agent.pluginId)).toEqual(expect.arrayContaining([
+                    'happier.agent.opencode', 'happier.agent.codex',
+                ]));
+                expect(acquireRegistry).toHaveBeenCalledTimes(1);
+            } finally {
+                acquireRegistry.mockRestore();
+            }
+            const initial = sources.find(source => source.agent.pluginId === 'happier.agent.opencode');
+            if (!initial) throw new Error('OpenCode default must be discoverable');
+            const root = join(directory, 'isolated');
+            const override = await runtime.owner.service.setRoot(initial.sourceId, root);
+            expect(override).toMatchObject({ consent: 'disabled', root: { kind: 'override', path: root } });
+            expect(override.sourceId).not.toBe(initial.sourceId);
+            const reset = await runtime.owner.service.setRoot(override.sourceId, null);
+            expect(reset).toMatchObject({ sourceId: initial.sourceId, consent: 'disabled', root: { kind: 'default', path: null } });
+            expect((await runtime.owner.service.get(override.sourceId))[0]).toMatchObject({ consent: 'disabled', pendingCount: 0 });
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await admitted.dispose(); profile.mockRestore();
+            vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('reapplies a recovered Claude root without its stale failure and resumes daemon capture', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-retry-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', directory);
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
+            watchFile: () => () => {}, watchTopologyDirectory: () => () => {} });
+        const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
+                legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const published: unknown[] = [];
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+            published.push(body); return { status: 200, data: { ok: true } };
+        });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+            runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-claude.test', token,
+                storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                readCredentials: async () => ({ token, encryption: null }),
+                budgetRegistry: new ExecutionBudgetRegistry() });
+            const sources = await runtime.owner.service.discover();
+            const initial = sources.find(source => source.agent.pluginId === 'happier.agent.claude');
+            if (!initial) throw new Error('Claude default must be discoverable');
+            const root = join(directory, 'override');
+            const override = await runtime.owner.service.setRoot(initial.sourceId, root);
+            await runtime.owner.service.setConsent(override.sourceId, true);
+            await runtime.flushPending();
+            expect((await runtime.owner.service.get(override.sourceId))[0]).toMatchObject({ status: 'unavailable', errorCode: 'source_unavailable' });
+            const native = join(root, 'projects', 'qa-project');
+            await mkdir(native, { recursive: true });
+            await writeFile(join(native, 'native-session.jsonl'), JSON.stringify({ type: 'assistant', sessionId: 'qa-usage-acct-1030-claude', uuid: 'qa-record-a',
+                timestamp: '2026-10-30T10:00:00.000Z', message: { id: 'qa-inference-a', model: 'qa-usage-acct-1030-model-a',
+                    usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 } } }) + '\n');
+            await runtime.owner.service.stop(override.sourceId);
+            const reset = await runtime.owner.service.setRoot(override.sourceId, null);
+            const reapplied = await runtime.owner.service.setRoot(reset.sourceId, root);
+            expect(reapplied).toMatchObject({ sourceId: override.sourceId, consent: 'disabled', status: 'found' });
+            expect(reapplied).not.toHaveProperty('errorCode');
+            await runtime.owner.service.setConsent(override.sourceId, true);
+            await runtime.flushPending();
+            expect((await runtime.owner.service.get(override.sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0, asOfMs: 1793354400000 });
+            expect(published).toMatchObject([{ tokens: { total: 20 } }]);
+            const defaultOverride = await runtime.owner.service.setRoot(override.sourceId, directory);
+            expect(defaultOverride.root.kind).toBe('override');
+            const restored = await runtime.owner.service.setRoot(defaultOverride.sourceId, null);
+            expect(restored).toMatchObject({ consent: 'disabled', root: { kind: 'default', path: directory } });
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it.each(['account', 'other-account'])('captures Project material for %s once and publishes with the Machine bearer', async capturedAccount => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-project-credentials-'));
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+        const tokenFor = (accountId: string, revision: number) => `header.${Buffer.from(JSON.stringify({ sub: accountId, revision })).toString('base64url')}.signature`;
+        const token = tokenFor('account', 1);
+        const authority = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const custodyKey = storage.deriveOpaqueIdentity({ purpose: 'usage_accounting_identity',
+            value: JSON.stringify(['capture', authority.serverId, authority.accountId, authority.machineId]) });
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'usage', `${custodyKey}.sealed`), authority, storage });
+        const descriptor = { agent: { pluginId: 'fixture.unavailable', localId: 'agent' },
+            source: { kind: 'fixture' }, sourceKey: 'fixture-root', root: directory, supported: false };
+        const sourceId = deriveNativeUsageAccountingIdentity({ authority, storage, ...descriptor }).sourceRootKey;
+        await store.save({ v: 1, authority, sources: [{ ...descriptor, sourceId, consented: true, pending: [{
+            nativeSessionId: 'native', observedAt: 10, project: { rootPath: '/private/native' },
+            observation: { provider: 'fixture', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'model',
+                tokens: { input: 2, output: 3, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+                cost: null, contextUsedTokens: null, contextWindowTokens: null },
+        }] }] });
+        const projectRows: unknown[] = [];
+        const projectHttp = createProjectAccountRowsHttpBoundary(projectRows);
+        const bearers: string[] = [];
+        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'e2ee', updatedAt: 0 } });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+            bearers.push(String(config?.headers?.Authorization));
+            if (new URL(String(url)).pathname === '/v2/usage-events') return { status: 200, data: { ok: true } };
+            return await projectHttp(String(url), body);
+        });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' },
+                query: { path: '/v2/usage/query' }, legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const readCredentials = vi.fn(async () => ({ token: tokenFor(capturedAccount, 2),
+            encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } }));
+        const runtime = createNativeUsageDaemonRuntime({ authority, installationId: 'installation', activeServerDir: directory,
+            serverHttpBaseUrl: 'https://native-project.test', token, storage, observation, readCredentials,
+            budgetRegistry: new ExecutionBudgetRegistry() });
+        try {
+            await runtime.flushPending();
+            expect(readCredentials).toHaveBeenCalledOnce();
+            const sameAccount = capturedAccount === authority.accountId;
+            expect((await runtime.owner.service.get(sourceId))[0].pendingCount).toBe(sameAccount ? 0 : 1);
+            expect(projectRows).toHaveLength(sameAccount ? 1 : 0);
+            if (sameAccount) {
+                expect(projectRows[0]).toMatchObject({ content: { t: 'encrypted' } });
+                expect(bearers.length).toBeGreaterThan(0);
+                expect(new Set(bearers)).toEqual(new Set([`Bearer ${token}`]));
+            } else expect(bearers).toEqual([]);
+        } finally {
+            await runtime.dispose(); await observation.dispose(); get.mockRestore(); post.mockRestore(); features.mockRestore();
+            withdrawActiveProjectAccountRowsSnapshot(); await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('retains unchanged source watches and rebinds a retired plugin occurrence', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-reload-'));
+        const agentDir = join(directory, 'pi');
+        const sessionDir = join(agentDir, 'sessions', '--project--');
+        const sessionFile = join(sessionDir, 'session.jsonl');
+        await mkdir(sessionDir, { recursive: true });
+        await writeFile(sessionFile, JSON.stringify({ type: 'session', version: 3, id: 'native-session',
+            timestamp: '2026-01-01T00:00:00.000Z' }) + '\n');
+        const runtimeOptions = { contributes: createResolvedContributionRegistry(resolveBuiltInContributions({
+            agentIdentity: { pluginId: 'happier.agent.pi', localId: 'pi' },
+        })), pluginIds: ['happier.agent.pi'] };
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions });
+        let replacement: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        const watches: { file: string; onChange(file: string): void; stopped: boolean }[] = [];
+        const observation = createExternalSessionObservationDaemonProjection({
+            publishField: async () => { throw new Error('Native accounting cannot fabricate Sessions'); },
+            // OS watchers are the boundary; real occurrence-bound demand owns their lifetime.
+            watchFile: (file, onChange) => {
+                const watch = { file, onChange, stopped: false };
+                watches.push(watch);
+                return () => { watch.stopped = true; };
+            },
+            watchTopologyDirectory: () => () => {},
+        });
+        resetActiveAccountSettingsSnapshotForTests();
+        setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'native-reload-account', settingsVersion: 1,
+            loadedAtMs: 1, rawSettings: { piAgentDir: agentDir },
+            settings: accountSettingsParse({ piAgentDir: agentDir }), settingsSecretsReadKeys: [] });
+        const profileRead = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (new URL(url).pathname !== '/v1/account/profile') throw new Error('Unexpected native discovery HTTP read');
+            return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) };
+        });
+        let ingestAvailable = false;
+        const featuresRead = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+            Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { server: { usageAnalytics: {
+                version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
+                legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' },
+            } } } })));
+        const credentialFile = join(directory, 'bearer');
+        // The filesystem and HTTP are genuine boundaries; capture and plugin logic remain real.
+        const readCredentials = vi.fn(async () => ({ token: await readFile(credentialFile, 'utf8'), encryption: null }));
+        const publishedBearers: string[] = [];
+        const ingest = vi.spyOn(axios, 'post').mockImplementation(async (url, _body, config) => {
+            const path = new URL(String(url)).pathname;
+            if (path !== '/v2/usage-events' && path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) {
+                throw new Error('Unexpected native ingest HTTP write');
+            }
+            if (!ingestAvailable || path === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new axios.AxiosError('Native ingest unavailable', undefined, undefined, undefined,
+                { status: 404, statusText: 'Not Found', data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() } });
+            publishedBearers.push(String(config?.headers?.Authorization));
+            if (publishedBearers.length === 1) await writeFile(credentialFile,
+                `header.${Buffer.from(JSON.stringify({ sub: 'replacement-account' })).toString('base64url')}.signature`);
+            return { status: 200, data: { ok: true } };
+        });
+        let settledWakes = 0;
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        const acquireRegistry = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry');
+        try {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+            await writeFile(credentialFile, token);
+            runtime = createNativeUsageDaemonRuntime({
+                authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-reload.test',
+                token, storage, observation, readCredentials, invalidateSources: () => { settledWakes += 1; },
+                budgetRegistry: new ExecutionBudgetRegistry(),
+            });
+            const sources = await runtime.owner.service.discover();
+            expect(readCredentials).toHaveBeenCalledOnce();
+            readCredentials.mockClear();
+            const selected = sources.find(source => source.agent.pluginId === 'happier.agent.pi');
+            if (!selected) throw new Error('Admitted Pi source was not discovered');
+            await runtime.owner.service.setConsent(selected.sourceId, true);
+            await runtime.flushPending();
+            expect(watches.map(watch => watch.file)).toEqual([sessionFile]);
+            for (let index = 0; index < 3; index++) await runtime.owner.service.discover();
+            await runtime.flushPending();
+            expect(watches).toHaveLength(1);
+            expect(watches[0].stopped).toBe(false);
+
+            const incumbent = admitted.registry.agentRuntimesByAgentId.get('pi');
+            if (!incumbent) throw new Error('Admitted Pi runtime was not activated');
+            const appendInference = async (id: string, timestamp: number) => await appendFile(sessionFile,
+                JSON.stringify({ type: 'message', id, parentId: null, timestamp: new Date(timestamp).toISOString(),
+                    message: { role: 'assistant', model: 'model', timestamp,
+                        usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12 }, content: [] } }) + '\n');
+            // Reload must reconcile the unwatched interval without depending on a later OS event.
+            await appendInference('during-reload', 1767225601000);
+            await admitted.lease.release();
+            replacement = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions });
+            expect(incumbent.retirementSignal.aborted).toBe(true);
+            expect(replacement.registry.agentRuntimesByAgentId.get('pi')?.occurrenceId).not.toBe(incumbent.occurrenceId);
+            await vi.waitFor(() => expect(watches).toHaveLength(2));
+            expect(watches[0].stopped).toBe(true);
+            expect(watches[1]).toMatchObject({ file: sessionFile, stopped: false });
+            await vi.waitFor(async () => expect(await runtime!.owner.service.get(selected.sourceId)).toEqual([
+                expect.objectContaining({ consent: 'enabled', pendingCount: 1, asOfMs: 1767225601000 }),
+            ]));
+            await runtime.flushPending();
+            const sessionsRoot = join(agentDir, 'sessions');
+            const canonicalSessionsRoot = realpathSync(sessionsRoot);
+            vi.mocked(realpathSync).mockClear();
+            await appendInference('after-reload', 1767225602000);
+            const leasesBeforeFileChange = acquireRegistry.mock.calls.length;
+            watches[1].onChange(sessionFile);
+            await vi.waitFor(async () => expect(await runtime!.owner.service.get(selected.sourceId)).toEqual([
+                expect.objectContaining({ consent: 'enabled', pendingCount: 2, asOfMs: 1767225602000 }),
+            ]));
+            await runtime.flushPending();
+            expect(acquireRegistry.mock.calls.length - leasesBeforeFileChange).toBe(0);
+            // The Pi read canonicalizes its session root once. A second lookup would
+            // mean the daemon also asked Pi to resolve the already-admitted source.
+            expect(vi.mocked(realpathSync).mock.calls.filter(([path]) =>
+                path === canonicalSessionsRoot || path === sessionsRoot)).toHaveLength(1);
+            ingestAvailable = true;
+            readCredentials.mockClear();
+            const wakesBefore = settledWakes;
+            await runtime.flushPending();
+            expect(await runtime.owner.service.get(selected.sourceId)).toEqual([
+                expect.objectContaining({ consent: 'enabled', pendingCount: 0 }),
+            ]);
+            expect(publishedBearers).toEqual([`Bearer ${token}`, `Bearer ${token}`]);
+            expect(readCredentials).not.toHaveBeenCalled();
+            expect(settledWakes).toBe(wakesBefore + 1);
+            // The Machine lifetime keeps its captured bearer; server admission owns revocation.
+            await runtime.flushPending();
+            expect(readCredentials).not.toHaveBeenCalled();
+            expect(publishedBearers).toHaveLength(2);
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await replacement?.dispose(); await admitted.dispose();
+            profileRead.mockRestore(); featuresRead.mockRestore(); ingest.mockRestore(); acquireRegistry.mockRestore();
+            resetActiveAccountSettingsSnapshotForTests(); await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('retains declared Settings wakes after restoring consent without explicit discovery', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-settings-'));
         await mkdir(join(directory, 'pi', 'sessions'), { recursive: true });
-        const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
-        const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
-        const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
-        const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
         const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-            runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: ['happier.agent.pi'] } });
+            runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions({
+                agentIdentity: { pluginId: 'happier.agent.pi', localId: 'pi' },
+            })), pluginIds: ['happier.agent.pi'] } });
         const observation = createExternalSessionObservationDaemonProjection({
             publishField: async () => { throw new Error('Native accounting cannot fabricate Sessions'); },
             watchFile: () => () => {},
@@ -29,9 +546,15 @@ describe('native usage daemon lifetime', () => {
         });
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
         resetActiveAccountSettingsSnapshotForTests();
+        const rawSettings = { piAgentDir: join(directory, 'pi') };
         const base = { source: 'network' as const, scopeKey: 'native-settings-account', settingsVersion: 1,
-            loadedAtMs: 1, settings: accountSettingsParse({ piAgentDir: join(directory, 'pi') }), settingsSecretsReadKeys: [] };
+            loadedAtMs: 1, settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [] };
         setActiveAccountSettingsSnapshot(base);
+        // HTTP is the external boundary; discovery still reads the real Account projection.
+        const profileRead = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+            if (new URL(url).pathname !== '/v1/account/profile') throw new Error('Unexpected native discovery HTTP read');
+            return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) };
+        });
         try {
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
@@ -40,7 +563,7 @@ describe('native usage daemon lifetime', () => {
                 authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://server.test',
                 token, storage, observation, readCredentials,
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+                budgetRegistry: new ExecutionBudgetRegistry(),
             });
             runtime = create();
             const sources = await runtime.owner.service.discover();
@@ -56,14 +579,102 @@ describe('native usage daemon lifetime', () => {
                 settingsVersion: index + 2, settings: accountSettingsParse({ ...base.settings, analyticsOptOut: index % 2 === 0 }) });
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(readCredentials).toHaveBeenCalledTimes(reads);
+            const replacement = { piAgentDir: join(directory, 'replacement-pi') };
             setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 27,
-                settings: accountSettingsParse({ ...base.settings, piAgentDir: join(directory, 'replacement-pi') }) });
-            await vi.waitFor(() => expect(readCredentials.mock.calls.length).toBeGreaterThan(reads));
+                settings: accountSettingsParse(replacement), rawSettings: replacement });
+            await vi.waitFor(async () => expect((await runtime!.owner.service.get()).some(source =>
+                source.externalSessionSource?.agentDir === join(directory, 'replacement-pi'))).toBe(true));
+            expect(readCredentials).toHaveBeenCalledTimes(reads);
         } finally {
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            profileRead.mockRestore();
             resetActiveAccountSettingsSnapshotForTests(); await rm(directory, { recursive: true, force: true });
         }
     });
+    it('rediscovers an empty custody scope on plugin reload after the first requested discovery fails', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-first-discovery-'));
+        await mkdir(join(directory, 'sessions'));
+        vi.stubEnv('CODEX_HOME', directory);
+        const runtimeOptions = { pluginIds: ['happier.agent.codex'] };
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+        const profile = vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 503, data: { error: 'unavailable' } })
+            .mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
+        let replacement: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            runtime = createNativeUsageDaemonRuntime({
+                authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://server.test',
+                token: 'token', storage, observation, budgetRegistry: new ExecutionBudgetRegistry(), readCredentials: async () => null,
+            });
+            await expect(runtime.owner.service.discover()).rejects.toMatchObject({ response: { status: 503 } });
+            expect(await runtime.owner.service.get()).toEqual([]);
+
+            await admitted.lease.release();
+            replacement = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions });
+            await vi.waitFor(async () => expect(await runtime!.owner.service.get()).toContainEqual(expect.objectContaining({
+                agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, consent: 'disabled',
+            })));
+        } finally {
+            await runtime?.dispose();
+            await observation.dispose();
+            await replacement?.dispose();
+            await admitted.dispose();
+            profile.mockRestore();
+            vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it('cancels an active profile read when the Source discovery caller leaves', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-discovery-cancel-'));
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+        const profileStarted = Promise.withResolvers<AbortSignal | undefined>();
+        const finishProfile = Promise.withResolvers<void>();
+        // Axios is the external boundary. Keep the profile held until the same signal
+        // observed by the HTTP request aborts, or until fixture cleanup releases it.
+        const profile = vi.spyOn(axios, 'get').mockImplementation(async (_url, options) => {
+            const signal = options?.signal as AbortSignal | undefined;
+            profileStarted.resolve(signal);
+            const cancelled = Promise.withResolvers<never>();
+            const abort = () => cancelled.reject(new axios.CanceledError());
+            signal?.addEventListener('abort', abort, { once: true });
+            try {
+                await Promise.race([finishProfile.promise, cancelled.promise]);
+                return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) };
+            } finally { signal?.removeEventListener('abort', abort); }
+        });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        let result: Promise<unknown> | undefined;
+        try {
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+            runtime = createNativeUsageDaemonRuntime({
+                authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://server.test',
+                token: 'token', storage, observation, budgetRegistry: new ExecutionBudgetRegistry(), readCredentials: async () => null,
+            });
+            const caller = new AbortController();
+            result = runtime.owner.service.discover(caller.signal).catch((error: unknown) => error);
+            const upstreamSignal = await profileStarted.promise;
+            caller.abort();
+            expect(upstreamSignal?.aborted).toBe(true);
+            expect(await result).toMatchObject({ message: 'usage_source_cancelled' });
+            expect(await runtime.owner.service.get()).toEqual([]);
+        } finally {
+            finishProfile.resolve();
+            await result;
+            await runtime?.dispose();
+            await observation.dispose();
+            await admitted.dispose();
+            profile.mockRestore();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('starts and reconnects an empty custody scope without discovering or opening native sources', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-daemon-'));
         const observation = createExternalSessionObservationDaemonProjection({
@@ -77,9 +688,9 @@ describe('native usage daemon lifetime', () => {
                 authority: { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine' },
                 installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://server.test',
                 token: 'token', storage, observation,
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
-                // Auth boundary: initial state loading is not an inventory/disclosure request.
-                readCredentials: async () => { throw new Error('No source discovery may run unrequested'); },
+                budgetRegistry: new ExecutionBudgetRegistry(),
+                // Missing private material does not admit an unrequested native inventory.
+                readCredentials: async () => null,
             });
             try {
                 expect(await runtime.owner.service.get()).toEqual([]);
@@ -117,7 +728,7 @@ describe('native usage daemon lifetime', () => {
             const runtime = createNativeUsageDaemonRuntime({
                 authority, installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://server.test',
                 token, storage, observation,
-                budgetRegistry: new ExecutionBudgetRegistry({ maxConcurrentExecutionRuns: null, maxConcurrentOneShotTasks: null }),
+                budgetRegistry: new ExecutionBudgetRegistry(),
                 readCredentials,
                 invalidateSources: () => { settledSources.push(runtime.owner.service.get(sourceId)); },
             });
@@ -136,7 +747,7 @@ describe('native usage daemon lifetime', () => {
                 expect(readCredentials).toHaveBeenCalledTimes(reads);
                 setActiveAccountSettingsSnapshot({ ...settings, settingsVersion: 27, source: 'cache' });
                 await new Promise<void>(resolve => setImmediate(resolve));
-                expect(readCredentials.mock.calls.length).toBeGreaterThan(reads);
+                expect(readCredentials).toHaveBeenCalledTimes(reads);
             } finally { await runtime.dispose(); resetActiveAccountSettingsSnapshotForTests(); }
         } finally {
             await observation.dispose();

@@ -1,3 +1,5 @@
+import { decodeSessionStoredContent, encodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
+import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { initializeSessionOwnerReadStateInTx } from "@/app/session/personal/readState";
 import type { Tx } from "@/storage/inTx";
 import { assertAccountActive } from "@/app/auth/accountStatus";
@@ -24,6 +26,7 @@ export async function createLegacyLayout0SessionInTx(
         tag: string;
         metadata: string;
         agentState: string | null;
+        usageTimingV1?: UsageSessionTimingV1;
         encryptionMode: "e2ee" | "plain";
         requestedStorageState: "machine_only" | undefined;
         dataEncryptionKey: Uint8Array<ArrayBuffer> | null;
@@ -33,7 +36,14 @@ export async function createLegacyLayout0SessionInTx(
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "content");
     const account = await tx.account.findUniqueOrThrow({
         where: { id: params.accountId },
-        select: { status: true, encryptionMode: true },
+        select: {
+            id: true,
+            status: true,
+            publicKey: true,
+            encryptionMode: true,
+            contentPublicKey: true,
+            contentPublicKeySig: true,
+        },
     });
     assertAccountActive(account.status);
     const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
@@ -41,21 +51,22 @@ export async function createLegacyLayout0SessionInTx(
     const createdAt = new Date();
     const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, params.accountId, params.sessionCreationAuthorization);
     const session = await tx.session.create({
-        data: {
+        data: encodeSessionStoredContent({
             accountId: params.accountId,
             createdByApiTokenId,
             tag: params.tag,
             encryptionMode: params.encryptionMode,
             metadata: params.metadata,
             agentState: params.agentState,
+            ...(params.usageTimingV1 ? { usageTimingV1: params.usageTimingV1 } : {}),
             createdAt,
             lastActiveAt: createdAt,
             meaningfulActivityAt: createdAt,
             ...(params.requestedStorageState
                 ? { currentStorageState: params.requestedStorageState }
                 : {}),
-        },
-    });
+        }),
+    }).then(decodeSessionStoredContent);
     // Layout-0 owners are recipients of their own Session key through the same
     // canonical tuple. A released legacy-credential Session supplies no
     // per-Session key and correctly writes none.
@@ -69,6 +80,13 @@ export async function createLegacyLayout0SessionInTx(
         if (!owner.ok) throw new SessionOwnerEnvelopeError();
     }
     await initializeSessionOwnerReadStateInTx(tx, { accountId: session.accountId, sessionId: session.id });
-    await publishSessionCreationInTx(tx, { session, ownerAccountMode: accountMode.mode });
+    await publishSessionCreationInTx(tx, {
+        session,
+        ownerAccountMode: accountMode.mode,
+        newborn: {
+            ownerAccount: account,
+            ownerDataEncryptionKeyBytes: params.encryptionMode !== "plain" ? params.dataEncryptionKey : null,
+        },
+    });
     return session;
 }

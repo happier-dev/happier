@@ -1,25 +1,28 @@
 import {
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
+  resolveAccountScopedWriteRule,
+  usesAccountScopedV2Writes,
+  type AccountScopedContentCryptoMaterial,
   type AccountScopedCryptoMaterial,
   type AccountScopedOpenResult,
+  type AccountScopedWritePolicy,
 } from '../crypto/accountScopedCipher.js';
+import type { SealedConnectedServiceCredentialV1 } from './connectedServiceSchemas.js';
 
 export function sealConnectedServiceCredentialCiphertext(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
-}>): string {
+}> & AccountScopedWritePolicy): string {
   return sealAccountScopedBlobCiphertext({
+    ...params, writeRule: resolveAccountScopedWriteRule(params),
     kind: 'connected_service_credential',
-    material: params.material,
-    payload: params.payload,
-    randomBytes: params.randomBytes,
   });
 }
 
 export function openConnectedServiceCredentialCiphertext(params: Readonly<{
-  material: AccountScopedCryptoMaterial;
+  material: AccountScopedContentCryptoMaterial;
   ciphertext: string;
 }>): AccountScopedOpenResult {
   return openAccountScopedBlobCiphertext({
@@ -27,6 +30,32 @@ export function openConnectedServiceCredentialCiphertext(params: Readonly<{
     material: params.material,
     ciphertext: params.ciphertext,
   });
+}
+
+/** Authenticate the selected credential before preparing a replacement at its revision. */
+export function prepareConnectedServiceCredentialReseal(params: Readonly<{
+  snapshot: Readonly<{ credentialRevision: string; sealed: SealedConnectedServiceCredentialV1 }> | null;
+  material: AccountScopedCryptoMaterial;
+  randomBytes: (length: number) => Uint8Array;
+}> & AccountScopedWritePolicy):
+    | Readonly<{ status: 'inactive' | 'current' | 'unreadable' }>
+    | Readonly<{ status: 'replace'; expectedCredentialRevision: string; sealed: SealedConnectedServiceCredentialV1 }> {
+  if (!usesAccountScopedV2Writes(params)) return { status: 'inactive' };
+  const { snapshot } = params;
+  if (!snapshot) return { status: 'current' };
+
+  const opened = openConnectedServiceCredentialCiphertext({ material: params.material, ciphertext: snapshot.sealed.ciphertext });
+  if (!opened || opened.format !== snapshot.sealed.format) return { status: 'unreadable' };
+  if (opened.format === 'account_scoped_v2') return { status: 'current' };
+
+  return {
+    status: 'replace',
+    expectedCredentialRevision: snapshot.credentialRevision,
+    sealed: {
+      format: 'account_scoped_v2',
+      ciphertext: sealConnectedServiceCredentialCiphertext({ ...params, payload: opened.value }),
+    },
+  };
 }
 
 export function openConnectedServiceQuotaSnapshotCiphertext(params: Readonly<{

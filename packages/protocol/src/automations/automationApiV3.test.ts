@@ -1,11 +1,25 @@
 import { describe, expect, it } from 'vitest';
+import { projectAutomationSessionLifecycleStructuralTrigger } from './automationTriggerDefinition.js';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from './automationTriggerDefinitionStoredContent.js';
+import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 
 import * as Api from './automationApiV3.js';
+import { createHealthCheckSourceInstanceIdV1 } from '../deployments/healthCheckSubjectV1.js';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
+import type { HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { AutomationRunReplyHandoffStateV1Schema } from './automationEventV1.js';
+import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from './automationStoredContentEnvelopeV1.js';
 
 const timestamp = 1_786_257_600_000;
 const occurrenceKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const templateCiphertext = '{"kind":"happier_automation_template_plain_v1"}';
+
+it.each([1_000, 3_600_000])('accepts the requested positive worker lease without a local duration policy (%i)', leaseDurationMs => {
+  expect(Api.AutomationV3WorkerClaimRequestSchema.parse({ machineId: 'machine-1', leaseDurationMs }))
+    .toEqual({ machineId: 'machine-1', leaseDurationMs });
+  expect(Api.AutomationV3WorkerHeartbeatRequestSchema.parse({ machineId: 'machine-1', attempt: 1, leaseDurationMs }))
+    .toEqual({ machineId: 'machine-1', attempt: 1, leaseDurationMs });
+});
 
 it('admits the closed session-scoped claim selector without accepting arbitrary capacity bypasses', () => {
   expect(Api.AutomationV3WorkerClaimRequestSchema.parse({ machineId: 'machine-1', scope: 'session_scoped' }))
@@ -19,15 +33,8 @@ const recipe = {
   template: { t: 'plain' as const, v: { v: 1 as const, prompt: 'Run the current task.' } },
   triggerEvidence: null,
   target: {
-    kind: 'executionRun' as const,
-    request: {
-      intent: 'task' as const,
-      backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' },
-      permissionMode: 'read_only' as const,
-      retentionPolicy: 'ephemeral' as const,
-      runClass: 'bounded' as const,
-      ioMode: 'request_response' as const,
-    },
+    kind: 'existingSession' as const,
+    sessionId: 'session-1',
   },
 };
 const workflowRecipe = { v: 2 as const, templateVersion: 3, triggerEvidence: null,
@@ -80,10 +87,73 @@ const eventInput = {
   maximumObservationAgeMs: 60_000,
 };
 
+describe('buildHealthCheckMonitorPlacementInputV1', () => {
+  const identity = { automationId: 'deploy-checks', triggerId: 'http-check', expectedRevision: 7 };
+  const check = {
+    checkId: 'health', kind: { pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, localId: 'http' },
+    binding: { kind: 'healthCheck' }, config: { endpoint: 'https://service.example/ready', expectStatus: 204 },
+    periodMs: 120_000, consecutiveFailuresBeforeAlerting: 3,
+  } satisfies HealthCheckDefinitionV1;
+
+  it('projects a status-only saved check to the Home wire arm', () => {
+    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', check, timeoutMs: 4_000 });
+    expect(Api.HomeMonitorPlacementSetInputV1Schema.parse(request)).toEqual({
+      ...identity, placement: 'server', definition: {
+        kind: 'http', target: check.config, intervalSeconds: 120, timeoutMs: 4_000, consecutiveFailuresBeforeAlerting: 3,
+      },
+    });
+  });
+
+  it('defaults the Home probe deadline to the worker ceiling, bounded by the check cadence', () => {
+    const build = (periodMs: number) => Api.buildHealthCheckMonitorPlacementInputV1({
+      ...identity, placement: 'home', check: { ...check, periodMs },
+    });
+    expect(build(120_000)).toMatchObject({ definition: { timeoutMs: 30_000 } });
+    expect(build(5_000)).toMatchObject({ definition: { timeoutMs: 5_000 } });
+  });
+
+  it('refuses a saved HTTP keyword check instead of dropping its body assertion', () => {
+    expect(Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', timeoutMs: 4_000,
+      check: { ...check, config: { ...check.config, keyword: 'ready' } },
+    })).toBeNull();
+  });
+
+  it('restores the original Machine trigger with the current placement revision', () => {
+    const { enabled: _enabled, ...original } = eventInput;
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const subject = { kind: 'environment', environmentId: 'environment-1' } as const;
+    const trigger = {
+      ...original,
+      eventRef,
+      sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject),
+      sourceConfig: { v: 1, subject, checks: [check] },
+      observationTransport: {
+        ...original.observationTransport,
+        watcherMaterializationRef: { ...original.observationTransport.watcherMaterializationRef, pluginId: eventRef.pluginId },
+      },
+    };
+    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'machine', trigger });
+    expect(Api.HomeMonitorPlacementSetInputV1Schema.parse(request)).toEqual({ ...identity, placement: 'machine', trigger });
+  });
+});
+
+it('admits observation-only Event enrollment without executable context and rejects mixed definition arms', () => {
+  const input = { automationId: 'deployment-monitor', name: 'Deployment monitoring', enabled: true,
+    observationOnly: { kind: 'observationOnly' as const, templateVersion: 1 },
+    assignments: [], triggers: [{ triggerId: 'deployment-trigger', trigger: eventInput }] };
+  expect(Api.AutomationDefinitionCreateRequestSchema.parse(input)).toEqual(input);
+  for (const invalid of [
+    { ...input, executionRecipe: workflowRecipe },
+    { ...input, assignments: [{ machineId: 'machine-1' }] },
+    { ...input, workflowDefinitionId: 'builtin:review' },
+    { ...input, triggers: [{ triggerId: 'schedule-trigger', trigger: scheduleInput }] },
+  ]) expect(Api.AutomationDefinitionCreateRequestSchema.safeParse(invalid).success).toBe(false);
+});
+
 const lifecycleInput = {
   kind: 'sessionLifecycle' as const,
   enabled: false,
-  sourceSessionId: 'session-source',
+  subject: { kind: 'session' as const, serverId: 'portable-home', sessionId: 'session-source' },
   events: ['parentTurnCompleted'] as const,
   policy: { kind: 'currentTurn' as const, sourceTurnId: 'turn-42' },
 };
@@ -126,7 +196,8 @@ const lifecycle = {
   revision: 2,
   createdAt: timestamp,
   updatedAt: timestamp,
-  ...lifecycleInput,
+  ...projectAutomationSessionLifecycleStructuralTrigger(lifecycleInput),
+  enabled: lifecycleInput.enabled,
   remainingOccurrences: 1,
   status: { state: 'waiting' as const, runId: null },
 };
@@ -145,6 +216,17 @@ const listDefinition = {
   assignments: [{ machineId: 'machine-1', enabled: true, priority: 0, updatedAt: timestamp }],
   triggers: [schedule, event, lifecycle],
 };
+
+it('round-trips rule dispatch settings and accepts an explicit clear alongside omitted updates', () => {
+  const dispatch = { priority: 'high', maxConcurrentRuns: 2 };
+  const patch = { expectedTemplateVersion: 3 };
+  expect(Api.AutomationDefinitionPatchRequestSchema.parse({ ...patch, ...dispatch })).toEqual({ ...patch, ...dispatch });
+  expect(Api.AutomationDefinitionPatchRequestSchema.parse({ ...patch, maxConcurrentRuns: null })).toEqual({ ...patch, maxConcurrentRuns: null });
+  expect(Api.AutomationDefinitionPatchRequestSchema.parse(patch)).toEqual(patch);
+  expect(Api.AutomationDefinitionPatchRequestSchema.safeParse({ ...patch, maxConcurrentRuns: 0 }).success).toBe(false);
+  expect(Api.AutomationDefinitionPatchRequestSchema.safeParse({ ...patch, maxConcurrentRuns: 0.5 }).success).toBe(false);
+  expect(Api.AutomationDefinitionListItemSchema.parse({ ...listDefinition, ...dispatch })).toMatchObject(dispatch);
+});
 
 const eventCause = {
   kind: 'trigger' as const,
@@ -184,7 +266,8 @@ const run = {
 
 describe('Automation versioned API schemas', () => {
   it('keeps one reply-handoff owner and no singular definition aliases', () => {
-    expect(Api.AutomationReplyHandoffStateV3Schema).toBe(AutomationRunReplyHandoffStateV1Schema);
+    expect(Api.AutomationReplyHandoffStateV3Schema.def.entries)
+      .toEqual(AutomationRunReplyHandoffStateV1Schema.def.entries);
     expect(Api).not.toHaveProperty('AutomationV3DefinitionSchema');
     expect(Api).not.toHaveProperty('AutomationManualDefinitionCreateRequestSchema');
     expect(Api).not.toHaveProperty('AutomationScheduleDefinitionCreateRequestSchema');
@@ -295,6 +378,55 @@ describe('Automation versioned API schemas', () => {
     }).executionRecipe?.templateVersion).toBe(4);
   });
 
+  it('preserves a plain Event definition envelope in reconcile and revisioned enablement requests', () => {
+    const triggerDefinitionEnvelope = {
+      t: 'plain' as const,
+      v: {
+        binding: {
+          v: 1,
+          automationId: 'automation-observation-1',
+          triggerId: 'trigger-event-1',
+          triggerRevision: 2,
+          triggerKind: 'pluginEvent',
+          eventRef: eventInput.eventRef,
+          sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+        },
+        definition: {
+          v: 1,
+          automationDisplay: { name: 'Repository updates', description: null },
+          sourceInstanceId: eventInput.sourceInstanceId,
+          sourceConfig: eventInput.sourceConfig,
+          displayLabel: eventInput.displayLabel,
+          filter: null,
+          maximumObservationAgeMs: eventInput.maximumObservationAgeMs,
+        },
+      },
+    };
+    const request = {
+      expectedTemplateVersion: 1,
+      name: 'Automation',
+      description: null,
+      enabled: true,
+      assignments: [],
+      triggers: [{
+        kind: 'existing' as const,
+        triggerId: 'trigger-event-1',
+        expectedRevision: 1,
+        enabled: false,
+        triggerDefinitionEnvelope,
+      }],
+      removedTriggers: [],
+    };
+    expect(Api.AutomationDefinitionReconcileRequestSchema.parse(request)).toEqual(request);
+    const patch = {
+      triggerId: 'trigger-event-1',
+      expectedRevision: 1,
+      enabled: false,
+      triggerDefinitionEnvelope,
+    };
+    expect(Api.AutomationTriggerPatchRequestSchema.parse(patch)).toEqual(patch);
+  });
+
   it('accepts one strict ciphertext-blind Event authoring arm bound by client-stable ids', () => {
     const encrypted = {
       kind: 'pluginEvent' as const,
@@ -350,10 +482,6 @@ describe('Automation versioned API schemas', () => {
       ...enableOnlyReseal,
       trigger: (({ enabled: _enabled, ...definition }) => definition)(encrypted),
     }).success).toBe(false);
-    expect(Api.AutomationTriggerPatchRequestSchema.safeParse({
-      ...enableOnlyReseal,
-      triggerDefinitionEnvelope: { t: 'plain', v: { private: true } },
-    }).success).toBe(false);
   });
 
   it('accepts durable push without server-owned observation facts', () => {
@@ -390,6 +518,19 @@ describe('Automation versioned API schemas', () => {
         observationTransport: { ...push.observationTransport, webhookEndpointId: 'endpoint-1' },
       },
     }).success).toBe(false);
+    expect(Api.AutomationTriggerCreateRequestSchema.safeParse({
+      triggerId: 'trigger-create-push',
+      trigger: {
+        ...push,
+        observationTransport: {
+          ...push.observationTransport,
+          setup: {
+            ...push.observationTransport.setup,
+            telegramStatusNoticeBinding: { resourceId: 'telegram-token', resourceRevision: 1, botId: '123' },
+          },
+        },
+      },
+    }).success).toBe(false);
   });
 
   it('selects only explicit managed targets or unknown rows without widening invalid demand', () => {
@@ -413,6 +554,45 @@ describe('Automation versioned API schemas', () => {
     expect(Api.AutomationDefinitionCreateRequestSchema.safeParse(create).success).toBe(true);
     expect(Api.AutomationDefinitionCreateRequestSchema.safeParse({ ...create, managedTarget }).success).toBe(false);
   });
+  it('narrows saved Account demand by source without admitting a Session or inline scope combination', () => {
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_saved', workflowDefinitionIds: ['builtin:keep-going'] }).success).toBe(true);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_saved', scopeSessionId: 'session-one' }).success).toBe(false);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_inline', workflowDefinitionIds: ['builtin:keep-going'] }).success).toBe(false);
+  });
+
+  it('allows exact automationIds selection for summary and detail queries without combining unrelated filters', () => {
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ automationIds: ['automation-1'] }).success).toBe(true);
+    expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({ automationIds: ['automation-1'], details: true }).success).toBe(true);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ automationIds: ['automation-1'], details: true }).success).toBe(false);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ automationIds: ['automation-1'], scope: 'account_inline' }).success).toBe(false);
+    expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({ automationIds: ['automation-1'], workflowDefinitionId: 'builtin:keep-going', details: true }).success).toBe(false);
+  });
+
+  it('allows compact workflowSummaries projection only with workflowDefinitionIds or workflowDefinitionId and never with details', () => {
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true }).success).toBe(true);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ workflowDefinitionId: 'builtin:keep-going', workflowSummaries: true }).success).toBe(true);
+    for (const invalid of [
+      { workflowSummaries: true },
+      { workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: false },
+      { workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true, scope: 'account_saved' },
+      { workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true, scopeSessionId: 'session-1' },
+      { automationIds: ['automation-1'], workflowSummaries: true },
+    ]) {
+      expect(Api.AutomationDefinitionListRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({
+      workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true, details: true,
+    }).success).toBe(false);
+    expect(Api.AutomationDefinitionListResponseSchema.safeParse({
+      automations: [],
+      workflowSummaries: [{
+        workflowDefinitionId: 'builtin:keep-going',
+        triggers: [{ kind: 'schedule', schedule: schedule.schedule, automationId: listDefinition.id, triggerId: schedule.id, enabled: true, nextRunAt: 100 }],
+        nextRunAt: 100,
+      }],
+      nextCursor: null,
+    }).success).toBe(true);
+  });
 
   it('projects plural trigger identity while keeping private definitions detail-only', () => {
     const detail = {
@@ -421,7 +601,11 @@ describe('Automation versioned API schemas', () => {
       triggers: [
         { ...schedule, triggerDefinitionEnvelope: null },
         { ...event, triggerDefinitionEnvelope: '{"t":"plain","v":{"source":"private"}}' },
-        { ...lifecycle, triggerDefinitionEnvelope: null },
+        { ...lifecycle, triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, automationId: listDefinition.id, triggerId: AutomationTriggerIdSchema.parse(lifecycle.id),
+            triggerRevision: lifecycle.revision, triggerKind: lifecycle.kind },
+          definition: { kind: lifecycleInput.kind, subject: lifecycleInput.subject, events: lifecycleInput.events, policy: lifecycleInput.policy },
+        })) },
       ],
     };
     expect(Api.AutomationDefinitionListItemSchema.parse(listDefinition)).toEqual(listDefinition);
@@ -690,6 +874,52 @@ describe('Automation versioned API schemas', () => {
     }).success).toBe(false);
   });
 
+  it.each(['direct snapshot', 'Automation snapshot', 'previous checkpoint'] as const)(
+    'transports an admitted %s above the Automation input ceiling', kind => {
+      // A Workflow has already passed its own admission. Its claim sidecars
+      // are not Automation execution inputs (fin2's blocked snapshot: 547,949 bytes).
+      const envelope = JSON.stringify({ t: 'encrypted', c: 'e'.repeat(MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES + 1) });
+      const common = { id: 'large-workflow', leaseExpiresAt: timestamp + 30_000, attempt: 1,
+        revision: 1, recipeKind: 'workflow-v2' as const, triggerId: null, triggerRetired: false };
+      const run = kind === 'direct snapshot'
+        ? { ...common, automationId: null, origin: { kind: 'direct' as const },
+          workflowAcceptedSnapshotEnvelope: envelope }
+        : { ...common, automationId: 'automation-1',
+          cause: { kind: 'manual' as const, invokedAt: timestamp },
+          executionInputEnvelope: '{"t":"encrypted","c":"definition"}', automationEvidenceEnvelope: null,
+          ...(kind === 'Automation snapshot' ? { workflowAcceptedSnapshotEnvelope: envelope }
+            : { lastSucceededRun: { runId: 'previous-run', checkpointEnvelope: envelope } }) };
+      const claim = { run, automation: kind === 'direct snapshot' ? null
+        : { id: 'automation-1', name: 'Workflow', enabled: true },
+        accountCurrentness: { mode: 'e2ee' as const, version: 3, contentKeyFingerprint: 'fingerprint' } };
+      expect(Api.AutomationV3WorkerClaimResponseSchema.parse(claim)).toEqual(claim);
+      // The existing Automation definition/evidence boundary still applies.
+      if (run.automationId !== null) {
+        expect(Api.AutomationV3WorkerClaimResponseSchema.safeParse({ ...claim,
+          run: { ...run, executionInputEnvelope: envelope } }).success).toBe(false);
+      }
+    },
+  );
+
+  it('admits optional server-owned direct Run deadlines as closed canonical wake facts', () => {
+    const response = { assignments: [], settings: { maxActiveRunsPerMachine: 4 } };
+    expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(response)).toEqual(response);
+    for (const directRunClaimDeadlines of [[], [{ runId: 'retained-direct-run', nextClaimAt: timestamp }]]) {
+      const projected = { ...response, directRunClaimDeadlines };
+      expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(projected)).toEqual(projected);
+    }
+    for (const deadline of [
+      { runId: '', nextClaimAt: timestamp },
+      { runId: 'retained-direct-run', nextClaimAt: -1 },
+      { runId: 'retained-direct-run', nextClaimAt: timestamp + 0.5 },
+      { runId: 'retained-direct-run', nextClaimAt: timestamp, machineId: 'another-machine' },
+    ]) {
+      expect(Api.AutomationV3WorkerAssignmentsResponseSchema.safeParse({
+        ...response, directRunClaimDeadlines: [deadline],
+      }).success).toBe(false);
+    }
+  });
+
   it('preserves settings, worker lifecycle, and history contracts', () => {
     const currentness = { mode: 'plain' as const, version: 10, contentKeyFingerprint: null };
     const settings = { maxActiveRunsPerMachine: 4, runRetention: 'thirtyDays' as const };
@@ -698,6 +928,10 @@ describe('Automation versioned API schemas', () => {
       assignments: [{ machineId: 'machine-1', automationId: listDefinition.id, nextClaimAt: timestamp }],
     };
     expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(assignments)).toEqual(assignments);
+    for (const legacyBackfillPending of [false, true] as const) {
+      const flagged = { ...assignments, legacyBackfillPending };
+      expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(flagged)).toEqual(flagged);
+    }
     for (const executionRecipeVersion of [2, null] as const) {
       const projected = { ...assignments, assignments: [{ ...assignments.assignments[0], executionRecipeVersion }] };
       expect(Api.AutomationV3WorkerAssignmentsResponseSchema.parse(projected)).toEqual(projected);

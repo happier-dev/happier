@@ -1,12 +1,17 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
   changeLimaPower, createLimaInstance, deleteLimaInstance, execLimaGuest, inspectLimaCapabilities, inspectLimaInstance,
-  limaInstanceField, limaVersionAtLeast, parseLimaVersion, putLimaGuestFile, runLimaCommand,
+  limaAcquisitionIdentity, limaInstanceField, limaVersionAtLeast, openLimaGuestChannel, parseLimaVersion, putLimaGuestFile, runLimaCommand,
   validateLimaStore,
 } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
 import type { LimaCommandResult, LimaExecutor, LimaInstance } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
-import type { MachineProvisionerOptionsResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { LimaLaunchSchema, LimaOptionsInputSchema, LimaResourceSchema } from './schemas.js';
+import type { MachineProvisionerOptionsResultV1, MachineProvisionerSizeV1, MachineProvisionerResizeResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { observeMachineProvisionerNativeRead, MachineProvisionerSizeV1Schema, projectMachineProvisionerActionFailure, MACHINE_PROVISIONER_CLOUD_SSH_USER } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { LimaGuestMountsSchema, LimaLaunchSchema, LimaOptionsInputSchema, LimaResourceSchema } from './schemas.js';
 import type { LimaLaunch, LimaResource } from './schemas.js';
+import { machinePresentationLabel } from '../ui/translations.js';
+import { LimaNativeCommandError } from './nativeExecutor.js';
 
 export const LIMA_PLUGIN_ID = 'happier.machine.lima';
 export const LIMA_PROVISIONER_ID = 'lima';
@@ -14,24 +19,67 @@ export const LIMA_DEPENDENCY_ID = 'lima-cli';
 export const LIMA_QEMU_DEPENDENCY_IDS = { x86_64: 'qemu-x86-64', aarch64: 'qemu-aarch64' } as const;
 const contributionRef = { pluginId: LIMA_PLUGIN_ID, localId: LIMA_PROVISIONER_ID };
 const gib = 1024 ** 3;
+const defaultMemoryGiB = 4;
+
+function agentSessionMemoryRefusal(memoryGiB: number | undefined) {
+  // A 2 GiB guest without swap stalled while starting the member-native Agent inventory worker (L65).
+  const minimumGiB = 3;
+  if (memoryGiB === undefined || memoryGiB >= minimumGiB) return undefined;
+  const code = 'agent_session_memory_too_small';
+  return { code, status: machinePresentationLabel(code, {
+    minimumGiB, recommendedGiB: defaultMemoryGiB,
+  }) };
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
-/** What a person recognises an image by: its file name, and where it is served from. */
+/** Native template quantities use Lima's binary size units (v2.1.0 limayaml). */
+function templateGiB(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*([kmgtpe]?)(?:i?b)?$/iu.exec(value.trim());
+  if (!match) return undefined;
+  const power = match[2] ? 'kmgtpe'.indexOf(match[2].toLowerCase()) + 1 : 0;
+  return Number(match[1]) * 1024 ** power / gib;
+}
+
+function templateImage(images: unknown, arch: string | undefined): string | undefined {
+  if (!Array.isArray(images)) return undefined;
+  const image = images.map(record).find(image => image.arch === arch
+    && typeof image.location === 'string' && image.location.length > 0);
+  return typeof image?.location === 'string' ? image.location : undefined;
+}
+
+/** What a person recognises an image by: the system and release its file names, else the file name; and where it is served from. */
 function describeImage(location: string) {
   try {
     const url = new URL(location);
     const name = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() ?? '');
-    return name ? { title: name, description: url.host } : { title: location };
+    return name ? { title: imageTitle(name), ...(url.host ? { description: url.host } : {}) } : { title: location };
   } catch {
-    return { title: location.split(/[\\/]/u).filter(Boolean).pop() ?? location };
+    return { title: imageTitle(location.split(/[\\/]/u).filter(Boolean).pop() ?? location) };
   }
+}
+
+/** Cloud image files lead with their system and release ("ubuntu-26.04-server-cloudimg-amd64.img" is Ubuntu 26.04). */
+function imageTitle(fileName: string) {
+  const release = /^([a-z]+)-(\d+(?:\.\d+)*)[-_.]/iu.exec(fileName);
+  return release ? `${release[1]!.charAt(0).toUpperCase()}${release[1]!.slice(1)} ${release[2]}` : fileName;
 }
 
 function refusalCode(error: unknown) {
   return typeof record(error).code === 'string' ? String(record(error).code) : 'provider_unavailable';
+}
+
+function nativeFailure(error: unknown) {
+  return error instanceof LimaNativeCommandError ? { nativeCause: error.nativeCause }
+    : projectMachineProvisionerActionFailure(error, () => ({}));
+}
+
+function nativeSize(instance: LimaInstance) {
+  return MachineProvisionerSizeV1Schema.parse({ cpuCores: limaInstanceField(instance, 'cpus', 'CPUs'),
+    memoryBytes: limaInstanceField(instance, 'memory'), diskBytes: limaInstanceField(instance, 'disk') });
 }
 
 function readResource(instance: LimaInstance, store: string): LimaResource {
@@ -58,24 +106,62 @@ function sameCreationFacts(instance: LimaInstance, expected: LimaResource) {
     && record(config.containerd).user === false && record(config.containerd).system === false;
 }
 
-function expectedResource(launch: LimaLaunch): LimaResource {
-  const { memoryGiB, diskGiB, ...identity } = launch;
-  return LimaResourceSchema.parse({ ...identity, memoryBytes: memoryGiB * gib, diskBytes: diskGiB * gib });
+export function limaAcquisitionResource(launch: LimaLaunch, managedId: string): LimaResource {
+  const { memoryGiB, diskGiB, preparedBase: _preparedBase, ...identity } = launch;
+  return LimaResourceSchema.parse({ ...identity, ...limaAcquisitionIdentity({ store: launch.store, managedId }),
+    memoryBytes: memoryGiB * gib, diskBytes: diskGiB * gib });
 }
 
-function buildCreateArgs(launch: LimaLaunch) {
+export const limaPreparationMessage = (operationId: string) => `Happier prepared base: ${operationId}`;
+
+/** A stopped partial build is not an image. Lima's native config records
+ * completion only after successful installation, setup and graceful stop. */
+export async function inspectLimaPreparation(executor: LimaExecutor, launch: LimaLaunch, operationId: string) {
+  const resource = limaAcquisitionResource({ ...launch, mounts: [] }, `prepare:${operationId}`);
+  const native = await inspectLimaInstance({ executor, ...resource });
+  if (native && !sameCreationFacts(native, resource)) throw Object.assign(new Error('prepared base facts differ'), { code: 'resource_mismatch' });
+  const ready = native !== null && String(limaInstanceField(native, 'status')).toLowerCase() === 'stopped'
+    && record(native.config).message === limaPreparationMessage(operationId);
+  return { resource, native, ready };
+}
+
+export function buildCreateArgs(launch: LimaLaunch & Readonly<{ instance: string }>) {
   return [
     'create', '--name', launch.instance, '--tty=false', '--vm-type', launch.vmType, '--arch', launch.arch,
     '--cpus', String(launch.cpus), '--memory', String(launch.memoryGiB), '--disk', String(launch.diskGiB),
     '--containerd', 'none', '--mount-none',
+    // Lima grants its native login passwordless sudo. Never inherit the host's
+    // username: enrollment's distinct daemon principal owns its admin policy.
+    '--set', `.user.name = ${JSON.stringify(MACHINE_PROVISIONER_CLOUD_SSH_USER)}`,
     '--set', `.images = ${JSON.stringify([{ location: launch.image, arch: launch.arch }])}`,
-    '--set', `.mounts = ${JSON.stringify(launch.mounts)}`,
+    // Guest services must not claim the controller's loopback ports. Lima's
+    // separate ssh.localPort still provides native shell/bootstrap access.
+    '--set', `.portForwards = ${JSON.stringify([
+      { guestIP: '0.0.0.0', guestIPMustBeZero: false, proto: 'any', guestPortRange: [1, 65535], ignore: true },
+    ])}`,
     '--set', '.ssh.forwardAgent = false | .containerd.user = false | .containerd.system = false',
+    '--set', `.provision += ${JSON.stringify([{
+      mode: 'dependency',
+      script: [
+        '#!/bin/sh',
+        'set -eu',
+        // The Ubuntu recipe owns its guest packages. Leave other custom Linux images to their package setup.
+        'if command -v apt-get >/dev/null 2>&1 && ! command -v bwrap >/dev/null 2>&1; then',
+        '  export DEBIAN_FRONTEND=noninteractive',
+        // Package resolution needs the package indices. Leave description translations to ordinary updates.
+        '  apt-get update --no-list-cleanup -o Acquire::Languages=none',
+        '  apt-get install -y --no-install-recommends bubblewrap',
+        'fi',
+        '',
+      ].join('\n'),
+    }])}`,
     'template://ubuntu-24.04',
   ];
 }
 
-export function createLimaProvider<TResult extends LimaCommandResult>(executor: LimaExecutor<TResult>, observedAt = Date.now(),
+export function createLimaProvider<TResult extends LimaCommandResult, TChannel = never>(executor: LimaExecutor<TResult> & Readonly<{
+  channel?(command: string, args: readonly string[], options?: { cwd?: string; env?: Readonly<Record<string, string>> }): Promise<TChannel>;
+}>, observedAt = Date.now(),
   qemuAvailable?: (dependencyId: string) => Promise<boolean>) {
   async function nativeVersionAvailable() {
     const version = await runLimaCommand({ executor, args: ['--version'] });
@@ -89,6 +175,11 @@ export function createLimaProvider<TResult extends LimaCommandResult>(executor: 
     }
     return info;
   }
+  async function resolveTemplateImage(selector: string, arch: string | undefined) {
+    const expanded = await runLimaCommand({ executor,
+      args: ['template', 'yq', selector, '.images | to_json'] });
+    return expanded.exitCode === 0 ? templateImage(JSON.parse(expanded.out ?? ''), arch) : undefined;
+  }
   async function requireQemu(arch: 'aarch64' | 'x86_64') {
     const dependencyIds = [LIMA_QEMU_DEPENDENCY_IDS[arch], 'qemu-img'];
     const readiness = await Promise.all(dependencyIds.map(async (dependencyId) => await qemuAvailable?.(dependencyId) === true));
@@ -97,8 +188,8 @@ export function createLimaProvider<TResult extends LimaCommandResult>(executor: 
       id: { pluginId: LIMA_PLUGIN_ID, localId: dependencyId } }, status: readiness[index] ? 'available' as const : 'unavailable' as const })),
       ...(available ? {} : { code: 'qemu_unavailable' }) };
   }
-  async function launchAvailability(launch: LimaLaunch) {
-    const info = await nativeInfo();
+  async function launchAvailability(launch: Pick<LimaLaunch, 'arch' | 'vmType'>, observedInfo?: Awaited<ReturnType<typeof nativeInfo>>) {
+    const info = observedInfo ?? await nativeInfo();
     // Native VZ cannot emulate the other architecture. QEMU qualification is
     // per selected guest architecture, not inferred from the controller's CPU.
     if (!info.vmTypes.includes(launch.vmType)
@@ -107,126 +198,258 @@ export function createLimaProvider<TResult extends LimaCommandResult>(executor: 
     }
     return launch.vmType === 'qemu' ? requireQemu(launch.arch) : { available: true };
   }
+  function requireGuestResource(rawResource: LimaResource) {
+    const resource = LimaResourceSchema.parse(rawResource);
+    if (!LimaGuestMountsSchema.safeParse(resource.mounts).success) {
+      throw new PluginError({ code: 'native_resource_unavailable' });
+    }
+    return resource;
+  }
   async function inspectExact(rawResource: LimaResource) {
     const resource = LimaResourceSchema.parse(rawResource);
     validateLimaStore(resource.store);
     const native = await inspectLimaInstance({ executor, ...resource });
-    if (native && !sameCreationFacts(native, resource)) {
-      throw Object.assign(new Error('retained Lima creation facts changed'), { code: 'resource_mismatch' });
-    }
     return { resource, native };
   }
   return {
     async check() {
       try {
-        if (!await nativeVersionAvailable()) {
+        const [versionResult, infoResult] = await Promise.allSettled([nativeVersionAvailable(), nativeInfo()]);
+        if (versionResult.status === 'rejected') throw versionResult.reason;
+        if (!versionResult.value) {
           return { available: false, code: 'lima_2_required' };
         }
-        const info = await nativeInfo();
+        if (infoResult.status === 'rejected') throw infoResult.reason;
+        const info = infoResult.value;
         if (info.hostOS === 'linux') {
           if (!info.vmTypes.includes('qemu')) return { available: false, code: 'qemu_driver_unavailable' };
           return requireQemu(info.hostArch === 'aarch64' ? 'aarch64' : 'x86_64');
         }
         return info.vmTypes.includes('vz') ? { available: true } : { available: false, code: 'vz_driver_unavailable' };
-      } catch { return { available: false, code: 'lima_unavailable' }; }
+      } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ available: false, code: 'lima_unavailable' })); }
     },
     async options(rawQuery: unknown): Promise<MachineProvisionerOptionsResultV1> {
-      const query = LimaOptionsInputSchema.parse(rawQuery);
-      // The existing product create recipe uses --mount-none. Preserve every
-      // explicitly reviewed mount; omitted mounts keep that no-mount default.
-      const parsed = LimaLaunchSchema.safeParse({ ...query, mounts: query.mounts ?? [] });
-      if (!parsed.success) return { choices: [] };
+      let query = LimaOptionsInputSchema.parse(rawQuery);
+      let templateInfo: Awaited<ReturnType<typeof nativeInfo>> | undefined;
+      // A template selector is not a disk-image location. Resolve it at review
+      // using Lima's existing inherited-image projection, before saving/spending.
+      if (query.image?.startsWith('template:')) {
+        if (query.arch === undefined) templateInfo = await nativeInfo();
+        let image: string | undefined;
+        try { image = await resolveTemplateImage(query.image, query.arch ?? templateInfo?.hostArch); }
+        catch (error) { return projectMachineProvisionerActionFailure(error, () => { throw new PluginError({ code: 'lima_image_unavailable' }); }); }
+        if (!image) throw new PluginError({ code: 'lima_image_unavailable' });
+        query = { ...query, image };
+      }
+      // Project files use the guest filesystem; host mounts are not placement inputs.
+      const explicit = LimaLaunchSchema.safeParse({ ...query, mounts: query.mounts ?? [] });
+      // The controller's native info supplies the store and the other template defaults. Never infer them from
+      // the viewing device, or replace a complete retained recipe on a refresh.
+      const info = templateInfo ?? (explicit.success ? undefined : await nativeInfo());
+      const template = info?.defaultTemplate;
+      const arch = query.arch ?? info?.hostArch;
+      let defaultImage = query.image ?? templateImage(template?.images, arch);
+      // Lima 2.2.1 info leaves base templates unresolved: an inherited image
+      // can be absent while the other native defaults are already known.
+      if (defaultImage === undefined && info) {
+        try {
+          // Lima 2.1+ template yq embeds base templates before querying. Its
+          // built-in JSON projection avoids a second process or YAML parser.
+          defaultImage = await resolveTemplateImage('template:default', arch);
+        } catch { /* Unavailable template facts leave the image for the person to supply. */ }
+      }
+      const parsed = explicit.success ? explicit : LimaOptionsInputSchema.safeParse(projectNativeJsonValueForTransport({
+        store: info?.limaHome, image: defaultImage, arch,
+        vmType: template?.vmType ?? (info?.hostOS === 'darwin' ? 'vz' : 'qemu'), cpus: template?.cpus,
+        memoryGiB: defaultMemoryGiB, diskGiB: templateGiB(template?.disk),
+        ...query, mounts: query.mounts ?? [],
+      }));
+      const emptyDimensions = { size: [], image: [], location: [], network: [], duration: [] };
+      if (!parsed.success) return { dimensions: emptyDimensions };
       const launch = parsed.data;
-      validateLimaStore(launch.store);
-      const availability = await nativeVersionAvailable() ? await launchAvailability(launch) : { available: false };
-      return { choices: [{ id: launch.instance, title: launch.instance, available: availability.available,
-        ...(availability.available ? { launch } : {}),
-        nativeFacts: {
-          size: { id: `${launch.cpus}/${launch.memoryGiB}/${launch.diskGiB}`, title: launch.instance,
-            cpuCores: launch.cpus, memoryBytes: launch.memoryGiB * gib, diskBytes: launch.diskGiB * gib },
-          image: { id: launch.image, ...describeImage(launch.image) },
-        },
-      }] };
+      if (launch.store !== undefined) validateLimaStore(launch.store);
+      const availability = launch.arch !== undefined && launch.vmType !== undefined
+        ? await launchAvailability({ arch: launch.arch, vmType: launch.vmType }, info) : { available: false };
+      const size = launch.cpus !== undefined && launch.memoryGiB !== undefined && launch.diskGiB !== undefined
+        ? { id: `${launch.cpus}/${launch.memoryGiB}/${launch.diskGiB}`,
+        title: machinePresentationLabel('customSize'),
+        cpuCores: launch.cpus, memoryBytes: launch.memoryGiB * gib, diskBytes: launch.diskGiB * gib } : undefined;
+      const image = launch.image === undefined ? undefined : { id: launch.image, ...describeImage(launch.image) };
+      // buildCreateArgs always configures the Ubuntu guest template, independently of the controller OS.
+      const nativeRefusalCode = 'code' in availability ? availability.code : undefined;
+      const memoryRefusal = agentSessionMemoryRefusal(launch.memoryGiB);
+      const unavailableReason = !availability.available && nativeRefusalCode ? {
+        code: nativeRefusalCode,
+        status: machinePresentationLabel(nativeRefusalCode === 'lima_driver_unavailable'
+          ? launch.vmType === 'vz' ? 'vz_driver_unavailable' : 'qemu_driver_unavailable' : 'qemu_unavailable'),
+        ...(nativeRefusalCode === 'lima_driver_unavailable' ? { fieldPath: 'vmType' } : {}),
+      } : memoryRefusal;
+      return { base: { launch, guestPlatform: 'linux', available: availability.available && !memoryRefusal,
+        nativeFacts: { ...(image ? { image } : {}), ...(launch.arch ? { preparationGuest: {
+          target: { os: 'linux', arch: launch.arch === 'aarch64' ? 'arm64' : 'x64' }, remoteHomeDir: '/opt/happier',
+        } } : {}) },
+        ...(unavailableReason ? { unavailableReason } : {}) }, dimensions: { ...emptyDimensions,
+        size: size ? [{ id: size.id, title: size.title, nativeFacts: { size }, assignments: [{ path: 'cpus', value: size.cpuCores },
+          { path: 'memoryGiB', value: size.memoryBytes / gib }, { path: 'diskGiB', value: size.diskBytes / gib }] }] : [],
+      } };
     },
-    async acquire(rawLaunch: LimaLaunch) {
-      const launch = LimaLaunchSchema.parse(rawLaunch);
+    async acquire(input: Readonly<{ managedId?: string; launch: LimaLaunch }>) {
+      if (input.managedId === undefined || input.managedId.length === 0) return { kind: 'rejected' as const, code: 'invalid_request' as const };
+      const launch = LimaLaunchSchema.parse(input.launch);
       validateLimaStore(launch.store);
-      const expected = expectedResource(launch);
+      const memoryRefusal = agentSessionMemoryRefusal(launch.memoryGiB);
+      if (memoryRefusal) return { kind: 'rejected' as const, code: memoryRefusal.code };
+      if (launch.image.startsWith('template:')) return { kind: 'rejected' as const, code: 'provider_unavailable' as const,
+        nativeCause: { localCause: 'native_options_changed' as const } };
+      const expected = limaAcquisitionResource(launch, input.managedId);
       try {
-        const availability = await launchAvailability(launch);
-        if (!availability.available) {
-          throw Object.assign(new Error('reviewed native launch unavailable'), { code: 'code' in availability ? availability.code : 'lima_driver_unavailable' });
+        const nativeLaunch = { ...launch, store: expected.store, instance: expected.instance };
+        let created: Awaited<ReturnType<typeof createLimaInstance>>;
+        if (launch.preparedBase) {
+          const [availabilityResult, sourceResult, existingResult] = await Promise.allSettled([
+            launchAvailability(launch),
+            inspectLimaPreparation(executor, launch, launch.preparedBase.operationId).catch(error => {
+              if (refusalCode(error) === 'resource_mismatch') return null;
+              throw error;
+            }),
+            inspectLimaInstance({ executor, ...expected }),
+          ]);
+          if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
+          const availability = availabilityResult.value;
+          if (!availability.available) {
+            throw Object.assign(new Error('reviewed native launch unavailable'), { code: 'code' in availability ? availability.code : 'lima_driver_unavailable' });
+          }
+          if (sourceResult.status === 'rejected') throw sourceResult.reason;
+          const source = sourceResult.value;
+          if (!source?.ready) return { kind: 'rejected' as const, code: 'lima_preparation_incomplete' as const };
+          if (existingResult.status === 'rejected') throw existingResult.reason;
+          if (existingResult.value) return { kind: 'rejected' as const, code: 'resource_mismatch' as const };
+          // Lima 2.2.1 clone requires a stopped source and refuses an existing
+          // destination. Only our clean build can supply this source identity.
+          const cloned = await runLimaCommand({ executor, store: expected.store, instance: expected.instance, interactive: true,
+            args: ['clone', '--tty=false', '--start=false', '--set', '.mounts = []',
+              source.resource.instance, expected.instance] });
+          if (cloned.exitCode !== 0) throw Object.assign(new Error('native clone failed'), { code: 'lima_clone_failed' });
+          const instance = await inspectLimaInstance({ executor, ...expected });
+          if (!instance) throw Object.assign(new Error('native clone was not observed'), { code: 'lima_clone_unconfirmed' });
+          created = { created: true, reconciled: false, instance };
+        } else {
+          const availability = await launchAvailability(launch);
+          if (!availability.available) {
+            throw Object.assign(new Error('reviewed native launch unavailable'), { code: 'code' in availability ? availability.code : 'lima_driver_unavailable' });
+          }
+          created = await createLimaInstance({ executor, ...nativeLaunch, createArgs: buildCreateArgs(nativeLaunch) });
         }
-        const created = await createLimaInstance({ executor, ...launch, createArgs: buildCreateArgs(launch) });
+        // Matching native configuration is not this acquisition's creation
+        // custody. Existing row-owned guests are recovered through reconcile.
+        if (!created.created) return { kind: 'rejected' as const, code: 'resource_mismatch' as const };
         if (!sameCreationFacts(created.instance, expected)) {
           // This may follow allocation. Rejection would falsely confirm absence
           // upstream and discard the exact native scope needed for recovery.
           throw Object.assign(new Error('allocated Lima creation facts differ'), { code: 'resource_mismatch' });
         }
-        if (String(limaInstanceField(created.instance, 'status')).toLowerCase() !== 'running') {
-          await changeLimaPower({ executor, ...expected, intent: 'start' });
-        }
-        return { kind: 'bound' as const, resource: { contributionRef, schemaVersion: 1, value: expected } };
+        const started = await changeLimaPower({ executor, ...expected, intent: 'start', observedInstance: created.instance,
+          confirmFromRestart: launch.preparedBase !== undefined });
+        if (started.status.toLowerCase() !== 'running') throw Object.assign(new Error('Lima startup is unconfirmed'), { code: 'lima_start_unconfirmed' });
+        return { kind: 'bound' as const, resource: { origin: 'created' as const, contributionRef, schemaVersion: 1, value: expected } };
       } catch (error) {
-        return { kind: 'unknown' as const, recovery: { reference: `${launch.store}/${launch.instance}`, reason: refusalCode(error) } };
+        return { kind: 'unknown' as const, recovery: { reference: `${expected.store}/${expected.instance}`, reason: refusalCode(error) },
+          ...nativeFailure(error) };
       }
     },
     async bootstrap(resource: LimaResource) {
-      const { native } = await inspectExact(resource);
+      const { native } = await inspectExact(requireGuestResource(resource));
       if (!native || String(limaInstanceField(native, 'status')).toLowerCase() !== 'running') {
-        throw Object.assign(new Error('bootstrap requires the retained running guest'), { code: 'LIMA_GUEST_UNAVAILABLE' });
+        // Lima's start command is awaited by acquire/power. A later Stopped
+        // observation alone cannot establish an outstanding start.
+        throw new PluginError({ code: 'native_resource_unavailable' });
       }
       // Only native IO is selected here. Binary installation, private payload
       // selection, credentials and Home enrollment remain host-owned.
       return { kind: 'native' as const, transport: { contributionRef, schemaVersion: 1 } };
     },
-    async reconcile(target: Readonly<{ launch: LimaLaunch }> | Readonly<{ resource: LimaResource }>) {
-      const expected = 'launch' in target ? expectedResource(LimaLaunchSchema.parse(target.launch)) : target.resource;
+    async reconcile(target: Readonly<{ managedId: string; launch: LimaLaunch }> | Readonly<{ resource: LimaResource }>) {
+      const expected = 'launch' in target ? limaAcquisitionResource(LimaLaunchSchema.parse(target.launch), target.managedId) : target.resource;
       try {
-        const { resource, native } = await inspectExact(expected);
-        if (!native) return { kind: 'pending' as const, nativeOperationRef: { contributionRef, schemaVersion: 1, value: resource } };
-        return { kind: 'bound' as const, resource: { contributionRef, schemaVersion: 1, value: resource } };
+        const { resource, native } = await inspectExact(requireGuestResource(expected));
+        if (!native) return { kind: 'rejected' as const, code: 'managed_not_found' as const };
+        return { kind: 'bound' as const, resource: { origin: 'created' as const, contributionRef, schemaVersion: 1, value: resource } };
       } catch (error) {
-        return { kind: 'unknown' as const, recovery: { reference: `${expected.store}/${expected.instance}`, reason: refusalCode(error) } };
+        return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const,
+          recovery: { reference: `${expected.store}/${expected.instance}`, reason: refusalCode(error) } }));
       }
     },
     async inspect(resource: LimaResource) {
       try {
         const { native } = await inspectExact(resource);
         const status = native ? String(limaInstanceField(native, 'status')).toLowerCase() : 'absent';
-        return {
-          observedAt, availability: native ? 'present' as const : 'absent' as const,
+        return observeMachineProvisionerNativeRead(observedAt, {
+          kind: native ? 'present' : 'absent',
           ...(native ? { power: status === 'running' ? 'running' as const : status === 'stopped' ? 'stopped' as const : 'unknown' as const,
-            storage: 'retained' as const } : {}),
+            storage: 'retained' as const, size: nativeSize(native) } : {}),
           billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const },
-        };
-      } catch (error) { return { observedAt, availability: 'unavailable' as const, reason: refusalCode(error) }; }
+        });
+      } catch (error) { return projectMachineProvisionerActionFailure(error,
+        () => observeMachineProvisionerNativeRead(observedAt, { kind: 'unknown', reason: refusalCode(error) })); }
+    },
+    async resize(rawResource: LimaResource, size: MachineProvisionerSizeV1): Promise<MachineProvisionerResizeResultV1> {
+      let issued = false;
+      try {
+        const { resource, native } = await inspectExact(rawResource);
+        if (!native) return { kind: 'refused', code: 'native_resource_unavailable' };
+        if (size.diskBytes !== undefined && size.diskBytes < nativeSize(native).diskBytes!) {
+          return { kind: 'unsupported', dimension: 'diskBytes', code: 'lima_disk_shrink_unsupported' };
+        }
+        // Lima 2.1 edit.go edits only stopped guests. instance/start.go grows
+        // the disk on the subsequent start. A stopped guest stays stopped.
+        issued = true;
+        const result = await runLimaCommand({ executor, store: resource.store, instance: resource.instance, interactive: true,
+          args: ['edit', '--tty=false', ...(size.cpuCores === undefined ? [] : ['--cpus', String(size.cpuCores)]),
+            ...(size.memoryBytes === undefined ? [] : ['--memory', String(size.memoryBytes / gib)]),
+            ...(size.diskBytes === undefined ? [] : ['--disk', String(size.diskBytes / gib)]), resource.instance] });
+        return result.exitCode === 0 ? { kind: 'confirmed' } : { kind: 'unknown', code: 'lima_resize_failed' };
+      } catch (error) { return { kind: issued ? 'unknown' : 'refused', code: refusalCode(error), ...nativeFailure(error) }; }
     },
     async power(rawResource: LimaResource, intent: 'start' | 'stop') {
       try {
-        const { resource } = await inspectExact(rawResource);
+        const resource = intent === 'start' ? requireGuestResource(rawResource) : LimaResourceSchema.parse(rawResource);
+        validateLimaStore(resource.store);
         const power = await changeLimaPower({ executor, ...resource, intent });
         return { kind: power.status.toLowerCase() === (intent === 'start' ? 'running' : 'stopped') ? 'confirmed' as const : 'unknown' as const };
       } catch (error) {
         const code = refusalCode(error);
-        return { kind: code === 'MANAGED_LIMA_INSTANCE_ABSENT' || code === 'resource_mismatch' || code === 'LIMA_IDENTITY_MISMATCH' ? 'refused' as const : 'unknown' as const, code };
+        return { kind: code === 'MANAGED_LIMA_INSTANCE_ABSENT' || code === 'resource_mismatch' || code === 'LIMA_IDENTITY_MISMATCH' ? 'refused' as const : 'unknown' as const, code,
+          ...nativeFailure(error) };
       }
     },
     async destroy(rawResource: LimaResource) {
       try {
-        const { resource } = await inspectExact(rawResource);
+        const resource = LimaResourceSchema.parse(rawResource);
+        validateLimaStore(resource.store);
         const result = await deleteLimaInstance({ executor, ...resource });
         return { kind: result.kind === 'absent' ? 'confirmed' as const : 'unknown' as const };
       } catch (error) {
-        return { kind: refusalCode(error) === 'resource_mismatch' || refusalCode(error) === 'LIMA_IDENTITY_MISMATCH' ? 'refused' as const : 'unknown' as const, code: refusalCode(error) };
+        return {
+          kind: refusalCode(error) === 'resource_mismatch' || refusalCode(error) === 'LIMA_IDENTITY_MISMATCH' ? 'refused' as const : 'unknown' as const,
+          code: refusalCode(error), ...nativeFailure(error) };
       }
     },
     async exec(rawResource: LimaResource, argv: readonly string[], input?: Uint8Array) {
-      const { resource } = await inspectExact(rawResource);
+      const resource = requireGuestResource(rawResource);
+      validateLimaStore(resource.store);
       return execLimaGuest({ executor, ...resource, argv, input });
     },
+    /** The optional `stream` role: one long-lived guest shell process carrying the invocation channel. */
+    async stream(rawResource: LimaResource, argv: readonly string[]): Promise<TChannel> {
+      const resource = requireGuestResource(rawResource);
+      validateLimaStore(resource.store);
+      const { channel } = executor;
+      if (!channel) throw Object.assign(new Error('native Lima channel is unavailable'), { code: 'LIMA_CHANNEL_UNSUPPORTED' });
+      return openLimaGuestChannel({ executor: { ...executor, channel }, ...resource, argv });
+    },
     async putFile(rawResource: LimaResource, guestPath: string, bytes: Uint8Array, mode?: string) {
-      const { resource } = await inspectExact(rawResource);
+      const resource = requireGuestResource(rawResource);
+      validateLimaStore(resource.store);
       return putLimaGuestFile({ executor, ...resource, guestPath, bytes, mode });
     },
   };

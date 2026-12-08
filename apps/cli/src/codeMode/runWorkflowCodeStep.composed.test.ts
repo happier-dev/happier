@@ -1,0 +1,320 @@
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import {
+  codeModeStdioServer,
+  createCodeModePermissionFixture,
+  openCodeModeMcpFixture,
+} from '@/mcp/runtime/codeModeMcp.testkit';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
+import { connectSessionToolScript } from '@/cli/commands/toolsSessionMcp';
+import type { ScriptToolConnection } from './runCodeModeBroker';
+import { extractCodeModeToolReferences } from './extractCodeModeToolReferences';
+import { runWorkflowCodeStep } from './runWorkflowCodeStep';
+
+describe('runWorkflowCodeStep', () => {
+  it.runIf(process.platform === 'linux')(
+    'transforms upstream JSON and invokes happier.* + mcp.* through the canonical broker and approval handler',
+    async () => {
+      vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+      const { permission, permissionSession, permissionRpc, getActiveTurnAdmissionWitness } =
+        createCodeModePermissionFixture();
+      const fileRoot = await mkdtemp(join(tmpdir(), 'happier-workflow-code-step-'));
+      const fixture = await openCodeModeMcpFixture({
+        featureEnabled: true,
+        servers: [
+          {
+            ...codeModeStdioServer('records', ['count', 'write']),
+            tools: { default: 'allow_all', overrides: { write: 'ask' }, loading: 'on_demand' },
+          },
+        ],
+        profile: { scriptRunnerEnabled: true, mcpPermissionHandler: permission },
+        session: { getActiveTurnAdmissionWitness },
+      });
+      const contextFile = join(fileRoot, 'context.json');
+      await writeFile(contextFile, JSON.stringify(fixture.profile.sessionMcpContext), { mode: 0o600 });
+      vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextFile);
+
+      const controller = new AbortController();
+      let connection: ScriptToolConnection | undefined;
+      try {
+        const connected = await connectSessionToolScript(controller.signal);
+        if (!connected.ok) {
+          throw new Error(`Expected session tool connection, got ${connected.errorCode}: ${connected.error}`);
+        }
+        connection = connected;
+
+        const running = runWorkflowCodeStep({
+          code: `
+            const actions = await happier.action.spec.search({ query: 'session.title.set', limit: 1 });
+            console.log('checking upstream jobs', input.repo, trigger.event);
+            const record = { namespace: input.repo, key: steps.fetch.recordKey };
+            const first = await mcp.records.count(record);
+            const written = await mcp.records.write(record);
+            return {
+              outcome: 'continue',
+              fingerprint: input.repo + ':' + written.content[0].text,
+              summary: 'Observed new record ' + written.content[0].text,
+              data: {
+                actionId: actions.actionSpecs[0].id,
+                counts: [first.content[0].text, written.content[0].text],
+                triggerEvent: trigger.event,
+              },
+            };
+          `,
+          placement: 'machine',
+          input: { repo: 'happier-dev/happier' },
+          steps: { fetch: { recordKey: 'ci-run-42' } },
+          trigger: { event: 'check_suite.completed' },
+          connection,
+          timeoutMs: 45_000,
+          signal: controller.signal,
+        });
+
+        await Promise.race([
+          vi.waitFor(
+            () => expect(Object.keys(permissionSession.__getAgentState().requests ?? {})).toHaveLength(1),
+            { timeout: 30_000 },
+          ),
+          running.then((res) => {
+            throw new Error(`Code step completed before approval: ${JSON.stringify(res)}`);
+          }),
+        ]);
+
+        const [id, request] = Object.entries(permissionSession.__getAgentState().requests ?? {})[0]!;
+        expect(request).toMatchObject({ mcpTool: { server: 'records', tool: 'write' } });
+        const offer = request.nativeChoices!;
+        await permissionRpc.handlers.get('session.permission.respond')!({
+          id,
+          turnId: request.turnId,
+          nativeChoice: { requirementId: offer.requirementId, choiceId: 'approved' },
+          approved: true,
+        });
+
+        const result = await running;
+        expect(result).toMatchObject({
+          ok: true,
+          output: {
+            outcome: 'continue',
+            fingerprint: 'happier-dev/happier:2',
+            summary: 'Observed new record 2',
+            data: {
+              actionId: 'session.title.set',
+              counts: ['1', '2'],
+              triggerEvent: 'check_suite.completed',
+            },
+          },
+          calls: [
+            { operation: 'call', source: 'happier', tool: 'action.spec.search', ok: true },
+            { operation: 'call', source: 'records', tool: 'count', ok: true },
+            { operation: 'call', source: 'records', tool: 'write', ok: true },
+          ],
+        });
+        expect(result.logs).toContain('checking upstream jobs happier-dev/happier check_suite.completed');
+      } finally {
+        controller.abort();
+        await connection?.close();
+        vi.unstubAllEnvs();
+        await permission.reset();
+        await fixture.close();
+        await rm(fileRoot, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
+
+  it('blocks the next call with typed refusal when runtime policy flips to explicit deny', async () => {
+    let denyWrites = false;
+    const deniedCause: ActionFailureCauseV1 = {
+      kind: 'policy_denied',
+      message: 'MCP tool records.write was explicitly denied by policy.',
+    } as ActionFailureCauseV1;
+
+    const connection: ScriptToolConnection = {
+      execute: vi.fn(async (_operation, input) => {
+        if (input.source === 'records' && input.tool === 'count') {
+          denyWrites = true;
+          return { ok: true as const, result: { count: 1 } };
+        }
+        if (input.source === 'records' && input.tool === 'write' && denyWrites) {
+          return {
+            ok: false as const,
+            errorCode: 'policy_denied',
+            error: 'MCP tool records.write was explicitly denied by policy.',
+            failureCause: deniedCause,
+          };
+        }
+        return { ok: true as const, result: {} };
+      }),
+      close: vi.fn(),
+    };
+
+    const result = await runWorkflowCodeStep({
+      code: `
+        await mcp.records.count({ key: 'k1' });
+        await mcp.records.write({ key: 'k1' });
+        return { outcome: 'continue' };
+      `,
+      placement: 'machine',
+      connection,
+      timeoutMs: 10_000,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'policy_denied',
+      error: 'MCP tool records.write was explicitly denied by policy.',
+      failureCause: deniedCause,
+      calls: [
+        { operation: 'call', source: 'records', tool: 'count', ok: true },
+        { operation: 'call', source: 'records', tool: 'write', ok: false, errorCode: 'policy_denied' },
+      ],
+    });
+  });
+
+  it('kills an infinite loop cleanly on timeout without wedging the parent process', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const startedAt = Date.now();
+    const result = await runWorkflowCodeStep({
+      code: 'while (true) {}',
+      placement: 'machine',
+      connection,
+      timeoutMs: 300,
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'code_step_timeout',
+    });
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
+
+  it('kills an infinite loop cleanly on AbortSignal cancellation', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const timer = setTimeout(() => controller.abort(new Error('operator cancelled')), 150);
+    try {
+      const result = await runWorkflowCodeStep({
+        code: 'while (true) {}',
+        placement: 'sandbox',
+        connection,
+        timeoutMs: 30_000,
+        signal: controller.signal,
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(result).toMatchObject({
+        ok: false,
+        errorCode: 'cancelled',
+      });
+      expect(elapsedMs).toBeLessThan(5_000);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  it('contains process.exit(1) inside the child process without affecting the parent process', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const result = await runWorkflowCodeStep({
+      code: 'process.exit(1);',
+      placement: 'machine',
+      connection,
+      timeoutMs: 10_000,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'code_step_process_exited',
+      exitCode: 1,
+    });
+  });
+
+  it('enforces bounded structured JSON output cap and rejects non-object outputs', async () => {
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+
+    const oversized = await runWorkflowCodeStep({
+      code: 'return { outcome: "continue", data: "x".repeat(4096) };',
+      placement: 'machine',
+      connection,
+      timeoutMs: 10_000,
+      maxOutputBytes: 512,
+    });
+    expect(oversized).toMatchObject({
+      ok: false,
+      errorCode: 'code_step_output_too_large',
+    });
+
+    const invalidPrimitive = await runWorkflowCodeStep({
+      code: 'return 42;',
+      placement: 'machine',
+      connection,
+      timeoutMs: 10_000,
+    });
+    expect(invalidPrimitive).toMatchObject({
+      ok: false,
+      errorCode: 'invalid_code_step_output',
+    });
+
+    const invalidFingerprint = await runWorkflowCodeStep({
+      code: 'return { outcome: "no_work", fingerprint: { bad: true } };',
+      placement: 'machine',
+      connection,
+      timeoutMs: 10_000,
+    });
+    expect(invalidFingerprint).toMatchObject({
+      ok: false,
+      errorCode: 'invalid_code_step_output',
+    });
+  });
+
+  it('refuses shared multi-tenant Server placement with a typed refusal before spawning', async () => {
+    const execute = vi.fn();
+    const connection: ScriptToolConnection = { execute, close: vi.fn() };
+
+    const result = await runWorkflowCodeStep({
+      code: 'return { outcome: "no_work" };',
+      placement: 'shared_server',
+      connection,
+      timeoutMs: 10_000,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'code_step_shared_server_unsupported',
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('statically extracts happier.* and mcp.* tool references for visibility only', () => {
+    const refs = extractCodeModeToolReferences(`
+      // happier.ignored.comment()
+      /* mcp.ignored.block() */
+      const a = await happier.action.spec.search({ query: 'ci' });
+      const b = await happier.machines.command.run({ command: 'git status' });
+      const c = await mcp.github.list_workflow_runs({ repo: 'happier' });
+      const d = await mcp['sentry-prod'].list_issues({ project: 'web' });
+      const e = await mcp.github.list_workflow_runs({ repo: 'happier' });
+      const f = await tools.call({ source: 'linear', tool: 'search_issues', args: {} });
+      return { outcome: 'no_work' };
+    `);
+
+    expect(refs.happierActions).toEqual(['action.spec.search', 'machines.command.run']);
+    expect(refs.mcpTools).toEqual([
+      { server: 'github', tool: 'list_workflow_runs', qualified: 'mcp.github.list_workflow_runs' },
+      { server: 'sentry-prod', tool: 'list_issues', qualified: 'mcp.sentry-prod.list_issues' },
+      { server: 'linear', tool: 'search_issues', qualified: 'mcp.linear.search_issues' },
+    ]);
+    expect(refs.all).toEqual([
+      'happier.action.spec.search',
+      'happier.machines.command.run',
+      'mcp.github.list_workflow_runs',
+      'mcp.sentry-prod.list_issues',
+      'mcp.linear.search_issues',
+    ]);
+  });
+});

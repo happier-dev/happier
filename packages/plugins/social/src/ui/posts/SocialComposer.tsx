@@ -1,0 +1,926 @@
+import { useMemo, useState, type ReactElement } from 'react';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import {
+  Badge,
+  Button,
+  Heading,
+  Item,
+  ItemGroup,
+  LocalDateTimeField,
+  Row,
+  Select,
+  Stack,
+  Text,
+  TextField,
+  Toggle,
+  usePluginTranslation,
+} from '@happier-dev/plugin-ui';
+import {
+  resolveHappierFutureLocalDateTime,
+  toHappierLocalDateTimeDraft,
+} from '@happier-dev/plugin-ui/components';
+import {
+  accountKey,
+  socialDraftTargets,
+  type SocialAccountFacts,
+  type SocialCampaign,
+  type SocialDraftTarget,
+  type SocialNetworkOverride,
+  type SocialOptionalPlugin,
+} from '../model.js';
+import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
+import { nativeProvider } from '../../providerRegistry.js';
+import type { StoredAttachment } from '../../postRecords.js';
+import type { HostedCredentialChoice } from '../surfaceData.js';
+import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
+import {
+  accountTitle,
+  networkName,
+  type SocialClock,
+  type SocialTranslate,
+} from './postWords.js';
+
+/** A project the page can schedule from: an Automation already runs there (`post-schedule`'s `project`). */
+export type SocialScheduleProject = Readonly<{ machineId: string; directory: string; workspaceRefId?: string }>;
+
+/** What the Composer hands its owner: one draft, the accounts it goes to, its campaign and when. */
+export type SocialComposerDraft = Readonly<{
+  text: string;
+  accounts: readonly QualifiedConnectedAccountRef[];
+  campaign?: string;
+  keywordListIds?: readonly string[];
+  /** `null`: post now. */
+  scheduledAt: number | null;
+  /** The project whose Machine sends a scheduled post; absent, scheduling needs a Session in a project. */
+  project?: SocialScheduleProject;
+  /** Existing SEO site chosen for Home publication. The server verifies its current Cloud placement. */
+  siteId?: string;
+  cloudDisclosureAccepted?: true;
+  cloudCredentials?: Readonly<Record<string, Readonly<{ resourceId: string; revision: number }>>>;
+  /** Verified attachments (`media/prepare` digests) that go out with the text; absent when none is attached. */
+  media?: readonly StoredAttachment[];
+  /** Per network (service local id), the one part's own copy, as `post-publish` and `post-schedule` take it. */
+  overridesByNetwork?: Readonly<Record<string, readonly [SocialNetworkOverride]>>;
+}>;
+
+/** The one part the publish Action receives for a Composer draft, its attached media included. */
+export function socialComposerParts(draft: SocialComposerDraft) {
+  return [{ text: draft.text, ...(draft.media?.length ? { media: draft.media } : {}) }];
+}
+
+/** What to attach: a file in a known project (a page has no workspace of its own), or an Artifact. */
+export type SocialMediaSource =
+  | Readonly<{ path: string; project: SocialScheduleProject }>
+  | Readonly<{ artifactId: string }>;
+
+type TargetSettlement = 'published' | 'scheduled' | 'approvalRequested' | 'unconfirmed';
+export type SocialComposerSubmission = Readonly<{
+  complete: boolean;
+  settled: ReadonlyMap<string, TargetSettlement>;
+  /** The draft went to an agent Session to finish (scheduling needs a project); nothing is queued yet. */
+  handoff?: 'session';
+}>;
+
+export type SocialComposerIntents = Readonly<{
+  /** Publish or schedule through the Social Actions, one per account, under the person's Approval settings. */
+  submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
+  requestCloudCredentials?: () => void;
+  /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
+  designVisual: (draft: SocialComposerDraft) => void;
+  /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
+  attachArtifact?: () => Promise<readonly StoredAttachment[] | undefined>;
+  /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
+  prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
+  close: () => void;
+}>;
+
+export type SocialComposerProps = Readonly<{
+  accounts: readonly SocialAccountFacts[];
+  /** Campaigns already tagged on posts, so a known tag brings its Keyword Lists with it. */
+  campaigns: readonly SocialCampaign[];
+  clock: SocialClock;
+  networkMark: SocialNetworkMark;
+  narrow: boolean;
+  design: SocialOptionalPlugin;
+  seo: SocialOptionalPlugin;
+  intents: SocialComposerIntents;
+  /** Images handed over with the new post (Happier Design's Send to Social). */
+  initialMedia?: readonly StoredAttachment[];
+  /** The post text carried through Design visual and back. */
+  initialText?: string;
+  /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
+  projects?: readonly SocialScheduleProject[];
+  sites?: readonly Readonly<{ id: string; displayName: string }>[];
+  cloudCredentials?: Readonly<Record<string, readonly HostedCredentialChoice[]>>;
+}>;
+
+function mediaKind(attachment: StoredAttachment): string {
+  const type = attachment.mimeType ?? attachment.path.slice(attachment.path.lastIndexOf('.') + 1);
+  return (type.includes('/') ? type.slice(type.indexOf('/') + 1) : type).toUpperCase();
+}
+
+/** Alt text and the public link are optional in the stored part, never empty. */
+function sentMedia(attachment: StoredAttachment): StoredAttachment {
+  const { altText, mediaDeliveryUrl, ...rest } = attachment;
+  const alt = altText?.trim();
+  const link = mediaDeliveryUrl?.trim();
+  return { ...rest, ...(alt ? { altText: alt } : {}), ...(link ? { mediaDeliveryUrl: link } : {}) };
+}
+
+type OverrideDraft = Readonly<{ text: string; title: string }>;
+
+/** The typed per-network copy: an empty field means the shared text, so it is left out. */
+function networkOverrides(drafts: Readonly<Record<string, OverrideDraft>>, networks: readonly string[]) {
+  const overrides: Record<string, SocialNetworkOverride> = {};
+  for (const network of networks) {
+    const draft = drafts[network];
+    const text = draft?.text.trim();
+    const title = draft?.title.trim();
+    if (text || title) overrides[network] = { ...(text ? { text } : {}), ...(title ? { article: { title } } : {}) };
+  }
+  return overrides;
+}
+
+function projectKey(project: SocialScheduleProject) {
+  return JSON.stringify([project.machineId, project.directory]);
+}
+
+function targetAccount(account: SocialAccountFacts): QualifiedConnectedAccountRef {
+  return { accountId: account.id, service: account.service ?? { pluginId: SOCIAL_PLUGIN_ID, localId: account.network } };
+}
+
+function targetKey(account: SocialAccountFacts) {
+  const { accountId, service } = targetAccount(account);
+  return accountKey(accountId, service.localId, service.pluginId);
+}
+
+function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: number, settlement?: TargetSettlement): string {
+  if (settlement === 'published') return t('plugins.social.compose.published', 'Published');
+  if (settlement === 'scheduled') return t('plugins.social.compose.scheduled', 'Scheduled');
+  if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
+  if (settlement === 'unconfirmed')
+    return t('plugins.social.compose.unconfirmed', 'Publication unconfirmed. Check the profile before trying again.');
+  if (target.account.reconnectRequired)
+    return t(
+      'plugins.social.compose.reconnect',
+      'Reconnect it in Settings to post',
+    );
+  if (target.requirement === 'media_required')
+    return t('plugins.social.compose.mediaRequired', 'Instagram requires an image or video.');
+  if (target.requirement === 'article_title_required')
+    return t('plugins.social.compose.articleTitleRequired', 'DEV requires an article title. Add one under Per-network copy.');
+  if (target.needsPublicMediaLink)
+    return images > 1
+      ? t('plugins.social.compose.publicLinks', '{network} needs a public image link to publish these images.', {
+          network: networkName(target.account.network),
+        })
+      : t('plugins.social.compose.publicLink', '{network} needs a public image link to publish this image.', {
+          network: networkName(target.account.network),
+        });
+  const attached = images === 0 ? '' : images === 1
+    ? ` · ${t('plugins.social.compose.oneImage', '1 image')}`
+    : ` · ${t('plugins.social.compose.images', '{count} images', { count: images })}`;
+  if (target.count === null || target.max === null)
+    return `${networkName(target.account.network)}${attached}`;
+  const count = `${target.count.toLocaleString()}/${target.max.toLocaleString()}`;
+  return target.state === 'over'
+    ? t('plugins.social.compose.over', '{network} · {count}, over the limit', {
+        network: networkName(target.account.network),
+        count,
+      })
+    : `${networkName(target.account.network)} · ${count}${attached}`;
+}
+
+/**
+ * Posts → New post: write it once, choose the accounts, and see each network's own version before it goes. The
+ * counts are each network's unit from `account.info`; publishing and scheduling are the shipped Social Actions, so
+ * the person's Approval settings decide what asks first.
+ */
+export function SocialComposer(props: SocialComposerProps): ReactElement {
+  const t = usePluginTranslation();
+  const { clock } = props;
+  const [text, setText] = useState(props.initialText ?? '');
+  const [selected, setSelected] = useState<readonly string[]>(() =>
+    props.accounts
+      .filter((account) => !account.reconnectRequired)
+      .map(targetKey),
+  );
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [campaign, setCampaign] = useState('');
+  const [when, setWhen] = useState<'now' | 'schedule'>('now');
+  const [at, setAt] = useState(() =>
+    toHappierLocalDateTimeDraft(new Date(clock.now + 3_600_000)),
+  );
+  const [busy, setBusy] = useState(false);
+  const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
+  const [handedOff, setHandedOff] = useState(false);
+  const [media, setMedia] = useState<readonly StoredAttachment[]>(() => props.initialMedia ?? []);
+  const [chosenSource, setSource] = useState<'path' | 'artifact'>('path');
+  const [sourceValue, setSourceValue] = useState('');
+  const [preparing, setPreparing] = useState(false);
+  const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>({});
+  const projects = props.projects ?? [];
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
+  const [siteId, setSiteId] = useState<string | null>(null);
+  const [cloudDisclosureAccepted, setCloudDisclosureAccepted] = useState(false);
+  const [selectedCredentials, setSelectedCredentials] = useState<Readonly<Record<string, string>>>({});
+  const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
+  const cloudSite = props.sites?.find(site => site.id === siteId) ?? props.sites?.[0];
+  // A project file is read from the chosen project; without one only Artifacts are reachable.
+  const source = project ? chosenSource : 'artifact';
+  const projectOptions = projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }));
+  const overrides = useMemo(
+    () => networkOverrides(overrideDrafts, Object.keys(overrideDrafts)),
+    [overrideDrafts],
+  );
+  const cloudAvailable = Boolean(props.sites?.length);
+  const homeDelivery = when === 'schedule' && sendFrom === 'cloud' && cloudAvailable;
+  const all = useMemo(
+    () =>
+      socialDraftTargets({
+        text,
+        accounts: props.accounts,
+        selected: props.accounts.map((account) => account.id),
+        media,
+        overrides,
+        homeDelivery,
+      }),
+    [props.accounts, text, media, overrides, homeDelivery],
+  );
+  const chosen = all.filter(
+    (target) =>
+      selected.includes(targetKey(target.account)) && !settled.has(targetKey(target.account)) && !target.account.reconnectRequired,
+  );
+  const chosenCredentials: Record<string, { resourceId: string; revision: number }> = {};
+  for (const target of chosen) {
+    const key = targetKey(target.account);
+    const selected = props.cloudCredentials?.[key]?.find(candidate => candidate.resourceId === selectedCredentials[key]);
+    if (selected) chosenCredentials[key] = { resourceId: selected.resourceId, revision: selected.revision };
+  }
+  const networks = [...new Set(chosen.map((target) => target.account.network))];
+  const sentOverrides = networkOverrides(overrideDrafts, networks);
+  const linkNeeded = chosen.some((target) => target.needsPublicMediaLink);
+  const over = chosen.filter((target) => target.state === 'over');
+  const missingRequirement = chosen.some((target) => target.requirement !== null);
+  const unlinked = chosen.filter((target) => target.needsPublicMediaLink);
+  const preview =
+    chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
+  const tag = campaign.trim();
+  const known = props.campaigns.find((entry) => entry.tag === tag);
+  const scheduledAt =
+    when === 'schedule'
+      ? resolveHappierFutureLocalDateTime(at, Date.now())
+      : null;
+  const draft: SocialComposerDraft = {
+    text: text.trim(),
+    accounts: chosen.map((target) => targetAccount(target.account)),
+    ...(tag === '' ? {} : { campaign: tag }),
+    ...(known && known.keywordListIds.length > 0 && props.seo === 'available'
+      ? { keywordListIds: known.keywordListIds }
+      : {}),
+    scheduledAt,
+    ...(scheduledAt !== null && project ? { project } : {}),
+    ...(scheduledAt !== null && sendFrom === 'cloud' && cloudSite && cloudDisclosureAccepted
+      ? { siteId: cloudSite.id, cloudDisclosureAccepted: true as const, cloudCredentials: chosenCredentials } : {}),
+    ...(media.length > 0 ? { media: media.map(sentMedia) } : {}),
+    ...(Object.keys(sentOverrides).length > 0
+      ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
+      : {}),
+  };
+  const attach = async () => {
+    const value = sourceValue.trim();
+    if (!value || !props.intents.prepareMedia) return;
+    setPreparing(true);
+    try {
+      const prepared = await props.intents.prepareMedia(
+        source === 'path' && project ? { path: value, project } : { artifactId: value },
+      );
+      if (prepared) {
+        setMedia((current) => [...current, prepared]);
+        setSourceValue('');
+      }
+    } finally {
+      setPreparing(false);
+    }
+  };
+  const setOverride = (network: string, field: keyof OverrideDraft, value: string) =>
+    setOverrideDrafts((current) => ({
+      ...current,
+      [network]: { text: current[network]?.text ?? '', title: current[network]?.title ?? '', [field]: value },
+    }));
+  const ready =
+    draft.text !== '' &&
+    chosen.length > 0 &&
+    over.length === 0 &&
+    !missingRequirement &&
+    unlinked.length === 0 &&
+    (when !== 'schedule' || sendFrom !== 'cloud' || project !== undefined) &&
+    (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined && cloudDisclosureAccepted &&
+      chosen.every(target => nativeProvider(target.account.network)?.cloudEligible === true) &&
+      chosen.every(target => chosenCredentials[targetKey(target.account)] !== undefined) &&
+      media.every(attachment => attachment.artifactId && attachment.artifactRevision))) &&
+    (when === 'now' || scheduledAt !== null);
+  const hint =
+    chosen.length === 0
+      ? (settled.size === 0 ? t('plugins.social.compose.hint.none', 'Choose at least one account') : null)
+      : when === 'schedule' && sendFrom === 'cloud' && project === undefined
+        ? t('plugins.social.compose.hint.project', 'Choose a Machine project to prepare this scheduled post.')
+      : missingRequirement
+        ? t('plugins.social.compose.hint.requirements', 'Deselect accounts whose requirements this draft does not meet.')
+        : over.length > 0
+          ? t(
+              'plugins.social.compose.hint.over',
+              '{ready} ready · {network} is over its limit',
+              {
+                ready: chosen.length - over.length,
+                network: networkName(over[0]!.account.network),
+              },
+            )
+          : unlinked.length > 0
+            ? t(
+                'plugins.social.compose.hint.publicLink',
+                '{network} needs a public image link. Deselect it to post to the others.',
+                { network: networkName(unlinked[0]!.account.network) },
+              )
+            : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
+  const primary =
+    when === 'now'
+      ? settled.size > 0
+        ? t('plugins.social.compose.retry', 'Retry {count} accounts', { count: chosen.length })
+        : t('plugins.social.compose.postNow', 'Post to {count} accounts', { count: chosen.length })
+      : t('plugins.social.compose.schedule', 'Schedule {count} posts', {
+          count: chosen.length,
+        });
+
+  const draftColumn = (
+    <Stack gap="large" grow style={{ flexBasis: 0, minWidth: 0 }}>
+      <TextField
+        label={t('plugins.social.compose.text', 'Post text')}
+        value={text}
+        onChange={setText}
+        multiline
+        testID="social.compose.text"
+      />
+      <Stack gap="small" testID="social.compose.visuals">
+        <Heading level={3}>{t('plugins.social.compose.visuals', 'Visuals')}</Heading>
+        {media.map((attachment, index) => {
+          const file = fileName(attachment.path);
+          return (
+            <Row key={`${attachment.artifactId ?? attachment.path}:${index}`} gap="small" align="flex-end" testID={`social.compose.media.${index}`}>
+              <Stack grow gap="xsmall" style={{ flexBasis: 0, minWidth: 0 }}>
+                <Row gap="xsmall" align="center">
+                  <Text variant="body" value={file} />
+                  <Badge>{mediaKind(attachment)}</Badge>
+                </Row>
+                <TextField
+                  label={t('plugins.social.compose.altText', 'Alt text for {file}', { file })}
+                  value={attachment.altText ?? ''}
+                  onChange={(altText) =>
+                    setMedia((current) => current.map((entry, slot) => (slot === index ? { ...entry, altText } : entry)))
+                  }
+                  testID={`social.compose.media.${index}.altText`}
+                />
+                {linkNeeded || attachment.mediaDeliveryUrl !== undefined ? (
+                  <TextField
+                    label={t('plugins.social.compose.publicLink.field', 'Public link for {file}', { file })}
+                    value={attachment.mediaDeliveryUrl ?? ''}
+                    onChange={(link) =>
+                      setMedia((current) => current.map((entry, slot) => {
+                        if (slot !== index) return entry;
+                        const { mediaDeliveryUrl: _previous, ...rest } = entry;
+                        return link.trim() ? { ...rest, mediaDeliveryUrl: link } : rest;
+                      }))
+                    }
+                    keyboardType="url"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    testID={`social.compose.media.${index}.publicLink`}
+                  />
+                ) : null}
+              </Stack>
+              <Button
+                title={'\u00D7'}
+                accessibilityLabel={t('plugins.social.compose.removeMedia', 'Remove {file}', { file })}
+                variant="plain"
+                size="small"
+                disabled={busy}
+                onPress={() => setMedia((current) => current.filter((_, slot) => slot !== index))}
+                testID={`social.compose.media.${index}.remove`}
+              />
+            </Row>
+          );
+        })}
+        {props.design === 'available' || props.intents.attachArtifact ? (
+          <Row gap="small" align="center" testID="social.compose.design">
+            {props.design === 'available' ? (
+              <Button
+                title={t('plugins.social.compose.designVisual', 'Design visual')}
+                variant="secondary"
+                size="small"
+                onPress={() => props.intents.designVisual(draft)}
+                testID="social.compose.designVisual"
+              />
+            ) : null}
+            {props.intents.attachArtifact ? (
+              <Button
+                title={t('plugins.social.compose.attachArtifact', 'Attach image Artifact')}
+                variant="secondary"
+                size="small"
+                disabled={busy}
+                onPress={async () => {
+                  const picked = await props.intents.attachArtifact?.();
+                  if (picked?.length) setMedia((current) => [...current, ...picked]);
+                }}
+                testID="social.compose.attachArtifact"
+              />
+            ) : null}
+          </Row>
+        ) : null}
+        {props.intents.prepareMedia ? (
+          <Stack gap="small" testID="social.compose.attach">
+            {project ? (
+              <Select
+                label={t('plugins.social.compose.attach.source', 'Attach from')}
+                presentation="segmented"
+                options={[
+                  { value: 'path', label: t('plugins.social.compose.attach.path', 'Project file') },
+                  { value: 'artifact', label: t('plugins.social.compose.attach.artifact', 'Artifact') },
+                ]}
+                value={source}
+                onChange={(value) => {
+                  if (value === 'path' || value === 'artifact') setSource(value);
+                }}
+                testID="social.compose.attach.source"
+              />
+            ) : null}
+            {source === 'path' && project && projects.length > 1 && when !== 'schedule' ? (
+              <Select
+                label={t('plugins.social.compose.attach.project', 'Project')}
+                presentation="menu"
+                options={projectOptions}
+                value={projectKey(project)}
+                onChange={(value) => {
+                  if (typeof value === 'string') setProjectId(value);
+                }}
+                testID="social.compose.attach.project"
+              />
+            ) : null}
+            <Row gap="small" align="flex-end">
+              <Stack grow style={{ flexBasis: 0, minWidth: 0 }}>
+                <TextField
+                  label={source === 'path'
+                    ? t('plugins.social.compose.attach.pathField', 'File path in the project')
+                    : t('plugins.social.compose.attach.artifactField', 'Artifact ID')}
+                  value={sourceValue}
+                  onChange={setSourceValue}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  testID="social.compose.attach.value"
+                />
+              </Stack>
+              <Button
+                title={t('plugins.social.compose.attach.add', 'Attach')}
+                variant="secondary"
+                size="small"
+                disabled={busy || preparing || sourceValue.trim() === ''}
+                onPress={attach}
+                testID="social.compose.attach.add"
+              />
+            </Row>
+            {source === 'path' && project ? (
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={t('plugins.social.compose.attach.from', 'Read from {directory} on its Machine.', { directory: project.directory })}
+                testID="social.compose.attach.from"
+              />
+            ) : project ? null : (
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={t(
+                  'plugins.social.compose.attach.noProject',
+                  'Project files can be attached once a post is scheduled from a project. Until then, attach an Artifact.',
+                )}
+                testID="social.compose.attach.noProject"
+              />
+            )}
+          </Stack>
+        ) : null}
+        {media.length > 0 ? null : props.design === 'available' ? (
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={t(
+              'plugins.social.compose.designVisual.description',
+              'Make the image in Happier Design. Send to Social there opens a new post with it attached.',
+            )}
+          />
+        ) : (
+          <Text
+            variant="meta"
+            tone="secondary"
+            testID="social.compose.designMissing"
+            value={t(
+              'plugins.social.compose.designMissing',
+              'Happier Design isn\u2019t installed, so Design visual isn\u2019t available.',
+            )}
+          />
+        )}
+      </Stack>
+      <Stack gap="small">
+        <TextField
+          label={t('plugins.social.compose.campaign', 'Campaign tag')}
+          value={campaign}
+          onChange={setCampaign}
+          autoCapitalize="none"
+          autoCorrect={false}
+          testID="social.compose.campaign"
+        />
+        {tag === '' ? null : props.seo === 'unavailable' ? (
+          <Text
+            variant="meta"
+            tone="secondary"
+            testID="social.compose.keywordsMissing"
+            value={t(
+              'plugins.social.compose.keywords.missing',
+              'Happier SEO isn\u2019t installed, so this draft uses no Keyword Lists.',
+            )}
+          />
+        ) : known && known.keywordListIds.length > 0 ? (
+          <Row gap="xsmall" align="center" testID="social.compose.keywords">
+            <Badge>
+              {t('plugins.social.compose.keywords', '{count} Keyword Lists', {
+                count: known.keywordListIds.length,
+              })}
+            </Badge>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={t(
+                'plugins.social.compose.keywords.description',
+                'Agents drafting for {campaign} use these words.',
+                { campaign: tag },
+              )}
+            />
+          </Row>
+        ) : null}
+      </Stack>
+      <ItemGroup
+        title={t('plugins.social.compose.networks', 'Networks')}
+        description={t(
+          'plugins.social.compose.networks.description',
+          'Each account gets this post in its network\u2019s own form. Press one to preview it.',
+        )}
+        testID="social.compose.networks"
+      >
+        {all.map((target) => {
+          const key = targetKey(target.account);
+          const settlement = settled.get(key);
+          const on =
+            selected.includes(key) && settlement === undefined &&
+            !target.account.reconnectRequired;
+          return (
+            <Item
+              key={key}
+              icon={props.networkMark(target.account.network)}
+              title={accountTitle(target.account)}
+              subtitle={targetLine(t, target, media.length, settlement)}
+              {...((target.state === 'over' || target.requirement !== null) && on
+                ? { tone: 'danger' as const }
+                : settlement === 'unconfirmed' || (target.state === 'near' || target.needsPublicMediaLink) && on
+                  ? { tone: 'warning' as const }
+                  : {})}
+              onPress={() => setPreviewId(key)}
+              accessory={
+                <Toggle
+                  label={t(
+                    'plugins.social.compose.include',
+                    'Include {account}',
+                    { account: accountTitle(target.account) },
+                  )}
+                  value={on}
+                  disabled={busy || settlement !== undefined || target.account.reconnectRequired}
+                  onChange={(value) =>
+                    setSelected((current) =>
+                      value
+                        ? [...current, key]
+                        : current.filter((id) => id !== key),
+                    )
+                  }
+                  testID={`social.compose.include.${target.account.id}`}
+                />
+              }
+              testID={`social.compose.target.${target.account.id}`}
+            />
+          );
+        })}
+      </ItemGroup>
+      {unlinked.length > 0 && cloudAvailable && !homeDelivery &&
+        media.every((attachment) => attachment.artifactId && attachment.artifactRevision) ? (
+        <Row gap="small" align="center" testID="social.compose.homeDelivery">
+          <Stack grow style={{ flexBasis: 0, minWidth: 0 }}>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={t(
+                'plugins.social.compose.homeDelivery.description',
+                'Scheduled from Home, these images get a short-lived public link only while the post goes out.',
+              )}
+            />
+          </Stack>
+          <Button
+            title={t('plugins.social.compose.homeDelivery', 'Schedule from Home')}
+            variant="secondary"
+            size="small"
+            disabled={busy}
+            onPress={() => {
+              setWhen('schedule');
+              setSendFrom('cloud');
+              props.intents.requestCloudCredentials?.();
+            }}
+          />
+        </Row>
+      ) : null}
+      {networks.length > 0 ? (
+        <Stack gap="small" testID="social.compose.overrides">
+          <Heading level={3}>{t('plugins.social.compose.overrides', 'Per-network copy')}</Heading>
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={t(
+              'plugins.social.compose.overrides.description',
+              'Leave a field empty to post the shared text there.',
+            )}
+          />
+          {networks.map((network) => (
+            <Stack key={network} gap="small" testID={`social.compose.override.${network}`}>
+              {nativeProvider(network)?.requiresArticleTitle ? (
+                <TextField
+                  label={t('plugins.social.compose.override.title', 'Article title for {network}', { network: networkName(network) })}
+                  value={overrideDrafts[network]?.title ?? ''}
+                  onChange={(value) => setOverride(network, 'title', value)}
+                  testID={`social.compose.override.${network}.title`}
+                />
+              ) : null}
+              <TextField
+                label={t('plugins.social.compose.override.text', 'Text for {network}', { network: networkName(network) })}
+                value={overrideDrafts[network]?.text ?? ''}
+                onChange={(value) => setOverride(network, 'text', value)}
+                multiline
+                testID={`social.compose.override.${network}.text`}
+              />
+            </Stack>
+          ))}
+        </Stack>
+      ) : null}
+      <Stack gap="small">
+        <Select
+          label={t('plugins.social.compose.when', 'When')}
+          presentation="segmented"
+          options={[
+            {
+              value: 'now',
+              label: t('plugins.social.compose.when.now', 'Post now'),
+            },
+            {
+              value: 'schedule',
+              label: t('plugins.social.compose.when.schedule', 'Schedule'),
+            },
+          ]}
+          value={when}
+          onChange={(value) => {
+            if (value === 'now' || value === 'schedule') setWhen(value);
+          }}
+          testID="social.compose.when"
+        />
+        {when === 'schedule' ? (
+          <LocalDateTimeField
+            value={at}
+            onChange={setAt}
+            nowMs={Date.now()}
+            testIDPrefix="social.compose.scheduledAt"
+            labels={{
+              date: t('plugins.social.edit.date', 'Date'),
+              time: t('plugins.social.edit.clockTime', 'Time'),
+              pastInstant: t(
+                'plugins.social.edit.future',
+                'Choose a future time.',
+              ),
+            }}
+          />
+        ) : null}
+        {when === 'schedule' && props.sites?.length ? (
+          <Select
+            label={t('plugins.social.compose.delivery', 'Scheduled delivery')}
+            presentation="menu"
+            options={[{ value: 'machine', label: t('plugins.social.compose.delivery.machine', 'From a Machine') },
+              { value: 'cloud', label: t('plugins.social.compose.delivery.cloud', 'From Home (Cloud)' ) }]}
+            value={sendFrom}
+            onChange={value => { if (value === 'machine' || value === 'cloud') {
+              setSendFrom(value);
+              if (value === 'cloud') props.intents.requestCloudCredentials?.();
+            } }}
+            testID="social.compose.delivery"
+          />
+        ) : null}
+        {when === 'schedule' && sendFrom === 'cloud' && cloudSite ? (
+          <Stack gap="xsmall" testID="social.compose.cloud">
+            <Select
+              label={t('plugins.social.compose.cloud.site', 'Site')}
+              presentation="menu"
+              options={(props.sites ?? []).map(site => ({ value: site.id, label: site.displayName }))}
+              value={cloudSite.id}
+              onChange={value => { if (typeof value === 'string') setSiteId(value); }}
+              testID="social.compose.cloud.site"
+            />
+            <Toggle
+              label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}
+              value={cloudDisclosureAccepted}
+              onChange={setCloudDisclosureAccepted}
+              testID="social.compose.cloud.disclosure"
+            />
+            {chosen.map(target => {
+              const key = targetKey(target.account);
+              const choices = props.cloudCredentials?.[key] ?? [];
+              return choices.length === 0 ? (
+                <Text key={key} variant="meta" tone="warning"
+                  value={t('plugins.social.compose.cloud.credentialMissing', 'Allow a Home publishing credential in Settings for {account}.',
+                    { account: accountTitle(target.account) })} />
+              ) : (
+                <Select key={key}
+                  label={t('plugins.social.compose.cloud.credential', 'Home credential for {account}',
+                    { account: accountTitle(target.account) })}
+                  presentation="menu"
+                  options={choices.map(choice => ({ value: choice.resourceId,
+                    label: choice.source === 'standalone' ? `${choice.displayName} · standalone Home credential` : choice.displayName }))}
+                  value={selectedCredentials[key] ?? ''}
+                  onChange={value => { if (typeof value === 'string') setSelectedCredentials(current => ({ ...current, [key]: value })); }}
+                  testID={`social.compose.cloud.credential.${key}`}
+                />
+              );
+            })}
+          </Stack>
+        ) : null}
+        {when === 'schedule' && project ? (
+          <Stack gap="xsmall" testID="social.compose.project">
+            <Select
+              label={sendFrom === 'cloud' ? t('plugins.social.compose.project.prepare', 'Prepare from') : t('plugins.social.compose.project', 'Send from')}
+              presentation="menu"
+              options={projectOptions}
+              value={projectKey(project)}
+              onChange={(value) => {
+                if (typeof value === 'string') setProjectId(value);
+              }}
+              testID="social.compose.project.select"
+            />
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={sendFrom === 'cloud'
+                ? t('plugins.social.compose.project.cloudDescription', 'This project prepares the post. Home publishes it at the scheduled time.')
+                : t('plugins.social.compose.project.description', 'That project\u2019s Machine sends the post, so it needs to be online at that time.')}
+            />
+          </Stack>
+        ) : null}
+      </Stack>
+    </Stack>
+  );
+
+  const previewColumn = (
+    <Stack
+      gap="small"
+      grow
+      style={{ flexBasis: 0, minWidth: 0 }}
+      testID="social.compose.preview"
+    >
+      <Heading level={3}>
+        {t('plugins.social.compose.preview', 'Preview')}
+      </Heading>
+      {preview === undefined ? (
+        <Text
+          variant="meta"
+          tone="secondary"
+          value={t(
+            'plugins.social.compose.preview.none',
+            'Choose an account to see its version.',
+          )}
+        />
+      ) : (
+        <>
+          {chosen.length > 1 ? (
+            <Select
+              label={t(
+                'plugins.social.compose.preview.network',
+                'Preview network',
+              )}
+              presentation="menu"
+              options={chosen.map((target) => ({
+                value: targetKey(target.account),
+                label: `${networkName(target.account.network)} · ${accountTitle(target.account)}`,
+              }))}
+              value={targetKey(preview.account)}
+              onChange={(value) => {
+                if (typeof value === 'string') setPreviewId(value);
+              }}
+              testID="social.compose.previewNetwork"
+            />
+          ) : null}
+          <ThreadPreview
+            account={preview.account}
+            parts={[
+              {
+                text:
+                  (overrides[preview.account.network]?.text ?? text) === ''
+                    ? t(
+                        'plugins.social.compose.preview.empty',
+                        'Your post appears here as it will go out.',
+                      )
+                    : overrides[preview.account.network]?.text ?? text,
+                ...(overrides[preview.account.network]?.article ? { article: overrides[preview.account.network]!.article! } : {}),
+                ...(draft.media ? { media: draft.media } : {}),
+              },
+            ]}
+            mark={props.networkMark}
+            narrow={props.narrow}
+          />
+        </>
+      )}
+    </Stack>
+  );
+
+  return (
+    <Stack gap="large" testID="social.compose">
+      <Row gap="small" align="center">
+        <Stack grow>
+          <Heading level={2}>
+            {t('plugins.social.compose.title', 'New post')}
+          </Heading>
+          <Text
+            variant="meta"
+            tone="secondary"
+            value={t(
+              'plugins.social.compose.description',
+              'Write it once. Each network gets its own version, and you see each one before it goes.',
+            )}
+          />
+        </Stack>
+        <Button
+          title={t('plugins.social.compose.close', 'Back to posts')}
+          variant="plain"
+          disabled={busy}
+          onPress={props.intents.close}
+          testID="social.compose.close"
+        />
+      </Row>
+      {props.narrow ? (
+        <>
+          {draftColumn}
+          {previewColumn}
+        </>
+      ) : (
+        <Row gap="xlarge" align="flex-start">
+          {draftColumn}
+          {previewColumn}
+        </Row>
+      )}
+      <Row gap="small" align="center" testID="social.compose.footer">
+        <Stack grow gap="xsmall">
+          {handedOff ? <Text
+            variant="meta"
+            tone="warning"
+            value={t(
+              'plugins.social.compose.handoff',
+              'Opened a Session to finish scheduling. This post is not scheduled until that Session schedules it.',
+            )}
+            testID="social.compose.handoff"
+          /> : null}
+          {hint === null ? null : <Text
+            variant="meta"
+            tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 ? 'warning' : 'secondary'}
+            value={hint}
+            testID="social.compose.hint"
+          />}
+        </Stack>
+        <Button
+          title={primary}
+          disabled={!ready || busy || preparing}
+          onPress={async () => {
+            setBusy(true);
+            try {
+              const submission = await props.intents.submit(draft);
+              const next = new Map([...settled, ...submission.settled]);
+              setSettled(next);
+              setHandedOff(submission.handoff === 'session');
+              if (submission.complete && ![...next.values()].includes('unconfirmed')) props.intents.close();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          testID="social.compose.submit"
+        />
+      </Row>
+    </Stack>
+  );
+}

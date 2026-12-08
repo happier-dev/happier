@@ -2,8 +2,89 @@ import { describe, expect, it } from 'vitest';
 
 import { ConnectedAccountUiProjectionEntryV1Schema, projectConnectedAccountDescriptorV1 } from './connectedAccountUiProjectionV1.js';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from './pluginConnectedAccountAuthenticationV2.js';
+import { resolveConnectedAccountNativeLoginConstraintsV1 } from '../teams/credentials/teamCredentialModelCatalogV1.js';
+import { AgentProviderRequirementsV1Schema } from '../providers/compatibility/v1.js';
 
 describe('ConnectedAccountUiProjectionEntryV1', () => {
+  it('projects native-login constraints from qualified Agent declarations without treating missing Agents as constraints', () => {
+    const service = { pluginId: 'acme.login', localId: 'subscription' };
+    const providerRequirements = AgentProviderRequirementsV1Schema.parse({ acceptsProtocols: ['openai-responses'], required: {},
+      credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] }, authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+      materialization: 'engineConfig', applyPolicy: 'restart_session', supportsFreeformModelIds: false });
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: service.localId, title: 'Acme',
+      authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [] }] } });
+    const projected = projectConnectedAccountDescriptorV1({ descriptor, pluginId: service.pluginId, serviceId: service.localId,
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
+      nativeLoginRequiredBy: resolveConnectedAccountNativeLoginConstraintsV1(service, [{ identity: { pluginId: 'acme.agent', localId: 'native' }, title: 'Acme Native', connectedAccounts: [{ service }] },
+        { identity: { pluginId: 'acme.agent', localId: 'brokerable' }, title: 'Acme Brokerable', providerRequirements, connectedAccounts: [{ service }] },
+        { identity: { pluginId: 'foreign.agent', localId: 'native' }, title: 'Foreign Native',
+          connectedAccounts: [{ service: { ...service, pluginId: 'foreign.login' } }] }]),
+    });
+    expect(ConnectedAccountUiProjectionEntryV1Schema.parse(projected).nativeLoginRequiredBy)
+      .toEqual([{ identity: { pluginId: 'acme.agent', localId: 'native' }, title: 'Acme Native' }]);
+    expect(projectConnectedAccountDescriptorV1({ descriptor, pluginId: service.pluginId, serviceId: service.localId,
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }).nativeLoginRequiredBy)
+      .toBeUndefined();
+  });
+  it('projects a declared account-status consent notice and rejects a credential-bearing learn-more link', () => {
+    const accountStatusConsent = { notice: { key: 'acme.consent', fallback: 'Reads usage from the provider account service.' },
+      learnMoreUrl: 'https://provider.test/faq' };
+    const raw = { id: 'acme', title: 'Acme account', accountStatusConsent,
+      authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [] }] } };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(raw);
+    const projection = projectConnectedAccountDescriptorV1({ descriptor, pluginId: 'acme.account', serviceId: 'acme',
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] });
+    expect(ConnectedAccountUiProjectionEntryV1Schema.parse(projection).accountStatusConsent).toEqual(accountStatusConsent);
+    expect(PluginConnectedAccountDescriptorContributionV2Schema.safeParse({ ...raw,
+      accountStatusConsent: { ...accountStatusConsent, learnMoreUrl: 'https://user:secret@provider.test/faq' } }).success).toBe(false);
+  });
+  it('projects a dynamic service brand and setup presentation without borrowing built-in identity', () => {
+    const ui = { iconResourceId: 'service-mark', shortName: 'Acme', setup: {
+      order: 9, firstRun: true, catalogDescription: { key: 'acme.catalog', fallback: 'Use your Acme subscription' },
+    } };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: 'acme', title: 'Acme account', ui,
+      authentication: { defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [] }] } });
+    const projection = projectConnectedAccountDescriptorV1({ descriptor, pluginId: 'acme.account', serviceId: 'acme',
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] });
+    expect(ConnectedAccountUiProjectionEntryV1Schema.parse(projection).ui).toEqual(ui);
+  });
+  it('projects declaration-owned manual guidance and rejects credential-bearing console links', () => {
+    const setup = { url: 'https://provider.test/keys', checklist: ['Create an API key.', { key: 'provider.copyKey', fallback: 'Copy the key here.' }] };
+    const raw = { id: 'keys', title: 'Provider', authentication: {
+      defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [], setup }],
+    } };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(raw);
+    const projected = projectConnectedAccountDescriptorV1({ descriptor, pluginId: 'acme.provider', serviceId: 'keys',
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] });
+    expect(ConnectedAccountUiProjectionEntryV1Schema.parse(projected).authentication.modes[0]).toMatchObject({ setup });
+    expect(PluginConnectedAccountDescriptorContributionV2Schema.safeParse({ ...raw, ui: { manual: setup } }).success).toBe(false);
+    for (const url of ['http://provider.test/keys', 'https://secret@provider.test/keys']) {
+      expect(PluginConnectedAccountDescriptorContributionV2Schema.safeParse({ ...raw, authentication: {
+        ...raw.authentication, modes: [{ ...raw.authentication.modes[0], setup: { ...setup, url } }],
+      } }).success).toBe(false);
+    }
+  });
+  it('keeps per-feature permissions and Advanced fields of a manual mode through the projection', () => {
+    const permissions = [{ feature: 'Workers', items: ['Workers Scripts: Edit', { key: 'provider.ci', fallback: 'Workers CI: Edit' }] }];
+    const field = { id: 'clientId', title: 'Client ID', schema: { type: 'string' }, presentation: { advanced: true } };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: 'keys', title: 'Provider', authentication: {
+      defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [field],
+        setup: { url: 'https://provider.test/keys', checklist: ['Create a token.'], permissions } }],
+    } });
+    const projected = ConnectedAccountUiProjectionEntryV1Schema.parse(projectConnectedAccountDescriptorV1({ descriptor, pluginId: 'acme.provider', serviceId: 'keys',
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }));
+    expect(projected.authentication.modes[0]).toMatchObject({ setup: { permissions }, fields: [{ presentation: { advanced: true } }] });
+  });
+  it('keeps a browser sign-in mode\u2019s own-client guide through the projection', () => {
+    const setup = { url: 'https://provider.test/clients', checklist: ['Register a client'], permissions: [{ feature: 'Workers', items: ['Scripts: Edit'] }] };
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({ id: 'oauth', title: 'Provider', authentication: {
+      defaultModeId: 'oauth', modes: [{ id: 'oauth', kind: 'oauthAuthorizationCode', callbackUrl: 'https://app.test/callback',
+        pkce: 'required', outcomeReconciliation: 'none', setup }],
+    } });
+    const projected = ConnectedAccountUiProjectionEntryV1Schema.parse(projectConnectedAccountDescriptorV1({ descriptor, pluginId: 'acme.provider', serviceId: 'oauth',
+      provenance: 'external', sourceKind: 'installed', availability: { state: 'available', reason: 'resolved' }, diagnostics: [] }));
+    expect(projected.authentication.modes[0]).toMatchObject({ setup });
+  });
   it('projects optional Cloud machines presentation from an external descriptor without granting availability', () => {
     const raw = { id: 'cloud', title: 'Acme Cloud', ui: { category: 'cloud-machines' }, authentication: {
       defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none', fields: [] }],

@@ -1,30 +1,32 @@
 import * as React from 'react';
 
 import { scmStatusSync } from '@/scm/scmStatusSync';
-import { startRuntimeActiveGatedInterval } from '@/utils/runtime/isRuntimeActive';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 
 /**
- * Screen-scoped SCM auto-refresh: keeps a session's status badge reasonably
- * up-to-date without noisy polling.
- *
- * Each refresh is a round trip to the daemon that makes the *machine* run git,
- * so it runs only while the runtime is active. `startRuntimeActiveGatedInterval`
- * — the same lifecycle owner the shared clocks use — also delivers one catch-up
- * refresh the moment the app returns to the foreground with the cadence overdue,
- * so a returning user never reads a badge that went stale in the background.
+ * Visible demand for the repository's shared external-editor fallback.
+ * The SCM owner combines composer, Git and Review demand into one adaptive poll.
  */
 export function useScmSessionAutoRefresh(params: Readonly<{
     sessionId: string | null | undefined;
     serverId?: string | null;
     intervalMs: number;
+    stepIntervalMs?: number;
+    maxIntervalMs?: number;
+    enabled?: boolean;
 }>): void {
-    const { sessionId, serverId, intervalMs } = params;
+    const { sessionId, serverId, intervalMs, stepIntervalMs, maxIntervalMs, enabled = true } = params;
+    // Presentation only starts and stops the demand: followed by subscription, so a hide or show does
+    // not render the host.
+    const presentation = useLayoutPresentationSignal();
+    // Target hydration can settle after the visible Session mounts, without changing its demand.
+    const targetKey = useWorkspaceScopeForSession(enabled ? sessionId : null, serverId)?.workspaceCacheKey;
 
     React.useEffect(() => {
-        if (!sessionId) return undefined;
-        scmStatusSync.invalidateFromAutoRefresh(sessionId, ...(serverId == null ? [] : [serverId]));
-        return startRuntimeActiveGatedInterval(() => {
-            scmStatusSync.invalidateFromAutoRefresh(sessionId, ...(serverId == null ? [] : [serverId]));
-        }, intervalMs);
-    }, [intervalMs, serverId, sessionId]);
+        if (!sessionId || !enabled) return undefined;
+        return followSignal(presentation, (presented) => presented
+            ? scmStatusSync.retainAutoRefresh({ sessionId, serverId, intervalMs, stepIntervalMs, maxIntervalMs })
+            : undefined);
+    }, [enabled, presentation, intervalMs, stepIntervalMs, maxIntervalMs, serverId, sessionId, targetKey]);
 }

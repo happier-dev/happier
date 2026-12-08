@@ -1,12 +1,8 @@
 import {
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
-  ConversationProviderConnectionReadResultV1Schema,
-  ConversationProviderConnectionStopInputV1Schema,
-  ConversationProviderConnectionStopResultV1Schema,
   ConversationProviderConnectionsSnapshotV1Schema,
   ConversationTransportFactReportResultV1Schema,
   type ConversationProviderConnectionReconciliationSnapshotV1,
-  type ConversationProviderConnectionStopResultV1,
   type ConversationTransportFactReportInputV1,
 } from '@happier-dev/channels-protocol/v1';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
@@ -14,7 +10,6 @@ import { isPluginError, type Disposable, type PluginInvocationContext } from '@h
 import { projectPluginEventSourceConnectionStatusV1, type PluginEventSourceConnectionStatusV1 } from '@happier-dev/plugin-sdk/events';
 
 import {
-  assertDiscordChannelsCoreCaller,
   materializeExactDiscordBotToken,
   readDiscordConnectionConfiguration,
 } from './discordActions.js';
@@ -33,6 +28,7 @@ import {
   DISCORD_GATEWAY_BACKGROUND_SERVICE_ID,
   DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID,
   DISCORD_PLUGIN_ID,
+  createDiscordConnectionKey,
 } from './discordPluginConstants.js';
 import {
   DISCORD_AUTOMATION_MESSAGE_EVENT_ID,
@@ -41,7 +37,6 @@ import {
 
 const CHANNELS_CORE_PLUGIN_ID = 'happier.channels';
 const RECOVERY_INTERVAL_MS = 30_000;
-const STOP_WAIT_MS = 2_000;
 // Discord permits 1,000 Gateway session starts per 24-hour window. A
 // connection reservation permits one Discord application key per Account, so
 // this bounded recheck stays below that budget even if the Portal takes time
@@ -59,15 +54,12 @@ type DiscordGatewaySupervisorClock = Readonly<{
 
 type PendingTransportFact = ConversationTransportFactReportInputV1['fact'];
 
-type WorkerStopIntent = 'reconcile' | 'explicit' | 'generationRetired' | 'authorityUnavailable';
+type WorkerStopIntent = 'reconcile' | 'generationRetired';
 
 /**
- * Why stopping a still-resumable session justifies a continuity-loss fact in
- * authority-loss cases: an authoritative listing/reading failure and generation
- * retirement. Both discard the worker's process-local resume coordinates, so
- * the replacement session can only Identify fresh and may miss everything
- * Discord dispatched in the interval; queueing the existing gap through the
- * pending fact owner is the continuity proof the replacement cannot make.
+ * Generation retirement discards the worker's process-local resume coordinates.
+ * A replacement can only Identify fresh and may miss dispatches in the interval,
+ * so the pending fact owner retains that unproven continuity.
  */
 const UNPROVEN_CONTINUITY_GAP_FACT = Object.freeze({
   kind: 'historyGap',
@@ -86,8 +78,8 @@ type WorkerEntry = {
   worker: DiscordGatewayWorker | null;
   stopIntent: WorkerStopIntent | null;
   replacementSnapshot: ConversationProviderConnectionReconciliationSnapshotV1 | null;
-  explicitStopAuthorityEpoch: number | null;
   completion: Promise<void>;
+  supervisorLogger: BackgroundServiceContext['services']['logger'];
 };
 
 /**
@@ -105,20 +97,18 @@ export type DiscordGatewaySupervisorOptions = Readonly<{
   workerFactory?: DiscordGatewayWorkerFactory;
   clock?: DiscordGatewaySupervisorClock;
   reconciliationIntervalMs?: number;
-  stopWaitMs?: number;
 }>;
 
 export type DiscordGatewaySupervisor = Readonly<{
   run(context: BackgroundServiceContext): Promise<void>;
-  /** Content-free manifest event hint; the current run owns the census read. */
-  invalidateConnections(): void;
+  /** Content-free manifest event hint; the current run owns the read. */
+  invalidateConnections(connectionId?: string): void;
   reconcile(context: BackgroundServiceContext): Promise<void>;
   /** One host target-Action owns each worker attempt's exact Account binding. */
   runWorkerAttempt(
     snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
     context: PluginInvocationContext,
   ): Promise<void>;
-  stop(input: unknown, context: PluginInvocationContext): Promise<ConversationProviderConnectionStopResultV1>;
   dispose(): Promise<void>;
 }>;
 
@@ -159,50 +149,14 @@ function connectionFactKey(snapshot: ConversationProviderConnectionReconciliatio
 function connectionFingerprint(snapshot: ConversationProviderConnectionReconciliationSnapshotV1): string {
   return JSON.stringify({
     connectionId: snapshot.connectionId,
-    authorityEpoch: snapshot.authorityEpoch,
     providerConnectionKey: snapshot.providerConnectionKey,
     providerConfigVersion: snapshot.providerConfigVersion,
-    providerConfig: snapshot.providerConfig,
+    providerConfig: readDiscordConnectionConfiguration(snapshot),
     credentialRef: snapshot.credentialRef,
     enabled: snapshot.enabled,
     deletionState: snapshot.deletionState,
     requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent,
   });
-}
-
-function isJsonRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function sameJsonValue(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left)
-      && Array.isArray(right)
-      && left.length === right.length
-      && left.every((entry, index) => sameJsonValue(entry, right[index]));
-  }
-  if (!isJsonRecord(left) || !isJsonRecord(right)) return false;
-  const leftKeys = Object.keys(left).sort();
-  const rightKeys = Object.keys(right).sort();
-  return leftKeys.length === rightKeys.length
-    && leftKeys.every((key, index) => key === rightKeys[index]
-      && sameJsonValue(left[key], right[key]));
-}
-
-function isExactFrozenOldWorker(input: Readonly<{
-  snapshot: ConversationProviderConnectionReconciliationSnapshotV1;
-  request: ReturnType<typeof ConversationProviderConnectionStopInputV1Schema.parse>;
-}>): boolean {
-  const { snapshot, request } = input;
-  return request.authorityEpoch > 1
-    && snapshot.connectionId === request.connectionId
-    && snapshot.authorityEpoch === request.authorityEpoch - 1
-    && snapshot.providerConnectionKey === request.providerConnectionKey
-    && snapshot.providerConfigVersion === request.providerConfigVersion
-    && sameJsonValue(snapshot.providerConfig, request.providerConfig)
-    && sameJsonValue(snapshot.credentialRef, request.credentialRef);
 }
 
 function isAbort(error: unknown, signal: AbortSignal): boolean {
@@ -289,7 +243,7 @@ async function projectDiscordAutomationSourceConnectionStatus(
   await projectPluginEventSourceConnectionStatusV1({
     eventRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_AUTOMATION_MESSAGE_EVENT_ID },
     sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
-    sourceInstanceIdPrefix: `discord:application:${configuration.applicationId}:channel:`,
+    sourceInstanceIdPrefix: `${createDiscordConnectionKey(configuration.applicationId)}:channel:`,
     scope: { kind: 'socket' },
     status,
   }, context);
@@ -308,44 +262,14 @@ function automationSourceStatusFromWorkerResult(
   return null;
 }
 
-function waitForCompletion(
-  completion: Promise<void>,
-  signal: AbortSignal,
-  clock: DiscordGatewaySupervisorClock,
-  timeoutMs: number,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve(false);
-      return;
-    }
-    let settled = false;
-    const finish = (value: boolean): void => {
-      if (settled) return;
-      settled = true;
-      signal.removeEventListener('abort', onAbort);
-      clock.clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = clock.setTimeout(() => finish(false), timeoutMs);
-    const onAbort = (): void => finish(false);
-    signal.addEventListener('abort', onAbort, { once: true });
-    void completion.then(() => finish(true), () => finish(true));
-  });
-}
-
 export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisorOptions = {}): DiscordGatewaySupervisor {
   const clock = options.clock ?? DEFAULT_CLOCK;
   const workerFactory = options.workerFactory ?? startDiscordGatewayWorker;
   const identifyConcurrency = createDiscordIdentifyConcurrency();
   const resolveRuntimeFacts = options.resolveRuntimeFacts ?? requireDiscordGatewayRuntimeFactsFromCoreSnapshot;
   const reconciliationIntervalMs = options.reconciliationIntervalMs ?? RECOVERY_INTERVAL_MS;
-  const stopWaitMs = options.stopWaitMs ?? STOP_WAIT_MS;
   if (!Number.isSafeInteger(reconciliationIntervalMs) || reconciliationIntervalMs <= 0) {
     throw new Error('Discord Gateway reconciliation interval must be a positive safe integer.');
-  }
-  if (!Number.isSafeInteger(stopWaitMs) || stopWaitMs <= 0) {
-    throw new Error('Discord Gateway stop wait must be a positive safe integer.');
   }
 
   // Gateway reconciliation owns only workers and transport facts. Event
@@ -361,11 +285,10 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   // reason that repair can fix.
   const terminalReasonByFingerprint = new Map<string, DiscordGatewayTerminalReason>();
   const blockedUntilByFingerprint = new Map<string, number>();
-  const reportedNotRunning = new Set<string>();
   let supervisorAbort: AbortController | null = null;
   let runPromise: Promise<void> | null = null;
   let disposed = false;
-  let invalidateSupervisor = (): void => {};
+  let invalidateSupervisor: (connectionId?: string) => void = () => {};
   let recoveryAt: number | undefined;
   let updateRequired = false;
 
@@ -396,9 +319,15 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   };
 
   const stopWorker = (entry: WorkerEntry, intent: WorkerStopIntent): void => {
-    if (entry.stopIntent === null || intent === 'explicit') entry.stopIntent = intent;
+    if (entry.stopIntent === null) entry.stopIntent = intent;
     if (!entry.controller.signal.aborted) entry.controller.abort(new Error(`Discord Gateway worker stopped for ${intent}.`));
     entry.worker?.stop();
+    entry.supervisorLogger.info('[Discord Gateway] Worker stop requested', {
+      phase: 'workerStopRequested', connectionId: entry.snapshot.connectionId,
+      intent: entry.stopIntent, settleOutcome: 'stillPending', workerPresent: entry.worker !== null,
+      oldRequiresFullSharedMessageContent: entry.snapshot.requiresFullSharedMessageContent,
+      requiresFullSharedMessageContent: entry.replacementSnapshot?.requiresFullSharedMessageContent ?? null,
+    });
   };
 
   const stopAllWorkers = (intent: WorkerStopIntent): void => {
@@ -412,12 +341,11 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         ? result.transportFact
         : undefined;
     if (transportFact !== undefined) addFact(entry.snapshot, transportFact);
-    // Authority loss and generation retirement attribute the gap to the old
-    // authority. A material reconciliation replacement instead attributes its
-    // distinct provider-history gap to the successor below. Explicit stops
-    // report their own stopConfirmed custody and never create either gap.
+    // Generation retirement attributes the gap to the old authority.
+    // A material reconciliation replacement instead attributes its
+    // distinct provider-history gap to the successor below.
     if (
-      (entry.stopIntent === 'authorityUnavailable' || entry.stopIntent === 'generationRetired')
+      entry.stopIntent === 'generationRetired'
       && result.kind === 'stopped'
       && result.unprovenContinuity === true
     ) {
@@ -431,18 +359,12 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     ) {
       // The old Gateway cannot prove it resumed through the material
       // configuration change. Attribute the existing provider-history gap to
-      // the successor authority so core blocks that replacement until the
-      // fact has been projected; the retired snapshot is no longer current.
+      // the successor authority so core retains the notice before starting
+      // that replacement; the retired snapshot is no longer current.
       addFact(entry.replacementSnapshot, REPLACEMENT_CONTINUITY_GAP_FACT);
     }
     const providerReadinessFact = providerReadinessFactFromWorkerResult(result);
     if (providerReadinessFact !== undefined) addFact(entry.snapshot, providerReadinessFact);
-    if (entry.stopIntent === 'explicit') {
-      addFact({
-        ...entry.snapshot,
-        authorityEpoch: entry.explicitStopAuthorityEpoch ?? entry.snapshot.authorityEpoch,
-      }, { kind: 'stopConfirmed', reason: 'explicitStop' });
-    }
     // Queue truthful current attention before retaining the no-retry memo. The
     // next reconciliation publishes the fact through core's existing owner,
     // then the unchanged fingerprint remains terminal.
@@ -483,6 +405,10 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     ) return;
     const runtime = resolveRuntimeFacts(snapshot);
     let result: DiscordGatewayWorkerResult = { kind: 'stopped' };
+    context.services.logger.info('[Discord Gateway] Worker attempt', {
+      phase: 'workerAttempt', connectionId: snapshot.connectionId,
+      requiresFullSharedMessageContent: runtime.requiresFullSharedMessageContent,
+    });
     try {
       const configuration = readDiscordConnectionConfiguration(snapshot);
       if ('kind' in configuration) {
@@ -530,7 +456,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       const worker = workerFactory({
         connection: {
           connectionId: snapshot.connectionId,
-          authorityEpoch: snapshot.authorityEpoch,
+          get authorityEpoch() { return entry.snapshot.authorityEpoch; },
           applicationId: configuration.applicationId,
           botUserId: configuration.botUserId,
           token,
@@ -539,14 +465,14 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         },
         api,
         webSockets: context.services.http,
-        admitObservation: async (admission, admissionOptions) => {
+        admitObservation: async (admission, { signal }) => {
           try { await context.services.actions.execute(
             {
               pluginId: CHANNELS_CORE_PLUGIN_ID,
               localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
             },
             admission,
-            admissionOptions,
+            { signal },
           ); } catch (error) {
             stopOnCollectionUpdateRequired(error, context);
             throw error;
@@ -563,12 +489,13 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
           ) return;
           if (status === 'ready') {
             blockedUntilByFingerprint.delete(entry.fingerprint);
-            addFact(snapshot, { kind: 'providerReadiness', status: 'ready' });
+            addFact(entry.snapshot, { kind: 'providerReadiness', status: 'ready' });
           }
-          await projectDiscordAutomationSourceConnectionStatus(snapshot, status, context);
+          await projectDiscordAutomationSourceConnectionStatus(entry.snapshot, status, context);
         },
         signal: context.signal,
         identifyConcurrency,
+        logger: context.services.logger,
       });
       entry.worker = worker;
       result = await worker.result;
@@ -580,6 +507,15 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         };
       }
     } finally {
+      // The host retires the worker Action's logger when stop aborts it. The
+      // still-current supervisor owns the observation of that worker's result.
+      entry.supervisorLogger.info('[Discord Gateway] Worker settled', {
+        phase: 'workerSettled', connectionId: snapshot.connectionId, resultKind: result.kind,
+        settleOutcome: 'settled', intent: entry.stopIntent,
+        ...('reason' in result ? { reason: result.reason } : {}),
+        ...(result.kind === 'notReady' ? { reason: result.failure.reason } : {}),
+        ...(result.kind === 'blocked' ? { retryAtMs: result.retryAtMs } : {}),
+      });
       recordWorkerResult(entry, result);
       const sourceStatus = automationSourceStatusFromWorkerResult(result);
       if (
@@ -604,10 +540,14 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       worker: null,
       stopIntent: null,
       replacementSnapshot: null,
-      explicitStopAuthorityEpoch: null,
       completion: Promise.resolve(),
+      supervisorLogger: context.services.logger,
     };
     workers.set(snapshot.connectionId, entry);
+    context.services.logger.info('[Discord Gateway] Worker starting', {
+      phase: 'workerStart', connectionId: snapshot.connectionId,
+      requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent,
+    });
     entry.completion = (async () => {
       try {
         await context.services.actions.execute(
@@ -620,12 +560,22 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         );
       } catch (error) {
         if (!isAbort(error, controller.signal) && workers.get(snapshot.connectionId) === entry) {
+          context.services.logger.info('[Discord Gateway] Worker admission failed', {
+            phase: 'workerAdmissionFailed', connectionId: snapshot.connectionId,
+            errorCode: isPluginError(error) ? error.code : 'unknown',
+          });
           recordWorkerResult(entry, {
             kind: 'notReady',
             failure: { kind: 'notReady', reason: 'network', diagnostic: 'Discord Gateway worker could not be initialized.' },
           });
         }
       } finally {
+        context.services.logger.info('[Discord Gateway] Worker attempt settled', {
+          phase: 'workerAttemptSettled', connectionId: snapshot.connectionId,
+          settleOutcome: 'settled', intent: entry.stopIntent,
+          oldRequiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent,
+          requiresFullSharedMessageContent: entry.replacementSnapshot?.requiresFullSharedMessageContent ?? null,
+        });
         if (workers.get(snapshot.connectionId) === entry) workers.delete(snapshot.connectionId);
         // A worker that stops unexpectedly is no longer healthy. Reuse the
         // existing recovery interval, without shortening an explicit provider
@@ -640,14 +590,26 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     })();
   };
 
+  const skipWorker = (
+    snapshot: ConversationProviderConnectionReconciliationSnapshotV1,
+    context: BackgroundServiceContext,
+    reason: string,
+    details: Readonly<Record<string, string | number | boolean | null>> = {},
+  ): false => {
+    context.services.logger.info('[Discord Gateway] Worker reconciliation decision', {
+      phase: 'workerDecision', connectionId: snapshot.connectionId, decision: 'skip', reason,
+      requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent, ...details,
+    });
+    return false;
+  };
+
   const reportPendingFacts = async (snapshot: ConversationProviderConnectionReconciliationSnapshotV1, context: BackgroundServiceContext): Promise<boolean> => {
-    if (updateRequired || context.signal.aborted) return false;
+    if (updateRequired || context.signal.aborted) return skipWorker(snapshot, context, updateRequired ? 'collectionUpdateRequired' : 'invocationAborted');
     const key = connectionFactKey(snapshot);
     const facts = pendingFacts.get(key);
     if (!facts || facts.length === 0) return true;
-    let blocksAdmission = false;
     for (const fact of facts) {
-      if (updateRequired || context.signal.aborted) return false;
+      if (updateRequired || context.signal.aborted) return skipWorker(snapshot, context, updateRequired ? 'collectionUpdateRequired' : 'invocationAborted');
       let result: unknown;
       try {
         result = await context.services.actions.execute(
@@ -660,16 +622,18 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         );
       } catch (error) {
         if (!stopOnCollectionUpdateRequired(error, context)) retryReconciliation();
-        return false;
+        return skipWorker(snapshot, context, 'transportFactReportFailed', {
+          factKind: fact.kind, errorCode: isPluginError(error) ? error.code : 'unknown',
+        });
       }
       const parsed = ConversationTransportFactReportResultV1Schema.safeParse(result);
       if (!parsed.success) {
         retryReconciliation();
-        return false;
+        return skipWorker(snapshot, context, 'transportFactReportInvalidResult', { factKind: fact.kind });
       }
       if (parsed.data.kind === 'staleAuthority') {
         pendingFacts.delete(key);
-        return false;
+        return skipWorker(snapshot, context, 'transportFactStaleAuthority', { factKind: fact.kind });
       }
       if (fact.kind === 'historyGap') {
         await projectDiscordAutomationSourceConnectionStatus(
@@ -677,175 +641,136 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
           'historyGap',
           context,
         );
-        // The report mutates Channels' canonical connection admission state.
-        // Do not let this stale pre-report snapshot start a successor worker.
-        // A later reconciliation can start normally only after Channels has
-        // explicitly cleared the gap and returns the connection again.
-        blocksAdmission = true;
       }
     }
     pendingFacts.delete(key);
-    return !blocksAdmission;
+    return true;
   };
 
-  /**
-   * A list is discovery only: before a Gateway worker or a transport fact can
-   * act on a connection, re-read that exact caller-filtered id from Channels'
-   * Account authority. The empty or malformed result is intentionally treated
-   * as no current connection, never as permission to use the list snapshot.
-   * A read failure is reported separately so the supervisor can treat the
-   * stop of a still-resumable worker as an authority loss, not as removal.
-   */
-  const readCurrentConnection = async (
-    listed: ConversationProviderConnectionReconciliationSnapshotV1,
-    context: BackgroundServiceContext,
-  ): Promise<
-    | Readonly<{ kind: 'snapshot'; snapshot: ConversationProviderConnectionReconciliationSnapshotV1 }>
-    | Readonly<{ kind: 'readFailed' }>
-  > => {
-    let result: unknown;
-    try {
-      result = await context.services.actions.execute(
-        {
-          pluginId: CHANNELS_CORE_PLUGIN_ID,
-          localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
-        },
-        { connectionId: listed.connectionId },
-        { signal: context.signal },
-      );
-    } catch (error) {
-      stopOnCollectionUpdateRequired(error, context);
-      return { kind: 'readFailed' };
-    }
-    const parsed = ConversationProviderConnectionReadResultV1Schema.safeParse(result);
-    if (!parsed.success) return { kind: 'readFailed' };
-    const entries = Object.entries(parsed.data);
-    if (entries.length !== 1) return { kind: 'readFailed' };
-    const [connectionId, snapshot] = entries[0]!;
-    return connectionId === listed.connectionId && snapshot.connectionId === listed.connectionId
-      ? { kind: 'snapshot', snapshot }
-      : { kind: 'readFailed' };
-  };
-
-  /**
-   * Stops the exact workers whose reconciliation authority could not be
-   * established and waits for their outcomes, so their continuity facts are
-   * queued before the next reconciliation can publish or restart admission.
-   */
-  const stopWorkersForAuthorityLoss = async (entries: readonly WorkerEntry[]): Promise<void> => {
-    for (const entry of entries) stopWorker(entry, 'authorityUnavailable');
-    await Promise.allSettled(entries.map((entry) => entry.completion));
-  };
-
-  const reconcile = async (context: BackgroundServiceContext): Promise<void> => {
-    if (updateRequired) return;
-    recoveryAt = undefined;
+  const reconcile = async (context: BackgroundServiceContext, connectionId?: string): Promise<void> => {
+    if (updateRequired || context.signal.aborted) return;
+    if (connectionId === undefined) recoveryAt = undefined;
     let source: unknown;
     try {
       source = await context.services.actions.execute(
         {
           pluginId: CHANNELS_CORE_PLUGIN_ID,
-          localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList,
+          localId: connectionId === undefined
+            ? CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList : CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
         },
-        {},
+        connectionId === undefined ? {} : { connectionId },
         { signal: context.signal },
       );
     } catch (error) {
       if (stopOnCollectionUpdateRequired(error, context)) return;
-      await stopWorkersForAuthorityLoss([...workers.values()]);
+      context.services.logger.info('[Discord Gateway] Connection discovery failed', {
+        phase: 'reconciliationFailed', errorCode: isPluginError(error) ? error.code : 'unknown',
+      });
       retryReconciliation();
       return;
     }
     const parsed = ConversationProviderConnectionsSnapshotV1Schema.safeParse(source);
     if (!parsed.success) {
-      await stopWorkersForAuthorityLoss([...workers.values()]);
       retryReconciliation();
       return;
     }
+    context.services.logger.info('[Discord Gateway] Connections reconciled', {
+      phase: 'reconciliation', connectionCount: Object.keys(parsed.data).length,
+    });
 
-    const snapshots: ConversationProviderConnectionReconciliationSnapshotV1[] = [];
-    const authorityLossFactKeys = new Set<string>();
-    for (const listed of Object.values(parsed.data)) {
-      const read = await readCurrentConnection(listed, context);
-      if (updateRequired || context.signal.aborted) return;
-      if (read.kind === 'readFailed') {
-        retryReconciliation();
-        // The list proves the connection exists; only its authoritative read
-        // failed. Stopping its worker is an authority loss, not a removal.
-        const entry = workers.get(listed.connectionId);
-        if (entry !== undefined) {
-          authorityLossFactKeys.add(connectionFactKey(entry.snapshot));
-          await stopWorkersForAuthorityLoss([entry]);
-        }
-        continue;
-      }
-      snapshots.push(read.snapshot);
+    if (updateRequired || context.signal.aborted) return;
+    // The caller-scoped list is the authoritative census. Each snapshot already
+    // includes current authority and demand; the next push reconciles changes.
+    const snapshots = Object.values(parsed.data);
+    const currentIds = new Set<string>();
+    for (const snapshot of snapshots) {
+      context.services.logger.info('[Discord Gateway] Current connection', {
+        phase: 'connectionSnapshot', connectionId: snapshot.connectionId,
+        enabled: snapshot.enabled, deletionState: snapshot.deletionState,
+        requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent,
+      });
     }
     const retainedFingerprints = new Set(snapshots.map(connectionFingerprint));
     for (const entry of workers.values()) retainedFingerprints.add(entry.fingerprint);
+    const includesFingerprint = (fingerprint: string) => connectionId === undefined
+      || (JSON.parse(fingerprint) as { connectionId: string }).connectionId === connectionId;
     for (const fingerprint of terminalReasonByFingerprint.keys()) {
-      if (!retainedFingerprints.has(fingerprint)) terminalReasonByFingerprint.delete(fingerprint);
+      if (!retainedFingerprints.has(fingerprint) && includesFingerprint(fingerprint)) terminalReasonByFingerprint.delete(fingerprint);
     }
     for (const fingerprint of blockedUntilByFingerprint.keys()) {
-      if (!retainedFingerprints.has(fingerprint)) blockedUntilByFingerprint.delete(fingerprint);
+      if (!retainedFingerprints.has(fingerprint) && includesFingerprint(fingerprint)) blockedUntilByFingerprint.delete(fingerprint);
     }
     const retainedFactKeys = new Set(snapshots.map(connectionFactKey));
     for (const entry of workers.values()) retainedFactKeys.add(connectionFactKey(entry.snapshot));
-    for (const factKey of authorityLossFactKeys) retainedFactKeys.add(factKey);
-    for (const factKey of reportedNotRunning) {
-      if (!retainedFactKeys.has(factKey)) reportedNotRunning.delete(factKey);
-    }
     // A queued fact is only ever published against a reconciled connection and
     // authority epoch. Once that pair leaves reconciliation nothing can select
     // it again, so retaining the payload for the rest of the daemon generation
     // only accumulates unreachable evidence under connection churn.
     for (const factKey of pendingFacts.keys()) {
-      if (!retainedFactKeys.has(factKey)) pendingFacts.delete(factKey);
+      if (retainedFactKeys.has(factKey)) continue;
+      const [id]: readonly [string, number] = JSON.parse(factKey);
+      if (connectionId === undefined || connectionId === id) pendingFacts.delete(factKey);
     }
 
-    const currentIds = new Set<string>();
     for (const snapshot of snapshots) {
       currentIds.add(snapshot.connectionId);
-      const factKey = connectionFactKey(snapshot);
       const fingerprint = connectionFingerprint(snapshot);
       const existing = workers.get(snapshot.connectionId);
+      const comparison = {
+        connectionId: snapshot.connectionId,
+        fingerprintMatches: existing === undefined ? null : existing.fingerprint === fingerprint,
+        oldRequiresFullSharedMessageContent: existing?.snapshot.requiresFullSharedMessageContent ?? null,
+        requiresFullSharedMessageContent: snapshot.requiresFullSharedMessageContent,
+      };
+      context.services.logger.info('[Discord Gateway] Worker fingerprint compared', {
+        phase: 'workerComparison', ...comparison,
+      });
       if (existing && existing.fingerprint !== fingerprint) {
         // Discord Resume cannot change Identify intents. Wait for the worker
         // owning the old strict demand to finish, then the next authoritative
         // reconciliation starts a fresh IDENTIFY under the new demand.
+        context.services.logger.info('[Discord Gateway] Worker reconciliation decision', {
+          phase: 'workerDecision', ...comparison, decision: 'stop-and-replace',
+        });
         existing.replacementSnapshot = snapshot;
         stopWorker(existing, 'reconcile');
         continue;
       }
+      if (existing) existing.snapshot = snapshot;
 
-      if (snapshot.deletionState === 'pendingStopReconciliation') {
-        const hasPendingStopConfirmation = (pendingFacts.get(factKey) ?? []).some(
-          (fact) => fact.kind === 'stopConfirmed',
-        );
-        if (!workers.has(snapshot.connectionId) && !reportedNotRunning.has(factKey) && !hasPendingStopConfirmation) {
-          addFact(snapshot, { kind: 'stopConfirmed', reason: 'notRunningOnReconcile' });
-          reportedNotRunning.add(factKey);
-        }
-        await reportPendingFacts(snapshot, context);
+      if (!isEligibleSocketConnection(snapshot)) {
+        skipWorker(snapshot, context, 'connectionIneligible', { enabled: snapshot.enabled, deletionState: snapshot.deletionState });
         continue;
       }
-      if (!isEligibleSocketConnection(snapshot)) continue;
       if (!await reportPendingFacts(snapshot, context)) {
-        const active = workers.get(snapshot.connectionId);
-        if (active) stopWorker(active, 'reconcile');
         continue;
       }
-      if (workers.get(snapshot.connectionId)?.fingerprint === fingerprint) continue;
-      if (terminalReasonByFingerprint.has(fingerprint)) continue;
+      if (workers.get(snapshot.connectionId)?.fingerprint === fingerprint) {
+        context.services.logger.info('[Discord Gateway] Worker reconciliation decision', {
+          phase: 'workerDecision', ...comparison, decision: 'keep',
+        });
+        continue;
+      }
+      const terminalReason = terminalReasonByFingerprint.get(fingerprint);
+      if (terminalReason !== undefined) {
+        skipWorker(snapshot, context, 'terminalFailure', { terminalReason });
+        continue;
+      }
       const blockedUntil = blockedUntilByFingerprint.get(fingerprint);
-      if (blockedUntil !== undefined && clock.now() < blockedUntil) continue;
+      if (blockedUntil !== undefined && clock.now() < blockedUntil) {
+        skipWorker(snapshot, context, 'providerRetryDeadline', { retryAtMs: blockedUntil });
+        continue;
+      }
       blockedUntilByFingerprint.delete(fingerprint);
       const runtime = resolveRuntimeFacts(snapshot);
+      context.services.logger.info('[Discord Gateway] Worker reconciliation decision', {
+        phase: 'workerDecision', ...comparison, decision: 'start',
+      });
       startWorker(snapshot, runtime, context);
     }
 
-    for (const [connectionId, entry] of workers) {
-      if (!currentIds.has(connectionId)) stopWorker(entry, 'reconcile');
+    for (const [id, entry] of workers) {
+      if ((connectionId === undefined || connectionId === id) && !currentIds.has(id)) stopWorker(entry, 'reconcile');
     }
   };
 
@@ -858,14 +783,18 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     const abortFromContext = (): void => controller.abort(context.signal.reason);
     if (context.signal.aborted) abortFromContext();
     else context.signal.addEventListener('abort', abortFromContext, { once: true });
-    let invalidated = true;
+    let discoverAll = true;
+    const changedConnections = new Set<string>();
+    const invalidated = () => discoverAll || changedConnections.size > 0;
     let resumeWait: (() => void) | undefined;
-    const wake = (): void => {
-      invalidated = true;
+    const wake = (connectionId?: string): void => {
+      if (connectionId === undefined) discoverAll = true;
+      else changedConnections.add(connectionId);
       resumeWait?.();
     };
+    const wakeOnAbort = () => wake();
     invalidateSupervisor = wake;
-    controller.signal.addEventListener('abort', wake, { once: true });
+    controller.signal.addEventListener('abort', wakeOnAbort, { once: true });
     // The manifest handler forwards content-free hints to this run's wake.
     // Initial admission reads unconditionally, and invalidations during a read
     // remain set until the next census, including at the read-to-wait boundary.
@@ -875,7 +804,8 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     // Gateway authentication failure is worth another attempt.
     const credentialResync: Disposable = context.services.connectedAccounts.watch(
       DISCORD_BOT_CREDENTIAL_PURPOSE,
-      () => {
+      event => {
+        if (!event.authorityChanged) return;
         for (const [fingerprint, reason] of terminalReasonByFingerprint) {
           if (reason === 'authenticationFailed') terminalReasonByFingerprint.delete(fingerprint);
         }
@@ -885,17 +815,20 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     runPromise = (async () => {
       try {
         while (!controller.signal.aborted) {
-          invalidated = false;
-          await reconcile({ ...context, signal: controller.signal });
+          const selected = discoverAll || changedConnections.size === 0 ? [undefined] : [...changedConnections];
+          discoverAll = false;
+          changedConnections.clear();
+          const current = { ...context, signal: controller.signal };
+          for (const connectionId of selected) await reconcile(current, connectionId);
           if (controller.signal.aborted) break;
-          if (invalidated) continue;
+          if (invalidated()) continue;
           const deadlines = [...blockedUntilByFingerprint.values()].filter(at => at > clock.now());
           if (recoveryAt !== undefined) deadlines.push(recoveryAt);
           const deadline = deadlines.length === 0 ? undefined : Math.min(...deadlines);
           const waitController = new AbortController();
           try {
             const changed = new Promise<void>(resolve => { resumeWait = resolve; });
-            if (invalidated || controller.signal.aborted) resumeWait?.();
+            if (invalidated() || controller.signal.aborted) resumeWait?.();
             if (deadline === undefined) await changed;
             else await Promise.race([
               changed,
@@ -910,7 +843,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
         }
       } finally {
         invalidateSupervisor = () => {};
-        controller.signal.removeEventListener('abort', wake);
+        controller.signal.removeEventListener('abort', wakeOnAbort);
         await credentialResync.dispose();
         context.signal.removeEventListener('abort', abortFromContext);
         stopAllWorkers('generationRetired');
@@ -926,26 +859,6 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
     }
   };
 
-  const stop = async (input: unknown, context: PluginInvocationContext): Promise<ConversationProviderConnectionStopResultV1> => {
-    assertDiscordChannelsCoreCaller(context);
-    const request = ConversationProviderConnectionStopInputV1Schema.parse(input);
-    const entry = workers.get(request.connectionId);
-    if (!entry) {
-      return ConversationProviderConnectionStopResultV1Schema.parse({ kind: 'notRunning' });
-    }
-    if (!isExactFrozenOldWorker({ snapshot: entry.snapshot, request })) {
-      return ConversationProviderConnectionStopResultV1Schema.parse({
-        kind: 'notReady',
-        reason: 'invalidConfiguration',
-        diagnostic: 'Discord Gateway worker does not match the frozen old connection stop request.',
-      });
-    }
-    entry.explicitStopAuthorityEpoch = request.authorityEpoch;
-    stopWorker(entry, 'explicit');
-    const stopped = await waitForCompletion(entry.completion, context.signal, clock, stopWaitMs);
-    return ConversationProviderConnectionStopResultV1Schema.parse({ kind: stopped ? 'stopped' : 'pending' });
-  };
-
   const dispose = async (): Promise<void> => {
     if (disposed) return;
     disposed = true;
@@ -956,7 +869,7 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
   };
 
   return Object.freeze({
-    run, reconcile, runWorkerAttempt, stop, dispose,
-    invalidateConnections() { invalidateSupervisor(); },
+    run, reconcile, runWorkerAttempt, dispose,
+    invalidateConnections(connectionId) { invalidateSupervisor(connectionId); },
   });
 }

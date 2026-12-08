@@ -38,6 +38,7 @@ else if (process.argv.includes('tauri:prepare:build')) {
       '--tauri-target', triple, '--ui-dir', uiDir, '--no-bundle'], {
       cwd: root,
       env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+        npm_execpath: path.join(binDir, 'pnpm'),
         TAURI_ENV_TARGET_TRIPLE: 'aarch64-apple-darwin', TARGET: 'aarch64-apple-darwin',
         HAPPIER_TAURI_LINUX_HSETUP_LDD_PREFLIGHT: '0', RUNNER_TEMP: root,
         SIDECAR_RESOLVER: new URL('../../../apps/ui/scripts/prepareTauriSidecar.mjs', import.meta.url).href,

@@ -63,7 +63,7 @@ async function openCodexExecutionRun(
   if (readCodexBackendMode(request) === 'acp') {
     return await context.protocols.acp.openExecutionRunV1(
       request,
-      buildCodexNativeAcpRuntimeOptions(request),
+      buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
     );
   }
   return await createExecutionRunHostBackendFromConversationRuntime({
@@ -92,7 +92,7 @@ async function openCodexExecutionRunConversation(
         message: 'This host does not support retained detached ACP conversations.' });
     }
     return await context.protocols.acp.openExecutionRunConversationV1(
-      request, buildCodexNativeAcpRuntimeOptions(request),
+      request, buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
     );
   }
   return await openCodexNativeAppServerExecutionRunConversation(request, context);
@@ -108,7 +108,11 @@ async function openCodexSession(
   goalProjection: CodexGoalProjection,
   bindSessionCatalog: CodexSessionCatalogBinder,
 ): Promise<AgentSessionRuntime> {
-  const backendMode = readCodexBackendMode(request);
+  const selectedBackendMode = readCodexBackendMode(request);
+  // Fresh host-function Sessions require the native implementation. Retained
+  // Sessions keep their captured backend identity when resuming or forking.
+  const backendMode = request.kind === 'create' && request.functionTools?.length
+    ? 'appServer' : selectedBackendMode;
   if (backendMode === 'acp') {
     if (requestHasStartupInstructions(request)) {
       throw new PluginError({
@@ -124,7 +128,7 @@ async function openCodexSession(
   const session = backendMode === 'acp'
     ? await context.protocols.acp.open(
         request,
-        buildCodexNativeAcpRuntimeOptions(request),
+        buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
       )
     : await openCodexNativeAppServerSession(request, context, goalProjection, bindSessionCatalog);
   return {
@@ -153,7 +157,7 @@ async function openCodexSession(
   };
 }
 
-export const createCodexAgentRuntime: AgentRuntimeFactory = () => {
+export const createCodexAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => {
   const goalProjection = createCodexGoalProjection();
   const { bindSessionCatalog, ...controls } = createCodexNativeSessionControls(goalProjection);
   return {
@@ -186,4 +190,4 @@ export const createCodexAgentRuntime: AgentRuntimeFactory = () => {
       handoff: codexHandoffSurface,
     },
   } satisfies AgentRuntime;
-};
+}) satisfies AgentRuntimeFactory;

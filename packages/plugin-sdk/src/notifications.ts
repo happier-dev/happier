@@ -11,6 +11,7 @@ export type {
     PluginNotificationSender as NotificationSender,
 } from './activation.js';
 export type {
+    PluginNotificationAttachment as NotificationAttachment,
     PluginNotificationBatchResult as NotificationBatchResult,
     PluginNotificationCategorySummary as NotificationCategorySummary,
     PluginNotificationChannelSummary as NotificationChannelSummary,

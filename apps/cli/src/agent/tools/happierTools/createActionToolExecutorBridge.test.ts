@@ -1,3 +1,5 @@
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 const { activeRuntimeRegistryState } = vi.hoisted(() => ({
   activeRuntimeRegistryState: {
     registry: null as import('@/plugins/projection/registry/types').ResolvedContributionRegistry | null,
@@ -40,10 +42,154 @@ import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCata
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
+import { createHappierToolInventory } from './listBuiltInHappierTools';
+import { prepareHappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { SessionMessageReplyMutationResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 
 describe('createActionToolExecutorBridge', () => {
+  it('leaves the Voice coding target for the App on both MCP Action routes', async () => {
+    // Boundary stand-in for the separate App process receiving the reverse Action.
+    const execute = vi.fn(async (_actionId: string, _input: unknown) => ({ ok: true as const, result: { status: 'accepted' } }));
+    const bridge = createActionToolExecutorBridge({ surface: 'voice', executor: { execute } });
+    const input = { message: 'Continue here' };
+    for (const [tool, args] of [
+      ['session_message_send', input],
+      ['action_execute', { actionId: 'session.message.send', input }],
+      ['session_message_send', { ...input, sessionId: 'other-child' }],
+    ] as const) {
+      expect((await bridge.executeActionByToolName(tool, args, 'voice-carrier')).ok).toBe(true);
+    }
+    expect(execute.mock.calls.map(call => call[1])).toEqual([input, input, { ...input, sessionId: 'other-child' }]);
+  });
+
+  it('advertises the Voice authoring schema through the shared MCP spawn tool', () => {
+    const inventory = prepareHappierMcpToolInventory({ inventory: createHappierToolInventory({
+      surface: 'voice', isActionEnabled: () => true,
+    }), sessionId: 'voice-carrier' });
+    const spawn = inventory.registrations.find(registration => registration.actionId === 'session.spawn_new');
+    if (!spawn) throw new Error('Missing Voice Session creation tool');
+    const schema = zodSchemaToJsonSchemaObject(spawn.meta.inputSchema, { target: 'draft-7' });
+    expect(schema.properties).not.toHaveProperty('newSession');
+    expect(schema.required).not.toContain('agentTarget');
+  });
+
+  it('keeps the visible unavailable-check notice beside the native Action result', async () => {
+    const port = createActionAutomationPortV1({ accountId: 'actor',
+      // Home index HTTP and Session RPC are system boundaries; admission and execution stay real.
+      seed: async () => { throw Object.assign(new Error('private network details'), { code: 'seed_unavailable' }); },
+      settle: async () => { throw new Error('Unavailable selection cannot settle'); } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), actionAutomations: port,
+      sessionTurnCancel: async () => ({ requested: true }) });
+    const bridge = createActionToolExecutorBridge({ surface: 'cli', executor: {
+      execute: (id, input, context) => executor.execute(id, input, { ...context, authority: 'present_user',
+        bypassApprovals: true, serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'actor',
+        actionCaller: { kind: 'host' } }),
+    } });
+    try {
+      const result = await bridge.executeActionByToolName('action_execute', {
+        actionId: 'session.turn.cancel', input: { sessionId: 'session' },
+      }, 'session');
+      expect(result).toMatchObject({ ok: true, result: { requested: true },
+        automationNotices: [{ code: 'action_automations_not_checked', reason: 'seed_unavailable' }] });
+      expect(JSON.stringify(result)).not.toContain('private network details');
+    } finally { port.dispose(); }
+  });
+
+  it.each(['agent', 'mcp'] as const)('keeps native Realtime %s decisions person-only despite a waiver and cancels ordinary local Actions at End', async surface => {
+    const lifetime = new AbortController();
+    const tool = new AbortController();
+    const transportSignals: AbortSignal[] = [];
+    let permissionDecisions = 0;
+    const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: 'speech-turn', inputId: 'person-start',
+      nativeRealtimeAdmission: { admissionId: 'person-start', occurrenceId: 'provider-occurrence', attemptId: 'live-attempt' },
+      userMessageSeq: null, userMessageSeqs: [], agentStartCaller: { kind: 'session', sessionId: 'voice-session', starterDepth: 0, turnDepth: 0 } });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      // Session RPC is the system boundary; the canonical decision guard remains real.
+      sessionPermissionRespond: async () => { permissionDecisions += 1; return { ok: true }; },
+      sessionList: async request => {
+        if (request.signal) transportSignals.push(request.signal);
+        return markSessionListQueryResultV1({ sessions: [], nextCursor: null, hasNext: false,
+          attentionNextCursor: null, attentionHasNext: false });
+      },
+    });
+    const bridge = createActionToolExecutorBridge({ surface,
+      resolveSessionListAccess: () => 'current_session',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'session.permission.respond': [surface] } }),
+      resolveActiveTurnPermissionWitness: () => ({ ...witness, signal: lifetime.signal }),
+      executor: { execute: (id, input, context) => executor.execute(id, input, { ...context,
+        serverId: 'home', runtimeAccountId: 'account', actionCaller: witness.agentStartCaller }) },
+    });
+    expect(await bridge.executeActionByToolName('action_execute', { actionId: 'session.permission.respond', input: {
+      sessionId: 'voice-session', requestId: 'approval', decision: 'allow',
+    } }, 'voice-session')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(permissionDecisions).toBe(0);
+    const listed = await bridge.executeActionByToolName('action_execute', { actionId: 'session.list', input: {} }, 'voice-session',
+      { signal: tool.signal });
+    expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
+    expect(transportSignals).toHaveLength(1);
+    expect(transportSignals[0]?.aborted).toBe(false);
+    tool.abort();
+    expect(transportSignals[0]?.aborted).toBe(true);
+    expect(await bridge.executeActionByToolName('action_execute', { actionId: 'session.list', input: {} }, 'voice-session'))
+      .toMatchObject({ ok: true });
+    expect(transportSignals[1]?.aborted).toBe(false);
+    lifetime.abort();
+    expect(transportSignals[1]?.aborted).toBe(true);
+    expect(await bridge.executeActionByToolName('action_execute', { actionId: 'session.list', input: {} }, 'voice-session'))
+      .toMatchObject({ ok: false, errorCode: 'cancelled' });
+    expect(transportSignals).toHaveLength(2);
+  });
+
+  it.each(['agent', 'mcp'] as const)('passes only the trusted exact Discussion original through the %s bridge', async surface => {
+    const discussionId = '41414141-4141-4141-8141-414141414165';
+    const sessionId = 'participant-session';
+    const addressing = { discussionId, messageId: '41414141-4141-4141-8141-414141414166',
+      throughSeq: 7, participantSessionId: sessionId };
+    const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: 'turn-active', inputId: 'accepted-input',
+      userMessageSeq: 3, userMessageSeqs: [3], discussionAddressing: addressing });
+    const replies: unknown[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      // The original-reply transport is the boundary; bridge/source admission remain real.
+      sessionMessageReply: async request => {
+        replies.push(request);
+        return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: true,
+          progress: { v: 1, mode: 'return', discussion: addressing, acceptedTurnId: witness.turnId,
+            outcome: request.reply, disposition: 'released' } });
+      },
+    });
+    let activeWitness: unknown = witness;
+    const bridge = createActionToolExecutorBridge({ surface, resolveActiveTurnPermissionWitness: () => activeWitness,
+      executor: { execute: (id, input, context) => executor.execute(id, input, { ...context,
+        serverId: 'home', runtimeAccountId: 'account', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }) },
+    });
+    const pass = (input: unknown, sourceSessionId = sessionId) => bridge.executeActionByToolName('action_execute',
+      { actionId: 'discussion.pass', input }, sourceSessionId);
+    expect(await pass({ discussionId })).toMatchObject({ ok: true });
+    expect(replies).toEqual([expect.objectContaining({ sessionId, requestLocalId: 'accepted-input', reply: { kind: 'pass' },
+      context: expect.objectContaining({ sessionInputSource: {
+        sourceSessionId: sessionId, sourceTurnId: 'turn-active', sourceInputId: 'accepted-input',
+        via: 'action', discussionAddressing: addressing,
+      } }),
+    })]);
+    replies.length = 0;
+    expect(await pass({ discussionId: '41414141-4141-4141-8141-414141414167' }))
+      .toMatchObject({ ok: false, errorCode: 'session_reply_source_unavailable' });
+    expect(await pass({ discussionId }, 'another-session'))
+      .toMatchObject({ ok: false, errorCode: 'session_reply_source_unavailable' });
+    // Authored Action operands cannot replace absent trusted addressing.
+    activeWitness = { ...witness, discussionAddressing: undefined };
+    expect(await pass({ discussionId, discussionAddressing: addressing }))
+      .toMatchObject({ ok: false });
+    expect(await pass({ discussionId })).toMatchObject({ ok: false, errorCode: 'session_reply_source_unavailable' });
+    expect(replies).toEqual([]);
+  });
+
   it('dispatches session code Actions with the host Machine and root, while preserving explicit targets and approval', async () => {
     const queries: unknown[] = [];
     const approvals: unknown[] = [];
@@ -180,9 +326,10 @@ describe('createActionToolExecutorBridge', () => {
       attentionNextCursor: null, attentionHasNext: false,
     }));
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
       sessionList,
-      isActionApprovalRequired: () => false,
+
     });
     let enabled = true;
     const bridge = createActionToolExecutorBridge({
@@ -213,9 +360,10 @@ describe('createActionToolExecutorBridge', () => {
       attentionNextCursor: null, attentionHasNext: false,
     }));
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
       sessionList,
-      isActionApprovalRequired: () => false,
+
     });
     const bridge = createActionToolExecutorBridge({ surface: 'agent', executor });
     const result = await bridge.executeActionByToolName('action_execute', { actionId: 'session.list', input: {} }, 'lead');
@@ -237,9 +385,10 @@ describe('createActionToolExecutorBridge', () => {
       attentionNextCursor: null, attentionHasNext: false,
     }));
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.list": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
       sessionList,
-      isActionApprovalRequired: () => false,
+
     });
     const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const;
     const bridge = createActionToolExecutorBridge({
@@ -278,9 +427,10 @@ describe('createActionToolExecutorBridge', () => {
       };
     });
     const executor = createActionExecutor({
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.board.get": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
       ...createCliActionDeps({ token: 'test-token', sessionId: 'session-1', mode: 'plain', ctx: null }),
       sessionBoardAction,
-      isActionApprovalRequired: () => false,
+
     });
     const bridge = createActionToolExecutorBridge({
       surface: 'agent',
@@ -879,7 +1029,8 @@ describe('createActionToolExecutorBridge', () => {
   it('applies the same declared contextual defaults to trusted plugin actions', async () => {
     const calls: unknown[] = [];
     const pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[] = [{
-      toolId: 'acme.memory/search-tool',
+      toolId: 'acme.memory/search',
+      toolExposure: { agent: 'direct' },
       actionId: 'acme.memory/actions/search',
       name: 'acme_memory_search',
       title: 'Search Acme memory',
@@ -984,7 +1135,7 @@ describe('createActionToolExecutorBridge', () => {
     });
   });
 
-  it('normalizes execution.run.wait success payloads instead of returning undefined tool content', async () => {
+  it('preserves execution.run.wait success payloads for the declared output schema', async () => {
     const bridge = createActionToolExecutorBridge({
       surface: 'mcp',
       executor: {
@@ -1016,6 +1167,7 @@ describe('createActionToolExecutorBridge', () => {
     expect(res).toEqual({
       ok: true,
       result: {
+        ok: true,
         status: 'failed',
         result: {
           run: {
@@ -1058,6 +1210,7 @@ describe('createActionToolExecutorBridge', () => {
     expect(res).toEqual({
       ok: true,
       result: {
+        ok: true,
         status: 'running',
         disposition: 'observation_timeout',
         runId: 'run-1',
@@ -1084,6 +1237,18 @@ describe('createActionToolExecutorBridge', () => {
             locator: '/plugins/acme/review',
             trustPolicy: 'local_trusted',
             installPolicy: 'link',
+          },
+          admittedTarget: {
+            declaration: {
+              id: 'review-start', title: 'Acme Review Start',
+              description: 'Start a plugin-defined review workflow',
+              scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'],
+              dangerLevel: 'safe', execution: { target: 'daemon' },
+              inputSchema: { type: 'object', properties: {}, additionalProperties: true },
+              tool: { name: 'acme_review_start' },
+              toolExposure: { cli: 'direct' },
+            },
+            hostAccessRequests: [], historyGapSources: [], surfaces: ['agent', 'mcp', 'cli'],
           },
           definition: {
             kindVersion: 1,
@@ -1112,44 +1277,8 @@ describe('createActionToolExecutorBridge', () => {
               properties: {},
               additionalProperties: true,
             },
-            execution: {
-              routing: 'plugin',
-              handler: {
-                target: 'plugin',
-                exportName: 'startReview',
-              },
-            },
-          },
-        },
-      ],
-      tools: [
-        {
-          provenance: 'external',
-          source: { kind: 'path' },
-          pluginId: 'acme.review.plugin',
-          manifestPath: '/plugins/acme/review/.happier-plugin/plugin.json',
-          daemonEntryPath: '/plugins/acme/review/daemon.mjs',
-          sourceSpec: {
-            kind: 'path',
-            locator: '/plugins/acme/review',
-            trustPolicy: 'local_trusted',
-            installPolicy: 'link',
-          },
-          definition: {
-            kindVersion: 1,
-            id: 'review-tool',
-            name: 'acme_review_start',
-            title: 'Acme Review Start',
-            description: 'Start a plugin-defined review workflow',
-            safety: 'safe',
-            surfaces: ['cli'],
-            inputSchema: {
-              type: 'object',
-              properties: {},
-              additionalProperties: true,
-            },
-            action: 'review-start',
-            actionId: 'acme.review.plugin/review-start',
+            scopes: ['global'],
+            execution: { target: 'daemon' },
           },
         },
       ],
@@ -1187,7 +1316,8 @@ describe('createActionToolExecutorBridge', () => {
   it('carries an admitted plugin generation through direct action execution', async () => {
     const calls: Array<{ actionId: string; context: unknown }> = [];
     const pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[] = [{
-      toolId: 'acme.composition/review-tool',
+      toolId: 'acme.composition/review-start',
+      toolExposure: { agent: 'direct' },
       actionId: 'acme.composition/actions/review-start',
       name: 'acme_composition_review_start',
       title: 'Acme composition review',

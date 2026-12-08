@@ -1,4 +1,5 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAudiencePresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { ConcurrentSessionListCacheByServerId } from '@/sync/domains/session/listing/concurrentSessionListCache';
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
 import type { SessionListHomeObservationByServerId } from '@/sync/domains/session/listing/sessionListHomeObservation';
@@ -10,12 +11,30 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import type { WorkspacePathDisplayModeV1 } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import type { SessionFollowRulesSnapshot } from '@/sync/api/session/sessionFollowRulesApi';
 import type { ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
+import type { SessionFollowPersonRuleEvaluationProjection } from '@/components/sessions/follow/sessionFollowSourcePresentation';
+import type { ActivityWorkflowRunRow } from './buildWorkflowActivityItem';
+import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import type { InboxExecutionRun } from '@/components/inbox/inboxItems';
+
+export type ActivityNonSessionSource = Readonly<{
+    scope: ServerAccountScope;
+    workflowRuns?: readonly ActivityWorkflowRunRow[];
+    workflowFollows?: ReadonlyMap<string, OtherAccountFollowV1>;
+    executionRuns?: readonly InboxExecutionRun[];
+    accountNotices?: readonly AccountNoticeArtifact[];
+}>;
+
+export type ActivityReceiverRuleEvaluationByServerId = Readonly<Record<string, SessionFollowPersonRuleEvaluationProjection>>;
 
 export type ActivityAttentionSource = Readonly<{
+    nonSession?: ActivityNonSessionSource;
+    openedWork?: readonly ActivityNonSessionSource[];
     audienceScopes?: ReadonlyMap<string, ServerAccountScope>;
-    audienceLabelsVersion?: string;
+    audiencePresentationsBySessionKey?: ReadonlyMap<string, SessionAudiencePresentation | null>;
     isDataReady: boolean;
     personalFollowRulesByServerId?: Readonly<Record<string, SessionFollowRulesSnapshot>>;
+    receiverRuleEvaluationByServerId?: ActivityReceiverRuleEvaluationByServerId;
     accountDeliveryMutesByServerId?: ActivityPersonalSessionMembership['accountDeliveryMutesByServerId'];
     sessionsById: Readonly<Record<string, Session>>;
     sessionListRowsByServerId: StorageState['sessionListRowsByServerId'];
@@ -27,6 +46,8 @@ export type ActivityAttentionSource = Readonly<{
      * query coverage preserves ordinary last-known-good candidates.
      */
     personalSessionListMembershipByServerId?: Readonly<Record<string, readonly string[]>>;
+    /** Loaded rows from the authorized rule query; these are candidates, never `my_work` membership. */
+    ruleSessionMembershipByServerId?: Readonly<Record<string, readonly string[]>>;
     /** Existing query-controller truth; consumers must not infer completeness from retained rows. */
     personalSessionListQueryStatesByServerId?: Readonly<Record<string, SessionListQueryHomeState | undefined>>;
     personalSessionListCoverageComplete?: boolean;

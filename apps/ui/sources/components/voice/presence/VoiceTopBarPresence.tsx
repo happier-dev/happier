@@ -11,6 +11,7 @@ import {
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -20,10 +21,12 @@ import { VoiceMark, VoiceMarkArt } from './VoiceMark';
 import { VoiceStatusLine } from './VoiceStatusLine';
 import { VoiceTransport } from './VoiceTransport';
 import { VoiceTargetIdentity } from './VoiceTargetIdentity';
+import { useVoiceReadAloud, VoiceReadAloudGlyph, VoiceReadAloudStatus, VoiceReadAloudStop, type VoiceReadAloud } from './VoiceReadAloud';
+import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { registerVoiceGlancePresentation, revealVoiceCompanionSection } from './voiceCompanionSectionReveal';
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
 
-import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT } from './voicePresenceAnatomy';
+import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT, VOICE_TOP_BAR_TARGET_MAX_WIDTH } from './voicePresenceAnatomy';
 const MARK_SIZE = 20;
 const executePresentationAction = createFrontDoorUiActionExecutor();
 
@@ -47,11 +50,26 @@ const REST_TARGET_EDGES_PX = { leading: 8, trailing: 8, top: 6, bottom: 4 } as c
  */
 export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props: Readonly<{
     voice: VoiceAttemptControlProjection;
+    /** Read-aloud outside a conversation grows the rest mic into its own pill: what Voice is doing, and Stop. */
+    readAloud?: VoiceReadAloud;
     testID?: string;
 }>): React.ReactElement | null {
-    const { voice } = props;
+    const { voice, readAloud } = props;
     const testID = props.testID ?? 'voice-top-bar';
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
+    // A reading is presented with its Stop whatever the call can do next; only the call's own pill
+    // and the rest mic depend on Voice being available here.
+    const reading = resolveVoicePresenceReadAloud(voice, readAloud);
+    if (reading?.alone) {
+        return (
+            <VoiceTopBarAnatomy testID={`${testID}-read-aloud`}
+                mark={<View style={stylesheet.readAloudMark}><VoiceReadAloudGlyph size="pill" /></View>}
+                label={<VoiceReadAloudStatus phase={reading.readAloud.phase} size="pill" />}
+                showDivider
+                transport={<VoiceReadAloudStop readAloud={reading.readAloud} size="pill" testID={`${testID}-read-aloud-stop`} />}
+            />
+        );
+    }
     if (voice.availability === 'unavailable') return null;
     if (!voice.live && !voice.ended) {
         return (
@@ -61,7 +79,7 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
                 accessibilityHint={voice.primaryActionHint ?? undefined}
                 // Starts Voice, or — before Voice is set up — opens its setup; the tooltip says which.
                 tooltip={voice.primaryAction === 'start'
-                    ? [t('voicePresence.talkWithVoice'), shortcutLabel].filter(Boolean).join(' ')
+                    ? withShortcut(t('voicePresence.talkWithVoice'), shortcutLabel)
                     : voice.primaryActionLabel ?? t('voicePresence.talkWithVoice')}
                 tooltipPlacement="bottom"
                 variant="plain"
@@ -72,15 +90,17 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
             />
         );
     }
-    return <VoiceTopBarPill voice={voice} testID={testID} />;
+    return <VoiceTopBarPill voice={voice} readAloud={readAloud} testID={testID} />;
 });
 
 const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
     voice: VoiceAttemptControlProjection;
+    readAloud?: VoiceReadAloud;
     testID: string;
 }>) {
     const styles = stylesheet;
     const { voice } = props;
+    const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
     const anchorRef = React.useRef<View | null>(null);
     const [open, setOpen] = React.useState(false);
     React.useLayoutEffect(() => registerVoiceGlancePresentation((expanded) => {
@@ -118,15 +138,20 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
                 style={({ pressed }) => [styles.label, pressed ? styles.labelPressed : null]}
             >
                 <View style={styles.labelRow}>
-                    <VoiceStatusLine voice={voice} size="pill" />
-                    {/* The admitted target stays named through its clean ended moment; global has none. */}
+                    {reading
+                        ? <VoiceReadAloudStatus phase={reading.readAloud.phase} size="pill" testID={`${props.testID}-read-aloud-status`} />
+                        : <VoiceStatusLine voice={voice} size="pill" />}
+                    {/* The admitted target stays named through its clean ended moment; global has none.
+                        Its name is bounded so a long Session title never pushes the tab strip aside (lab A). */}
                     {voice.targetSessionAddress ? (
-                        <VoiceTargetIdentity address={voice.targetSessionAddress} size="pill" testID={`${props.testID}-target`} />
+                        <View style={styles.target}>
+                            <VoiceTargetIdentity address={voice.targetSessionAddress} size="pill" testID={`${props.testID}-target`} />
+                        </View>
                     ) : null}
                 </View>
             </HappierPressable>}
             showDivider={(voice.canStop && !voice.recoveryAvailable) || (!voice.live && Boolean(voice.ended))}
-            transport={<VoiceTransport voice={voice} size="pill" testID={`${props.testID}-transport`} />}
+            transport={<VoiceTransport voice={voice} readAloud={props.readAloud} size="pill" testID={`${props.testID}-transport`} />}
             overlay={<VoiceGlancePopover open={open} anchorRef={anchorRef} placement="bottom" onRequestClose={close} />}
         />
     );
@@ -141,22 +166,27 @@ const stylesheet = StyleSheet.create({
         flexShrink: 1,
     },
     labelPressed: { opacity: 0.7 },
-    labelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0 },
+    // Shrinks with the pill so the caption gives way before it can run under the transport.
+    labelRow: { flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flexShrink: 1 },
+    target: { maxWidth: VOICE_TOP_BAR_TARGET_MAX_WIDTH, minWidth: 0, flexShrink: 1 },
+    // The glyph stands in the mark's square, so the word starts where the live pill's label does.
+    readAloudMark: { width: PILL_HEIGHT, height: PILL_HEIGHT, alignItems: 'center', justifyContent: 'center' },
 });
 
 /**
  * The title strip's trailing Voice node in Top bar mode: the preferred scope when idle, the running
  * attempt mirrored otherwise. Renders nothing when this device chose the Island or the Orb, or when
- * Voice is off.
+ * Voice is off and no admitted reading is active.
  */
 export function VoiceTopBarPresenceMount(): React.ReactElement | null {
     const voiceEnabled = useFeatureEnabled('voice');
     const container = useVoicePresenceContainer();
-    if (voiceEnabled !== true || container !== 'top_bar') return null;
-    return <VoiceTopBarPresenceRuntime />;
+    const readAloud = useVoiceReadAloud();
+    if ((voiceEnabled !== true && readAloud.phase === 'idle') || container !== 'top_bar') return null;
+    return <VoiceTopBarPresenceRuntime readAloud={readAloud} />;
 }
 
-function VoiceTopBarPresenceRuntime(): React.ReactElement | null {
+function VoiceTopBarPresenceRuntime(props: Readonly<{ readAloud: VoiceReadAloud }>): React.ReactElement | null {
     const voice = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_DEFAULT);
-    return <VoiceTopBarPresence voice={voice} />;
+    return <VoiceTopBarPresence voice={voice} readAloud={props.readAloud} />;
 }

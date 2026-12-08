@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { NpmRegistryProfileIdV1Schema } from '@happier-dev/protocol/rpc/npmRegistryProfiles';
 import { ExpectedMarketplaceListingV1Schema } from '@happier-dev/protocol/marketplace/internal';
 import { PluginUpdatePolicyV1Schema } from '@happier-dev/protocol/marketplace/pluginUpdatePolicyV1';
+import { PluginGitInstallSourceSchema } from '@happier-dev/protocol/plugins/source-spec';
 import { WorkflowRunStartedByV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
@@ -16,6 +17,7 @@ import type {
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import type { DaemonPluginChangeService } from './changeService';
 import type { DaemonPluginDevelopmentControlRequest } from './developmentRoots';
+import { createDaemonControlRequestLifetime } from '@/daemon/controlRequestLifetime';
 
 export const PLUGIN_CHANGE_REQUEST_PATH = '/plugins/change/request';
 export const PLUGIN_CHANGE_DECISION_PATH = '/plugins/change/decide';
@@ -31,6 +33,14 @@ const PluginRuntimeOccurrenceIdSchema = z.string().check(z.trim(), z.minLength(1
 const ArchiveSha256IntegritySchema = z.string().check(z.trim(), z.regex(/^sha256-[A-Za-z0-9+/]{43}=$/u));
 
 const PluginChangeRequestSchema = z.union([
+  z.strictObject({ kind: z.literal('installGit'), source: PluginGitInstallSourceSchema }),
+  z.strictObject({
+    kind: z.literal('installMarketplace'),
+    sourceId: NonEmptyStringSchema,
+    pluginId: PluginIdSchema,
+    packageName: z.optional(NonEmptyStringSchema),
+    version: z.optional(NonEmptyStringSchema),
+  }),
   z.strictObject({
     kind: z.literal('installPath'),
     locator: NonEmptyStringSchema,
@@ -129,6 +139,9 @@ const PluginActionExecuteRequestSchema = z.strictObject({
   requiredDangerLevel: z.optional(z.literal('safe')),
   surface: z.enum(['cli', 'mcp', 'agent']),
   defaultSessionId: z.optional(NonEmptyStringSchema),
+  // Caller correlation only. This never grants Action authority.
+  actionRequestId: z.optional(NonEmptyStringSchema),
+  // Descriptive starter and the admitted contributor fence are supplied by the host.
   startedBy: z.optional(WorkflowRunStartedByV1Schema),
   expectedContributorOccurrenceId: z.optional(PluginRuntimeOccurrenceIdSchema),
 });
@@ -141,9 +154,11 @@ export async function executeAppliedDaemonPluginActionWithController(
   requestCurrentIntent?: (
     request: TargetActionCurrentIntentRequest
   ) => Promise<TargetActionCurrentIntentResult>,
+  signal?: AbortSignal,
+  runtimeAccountId?: string,
 ): Promise<PluginActionExecutionAttempt> {
   const { executeContributedAction } = await import('@/plugins/runtime/invocation/actions/executeContributedAction');
-  const lease = reloadController.tryAcquireRuntimeRegistry();
+  const lease = await reloadController.acquireExecutableRuntimeRegistry(signal, { recoverAccountCensus: true });
   if (!lease) {
     return {
       matched: true,
@@ -156,6 +171,8 @@ export async function executeAppliedDaemonPluginActionWithController(
   }
   try {
     return await executeContributedAction({
+      daemonHoldsApprovalWaiter: true,
+      ...(runtimeAccountId ? { approvalContext: { runtimeAccountId } } : {}),
       runtimeRegistry: lease.registry,
       actionId: request.actionId,
       input: request.input,
@@ -169,8 +186,10 @@ export async function executeAppliedDaemonPluginActionWithController(
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
       context: {
         surface: request.surface,
+        ...(signal ? { signal } : {}),
         ...(request.startedBy ? { startedBy: request.startedBy } : {}),
         ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}),
+        ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
       },
     });
   } finally {
@@ -183,12 +202,14 @@ async function executeAppliedDaemonPluginAction(
   requestCurrentIntent?: (
     request: TargetActionCurrentIntentRequest
   ) => Promise<TargetActionCurrentIntentResult>,
+  signal?: AbortSignal,
 ): Promise<PluginActionExecutionAttempt> {
   const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
   return await executeAppliedDaemonPluginActionWithController(
     request,
     pluginReloadController,
     requestCurrentIntent,
+    signal,
   );
 }
 
@@ -202,13 +223,14 @@ export function registerDaemonPluginChangeRoutes(
   params: Readonly<{
     service: DaemonPluginChangeService;
     requireAuth: RequireDaemonControlAuth;
-    executeAction?: (request: PluginActionExecuteRequest) => Promise<PluginActionExecutionAttempt>;
+    executeAction?: (request: PluginActionExecuteRequest, signal: AbortSignal) => Promise<PluginActionExecutionAttempt>;
     requestCurrentIntent?: (
       request: TargetActionCurrentIntentRequest
     ) => Promise<TargetActionCurrentIntentResult>;
     readCatalog?: () => Promise<readonly unknown[]>;
     readCatalogSnapshot?: (request?: DaemonPluginCatalogReadRequest) => Promise<CurrentDaemonPluginCatalogSnapshot>;
     readCatalogProjection?: () => DaemonPluginCatalogProjection;
+    recoverFailedAccountCensus?: PluginReloadController['recoverFailedAccountCensus'];
   }>,
 ): void {
   app.post(PLUGIN_CATALOG_READ_PATH, { preHandler: params.requireAuth }, async (request, reply) => {
@@ -222,6 +244,7 @@ export function registerDaemonPluginChangeRoutes(
         code: 'plugin_catalog_runtime_unavailable',
       });
     }
+    if (parsed.data.selection !== 'tools') await params.recoverFailedAccountCensus?.();
     if (params.readCatalogSnapshot) {
       // Capture before the asynchronous snapshot: a concurrent invalidation
       // must never label an older leased occurrence with the newer revision.
@@ -243,7 +266,12 @@ export function registerDaemonPluginChangeRoutes(
     if (!parsed.success) {
       return await reply.code(400).send({ kind: 'failed', code: 'invalid_plugin_change_request' });
     }
-    return await params.service.requestPluginChange(parsed.data);
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      return await params.service.requestPluginChange(parsed.data, { signal: lifetime.signal });
+    } finally {
+      lifetime.dispose();
+    }
   });
 
   app.post(PLUGIN_CHANGE_DECISION_PATH, { preHandler: params.requireAuth }, async (request, reply) => {
@@ -251,7 +279,12 @@ export function registerDaemonPluginChangeRoutes(
     if (!parsed.success) {
       return await reply.code(400).send({ kind: 'failed', code: 'invalid_plugin_change_decision' });
     }
-    return await params.service.decidePluginChange(parsed.data);
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      return await params.service.decidePluginChange(parsed.data, lifetime.signal);
+    } finally {
+      lifetime.dispose();
+    }
   });
 
   app.post(PLUGIN_CHANGE_STATUS_PATH, { preHandler: params.requireAuth }, async (request, reply) => {
@@ -284,9 +317,14 @@ export function registerDaemonPluginChangeRoutes(
         code: 'plugin_development_runtime_unavailable',
       });
     }
-    return await params.service.controlPluginDevelopment(
-      parsed.data as DaemonPluginDevelopmentControlRequest,
-    );
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      return await params.service.controlPluginDevelopment(
+        parsed.data as DaemonPluginDevelopmentControlRequest, lifetime.signal,
+      );
+    } finally {
+      lifetime.dispose();
+    }
   });
 
   app.post(PLUGIN_ACTION_EXECUTE_PATH, { preHandler: params.requireAuth }, async (request, reply) => {
@@ -301,8 +339,19 @@ export function registerDaemonPluginChangeRoutes(
         },
       });
     }
-    return await (params.executeAction
-      ? params.executeAction(parsed.data)
-      : executeAppliedDaemonPluginAction(parsed.data, params.requestCurrentIntent));
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      const attempt = await (params.executeAction
+        ? params.executeAction(parsed.data, lifetime.signal)
+        : executeAppliedDaemonPluginAction(parsed.data, params.requestCurrentIntent, lifetime.signal));
+      const requestId = parsed.data.actionRequestId;
+      if (attempt.matched && !attempt.result.ok && requestId
+        && !('requestId' in attempt.result && typeof attempt.result.requestId === 'string')) {
+        return { ...attempt, result: { ...attempt.result, requestId } };
+      }
+      return attempt;
+    } finally {
+      lifetime.dispose();
+    }
   });
 }

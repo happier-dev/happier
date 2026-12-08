@@ -1,8 +1,16 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1, FilesystemListDirectoryInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { DaemonFilesystemListDirectoryRequestSchema } from '@happier-dev/protocol/machines/fileBrowser';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import type { Socket } from 'socket.io-client';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { ScmWorkspaceWatchRequestSchema } from '@happier-dev/protocol/scm';
 import { act } from 'react-test-renderer';
 import { createElement } from 'react';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -10,12 +18,15 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { answerExternalActionAccountForHome, createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-installDisconnectedServerSocketBoundary();
+let homeSocket: Socket | undefined;
+installDisconnectedServerSocketBoundary(socket => {
+    homeSocket = socket;
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     spies: { prompt: async () => { filesystem.prompts += 1; await filesystem.promptGate; return filesystem.promptValue; },
         confirm: async () => { filesystem.prompts += 1; await filesystem.promptGate; return true; } },
@@ -25,7 +36,7 @@ const filesystem = vi.hoisted(() => ({ paths: new Set<string>(), calls: [] as un
     prompts: 0, promptValue: 'b', promptGate: null as Promise<void> | null,
     mutationGate: null as Promise<void> | null,
     fileBytes: null as Uint8Array | null, deliveredBytes: 0, carrierUnavailable: false,
-    readGate: null as Promise<void> | null }));
+    readGate: null as Promise<void> | null, placedFileRoot: null as string | null }));
 // The finite carrier is the byte-network boundary. Real encryption, manifest
 // verification, buffering, bounds and destination completion stay in the driver.
 vi.mock('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrierHttpLease', async (importOriginal) => ({
@@ -61,7 +72,7 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrie
 }));
 type FilesystemBoundaryRequest = { method: string; requestId?: string; serverId?: string; accountId?: string;
     machineId: string; signal?: AbortSignal | null;
-    payload: { path?: string; from?: string; to?: string; offset?: number; length?: number; destination?: { destinationId: string };
+    payload: { rootPath?: string; path?: string; from?: string; to?: string; offset?: number; length?: number; destination?: { destinationId: string };
         input?: { destination?: { destinationId: string } } } };
 
 // The physical Machine filesystem remains the boundary for authenticated HTTP
@@ -69,10 +80,16 @@ type FilesystemBoundaryRequest = { method: string; requestId?: string; serverId?
 async function receiveFilesystemRequest(request: FilesystemBoundaryRequest, invocation?: ExternalActionRequesterInvocationV1) {
         filesystem.calls.push(request);
         if (filesystem.error) throw filesystem.error;
+        if (typeof filesystem.response === 'function') return filesystem.response(request);
         if (request.method === 'daemon.filesystem.writeFile' || request.method === 'daemon.filesystem.createDirectory') await filesystem.mutationGate;
         if (filesystem.fileBytes) {
             const bytes = filesystem.fileBytes;
-            if (request.method === 'statFile') return { success: true, exists: true, kind: 'file', sizeBytes: bytes.length };
+            if (request.method === 'statFile') {
+                if (filesystem.placedFileRoot && request.payload.rootPath !== filesystem.placedFileRoot) {
+                    return { success: true, exists: false };
+                }
+                return { success: true, exists: true, kind: 'file', sizeBytes: bytes.length };
+            }
             if (request.method === 'daemon.filesystem.readFile') {
                 await filesystem.readGate;
                 if (request.payload.length !== undefined) {
@@ -108,6 +125,9 @@ async function receiveFilesystemRequest(request: FilesystemBoundaryRequest, invo
             return origin ? { kind: 'approval_request_created', artifactId: 'native-approval', actionId: request.method }
                 : { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
         }
+        if (filesystem.response && typeof filesystem.response === 'object'
+            && ('ok' in filesystem.response && filesystem.response.ok === false
+                || 'success' in filesystem.response && filesystem.response.success === false)) return filesystem.response;
         if (request.method === 'daemon.filesystem.createDirectory' && request.payload.path) filesystem.paths.add(request.payload.path);
         if (request.method === 'daemon.filesystem.rename' && request.payload.from && request.payload.to) {
             filesystem.paths.delete(request.payload.from); filesystem.paths.add(request.payload.to);
@@ -131,7 +151,8 @@ const operations = [
     { actionId: 'daemon.filesystem.delete' as const, run: (target: Target) => workspaceDeletePath(target, { path: 'a', recursive: false }), after: [] },
 ];
 let serverId: string;
-let target: Target;
+// Every fixture target addresses its Home explicitly, as file search requires.
+let target: Target & WorkspaceScopeBase;
 let accountScope: ServerAccountScope;
 beforeEach(async () => {
     await homes.reset(); await loadSyncSingletonForTests();
@@ -144,6 +165,10 @@ beforeEach(async () => {
         'daemon.filesystem.getDirectoryTree', 'daemon.filesystem.upload', 'daemon.filesystem.download'] as const) {
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://filesystem-action.test',
             serverIdentityId: 'srv_filesystem_action', accountId: 'account-a', machineId: 'machine-a', actionId, tokenEpoch: 0,
+            failure: result => {
+                const failure = ActionExecuteFailureSchema.safeParse(result);
+                return failure.success ? failure.data : null;
+            },
             execute: async (input, context) => {
                 expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
                 return await receiveFilesystemRequest({ method: getActionSpec(actionId).bindings!.rpcMethod!,
@@ -171,7 +196,7 @@ beforeEach(async () => {
     filesystem.paths.clear(); filesystem.paths.add('/repo/a'); filesystem.calls.length = 0;
     filesystem.response = { success: true }; filesystem.error = null; filesystem.nativeAsk = false;
     filesystem.prompts = 0; filesystem.promptValue = 'b'; filesystem.promptGate = null;
-    filesystem.fileBytes = null; filesystem.deliveredBytes = 0; filesystem.carrierUnavailable = false;
+    filesystem.fileBytes = null; filesystem.deliveredBytes = 0; filesystem.carrierUnavailable = false; filesystem.placedFileRoot = null;
     filesystem.mutationGate = null; filesystem.readGate = null;
 });
 afterEach(async () => {
@@ -182,6 +207,444 @@ afterEach(async () => {
 });
 
 describe('shared workspace filesystem Action admission', () => {
+    it('acknowledges a managed write only to readers of that guest', async () => {
+        const { subscribeAcknowledgedWorkspaceFileWrites } = await import('@/sync/domains/workspaces/files/workspaceFileAcknowledgements');
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: target.serverId,
+            workspaceId: 'attached-checkout', managedId: 'native-guest',
+            controller: { machineId: target.machineId, installationId: 'installed-controller' }, rootPath: target.rootPath };
+        const guest = { ...target, accountId: accountScope.accountId, workspace };
+        const writes: Record<'guest' | 'controller', Array<string | null>> = { guest: [], controller: [] };
+        const disposes = [
+            subscribeAcknowledgedWorkspaceFileWrites(guest, 'file.txt', write => writes.guest.push(write.hash)),
+            subscribeAcknowledgedWorkspaceFileWrites({ ...target, accountId: accountScope.accountId }, 'file.txt', write => writes.controller.push(write.hash)),
+        ];
+        try {
+            filesystem.response = { success: true, hash: 'a'.repeat(64) };
+            expect(await workspaceWriteFile({ kind: 'managed', workspace }, 'file.txt', 'changed')).toMatchObject({ success: true });
+            expect(writes).toEqual({ guest: ['a'.repeat(64)], controller: [] });
+        } finally { disposes.forEach(dispose => dispose()); }
+    });
+
+    it('reads the managed Project root once and one directory per Files tree expansion', async () => {
+        const { useWorkspaceRepositoryTreeBrowser } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeBrowser');
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'tree-expansion-project', managedId: 'native-guest',
+            controller: { machineId: target.machineId, installationId: 'installed-controller' }, rootPath: target.rootPath } as const;
+        const scope = { ...target, workspace };
+        filesystem.response = (request: FilesystemBoundaryRequest) => ({
+            success: true,
+            entries: request.payload.path === workspace.rootPath
+                ? [{ name: 'docs', type: 'directory' }, { name: 'src', type: 'directory' }]
+                : [{ name: 'lib', type: 'directory' }, { name: 'index.ts', type: 'file' }],
+        });
+        const homeRequestsBeforeOpen = homes.requests.length;
+        const tree = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        try {
+            const expectDirectories = (paths: string[]) => {
+                expect(filesystem.calls).toEqual(paths.map(path => expect.objectContaining({
+                    method: RPC_METHODS.LIST_DIRECTORY,
+                    machineId: workspace.controller.machineId,
+                    payload: { workspace, rootPath: workspace.rootPath, path, includeGitIgnore: true },
+                })));
+                const actionPath = `/v1/actions/${FILESYSTEM_BROWSER_ACTION_IDS_V1.listDirectory}`;
+                // This own-Machine fixture uses the admitted Machine RPC carrier.
+                expect(homes.requests.slice(homeRequestsBeforeOpen).filter(request =>
+                    request.method === 'POST' && request.path === actionPath)).toHaveLength(0);
+            };
+            const rows = () => tree.getCurrent().nodes.map(node => node.path);
+            await vi.waitFor(() => expect(rows()).toEqual(['docs', 'src']));
+            expectDirectories([workspace.rootPath]);
+            await act(async () => { await tree.getCurrent().toggleDirectory('src'); });
+            await vi.waitFor(() => expect(rows()).toEqual(['docs', 'src', 'src/lib', 'src/index.ts']));
+            expectDirectories([workspace.rootPath, `${workspace.rootPath}/src`]);
+        } finally {
+            await tree.unmount();
+        }
+    });
+
+    it.each(['restart', 'reconnect'] as const)('recovers demanded managed Files and Git after controller %s', async (scenario) => {
+        const { clearMachineRequestReachabilityForMachine, recordMachineRequestFailed } =
+            await import('@/sync/domains/machines/reachability/machineReachability');
+        const { useWorkspaceRepositoryTreeBrowser } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeBrowser');
+        const { ScmStatusSync } = await import('@/scm/scmStatusSync');
+        const { rootPath } = target;
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: `${scenario}-project`, managedId: 'native-guest',
+            controller: { machineId: target.machineId, installationId: 'installed-controller' }, rootPath } as const;
+        const scope = { ...target, workspace };
+        const account = accountScope;
+        let epoch = scenario === 'restart' ? 'starting' : 'before';
+        const methods: string[] = [];
+        let disconnectWatch: () => void = () => {};
+        let completeStartup: () => void = () => {};
+        const controllerReady = new Promise<void>(resolve => { completeStartup = resolve; });
+        filesystem.response = async (request: FilesystemBoundaryRequest) => {
+            methods.push(request.method);
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                if (epoch === 'offline') return { success: false, errorCode: 'BACKEND_UNAVAILABLE', actionErrorCode: 'admission_unavailable' };
+                return { success: true, snapshot: { projectKey: rootPath, fetchedAt: Date.now(),
+                    repo: { isRepo: true, rootPath }, branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
+                    stashCount: 0, hasConflicts: false, entries: [],
+                    totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0,
+                        includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 } } };
+            }
+            if (request.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
+                const observation = ScmWorkspaceWatchRequestSchema.parse(request.payload);
+                expect(observation.workspace).toEqual(scope.workspace);
+                if (!observation.observationOnly && observation.sinceRevision === undefined) {
+                    if (epoch === 'starting') await controllerReady;
+                    return { status: 'ready', revision: epoch === 'before' ? 1 : 2 };
+                }
+                return await new Promise(resolve => {
+                    disconnectWatch = () => resolve({ status: 'unavailable', reason: { code: 'target_unavailable', message: 'offline' } });
+                    request.signal?.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+                });
+            }
+            throw new Error(`Unexpected RPC ${request.method}`);
+        };
+        await answerExternalActionAccountForHome(homes, serverId, {
+            machineId: workspace.controller.machineId, tokenEpoch: 0,
+            actionId: 'daemon.filesystem.listDirectory',
+            failure: result => {
+                const failure = ActionExecuteFailureSchema.safeParse(result);
+                return failure.success ? failure.data : null;
+            },
+            execute: input => {
+                methods.push('daemon.filesystem.listDirectory');
+                const list = FilesystemListDirectoryInputSchema.parse(input);
+                expect(list.workspace).toEqual(scope.workspace);
+                if (epoch === 'starting') return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                return { success: true, entries: [{ name: `${epoch}.txt`, type: 'file' }] };
+            },
+        });
+        const syncer = new ScmStatusSync();
+        await syncer.getWorkspaceSync(scope).invalidateAndAwait();
+        const release = syncer.retainAutoRefresh({ scope, intervalMs: 0, refreshOnRetain: false });
+        const tree = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        try {
+            const readError = () => storage.getState().getWorkspaceScmSnapshotError(scope);
+            const names = () => tree.getCurrent().nodes.map(node => node.name);
+            if (scenario === 'restart') {
+                await vi.waitFor(() => expect(tree.getCurrent().rootErrorCode).toBe('admission_unavailable'));
+                expect(readError()).toBeNull();
+                expect(methods.filter(method => method === 'daemon.filesystem.listDirectory')).toHaveLength(1);
+                epoch = 'after';
+                completeStartup();
+                await vi.waitFor(() => {
+                    expect(tree.getCurrent().rootError).toBeNull();
+                    expect(names()).toEqual(['after.txt']);
+                });
+                expect(methods.filter(method => method === 'daemon.filesystem.listDirectory')).toHaveLength(2);
+                expect(methods.filter(method => method === RPC_METHODS.SCM_WORKSPACE_WATCH)).toHaveLength(3);
+                return;
+            }
+            await vi.waitFor(() => {
+                expect(tree.getCurrent().rootError, methods.join(', ')).toBeNull();
+                expect(names(), methods.join(', ')).toEqual(['before.txt']);
+                expect(methods.filter(method => method === RPC_METHODS.SCM_WORKSPACE_WATCH)).toHaveLength(3);
+                expect(methods.filter(method => method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toHaveLength(2);
+            });
+            epoch = 'offline';
+            recordMachineRequestFailed({ ...account, machineId: scope.machineId });
+            disconnectWatch();
+            await vi.waitFor(() => expect(readError()).toMatchObject({ errorCode: 'target_unavailable' }));
+            expect(names()).toEqual(['before.txt']);
+            const offlineCallCount = methods.length;
+            clearMachineRequestReachabilityForMachine(account, 'different-controller');
+            await Promise.resolve();
+            expect(methods).toHaveLength(offlineCallCount);
+
+            epoch = 'after';
+            clearMachineRequestReachabilityForMachine(account, scope.machineId);
+            await vi.waitFor(() => {
+                expect(readError()).toBeNull();
+                expect(names()).toEqual(['after.txt']);
+                expect(storage.getState().getWorkspaceScmSnapshot(scope)?.branch.head).toBe('main');
+            });
+            expect(methods.slice(offlineCallCount).filter(method => method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toHaveLength(1);
+            expect(methods.slice(offlineCallCount).filter(method => method === RPC_METHODS.SCM_WORKSPACE_WATCH)).toHaveLength(3);
+        } finally {
+            completeStartup();
+            release();
+            await tree.unmount();
+        }
+        const releasedCallCount = methods.length;
+        clearMachineRequestReachabilityForMachine(account, scope.machineId);
+        await Promise.resolve();
+        expect(methods).toHaveLength(releasedCallCount);
+    });
+
+    it.each(['controller reconnect', 'slow replacement watch', 'Start', 'vendor Stop in Changes', 'Code re-entry while Starting'] as const)('settles presented remote workspace reads after %s', async journey => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { useWorkspaceRepositoryTreeBrowser } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeBrowser');
+        const { useWorkspaceEntryHistory } = await import('@/hooks/workspaces/files/useWorkspaceEntryHistory');
+        const { useWorkspaceScmSnapshotController } = await import('@/hooks/workspaces/scm/useWorkspaceScmSnapshotController');
+        const { encodePlainMachineStoredContent } = await import('@happier-dev/protocol/machines/machineStoredContent');
+        const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+        const { useWorkspaceScmRecoveryInFlight } = await import('@/sync/store/scmHooks');
+        const { useManagedWorkspaceStart } = await import('@/components/settings/machines/managed/useManagedWorkspaceStart');
+        const { ManagedMachinePublicFullV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { rootPath, machineId } = target;
+        const homeId = 'srv_filesystem_action';
+        const startsStopped = journey === 'Start';
+        const changesOnly = journey === 'vendor Stop in Changes';
+        const slowReplacementWatch = journey === 'slow replacement watch';
+        const entersDuringStart = journey === 'Code re-entry while Starting';
+        const workspace = { v: 2, kind: 'managed', serverId: homeId, workspaceId: 'restarted-project', managedId: 'native-guest',
+            controller: { machineId, installationId: 'test-installation' }, rootPath } as const;
+        const scope = { ...target, workspace };
+        const headOid = 'a'.repeat(40);
+        const now = Date.now();
+        const before = { status: 'running' as const, runtimeId: 'previous-runtime', pid: 1, startedAt: now - 1000 };
+        const machine = createMachineFixture({ id: machineId, active: true, activeAt: now,
+            installationId: workspace.controller.installationId, daemonState: before, daemonStateVersion: 1, presenceProtocolVersion: 1 });
+        storage.getState().applyMachines([machine], false, { sourceServerId: serverId, sourceAccountId: accountScope.accountId });
+        expect(apiSocket.getMachineRequestScope()).toMatchObject(accountScope);
+        const push = (event: string, data: unknown) => {
+            const listeners = homeSocket?.listenersAny() ?? [];
+            expect(listeners.length).toBeGreaterThan(0);
+            for (const listener of listeners) listener(event, data);
+        };
+        const pushPresence = (active: boolean) => push('ephemeral', {
+            type: 'machine-activity', id: machineId, active, activeAt: Date.now(),
+            ...(active ? { reconnected: true } : {}),
+        });
+
+        type Phase = 'before' | 'offline' | 'authenticating' | 'ready' | 'stopped' | 'starting';
+        let phase: Phase = startsStopped ? 'stopped' : entersDuringStart ? 'starting' : 'before';
+        let recoveryCanList = false;
+        const replacementWatch = createDeferred<void>();
+        let startAccepted = entersDuringStart;
+        const starts: Phase[] = [];
+        const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
+        const stopped = ManagedMachinePublicFullV1Schema.parse({
+            id: workspace.managedId, homeId, custodianAccountId: accountScope.accountId, controller: workspace.controller,
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 3,
+            launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { workspaceId: 'native' } },
+            workspaceAttachment: { os: 'linux', arch: 'x64', home: '/guest' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { availability: 'present', observedAt: 1, power: 'stopped' },
+        });
+        if (startsStopped || entersDuringStart || changesOnly) {
+            homes.answer(serverId, '/v1/machines/managed/actions/get', { select: () => ({ body: {
+                ...stopped, ...(startAccepted ? { desired: 'start', intentRevision: 4 } : {}),
+                ...(startAccepted && phase === 'starting' ? { submittedNativeEffect: { intent: 'start', requestId: 'pending-start',
+                    intentRevision: 4, controller: workspace.controller } } : {}),
+                observation: { ...stopped.observation, observedAt: startAccepted ? 2 : 1,
+                    power: phase === 'before' || phase === 'ready' ? 'running' : 'stopped' },
+            } }) });
+        }
+        if (startsStopped) {
+            await answerExternalActionAccountForHome(homes, serverId, {
+                ...workspace.controller, actionId: 'machines.managed.power.set', tokenEpoch: 0, requesterInvocation: 'optional',
+                execute: async input => {
+                    expect(input).toEqual({ homeId, managedId: stopped.id, intent: 'start', when: 'now', expectedRevision: 3 });
+                    startAccepted = true;
+                    phase = 'starting';
+                    return { kind: 'accepted', managedId: stopped.id, intentRevision: 4 };
+                },
+            });
+        }
+        const stoppedCode = () => phase === 'starting' && entersDuringStart ? 'coder_agent_unavailable'
+            : phase === 'stopped' || phase === 'starting' ? 'managed_power_required' : 'admission_unavailable';
+        const powerChanged = () => publishHomeAccountChange(serverId, [stopped.id], {
+            feedPageConsumed: true, changeKinds: ['account'], managedMachineChangedIds: [stopped.id],
+        });
+        let stopWatch: () => void = () => {};
+        let releaseReads!: () => void;
+        const holdRecoveryReads = new Promise<void>(resolve => { releaseReads = resolve; });
+        let stopReadCount = 0;
+        filesystem.response = async (request: FilesystemBoundaryRequest) => {
+            const isReady = phase === 'before' || phase === 'ready';
+            if (request.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
+                const observation = ScmWorkspaceWatchRequestSchema.parse(request.payload);
+                expect(observation.workspace).toEqual(workspace);
+                const unavailable = { status: 'unavailable', reason: { code: 'target_unavailable', message: 'controller unavailable' } };
+                if (!isReady) return unavailable;
+                if (!observation.observationOnly && observation.sinceRevision === undefined) {
+                    starts.push(phase);
+                    if (phase === 'ready' && journey === 'controller reconnect') {
+                        if (!recoveryCanList) return { status: 'unavailable',
+                            reason: { code: 'project_account_rows_changed', message: 'Project Account rows changed during admission' } };
+                        await replacementWatch.promise;
+                    }
+                    if (phase === 'ready' && slowReplacementWatch) await replacementWatch.promise;
+                    return { status: 'ready', revision: phase === 'before' ? 1 : 2 };
+                }
+                return await new Promise(resolve => {
+                    if (observation.observationOnly) stopWatch = () => resolve(changesOnly ? { status: 'unavailable',
+                        reason: { code: 'holder_disconnected', message: 'Guest observation ended' } } : unavailable);
+                    request.signal?.addEventListener('abort', () => resolve({ status: 'cancelled' }), { once: true });
+                });
+            }
+            if (request.method === RPC_METHODS.SCM_HISTORY_ENTRIES) {
+                if (!isReady) return { success: false, errorCode: 'BACKEND_UNAVAILABLE', actionErrorCode: stoppedCode() };
+                return { success: true, headOid, entries: [{ path: 'sentinel.txt', kind: 'commit',
+                    commit: { oid: headOid, subject: 'guest commit', authorName: 'Guest', committedAt: 1 } }] };
+            }
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                if (phase === 'stopped' && changesOnly) {
+                    stopReadCount++;
+                    await holdRecoveryReads;
+                }
+                if (phase === 'ready') await holdRecoveryReads;
+                if (!isReady) return { success: false, errorCode: 'BACKEND_UNAVAILABLE', actionErrorCode: stoppedCode() };
+                return { success: true, snapshot: { projectKey: rootPath, fetchedAt: Date.now(),
+                    repo: { isRepo: true, rootPath }, branch: { head: 'main', headOid, upstream: null, ahead: 0, behind: 0, detached: false },
+                    stashCount: 0, hasConflicts: false, entries: [],
+                    totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0,
+                        includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 } } };
+            }
+            throw new Error(`Unexpected RPC ${request.method}`);
+        };
+        await answerExternalActionAccountForHome(homes, serverId, {
+            machineId, installationId: workspace.controller.installationId, tokenEpoch: 0, actionId: 'daemon.filesystem.listDirectory',
+            failure: result => {
+                const failure = ActionExecuteFailureSchema.safeParse(result);
+                return failure.success ? failure.data : null;
+            },
+            execute: async input => {
+                expect(FilesystemListDirectoryInputSchema.parse(input).workspace).toEqual(workspace);
+                if (phase !== 'before' && !(phase === 'ready' && recoveryCanList)) {
+                    const errorCode = stoppedCode();
+                    return { ok: false, errorCode, error: errorCode };
+                }
+                return { success: true, entries: [{ name: `${phase}.txt`, type: 'file' }] };
+            },
+        });
+        const view = await renderHook(({ online }) => {
+            const git = useWorkspaceScmSnapshotController(scope, changesOnly ? { entriesPageSize: 32 } : undefined);
+            const tree = useWorkspaceRepositoryTreeBrowser({ scope, enabled: online && !changesOnly });
+            const history = useWorkspaceEntryHistory({ scope, folder: '', paths: ['sentinel.txt'],
+                enabled: online && !changesOnly && git.snapshot != null, headOid: git.snapshot?.branch.headOid,
+                repoRootPath: git.snapshot?.repo.rootPath });
+            const start = useManagedWorkspaceStart(startsStopped || entersDuringStart ? scope : target);
+            return { git, tree, history, start, gitRecovering: useWorkspaceScmRecoveryInFlight(scope) };
+        }, { initialProps: { online: true } });
+        try {
+            if (changesOnly) {
+                await vi.waitFor(() => {
+                    expect(view.getCurrent().git.snapshot?.branch.headOid).toBe(headOid);
+                    expect(view.getCurrent().git.error).toBeNull();
+                    expect(starts).toEqual(['before']);
+                });
+                phase = 'stopped';
+                await act(async () => { stopWatch(); });
+                await vi.waitFor(() => expect(stopReadCount).toBe(1));
+                expect.soft(view.getCurrent().git.error).toBeNull();
+                releaseReads();
+                await vi.waitFor(() => expect(view.getCurrent().git.error).toMatchObject({
+                    errorCode: 'managed_power_required', nextAction: { kind: 'start_workspace' },
+                }));
+                expect(stopReadCount).toBe(1);
+                return;
+            }
+            if (entersDuringStart) {
+                await vi.waitFor(() => {
+                    const { git, tree, start } = view.getCurrent();
+                    expect(git.error).toMatchObject({ errorCode: 'BACKEND_UNAVAILABLE' });
+                    expect(tree.rootErrorCode).toBe('coder_agent_unavailable');
+                    expect(start?.pending).toBe(true);
+                });
+                phase = 'ready';
+                await act(async () => { powerChanged(); });
+            } else if (startsStopped) {
+                await vi.waitFor(() => {
+                    const { git, tree, start } = view.getCurrent();
+                    expect(git.error?.nextAction?.kind).toBe('start_workspace');
+                    expect(tree.rootErrorCode).toBe('managed_power_required');
+                    expect(start?.pending).toBe(false);
+                });
+                await act(async () => { view.getCurrent().start!.start(); });
+                await vi.waitFor(() => expect(startAccepted).toBe(true));
+                await act(async () => { powerChanged(); });
+                expect(view.getCurrent().tree.rootErrorCode).toBe('managed_power_required');
+                phase = 'ready';
+                await act(async () => { powerChanged(); });
+            } else {
+                await vi.waitFor(() => {
+                    expect(view.getCurrent().git.error).toBeNull();
+                    expect(view.getCurrent().tree.nodes.map(node => node.name)).toEqual(['before.txt']);
+                    expect(view.getCurrent().history).toMatchObject({ status: 'ready', stale: false, headOid });
+                    expect(starts).toEqual(['before']);
+                });
+                phase = 'offline';
+                recordMachineRequestFailed({ ...accountScope, machineId });
+                stopWatch();
+                await view.rerender({ online: false });
+                await vi.waitFor(() => expect(storage.getState().getWorkspaceScmSnapshotError(scope)).not.toBeNull());
+
+                phase = 'authenticating';
+                pushPresence(true);
+                await view.rerender({ online: true });
+                await vi.waitFor(() => {
+                    expect(view.getCurrent().tree.rootErrorCode).toBe('admission_unavailable');
+                    expect(view.getCurrent().git.error).not.toBeNull();
+                    expect(view.getCurrent().history.stale).toBe(true);
+                });
+                phase = 'ready';
+                const replacement = { ...before, runtimeId: 'replacement-runtime', pid: 2, startedAt: now };
+                push('update', { id: 'controller-running-update', seq: 1, createdAt: Date.now(),
+                    body: { t: 'update-machine', machineId, daemonState: { version: 2, value: encodePlainMachineStoredContent(replacement) } } });
+                await vi.waitFor(() => expect(resolveServerScopedMachine(storage.getState(), serverId, machineId))
+                    .toMatchObject({ installationId: workspace.controller.installationId, daemonState: { runtimeId: replacement.runtimeId } }));
+            }
+
+            await vi.waitFor(() => expect(view.getCurrent().gitRecovering).toBe(true));
+            if (slowReplacementWatch) {
+                expect(view.getCurrent().git.error).toBeNull();
+                replacementWatch.resolve();
+            } else if (journey === 'controller reconnect') {
+                expect.soft(view.getCurrent().tree).toMatchObject({ recoveryInFlight: true,
+                    nodes: [expect.objectContaining({ name: 'before.txt' })] });
+            }
+            recoveryCanList = true;
+            releaseReads();
+            await vi.waitFor(() => {
+                const { git, tree, history, gitRecovering } = view.getCurrent();
+                expect({ gitError: git.error, filesError: tree.rootErrorCode, names: tree.nodes.map(node => node.name),
+                    history, recovery: [gitRecovering, tree.recoveryInFlight] }).toMatchObject({
+                    recovery: [false, false], gitError: null, filesError: null, names: ['ready.txt'],
+                    history: { status: 'ready', stale: false, headOid },
+                });
+                expect(starts).toEqual(startsStopped || entersDuringStart ? ['ready']
+                    : slowReplacementWatch ? ['before', 'ready'] : ['before', 'ready', 'ready']);
+            });
+        } finally { replacementWatch.resolve(); releaseReads(); await view.unmount(); }
+    });
+
+    it('preserves a workspace list refusal through search without trying a second filesystem route', async () => {
+        const { searchWorkspaceFiles, workspaceFileSearchCache } = await import('@/sync/domains/workspaces/files/workspaceFileSearch');
+        filesystem.response = { ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+            details: { reason: 'requester_identity_unavailable' } };
+        for (const mode of [undefined, 'glob'] as const) {
+            workspaceFileSearchCache.clearAll();
+            filesystem.calls.length = 0;
+            await expect(searchWorkspaceFiles({ scope: target, query: 'a', ...(mode ? { mode } : {}) }))
+                .rejects.toMatchObject({ errorCode: 'filesystem_identity_custody_unavailable',
+                    details: { reason: 'requester_identity_unavailable' } });
+            expect(filesystem.calls).toHaveLength(1);
+        }
+    });
+    it('preserves a closed filesystem admission cause through every workspace filesystem sink', async () => {
+        filesystem.response = { ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+            error: 'Filesystem admission refused', details: { reason: 'requester_identity_unavailable' } };
+        const calls = [() => workspaceReadFile(target, 'a'), () => workspaceWriteFile(target, 'a', 'unchanged'),
+            () => workspaceListDirectory(target, '.'), () => workspaceGetDirectoryTree(target, '.', 1),
+            ...operations.map(operation => () => operation.run(target))];
+        for (const call of calls) {
+            await expect(call()).resolves.toMatchObject({ success: false,
+                errorCode: 'filesystem_identity_custody_unavailable', details: { reason: 'requester_identity_unavailable' } });
+        }
+        expect(filesystem.calls).toHaveLength(calls.length);
+        expect([...filesystem.paths]).toEqual(['/repo/a']);
+        filesystem.response = { ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+            error: 'Filesystem admission refused', details: { reason: 'requester_identity_unavailable', path: '/private' } };
+        const untrustedFailure = await workspaceReadFile(target, 'a');
+        expect(untrustedFailure).toMatchObject({ success: false, errorCode: 'filesystem_identity_custody_unavailable' });
+        expect(untrustedFailure).not.toHaveProperty('details');
+    });
     it('reads exact ranged slices of a larger file through admission, including tail and past EOF', async () => {
         const bytes = Uint8Array.from({ length: 3_000_019 }, (_, index) => index % 256);
         filesystem.fileBytes = bytes;
@@ -295,10 +758,10 @@ describe('shared workspace filesystem Action admission', () => {
                 push: () => { throw new Error('A file result must use the file Action'); },
                 navigateToSession: () => { throw new Error('A file result must use the file Action'); },
                 openProject: async () => { throw new Error('A file result must use the file Action'); },
-                openFile: async ({ path, ...address }, options) => execute('workspace.tabs.open', {
+                openFile: async ({ path, ...address }, options) => (await execute('workspace.tabs.open', {
                     file: { target: address, path, anchor: options?.anchor, anchorSource: options?.anchorSource },
                     mode: 'preview', find: options?.find,
-                }).ok,
+                })).ok,
             })).toEqual({ ok: true });
             const opened = workspace.tabs[workspace.groups[workspace.focusedGroupId].activeTabId].target;
             if (host === 'session') {
@@ -327,6 +790,53 @@ describe('shared workspace filesystem Action admission', () => {
             expect(filesystem.calls.filter(call => (call as { method: string }).method === 'statFile')).toHaveLength(1);
             await screen.unmount();
         } finally { handoff.dispose(); }
+    });
+    it('previews a guest-only file through the admitted workspace root', async () => {
+        const { refreshWorkspaceFileDetails } = await import('@/components/workspaces/files/details/workspaceFileDetails/refreshWorkspaceFileDetails');
+        const content = 'The controller has no copy of this guest file.';
+        filesystem.placedFileRoot = target.rootPath;
+        filesystem.fileBytes = new TextEncoder().encode(content);
+        const preview = await refreshWorkspaceFileDetails({
+            scope: target, filePath: 'guest-only.txt', diffMode: 'both', includeDiff: false,
+        });
+        expect(preview.error).toBeNull();
+        expect(preview.fileContent?.content).toBe(content);
+    });
+    it('reads a Code preview of an attached workspace from its guest, not from the controller (QA cut 34)', async () => {
+        // Cut 34: the managed Code README said "This file couldn't be read" because the read went to the controller's disk.
+        const { useCodeTextFile } = await import('@/components/projects/files/code/useCodeTextFile');
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId, workspaceId: 'attached-checkout', managedId: 'native-guest',
+            controller: { machineId: target.machineId, installationId: 'installed-controller' }, rootPath: target.rootPath };
+        filesystem.fileBytes = new TextEncoder().encode('# guest readme');
+        const preview = await renderHook(() => useCodeTextFile({ serverId, machineId: target.machineId, rootPath: target.rootPath, workspace }, 'README.md'));
+        await vi.waitFor(() => expect(filesystem.calls).toContainEqual(expect.objectContaining({ method: 'daemon.filesystem.readFile' })));
+        expect(filesystem.calls).toContainEqual(expect.objectContaining({ method: 'daemon.filesystem.readFile', machineId: workspace.controller.machineId,
+            payload: expect.objectContaining({ workspace }) }));
+        await preview.unmount();
+    });
+    it('keeps a managed Review media read from routing to the controller disk', async () => {
+        const { ChangedFilesReviewDiffBlock } = await import('@/components/workspaces/scm/review/ChangedFilesReviewDiffBlock');
+        const { createChangedFilesReviewDiffStateSource } = await import('@/components/workspaces/scm/review/ChangedFilesReviewDiffStore');
+        const { createThemeFixture } = await import('@/dev/testkit/fixtures/themeFixtures');
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'attached-checkout', managedId: 'native-guest',
+            controller: { machineId: target.machineId, installationId: 'installed-controller' }, rootPath: target.rootPath } as const;
+        const filePath = 'recording.mp4';
+        const diffStateSource = createChangedFilesReviewDiffStateSource();
+        diffStateSource.setDiffState(filePath, { status: 'loaded', diff: '', error: null });
+        filesystem.fileBytes = new Uint8Array(2048);
+        const review = await renderScreen(createElement(ChangedFilesReviewDiffBlock, {
+            theme: createThemeFixture(), sessionId: 'review-session', snapshotSignature: 'review-scope',
+            filePath, diffStateSource, reviewCommentsEnabled: false, reviewCommentDrafts: [],
+            workspaceScope: { ...target, serverId, workspace },
+        }));
+        try {
+            await vi.waitFor(() => expect(filesystem.calls).toContainEqual(expect.objectContaining({ method: 'statFile' })));
+            const stats = filesystem.calls.filter(call => (call as FilesystemBoundaryRequest).method === 'statFile');
+            expect(stats).toEqual([expect.objectContaining({ machineId: workspace.controller.machineId,
+                payload: expect.objectContaining({ workspace }) })]);
+        } finally {
+            await review.unmount();
+        }
     });
     it('keeps a cold viewer loading beyond 15 seconds and publishes the successful inline read', async () => {
         const text = 'riverglassneedle late success';
@@ -411,6 +921,7 @@ describe('shared workspace filesystem Action admission', () => {
         storage.getState().applySettingsForScope(accountScope, settings, 1);
         homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
         filesystem.fileBytes = new Uint8Array(3_000_000).fill(120);
+        filesystem.placedFileRoot = target.rootPath;
         const read = await workspaceReadFile(target, 'file', { maxBytes: 4_000_000 });
         expect(read.success, !read.success ? read.error : undefined).toBe(true);
         if (read.success) expect(Buffer.from(read.content, 'base64').equals(Buffer.from(filesystem.fileBytes))).toBe(true);
@@ -509,7 +1020,10 @@ describe('shared workspace filesystem Action admission', () => {
         expect([...filesystem.paths]).toEqual(['/repo/a']);
     });
 
-    it.each(['file', 'folder'] as const)('the real New %s control presents approval and completes only after replay', async kind => {
+    it.each([
+        { kind: 'file', succeeds: true }, { kind: 'folder', succeeds: true },
+        { kind: 'file', succeeds: false }, { kind: 'folder', succeeds: false },
+    ] as const)('the real New $kind control settles approved replay (success=$succeeds)', async ({ kind, succeeds }) => {
         const actionId = kind === 'file' ? 'daemon.filesystem.writeFile' : 'daemon.filesystem.createDirectory';
         await homes.requireUiApproval(serverId, actionId);
         const machine = createMachineFixture({ id: target.machineId, activeAt: Date.now() });
@@ -536,14 +1050,16 @@ describe('shared workspace filesystem Action admission', () => {
         expect(opened).toEqual([]);
         expect(expanded).not.toHaveBeenCalled();
         const artifactId = homes.artifacts(serverId).list()[0]!.id;
-        filesystem.response = kind === 'file' ? { success: true, hash: 'sha256:created' } : { success: true };
+        filesystem.response = succeeds
+            ? kind === 'file' ? { success: true, hash: 'sha256:created' } : { success: true }
+            : { ok: false, errorCode: 'access_denied', error: 'Filesystem permission denied' };
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         await act(async () => {
             const decision = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
                 { surface: 'ui', serverId });
             expect(decision, JSON.stringify({ decision, approvalBody: homes.artifacts(serverId).readPlainBody(artifactId), calls: filesystem.calls }))
-                .toMatchObject({ ok: true, result: { status: 'executed' } });
+                .toMatchObject({ ok: true, result: { status: succeeds ? 'executed' : 'failed' } });
             const account = await captureActionAccountContext(serverId);
             try {
                 const artifact = await account.fetchArtifact(artifactId);
@@ -553,7 +1069,14 @@ describe('shared workspace filesystem Action admission', () => {
                 storage.getState().updateArtifact(artifact);
             } finally { account.dispose(); }
         });
-        await vi.waitFor(() => kind === 'file' ? expect(opened).toEqual(['created.txt']) : expect(expanded).toHaveBeenCalledWith(['created.txt']));
+        if (succeeds) {
+            await vi.waitFor(() => kind === 'file' ? expect(opened).toEqual(['created.txt']) : expect(expanded).toHaveBeenCalledWith(['created.txt']));
+        } else {
+            await vi.waitFor(() => expect(alerts).toHaveBeenCalledWith(expect.any(String), 'Filesystem permission denied'));
+            expect(opened).toEqual([]);
+            expect(expanded).not.toHaveBeenCalled();
+            expect([...filesystem.paths]).toEqual(['/repo/a']);
+        }
         expect(filesystem.calls.filter(call => (call as { method: string }).method === actionId))
             .toEqual([expect.objectContaining({ payload: kind === 'file'
                 ? { rootPath: '/repo', path: '/repo/created.txt', content: '', expectedHash: null }
@@ -603,6 +1126,48 @@ describe('shared workspace filesystem Action admission', () => {
             method: 'daemon.filesystem.readFile',
             payload: { rootPath: '/repo', path: '/repo/README.md' },
         })]);
+    });
+
+    it('lists only guest entries in the Files tree and search when the controller has the same root path', async () => {
+        const { listWorkspaceRepositoryDirectoryEntries } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
+        const { searchWorkspaceFiles, workspaceFileSearchCache } = await import('@/sync/domains/workspaces/files/workspaceFileSearch');
+        const { machineFilesystemListDirectory } = await import('@/sync/ops/machineFileBrowser');
+        workspaceFileSearchCache.clearCache(target);
+
+        const rootPath = target.rootPath;
+        const guestEntries = [{ name: 'guest-only.txt', type: 'file', gitIgnored: false }] as const;
+        const controllerEntries = [{ name: 'controller-only.txt', type: 'file' }] as const;
+        const machine = { machineId: target.machineId, tokenEpoch: 0 };
+        // The receiving Machine has a registered guest at this root. Its unrooted
+        // browse Action still sees the controller filesystem at the very same path.
+        await answerExternalActionAccountForHome(homes, serverId, {
+            ...machine, actionId: 'daemon.filesystem.listDirectory',
+            execute: (input, { target: recipient }) => {
+                const request = FilesystemListDirectoryInputSchema.parse(input);
+                const placed = recipient.machineId === machine.machineId && request.rootPath === rootPath;
+                return { success: true, entries: request.path === rootPath ? placed ? guestEntries : controllerEntries : [],
+                    gitIgnoreAvailable: true };
+            },
+        });
+        await answerExternalActionAccountForHome(homes, serverId, {
+            ...machine, actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.browseDirectory,
+            execute: input => {
+                const { path } = DaemonFilesystemListDirectoryRequestSchema.parse(input);
+                const entries = path === rootPath ? controllerEntries.map(entry => ({ ...entry, path: `${path}/${entry.name}` })) : [];
+                return { ok: true, path, entries, truncated: false };
+            },
+        });
+        await answerExternalActionAccountForHome(homes, serverId, {
+            ...machine, actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles,
+            execute: () => ({ ok: false, errorCode: 'ripgrep_unavailable' }),
+        });
+
+        const controller = await machineFilesystemListDirectory(target.machineId, { path: rootPath }, { serverId });
+        expect(controller).toMatchObject({ ok: true, entries: [{ name: 'controller-only.txt' }] });
+        const tree = await listWorkspaceRepositoryDirectoryEntries({ scope: target, directoryPath: '' });
+        expect(tree).toMatchObject({ ok: true, entries: [{ name: 'guest-only.txt', gitIgnored: false }] });
+        const search = await searchWorkspaceFiles({ scope: target, query: '', resultType: 'file' });
+        expect(search.map(entry => entry.fullPath)).toEqual(['guest-only.txt']);
     });
 
     it('routes bounded directory reads through the same Action policy choke point', async () => {
@@ -713,6 +1278,43 @@ describe('shared workspace filesystem Action admission', () => {
         expect(expanded).toHaveBeenCalledWith(['b', 'b/sub', 'other']);
         expect(refresh).toHaveBeenCalledOnce();
         await hook.unmount();
+    });
+    it.each(['rename', 'delete'] as const)('shows the filesystem refusal when an approved tree %s fails', async operation => {
+        const actionId = operation === 'rename' ? 'daemon.filesystem.rename' : 'daemon.filesystem.delete';
+        await homes.requireUiApproval(serverId, actionId);
+        const { useWorkspaceRepositoryTreeRowActions } = await import('@/hooks/workspaces/files/useWorkspaceRepositoryTreeRowActions');
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+        const { createActionApprovalContinuationObserver } = await import('@/components/approvals/actionApprovalContinuation');
+        const refresh = vi.fn();
+        const expanded = vi.fn();
+        const observer = createActionApprovalContinuationObserver({ onExecuted: refresh });
+        const hook = await renderHook(() => useWorkspaceRepositoryTreeRowActions({
+            workspaceScope: { ...target, serverId }, writeActionsEnabled: true,
+            expandedPaths: ['a', 'a/sub', 'other'], onExpandedPathsChange: expanded, onRequestRefresh: refresh,
+            onActionApproval: observer.requestApproval,
+        }));
+        await act(async () => { await hook.getCurrent().onSelectRowMenuItem({ path: 'a', type: 'file' },
+            operation === 'rename' ? 'repository-tree-menuitem-rename' : 'repository-tree-menuitem-delete'); });
+        const artifactId = observer.getSnapshot().approval?.artifactId;
+        if (!artifactId) throw new Error('Expected pending tree approval');
+        expect(alerts).not.toHaveBeenCalled();
+        filesystem.response = { ok: false, errorCode: 'access_denied', error: 'Filesystem permission denied' };
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const decision = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { surface: 'ui', serverId });
+        expect(decision).toMatchObject({ ok: true, result: { status: 'failed',
+            execution: { ok: false, errorCode: 'access_denied' } } });
+        const { captureActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureActionAccountContext(serverId);
+        try {
+            const artifact = await account.fetchArtifact(artifactId);
+            if (!artifact) throw new Error('Approval Artifact disappeared');
+            await act(async () => { observer.observeArtifact(artifact); observer.deliverSettlement(); });
+        } finally { account.dispose(); observer.dispose(); await hook.unmount(); }
+        expect([...filesystem.paths]).toEqual(['/repo/a']);
+        expect(refresh).not.toHaveBeenCalled();
+        expect(expanded).not.toHaveBeenCalled();
+        expect(alerts).toHaveBeenCalledWith(expect.any(String), 'Filesystem permission denied');
     });
     it.each(operations)('$actionId cannot reach the machine when UI-disabled', async operation => {
         const scope = accountScope;

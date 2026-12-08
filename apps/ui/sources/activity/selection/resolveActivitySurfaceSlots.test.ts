@@ -12,6 +12,7 @@ import {
 import { resolveActivitySurfaceSlots } from './resolveActivitySurfaceSlots';
 import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import type { ActivityAttentionItem } from '@/activity/attention/activityAttentionTypes';
 
 afterEach(() => sessionRuntimeObservations.clear());
 
@@ -30,17 +31,43 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 }
 
 describe('resolveActivitySurfaceSlots', () => {
-    it.each(['runtime', 'content', 'stale'] as const)('keeps dwell recency separate from runtime freshness: %s', (recency) => {
-        const now = 1_000_000;
+    it('gives a Workflow decision the existing capped primary slot', () => {
+        const item: ActivityAttentionItem = {
+            kind: 'item', glyph: 'workflow',
+            scope: { serverId: 'server-a', accountId: 'account-a' },
+            subject: { kind: 'workflow_run', runId: 'run-a' },
+            sourceKey: 'run-a', occurrenceKey: 'invocation-a', activityInstanceKey: 'workflow-a',
+            meaningfulActivityAt: 990, active: true, hasAttention: true, priority: 8,
+            workStatus: { state: 'waiting_for_review', bucket: 'needs_you', tone: 'attention', attentionType: 'decision', word: 'Review' },
+            attentionState: 'action_required', title: 'Workflow', subtitle: 'Review step',
+            openTarget: { kind: 'workflow_run', id: 'run-a', serverId: 'server-a', invocationId: 'invocation-a' },
+            openRoute: '/workflows/runs/run-a', template: 'needs_you',
+        };
+        const overview = buildActivityOverviewSnapshot({ sessions: [], nowMs: 1_000 });
+        const slots = resolveActivitySurfaceSlots({
+            overview: { ...overview, items: [item] },
+            selection: createLiveActivitySelectionSpec(resolveActivitySurfacePolicy({
+                liveActivitiesMode: 'attention', liveActivitiesStrategy: 'dynamic_primary',
+            })),
+        });
+        expect(slots.selectedCandidates).toEqual([item]);
+        expect(slots.selectedSessions).toEqual([]);
+    });
+    const now = 1_000_000;
+    it.each([
+        { evidence: 'recent online transition', activeAt: now, updatedAt: 1, keepsPrevious: true },
+        { evidence: 'recent content', activeAt: 1, updatedAt: now, keepsPrevious: true },
+        { evidence: 'old online transition and old content', activeAt: 1, updatedAt: 1, keepsPrevious: false },
+    ])('keeps dwell recency separate from online presence: $evidence', ({ activeAt, updatedAt, keepsPrevious }) => {
         const previous = createSessionFixture({ id: 'previous-dwell', serverId: 'server-a',
             active: true, activeAt: 1, presence: 'online', thinking: false, thinkingAt: 1,
-            updatedAt: recency === 'content' ? now : 1,
+            updatedAt,
             pendingUserActionRequestCount: 1, agentState: pendingAgentState('user_action') });
         const next = createSessionFixture({ id: 'next-dwell', serverId: 'server-a',
             active: true, presence: 'online', updatedAt: now,
             pendingPermissionRequestCount: 1, agentState: pendingAgentState('permission') });
         sessionRuntimeObservations.observe({ serverId: 'server-a', sessionId: previous.id }, {
-            active: true, thinking: false, activeAt: recency === 'runtime' ? now : 1, presence: 'online',
+            active: true, thinking: false, activeAt, presence: 'online',
         });
         const overview = buildActivityOverviewSnapshot({ sessions: [next, previous], nowMs: now });
         const slots = resolveActivitySurfaceSlots({ overview, nowMs: now,
@@ -50,8 +77,11 @@ describe('resolveActivitySurfaceSlots', () => {
                 liveActivitiesMode: 'attention', liveActivitiesStrategy: 'dynamic_primary',
             })), dwellMs: 90_000, staleAfterMs: 120_000 },
         });
-        expect(slots.primarySession?.sessionId).toBe(recency === 'stale' ? next.id : previous.id);
-        expect(projectUiSessionAwareness(previous, now).freshness).toBe(recency === 'runtime' ? 'live' : 'stale');
+        const expectedPrimary = keepsPrevious ? previous.id : next.id;
+        expect(slots.selectionReason).toBe('dynamic_primary');
+        expect(slots.selectedSessions.map((candidate) => candidate.sessionId)).toEqual([expectedPrimary]);
+        expect(slots.primarySession?.sessionId).toBe(expectedPrimary);
+        expect(projectUiSessionAwareness(previous, now).freshness).toBe('live');
     });
     it('excludes ready unread sessions from focused live-activity selection when includeReady is disabled', () => {
         const overview = buildActivityOverviewSnapshot({
@@ -147,51 +177,6 @@ describe('resolveActivitySurfaceSlots', () => {
         expect(slots.overflowCount).toBe(1);
     });
 
-    it('holds the previous dynamic primary inside dwell while it is fresh', () => {
-        const overview = buildActivityOverviewSnapshot({
-            sessions: [
-                createSessionFixture({
-                    id: 'permission',
-                    active: true,
-                    presence: 'online',
-                    pendingPermissionRequestCount: 1,
-                    agentState: pendingAgentState('permission'),
-                    updatedAt: 2_000,
-                }),
-                createSessionFixture({
-                    id: 'action',
-                    serverId: 'server-a',
-                    active: true,
-                    presence: 'online',
-                    pendingUserActionRequestCount: 1,
-                    agentState: pendingAgentState('user_action'),
-                    updatedAt: 1_000,
-                }),
-            ],
-            nowMs: 2_500,
-        });
-        const params = {
-            overview,
-            previousPrimaryAddress: { serverId: 'server-a', sessionId: 'action' },
-            previousPrimaryChangedAtMs: 2_000,
-            nowMs: 2_500,
-            selection: {
-                ...createLiveActivitySelectionSpec(resolveActivitySurfacePolicy({
-                    liveActivitiesMode: 'attention',
-                    liveActivitiesStrategy: 'dynamic_primary',
-                })),
-                dwellMs: 1_000,
-                staleAfterMs: 5_000,
-            },
-        };
-
-        const slots = resolveActivitySurfaceSlots(params);
-
-        expect(slots.selectionReason).toBe('dynamic_primary');
-        expect(slots.selectedSessions.map((candidate) => candidate.sessionId)).toEqual(['action']);
-        expect(slots.primarySession?.sessionId).toBe('action');
-    });
-
     it('switches the dynamic primary after dwell elapses', () => {
         const overview = buildActivityOverviewSnapshot({
             sessions: [
@@ -227,50 +212,6 @@ describe('resolveActivitySurfaceSlots', () => {
                 })),
                 dwellMs: 1_000,
                 staleAfterMs: 5_000,
-            },
-        };
-
-        const slots = resolveActivitySurfaceSlots(params);
-
-        expect(slots.selectedSessions.map((candidate) => candidate.sessionId)).toEqual(['permission']);
-        expect(slots.primarySession?.sessionId).toBe('permission');
-    });
-
-    it('switches the dynamic primary when the previous candidate is stale', () => {
-        const overview = buildActivityOverviewSnapshot({
-            sessions: [
-                createSessionFixture({
-                    id: 'permission',
-                    active: true,
-                    presence: 'online',
-                    pendingPermissionRequestCount: 1,
-                    agentState: pendingAgentState('permission'),
-                    updatedAt: 2_000,
-                }),
-                createSessionFixture({
-                    id: 'action',
-                    serverId: 'server-a',
-                    active: true,
-                    presence: 'online',
-                    pendingUserActionRequestCount: 1,
-                    agentState: pendingAgentState('user_action'),
-                    updatedAt: 1_000,
-                }),
-            ],
-            nowMs: 2_600,
-        });
-        const params = {
-            overview,
-            previousPrimaryAddress: { serverId: 'server-a', sessionId: 'action' },
-            previousPrimaryChangedAtMs: 2_000,
-            nowMs: 2_600,
-            selection: {
-                ...createLiveActivitySelectionSpec(resolveActivitySurfacePolicy({
-                    liveActivitiesMode: 'attention',
-                    liveActivitiesStrategy: 'dynamic_primary',
-                })),
-                dwellMs: 1_000,
-                staleAfterMs: 500,
             },
         };
 

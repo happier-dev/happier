@@ -1,4 +1,6 @@
 import type { LocalServiceActionRequestV1 } from '@happier-dev/protocol';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
 
 import type { ProcessTreeTerminationInput, ProcessTreeTerminationOutcome, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
@@ -27,14 +29,11 @@ export type TerminateListenerProbeResult =
 export type TerminateProcessControl = Readonly<{
     probeListener(input: TerminateListenerProbeInput): Promise<TerminateListenerProbeResult>;
     terminateTree(input: ProcessTreeTerminationInput): Promise<ProcessTreeTerminationResult>;
-    wait(ms: number): Promise<void>;
 }>;
 
 export type TerminateDetectedServiceConfig = Readonly<{
     /** Override the shared terminator's dev-server grace budget. */
     graceMs?: number;
-    verifyPollMs?: number;
-    verifyAttempts?: number;
 }>;
 
 export type TerminateDetectedServiceInput = Readonly<{
@@ -46,9 +45,6 @@ export type TerminateDetectedServiceInput = Readonly<{
 }>;
 
 export type TerminateDetectedService = (input: TerminateDetectedServiceInput) => Promise<LocalServiceActionExecutionOutcome>;
-
-const DEFAULT_VERIFY_POLL_MS = 200;
-const DEFAULT_VERIFY_ATTEMPTS = 10;
 
 function identityMatches(expected: TerminateProcessIdentity, actual: TerminateProcessIdentity): boolean {
     if (actual.pid !== expected.pid) return false;
@@ -67,6 +63,8 @@ function isPortReleased(probe: TerminateListenerProbeResult, identity: Terminate
 
 function refusedOutcome(outcome: ProcessTreeTerminationOutcome): LocalServiceActionExecutionOutcome {
     switch (outcome.reason) {
+        case 'native_service_control_required': return { status: 'denied', reasonCode: 'native_service_control_required' };
+        case 'ownership_unavailable': return { status: 'denied', reasonCode: 'process_identity_unavailable' };
         case 'identity_changed': return { status: 'denied', reasonCode: 'identity_changed' };
         case 'protected_process': return { status: 'denied', reasonCode: 'protected_process' };
         case 'permission_denied': return { status: 'failed', reasonCode: 'terminate_permission_denied' };
@@ -79,9 +77,6 @@ export function createTerminateDetectedService(
     control: TerminateProcessControl,
     config: TerminateDetectedServiceConfig = {},
 ): TerminateDetectedService {
-    const verifyPollMs = config.verifyPollMs ?? DEFAULT_VERIFY_POLL_MS;
-    const verifyAttempts = config.verifyAttempts ?? DEFAULT_VERIFY_ATTEMPTS;
-
     return async ({ request, entry, now, execution }) => {
         if (execution?.signal?.aborted) return { status: 'denied', reasonCode: 'access_denied' };
         const provenance = entry.provenance?.process;
@@ -109,14 +104,15 @@ export function createTerminateDetectedService(
                 tree: execution?.tree ?? true,
                 policy: request.force ? 'kill' : 'stop',
                 rootKind: 'dev_server',
-                ...(execution ? { authorizeSnapshot: async snapshot => !execution.signal?.aborted
-                    && (!execution.authorizeSnapshot || await execution.authorizeSnapshot(snapshot))
+                ...(execution ? { authorizeSnapshot: async (snapshot, targets) => !execution.signal?.aborted
+                    && (!execution.authorizeSnapshot || await execution.authorizeSnapshot(snapshot, targets))
                     && !execution.signal?.aborted,
                     authorizeSignal: async () => !execution.signal?.aborted
                         && (!execution.authorizeSignal || await execution.authorizeSignal()) && !execution.signal?.aborted } : {}),
                 ...(config.graceMs === undefined ? {} : { graceMs: config.graceMs }),
             });
-        } catch {
+        } catch (error) {
+            logger.warnLocalFile('[Local service] Native termination failed', projectActionFailureCauseV1(error, 'local_service.terminate.signal', { allowUnknownErrorCode: false }));
             return { status: 'failed', reasonCode: 'terminate_signal_failed' };
         }
         const refused = result.outcomes.find(outcome => outcome.outcome === 'refused');
@@ -129,13 +125,9 @@ export function createTerminateDetectedService(
         // Tree liveness and generation verification belong to the shared terminator. The
         // listener owner only verifies its socket after that operation has completed.
         const notBefore = Date.now();
-        let after: TerminateListenerProbeResult = { status: 'indeterminate' };
-        for (let attempt = 0; attempt <= verifyAttempts; attempt += 1) {
-            after = await control.probeListener({ ...probeInput, notBefore });
-            if (isPortReleased(after, current.identity)) {
-                return survived ? { status: 'failed', reasonCode: 'terminate_signal_failed' } : { status: 'succeeded' };
-            }
-            if (attempt < verifyAttempts) await control.wait(verifyPollMs);
+        const after = await control.probeListener({ ...probeInput, notBefore });
+        if (isPortReleased(after, current.identity)) {
+            return survived ? { status: 'failed', reasonCode: 'terminate_signal_failed' } : { status: 'succeeded' };
         }
         if (after.status === 'indeterminate') return { status: 'failed', reasonCode: 'port_release_unverified' };
         return { status: 'failed', reasonCode: ended || survived ? 'port_not_released' : 'terminate_no_process_signaled' };

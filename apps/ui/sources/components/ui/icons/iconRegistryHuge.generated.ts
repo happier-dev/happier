@@ -6,7 +6,7 @@
 import Album01Icon from '@hugeicons/core-free-icons/Album01Icon';
 import Alert01Icon from '@hugeicons/core-free-icons/Alert01Icon';
 import AlertCircleIcon from '@hugeicons/core-free-icons/AlertCircleIcon';
-import Archive01Icon from '@hugeicons/core-free-icons/Archive01Icon';
+import Archive03Icon from '@hugeicons/core-free-icons/Archive03Icon';
 import ArrowAllDirectionIcon from '@hugeicons/core-free-icons/ArrowAllDirectionIcon';
 import ArrowDown01Icon from '@hugeicons/core-free-icons/ArrowDown01Icon';
 import ArrowDown02Icon from '@hugeicons/core-free-icons/ArrowDown02Icon';
@@ -14,6 +14,7 @@ import ArrowExpand01Icon from '@hugeicons/core-free-icons/ArrowExpand01Icon';
 import ArrowLeft01Icon from '@hugeicons/core-free-icons/ArrowLeft01Icon';
 import ArrowLeft02Icon from '@hugeicons/core-free-icons/ArrowLeft02Icon';
 import ArrowLeftRightIcon from '@hugeicons/core-free-icons/ArrowLeftRightIcon';
+import ArrowLeftToLineIcon from '@hugeicons/core-free-icons/ArrowLeftToLineIcon';
 import ArrowRight01Icon from '@hugeicons/core-free-icons/ArrowRight01Icon';
 import ArrowRight02Icon from '@hugeicons/core-free-icons/ArrowRight02Icon';
 import ArrowShrink01Icon from '@hugeicons/core-free-icons/ArrowShrink01Icon';
@@ -21,10 +22,13 @@ import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardI
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon';
 import ArrowUp01Icon from '@hugeicons/core-free-icons/ArrowUp01Icon';
 import ArrowUp02Icon from '@hugeicons/core-free-icons/ArrowUp02Icon';
+import ArrowUpBigIcon from '@hugeicons/core-free-icons/ArrowUpBigIcon';
 import ArrowUpDownIcon from '@hugeicons/core-free-icons/ArrowUpDownIcon';
+import ArrowUpRight01Icon from '@hugeicons/core-free-icons/ArrowUpRight01Icon';
 import AtIcon from '@hugeicons/core-free-icons/AtIcon';
 import Atom01Icon from '@hugeicons/core-free-icons/Atom01Icon';
 import Attachment02Icon from '@hugeicons/core-free-icons/Attachment02Icon';
+import BadgeIcon from '@hugeicons/core-free-icons/BadgeIcon';
 import BarChartIcon from '@hugeicons/core-free-icons/BarChartIcon';
 import BinocularsIcon from '@hugeicons/core-free-icons/BinocularsIcon';
 import Book01Icon from '@hugeicons/core-free-icons/Book01Icon';
@@ -47,19 +51,24 @@ import ChartLineData01Icon from '@hugeicons/core-free-icons/ChartLineData01Icon'
 import ChartRelationshipIcon from '@hugeicons/core-free-icons/ChartRelationshipIcon';
 import Chatting01Icon from '@hugeicons/core-free-icons/Chatting01Icon';
 import CheckListIcon from '@hugeicons/core-free-icons/CheckListIcon';
+import CheckmarkBadge01Icon from '@hugeicons/core-free-icons/CheckmarkBadge01Icon';
 import CheckmarkCircle01Icon from '@hugeicons/core-free-icons/CheckmarkCircle01Icon';
 import CheckmarkSquare01Icon from '@hugeicons/core-free-icons/CheckmarkSquare01Icon';
 import CircleArrowDown01Icon from '@hugeicons/core-free-icons/CircleArrowDown01Icon';
 import CircleArrowRight01Icon from '@hugeicons/core-free-icons/CircleArrowRight01Icon';
 import CircleArrowUp01Icon from '@hugeicons/core-free-icons/CircleArrowUp01Icon';
+import CircleArrowUpLeftIcon from '@hugeicons/core-free-icons/CircleArrowUpLeftIcon';
 import CircleIcon from '@hugeicons/core-free-icons/CircleIcon';
+import ClipboardCopyIcon from '@hugeicons/core-free-icons/ClipboardCopyIcon';
 import ClipboardIcon from '@hugeicons/core-free-icons/ClipboardIcon';
+import ClipboardPasteIcon from '@hugeicons/core-free-icons/ClipboardPasteIcon';
 import Clock01Icon from '@hugeicons/core-free-icons/Clock01Icon';
 import CloudCheckIcon from '@hugeicons/core-free-icons/CloudCheckIcon';
 import CloudDownloadIcon from '@hugeicons/core-free-icons/CloudDownloadIcon';
 import CloudIcon from '@hugeicons/core-free-icons/CloudIcon';
 import CloudOffIcon from '@hugeicons/core-free-icons/CloudOffIcon';
 import CloudUploadIcon from '@hugeicons/core-free-icons/CloudUploadIcon';
+import CommandIcon from '@hugeicons/core-free-icons/CommandIcon';
 import Comment01Icon from '@hugeicons/core-free-icons/Comment01Icon';
 import ComputerPhoneSyncIcon from '@hugeicons/core-free-icons/ComputerPhoneSyncIcon';
 import ContrastIcon from '@hugeicons/core-free-icons/ContrastIcon';
@@ -70,10 +79,14 @@ import CornerUpLeftIcon from '@hugeicons/core-free-icons/CornerUpLeftIcon';
 import CornerUpRightIcon from '@hugeicons/core-free-icons/CornerUpRightIcon';
 import CpuIcon from '@hugeicons/core-free-icons/CpuIcon';
 import CreditCardIcon from '@hugeicons/core-free-icons/CreditCardIcon';
+import CropIcon from '@hugeicons/core-free-icons/CropIcon';
 import CrosshairIcon from '@hugeicons/core-free-icons/CrosshairIcon';
 import CubeIcon from '@hugeicons/core-free-icons/CubeIcon';
+import Cursor01Icon from '@hugeicons/core-free-icons/Cursor01Icon';
+import CursorRectangleSelection01Icon from '@hugeicons/core-free-icons/CursorRectangleSelection01Icon';
 import DashboardSpeed01Icon from '@hugeicons/core-free-icons/DashboardSpeed01Icon';
 import DashboardSquare01Icon from '@hugeicons/core-free-icons/DashboardSquare01Icon';
+import Database02Icon from '@hugeicons/core-free-icons/Database02Icon';
 import Delete01Icon from '@hugeicons/core-free-icons/Delete01Icon';
 import DiscordIcon from '@hugeicons/core-free-icons/DiscordIcon';
 import Dollar01Icon from '@hugeicons/core-free-icons/Dollar01Icon';
@@ -83,11 +96,11 @@ import EyeIcon from '@hugeicons/core-free-icons/EyeIcon';
 import File01Icon from '@hugeicons/core-free-icons/File01Icon';
 import FileCodeIcon from '@hugeicons/core-free-icons/FileCodeIcon';
 import FileDiffIcon from '@hugeicons/core-free-icons/FileDiffIcon';
-import FileDownloadIcon from '@hugeicons/core-free-icons/FileDownloadIcon';
+import FileDownIcon from '@hugeicons/core-free-icons/FileDownIcon';
 import FileEmpty01Icon from '@hugeicons/core-free-icons/FileEmpty01Icon';
 import FileMinusIcon from '@hugeicons/core-free-icons/FileMinusIcon';
 import FilePlusIcon from '@hugeicons/core-free-icons/FilePlusIcon';
-import FileUploadIcon from '@hugeicons/core-free-icons/FileUploadIcon';
+import FileUpIcon from '@hugeicons/core-free-icons/FileUpIcon';
 import Files01Icon from '@hugeicons/core-free-icons/Files01Icon';
 import FilterMailIcon from '@hugeicons/core-free-icons/FilterMailIcon';
 import FingerPrintIcon from '@hugeicons/core-free-icons/FingerPrintIcon';
@@ -108,11 +121,13 @@ import GiftIcon from '@hugeicons/core-free-icons/GiftIcon';
 import GitCommitIcon from '@hugeicons/core-free-icons/GitCommitIcon';
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon';
 import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon';
+import GitPullRequestDraftIcon from '@hugeicons/core-free-icons/GitPullRequestDraftIcon';
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon';
 import GithubIcon from '@hugeicons/core-free-icons/GithubIcon';
 import GlobeIcon from '@hugeicons/core-free-icons/GlobeIcon';
 import GoogleIcon from '@hugeicons/core-free-icons/GoogleIcon';
 import Grid2X2Icon from '@hugeicons/core-free-icons/Grid2X2Icon';
+import Grid3X3Icon from '@hugeicons/core-free-icons/Grid3X3Icon';
 import GripVerticalIcon from '@hugeicons/core-free-icons/GripVerticalIcon';
 import GroupItemsIcon from '@hugeicons/core-free-icons/GroupItemsIcon';
 import HammerIcon from '@hugeicons/core-free-icons/HammerIcon';
@@ -123,6 +138,7 @@ import HeadingIcon from '@hugeicons/core-free-icons/HeadingIcon';
 import HeartIcon from '@hugeicons/core-free-icons/HeartIcon';
 import HelpCircleIcon from '@hugeicons/core-free-icons/HelpCircleIcon';
 import HierarchySquare03Icon from '@hugeicons/core-free-icons/HierarchySquare03Icon';
+import HighlighterIcon from '@hugeicons/core-free-icons/HighlighterIcon';
 import HistoryIcon from '@hugeicons/core-free-icons/HistoryIcon';
 import Home01Icon from '@hugeicons/core-free-icons/Home01Icon';
 import HourglassIcon from '@hugeicons/core-free-icons/HourglassIcon';
@@ -151,6 +167,7 @@ import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon';
 import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon';
 import MailOpenIcon from '@hugeicons/core-free-icons/MailOpenIcon';
 import MapPinIcon from '@hugeicons/core-free-icons/MapPinIcon';
+import MemoryStickIcon from '@hugeicons/core-free-icons/MemoryStickIcon';
 import Menu01Icon from '@hugeicons/core-free-icons/Menu01Icon';
 import Message01Icon from '@hugeicons/core-free-icons/Message01Icon';
 import Mic01Icon from '@hugeicons/core-free-icons/Mic01Icon';
@@ -170,13 +187,17 @@ import NoteIcon from '@hugeicons/core-free-icons/NoteIcon';
 import Notification01Icon from '@hugeicons/core-free-icons/Notification01Icon';
 import NotificationOff01Icon from '@hugeicons/core-free-icons/NotificationOff01Icon';
 import OctagonXIcon from '@hugeicons/core-free-icons/OctagonXIcon';
+import OptionIcon from '@hugeicons/core-free-icons/OptionIcon';
+import PackageIcon from '@hugeicons/core-free-icons/PackageIcon';
 import PaintBoardIcon from '@hugeicons/core-free-icons/PaintBoardIcon';
 import PaintBrush01Icon from '@hugeicons/core-free-icons/PaintBrush01Icon';
 import PanelRightCloseIcon from '@hugeicons/core-free-icons/PanelRightCloseIcon';
 import PanelRightOpenIcon from '@hugeicons/core-free-icons/PanelRightOpenIcon';
 import PauseCircleIcon from '@hugeicons/core-free-icons/PauseCircleIcon';
+import PauseIcon from '@hugeicons/core-free-icons/PauseIcon';
 import PeerToPeer01Icon from '@hugeicons/core-free-icons/PeerToPeer01Icon';
 import PencilEdit01Icon from '@hugeicons/core-free-icons/PencilEdit01Icon';
+import PencilEdit02Icon from '@hugeicons/core-free-icons/PencilEdit02Icon';
 import PencilIcon from '@hugeicons/core-free-icons/PencilIcon';
 import PieChart01Icon from '@hugeicons/core-free-icons/PieChart01Icon';
 import PinIcon from '@hugeicons/core-free-icons/PinIcon';
@@ -189,7 +210,7 @@ import PlusSignSquareIcon from '@hugeicons/core-free-icons/PlusSignSquareIcon';
 import PreviousIcon from '@hugeicons/core-free-icons/PreviousIcon';
 import Pulse01Icon from '@hugeicons/core-free-icons/Pulse01Icon';
 import PuzzleIcon from '@hugeicons/core-free-icons/PuzzleIcon';
-import QrCode01Icon from '@hugeicons/core-free-icons/QrCode01Icon';
+import QrCodeIcon from '@hugeicons/core-free-icons/QrCodeIcon';
 import QuotesIcon from '@hugeicons/core-free-icons/QuotesIcon';
 import RadioButtonIcon from '@hugeicons/core-free-icons/RadioButtonIcon';
 import RadioIcon from '@hugeicons/core-free-icons/RadioIcon';
@@ -199,7 +220,7 @@ import RepeatIcon from '@hugeicons/core-free-icons/RepeatIcon';
 import Resize01Icon from '@hugeicons/core-free-icons/Resize01Icon';
 import Rocket01Icon from '@hugeicons/core-free-icons/Rocket01Icon';
 import Route01Icon from '@hugeicons/core-free-icons/Route01Icon';
-import Scissor01Icon from '@hugeicons/core-free-icons/Scissor01Icon';
+import ScissorIcon from '@hugeicons/core-free-icons/ScissorIcon';
 import Search01Icon from '@hugeicons/core-free-icons/Search01Icon';
 import SecurityCheckIcon from '@hugeicons/core-free-icons/SecurityCheckIcon';
 import Sent02Icon from '@hugeicons/core-free-icons/Sent02Icon';
@@ -222,19 +243,22 @@ import StarIcon from '@hugeicons/core-free-icons/StarIcon';
 import StopCircleIcon from '@hugeicons/core-free-icons/StopCircleIcon';
 import StopIcon from '@hugeicons/core-free-icons/StopIcon';
 import Sun01Icon from '@hugeicons/core-free-icons/Sun01Icon';
+import TableIcon from '@hugeicons/core-free-icons/TableIcon';
 import Tag02Icon from '@hugeicons/core-free-icons/Tag02Icon';
 import Target01Icon from '@hugeicons/core-free-icons/Target01Icon';
 import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon';
 import TextBoldIcon from '@hugeicons/core-free-icons/TextBoldIcon';
 import TextFontIcon from '@hugeicons/core-free-icons/TextFontIcon';
+import TextIcon from '@hugeicons/core-free-icons/TextIcon';
 import TextItalicIcon from '@hugeicons/core-free-icons/TextItalicIcon';
 import TextStrikethroughIcon from '@hugeicons/core-free-icons/TextStrikethroughIcon';
 import TextUnderlineIcon from '@hugeicons/core-free-icons/TextUnderlineIcon';
-import Tick01Icon from '@hugeicons/core-free-icons/Tick01Icon';
+import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon';
 import TickDouble01Icon from '@hugeicons/core-free-icons/TickDouble01Icon';
 import Timer01Icon from '@hugeicons/core-free-icons/Timer01Icon';
 import ToggleOnIcon from '@hugeicons/core-free-icons/ToggleOnIcon';
 import TranslateIcon from '@hugeicons/core-free-icons/TranslateIcon';
+import UndoIcon from '@hugeicons/core-free-icons/UndoIcon';
 import UngroupItemsIcon from '@hugeicons/core-free-icons/UngroupItemsIcon';
 import Unlink01Icon from '@hugeicons/core-free-icons/Unlink01Icon';
 import Upload01Icon from '@hugeicons/core-free-icons/Upload01Icon';
@@ -257,22 +281,28 @@ import type { IconName } from './iconRegistry.generated';
 
 /** Concepts HugeIcons can draw. A concept absent here falls back to the Phosphor registry. */
 export const HUGE_ICON_REGISTRY = {
-    'archive': Archive01Icon,
+    'archive': Archive03Icon,
     'arrow-arc-left': ArrowTurnBackwardIcon,
     'arrow-arc-right': ArrowTurnForwardIcon,
     'arrow-circle-down': CircleArrowDown01Icon,
     'arrow-circle-right': CircleArrowRight01Icon,
     'arrow-circle-up': CircleArrowUp01Icon,
+    'arrow-circle-up-left': CircleArrowUpLeftIcon,
     'arrow-clockwise': Refresh04Icon,
+    'arrow-counter-clockwise': UndoIcon,
     'arrow-down': ArrowDown02Icon,
     'arrow-elbow-down-left': CornerDownLeftIcon,
     'arrow-elbow-down-right': CornerDownRightIcon,
     'arrow-elbow-up-left': CornerUpLeftIcon,
     'arrow-elbow-up-right': CornerUpRightIcon,
+    'arrow-fat-up': ArrowUpBigIcon,
     'arrow-left': ArrowLeft02Icon,
+    'arrow-line-left': ArrowLeftToLineIcon,
+    'arrow-line-right': ArrowLeftToLineIcon,
     'arrow-right': ArrowRight02Icon,
     'arrow-square-out': ExternalLinkIcon,
     'arrow-up': ArrowUp02Icon,
+    'arrow-up-right': ArrowUpRight01Icon,
     'arrows-clockwise': Refresh01Icon,
     'arrows-down-up': ArrowUpDownIcon,
     'arrows-in': ArrowShrink01Icon,
@@ -308,13 +338,15 @@ export const HUGE_ICON_REGISTRY = {
     'chat-circle-dots': Comment01Icon,
     'chat-dots': BubbleChatIcon,
     'chats-circle': Chatting01Icon,
-    'check': Tick01Icon,
+    'check': Tick02Icon,
     'check-circle': CheckmarkCircle01Icon,
     'check-square': CheckmarkSquare01Icon,
     'checks': TickDouble01Icon,
     'circle': CircleIcon,
     'circle-half': ContrastIcon,
     'clipboard': ClipboardIcon,
+    'clipboard-arrow-in': ClipboardCopyIcon,
+    'clipboard-arrow-out': ClipboardPasteIcon,
     'clock': Clock01Icon,
     'clock-counter-clockwise': HistoryIcon,
     'cloud': CloudIcon,
@@ -323,12 +355,17 @@ export const HUGE_ICON_REGISTRY = {
     'cloud-check': CloudCheckIcon,
     'cloud-slash': CloudOffIcon,
     'code': SourceCodeIcon,
+    'command': CommandIcon,
+    'control': ArrowUp01Icon,
     'copy': Copy01Icon,
     'cpu': CpuIcon,
     'credit-card': CreditCardIcon,
+    'crop': CropIcon,
     'crosshair': CrosshairIcon,
     'cube': CubeIcon,
     'currency-dollar': Dollar01Icon,
+    'cursor': Cursor01Icon,
+    'database': Database02Icon,
     'desktop': ComputerPhoneSyncIcon,
     'device-mobile': SmartPhone01Icon,
     'discord-logo': DiscordIcon,
@@ -343,8 +380,8 @@ export const HUGE_ICON_REGISTRY = {
     'eye': EyeIcon,
     'eye-slash': ViewOffSlashIcon,
     'file': FileEmpty01Icon,
-    'file-arrow-down': FileDownloadIcon,
-    'file-arrow-up': FileUploadIcon,
+    'file-arrow-down': FileDownIcon,
+    'file-arrow-up': FileUpIcon,
     'file-code': FileCodeIcon,
     'file-dashed': FileEmpty01Icon,
     'file-diff': FileDiffIcon,
@@ -371,16 +408,19 @@ export const HUGE_ICON_REGISTRY = {
     'git-diff': GitCompareIcon,
     'git-merge': GitMergeIcon,
     'git-pull-request': GitPullRequestIcon,
+    'git-pull-request-draft': GitPullRequestDraftIcon,
     'github-logo': GithubIcon,
     'globe': GlobeIcon,
     'google-logo': GoogleIcon,
     'graph': ChartRelationshipIcon,
     'grid-four': Grid2X2Icon,
+    'grid-nine': Grid3X3Icon,
     'hammer': HammerIcon,
     'hand': HandIcon,
     'hard-drive-download': HardDriveDownloadIcon,
     'hard-drives': HardDriveIcon,
     'heart': HeartIcon,
+    'highlighter': HighlighterIcon,
     'hourglass': HourglassIcon,
     'house': Home01Icon,
     'image': Image01Icon,
@@ -408,6 +448,7 @@ export const HUGE_ICON_REGISTRY = {
     'magnifying-glass': Search01Icon,
     'mailbox': InboxIcon,
     'map-pin': MapPinIcon,
+    'memory': MemoryStickIcon,
     'microphone': Mic01Icon,
     'microphone-slash': MicOff01Icon,
     'minus': MinusSignIcon,
@@ -420,6 +461,8 @@ export const HUGE_ICON_REGISTRY = {
     'note': NoteIcon,
     'note-pencil': PencilEdit01Icon,
     'octagon-x': OctagonXIcon,
+    'option': OptionIcon,
+    'package': PackageIcon,
     'paint-brush': PaintBrush01Icon,
     'palette': PaintBoardIcon,
     'pane-arrangement': LayoutRightIcon,
@@ -427,9 +470,11 @@ export const HUGE_ICON_REGISTRY = {
     'paper-plane-tilt': SentIcon,
     'paperclip': Attachment02Icon,
     'path': Route01Icon,
+    'pause': PauseIcon,
     'pause-circle': PauseCircleIcon,
     'paw-print': FootprintsIcon,
     'pencil': PencilIcon,
+    'pencil-circle': PencilEdit02Icon,
     'pencil-simple': PencilEdit01Icon,
     'person': UserIcon,
     'phone': CallIcon,
@@ -442,7 +487,7 @@ export const HUGE_ICON_REGISTRY = {
     'push-pin': PinIcon,
     'push-pin-slash': PinOffIcon,
     'puzzle-piece': PuzzleIcon,
-    'qr-code': QrCode01Icon,
+    'qr-code': QrCodeIcon,
     'question': HelpCircleIcon,
     'quotes': QuotesIcon,
     'radio': RadioIcon,
@@ -453,7 +498,10 @@ export const HUGE_ICON_REGISTRY = {
     'rocket': Rocket01Icon,
     'rocket-launch': Rocket01Icon,
     'scales': JusticeScale01Icon,
-    'scissors': Scissor01Icon,
+    'scissors': ScissorIcon,
+    'seal': BadgeIcon,
+    'seal-check': CheckmarkBadge01Icon,
+    'selection': CursorRectangleSelection01Icon,
     'share': Share01Icon,
     'share-network': PeerToPeer01Icon,
     'shield': Shield01Icon,
@@ -484,6 +532,7 @@ export const HUGE_ICON_REGISTRY = {
     'stop': StopIcon,
     'stop-circle': StopCircleIcon,
     'sun': Sun01Icon,
+    'table': TableIcon,
     'tag': Tag02Icon,
     'target': Target01Icon,
     'terminal': TerminalIcon,
@@ -492,6 +541,7 @@ export const HUGE_ICON_REGISTRY = {
     'text-h': HeadingIcon,
     'text-italic': TextItalicIcon,
     'text-strikethrough': TextStrikethroughIcon,
+    'text-t': TextIcon,
     'text-underline': TextUnderlineIcon,
     'timer': Timer01Icon,
     'toggle-right': ToggleOnIcon,

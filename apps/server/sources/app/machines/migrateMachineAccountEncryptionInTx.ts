@@ -1,11 +1,12 @@
+import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { machineStoredContentMatchesAccountMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { type AccountEncryptionMigrateMachinesDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import type { Tx } from "@/storage/inTx";
 import { compareAndSwapMachineContentInTx } from "./compareAndSwapMachineContentInTx";
 import { serializeMachineKeyBasis } from "./machineSerialization";
-import { resolveCurrentMachineRecipientAccountIdsInTx } from "./machineAccess";
+import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
 
 export class MachineAccountEncryptionMigrationConflictError extends Error {
     constructor() {
@@ -41,8 +42,8 @@ async function readMachineAccountEncryptionMigrationRowsInTx(
     accountId: string,
 ): Promise<readonly MachineAccountEncryptionMigrationRow[]> {
     return await tx.machine.findMany({
-        where: { accountId },
-        select: {
+        where: { accountId, revokedAt: null, replacedByMachineId: null },
+        select: withMachineContentSelect({
             id: true,
             kind: true,
             metadata: true,
@@ -51,8 +52,8 @@ async function readMachineAccountEncryptionMigrationRowsInTx(
             daemonStateVersion: true,
             dataEncryptionKey: true,
             contentPublicKeyFingerprint: true,
-        },
-    });
+        }),
+    }).then(decodeMachineStoredContent);
 }
 
 function bytesEqual(
@@ -196,14 +197,6 @@ export async function migrateMachineAccountEncryptionInTx(params: Readonly<{
         }
     }
 
-    const markChanged =
-        params.markChanged
-        ?? (async (machineId: string) => {
-            for (const accountId of await resolveCurrentMachineRecipientAccountIdsInTx(params.tx, machineId)) {
-                await markAccountChanged(params.tx, { accountId, kind: "machine", entityId: machineId });
-            }
-        });
-
     for (const item of params.directive.items) {
         const updated = await compareAndSwapMachineContentInTx({
             tx: params.tx,
@@ -224,7 +217,19 @@ export async function migrateMachineAccountEncryptionInTx(params: Readonly<{
         if (!updated) {
             throw new MachineAccountEncryptionMigrationConflictError();
         }
-        await markChanged(item.machineId);
+        if (params.markChanged) {
+            await params.markChanged(item.machineId);
+        }
+    }
+
+    if (!params.markChanged && params.directive.items.length > 0) {
+        const audiences = await readMachineAudienceAccountIdsForMachinesInTx(
+            params.tx,
+            params.directive.items.map(item => item.machineId),
+        );
+        if (audiences.size > 0) {
+            await markAccountProjectionChanges(params.tx, "machine", audiences);
+        }
     }
 
     return { status: "applied" };

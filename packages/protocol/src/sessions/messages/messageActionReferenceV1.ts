@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 
@@ -94,6 +94,7 @@ export function projectMessageActionProvenanceCategoryV1(
         case 'sessionAction':
         case 'happierMcp':
         case 'agentRuntimeFirstInput':
+        case 'hostOnboarding':
           return 'unknown';
       }
     case 'happierSession':

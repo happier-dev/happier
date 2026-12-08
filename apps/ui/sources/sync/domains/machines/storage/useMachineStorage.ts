@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { HappierStorageCategoryIdV1, HappierStorageSummaryV1 } from '@happier-dev/protocol/storage/storageV1';
-import { useMachineDaemonReadTarget } from '../useMachineDaemonReadTarget';
+import { useMachineDaemonReadTarget, useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { machineStorageStore, type MachineStorageState } from './machineStorageStore';
 import type { MachineStorageKey } from './machineRpc';
 
@@ -8,10 +8,10 @@ export type MachineStorageHookInput = MachineStorageKey & Readonly<{ enabled?: b
 
 /** Exact Home/Account identity comes from the one daemon-read target; storage adds its daemon-restart edge. */
 export function useMachineStorageTarget(input: MachineStorageHookInput) {
-    const { key, enabled, offline, daemonStateVersion } = useMachineDaemonReadTarget(input);
-    React.useEffect(() => {
-        machineStorageStore.daemonStateChanged(key, daemonStateVersion);
-    }, [key, daemonStateVersion]);
+    const { key, enabled, offline } = useMachineDaemonReadTarget({ ...input, observeDaemonStateVersion: false });
+    useMachineDaemonRevisionObserver(key, React.useCallback(version => {
+        machineStorageStore.daemonStateChanged(key, version);
+    }, [key]));
     return { key, enabled, offline };
 }
 
@@ -23,6 +23,7 @@ export function useMachineStorageSelection<T>(key: MachineStorageKey, select: (s
 
 export const selectStorageStatus = (state: MachineStorageState) => state.status;
 export const selectStorageSummary = (state: MachineStorageState) => state.summary;
+export const selectStorageFailure = (state: MachineStorageState) => state.failure;
 export const selectStoragePile = (state: MachineStorageState) => state.summary?.pile ?? null;
 export const selectStorageScan = (state: MachineStorageState) => state.summary?.wholeDisk ?? null;
 
@@ -30,6 +31,14 @@ export function useMachineStorageDemand(key: MachineStorageKey, enabled: boolean
     React.useEffect(() => {
         if (!enabled) return;
         return machineStorageStore.demand(key);
+    }, [enabled, key]);
+}
+
+export function useAgentSessionsStorageDemand(input: MachineStorageHookInput): void {
+    const { key, enabled } = useMachineStorageTarget(input);
+    React.useLayoutEffect(() => {
+        if (!enabled) return;
+        return machineStorageStore.demandAgentSessions(key);
     }, [enabled, key]);
 }
 

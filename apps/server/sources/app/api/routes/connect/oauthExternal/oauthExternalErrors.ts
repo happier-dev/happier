@@ -9,3 +9,9 @@ export class OAuthProviderConfigurationChangedError extends Error {
         this.name = "OAuthProviderConfigurationChangedError";
     }
 }
+
+export class ExternalOAuthAccountProofRejected extends Error {
+    constructor() {
+        super("Invalid Account proof for OAuth finalization");
+    }
+}

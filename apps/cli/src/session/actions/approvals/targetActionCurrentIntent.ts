@@ -1,17 +1,16 @@
-import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { TargetActionApprovalRequestV1Schema, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import type { PluginLocalizedStringV2, TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { resolvePluginLocalizedStringV2Text as resolveLocalizedConfirmationText } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
-import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
-import { targetActionApprovalSubjectsEqual } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
-import { projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmission } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { admitApprovalRequesterDecisionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { projectTargetActionApprovalInvocationV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { createLiveApprovalDecision } from './liveDecision';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmission, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { createCliApprovalsArtifactStore } from './artifactStore';
-
-function resolveLocalizedConfirmationText(value: PluginLocalizedStringV2): string {
-  return typeof value === 'string' ? value : value.fallback;
-}
+import { persistTargetActionReceipt } from './targetActionSettlement';
+import { buildTargetActionApprovalDecisionResult, createTargetActionAutomaticContinuationV1 } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { traceExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 
 function createTargetActionApprovalRequestCandidate(
   currentIntent: TargetActionCurrentIntentRequest,
@@ -28,7 +27,7 @@ function createTargetActionApprovalRequestCandidate(
   } = currentIntent;
   const requestedSurface = invocationSurface ?? surface;
   const approvalRequiredByActionSettings = action.approvalRequiredByActionSettings === true;
-  if (!action.confirmation && !approvalRequiredByActionSettings) {
+  if (!action.confirmation && !approvalRequiredByActionSettings && !currentIntent.automaticChecks) {
     currentIntent.reportUnavailable?.('approval_not_required');
     return null;
   }
@@ -37,6 +36,16 @@ function createTargetActionApprovalRequestCandidate(
     currentIntent.reportUnavailable?.('approval_input_unrepresentable');
     return null;
   }
+  const liveOnly = currentIntent.approvalInputCustody === 'live_only' || projected.confidentialPaths.length > 0
+    || (requesterConfirmation !== undefined && requestedSurface === 'plugin');
+  let retainedOrigin = executionOriginV1;
+  if (liveOnly && executionOriginV1) {
+    // The held invocation already owns the original operands. Persisting its
+    // envelope would bypass the confidential-input projection above.
+    const { originalActionEnvelope: _privateEnvelope, ...proof } = executionOriginV1;
+    retainedOrigin = proof;
+  }
+  const confirmation = resolveTargetActionConfirmationPresentation(action.confirmation, projected);
   const candidate = {
     v: 1,
     kind: 'plugin_target_action',
@@ -55,21 +64,23 @@ function createTargetActionApprovalRequestCandidate(
     input: projected.input,
     secretInputPaths: action.secretInputPaths ?? [],
     ...(action.secretInputLabels === undefined ? {} : { secretInputLabels: action.secretInputLabels }),
-    ...(currentIntent.approvalInputCustody === 'live_only' || projected.confidentialPaths.length || requesterConfirmation && requestedSurface === 'plugin'
-      ? { approvalInputCustody: 'live_only' } : {}),
+    ...(confirmation?.inputFields === undefined ? {} : { inputFields: confirmation.inputFields }),
+    ...(liveOnly ? { approvalInputCustody: 'live_only' } : {}),
     ...(action.accountId ? { accountId: action.accountId } : {}),
     ...(action.resourceId ? { resourceId: action.resourceId } : {}),
     sourceCustody: action.sourceCustody,
     policyFingerprint: action.policyFingerprint,
     subjectFingerprint: fingerprint,
+    ...(liveOnly || action.environmentApprovalScope === undefined ? {} : { environmentApprovalScope: action.environmentApprovalScope }),
     ...(replayPlacement === undefined ? {} : { replayPlacement }),
-    ...(executionOriginV1 === undefined ? {} : { executionOriginV1 }),
+    ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
-    summary: action.confirmation
-      ? resolveLocalizedConfirmationText(action.confirmation.title)
+    ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
+    summary: confirmation
+      ? resolveLocalizedConfirmationText(confirmation.title)
       : 'Action approval required',
-    ...(action.confirmation?.body
-      ? { detail: resolveLocalizedConfirmationText(action.confirmation.body) }
+    ...(confirmation?.body
+      ? { detail: resolveLocalizedConfirmationText(confirmation.body) }
       : {}),
   } as const;
   const parsed = TargetActionApprovalRequestV1Schema.safeParse(candidate);
@@ -84,29 +95,13 @@ function createTargetActionApprovalRequestCandidate(
   return parsed.data;
 }
 
-/**
- * Rebuilds the persisted approval subject from the current canonical Action
- * owner. The durable placement is supplied only after exact-daemon re-entry,
- * so stale source custody, policy, input, presentation, or placement refuses
- * before the target handler begins.
- */
-export function targetActionApprovalMatchesCurrentIntent(
-  request: TargetActionApprovalRequestV1,
-  currentIntent: TargetActionCurrentIntentRequest,
-): boolean {
-  const candidate = createTargetActionApprovalRequestCandidate(currentIntent, {
-    createdAtMs: request.createdAtMs,
-    updatedAtMs: request.updatedAtMs,
-  });
-  return candidate !== null
-    && candidate.subjectFingerprint === request.subjectFingerprint
-    && targetActionApprovalSubjectsEqual(candidate, request);
-}
-
 export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
-  create: (request: TargetActionApprovalRequestV1) => Promise<Readonly<{ artifactId: string }>>;
+  create: (request: TargetActionApprovalRequestV1,
+    onReady?: (created: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => void,
+  ) => Promise<Readonly<{ artifactId: string; request?: TargetActionApprovalRequestV1 }>>;
   read: (artifactId: string) => Promise<TargetActionApprovalRequestV1 | null>;
   update?: ReturnType<typeof createCliApprovalsArtifactStore>['targetActionApprovalsUpdate'];
+  createExecutionUpdater?: ReturnType<typeof createCliApprovalsArtifactStore>['createTargetActionExecutionUpdater'];
   subscribeChanges?: (
     artifactId: string,
     onChange: () => void,
@@ -114,90 +109,114 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
   ) => Readonly<{ dispose(): void | Promise<void> }>;
   now?: () => number;
 }>): (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult> {
-  const coordinator = getSharedBlockingApprovalCoordinator();
   const subscribeChanges = deps.subscribeChanges;
   return async (currentIntent) => {
     const { fingerprint, signal } = currentIntent;
     const now = (deps.now ?? Date.now)();
-    const request = createTargetActionApprovalRequestCandidate(currentIntent, {
+    const proposedRequest = createTargetActionApprovalRequestCandidate(currentIntent, {
       createdAtMs: now,
       updatedAtMs: now,
     });
-    if (request === null) {
+    if (proposedRequest === null) {
       return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     }
     const update = deps.update;
     // A durable request has its existing replay writer. Live-only operands
     // instead require the incumbent's receipt port before creating consent.
-    if (request.approvalInputCustody === 'live_only' && !update) {
+    if (proposedRequest.approvalInputCustody === 'live_only' && !update) {
       currentIntent.reportUnavailable?.('approval_factory_unavailable');
       return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     }
+    const liveDecision = createLiveApprovalDecision({ read: async artifactId => {
+      const request = await deps.read(artifactId);
+      traceExternalActionInnerStage('contributed.target_invoke.approval', { artifactId, approvalStatus: request?.status ?? null });
+      return request;
+    }, signal, subscribeChanges });
     let created: Awaited<ReturnType<typeof deps.create>>;
-    try { created = await deps.create(request); }
+    try { created = await deps.create(proposedRequest, ready => {
+      traceExternalActionInnerStage('contributed.target_invoke.approval', { artifactId: ready.artifactId, approvalStatus: ready.request.status });
+      // The mounted host already took the Action decision. An automatic
+      // continuation only needs a waiter if it actually reaches another decision.
+      if (ready.request.approvalInputCustody === 'live_only'
+        && ready.request.automaticChecks?.humanApprovalRequired !== false) {
+        void liveDecision.register(ready);
+      }
+    }); }
     catch (error) {
+      await liveDecision.cancelCreation();
       currentIntent.reportUnavailable?.('approval_artifact_create_failed');
       throw error;
     }
     const artifactId = created.artifactId.trim();
+    const retainedRequest = created.request ?? proposedRequest;
     if (!artifactId) {
+      await liveDecision.cancelCreation();
       currentIntent.reportUnavailable?.('approval_artifact_id_unavailable');
       return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     }
-    if (request.approvalInputCustody !== 'live_only') {
+    let request = retainedRequest;
+    let automaticApproval = false;
+    if (retainedRequest.automaticChecks?.humanApprovalRequired === false) {
+      const context = currentIntent.automationContext;
+      if (!update || !context) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
+      const automatic = createTargetActionAutomaticContinuationV1({ read: deps.read, update,
+        actionAutomations: context.actionAutomationPort });
+      const admitted = await automatic.admit(artifactId, retainedRequest, context);
+      if ('ok' in admitted) return { status: 'unavailable', code: admitted.errorCode };
+      if (admitted !== retainedRequest) {
+        const failure = await automatic.write(artifactId, admitted, context);
+        if (failure) return { status: 'unavailable', code: failure.errorCode };
+      }
+      const resumed = await automatic.resume(artifactId, admitted, context);
+      if ('ok' in resumed) return { status: 'unavailable', code: resumed.errorCode };
+      if (resumed.kind === 'refused') return { status: 'unavailable', code: resumed.failure.errorCode,
+        ...(resumed.request.automaticChecks?.notices ? { automationNotices: resumed.request.automaticChecks.notices } : {}) };
+      request = resumed.request;
+      automaticApproval = resumed.kind === 'approved';
+    }
+    if (request.approvalInputCustody !== 'live_only' && !automaticApproval) {
+      await liveDecision.cancelCreation();
       return { status: 'deferred', artifactId };
     }
-    const result = await coordinator.waitForDecision({
-      artifactId,
-      request,
-      signal,
-      readRequest: () => deps.read(artifactId),
-      ...(subscribeChanges ? {
-        subscribeChanges: (onChange, onError) => subscribeChanges(artifactId, onChange, onError),
-      } : {}),
-    });
+    if (!automaticApproval) await currentIntent.onLiveApprovalRequested?.(artifactId);
+    const result = automaticApproval ? { decision: 'approve' as const, request }
+      : await liveDecision.waitForDecision({ artifactId, request });
     const decidedRequest = StoredTargetActionApprovalRequestV1Schema.safeParse(result.request);
     if (!decidedRequest.success
       || decidedRequest.data.subjectFingerprint !== fingerprint
-      || !targetActionApprovalSubjectsEqual(request, decidedRequest.data)) {
-      return { status: 'unavailable', code: 'plugin_action_current_intent_mismatch' };
+      || decidedRequest.data.qualifiedActionId !== request.qualifiedActionId
+      || !sameStrictJsonValue(decidedRequest.data.environmentApprovalScope, request.environmentApprovalScope)
+      || decidedRequest.data.accountId !== request.accountId
+      || decidedRequest.data.executionOriginV1?.accountId !== request.executionOriginV1?.accountId
+      || !sameStrictJsonValue(settleTargetActionApprovalReplayInputs(decidedRequest.data).input,
+        settleTargetActionApprovalReplayInputs(request, decidedRequest.data.status).input)) {
+      return { status: 'unavailable', code: 'plugin_action_current_intent_mismatch', mismatch: { field: 'fingerprint_source' } };
     }
-    if (result.decision === 'approve') {
-      if (!update) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
-      const executionClaim = TargetActionApprovalRequestV1Schema.parse({ ...decidedRequest.data,
-        status: 'executing', updatedAtMs: Math.max((deps.now ?? Date.now)(), decidedRequest.data.updatedAtMs),
-      });
-      const claimed = await update({ artifactId, request: executionClaim });
-      if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
+    if (result.decision !== 'approve') {
+      return { status: 'rejected', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE };
     }
-    return result.decision === 'approve'
-      ? { status: 'approved', fingerprint, artifactId,
-          settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {
-            if (admittedArtifactId !== artifactId || !update) throw new Error('approval_stale');
-            const latest = await deps.read(artifactId);
-            if (!latest || latest.approvalInputCustody !== 'live_only'
-              || latest.status !== 'executing' || latest.decision?.kind !== 'approve'
-              || !targetActionApprovalSubjectsEqual(request, latest)) throw new Error('approval_stale');
-            const executedAtMs = Math.max((deps.now ?? Date.now)(), latest.updatedAtMs);
-            const terminal = TargetActionApprovalRequestV1Schema.parse({ ...latest,
-              status: execution.ok ? 'executed' : 'failed', updatedAtMs: executedAtMs,
-              execution: { ...execution, executedAtMs,
-                ...(execution.errorCode === PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
-                  ? { errorCode: 'approval_execution_outcome_unknown' } : {}),
-              },
-            });
-            const updated = await update({ artifactId, request: terminal });
-            if (!updated.ok) throw new Error(updated.errorCode);
-          },
-          ...(request.requesterConfirmation ? { revalidateRequesterDecision: async () => {
-            const invocation = projectTargetActionApprovalInvocationV1(request);
-            return invocation !== null && (await admitApprovalRequesterDecisionV1({
-              request: { ...request, ...invocation },
-              context: { authority: 'present_user', surface: 'ui', runtimeAccountId: request.requesterConfirmation!.executionAccountId,
-                requesterApprovalDecision: result.requesterApprovalDecision },
-            })).ok;
-          } } : {}),
-        }
-      : { status: 'rejected', code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE };
+    // A recorded approval decision is history once its effect has settled.
+    // Rejoining that receipt must not claim or execute the same intent again.
+    if (decidedRequest.data.status !== 'approved') {
+      const terminal = buildTargetActionApprovalDecisionResult(decidedRequest.data);
+      return terminal.ok ? { status: 'deferred', artifactId } : { status: 'unavailable', code: terminal.errorCode };
+    }
+    if (!update) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
+    const executionClaim = TargetActionApprovalRequestV1Schema.parse({ ...decidedRequest.data,
+      status: 'executing', updatedAtMs: Math.max((deps.now ?? Date.now)(), decidedRequest.data.updatedAtMs),
+    });
+    const writeExecution = deps.createExecutionUpdater?.(artifactId) ?? (request => update({ artifactId, request }));
+    const claimed = await writeExecution(executionClaim);
+    if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
+    return { status: 'approved', fingerprint, artifactId,
+      ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
+      settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {
+        if (admittedArtifactId !== artifactId) throw new Error('approval_stale');
+        const executedAtMs = Math.max((deps.now ?? Date.now)(), executionClaim.updatedAtMs);
+        const settled = await persistTargetActionReceipt({ request: executionClaim, execution, executedAtMs,
+          write: async request => (await writeExecution(TargetActionApprovalRequestV1Schema.parse(request))).ok });
+        if (!settled) throw new Error('approval_execution_outcome_unknown');
+      },
+    };
   };
 }

@@ -1,14 +1,15 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
-import { getAccountScopedBlobCiphertextBase64LengthV1 } from '../crypto/accountScopedCipherEnvelope.js';
+import { getAccountScopedBlobCiphertextLengthV2 } from '../crypto/accountScopedCipherEnvelope.js';
 import {
   StrictJsonValueSchema,
   type JsonValue as StrictJsonValue,
 } from '../json/strictJsonValue.js';
 import { ParticipantRecipientV1Schema } from '../messages/structured/participantMessageV1.js';
 import { SessionTargetV1Schema } from '../actions/sessionTargetV1.js';
+import { SessionServerStartSpawnDraftV1Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { ScmDiffSummaryDiscussInputSchema } from '../scm/diffSummaryResult.js';
 import {
   SyncedSessionAuthoringValueV1Schema,
@@ -17,9 +18,10 @@ import {
 export const SESSION_DRAFT_MAX_ID_UTF8_BYTES = 256;
 export const SESSION_DRAFT_MAX_FIELDS = 256;
 export const SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES = 512 * 1024;
-export const SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH = getAccountScopedBlobCiphertextBase64LengthV1(
+export const SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH = getAccountScopedBlobCiphertextLengthV2(
   SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES,
 );
+export const SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1 = 'new-session/' as const;
 export const SESSION_DRAFT_SOCKET_EVENT = 'session-draft-updated' as const;
 export const SESSION_DRAFT_ROUTE_READ = '/v1/account/session-drafts/read' as const;
 export const SESSION_DRAFT_ROUTE_LIST = '/v1/account/session-drafts/list' as const;
@@ -36,15 +38,15 @@ export type SessionDraftAddressV1 = z.infer<typeof SessionDraftAddressV1Schema>;
 
 export function canonicalSessionDraftAddressV1(address: SessionDraftAddressV1): string {
   return address.kind === 'newSession'
-    ? `new-session/${address.draftId}`
+    ? `${SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1}${address.draftId}`
     : `session/${encodeURIComponent(address.sessionId)}`;
 }
 
 function isCanonicalSessionDraftAddressV1(value: string): boolean {
-  if (value.startsWith('new-session/')) {
+  if (value.startsWith(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1)) {
     const parsed = SessionDraftAddressV1Schema.safeParse({
       kind: 'newSession',
-      draftId: value.slice('new-session/'.length),
+      draftId: value.slice(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1.length),
     });
     return parsed.success && canonicalSessionDraftAddressV1(parsed.data) === value;
   }
@@ -84,7 +86,7 @@ export type DraftFieldV1<T extends StrictJsonValue = StrictJsonValue> = Readonly
  * flat authoring vocabulary into current selections. The released V1 catalog
  * itself remains the sole schema owner.
  */
-export const SessionDraftPredecessorAuthoringValueV1Schema = SyncedSessionAuthoringValueV1Schema;
+export const SessionDraftPredecessorAuthoringValueV1Schema: typeof SyncedSessionAuthoringValueV1Schema = SyncedSessionAuthoringValueV1Schema;
 export type SessionDraftPredecessorAuthoringValueV1 = z.infer<
   typeof SessionDraftPredecessorAuthoringValueV1Schema
 >;
@@ -115,6 +117,7 @@ export const SessionDraftSessionMessagingValueV1Schema = lazyZodSchema(() => z.d
     timeoutSeconds: z.optional(z.number().check(z.int(), z.positive())),
   }),
   z.strictObject({ kind: z.literal('post_update') }),
+  z.strictObject({ kind: z.literal('ask_new_session'), launch: SessionServerStartSpawnDraftV1Schema }),
 ]));
 export type SessionDraftSessionMessagingValueV1 = z.infer<typeof SessionDraftSessionMessagingValueV1Schema>;
 
@@ -238,7 +241,7 @@ export const SessionDraftStoredContentEnvelopeV1Schema = lazyZodSchema(() => z.d
   }),
 ]));
 export type SessionDraftStoredContentEnvelopeV1 = z.infer<typeof SessionDraftStoredContentEnvelopeV1Schema>;
-export const SessionDraftStoredContentEnvelopeV1StoredSchema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV1Schema);
+export const SessionDraftStoredContentEnvelopeV1StoredSchema: typeof SessionDraftStoredContentEnvelopeV1Schema = createStoredReadSchema(SessionDraftStoredContentEnvelopeV1Schema);
 
 export const SessionDraftRecordV1Schema = lazyZodSchema(() => z.strictObject({
   address: SessionDraftAddressV1Schema,
@@ -306,5 +309,5 @@ export const SessionDraftChangeHintV1Schema = lazyZodSchema(() => z.strictObject
   status: z.enum(['present', 'deleted']),
 }));
 export type SessionDraftChangeHintV1 = z.infer<typeof SessionDraftChangeHintV1Schema>;
-export const SessionDraftSocketUpdateV1Schema = SessionDraftChangeHintV1Schema;
+export const SessionDraftSocketUpdateV1Schema: typeof SessionDraftChangeHintV1Schema = SessionDraftChangeHintV1Schema;
 export type SessionDraftSocketUpdateV1 = SessionDraftChangeHintV1;

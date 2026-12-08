@@ -1,36 +1,45 @@
+import { isAccountCurrentnessEntityIdV1 } from '@happier-dev/protocol/changes';
 import * as React from 'react';
-import { useIsFocused } from '@react-navigation/native';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import type { ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { useArtifact } from '@/sync/domains/state/storage';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useRetainArtifactBodies } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     areServerProfileIdentifiersEquivalent,
-    listServerProfiles,
+    getServerProfileById,
     resolveServerProfileForPortableIdentity,
 } from '@/sync/domains/server/serverProfiles';
-import { captureActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useApprovalAutomaticChecksPresentation } from './useApprovalAutomaticChecksPresentation';
 
-function hasCompatibleApprovalArtifact(
-    artifact: DecryptedArtifact | null,
-    expectedServerIdentityId: string | null,
-    /** The caller addressed this Home by its portable identity, not a device-local profile id. */
-    requestedByPortableIdentity: boolean,
-): boolean {
-    if (!artifact) return true;
+function parseApprovalArtifact(artifact: DecryptedArtifact | null) {
     // A retained encrypted Artifact is intentionally readable only as a locked
     // structural row. Its body cannot be header-validated until the canonical
     // encryption owner opens it, so preserve it for the screen's locked-state
     // presentation instead of reclassifying it as malformed/missing.
-    if (artifact.isDecrypted === false) return true;
-    if (typeof artifact.body !== 'string') return false;
-    const parsed = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
-    if (!parsed) return false;
+    if (!artifact || artifact.isDecrypted === false) return null;
+    return typeof artifact.body === 'string'
+        ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) ?? undefined
+        : undefined;
+}
+
+function hasCompatibleApprovalArtifact(
+    artifact: DecryptedArtifact | null,
+    parsed: ReturnType<typeof parseApprovalArtifact>,
+    expectedServerIdentityId: string | null,
+    /** The caller addressed this Home by its portable identity, not a device-local profile id. */
+    requestedByPortableIdentity: boolean,
+): boolean {
+    if (!artifact || parsed === null) return true;
+    if (parsed === undefined) return false;
     if (parsed.family !== 'built_in' || parsed.request.v !== 2) return true;
     const headerServerIdentityId = typeof artifact.header?.serverIdentityId === 'string'
         ? artifact.header.serverIdentityId
@@ -44,6 +53,15 @@ function hasCompatibleApprovalArtifact(
     return !expectedServerIdentityId || headerServerIdentityId === expectedServerIdentityId;
 }
 
+export type ApprovalArtifactRead = Readonly<{
+    artifactId: string;
+    artifact: DecryptedArtifact | null;
+    invalidArtifact: boolean;
+}>;
+
+const subscribeNothing = () => () => {};
+const readFocused = () => true;
+
 /** One exact-Home approval reader for the detail screen and its originating form. */
 export function useApprovalArtifact(input: Readonly<{
     artifactId: string | null;
@@ -51,9 +69,15 @@ export function useApprovalArtifact(input: Readonly<{
     scope?: ServerAccountScope;
     /** A mounted Action still owns its result while Inbox review has focus. */
     observeWhileUnfocused?: boolean;
+    /** Deliver a verified exact-Home read while the mounted origin is suspended. */
+    onArtifactRead?: (read: ApprovalArtifactRead) => void;
+    /** The detail page names requester/decider Accounts from this Artifact's direct-grant roster. */
+    includeAccountActorRoster?: boolean;
 }>) {
+    const hasApproval = input.artifactId !== null;
     const requestedServerIdentifier = input.serverId?.trim() || null;
-    const serverProfilesGeneration = useServerProfilesGeneration();
+    const serverProfilesGeneration = useServerProfilesGeneration(hasApproval);
+    // Refresh the mapping on the first demanded render, before the subscription resumes.
     const requestedServerTarget = React.useMemo(() => {
         if (!requestedServerIdentifier) return null;
 
@@ -69,9 +93,9 @@ export function useApprovalArtifact(input: Readonly<{
             } as const;
         }
 
-        // Released V1 links carried a device-local profile id. Keep that path
-        // readable, but never promote the local id into a portable identity.
-        const local = listServerProfiles().find((profile) => profile.id === requestedServerIdentifier) ?? null;
+        // Retained links may carry a pre-adoption local id. The profile owner
+        // resolves its established aliases without treating unknown ids as Home identities.
+        const local = getServerProfileById(requestedServerIdentifier);
         if (!local) {
             return {
                 serverId: null,
@@ -86,23 +110,31 @@ export function useApprovalArtifact(input: Readonly<{
             portable: false,
             unresolved: false,
         } as const;
-    }, [requestedServerIdentifier, serverProfilesGeneration]);
+    }, [requestedServerIdentifier, serverProfilesGeneration, hasApproval]);
     const requestedServerIdentityId = requestedServerTarget?.serverIdentityId ?? null;
     const unresolvedServer = requestedServerTarget?.unresolved === true;
-    const activeScope = useActiveServerAccountScope();
+    const activeScope = useActiveServerAccountScope(undefined, hasApproval);
     // Fetch, retained result and receipt observation share this exact Home.
     // An unresolved explicit link must never fall back to the active Home.
     const serverId = unresolvedServer ? null : requestedServerTarget?.serverId ?? activeScope?.serverId ?? null;
-    const { artifactId } = input;
-    const focused = useIsFocused();
+    const { artifactId, onArtifactRead } = input;
+    // Only a requested approval follows focus. Every mounted Action writer holds this reader with no
+    // approval, so it must not render when its screen is covered or shown.
+    const focusSignal = useDestinationFocusSignal();
+    const followsFocus = artifactId !== null && input.observeWhileUnfocused !== true;
+    const focused = React.useSyncExternalStore(
+        followsFocus ? focusSignal.subscribe : subscribeNothing,
+        followsFocus ? focusSignal.get : readFocused,
+        followsFocus ? focusSignal.get : readFocused,
+    );
     const observing = focused || input.observeWhileUnfocused === true;
-    const resolution = useServerCredentialAccountScopeResolution(serverId);
+    const resolution = useServerCredentialAccountScopeResolution(artifactId ? serverId : null);
     const scopeMatches = input.scope === undefined || (resolution.kind === 'bound'
         && areServerAccountScopesEqual(resolution.scope, input.scope));
     // Mounted Action writers have no approval until requested; they need no Home health projection.
     const relevantHomeIds = React.useMemo(() => artifactId && serverId ? [serverId] : [], [artifactId, serverId]);
     const homeUnreachable = useFailureExplainedByUnreachableHome(relevantHomeIds);
-    const local = useArtifact(artifactId ?? '');
+    const local = useArtifact(artifactId);
     // Socket updates can publish the terminal header before this reader has the
     // matching decrypted body. That newer revision must restart the exact-Home
     // fetch; otherwise `fetched` remains the earlier open request forever and
@@ -117,34 +149,42 @@ export function useApprovalArtifact(input: Readonly<{
     // the active Home merely because it has no local profile id.
     const localMatches = scopeMatches && !unresolvedServer
         && resolution.kind === 'bound' && areServerAccountScopesEqual(activeScope, resolution.scope);
+    useRetainArtifactBodies(artifactId && localMatches && observing ? [artifactId] : [], serverId);
     const [loaded, setLoaded] = React.useState<Readonly<{
         artifactId: string;
         serverId: string | null;
         resolution: typeof resolution;
         artifact: DecryptedArtifact | null;
+        parsed: ReturnType<typeof parseApprovalArtifact>;
+        accessGrants: ArtifactAccessGrantsListResponseV1 | null;
         invalidArtifact: boolean;
     }> | null>(null);
     const [loading, setLoading] = React.useState(false);
     const [error, setError] = React.useState(false);
     const pending = React.useRef<AbortController | null>(null);
-    const fetched = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
-        ? loaded.artifact : null;
-    const fetchedInvalid = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
-        ? loaded.invalidArtifact : false;
+    const currentLoad = loaded?.artifactId === artifactId && loaded.serverId === serverId && loaded.resolution === resolution
+        ? loaded : null;
+    const fetched = currentLoad?.artifact ?? null;
+    const fetchedInvalid = currentLoad?.invalidArtifact ?? false;
+    const accessGrants = currentLoad?.accessGrants ?? null;
     // Socket updates are applied to the canonical artifact store while this
     // screen is open. Prefer a newer local projection so a terminal decision
     // cannot be hidden by the initial GET response.
     const requestedByPortableIdentity = requestedServerTarget?.portable === true;
+    const scopedLocal = localMatches ? local : null;
+    const parsedLocal = React.useMemo(() => parseApprovalArtifact(scopedLocal), [scopedLocal]);
     const compatibleFetched = hasCompatibleApprovalArtifact(
         fetched,
+        currentLoad?.parsed,
         requestedServerIdentityId,
         requestedByPortableIdentity,
     ) ? fetched : null;
     const compatibleLocal = hasCompatibleApprovalArtifact(
-        local,
+        scopedLocal,
+        parsedLocal,
         requestedServerIdentityId,
         requestedByPortableIdentity,
-    ) ? local : null;
+    ) ? scopedLocal : null;
     // HTTP acknowledgements carry storage revisions but use the device clock
     // for updatedAt. Equal/skewed clocks must not conceal a terminal revision.
     // Header and body advance independently; never prefer a crossed/older pair.
@@ -162,56 +202,84 @@ export function useApprovalArtifact(input: Readonly<{
     const artifact = !scopeMatches ? null : compatibleFetched && localMatches && compatibleLocal && (localRevisionIsNewer || localTimestampIsNewer)
         ? compatibleLocal
         : compatibleFetched ?? (localMatches ? compatibleLocal : null);
+    const matched = !artifact ? null : artifact === compatibleLocal ? parsedLocal : currentLoad?.parsed;
+    const automaticConsentRequest = matched?.family === 'target_action' ? matched.request
+        : matched?.family === 'built_in' && matched.request.v === 2 ? matched.request : null;
     // A store row may legitimately be header-only while the encrypted body is
     // still loading. Only a completed exact-Home fetch can classify an Artifact
     // as structurally incompatible; absence and transport failure stay retryable.
     const invalidArtifact = fetchedInvalid;
-    const refresh = React.useCallback(async () => {
-        pending.current?.abort();
+    const readNotCurrent = React.useRef(false);
+    readNotCurrent.current = error || artifact === null || (input.includeAccountActorRoster === true && accessGrants === null);
+    const refresh = React.useCallback(async (options?: Readonly<{ fresh?: true }>) => {
+        const fresh = options?.fresh === true;
+        if (!fresh) pending.current?.abort();
         if (!artifactId || !serverId || unresolvedServer || !scopeMatches || resolution.kind !== 'bound') {
-            pending.current = null;
-            setLoading(false);
+            if (!fresh) {
+                pending.current = null;
+                setLoading(false);
+            }
             return;
         }
-        const controller = new AbortController();
-        pending.current = controller;
-        setLoading(true);
-        setError(false);
+        // A decision receipt read must survive background projection refreshes for the same approval.
+        const controller = fresh ? null : new AbortController();
+        if (controller) {
+            pending.current = controller;
+            setLoading(true);
+            setError(false);
+        }
         try {
-            const full = await (async () => {
-                const context = await captureActionAccountContext(serverId, controller.signal);
+            const result = await (async () => {
+                const context = await captureLazyActionAccountContext(serverId, controller?.signal, undefined, resolution.scope);
                 try {
                     if (resolution.kind !== 'bound' || context.accountId !== resolution.scope.accountId) return null;
                     if (input.scope && context.accountId !== input.scope.accountId) return null;
-                    return await context.fetchArtifact(artifactId);
+                    const accessApi = createArtifactAccessApi(context.credentials, {
+                        request: context.request,
+                        readTransport: context.readTransport,
+                        serverId: context.serverId,
+                    });
+                    const [full, grants] = await Promise.all([
+                        context.fetchArtifact(artifactId, options),
+                        input.includeAccountActorRoster
+                            ? accessApi.list({ artifactId }, controller?.signal).catch(() => null)
+                            : Promise.resolve(null),
+                    ]);
+                    context.assertCurrent();
+                    return { full, grants };
                 } finally { context.dispose(); }
             })();
-            if (controller.signal.aborted) return;
+            if (controller?.signal.aborted) return;
+            const full = result?.full ?? null;
+            const parsed = parseApprovalArtifact(full);
             const compatible = hasCompatibleApprovalArtifact(
                 full,
+                parsed,
                 requestedServerIdentityId,
                 requestedByPortableIdentity,
             );
-            setLoaded({
-                artifactId,
-                serverId,
-                resolution,
-                artifact: compatible ? full : null,
-                invalidArtifact: Boolean(full && !compatible),
-            });
+            if (fresh) {
+                if (!full || !compatible) return null;
+                pending.current?.abort();
+                pending.current = null;
+                setLoading(false);
+            }
+            const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
+            setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
             setError(!full || !compatible);
-            return compatible ? full : null;
+            if (controller && full) onArtifactRead?.(observed);
+            return observed.artifact;
         } catch {
-            if (!controller.signal.aborted) setError(true);
+            if (controller && !controller.signal.aborted) setError(true);
         } finally {
             // An aborted read can still be the last one: losing Home authority
             // must settle it, while an older read cannot settle its replacement.
-            if (pending.current === controller) {
+            if (controller && pending.current === controller) {
                 pending.current = null;
                 setLoading(false);
             }
         }
-    }, [artifactId, input.scope, requestedByPortableIdentity, requestedServerIdentityId, resolution, scopeMatches, serverId, unresolvedServer]);
+    }, [artifactId, input.includeAccountActorRoster, input.scope, onArtifactRead, requestedByPortableIdentity, requestedServerIdentityId, resolution, scopeMatches, serverId, unresolvedServer]);
     React.useEffect(() => {
         observedHeaderOnlyRevision.current = headerOnlyLocalRevision;
         // Binding the active Home must not create new demand for retained content,
@@ -235,18 +303,24 @@ export function useApprovalArtifact(input: Readonly<{
         // invalidates this mounted exact-Home reader through the same fetch owner.
         return subscribeHomeAccountChange(event => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
-            if (event.entityIds !== undefined && !event.entityIds.includes(artifactId) && !event.entityIds.includes('self')) return;
+            if (event.entityIds !== undefined && !event.entityIds.includes(artifactId) && !event.entityIds.some(isAccountCurrentnessEntityIdV1)) return;
             void refresh();
-        });
+        }, { includeCatchUpPending: 'recovery', reconnect: { readNotCurrent: () => readNotCurrent.current } });
     }, [artifactId, observing, refresh, resolution, serverId]);
-    const homeUnavailable = homeUnreachable || unresolvedServer || !scopeMatches
-        || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving');
+    const homeUnavailable = Boolean(artifactId) && (homeUnreachable || unresolvedServer || !scopeMatches
+        || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'));
+    const automaticChecksPresentation = useApprovalAutomaticChecksPresentation({ request: automaticConsentRequest,
+        serverId, artifactId: artifactId ?? '', accessGrants, unavailable: homeUnavailable,
+        scope: resolution.kind === 'bound' ? resolution.scope : null });
     return {
         artifact,
+        serverId,
+        accessGrants,
+        ...automaticChecksPresentation,
         isLoading: observing && !homeUnavailable && !artifact && Boolean(artifactId) && (loading || (serverId !== null && resolution.kind === 'resolving')),
         homeUnavailable,
-        error: error || (homeUnreachable && !artifact) || unresolvedServer || !scopeMatches
-            || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'),
+        error: Boolean(artifactId) && (error || (homeUnreachable && !artifact) || unresolvedServer || !scopeMatches
+            || Boolean(serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving')),
         invalidArtifact,
         refresh,
     };

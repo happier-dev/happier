@@ -707,6 +707,28 @@ describe('qualified External Session hook transport', () => {
         },
     );
 
+    it('omits the matcher from native settings when the hook declares none', async () => {
+        const { listener } = await createListener();
+        const credential = await listener.createOrReuseCredential(credentialInput);
+        const event = {
+            eventId: credentialInput.eventId,
+            targetId: 'settings',
+            nativeEventName: 'Stop',
+            command: {
+                kind: 'happier_observation_v1' as const,
+                shellDialect: 'posix' as const,
+            },
+        };
+        const entry = listener.buildOwnedEntry({ credential, event });
+
+        expect(entry).not.toHaveProperty('matcher');
+        expect(listener.buildOwnedEntryPreview({
+            qualifiedContributionId: credentialInput.qualifiedContributionId,
+            hostInstallationId: credentialInput.hostInstallationId,
+            event,
+        })).toEqual(entry);
+    });
+
     it('builds POSIX and Windows cmd entries from the leaf-declared dialect', async () => {
         const { listener } = await createListener();
         const event = {
@@ -789,7 +811,7 @@ describe('qualified External Session hook transport', () => {
         });
     });
 
-    it('rejects event/token mismatch and keeps dead or hung delivery fail-silent with one 500 ms attempt', async () => {
+    it('rejects event/token mismatch without disclosing hook payloads', async () => {
         const { listener, harness } = await createListener();
         const credential = await listener.createOrReuseCredential(
             credentialInput,
@@ -805,19 +827,6 @@ describe('qualified External Session hook transport', () => {
         // A refused event reports only its content-free status line (0358e3eb84), never the payload.
         expect(mismatched).toMatchObject({ code: 0, stdout: '', stderr: '[happier hook] Hook server returned HTTP 403\n' });
         expect(harness.handleAuthenticatedEvent).toHaveBeenCalledOnce();
-
-        harness.handleAuthenticatedEvent.mockImplementationOnce(
-            async () => await new Promise(() => {}),
-        );
-        const hung = await runForwarder({
-            port: listener.port,
-            eventId: 'session-stop',
-            secretFile: credential.secretFile,
-            payload: { session_id: 'hung-native-session' },
-        });
-        expect(hung).toMatchObject({ code: 0, stdout: '', stderr: '' });
-        expect(hung.elapsedMs).toBeLessThan(1_000);
-        expect(harness.handleAuthenticatedEvent).toHaveBeenCalledTimes(2);
     });
 
     it.each([

@@ -1,0 +1,593 @@
+import { createHash, randomBytes } from "node:crypto";
+
+import Fastify from "fastify";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+
+import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
+import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { listActionSpecMcpToolBindings } from "@happier-dev/protocol/actions/actionSpecs";
+import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
+
+import { auth } from "@/app/auth/auth";
+import type { Fastify as AppFastify } from "@/app/api/types";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
+import { db } from "@/storage/db";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+
+import {
+    registerRemoteMcpRoutes,
+    type RegisterRemoteMcpRoutesDependencies,
+} from "./registerRemoteMcpRoutes";
+
+function createPkcePair(): Readonly<{ codeVerifier: string; codeChallenge: string }> {
+    const codeVerifier = randomBytes(32).toString("base64url");
+    const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
+    return { codeVerifier, codeChallenge };
+}
+
+function createTestApp(dependencies: RegisterRemoteMcpRoutesDependencies = {}): AppFastify {
+    const app = Fastify({ logger: false });
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
+    enableAuthentication(typed);
+    registerRemoteMcpRoutes(typed, dependencies);
+    return typed;
+}
+
+function findMcpToolNameForActionId(actionId: string): string {
+    const entry = listActionSpecMcpToolBindings().find(([, id]) => id === actionId);
+    if (!entry) {
+        throw new Error(`No MCP tool binding found for actionId: ${actionId}`);
+    }
+    return entry[0];
+}
+
+const VALID_CLIENT_ID = "https://claude.ai/oauth/mcp/client-metadata.json";
+const VALID_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
+
+const VALID_CIMD_DOCUMENT = {
+    client_id: VALID_CLIENT_ID,
+    client_name: "Claude.ai",
+    redirect_uris: [VALID_REDIRECT_URI],
+    grant_types: ["authorization_code"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+};
+
+describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-remote-mcp-oauth-",
+            initAuth: true,
+            initEncrypt: true,
+            env: {
+                AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+                AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+                HAPPIER_PUBLIC_SERVER_URL: "https://home.happier.example",
+            },
+        });
+    }, 120_000);
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        harness.resetEnv();
+        await harness.resetDbTables([
+            () => db.accountChange.deleteMany(),
+            () => db.accountApiToken.deleteMany(),
+            () => db.accountSignIn.deleteMany(),
+            () => db.session.deleteMany(),
+            () => db.machine.deleteMany(),
+            () => db.account.deleteMany(),
+        ]);
+    });
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    it("serves RFC 9728 protected-resource metadata, RFC 8414 authorization-server metadata, server-card oauth2 auth, and 401 WWW-Authenticate on POST /mcp", async () => {
+        const app = createTestApp();
+        await app.ready();
+        try {
+            const prm = await app.inject({
+                method: "GET",
+                url: "/.well-known/oauth-protected-resource",
+            });
+            expect(prm.statusCode).toBe(200);
+            expect(prm.headers["content-type"]).toContain("application/json");
+            expect(prm.json()).toMatchObject({
+                resource: "https://home.happier.example/mcp",
+                authorization_servers: ["https://home.happier.example"],
+                bearer_methods_supported: ["header"],
+                scopes_supported: expect.arrayContaining(["mcp:tools"]),
+            });
+
+            const prmSubpath = await app.inject({
+                method: "GET",
+                url: "/.well-known/oauth-protected-resource/mcp",
+            });
+            expect(prmSubpath.statusCode).toBe(200);
+            expect(prmSubpath.json()).toEqual(prm.json());
+
+            const asMeta = await app.inject({
+                method: "GET",
+                url: "/.well-known/oauth-authorization-server",
+            });
+            expect(asMeta.statusCode).toBe(200);
+            expect(asMeta.headers["content-type"]).toContain("application/json");
+            expect(asMeta.json()).toMatchObject({
+                issuer: "https://home.happier.example",
+                authorization_endpoint: "https://home.happier.example/oauth/mcp/authorize",
+                token_endpoint: "https://home.happier.example/oauth/mcp/token",
+                response_types_supported: ["code"],
+                grant_types_supported: ["authorization_code"],
+                code_challenge_methods_supported: ["S256"],
+                token_endpoint_auth_methods_supported: ["none"],
+                client_id_metadata_document_supported: true,
+            });
+
+            const serverCard = await app.inject({
+                method: "GET",
+                url: "/.well-known/mcp/server-card.json",
+            });
+            expect(serverCard.statusCode).toBe(200);
+            expect(serverCard.json()).toMatchObject({
+                authentication: {
+                    required: true,
+                    schemes: expect.arrayContaining(["oauth2", "bearer"]),
+                    oauthProtectedResource: "https://home.happier.example/.well-known/oauth-protected-resource",
+                },
+            });
+
+            const unauthMcp = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                payload: { jsonrpc: "2.0", id: 1, method: "server/discover" },
+            });
+            expect(unauthMcp.statusCode).toBe(401);
+            expect(unauthMcp.headers["www-authenticate"]).toBe(
+                'Bearer resource_metadata="https://home.happier.example/.well-known/oauth-protected-resource"',
+            );
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("completes full OAuth 2.1 + PKCE (S256) + CIMD consent flow, enforces scopes on POST /mcp, and rejects revoked tokens with 401 WWW-Authenticate", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+
+        const fetchClientMetadata = vi.fn(async (clientIdUrl: string) => {
+            expect(clientIdUrl).toBe(VALID_CLIENT_ID);
+            return VALID_CIMD_DOCUMENT;
+        });
+
+        const dispatchedCalls: Array<{ actionId: string; accountId: string }> = [];
+        const dispatch: ExternalActionDaemonDispatcher = async (req) => {
+            dispatchedCalls.push({ actionId: req.actionId, accountId: req.principal.accountId });
+            return {
+                kind: "response",
+                prepared: prepareExternalActionResponseEnvelopeV1({
+                    v: 1,
+                    actionId: req.actionId,
+                    requestId: req.envelope.requestId,
+                    execution: {
+                        ok: true,
+                        result: { projects: [{ id: "proj-oauth-1", name: "Happier OAuth" }] },
+                    },
+                }),
+            };
+        };
+
+        const app = createTestApp({
+            dispatch,
+            oauth: { fetchClientMetadata },
+        });
+        await app.ready();
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // 1. Authorization request discovery (GET /oauth/mcp/authorize) validates CIMD + PKCE
+            const authorizeGet = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "state-xyz",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                }).toString()}`,
+                headers: { accept: "application/json" },
+            });
+            expect(authorizeGet.statusCode).toBe(200);
+            expect(authorizeGet.json()).toMatchObject({
+                clientId: VALID_CLIENT_ID,
+                clientName: "Claude.ai",
+                redirectUri: VALID_REDIRECT_URI,
+                state: "state-xyz",
+                codeChallengeMethod: "S256",
+                consentEndpoint: "/oauth/mcp/authorize",
+            });
+
+            // 2. Explicit Account consent approval (POST /oauth/mcp/authorize) requires present_user
+            const consentGrant = ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: ["projects.list"] },
+                targets: null,
+            });
+            const consentPost = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: {
+                    authorization: `Bearer ${userSessionToken}`,
+                },
+                payload: {
+                    decision: "approve",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "state-xyz",
+                    scope: "mcp:tools",
+                    resource: "https://home.happier.example/mcp",
+                    grant: consentGrant,
+                },
+            });
+            expect(consentPost.statusCode).toBe(200);
+            const consentBody = consentPost.json();
+            expect(typeof consentBody.code).toBe("string");
+            expect(consentBody.code.length).toBeGreaterThanOrEqual(20);
+            expect(consentBody.state).toBe("state-xyz");
+            const redirectUrl = new URL(consentBody.redirectUrl);
+            expect(`${redirectUrl.origin}${redirectUrl.pathname}`).toBe(VALID_REDIRECT_URI);
+            expect(redirectUrl.searchParams.get("code")).toBe(consentBody.code);
+            expect(redirectUrl.searchParams.get("state")).toBe("state-xyz");
+
+            // 3. OAuth 2.1 Token exchange (application/x-www-form-urlencoded + PKCE S256)
+            const tokenResponse = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: consentBody.code,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                    resource: "https://home.happier.example/mcp",
+                }).toString(),
+            });
+            expect(tokenResponse.statusCode).toBe(200);
+            expect(tokenResponse.headers["cache-control"]).toBe("no-store");
+            const tokenBody = tokenResponse.json();
+            expect(tokenBody.token_type).toBe("Bearer");
+            expect(typeof tokenBody.access_token).toBe("string");
+            expect(typeof tokenBody.token_id).toBe("string");
+            expect(tokenBody.expires_in).toBeGreaterThan(0);
+
+            // Replaying the same authorization code must fail (single-use)
+            const replayToken = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: {
+                    "content-type": "application/x-www-form-urlencoded",
+                },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code: consentBody.code,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                }).toString(),
+            });
+            expect(replayToken.statusCode).toBe(400);
+            expect(replayToken.json()).toMatchObject({ error: "invalid_grant" });
+
+            // 4. Issued scoped token works on POST /mcp for granted action
+            const projectsListTool = findMcpToolNameForActionId("projects.list");
+            const sessionOpenTool = findMcpToolNameForActionId("session.open");
+
+            const mcpOk = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${tokenBody.access_token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 100,
+                    method: "tools/call",
+                    params: { name: projectsListTool, arguments: {} },
+                },
+            });
+            expect(mcpOk.statusCode).toBe(200);
+            const mcpOkBody = mcpOk.json();
+            expect(mcpOkBody.result.isError).not.toBe(true);
+            expect(JSON.parse(mcpOkBody.result.content[0].text)).toEqual({
+                projects: [{ id: "proj-oauth-1", name: "Happier OAuth" }],
+            });
+            expect(dispatchedCalls).toEqual([{ actionId: "projects.list", accountId: account.id }]);
+
+            // Ungranted action is denied by the scoped token grant
+            const mcpDenied = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${tokenBody.access_token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 101,
+                    method: "tools/call",
+                    params: { name: sessionOpenTool, arguments: { sessionId: "sess-1" } },
+                },
+            });
+            expect(mcpDenied.statusCode).toBe(200);
+            expect(mcpDenied.json().result.isError).toBe(true);
+            expect(JSON.parse(mcpDenied.json().result.content[0].text)).toMatchObject({
+                errorCode: "credential_scope_denied",
+            });
+
+            // 5. Revoking the OAuth-issued token immediately rejects the next POST /mcp with 401 + WWW-Authenticate
+            const revoked = await auth.revokeApiToken({
+                accountId: account.id,
+                tokenId: tokenBody.token_id,
+            });
+            expect(revoked.revoked).toBe(true);
+
+            const mcpAfterRevoke = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${tokenBody.access_token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 102,
+                    method: "server/discover",
+                },
+            });
+            expect(mcpAfterRevoke.statusCode).toBe(401);
+            expect(mcpAfterRevoke.headers["www-authenticate"]).toBe(
+                'Bearer resource_metadata="https://home.happier.example/.well-known/oauth-protected-resource"',
+            );
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("rejects wrong PKCE verifier, mismatched redirect_uri, plain PKCE, and non-present-user consent", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const userSessionToken = await auth.createToken(account.id, undefined, {
+            signIn: "new",
+            kind: "account",
+            authority: "present_user",
+        });
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Non-present PAT"),
+        });
+
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // Plain PKCE method rejected (S256 mandatory)
+            const plainPkce = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "plain",
+                }).toString()}`,
+            });
+            expect(plainPkce.statusCode).toBe(400);
+            expect(plainPkce.json()).toMatchObject({ error: "invalid_request" });
+
+            // Mismatched redirect_uri at authorize rejected
+            const badRedirect = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: "https://evil.example/callback",
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                }).toString()}`,
+            });
+            expect(badRedirect.statusCode).toBe(400);
+            expect(badRedirect.json()).toMatchObject({ error: "invalid_request" });
+
+            // API token cannot grant OAuth consent (must be authenticated present_user)
+            const patConsent = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${pat.token}` },
+                payload: {
+                    decision: "approve",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                },
+            });
+            expect(patConsent.statusCode).toBe(403);
+
+            // Consent denial returns access_denied redirect and no code
+            const denyConsent = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${userSessionToken}` },
+                payload: {
+                    decision: "deny",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    state: "deny-state",
+                },
+            });
+            expect(denyConsent.statusCode).toBe(200);
+            const denyUrl = new URL(denyConsent.json().redirectUrl);
+            expect(denyUrl.searchParams.get("error")).toBe("access_denied");
+            expect(denyUrl.searchParams.get("state")).toBe("deny-state");
+            expect(denyConsent.json().code).toBeUndefined();
+
+            // Issue valid code, then fail with wrong PKCE verifier (must burn code)
+            const approve = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/authorize",
+                headers: { authorization: `Bearer ${userSessionToken}` },
+                payload: {
+                    decision: "approve",
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                },
+            });
+            expect(approve.statusCode).toBe(200);
+            const code = approve.json().code as string;
+
+            const wrongVerifier = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: randomBytes(32).toString("base64url"),
+                }).toString(),
+            });
+            expect(wrongVerifier.statusCode).toBe(400);
+            expect(wrongVerifier.json()).toMatchObject({ error: "invalid_grant" });
+
+            // Even the right verifier now fails because the failed attempt burned the single-use code
+            const afterBurn = await app.inject({
+                method: "POST",
+                url: "/oauth/mcp/token",
+                headers: { "content-type": "application/x-www-form-urlencoded" },
+                payload: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    client_id: VALID_CLIENT_ID,
+                    code_verifier: codeVerifier,
+                }).toString(),
+            });
+            expect(afterBurn.statusCode).toBe(400);
+            expect(afterBurn.json()).toMatchObject({ error: "invalid_grant" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("rejects non-HTTPS, loopback, private-IP/SSRF, and mismatched CIMD client_id values before any outbound fetch", async () => {
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeChallenge } = createPkcePair();
+            const unsafeClientIds = [
+                "http://claude.ai/oauth/mcp/client-metadata.json",
+                "https://127.0.0.1/client-metadata.json",
+                "https://localhost/client-metadata.json",
+                "https://169.254.169.254/latest/meta-data/",
+                "https://10.0.0.5/client-metadata.json",
+                "https://[::1]/client-metadata.json",
+                "https://claude.ai/",
+                "https://user:pass@claude.ai/client-metadata.json",
+                "https://claude.ai/client-metadata.json#frag",
+            ];
+
+            for (const unsafeClientId of unsafeClientIds) {
+                const res = await app.inject({
+                    method: "GET",
+                    url: `/oauth/mcp/authorize?${new URLSearchParams({
+                        response_type: "code",
+                        client_id: unsafeClientId,
+                        redirect_uri: VALID_REDIRECT_URI,
+                        code_challenge: codeChallenge,
+                        code_challenge_method: "S256",
+                    }).toString()}`,
+                });
+                expect(res.statusCode, `expected 400 for ${unsafeClientId}`).toBe(400);
+                expect(res.json(), `expected invalid_client for ${unsafeClientId}`).toMatchObject({
+                    error: "invalid_client",
+                });
+            }
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+
+            // Fetched CIMD document whose client_id does not match requested client_id is rejected
+            const mismatchedDocRes = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: "https://other.example/oauth/client-metadata.json",
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                }).toString()}`,
+            });
+            expect(mismatchedDocRes.statusCode).toBe(400);
+            expect(mismatchedDocRes.json()).toMatchObject({ error: "invalid_client" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("rejects an invalid resource URL before issuing an outbound CIMD fetch", async () => {
+        const fetchClientMetadata = vi.fn(async () => VALID_CIMD_DOCUMENT);
+        const app = createTestApp({ oauth: { fetchClientMetadata } });
+        await app.ready();
+        try {
+            const { codeChallenge } = createPkcePair();
+            const res = await app.inject({
+                method: "GET",
+                url: `/oauth/mcp/authorize?${new URLSearchParams({
+                    response_type: "code",
+                    client_id: VALID_CLIENT_ID,
+                    redirect_uri: VALID_REDIRECT_URI,
+                    code_challenge: codeChallenge,
+                    code_challenge_method: "S256",
+                    resource: "not-a-valid-url",
+                }).toString()}`,
+            });
+            expect(res.statusCode).toBe(400);
+            expect(res.json()).toMatchObject({ error: "invalid_target" });
+            expect(fetchClientMetadata).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+});

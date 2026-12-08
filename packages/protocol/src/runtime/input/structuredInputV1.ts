@@ -1,9 +1,10 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '../../browser/context/v1.js';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/references.js';
@@ -389,7 +390,7 @@ const HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => z.looseObject({
   discussionSelectionSourceV1: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })),
 }));
 
-export const HappierStructuredInputV1Schema = lazyZodSchema(() => HappierStructuredInputV1ObjectSchema.check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
+export const HappierStructuredInputV1Schema: typeof HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => HappierStructuredInputV1ObjectSchema.check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
 
 export type HappierStructuredInputV1 = z.infer<typeof HappierStructuredInputV1Schema>;
 
@@ -770,6 +771,17 @@ export function readHappierStructuredInputV1FromMeta(
   });
 }
 
+/** Normalize only the recognized descriptive evidence field; retain all other metadata. */
+export function sanitizeSessionInputForgeEvidenceMetaV1(value: MetadataRecord): MetadataRecord {
+  const meta: MetadataRecord = { ...value };
+  if (Object.prototype.hasOwnProperty.call(meta, 'forgeEvidence')) {
+    const parsed = SessionInputForgeEvidenceV1Schema.safeParse(meta.forgeEvidence);
+    if (parsed.success) meta.forgeEvidence = parsed.data;
+    else delete meta.forgeEvidence;
+  }
+  return meta;
+}
+
 /**
  * `text` is the composed admission input. The sanitizer above parses metadata independently
  * of the message it accompanies, so the half of the token contract that needs the text — the
@@ -781,7 +793,7 @@ export function sanitizeSessionStructuredInputMeta(
   value: MetadataRecord,
   options: Readonly<{ allowedLocalImagePaths?: ReadonlySet<string>; text?: string }> = {},
 ): MetadataRecord {
-  const meta: MetadataRecord = { ...value };
+  const meta = sanitizeSessionInputForgeEvidenceMetaV1(value);
   const structuredInput = readHappierStructuredInputV1FromMeta(meta, options);
   if (structuredInput) {
     meta[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1] = typeof options.text === 'string'

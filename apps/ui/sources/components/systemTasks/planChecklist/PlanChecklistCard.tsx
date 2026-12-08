@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { SectionRowBleedContext } from '@/components/ui/lists/bareRowBleed';
+import type { PlanChecklistCardProps as PublicPlanChecklistCardProps } from '@happier-dev/plugin-ui/components';
 
 import { PlanChecklistRow } from './PlanChecklistRow';
 import type {
     PlanChecklistExecutionState,
     PlanChecklistItem,
     PlanChecklistPhase,
-    PlanChecklistVariant,
 } from './types';
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -36,22 +37,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export type PlanChecklistCardProps = Readonly<{
-    testID?: string;
-    items: readonly PlanChecklistItem[];
-    phase: PlanChecklistPhase;
-    variant?: PlanChecklistVariant;
-    selectedIds: readonly string[];
-    executionById?: Readonly<Record<string, PlanChecklistExecutionState>>;
-    expandedIds?: readonly string[];
-    expandedId?: string | null;
-    onToggleItem?: (itemId: string) => void;
-    onToggleExpanded?: (itemId: string) => void;
-    onCopyDiagnostics?: (item: PlanChecklistItem) => boolean | void | Promise<boolean | void>;
-    header?: React.ReactNode;
-    footer?: React.ReactNode;
+export type PlanChecklistCardProps = Omit<PublicPlanChecklistCardProps, 'fallback' | 'style'> & Readonly<{
     style?: StyleProp<ViewStyle>;
-    depth?: number;
 }>;
 
 function buildIdSet(ids: readonly string[]): ReadonlySet<string> {
@@ -143,14 +130,16 @@ export const PlanChecklistCard = React.memo(function PlanChecklistCard(props: Pl
     return (
         <View
             testID={props.testID}
+            accessibilityRole="list"
             style={[
                 styles.card,
                 props.variant === 'onboarding' ? styles.cardOnboarding : null,
                 props.style,
             ]}
         >
+            {/* The card is its own surface: rows in its header and footer keep its edges, never a bare section's bleed. */}
             {props.header ? (
-                <View>{props.header}</View>
+                <SectionRowBleedContext.Provider value={0}><View>{props.header}</View></SectionRowBleedContext.Provider>
             ) : null}
 
             <View>
@@ -203,9 +192,11 @@ export const PlanChecklistCard = React.memo(function PlanChecklistCard(props: Pl
             </View>
 
             {props.footer ? (
-                <View style={styles.footer}>
-                    {props.footer}
-                </View>
+                <SectionRowBleedContext.Provider value={0}>
+                    <View style={styles.footer}>
+                        {props.footer}
+                    </View>
+                </SectionRowBleedContext.Provider>
             ) : null}
         </View>
     );

@@ -1,12 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
-import { projectSessionUsageWorkEvidence } from './usageWorkEvidence';
+import { projectUsageSessionInput } from './usageWorkEvidence';
+import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageQueryWorkEvidence } from './usageWorkEvidence';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveUsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 
 describe('opened Session usage work evidence', () => {
+    it('retains admitted layout-one Usage facts and identity while releasing unconsumed opened content', () => {
+        const privateText = 'unconsumed owner content'.repeat(20_000);
+        const session = createSessionFixture({ id: 'projected', serverId: 'home', encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadata: { path: 'shared', host: '', machineId: 'shared-machine' },
+            ownerMetadataView: { path: '/workspace/project', host: privateText, machineId: 'owner-machine' },
+            agentState: AgentStateSchema.parse({ requests: { permission: { tool: 'Read', arguments: { path: privateText }, createdAt: 100 } },
+                completedRequests: {} }),
+            sessionTurns: { v: 1, sessionId: 'projected', updatedAt: 400, turns: [
+                { turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: 100, terminalAt: 400, updatedAt: 400 },
+            ] } });
+        const projected = projectUsageSessionInput(session);
+        expect(projectSessionUsageWorkEvidence(projected)).toEqual(projectSessionUsageWorkEvidence({ ...session, metadata: session.ownerMetadataView ?? null }));
+        expect(projected).toMatchObject({ id: session.id, serverId: session.serverId, seq: session.seq,
+            metadataVersion: session.metadataVersion, agentStateVersion: session.agentStateVersion,
+            metadataLayoutVersion: 1, access: session.access, metadata: { machineId: 'owner-machine' }, agentState: null });
+        expect(projected).not.toHaveProperty('ownerMetadataView');
+        expect(JSON.stringify(projected)).not.toContain('unconsumed owner content');
+    });
+
     it('projects additive saved Action confirmations without losing witnessed waiting evidence', () => {
         const request = {
             tool: 'Happier Action confirmation' as const, kind: 'user_action' as const,
@@ -60,7 +80,8 @@ describe('opened Session usage work evidence', () => {
             isCurrent: false, sessions: [session], openedMessages: new Map([['session', [compaction]]]) })).toEqual({ status: 'unknown' });
     });
     it.each([{ projects: ['project'] }, { sources: ['runtime'] }, { modelIds: ['model'] }, { modelIds: ['claude-haiku-4-5'] },
-        { workspaceIds: ['workspace'] }, { backendModes: ['agent'] }])('admits exact accounting turns for private evidence scope %j', filters => {
+        { workspaceIds: ['workspace'] }, { backendModes: ['agent'] },
+        { agents: ['happier.agent.codex/codex'], projects: ['project'] }])('admits exact accounting turns for private evidence scope %j', filters => {
         const scope = { serverId: 'home', accountId: 'account' };
         const session = createSessionFixture({ id: 'session', serverId: 'home', encryptionMode: 'plain', metadata: null,
             sessionTurns: { v: 1, sessionId: 'session', updatedAt: 900, turns: ['selected', 'foreign'].map(turnId => ({
@@ -70,7 +91,7 @@ describe('opened Session usage work evidence', () => {
             agentId: 'codex', machineId: null, projectKey: 'project', source: 'runtime', modelId: filters.modelIds?.[0] === 'claude-haiku-4-5' ? 'claude-haiku-4-5-20251001' : 'model',
             workspaceId: 'workspace', backendMode: 'agent', tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
             cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } }];
-        contributions.push({ ...contributions[0]!, id: 'foreign', turnId: 'foreign', projectKey: 'foreign', source: 'foreign',
+        contributions.push({ ...contributions[0]!, id: 'foreign', turnId: 'foreign', agentId: 'acme.agent/codex', projectKey: 'agents' in filters ? 'project' : 'foreign', source: 'foreign',
             modelId: 'foreign', workspaceId: 'foreign', backendMode: 'foreign' });
         const messages = ['selected', 'foreign'].map(turnId => ({ id: turnId, localId: turnId, acceptedDelivery: {
             v: 1 as const, acceptedAtMs: 500, delivery: { kind: 'steer' as const, turnId },
@@ -160,7 +181,7 @@ describe('opened Session usage work evidence', () => {
         expect(runtimeEmpty.permissions).toEqual([]);
         expect(compose(runtimeEmpty)).toMatchObject({ permissions: null, inputs: { acceptedCount: 0, steeringCount: 0 } });
         const confirmationEmpty = projectSessionUsageWorkEvidence({ ...session, agentState: null,
-            metadata: { path: '', host: '', actionConfirmationsV1: { v: 1, requests: {}, completedRequests: {} } },
+            metadata: { actionConfirmationsV1: { v: 1, requests: {}, completedRequests: {} } },
         });
         expect(confirmationEmpty.permissions).toEqual([]);
         // An observed empty map survives projection, but partial history cannot
@@ -183,6 +204,8 @@ describe('opened Session usage work evidence', () => {
             ...overrides,
         });
         expect(read()).toMatchObject({ status: 'partial', facts: [expect.objectContaining({ workId: '["session-a","turn"]' })] });
+        expect(read({ sessions: [{ ...session, encryptionMode: 'e2ee',
+            encryptedContentAvailability: 'encrypted_content_unavailable' }] })).toEqual({ status: 'unknown' });
         expect(read({ currentScope: { ...scope, accountId: 'other-account' } })).toEqual({ status: 'unknown' });
         expect(read({ isCurrent: false })).toEqual({ status: 'unknown' });
         expect(read({ query: normalizeUsageQuery({ machines: ['different'] }) })).toMatchObject({ status: 'partial', facts: [] });

@@ -2,22 +2,54 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createProtectedLocalStateDirectory,
+  createProtectedLocalStateFileExclusive,
   ensureProtectedLocalStateDirectory,
   ensureProtectedLocalStateDirectorySync,
   ensureProtectedLocalStateFileSync,
   publishProtectedLocalStateFileIfAbsent,
+  listProtectedLocalStateDirectory,
   readProtectedLocalStateFile,
   readProtectedLocalStateFileSync,
   type ProtectedLocalStateOptions,
   writeProtectedLocalStateFileAtomic,
 } from './protectedLocalState';
 
+const { directorySyncFailure, fileCloseFailure } = vi.hoisted(() => ({
+  directorySyncFailure: { forPath: undefined as ((path: string) => Promise<boolean>) | undefined },
+  fileCloseFailure: { forPath: undefined as ((path: string) => boolean) | undefined },
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const handle = await fs.open(...args);
+      if (typeof args[0] === 'string' && args[1] === 'r' && await directorySyncFailure.forPath?.(args[0])) {
+        vi.spyOn(handle, 'sync').mockRejectedValueOnce(Object.assign(new Error('directory sync failed'), { code: 'EIO' }));
+      }
+      if (typeof args[0] === 'string' && fileCloseFailure.forPath?.(args[0])) {
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, 'close').mockImplementationOnce(async () => {
+          await close();
+          throw Object.assign(new Error('file close failed'), { code: 'EIO' });
+        });
+      }
+      return handle;
+    },
+  };
+});
+
 const roots: string[] = [];
 
 afterEach(async () => {
+  directorySyncFailure.forPath = undefined;
+  fileCloseFailure.forPath = undefined;
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map(async (root) =>
     await rm(root, { recursive: true, force: true })));
 });
@@ -141,6 +173,17 @@ async function protectedFileIn(directoryMode: number): Promise<string> {
 }
 
 describe('protected local state reads', () => {
+  it.runIf(posixOnly)('reads a private file through a traversal-only parent without admitting directory listing', async () => {
+    const path = await protectedFileIn(0o710);
+    await expect(readProtectedLocalStateFile(path)).resolves.toBe('secret');
+    expect(readProtectedLocalStateFileSync(path)).toBe('secret');
+    await expect(listProtectedLocalStateDirectory(dirname(path)))
+      .rejects.toThrow('Protected local state has unsafe group/world permissions');
+    await writeProtectedLocalStateFileAtomic(path, 'updated');
+    expect((await stat(dirname(path))).mode & 0o777).toBe(0o710);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+
   it.runIf(posixOnly)('refuses to disclose bytes from a group- or world-reachable directory', async () => {
     const path = await protectedFileIn(0o755);
 
@@ -200,6 +243,93 @@ describe('protected local state reads', () => {
 });
 
 describe('protected local state publication', () => {
+  it.runIf(posixOnly).each([
+    { name: 'exclusive create', publish: createProtectedLocalStateFileExclusive, result: undefined },
+    { name: 'atomic replacement', publish: writeProtectedLocalStateFileAtomic, result: undefined },
+    { name: 'hard-link publication', publish: publishProtectedLocalStateFileIfAbsent, result: true },
+  ])('retains verified bytes after the directory sync fails for $name', async ({ publish, result }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-protected-publication-'));
+    roots.push(directory);
+    const path = join(directory, 'state.json');
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    directorySyncFailure.forPath = async (candidate) => (
+      candidate === directory && (await readdir(directory)).includes('state.json')
+    );
+
+    const outcome = await publish(path, 'saved').then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    directorySyncFailure.forPath = undefined;
+
+    await expect(readProtectedLocalStateFile(path)).resolves.toBe('saved');
+    await expect(readdir(directory)).resolves.toEqual(['state.json']);
+    expect(outcome).toEqual({ value: result });
+    expect(warning.mock.calls.some(([, options]) => (
+      typeof options === 'object' && options?.code === 'HAPPIER_PROTECTED_LOCAL_STATE_SYNC_FAILED'
+    ))).toBe(true);
+  });
+
+  it.runIf(posixOnly)('retains a verified new directory when syncing its parent fails', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'happier-protected-directory-'));
+    roots.push(parent);
+    const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
+    directorySyncFailure.forPath = async (candidate) => candidate === parent;
+
+    const outcome = await createProtectedLocalStateDirectory(join(parent, 'state-')).then(
+      (path) => ({ path }),
+      (error: unknown) => ({ error }),
+    );
+    const entries = await readdir(parent);
+
+    expect(entries).toHaveLength(1);
+    const path = join(parent, entries[0]!);
+    await expect(listProtectedLocalStateDirectory(path)).resolves.toEqual([]);
+    expect(outcome).toEqual({ path });
+    expect(warning.mock.calls.some(([, options]) => (
+      typeof options === 'object' && options?.code === 'HAPPIER_PROTECTED_LOCAL_STATE_SYNC_FAILED'
+    ))).toBe(true);
+  });
+
+  it.each([
+    { name: 'exclusive create', publish: createProtectedLocalStateFileExclusive },
+    { name: 'atomic replacement', publish: writeProtectedLocalStateFileAtomic },
+    { name: 'hard-link publication', publish: publishProtectedLocalStateFileIfAbsent },
+  ])('removes the unpublished file when close fails for $name', async ({ publish }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-protected-close-'));
+    roots.push(directory);
+    const path = join(directory, 'state.json');
+    fileCloseFailure.forPath = candidate => candidate === path
+      || (candidate.startsWith(`${path}.`) && candidate.endsWith('.tmp'));
+
+    await expect(publish(path, 'unpublished')).rejects.toMatchObject({ code: 'EIO', message: 'file close failed' });
+    await expect(readdir(directory)).resolves.toEqual([]);
+  });
+
+  it.each([
+    { name: 'exclusive create', publish: createProtectedLocalStateFileExclusive },
+    { name: 'atomic replacement', publish: writeProtectedLocalStateFileAtomic },
+    { name: 'hard-link publication', publish: publishProtectedLocalStateFileIfAbsent },
+  ])('removes published bytes when final protection fails for $name', async ({ publish }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-protected-refusal-'));
+    roots.push(directory);
+    const path = join(directory, 'state.json');
+    const protectionError = new Error('published file ACL could not be verified');
+
+    await expect(publish(path, 'saved', {
+      platform: 'win32',
+      windowsAclBoundary: {
+        async applyAndVerify() {},
+        async verify({ path: candidate }) {
+          if (candidate === path) throw protectionError;
+        },
+      },
+    })).rejects.toBe(protectionError);
+
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readdir(directory)).resolves.toEqual([]);
+  });
+
   it('publishes complete bytes once and reports the loser without disturbing them', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-protected-local-state-publish-'));
     roots.push(root);
@@ -215,7 +345,7 @@ describe('protected local state publication', () => {
     await expect(readdir(dirname(path))).resolves.toEqual(['device-key']);
   });
 
-  it.runIf(posixOnly)('re-applies the protected shape when an owner replaces a file an older release left loose', async () => {
+  it.runIf(posixOnly)('removes legacy parent read/write access while retaining traversal when an owner replaces private state', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-protected-local-state-owned-'));
     roots.push(root);
     const directory = join(root, 'state');
@@ -233,7 +363,10 @@ describe('protected local state publication', () => {
     await writeProtectedLocalStateFileAtomic(path, 'fresh', { authority: 'owned' });
 
     await expect(readFile(path, 'utf8')).resolves.toBe('fresh');
-    expect((await stat(directory)).mode & 0o777).toBe(0o700);
+    expect((await stat(directory)).mode & 0o777).toBe(0o710);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
+    await expect(readProtectedLocalStateFile(path)).resolves.toBe('fresh');
+    await expect(listProtectedLocalStateDirectory(directory))
+      .rejects.toThrow('Protected local state has unsafe group/world permissions');
   });
 });

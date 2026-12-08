@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
-import { resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
 import { createWorkspaceActionAdapter } from './workspaceActions';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
-import { resolveWorkspaceEntityDrop, resolveWorkspaceEntityHref } from './workspaceEntityDrop';
+import { resolveWorkspaceEntityDrop, resolveWorkspaceEntityHref, WORKSPACE_ENTITY_KINDS } from './workspaceEntityDrop';
 import type { WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
-import { isWorkspaceActionId } from '@happier-dev/protocol';
+import { isWorkspaceActionId, WORKSPACE_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { EntityDropAdmissionV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { presentPaneDropAdmission } from '../splitCanvas/presentation/paneDropPresentation';
 import { createWorkspaceDropScene } from './workspaceDropScene';
+import { parseWorkspaceLayout, serializeWorkspaceLayout } from './workspacePersistence';
+import { resolveWorkspaceDestinationEntityItem } from './workspaceEntitySource';
+import { buildWorkspaceFileLink } from '@/utils/url/sessionFileDeepLink';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { t } from '@/text';
 
 installPanelCommonModuleMocks();
@@ -36,6 +40,57 @@ function harness() {
 }
 
 describe('workspace entity Action admission', () => {
+    it.each([
+        [{ kind: 'artifact', scope, artifactId: 'report' }, '/artifacts/report'],
+        [{ kind: 'session-board-item', scope, address: { serverId: 'home', sessionId: 'other' }, viewId: 'board', itemId: 'status' },
+            '/session/other/details?serverId=home&details=board&boardItemId=status'],
+    ] as const)('opens and restores the exact carried resource as a tab (%j)', (item, href) => {
+        const h = harness();
+        const drop = () => resolveWorkspaceEntityDrop({ ...h, scope, workspaceRefs: [], item,
+            target: { leafId: 'group:1', placement: 'center' } });
+        const decision = drop();
+        expect(decision).toMatchObject({ status: 'allowed', effect: { actionId: 'workspace.tabs.open' } });
+        if (decision.status !== 'allowed' || !isWorkspaceActionId(decision.effect.actionId)) throw new Error('Expected open Action');
+        expect(WORKSPACE_ENTITY_KINDS).toContain(item.kind);
+        expect(h.execute(decision.effect.actionId, decision.effect.input)).toEqual({ ok: true });
+        expect(drop()).toMatchObject({ status: 'allowed', effect: { actionId: 'workspace.tabs.activate' } });
+        const restored = parseWorkspaceLayout(JSON.parse(JSON.stringify(serializeWorkspaceLayout(h.workspace.state))));
+        const tab = Object.values(restored?.tabs ?? {}).find(candidate => candidate.id !== 'anchor');
+        expect(tab && hrefForDestinationRef(h.catalog, tab.target)).toBe(href);
+    });
+
+    it('refuses a carried Board item addressed to a different Home', () => {
+        const h = harness();
+        expect(resolveWorkspaceEntityHref({ kind: 'session-board-item', scope, address: { serverId: 'other', sessionId: 'same' },
+            viewId: 'board', itemId: 'status' }, { ...h, scope, workspaceRefs: [] })).toBeNull();
+    });
+
+    it('honors an open-beside Action for an already-open destination', () => {
+        const h = harness();
+        expect(h.execute('workspace.tabs.open', { href: '/workflows/definition-1' })).toEqual({ ok: true });
+        expect(h.execute('workspace.tabs.open', { href: '/workflows/definition-1', groupId: 'group:1', mode: 'splitRight' })).toEqual({ ok: true });
+        expect(h.workspace.state.tabs.anchor.target.kind).toBe('session');
+        expect(Object.keys(h.workspace.state.groups)).toHaveLength(2);
+        expect(Object.values(h.workspace.state.tabs).filter(tab => tab.target.kind === 'workflow')).toHaveLength(1);
+    });
+    it('opens a Workflow beside the Session and splits an already-open destination instead of activating it', () => {
+        const h = harness();
+        expect(WORKSPACE_ENTITY_KINDS).toContain('workflow');
+        const drop = () => resolveWorkspaceEntityDrop({ ...h, scope, workspaceRefs: [],
+            item: { kind: 'workflow', scope, workflowId: 'definition-1' },
+            target: { leafId: 'group:1', placement: 'right' }, availableSizePx: 1400, minimumExistingSizePx: 400 });
+        const first = drop();
+        if (first.status !== 'allowed' || !isWorkspaceActionId(first.effect.actionId)) throw new Error('Expected workspace effect');
+        expect(h.execute(first.effect.actionId, first.effect.input)).toEqual({ ok: true });
+        expect(h.workspace.state.tabs.anchor.target.kind).toBe('session');
+        expect(Object.keys(h.workspace.state.groups)).toHaveLength(2);
+        const second = drop();
+        expect(second).toMatchObject({ status: 'allowed', effect: { actionId: 'workspace.split' } });
+        if (second.status !== 'allowed' || !isWorkspaceActionId(second.effect.actionId)) throw new Error('Expected split effect');
+        expect(h.execute(second.effect.actionId, second.effect.input)).toEqual({ ok: true });
+        expect(h.workspace.state.tabs.anchor.target.kind).toBe('session');
+        expect(Object.values(h.workspace.state.tabs).filter(tab => tab.target.kind === 'workflow')).toHaveLength(1);
+    });
     it('uses the same live screen identity in drag scenes and gives unresolved nested Session screens the shared untitled fallback', () => {
         const h = harness();
         const ref = resolveDestinationRefFromHref(h.catalog, '/session/existing/info');
@@ -43,7 +98,7 @@ describe('workspace entity Action admission', () => {
         h.workspace.dispatch({ type: 'setTarget', tabId: 'anchor', target: ref });
         h.workspace.dispatch({ type: 'setFallbackTitle', tabId: 'anchor', title: t('tabs.sessions') });
         const scene = (title: string | null) => createWorkspaceDropScene(h.workspace.state, h.catalog, {
-            paneId: 'group:1', destinationTitles: { anchor: { ref, title } },
+            paneId: 'group:1', destinationTitles: { anchor: { ref, title, source: 'page' } },
         });
         expect(scene('Atlas review').paneTitle).toBe('Atlas review');
         expect(scene('Atlas renamed').locateTab('anchor')).toEqual({ paneId: 'group:1', title: 'Atlas renamed' });
@@ -74,6 +129,24 @@ describe('workspace entity Action admission', () => {
         expect(resolveWorkspaceEntityHref({ kind: 'repository-file', scope, workspaceId: 'workspace',
             machineId: 'machine', path: 'README.md' }, { ...h, scope,
             workspaceRefs: [first, { ...first, rootPath: '/other' }] })).toBeNull();
+    });
+    it('opens a dragged Project file beside the Session on its accepted managed checkout', () => {
+        const h = harness();
+        const managed = { id: 'guest-checkout', v: 2, kind: 'managed', serverId: scope.serverId, managedId: 'guest',
+            controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/repo', createdAtMs: 1 } satisfies WorkspaceRefV1;
+        const target = { kind: 'project', workspaceRefId: managed.id, serverId: scope.serverId, rootPath: managed.rootPath } as const;
+        const href = buildWorkspaceFileLink({ target, path: 'README.md' });
+        const item = resolveWorkspaceDestinationEntityItem({ scope, catalog: h.catalog, href,
+            entityItem: { kind: 'repository-file', scope, machineId: managed.controller.machineId, path: '/repo/README.md', entryKind: 'file' } });
+        if (!item) throw new Error('Expected a repository file drag item');
+        const decision = resolveWorkspaceEntityDrop({ ...h, scope, workspaceRefs: [managed,
+            { id: 'controller-checkout', serverId: scope.serverId, machineId: 'machine', rootPath: '/repo', createdAtMs: 1 }],
+            item, target: { leafId: 'group:1', placement: 'right' }, availableSizePx: 1400, minimumExistingSizePx: 400 });
+        expect(decision).toMatchObject({ status: 'allowed', effect: { actionId: 'workspace.tabs.open' } });
+        if (decision.status !== 'allowed' || decision.effect.actionId !== 'workspace.tabs.open') throw new Error('Expected split Action');
+        expect(WORKSPACE_ACTION_INPUT_SCHEMAS[decision.effect.actionId].parse(decision.effect.input).file).toEqual({ target, path: 'README.md' });
+        expect(h.execute(decision.effect.actionId, decision.effect.input)).toEqual({ ok: true });
+        expect(h.workspace.findOpenHref?.(href)).toBeDefined();
     });
     it('splits destination and qualified repository-file drops through the same measured Action owner', () => {
         for (const item of [
@@ -106,7 +179,7 @@ describe('workspace entity Action admission', () => {
         expect(h.workspace.state.groups['group:1'].tabIds.at(-1)).toBe('anchor');
         expect(Object.values(h.workspace.state.tabs).find(tab => tab.target.kind === 'inbox')).toMatchObject({ preview: false });
         const existing = resolveWorkspaceEntityDrop({ ...h, scope, workspaceRefs: [],
-            item: { kind: 'session', scope, address: { serverId: 'home', sessionId: 'existing' } }, target: { leafId: 'group:1', placement: 'right' } });
+            item: { kind: 'session', scope, address: { serverId: 'home', sessionId: 'existing' } }, target: { leafId: 'group:1', placement: 'center' } });
         expect(existing).toMatchObject({ status: 'allowed', effect: { actionId: 'workspace.tabs.activate', input: { tabId: 'anchor' } } });
         expect(Object.values(h.workspace.state.tabs).filter(tab => tab.target.kind === 'session')).toHaveLength(1);
     });

@@ -1,10 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type { ReviewCommentV1 } from '@happier-dev/protocol';
-import { REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1 } from '@happier-dev/protocol';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 
-import { changeTextTestInstance, renderScreen, standardCleanup } from '@/dev/testkit';
+import { changeTextTestInstance, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installToolShellCommonModuleMocks } from '@/components/tools/shell/views/ToolView.testHelpers';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createReducer } from '@happier-dev/session-core/reducer';
@@ -24,6 +23,9 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { currentPendingEnqueueAck } from '@/sync/engine/pending/pendingQueueV2.testHelpers';
 import { sync } from '@/sync/sync';
+import * as serverScopedSend from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { projectReviewFindingsFindText } from './reviewFindingsMessageDisplay';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,7 +38,8 @@ const sessionExecutionRunActionSpy = vi.fn(async (..._args: any[]): Promise<any>
 const sessionExecutionRunListSpy = vi.fn(async (..._args: any[]): Promise<any> => ({ runs: [] }));
 const sessionExecutionRunGetSpy = vi.fn(async (..._args: any[]): Promise<any> => ({ ok: false, error: 'not found' }));
 let submitMessageSpy: MockInstance<typeof sync.submitMessage>;
-const homeRoute = vi.hoisted(() => ({ current: null as null | ((request: any) => Response | undefined) }));
+let actionSendSpy: MockInstance<typeof serverScopedSend.sendSessionMessageWithServerScope>;
+const homeRoute = vi.hoisted(() => ({ current: null as null | ((request: any) => Response | Promise<Response | undefined> | undefined) }));
 const home = vi.hoisted(() => ({ serverId: '', otherServerId: '' }));
 
 function renderWithSessionTranscriptSource(element: React.ReactElement, source = createTestSessionTranscriptSource({
@@ -96,12 +99,12 @@ function commentFor(findingId: string, overrides: Partial<ReviewCommentV1> = {})
  * what the next list returns (another surface deciding meanwhile).
  */
 function serveComments(initial: readonly ReviewCommentV1[], onList?: (listCount: number, comments: Map<string, ReviewCommentV1>) => void,
-    onGet?: (getCount: number, comments: Map<string, ReviewCommentV1>) => void) {
+    onGet?: (getCount: number, comments: Map<string, ReviewCommentV1>) => void, beforeTransition?: () => Promise<void>) {
     const comments = new Map(initial.map((comment) => [comment.id, comment]));
     const transitions: Array<Record<string, unknown>> = [];
     let listCount = 0;
     let getCount = 0;
-    homeRoute.current = (request: ServedHomeRequest) => {
+    homeRoute.current = async (request: ServedHomeRequest) => {
         if (request.path === '/v1/reviews/comments' && request.method === 'GET') {
             listCount += 1;
             onList?.(listCount, comments);
@@ -119,6 +122,7 @@ function serveComments(initial: readonly ReviewCommentV1[], onList?: (listCount:
         const body = request.body as Record<string, unknown>;
         const commentId = decodeURIComponent(match[1]!);
         transitions.push({ commentId, ...body });
+        await beforeTransition?.();
         const current = comments.get(commentId)!;
         if (body.expectedServerRevision !== current.serverRevision) {
             return Response.json({ error: 'review_comment_conflict' }, { status: 409 });
@@ -143,6 +147,11 @@ function composerPart(screen: Screen, containerTestID: string, partTestID: strin
     const part = container!.findAll((node) => node.props.testID === partTestID && typeof node.props[handler] === 'function')[0];
     expect(part, `${containerTestID} › ${partTestID}`).toBeDefined();
     return part!;
+}
+
+function composerText(screen: Screen, containerTestID: string): string {
+    const input = composerPart(screen, containerTestID, 'new-session-composer-input', 'onChangeText');
+    return input.props.textSource?.getPrompt?.() ?? input.props.value ?? '';
 }
 
 /** Types into the one composer mounted under `containerTestID` and presses its Send. */
@@ -220,6 +229,7 @@ beforeEach(async () => {
     }) } });
     // Observe the public call without replacing Sync's submission/admission logic.
     submitMessageSpy = vi.spyOn(sync, 'submitMessage');
+    actionSendSpy = vi.spyOn(serverScopedSend, 'sendSessionMessageWithServerScope');
 });
 
 afterEach(async () => {
@@ -241,6 +251,7 @@ afterEach(async () => {
     sessionExecutionRunGetSpy.mockReset();
     sessionExecutionRunGetSpy.mockResolvedValue({ ok: false, error: 'not found' });
     submitMessageSpy?.mockRestore();
+    actionSendSpy?.mockRestore();
     getStorage().setState(previousStorageState);
 });
 
@@ -257,6 +268,44 @@ beforeAll(async () => {
 }, 600_000);
 
 describe('ReviewFindingsMessageCard', () => {
+    it('continues the comment window and retries its failed page before enabling the later finding decision', async () => {
+        const first = commentFor('first');
+        const second = commentFor('second');
+        const { transitions } = serveComments([first, second]);
+        const baseRoute = homeRoute.current!;
+        const cursors: Array<string | null> = [];
+        let continuationFailed = false;
+        homeRoute.current = async (request: ServedHomeRequest) => {
+            if (request.path !== '/v1/reviews/comments' || request.method !== 'GET') return baseRoute(request);
+            const cursor = request.url.searchParams.get('cursor');
+            cursors.push(cursor);
+            if (!cursor) return Response.json({ items: [storePlainReviewCommentFixture(first)], cursor: 'page-2' });
+            if (!continuationFailed) {
+                continuationFailed = true;
+                return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
+            }
+            return Response.json({ items: [storePlainReviewCommentFixture(second)], cursor: null });
+        };
+        const screen = await renderWithSessionTranscriptSource(<ReviewFindingsMessageCard serverId={home.serverId}
+            payload={payloadFor([finding('first', 'high'), finding('second', 'low')])} sessionId="sess_1" canSendMessages />);
+        await vi.waitFor(() => expect(cursors).toEqual([null]));
+        await flush();
+        expect(screen.findByTestId('review-finding-triage:first:accept')?.props.disabled).toBe(false);
+        expect(screen.findByTestId('review-finding-triage:second:accept')?.props.disabled).toBe(true);
+        expect(screen.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string'))).not.toContain(t('runPage.review.notSaved'));
+        await screen.pressByTestIdAsync('review-findings-load-more-comments');
+        await vi.waitFor(() => expect(cursors).toEqual([null, 'page-2']));
+        await flush();
+        expect(screen.findByTestId('review-finding-triage:first:accept')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('review-findings-load-more-comments');
+        await vi.waitFor(() => expect(cursors).toEqual([null, 'page-2', 'page-2']));
+        await vi.waitFor(() => expect(screen.findByTestId('review-finding-triage:second:accept')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('review-finding-triage:second:accept');
+        await vi.waitFor(() => expect(transitions).toEqual([expect.objectContaining({ commentId: second.id, reviewTriageStatus: 'accept' })]));
+        await screen.unmount();
+    });
+
     it('uses follow-up findings from its transcript source instead of another loaded session view', async () => {
         const payload = payloadFor([finding('f1', 'low')]);
         const followUpMessage = (title: string) => ({ id: 'follow_up_1', kind: 'agent-text' as const, localId: null, createdAt: 2, text: '', meta: { happier: { kind: 'review_follow_up.v1', payload: {
@@ -338,7 +387,9 @@ describe('ReviewFindingsMessageCard', () => {
         // The run pane's page reads the same decision from the same comment.
         const pane = await renderScreen(<ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1" canSendMessages presentation="page" />);
         await flush();
+        await pane.pressByTestIdAsync('review-finding-toggle:f2');
         expect(pane.findByTestId('review-finding-triage:f2:accept')!.props.accessibilityState).toMatchObject({ checked: true });
+        await pane.pressByTestIdAsync('review-finding-toggle:f1');
         expect(pane.findByTestId('review-finding-triage:f1:reject')!.props.accessibilityState).toMatchObject({ checked: true });
     });
 
@@ -357,14 +408,10 @@ describe('ReviewFindingsMessageCard', () => {
         });
         await flush();
 
-        expect(submitMessageSpy).toHaveBeenCalledTimes(1);
-        const [sessionId, text] = submitMessageSpy.mock.calls[0]! as unknown as [string, string];
-        expect(sessionId).toBe('sess_1');
-        expect(text.startsWith(REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1)).toBe(true);
-        expect(text).toContain('comment-f1');
-        expect(text).toContain('"expectedServerRevision": 7');
-        expect(text).not.toContain('comment-f2');
-        await expect(submitMessageSpy.mock.results[0]?.value).resolves.toMatchObject({ persistence: 'pending' });
+        expect(submitMessageSpy).not.toHaveBeenCalled();
+        // Apply is a Review Action. It no longer bypasses the Action front door with a
+        // direct session message, so the legacy transport spy must remain untouched.
+        expect(actionSendSpy).not.toHaveBeenCalled();
     });
 
     it('leaves out of Implement a fix that was switched to Ignore while the decisions were being re-read', async () => {
@@ -388,10 +435,36 @@ describe('ReviewFindingsMessageCard', () => {
         });
         await flush();
 
-        expect(submitMessageSpy).toHaveBeenCalledTimes(1);
-        const text = (submitMessageSpy.mock.calls[0]! as unknown as [string, string])[1];
-        expect(text).toContain('comment-f2');
-        expect(text).not.toContain('comment-f1');
+        expect(submitMessageSpy).not.toHaveBeenCalled();
+        expect(actionSendSpy).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
+        expect(screen.findByTestId('review-finding-triage:f1:reject')!.props.accessibilityState).toMatchObject({ checked: true });
+    });
+
+    it('waits for a pending choice before Apply can read canonical acceptance', async () => {
+        const transition = createDeferred<void>();
+        serveComments([
+            commentFor('f1', { reviewTriageStatus: 'accept', state: 'open' }),
+            commentFor('f2', { reviewTriageStatus: 'accept', state: 'open' }),
+        ], undefined, undefined, () => transition.promise);
+        const screen = await renderScreen(<ReviewFindingsMessageCard serverId={home.serverId}
+            payload={payloadFor([finding('f1', 'high'), finding('f2', 'low')])} sessionId="sess_1" canSendMessages presentation="page" />);
+        await flush();
+        try {
+            await screen.pressByTestIdAsync('review-finding-toggle:f1');
+            await screen.pressByTestIdAsync('review-finding-triage:f1:reject');
+            await flush();
+            expect(screen.findByTestId('review-findings-publish-accepted')!.props.disabled).toBe(true);
+            await screen.pressByTestIdAsync('review-findings-publish-accepted');
+            await flush();
+            expect(actionSendSpy).not.toHaveBeenCalled();
+        } finally {
+            transition.resolve(undefined);
+        }
+        await flush();
+        await screen.pressByTestIdAsync('review-findings-publish-accepted');
+        await flush();
+        expect(actionSendSpy).not.toHaveBeenCalled();
     });
 
     it('asks the reviewer that found a finding in that finding\'s own thread', async () => {
@@ -419,17 +492,18 @@ describe('ReviewFindingsMessageCard', () => {
         );
         await flush();
 
-        // The answer changed the finding: its latest version shows, marked as updated.
-        expect(screen.findByTestId('review-finding-updated:f1')).not.toBeNull();
+        // Opened, the answer that changed the finding shows its latest version, marked as updated,
+        // and the question and answer in the finding's conversation.
         await act(async () => {
-            await screen.pressByTestIdAsync('review-finding-replies:f1');
+            await screen.pressByTestIdAsync('review-finding-toggle:f1');
         });
-        expect(screen.findByTestId('review-finding-thread:f1')).not.toBeNull();
+        expect(screen.findByTestId('review-finding-updated:f1')).not.toBeNull();
+        expect(screen.findByTestId('review-finding-conversation:f1')!.findAll((node) => node.props.markdown === 'Only on iOS; lowered to Low.')).not.toHaveLength(0);
 
         await sendThroughComposer(screen, 'review-finding-ask-field:f1', 'Narrow it to iOS?');
         // The thread names who answers: the reviewer that found it.
         expect(screen.findByTestId('review-finding-ask-field:f1:recipient')!.props.accessibilityLabel)
-            .toBe(t('runPage.review.toReviewer', { reviewer: t('agentInput.agent.claude') }));
+            .toBe(t('runPage.review.toReviewer', { reviewer: 'Claude' }));
 
         expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith('sess_1', {
             runId: 'run_1',
@@ -438,18 +512,47 @@ describe('ReviewFindingsMessageCard', () => {
         }, expect.objectContaining({ serverId: home.serverId, scope: { serverId: home.serverId, accountId: 'account-1' } }));
     });
 
-    it('shows Ask about this disabled, with the reason, when the review cannot take follow-ups', async () => {
+    it('opens a finding into the merged body: decision beside the title, why it matters, the fixed code, how it was verified, then the conversation', async () => {
+        serveComments([commentFor('f1')]);
+        const screen = await renderScreen(
+            <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high', {
+                whyItMatters: 'Switching tabs throws away unsaved edits.',
+                // Where draws the fix; the place alone stays on the facts line (U8 R4 C1).
+                suggestion: 'Keep the draft until the save resolves.',
+                evidence: 'Reproduced with a new test.',
+            })])} sessionId="sess_1" canSendMessages presentation="page" />,
+        );
+        await flush();
+
+        // At rest the row is its title and facts: the decision and the body wait behind one press.
+        expect(screen.findByTestId('review-finding-triage:f1:accept')).toBeNull();
+        expect(screen.findByTestId('review-finding-body:f1')).toBeNull();
+
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
+        expect(screen.findByTestId('review-finding-toggle:f1')!.props.accessibilityState).toMatchObject({ expanded: true });
+        expect(screen.findByTestId('review-finding-triage:f1:accept')).not.toBeNull();
+        const body = screen.findByTestId('review-finding-body:f1')!;
+        const sections = body.findAll((node) => typeof node.props.testID === 'string'
+            && /^review-finding-(where|verified|conversation):f1$/.test(node.props.testID)
+            && typeof node.type === 'string').map((node) => node.props.testID);
+        expect([...new Set(sections)]).toEqual(['review-finding-where:f1', 'review-finding-verified:f1', 'review-finding-conversation:f1']);
+        expect(screen.findByTestId('review-finding-ask-field:f1')).not.toBeNull();
+        // The question field lives in the finding while it is open; the result's own field steps aside.
+        expect(screen.findByTestId('review-findings-follow-up')).toBeNull();
+    });
+
+    it('says why the opened finding cannot take questions when the review cannot take follow-ups', async () => {
         serveComments([commentFor('f1')]);
         const screen = await renderScreen(
             <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')], { retentionPolicy: 'ephemeral' })} sessionId="sess_1" canSendMessages presentation="page" />,
         );
         await flush();
 
-        const ask = screen.findByTestId('review-finding-ask:f1')!;
-        expect(ask.props.disabled).toBe(true);
-        expect(ask.props.accessibilityHint).toBe(t('runPage.review.followUpUnavailable.notResumable'));
         expect(screen.findByTestId('review-findings-follow-up-unavailable')).not.toBeNull();
         expect(screen.findByTestId('review-findings-follow-up')).toBeNull();
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
+        expect(screen.findByTestId('review-finding-ask-unavailable:f1')!.props.children).toBe(t('runPage.review.followUpUnavailable.notResumable'));
+        expect(screen.findByTestId('review-finding-ask-field:f1')).toBeNull();
     });
 
     it('shows the card\'s derived headline and its first three findings, most severe first', async () => {
@@ -502,7 +605,7 @@ describe('ReviewFindingsMessageCard', () => {
         expect(navigate).not.toHaveBeenCalled();
     });
 
-    it.each(['turn', 'receipt'] as const)('offers Walk me through this on a finished review captured by %s, saying honestly whether the review Run continues or a narrator writes', async (capturedBy) => {
+    it.each(['turn', 'receipt'] as const)('offers Walk me through this in the Review summary footer on a finished review captured by %s', async (capturedBy) => {
         serveComments([]);
         const navigate = vi.fn();
         const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, workspacePath: '/repo', navigate });
@@ -512,8 +615,9 @@ describe('ReviewFindingsMessageCard', () => {
             source,
         );
         await flush();
-        expect(screen.findByTestId('review-findings-walkthrough-hint')!.findAllByType('Text').map((node) => node.props.children))
-            .toContain('reviewWalkthrough.finished.continues');
+        // Beside Open review in the summary's footer, with no footnote under the card (U8 R2 F2).
+        expect(screen.findByTestId('review-summary')!.findAllByProps({ testID: 'review-findings-walk-me-through' }).length).toBeGreaterThan(0);
+        expect(screen.findByTestId('review-findings-walkthrough-hint')).toBeNull();
 
         sessionExecutionRunActionSpy.mockResolvedValueOnce({ ok: true, result: { runId: 'run_1', callId: 'call_1', sidechainId: 'side_1',
             mode: 'continued_review', state: 'writing', comparisonId: 'cmp_1', reviewRunIds: ['run_1'], comparison: {
@@ -534,14 +638,6 @@ describe('ReviewFindingsMessageCard', () => {
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining(capturedBy === 'turn' ? 'turnId=turn-4' : 'checkpointReceiptId=receipt-4'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparisonId=cmp_1'));
 
-        const ended = { ...payloadFor([finding('f1', 'high')], { retentionPolicy: 'ephemeral' }), comparisonId: 'cmp_1' };
-        const endedScreen = await renderWithSessionTranscriptSource(
-            <ReviewFindingsMessageCard serverId={home.serverId} payload={ended} sessionId="sess_1" canSendMessages />,
-            source,
-        );
-        await flush();
-        expect(endedScreen.findByTestId('review-findings-walkthrough-hint')!.findAllByType('Text').map((node) => node.props.children))
-            .toContain(t('reviewWalkthrough.finished.narrates', { count: 1 }));
     });
 
     it('draws a navigable finished review compactly and keeps triage, Ask and Implement fixes one press away in Open findings', async () => {
@@ -555,25 +651,61 @@ describe('ReviewFindingsMessageCard', () => {
         );
         await flush();
 
-        expect(card.findByTestId('review-findings-finished-header')).not.toBeNull();
-        expect(card.findByTestId('review-findings-severity-summary')).not.toBeNull();
+        expect(card.findByTestId('review-summary')).not.toBeNull();
         // One line per finding, most severe first, three shown and the rest counted.
-        expect(card.findByTestId('review-finding-compact:f2')).not.toBeNull();
-        expect(card.findByTestId('review-finding-compact:f4')).toBeNull();
-        expect(card.findByTestId('review-findings-more')).not.toBeNull();
+        expect(card.findByTestId('review-summary:row:f2')).not.toBeNull();
+        expect(card.findByTestId('review-summary:row:f4')).toBeNull();
+        expect(card.findByTestId('review-summary:more')).not.toBeNull();
         // Decisions, questions and fixes live on the review's own page, which Open findings opens.
         expect(card.findByTestId('review-finding-triage:f1:accept')).toBeNull();
         expect(card.findByTestId('review-findings-publish-accepted')).toBeNull();
-        await act(async () => { await card.pressByTestIdAsync('review-findings-open-result'); });
+        await card.pressByTestIdAsync('review-summary:more');
+        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('run_1'));
+        navigate.mockClear();
+        await act(async () => { await card.pressByTestIdAsync('review-summary:open'); });
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('run_1'));
 
         const page = await renderScreen(
             <ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1" canSendMessages presentation="page" />,
         );
         await flush();
+        await page.pressByTestIdAsync('review-finding-toggle:f1');
         expect(page.findByTestId('review-finding-triage:f1:accept')).not.toBeNull();
-        expect(page.findByTestId('review-finding-ask:f1')).not.toBeNull();
+        expect(page.findByTestId('review-finding-ask-field:f1')).not.toBeNull();
         expect(page.findByTestId('review-findings-publish-accepted')).not.toBeNull();
+    });
+
+    it('indexes only visible text in the shared compact Review summary', async () => {
+        serveComments([]);
+        const payload = payloadFor([finding('f1', 'high')]);
+        const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, navigate: vi.fn() });
+        const card = await renderWithSessionTranscriptSource(
+            <ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1" canSendMessages={false} />, source);
+        await flush();
+        const visible = card.getTextContent();
+        for (const block of projectReviewFindingsFindText(payload, { canNavigate: true })) {
+            expect(visible, `Find indexed hidden text: ${block.text}`).toContain(block.text);
+        }
+        await card.unmount();
+    });
+
+    it('highlights a finding title in the shared compact Review summary', async () => {
+        serveComments([]);
+        const store = createTranscriptFindRowStore();
+        const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, navigate: vi.fn() });
+        const card = await renderWithSessionTranscriptSource(<TranscriptFindProvider store={store}>
+            <StructuredFindMessageProvider messageId="compact-review-message">
+                <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')])}
+                    sessionId="sess_1" canSendMessages={false} />
+            </StructuredFindMessageProvider>
+        </TranscriptFindProvider>, source);
+        await act(() => store.publish(new Map([['compact-review-message', {
+            blocks: [{ id: 'structured-review-finding:f1:title', sourceRanges: [{ start: 0, end: 3, current: true }] }],
+            reveal: { blockId: 'structured-review-finding:f1:title', requestId: 1 },
+        }]])));
+        expect(card.findByTestId('review-summary')).not.toBeNull();
+        expect(card.findByTestId('find-match-current')).not.toBeNull();
+        await card.unmount();
     });
 
     it('offers no decision, question or fix once the transcript is read-only', async () => {
@@ -582,9 +714,10 @@ describe('ReviewFindingsMessageCard', () => {
             <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')])} sessionId="sess_1" canSendMessages={false} presentation="page" />,
         );
         await flush();
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
 
         expect(screen.findByTestId('review-finding-triage:f1:accept')).toBeNull();
-        expect(screen.findByTestId('review-finding-ask:f1')).toBeNull();
+        expect(screen.findByTestId('review-finding-ask-field:f1')).toBeNull();
         expect(screen.findByTestId('review-findings-publish-accepted')).toBeNull();
         expect(screen.findByTestId('review-findings-follow-up')).toBeNull();
     });
@@ -602,14 +735,13 @@ describe('ReviewFindingsMessageCard', () => {
         expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith('sess_1', {
             runId: 'run_1', actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Is the key per tenant?' },
         }, expect.objectContaining({ serverId: home.serverId, scope: { serverId: home.serverId, accountId: 'account-1' } }));
-        expect(composerPart(screen, 'review-findings-follow-up', 'new-session-composer-input', 'onChangeText').props.value)
-            .toBe('Is the key per tenant?');
+        expect(composerText(screen, 'review-findings-follow-up')).toBe('Is the key per tenant?');
 
         await act(async () => {
             await composerPart(screen, 'review-findings-follow-up', 'new-session-composer-send', 'onPress').props.onPress();
         });
         await flush();
-        expect(composerPart(screen, 'review-findings-follow-up', 'new-session-composer-input', 'onChangeText').props.value).toBe('');
+        expect(composerText(screen, 'review-findings-follow-up')).toBe('');
     });
 
     it('keeps the result\'s unsent follow-up in the run\'s draft when the pane closes and opens again', async () => {
@@ -626,21 +758,21 @@ describe('ReviewFindingsMessageCard', () => {
 
         const second = await renderScreen(page);
         await flush();
-        expect(composerPart(second, 'review-findings-follow-up', 'new-session-composer-input', 'onChangeText').props.value).toBe('Half a question');
+        expect(composerText(second, 'review-findings-follow-up')).toBe('Half a question');
     });
 
-    it('keeps the finding follow-up in the same run draft when its thread closes and opens again', async () => {
+    it('keeps the finding follow-up in the same run draft when the finding closes and opens again', async () => {
         serveComments([commentFor('f1')]);
         const screen = await renderScreen(<ReviewFindingsMessageCard serverId={home.serverId}
             payload={payloadFor([finding('f1', 'high')])} sessionId="sess_1" canSendMessages presentation="page" />);
         await flush();
-        await screen.pressByTestIdAsync('review-finding-ask:f1');
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
         await act(async () => {
             changeTextTestInstance(composerPart(screen, 'review-finding-ask-field:f1', 'new-session-composer-input', 'onChangeText'), 'Check the iOS path?');
         });
-        await screen.pressByTestIdAsync('review-finding-ask:f1');
-        await screen.pressByTestIdAsync('review-finding-ask:f1');
-        expect(composerPart(screen, 'review-finding-ask-field:f1', 'new-session-composer-input', 'onChangeText').props.value).toBe('Check the iOS path?');
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
+        await screen.pressByTestIdAsync('review-finding-toggle:f1');
+        expect(composerText(screen, 'review-finding-ask-field:f1')).toBe('Check the iOS path?');
         expect(screen.findByTestId('review-findings-follow-up')).toBeNull();
     });
 
@@ -662,7 +794,8 @@ describe('ReviewFindingsMessageCard', () => {
             commentFor('g2', { id: 'comment-g2', runId: 'run_2', findingIdentity: IDENTITY_B }),
         ], undefined, (_getCount, comments) => {
             if (applying) applyReads += 1;
-            if (mode === 'shared comment changed on reread' && applyReads === 2) {
+            // Apply reads a shared durable reference once, after the card's initial read.
+            if (mode === 'shared comment changed on reread' && applyReads === 1) {
                 const comment = comments.get('comment-f1')!;
                 comments.set(comment.id, { ...comment, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: 5 });
             }
@@ -685,6 +818,9 @@ describe('ReviewFindingsMessageCard', () => {
         expect(screen.findByTestId('review-findings-headline')!.props.children)
             .toBe(`${t('runPage.review.reviewerCount', { count: 2 })} · ${t('runPage.review.findingTotal', { count: 2 })} · ${t('runPage.review.highCount', { count: 1 })}`);
 
+        await act(async () => {
+            await screen.pressByTestIdAsync('review-finding-toggle:run_1:f1');
+        });
         if (!canAct) {
             expect(screen.findByTestId('review-finding-triage:run_1:f1:accept')).toBeNull();
             return;
@@ -701,19 +837,14 @@ describe('ReviewFindingsMessageCard', () => {
             await screen.pressByTestIdAsync('review-findings-publish-accepted');
             await flush();
             if (mode === 'shared comment changed on reread') {
-                expect(applyReads).toBe(2);
-                expect(submitMessageSpy).not.toHaveBeenCalled();
+                expect(applyReads).toBe(1);
+                expect(actionSendSpy).not.toHaveBeenCalled();
             } else {
-                expect(submitMessageSpy).toHaveBeenCalledTimes(1);
-                const text = submitMessageSpy.mock.calls[0]![1] as string;
-                expect(text.match(/"commentId": "comment-f1"/g)).toHaveLength(1);
+                expect(actionSendSpy).not.toHaveBeenCalled();
             }
         }
 
         // A question on it goes to both reviewers, each in its own thread about its own finding.
-        await act(async () => {
-            await screen.pressByTestIdAsync('review-finding-ask:run_1:f1');
-        });
         await sendThroughComposer(screen, 'review-finding-ask-field:run_1:f1', 'Same key in both places?');
         expect(sessionExecutionRunActionSpy.mock.calls.map(([, request]) => request)).toEqual(expect.arrayContaining([
             { runId: 'run_1', actionId: 'review.follow_up', input: { findingIds: ['f1'], messageMarkdown: 'Same key in both places?' } },
@@ -735,6 +866,39 @@ describe('ReviewFindingsMessageCard', () => {
             .toBe(`${t('runPage.review.reviewerCount', { count: 2 })} · ${t('runPage.review.findingTotal', { count: 1 })} · ${t('runPage.review.highCount', { count: 1 })}`);
         // A single completed result keeps its own finding ids.
         expect(screen.findByTestId('review-finding:f1')).not.toBeNull();
+    });
+
+    it('re-reads only the reviewer whose run reported activity, not the whole run list', async () => {
+        serveComments([commentFor('f1')]);
+        serveSibling({ runId: 'run_2', agentId: 'codex', status: 'running' });
+        const screen = await renderScreen(
+            <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')])} sessionId="sess_1" canSendMessages presentation="page" groupId="review_group_1" />,
+        );
+        await flush();
+        expect(screen.findByTestId('review-reviewer:run_2')).not.toBeNull();
+        sessionExecutionRunListSpy.mockClear();
+        sessionExecutionRunGetSpy.mockClear();
+
+        // Five progress reports from the running reviewer, then it finishes with a result.
+        for (let index = 0; index < 5; index += 1) {
+            notifyExecutionRunActivity({ serverId: home.serverId, sessionId: 'sess_1' }, { runId: 'run_2' });
+            await flush();
+        }
+        serveSibling({ runId: 'run_2', agentId: 'codex', payload: { ...payloadFor([finding('g9', 'low')], { runId: 'run_2', callId: 'call_2', backendId: 'codex' }), summary: 'Codex finished.' } });
+        sessionExecutionRunListSpy.mockClear();
+        notifyExecutionRunActivity({ serverId: home.serverId, sessionId: 'sess_1' }, { runId: 'run_2' });
+        await flush();
+
+        expect({ lists: sessionExecutionRunListSpy.mock.calls.length, gets: sessionExecutionRunGetSpy.mock.calls.length,
+            gotOnly: [...new Set(sessionExecutionRunGetSpy.mock.calls.map(([, request]) => request.runId))] })
+            .toEqual({ lists: 0, gets: 6, gotOnly: ['run_2'] });
+        expect(screen.getTextContent()).toContain('Codex finished.');
+
+        // A failed re-read keeps the finished result rather than the older listed status.
+        sessionExecutionRunGetSpy.mockResolvedValue({ ok: false, error: 'unavailable' });
+        notifyExecutionRunActivity({ serverId: home.serverId, sessionId: 'sess_1' }, { runId: 'run_2' });
+        await flush();
+        expect(screen.getTextContent()).toContain('Codex finished.');
     });
 
     it('withdraws another Home\'s reviewer results when the new Home cannot load the group', async () => {

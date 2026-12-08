@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol';
+import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 import { t } from '@/text';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 
 import {
   indexWorkflowFlowRunStates,
   projectObservedWorkflowFlow,
   projectWorkflowFlow,
-  resolveWorkflowFlowAncestry,
   resolveWorkflowFlowEditTarget,
 } from './workflowFlowProjection';
 
@@ -40,6 +40,63 @@ function definition(blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV
 }
 
 describe('definition flow projection', () => {
+  it('names unnamed Run steps like their fresh conversations while keeping authoring placeholders', () => {
+    const unnamed = step('inspect', 'Inspect the change\nThen explain the result');
+    const source = definition([unnamed]);
+    const node = projectWorkflowFlow(source, {}, {}, { presentation: 'run' }).nodesById.get(unnamed.id)!;
+    expect(`${node.stepOrdinal} · ${node.label}`).toBe(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1' }));
+    expect(projectWorkflowFlow(source).nodesById.get(unnamed.id)?.label).toBe(t('workflows.editor.addStep'));
+    expect(projectWorkflowFlow(definition([{ ...unnamed, name: 'Inspect' }]), {}, {}, { presentation: 'run' })
+      .nodesById.get(unnamed.id)?.label).toBe('Inspect');
+  });
+  it('keeps a Discussion outcomes read plain while retaining external Action final outputs', () => {
+    const project = (actionId: string) => projectWorkflowFlow({ ...definition([
+      { kind: 'action', id: 'outcomes', name: 'Answer outcomes', actionId, input: {} },
+    ]), finalOutput: { kind: 'result', producer: { blockId: 'outcomes', scope: { kind: 'current' } }, path: [] } });
+    expect(project('workflow.discussion.round.project').nodesById.get('outcomes')?.finalOutput === true).toBe(false);
+    expect(project('plugin:external/read').nodesById.get('outcomes')?.finalOutput).toBe(true);
+  });
+  it('carries the condition sentence from each definition scope into its If node', () => {
+    const condition = { kind: 'compare' as const, operator: 'eq' as const,
+      left: { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['approved'] },
+      right: { kind: 'literal' as const, value: false } };
+    const child = definition([{ ...step('check'), name: 'Panel check' },
+      { kind: 'if', id: 'decide', when: condition, then: [], otherwise: [] }]);
+    const projection = projectWorkflowFlow(definition([{ ...step('check'), name: 'Parent check' },
+      { kind: 'workflow', id: 'panel', workflowRef: 'external:panel', input: {} }]), { 'external:panel': child });
+    const sentence = projection.nodesById.get(JSON.stringify(['panel', 'decide']))?.labelDetail;
+    expect(sentence).toContain('Panel check');
+    expect(sentence).not.toContain('Parent check');
+    expect(sentence).toContain(t('workflows.condition.operatorEq'));
+    expect(sentence).toContain(t('common.no'));
+  });
+  it('reads an unset condition as Always on a Run map and leaves the editor map unchanged (N6)', () => {
+    const unset = { kind: 'exists' as const, value: { kind: 'literal' as const, value: true } };
+    const blocks = definition([{ kind: 'if', id: 'gate', when: unset, then: [step('ship')], otherwise: [] }]);
+    const authoring = projectWorkflowFlow(blocks).nodesById.get('gate')?.labelDetail;
+    expect(projectWorkflowFlow(blocks, {}, {}, { presentation: 'run' }).nodesById.get('gate')?.labelDetail)
+      .toBe(t('workflows.condition.always'));
+    expect(authoring).not.toBe(t('workflows.condition.always'));
+    expect(projectWorkflowFlow(blocks, {}, {}, { presentation: 'authoring' }).nodesById.get('gate')?.labelDetail).toBe(authoring);
+  });
+  it('prints nothing under a named Run map condition that always holds, never "If Always" (FIN-DESIGN-ACCEPT-2 F14)', () => {
+    const unset = { kind: 'exists' as const, value: { kind: 'literal' as const, value: true } };
+    const blocks = definition([{ kind: 'if', id: 'gate', name: 'Use the review path', when: unset, then: [step('ship')], otherwise: [] }]);
+    const node = projectWorkflowFlow(blocks, {}, {}, { presentation: 'run' }).nodesById.get('gate');
+    expect(node?.label).toBe('Use the review path');
+    expect(node?.labelDetail ?? null).toBeNull();
+  });
+  it('keeps the If in a named condition so the map reads as a condition, like the editor (lab run-A)', () => {
+    const condition = { kind: 'compare' as const, operator: 'eq' as const,
+      left: { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['approved'] },
+      right: { kind: 'literal' as const, value: false } };
+    const projection = projectWorkflowFlow(definition([{ ...step('check'), name: 'Check the fix' },
+      { kind: 'if', id: 'decide', name: 'Reopen when needed', when: condition, then: [], otherwise: [] }]));
+    const node = projection.nodesById.get('decide');
+    expect(node?.label).toBe('Reopen when needed');
+    expect(node?.labelDetail?.startsWith(t('workflows.page.inspector.ifSentence', { condition: '' }).trim())).toBe(true);
+    expect(node?.labelDetail).toContain('Check the fix');
+  });
   it('uses five authored steps for a release with three lanes and a repeated issue check', () => {
     const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
     const source = definition([wait('scope'), { kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [
@@ -229,17 +286,6 @@ describe('definition flow projection', () => {
     }]));
     expect(withOtherwise.nodesById.get('gate')?.childNodeIds).toEqual(['gate#then', 'gate#otherwise']);
     expect(withOtherwise.nodesById.get('b')?.parentNodeId).toBe('gate#otherwise');
-  });
-
-  it('reports ancestry so a nested node keeps its group and iteration context', () => {
-    const projection = projectWorkflowFlow(definition([{
-      kind: 'parallel',
-      id: 'checks',
-      failurePolicy: 'fail_stop',
-      branches: [{ id: 'lint', blocks: [step('run-lint')] }],
-    }]));
-    expect(resolveWorkflowFlowAncestry(projection, 'run-lint').map((node) => node.nodeId))
-      .toEqual(['checks', 'checks#lint']);
   });
 
   /**

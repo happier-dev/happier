@@ -1,4 +1,6 @@
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { readDisplayIdentityForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolveVoiceActionTargetAddress, useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
@@ -10,12 +12,14 @@ import { normalizeNonEmptyString, resolveVoiceMachineLabel } from './shared';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { resolveActiveLocalVoiceAgentBinding } from '@/voice/context/resolveActiveLocalVoiceAgentBinding';
 
 function resolveDefaultMachineId(state: any): string | null {
   const machines = Object.values(state?.machines ?? {}) as Array<{ id: string; replacedByMachineId?: string | null; replacedAt?: unknown }>;
   const voiceTarget = useVoiceTargetStore.getState();
   const targetSessionAddress = resolveVoiceActionTargetAddress({
     scope: voiceTarget.scope,
+    binding: resolveActiveLocalVoiceAgentBinding()?.binding,
     primaryActionSessionAddress: voiceTarget.primaryActionSessionAddress,
     lastFocusedSessionAddress: voiceTarget.lastFocusedSessionAddress,
   });
@@ -39,12 +43,21 @@ function resolveDefaultMachineId(state: any): string | null {
 }
 
 export async function listRecentPathsForVoiceTool(params: Readonly<{ machineId?: string; limit?: number }>): Promise<unknown> {
-  const state: any = storage.getState();
-  const voicePrivacy = readVoicePrivacySettings(state?.settings);
+  const voicePrivacy = readVoicePrivacySettings(storage.getState().settings);
   if (!voicePrivacy.shareDeviceInventory) {
     return { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' };
   }
-  const shareFilePaths = voicePrivacy.shareFilePaths;
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  if (lifetime) {
+    await sync.prepareAuthoringMemory(lifetime);
+    if (!lifetime.isCurrent()) return { items: [] };
+  }
+  const state = storage.getState();
+  const currentPrivacy = readVoicePrivacySettings(state.settings);
+  if (!currentPrivacy.shareDeviceInventory) {
+    return { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' };
+  }
+  const shareFilePaths = currentPrivacy.shareFilePaths;
   const sessionsById: Record<string, Session> = state?.sessions ?? {};
   const activeServerId = getActiveServerSnapshot().serverId;
   const sessions = Object.values(sessionsById).map((session) => ({
@@ -72,38 +85,31 @@ export async function listRecentPathsForVoiceTool(params: Readonly<{ machineId?:
     preferProvidedSessionMetadata: true,
   });
 
-  const limit = typeof params.limit === 'number' && Number.isFinite(params.limit) ? Math.max(1, Math.min(50, Math.floor(params.limit))) : 10;
+  const limit = typeof params.limit === 'number' && Number.isFinite(params.limit) ? Math.max(1, Math.floor(params.limit)) : undefined;
   const limitedRecentPaths = recentPaths.slice(0, limit);
   const safeLabels = shareFilePaths ? null : buildSafeWorkspaceLabels({ machineLabel, paths: limitedRecentPaths });
+
+  const maxUpdatedAtByPath = new Map<string, number>();
+  for (const session of sessions) {
+    const displayIdentity = readDisplayIdentityForSession({
+      sessionId: session.id,
+      serverId: session.serverId ?? activeServerId,
+      metadata: session.metadata,
+      preferProvidedMetadata: true,
+    });
+    const machineId = displayIdentity.machineId || normalizeNonEmptyString(session.metadata?.machineId);
+    if (machineId !== targetMachineId) continue;
+    const path = displayIdentity.basePath || normalizeNonEmptyString(session.metadata?.path);
+    if (!path) continue;
+    const updatedAtRaw = Number(session.updatedAt ?? 0);
+    const updatedAt = Number.isFinite(updatedAtRaw) ? Math.floor(updatedAtRaw) : 0;
+    maxUpdatedAtByPath.set(path, Math.max(maxUpdatedAtByPath.get(path) ?? 0, updatedAt));
+  }
 
   const items: Array<{ label: string; lastUsedAt: number; machineId?: string; path?: string }> = [];
   for (const path of limitedRecentPaths) {
     const label = shareFilePaths ? path : (safeLabels?.get(path) ?? buildSafeWorkspaceLabel({ machineLabel, path }));
-    const lastUsedAt = (() => {
-      let best = 0;
-      for (const s of sessions as any[]) {
-        if (!s || typeof s !== 'object') continue;
-        const sessionId = typeof s.id === 'string' ? s.id : '';
-        const ownerMetadata = readVoiceSessionOwnerMetadataFromState(
-          state,
-          normalizeSessionAddress(s.serverId ?? activeServerId, sessionId) ?? sessionId,
-        );
-        const displayIdentity = readDisplayIdentityForSession({
-          sessionId,
-          serverId: s.serverId ?? activeServerId,
-          metadata: ownerMetadata,
-          preferProvidedMetadata: true,
-        });
-        const sessionMachineId = displayIdentity.machineId || normalizeNonEmptyString(ownerMetadata?.machineId);
-        if (sessionMachineId !== targetMachineId) continue;
-        const sessionPath = displayIdentity.basePath || normalizeNonEmptyString(ownerMetadata?.path);
-        if (sessionPath !== path) continue;
-        const updatedAtRaw = Number(s?.updatedAt ?? 0);
-        const updatedAt = Number.isFinite(updatedAtRaw) ? Math.floor(updatedAtRaw) : 0;
-        if (updatedAt > best) best = updatedAt;
-      }
-      return best;
-    })();
+    const lastUsedAt = maxUpdatedAtByPath.get(path) ?? 0;
     items.push({
       label,
       lastUsedAt,

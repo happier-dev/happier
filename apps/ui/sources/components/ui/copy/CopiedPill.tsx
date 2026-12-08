@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 
 type CopiedPillProps = Readonly<{
     visible: boolean;
+    label?: string;
     testID?: string;
     style?: StyleProp<ViewStyle>;
 }>;
@@ -20,7 +21,7 @@ export function CopiedPill(props: CopiedPillProps) {
     const paintColor = useHappierMaterialColorResolver();
     if (!props.visible) return null;
 
-    const label = t('common.copied');
+    const label = props.label ?? t('common.copied');
 
     return (
         <View

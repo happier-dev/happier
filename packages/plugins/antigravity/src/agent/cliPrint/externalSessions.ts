@@ -1,6 +1,7 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
+import type { JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import type {
   AgentExternalSessionLinkData,
@@ -21,6 +22,10 @@ import type {
 import {
   compareExternalSessionCandidatePrecedence,
   createAgentExternalSessionsProducerOverflowFailure,
+  ExternalSessionActivityPageBudgetError,
+  pageExternalSessionCandidatesByActivity,
+  parseExternalSessionActivityPosition,
+  type ExternalSessionActivityPosition,
   getAgentExternalSessionsInvocationFailure,
   isAgentExternalSessionsResultWithinByteBudget,
 } from '@happier-dev/plugin-sdk/sessions/external';
@@ -37,6 +42,7 @@ import {
   AntigravityCandidateSourceChangedError,
   authorizeAntigravityConversationTranscriptFile,
   isSafeAntigravityConversationId,
+  listAntigravityConversationActivity,
   pageAntigravityConversationCandidates,
   resolveAntigravityBrainDir,
   resolveAntigravityConversationCandidate,
@@ -46,8 +52,10 @@ import {
   readAntigravityTranscriptLinesAfter,
 } from './transcript/jsonl.js';
 import {
+  computeAntigravityPendingToolCallIds,
   projectAntigravityTranscriptRecordGroupsWithCorrelation,
   projectAntigravityTranscriptRecordsToExternalItems,
+  scanAntigravityTranscriptRecordForContentSearch,
 } from './transcript/mapper.js';
 
 const SOURCE_KIND = 'antigravityCliPrint';
@@ -58,6 +66,14 @@ type CandidateCursorV2 = Readonly<{
   brainDir: string;
   sourceGeneration: string;
   directoryEntryOffset: number;
+}>;
+
+/** Unsearched Browse continuation: the last row served, in activity order. */
+type ActivityCandidateCursorV3 = Readonly<{
+  v: 3;
+  kind: 'antigravityCandidateActivity';
+  brainDir: string;
+  after: ExternalSessionActivityPosition;
 }>;
 
 type FullCandidateSearchCursorV2 = Readonly<{
@@ -172,11 +188,7 @@ type AntigravityExternalReadAfterOutcome =
       sourceRevision: string;
       skippedPositions?: readonly number[];
       nonTranscriptPositions?: readonly number[];
-      sourceDiagnostics?: readonly Readonly<{
-        code: 'malformed_source_utf8';
-        count: number;
-        positions: readonly number[];
-      }>[];
+      sourceDiagnostics?: readonly JsonlSourceDiagnostic[];
     }>
   | Readonly<{ kind: 'gap_or_cursor_expired'; sourceRevision?: string }>
   | Readonly<{ kind: 'source_replaced'; sourceRevision: string }>
@@ -216,7 +228,7 @@ function readString(value: AgentExternalSessionLinkDataValue | undefined): strin
 }
 
 function encodeCandidateCursor(
-  cursor: CandidateCursorV2 | FullCandidateSearchCursorV2,
+  cursor: CandidateCursorV2 | FullCandidateSearchCursorV2 | ActivityCandidateCursorV3,
 ): string {
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
 }
@@ -375,6 +387,80 @@ function decodeFullCandidateSearchCursor(raw: string | undefined): FullCandidate
   } catch {
     return null;
   }
+}
+
+function decodeActivityCandidateCursor(raw: string): ActivityCandidateCursorV3 | null {
+  try {
+    const value = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as unknown;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const record = value as Record<string, unknown>;
+    const after = parseExternalSessionActivityPosition(record.after);
+    return record.v === 3 && record.kind === 'antigravityCandidateActivity' && typeof record.brainDir === 'string' && after
+      ? { v: 3, kind: 'antigravityCandidateActivity', brainDir: record.brainDir, after }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Unsearched Browse: every conversation's transcript mtime in one stat pass,
+ * newest first, and titles read only for the rows this page serves. A cursor
+ * from the retired directory-offset scan names no activity position, so it is
+ * a stale source continuation (`source_invalid`).
+ */
+async function listAntigravityCandidatesByActivity(params: Readonly<{
+  invocation: AgentExternalSessionsListCandidatesRequest;
+  brainDir: string;
+}>): Promise<AgentExternalSessionsResult<AgentExternalSessionsListCandidatesResult>> {
+  const request = params.invocation;
+  const cursor = request.cursor ? decodeActivityCandidateCursor(request.cursor) : null;
+  if (request.cursor && !cursor) {
+    // A continuation of the retired directory-offset scan is stale, not malformed.
+    return decodeCandidateCursor(request.cursor)?.brainDir === params.brainDir
+      ? failed('source_invalid', 'Antigravity candidate cursor is stale.', true)
+      : failed('invalid_request', 'Invalid Antigravity candidate cursor.');
+  }
+  if (cursor && cursor.brainDir !== params.brainDir) {
+    return failed('invalid_request', 'Invalid Antigravity candidate cursor.');
+  }
+  const updatedAfterMs = request.updatedAfterMs;
+  const entries = (await listAntigravityConversationActivity({ brainDir: params.brainDir, signal: request.signal }))
+    .filter((entry) => updatedAfterMs === undefined || entry.updatedAtMs >= updatedAfterMs);
+  let page;
+  try {
+    page = await pageExternalSessionCandidatesByActivity({
+      entries,
+      after: cursor?.after ?? null,
+      limit: request.maxItems,
+      signal: request.signal,
+      readRows: async (rows) => await Promise.all(rows.map(async (row) => {
+        const candidate = await resolveAntigravityConversationCandidate({
+          brainDir: params.brainDir,
+          conversationId: row.remoteSessionId,
+        });
+        // The listed activity is the row's place in this order; publish it.
+        return candidate ? toCandidate({ ...candidate, updatedAtMs: row.updatedAtMs }) : null;
+      })),
+      fits: (candidates, next) => isAgentExternalSessionsResultWithinByteBudget(
+        ok({ candidates, nextCursor: next ? encodeCandidateCursor({ v: 3, kind: 'antigravityCandidateActivity', brainDir: params.brainDir, after: next }) : null }),
+        request.maxSerializedBytes,
+      ),
+    });
+  } catch (error) {
+    if (error instanceof ExternalSessionActivityPageBudgetError) {
+      return createAgentExternalSessionsProducerOverflowFailure(
+        'Antigravity candidate result cannot fit the valid serialized-byte bound.',
+      );
+    }
+    throw error;
+  }
+  return boundedResult(request, ok({
+    candidates: page.candidates,
+    nextCursor: page.next
+      ? encodeCandidateCursor({ v: 3, kind: 'antigravityCandidateActivity', brainDir: params.brainDir, after: page.next })
+      : null,
+  }));
 }
 
 function decodeCandidateCursor(raw: string | undefined): CandidateCursorV2 | null {
@@ -604,29 +690,34 @@ async function listFullCandidateSearch(params: Readonly<{
                 onLine(line) {
                   params.invocation.signal.throwIfAborted();
                   const valid = line.value !== null && typeof line.value === 'object' && !Array.isArray(line.value);
-                  const projected = projectAntigravityTranscriptRecordGroupsWithCorrelation({
-                    conversationId: nativeCandidate.conversationId,
-                    pendingToolCallIds: progress.pendingToolCallIds,
-                    records: valid || line.endOffsetBytes < sizeBytes ? [{ record: valid ? line.value as Record<string, unknown> : {},
-                      startOffsetBytes: line.startOffsetBytes, endOffsetBytes: line.endOffsetBytes }] : [],
-                  });
-                  const group = projected.groups[0];
-                  const unsupported = Boolean(group?.unsupported);
+                  const scanned = valid || line.endOffsetBytes < sizeBytes
+                    ? scanAntigravityTranscriptRecordForContentSearch({
+                      conversationId: nativeCandidate.conversationId,
+                      pendingToolCallIds: progress.pendingToolCallIds,
+                      entry: {
+                        record: valid ? line.value as Record<string, unknown> : {},
+                        startOffsetBytes: line.startOffsetBytes,
+                        endOffsetBytes: line.endOffsetBytes,
+                      },
+                    })
+                    : null;
+                  const unsupported = Boolean(scanned?.unsupported);
                   const count = progress.count;
                   let match = progress.match;
-                  for (const [itemIndex, item] of (group?.items ?? []).entries()) {
-                    const text = readContentSearchText(item.raw.content);
-                    if (!match && text !== null && matchText(text) !== null) {
-                      match = { startOffsetBytes: line.startOffsetBytes, endOffsetBytes: line.endOffsetBytes,
-                        itemIndex, messageIndex: count + itemIndex };
-                    }
+                  if (!match && scanned?.searchableText && matchText(scanned.searchableText.text) !== null) {
+                    match = {
+                      startOffsetBytes: line.startOffsetBytes,
+                      endOffsetBytes: line.endOffsetBytes,
+                      itemIndex: scanned.searchableText.itemIndex,
+                      messageIndex: count + scanned.searchableText.itemIndex,
+                    };
                   }
                   // Commit native byte, ordinal and correlation facts before
                   // the shared scheduler checks the cooperative deadline.
                   progress = { conversationId: progress.conversationId, sourceIdentity: progress.sourceIdentity,
                     offsetBytes: Math.min(sizeBytes, line.endOffsetBytes + 1),
-                    count: count + (group?.items.length ?? 0),
-                    pendingToolCallIds: projected.pendingToolCallIds,
+                    count: count + (scanned?.itemCount ?? 0),
+                    pendingToolCallIds: scanned?.pendingToolCallIds ?? progress.pendingToolCallIds,
                     partial: progress.partial || !valid || unsupported, ...(match ? { match } : {}) };
                   contentProgress = progress;
                 },
@@ -833,10 +924,10 @@ export async function readAntigravityExternalTranscriptAfter(params: Readonly<{
   if (outcome.kind === 'already_current') return { ...outcome, cursor: params.cursor };
   if (outcome.kind !== 'advanced') return outcome;
   const incomingPendingToolCallIds = wrappedCursor?.pendingToolCallIds
-    ?? projectAntigravityTranscriptRecordGroupsWithCorrelation({
+    ?? computeAntigravityPendingToolCallIds({
       conversationId: params.conversationId,
       records: outcome.correlationLookbackRecords ?? [],
-    }).pendingToolCallIds;
+    });
   const projected = projectAntigravityTranscriptRecordGroupsWithCorrelation({
     conversationId: params.conversationId,
     records: outcome.records,
@@ -911,10 +1002,7 @@ function mapReadAfterOutcome(
           || outcome.nonTranscriptPositions
           ? {
               diagnostics: [
-                ...(outcome.sourceDiagnostics ?? []).map((diagnostic) => ({
-                  ...diagnostic,
-                  severity: 'required' as const,
-                })),
+                ...(outcome.sourceDiagnostics ?? []),
                 ...(outcome.nonTranscriptPositions
                   ? [{
                       code: 'non_transcript_record_skipped',
@@ -943,7 +1031,7 @@ function mapReadAfterOutcome(
       return ok({ outcome: 'source_unavailable' });
     case 'read_failed':
       return outcome.code === 'JSONL_RECORD_TOO_LARGE'
-        ? failed('agent_error', outcome.error, false)
+        ? failed(outcome.code, outcome.error, false)
         : ok({ outcome: 'read_failed' });
   }
 }
@@ -995,8 +1083,9 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       ) {
         return failed('invalid_request', 'Invalid Antigravity full-search candidate cursor.');
       }
-      const decoded = fullSearch ? null : request.cursor ? decodeCandidateCursor(request.cursor) : null;
-      if (!fullSearch && request.cursor && (!decoded || decoded.brainDir !== validation.value.brainDir)) {
+      const browse = !searchTerm;
+      const decoded = fullSearch || browse ? null : request.cursor ? decodeCandidateCursor(request.cursor) : null;
+      if (!fullSearch && !browse && request.cursor && (!decoded || decoded.brainDir !== validation.value.brainDir)) {
         return failed('invalid_request', 'Invalid Antigravity candidate cursor.');
       }
       try {
@@ -1010,6 +1099,12 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
             maxItems: request.maxItems,
           });
         }
+        if (browse) {
+          return await listAntigravityCandidatesByActivity({
+            invocation: request,
+            brainDir: validation.value.brainDir,
+          });
+        }
         const page = await pageAntigravityConversationCandidates({
           brainDir: validation.value.brainDir,
           afterDirectoryEntryOffset: decoded?.directoryEntryOffset,
@@ -1017,12 +1112,10 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           maxItems: request.maxItems,
           signal: request.signal,
         });
-        const filtered = searchTerm
-          ? page.candidates.filter((candidate) => (
-            candidate.conversationId.toLowerCase().includes(searchTerm)
-            || candidate.title?.toLowerCase().includes(searchTerm)
-          ))
-          : page.candidates;
+        const filtered = page.candidates.filter((candidate) => (
+          candidate.conversationId.toLowerCase().includes(searchTerm)
+          || candidate.title?.toLowerCase().includes(searchTerm)
+        ));
         const candidates: AgentExternalSessionCandidate[] = [];
         for (let index = 0; index < filtered.length; index += 1) {
           const candidate = filtered[index];
@@ -1041,9 +1134,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           const proposed = ok({
             candidates: [...candidates, mapped],
             nextCursor,
-            ...(searchTerm
-              ? { searchIncomplete: true }
-              : { preparation: { kind: 'building_candidate_index' as const, scanned: candidate.directoryEntryOffset } }),
+            searchIncomplete: true,
           });
           if (!isAgentExternalSessionsResultWithinByteBudget(
             proposed,
@@ -1067,14 +1158,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
                 sourceGeneration: page.sourceGeneration,
                 directoryEntryOffset: lastAcceptedCandidate.directoryEntryOffset,
               }),
-              ...(searchTerm
-                ? { searchIncomplete: true }
-                : {
-                  preparation: {
-                    kind: 'building_candidate_index' as const,
-                    scanned: lastAcceptedCandidate.directoryEntryOffset,
-                  },
-                }),
+              searchIncomplete: true,
             });
           }
           candidates.push(mapped);
@@ -1090,15 +1174,13 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
                 directoryEntryOffset: page.nextDirectoryEntryOffset,
               })
             : null,
-          ...(searchTerm
-            ? { searchIncomplete: true }
-            : { preparation: { kind: 'building_candidate_index' as const, scanned: page.scanned } }),
+          searchIncomplete: true,
         });
         return boundedResult(request, result);
       } catch (error) {
         const after = getAgentExternalSessionsInvocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof AntigravityCandidateSourceChangedError) {
           return boundedResult(request, failed('source_invalid', error.message, true));
         }
@@ -1180,7 +1262,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       const after = getAgentExternalSessionsInvocationFailure(request);
       if (after) return after;
       if (outcome.kind === 'source_unavailable') return failed('unavailable', undefined, true);
-      if (outcome.kind === 'read_failed') return boundedResult(request, failed('agent_error', outcome.error,
+      if (outcome.kind === 'read_failed') return boundedResult(request, failed(outcome.code ?? 'agent_error', outcome.error,
         outcome.code === 'JSONL_RECORD_TOO_LARGE' ? false : undefined));
       if (outcome.kind === 'source_replaced') {
         return boundedResult(request, ok({ items: [], nextCursor: null, hasMore: false, truncated: true }));
@@ -1194,10 +1276,10 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           truncated: true,
         }));
       }
-      const incomingPendingToolCallIds = projectAntigravityTranscriptRecordGroupsWithCorrelation({
+      const incomingPendingToolCallIds = computeAntigravityPendingToolCallIds({
         conversationId: request.remoteSessionId,
         records: outcome.correlationLookbackRecords,
-      }).pendingToolCallIds;
+      });
       const projected = projectAntigravityTranscriptRecordGroupsWithCorrelation({
         conversationId: request.remoteSessionId,
         records: outcome.records,
@@ -1220,10 +1302,10 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       const itemStart = Math.max(0, itemEnd - request.maxItems);
       const items = windowItems.slice(itemStart, itemEnd);
       const windowDrained = itemStart === 0;
-      const tailPendingToolCallIds = projectAntigravityTranscriptRecordGroupsWithCorrelation({
+      const tailPendingToolCallIds = computeAntigravityPendingToolCallIds({
         conversationId: request.remoteSessionId,
         records: outcome.tailCorrelationLookbackRecords,
-      }).pendingToolCallIds;
+      });
       const nextCursor = !windowDrained
         ? encodeAntigravityExternalPageCursor({
           v: 1,
@@ -1242,6 +1324,8 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
             nativeMaxItems,
             nativeMaxBytes,
           });
+      const diagnostics = windowDrained ? [...(outcome.sourceDiagnostics ?? [])] : [];
+      const skipped = windowDrained ? groups.filter((group) => group.unsupported) : [];
       return boundedResult(request, ok({
         items,
         nextCursor,
@@ -1252,12 +1336,15 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           pendingToolCallIds: tailPendingToolCallIds,
         }),
         hasMore: nextCursor !== null,
-        ...(windowDrained && groups.some((group) => group.unsupported) ? { diagnostics: [{
-          code: 'external_sessions_transcript_unsupported_record',
-          severity: 'benign' as const,
-          count: groups.filter((group) => group.unsupported).length,
-          positions: groups.filter((group) => group.unsupported).map((group) => group.startOffsetBytes).slice(0, 200),
-        }] } : {}),
+        ...(diagnostics.length || skipped.length ? { diagnostics: [
+          ...diagnostics,
+          ...(skipped.length ? [{
+            code: 'external_sessions_transcript_unsupported_record',
+            severity: 'benign' as const,
+            count: skipped.length,
+            positions: skipped.map((group) => group.startOffsetBytes).slice(0, 200),
+          }] : []),
+        ] } : {}),
       }));
     },
 

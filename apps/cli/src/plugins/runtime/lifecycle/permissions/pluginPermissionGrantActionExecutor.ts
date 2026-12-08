@@ -129,7 +129,10 @@ export function createPluginPermissionGrantActionExecutor(params: Readonly<{
   return async (args) => {
     const options = args.signal ? { signal: args.signal } : {};
     if (args.caller.kind === 'plugin') {
-      const callerRef = await resolveExactCallerMaterialization({
+      // The approval owner already admitted this caller. Home still checks the
+      // signed publisher against the Account and exact materialization on use.
+      const admittedCaller = args.actionId === 'plugins.permissions.grants.request' ? args.approvedCallerMaterialization : undefined;
+      const callerRef = admittedCaller ?? await resolveExactCallerMaterialization({
         caller: args.caller,
         revalidateCallerMaterialization: params.revalidateCallerMaterialization,
       });

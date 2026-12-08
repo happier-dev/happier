@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -8,22 +8,39 @@ import { MachineGuardPolicyV1Schema, MachineGuardPolicyPatchV1Schema, mergeMachi
 import { getMachineMetadataFieldV1, readMachineMetadataFieldV1, readMachineMetadataSnapshotV1, mutateMachineMetadataFieldV1,
   type MachineMetadataFieldPortV1 } from '../machineMetadataFieldV1.js';
 
+/** Approximate resident cost of one unused host with the runner modules loaded. */
+export const WARM_SESSION_HOST_IDLE_RSS_BYTES = 224 * 1024 * 1024;
+
 export const MachineProcessesPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   allProcessesVisible: z._default(z.boolean(), false),
   toolIdleCloseMs: z._default(z.nullable(z.number().check(z.int(), z.minimum(1_000), z.maximum(Number.MAX_SAFE_INTEGER))), 300_000),
   // null uses the launch owner's RAM-derived admission; custom counts have only
   // the numeric representation boundary, not Auto's four-engine maximum.
   browserMaxConcurrent: z._default(z.nullable(z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER))), null),
+  // Omitted and null both use the daemon's memory-derived admission.
+  warmSessionHost: z.optional(z.nullable(z.boolean())),
 }));
 export type MachineProcessesPolicyV1 = z.infer<typeof MachineProcessesPolicyV1Schema>;
 export const MachineProcessesPolicyPatchV1Schema = lazyZodSchema(() => z.strictObject({
   allProcessesVisible: z.optional(MachineProcessesPolicyV1Schema.shape.allProcessesVisible._zod.def.innerType),
   toolIdleCloseMs: z.optional(MachineProcessesPolicyV1Schema.shape.toolIdleCloseMs._zod.def.innerType),
   browserMaxConcurrent: z.optional(MachineProcessesPolicyV1Schema.shape.browserMaxConcurrent._zod.def.innerType),
+  warmSessionHost: MachineProcessesPolicyV1Schema.shape.warmSessionHost,
+}));
+
+export const MachineMonitoringPolicyV1Schema = lazyZodSchema(() => z.strictObject({
+  mode: z._default(z.enum(['off', 'while_viewing', 'always']), 'always'),
+  intervalMs: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(Number.MAX_SAFE_INTEGER)), 2_000),
+}));
+export type MachineMonitoringPolicyV1 = z.infer<typeof MachineMonitoringPolicyV1Schema>;
+export const MachineMonitoringPolicyPatchV1Schema = lazyZodSchema(() => z.strictObject({
+  mode: z.optional(MachineMonitoringPolicyV1Schema.shape.mode._zod.def.innerType),
+  intervalMs: z.optional(MachineMonitoringPolicyV1Schema.shape.intervalMs._zod.def.innerType),
 }));
 
 export const MachineResourcesPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), alerts: z._default(MachineVitalsAlertsPolicyV1Schema, () => MachineVitalsAlertsPolicyV1Schema.parse({})),
+  monitoring: z._default(MachineMonitoringPolicyV1Schema, () => MachineMonitoringPolicyV1Schema.parse({})),
   processes: z._default(MachineProcessesPolicyV1Schema, () => MachineProcessesPolicyV1Schema.parse({})),
   storage: z._default(MachineStoragePolicyV1Schema, () => MachineStoragePolicyV1Schema.parse({})),
   guard: z._default(MachineGuardPolicyV1Schema, () => MachineGuardPolicyV1Schema.parse({})),
@@ -31,6 +48,7 @@ export const MachineResourcesPolicyV1Schema = lazyZodSchema(() => z.strictObject
 export type MachineResourcesPolicyV1 = z.infer<typeof MachineResourcesPolicyV1Schema>;
 export const MachineResourcesPolicyV1StoredSchema = createStoredReadSchema(MachineResourcesPolicyV1Schema);
 export const MachineResourcesPolicyPatchV1Schema = lazyZodSchema(() => z.strictObject({ alerts: z.optional(MachineVitalsAlertsPolicyPatchV1Schema),
+  monitoring: z.optional(MachineMonitoringPolicyPatchV1Schema),
   processes: z.optional(MachineProcessesPolicyPatchV1Schema),
   storage: z.optional(MachineStoragePolicyPatchV1Schema),
   guard: z.optional(MachineGuardPolicyPatchV1Schema),
@@ -49,6 +67,7 @@ export const MachineResourcesPolicyMutationResultV1Schema = lazyZodSchema(() => 
   z.strictObject({ status: z.enum(['unavailable', 'unsupported']), reason: z.string().check(z.minLength(1)) }),
 ]));
 export type MachineResourcesPolicyMutationResultV1 = z.infer<typeof MachineResourcesPolicyMutationResultV1Schema>;
+export type MachineAgentSessionCleanupChangeV1 = Readonly<{ agentId: string; olderThanDays: number | null }>;
 const definition = { field: 'resourcesPolicyV1', storedSchema: MachineResourcesPolicyV1StoredSchema,
   defaultValue: (): MachineResourcesPolicyV1 => MachineResourcesPolicyV1Schema.parse({ v: 1 }), equal: sameStrictJsonValue };
 export function readMachineResourcesPolicyV1(metadata: unknown) { return readMachineMetadataFieldV1(metadata, definition); }
@@ -64,7 +83,11 @@ export async function getMachineResourcesPolicyV1(port: MachineMetadataFieldPort
   const { metadataVersion, ...snapshot } = result;
   return { ...snapshot, revision: metadataVersion };
 }
-export async function mutateMachineResourcesPolicyV1(input: unknown, port: MachineMetadataFieldPortV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<MachineResourcesPolicyMutationResultV1> {
+export async function mutateMachineResourcesPolicyV1(input: unknown, port: MachineMetadataFieldPortV1, options?: Readonly<{
+  signal?: AbortSignal;
+  /** Only the reviewed Local History Action can supply this internal policy change. */
+  agentSessionCleanup?: MachineAgentSessionCleanupChangeV1;
+}>): Promise<MachineResourcesPolicyMutationResultV1> {
   const parsed = MachineResourcesPolicyMutationV1Schema.safeParse(input);
   if (!parsed.success) return { status: 'unavailable', reason: 'invalid_policy_patch' };
   const snapshot = await readMachineMetadataSnapshotV1(port);
@@ -72,9 +95,16 @@ export async function mutateMachineResourcesPolicyV1(input: unknown, port: Machi
   const current = readMachineResourcesPolicyV1(snapshot.metadata);
   if (current.status !== 'ready') return { status: 'unavailable', reason: current.status };
   const patch = parsed.data.patch.alerts;
+  const cleanupChange = options?.agentSessionCleanup;
+  const currentCleanup = current.policy.storage.agentSessionCleanup;
+  const agentSessionCleanup = !cleanupChange ? currentCleanup
+    : cleanupChange.olderThanDays === null
+      ? Object.fromEntries(Object.entries(currentCleanup).filter(([agentId]) => agentId !== cleanupChange.agentId))
+      : { ...currentCleanup, [cleanupChange.agentId]: { olderThanDays: cleanupChange.olderThanDays } };
   const merged = MachineResourcesPolicyV1Schema.safeParse({ ...current.policy,
+    monitoring: { ...current.policy.monitoring, ...parsed.data.patch.monitoring },
     processes: { ...current.policy.processes, ...parsed.data.patch.processes },
-    storage: { ...current.policy.storage, ...parsed.data.patch.storage },
+    storage: { ...current.policy.storage, ...parsed.data.patch.storage, agentSessionCleanup },
     guard: mergeMachineGuardPolicyV1(current.policy.guard, parsed.data.patch.guard), alerts: {
     memory: { ...current.policy.alerts.memory, ...patch?.memory }, cpu: { ...current.policy.alerts.cpu, ...patch?.cpu },
     disk: { ...current.policy.alerts.disk, ...patch?.disk },

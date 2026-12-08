@@ -1,0 +1,25 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
+import type { AnalyticsFunnelDefinitionV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+
+type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];
+type FunnelEdit = Pick<Parameters<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input.parse>[0], 'steps' | 'name' | 'delete'> & { funnelId: string };
+
+export function selectFunnel(funnels: readonly Funnel[], funnelId?: string): Funnel | undefined {
+    return funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);
+}
+
+export function editFunnelList(definition: AnalyticsFunnelDefinitionV1 | null, edit: FunnelEdit): Funnel[] {
+    const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
+    const current = selectFunnel(funnels, edit.funnelId);
+    if (edit.delete) {
+        if (!current) throw new PluginError({ code: 'funnel_not_found' });
+        if (funnels.length === 1) throw new PluginError({ code: 'last_funnel_required' });
+        return funnels.filter(funnel => funnel !== current);
+    }
+
+    const steps = edit.steps ?? current?.steps;
+    if (!steps) throw new PluginError({ code: 'funnel_steps_required' });
+    const updated = { id: edit.funnelId, name: edit.name ?? current?.name ?? edit.funnelId, steps };
+    return current ? funnels.map(funnel => funnel === current ? updated : funnel) : [...funnels, updated];
+}

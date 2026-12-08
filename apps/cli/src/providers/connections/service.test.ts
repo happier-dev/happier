@@ -32,6 +32,11 @@ import { resolveProviderConnectionForMachine, type ProviderContributionRegistryV
 import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
 import { createProviderConnectionRpcAdapter } from './rpcAdapter';
 import { createProviderConnectionService } from './service';
+import { loadBundledPluginLocators } from '@/plugins/projection/registry/builtIn/locators';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
+import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
 import { createProviderLocalInstallationReader } from '@/providers/discovery/installations';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
@@ -42,9 +47,10 @@ import type {
   ProviderConnectionServiceDeps,
   ProviderConnectionServiceSnapshot,
 } from './service/types';
-import type {
-  SavedSecretCatalogResourceInputV1,
-  SavedSecretCatalogState,
+import {
+  createSavedSecretMaterializerV1,
+  type SavedSecretCatalogResourceInputV1,
+  type SavedSecretCatalogState,
 } from '@/settings/secrets/savedSecretCatalog';
 
 const contributionKey = 'acme.gateway/gateway';
@@ -194,30 +200,30 @@ function managedContribution(): ResolvedProviderContribution {
           },
         },
       ],
+      connectedAccounts: [{
+        purpose: 'upstream',
+        service: {
+          pluginId: 'happier.connected-account.openai',
+          localId: 'openai',
+        },
+        title: {
+          key: 'plugins.acme.gateway.connectedAccounts.upstream',
+          fallback: 'Use upstream OpenAI account',
+        },
+        required: true,
+        materializationKinds: ['httpHeaders'],
+      }],
+      requestAuthUses: [{
+        purpose: 'upstream',
+        materialization: {
+          kind: 'httpHeaders',
+          origin: 'https://api.openai.com',
+          headerNames: ['authorization'],
+        },
+      }],
       managedRuntime: {
         kind: 'managed',
         connectedAccountPurposeBindingPolicy: { minimumBound: 1 },
-        connectedAccounts: [{
-          purpose: 'upstream',
-          service: {
-            pluginId: 'happier.connected-account.openai',
-            localId: 'openai',
-          },
-          title: {
-            key: 'plugins.acme.gateway.connectedAccounts.upstream',
-            fallback: 'Use upstream OpenAI account',
-          },
-          required: true,
-          materializationKinds: ['httpHeaders'],
-        }],
-        requestAuthUses: [{
-          purpose: 'upstream',
-          materialization: {
-            kind: 'httpHeaders',
-            origin: 'https://api.openai.com',
-            headerNames: ['authorization'],
-          },
-        }],
         endpointTemplateIds: ['responses', 'chat'],
       },
     }),
@@ -240,36 +246,36 @@ function managedContributionWithTwoPurposes(): ResolvedProviderContribution {
     ...value,
     definition: ProviderContributionV1Schema.parse({
       ...value.definition,
+      connectedAccounts: [
+        {
+          purpose: 'upstream',
+          service: {
+            pluginId: 'happier.connected-account.openai',
+            localId: 'openai',
+          },
+          required: true,
+          materializationKinds: ['httpHeaders'],
+        },
+        {
+          purpose: 'secondary',
+          service: {
+            pluginId: 'happier.connected-account.openai',
+            localId: 'openai',
+          },
+          required: true,
+          materializationKinds: ['httpHeaders'],
+        },
+      ],
+      requestAuthUses: [{
+        purpose: 'upstream',
+        materialization: {
+          kind: 'httpHeaders',
+          origin: 'https://api.openai.com',
+          headerNames: ['authorization'],
+        },
+      }],
       managedRuntime: {
         kind: 'managed',
-        connectedAccounts: [
-          {
-            purpose: 'upstream',
-            service: {
-              pluginId: 'happier.connected-account.openai',
-              localId: 'openai',
-            },
-            required: true,
-            materializationKinds: ['httpHeaders'],
-          },
-          {
-            purpose: 'secondary',
-            service: {
-              pluginId: 'happier.connected-account.openai',
-              localId: 'openai',
-            },
-            required: true,
-            materializationKinds: ['httpHeaders'],
-          },
-        ],
-        requestAuthUses: [{
-          purpose: 'upstream',
-          materialization: {
-            kind: 'httpHeaders',
-            origin: 'https://api.openai.com',
-            headerNames: ['authorization'],
-          },
-        }],
         endpointTemplateIds: ['responses', 'chat'],
       },
     }),
@@ -315,6 +321,10 @@ function harness(options: Readonly<{
     const snapshot = {
       accountSettings: AccountSettingsSchema.parse(raw),
       rawAccountSettings: raw,
+      savedSecretMaterializer: createSavedSecretMaterializerV1({
+        accountSettings: raw, settingsSecretsReadKeys: [],
+        resources: options.savedSecretResources ?? [], resourceCatalogState: options.savedSecretCatalogState,
+      }),
       providerSettings: options.rowBacked ? rowProviderSettings : readRetainedProviderSettingsFixture(raw).settings,
       providerSettingsDiagnostics: options.rowBacked ? [] : readRetainedProviderSettingsFixture(raw).diagnostics,
       registry: registryProjection?.registry ?? currentRegistry,
@@ -458,6 +468,82 @@ function harness(options: Readonly<{
 }
 
 describe('provider connection service', () => {
+  it('previews and creates OpenRouter through its real bundled activation, then describes the enabled Machine', async () => {
+    const openrouter = await import('@happier-dev/plugins-openrouter');
+    const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(row => row.pluginId === openrouter.PLUGIN_MANIFEST.id);
+    if (!locator) throw new Error('Missing bundled OpenRouter');
+    const bundled = loadBundledPluginLocators([locator])[0];
+    if (!bundled) throw new Error('Missing admitted OpenRouter');
+    const activated = await activateContributionModule({ pluginId: bundled.pluginId, occurrenceId: 'openrouter-authoring',
+      isOccurrenceCurrent: () => true, manifest: bundled.manifest, manifestAuthority: 'bundled_first_party', moduleNamespace: openrouter });
+    try {
+      expect(activated.status, JSON.stringify(activated.diagnostics)).toBe('active');
+      const registry = createResolvedContributionRegistry(projectLoadedPluginContributes({ provenance: 'first_party',
+        loadResult: { loadedPlugins: [bundled], diagnosticsByPluginId: {} } }));
+      const h = harness({ dnsEvidence: new Map([['https://openrouter.ai/api/v1', ['1.1.1.1']]]) });
+      h.setRegistry(registry);
+      const key = 'happier.provider.openrouter/openrouter';
+      const preview = await h.service.describe({ machineId: 'machine-a', authoringPreview: {
+        connectionId: ProviderConnectionIdSchema.parse('pc_openrouter'), contributionKey: key,
+        displayName: null, selectedCandidateId: null,
+      } });
+      expect(preview).toMatchObject({ status: 'success', authoringPreview: { status: 'resolved', scope: 'account',
+        credential: { required: true } } });
+      if (preview.status !== 'success' || preview.authoringPreview?.status !== 'resolved') throw new Error('Expected reviewed OpenRouter');
+      expect(await h.service.create({ action: 'createContribution', machineId: 'machine-a', connectionId: 'pc_openrouter',
+        contributionKey: key, displayName: null, savedSecretId: 'secret_api', enable: true,
+        authoringReview: { candidateId: null, fingerprint: preview.authoringPreview.fingerprint,
+          revision: preview.authoringPreview.revision, endpointOverrides: [] } }))
+        .toMatchObject({ status: 'success' });
+      expect(await h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_openrouter') }))
+        .toMatchObject({ status: 'success', connections: [{ sourceStatus: 'available', scope: 'account', authorized: true,
+          authorizationError: null, grants: { accountEnabled: true }, credential: { accountBound: true } }] });
+    } finally { await activated.dispose(); }
+  });
+
+  it.each(['required-key-unbound', 'unauthenticated'] as const)(
+    'explains Account-scoped enablement for a public %s contribution and allows its local Machine override', async kind => {
+      const h = harness();
+      if (kind === 'unauthenticated') h.providersByContributionKey.set(contributionKey, noAuthContribution());
+      expect(await h.service.create({ action: 'createContribution', machineId: 'machine-a', connectionId: 'pc_scope',
+        contributionKey, displayName: null, savedSecretId: null, enable: false })).toMatchObject({ status: 'success' });
+      const before = structuredClone(h.getProviderSettings());
+      expect(await h.service.setEnabled({ action: 'setEnabled', machineId: 'machine-a', connectionId: 'pc_scope',
+        enabled: true, scope: 'machine' })).toMatchObject({ status: 'error', error: {
+          code: 'provider_account_scope_required', retryable: false, action: 'enable_connection',
+        } });
+      expect(h.getProviderSettings()).toEqual(before);
+      expect(h.refreshOnEnable).not.toHaveBeenCalled();
+      expect(await h.service.setEndpointOverride({ action: 'setEndpointOverride', machineId: 'machine-a',
+        connectionId: 'pc_scope', expectedRevision: 0, scope: 'machine', endpointTemplateId: 'responses',
+        baseUrl: 'http://127.0.0.1:8080/v1' })).toMatchObject({ status: 'success' });
+      expect(await h.service.setEnabled({ action: 'setEnabled', machineId: 'machine-a', connectionId: 'pc_scope',
+        enabled: true, scope: 'machine' })).toMatchObject({ status: 'success', scope: 'machine', authorized: true });
+      expect(h.getProviderSettings().machineGrants).toHaveLength(1);
+    });
+
+  it('binds only a declared billing slot at Machine scope and clears a removed declaration without touching inference', async () => {
+    const h = harness();
+    const base = contribution();
+    h.providersByContributionKey.set(contributionKey, { ...base, definition: ProviderContributionV1Schema.parse({
+      ...base.definition, usageSources: [{ id: 'credits', endpointTemplateId: 'responses', path: '/credits', parser: 'example-credits',
+        billingCredential: { slotId: 'managementKey', destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } }],
+    }) });
+    expect(await h.service.create({ action: 'createContribution', machineId: 'machine-a', connectionId: 'pc_billing',
+      contributionKey, displayName: null, savedSecretId: 'secret_api', enable: false })).toMatchObject({ status: 'success' });
+    expect(await h.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a', connectionId: 'pc_billing',
+      credentialSlotId: 'managementKey', savedSecretId: 'secret_api', scope: 'machine' })).toMatchObject({ status: 'success' });
+    expect(h.getProviderSettings().secretBindingsByConnectionId[ProviderConnectionIdSchema.parse('pc_billing')]).toMatchObject({
+      account: { apiKey: 'secret_api' }, byMachineId: { 'machine-a': { managementKey: 'secret_api' } },
+    });
+    h.providersByContributionKey.set(contributionKey, base);
+    expect(await h.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a', connectionId: 'pc_billing',
+      credentialSlotId: 'managementKey', savedSecretId: 'secret_api', scope: 'machine' }))
+      .toMatchObject({ status: 'error', error: { code: 'provider_credential_transport_unavailable' } });
+    expect(await h.service.bindSecret({ action: 'bindSecret', machineId: 'machine-a', connectionId: 'pc_billing',
+      credentialSlotId: 'managementKey', savedSecretId: null, scope: 'machine' })).toMatchObject({ status: 'success' });
+    expect(h.getProviderSettings().secretBindingsByConnectionId[ProviderConnectionIdSchema.parse('pc_billing')]).toEqual({ account: { apiKey: 'secret_api' } });
+  });
   it.each(['describe', 'setEnabled', 'setEndpointOverride', 'bindSecret'] as const)(
     'finishes %s after a slow Account read without spending an endpoint probe deadline', async action => {
       const h = harness();
@@ -572,9 +658,16 @@ describe('provider connection service', () => {
     'projects the same public managed deployment for a %s Provider without the UI Local Services gate',
     async (source) => {
       const managed = harness({ managedEnabled: false });
+      const operationRestriction = {
+        summary: { key: 'gateway.chatOnly', fallback: 'Chat only' },
+        sentence: { key: 'gateway.chatOnlyDescription', fallback: 'This vendor supports chat only.' },
+      };
+      const original = managedContributionForSource(source);
       managed.providersByContributionKey.set(
         contributionKey,
-        managedContributionForSource(source),
+        { ...original, definition: ProviderContributionV1Schema.parse({ ...original.definition, connectedAccounts: original.definition.connectedAccounts?.map(declaration => ({ ...declaration, operationRestriction })), managedRuntime: {
+          ...original.definition.managedRuntime,
+        } }) },
       );
       managed.setRaw({
         providerSettingsV1: ProviderSettingsV1Schema.parse({
@@ -630,6 +723,7 @@ describe('provider connection service', () => {
           protocols: ['openai-responses', 'openai-chat'],
           connectedAccountPurposeBindingPolicy: { minimumBound: 1 },
           connectedAccountPurposes: [{
+            operationRestriction,
             purpose: 'upstream',
             service: {
               pluginId: 'happier.connected-account.openai',
@@ -658,6 +752,7 @@ describe('provider connection service', () => {
         targetMachineId: 'machine-a',
         connectedAccountPurposeBindingPolicy: { minimumBound: 1 },
         connectedAccountPurposes: [{
+          operationRestriction,
           purpose: 'upstream',
           service: {
             pluginId: 'happier.connected-account.openai',
@@ -677,9 +772,16 @@ describe('provider connection service', () => {
   it.each([
     ['built-in', 'bundled'],
     ['external', 'path'],
-  ] as const)('passes the exact %s Provider settings resolution to runtime summary', async (_kind, source) => {
+  ] as const)('keeps the exact %s Provider runtime summary without offering Share for managed-local', async (_kind, source) => {
     const h = harness();
-    h.providersByContributionKey.set(contributionKey, managedContributionForSource(source));
+    const managed = managedContributionForSource(source);
+    h.providersByContributionKey.set(contributionKey, {
+      ...managed,
+      definition: ProviderContributionV1Schema.parse({
+        ...managed.definition,
+        credential: contribution().definition.credential,
+      }),
+    });
     const connection = ProviderConnectionV1Schema.parse({
       v: 1,
       id: 'pc_runtime_summary_snapshot',
@@ -736,7 +838,7 @@ describe('provider connection service', () => {
       connectionId: connection.id,
     })).resolves.toMatchObject({
       status: 'success',
-      connections: [{ connectionId: connection.id, authorized: true }],
+      connections: [{ connectionId: connection.id, authorized: true, teamCredentialSourceOffer: null }],
     });
     const runtimeSummaryInput = h.runtimeSummary.mock.calls.at(-1)?.[0];
     const snapshot = h.getLastSnapshot();
@@ -1210,9 +1312,9 @@ describe('provider connection service', () => {
     const otherService = { pluginId: 'happier.connected-account.anthropic', localId: 'anthropic' };
     managed.providersByContributionKey.set(contributionKey, { ...source, definition: ProviderContributionV1Schema.parse({
       ...source.definition,
-      managedRuntime: { ...runtime, connectedAccounts: runtime.connectedAccounts?.map((declaration) => ({
+      connectedAccounts: source.definition.connectedAccounts?.map((declaration) => ({
         ...declaration, required: false, ...(declaration.purpose === 'secondary' ? { service: otherService } : {}),
-      })) },
+      })),
     }) });
     const original = { kind: 'group' as const, service: { pluginId: 'happier.connected-account.openai', localId: 'openai' }, groupId: 'pool-a' };
     const replacement = { ...original, groupId: 'pool-b' };
@@ -1333,31 +1435,31 @@ describe('provider connection service', () => {
       ...managedWithRequiredPurpose,
       definition: ProviderContributionV1Schema.parse({
         ...managedWithRequiredPurpose.definition,
+        connectedAccounts: [
+          ...(managedWithRequiredPurpose.definition.connectedAccounts ?? []),
+          {
+            purpose: 'optional',
+            service: {
+              pluginId: 'happier.connected-account.openai',
+              localId: 'openai',
+            },
+            required: false,
+            materializationKinds: ['httpHeaders'],
+          },
+        ],
+        requestAuthUses: [
+          ...(managedWithRequiredPurpose.definition.requestAuthUses ?? []),
+          {
+            purpose: 'optional',
+            materialization: {
+              kind: 'httpHeaders',
+              origin: 'https://api.openai.com',
+              headerNames: ['authorization'],
+            },
+          },
+        ],
         managedRuntime: {
           ...managedRuntime,
-          connectedAccounts: [
-            ...(managedRuntime.connectedAccounts ?? []),
-            {
-              purpose: 'optional',
-              service: {
-                pluginId: 'happier.connected-account.openai',
-                localId: 'openai',
-              },
-              required: false,
-              materializationKinds: ['httpHeaders'],
-            },
-          ],
-          requestAuthUses: [
-            ...(managedRuntime.requestAuthUses ?? []),
-            {
-              purpose: 'optional',
-              materialization: {
-                kind: 'httpHeaders',
-                origin: 'https://api.openai.com',
-                headerNames: ['authorization'],
-              },
-            },
-          ],
         },
       }),
     });
@@ -1791,7 +1893,7 @@ describe('provider connection service', () => {
           },
           teamCredentialSourceOffer: {
             connectionId: 'pc_gateway',
-            connectionSecurityFingerprint: expect.stringMatching(/^connection-security:v1:/),
+            connectionSecurityFingerprint: expect.stringMatching(/^connection-security:v2:/),
             credentialSlotId: 'apiKey',
             label: 'Gateway',
           },
@@ -1799,6 +1901,33 @@ describe('provider connection service', () => {
           endpoints: [{ defaultBaseUrl: 'https://gateway.example/v1' }],
         }],
       });
+    expect(h.discoveryCandidates).not.toHaveBeenCalled();
+    expect(h.localInstallations).not.toHaveBeenCalled();
+  });
+
+  it('describes an inherited-name companion credential as absent until the Machine binds it', async () => {
+    const h = harness();
+    const base = contribution();
+    const credential = base.definition.credential!;
+    h.providersByContributionKey.set(contributionKey, { ...base, definition: ProviderContributionV1Schema.parse({
+      ...base.definition, credential: { ...credential, transports: credential.transports.map(transport => ({
+        ...transport, additionalCredentials: [{ slotId: 'toString',
+          destination: { kind: 'httpHeader', name: 'x-companion-key', format: 'raw' } }],
+      })) },
+    }) });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_companion');
+    const request = { connectionId, machineId: 'machine-a' };
+    expect(await h.service.create({ action: 'createContribution', ...request,
+      contributionKey, displayName: null, savedSecretId: 'secret_api', enable: false })).toMatchObject({ status: 'success' });
+    expect(await h.service.describe(request)).toMatchObject({ status: 'success', connections: [{ credential: { accountBound: true,
+      additionalCredentials: [{ slotId: 'toString', accountBound: false, boundMachineIds: [] }],
+    } }] });
+
+    expect(await h.service.bindSecret({ action: 'bindSecret', ...request,
+      credentialSlotId: 'toString', savedSecretId: 'secret_api', scope: 'machine' })).toMatchObject({ status: 'success' });
+    expect(await h.service.describe(request)).toMatchObject({ status: 'success', connections: [{ credential: { accountBound: true,
+      additionalCredentials: [{ slotId: 'toString', accountBound: false, boundMachineIds: ['machine-a'] }],
+    } }] });
   });
 
   it('projects the probe runtime owner identity without deriving it from connection revision or display fields', async () => {
@@ -1935,11 +2064,9 @@ describe('provider connection service', () => {
   });
 
   it('carries describe cancellation through the real installation reader and strict response adapter', async () => {
-    const happyHomeDir = await mkdtemp(join(tmpdir(), 'provider-installation-describe-'));
-    const store = createProviderRuntimeStateStore({ happyHomeDir, machineId: 'machine-a' });
     let started!: () => void;
     const lookupStarted = new Promise<void>(resolve => { started = resolve; });
-    const reader = createProviderLocalInstallationReader({ runtimeStore: store,
+    const reader = createProviderLocalInstallationReader({
       resolveSystemTool: async () => { started(); return await new Promise<never>(() => {}); },
       runSystemTool: vi.fn(),
     });
@@ -1955,13 +2082,10 @@ describe('provider connection service', () => {
     // The inventory candidate would suppress its installation check.
     h.discoveryCandidates.mockResolvedValue([]);
     const controller = new AbortController();
-    try {
-      const result = createProviderConnectionRpcAdapter(h.service).describeConnections({ machineId: 'machine-a' }, controller.signal);
-      await lookupStarted;
-      controller.abort();
-      await expect(result).resolves.toMatchObject({ status: 'success', localInstallationsStatus: 'incomplete', localInstallations: [] });
-      await expect(store.read()).resolves.toMatchObject({ installationChecks: [] });
-    } finally { await rm(happyHomeDir, { recursive: true, force: true }); }
+    const result = createProviderConnectionRpcAdapter(h.service).describeConnections({ machineId: 'machine-a' }, controller.signal);
+    await lookupStarted;
+    controller.abort();
+    await expect(result).resolves.toMatchObject({ status: 'success', localInstallationsStatus: 'incomplete', localInstallations: [] });
   });
 
   it('preserves configured connections when advisory local installation projection rejects', async () => {
@@ -2528,33 +2652,33 @@ describe('provider connection service', () => {
         },
       },
       gatewayPlacement: { kind: 'machine' as const, machineId: 'hub-a' },
-      claudeHelperModels: { fast: 'fast-model' },
+      roleModels: { reviewer: 'fast-model' },
     };
     await expect(createProviderConnectionRpcAdapter(h.service).mutateConnection(request)).resolves.toMatchObject({
       status: 'success', action: 'update', connection: {
-        revision: 1, gatewayPlacement: request.gatewayPlacement, claudeHelperModels: request.claudeHelperModels,
+        revision: 1, gatewayPlacement: request.gatewayPlacement, roleModels: request.roleModels,
       },
     });
     const saved = readRetainedProviderSettingsFixture(h.getRaw()).settings.connections[0];
-    expect(saved).toMatchObject({ gatewayPlacement: request.gatewayPlacement, claudeHelperModels: request.claudeHelperModels });
+    expect(saved).toMatchObject({ gatewayPlacement: request.gatewayPlacement, roleModels: request.roleModels });
     await expect(h.service.update({ ...request, expectedRevision: 0, gatewayPlacement: null })).resolves.toMatchObject({
       status: 'error', error: { code: 'provider_connection_changed' },
     });
     expect(readRetainedProviderSettingsFixture(h.getRaw()).settings.connections[0]).toEqual(saved);
     await expect(h.service.update({
       action: 'update', machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_managed'), expectedRevision: 1,
-      claudeHelperModels: null,
+      roleModels: null,
     })).resolves.toMatchObject({ status: 'success', revision: 2, gatewayPlacement: request.gatewayPlacement });
-    expect(readRetainedProviderSettingsFixture(h.getRaw()).settings.connections[0]?.claudeHelperModels).toBeUndefined();
+    expect(readRetainedProviderSettingsFixture(h.getRaw()).settings.connections[0]?.roleModels).toBeUndefined();
     await expect(h.service.update({ ...request, expectedRevision: 2 })).resolves.toMatchObject({ status: 'success', revision: 3 });
     await expect(h.service.update({
       action: 'update', machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_managed'), expectedRevision: 3, deployment: { kind: 'external' },
     })).resolves.toMatchObject({ status: 'success', revision: 4 });
     const external = readRetainedProviderSettingsFixture(h.getRaw()).settings.connections[0];
     expect(external?.gatewayPlacement).toBeUndefined();
-    expect(external?.claudeHelperModels).toBeUndefined();
+    expect(external?.roleModels).toBeUndefined();
     await expect(h.service.update({
-      action: 'update', machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_managed'), expectedRevision: 4, claudeHelperModels: request.claudeHelperModels,
+      action: 'update', machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_managed'), expectedRevision: 4, roleModels: request.roleModels,
     })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_connection_invalid' } });
   });
 
@@ -2580,8 +2704,21 @@ describe('provider connection service', () => {
       deployment: { kind: 'managedLocal', purposeBindingDefaults: {} },
     })).resolves.toMatchObject({ status: 'success', revision: 2, authorized: false });
     expect(readRetainedProviderSettingsFixture(h.getRaw()).settings.connections[0]?.purposeBindingDefaults).toEqual({});
+    await expect(h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_managed') }))
+      .resolves.toMatchObject({ status: 'success', connections: [{ authorized: false,
+        authorizationError: { code: 'provider_connection_invalid', action: 'review_connection', retryable: false,
+          reason: 'managed_purpose_bindings_missing' },
+      }] });
+    await expect(h.service.setEnabled({ action: 'setEnabled', machineId: 'machine-a', connectionId: 'pc_managed',
+      scope: 'machine', enabled: true })).resolves.toMatchObject({ status: 'error', error: {
+        code: 'provider_connection_invalid', retryable: false, action: 'review_connection',
+        reason: 'managed_purpose_bindings_missing',
+      } });
     await expect(h.service.startLocal({ action: 'startLocal', machineId: 'machine-a', contributionKey }))
-      .resolves.toMatchObject({ status: 'error' });
+      .resolves.toMatchObject({ status: 'error', error: {
+        code: 'provider_connection_invalid', retryable: false, action: 'review_connection',
+        reason: 'managed_purpose_bindings_missing',
+      } });
     expect(h.startManagedProviderRuntime).not.toHaveBeenCalled();
     const before = structuredClone(h.getRaw());
     await expect(h.service.update({
@@ -3050,6 +3187,31 @@ describe('provider connection service', () => {
     expect(settings.machineGrants).toHaveLength(0);
   });
 
+  it('authorizes a reconsented machine endpoint and retains a changed default endpoint on reload', async () => {
+    const h = harness({ rowBacked: true });
+    const alpha = 'http://100.64.35.88:44557/alpha';
+    const beta = 'http://100.64.35.88:44557/beta';
+    await h.service.create({ action: 'createCustom', machineId: 'machine-a', connectionId: 'pc_reconsent',
+      template: { v: 1, name: 'Reconsent', endpointTemplates: [{ id: 'responses', protocol: 'openai-responses',
+        baseUrl: alpha, capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' } }, savedSecretId: null, enable: false });
+    const enable = () => h.service.setEnabled({ action: 'setEnabled', machineId: 'machine-a',
+      connectionId: 'pc_reconsent', scope: 'machine', enabled: true });
+    expect(await enable()).toMatchObject({ status: 'success', authorized: true });
+    expect(await h.service.setEndpointOverride({ action: 'setEndpointOverride', machineId: 'machine-a',
+      connectionId: 'pc_reconsent', expectedRevision: 0, scope: 'machine', endpointTemplateId: 'responses', baseUrl: beta }))
+      .toMatchObject({ status: 'success', authorized: false, authorizationError: { code: 'provider_machine_grant_stale' } });
+    expect(await enable()).toMatchObject({ status: 'success', authorized: true });
+    expect(await h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_reconsent') }))
+      .toMatchObject({ status: 'success', connections: [{ authorized: true, endpoints: [{ baseUrl: beta }] }] });
+    expect(await h.service.setEndpointOverride({ action: 'setEndpointOverride', machineId: 'machine-a',
+      connectionId: 'pc_reconsent', expectedRevision: 1, scope: 'account', endpointTemplateId: 'responses', baseUrl: beta }))
+      .toMatchObject({ status: 'success' });
+    expect(h.getProviderSettings().connections[0]?.endpointOverrides).toEqual([{ endpointTemplateId: 'responses', baseUrl: beta }]);
+    expect(await h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_reconsent') }))
+      .toMatchObject({ status: 'success', connections: [{ authorized: true, endpoints: [{ accountOverrideBaseUrl: beta }] }] });
+  });
+
   it('atomically disables every grant for an effective connection toggle while preserving concurrent settings', async () => {
     const h = harness();
     await h.service.create({
@@ -3166,7 +3328,67 @@ describe('provider connection service', () => {
       });
   });
 
-  it.each(['contribution', 'custom'] as const)('preserves a valid %s Account grant through DNS failure without authorizing the unresolved endpoint', async (source) => {
+  it('patches and resets addresses and headers independently through Account and Machine writers', async () => {
+    const h = harness();
+    const declared = contribution();
+    h.providersByContributionKey.set(contributionKey, {
+      ...declared,
+      definition: ProviderContributionV1Schema.parse({
+        ...declared.definition,
+        endpointTemplates: declared.definition.endpointTemplates.map(endpoint => ({
+          ...endpoint, publicHeaders: { 'x-policy': 'template', 'x-routing': 'default' },
+        })),
+      }),
+    });
+    await h.service.create({
+      action: 'createContribution', machineId: 'machine-a', connectionId: 'pc_gateway',
+      contributionKey, displayName: null, savedSecretId: null, enable: false,
+    });
+    const patch = async (scope: 'account' | 'machine', change: Readonly<{
+      baseUrl?: string | null; publicHeaders?: Record<string, string> | null;
+    }>) => {
+      const expectedRevision = h.getProviderSettings().connections[0]!.revision;
+      expect(await h.service.setEndpointOverride({
+        action: 'setEndpointOverride', machineId: 'machine-a', connectionId: 'pc_gateway',
+        expectedRevision, scope, endpointTemplateId: 'responses', ...change,
+      })).toMatchObject({ status: 'success' });
+    };
+    const read = async () => {
+      const described = await h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_gateway') });
+      expect(described.status).toBe('success');
+      if (described.status !== 'success') throw new Error('Expected the reloaded endpoint');
+      return described.connections[0]!.endpoints[0]!;
+    };
+
+    await patch('account', { publicHeaders: { 'X-Policy': 'account' } });
+    expect(await read()).toMatchObject({ baseUrl: 'https://gateway.example/v1', effectiveSource: 'template',
+      accountOverrideBaseUrl: null, publicHeaders: { 'x-policy': 'account', 'x-routing': 'default' } });
+    await patch('account', { baseUrl: 'https://account.example/v1' });
+    await patch('machine', { publicHeaders: { 'x-policy': 'machine' } });
+    expect(await read()).toMatchObject({ baseUrl: 'https://account.example/v1', machineOverrideBaseUrl: null,
+      publicHeaders: { 'x-policy': 'machine', 'x-routing': 'default' }, publicHeaderSources: { 'x-policy': 'machineOverride' } });
+    await patch('machine', { baseUrl: 'http://127.0.0.1:8080/v1' });
+    expect(await read()).toMatchObject({ baseUrl: 'http://127.0.0.1:8080/v1', publicHeaders: { 'x-policy': 'machine' } });
+    await patch('machine', { baseUrl: null });
+    expect(h.getProviderSettings().connections[0]!.endpointOverridesByMachineId?.['machine-a'])
+      .toEqual([{ endpointTemplateId: 'responses', publicHeaders: { 'x-policy': 'machine' } }]);
+    await patch('machine', { publicHeaders: {} });
+    expect(h.getProviderSettings().connections[0]!.endpointOverridesByMachineId).toBeUndefined();
+    expect(await read()).toMatchObject({ baseUrl: 'https://account.example/v1',
+      publicHeaders: { 'x-policy': 'account' }, publicHeaderSources: { 'x-policy': 'accountOverride' } });
+    await patch('account', { baseUrl: null });
+    expect(await read()).toMatchObject({ baseUrl: 'https://gateway.example/v1', effectiveSource: 'template',
+      publicHeaders: { 'x-policy': 'account' } });
+    await patch('account', { publicHeaders: null });
+    expect(h.getProviderSettings().connections[0]!.endpointOverrides).toEqual([]);
+    expect(await read()).toMatchObject({ baseUrl: 'https://gateway.example/v1',
+      publicHeaders: { 'x-policy': 'template', 'x-routing': 'default' } });
+    const revision = h.getProviderSettings().connections[0]!.revision;
+    await patch('machine', {});
+    expect(h.getProviderSettings().connections[0]!.revision).toBe(revision);
+  });
+
+  it.each(['contribution', 'custom'] as const)('preserves a valid %s Account grant and semantic resolution without daemon DNS', async (source) => {
     const dnsEvidence = new Map<string, readonly string[]>([['https://gateway.example/v1', ['1.1.1.1']]]);
     const h = harness({ dnsEvidence });
     if (source === 'contribution') {
@@ -3188,11 +3410,10 @@ describe('provider connection service', () => {
     await expect(h.service.describe({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_gateway') }))
       .resolves.toMatchObject({ status: 'success', connections: [{
         grants: { accountEnabled: true, accountState: 'valid', effectiveState: 'valid' },
-        authorized: false,
-        authorizationError: { code: 'provider_endpoint_unreachable' },
-        runtime: { health: 'not_checked' },
+        authorized: true,
+        authorizationError: null,
+        runtime: { health: 'available' },
       }] });
-    expect(h.runtimeSummary).not.toHaveBeenCalled();
   });
 
   it('projects only effective grants and never renders a stale account grant as enabled', async () => {
@@ -3355,7 +3576,7 @@ describe('provider connection service', () => {
     expect(h.getRaw()).toEqual(futureSnapshot);
   });
 
-  it('bounds redacted read diagnostics and marks truncation', async () => {
+  it('retains every redacted read diagnostic without an arbitrary count cutoff', async () => {
     const h = harness();
     h.setRaw({
       providerSettingsV1: {
@@ -3369,8 +3590,8 @@ describe('provider connection service', () => {
       },
     });
     const result = await h.service.describe({ machineId: 'machine-a' });
-    expect(result).toMatchObject({ status: 'success', diagnosticsTruncated: true });
-    if (result.status === 'success') expect(result.diagnostics).toHaveLength(256);
+    expect(result).toMatchObject({ status: 'success', diagnosticsTruncated: false });
+    if (result.status === 'success') expect(result.diagnostics).toHaveLength(300);
     expect(JSON.stringify(result)).not.toContain('SECRET_SHOULD_NOT_LEAK');
   });
 
@@ -3446,7 +3667,7 @@ describe('provider connection service', () => {
     expect(await Reflect.apply(h.service.bindSecret, undefined, [{
       action: 'bindSecret', machineId: 'machine-a', connectionId: 'pc_work',
       credentialSlotId: 'otherKey', savedSecretId: 'secret_api', scope: 'account',
-    }])).toMatchObject({ status: 'error', error: { code: 'provider_connection_invalid' } });
+    }])).toMatchObject({ status: 'error', error: { code: 'provider_credential_transport_unavailable' } });
   });
 
   it('accepts one current shared Saved Secret reference for contribution/custom authoring and an existing binding', async () => {

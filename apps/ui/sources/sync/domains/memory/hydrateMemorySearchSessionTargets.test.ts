@@ -1,15 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createSessionFixture, createDeferred } from '@/dev/testkit';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
 import { findSessionListLookupSession } from '@/sync/domains/session/listing/sessionListLookupState';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
-import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, sealEncryptedDataKeyEnvelopeV1,
-    sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
+    sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { encodeBase64 } from '@/encryption/base64';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
+import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -60,16 +68,20 @@ function sessionReads(options: Readonly<{
         .map(id => [id, createSessionFixture({ id, serverId: 'server-a', seq: options.ceiling ?? 2 })]));
     const http = createSessionMetadataHttpBoundary(() => sessions);
     const requests: Array<{ path: string; signal: AbortSignal | null | undefined }> = [];
-    const authority = createRequestAuthority(async (path, init) => {
-        requests.push({ path, signal: init?.signal });
+    const endpoint = createSessionReadBatchFetchBoundary(async (input, init) => {
+        const path = new URL(String(input)).pathname;
         if (path === '/v1/account/encryption/currentness') {
             return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         }
         const sessionId = /^\/v2\/sessions\/([^/?]+)/.exec(path)?.[1];
         if (sessionId) await options.beforeRead?.(sessionId, init?.signal);
-        const response = http.handle(`https://server-a.example.test${path}`, init);
+        const response = http.handle(input, init);
         if (!response) throw new Error(`Unexpected Session HTTP request: ${path}`);
         return response;
+    });
+    const authority = createRequestAuthority((path, init) => {
+        requests.push({ path, signal: init?.signal });
+        return endpoint(`https://server-a.example.test${path}`, init);
     });
     return { authority, requests, readSessionForServerScope: readMemorySearchSessionForServerScope };
 }
@@ -85,6 +97,8 @@ describe('hydrateMemorySearchSessionTargets', () => {
         const owner = createSessionOwnerMetadataV1({ metadata: seed.metadata });
         if (!owner.ok) throw new Error('Expected canonical fixture owner metadata');
         const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey, recipientPublicKey: writer.contentDataKey,
             randomBytes: length => new Uint8Array(length).fill(3),
         }), 'base64');
@@ -104,15 +118,19 @@ describe('hydrateMemorySearchSessionTargets', () => {
             agentState: null, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
         });
         const reader = await Encryption.create(secret);
+        const endpoint = createSessionReadBatchFetchBoundary(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json(AccountEncryptionCurrentnessResponseSchema.parse({
+                mode: 'e2ee', version: 1,
+                signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(secret)),
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(writer.contentDataKey),
+                updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
+            }));
+            if (path.startsWith('/v2/sessions/local-1')) return Response.json({ session: record });
+            throw new Error(`Unexpected encrypted Session request: ${path}`);
+        });
         const authority: ServerAccountRequestAuthority = {
-            ...createRequestAuthority(async path => {
-                if (path === '/v1/account/encryption/currentness') return Response.json(AccountEncryptionCurrentnessResponseSchema.parse({
-                    mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current', contentKeyFingerprint: 'content-current',
-                    updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-                }));
-                if (path.startsWith('/v2/sessions/local-1')) return Response.json({ session: record });
-                throw new Error(`Unexpected encrypted Session request: ${path}`);
-            }),
+            ...createRequestAuthority((path, init) => endpoint(`https://server-a.example.test${path}`, init)),
             context: { scope: 'scoped', timeoutMs: 5_000, targetServerId: 'server-a',
                 targetServerUrl: 'https://server-a.example.test', targetAccountId: 'account-a', token: 'token-a',
                 credentials: { token: 'token-a', secret: encodeBase64(secret, 'base64') }, encryption: reader },
@@ -123,7 +141,7 @@ describe('hydrateMemorySearchSessionTargets', () => {
             result: MemorySearchResultV1Schema.parse({ v: 1, ok: true, hits: [hit] }),
             serverId: 'server-a', accountId: 'account-a', authority,
             accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
-            readSessionForServerScope: readMemorySearchSessionForServerScope, concurrencyLimit: 2,
+            concurrencyLimit: 2,
         });
         expect(MemorySearchResultV1Schema.parse(result)).toEqual({ v: 1, ok: true, hits: [hit] });
         expect(findSessionListLookupSession(storage.getState(), { serverId: 'server-a', sessionId: seed.id })?.session)
@@ -140,7 +158,7 @@ describe('hydrateMemorySearchSessionTargets', () => {
             result: { v: 1, ok: true, hits: [document] }, serverId: 'server-a', accountId: 'account-a',
             authority: reads.authority,
             accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
-            readSessionForServerScope: reads.readSessionForServerScope, concurrencyLimit: 2,
+            concurrencyLimit: 2,
         });
         expect(result).toEqual({ v: 1, ok: true, hits: [document] });
         expect(reads.requests).toEqual([]);
@@ -170,7 +188,7 @@ describe('hydrateMemorySearchSessionTargets', () => {
         })).resolves.toBe(false);
     });
 
-    it('filters every retained summary for a revoked Session from a public Action result', async () => {
+    it('reads one Session batch and filters revoked summaries from a public Action result', async () => {
         const reads = sessionReads({ absent: ['revoked'] });
         const hit = (sessionId: string) => ({
             sessionId,
@@ -181,18 +199,25 @@ describe('hydrateMemorySearchSessionTargets', () => {
             summary: `retained ${sessionId}`,
             score: 0.8,
         });
+        let publications = 0;
+        const unsubscribe = storage.subscribe((state, previous) => {
+            if (state.sessionListRowsByServerId !== previous.sessionListRowsByServerId) publications++;
+        });
         const result = await authorizeMemorySearchResult({
-            result: { v: 1, ok: true, hits: [hit('readable'), hit('revoked')] },
+            result: { v: 1, ok: true, hits: [hit('readable'), hit('revoked'), hit('outside-1')] },
             serverId: 'server-a',
             accountId: 'account-a',
             authority: reads.authority,
             accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
-            readSessionForServerScope: reads.readSessionForServerScope,
             concurrencyLimit: 2,
         });
 
-        expect(result).toEqual({ v: 1, ok: true, hits: [hit('readable')] });
+        expect(result).toEqual({ v: 1, ok: true, hits: [hit('readable'), hit('outside-1')] });
         expect(MemorySearchResultV1Schema.parse(result)).toEqual(result);
+        expect(reads.requests.filter(({ path }) => path.startsWith('/v2/sessions/')).map(({ path }) => path))
+            .toEqual(['/v2/sessions/read-batch']);
+        unsubscribe();
+        expect(publications).toBe(1);
     });
 
     it('suppresses only retained hit ranges above the currently projected transcript ceiling', async () => {
@@ -214,7 +239,6 @@ describe('hydrateMemorySearchSessionTargets', () => {
             accountId: 'account-a',
             authority: reads.authority,
             accountLifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
-            readSessionForServerScope: reads.readSessionForServerScope,
             concurrencyLimit: 2,
         });
 
@@ -329,6 +353,22 @@ describe('hydrateMemorySearchSessionTargets', () => {
 
         expect(reads.requests).toContainEqual({ path: expect.stringContaining('/v2/sessions/local-1'), signal: controller.signal });
         expect(findSessionListLookupSession(storage.getState(), { serverId: 'server-a', sessionId: 'local-1' })?.session.seq).toBe(1);
+    });
+
+    it('keeps a first-prompt Session title while a Memory hit refreshes its metadata', async () => {
+        const reads = sessionReads();
+        const target = TARGETS[0];
+        const title = 'DOCS-JOURNEY3D smoke: review the bakery plan';
+        const read = () => readMemorySearchSessionForServerScope({ target, authority: reads.authority, signal: new AbortController().signal });
+        expect(await read()).toMatchObject({ ok: true });
+        const current = findSessionListLookupSession(storage.getState(), target)!.session;
+        const row = buildSessionListRenderableFromSession(buildSessionFromListRenderable(current, { serverId: target.serverId }), current, [{
+            kind: 'user-text', id: 'first-prompt', seq: 1, localId: null, createdAt: 1, text: title,
+        }]);
+        storage.getState().applyServerScopedSessionListRows(target.serverId, [row], { source: 'rowOnly', mode: 'append' });
+        expect(readComposerSessionSuggestionDisplay(target)?.title).toBe(title);
+        expect(await read()).toMatchObject({ ok: true });
+        expect(readComposerSessionSuggestionDisplay(target)?.title).toBe(title);
     });
 
     it('fails closed before reading when the target Account differs from captured authority', async () => {

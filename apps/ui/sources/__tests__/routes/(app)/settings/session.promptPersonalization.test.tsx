@@ -54,6 +54,63 @@ function resumePromptChoice(screen: SettingsScreen) {
 }
 
 describe('Session settings (prompt personalization)', () => {
+    it('round-trips the Account compaction switch while preserving title and response preferences', async () => {
+        sessionSettingsEntryState.settingsState.codingPromptBehaviorV1 = {
+            v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'disabled',
+        };
+        const { default: SessionSettingsScreen } = await import('@/app/(app)/settings/session');
+        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
+        const compaction = () => screen.findAllByType(Item).find(node => node.props.testID === 'settings-session-compaction-nudge');
+        expect(compaction()).toBeTruthy();
+        expect(compaction()!.props.rightElement.props.value).toBe(false);
+        await act(async () => {
+            compaction()!.props.rightElement.props.onValueChange(true);
+            await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toEqual({
+                v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'disabled', sessionCompactionNudge: true,
+                planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true,
+            }));
+        });
+        const title = screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.testID === 'settings-session-title-updates-mode-trigger'
+            || node.props.itemTrigger?.itemProps?.testID === 'settings-session-title-updates-mode-trigger');
+        await act(async () => { await title!.props.onSelect('initial'); });
+        await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toMatchObject({
+            sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: true,
+        }));
+        await act(async () => {
+            compaction()!.props.onPress();
+            await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toMatchObject({
+                sessionTitleUpdates: 'initial', responseOptions: 'disabled', sessionCompactionNudge: false,
+            }));
+        });
+    });
+
+    it.each([
+        ['planStepsGuidance', 'settings-session-plan-steps-guidance'],
+        ['visualSuggestions', 'settings-session-visual-suggestions'],
+        ['sessionStatusGuidance', 'settings-session-status-guidance'],
+        ['decisionRequests', 'settings-session-decision-requests'],
+    ] as const)('renders the %s switch on by default and writes the Account setting', async (key, testID) => {
+        sessionSettingsEntryState.settingsState.codingPromptBehaviorV1 = {
+            v: 1, sessionTitleUpdates: 'ongoing', responseOptions: 'disabled',
+        };
+        const { default: SessionSettingsScreen } = await import('@/app/(app)/settings/session');
+        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
+        const row = () => screen.findAllByType(Item).find(node => node.props.testID === testID);
+        expect(row()).toBeTruthy();
+        expect(row()!.props.rightElement.props.value).toBe(true);
+        await act(async () => {
+            row()!.props.rightElement.props.onValueChange(false);
+            await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toMatchObject({
+                sessionTitleUpdates: 'ongoing', responseOptions: 'disabled', [key]: false,
+            }));
+        });
+        expect(row()!.props.rightElement.props.value).toBe(false);
+        await act(async () => {
+            row()!.props.onPress();
+            await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toMatchObject({ [key]: true }));
+        });
+    });
+
     it('renders prompt personalization controls on the root session settings screen', async () => {
         sessionSettingsEntryState.settingsState.codingPromptBehaviorV1 = {
             v: 1,
@@ -85,6 +142,11 @@ describe('Session settings (prompt personalization)', () => {
         await vi.waitFor(() => expect(storage.getState().settings.codingPromptBehaviorV1).toEqual({
             v: 1,
             sessionTitleUpdates: 'initial',
+            sessionCompactionNudge: false,
+            planStepsGuidance: true,
+            visualSuggestions: true,
+            sessionStatusGuidance: true,
+            decisionRequests: true,
             responseOptions: 'agent',
         }));
     });

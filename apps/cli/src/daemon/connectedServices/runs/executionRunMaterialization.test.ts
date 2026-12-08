@@ -1,8 +1,15 @@
+import { assertQualifiedConnectedAccountLaunchUsesProduced } from '../materialize/materializeQualifiedConnectedAccountLaunchUses';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import axios from 'axios';
+import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { ApiClient } from '@/api/api';
+import { resolveConnectedServiceAuthForSpawn } from '../resolveConnectedServiceAuthForSpawn';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { deriveConnectedServiceRunMaterializeToken, isValidConnectedServiceRunMaterializeToken } from './capabilityToken';
 
 import {
     readConnectedAccountRequestAuthCapabilityFile,
@@ -23,6 +30,19 @@ import {
 } from '../requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
 import { createExecutionRunConnectedServicesBridge } from './executionRunMaterialization';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
+import { createAdoptedExecutionRunRootCleanup } from './createAdoptedExecutionRunRootCleanup';
+import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
+import { configuration } from '@/configuration';
+import type { TrackedSession } from '@/daemon/types';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { mintSessionTrackingKey, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
+import { logger } from '@/ui/logger';
+import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
+import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
+import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
+import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
+import { ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
 
 type ResolveAuthForSpawnInput = Parameters<
     CreateExecutionRunConnectedServicesBridgeDeps['resolveAuthForSpawn']
@@ -118,7 +138,6 @@ function createBridge(overrides: Partial<Parameters<typeof createExecutionRunCon
         }),
         acquireAgentPurposeContributions: async () => ({
             contributions: { agentDefinitionsById: new Map() },
-            resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
             isCurrent: () => true,
             release: async () => undefined,
         }),
@@ -149,6 +168,82 @@ function createBridge(overrides: Partial<Parameters<typeof createExecutionRunCon
 }
 
 describe('createExecutionRunConnectedServicesBridge', () => {
+    it('retains the required launch credential cause through the finite Run HTTP boundary', async () => {
+        const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' };
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const { bridge } = createBridge({ resolveAuthForSpawn: async () => {
+            assertQualifiedConnectedAccountLaunchUsesProduced({
+                snapshot: { purposes: [purpose], bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'profile_1' } } }],
+                    environmentUses: [{ purpose, serviceRefs: [service], environmentKey: 'REQUIRED_API_KEY' }] },
+                producedPurposeKeys: new Set(),
+            });
+            throw new Error('A missing required credential must refuse launch');
+        } });
+        const app = createDaemonControlApp({
+            getChildren: () => [], machineId: 'machine', stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+            requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'master-token',
+            verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, 'master-token'),
+            materializeConnectedServicesForExecutionRun: bridge.materialize,
+        });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/connected-service-run/materialize',
+                headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
+                payload: { ...MATERIALIZE_INPUT, connectedServices: PERSISTED_RUN_BINDINGS, activationId: randomUUID() } });
+            expect(response.statusCode).toBe(403);
+            const result: unknown = response.json();
+            expect(result).toMatchObject({ ok: false, failureCause: { phase: 'authentication',
+                code: 'credential_unavailable', failureReason: 'authentication_required', retryable: false } });
+            expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
+        } finally { await app.close(); }
+    });
+
+    it('retains the profile action-required diagnostic when direct Run materialization is refused', async () => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const credentials = { token: 'fixture-home-token', encryption: null };
+        const api = await ApiClient.create(credentials);
+        const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+            ref: { service, accountId: 'profile_1' }, status: 'needs_reauth', authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+            configurationReady: true, configurationRevision: null, scopes: [],
+        }] });
+        const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (new URL(String(url)).pathname === '/v4/connect/qualified/accounts') return { status: 200, data: accounts };
+            throw new Error('Profile refusal must precede credential materialization');
+        });
+        const { bridge, registerRunTargets } = createBridge({
+            acquireAgentPurposeContributions: async () => ({
+                contributions: REQUEST_AUTH_CONTRIBUTIONS,
+                resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
+                isCurrent: () => true, release: async () => undefined,
+            }),
+            resolveAuthForSpawn: input => resolveConnectedServiceAuthForSpawn({ ...input, api, credentials,
+                activeServerDir: '/unused-home', baseDir: '/unused-materialization',
+            }),
+        });
+        const app = createDaemonControlApp({
+            getChildren: () => [], machineId: 'machine', stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+            requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'master-token',
+            verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, 'master-token'),
+            materializeConnectedServicesForExecutionRun: bridge.materialize,
+        });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/connected-service-run/materialize',
+                headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
+                payload: { ...MATERIALIZE_INPUT, connectedServices: PERSISTED_RUN_BINDINGS, activationId: randomUUID() },
+            });
+            expect(response.statusCode).toBe(403);
+            const result: unknown = response.json();
+            expect(result).toMatchObject({ ok: false, uxDiagnostic: {
+                code: 'connected_service_credential_reconnect_required', retryable: false,
+                serviceId: 'happier.agent.codex/openai-codex', profileId: 'profile_1',
+                diagnostics: { reconnectCause: 'listed_needs_reauth' },
+            } });
+            expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
+            expect(registerRunTargets).not.toHaveBeenCalled();
+        } finally { await app.close(); home.mockRestore(); }
+    });
     it('retains the native checkpoint through credential rematerialization of the exact Run activation', async () => {
         const h = createBridge();
         const first = await h.bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID() });
@@ -162,13 +257,24 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         }));
         if (second.ok) await h.bridge.release({ runId: MATERIALIZE_INPUT.runId, runnerPid: MATERIALIZE_INPUT.runnerPid, activationId: second.activationId });
     });
-    it('retries exact terminal cleanup custody after a failed root removal', async () => {
-        const cleanup = vi.fn()
-            .mockRejectedValueOnce(new Error('busy'))
-            .mockResolvedValueOnce(undefined);
-        const createAdoptedRootCleanup = vi.fn(() => cleanup);
+    it.each([true, false])('reports a real terminal root-removal failure at warn and retains cleanup (runner current: %s)', async (runnerCurrent) => {
+        const base = await mkdtemp(join(tmpdir(), 'happier-run-cleanup-'));
+        const root = resolveConnectedServiceMaterializedRootDir({
+            baseDir: base, agentId: MATERIALIZE_INPUT.agentId, materializationKey: MATERIALIZE_INPUT.runId,
+        });
+        await mkdir(root, { recursive: true });
+        // Directory removal and file logging are the system boundaries; root
+        // validation, retention and bridge cleanup run their production logic.
+        const removeRoot = vi.fn()
+            .mockRejectedValueOnce(Object.assign(new Error(`EBUSY: ${root}; accessToken=fixture-private-value`), { code: 'EBUSY' }))
+            .mockImplementation(async (path: string) => { await rm(path, { recursive: true, force: true }); });
+        const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const { bridge, clearTerminalCleanupReceipt } = createBridge({
-            createAdoptedRootCleanup,
+            resolveRunMaterializedRoot: () => root,
+            createAdoptedRootCleanup: input => createAdoptedExecutionRunRootCleanup({
+                ...input, materializationKey: input.runKey, materializationBaseDir: base, removeRoot,
+            }),
+            captureRunnerIdentity: () => ({ identity: {}, parentSessionId: 'session-1', isCurrent: () => runnerCurrent }),
         });
         const receipt = {
             v: 1 as const,
@@ -177,22 +283,33 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             agentId: MATERIALIZE_INPUT.agentId,
         };
 
-        await expect(bridge.cleanupTerminalMaterialization({
-            runId: MATERIALIZE_INPUT.runId,
-            runnerPid: MATERIALIZE_INPUT.runnerPid,
-            sessionId: 'session-1',
-            receipt,
-        })).resolves.toBe(false);
-        await expect(bridge.cleanupTerminalMaterialization({
-            runId: MATERIALIZE_INPUT.runId,
-            runnerPid: MATERIALIZE_INPUT.runnerPid,
-            sessionId: 'session-1',
-            receipt,
-        })).resolves.toBe(true);
+        try {
+            await expect(bridge.cleanupTerminalMaterialization({
+                runId: MATERIALIZE_INPUT.runId,
+                runnerPid: MATERIALIZE_INPUT.runnerPid,
+                sessionId: 'session-1',
+                receipt,
+            })).resolves.toBe(false);
+            await expect(stat(root)).resolves.toBeDefined();
+            expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                runId: MATERIALIZE_INPUT.runId, error: expect.stringContaining('EBUSY'),
+            }));
+            expect(JSON.stringify(warning.mock.calls)).not.toContain('fixture-private-value');
+            expect(JSON.stringify(warning.mock.calls)).not.toContain(root);
+            await expect(bridge.cleanupTerminalMaterialization({
+                runId: MATERIALIZE_INPUT.runId,
+                runnerPid: MATERIALIZE_INPUT.runnerPid,
+                sessionId: 'session-1',
+                receipt,
+            })).resolves.toBe(true);
 
-        expect(createAdoptedRootCleanup).toHaveBeenCalledTimes(1);
-        expect(cleanup).toHaveBeenCalledTimes(2);
-        expect(clearTerminalCleanupReceipt).not.toHaveBeenCalled();
+            await expect(stat(root)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(removeRoot).toHaveBeenCalledTimes(2);
+            expect(clearTerminalCleanupReceipt).not.toHaveBeenCalled();
+        } finally {
+            warning.mockRestore();
+            await rm(base, { recursive: true, force: true });
+        }
     });
 
     it.each([
@@ -316,7 +433,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             resolveAuthForSpawn: resolveAuthForSpawn as never,
             acquireAgentPurposeContributions: async () => ({
                 contributions,
-                resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
                 isCurrent: () => generationCurrent,
                 release: async () => undefined,
             }),
@@ -440,7 +556,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             resolveAuthForSpawn: resolveAuthForSpawn as never,
             acquireAgentPurposeContributions: async () => ({
                 contributions: REQUEST_AUTH_CONTRIBUTIONS,
-                resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
                 isCurrent: () => true,
                 release: async () => undefined,
             }),
@@ -491,9 +606,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             activationId: result.activationId,
             runKey: 'run_abc',
             agentId: 'codex',
-            // The routing id alone cannot say which build the runner is executing; the exact
-            // contribution generation is what restart adoption later demands correspondence with.
-            agentContribution: AGENT_CONTRIBUTION_IDENTITY,
             materializationKey: 'run_abc',
             connectedServicesBindings: RUN_BINDINGS,
             connectedServiceSelectionsEnv: {
@@ -523,6 +635,18 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         });
     });
 
+    it('returns the materializations\' own secret set to the Run process that writes the Agent\'s results', async () => {
+        const { bridge } = createBridge({ resolveAuthForSpawn: (async () => ({
+            env: { CODEX_HOME: '/materialized/run_abc/codex-home', [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: '[]' },
+            secretValues: ['run-access-secret'],
+            cleanupOnFailure: null, cleanupOnExit: vi.fn(), connectedServicesBindings: RUN_BINDINGS,
+            targetMaterializedRoot: '/materialized/run_abc/codex',
+        })) as never });
+        const result = await bridge.materialize({ ...MATERIALIZE_INPUT, activationId: randomUUID() });
+        expect(result).toMatchObject({ ok: true, secretValues: ['run-access-secret'] });
+        expect(JSON.stringify(result.ok ? result.registration : null)).not.toContain('run-access-secret');
+    });
+
     it('fails closed when the agent id is not a catalog agent (no resolver call)', async () => {
         const { bridge, resolveAuthForSpawn, registerRunTargets } = createBridge();
 
@@ -531,6 +655,83 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(result.ok).toBe(false);
         expect(resolveAuthForSpawn).not.toHaveBeenCalled();
         expect(registerRunTargets).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('preserves quota refusal evidence in the materialized Run (incomplete %s)', async (incomplete) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
+        const serviceId = 'happier.agent.codex/openai-codex';
+        const credentials = { token: 'fixture-home-token', encryption: null };
+        const api = await ApiClient.create(credentials);
+        const group = QualifiedConnectedAccountGroupV4Schema.parse({
+            v: 1, ref: { service, groupId: 'pool' }, incarnation: 'pool-row', displayName: 'Pool',
+            policy: { autoSwitch: true, preTurnProbeMode: incomplete ? 'when_stale' : 'never' }, activeConnectedAccountId: 'first', generation: 7,
+            runtimeStateRevision: 0, state: {}, createdAt: 1, updatedAt: 1,
+            members: ['first', 'second'].map((connectedAccountId, priority) => ({
+                v: 1, connectedAccountId, priority, enabled: true,
+                state: { quotaExhaustedUntilMs: 60_000 }, createdAt: 1, updatedAt: 1,
+            })),
+        });
+        const accounts = QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+            accounts: ['first', 'second'].map(accountId => ({
+                ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+                revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                configurationReady: true, configurationRevision: null, scopes: [],
+            })),
+        });
+        // Only Home HTTP is substituted. Quota completeness, group selection,
+        // spawn resolution and materializer failure projection stay real.
+        const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v4/connect/qualified/group') return { status: 200, data: { group } };
+            if (path === '/v4/connect/qualified/accounts') return { status: 200, data: accounts };
+            throw new Error(`Unexpected Home read: ${path}`);
+        });
+        const unexpected = async (): Promise<never> => { throw new Error('Quota refusal must precede credential materialization'); };
+        const purposes = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
+                subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, resolveTarget: unexpected, materializeAccount: unexpected,
+            projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+        });
+        // The real unavailable quota runtime produces probe_unavailable; no
+        // internal coordinator or thrown domain error is stubbed.
+        const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials,
+            now: () => 1_000, randomBytes: length => new Uint8Array(length) });
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const { bridge } = createBridge({
+            acquireAgentPurposeContributions: async () => ({
+                contributions: REQUEST_AUTH_CONTRIBUTIONS,
+                isCurrent: () => true, release: async () => undefined,
+            }),
+            purposeBindingOwner: { activatePurposeBindings: async input => ({ lease: await purposes.activatePurposeBindings(input) }) },
+            requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
+            registerRunTargets: input => { registry.registerRunTarget({ ...input, pid: input.runnerPid }); },
+            unregisterRunTargets: runKey => { registry.unregisterRunKey(runKey); },
+            resolveAuthForSpawn: input => resolveConnectedServiceAuthForLaunch({ ...input, api, credentials,
+                activeServerDir: '/unused-home', baseDir: '/unused-materialization', nowMs: () => 1_000,
+            }, async selection => createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+                token: credentials.token, nowMs: () => 1_000,
+                applyGeneration: selection.applyGeneration,
+                probeQuotaSnapshotsForGroup: request => quotas.probeGroupQuotaSnapshots({ ...request, serviceId }),
+            })),
+        });
+        const runId = `quota-refusal-${randomUUID()}`;
+        try {
+            const result = await bridge.materialize({ ...MATERIALIZE_INPUT, runId, activationId: randomUUID(),
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+                } },
+            });
+            expect(result).toMatchObject({ ok: false, errorCode: incomplete
+                ? 'connected_service_auth_group_quota_probe_incomplete' : 'no_eligible_member',
+                ...(!incomplete ? { failureCause: { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit' } } : {}),
+            });
+            expect(ConnectedServiceRunMaterializationFailureResponseSchema.parse(result)).toEqual(result);
+            expect(ConnectedServiceRunRejectedStartResultSchema.parse(result)).toEqual(result);
+            expect(registry.getRunTargetByRunKey(runId)).toBeNull();
+        } finally {
+            home.mockRestore();
+        }
     });
 
     it('maps blocked materialization to a fail-closed blocked result', async () => {
@@ -648,6 +849,85 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             .resolves.toEqual({ ok: true, released: false });
     });
 
+    it.each(['agent', 'engine', 'guest side question'] as const)('isolates a hosted Session\'s %s Run authority', async runtime => {
+        // Two Sessions in one session host share its pid; each Run belongs to the Session that started it.
+        const hostPid = 4242;
+        const home = await mkdtemp(join(tmpdir(), 'happier-hosted-run-authority-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
+        try {
+            const hosted = (sessionId: string): TrackedSession => ({
+                trackingKey: mintSessionTrackingKey(), pid: hostPid, sessionRunnerPid: hostPid,
+                processStartTimeMs: 1, startedBy: 'daemon', happySessionId: sessionId,
+            });
+            const sessionA = hosted('session-a');
+            const sessionB = hosted('session-b');
+            const trackedSessionsByKey: TrackedSessionMap = new Map([sessionA, sessionB].map(tracked => [tracked.trackingKey, tracked]));
+            const guest = runtime === 'guest side question';
+            await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId: 'session-b', depth: 0,
+                intent: guest ? 'side_question' : 'review', backendTarget: { kind: 'builtInAgent', agentId: runtime === 'engine' ? 'deepsec' : 'codex' },
+                backendId: runtime === 'engine' ? 'deepsec' : 'codex', instructions: 'Review',
+                ...(runtime === 'engine' ? { launch: { runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } : {}),
+                ...(guest ? { requesterWorkAttributionV1: { accountId: 'guest', serverId: 'home',
+                    machineId: 'machine-test', installationId: 'installation-test' } } : {}),
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1 });
+            const { bridge, unregisterRunTargets, cleanupOnExit } = createBridge({
+                captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
+                    machineId: 'machine-test', serverId: 'home', externalActionAccountId: 'installed',
+                    trackedSessionsByKey, getApiMachineForSessions: () => null, isCurrent: () => true,
+                }),
+            });
+            const result = await bridge.materialize({ ...MATERIALIZE_INPUT, runnerPid: hostPid, activationId: randomUUID() });
+            expect(result.ok).toBe(true);
+
+            await bridge.releaseForRunnerExit({ runnerPid: hostPid, runnerIdentity: sessionA });
+            expect(unregisterRunTargets).not.toHaveBeenCalled();
+            expect(cleanupOnExit).not.toHaveBeenCalled();
+
+            await bridge.releaseForRunnerExit({ runnerPid: hostPid, runnerIdentity: sessionB });
+            expect(cleanupOnExit).toHaveBeenCalledOnce();
+        } finally {
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
+    it('reports unreadable retained Run state as unavailable before materializing credentials', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-run-state-unavailable-'));
+        const originalKey = Object.getOwnPropertyDescriptor(configuration, 'deviceLocalSecretKeyFile')!;
+        Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', { ...originalKey, value: directory });
+        try {
+            const { bridge, registerRunTargets } = createBridge({
+                captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
+                    machineId: 'machine-test', trackedSessionsByKey: new Map(), getApiMachineForSessions: () => null,
+                    isCurrent: () => true,
+                }),
+            });
+            const app = createDaemonControlApp({
+                getChildren: () => [], machineId: 'machine-test', stopSession: async () => ({ status: 'not_found' }),
+                spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+                requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'master-token',
+                verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, 'master-token'),
+                materializeConnectedServicesForExecutionRun: bridge.materialize,
+            });
+            try {
+                const response = await app.inject({ method: 'POST', url: '/connected-service-run/materialize',
+                    headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
+                    payload: { ...MATERIALIZE_INPUT, connectedServices: PERSISTED_RUN_BINDINGS, activationId: randomUUID() } });
+                const result = ConnectedServiceRunMaterializationFailureResponseSchema.parse(response.json());
+                expect(result).toMatchObject({ ok: false, errorCode: 'connected_service_run_materialization_unavailable',
+                    failureCause: { phase: 'authentication', retryable: true,
+                        actionCause: { phase: 'connected_service.execution_run.retained_state_read' } } });
+                expect(response.body).not.toContain(directory);
+                expect(registerRunTargets).not.toHaveBeenCalled();
+            } finally { await app.close(); }
+        } finally {
+            Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', originalKey);
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('waits for a resolve-pending exited runner attempt and cleans its root and contribution lease', async () => {
         let finishResolution!: () => void;
         let markResolutionStarted!: () => void;
@@ -670,7 +950,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             }),
             acquireAgentPurposeContributions: async () => ({
                 contributions: { agentDefinitionsById: new Map() },
-                resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
                 isCurrent: () => true,
                 release: contributionRelease,
             }),
@@ -739,7 +1018,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             unregisterRunTargets,
             acquireAgentPurposeContributions: async () => ({
                 contributions: { agentDefinitionsById: new Map() },
-                resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
                 isCurrent: () => true,
                 release: contributionRelease,
             }),
@@ -1017,7 +1295,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(failureSerialized).not.toContain(localPath);
     });
 
-    it('rotates the old capability during exact restart adoption and retires the new authority on release', async () => {
+    it('adopts the same live Run after a plugin update, rotates its capability and retires authority on exact release', async () => {
         const materializedRoot = await mkdtemp(
             join(tmpdir(), 'happier-run-request-auth-'),
         );
@@ -1110,7 +1388,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             createAdoptedRootCleanup: () => adoptedCleanup,
             acquireAgentPurposeContributions: async () => ({
                 contributions: REQUEST_AUTH_CONTRIBUTIONS,
-                resolveAgentContributionIdentity: async () => AGENT_CONTRIBUTION_IDENTITY,
                 isCurrent: () => true,
                 release: async () => undefined,
             }),
@@ -1177,74 +1454,9 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         }
     });
 
-    // Restart adoption reconstructs purposes and request-auth uses from the registry current at
-    // restart. Accepting a live G1 runner while deriving G2 declarations would run Agent code
-    // against a different credential/request-auth ABI, so the two must correspond exactly.
-    it.each([
-        {
-            label: 'the Agent generation moved from G1 to G2',
-            currentIdentity: { ...AGENT_CONTRIBUTION_IDENTITY, sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'gen-2', installSource: 'npm' as const } },
-            launched: AGENT_CONTRIBUTION_IDENTITY,
-        },
-        {
-            label: 'the Agent now comes from a different plugin',
-            currentIdentity: { ...AGENT_CONTRIBUTION_IDENTITY, pluginId: 'someone.else.codex' },
-            launched: AGENT_CONTRIBUTION_IDENTITY,
-        },
-        {
-            label: 'the registry can no longer prove any generation',
-            currentIdentity: null,
-            launched: AGENT_CONTRIBUTION_IDENTITY,
-        },
-        {
-            label: 'the persisted record never proved a generation',
-            currentIdentity: AGENT_CONTRIBUTION_IDENTITY,
-            launched: undefined,
-        },
-    ])('refuses restart adoption when $label', async ({ currentIdentity, launched }) => {
-        const activatePurposeBindings = vi.fn();
-        const requestAuthRegistry = { activate: vi.fn(), retire: vi.fn() };
-        const release = vi.fn(async () => undefined);
-        const { bridge, registerRunTargets } = createBridge({
-            acquireAgentPurposeContributions: async () => ({
-                contributions: REQUEST_AUTH_CONTRIBUTIONS,
-                resolveAgentContributionIdentity: async () => currentIdentity,
-                isCurrent: () => true,
-                release,
-            }),
-            purposeBindingOwner: { activatePurposeBindings } as never,
-            requestAuthRegistry: requestAuthRegistry as never,
-        });
-
-        await expect(bridge.adoptLiveMaterialization({
-            runId: 'run_abc',
-            runnerPid: 4242,
-            sessionId: 'session-1',
-            persistedLaunch: {
-                v: 1 as const,
-                activationId: '33333333-3333-4333-8333-333333333333',
-                runKey: 'run_abc',
-                agentId: 'codex' as const,
-                ...(launched ? { agentContribution: launched } : {}),
-                materializationKey: 'run_abc',
-                connectedServicesBindings: PERSISTED_RUN_BINDINGS,
-                connectedServiceSelectionsEnv: {
-                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: '[]',
-                },
-                sessionDirectory: '/tmp/project',
-                materializedRoot: null,
-            },
-        })).resolves.toBe(false);
-
-        expect(activatePurposeBindings).not.toHaveBeenCalled();
-        expect(requestAuthRegistry.activate).not.toHaveBeenCalled();
-        expect(registerRunTargets).not.toHaveBeenCalled();
-        expect(release).toHaveBeenCalled();
-    });
-
     it('retains exact adopted-root cleanup when authority activation is rejected', async () => {
         const adoptedCleanup = vi.fn(async () => undefined);
-        const activatePurposeBindings = vi.fn();
+        const activatePurposeBindings = vi.fn(async () => { throw new Error('requester unavailable'); });
         const requestAuthRegistry = { activate: vi.fn(), retire: vi.fn() };
         const release = vi.fn(async () => undefined);
         const {
@@ -1259,10 +1471,6 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                     : null,
             acquireAgentPurposeContributions: async () => ({
                 contributions: REQUEST_AUTH_CONTRIBUTIONS,
-                resolveAgentContributionIdentity: async () => ({
-                    ...AGENT_CONTRIBUTION_IDENTITY,
-                    sourceCustody: { kind: 'managed' as const, immutableGenerationId: 'gen-2', installSource: 'npm' as const },
-                }),
                 isCurrent: () => true,
                 release,
             }),
@@ -1291,9 +1499,9 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             persistedLaunch: registration,
         })).resolves.toBe(false);
 
-        // A rejected authority adoption is cleanup-only: it must not activate
-        // targets, purpose bindings, or fresh request-auth capability state.
-        expect(activatePurposeBindings).not.toHaveBeenCalled();
+        // A rejected purpose activation retains cleanup without publishing targets
+        // or fresh request-auth capability state.
+        expect(activatePurposeBindings).toHaveBeenCalledOnce();
         expect(requestAuthRegistry.activate).not.toHaveBeenCalled();
         expect(registerRunTargets).not.toHaveBeenCalled();
         expect(adoptedCleanup).not.toHaveBeenCalled();
@@ -1412,9 +1620,8 @@ describe('createExecutionRunConnectedServicesBridge', () => {
         expect(incumbentCleanup).toHaveBeenCalledOnce();
     });
 
-    // A predecessor-shaped record carries no Agent generation at all, so it is unproven by
-    // construction. Its runner keeps running; it simply does not receive fresh authority.
-    it('refuses to upgrade a predecessor-shaped record into fresh request-auth authority', async () => {
+    // Plugin source identity does not excuse a mismatched retained Run identity.
+    it('refuses a predecessor-shaped record whose Run identity differs', async () => {
         const { bridge, registerRunTargets } = createBridge();
         const predecessorLaunch = {
             v: 1 as const,

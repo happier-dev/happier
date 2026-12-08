@@ -1,12 +1,14 @@
+import { applyProjectedCredentialKindRestrictions } from '@happier-dev/agents';
+import { ConnectedServiceCredentialKindSchema, type ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { isConnectedAccountSignedOut } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { isConnectedServiceCredentialHealthStatusUsable, normalizeConnectedServiceCredentialHealthStatus } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 
-import { canExecuteConnectedServiceAction, type ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { canExecuteConnectedServiceAction, type ConnectedServiceRegistryEntry, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import {
-    compareAccountHealthSeverity,
     deriveAccountHealth,
     worstAccountHealth,
     type AccountHealth,
@@ -38,6 +40,7 @@ export type ConnectedServicesIndexAccount =
     }>
     | Readonly<{
         kind: 'legacy';
+        credentialKind?: ConnectedServiceCredentialKind;
         accountId: string;
         status: unknown;
         legacyServiceId: ConnectedServiceId;
@@ -54,12 +57,12 @@ export type ConnectedServicesIndexAgentUse = Readonly<{
     /** The agent's catalog id (its mark); absent only in callers that name agents by title alone. */
     agentId?: string;
     title: string;
-    services: readonly PluginContributionIdentityV1[];
+    services: readonly (PluginContributionIdentityV1 & { credentialKinds?: readonly ConnectedServiceCredentialKind[] })[];
     defaults: readonly QualifiedConnectedAccountPurposeBindingTargetV1[];
 }>;
 
 /** Where a service sits on the page: with the agents' accounts, or with code hosts and tools. */
-export type ConnectedServicesIndexSection = 'agents' | 'tools';
+export type ConnectedServicesIndexSection = 'agents' | 'tools' | 'unknown';
 
 /** What one account does: the pools it is in (and whether each uses it now) and the agents it is the default for. */
 export type ConnectedServicesIndexAccountRoles = Readonly<{
@@ -82,7 +85,9 @@ export type ConnectedServicesIndexSheet = Readonly<{
     canOpen: boolean;
     /** Action admission from the executable projection or the released built-in legacy ingress. */
     canAdd: boolean;
-    /** Worst health first, then a stable id order. */
+    /** Descriptor absence alone never establishes that a plugin is not installed. */
+    installationState: 'unknown' | 'installed' | 'not-installed' | 'disabled';
+    /** Stable identity order; health updates do not move the account being read. */
     accounts: readonly ConnectedServicesIndexAccount[];
     connectedCount: number;
     groupCount: number;
@@ -97,6 +102,8 @@ export type ConnectedServicesIndexSheet = Readonly<{
     usedBy: readonly string[];
     /** The same agents' catalog ids, in the same order (their marks). */
     usedByAgentIds: readonly string[];
+    /** Compatibility comes from the same declaration owner as Session account selection. */
+    usedByByAccountId?: Readonly<Record<string, Readonly<{ usedBy: readonly string[]; usedByAgentIds: readonly string[] }>>>;
     section: ConnectedServicesIndexSection;
     pools: readonly ConnectedServicesIndexPool[];
     rolesByAccountId: Readonly<Record<string, ConnectedServicesIndexAccountRoles>>;
@@ -143,10 +150,7 @@ function isUsable(status: unknown): boolean {
 function sortAccounts(
     accounts: readonly ConnectedServicesIndexAccount[],
 ): readonly ConnectedServicesIndexAccount[] {
-    return [...accounts].sort((left, right) => {
-        const rank = compareAccountHealthSeverity(healthOf(left.status), healthOf(right.status));
-        return rank !== 0 ? rank : left.accountId.localeCompare(right.accountId);
-    });
+    return [...accounts].sort((left, right) => left.accountId.localeCompare(right.accountId));
 }
 
 /**
@@ -161,18 +165,22 @@ function sortAccounts(
 export function buildConnectedServicesIndexModel(input: Readonly<{
     transport: ConnectedAccountUiNegotiation;
     entries: readonly ConnectedServiceRegistryEntry[];
+    /** Registry-backed callers carry the read owner's verdict even for an absent descriptor. */
+    registryStatus?: ConnectedServiceRegistrySnapshot['status'];
     qualifiedAccounts: readonly QualifiedConnectedAccountProfileV4[];
     qualifiedGroups: readonly QualifiedConnectedAccountGroupV4[];
     legacyServices: readonly ConnectedServicesIndexLegacyService[];
     defaultAccountByServiceKey: Readonly<Record<string, string | undefined>>;
-    resolveLabel: (entry: ConnectedServiceRegistryEntry | null) => string;
+    resolveLabel: (entry: ConnectedServiceRegistryEntry | null, service: PluginContributionIdentityV1) => string;
     /** Generated built-in entry for a qualified service no machine publishes, or null. */
     resolveFallbackEntry: (service: PluginContributionIdentityV1) => ConnectedServiceRegistryEntry | null;
     presentDiagnostics: (entry: ConnectedServiceRegistryEntry) => Readonly<{ primary: string | null; supportDetails: string | null }>;
     loadingLabel: string;
+    /** Held Account installation census; incomplete absence is not an uninstall fact. */
+    pluginInstallationCensus?: Readonly<{ pluginIds: ReadonlySet<string>; complete: boolean }> | null;
     /**
      * Which agents sign in with which services, and their defaults; `null` while unknown (no agent
-     * projection yet), in which case every service stays with the agent accounts.
+     * projection yet). Unknown usage never establishes Agent or tool classification.
      */
     agentUses?: readonly ConnectedServicesIndexAgentUse[] | null;
 }>): ConnectedServicesIndexModel {
@@ -187,7 +195,7 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
     const usedByAgentIdsOf = (service: PluginContributionIdentityV1): readonly string[] => agentsUsing(service)
         .flatMap((agent) => agent.agentId ? [agent.agentId] : []);
     const sectionOf = (usedBy: readonly string[]): ConnectedServicesIndexSection => (
-        agentUses === null || usedBy.length > 0 ? 'agents' : 'tools'
+        agentUses === null ? 'unknown' : usedBy.length > 0 ? 'agents' : 'tools'
     );
     const defaultsFor = (matches: (target: QualifiedConnectedAccountPurposeBindingTargetV1) => boolean): string[] => (agentUses ?? [])
         .filter((agent) => agent.defaults.some(matches))
@@ -212,15 +220,19 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
                 }));
         } else if (input.transport === 'legacy' && legacyServiceId) {
             const legacy = input.legacyServices.find((candidate) => candidate.serviceId === legacyServiceId);
-            accounts = (legacy?.profiles ?? []).map((profile) => ({
-                kind: 'legacy' as const,
-                accountId: profile.profileId,
-                status: profile.status,
-                legacyServiceId,
-                identityLabel: profile.providerEmail ?? profile.providerAccountId ?? null,
-                identityLabelKind: profile.providerEmail != null ? 'email' as const
-                    : profile.providerAccountId != null ? 'accountId' as const : null,
-            }));
+            accounts = (legacy?.profiles ?? []).map((profile) => {
+                const credentialKind = ConnectedServiceCredentialKindSchema.safeParse(profile.kind);
+                return {
+                    ...(credentialKind.success ? { credentialKind: credentialKind.data } : {}),
+                    kind: 'legacy' as const,
+                    accountId: profile.profileId,
+                    status: profile.status,
+                    legacyServiceId,
+                    identityLabel: profile.providerEmail ?? profile.providerAccountId ?? null,
+                    identityLabelKind: profile.providerEmail != null ? 'email' as const
+                        : profile.providerAccountId != null ? 'accountId' as const : null,
+                };
+            });
         }
         const serviceGroups = input.transport === 'advertised-v4'
             ? input.qualifiedGroups.filter((group) => sameService(group.ref.service, service))
@@ -228,7 +240,13 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
         const groupCount = serviceGroups.length;
         // Pending inputs cannot establish an unavailable verdict from retained
         // descriptor diagnostics. This model owns the state every index surface uses.
-        const pending = input.transport === 'indeterminate' || entry?.projectionStatus === 'loading';
+        const pending = input.transport === 'indeterminate' || entry?.projectionStatus === 'loading'
+            || (!published && input.registryStatus === 'loading');
+        const installationState: ConnectedServicesIndexSheet['installationState'] = pending ? 'unknown'
+            : published && entry?.availability?.state === 'disabled' ? 'disabled'
+            : published && entry?.availability?.state === 'available' ? 'installed'
+            : input.pluginInstallationCensus?.pluginIds.has(service.pluginId) ? 'installed'
+            : input.pluginInstallationCensus?.complete ? 'not-installed' : 'unknown';
         const diagnostics = pending
             ? { primary: input.loadingLabel, supportDetails: null }
             : entry && published
@@ -279,7 +297,22 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
                 })
                 : null;
         const sorted = sortAccounts(accounts);
-        const usedBy = usedByOf(service);
+        const declaredAgents = agentsUsing(service);
+        const compatibleIds = new Map(declaredAgents.map(agent => [agent, new Set(applyProjectedCredentialKindRestrictions({
+            connectedAccounts: agent.services.map(candidate => ({ service: candidate, credentialKinds: candidate.credentialKinds })),
+            optionsByServiceId: { [serviceKey]: accounts.map(account => ({
+                profileId: account.accountId, status: 'connected',
+                kind: account.kind === 'qualified' ? account.profile.kind : account.credentialKind ?? null,
+            })) },
+        })[serviceKey].filter(option => option.status !== 'unsupported_kind').map(option => option.profileId))]));
+        const compatibleAgents = accounts.length === 0 ? declaredAgents
+            : declaredAgents.filter(agent => compatibleIds.get(agent)!.size > 0);
+        const usedBy = compatibleAgents.map(agent => agent.title);
+        const usedByByAccountId = Object.fromEntries(accounts.map(account => {
+            const consumers = declaredAgents.filter(agent => compatibleIds.get(agent)!.has(account.accountId));
+            return [account.accountId, { usedBy: consumers.map(agent => agent.title),
+                usedByAgentIds: consumers.flatMap(agent => agent.agentId ? [agent.agentId] : []) }];
+        }));
         const pools = serviceGroups.map((group): ConnectedServicesIndexPool => ({
             ...group,
             defaultFor: defaultsFor((target) => target.kind === 'group'
@@ -290,7 +323,7 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
         for (const account of sorted) {
             rolesByAccountId[account.accountId] = {
                 pools: serviceGroups
-                    .filter((group) => group.members.some((member) => member.connectedAccountId === account.accountId))
+                    .filter((group) => group.members.some((member) => 'connectedAccountId' in member && member.connectedAccountId === account.accountId))
                     .map((group) => ({
                         groupId: group.ref.groupId,
                         inUse: group.activeConnectedAccountId === account.accountId,
@@ -305,22 +338,24 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
             service,
             entry,
             legacyServiceId,
-            label: input.resolveLabel(entry),
+            label: input.resolveLabel(entry, service),
             canOpen,
             canAdd,
+            installationState,
             accounts: sorted,
             connectedCount: connectedIds.length,
             groupCount,
             defaultAccountId,
             health: worstAccountHealth(sorted.map((account) => healthOf(account.status))),
             attentionAccountId: sorted.find(
-                (account) => normalizeConnectedServiceCredentialHealthStatus(account.status) === 'needs_reauth',
+                (account) => isConnectedAccountSignedOut(normalizeConnectedServiceCredentialHealthStatus(account.status)),
             )?.accountId ?? null,
             statusLine: diagnostics.primary,
             supportDetails: diagnostics.supportDetails,
             usedBy,
-            usedByAgentIds: usedByAgentIdsOf(service),
-            section: sectionOf(usedBy),
+            usedByAgentIds: compatibleAgents.flatMap(agent => agent.agentId ? [agent.agentId] : []),
+            usedByByAccountId,
+            section: sectionOf(usedByOf(service)),
             pools,
             rolesByAccountId,
         };
@@ -339,7 +374,7 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
                 serviceKey,
                 service: entry.service,
                 entry,
-                label: input.resolveLabel(entry),
+                label: input.resolveLabel(entry, entry.service),
                 usedBy,
                 usedByAgentIds: usedByAgentIdsOf(entry.service),
                 section: sectionOf(usedBy),

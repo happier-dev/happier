@@ -1,18 +1,29 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
-import { createDeferred, createSessionAccessFixture, createSessionFixture, renderScreen as renderTestScreen } from '@/dev/testkit';
-import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture, renderScreen as renderTestScreen, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ConcurrentSessionListCacheByServerId } from '@/sync/domains/session/listing/concurrentSessionListCache';
-import { getActiveServerSnapshot, removeServerProfile, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { markSessionSurfaceVisible, resetSessionSurfaceVisibilityForTests } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { localSettingsParse } from '@/sync/domains/settings/localSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
+import { ManagedMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { PUSH_NOTIFICATION_SOUND_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { installBrowserNotificationApiStub } from '@/dev/testkit/mocks/browserNotification';
+import type { DesktopAppWindowSurface } from '@/desktop/window/appWindowSurface';
+import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 
 
 type ReactActEnvironmentGlobal = typeof globalThis & {
@@ -24,6 +35,7 @@ const reactNativeRuntime = vi.hoisted(() => ({
     platformOs: 'ios' as 'web' | 'ios' | 'android',
     isDesktopHost: false,
 }));
+const nativeSurfaceListeners = vi.hoisted(() => new Map<string, Set<(event: { payload: unknown }) => void>>());
 
 let visibleSessionIdsValue: string[] = [];
 let visibleSessionAddressesValue: string[] = [];
@@ -40,8 +52,26 @@ let restoredHome: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null
 type NotificationSessionFixture = Partial<Omit<Session, 'metadata'>> & {
     metadata?: Partial<NonNullable<Session['metadata']>>;
 };
+const finishedAlertFollow = {
+    follows: true, notificationLevel: 'all_messages', policy: { preset: 'everything' },
+} as const;
 const initialState = storage.getInitialState();
-let savedProfileIds: string[] = [];
+const homes = createHomeGovernanceHarness();
+const desktopSecureStorage = createDesktopSecureStorageBoundary();
+let managedMachines: ManagedMachineV1[] = [];
+let desktopAppWindowSurfaces: readonly DesktopAppWindowSurface[] = [];
+let browserRuntime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
+const notificationHttp: RuntimeFetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({
+        machines: managedMachines.filter(machine => {
+            const home = homes.findByServerUrl(url.origin);
+            return home && areServerProfileIdentifiersEquivalent(machine.homeId, home.serverId);
+        }),
+    });
+    if (url.pathname === '/v2/account/session-delivery-mutes') return Response.json({ scopes: mutedScopes });
+    return createEmptyAccountBootstrapHttpResponse(`${url.pathname}${url.search}`, init) ?? homes.request(input, init);
+};
 let sessionsByIdValue: Record<string, NotificationSessionFixture> = {
     'session-1': {
         id: 'session-1',
@@ -66,7 +96,20 @@ type ExpoLocalNotificationParams =
     Parameters<typeof import('../channels/sendExpoLocalNotification')['sendExpoLocalNotification']>[0];
 
 const sendExpoLocalNotification = vi.hoisted(() => vi.fn(async (_params: ExpoLocalNotificationParams) => 'notif-1'));
-const sendTauriLocalNotification = vi.hoisted(() => vi.fn(async () => true));
+const nativeNotificationShow = vi.hoisted(() => vi.fn(async (_notification: unknown): Promise<void> => {}));
+const cancelScheduledNotification = vi.hoisted(() => vi.fn(async (_identifier: string) => undefined));
+const routerNavigate = vi.hoisted(() => vi.fn());
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({ router: { navigate: routerNavigate } }).module;
+});
+
+// Expo is the native OS boundary; keep the real inventory and reminder selection beneath it.
+vi.mock('expo-notifications', async (importOriginal) => ({
+    ...await importOriginal<typeof import('expo-notifications')>(),
+    cancelScheduledNotificationAsync: cancelScheduledNotification,
+}));
 
 async function setActiveAccountSettings(raw: Record<string, unknown>): Promise<void> {
     accountSettingsValue = settingsParse(raw);
@@ -74,6 +117,14 @@ async function setActiveAccountSettings(raw: Record<string, unknown>): Promise<v
     const serverId = getActiveServerSnapshot().serverId;
     const accountId = serverId === 'srv_home_b' ? 'account-b' : 'account-a';
     saveAccountSettings({ serverId, accountId }, accountSettingsValue, 3);
+}
+
+async function expectNotificationDelivery(assertion: () => void): Promise<void> {
+    // The public arrival bus is fire-and-forget; Account and mute admission finish asynchronously.
+    await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        assertion();
+    });
 }
 
 vi.mock('react-native', async () => {
@@ -101,10 +152,30 @@ vi.mock('@/text', async () => {
 // Publish fixtures at the same real state boundary the notification source reads.
 // No activity selector, Account scope, policy, or profile decision is stubbed.
 async function renderScreen(element: React.ReactElement) {
+    // A case may select web after the native beforeEach restore. Seed that
+    // platform's genuine credential SDK store instead of bypassing TokenStorage.
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    let restoredPlatformCredentials = false;
+    for (const serverUrl of ['https://stack.example.test', 'https://secondary.example.test']) {
+        const home = homes.findByServerUrl(serverUrl);
+        if (home?.accountId && !await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home.serverId })) {
+            await homes.switchAccount(home.serverId, home.accountId);
+            restoredPlatformCredentials = true;
+        }
+    }
+    setRuntimeFetch(notificationHttp);
+    if (restoredPlatformCredentials) {
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+    }
     const sessions = Object.fromEntries(Object.entries(sessionsByIdValue).map(([id, fixture]) => {
         return [id, createSessionFixture({
             active: true,
             ...fixture,
+            viewer: fixture.viewer ?? createSessionViewerFixture({
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                follow: finishedAlertFollow,
+            }),
             id,
             encryptedContentAvailability: fixture.encryptedContentAvailability,
             metadata: fixture.metadata ? { path: '', host: '', ...fixture.metadata } : null,
@@ -126,22 +197,26 @@ async function renderScreen(element: React.ReactElement) {
     return screen;
 }
 
-vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
-    const { createTokenStorageModuleMock } = await import('@/dev/testkit/mocks/tokenStorage');
-    return createTokenStorageModuleMock({
-        importOriginal,
-        tokenStorage: {
-            getCredentialsForServerUrl: async (serverUrl: string) => ({
-                token: createAccountTokenForTests(serverUrl.includes('secondary') ? 'account-b' : 'account-a'),
-            }),
-        },
-    });
-});
-
-
 vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/utils/platform/desktopHost')>()),
     isDesktopHost: () => reactNativeRuntime.isDesktopHost,
+    desktopHostKind: () => reactNativeRuntime.isDesktopHost ? 'tauri' : null,
+    invokeDesktopHost: async (command: string, args?: Readonly<Record<string, unknown>>) => {
+        if (command.startsWith('desktop_secure_storage_')) return desktopSecureStorage.invoke(command, args);
+        if (command === 'desktop_app_window_surfaces') return desktopAppWindowSurfaces;
+        if (command === 'desktop_app_window_surface') return;
+        if (command === 'desktop_notification_show') return nativeNotificationShow(args?.notification);
+        if (command === 'desktop_notification_list') return [];
+        if (command === 'desktop_notification_take_responses') return [];
+        throw new Error(`Unexpected desktop command ${command}`);
+    },
+    listenDesktopHostEvent: async (event: string, handler: (payload: unknown) => void) => {
+        const listener = (event: { payload: unknown }) => handler(event.payload);
+        const listeners = nativeSurfaceListeners.get(event) ?? new Set();
+        nativeSurfaceListeners.set(event, listeners);
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+    },
 }));
 
 vi.mock('../channels/sendExpoLocalNotification', () => ({
@@ -152,39 +227,46 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 await loadSyncSingletonForTests();
 
-vi.mock('../channels/sendTauriLocalNotification', () => ({
-    sendTauriLocalNotification,
-}));
+vi.mock('@tauri-apps/plugin-notification', () => ({ isPermissionGranted: async () => true,
+    requestPermission: async () => 'granted', sendNotification: vi.fn() }));
 
 describe('ActivityLocalNotificationRuntime', () => {
     beforeEach(async () => {
+        managedMachines = [];
         mutedScopes = [];
         storage.setState(initialState, true);
-        for (const [serverId, serverUrl, name] of [
-            ['srv_home_a', 'https://stack.example.test', 'Home A'],
-            ['srv_home_b', 'https://secondary.example.test', 'Home B'],
+        for (const [serverId, serverUrl, name, accountId] of [
+            ['srv_home_a', 'https://stack.example.test', 'Home A', 'account-a'],
+            ['srv_home_b', 'https://secondary.example.test', 'Home B', 'account-b'],
         ]) {
-            const profile = await upsertServerProfile({ serverUrl, name });
-            savedProfileIds.push(profile.id);
-            await setServerProfileIdentityForUrl(serverUrl, serverId);
+            await homes.addHome({ serverUrl, name, serverIdentityId: serverId, accountId, active: false });
         }
         await setActiveServerId('srv_home_a');
         const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         saveAccountSettings({ serverId: 'srv_home_a', accountId: 'account-a' }, settingsParse({}), 1);
         saveAccountSettings({ serverId: 'srv_home_b', accountId: 'account-b' }, settingsParse({}), 1);
-        restoredHome = await restoreServerAccountForTest({ serverUrl: 'https://stack.example.test', serverIdentityId: 'srv_home_a', accountId: 'account-a' });
+        restoredHome = await restoreServerAccountForTest({ serverUrl: 'https://stack.example.test', serverIdentityId: 'srv_home_a', accountId: 'account-a',
+            request: notificationHttp });
         storage.getState().activateProfileScope({ serverId: 'srv_home_a', accountId: 'account-a' });
-        setRuntimeFetch(async url => new URL(String(url)).pathname === '/v2/account/session-delivery-mutes'
-            ? Response.json({ scopes: mutedScopes }) : new Response('{}', { status: 200 }));
+        // Preserve the Home's real Account/profile/currentness replies while varying mute policy.
+        setRuntimeFetch(notificationHttp);
+        // Complete the real empty-Account bootstrap before each case publishes its Session fixtures.
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshSessions({ awaitSessionListHydration: true });
     });
 
     afterEach(async () => {
+        setScreenSharingPrivacyActive(false);
+        standardCleanup();
+        vi.unstubAllGlobals();
+        nativeSurfaceListeners.clear();
+        desktopAppWindowSurfaces = [];
         await restoredHome?.dispose(); restoredHome = null;
         vi.restoreAllMocks();
         resetSessionSurfaceVisibilityForTests();
         storage.setState(initialState, true);
-        for (const id of savedProfileIds) await removeServerProfile(id);
-        savedProfileIds = [];
+        await homes.reset();
+        desktopSecureStorage.values.clear();
         reactNativeRuntime.platformOs = 'ios';
         reactNativeRuntime.isDesktopHost = false;
         visibleSessionIdsValue = [];
@@ -217,20 +299,265 @@ describe('ActivityLocalNotificationRuntime', () => {
             'srv_home_b': { serverName: 'Home B', listObservation: { phase: 'ready', lastSuccessAt: 1 } },
         };
         sendExpoLocalNotification.mockClear();
-        sendTauriLocalNotification.mockClear();
+        nativeNotificationShow.mockClear();
+        routerNavigate.mockClear();
 
         const { resetActivityLocalNotificationRuntimeForTests } = await import('./activityLocalNotificationBus');
         resetActivityLocalNotificationRuntimeForTests();
         const { resetActivityAlertPresentationNotesForTests } = await import('../remoteAlerts/activityAlertPresentationNotes');
         resetActivityAlertPresentationNotesForTests();
+        browserRuntime?.restore();
+        browserRuntime = null;
+    });
+
+    it('schedules the provider deletion reminder and cancels a withdrawn deadline on a managed inventory push', async () => {
+        const cancel = cancelScheduledNotification;
+        const now = Date.now();
+        managedMachines = [ManagedMachineV1Schema.parse({ id: 'deletion-box', homeId: 'srv_home_a', custodianAccountId: 'account-a',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Build box', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'native-box' } },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: now, availability: 'present', power: 'stopped', storage: 'retained',
+                deletionNotices: [{ kind: 'stopped-storage', at: now + 3 * 86_400_000,
+                    rule: { kind: 'after-stop', afterMs: 14 * 86_400_000 }, consequence: 'disk-deleted' }] },
+        })];
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification.mock.calls.map(([value]) => value)).toContainEqual(
+            expect.objectContaining({ title: 'Build box', identifier: expect.any(String), date: new Date(now + 86_400_000) })));
+        const identifier = sendExpoLocalNotification.mock.calls.find(([value]) => value.title === 'Build box')![0].identifier!;
+        cancel.mockClear();
+        sendExpoLocalNotification.mockClear();
+        managedMachines = managedMachines.map(machine => ({ ...machine, observation: { ...machine.observation!, deletionNotices: [] } }));
+        await act(async () => publishHomeAccountChange('srv_home_a'));
+        await expectNotificationDelivery(() => expect(cancel.mock.calls.map(([value]) => value)).toContain(identifier));
+        expect(sendExpoLocalNotification.mock.calls.filter(([value]) => value.title === 'Build box')).toEqual([]);
+        await screen.unmount();
+    });
+
+    it.each(['web', 'desktop'] as const)('delivers an already-due managed inventory reminder through the %s notification channel', async host => {
+        reactNativeRuntime.platformOs = 'web';
+        reactNativeRuntime.isDesktopHost = host === 'desktop';
+        if (host === 'web') browserRuntime = await installBrowserRuntimeForTests({ url: 'https://happier.example.test/' });
+        const browser = installBrowserNotificationApiStub('granted');
+        const now = Date.now();
+        managedMachines = [ManagedMachineV1Schema.parse({ id: 'due-deletion-box', homeId: 'srv_home_a', custodianAccountId: 'account-a',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Retained build box', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'retained-box' } },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: now, availability: 'present', power: 'stopped', storage: 'retained',
+                deletionNotices: [{ kind: 'stopped-storage', at: now + 86_400_000,
+                    rule: { kind: 'after-stop', afterMs: 14 * 86_400_000 }, consequence: 'disk-deleted' }] },
+        })];
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        try {
+            await expectNotificationDelivery(() => {
+                const delivered = host === 'web' ? browser.shown : nativeNotificationShow.mock.calls.map(([value]) => value);
+                expect(delivered).toContainEqual(expect.objectContaining({ title: 'Retained build box' }));
+            });
+            expect(sendExpoLocalNotification).not.toHaveBeenCalled();
+            if (host === 'web') {
+                await act(async () => {
+                    expect(await setActiveServerAndSwitch({ serverId: 'srv_home_b', scope: 'tab', refreshAuth: null })).not.toBe('blocked');
+                });
+                await act(async () => { browser.shown[0]!.onclick?.(); });
+                await vi.waitFor(() => expect(getActiveServerSnapshot().serverId).toBe('srv_home_a'));
+                expect(routerNavigate).toHaveBeenCalledWith(expect.stringContaining('due-deletion-box'));
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('changes only the edited Home deadline through 2d→1d→2d and cancels its retired mounted browser schedule', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const day = 86_400_000;
+        const now = Date.now();
+        managedMachines = ['srv_home_a', 'srv_home_b'].map((homeId, index) => ManagedMachineV1Schema.parse({
+            id: 'same-managed-id', homeId, custodianAccountId: index === 0 ? 'account-a' : 'account-b',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: `Retained box ${index}`, choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: `retained-${index}` } },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { observedAt: now, availability: 'present', power: 'stopped', storage: 'retained',
+                deletionNotices: [{ kind: 'stopped-storage', at: now + (3 + index) * day,
+                    rule: { kind: 'after-stop', afterMs: 14 * day }, consequence: 'disk-deleted' }] },
+        }));
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        vi.useFakeTimers();
+        vi.setSystemTime(now);
+        const census = installTimerCensus(stack => stack.includes('managedMachineDeletionNotification') ? 'reminder' : null);
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        try {
+            const deadlines = () => census.read().filter(timer => timer.consumer === 'reminder');
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(deadlines()).toHaveLength(2);
+            });
+            const siblingDeadline = deadlines().find(timer => timer.delayMs > day)!;
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            await act(async () => setActiveAccountSettings({ managedMachineDeletionReminderLeadTimeMs: day }));
+            await vi.waitFor(() => expect(deadlines()).toHaveLength(2));
+            // A sibling restart would shorten its recorded remaining delay after the clock moved.
+            expect(deadlines()).toContainEqual(siblingDeadline);
+            await act(async () => { await vi.advanceTimersByTimeAsync(day - 1_000); });
+            expect(browser.shown).toHaveLength(0);
+            await act(async () => setActiveAccountSettings({ managedMachineDeletionReminderLeadTimeMs: 2 * day }));
+            await vi.waitFor(() => expect(browser.shown.map(item => item.title)).toEqual(['Retained box 0']));
+            await act(async () => { await vi.advanceTimersByTimeAsync(day); });
+            expect(browser.shown.map(item => item.title)).toEqual(['Retained box 0', 'Retained box 1']);
+            expect(new Set(browser.shown.map(item => item.options?.tag)).size).toBe(2);
+            expect(deadlines()).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+            census.stop();
+            vi.useRealTimers();
+        }
+    });
+
+    it('suppresses notifications for the focused full-window Session while main is hidden and resumes after blur', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        reactNativeRuntime.isDesktopHost = true;
+        const surface = { windowId: 'full-b', homeId: 'srv_home_a', accountId: 'account-a', sessionId: 'session-1', focused: true };
+        vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+        desktopAppWindowSurfaces = [surface];
+        vi.stubGlobal('__TAURI_INTERNALS__', { metadata: { currentWindow: { label: 'main' } } });
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { CurrentSessionPresentationRuntime } = await import('@/components/sessions/presentation/CurrentSessionPresentationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<><CurrentSessionPresentationRuntime /><ActivityLocalNotificationRuntime /></>);
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'focused-ready');
+        });
+        await act(async () => {
+            for (const listener of nativeSurfaceListeners.get('desktopAppWindow://surface') ?? []) {
+                listener({ payload: { ...surface, focused: false } });
+            }
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'background-ready');
+        });
+        await expectNotificationDelivery(() => expect(nativeNotificationShow).toHaveBeenCalledTimes(1));
+        await screen.unmount();
+        expect(nativeSurfaceListeners.get('desktopAppWindow://surface')?.size).toBe(0);
+    });
+
+    it('does not demand mute policy for notification arrivals on a browser without an OS delivery channel', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        let muteReads = 0;
+        setRuntimeFetch(async (url, init) => {
+            if (new URL(String(url)).pathname === '/v2/account/session-delivery-mutes') {
+                muteReads += 1;
+                return Response.json({ scopes: [] });
+            }
+            return notificationHttp(url, init);
+        });
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => {
+            for (let index = 0; index < 100; index++) {
+                notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
+            }
+        });
+        expect(muteReads).toBe(0);
+        expect(sendExpoLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
+        await act(async () => { screen.tree.unmount(); });
+    });
+
+    it.each(['badge', 'notification'] as const)('does not scan the large Account for the unsupported browser %s runtime', async (kind) => {
+        reactNativeRuntime.platformOs = 'web';
+        const sessions = Object.fromEntries(Array.from({ length: 1_000 }, (_, index) => {
+            const id = `session-${index}`;
+            return [id, createSessionFixture({ id, serverId: 'srv_home_a' })];
+        }));
+        const Runtime = kind === 'badge'
+            ? (await import('@/activity/badges/ActivityBadgeRuntime')).ActivityBadgeRuntime
+            : (await import('./ActivityLocalNotificationRuntime')).ActivityLocalNotificationRuntime;
+        let corpusEnumerations = 0;
+        // Observe real source reads without replacing the selectors or the store.
+        // Other mounted policy consumers remain free to read their own sources.
+        const observer: ProxyHandler<typeof sessions> = {
+            ownKeys(target) {
+                if (/createActivityAttentionStoreSourceSelector|createLocalActivityBadgeSnapshotSelector/.test(new Error().stack ?? '')) {
+                    corpusEnumerations += 1;
+                }
+                return Reflect.ownKeys(target);
+            },
+        };
+        const observed = new Proxy(sessions, observer);
+        storage.setState({ sessions: observed, isDataReady: true });
+        const screen = await renderTestScreen(<Runtime />);
+        expect(corpusEnumerations).toBe(0);
+        for (let seq = 1; seq <= 100; seq += 1) {
+            await act(async () => {
+                storage.setState({ sessions: new Proxy({ ...sessions,
+                    'session-0': { ...sessions['session-0'], seq },
+                }, observer) });
+            });
+        }
+        expect(corpusEnumerations).toBe(0);
+        await screen.unmount();
+    });
+
+    it('omits recording-private notifications and delivers the next event after sharing ends', async () => {
+        accountSettingsValue = settingsParse({ sessionListHiddenTagIdsWhileRecording: { srv_home_a: ['private'] } });
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => {
+            storage.getState().setSessionTagAssignmentsOptimistic('srv_home_a', 'session-1', ['private']);
+            setScreenSharingPrivacyActive(true);
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
+        });
+        await act(async () => {});
+        expect(sendExpoLocalNotification).not.toHaveBeenCalled();
+        await act(async () => {
+            setScreenSharingPrivacyActive(false);
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
+        });
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1));
+        await screen.unmount();
+    });
+
+    it('preserves first-install changelog initialization on an ordinary browser', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const { MMKV } = await import('react-native-mmkv');
+        const device = new MMKV();
+        const key = 'changelog-last-viewed-release-id';
+        const baselineKey = 'release-notes-legacy-changelog-auto-seen-baseline';
+        const previous = device.getString(key);
+        const previousBaseline = device.getString(baselineKey);
+        device.delete(key);
+        device.delete(baselineKey);
+        try {
+            const { getLatestReleaseId, getLastViewedReleaseId } = await import('@/changelog');
+            const { getLegacyChangelogAutoSeenBaseline } = await import('@/changelog/releaseNotes/storage');
+            const { ActivityBadgeRuntime } = await import('@/activity/badges/ActivityBadgeRuntime');
+            const latest = getLatestReleaseId();
+            expect(latest).not.toBeNull();
+            const screen = await renderTestScreen(<ActivityBadgeRuntime />);
+            expect(getLastViewedReleaseId()).toBe(latest);
+            expect(getLegacyChangelogAutoSeenBaseline()).toBe(latest);
+            await screen.unmount();
+        } finally {
+            if (previous === undefined) device.delete(key); else device.set(key, previous);
+            if (previousBaseline === undefined) device.delete(baselineKey); else device.set(baselineKey, previousBaseline);
+        }
     });
 
     it('does not schedule an OS alert for a muted source and preserves its source row', async () => {
         mutedScopes = [{ kind: 'sender_session', sessionId: 'session-1' }];
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
-        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const { notifyActivitySessionUpdate } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
-        await act(async () => { notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []); });
+        await act(async () => {
+            notifyActivitySessionUpdate({ address: { serverId: 'srv_home_a', sessionId: 'session-1' },
+                event: 'message', committedSequence: { sequenceDomain: 'session_transcript', sequence: 1 } });
+        });
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
         expect(storage.getState().sessions['session-1']).toBeDefined();
         await screen.unmount();
@@ -249,10 +576,9 @@ describe('ActivityLocalNotificationRuntime', () => {
             },
         };
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
-        const { notifyActivityReady, notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
+        const { notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
         await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
             notifyActivityAgentRequest({ address: { serverId: 'srv_home_a', sessionId: 'session-1' },
                 requestId: 'request-1', requestKind: 'user_action', toolName: 'AskUserQuestion', toolArgs: {} });
         });
@@ -279,7 +605,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         // list owner published rather than a delivery-time clock (Lane 07.4 §2, L07-R42). This
         // harness renders translation keys, so the assertion names the shared copy owner's key;
         // the words themselves are owned by the context projector's own suite.
-        expect(sendExpoLocalNotification.mock.calls[0]?.[0]?.title).toContain('homeFreshness.offline');
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification.mock.calls[0]?.[0]?.title).toContain('homeFreshness.offline'));
         await act(async () => { screen.tree.unmount(); });
     });
 
@@ -295,6 +621,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalled());
         expect(sendExpoLocalNotification.mock.calls[0]?.[0]?.title ?? '').not.toContain('homeFreshness');
         await act(async () => { screen.tree.unmount(); });
     });
@@ -310,9 +637,9 @@ describe('ActivityLocalNotificationRuntime', () => {
                 latestFailureSeq: null,
                 readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
                 relevance: { relevant: true, reasons: ['followed_by_me'] },
-                follow: { follows: true, notificationLevel: 'important', policy: { preset: 'important' } },
+                follow: finishedAlertFollow,
                 attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' },
-                notification: { level: 'important', source: 'preference' },
+                notification: { level: 'all_messages', source: 'preference' },
             },
         };
         const { noteActivityAlertPresented, resetActivityAlertPresentationNotesForTests } =
@@ -360,7 +687,7 @@ describe('ActivityLocalNotificationRuntime', () => {
                 sequence: 7,
             });
         });
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1));
         await expect(resolveForegroundNotificationBehavior({
             content: sendExpoLocalNotification.mock.calls[0]![0],
             localSettings: localSettingsParse(localSettingsValue),
@@ -374,21 +701,21 @@ describe('ActivityLocalNotificationRuntime', () => {
                 kind: 'agent-text', id: 'ready-8', createdAt: 2, seq: 8, text: 'Ready again',
             } as any]);
         });
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2));
 
         resetActivityAlertPresentationNotesForTests();
         sendExpoLocalNotification.mockClear();
         await act(async () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [{
-                kind: 'agent-text', id: 'ready-7-local-first', createdAt: 3, seq: 7, text: 'Ready locally',
+                kind: 'agent-text', id: 'ready-9-local-first', createdAt: 3, seq: 9, text: 'Ready locally',
             } as any, {
-                kind: 'agent-text', id: 'later-8-local-first', createdAt: 4, seq: 8, text: 'Later locally',
+                kind: 'agent-text', id: 'later-10-local-first', createdAt: 4, seq: 10, text: 'Later locally',
             } as any], {
                 sequenceDomain: 'session_transcript',
-                sequence: 7,
+                sequence: 9,
             });
         });
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1));
         await resolveForegroundNotificationBehavior({
             content: sendExpoLocalNotification.mock.calls[0]![0],
             localSettings: localSettingsParse(localSettingsValue),
@@ -396,7 +723,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             isSessionVisible: () => false,
         });
         await expect(resolveForegroundNotificationBehavior({
-            content: { data: remoteReady(7) },
+            content: { data: remoteReady(9) },
             localSettings: localSettingsParse(localSettingsValue),
             now: new Date('2026-09-26T12:00:00Z'),
             isSessionVisible: () => false,
@@ -417,7 +744,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         await act(async () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2));
         resetActivityAlertPresentationNotesForTests();
         await act(async () => { screen.tree.unmount(); });
     });
@@ -438,7 +765,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(1));
         await act(async () => { screen.tree.unmount(); });
     });
 
@@ -476,7 +803,7 @@ describe('ActivityLocalNotificationRuntime', () => {
     it('does not record presentation when the desktop platform declines the notification', async () => {
         reactNativeRuntime.platformOs = 'web';
         reactNativeRuntime.isDesktopHost = true;
-        sendTauriLocalNotification.mockResolvedValueOnce(false);
+        nativeNotificationShow.mockRejectedValueOnce(new Error('OS notification declined'));
         const { consumeOtherLegActivityAlertPresentation } =
             await import('../remoteAlerts/activityAlertPresentationNotes');
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
@@ -495,12 +822,12 @@ describe('ActivityLocalNotificationRuntime', () => {
             } as any], { sequenceDomain: 'session_transcript', sequence: 23 });
         });
 
-        expect(sendTauriLocalNotification).toHaveBeenCalledTimes(1);
+        await expectNotificationDelivery(() => expect(nativeNotificationShow).toHaveBeenCalledTimes(1));
         expect(consumeOtherLegActivityAlertPresentation(presentation)).toBe(false);
         await act(async () => { screen.tree.unmount(); });
     });
 
-    it('delivers followed ready events with status-only privacy and honors explicit notification suppression', async () => {
+    it('preserves status-only privacy for a Finished occurrence selected by Home', async () => {
         const viewer: NonNullable<Session['viewer']> = {
             latestFailureSeq: null,
             readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
@@ -517,23 +844,17 @@ describe('ActivityLocalNotificationRuntime', () => {
         const { notifyActivityReady } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
         await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, undefined,
+                { sequenceDomain: 'session_transcript', sequence: 1 });
         });
         // Status-only privacy withholds the private title and the message preview, not the
         // authorized structural context this viewer already sees on the row (L07-R42/L07-I37).
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             title: 'Session · Home A',
             body: 'Turn finished. Open the session to continue.',
-        }));
+        })));
         const statusOnly = sendExpoLocalNotification.mock.calls[0]?.[0];
         expect(`${statusOnly?.title} ${statusOnly?.body}`).not.toContain('Private title');
-        sendExpoLocalNotification.mockClear();
-        viewer.follow.notificationLevel = 'none';
-        viewer.follow.policy = { preset: 'custom', events: {} };
-        await act(async () => {
-            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
-        });
-        expect(sendExpoLocalNotification).not.toHaveBeenCalled();
         await act(async () => { screen.tree.unmount(); });
     });
 
@@ -549,9 +870,9 @@ describe('ActivityLocalNotificationRuntime', () => {
                 latestFailureSeq: null,
                 readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
                 relevance: { relevant: true, reasons: ['owned_by_me'] },
-                follow: { follows: false, notificationLevel: null },
+                follow: finishedAlertFollow,
                 attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' },
-                notification: { level: 'important', source: 'owner' },
+                notification: { level: 'all_messages', source: 'preference' },
             },
         };
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
@@ -567,6 +888,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             } as any]);
         });
 
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalled());
         const notification = sendExpoLocalNotification.mock.calls[0]?.[0];
         expect(notification?.title).toBe('Session · Home A · Encrypted access pending');
         expect(notification?.body).not.toContain('Private');
@@ -585,9 +907,9 @@ describe('ActivityLocalNotificationRuntime', () => {
                 latestFailureSeq: null,
                 readState: { state: 'tracking', lastViewedSessionSeq: 1, unreadSince: null },
                 relevance: { relevant: true, reasons: ['owned_by_me'] },
-                follow: { follows: false, notificationLevel: null },
+                follow: finishedAlertFollow,
                 attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' },
-                notification: { level: 'important', source: 'owner' },
+                notification: { level: 'all_messages', source: 'preference' },
             },
         };
         const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
@@ -603,6 +925,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             } as any]);
         });
 
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalled());
         const notification = sendExpoLocalNotification.mock.calls[0]?.[0];
         expect(notification?.title).toBe('Session · Home A');
         expect(notification?.body).not.toContain('Private');
@@ -624,6 +947,7 @@ describe('ActivityLocalNotificationRuntime', () => {
             toolArgs: requestKind === 'permission' ? { command: 'cat private.txt' }
                 : { questions: [{ question: 'Private question?', options: [{ label: 'Secret option' }] }] },
         }); });
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalled());
         const notification = sendExpoLocalNotification.mock.calls[0]?.[0];
         expect(notification).toEqual(expect.objectContaining({
             // The device preview override hides the private request details and Session title while
@@ -657,10 +981,10 @@ describe('ActivityLocalNotificationRuntime', () => {
             } as any]);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             title: 'Readable private title · Home A',
             body: 'Turn finished. Open the session to continue.',
-        }));
+        })));
         await act(async () => { screen.tree.unmount(); });
     });
 
@@ -698,7 +1022,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         const { notifyActivityReady } = await import('./activityLocalNotificationBus');
         const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
 
-        for (const activeServerId of ['srv_home_a', 'srv_home_b']) {
+        for (const [index, activeServerId] of ['srv_home_a', 'srv_home_b'].entries()) {
             await act(async () => { await setActiveServerId(activeServerId); });
             await act(async () => {
                 notifyActivityReady({ serverId: 'srv_home_b', sessionId: 'session-1' }, [{
@@ -706,9 +1030,9 @@ describe('ActivityLocalNotificationRuntime', () => {
                     text: 'Home B private body',
                 } as any]);
             });
+            await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(index + 1));
         }
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2);
         for (const [notification] of sendExpoLocalNotification.mock.calls) {
             expect(notification).toEqual(expect.objectContaining({
                 // The recipient Home's status-only policy withholds its private title and body while
@@ -736,7 +1060,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         await act(async () => {
             notifyActivityReady({ serverId: 'srv_home_b', sessionId: 'session-1' }, []);
         });
-        expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2);
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledTimes(2));
         await act(async () => { screen.tree.unmount(); });
     });
 
@@ -758,13 +1082,13 @@ describe('ActivityLocalNotificationRuntime', () => {
             ]);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             title: 'Ready session · Home A',
             body: 'Everything is ready.',
             data: expect.objectContaining({ sessionId: 'session-1' }),
             sound: 'happier_soft.wav',
-        }));
-        expect(sendTauriLocalNotification).not.toHaveBeenCalled();
+        })));
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
 
         await act(async () => {
             tree?.unmount();
@@ -783,13 +1107,13 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_b', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             title: 'Session · Home B',
             data: expect.objectContaining({
                 sessionId: 'session-1',
                 serverUrl: 'https://secondary.example.test',
             }),
-        }));
+        })));
         await act(async () => { screen.tree.unmount(); });
     });
 
@@ -816,9 +1140,9 @@ describe('ActivityLocalNotificationRuntime', () => {
             ]);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             body: 'Turn finished. Open the session to continue.',
-        }));
+        })));
         const notification = sendExpoLocalNotification.mock.calls[0]?.[0];
         expect(notification?.title).toContain('Home A');
         expect(notification?.title).not.toContain('Ready session');
@@ -843,7 +1167,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-        expect(sendTauriLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
 
         await act(async () => {
             tree?.unmount();
@@ -873,9 +1197,9 @@ describe('ActivityLocalNotificationRuntime', () => {
             });
 
             expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-            expect(sendTauriLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+            await expectNotificationDelivery(() => expect(nativeNotificationShow).toHaveBeenCalledWith(expect.objectContaining({
                 title: 'Ready session · Home A',
-            }));
+            })));
 
             await act(async () => {
                 tree?.unmount();
@@ -919,7 +1243,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-        expect(sendTauriLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
 
         await act(async () => {
             tree?.unmount();
@@ -941,7 +1265,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-        expect(sendTauriLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
 
         await act(async () => {
             tree?.unmount();
@@ -974,10 +1298,13 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-        expect(sendTauriLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(nativeNotificationShow).toHaveBeenCalledWith(expect.objectContaining({
             title: 'Ready session · Home A',
             body: 'Command: pwd',
-        }));
+            data: expect.objectContaining({ serverId: 'srv_home_a', sessionId: 'session-1', accountId: 'account-a', requestId: 'req-7' }),
+            actions: [],
+            identifier: expect.any(String),
+        })));
 
         await act(async () => {
             tree?.unmount();
@@ -1007,7 +1334,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-        expect(sendTauriLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
 
         await act(async () => {
             tree?.unmount();
@@ -1043,9 +1370,9 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ sessionId: 'session-1' }),
-        }));
+        })));
 
         await act(async () => {
             tree?.unmount();
@@ -1079,10 +1406,10 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ sessionId: 'session-1' }),
             sound: null,
-        }));
+        })));
 
         await act(async () => {
             tree?.unmount();
@@ -1114,7 +1441,7 @@ describe('ActivityLocalNotificationRuntime', () => {
         });
 
         expect(sendExpoLocalNotification).not.toHaveBeenCalled();
-        expect(sendTauriLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
 
         await act(async () => {
             tree?.unmount();
@@ -1141,10 +1468,10 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ sessionId: 'session-1' }),
             sound: null,
-        }));
+        })));
 
         await act(async () => {
             tree?.unmount();
@@ -1172,11 +1499,11 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ sessionId: 'session-1' }),
             sound: 'happier_soft.wav',
             channelId: 'happier.default.soft.v1',
-        }));
+        })));
 
         await act(async () => {
             tree?.unmount();
@@ -1203,13 +1530,185 @@ describe('ActivityLocalNotificationRuntime', () => {
             notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, []);
         });
 
-        expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
+        await expectNotificationDelivery(() => expect(sendExpoLocalNotification).toHaveBeenCalledWith(expect.objectContaining({
             data: expect.objectContaining({ sessionId: 'session-1' }),
             sound: null,
-        }));
+        })));
 
         await act(async () => {
             tree?.unmount();
         });
+    });
+
+    it('shows one browser notification per event across tabs and opens its Session on its Home when clicked', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        browserRuntime = await installBrowserRuntimeForTests({ url: 'https://happier.example.test/' });
+        const browser = installBrowserNotificationApiStub('granted');
+        vi.stubGlobal('focus', vi.fn());
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const firstTab = await renderScreen(<ActivityLocalNotificationRuntime />);
+        const secondTab = await renderTestScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'ready-1');
+        });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(2));
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'ready-2');
+        });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(4));
+
+        const tags = browser.shown.map(({ options }) => options?.tag);
+        expect(tags[0]).toBeTruthy();
+        expect(tags[1]).toBe(tags[0]);
+        expect(tags[3]).toBe(tags[2]);
+        expect(tags[2]).not.toBe(tags[0]);
+        expect(browser.shown[0].title).toBe('Ready session · Home A');
+        expect(sendExpoLocalNotification).not.toHaveBeenCalled();
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
+
+        await act(async () => {
+            expect(await setActiveServerAndSwitch({ serverId: 'srv_home_b', scope: 'tab', refreshAuth: null })).not.toBe('blocked');
+        });
+        await act(async () => { browser.shown[0].onclick?.(); });
+        await vi.waitFor(() => expect(routerNavigate).toHaveBeenCalledWith(expect.stringContaining('session-1'), expect.anything()));
+        expect(String(routerNavigate.mock.calls[0]?.[0])).toContain('srv_home_a');
+
+        await firstTab.unmount();
+        await secondTab.unmount();
+    });
+
+    it('keeps per-topic device-local Activity occurrences separate for each Account', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const first = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => { notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'shared-ready'); });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(1));
+        await first.unmount();
+        await restoredHome?.dispose();
+        await homes.switchAccount('srv_home_a', 'replacement-account');
+        restoredHome = await restoreServerAccountForTest({ serverUrl: 'https://stack.example.test',
+            serverIdentityId: 'srv_home_a', accountId: 'replacement-account', request: notificationHttp });
+        storage.getState().activateProfileScope({ serverId: 'srv_home_a', accountId: 'replacement-account' });
+        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        saveAccountSettings({ serverId: 'srv_home_a', accountId: 'replacement-account' }, settingsParse({}), 1);
+        const { sync } = await import('@/sync/sync');
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+        const second = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => { notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'shared-ready'); });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(2));
+        expect(browser.shown[0].options?.tag).toBeTruthy();
+        expect(browser.shown[1].options?.tag).not.toBe(browser.shown[0].options?.tag);
+        await second.unmount();
+    });
+
+    it('does not open an old browser notification after the Home changes Account', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        await act(async () => { notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'browser-rebound'); });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(1));
+        await homes.switchAccount('srv_home_a', 'replacement-account');
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        await act(async () => { browser.shown[0].onclick?.(); });
+        await vi.waitFor(() => expect(warning).toHaveBeenCalled());
+        expect(routerNavigate).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('notifies about the open browser Session only while its window does not have focus', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
+        vi.stubGlobal('document', hostDocument);
+        visibleSessionIdsValue = ['session-1'];
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'focused-ready');
+        });
+        await act(async () => {});
+        expect(browser.shown).toHaveLength(0);
+
+        hostDocument.hasFocus = () => false;
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'blurred-ready');
+        });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(1));
+        await screen.unmount();
+    });
+
+    it('applies the in-app notification choice while the browser window has focus', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
+        vi.stubGlobal('document', hostDocument);
+        await setActiveAccountSettings({ attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'off',
+            sounds: { defaultSoundId: PUSH_NOTIFICATION_SOUND_IDS.systemDefault } } });
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'focused-off');
+        });
+        await act(async () => {});
+        expect(browser.shown).toHaveLength(0);
+
+        hostDocument.hasFocus = () => false;
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'background-full');
+        });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(1));
+        expect(browser.shown[0].options?.silent).toBeUndefined();
+        await screen.unmount();
+    });
+
+    it('shows browser notifications without sound for the silent in-app choice while the window has focus', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true });
+        await setActiveAccountSettings({ attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'silent' } });
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'focused-silent');
+        });
+        await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(1));
+        expect(browser.shown[0].options?.silent).toBe(true);
+        await screen.unmount();
+    });
+
+    it('hides desktop notifications with the off in-app choice while the desktop window has focus', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        reactNativeRuntime.isDesktopHost = true;
+        const hostDocument = { visibilityState: 'visible', hasFocus: () => true };
+        vi.stubGlobal('document', hostDocument);
+        await setActiveAccountSettings({ attentionDeliveryPolicyV1: { v: 1, foregroundBehavior: 'off' } });
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityReady } = await import('./activityLocalNotificationBus');
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'focused-off');
+        });
+        await act(async () => {});
+        expect(nativeNotificationShow).not.toHaveBeenCalled();
+
+        hostDocument.hasFocus = () => false;
+        await act(async () => {
+            notifyActivityReady({ serverId: 'srv_home_a', sessionId: 'session-1' }, [], undefined, 'background-full');
+        });
+        await expectNotificationDelivery(() => expect(nativeNotificationShow).toHaveBeenCalledTimes(1));
+        await screen.unmount();
     });
 });

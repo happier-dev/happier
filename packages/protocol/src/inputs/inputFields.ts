@@ -1,9 +1,15 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import { InputTypeReferenceV1Schema, type InputTypeReferenceV1 } from './inputTypes.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { PluginUiIconTokenV1Schema, type PluginUiIconTokenV1 } from '../plugins/contributions/ui/tokens.js';
+import { PluginProjectionBrandAssetV2Schema, PluginProjectionSourceV2Schema,
+  type PluginProjectionBrandAssetV2, type PluginProjectionSourceV2 } from '../daemon/pluginCatalogPresentation.js';
 
 import {
   QualifiedConnectedAccountRefSchema,
@@ -32,6 +38,8 @@ export const InputWidgetSchema = lazyZodSchema(() => z.enum([
   'json',
 ]));
 export type InputWidget = z.infer<typeof InputWidgetSchema>;
+
+const inputFieldRoles = ['cpu', 'memory', 'disk', 'image'] as const;
 
 /**
  * Choices carry strict JSON so plugin schemas can describe primitives and
@@ -83,11 +91,15 @@ const InputHintCoreFieldSchema = lazyZodSchema(() => z.strictObject({
   contextMode: z.optional(z.enum(['follow', 'own'])),
   required: z.optional(z.boolean()),
   requireExplicitSelection: z.optional(z.boolean()),
+  /** A string select may offer suggestions while accepting a new typed value. */
+  allowCustomValue: z.optional(z.boolean()),
   listSeparator: z.optional(z.enum(['comma', 'newline'])),
   maxSelections: z.optional(z.number().check(z.int(), z.positive())),
   defaultValue: z.optional(StrictJsonValueSchema),
-  /** Display hint for an integer: `bytes` is entered in GiB while the stored and submitted value stays bytes. */
-  unit: z.optional(z.literal('bytes')),
+  /** Stored integer unit. Editors display bytes in GiB and milliseconds in hours. */
+  unit: z.optional(z.enum(['bytes', 'milliseconds'])),
+  /** Saved provisioner facts: CPU cores, memory/disk in GiB unless unit is bytes, or a displayable image. */
+  role: z.optional(z.enum(inputFieldRoles)),
   visibleWhen: z.optional(InputPredicateSchema),
   /** Surface-aware editors show this field only when the host declares the named context slot. */
   visibleWhenContextSlot: z.optional(InputPathSchema),
@@ -95,7 +107,39 @@ const InputHintCoreFieldSchema = lazyZodSchema(() => z.strictObject({
   disabledWhen: z.optional(InputPredicateSchema),
 }));
 
+const OptionsDraftDependenciesSchema = z.optional(z.readonly(z.array(InputPathSchema)));
+
+const CreatedInputOptionMappingSchema = lazyZodSchema(() => z.strictObject({
+  valuePath: InputPathSchema,
+  labelPath: InputPathSchema,
+}));
+
+/** This presentation declaration grants no permission to execute the referenced Action. */
+const InputFieldCreateNewSchema = lazyZodSchema(() => z.strictObject({
+  action: asProtocolZod(PluginContributionIdentityV1Schema),
+  /** Create-form input paths seeded from the parent draft. */
+  initialInput: z.optional(z.record(InputPathSchema, z.strictObject({
+    path: InputPathSchema,
+    required: z.optional(z.literal(true)),
+  }))),
+  result: CreatedInputOptionMappingSchema,
+  /** Additional choice fields selected atomically from the same successful result. */
+  alsoSelect: z.optional(z.record(InputPathSchema, CreatedInputOptionMappingSchema)),
+  /** Optional feedback for duplicates in the choices already presented. */
+  duplicateName: z.optional(z.strictObject({
+    path: InputPathSchema,
+    message: PluginLocalizedStringV2Schema,
+    source: z.optional(z.strictObject({
+      kind: PluginProjectionSourceV2Schema.shape.kind,
+      inputPath: InputPathSchema,
+    })),
+  })),
+}));
+type InputFieldCreateNew = z.infer<typeof InputFieldCreateNewSchema>;
+
 const InputHintCanonicalSourceShape = {
+  createNew: z.optional(InputFieldCreateNewSchema),
+  optionsDraftDependencies: OptionsDraftDependenciesSchema,
   optionsSourceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   connectedAccountOptions: z.optional(z.literal(true)),
   /**
@@ -107,6 +151,8 @@ const InputHintCanonicalSourceShape = {
 };
 
 const InputHintPluginActionSourceShape = {
+  createNew: z.optional(InputFieldCreateNewSchema),
+  optionsDraftDependencies: OptionsDraftDependenciesSchema,
   connectedAccountOptions: z.optional(z.literal(true)),
 };
 
@@ -119,6 +165,11 @@ export type InputHintOptionDescriptor<TText, TValue = InputOptionValue> = Readon
   labelKey?: string;
   description?: TText;
   disabled?: boolean;
+  icon?: PluginUiIconTokenV1;
+  brand?: PluginProjectionBrandAssetV2;
+  source?: PluginProjectionSourceV2;
+  /** Version of the declaring plugin, never an installed native package. */
+  version?: string;
 }>;
 
 export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonly<{
@@ -128,21 +179,30 @@ export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonl
   prompt?: TText;
   description?: TText;
   placeholder?: TText;
+  /** Display label for an omitted value. */
+  unsetLabel?: TText;
   widget: InputWidget;
   inputType?: InputTypeReferenceV1;
   /** Own values never follow surface/group context; omitted means follow-able. */
   contextMode?: 'follow' | 'own';
   required?: boolean;
   requireExplicitSelection?: boolean;
+  /** Select suggestions do not constrain string values; the input type's schema and choices still apply. */
+  allowCustomValue?: boolean;
   listSeparator?: 'comma' | 'newline';
   maxSelections?: number;
   /** Initial form value only; explicit draft values and later edits take precedence. */
   defaultValue?: JsonValue;
-  /** An integer declared as `bytes` is entered in GiB; the stored and submitted value stays bytes. */
-  unit?: 'bytes';
-  /** Choices restrict the type's admitted values; they cannot widen its schema. */
+  /** Stored integer unit. Editors display bytes in GiB and milliseconds in hours. */
+  unit?: 'bytes' | 'milliseconds';
+  /** Saved provisioner facts: CPU cores, memory/disk in GiB unless unit is bytes, or a displayable image. */
+  role?: typeof inputFieldRoles[number];
+  /** Choices restrict admitted values unless allowCustomValue is true; they never widen a type schema. */
   options?: readonly InputHintOptionDescriptor<TText, TValue>[];
   optionsSourceId?: string;
+  createNew?: InputFieldCreateNew;
+  /** Partial draft operands needed by this contributed field’s options Resource. */
+  optionsDraftDependencies?: readonly InputPath[];
   connectedAccountOptions?: true;
   visibleWhen?: InputPredicate;
   visibleWhenContextSlot?: InputPath;
@@ -190,6 +250,19 @@ function validateInputHintField(
     || value.inputType !== undefined;
   const hasConnectedAccountOptions = value.connectedAccountOptions === true;
   const hasResolvedEmptyConnectedAccountOptions = value.resolvedEmptyConnectedAccountOptions === true;
+
+  if (value.optionsDraftDependencies !== undefined
+      && (!value.inputType || typeof value.inputType !== 'object' || !('pluginId' in value.inputType))) {
+    context.addIssue({ code: 'custom', path: ['optionsDraftDependencies'], message: 'Draft dependencies require a contributed input type.' });
+  }
+
+  if (value.createNew !== undefined && (widget !== 'select' || value.allowCustomValue === true)) {
+    context.addIssue({ code: 'custom', path: ['createNew'], message: 'Creation requires a select field with discrete choices.' });
+  }
+
+  if (value.allowCustomValue !== undefined && widget !== 'select') {
+    context.addIssue({ code: 'custom', path: ['allowCustomValue'], message: 'allowCustomValue is only valid for select fields.' });
+  }
 
   const hasAllowedConnectedAccountOptions = validationOptions.allowConnectedAccountOptions && hasConnectedAccountOptions;
   if ((widget === 'select' || widget === 'multiselect') && !hasOptions && !hasOptionsSource && !hasAllowedConnectedAccountOptions && !hasResolvedEmptyConnectedAccountOptions) {
@@ -305,28 +378,41 @@ function readInputHintCrossField(value: unknown): InputHintCrossField | null {
   };
 }
 
+type InputHintCrossFieldValidationOptions = Readonly<{
+  allowJsonParentDescendants: boolean;
+}>;
+
+const StrictInputHintCrossFieldValidationOptions: InputHintCrossFieldValidationOptions = {
+  allowJsonParentDescendants: false,
+};
+
+const ReviewInputHintCrossFieldValidationOptions: InputHintCrossFieldValidationOptions = {
+  allowJsonParentDescendants: true,
+};
+
 function validateInputHintsCrossField(
   rawFields: readonly unknown[],
   context: z.core.$RefinementCtx,
+  validationOptions: InputHintCrossFieldValidationOptions = StrictInputHintCrossFieldValidationOptions,
 ): void {
   const fields = rawFields.flatMap((rawField, index) => {
     const field = readInputHintCrossField(rawField);
     return field ? [{ field, index }] : [];
   });
-  const seenPaths = new Map<string, number>();
+  const seenPaths = new Map<string, Readonly<{ index: number; widget: unknown }>>();
   const secretPaths = new Set<string>();
   const connectedAccountOptionFieldIndexes: number[] = [];
 
   fields.forEach(({ field, index }) => {
-    const priorIndex = seenPaths.get(field.path);
-    if (priorIndex !== undefined) {
+    const prior = seenPaths.get(field.path);
+    if (prior !== undefined) {
       context.addIssue({
         code: "custom",
         path: ['fields', index, 'path'],
-        message: `Action input field path duplicates fields.${priorIndex}.path.`,
+        message: `Action input field path duplicates fields.${prior.index}.path.`,
       });
     } else {
-      seenPaths.set(field.path, index);
+      seenPaths.set(field.path, { index, widget: field.widget });
     }
     if (field.widget === 'secret') secretPaths.add(field.path);
     if (field.connectedAccountOptions) connectedAccountOptionFieldIndexes.push(index);
@@ -341,16 +427,22 @@ function validateInputHintsCrossField(
   }
 
   fields.forEach(({ field, index }) => {
-    for (const [otherPath, otherIndex] of seenPaths) {
-      if (otherIndex === index) continue;
-      if (isSameOrDescendantPath(field.path, otherPath)) {
-        context.addIssue({
-          code: "custom",
-          path: ['fields', index, 'path'],
-          message: `Action input field paths cannot be ancestors or descendants of fields.${otherIndex}.path.`,
-        });
-        break;
+    for (const [otherPath, other] of seenPaths) {
+      if (other.index === index) continue;
+      if (!isSameOrDescendantPath(field.path, otherPath)) continue;
+      if (
+        validationOptions.allowJsonParentDescendants
+        && field.path !== otherPath
+        && other.widget === 'json'
+      ) {
+        continue;
       }
+      context.addIssue({
+        code: "custom",
+        path: ['fields', index, 'path'],
+        message: `Action input field paths cannot be ancestors or descendants of fields.${other.index}.path.`,
+      });
+      break;
     }
 
     const predicatePaths = [
@@ -377,6 +469,7 @@ function createInputHintsSchemasForSharedField<
   optionValueSchema: TOptionValue,
   sourceShape: TSourceShape,
   validationOptions: InputHintFieldValidationOptions,
+  crossFieldValidationOptions: InputHintCrossFieldValidationOptions = StrictInputHintCrossFieldValidationOptions,
 ) {
   const optionSchema = z.strictObject({
     value: optionValueSchema,
@@ -384,6 +477,10 @@ function createInputHintsSchemasForSharedField<
     labelKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
     description: z.optional(textSchema),
     disabled: z.optional(z.boolean()),
+    icon: z.optional(PluginUiIconTokenV1Schema),
+    brand: z.optional(PluginProjectionBrandAssetV2Schema),
+    source: z.optional(PluginProjectionSourceV2Schema),
+    version: z.optional(z.string().check(z.trim(), z.minLength(1))),
   });
   const fieldSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(InputHintCoreFieldSchema, {
     ...sourceShape,
@@ -391,6 +488,7 @@ function createInputHintsSchemasForSharedField<
     prompt: z.optional(textSchema),
     description: z.optional(textSchema),
     placeholder: z.optional(textSchema),
+    unsetLabel: z.optional(textSchema),
     options: z.optional(z.readonly(z.array(optionSchema))),
   })).check(z.superRefine((value, context) => {
     validateInputHintField(value, context, validationOptions);
@@ -401,7 +499,7 @@ function createInputHintsSchemasForSharedField<
     submitLabel: z.optional(textSchema),
     fields: z._default(z.readonly(z.array(fieldSchema)), []),
   }).check(z.superRefine((value, context) => {
-    validateInputHintsCrossField(value.fields, context);
+    validateInputHintsCrossField(value.fields, context, crossFieldValidationOptions);
   }));
   return Object.freeze({ optionSchema, fieldSchema, hintsSchema });
 }
@@ -457,17 +555,41 @@ export function createInputHintsSchemasWithStaticOptionsOnly<
   );
 }
 
+const CanonicalInputHintsTextSchema = z.string().check(z.trim(), z.minLength(1));
+
 const CanonicalInputHintsSchemas = createInputHintsSchemas(
-  z.string().check(z.trim(), z.minLength(1)),
+  CanonicalInputHintsTextSchema,
   InputOptionValueSchema,
 );
 
 export const InputOptionSchema = CanonicalInputHintsSchemas.optionSchema;
 export type InputOption = z.infer<typeof InputOptionSchema>;
+
+/** A navigation affordance supplied by the owner of an empty options Resource. */
+export const InputOptionsEmptyActionSchema = lazyZodSchema(() => z.strictObject({
+  label: PluginLocalizedStringV2Schema,
+  destination: asProtocolZod(PluginContributionIdentityV1Schema),
+}));
+export type InputOptionsEmptyAction = z.infer<typeof InputOptionsEmptyActionSchema>;
+
 export const InputFieldHintSchema = CanonicalInputHintsSchemas.fieldSchema;
 export type InputFieldHint = z.infer<typeof InputFieldHintSchema>;
 export const InputHintsSchema = CanonicalInputHintsSchemas.hintsSchema;
 export type InputHints = z.infer<typeof InputHintsSchema>;
+
+/**
+ * Review-only approval presentation hints may declare strict descendant labels
+ * beneath a declared `json` parent while preserving duplicate-path, non-JSON
+ * overlap, widget-property, and secret-predicate validation. Executable hints
+ * remain on `InputHintsSchema`.
+ */
+export const ApprovalReviewInputHintsSchema = createInputHintsSchemasForSharedField(
+  CanonicalInputHintsTextSchema,
+  InputOptionValueSchema,
+  InputHintCanonicalSourceShape,
+  CanonicalInputHintFieldValidationOptions,
+  ReviewInputHintCrossFieldValidationOptions,
+).hintsSchema;
 
 export function normalizeInputHintsText<TText>(
   hints: InputHintsDescriptor<TText>,
@@ -483,15 +605,18 @@ export function normalizeInputHintsText<TText>(
       ...(field.prompt === undefined ? {} : { prompt: resolveText(field.prompt) }),
       ...(field.description === undefined ? {} : { description: resolveText(field.description) }),
       ...(field.placeholder === undefined ? {} : { placeholder: resolveText(field.placeholder) }),
+      ...(field.unsetLabel === undefined ? {} : { unsetLabel: resolveText(field.unsetLabel) }),
       widget: field.widget,
       ...(field.inputType === undefined ? {} : { inputType: field.inputType }),
       ...(field.contextMode === undefined ? {} : { contextMode: field.contextMode }),
       ...(field.required === undefined ? {} : { required: field.required }),
       ...(field.requireExplicitSelection === undefined ? {} : { requireExplicitSelection: field.requireExplicitSelection }),
+      ...(field.allowCustomValue === undefined ? {} : { allowCustomValue: field.allowCustomValue }),
       ...(field.listSeparator === undefined ? {} : { listSeparator: field.listSeparator }),
       ...(field.maxSelections === undefined ? {} : { maxSelections: field.maxSelections }),
       ...(field.defaultValue === undefined ? {} : { defaultValue: field.defaultValue }),
       ...(field.unit === undefined ? {} : { unit: field.unit }),
+      ...(field.role === undefined ? {} : { role: field.role }),
       ...(field.options === undefined ? {} : {
         options: field.options.map((option) => ({
           value: option.value,
@@ -499,11 +624,17 @@ export function normalizeInputHintsText<TText>(
           ...(option.labelKey === undefined ? {} : { labelKey: option.labelKey }),
           ...(option.description === undefined ? {} : { description: resolveText(option.description) }),
           ...(option.disabled === undefined ? {} : { disabled: option.disabled }),
+          ...(option.icon === undefined ? {} : { icon: option.icon }),
+          ...(option.brand === undefined ? {} : { brand: option.brand }),
+          ...(option.source === undefined ? {} : { source: option.source }),
+          ...(option.version === undefined ? {} : { version: option.version }),
         })),
       }),
+      ...(field.createNew === undefined ? {} : { createNew: field.createNew }),
       ...(field.optionsSourceId === undefined
         ? {}
         : { optionsSourceId: field.optionsSourceId }),
+      ...(field.optionsDraftDependencies === undefined ? {} : { optionsDraftDependencies: field.optionsDraftDependencies }),
       ...(field.connectedAccountOptions === undefined ? {} : { connectedAccountOptions: field.connectedAccountOptions }),
       ...(field.visibleWhen === undefined ? {} : { visibleWhen: field.visibleWhen }),
       ...(field.visibleWhenContextSlot === undefined ? {} : { visibleWhenContextSlot: field.visibleWhenContextSlot }),

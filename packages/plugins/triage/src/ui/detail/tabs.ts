@@ -34,12 +34,12 @@ export type TriageDetailTabFromV1 = 'entry' | 'fixPullRequest' | 'none';
  * does not carry that fact: a tab never shows an invented count.
  */
 export type TriageDetailTabV1 =
-  | Readonly<{ kind: 'shared'; id: TriageDetailSharedTabIdV1; frameId: TriageDetailSharedTabIdV1; from: TriageDetailTabFromV1; summary?: TriageRowFactValueV1 }>
-  | Readonly<{ kind: 'source'; id: string; frameId: `source:${string}`; title: string; titleKey?: string; from: 'entry'; summary?: TriageRowFactValueV1 }>;
+  | Readonly<{ kind: 'shared'; id: TriageDetailSharedTabIdV1; frameId: TriageDetailSharedTabIdV1; from: TriageDetailTabFromV1; summary?: TriageRowFactValueV1; scrollOwner?: TriageSourceDetailTabV1['scrollOwner'] }>
+  | Readonly<{ kind: 'source'; id: string; frameId: `source:${string}`; title: string; titleKey?: string; from: 'entry'; reserveCount?: boolean; summary?: TriageRowFactValueV1; scrollOwner?: TriageSourceDetailTabV1['scrollOwner'] }>;
 
 export type TriageDetailCompositionV1 =
   | Readonly<{ kind: 'whole' }>
-  | Readonly<{ kind: 'tabs'; tabs: readonly TriageDetailTabV1[] }>;
+  | Readonly<{ kind: 'tabs'; tabs: readonly TriageDetailTabV1[]; sessionTab?: true }>;
 
 /**
  * The linked fix PR as the plan needs it: the tabs its own source declares
@@ -63,14 +63,23 @@ function declaredShared(
   return tabs?.find((tab) => tab.kind === 'shared' && tab.id === id);
 }
 
-/** The named fact's value from the facts of the entry that renders the tab, as `{ summary }` to spread. */
-function summaryOf(
+/** The source's scroll declaration and named summary fact, from the entry that renders this tab. */
+function presentationOf(
   tab: TriageSourceDetailTabV1,
   facts: readonly TriageRowFactV1[] | undefined,
-): Readonly<{ summary?: TriageRowFactValueV1 }> {
-  if (tab.summaryFact === undefined) return {};
-  const fact = facts?.find((candidate) => candidate.id === tab.summaryFact);
-  return fact === undefined ? {} : { summary: fact.value };
+): Readonly<{ summary?: TriageRowFactValueV1; scrollOwner?: TriageSourceDetailTabV1['scrollOwner'] }> {
+  const fact = tab.summaryFact === undefined ? undefined : facts?.find((candidate) => candidate.id === tab.summaryFact);
+  return {
+    ...(fact === undefined ? {} : { summary: fact.value }),
+    ...(tab.scrollOwner === undefined ? {} : { scrollOwner: tab.scrollOwner }),
+  };
+}
+
+/** Whether a kind's detail is the tabbed frame (its source renders panels) rather than its source's whole body. */
+export function triageDetailKindHasTabsV1(
+  entryTabs: readonly TriageSourceDetailTabV1[] | undefined,
+): entryTabs is readonly TriageSourceDetailTabV1[] {
+  return entryTabs !== undefined && entryTabs.length > 0;
 }
 
 export function planTriageDetailTabsV1(input: Readonly<{
@@ -80,9 +89,14 @@ export function planTriageDetailTabsV1(input: Readonly<{
   entryFacts?: readonly TriageRowFactV1[];
   fixPullRequest: TriageDetailFixPullRequestTabsV1 | null;
 }>): TriageDetailCompositionV1 {
-  if (input.entryTabs === undefined || input.entryTabs.length === 0) return WHOLE;
+  if (!triageDetailKindHasTabsV1(input.entryTabs)) return WHOLE;
   const changesFromFixPullRequest = input.workflowSubject === 'issue'
     || input.workflowSubject === 'errorIssue';
+
+  // Error groups with source evidence counts (Sentry and PostHog) keep the Session
+  // destination and those count slots from the first frame.
+  const sessionTab = input.workflowSubject === 'errorIssue'
+    && input.entryTabs.some(tab => tab.kind === 'source' && tab.summaryFact !== undefined);
 
   const tabs: TriageDetailTabV1[] = [];
   for (const id of TRIAGE_DETAIL_SHARED_TABS_V1) {
@@ -90,14 +104,18 @@ export function planTriageDetailTabsV1(input: Readonly<{
       const declared = declaredShared(input.fixPullRequest?.detailTabs, id);
       if (declared !== undefined) {
         tabs.push(Object.freeze({
-          kind: 'shared', id, frameId: id, from: 'fixPullRequest', ...summaryOf(declared, input.fixPullRequest?.facts),
+          kind: 'shared', id, frameId: id, from: 'fixPullRequest', ...presentationOf(declared, input.fixPullRequest?.facts),
         }));
       }
       continue;
     }
     const declared = declaredShared(input.entryTabs, id);
     if (declared !== undefined) {
-      tabs.push(Object.freeze({ kind: 'shared', id, frameId: id, from: 'entry', ...summaryOf(declared, input.entryFacts) }));
+      const presentation = presentationOf(declared, input.entryFacts);
+      // A pull request's own checks outcome is its header's Checks cell (ideas-1118 B): the tab names its place only.
+      const { summary: _inHeader, ...withoutSummary } = presentation;
+      tabs.push(Object.freeze({ kind: 'shared', id, frameId: id, from: 'entry',
+        ...(id === 'checks' && input.workflowSubject === 'pullRequest' ? withoutSummary : presentation) }));
     } else if (id === 'overview') {
       tabs.push(Object.freeze({ kind: 'shared', id, frameId: id, from: 'none' }));
     }
@@ -112,11 +130,14 @@ export function planTriageDetailTabsV1(input: Readonly<{
         title: tab.title,
         ...(tab.titleKey ? { titleKey: tab.titleKey } : {}),
         from: 'entry',
-        ...summaryOf(tab, input.entryFacts),
+        ...presentationOf(tab, input.entryFacts),
+        ...(sessionTab && tab.summaryFact !== undefined ? { reserveCount: true } : {}),
       }));
     }
   }
-  return Object.freeze({ kind: 'tabs', tabs: Object.freeze(tabs) });
+  return Object.freeze({ kind: 'tabs', tabs: Object.freeze(tabs),
+    ...(sessionTab ? { sessionTab: true as const } : {}),
+  });
 }
 
 /**

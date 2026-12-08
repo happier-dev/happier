@@ -1,3 +1,4 @@
+import { assertStackTestLifecycleScope } from '../utils/stack/test_lifecycle_scope.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
 import { ensureDir, readTextOrEmpty } from '../utils/fs/ops.mjs';
@@ -19,10 +20,8 @@ import {
   readStackRuntimeStateFile,
 } from '../utils/stack/runtime_state.mjs';
 import { readStackRuntimeStateWithDaemonSync } from '../utils/stack/runtime_daemon_state.mjs';
-import { checkDaemonState } from '../daemon.mjs';
-import { loadDevTargetsConfig, parseDevTargetsConfig } from '../utils/dev_targets/config.mjs';
+import { loadDevTargetsConfig, parseDevTargetsConfig, writeDevTargetsConfigFile } from '../utils/dev_targets/config.mjs';
 import { resolveRemoteStackStatePaths } from '../utils/dev_targets/remote_commands.mjs';
-import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { hasRetainedServerData } from '../utils/dev_targets/retained_server_data.mjs';
 import { getServerLightDataDirFromEnvOrDefault } from '../utils/stack/dirs.mjs';
 import { assertCanonicalManagedStackName } from '../utils/stack/names.mjs';
@@ -30,12 +29,14 @@ import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
 import { createListenerOwnershipObservationScope } from '../utils/server/listener_ownership.mjs';
 import { resolveSharedDatabaseSourceProvider } from '../utils/server/effective_db_provider.mjs';
 import { projectBorrowedExpoWebappEnv } from '../runtime/shared/borrowed_expo.mjs';
+import { projectRetainedRelayEnvironment } from '../utils/server/infra/iroh/configuration.mjs';
 
 const readExistingEnv = readTextOrEmpty;
 
 const FOREIGN_STACK_CALLER_KEYS = [
   'HAPPIER_STACK_RUNTIME_MODE',
   'HAPPIER_STACK_PREPARED_SOURCE_RELOAD',
+  'HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK',
   'HAPPIER_STACK_EXPO_DEV_PORT',
   'HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY',
   'HAPPIER_STACK_EXPO_DEV_PORT_BASE',
@@ -87,6 +88,7 @@ export async function withStackEnv({
   fn,
   extraEnv = {},
   reconcileDaemonRuntimeState = true,
+  includeRuntimeRelay = false,
   beforeRuntimeReconcile = null,
 }) {
   const { envPath, baseDir } = resolveStackEnvPath(stackName);
@@ -137,6 +139,7 @@ export async function withStackEnv({
   if (process.env.HAPPIER_STACK_REPO_DIR?.trim()
       && getRepoDir(null, process.env) !== getRepoDir(null, env)) {
     delete env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD;
+    delete env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK;
   }
   env = applyStackActiveServerScopeEnv({
     env,
@@ -148,6 +151,8 @@ export async function withStackEnv({
     stackName,
     cliIdentity: (env.HAPPIER_STACK_CLI_IDENTITY ?? '').toString().trim() || 'default',
   });
+
+  if (reconcileDaemonRuntimeState) assertStackTestLifecycleScope(env, { baseDir, runtimeStatePath });
 
   if (typeof beforeRuntimeReconcile === 'function') {
     await beforeRuntimeReconcile({ env, envPath, stackEnv, runtimeStatePath, initialRuntimeState });
@@ -178,7 +183,7 @@ export async function withStackEnv({
         internalServerUrl: runtimeEndpoint.internalServerUrl ?? '',
         env,
       }, {
-        checkDaemonStateImpl: checkDaemonState,
+        checkDaemonStateImpl: async (...args) => (await import('../daemon.mjs')).checkDaemonState(...args),
       })
     : refreshedRuntimeState;
 
@@ -218,6 +223,7 @@ export async function withStackEnv({
     });
   }
 
+  if (includeRuntimeRelay) env = projectRetainedRelayEnvironment(env, runtimeState?.irohRelay);
   return await fn({ env, envPath, stackEnv, runtimeStatePath, runtimeState });
 }
 
@@ -277,7 +283,7 @@ export async function configureSharedDatabasePreset({ stackName, sourceStackName
     commandExecution: own.config.commandExecution ?? sourcePlacement.config.commandExecution,
   });
   if (!own.daemonExplicitlySet) delete placementConfig.runtimePlacement.daemon;
-  await writeJsonAtomic(own.path, placementConfig);
+  await writeDevTargetsConfigFile(own.path, placementConfig);
   await ensureEnvFileUpdated({ envPath: consumerPath.envPath, updates: Object.entries({
     HAPPIER_STACK_SHARED_DB_SOURCE_STACK: sourceStackName,
     HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: sourceEnvPath,

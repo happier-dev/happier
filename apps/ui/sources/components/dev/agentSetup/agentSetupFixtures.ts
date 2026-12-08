@@ -58,7 +58,7 @@ export const FIXTURE_AGENTS: Readonly<Record<'claude' | 'codex' | 'opencode' | '
     antigravity: agent({
         agentId: 'antigravity', title: 'Antigravity',
         install: { available: true, mode: 'vendor_recipe', sizeBytes: 680 * MB, guideUrl: 'https://antigravity.google/docs', requiresVendorConsent: true },
-        dependencies: [{ key: 'dep.antigravity.agy-acp-server', title: 'the Antigravity ACP server', installed: false, version: null }],
+        dependencies: [{ key: 'dep.antigravity.agy-acp-server', title: 'Antigravity ACP server', installed: false, version: null }],
     }),
     cursor: agent({
         agentId: 'cursor', title: 'Cursor Agent',
@@ -87,7 +87,7 @@ export function installingAntigravity(): MachineAgent {
             outcome: null,
             steps: [
                 { stepId: 'cli', label: 'Install the Antigravity CLI (Google’s installer)', state: 'done', bytesDone: null, bytesTotal: null },
-                { stepId: 'dep.antigravity.agy-acp-server', label: 'Download the Antigravity ACP server', state: 'running', bytesDone: 259 * MB, bytesTotal: 680 * MB },
+                { stepId: 'dep.antigravity.agy-acp-server', label: 'Antigravity ACP server', state: 'running', bytesDone: 259 * MB, bytesTotal: 680 * MB },
                 { stepId: 'check', label: 'Check that it runs', state: 'pending', bytesDone: null, bytesTotal: null },
             ],
         },
@@ -121,7 +121,7 @@ export function readyAntigravity(): MachineAgent {
     return {
         ...FIXTURE_AGENTS.antigravity,
         state: 'ready', installed: true, version: '1.1.1',
-        dependencies: [{ key: 'dep.antigravity.agy-acp-server', title: 'the Antigravity ACP server', installed: true, version: '1.1.1' }],
+        dependencies: [{ key: 'dep.antigravity.agy-acp-server', title: 'Antigravity ACP server', installed: true, version: '1.1.1' }],
         signIn: { status: 'signedIn', via: { kind: 'native', accountLabel: 'leeroy@gmail.com' }, nativeLogin: 'terminal', connectedServices: [] },
     };
 }

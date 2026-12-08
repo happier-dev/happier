@@ -1,9 +1,11 @@
 import type {
   ConnectedServiceQuotaMeterV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/connect/connected-service-schemas';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
+import { hasConnectedServiceQuotaCreditHeadroom, isConnectedServiceQuotaCreditMeter } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 
 import { isConnectedServiceQuotaMeterVisible } from './connectedServiceQuotaMeterVisibility';
+import { presentConnectedServiceQuotaReportedAmount, type ConnectedServiceQuotaReportedAmount } from './accountUsage/presentProviderConnectionUsage';
 
 import { deriveQuotaMeterValues } from './deriveQuotaUtilizationPct';
 import { selectComparableConnectedServiceQuotaMeters } from './connectedServiceQuotaGauge';
@@ -26,6 +28,7 @@ export type ConnectedServiceQuotaSummaryMeter = Readonly<{
   utilizationPct: number | null;
   status: ConnectedServiceQuotaMeterV1['status'];
   resetsAt: number | null;
+  reportedAmount?: ConnectedServiceQuotaReportedAmount;
 }>;
 
 /** Both released V2/V3 and exact V4 quota snapshots carry this display fact. */
@@ -101,6 +104,28 @@ export function computeConnectedServiceQuotaSummaryBadges(params: Readonly<{
   }));
 }
 
+/** The verdict a summary can prove without pool policy. An exhausted request-rate limit blocks work even with credits. */
+export function readConnectedServiceQuotaExhaustion(meters: readonly ConnectedServiceQuotaMeterV1[]): boolean | undefined {
+  let allExhausted = meters.length > 0;
+  let hasHeadroom = false;
+  for (const meter of meters) {
+    if (meter.status !== 'ok' || meter.confidence === 'estimated' || meter.confidence === 'stale' || meter.confidence === 'unknown') {
+      allExhausted = false;
+      continue;
+    }
+    const credit = isConnectedServiceQuotaCreditMeter(meter);
+    const remainingPct = deriveQuotaMeterValues(meter).remainingPct;
+    const creditHeadroom = credit && hasConnectedServiceQuotaCreditHeadroom(meter);
+    const exhausted = !creditHeadroom && (meter.isExhausted === true || remainingPct === 0 || (credit && meter.remaining === 0));
+    if (exhausted && meter.details?.limitCategory === 'rate_limit') return true;
+    allExhausted &&= exhausted;
+    hasHeadroom ||= creditHeadroom || (!credit && !exhausted
+      && (meter.isExhausted === false || (remainingPct !== null && remainingPct > 0)));
+  }
+  if (allExhausted) return true;
+  return hasHeadroom ? false : undefined;
+}
+
 /** Usage details retain useful and pinned windows; strategy orders the comparable meters. */
 export function buildSummaryMeters(
   meters: ReadonlyArray<ConnectedServiceQuotaMeterV1>,
@@ -119,13 +144,17 @@ export function buildSummaryMeters(
     meters,
     meterIds: meterIds.filter((meterId) => !selectedIds.has(meterId)),
   });
-  return [...selected, ...remaining].flatMap((selected) => selected.meter
-    && isConnectedServiceQuotaMeterVisible(selected.meter, nowMs, pinnedMeterIds) ? [{
+  return [...selected, ...remaining].flatMap((selected) => {
+    if (!selected.meter || !isConnectedServiceQuotaMeterVisible(selected.meter, nowMs, pinnedMeterIds)) return [];
+    const reportedAmount = presentConnectedServiceQuotaReportedAmount(selected.meter);
+    return [{
     meterId: selected.meterId,
     label: selected.label,
     utilizationPct: selected.utilizationPct,
     remainingPct: selected.remainingPct,
     status: selected.meter.status,
     resetsAt: selected.meter.resetAtMs ?? selected.meter.resetsAt ?? null,
-  } satisfies ConnectedServiceQuotaSummaryMeter] : []);
+    ...(reportedAmount ? { reportedAmount } : {}),
+  } satisfies ConnectedServiceQuotaSummaryMeter];
+  });
 }

@@ -1,31 +1,37 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 
 import {
   QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema,
   QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
 } from '../../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountGroupIncarnationV4Schema } from '../../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposes.js';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '../../providers/fingerprints.js';
 import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../providers/ids.js';
 
 /** One owning ServiceAccountToken row pins a qualified credential lifetime. */
 export const TeamCredentialSourceCredentialIncarnationV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 
+export const TeamCredentialConnectedAccountSourceBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('connected_account'),
+  target: QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema,
+  credentialIncarnation: TeamCredentialSourceCredentialIncarnationV1Schema,
+  providerPurpose: z.optional(QualifiedConnectedAccountPurposeV1Schema),
+}));
+
+export const TeamCredentialConnectedPoolSourceBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  kind: z.literal('connected_pool'),
+  target: QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
+  poolIncarnation: QualifiedConnectedAccountGroupIncarnationV4Schema,
+}));
+
 /** Canonical closed source identity shared by resource and broker schemas. */
 export const TeamCredentialSourceBindingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal('connected_account'),
-    target: QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema,
-    credentialIncarnation: TeamCredentialSourceCredentialIncarnationV1Schema,
-  }),
-  z.strictObject({
-    v: z.literal(1),
-    kind: z.literal('connected_pool'),
-    target: QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
-    poolIncarnation: QualifiedConnectedAccountGroupIncarnationV4Schema,
-  }),
+  TeamCredentialConnectedAccountSourceBindingV1Schema,
+  TeamCredentialConnectedPoolSourceBindingV1Schema,
   z.strictObject({
     v: z.literal(1),
     kind: z.literal('provider_connection'),

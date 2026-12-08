@@ -6,9 +6,13 @@ import { resolveIdentityRuntimeById } from "@/app/auth/providers/identityProvide
 import { observeLoginEligibilityStage, recordLoginEligibilityCache } from "@/app/monitoring/metrics/authMetrics";
 import { inTx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
+import { advanceSignInPolicyGeneration, readEnvSignInPolicyGeneration, readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import type { VerifiedAuthToken } from "@/app/auth/auth";
 
-const DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS = 1_000;
+// 15s keeps steady-state interactive requests warm across typical think intervals
+// without re-reading HomeSettings every second; Home sign-in policy changes and
+// OIDC offboarding still invalidate immediately, and Account status/epoch stay uncached.
+const DEFAULT_LOGIN_ELIGIBILITY_CACHE_TTL_MS = 15_000;
 const DEFAULT_LOGIN_ELIGIBILITY_CACHE_MAX_ENTRIES = 20_000;
 
 let loginEligibilityPositiveCache: LRUTtlMap<string, true> | null = null;
@@ -52,15 +56,41 @@ function getLoginEligibilityPositiveCache(env: NodeJS.ProcessEnv): LRUTtlMap<str
     return loginEligibilityPositiveCache;
 }
 
+/** Drops one Account's cached positive result (an offboarding verdict elsewhere revoked it). */
+export function dropLoginEligibilityPositiveCacheEntry(accountId: string): void {
+    loginEligibilityPositiveCache?.delete(accountId);
+}
+
+/**
+ * A Home sign-in policy change re-decides eligibility at once: cached positive results were
+ * decided under the previous policy, and a decision still in flight cannot cache its result.
+ */
+export function invalidateLoginEligibilityPositiveCache(): void {
+    advanceSignInPolicyGeneration();
+    loginEligibilityPositiveCache?.clear();
+    loginEligibilityInflight = new Map();
+}
+
 export async function enforceLoginEligibility(params: {
     accountId: string;
-    env: NodeJS.ProcessEnv;
+    /**
+     * Reads the live sign-in policy from the request or standalone Home eligibility overlay.
+     * Called only when the
+     * positive cache misses, so a hot result costs no Home read; a Home change applies at the next miss.
+     */
+    readEnv: () => Promise<NodeJS.ProcessEnv>;
     now?: Date;
     /** The canonical verifier result from this admission only; never a cached caller projection. */
     verifiedCredential?: VerifiedAuthToken;
 }): Promise<LoginEligibilityResult> {
     const startedAt = Date.now();
     const accountId = params.accountId.toString().trim();
+    // Captured before the policy is read: a result decided under an older policy is never cached.
+    // An env a Home configuration reader built earlier carries the generation it was read under.
+    let generation = readSignInPolicyGeneration();
+    const cachePositive = (cache: LRUTtlMap<string, true> | null): void => {
+        if (generation === readSignInPolicyGeneration()) cache?.set(accountId, true);
+    };
     if (!accountId || (params.verifiedCredential && params.verifiedCredential.userId !== accountId)) {
         observeLoginEligibilityStage({
             stage: "total",
@@ -80,7 +110,7 @@ export async function enforceLoginEligibility(params: {
             account = await inTx(tx => tx.account.findUnique({
                 where: { id: accountId },
                 select: { id: true, status: true },
-            }), { readOnly: true });
+            }), { readOnly: true, singleStatementRead: true });
             observeLoginEligibilityStage({
                 stage: "account_lookup",
                 result: "ok",
@@ -123,7 +153,8 @@ export async function enforceLoginEligibility(params: {
         }
     }
 
-    const positiveCache = getLoginEligibilityPositiveCache(params.env);
+    // The cache TTL and size are deployment keys, never live Home settings.
+    const positiveCache = getLoginEligibilityPositiveCache(process.env);
     if (positiveCache?.get(accountId) === true) {
         recordLoginEligibilityCache({ cache: "positive_result", result: "hit" });
         observeLoginEligibilityStage({
@@ -143,9 +174,26 @@ export async function enforceLoginEligibility(params: {
     recordLoginEligibilityCache({ cache: "inflight", result: "miss" });
 
     const eligibilityPromise = (async (): Promise<LoginEligibilityResult> => {
-        const policy = resolveAuthPolicyFromEnv(params.env);
+        let env: NodeJS.ProcessEnv;
+        try {
+            env = await params.readEnv();
+        } catch (error) {
+            log(
+                { module: "auth-login-eligibility", level: "error" },
+                "Failed to read the sign-in policy for eligibility enforcement",
+                { accountId, error },
+            );
+            observeLoginEligibilityStage({
+                stage: "total",
+                result: "error",
+                durationMs: Date.now() - startedAt,
+            });
+            return { ok: false, statusCode: 503, error: "upstream_error" };
+        }
+        generation = Math.min(generation, readEnvSignInPolicyGeneration(env) ?? generation);
+        const policy = resolveAuthPolicyFromEnv(env);
         if (policy.requiredLoginProviders.length === 0) {
-            positiveCache?.set(accountId, true);
+            cachePositive(positiveCache);
             observeLoginEligibilityStage({
                 stage: "total",
                 result: "ok",
@@ -162,7 +210,7 @@ export async function enforceLoginEligibility(params: {
 
             let result: LoginEligibilityResult;
             try {
-                const provider = (await resolveIdentityRuntimeById(params.env, providerId))?.provider;
+                const provider = (await resolveIdentityRuntimeById(env, providerId))?.provider;
                 if (!provider?.enforceLoginEligibility) {
                     observeLoginEligibilityStage({
                         stage: "provider_checks",
@@ -183,7 +231,7 @@ export async function enforceLoginEligibility(params: {
                 }
                 result = await provider.enforceLoginEligibility({
                     accountId: accountId,
-                    env: params.env,
+                    env,
                     policy,
                     now,
                 });
@@ -226,7 +274,7 @@ export async function enforceLoginEligibility(params: {
         });
 
         const result = { ok: true } satisfies LoginEligibilityResult;
-        positiveCache?.set(accountId, true);
+        cachePositive(positiveCache);
         observeLoginEligibilityStage({
             stage: "total",
             result: "ok",

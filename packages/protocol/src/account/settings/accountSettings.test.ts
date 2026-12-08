@@ -1,7 +1,39 @@
-import { LegacyRecentMachinePathsSchema } from './legacyAuthoringMemorySettingsV1.js';
+import { RecentMachinePathsSchema } from '../authoringMemory.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { buildSettingArtifacts } from '../../settings/registry/buildSettingArtifacts.js';
+
+describe('released Session row layout ingress', () => {
+  it.each([
+    [{ sessionListDensity: 'narrow' }, 'compact'],
+    [{ sessionListDensity: 'compact' }, 'calm'],
+    [{ sessionListDensity: 'cozy' }, 'calm'],
+    [{ sessionListDensity: 'detailed' }, 'detailed'],
+    [{ compactSessionView: true, compactSessionViewMinimal: true }, 'compact'],
+    [{ compactSessionView: true }, 'calm'],
+    [{ compactSessionView: false }, 'detailed'],
+  ] as const)('projects %j to %s', (input, preset) => {
+    const settings = accountSettingsParse(input);
+    expect(settings.collectionDisplayPreferencesV1.sessionWork?.rowLayout).toEqual({ preset });
+    for (const key of Object.keys(input)) expect(settings).not.toHaveProperty(key);
+  });
+
+  it('keeps canonical layout and ignores retired presentation fields', () => {
+    expect(accountSettingsParse({
+      sessionListDensity: 'detailed', sessionListRowContextV1: false,
+      sessionListIdentityDisplay: 'none', sessionListStatusWords: true,
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'compact' }, details: { progress: false } } },
+    })).toMatchObject({
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'compact' } } },
+      sessionListIdentityDisplay: 'none', sessionListStatusWords: true,
+    });
+    expect(accountSettingsParse({}).collectionDisplayPreferencesV1.sessionWork).toBeUndefined();
+    expect(accountSettingsParse({
+      collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'unknown' } }, artifact: { presentation: 'grid' } },
+    }).collectionDisplayPreferencesV1).toEqual({ artifact: { presentation: 'grid' } });
+  });
+});
 
 import {
   ACCOUNT_SETTING_DEFINITIONS,
@@ -12,12 +44,15 @@ import {
   resolveCoordinatorKeepDefault,
   parseRetainedAccountSettingsEntitySourceV1,
   isRetiredAccountSettingsRootKey,
+  isAccountSettingsReadOnlySourceKeyV1,
   DEFAULT_SESSION_HANDOFF_DEFAULTS_V1,
   isExpoPushNotificationChannelEnabled,
   readAccountSettingValueForBackendTarget,
   SessionHandoffDefaultsV1Schema,
+  normalizeAttachmentsUploadsWorkspaceRelativeDir,
+  resolveFilesEditorAiSuggestionPolicy,
 } from './accountSettings.js';
-import { resolveConnectedServicesProviderStateSharingPolicyV1 } from './connectedServicesSettings.js';
+import { BuiltInLegacyConnectedServicesDefaultAuthByAgentIdV1IngressSchema, resolveConnectedServicesProviderStateSharingPolicyV1 } from './connectedServicesSettings.js';
 import {
   isActionEnabledByActionsSettings,
   type ActionEnablementContext,
@@ -27,6 +62,114 @@ import type { ActionId } from '../../actions/actionIds.js';
 import { MAX_PLUGIN_IDENTIFIER_BYTES } from '../../plugins/pluginId.js';
 import { AccountSettingsPersistedObjectSchema } from './accountSettingsPersistedObject.js';
 import { readRetainedConnectedAccountCatalogRecordV1 } from '../../connect/connectedAccountCatalogV1.js';
+
+it('defaults Bot faces to Row and preserves the existing 0.3 opt-out', () => {
+  expect(accountSettingsParse({}).botFacesLayout).toBe('row');
+  expect(accountSettingsParse({ homeBotFacesEnabled: true }).botFacesLayout).toBe('row');
+  expect(accountSettingsParse({ homeBotFacesEnabled: false })).toMatchObject({ botFacesLayout: 'off' });
+  expect(accountSettingsParse({ homeBotFacesEnabled: false })).not.toHaveProperty('homeBotFacesEnabled');
+  expect(accountSettingsParse({ botFacesLayout: 'grid', homeBotFacesEnabled: false }).botFacesLayout).toBe('grid');
+});
+
+it('links agent nicknames by default and preserves an explicit opt-out', () => {
+  expect(accountSettingsParse({})).toHaveProperty('transcriptLinkAgentNames', true);
+  expect(accountSettingsParse({ transcriptLinkAgentNames: false })).toHaveProperty('transcriptLinkAgentNames', false);
+});
+
+it('enables side question transcript access by default and preserves an explicit opt-out', () => {
+  expect(accountSettingsParse({}).sideQuestionTranscriptAccess).toBe(true);
+  expect(accountSettingsParse({ sideQuestionTranscriptAccess: false }).sideQuestionTranscriptAccess).toBe(false);
+});
+
+describe('recording Session-list privacy preference', () => {
+  it('defaults retained settings to no hidden tags and retains deliberate Home-local choices', () => {
+    expect(accountSettingsParse({}).sessionListHiddenTagIdsWhileRecording).toEqual({});
+    expect(accountSettingsParse({ sessionListHiddenTagIdsWhileRecording: { home: ['private'] } })
+      .sessionListHiddenTagIdsWhileRecording).toEqual({ home: ['private'] });
+  });
+});
+
+describe('Bot motion preference', () => {
+  it('defaults older documents to lively and retains each deliberate choice', () => {
+    expect(accountSettingsParse({})).toHaveProperty('botMotion', 'lively');
+    for (const botMotion of ['lively', 'reactions', 'still']) {
+      expect(accountSettingsParse({ botMotion })).toHaveProperty('botMotion', botMotion);
+    }
+    expect(accountSettingsParse({ botMotion: 'unsupported' })).toHaveProperty('botMotion', 'lively');
+  });
+});
+
+describe('SCM resource preferences', () => {
+  it('defaults resource links to Happier and retains an explicit GitHub choice independently of create-form placement', () => {
+    expect(accountSettingsParse({})).toHaveProperty('scmResourceOpenLocation', 'happier');
+    expect(accountSettingsParse({ scmResourceOpenLocation: 'github', scmPullRequestPlacement: 'details' }))
+      .toMatchObject({ scmResourceOpenLocation: 'github', scmPullRequestPlacement: 'details' });
+    expect(accountSettingsParse({ scmResourceOpenLocation: 'unsupported' })).toHaveProperty('scmResourceOpenLocation', 'happier');
+  });
+});
+
+describe('attachment workspace paths', () => {
+  it('keeps formatting opt-in and reads editor intelligence preferences through the Account owner', () => {
+    expect(accountSettingsParse({})).toMatchObject({ filesEditorFormatOnSave: false, filesEditorInlayHints: 'off', filesEditorSemanticHighlighting: true });
+    expect(accountSettingsParse({ filesEditorFormatOnSave: true, filesEditorInlayHints: 'parameters', filesEditorSemanticHighlighting: false }))
+      .toMatchObject({ filesEditorFormatOnSave: true, filesEditorInlayHints: 'parameters', filesEditorSemanticHighlighting: false });
+  });
+  it('uses the target attachment path rules for settings, including Windows and NUL rejection', () => {
+    expect(normalizeAttachmentsUploadsWorkspaceRelativeDir(' uploads\\nested//files ')).toBe('uploads/nested/files');
+    for (const path of ['C:\\uploads', 'C:uploads', 'uploads/../private', 'uploads\0private', '\\\\server\\share']) {
+      expect(normalizeAttachmentsUploadsWorkspaceRelativeDir(path)).toBeNull();
+    }
+  });
+});
+
+describe('composer presentation preferences', () => {
+  it('reads the predecessor collapsed layout as auto and admits only physical flow choices', () => {
+    const predecessor = { agentInputActionBarLayout: 'collapsed', agentInputChipDensity: 'icons' };
+    expect(accountSettingsParse(predecessor)).toMatchObject({ agentInputActionBarLayout: 'auto', agentInputChipDensity: 'icons' });
+    expect(predecessor).toEqual({ agentInputActionBarLayout: 'collapsed', agentInputChipDensity: 'icons' });
+    for (const layout of ['auto', 'wrap', 'scroll']) {
+      expect(ACCOUNT_SETTING_DEFINITIONS.agentInputActionBarLayout.parseMutationValue(layout)).toMatchObject({ success: true, data: layout });
+    }
+    expect(ACCOUNT_SETTING_DEFINITIONS.agentInputActionBarLayout.parseMutationValue('collapsed').success).toBe(false);
+    expect(Object.hasOwn(ACCOUNT_SETTING_DEFINITIONS, 'composerPromptLibraryButtonEnabled')).toBe(false);
+    expect(accountSettingsParse({ composerPromptLibraryButtonEnabled: false })).not.toHaveProperty('composerPromptLibraryButtonEnabled');
+  });
+
+  it('defaults the chip layout to auto, so the composer rails scroll as in 0.2 (owner 2026-10-30)', () => {
+    expect(accountSettingsParse({})).toMatchObject({ agentInputActionBarLayout: 'auto' });
+  });
+});
+
+describe('Session list scalar preference ingress', () => {
+  it('defaults to Projects, mirrored attention and automatic identity', () => {
+    expect(accountSettingsParse({})).toMatchObject({ sessionListLayoutV1: 'projects',
+      sessionListAttentionPlacementV1: 'both', sessionListIdentityDisplay: 'auto' });
+  });
+  it.each([
+    [{ sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'date' }, 'recent_activity'],
+    [{ sessionListSectionModeV1: 'activity', sessionListActiveGroupingV1: 'date' }, 'projects'],
+    [{ sessionListLayoutV1: 'projects', sessionListSectionModeV1: 'single', sessionListActiveGroupingV1: 'date' }, 'projects'],
+  ])('translates the predecessor layout once before defaults: %j', (raw, expected) => {
+    expect(accountSettingsParse(raw)).toHaveProperty('sessionListLayoutV1', expected);
+  });
+  it.each([
+    [{}, 'both'],
+    [{ sessionListAttentionPromotionModeV1: 'off', sessionListWorkingPlacementModeV1: 'off' }, 'inPlace'],
+    [{ sessionListAttentionPromotionModeV1: 'global', sessionListWorkingPlacementModeV1: 'global' }, 'top'],
+    [{ sessionListAttentionPromotionModeV1: 'global' }, 'both'],
+    [{ sessionListAttentionPromotionModeV1: 'withinGroups', sessionListWorkingPlacementModeV1: 'off' }, 'both'],
+    [{ sessionListAttentionPlacementV1: 'inPlace', sessionListAttentionPromotionModeV1: 'global', sessionListWorkingPlacementModeV1: 'global' }, 'inPlace'],
+  ])('preserves authored placement intent without injecting a missing pair: %j', (raw, expected) => {
+    expect(accountSettingsParse(raw)).toHaveProperty('sessionListAttentionPlacementV1', expected);
+  });
+  it('preserves authored identity and refuses new mutations of retired preferences', () => {
+    for (const identity of ['avatar', 'agentLogo', 'none', 'project', 'projectWithAgent', 'agentWithTrailingProject']) {
+      expect(accountSettingsParse({ sessionListIdentityDisplay: identity })).toHaveProperty('sessionListIdentityDisplay', identity);
+    }
+    expect(Object.hasOwn(ACCOUNT_SETTING_DEFINITIONS, 'sessionListSectionModeV1')).toBe(false);
+    expect(accountSettingsParse({ sessionListSectionModeV1: 'single' })).not.toHaveProperty('sessionListSectionModeV1');
+  });
+});
 
 describe('background-work attention preference', () => {
   it('defaults retained Accounts to working status and admits each explicit presentation choice', () => {
@@ -44,6 +187,41 @@ describe('file Ask target preference', () => {
   it('defaults old Accounts to side runs and preserves an explicit new-session choice', () => {
     expect(accountSettingsParse({}).filesAskWithoutSessionTarget).toBe('detached_run');
     expect(accountSettingsParse({ filesAskWithoutSessionTarget: 'session' }).filesAskWithoutSessionTarget).toBe('session');
+  });
+});
+
+describe('file editor AI suggestion policy', () => {
+  it('defaults the separate next-edit model to null and retains a deliberate operation-specific selection', () => {
+    const settings = accountSettingsParse({}).filesEditorAiSuggestionsV1;
+    expect(settings.nextEditModelId).toBeNull();
+    const selected = { ...settings, enabled: true, connectionId: 'pc_local', modelId: 'qwen:base', nextEditModelId: 'sweep:edit' };
+    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue(selected).success).toBe(true);
+    expect(accountSettingsParse({ filesEditorAiSuggestionsV1: { ...selected, futureDisplayFact: true } }).filesEditorAiSuggestionsV1)
+      .toMatchObject(selected);
+    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue({ ...selected, nextEditModelId: 'not a model id' }).success).toBe(false);
+  });
+  it('keeps existing Accounts off and retains exact source and privacy choices', () => {
+    expect(accountSettingsParse({}).filesEditorAiSuggestionsV1).toMatchObject({
+      enabled: false, connectionId: null, modelId: null, mode: 'automatic', delay: 'normal',
+      excludedGlobs: ['**/.env*', '**/secrets', '**/secrets/**', '**/secrets.*'], disabledLanguageIds: [],
+    });
+    const policy = { enabled: true, connectionId: 'pc_local', modelId: 'coder:base', mode: 'onRequest',
+      delay: 'relaxed', excludedGlobs: ['private/**'], disabledLanguageIds: ['markdown'] };
+    expect(accountSettingsParse({ filesEditorAiSuggestionsV1: policy }).filesEditorAiSuggestionsV1)
+      .toEqual({ ...policy, nextEditEnabled: false, nextEditModelId: null });
+    expect(ACCOUNT_SETTING_DEFINITIONS.filesEditorAiSuggestionsV1.parseMutationValue({ ...policy, modelId: 'not a model id' }).success).toBe(false);
+    expect(accountSettingsParse({ filesEditorAiSuggestionsV1: { ...policy, enabled: 'true' } })
+      .filesEditorAiSuggestionsV1.enabled).toBe(false);
+  });
+  it('excludes secret files at the root and nested paths with either separator style', () => {
+    const policy = accountSettingsParse({ filesEditorAiSuggestionsV1: {
+      enabled: true, connectionId: 'pc_a', modelId: 'base',
+    } }).filesEditorAiSuggestionsV1;
+    for (const path of ['.env.local', 'config/.env.production', 'secrets', 'secrets/token', 'config/secrets.json', 'config\\secrets\\token']) {
+      expect(resolveFilesEditorAiSuggestionPolicy(policy, { path, languageId: 'typescript' }), path).toBe('excluded');
+    }
+    expect(resolveFilesEditorAiSuggestionPolicy(policy, { path: 'src/public.ts', languageId: 'typescript' })).toBeNull();
+    expect(resolveFilesEditorAiSuggestionPolicy({ ...policy, disabledLanguageIds: ['typescript'] }, { path: 'src/public.ts', languageId: 'typescript' })).toBe('language_disabled');
   });
 });
 
@@ -74,12 +252,10 @@ describe('coordinator creation preferences', () => {
       coordinationCoordinatorAnswersWorkerQuestions: true,
     });
   });
-  it('resolves suggested placement from the selected scope and preserves fixed choices', () => {
-    expect(resolveCoordinatorKeepDefault('suggest', 'home')).toBe('rail_bot');
-    expect(resolveCoordinatorKeepDefault('suggest', 'project')).toBe('list_pin');
-    for (const keep of ['rail_bot', 'list_pin', 'none'] as const) {
-      expect(resolveCoordinatorKeepDefault(keep, 'home')).toBe(keep);
-      expect(resolveCoordinatorKeepDefault(keep, 'project')).toBe(keep);
+  it('suggests a list pin and preserves fixed choices', () => {
+    expect(resolveCoordinatorKeepDefault('suggest')).toBe('list_pin');
+    for (const keep of ['list_pin', 'none'] as const) {
+      expect(resolveCoordinatorKeepDefault(keep)).toBe(keep);
     }
   });
 });
@@ -157,13 +333,33 @@ describe('accountSettings', () => {
   it('owns the Home atmosphere default and tolerantly opens authored preferences', () => {
     const defaults = accountSettingsParse({});
     expect(defaults).toHaveProperty('homeAtmosphere.source', 'planet');
-    expect(defaults).toHaveProperty('homeAtmosphere.planet', { placement: 'corner', style: 'balanced', digits: true });
-    const value = { source: 'picture', planet: { placement: 'rise', style: 'rich', digits: false },
+    expect(defaults).toHaveProperty('homeAtmosphere.planet', { intensity: 'quiet', digits: true });
+    const value = { source: 'picture', planet: { intensity: 'full', digits: false },
       picture: { ref: { kind: 'user', localId: 'device-picture' }, layout: 'wallpaper' },
       looks: { 'device-picture': { strength: 1.8, look: 'original', dissolve: 'ordered' } },
-      behindSessions: true, moments: { send: false } };
+      showOn: ['home', 'new-session', 'projects', 'sessions'], moments: { send: false } };
     expect(accountSettingsParse({ homeAtmosphere: { ...value, future: true,
       planet: { ...value.planet, future: true }, looks: { 'device-picture': { ...value.looks['device-picture'], fade: -0.2 } } } })).toHaveProperty('homeAtmosphere', value);
+  });
+  it('recovers only background places to the layout default and strictly admits deliberate sets', () => {
+    const base = accountSettingsParse({}).homeAtmosphere;
+    const horizon = ['home', 'new-session', 'projects'];
+    const everywhere = [...horizon, 'sessions', 'pages'];
+    expect(base.showOn).toEqual(horizon);
+    for (const layout of ['horizon', 'wallpaper'] as const) {
+      const expected = layout === 'wallpaper' ? everywhere : horizon;
+      for (const showOn of [undefined, ['future-place'], 'everywhere', null]) {
+        const value = { ...base, source: 'picture', picture: { ...base.picture, layout }, showOn };
+        expect(accountSettingsParse({ homeAtmosphere: value }).homeAtmosphere).toMatchObject({ source: 'picture', picture: { layout }, showOn: expected });
+      }
+    }
+    for (const showOn of [[], ['pages', 'home'], everywhere]) {
+      expect(ACCOUNT_SETTING_DEFINITIONS.homeAtmosphere.parseMutationValue({ ...base, showOn }).success).toBe(true);
+      expect(accountSettingsParse({ homeAtmosphere: { ...base, showOn } }).homeAtmosphere.showOn).toEqual(showOn);
+    }
+    for (const showOn of [['future-place'], ['home', 'home'], 'everywhere']) {
+      expect(ACCOUNT_SETTING_DEFINITIONS.homeAtmosphere.parseMutationValue({ ...base, showOn }).success).toBe(false);
+    }
   });
   it('retains only explicitly chosen night hours and rejects an empty or invalid window', () => {
     expect(accountSettingsParse({}).usageNightHoursV1).toBeNull();
@@ -185,21 +381,26 @@ describe('accountSettings', () => {
     expect(accountSettingsParse(raw).workspaceFileViewerPreferencesV1).toEqual(value);
   });
 
-  it('round-trips evidence-scoped Coach suppression without a competing Automation schedule preference', () => {
-    const preferences = { v: 1, suppressions: [
-      { evidenceKey: 'coach:evidence-a', kind: 'dismissed' },
-      { evidenceKey: 'coach:evidence-b', kind: 'snoozed', untilMs: 900 },
-    ] };
-    const defaults = { disabledChecks: [], modelSuggestion: 'suggest_with_estimates' };
-    expect(accountSettingsParse({ usageCoachPreferencesV1: preferences }).usageCoachPreferencesV1).toEqual({ ...preferences, ...defaults });
-    expect(accountSettingsParse({ usageCoachPreferencesV1: { ...preferences, digestCadence: 'weekly' } }).usageCoachPreferencesV1).toEqual({ ...preferences, ...defaults });
-    expect(accountSettingsParse({}).usageCoachPreferencesV1).toEqual({ v: 1, suppressions: [], ...defaults });
-    const configured = { ...preferences, disabledChecks: ['mcp_overhead', 'outside_usage'], modelSuggestion: 'complete_only' };
-    const admitted = ACCOUNT_SETTING_DEFINITIONS.usageCoachPreferencesV1.parseMutationValue(configured);
-    expect(admitted.success).toBe(true);
+  it('refuses newly written model price cycles through canonical aliases and preserves stored rates', () => {
+    const rates = { kind: 'rates', inputUsdPerMillion: 1, outputUsdPerMillion: 2 };
+    const retained = {
+      'claude-haiku-4-5': { kind: 'map', modelId: 'claude-haiku-4-5-20251001' },
+      'private-model': rates,
+    };
+    const definition = ACCOUNT_SETTING_DEFINITIONS.usageModelPriceOverridesV1;
+    expect(accountSettingsParse({ usageModelPriceOverridesV1: retained }).usageModelPriceOverridesV1).toEqual(retained);
+    expect(definition.parseMutationValue(retained)).toMatchObject({ success: false, reason: 'invalidValue' });
+    const recovered = { ...retained, 'claude-haiku-4-5': { kind: 'map', modelId: 'private-model' } };
+    expect(definition.parseMutationValue(recovered)).toEqual({ success: true, data: recovered });
+  });
+
+  it('stores only deliberate Coach preferences and leaves suppression state to the Coach KV owner', () => {
+    const configured = { v: 1, disabledChecks: ['mcp_overhead', 'outside_usage'], modelSuggestion: 'complete_only' };
     expect(accountSettingsParse({ usageCoachPreferencesV1: configured }).usageCoachPreferencesV1).toEqual(configured);
+    expect(accountSettingsParse({}).usageCoachPreferencesV1).toEqual({ v: 1, disabledChecks: [], modelSuggestion: 'suggest_with_estimates' });
+    expect(ACCOUNT_SETTING_DEFINITIONS.usageCoachPreferencesV1.parseMutationValue(configured).success).toBe(true);
+    expect(ACCOUNT_SETTING_DEFINITIONS.usageCoachPreferencesV1.parseMutationValue({ ...configured, suppressions: [] }).success).toBe(false);
     expect(ACCOUNT_SETTING_DEFINITIONS.usageCoachPreferencesV1.parseMutationValue({ ...configured, disabledChecks: ['invented'] }).success).toBe(false);
-    expect(ACCOUNT_SETTING_DEFINITIONS.usageCoachPreferencesV1.parseMutationValue({ ...preferences, digestCadence: 'weekly' }).success).toBe(false);
   });
   it('keeps quota advice opt-in and round-trips authored personal and qualified pool targets without changing recovery policy', () => {
     const defaults = accountSettingsParse({});
@@ -267,14 +468,14 @@ describe('accountSettings', () => {
     expect(persisted).toEqual(raw);
   });
 
-  it('keeps qualified Connected entities out of the facade without destroying inactive raw sources or genuine default preferences', () => {
+  it('keeps transferred Connected sources read-only and preserves the service-level preference', () => {
     const service = { pluginId: 'acme.connected', localId: 'cloud' };
     const consumer = { pluginId: 'acme.agent', localId: 'coding' };
     const configurations = { v: 1, entries: [{ service, modeId: 'api', revision: 'revision-1',
       values: { region: 'eu' }, secretRefs: {} }], futureMetadata: { retained: true } };
     const purposes = { v: 1, bindings: [{ purpose: { consumer, purpose: 'model-api' },
       target: { kind: 'group', service, groupId: 'work' } }], futureMetadata: { retained: true } };
-    // Genuine 0.2 carriers remain preferences; they are not the qualified entity roots.
+    // Keep released carrier content available for an absent catalog to import.
     const ordinaryDefaults = { v: 1, bindingsByAgentId: { codex: { v: 1, bindingsByServiceId: {
       'openai-codex': { source: 'connected', selection: 'group', groupId: 'codex-main' },
     } } } };
@@ -299,18 +500,13 @@ describe('accountSettings', () => {
       expect(Object.hasOwn(ACCOUNT_SETTING_DEFINITIONS, root)).toBe(false);
       expect(isRetiredAccountSettingsRootKey(root)).toBe(false);
     }
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1).toEqual({
-      v: 1, bindingsByAgentId: { codex: { v: 1, bindingsByServiceId: {
-        'happier.agent.codex/openai-codex': ordinaryDefaults.bindingsByAgentId.codex.bindingsByServiceId['openai-codex'],
-      } } },
-    });
-    expect(parsed.connectedServicesAdditionalDefaultAuthByAgentIdV1).toEqual({
-      v: 1, bindingsByAgentId: { antigravity: { v: 1, bindingsByServiceId: {
-        'happier.agent.antigravity/antigravity-account': { source: 'connected', selection: 'profile', profileId: 'google-work' },
-      } } },
-    });
-    expect(ACCOUNT_SETTING_DEFINITIONS.connectedServicesAdditionalDefaultAuthByAgentIdV1.parseStoredValue(additionalDefaults).success).toBe(true);
-    expect(ACCOUNT_SETTING_DEFINITIONS.connectedServicesAdditionalDefaultAuthByAgentIdV1.parseMutationValue(additionalDefaults).success).toBe(false);
+    for (const root of ['connectedServicesDefaultAuthByAgentIdV1', 'connectedServicesAdditionalDefaultAuthByAgentIdV1']) {
+      expect(isAccountSettingsReadOnlySourceKeyV1(root)).toBe(true);
+      expect(Object.hasOwn(parsed, root)).toBe(false);
+      expect(Object.hasOwn(ACCOUNT_SETTING_DEFINITIONS, root)).toBe(false);
+    }
+    expect(isAccountSettingsReadOnlySourceKeyV1('connectedServicesDefaultProfileByServiceId')).toBe(false);
+    expect(parsed.connectedServicesDefaultProfileByServiceId).toEqual({ github: 'work' });
     expect(persisted).toEqual(raw);
   });
 
@@ -372,12 +568,11 @@ describe('accountSettings', () => {
     expect(accountSettingsParse({ sessionReminderAutoClearOnOpen: false }).sessionReminderAutoClearOnOpen).toBe(false);
   });
 
-  it('defaults committed message actions and the composer Library button on while retaining explicit opt-outs', () => {
+  it('defaults committed message actions on while retaining explicit opt-outs', () => {
     const keys = ['transcriptMessageCopyActionEnabled', 'transcriptMessageForkActionEnabled',
       'transcriptMessageRollbackActionEnabled', 'transcriptMessagePinActionEnabled',
       'transcriptMessageSavePromptActionEnabled', 'transcriptMessagePluginActionsEnabled',
-      'transcriptMessageMakeRepeatableActionEnabled',
-      'composerPromptLibraryButtonEnabled'] as const;
+      'transcriptMessageMakeRepeatableActionEnabled'] as const;
     const defaults = accountSettingsParse({});
     const disabled = accountSettingsParse(Object.fromEntries(keys.map((key) => [key, false])));
     for (const key of keys) {
@@ -465,7 +660,7 @@ describe('accountSettings', () => {
   });
 
   it('owns the current schema version for a blank Account Settings document', () => {
-    expect(ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION).toBe(7);
+    expect(ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION).toBe(9);
     expect(accountSettingsParse({}).schemaVersion).toBe(ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION);
   });
 
@@ -474,8 +669,8 @@ describe('accountSettings', () => {
   });
 
   it('defaults an omitted session-list layout to the single Projects view', () => {
-    expect(accountSettingsParse({}).sessionListSectionModeV1).toBe('single');
-    expect(accountSettingsParse({ sessionListSectionModeV1: 'activity' }).sessionListSectionModeV1).toBe('activity');
+    expect(accountSettingsParse({}).sessionListLayoutV1).toBe('projects');
+    expect(accountSettingsParse({ sessionListSectionModeV1: 'activity' }).sessionListLayoutV1).toBe('projects');
   });
 
   it('defaults Happier run instructions on while retaining an explicit opt-out', () => {
@@ -495,12 +690,12 @@ describe('accountSettings', () => {
       'legacy-path-without-machine',
     ];
 
-    expect(LegacyRecentMachinePathsSchema.parse(recentMachinePaths)).toEqual([
+    expect(RecentMachinePathsSchema.parse(recentMachinePaths)).toEqual([
       { machineId: 'machine-1', path: '/workspace/project' },
       { machineId: 'machine-2', path: '/workspace/secondary' },
       { machineId: 'machine-4', path: longRetainedPath },
     ]);
-    expect(LegacyRecentMachinePathsSchema.parse('not-an-array')).toEqual([]);
+    expect(RecentMachinePathsSchema.parse('not-an-array')).toEqual([]);
   });
 
   it('retires authoring-memory keys from the active settings catalog and effective projection', () => {
@@ -534,6 +729,23 @@ describe('accountSettings', () => {
     expect(parsed).not.toHaveProperty('activeServerTargetKind');
     expect(parsed).not.toHaveProperty('transcriptMessageTimestampsEnabled');
     expect(parsed.futureAccountSetting).toEqual({ preserve: true });
+  });
+
+  it('ignores 0.2 shortcut gates while preserving individual command preferences', () => {
+    // ../0.2 4df6e9e1a1c50c60a470da7324adcced4b6eec28 stores these booleans.
+    const stored = AccountSettingsPersistedObjectSchema.parse({
+      commandPaletteEnabled: false,
+      keyboardShortcutsV2Enabled: false,
+      keyboardShortcutDisabledCommandIdsV1: ['commandPalette.open'],
+      keyboardShortcutOverridesV1: { 'session.new': [{ binding: 'Mod+Alt+N' }] },
+    });
+    const parsed = accountSettingsParse(stored);
+    expect(parsed).not.toHaveProperty('commandPaletteEnabled');
+    expect(parsed).not.toHaveProperty('keyboardShortcutsV2Enabled');
+    expect(parsed.keyboardShortcutDisabledCommandIdsV1).toEqual(['commandPalette.open']);
+    expect(parsed.keyboardShortcutOverridesV1).toEqual({ 'session.new': [{ binding: 'Mod+Alt+N' }] });
+    expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('commandPaletteEnabled');
+    expect(ACCOUNT_SETTING_DEFINITIONS).not.toHaveProperty('keyboardShortcutsV2Enabled');
   });
 
   it('retains valid keyboard and SavedSecret rows when sibling rows are malformed', () => {
@@ -585,6 +797,8 @@ describe('accountSettings', () => {
       },
     );
 
+    const artifacts = buildSettingArtifacts({ example: definition });
+    expect(artifacts.defaults.example).toBe(2);
     expect(definition.default).toBe(2);
     expect(definition.schema.parse(undefined)).toBe(2);
     expect(definition.schema.parse('invalid')).toBe(2);
@@ -1028,18 +1242,8 @@ describe('accountSettings', () => {
     });
   });
 
-  it('defaults connected-service default auth by agent to native', () => {
-    const parsed = accountSettingsParse({});
-
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1).toEqual({
-      v: 1,
-      bindingsByAgentId: {},
-    });
-  });
-
   it('accepts connected-service default auth bindings by agent', () => {
-    const parsed = accountSettingsParse({
-      connectedServicesDefaultAuthByAgentIdV1: {
+    const parsed = BuiltInLegacyConnectedServicesDefaultAuthByAgentIdV1IngressSchema.parse({
         v: 1,
         bindingsByAgentId: {
           codex: {
@@ -1062,10 +1266,9 @@ describe('accountSettings', () => {
             },
           },
         },
-      },
     });
 
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1).toEqual({
+    expect(parsed).toEqual({
       v: 1,
       bindingsByAgentId: {
         codex: {
@@ -1093,8 +1296,7 @@ describe('accountSettings', () => {
   });
 
   it('preserves a novel external qualified Connected Account default', () => {
-    const parsed = accountSettingsParse({
-      connectedServicesDefaultAuthByAgentIdV1: {
+    const parsed = BuiltInLegacyConnectedServicesDefaultAuthByAgentIdV1IngressSchema.parse({
         v: 1,
         bindingsByAgentId: {
           'com.acme.agent/example': {
@@ -1108,10 +1310,9 @@ describe('accountSettings', () => {
             },
           },
         },
-      },
     });
 
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1.bindingsByAgentId['com.acme.agent/example'])
+    expect(parsed.bindingsByAgentId['com.acme.agent/example'])
       .toEqual({
         v: 1,
         bindingsByServiceId: {
@@ -1125,8 +1326,7 @@ describe('accountSettings', () => {
   });
 
   it('preserves an exact Home-qualified Team resource default with route currentness', () => {
-    const parsed = accountSettingsParse({
-      connectedServicesDefaultAuthByAgentIdV1: {
+    const parsed = BuiltInLegacyConnectedServicesDefaultAuthByAgentIdV1IngressSchema.parse({
         v: 1,
         bindingsByAgentId: {
           codex: {
@@ -1148,10 +1348,9 @@ describe('accountSettings', () => {
             },
           },
         },
-      },
     });
 
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1.bindingsByAgentId.codex).toEqual({
+    expect(parsed.bindingsByAgentId.codex).toEqual({
       v: 2,
       bindingsByServiceId: {
         'happier.agent.codex/openai-codex': {
@@ -1172,8 +1371,7 @@ describe('accountSettings', () => {
   });
 
   it('rejects a Team resource default that omits its exact Account qualifier', () => {
-    const parsed = accountSettingsParse({
-      connectedServicesDefaultAuthByAgentIdV1: {
+    const parsed = BuiltInLegacyConnectedServicesDefaultAuthByAgentIdV1IngressSchema.parse({
         v: 1,
         bindingsByAgentId: {
           codex: {
@@ -1190,18 +1388,16 @@ describe('accountSettings', () => {
             },
           },
         },
-      },
     });
 
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1).toEqual({
+    expect(parsed).toEqual({
       v: 1,
       bindingsByAgentId: {},
     });
   });
 
   it('falls back to native defaults when connected-service default auth settings are malformed', () => {
-    const parsed = accountSettingsParse({
-      connectedServicesDefaultAuthByAgentIdV1: {
+    const parsed = BuiltInLegacyConnectedServicesDefaultAuthByAgentIdV1IngressSchema.parse({
         v: 1,
         bindingsByAgentId: {
           codex: {
@@ -1214,10 +1410,9 @@ describe('accountSettings', () => {
             },
           },
         },
-      },
     });
 
-    expect(parsed.connectedServicesDefaultAuthByAgentIdV1).toEqual({
+    expect(parsed).toEqual({
       v: 1,
       bindingsByAgentId: {},
     });
@@ -1241,8 +1436,22 @@ describe('accountSettings', () => {
     expect(parsed.codingPromptBehaviorV1).toEqual({
       v: 1,
       sessionTitleUpdates: 'initial',
+      sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'agent',
     });
+  });
+
+  it('keeps the plan, visual, status and decision switches on unless explicitly turned off', () => {
+    const off = { planStepsGuidance: false, visualSuggestions: false, sessionStatusGuidance: false, decisionRequests: false };
+    expect(accountSettingsParse({ codingPromptBehaviorV1: off }).codingPromptBehaviorV1).toMatchObject(off);
+    for (const malformed of [{ planStepsGuidance: 'no' }, { visualSuggestions: 0 }, { sessionStatusGuidance: 'no' }, { decisionRequests: 1 }]) {
+      expect(accountSettingsParse({ codingPromptBehaviorV1: malformed }).codingPromptBehaviorV1)
+        .toMatchObject({ planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
+    }
   });
 
   it('normalizes legacy agent-managed title updates to ongoing title updates', () => {
@@ -1257,6 +1466,11 @@ describe('accountSettings', () => {
     expect(parsed.codingPromptBehaviorV1).toEqual({
       v: 1,
       sessionTitleUpdates: 'ongoing',
+      sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'agent',
     });
   });
@@ -1273,6 +1487,11 @@ describe('accountSettings', () => {
     expect(parsed.codingPromptBehaviorV1).toEqual({
       v: 1,
       sessionTitleUpdates: 'initial',
+      sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'agent',
     });
   });
@@ -1289,6 +1508,11 @@ describe('accountSettings', () => {
     expect(parsed.codingPromptBehaviorV1).toEqual({
       v: 1,
       sessionTitleUpdates: 'disabled',
+      sessionCompactionNudge: false,
+      planStepsGuidance: true,
+      visualSuggestions: true,
+      sessionStatusGuidance: true,
+      decisionRequests: true,
       responseOptions: 'disabled',
     });
   });
@@ -1547,7 +1771,8 @@ describe('accountSettings', () => {
     expect(parsed.sessionAgentSpawnPolicyV1).toEqual({
       v: 1,
       allowCustomDirectory: true,
-      allowCrossMachine: true,
+      machineReach: { kind: 'any' },
+      machineReachByMachineId: {},
       allowBackendTargetOverride: true,
       allowModelOverride: true,
       allowPermissionModeOverride: true,
@@ -1990,7 +2215,7 @@ it('keeps Classic validation errors and strict policy writes separate from store
  }
  const storedPolicy = { v: 99, allowCrossMachine: false, allowModelOverride: 'invalid', futurePolicy: true };
  expect(accountSettingsParse({ sessionAgentSpawnPolicyV1: storedPolicy }).sessionAgentSpawnPolicyV1)
-   .toMatchObject({ v: 1, allowCrossMachine: false, allowModelOverride: true });
+   .toMatchObject({ v: 1, machineReach: { kind: 'own_machine' }, allowModelOverride: true });
  expect(accountSettingsParse({ sessionAgentSpawnPolicyV1: storedPolicy }).sessionAgentSpawnPolicyV1)
    .not.toHaveProperty('futurePolicy');
  expect(ACCOUNT_SETTING_DEFINITIONS.sessionAgentSpawnPolicyV1.parseMutationValue(storedPolicy))

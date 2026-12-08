@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { fetchAndApplySessionById, type SessionByIdEncryption } from './sessionById';
@@ -10,12 +10,16 @@ import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
-    projectLegacySessionAccessCapabilitiesV1,
-    projectSessionSharedMetadataV1,
-    sealEncryptedDataKeyEnvelopeV1,
-    sealSessionOwnerMetadataEnvelopeV1,
+    projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import {
+    sealEncryptedDataKeyEnvelopeV1} from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import {
+    sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import {
     V2SessionRecordSchema,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/control/contract';
 import { fetchAndApplySessions as fetchAndApplySessionsSource } from './sessionSnapshot';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
@@ -641,6 +645,8 @@ describe('fetchAndApplySessionById locked continuity', () => {
         await wrongWriter.initializeSessions(new Map([['s_locked', kind === 'wrong_key' ? new Uint8Array(32).fill(9) : sessionKey]]));
         const ciphertext = await wrongWriter.getSessionEncryption('s_locked')!.encryptRaw(kind === 'null' ? null : false);
         const envelope = sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionKey,
             recipientPublicKey: encryption.contentDataKey,
             randomBytes: (length) => new Uint8Array(length).fill(3),
@@ -667,7 +673,7 @@ describe('fetchAndApplySessionById locked continuity', () => {
             })]);
         } else {
             // An authenticated non-Metadata payload is not an opened full document.
-            expect(result).toMatchObject({ ok: false, errorCode: 'stale_response', session: null });
+            expect(result).toMatchObject({ ok: false, errorCode: 'metadata_unavailable', session: null });
             expect(applied).toEqual([]);
         }
         const snapshotApplied: Session[] = [];

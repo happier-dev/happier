@@ -1,0 +1,103 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import { settingsParse } from '@/sync/domains/settings/settings';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+vi.mock('@react-navigation/native', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
+
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
+const { readHomeName } = await import('@/components/plans/alwaysOn/useAlwaysOnLookAfter');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
+const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+
+const CONSENTED = '/v1/account/saved-secrets/resources?includeHostedWorkerConsents=true';
+const DEPLOY_CONSENT = { service: 'always_on', purpose: 'api_deploy' } as const;
+let home: SecretSettingsTestHarness | null = null;
+
+afterEach(async () => {
+  standardCleanup();
+  await home?.dispose();
+  home = null;
+});
+
+function entry(id: string, name: string, extra: Readonly<Record<string, unknown>> = {}) {
+  return SavedSecretCatalogEntryV1Schema.parse({ ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship: 'owner',
+    name, kind: 'token', revision: 2, materialStatus: 'ready', encryptionMode: 'plain',
+    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true }, ...extra });
+}
+
+async function open(listed: () => readonly ReturnType<typeof entry>[]) {
+  const consentedReads: string[] = [];
+  home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
+    if (path !== CONSENTED || (init?.method && init.method !== 'GET')) return null;
+    consentedReads.push(path);
+    return Response.json({ resources: listed() });
+  } });
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  const chosen = vi.fn();
+  const screen = await renderScreen(<DeploymentHostedCredentialField lifetime={context.accountLifetime} platform="Vercel"
+    value={null} onChange={chosen} />);
+  const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+  return { screen, chosen, settle, consentedReads, context };
+}
+
+it('offers only the tokens the person let the Home read to deploy, and picks the only one', async () => {
+  const view = await open(() => [
+    entry('vercel-token', 'Vercel deploy', { hostedWorkerConsents: [DEPLOY_CONSENT] }),
+    // An end-to-end encrypted secret, and one the Home may read only to wake a Machine, are never offered or converted.
+    entry('private-token', 'Personal', { encryptionMode: 'e2ee' }),
+    entry('wake-token', 'Hetzner', { hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] }),
+  ]);
+  try {
+    await view.settle(() => expect(view.chosen).toHaveBeenCalledWith({ resourceId: 'vercel-token', resourceRevision: 2 }));
+    const menu = view.screen.findAllByType(DropdownMenu)[0]!;
+    expect(menu.props.items.map((item: { title: string }) => item.title)).toEqual(['Vercel deploy', 'New token…']);
+    expect(view.consentedReads).toHaveLength(1);
+    // Nothing is created by choosing an existing token.
+    expect(home!.creations).toHaveLength(0);
+  } finally {
+    await view.screen.unmount();
+    view.context.dispose();
+  }
+});
+
+it('saves a new token readable by the Home only after saying so, and chooses it', async () => {
+  const view = await open(() => home!.creations.map(created => entry(created.resourceId, created.displayName,
+    { revision: 1, hostedWorkerConsents: [DEPLOY_CONSENT] })));
+  try {
+    const save = () => view.screen.root.findAll(node => node.props.testID === 'project-deployments.platform.homeToken.save'
+      && typeof node.props.onPress === 'function')[0]!;
+    await view.settle(() => expect(save()).toBeDefined());
+    // The disclosure is read before Save: this one token is the Home's to read, sessions stay end-to-end encrypted.
+    const home_ = readHomeName(home!.scope.serverId);
+    const text = view.screen.getTextContent();
+    expect(text).toContain(`How ${home_} protects this Vercel token`);
+    expect(text).toContain(`${home_} can read it to deploy; it is not end-to-end encrypted`);
+    expect(text).toContain('stay end-to-end encrypted');
+    expect(save().props.disabled).toBe(true);
+    const token = view.screen.findAllByType(FieldTextInput)[0]!;
+    expect(token.props.secureTextEntry).toBe(true);
+    await act(async () => token.props.onChangeText(' vercel-api-token '));
+    await act(async () => save().props.onPress());
+    await view.settle(() => expect(home!.creations).toHaveLength(1));
+    const created = home!.creations[0]!;
+    expect(created).toMatchObject({ encryptionMode: 'plain', displayName: 'Vercel deploy token', kind: 'token',
+      accountGrants: [], teamGrants: [], groupGrants: [] });
+    expect(created.keyEnvelopes).toBeUndefined();
+    expect(created.storedContent).toEqual({ t: 'plain', v: { v: 1, name: 'Vercel deploy token', kind: 'token',
+      value: 'vercel-api-token', hostedWorkerConsents: [DEPLOY_CONSENT] }, storage: { kind: 'value' } });
+    await view.settle(() => expect(view.chosen).toHaveBeenLastCalledWith({ resourceId: created.resourceId, resourceRevision: 1 }));
+  } finally {
+    await view.screen.unmount();
+    view.context.dispose();
+  }
+});

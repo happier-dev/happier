@@ -1,4 +1,5 @@
 import { createGitTemporaryIndex, type GitTemporaryIndex } from '@happier-dev/cli-common/scm/gitTemporaryIndex';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 import { runScmCommand, type ScmExecResult } from '../runtime';
 import type { RepositoryCheckpointAvailabilityReason } from './types';
@@ -18,7 +19,7 @@ export type GitCheckpointCommandOptions = Readonly<{
 export type GitCheckpointTemporaryIndex = GitTemporaryIndex;
 
 export type GitCheckpointCommandFailure = Readonly<{
-    reason: Extract<RepositoryCheckpointAvailabilityReason, 'command_failed' | 'missing_git' | 'permission_denied'>;
+    reason: Extract<RepositoryCheckpointAvailabilityReason, 'command_failed' | 'missing_git' | 'permission_denied' | 'scm_exec_unavailable'>;
     error: string;
 }>;
 
@@ -43,6 +44,7 @@ export function classifyGitCheckpointCommandFailure(
     fallbackError: string,
 ): GitCheckpointCommandFailure {
     const error = result.stderr.trim() || fallbackError;
+    if (result.exitCode === -1 && error === 'scm_exec_unavailable') return { reason: 'scm_exec_unavailable', error };
     if (result.exitCode === -1 && /\b(?:ENOENT|not found|no such file)\b/i.test(error)) {
         return { reason: 'missing_git', error };
     }
@@ -52,17 +54,28 @@ export function classifyGitCheckpointCommandFailure(
     return { reason: 'command_failed', error };
 }
 
+/** Prepended to every command that writes a checkpoint temporary index (see `expandSplitIndex`). */
+export const GIT_CHECKPOINT_TEMPORARY_INDEX_ARGS = ['-c', 'core.splitIndex=false'] as const;
+
+export async function createScmTemporaryIndex(input: Pick<Parameters<typeof createGitTemporaryIndex>[0], 'cwd' | 'seed' | 'indexPath'>): ReturnType<typeof createGitTemporaryIndex> {
+    const source = currentWorkspaceSource();
+    if (!source.filePublication) return { success: false, error: 'SCM workspace file publication is unavailable' };
+    return createGitTemporaryIndex({ ...input, runGit: runGitCheckpointCommand,
+        fromCommandPath: source.commandPaths?.fromCommandPath,
+        fileSystem: { ...source.filePublication, unlink: path => source.rm(path) } });
+}
+
 export async function createGitCheckpointTemporaryIndex(input: {
     cwd: string;
+    indexPath?: string;
 }): Promise<
     | { success: true; tempIndex: GitCheckpointTemporaryIndex }
     | { success: false; reason: GitCheckpointCommandFailure['reason']; error: string }
 > {
-    const head = await runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--verify', 'HEAD'] });
-    const result = await createGitTemporaryIndex({
+    const result = await createScmTemporaryIndex({
         cwd: input.cwd,
-        seed: head.success ? { kind: 'tree', treeOid: head.stdout.trim() } : { kind: 'empty' },
-        runGit: runGitCheckpointCommand,
+        seed: { kind: 'current-index', expandSplitIndex: false },
+        ...(input.indexPath ? { indexPath: input.indexPath } : {}),
     });
     if (result.success) return result;
     const failure = result.commandResult

@@ -315,6 +315,21 @@ describe('Triage surface reducer — lens and search', () => {
 });
 
 describe('Triage surface reducer — the five filter facets compose', () => {
+  it('toggles a label and Ready through the one facet reducer and clears each on its own (work-loop U9)', () => {
+    const labelled = reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1, { kind: 'filterValueToggled', facet: 'labels', value: 'agent-ok' });
+    expect(labelled.filters.labels).toEqual(['agent-ok']);
+    const ready = reduceTriageSurfaceV1(labelled, { kind: 'filterValueToggled', facet: 'ready', value: true });
+    expect(ready.filters).toMatchObject({ labels: ['agent-ok'], ready: true });
+    expect(reduceTriageSurfaceV1(ready, { kind: 'filterValueToggled', facet: 'ready', value: true }).filters.ready).toBeUndefined();
+    expect(reduceTriageSurfaceV1(ready, { kind: 'filterValueToggled', facet: 'labels', value: 'agent-ok' }).filters.labels).toEqual([]);
+    const labelsCleared = reduceTriageSurfaceV1(ready, { kind: 'filterFacetCleared', facet: 'labels' });
+    expect(labelsCleared.filters).toMatchObject({ labels: [], ready: true });
+    expect(reduceTriageSurfaceV1(labelsCleared, { kind: 'filterFacetCleared', facet: 'ready' }).filters.ready).toBeUndefined();
+    // Clearing a facet that holds nothing returns the same state.
+    expect(reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1, { kind: 'filterFacetCleared', facet: 'labels' }))
+      .toBe(TRIAGE_SURFACE_INITIAL_STATE_V1);
+  });
+
   it('adds one facet value and leaves every other facet exactly as it was', () => {
     const filtered = reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1, {
       kind: 'filterValueToggled',
@@ -438,6 +453,21 @@ describe('Triage surface reducer — the five filter facets compose', () => {
     expect(reduceTriageSurfaceV1(cleared, { kind: 'filtersCleared' })).toBe(cleared);
   });
 
+  it('clears one facet whole and leaves the other facets narrowed', () => {
+    const filtered = [
+      { facet: 'states', value: 'open' },
+      { facet: 'states', value: 'done' },
+      { facet: 'sources', value: { source: SOURCE } },
+    ].reduce((state, value) => reduceTriageSurfaceV1(state, { kind: 'filterValueToggled', ...value } as never),
+      TRIAGE_SURFACE_INITIAL_STATE_V1);
+
+    const cleared = reduceTriageSurfaceV1(filtered, { kind: 'filterFacetCleared', facet: 'states' });
+
+    expect(cleared.filters.states).toEqual([]);
+    expect(cleared.filters.sources).toEqual(filtered.filters.sources);
+    expect(reduceTriageSurfaceV1(cleared, { kind: 'filterFacetCleared', facet: 'states' })).toBe(cleared);
+  });
+
   it('retains the Smart precedence across an order change so a preference is not silently reset', () => {
     const policy = reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1, {
       kind: 'smartPolicyChanged',
@@ -469,4 +499,11 @@ describe('Triage surface reducer — the five filter facets compose', () => {
     expect(applied.selectedViewId).toBe('0000000a-0000-4000-8000-00000000000a');
     expect(applied.filters.states).toEqual(['done']);
   });
+});
+
+it('keeps the source-owned field sort in the canonical lens and clears it for a named order', () => {
+  const sort = { field: 'created', direction: 'asc' } as const;
+  const sorted = reduceTriageSurfaceV1(TRIAGE_SURFACE_INITIAL_STATE_V1, { kind: 'sortChanged', sort });
+  expect(sorted.sort).toEqual(sort);
+  expect(reduceTriageSurfaceV1(sorted, { kind: 'orderChanged', order: sorted.order }).sort).toBeUndefined();
 });

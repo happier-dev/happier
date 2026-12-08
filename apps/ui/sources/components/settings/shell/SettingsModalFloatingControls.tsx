@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -10,9 +10,12 @@ import {
     useSettingsParentBack,
 } from '@/components/settings/navigation/settingsRouteRegistry';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { DefaultBackButton } from '@/components/navigation/Header';
+import { useSettingsParentTitle } from '@/components/settings/navigation/settingsRouteRegistry';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { useSettingsRailVisible } from './settingsRailVisibility';
 import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 /**
  * The settings back affordance on tablet/desktop, where the settings modal has no navigator header.
@@ -38,31 +41,37 @@ function useSettingsBackControl(collectionRootPathname: string | undefined) {
         && parentPathname !== null
         && parentPathname !== collectionRootPathname
         && !besideCollection;
-    return { visible, handleBack };
+    return { visible, handleBack, parentPathname };
 }
 
 const SettingsBackButton = React.memo(function SettingsBackButton(props: Readonly<{
     onPress: () => void;
     iconSize: number;
-    style?: StyleProp<ViewStyle>;
+    /** On a page header's title line: the glyph's own inset, not the floating control's. */
+    inline?: boolean;
 }>) {
     const { theme } = useUnistyles();
     return (
-        <Pressable
+        <HappierPressable
             testID="settings-modal-back"
             accessibilityRole="button"
             accessibilityLabel={t('common.back')}
-            hitSlop={10}
             onPress={props.onPress}
-            style={[styles.backButton, props.style]}
+            style={[styles.backButton, props.inline === true ? styles.inlineBackButton : null]}
         >
             <Icon
                 name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'}
                 size={props.iconSize}
                 color={theme.colors.chrome.header.foreground}
             />
-        </Pressable>
+        </HappierPressable>
     );
+});
+
+/** Back in a phone's navigation bar is the bar's one Back, so a Settings page's arrow sits where every page's does. */
+const SettingsBarBackButton = React.memo(function SettingsBarBackButton(props: Readonly<{ onPress: () => void; parentTitle?: string }>) {
+    const { theme } = useUnistyles();
+    return <DefaultBackButton testID="settings-modal-back" label={props.parentTitle} tintColor={theme.colors.chrome.header.foreground} onPress={props.onPress} />;
 });
 
 /** The floating back control, for a sub-page that has no page header to carry it. */
@@ -133,7 +142,12 @@ export const NavigationInlineBackButton = React.memo(function NavigationInlineBa
     onPress: () => void;
     style: StyleProp<ViewStyle>;
 }>) {
-    return <SettingsBackButton onPress={props.onPress} iconSize={ICON_SIZE.md} style={[styles.inlineBackButton, props.style]} />;
+    // The header's style places the control on its title line; the portable pressable keeps its own paint.
+    return (
+        <View style={[styles.inlineBackPlacement, props.style]}>
+            <SettingsBackButton onPress={props.onPress} iconSize={ICON_SIZE.md} inline />
+        </View>
+    );
 });
 
 const styles = StyleSheet.create(() => ({
@@ -153,6 +167,9 @@ const styles = StyleSheet.create(() => ({
     inlineBackButton: {
         paddingHorizontal: 4,
         paddingVertical: 0,
+    },
+    // ...its inset taken back by its placement, which the header may override (the gutter puts it at 0).
+    inlineBackPlacement: {
         marginLeft: -4,
     },
 }));
@@ -175,8 +192,10 @@ export function SettingsFloatingControlsHost(props: Readonly<{
     const back = useSettingsBackControl(undefined);
     const setChromeBack = publisher?.setBack;
     const rootPhoneHost = chromeShowsTitle && props.collectionRootPathname === undefined;
+    // The bar names the parent; the page names itself.
+    const parentTitle = useSettingsParentTitle(back.parentPathname);
     const navigationBack = React.useMemo(() => back.visible
-        ? <SettingsBackButton onPress={back.handleBack} iconSize={ICON_SIZE.md} /> : null, [back.handleBack, back.visible]);
+        ? <SettingsBarBackButton onPress={back.handleBack} parentTitle={parentTitle} /> : null, [back.handleBack, back.visible, parentTitle]);
     React.useEffect(() => {
         if (!rootPhoneHost || !setChromeBack) return;
         setChromeBack(navigationBack);

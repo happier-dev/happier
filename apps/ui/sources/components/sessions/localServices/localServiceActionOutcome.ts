@@ -1,12 +1,18 @@
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { LocalServiceNativePrerequisiteV1Schema, type LocalServiceNativePrerequisiteV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 
 import { Modal } from '@/modal';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { isLocalServiceActionRefusedByPolicy, resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
+import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
+import { resolveLocalServiceStartFailure, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
+import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
  * The ONE outcome path for every local-service action (tunnels audit §9.2).
@@ -26,18 +32,25 @@ import { t } from '@/text';
 
 type UnknownRecord = Record<string, unknown>;
 
+type LocalServiceFailureFacts = Readonly<{
+    reasonCode: string | null;
+    failure?: ActionExecuteFailure;
+    prerequisite?: LocalServiceNativePrerequisiteV1;
+    establishmentFailure?: LocalServiceEstablishmentFailureV1;
+}>;
+
 export type LocalServiceActionOutcome =
     | Readonly<{ kind: 'succeeded' }>
+    | Readonly<{ kind: 'accepted'; operationId: string }>
     | Readonly<{ kind: 'cancelled' }>
-    | Readonly<{ kind: 'outcome_unknown'; reasonCode: 'action_outcome_unknown' }>
+    | (LocalServiceFailureFacts & Readonly<{ kind: 'outcome_unknown'; reasonCode: 'action_outcome_unknown' }>)
     | Readonly<{ kind: 'approval_pending'; artifactId: string; actionId: string }>
     /**
      * `reasonCode` is `null` only when the action never dispatched — a guard in the action hook
      * returned `undefined` because the target could not be addressed. That is still a failure the
      * user must see; it just has no daemon code behind it.
      */
-    | Readonly<{ kind: 'failed'; reasonCode: string | null; prerequisite?: LocalServiceNativePrerequisiteV1;
-        establishmentFailure?: LocalServiceEstablishmentFailureV1 }>;
+    | (LocalServiceFailureFacts & Readonly<{ kind: 'failed' }>);
 
 function asRecord(value: unknown): UnknownRecord | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -50,18 +63,34 @@ function readNonEmptyString(value: unknown): string | null {
 }
 
 /** Typed failures only: transport messages can contain private service or request data. */
-export function readLocalServiceActionFailureReason(result: unknown): string | null {
+function readLocalServiceActionFailureReason(result: unknown): string | null {
     const record = asRecord(result);
     const details = asRecord(record?.details);
-    const code = readNonEmptyString(details?.reasonCode) ?? readNonEmptyString(readRpcErrorCode(result))
+    let code = readNonEmptyString(details?.reasonCode) ?? readNonEmptyString(readRpcErrorCode(result))
         ?? readNonEmptyString(record?.code) ?? readNonEmptyString(record?.reasonCode) ?? readNonEmptyString(record?.errorCode);
-    if (code === 'runtime_action_disabled' && typeof record?.error === 'string') {
-        const prefix = 'runtime_action_disabled:localServices:';
-        if (record.error.startsWith(prefix)) return readNonEmptyString(record.error.slice(prefix.length)) ?? code;
-        const browserReason = /^runtime_action_disabled:browser:([a-z][a-z0-9_]*)$/u.exec(record.error);
-        if (browserReason) return browserReason[1];
-    }
-    return code;
+    const runtimeRefusal = code === 'runtime_action_disabled' ? readRuntimeActionDisabledReason(record) : null;
+    if (runtimeRefusal && (runtimeRefusal.family === 'localServices' || runtimeRefusal.family === 'browser')) code = runtimeRefusal.reason;
+    // The Action envelope namespaces the daemon's refusal; the direct preview
+    // opener already carries that same producer code. Neither carries prose.
+    const previewReason = code && /^local_services_preview_refused:([a-z][a-z0-9_]*)$/u.exec(code);
+    return previewReason ? previewReason[1] : code;
+}
+
+/** Read a rejected value or a returned refusal with its Action envelope. */
+export function readLocalServiceFailureOutcome(result: unknown): Extract<LocalServiceActionOutcome, { kind: 'failed' | 'cancelled' | 'outcome_unknown' }> {
+    const reasonCode = readLocalServiceActionFailureReason(result);
+    const record = asRecord(result);
+    const envelope = record ? readActionFailureEnvelope({ ...record, ok: false,
+        errorCode: record.errorCode ?? readRpcErrorCode(result) ?? reasonCode }) : null;
+    const failureFacts = envelope ? { failure: envelope } : {};
+    if (reasonCode === 'action_outcome_unknown') return { kind: 'outcome_unknown', reasonCode, ...failureFacts };
+    if (isActionApprovalDeclinedErrorCode(reasonCode) || reasonCode === 'cancelled') return { kind: 'cancelled' };
+    const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(reasonCode === 'native_tool_unavailable'
+        ? record?.prerequisite ?? asRecord(record?.details)?.prerequisite : undefined);
+    const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(reasonCode === 'plugin_managed_service_establishment_failed'
+        ? record?.establishmentFailure ?? asRecord(record?.details)?.establishmentFailure : undefined);
+    return { kind: 'failed', reasonCode, ...failureFacts, ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}),
+        ...(failure.success ? { establishmentFailure: failure.data } : {}) };
 }
 
 /**
@@ -78,36 +107,30 @@ export function readLocalServiceActionFailureReason(result: unknown): string | n
  *
  * Anything else is a success payload the caller already knows how to parse.
  */
-function readFailureOutcome(result: unknown): Extract<LocalServiceActionOutcome, { kind: 'failed' | 'cancelled' | 'outcome_unknown' }> {
-    const reasonCode = readLocalServiceActionFailureReason(result);
-    if (reasonCode === 'action_outcome_unknown') return { kind: 'outcome_unknown', reasonCode };
-    if (isActionApprovalDeclinedErrorCode(reasonCode) || reasonCode === 'cancelled') return { kind: 'cancelled' };
-    const record = asRecord(result);
-    const prerequisite = LocalServiceNativePrerequisiteV1Schema.safeParse(reasonCode === 'native_tool_unavailable'
-        ? record?.prerequisite ?? asRecord(record?.details)?.prerequisite : undefined);
-    const failure = LocalServiceEstablishmentFailureV1Schema.safeParse(reasonCode === 'plugin_managed_service_establishment_failed'
-        ? record?.establishmentFailure ?? asRecord(record?.details)?.establishmentFailure : undefined);
-    return { kind: 'failed', reasonCode, ...(prerequisite.success ? { prerequisite: prerequisite.data } : {}),
-        ...(failure.success ? { establishmentFailure: failure.data } : {}) };
-}
-
 export function readLocalServiceActionOutcome(result: unknown): LocalServiceActionOutcome {
     if (result === undefined || result === null || result === false) {
         return { kind: 'failed', reasonCode: null };
     }
-    if (result instanceof Error) return readFailureOutcome(result);
+    if (result instanceof Error) return readLocalServiceFailureOutcome(result);
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
     if (approval.success) return { kind: 'approval_pending', artifactId: approval.data.artifactId, actionId: approval.data.actionId };
+    const control = MachineServiceControlResultV1Schema.safeParse(result);
+    if (control.success) {
+        if (control.data.kind === 'accepted') return { kind: 'accepted', operationId: control.data.operation.operationId };
+        if (control.data.kind === 'outcome_unknown') return { kind: 'outcome_unknown', reasonCode: 'action_outcome_unknown' };
+        if (control.data.kind === 'unsupported') return { kind: 'failed', reasonCode: control.data.reason };
+        return { kind: 'succeeded' };
+    }
     const record = asRecord(result);
     if (!record) {
         return { kind: 'succeeded' };
     }
     if (record.ok === false) {
-        return readFailureOutcome(result);
+        return readLocalServiceFailureOutcome(result);
     }
     const status = readNonEmptyString(record.status);
     if (status !== null && status !== 'succeeded') {
-        return readFailureOutcome(result);
+        return readLocalServiceFailureOutcome(result);
     }
     return { kind: 'succeeded' };
 }
@@ -117,24 +140,45 @@ export function readLocalServiceActionOutcome(result: unknown): LocalServiceActi
  * first, and `details` for support (the exit, the last output line, then the code). `refusal` marks a
  * failure that needs the person (a port, Docker, a permission) rather than a process that died.
  */
-export function describeLocalServiceActionFailure(input: Readonly<{
-    reasonCode: string | null;
+type LocalServiceFailureDescriptionInput = LocalServiceFailureFacts & Readonly<{
+    /** The title the failure is drawn under: when it already names the Service, the body does not repeat it. */
+    title?: string;
     serviceName?: string;
-    prerequisite?: LocalServiceNativePrerequisiteV1;
-    establishmentFailure?: LocalServiceEstablishmentFailureV1;
-}>): Readonly<{ body: string; details: readonly string[]; refusal: boolean }> {
-    const copy = resolveReasonCopy({ reasonCode: input.reasonCode, kind: 'localServiceAction', serviceName: input.serviceName, prerequisite: input.prerequisite,
+    serviceTarget?: LocalServiceLaunchTarget;
+    servicesActionOffered?: boolean;
+}>;
+
+export function describeLocalServiceActionFailure(input: LocalServiceFailureDescriptionInput): Readonly<{ title: string; body: string; details: readonly string[]; refusal: boolean; recovery?: LocalServiceOutputRecovery }> {
+    const copy = resolveReasonCopy({ reasonCode: input.reasonCode, kind: 'localServiceAction', serviceName: input.serviceName,
+        serviceNamedByTitle: Boolean(input.serviceName && input.title?.includes(input.serviceName)),
+        servicesActionOffered: input.servicesActionOffered, prerequisite: input.prerequisite,
         establishmentFailure: input.establishmentFailure });
     const failure = input.establishmentFailure;
+    const startFailure = input.reasonCode === 'plugin_managed_service_establishment_failed';
+    const recovery = startFailure && input.serviceTarget ? resolveLocalServiceStartFailure(input.serviceTarget)?.recovery : null;
+    const errorCode = input.reasonCode ?? 'action_failed';
+    const presentation = presentActionExecutionFailure(input.failure ?? { ok: false, errorCode, error: errorCode },
+        copy.body, { closedCodesOnly: true });
     return {
-        body: copy.body,
+        title: copy.title,
+        ...(recovery ? { recovery } : {}),
+        // The Browser wrapper and this surface use the same refusal copy. Services adds the name when needed.
+        body: isLocalServiceActionRefusedByPolicy(input.reasonCode)
+            || (input.failure?.errorCode === 'runtime_action_disabled' && input.reasonCode === 'browser_view_unavailable')
+            ? copy.body : presentation.reason,
         details: [
+            ...(input.serviceName && failure?.cause === 'port_in_use' && failure.port !== undefined
+                ? [resolveReasonCopy({ kind: 'localServiceAction', reasonCode: input.reasonCode, establishmentFailure: failure }).body] : []),
             ...(failure?.exitCode !== undefined ? [t('localServices.actions.failure.exitCode', { code: String(failure.exitCode) })] : []),
             ...(failure?.signal ? [failure.signal] : []),
             ...(failure?.lastStderrLine ? [failure.lastStderrLine] : []),
             ...(input.reasonCode ? [input.reasonCode] : []),
+            ...presentation.technicalDetails
+                .filter(detail => !(detail.key === 'code' && (!input.failure || detail.value === input.reasonCode))
+                    && !(detail.key === 'reasonCode' && detail.value === input.reasonCode))
+                .map(detail => `${detail.label}: ${detail.value}`),
         ],
-        refusal: input.prerequisite !== undefined || failure?.cause === 'port_in_use' || failure === undefined,
+        refusal: input.prerequisite !== undefined || failure?.cause === 'port_in_use' || isLocalServiceActionRefusedByPolicy(input.reasonCode),
     };
 }
 
@@ -143,13 +187,7 @@ export function describeLocalServiceActionFailure(input: Readonly<{
  * service and which verb; the body comes from the canonical reason-code mapper, with the typed cause
  * in a deliberate Details action. Private transport messages are never displayed.
  */
-export function presentLocalServiceActionFailure(input: Readonly<{
-    title: string;
-    reasonCode: string | null;
-    serviceName?: string;
-    prerequisite?: LocalServiceNativePrerequisiteV1;
-    establishmentFailure?: LocalServiceEstablishmentFailureV1;
-}>): void {
+export function presentLocalServiceActionFailure(input: LocalServiceFailureDescriptionInput & Readonly<{ title: string }>): void {
     const { body, details } = describeLocalServiceActionFailure(input);
     Modal.alert(input.title, body, details.length > 0 ? [
         { text: t('common.ok'), style: 'cancel' },
@@ -158,27 +196,58 @@ export function presentLocalServiceActionFailure(input: Readonly<{
 }
 
 /** An action needing attention, drawn in place (see `LocalServiceActionFailureNotice`). */
-export type LocalServiceActionFailure = Readonly<{
+export type LocalServiceActionFailure = LocalServiceFailureFacts & Readonly<{
     title: string;
-    reasonCode: string | null;
     body: string;
     details: readonly string[];
     refusal: boolean;
-    prerequisite?: LocalServiceNativePrerequisiteV1;
-    establishmentFailure?: LocalServiceEstablishmentFailureV1;
+    recovery?: LocalServiceOutputRecovery;
     /** This Start can settle when its real native binding is observed. Other actions cannot. */
     awaitingNativeStart?: boolean;
     /** Repeats a definitively failed action; unknown outcomes must be inspected instead. */
     retry: (() => void) | null;
 }>;
 
+// Keep the cause, not a superseded sentence: a retained notice follows the
+// controls currently offered without dispatching the action again.
+type LocalServiceActionFailureState = Omit<LocalServiceActionFailure, 'body' | 'details' | 'refusal'>
+    & Readonly<{ serviceName?: string; serviceTarget?: LocalServiceLaunchTarget }>;
+
 type LocalServiceActionRunInput = Readonly<{
     id: string;
     failureTitle: string;
     serviceName?: string;
+    serviceTarget?: LocalServiceLaunchTarget;
     action: () => Promise<unknown>;
     observeNativeStart?: boolean;
 }>;
+
+/** Current failed-start facts use the same presenter as an Open action's retained outcome. */
+export type LocalServiceStartFailurePresentation = ReturnType<typeof describeLocalServiceActionFailure>
+    & Readonly<{ reasonCode: 'plugin_managed_service_establishment_failed' }>;
+
+export function describeLocalServiceStartFailure(target: LocalServiceLaunchTarget): LocalServiceStartFailurePresentation | null {
+    const failure = resolveLocalServiceStartFailure(target);
+    if (!failure) return null;
+    return { reasonCode: failure.reasonCode, ...describeLocalServiceActionFailure({
+        reasonCode: failure.reasonCode, serviceName: failure.serviceName, serviceTarget: target,
+    }) };
+}
+
+/**
+ * A retained Start operation that failed after its request was accepted. Its error carries the same
+ * typed cause and `details.establishmentFailure` as a refused launcher response, so it is read by the
+ * one classifier and worded by the one presenter: the row says the port, the exit or the runtime, not
+ * only that the Service failed.
+ */
+export function describeRetainedLocalServiceStartFailure(snapshot: Readonly<{ actionId: string; state: string; error?: unknown }>):
+    (ReturnType<typeof describeLocalServiceActionFailure> & LocalServiceFailureFacts) | null {
+    const error = asRecord(snapshot.error);
+    if (snapshot.actionId !== LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 || snapshot.state !== 'failed' || !error) return null;
+    const outcome = readLocalServiceFailureOutcome({ ...error, ok: false });
+    if (outcome.kind !== 'failed') return null;
+    return { ...outcome, ...describeLocalServiceActionFailure(outcome) };
+}
 
 export type LocalServiceActionRunner = Readonly<{
     /** The row currently awaiting a dispatch, so exactly one row shows the in-flight treatment. */
@@ -202,10 +271,15 @@ export type LocalServiceActionRunner = Readonly<{
  * A failure opens a dialog, unless the owner has a place to read it in (`presentation: 'inline'`, a
  * row): then the runner keeps it as `failure` and the owner draws it where the action was taken.
  */
-export function useLocalServiceActionRunner(options?: Readonly<{ presentation?: 'dialog' | 'inline'; observedNativeBinding?: boolean }>): LocalServiceActionRunner {
+export function useLocalServiceActionRunner(options?: Readonly<{
+    presentation?: 'dialog' | 'inline';
+    observedNativeBinding?: boolean;
+    servicesActionOffered?: boolean;
+}>): LocalServiceActionRunner {
     const inline = options?.presentation === 'inline';
+    const servicesActionOffered = options?.servicesActionOffered === true;
     const [pendingId, setPendingId] = React.useState<string | null>(null);
-    const [failure, setFailure] = React.useState<LocalServiceActionFailure | null>(null);
+    const [failure, setFailure] = React.useState<LocalServiceActionFailureState | null>(null);
     // Only a real managed binding settles a lost Start acknowledgement; a
     // refreshed scan or another absent projection cannot prove nonacceptance.
     React.useEffect(() => {
@@ -227,7 +301,7 @@ export function useLocalServiceActionRunner(options?: Readonly<{ presentation?: 
         try {
             outcome = readLocalServiceActionOutcome(await input.action());
         } catch (error) {
-            outcome = readFailureOutcome(error);
+            outcome = readLocalServiceFailureOutcome(error);
         } finally {
             if (mountedRef.current) {
                 setPendingId((current) => (current === input.id ? null : current));
@@ -235,24 +309,26 @@ export function useLocalServiceActionRunner(options?: Readonly<{ presentation?: 
         }
         if (outcome.kind === 'failed' || outcome.kind === 'outcome_unknown') {
             const unknown = outcome.kind === 'outcome_unknown';
-            const cause = {
-                reasonCode: outcome.reasonCode,
-                serviceName: input.serviceName,
-                ...(outcome.kind === 'failed' && outcome.prerequisite ? { prerequisite: outcome.prerequisite } : {}),
-                ...(outcome.kind === 'failed' && outcome.establishmentFailure ? { establishmentFailure: outcome.establishmentFailure } : {}),
-            };
+            const { kind: _kind, ...facts } = outcome;
+            const cause = { ...facts, serviceName: input.serviceName, serviceTarget: input.serviceTarget };
             const title = unknown ? t('localServices.rowStatus.unknown') : input.failureTitle;
-            if (!inline) presentLocalServiceActionFailure({ title, ...cause });
+            if (!inline) presentLocalServiceActionFailure({ title, ...cause, servicesActionOffered });
             else if (mountedRef.current) {
-                setFailure({ title, ...describeLocalServiceActionFailure(cause), ...cause,
+                setFailure({ title, ...cause,
                     ...(unknown && input.observeNativeStart ? { awaitingNativeStart: true } : {}),
                     retry: unknown ? null : () => { void run(input); } });
             }
             return false;
         }
         return outcome.kind === 'succeeded';
-    }, [inline]);
+    }, [inline, servicesActionOffered]);
 
     const dismissFailure = React.useCallback(() => setFailure(null), []);
-    return { pendingId, run, failure, dismissFailure };
+    const presentedFailure = React.useMemo(() => {
+        if (!failure) return null;
+        const presentation = describeLocalServiceActionFailure({ ...failure, servicesActionOffered });
+        return { ...failure, ...presentation, title: failure.serviceTarget && failure.reasonCode === 'plugin_managed_service_establishment_failed'
+            ? presentation.title : failure.title };
+    }, [failure, servicesActionOffered]);
+    return { pendingId, run, failure: presentedFailure, dismissFailure };
 }

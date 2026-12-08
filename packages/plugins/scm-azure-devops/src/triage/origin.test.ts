@@ -36,7 +36,7 @@ describe('normalizeAzureDevOpsBaseUrl', () => {
 
   it('drops an explicit default port so one deployment does not key as two', () => {
     expect(requireOrigin('https://dev.azure.com:443/acme').baseUrl)
-      .toBe(requireOrigin('https://dev.azure.com/acme').baseUrl);
+      .toBe('https://dev.azure.com/acme');
   });
 
   it.each([
@@ -70,12 +70,6 @@ describe('buildAzureCollisionScope', () => {
     const scope = buildAzureCollisionScope({ origin, repositoryId });
     expect(scope).toBe(`azure-devops:${encodeBase64Url('https://dev.azure.com/AcmeOrg')}:${repositoryId}`);
     expect(scope).not.toContain('AcmeOrg/');
-  });
-
-  it('keeps the same repository identical after a project or repository rename', () => {
-    const before = buildAzureCollisionScope({ origin, repositoryId });
-    const after = buildAzureCollisionScope({ origin, repositoryId });
-    expect(after).toBe(before);
   });
 
   it('rejects a non-GUID repository id rather than minting a name-keyed scope', () => {

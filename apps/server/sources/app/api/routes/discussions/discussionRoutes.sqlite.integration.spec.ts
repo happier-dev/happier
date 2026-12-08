@@ -3,10 +3,11 @@ import Fastify, { type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
-import { DiscussionAttentionResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAttentionResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createDiscussion } from "@/app/discussions/mutations";
 import { registerDiscussionRoutes } from "./registerDiscussionRoutes";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -62,6 +63,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
     it('reads cold proposal attention independently of the read cursor and clears it only at the Doc disposition owner', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [viewer.id]);
         const createdDoc = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
             header: decodeBase64(encodePlainArtifactStoredContent({ title: 'Plan', kind: 'markdown' })),
             body: decodeBase64(encodePlainArtifactStoredContent({ body: 'Before' })),
@@ -69,7 +71,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         if (!createdDoc.ok) throw new Error(createdDoc.error);
         const doc = { ref: { kind: 'doc' as const, serverId: 'home-a', artifactId: createdDoc.artifact.id },
             revision: { headerVersion: 1, bodyVersion: 1 } };
-        await db.artifactAccountGrant.create({ data: { artifactId: doc.ref.artifactId, accountId: viewer.id,
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: doc.ref.artifactId, accountId: viewer.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             creationLocalId: crypto.randomUUID(), titleContent: plainTitle('Plan review'),
@@ -100,7 +102,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                 occurrences: [{ message: { id: posted.value.message.id }, type: 'decision' }] }] });
             actor.accountId = viewer.id;
             expect((await read()).json()).toMatchObject({ discussions: [{ occurrences: [{ type: 'update' }] }] });
-            await db.artifactAccountGrant.deleteMany({ where: { artifactId: doc.ref.artifactId, accountId: viewer.id } });
+            await db.artifactGrant.deleteMany({ where: { principalKind: 'account', artifactId: doc.ref.artifactId, accountId: viewer.id } });
             expect((await read()).json()).toMatchObject({ discussions: [] });
             actor.accountId = owner.id;
             expect(await decideArtifactEditProposal({ authentication, actorAccountId: owner.id, decision: 'decline',
@@ -114,6 +116,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [viewer.id, outsider.id]);
         const ids: string[] = [];
         for (const mentioned of [false, true]) {
             const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
@@ -144,7 +147,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(second.json().nextCursor).toBeNull();
             actor.accountId = outsider.id;
             expect((await app.inject({ method: 'GET', url: '/v1/discussions/attention' })).json()).toMatchObject({ discussions: [], incomplete: false });
-            await db.discussionAccountGrant.deleteMany({ where: { accountId: viewer.id, discussionId: { in: ids } } });
+            await db.discussionGrant.deleteMany({ where: { principalKind: 'account', accountId: viewer.id, discussionId: { in: ids } } });
             actor.accountId = viewer.id;
             expect((await app.inject({ method: 'GET', url: '/v1/discussions/attention' })).json()).toMatchObject({ discussions: [], incomplete: false });
         } finally { await app.close(); }
@@ -187,10 +190,48 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         return { app, actor };
     }
 
+    it('reads three authorized summaries in one batch and omits private and missing Discussions', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(other.id, [owner.id]);
+        const create = async (actorAccountId: string, title: string, shared = false) => {
+            const result = await createDiscussion({ authentication, actorAccountId, request: {
+                creationLocalId: crypto.randomUUID(), titleContent: plainTitle(title),
+                participants: shared ? [{ kind: 'account', accountId: owner.id }] : [],
+                firstMessage: { localId: crypto.randomUUID(), content: plainBody('Review'), mentionedAccountIds: [] },
+            } });
+            if (!result.ok) throw new Error(result.error);
+            return result.value.discussion.id;
+        };
+        const ids = [
+            await create(owner.id, 'First'),
+            await create(owner.id, 'Second'),
+            await create(other.id, 'Shared', true),
+        ];
+        const privateId = await create(other.id, 'Private');
+        const { app } = createApp(owner.id);
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/discussions/read-batch',
+                payload: { discussionIds: [...ids, ids[0], privateId, 'missing'] } });
+            expect(response.statusCode).toBe(200);
+            const { discussions, refusals } = DiscussionReadBatchResponseV1Schema.parse(response.json());
+            expect(discussions.map(row => row.id).sort()).toEqual([...ids].sort());
+            expect(refusals ?? []).toEqual([]);
+            for (const id of ids) {
+                const exact = await app.inject({ method: 'GET', url: `/v1/discussions/${id}` });
+                expect(exact.statusCode).toBe(200);
+                expect(discussions.find(row => row.id === id)).toEqual(exact.json().discussion);
+            }
+            const refused = await app.inject({ method: 'GET', url: `/v1/discussions/${privateId}` });
+            expect(refused.statusCode).toBe(404);
+        } finally { await app.close(); }
+    });
+
     it('stores the Discussion check-in override with live management authority and preserves inherit versus never pause', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [reader.id, outsider.id]);
         const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
             creationLocalId: crypto.randomUUID(), titleContent: plainTitle('Check-in policy'),
             participants: [{ kind: 'account', accountId: reader.id }],
@@ -216,7 +257,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             actor.accountId = reader.id;
             expect((await app.inject({ method: 'GET', url })).statusCode).toBe(200);
             expect((await app.inject({ method: 'PUT', url, payload: { settings: {} } })).statusCode).toBe(403);
-            await db.discussionAccountGrant.update({ where: { discussionId_accountId: { discussionId, accountId: reader.id } },
+            await db.discussionGrant.update({ where: { principalKind: 'account', discussionId_accountId: { discussionId, accountId: reader.id } },
                 data: { accessLevel: 'admin' } });
             expect((await app.inject({ method: 'PUT', url, payload: { settings: {} } })).statusCode).toBe(200);
             actor.accountId = outsider.id;
@@ -308,6 +349,7 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         const invitee = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         const outsider = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        await makeShareEligibleForTest(owner.id, [invitee.id, outsider.id]);
         const { app, actor } = createApp(owner.id);
         try {
             const created = await app.inject({ method: "POST", url: DISCUSSION_HTTP_PATHS_V1.collection, payload: {

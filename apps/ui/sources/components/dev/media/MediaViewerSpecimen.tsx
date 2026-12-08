@@ -9,12 +9,18 @@ import { ImageWell } from '@/components/ui/media/ImageWell';
 import { STORED_IMAGE_HOST } from '@/components/ui/media/StoredImagePicture';
 import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
 import { useMediaStage } from '@/components/ui/media/stage/useMediaStage';
+import { CHECKOUT_PAGE_URI, TERMINAL_URI } from '@/components/screenCapture/dev/screenCaptureFixtures';
+import { recordRealClip } from '@/components/screenCapture/dev/RecordingSpecimen';
 import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { Text } from '@/components/ui/text/Text';
 import { FileViewerBody } from '@/components/workspaces/files/file/FileViewerBody';
 import { ImageCompare } from '@/components/workspaces/scm/review/imageCompare/ImageCompare';
 import type { ImageCompareSide } from '@/components/workspaces/scm/review/imageCompare/imageCompareModel';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { SessionMediaInlineImages, type SessionMediaInlinePreviewSource } from '@/components/sessions/media/SessionMediaInlineImages';
+import { SessionMediaVideoPreview } from '@/components/sessions/media/SessionMediaVideoPreview';
+import { AgentInputAttachmentsRow } from '@/components/sessions/agentInput/components/AgentInputAttachmentsRow';
+import type { SessionMediaInlineMediaSummary } from '@/sync/domains/session/media/sessionMediaMessageMeta';
 
 /* eslint-disable @typescript-eslint/no-require-imports -- dev specimen: bundled sample media */
 const SAMPLES = {
@@ -34,6 +40,9 @@ function assetUri(source: unknown): string {
   }
   return '';
 }
+
+const CHECKOUT_ITEM: MediaStageItem = { kind: 'image', title: 'Screenshot 2026-10-31 at 10.42.png', source: uriSource(CHECKOUT_PAGE_URI) };
+const TERMINAL_ITEM: MediaStageItem = { kind: 'image', title: 'storefront — vitest.png', source: uriSource(TERMINAL_URI) };
 
 const encoder = new TextEncoder();
 
@@ -75,6 +84,19 @@ function buildSamplePdf(): Uint8Array {
 function uriSource(uri: string): UseFilePreviewSourceInput {
   return { enabled: true, source: { kind: 'uri', uri } };
 }
+
+/** A recording whose bytes no decoder accepts (plain text served as video): the tile's can't-play state. */
+const UNPLAYABLE_RECORDING: readonly SessionMediaInlineMediaSummary[] = [{
+  id: 'unplayable-recording', mediaKind: 'video', name: 'checkout-flow.mp4', path: 'recordings/checkout-flow.mp4',
+  mimeType: 'video/mp4', sizeBytes: 4_812_336, category: 'tool-artifact', role: 'output',
+}];
+const UNPLAYABLE_RECORDING_URI = 'data:video/mp4;base64,' + btoa('not a movie: this device has no decoder for these bytes');
+const UNPLAYABLE_RECORDING_SOURCE: SessionMediaInlinePreviewSource = () => uriSource(UNPLAYABLE_RECORDING_URI);
+/** The same recording staged in the composer: the chip takes the glyph form of the tile's can't-play state. */
+const UNPLAYABLE_STAGED_CHIP = [{
+  kind: 'media' as const, media: 'video' as const, key: 'unplayable-staged', label: 'checkout-flow.mp4',
+  renderedPreview: <SessionMediaVideoPreview uri={UNPLAYABLE_RECORDING_URI} accessibilityLabel="checkout-flow.mp4" form="glyph" />,
+}];
 
 /** Dev-only: the Media stage and viewer bodies on bundled sample media (files lab MS1, FV2b, FV4, FV5). */
 export function MediaViewerSpecimen() {
@@ -161,6 +183,43 @@ export function MediaViewerSpecimen() {
         onPress={() => stage.open(gallery, 3)}
         testID="dev-media-open-pdf"
       />
+      {/* The annotator's lab picture, as a composer tray opens it: marks land in place (P2 F1). */}
+      <RoundButton
+        size="small"
+        display="secondary"
+        title="Annotate a composer screenshot"
+        onPress={() => stage.open([{ ...CHECKOUT_ITEM, edit: { commit: async () => ({ ok: false, reason: 'specimen' }), revert: async () => ({ ok: false, reason: 'specimen' }) } }, TERMINAL_ITEM], 0)}
+        testID="dev-media-open-composer-picture"
+      />
+      <RoundButton
+        size="small"
+        display="secondary"
+        title="Annotate a message picture"
+        onPress={() => stage.open([CHECKOUT_ITEM, TERMINAL_ITEM], 0)}
+        testID="dev-media-open-message-picture"
+      />
+      {/* A message's recording this device cannot decode: the tile's own centred state says so, and the tile still
+          opens the stage with its download and open actions; staged in the composer it is the glyph alone. */}
+      <Text style={textStyle}>A recording this device can't play</Text>
+      <SessionMediaInlineImages
+        previewSource={UNPLAYABLE_RECORDING_SOURCE}
+        media={UNPLAYABLE_RECORDING}
+        onOpenPath={() => {}}
+        fileOpenEnabled
+        mediaPreviewEnabled
+        testIdPrefix="dev-media-recording"
+      />
+      <View testID="dev-media-recording-staged">
+        <AgentInputAttachmentsRow items={UNPLAYABLE_STAGED_CHIP} />
+      </View>
+      {/* A received video: pause it, mark the frame with numbered steps and attach it (platform lab `media`). */}
+      <RoundButton
+        size="small"
+        display="secondary"
+        title="Mark a frame of a received video"
+        onPress={() => { void recordRealClip().then(uri => stage.open([{ kind: 'video', title: 'checkout-1440.webm', source: uriSource(uri) }], 0)); }}
+        testID="dev-media-open-video"
+      />
       {/* MS1 failure: a picture whose read does not finish; the stage offers Retry (RFSM-02). */}
       <RoundButton
         size="small"
@@ -217,6 +276,22 @@ export function MediaViewerSpecimen() {
           alphaCapable={false}
           layout="inline"
           testID="dev-media-well-too-large"
+        />
+      </View>
+
+      <Text variant="heading" style={{ color: theme.colors.text.primary }}>Image compare · transparent picture</Text>
+      <View style={[styles.compare, { borderColor: theme.colors.border.default }]}>
+        <ImageCompare
+          testID="dev-media-compare-alpha"
+          filePath="assets/icon.png"
+          kind="image"
+          alphaCapable
+          before={{ kind: 'present', uri: assetUri(SAMPLES.icon), sizeBytes: null }}
+          after={{ kind: 'present', uri: assetUri(SAMPLES.favicon), sizeBytes: null }}
+          beforePreviewInput={uriSource(assetUri(SAMPLES.icon))}
+          afterPreviewInput={uriSource(assetUri(SAMPLES.favicon))}
+          beforeLabel="HEAD"
+          afterLabel="working tree"
         />
       </View>
 

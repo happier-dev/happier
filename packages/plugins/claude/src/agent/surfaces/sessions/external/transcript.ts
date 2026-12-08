@@ -1,3 +1,4 @@
+import type { SessionMediaService } from '@happier-dev/plugin-sdk/sessions';
 import { createHash } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
@@ -5,6 +6,7 @@ import { basename } from 'node:path';
 import { findExternalSessionContentMatchRange } from '@happier-dev/plugin-sdk/sessions/external';
 import { z } from 'zod/mini';
 
+import { isRecord } from '@happier-dev/plugin-sdk';
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import type {
     AgentExternalSessionTerminalObservation,
@@ -14,6 +16,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
+    MAX_SOURCE_DIAGNOSTIC_POSITIONS,
     readJsonlFileBackwardPage,
     readJsonlFileForward,
     type JsonlScannerFileSystem,
@@ -23,6 +26,8 @@ import {
     prefilterExternalSessionContentPaths,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
+import { readClaudeToolResultMediaRequests } from '../../../transcripts/toolResultMedia.js';
+import { correlateClaudeCodeModeTranscriptRow } from '../../../transcripts/toolUseNames.js';
 import { isClaudeTaskLifecycleResultEnvelope, readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
 import { parseClaudeWorkflowFacts } from '../../../workflowRecords/correlation.js';
 import { classifyClaudeNativeTranscriptRow, projectClaudeNativeTranscriptObservation } from '../../../transcripts/nativeSemanticProjection.js';
@@ -30,6 +35,7 @@ import {
     projectClaudeJsonlLineRecord,
     projectClaudeJsonlLineToDirectMessages,
     readClaudeJsonlLineIdentity,
+    readClaudeJsonlToolResultItemOffset,
     claudeContentSearchLinePatterns,
 } from '../../../transcripts/projection.js';
 
@@ -78,25 +84,51 @@ type ClaudeForwardCursorV3 = Readonly<{
     sourceAnchorOffsetBytes: number;
     sourceAnchorSha256: string;
     sourceGeneration: string;
+    activeReplId?: string;
 }>;
 
 type ClaudeSourceItem = AgentExternalSessionTranscriptItem | AgentExternalSessionTerminalObservation;
 
 const nativeObservationContent = defineProtocolJsonValue();
 
-function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection?: undefined, activeOffsets?: ReadonlySet<number> | null, historicalReplay?: boolean): ReturnType<typeof projectClaudeJsonlLineRecord>;
-function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection: 'terminal' | undefined, activeOffsets?: ReadonlySet<number> | null, historicalReplay?: boolean): Readonly<{ disposition: 'mapped' | 'known_non_transcript' | 'unsupported'; items: readonly ClaudeSourceItem[] }>;
-function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection?: 'terminal', activeOffsets?: ReadonlySet<number> | null, historicalReplay?: boolean): Readonly<{
+function projectMediaEligibleLine(
+    params: Parameters<typeof projectClaudeJsonlLineRecord>[0], includeMediaReferences?: boolean,
+): ReturnType<typeof projectClaudeJsonlLineRecord> {
+    const projected = projectClaudeJsonlLineRecord(params);
+    if (!includeMediaReferences || projected.disposition === 'known_non_transcript') return projected;
+    const requests = readClaudeToolResultMediaRequests(params.lineValue, params);
+    if (requests.length === 0) return projected;
+    return { ...projected, items: projected.items.map(item => {
+        const content = item.raw.content;
+        if (!isRecord(content) || content.type !== 'acp' || !('data' in content)) return item;
+        const data = content.data;
+        if (!isRecord(data) || data.type !== 'tool-result') return item;
+        const media = requests.find(candidate => candidate.request.toolCallId === data.callId);
+        if (!media) return item;
+        return { ...item, toolResultMedia: {
+            sourceMessageId: media.sourceMessageId, toolCallId: media.request.toolCallId,
+        } };
+    }) };
+}
+
+function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection?: undefined, activeOffsets?: ReadonlySet<number> | null, historicalReplay?: boolean, includeMediaReferences?: boolean): ReturnType<typeof projectClaudeJsonlLineRecord>;
+function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection: 'terminal' | undefined, activeOffsets?: ReadonlySet<number> | null, historicalReplay?: boolean, includeMediaReferences?: boolean): Readonly<{ disposition: 'mapped' | 'known_non_transcript' | 'unsupported'; items: readonly ClaudeSourceItem[] }>;
+function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection?: 'terminal', activeOffsets?: ReadonlySet<number> | null, historicalReplay?: boolean, includeMediaReferences?: boolean): Readonly<{
     disposition: 'mapped' | 'known_non_transcript' | 'unsupported';
     items: readonly ClaudeSourceItem[];
 }> {
     if (projection !== 'terminal' && activeOffsets && !activeOffsets.has(params.lineStartOffsetBytes)) return { disposition: 'known_non_transcript', items: [] };
     if (projection === 'terminal') {
-        const classification = classifyClaudeNativeTranscriptRow(params.lineValue);
-        // A hand-back may settle its launching Agent tool. Only the runtime's ordered task
-        // projector knows that launch, so it decides between a tool result and peer text.
+        const classification = classifyClaudeNativeTranscriptRow(
+            params.lineValue,
+            params.scriptResultId,
+            params.alreadyCorrelated,
+        );
+        // The ordered task projector knows whether this hand-back belongs to an active launch.
         const runtimeDecidesPeer = classification.content.kind === 'peer_message' && classification.content.peer.handback;
-        if (classification.content.kind === 'peer_message' && !runtimeDecidesPeer) return projectClaudeJsonlLineRecord(params);
+        if (classification.content.kind === 'peer_message' && !runtimeDecidesPeer) {
+            return projectMediaEligibleLine({ ...params, classification }, includeMediaReferences);
+        }
         const raw = classification.rawObject;
         const attachment = raw && typeof raw === 'object' && 'attachment' in raw ? raw.attachment : null;
         const queuedCommand = attachment && typeof attachment === 'object' && 'type' in attachment
@@ -107,15 +139,15 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
             && classification.lifecycle.kind !== 'shell_output'
             && !classification.semanticParts.some((part) => part.kind === 'tool_result' || part.kind === 'tool_use');
         const workflowEvidence = parseClaudeWorkflowFacts(params.lineValue).length > 0;
-        // Replay and live alike: the runtime's ordered task projector owns task results and hand-backs.
+        // Replay and live share the runtime's correlation authority for task results and reports.
         const runtimeDecidesTask = runtimeDecidesPeer || isClaudeTaskLifecycleResultEnvelope(readClaudeTaskLifecycleEnvelope(params.lineValue));
-        if (runtimeDecidesTask || userPrompt || classification.rawType === 'queue-operation' || (classification.rawType === 'attachment' && queuedCommand)) {
+        if (runtimeDecidesTask || userPrompt || classification.rawType === 'queue-operation' || (classification.rawType === 'attachment' && (queuedCommand || classification.credentialOrganization !== undefined))) {
             const parsed = nativeObservationContent.safeParse(projectClaudeNativeTranscriptObservation(params.lineValue));
             if (!parsed.success) return { disposition: 'unsupported', items: [] };
             return {
                 disposition: 'mapped',
                 items: [
-                    ...(historicalReplay && !runtimeDecidesTask ? projectClaudeJsonlLineRecord({ ...params, maxItems: undefined }).items : []),
+                    ...(historicalReplay && !runtimeDecidesTask ? projectMediaEligibleLine({ ...params, maxItems: undefined, classification }, includeMediaReferences).items : []),
                     { ...readClaudeJsonlLineIdentity(params), id: `${readClaudeJsonlLineIdentity(params).id}:source_observation`, raw: { role: 'source_observation', content: parsed.data } },
                 ],
             };
@@ -126,7 +158,7 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
             if (!parsed.success) return { disposition: 'unsupported', items: [] };
             // A lifecycle row is indivisible: publish its visible parts first,
             // then release its native boundary through the same ordered stream.
-            const projected = projectClaudeJsonlLineRecord({ ...params, maxItems: undefined });
+            const projected = projectMediaEligibleLine({ ...params, maxItems: undefined, classification }, includeMediaReferences);
             const identity = readClaudeJsonlLineIdentity(params);
             return {
                 disposition: 'mapped',
@@ -136,17 +168,18 @@ function projectForwardLine(params: Parameters<typeof projectClaudeJsonlLineReco
                 ],
             };
         }
+        return projectMediaEligibleLine({ ...params, classification }, includeMediaReferences);
     }
-    return projectClaudeJsonlLineRecord(params);
+    return projectMediaEligibleLine(params, false);
 }
 
 function projectHistoricalLine(
-    params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection: 'terminal' | undefined, selected: boolean,
+    params: Parameters<typeof projectClaudeJsonlLineRecord>[0], projection: 'terminal' | undefined, selected: boolean, includeMediaReferences?: boolean,
 ): Readonly<{ disposition: 'mapped' | 'known_non_transcript' | 'unsupported'; items: readonly ClaudeSourceItem[] }> {
-    if (selected) return projectForwardLine(params, projection, undefined, true);
+    if (selected) return projectForwardLine(params, projection, undefined, true, includeMediaReferences);
     if (projection !== 'terminal') return { disposition: 'known_non_transcript', items: [] };
     const classification = classifyClaudeNativeTranscriptRow(params.lineValue);
-    if (classification.sidechain || parseClaudeWorkflowFacts(params.lineValue).length === 0) {
+    if (classification.sidechain || (classification.credentialOrganization === undefined && parseClaudeWorkflowFacts(params.lineValue).length === 0)) {
         return { disposition: 'known_non_transcript', items: [] };
     }
     const parsed = nativeObservationContent.safeParse(projectClaudeNativeTranscriptObservation(params.lineValue));
@@ -156,14 +189,21 @@ function projectHistoricalLine(
         raw: { role: 'source_observation', content: parsed.data } }] };
 }
 
+export type ClaudeTranscriptResultBudgetPage = Readonly<{
+    items: readonly ClaudeSourceItem[];
+    nextCursor: string | null;
+    tailCursor?: string | null;
+    hasMore?: boolean;
+    truncated?: boolean;
+    diagnostics?: readonly AgentExternalSessionsReadAfterDiagnostic[];
+}>;
+
 export type ClaudeTranscriptResultBudget = Readonly<{
-    fits(page: Readonly<{
-        items: readonly ClaudeSourceItem[];
-        nextCursor: string | null;
-        tailCursor?: string | null;
-        hasMore?: boolean;
-        truncated?: boolean;
-    }>): boolean;
+    fits(page: ClaudeTranscriptResultBudgetPage): boolean;
+    fitsIncremental?(
+        page: ClaudeTranscriptResultBudgetPage,
+        proposedItems: readonly ClaudeSourceItem[],
+    ): boolean;
 }>;
 
 export class ClaudeTranscriptResultBudgetTooSmallError extends Error {
@@ -194,6 +234,22 @@ function selectClaudeExternalBranchLine(value: unknown, parentUuid: string | nul
     if (typeof row.uuid !== 'string' || !('parentUuid' in row)) return { selected: !conversation || parentUuid === undefined, parentUuid };
     if (parentUuid !== undefined && parentUuid !== row.uuid) return { selected: false, parentUuid };
     return { selected: true, parentUuid: typeof row.parentUuid === 'string' ? row.parentUuid : null };
+}
+
+function selectClaudeExternalBranchInMemory(
+    items: readonly Readonly<{ startOffsetBytes: number; value: unknown }>[],
+): Readonly<{ offsets: ReadonlySet<number> | null; partial: boolean }> {
+    const offsets = new Set<number>();
+    let parentUuid: string | null | undefined;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+        const line = items[index]!;
+        const selected = selectClaudeExternalBranchLine(line.value, parentUuid);
+        parentUuid = selected.parentUuid;
+        if (selected.selected) {
+            offsets.add(line.startOffsetBytes);
+        }
+    }
+    return { offsets: parentUuid === undefined ? null : offsets, partial: false };
 }
 
 /** Select native ancestry without persisting transcript bodies or a search index. */
@@ -596,6 +652,12 @@ function decodeBackwardCursor(
         : null;
 }
 
+/** Recover the project of a locally minted tail cursor. */
+export function readClaudeTranscriptTailProject(cursor: string): string | undefined {
+    const path = decodeForwardCursor(cursor)?.fileRelPath.split('/');
+    return path?.length === 3 && path[0] === 'projects' ? path[1] : undefined;
+}
+
 function decodeForwardCursor(
     raw: string,
 ): ClaudeForwardCursorV1 | ClaudeForwardCursorV3 | null {
@@ -636,6 +698,7 @@ function decodeForwardCursor(
             sourceAnchorOffsetBytes,
             sourceAnchorSha256,
             sourceGeneration,
+            ...(typeof record.activeReplId === 'string' ? { activeReplId: record.activeReplId } : {}),
         }
         : null;
 }
@@ -780,6 +843,7 @@ async function createForwardCursor(params: Readonly<{
     fileRelPath: string;
     offsetBytes: number | null;
     signal?: AbortSignal;
+    activeReplId?: string;
 }>): Promise<string | null> {
     if (params.offsetBytes === null) {
         throw new Error('Cannot establish Claude transcript tail boundary within the JSONL read budget.');
@@ -796,6 +860,7 @@ async function createForwardCursor(params: Readonly<{
         fileRelPath: params.fileRelPath,
         offsetBytes: params.offsetBytes,
         sourceAnchorOffsetBytes: params.offsetBytes,
+        ...(params.activeReplId ? { activeReplId: params.activeReplId } : {}),
         ...evidence,
     });
 }
@@ -817,9 +882,8 @@ async function readTailCursor(params: Readonly<{
         chunkBytes: SOURCE_ANCHOR_WINDOW_BYTES,
     });
     throwIfAborted(params.signal);
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-        throw new Error('Claude transcript source contains malformed UTF-8.');
-    }
+    // The transcript page owns diagnostics for consumed rows. This probe only
+    // locates its byte boundary, even when the last complete row was malformed.
     return await createForwardCursor({
         filePath: params.filePath,
         fileRelPath: params.fileRelPath,
@@ -889,6 +953,7 @@ function encodeForwardCursorEnvelopeProbe(params: Readonly<{
     fileRelPath: string;
     offsetBytes: number;
     sourceGeneration: string;
+    activeReplId?: string;
 }>): string {
     return encodeCursor({
         v: 3,
@@ -898,11 +963,12 @@ function encodeForwardCursorEnvelopeProbe(params: Readonly<{
         sourceAnchorOffsetBytes: params.offsetBytes,
         sourceAnchorSha256: 'A'.repeat(43),
         sourceGeneration: params.sourceGeneration,
+        ...(params.activeReplId ? { activeReplId: params.activeReplId } : {}),
     });
 }
 
 function projectLines(params: Readonly<{
-    lines: ReadonlyArray<Readonly<{ startOffsetBytes: number; value: unknown }>>;
+    lines: ReadonlyArray<Readonly<{ startOffsetBytes: number; value: unknown; malformed?: true }>>;
     fileRelPath: string;
     maxItems: number;
     projection?: 'terminal';
@@ -912,15 +978,20 @@ function projectLines(params: Readonly<{
 }> {
     const items: ClaudeSourceItem[] = [];
     let unsupportedRecordCount = 0;
+    let activeReplId: string | undefined;
     for (const line of params.lines) {
         if (items.length >= params.maxItems) break;
+        const correlated = correlateClaudeCodeModeTranscriptRow(line.value, activeReplId);
+        activeReplId = correlated.activeReplId;
         const projected = projectForwardLine({
             fileRelPath: params.fileRelPath,
             lineStartOffsetBytes: line.startOffsetBytes,
-            lineValue: line.value,
+            lineValue: correlated.row,
+            scriptResultId: correlated.scriptResultId,
+            alreadyCorrelated: true,
             maxItems: params.maxItems - items.length,
         }, params.projection, undefined, true);
-        if (projected.disposition === 'unsupported') unsupportedRecordCount += 1;
+        if (!line.malformed && projected.disposition === 'unsupported') unsupportedRecordCount += 1;
         for (const item of projected.items) {
             if (items.length >= params.maxItems) break;
             items.push(item);
@@ -929,9 +1000,41 @@ function projectLines(params: Readonly<{
     return { items, unsupportedRecordCount };
 }
 
-function unsupportedRecordDiagnostics(count: number) {
-    return count > 0 ? { diagnostics: [{ code: 'external_sessions_transcript_unsupported_record',
-        severity: 'benign', count, positions: [] }] satisfies AgentExternalSessionsReadAfterDiagnostic[] } : {};
+function includeMalformedJsonRecord(
+    current: AgentExternalSessionsReadAfterDiagnostic | undefined,
+    line: Readonly<{ malformed?: true; startOffsetBytes: number }>,
+): AgentExternalSessionsReadAfterDiagnostic | undefined {
+    if (!line.malformed) return current;
+    const positions = current?.positions ?? [];
+    return {
+        code: 'malformed_source_json',
+        severity: 'required',
+        count: (current?.count ?? 0) + 1,
+        positions: positions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS
+            ? [...positions, line.startOffsetBytes]
+            : positions,
+    };
+}
+
+function withMalformedJsonDiagnostic(
+    diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined,
+    malformed: AgentExternalSessionsReadAfterDiagnostic | undefined,
+): readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined {
+    return malformed ? [...(diagnostics ?? []), malformed] : diagnostics;
+}
+
+function transcriptPageDiagnostics(diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined, unsupportedCount: number) {
+    if (unsupportedCount === 0) return diagnostics?.length ? { diagnostics } : {};
+    return { diagnostics: [...(diagnostics ?? []), { code: 'external_sessions_transcript_unsupported_record',
+        severity: 'benign', count: unsupportedCount, positions: [] }] satisfies AgentExternalSessionsReadAfterDiagnostic[] };
+}
+
+function forwardPageDiagnostics(diagnostics: readonly AgentExternalSessionsReadAfterDiagnostic[] | undefined) {
+    return transcriptPageDiagnostics(
+        diagnostics?.filter(diagnostic => diagnostic.severity === 'required'),
+        diagnostics?.filter(diagnostic => diagnostic.code === 'unsupported_record_skipped')
+            .reduce((count, diagnostic) => count + diagnostic.count, 0) ?? 0,
+    );
 }
 
 function transcriptDiscontinuity(reason: 'source_identity_changed' | 'source_identity_unavailable' | 'path_authority' | 'frontier_anchor' | 'transcript_record_limit') {
@@ -945,6 +1048,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
     providerSessionId: string;
     direction: 'older' | 'newer';
     projection?: 'terminal';
+    includeMediaReferences?: boolean;
     cursor?: string;
     maxBytes: number;
     maxItems: number;
@@ -994,6 +1098,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             providerSessionId: params.providerSessionId,
             cursor: initialCursor,
             projection: params.projection,
+            includeMediaReferences: params.includeMediaReferences,
             maxBytes: params.maxBytes,
             maxItems: params.maxItems,
             signal: params.signal,
@@ -1008,8 +1113,24 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                                 tailCursor,
                                 hasMore,
                                 ...(candidate.truncated ? { truncated: true } : {}),
+                                ...forwardPageDiagnostics(candidate.diagnostics),
                             });
                         },
+                        ...(params.resultBudget.fitsIncremental
+                            ? {
+                                fitsIncremental(candidate, proposedItems) {
+                                    const hasMore = candidate.hasMore === true;
+                                    return params.resultBudget!.fitsIncremental!({
+                                        items: candidate.items,
+                                        nextCursor: hasMore ? candidate.nextCursor : null,
+                                        tailCursor,
+                                        hasMore,
+                                        ...(candidate.truncated ? { truncated: true } : {}),
+                                        ...forwardPageDiagnostics(candidate.diagnostics),
+                                    }, proposedItems);
+                                },
+                            }
+                            : {}),
                     },
                 }
                 : {}),
@@ -1028,9 +1149,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             ...(truncated ? transcriptDiscontinuity(forward.readAfterOutcome === 'source_replaced'
                 ? 'source_identity_changed' : forward.readAfterOutcome === 'gap_or_cursor_expired'
                     ? 'frontier_anchor' : forward.readAfterOutcome === 'source_unavailable'
-                        ? 'source_identity_unavailable' : 'transcript_record_limit') : unsupportedRecordDiagnostics(
-                            forward.diagnostics?.filter(diagnostic => diagnostic.code === 'unsupported_record_skipped')
-                                .reduce((count, diagnostic) => count + diagnostic.count, 0) ?? 0)),
+                        ? 'source_identity_unavailable' : 'transcript_record_limit') : forwardPageDiagnostics(forward.diagnostics)),
         };
     }
     const decoded = decodeBackwardCursor(params.cursor);
@@ -1089,9 +1208,6 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         includeMalformedRecords: true,
     });
     throwIfAborted(params.signal);
-    if (page.diagnostics?.some((diagnostic) => diagnostic.code === 'malformed_source_utf8')) {
-        throw new Error('Claude transcript source contains malformed UTF-8.');
-    }
     const tailCursor = endOffsetBytes === fileSize
         ? await createForwardCursor({
             filePath: resolved.filePath,
@@ -1108,7 +1224,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
     }
     const maxItems = Math.max(1, Math.trunc(params.maxItems));
     if (params.resultBudget || params.projection === 'terminal') {
-        const items: ClaudeSourceItem[] = [];
+        const reversedItems: ClaudeSourceItem[] = [];
         let nextEndOffsetBytes = page.items.length === 0
             ? page.nextEndOffsetBytes
             : endOffsetBytes;
@@ -1116,6 +1232,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         // Represent unsupported rows within the same budget as ordinary rows.
         // A refused row stays behind nextCursor rather than becoming a loss.
         let unsupportedRecordCount = 0;
+        let malformedJson: AgentExternalSessionsReadAfterDiagnostic | undefined;
 
         for (let index = page.items.length - 1; index >= 0; index -= 1) {
             throwIfAborted(params.signal);
@@ -1126,15 +1243,14 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                 fileRelPath: resolved.fileRelPath,
                 lineStartOffsetBytes: line.startOffsetBytes,
                 lineValue: line.value,
-                maxItems: maxItems - items.length,
-            }, params.projection, selection.selected);
+                maxItems: maxItems - reversedItems.length,
+            }, params.projection, selection.selected, params.includeMediaReferences);
             const mapped = projected.items;
-            if (items.length + mapped.length > maxItems) {
-                if (items.length === 0) throw new ClaudeTranscriptResultBudgetTooSmallError('transcript_item_count_budget');
+            if (reversedItems.length + mapped.length > maxItems) {
+                if (reversedItems.length === 0) throw new ClaudeTranscriptResultBudgetTooSmallError('transcript_item_count_budget');
                 stoppedBeforeOlderLine = true;
                 break;
             }
-            const proposedItems = [...mapped, ...items];
             const proposedNextEndOffsetBytes = line.startOffsetBytes;
             const proposedHasMore = index > 0 || !page.reachedStart;
             const proposedNextCursor = proposedHasMore
@@ -1145,28 +1261,38 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                     branchParentUuid: selection.parentUuid,
                 })
                 : null;
-            const proposed = {
-                items: proposedItems,
-                nextCursor: proposedNextCursor,
-                tailCursor,
-                hasMore: proposedHasMore,
-                ...(cursorMismatch ? { truncated: true } : unsupportedRecordDiagnostics(
-                    unsupportedRecordCount + (projected.disposition === 'unsupported' ? 1 : 0))),
-            };
-            if (params.resultBudget && !params.resultBudget.fits(proposed)) {
-                if (items.length === 0) {
-                    throw new ClaudeTranscriptResultBudgetTooSmallError(
-                        'transcript_item_byte_budget',
-                    );
+            const proposedMalformed = includeMalformedJsonRecord(malformedJson, line);
+            const proposedUnsupported = unsupportedRecordCount + (!line.malformed && projected.disposition === 'unsupported' ? 1 : 0);
+            if (params.resultBudget) {
+                const envelopeMeta = {
+                    nextCursor: proposedNextCursor,
+                    tailCursor,
+                    hasMore: proposedHasMore,
+                    ...(cursorMismatch ? { truncated: true } : transcriptPageDiagnostics(
+                        withMalformedJsonDiagnostic(page.diagnostics, proposedMalformed), proposedUnsupported)),
+                };
+                const fits = params.resultBudget.fitsIncremental
+                    ? params.resultBudget.fitsIncremental({ items: reversedItems, ...envelopeMeta }, mapped)
+                    : params.resultBudget.fits({ items: [...mapped, ...[...reversedItems].reverse()], ...envelopeMeta });
+                if (!fits) {
+                    if (reversedItems.length === 0) {
+                        throw new ClaudeTranscriptResultBudgetTooSmallError(
+                            'transcript_item_byte_budget',
+                        );
+                    }
+                    stoppedBeforeOlderLine = true;
+                    break;
                 }
-                stoppedBeforeOlderLine = true;
-                break;
             }
-            items.splice(0, items.length, ...proposedItems);
+            for (let mappedIndex = mapped.length - 1; mappedIndex >= 0; mappedIndex -= 1) {
+                reversedItems.push(mapped[mappedIndex]!);
+            }
             nextEndOffsetBytes = proposedNextEndOffsetBytes;
             branchParentUuid = selection.parentUuid;
-            if (projected.disposition === 'unsupported') unsupportedRecordCount += 1;
+            malformedJson = proposedMalformed;
+            unsupportedRecordCount = proposedUnsupported;
         }
+        const items = reversedItems.reverse();
 
         const hasMore = stoppedBeforeOlderLine || !page.reachedStart;
         const nextCursor = hasMore
@@ -1188,7 +1314,8 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
             nextCursor,
             tailCursor,
             hasMore,
-            ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : unsupportedRecordDiagnostics(unsupportedRecordCount)),
+            ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(
+                withMalformedJsonDiagnostic(page.diagnostics, malformedJson), unsupportedRecordCount)),
         };
         if (params.resultBudget && !params.resultBudget.fits(result)) {
             throw new ClaudeTranscriptResultBudgetTooSmallError(
@@ -1198,11 +1325,13 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         return result;
     }
     const selectedOffsets = new Set<number>();
+    let malformedJson: AgentExternalSessionsReadAfterDiagnostic | undefined;
     for (let index = page.items.length - 1; index >= 0; index -= 1) {
         const line = page.items[index]!;
         const selection = selectClaudeExternalBranchLine(line.value, branchParentUuid);
         branchParentUuid = selection.parentUuid;
         if (selection.selected) selectedOffsets.add(line.startOffsetBytes);
+        malformedJson = includeMalformedJsonRecord(malformedJson, line);
     }
     const { items, unsupportedRecordCount } = projectLines({
         lines: page.items.filter((line) => selectedOffsets.has(line.startOffsetBytes)),
@@ -1228,7 +1357,8 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
         nextCursor,
         tailCursor,
         hasMore,
-        ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : unsupportedRecordDiagnostics(unsupportedRecordCount)),
+        ...(cursorMismatch ? transcriptDiscontinuity('path_authority') : transcriptPageDiagnostics(
+            withMalformedJsonDiagnostic(page.diagnostics, malformedJson), unsupportedRecordCount)),
     };
 }
 
@@ -1238,6 +1368,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     providerSessionId: string;
     cursor: string;
     projection?: 'terminal';
+    includeMediaReferences?: boolean;
     maxBytes: number;
     maxItems: number;
     signal?: AbortSignal;
@@ -1346,9 +1477,21 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     // incomplete tail. It needs no historical branch walk. For new records,
     // walk from the current leaf only as far as this page and retain no prefix
     // decisions: already acknowledged ancestors cannot change its selection.
-    const branch = params.projection === 'terminal' || read.items.length === 0 ? { offsets: null, partial: false }
-        : await readClaudeExternalTranscriptBranch({ filePath: resolved.filePath, maxBytes: params.maxBytes, signal: params.signal,
-            range: { startOffsetBytes: read.items[0]!.startOffsetBytes, endOffsetBytes: read.nextOffsetBytes } });
+    const branch = params.projection === 'terminal' || read.items.length === 0
+        ? { offsets: null, partial: false }
+        : read.reachedEnd && read.nextOffsetBytes >= fileSize
+            ? selectClaudeExternalBranchInMemory(read.items)
+            : await readClaudeExternalTranscriptBranch({
+                filePath: resolved.filePath,
+                maxBytes: params.maxBytes,
+                signal: params.signal,
+                range: { startOffsetBytes: read.items[0]!.startOffsetBytes, endOffsetBytes: read.nextOffsetBytes },
+            });
+    let activeReplId = decoded.v === 3 ? decoded.activeReplId : undefined;
+    const correlateLine = (line: typeof read.items[number]) => branch.offsets?.has(line.startOffsetBytes) === false
+        ? { row: line.value, activeReplId, scriptResultId: undefined }
+        : correlateClaudeCodeModeTranscriptRow(line.value, activeReplId);
+    let malformedJson: AgentExternalSessionsReadAfterDiagnostic | undefined;
     if (params.resultBudget || params.projection === 'terminal') {
         // The budget is measured against the cursor this page would actually
         // return, so the probe carries the file's real generation rather than a
@@ -1369,12 +1512,15 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             throwIfAborted(params.signal);
             const line = read.items[index];
             if (!line) continue;
+            const correlated = correlateLine(line);
             const projected = projectForwardLine({
                 fileRelPath: resolved.fileRelPath,
                 lineStartOffsetBytes: line.startOffsetBytes,
-                lineValue: line.value,
+                lineValue: correlated.row,
+                scriptResultId: correlated.scriptResultId,
+                alreadyCorrelated: true,
                 maxItems: maxItems - items.length,
-            }, params.projection, branch.offsets);
+            }, params.projection, branch.offsets, false, params.includeMediaReferences);
             const mapped = projected.items;
             if (items.length + mapped.length > maxItems) {
                 if (items.length === 0) {
@@ -1384,34 +1530,43 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 }
                 break;
             }
-            const proposedItems = [...items, ...mapped];
             const proposedNextOffsetBytes = read.items[index + 1]?.startOffsetBytes
                 ?? read.nextOffsetBytes;
-            const proposed = {
-                items: proposedItems,
-                nextCursor: encodeForwardCursorEnvelopeProbe({
-                    fileRelPath: resolved.fileRelPath,
-                    offsetBytes: proposedNextOffsetBytes,
-                    sourceGeneration: forwardSourceGeneration,
-                }),
-                truncated: false,
-                hasMore: read.hitPageLimit || proposedNextOffsetBytes < read.nextOffsetBytes,
-            };
-            if (params.resultBudget && !params.resultBudget.fits(proposed)) {
-                if (items.length === 0) {
-                    throw new ClaudeTranscriptResultBudgetTooSmallError(
-                        'transcript_item_byte_budget',
-                    );
+            const proposedMalformed = includeMalformedJsonRecord(malformedJson, line);
+            const proposedDiagnostics = withMalformedJsonDiagnostic(read.diagnostics, proposedMalformed);
+            if (params.resultBudget) {
+                const envelopeMeta = {
+                    nextCursor: encodeForwardCursorEnvelopeProbe({
+                        fileRelPath: resolved.fileRelPath,
+                        offsetBytes: proposedNextOffsetBytes,
+                        sourceGeneration: forwardSourceGeneration,
+                        activeReplId: correlated.activeReplId,
+                    }),
+                    truncated: false,
+                    hasMore: read.hitPageLimit || proposedNextOffsetBytes < read.nextOffsetBytes,
+                    ...(proposedDiagnostics ? { diagnostics: proposedDiagnostics } : {}),
+                };
+                const fits = params.resultBudget.fitsIncremental
+                    ? params.resultBudget.fitsIncremental({ items, ...envelopeMeta }, mapped)
+                    : params.resultBudget.fits({ items: [...items, ...mapped], ...envelopeMeta });
+                if (!fits) {
+                    if (items.length === 0) {
+                        throw new ClaudeTranscriptResultBudgetTooSmallError(
+                            'transcript_item_byte_budget',
+                        );
+                    }
+                    break;
                 }
-                break;
             }
             if (projected.disposition === 'known_non_transcript') {
                 knownNonTranscriptPositions.push(line.startOffsetBytes);
             } else if (projected.disposition === 'unsupported') {
                 unsupportedPositions.push(line.startOffsetBytes);
             }
-            items.splice(0, items.length, ...proposedItems);
+            malformedJson = proposedMalformed;
+            if (mapped.length > 0) items.push(...mapped);
             nextOffsetBytes = proposedNextOffsetBytes;
+            activeReplId = correlated.activeReplId;
         }
 
         const nextCursor = await createForwardCursor({
@@ -1419,6 +1574,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             fileRelPath: resolved.fileRelPath,
             offsetBytes: nextOffsetBytes,
             signal: params.signal,
+            activeReplId,
         });
         if (!nextCursor) {
             return {
@@ -1429,10 +1585,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
             };
         }
         const diagnostics = [
-            ...(read.diagnostics ?? []).map((diagnostic) => ({
-                ...diagnostic,
-                severity: 'required' as const,
-            })),
+            ...(withMalformedJsonDiagnostic(read.diagnostics, malformedJson) ?? []),
             ...(knownNonTranscriptPositions.length > 0
                 ? [{
                     code: 'non_transcript_record_skipped',
@@ -1471,12 +1624,17 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
     const maxItems = Math.max(1, Math.trunc(params.maxItems));
     for (const line of read.items) {
         if (projectedItems.length >= maxItems) break;
+        const correlated = correlateLine(line);
+        activeReplId = correlated.activeReplId;
         const projected = projectForwardLine({
             fileRelPath: resolved.fileRelPath,
             lineStartOffsetBytes: line.startOffsetBytes,
-            lineValue: line.value,
+            lineValue: correlated.row,
+            scriptResultId: correlated.scriptResultId,
+            alreadyCorrelated: true,
             maxItems: maxItems - projectedItems.length,
         }, undefined, branch.offsets);
+        malformedJson = includeMalformedJsonRecord(malformedJson, line);
         if (projected.disposition === 'known_non_transcript') {
             knownNonTranscriptPositions.push(line.startOffsetBytes);
         } else if (projected.disposition === 'unsupported') {
@@ -1492,6 +1650,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
         fileRelPath: resolved.fileRelPath,
         offsetBytes: read.nextOffsetBytes,
         signal: params.signal,
+        activeReplId,
     });
     if (!nextCursor) {
         return {
@@ -1502,10 +1661,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
         };
     }
     const diagnostics = [
-        ...(read.diagnostics ?? []).map((diagnostic) => ({
-            ...diagnostic,
-            severity: 'required' as const,
-        })),
+        ...(withMalformedJsonDiagnostic(read.diagnostics, malformedJson) ?? []),
         ...(knownNonTranscriptPositions.length > 0
             ? [{
                 code: 'non_transcript_record_skipped',
@@ -1530,4 +1686,58 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
         hasMore: read.hitPageLimit,
         ...(diagnostics.length > 0 ? { diagnostics } : {}),
     };
+}
+
+/** Reopen only a fact already accepted by the ordered Session importer. */
+export async function materializeClaudeExternalSessionTranscriptMedia(params: Readonly<{
+    source: ClaudeExternalSessionSource;
+    env: NodeJS.ProcessEnv;
+    providerSessionId: string;
+    itemId: string;
+    sourceMessageId: string;
+    toolCallId: string;
+    cursor: string;
+    maxBytes: number;
+    media: Pick<SessionMediaService, 'publishToolResultMedia'>;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    throwIfAborted(params.signal);
+    const cursor = decodeForwardCursor(params.cursor) ?? decodeBackwardCursor(params.cursor);
+    const offsetBytes = readClaudeJsonlToolResultItemOffset(params.itemId);
+    if (!cursor || cursor.v !== 3 || offsetBytes === null) {
+        throw new ClaudeTranscriptInvalidCursorError('Claude media source fact is not pinned.');
+    }
+    const resolved = await resolveClaudeJsonlSessionFile({ source: params.source, env: params.env,
+        remoteSessionId: params.providerSessionId, signal: params.signal });
+    if (!resolved || resolved.fileRelPath !== cursor.fileRelPath) {
+        throw new ClaudeCandidateSourceChangedError();
+    }
+    const assertSource = async () => {
+        const evidence = await readSourceAnchorEvidence(resolved.filePath, cursor.sourceAnchorOffsetBytes, params.signal);
+        if (!evidence || evidence.sourceGeneration !== cursor.sourceGeneration
+            || evidence.sourceAnchorSha256 !== cursor.sourceAnchorSha256) {
+            throw new ClaudeCandidateSourceChangedError();
+        }
+    };
+    await assertSource();
+    const size = await readClaudeJsonlFileSize(resolved.filePath, params.signal);
+    if (offsetBytes >= size) throw new ClaudeCandidateSourceChangedError();
+    // Reuse the source scanner's existing row budget and stop after one exact row.
+    const read = await readJsonlFileForward({ filePath: resolved.filePath, offsetBytes,
+        maxBytes: params.maxBytes, maxItems: 1, signal: params.signal });
+    const line = read.items[0];
+    if (!line || line.startOffsetBytes !== offsetBytes) throw new ClaudeCandidateSourceChangedError();
+    const context = { fileRelPath: resolved.fileRelPath, lineStartOffsetBytes: offsetBytes, lineValue: line.value };
+    const eligible = projectMediaEligibleLine(context, true).items.some(item => item.id === params.itemId
+        && item.toolResultMedia?.sourceMessageId === params.sourceMessageId
+        && item.toolResultMedia.toolCallId === params.toolCallId);
+    const media = readClaudeToolResultMediaRequests(line.value, context).find(candidate =>
+        candidate.request.toolCallId === params.toolCallId
+        && candidate.sourceMessageId === params.sourceMessageId);
+    if (!eligible || !media) throw new ClaudeCandidateSourceChangedError();
+    await assertSource();
+    throwIfAborted(params.signal);
+    const publish = params.media.publishToolResultMedia;
+    if (!publish) throw new Error('external_session_transcript_media_unavailable');
+    await publish.call(params.media, media.request, params.signal ? { signal: params.signal } : undefined);
 }

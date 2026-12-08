@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -6,6 +7,11 @@ import {
     encodePasswordCredentialFieldV1,
     type PasswordCredentialMutationV1,
 } from "@happier-dev/protocol";
+import {
+    createPasswordMutationChallengeSigningInputV3,
+    type PasswordMutationChallengeProofV1,
+} from "@happier-dev/protocol/auth/passwordMutationChallenge";
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -45,11 +51,11 @@ describe("Key Challenge password mutation (real database)", () => {
                 createPasswordMutationChallengeSigningInputV1(challenge), signing.secretKey,
             ))),
         };
-        const consume = (candidate = mutation) => inTx(async (tx) => {
+        const consume = (candidate = mutation, candidateProof: PasswordMutationChallengeProofV1 = proof) => inTx(async (tx) => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
-            return consumePasswordMutationKeyChallengeInTx(tx, { mutation: candidate, proof, env: process.env });
+            return consumePasswordMutationKeyChallengeInTx(tx, { mutation: candidate, proof: candidateProof, env: process.env });
         });
-        return { account, mutation, challenge, proof, consume };
+        return { account, mutation, challenge, proof, consume, locator: signing.publicKey };
     }
 
     it("rejects a valid signing proof for a currently Plain Account without consuming it", async () => {
@@ -65,6 +71,28 @@ describe("Key Challenge password mutation (real database)", () => {
         expect(await prepared.consume()).toBe(false);
         expect(await db.keyChallengeV2.findUnique({ where: { id: prepared.challenge.challengeId } }))
             .toMatchObject({ consumedAt: null });
+    });
+
+    it("rejects an incumbent Ed25519 mutation proof when enrollment precedes consumption", async () => {
+        const prepared = await prepare();
+        const pqSeed = new Uint8Array(32).fill(114);
+        await db.account.update({
+            where: { id: prepared.account.id },
+            data: { pqSigningPublicKey: new Uint8Array(await deriveAccountMlDsa65PublicKey(pqSeed)) },
+        });
+
+        expect(await prepared.consume()).toBe(false);
+        expect(await db.keyChallengeV2.findUnique({ where: { id: prepared.challenge.challengeId } }))
+            .toMatchObject({ consumedAt: null });
+        const signingInput = createPasswordMutationChallengeSigningInputV3(prepared.challenge, prepared.locator);
+        const proof = {
+            ...prepared.proof,
+            proofSuite: "ml-dsa-65" as const,
+            signature: encodePasswordCredentialFieldV1(await signAccountMlDsa65(signingInput, pqSeed, randomBytes)),
+        };
+        expect(await prepared.consume({ ...prepared.mutation, expectedCredentialRevision: 2 }, proof)).toBe(false);
+        expect(await prepared.consume(prepared.mutation, proof)).toBe(true);
+        expect(await prepared.consume(prepared.mutation, proof)).toBe(false);
     });
 
     it("binds mutation revision and kind, and claims a matching proof only once", async () => {
@@ -91,22 +119,14 @@ describe("Key Challenge password mutation (real database)", () => {
         expect(await prepared.consume()).toBe(false);
     });
 
-    it("reads persisted Home identity within the caller transaction and rejects a changed Home", async () => {
+    it("rejects a challenge issued for a different Home before consumption", async () => {
         const prepared = await prepare();
-        const wrongHome = { ...process.env, HAPPIER_SERVER_IDENTITY_ID: "srv_different_home" };
-        expect(await inTx(async (tx) => {
-            await acquireAccountSessionOwnerMetadataFenceInTx(tx, prepared.account.id, "exclusive");
-            return consumePasswordMutationKeyChallengeInTx(tx, {
-                mutation: prepared.mutation, proof: prepared.proof, env: wrongHome,
-            });
-        })).toBe(false);
-        const persistedHome = { ...process.env, HAPPIER_SERVER_IDENTITY_ID: undefined };
-        expect(await inTx(async (tx) => {
-            await acquireAccountSessionOwnerMetadataFenceInTx(tx, prepared.account.id, "exclusive");
-            return consumePasswordMutationKeyChallengeInTx(tx, {
-                mutation: prepared.mutation, proof: prepared.proof, env: persistedHome,
-            });
-        })).toBe(true);
+        const where = { id: prepared.challenge.challengeId };
+        await db.keyChallengeV2.update({ where, data: { audienceServerIdentityId: "srv_different_home" } });
+        expect(await prepared.consume()).toBe(false);
+        expect(await db.keyChallengeV2.findUnique({ where })).toMatchObject({ consumedAt: null });
+        await db.keyChallengeV2.update({ where, data: { audienceServerIdentityId: prepared.challenge.audience.serverIdentityId } });
+        expect(await prepared.consume()).toBe(true);
     });
 
     it("rejects a substituted Account signing key without consuming the challenge", async () => {

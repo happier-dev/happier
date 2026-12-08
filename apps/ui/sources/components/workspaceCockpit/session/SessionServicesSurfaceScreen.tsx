@@ -1,8 +1,10 @@
 import * as React from 'react';
 
+import { ProjectCommandOutputHost } from '@/components/inbox/actionOperations/projectCommandOutputHost';
+
 import { LocalServicesSurfaceHost, type LocalServicesSurfaceHostProps } from '@/components/sessions/localServices';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
-import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import type { FrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type {
     LocalServiceLauncherSnapshotClient,
     LocalServiceLauncherState,
@@ -15,35 +17,38 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 export type SessionServicesSurfaceScreenProps = Readonly<{
     sessionId?: string;
     serverId?: string | null;
+    outputScopeId?: string | null;
     machineId?: string | null;
     inventoryState?: LocalServiceInventoryState;
     launcherState?: LocalServiceLauncherState | null;
     launcherSnapshotClient?: LocalServiceLauncherSnapshotClient;
     publicPreviewState?: LocalServicePublicPreviewState | null;
     publicPreviewStatusClient?: LocalServicePublicPreviewStatusClient;
-    runtimeActionExecute?: FrontDoorRuntimeActionExecute;
+    runtimeActionExecute?: FrontDoorRuntimeActionExecutor;
     onOpenServiceInBrowser?: LocalServicesSurfaceHostProps['onOpenServiceInBrowser'];
 }>;
 
 export function SessionServicesSurfaceScreen(props: SessionServicesSurfaceScreenProps = {}): React.ReactElement {
     const sessionId = props.sessionId ?? '';
-    const sessionMachineTarget = useSessionMachineTarget(sessionId);
     const preferredServerId = usePreferredServerIdForSession({ serverId: props.serverId, sessionId });
+    const sessionMachineTarget = useSessionMachineDisplayTarget(sessionId, preferredServerId);
     const machineId = props.machineId ?? sessionMachineTarget?.machineId ?? null;
 
     return (
-        <LocalServicesSurfaceHost
-            machineId={machineId}
-            serverId={preferredServerId}
-            sessionId={props.sessionId}
-            inventoryState={props.inventoryState}
-            launcherState={props.launcherState}
-            launcherSnapshotClient={props.launcherSnapshotClient}
-            publicPreviewState={props.publicPreviewState}
-            publicPreviewStatusClient={props.publicPreviewStatusClient}
-            runtimeActionExecute={props.runtimeActionExecute}
-            onOpenServiceInBrowser={props.onOpenServiceInBrowser}
-            testID="session-mobile-services"
-        />
+        <ProjectCommandOutputHost scopeId={props.outputScopeId}>
+            <LocalServicesSurfaceHost
+                machineId={machineId}
+                serverId={preferredServerId}
+                sessionId={props.sessionId}
+                inventoryState={props.inventoryState}
+                launcherState={props.launcherState}
+                launcherSnapshotClient={props.launcherSnapshotClient}
+                publicPreviewState={props.publicPreviewState}
+                publicPreviewStatusClient={props.publicPreviewStatusClient}
+                runtimeActionExecute={props.runtimeActionExecute}
+                onOpenServiceInBrowser={props.onOpenServiceInBrowser}
+                testID="session-mobile-services"
+            />
+        </ProjectCommandOutputHost>
     );
 }

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import {
     listActionSettingsEntryStatusParts,
     resolveActionSettingsEntryStatusSummary,
@@ -7,6 +8,8 @@ import {
 import { normalizeActionsSettings } from './normalizeActionsSettings';
 import { getActionSettingsTargetDefinition } from './actionSettingsTargets';
 import { listActionSettingsTargetDefinitions } from './actionSettingsTargetDefinitions';
+import { buildActionSettingsEntries } from './buildActionSettingsEntries';
+import { DEFAULT_ACTIONS_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
 
 function target(
     id: ActionSettingsEntryStatusTarget['id'],
@@ -21,6 +24,27 @@ function target(
 }
 
 describe('resolveActionSettingsEntryStatusSummary', () => {
+    it('does not reparse the admitted Account document for each visible Action status', () => {
+        // QA A's measured document has 44 overrides. Keep the real policy and schema path;
+        // the spy observes ingress work without replacing the schema implementation.
+        const settings = normalizeActionsSettings({ v: 1, actions: Object.fromEntries(
+            Array.from({ length: 44 }, (_, index) => [`qa.cost/actions/action-${index}`, {
+                approvalRequiredSurfaces: ['agent'],
+            }]),
+        ) });
+        const parse = vi.spyOn(ActionsSettingsV1Schema, 'safeParse');
+        try {
+            for (let index = 0; index < 44; index++) {
+                const actionId = `qa.cost/actions/action-${index}` as const;
+                const definitions = listActionSettingsTargetDefinitions({ surfaces: { agent: true }, placements: [] });
+                const summary = resolveActionSettingsEntryStatusSummary({ settings, actionId,
+                    targets: definitions.map(definition => ({ id: definition.id, definition, state: 'on' as const })),
+                });
+                expect(summary.askFirstCount).toBe(1);
+            }
+            expect(parse).toHaveBeenCalledTimes(0);
+        } finally { parse.mockRestore(); }
+    });
     it('describes effective approval by audience and declared danger, including an explicit integration waiver', () => {
         const actionId = 'acme.forge/actions/merge' as const;
         const definitions = listActionSettingsTargetDefinitions({
@@ -34,13 +58,13 @@ describe('resolveActionSettingsEntryStatusSummary', () => {
             audiences: [
                 { audience: 'human', allowedCount: 0, askFirstCount: 1, offCount: 0 },
                 { audience: 'agent', allowedCount: 0, askFirstCount: 1, offCount: 0 },
-                { audience: 'integration', allowedCount: 1, askFirstCount: 2, offCount: 0 },
+                { audience: 'integration', allowedCount: 1, askFirstCount: 2, offCount: 1, departed: true },
             ],
             danger: 'external',
         });
         expect(listActionSettingsEntryStatusParts(summary).map((part) => part.labelKey)).toEqual([
-            'settingsActions.status.humanAskFirst', 'settingsActions.status.agentAskFirst',
-            'settingsActions.status.integrationAllowed', 'settingsActions.status.integrationAskFirst',
+            // Only the audience set away from its defaults (the integration waiver) is named, once.
+            'settingsActions.status.integrationAskFirst',
             'settingsActions.status.external',
         ]);
     });
@@ -128,11 +152,58 @@ describe('resolveActionSettingsEntryStatusSummary', () => {
             askFirstCount: 0,
             offCount: 1,
             unavailableCount: 6,
-            audiences: [{ audience: 'integration', allowedCount: 1, askFirstCount: 0, offCount: 1 }],
+            audiences: [{ audience: 'integration', allowedCount: 1, askFirstCount: 0, offCount: 1, departed: true }],
             danger: null,
         })).toEqual([
-            { labelKey: 'settingsActions.status.integrationAllowed', partial: true },
+            // A tie reads as the stricter state, once.
             { labelKey: 'settingsActions.status.integrationOff', partial: true },
         ]);
+    });
+
+    it('names each audience once per row, by the state most of its surfaces have', () => {
+        expect(listActionSettingsEntryStatusParts({
+            allowedCount: 3,
+            askFirstCount: 2,
+            offCount: 1,
+            unavailableCount: 0,
+            audiences: [
+                { audience: 'agent', allowedCount: 0, askFirstCount: 1, offCount: 0, departed: true },
+                { audience: 'integration', allowedCount: 3, askFirstCount: 1, offCount: 1, departed: true },
+            ],
+            danger: null,
+        })).toEqual([
+            { labelKey: 'settingsActions.status.agentAskFirst', partial: false },
+            { labelKey: 'settingsActions.status.integrationAllowed', partial: true },
+        ]);
+    });
+    it('says nothing about an audience left on its defaults', () => {
+        expect(listActionSettingsEntryStatusParts({
+            allowedCount: 1, askFirstCount: 1, offCount: 0, unavailableCount: 0,
+            audiences: [
+                { audience: 'human', allowedCount: 1, askFirstCount: 0, offCount: 0 },
+                { audience: 'agent', allowedCount: 0, askFirstCount: 1, offCount: 0, departed: true },
+            ],
+            danger: null,
+        })).toEqual([{ labelKey: 'settingsActions.status.agentAskFirst', partial: false }]);
+    });
+    it('does not count an opt-in placement left at its default (off) as a change', () => {
+        const settings = normalizeActionsSettings({ v: 1, actions: {} });
+        const summary = resolveActionSettingsEntryStatusSummary({
+            settings, actionId: 'review.start', targets: [target('agent_input_chips', 'on', 'review.start')],
+        });
+        expect(summary.audiences.every((audience) => audience.departed !== true)).toBe(true);
+        expect(listActionSettingsEntryStatusParts(summary)).toEqual([]);
+    });
+
+    // WAVE-ACCEPT-1118D: a target that can't skip review asks first by default; an untouched row says nothing.
+    it('reports no change on any Action left on its defaults, including targets that always ask first', () => {
+        const entries = buildActionSettingsEntries({ query: '', settings: DEFAULT_ACTIONS_SETTINGS_V1,
+            availability: { executionRunsEnabled: true, memorySearchEnabled: true, voiceEnabled: true,
+                sessionHandoffEnabled: true, voiceShareDeviceInventory: true } });
+        const changed = entries.filter((entry) => resolveActionSettingsEntryStatusSummary({
+            settings: DEFAULT_ACTIONS_SETTINGS_V1, actionId: entry.actionId, targets: entry.targets,
+        }).audiences.some((audience) => audience.departed === true)).map((entry) => entry.actionId);
+        expect(entries.some((entry) => entry.actionId === 'browser.automation.answerDialog')).toBe(true);
+        expect(changed).toEqual([]);
     });
 });

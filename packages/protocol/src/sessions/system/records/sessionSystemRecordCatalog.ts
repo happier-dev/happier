@@ -1,4 +1,6 @@
-import { z } from 'zod/mini';
+import { UsageSessionFactRecordV1Schema } from '../../../usage/usageWorkEvidence.js';
+import { lazyZodSchema } from '../../../lazyZodSchema.js';
+import { z } from '../../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
 import { SessionBoardLayoutV1Schema } from '../../board/layout.js';
 import { SessionSurfaceItemV1Schema } from '../../board/item.js';
@@ -41,6 +43,15 @@ function defineSessionSystemRecordCatalog<const Catalog extends SessionSystemRec
 }
 
 export const SESSION_SYSTEM_RECORD_CATALOG = defineSessionSystemRecordCatalog({
+  usage: {
+    kinds: {
+      'work_facts.v1': {
+        payloadSchema: lazyZodSchema(() => UsageSessionFactRecordV1Schema),
+        policy: { accountScope: 'actor', read: 'visible', write: 'visible', delete: 'visible',
+          revision: 'opaque-row-version', cas: 'stored-envelope' },
+      },
+    },
+  },
   surface: {
     kinds: {
       'layout.v1': {

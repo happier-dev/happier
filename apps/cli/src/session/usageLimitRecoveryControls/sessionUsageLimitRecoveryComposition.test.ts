@@ -1,3 +1,5 @@
+import '@/testkit/async/mockNodeTimers';
+
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, AgentSessionRuntimeEventSchema, buildUsageLimitIssueFingerprint, type AgentSessionRuntimeEvent, type SessionRuntimeIssueV1, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
@@ -8,6 +10,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { registerSessionUserMessageSendHandler } from '@/rpc/handlers/sessionUserMessageSend';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
@@ -16,6 +19,127 @@ import { createSessionUsageLimitRecoveryRuntime } from './createSessionUsageLimi
 
 describe('native usage-limit recovery composition', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each(['known reset', 'reset learned on probe'] as const)('checks an armed live Session and retains the same cancellable wait (%s)', async timing => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sessionId = 'active-quota-check';
+    const credentials = { token: 'active-quota-check-test', encryption: null };
+    const knownTiming = timing === 'known reset';
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+      code: 'usage_limit', agentId: 'claude', agentTurnId: 'quota-turn', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: knownTiming ? 60_000 : null, retryAfterMs: knownTiming ? 59_000 : null,
+        quotaScope: 'account', recoverability: 'wait' } };
+    const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
+    let metadata = createTestMetadata({ flavor: 'claude', machineId: 'machine-local' });
+    const rawSession = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      latestTurnStatus: 'failed', latestTurnId: 'quota-turn', lastRuntimeIssue: issue });
+    const recoveryWrites: Array<SessionUsageLimitRecoveryV1['status'] | undefined> = [];
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => {
+        metadata = update(metadata);
+        recoveryWrites.push(metadata.sessionUsageLimitRecoveryV1?.status);
+      },
+      readContext: async () => ({ credentials, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(), getAccountSettings: () => null,
+      ...(knownTiming ? {} : { readNativeReadiness: async () => ({ status: 'waiting', retryAfterMs: 59_000 }) }),
+    });
+    const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' });
+    registerSessionControlHandlers(rpc, { getSessionMetadata: () => metadata,
+      sessionRuntimeControls: recovery.controls, isUsageLimitRecoveryEnabled: () => true });
+    try {
+      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, {
+        sessionId, issueFingerprint, resumePromptMode: 'off',
+      })).resolves.toMatchObject({ ok: true, status: 'waiting' });
+      const armed = metadata.sessionUsageLimitRecoveryV1;
+      expect(armed).toMatchObject({ status: 'waiting', issueFingerprint, resetAtMs: 60_000, nextCheckAtMs: 60_000 });
+      recoveryWrites.length = 0;
+      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, {
+        sessionId, resumePromptMode: 'off',
+      })).resolves.toMatchObject({ ok: true, status: 'waiting' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toEqual(armed);
+      expect(recoveryWrites).toEqual(['checking', 'waiting']);
+      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, {
+        sessionId, issueFingerprint, armedAtMs: armed?.armedAtMs,
+      })).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
+    } finally { recovery.dispose(); rpc.clearHandlers(); vi.useRealTimers(); }
+  });
+
+  it.each(['publication', 'restore'] as const)('retains an admitted wait without polling and wakes on %s', async edge => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sessionId = 'quota-publication-edge';
+    const credentials = { token: 'publication-edge-test', encryption: null };
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+      code: 'usage_limit', agentId: 'codex', agentTurnId: 'quota-turn', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: 2_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+    let metadata = createTestMetadata({ flavor: 'codex', machineId: 'machine-local' });
+    const raw = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      metadata: JSON.stringify(metadata), latestTurnStatus: null, lastRuntimeIssue: null });
+    let contextReads = 0;
+    let featureAdmissions = 0;
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
+      readContext: async () => { contextReads += 1; return { credentials, rawSession: raw, metadata, mode: 'plain', ctx: null }; },
+      runRequest: async operation => await operation(), isFeatureEnabled: async () => { featureAdmissions += 1; return true; },
+      readNativeReadiness: async () => ({ ok: true, status: 'ready' }),
+      nowMs: () => Date.now(), getAccountSettings: () => accountSettingsParse({ usageLimitRecoverySettingsV1: {
+        v: 1, mode: 'auto_wait', resumePromptMode: 'off',
+      } }),
+    });
+    try {
+      await recovery.observeFailure(issue);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting', nextCheckAtMs: null });
+      await vi.advanceTimersByTimeAsync(600_001);
+      expect(contextReads).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      raw.latestTurnStatus = 'failed';
+      raw.lastRuntimeIssue = issue;
+      if (edge === 'publication') await recovery.observeFailure(issue);
+      else await recovery.restore();
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'paused', nextCheckAtMs: null });
+      expect(featureAdmissions).toBe(1);
+    } finally { recovery.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each([false, true])('wakes at the known reset without re-admission (native probe: %s)', async hasProbe => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sessionId = 'admitted-quota-wait';
+    const credentials = { token: 'admitted-quota-test', encryption: null };
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+      code: 'usage_limit', agentId: 'codex', agentTurnId: 'quota-turn', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: 2_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+    let metadata = createTestMetadata({ flavor: 'codex', machineId: 'machine-local' });
+    const raw = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      metadata: JSON.stringify(metadata), latestTurnStatus: 'failed', latestTurnId: 'quota-turn', lastRuntimeIssue: issue });
+    let featureAdmissions = 0;
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
+      readContext: async () => ({ credentials, rawSession: raw, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(),
+      isFeatureEnabled: async () => ++featureAdmissions === 1,
+      ...(hasProbe ? { readNativeReadiness: async () => ({ status: 'waiting' }) } : {}),
+      nowMs: () => Date.now(),
+      getAccountSettings: () => accountSettingsParse({ usageLimitRecoverySettingsV1: {
+        v: 1, mode: 'auto_wait', resumePromptMode: 'off',
+      } }),
+    });
+    try {
+      await recovery.observeFailure(issue);
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject({ status: 'waiting', nextCheckAtMs: 2_000 });
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(metadata.sessionUsageLimitRecoveryV1).toMatchObject(hasProbe
+        ? { status: 'waiting', resetAtMs: null, nextCheckAtMs: null }
+        : { status: 'paused', nextCheckAtMs: null });
+      expect(featureAdmissions).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { recovery.dispose(); vi.useRealTimers(); }
+  });
 
   it('replaces an older daemon-owned wait when a new accepted quota failure arrives', async () => {
     const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',

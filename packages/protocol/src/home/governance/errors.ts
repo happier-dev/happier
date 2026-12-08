@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from 'zod/mini';
+import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema } from '../../machines/managed/managedDependencyV1.js';
 
 /**
@@ -22,6 +22,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_policy_revision_conflict',
   /** Home settings changed since the editor loaded them. */
   'home_settings_revision_conflict',
+  'operator_cost_rate_version_conflict',
   /** A retention sweep holds the sweep lock; a dry run can start once it finishes. */
   'retention_sweep_in_progress',
   /** Direct (Iroh) connections are not composed on this Home, or the deployment fixes their mode. */
@@ -30,6 +31,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_iroh_needs_public_address',
   /** The submitted policy is structurally or referentially unusable. */
   'home_policy_invalid',
+  'managed_default_machine_not_member_usable',
   /**
    * The patch widens sign-in, admission or storage policy and did not carry
    * `confirmWidening: true`. Nothing was written; confirm and resend.
@@ -47,6 +49,26 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'invalid_home_cursor',
   /** The target Account does not exist on this Home. */
   'home_account_not_found',
+  /** This Home does not offer hosted plans administration. */
+  'home_plans_unavailable',
+  'home_billing_provider_managed',
+  'home_billing_operation_unsupported',
+  'home_billing_invalid_plan',
+  'home_billing_invalid_meter',
+  'home_billing_batch_conflict',
+  'home_billing_quota_unavailable',
+  'home_billing_provider_unavailable',
+  'home_billing_credit_conflict',
+  /** The Home's plan limits cannot be read as configured, so the Plans editor has nothing sound to edit. */
+  'plans_config_invalid',
+  /** The deployment sets the plan limit overrides itself, so the Home cannot change them. */
+  'plans_overrides_deployment_locked',
+  /** A Plans editor change the Home could not prepare; the three codes below name the cause when it knows it. */
+  'invalid_plan_change',
+  'invalid_plan_field',
+  'invalid_plan_limit',
+  /** A scheduled Plans change must start in the future. */
+  'invalid_effective_at',
   /** The target Account is not active and cannot receive this authority. */
   'home_account_inactive',
   /** Replacement would collide with an existing membership of the same Team. */
@@ -55,16 +77,66 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'account_erasure_incomplete',
   /** Transition cleanup made progress; retry before Account retirement. */
   'account_erasure_transition_cleanup_pending',
+  /** Private upload IO is still in progress; retry before Account retirement. */
+  'account_erasure_upload_pending',
+  /** Deployment retirement or private dependency closure must finish before erasure. */
+  'account_erasure_deployment_cleanup_required',
   'account_erasure_managed_resources_review_required',
 ]));
 
 export type HomeGovernanceErrorCodeV1 = z.infer<typeof HomeGovernanceErrorCodeV1Schema>;
 
+export const AccountErasureDeploymentBlockerV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.enum(['running_work', 'provider_resource', 'teardown_incomplete',
+    'source_sharing', 'environment_dependencies', 'content_sharing', 'graph_dependencies', 'foreign_automation']),
+  environmentId: z.optional(z.string().check(z.minLength(1))),
+  targetLinkId: z.optional(z.string().check(z.minLength(1))),
+  targetKind: z.optional(z.string().check(z.minLength(1))),
+  deploymentId: z.optional(z.string().check(z.minLength(1))),
+  projectSourceId: z.optional(z.string().check(z.minLength(1))),
+  artifactId: z.optional(z.string().check(z.minLength(1))),
+}));
+export type AccountErasureDeploymentBlockerV1 = z.infer<typeof AccountErasureDeploymentBlockerV1Schema>;
+
+const accountErasureDeploymentNextAction = {
+  running_work: 'wait_for_deployment',
+  provider_resource: 'detach_keep_running',
+  teardown_incomplete: 'detach_keep_running',
+  source_sharing: 'resolve_source_sharing',
+  environment_dependencies: 'identify_environment_dependency',
+  content_sharing: 'withdraw_artifact_sharing',
+  graph_dependencies: 'resolve_deployment_references',
+  foreign_automation: 'ask_automation_owner_to_delete',
+} as const satisfies Record<AccountErasureDeploymentBlockerV1['reason'], string>;
+
+export const AccountErasureDeploymentActionDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('account_erasure_deployment_cleanup_required'),
+  blocker: AccountErasureDeploymentBlockerV1Schema,
+  nextAction: z.optional(z.enum(Object.values(accountErasureDeploymentNextAction))),
+}).check(z.refine(details => details.nextAction === undefined
+  || details.nextAction === accountErasureDeploymentNextAction[details.blocker.reason])));
+
+/** Recovery in a public Action result. The Home's HTTP refusal remains the source of the blocker. */
+export function projectAccountErasureDeploymentActionDetailsV1(blocker: AccountErasureDeploymentBlockerV1) {
+  return {
+    error: 'account_erasure_deployment_cleanup_required' as const,
+    blocker,
+    nextAction: accountErasureDeploymentNextAction[blocker.reason],
+  };
+}
+
 export const HomeGovernanceErrorV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  error: z.enum(HomeGovernanceErrorCodeV1Schema.options.filter((value): value is Exclude<(typeof HomeGovernanceErrorCodeV1Schema.options)[number], 'account_erasure_managed_resources_review_required'> => !(['account_erasure_managed_resources_review_required'] as readonly string[]).includes(value))),
+  error: z.enum(HomeGovernanceErrorCodeV1Schema.options.filter((value): value is Exclude<(typeof HomeGovernanceErrorCodeV1Schema.options)[number], 'account_erasure_managed_resources_review_required'> =>
+    value !== 'account_erasure_managed_resources_review_required')),
+}), z.strictObject({
+  error: z.literal('home_billing_provider_rejected'),
+  providerStatus: z.number().check(z.int(), z.minimum(400), z.maximum(499)),
 }), z.strictObject({
   error: z.literal('account_erasure_managed_resources_review_required'),
   resources: z.array(ManagedResourceDependencyV1Schema),
+}), z.strictObject({
+  error: z.literal('account_erasure_deployment_cleanup_required'),
+  blocker: AccountErasureDeploymentBlockerV1Schema,
 })]));
 
 export type HomeGovernanceErrorV1 = z.infer<typeof HomeGovernanceErrorV1Schema>;
@@ -78,30 +150,50 @@ export type HomeGovernanceErrorV1 = z.infer<typeof HomeGovernanceErrorV1Schema>;
  */
 export function homeGovernanceErrorHttpStatusV1(
   code: HomeGovernanceErrorCodeV1,
-): 400 | 403 | 404 | 409 {
+): 400 | 403 | 404 | 409 | 503 {
   switch (code) {
     case 'invalid_home_input':
     case 'home_policy_invalid':
+    case 'managed_default_machine_not_member_usable':
     case 'invalid_home_cursor':
+    case 'home_billing_invalid_plan':
+    case 'home_billing_invalid_meter':
+    case 'invalid_plan_change':
+    case 'invalid_plan_field':
+    case 'invalid_plan_limit':
+    case 'invalid_effective_at':
       return 400;
     case 'home_governance_forbidden':
     case 'home_claim_refused':
       return 403;
     case 'home_account_not_found':
+    case 'home_plans_unavailable':
       return 404;
+    case 'home_billing_provider_unavailable':
+      return 503;
     case 'home_account_inactive':
+    case 'home_billing_provider_managed':
+    case 'home_billing_operation_unsupported':
+    case 'home_billing_batch_conflict':
+    case 'home_billing_credit_conflict':
+    case 'home_billing_quota_unavailable':
+    case 'plans_config_invalid':
+    case 'plans_overrides_deployment_locked':
     case 'home_governance_setup_required':
     case 'home_owner_transfer_required':
     case 'team_owner_transfer_required':
     case 'home_policy_revision_conflict':
     case 'home_policy_widening_unconfirmed':
     case 'home_settings_revision_conflict':
+    case 'operator_cost_rate_version_conflict':
     case 'retention_sweep_in_progress':
     case 'home_iroh_not_available':
     case 'home_iroh_needs_public_address':
     case 'team_membership_transfer_conflict':
     case 'account_erasure_incomplete':
+    case 'account_erasure_deployment_cleanup_required':
     case 'account_erasure_transition_cleanup_pending':
+    case 'account_erasure_upload_pending':
     case 'account_erasure_managed_resources_review_required':
       return 409;
   }

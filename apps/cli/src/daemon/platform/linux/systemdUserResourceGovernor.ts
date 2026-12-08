@@ -1,12 +1,13 @@
 import { getPriority } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { parseProcessOwnerTag, type ParsedProcessOwnerTag } from '@/processes/ownerTag';
 
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
 import {
+  buildSystemdUserRuntimePropertiesArgs,
   HAPPIER_CRITICAL_SLICE_MEMORY_LOW_BYTES,
   HAPPIER_CRITICAL_SLICE_NAME,
 } from '@happier-dev/cli-common/service';
@@ -104,9 +105,28 @@ export async function setGuardSessionMemoryHigh(params: Readonly<{
   unit: string; bytes: number | null; environment?: NodeJS.ProcessEnv;
   execFile?: SystemdUserResourceGovernorExecFile;
 }>): Promise<void> {
-  await (params.execFile ?? execFileWithDeadline)('systemctl', [
-    '--user', 'set-property', '--runtime', params.unit, `MemoryHigh=${params.bytes ?? 'infinity'}`,
-  ], { timeout: SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS, env: params.environment ?? process.env, maxBuffer: 16 * 1024 });
+  await (params.execFile ?? execFileWithDeadline)('systemctl',
+    buildSystemdUserRuntimePropertiesArgs(params.unit, [`MemoryHigh=${params.bytes ?? 'infinity'}`]),
+    { timeout: SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS, env: params.environment ?? process.env, maxBuffer: 16 * 1024 });
+}
+
+/** Scope availability does not require a provisioned governor or memory controller. */
+export async function readSystemdUserManager(params: Readonly<{
+  platform?: NodeJS.Platform;
+  environment?: NodeJS.ProcessEnv;
+  execFile?: SystemdUserResourceGovernorExecFile;
+}> = {}): Promise<Readonly<{ controlGroup: string | undefined }> | null> {
+  if ((params.platform ?? process.platform) !== 'linux') return null;
+  try {
+    const result = await (params.execFile ?? execFileWithDeadline)('systemctl', ['--user', 'show', '--property=ControlGroup'], {
+      timeout: SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS,
+      env: params.environment ?? process.env,
+      maxBuffer: 16 * 1024,
+    });
+    return { controlGroup: parseSystemdProperties(String(result.stdout)).get('ControlGroup') };
+  } catch {
+    return null;
+  }
 }
 
 export async function readGuardCeilingCapability(params: Readonly<{
@@ -116,17 +136,9 @@ export async function readGuardCeilingCapability(params: Readonly<{
   readFile?: (path: string, encoding: 'utf8') => Promise<string>;
 }> = {}): Promise<MachineGuardStateV1['capabilities']['ceiling']> {
   if ((params.platform ?? process.platform) !== 'linux') return { status: 'unavailable', reason: 'not_linux' };
-  let controlGroup: string | undefined;
-  try {
-    const result = await (params.execFile ?? execFileWithDeadline)('systemctl', ['--user', 'show', '--property=ControlGroup'], {
-      timeout: SYSTEMD_USER_RESOURCE_GOVERNOR_PROBE_TIMEOUT_MS,
-      env: params.environment ?? process.env,
-      maxBuffer: 16 * 1024,
-    });
-    controlGroup = parseSystemdProperties(String(result.stdout)).get('ControlGroup');
-  } catch {
-    return { status: 'unavailable', reason: 'no_user_manager' };
-  }
+  const manager = await readSystemdUserManager(params);
+  if (!manager) return { status: 'unavailable', reason: 'no_user_manager' };
+  const { controlGroup } = manager;
   // A live user manager is separate from delegation of the memory controller to its subtree.
   if (controlGroup === undefined || (controlGroup !== '' && !controlGroup.startsWith('/')) || controlGroup.split('/').includes('..')) {
     return { status: 'unavailable', reason: 'no_memory_controller' };
@@ -227,21 +239,48 @@ function buildSystemdUserScopedLaunchSpecForSlice(
   };
 }
 
+const HAPPIER_JOBS_SLICE_POLICY: SystemdUserSlicePolicy = {
+  sliceName: HAPPIER_JOBS_SLICE_NAME,
+  expectedProperties: HAPPIER_JOBS_SLICE_EXPECTED_PROPERTIES,
+  requiredFiniteProperties: ['MemoryHigh'],
+};
+
+const hostJobsSliceReads = new Map<string, Promise<boolean>>();
+
 /**
- * Checking the expected jobs policy keeps an arbitrary Linux host on its
- * existing launch path instead of turning a missing user manager into a
- * session-start failure.
+ * Readiness is shared only while the same manager and slice are being queried.
+ * Each launch still owns cancellation and scope admission.
  */
 export async function isSystemdUserResourceGovernorReady(params: Readonly<{
   platform?: NodeJS.Platform;
   environment?: NodeJS.ProcessEnv;
   execFile?: SystemdUserResourceGovernorExecFile;
 }> = {}): Promise<boolean> {
-  return await isSystemdUserSliceReady(params, {
-    sliceName: HAPPIER_JOBS_SLICE_NAME,
-    expectedProperties: HAPPIER_JOBS_SLICE_EXPECTED_PROPERTIES,
-    requiredFiniteProperties: ['MemoryHigh'],
-  });
+  const environment = params.environment ?? process.env;
+  if ((params.platform ?? process.platform) !== 'linux') return false;
+  if (environment !== process.env || params.execFile) {
+    return isSystemdUserSliceReady(params, HAPPIER_JOBS_SLICE_POLICY);
+  }
+
+  const key = JSON.stringify([
+    HAPPIER_JOBS_SLICE_POLICY.sliceName,
+    environment.PATH,
+    environment.DBUS_SESSION_BUS_ADDRESS,
+    environment.XDG_RUNTIME_DIR,
+  ]);
+  const pending = hostJobsSliceReads.get(key);
+  if (pending) return pending;
+
+  const read = isSystemdUserSliceReady({
+    ...params,
+    execFile: (command, args, options) => execFileWithDeadline(command, args, {
+      ...options,
+      // A stuck shared reader must exit at the existing deadline even if it ignores SIGTERM.
+      terminateOnAbort: async child => { child.kill('SIGKILL'); },
+    }),
+  }, HAPPIER_JOBS_SLICE_POLICY).finally(() => { hostJobsSliceReads.delete(key); });
+  hostJobsSliceReads.set(key, read);
+  return read;
 }
 
 export function buildSystemdUserScopedLaunchSpec(params: Readonly<{
@@ -260,6 +299,30 @@ export function buildSystemdUserScopedLaunchSpec(params: Readonly<{
 
 /** Older systemd releases already leave scope arguments literal and lack this option. */
 export async function supportsSystemdRunEnvironmentExpansionOption(params: Readonly<{
+  systemdRunPath: string;
+  environment: NodeJS.ProcessEnv;
+  execFile?: SystemdUserResourceGovernorExecFile;
+}>): Promise<boolean | null> {
+  const { systemdRunPath, environment, execFile } = params;
+  // Only the host binary's option table is reusable. User-manager availability
+  // and scope creation are still checked for each launch.
+  if (environment !== process.env || execFile) return probeSystemdRunEnvironmentExpansionOption(params);
+
+  const metadata = await stat(systemdRunPath, { bigint: true }).catch(() => undefined);
+  if (!metadata) return probeSystemdRunEnvironmentExpansionOption(params);
+  const executable = JSON.stringify([systemdRunPath, `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeNs}:${metadata.ctimeNs}`]);
+  if (hostSystemdRunOption?.executable === executable) return hostSystemdRunOption.result;
+
+  const observation = { executable, result: probeSystemdRunEnvironmentExpansionOption(params) };
+  hostSystemdRunOption = observation;
+  const result = await observation.result;
+  if (result === null && hostSystemdRunOption === observation) hostSystemdRunOption = undefined;
+  return result;
+}
+
+let hostSystemdRunOption: Readonly<{ executable: string; result: Promise<boolean | null> }> | undefined;
+
+async function probeSystemdRunEnvironmentExpansionOption(params: Readonly<{
   systemdRunPath: string;
   environment: NodeJS.ProcessEnv;
   execFile?: SystemdUserResourceGovernorExecFile;

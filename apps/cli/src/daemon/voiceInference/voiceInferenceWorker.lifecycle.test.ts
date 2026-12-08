@@ -1,12 +1,26 @@
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { getModelPackCatalogEntry, type ModelPackManifest } from '@happier-dev/protocol';
+import { DaemonVoiceInferenceModelStatusSchema, getModelPackCatalogEntry, listModelPackCatalogEntries, VoiceModelPackRuntimeV1Schema, type ModelPackManifest } from '@happier-dev/protocol';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { BUILTIN_MEMORY_EMBEDDING_PACKS } from '@happier-dev/protocol/modelPacks/embeddingPacks';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+
+// Count actual model-file streams, keeping every filesystem effect real.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
+// Count real manifest reads, one per installed-plugin catalog projection.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile), stat: vi.fn(actual.stat) };
+});
 
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -16,17 +30,20 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolvePluginContributes } from '@/plugins/projection/registry/resolvePluginContributions';
-import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
+import type { NodeModelPackDownloadTransport } from './nodeModelPackInstallerHost';
 import { createNodeModelPackInstallerHost } from './nodeModelPackInstallerHost';
 import {
   createDaemonPublicVoiceModelPackRuntime,
   resolveDefaultDaemonVoiceModelPackHostCapabilities,
 } from './publicModelPacks/runtime';
-import { installVoiceModelPackPluginArchiveFixture } from './publicModelPacks/pluginArchiveFixture';
+import { installVoiceModelPackPluginArchiveFixture, VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE } from './publicModelPacks/pluginArchiveFixture';
 import { hashVoiceModelPackManifest } from './voiceModelPackInstaller';
 import * as lifecycleModule from './voiceInferenceWorker.lifecycle';
-import { createNodeInstalledModelPackIntegrityHost } from './nodeModelPackIntegrityHost';
 import { resolveVoiceInferencePaths } from './voiceInferencePaths';
+import { startVoiceInferenceWorker } from './voiceInferenceWorker';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerMachineInferenceModelRpcHandlers } from '@/api/machine/rpcHandlers.inferenceModels';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 const ZIPFORMER_PACK_ID = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
 const KOKORO_PACK_ID = 'kokoro-82m-v1.0-onnx-q8-wasm';
@@ -164,9 +181,9 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     return { assets, requests };
   }
 
-  function createAssetTransport(assets: ReadonlyMap<string, Uint8Array>): PinnedHttpStreamTransport {
-    // Download transport and DNS are system boundaries; verification, promotion and disk are real.
-    const pinnedTransport: PinnedHttpStreamTransport = async ({ url }) => {
+  function createAssetTransport(assets: ReadonlyMap<string, Uint8Array>): NodeModelPackDownloadTransport {
+    // Download transport is a system boundary; verification, promotion and disk are real.
+    const transport: NodeModelPackDownloadTransport = async ({ url }) => {
       const bytes = assets.get(url);
       if (!bytes) throw new Error(`fixture_asset_missing:${url}`);
       let delivered = false;
@@ -182,7 +199,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
         cancel: () => undefined,
       };
     };
-    return pinnedTransport;
+    return transport;
   }
 
   function createAssetInstallerHost(
@@ -191,15 +208,15 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
   ) {
     return createNodeModelPackInstallerHost({
       ...input,
-      resolveAddresses: async () => ['93.184.216.34'],
-      pinnedTransport: createAssetTransport(assets),
+      transport: createAssetTransport(assets),
     });
   }
 
   async function createInstalledPublicPack(
     homeDir: string,
     localId: string,
-    fingerprintInstalledPack?: Parameters<typeof createDaemonPublicVoiceModelPackRuntime>[0]['fingerprintInstalledPack'],
+    pluginId = 'acme.voice',
+    vision = false,
   ) {
     // The real controller owns one file-lifetime publication; keep its source roots until shutdown.
     retainedRuntimeHomes.add(homeDir);
@@ -207,17 +224,23 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await materializeZipformerVoiceModelPackPluginFixture(packageRoot);
     const pluginJsonPath = join(packageRoot, '.happier-plugin', 'plugin.json');
     const plugin = PluginManifestV2Schema.parse(JSON.parse(await readFile(pluginJsonPath, 'utf8')));
-    const contribution = plugin.contributes?.voiceModelPacks?.[0];
+    const contribution = plugin.contributes?.modelPacks?.[0];
     if (!contribution) throw new Error('expected model-pack fixture contribution');
-    const catalogEntry = getModelPackCatalogEntry(KOKORO_PACK_ID);
-    if (!catalogEntry || catalogEntry.runtimeFamily !== 'sherpa_kokoro_offline') {
-      throw new Error('expected canonical Kokoro catalog entry');
+    const { BIREFNET_LITE_MODEL_PACK_ID } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const catalogEntry = getModelPackCatalogEntry(vision ? BIREFNET_LITE_MODEL_PACK_ID : KOKORO_PACK_ID);
+    if (!catalogEntry || (catalogEntry.runtimeFamily !== 'sherpa_kokoro_offline' && catalogEntry.runtimeFamily !== 'transformers_onnx')) {
+      throw new Error('expected a catalog fixture');
     }
     const host = resolveDefaultDaemonVoiceModelPackHostCapabilities(process.platform, process.arch);
     if (!host) throw new Error('model-pack fixture requires a supported daemon host');
-    plugin.id = 'acme.voice';
+    plugin.id = pluginId;
     contribution.id = localId;
-    const manifest = createKokoroCatalogManifest();
+    contribution.task = vision ? 'background-removal' : 'text-to-speech';
+    const manifest = vision && catalogEntry.runtimeFamily === 'transformers_onnx'
+      ? { ...catalogEntry.manifest, files: catalogEntry.manifest.files.map(file => ({
+        ...file, url: `https://github.com/acme/vision/releases/download/v1/${file.path.replaceAll('/', '-')}`,
+      })) }
+      : createKokoroCatalogManifest();
     const assets = new Map<string, Uint8Array>();
     for (const file of manifest.files) {
       const bytes = new TextEncoder().encode(`fixture:${file.path}`);
@@ -225,25 +248,28 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       file.sizeBytes = bytes.byteLength;
       assets.set(file.url, bytes);
     }
+    const runtime = VoiceModelPackRuntimeV1Schema.parse({
+      ...contribution.manifest.runtime,
+      family: catalogEntry.runtimeFamily,
+      artifacts: catalogEntry.runtimeArtifacts,
+      abiVersion: 1,
+      platforms: [host.platform],
+      architectures: [host.architecture],
+    });
     contribution.manifest = {
       ...contribution.manifest,
       kind: manifest.kind,
       model: manifest.model,
       files: manifest.files,
       supportArtifacts: [...(catalogEntry.supportArtifacts ?? [])],
-      runtime: {
-        ...contribution.manifest.runtime,
-        family: catalogEntry.runtimeFamily,
-        artifacts: catalogEntry.runtimeArtifacts,
-        abiVersion: 1,
-        platforms: [host.platform],
-        architectures: [host.architecture],
-      },
-      voices: [
-        { id: 'calm', title: 'Calm', sid: 4 },
-        { id: 'bright', title: 'Bright', subtitle: 'English', sid: 7 },
-      ],
-      defaultVoiceId: 'bright',
+      runtime,
+      ...(vision ? { license: { ...contribution.manifest.license, requiresAcceptance: true, text: 'Fixture terms' } } : {
+        voices: [
+          { id: 'calm', title: 'Calm', sid: 4 },
+          { id: 'bright', title: 'Bright', subtitle: 'English', sid: 7 },
+        ],
+        defaultVoiceId: 'bright',
+      }),
     };
     await writeFile(pluginJsonPath, JSON.stringify(PluginManifestV2Schema.parse(plugin)), 'utf8');
     await installVoiceModelPackPluginArchiveFixture({
@@ -271,10 +297,9 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       paths: resolveVoiceInferencePaths(),
       host,
       createInstallerHost: (input) => createAssetInstallerHost(input, assets),
-      fingerprintInstalledPack,
     });
     const key = `${plugin.id}/${localId}`;
-    await publicModelPacks.install({ key, signal: new AbortController().signal });
+    if (!vision) await publicModelPacks.install({ key, signal: new AbortController().signal });
     return { publicModelPacks, key, reload };
   }
 
@@ -302,6 +327,194 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     }
   });
 
+  it('reports model use from overlapping leases and clears it after success or failure', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const lifecycle = createVoiceInferenceWorkerLifecycle();
+    const first = deferred<void>();
+    const second = deferred<void>();
+    const firstStarted = deferred<void>();
+    const secondStarted = deferred<void>();
+    const read = async () => DaemonVoiceInferenceModelStatusSchema.parse(
+      (await lifecycle.getModelsStatus([ZIPFORMER_PACK_ID]))[0],
+    );
+    const firstUse = lifecycle.runWithModelLease(ZIPFORMER_PACK_ID, async () => {
+      firstStarted.resolve();
+      await first.promise;
+    });
+    const secondUse = lifecycle.runWithModelLease(ZIPFORMER_PACK_ID, async () => {
+      secondStarted.resolve();
+      await second.promise;
+      throw new Error('native_operation_failed');
+    }).catch((error: unknown) => error);
+    try {
+      await Promise.all([firstStarted.promise, secondStarted.promise]);
+      expect(await read()).toMatchObject({ inUse: true });
+      first.resolve();
+      await firstUse;
+      expect(await read()).toMatchObject({ inUse: true });
+      second.resolve();
+      expect(await secondUse).toBeInstanceOf(Error);
+      expect(await read()).toMatchObject({ inUse: false });
+    } finally {
+      first.resolve();
+      second.resolve();
+      await Promise.all([firstUse, secondUse]);
+      await lifecycle.stop();
+    }
+  });
+
+  it('releases the Vision model and retires its slot when the final admitted use settles', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { BIREFNET_LITE_MODEL_PACK_ID, BIREFNET_GENERAL_MODEL_PACK_ID } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const entry = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+    if (entry?.runtimeFamily !== 'transformers_onnx') throw new Error('expected Vision catalog fixture');
+    const general = getModelPackCatalogEntry(BIREFNET_GENERAL_MODEL_PACK_ID);
+    if (general?.runtimeFamily !== 'transformers_onnx') throw new Error('expected General catalog fixture');
+    for (const pack of [entry, general]) {
+      const packDir = join(resolveVoiceInferencePaths().packsRootDir, pack.packId);
+      await mkdir(packDir, { recursive: true });
+      await writeFile(join(packDir, 'pack.json'), JSON.stringify(pack.manifest));
+    }
+    const nativeStarted = deferred<void>();
+    const unblockNative = deferred<void>();
+    const transitions: string[] = [];
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      visionRuntime: {
+        warmModel: async ({ packId }) => { transitions.push(`warm:${packId}`); },
+        releaseModel: async () => { transitions.push('release'); },
+        async runBackgroundRemoval({ packId }) {
+          transitions.push(`run:${packId}`);
+          nativeStarted.resolve();
+          await unblockNative.promise;
+        },
+        async synthesizeTts() { throw new Error('unexpected speech request'); },
+        async transcribeAudio() { throw new Error('unexpected speech request'); },
+      },
+      retireUnusedRuntime: async () => { transitions.push('exit'); },
+    });
+    disposeRuntimes.push(lifecycle.stop);
+    const input = {
+      packId: entry.packId,
+      inputPath: join(homeDir, 'input.png'),
+      outputPath: join(homeDir, 'output.png'),
+      signal: new AbortController().signal,
+    };
+    const first = lifecycle.runBackgroundRemoval(input);
+    await Promise.race([first, nativeStarted.promise]);
+    const switchModel = lifecycle.runBackgroundRemoval({ ...input, packId: general.packId });
+    const second = lifecycle.runBackgroundRemoval(input);
+    unblockNative.resolve();
+    await Promise.all([first, switchModel, second]);
+    expect(transitions).toEqual([
+      `warm:${entry.packId}`, `run:${entry.packId}`, `run:${entry.packId}`, 'release', 'exit',
+      `warm:${general.packId}`, `run:${general.packId}`, 'release', 'exit',
+    ]);
+    const [status] = await lifecycle.getModelsStatus([entry.packId]);
+    expect(status).toMatchObject({ task: 'background-removal', runtimeState: 'cold', inUse: false });
+  });
+
+  it('admits a contributed Vision pack through the same warm path for Warm and Run', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { publicModelPacks, key } = await createInstalledPublicPack(homeDir, 'vision', 'acme.vision', true);
+    const warmModel = vi.fn<NonNullable<import('./voiceInferenceRuntimeTypes').VoiceInferenceRuntime['warmModel']>>(async () => {});
+    const runBackgroundRemoval = vi.fn(async () => {});
+    const runtimeLoader = vi.fn(async () => { throw new Error('Vision reached speech'); });
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      publicModelPacks, runtimeLoader,
+      visionRuntime: { warmModel, runBackgroundRemoval,
+        async synthesizeTts() { throw new Error('Vision reached speech'); },
+        async transcribeAudio() { throw new Error('Vision reached speech'); },
+      },
+    });
+    disposeRuntimes.push(lifecycle.stop);
+    const input = {
+      packId: key, inputPath: join(homeDir, 'input.png'), outputPath: join(homeDir, 'output.png'),
+      signal: new AbortController().signal,
+    };
+    const [blocked] = await lifecycle.getModelsStatus([key]);
+    const license = blocked?.licenseReview;
+    if (!license) throw new Error('expected a public Vision licence');
+    expect(license.accepted).toBe(false);
+    await expect(lifecycle.warmModelPack(key)).rejects.toMatchObject({ code: 'local_inference_license_required' });
+    await expect(lifecycle.runBackgroundRemoval(input)).rejects.toMatchObject({ code: 'local_inference_license_required' });
+    expect(warmModel).not.toHaveBeenCalled();
+    await lifecycle.acceptModelPackLicense({
+      ...license, qualifiedPackId: key,
+    });
+    await lifecycle.installModel({ packId: key });
+    await lifecycle.warmModelPack(key);
+    await lifecycle.runBackgroundRemoval(input);
+    expect(warmModel).toHaveBeenCalledTimes(2);
+    const [warm, run] = warmModel.mock.calls.map(([args]) => ({ ...args, signal: undefined }));
+    expect(warm).toEqual(run);
+    expect(runBackgroundRemoval).toHaveBeenCalledOnce();
+    expect(runtimeLoader).not.toHaveBeenCalled();
+  });
+
+  it('keeps cold SDK status read-only and probes only the requested pack', async () => {
+    const homeDir = await createHomeDir();
+    await importLifecycleModuleForHome(homeDir);
+    const { createLocalInferenceService } = await import('../inference/createLocalInferenceService');
+    const { createDeferredVoiceInferenceWorker } = await import('./createDeferredVoiceInferenceWorker');
+    const { BIREFNET_LITE_MODEL_PACK_ID } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const { readVoiceInferencePaths } = await import('./voiceInferencePaths');
+    const stats = vi.mocked(stat);
+    stats.mockClear();
+    const worker = createDeferredVoiceInferenceWorker(async () => ({
+      worker: await startVoiceInferenceWorker(), publicModelPacks: null,
+    }));
+    disposeRuntimes.push(worker.stop);
+    await expect(createLocalInferenceService(() => worker).status({ task: 'background-removal' }))
+      .resolves.toMatchObject({ model: { packId: BIREFNET_LITE_MODEL_PACK_ID } });
+    const packProbes = () => stats.mock.calls.map(([path]) => String(path)).filter(path => path.includes(join('voiceInference', 'packs')));
+    expect.soft(packProbes()).toEqual([expect.stringContaining(BIREFNET_LITE_MODEL_PACK_ID)]);
+    expect.soft((await readdir(homeDir, { recursive: true })).filter(path => path.includes('voiceInference'))).toEqual([]);
+    stats.mockClear();
+    await worker.getStatus();
+    const transformers = listModelPackCatalogEntries('transformers_onnx').map(pack => pack.packId);
+    expect(packProbes().filter(path => transformers.some(packId => path.includes(packId)))).toEqual([]);
+
+    const { packsRootDir } = readVoiceInferencePaths();
+    const packPath = join(packsRootDir, BIREFNET_LITE_MODEL_PACK_ID);
+    const backupPath = join(packsRootDir, `.${BIREFNET_LITE_MODEL_PACK_ID}.backup`);
+    await mkdir(packPath, { recursive: true });
+    await mkdir(backupPath);
+    const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+    if (pack?.runtimeFamily !== 'transformers_onnx') throw new Error('expected a built-in Vision pack');
+    await writeFile(join(packPath, 'pack.json'), JSON.stringify(pack.manifest));
+    await createLocalInferenceService(() => worker).status({ task: 'background-removal' });
+    await expect(readdir(backupPath)).resolves.toEqual([]);
+    await expect(worker.resolveInstalledPack(BIREFNET_LITE_MODEL_PACK_ID)).resolves.toMatchObject({ localPath: packPath });
+    await expect(readdir(backupPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reinstalls a removed built-in Memory pack through the shared pack owner', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { packId, manifest: published } = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced;
+    const manifest = parseModelPackManifest(published);
+    const { assets, requests } = await serveModelPackManifest(manifest);
+    const worker = createVoiceInferenceWorkerLifecycle({
+      // The loopback publisher supplies substitute bytes and their own digests.
+      enforceCatalogRuntimeManifest: false,
+      installerOps: { fetchManifest: async () => manifest },
+    });
+    disposeRuntimes.push(worker.stop);
+    await worker.installModel({ packId });
+    const { localPath } = await worker.resolveInstalledPack(packId);
+    await worker.removeModel(packId);
+    await expect(readdir(localPath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await expect(worker.installModel({ packId, ifMissing: true })).resolves.toMatchObject({ installState: 'installed' });
+    for (const [url, bytes] of assets) {
+      expect(requests.filter(path => path === url)).toHaveLength(2);
+      await expect(readFile(join(localPath, decodeURIComponent(url)))).resolves.toEqual(Buffer.from(bytes));
+    }
+  });
+
   it('rejects unsupported runtime families before manifest download or install mutation', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
@@ -312,8 +525,26 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       packId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8',
     })).rejects.toMatchObject({ code: 'unsupported_runtime_family' });
     expect(requests).toEqual([]);
-    await expect(lifecycle.listModels()).resolves.toEqual([]);
+    expect((await lifecycle.listModels()).filter(model => model.kind !== 'transformers_onnx')).toEqual([]);
     await lifecycle.stop();
+  });
+
+  it('answers one unscoped status read with every published catalog pack, installed or not', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { requests } = await serveModelPackManifest(createZipformerCatalogManifest().manifest);
+    const lifecycle = createVoiceInferenceWorkerLifecycle();
+    try {
+      const statuses = await lifecycle.getModelsStatus(null);
+      const published = listModelPackCatalogEntries()
+        .filter(entry => entry.publicationStatus === 'published')
+        .map(entry => entry.packId);
+      expect(statuses.map(status => status.packId)).toEqual(expect.arrayContaining(published));
+      expect(statuses.filter(status => status.installState === 'installed')).toEqual([]);
+      expect(requests).toEqual([]);
+    } finally {
+      await lifecycle.stop();
+    }
   });
 
   it('admits the exact published Kokoro catalog pack through the normal manifest installer', async () => {
@@ -381,6 +612,57 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await lifecycle.stop();
   });
 
+  it('refreshes retained Kokoro voice metadata through model install and publishes it after restart', async () => {
+    const homeDir = await createHomeDir();
+    await importLifecycleModuleForHome(homeDir);
+    const manifest = createKokoroCatalogManifest();
+    const { requests } = await serveModelPackManifest(manifest);
+    let worker = await startVoiceInferenceWorker();
+    const manager = new RpcHandlerManager({
+      scopePrefix: 'kokoro-catalog-metadata-test',
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy',
+      encryptionMode: 'plain',
+      logger: () => {},
+    });
+    registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: manager, worker });
+    const status = () => manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, { packIds: [KOKORO_PACK_ID] });
+    try {
+      await manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL, { packId: KOKORO_PACK_ID });
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [{ voices: [], defaultVoiceId: null }] });
+
+      manifest.voices = [
+        { id: 'calm', title: 'Calm', subtitle: 'English', sid: 0 },
+        { id: 'bright', title: 'Bright', subtitle: 'English', sid: 1 },
+      ];
+      manifest.defaultVoiceId = 'bright';
+      const expected = {
+        packId: KOKORO_PACK_ID,
+        installState: 'installed',
+        voices: manifest.voices,
+        defaultVoiceId: 'bright',
+      };
+      const requestsBeforeRefresh = requests.length;
+      await expect(manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL, {
+        packId: KOKORO_PACK_ID,
+      })).resolves.toMatchObject({ ok: true, model: expected });
+      expect(requests.slice(requestsBeforeRefresh)).toEqual(['/manifest.json']);
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [expected] });
+
+      await worker.stop();
+      worker = await startVoiceInferenceWorker();
+      registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: manager, worker });
+      const requestsBeforeReads = requests.length;
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [expected] });
+      await expect(manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, {
+        packIds: [KOKORO_PACK_ID],
+      })).resolves.toMatchObject({ ok: true, models: [expected] });
+      expect(requests).toHaveLength(requestsBeforeReads);
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('admits a supported catalog family for an explicit injected runtime fixture', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
@@ -412,9 +694,6 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     });
 
-    await expect(lifecycle.installModel({
-      packId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8',
-    })).rejects.toMatchObject({ code: 'unsupported_runtime_family' });
     await expect(lifecycle.getModelsStatus([KOKORO_PACK_ID])).resolves.toEqual([
       expect.objectContaining({
         packId: KOKORO_PACK_ID,
@@ -567,7 +846,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       message: 'voice_inference_model_pack_manifest_incompatible',
     });
     expect(requests).toEqual(['/manifest.json']);
-    await expect(lifecycle.listModels()).resolves.toEqual([]);
+    expect((await lifecycle.listModels()).filter(model => model.kind !== 'transformers_onnx')).toEqual([]);
     await lifecycle.stop();
   });
 
@@ -651,6 +930,9 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await writeFile(paths.installsStateFilePath, interruptedCheckpoint, 'utf8');
 
     const lifecycle = createVoiceInferenceWorkerLifecycle();
+    await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([{ installState: 'installing' }]);
+    expect(await readFile(paths.installsStateFilePath, 'utf8')).toBe(interruptedCheckpoint);
+    await expect(lifecycle.warmModelPack(manifest.packId)).rejects.toMatchObject({ code: 'model_not_installed' });
     await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toEqual([
       expect.objectContaining({
         packId: manifest.packId,
@@ -660,6 +942,89 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       }),
     ]);
     await lifecycle.stop();
+  });
+
+  it.each(['warm', 'status'])('bounds disk reads for %s operations', async mode => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    await mkdir(packDir, { recursive: true });
+    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest), 'utf8');
+    const lifecycle = createVoiceInferenceWorkerLifecycle({ runtimeLoader: async () => ({
+      warmModel: async () => {}, synthesizeTts: async () => { throw new Error('unused'); },
+      transcribeAudio: async () => { throw new Error('unused'); },
+    }) });
+    try {
+      vi.mocked(readFile).mockClear();
+      await lifecycle.warmRuntimeForPack(manifest.packId);
+      if (mode === 'warm') for (let i = 0; i < 10; i++) {
+        const warm = lifecycle.warmRuntimeForPack(manifest.packId);
+        expect(lifecycle.getDiagnostics().runtimeState).toBe('ready');
+        await warm;
+      }
+      if (mode === 'warm') expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path) === join(packDir, 'pack.json'))).toHaveLength(1);
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      const status = await lifecycle.getStatus();
+      expect(status.serviceState).toBe('ready');
+      expect(vi.mocked(stat).mock.calls.filter(([path]) => String(path).endsWith('pack.json')).length)
+        .toBeLessThanOrEqual(listModelPackCatalogEntries().length);
+    } finally { await lifecycle.stop(); }
+  });
+
+  it('reads the selected pack manifest only when its file exists', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { manifest } = createZipformerCatalogManifest();
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, manifest.packId);
+    const manifestPath = join(packDir, 'pack.json');
+    const fileReads = () => vi.mocked(readFile).mock.calls.filter(([path]) => String(path) === manifestPath).length;
+    const fileStats = () => vi.mocked(stat).mock.calls.filter(([path]) => String(path) === manifestPath).length;
+    const lifecycle = createVoiceInferenceWorkerLifecycle();
+
+    try {
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([
+        { packId: manifest.packId, installState: 'not_installed' },
+      ]);
+      expect(fileStats()).toBe(1);
+      expect.soft(fileReads()).toBe(0);
+
+      await mkdir(packDir, { recursive: true });
+      await writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
+      vi.mocked(readFile).mockClear();
+      vi.mocked(stat).mockClear();
+      await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([
+        { packId: manifest.packId, installState: 'installed' },
+      ]);
+      expect(fileStats()).toBe(1);
+      expect(fileReads()).toBe(1);
+    } finally { await lifecycle.stop(); }
+  });
+
+  it('keeps absent pack status stable across repeated reads without a model change', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const lifecycle = createVoiceInferenceWorkerLifecycle();
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const readStatus = () => lifecycle.getModelsStatus([ZIPFORMER_PACK_ID]);
+      const first = await readStatus();
+      expect(first).toMatchObject([{ packId: ZIPFORMER_PACK_ID, installState: 'not_installed' }]);
+
+      const statuses = [];
+      for (const step of [1, 2, 3]) {
+        clock.mockReturnValue(start + step * 1_000);
+        statuses.push(await readStatus());
+      }
+      expect(statuses.filter(snapshot => snapshot[0]?.updatedAtMs !== first[0]?.updatedAtMs)).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+      await lifecycle.stop();
+    }
   });
 
   it('clears failed warm readiness and exposes degraded service diagnostics before a retry', async () => {
@@ -1041,7 +1406,7 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
         speed: null,
         output: { codec: 'wav', mimeType: 'audio/wav' },
       });
-      await expect(readFile(synthesized.filePath, 'utf8')).resolves.toBe('replacement');
+      expect(Buffer.from(synthesized.bytes).toString('utf8')).toBe('replacement');
       expect(releasedRuntimeIds).toEqual(['old']);
 
       await lifecycle.stop();
@@ -1054,34 +1419,76 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     }
   });
 
-  it('verifies a public pack once per warm request without rereading its admitted manifest', async () => {
+  it.each([1, 4])('projects only the selected plugin at speech admission with %i installed plugins', async (pluginCount) => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
-    const host = createNodeInstalledModelPackIntegrityHost(resolveVoiceInferencePaths().packsRootDir);
-    const fingerprinted: string[] = [];
-    const { publicModelPacks, key } = await createInstalledPublicPack(homeDir, 'warm-read', async (packId, filePaths) => {
-      fingerprinted.push(packId);
-      return await host.fingerprint(packId, filePaths);
-    });
+    for (let index = 1; index < pluginCount; index += 1) {
+      await createInstalledPublicPack(homeDir, 'unrelated', `acme.unrelated-${index}`);
+    }
+    const { publicModelPacks, key } = await createInstalledPublicPack(homeDir, 'selected');
+    const { manifest } = createZipformerCatalogManifest();
+    await serveModelPackManifest(manifest);
     const lifecycle = createVoiceInferenceWorkerLifecycle({
       publicModelPacks,
       runtimeLoader: async () => ({
-        warmModel: async () => {},
+        warmModel: async () => undefined,
+        synthesizeTts: async () => { throw new Error('not exercised'); },
+        transcribeAudio: async () => { throw new Error('not exercised'); },
+      }),
+    });
+    const reads = vi.mocked(readFile);
+    const pluginProjections = () => reads.mock.calls.filter(([path]) => (
+      String(path).endsWith(join('.happier-plugin', 'plugin.json'))
+    )).length;
+    try {
+      await lifecycle.installModel({ packId: ZIPFORMER_PACK_ID });
+      for (let admission = 0; admission < 2; admission += 1) {
+        reads.mockClear();
+        await lifecycle.warmModelPack(ZIPFORMER_PACK_ID);
+        expect.soft(pluginProjections(), 'built-in admission').toBe(0);
+        reads.mockClear();
+        await lifecycle.warmModelPack(key);
+        // VD-01: only the first admission resolves the installed plugin.
+        expect.soft(pluginProjections(), 'plugin-pack admission').toBe(admission === 0 ? 1 : 0);
+      }
+      // A real enablement change still reaches the next exact read.
+      const { createPluginRegistryStateStore } = await import('@/plugins/store/registry/currentState');
+      await createPluginRegistryStateStore({ happyHomeDir: homeDir, runtimeLifecycle: VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE })
+        .setEnabled('acme.voice', false);
+      await expect(publicModelPacks.resolve(key)).resolves.toMatchObject({ descriptor: { loadable: false } });
+    } finally {
+      await lifecycle.stop();
+      reads.mockClear();
+    }
+  });
+
+  it('warms an admitted public pack without rehashing on repeated requests', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { publicModelPacks, key } = await createInstalledPublicPack(homeDir, 'warm-read');
+    const streamFile = vi.mocked(createReadStream).mockClear();
+    vi.mocked(readFile).mockClear();
+    let warmCalls = 0;
+    const lifecycle = createVoiceInferenceWorkerLifecycle({
+      publicModelPacks,
+      runtimeLoader: async () => ({
+        warmModel: async () => { warmCalls += 1; },
         synthesizeTts: async () => { throw new Error('not exercised'); },
         transcribeAudio: async () => { throw new Error('not exercised'); },
       }),
     });
     try {
-      for (let request = 0; request < 2; request += 1) {
-        fingerprinted.length = 0;
+      for (let request = 0; request < 11; request += 1) {
         await lifecycle.warmModelPack(key);
-        expect(fingerprinted).toHaveLength(1);
+        expect(streamFile).not.toHaveBeenCalled();
       }
-      fingerprinted.length = 0;
+      expect(warmCalls).toBe(1);
+      expect(vi.mocked(readFile).mock.calls.filter(([path]) => String(path).endsWith('pack.json'))).toHaveLength(1);
       await lifecycle.stop();
-      expect(fingerprinted).toHaveLength(0);
+      expect(streamFile).not.toHaveBeenCalled();
     } finally {
       await lifecycle.stop();
+      streamFile.mockClear();
     }
   });
 

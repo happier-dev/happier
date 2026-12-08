@@ -4,17 +4,17 @@ import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { RestoreIndexEmbedded } from '@/components/onboarding/restore/RestoreIndexEmbedded';
-import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
+import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { t } from '@/text';
-import { promptLegacyPairingUpdateRequired } from '@/auth/pairing/legacyPairingUpdateRequired';
 import { LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM } from '@/auth/pairing/legacyPairingUpdateRequiredRoute';
 import {
     consumeHomeQrInviteRestoreHandoff,
+    EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM,
     HOME_QR_INVITE_RESTORE_ROUTE_PARAM,
     parseHomeQrInviteDeepLink,
 } from '@/auth/pairing/pairingUrl';
-import type { HomeQrInviteV2 } from '@happier-dev/protocol';
+import type { HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import {
     HOME_QR_ENTRY_INTENT_ROUTE_PARAM,
     parseHomeQrEntryIntentRouteParam,
@@ -25,9 +25,11 @@ export default function RestoreIndex() {
     const params = useLocalSearchParams<Readonly<{
         pairingHandoff?: string | string[];
         legacyPairingUpdateRequired?: string | string[];
+        pairingExpired?: string | string[];
         entryIntent?: string | string[];
         provider?: string | string[];
         reason?: string | string[];
+        view?: string | string[];
     }>>();
     const routedEntryIntent = parseHomeQrEntryIntentRouteParam(
         params[HOME_QR_ENTRY_INTENT_ROUTE_PARAM],
@@ -57,6 +59,8 @@ export default function RestoreIndex() {
     ));
     const approvesRequesterDevice = inviteDirection === 'requester_displays';
     const [navigationLocked, setNavigationLocked] = React.useState(false);
+    // `view=link` (a dead terminal link's "Enter URL manually") opens on the link field.
+    const requestedView = Array.isArray(params.view) ? params.view[0] : params.view;
     const restoreRedirectReason = Array.isArray(params.reason) ? params.reason[0] : params.reason;
     const restoreRedirectProvider = Array.isArray(params.provider) ? params.provider[0] : params.provider;
     const hasProviderRestoreRedirect = restoreRedirectReason === 'provider_already_linked'
@@ -70,39 +74,21 @@ export default function RestoreIndex() {
         });
     }, [entryIntent, navigationLocked, router]);
     const legacyPairingUpdateRequiredParam = params[LEGACY_PAIRING_UPDATE_REQUIRED_RESTORE_ROUTE_PARAM];
-    const shouldPromptLegacyPairingUpdateRequired = (
+    const legacyPairingUpdateRequired = (
         Array.isArray(legacyPairingUpdateRequiredParam)
             ? legacyPairingUpdateRequiredParam[0]
             : legacyPairingUpdateRequiredParam
     ) === '1';
-    const didPromptLegacyPairingUpdateRequiredRef = React.useRef(false);
-
-    React.useEffect(() => {
-        if (!shouldPromptLegacyPairingUpdateRequired || didPromptLegacyPairingUpdateRequiredRef.current) return;
-        didPromptLegacyPairingUpdateRequiredRef.current = true;
-        // Consume the secret-free marker before prompting so a reload/remount cannot
-        // replay compatibility guidance. The clean restore route retains the scanner.
-        router.replace('/restore');
-        void (async () => {
-            const action = await promptLegacyPairingUpdateRequired();
-            if (action === 'cancel') handleBack();
-        })();
-    }, [handleBack, router, shouldPromptLegacyPairingUpdateRequired]);
-
-    if (shouldPromptLegacyPairingUpdateRequired) {
-        return <View testID="legacy-pairing-update-required-route" style={{ flex: 1 }} />;
-    }
-
+    const expiredPairing = params[EXPIRED_HOME_QR_RESTORE_ROUTE_PARAM] === '1';
     return (
         <View
             testID="unauth-shell-route-restore"
             style={{ flex: 1 }}
         >
-            <WizardModalShell
+            <AuthRouteStepFrame
+                routeBack
                 testID="restore-wizard"
-                stepIndex={1}
-                stepCount={3}
-                showProgress={!approvesRequesterDevice}
+                progress={approvesRequesterDevice ? undefined : { index: 1, count: 3 }}
                 title={t(
                     approvesRequesterDevice
                         ? 'connect.approveNewDeviceTitle'
@@ -119,19 +105,21 @@ export default function RestoreIndex() {
                 )}
                 onBack={handleBack}
                 backDisabled={navigationLocked}
-                showSkip={false}
+                // Signing in here, each way titles itself; approving a device or adding a Home keeps the route's title.
+                bodyOwnsHeading={entryIntent === 'enter_home' && !approvesRequesterDevice}
             >
                 <View testID="restore-route-content">
                     <RestoreIndexEmbedded
                         entryIntent={entryIntent}
-                        initialView={hasProviderRestoreRedirect ? 'qr' : undefined}
+                        initialView={hasProviderRestoreRedirect ? 'qr' : requestedView === 'link' ? 'paste' : undefined}
                         onBack={handleBack}
                         initialPairingLink={initialPairingLink}
+                        initialResult={legacyPairingUpdateRequired ? 'legacy_pairing' : expiredPairing ? 'expired' : undefined}
                         onNavigationLockChange={setNavigationLocked}
                         onInviteDirectionChange={setInviteDirection}
                     />
                 </View>
-            </WizardModalShell>
+            </AuthRouteStepFrame>
         </View>
     );
 }

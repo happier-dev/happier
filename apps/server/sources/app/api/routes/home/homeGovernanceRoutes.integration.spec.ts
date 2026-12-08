@@ -1,3 +1,4 @@
+import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -6,6 +7,7 @@ import { HomeAccountListResultV1Schema } from "@happier-dev/protocol/home/govern
 import { auth } from "@/app/auth/auth";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
@@ -14,12 +16,21 @@ import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
-function createTestApp() {
+function createTestApp(authenticatedAccountId?: string) {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
-    enableAuthentication(typed);
+    if (authenticatedAccountId === undefined) {
+        enableAuthentication(typed);
+    } else {
+        // Credential verification is the transport boundary. Pin its principal
+        // to exercise the route's own membership decision, including a principal
+        // whose Account disappeared or was suspended after authentication.
+        typed.decorate("authenticate", async (request: { userId: string }) => {
+            request.userId = authenticatedAccountId;
+        });
+    }
     homeGovernanceRoutes(typed);
     return trackApp(typed);
 }
@@ -42,7 +53,7 @@ async function createAccount(
         data: { publicKey: `pk_home_governance_${sequence}`, encryptionMode: "plain", homeRole },
         select: { id: true },
     });
-    const token = await auth.createToken(account.id, undefined, {
+    const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
         kind: "account",
         authority: "present_user",
         authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
@@ -98,6 +109,57 @@ afterEach(async () => {
 });
 
 describe("Home governance routes", () => {
+    it("returns the typed Machine-default refusal through the Home policy route", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        await createAccount("member");
+        const machine = await db.machine.create({ data: {
+            id: `home-default-${++sequence}`, accountId: owner.accountId, metadata: "{}",
+        } });
+        try {
+            const response = await post(app, "/v1/home/policy/set", owner.token, {
+                expectedRevision: 0,
+                sessionDefaults: { placement: { kind: "machine", target: { serverId: "home-a", machineId: machine.id } } },
+            });
+            expect(response.statusCode, response.body).toBe(400);
+            expect(response.json()).toEqual({ error: "managed_default_machine_not_member_usable" });
+            expect(await db.homeGovernancePolicy.count()).toBe(0);
+        } finally {
+            await db.machine.delete({ where: { id: machine.id } });
+        }
+    });
+
+    it("serves only Session defaults to an authenticated active Home member", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const member = await createAccount("member");
+        const defaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" } };
+        const written = await post(app, "/v1/home/policy/set", owner.token, {
+            expectedRevision: 0, sessionDefaults: defaults,
+        });
+        expect(written.statusCode, written.body).toBe(200);
+        for (const token of [member.token, owner.token]) {
+            const response = await post(app, "/v1/home/governance/get", token, { projection: "session_defaults" });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ homeDefaults: defaults });
+            expect(response.json()).not.toHaveProperty("policy");
+            expect(response.json()).not.toHaveProperty("capabilities");
+        }
+        const adminRead = await post(app, "/v1/home/governance/get", member.token, {});
+        expect(adminRead.statusCode).toBe(403);
+        expect(adminRead.json()).toEqual({ error: "home_governance_forbidden" });
+    });
+
+    it("refuses the Session defaults projection when the authenticated principal is missing or suspended", async () => {
+        const suspended = await createAccount("member", "suspended");
+        for (const accountId of ["not-a-home-member", suspended.accountId]) {
+            const app = createTestApp(accountId);
+            const response = await post(app, "/v1/home/governance/get", "transport-principal", { projection: "session_defaults" });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: "home_governance_forbidden" });
+        }
+    });
+
     it("returns the exact Home account total on every page, including inactive people", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
@@ -108,7 +170,13 @@ describe("Home governance routes", () => {
         let cursor: string | null = null;
         const seen = new Set<string>();
         do {
-            const response = await post(app, "/v1/home/accounts/list", owner.token, { limit: 1, cursor });
+            let censusQueries = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model === "Account" && action === "aggregate"
+                    || action === "queryRaw" && /COUNT\(.*Account/is.test(JSON.stringify(args))) censusQueries++;
+            } });
+            const response = await post(app, "/v1/home/accounts/list", owner.token, { limit: 1, cursor }).finally(stop);
+            expect(censusQueries).toBe(1);
             expect(response.statusCode, response.body).toBe(200);
             const page = response.json();
             expect(page.total).toBe(4);
@@ -124,7 +192,17 @@ describe("Home governance routes", () => {
         const owner = await createAccount("owner");
         const read = async () => await post(app, "/v1/home/emptiness/get", owner.token, {});
 
-        expect((await read()).json()).toEqual({ isEmpty: true });
+        let emptinessQueries = 0;
+        const writerTransactions = new Set<string>();
+        const primaryClient: unknown = Reflect.get(db, "_requestHandler").client;
+        const stop = observeSqliteRequests({ before: ({ model, action, args, client, transactionId }) => {
+            if (action === "findFirst" && (model === "Session" || model === "Account" || model === "Team")
+                || action === "queryRaw" && /EXISTS.*Session/is.test(JSON.stringify(args))) emptinessQueries++;
+            if (client === primaryClient && transactionId) writerTransactions.add(transactionId);
+        } });
+        const empty = await read().finally(stop);
+        expect(empty.json()).toEqual({ isEmpty: true });
+        expect({ emptinessQueries, writerTransactions: writerTransactions.size }).toEqual({ emptinessQueries: 1, writerTransactions: 0 });
 
         const session = await db.session.create({ data: {
             accountId: owner.accountId,
@@ -148,6 +226,33 @@ describe("Home governance routes", () => {
         expect((await read()).json()).toEqual({ isEmpty: true });
     });
 
+    it("projects the active owners and total People count only for administrators requesting ownership", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        const inactiveOwner = await createAccount("owner", "disabled");
+        const member = await createAccount("member");
+        const path = "/v1/home/governance/get";
+        const input = { projection: "administration_with_ownership" };
+
+        const result = await post(app, path, admin.token, input);
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({
+            activeOwnerCount: 1,
+            activeOwners: [{ accountId: owner.accountId, profile: expect.any(Object) }],
+            totalAccountCount: 4,
+            totalAdminCount: 1,
+        });
+        expect(result.body).not.toContain(inactiveOwner.accountId);
+        const denied = await post(app, path, member.token, input);
+        expect(denied.statusCode).toBe(403);
+        expect(denied.json()).toEqual({ error: "home_governance_forbidden" });
+        const legacy = await post(app, path, admin.token, {});
+        expect(legacy.statusCode).toBe(200);
+        expect(legacy.json()).not.toHaveProperty("activeOwners");
+        expect(legacy.json()).not.toHaveProperty("totalAccountCount");
+    });
+
     it("reports owner setup without disclosing the administrative projection", async () => {
         const app = createTestApp();
         const first = await createAccount("member");
@@ -158,6 +263,9 @@ describe("Home governance routes", () => {
         expect(response.statusCode).toBe(409);
         expect(response.json()).toEqual({ error: "home_governance_setup_required" });
         expect(JSON.stringify(response.json())).not.toMatch(/policy|provider|network|ownerCount|authentication/i);
+        // The governance read answers anyone its setup state, so eligibility says to ask it.
+        expect((await post(app, "/v1/home/governance/eligibility/get", first.token, {})).json())
+            .toMatchObject({ homeAdministration: true });
     });
 
     it("denies the administrative projection to a member and exposes only minimum eligibility", async () => {
@@ -178,16 +286,21 @@ describe("Home governance routes", () => {
             "administratorNames",
             "createTeam",
             "createTeamForChosenAccount",
+            "homeAdministration",
             "showTeams",
             "teamCreationPolicy",
             "teamsEnabled",
         ]);
+        // The same check that refused the member's governance read: clients skip that read.
+        expect(eligibility.json().homeAdministration).toBe(false);
         expect(JSON.stringify(eligibility.json())).not.toMatch(/provider|network|revision|role|authentication/i);
         const crossHomeBody = await post(app, "/v1/home/governance/eligibility/get", member.token, {
             serverId: "another-home",
         });
         expect(crossHomeBody.statusCode, crossHomeBody.body).toBe(400);
 
+        expect((await post(app, "/v1/home/governance/eligibility/get", owner.token, {})).json())
+            .toMatchObject({ homeAdministration: true });
         const ownerView = await post(app, "/v1/home/governance/get", owner.token, {});
         expect(ownerView.json()).toMatchObject({
             capabilities: {
@@ -207,7 +320,7 @@ describe("Home governance routes", () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
         const member = await createAccount("member");
-        const terminalToken = await auth.createToken(member.accountId, undefined, {
+        const terminalToken = await auth.createToken(member.accountId, undefined, { signIn: { none: "readiness" },
             kind: "terminal",
             authority: "account_automation",
         });
@@ -470,7 +583,7 @@ describe("Home governance routes", () => {
         const owner = await createAccount("owner");
         const admin = await createAccount("admin");
         const member = await createAccount("member");
-        const memberPat = await auth.createApiToken({ accountId: member.accountId, tokenId: crypto.randomUUID(), label: "Before disable" });
+        const memberPat = await auth.createApiToken({ accountId: member.accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(member.accountId, "Before disable") });
 
         const disabled = await post(app, "/v1/home/accounts/disable", admin.token, {
             accountId: member.accountId,
@@ -600,10 +713,16 @@ describe("Home governance routes", () => {
             keyChallenge: process.env.HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED,
             mode: process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_MODE,
             url: process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_URL,
+            keyless: process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED,
+            storage: process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY,
         };
         process.env.HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED = "1";
         process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_MODE = "external";
         process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_URL = "https://sign-in.secret.example";
+        // Exercise the unlocked keyless ceiling under a deployment that permits
+        // plain storage, independently of the runner's encryption posture.
+        delete process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED;
+        process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = "optional";
         try {
             const response = await post(app, "/v1/home/governance/get", owner.token, {});
             expect(response.statusCode).toBe(200);
@@ -618,7 +737,9 @@ describe("Home governance routes", () => {
                     // mTLS needs trusted proxy headers the deployment does not set.
                     expect.objectContaining({ id: "mtls", unavailable: { requires: [] } }),
                 ]),
-                permittedAccountModes: ["e2ee"],
+                // The choices include keyless Accounts the Home could enable
+                // while the deployment leaves that key unset.
+                permittedAccountModes: ["plain", "e2ee"],
                 recommendedProvisioningMode: "e2ee",
                 signInService: { deploymentMode: "external", canDisable: true },
             });
@@ -630,6 +751,10 @@ describe("Home governance routes", () => {
             else process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_MODE = previous.mode;
             if (previous.url === undefined) delete process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_URL;
             else process.env.HAPPIER_AUTH_SIGN_IN_SERVICE_URL = previous.url;
+            if (previous.keyless === undefined) delete process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED;
+            else process.env.HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED = previous.keyless;
+            if (previous.storage === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY;
+            else process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = previous.storage;
         }
     });
 
@@ -1016,7 +1141,25 @@ describe("Home governance routes", () => {
         }
     });
 
-    it("keeps provider and network policy invalidation bounded to active administrators", async () => {
+    it("keeps another Account's administration-only Home role patch from advancing a member revision", async () => {
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const admin = await createAccount("admin");
+        const member = await createAccount("member");
+        const before = await db.account.findUniqueOrThrow({ where: { id: member.accountId }, select: { seq: true } });
+
+        // Every current Home policy field affects Session admission. Home role
+        // administration supplies the negative control without inventing a field.
+        const response = await post(app, "/v1/home/accounts/role/set", owner.token, {
+            accountId: admin.accountId, homeRole: "owner",
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ accountId: admin.accountId, homeRole: "owner" });
+        expect(await db.account.findUniqueOrThrow({ where: { id: member.accountId }, select: { seq: true } }))
+            .toEqual(before);
+    });
+
+    it("advances member revisions for network policy admission changes (c4df8d48698)", async () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
         const admin = await createAccount("admin");
@@ -1041,7 +1184,7 @@ describe("Home governance routes", () => {
         expect(after.find((account) => account.id === admin.accountId)?.seq)
             .toBe(beforeById.get(admin.accountId)! + 1);
         expect(after.find((account) => account.id === member.accountId)?.seq)
-            .toBe(beforeById.get(member.accountId));
+            .toBe(beforeById.get(member.accountId)! + 1);
     });
 
     it("tells an admitted member how Teams are created here and who administers them, by name only", async () => {
@@ -1067,6 +1210,7 @@ describe("Home governance routes", () => {
             // Active owners first, then administrators; an unnamed or inactive one is not named.
             administratorNames: ["Ada Lovelace", "grace"],
             showTeams: true,
+            homeAdministration: false,
         });
         const body = response.body;
         for (const accountId of [owner.accountId, admin.accountId, unnamedAdmin.accountId, disabledAdmin.accountId]) {
@@ -1416,7 +1560,7 @@ describe("Home governance routes", () => {
             // Their Team-derived authority is unqualified, so the disclosure the
             // picker performs is refused exactly where the member mutation it
             // feeds is refused.
-            const unqualified = await auth.createToken(manager.accountId, undefined, {
+            const unqualified = await auth.createToken(manager.accountId, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });
@@ -1439,7 +1583,7 @@ describe("Home governance routes", () => {
 
             // Home scope is independent Home authority and no Team's policy
             // narrows it, on either credential.
-            const homeUnqualified = await auth.createToken(owner.accountId, undefined, {
+            const homeUnqualified = await auth.createToken(owner.accountId, undefined, { signIn: { none: "readiness" },
                 kind: "account",
                 authority: "present_user",
             });

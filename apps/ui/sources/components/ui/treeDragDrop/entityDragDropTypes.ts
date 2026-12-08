@@ -9,8 +9,11 @@ export type EntityDragInput = 'pointer' | 'keyboard' | 'chooser' | 'action';
 export type EntityDropResolveContext = Readonly<{
     item: EntityDragItemV1;
     pointer: WindowPointer | null;
+    /** Bounds read by the pointer hit test for this admission. */
+    hitBounds?: WindowBounds;
     destination: PluginUiJsonValueV1 | null;
     input: EntityDragInput;
+    parentTargetInput?: PluginUiJsonValueV1 | null;
 }>;
 /** The carried card's identity: a title, one quiet state line, and the item's own mark (lab C2). */
 export type EntityDragSourceDescription = Readonly<{
@@ -43,13 +46,15 @@ export type EntityDropTarget = EntityDropTargetScope & Readonly<{
     /** Owns these accepted kinds throughout its measured region, including over child targets. */
     captureKinds?: readonly EntityDragKindV1[];
     parentId?: string;
+    /** Presentation data retained once by this mounted target for its immediate children. */
+    input?: PluginUiJsonValueV1;
     getBounds: () => WindowBounds | null;
     /** A region the carried card keeps clear of while this target is selected (the composer's block). */
     getClearBounds?: () => WindowBounds | null;
     /** Native/hosted measurement at pointer release, before final hit testing and dispatch. */
     measureBounds?: (pointer: WindowPointer | null) => Promise<void>;
     /** Shape strategies may reject points within an enclosing rectangle. */
-    containsPointer?: (pointer: WindowPointer) => boolean;
+    containsPointer?: (pointer: WindowPointer, bounds: WindowBounds) => boolean;
     isCurrent?: () => boolean;
     /** Current domain destinations, including virtualized/unmounted rows. Admission stays in resolve. */
     listDestinations?: (item: EntityDragItemV1) => readonly EntityDropSemanticDestination[];

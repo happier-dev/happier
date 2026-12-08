@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from 'react';
-import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { ResourceContent, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
@@ -12,6 +13,7 @@ import {
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as conversationRows from '../conversationRows.js';
 import { renderSurface } from './channelsGlance.js';
 
 /**
@@ -45,7 +47,6 @@ function connection(input: Readonly<{ id: string; provider: string; label: strin
     integrationPrincipalLabel: input.label,
     enabled: true,
     deletionState: 'none',
-    maximumObservationAgeMs: 60_000,
     attention: {
       historyGap: null,
       pollFailure: input.blocked === true
@@ -114,6 +115,7 @@ async function mountGlance(input: Readonly<{
   subPath?: string;
   bindings?: ResourceContent;
   readResource?: NonNullable<PluginUiTestkitHostHandlers['readResource']>;
+  sessionHandlers?: Pick<PluginUiTestkitHostHandlers, 'readSession' | 'watchSession'>;
   openSurface: (input: PluginUiTestkitOpenSurfaceInput) => void;
 }>): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
@@ -137,6 +139,7 @@ async function mountGlance(input: Readonly<{
       handlers: {
         readResource: input.readResource ?? readResource(input.bindings),
         openSurface: input.openSurface,
+        ...input.sessionHandlers,
       },
     });
   });
@@ -166,6 +169,9 @@ describe('the Channels column', () => {
 
     // The open conversation is the page location's; a press opens another one there.
     expect(document.querySelector('[data-testid="channels-column-row-dev"]')?.getAttribute('aria-current')).toBe('page');
+    await act(async () => { await column.updatePageLocation('release'); });
+    expect(document.querySelector('[data-testid="channels-column-row-dev"]')?.getAttribute('aria-current')).toBeNull();
+    expect(document.querySelector('[data-testid="channels-column-row-release"]')?.getAttribute('aria-current')).toBe('page');
     await column.press(await column.getByRole('button', { name: 'release-0.3' }));
     expect(opened.map((open) => [viewName(open), open.subPath])).toEqual([['conversations', 'release']]);
 
@@ -201,17 +207,215 @@ describe('the Channels column', () => {
     expect(document.body.textContent).not.toContain('Other conversations');
   });
 
-  it('says once when nothing is linked yet', async () => {
+  it('leaves the empty state to the page when nothing is linked yet', async () => {
     const column = await mountGlance({
       view: 'column',
       bindings: jsonResource({ bindings: [] }, 'e'),
       openSurface: () => undefined,
     });
-    await vi.waitFor(async () => { await column.getByText('No conversations yet.'); });
+    await vi.waitFor(async () => { await column.getByRole('button', { name: 'Bots & connections' }); });
+    await vi.waitFor(() => { expect(document.querySelector('[data-testid="channels-column-loading"]')).toBeNull(); });
+    expect(document.querySelector('[data-testid="channels-column-empty"]')).toBeNull();
   });
 });
 
-describe('the Channels Home widget', () => {
+describe('the Channels glance activity and loading', () => {
+  it('reads and watches only the four presented widget conversations out of 1000', async () => {
+    const presented = 4;
+    const count = 1000;
+    const bindings = Array.from({ length: count }, (_, index) => {
+      const id = String(index).padStart(4, '0');
+      const row = binding({ id, connectionId: 'dc-bot', label: `Conversation ${id}` });
+      return { ...row, target: { ...row.target, sessionId: `session-${id}` } };
+    });
+    const readIds: string[] = [];
+    const watchedIds: string[] = [];
+    let reply = 'The first reply';
+    const surface = await mountGlance({
+      view: 'widget',
+      openSurface: () => undefined,
+      readResource: async ({ resource }) => {
+        const localId = typeof resource === 'string' ? resource : 'localId' in resource ? resource.localId : '';
+        return localId === 'bindings-v1' ? jsonResource({ bindings }, 'b')
+          : jsonResource({ connections: [connection({ id: 'dc-bot', provider: DISCORD, label: 'Happier bot' })] }, 'c');
+      },
+      sessionHandlers: {
+        readSession: ({ sessionId }): SessionStateV1 => {
+          readIds.push(sessionId);
+          return { sessionId, lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
+            workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' },
+            latestActivity: { kind: 'ready', text: reply, createdAt: 1_700_000_000_000 } };
+        },
+        watchSession: ({ sessionId }) => { watchedIds.push(sessionId); },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[data-testid^="channels-widget-row-"]')).toHaveLength(presented);
+      expect(readIds.length).toBeGreaterThan(0);
+    });
+    const expected = bindings.slice(0, presented).map((row) => row.target.sessionId);
+    expect(readIds).toEqual(expected);
+    expect(watchedIds).toEqual(expected);
+
+    // Invisible Session pushes cannot cause reads; a visible reply must still advance.
+    await act(async () => {
+      for (const row of bindings.slice(presented)) surface.invalidateSession(row.target.sessionId, `sha256:${'d'.repeat(64)}`);
+    });
+    expect(readIds).toHaveLength(presented);
+    reply = 'The updated reply';
+    await act(async () => { surface.invalidateSession('session-0000', `sha256:${'e'.repeat(64)}`); });
+    await vi.waitFor(() => { expect(readIds).toHaveLength(presented + 1); });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channels-widget-row-0000"]')?.textContent).toContain(reply);
+    });
+  });
+
+  it('acquires activity only for mounted column rows and acquires newly presented rows on scroll', async () => {
+    const bindings = Array.from({ length: 1000 }, (_, index) => {
+      const id = String(index).padStart(4, '0');
+      const row = binding({ id, connectionId: 'dc-bot', label: `Conversation ${id}` });
+      return { ...row, target: { ...row.target, sessionId: `session-${id}` } };
+    });
+    const readIds: string[] = [];
+    const watchedIds: string[] = [];
+    const surface = await mountGlance({
+      view: 'column', openSurface: () => undefined,
+      readResource: async ({ resource }) => {
+        const localId = typeof resource === 'string' ? resource : 'localId' in resource ? resource.localId : '';
+        return localId === 'bindings-v1' ? jsonResource({ bindings }, 'b')
+          : jsonResource({ connections: [connection({ id: 'dc-bot', provider: DISCORD, label: 'Happier bot' })] }, 'c');
+      },
+      sessionHandlers: {
+        readSession: ({ sessionId }): SessionStateV1 => {
+          readIds.push(sessionId);
+          return { sessionId, lifecycle: 'active', runtime: 'idle', operational: 'none', pendingPermissions: [],
+            workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' },
+            latestActivity: { kind: 'ready', text: 'Current reply', createdAt: 1_700_000_000_000 } };
+        },
+        watchSession: ({ sessionId }) => { watchedIds.push(sessionId); },
+      },
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channels-column-row-0000"]')).not.toBeNull();
+      expect(readIds).toContain('session-0000');
+    });
+    expect(document.querySelector('[data-testid="channels-column-row-0999"]')).toBeNull();
+    const initialRows = [...document.querySelectorAll('[data-testid^="channels-column-row-"]')]
+      .map(row => `session-${row.getAttribute('data-testid')!.slice(-4)}`);
+    expect(new Set(readIds)).toEqual(new Set(initialRows));
+    expect(new Set(watchedIds)).toEqual(new Set(initialRows));
+    expect(readIds).not.toContain('session-0100');
+
+    // jsdom has no browser layout. Supply that OS boundary while retaining
+    // RNW's real FlatList, render mask, spacer cells and scroll lifecycle.
+    type LayoutNode = HTMLElement & { __reactLayoutHandler?: (event: Readonly<{ nativeEvent: Readonly<{
+      layout: Readonly<{ x: number; y: number; width: number; height: number }>;
+    }> }>) => void };
+    const scroll = document.querySelector<LayoutNode>('[data-testid="channels-column-rows"]')!;
+    expect(scroll).not.toBeNull();
+    const content = scroll.firstElementChild as LayoutNode;
+    const viewportHeight = 420;
+    const rowHeight = 42;
+    let contentHeight = 0;
+    Object.defineProperties(scroll, {
+      clientHeight: { configurable: true, get: () => viewportHeight },
+      offsetHeight: { configurable: true, get: () => viewportHeight },
+      clientWidth: { configurable: true, get: () => 320 },
+      offsetWidth: { configurable: true, get: () => 320 },
+      scrollHeight: { configurable: true, get: () => contentHeight },
+    });
+    const report = (node: LayoutNode, y: number, height: number) => node.__reactLayoutHandler?.({
+      nativeEvent: { layout: { x: 0, y, width: 320, height } },
+    });
+    vi.useFakeTimers();
+    try {
+      const settle = async () => {
+        for (let frame = 0; frame < 5; frame += 1) {
+          await act(async () => {
+            report(scroll, 0, viewportHeight);
+            let y = 0;
+            for (const child of Array.from(content.children) as LayoutNode[]) {
+              const height = child.querySelector('[data-testid^="channels-column-row-"], [role="heading"]') !== null
+                ? rowHeight : Number.parseFloat(child.style.height) || 0;
+              report(child, y, height);
+              y += height;
+            }
+            contentHeight = y;
+            report(content, 0, contentHeight);
+            await vi.advanceTimersByTimeAsync(100);
+          });
+        }
+      };
+      await settle();
+      const initialReads = new Set(readIds);
+      for (let step = 0; step < 8; step += 1) {
+        await act(async () => {
+          scroll.scrollTop = viewportHeight * 4;
+          scroll.dispatchEvent(new Event('scroll', { bubbles: true }));
+          await vi.advanceTimersByTimeAsync(100);
+        });
+        await settle();
+      }
+      expect(document.querySelector('[data-testid="channels-column-row-0044"]')).not.toBeNull();
+      expect(initialReads.has('session-0044')).toBe(false);
+      expect(readIds).toContain('session-0044');
+      expect(watchedIds).toContain('session-0044');
+      expect(readIds).not.toContain('session-0999');
+      const beforeHiddenPush = readIds.length;
+      await act(async () => { surface.invalidateSession('session-0999', `sha256:${'d'.repeat(64)}`); });
+      expect(readIds).toHaveLength(beforeHiddenPush);
+      await act(async () => { surface.invalidateSession('session-0044', `sha256:${'e'.repeat(64)}`); });
+      expect(readIds).toHaveLength(beforeHiddenPush + 1);
+    } finally { vi.useRealTimers(); }
+
+    const search = document.querySelector('[data-testid="channels-column-search"]');
+    if (!(search instanceof HTMLInputElement)) throw new Error('Column search was not mounted');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    if (setValue === undefined) throw new Error('Browser input value setter missing');
+    await act(async () => {
+      setValue.call(search, 'Conversation 0999');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[data-testid^="channels-column-row-"]')).toHaveLength(1);
+      expect(readIds).toContain('session-0999');
+      expect(watchedIds).toContain('session-0999');
+    });
+    const readsAfterFilter = readIds.length;
+    await act(async () => { surface.invalidateSession('session-0044', `sha256:${'f'.repeat(64)}`); });
+    expect(readIds).toHaveLength(readsAfterFilter);
+  });
+
+  it.each(['connections-v1', 'bindings-v1'])('settles a completed %s refusal while the other Resource is still pending', async (refusedResource) => {
+    let refuse!: (cause: unknown) => void;
+    let finishOther!: (value: ResourceContent) => void;
+    const refused = new Promise<ResourceContent>((_resolve, reject) => { refuse = reject; });
+    const pending = new Promise<ResourceContent>((resolve) => { finishOther = resolve; });
+    let refusedReads = 0;
+    const widget = await mountGlance({ view: 'widget', openSurface: () => undefined,
+      readResource: async ({ resource }) => {
+        const localId = typeof resource === 'string' ? resource : 'localId' in resource ? resource.localId : '';
+        if (localId === refusedResource) { refusedReads += 1; return await refused; }
+        return await pending;
+      },
+    });
+    expect(document.querySelector('[data-testid="channels-widget-loading"]')).not.toBeNull();
+    await act(async () => { refuse(new PluginError({ code: 'collection_update_required',
+      message: 'The saved Collection requires an updated declaration.', retryable: false })); });
+    await vi.waitFor(async () => { await widget.getByText('Conversations can’t be read right now.'); });
+    expect(document.querySelector('[data-testid="channels-widget-loading"]')).toBeNull();
+    expect(refusedReads).toBe(1);
+    await act(async () => { finishOther(refusedResource === 'connections-v1' ? BINDINGS : CONNECTIONS); });
+    await widget.getByText('Conversations can’t be read right now.');
+  });
+
+  it('settles an empty linked-conversation read without retaining its loading skeleton', async () => {
+    const widget = await mountGlance({ view: 'widget', bindings: jsonResource({ bindings: [] }, 'e'),
+      openSurface: () => undefined });
+    await vi.waitFor(async () => { await widget.getByText('Link a conversation to a session.'); });
+    expect(document.querySelector('[data-testid="channels-widget-loading"]')).toBeNull();
+  });
+
   it('puts a bot that needs you first, then paused conversations, then the rest, four rows in all', async () => {
     const opened: PluginUiTestkitOpenSurfaceInput[] = [];
     const widget = await mountGlance({ view: 'widget', openSurface: (open) => { opened.push(open); } });
@@ -227,10 +431,44 @@ describe('the Channels Home widget', () => {
       'channels-widget-row-dev',
       'channels-widget-row-release',
     ]);
-    await expect(widget.getByText('Polling needs attention')).resolves.toBeDefined();
+    await expect(widget.getByText('Connection needs attention')).resolves.toBeDefined();
 
     const support = document.querySelector<HTMLElement>('[data-testid="channels-widget-row-support"]');
     await act(async () => { support?.click(); });
     expect(opened.map((open) => [viewName(open), open.subPath])).toEqual([['conversations', 'support']]);
+  });
+
+  it('re-renders only the two toggled column rows on conversation selection change (12 -> 2)', async () => {
+    const manyBindings = jsonResource({
+      bindings: Array.from({ length: 12 }, (_, i) => binding({
+        id: `conv-${String(i).padStart(2, '0')}`,
+        connectionId: 'dc-bot',
+        label: `channel-${String(i).padStart(2, '0')}`,
+      })),
+    }, 'd');
+    const column = await mountGlance({
+      view: 'column',
+      subPath: 'conv-00',
+      bindings: manyBindings,
+      openSurface: () => undefined,
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channels-column-row-conv-00"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="channels-column-row-conv-01"]')).not.toBeNull();
+    });
+    const mountedRows = document.querySelectorAll('[data-testid^="channels-column-row-"]');
+    expect(mountedRows.length).toBeGreaterThanOrEqual(8);
+    expect(document.querySelector('[data-testid="channels-column-row-conv-00"]')?.getAttribute('aria-current')).toBe('page');
+
+    const activitySpy = vi.spyOn(conversationRows, 'channelsConversationActivity');
+    activitySpy.mockClear();
+
+    await act(async () => { await column.updatePageLocation('conv-01'); });
+
+    expect(document.querySelector('[data-testid="channels-column-row-conv-00"]')?.getAttribute('aria-current')).toBeNull();
+    expect(document.querySelector('[data-testid="channels-column-row-conv-01"]')?.getAttribute('aria-current')).toBe('page');
+    // Only conv-00 (deselected) and conv-01 (selected) re-render; all other mounted rows bail out.
+    expect(activitySpy).toHaveBeenCalledTimes(2);
+    activitySpy.mockRestore();
   });
 });

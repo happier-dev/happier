@@ -1,6 +1,8 @@
-import type { ProviderBrokerApplicationBindingV1, ProviderWireProtocol, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
+import type { ProviderBrokerApplicationBindingV1, ProviderWireProtocol, QualifiedConnectedAccountPurposeV1, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
+import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { projectApplicationEndpoint, projectAgentProviderBrokerApplications as projectDeclaredAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
-import { resolveProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol/providers/contributions';
+import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { getProviderContribution, type ProviderContributionRegistryView, type ResolvedProviderConnectionRecord } from '@/providers/registry';
 import type { ProviderConnectionId } from '@happier-dev/protocol';
@@ -28,13 +30,16 @@ export function createAccountConnectionModelProjectionRequest(input: Readonly<{
 
 /** Exact managed implementation admission uses the current contribution, never
  * a retained identity or a host copy of plugin endpoint/protocol facts. */
-export function projectManagedProviderBrokerApplication(input: Readonly<{
+type ManagedApplicationInput = Readonly<{
   registry: ProviderContributionRegistryView;
   implementationIdentity: ProviderBrokerApplicationBindingV1['implementationIdentity'];
-  agentTargetKey: string;
+  agentTargetKey?: string;
   protocol: ProviderWireProtocol;
   endpointTemplateId?: string;
-}>): ProviderBrokerApplicationBindingV1 | null {
+}>;
+export function projectManagedProviderBrokerApplication(input: ManagedApplicationInput & { agentTargetKey: string }): ProviderBrokerApplicationBindingV1 | null;
+export function projectManagedProviderBrokerApplication(input: ManagedApplicationInput): ProviderBrokerSourceApplicationBindingV1 | null;
+export function projectManagedProviderBrokerApplication(input: ManagedApplicationInput): ProviderBrokerSourceApplicationBindingV1 | null {
   const provider = getProviderContribution(input.registry,
     `${input.implementationIdentity.pluginId}/${input.implementationIdentity.localId}`);
   if (!provider?.definition.managedRuntime
@@ -50,7 +55,7 @@ export function projectManagedProviderBrokerApplication(input: Readonly<{
   });
 }
 
-/** Enumerates declared managed applications for the worker's accepted protocols.
+/** Enumerates declared broker applications for the worker's accepted protocols.
  * This is catalog composition only; source projection still owns model
  * membership, compatibility and availability. */
 export function projectAgentProviderBrokerApplications(input: Readonly<{
@@ -67,7 +72,7 @@ export function projectAgentProviderBrokerApplications(input: Readonly<{
 
 export function resolveManagedProviderBrokerPurpose(input: Readonly<{
   registry: ProviderContributionRegistryView;
-  application: ProviderBrokerApplicationBindingV1;
+  application: ProviderBrokerSourceApplicationBindingV1;
   service: ResolvedProviderManagedRuntimeDeclarationV1['connectedAccounts'][number]['service'];
 }>): ResolvedProviderManagedRuntimeDeclarationV1['connectedAccounts'][number] | null {
   if (!projectManagedProviderBrokerApplication({
@@ -76,15 +81,24 @@ export function resolveManagedProviderBrokerPurpose(input: Readonly<{
   })) return null;
   const provider = getProviderContribution(input.registry,
     `${input.application.implementationIdentity.pluginId}/${input.application.implementationIdentity.localId}`)!;
-  const runtime = resolveProviderManagedRuntimeDeclarationV1({
-    implementationIdentity: provider.identity,
-    managedRuntime: provider.definition.managedRuntime!,
-  });
-  const purposes = runtime.connectedAccounts.filter((purpose) =>
+  const declarations = provider.connectedAccountDeclarations ?? resolveProviderConnectedAccountDeclarationsV1(provider);
+  const purposes = declarations.connectedAccounts.filter((purpose) =>
     purpose.service.pluginId === input.service.pluginId
     && purpose.service.localId === input.service.localId
     && purpose.endpointTemplateIds?.includes(input.application.endpointTemplateId));
   return purposes.length === 1 ? purposes[0]! : null;
+}
+
+/** The saved Team purpose identifies the Provider. A requested application can
+ * only narrow it to an endpoint of that same Provider. */
+export function resolveTeamCredentialPurposeProvider(input: Readonly<{
+  registry: ProviderContributionRegistryView;
+  purpose: QualifiedConnectedAccountPurposeV1;
+  application?: ProviderBrokerSourceApplicationBindingV1;
+}>) {
+  const key = buildQualifiedPluginContributionKey(input.purpose.consumer);
+  if (input.application && buildQualifiedPluginContributionKey(input.application.implementationIdentity) !== key) return null;
+  return getProviderContribution(input.registry, key);
 }
 
 /**
@@ -92,12 +106,16 @@ export function resolveManagedProviderBrokerPurpose(input: Readonly<{
  * owner. Callers never infer endpoint ids or implementation identities from a
  * model id or a persisted Team source binding.
  */
-export function projectProviderBrokerApplication(input: Readonly<{
+type ProviderApplicationInput = Readonly<{
   connection: ResolvedProviderConnectionRecord;
-  agentTargetKey: string;
+  agentTargetKey?: string;
   protocol: ProviderWireProtocol;
-  expectedApplication?: ProviderBrokerApplicationBindingV1;
-}>): ProviderBrokerApplicationBindingV1 | null {
+  expectedApplication?: ProviderBrokerSourceApplicationBindingV1;
+  endpointTemplateId?: string;
+}>;
+export function projectProviderBrokerApplication(input: ProviderApplicationInput & { agentTargetKey: string }): ProviderBrokerApplicationBindingV1 | null;
+export function projectProviderBrokerApplication(input: ProviderApplicationInput): ProviderBrokerSourceApplicationBindingV1 | null;
+export function projectProviderBrokerApplication(input: ProviderApplicationInput): ProviderBrokerSourceApplicationBindingV1 | null {
   const source = input.connection.source;
   if (source.kind !== 'contribution') return null;
   const identity = input.connection.deployment.kind === 'managedLocal'
@@ -106,6 +124,7 @@ export function projectProviderBrokerApplication(input: Readonly<{
   if (input.expectedApplication && (
     input.expectedApplication.agentTargetKey !== input.agentTargetKey
     || input.expectedApplication.protocol !== input.protocol
+    || (input.endpointTemplateId !== undefined && input.expectedApplication.endpointTemplateId !== input.endpointTemplateId)
     || input.expectedApplication.implementationIdentity.pluginId !== identity.pluginId
     || input.expectedApplication.implementationIdentity.localId !== identity.localId
   )) return null;
@@ -114,7 +133,7 @@ export function projectProviderBrokerApplication(input: Readonly<{
     implementationIdentity: identity,
     protocol: input.protocol,
     endpointTemplates: source.definition.endpointTemplates,
-    ...(input.expectedApplication ? { endpointTemplateId: input.expectedApplication.endpointTemplateId } : {}),
+    endpointTemplateId: input.endpointTemplateId ?? input.expectedApplication?.endpointTemplateId,
     ...(input.connection.deployment.kind === 'managedLocal'
       ? { managedEndpointTemplateIds: input.connection.deployment.managedRuntime.endpointTemplateIds }
       : {}),

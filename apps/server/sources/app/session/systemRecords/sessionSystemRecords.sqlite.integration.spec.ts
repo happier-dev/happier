@@ -1,5 +1,7 @@
 import { SESSION_WORKFLOW_RUN_SNAPSHOT_PROJECTION_VERSION } from "@happier-dev/protocol";
 import { SessionBoardLayoutOperationV1Schema, applySessionBoardLayoutOperationV1 } from "@happier-dev/protocol/sessions/board";
+import { getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '@happier-dev/protocol/usage/usageSessionFactKinds';
+import { createUsageSessionFactRecordsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -14,6 +16,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
 import { inTx } from "@/storage/inTx";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
 import {
     initializeSessionSystemRecordsProtocolV1Activation,
@@ -68,7 +71,63 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         await harness?.close();
     });
 
+    it('upserts finished Usage facts for 3,200 Sessions with one Account change', async () => {
+        const { account, session } = await createAccountAndSession(randomUUID());
+        const versions = { seq: 4, metadataVersion: 3, agentStateVersion: 2 };
+        await db.session.update({ where: { id: session.id }, data: { active: false, ...versions } });
+        await db.session.createMany({ data: Array.from({ length: 3_199 }, () => ({
+            accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadata: '{}', active: false, ...versions,
+        })) });
+        const finished = await db.session.findMany({ where: { accountId: account.id } });
+        const active = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), active: true, ...versions,
+            encryptionMode: 'e2ee', metadata: '{}',
+        } });
+        const changed = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), active: false, ...versions, agentStateVersion: versions.agentStateVersion + 1,
+            encryptionMode: 'e2ee', metadata: '{}',
+        } });
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        let actor = outsider.id;
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            request.userId = actor;
+            request.authAuthority = 'present_user';
+        });
+        registerSessionSystemRecordRoutes(app);
+        const write = () => app.inject({ method: 'PUT', url: '/v2/sessions/system-records',
+            headers: { 'x-happier-session-system-records-protocol': '1' }, payload: { sessions: [...finished, active, changed].map(row => ({
+                sessionId: row.id, ...versions,
+                records: USAGE_SESSION_FACT_KINDS.map(kind => ({
+                    address: getUsageSessionFactRecordAddress(kind),
+                    content: row.encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'AQID' } : { t: 'plain', v:
+                        createUsageSessionFactRecordsV1({ ...row, createdAt: row.createdAt.getTime(), metadata: null, agentState: null }, {
+                            status: 'available', acceptedInputs: [], phaseEvents: [],
+                        }).find(fact => fact.kind === kind)! }, expectedRevision: null,
+                })),
+            })) } });
+        try {
+            expect((await write()).statusCode).toBe(404);
+            expect(await db.sessionSystemRecord.count({ where: { accountId: { in: [account.id, outsider.id] } } })).toBe(0);
+            actor = account.id;
+            const first = await write();
+            expect(first.statusCode, first.body).toBe(200);
+            expect(await db.sessionSystemRecord.count({ where: { accountId: account.id } })).toBe(6_400);
+            expect(await db.sessionSystemRecord.count({ where: { sessionId: { in: [active.id, changed.id] } } })).toBe(0);
+            const changes = () => db.accountChange.findMany({ where: { accountId: account.id, kind: 'account' } });
+            const firstChanges = await changes();
+            expect(firstChanges).toHaveLength(1);
+            expect((await write()).statusCode).toBe(200);
+            expect(await changes()).toEqual(firstChanges);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("requires authentication before Board mutation handling", async () => {
+        const recordsBefore = await db.sessionSystemRecord.count();
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -80,7 +139,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 layoutContent: { t: "plain", v: { v: 1, tabs: [] } },
             } });
             expect(response.statusCode).toBe(401);
-            expect(await db.sessionSystemRecord.count()).toBe(0);
+            expect(await db.sessionSystemRecord.count()).toBe(recordsBefore);
         } finally {
             await app.close();
         }
@@ -139,14 +198,14 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             const publish = () => inTx(tx => readPublishedSessionSurfaceItemInTx(tx, {
                 accountId: account.id, sessionId: session.id, itemId: "visual", encryptionMode: "plain",
             }));
-            // Legacy unwrapped rows and current creation wrappers both enter the same loaded-row owner.
+            // Canonical envelopes and retained development wrappers enter the same loaded-row owner.
             for (const content of [{ t: "plain", v: stored }, { t: "session_surface_record_v1", futureDisplayField: 1,
                 content: { t: "plain", v: stored, futureDisplayField: 1 }, creator: { kind: "user", futureDisplayField: 1 } }]) {
                 await db.sessionSystemRecord.update({ where: { id: row.id }, data: { content } });
                 expect(await read()).toMatchObject({ ok: true, record: { content: { t: "plain", v: item } } });
                 const published = await publish();
                 expect(published?.content).toEqual({ t: "plain", v: item });
-                expect(published?.creator).toEqual({ kind: content.t === "plain" ? "unknown" : "user" });
+                expect(published).not.toHaveProperty("creator");
             }
             const strictRefusal = await app.inject({ method: "PUT", url, payload: { operation: "upsert_item", itemId: "visual",
                 expectedItemRevision: created.json().itemRevision, itemContent: { t: "plain", v: stored } } });
@@ -155,7 +214,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 expectedItemRevision: created.json().itemRevision, itemContent: { t: "plain", v: { ...item, title: "Updated" } } } });
             expect(updated.statusCode, updated.body).toBe(200);
             expect((await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: row.id } })).content)
-                .toEqual({ t: "session_surface_record_v1", content: { t: "plain", v: { ...item, title: "Updated" } }, creator: { kind: "user" } });
+                .toEqual({ t: "plain", v: { ...item, title: "Updated" } });
             for (const invalid of [{ ...stored, height: { mode: "fixed", size: "invalid" } },
                 { ...stored, source: { kind: "widget", instance: { v: 1, id: "other", bindings: {}, definition: { kind: "builtin", id: "usage_daily" } } } },
                 { ...stored, source: { kind: "widget", instance: { v: 1, id: "visual", definition: { kind: "builtin", id: "usage_daily" },
@@ -253,9 +312,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             expect(conflict.statusCode).toBe(409);
             const rows = await db.sessionSystemRecord.findMany({ where: { sessionId: session.id } });
             expect(rows).toHaveLength(2);
-            expect(rows.find(row => row.localId === "note")?.content).toEqual({
-                t: "session_surface_record_v1", content: itemContent, creator: { kind: "user" },
-            });
+            expect(rows.find(row => row.localId === "note")?.content).toEqual(itemContent);
             const removal = { operation: "remove_item", itemId: "note", expectedItemRevision: created.json().itemRevision,
                 layoutContent: { t: "plain", v: { v: 1, tabs: [] } }, expectedLayoutRevision: created.json().layoutRevision };
             const removed = await app.inject({ method: "PUT", url: `/v2/sessions/${session.id}/board`, payload: removal });
@@ -414,10 +471,10 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         })).resolves.toEqual({ ok: false, code: "plugin_session_record_forbidden" });
     });
 
-    it("shares the owner's Board tuple, commits one concurrent CAS winner, and revokes editor writes", async () => {
+    it("grants the owner's Board tuple, commits one concurrent CAS winner, and revokes editor writes", async () => {
         const { account, session } = await createAccountAndSession(`board-shared-${randomUUID()}`);
         const editor = await db.account.create({ data: { publicKey: `board-editor-${randomUUID()}`, encryptionMode: "plain" } });
-        const share = await db.sessionShare.create({ data: { sessionId: session.id, sharedByUserId: account.id, sharedWithUserId: editor.id, accessLevel: "edit" } });
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: account.id, accountId: editor.id, accessLevel: "edit" } });
         let actorUserId = editor.id;
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
@@ -429,11 +486,18 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             const created = await app.inject({ method: "PUT", url, payload: { operation: "update_layout", expectedLayoutRevision: null,
                 layoutContent: { t: "plain", v: { v: 1, tabs: [] } } } });
             expect(created.statusCode).toBe(200);
-            expect(await db.sessionSystemRecord.findMany({ where: { sessionId: session.id }, select: { accountId: true } })).toEqual([{ accountId: account.id }]);
-            const changes = await db.accountChange.findMany({ where: { entityId: session.id, kind: "session" }, select: { accountId: true, hint: true } });
+            const stored = await db.sessionSystemRecord.findMany({ where: { sessionId: session.id }, select: { id: true, accountId: true } });
+            expect(stored).toEqual([{ id: expect.any(String), accountId: account.id }]);
+            // A later transcript write coalesces its own Session row. The record's
+            // exact invalidation must remain independently readable after that cursor.
+            await inTx(tx => markAccountChanged(tx, { accountId: account.id, kind: "session", entityId: session.id,
+                hint: { lastMessageSeq: 1, lastMessageId: "ordinary-message" } }));
+            const changes = await db.accountChange.findMany({ where: { entityId: `session-record:${stored[0].id}`, kind: "account" }, select: { accountId: true, hint: true } });
+            const hint = { v: 1, sessionRecords: { sessionId: session.id,
+                address: { owner: "host", namespace: "surface", kind: "layout.v1", localId: "layout" } } };
             expect(changes).toEqual(expect.arrayContaining([
-                { accountId: account.id, hint: { v: 1, sessionSurfaces: true } },
-                { accountId: editor.id, hint: { v: 1, sessionSurfaces: true } },
+                { accountId: account.id, hint },
+                { accountId: editor.id, hint },
             ]));
             const attempts = await Promise.all(["first", "second"].map(id => app.inject({ method: "PUT", url, payload: {
                 operation: "update_layout", expectedLayoutRevision: created.json().layoutRevision,
@@ -441,7 +505,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             } })));
             expect(attempts.map(response => response.statusCode).sort()).toEqual([200, 409]);
             const winner = attempts.find(response => response.statusCode === 200)!;
-            await db.sessionShare.delete({ where: { id: share.id } });
+            await db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } });
             const revoked = await app.inject({ method: "PUT", url, payload: { operation: "update_layout", expectedLayoutRevision: winner.json().layoutRevision,
                 layoutContent: { t: "plain", v: { v: 1, tabs: [] } } } });
             expect(revoked.statusCode).toBe(403);
@@ -713,8 +777,8 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         const suffix = randomUUID();
         const { account, session } = await createAccountAndSession(`downgrade-${suffix}`);
         const editor = await db.account.create({ data: { publicKey: `ssr-editor-${suffix}`, encryptionMode: "plain" } });
-        const share = await db.sessionShare.create({ data: {
-            sessionId: session.id, sharedByUserId: account.id, sharedWithUserId: editor.id, accessLevel: "edit",
+        const share = await db.sessionGrant.create({ data: { principalKind: 'account',
+            sessionId: session.id, createdByAccountId: account.id, accountId: editor.id, accessLevel: "edit",
         } });
         const address = { owner: "host" as const, namespace: "activity" as const, kind: "workflow_run.v1" as const, localId: "activity:workflow_run:v1:downgrade" };
         const content = { t: "plain" as const, v: {
@@ -726,15 +790,17 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             expect(created.ok).toBe(true);
             if (!created.ok) throw new Error("Expected initial activity record");
             const persistedBefore = await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: created.record.id } });
-            const operations = [
-                () => upsertSessionSystemRecordV1({ authentication,  actorUserId: editor.id, sessionId: session.id, address, content: { ...content, v: { ...content.v, title: "Changed" } } }),
-                () => upsertSessionSystemRecordV1({ authentication,  actorUserId: editor.id, sessionId: session.id, address, content }),
-                () => upsertSessionSystemRecord({ authentication,  actorUserId: editor.id, sessionId: session.id, namespace: address.namespace, kind: address.kind, localId: address.localId, content }),
-                () => deleteSessionSystemRecordV1({ authentication,  actorUserId: editor.id, sessionId: session.id, address }),
+            const legacyPreflightOperations = [
+                () => upsertSessionSystemRecord({ authentication, actorUserId: editor.id, sessionId: session.id, namespace: address.namespace, kind: address.kind, localId: address.localId, content }),
+            ];
+            const atomicV1Operations = [
+                () => upsertSessionSystemRecordV1({ authentication, actorUserId: editor.id, sessionId: session.id, address, content: { ...content, v: { ...content.v, title: "Changed" } } }),
+                () => upsertSessionSystemRecordV1({ authentication, actorUserId: editor.id, sessionId: session.id, address, content }),
+                () => deleteSessionSystemRecordV1({ authentication, actorUserId: editor.id, sessionId: session.id, address }),
             ];
             const findUnique = db.session.findUnique.bind(db.session);
-            for (const operation of operations) {
-                await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "edit" } });
+            for (const operation of legacyPreflightOperations) {
+                await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "edit" } });
                 let downgraded = false;
                 // Intercept only the database boundary; execute the real read before changing the persisted share.
                 const read = vi.spyOn(db.session, "findUnique").mockImplementation((args) => {
@@ -745,9 +811,9 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                         get(target, property, receiver) {
                             if (property !== "then") return Reflect.get(target, property, receiver);
                             return (...callbacks: Parameters<typeof query.then>) => query.then(async row => {
-                                if (!downgraded && args.select?.shares) {
+                                if (!downgraded && args.select?.grants) {
                                     downgraded = true;
-                                    await db.sessionShare.update({ where: { id: share.id }, data: { accessLevel: "view" } });
+                                    await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "view" } });
                                 }
                                 return row;
                             }).then(...callbacks);
@@ -757,15 +823,20 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 try {
                     const result = await operation();
                     expect(downgraded).toBe(true);
-                    expect(result).toEqual("error" in result
-                        ? { ok: false, error: "forbidden" }
-                        : { ok: false, code: "plugin_session_record_forbidden" });
+                    expect(result).toEqual({ ok: false, error: "forbidden" });
                     expect(await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: created.record.id } })).toEqual(persistedBefore);
                 } finally {
                     read.mockRestore();
                     // Prisma delegates compute methods through a proxy; restore the callable explicitly.
                     db.session.findUnique = findUnique;
                 }
+            }
+            // V1 mutations admit access atomically inside their single write transaction (no pre-TX preflight race window).
+            await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "view" } });
+            for (const operation of atomicV1Operations) {
+                const result = await operation();
+                expect(result).toEqual({ ok: false, code: "plugin_session_record_forbidden" });
+                expect(await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: created.record.id } })).toEqual(persistedBefore);
             }
         } finally {
             await db.session.delete({ where: { id: session.id } });

@@ -4,7 +4,9 @@ export {
 } from './recents';
 export {
     buildBrowserLaunchpadRows,
+    selectLaunchpadServiceRowForAddress,
     selectRunningServiceForEndedPreview,
+    selectServiceForEndedPreview,
     type BrowserLaunchpadRow,
     type BrowserLaunchpadRowSourceKind,
     type BrowserLaunchpadSection,

@@ -1,21 +1,23 @@
 import type { CliActionDepsParams } from './types';
-import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1Schema, projectTodoSessionLinkFailureV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
-import type { createCliAccountKvJsonTransport, createCliAccountKvJsonCollectionTransport } from '@/api/client/accountKvJsonTransport';
+import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1, projectTodoSessionLinkFailureV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { executeInternalTaskAction, executeInternalTaskReorder } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
+import { createTaskResourceSessionLinkPortV1 } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 export function createCliTasksActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverId'>,
-  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId }: Readonly<{
+  { homeAccountId, resolveServerRequestHeaders, todoHomeBaseUrl, todoHomeServerId, actionHomeId }: Readonly<{
     homeAccountId: string | null;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
     todoHomeBaseUrl: string;
     todoHomeServerId: string;
+    actionHomeId: string;
   }>,
 ): Pick<ActionExecutorDeps, 'internalTaskAction' | 'listReorder' | 'todoSessionLink'> {
   return {
-    internalTaskAction: async ({ actionId, input, context, signal }) => {
+    internalTaskAction: async ({ actionId, input, context, claimant, linkedEvidence, signal }) => {
       if (!params.credentials || !homeAccountId) return { status: 'unavailable' };
       const requireCurrent = () => {
         if (signal?.aborted || (params.serverId === undefined && configuration.activeServerId !== todoHomeServerId)) {
@@ -23,7 +25,10 @@ export function createCliTasksActionDeps(
         }
       };
       const { createCliAccountKvJsonCollectionTransport } = await import("@/api/client/accountKvJsonTransport");
-      return executeInternalTaskAction({ actionId, input, scope: { serverId: todoHomeServerId, accountId: homeAccountId }, requireCurrent, createId: randomUUID,
+      return executeInternalTaskAction({ actionId, input, scope: { serverId: actionHomeId, accountId: homeAccountId }, requireCurrent, createId: randomUUID,
+        claimant, linkedEvidence,
+        resources: createCliTaskResourceOptions({ credentials: params.credentials, accountId: homeAccountId, serverBaseUrl: todoHomeBaseUrl,
+          requireCurrent, signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }),
         port: createCliAccountKvJsonCollectionTransport({ credentials: params.credentials, serverBaseUrl: todoHomeBaseUrl, signal,
           shouldContinue: () => !signal?.aborted && (params.serverId !== undefined || configuration.activeServerId === todoHomeServerId),
           resolveAuthorizationHeaders: request => { requireCurrent(); return resolveServerRequestHeaders(context, actionId, request); },
@@ -38,7 +43,9 @@ export function createCliTasksActionDeps(
         }
       };
       const { createCliAccountKvJsonCollectionTransport } = await import("@/api/client/accountKvJsonTransport");
-      return executeInternalTaskReorder({ input, scope: { serverId: todoHomeServerId, accountId: homeAccountId }, requireCurrent,
+      return executeInternalTaskReorder({ input, scope: { serverId: actionHomeId, accountId: homeAccountId }, requireCurrent,
+        resources: createCliTaskResourceOptions({ credentials: params.credentials, accountId: homeAccountId, serverBaseUrl: todoHomeBaseUrl,
+          requireCurrent, signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }),
         port: createCliAccountKvJsonCollectionTransport({ credentials: params.credentials, serverBaseUrl: todoHomeBaseUrl, signal,
           shouldContinue: () => !signal?.aborted && (params.serverId !== undefined || configuration.activeServerId === todoHomeServerId),
           resolveAuthorizationHeaders: request => { requireCurrent(); return resolveServerRequestHeaders(context, actionId, request); },
@@ -51,24 +58,30 @@ export function createCliTasksActionDeps(
       if (!params.credentials || !homeAccountId) return { status: 'unavailable' };
       // The executor's captured Home/credentials are the Account authority, not a caller-supplied URL.
       const requireCurrent = () => {
-        if (signal?.aborted || parsed.data.scope.serverId !== todoHomeServerId || parsed.data.scope.accountId !== homeAccountId
-          || (params.serverId === undefined && configuration.activeServerId !== todoHomeServerId)) {
+        if (signal?.aborted || (params.serverId === undefined && configuration.activeServerId !== todoHomeServerId)) {
           throw new TodoSessionLinkErrorV1('task_scope_mismatch');
         }
       };
       try {
+        const intent = resolveTodoSessionLinkInputV1(parsed.data, { serverId: actionHomeId, accountId: homeAccountId });
         requireCurrent();
         const { createCliAccountKvJsonTransport } = await import("@/api/client/accountKvJsonTransport");
-        await applyTodoSessionLinkV1(parsed.data, createCliAccountKvJsonTransport({
-          credentials: params.credentials, key: `todo.${parsed.data.taskId}`,
+        const personalPort = createCliAccountKvJsonTransport({
+          credentials: params.credentials, key: `todo.${intent.taskId}`,
           serverBaseUrl: todoHomeBaseUrl,
           ...(signal ? { signal } : {}),
           resolveAuthorizationHeaders: request => {
             requireCurrent();
             return resolveServerRequestHeaders(context, 'tasks.internal.session.link', request);
           },
-        }), { requireCurrent });
-        return { status: parsed.data.linked === false ? 'unlinked' : 'linked' };
+        });
+        const client = createCliTaskResourceClient({ credentials: params.credentials, accountId: homeAccountId,
+          serverBaseUrl: todoHomeBaseUrl, requireCurrent, signal,
+          resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, 'tasks.internal.session.link', request) });
+        await applyTodoSessionLinkV1(intent, createTaskResourceSessionLinkPortV1(client,
+          { ownerAccountId: intent.ownerAccountId ?? homeAccountId, taskId: intent.taskId },
+          { accountId: homeAccountId, port: personalPort }), { requireCurrent });
+        return { status: intent.linked === false ? 'unlinked' : 'linked' };
       } catch (error) { return projectTodoSessionLinkFailureV1(error); }
     },
   };

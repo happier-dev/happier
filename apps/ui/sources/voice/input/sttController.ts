@@ -18,8 +18,12 @@ export type SttEndpointReason = 'silence' | 'vad' | 'manual' | 'max_duration';
  * - `onEndpoint` — the turn boundary was detected, with its reason.
  * - `onError` — a typed boundary failure (already classified).
  */
+export type SttCaptureRecovery = 'reconnecting' | 'recovered' | 'cancelled';
+
 export type SttSink = Readonly<{
     onAudioStarted: () => void;
+    /** The current capture is unavailable until its replacement can accept audio, or the wait is cancelled. */
+    onCaptureRecovery?: (state: SttCaptureRecovery) => void;
     onPartial: (text: string) => void;
     onFinal: (text: string) => void;
     onEndpoint: (reason: SttEndpointReason) => void;
@@ -35,6 +39,8 @@ export type SttStartParams = Readonly<{
     sink: SttSink;
     /** Aborts in-flight capture/transcription work. */
     signal?: AbortSignal;
+    /** Call admission lifetime; utterance cancellation does not retire its tunnel. */
+    callSignal?: AbortSignal;
     /** Product capture purpose used by the aggregate native audio-session owner. */
     capturePurpose?: 'dictation' | 'conversation';
 }>;
@@ -59,4 +65,7 @@ export type SttStopResult =
 export type SttController = Readonly<{
     start: (params: SttStartParams) => Promise<void>;
     stop: () => Promise<SttStopResult>;
+    /** Discard physical input and confirm retirement without joining recognition/network work. */
+    discardInput: () => Promise<void>;
+    hasUnretiredInput: () => boolean;
 }>;

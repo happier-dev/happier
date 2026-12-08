@@ -29,8 +29,8 @@ describe("Account domain read snapshots", () => {
 
     it("serves Project, Workspace, Trust, Directory and pet reads before a blocked primary writer is released", async () => {
         const account = await db.account.create({ data: { id: "domain-snapshot-account", encryptionMode: "plain", name: "Snapshot", seq: 1 } });
-        const token = await auth.createToken(account.id, undefined, { kind: "account", authority: "present_user" });
-        const directoryToken = await auth.createToken(account.id, undefined, { kind: "account_directory", authority: "present_user" });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const directoryToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account_directory", authority: "present_user" });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);

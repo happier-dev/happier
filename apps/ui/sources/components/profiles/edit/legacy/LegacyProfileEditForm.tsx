@@ -1,6 +1,7 @@
+import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import React from 'react';
-import { ViewStyle, Linking, Platform } from 'react-native';
+import { ViewStyle, Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -17,8 +18,8 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { Switch } from '@/components/ui/forms/Switch';
 import { getBuiltInProfileDocumentation } from '@/sync/domains/profiles/profileUtils';
-import { EnvironmentVariablesList } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
-import { useSetting, useSettingsSelector, useAllMachines, useMachine, useSettingMutable } from '@/sync/domains/state/storage';
+import { EnvironmentVariablesList, type EnvironmentVariableAddition } from '@/components/profiles/environmentVariables/EnvironmentVariablesList';
+import { useSetting, useSettingsSelector, useMachine, useActiveMachineFacts } from '@/sync/domains/state/storage';
 import { Modal } from '@/modal';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -33,6 +34,7 @@ import { getAgentCore, type AgentId } from '@/agents/catalog/catalog';
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { NEUTRAL_AGENT_ICON_NAME } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
+import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { buildBackendTargetRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { supportsDirectTranscriptStorageForNewSession } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
@@ -49,9 +51,11 @@ import { LegacyProfileBackendCompatibilitySection } from './LegacyProfileBackend
 import { buildLegacyProfileSave } from './buildLegacyProfileSave';
 import { useLegacyProfileSecretRequirements } from './useLegacyProfileSecretRequirements';
 import { ProfileNameSection } from '../ProfileNameSection';
+import { ProfilePreferredAgentField } from '../ProfilePreferredAgentField';
 import { ProfileEditActions } from '../ProfileEditActions';
 import { Icon } from '@/components/ui/icons/Icon';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import type { ProfileRecordV1, ProfileLegacyCloneSourceV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 
 export interface LegacyProfileEditFormProps {
@@ -114,6 +118,9 @@ function LegacyProfileEditFormReady({
     legacyCloneSource,
     acpCatalogSnapshot,
 }: LegacyProfileEditFormProps & Readonly<{ acpCatalogSnapshot: AcpCatalogSnapshotV1 | undefined }>) {
+    // Save the captured draft against its original row revision, as its fields
+    // also remain intact when the catalog refreshes the same Profile.
+    const initialProfile = React.useRef(profile).current;
     const { theme, rt } = useUnistyles();
     const router = useRouter();
     const routeParams = useLocalSearchParams<{
@@ -137,14 +144,14 @@ function LegacyProfileEditFormReady({
     const selectedIndicatorColor = rt.themeName === 'dark' ? theme.colors.text.primary : theme.colors.button.primary.background;
     const popoverBoundaryRef = React.useRef<any>(null);
     const enabledAgentIds = useEnabledAgentIds();
-    const machines = useAllMachines();
+    const machines = useActiveMachineFacts();
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const opencodeBackendMode = useSettingsSelector((settings) => (
         (settings as Record<string, unknown>).opencodeBackendMode
-    ));
+    ), ["opencodeBackendMode"]);
     const transcriptStorageSettings = React.useMemo(() => ({ opencodeBackendMode }), [opencodeBackendMode]);
     const externalSessionsEnabled = useFeatureEnabled('sessions.direct');
-    const [favoriteMachines, setFavoriteMachines] = useSettingMutable('favoriteMachines');
+    const [favoriteMachines, toggleFavoriteMachineId] = useMachineFavorites('first');
     const routeMachine = machineId;
     const [previewMachineId, setPreviewMachineId] = React.useState<string | null>(routeMachine);
 
@@ -169,13 +176,13 @@ function LegacyProfileEditFormReady({
     const { binding: machineBinding } = useServerCredentialAccountScopeBinding(activeServerId);
     const observedMachines = React.useMemo(() => resolvedMachine ? [resolvedMachine] : [], [resolvedMachine]);
     const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    useMachineReachabilityRevision(Boolean(resolvedMachine));
+    useMachineReachabilityRevision(Boolean(resolvedMachine && machineBinding), machineBinding?.scope, resolvedMachineId);
     const machinePresence = resolvedMachine ? resolveMachineReachability(machineBinding?.isCurrent() ? machineBinding.scope : null, resolvedMachine, presenceNowMs) : 'unknown';
     const daemonMergedProjection = useDaemonMergedProjectionInputs({
+        sections: DAEMON_AGENT_CATALOG_SECTIONS,
         machineId: resolvedMachineId,
         serverId: activeServerId,
         enabled: Boolean(resolvedMachineId),
-        staleMs: 60_000,
     });
     const backendCatalogAvailable = acpCatalogSnapshot?.status === 'ready';
     const resolvedBackendEntries = React.useMemo(() => {
@@ -218,13 +225,6 @@ function LegacyProfileEditFormReady({
         return getAgentCore(displayAgentId ?? '')?.ui.agentPickerIconName ?? NEUTRAL_AGENT_ICON_NAME;
     }, [getDisplayAgentIdForEntry]);
 
-    const toggleFavoriteMachineId = React.useCallback((machineIdToToggle: string) => {
-        if (favoriteMachines.includes(machineIdToToggle)) {
-            setFavoriteMachines(favoriteMachines.filter((id: string) => id !== machineIdToToggle));
-        } else {
-            setFavoriteMachines([machineIdToToggle, ...favoriteMachines]);
-        }
-    }, [favoriteMachines, setFavoriteMachines]);
 
     const MachinePreviewModalWrapper = React.useCallback(({ onClose }: { onClose: () => void }) => {
         return (
@@ -361,6 +361,7 @@ function LegacyProfileEditFormReady({
         });
     }, [profile.isBuiltIn, resolvedBackendEntries]);
 
+    const [defaultBackendTargetKey, setDefaultBackendTargetKey] = React.useState<string | null>(profile.defaultBackendTargetKey ?? null);
     const [authMode, setAuthMode] = React.useState<AIBackendProfile['authMode']>(profile.authMode);
     const [requiresMachineLogin, setRequiresMachineLogin] = React.useState<AIBackendProfile['requiresMachineLogin']>(profile.requiresMachineLogin);
     const compatibleBackendEntries = React.useMemo(() => {
@@ -467,11 +468,12 @@ function LegacyProfileEditFormReady({
     }, [authMode, canSelectMachineLogin, effectiveAuthMode, machineLoginRequirement.machineLoginKey, requiresMachineLogin, sourcePreservingClone, backendCatalogAvailable]);
 
     const bodySnapshot = React.useMemo(() => JSON.stringify({ environmentVariables, defaultPermissionModesByTargetKey,
-        defaultTranscriptStorageModesByTargetKey, compatibilityByTargetKeyState, authMode, requiresMachineLogin,
+        defaultTranscriptStorageModesByTargetKey, defaultBackendTargetKey, compatibilityByTargetKeyState, authMode, requiresMachineLogin,
         derivedEnvVarRequirements, secretBindings: profileSecretBindings }), [
         authMode,
         compatibilityByTargetKeyState,
         defaultPermissionModesByTargetKey,
+        defaultBackendTargetKey,
         defaultTranscriptStorageModesByTargetKey,
         environmentVariables,
         derivedEnvVarRequirements,
@@ -488,26 +490,21 @@ function LegacyProfileEditFormReady({
     }, [isDirty, onDirtyChange]);
 
     const toggleCompatibility = React.useCallback((targetKey: string) => {
-        setCompatibilityByTargetKeyState((prev) => {
-            const next = { ...prev, [targetKey]: !prev[targetKey] };
-            const enabledCount = resolvedBackendEntries.filter((entry) => next[resolveProfileBackendTargetKeyForEntry(entry)] === true).length;
-            if (enabledCount === 0) {
-                Modal.alert(t('common.error'), t('profiles.aiBackend.selectAtLeastOneError'));
-                return prev;
-            }
-            return next;
-        });
-    }, [resolvedBackendEntries]);
+        const next = { ...compatibilityByTargetKeyState, [targetKey]: !compatibilityByTargetKeyState[targetKey] };
+        const enabledCount = resolvedBackendEntries.filter(entry => next[resolveProfileBackendTargetKeyForEntry(entry)] === true).length;
+        if (enabledCount === 0) {
+            Modal.alert(t('common.error'), t('profiles.aiBackend.selectAtLeastOneError'));
+            return;
+        }
+        setCompatibilityByTargetKeyState(next);
+        if (defaultBackendTargetKey === targetKey && next[targetKey] === false) setDefaultBackendTargetKey(null);
+    }, [compatibilityByTargetKeyState, defaultBackendTargetKey, resolvedBackendEntries]);
 
     const openSetupGuide = React.useCallback(async () => {
         const url = profileDocs?.setupGuideUrl;
         if (!url) return;
         try {
-            if (Platform.OS === 'web') {
-                window.open(url, '_blank');
-            } else {
-                await Linking.openURL(url);
-            }
+            await requestOpenExternalUrl(url);
         } catch (error) {
             console.error('Failed to open URL:', error);
         }
@@ -525,7 +522,7 @@ function LegacyProfileEditFormReady({
             return false;
         }
         return onSave(buildLegacyProfileSave({
-            profile,
+            profile: initialProfile,
             name,
             environmentVariables,
             envVarRequirements: derivedEnvVarRequirements,
@@ -536,11 +533,14 @@ function LegacyProfileEditFormReady({
             defaultPermissionModesByTargetKey,
             defaultTranscriptStorageModesByTargetKey,
             compatibilityByTargetKey: compatibilityByTargetKeyState,
+            defaultBackendTargetKey,
             updatedAt: Date.now(),
             preserveSourceDefinition: sourcePreservingClone && bodyUnchanged,
         }), secretBindings);
     }, [
+        initialProfile,
         compatibilityByTargetKeyState,
+        defaultBackendTargetKey,
         defaultPermissionModesByTargetKey,
         defaultTranscriptStorageModesByTargetKey,
         derivedEnvVarRequirements,
@@ -549,7 +549,6 @@ function LegacyProfileEditFormReady({
         machineLoginRequirement.selectableTargetKey,
         name,
         onSave,
-        profile,
         readPrivateSecretBindingsForSave,
         notifySaveUnavailable,
         resolvedBackendEntries,
@@ -569,10 +568,15 @@ function LegacyProfileEditFormReady({
         };
     }, [handleSave, saveRef]);
 
+    const addEnvironmentVariable = React.useCallback(({ variable, requirement }: EnvironmentVariableAddition) => {
+        setEnvironmentVariables(existing => [...existing, variable]);
+        if (requirement) updateSourceRequirement(requirement.name, requirement, requirement.secretId);
+    }, [updateSourceRequirement]);
+
     if (!backendCatalogAvailable) return <ItemList>{header}{catalogAvailability(acpCatalogSnapshot)}</ItemList>;
 
     return (
-        <ItemList ref={popoverBoundaryRef} style={containerStyle} keyboardShouldPersistTaps="handled">
+        <ItemList ref={popoverBoundaryRef} style={containerStyle} keyboardAware keyboardShouldPersistTaps="handled">
             {header}
             <ProfileNameSection testIDPrefix="profile-legacy" name={name} onChangeName={setName} />
 
@@ -633,6 +637,13 @@ function LegacyProfileEditFormReady({
                 getDisplayAgentIconName={getDisplayAgentIconNameForEntry}
                 toggleCompatibility={toggleCompatibility}
             />
+            <ItemGroup title={t('profiles.sessionStart.title')} description={t('profiles.sessionStart.description')}>
+                <ProfilePreferredAgentField
+                    entries={compatibleBackendEntries}
+                    preferredAgentTargetKey={defaultBackendTargetKey ?? undefined}
+                    onChange={targetKey => setDefaultBackendTargetKey(targetKey ?? null)}
+                />
+            </ItemGroup>
             <LegacyProfileDefaultsSections
                 resolvedBackendEntries={resolvedBackendEntries}
                 supportedDirectBackendEntries={supportedDirectBackendEntries}
@@ -675,6 +686,7 @@ function LegacyProfileEditFormReady({
                 machineName={getMachineDisplayName(resolvedMachine)}
                 profileDocs={profileDocs}
                 onChange={setEnvironmentVariables}
+                onAddVariable={addEnvironmentVariable}
                 sourceRequirementsByName={sourceRequirementsByName}
                 onUpdateSourceRequirement={updateSourceRequirement}
                 getDefaultSecretNameForSourceVar={getDefaultSecretNameForSourceVar}

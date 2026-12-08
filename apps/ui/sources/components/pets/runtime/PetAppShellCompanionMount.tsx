@@ -1,3 +1,4 @@
+import { petActivityPose } from '@/components/pets/activity/petActivityPose';
 import * as React from 'react';
 import { Platform, View, useWindowDimensions, type ViewStyle } from 'react-native';
 
@@ -8,7 +9,7 @@ import {
 } from '@/components/companion/interaction/useCompanionPointerDragSession';
 import { PET_POINTER_DRAG_SELECTORS } from '@/components/pets/interaction/petPointerDragBindings';
 import { resolvePetDragAnimationState } from '@/components/pets/interaction/resolvePetDragAnimationState';
-import type { PetAnimationStateV1 } from '@happier-dev/protocol';
+import type { PetAnimationStateV1 } from '@happier-dev/protocol/pets/constants';
 import type { PetCompanionTrayItem } from '@/components/pets/activity';
 import {
     usePetCompanionActivityModel,
@@ -16,12 +17,12 @@ import {
 } from '@/components/pets/activity';
 import { PetCompanionSurface } from '@/components/pets/render/PetCompanionSurface';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useRuntimeActive } from '@/hooks/runtime/useRuntimeActive';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import {
     resolvePetCompanionOverlayMetrics,
     type PetCompanionOverlayMetrics,
 } from '@/components/pets/render/petCompanionDisplayMetrics';
-import { usePetSpritesheetSource } from '@/components/pets/render/usePetSpritesheetSource';
+import { usePetSpritesheetSourceResult } from '@/components/pets/render/usePetSpritesheetSource';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import { PetCompanionActivityTray } from '@/components/pets/tray/PetCompanionActivityTray';
 import {
@@ -29,7 +30,7 @@ import {
     PET_COMPANION_ACTIVITY_TRAY_WIDTH,
 } from '@/components/pets/tray/petCompanionActivityTrayGeometry';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useReportSessionCockpitPetRect } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 
@@ -116,13 +117,13 @@ function PetAppShellCompanionRuntime({
 }>): React.ReactElement {
     const { dismissedTrayItemKeys, dismissTrayItem } = usePetCompanionTrayDismissals();
     const activity = usePetCompanionActivityModel({ dismissedTrayItemKeys });
-    const spritesheetSource = usePetSpritesheetSource(selectedPetPackage.source, DEFAULT_BUILT_IN_PET_ID);
+    const spritesheet = usePetSpritesheetSourceResult(selectedPetPackage.source, DEFAULT_BUILT_IN_PET_ID);
     const drag = useAppShellPetDrag();
     // The companion's ambient motion exists only for a user who is looking at it. The native mount
     // already resolved both facts; without them here the web/desktop pet ran its frame ticker and
     // its ambient action chain through an OS reduced-motion preference and behind a hidden tab.
     const reducedMotion = useReducedMotionPreference();
-    const runtimeActive = useRuntimeActive();
+    const hostActivelyViewed = useHostActivelyViewed();
     const actionExecutor = React.useMemo(() => createDefaultActionExecutor(), []);
     const hasTrayItems = activity.trayItems.length > 0;
     const dimensions = useWindowDimensions();
@@ -189,8 +190,8 @@ function PetAppShellCompanionRuntime({
         >
             <PetCompanionSurface
                 reducedMotion={reducedMotion}
-                active={runtimeActive}
-                state={drag.dragState ?? activity.state}
+                active={hostActivelyViewed}
+                state={drag.dragState ?? petActivityPose[activity.state]}
                 stateStyle={[
                     styles.pet,
                     {
@@ -200,7 +201,8 @@ function PetAppShellCompanionRuntime({
                 ]}
                 hitboxTestID="pet-app-shell-companion-hitbox"
                 spriteTestID="pet-app-shell-companion-sprite"
-                spritesheetSource={spritesheetSource}
+                spritesheetSource={spritesheet.source}
+                spriteVersionNumber={spritesheet.spriteVersionNumber}
                 scale={drag.metrics.scale}
                 dragTargetRef={drag.dragTargetRef}
                 pointerHandlers={drag.pointerHandlers}

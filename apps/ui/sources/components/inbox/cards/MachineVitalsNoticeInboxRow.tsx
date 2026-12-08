@@ -6,13 +6,13 @@ import {
   formatMachineBytes,
   formatMachinePartOfWhole,
 } from '@/components/machines/vitals/machineVitalsPresentation';
-import { formatAlertSustain } from '@/components/machines/vitals/machineAlertsPresentation';
+import { formatAlertSustain, formatCpuThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
 import { resolveMachineResourceToneColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { machineVitalsNoticeHref, machineVitalsNoticeTab } from '@/components/machines/page/machinePageHref';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { Modal } from '@/modal';
+import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
 import type { OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { useMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
@@ -20,6 +20,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import { InboxWorkRow } from '../InboxWorkRow';
+import { machineDiskName } from '@/components/machines/storage/storageViewModel';
 
 /** The machine notice an open notice Artifact carries, when it is one (the same private notice union as usage). */
 export function readMachineVitalsNotice(
@@ -79,13 +80,13 @@ export function describeMachineVitalsNotice(
       };
     return {
       title: t('machineVitals.inbox.cpuBusy', { machine }),
-      detail: t('machineVitals.inbox.cpuAveraged', {
-        percent: Math.round(notice.evidence.busyPct),
-        duration: formatAlertSustain(notice.evidence.sustainMs),
+      detail: t('machineVitals.alerts.cpu.when', {
+        threshold: formatCpuThreshold(notice.evidence.abovePct),
+        sustain: formatAlertSustain(notice.evidence.sustainMs),
       }),
     };
   }
-  const volume = notice.volumeLabel ?? notice.volumeId;
+  const volume = notice.volumeLabel ? machineDiskName({ label: notice.volumeLabel }) : notice.volumeId;
   const { freeBytes, totalBytes } = notice.evidence;
   if (notice.phase === 'recovered') {
     return {
@@ -123,6 +124,8 @@ export const MachineVitalsNoticeInboxRow = React.memo(
       notice: MachineVitalsNotificationV1;
       navigate: (route: string) => void;
       onDismiss: (entry: OpenUsageNoticeArtifact) => Promise<void>;
+      /** A phone row gives the title the row's width (see `InboxWorkRow`). */
+      narrow?: boolean;
     }>,
   ) {
     const { theme } = useUnistyles();
@@ -158,8 +161,8 @@ export const MachineVitalsNoticeInboxRow = React.memo(
     const dismiss = React.useCallback(async () => {
       try {
         await onDismiss(entry);
-      } catch {
-        Modal.alert(t('common.error'), t('errors.unknownError'));
+      } catch (error) {
+        alertInboxNoticeDismissalFailure(error);
       }
     }, [entry, onDismiss]);
     return (
@@ -179,17 +182,9 @@ export const MachineVitalsNoticeInboxRow = React.memo(
         }
         time={<InboxRelativeTime timestamp={notice.at} />}
         onPress={open}
+        narrow={props.narrow}
         trailingAccessory={
-          <IconButton
-            testID={`inbox.machine-notice.dismiss.${entry.artifact.id}`}
-            accessibilityLabel={t('inbox.actionOperations.dismiss')}
-            tooltip={t('inbox.actionOperations.dismiss')}
-            iconName="x"
-            variant="plain"
-            size={28}
-            interactiveTargetGapPx={8}
-            onPress={dismiss}
-          />
+          <InboxDismissRowMenu testID={`inbox.machine-notice.dismiss.${entry.artifact.id}`} onDismiss={dismiss} />
         }
       />
     );

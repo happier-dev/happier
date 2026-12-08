@@ -1,0 +1,311 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import {
+  createFillTemplate,
+  FILL_TEMPLATE_MEDIA,
+} from '../../testkit/fillTemplate.js';
+import { mountDesignEditor } from '../mountDesignEditor.js';
+
+const emptyDiscussions = {
+  v: 1,
+  serverId: 'home',
+  nextCursor: null,
+  incomplete: false,
+  discussions: [],
+};
+const revision = { headerVersion: 1, bodyVersion: 4 };
+
+/** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
+async function mountKit(chrome: 'studio' | 'touch' = 'studio') {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const lifetime = new AbortController();
+  const applied: unknown[] = [];
+  const executeAction = vi.fn(async (id: string, input: unknown) => {
+    if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+    if (id === DESIGN_ACTION_IDS.templateApply) {
+      applied.push(input);
+      return {
+        works: [
+          {
+            ref: { serverId: 'home', artifactId: 'created' },
+            revision: { headerVersion: 1, bodyVersion: 1 },
+            title: 'x',
+            frames: [],
+          },
+        ],
+      };
+    }
+    throw new Error(id);
+  });
+  const onCreatedWork = vi.fn(async () => {});
+  const onStatus = vi.fn();
+  let detach: (() => void) | undefined;
+  onTestFinished(async () => {
+    await act(async () => detach?.());
+    lifetime.abort();
+    host.remove();
+    vi.unstubAllGlobals();
+  });
+  await act(async () => {
+    detach = mountDesignEditor({
+      element: host,
+      executeAction,
+      signal: lifetime.signal,
+      serverId: 'home',
+      chrome,
+      canEdit: true,
+      opened: {
+        artifactId: 'kit',
+        revision,
+        title: 'Launch kit',
+        projectKey: 'launch',
+        work: createFillTemplate(),
+        media: {
+          snapshot: '',
+          assets: FILL_TEMPLATE_MEDIA.assets,
+          mimeByAssetId: new Map(),
+          fontFaces: [],
+        },
+      },
+      onStatus,
+      onCreatedWork,
+    });
+  });
+  const press = async (name: string) => {
+    const button = [...host.querySelectorAll('button')].find(
+      (candidate) =>
+        (
+          candidate.getAttribute('aria-label') ??
+          candidate.textContent ??
+          ''
+        ).trim() === name,
+    );
+    if (!button) throw new Error(`No button named ${name}`);
+    await act(async () => button.click());
+  };
+  const type = async (
+    element: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) => {
+    const setter = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(element),
+      'value',
+    )!.set!;
+    await act(async () => {
+      setter.call(element, value);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  /** What each previewed frame draws (the frame renderer paints into an open shadow root). */
+  const drawn = () =>
+    [
+      ...host.querySelectorAll(
+        '.dcf-stage .dpc-host, .dcf-swipe .dpc-host, .dcf-strip .dpc-host',
+      ),
+    ].map((element) => element.shadowRoot?.textContent ?? '');
+  return {
+    host,
+    executeAction,
+    applied,
+    onCreatedWork,
+    onStatus,
+    press,
+    type,
+    drawn,
+  };
+}
+
+function bulkCsv(rows: number, empty?: number) {
+  const lines = ['headline,subhead,theme,notes'];
+  for (let index = 0; index < rows; index++) {
+    lines.push(
+      `${index === empty ? '' : `Launch ${index + 1}`},"Faster builds, row ${index + 1}.",${index % 2 ? 'Dark' : 'Light'},n/a`,
+    );
+  }
+  return lines.join('\n');
+}
+
+describe('Design Fill', () => {
+  it('offers Fill | Design only for a parameterised Work and leaves Design mode the editor it was', async () => {
+    const kit = await mountKit();
+    const modes = kit.host.querySelector(
+      '[role=radiogroup][aria-label="Fill or Design"]',
+    );
+    expect(
+      [...modes!.querySelectorAll('[role=radio]')].map((item) => [
+        item.textContent,
+        item.getAttribute('aria-checked'),
+      ]),
+    ).toEqual([
+      ['Fill', 'false'],
+      ['Design', 'true'],
+    ]);
+    expect(kit.host.querySelector('.dce-rail')).not.toBeNull();
+    await kit.press('Fill');
+    expect(
+      kit.host.querySelector('[aria-label="Fill parameters"]'),
+    ).not.toBeNull();
+    expect(kit.host.querySelector('.dce-rail')).toBeNull();
+    await kit.press('Design');
+    expect(kit.host.querySelector('.dce-rail')).not.toBeNull();
+  });
+
+  it('previews every frame with the typed value, shows the owner’s refusal, and creates the design through template/apply', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    expect(kit.drawn()).toHaveLength(3);
+    expect(
+      kit.drawn().every((text) => text.includes('Acme v0.3 is here')),
+    ).toBe(true);
+    const headline = kit.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Headline"]',
+    )!;
+    await kit.type(headline, 'Launch week');
+    expect(
+      kit
+        .drawn()
+        .every(
+          (text) =>
+            text.includes('Launch week') && !text.includes('Acme v0.3 is here'),
+        ),
+    ).toBe(true);
+    await kit.press('Dark');
+    await kit.type(headline, ' ');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe(
+      'A value is required.',
+    );
+    const create = [...kit.host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Create design',
+    )!;
+    expect(create.disabled).toBe(true);
+    // The last good preview stays while the field is refused; nothing flashes empty.
+    expect(kit.drawn().every((text) => text.includes('Launch week'))).toBe(
+      true,
+    );
+    await kit.type(headline, 'Launch week');
+    await kit.press('Create design');
+    expect(kit.applied).toEqual([
+      {
+        ref: { serverId: 'home', artifactId: 'kit' },
+        revision,
+        title: 'Launch week',
+        projectKey: 'launch',
+        rows: [
+          {
+            title: 'Launch week',
+            values: { headline: 'Launch week', theme: 'dark' },
+          },
+        ],
+      },
+    ]);
+    expect(kit.onCreatedWork).toHaveBeenCalledExactlyOnceWith('created');
+  });
+
+  it('Bulk: 500 rows mount a bounded window, a missing value names its row, an edit reapplies one row, and Create sends every row', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    const paste = kit.host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Rows to paste"]',
+    )!;
+    await kit.type(paste, bulkCsv(500, 249));
+    const started = performance.now();
+    await kit.press('Use rows');
+    const importMs = performance.now() - started;
+    expect(kit.host.textContent).toContain('500 rows · 4 columns');
+    expect(kit.host.textContent).toContain('3 of 4 used');
+    expect(
+      [...kit.host.querySelectorAll('.dcf-map .v')].map(
+        (cell) => cell.textContent,
+      ),
+    ).toEqual(['Headline', 'Subhead', 'Theme', 'Not used']);
+    const rows = kit.host.querySelectorAll('.dcf-rows [role=row]');
+    const slides = kit.host.querySelectorAll('.dcf-strip .dcf-slide');
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThanOrEqual(40);
+    expect(slides.length).toBeLessThanOrEqual(40);
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe(
+      'Row 250 · Headline: A value is required.',
+    );
+    const create = [...kit.host.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Create 500 slides',
+    )!;
+    expect(create.disabled).toBe(true);
+
+    // One edit applies one row: each application draws its frames with fresh ids from the platform's randomness.
+    const ids = vi.spyOn(globalThis.crypto, 'randomUUID');
+    const scroller = kit.host.querySelector<HTMLElement>('.dcf-rows')!;
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      value: 249 * 42,
+    });
+    await act(async () => scroller.dispatchEvent(new Event('scroll')));
+    const cell = kit.host.querySelector<HTMLButtonElement>(
+      '[aria-label="Row 250 headline"]',
+    )!;
+    await act(async () => cell.click());
+    const editor = kit.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Row 250 headline"]',
+    )!;
+    await kit.type(editor, 'Launch 250');
+    await act(async () =>
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    expect(ids).toHaveBeenCalledTimes(1);
+    ids.mockClear();
+    // Selecting another slide or scrolling does not reapply any row.
+    const slide2 = kit.host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Slide 2"]',
+    );
+    if (slide2) await act(async () => slide2.click());
+    await act(async () => scroller.dispatchEvent(new Event('scroll')));
+    expect(ids).not.toHaveBeenCalled();
+    expect(kit.host.querySelector('[role=alert]')).toBeNull();
+
+    await kit.press('Create 500 slides');
+    const [request] = kit.applied as [
+      {
+        rows: { values: Record<string, unknown> }[];
+        frameIds: string[];
+        title: string;
+      },
+    ];
+    expect(request.rows).toHaveLength(500);
+    expect(request.rows[249]).toEqual({
+      title: 'Launch 250',
+      values: {
+        headline: 'Launch 250',
+        subhead: 'Faster builds, row 250.',
+        theme: 'dark',
+      },
+    });
+    expect(request.frameIds).toEqual(['og']);
+    expect(request.title).toBe('Launch kit');
+    // R9: the measured cost of validating and previewing 500 pasted rows (recorded, not a gate).
+    console.info(`[R9] Bulk import of 500 rows: ${importMs.toFixed(0)} ms`);
+  });
+
+  it('phone: the formats swipe above the Fill form in its sheet, with Create design in the sheet footer', async () => {
+    const kit = await mountKit('touch');
+    await kit.press('Fill');
+    const sheet = kit.host.querySelector(
+      '.dce-sheet[aria-label="Fill parameters"]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet!.querySelector('input[aria-label="Headline"]')).not.toBeNull();
+    expect(kit.drawn()).toHaveLength(3);
+    expect(
+      [...sheet!.querySelectorAll('button')].some(
+        (button) => button.textContent === 'Create design',
+      ),
+    ).toBe(true);
+  });
+});

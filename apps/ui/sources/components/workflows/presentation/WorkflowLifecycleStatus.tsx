@@ -8,15 +8,14 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 
 import {
     describeWorkflowInvocationLifecycle,
-    describeWorkflowRunState,
+    type WorkflowRunStatePresentation,
     type WorkflowLifecycleMarker,
     type WorkflowInvocationLifecycleContext,
+    type WorkflowLifecyclePresentation,
 } from './workflowLifecyclePresentation';
 
 import type {
     WorkflowInvocationLifecycleV1,
-    WorkflowRunStateV1,
-    WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 /**
@@ -51,6 +50,7 @@ export function WorkflowLifecycleStatus(props: Readonly<{
     /** The authored block's kind, when known, so a held Wait-for-you step reads its own word. */
     blockKind?: string | null;
     context?: WorkflowInvocationLifecycleContext;
+    presentation?: Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'>;
     chrome?: 'pill' | 'plain';
     /**
      * Only the marker, for a place where healthy state is quiet (a finished Map node). The word stays
@@ -61,8 +61,8 @@ export function WorkflowLifecycleStatus(props: Readonly<{
     accessibilityLabel?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const presentation = describeWorkflowInvocationLifecycle(props.lifecycle, { ...props.context, blockKind: props.blockKind });
-    if (props.markerOnly === true || presentation.inheritsRunStop) {
+    const presentation = { ...describeWorkflowInvocationLifecycle(props.lifecycle, { ...props.context, blockKind: props.blockKind }), ...props.presentation };
+    if (props.markerOnly === true || props.presentation === undefined && presentation.inheritsRunStop) {
         return (
             <View
                 {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -79,6 +79,8 @@ export function WorkflowLifecycleStatus(props: Readonly<{
             </View>
         );
     }
+    // Healthy state is quiet: only a state that needs the person or failed draws a pill (lab run-A_steps).
+    const chrome = props.chrome ?? (presentation.variant === 'neutral' ? 'plain' : 'pill');
     return (
         <StatusPill
             {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -88,43 +90,10 @@ export function WorkflowLifecycleStatus(props: Readonly<{
             variant={presentation.variant}
             label={presentation.label}
             labelVariant="phrase"
-            chrome={props.chrome ?? 'pill'}
+            chrome={chrome}
             // A plain status beside a title can be a sentence ("Stops when ubuntu-01 reconnects"): it wraps
             // inside the room its slot gives it rather than running past the card's edge (DESIGN-17 live).
-            {...((props.chrome ?? 'pill') === 'plain' ? { labelNumberOfLines: 2, style: PLAIN_STATUS_SHRINKS } : {})}
-            leading={(
-                <WorkflowStatusMarker
-                    marker={presentation.marker}
-                    color={theme.colors.state[presentation.variant].foreground}
-                    size={ICON_SIZE.xs}
-                    {...(props.testID === undefined ? {} : { testID: `${props.testID}-marker` })}
-                />
-            )}
-        />
-    );
-}
-
-export function WorkflowRunStateStatus(props: Readonly<{
-    state: WorkflowRunStateV1;
-    workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
-    /** A composed terminal outcome label, when real child coverage warrants one. */
-    label?: string;
-    chrome?: 'pill' | 'plain';
-    testID?: string;
-    accessibilityLabel?: string;
-}>): React.ReactElement {
-    const { theme } = useUnistyles();
-    const presentation = describeWorkflowRunState(props.state, { workflowCustodyState: props.workflowCustodyState });
-    return (
-        <StatusPill
-            {...(props.testID === undefined ? {} : { testID: props.testID })}
-            {...(props.accessibilityLabel === undefined
-                ? {}
-                : { accessibilityLabel: props.accessibilityLabel })}
-            variant={presentation.variant}
-            label={props.label ?? presentation.label}
-            labelVariant="phrase"
-            chrome={props.chrome ?? 'pill'}
+            {...(chrome === 'plain' ? { labelNumberOfLines: 2, style: PLAIN_STATUS_SHRINKS } : {})}
             leading={(
                 <WorkflowStatusMarker
                     marker={presentation.marker}
@@ -142,13 +111,13 @@ export function WorkflowRunStateStatus(props: Readonly<{
  * `uwr-halo`). Decorative: the sentence is the accessible statement.
  */
 export function WorkflowRunStateMark(props: Readonly<{
-    state: WorkflowRunStateV1;
-    inAttentionWindow?: boolean;
-    context?: Parameters<typeof describeWorkflowRunState>[1];
+    presentation: Pick<WorkflowRunStatePresentation, 'marker' | 'variant'>;
+    /** The mark's size where it stands in a quiet meta line (a Discussion run's end row); the outcome line's by default. */
+    size?: number;
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const presentation = describeWorkflowRunState(props.state, { ...props.context, inAttentionWindow: props.inAttentionWindow });
+    const { presentation } = props;
     return (
         <View
             {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -158,7 +127,7 @@ export function WorkflowRunStateMark(props: Readonly<{
             <WorkflowStatusMarker
                 marker={presentation.marker}
                 color={theme.colors.state[presentation.variant].foreground}
-                size={ICON_SIZE.md}
+                size={props.size ?? ICON_SIZE.md}
             />
         </View>
     );

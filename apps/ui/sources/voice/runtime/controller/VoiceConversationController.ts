@@ -9,7 +9,7 @@ import type {
   VoiceRealtimeJsonValue,
   VoiceRealtimeToolCallV1,
   VoiceTranscriptCanonicalEventV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/voice/realtime/events';
 import type {
   VoiceConnectionCloseReason,
   VoiceRealtimeTransportEvent,
@@ -28,11 +28,14 @@ import {
 } from '@/voice/runtime/protocol/VoiceTurnControlCapabilities';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import {
   normalizeVoiceRuntimeFailureCode,
   recordVoiceRuntimeFailure,
   readSafeVoiceRuntimeFailureCode,
   readSafeVoiceRuntimeFailureDiagnosticReason,
+  readSafeVoiceRuntimeFailureFacts,
+  type VoiceRuntimeFailureCause,
   type VoiceRuntimeFailureDiagnosticReason,
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 
@@ -57,9 +60,8 @@ export type VoiceConversationToolBarrier = Readonly<{
     responseId: string;
     calls: readonly VoiceRealtimeToolCallV1[];
     signal?: AbortSignal | null;
-  }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'detached' | 'failed' }>>;
-  /** Cancel only the detached provider-delivery leg; preserve attempt execution custody. */
-  detach(responseId: string): void;
+    turnOrigin?: SpokenActionTurnOrigin;
+  }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
   /** Terminal response/attempt cancellation. */
   cancel(responseId: string): void;
   dispose(): void;
@@ -77,17 +79,19 @@ export type VoiceConversationControllerMachinePort = Readonly<{
     controlSessionId: string;
     attemptId: number;
     active: boolean;
-    /** True only while the next retained reconnect slot is waiting. */
+    /** True throughout reconnecting; Retry expedites waiting backoff or joins the active try. */
     retryAvailable?: boolean;
   }>): void;
   connected(input: Readonly<{ controlSessionId: string; attemptId: number }>): void;
   ending(input: Readonly<{ controlSessionId: string; attemptId: number }>): void;
-  disconnected(input: Readonly<{ controlSessionId: string; attemptId: number; code?: string }>): void;
+  disconnected(input: Readonly<{ controlSessionId: string; attemptId: number; code?: string; failureCause?: VoiceRuntimeFailureCause }>): void;
   failed(input: Readonly<{
     controlSessionId: string;
     attemptId: number;
     code: string;
     diagnosticReason?: VoiceRuntimeFailureDiagnosticReason;
+    providerCode?: string;
+    failureCause?: VoiceRuntimeFailureCause;
   }>): void;
 }>;
 
@@ -137,8 +141,9 @@ export type VoiceConversationControllerDeps = Readonly<{
       controlSessionId: string;
       attemptId: number;
       request: VoiceRealtimeJsonValue;
+      session: VoiceRealtimePreparedSession;
       signal: AbortSignal;
-    }>): Promise<void | Readonly<{ kind: 'declined'; code: string }>>;
+    }>): Promise<void | Extract<VoiceRealtimePreparation, { kind: 'declined' }>>;
     release(input: Readonly<{
       controlSessionId: string;
       attemptId: number;
@@ -159,7 +164,6 @@ export type VoiceConversationControllerDeps = Readonly<{
     }>): Promise<void>;
   }>;
   waitBeforeReconnect?(attempt: number, signal: AbortSignal): Promise<void>;
-  maxReconnectAttempts?: number;
   connectionReadyTimeoutMs?: number;
 }>;
 
@@ -180,10 +184,15 @@ export type VoiceConversationController = Readonly<{
         code: 'voice_turn_action_unsupported' | 'voice_connection_not_open';
       }>
   >;
-  sendClientControl(event: VoiceRealtimeJsonValue): Promise<
+  sendClientControl(event: VoiceRealtimeJsonValue, input?: Readonly<{
+    turnOrigin: SpokenActionTurnOrigin;
+    continuation?: boolean;
+    opensResponse?: boolean;
+  }>): Promise<
     | Readonly<{ status: 'sent' }>
     | Readonly<{ status: 'unavailable'; code: 'voice_connection_not_open' }>
   >;
+  noteSyntheticResponseRequested(attemptId: number): void;
   getActiveControlSessionId(): string | null;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
@@ -214,6 +223,8 @@ export type CreateVoiceConversationController = (
   input: VoiceConversationControllerDeps,
 ) => VoiceConversationController;
 
+type ResponseInput = { origin: SpokenActionTurnOrigin; audioItemId?: string };
+
 type Attempt = {
   heldInput: VoiceHeldInput | null;
   id: number;
@@ -234,8 +245,6 @@ type Attempt = {
   toolBarrier: VoiceConversationToolBarrier | null;
   activeToolResponseIds: Set<string>;
   toolTasks: Set<Promise<void>>;
-  /** Current prepared carrier's proof that exact tool identities survived. */
-  toolResultReplay: 'none' | 'stable_ids';
   inputCommitRequired: boolean;
   request: VoiceRealtimeJsonValue;
   resourcesPrepared: boolean;
@@ -243,9 +252,43 @@ type Attempt = {
   providerSessionId: string | null;
   providerSessionEndPromise: Promise<void> | null;
   providerPreparationReleasePromise: Promise<void> | null;
-  authRefreshCount: number;
   connectionSequence: number;
+  hasPersonInput: boolean;
+  /** Input awaiting an independent provider response.created edge. */
+  pendingResponseInput: ResponseInput | null;
+  /** Last actual input for SDKs that expose call IDs but no response identity. */
+  currentTurnInput: ResponseInput | null;
+  responseInputs: Map<string, ResponseInput>;
 };
+
+function clearInputOrigins(attempt: Attempt): void {
+  attempt.pendingResponseInput = null;
+  attempt.currentTurnInput = null;
+  attempt.responseInputs.clear();
+}
+
+function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
+  return attempt.hasPersonInput ? 'synthetic' : 'before_person_input';
+}
+
+function recordResponseInput(attempt: Attempt, input: ResponseInput, opensResponse: boolean, continuation = false): void {
+  if (input.origin === 'person' || input.audioItemId !== undefined) attempt.hasPersonInput = true;
+  if (input.origin === 'synthetic') input.origin = unattendedTurnOrigin(attempt);
+  const pending = attempt.pendingResponseInput;
+  if (opensResponse) {
+    // response.created has no opening-input identity. Overlapping distinct
+    // inputs therefore cannot grant person authority to either response.
+    attempt.pendingResponseInput = pending ? {
+      origin: pending.origin === 'before_person_input' || input.origin === 'before_person_input'
+        ? 'before_person_input' : 'synthetic',
+    } : input;
+  } else if (pending && pending.origin !== 'before_person_input') {
+    // Context does not open a response, but cannot leave an older pending
+    // person's authority available for a host-triggered response.
+    attempt.pendingResponseInput = { origin: 'synthetic' };
+  }
+  if (!continuation) attempt.currentTurnInput = input;
+}
 
 class VoiceConnectionReadyTimeoutError extends Error {
   readonly code = 'voice_connection_timeout' as const;
@@ -262,9 +305,6 @@ export function createVoiceConversationController(
   let sequence = 0;
   let current: Attempt | null = null;
   const reconnectDefaults = VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.reconnect;
-  const maxReconnectAttempts = Math.max(0, Math.floor(
-    deps.maxReconnectAttempts ?? reconnectDefaults.maxRetries,
-  ));
   const connectionReadyTimeoutMs = Math.max(1, Math.floor(
     deps.connectionReadyTimeoutMs ?? VOICE_RUNTIME_CONFIG_DEFAULTS.realtime.connectionReadyTimeoutMs,
   ));
@@ -321,33 +361,12 @@ export function createVoiceConversationController(
     attempt.activeToolResponseIds.clear();
   };
 
-  const detachActiveToolResponses = (attempt: Attempt): void => {
-    const barrier = attempt.toolBarrier;
-    if (!barrier) return;
-    for (const responseId of attempt.activeToolResponseIds) barrier.detach(responseId);
-    attempt.activeToolResponseIds.clear();
-  };
-
   const recordPreparedSessionPolicy = (
     attempt: Attempt,
     preparation: Extract<VoiceRealtimePreparation, Readonly<{ kind: 'prepared' }>>,
   ): void => {
     attempt.inputCommitRequired = preparation.session.inputCommitRequired === true;
-    // A provider declaration says what its implementation can support in
-    // principle. Only this concrete prepared carrier can establish that the
-    // original response/call identities survived this reconnect.
-    attempt.toolResultReplay = (
-      deps.adapter.turnControls.resumption === 'resume'
-      && deps.adapter.turnControls.replay === 'stable_ids'
-      && preparation.session.toolResultReplay === 'stable_ids'
-    ) ? 'stable_ids' : 'none';
   };
-
-  const canRedeliverRetainedToolResult = (attempt: Attempt): boolean => (
-    deps.adapter.turnControls.resumption === 'resume'
-    && deps.adapter.turnControls.replay === 'stable_ids'
-    && attempt.toolResultReplay === 'stable_ids'
-  );
 
   const createToolBarrier = (attempt: Attempt): void => {
     attempt.toolBarrier = deps.createToolBarrier?.({
@@ -406,6 +425,7 @@ export function createVoiceConversationController(
   ): Promise<void> => {
     void attempt.heldInput?.cancel().catch(() => undefined);
     disposeToolBarrier(attempt);
+    clearInputOrigins(attempt);
     // Media/audio release is independent of hosted attestation and starts now.
     if (attempt.resourcesPrepared) {
       attempt.resourceReleasePromise ??= deps.resources?.release({
@@ -453,7 +473,7 @@ export function createVoiceConversationController(
     if (failures.length) throw failures[0];
   };
 
-  const settleDisconnected = (attempt: Attempt, code?: string): void => {
+  const settleDisconnected = (attempt: Attempt, code?: string, failureCause?: VoiceRuntimeFailureCause): void => {
     if (attempt.terminalSettled || current !== attempt) return;
     attempt.terminalSettled = true;
     releaseTerminalOwnership(attempt);
@@ -461,22 +481,33 @@ export function createVoiceConversationController(
       controlSessionId: attempt.controlSessionId,
       attemptId: attempt.id,
       ...(code ? { code } : {}),
+      ...(failureCause ? { failureCause } : {}),
     });
   };
 
-  const claimAttemptOwnership = async (attempt: Attempt): Promise<void> => {
+  const claimAttemptOwnership = (attempt: Attempt): Promise<void> | void => {
     const previous = current;
-    if (previous) {
-      previous.abortController.abort();
-      await closeAttempt(previous, { code: 'replaced' });
-      if (current === previous) current = null;
+    if (!previous) {
+      current = attempt;
+      return;
     }
-    if (sequence === attempt.id) current = attempt;
+    previous.abortController.abort();
+    return closeAttempt(previous, { code: 'replaced' }).then(() => {
+      if (current === previous) current = null;
+      if (sequence === attempt.id) current = attempt;
+    });
   };
 
-  const settleReconnectFailure = async (attempt: Attempt, code: string): Promise<void> => {
+  const settleReconnectFailure = async (
+    attempt: Attempt,
+    code: string,
+    providerCode?: string,
+    failureCause?: VoiceRuntimeFailureCause,
+  ): Promise<void> => {
     if (!owns(attempt) || attempt.terminalSettled) return;
-    await closeAttempt(attempt, { code: 'error', detail: code });
+    const cleanup = closeAttempt(attempt, { code: 'error', detail: code });
+    fireAndForget(cleanup, { tag: 'VoiceConversation.failureCleanup' });
+    await cleanup.catch(() => undefined);
     if (!owns(attempt) || attempt.terminalSettled) return;
     attempt.terminalSettled = true;
     releaseTerminalOwnership(attempt);
@@ -484,6 +515,8 @@ export function createVoiceConversationController(
       controlSessionId: attempt.controlSessionId,
       attemptId: attempt.id,
       code,
+      ...(providerCode === undefined ? {} : { providerCode }),
+      ...(failureCause ? { failureCause } : {}),
     });
   };
 
@@ -510,24 +543,16 @@ export function createVoiceConversationController(
   ): Promise<void> => {
     if (!owns(attempt) || attempt.terminalSettled) return Promise.resolve();
     if (attempt.reconnectPromise) return attempt.reconnectPromise;
+    if (attempt.activeToolResponseIds.size > 0) {
+      return settleReconnectFailure(attempt, 'voice_tool_result_delivery_unrecoverable');
+    }
 
     const reconnectPromise = (async () => {
     attempt.reconnecting = true;
     void attempt.heldInput?.cancel().catch(() => undefined);
-    deps.machine.reconnecting?.({
-      controlSessionId: attempt.controlSessionId,
-      attemptId: attempt.id,
-      active: true,
-      retryAvailable: false,
-    });
     const previousConnection = attempt.connection;
     try {
       if (reason === 'auth_refresh') {
-        if (attempt.authRefreshCount >= 1) {
-          await settleReconnectFailure(attempt, 'voice_auth_refresh_exhausted');
-          return;
-        }
-        attempt.authRefreshCount += 1;
         let refreshed = false;
         try {
           refreshed = await deps.adapter.refreshAuth?.(attempt.abortController.signal) ?? false;
@@ -541,17 +566,7 @@ export function createVoiceConversationController(
         }
       }
 
-      if (previousConnection) {
-        // A lost carrier interrupts only provider delivery. The barrier keeps
-        // execution and its redacted settlement attempt-owned so a resumed
-        // provider response can receive it without replaying the tool.
-        detachActiveToolResponses(attempt);
-        if (attempt.connection === previousConnection) attempt.connection = null;
-        await previousConnection.close({ code: 'remote_close' }).catch(() => {});
-        await endProviderSession(attempt, 'reconnect');
-      }
-
-      for (let reconnectAttempt = 1; reconnectAttempt <= maxReconnectAttempts; reconnectAttempt += 1) {
+      for (let reconnectAttempt = 1; owns(attempt); reconnectAttempt += 1) {
         const backoffAbortController = new AbortController();
         const abortBackoff = () => backoffAbortController.abort();
         if (attempt.abortController.signal.aborted) {
@@ -567,19 +582,17 @@ export function createVoiceConversationController(
           retryAvailable: true,
         });
         try {
+          if (reconnectAttempt === 1 && previousConnection) {
+            clearInputOrigins(attempt);
+            if (attempt.connection === previousConnection) attempt.connection = null;
+            await previousConnection.close({ code: 'remote_close' }).catch(() => {});
+            await endProviderSession(attempt, 'reconnect');
+          }
           await waitBeforeReconnect(reconnectAttempt, backoffAbortController.signal);
         } finally {
           attempt.abortController.signal.removeEventListener('abort', abortBackoff);
           if (attempt.pendingReconnectBackoffAbortController === backoffAbortController) {
             attempt.pendingReconnectBackoffAbortController = null;
-          }
-          if (owns(attempt) && attempt.reconnecting) {
-            deps.machine.reconnecting?.({
-              controlSessionId: attempt.controlSessionId,
-              attemptId: attempt.id,
-              active: true,
-              retryAvailable: false,
-            });
           }
         }
         if (!owns(attempt)) return;
@@ -590,9 +603,6 @@ export function createVoiceConversationController(
         deps.machine.connecting({ controlSessionId: attempt.controlSessionId, attemptId: attempt.id });
         let preparation: VoiceRealtimePreparation;
         try {
-          // Never carry a previous provider carrier's proof into a new
-          // preparation. Omission remains an explicit fail-closed result.
-          attempt.toolResultReplay = 'none';
           preparation = await deps.adapter.prepare({
             controlSessionId: attempt.controlSessionId,
             attemptId: attempt.id,
@@ -613,6 +623,8 @@ export function createVoiceConversationController(
           await settleReconnectFailure(
             attempt,
             normalizeVoiceRuntimeFailureCode(preparation.code),
+            undefined,
+            preparation.failureCause,
           );
           return;
         }
@@ -665,9 +677,15 @@ export function createVoiceConversationController(
             connection: nextConnection,
             signal: attempt.abortController.signal,
           })));
-        } catch {
+        } catch (error) {
           await nextConnection.close({ code: 'error' }).catch(() => {});
           if (!owns(attempt)) return;
+          const code = readSafeVoiceRuntimeFailureCode(error);
+          if (code) {
+            const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
+            await settleReconnectFailure(attempt, code, undefined, failureCause);
+            return;
+          }
           continue;
         }
         if (!owns(attempt)) {
@@ -700,7 +718,6 @@ export function createVoiceConversationController(
         fireAndForget(pumpTransportEvents(attempt, nextConnection), { tag: 'VoiceConversation.transportEvents' });
         return;
       }
-      await settleReconnectFailure(attempt, 'reconnect_exhausted');
     } finally {
       if (current === attempt) {
         attempt.reconnecting = false;
@@ -753,7 +770,7 @@ export function createVoiceConversationController(
           }
           if (event.type === 'provider_error') {
             if (event.terminal) {
-              await settleReconnectFailure(attempt, event.code);
+              await settleReconnectFailure(attempt, event.code, event.providerCode, event.failureCause);
               return;
             }
             recordVoiceRuntimeFailure(
@@ -761,8 +778,53 @@ export function createVoiceConversationController(
               'provider_error',
               'provider_error',
               event.code,
+              undefined,
+              event.providerCode,
+              event.failureCause,
             );
             await deps.onCanonicalEvent(event, attempt.abortController.signal);
+            continue;
+          }
+          if (event.type === 'input_audio_committed') {
+            const input: ResponseInput = { origin: 'synthetic', audioItemId: event.itemId };
+            recordResponseInput(attempt, input, true);
+            continue;
+          }
+          if (event.type === 'input_transcript_finished') {
+            if (event.itemId === undefined) {
+              // The SDK's finished mic callback has no independent response
+              // identity. A later host input replaces this conservative fallback.
+              const input: ResponseInput = { origin: 'person' };
+              recordResponseInput(attempt, input, true);
+            } else {
+              // Transcription can finish after response.created. Mutate only
+              // the input descriptor bound to that exact committed audio item.
+              let input = attempt.pendingResponseInput?.audioItemId === event.itemId
+                ? attempt.pendingResponseInput
+                : attempt.currentTurnInput?.audioItemId === event.itemId
+                  ? attempt.currentTurnInput
+                  : null;
+              if (!input) {
+                for (const candidate of attempt.responseInputs.values()) {
+                  if (candidate.audioItemId !== event.itemId) continue;
+                  input = candidate;
+                  break;
+                }
+              }
+              if (input) input.origin = 'person';
+            }
+            continue;
+          }
+          if (event.type === 'response_created') {
+            if (!attempt.responseInputs.has(event.responseId)) {
+              attempt.responseInputs.set(event.responseId, attempt.pendingResponseInput ?? { origin: unattendedTurnOrigin(attempt) });
+              attempt.pendingResponseInput = null;
+            }
+            continue;
+          }
+          if (event.type === 'response_finished') {
+            // Decoder order admits this response's tool batch before retirement.
+            attempt.responseInputs.delete(event.responseId);
             continue;
           }
           if (event.type === 'transcript') {
@@ -779,49 +841,28 @@ export function createVoiceConversationController(
           if (event.type === 'tool_calls') {
             const barrier = attempt.toolBarrier;
             if (!barrier) throw new Error('voice_tool_barrier_unavailable');
-            attempt.activeToolResponseIds.add(event.responseId);
+            const responseId = event.responseId ?? event.calls[0]?.responseId;
+            if (!responseId) continue;
+            const unattributedOrigin = attempt.pendingResponseInput?.origin === 'before_person_input'
+              ? 'before_person_input' : unattendedTurnOrigin(attempt);
+            const turnOrigin = (event.responseId === undefined
+              ? attempt.currentTurnInput?.origin
+              : attempt.responseInputs.get(event.responseId)?.origin) ?? unattributedOrigin;
+            attempt.activeToolResponseIds.add(responseId);
             const runBarrier = async () => await barrier.run({
-              responseId: event.responseId,
+              responseId,
               calls: event.calls,
               signal: attempt.abortController.signal,
+              turnOrigin,
             });
             const task = runBarrier().then(async (result) => {
               if (!owns(attempt) || result.status === 'cancelled' || result.status === 'submitted') return;
 
-              // Same-call transport custody retains the completed redacted
-              // result after delivery failure. Reconnect, then redeliver that
-              // exact call/result identity; no semantic effect is re-executed.
-              // A tool can settle after the transport pump already completed
-              // reconnect. Reuse that resumed carrier; reconnecting it again
-              // would discard the response identity we are about to validate.
-              if (result.status !== 'detached'
-                || attempt.connection === connection
-                || attempt.connection?.state() !== 'open') {
-                await reconnect(attempt, 'reconnect');
-              }
-              if (
-                !owns(attempt)
-                || attempt.toolBarrier !== barrier
-                || attempt.connection?.state() !== 'open'
-              ) return;
-
-              // A fresh provider response cannot safely receive a retained
-              // result. The reconnect preparation, not the static declaration,
-              // must prove that this concrete carrier retained response/call
-              // identity. Never discard the settlement or rerun its effect/read.
-              if (!canRedeliverRetainedToolResult(attempt)) {
-                await settleReconnectFailure(attempt, 'voice_tool_result_delivery_unrecoverable');
-                return;
-              }
-
-              attempt.activeToolResponseIds.add(event.responseId);
-              const redelivered = await runBarrier();
-              if (!owns(attempt) || redelivered.status === 'cancelled' || redelivered.status === 'submitted') return;
-              await settleReconnectFailure(attempt, 'voice_tool_submission_failed');
+              await settleReconnectFailure(attempt, 'voice_tool_result_delivery_unrecoverable');
             }).catch(async () => {
               if (owns(attempt)) await settleReconnectFailure(attempt, 'voice_tool_barrier_failed');
             }).finally(() => {
-              attempt.activeToolResponseIds.delete(event.responseId);
+              attempt.activeToolResponseIds.delete(responseId);
               attempt.toolTasks.delete(task);
             });
             attempt.toolTasks.add(task);
@@ -841,15 +882,7 @@ export function createVoiceConversationController(
         await reconnect(attempt, 'reconnect');
         return;
       }
-      await closeAttempt(attempt, { code: 'error', detail: failureCode });
-      if (!owns(attempt)) return;
-      attempt.terminalSettled = true;
-      releaseTerminalOwnership(attempt);
-      deps.machine.failed({
-        controlSessionId: attempt.controlSessionId,
-        attemptId: attempt.id,
-        code: failureCode,
-      });
+      await settleReconnectFailure(attempt, failureCode);
     }
   };
 
@@ -893,15 +926,7 @@ export function createVoiceConversationController(
         await reconnect(attempt, 'reconnect');
         return;
       }
-      await closeAttempt(attempt, { code: 'error', detail: failureCode });
-      if (!owns(attempt)) return;
-      attempt.terminalSettled = true;
-      releaseTerminalOwnership(attempt);
-      deps.machine.failed({
-        controlSessionId: attempt.controlSessionId,
-        attemptId: attempt.id,
-        code: failureCode,
-      });
+      await settleReconnectFailure(attempt, failureCode);
     }
   };
 
@@ -929,7 +954,6 @@ export function createVoiceConversationController(
       toolBarrier: null,
       activeToolResponseIds: new Set(),
       toolTasks: new Set(),
-      toolResultReplay: 'none',
       inputCommitRequired: false,
       heldInput: null,
       request: input.request ?? null,
@@ -938,10 +962,14 @@ export function createVoiceConversationController(
       providerSessionId: null,
       providerSessionEndPromise: null,
       providerPreparationReleasePromise: null,
-      authRefreshCount: 0,
       connectionSequence: 0,
+      hasPersonInput: false,
+      pendingResponseInput: null,
+      currentTurnInput: null,
+      responseInputs: new Map(),
     };
-    await claimAttemptOwnership(attempt);
+    const claiming = claimAttemptOwnership(attempt);
+    if (claiming) await claiming;
 
     try {
       if (!owns(attempt)) {
@@ -969,7 +997,7 @@ export function createVoiceConversationController(
       if (providerPreflight?.kind === 'declined') {
         const failureCode = normalizeVoiceRuntimeFailureCode(providerPreflight.code);
         await closeAttempt(attempt, { code: 'error', detail: failureCode });
-        settleDisconnected(attempt, failureCode);
+        settleDisconnected(attempt, failureCode, providerPreflight.failureCause);
         return { status: 'declined', code: failureCode };
       }
       if (deps.resources?.preflight) {
@@ -1015,7 +1043,7 @@ export function createVoiceConversationController(
       if (preparation.kind === 'declined') {
         const failureCode = normalizeVoiceRuntimeFailureCode(preparation.code);
         await closeAttempt(attempt, { code: 'error', detail: failureCode });
-        settleDisconnected(attempt, failureCode);
+        settleDisconnected(attempt, failureCode, preparation.failureCause);
         return { status: 'declined', code: failureCode };
       }
       recordPreparedSessionPolicy(attempt, preparation);
@@ -1026,6 +1054,7 @@ export function createVoiceConversationController(
           controlSessionId: attempt.controlSessionId,
           attemptId: attempt.id,
           request: attempt.request,
+          session: preparation.session,
           signal: attempt.abortController.signal,
         });
         if (!owns(attempt) || !deps.isSelectionCurrent()) {
@@ -1036,7 +1065,7 @@ export function createVoiceConversationController(
         if (resourcePreparation?.kind === 'declined') {
           const failureCode = normalizeVoiceRuntimeFailureCode(resourcePreparation.code);
           await closeAttempt(attempt, { code: 'error', detail: failureCode });
-          settleDisconnected(attempt, failureCode);
+          settleDisconnected(attempt, failureCode, resourcePreparation.failureCause);
           return { status: 'declined', code: failureCode };
         }
         // Resource owners may project an acquiring-mic state while preparing;
@@ -1110,7 +1139,7 @@ export function createVoiceConversationController(
       fireAndForget(pumpTransportEvents(attempt, connection), { tag: 'VoiceConversation.transportEvents' });
       return { status: 'connected' };
     } catch (error) {
-      const aborted = attempt.abortController.signal.aborted || current !== attempt;
+      const aborted = attempt.abortController.signal.aborted || current !== attempt || !deps.isSelectionCurrent();
       const timedOut = !aborted && error instanceof VoiceConnectionReadyTimeoutError;
       const failureCode = timedOut
         ? error.code
@@ -1124,6 +1153,7 @@ export function createVoiceConversationController(
         return { status: 'aborted' };
       }
       if (current === attempt && !attempt.terminalSettled) {
+        const { failureCause } = readSafeVoiceRuntimeFailureFacts(error);
         attempt.terminalSettled = true;
         releaseTerminalOwnership(attempt);
         deps.machine.failed({
@@ -1131,6 +1161,7 @@ export function createVoiceConversationController(
           attemptId: attempt.id,
           code: failureCode,
           diagnosticReason: readSafeVoiceRuntimeFailureDiagnosticReason(error),
+          ...(failureCause ? { failureCause } : {}),
         });
       }
       return { status: 'failed', code: failureCode };
@@ -1208,6 +1239,7 @@ export function createVoiceConversationController(
 
   const sendClientControl = async (
     event: VoiceRealtimeJsonValue,
+    input?: Readonly<{ turnOrigin: SpokenActionTurnOrigin; continuation?: boolean; opensResponse?: boolean }>,
   ): Promise<Readonly<{ status: 'sent' }> | Readonly<{
     status: 'unavailable';
     code: 'voice_connection_not_open';
@@ -1216,8 +1248,19 @@ export function createVoiceConversationController(
     if (!attempt?.connection || !owns(attempt) || attempt.connection.state() !== 'open') {
       return { status: 'unavailable', code: 'voice_connection_not_open' };
     }
+    if (input) {
+      // A continuation keeps its opening response's origin, but never turns
+      // a later actual host input back into person speech on an ID-less SDK.
+      recordResponseInput(attempt, { origin: input.turnOrigin }, input.opensResponse !== false, input.continuation);
+    }
     await attempt.connection.sendControl(event);
     return { status: 'sent' };
+  };
+
+  const noteSyntheticResponseRequested = (attemptId: number): void => {
+    const attempt = current;
+    if (!attempt || attempt.id !== attemptId || !owns(attempt)) return;
+    recordResponseInput(attempt, { origin: 'synthetic' }, true);
   };
 
   const getActiveControlSessionId = (): string | null => {
@@ -1348,6 +1391,7 @@ export function createVoiceConversationController(
     fail,
     performTurnControl,
     sendClientControl,
+    noteSyntheticResponseRequested,
     getActiveControlSessionId,
     canCommitInput,
     canHoldToTalk,

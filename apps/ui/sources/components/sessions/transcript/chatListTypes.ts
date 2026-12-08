@@ -5,11 +5,12 @@ import type { SessionViewportAnchorSnapshot } from '@/sync/sync';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
-import type { ChatFooterExternalControlState } from './ChatFooter';
 import type { PendingMessageEditHandler } from '@/components/sessions/pending/PendingMessagesTranscriptBlock';
 import type { TranscriptNavigationEntry } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import type { TranscriptJumpResult } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
+import type { TranscriptMarkerInputs } from '@/components/sessions/transcript/markers/transcriptMarkers';
+import type { TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import type { TranscriptSessionCommonProps } from '@/components/sessions/transcript/transcriptSessionCommon';
 import type { TranscriptRollbackAction, SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import type {
@@ -17,7 +18,7 @@ import type {
     TranscriptHostWakeCountByMessageId,
 } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import type { ExternalSessionOperationActionRef } from '@/components/sessions/external/progress/ExternalImportProgressCard';
-import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol';
+import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { ForkAwareMessageMetadata } from './forkContext/buildForkAwareMessageDescriptors';
 
 export type ChatTranscriptListItem = TranscriptRowShellItem;
@@ -70,11 +71,6 @@ export type ChatListProps = Readonly<{
     session: Session;
     /** Exact Session-surface lifecycle identity supplied by a qualified route/host. */
     sessionSurfaceKey: string;
-    bottomNotice?: ChatListBottomNotice | null;
-    controlledByUserOverride?: boolean;
-    controlSwitchTo?: 'remote' | null;
-    onRequestSwitchToRemote?: () => void;
-    externalControlFooter?: ChatFooterExternalControlState;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     jumpToSeq?: number | null;
     jumpToMessageId?: string | null;
@@ -97,11 +93,17 @@ export type ChatListInternalProps = Readonly<{
     groupingMode: string;
     forkedTranscriptEnabled: boolean;
     items: ChatTranscriptListItem[];
+    /** Placed between rows after turn decomposition: the "New" divider and settled turns' duration lines. */
+    transcriptMarkers: TranscriptMarkerInputs;
+    /** The Session's started plan steps (`by_plan_step` grouping and the pinned step title); null without a plan. */
+    planSteps?: TranscriptPlanSteps | null;
     maxTurnEntriesPerListItem: number;
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
+    onRailHistoryDemandChange: (active: boolean) => void;
     messagePins: readonly PersistedSessionMessagePinV1[];
     onToggleMessagePin: (pin: PersistedSessionMessagePinV1) => void;
     messagesById: Readonly<Record<string, Message>>;
+    messageIdsOldestFirst: readonly string[];
     eventEmphasisByMessageId: TranscriptEventEmphasisByMessageId;
     hostWakeCountByMessageId: TranscriptHostWakeCountByMessageId;
     forkMessageMetadataById: TranscriptForkMessageMetadataById | null;
@@ -111,11 +113,6 @@ export type ChatListInternalProps = Readonly<{
     rollbackRanges: readonly SessionRollbackRangeV1[];
     rollbackActionsByMessageId: Readonly<Record<string, TranscriptRollbackAction>>;
     isLoaded: boolean;
-    bottomNotice?: ChatListBottomNotice | null;
-    controlledByUserOverride?: boolean;
-    controlSwitchTo?: 'remote' | null;
-    onRequestSwitchToRemote?: () => void;
-    externalControlFooter?: ChatFooterExternalControlState;
     approvalRequests?: readonly OpenApprovalArtifactForSession[];
     interaction: TranscriptInteraction;
     jumpToSeq?: number | null;
@@ -132,7 +129,7 @@ export type ChatListInternalProps = Readonly<{
         action: Readonly<{ pluginId: string; localId: string }>,
     ) => void;
     onExternalSessionOperationActionResult: (
-        progress: ExternalSessionOperationProgressV1,
+        presentation: ExternalSessionOperationSharedPresentationV1,
     ) => void;
     externalSessionOperationOwnerTarget: Readonly<{
         machineId: string;

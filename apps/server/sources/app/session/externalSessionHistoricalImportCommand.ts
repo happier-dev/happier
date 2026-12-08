@@ -5,7 +5,9 @@ import { ExternalSessionOperationSocketCommandV1Schema, makeExternalSessionHisto
 import { ExternalSessionMaterializationPublicationV1Schema, type ExternalSessionMaterializationPublicationV1, type ExternalSessionPriorStableStorageV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { initializeExternalLinkedSessionStorage } from "@/app/session/externalLinkedSessionStorageInitialization";
+import { notifySessionHumanPresenceAccessChanged } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { fenceExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { updateSessionMetadataEnvelopeTupleInTx } from "@/app/session/sessionWriteService";
 import { resolveVisibleSessionSeq, stampViewerUnreadEntryInTx } from "@/app/session/personal/readState";
@@ -16,8 +18,11 @@ import {
 import {
     findExactHostSessionSystemRecordInTx,
     writeExternalSessionHistoricalImportRecordInTx,
+    type ExactHostSessionSystemRecordLookup,
 } from "@/app/session/systemRecords/sessionSystemRecordService";
-import { inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Prisma } from "@prisma/client";
 import { notifySessionTranscriptMutationAfterCommit } from './sessionTranscriptMutationObserver';
 
@@ -431,6 +436,7 @@ async function bindCommandOwnerInTx(
     actorUserId: string,
     job: HistoricalImportJob,
     command: ExternalSessionOperationSocketCommandV1,
+    observed?: ExactHostSessionSystemRecordLookup,
 ): Promise<HistoricalImportJob> {
     if (
         claimsEqual(job.claim, command.claim)
@@ -443,7 +449,7 @@ async function bindCommandOwnerInTx(
         claim: command.claim,
         revision: Math.max(job.revision, command.expectedRevision),
     };
-    await writeJobInTx(tx, actorUserId, bound);
+    await writeJobInTx(tx, actorUserId, bound, observed);
     return bound;
 }
 
@@ -731,7 +737,11 @@ async function readJobInTx(
     tx: Tx,
     actorUserId: string,
     command: ExternalSessionOperationSocketCommandV1,
-): Promise<DurableAuthorityRead<HistoricalImportJob>> {
+): Promise<
+    | Exclude<DurableAuthorityRead<HistoricalImportJob>, { kind: "valid" } | { kind: "missing" }>
+    | Readonly<{ kind: "missing"; observed: ExactHostSessionSystemRecordLookup }>
+    | Readonly<{ kind: "valid"; record: HistoricalImportJob; observed: ExactHostSessionSystemRecordLookup }>
+> {
     const lookup = await findExactHostSessionSystemRecordInTx(tx, {
         accountId: actorUserId,
         sessionId: command.claim.sessionId,
@@ -739,18 +749,19 @@ async function readJobInTx(
         localId: localIdForOperation(command.claim.operationId),
     });
     if (!lookup.ok) throw new HistoricalImportSystemRecordAddressCollisionError();
-    if (!lookup.row) return { kind: "missing" };
+    if (!lookup.row) return { kind: "missing", observed: lookup };
     if (lookup.row.kind !== HISTORICAL_IMPORT_KIND) {
         throw new HistoricalImportSystemRecordKindConflictError();
     }
     const record = readJob(lookup.row.content);
-    return record ? { kind: "valid", record } : { kind: "invalid_present" };
+    return record ? { kind: "valid", record, observed: lookup } : { kind: "invalid_present" };
 }
 
 async function writeJobInTx(
     tx: Tx,
     actorUserId: string,
     job: HistoricalImportJob,
+    observed?: ExactHostSessionSystemRecordLookup,
 ): Promise<void> {
     const {
         insertedMessageIds,
@@ -771,6 +782,7 @@ async function writeJobInTx(
         kind: HISTORICAL_IMPORT_KIND,
         localId,
         content,
+        observed,
     });
     if (result.ok) return;
     if (result.code === "address_collision") throw new HistoricalImportSystemRecordAddressCollisionError();
@@ -1044,6 +1056,75 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
     }
 
     try {
+        if (command.kind === "inspect") {
+            return await inReadSnapshot(async (tx) => {
+                const [session, jobRead] = await Promise.all([
+                    tx.session.findFirst({
+                        where: { id: command.claim.sessionId, accountId: params.actorUserId },
+                        select: {
+                            id: true,
+                            createdAt: true,
+                            metadataVersion: true,
+                            currentStorageState: true,
+                            seq: true,
+                            acceptedThroughServerSeq: true,
+                            materializationPublicationId: true,
+                            materializedThroughSourceAt: true,
+                            publishedThroughServerSeq: true,
+                            pendingVersion: true,
+                            pendingCount: true,
+                            pendingBlockedCount: true,
+                            active: true,
+                            thinking: true,
+                        },
+                    }),
+                    readJobInTx(tx, params.actorUserId, command),
+                ]);
+                if (!session) return errorResponse("wrong_session", "Session is unavailable.");
+                if (jobRead.kind === "invalid_present") {
+                    return errorResponse("upgrade_required", DURABLE_AUTHORITY_UNREADABLE_MESSAGE);
+                }
+                const job = jobRead.kind === "valid" ? jobRead.record : null;
+                if (job) {
+                    const rejection = authorizeResumeJob(
+                        job,
+                        params.transportMachineId,
+                        command,
+                    );
+                    if (rejection) return rejection;
+                    const priorStableStorage = job.priorStorageState === "machine_only"
+                        ? { state: "machine_only" as const }
+                        : job.state === "importing"
+                            ? readPriorStableStorage(job, session)
+                            : null;
+                    return priorStableStorage
+                        ? {
+                            v: 1,
+                            kind: "authority",
+                            claim: command.claim,
+                            revision: command.expectedRevision,
+                            priorStableStorage,
+                        }
+                        : errorResponse(
+                            "internal_error",
+                            "Historical import prior storage authority is unavailable.",
+                        );
+                }
+                const priorStableStorage = inspectPriorStableStorage(session);
+                return priorStableStorage
+                    ? {
+                        v: 1,
+                        kind: "authority",
+                        claim: command.claim,
+                        revision: command.expectedRevision,
+                        priorStableStorage,
+                    }
+                    : errorResponse(
+                        "storage_mode_conflict",
+                        "Session has no inspectable historical storage authority.",
+                    );
+            });
+        }
         return await inTx(async (tx) => {
         if (command.kind === "admit_persisted_takeover") {
             if (command.publisherPrecondition.machineId !== params.transportMachineId) {
@@ -1065,6 +1146,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             where: { id: command.claim.sessionId, accountId: params.actorUserId },
             select: {
                 id: true,
+                createdAt: true,
                 metadataVersion: true,
                 currentStorageState: true,
                 seq: true,
@@ -1193,7 +1275,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     state: "importing",
                     admission: null,
                 };
-                await writeJobInTx(tx, params.actorUserId, job);
+                await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             } else {
                 const rejection = authorizeResumeJob(
                     job,
@@ -1202,23 +1284,49 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 );
                 if (rejection) return rejection;
                 if (job.state === "finalized") {
-                    job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command);
-                    return terminalResponse(job)!;
+                    // A successor that names this job's own final receipt as its starting
+                    // snapshot extends the job. A replay of the original begin returns its receipt.
+                    const prior = command.expectedPriorStableStorage;
+                    if (
+                        job.admission
+                        || !job.publication
+                        || command.expectedRevision <= job.revision
+                        || !priorStableStorageEqual(prior, { state: "snapshot_complete", publication: job.publication })
+                    ) {
+                        job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
+                        return terminalResponse(job)!;
+                    }
+                    const current = inspectPriorStableStorage(session);
+                    if (
+                        !current || !priorStableStorageEqual(current, prior)
+                        || session.seq !== job.publication.publishedThroughServerSeq
+                    ) {
+                        return errorResponse("storage_mode_conflict", "Historical import publication changed before extension.");
+                    }
+                    const { publication: _published, ...finalized } = job;
+                    job = {
+                        ...finalized,
+                        claim: command.claim,
+                        revision: command.expectedRevision,
+                        priorStorageState: "snapshot_complete",
+                        insertedMessageIds: null,
+                        insertedSequenceSpans: [],
+                        state: "importing",
+                    };
+                    await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
+                } else {
+                    const priorStableStorage = readPriorStableStorage(job, session);
+                    if (
+                        !priorStableStorage
+                        || !priorStableStorageEqual(priorStableStorage, command.expectedPriorStableStorage)
+                    ) {
+                        return errorResponse(
+                            "storage_mode_conflict",
+                            "Historical import prior storage authority no longer matches begin.",
+                        );
+                    }
+                    job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command, jobRead.observed);
                 }
-                const priorStableStorage = readPriorStableStorage(job, session);
-                if (
-                    !priorStableStorage
-                    || !priorStableStorageEqual(
-                        priorStableStorage,
-                        command.expectedPriorStableStorage,
-                    )
-                ) {
-                    return errorResponse(
-                        "storage_mode_conflict",
-                        "Historical import prior storage authority no longer matches begin.",
-                    );
-                }
-                job = await bindCommandOwnerInTx(tx, params.actorUserId, job, command);
             }
             const rejection = authorizeJob(job, params.transportMachineId, command);
             if (rejection) return rejection;
@@ -1276,7 +1384,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             };
         }
 
-        if (!job) return errorResponse("wrong_operation", "Historical import operation was not begun.");
+        if (!job || jobRead.kind !== "valid") return errorResponse("wrong_operation", "Historical import operation was not begun.");
         const rejection = command.kind === "discard"
             ? authorizeDiscardJob(job, params.transportMachineId, command)
             : command.kind === "admit_persisted_takeover"
@@ -1399,6 +1507,9 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     "Persisted takeover authority changed during admission.",
                 );
             }
+            // Becoming hosted opens live delivery to collaborators, a publication
+            // change that held audiences consume through the access-change push.
+            afterTx(tx, () => notifySessionHumanPresenceAccessChanged({ sessionId: session.id }));
 
             job = {
                 ...job,
@@ -1413,7 +1524,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     expectedPublication: command.expectedPublication,
                 },
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             return takeoverAdmittedResponse(job, command.attemptId);
         }
 
@@ -1421,15 +1532,6 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             if (job.state !== "importing") {
                 return errorResponse("invalid_state", "Historical import is not accepting batches.");
             }
-            const existingLocalIds = new Set(
-                (await tx.sessionMessage.findMany({
-                    where: {
-                        sessionId: session.id,
-                        localId: { in: command.items.map((item) => item.localId) },
-                    },
-                    select: { localId: true },
-                })).flatMap((message) => message.localId ? [message.localId] : []),
-            );
             const written = await writeHistoricalSessionMessageBatchInTx(tx, {
                 sessionId: session.id,
                 writeAuthority: "historical_import",
@@ -1439,6 +1541,9 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     sidechainId: item.sidechainId,
                     messageRole: item.messageRole,
                     content: item.content,
+                    toolOutputPart: item.toolOutputPart,
+                    legacyInlineContentDigest: item.legacyInlineContentDigest,
+                    usageTimingV1: item.usageTimingV1,
                     transcriptObservationProvenance:
                         HISTORICAL_IMPORT_TRANSCRIPT_OBSERVATION_PROVENANCE,
                     ...(item.sourceCreatedAtMs === undefined
@@ -1450,6 +1555,14 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 })),
             });
             if (!written.ok) {
+                if (
+                    written.error === "stable-item-conflict"
+                    && written.storedSeq !== undefined
+                    && session.publishedThroughServerSeq !== null
+                    && written.storedSeq <= session.publishedThroughServerSeq
+                ) {
+                    return errorResponse("source_changed", "Source history differs from the published snapshot.");
+                }
                 return errorResponse(
                     historicalImportBatchWriteErrorCode(written.error),
                     `Historical import batch rejected: ${written.error}.`,
@@ -1460,21 +1573,17 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 job.acceptedThroughServerSeq ?? 0,
                 written.lastSeq ?? 0,
             );
-            const insertedMessages = written.messages.filter((message) => (
-                message.localId !== null
-                && !existingLocalIds.has(message.localId)
-            ));
             const insertedMessageIds = job.insertedMessageIds === null
                 ? null
                 : [
                     ...job.insertedMessageIds,
-                    ...insertedMessages.map((message) => message.id),
+                    ...written.insertedMessages.map((message) => message.id),
                 ];
             const insertedSequenceSpans = job.insertedSequenceSpans === null
                 ? null
                 : appendInsertedSequenceSpans(
                     job.insertedSequenceSpans,
-                    insertedMessages.map((message) => message.seq),
+                    written.insertedMessages.map((message) => message.seq),
                 );
             job = {
                 ...job,
@@ -1482,7 +1591,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 insertedMessageIds,
                 insertedSequenceSpans,
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             if (job.priorStorageState === "machine_only") {
                 const transitioned = await tx.session.updateMany({
                     where: {
@@ -1513,6 +1622,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 if (visibleSessionSeq > resolveVisibleSessionSeq(session)) {
                     await stampViewerUnreadEntryInTx(tx, {
                         sessionId: session.id,
+                        ownerAccountId: params.actorUserId,
                         visibleSessionSeq,
                         at: new Date(),
                     });
@@ -1548,9 +1658,21 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                     "Historical import cannot retract the current published ceiling.",
                 );
             }
+            const publishedAt = new Date();
+            const { _max: sourceTimes } = await tx.sessionMessage.aggregate({
+                where: { sessionId: session.id, seq: { lte: acceptedThroughServerSeq } },
+                _max: { sourceCreatedAt: true, sourceUpdatedAt: true },
+            });
+            const latestSourceMs = Math.max(
+                sourceTimes.sourceCreatedAt?.getTime() ?? -1,
+                sourceTimes.sourceUpdatedAt?.getTime() ?? -1,
+            );
             const publication: ExternalSessionMaterializationPublicationV1 = {
                 materializationPublicationId: randomUUID(),
-                materializedThroughSourceAt: Date.now(),
+                materializedThroughSourceAt: Math.min(
+                    publishedAt.getTime(),
+                    latestSourceMs < 0 ? session.createdAt.getTime() : latestSourceMs,
+                ),
                 publishedThroughServerSeq: acceptedThroughServerSeq,
             };
             const transitioned = await tx.session.updateMany({
@@ -1601,7 +1723,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 await stampViewerUnreadEntryInTx(tx, {
                     sessionId: session.id,
                     visibleSessionSeq,
-                    at: new Date(publication.materializedThroughSourceAt),
+                    at: publishedAt,
                 });
             }
             job = {
@@ -1609,7 +1731,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 publication,
                 state: "finalized",
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             return terminalResponse(job)!;
         }
 
@@ -1639,13 +1761,17 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             }
             const discardedMessageIds: string[] = [];
             if (job.insertedMessageIds !== null && job.insertedMessageIds.length > 0) {
-                const deleted = await tx.sessionMessage.deleteMany({
-                    where: {
-                        sessionId: session.id,
-                        id: { in: [...job.insertedMessageIds] },
-                    },
-                });
-                if (deleted.count !== job.insertedMessageIds.length) {
+                let deletedCount = 0;
+                for (const chunk of portableQueryChunks({ values: job.insertedMessageIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const deleted = await tx.sessionMessage.deleteMany({
+                        where: {
+                            sessionId: session.id,
+                            id: { in: [...chunk] },
+                        },
+                    });
+                    deletedCount += deleted.count;
+                }
+                if (deletedCount !== job.insertedMessageIds.length) {
                     throw new HistoricalImportDiscardConflictError();
                 }
                 discardedMessageIds.push(...job.insertedMessageIds);
@@ -1718,12 +1844,20 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 insertedSequenceSpans: [],
                 state: "discarded",
             };
-            await writeJobInTx(tx, params.actorUserId, job);
+            await writeJobInTx(tx, params.actorUserId, job, jobRead.observed);
             return terminalResponse(job)!;
         }
 
         return errorResponse("invalid_state", "Historical import command is invalid.");
-        }, { isolationLevel: "Serializable" /* Historical import job custody and Session transition decisions depend on prior job and lifecycle reads. */ });
+        }, {
+            // Serializable reads take shared locks on MySQL. Admit the complete
+            // Account audience and Session before those reads can precede the
+            // transcript writer's exclusive locks in a concurrent command.
+            prepare: command.kind !== "inspect" && getDbProviderFromEnv(process.env, "postgres") === "mysql"
+                ? () => prepareSessionAccountCursorLocks([command.claim.sessionId], [params.actorUserId])
+                : undefined,
+            isolationLevel: "Serializable", // Job custody and lifecycle decisions depend on prior reads.
+        });
     } catch (error) {
         if (error instanceof HistoricalImportStorageStateTransitionConflictError) {
             return errorResponse("storage_mode_conflict", error.message);

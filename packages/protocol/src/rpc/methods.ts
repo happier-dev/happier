@@ -7,7 +7,25 @@ export const CURRENT_SESSION_PRESENTATION_ACK_RPC_METHOD = 'session.presentation
 export const CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD = 'session.presentation.unbind' as const;
 export const CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD = 'session.presentation.apply' as const;
 
+/** Closed server-to-exact-daemon method; never a public Action or SDK method. */
+export const EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 = 'daemon.actions.external.dispatch' as const;
+
+export const CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD = 'daemon.connectedAccounts.authentication.command' as const;
+export const CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD = 'daemon.connectedAccounts.control.command' as const;
+
 export const RPC_METHODS = {
+  DAEMON_BROWSER_PROFILE_LOGIN_SOURCES: 'daemon.browser.profile.loginSources',
+  DAEMON_BROWSER_PROFILE_COOKIE_SOURCE_READ: 'daemon.browser.profile.cookieSource.read',
+  DAEMON_BROWSER_PROFILE_COOKIES_APPLY: 'daemon.browser.profile.cookies.apply',
+  DAEMON_BROWSER_PROFILE_PASSKEYS_APPLY: 'daemon.browser.profile.passkeys.apply',
+    MACHINES_REACHABILITY_INSPECT: 'machines.reachability.inspect',
+    MACHINES_REACHABILITY_CONFIGURE: 'machines.reachability.configure',
+  MACHINE_SETUP_PLAN: 'machines.setup.plan',
+  MACHINE_SETUP_REMOVE: 'machines.setup.remove',
+  MACHINE_SETUP_UPDATES_APPLY: 'machines.setup.updates.apply',
+  MACHINES_COMMAND_RUN: 'machines.command.run',
+  MACHINE_ADMIN_ACCESS_SET: 'machines.setup.adminAccess.set',
+  MACHINE_ADMIN_ACCESS_INSPECT: 'machines.setup.adminAccess.inspect',
   USAGE_SOURCES_DISCOVER: 'usage.sources.discover',
   USAGE_SOURCES_GET: 'usage.sources.get',
   USAGE_SOURCES_CONSENT_SET: 'usage.sources.consent.set',
@@ -19,6 +37,8 @@ export const RPC_METHODS = {
   DAEMON_MACHINE_ACCESS_LOSS: 'daemon.machineAccessLoss',
   /** Server-origin current-service preview admission; never a client-callable inventory. */
   DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION: 'daemon.localServices.preview.admission',
+  /** Same-Account exact-controller delivery of an already committed private C1 item. */
+  DAEMON_SERVICE_HEALTH_DELIVER: 'daemon.serviceHealth.deliver.v1',
   DAEMON_PROJECTS_PREPARE: 'daemon.projects.prepare.v1',
   DAEMON_PROJECTS_SCRIPT_RUN: 'daemon.projects.script.run.v1',
   DAEMON_PROJECTS_COMPUTE_EXEC: 'daemon.projects.compute.exec.v1',
@@ -32,15 +52,18 @@ export const RPC_METHODS = {
   DAEMON_SESSION_CREATION_PREPARE: 'daemon.sessionCreation.prepare.v1',
   /** Read-only directory approval facts; registration is the mixed-version support boundary. */
   DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT: 'daemon.sessionCreation.directoryPreflight.v1',
+  /** New Session is open on this Machine: held while the intent lasts; the daemon prepares for the Session. */
+  DAEMON_SESSION_CREATION_INTENT: 'daemon.sessionCreation.intent.v1',
   STOP_SESSION: 'stop-session',
   STOP_DAEMON: 'stop-daemon',
   DAEMON_EXECUTION_RUNS_LIST: 'daemon.executionRuns.list',
   DAEMON_EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE: 'daemon.executionRuns.brokerAuthority.resolve.v1',
   DAEMON_SERVICE_MOVE_START_CLAIM: 'actionOperation.serviceMoveStart.claim.v1',
+  /** Private referenced work under an incumbent deployment Action and receipt. */
+  DAEMON_DEPLOYMENT_CHILD: 'daemon.deployments.child.v1',
   DAEMON_EXECUTION_RUN_PERMISSION_RESPOND: 'daemon.executionRuns.permission.respond.v1',
   DAEMON_TERMINAL_ENSURE: 'daemon.terminal.ensure',
   DAEMON_TERMINAL_LIST: 'daemon.terminal.list',
-  DAEMON_TERMINAL_STREAM_READ: 'daemon.terminal.stream.read',
   DAEMON_TERMINAL_STREAM_READ_BYTES: 'daemon.terminal.stream.readBytes',
   DAEMON_TERMINAL_STREAM_ACK: 'daemon.terminal.stream.ack',
   DAEMON_TERMINAL_STREAM_INPUT: 'daemon.terminal.stream.input',
@@ -61,22 +84,16 @@ export const RPC_METHODS = {
   DAEMON_MEMORY_SETTINGS_GET: 'daemon.memory.settings.get',
   DAEMON_MEMORY_SETTINGS_SET: 'daemon.memory.settings.set',
   DAEMON_VOICE_INFERENCE_STATUS: 'daemon.voiceInference.status',
-  DAEMON_VOICE_INFERENCE_MODELS_LIST: 'daemon.voiceInference.models.list',
-  DAEMON_VOICE_INFERENCE_MODELS_INSTALL: 'daemon.voiceInference.models.install',
-  DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT: 'daemon.voiceInference.models.license.accept',
-  DAEMON_VOICE_INFERENCE_MODELS_REMOVE: 'daemon.voiceInference.models.remove',
-  DAEMON_VOICE_INFERENCE_MODELS_STATUS: 'daemon.voiceInference.models.status',
-  DAEMON_VOICE_INFERENCE_MODELS_WARM: 'daemon.voiceInference.models.warm',
-  DAEMON_VOICE_INFERENCE_TTS_SYNTHESIZE: 'daemon.voiceInference.tts.synthesize',
-  DAEMON_VOICE_INFERENCE_TTS_CHUNK: 'daemon.voiceInference.tts.chunk',
-  DAEMON_VOICE_INFERENCE_TTS_FINALIZE: 'daemon.voiceInference.tts.finalize',
-  DAEMON_VOICE_INFERENCE_TTS_ABORT: 'daemon.voiceInference.tts.abort',
-  DAEMON_VOICE_INFERENCE_TTS_CANCEL: 'daemon.voiceInference.tts.cancel',
+  DAEMON_INFERENCE_MODELS_LIST: 'daemon.inference.models.list',
+  DAEMON_INFERENCE_MODELS_INSTALL: 'daemon.inference.models.install',
+  DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT: 'daemon.inference.models.license.accept',
+  DAEMON_INFERENCE_MODELS_REMOVE: 'daemon.inference.models.remove',
+  DAEMON_INFERENCE_MODELS_STATUS: 'daemon.inference.models.status',
+  DAEMON_INFERENCE_MODELS_WARM: 'daemon.inference.models.warm',
   DAEMON_VOICE_INFERENCE_TTS_STREAM_START: 'daemon.voiceInference.tts.stream.start',
   DAEMON_VOICE_INFERENCE_TTS_STREAM_NEXT: 'daemon.voiceInference.tts.stream.next',
   DAEMON_VOICE_INFERENCE_TTS_STREAM_ACK: 'daemon.voiceInference.tts.stream.ack',
   DAEMON_VOICE_INFERENCE_TTS_STREAM_CANCEL: 'daemon.voiceInference.tts.stream.cancel',
-  DAEMON_VOICE_INFERENCE_TTS_STREAM_STATUS: 'daemon.voiceInference.tts.stream.status',
   DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT: 'daemon.voiceInference.stt.upload.init',
   DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK: 'daemon.voiceInference.stt.upload.chunk',
   DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE: 'daemon.voiceInference.stt.upload.finalize',
@@ -115,6 +132,7 @@ export const RPC_METHODS = {
   DAEMON_MCP_SERVERS_DETECT: 'daemon.mcpServers.detect',
   DAEMON_MCP_SERVERS_PREVIEW: 'daemon.mcpServers.preview',
   DAEMON_PROVIDERS_PROBE: 'daemon.providers.probe',
+  DAEMON_PROVIDERS_USAGE_REFRESH: 'daemon.providers.usage.refresh',
   DAEMON_PROVIDERS_MODELS: 'daemon.providers.models',
   DAEMON_PROVIDERS_MODEL_LOAD: 'daemon.providers.model.load',
   DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE: 'daemon.providers.connections.describe',
@@ -141,6 +159,7 @@ export const RPC_METHODS = {
   DAEMON_PLUGIN_SECRET_STATUS: 'daemon.plugins.secrets.status',
   DAEMON_PLUGIN_SECRET_SET: 'daemon.plugins.secrets.set',
   DAEMON_PLUGIN_SECRET_DELETE: 'daemon.plugins.secrets.delete',
+  DAEMON_SECRET_SOURCE_INVOKE: 'daemon.secrets.source.invoke.v1',
   DAEMON_PLUGIN_INVOCATION_LOGS_READ: 'daemon.plugins.invocationLogs.read',
   DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE: 'daemon.plugins.structuredMessages.actions.execute',
   DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE:
@@ -157,11 +176,27 @@ export const RPC_METHODS = {
   // subscription and returns the current digest, `next` parks until an
   // invalidation or its bounded budget elapses, `close` retires it. No payload
   // rides the event — the observer re-reads through the snapshot read above.
+  DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW: 'daemon.plugins.ui.hostResource.follow',
   DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN: 'daemon.plugins.ui.resources.watch.open',
   DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT: 'daemon.plugins.ui.resources.watch.next',
   DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE: 'daemon.plugins.ui.resources.watch.close',
   MACHINES_VITALS_GET: 'machines.vitals.get',
   MACHINES_RESOURCES_POLICY_SET: 'machines.resources.policy.set',
+  MACHINES_ROLES_SET: 'machines.roles.set',
+  MACHINES_ISOLATION_SET: 'machines.isolation.set',
+  MACHINES_SERVICE_LOGS_READ: 'machines.services.logs.read',
+  MACHINES_SERVICE_CONTROL: 'machines.services.control',
+  MACHINES_SERVICE_EXEC: 'machines.services.exec',
+  MACHINES_REBOOT: 'machines.reboot',
+  MACHINES_SERVICE_LIST: 'machines.services.list',
+  MACHINES_SERVICE_DISCOVERY: 'machines.services.discovery',
+  MACHINES_SERVICE_DETAIL: 'machines.services.detail',
+  MACHINES_SERVICE_WATCH: 'machines.services.watch',
+  MACHINES_SERVICE_UNWATCH: 'machines.services.unwatch',
+  MACHINES_SERVICE_ADOPT: 'machines.services.adopt',
+  MACHINES_AGENT_ISOLATION_PREVIEW: 'machines.agentIsolation.preview',
+  MACHINES_AGENT_ISOLATION_STATUS: 'machines.agentIsolation.status',
+  MACHINES_AGENT_ISOLATION_SET: 'machines.agentIsolation.set',
   MACHINES_GUARD_GET: 'machines.guard.get',
   MACHINES_GUARD_ACTIVITY_LIST: 'machines.guard.activity.list',
   MACHINES_GUARD_ACTIVITY_UNDO: 'machines.guard.activity.undo',
@@ -171,6 +206,8 @@ export const RPC_METHODS = {
   DAEMON_GUARD_ACTIVITY_WATCH: 'daemon.guard.activity.watch',
   MACHINES_VITALS_HISTORY_GET: 'machines.vitals.history.get',
   DAEMON_VITALS_WATCH: 'daemon.vitals.watch',
+  MACHINES_SCHEDULED_LIST: 'machines.scheduled.list',
+  MACHINES_SCHEDULED_WATCH: 'machines.scheduled.watch',
   MACHINES_PROCESSES_LIST: 'machines.processes.list',
   MACHINES_PROCESSES_GET: 'machines.processes.get',
   MACHINES_PROCESSES_CHECK: 'machines.processes.check',
@@ -179,6 +216,7 @@ export const RPC_METHODS = {
   MACHINES_PROCESSES_KILL: 'machines.processes.kill',
   MACHINES_PROCESSES_LEFT_BEHIND_CLEAN_UP: 'machines.processes.leftBehind.cleanUp',
   DAEMON_PROCESSES_WATCH: 'daemon.processes.watch',
+  DAEMON_STORAGE_PATH_CAPACITY_GET: 'daemon.storage.path.capacity.get',
   DAEMON_STORAGE_SUMMARY_GET: 'daemon.storage.summary.get',
   DAEMON_STORAGE_CATEGORY_LIST: 'daemon.storage.category.list',
   DAEMON_STORAGE_SIZE_REFRESH: 'daemon.storage.size.refresh',
@@ -188,6 +226,7 @@ export const RPC_METHODS = {
   DAEMON_STORAGE_ITEMS_CHECK: 'daemon.storage.items.check',
   DAEMON_STORAGE_TRASH_MOVE: 'daemon.storage.trash.move',
   DAEMON_STORAGE_DELETE_NOW: 'daemon.storage.deleteNow',
+  DAEMON_STORAGE_DOCKER_PRUNE: 'daemon.storage.docker.prune',
   DAEMON_STORAGE_TRASH_EMPTY: 'daemon.storage.trash.empty',
   DAEMON_STORAGE_TRASH_RESTORE: 'daemon.storage.trash.restore',
   DAEMON_STORAGE_WORKTREES_LIST: 'daemon.storage.worktrees.list',
@@ -224,7 +263,10 @@ export const RPC_METHODS = {
   DAEMON_BROWSER_CONTROL_DISPATCH: 'daemon.browser.control.dispatch',
   // Owner-scoped present-user computer Actions (choose a window, look, stop, hand back, permission pane).
   DAEMON_COMPUTER_ACTION_EXECUTE: 'daemon.computer.actions.execute',
+  // Present-user controls scoped to the authenticated requester's personal desktop.
+  DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE: 'daemon.computer.personal.actions.execute',
   DAEMON_BROWSER_VIEW_LIST: 'daemon.browser.view.list',
+  DAEMON_BROWSER_VIEW_WATCH: 'daemon.browser.view.watch',
   DAEMON_BROWSER_CONTEXT_DISPATCH: 'daemon.browser.context.dispatch',
   DAEMON_BROWSER_DIAGNOSTICS_SNAPSHOT: 'daemon.browser.diagnostics.snapshot',
   DAEMON_BROWSER_RECORDING_START: 'daemon.browser.recording.start',
@@ -239,6 +281,9 @@ export const RPC_METHODS = {
   UI_BROWSER_RECORDING_CAPTURE_FRAME: 'ui.browser.recording.captureFrame',
   UI_CONTRIBUTED_ACTION_EXECUTE: 'ui.actions.contributed.execute',
   UI_ACTION_EXECUTE: 'ui.actions.execute.v1',
+  // App → dispatching daemon: a declared child of a client Action that daemon admitted
+  // and is still awaiting. The daemon supplies the caller; the App supplies only operands.
+  UI_ACTION_CHILD_EXECUTE: 'ui.actions.child.execute.v1',
   UI_BROWSER_AUTOMATION_DISPATCH: 'ui.browser.automation.dispatch',
   DAEMON_SIMULATOR_PREVIEW_SNAPSHOT: 'daemon.devices.simulator.preview.snapshot',
   DAEMON_SIMULATOR_PREVIEW_ACTION: 'daemon.devices.simulator.preview.action',
@@ -248,6 +293,8 @@ export const RPC_METHODS = {
   // daemon over the canonical machine-RPC channel; the daemon then emits the start on its own
   // machine-scoped socket where the server verifies the signature and creates relay state.
   DAEMON_LIVE_STREAM_RELAY_START: 'daemon.machines.liveStream.relay.start',
+  DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT: 'daemon.machines.liveStream.source.admit',
+  DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START: 'daemon.machines.liveStream.personal.relay.start',
   // Preserve the established wire literals for mixed-version UI/daemon compatibility.
   DAEMON_TRANSFER_UPLOAD_INIT: 'daemon.bulkTransfer.upload.init',
   DAEMON_TRANSFER_UPLOAD_CHUNK: 'daemon.bulkTransfer.upload.chunk',
@@ -327,6 +374,7 @@ export const RPC_METHODS = {
   DAEMON_SESSION_HANDOFF_START_V3: 'daemon.sessionHandoff.start.v3',
   DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET: 'daemon.sessionHandoff.capability.v3.get',
   DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3: 'daemon.sessionHandoff.existingState.check.v3',
+  DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3: 'daemon.sessionHandoff.workspaceCapture.v3',
   DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3: 'daemon.sessionHandoff.prepareTarget.v3',
   DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESUME_V3: 'daemon.sessionHandoff.prepareTarget.resume.v3',
   DAEMON_SESSION_HANDOFF_PREPARE_TARGET_RESULT_GET_V3: 'daemon.sessionHandoff.prepareTargetResult.get.v3',
@@ -347,6 +395,7 @@ export const RPC_METHODS = {
   DAEMON_WORKSPACE_SYNC_FILE_READ: 'daemon.workspaceSync.file.read.v1',
   DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST: 'daemon.workspaceSync.relationships.list.v1',
   DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE: 'daemon.workspaceSync.relationship.create.v1',
+  DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATION_OBSERVE: 'daemon.workspaceSync.relationship.creation.observe.v1',
   DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT: 'daemon.workspaceSync.conflict.inspect.v1',
   DAEMON_WORKSPACE_SYNC_SELECTION_DIAGNOSE: 'daemon.workspaceSync.selection.diagnose.v1',
   DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_STAGE: 'daemon.workspaceSync.target.conflict.stage.v1',
@@ -381,10 +430,15 @@ export const RPC_METHODS = {
   DAEMON_SESSION_RUNNER_RESTART_ALL: 'daemon.sessionRunner.restartAll',
   DAEMON_CONNECTED_SERVICE_QUOTA_RECOVERY_CREDIT_CONSUME: 'daemon.connectedServiceQuota.recoveryCredit.consume',
   DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET: 'daemon.connectedServices.pools.selection.get',
+  DAEMON_TEAM_CREDENTIAL_QUOTA_READ: 'daemon.teamCredential.quota.read',
   DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH: 'daemon.sessionConnectedServiceAuth.switch',
+  DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS: 'daemon.sessionConnectedServiceAuth.options',
+  DAEMON_SESSION_CONFIG_OPTION_CHOICES: 'daemon.sessionConfigOption.choices',
+  DAEMON_SESSION_CONFIG_OPTION_SET: 'daemon.sessionConfigOption.set',
   DAEMON_SESSION_VENDOR_PLUGIN_CATALOG_LIST: 'daemon.sessionVendorPluginCatalog.list',
   DAEMON_SESSION_SKILL_CATALOG_LIST: 'daemon.sessionSkillCatalog.list',
   SESSION_SPAWN_NEW: 'session.spawnNew',
+  DAEMON_WORKFLOW_REQUESTER_CUSTODY: 'daemon.workflowRequesterCustody.v1',
   SESSION_CONTINUE_WITH_REPLAY: 'session.continueWithReplay',
   SESSION_FORK: 'session.fork',
   SESSION_FORK_PROVIDER_SAFE: 'session.fork.provider-safe.v1',
@@ -451,6 +505,8 @@ export const RPC_METHODS = {
   DAEMON_LSP_RENAME_APPLY: 'daemon.lsp.rename.apply.v1',
   DAEMON_LSP_FILE_RENAME_APPLY: 'daemon.lsp.fileRename.apply.v1',
   DAEMON_LSP_CODE_ACTION_APPLY: 'daemon.lsp.codeAction.apply.v1',
+  DAEMON_LSP_FORMAT_APPLY: 'daemon.lsp.format.apply.v1',
+  DAEMON_LSP_IMPORTS_ORGANIZE_APPLY: 'daemon.lsp.imports.organize.apply.v1',
   DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW: 'daemon.workspaceFiles.replace.preview.v1',
   DAEMON_WORKSPACE_FILES_REPLACE_APPLY: 'daemon.workspaceFiles.replace.apply.v1',
   STAT_FILE: 'statFile',
@@ -479,6 +535,7 @@ export const RPC_METHODS = {
   TRANSCRIPT_SEARCH: 'transcript.search',
   SCM_BACKEND_DESCRIBE: 'scm.backend.describe',
   SCM_STATUS_SNAPSHOT: 'scm.status.snapshot',
+  SCM_WORKSPACE_WATCH: 'scm.workspace.watch.v1',
   SCM_WORKTREES_ENRICHMENT: 'scm.worktrees.enrichment',
   SCM_DIFF_FILE: 'scm.diff.file',
   SCM_BLAME_FILE: 'scm.blame.file',
@@ -494,6 +551,7 @@ export const RPC_METHODS = {
   SCM_LOG_LIST: 'scm.log.list',
   SCM_HISTORY_ENTRIES: 'scm.history.entries',
   SCM_BRANCH_LIST: 'scm.branch.list',
+  SCM_WORK_EVIDENCE_READ: 'scm.workEvidence.read',
   SCM_BRANCH_CREATE: 'scm.branch.create',
   SCM_BRANCH_CHECKOUT: 'scm.branch.checkout',
   SCM_BRANCH_MERGE: 'scm.branch.merge',
@@ -527,6 +585,7 @@ export const RPC_METHODS = {
   SCM_PULL_REQUEST_PREPARE_WORKTREE: 'scm.pullRequest.prepareWorktree',
   SCM_PULL_REQUEST_RUN_STACKED: 'scm.pullRequest.runStacked',
   SCM_REPOSITORY_CLONE: 'scm.repository.clone',
+  SCM_REPOSITORY_DISCOVER: 'scm.repository.discover',
   SCM_REPOSITORY_INIT: 'scm.repository.init',
   SCM_REPOSITORY_REMOVE_INDEX_LOCK: 'scm.repository.removeIndexLock',
   SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS: 'scm.hostingRepository.resolveAddress',
@@ -553,12 +612,16 @@ export const RPC_METHODS = {
   CAPABILITIES_DESCRIBE: 'capabilities.describe',
   CAPABILITIES_DETECT: 'capabilities.detect',
   CAPABILITIES_INVOKE: 'capabilities.invoke',
+  MACHINES_DOCTOR_SNAPSHOT: 'machines.doctor.snapshot',
+  MACHINES_CLI_UPDATE_REMOTE: 'machines.cli.updateRemote',
+  MACHINES_SECURITY_INSPECT: 'machines.security.inspect',
   BUGREPORT_COLLECT_DIAGNOSTICS: 'bugreport.collectDiagnostics',
   BUGREPORT_GET_LOG_TAIL: 'bugreport.getLogTail',
   BUGREPORT_UPLOAD_ARTIFACT: 'bugreport.uploadArtifact',
 } as const;
 
 export const SESSION_RPC_METHODS = {
+  SESSION_COMPACT: 'session-compact',
   SESSION_NEEDS_YOU_RAISE: 'session.needs_you.raise',
   /** Lossless structured-answer wire alias retained for supported 0.2 clients. */
   SESSION_STRUCTURED_QUESTION_RESPOND_V1: 'session.structuredQuestion.respond.v1',
@@ -567,6 +630,10 @@ export const SESSION_RPC_METHODS = {
   SESSION_USER_MESSAGE_SEND: 'session.userMessage.send',
   /** Host-private native Agent tool transport; the live Session stamps all authority. */
   SESSION_AGENT_TOOL_CALL_V1: 'session.agentTool.call.v1',
+  SESSION_MCP_APP_RESOURCE_READ_V1: 'session.mcpApp.resource.read.v1',
+  SESSION_MCP_APP_TOOL_CALL_V1: 'session.mcpApp.tool.call.v1',
+  /** Private read of the exact active native Session turn's applied child selection. */
+  SESSION_AGENT_START_SELECTION_READ_V1: 'session.agentStart.selection.read.v1',
   /** Host-private Discussion publication through the exact authenticated Session client. */
   DISCUSSION_AGENT_POST_V1: 'discussion.agentPost.v1',
   /** Explicit answer/pass through the exact receiving Session publisher. */
@@ -605,6 +672,11 @@ export const SESSION_RPC_METHODS = {
   SESSION_USAGE_LIMIT_CHECK_NOW: 'session.usageLimit.checkNow',
   SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT: 'session.usageLimit.consumeResetCredit',
   SESSION_TERMINAL_COMPOSER_CLEAR: 'session.terminalComposer.clear',
+  /** `happier attach` viewers of the Session's Agent terminal (PTY terminal host); see protocol `terminal/input`. */
+  SESSION_AGENT_TERMINAL_OPEN: 'session.agentTerminal.open',
+  SESSION_AGENT_TERMINAL_READ: 'session.agentTerminal.read',
+  SESSION_AGENT_TERMINAL_INPUT: 'session.agentTerminal.input',
+  SESSION_AGENT_TERMINAL_DETACH: 'session.agentTerminal.detach',
   SESSION_PENDING_INPUT_INTERRUPT_AND_RUN: 'session.pendingInput.interruptAndRun',
   /** Cancels only the active turn admitted from the exact supplied Session input. */
   SESSION_INPUT_CANCEL_EXACT_TURN_V1: 'session.input.cancelExactTurn.v1',
@@ -628,6 +700,10 @@ export const SESSION_RPC_METHODS = {
   /** Host-private live occurrence/currentness query; persisted markers only route to this owner. */
   EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1: 'execution.run.brokerAuthority.resolve.v1',
   EXECUTION_RUN_STOP: 'execution.run.stop',
+  SIDE_QUESTION_START_V1: 'execution.run.sideQuestion.start.v1',
+  SIDE_QUESTION_STOP_V1: 'execution.run.sideQuestion.stop.v1',
+  SIDE_QUESTION_PROMOTE_V1: 'execution.run.sideQuestion.promote.v1',
+  SESSION_DELETE: 'session.delete',
   EXECUTION_RUN_LIST: 'execution.run.list',
   EXECUTION_RUN_GET: 'execution.run.get',
   /** Content-free exact retained occurrence for Follow baselines and admission. */
@@ -648,4 +724,6 @@ export const SESSION_RPC_METHODS = {
     'managedServer.endpoint.read.next.v1',
   SESSION_MANAGED_SERVICE_ENDPOINT_READ_CANCEL_V1:
     'managedServer.endpoint.read.cancel.v1',
+  /** Daemon → the Session runner's managed-Provider service custody (supervise/adopt/stop…). */
+  SESSION_MANAGED_SERVICES_CUSTODY_V1: 'managedServices.custody.v1',
 } as const;

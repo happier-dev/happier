@@ -1,3 +1,5 @@
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -5,13 +7,15 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { SessionListQueryResponseV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { SessionAutoFollowPreferencesV1Schema } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
@@ -84,6 +88,92 @@ describe('Follow exact Home Action transport', () => {
         expect(await api.sessionFollowRemove(address)).toMatchObject({ kind: 'failed' });
         expect(env.request.mock.calls.filter(([url, init]) => url.includes('/follow') && init?.method !== 'GET')).toHaveLength(0);
     });
+    it('admits Session Follow authoring and rule edits through the shared Action settings', async () => {
+        const env = await setup();
+        env.actionSettings.value = { actionsSettingsV1: { v: 1, actions: {
+            'follow.set': { enabled: false }, 'follow.remove': { enabled: false },
+        } } };
+        env.request.mockImplementation(async (_url, init) => Response.json(init?.method === 'DELETE' ? { changed: true }
+            : { changed: true, source: { sourceSessionId: 'source', destinationSessionId: 'destination',
+                policy: { preset: 'quiet' }, deliveryState: 'eligible', hasPendingUpdates: false } }));
+        const api = await import('./sessionFollowSourcesApi');
+        const { writeSessionFollowRuleDefinition } = await import('./sessionFollowRuleEdits');
+        const pair = { serverId: env.target.id, sourceSessionId: 'source', destinationSessionId: 'destination' };
+        expect(await api.setSessionFollowSource({ ...pair, policy: { preset: 'quiet' } }))
+            .toMatchObject({ kind: 'failed', actionFailure: { errorCode: 'action_disabled' } });
+        expect(await api.removeSessionFollowSource(pair))
+            .toMatchObject({ kind: 'failed', actionFailure: { errorCode: 'action_disabled' } });
+        expect(await writeSessionFollowRuleDefinition(env.target.id, { ruleId: 'rule',
+            receiver: { kind: 'session', sessionId: 'destination' }, version: 1,
+            definition: { v: 1, enabled: true, filter: normalizeSessionListFilterV1({ homeServerIds: [env.target.id] }),
+                policy: { preset: 'quiet' } },
+        }, 1)).toMatchObject({ kind: 'failed', actionFailure: { errorCode: 'action_disabled' } });
+        expect(env.request.mock.calls.filter(([url, init]) => url.includes('/follow') && init?.method !== 'GET')).toHaveLength(0);
+    });
+    it('publishes settled personal Follow changes to mounted Session chrome by Session key', async () => {
+        const env = await setup();
+        const { sessionFollowSet } = await import('./sessionFollowApi');
+        const { useSessionSelector } = await import('@/sync/store/hooks');
+        const { readSessionFollowHeaderPreset } = await import('@/components/sessions/follow/sessionFollowHeaderPreset');
+        const { useShallow } = await import('zustand/react/shallow');
+        const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } = await import('@happier-dev/protocol/actions/executor/actionAutomationAdmission');
+        const serverId = env.active.id;
+        const address = { serverId, sessionId: 'source' };
+        const fixture = (id: string) => {
+            const session = createSessionFixture({ id, serverId, encryptionMode: 'plain' });
+            return { ...session, viewer: createSessionOwnerViewerFixture(session) };
+        };
+        const shellSession = fixture('source');
+        env.storage.getState().applySessions([shellSession, fixture('other')]);
+        env.request.mockImplementation(async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json({ v: 1, rows: [] });
+            expect(init?.method).toBe('PUT');
+            const sessionId = path.split('/').at(-2);
+            return Response.json({ changed: true, follow: { sessionId, following: true,
+                notificationLevel: 'none', includeInVoice: false, policy: { preset: 'quiet' } },
+                voiceInitialSnapshotPending: false });
+        });
+
+        let headerRenders = 0;
+        let infoRenders = 0;
+        const header = await renderHook(() => {
+            headerRenders++;
+            return useSessionSelector(address.sessionId, serverId, session => session && readSessionFollowHeaderPreset(session));
+        });
+        const info = await renderHook(() => {
+            infoRenders++;
+            const [viewer] = useSessionSelector(address.sessionId, serverId, useShallow(session => {
+                const current = session ?? shellSession;
+                return [current.viewer, current.lastViewedSessionSeq] as const;
+            }));
+            return readSessionFollowHeaderPreset({ ...shellSession, viewer });
+        });
+        let sourcePublications = 0;
+        const unsubscribe = env.storage.subscribe(() => sourcePublications++, { sessions: [address.sessionId] });
+        try {
+            expect([header.getCurrent(), info.getCurrent()]).toEqual(['important', 'important']);
+            const saveQuiet = async (sessionId: string) => {
+                await act(async () => {
+                    expect(await sessionFollowSet({ serverId, sessionId }, { policy: { preset: 'quiet' } }))
+                        .toMatchObject({ kind: 'ok', value: { follow: { policy: { preset: 'quiet' } } } });
+                });
+            };
+            await saveQuiet('source');
+            expect([header.getCurrent(), info.getCurrent()]).toEqual(['quiet', 'quiet']);
+            expect(sourcePublications).toBe(1);
+            const rendersAfterSave = [headerRenders, infoRenders];
+            await saveQuiet('other');
+            expect(readSessionFollowHeaderPreset(env.storage.getState().sessions.other)).toBe('quiet');
+            expect([headerRenders, infoRenders]).toEqual(rendersAfterSave);
+            expect(sourcePublications).toBe(1);
+        } finally {
+            unsubscribe();
+            await header.unmount();
+            await info.unmount();
+        }
+    });
+
     it('evaluates one source through fresh exact-Home reads without a Session corpus query', async () => {
         const homes = createHomeGovernanceHarness();
         await homes.reset();
@@ -112,9 +202,9 @@ describe('Follow exact Home Action transport', () => {
             expect(acquired.status).toBe('ready');
             const filter = normalizeSessionListFilterV1({ homeServerIds: [serverId], show: 'sessions',
                 scope: 'all_accessible', startedBy: ['you', 'agents', 'triggers'] });
-            const read = (value: typeof filter) => executeSessionFollowAction('follow.preview', {
+            const read = (value: typeof filter) => executeSessionFollowAction({ actionId: 'follow.preview', input: {
                 receiver: { kind: 'session', sessionId: 'receiver' }, filter: value,
-            }, serverId, undefined, undefined, 'source', { rules: acquired });
+            }, serverId, sourceSessionId: 'source', readInputs: { rules: acquired } });
             expect(await read(filter)).toMatchObject({ kind: 'ok', value: { coverage: 'complete',
                 matches: [{ source: { kind: 'session', sessionId: 'source' } }] } });
             expect(await read({ ...filter, homeServerIds: ['other-home'] })).toMatchObject({ kind: 'ok',
@@ -133,7 +223,7 @@ describe('Follow exact Home Action transport', () => {
     it.each([
         { changeBeforeDisclosure: false, supplied: false }, { changeBeforeDisclosure: true, supplied: false },
         { changeBeforeDisclosure: false, supplied: true }, { changeBeforeDisclosure: true, supplied: true },
-    ])('checks preview authority after the held Session query ($changeBeforeDisclosure, supplied census: $supplied)', async ({ changeBeforeDisclosure, supplied }) => {
+    ])('borrows preview authority after the held Session query; an undelivered change applies at the next boundary ($changeBeforeDisclosure, supplied census: $supplied)', async ({ changeBeforeDisclosure, supplied }) => {
         const homes = createHomeGovernanceHarness();
         await homes.reset();
         installHomeGovernanceBoundaries(homes);
@@ -165,7 +255,7 @@ describe('Follow exact Home Action transport', () => {
                 content: { t: 'plain', v: { v: 1, enabled: true, filter, policy: { preset: 'quiet' } } } }] } });
             homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: true, direct: false, team: false, group: false } });
             homes.answer(serverId, '/v2/sessions/query', { respondAfter: releaseQuery.promise,
-                body: SessionListQueryResponseV1Schema.parse({ sessions: [{ ...createPlainSessionByIdResponseFixture(session).session,
+                body: createSessionListSourceFixture({ sessions: [{ ...createPlainSessionByIdResponseFixture(session).session,
                     viewer: createSessionOwnerViewerFixture(session) }], hasNext: false, nextCursor: null,
                     attentionHasNext: false, attentionNextCursor: null }) });
             let authorityReads = 0;
@@ -182,20 +272,20 @@ describe('Follow exact Home Action transport', () => {
             const acquired = supplied ? await readSessionFollowRules(serverId) : undefined;
             if (supplied) expect(acquired?.status).toBe('ready');
             const beforeQueries = homes.requests.filter(request => request.path === '/v2/sessions/query').length;
-            const reading = executeSessionFollowAction('follow.preview', { receiver: { kind: 'account' }, filter }, serverId,
-                undefined, undefined, undefined, acquired ? { rules: acquired } : undefined);
+            const reading = executeSessionFollowAction({ actionId: 'follow.preview', input: { receiver: { kind: 'account' }, filter }, serverId, readInputs: acquired ? { rules: acquired } : undefined });
             pending = reading;
             await vi.waitFor(() => expect(homes.requests.filter(request => request.path === '/v2/sessions/query').length).toBe(beforeQueries + 1));
             // The Account socket remains connected and receives no mode-change delivery while the query is held.
             const readsBeforeQueryRelease = authorityReads;
             committedChange = changeBeforeDisclosure;
             releaseQuery.resolve(undefined);
-            if (changeBeforeDisclosure) await expect(reading).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
-            else await expect(reading).resolves.toMatchObject({ kind: 'ok', value: { matchCount: 1,
+            // P03 R3 amendment (b): preview disclosure to the same Account borrows the
+            // held observation; a committed change not yet delivered applies at the
+            // next boundary (socket delivery, reconnect or next read), as catalog reads do.
+            await expect(reading).resolves.toMatchObject({ kind: 'ok', value: { matchCount: 1,
                 overlaps: [{ ruleId: 'private-other-rule', matches: [{ serverId, source: { kind: 'session', sessionId: session.id } }] }] } });
-            expect(authorityReads - readsBeforeQueryRelease).toBe(1);
-            // Preserve the two observed reads in this composed flow; moving Follow's final check must not add a third.
-            expect(authorityReads).toBe(supplied ? 3 : 2);
+            expect(authorityReads - readsBeforeQueryRelease).toBe(0);
+            expect(authorityReads).toBe(0);
         } finally {
             releaseQuery.resolve(undefined);
             await pending;
@@ -204,7 +294,7 @@ describe('Follow exact Home Action transport', () => {
             installDisconnectedServerSocketBoundary();
         }
     });
-    it('reuses captured identity for the initial private census but refreshes before disclosure and rule sealing', async () => {
+    it('reuses captured identity for the private census and list disclosure but refreshes before rule sealing', async () => {
         const env = await setup();
         const { executeSessionFollowAction } = await import('./sessionFollowApi');
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
@@ -261,19 +351,19 @@ describe('Follow exact Home Action transport', () => {
                 requested = createDeferred<void>();
                 bodyReady = createDeferred<void>();
                 const before = authorityReads;
-                const reading = executeSessionFollowAction('follow.list', { direction: 'following', receiver }, env.target.id);
+                const reading = executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver }, serverId: env.target.id });
                 pending = reading;
                 await Promise.race([requested.promise, reading.then(() => { throw new Error('Follow settled before the held census'); })]);
                 expect(authorityReads - before).toBe(0);
                 committedChange = changeBeforeDisclosure;
                 bodyReady.resolve(undefined);
-                if (changeBeforeDisclosure) await expect(reading).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
-                else await expect(reading).resolves.toMatchObject({ kind: 'ok', value: { rules: [{ ruleId: 'rule', definition }] } });
-                expect(authorityReads - before).toBe(1);
+                // P03 R3 amendment (b): list disclosure borrows the held observation.
+                await expect(reading).resolves.toMatchObject({ kind: 'ok', value: { rules: [{ ruleId: 'rule', definition }] } });
+                expect(authorityReads - before).toBe(0);
                 if (!changeBeforeDisclosure) {
                     writerStartedAt = authorityReads;
-                    await expect(executeSessionFollowAction('follow.set', { receiver, source: { kind: 'rule', ruleId: 'rule' },
-                        ruleDefinition, policy, expectedVersion: -1 }, env.target.id)).resolves.toMatchObject({ kind: 'ok' });
+                    await expect(executeSessionFollowAction({ actionId: 'follow.set', input: { receiver, source: { kind: 'rule', ruleId: 'rule' },
+                        ruleDefinition, policy, expectedVersion: -1 }, serverId: env.target.id })).resolves.toMatchObject({ kind: 'ok' });
                     expect(authorityReads - writerStartedAt).toBe(2);
                 }
             }
@@ -297,9 +387,9 @@ describe('Follow exact Home Action transport', () => {
             expect(parsed.searchParams.get('limit')).toBe('1');
             return Response.json(parsed.searchParams.has('cursor') ? { follows: [] } : { follows: [], continuation: 'next-source-page' });
         });
-        expect(await executeSessionFollowAction('follow.list', { direction: 'following', receiver, limit: 1 }, env.target.id))
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver, limit: 1 }, serverId: env.target.id }))
             .toMatchObject({ kind: 'ok', value: { rules: [{ ruleId: 'rule', definition }], coverage: 'partial', continuation: 'next-source-page' } });
-        expect(await executeSessionFollowAction('follow.list', { direction: 'following', receiver, limit: 1, cursor: 'next-source-page' }, env.target.id))
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver, limit: 1, cursor: 'next-source-page' }, serverId: env.target.id }))
             .toEqual({ kind: 'ok', value: { follows: [], sources: [], rules: [], coverage: 'complete' } });
     });
     it('reads source followers on the captured Home without opening private rule census', async () => {
@@ -312,9 +402,9 @@ describe('Follow exact Home Action transport', () => {
             return Response.json(payload);
         });
         const input = { direction: 'followers' as const, source: { kind: 'session' as const, sessionId: 'source' } };
-        expect(await executeSessionFollowAction('follow.list', input, env.target.id)).toEqual({ kind: 'ok', value: payload });
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input, serverId: env.target.id })).toEqual({ kind: 'ok', value: payload });
         env.request.mockResolvedValue(Response.json({ error: 'session_not_found' }, { status: 404 }));
-        expect(await executeSessionFollowAction('follow.list', input, env.target.id)).toEqual({ kind: 'failed', error: 'session_not_found' });
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input, serverId: env.target.id })).toEqual({ kind: 'failed', error: 'session_not_found' });
     });
 
     it('reads actual Account Following relations with continuation without opening private rule census', async () => {
@@ -345,14 +435,14 @@ describe('Follow exact Home Action transport', () => {
         const address = { serverId: env.target.id, sessionId: 'source' };
         const hook = await renderHook(() => useSessionFollowers(address, true));
         try {
-            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().projection?.peopleCount).toBe(3)); });
+            await vi.waitFor(() => expect(hook.getCurrent().projection?.peopleCount).toBe(3));
             env.request.mockResolvedValue(Response.json({ error: 'service_unavailable' }, { status: 503 }));
             await act(async () => { hook.getCurrent().refresh(); });
-            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().error).toBe('unavailable')); });
+            await vi.waitFor(() => expect(hook.getCurrent().error).toBe('unavailable'));
             expect(hook.getCurrent().projection?.peopleCount).toBe(3);
             env.request.mockResolvedValue(Response.json({ error: 'session_not_found' }, { status: 404 }));
             await act(async () => { hook.getCurrent().refresh(); });
-            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().error).toBe('session_not_found')); });
+            await vi.waitFor(() => expect(hook.getCurrent().error).toBe('session_not_found'));
             expect(hook.getCurrent().projection).toBeNull();
         } finally { await hook.unmount(); }
     });
@@ -408,13 +498,13 @@ describe('Follow exact Home Action transport', () => {
             }
             return Response.json({ rule });
         });
-        expect(await executeSessionFollowAction('follow.set', { receiver, source: { kind: 'rule', ruleId: 'rule-a' },
-            ruleDefinition, policy, expectedVersion: -1 }, env.target.id)).toMatchObject({ kind: 'ok', value: { rule: {
+        expect(await executeSessionFollowAction({ actionId: 'follow.set', input: { receiver, source: { kind: 'rule', ruleId: 'rule-a' },
+            ruleDefinition, policy, expectedVersion: -1 }, serverId: env.target.id })).toMatchObject({ kind: 'ok', value: { rule: {
                 ruleId: 'rule-a', receiver, version: 0, definition: { ...ruleDefinition, policy },
             } } });
-        const mismatch = await executeSessionFollowAction('follow.get', {
+        const mismatch = await executeSessionFollowAction({ actionId: 'follow.get', input: {
             receiver: { kind: 'session', sessionId: 'other' }, source: { kind: 'rule', ruleId: 'rule-a' },
-        }, env.target.id);
+        }, serverId: env.target.id });
         expect(mismatch.kind).toBe('failed');
     });
 
@@ -446,8 +536,7 @@ describe('Follow exact Home Action transport', () => {
         expect(acquired.status).toBe('ready');
         expect(await readSessionFollowRules(env.target.id, undefined, { expectedAccountId: 'target-account', rules: acquired })).toBe(acquired);
         for (const rule of rules) {
-            const result = await executeSessionFollowAction('follow.list', { direction: 'following', receiver: rule.receiver },
-                env.target.id, undefined, 'target-account', undefined, { rules: acquired });
+            const result = await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver: rule.receiver }, serverId: env.target.id, expectedAccountId: 'target-account', readInputs: { rules: acquired } });
             expect(result).toMatchObject({ kind: 'ok', value: { rules: [{ ruleId: rule.ruleId, definition }] } });
         }
         expect(env.request.mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/session-follow-rules'))).toHaveLength(1);
@@ -477,8 +566,7 @@ describe('Follow exact Home Action transport', () => {
         const rules = await readSessionFollowRuleInputs(env.target.id, undefined, { expectedAccountId: 'target-account' });
         expect(rules).toMatchObject({ status: 'ready', accountId: 'target-account', rules: [] });
         expect(env.request.mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/session-follow-preferences'))).toHaveLength(0);
-        expect(await executeSessionFollowAction('follow.preview', { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1() },
-            env.target.id, undefined, 'target-account', undefined, { rules })).toMatchObject({ kind: 'ok' });
+        expect(await executeSessionFollowAction({ actionId: 'follow.preview', input: { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1() }, serverId: env.target.id, expectedAccountId: 'target-account', readInputs: { rules } })).toMatchObject({ kind: 'ok' });
         expect(await readSessionFollowRules(env.target.id)).toMatchObject({ status: 'unavailable' });
     });
 
@@ -505,8 +593,7 @@ describe('Follow exact Home Action transport', () => {
         env.accountEncryption.mode = 'e2ee';
         expect(await readSessionFollowRules(env.target.id, undefined, { rules: acquired }))
             .toMatchObject({ status: 'unavailable' });
-        expect(await executeSessionFollowAction('follow.preview', { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1() },
-            env.target.id, undefined, 'target-account', undefined, { rules: { status: 'unavailable', reason: 'forbidden' } }))
+        expect(await executeSessionFollowAction({ actionId: 'follow.preview', input: { receiver: { kind: 'account' }, filter: normalizeSessionListFilterV1() }, serverId: env.target.id, expectedAccountId: 'target-account', readInputs: { rules: { status: 'unavailable', reason: 'forbidden' } } }))
             .toMatchObject({ kind: 'ok', value: { coverage: 'unavailable' } });
         expect(env.request.mock.calls.filter(([url]) => new URL(url).pathname.endsWith('/session-follow-rules'))).toHaveLength(1);
     });
@@ -526,12 +613,12 @@ describe('Follow exact Home Action transport', () => {
             return Response.json({ rules: [rule, { ...rule, ruleId: 'other', receiver: { kind: 'session', sessionId: 'other' },
                 ...(unreadable ? { content: { t: 'encrypted', c: 'wrong-mode' } } : {}) }] });
         });
-        expect(await executeSessionFollowAction('follow.list', { direction: 'following', receiver: { kind: 'account' } }, env.target.id))
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver: { kind: 'account' } }, serverId: env.target.id }))
             .toEqual({ kind: 'ok', value: { follows: [], sources: [], rules: [{
                 ruleId: rule.ruleId, receiver: rule.receiver, version: rule.version, definition,
             }], coverage: 'complete' } });
         unreadable = true;
-        expect(await executeSessionFollowAction('follow.list', { direction: 'following', receiver: { kind: 'account' } }, env.target.id))
+        expect(await executeSessionFollowAction({ actionId: 'follow.list', input: { direction: 'following', receiver: { kind: 'account' } }, serverId: env.target.id }))
             .toEqual({ kind: 'failed', error: 'unavailable' });
     });
 
@@ -562,11 +649,11 @@ describe('Follow exact Home Action transport', () => {
             if (changeMode) { env.accountEncryption.mode = 'plain'; env.accountEncryption.contentKeyFingerprint = null; }
             return Response.json({ rule: { ruleId: input.source.ruleId, receiver: input.receiver, version: 0, content: body.content } });
         });
-        expect(await executeSessionFollowAction('follow.set', input, env.target.id)).toMatchObject({ kind: 'ok', value: { rule: {
+        expect(await executeSessionFollowAction({ actionId: 'follow.set', input, serverId: env.target.id })).toMatchObject({ kind: 'ok', value: { rule: {
             definition: { ...input.ruleDefinition, policy: input.policy },
         } } });
         changeMode = true;
-        expect(await executeSessionFollowAction('follow.set', input, env.target.id)).toEqual({ kind: 'failed', error: 'unavailable' });
+        expect(await executeSessionFollowAction({ actionId: 'follow.set', input, serverId: env.target.id })).toEqual({ kind: 'failed', error: 'unavailable' });
     });
     it.each([
         { actionId: 'follow.get', input: { receiver: { kind: 'account' }, source: { kind: 'session', sessionId: 'same' } } },
@@ -607,7 +694,7 @@ describe('Follow exact Home Action transport', () => {
             ) },
         });
         executor = createActionExecutor({ settingsDeclarationAction, sessionFollowAction,
-            isActionApprovalRequired: id => requireApproval && id === 'follow.preferences.set',
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'follow.preferences.set': { approvalRequiredSurfaces: requireApproval ? ['ui', 'cli'] : [] } } }),
             executionRunStart: unused, executionRunList: unused, executionRunGet: unused, detachedExecutionRunSend: unused,
             executionRunStop: unused, executionRunAction: unused, executionRunWait: unused, sessionOpen: unused,
             sessionFork: unused, sessionRollback: unused, sessionSpawnNew: unused, pathsListRecent: unused,
@@ -621,7 +708,8 @@ describe('Follow exact Home Action transport', () => {
             expect(new URL(url).origin).toBe('https://target.example');
             expect(new URL(url).pathname).toBe('/v2/account/session-follow-preferences');
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${env.token('target-account')}`);
-            if (init?.method === 'PUT') preferences = JSON.parse(String(init.body));
+            // The real Home admits both wire forms before persisting its four Account columns.
+            if (init?.method === 'PUT') preferences = SessionAutoFollowPreferencesV1Schema.parse(JSON.parse(String(init.body)));
             return Response.json(preferences);
         });
         const listing = await executor.execute('settings.list', { pageId: 'coordination' }, context);
@@ -654,6 +742,61 @@ describe('Follow exact Home Action transport', () => {
         expect(new Headers(call?.[1]?.headers).get('Authorization')).toBe(`Bearer ${env.token('target-account')}`);
     });
 
+    it.each([false, true])('shares one demanded rule census across Following and rule consumers (active Home: %s)', async (activeHome) => {
+        const env = await setup();
+        const serverId = activeHome ? env.active.id : env.target.id;
+        const { useSessionFollowing } = await import('@/components/sessions/follow/useSessionFollowing');
+        const { useSessionFollowRules } = await import('@/components/sessions/follow/useSessionFollowRules');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } = await import('@happier-dev/protocol/sessions/follow/changes');
+        const rule = { ruleId: 'payments', receiver: { kind: 'session', sessionId: 'coordinator' }, version: 4,
+            content: { t: 'plain', v: { v: 1, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'important' } } } };
+        env.request.mockImplementation(async url => Response.json(url.endsWith('/session-follow-rules') ? { rules: [rule] } : { sources: [] }));
+        const censusReads = () => env.request.mock.calls.filter(([url]) => url.endsWith('/session-follow-rules')).length;
+        const hidden = await renderHook(() => useSessionFollowRules(serverId, false));
+        expect(censusReads()).toBe(0);
+        await hidden.unmount();
+        const hook = await renderHook(() => ({
+            following: useSessionFollowing({ serverId, sessionId: 'coordinator' }, true),
+            rules: useSessionFollowRules(serverId, true),
+        }));
+        try {
+            await vi.waitFor(() => {
+                expect(hook.getCurrent().following.projection?.rules).toHaveLength(1);
+                expect(hook.getCurrent().rules.snapshot?.status).toBe('ready');
+            });
+            expect(censusReads()).toBe(1);
+            expect(hook.getCurrent().following.ruleInputs.snapshot).toBe(hook.getCurrent().rules.snapshot);
+            for (let i = 0; i < 20; i++) await act(async () => publishHomeAccountChange(serverId,
+                [`unrelated-${i}`], { changeKinds: ['artifact'] }));
+            expect(censusReads()).toBe(1);
+            rule.version = 5;
+            await act(async () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await vi.waitFor(() => expect(hook.getCurrent().following.projection?.rules[0]?.version).toBe(5));
+            expect(censusReads()).toBe(2);
+            expect(hook.getCurrent().following.ruleInputs.snapshot).toBe(hook.getCurrent().rules.snapshot);
+        } finally { await hook.unmount(); }
+        const readsAfterUnmount = censusReads();
+        await act(async () => publishHomeAccountChange(serverId, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+        expect(censusReads()).toBe(readsAfterUnmount);
+    });
+
+    it('shares one demanded rule census after active Home restoration', async () => {
+        const env = await setup();
+        const { useSessionFollowing } = await import('@/components/sessions/follow/useSessionFollowing');
+        const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const profile = env.storage.getState().profileScope;
+        publishAppliedActiveServerRuntimeAvailability(false);
+        const hook = await renderHook(() => useSessionFollowing({ serverId: env.active.id, sessionId: 'coordinator' }, true));
+        try {
+            expect(hook.getCurrent().projection).toBeNull();
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
+            expect(env.storage.getState().profileScope).toBe(profile);
+            await vi.waitFor(() => expect(hook.getCurrent().projection).toMatchObject({ rules: [], coverage: 'complete' }));
+            expect(hook.getCurrent().ruleInputs.lifetime?.isCurrent()).toBe(true);
+        } finally { await hook.unmount(); publishAppliedActiveServerRuntimeAvailability(true); }
+    });
+
     it('retains a rule-only census in the reusable Following projection', async () => {
         const env = await setup();
         const { useSessionFollowing } = await import('@/components/sessions/follow/useSessionFollowing');
@@ -666,21 +809,25 @@ describe('Follow exact Home Action transport', () => {
         const address = { serverId: env.target.id, sessionId: receiver.sessionId };
         const hook = await renderHook(() => useSessionFollowing(address, true));
         try {
-            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().projection).not.toBeNull()); });
+            await vi.waitFor(() => expect(hook.getCurrent().projection).not.toBeNull());
             expect(hook.getCurrent().projection).toEqual({ sources: [], coverage: 'complete', rules: [{
                 ruleId: rule.ruleId, receiver, version: rule.version, definition,
             }] });
             expect(hook.getCurrent().loading).toBe(false);
             expect(hook.getCurrent().error).toBeNull();
             const committed = hook.getCurrent().projection;
-            env.request.mockResolvedValue(Response.json({ error: 'service_unavailable' }, { status: 503 }));
+            const sourceReads = () => env.request.mock.calls.filter(([url]) => url.endsWith('/follows/sessions')).length;
+            const beforeRefresh = sourceReads();
+            env.request.mockImplementation(async () => Response.json({ error: 'service_unavailable' }, { status: 503 }));
             await act(async () => { await hook.getCurrent().refresh(); });
             expect(hook.getCurrent().projection).toBe(committed);
             expect(hook.getCurrent().error).toBe('unavailable');
-            env.request.mockResolvedValue(Response.json({ error: 'session_not_found' }, { status: 404 }));
+            expect(sourceReads()).toBe(beforeRefresh + 1);
+            env.request.mockImplementation(async () => Response.json({ error: 'session_not_found' }, { status: 404 }));
             await act(async () => { await hook.getCurrent().refresh(); });
             expect(hook.getCurrent().projection).toBeNull();
             expect(hook.getCurrent().error).toBe('session_not_found');
+            expect(sourceReads()).toBe(beforeRefresh + 2);
         } finally { await hook.unmount(); }
     });
 
@@ -700,6 +847,9 @@ describe('Follow exact Home Action transport', () => {
         const releaseCensus = createDeferred<void>();
         let holdCensus = false;
         env.request.mockImplementation(async (url, init) => {
+            if (new URL(url).pathname === '/v2/sessions/coordinator') return Response.json(createPlainSessionByIdResponseFixture(
+                createSessionFixture({ id: receiver.sessionId, serverId, encryptionMode: 'plain' }),
+            ));
             if (url.endsWith('/session-follow-rules/payments')) {
                 const body = SetSessionFollowRuleRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 if (body.content.t !== 'plain') throw new Error('Expected keyless plain rule fixture');
@@ -717,10 +867,10 @@ describe('Follow exact Home Action transport', () => {
         });
         const hook = await renderHook(() => useSessionFollowing({ serverId, sessionId: receiver.sessionId }, true));
         try {
-            await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().projection?.rules[0]?.version).toBe(4)); });
+            await vi.waitFor(() => expect(hook.getCurrent().projection?.rules[0]?.version).toBe(4));
             const previous = hook.getCurrent().projection!.rules[0]!;
             const edited = { ...previous, definition: { ...previous.definition,
-                filter: normalizeSessionListFilterV1({ statuses: ['failed'] }) } };
+                filter: normalizeSessionListFilterV1({ statuses: { include: ['failed'], exclude: [] } }) } };
             holdCensus = true;
             let reading: Promise<void>;
             await act(async () => { reading = hook.getCurrent().refresh(); await censusStarted.promise; });
@@ -730,13 +880,14 @@ describe('Follow exact Home Action transport', () => {
                 releaseCensus.resolve();
                 await Promise.all([reading!, refresh]);
             });
-            expect(hook.getCurrent().projection?.rules[0]).toMatchObject({ version: 5, definition: edited.definition });
+            await vi.waitFor(() => expect(hook.getCurrent().projection?.rules[0])
+                .toMatchObject({ version: 5, definition: edited.definition }));
             expect(hook.getCurrent().loading).toBe(false);
             expect(hook.getCurrent().error).toBeNull();
         } finally { releaseCensus.resolve(); await hook.unmount(); }
     });
 
-    it('executes Account preferences and source mutations through their strict domain resources', async () => {
+    it('executes Account preferences and plain source mutations through their strict domain resources', async () => {
         const env = await setup();
         const api = await import('./sessionFollowApi');
         const sources = await import('./sessionFollowSourcesApi');
@@ -744,21 +895,29 @@ describe('Follow exact Home Action transport', () => {
         const preferences = { assigned: false, direct: true, team: false, group: true };
         const follow = { sessionId: address.sessionId, following: true, notificationLevel: 'none', includeInVoice: true };
         const source = { sourceSessionId: 'source/id', destinationSessionId: address.sessionId, policy: { preset: 'important' }, deliveryState: 'eligible', hasPendingUpdates: false };
-        env.request.mockImplementation(async (url, init) => {
+        // Preparation must read the plain source through the current batch wire before deciding no DEK is needed.
+        env.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
+            const url = input instanceof Request ? input.url : String(input);
+            const sessionId = decodeURIComponent(new URL(url).pathname.replace('/v2/sessions/', ''));
+            if (sessionId === 'source/id' || sessionId === address.sessionId) return Response.json(createPlainSessionByIdResponseFixture(
+                createSessionFixture({ id: sessionId, serverId: env.target.id, encryptionMode: 'plain' }),
+            ));
             const value = url.endsWith('session-follow-preferences') ? preferences
                 : init?.method === 'DELETE' ? { changed: false }
                     : url.includes('/follows/sessions/') ? { changed: true, source }
                         : init?.method === 'PUT' ? { changed: true, follow, voiceInitialSnapshotPending: true }
                             : { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false };
             return new Response(JSON.stringify(value), { status: 200 });
-        });
+        }));
         await expect(api.sessionFollowGet(address)).resolves.toEqual({ kind: 'ok', value: { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false } });
         await expect(api.sessionFollowSet(address, { policy: { preset: 'quiet', voice: true } })).resolves.toEqual({ kind: 'ok', value: { changed: true, follow, voiceInitialSnapshotPending: true } });
         await expect(api.sessionFollowRemove(address)).resolves.toEqual({ kind: 'ok', value: { changed: false } });
         await expect(api.sessionAutoFollowPreferencesGet(env.target.id)).resolves.toEqual({ kind: 'ok', value: preferences });
         await expect(api.sessionAutoFollowPreferencesSet(env.target.id, preferences)).resolves.toEqual({ kind: 'ok', value: preferences });
         const pair = { serverId: env.target.id, destinationSessionId: address.sessionId, sourceSessionId: 'source/id' };
-        await expect(sources.setSessionFollowSource({ ...pair, policy: { preset: 'important' } })).resolves.toEqual({ kind: 'ok', value: { changed: true, source } });
+        await expect(sources.setSessionFollowSource({ ...pair, policy: { preset: 'important' } })).resolves.toEqual({
+            kind: 'ok', value: { changed: true, source },
+        });
         await expect(sources.removeSessionFollowSource(pair)).resolves.toEqual({ kind: 'ok', value: { changed: false } });
         const requests = env.request.mock.calls.filter(([url]) => url.includes('follow'));
         expect(requests.map(([url, init]) => [new URL(url).origin, init?.method, init?.body ? JSON.parse(String(init.body)) : null])).toEqual([
@@ -766,7 +925,7 @@ describe('Follow exact Home Action transport', () => {
             ['https://target.example', 'PUT', { policy: { preset: 'quiet', voice: true } }],
             ['https://target.example', 'DELETE', null],
             ['https://target.example', 'GET', null],
-            ['https://target.example', 'PUT', preferences],
+            ['https://target.example', 'PUT', { defaultRules: preferences }],
             ['https://target.example', 'PUT', { policy: { preset: 'important' } }],
             ['https://target.example', 'DELETE', null],
         ]);
@@ -780,7 +939,7 @@ describe('Follow exact Home Action transport', () => {
             retireActiveServerAccountScopeLifetime();
             return new Response(JSON.stringify({ changed: true }), { status: 200 });
         });
-        await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
+        await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
         expect(env.request.mock.calls.filter(([url]) => url.includes('/follow')).map(([url]) => new URL(url).origin)).toEqual(['https://target.example']);
     });
 
@@ -791,9 +950,9 @@ describe('Follow exact Home Action transport', () => {
         env.request.mockImplementation(async () => new Response(JSON.stringify({ error: 'session_archived' }), { status: 409 }));
         await expect(api.sessionFollowSet(address, { policy: { preset: 'important', voice: false } })).resolves.toEqual({ kind: 'failed', error: 'session_archived' });
         env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: true, frontier: 'private' }), { status: 200 }));
-        await expect(api.sessionFollowRemove(address)).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
+        await expect(api.sessionFollowRemove(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
         env.request.mockImplementation(async () => new Response(JSON.stringify({ error: 'session_follow_source_forbidden' }), { status: 403 }));
-        await expect(api.sessionFollowGet(address)).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
+        await expect(api.sessionFollowGet(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
     });
 
     it('cancels on a credential change at an inactive target Home', async () => {
@@ -803,7 +962,7 @@ describe('Follow exact Home Action transport', () => {
             await env.TokenStorage.setCredentialsForServerUrl('https://target.example', { serverId: env.target.id }, { token: env.token('new-target-account') });
             return new Response(JSON.stringify({ changed: true }), { status: 200 });
         });
-        await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
+        await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
     });
 
     it('cancels a delayed Voice inclusion replacement when the target Home credential changes', async () => {
@@ -833,7 +992,7 @@ describe('Follow exact Home Action transport', () => {
         } }), { status: 200 }));
         await expect(api.sessionFollowSet({ serverId: env.target.id, sessionId: 'same' }, {
             policy: { preset: 'quiet', voice: true },
-        })).resolves.toEqual({ kind: 'failed', error: 'unavailable' });
+        })).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
     });
 
     it('edits the other rule with a visible Project exclusion and CAS Undo without overwriting a later edit', async () => {
@@ -847,6 +1006,9 @@ describe('Follow exact Home Action transport', () => {
         let definition = SessionFollowRuleDefinitionV1Schema.parse(original.definition);
         env.request.mockImplementation(async (url, init) => {
             const path = new URL(url).pathname;
+            if (path === '/v2/sessions/daily-coordinator') return Response.json(createPlainSessionByIdResponseFixture(
+                createSessionFixture({ id: original.receiver.sessionId, serverId: env.target.id, encryptionMode: 'plain' }),
+            ));
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
                 signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
@@ -877,11 +1039,11 @@ describe('Follow exact Home Action transport', () => {
     it('executes the public Account Action through the real family adapter and preserves its result envelope', async () => {
         const env = await setup();
         const { sessionFollowAction } = await import('./sessionFollowApi');
-        const { createActionExecutor } = await import('@happier-dev/protocol');
+        const { createActionExecutor} = await import('@happier-dev/protocol/actions/actionExecutor');
         const preferences = { assigned: true, direct: false, team: false, group: false };
         env.request.mockImplementation(async () => new Response(JSON.stringify(preferences), { status: 200 }));
         // Unrelated required ports are never reached by this Account Action.
-        const executor = createActionExecutor({ sessionFollowAction } as unknown as import('@happier-dev/protocol').ActionExecutorDeps);
+        const executor = createActionExecutor({ sessionFollowAction } as unknown as import('@happier-dev/protocol/actions/executor/types').ActionExecutorDeps);
         await expect(executor.execute('follow.preferences.get', {}, {
             surface: 'ui', authority: 'present_user', serverId: env.target.id, actionCaller: { kind: 'host' },
         })).resolves.toEqual({ ok: true, result: preferences });

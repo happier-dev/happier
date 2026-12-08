@@ -1,3 +1,5 @@
+import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+
 import type { PluginRegistryCommitResult } from './commitCoordinator';
 import { projectPluginFailureText } from '../../runtime/lifecycle/utils';
 import {
@@ -29,6 +31,7 @@ export type PluginRegistryTransactionResult =
       status: 'outcomeUnknown';
       record: PluginRegistryCommitRecord;
       phase: 'durability' | 'adoption';
+      failureCause: ActionFailureCauseV1;
       message: string;
     }>
   | Readonly<{ status: 'conflict'; expectedRevision: number | null; actualRevision: number | null; abortMessage?: string }>
@@ -37,6 +40,8 @@ export type PluginRegistryTransactionResult =
       status: 'precommit_failed';
       phase: 'prepare' | 'validateAndActivate' | 'readCurrent' | 'persist' | 'commit';
       message: string;
+      /** In-process transfer to the mutation caller, which owns public failure projection. */
+      cause: unknown;
       abortMessage?: string;
     }>;
 
@@ -81,6 +86,31 @@ function projectTransactionFailureMessage(message: string): string {
   return projectTransactionFailureText(new Error(message));
 }
 
+function projectPrecommitFailure(
+  phase: Extract<PluginRegistryTransactionResult, { status: 'precommit_failed' }>['phase'],
+  cause: unknown,
+  abortMessage?: string,
+): Extract<PluginRegistryTransactionResult, { status: 'precommit_failed' }> {
+  return {
+    status: 'precommit_failed', phase, cause, message: projectTransactionFailureText(cause),
+    ...(abortMessage ? { abortMessage } : {}),
+  };
+}
+
+function projectUnknownTransaction(
+  record: PluginRegistryCommitRecord,
+  phase: 'durability' | 'adoption',
+  error: unknown,
+): Extract<PluginRegistryTransactionResult, { status: 'outcomeUnknown' }> {
+  return {
+    status: 'outcomeUnknown',
+    record,
+    phase,
+    failureCause: projectActionFailureCauseV1(error, `plugins.change.${phase}`),
+    message: projectTransactionFailureText(error),
+  };
+}
+
 export function createPluginRegistryTransactionService(input: Readonly<{
   coordinator: CommitCoordinator;
 }>): Readonly<{
@@ -96,7 +126,7 @@ export function createPluginRegistryTransactionService(input: Readonly<{
       try {
         prepared = await operation.prepare();
       } catch (error) {
-        return { status: 'precommit_failed', phase: 'prepare', message: projectTransactionFailureText(error) };
+        return projectPrecommitFailure('prepare', error);
       }
 
       let activation: Readonly<{ value: TActivated }> | null = null;
@@ -115,22 +145,14 @@ export function createPluginRegistryTransactionService(input: Readonly<{
       try {
         activation = { value: await operation.validateAndActivate(prepared) };
       } catch (error) {
-        const abortMessage = await abortOnce();
-        return {
-          status: 'precommit_failed', phase: 'validateAndActivate', message: projectTransactionFailureText(error),
-          ...(abortMessage ? { abortMessage } : {}),
-        };
+        return projectPrecommitFailure('validateAndActivate', error, await abortOnce());
       }
 
       let current: PluginRegistryCommitRecord | null;
       try {
         current = await input.coordinator.readCurrent();
       } catch (error) {
-        const abortMessage = await abortOnce();
-        return {
-          status: 'precommit_failed', phase: 'readCurrent', message: projectTransactionFailureText(error),
-          ...(abortMessage ? { abortMessage } : {}),
-        };
+        return projectPrecommitFailure('readCurrent', error, await abortOnce());
       }
       const actualRevision = current?.revision ?? null;
       if (
@@ -156,11 +178,7 @@ export function createPluginRegistryTransactionService(input: Readonly<{
       try {
         next = await operation.persist(prepared, current);
       } catch (error) {
-        const abortMessage = await abortOnce();
-        return {
-          status: 'precommit_failed', phase: 'persist', message: projectTransactionFailureText(error),
-          ...(abortMessage ? { abortMessage } : {}),
-        };
+        return projectPrecommitFailure('persist', error, await abortOnce());
       }
 
       let commitResult: PluginRegistryCommitResult;
@@ -173,37 +191,19 @@ export function createPluginRegistryTransactionService(input: Readonly<{
           buildNext: () => next,
         });
       } catch (error) {
-        const abortMessage = await abortOnce();
-        return {
-          status: 'precommit_failed', phase: 'commit', message: projectTransactionFailureText(error),
-          ...(abortMessage ? { abortMessage } : {}),
-        };
+        return projectPrecommitFailure('commit', error, await abortOnce());
       }
       if (commitResult.status === 'committed_durability_pending') {
         if (!activation) {
-          return {
-            status: 'outcomeUnknown',
-            record: commitResult.record,
-            phase: 'adoption',
-            message: 'Plugin registry transaction reached durability ambiguity without an activated candidate',
-          };
+          return projectUnknownTransaction(commitResult.record, 'adoption',
+            new Error('Plugin registry transaction reached durability ambiguity without an activated candidate'));
         }
         try {
           await operation.adopt(commitResult.record, activation.value);
         } catch (error) {
-          return {
-            status: 'outcomeUnknown',
-            record: commitResult.record,
-            phase: 'adoption',
-            message: projectTransactionFailureText(error),
-          };
+          return projectUnknownTransaction(commitResult.record, 'adoption', error);
         }
-        return {
-          status: 'outcomeUnknown',
-          record: commitResult.record,
-          phase: 'durability',
-          message: projectTransactionFailureMessage(commitResult.message),
-        };
+        return projectUnknownTransaction(commitResult.record, 'durability', new Error(commitResult.message));
       }
       if (commitResult.status !== 'committed') {
         if (
@@ -219,24 +219,15 @@ export function createPluginRegistryTransactionService(input: Readonly<{
 
       const record = commitResult.record;
       if (!activation) {
-        return {
-          status: 'outcomeUnknown',
-          record,
-          phase: 'adoption',
-          message: 'Plugin registry transaction reached adoption without an activated candidate',
-        };
+        return projectUnknownTransaction(record, 'adoption',
+          new Error('Plugin registry transaction reached adoption without an activated candidate'));
       }
       let appliedGenerationsByPluginId: Readonly<Record<string, string | null>> | undefined;
       try {
         appliedGenerationsByPluginId =
           await operation.adopt(record, activation.value) ?? undefined;
       } catch (error) {
-        return {
-          status: 'outcomeUnknown',
-          record,
-          phase: 'adoption',
-          message: projectTransactionFailureText(error),
-        };
+        return projectUnknownTransaction(record, 'adoption', error);
       }
       try {
         const reconciliation = await operation.reconcile(record);

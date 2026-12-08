@@ -1,10 +1,13 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
+import { HomeDeviceApprovalProjectionProvider } from '../sections/homeDeviceApprovalProjection';
 import { Platform } from 'react-native';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
 import { HomeMark } from '@/components/homes/HomeMark';
+import { OrganizationPolicyFieldNotice, readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { useServerSettingsScreenController } from '@/components/settings/server/hooks/useServerSettingsScreenController';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -23,9 +26,9 @@ import { CollectionStatusGlyph } from '@/components/ui/lists/collection/Collecti
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { openAddHome } from '@/components/homes/add/openAddHome';
 
 import {
-    HOMES_ADD_ROUTE,
     HOMES_COLLECTION_ROOT,
     HOMES_DEVICE_ROUTE,
     HOMES_GROUP_NEW_ROUTE,
@@ -58,13 +61,13 @@ export function HomesCollectionProvider(props: Readonly<{ children: React.ReactN
         servers: controller.servers,
         groups: controller.serverGroups,
         activeServerId: controller.activeServerId,
-        activeTargetKey: controller.activeTargetKey,
+        activeGroupId: controller.activeGroupId,
         deviceDefaultServerId: controller.deviceDefaultServerId,
         authStatusByServerId: controller.authStatusByServerId,
         homeConnectionSummaryByServerId: controller.homeConnectionSummaryByServerId,
     }), [
         controller.activeServerId,
-        controller.activeTargetKey,
+        controller.activeGroupId,
         controller.authStatusByServerId,
         controller.deviceDefaultServerId,
         controller.homeConnectionSummaryByServerId,
@@ -72,7 +75,9 @@ export function HomesCollectionProvider(props: Readonly<{ children: React.ReactN
         controller.servers,
     ]);
     const value = React.useMemo(() => ({ controller, collection }), [collection, controller]);
-    return <HomesCollectionContext.Provider value={value}>{props.children}</HomesCollectionContext.Provider>;
+    return <HomesCollectionContext.Provider value={value}>
+        <HomeDeviceApprovalProjectionProvider homes={controller.servers}>{props.children}</HomeDeviceApprovalProjectionProvider>
+    </HomesCollectionContext.Provider>;
 }
 
 export function useHomesCollection(): HomesCollectionContextValue {
@@ -89,12 +94,14 @@ function openHref(router: ReturnType<typeof useRouter>, href: string, replace: b
 export { describeHomeRow } from './homeCollectionModel';
 /** The collection's "+": add a Home (a draft in the collection) or make a group of Homes. */
 export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ replace: boolean }>) {
+    const homePolicy = readOrganizationPolicyFieldState('home');
     const router = useRouter();
     const [open, setOpen] = React.useState(false);
+    usePublishPageCreateAction(homePolicy.disabled ? null : { label: t('addFlows.addHome'), testID: 'settings.homes.addMenu', onPress: () => setOpen(true) });
     const items = React.useMemo((): ReadonlyArray<DropdownMenuItem> => [
-        { id: 'home', title: t('addFlows.addHome'), subtitle: t('addFlows.addHomeSubtitle') },
-        { id: 'group', title: t('addFlows.newGroup'), subtitle: t('addFlows.newGroupSubtitle') },
-    ], []);
+        { id: 'home', title: t('addFlows.addHome'), subtitle: homePolicy.accessibilityHint ?? t('addFlows.addHomeSubtitle'), disabled: homePolicy.disabled },
+        { id: 'group', title: t('addFlows.newGroup'), subtitle: homePolicy.accessibilityHint ?? t('addFlows.newGroupSubtitle'), disabled: homePolicy.disabled },
+    ], [homePolicy.disabled, homePolicy.accessibilityHint]);
     return (
         <DropdownMenu
             testID="settings.homes.addMenu"
@@ -103,7 +110,11 @@ export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ r
             items={items}
             onSelect={(id) => {
                 setOpen(false);
-                openHref(router, id === 'group' ? HOMES_GROUP_NEW_ROUTE : HOMES_ADD_ROUTE, props.replace, 'AddHomesMenu.select');
+                if (id === 'group') openHref(router, HOMES_GROUP_NEW_ROUTE, props.replace, 'AddHomesMenu.select');
+                else {
+                    const result = runGuardedNavigation(() => openAddHome(router, { replace: props.replace }));
+                    if (result !== true) fireAndForget(result, { tag: 'AddHomesMenu.select' });
+                }
             }}
             placement="bottom"
             popoverAnchorAlign="end"
@@ -114,6 +125,7 @@ export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ r
             trigger={({ toggle }) => (
                 <IconButton
                     testID="settings.homes.addMenu.trigger"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('addFlows.addHome')}
                     tooltip={t('addFlows.addHome')}
@@ -131,6 +143,7 @@ export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ r
  * `page` is the same list where no rail shows (rows push). Selection comes from the route.
  */
 export const HomesCollectionList = React.memo(function HomesCollectionList(props: Readonly<{ variant: 'rail' | 'page' }>) {
+    const homePolicy = readOrganizationPolicyFieldState('home');
     const { theme } = useUnistyles();
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
@@ -140,6 +153,7 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
     const onDetailRoute = pathname.startsWith(`${HOMES_COLLECTION_ROOT}/`) || (rail && pathname === HOMES_COLLECTION_ROOT);
 
     const rowProps = (selected: boolean) => ({
+        rowRole: 'catalogRow' as const,
         selected: rail ? selected : undefined,
         density: rail ? ('compact' as const) : undefined,
         showChevron: !rail,
@@ -152,7 +166,7 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
             title={t('addFlows.thisDeviceTitle')}
             subtitle={t('addFlows.thisDeviceSubtitle')}
             icon={(
-                <HappierCollectionListMark>
+                <HappierCollectionListMark rowRole="catalogRow">
                     <Icon name={Platform.OS === 'ios' || Platform.OS === 'android' ? 'device-mobile' : 'laptop'} size={20} color={theme.colors.text.secondary} />
                 </HappierCollectionListMark>
             )}
@@ -163,22 +177,22 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
 
     const homeRows = collection.homes.map((row) => {
         const state = describeHomeStatus(row);
+        const subtitle = describeHomeRow(row);
         return (
             <Item
                 key={row.id}
                 testID={`settings.homes.row.${row.id}`}
                 title={row.title}
-                subtitle={describeHomeRow(row)}
-                subtitleLines={1}
+                subtitle={subtitle}
                 icon={(
-                    <HappierCollectionListMark>
+                    <HappierCollectionListMark rowRole="catalogRow">
                         <HomeMark serverUrl={row.serverUrl} size="list" />
                     </HappierCollectionListMark>
                 )}
                 rightElement={state ? (
                     <CollectionStatusGlyph testID={`settings.homes.row.${row.id}.status`} status={state.status} label={state.label} />
                 ) : undefined}
-                accessibilityLabel={state ? `${row.title}, ${state.label}` : undefined}
+                accessibilityLabel={state ? [row.title, subtitle, state.label].filter(Boolean).join(', ') : undefined}
                 {...rowProps(selectedKey === `home:${row.id}` || selectedKey === `home:${row.profile.id}`)}
                 onPress={() => openHref(router, homeCollectionHref(row.id), rail && onDetailRoute, 'HomesCollectionList.home')}
             />
@@ -195,7 +209,7 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
                 row.current ? t('addFlows.homesInUse') : null,
             ].filter(Boolean).join(' · ')}
             icon={(
-                <HappierCollectionListMark>
+                <HappierCollectionListMark rowRole="catalogRow">
                     <HomeMark glyph="stack" size="list" />
                 </HappierCollectionListMark>
             )}
@@ -210,11 +224,18 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
                 <ItemGroup>{deviceRow}</ItemGroup>
                 <ItemGroup>
                     {homeRows}
-                    <ItemAddRow
-                        testID="settings.homes.add"
-                        title={t('addFlows.addHome')}
-                        onPress={() => openHref(router, HOMES_ADD_ROUTE, false, 'HomesCollectionList.add')}
-                    />
+                    {/* A Home fixed by the organization says so where the add row would be. */}
+                    {homePolicy.lock ? <OrganizationPolicyFieldNotice field="home" placement="rows" /> : (
+                        <ItemAddRow
+                            testID="settings.homes.add"
+                            disabled={homePolicy.disabled}
+                            title={t('addFlows.addHome')}
+                            onPress={() => {
+                                const result = runGuardedNavigation(() => openAddHome(router));
+                                if (result !== true) fireAndForget(result, { tag: 'HomesCollectionList.add' });
+                            }}
+                        />
+                    )}
                 </ItemGroup>
                 {groupRows.length > 0 ? <ItemGroup title={t('addFlows.groupsTitle')}>{groupRows}</ItemGroup> : null}
             </>
@@ -226,11 +247,12 @@ export const HomesCollectionList = React.memo(function HomesCollectionList(props
             testID="settings.homes.rail"
             title={t('settings.servers')}
             count={collection.homes.length}
-            headerAction={<AddHomesMenu replace={onDetailRoute} />}
+            headerAction={homePolicy.lock ? undefined : <AddHomesMenu replace={onDetailRoute} />}
         >
             {selectedKey === 'homeDraft' ? <HomeDraftRow /> : null}
             {deviceRow}
             {homeRows}
+            <OrganizationPolicyFieldNotice field="home" placement="rows" />
             {selectedKey === 'groupDraft' || groupRows.length > 0 ? (
                 <CollectionListGroupLabel title={t('addFlows.groupsTitle')} count={collection.groups.length} />
             ) : null}
@@ -246,6 +268,7 @@ const HomeDraftRow = React.memo(function HomeDraftRow() {
     const { theme } = useUnistyles();
     return (
         <CollectionDraftRow
+            rowRole="item"
             testID="settings.homes.rail.draft"
             titles={homeAddDraftTitle}
             placeholder={t('addFlows.newHomeDraft')}
@@ -263,6 +286,7 @@ const GroupDraftRow = React.memo(function GroupDraftRow() {
     const { theme } = useUnistyles();
     return (
         <CollectionDraftRow
+            rowRole="item"
             testID="settings.homes.rail.groupDraft"
             titles={homeGroupDraftTitle}
             placeholder={t('addFlows.newGroup')}

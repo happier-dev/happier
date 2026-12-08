@@ -9,6 +9,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createWorkflowAutomationLastRunSummaryFixture as lastRunSummary } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -21,7 +22,12 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { resetWorkflowLibraryReadsForTests } = await import('./workflowLibraryReads');
 const { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries } = await import('./useWorkflowLibrarySummaries');
-const { useSessionTriggerLastRuns } = await import('../triggers/useSessionTriggerLastRuns');
+const { WorkflowLastRun } = await import('../editor/WorkflowRecentRuns');
+const { t } = await import('@/text');
+/** Each answered Automation's last Run, as the summary owner reports it (null when it has none). */
+function lastRuns(read: Readonly<{ summaries: ReadonlyMap<string, Readonly<{ lastRun: unknown }>> | null | undefined }>) {
+    return Object.fromEntries([...(read.summaries ?? new Map())].map(([id, summary]) => [id, summary.lastRun]));
+}
 
 // These declarations script HTTP storage responses, never the Action executor.
 const executeMock = vi.fn();
@@ -63,6 +69,129 @@ describe('workflow library run summaries', () => {
     const item = { sourceArtifactId, lastRun: null, recent: [], needsYouCount: 1, needsYouRunId: 'private-run-a' };
     const reply = { ok: true, result: { summaries: [item], remainingSourceArtifactIds: [] } };
 
+    it.each([
+        ['invocation draft', null, 12, [0, 0]],
+        ['one source', { sourceArtifactId, automationId: null }, 12, [1, 0]],
+        ['one Automation', { sourceArtifactId: null, automationId: 'automation-1' }, 12, [0, 1]],
+        ['unconsumed predecessor', null, 11, [64, 48]],
+        ['legacy Run wake', undefined, 12, [64, 48]],
+        ['Team revocation', null, 12, [64, 48]],
+        ['reconnect', null, 12, [64, 48]],
+    ] as const)('reads the exact Library demand for %s', async (scenario, summary, afterCursor, [sourceReads, automationReads]) => {
+        const sources = [sourceArtifactId, ...Array.from({ length: 63 }, (_, i) =>
+            `00000000-0000-4000-8000-${String(i + 2).padStart(12, '0')}`)];
+        const automations = Array.from({ length: 48 }, (_, i) => `automation-${i}`);
+        executeMock.mockImplementation(async (_action, input) => ({ ok: true, result: {
+            ...(input.sourceArtifactIds ? {
+                summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })),
+                remainingSourceArtifactIds: [],
+            } : {}),
+            ...(input.automationIds ? {
+                automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun: null })),
+                remainingAutomationIds: [],
+            } : {}),
+        } }));
+        const hook = await renderHook(() => [useWorkflowLibrarySummaries(sources), useWorkflowAutomationSummaries(automations)] as const);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().map(read => read.summaries?.size)).toEqual([64, 48]));
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(1);
+        executeMock.mockClear();
+
+        const { applyPlannedChangeActions } = await import('@/sync/runtime/orchestration/changesApplier');
+        const { planSyncActionsFromChanges } = await import('@/sync/runtime/orchestration/changesPlanner');
+        const changes = [{
+            cursor: 13, changedAt: 1, kind: 'account' as const, entityId: 'workflow-run:changed',
+            hint: summary === undefined ? undefined : { workflowRun: { summary, attentionChanged: true, previousCursor: 12 } },
+        }];
+        await act(async () => {
+            if (scenario === 'reconnect') {
+                publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+            } else if (scenario === 'Team revocation') {
+                publishHomeAccountChange(serverId, ['teams'], { changeKinds: ['account'] });
+            } else {
+                await applyPlannedChangeActions({
+                    planned: planSyncActionsFromChanges(changes, { afterCursor }), credentials: { token: 'fixture' },
+                    refreshWorkflowRuns: async () => {}, isSessionMessagesLoaded: () => false, invalidate: {},
+                    publishAccountChanges: (page, options) => publishHomeAccountChange(serverId, page.map(change => change.entityId), {
+                        ...options, changeKinds: ['account'],
+                    }),
+                    invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
+                    applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
+                });
+            }
+        });
+        await flushHookEffects({ cycles: 10 });
+        expect(executeMock.mock.calls.map(([, input]) => ({
+            ...(input.sourceArtifactIds ? { sourceArtifactIds: input.sourceArtifactIds } : {}),
+            ...(input.automationIds ? { automationIds: input.automationIds } : {}),
+        }))).toEqual(sourceReads > 0 && automationReads > 0 ? [{
+            sourceArtifactIds: sources.slice(0, sourceReads),
+            automationIds: automationReads === 1 ? ['automation-1'] : automations,
+        }] : [
+            ...(sourceReads ? [{ sourceArtifactIds: sources.slice(0, sourceReads) }] : []),
+            ...(automationReads ? [{ automationIds: automationReads === 1 ? ['automation-1'] : automations }] : []),
+        ]);
+    });
+
+    it('keeps a typed storage refusal distinct from unreadable content in the editor last Run', async () => {
+        const route = '/v3/automations/runs/workflow-storage';
+        home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable', failureCause: {
+            phase: 'workflow.storage.summaries', errorClass: 'AxiosError',
+            errorCode: 'database_transaction_timeout', httpStatus: 503,
+        } } });
+        const screen = await renderScreen(<WorkflowLastRun definitionId={sourceArtifactId} testID="last-run" />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain(t('common.loading')));
+        expect(screen.getTextContent()).toContain(t('workflows.readState.storageBody'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
+
+        home.answer(serverId, route, { body: reply.result });
+        await act(async () => publishHomeAccountChange(serverId, ['workflow-run:recovered']));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.page.inspector.noRunsYet')));
+    });
+
+    it('reads the editor Home summaries without borrowing the focused Home', async () => {
+        const serverB = await home.addHome({ name: 'B summaries', serverUrl: 'https://workflow-summaries-b.test',
+            accountId: 'account-b', active: false, currentAccount: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        home.answer(serverB, '/v3/automations/runs/workflow-storage', { body: reply.result });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverB);
+        try {
+            const hook = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId], { accountLifetime: account.accountLifetime }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)).toEqual(item));
+            expect(executeMock).not.toHaveBeenCalled();
+            expect(home.requests.filter(request => request.serverId === serverB && request.path.includes('workflow-storage'))).toHaveLength(1);
+        } finally { account.dispose(); }
+    });
+
+    it('Retry supersedes a held summary batch and the last borrower cancels its read', async () => {
+        const held = createDeferred<void>();
+        const signals: (AbortSignal | null | undefined)[] = [];
+        const old = { automationId: 'habit-a', lastRun: null };
+        const latest = lastRunSummary({ id: 'new-run', state: 'succeeded' });
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: (_input, request) => {
+            signals.push(request.signal);
+            return signals.length === 1
+                ? { respondAfter: held.promise, body: { automationSummaries: [old], remainingAutomationIds: [] } }
+                : { body: { automationSummaries: [{ ...old, lastRun: latest }], remainingAutomationIds: [] } };
+        } });
+        const hook = await renderHook(() => useWorkflowAutomationSummaries(['habit-a']));
+        await waitForHomeGovernance(() => expect(signals).toHaveLength(1));
+        await act(async () => hook.getCurrent().retry());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get('habit-a')?.lastRun?.id).toBe('new-run'));
+        expect(signals).toHaveLength(2);
+        expect(signals[0]?.aborted).toBe(true);
+        await act(async () => held.resolve());
+        expect(hook.getCurrent().summaries?.get('habit-a')?.lastRun?.id).toBe('new-run');
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: (_input, request) => {
+            signals.push(request.signal);
+            return { respondAfter: createDeferred<void>().promise, body: { automationSummaries: [old], remainingAutomationIds: [] } };
+        } });
+        await act(async () => hook.getCurrent().retry());
+        await waitForHomeGovernance(() => expect(signals).toHaveLength(3));
+        await hook.unmount();
+        expect(signals[2]?.aborted).toBe(true);
+    });
+
     it('preserves opaque Automation ids containing the former demand delimiter', async () => {
         const automationId = 'habit\u0000x';
         executeMock.mockImplementation(async (_actionId, input) => ({ ok: true, result: {
@@ -87,19 +216,19 @@ describe('workflow library run summaries', () => {
 
     it('batches trigger-only latest statuses without acquiring full Runs or private content', async () => {
         const automationIds = ['habit-b', 'habit-a', 'habit-empty'];
-        const succeeded = { id: 'run-a', state: 'succeeded', workflowCustodyState: null, attentionRequired: false, createdAt: '2026-10-21T03:00:00.000Z' };
-        const blocked = { id: 'run-b', state: 'running', workflowCustodyState: null, attentionRequired: true, createdAt: '2026-10-21T02:00:00.000Z' };
+        const succeeded = lastRunSummary({ id: 'run-a', state: 'succeeded', createdAt: '2026-10-21T03:00:00.000Z' });
+        const blocked = lastRunSummary({ id: 'run-b', state: 'running', attentionRequired: true, invocationAttentionRequired: true, createdAt: '2026-10-21T02:00:00.000Z' });
         executeMock.mockResolvedValue({ ok: true, result: { automationSummaries: [
             { automationId: 'habit-a', lastRun: succeeded }, { automationId: 'habit-b', lastRun: blocked },
             { automationId: 'habit-empty', lastRun: null },
         ], remainingAutomationIds: [] } });
-        const hook = await renderHook(() => useSessionTriggerLastRuns(automationIds));
+        const hook = await renderHook(() => useWorkflowAutomationSummaries(automationIds));
         await waitForHomeGovernance(() => expect(home.requestsFor('/v3/automations/runs/workflow-storage').length).toBeGreaterThan(0));
         expect(home.requestsFor('/v3/automations/runs/workflow-storage').map(({ input }) => input)).toMatchObject([
             { operation: 'summaries', request: { automationIds } },
         ]);
         expect(executeMock.mock.calls.map(([, input]) => input)).toEqual([{ automationIds }]);
-        await waitForHomeGovernance(() => expect(hook.getCurrent().lastRunsByAutomationId).toEqual({ 'habit-a': succeeded, 'habit-b': blocked }));
+        await waitForHomeGovernance(() => expect(lastRuns(hook.getCurrent())).toEqual({ 'habit-a': succeeded, 'habit-b': blocked, 'habit-empty': null }));
         expect(hook.getCurrent().failed).toBe(false);
         expect(home.requestsFor('/v3/automations/runs/workflow-storage').map(({ input }) => input)).toMatchObject([
             { operation: 'summaries', request: { automationIds } },
@@ -108,59 +237,66 @@ describe('workflow library run summaries', () => {
         expect(storage.getState().workflowRunListWindows).toEqual({});
     });
 
-    it('keeps source and Automation identities separate and equal trigger refreshes stable', async () => {
-        const lastRun = { id: 'run-trigger', state: 'failed', workflowCustodyState: null, attentionRequired: true, createdAt: '2026-10-21T03:00:00.000Z' };
-        executeMock.mockImplementation(async (_actionId, input) => ({ ok: true, result: 'automationIds' in input
-            ? { automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun })), remainingAutomationIds: [] }
-            : { summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })), remainingSourceArtifactIds: [] } }));
+    it('keeps source and Automation identities separate across combined fetches and equal trigger refreshes', async () => {
+        const lastRun = lastRunSummary({ id: 'run-trigger', state: 'failed', attentionRequired: true, failureUnseen: true, createdAt: '2026-10-21T03:00:00.000Z' });
+        executeMock.mockImplementation(async (_actionId, input) => ({ ok: true, result: {
+            ...('sourceArtifactIds' in input ? {
+                summaries: input.sourceArtifactIds.map((id: string) => ({ ...item, sourceArtifactId: id })),
+                remainingSourceArtifactIds: [],
+            } : {}),
+            ...('automationIds' in input ? {
+                automationSummaries: input.automationIds.map((automationId: string) => ({ automationId, lastRun })),
+                remainingAutomationIds: [],
+            } : {}),
+        } }));
         const hook = await renderHook(() => ({
             source: useWorkflowLibrarySummaries([sourceArtifactId]),
-            first: useSessionTriggerLastRuns([sourceArtifactId, 'habit-b']),
-            second: useSessionTriggerLastRuns(['habit-b']),
+            first: useWorkflowAutomationSummaries([sourceArtifactId, 'habit-b']),
+            second: useWorkflowAutomationSummaries(['habit-b']),
         }));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().first.lastRunsByAutomationId['habit-b']).toEqual(lastRun));
-        expect(hook.getCurrent().source?.get(sourceArtifactId)).toEqual(item);
-        expect(executeMock.mock.calls.map(([, input]) => input)).toHaveLength(2);
-        expect(hook.getCurrent().first.lastRunsByAutomationId['habit-b']).toBe(hook.getCurrent().second.lastRunsByAutomationId['habit-b']);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().first.summaries?.get('habit-b')?.lastRun).toEqual(lastRun));
+        expect(hook.getCurrent().source.summaries?.get(sourceArtifactId)).toEqual(item);
+        expect(executeMock.mock.calls.map(([, input]) => input)).toHaveLength(1);
+        expect(hook.getCurrent().first.summaries?.get('habit-b')?.lastRun).toBe(hook.getCurrent().second.summaries?.get('habit-b')?.lastRun);
         const before = hook.getCurrent();
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:equal-refresh']); });
-        await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(4));
+        await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(2));
         expect(hook.getCurrent().source).toBe(before.source);
-        expect(hook.getCurrent().first.lastRunsByAutomationId).toBe(before.first.lastRunsByAutomationId);
+        expect(hook.getCurrent().first.summaries).toBe(before.first.summaries);
     });
 
     it('shares Automation continuations with overlapping mounts and preserves a known empty answer', async () => {
         const continuation = createDeferred<unknown>();
         executeMock.mockResolvedValueOnce({ ok: true, result: { automationSummaries: [{ automationId: 'habit-a', lastRun: null }], remainingAutomationIds: ['habit-b'] } });
         executeMock.mockReturnValueOnce(continuation.promise);
-        const first = await renderHook(() => useSessionTriggerLastRuns(['habit-a', 'habit-b']));
-        const overlapping = await renderHook(() => useSessionTriggerLastRuns(['habit-b']));
+        const first = await renderHook(() => useWorkflowAutomationSummaries(['habit-a', 'habit-b']));
+        const overlapping = await renderHook(() => useWorkflowAutomationSummaries(['habit-b']));
         await waitForHomeGovernance(() => expect(executeMock.mock.calls.map(([, input]) => input)).toEqual([
             { automationIds: ['habit-a', 'habit-b'] }, { automationIds: ['habit-b'] },
         ]));
-        const lastRun = { id: 'run-b', state: 'running', workflowCustodyState: null, attentionRequired: false, createdAt: '2026-10-21T03:00:00.000Z' };
+        const lastRun = lastRunSummary({ id: 'run-b', state: 'running', createdAt: '2026-10-21T03:00:00.000Z' });
         await act(async () => { continuation.resolve({ ok: true, result: { automationSummaries: [{ automationId: 'habit-b', lastRun }], remainingAutomationIds: [] } }); await continuation.promise; });
-        await waitForHomeGovernance(() => expect(first.getCurrent().lastRunsByAutomationId['habit-b']).toEqual(lastRun));
-        expect(first.getCurrent().lastRunsByAutomationId['habit-b']).toBe(overlapping.getCurrent().lastRunsByAutomationId['habit-b']);
-        await renderHook(() => useSessionTriggerLastRuns(['habit-a']));
+        await waitForHomeGovernance(() => expect(first.getCurrent().summaries?.get('habit-b')?.lastRun).toEqual(lastRun));
+        expect(first.getCurrent().summaries?.get('habit-b')?.lastRun).toBe(overlapping.getCurrent().summaries?.get('habit-b')?.lastRun);
+        await renderHook(() => useWorkflowAutomationSummaries(['habit-a']));
         expect(executeMock.mock.calls).toHaveLength(2);
     });
 
     it('retains trigger statuses on failure, retries at the summary owner and drops retired replies', async () => {
-        const lastRun = { id: 'run-a', state: 'succeeded', workflowCustodyState: null, attentionRequired: false, createdAt: '2026-10-21T03:00:00.000Z' };
+        const lastRun = lastRunSummary({ id: 'run-a', state: 'succeeded', createdAt: '2026-10-21T03:00:00.000Z' });
         const result = { automationSummaries: [{ automationId: 'habit-a', lastRun }], remainingAutomationIds: [] };
         executeMock.mockResolvedValueOnce({ ok: true, result });
-        const hook = await renderHook(() => useSessionTriggerLastRuns(['habit-a']));
-        await waitForHomeGovernance(() => expect(hook.getCurrent().lastRunsByAutomationId['habit-a']).toEqual(lastRun));
-        const before = hook.getCurrent().lastRunsByAutomationId;
+        const hook = await renderHook(() => useWorkflowAutomationSummaries(['habit-a']));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get('habit-a')?.lastRun).toEqual(lastRun));
+        const before = hook.getCurrent().summaries;
         executeMock.mockRejectedValueOnce(new Error('offline'));
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:failed-refresh']); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().failed).toBe(true));
-        expect(hook.getCurrent().lastRunsByAutomationId).toBe(before);
+        expect(hook.getCurrent().summaries).toBe(before);
         executeMock.mockResolvedValueOnce({ ok: true, result });
         await act(async () => { hook.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().failed).toBe(false));
-        expect(hook.getCurrent().lastRunsByAutomationId).toBe(before);
+        expect(hook.getCurrent().summaries).toBe(before);
         const retired = createDeferred<unknown>();
         executeMock.mockReturnValueOnce(retired.promise);
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:late']); });
@@ -171,26 +307,26 @@ describe('workflow library run summaries', () => {
             storage.setState({ profileScope: { serverId, accountId: 'account-b' }, settingsScope: { serverId, accountId: 'account-b' } });
         });
         await act(async () => { retired.resolve({ ok: true, result }); await retired.promise; });
-        expect(hook.getCurrent().lastRunsByAutomationId).toEqual({});
+        expect(hook.getCurrent().summaries?.get('habit-a')?.lastRun ?? null).toBeNull();
     });
 
     it('reports initial refusal and a failed continuation without answering missing Automations as empty', async () => {
         executeMock.mockRejectedValueOnce(new Error('denied'));
-        const hook = await renderHook(() => useSessionTriggerLastRuns(['habit-a', 'habit-b']));
+        const hook = await renderHook(() => useWorkflowAutomationSummaries(['habit-a', 'habit-b']));
         await waitForHomeGovernance(() => expect(hook.getCurrent().failed).toBe(true));
-        expect(hook.getCurrent().lastRunsByAutomationId).toEqual({});
+        expect(hook.getCurrent().summaries ?? null).toBeNull();
         executeMock.mockResolvedValueOnce({ ok: true, result: { automationSummaries: [{ automationId: 'habit-a', lastRun: null }], remainingAutomationIds: ['habit-b'] } });
         executeMock.mockRejectedValueOnce(new Error('continuation offline'));
         await act(async () => { hook.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(3));
         await waitForHomeGovernance(() => expect(hook.getCurrent().failed).toBe(true));
-        const lastRun = { id: 'run-b', state: 'running', workflowCustodyState: null, attentionRequired: false, createdAt: '2026-10-21T03:00:00.000Z' };
+        const lastRun = lastRunSummary({ id: 'run-b', state: 'running', createdAt: '2026-10-21T03:00:00.000Z' });
         executeMock.mockResolvedValueOnce({ ok: true, result: { automationSummaries: [
             { automationId: 'habit-a', lastRun: null }, { automationId: 'habit-b', lastRun },
         ], remainingAutomationIds: [] } });
         await act(async () => { hook.getCurrent().retry(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().failed).toBe(false));
-        expect(hook.getCurrent().lastRunsByAutomationId).toEqual({ 'habit-b': lastRun });
+        expect(lastRuns(hook.getCurrent())).toEqual({ 'habit-a': null, 'habit-b': lastRun });
     });
 
     it('reports a non-progressing empty page as unavailable and distinguishes an answered null', async () => {
@@ -207,18 +343,54 @@ describe('workflow library run summaries', () => {
         expect(executeMock.mock.calls).toHaveLength(2);
     });
 
+    it.each(['missing', 'failed'] as const)('settles a %s source independently of successful and pending neighbors and recovers on Retry', async failure => {
+        const missingId = '00000000-0000-4000-8000-000000000002';
+        const pendingId = '00000000-0000-4000-8000-000000000003';
+        executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [item], remainingSourceArtifactIds: [missingId] } });
+        if (failure === 'missing') executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } });
+        else executeMock.mockRejectedValueOnce(new Error('offline'));
+        const failed = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId, missingId]));
+        await waitForHomeGovernance(() => expect(failed.getCurrent()).toMatchObject({ failedIds: new Set([missingId]), failed: true }));
+        const answered = failed.getCurrent().summaries?.get(sourceArtifactId);
+        expect(answered).toEqual(item);
+        expect(failed.getCurrent().summaries?.has(missingId)).toBe(false);
+        const successful = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
+        const successfulRead = successful.getCurrent();
+        const held = createDeferred<unknown>();
+        executeMock.mockReturnValueOnce(held.promise);
+        const pending = await renderHook(() => useWorkflowLibrarySummaries([pendingId]));
+        const combined = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId, missingId, pendingId]));
+        await waitForHomeGovernance(() => expect(executeMock.mock.calls).toHaveLength(3));
+        expect(combined.getCurrent().failedIds).toEqual(new Set([missingId]));
+        const failedIds = combined.getCurrent().failedIds;
+        await flushHookEffects({ cycles: 2 });
+        expect(combined.getCurrent().failedIds).toBe(failedIds);
+        expect(pending.getCurrent()).toMatchObject({ summaries: null, failed: false, failedIds: new Set() });
+        expect(successful.getCurrent()).toBe(successfulRead);
+        expect(successfulRead.failed).toBe(false);
+        executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [item, { ...item, sourceArtifactId: missingId }], remainingSourceArtifactIds: [] } });
+        await act(async () => failed.getCurrent().retry());
+        await waitForHomeGovernance(() => expect(failed.getCurrent().summaries?.has(missingId)).toBe(true));
+        expect(failed.getCurrent().failedIds.size).toBe(0);
+        expect(combined.getCurrent().failedIds.size).toBe(0);
+        expect(combined.getCurrent().summaries?.get(sourceArtifactId)).toBe(answered);
+        expect(pending.getCurrent()).toMatchObject({ summaries: null, failed: false, failedIds: new Set() });
+        expect(successful.getCurrent()).toBe(successfulRead);
+        expect(executeMock.mock.calls).toHaveLength(4);
+    });
+
     it('renews mounted demand and wakes after the same Account becomes available again', async () => {
         executeMock.mockResolvedValue(reply);
         const hook = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
         await act(async () => { publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), false); });
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent().summaries).toBeNull();
         executeMock.mockResolvedValue({ ok: true, result: { summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } });
         await act(async () => { publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(0));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(0));
         executeMock.mockResolvedValue(reply);
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:restored']); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
     });
 
     it('batches overlapping chrome/library demands and one Account wake through one shared read', async () => {
@@ -238,8 +410,8 @@ describe('workflow library run summaries', () => {
         const requests = () => executeMock.mock.calls.filter(([id]) => id === 'workflow.run.summaries');
         await waitForHomeGovernance(() => expect(requests()).toHaveLength(1));
         expect(new Set(requests()[0]![1].sourceArtifactIds)).toEqual(new Set([sourceArtifactId, second, third]));
-        await waitForHomeGovernance(() => expect(summaries.chrome?.get(second)?.needsYouCount).toBe(1));
-        expect(summaries.chrome?.get(second)).toBe(summaries.library?.get(second));
+        await waitForHomeGovernance(() => expect(summaries.chrome?.summaries?.get(second)?.needsYouCount).toBe(1));
+        expect(summaries.chrome?.summaries?.get(second)).toBe(summaries.library?.summaries?.get(second));
         const chrome = summaries.chrome;
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:updated']); });
         await waitForHomeGovernance(() => expect(requests()).toHaveLength(2));
@@ -256,9 +428,9 @@ describe('workflow library run summaries', () => {
         await waitForHomeGovernance(() => expect(executeMock.mock.calls.filter(([id]) => id === 'workflow.run.summaries').map(([, input]) => input.sourceArtifactIds))
             .toEqual([[sourceArtifactId], [second]]));
         await act(async () => { pending.resolve(reply); await pending.promise; });
-        await waitForHomeGovernance(() => expect(next.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
-        expect(next.getCurrent()?.get(sourceArtifactId)).toBe(first.getCurrent()?.get(sourceArtifactId));
-        await waitForHomeGovernance(() => expect(next.getCurrent()?.get(second)?.sourceArtifactId).toBe(second));
+        await waitForHomeGovernance(() => expect(next.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        expect(next.getCurrent().summaries?.get(sourceArtifactId)).toBe(first.getCurrent().summaries?.get(sourceArtifactId));
+        await waitForHomeGovernance(() => expect(next.getCurrent().summaries?.get(second)?.sourceArtifactId).toBe(second));
     });
 
     it('keeps continuation ids in flight for overlapping consumers until the byte-budget read answers', async () => {
@@ -271,22 +443,24 @@ describe('workflow library run summaries', () => {
         await waitForHomeGovernance(() => expect(executeMock.mock.calls.filter(([id]) => id === 'workflow.run.summaries').map(([, input]) => input.sourceArtifactIds))
             .toEqual([[sourceArtifactId, second], [second]]));
         await act(async () => { continuation.resolve({ ok: true, result: { summaries: [{ ...item, sourceArtifactId: second }], remainingSourceArtifactIds: [] } }); await continuation.promise; });
-        await waitForHomeGovernance(() => expect(first.getCurrent()?.get(second)?.needsYouCount).toBe(1));
-        expect(first.getCurrent()?.get(second)).toBe(overlapping.getCurrent()?.get(second));
-        await waitForHomeGovernance(() => expect(first.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        await waitForHomeGovernance(() => expect(first.getCurrent().summaries?.get(second)?.needsYouCount).toBe(1));
+        expect(first.getCurrent().summaries?.get(second)).toBe(overlapping.getCurrent().summaries?.get(second));
+        await waitForHomeGovernance(() => expect(first.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
     });
 
     it('keeps the last answer after a failed refresh and retries on the next shared wake', async () => {
         executeMock.mockResolvedValueOnce(reply);
         const hook = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
         const before = hook.getCurrent();
         executeMock.mockRejectedValueOnce(new Error('offline'));
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:failed-refresh']); });
-        expect(hook.getCurrent()).toBe(before);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().failedIds).toEqual(new Set([sourceArtifactId])));
+        expect(hook.getCurrent().summaries).toBe(before.summaries);
         executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } });
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:recovered']); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(0));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(0));
+        expect(hook.getCurrent().failedIds.size).toBe(0);
     });
 
     it('does not turn an unanswered continuation into known empty facts', async () => {
@@ -295,26 +469,46 @@ describe('workflow library run summaries', () => {
         const hook = await renderHook((props: { ids: readonly string[] }) => useWorkflowLibrarySummaries(props.ids), {
             initialProps: { ids: [sourceArtifactId] },
         });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
-        const retained = hook.getCurrent()?.get(sourceArtifactId);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        const retained = hook.getCurrent().summaries?.get(sourceArtifactId);
         executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [], remainingSourceArtifactIds: [second] } });
         await hook.rerender({ ids: [sourceArtifactId, second] });
-        expect(hook.getCurrent()?.get(sourceArtifactId)).toBe(retained);
-        expect(hook.getCurrent()?.has(second)).toBe(false);
+        expect(hook.getCurrent().summaries?.get(sourceArtifactId)).toBe(retained);
+        expect(hook.getCurrent().summaries?.has(second)).toBe(false);
         executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [item, { ...item, sourceArtifactId: second }], remainingSourceArtifactIds: [] } });
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:retry']); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(second)?.needsYouCount).toBe(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(second)?.needsYouCount).toBe(1));
+    });
+
+    it('does not project summary publications for the unused controller of a loaned library', async () => {
+        executeMock.mockResolvedValueOnce(reply);
+        const live = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
+        await waitForHomeGovernance(() => expect(live.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        const options = { demanded: false, observed: false };
+        let projections = 0;
+        const unused = await renderHook(() => {
+            projections++;
+            return useWorkflowLibrarySummaries([sourceArtifactId], options);
+        });
+        projections = 0;
+        executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }],
+            remainingSourceArtifactIds: [] } });
+        await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:loaned-refresh']); });
+        await waitForHomeGovernance(() => expect(live.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(0));
+        expect(projections).toBe(0);
+        expect(unused.getCurrent().summaries?.has(sourceArtifactId)).toBe(false);
+        expect(executeMock.mock.calls.filter(([id]) => id === 'workflow.run.summaries')).toHaveLength(2);
     });
 
     it('refreshes an idle summary owner when visible demand returns', async () => {
         executeMock.mockResolvedValueOnce(reply);
         const first = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
-        await waitForHomeGovernance(() => expect(first.getCurrent()?.get(sourceArtifactId)?.needsYouRunId).toBe('private-run-a'));
+        await waitForHomeGovernance(() => expect(first.getCurrent().summaries?.get(sourceArtifactId)?.needsYouRunId).toBe('private-run-a'));
         await first.unmount();
         executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [{ ...item,
             needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } });
         const returned = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
-        await waitForHomeGovernance(() => expect(returned.getCurrent()?.get(sourceArtifactId)?.needsYouRunId).toBeNull());
+        await waitForHomeGovernance(() => expect(returned.getCurrent().summaries?.get(sourceArtifactId)?.needsYouRunId).toBeNull());
     });
 
     it.each(['source', 'automation'] as const)('refreshes re-entering %s demand while another id stays visible', async kind => {
@@ -325,17 +519,17 @@ describe('workflow library run summaries', () => {
         const response = (ids: readonly string[]) => ({ ok: true, result: kind === 'source'
             ? { summaries: ids.map(id => ({ ...item, sourceArtifactId: id,
                 needsYouCount: completed ? 0 : 1, needsYouRunId: completed ? null : 'private-run-a' })), remainingSourceArtifactIds: [] }
-            : { automationSummaries: ids.map(automationId => ({ automationId, lastRun: {
+            : { automationSummaries: ids.map(automationId => ({ automationId, lastRun: lastRunSummary({
                 id: `run-${automationId}`, state: completed ? 'succeeded' : 'running', workflowCustodyState: null,
-                attentionRequired: !completed, createdAt: '2026-10-21T03:00:00.000Z',
-            } })), remainingAutomationIds: [] },
+                attentionRequired: !completed, invocationAttentionRequired: !completed, createdAt: '2026-10-21T03:00:00.000Z',
+            }) })), remainingAutomationIds: [] },
         });
         executeMock.mockImplementation(async (_actionId, input) => {
             const ids: readonly string[] = kind === 'source' ? input.sourceArtifactIds : input.automationIds;
             return holdReturningRead && ids.includes(second) ? refreshed.promise : response(ids);
         });
         function useSummary(id: string) {
-            return kind === 'source' ? useWorkflowLibrarySummaries([id])?.get(id)
+            return kind === 'source' ? useWorkflowLibrarySummaries([id]).summaries?.get(id)
                 : useWorkflowAutomationSummaries([id]).summaries?.get(id);
         }
         const attention = (row: ReturnType<typeof useSummary>) => row && ('needsYouCount' in row
@@ -364,26 +558,26 @@ describe('workflow library run summaries', () => {
     it('retires summaries on Account changes and subscribes to the new Account wake', async () => {
         executeMock.mockResolvedValueOnce(reply);
         const hook = await renderHook(() => useWorkflowLibrarySummaries([sourceArtifactId]));
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouRunId).toBe('private-run-a'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouRunId).toBe('private-run-a'));
         const next = createDeferred<unknown>();
         executeMock.mockReturnValueOnce(next.promise);
         await act(async () => {
             await home.switchAccount(serverId, 'account-b');
             storage.setState({ profileScope: { serverId, accountId: 'account-b' }, settingsScope: { serverId, accountId: 'account-b' } });
         });
-        expect(hook.getCurrent()).toBeNull();
+        expect(hook.getCurrent().summaries).toBeNull();
         await act(async () => { next.resolve({ ok: true, result: { summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [] } }); await next.promise; });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouRunId).toBeNull());
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouRunId).toBeNull());
         executeMock.mockResolvedValueOnce({ ok: true, result: { summaries: [{ ...item, needsYouRunId: 'run-b' }], remainingSourceArtifactIds: [] } });
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:run-b']); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouRunId).toBe('run-b'));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouRunId).toBe('run-b'));
     });
 
     it('retains summaries across unchanged wakes and does not rerender for unrelated store updates', async () => {
         executeMock.mockImplementation(async () => structuredClone(reply));
         let renders = 0;
         const hook = await renderHook(() => { renders += 1; return useWorkflowLibrarySummaries([sourceArtifactId]); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent()?.get(sourceArtifactId)?.needsYouCount).toBe(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(1));
         const before = hook.getCurrent();
         await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:private-run-a']); });
         // Equal refreshes retain the selected map; unrelated store writes must not wake it.
@@ -391,5 +585,72 @@ describe('workflow library run summaries', () => {
         expect(hook.getCurrent()).toBe(before);
         await act(async () => { storage.setState({ workflowRunsById: { ...storage.getState().workflowRunsById } }); });
         expect(renders).toBe(afterWake);
+
+        executeMock.mockImplementation(async () => structuredClone({ ok: true, result: {
+            summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [],
+        } }));
+        await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:private-run-a']); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().summaries?.get(sourceArtifactId)?.needsYouCount).toBe(0));
+        const changed = hook.getCurrent().summaries?.get(sourceArtifactId);
+        expect(changed).not.toBe(before.summaries?.get(sourceArtifactId));
+        expect(changed?.recent).toBe(before.summaries?.get(sourceArtifactId)?.recent);
+        expect(renders - afterWake).toBe(1);
+    });
+
+    it('falls back to two single-mode POSTs when an older Home rejects combined summaries with HTTP 400 and stays cached per lifetime', async () => {
+        const automationRun = lastRunSummary({ id: 'run-legacy-fallback', state: 'succeeded', createdAt: '2026-10-21T03:00:00.000Z' });
+        const requests: Array<Readonly<Record<string, unknown>>> = [];
+        home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+            if (!input || typeof input !== 'object' || !('request' in input)) return { status: 400, body: { error: 'invalid-params' } };
+            const request = input.request as Readonly<Record<string, unknown>>;
+            requests.push(request);
+            if ('sourceArtifactIds' in request && 'automationIds' in request) {
+                return { status: 400, body: { error: 'invalid-params' } };
+            }
+            if ('sourceArtifactIds' in request) {
+                return { body: { summaries: [item], remainingSourceArtifactIds: [] } };
+            }
+            return { body: { automationSummaries: [{ automationId: 'habit-a', lastRun: automationRun }], remainingAutomationIds: [] } };
+        } });
+        const hook = await renderHook(() => ({
+            source: useWorkflowLibrarySummaries([sourceArtifactId]),
+            automation: useWorkflowAutomationSummaries(['habit-a']),
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().source.summaries?.get(sourceArtifactId)).toEqual(item));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().automation.summaries?.get('habit-a')?.lastRun).toEqual(automationRun));
+        expect(hook.getCurrent().source.failed).toBe(false);
+        expect(hook.getCurrent().automation.failed).toBe(false);
+        expect(requests).toHaveLength(3);
+        expect(requests[0]).toMatchObject({ sourceArtifactIds: [sourceArtifactId], automationIds: ['habit-a'] });
+
+        requests.length = 0;
+        await act(async () => { publishHomeAccountChange(serverId, ['workflow-run:legacy-refresh']); });
+        await waitForHomeGovernance(() => expect(requests).toHaveLength(2));
+        expect(requests.some(req => 'sourceArtifactIds' in req && 'automationIds' in req)).toBe(false);
+    });
+
+    it('continues partial combined summary pages cleanly across remaining sources and Automations', async () => {
+        const secondSource = '00000000-0000-4000-8000-000000000002';
+        const autoRun = lastRunSummary({ id: 'run-combined-cont', state: 'running', createdAt: '2026-10-21T03:00:00.000Z' });
+        executeMock
+            .mockResolvedValueOnce({ ok: true, result: {
+                summaries: [item],
+                remainingSourceArtifactIds: [secondSource],
+                automationSummaries: [],
+                remainingAutomationIds: ['habit-a'],
+            } })
+            .mockResolvedValueOnce({ ok: true, result: {
+                summaries: [{ ...item, sourceArtifactId: secondSource }],
+                remainingSourceArtifactIds: [],
+                automationSummaries: [{ automationId: 'habit-a', lastRun: autoRun }],
+                remainingAutomationIds: [],
+            } });
+        const hook = await renderHook(() => ({
+            source: useWorkflowLibrarySummaries([sourceArtifactId, secondSource]),
+            automation: useWorkflowAutomationSummaries(['habit-a']),
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().automation.summaries?.get('habit-a')?.lastRun).toEqual(autoRun));
+        expect(hook.getCurrent().source.summaries?.size).toBe(2);
+        expect(executeMock).toHaveBeenCalledTimes(2);
     });
 });

@@ -30,6 +30,65 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('runAppBootSequence', () => {
+    it('publishes the resolved Account outcome even while unrelated startup storage is pending', async () => {
+        const drafts = createDeferred<void>();
+        const translations = createDeferred<void>();
+        const events: string[] = [];
+        const run = runAppBootSequence({
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: async () => null,
+            prepareWarmCache: async () => {},
+            prepareSessionDrafts: () => drafts.promise,
+            prepareTranslations: () => { events.push('translations'); return translations.promise; },
+            restoreSync: null,
+            onAuthResolved: (signedIn: boolean) => { events.push(signedIn ? 'restored' : 'signed-out'); },
+            onReady: () => { events.push('paint'); },
+        });
+        try {
+            await flushMicrotasks();
+            expect(events).toEqual(['signed-out']);
+            drafts.resolve();
+            await flushMicrotasks();
+            expect(events).toEqual(['signed-out', 'translations']);
+        } finally {
+            drafts.resolve();
+            translations.resolve();
+            await run;
+        }
+        expect(events).toEqual(['signed-out', 'translations', 'paint']);
+    });
+
+    it('boots a desktop presenter without entering a held Home credential transaction', async () => {
+        const credentials = createDeferred<AuthCredentials | null>();
+        const drafts = createDeferred<void>();
+        const events: string[] = [];
+        const ready: AppBootReadyState[] = [];
+        const run = runAppBootSequence({
+            context: 'presenter',
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: () => { events.push('credentials'); return credentials.promise; },
+            prepareWarmCache: async () => { events.push('account-cache'); },
+            prepareSessionDrafts: () => drafts.promise,
+            prepareTranslations: async () => { events.push('translations'); },
+            restoreSync: async () => { events.push('account-sync'); },
+            onReady: state => { ready.push(state); },
+        });
+        try {
+            await flushMicrotasks();
+            expect(ready).toEqual([]);
+            drafts.resolve();
+            await flushMicrotasks();
+            expect(ready).toEqual([{ credentials: null }]);
+            expect(events).toEqual(['translations']);
+        } finally {
+            drafts.resolve();
+            credentials.resolve(CREDENTIALS);
+            await run;
+        }
+    });
+
     it('surfaces a rejected crypto runtime while authoritative drafts are still loading', async () => {
         const drafts = createDeferred<void>();
         const failure = new Error('Crypto runtime initialization failed');
@@ -167,6 +226,7 @@ describe('runAppBootSequence', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'info').mockImplementation(() => {});
     });
 
     afterEach(() => {
@@ -317,7 +377,10 @@ describe('runAppBootSequence', () => {
         transport.reject(new Error('carrier unreachable'));
         await flushMicrotasks();
         expect(ready).toEqual([{ credentials: CREDENTIALS }]);
-        expect(console.error).toHaveBeenCalledWith(
+        // A handled failure that startup continues past is a developer diagnostic, not a person's error: Expo turns
+        // console.error into a raw on-screen toast, which drew under the phone tab bar (LABPARITY-ACCEPT-D-1118).
+        expect(console.error).not.toHaveBeenCalled();
+        expect(console.info).toHaveBeenCalledWith(
             'Failed to restore sync during init, continuing startup:',
             expect.any(Error),
         );
@@ -367,6 +430,35 @@ describe('runAppBootSequence', () => {
         expect(ready).toEqual([{ credentials: CREDENTIALS }]);
         expect(restored).toEqual([CREDENTIALS]);
         expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it('hydrates a native returning account after its warm-cache key is available', async () => {
+        const key = createDeferred<void>();
+        const warmReads: string[] = [];
+        const ready: AppBootReadyState[] = [];
+        let cachedLayout: string | null = null;
+        const run = runAppBootSequence({
+            prepareTranslations: async () => {},
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: async () => CREDENTIALS,
+            waitForWarmCache: true,
+            prepareWarmCache: async () => {
+                await key.promise;
+                cachedLayout = 'retained layout';
+            },
+            prepareSessionDrafts: async () => {},
+            restoreSync: async () => { warmReads.push(cachedLayout ?? 'miss'); },
+            onReady: state => ready.push(state),
+        });
+        await flushMicrotasks();
+        const readsBeforeKey = warmReads.slice();
+        key.resolve();
+        await run;
+
+        expect(readsBeforeKey).toEqual([]);
+        expect(warmReads).toEqual(['retained layout']);
+        expect(ready).toEqual([{ credentials: CREDENTIALS }]);
     });
 
     it('boots when sync restore rejects', async () => {
@@ -431,4 +523,22 @@ describe('runAppBootSequence', () => {
 
         expect(ready).toEqual([{ credentials: CREDENTIALS }]);
     });
+});
+
+it('publishes an authenticated demo display after drafts and translations without resolving credentials', async () => {
+    const events: string[] = [];
+    const onReady = vi.fn();
+    await runAppBootSequence({
+        context: 'demo',
+        loadFonts: async () => {},
+        sodiumReady: Promise.resolve(),
+        resolveCredentials: async () => { events.push('credentials'); return CREDENTIALS; },
+        prepareWarmCache: async () => { events.push('cache'); },
+        prepareSessionDrafts: async () => { events.push('drafts'); },
+        prepareTranslations: async () => { events.push('translations'); },
+        restoreSync: async () => { events.push('restore'); },
+        onReady,
+    });
+    expect(events).toEqual(['drafts', 'translations']);
+    expect(onReady).toHaveBeenCalledWith({ credentials: null, authenticatedDisplay: true });
 });

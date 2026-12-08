@@ -1,0 +1,94 @@
+import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
+import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
+import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { composeWidgetGroupContextV1 } from './widgetActionInputResolverV1.js';
+import { resolveConfiguredWidgetInputs } from './widgetInputAdmissionV1.js';
+import type { WidgetDefinitionV1 } from './widgetDefinitionV1.js';
+import type { WidgetInputBindingsV1, WidgetInstanceRefV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
+import { projectWidgetSnapshotPreviewV1, type WidgetSnapshotMetadataV1, type WidgetSnapshotPreviewV1 } from './widgetSnapshotV1.js';
+
+export type WidgetDeclarativeSnapshotCaptureResultV1 =
+  | Readonly<{ kind: 'snapshot'; preview: WidgetSnapshotPreviewV1 }>
+  | Readonly<{ kind: 'unavailable'; errorCode: string }>;
+
+export type WidgetDeclarativeSnapshotCaptureRequestV1 = Readonly<{
+  definition: WidgetDefinitionV1;
+  instance: WidgetInstanceV1;
+  surface: WidgetSurfaceRefV1;
+  groupBindings?: WidgetInputBindingsV1;
+  asOf: string;
+  provenance: WidgetSnapshotMetadataV1['provenance'];
+  /** The daemon runtime owns current plugin occurrence, declared-resource admission, and byte retrieval. */
+  readResource(input: Readonly<{
+    path: string;
+    ref: WidgetInstanceRefV1;
+    resource: PluginContributionIdentityV1;
+    input: Readonly<Record<string, JsonValue>>;
+  }>): Promise<Readonly<{ kind: 'success'; output: unknown }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
+}>;
+
+function hasViewerBinding(bindings: WidgetInputBindingsV1 | undefined): boolean {
+  return Object.values(bindings ?? {}).some(binding => binding.kind === 'viewer');
+}
+
+/**
+ * Frozen snapshots retain only declarative data nodes that the runtime can read with the exact
+ * machine-resolved Widget input. Interactive/viewer-bound data stays outside unattended capture.
+ */
+export async function captureWidgetDeclarativeSnapshotV1(
+  request: WidgetDeclarativeSnapshotCaptureRequestV1,
+): Promise<WidgetDeclarativeSnapshotCaptureResultV1> {
+  if (request.definition.body.kind !== 'declarative') {
+    return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
+  }
+  if (hasViewerBinding(request.instance.bindings) || hasViewerBinding(request.groupBindings)) {
+    return { kind: 'unavailable', errorCode: 'widget_viewer_binding_unavailable' };
+  }
+  const resolved = resolveConfiguredWidgetInputs({
+    descriptor: { inputs: request.definition.inputs, inputSchema: request.definition.inputSchema },
+    instance: request.instance,
+    providedContext: composeWidgetGroupContextV1({ providedContext: {}, surfaceOwner: request.surface.owner,
+      groupBindings: request.groupBindings }),
+    viewerValues: {},
+  });
+  if (resolved.status !== 'ready') {
+    return { kind: 'unavailable', errorCode: resolved.fields[0]?.reasonCode ?? `widget_input_${resolved.status}` };
+  }
+
+  const frozenByPath = new Map<string, ReturnType<typeof freezePluginDeclarativeDataNodeV1>>();
+  const readNode = async (node: unknown, path: string): Promise<WidgetDeclarativeSnapshotCaptureResultV1 | null> => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return null;
+    const record = node as Readonly<{ kind: string; children?: readonly unknown[] }>;
+    if (isPluginDeclarativeDataNodeV1(record) && record.data.kind === 'resource') {
+      try {
+        if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(record.data.inputSchema), resolved.input)
+          || record.data.input !== undefined && !sameStrictJsonValue(record.data.input, resolved.input)) {
+          return { kind: 'unavailable', errorCode: 'widget_resource_input_unavailable' };
+        }
+      } catch {
+        return { kind: 'unavailable', errorCode: 'widget_resource_input_unavailable' };
+      }
+      const read = await request.readResource({ path, ref: { surface: request.surface, instanceId: request.instance.id },
+        resource: record.data.resource, input: resolved.input });
+      if (read.kind === 'failure') return { kind: 'unavailable', errorCode: read.errorCode };
+      try {
+        frozenByPath.set(path, freezePluginDeclarativeDataNodeV1(record, read.output));
+      } catch {
+        return { kind: 'unavailable', errorCode: 'declarative_data_output_invalid' };
+      }
+    }
+    const children = 'children' in record && Array.isArray(record.children) ? record.children : [];
+    for (const [index, child] of children.entries()) {
+      const failure = await readNode(child, `${path}.children[${index}]`);
+      if (failure) return failure;
+    }
+    return null;
+  };
+
+  const failure = await readNode(request.definition.body.document.root, 'root');
+  if (failure) return failure;
+  const preview = projectWidgetSnapshotPreviewV1({ document: request.definition.body.document, frozenByPath,
+    asOf: request.asOf, provenance: request.provenance });
+  return preview ? { kind: 'snapshot', preview } : { kind: 'unavailable', errorCode: 'widget_snapshot_projection_unavailable' };
+}

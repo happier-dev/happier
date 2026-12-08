@@ -1,0 +1,606 @@
+import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { watch } from 'node:fs';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { hostname, tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+/** The one coordination board (owner ruling 2026-11-18, "Board hygiene"). */
+export const BOARD_PATH = '.project/plans/2026-10-26-implementation/BOARD.md';
+/** The Lane 12 handoff board: a read-only archive since 2026-11-18. */
+export const ARCHIVED_BOARD_PATH = '.project/reviews/2026-10-02-lane12-replan/HANDOFF-OTHER-PROGRAMS.md';
+const CHARTER_PATH = path.join(path.dirname(BOARD_PATH), 'CHARTER.md');
+const ACTIVE_LEADS_PATH = path.join(path.dirname(BOARD_PATH), 'ACTIVE-LEADS.md');
+const LIVE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const actionAddressee = entry => /\(act\)$/iu.test(entry.raw);
+const liveNameKey = name => name.trim().toLowerCase();
+const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+/** The canonical board in the checkout that holds this script. */
+export const defaultBoard = path.join(repoRoot, BOARD_PATH);
+
+function refuseArchivedBoard(board) {
+  const archived = path.sep + path.normalize(ARCHIVED_BOARD_PATH);
+  if (path.resolve(board).endsWith(archived)) {
+    throw new Error(`This board is a read-only archive since 2026-11-18; post to ${BOARD_PATH}`);
+  }
+}
+
+/** One board heading: `### <UTC> — SENDER → ADDRESSEES — TYPE — subject`. */
+export function parseBoardHeading(heading) {
+  const match = /^### .*? — (.+?) → (.+?) — ([^—]+?) — (.*)$/.exec(heading);
+  if (!match) return undefined;
+  const [, sender, to, kind, subject] = match;
+  return { sender: sender.trim(), to, entries: addresseeEntries(to), kind, subject };
+}
+
+export function readBoardEntries(content, continuation = {}) {
+  const posts = [];
+  let entry;
+  let { fence, comment = false } = continuation;
+  for (const line of content.split(/\r?\n/u)) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
+      if (close?.[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    if (comment || line.includes('<!--')) {
+      for (const marker of line.matchAll(/<!--|-->/gu)) comment = marker[0] === '<!--';
+      continue;
+    }
+    fence = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence) continue;
+    if (line.startsWith('### ')) {
+      const parsed = parseBoardHeading(line);
+      entry = parsed ? { heading: line, ...parsed, body: [] } : undefined;
+      if (entry) posts.push(entry);
+    } else entry?.body.push(line);
+  }
+  Object.assign(continuation, { fence, comment });
+  return posts;
+}
+
+export function readBoardHeadings(content, continuation) {
+  return readBoardEntries(content, continuation).map(({ body, ...heading }) => heading);
+}
+
+/** The owning lane marks a full cut explicitly. Board prose is advisory. */
+export function readBoardGreenPointer(content) {
+  for (const { sender, kind, body, subject } of readBoardEntries(content)) {
+    if (sender !== 'Systemic' || kind !== 'RULING') continue;
+    const revisions = body.flatMap(line => {
+      const revision = /^green-pointer: ([0-9a-f]{40})$/u.exec(line)?.[1];
+      return revision ? [revision] : [];
+    });
+    if (revisions.length === 1) return { revision: revisions[0], subject };
+  }
+  return null;
+}
+
+/** Comma-separated addressees, keeping parenthesized lists whole. Each entry designates its
+ * exact text, its base name without a trailing parenthetical, and any comma-separated members. */
+export function addresseeEntries(to) {
+  const raws = [];
+  let depth = 0;
+  let current = '';
+  for (const character of to) {
+    if (character === '(') depth += 1;
+    if (character === ')') depth = Math.max(0, depth - 1);
+    if (character === ',' && depth === 0) { raws.push(current); current = ''; } else current += character;
+  }
+  raws.push(current);
+  return raws.map((raw) => raw.trim()).filter(Boolean).map((raw) => {
+    const list = /^(.*?)\s*\(([^()]*)\)$/.exec(raw);
+    const members = list?.[2].includes(',') ? list[2].split(',').map((name) => name.trim()).filter(Boolean) : [];
+    const base = list ? list[1] : raw;
+    return { raw, base, members, names: new Set([raw, base, ...members]) };
+  });
+}
+
+const isAllLeads = (entry) => entry.raw.toLowerCase() === 'all leads';
+const nameKey = (name) => name.replace(/\s*\([^()]*\)$/, '').replace(/\/.*$/, '').trim().toLowerCase();
+
+function editDistance(a, b) {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+function closestNames(name, candidates, onlySimilar = true) {
+  const key = nameKey(name);
+  const ranked = [];
+  for (const candidate of candidates) {
+    const other = nameKey(candidate);
+    if (!other) continue;
+    const [shorter, longer] = other.length < key.length ? [other, key] : [key, other];
+    // A truncated name (`04S-WIRING`) ranks before typos; a short fragment suggests nothing.
+    const distance = shorter.length >= 5 && longer.includes(shorter) ? (longer.length - shorter.length) / 100 : editDistance(key, other);
+    if (!onlySimilar || distance <= Math.max(2, Math.floor(key.length / 3))) ranked.push([distance, candidate]);
+  }
+  return ranked.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1])).slice(0, 3).map(([, candidate]) => candidate);
+}
+
+/** Report surfaces, at fixed depths only: a post must never walk scratch trees (pnpm stores,
+ * isolated homes, checkout copies) under a lane folder or plan (2d48bf60bbc took ~7 min a post).
+ * Reports: .project/tmp/*.md, .project/tmp/p03-perf-areas/*.md, .project/plans/<plan>/lanes/*.md
+ * and .project/plans/<plan>/<sub>/lanes/*.md. Names also come from .project/tmp lane folders and
+ * .project/plans/<plan>/briefs/* file names. */
+export async function listReportSurfaces(repo = repoRoot) {
+  const list = async (directory) => {
+    try { return await fs.readdir(directory, { withFileTypes: true }); }
+    catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return []; throw error; }
+  };
+  const tmp = path.join(repo, '.project', 'tmp');
+  const plans = path.join(repo, '.project', 'plans');
+  const reports = [];
+  const names = [];
+  const markdown = (directory, entries) => entries.filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+    .map((entry) => path.join(directory, entry.name));
+  const tmpEntries = await list(tmp);
+  reports.push(...markdown(tmp, tmpEntries));
+  names.push(...tmpEntries.filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+  const perfAreas = path.join(tmp, 'p03-perf-areas');
+  reports.push(...markdown(perfAreas, await list(perfAreas)));
+  const perfLanes = path.join(perfAreas, 'lanes');
+  reports.push(...markdown(perfLanes, await list(perfLanes)));
+  const planDirectories = (await list(plans)).filter((entry) => entry.isDirectory()).map((entry) => path.join(plans, entry.name));
+  await Promise.all(planDirectories.map(async (plan) => {
+    const entries = await list(plan);
+    const subdirectories = entries.filter((entry) => entry.isDirectory());
+    const lanes = path.join(plan, 'lanes');
+    const briefs = path.join(plan, 'briefs');
+    const [laneEntries, briefEntries, nested] = await Promise.all([
+      subdirectories.some((entry) => entry.name === 'lanes') ? list(lanes) : [],
+      subdirectories.some((entry) => entry.name === 'briefs') ? list(briefs) : [],
+      // Orchestrator sub-programs (o-store/lanes): one ENOENT-cheap read per direct subdirectory.
+      Promise.all(subdirectories.filter((entry) => !['lanes', 'briefs'].includes(entry.name)).map(async (entry) => {
+        const directory = path.join(plan, entry.name, 'lanes');
+        return markdown(directory, await list(directory));
+      })),
+    ]);
+    reports.push(...markdown(lanes, laneEntries), ...nested.flat());
+    names.push(...briefEntries.filter((entry) => entry.isFile()).map((entry) => entry.name.replace(/\.[^.]+$/, '')));
+  }));
+  return { reports, names };
+}
+
+function laneReportVerdict(line) {
+  return /^(DONE|IMPLEMENTED_NOT_VERIFIED|BLOCKED|IN PROGRESS)\b/u
+    .exec(line.replace(/^\uFEFF/u, '').replace(/^#+\s*/u, '').replace(/^status:?\s*/iu, ''))?.[1];
+}
+
+async function liveBoardArchives(board, cutoff) {
+  const directory = path.join(path.dirname(board), 'board-archive');
+  const prefix = `${path.basename(board, '.md')}-before-`;
+  let files;
+  try { files = await fs.readdir(directory); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const cutoffDay = new Date(cutoff).toISOString().slice(0, 10);
+  return files.filter(file => file.startsWith(prefix) && file.endsWith('.md') && file.slice(prefix.length, prefix.length + 10) >= cutoffDay)
+    .map(file => path.join(directory, file));
+}
+
+/** Known names come from existing sources only: report and lane-folder names on the report
+ * surfaces above, plan brief names, board senders (the board posted to and the archive), and
+ * CHARTER leads. Action routing uses recent authorship or the active roster. */
+async function inspectNames(board, exactNames, needsLive) {
+  const known = new Set();
+  const suggestions = new Set();
+  const ended = new Map();
+  const surfaces = await listReportSurfaces('.');
+  for (const name of surfaces.names) known.add(nameKey(name));
+  for (const file of surfaces.reports) {
+    const lane = path.basename(file, '.md');
+    known.add(nameKey(lane));
+    suggestions.add(lane);
+    if (!exactNames.has(lane)) continue;
+    let handle;
+    try {
+      handle = await fs.open(file);
+      for await (const line of handle.readLines()) {
+        const verdict = laneReportVerdict(line);
+        if (verdict && verdict !== 'IN PROGRESS') ended.set(lane, { file, line });
+        break;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    } finally {
+      await handle?.close();
+    }
+  }
+  const read = async (file) => {
+    try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+  };
+  const claims = [];
+  const live = new Map();
+  const now = Date.now();
+  const cutoff = now - LIVE_LOOKBACK_MS;
+  const archives = needsLive ? await liveBoardArchives(board, cutoff) : [];
+  for (const file of [board, ...archives, ARCHIVED_BOARD_PATH]) {
+    // The main board precedes the rotation archive for successor suggestions.
+    for (const parsed of readBoardHeadings(await read(file))) {
+      known.add(nameKey(parsed.sender));
+      suggestions.add(parsed.sender);
+      if (parsed.kind === 'CLAIM') claims.push(parsed.sender);
+      const stamp = /^### (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/u.exec(parsed.heading);
+      const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
+      const key = liveNameKey(parsed.sender);
+      if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) live.set(key, parsed.sender);
+    }
+  }
+  const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
+  const charter = [...(await read(CHARTER_PATH)).matchAll(tables)].map(([, lead]) => lead);
+  const roster = await read(ACTIVE_LEADS_PATH);
+  const names = [...charter, ...[...roster.matchAll(tables)].map(([, lead]) => lead),
+    ...[...roster.matchAll(/^[-*]\s+(.+?)\s*$/gmu)].map(([, lead]) => lead.replace(/^\*\*(.+)\*\*$/u, '$1'))];
+  for (const lead of names) {
+    known.add(nameKey(lead));
+    suggestions.add(lead);
+    live.set(liveNameKey(lead), lead);
+  }
+  for (const lane of ended.keys()) live.delete(liveNameKey(lane));
+  const successor = (lane) => claims.find((sender) => sender.toLowerCase() === `${lane} (fresh)`.toLowerCase());
+  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, live };
+}
+
+function validateEntry(entry) {
+  // OWNER-RULINGS: Usage economy and board conventions (2026-10-31).
+  // History is deliberately not validated or rewritten.
+  const headings = entry.toString('utf8').match(/^### [^\r\n]*/gm) ?? [];
+  for (const heading of headings) {
+    const match = /^### \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC — (.+?) → (.+?) — (CLAIM|ASK|URGENT|RULING|HOLD|INFO) — .+$/.exec(heading);
+    if (!match) throw new Error('Use a board heading: ### YYYY-MM-DD HH:MM UTC — SENDER → ADDRESSEE — CLAIM|ASK|URGENT|RULING|HOLD — subject');
+    const [, sender, addressees, type] = match;
+    if (type === 'INFO' && (sender !== 'P03-COMMIT-CHECKS' || /\(act\)/iu.test(addressees))) {
+      throw new Error('INFO is reserved for rolling check verdicts without action addressees.');
+    }
+    const allLeads = addressees.split(',').some((name) => name.trim().toLowerCase() === 'all leads');
+    if (allLeads && !['RULING', 'URGENT', 'HOLD'].includes(type)) {
+      throw new Error('Address ALL leads only with RULING, URGENT or HOLD; name the intended lane for other posts.');
+    }
+    // P03 ruling 2026-11-20 09:30Z: watchers sleep through broadcasts about hosts and resources they do not use.
+    const text = entry.toString('utf8');
+    const lead = text.slice(text.indexOf(heading) + heading.length).split(/\r?\n/, 4).join('\n').split(/^### /m)[0];
+    if (allLeads && !/^\s*affects:\s*\S/im.test(lead)) {
+      throw new Error('Under an ALL leads heading add the line "affects: <host|resource>[, ...]" (or "affects: all" when every lead must act).');
+    }
+  }
+  if (headings.length === 0) throw new Error('Add a board heading with an allowed type: CLAIM, ASK, URGENT, RULING or HOLD.');
+}
+
+/** OWNER-RULINGS 2026-11-18 "Board hygiene" (2)-(3) and 2026-10-31 (13): refuse posts nobody
+ * live must act on, drop ended names from mixed lists, and flag names that match no known lane.
+ * Returns the entry to publish. */
+async function screenEntry(board, entry) {
+  let text = entry.toString('utf8');
+  const headings = readBoardHeadings(text);
+  const entriesToScreen = headings.flatMap(parsed => parsed.entries);
+  const actions = entriesToScreen.filter(actionAddressee);
+  let names;
+  try {
+    names = await inspectNames(board, new Set(entriesToScreen.map(item => actionAddressee(item) ? item.base : item.raw)), actions.length > 0);
+  } catch (error) {
+    if (actions.length) throw new Error(`Cannot verify (act) addressees against the board and active roster: ${error.message}`, { cause: error });
+    console.error(`Warning: could not inspect lane names and reports (${error.code ?? error.name}); name and ended-lane checks skipped.`);
+  }
+  for (const parsed of headings) {
+    const { heading, sender, kind, subject } = parsed;
+    let { entries } = parsed;
+    if (names) {
+      const endedEntries = entries.filter(item => names.ended.has(actionAddressee(item) ? item.base : item.raw));
+      const describe = item => {
+        const name = actionAddressee(item) ? item.base : item.raw;
+        const report = names.ended.get(name);
+        const successor = names.successor(name);
+        return `${name} has ended (${report.file}: ${report.line})${successor ? `; its successor is ${successor}` : ''}`;
+      };
+      for (const item of entries.filter(actionAddressee)) {
+        const live = [...names.live.values()];
+        const closest = closestNames(item.base, live, false);
+        const suggestions = closest.length ? ` Closest live names: ${closest.join(', ')}.` : '';
+        if (endedEntries.includes(item)) throw new Error(`${describe(item)}.${suggestions}`);
+        if (!names.live.has(liveNameKey(item.base))) {
+          throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
+        }
+      }
+      if (endedEntries.length && endedEntries.length === entries.length) {
+        throw new Error(`Refusing a post whose addressees have all ended: ${endedEntries.map(describe).join('; ')}. Address the successor or route to a live owner.`);
+      }
+      if (endedEntries.length) {
+        entries = entries.filter((item) => !endedEntries.includes(item));
+        for (const item of endedEntries) console.error(`Warning: dropped ended addressee ${describe(item)}.`);
+        const rewritten = heading.replace(` → ${parsed.to} — `, ` → ${entries.map((item) => item.raw).join(', ')} — `);
+        text = text.replace(heading, () => rewritten);
+      }
+      const unknown = [[`sender`, sender], ...entries.filter((item) => !isAllLeads(item)).flatMap((item) => [
+        ...(names.isKnown(item.raw) || names.isKnown(item.base) ? [] : [['addressee', item.raw === item.base || item.members.length ? item.base : item.raw]]),
+        ...item.members.filter((member) => !names.isKnown(member)).map((member) => ['addressee', member]),
+      ])].filter(([role, name]) => role !== 'sender' || !names.isKnown(name));
+      for (const [role, name] of unknown) {
+        const closest = closestNames(name, names.suggestions);
+        console.error(`Warning: ${role} ${name} matches no known lane or orchestrator${closest.length ? `; did you mean ${closest.join(', ')}?` : ''} Use the exact board name (session titles start with it). Post will still land.`);
+      }
+    }
+    // Shared-DB restarts (repo-dev, migrations) keep HOLD/LIFTED. A QA stack
+    // reload prepares beside its incumbent, so its lanes need only the READY.
+    if (kind === 'HOLD' && /\b(swap|LIFTED|reload)\b/i.test(subject) && !/repo-dev|shared[- ]DB|migration/i.test(subject)) {
+      console.error('Warning: a stack reload that does not restart the shared DB posts only its final READY (or NOT_READY), addressed to that stack\'s lanes; keep HOLD/LIFTED for repo-dev and shared-DB restarts. Post will still land.');
+    }
+  }
+  return Buffer.from(text, 'utf8');
+}
+
+function holderIsAlive(holder) {
+  if (!Number.isSafeInteger(holder.pid) || holder.pid <= 0 || holder.hostname !== hostname()) {
+    throw new Error('Board lock has no verifiable local holder; refusing to steal it');
+  }
+  try {
+    process.kill(holder.pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (error.code === 'EPERM') return true;
+    throw error;
+  }
+}
+
+async function removeDeadLock(lockPath) {
+  try {
+    const stat = await fs.lstat(lockPath);
+    if (!stat.isDirectory()) {
+      // Migrate an exited pre-directory writer, but never guess ownership of an empty lock.
+      const pid = Number((await fs.readFile(lockPath, 'utf8')).trim());
+      if (holderIsAlive({ pid, hostname: hostname() })) return false;
+      await fs.unlink(lockPath);
+      return true;
+    }
+    const names = await fs.readdir(lockPath);
+    if (names.length === 0) {
+      await fs.rmdir(lockPath);
+      return true;
+    }
+    if (names.length !== 1 || !names[0].endsWith('.json')) {
+      throw new Error('Board lock has no verifiable holder; refusing to steal it');
+    }
+    const holderPath = path.join(lockPath, names[0]);
+    const holder = JSON.parse(await fs.readFile(holderPath, 'utf8'));
+    if (holderIsAlive(holder)) return false;
+    // Remove only this dead holder. A competing takeover can publish a new directory;
+    // its different holder filename makes rmdir fail instead of deleting the new lock.
+    await fs.unlink(holderPath);
+    await fs.rmdir(lockPath);
+    console.error(`Recovered dead board lock: ${holder.hostname}:${holder.pid}`);
+    return true;
+  } catch (error) {
+    if (['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EISDIR', 'ENOTDIR'].includes(error.code)) return true;
+    throw error;
+  }
+}
+
+async function acquireLock(lockPath) {
+  const token = randomUUID();
+  const holderName = `${token}.json`;
+  const prepared = await fs.mkdtemp(`${lockPath}.`);
+  // Publish a nonempty directory atomically: there is never an ownerless creation gap.
+  await fs.writeFile(path.join(prepared, holderName), JSON.stringify({
+    pid: process.pid, hostname: hostname(), token, createdAt: new Date().toISOString(),
+  }), { flag: 'wx' });
+  // Watch before attempting the exclusive create so a release cannot be missed.
+  const watcher = watch(path.dirname(lockPath));
+  try {
+    for (;;) {
+      const controller = new AbortController();
+      const changed = once(watcher, 'change', { signal: controller.signal });
+      changed.catch(() => {});
+      try {
+        await fs.rename(prepared, lockPath);
+        return async () => {
+          // Retire the whole nonempty directory, with no ownerless release window.
+          await fs.rename(lockPath, prepared);
+          await fs.rm(prepared, { recursive: true });
+        };
+      } catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR', 'EPERM'].includes(error.code)) throw error;
+        if (await removeDeadLock(lockPath)) continue;
+        console.error(`Waiting for board lock: ${lockPath}`);
+        // Process death produces no portable filesystem notification. Observe liveness
+        // once a second while blocked; age never authorizes taking a live holder's lock.
+        await Promise.race([changed, delay(1000, undefined, { signal: controller.signal })]);
+      } finally {
+        controller.abort();
+      }
+    }
+  } finally {
+    watcher.close();
+    await fs.rm(prepared, { recursive: true, force: true });
+  }
+}
+
+function preserveHeadings(current, output) {
+  const counts = new Map();
+  const headings = (bytes) => bytes.toString('latin1').match(/^#{1,6} [^\r\n]*/gm) ?? [];
+  for (const heading of headings(output)) counts.set(heading, (counts.get(heading) ?? 0) + 1);
+  for (const heading of headings(current)) {
+    const count = counts.get(heading) ?? 0;
+    if (count === 0) throw new Error(`Refusing a board write that drops an existing heading: ${heading}`);
+    counts.set(heading, count - 1);
+  }
+}
+
+async function replaceBoard(board, current, candidate, archived, mode, minimumBytes) {
+  const temporary = `${board}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, candidate, { flag: 'wx', mode });
+    const written = await fs.stat(temporary);
+    if (written.size < minimumBytes || written.size !== candidate.length) {
+      throw new Error('Refusing a board write that would shrink or truncate its expected bytes');
+    }
+    const verified = await fs.readFile(temporary);
+    if (!verified.equals(candidate)) throw new Error('Board byte verification failed; board was not replaced');
+    await fs.chmod(temporary, mode);
+    const latest = await fs.readFile(board);
+    preserveHeadings(latest, Buffer.concat([verified, archived]));
+    if (!latest.equals(current)) throw new Error('Board changed outside the lock; refusing a stale replacement');
+    await fs.rename(temporary, board);
+  } finally {
+    await fs.rm(temporary, { force: true });
+  }
+}
+
+function singleCommitLane(values) {
+  if (values.length !== 1) return undefined;
+  const lane = values[0].trim();
+  return lane && !/[,→—\p{Cc}\p{Zl}\p{Zp}]/u.test(lane) ? lane : undefined;
+}
+
+export function commitMessageLane(git, message) {
+  const values = [];
+  for (const trailer of git(['interpret-trailers', '--parse'], { input: message }).split('\n')) {
+    const match = /^Lane:(.*)$/iu.exec(trailer);
+    if (match) values.push(match[1]);
+  }
+  return singleCommitLane(values);
+}
+
+export function commitLane(git, commit) {
+  const values = git(['show', '-s', '--format=%(trailers:key=Lane,valueonly,unfold,separator=%x00)', commit]);
+  return singleCommitLane(values.split('\0'));
+}
+
+// Already-running report drainers spawn this writer for every publication.
+function routeCommitReport(entry, repo) {
+  const report = entry.toString('utf8');
+  const heading = /^(### 20\d{2}-\d{2}-\d{2} \d{2}:\d{2} UTC — P03-COMMIT-CHECKS → )P03 ORCH( — URGENT — (?:Broad post-commit checks failed for|new type errors from) ([a-f0-9]{11})\r?\n)/u.exec(report);
+  if (!heading) return entry;
+  const action = /^- P03 ORCH: route to [^\r\n]+? for a fix forward(?=[.:])/u.exec(report.slice(heading[0].length));
+  if (!action) return entry;
+  const lane = commitLane(args => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }), heading[3]);
+  if (!lane) return entry;
+  const body = report.slice(heading[0].length + action[0].length);
+  return Buffer.from(`${heading[1]}${lane}${heading[2]}- ${lane}: fix forward${body}`);
+}
+
+/** Post raw entry bytes; optional rotation archives older posts under the same lock. */
+export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env, oncePerUtcDay = false } = {}) {
+  refuseArchivedBoard(board);
+  const original = await fs.readFile(entryFile);
+  validateEntry(original);
+  const entry = await screenEntry(board, routeCommitReport(original, repo));
+  let cutoff;
+  if (rotateBefore !== undefined) {
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(rotateBefore)
+      ? `${rotateBefore}T00:00:00.000Z`
+      : rotateBefore.replace(/(T\d{2}:\d{2}:\d{2})Z$/, '$1.000Z');
+    cutoff = Date.parse(normalized);
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(normalized)
+      || !Number.isFinite(cutoff) || new Date(cutoff).toISOString() !== normalized) {
+      throw new Error('Rotation cutoff must be a valid YYYY-MM-DD date or UTC ISO timestamp');
+    }
+  }
+  const boardPath = await fs.realpath(board);
+  refuseArchivedBoard(boardPath);
+  const lockPath = `${boardPath}.lock`;
+  const release = await acquireLock(lockPath);
+  try {
+    const current = await fs.readFile(boardPath);
+    const text = entry.toString('utf8');
+    const verdictKey = /^<!-- rolling-verdict:[a-f0-9]{64} -->\s*$/mu.exec(text)?.[0].trim();
+    if (verdictKey && parseBoardHeading(text.split('\n')[0])?.sender === 'P03-COMMIT-CHECKS') {
+      if (current.includes(verdictKey)) return;
+      for (const archive of await liveBoardArchives(boardPath, 0)) {
+        if ((await fs.readFile(archive)).includes(verdictKey)) return;
+      }
+    }
+    if (oncePerUtcDay) {
+      const [post, ...others] = readBoardHeadings(entry.toString('utf8'));
+      if (!post || others.length) throw new Error('A daily board post must have exactly one heading');
+      const day = post.heading.slice(4, 14);
+      if (readBoardHeadings(current.toString('utf8')).some(previous =>
+        previous.heading.startsWith(`### ${day} `) && previous.sender === post.sender
+        && previous.kind === post.kind && previous.subject === post.subject)) return;
+    }
+    const mode = (await fs.stat(boardPath)).mode & 0o777;
+    // latin1 keeps regexp offsets equal to byte offsets, even for non-ASCII history.
+    const offset = /^### 20/m.exec(current.toString('latin1'))?.index ?? current.length;
+    const separator = entry.length > 0 && entry.at(-1) !== 10 ? Buffer.from('\n') : Buffer.alloc(0);
+    let candidate = Buffer.concat([current.subarray(0, offset), entry, separator, current.subarray(offset)]);
+    let minimumBytes = current.length + entry.length;
+    let archivedBytes = Buffer.alloc(0);
+    if (rotateBefore !== undefined) {
+      const headings = [...candidate.toString('latin1').matchAll(/^### 20[^\n]*/gm)];
+      const retained = [candidate.subarray(0, headings[0]?.index ?? candidate.length)];
+      const archived = [];
+      for (const [index, heading] of headings.entries()) {
+        const timestamp = /^### (20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\b/.exec(heading[0]);
+        const post = candidate.subarray(heading.index, headings[index + 1]?.index ?? candidate.length);
+        // Unrecognized headings stay visible for manual reconciliation.
+        const isOld = timestamp && Date.parse(`${timestamp[1]}T${timestamp[2]}:00Z`) < cutoff;
+        (isOld ? archived : retained).push(post);
+      }
+      if (archived.length) {
+        const tail = Buffer.concat(archived);
+        const archiveDirectory = path.join(path.dirname(boardPath), 'board-archive');
+        await fs.mkdir(archiveDirectory, { recursive: true });
+        const archive = path.join(archiveDirectory, `${path.basename(boardPath, '.md')}-before-${rotateBefore.replaceAll(':', '-')}.md`);
+        // Exclusive creation preserves an earlier archive, including one left by an interrupted rotation.
+        await fs.writeFile(archive, tail, { flag: 'wx', mode });
+        const verified = await fs.readFile(archive);
+        if (verified.length !== tail.length) {
+          throw new Error('Archive size verification failed; board was not trimmed');
+        }
+        if ([...verified.toString('latin1').matchAll(/^### 20/gm)].length !== archived.length) {
+          throw new Error('Archive heading count verification failed; board was not trimmed');
+        }
+        if (!verified.equals(tail)) {
+          throw new Error('Archive byte verification failed; board was not trimmed');
+        }
+        archivedBytes = verified;
+        candidate = Buffer.concat(retained);
+        minimumBytes = candidate.length;
+      }
+    }
+    await replaceBoard(boardPath, current, candidate, archivedBytes, mode, minimumBytes);
+  } finally {
+    await release();
+  }
+
+  const proof = boardPath === path.resolve(repo, BOARD_PATH) && readBoardGreenPointer(entry.toString('utf8'));
+  if (proof) {
+    try {
+      const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
+      await kickQaGreenCheck({ repoDir: repo, env });
+    } catch (error) {
+      console.error(`Board entry published, but the QA green check could not be kicked: ${error.message}`);
+      const scratch = await fs.mkdtemp(path.join(tmpdir(), 'qa-cut-wake-'));
+      try {
+        const failure = path.join(scratch, 'entry.md');
+        const at = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        await fs.writeFile(failure, `### ${at} UTC — P03-COMMIT-CHECKS → Systemic, P03 ORCH — URGENT — QA cut ${proof.revision} qa_cut_wake_failed\n\naffects: qa-green\n\nThe Board ruling was published but pointer reconciliation could not start.\n`);
+        await postBoardEntry(boardPath, failure, { repo, env });
+      } finally { await fs.rm(scratch, { recursive: true, force: true }); }
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const positional = process.argv.slice(2);
+  // `<entry-file>` alone posts to the canonical board.
+  if (positional.length === 1 || (positional.length === 2 && positional[1].startsWith('--'))) positional.unshift(defaultBoard);
+  const [board, entryFile, option, ...extra] = positional;
+  const rotateBefore = option?.startsWith('--rotate-before=') ? option.slice('--rotate-before='.length) : undefined;
+  const operation = board && entryFile && !extra.length && (!option || rotateBefore !== undefined)
+    ? postBoardEntry(board, entryFile, { rotateBefore })
+    : Promise.reject(new Error('Usage: node scripts/board/postBoardEntry.mjs [<board>] <entry-file> [--rotate-before=YYYY-MM-DDTHH:mm:ssZ] (YYYY-MM-DD also accepted)'));
+  operation.catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}

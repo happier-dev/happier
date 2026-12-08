@@ -1,7 +1,9 @@
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import type { PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
 
 export const WORKSPACE_TRANSFER_STAGING_ROOT_PREFIX = 'workspace-transfer-staging-';
 const stagingMarkerFileName = 'workspace-staging-root.json';
@@ -15,11 +17,11 @@ export type WorkspaceStagingRoot = Readonly<{
     markerFilePath: string;
 }>;
 
-export const WorkspaceStagingRootMarkerSchema = z.strictObject({
+export const WorkspaceStagingRootMarkerSchema = lazyZodSchema(() => z.strictObject({
     schemaVersion: z.literal(1),
     stagingId: z.string().check(z.minLength(1)),
     rootDirectory: z.string().check(z.minLength(1)),
-});
+}));
 export type WorkspaceStagingRootMarker = z.infer<typeof WorkspaceStagingRootMarkerSchema>;
 const StoredWorkspaceStagingRootMarkerSchema = createStoredReadSchema(WorkspaceStagingRootMarkerSchema);
 
@@ -37,8 +39,9 @@ export function resolveWorkspaceStagingMarkerFilePath(params: Readonly<{ rootDir
 export function createWorkspaceStagingDescriptor(params: Readonly<{
     parentDirectory: string;
     stagingId: string;
+    pinnedRoot?: PinnedUnixDirectoryAccess;
 }>): WorkspaceStagingRoot {
-    const rootDirectory = resolveWorkspaceStagingRootDirectory(params);
+    const rootDirectory = params.pinnedRoot?.path ?? resolveWorkspaceStagingRootDirectory(params);
 
     return {
         stagingId: params.stagingId,
@@ -78,6 +81,7 @@ export async function readWorkspaceStagingRootMarker(params: Readonly<{ rootDire
 export async function createWorkspaceStagingRoot(params: Readonly<{
     parentDirectory: string;
     stagingId: string;
+    pinnedRoot?: PinnedUnixDirectoryAccess;
 }>): Promise<WorkspaceStagingRoot> {
     const stagingRoot = createWorkspaceStagingDescriptor(params);
 

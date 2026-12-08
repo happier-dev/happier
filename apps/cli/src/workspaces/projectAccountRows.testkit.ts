@@ -7,7 +7,8 @@ import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceR
 
 export function createPlainProjectAccountRefRow(ref: WorkspaceRefV1, revision = 0) {
   const key = { kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id };
-  return ProjectAccountRowV1Schema.parse({ key, revision, content: { t: 'plain', v: { key, value: ref } } });
+  const { lastOpenedAtMs: _lastOpenedAtMs, ...structuralRef } = ref;
+  return ProjectAccountRowV1Schema.parse({ key, revision, content: { t: 'plain', v: { key, value: structuralRef } } });
 }
 
 /** Wire replies shared by composed fixtures that also serve other Home routes. */
@@ -32,13 +33,12 @@ export function projectAccountRowsReadHttpResponse(rows: readonly unknown[], url
 }
 
 /** Account HTTP is the system boundary; real CLI row/graph admission runs beneath this adapter. */
-export function mockProjectAccountRowsHttpBoundary(rows: unknown[], options: Readonly<{
+export function createProjectAccountRowsHttpBoundary(rows: unknown[], options: Readonly<{
   beforeMutation?: (request: ProjectAccountRowMutationRequestV1) => void;
 }> = {}) {
-  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 0 } });
   const indexFor = (key: ProjectAccountRowKeyV1) => rows.findIndex(row => row !== null && typeof row === 'object'
     && JSON.stringify(Reflect.get(row, 'key')) === JSON.stringify(key));
-  return vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+  return async (url: string, body: unknown) => {
     if (url.endsWith('/list') || url.endsWith('/read')) return projectAccountRowsReadHttpResponse(rows, url, body);
     const request = ProjectAccountRowMutationRequestV1Schema.parse(body);
     options.beforeMutation?.(request);
@@ -57,5 +57,12 @@ export function mockProjectAccountRowsHttpBoundary(rows: unknown[], options: Rea
       if (index < 0) rows.push(row); else rows[index] = row;
     }
     return { status: 200, data: { status: 'updated', rows: acknowledged, cursor: 1 } };
-  });
+  };
+}
+
+export function mockProjectAccountRowsHttpBoundary(rows: unknown[], options: Readonly<{
+  beforeMutation?: (request: ProjectAccountRowMutationRequestV1) => void;
+}> = {}) {
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 0 } });
+  return vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows, options));
 }

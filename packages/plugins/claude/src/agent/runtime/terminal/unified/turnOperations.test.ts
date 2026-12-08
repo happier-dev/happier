@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,7 @@ import {
   claudeHandbackQueuedAttachment,
   claudeHandbackUserRow,
 } from '../../../transcripts/peerMessage.testkit.js';
+import { CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID } from './tuiControls/types.js';
 
 const RESUME_CHOICE_DIALOG = [
   'This session is 18h 2m old and 560.4k tokens.',
@@ -97,6 +99,141 @@ const RESUME_CHOICE_QUESTION = 'How should Claude resume this session?';
 const SAFEGUARD_CHOICE_QUESTION = 'How should Claude continue?';
 
 describe('createClaudeUnifiedTerminalTurnOperations', () => {
+  it.each([false, true])('holds brokered UserPromptSubmit for Home publication and explicitly stops a failed publication (%s)', async fails => {
+    const terminalHost = createTerminalHostFixture();
+    const hooks = createSessionHooksFixture();
+    let release!: () => void;
+    const publication = new Promise<void>(resolve => { release = resolve; });
+    const awaitTurnPublication = vi.fn(async (_turnId: string, _signal?: AbortSignal) => {
+      await publication;
+      if (fails) throw new Error('fixture-private-publication-failure');
+    });
+    const fixture = createPluginContextFixture(terminalHost.service, createEventsFixture().service, { sessionHooks: hooks.service });
+    const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime, awaitTurnPublication } };
+    const operations = createClaudeUnifiedTerminalProviderOperations({ ctx, directory: '/tmp/claude-project',
+      happierSessionId: 'terminal-home-publication', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default' });
+    let completed = false;
+    try {
+      await operations.startProviderSession();
+      const server = hooks.service.startServer.mock.calls[0]?.[0];
+      if (!server?.onSessionHook || !server.onPermissionHook) throw new Error('native prompt hook was not registered');
+      await server.onSessionHook('native-terminal', { hook_event_name: 'SessionStart', session_id: 'native-terminal', source: 'startup' });
+      const response = server.onPermissionHook({ hook_event_name: 'UserPromptSubmit', session_id: 'native-terminal', prompt: 'brokered prompt' },
+        { signal: new AbortController().signal }).then((value: unknown) => { completed = true; return value; });
+      await vi.waitFor(() => expect(awaitTurnPublication).toHaveBeenCalledWith(expect.any(String), expect.any(AbortSignal)));
+      expect(completed).toBe(false);
+      const pluginFiles = hooks.service.createPluginDir.mock.calls[0]?.[0].files;
+      const hookFile = pluginFiles.find((entry: { path: string }) => entry.path === 'hooks/hooks.json');
+      expect(hookFile.json.hooks.UserPromptSubmit[0].hooks[0].command).toContain('/app/permission_hook_forwarder.cjs');
+      release();
+      await expect(response).resolves.toMatchObject({ continue: !fails });
+      expect(JSON.stringify(await response)).not.toContain('fixture-private-publication-failure');
+    } finally { release(); await operations.disposeProviderSession(); }
+  });
+
+  it('admits manual compact through the native command owner and preserves instructions and request identity', async () => {
+    const terminalHost = createTerminalHostFixture();
+    const transcripts = createManualTranscriptFollowFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      transcripts: { ...transcripts.service, followSource: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })) },
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({ ctx, directory: '/tmp/claude-project',
+      happierSessionId: 'manual-native', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default' });
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'manual-native', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    try {
+      await operations.startProviderSession();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook || !session.observeSourceTranscript || !session.compact) throw new Error('native compact was not exposed');
+      await hook('native-manual-session', { hook_event_name: 'SessionStart', session_id: 'native-manual-session',
+        source: 'resume', transcript_path: '/tmp/native-manual-session.jsonl' });
+      await expect(session.compact({ compactionId: 'host-manual-operation', trigger: 'manual', instructions: 'Keep current decisions' }))
+        .resolves.toMatchObject({ status: 'admitted' });
+      await expect(session.compact({ compactionId: 'overlapping-manual-operation', trigger: 'manual' }))
+        .resolves.toMatchObject({ status: 'rejected', retryable: true });
+      const injections = vi.mocked(terminalHost.service.injectUserPrompt).mock.calls;
+      expect(injections).toHaveLength(1);
+      expect(injections[0]?.[1]).toMatchObject({ text: '/compact Keep current decisions' });
+      await session.observeSourceTranscript({ providerSessionId: 'native-manual-session', sourceId: 'manual:boundary', row: {
+        type: 'system', subtype: 'compact_boundary', uuid: 'manual-boundary', sessionId: 'native-manual-session',
+        compactMetadata: { trigger: 'manual', preTokens: 240_000, postTokens: 40_000 },
+      } });
+      expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+        { compactionId: 'host-manual-operation', trigger: 'manual', tokenCountBefore: 240_000, tokenCountAfter: 40_000, tokenCountSource: 'providerReported' },
+      ]);
+      await expect(session.compact({ compactionId: 'host-idle-operation', trigger: 'idle' })).resolves.toMatchObject({ status: 'unsupported' });
+      expect(injections).toHaveLength(1);
+    } finally { subscription.dispose(); await session.dispose(); }
+  });
+
+  it.each([
+    { noticeFirst: false, summaryAdoption: false, replay: false },
+    { noticeFirst: true, summaryAdoption: false, replay: false },
+    { noticeFirst: false, summaryAdoption: true, replay: true },
+  ])('publishes canonical idle compaction once across raw, ordered and replay ingress ($noticeFirst/$summaryAdoption/$replay)', async ({ noticeFirst, summaryAdoption, replay }) => {
+    const terminalHost = createTerminalHostFixture();
+    const transcripts = createManualTranscriptFollowFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      transcripts: { ...transcripts.service, followSource: vi.fn(async () => ({ dispose: vi.fn(async () => undefined) })) },
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({ ctx, directory: '/tmp/claude-project',
+      happierSessionId: 'idle-native', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default' });
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'idle-native', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const providerSessionId = 'native-idle-session';
+    const boundary = { type: 'system', subtype: 'compact_boundary', uuid: 'native-idle-boundary',
+      sessionId: providerSessionId, timestamp: '2026-11-01T10:00:00.000Z',
+      compactMetadata: { trigger: 'auto', preTokens: 240_000, postTokens: 40_000 } };
+    const summary = { type: 'user', uuid: 'native-idle-summary', sessionId: providerSessionId,
+      isCompactSummary: true, message: { role: 'user', content: 'Native compact summary' } };
+    const notice = { type: 'system', subtype: 'informational', level: 'notice', uuid: 'native-idle-notice',
+      sessionId: providerSessionId, timestamp: '2026-11-01T10:00:01.000Z',
+      content: `${summaryAdoption ? 'Compacted using a summary written while you were away' : 'Compacted while idle, before the prompt cache expired'} · turn off with "idleCompaction": false in settings.json` };
+    try {
+      await operations.startProviderSession();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook || !session.observeSourceTranscript) throw new Error('native transcript transport was not registered');
+      await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
+        source: 'resume', transcript_path: '/tmp/native-idle-session.jsonl' });
+      const foregroundActivity = events.filter(event => event.kind === 'runtime-activity-snapshot');
+      expect(operations.isTurnInFlight()).toBe(false);
+      await hook(providerSessionId, { hook_event_name: 'PreCompact', session_id: providerSessionId, trigger: 'auto' });
+      expect(operations.isTurnInFlight()).toBe(false);
+      await hook(providerSessionId, { hook_event_name: 'PostCompact', session_id: providerSessionId, trigger: 'auto' });
+      expect(operations.isTurnInFlight()).toBe(false);
+      expect(events.filter(event => event.kind === 'context-compaction')).toEqual([]);
+      const rows = noticeFirst ? [notice, boundary, summary] : [boundary, summary, notice];
+      for (const row of rows) await transcripts.emitRow(row);
+      expect(events.filter(event => event.kind === 'context-compaction')).toEqual([]);
+      for (const row of rows) {
+        const input = { providerSessionId, sourceId: `native:${row.uuid}`, row, ...(replay ? { phase: 'initial_replay' as const } : {}) };
+        await session.observeSourceTranscript(input);
+        await session.observeSourceTranscript(input);
+      }
+      const compactions = events.filter(event => event.kind === 'context-compaction');
+      expect(compactions).toHaveLength(noticeFirst ? 2 : 1);
+      expect(new Set(compactions.map(event => event.compactionId)).size).toBe(1);
+      expect(compactions.every(event => event.trigger === 'idle')).toBe(true);
+      expect(compactions.at(-1)).toMatchObject({ tokenCountBefore: 240_000, tokenCountAfter: 40_000, tokenCountSource: 'providerReported' });
+      expect(events.filter(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toEqual([]);
+      expect(events.filter(event => event.kind === 'runtime-activity-snapshot')).toEqual(foregroundActivity);
+      expect(operations.isTurnInFlight()).toBe(false);
+      const rawPublications = vi.mocked(ctx.agentRuntime.sessionHooks.publishProviderTranscript).mock.calls;
+      expect(rawPublications.some(([payload]) => payload.kind === 'compact_boundary')).toBe(false);
+      expect(JSON.stringify(rawPublications)).not.toContain('settings.json');
+    } finally { subscription.dispose(); await session.dispose(); }
+  });
+
   it.each([false, true])('prepares native onboarding before launching the isolated terminal without granting workspace trust (existing=%s)', async (existing) => {
     const configDir = await mkdtemp(join(tmpdir(), 'claudeterm-onboarding-'));
     const configPath = join(configDir, '.claude.json');
@@ -143,7 +280,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       hostPreference: 'zellij', launchEnv: { HAPPIER_CLAUDE_CONFIG_DIR: configDir }, permissionMode: 'default',
     });
     try {
-      await expect(operations.startProviderSession()).rejects.toMatchObject({ code: 'claude_terminal_config_unavailable' });
+      await expect(operations.startProviderSession()).rejects.toMatchObject({ code: 'claude_terminal_config_unavailable', cause: expect.any(SyntaxError), details: { failureCause: { phase: 'client_start', actionCause: expect.objectContaining({ errorClass: 'SyntaxError' }) } } });
       expect(terminalHost.service.createOrAttachHost).not.toHaveBeenCalled();
       expect(await readFile(configPath, 'utf8')).toBe(original);
     } finally {
@@ -159,7 +296,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service, { sessionHooks: hooks.service }),
       directory: '/tmp/claude-project', happierSessionId: 'unified-confined',
       hostPreference: 'zellij' as const, launchEnv: {}, permissionMode: 'yolo',
-      allowedTools: ['websearch', 'mcp__wilson__*'], unlistedTools: 'deny' as const,
+      allowedTools: ['websearch', 'REPL', 'mcp__wilson__*'], unlistedTools: 'deny' as const,
     };
     const operations = createClaudeUnifiedTerminalProviderOperations(params);
     try {
@@ -167,6 +304,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       const args = vi.mocked(terminalHost.service.createOrAttachHost).mock.calls[0]?.[0].launch?.args ?? [];
       expect(args[args.indexOf('--tools') + 1]).toBe('WebSearch');
       expect(args[args.indexOf('--allowedTools') + 1]).toBe('WebSearch,mcp__wilson__*');
+      const settingsPath = args[args.indexOf('--settings') + 1]!;
+      const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
+      expect(settings.permissions.deny).toContain('REPL');
       expect(args[args.indexOf('--permission-mode') + 1]).toBe('dontAsk');
       expect(args).not.toContain('--allow-dangerously-skip-permissions');
       const pluginFiles = hooks.service.createPluginDir.mock.calls[0]?.[0].files ?? [];
@@ -380,11 +520,13 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
   it('delivers the startup plan through a private file on native resume and removes it on shutdown', async () => {
     const terminalHost = createTerminalHostFixture();
     const instructions = `ROLE\n${'雪 " $ \\'.repeat(8_000)}`;
+    const mcpServers = { fixture: { type: 'stdio', command: '/fixture/mcp', env: { TOKEN: 'synthetic-terminal-config' } } };
     const operations = createClaudeUnifiedTerminalProviderOperations({
       ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service),
       directory: '/tmp/claude-project', happierSessionId: 'happy-native-plan',
       hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
       startupInstructions: instructions,
+      mcpServers,
       launchIntent: { kind: 'resume_native', providerSessionId: 'claude-native-plan' },
       supportsSystemPromptSnapshotOff: true,
     });
@@ -396,8 +538,34 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       expect(args).toEqual(expect.arrayContaining(['--system-prompt-snapshot', 'off', '--resume', 'claude-native-plan']));
       path = args[args.indexOf('--append-system-prompt-file') + 1];
       expect(await readFile(path, 'utf8')).toBe(instructions);
+      const configPath = args[args.indexOf('--mcp-config') + 1];
+      const launch = terminalHost.service.createOrAttachHost.mock.calls[0]?.[0].launch;
+      expect(launch?.requiredFiles).toEqual(expect.arrayContaining([path, configPath]));
+      expect(await readFile(configPath, 'utf8')).toBe(JSON.stringify({ mcpServers }));
+      expect(JSON.stringify(args)).not.toContain('synthetic-terminal-config');
     } finally { await operations.disposeProviderSession(); }
     await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('passes the merged launch settings through a private file, not the command line', async () => {
+    // Windows caps a command line at 32,767 characters; merged hook and permission settings exceed it.
+    const terminalHost = createTerminalHostFixture();
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service),
+      directory: '/tmp/claude-project', happierSessionId: 'happy-settings-file',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    });
+    let settingsPath = '';
+    try {
+      await operations.startProviderSession();
+      const args = readLaunchArgs(terminalHost);
+      settingsPath = args[args.indexOf('--settings') + 1] ?? '';
+      expect(settingsPath.trim().startsWith('{')).toBe(false);
+      expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual(expect.objectContaining({ permissions: expect.any(Object) }));
+      const launch = terminalHost.service.createOrAttachHost.mock.calls[0]?.[0].launch;
+      expect(launch?.requiredFiles).toEqual(expect.arrayContaining([settingsPath]));
+    } finally { await operations.disposeProviderSession(); }
+    await expect(stat(settingsPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   afterEach(() => {
@@ -447,6 +615,11 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
   function readLaunchArgs(terminalHost: ReturnType<typeof createTerminalHostFixture>): string[] {
     return (terminalHost.service.createOrAttachHost as ReturnType<typeof vi.fn>)
       .mock.calls[0]?.[0]?.launch?.args as string[];
+  }
+
+  /** The launch's merged settings: the terminal launch passes them as a private file. */
+  function readLaunchSettings(args: readonly string[]): unknown {
+    return JSON.parse(readFileSync(args[args.indexOf('--settings') + 1]!, 'utf8'));
   }
 
   function countArg(args: readonly string[], flag: string): number {
@@ -550,6 +723,245 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await session.dispose();
     }
     expect(binding).toBeNull();
+  });
+
+  it('settles the captured reviewer input on its detached Agent continuation', async () => {
+    const transcripts = createManualTranscriptFollowFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      transcripts: transcripts.service,
+    });
+    const sessionId = 'cut-54-reviewer-replay';
+    const providerSessionId = 'claude-provider-session-1';
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: sessionId,
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    });
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId, cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const turnId = 'review-turn';
+    const prompt = 'Review and return the structured result.';
+    const interim = 'The background Agent is running. I will review its findings.';
+    const reply = '{"verdict":"ready"}';
+    const completed = () => events.filter(event => event.kind === 'turn-complete');
+    const emit = async (row: Readonly<Record<string, JsonValue>> & { uuid: string }) => {
+      const scoped = { ...row, sessionId: providerSessionId };
+      await transcripts.emitRow(scoped);
+      await session.observeSourceTranscript!({ providerSessionId, sourceId: row.uuid, row: scoped });
+    };
+    const assistant = (
+      uuid: string, parentUuid: string, content: JsonValue, stop_reason: 'tool_use' | 'end_turn',
+    ) => emit({ type: 'assistant', uuid, parentUuid, message: { role: 'assistant', content, stop_reason } });
+    try {
+      await operations.startProviderSession();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook || !session.observeSourceTranscript) throw new Error('native transcript transport was not registered');
+      await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
+        source: 'startup', transcript_path: '/tmp/claude-provider-session-1.jsonl' });
+      await expect(session.send({ inputIds: ['review-input'], input: { text: prompt },
+        delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
+      await hook(providerSessionId, { hook_event_name: 'UserPromptSubmit', session_id: providerSessionId,
+        prompt_id: 'reviewer-prompt', prompt });
+
+      // Cut 54 replay-reviewer-native.redacted.jsonl rows 67–86. Keep the parent
+      // links and native async result shape, substituting IDs and private text.
+      await emit({ type: 'user', uuid: 'input', parentUuid: 'warmup-stop', promptId: 'reviewer-prompt',
+        message: { role: 'user', content: prompt } });
+      await assistant('launch', 'input', [
+        { type: 'tool_use', id: 'agent-call', name: 'Agent', input: { run_in_background: true } },
+      ], 'tool_use');
+      await emit({ ...claudeAsyncAgentLaunchAck({ taskId: 'review-agent', toolUseId: 'agent-call', uuid: 'launch-ack' }),
+        parentUuid: 'launch' });
+      await assistant('interim-thinking', 'launch-ack', [{ type: 'thinking', thinking: 'waiting' }], 'end_turn');
+      await assistant('interim', 'interim-thinking', [{ type: 'text', text: interim }], 'end_turn');
+      await hook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId, last_assistant_message: interim });
+      await emit({ type: 'system', subtype: 'stop_hook_summary', uuid: 'interim-stop', parentUuid: 'interim' });
+      expect(completed(), 'foreground Stop must leave the exact input pending').toEqual([]);
+
+      await emit({ type: 'user', uuid: 'unrelated-notification', parentUuid: 'interim-stop',
+        origin: { kind: 'task-notification' }, message: { role: 'user',
+          content: '<task-notification><task-id>other-agent</task-id><status>stopped</status></task-notification>' } });
+      await assistant('unrelated-reply', 'unrelated-notification', [{ type: 'text', text: 'Unrelated task' }], 'end_turn');
+      expect(completed(), 'an earlier task must not settle the reviewer').toEqual([]);
+
+      const notice = '<task-notification><task-id>review-agent</task-id><tool-use-id>agent-call</tool-use-id><status>completed</status></task-notification>';
+      await hook(providerSessionId, { hook_event_name: 'UserPromptSubmit', session_id: providerSessionId, prompt: notice });
+      await emit({ type: 'user', uuid: 'notification', parentUuid: 'unrelated-reply', promptId: 'notification-prompt',
+        origin: { kind: 'task-notification', producer: 'session-task' }, message: { role: 'user', content: notice } });
+      expect(completed(), 'notification must leave the input pending for the reply').toEqual([]);
+      await assistant('review-thinking', 'notification', [{ type: 'thinking', thinking: 'reviewing' }], 'end_turn');
+      await hook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId,
+        prompt_id: 'notification-prompt', last_assistant_message: reply });
+      expect(completed(), 'Stop must wait for the ordered reply').toEqual([]);
+      await assistant('review', 'review-thinking', [{ type: 'text', text: reply }], 'end_turn');
+      await emit({ type: 'system', subtype: 'stop_hook_summary', uuid: 'review-stop', parentUuid: 'review' });
+
+      expect(events.filter(event => event.kind === 'input-accepted')).toMatchObject([
+        { inputIds: ['review-input'], delivery: { kind: 'newTurn', turnId } },
+      ]);
+      expect(events.filter(event => event.kind === 'transcript-message-committed' || event.kind === 'turn-complete')).toMatchObject([
+        { kind: 'transcript-message-committed', turnId, role: 'assistant', text: interim },
+        { kind: 'transcript-message-committed', turnId, role: 'assistant', text: reply },
+        { kind: 'turn-complete', turnId },
+      ]);
+      expect(ctx.logger.info).toHaveBeenCalledWith('[ClaudeUnifiedTerminal] turn completion provenance', {
+        sessionId, turnId, providerSessionId, emittedAtMs: expect.any(Number), source: 'hook',
+        nativeBoundaryId: null, hookPromptId: 'notification-prompt', acceptedNativePromptId: 'prompt:reviewer-prompt',
+        lastNativeReplyId: 'review', providerAccepted: true, dispatchAttemptInFlight: false,
+      });
+    } finally {
+      subscription.dispose();
+      await session.dispose();
+    }
+  });
+
+  it.each(['before', 'after', 'no task'] as const)(
+    'commits the admitted turn reply before completion (detached notification: %s)',
+    async (notificationTiming) => {
+      const transcripts = createManualTranscriptFollowFixture();
+      const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+        transcripts: transcripts.service,
+      });
+      const sessionId = 'detached-task-turn-settlement';
+      const operations = createClaudeUnifiedTerminalProviderOperations({
+        ctx, directory: '/tmp/claude-project', happierSessionId: sessionId,
+        hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+      });
+      const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+        kind: 'create', sessionId, cwd: '/tmp/claude-project',
+      }, { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext);
+      const observed: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => observed.push(event));
+      const providerSessionId = 'claude-provider-session-1';
+      const turnId = 'host-review-turn';
+      const prompt = 'Review the proposed change';
+      const reply = 'The proposed change is ready.';
+      const activity = () => observed.filter(event => event.kind === 'runtime-activity-snapshot').at(-1);
+      const turnOutput = () => observed.filter(event => event.kind === 'turn-complete' || event.kind === 'transcript-message-committed');
+      try {
+        await operations.startProviderSession();
+        const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+        const observeSourceTranscript = session.observeSourceTranscript;
+        if (!hook || !observeSourceTranscript) throw new Error('native transcript transport was not registered');
+        await hook(providerSessionId, { hook_event_name: 'SessionStart', session_id: providerSessionId,
+          source: 'startup', transcript_path: '/tmp/claude-provider-session-1.jsonl' });
+        const emit = async (row: Readonly<Record<string, JsonValue>> & { uuid: string }) => {
+          const scopedRow = { ...row, sessionId: providerSessionId };
+          await transcripts.emitRow(scopedRow);
+          await observeSourceTranscript({ providerSessionId, sourceId: row.uuid, row: scopedRow });
+        };
+        const detachedTaskIds = ['detached-context', 'detached-review'];
+        if (notificationTiming !== 'no task') {
+          // Two Agents form an activity Run. Its last notification used to close the foreground turn.
+          for (const taskId of detachedTaskIds) {
+            const toolUseId = `tool-for-${taskId}`;
+            await emit({ type: 'assistant', uuid: toolUseId, message: { role: 'assistant', content: [
+              { type: 'tool_use', id: toolUseId, name: 'Agent', input: { description: taskId, run_in_background: true } },
+            ] } });
+            await emit(claudeAsyncAgentLaunchAck({ taskId, toolUseId, uuid: `ack-${taskId}` }));
+          }
+          await vi.waitFor(() => expect(activity()).toMatchObject({ activeCount: 2 }));
+        }
+        const notify = async () => {
+          for (const taskId of detachedTaskIds) {
+            await emit({
+              type: 'user', uuid: `notify-${taskId}`, origin: { kind: 'task-notification' },
+              message: { role: 'user', content: `<task-notification><task-id>${taskId}</task-id><status>completed</status></task-notification>` },
+            });
+          }
+        };
+
+        await expect(session.send({ inputIds: ['review-input'], input: { text: prompt },
+          delivery: { kind: 'newTurn', turnId } })).resolves.toEqual({ status: 'admitted' });
+        await hook(providerSessionId, { hook_event_name: 'UserPromptSubmit', session_id: providerSessionId, prompt });
+        expect(observed.filter(event => event.kind === 'input-accepted')).toMatchObject([
+          { inputIds: ['review-input'], delivery: { kind: 'newTurn', turnId } },
+        ]);
+
+        if (notificationTiming === 'before') {
+          await notify();
+          expect(turnOutput()).toEqual([]);
+          await vi.waitFor(() => expect(activity()).toMatchObject({ activeCount: 0 }));
+        }
+
+        await hook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId, last_assistant_message: reply });
+        expect(turnOutput()).toEqual([]);
+        await emit({ type: 'assistant', uuid: 'review-reply', message: {
+          role: 'assistant', content: [{ type: 'text', text: reply }], stop_reason: 'end_turn',
+        } });
+        if (notificationTiming === 'after') {
+          expect(activity()).toMatchObject({ activeCount: 2 });
+          await notify();
+          await vi.waitFor(() => expect(activity()).toMatchObject({ activeCount: 0 }));
+        }
+        expect(turnOutput()).toMatchObject([
+          { kind: 'transcript-message-committed', turnId, role: 'assistant', text: reply },
+          { kind: 'turn-complete', turnId },
+        ]);
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    },
+  );
+
+  it('preserves queued host custody when a different native prompt runs before injection', async () => {
+    const terminalHost = createTerminalHostFixture();
+    // The real terminal can remain unready after folder trust, before any queued bytes are written.
+    let screen = 'Starting Claude…';
+    const captureInputState = vi.fn(async () => ({
+      stable: true, currentInput: screen, observedAt: Date.now(),
+    }));
+    const ctx = createPluginContextFixture({ ...terminalHost.service, captureInputState }, createEventsFixture().service);
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'queued-native-overlap',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    });
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'queued-native-overlap', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    const observed: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => observed.push(event));
+    try {
+      await session.send({ inputIds: ['queued-input'], input: { text: 'queued prompt' },
+        delivery: { kind: 'newTurn', turnId: 'queued-host-turn' } });
+      expect(terminalHost.service.injectUserPrompt).not.toHaveBeenCalled();
+      const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
+      if (!hook) throw new Error('native hook transport was not registered');
+      const nativeSessionId = 'queued-overlap-provider-session';
+      await hook(nativeSessionId, { hook_event_name: 'SessionStart', session_id: nativeSessionId,
+        source: 'startup', transcript_path: '/tmp/queued-overlap.jsonl' });
+      await hook(nativeSessionId, { hook_event_name: 'UserPromptSubmit', session_id: nativeSessionId,
+        prompt: 'different native prompt' });
+      screen = IDLE_COMPOSER;
+      await hook(nativeSessionId, { hook_event_name: 'Stop', session_id: nativeSessionId });
+      await vi.waitFor(() => expect(terminalHost.service.injectUserPrompt).toHaveBeenCalled(), { timeout: 3_000 });
+      await hook(nativeSessionId, { hook_event_name: 'UserPromptSubmit', session_id: nativeSessionId,
+        prompt: 'queued prompt' });
+      await hook(nativeSessionId, { hook_event_name: 'Stop', session_id: nativeSessionId });
+      const starts = observed.filter(event => event.kind === 'turn-start');
+      expect(starts).toHaveLength(2);
+      expect(starts[0]).toMatchObject({ startedBy: 'provider' });
+      expect(starts[0]?.turnId).not.toBe('queued-host-turn');
+      expect(observed.filter(event => event.kind === 'input-accepted')).toMatchObject([
+        { inputIds: ['queued-input'], delivery: { kind: 'newTurn', turnId: 'queued-host-turn' } },
+      ]);
+      expect(starts[1]).toMatchObject({ startedBy: 'host', turnId: 'queued-host-turn' });
+      expect(observed.filter(event => event.kind === 'turn-complete')).toMatchObject([
+        { turnId: starts[0]?.turnId }, { turnId: 'queued-host-turn' },
+      ]);
+    } finally {
+      subscription.dispose();
+      await session.dispose();
+    }
   });
 
   it('keeps host turn identity through acceptance, completion, follow-up, and cancellation', async () => {
@@ -886,11 +1298,13 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     const transcripts = createManualTranscriptFollowFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { transcripts: transcripts.service });
     const operations = createClaudeUnifiedTerminalProviderOperations({ ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-sidechain-usage',
-      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default', initialModelId: 'claude-sonnet-4-6',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default', initialModelId: 'claude-haiku-4-5',
       knownProviderSession: { providerSessionId: 'native-session', transcriptPath: '/tmp/claude-sidechain-usage.jsonl' } });
     const observations: Array<Readonly<{ source: string; modelId: string | null }>> = [];
     const effectiveModels: string[] = [];
-    operations.subscribeUsageObservation(observation => observations.push(observation));
+    operations.subscribeUsageObservation(observation => {
+      if (observation.source !== 'claude-statusline-context') observations.push(observation);
+    });
     operations.subscribeEffectiveModel(evidence => effectiveModels.push(evidence.modelId));
     try {
       await operations.startProviderSession();
@@ -902,16 +1316,18 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await transcripts.emitRow({ type: 'assistant', uuid: 'unknown-child-record', sessionId: 'native-session', isSidechain: true, parent_tool_use_id: 'task-tool',
         message: { id: 'unknown-child-request', usage: { input_tokens: 5, output_tokens: 1 } } });
       await transcripts.emitRow({ type: 'result', subtype: 'error_max_turns', uuid: 'failed-summary', session_id: 'native-session', total_cost_usd: 0.2,
-        usage: { input_tokens: 1 }, modelUsage: {
-          'claude-sonnet-4-6': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
-          'claude-haiku-4-5': { inputTokens: 20, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+        usage: { input_tokens: 1, iterations: [{ type: 'message', input_tokens: 10, output_tokens: 2 }] }, modelUsage: {
+          'claude-sonnet-4-6': { inputTokens: 10, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 200_000 },
+          'claude-haiku-4-5': { inputTokens: 20, outputTokens: 3, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 100_000 },
         } });
       expect(observations).toEqual([
         expect.objectContaining({ nativeRecordId: 'main-record', modelId: 'claude-sonnet-4-6', turnId: 'host-paid-turn' }),
-        expect.objectContaining({ nativeRecordId: 'child-record', inferenceId: 'child-request', modelId: 'claude-haiku-4-5', tokens: expect.objectContaining({ total: 23 }) }),
+        expect.objectContaining({ nativeRecordId: 'child-record', inferenceId: 'child-request', modelId: 'claude-haiku-4-5',
+          tokens: expect.objectContaining({ input: 20, output: 3, total: null }) }),
         expect.objectContaining({ nativeRecordId: 'unknown-child-record', modelId: null }),
         expect.objectContaining({ source: 'claude-sdk-result', nativeRecordId: 'failed-summary', modelId: null, tokens: expect.objectContaining({ total: 35 }),
-          cost: expect.objectContaining({ reportedUsd: 0.2, costSource: 'provider_reported_api_equivalent' }) }),
+          cost: expect.objectContaining({ reportedUsd: 0.2, costSource: 'provider_reported_api_equivalent' }),
+          contextWindowTokens: null, contextSnapshot: expect.objectContaining({ modelId: null, windowTokens: null }) }),
       ]);
       // Sidechain rows have no proven foreground-turn ownership; whole-Session
       // summaries cannot allocate their residual cost to the current turn.
@@ -949,7 +1365,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       source: string;
       cost: Readonly<Record<string, unknown>> | null;
     }> = [];
-    operations.subscribeUsageObservation((observation) => observations.push(observation));
+    operations.subscribeUsageObservation(observation => {
+      if (observation.source !== 'claude-statusline-context') observations.push(observation);
+    });
 
     try {
       await operations.startProviderSession();
@@ -1131,6 +1549,87 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
+  it.each([
+    { initialUltracode: false, deferredEffort: false },
+    { initialUltracode: true, deferredEffort: false },
+    { initialUltracode: true, deferredEffort: true },
+  ])('restores the selected regular effort when disabling ultracode after resume (launch ultracode=$initialUltracode, deferred effort=$deferredEffort)', async ({ initialUltracode, deferredEffort }) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-resume-effort-'));
+    const idle = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts'].join('\n');
+    const confirmation = ['Set reasoning effort to medium', idle].join('\n');
+    const generating = ['● working', '✶ Forging… (10s · esc to interrupt)', '  ⏸ manual'].join('\n');
+    const controlPort = createFakeControlPort({ captures: [
+      ...(deferredEffort ? [generating, generating] : []), idle, idle, confirmation,
+    ] });
+    const terminalHost = createTerminalHostFixture();
+    terminalHost.service.controlPort = vi.fn(async () => controlPort);
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      enabledFeatures: [CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID],
+      publishSessionEvent: vi.fn(async () => ({ status: 'custodied' as const })),
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-resume-effort', hostPreference: 'zellij',
+      launchEnv: { CLAUDE_CONFIG_DIR: configDir }, permissionMode: 'default', initialModelId: 'claude-opus-5-5',
+      initialEffort: deferredEffort ? 'high' : 'medium', initialUltracode,
+      knownProviderSession: { providerSessionId: 'native-resume-effort', transcriptPath: '/tmp/native-resume-effort.jsonl' },
+      launchIntent: { kind: 'resume_native', providerSessionId: 'native-resume-effort' },
+      tuiControl: { timings: { commandSettleMs: 0, verifyPollTimeoutMs: 0 } },
+    });
+    try {
+      await operations.startProviderSession();
+      if (deferredEffort) {
+        await expect(operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'medium' } }))
+          .resolves.toMatchObject({ status: 'applied', timing: 'next_idle' });
+        expect(controlPort.sentLiteral).toEqual([]);
+      }
+      await expect(operations.updateProviderConfiguration({ configOption: { id: 'ultracode', value: false } }))
+        .resolves.toMatchObject({ status: 'applied' });
+      expect(controlPort.sentLiteral).toEqual(['/effort medium']);
+      const sends = controlPort.sentLiteral.length;
+      await operations.updateProviderConfiguration({ configOption: { id: 'ultracode', value: false } });
+      expect(controlPort.sentLiteral).toHaveLength(sends);
+    } finally {
+      await operations.disposeProviderSession();
+      await rm(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refines verified terminal effort only after an actual model observation', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'claude-effort-proof-'));
+    const idle = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts'].join('\n');
+    const confirmation = (effort: string) => [`Set reasoning effort to ${effort}`, '╭─────╮', '│ >   │', '╰─────╯'].join('\n');
+    const controlPort = createFakeControlPort({ captures: [idle, idle, confirmation('high'), idle, idle, confirmation('medium')] });
+    const terminalHost = createTerminalHostFixture();
+    terminalHost.service.controlPort = vi.fn(async () => controlPort);
+    const transcripts = createManualTranscriptFollowFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      transcripts: transcripts.service, enabledFeatures: [CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID],
+      publishSessionEvent: vi.fn(async () => ({ status: 'custodied' as const })),
+    });
+    const operations = createClaudeUnifiedTerminalProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-effort-proof', hostPreference: 'zellij',
+      launchEnv: { CLAUDE_CONFIG_DIR: configDir }, permissionMode: 'default', initialModelId: 'sonnet',
+      knownProviderSession: { providerSessionId: 'native-effort-proof', transcriptPath: '/tmp/native-effort-proof.jsonl' },
+      tuiControl: { timings: { commandSettleMs: 0 } },
+    });
+    const observedModels: unknown[] = [];
+    operations.subscribeEffectiveModel(evidence => observedModels.push(evidence));
+    try {
+      await operations.startProviderSession();
+      await expect(operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'high' } }))
+        .resolves.toMatchObject({ status: 'applied' });
+      expect(observedModels).toEqual([]);
+      await transcripts.emitRow({ type: 'assistant', uuid: 'actual-main', session_id: 'native-effort-proof',
+        message: { model: 'claude-sonnet-4-6', content: [{ type: 'text', text: 'ready' }] } });
+      await expect(operations.updateProviderConfiguration({ configOption: { id: 'reasoning_effort', value: 'medium' } }))
+        .resolves.toMatchObject({ status: 'applied' });
+      expect(observedModels.at(-1)).toMatchObject({ modelId: 'claude-sonnet-4-6', reasoningEffort: 'medium' });
+    } finally {
+      await operations.disposeProviderSession();
+      await rm(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('checks terminal host liveness at runtime action boundaries, not as an idle heartbeat', async () => {
     vi.useFakeTimers();
     const terminalHost = createTerminalHostFixture();
@@ -1282,7 +1781,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       if (nativeMode === null) expect(launchArgs).not.toContain('--permission-mode');
       else expect(hasSplitFlagValue(launchArgs, '--permission-mode', nativeMode)).toBe(true);
       expect(hasSplitFlagValue(launchArgs, '--permission-mode', 'bypassPermissions')).toBe(false);
-      expect(JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!)).not.toHaveProperty('skipDangerousModePermissionPrompt');
+      expect(readLaunchSettings(launchArgs)).not.toHaveProperty('skipDangerousModePermissionPrompt');
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
@@ -1308,7 +1807,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       expect(countArg(launchArgs, '--allow-dangerously-skip-permissions')).toBe(1);
       expect(hasSplitFlagValue(launchArgs, '--permission-mode', 'bypassPermissions')).toBe(true);
       expect(countArg(launchArgs, '--settings')).toBe(1);
-      expect(JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!)).toMatchObject({
+      expect(readLaunchSettings(launchArgs)).toMatchObject({
         skipDangerousModePermissionPrompt: true,
       });
     } finally {
@@ -1399,7 +1898,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       const launchArgs = (terminalHost.service.createOrAttachHost as ReturnType<typeof vi.fn>)
         .mock.calls[0]?.[0]?.launch?.args as string[];
       expect(launchArgs.filter((arg) => arg === '--settings')).toHaveLength(1);
-      expect(JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!)).toMatchObject({
+      expect(readLaunchSettings(launchArgs)).toMatchObject({
         ultracode: true,
       });
     } finally {
@@ -1422,6 +1921,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       return {
         startServerOptions,
         service: {
+          ...createSessionHooksFixture().service,
           startServer: vi.fn(async (options: Record<string, unknown>) => {
             startServerOptions.push(options);
             return {
@@ -1455,6 +1955,70 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       return dir;
     }
 
+    it('publishes the current native context and skips unchanged statusline samples', async () => {
+      const terminalHost = createTerminalHostFixture();
+      const sessionHooks = createStatuslineSessionHooksFixture();
+      const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+        sessionHooks: sessionHooks.service,
+      });
+      const runtime = createClaudeUnifiedTerminalProviderOperations({
+        ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-statusline-context',
+        hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+      });
+      const session = createClaudeNativeSessionRuntimeFromOperations(runtime, {
+        kind: 'create', sessionId: 'happy-statusline-context', cwd: '/tmp/claude-project',
+      }, { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext);
+      const contextReads: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>[] = [];
+      const watch = session.watch(event => {
+        if (event.kind === 'usage-observed') contextReads.push(event);
+      });
+      const usage = { input_tokens: 10_000, cache_creation_input_tokens: 3_000, cache_read_input_tokens: 7_000, output_tokens: 5_000 };
+      const sample = {
+        session_id: 'native-statusline-context', model: { id: 'muse-spark-1.3-contributor' },
+        context_window: { context_window_size: 1_000_000, total_input_tokens: 20_000,
+          used_percentage: 2, current_usage: usage },
+      };
+
+      try {
+        await runtime.startProviderSession();
+        const { onStatuslineUpdate } = sessionHooks.startServerOptions[0] as {
+          onStatuslineUpdate: (data: Record<string, unknown>) => void | Promise<void>;
+        };
+        await onStatuslineUpdate(sample);
+        expect(contextReads).toEqual([expect.objectContaining({
+          context: expect.objectContaining({
+            modelId: sample.model.id, usedTokens: 20_000, windowTokens: 1_000_000, source: 'provider_live',
+          }),
+        })]);
+        expect(contextReads[0]).not.toHaveProperty('tokens');
+        expect(contextReads[0]).not.toHaveProperty('accounting');
+
+        await onStatuslineUpdate({
+          ...sample, context_window: { ...sample.context_window, current_usage: { ...usage, output_tokens: 9_000 } },
+        });
+        await onStatuslineUpdate({ ...sample, session_id: 'foreign-statusline-context', context_window: {
+          ...sample.context_window, total_input_tokens: 100_000, current_usage: { ...usage, input_tokens: 90_000 },
+        } });
+        expect(contextReads).toHaveLength(1);
+
+        await onStatuslineUpdate({
+          ...sample, context_window: { ...sample.context_window, total_input_tokens: 20_100,
+            current_usage: { ...usage, input_tokens: 10_100 } },
+        });
+        expect(contextReads.map(event => event.context?.usedTokens)).toEqual([20_000, 20_100]);
+
+        await onStatuslineUpdate({
+          ...sample, context_window: { ...sample.context_window, total_input_tokens: 0, current_usage: null },
+        });
+        expect(contextReads.map(event => event.context?.usedTokens)).toEqual([20_000, 20_100, 0]);
+      } finally {
+        await watch.dispose();
+        await session.dispose();
+      }
+    });
+
     it('merges a secret-free statusline forwarder command into the single --settings overlay and chains the user original', async () => {
       const terminalHost = createTerminalHostFixture();
       const events = createEventsFixture();
@@ -1482,7 +2046,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         const settingsFlags = launchArgs.filter((arg) => arg === '--settings');
         expect(settingsFlags).toHaveLength(1);
 
-        const overlay = JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!) as {
+        const overlay = readLaunchSettings(launchArgs) as {
           ultracode?: boolean;
           statusLine?: { type: string; command: string; padding?: number };
         };
@@ -1497,10 +2061,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         expect(b64Match).not.toBeNull();
         expect(Buffer.from(b64Match![1]!, 'base64').toString('utf8')).toBe('my-status --fancy');
 
-        // S7 hardening carry-over: the hook secret must never appear in Claude's argv.
-        const secret = sessionHooks.startServerOptions[0]?.sessionHookSecret as string;
-        expect(secret).toBeTruthy();
-        expect(launchArgs.join(' ')).not.toContain(secret);
+        // S7 hardening carry-over: the plugin never holds the hook secret (the host generates it and
+        // hands back only a file path), so it cannot reach Claude's argv.
+        expect(sessionHooks.startServerOptions[0]).not.toHaveProperty('sessionHookSecret');
+        expect(sessionHooks.startServerOptions[0]).not.toHaveProperty('permissionHookSecret');
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
       }
@@ -1528,7 +2092,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         const launchArgs = (terminalHost.service.createOrAttachHost as ReturnType<typeof vi.fn>)
           .mock.calls[0]?.[0]?.launch?.args as string[];
         expect(countArg(launchArgs, '--settings')).toBe(1);
-        expect(JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!)).not.toHaveProperty('statusLine');
+        expect(readLaunchSettings(launchArgs)).not.toHaveProperty('statusLine');
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
       }
@@ -1556,7 +2120,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         const launchArgs = (terminalHost.service.createOrAttachHost as ReturnType<typeof vi.fn>)
           .mock.calls[0]?.[0]?.launch?.args as string[];
         expect(countArg(launchArgs, '--settings')).toBe(1);
-        expect(JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!)).not.toHaveProperty('statusLine');
+        expect(readLaunchSettings(launchArgs)).not.toHaveProperty('statusLine');
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
       }
@@ -1884,6 +2448,24 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
           publishedSessionId: 'claude-first-session',
           nativeSessionLogPath: provenTranscriptPath,
         }));
+
+        // Native /clear JSONL wraps a new conversation around SDK messages that
+        // can still carry the old session_id. The JSONL sessionId owns the row.
+        await writeFile(unreadableTranscriptPath, `${JSON.stringify({
+          type: 'assistant', uuid: 'second-session-reply',
+          sessionId: 'claude-second-session', session_id: 'claude-first-session',
+          timestamp: new Date().toISOString(),
+          message: { role: 'assistant', content: [{ type: 'text', text: 'second reply' }], stop_reason: 'end_turn' },
+        })}\n`, 'utf8');
+        await options.onSessionHook?.('claude-second-session', {
+          session_id: 'claude-second-session',
+          transcript_path: unreadableTranscriptPath,
+          hook_event_name: 'SessionStart',
+        });
+        await vi.waitFor(() => expect(publishes().at(-1)).toEqual(expect.objectContaining({
+          publishedSessionId: 'claude-second-session',
+          nativeSessionLogPath: unreadableTranscriptPath,
+        })));
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
         await rm(tempDir, { recursive: true, force: true });
@@ -1929,26 +2511,30 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }
     });
 
-    it('honors the env override for the permission ceiling', async () => {
+    it.each([90, 180])('aligns terminal permission hooks with the admitted Session ceiling (%s seconds)', async seconds => {
       const terminalHost = createTerminalHostFixture();
       const events = createEventsFixture();
-      const sessionHooks = createStatuslineSessionHooksFixture();
+      const sessionHooks = createSessionHooksFixture();
       const ctx = createPluginContextFixture(terminalHost.service, events.service, {
         sessionHooks: sessionHooks.service,
       });
       const runtime = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
         ctx,
         directory: '/tmp/claude-project',
-        happierSessionId: 'happy-session-ceiling-env',
+        happierSessionId: `happy-session-ceiling-env-${seconds}`,
         hostPreference: 'zellij',
-        launchEnv: { HAPPIER_CLAUDE_PERMISSION_HOOK_TIMEOUT_SECONDS: '90' },
+        launchEnv: { HAPPIER_CLAUDE_PERMISSION_HOOK_TIMEOUT_SECONDS: String(seconds) },
         permissionMode: 'default',
       })).operations;
 
       try {
         await runtime.startProviderSession();
-        const options = sessionHooks.startServerOptions[0] as { permissionRequestTimeoutMs?: number | null };
-        expect(options.permissionRequestTimeoutMs).toBe(90_000);
+        const options = sessionHooks.service.startServer.mock.calls[0]?.[0];
+        const pluginFiles = sessionHooks.service.createPluginDir.mock.calls[0]?.[0].files ?? [];
+        const installedHooks = pluginFiles.find((file: { path: string }) => file.path === 'hooks/hooks.json')?.json;
+        expect(options.permissionRequestTimeoutMs).toBe(seconds * 1000);
+        expect(installedHooks.hooks.PermissionRequest[0].hooks[0].timeout).toBe(seconds);
+        expect(installedHooks.hooks.PreToolUse[0].hooks[0].timeout).toBe(seconds);
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
       }
@@ -1976,7 +2562,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       const launchArgs = (terminalHost.service.createOrAttachHost as ReturnType<typeof vi.fn>)
         .mock.calls[0]?.[0]?.launch?.args as string[];
       expect(countArg(launchArgs, '--settings')).toBe(1);
-      expect(JSON.parse(launchArgs[launchArgs.indexOf('--settings') + 1]!)).not.toHaveProperty('ultracode');
+      expect(readLaunchSettings(launchArgs)).not.toHaveProperty('ultracode');
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
@@ -2358,7 +2944,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
-  it('clears a provider-unavailable durable blocker when the screen becomes writable again', async () => {
+  it('retains a chooser-blocked Pending head until the screen becomes writable again', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
     const terminalHost = createTerminalHostFixture();
@@ -2412,15 +2998,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       });
       expect(terminalHost.service.injectUserPrompt).not.toHaveBeenCalled();
 
-      const completion = runtime.waitForTurnCompletion();
       await vi.advanceTimersByTimeAsync(20);
 
-      await expect(completion).resolves.toBeUndefined();
-      expect(rejected).toEqual([{
-        localIds: ['local-provider-unavailable-screen'],
-        userMessageSeq: null,
-        deliveryBlockedReason: 'provider_unavailable_before_acceptance',
-      }]);
+      expect(rejected).toEqual([]);
       expect(cleared).toEqual([]);
 
       terminalHost.service.captureInputState = vi.fn(async () => ({
@@ -2431,9 +3011,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
 
       await runtime.startProviderSession();
 
-      expect(cleared).toEqual([{
-        deliveryBlockedReason: 'provider_unavailable_before_acceptance',
-      }]);
+      expect(cleared).toEqual([]);
       expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledTimes(1);
       expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledWith(
         expect.anything(),
@@ -2490,6 +3068,55 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
 
+  });
+
+  it.each([false, true])('settles terminal failure independently of held account-usage delivery (sidechain=%s)', async sidechain => {
+    const terminalHost = createTerminalHostFixture();
+    const events = createEventsFixture();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const observations: unknown[] = [];
+    const ctx = createPluginContextFixture(terminalHost.service, events.service, { accountUsage: {
+      async resolveSourceContext() { return null; },
+      async recordSnapshot(input: unknown) { observations.push(input); await held; return { status: 'recorded' }; },
+    } });
+    const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-quota-held',
+      hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
+    }));
+    const runtime = envelope.operations;
+    const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
+      observeTerminalLifecycle(observation: unknown): Promise<void>;
+    }>;
+    const runtimeEvents: unknown[] = [];
+    runtime.subscribeRuntimeEvents(event => { runtimeEvents.push(event); });
+    let observed: Promise<void> | undefined;
+    let settled = false;
+    try {
+      await runtime.sendTurnPrompt('first prompt');
+      await nativeRuntime.observeTerminalLifecycle({ agentId: 'claude', type: 'prompt_submitted',
+        promptText: 'first prompt', source: 'hook', observedAtMs: Date.now() });
+      observed = nativeRuntime.observeTerminalLifecycle({ agentId: 'claude', type: 'turn_failed',
+        reason: 'stop_failure_hook', source: 'hook', detail: 'Usage limit reached',
+        evidence: { hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'Usage limit reached' },
+        ...(sidechain ? { sidechainAgentId: 'quota-child' } : {}),
+      }).then(() => { settled = true; });
+      await vi.waitFor(() => expect(observations).toHaveLength(1));
+      await vi.waitFor(() => expect(settled).toBe(true));
+      if (sidechain) {
+        expect(observations[0]).not.toHaveProperty('policyDisposition');
+        expect(runtimeEvents).not.toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'turn-failed' })]));
+        await nativeRuntime.observeTerminalLifecycle({ agentId: 'claude', type: 'completion_candidate' });
+        await expect(runtime.waitForTurnCompletion()).resolves.toBeUndefined();
+      } else {
+        expect(observations[0]).toHaveProperty('policyDisposition', 'evidence_only');
+        expect(runtimeEvents).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'turn-failed' })]));
+        await expect(runtime.waitForTurnCompletion()).rejects.toThrow();
+      }
+    } finally {
+      release(); await observed;
+      await runtime.resetOrDisposeRuntime().catch(() => undefined);
+    }
   });
 
   it('does not fail the parent turn on a sidechain-attributed StopFailure (ported R-11 / HF-3)', async () => {
@@ -2763,7 +3390,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     const recordInstant = '2026-01-02T03:04:05.000Z';
     const transcripts = createManualTranscriptFollowFixture([{
       type: 'assistant', uuid: 'historical-workflow', session_id: 'claude-provider-session-1', timestamp: recordInstant,
-      message: { content: [{ type: 'tool_use', id: 'wf_historical', name: 'Workflow', input: { script: "export const meta = { name: 'Historical workflow' }" } }] },
+      message: { model: 'old-model', content: [{ type: 'tool_use', id: 'wf_historical', name: 'Workflow', input: { script: "export const meta = { name: 'Historical workflow' }" } }] },
     }, {
       type: 'system', uuid: 'historical-task-start', session_id: 'claude-provider-session-1',
       subtype: 'task_started', task_id: 'workflow-task-1', tool_use_id: 'wf_historical', task_type: 'local_workflow',
@@ -2778,7 +3405,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
     });
     const activityEvents: AgentSessionRuntimeEvent[] = [];
+    const observedModels: string[] = [];
     operations.subscribeCanonicalAgentSessionEvents((event) => activityEvents.push(event));
+    operations.subscribeEffectiveModel(evidence => observedModels.push(evidence.modelId));
     try {
       await operations.startProviderSession();
       const options = (ctx.agentRuntime.sessionHooks.startServer as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
@@ -2792,6 +3421,17 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         hook_event_name: 'SessionStart', session_id: 'claude-provider-session-1', source: 'startup',
         transcript_path: '/tmp/claude-provider-session-1.jsonl',
       });
+      expect(observedModels).toEqual([]);
+      await transcripts.emitRow({
+        type: 'assistant', uuid: 'replayed-model', session_id: 'claude-provider-session-1', isReplay: true,
+        message: { model: 'replayed-model', content: [{ type: 'text', text: 'historical' }] },
+      });
+      expect(observedModels).toEqual([]);
+      await transcripts.emitRow({
+        type: 'assistant', uuid: 'live-model', session_id: 'claude-provider-session-1',
+        message: { model: 'actual-model', content: [{ type: 'text', text: 'ready' }] },
+      });
+      expect(observedModels).toEqual(['actual-model']);
       expect(activityEvents.some((event) => event.kind === 'runtime-activity-snapshot' && event.state === 'active')).toBe(false);
       await transcripts.emitRow({
         type: 'system', uuid: 'live-task-start', session_id: 'claude-provider-session-1',
@@ -2904,7 +3544,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
 
   it.each(['hook', 'known-resume', 'statusline'] as const)('publishes unknown when required ordered history fails and preserves the admission error (%s)', async (ingress) => {
     const terminalHost = createTerminalHostFixture();
-    const baselineFailure = new Error('required history unavailable');
+    const baselineFailure = Object.assign(new Error('required history unavailable'), {
+      code: 'native_agent_terminal_transcript_follow_admission_failed',
+    });
     const transcripts = createManualTranscriptFollowFixture();
     const followSource = vi.fn(async () => { throw baselineFailure; });
     const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
@@ -2945,6 +3587,8 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await vi.waitFor(() => expect(activityEvents.at(-1)).toMatchObject({
         kind: 'runtime-activity-snapshot', state: 'unknown', activeCount: 0,
       }));
+      await expect(runtime.sendProviderTurnPrompt('later input must settle without readmission')).rejects.toBe(baselineFailure);
+      expect(followSource).toHaveBeenCalledTimes(1);
     } finally { await runtime.disposeProviderSession(); }
   });
 
@@ -3314,6 +3958,55 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     } finally {
       dateNow.mockRestore();
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
+    }
+  });
+
+  it('clears a terminal scheduled wake on the next authenticated prompt', async () => {
+    const terminalHost = createTerminalHostFixture();
+    const events = createEventsFixture();
+    const transcripts = createManualTranscriptFollowFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, events.service, {
+      transcripts: transcripts.service,
+    });
+    const providerSessionId = 'claude-provider-session-1';
+    const runtime = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx,
+      directory: '/tmp/claude-project',
+      happierSessionId: 'happy-session-terminal-scheduled-wake',
+      hostPreference: 'zellij',
+      launchEnv: {},
+      permissionMode: 'default',
+      knownProviderSession: {
+        providerSessionId,
+        transcriptPath: '/tmp/claude-provider-session-1.jsonl',
+      },
+    })).operations;
+    const snapshots: AgentSessionRuntimeEvent[] = [];
+    runtime.subscribeCanonicalAgentSessionEvents(event => {
+      if (event.kind === 'runtime-activity-snapshot') snapshots.push(event);
+    });
+
+    try {
+      await runtime.startProviderSession();
+      const hookRequest = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+      if (!hookRequest?.onSessionHook) throw new Error('session hook server was not started');
+
+      await hookRequest.onSessionHook(providerSessionId, {
+        hook_event_name: 'Stop',
+        session_id: providerSessionId,
+        session_crons: [{ id: 'loop', schedule: '*/5 * * * *', recurring: true, prompt: 'continue' }],
+      });
+      expect(snapshots.at(-1)).toMatchObject({ state: 'idle', activeCount: 0, scheduledWake: { pendingUntil: null } });
+
+      await hookRequest.onSessionHook(providerSessionId, {
+        hook_event_name: 'UserPromptSubmit',
+        session_id: providerSessionId,
+        prompt: 'continue',
+      });
+      expect(snapshots.at(-1)).toMatchObject({ state: 'idle', activeCount: 0 });
+      expect(snapshots.at(-1)).not.toHaveProperty('scheduledWake');
+    } finally {
+      await runtime.resetOrDisposeRuntime();
     }
   });
 
@@ -3800,7 +4493,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       });
       await Promise.resolve();
       expect(completionSettled).toBe(false);
-      expect(compactionEvents).toContainEqual(expect.objectContaining({ kind: 'context-compaction', phase: 'completed', trigger: 'unknown' }));
+      expect(compactionEvents).toEqual([]);
 
       await nativeRuntime.observeTerminalLifecycle({
         agentId: 'claude',
@@ -4003,7 +4696,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
-  it('interrupts a current native queued input only on a real-proof tmux host', async () => {
+  it('interrupts a current native queued input on a tmux host that declares an Escape interrupt', async () => {
     vi.useFakeTimers();
     const terminalHost = createTerminalHostFixture();
     Object.assign(terminalHost.handle, { kind: 'tmux' as const });
@@ -4205,6 +4898,147 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
     await steer;
+  it('interrupts a current native queued input on a holder PTY that declares an Escape interrupt', async () => {
+    vi.useFakeTimers();
+    const terminalHost = createTerminalHostFixture();
+    Object.assign(terminalHost.handle, { kind: 'pty' as const });
+    const events = createEventsFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, events.service);
+    const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx,
+      directory: '/tmp/claude-project',
+      happierSessionId: 'happy-session-interrupt-and-run-pty',
+      hostPreference: 'windows_console',
+      launchEnv: {},
+      permissionMode: 'default',
+    }));
+    const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
+      interruptPendingInputAndRun(request: Readonly<{ localId: string }>): Promise<unknown>;
+    }>;
+
+    try {
+      await envelope.operations.sendTurnPrompt('first prompt');
+      await envelope.nativeRuntime.observeTerminalLifecycle({
+        agentId: 'claude',
+        type: 'prompt_submitted',
+        promptText: 'first prompt',
+        observedAtMs: 123,
+        source: 'hook',
+      });
+
+      let captureCount = 0;
+      terminalHost.service.captureInputState = vi.fn(async () => {
+        captureCount += 1;
+        return {
+          stable: true,
+          currentInput: captureCount === 1
+            ? '✻ Pondering… (esc to interrupt)\n│ > │'
+            : [
+              '✻ Pondering… (esc to interrupt)',
+              'Press up to edit queued messages',
+              '│ > │',
+            ].join('\n'),
+          observedAt: 200,
+        };
+      });
+
+      const queued = envelope.nativeRuntime.send(
+        { v: 1, text: 'run this next' },
+        {
+          deliverAs: 'steer',
+          localInputId: 'local-interrupt-and-run',
+          localInputIds: ['local-interrupt-and-run'],
+          userMessageSeq: 42,
+        },
+      );
+      void queued.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(400);
+
+      await expect(nativeRuntime.interruptPendingInputAndRun({
+        localId: 'local-interrupt-and-run',
+      })).resolves.toMatchObject({
+        ok: true,
+        status: 'interrupted',
+        localId: 'local-interrupt-and-run',
+      });
+      expect(terminalHost.service.interruptTurn).toHaveBeenCalledTimes(1);
+    } finally {
+      await envelope.operations.resetOrDisposeRuntime().catch(() => undefined);
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps interrupt-and-run closed on a host that does not declare an Escape interrupt', async () => {
+    vi.useFakeTimers();
+    const terminalHost = createTerminalHostFixture();
+    Object.assign(terminalHost.handle, { kind: 'tmux' as const });
+    Object.assign(terminalHost.service, { interruptSendsEscape: () => false });
+    const events = createEventsFixture();
+    const ctx = createPluginContextFixture(terminalHost.service, events.service);
+    const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+      ctx,
+      directory: '/tmp/claude-project',
+      happierSessionId: 'happy-session-interrupt-and-run-undeclared',
+      hostPreference: 'tmux',
+      launchEnv: {},
+      permissionMode: 'default',
+    }));
+    const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
+      interruptPendingInputAndRun(request: Readonly<{ localId: string }>): Promise<unknown>;
+    }>;
+
+    try {
+      await envelope.operations.sendTurnPrompt('first prompt');
+      await envelope.nativeRuntime.observeTerminalLifecycle({
+        agentId: 'claude',
+        type: 'prompt_submitted',
+        promptText: 'first prompt',
+        observedAtMs: 123,
+        source: 'hook',
+      });
+
+      let captureCount = 0;
+      terminalHost.service.captureInputState = vi.fn(async () => {
+        captureCount += 1;
+        return {
+          stable: true,
+          currentInput: captureCount === 1
+            ? '✻ Pondering… (esc to interrupt)\n│ > │'
+            : [
+              '✻ Pondering… (esc to interrupt)',
+              'Press up to edit queued messages',
+              '│ > │',
+            ].join('\n'),
+          observedAt: 200,
+        };
+      });
+
+      const queued = envelope.nativeRuntime.send(
+        { v: 1, text: 'run this next' },
+        {
+          deliverAs: 'steer',
+          localInputId: 'local-interrupt-and-run',
+          localInputIds: ['local-interrupt-and-run'],
+          userMessageSeq: 42,
+        },
+      );
+      void queued.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(400);
+
+      await expect(nativeRuntime.interruptPendingInputAndRun({
+        localId: 'local-interrupt-and-run',
+      })).resolves.toMatchObject({
+        ok: false,
+        status: 'unsupported',
+        localId: 'local-interrupt-and-run',
+      });
+      expect(terminalHost.service.interruptTurn).not.toHaveBeenCalled();
+    } finally {
+      await envelope.operations.resetOrDisposeRuntime().catch(() => undefined);
+      vi.useRealTimers();
+    }
+  });
+
 
     expect(steerSettled).toHaveBeenCalledTimes(1);
   });
@@ -4307,6 +5141,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       observedAt: 101,
     }));
     const sessionHooks = {
+      ...createSessionHooksFixture().service,
       startServer: vi.fn(async () => ({
         port: 43123,
         stop: vi.fn(),
@@ -4590,7 +5425,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       observedAt: Date.now(),
     }));
     const fakePort = createFakeControlPort({
-      captures: [SAFEGUARD_PAUSE_DIALOG, IDLE_COMPOSER],
+      captures: [IDLE_COMPOSER, SAFEGUARD_PAUSE_DIALOG, IDLE_COMPOSER],
     });
     terminalHost.service.controlPort = vi.fn(async () => fakePort);
     const requestDecision = vi.fn(async () => ({
@@ -5554,12 +6389,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
-  it('reports already-effective convergence when a post-launch update matches the launch config (L5d)', async () => {
-    // Anti-hot-loop convergence: a pending override whose requested values equal the
-    // launch-effective config can never be "applied harder" — without this short-circuit the
-    // host override-synchronizer keeps it pending and re-attempts it at every metadata event /
-    // turn boundary forever. A request that genuinely differs stays pending
-    // (requires_interactive_control) because live TUI control is gated off.
+  it('keeps unverified launch effort pending when native controls are unavailable (L5d)', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const ctx = createPluginContextFixture(terminalHost.service, events.service);
@@ -5577,15 +6407,15 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await runtime.updateSessionRuntimeConfig({ configOption: { id: 'reasoning_effort', value: 'high' } });
       await runtime.startProviderSession();
 
-      // Same model as launch → converged, not pending.
+      // Matching model intent still needs its selected effort verified after a native resume.
       await expect(runtime.updateSessionRuntimeConfig({ modelId: 'claude-opus-4-8' })).resolves.toEqual(
-        expect.objectContaining({ status: 'applied', timing: 'skipped_already_effective' }),
+        expect.objectContaining({ status: 'requires_interactive_control' }),
       );
-      // Same effort as launch (case-insensitive) → converged.
+      // A launch flag alone cannot settle the same effort request.
       await expect(runtime.updateSessionRuntimeConfig({
         configOption: { id: 'reasoning_effort', value: 'High' },
       })).resolves.toEqual(
-        expect.objectContaining({ status: 'applied', timing: 'skipped_already_effective' }),
+        expect.objectContaining({ status: 'requires_interactive_control' }),
       );
       // Different model → genuinely pending.
       await expect(runtime.updateSessionRuntimeConfig({ modelId: 'claude-sonnet-4-6' })).resolves.toEqual(
@@ -5613,7 +6443,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
-  it('reports already-effective convergence for ultracode and fallback-model post-launch matches (L5d)', async () => {
+  it('keeps matching launch ultracode and fallback settings deferred (L5d)', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const ctx = createPluginContextFixture(terminalHost.service, events.service);
@@ -5634,16 +6464,16 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await expect(runtime.updateSessionRuntimeConfig({
         configOption: { id: 'ultracode', value: 'true' },
       })).resolves.toEqual(
-        expect.objectContaining({ status: 'applied', timing: 'skipped_already_effective' }),
+        expect.objectContaining({ status: 'applied', timing: 'before_next_prompt' }),
       );
       await expect(runtime.updateSessionRuntimeConfig({
         configOption: { id: 'ultracode', value: 'false' },
       })).resolves.toEqual(
         expect.objectContaining({ status: 'requires_interactive_control' }),
       );
-      // No fallback model was set at launch; requesting a cleared fallback is already effective.
+      // The fallback remains a launch setting even when unchanged.
       await expect(runtime.updateSessionRuntimeConfig({ fallbackModel: null })).resolves.toEqual(
-        expect.objectContaining({ status: 'applied', timing: 'skipped_already_effective' }),
+        expect.objectContaining({ status: 'applied', timing: 'before_next_prompt' }),
       );
       await expect(runtime.updateSessionRuntimeConfig({ fallbackModel: 'claude-sonnet-4-6' })).resolves.toEqual(
         expect.objectContaining({ status: 'requires_interactive_control' }),

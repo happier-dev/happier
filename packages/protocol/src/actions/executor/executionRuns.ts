@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import { readHostAdmittedReviewedChildV1 } from './deploymentRoleChild.js';
 import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '../../execution/runs/startRequest.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/content.js';
 import { SessionInputSourceSessionV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
@@ -7,17 +8,116 @@ import { normalizeResolvedOptions, tryNormalizeExecutionBackendOptionValue } fro
 import { parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { BackendTargetKeyV2InputSchema } from '../../backends/targets/backendTargetRefV2.js';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/resourceV1.js';
-import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { readRecord, isRecord, hasOwn } from '../../inputs/inputRecords.js';
-import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { buildBackendTargetKey } from '../../backends/targets/backendTargetRef.js';
 import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
-import { readFailureEnvelopeDetails } from './actionFailureEnvelope.js';
+import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './actionFailureEnvelope.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import type { ActionExecuteFailure } from './types.js';
-import { readUnexpectedActionErrorDiagnosticV1 } from '../actionExecutionResult.js';
-import { type ActionId } from '../actionIds.js';
+import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '../actionExecutionResult.js';
+import { isReviewNewRoundRunActionV1, REVIEW_NEW_ROUND_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { ExecutionRunActionInputSchema } from '../specs/executionRuns.js';
+import { resolveSessionIdFromInput } from './sessionScope.js';
+import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
+import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
+import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
+import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
+import { PersonalSessionModelRefSchema } from '../../providers/selection/v2.js';
+import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
+import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { actionStartTargetUnavailableV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
+
+/** Public Run aliases and original Machine delivery share the semantic Review root. */
+export function projectReviewNewRoundRunInvocationV1(actionId: string, input: unknown, context: ActionExecutorContext):
+  Readonly<{ actionId: typeof REVIEW_NEW_ROUND_ACTION_ID_V1; input: Record<string, unknown> }> | null {
+  if (!isReviewNewRoundRunActionV1(actionId, readRecord(input).actionId)) return null;
+  const native = ExecutionRunActionInputSchema.safeParse(input);
+  if (!native.success) return null;
+  const sessionId = resolveSessionIdFromInput(native.data, context);
+  return { actionId: REVIEW_NEW_ROUND_ACTION_ID_V1,
+    input: { ...readRecord(native.data.input), runId: native.data.runId,
+      ...(sessionId ? { sessionId } : { target: { kind: 'detached' } }) } };
+}
+
+/** Native Run dispatch consumes the same admitted selection for every start Action. */
+export async function startExecutionRunWithSelectionV1(
+  deps: ActionExecutorDeps,
+  sessionId: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[0],
+  input: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1],
+  opts: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2],
+  context: ActionExecutorContext,
+) {
+  if (!deps.executionRunStart) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:execution.run.start' };
+  const resolved = context.agentStartContext;
+  const machineId = opts?.targetMachineId ?? context.executionRunTargetMachineId;
+  const current = resolved && machineId && machineId !== resolved.baseline.machineId
+    ? { ...resolved, baseline: { machineId: resolved.baseline.machineId, directory: resolved.baseline.directory } } : resolved;
+  // Only the attached Session host can inherit its captured profile when the caller has no context.
+  const leaveProfileToHost = input.approvalProfileId === undefined && (sessionId === null
+    ? !input.resumeHandle && context.approvalProfileId == null
+    : context.approvalProfileId === undefined);
+  const { approvalProfileId, ...startInput } = input;
+  const request = leaveProfileToHost ? startInput : { ...startInput,
+    approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, context.approvalProfileId) };
+  const admitted = current
+    ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current) : request;
+  // The refusal-only baseline cannot admit other selections that previously
+  // needed a full snapshot. An explicit Account default is already independent.
+  if (resolved?.baseline.directParentCustody && (!current?.baseline.directParentCustody || input.childSelection !== 'agentDefault')) {
+    return classifyExecutionRunStartFailure(actionStartTargetUnavailableV1(context, 'agent_start_context', 'caller_agent_unavailable'), 'noRunCreated');
+  }
+  const notReady = await refuseAgentStartWhenNotReadyV1(deps, {
+    machineId: machineId ?? opts?.exactMachineId ?? resolved?.baseline.machineId ?? normalizeId(context.defaultSessionMachineId),
+    backendTarget: input.backendTarget,
+  }, context);
+  if (notReady) return notReady;
+  const modelNotGranted = refuseExecutionRunStartOutsideCallerModelsV1(admitted, context);
+  if (modelNotGranted) return modelNotGranted;
+  return deps.executionRunStart(sessionId, admitted, { ...opts,
+    ...(current ? { agentStartContext: current } : {}),
+    approvalProfileTeamOrGroupDerived:
+    input.approvalProfileId === undefined && context.approvalProfileTeamOrGroupDerived === true });
+}
+
+/** The model a Start request names, in the vocabulary the caller-constraint owner reads. */
+function readExecutionRunStartModelRefV1(request: Readonly<Record<string, unknown>>): ProviderBoundModelRef | SessionModelRefV2 | 'automatic' {
+  if (request.teamCredentialModel !== undefined) {
+    const team = TeamCredentialProviderModelSelectionV1Schema.safeParse(request.teamCredentialModel);
+    if (!team.success) return 'automatic';
+    const { kind: _kind, ...teamRef } = team.data;
+    return { source: 'team_resource', ...teamRef };
+  }
+  if (request.modelSelection != null) {
+    const selection = PersonalSessionModelRefSchema.safeParse(request.modelSelection);
+    return selection.success ? selection.data : 'automatic';
+  }
+  const modelId = normalizeId(request.modelId);
+  if (!modelId) return 'automatic';
+  try {
+    return { agentTargetKey: resolveBackendTargetKeyV2((request.runnerAgentTarget ?? request.backendTarget) as BackendTargetRefV2Input),
+      providerConnectionId: null, modelId };
+  } catch {
+    return 'automatic';
+  }
+}
+
+/**
+ * The admitted caller's model allowlist binds every Run its invocation starts,
+ * including a nested Start whose model a host resolved from a saved setting.
+ */
+export function refuseExecutionRunStartOutsideCallerModelsV1(
+  request: Readonly<Record<string, unknown>>,
+  context: Pick<ActionExecutorContext, 'callerInputConstraints' | 'externalActionCredential'>,
+): ActionExecuteFailure | null {
+  const constraints = [context.callerInputConstraints, context.externalActionCredential?.grant]
+    .filter((value): value is CallerInputConstraintsV1 => value !== undefined && value.models !== null);
+  if (constraints.length === 0) return null;
+  if (isModelRefGrantedByConstraintsV1(constraints, readExecutionRunStartModelRefV1(request))) return null;
+  return { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted',
+    details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+}
 
 export function resolveExecutionRunLaunchOrigin(ctx: ActionExecutorContext): ExecutionRunLaunchOrigin {
   const mountedOrigin = ExecutionRunLaunchOriginSchema.safeParse(ctx.executionRunLaunchOrigin);
@@ -39,7 +139,7 @@ export function resolveExecutionRunLaunchOrigin(ctx: ActionExecutorContext): Exe
 }
 
 export type ExecutionRunCallOptions = NonNullable<
-  Parameters<ActionExecutorDeps['executionRunStart']>[2]
+  Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2]
 >;
 
 export function buildExecutionRunCallOptions(
@@ -50,20 +150,22 @@ export function buildExecutionRunCallOptions(
   targetMachineId?: string | null,
   permissionRequestStore?: unknown,
   workflowObservationSink?: unknown,
-  actionContext?: Pick<ActionExecutorContext, 'actionCaller' | 'actionRequestId' | 'requesterWorkAttributionV1' | 'onTransportIssued'
-    | 'surface' | 'runtimeAccountId' | 'callerInputConstraints' | 'callerPermissionMode' | 'workspaceWrites'
-    | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'externalActionTarget'>,
+  actionContext?: ActionExecutorContext,
 ): ExecutionRunCallOptions | undefined {
   const origin = normalizeId(originSessionId);
-  const target = normalizeId(targetMachineId);
+  const target = normalizeId(actionContext?.admittedMachineTarget?.machineId ?? targetMachineId);
+  const targetServerId = actionContext?.admittedMachineTarget?.serverId ?? serverId;
   const actionRequestId = normalizeId(actionContext?.actionRequestId);
   const actionCaller = actionContext?.actionCaller;
   const requesterWorkAttributionV1 = actionContext?.requesterWorkAttributionV1;
-  if (!serverId && !signal && !origin && !target
+  const reviewedChildActionContext = readHostAdmittedReviewedChildV1(actionContext) ? actionContext : undefined;
+  if (!targetServerId && !signal && !origin && !target
     && permissionRequestStore === undefined && workflowObservationSink === undefined
-    && !actionRequestId && !actionCaller && !authority && !requesterWorkAttributionV1 && !actionContext?.onTransportIssued) return undefined;
+    && !actionContext?.admittedHostWorkflowRequester && !actionRequestId && !actionCaller && !authority && !requesterWorkAttributionV1 && !reviewedChildActionContext && !actionContext?.onTransportIssued
+    && actionContext?.approvalProfileId === undefined && actionContext?.approvalProfileTeamOrGroupDerived === undefined) return undefined;
   return {
-    ...(serverId ? { serverId } : {}),
+    ...(actionContext ? { runtimeAccountContext: actionContext } : {}),
+    ...(targetServerId ? { serverId: targetServerId } : {}),
     ...(origin ? { originSessionId: origin } : {}),
     ...(target ? { targetMachineId: target } : {}),
     ...(signal ? { signal } : {}),
@@ -73,12 +175,18 @@ export function buildExecutionRunCallOptions(
     ...(actionRequestId ? { actionRequestId } : {}),
     ...(actionCaller ? { actionCaller } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+    ...(reviewedChildActionContext ? { reviewedChildActionContext } : {}),
+    ...(actionContext?.admittedHostWorkflowRequester
+      ? { admittedHostWorkflowRequester: actionContext.admittedHostWorkflowRequester } : {}),
     ...(authority ? { authority } : {}),
     ...(actionContext?.surface ? { surface: actionContext.surface } : {}),
     ...(actionContext?.runtimeAccountId ? { runtimeAccountId: actionContext.runtimeAccountId } : {}),
     ...(actionContext?.callerInputConstraints ? { callerInputConstraints: actionContext.callerInputConstraints } : {}),
     ...(typeof actionContext?.callerPermissionMode === 'string' ? { effectiveCallerPermissionMode: actionContext.callerPermissionMode } : {}),
     ...(actionContext?.workspaceWrites ? { workspaceWrites: actionContext.workspaceWrites } : {}),
+    ...(actionContext?.approvalProfileId !== undefined ? { approvalProfileId: actionContext.approvalProfileId } : {}),
+    ...(actionContext?.approvalProfileTeamOrGroupDerived !== undefined
+      ? { approvalProfileTeamOrGroupDerived: actionContext.approvalProfileTeamOrGroupDerived } : {}),
     ...(actionContext?.externalActionCredential ? { externalActionCredential: actionContext.externalActionCredential } : {}),
     ...(actionContext?.externalActionExecutionAuthorization ? { externalActionExecutionAuthorization: actionContext.externalActionExecutionAuthorization } : {}),
     ...(actionContext?.externalActionTarget ? { externalActionTarget: actionContext.externalActionTarget } : {}),
@@ -196,28 +304,7 @@ export function resolveFanoutTeamCredentialModel(
   return { ok: true, selection: parsed.data };
 }
 
-export function resolveFanoutConnectedServicesSelections(
-  data: Readonly<Record<string, unknown>>,
-  targetKeys: readonly string[],
-) {
-  const blanket = normalizeConnectedServiceSelectionInput(data.connectedServices);
-  if (!blanket.ok) return { ok: false as const };
-  const byTarget = data.connectedServicesByBackendTargetKey;
-  if (byTarget !== undefined && !isRecord(byTarget)) return { ok: false as const };
-  const selections = new Map<string, Readonly<{
-    bindings: ConnectedServiceBindingsV2 | null | undefined;
-    defaultServiceIds: readonly string[];
-  }>>();
-  // Normalize every selected target before starting any Run. Named service defaults
-  // remain intent for the existing runtime default owner to merge under explicit pins.
-  for (const key of targetKeys) {
-    const raw = byTarget?.[key];
-    const selection = raw === undefined ? blanket : normalizeConnectedServiceSelectionInput(raw);
-    if (!selection.ok) return { ok: false as const };
-    selections.set(key, selection);
-  }
-  return { ok: true as const, selections };
-}
+export { resolveFanoutConnectedServicesSelections } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 
 export function buildAvailableExecutionBackendOptionKeys(value: unknown): ReadonlySet<string> {
   const keys = new Set<string>();
@@ -249,6 +336,9 @@ type FanoutResultItem = Readonly<{
   result?: unknown;
   errorCode?: string;
   error?: string;
+  requestId?: string;
+  failureCause?: ActionFailureCauseV1;
+  effectAttempted?: boolean;
   details?: ReturnType<typeof withExecutionRunStartFailureDetails>;
 }>;
 
@@ -266,25 +356,43 @@ function normalizeSuccessfulFanoutStartResult(result: unknown): unknown {
 export function readFanoutStartError(result: unknown): Readonly<{
   errorCode?: string;
   error: string;
+  requestId?: string;
+  failureCause?: ActionFailureCauseV1;
+  effectAttempted?: boolean;
   details: ReturnType<typeof withExecutionRunStartFailureDetails>;
 }> {
   const record = readRecord(result);
+  const returnedFailure = readActionFailureEnvelope(
+    typeof record.errorCode !== 'string' && typeof record.code === 'string'
+      ? { ...record, errorCode: record.code }
+      : result,
+    { treatReturnedErrorEnvelopeAsFailure: true },
+  );
+  const thrownFailure = !returnedFailure && result instanceof Error
+    ? normalizeActionExecutorThrownError(result, 'execution.run.start', 'execution_run_failed')
+    : null;
+  const normalized = returnedFailure ?? thrownFailure;
   const errorCode =
-    typeof record.errorCode === 'string'
+    normalized?.errorCode
+    ?? (typeof record.errorCode === 'string'
       ? String(record.errorCode)
       : typeof record.code === 'string'
           ? String(record.code)
-          : undefined;
+          : undefined);
   const error =
-    typeof record.error === 'string'
+    normalized?.error
+    ?? (typeof record.error === 'string'
       ? String(record.error)
       : typeof record.message === 'string'
           ? String(record.message)
-          : 'execution_run_failed';
-  const details = readFailureEnvelopeDetails(record);
-  return {
+          : 'execution_run_failed');
+  const details = normalized?.details !== undefined ? normalized.details : readFailureEnvelopeDetails(record);
+  const projected = {
     error,
     ...(errorCode ? { errorCode } : {}),
+    ...(normalized?.requestId !== undefined ? { requestId: normalized.requestId } : {}),
+    ...(normalized?.failureCause !== undefined ? { failureCause: normalized.failureCause } : {}),
+    ...(normalized?.effectAttempted !== undefined ? { effectAttempted: normalized.effectAttempted } : {}),
     details: withExecutionRunStartFailureDetails(
       details,
       hasExecutionRunStartIdentityEvidence(result)
@@ -292,11 +400,16 @@ export function readFanoutStartError(result: unknown): Readonly<{
         : readExecutionRunStartRunCreation(details),
     ),
   };
+  return carryActionFailureDiagnostic(
+    normalized ? carryActionFailureDiagnostic(projected, normalized) : projected,
+    result,
+  );
 }
 
 export async function fanoutStarts(params: Readonly<{
   keys: readonly string[];
   startOne: (key: string) => Promise<unknown>;
+  recordActionOutputDiagnostic?: ActionExecutorDeps['recordActionOutputDiagnostic'];
 }>): Promise<readonly FanoutResultItem[]> {
   const results = await Promise.all(
     params.keys.map(async (key): Promise<FanoutResultItem> => {
@@ -309,11 +422,12 @@ export async function fanoutStarts(params: Readonly<{
           : normalizedResult;
         const resultRecord = readRecord(result);
         if (resultRecord.ok === false) {
-          return {
+          const fanoutError = readFanoutStartError(result);
+          return carryActionFailureDiagnostic({
             key,
             ok: false,
-            ...readFanoutStartError(result),
-          };
+            ...fanoutError,
+          }, fanoutError);
         }
         if (
           isRecord(result)
@@ -323,29 +437,37 @@ export async function fanoutStarts(params: Readonly<{
             || typeof result.sidechainId !== 'string'
           )
         ) {
-          return {
+          const fanoutError = readFanoutStartError(result);
+          return carryActionFailureDiagnostic({
             key,
             ok: false,
-            ...readFanoutStartError(result),
+            ...fanoutError,
             details: withExecutionRunStartFailureDetails(undefined, 'outcomeUnknown'),
-          };
+          }, fanoutError);
         }
         return { key, ok: true, result };
       } catch (error) {
-        const failure = normalizeActionExecutorThrownError(error);
-        const details = readFailureEnvelopeDetails(readRecord(error));
-        return {
+        try {
+          params.recordActionOutputDiagnostic?.({ source: 'action.execution_run.fanout.start', phase: 'action.execution_run.fanout.start', issues: [],
+            failureCause: projectActionFailureCauseV1(error, 'action.execution_run.fanout.start', { allowUnknownErrorCode: false }) });
+        } catch { /* Diagnostics cannot replace the fanout start outcome. */ }
+        const failure = normalizeActionExecutorThrownError(error, 'action.execution_run.fanout.start');
+        const details = failure.details !== undefined ? failure.details : readFailureEnvelopeDetails(readRecord(error));
+        return carryActionFailureDiagnostic({
           key,
           ok: false,
           errorCode: failure.errorCode,
           error: failure.error,
+          ...(failure.requestId !== undefined ? { requestId: failure.requestId } : {}),
+          ...(failure.failureCause !== undefined ? { failureCause: failure.failureCause } : {}),
+          ...(failure.effectAttempted !== undefined ? { effectAttempted: failure.effectAttempted } : {}),
           details: withExecutionRunStartFailureDetails(
             details,
             hasExecutionRunStartIdentityEvidence(error)
               ? 'outcomeUnknown'
               : readExecutionRunStartRunCreation(details),
           ),
-        };
+        }, failure);
       }
     }),
   );
@@ -391,11 +513,11 @@ export function classifyExecutionRunStartFailure(
   runCreation: 'noRunCreated' | 'outcomeUnknown',
   error?: unknown,
 ): ActionExecuteFailure {
-  return {
+  return carryActionFailureDiagnostic({
     ...result,
     details: withExecutionRunStartFailureDetails(result.details, runCreation,
       error === undefined ? undefined : readUnexpectedActionErrorDiagnosticV1(error).errorClass),
-  };
+  }, error ?? result);
 }
 
 export function classifyExecutionRunStartPreDispatchFailure(

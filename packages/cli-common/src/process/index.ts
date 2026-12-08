@@ -1,4 +1,5 @@
 export type { CommandInvocation } from './windows/resolveWindowsCommandInvocation.js';
+export { readExecutablePlatform, type ExecutablePlatform } from './executablePlatform.js';
 export { parseDaemonLockSnapshot, type DaemonLockRecord, type DaemonLockSnapshot } from './daemonLockRecord.js';
 export { closeStdioWhenCommandExits } from './closeStdioWhenCommandExits.js';
 export { readLocalHostIdentity, readPreferredHostName, readHomeHostFact } from './homeHostFact.js';
@@ -7,6 +8,7 @@ export { commandExistsOnPath } from './commandExists.js';
 export {
   execFileWithDeadline,
   ExecFileTerminationError,
+  type ExecFileChild,
   type ExecFileWithDeadlineOptions,
   type ExecFileWithDeadlineResult,
 } from './execFileWithDeadline.js';
@@ -33,5 +35,10 @@ export {
   type WindowsSystemToolName,
 } from './windows/windowsSystemToolPath.js';
 export { spawnBackgroundSync } from './spawnBackgroundSync.js';
+export {
+  PROCESS_CUSTODY_RUNTIME_BINARY_BASE_NAME,
+  resolveProcessCustodySupportExecutable,
+  resolveProcessCustodyTargetExecutable,
+} from './processCustodySupportExecutable.js';
 
-export { resolveExecutableCommand } from './resolveExecutableCommand.js';
+export { resolveExecutableCommand, resolveExecutableSearchPath } from './resolveExecutableCommand.js';

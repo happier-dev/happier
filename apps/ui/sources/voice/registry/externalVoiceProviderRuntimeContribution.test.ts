@@ -1,6 +1,9 @@
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { waitForTestEvent } from '@/dev/testkit';
-import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createDeferred, waitForTestEvent } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 
 const network = await installSessionOpsNetworkBoundary();
 import { readFile } from 'node:fs/promises';
@@ -24,18 +27,24 @@ import type {
   VoiceRealtimeConnection,
 } from '@happier-dev/plugin-sdk/voice/client';
 import {
-  MACHINE_PLAIN_DATA_KEY_MARKER,
+  MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
+import {
   DaemonPluginActionSchemasReadRequestSchema,
   DaemonPluginActionSchemasReadResponseSchema,
-  createVoiceProviderRecipientContractFromCredentialsV1,
-  PluginContributesV2Schema,
   PluginProjectedActionV2Schema,
-  VoiceRealtimeJsonValueSchema,
-  type PluginContributionIdentityV1,
-  type PluginMachineExecutionOriginV1,
-  type VoiceRealtimeJsonValue,
   type PluginProjectedActionV2,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import {
+  createVoiceProviderRecipientContractFromCredentialsV1} from '@happier-dev/protocol/plugins/recipientContractV1';
+import {
+  PluginContributesV2Schema} from '@happier-dev/protocol/plugins/contributions/v2';
+import {
+  VoiceRealtimeJsonValueSchema,
+  type VoiceRealtimeJsonValue} from '@happier-dev/protocol/voice/realtime/events';
+import {
+  type PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import {
+  type PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
 } from '@happier-dev/protocol/plugins/ui';
@@ -87,13 +96,28 @@ beforeEach(async () => {
   preparationHome = await createPlainArtifactHomeFixture('https://voice-preparation.example', { handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init) ??
     await preparationPurposes.handle(new URL(path, 'https://voice-preparation.example'), init)
       ?? (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list` ? response(createPlainProjectAccountRowListFixture())
+      : path === '/v1/machines' ? response([createPlainMachineRowFixture({ id: 'machine-1', accountId: 'artifact-account' })])
       : path === '/v2/account/settings' ? response({ version: 1, content: { t: 'plain', v: {} } })
       : path === PROMPT_LIBRARY_ROWS_ROUTE_V1 ? response({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
         key, revision: 1, content: key === 'voice' ? { t: 'plain', v: { key, value: { v: 1, scope: { kind: 'voice' }, entries: [] } } } : null,
-      })) }) : null) });
+      })) }) : createEmptyAccountBootstrapHttpResponse(path, init)) });
   await preparationPurposes.hydrate({ serverId: preparationHome.home.id, accountId: 'artifact-account' });
   const machine = createMachineFixture({ activeAt: Date.now() });
   storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [preparationHome.home.id]: [machine] } });
+  const context = await captureLazyActionAccountContext(preparationHome.home.id);
+  try {
+    await fetchAndApplyMachines({ credentials: context.credentials, expectedAccountMode: 'plain', encryption: null,
+      machineDataKeys: new Map(), sourceServerId: preparationHome.home.id, throwOnError: true, replace: true,
+      applyMachines: (machines, replace, rows) => storage.getState().applyMachines(machines, replace, {
+        sourceServerId: preparationHome.home.id,
+        activityUpdates: rows.map(({ id, active, activeAt }) => ({ id, active, activeAt })),
+      }),
+      onListComplete: () => storage.getState().markMachineListSettled(preparationHome.home.id),
+    });
+  } finally { context.dispose(); }
+  await publishMachineInventoryForTest({ serverId: preparationHome.home.id, accountId: 'artifact-account' }, [
+    createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'artifact-account', machine: { activeAt: Date.now() } }),
+  ]);
 });
 afterEach(async () => { await preparationHome.dispose(); mediatedCredentialMachineRpc.mockReset(); });
 afterAll(() => network.dispose());
@@ -455,7 +479,6 @@ function createHostFixture(input: Readonly<{
           shareDeviceInventory: true,
           shareRecentMessages: true,
         }),
-      ...(input.currentUiContext ? { effectCalls: barrierInput.effectCalls } : {}),
       submitResults: barrierInput.submitResults,
       continueResponse: barrierInput.continueResponse,
     }),
@@ -584,6 +607,38 @@ describe('external Voice provider host composition', () => {
     expect(clientInvoke).not.toHaveBeenCalled();
   });
 
+  it('waits for cold credential source resolution before invoking the provider or capturing raw access', async () => {
+    const { resetConnectedAccountCatalogSnapshotsForTests } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+    resetConnectedAccountCatalogSnapshotsForTests();
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const handle = preparationPurposes.handle.bind(preparationPurposes);
+    const boundary = vi.spyOn(preparationPurposes, 'handle').mockImplementation(async (...args) => {
+      started.resolve();
+      await release.promise;
+      return await handle(...args);
+    });
+    onTestFinished(() => { release.resolve(); boundary.mockRestore(); });
+    let rawCaptured = false;
+    const protocol = createExternalProtocol(createHostFixture({ transcriptEvents: [], lifecycleEvents: [] }),
+      providerId, 'web', declaration, {
+        async prepare() { return { kind: 'prepared' as const, session: { config: {}, safeMetadata: null } }; },
+        decodeControl: () => [], encodeTurnControl: () => null,
+      }, undefined, undefined, () => { rawCaptured = true; return null; });
+    let settled = false;
+    const admission = protocol.prepare({ controlSessionId: 'cold-credential', attemptId: 1, reason: 'initial',
+      request: {}, signal: new AbortController().signal }).then(value => ({ value }), error => ({ error }))
+      .finally(() => { settled = true; });
+    await Promise.race([started.promise, admission]);
+    const capturedBeforeResolution = rawCaptured;
+    const settledBeforeResolution = settled;
+    release.resolve();
+    expect(await admission).toMatchObject({ value: { kind: 'prepared' } });
+    expect(settledBeforeResolution).toBe(false);
+    expect(capturedBeforeResolution).toBe(false);
+    expect(rawCaptured).toBe(true);
+  });
+
   it('retires retained prepare and connection raw credentials when each host leaf returns', async () => {
     const invocationSignals: { prepare: AbortSignal | null; connection: AbortSignal | null } = {
       prepare: null,
@@ -672,11 +727,15 @@ describe('external Voice provider host composition', () => {
     }
   });
 
-  it('bounds final catalog responses exposed by provider settings operations', async () => {
-    const oversizedCatalog = bindVoiceProviderSettingsOperations({
+  it('preserves large valid catalogs and sanitizes preview URLs in provider settings operations', async () => {
+    const previewUrl = `https://cdn.example.test/preview?selection=${'a'.repeat(16_385)}`;
+    const catalog = Array.from({ length: 1_001 }, (_, index) => Object.freeze({
+      id: String(index), description: 'voice'.repeat(220), ...(index === 0 ? { previewUrl } : {}),
+    }));
+    const largeCatalog = bindVoiceProviderSettingsOperations({
       operations: Object.freeze({
         async listCatalog(): Promise<readonly VoiceRealtimeJsonValue[]> {
-          return Array.from({ length: 1_001 }, (_, index) => Object.freeze({ id: String(index) }));
+          return catalog;
         },
       }),
       createCredentials: (signal) => Object.freeze({
@@ -691,11 +750,11 @@ describe('external Voice provider host composition', () => {
       }),
       isCurrent: () => true,
     });
-    await expect(oversizedCatalog.listCatalog!({
+    await expect(largeCatalog.listCatalog!({
       catalog: 'voices',
       providerConfig: Object.freeze({ mode: 'default' }),
       signal: new AbortController().signal,
-    })).rejects.toMatchObject({ code: 'voice_provider_settings_response_invalid' });
+    })).resolves.toEqual(catalog);
 
     const maliciousPreviewCatalog = bindVoiceProviderSettingsOperations({
       operations: Object.freeze({
@@ -1055,94 +1114,6 @@ describe('external Voice provider host composition', () => {
     await protocol.prepare(prepareInput);
     expect(prepareConfigs.at(-1)).toEqual({ mode: 'default', voice: 'after-throw' });
   });
-
-  it('passes only the leaf-proven prepared carrier replay custody through the external adapter', async () => {
-    const resumableDeclaration = Object.freeze({
-      ...declaration,
-      capabilities: Object.freeze({
-        ...declaration.capabilities,
-        turn: Object.freeze({
-          ...declaration.capabilities.turn,
-          resumption: 'resume' as const,
-          replay: 'stable_ids' as const,
-        }),
-      }),
-    });
-    const leaf: RealtimeVoiceProviderRuntime['protocol'] = {
-      async prepare(input) {
-        return input.reason === 'initial'
-          ? {
-              kind: 'prepared' as const,
-              session: { config: { carrier: 'resumed' }, safeMetadata: null, toolResultReplay: 'stable_ids' as const },
-            }
-          : {
-              // The same declaration can create a fresh carrier on a later
-              // reconnect. Omission must survive as fail-closed, not be
-              // synthesized from static declaration capabilities.
-              kind: 'prepared' as const,
-              session: { config: { carrier: 'fresh' }, safeMetadata: null },
-            };
-      },
-      decodeControl: () => [],
-      encodeTurnControl: () => null,
-    };
-    const protocol = createExternalProtocol(
-      createHostFixture({ transcriptEvents: [], lifecycleEvents: [] }),
-      providerId,
-      'web',
-      resumableDeclaration,
-      leaf,
-    );
-    const prepareInput = {
-      controlSessionId: 'replay-carrier',
-      attemptId: 1,
-      request: null,
-      signal: new AbortController().signal,
-    } as const;
-
-    await expect(protocol.prepare({ ...prepareInput, reason: 'initial' })).resolves.toEqual({
-      kind: 'prepared',
-      session: { config: { carrier: 'resumed' }, safeMetadata: null, toolResultReplay: 'stable_ids' },
-    });
-    await expect(protocol.prepare({ ...prepareInput, reason: 'reconnect' })).resolves.toEqual({
-      kind: 'prepared',
-      session: { config: { carrier: 'fresh' }, safeMetadata: null },
-    });
-  });
-
-  it.each(['web', 'ios', 'android'] as const)(
-    'projects declaration-held effect-call custody into the provider-neutral %s protocol',
-    (platform) => {
-    const leaf: RealtimeVoiceProviderRuntime['protocol'] = {
-      async prepare() {
-        return { kind: 'prepared' as const, session: { config: {}, safeMetadata: null } };
-      },
-      decodeControl: () => [],
-      encodeTurnControl: () => null,
-    };
-    const stableDeclaration = PluginContributesV2Schema.parse({
-      voiceProviders: [{
-        ...declaration,
-        platforms: ['web', 'ios', 'android'],
-        capabilities: {
-          ...declaration.capabilities,
-          tools: { effectCalls: 'stable_ids' },
-        },
-      }],
-    }).voiceProviders[0]!;
-    if (stableDeclaration.kind !== 'conversation') {
-      throw new Error('expected stable tool-capable conversation declaration');
-    }
-    const host = createHostFixture({ transcriptEvents: [], lifecycleEvents: [] });
-
-    expect(createExternalProtocol(host, providerId, platform, declaration, leaf)).toMatchObject({
-      toolEffectCalls: 'none',
-    });
-    expect(createExternalProtocol(host, providerId, platform, stableDeclaration, leaf)).toMatchObject({
-      toolEffectCalls: 'stable_ids',
-    });
-    },
-  );
 
   it('binds account operations to protocol preparation without routing through the selected daemon', async () => {
     type PrepareInput = Parameters<RealtimeVoiceProviderRuntime['protocol']['prepare']>[0];
@@ -1611,7 +1582,7 @@ describe('external Voice provider host composition', () => {
     await runtime.dispose();
   });
 
-  it('offers host-owned provider conversation state only to a declared resumable leaf', async () => {
+  it('offers host-owned provider conversation state when the runtime supports it', async () => {
     const readProviderConversationState = vi.fn(async () => ({
       conversationId: 'provider-conversation-1',
       updatedAt: Date.now(),
@@ -1619,16 +1590,6 @@ describe('external Voice provider host composition', () => {
     const writeProviderConversationState = vi.fn(async (
       _input: Parameters<NonNullable<BundledRealtimeProviderRuntimeHost['writeProviderConversationState']>>[0],
     ) => {});
-    const resumableDeclaration = Object.freeze({
-      ...declaration,
-      capabilities: Object.freeze({
-        ...declaration.capabilities,
-        turn: Object.freeze({
-          ...declaration.capabilities.turn,
-          resumption: 'resume' as const,
-        }),
-      }),
-    });
     const leaf: RealtimeVoiceProviderRuntime['protocol'] = {
       async prepare(input) {
         await expect(input.providerConversation?.read()).resolves.toBe('provider-conversation-1');
@@ -1648,8 +1609,9 @@ describe('external Voice provider host composition', () => {
       }),
       providerId,
       'web',
-      resumableDeclaration,
+      declaration,
       leaf,
+      undefined, undefined, undefined, undefined, true,
     );
 
     await protocol.prepare({
@@ -1686,16 +1648,6 @@ describe('external Voice provider host composition', () => {
     const writeProviderConversationState = vi.fn(async (
       _input: Parameters<NonNullable<BundledRealtimeProviderRuntimeHost['writeProviderConversationState']>>[0],
     ) => {});
-    const resumableDeclaration = Object.freeze({
-      ...declaration,
-      capabilities: Object.freeze({
-        ...declaration.capabilities,
-        turn: Object.freeze({
-          ...declaration.capabilities.turn,
-          resumption: 'resume' as const,
-        }),
-      }),
-    });
     const leaf: RealtimeVoiceProviderRuntime['protocol'] = {
       async prepare(input) {
         expect(input.providerConversation).toBeNull();
@@ -1715,8 +1667,9 @@ describe('external Voice provider host composition', () => {
       }),
       providerId,
       'web',
-      resumableDeclaration,
+      declaration,
       leaf,
+      undefined, undefined, undefined, undefined, true,
     );
 
     await protocol.prepare({
@@ -1897,7 +1850,7 @@ describe('external Voice provider host composition', () => {
         ...declaration,
         capabilities: {
           ...declaration.capabilities,
-          tools: { effectCalls: 'stable_ids' },
+
         },
       }],
     }).voiceProviders[0]!;
@@ -1948,7 +1901,7 @@ describe('external Voice provider host composition', () => {
     await startAdapterAtKnownSession(runtime.adapter, 'stable-tool-attempt');
 
     expect(createConnection).toHaveBeenCalledTimes(1);
-    expect(getAttemptTools).toHaveBeenCalledWith(expect.objectContaining({ effectCalls: 'stable_ids', exposure: 'voice_assistant' }));
+    expect(getAttemptTools).toHaveBeenCalledWith(expect.objectContaining({ exposure: 'voice_assistant' }));
     await runtime.dispose();
   });
 
@@ -2448,10 +2401,9 @@ describe('external Voice provider host composition', () => {
         }),
       ]);
       expect(hostCreateSdkHandleConnection).toHaveBeenCalledTimes(1);
-      expect(getRealtimeClientToolDefinitions).toHaveBeenCalledWith({
-        effectCalls: 'stable_ids',
+      expect(getRealtimeClientToolDefinitions).toHaveBeenCalledWith(expect.objectContaining({
         exposure: 'current_ui_only',
-      });
+      }));
       expect(fixtureEvents).toContainEqual({
         kind: 'current_ui_context_read',
         entityLabel: 'Packed Voice current context',

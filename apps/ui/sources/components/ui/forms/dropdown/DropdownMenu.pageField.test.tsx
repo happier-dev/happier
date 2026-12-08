@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { DropdownMenuItemTriggerConfig } from './DropdownMenu';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,7 +45,7 @@ const STRATEGIES = [
     { id: 'retired', title: 'Least used', disabled: true },
 ];
 
-type TriggerOverrides = Readonly<{ showSelectedDetail?: boolean; subtitle?: string; itemProps?: Readonly<{ accessoryLayout?: 'inline' | 'stacked' | 'adaptive' }> }>;
+type TriggerOverrides = Pick<DropdownMenuItemTriggerConfig, 'showSelectedDetail' | 'subtitle' | 'itemProps' | 'detailFormatter'>;
 
 async function renderField(params: Readonly<{
     presentation?: 'page' | 'grouped';
@@ -91,6 +92,39 @@ describe('DropdownMenu page field', () => {
         expect(screen.findAllHostsByTestId('strategy:round-robin')).toHaveLength(0);
     });
 
+    it('draws a page field\'s choices as values on one line, while another menu\'s names may wrap (R4 N3)', async () => {
+        const { DropdownMenu } = await import('./DropdownMenu');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { SelectableRow } = await import('@/components/ui/lists/SelectableRow');
+        const titleLines = async (presentation: 'page' | 'grouped') => {
+            const screen = await renderScreen(<ListPresentationProvider value={presentation}>
+                <DropdownMenu open onOpenChange={() => {}} selectedId="priority"
+                    items={[{ id: 'priority', title: 'Leeroy.brun@gmail.com’s Account' }]} onSelect={() => {}}
+                    itemTrigger={{ title: 'Account' }} />
+            </ListPresentationProvider>);
+            await vi.waitFor(() => expect(screen.findAllByType(SelectableRow).length).toBeGreaterThan(0));
+            return screen.findAllByType(SelectableRow).map(row => row.props.titleLines);
+        };
+        expect(await titleLines('page')).toEqual([1]);
+        expect(await titleLines('grouped')).toEqual([undefined]);
+    });
+
+    it('labels its search field as a plain search unless the caller names what it searches', async () => {
+        const { DropdownMenu } = await import('./DropdownMenu');
+        const { CompactSearchField } = await import('@/components/ui/forms/CompactSearchField');
+        const field = (searchPlaceholder?: string) => (
+            <DropdownMenu open onOpenChange={() => {}} search {...(searchPlaceholder ? { searchPlaceholder } : {})}
+                items={STRATEGIES} selectedId={null} onSelect={() => {}} itemTrigger={{ title: 'Strategy' }} />
+        );
+        const plain = await renderScreen(field());
+        await vi.waitFor(() => expect(plain.findAllByType(CompactSearchField).length).toBe(1));
+        // Never the global command palette's prompt.
+        expect(plain.findByType(CompactSearchField).props.placeholder).not.toMatch(/commits|messages|actions/i);
+        const named = await renderScreen(field('Search strategies'));
+        await vi.waitFor(() => expect(named.findAllByType(CompactSearchField).length).toBe(1));
+        expect(named.findByType(CompactSearchField).props.placeholder).toBe('Search strategies');
+    });
+
     it('shows the selected value in the field', async () => {
         const { texts, hasFieldBox } = await renderField({ selectedId: 'round-robin' });
         expect(hasFieldBox).toBe(true);
@@ -106,6 +140,16 @@ describe('DropdownMenu page field', () => {
         expect(texts).not.toContain('Choose…');
         // The field carries the value; the description does not say it a second time.
         expect(texts.filter((text) => text === 'Round robin')).toHaveLength(1);
+    });
+
+    it.each(['page', 'grouped'] as const)('keeps the formatted stored value when choices omit it in %s presentation', async presentation => {
+        const { texts } = await renderField({
+            presentation,
+            selectedId: 'folded-selection',
+            trigger: { showSelectedDetail: false, subtitle: 'Stored selection', detailFormatter: () => 'Stored selection' },
+        });
+        expect(texts).not.toContain('Choose…');
+        expect(texts.filter(text => text === 'Stored selection')).toHaveLength(1);
     });
 
     it('shows a selected option that can no longer be chosen instead of an empty field', async () => {
@@ -158,7 +202,7 @@ describe('DropdownMenu page field', () => {
         expect(inline.screen.findAllByType(HappierFieldBoxTrigger)[0]!.props.span).not.toBe('row');
     });
 
-    it('keeps a select trailing its label at its content width in a narrow column on a pane or a phone, and stacks it below the narrowest trigger', async () => {
+    it('keeps a select trailing its label at its content width in a narrow pane column, and stacks it below the narrowest trigger and on every phone', async () => {
         const fieldBox = (screen: Awaited<ReturnType<typeof renderField>>['screen']) => screen.findAllByType('View' as never)
             .map((node) => flattenTestStyle(node.props.style))
             .find((style) => typeof style.borderWidth === 'number' && style.borderWidth > 0 && typeof style.borderRadius === 'number')!;
@@ -175,18 +219,19 @@ describe('DropdownMenu page field', () => {
         const pane = await renderField({ selectedId: 'round-robin' });
         expect(await layoutRow(pane.screen, 481)).not.toBe('column');
         expect(fieldBox(pane.screen).width).toBeUndefined();
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
         // No wider than what the label's column leaves (row insets, gap, label column).
-        expect(pane.screen.findAllByType('View' as never).some((node) => flattenTestStyle(node.props.style).maxWidth === 481 - 2 * 16 - 12 - 200)).toBe(true);
+        expect(pane.screen.findAllByType('View' as never).some((node) => flattenTestStyle(node.props.style).maxWidth === 481 - 2 * 16 - HAPPIER_PAGE_METRICS.rowLeadingGapPx - 200)).toBe(true);
         // Below the label's column plus the narrowest trigger it moves beneath.
         expect(await layoutRow(pane.screen, 370)).toBe('column');
         standardCleanup();
 
-        // A phone is held to the same rule as a pane (`resolveHappierPageRowFieldMaxWidth`): the field
-        // takes the room beside the label, and moves beneath only when that room is below its narrowest trigger.
+        // DESIGN's phone rule (TH-VISUAL-ACCEPT-7 D11): only a switch, a short value or a chevron sits beside a
+        // label on a phone, so a select moves beneath even where a pane column of that width keeps it trailing.
         viewport.width = 430;
         viewport.height = 932;
         const phone = await renderField({ selectedId: 'round-robin' });
-        expect(await layoutRow(phone.screen, 398)).not.toBe('column');
+        expect(await layoutRow(phone.screen, 398)).toBe('column');
         expect(await layoutRow(phone.screen, 358)).toBe('column');
     });
 });

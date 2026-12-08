@@ -1,7 +1,7 @@
 import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
 import { createManagedSessionDirectories } from './managedSessionDirectories';
@@ -35,6 +35,88 @@ async function fixture() {
 }
 
 describe('managed session directory ownership', () => {
+  it.each([true, false])('distinguishes a missing managed allocation from a Session without one (managed=%s)', async managed => {
+    const { activeServerDir, owner } = await fixture();
+    const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'retained' });
+    await owner.bind({ allocationId: allocation.allocationId, sessionId: 'retained' });
+    await writeFile(join(allocation.directory, 'keep'), 'retained bytes');
+    const otherRoot = activeServerDir + '-sibling';
+    roots.push(otherRoot);
+    const otherOwner = createManagedSessionDirectories({ activeServerDir: otherRoot });
+    const unrelated = await otherOwner.materializeForFreshSpawn({ sessionCreationTag: 'unrelated' });
+    await otherOwner.bind({ allocationId: unrelated.allocationId, sessionId: 'unrelated' });
+    await writeFile(join(unrelated.directory, 'keep'), 'unrelated bytes');
+    const signal = new AbortController().signal;
+    const request = {
+      sessionId: 'retained',
+      sessionMetadata: managed ? { path: allocation.directory, sessionDirectoryV1: { v: 1, kind: 'managed' } } : null,
+      removalContext: {
+        ingress: { signal }, context: {},
+        operation: { signal, operationProgress: { update() {} }, operationOwnerUpdate: { update() {} },
+          operationAcceptance: { operationId: 'delete', actionId: 'session.delete' as const, accept() {} } },
+      },
+      prepareMemberDirectory: async () => { throw new Error('No member removal expected'); },
+    };
+    if (managed) {
+      await expect(otherOwner.prepareForSessionDeletion(request)).rejects.toMatchObject({ code: 'session_directory_unavailable' });
+    } else {
+      const prepared = await otherOwner.prepareForSessionDeletion({ ...request, sessionId: 'ordinary' });
+      expect(await prepared.remove()).toEqual([]);
+      await prepared.dispose();
+    }
+    expect(await readFile(join(allocation.directory, 'keep'), 'utf8')).toBe('retained bytes');
+    expect(await readFile(join(unrelated.directory, 'keep'), 'utf8')).toBe('unrelated bytes');
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves a legacy private allocation when isolated resume needs explicit replacement consent', async () => {
+    const { activeServerDir, owner } = await fixture();
+    const original = await owner.materializeForFreshSpawn({ sessionCreationTag: 'legacy-private' });
+    await owner.bind({ allocationId: original.allocationId, sessionId: 'legacy-session' });
+    await writeFile(join(original.directory, 'keep'), 'retained-private-bytes');
+    const workspace = await mkdtemp(join(tmpdir(), 'happier-resume-workspace-'));
+    roots.push(workspace);
+    const isolated = createManagedSessionDirectories({ activeServerDir,
+      payloadPlacement: { root: workspace, agentUid: process.getuid!() },
+    });
+    const request = { directory: original.directory, existingSessionId: 'legacy-session', sessionCreationTag: 'legacy-private' };
+    expect(await isolated.prepareForSpawn(request)).toEqual({ ok: false, errorCode: 'SESSION_DIRECTORY_MISSING' });
+    const replacement = await isolated.prepareForSpawn({ ...request, approvedNewDirectoryCreation: true, resumeRequestId: 'accepted-replacement' });
+    expect(replacement).toMatchObject({ ok: true });
+    if (!replacement.ok) throw new Error('Explicit replacement refused');
+    expect(replacement.directory).toBe(join(workspace, replacement.allocationId));
+    expect(await readFile(join(original.directory, 'keep'), 'utf8')).toBe('retained-private-bytes');
+    expect(await owner.resolveForSession({ sessionId: 'legacy-session', path: original.directory })).toMatchObject({ ok: true });
+  });
+
+  it.skipIf(process.platform === 'win32').each(['member', 'shared-Agent'])('retains accepted %s workspace placement through restart, Trash and removal', async identity => {
+    const { activeServerDir } = await fixture();
+    const workspace = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
+    roots.push(workspace);
+    const owner = createManagedSessionDirectories({ activeServerDir,
+      payloadPlacement: { root: workspace, agentUid: process.getuid!() },
+    });
+    const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: `isolated-${identity}` });
+    expect(allocation.directory).toBe(join(workspace, allocation.allocationId));
+    const recordPath = join(activeServerDir, 'session-directories', '.owners', `${allocation.allocationId}.json`);
+    expect(JSON.parse(await readFile(recordPath, 'utf8'))).toMatchObject({ payloadPlacement: { root: workspace } });
+    if (process.platform !== 'win32') {
+      expect((await stat(join(activeServerDir, 'session-directories'))).mode & 0o777).toBe(0o700);
+      expect((await stat(recordPath)).mode & 0o777).toBe(0o600);
+    }
+    await owner.bind({ allocationId: allocation.allocationId, sessionId: `session-${identity}` });
+    await writeFile(join(allocation.directory, 'keep'), 'retained-session');
+    const restarted = createManagedSessionDirectories({ activeServerDir });
+    expect(await restarted.listRecords()).toMatchObject([{ directory: allocation.directory }]);
+    expect(await restarted.resolveForSession({ sessionId: `session-${identity}`, path: allocation.directory })).toMatchObject({ ok: true });
+    const payloadPath = join(workspace, 'trash-payload');
+    await restarted.retireToTrash({ allocationId: allocation.allocationId, payloadPath });
+    await restarted.reinstateFromTrash({ allocationId: allocation.allocationId, payloadPath, restorePath: allocation.directory });
+    expect(await readFile(join(allocation.directory, 'keep'), 'utf8')).toBe('retained-session');
+    await restarted.removeForSession({ sessionId: `session-${identity}`, stopSession: async () => ({ status: 'not_found' }) });
+    await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(access(recordPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('converges a restore interrupted after moving bytes but before committing active ownership', async () => {
     const { activeServerDir, owner } = await fixture();
     const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'restore-crash' });
@@ -121,6 +203,51 @@ describe('managed session directory ownership', () => {
     await expect(access(allocation.directory)).resolves.toBeUndefined();
   });
 
+  it.each(['creation', 'handoff'] as const)('rolls back a new %s allocation when payload protection refuses it', async origin => {
+    const { activeServerDir } = await fixture();
+    const refusal = Object.assign(new Error('ACL refused'), { code: 'EACCES' });
+    let refusedPath: string | undefined;
+    let refuse = true;
+    const owner = createManagedSessionDirectories({ activeServerDir, protection: {
+      platform: 'win32', windowsAclBoundary: {
+        async applyAndVerify({ path }) {
+          if (refuse && /^[a-f0-9]{64}$/u.test(basename(path))) {
+            refusedPath = path;
+            throw refusal;
+          }
+        },
+        async verify() {},
+      },
+    } });
+    const creation = { sessionCreationTag: 'protection-refused' };
+    const handoff = { operationId: 'protection-refused', sessionId: 'session' };
+    const allocate = () => origin === 'creation' ? owner.materializeForFreshSpawn(creation) : owner.allocateForHandoff(handoff);
+    await expect(allocate()).rejects.toBe(refusal);
+    expect(await owner.listRecords()).toEqual([]);
+    expect(refusedPath).toBeDefined();
+    await expect(access(refusedPath!)).rejects.toMatchObject({ code: 'ENOENT' });
+    refuse = false;
+    await expect(allocate()).resolves.toMatchObject({ directory: refusedPath, created: true });
+  });
+
+  it('preserves bytes in a pre-existing directory when a new allocation record is refused', async () => {
+    const { activeServerDir } = await fixture();
+    const request = { sessionCreationTag: 'pre-existing-payload' };
+    const refusal = Object.assign(new Error('ACL refused'), { code: 'EACCES' });
+    const owner = createManagedSessionDirectories({ activeServerDir, protection: {
+      platform: 'win32', windowsAclBoundary: {
+        async applyAndVerify({ path }) { if (path === directory) throw refusal; },
+        async verify() {},
+      },
+    } });
+    const { directory } = owner.prepareForCreation(request);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'keep'), 'existing payload');
+    await expect(owner.materializeForFreshSpawn(request)).rejects.toBe(refusal);
+    await expect(readFile(join(directory, 'keep'), 'utf8')).resolves.toBe('existing payload');
+    expect(await owner.listRecords()).toEqual([]);
+  });
+
   it('repairs protection while reusing unbound creation and handoff allocations', async () => {
     if (process.platform === 'win32') return;
     const { owner } = await fixture();
@@ -156,6 +283,31 @@ describe('managed session directory ownership', () => {
     failWrites = false;
     expect(await owner.resolveForSession({ sessionId: 'session', sessionCreationTag: 'post-spawn-bind', path: allocation.directory })).toMatchObject({ ok: true });
     expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId: 'session' }]);
+  });
+
+  it('preserves the pre-spawn resume bind failure when withdrawing the replacement also fails', async () => {
+    const { activeServerDir } = await fixture();
+    const bindFailure = Object.assign(new Error('Binding write refused'), { code: 'EACCES' });
+    const cleanupFailure = Object.assign(new Error('Account allocation record unavailable'), { code: 'EIO' });
+    let payloadProtected = false;
+    let bindingRefused = false;
+    const owner = createManagedSessionDirectories({ activeServerDir, protection: {
+      platform: 'win32', windowsAclBoundary: {
+        async applyAndVerify({ path }) {
+          if (path === replacement.directory) payloadProtected = true;
+          if (payloadProtected && path.endsWith('.tmp')) {
+            bindingRefused = true;
+            throw bindFailure;
+          }
+        },
+        async verify({ path }) {
+          if (bindingRefused && basename(path) === `${replacement.allocationId}.json`) throw cleanupFailure;
+        },
+      },
+    } });
+    const replacement = owner.prepareForCreation({ sessionCreationTag: 'resume:session:replacement' });
+    await expect(owner.resolveForSession({ sessionId: 'session', path: join(activeServerDir, 'missing'),
+      approvedNewDirectoryCreation: true, resumeRequestId: 'replacement' })).rejects.toBe(bindFailure);
   });
 
   it('deletes healthy ownership records even when a neighboring record is malformed', async () => {
@@ -233,11 +385,16 @@ describe('managed session directory ownership', () => {
   it('admits fresh replay creation but cannot silently recreate a bound Session on retry', async () => {
     const { owner } = await fixture();
     const prepared = owner.prepareForCreation({ sessionCreationTag: 'replay-tag' });
-    const request = { directory: prepared.directory, sessionCreationTag: 'replay-tag', existingSessionId: 'replay-session' };
+    const request = { directory: prepared.directory, sessionCreationTag: 'replay-tag', existingSessionId: 'replay-session',
+      existingSessionCreationTag: 'replay-tag' };
     const admitted = await owner.prepareForSpawn({ ...request, freshSessionCreation: true });
     expect(admitted).toMatchObject({ ok: true, directory: prepared.directory, created: true });
     if (!admitted.ok) throw new Error('Fresh replay creation was not admitted');
-    await owner.bind({ allocationId: admitted.allocationId, sessionId: 'replay-session' });
+    // Home already committed this Session. A later pool refusal must retain
+    // its workspace, just as it retains the committed Session itself.
+    await owner.rollbackFreshSpawn({ allocationId: admitted.allocationId, created: true, sessionId: 'replay-session' });
+    await expect(access(admitted.directory)).resolves.toBeUndefined();
+    expect(await owner.listRecords()).toMatchObject([{ sessionId: 'replay-session' }]);
     await rm(admitted.directory, { recursive: true });
     expect(await owner.prepareForSpawn(request)).toEqual({ ok: false, errorCode: 'SESSION_DIRECTORY_MISSING' });
     await expect(access(admitted.directory)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -326,52 +483,45 @@ describe('managed session directory ownership', () => {
     expect(await owner.listRecords()).toMatchObject([{ pendingRemoval: true }]);
   });
 
-  it('retains pending removal on persistent Windows locks without rejecting the cursor, and retries later', async () => {
+  it('retains locked removals without a local retry policy', async () => {
     const { owner } = await fixture();
     const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'tag' });
     await owner.bind({ allocationId: allocation.allocationId, sessionId: 'a' });
+    await writeFile(join(allocation.directory, 'keep'), 'locked-session-data');
     const originalRm = (await vi.importActual<typeof fs>('node:fs/promises')).rm;
+    const removalOptions: Parameters<typeof fs.rm>[1][] = [];
     vi.mocked(fs.rm).mockImplementation(async (path, options) => {
-      if (path === allocation.directory) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
-      return originalRm(path, options);
-    });
-    await expect(owner.removeForSession({ sessionId: 'a', stopSession: async () => ({ status: 'stopped' }) })).resolves.toBeUndefined();
-    expect(await owner.listRecords()).toMatchObject([{ pendingRemoval: true }]);
-    vi.mocked(fs.rm).mockReset();
-    await owner.retryPendingRemovals({ stopSession: async () => ({ status: 'not_found' }) });
-    expect(await owner.listRecords()).toEqual([]);
-    await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('uses the native recursive-removal retry contract for a transient Windows lock', async () => {
-    const { owner } = await fixture();
-    const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'transient' });
-    await owner.bind({ allocationId: allocation.allocationId, sessionId: 'a' });
-    const originalRm = (await vi.importActual<typeof fs>('node:fs/promises')).rm;
-    vi.mocked(fs.rm).mockImplementation(async (path, options) => {
-      // Node's OS boundary retries EBUSY only with recursive + positive maxRetries.
-      if (path === allocation.directory && !(options?.recursive && (options.maxRetries ?? 0) > 0)) {
-        throw Object.assign(new Error('transient lock'), { code: 'EBUSY' });
+      if (path === allocation.directory) {
+        removalOptions.push(options);
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' });
       }
       return originalRm(path, options);
     });
-    await owner.removeForSession({ sessionId: 'a', stopSession: async () => ({ status: 'stopped' }) });
-    expect(await owner.listRecords()).toEqual([]);
-    await expect(access(allocation.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(owner.removeForSession({ sessionId: 'a', stopSession: async () => ({ status: 'stopped' }) })).resolves.toBeUndefined();
+    expect(removalOptions).toEqual([{ recursive: true, force: true }]);
+    expect(await owner.listRecords()).toMatchObject([{ pendingRemoval: true }]);
+    expect(await readFile(join(allocation.directory, 'keep'), 'utf8')).toBe('locked-session-data');
   });
 
-  it('retries only recorded removals, preserving a later bound allocation after access is restored', async () => {
-    const { owner } = await fixture();
-    const old = await owner.materializeForFreshSpawn({ sessionCreationTag: 'old' });
-    await owner.bind({ allocationId: old.allocationId, sessionId: 'a' });
-    await owner.removeForSession({ sessionId: 'a', stopSession: async () => { throw new Error('stop incomplete'); } });
-    const current = await owner.allocateForHandoff({ operationId: 'access-restored', sessionId: 'a' });
-    await owner.commitHandoff({ operationId: 'access-restored', sessionId: 'a' });
-    await writeFile(join(current.directory, 'keep'), 'current-session-data');
-    await owner.retryPendingRemovals({ stopSession: async () => ({ status: 'stopped' }) });
-    expect(await readFile(join(current.directory, 'keep'), 'utf8')).toBe('current-session-data');
-    expect(await owner.listRecords()).toMatchObject([{ allocationId: current.allocationId }]);
-    await expect(access(old.directory)).rejects.toMatchObject({ code: 'ENOENT' });
+  it('does not settle removal when pending cleanup cannot be recorded', async () => {
+    const { activeServerDir, owner } = await fixture();
+    const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag: 'unrecorded-cleanup' });
+    await owner.bind({ allocationId: allocation.allocationId, sessionId: 'a' });
+    await writeFile(join(allocation.directory, 'keep'), 'retained-session-data');
+    const owners = join(activeServerDir, 'session-directories', '.owners');
+    const unavailableOwners = `${owners}-unavailable`;
+    await expect(owner.removeForSession({ sessionId: 'a', stopSession: async () => {
+      // The ownership inventory was readable at admission; storage fails before
+      // this removal can persist the work it still owes.
+      await rename(owners, unavailableOwners);
+      await writeFile(owners, 'temporarily unavailable');
+      throw new Error('stop incomplete');
+    } })).rejects.toMatchObject({ code: 'ENOTDIR' });
+    expect(await readFile(join(allocation.directory, 'keep'), 'utf8')).toBe('retained-session-data');
+    await rm(owners);
+    await rename(unavailableOwners, owners);
+    await owner.removeForSession({ sessionId: 'a', stopSession: async () => ({ status: 'not_found' }) });
+    expect(await owner.listRecords()).toEqual([]);
   });
 
   it('aborts only its own uncommitted handoff and proves the current path after returning to a machine', async () => {

@@ -1,10 +1,13 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } from './connectedAccounts/service.js';
+import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
 import { OPENAI_CODEX_OAUTH_PROFILE } from './connectedAccounts/openAiCodexProfile.js';
 import { CODEX_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
+import { CODEX_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabels.js';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 
 import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
+import { sanitizeCodexRetainedMaterializedHome } from './agent/auth/services/state/sharing/sanitizeRetainedMaterializedHome.js';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from './agent/installables/definition.js';
 import { CODEX_SUPPORTED_RUNTIME_RELEASE_TAG } from './agent/cli/supportedRuntime.js';
 import {
@@ -26,6 +29,9 @@ import { shouldUseCodexDeferredBootstrap } from './agent/lifecycle/deferredStart
 import { readCodexMcpConfigServers } from './agent/mcp/configServers.js';
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from './agent/providerBinding/adapter.js';
 import { createCodexAgentRuntime } from './agent/runtime/factory.js';
+import { prepareCodexConnectedAccountLaunchEnvironment, CODEX_MODEL_SOURCE_ACCOUNTS, CODEX_KEY_ENVIRONMENT_USES } from './agent/runtime/connectedAccountKeys.js';
+import { CODEX_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding/adapter.js';
+import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from './agent/providerBinding/runtimeConfig.js';
 import {
   createCodexConnectedAccountNativeAuthCodec,
   createCodexConnectedServiceRuntimeAuthAdapter,
@@ -44,8 +50,8 @@ import {
 } from './agent/surfaces/sessions/attachDescriptor.js';
 import { CODEX_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 import { CODEX_VOICE_PROVIDER_CONTRIBUTION_ID } from './constants.js';
-import { openAiCodexConnectedAccountRuntime } from './connectedAccounts/openAiCodexRuntime.js';
-import { CODEX_UI_TRANSLATION_BUNDLES } from './ui/translations.js';
+import { openAiCodexConnectedAccountRuntime } from './connectedAccounts/openAiCodexNativeRuntime.js';
+
 
 const CODEX_REALTIME_VOICE_PRIVACY_DISCLOSURE = Object.freeze({
   key: 'settingsVoice.realtimeProviders.codex.privacyDisclosure',
@@ -66,12 +72,11 @@ const {
 } = CODEX_AGENT_SETTINGS_CONTRIBUTION;
 
 export const CODEX_PLUGIN = definePlugin({
-  id: 'happier.agent.codex',
+  id: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.pluginId,
   version: '0.0.0',
   displayName: 'Codex',
   description: 'OpenAI Codex coding agent.',
-  engines: { happier: '^0.0.0' }, runtime: { apiVersion: 1 },
-  entrypoints: { daemon: './.happier-plugin/daemon.js' },
+  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
   hostAccess: {
     required: [{
       id: 'codex-workspace',
@@ -88,7 +93,8 @@ export const CODEX_PLUGIN = definePlugin({
           { kind: 'systemTool', id: 'codex-cli' },
           { kind: 'managedDependency', id: 'codex-acp' },
         ],
-        envKeys: ['CODEX_HOME', 'CODEX_SQLITE_HOME'],
+        envKeys: ['CODEX_HOME', 'CODEX_SQLITE_HOME', ...CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_NATIVE_UPSTREAM_CONFIG_ENV,
+          ...CODEX_KEY_ENVIRONMENT_USES.map(use => use.environmentKey)],
       },
     }, {
       id: 'openai-codex-oauth',
@@ -116,17 +122,22 @@ export const CODEX_PLUGIN = definePlugin({
     optional: [],
   },
   connectedAccountDescriptors: {
-    'openai-codex': {
+    [OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
         // The account people have is ChatGPT; "Codex" stays the agent's name.
         title: 'ChatGPT',
+        ui: { iconResourceId: 'agent-mark', setup: { order: 1, firstRun: true, catalogDescription: { key: 'connectedServicesSettings.catalogChatGpt', fallback: 'Plus, Pro or Team plan. Sign in with a code or a browser.' } } },
         usageIdentity: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID },
+        capabilities: ['usage'],
+        metadata: CODEX_ACCOUNT_USAGE_PLAN_METADATA,
         recoveryCredits: { supported: true },
         authentication: {
+          account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'oauth',
           modes: [{
             id: 'oauth',
             kind: 'oauthAuthorizationCode',
+            title: 'Sign in with ChatGPT',
             callbackUrl: 'http://localhost:1455/auth/callback',
             scopes: [...OPENAI_CODEX_OAUTH_PROFILE.scopes],
             pkce: 'required',
@@ -139,6 +150,13 @@ export const CODEX_PLUGIN = definePlugin({
           }, {
             id: 'native-import',
             kind: 'manual',
+            setup: {
+              url: 'https://developers.openai.com/codex/auth',
+              checklist: ['On the computer you will import from, run codex login and complete the ChatGPT sign-in.', 'Choose that computer in Happier to import its saved Codex login.'],
+              command: { label: 'Run this once on that computer', value: 'codex login' },
+              createKeyTitle: 'Read Codex login instructions',
+            },
+            credentialOrigin: 'native_import',
             title: 'Import native login',
             outcomeReconciliation: 'none',
             fields: [{
@@ -160,6 +178,7 @@ export const CODEX_PLUGIN = definePlugin({
     codex: {
       declaration: {
         title: 'Codex',
+        sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
         runtime: { kind: 'custom' },
         cli: {
           displayName: 'OpenAI Codex CLI',
@@ -252,13 +271,12 @@ export const CODEX_PLUGIN = definePlugin({
           agentCliSystemTool: { toolId: 'codex-cli' },
           resumeChecklist: { includeLoginStatus: true },
         },
-        connectedAccounts: [{
-          purpose: 'primary',
-          service: 'openai-codex',
-          required: false,
-          materializationKinds: ['files'],
-          credentialKinds: ['oauth'],
-        }],
+        connectedAccounts: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service, ...row }) => ({
+          ...row,
+          service: service.pluginId === OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE.pluginId ? service.localId : service,
+          materializationKinds: [...row.materializationKinds],
+          credentialKinds: [...row.credentialKinds],
+        })),
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
           skills: {
             delivery: 'session_dir', nativeDisable: 'supported', liveReload: 'supported', usageEvidence: 'reported',
@@ -271,6 +289,7 @@ export const CODEX_PLUGIN = definePlugin({
           surfaces: ['externalSessions'],
           sessions: {
             open: ['create', 'resume'],
+            functionTools: true,
             delivery: ['newTurn', 'steer'],
             cancel: true,
             configuration: true,
@@ -299,8 +318,8 @@ export const CODEX_PLUGIN = definePlugin({
               inactive: ['vendorPlugins', 'skills'],
             },
             continuationVerification: { intents: ['resume', 'fork'], requirement: 'required' },
-            workStateSources: [{ id: 'goals', itemKinds: ['goal'] }],
-            startupInstructions: { versions: [1] },
+            workStateSources: [{ id: 'goals', itemKinds: ['goal'] }, { id: 'plan', itemKinds: ['todo'] }],
+            startupInstructions: { versions: [1], revisionChanges: 'resume' },
             executionRunContext: { versions: [1] },
           },
         }),
@@ -315,7 +334,7 @@ export const CODEX_PLUGIN = definePlugin({
             }],
           },
           authIsolation: {
-            suppressConnectedServiceIds: ['openai-codex', 'openai'],
+            suppressConnectedServiceIds: CODEX_MODEL_SOURCE_ACCOUNTS.map(({ service }) => buildQualifiedPluginContributionKey(service)),
             ownedEnvKeys: ['HAPPIER_CODEX_PROVIDER_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY'],
           },
           materialization: 'engineConfig',
@@ -366,6 +385,10 @@ export const CODEX_PLUGIN = definePlugin({
       },
       factory: createCodexAgentRuntime,
       connectedAccountLaunch: {
+        prepareEnvironment: prepareCodexConnectedAccountLaunchEnvironment,
+        environmentUses: CODEX_KEY_ENVIRONMENT_USES,
+        environmentUnsetUses: CODEX_MODEL_SOURCE_ACCOUNTS.flatMap(({ purpose }) =>
+          CODEX_PROVIDER_OWNED_ENV_KEYS.map(environmentKey => ({ purpose, environmentKey }))),
         switchContinuity: {
           continuityMode: 'hot_apply',
           supportedTransitions: [
@@ -381,6 +404,7 @@ export const CODEX_PLUGIN = definePlugin({
           nativeAuthCodec: createCodexConnectedAccountNativeAuthCodec(),
           mergeSharedStateFile: reconcileCodexSharedJsonlState,
           runtimeAuthAdapter: createCodexConnectedServiceRuntimeAuthAdapter(),
+          sanitizeRetainedMaterializedHome: sanitizeCodexRetainedMaterializedHome,
           verifyResumeReachable: verifyResumeReachableCodex,
         },
       },
@@ -453,7 +477,7 @@ export const CODEX_PLUGIN = definePlugin({
         platforms: ['web', 'ios', 'android'],
         capabilities: {
           turn: { cancelResponse: false, bargeIn: false },
-          tools: { effectCalls: 'none' },
+
         },
         execution: {
           kind: 'experimental_agent_session_realtime',
@@ -498,22 +522,14 @@ export const CODEX_PLUGIN = definePlugin({
     'resolve-prerequisites': {
       declaration: {
         on: 'agent.resolvePrerequisites',
-        hookApiVersion: 1,
-        category: 'decision',
-        scope: 'agent',
         filters: { agentId: 'codex' },
-        executionKind: 'decide',
       },
       handler: resolveCodexDaemonSpawnPrerequisitesHook,
     },
     'augment-spawn-env': {
       declaration: {
         on: 'agent.spawnEnv.augment',
-        hookApiVersion: 1,
-        category: 'augmentation',
-        scope: 'daemon',
         filters: { agentId: 'codex' },
-        executionKind: 'augment',
       },
       handler: augmentCodexDaemonSpawnEnvHook,
     },
@@ -523,8 +539,8 @@ export const CODEX_PLUGIN = definePlugin({
     discoverySources: {
       config: {
         declaration: { title: 'Codex MCP configuration', loadedInHappierSessions: false, metadata: { agentId: 'codex' } },
-        discover: async (input) => {
-          const detected = await readCodexMcpConfigServers({ directory: input?.directory });
+        discover: async (input, context) => {
+          const detected = await readCodexMcpConfigServers({ directory: input?.directory, exec: context.services.exec });
           return {
             items: [],
             detectedServers: detected.servers,
@@ -535,7 +551,35 @@ export const CODEX_PLUGIN = definePlugin({
     },
   },
   ui: {
-    translations: CODEX_UI_TRANSLATION_BUNDLES,
+    translations: [
+      { locale: "en", resourceId: "i18n-en" },
+      { locale: "de", resourceId: "i18n-de" },
+      { locale: "ru", resourceId: "i18n-ru" },
+      { locale: "pl", resourceId: "i18n-pl" },
+      { locale: "es", resourceId: "i18n-es" },
+      { locale: "fr", resourceId: "i18n-fr" },
+      { locale: "it", resourceId: "i18n-it" },
+      { locale: "pt", resourceId: "i18n-pt" },
+      { locale: "ca", resourceId: "i18n-ca" },
+      { locale: "zh-Hans", resourceId: "i18n-zh-hans" },
+      { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
+      { locale: "ja", resourceId: "i18n-ja" },
+    ],
+  },
+  resources: {
+    'agent-mark': { kind: 'asset', path: 'assets/agent-mark.svg', contentType: 'image/svg+xml' },
+    "i18n-en": { kind: 'asset', path: "assets/i18n/en.json", contentType: 'application/json' },
+    "i18n-de": { kind: 'asset', path: "assets/i18n/de.json", contentType: 'application/json' },
+    "i18n-ru": { kind: 'asset', path: "assets/i18n/ru.json", contentType: 'application/json' },
+    "i18n-pl": { kind: 'asset', path: "assets/i18n/pl.json", contentType: 'application/json' },
+    "i18n-es": { kind: 'asset', path: "assets/i18n/es.json", contentType: 'application/json' },
+    "i18n-fr": { kind: 'asset', path: "assets/i18n/fr.json", contentType: 'application/json' },
+    "i18n-it": { kind: 'asset', path: "assets/i18n/it.json", contentType: 'application/json' },
+    "i18n-pt": { kind: 'asset', path: "assets/i18n/pt.json", contentType: 'application/json' },
+    "i18n-ca": { kind: 'asset', path: "assets/i18n/ca.json", contentType: 'application/json' },
+    "i18n-zh-hans": { kind: 'asset', path: "assets/i18n/zh-Hans.json", contentType: 'application/json' },
+    "i18n-zh-hant": { kind: 'asset', path: "assets/i18n/zh-Hant.json", contentType: 'application/json' },
+    "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
   settings: {
     [CODEX_AGENT_SETTINGS_CONTRIBUTION_ID]: CODEX_AGENT_SETTINGS_DECLARATION,

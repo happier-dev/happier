@@ -1,6 +1,7 @@
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 
-import type { SessionAttachMetadataIdentityPolicy, SessionModelSelectionV1 } from '@happier-dev/protocol';
+import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol';
 
 import type {
   ApiSessionClient,
@@ -37,6 +38,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
   workingDirectory: string;
   startedBy: 'terminal' | 'daemon';
   initialMachineId: string;
+  admittedMachineId?: string;
   hostProcessStartTimeMs?: number;
   machineMetadata: MachineMetadata;
   uiLogPrefix: string;
@@ -47,7 +49,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
   explicitPermissionModeUpdatedAt?: number;
   sessionModeId?: string | null;
   sessionModeUpdatedAt?: number;
-  modelSelection?: SessionModelSelectionV1;
+  modelSelection?: SessionModelSelection;
   terminalRuntime?: TerminalRuntimeFlags | null;
   launchControlMetadata: SessionLaunchControlMetadata;
   augmentSessionMetadata?: (metadata: Metadata) => Metadata;
@@ -70,6 +72,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
   createInitialRegisteredSessionStateFieldMutations?: DeferredStartupRegisteredStateMutationFactory;
   transformSessionInputBeforeCommit?: ApiSessionClientOptions['transformSessionInputBeforeCommit'];
   afterComposerAttachmentMessageAccepted?: ApiSessionClientOptions['afterComposerAttachmentMessageAccepted'];
+  createPendingMessageComposerAdmissionControls?: (sessionId: string) => ApiSessionClientOptions['pendingMessageComposerAdmissionControls'];
   machineAdmissionTransport?: ApiSessionClientOptions['machineAdmissionTransport'];
   initializeBackendApiContext?: DeferredStartupBackendApiContextInitializer;
 }>): Promise<TimedDeferredStartupBootstrapResult<DeferredStartupBootstrapResult>> {
@@ -99,6 +102,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
     credentials: params.credentials,
     startedBy: params.startedBy,
     initialMachineId: params.initialMachineId,
+    admittedMachineId: params.admittedMachineId,
     machineMetadata: params.machineMetadata,
     missingMachineIdMessage: params.missingMachineIdMessage ?? DEFAULT_MISSING_MACHINE_ID_MESSAGE,
     sessionTag: params.sessionTag ?? randomUUID(),
@@ -128,6 +132,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
     transformSessionInputBeforeCommit: params.transformSessionInputBeforeCommit,
     afterComposerAttachmentMessageAccepted:
       params.afterComposerAttachmentMessageAccepted,
+    createPendingMessageComposerAdmissionControls: params.createPendingMessageComposerAdmissionControls,
     machineAdmissionTransport: params.machineAdmissionTransport,
     initializeBackendApiContext: params.initializeBackendApiContext,
   });

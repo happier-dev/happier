@@ -1,23 +1,26 @@
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { createConnectedAccountPurposeMaterializer, readConnectedAccountPurposeInventory, readConnectedAccountPurposeTargetInventory,
+  projectConnectedAccountPurposeTargetInventory, projectConnectedAccountActionFormOptions,
+  createConnectedAccountPurposeTargetAccountListing, connectedAccountListedAccountOutOfScope as listedAccountOutOfScope,
+  CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND, type ConnectedAccountPurposeInventoryEntry, type ConnectedAccountPurposeTargetSource } from '@happier-dev/cli-common/connectedAccounts';
+import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { RequesterConnectedAccountObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { ConnectedAccountHttpHeadersRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
+import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { MAX_INTERACTION_TRANSIENT_CHOICES_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { ConnectedAccountServiceIdentityV1Schema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedServiceCredentialRevisionV1, PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type {
   ConnectedAccountMaterializationRequest,
-  ConnectedAccountListedAccount as PluginConnectedAccountListedAccount,
-  ConnectedAccountListedState as PluginConnectedAccountListedState,
   ConnectedAccountMaterialization as PluginConnectedAccountMaterialization,
-  ConnectedAccountMetadataList as PluginConnectedAccountMetadataList } from '@happier-dev/plugin-sdk/connected-accounts';
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
   PluginContributionRef,
 } from '@happier-dev/plugin-sdk';
 
-import { resolveGhNativeToken } from '@/capabilities/deps/gh';
+import type { ConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import type { PermissionRequestOwner } from '@/agent/permissions/permissionRequestOwner';
 import { connectedAccountProjectionFamily } from '@/plugins/projection/registry/connectedAccounts';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -26,12 +29,14 @@ import type {
 } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import type {
-  ConnectedAccountMaterializationCredentialRevisionBasis,
   StablePluginConnectedAccountsOwner,
 } from '@/plugins/runtime/invocation/services/connectedAccounts';
-import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import type { PluginReloadController, PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { PluginAccessSelection } from '@/plugins/store/install/accessScopeRegistry';
-import { waitForChangeOrDeadline } from '@/daemon/lifecycle/waitForChangeOrDeadline';
+import { logger } from '@/ui/logger';
+import { createPurposeTargetResolver } from './resolveTarget';
+import { createCoordinatorInventory } from './coordinatorInventory';
+import { createActionPurposeBindingAdmission, teamDirectMaterialFailure, teamDirectMaterialOperationFailure, type ExecuteTeamCredentialBrokerAction } from './teamDirectMaterialAdmission';
 
 import {
   createActiveAccountSettingsConnectedAccountPurposeBindingStore,
@@ -52,8 +57,6 @@ import type {
 } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import type {
   TeamCredentialDirectMaterialClient,
-  TeamCredentialDirectMaterialOperationFailure,
-  TeamCredentialDirectMaterialUnavailableReason,
 } from '../directMaterial/teamCredentialDirectMaterialClient';
 import type { ConnectedServiceSwitchTarget } from '../sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 
@@ -86,6 +89,7 @@ type DaemonConnectedAccountRegistryLease = Readonly<{
   isCurrent(): boolean;
   resolveService(service: PluginContributionRef): ResolvedDaemonConnectedAccountService | null;
   listServices?(): readonly ResolvedDaemonConnectedAccountService[];
+  materializeNative?: ConnectedAccountHostRuntimeInvoker['invokeNative'];
   release(): Promise<void>;
 }>;
 
@@ -95,16 +99,16 @@ export type DaemonConnectedAccountRuntimeRegistry = Readonly<{
 }>;
 
 /** A transient Action-form choice; credentials and service authority stay private. */
-export type DaemonConnectedAccountActionFormOption = Readonly<{
-  value: QualifiedConnectedAccountRef;
-  label: string;
-}>;
+export type DaemonConnectedAccountActionFormOption = DaemonPluginActionFormConnectedAccountOption;
 
 export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
   owner: StablePluginConnectedAccountsOwner;
+  readSessionPurposeBindingSnapshot: ConnectedAccountPurposeBindingOwner['readSessionPurposeBindingSnapshot'];
+  readBindingObservation: ConnectedAccountPurposeBindingOwner['readBindingObservation'];
   readCredentialConfigurationRevision: ConnectedAccountPurposeBindingOwner['readCredentialConfigurationRevision'];
   activatePurposeBindings:
     ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
+  admitActionPurposeBindings: ReturnType<typeof createActionPurposeBindingAdmission>;
   activateSessionPurposeBindings:
     ConnectedAccountPurposeBindingOwner['activateSessionPurposeBindings'];
   resolveCurrentSessionPurposeBindingSnapshot:
@@ -115,24 +119,28 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
     ConnectedAccountPurposeBindingOwner['materializeRequestAuthBearer'];
   resolveBindingIntent: ConnectedAccountPurposeBindingOwner['resolveBindingIntent'];
   resolveBindingIntentSelection: ConnectedAccountPurposeBindingOwner['resolveBindingIntentSelection'];
+  observeTargetAvailability(target: QualifiedConnectedAccountPurposeBindingTargetV1, signal: AbortSignal): Promise<boolean>;
   /**
-   * Lists account targets for one purpose already authorized by the caller.
-   * This is intentionally account-only: group selection remains the separate
-   * interactive Connected Account binding flow.
+   * Lists exact Account targets and explicitly declared native choices for
+   * one purpose already authorized by the caller. Group selection remains
+   * the separate interactive Connected Account binding flow.
    */
   listActionFormConnectedAccountOptions(input: Readonly<{
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionRef[];
+    nativeServicePath?: string;
+    requesterInventory?: RequesterActionFormConnectedAccountInventory;
     signal: AbortSignal;
   }>): Promise<readonly DaemonConnectedAccountActionFormOption[]>;
   listCoordinatorAccounts(
     signal?: AbortSignal,
-    service?: QualifiedConnectedAccountRef['service'],
+    service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][],
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
   listGroupQuotaTargets(input: Readonly<{
     service: QualifiedConnectedAccountRef['service'];
     groupId: string;
-    accountIds: ReadonlyArray<string>;
+    /** Omit to observe every actual member of the selected group. */
+    accountIds?: ReadonlyArray<string>;
     signal: AbortSignal;
   }>): Promise<readonly Readonly<{
     profile: QualifiedConnectedAccountProfileV4;
@@ -147,7 +155,9 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
   }>): Promise<void>;
   bindSessionRestartOwner(owner: DaemonConnectedAccountPurposeSessionRestartOwner): void;
   subscribeInvalidations(listener: (event?: RequesterConnectedAccountObservation) => void): () => void;
-  invalidate(event?: RequesterConnectedAccountObservation): void;
+  invalidate(event?: RequesterConnectedAccountObservation, reason?:
+    | 'machine-account-changes' | 'machine-recovery' | 'credential-updated'
+    | 'requester-account-changes' | 'requester-recovery'): void;
 }>;
 
 export type DaemonConnectedAccountPurposeSessionRestartOwner = (
@@ -160,6 +170,29 @@ export type DaemonConnectedAccountPurposeSessionRestartOwner = (
 
 function qualifiedContributionKey(ref: PluginContributionRef): string {
   return buildQualifiedPluginContributionKey(ConnectedAccountServiceIdentityV1Schema.parse(ref));
+}
+
+export function readLeasedConnectedAccountService(
+  lease: PluginRuntimeRegistryLease,
+  service: PluginContributionRef,
+  entries = connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById,
+): ResolvedDaemonConnectedAccountService | null {
+  const host = lease.registry.connectedAccountContributions?.describe(service);
+  if (host?.sourceCustody.kind === 'host') {
+    return Object.freeze({ service: host.ref,
+      availability: host.isCurrent() ? 'available' as const : 'unavailable' as const,
+      authentication: host.descriptor.authentication });
+  }
+  const parsed = ConnectedAccountUiProjectionEntryV1Schema.safeParse(entries[qualifiedContributionKey(service)]);
+  if (!parsed.success) return null;
+  const entry = parsed.data;
+  if (entry.pluginId !== service.pluginId || entry.id !== service.localId
+    || !lease.registry.contributes.activationTargets.some(target => target.pluginId === service.pluginId)) return null;
+  return Object.freeze({
+    service: Object.freeze({ pluginId: service.pluginId, localId: service.localId }),
+    availability: entry.availability.state === 'available' ? 'available' as const : 'unavailable' as const,
+    authentication: entry.authentication,
+  });
 }
 
 function createRuntimeRegistryAccess(
@@ -181,32 +214,7 @@ function createRuntimeRegistryAccess(
       return Object.freeze({
         isCurrent: () => reloadController.isRuntimeRegistryCurrent(lease.registry),
         resolveService(service: PluginContributionRef) {
-          const host = lease.registry.connectedAccountContributions?.describe(service);
-          if (host?.sourceCustody.kind === 'host') {
-            return Object.freeze({ service: host.ref,
-              availability: host.isCurrent() ? 'available' as const : 'unavailable' as const,
-              authentication: host.descriptor.authentication });
-          }
-          const parsedEntry = ConnectedAccountUiProjectionEntryV1Schema.safeParse(
-            projected.entriesById[qualifiedContributionKey(service)],
-          );
-          if (!parsedEntry.success) return null;
-          const entry = parsedEntry.data;
-          if (entry.pluginId !== service.pluginId || entry.id !== service.localId) return null;
-          const activationTarget = lease.registry.contributes.activationTargets.find(
-            (target) => target.pluginId === service.pluginId,
-          );
-          if (!activationTarget) return null;
-          return Object.freeze({
-            service: Object.freeze({
-              pluginId: service.pluginId,
-              localId: service.localId,
-            }),
-            availability: entry.availability.state === 'available'
-              ? 'available' as const
-              : 'unavailable' as const,
-            authentication: entry.authentication,
-          });
+          return readLeasedConnectedAccountService(lease, service, projected.entriesById);
         },
         listServices() {
           const hosts = lease.registry.connectedAccountContributions?.list().flatMap(entry => entry.sourceCustody.kind === 'host'
@@ -234,6 +242,11 @@ function createRuntimeRegistryAccess(
             })];
           })]);
         },
+        materializeNative: input => {
+          const invoker = lease.registry.connectedAccountRuntimeInvoker;
+          if (!invoker) throw new Error('Connected Account runtime invoker is unavailable');
+          return invoker.invokeNative(input);
+        },
         release: lease.release,
       });
     },
@@ -241,150 +254,11 @@ function createRuntimeRegistryAccess(
   return Object.freeze(access);
 }
 
-/** Shared ceiling for the authorized account inventory exposed to one purpose. */
-const CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND = 256;
-const CONNECTED_ACCOUNT_DISPLAY_NAME_MAX_LENGTH = 512;
-
-type DaemonConnectedAccountInventoryEntry = Readonly<{
-  account: QualifiedConnectedAccountRef;
-  displayName: string;
-  state: PluginConnectedAccountListedState;
-}>;
+type DaemonConnectedAccountInventoryEntry = ConnectedAccountPurposeInventoryEntry;
 
 type DaemonConnectedAccountInventory = Readonly<{
   entries: readonly DaemonConnectedAccountInventoryEntry[];
 }>;
-
-function inventoryKey(account: QualifiedConnectedAccountRef): string {
-  return JSON.stringify([
-    account.service.pluginId,
-    account.service.localId,
-    account.accountId,
-  ]);
-}
-
-function boundedDisplayName(labelLike: unknown, fallback: string): string {
-  return typeof labelLike === 'string'
-    && labelLike.trim().length > 0
-    && labelLike.length <= CONNECTED_ACCOUNT_DISPLAY_NAME_MAX_LENGTH
-    ? labelLike.trim()
-    : fallback;
-}
-
-/**
- * A V4 public list continues to show retained rows, while only current
- * revisioned rows are admitted to direct purpose targets.
- */
-function listedQualifiedConnectedAccountState(
-  profile: QualifiedConnectedAccountProfileV4,
-  authentication: PluginConnectedAccountAuthenticationV2,
-): PluginConnectedAccountListedState {
-  if (profile.status === 'needs_reauth') return 'reconnectRequired';
-  if (!isQualifiedConnectedAccountProfileActiveV4(profile, Date.now())) {
-    return typeof profile.expiresAt === 'number' && profile.expiresAt <= Date.now()
-      ? 'expired'
-      : 'unavailable';
-  }
-  return isQualifiedConnectedAccountProfileUsableV4({
-    profile,
-    authentication,
-    now: Date.now(),
-  })
-    ? 'connected'
-    : 'unavailable';
-}
-
-function configuredOriginsUnavailable(): PluginError {
-  return new PluginError({
-    code: 'connected_account_configured_origins_unavailable',
-    message:
-      'Connected Account configured-origin projection is unavailable for this daemon runtime',
-  });
-}
-
-function listedAccountOutOfScope(): PluginError {
-  return new PluginError({
-    code: 'plugin_connected_account_binding_out_of_scope',
-    message: 'Connected Account is not currently authorized for this purpose',
-  });
-}
-
-function teamDirectMaterialFailure(
-  reason: TeamCredentialDirectMaterialUnavailableReason,
-  service: QualifiedConnectedAccountRef['service'],
-): PluginError {
-  switch (reason) {
-    case 'preparing':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_preparing',
-        message: 'Shared Connected Account access is still being prepared',
-        retryable: true,
-        remediation: { kind: 'retry' },
-      });
-    case 'temporarily_unavailable':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_temporarily_unavailable',
-        message: 'Shared Connected Account access is temporarily unavailable',
-        retryable: true,
-        remediation: { kind: 'retry' },
-      });
-    case 'source_changed':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_source_changed',
-        message: 'The shared Connected Account source changed and is being updated',
-        retryable: true,
-        remediation: { kind: 'retry' },
-      });
-    case 'recipient_binding_changed':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_recipient_binding_changed',
-        message: 'This device needs current Account encryption material before using the shared Connected Account',
-        remediation: { kind: 'openSettings', path: '/settings/account/security' },
-      });
-    case 'access_removed':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_access_removed',
-        message: 'Access to the shared Connected Account was removed',
-        remediation: { kind: 'selectAccount', service },
-      });
-    case 'disabled':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_disabled',
-        message: 'Direct access to the shared Connected Account is disabled',
-        remediation: { kind: 'selectAccount', service },
-      });
-    case 'unsupported_direct_source':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_unsupported',
-        message: 'This client cannot use the shared Connected Account directly',
-        remediation: { kind: 'selectAccount', service },
-      });
-    case 'invalid_material':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_material_invalid',
-        message: 'The shared Connected Account material must be repaired before it can be used',
-      });
-    case 'resource_corrupt':
-      return new PluginError({
-        code: 'plugin_connected_account_direct_resource_corrupt',
-        message: 'The shared Connected Account resource must be repaired before it can be used',
-      });
-  }
-}
-
-function teamDirectMaterialOperationFailure(
-  error: TeamCredentialDirectMaterialOperationFailure,
-): PluginError {
-  const remediation = error.error === 'team_authentication_required'
-    || error.error === 'team_authentication_policy_unavailable'
-    ? { kind: 'openSettings' as const, path: '/settings/teams/authentication' }
-    : undefined;
-  return new PluginError({
-    code: error.error,
-    message: error.error,
-    ...(remediation ? { remediation } : {}),
-  });
-}
 
 function unavailableSelection(): never {
   throw new PluginError({
@@ -403,12 +277,22 @@ function assertCurrentRegistry(
   }
 }
 
+export type RequesterActionFormConnectedAccountInventory = Readonly<{
+  listAccounts(service: QualifiedConnectedAccountRef['service'], signal: AbortSignal): Promise<Readonly<{
+    service: QualifiedConnectedAccountRef['service'];
+    accounts: readonly QualifiedConnectedAccountProfileV4[];
+  }>>;
+  listTeamResources: NonNullable<ConnectedAccountPurposeTargetSource['listTeamResources']>;
+}>;
+
 export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readonly<{
   credentialOwnerAccountId?: string;
   establishedRuntimeOwner: QualifiedConnectedAccountMaterializationOwner;
+  listTeamResources?: ConnectedAccountPurposeTargetSource['listTeamResources'];
   openTeamDirect?: TeamCredentialDirectMaterialClient['open'];
+  executeTeamCredentialBrokerAction?: ExecuteTeamCredentialBrokerAction;
   workerMachineId?: string;
-  resolveQualifiedConnectedAccountV4Support(): QualifiedConnectedAccountV4Support;
+  resolveQualifiedConnectedAccountV4Support(): QualifiedConnectedAccountV4Support | Promise<QualifiedConnectedAccountV4Support>;
   /** Root Account changes/reconnect invalidate this projection; requester contexts without that observer retain only in-flight reads. */
   coordinatorInventoryIsObserved?: () => boolean;
   reloadController?: Pick<
@@ -416,9 +300,9 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     'acquireRuntimeRegistry' | 'isRuntimeRegistryCurrent' | 'subscribe'
   >;
   runtimeRegistry?: DaemonConnectedAccountRuntimeRegistry;
+  /** The containing Machine operation retains native sign-in independently of Account services. */
+  nativeReloadController?: Pick<PluginReloadController, 'acquireRuntimeRegistry' | 'isRuntimeRegistryCurrent' | 'subscribe'>;
   store?: ConnectedAccountPurposeBindingStore;
-  /** OS executable lookup/process boundary, shared with the canonical GitHub CLI owner. */
-  ghDependencies?: Parameters<typeof resolveGhNativeToken>[1];
   /** A foreign requester cannot borrow the host custodian's native sign-in. */
   allowNativeAccountCredentials?: boolean;
   /**
@@ -436,6 +320,13 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }>,
   ) => Promise<readonly ConnectedAccountConfiguredEndpoint[]>;
   qualifiedApi?: Readonly<{
+    listAccountsForServices(
+      services: readonly QualifiedConnectedAccountRef['service'][],
+      signal: AbortSignal,
+    ): Promise<Readonly<{
+      services: readonly QualifiedConnectedAccountRef['service'][];
+      accounts: readonly QualifiedConnectedAccountProfileV4[];
+    }>>;
     listAccounts(
       service: QualifiedConnectedAccountRef['service'],
       signal: AbortSignal,
@@ -475,91 +366,57 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
   }
   const runtimeRegistry = params.runtimeRegistry
     ?? createRuntimeRegistryAccess(params.reloadController!);
+  const nativeRuntimeRegistry = params.nativeReloadController
+    ? createRuntimeRegistryAccess(params.nativeReloadController) : runtimeRegistry;
   const invalidationListeners = new Set<(event?: RequesterConnectedAccountObservation) => void>();
-  const bindingInvalidationListeners = new Set<() => void>();
-  type CoordinatorInventoryRead = {
-    valid: boolean;
-    pending: boolean;
-    isCurrent: () => boolean;
-    promise: Promise<readonly QualifiedConnectedAccountProfileV4[]>;
-  };
-  const coordinatorInventories = new Map<string, CoordinatorInventoryRead>();
+  const bindingInvalidationListeners = new Map<() => void, readonly PluginContributionRef[]>();
   let sessionRestartOwner: DaemonConnectedAccountPurposeSessionRestartOwner | null = null;
 
-  const readCoordinatorInventory = async (
+  const readCoordinatorInventories = async (
+    demandedServices: readonly QualifiedConnectedAccountRef['service'][],
+    signal: AbortSignal,
     setCurrentness: (isCurrent: () => boolean) => void,
-    demandedService: QualifiedConnectedAccountRef['service'],
-  ): Promise<readonly QualifiedConnectedAccountProfileV4[]> => {
-    // A coordinator's cancellation must not cancel the other coordinator's read.
-    // The HTTP boundary retains its existing request timeout.
-    const signal = new AbortController().signal;
+    observationOnly: boolean,
+  ): Promise<ReadonlyMap<string, readonly QualifiedConnectedAccountProfileV4[]>> => {
     const lease = await runtimeRegistry.acquire();
     try {
       setCurrentness(lease.isCurrent);
       assertCurrentRegistry(lease, signal);
-      const service = lease.resolveService(demandedService);
-      if (service?.availability !== 'available') return Object.freeze([]);
-      const result = await params.qualifiedApi!.listAccounts(service.service, signal);
-      if (result.service.pluginId !== service.service.pluginId
-        || result.service.localId !== service.service.localId) {
+      const services = demandedServices.flatMap(ref => {
+        const service = lease.resolveService(ref);
+        return service?.availability === 'available' ? [service.service] : [];
+      });
+      const accountsByService = new Map(demandedServices.map(service => [
+        buildQualifiedPluginContributionKey(service), [] as QualifiedConnectedAccountProfileV4[],
+      ]));
+      if (services.length === 0) return accountsByService;
+      const result = services.length === 1 && !observationOnly
+        ? await params.qualifiedApi!.listAccounts(services[0], signal).then(result => ({ services: [result.service], accounts: result.accounts }))
+        : await params.qualifiedApi!.listAccountsForServices(services, signal);
+      const expectedKeys = new Set(services.map(buildQualifiedPluginContributionKey));
+      const receivedKeys = new Set(result.services.map(buildQualifiedPluginContributionKey));
+      if (result.services.length !== expectedKeys.size || receivedKeys.size !== expectedKeys.size
+        || [...receivedKeys].some(key => !expectedKeys.has(key))) {
         throw new Error('Qualified Connected Account inventory returned a different service');
       }
+      for (const profile of result.accounts) {
+        const key = buildQualifiedPluginContributionKey(profile.ref.service);
+        if (!expectedKeys.has(key)) throw new Error('Qualified Connected Account inventory returned a different service');
+        accountsByService.get(key)!.push(profile);
+      }
       assertCurrentRegistry(lease, signal);
-      return Object.freeze(result.accounts);
+      return new Map([...accountsByService].map(([key, accounts]) => [key, Object.freeze(accounts)]));
     } finally {
       await lease.release();
     }
   };
 
-  const startCoordinatorInventoryRead = (
-    key: string,
-    demandedService: QualifiedConnectedAccountRef['service'],
-  ): CoordinatorInventoryRead => {
-    const read: CoordinatorInventoryRead = {
-      valid: true,
-      pending: true,
-      isCurrent: () => true,
-      promise: readCoordinatorInventory((isCurrent) => { read.isCurrent = isCurrent; }, demandedService),
-    };
-    coordinatorInventories.set(key, read);
-    const discard = () => {
-      if (coordinatorInventories.get(key) === read) coordinatorInventories.delete(key);
-    };
-    void read.promise.then(() => {
-      read.pending = false;
-      if (params.coordinatorInventoryIsObserved?.() !== true) discard();
-    }, discard);
-    return read;
-  };
+  const { list: listServiceInventories, invalidate: invalidateCoordinatorInventories } = createCoordinatorInventory({
+    read: readCoordinatorInventories, isObserved: params.coordinatorInventoryIsObserved,
+  });
 
-  // One observed metadata projection per service serves scheduler and binding
-  // demand. It never contains credential material or replaces invocation-time
-  // credential/configuration/currentness admission. Without an Account observer
-  // only overlapping reads share a result; settled reads are always discarded.
-  const listServiceAccounts = async (
-    service: QualifiedConnectedAccountRef['service'],
-    signal: AbortSignal,
-    observationOnly = false,
-  ): Promise<readonly QualifiedConnectedAccountProfileV4[]> => {
-    const key = buildQualifiedPluginContributionKey(service);
-    for (;;) {
-      signal.throwIfAborted();
-      const existing = coordinatorInventories.get(key);
-      const read = existing?.valid && existing.isCurrent()
-        && (existing.pending || observationOnly && params.coordinatorInventoryIsObserved?.() === true)
-        ? existing : startCoordinatorInventoryRead(key, service);
-      try {
-        await waitForChangeOrDeadline({ signal, waitForChange: async () => { await read.promise; } });
-        signal.throwIfAborted();
-        if (!read.valid || !read.isCurrent()) continue;
-        return await read.promise;
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!read.valid || !read.isCurrent()) continue;
-        throw error;
-      }
-    }
-  };
+  const listServiceAccounts = async (service: QualifiedConnectedAccountRef['service'], signal: AbortSignal, observationOnly = false) =>
+    (await listServiceInventories([service], signal, observationOnly))[0];
 
   const resolveService = async (
     service: PluginContributionRef,
@@ -577,81 +434,10 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     }
   };
 
-  const resolveAccount = async (
-    account: QualifiedConnectedAccountRef,
-    signal: AbortSignal,
-    observationOnly = false,
-  ): Promise<ConnectedAccountPurposeResolvedTarget | null> => {
-    const service = await resolveService(account.service, signal);
-    if (!service) return null;
-    if (!params.qualifiedApi) return null;
-    const accounts = await listServiceAccounts(service.service, signal, observationOnly);
-    signal.throwIfAborted();
-    const profile = accounts.find((candidate) =>
-      sameQualifiedConnectedAccountRef(candidate.ref, account),
-    );
-    if (!profile || !isQualifiedConnectedAccountProfileUsableV4({
-      profile,
-      authentication: service.authentication,
-      now: Date.now(),
-    })) {
-      return null;
-    }
-    return Object.freeze({
-      displayName: readConnectedAccountPurposeProfileLabel(profile) ?? profile.ref.accountId,
-      account: Object.freeze({
-        service: Object.freeze({ ...profile.ref.service }),
-        accountId: profile.ref.accountId,
-      }),
-      observation: Object.freeze({ profiles: Object.freeze([profile]) }),
-    });
-  };
-
-  const resolveTarget = async (
-    target: QualifiedConnectedAccountPurposeBindingTargetV1,
-    signal: AbortSignal,
-    observationOnly?: true,
-  ): Promise<ConnectedAccountPurposeResolvedTarget | null> => {
-    if (target.kind === 'account') return await resolveAccount(target.account, signal, observationOnly);
-    const service = await resolveService(target.service, signal);
-    if (!service) return null;
-    if (!params.qualifiedApi) return null;
-    const group = await params.qualifiedApi.readGroup({
-      service: service.service,
-      groupId: target.groupId,
-    }, signal);
-    signal.throwIfAborted();
-    if (!group) return null;
-    const accounts = await listServiceAccounts(service.service, signal, observationOnly);
-    signal.throwIfAborted();
-    const activeAccount = resolveQualifiedConnectedAccountGroupActiveAccountV4({
-      group,
-      accounts,
-      authentication: service.authentication,
-      now: Date.now(),
-    });
-    if (!activeAccount) return null;
-    const memberIds = new Set(group.members.map(member => member.connectedAccountId));
-    return Object.freeze({
-      displayName: group.displayName ?? group.ref.groupId,
-      account: Object.freeze({
-        service: Object.freeze({ ...activeAccount.ref.service }),
-        accountId: activeAccount.ref.accountId,
-      }),
-      group: Object.freeze({
-        groupId: group.ref.groupId,
-        generation: group.generation,
-      }),
-      observation: Object.freeze({
-        group,
-        profiles: Object.freeze(accounts.filter(profile => (
-          memberIds.has(profile.ref.accountId)
-          && profile.ref.service.pluginId === target.service.pluginId
-          && profile.ref.service.localId === target.service.localId
-        ))),
-      }),
-    });
-  };
+  const resolveTarget = createPurposeTargetResolver({ available: params.qualifiedApi !== undefined,
+    resolveService, listAccounts: listServiceAccounts,
+    ...(params.qualifiedApi ? { readGroup: (ref, signal) => params.qualifiedApi!.readGroup(ref, signal) } : {}),
+  });
 
   const selectTarget = async (
     input: Parameters<NonNullable<typeof params.selectTarget>>[0],
@@ -851,60 +637,36 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
   const readAuthorizedAccountInventory = async (input: Readonly<{
     lease: DaemonConnectedAccountRegistryLease;
     serviceRefs: readonly PluginContributionRef[];
+    requesterInventory?: RequesterActionFormConnectedAccountInventory;
     signal: AbortSignal;
   }>): Promise<DaemonConnectedAccountInventory> => {
-    const entries = new Map<string, DaemonConnectedAccountInventoryEntry>();
-    const add = (entry: DaemonConnectedAccountInventoryEntry): void => {
-      entries.set(inventoryKey(entry.account), entry);
-    };
-
-    for (const serviceRef of input.serviceRefs) {
-      assertCurrentRegistry(input.lease, input.signal);
-      const service = input.lease.resolveService(serviceRef);
-      if (!service || service.availability !== 'available') continue;
-      if (!params.qualifiedApi) continue;
-      const result = await params.qualifiedApi.listAccounts(service.service, input.signal);
-      assertCurrentRegistry(input.lease, input.signal);
-      if (
-        result.service.pluginId !== service.service.pluginId
-        || result.service.localId !== service.service.localId
-      ) {
-        throw new Error('Qualified Connected Account inventory returned a different service');
-      }
-      for (const profile of result.accounts) {
-        if (
-          profile.ref.service.pluginId !== service.service.pluginId
-          || profile.ref.service.localId !== service.service.localId
-        ) continue;
-        add({
-          account: Object.freeze({
-            service: Object.freeze({ ...profile.ref.service }),
-            accountId: profile.ref.accountId,
-          }),
-          displayName: boundedDisplayName(
-            readConnectedAccountPurposeProfileLabel(profile) ?? undefined,
-            profile.ref.accountId,
-          ),
-          state: listedQualifiedConnectedAccountState(
-            profile,
-            service.authentication,
-          ),
-        });
-      }
-    }
+    const inventory = await readConnectedAccountPurposeInventory({
+      available: input.requesterInventory !== undefined || params.qualifiedApi !== undefined,
+      async resolveService(serviceRef) {
+        assertCurrentRegistry(input.lease, input.signal);
+        const service = input.lease.resolveService(serviceRef);
+        return service?.availability === 'available' ? service : null;
+      },
+      async listAccounts(service, signal) {
+        const api = input.requesterInventory ?? params.qualifiedApi;
+        if (!api) return [];
+        const result = await api.listAccounts(service, signal);
+        assertCurrentRegistry(input.lease, signal);
+        if (result.service.pluginId !== service.pluginId || result.service.localId !== service.localId) {
+          throw new Error('Qualified Connected Account inventory returned a different service');
+        }
+        return result.accounts;
+      },
+    }, input);
     assertCurrentRegistry(input.lease, input.signal);
-    return Object.freeze({
-      entries: Object.freeze(
-        [...entries.entries()]
-          .sort(([left], [right]) => left.localeCompare(right))
-          .map(([, entry]) => entry),
-      ),
-    });
+    return inventory;
   };
 
   const listActionFormConnectedAccountOptions = async (input: Readonly<{
     purpose: QualifiedConnectedAccountPurposeV1;
     serviceRefs: readonly PluginContributionRef[];
+    nativeServicePath?: string;
+    requesterInventory?: RequesterActionFormConnectedAccountInventory;
     signal: AbortSignal;
   }>): Promise<readonly DaemonConnectedAccountActionFormOption[]> => {
     input.signal.throwIfAborted();
@@ -914,19 +676,30 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       const inventory = await readAuthorizedAccountInventory({
         lease,
         serviceRefs: input.serviceRefs,
+        requesterInventory: input.requesterInventory,
         signal: input.signal,
       });
-      const selectable = inventory.entries.filter((entry) => entry.state === 'connected');
-      if (selectable.length > CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND) {
+      const readTeamResources = input.requesterInventory ? input.requesterInventory.listTeamResources : params.listTeamResources;
+      const selectable = projectConnectedAccountActionFormOptions({ inventory: inventory.entries, serviceRefs: input.serviceRefs,
+        teamResources: await readTeamResources?.(input.signal) });
+      const nativeOptions: DaemonConnectedAccountActionFormOption[] = [];
+      if (input.nativeServicePath && !input.requesterInventory && params.allowNativeAccountCredentials !== false) {
+        for (const serviceRef of input.serviceRefs) {
+          const service = lease.resolveService(serviceRef);
+          if (service?.availability !== 'available' || !service.authentication.native) continue;
+          if (nativeOptions.some(option => 'nativeServicePath' in option
+            && option.value.pluginId === service.service.pluginId && option.value.localId === service.service.localId)) continue;
+          nativeOptions.push(Object.freeze({ value: service.service, label: service.authentication.native.systemTool,
+            nativeServicePath: input.nativeServicePath }));
+        }
+      }
+      if (selectable.length + nativeOptions.length > CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND) {
         throw new PluginError({
           code: 'plugin_ui_unavailable',
           message: 'Connected Account Action-form selection is unavailable because the authorized account inventory is too large',
         });
       }
-      return Object.freeze(selectable.map((entry) => Object.freeze({
-        value: entry.account,
-        label: entry.displayName,
-      })));
+      return Object.freeze([...selectable, ...nativeOptions]);
     } finally {
       await lease.release();
     }
@@ -935,179 +708,43 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
   /**
    * Raw account/group projection for an already-selected binding target. This
    * deliberately has no purpose lookup or grant state: the binding owner
-   * supplies the exact target and rechecks it around every public operation.
+   * supplies the exact target and its next-acquisition observation.
    */
   const readTargetAccountInventory = async (input: Readonly<{
     target: QualifiedConnectedAccountPurposeBindingTargetV1;
+    observation?: ConnectedAccountPurposeResolvedTarget['observation'];
     signal: AbortSignal;
   }>): Promise<DaemonConnectedAccountInventory> => {
     input.signal.throwIfAborted();
+    if (input.observation) return projectConnectedAccountPurposeTargetInventory({
+      target: input.target, observation: input.observation });
+    // Disclosed Team direct-material origins bypass local V4 resolution and
+    // retain their incumbent physical inventory read rather than inventing one.
     const target = input.target;
     const lease = await runtimeRegistry.acquire();
     try {
       assertCurrentRegistry(lease, input.signal);
-      const serviceRef = target.kind === 'account'
-        ? target.account.service
-        : target.service;
-      const inventory = await readAuthorizedAccountInventory({
-        lease,
-        serviceRefs: Object.freeze([serviceRef]),
-        signal: input.signal,
-      });
-      if (target.kind === 'account') {
-        const targetAccountKey = inventoryKey(target.account);
-        return Object.freeze({
-          entries: Object.freeze(inventory.entries.filter((entry) => (
-            inventoryKey(entry.account) === targetAccountKey
-          ))),
-        });
-      }
-      if (!params.qualifiedApi) {
-        return Object.freeze({ entries: Object.freeze([]) });
-      }
-      const targetService = target.service;
-      const targetGroupId = target.groupId;
-      const service = lease.resolveService(targetService);
-      if (!service || service.availability !== 'available') {
-        return Object.freeze({ entries: Object.freeze([]) });
-      }
-      const group = await params.qualifiedApi.readGroup({
-        service: service.service,
-        groupId: targetGroupId,
-      }, input.signal);
-      assertCurrentRegistry(lease, input.signal);
-      if (
-        !group
-        || group.ref.groupId !== targetGroupId
-        || group.ref.service.pluginId !== targetService.pluginId
-        || group.ref.service.localId !== targetService.localId
-      ) {
-        return Object.freeze({ entries: Object.freeze([]) });
-      }
-      const memberIds = new Set(
-        group.members
-          .filter((member) => member.enabled !== false)
-          .map((member) => member.connectedAccountId),
-      );
-      return Object.freeze({
-        entries: Object.freeze(inventory.entries.filter((entry) => (
-          entry.account.service.pluginId === targetService.pluginId
-          && entry.account.service.localId === targetService.localId
-          && memberIds.has(entry.account.accountId)
-        ))),
-      });
+      return await readConnectedAccountPurposeTargetInventory({
+        readInventory: request => readAuthorizedAccountInventory({ ...request, lease }),
+        async readGroup(ref, signal) {
+          const service = lease.resolveService(ref.service);
+          if (!params.qualifiedApi || !service || service.availability !== 'available') return null;
+          const group = await params.qualifiedApi.readGroup({ service: service.service, groupId: ref.groupId }, signal);
+          assertCurrentRegistry(lease, signal);
+          return group;
+        },
+      }, { target, signal: input.signal });
     } finally {
       await lease.release();
     }
   };
 
-  const readListedAccountEndpoints = async (input: Readonly<{
-    entry: DaemonConnectedAccountInventoryEntry;
-    signal: AbortSignal;
-  }>): Promise<readonly ConnectedAccountConfiguredEndpoint[]> => {
-    if (!params.resolveConnectedAccountEndpoints) throw configuredOriginsUnavailable();
-    const endpoints = await params.resolveConnectedAccountEndpoints({
-      account: input.entry.account,
-      signal: input.signal,
-    });
-    input.signal.throwIfAborted();
-    const byBase = new Map(endpoints.map((endpoint) => [endpoint.base, endpoint]));
-    return Object.freeze(
-      [...byBase.values()].sort((left, right) => (left.base < right.base ? -1 : 1)),
-    );
-  };
+  const { projectTargetAccounts, assertTargetAccountMaterializable } = createConnectedAccountPurposeTargetAccountListing({
+    readTargetAccountInventory,
+    resolveConnectedAccountEndpoints: params.resolveConnectedAccountEndpoints,
+  });
 
-  const projectTargetAccounts = async (
-    input: Readonly<{
-      target: QualifiedConnectedAccountPurposeBindingTargetV1;
-      limit: number;
-      signal: AbortSignal;
-    }>,
-  ): Promise<PluginConnectedAccountMetadataList> => {
-    if (!params.resolveConnectedAccountEndpoints) throw configuredOriginsUnavailable();
-    const inventory = await readTargetAccountInventory(input);
-    const page = inventory.entries.slice(0, Math.max(0, Math.trunc(input.limit)));
-    const accounts: PluginConnectedAccountListedAccount[] = [];
-    for (const entry of page) {
-      const endpoints = await readListedAccountEndpoints({
-        entry,
-        signal: input.signal,
-      });
-      accounts.push(Object.freeze({
-        account: entry.account,
-        displayName: entry.displayName,
-        state: entry.state,
-        // Both facts project together: HostAccess still governs by origin while
-        // a source routes by the configured base.
-        connectedAccountOrigins: Object.freeze(
-          [...new Set(endpoints.map((endpoint) => endpoint.origin))].sort(),
-        ),
-        connectedAccountBases: Object.freeze(endpoints.map((endpoint) => endpoint.base)),
-      }));
-    }
-    return Object.freeze({
-      status: page.length < inventory.entries.length
-        ? 'truncated' as const
-        : 'complete' as const,
-      accounts: Object.freeze(accounts),
-    });
-  };
-
-  const assertTargetAccountMaterializable = async (input: Readonly<{
-    target: QualifiedConnectedAccountPurposeBindingTargetV1;
-    account: QualifiedConnectedAccountRef;
-    request: ConnectedAccountMaterializationRequest;
-    signal: AbortSignal;
-  }>): Promise<void> => {
-    const inventory = await readTargetAccountInventory(input);
-    const entry = inventory.entries.find((candidate) => sameQualifiedConnectedAccountRef(
-      candidate.account,
-      input.account,
-    ));
-    if (!entry || entry.state !== 'connected') throw listedAccountOutOfScope();
-    if (input.request.kind !== 'httpHeaders') return;
-    const origins = new Set(
-      (await readListedAccountEndpoints({ entry, signal: input.signal }))
-        .map((endpoint) => endpoint.origin),
-    );
-    // An account with no configured origin is a fixed-origin or non-HTTP
-    // materialization: the incumbent HostAccess fixed-origin admission remains
-    // the sole authority there. A configured-origin account is constrained to
-    // exactly the origins the host currently projects for it.
-    if (origins.size === 0) return;
-    if (!origins.has(input.request.origin)) throw listedAccountOutOfScope();
-  };
-
-  const materializeAccount = async (input: Readonly<{
-    account: QualifiedConnectedAccountRef;
-    expectedConfigurationRevision?: string | null;
-    credentialRevisionBasis?: ConnectedAccountMaterializationCredentialRevisionBasis;
-    request: ConnectedAccountMaterializationRequest;
-    existingFiles?: Readonly<Record<string, Uint8Array>>;
-    signal: AbortSignal;
-  }>): Promise<PluginConnectedAccountMaterialization> => {
-    input.signal.throwIfAborted();
-    const receipt = await params.establishedRuntimeOwner.invokeWithReceipt({
-      account: input.account,
-      ...(input.expectedConfigurationRevision !== undefined ? { expectedConfigurationRevision: input.expectedConfigurationRevision } : {}),
-      operation: Object.freeze({
-        kind: 'materialize',
-        request: input.request,
-        ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}),
-      }),
-      ...(input.credentialRevisionBasis?.expectedCredentialRevision
-        ? {
-            expectedCredentialRevision:
-              input.credentialRevisionBasis.expectedCredentialRevision,
-          }
-        : {}),
-      signal: input.signal,
-    });
-    input.credentialRevisionBasis?.captureCredentialRevision(
-      receipt.basis.credentialRevision,
-    );
-    return receipt.result;
-  };
+  const materializeAccount = createConnectedAccountPurposeMaterializer<PluginConnectedAccountMaterialization>(params.establishedRuntimeOwner);
 
   const bindingStore =
     params.store ?? createActiveAccountSettingsConnectedAccountPurposeBindingStore();
@@ -1118,46 +755,44 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     resolveTarget,
     materializeAccount,
     async materializeNative(input): Promise<PluginConnectedAccountMaterialization> {
-      if (params.allowNativeAccountCredentials === false) throw listedAccountOutOfScope();
+      if (params.allowNativeAccountCredentials === false) throw new PluginError({
+        code: 'plugin_connected_account_native_unavailable',
+        message: 'Select a Connected Account for this requester; this Account Action cannot use the host native login',
+        remediation: { kind: 'selectAccount', service: input.service },
+      });
       const unavailable = () => new PluginError({
         code: 'plugin_connected_account_native_unavailable',
-        message: 'sign in with gh CLI',
-        remediation: { kind: 'openUrl', url: 'https://cli.github.com/manual/gh_auth_login' },
+        message: 'The selected service does not provide native authentication',
+        remediation: { kind: 'selectAccount', service: input.service },
       });
-      const lease = await runtimeRegistry.acquire();
+      const lease = await nativeRuntimeRegistry.acquire();
       try {
         assertCurrentRegistry(lease, input.signal);
         const service = lease.resolveService(input.service);
-        if (service?.availability !== 'available' || service.authentication.native?.systemTool !== 'gh') {
+        if (service?.availability !== 'available' || !service.authentication.native || !lease.materializeNative) {
           throw unavailable();
         }
-        const request = ConnectedAccountHttpHeadersRequestSchema.safeParse(input.request);
+        const request = ConnectedAccountMaterializationRequestSchema.safeParse(input.request);
         if (!request.success) {
           throw new PluginError({
             code: 'plugin_connected_account_binding_out_of_scope',
-            message: 'Native GitHub credentials require an authorized HTTPS header request',
+            message: 'Native credentials require an authorized materialization request',
           });
         }
-        if (!request.data.headerNames.includes('authorization')) {
-          return { kind: 'httpHeaders', headers: {} };
-        }
-        const host = new URL(request.data.origin).host;
-        const result = await resolveGhNativeToken({
-          hostname: host === 'api.github.com' ? 'github.com' : host,
-          signal: input.signal,
-        }, params.ghDependencies);
-        assertCurrentRegistry(lease, input.signal);
-        if (!result.ok) throw unavailable();
-        return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${result.token}` } };
+        return await lease.materializeNative({ service: input.service, request: request.data, signal: input.signal });
       } finally {
         await lease.release();
       }
     },
     async materializeTeamDirect(input) {
-      if (!params.openTeamDirect) throw listedAccountOutOfScope();
-      const open = async () => await params.openTeamDirect!({
+      if (input.consumer.kind === 'action_operation' && !input.origin.admittedActionMaterial) throw listedAccountOutOfScope();
+      if (!params.openTeamDirect && input.consumer.kind !== 'action_operation') throw listedAccountOutOfScope();
+      const open = async () => input.consumer.kind === 'action_operation'
+        ? input.origin.admittedActionMaterial!
+        : await params.openTeamDirect!({
+        ...(input.origin.teamId ? { teamId: input.origin.teamId } : {}),
         resourceId: input.origin.resourceId,
-        consumer: input.consumer.kind === 'session'
+        consumer: input.consumer.kind !== 'execution_run'
           ? input.consumer
           : {
               ...input.consumer,
@@ -1187,7 +822,14 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         material: opened.payload.material,
         operation: Object.freeze({ kind: 'materialize', request: input.request,
           ...(input.existingFiles ? { existingFiles: input.existingFiles } : {}) }),
+        ...(input.observeMaterializationSecretValues
+          ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
         isCurrent: async () => {
+          // Finite platform work keeps its admission until completion or local cancel.
+          if (input.consumer.kind === 'platform_operation' || input.consumer.kind === 'action_operation') {
+            input.signal.throwIfAborted();
+            return true;
+          }
           const current = await open();
           if (!current.ok) {
             if ('operationError' in current) throw teamDirectMaterialOperationFailure(current.operationError);
@@ -1223,9 +865,9 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       signal.throwIfAborted();
       return revision;
     },
-    subscribeInvalidations(listener) {
-      bindingInvalidationListeners.add(listener);
-      const unsubscribeReload = runtimeRegistry.subscribe(listener);
+    subscribeInvalidations(listener, serviceRefs) {
+      bindingInvalidationListeners.set(listener, serviceRefs);
+      const unsubscribeReload = runtimeRegistry.subscribe(() => listener());
       return {
         dispose() {
           bindingInvalidationListeners.delete(listener);
@@ -1243,7 +885,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         ...input,
         async listener(change) {
           const delivered = Promise.resolve()
-            .then(() => input.listener())
+            .then(() => input.listener(change))
             .catch(() => undefined);
           if (!input.sessionId || !sessionRestartOwner || restartPending || !change?.account) {
             await delivered;
@@ -1280,8 +922,14 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
 
   return Object.freeze({
     owner,
+    readSessionPurposeBindingSnapshot: bindingOwner.readSessionPurposeBindingSnapshot,
+    readBindingObservation: bindingOwner.readBindingObservation,
     readCredentialConfigurationRevision: bindingOwner.readCredentialConfigurationRevision,
     activatePurposeBindings: bindingOwner.activatePurposeBindings,
+    admitActionPurposeBindings: createActionPurposeBindingAdmission({
+      activatePurposeBindings: bindingOwner.activatePurposeBindings, openTeamDirect: params.openTeamDirect,
+      executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction,
+    }),
     activateSessionPurposeBindings: bindingOwner.activateSessionPurposeBindings,
     resolveCurrentSessionPurposeBindingSnapshot:
       bindingOwner.resolveCurrentSessionPurposeBindingSnapshot,
@@ -1291,21 +939,28 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       bindingOwner.materializeRequestAuthBearer,
     resolveBindingIntent: bindingOwner.resolveBindingIntent,
     resolveBindingIntentSelection: bindingOwner.resolveBindingIntentSelection,
+    readBrokerSelection: resolveTarget.readBrokerSelection,
+    async observeTargetAvailability(target, signal) {
+      return (await resolveTarget(target, signal, true)) !== null;
+    },
     listActionFormConnectedAccountOptions,
-    async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service']) {
+    async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {
       signal.throwIfAborted();
       if (
-        params.resolveQualifiedConnectedAccountV4Support() !== 'advertised'
+        await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised'
         || !params.qualifiedApi
       ) {
         return Object.freeze([]);
       }
-      if (demandedService) return await listServiceAccounts(demandedService, signal, true);
+      if (demandedService) {
+        const services = 'pluginId' in demandedService ? [demandedService] : demandedService;
+        return Object.freeze((await listServiceInventories(services, signal, true)).flat());
+      }
       const lease = await runtimeRegistry.acquire();
       try {
         assertCurrentRegistry(lease, signal);
         const services = (lease.listServices?.() ?? []).filter(service => service.availability === 'available');
-        const accounts = await Promise.all(services.map(service => listServiceAccounts(service.service, signal, true)));
+        const accounts = await listServiceInventories(services.map(service => service.service), signal, true);
         assertCurrentRegistry(lease, signal);
         return Object.freeze(accounts.flat());
       } finally {
@@ -1314,7 +969,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     },
     async listGroupQuotaTargets(input) {
       input.signal.throwIfAborted();
-      if (params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) {
+      if (await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) {
         return Object.freeze([]);
       }
       const group = await params.qualifiedApi.readGroup({
@@ -1322,24 +977,19 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         groupId: input.groupId,
       }, input.signal);
       input.signal.throwIfAborted();
-      const accountsResult = await params.qualifiedApi.listAccounts(input.service, input.signal);
-      input.signal.throwIfAborted();
       if (!group) return Object.freeze([]);
       if (
         group.ref.groupId !== input.groupId
         || group.ref.service.pluginId !== input.service.pluginId
         || group.ref.service.localId !== input.service.localId
-        || accountsResult.service.pluginId !== input.service.pluginId
-        || accountsResult.service.localId !== input.service.localId
       ) {
         throw new Error('Qualified Connected Account group quota target identity mismatch');
       }
+      const accounts = await listServiceAccounts(input.service, input.signal, true);
       const groupMemberIds = new Set(group.members.map((member) => member.connectedAccountId));
-      const requestedIds = new Set(input.accountIds);
-      return Object.freeze(accountsResult.accounts.filter((profile) => (
-        profile.ref.service.pluginId === input.service.pluginId
-        && profile.ref.service.localId === input.service.localId
-        && requestedIds.has(profile.ref.accountId)
+      const requestedIds = input.accountIds ? new Set(input.accountIds) : null;
+      return Object.freeze(accounts.filter((profile) => (
+        (!requestedIds || requestedIds.has(profile.ref.accountId))
         && groupMemberIds.has(profile.ref.accountId)
       )).map((profile) => Object.freeze({
         profile,
@@ -1371,15 +1021,20 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
         invalidationListeners.delete(listener);
       };
     },
-    invalidate(event) {
+    invalidate(event, reason) {
       if (event?.quotaRefreshOnly !== true) {
         const keys = event?.services ? new Set(event.services.map(buildQualifiedPluginContributionKey)) : null;
-        for (const [key, read] of coordinatorInventories) {
-          if (keys && !keys.has(key)) continue;
-          read.valid = false;
-          coordinatorInventories.delete(key);
+        logger.debug('[ConnectedAccounts] inventory invalidated', {
+          scope: keys ? 'services' : 'all',
+          serviceCount: keys?.size ?? null,
+          serviceKinds: [...new Set(event?.services?.map(service => service.localId) ?? [])],
+          reason: reason ?? 'unspecified',
+        });
+        invalidateCoordinatorInventories(keys);
+        for (const [listener, serviceRefs] of bindingInvalidationListeners) {
+          if (keys && !serviceRefs.some(service => keys.has(buildQualifiedPluginContributionKey(service)))) continue;
+          listener();
         }
-        for (const listener of bindingInvalidationListeners) listener();
       }
       for (const listener of invalidationListeners) listener(event);
     },

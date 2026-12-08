@@ -5,6 +5,7 @@ import {
 } from '@happier-dev/protocol/sessions/agentTransition';
 
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { SessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import type { SessionContinuationInspectionQueryV1 } from '@/sync/ops/sessionContinuationInspection';
 
@@ -23,7 +24,12 @@ export type SessionAgentContinuationSessionReason =
      * The transcript is owned by the Agent's own store rather than by Happier, so
      * there is no Happier conversation for another Agent to continue.
      */
-    | 'external_session';
+    | 'external_session'
+    /**
+     * The Session's own record names no Machine, so there is nothing to ask and
+     * nowhere another Agent could run. This is settled, not a read in flight.
+     */
+    | 'no_machine';
 
 /**
  * Why this Session, rather than the machine, or one exact target, cannot continue
@@ -51,6 +57,11 @@ export type SessionAgentContinuationEligibility =
     | Readonly<{ status: 'current' }>
     | Readonly<{ status: 'eligible' }>
     | Readonly<{ status: 'checking' }>
+    | Readonly<{
+        status: 'indeterminate';
+        kind: 'continuation';
+        presentation: SessionContinuationUnavailablePresentationV1;
+    }>
     | Readonly<{ status: 'unavailable'; kind: 'local'; reason: SessionAgentContinuationLocalReason }>
     | Readonly<{
         status: 'unavailable';
@@ -74,6 +85,12 @@ export type SessionAgentContinuationSourceState = Readonly<{
     canEditSession: boolean;
     machinePresence: SessionContinuationMachinePresenceV1;
     /**
+     * True once the Session's record is readable and names no Machine. While the
+     * record is still resolving this stays false, so a Machine that is merely not
+     * known yet keeps `checking` and is never presented as absent.
+     */
+    namesNoMachine: boolean;
+    /**
      * Whether this Session has a transcript for a switch to carry across.
      *
      * The switch is offered either way — a Session with nothing yet is exactly
@@ -82,6 +99,16 @@ export type SessionAgentContinuationSourceState = Readonly<{
      */
     hasConversationToCarry: boolean;
 }>;
+
+/** State revisions include unrelated publications; only a runtime replacement invalidates answers. */
+export function resolveSessionContinuationDaemonGeneration(
+    machine: Pick<Machine, 'daemonState'> | null | undefined,
+): string {
+    const state = machine?.daemonState;
+    // Stack may inherit runtimeId across daemon processes; PID/start time still
+    // distinguish a replacement within that runtime.
+    return JSON.stringify([state?.runtimeId ?? null, state?.startedAt ?? null, state?.pid ?? null]);
+}
 
 /**
  * Where `session.continuation.inspect` has to be asked, and how long an answer
@@ -100,16 +127,11 @@ export type SessionAgentContinuationMachineTarget = Readonly<{
      */
     connectionGeneration: number | null;
     /**
-     * The machine's daemon, as the machine record already reports it.
-     *
-     * The two generations are independent, and only this one moves when the
-     * daemon restarts under a live connection — the window in which the rail kept
-     * advertising targets the send path then refused as `unsupported_operation`,
-     * because the answers it was showing came from a daemon that no longer
-     * existed. This is the same daemon-currentness fact CLI detection keys its own
-     * cache on, not a second notion of it.
+     * The published runtime identity, with start time/PID for older daemons.
+     * A daemon restart can leave the client connection alive. Content versions
+     * and liveness timestamps are not runtime identities.
      */
-    daemonGeneration: number | null;
+    daemonGeneration: string | number | null;
 }>;
 
 /**
@@ -125,24 +147,19 @@ export function resolveSessionAgentContinuationSessionReason(
 ): SessionAgentContinuationSessionReason | null {
     if (!source.canEditSession) return 'read_only';
     if (source.storageKind === 'direct') return 'external_session';
+    if (source.namesNoMachine) return 'no_machine';
     return null;
 }
 
 /** Called only once the target's question has actually been answered or given up on. */
 function resolveContinuationAvailability(
-    inspection: SessionContinuationInspectionQueryV1,
+    inspection: Extract<SessionContinuationInspectionQueryV1, { status: 'answered' }>,
     machinePresence: SessionContinuationMachinePresenceV1,
 ): SessionContinuationUnavailablePresentationV1 | null {
-    if (inspection.status === 'indeterminate') {
-        // The call did not complete, which is evidence of nothing. Telling an
-        // online machine's owner to update the CLI would be a false instruction,
-        // so only the openly ambiguous presentation is truthful here.
-        return 'update_or_reconnect';
-    }
     const answer = inspection.inspection;
     if (answer.type === 'unavailable') {
-        // The transport collapses "daemon predates the operation" and "machine
-        // unreachable" into one outcome; the shared owner splits them using presence.
+        // Missing discovery does not establish a version mismatch. The shared
+        // presentation owner reports only facts these inputs actually establish.
         return resolveSessionContinuationUnavailablePresentationV1({
             reason: answer.reason,
             machinePresence,
@@ -155,6 +172,15 @@ function resolveContinuationAvailability(
         });
     }
     return null;
+}
+
+/** The eligibility owner also decides which read outcomes can be retried on reopen. */
+export function isSessionAgentContinuationInspectionIndeterminate(
+    inspection: SessionAgentContinuationInspectionState,
+): boolean {
+    return inspection.status === 'indeterminate'
+        || (inspection.status === 'answered' && inspection.inspection.type === 'unavailable'
+            && inspection.inspection.reason === 'operation_unavailable');
 }
 
 /**
@@ -188,10 +214,19 @@ export function resolveSessionAgentContinuationEligibility(params: Readonly<{
     if (inspection.status === 'checking') {
         return { status: 'checking' };
     }
+    if (inspection.status === 'indeterminate') {
+        return { status: 'indeterminate', kind: 'continuation', presentation: 'update_or_reconnect' };
+    }
 
     const continuationUnavailable = resolveContinuationAvailability(inspection, source.machinePresence);
     if (continuationUnavailable !== null) {
-        return { status: 'unavailable', kind: 'continuation', presentation: continuationUnavailable };
+        // Missing operation/reachability is not a refusal of this exact target.
+        // Preserve that distinction so a failed read cannot remove candidates.
+        return {
+            status: isSessionAgentContinuationInspectionIndeterminate(inspection) ? 'indeterminate' : 'unavailable',
+            kind: 'continuation',
+            presentation: continuationUnavailable,
+        };
     }
 
     return { status: 'eligible' };

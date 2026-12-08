@@ -1,0 +1,300 @@
+import { afterEach, expect, it, onTestFinished } from 'vitest';
+import nacl from 'tweetnacl';
+import { encodeBase64 } from '@/encryption/base64';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { LIMA_PLUGIN } from '@happier-dev/plugins-machine-lima/manifest';
+import { PLUGIN as DAYTONA_PLUGIN } from '../../../../../../packages/plugins/machine-daytona/src/manifest';
+import { PLUGIN as AGENT37_PLUGIN } from '../../../../../../packages/plugins/machine-agent37/src/manifest';
+import { ACCOUNT_ID, ACCOUNT_PURPOSE } from '../../../../../../packages/plugins/machine-daytona/src/account';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { MachinePresetActionInputSchemasV1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { captureLazyActionAccountContext } from './actionAccountContext';
+import { prepareUiManagedProvisionerAdmission } from './managedProvisionerAction';
+import { executeUiMachinePresetArchive } from './machinePresetArchive';
+import { createDefaultActionExecutor } from './defaultActionExecutor';
+import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+afterEach(() => standardCleanup());
+
+async function archiveFixture(originalMachineId?: string, accountNative = false, cold = false, retainedCancelled = false, mode: 'plain' | 'e2ee' = 'plain',
+    providerPlugin: Readonly<{ manifest: unknown }> = accountNative ? DAYTONA_PLUGIN : LIMA_PLUGIN) {
+    await homes.reset();
+    const lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(providerPlugin.manifest);
+    onTestFinished(installBundledPluginUiDeclarationsForTests([
+        { plugin: LIMA_PLUGIN, packageName: '@happier-dev/plugins-machine-lima', displayName: 'Lima' },
+        { plugin: DAYTONA_PLUGIN, packageName: '@happier-dev/plugins-machine-daytona', displayName: 'Daytona' },
+        { plugin: AGENT37_PLUGIN, packageName: '@happier-dev/plugins-machine-agent37', displayName: 'Agent37' },
+    ].map(({ plugin, packageName, displayName }) => {
+        const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+        return { pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version, packageName, displayName,
+            normalizedManifest, hasMachineProvisioners: true, entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest, []) };
+    })));
+    const homeId = 'srv_original_image_home';
+    const machineKey = mode === 'e2ee' ? new Uint8Array(32).fill(23) : undefined;
+    const contentPublicKey = machineKey ? nacl.box.keyPair.fromSecretKey(machineKey).publicKey : undefined;
+    const credentials = machineKey && contentPublicKey ? { token: createAccountTokenForTests('owner', { currentAccount: true }),
+        encryption: { publicKey: encodeBase64(contentPublicKey, 'base64'), machineKey: encodeBase64(machineKey, 'base64') } } : undefined;
+    onTestFinished(() => machineKey?.fill(0));
+    const serverId = await homes.addHome({ name: 'Original image', serverUrl: 'https://archive-original-image.test',
+        serverIdentityId: homeId, accountId: 'owner', currentAccount: true, accountEncryptionMode: mode, ...(credentials ? { credentials } : {}) });
+    if (credentials) homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    // Account bootstrap publishes this verified network projection before the UI offers native Actions.
+    replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
+        snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const provisioner = manifest.contributes.machineProvisioners[0]!;
+    const provider = { pluginId: manifest.id, localId: provisioner.id };
+    const connectedAccount = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'original-account' };
+    const launch = { provider, schemaVersion: provisioner.schemaVersion, choices: accountNative ? { snapshot: 'base' } : {},
+        ...(accountNative ? { credentials: [{ purpose: { consumer: provider, purpose: ACCOUNT_PURPOSE }, account: connectedAccount }] } : {}) };
+    const credentialConfigurations = accountNative ? [{ account: connectedAccount, revision: 'original-account-revision' }] : [];
+    const prepared = { operationId: 'original-prepare', status: cold || retainedCancelled ? 'cancelled' : 'ready', binding: {
+        configuration: { launch }, cliIdentity: 'original-cli', credentialConfigurations,
+        machineId: originalMachineId ?? 'original-prepare-host' },
+        ...(cold ? {} : { artifact: { contributionRef: launch.provider, schemaVersion: launch.schemaVersion, value: { image: 'original-image' } } }) };
+    let preset = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId, revision: 1,
+        owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: 'plain', recipients: [],
+        content: { t: 'plain', v: { v: 1, name: 'Preset', launch: { ...launch, name: 'Guest' }, prepared } } });
+    if (mode === 'e2ee' && contentPublicKey) {
+        const sealed = transitionManagedMachinePresetContentEncryptionModeV1({ presetId: preset.id, fromMode: 'plain', toMode: 'e2ee',
+            source: projectManagedMachinePresetForRecipientV1({ ...preset, recipientAccountId: 'owner' }), accountId: 'owner',
+            targetContentPublicKey: contentPublicKey, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)) });
+        if (!sealed) throw new Error('Expected encrypted preset fixture');
+        preset = ManagedMachinePresetV1Schema.parse({ ...preset, ...sealed, contentEncryptionMode: 'e2ee' });
+    }
+    homes.answer(serverId, machinePresetActionEndpointPathV1('machines.presets.get'), { select: () => ({ body: { kind: 'found', preset } }) });
+    homes.answer(serverId, '/v1/machines/read-batch', { select: async body => ({ body: await createMachineReadBatchResponseFixture(body, () => null).json() }) });
+    homes.answer(serverId, machinePresetActionEndpointPathV1('machines.presets.update'), { select: value => {
+        const update = MachinePresetActionInputSchemasV1['machines.presets.update'].parse(value);
+        if (update.expectedRevision !== preset.revision) return { body: { kind: 'conflict', currentRevision: preset.revision } };
+        preset = ManagedMachinePresetV1Schema.parse({ ...preset, ...update.patch, revision: preset.revision + 1 });
+        return { body: { kind: 'saved', preset } };
+    } });
+    for (const actionId of ['machines.presets.archive', 'machines.presets.restore'] as const) {
+        homes.answer(serverId, machinePresetActionEndpointPathV1(actionId), { select: value => {
+            const update = MachinePresetActionInputSchemasV1[actionId].parse(value);
+            if (update.expectedRevision !== preset.revision) return { body: { kind: 'conflict', currentRevision: preset.revision } };
+            const { archivedAt: _archivedAt, ...rest } = preset;
+            preset = { ...rest, revision: preset.revision + 1, ...(actionId === 'machines.presets.archive' ? { archivedAt: 1 } : {}) };
+            return { body: { kind: 'saved', preset } };
+        } });
+    }
+    return { serverId, homeId, account, row: () => preset, signal: lifetime.signal };
+}
+
+it('routes browser-ineligible retained Agent37 cleanup through the same host as Prepare', async () => {
+    const browser = await installBrowserRuntimeForTests({ url: 'https://archive-original-image.test' });
+    onTestFinished(() => browser.restore());
+    const fixture = await archiveFixture('original-host', true, false, true, 'plain', AGENT37_PLUGIN);
+    const input = { homeId: fixture.homeId, id: fixture.row().id, expectedRevision: fixture.row().revision };
+    const reviewed: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, fixture.serverId, { actionId: 'machines.presets.archive',
+        machineId: 'original-host', installationId: 'original-installation', tokenEpoch: 0,
+        execute: (body, context) => {
+            reviewed.push({ body, target: context.target });
+            return { kind: 'conflict', currentRevision: 9 };
+        } });
+    const result = await createDefaultActionExecutor().executeConfirmed('machines.presets.archive', input, {
+        serverId: fixture.serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'archive-agent37', signal: fixture.signal,
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'conflict', currentRevision: 9 } });
+    expect(reviewed).toEqual([{ body: input, target: { kind: 'machine', machineId: 'original-host' } }]);
+});
+
+it.each([['executeConfirmed', 'plain'], ['prepare', 'plain'], ['executeConfirmed', 'e2ee'], ['prepare', 'e2ee']] as const)('sends retained-image Archive as a whole root to its original host (%s, %s)', async (entry, mode) => {
+    const fixture = await archiveFixture('original-host', false, false, true, mode);
+    const roots: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, fixture.serverId, { actionId: 'machines.presets.archive',
+        machineId: 'original-host', installationId: 'original-installation', tokenEpoch: 0,
+        execute: (input, context) => {
+            roots.push({ input, target: context.target, invocation: context.invocation,
+                credentialMaterial: { secret: Boolean(context.requesterAccountContext.secret), encryption: Boolean(context.requesterAccountContext.encryption) } });
+            return { kind: 'conflict', currentRevision: 9 };
+        } });
+    const input = { homeId: fixture.homeId, id: fixture.row().id, expectedRevision: fixture.row().revision };
+    const context = { serverId: fixture.serverId, surface: 'ui' as const, authority: 'present_user' as const,
+        actionRequestId: `archive-root-${entry}`, defaultSessionMachineId: 'unrelated-focused-machine', signal: fixture.signal };
+    const executor = createDefaultActionExecutor();
+    const result = entry === 'executeConfirmed' ? await executor.executeConfirmed('machines.presets.archive', input, context)
+        : await (async () => {
+            const prepared = await executor.prepare('machines.presets.archive', input, context);
+            expect(prepared.kind).toBe('ready');
+            expect(roots).toEqual([]);
+            return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+        })();
+    expect({ result, roots }, JSON.stringify(result)).toMatchObject({ result: { ok: true, result: { kind: 'conflict', currentRevision: 9 } },
+        roots: [{ input, target: { kind: 'machine', machineId: 'original-host' },
+            credentialMaterial: { secret: false, encryption: mode === 'e2ee' } }] });
+    expect(homes.requestsFor(machinePresetActionEndpointPathV1('machines.presets.update'))).toEqual([]);
+    expect(homes.requestsFor(machinePresetActionEndpointPathV1('machines.presets.archive'))).toEqual([]);
+    expect(fixture.row().revision).toBe(input.expectedRevision);
+});
+
+it.each([['executeConfirmed', 'plain'], ['prepare', 'plain'], ['executeConfirmed', 'e2ee'], ['prepare', 'e2ee']] as const)('refuses retained-image Archive before disclosure to a foreign custodian (%s, %s)', async (entry, mode) => {
+    const fixture = await archiveFixture('foreign-host', false, false, true, mode);
+    let received = false;
+    await answerExternalActionAccountForHome(homes, fixture.serverId, { actionId: 'machines.presets.archive',
+        machineId: 'foreign-host', installationId: 'foreign-installation', tokenEpoch: 0,
+        custodian: { accountId: 'other-account', displayName: 'Other person' },
+        execute: () => { received = true; return { kind: 'conflict', currentRevision: 9 }; } });
+    homes.answer(fixture.serverId, 'POST /v1/actions/machines.presets.archive/execution-authorization', {
+        status: 403, body: { error: 'credential_scope_denied', failureCause: { phase: 'machines.presets.archive',
+            errorClass: 'Error', errorCode: 'credential_scope_denied', httpStatus: null,
+            nativeErrorReason: 'prepared_image_custodian_required' } },
+    });
+    const input = { homeId: fixture.homeId, id: fixture.row().id, expectedRevision: fixture.row().revision };
+    const context = { serverId: fixture.serverId, surface: 'ui' as const, authority: 'present_user' as const,
+        actionRequestId: `foreign-archive-${entry}-${mode}`, signal: fixture.signal };
+    const executor = createDefaultActionExecutor();
+    const result = entry === 'executeConfirmed' ? await executor.executeConfirmed('machines.presets.archive', input, context)
+        : await (async () => {
+            const prepared = await executor.prepare('machines.presets.archive', input, context);
+            return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+        })();
+    expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+        failureCause: { nativeErrorReason: 'prepared_image_custodian_required' } });
+    expect(received).toBe(false);
+    expect(homes.requestsFor('/v1/actions/machines.presets.archive')).toEqual([]);
+    expect(fixture.row().revision).toBe(input.expectedRevision);
+});
+
+it.each(['revoked', 'replaced', 'offline', 'missing', 'cancelled'] as const)
+('archives only a permanently unavailable original host (%s)', async state => {
+    const fixture = await archiveFixture('original-host');
+    const machine = createPlainMachineRowFixture({ id: 'original-host', accountId: 'owner' });
+    const lifetime = new AbortController();
+    onTestFinished(() => lifetime.abort());
+    homes.answer(fixture.serverId, '/v1/machines/read-batch', { select: async body => {
+        if (state === 'cancelled') lifetime.abort();
+        return { body: await createMachineReadBatchResponseFixture(body,
+        () => state === 'missing' ? null : { ...machine, active: false,
+            ...(state === 'revoked' || state === 'cancelled' ? { revokedAt: 1 } : {}),
+            ...(state === 'replaced' ? { replacedByMachineId: 'replacement-host' } : {}) }).json() };
+    } });
+    const preset = fixture.row();
+    const result = await createDefaultActionExecutor().executeConfirmed('machines.presets.archive', {
+        homeId: fixture.homeId, id: preset.id, expectedRevision: preset.revision,
+    }, { serverId: fixture.serverId, surface: 'ui', authority: 'present_user', actionRequestId: `archive-${state}`, signal: lifetime.signal })
+        .catch(error => { expect(state).toBe('cancelled'); expect(error).toMatchObject({ name: 'AbortError' }); return undefined; });
+    if (state === 'revoked' || state === 'replaced') {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+        expect(fixture.row()).toHaveProperty('archivedAt');
+        expect(fixture.row().content).toMatchObject({ t: 'plain', v: { prepared: {
+            status: 'cancelled', code: 'preparation_cleanup_required',
+            artifact: { value: { image: 'original-image' } }, binding: { machineId: 'original-host' },
+        } } });
+    } else {
+        if (result) expect(result).toMatchObject({ ok: false });
+        expect(fixture.row()).not.toHaveProperty('archivedAt');
+        expect(fixture.row().content).toMatchObject({ t: 'plain', v: { prepared: {
+            artifact: { value: { image: 'original-image' } },
+        } } });
+    }
+});
+
+it('returns an observable preparation failure while Account availability has not loaded', async () => {
+    const fixture = await archiveFixture();
+    clearPluginAccountAvailabilityProjection();
+    const preset = fixture.row();
+    const result = await createDefaultActionExecutor().executeConfirmed('machines.presets.archive', {
+        homeId: fixture.homeId, id: preset.id, expectedRevision: preset.revision,
+    }, { serverId: fixture.serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'archive-unavailable', signal: fixture.signal });
+    expect(result).toMatchObject({ ok: false, errorCode: 'account_availability_not_loaded' });
+    expect(fixture.row()).not.toHaveProperty('archivedAt');
+    expect(fixture.row().content).toMatchObject({ t: 'plain', v: { prepared: { artifact: { value: { image: 'original-image' } } } } });
+});
+
+it.each([{ refuseFirst: false, accountNative: false }, { refuseFirst: true, accountNative: false },
+    { refuseFirst: false, accountNative: true }])('cleans the original image and restores cold (%j)', async ({ refuseFirst, accountNative }) => {
+    const fixture = await archiveFixture(accountNative ? 'unrelated-original-host' : 'original-host', accountNative);
+    if (accountNative) homes.answer(fixture.serverId, '/v1/machines/read-batch', { select: async body => ({
+        body: await createMachineReadBatchResponseFixture(body, () => ({
+            ...createPlainMachineRowFixture({ id: 'unrelated-original-host', accountId: 'owner' }), revokedAt: 1,
+        })).json(),
+    }) });
+    const account = fixture.account;
+    const input = { homeId: fixture.homeId, id: fixture.row().id, expectedRevision: fixture.row().revision };
+    const native: unknown[] = [];
+    let refuse = refuseFirst;
+    const executor = createActionExecutor({
+        prepareHostReviewedChildren: request => prepareUiManagedProvisionerAdmission(request, account),
+        machinePresetArchive: request => executeUiMachinePresetArchive(request, account),
+        // Native plugin execution is the OS/process boundary; review, custody,
+        // Common cleanup, HTTP persistence and final Archive remain real.
+        routeHostChildAction: async ({ actionId, input: childInput, context }) => {
+            expect(readHostReviewedChildOperationV1(context, actionId, childInput)?.parent)
+                .toMatchObject({ actionId: 'machines.presets.archive', input: { homeId: input.homeId, id: input.id } });
+            expect(context.invocationServices).not.toHaveProperty('managedMachine');
+            expect(context.invocationServices).not.toHaveProperty('managedBootstrapCredential');
+            if (accountNative) expect(context.invocationServices?.connectedAccountPurposeBinding).toMatchObject({
+                managedOperation: { credentialConfigurations: [{ revision: 'original-account-revision' }] },
+            });
+            native.push(childInput);
+            if (refuse) { refuse = false; return { ok: true, result: { kind: 'refused', code: 'native_cleanup_denied' } }; }
+            return { ok: true, result: { kind: 'confirmed' } };
+        },
+    });
+    const executeArchive = async () => {
+        const currentInput = { ...input, expectedRevision: fixture.row().revision };
+        const context = {
+            serverId: fixture.serverId, serverIdentityId: fixture.homeId, surface: 'ui', authority: 'present_user',
+            actionCaller: { kind: 'host' }, runtimeAccountId: account.accountId, ...(accountNative ? {} : { runtimeActionMachineId: 'original-host' }),
+            actionRequestId: 'archive-original', signal: fixture.signal,
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.presets.archive': ['ui'] } }),
+        } satisfies ActionExecutorContext;
+        return await executor.execute('machines.presets.archive', currentInput, context);
+    };
+    if (refuseFirst) {
+        expect(await executeArchive()).toMatchObject({ ok: false, errorCode: 'native_cleanup_denied' });
+        expect(fixture.row()).not.toHaveProperty('archivedAt');
+        expect(fixture.row().content).toMatchObject({ t: 'plain', v: { prepared: { artifact: { value: { image: 'original-image' } } } } });
+    }
+    const archived = await executeArchive();
+    expect(archived, JSON.stringify(archived)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    expect(native).toMatchObject(Array.from({ length: refuseFirst ? 2 : 1 }, () => ({ input: { artifact: { value: { image: 'original-image' } } } })));
+    expect(fixture.row()).toHaveProperty('archivedAt');
+    expect(fixture.row().content).toMatchObject({ t: 'plain', v: { prepared: { status: 'cancelled' } } });
+    expect(JSON.stringify(fixture.row().content)).not.toContain('original-image');
+    const restoreInput = { homeId: fixture.homeId, id: fixture.row().id, expectedRevision: fixture.row().revision };
+    const restored = await createDefaultActionExecutor().executeConfirmed('machines.presets.restore', restoreInput, {
+        serverId: fixture.serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'restore-cold', signal: fixture.signal,
+    });
+    expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    expect(fixture.row()).not.toHaveProperty('archivedAt');
+    expect(JSON.stringify(fixture.row().content)).not.toContain('original-image');
+    expect(native).toHaveLength(refuseFirst ? 2 : 1);
+});
+
+it('archives a restored cold definition without requiring its previous provider', async () => {
+    const fixture = await archiveFixture(undefined, false, true);
+    const restore = installBundledPluginUiDeclarationsForTests([]);
+    clearPluginAccountAvailabilityProjection();
+    try {
+        const preset = fixture.row();
+        const result = await createDefaultActionExecutor().executeConfirmed('machines.presets.archive', {
+            homeId: fixture.homeId, id: preset.id, expectedRevision: preset.revision,
+        }, { serverId: fixture.serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'archive-cold', signal: fixture.signal });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'saved' } });
+        expect(fixture.row()).toHaveProperty('archivedAt');
+    } finally { restore(); }
+});

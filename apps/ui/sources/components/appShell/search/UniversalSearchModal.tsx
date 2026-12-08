@@ -18,14 +18,20 @@ export type UniversalSearchModalProps = CustomModalInjectedProps & Readonly<{
     initialReplace?: boolean;
     activeSessionId?: string | null;
     initialScope?: UniversalSearchScopeSeed;
+    sessionDiscoveryScope?: UniversalSearchControllerProps['sessionDiscoveryScope'];
     /** Open in the Terminals scope of this session pane (Jump to a terminal). */
     terminalJump?: TerminalJumpTarget;
+    onDemandSavedWorkflows?: UniversalSearchControllerProps['onDemandSavedWorkflows'];
 }>;
 
 export function UniversalSearchModal(props: UniversalSearchModalProps): React.ReactElement {
     const title = t('tools.names.search');
-    // The controller says which frame it needs: compact for everything, wider with a detail column.
+    // The controller says which frame it needs: compact for everything, wider with a detail column. Once wide,
+    // the open card stays wide: leaving a detail scope (removing its chip) never narrows it under the pointer.
     const [layout, setLayout] = React.useState<CommandSurfaceLayout>('compact');
+    const widenLayout = React.useCallback((next: CommandSurfaceLayout) => {
+        setLayout(previous => (previous === 'detail' ? previous : next));
+    }, []);
     // Spotlight: the command-surface card, with the search field as its top. Esc and the backdrop close it.
     const chrome = React.useMemo(() => buildCommandSurfaceCardChrome({
         title,
@@ -44,9 +50,11 @@ export function UniversalSearchModal(props: UniversalSearchModalProps): React.Re
             initialReplace={props.initialReplace}
             activeSessionId={props.activeSessionId}
             initialScope={props.initialScope}
+            sessionDiscoveryScope={props.sessionDiscoveryScope}
             terminalJump={props.terminalJump}
+            onDemandSavedWorkflows={props.onDemandSavedWorkflows}
             presentation="modal"
-            onSurfaceLayoutChange={setLayout}
+            onSurfaceLayoutChange={widenLayout}
             onRequestClose={props.onClose}
         />
     );

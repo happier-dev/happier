@@ -9,7 +9,7 @@ import {
     type HomeSearchSqliteValue,
 } from './homeSearchSqliteBinding';
 
-export const HOME_SEARCH_SCHEMA_VERSION = 1;
+export const HOME_SEARCH_SCHEMA_VERSION = 2;
 
 export type HomeSearchMessage = Readonly<{
     id: string;
@@ -39,7 +39,9 @@ export type HomeSearchDb = Readonly<{
     upsert(message: HomeSearchMessage): void;
     upsertMany(messages: readonly HomeSearchMessage[]): void;
     remove(messageId: string): void;
+    removeMany?(messageIds: readonly string[]): void;
     removeSession(sessionId: string): void;
+    removeSessions?(sessionIds: readonly string[]): void;
     clear(): void;
     count(): number;
     search(input: Readonly<{
@@ -83,10 +85,13 @@ function buildFtsQuery(value: string): Readonly<{ match: string; snippetTerms: s
 const SNIPPET_WINDOW_CHARS = 160;
 // A constrained Session consumes two bindings in the authorization CTE. Keep the same
 // portable 999-variable boundary while reserving MATCH and LIMIT bindings.
-const HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE = 450;
+export const HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE = 450;
 // SQLite guarantees at least 999 host parameters. The canonical message table
-// consumes seven bindings per row, so 140 rows keep every bulk statement portable.
+// and rowid-aligned FTS inserts consume seven bindings per row, so 140 rows keep
+// every bulk statement portable (140 * 7 = 980 <= 999).
 const HOME_SEARCH_WRITE_BATCH_SIZE = 140;
+// Single-column id/session_id IN (...) deletes stay comfortably inside SQLite's 999-parameter ceiling.
+const HOME_SEARCH_ID_BATCH_SIZE = 900;
 
 type HomeSearchSegmenter = Readonly<{
     segment(value: string): Iterable<Readonly<{ segment: string; index: number }>>;
@@ -104,7 +109,6 @@ const HomeSearchSegmenter = (Intl as typeof Intl & Readonly<{
 const HOME_SEARCH_SNIPPET_SEGMENTER = new HomeSearchSegmenter('und', { granularity: 'grapheme' });
 
 type NormalizedSnippetSegment = Readonly<{
-    normalizedStart: number;
     normalizedEnd: number;
     sourceStart: number;
     sourceEnd: number;
@@ -119,10 +123,8 @@ function normalizeSnippetText(text: string): Readonly<{
     for (const part of HOME_SEARCH_SNIPPET_SEGMENTER.segment(text)) {
         const normalizedPart = part.segment.normalize('NFKC').toLowerCase();
         if (!normalizedPart) continue;
-        const normalizedStart = normalizedText.length;
         normalizedText += normalizedPart;
         segments.push({
-            normalizedStart,
             normalizedEnd: normalizedText.length,
             sourceStart: part.index,
             sourceEnd: part.index + part.segment.length,
@@ -131,14 +133,18 @@ function normalizeSnippetText(text: string): Readonly<{
     return { text: normalizedText, segments };
 }
 
-function sourceRangeForNormalizedMatch(
+function snippetSegmentAt(
     segments: readonly NormalizedSnippetSegment[],
-    normalizedStart: number,
-    normalizedEnd: number,
-): Readonly<{ start: number; end: number }> | null {
-    const first = segments.find((segment) => normalizedStart >= segment.normalizedStart && normalizedStart < segment.normalizedEnd);
-    const last = segments.find((segment) => normalizedEnd > segment.normalizedStart && normalizedEnd <= segment.normalizedEnd);
-    return first && last ? { start: first.sourceStart, end: last.sourceEnd } : null;
+    normalizedOffset: number,
+): NormalizedSnippetSegment | undefined {
+    let low = 0;
+    let high = segments.length;
+    while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        if (segments[middle]!.normalizedEnd <= normalizedOffset) low = middle + 1;
+        else high = middle;
+    }
+    return segments[low];
 }
 
 function moveByCodePoints(text: string, from: number, count: number): number {
@@ -160,19 +166,36 @@ function moveByCodePoints(text: string, from: number, count: number): number {
 
 /** Renders the user-visible snippet from the pristine message text so segmented index text never leaks into results. */
 function buildSnippet(text: string, terms: readonly string[]): string {
-    const haystack = normalizeSnippetText(text);
+    // ASCII and NFKC-normalized strings whose lowercase form preserves UTF-16 length
+    // map offsets 1-to-1 (no Unicode code point shrinks under toLowerCase), so no
+    // whole-document grapheme map is needed.
+    const hasNonAscii = /[^\x00-\x7F]/u.test(text);
+    let normalized: ReturnType<typeof normalizeSnippetText> | null = null;
+    let haystack: string;
+    if (!hasNonAscii) {
+        haystack = text.toLowerCase();
+    } else {
+        const lowered = text.toLowerCase();
+        if (lowered.length === text.length && text.normalize('NFKC') === text) {
+            haystack = lowered;
+        } else {
+            normalized = normalizeSnippetText(text);
+            haystack = normalized.text;
+        }
+    }
     let matchStart = -1;
     let matchLength = 0;
     let matchedTerm = '';
     for (const term of terms) {
         const normalizedTerm = term.normalize('NFKC').toLowerCase();
-        const found = haystack.text.indexOf(normalizedTerm);
-        const sourceRange = found >= 0
-            ? sourceRangeForNormalizedMatch(haystack.segments, found, found + normalizedTerm.length)
-            : null;
-        if (sourceRange && (matchStart < 0 || sourceRange.start < matchStart)) {
-            matchStart = sourceRange.start;
-            matchLength = sourceRange.end - sourceRange.start;
+        const found = haystack.indexOf(normalizedTerm);
+        if (found < 0 || !normalizedTerm.length) continue;
+        const end = found + normalizedTerm.length;
+        const sourceStart = normalized ? snippetSegmentAt(normalized.segments, found)?.sourceStart : found;
+        const sourceEnd = normalized ? snippetSegmentAt(normalized.segments, end - 1)?.sourceEnd : end;
+        if (sourceStart !== undefined && sourceEnd !== undefined && (matchStart < 0 || sourceStart < matchStart)) {
+            matchStart = sourceStart;
+            matchLength = sourceEnd - sourceStart;
             matchedTerm = term;
         }
     }
@@ -211,6 +234,8 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
     }
     try {
         db.exec('PRAGMA journal_mode = WAL;');
+        db.exec('PRAGMA synchronous = NORMAL;');
+        db.exec('PRAGMA temp_store = MEMORY;');
         db.exec('PRAGMA foreign_keys = ON;');
         db.exec(`
             CREATE TABLE IF NOT EXISTS home_search_meta (
@@ -237,6 +262,10 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                 text,
                 tokenize = '${MEMORY_SEARCH_FTS_TOKENIZER}'
             );
+            CREATE TEMP TABLE IF NOT EXISTS home_search_scope (
+                session_id TEXT PRIMARY KEY,
+                maximum_seq INTEGER
+            ) WITHOUT ROWID;
         `);
         const existingVersion = db.prepare('SELECT value FROM home_search_meta WHERE key = ?').get('schema_version') as { value?: string } | undefined;
         if (existingVersion?.value !== undefined && existingVersion.value !== String(HOME_SEARCH_SCHEMA_VERSION)) {
@@ -251,6 +280,7 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
         throw new Error(`Personal Home search index is unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
 
+    const selectMessageRowId = db.prepare('SELECT rowid FROM home_search_messages WHERE id = ?');
     const upsert = db.prepare(`
         INSERT INTO home_search_messages(id, session_id, seq, created_at_ms, updated_at_ms, role, text)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -261,16 +291,20 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             updated_at_ms = excluded.updated_at_ms,
             role = excluded.role,
             text = excluded.text
+        RETURNING rowid
     `);
-    const deleteMessage = db.prepare('DELETE FROM home_search_messages WHERE id = ?');
-    const deleteFts = db.prepare('DELETE FROM home_search_fts WHERE id = ?');
+    const deleteMessageByRowId = db.prepare('DELETE FROM home_search_messages WHERE rowid = ?');
+    const deleteFtsByRowId = db.prepare('DELETE FROM home_search_fts WHERE rowid = ?');
     const insertFts = db.prepare(`
-        INSERT INTO home_search_fts(id, session_id, seq, created_at_ms, role, text)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO home_search_fts(rowid, id, session_id, seq, created_at_ms, role, text)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
+    const deleteSessionFts = db.prepare(
+        'DELETE FROM home_search_fts WHERE rowid IN (SELECT rowid FROM home_search_messages WHERE session_id = ?)',
+    );
     const deleteSessionMessages = db.prepare('DELETE FROM home_search_messages WHERE session_id = ?');
-    const deleteSessionFts = db.prepare('DELETE FROM home_search_fts WHERE session_id = ?');
     const countMessages = db.prepare('SELECT count(*) AS count FROM home_search_messages');
+    const clearSearchScope = db.prepare('DELETE FROM home_search_scope');
 
     type PreparedHomeSearchMessage = Readonly<{
         id: string;
@@ -297,7 +331,11 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
         };
     };
     const writePreparedUpsert = (message: PreparedHomeSearchMessage) => {
-        upsert.run(
+        const existing = selectMessageRowId.get(message.id) as { rowid?: number | bigint } | undefined;
+        if (existing?.rowid !== undefined) {
+            deleteFtsByRowId.run(existing.rowid);
+        }
+        const upserted = upsert.get(
             message.id,
             message.sessionId,
             message.seq,
@@ -305,9 +343,9 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             message.updatedAtMs,
             message.role,
             message.text,
-        );
-        deleteFts.run(message.id);
+        ) as { rowid: number | bigint };
         insertFts.run(
+            upserted.rowid,
             message.id,
             message.sessionId,
             message.seq,
@@ -317,14 +355,16 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
         );
     };
     const bulkStatements = new Map<number, Readonly<{
+        selectExistingRowIds: HomeSearchSqliteStatement;
         upsert: HomeSearchSqliteStatement;
-        deleteFts: HomeSearchSqliteStatement;
         insertFts: HomeSearchSqliteStatement;
     }>>();
     const statementsForBatchSize = (size: number) => {
         const existing = bulkStatements.get(size);
         if (existing) return existing;
+        const placeholders = Array.from({ length: size }, () => '?').join(',');
         const statements = {
+            selectExistingRowIds: db.prepare(`SELECT rowid FROM home_search_messages WHERE id IN (${placeholders})`),
             upsert: db.prepare(`
                 INSERT INTO home_search_messages(id, session_id, seq, created_at_ms, updated_at_ms, role, text)
                 VALUES ${Array.from({ length: size }, () => '(?, ?, ?, ?, ?, ?, ?)').join(',')}
@@ -335,15 +375,108 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                     updated_at_ms = excluded.updated_at_ms,
                     role = excluded.role,
                     text = excluded.text
+                RETURNING id, rowid
             `),
-            deleteFts: db.prepare(`DELETE FROM home_search_fts WHERE id IN (${Array.from({ length: size }, () => '?').join(',')})`),
             insertFts: db.prepare(`
-                INSERT INTO home_search_fts(id, session_id, seq, created_at_ms, role, text)
-                VALUES ${Array.from({ length: size }, () => '(?, ?, ?, ?, ?, ?)').join(',')}
+                INSERT INTO home_search_fts(rowid, id, session_id, seq, created_at_ms, role, text)
+                VALUES ${Array.from({ length: size }, () => '(?, ?, ?, ?, ?, ?, ?)').join(',')}
             `),
         };
         bulkStatements.set(size, statements);
         return statements;
+    };
+    const deleteFtsByRowIdsStatements = new Map<number, HomeSearchSqliteStatement>();
+    const deleteFtsByRowIdsStatement = (size: number): HomeSearchSqliteStatement => {
+        const existing = deleteFtsByRowIdsStatements.get(size);
+        if (existing) return existing;
+        const statement = db.prepare(`DELETE FROM home_search_fts WHERE rowid IN (${Array.from({ length: size }, () => '?').join(',')})`);
+        deleteFtsByRowIdsStatements.set(size, statement);
+        return statement;
+    };
+    const deleteMessagesByIdStatements = new Map<number, Readonly<{
+        deleteFts: HomeSearchSqliteStatement;
+        deleteMessages: HomeSearchSqliteStatement;
+    }>>();
+    const deleteMessagesByIdStatement = (size: number) => {
+        const existing = deleteMessagesByIdStatements.get(size);
+        if (existing) return existing;
+        const placeholders = Array.from({ length: size }, () => '?').join(',');
+        const statements = {
+            deleteFts: db.prepare(`DELETE FROM home_search_fts WHERE rowid IN (SELECT rowid FROM home_search_messages WHERE id IN (${placeholders}))`),
+            deleteMessages: db.prepare(`DELETE FROM home_search_messages WHERE id IN (${placeholders})`),
+        };
+        deleteMessagesByIdStatements.set(size, statements);
+        return statements;
+    };
+    const deleteSessionsStatements = new Map<number, Readonly<{
+        deleteFts: HomeSearchSqliteStatement;
+        deleteMessages: HomeSearchSqliteStatement;
+    }>>();
+    const deleteSessionsStatement = (size: number) => {
+        const existing = deleteSessionsStatements.get(size);
+        if (existing) return existing;
+        const placeholders = Array.from({ length: size }, () => '?').join(',');
+        const statements = {
+            deleteFts: db.prepare(`DELETE FROM home_search_fts WHERE rowid IN (SELECT rowid FROM home_search_messages WHERE session_id IN (${placeholders}))`),
+            deleteMessages: db.prepare(`DELETE FROM home_search_messages WHERE session_id IN (${placeholders})`),
+        };
+        deleteSessionsStatements.set(size, statements);
+        return statements;
+    };
+    const insertScopeStatements = new Map<number, HomeSearchSqliteStatement>();
+    const insertScopeStatement = (size: number): HomeSearchSqliteStatement => {
+        const existing = insertScopeStatements.get(size);
+        if (existing) return existing;
+        const statement = db.prepare(`
+            INSERT INTO home_search_scope(session_id, maximum_seq)
+            VALUES ${Array.from({ length: size }, () => '(?, ?)').join(',')}
+        `);
+        insertScopeStatements.set(size, statement);
+        return statement;
+    };
+    const scopedSearchStatements = new Map<number, HomeSearchSqliteStatement>();
+    const scopedSearchStatement = (hasSessionId: boolean): HomeSearchSqliteStatement => {
+        const shape = Number(hasSessionId);
+        const existing = scopedSearchStatements.get(shape);
+        if (existing) return existing;
+        const statement = db.prepare(`
+            SELECT f.id, f.session_id AS sessionId, f.seq, f.created_at_ms AS createdAtMs,
+                f.role, m.text, bm25(home_search_fts) AS rank
+            FROM home_search_fts f
+            JOIN home_search_scope a ON a.session_id = f.session_id
+            JOIN home_search_messages m ON m.rowid = f.rowid
+            WHERE home_search_fts MATCH ?
+            AND (a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)
+            ${hasSessionId ? 'AND f.session_id = ?' : ''}
+            ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
+            LIMIT ?
+        `);
+        scopedSearchStatements.set(shape, statement);
+        return statement;
+    };
+    const searchStatements = new Map<number, HomeSearchSqliteStatement>();
+    const searchStatement = (constraintCount: number, hasSessionId: boolean): HomeSearchSqliteStatement => {
+        const shape = constraintCount * 2 + Number(hasSessionId);
+        const existing = searchStatements.get(shape);
+        if (existing) return existing;
+        const authorizationCte = constraintCount > 0
+            ? `WITH authorized_sessions(session_id, maximum_seq) AS (VALUES ${Array.from({ length: constraintCount }, () => '(?, ?)').join(',')})`
+            : '';
+        const statement = db.prepare(`
+            ${authorizationCte}
+            SELECT f.id, f.session_id AS sessionId, f.seq, f.created_at_ms AS createdAtMs,
+                f.role, m.text, bm25(home_search_fts) AS rank
+            FROM home_search_fts f
+            ${constraintCount > 0 ? 'JOIN authorized_sessions a ON a.session_id = f.session_id' : ''}
+            JOIN home_search_messages m ON m.rowid = f.rowid
+            WHERE home_search_fts MATCH ?
+            ${constraintCount > 0 ? 'AND (a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)' : ''}
+            ${hasSessionId ? 'AND f.session_id = ?' : ''}
+            ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
+            LIMIT ?
+        `);
+        searchStatements.set(shape, statement);
+        return statement;
     };
     const inWriteTransaction = (write: () => void) => {
         db.exec('BEGIN IMMEDIATE');
@@ -379,7 +512,13 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                 for (let offset = 0; offset < preparedMessages.length; offset += HOME_SEARCH_WRITE_BATCH_SIZE) {
                     const batch = preparedMessages.slice(offset, offset + HOME_SEARCH_WRITE_BATCH_SIZE);
                     const statements = statementsForBatchSize(batch.length);
-                    statements.upsert.run(...batch.flatMap((message) => [
+                    const existingRows = statements.selectExistingRowIds.all(
+                        ...batch.map((message) => message.id),
+                    ) as Array<{ rowid: number | bigint }>;
+                    if (existingRows.length > 0) {
+                        deleteFtsByRowIdsStatement(existingRows.length).run(...existingRows.map((row) => row.rowid));
+                    }
+                    const upsertedRows = statements.upsert.all(...batch.flatMap((message) => [
                         message.id,
                         message.sessionId,
                         message.seq,
@@ -387,9 +526,10 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                         message.updatedAtMs,
                         message.role,
                         message.text,
-                    ]));
-                    statements.deleteFts.run(...batch.map((message) => message.id));
+                    ])) as Array<{ id: string; rowid: number | bigint }>;
+                    const rowIdById = new Map(upsertedRows.map((row) => [row.id, row.rowid]));
                     statements.insertFts.run(...batch.flatMap((message) => [
+                        rowIdById.get(message.id)!,
                         message.id,
                         message.sessionId,
                         message.seq,
@@ -401,26 +541,44 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             });
         },
         remove(messageId) {
-            db.exec('BEGIN IMMEDIATE');
-            try {
-                deleteMessage.run(messageId);
-                deleteFts.run(messageId);
-                db.exec('COMMIT');
-            } catch (error) {
-                db.exec('ROLLBACK');
-                throw error;
-            }
+            if (!messageId) return;
+            inWriteTransaction(() => {
+                const existing = selectMessageRowId.get(messageId) as { rowid?: number | bigint } | undefined;
+                if (existing?.rowid === undefined) return;
+                deleteFtsByRowId.run(existing.rowid);
+                deleteMessageByRowId.run(existing.rowid);
+            });
+        },
+        removeMany(messageIds) {
+            const uniqueIds = [...new Set(messageIds.filter(Boolean))];
+            if (uniqueIds.length === 0) return;
+            inWriteTransaction(() => {
+                for (let offset = 0; offset < uniqueIds.length; offset += HOME_SEARCH_ID_BATCH_SIZE) {
+                    const batch = uniqueIds.slice(offset, offset + HOME_SEARCH_ID_BATCH_SIZE);
+                    const statements = deleteMessagesByIdStatement(batch.length);
+                    statements.deleteFts.run(...batch);
+                    statements.deleteMessages.run(...batch);
+                }
+            });
         },
         removeSession(sessionId) {
-            db.exec('BEGIN IMMEDIATE');
-            try {
-                deleteSessionMessages.run(sessionId);
+            if (!sessionId) return;
+            inWriteTransaction(() => {
                 deleteSessionFts.run(sessionId);
-                db.exec('COMMIT');
-            } catch (error) {
-                db.exec('ROLLBACK');
-                throw error;
-            }
+                deleteSessionMessages.run(sessionId);
+            });
+        },
+        removeSessions(sessionIds) {
+            const uniqueIds = [...new Set(sessionIds.filter(Boolean))];
+            if (uniqueIds.length === 0) return;
+            inWriteTransaction(() => {
+                for (let offset = 0; offset < uniqueIds.length; offset += HOME_SEARCH_ID_BATCH_SIZE) {
+                    const batch = uniqueIds.slice(offset, offset + HOME_SEARCH_ID_BATCH_SIZE);
+                    const statements = deleteSessionsStatement(batch.length);
+                    statements.deleteFts.run(...batch);
+                    statements.deleteMessages.run(...batch);
+                }
+            });
         },
         clear() {
             db.exec('BEGIN IMMEDIATE');
@@ -441,36 +599,14 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
             if (!parsedQuery.match) return [];
             const limit = boundedLimit(input.maxResults);
             const queryBatch = (sessionConstraints?: readonly SessionTranscriptPublicationConstraint[]): Array<Record<string, unknown>> => {
-                const whereParts: string[] = [];
                 const args: HomeSearchSqliteValue[] = [];
-                let authorizationCte = '';
-                let authorizationJoin = '';
-                if (sessionConstraints) {
-                    authorizationCte = `WITH authorized_sessions(session_id, maximum_seq) AS (VALUES ${sessionConstraints.map(() => '(?, ?)').join(',')})`;
-                    authorizationJoin = 'JOIN authorized_sessions a ON a.session_id = f.session_id';
-                    for (const constraint of sessionConstraints) {
-                        args.push(constraint.sessionId, constraint.maximumSeq);
-                    }
-                    whereParts.push('(a.maximum_seq IS NULL OR f.seq <= a.maximum_seq)');
+                for (const constraint of sessionConstraints ?? []) {
+                    args.push(constraint.sessionId, constraint.maximumSeq);
                 }
                 args.push(parsedQuery.match);
-                if (input.sessionId) {
-                    whereParts.push('f.session_id = ?');
-                    args.push(input.sessionId);
-                }
-                const where = whereParts.length > 0 ? ` AND ${whereParts.join(' AND ')}` : '';
+                if (input.sessionId) args.push(input.sessionId);
                 args.push(limit);
-                return db.prepare(`
-                    ${authorizationCte}
-                    SELECT f.id, f.session_id AS sessionId, f.seq, f.created_at_ms AS createdAtMs,
-                        f.role, m.text, bm25(home_search_fts) AS rank
-                    FROM home_search_fts f
-                    JOIN home_search_messages m ON m.id = f.id
-                    ${authorizationJoin}
-                    WHERE home_search_fts MATCH ?${where}
-                    ORDER BY rank ASC, f.created_at_ms DESC, f.seq DESC, f.id ASC
-                    LIMIT ?
-                `).all(...args) as Array<Record<string, unknown>>;
+                return searchStatement(sessionConstraints?.length ?? 0, Boolean(input.sessionId)).all(...args) as Array<Record<string, unknown>>;
             };
 
             let rows: Array<Record<string, unknown>>;
@@ -492,15 +628,25 @@ export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataD
                 }
                 const constraints = [...constraintBySessionId.values()];
                 if (constraints.length === 0) return [];
-                rows = [];
-                for (let offset = 0; offset < constraints.length; offset += HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE) {
-                    rows.push(...queryBatch(constraints.slice(offset, offset + HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE)));
+                if (constraints.length <= HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE) {
+                    rows = queryBatch(constraints);
+                } else {
+                    // Populate the connection-local in-memory TEMP scope table in portable chunks,
+                    // then execute the FTS5 MATCH query once instead of ceil(N/450) full FTS scans.
+                    clearSearchScope.run();
+                    for (let offset = 0; offset < constraints.length; offset += HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE) {
+                        const batch = constraints.slice(offset, offset + HOME_SEARCH_SESSION_CONSTRAINT_BATCH_SIZE);
+                        const scopeArgs: HomeSearchSqliteValue[] = [];
+                        for (const constraint of batch) {
+                            scopeArgs.push(constraint.sessionId, constraint.maximumSeq);
+                        }
+                        insertScopeStatement(batch.length).run(...scopeArgs);
+                    }
+                    const args: HomeSearchSqliteValue[] = [parsedQuery.match];
+                    if (input.sessionId) args.push(input.sessionId);
+                    args.push(limit);
+                    rows = scopedSearchStatement(Boolean(input.sessionId)).all(...args) as Array<Record<string, unknown>>;
                 }
-                rows.sort((left, right) => Number(left.rank) - Number(right.rank)
-                    || Number(right.createdAtMs) - Number(left.createdAtMs)
-                    || Number(right.seq) - Number(left.seq)
-                    || String(left.id).localeCompare(String(right.id)));
-                rows = rows.slice(0, limit);
             } else {
                 rows = queryBatch();
             }

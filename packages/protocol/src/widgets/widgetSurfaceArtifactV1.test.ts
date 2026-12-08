@@ -14,6 +14,12 @@ import {
 import { WorkspaceRefV1Schema } from '../workspaces/workspaceRefV1.js';
 import { createWidgetAreaLayoutArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
 import * as areaOwner from './widgetSurfaceArtifactV1.js';
+import { projectOverviewDefaultPlacementsV1 } from './builtinWidgetDescriptorV1.js';
+import {
+  createUsageSessionWidgetPresets,
+  createUsageWidgetPresets,
+  USAGE_SESSION_WIDGET_AREA,
+} from './usageWidgetPresetsV1.js';
 
 const surface: WidgetSurfaceRefV1 = {
   serverId: 'home',
@@ -179,6 +185,7 @@ describe('personal widget areas at the Account Artifact owner', () => {
       'how-you-work',
       'sources',
       'agents',
+      'recap',
     ]);
     expect(b.rows.size).toBe(0);
     for (const view of listed) {
@@ -210,7 +217,7 @@ describe('personal widget areas at the Account Artifact owner', () => {
       displayName: 'Mine',
     });
     const personal = await views.list();
-    expect(personal).toHaveLength(9);
+    expect(personal.map((row) => row.artifactId)).toEqual(listed.map((row) => row.artifactId));
     expect(
       personal.filter((row) => row.artifactId === listed[0]!.artifactId),
     ).toEqual([
@@ -228,8 +235,8 @@ describe('personal widget areas at the Account Artifact owner', () => {
       fromSurface: listed[0]!.surface,
     });
     const withCopy = await views.list();
-    expect(withCopy).toHaveLength(10);
-    expect(new Set(withCopy.map((row) => row.artifactId)).size).toBe(10);
+    expect(withCopy).toHaveLength(listed.length + 1);
+    expect(new Set(withCopy.map((row) => row.artifactId)).size).toBe(withCopy.length);
     expect(
       new Set(
         withCopy.map((row) =>
@@ -238,7 +245,7 @@ describe('personal widget areas at the Account Artifact owner', () => {
             : null,
         ),
       ).size,
-    ).toBe(10);
+    ).toBe(withCopy.length);
     expect(copy).toMatchObject({
       isPreset: false,
       isDefault: false,
@@ -264,6 +271,42 @@ describe('personal widget areas at the Account Artifact owner', () => {
         .instance.displayName,
     ).toBe('Mine');
   });
+  it.each([
+    ...createUsageWidgetPresets(undefined, { initialMetric: 'tokens' })
+      .map(preset => ({ area: 'main', preset })),
+    ...createUsageSessionWidgetPresets()
+      .map(preset => ({ area: USAGE_SESSION_WIDGET_AREA, preset })),
+  ])('recognizes a persisted Reset of the stock $preset.id Usage view', async ({ area, preset }) => {
+    const b = boundary();
+    const scope: WidgetSurfaceRefV1 = {
+      ...surface,
+      owner: { kind: 'corePage', pageId: 'usage', area, layoutId: preset.id },
+    };
+    const open = (presets: Parameters<typeof createWidgetSurfaceArtifactPortV1>[1]['presets']) =>
+      createWidgetSurfaceArtifactPortV1(b.transport, {
+        surface: scope, presets, isCurrent: () => true,
+      });
+
+    // The previous Usage host seeded Tokens on a bare Account route.
+    const old = open([preset]);
+    const first = flattenWidgetLayoutWidgetsV1((await old.readState()).layout.items)[0]!;
+    await old.apply({ kind: 'rename', instanceId: first.instance.id, displayName: 'My widget' });
+    await old.resetPreset();
+    const oldReset = await old.readState();
+    expect(oldReset).toMatchObject({ kind: 'present', preset: { isEdited: false } });
+
+    const current = open(area === 'main' ? createUsageWidgetPresets() : createUsageSessionWidgetPresets());
+    expect.soft(await current.readState()).toMatchObject({
+      kind: 'present', preset: { isEdited: false },
+    });
+    await current.apply({ kind: 'rename', instanceId: first.instance.id, displayName: 'Changed again' });
+    expect(await current.readState()).toMatchObject({ preset: { isEdited: true } });
+    await current.resetPreset();
+    const newReset = await current.readState();
+    expect(newReset).toMatchObject({ kind: 'present', preset: { isEdited: false } });
+    expect(newReset.layout.items).toEqual(oldReset.layout.items);
+  });
+
   it('lists one layout per preset when a layoutless core-page record also exists', async () => {
     const b = boundary();
     const core: WidgetSurfaceRefV1 = {
@@ -739,25 +782,15 @@ describe('personal widget areas at the Account Artifact owner', () => {
       isCurrent: () => true,
     });
     expect(await port.readState()).toMatchObject({ kind: 'missing' });
-    expect(
-      flattenWidgetLayoutWidgetsV1((await port.read()).items).map((entry) => [
-        entry.instance.id,
-        entry.area,
-      ]),
-    ).toEqual([
-      ['code', 'main'],
-      ['readme', 'main'],
-      ['about', 'aside'],
-      ['changes', 'aside'],
-      ['checkouts', 'aside'],
-      ['scripts', 'aside'],
-      ['sessions', 'aside'],
-    ]);
+    const defaults = projectOverviewDefaultPlacementsV1();
+    const drawn = (await port.read()).items;
+    expect(drawn).toEqual(defaults);
     expect(b.rows.size).toBe(0);
     expect(
       await createWidgetAreaActionPortV1(() => port).read(project, {}),
     ).toMatchObject({
       state: 'missing',
+      items: drawn,
       instances: expect.arrayContaining([
         {
           area: 'main',
@@ -776,14 +809,13 @@ describe('personal widget areas at the Account Artifact owner', () => {
       displayName: 'Our project',
     });
     expect(await port.readState()).toMatchObject({ kind: 'present' });
-    expect(
-      flattenWidgetLayoutWidgetsV1((await port.read()).items),
-    ).toHaveLength(7);
-    expect(
-      flattenWidgetLayoutWidgetsV1((await port.read()).items).find(
-        (entry) => entry.instance.id === 'about',
-      )?.instance.displayName,
-    ).toBe('Our project');
+    expect((await port.read()).items).toEqual(
+      defaults.map((item) =>
+        item.instance.id === 'about'
+          ? { ...item, instance: { ...item.instance, displayName: 'Our project' } }
+          : item,
+      ),
+    );
     for (const entry of flattenWidgetLayoutWidgetsV1((await port.read()).items))
       await port.apply({ kind: 'remove', instanceId: entry.instance.id });
     expect(flattenWidgetLayoutWidgetsV1((await port.read()).items)).toEqual([]);
@@ -849,19 +881,13 @@ describe('personal widget areas at the Account Artifact owner', () => {
       surface: project,
       isCurrent: () => true,
     });
+    const defaults = projectOverviewDefaultPlacementsV1();
     const area = createWidgetAreaActionPortV1(() => port);
-    expect(await area.read(project, {})).toMatchObject({
+    expect(await area.read(project, {})).toEqual(expect.objectContaining({
       state: 'missing',
-      instances: [
-        { instance: { id: 'code' } },
-        { instance: { id: 'readme' } },
-        { instance: { id: 'about' } },
-        { instance: { id: 'changes' } },
-        { instance: { id: 'checkouts' } },
-        { instance: { id: 'scripts' } },
-        { instance: { id: 'sessions' } },
-      ],
-    });
+      items: defaults,
+      instances: defaults.map(({ kind: _kind, ...placement }) => placement),
+    }));
     expect(b.rows.size).toBe(0);
     const dashboards = createWidgetAreaLayoutArtifactPortV1(
       b.dashboardTransport,
@@ -872,10 +898,9 @@ describe('personal widget areas at the Account Artifact owner', () => {
       expectedRevision: null,
       name: 'My overview',
     });
-    expect(await port.read()).toMatchObject({
-      name: 'My overview',
-      items: Array.from({ length: 7 }, () => ({ instance: {} })),
-    });
+    const renamed = await port.read();
+    expect(renamed.name).toBe('My overview');
+    expect(renamed.items).toEqual(defaults);
     expect(await port.readState()).toMatchObject({
       preset: { isEdited: true },
     });
@@ -897,16 +922,11 @@ describe('personal widget areas at the Account Artifact owner', () => {
       expectedRevision: null,
       position: { placement: 'after', anchorId: named.artifactId },
     });
-    expect(
-      flattenWidgetLayoutWidgetsV1(
-        (
-          await createWidgetSurfaceArtifactPortV1(b.transport, {
-            surface: ordered,
-            isCurrent: () => true,
-          }).read()
-        ).items,
-      ),
-    ).toHaveLength(7);
+    const reordered = await createWidgetSurfaceArtifactPortV1(b.transport, {
+      surface: ordered,
+      isCurrent: () => true,
+    }).read();
+    expect(reordered.items).toEqual(defaults);
   });
   it('uses the selected Project host layout name in its render-only Action metadata', async () => {
     const b = boundary();
@@ -1263,25 +1283,30 @@ describe('personal widget areas at the Account Artifact owner', () => {
     expect(b.rows.size).toBe(0);
     await port.apply({ kind: 'add', instance: instance('a'), area: 'main' });
     await port.apply({ kind: 'add', instance: instance('b'), area: 'aside' });
+    const readAsideIds = async () =>
+      flattenWidgetLayoutWidgetsV1((await port.read()).items)
+        .filter((entry) => entry.area === 'aside')
+        .map((entry) => entry.instance.id);
+    const asideBefore = await readAsideIds();
+    const bIndex = asideBefore.indexOf('b');
+    expect(bIndex).toBeGreaterThanOrEqual(0);
+    const toIndex = bIndex + 1;
     await port.apply({
       kind: 'move',
       instanceId: 'a',
-      toIndex: 6,
+      toIndex,
       area: 'aside',
     });
-    expect(
-      flattenWidgetLayoutWidgetsV1((await port.read()).items)
-        .filter((entry) => ['a', 'b'].includes(entry.instance.id))
-        .map((entry) => [entry.instance.id, entry.area]),
-    ).toEqual([
-      ['b', 'aside'],
-      ['a', 'aside'],
+    expect(await readAsideIds()).toEqual([
+      ...asideBefore.slice(0, toIndex),
+      'a',
+      ...asideBefore.slice(toIndex),
     ]);
     const updates = b.updates.length;
     await port.apply({
       kind: 'move',
       instanceId: 'a',
-      toIndex: 6,
+      toIndex,
       area: 'aside',
     });
     expect(b.updates.length).toBe(updates);

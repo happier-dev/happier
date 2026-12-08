@@ -4,6 +4,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 
 import type { AgentState } from '@/api/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
+import { logger } from '@/ui/logger';
 import { ProviderEnforcedPermissionHandler } from './providerEnforced/handler';
 import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPermissionRpcHandlerManager';
 import type { QuestionSessionSnapshot } from './sessionQuestionManager';
@@ -16,6 +17,7 @@ class QuestionSession {
     rpcHandlerManager = new ServerBoundPermissionRpcHandlerManager(this.sessionId);
     agentState: AgentState = { requests: {}, completedRequests: {} };
     dispatcher = new AgentStateResponseTargetDispatcher();
+    onManagerOffline?: (sessionId: string) => Promise<void>;
     sessions = new Map<string, QuestionSessionSnapshot>([
         ['worker', { sessionId: 'worker', accountId: 'account-owner', managerSessionId: 'manager', available: true, answersWorkerQuestions: true }],
         ['manager', { sessionId: 'manager', accountId: 'account-owner', managerSessionId: 'lead', available: true, answersWorkerQuestions: true }],
@@ -27,6 +29,10 @@ class QuestionSession {
     updateAgentState(updater: (state: AgentState) => AgentState) { this.agentState = updater(this.agentState); }
     async updateAgentStateRequestSettlement(updater: (state: AgentState) => AgentState) { this.updateAgentState(updater); }
     async readQuestionSessionSnapshot(sessionId: string) { return this.sessions.get(sessionId) ?? null; }
+    subscribeQuestionManagerOffline(listener: (sessionId: string) => Promise<void>) {
+        this.onManagerOffline = listener;
+        return () => { this.onManagerOffline = undefined; };
+    }
     getAgentStateResponseTargetDispatcher() { return this.dispatcher; }
 }
 
@@ -74,6 +80,31 @@ function prepareQuestion() {
 const answer = { id: 'question', approved: true, answers: { 'Choose?': ['Yes'], 'Revision?': ['3'] } };
 
 describe('manager answers at the registered question RPC owner', () => {
+    it('answers a typed question independently of its tool name', async () => {
+        const { session, rpc } = prepareQuestion();
+        const request = session.agentState.requests!.question!;
+        request.tool = 'provider_dialog';
+        delete request.kind;
+
+        await expect(rpc(answer, managerContext())).resolves.toBeUndefined();
+        expect(session.agentState.completedRequests!.question).toMatchObject({
+            answeredBy: { kind: 'session', sessionId: 'manager' }, structuredAnswersV1: answer.answers,
+        });
+    });
+
+    it('passes an existing question to the person when its assigned manager goes offline', async () => {
+        const { session, rpc } = prepareQuestion();
+        await session.onManagerOffline?.('manager');
+        expect(session.agentState.requests!.question!.currentHandler).toEqual({ kind: 'session', sessionId: 'manager' });
+
+        session.sessions.set('manager', { ...session.sessions.get('manager')!, active: false, available: false });
+        await session.onManagerOffline?.('lead');
+        expect(session.agentState.requests!.question!.currentHandler).toEqual({ kind: 'session', sessionId: 'manager' });
+        await session.onManagerOffline?.('manager');
+        expect(session.agentState.requests!.question!.currentHandler).toEqual({ kind: 'person' });
+        expect(session.agentState.completedRequests!.question).toBeUndefined();
+        await expect(rpc(answer, managerContext())).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    });
     it('attributes a present person to the authenticated answering Account, not the worker or manager owner', async () => {
         const { session, rpc } = prepareQuestion();
         const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
@@ -127,7 +158,10 @@ describe('manager answers at the registered question RPC owner', () => {
         if (reason === 'wrong-handler') Object.assign(request, { currentHandler: { kind: 'session', sessionId: 'lead' } });
         if (reason === 'person-handler') Object.assign(request, { currentHandler: { kind: 'person' } });
         if (reason === 'missing-actor') context = { ...context, authorization: undefined };
-        if (reason === 'approval-like-user-action') Object.assign(request, { tool: 'ExitPlanMode', arguments: {} });
+        if (reason === 'approval-like-user-action') {
+            Object.assign(request, { tool: 'ExitPlanMode', arguments: {} });
+            delete request.questionV1;
+        }
         if (reason === 'native-approval-question') request.source = NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE;
         if (reason === 'action-confirmation-question') request.source = HAPPIER_ACTION_REQUEST_SOURCE;
         if (reason === 'explicit-permission-kind') request.kind = 'permission';
@@ -138,13 +172,58 @@ describe('manager answers at the registered question RPC owner', () => {
             : reason === 'missing-answer' ? { id: 'question', approved: true }
             : reason === 'session-grant' ? { ...answer, decision: 'approved_for_session' }
             : answer;
-        await expect(rpc(response, context)).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        const cause = reason === 'missing-actor' ? 'actor_missing'
+            : reason === 'facts-error' ? 'admission_unavailable'
+            : ['deny', 'abort', 'missing-answer', 'session-grant'].includes(reason) ? 'response_ineligible'
+            : 'admission_refused';
+        await expect(rpc(response, context)).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required',
+            failureCause: { phase: `rpc.handler.manager_question.${cause}` } });
         if (!['deny', 'abort', 'missing-answer', 'session-grant'].includes(reason)) {
             await expect(rpc({ id: 'question', disposition: 'pass_up' }, context))
                 .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
         }
         expect(session.agentState.requests!.question).toBeDefined();
         expect(session.agentState.completedRequests!.question).toBeUndefined();
+    });
+
+    it.each(['handler_missing', 'reader_missing', 'aborted'] as const)(
+        'reports %s on the registered manager answer RPC', async clause => {
+            const { session, rpc } = prepareQuestion();
+            const controller = new AbortController();
+            if (clause === 'handler_missing') delete session.agentState.requests!.question!.currentHandler;
+            if (clause === 'reader_missing') Object.defineProperty(session, 'readQuestionSessionSnapshot', { value: undefined });
+            if (clause === 'aborted') controller.abort();
+            await expect(rpc(answer, { ...managerContext(), signal: controller.signal }))
+                .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required', requestId: 'question',
+                    failureCause: { phase: `rpc.handler.manager_question.${clause}` } });
+            expect(session.agentState.completedRequests).toEqual({});
+        });
+
+    it('logs a single content-free refusal when admission facts cannot be read', async () => {
+        const { session, rpc } = prepareQuestion();
+        session.readQuestionSessionSnapshot = async () => { throw new Error('private fixture diagnostic'); };
+        const info = vi.spyOn(logger, 'info');
+        try {
+            await rpc(answer, { ...managerContext(), transportRequestId: 'receiver-call' });
+            expect(info.mock.calls).toEqual([['Question answer refused', {
+                clause: 'admission_unavailable', workerSessionId: 'worker', requestId: 'question', callId: 'receiver-call',
+            }]]);
+        } finally {
+            info.mockRestore();
+        }
+    });
+
+    it('names the failed pass-up lookup separately from answer admission', async () => {
+        const { session, rpc } = prepareQuestion();
+        const read = session.readQuestionSessionSnapshot.bind(session);
+        session.readQuestionSessionSnapshot = async id => {
+            if (id === 'lead') throw new Error('Session facts unavailable');
+            return read(id);
+        };
+        await expect(rpc({ id: 'question', disposition: 'pass_up' }, managerContext()))
+            .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required',
+                failureCause: { phase: 'rpc.handler.manager_question.pass_up_unavailable' } });
+        expect(session.agentState.requests!.question!.currentHandler).toEqual({ kind: 'session', sessionId: 'manager' });
     });
 
     it('accepts omission of an optional authored question through the real form projection', async () => {
@@ -445,20 +524,13 @@ describe('manager answers at the registered question RPC owner', () => {
     it('does not let a person invocation impersonate a manager pass-up', async () => {
         const { session, rpc } = prepareQuestion();
         await expect(rpc({ id: 'question', disposition: 'pass_up' }))
-            .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+            .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required',
+                failureCause: { phase: 'rpc.handler.manager_question.origin_missing' } });
         expect(session.agentState.requests!.question).toMatchObject({ currentHandler: { kind: 'session', sessionId: 'manager' } });
         expect(session.agentState.completedRequests).toEqual({});
     });
 
-    it('passes up the same request once to the next manager, then to the person', async () => {
-        const { session, rpc } = prepareQuestion();
-        await expect(rpc({ id: 'question', disposition: 'pass_up' }, managerContext())).resolves.toBeUndefined();
-        expect(Object.keys(session.agentState.requests!)).toEqual(['question']);
-        expect(session.agentState.requests!.question).toMatchObject({ createdAt: 100, currentHandler: { kind: 'session', sessionId: 'lead' } });
-        expect(session.agentState.completedRequests).toEqual({});
-        await expect(rpc(answer, managerContext())).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
-        await expect(rpc({ id: 'question', disposition: 'pass_up' }, managerContext('lead'))).resolves.toBeUndefined();
-        expect(session.agentState.requests!.question).toMatchObject({ createdAt: 100, currentHandler: { kind: 'person' } });
-        expect(session.agentState.completedRequests).toEqual({});
-    });
+    // The pass-up chain is exercised through actual ancestor intake in
+    // sessionFollowStalled.sqlite.composed.integration.spec.ts. Directly
+    // invoking the next manager here used to hide missing offer delivery.
 });

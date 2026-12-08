@@ -86,7 +86,7 @@ test('plugin SDK pair publisher stages both tarballs before moving either public
     [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-plugin-sdk-pair.mjs'),
       '--channel',
-      'preview',
+      'dev',
       '--sdk-tarball',
       '/tmp/plugin-sdk.tgz',
       '--ui-tarball',
@@ -97,19 +97,19 @@ test('plugin SDK pair publisher stages both tarballs before moving either public
   );
 
   const publisher = 'scripts/pipeline/npm/publish-tarball.mjs';
-  assert.match(out, new RegExp(`${publisher} --channel preview --tarball /tmp/plugin-sdk\\.tgz --tag next-staging`));
-  assert.match(out, new RegExp(`${publisher} --channel preview --tarball /tmp/plugin-ui\\.tgz --tag next-staging`));
-  const sdkStage = out.indexOf('plugin-sdk.tgz --tag next-staging');
-  const uiStage = out.indexOf('plugin-ui.tgz --tag next-staging');
-  const sdkPromotion = out.indexOf('plugin-sdk.tgz --tag next', sdkStage + 1);
-  const uiPromotion = out.indexOf('plugin-ui.tgz --tag next', uiStage + 1);
+  assert.match(out, new RegExp(`${publisher} --channel dev --tarball /tmp/plugin-sdk\\.tgz --tag dev-staging`));
+  assert.match(out, new RegExp(`${publisher} --channel dev --tarball /tmp/plugin-ui\\.tgz --tag dev-staging`));
+  const sdkStage = out.indexOf('plugin-sdk.tgz --tag dev-staging');
+  const uiStage = out.indexOf('plugin-ui.tgz --tag dev-staging');
+  const sdkPromotion = out.indexOf('plugin-sdk.tgz --tag dev', sdkStage + 1);
+  const uiPromotion = out.indexOf('plugin-ui.tgz --tag dev', uiStage + 1);
   assert.ok(sdkStage >= 0 && uiStage > sdkStage && sdkPromotion > uiStage && uiPromotion > sdkPromotion);
   assert.doesNotMatch(out, /\bnpm publish\b/);
 });
 
 test('plugin SDK pair publisher accepts an exact release-admitted public candidate', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-plugin-sdk-pair-output-'));
-  const version = '0.1.0-preview.7';
+  const version = '0.1.0-dev.7';
   const sdkTarball = createTarball(tempDir, '@happier-dev/plugin-sdk', version);
   const uiTarball = createTarball(tempDir, '@happier-dev/plugin-ui', version);
   const outputPath = path.join(tempDir, 'github-output');
@@ -121,7 +121,7 @@ test('plugin SDK pair publisher accepts an exact release-admitted public candida
   try {
     execFileSync(process.execPath, [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-plugin-sdk-pair.mjs'),
-      '--channel', 'preview',
+      '--channel', 'dev',
       '--tarball-dir', tempDir,
       '--npm-version', '',
       '--authorized-sha', 'a'.repeat(40),
@@ -140,10 +140,10 @@ test('plugin SDK pair publisher accepts an exact release-admitted public candida
   assert.equal(fs.existsSync(outputPath), true, 'an exact admitted SDK pair should emit package identities');
   const output = fs.readFileSync(outputPath, 'utf8');
   assert.match(output, /plugin_sdk_result=success/u);
-  assert.match(output, /plugin_sdk_version=0\.1\.0-preview\.7/u);
+  assert.match(output, /plugin_sdk_version=0\.1\.0-dev\.7/u);
   assert.match(output, /plugin_sdk_integrity=sha512-/u);
   assert.match(output, /plugin_ui_result=success/u);
-  assert.match(output, /plugin_ui_version=0\.1\.0-preview\.7/u);
+  assert.match(output, /plugin_ui_version=0\.1\.0-dev\.7/u);
   assert.match(output, /plugin_ui_integrity=sha512-/u);
   const sdkResultIndex = output.indexOf('plugin_sdk_result=success');
   const uiResultIndex = output.indexOf('plugin_ui_result=success');
@@ -157,7 +157,7 @@ for (const [label, authorizedSha] of [
 ]) {
 test(`plugin SDK pair publisher refuses ${label} before npm is contacted`, () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-plugin-sdk-pair-no-admission-'));
-  const version = '0.1.0-preview.7';
+  const version = '0.1.0-dev.7';
   createTarball(tempDir, '@happier-dev/plugin-sdk', version);
   createTarball(tempDir, '@happier-dev/plugin-ui', version);
   const outputPath = path.join(tempDir, 'github-output');
@@ -169,7 +169,7 @@ test(`plugin SDK pair publisher refuses ${label} before npm is contacted`, () =>
   try {
     execFileSync(process.execPath, [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-plugin-sdk-pair.mjs'),
-      '--channel', 'preview',
+      '--channel', 'dev',
       '--tarball-dir', tempDir,
       '--npm-version', '',
       '--github-output', outputPath,
@@ -197,7 +197,7 @@ test(`plugin SDK pair publisher refuses ${label} before npm is contacted`, () =>
 
 test('plugin SDK pair publisher reports the verified SDK identity when the UI final tag fails', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-plugin-sdk-pair-partial-'));
-  const version = '0.1.0-preview.7';
+  const version = '0.1.0-dev.7';
   const sdkTarball = createTarball(tempDir, '@happier-dev/plugin-sdk', version);
   const uiTarball = createTarball(tempDir, '@happier-dev/plugin-ui', version);
   const outputPath = path.join(tempDir, 'github-output');
@@ -206,8 +206,8 @@ test('plugin SDK pair publisher reports the verified SDK identity when the UI fi
     integrities: {},
     // Staging tags already point at the pair so the run reaches both final tags.
     tags: {
-      '@happier-dev/plugin-sdk': { 'next-staging': version },
-      '@happier-dev/plugin-ui': { 'next-staging': version },
+      '@happier-dev/plugin-sdk': { 'dev-staging': version },
+      '@happier-dev/plugin-ui': { 'dev-staging': version },
     },
     failTagAdds: ['@happier-dev/plugin-ui'],
   }), 'utf8');
@@ -217,7 +217,7 @@ test('plugin SDK pair publisher reports the verified SDK identity when the UI fi
   try {
     execFileSync(process.execPath, [
       resolve(repoRoot, 'scripts', 'pipeline', 'npm', 'publish-plugin-sdk-pair.mjs'),
-      '--channel', 'preview',
+      '--channel', 'dev',
       '--sdk-tarball', sdkTarball,
       '--ui-tarball', uiTarball,
       '--npm-version', '',
@@ -236,7 +236,7 @@ test('plugin SDK pair publisher reports the verified SDK identity when the UI fi
   assert.notEqual(error, undefined, 'a failed UI final tag must fail the publication');
   const output = fs.readFileSync(outputPath, 'utf8');
   assert.match(output, /plugin_sdk_result=success/u, 'the verified SDK identity is reported independently of the later UI failure');
-  assert.match(output, /plugin_sdk_version=0\.1\.0-preview\.7/u);
+  assert.match(output, /plugin_sdk_version=0\.1\.0-dev\.7/u);
   assert.match(output, /plugin_sdk_integrity=sha512-/u);
   assert.doesNotMatch(output, /plugin_ui_result=/u);
 });

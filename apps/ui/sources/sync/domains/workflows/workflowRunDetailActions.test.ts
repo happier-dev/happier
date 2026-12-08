@@ -1,10 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -15,7 +17,7 @@ import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
-beforeAll(loadSyncSingletonForTests);
+await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -38,9 +40,20 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
 describe('workflow Run detail Actions through Account HTTP and native RPC', () => {
-    it('opens one exact Run with its producer-frozen definition and context through Account storage', async () => {
+    it('acknowledges the observed failure through the real front door and rejects stale observations', async () => {
+        const input = { runId: 'run-1', revision: 2, failedAt: '2026-10-23T10:00:00.000Z' };
+        home.answer(serverId, route, { body: { runId: input.runId, attentionSeenFailureAt: input.failedAt } });
+        expect(await actions.markFailureSeen(input)).toEqual({ runId: input.runId, attentionSeenFailureAt: input.failedAt });
+        expect(home.requestsFor(route).map(request => request.input)).toEqual([{ operation: 'read_state.set', ...input }]);
+        home.answer(serverId, route, { status: 409, body: { error: 'currentness_conflict' } });
+        await expect(actions.markFailureSeen(input)).rejects.toMatchObject({ code: 'currentness_conflict' });
+    });
+    it('opens only the selected Run and its 500-block frozen definition with one detail and one invocation-page read', async () => {
         const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: 'detail-owner', origin: { kind: 'direct' } });
-        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }] });
+        // Match the daemon's existing practical 500-item Run scale; this is evidence, not a product cap.
+        const definition = createWorkflowDefinitionFixture({ blocks: Array.from({ length: 500 }, (_, index) => ({
+            kind: 'wait', id: `wait-${index}`, document: { text: `Continue ${index}`, references: [], attachments: [] },
+        })) });
         const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
             effects: { resolveTargetAvailability: async () => true }, context: { source: { kind: 'inline' }, inputs: {}, machineId: run.machineId,
                 executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
@@ -58,13 +71,57 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
             if (input.operation === 'run-key.census') return { body: keyCensus };
             throw new Error(`Unexpected storage operation:${input.operation}`);
         } });
+        expect(home.requestsFor(route)).toHaveLength(0);
         const result = await actions.getRun(run.id);
         expect(result.run).toMatchObject(run);
         expect(result.definition).toEqual(accepted.snapshot.definition);
         expect(result.authoredDefinition).toEqual(definition);
         expect(result.acceptedContext).toMatchObject({ source: { kind: 'inline' }, machineId: run.machineId, executionTarget: { kind: 'session' }, startedBy: 'user' });
         expect(result.callerAccess).toEqual({ canEdit: true });
-        expect(home.requestsFor(route)[0]?.input).toEqual({ operation: 'get', runId: run.id });
+        expect(result.definition.blocks).toHaveLength(500);
+        // Omitted usageSummary falls back cleanly to client invocation-page usage aggregation.
+        const inputs = home.requestsFor(route).map(request => request.input);
+        expect(inputs).toHaveLength(2);
+        expect(inputs).toEqual([
+            { operation: 'get', runId: run.id, includeUsage: true },
+            expect.objectContaining({ operation: 'invocations.list', runId: run.id, progressEnvelopes: true }),
+        ]);
+
+        // Server-provided usageSummary avoids invocations.list completely.
+        const runWithSummary = { ...run, usageSummary: { inputTokens: 120, outputTokens: 30, costUsd: 0.04 } };
+        home.answer(serverId, route, { select: input => {
+            if (input && typeof input === 'object' && 'operation' in input && input.operation === 'get') {
+                return { body: { run: runWithSummary, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+            }
+            throw new Error(`Unexpected storage operation:${JSON.stringify(input)}`);
+        } });
+        const fromSummary = await actions.getRun(run.id);
+        expect(fromSummary.usage).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
+        expect(fromSummary.run.usageSummary).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
+        const summaryStart = inputs.length;
+        expect(home.requestsFor(route).slice(summaryStart).map(request => request.input)).toEqual([
+            { operation: 'get', runId: run.id, includeUsage: true },
+        ]);
+
+        // UI summary_only skips client invocation pagination when usageSummary is omitted (E2EE / older Home).
+        home.answer(serverId, route, { select: input => {
+            if (input && typeof input === 'object' && 'operation' in input && input.operation === 'get') {
+                return { body: { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+            }
+            throw new Error(`Unexpected storage operation:${JSON.stringify(input)}`);
+        } });
+        const summaryOnly = await actions.getRun(run.id, undefined, undefined, { workflowRunUsageMode: 'summary_only' });
+        expect(summaryOnly.usage).toBeUndefined();
+        expect(home.requestsFor(route).slice(summaryStart + 1).map(request => request.input)).toEqual([
+            { operation: 'get', runId: run.id, includeUsage: true },
+        ]);
+
+        const withoutUsage = await actions.getRun(run.id, undefined, { includeUsage: false });
+        expect(withoutUsage.run).toMatchObject(run);
+        expect(withoutUsage.usage).toBeUndefined();
+        expect(home.requestsFor(route).slice(summaryStart + 2).map(request => request.input)).toEqual([
+            { operation: 'get', runId: run.id },
+        ]);
     });
 
     it('asks the server index for actionable invocations without paging full detail history', async () => {
@@ -77,9 +134,82 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect(result.parentRevision).toBe(7);
     });
 
+    it('FIN selected hold reads the exact off-page sibling slot through the Account Action', async () => {
+        home.answer(serverId, route, { body: { invocations: [createWorkflowInvocationIndexFixture({
+            id: 'opinion', parentRecordId: 'root', memberOrdinal: '0', lifecycle: 'completed',
+        })], parentRevision: 7 } });
+        const result = await actions.listInvocations({ runId: 'run-1', parentRecordId: 'root', memberOrdinal: '0' });
+        expect(home.requestsFor(route).map(request => request.input)).toEqual([expect.objectContaining({
+            operation: 'invocations.list', runId: 'run-1', parentRecordId: 'root', memberOrdinal: '0',
+        })]);
+        expect(result.invocations[0]?.id).toBe('opinion');
+    });
+
     it('rejects a response the canonical result schema cannot accept', async () => {
         home.answer(serverId, route, { body: { invocations: [{ id: 'inv-1' }], parentRevision: 1 } });
         await expect(actions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
+    });
+
+    it('W3-08: parses workflow.run.invocations.list output once (3x -> 1x) across protocol + UI while preserving injected-executor validation', async () => {
+        const index = createWorkflowInvocationIndexFixture({ runId: 'run-1', id: 'inv-1', lifecycle: 'completed', contentRevision: '1' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1',
+            blockKind: 'step',
+            attempt: index.attempt,
+            logicalInvocationRecordId: index.id,
+            invocationPath: { blockId: 'step-1', scope: [] },
+            result: 'ok',
+        });
+        const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain',
+            binding: {
+                v: 1,
+                purpose: 'invocation_progress',
+                accountId: 'detail-owner',
+                runId: 'run-1',
+                recordId: index.id,
+                sequence: index.sequence,
+                parentRecordId: index.parentRecordId,
+                memberOrdinal: index.memberOrdinal,
+                attempt: index.attempt,
+            },
+            progress,
+        }));
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+            runId: 'run-1',
+            ownerAccountId: 'detail-owner',
+            access: 'owner',
+            encryptionMode: 'plain',
+            dataEncryptionKey: null,
+            callerDataEncryptionKey: null,
+            recipients: [],
+            visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+        home.answer(serverId, route, {
+            body: {
+                invocations: [index],
+                parentRevision: 2,
+                keyCensus,
+                progressEnvelopesByInvocationId: { [index.id]: envelope },
+            },
+        });
+
+        const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Schema, 'parse');
+        try {
+            const result = await actions.listInvocations({ runId: 'run-1', includeContent: true });
+            expect(result.invocations).toHaveLength(1);
+            expect(result.invocationDetails).toHaveLength(1);
+            expect(parseSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            parseSpy.mockRestore();
+        }
+
+        const { createWorkflowRunDetailActions } = await import('./workflowRunDetailActions');
+        const customActions = createWorkflowRunDetailActions({
+            execute: async () => ({ ok: true, result: { invocations: [{ id: 'bad' }], parentRevision: 1 } }),
+        });
+        await expect(customActions.listInvocations({ runId: 'run-1' })).rejects.toThrow();
     });
 
     it('surfaces a closed currentness error a control caller can branch on', async () => {
@@ -89,12 +219,13 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect((failure as InstanceType<typeof WorkflowActionError>).code).toBe('currentness_conflict');
     });
 
-    it('does not invent a Workflow error code for a front-door policy refusal', async () => {
+    it('preserves the front-door policy refusal without fabricating a Workflow failure', async () => {
         const actionsSettingsV1 = normalizeActionsSettingsV1({ v: 1, actions: { 'workflow.run.get': { enabled: false } } });
         home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 } });
         const failure = await actions.getRun('run-1').catch((value: unknown) => value);
         expect(failure).toBeInstanceOf(WorkflowActionError);
-        expect((failure as InstanceType<typeof WorkflowActionError>).code).toBeNull();
+        expect((failure as InstanceType<typeof WorkflowActionError>).code).toBe('action_disabled');
+        expect((failure as InstanceType<typeof WorkflowActionError>).failure).toBeNull();
         expect((failure as InstanceType<typeof WorkflowActionError>).rawCode).toBe('action_disabled');
     });
 

@@ -2,40 +2,54 @@ import { useOptionalAppPaneScopeLayout } from '@/components/appShell/panes/hooks
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { PaneMainRestoreChip, usePaneMainRestoreChipVisible } from '@/components/appShell/panes/mainColumn/PaneMainColumnControls';
 import * as React from 'react';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { Platform, View } from 'react-native';
+import Animated, { FadeIn, type EntryOrExitLayoutType } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
-import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
+import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { useWebScrollLockBypass } from '@/components/ui/scroll/useWebScrollLockBypass';
+import { useDetailsTabGlyphs } from './detailsTabGlyphs';
 import { DIFF_SPLIT_MIN_WIDTH_PX, DiffPresentationWidthProvider, resolveDiffSplitFits } from '@/components/ui/code/diff/diffPresentationStyle';
 import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { t } from '@/text';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { motionTokens } from '@/components/ui/motion';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DetailsTabState, DetailsWorkspaceGroupView } from './detailsWorkspaceTypes';
 import {
     DetailsTabStrip,
+    resolveDetailsTabGlyph,
+    useGuardedDetailsTabClose,
     detailsTabNativeId,
     detailsTabPanelNativeId,
     type DetailsTabPresentation,
     type DetailsTabStripTestIds,
 } from './DetailsTabStrip';
 import { DetailsTabChromeProvider, useDetailsTabUnsavedKeys } from './detailsTabChrome';
-import { HeaderActionsScope, useStackHeaderActionsClaimed, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActions';
+import { HeaderActionsScope, useStackHeaderActionsClaimed, useStackHeaderActionsPublisher, type LentHeaderMenuRow } from '@/components/navigation/stackHeaderActions';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { PopoverScope } from '@/components/ui/popover';
+import { DetailsTabLifetimeScope } from './detailsTabLifetime';
+import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 
 type ScrollPropagationEvent = Readonly<{ stopPropagation?: () => void }>;
 
 const ViewWithWheel = View as unknown as React.ComponentType<
     React.ComponentPropsWithRef<typeof View> & { onWheel?: (event: unknown) => void; onTouchMove?: (event: unknown) => void }
 >;
-const AccessibleTabPanelView = View as unknown as React.ComponentType<
-    React.ComponentPropsWithRef<typeof View> & Pick<React.HTMLAttributes<HTMLElement>, 'inert'>
+// Animated so a tab that takes another's place in the same group (a Start form becoming its Discussion
+// or Run) can fade in; every other tab mounts still. One type for every panel, so none remounts.
+const AccessibleTabPanelView = Animated.View as unknown as React.ComponentType<
+    React.ComponentPropsWithRef<typeof View> & Pick<React.HTMLAttributes<HTMLElement>, 'inert'> & { entering?: EntryOrExitLayoutType }
 >;
+/** Lab flows: after Ask/Start the body cross-fades into its result on the base duration, also under reduced motion. */
+const REPLACED_TAB_ENTERING = FadeIn.duration(motionTokens.durationMs.base);
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -60,11 +74,20 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 const DetailsTabSurface = React.memo((props: Readonly<{
+    paneScopeId: string;
     groupId: string;
     tabKey: string;
+    publishTitle: (key: string, title: string | null | undefined) => void;
     isActive: boolean;
+    /** Whether the group's strip draws this tab, so the panel can name it (C77 F3). */
+    stripShown: boolean;
+    /** Mounted in place of a tab that just left this group (`replaceTab`): it fades in. */
+    replacing?: boolean;
     children: React.ReactNode;
 }>) => {
+    const publisher = React.useMemo(() => ({
+        setDetailTitle: (title: string | null | undefined) => props.publishTitle(props.tabKey, title),
+    }), [props.publishTitle, props.tabKey]);
     const a11yHiddenProps =
         Platform.OS === 'web'
             ? null
@@ -72,13 +95,17 @@ const DetailsTabSurface = React.memo((props: Readonly<{
                 accessibilityElementsHidden: !props.isActive,
                 importantForAccessibility: props.isActive ? ('auto' as const) : ('no-hide-descendants' as const),
             };
+    const labelledBy = props.stripShown ? detailsTabNativeId(props.paneScopeId, props.groupId, props.tabKey) : undefined;
 
     return (
         <AccessibleTabPanelView
-            nativeID={detailsTabPanelNativeId(props.groupId, props.tabKey)}
-            role="tabpanel"
-            accessibilityLabelledBy={detailsTabNativeId(props.groupId, props.tabKey)}
-            aria-labelledby={detailsTabNativeId(props.groupId, props.tabKey)}
+            entering={props.replacing ? REPLACED_TAB_ENTERING : undefined}
+            nativeID={detailsTabPanelNativeId(props.paneScopeId, props.groupId, props.tabKey)}
+            // A tab panel only where its strip draws the tab: without the strip (a phone, a folded one-tab
+            // group) the reference would name nothing; the tab's own page header names it there (C77 F3).
+            role={props.stripShown ? 'tabpanel' : undefined}
+            accessibilityLabelledBy={labelledBy}
+            aria-labelledby={labelledBy}
             {...(Platform.OS === 'web' && !props.isActive ? { inert: true } : {})}
             pointerEvents={props.isActive ? 'auto' : 'none'}
             // Every retained tab fills the group on its own layer; stacked as flex siblings they split
@@ -91,6 +118,7 @@ const DetailsTabSurface = React.memo((props: Readonly<{
                 left: 0,
                 minHeight: 0,
                 minWidth: 0,
+                paddingTop: props.stripShown ? HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx : 0,
                 opacity: props.isActive ? 1 : 0,
                 display: 'flex',
                 ...(Platform.OS === 'web' ? { visibility: props.isActive ? 'visible' : 'hidden' } : null),
@@ -98,8 +126,12 @@ const DetailsTabSurface = React.memo((props: Readonly<{
             {...a11yHiddenProps}
         >
             <PluginSurfaceFocusEligibilityProvider active={props.isActive}>
-                {/* Each retained tab is its own header/body pair: its scroll drives only its header's shade. */}
-                <PaneHeaderScrollScope>{props.children}</PaneHeaderScrollScope>
+                {/* A tab is not the page its pane sits in: it draws its own title and way back under its strip,
+                    never in that page's navigation band (a second header over a Session's). */}
+                <NavigationTitleChromeProvider showsTitle={false} publisher={publisher}>
+                    {/* Each retained tab is its own header/body pair: its scroll drives only its header's shade. */}
+                    <PaneHeaderScrollScope>{props.children}</PaneHeaderScrollScope>
+                </NavigationTitleChromeProvider>
             </PluginSurfaceFocusEligibilityProvider>
         </AccessibleTabPanelView>
     );
@@ -113,7 +145,6 @@ export type DetailsTabGroupPanelProps = Readonly<{
     group: DetailsWorkspaceGroupView;
     paddingTop?: number;
     headerPaddingTop?: number;
-    forceEmptyState?: boolean;
     testIds?: Readonly<{
         root?: string;
     }> & DetailsTabStripTestIds;
@@ -139,7 +170,20 @@ export type DetailsTabGroupPanelProps = Readonly<{
      * (focus, close), and the launchers come back with the strip.
      */
     renderStripActions?: (() => React.ReactNode) | null;
+    /**
+     * What must stay reachable whatever the strip does: live controls (Track following an agent's write,
+     * a pending approval) and the pane's own toggles (the right pane). Unlike a launcher they never leave
+     * with the strip: they sit just before the pane's controls wherever those are drawn, on the strip or in
+     * the one tab's header the controls are lent to. They are not a close, so a phone tab's `⋯` keeps its
+     * Close row. Return null while there is nothing to show, so a pane with nothing else to lend lends nothing.
+     */
+    renderLiveActions?: (() => React.ReactNode) | null;
     renderHeaderActions?: (() => React.ReactNode) | null;
+    /**
+     * Closing the pane's last tab ends the pane's presentation rather than leaving it empty (a phone
+     * Session returns to the scene it came from). Offered by the one tab's header `⋯` on a phone.
+     */
+    closeLastTab?: (() => void) | null;
     renderEmptyState?: (() => React.ReactNode) | null;
     /**
      * The group is the pane's only one: while it shows a single tab whose content draws its own
@@ -150,11 +194,14 @@ export type DetailsTabGroupPanelProps = Readonly<{
 }>;
 
 function DetailsTabBody(props: Readonly<{
+    scopeId: string;
     tab: DetailsTabState;
     active: boolean;
     renderTabContent: DetailsTabGroupPanelProps['renderTabContent'];
 }>) {
-    return props.renderTabContent(props.tab, { active: props.active });
+    return <DetailsTabLifetimeScope scopeId={props.scopeId} tabKey={props.tab.key}>
+        {props.renderTabContent(props.tab, { active: props.active })}
+    </DetailsTabLifetimeScope>;
 }
 
 export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps) => {
@@ -172,33 +219,112 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
         }
     }, []);
 
+    // Content publishes its already-localized heading; every tab title consumer reads this one projection.
+    const [presentedTitles, setPresentedTitles] = React.useState<ReadonlyMap<string, string>>(() => new Map());
+    const publishTitle = React.useCallback((key: string, title: string | null | undefined) => {
+        setPresentedTitles(current => {
+            const nextTitle = title || undefined;
+            if (current.get(key) === nextTitle) return current;
+            const next = new Map(current);
+            if (nextTitle === undefined) next.delete(key); else next.set(key, nextTitle);
+            return next;
+        });
+    }, []);
     const activeTab = React.useMemo(() => {
         return props.group.tabs.find((tab) => tab.key === props.group.activeTabKey) ?? props.group.tabs.at(-1) ?? null;
     }, [props.group.activeTabKey, props.group.tabs]);
     const effectiveActiveKey = props.group.activeTabKey ?? activeTab?.key ?? null;
-    const forceEmptyState = props.forceEmptyState === true;
+    // A tab replaced in place: the active key is new while a key the group showed before has left.
+    // Only that tab's mount reads it, so a later render computing nothing changes no animation.
+    const previousTabKeys = React.useRef<ReadonlySet<string> | null>(null);
+    const tabKeys = React.useMemo(() => new Set(props.group.tabs.map((tab) => tab.key)), [props.group.tabs]);
+    const previousKeys = previousTabKeys.current;
+    const replacingKey = previousKeys && effectiveActiveKey && !previousKeys.has(effectiveActiveKey)
+        && [...previousKeys].some((key) => !tabKeys.has(key)) ? effectiveActiveKey : null;
+    React.useLayoutEffect(() => {
+        previousTabKeys.current = tabKeys;
+    }, [tabKeys]);
 
 
     const headerPaddingTop = props.headerPaddingTop ?? 0;
     // A phone keeps its strip only while it carries the screen's leading control (Back belongs on that
     // row). When the screen bar above already holds Back, a one-tab strip is a second header (lab FV1p).
+    // What the leading slot draws decides it, not whether a renderer was passed: a pane whose leading
+    // control is withheld (the Session cockpit keeps Back in its own header) has nothing to carry.
     const phone = useSurfaceStateSize() === 'phone';
-    const phoneStripCarriesLeading = phone && Boolean(props.renderHeaderLeadingActions);
+    const leadingActions = props.renderHeaderLeadingActions ? props.renderHeaderLeadingActions() : null;
+    const phoneStripCarriesLeading = phone && leadingActions != null;
     // A hidden main column's restore chip lives on the strip edge the column went to (lab H1/H3), so the
     // focused group keeps its strip while that chip has something to show.
     const restoreChipOnStrip = usePaneMainRestoreChipVisible() && props.group.isFocused;
-    const lendsControls = props.collapseSingleTabStrip === true && !phoneStripCarriesLeading && !forceEmptyState && !restoreChipOnStrip && props.group.tabs.length === 1;
+    // One tab bar on a phone (owner ruling 2026-10-30): the Session tabs rail is the phone's only tab bar, so a group
+    // holding several pages (a wide layout's, after a resize) shows the page on screen alone, and the other pages its
+    // strip offered move into that page's `⋯`. Presentation only: the group itself is not changed.
+    const lendsControls = props.collapseSingleTabStrip === true && !phoneStripCarriesLeading && !restoreChipOnStrip
+        && (props.group.tabs.length === 1 || phone);
     const headerActionsScopeKey = `details-group:${React.useId()}`;
-    const { renderHeaderLeadingActions, renderHeaderActions } = props;
+    const { renderHeaderLeadingActions, renderHeaderActions, renderLiveActions } = props;
     // Nothing to lend lends nothing: an empty fragment would read as pane controls and keep a header's row (FV2bp).
+    // Live controls travel with the pane's controls; launchers (`renderStripActions`) stay with the strip.
     const renderLentControls = React.useCallback(() => {
         const leading = renderHeaderLeadingActions ? renderHeaderLeadingActions() : null;
+        const live = renderLiveActions ? renderLiveActions() : null;
         const trailing = renderHeaderActions ? renderHeaderActions() : null;
-        return leading == null && trailing == null ? null : <>{leading}{trailing}</>;
-    }, [renderHeaderActions, renderHeaderLeadingActions]);
-    useStackHeaderActionsPublisher(headerActionsScopeKey, lendsControls ? renderLentControls : null);
+        return leading == null && live == null && trailing == null ? null : <>{leading}{live}{trailing}</>;
+    }, [renderHeaderActions, renderHeaderLeadingActions, renderLiveActions]);
     const controlsTakenByTab = useStackHeaderActionsClaimed(headerActionsScopeKey);
     const showStrip = !(lendsControls && controlsTakenByTab);
+    // On a phone the one tab's page header is its only chrome (owner ruling 2026-10-30): what its chip
+    // offered (pin or unpin, close) moves into that header's `⋯` rather than leaving with the strip.
+    const { pinDetailsTab, unpinDetailsTab, setActiveDetailsTab } = props.pane;
+    const closeTab = useGuardedDetailsTabClose(props.pane.closeDetailsTab, props.pane.scopeId);
+    const { closeLastTab } = props;
+    const foldedTab = phone && !showStrip ? activeTab : null;
+    // A pane that lends its own close (a full-screen route's ✕) already offers it in the header; a live control is no close.
+    const paneLendsClose = foldedTab !== null
+        && ((renderHeaderLeadingActions?.() ?? null) !== null || (renderHeaderActions?.() ?? null) !== null);
+    const foldedTabKey = foldedTab?.key ?? null;
+    const foldedTabPin = foldedTab ? (foldedTab.isPreview ? 'pin' : foldedTab.isPinned ? 'unpin' : null) : null;
+    // One tab-model projection feeds both the strip and its folded phone header.
+    const glyphs = useDetailsTabGlyphs(props.group.tabs);
+    const resolveTabIconName = React.useCallback((tab: DetailsTabState) => props.resolveTabIconName?.(tab) ?? glyphs[tab.key], [props.resolveTabIconName, glyphs]);
+    const groupTabs = props.group.tabs;
+    const closePresentedTab = React.useCallback((tabKey: string) => closeLastTab && tabKey === foldedTabKey && groupTabs.length === 1
+        ? closeTab(tabKey, closeLastTab)
+        : closeTab(tabKey), [closeLastTab, closeTab, foldedTabKey, groupTabs.length]);
+    useCurrentUiContextLocalCommands(props.presented === false ? [] : groupTabs.flatMap(tab => [
+        { key: `details.close:${tab.key}`,
+            title: `${t('session.detailsPanel.closeTabA11y')}: ${presentedTitles.get(tab.key) ?? tab.title}`,
+            invoke: () => closePresentedTab(tab.key) },
+        { key: `details.select:${tab.key}`, title: presentedTitles.get(tab.key) ?? tab.title,
+            invoke: () => setActiveDetailsTab(tab.key) },
+        ...(tab.isPreview ? [{ key: `details.pin:${tab.key}`,
+            title: `${t('session.detailsPanel.pinTabA11y')}: ${presentedTitles.get(tab.key) ?? tab.title}`,
+            invoke: () => pinDetailsTab(tab.key) }]
+            : tab.isPinned ? [{ key: `details.unpin:${tab.key}`,
+                title: `${t('session.detailsPanel.unpinTabA11y')}: ${presentedTitles.get(tab.key) ?? tab.title}`,
+                invoke: () => unpinDetailsTab(tab.key) }] : []),
+    ]), { contextKey: JSON.stringify([props.pane.scopeId, props.group.id]) });
+    const otherTabs = React.useMemo(() => foldedTabKey === null ? null : groupTabs.filter((tab) => tab.key !== foldedTabKey),
+        [foldedTabKey, groupTabs]);
+    const stripMenuRows = React.useMemo((): readonly LentHeaderMenuRow[] | null => {
+        if (foldedTabKey === null) return null;
+        const show = (otherTabs ?? []).map((tab): LentHeaderMenuRow => ({ id: `details-tab-show:${tab.key}`, title: presentedTitles.get(tab.key) ?? tab.title,
+            testID: `details-tab-menu-show-${toTestIdSafeValue(tab.key)}`, iconName: resolveDetailsTabGlyph(tab, resolveTabIconName),
+            onSelect: () => setActiveDetailsTab(tab.key) }));
+        const pin: LentHeaderMenuRow | null = foldedTabPin === 'pin'
+            ? { id: 'details-tab-pin', title: t('session.detailsPanel.pinTabA11y'), testID: 'details-tab-menu-pin', iconName: 'push-pin', onSelect: () => pinDetailsTab(foldedTabKey) }
+            : foldedTabPin === 'unpin'
+                ? { id: 'details-tab-unpin', title: t('session.detailsPanel.unpinTabA11y'), testID: 'details-tab-menu-unpin', iconName: 'push-pin-slash', onSelect: () => unpinDetailsTab(foldedTabKey) }
+                : null;
+        const close: LentHeaderMenuRow = { id: 'details-tab-close', title: t('session.detailsPanel.closeTabA11y'),
+            // Closing the last page ends the pane; with others held, the next one takes the screen.
+            testID: 'details-tab-menu-close', iconName: 'x', role: 'close', onSelect: () => { void closePresentedTab(foldedTabKey); } };
+        return [...show, ...(pin ? [pin] : []), ...(paneLendsClose ? [] : [close])];
+    }, [closePresentedTab, foldedTabKey, foldedTabPin, otherTabs, presentedTitles, paneLendsClose, pinDetailsTab, resolveTabIconName, setActiveDetailsTab, unpinDetailsTab]);
+    // The rows travel with the lent controls, so whichever header draws those controls offers them too (a Details
+    // header in its own `⋯`; a plugin or core page header in a `⋯` beside them).
+    useStackHeaderActionsPublisher(headerActionsScopeKey, lendsControls ? renderLentControls : null, stripMenuRows);
     const mainColumnEdge = useOptionalAppPaneScopeLayout()?.arrangement === 'editor' ? 'end' : 'start';
     const { unsavedKeys, chromeFor } = useDetailsTabUnsavedKeys(props.pane.pinDetailsTab);
     // Every diff drawn in this group applies the one split-width rule against the group's width. Only
@@ -223,29 +349,29 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
             {/* The tab group (its strip and body) is the boundary its menus and Add surfaces float inside. */}
             <PopoverScope boundaryRef={rootRef}>
             {showStrip ? <View style={[styles.header, { paddingTop: headerPaddingTop, backgroundColor }]}>
-                {props.renderHeaderLeadingActions ? props.renderHeaderLeadingActions() : null}
+                {leadingActions}
                 {/* A hidden main column's restore chip, at the strip edge the column went to (lab H1–H3). */}
                 {props.group.isFocused && mainColumnEdge === 'start' ? <PaneMainRestoreChip /> : null}
-                {!forceEmptyState ? (
-                    <DetailsTabStrip
-                        sessionId={props.sessionId}
-                        serverId={props.serverId}
-                        pane={props.pane}
-                        group={props.group}
-                        resolveTabIconName={props.resolveTabIconName}
-                        resolveTabPresentation={props.resolveTabPresentation}
-                        resolveTabHref={props.resolveTabHref}
-                        unsavedTabKeys={unsavedKeys}
-                        testIds={props.testIds}
-                    />
-                ) : (
-                    <View style={{ flex: 1, minHeight: 0, minWidth: 0 }} />
-                )}
+                <DetailsTabStrip
+                    paneScopeId={props.pane.scopeId}
+                    sessionId={props.sessionId}
+                    serverId={props.serverId}
+                    pane={props.pane}
+                    group={props.group}
+                    presentedTitles={presentedTitles}
+                    resolveTabIconName={resolveTabIconName}
+                    resolveTabPresentation={props.resolveTabPresentation}
+                    resolveTabHref={props.resolveTabHref}
+                    unsavedTabKeys={unsavedKeys}
+                    testIds={props.testIds}
+                />
                 {props.group.isFocused && mainColumnEdge === 'end' ? <PaneMainRestoreChip /> : null}
                 {props.renderStripActions ? props.renderStripActions() : null}
+                {/* Launchers lead; what stays reachable and the pane's own controls close the row, in the same order a lent header draws them. */}
+                {renderLiveActions ? renderLiveActions() : null}
                 {props.renderHeaderActions ? props.renderHeaderActions() : null}
             </View> : null}
-            {forceEmptyState || props.group.tabs.length === 0 ? (
+            {props.group.tabs.length === 0 ? (
                 props.renderEmptyState ? props.renderEmptyState() : (
                     <SurfaceStateCard
                         testID="pane-details-empty-state"
@@ -267,15 +393,20 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                         return (
                             <DetailsTabSurface
                                 key={tab.key}
+                                paneScopeId={props.pane.scopeId}
                                 groupId={props.group.id}
                                 tabKey={tab.key}
+                                publishTitle={publishTitle}
                                 isActive={isActive}
+                                stripShown={showStrip}
+                                replacing={tab.key === replacingKey}
                             >
                                 <RetainedPanelSurface isActive={presented} mode="flow">
                                     <DetailsTabChromeProvider value={chromeFor(tab.key)}>
-                                        <HeaderActionsScope scopeKey={lendsControls ? headerActionsScopeKey : null}>
-                                            <React.Suspense fallback={<PaneLoadingFallback />}>
-                                                <DetailsTabBody tab={tab} active={presented} renderTabContent={props.renderTabContent} />
+                                        <HeaderActionsScope scopeKey={lendsControls && isActive ? headerActionsScopeKey : null}>
+                                            <React.Suspense fallback={<DestinationBodyLoading holdLaunchCurtain={false}
+                                                loadingLabel={t('detailsSurface.chrome.openingTab', { title: presentedTitles.get(tab.key) ?? tab.title })} />}>
+                                                <DetailsTabBody scopeId={props.pane.scopeId} tab={tab} active={presented} renderTabContent={props.renderTabContent} />
                                             </React.Suspense>
                                         </HeaderActionsScope>
                                     </DetailsTabChromeProvider>

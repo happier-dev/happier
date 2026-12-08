@@ -11,6 +11,24 @@ describe('resolveModalCardDimensions', () => {
         expect(resolveModalCardDimensions(viewport, { size: 'lg' }).width).toBe(840);
     });
 
+    it('keeps a top-placed card (a flow, a command surface) clear of the bottom edge by the gap it keeps under itself (R6 D3)', () => {
+        // The shell places it at lab's 40 px top offset and keeps 40 px under it.
+        const flow = { width: 720, maxHeightRatio: 0.88, size: 'lg' as const };
+        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, { ...flow, maxHeightRatio: 1, topPlacementDepth: 0 }).maxHeight).toBe(940 - 40 - 40);
+        expect(resolveModalCardDimensions({ width: 1440, height: 300 }, { ...flow, topPlacementDepth: 0 }).maxHeight).toBe(300 - 40 - 40);
+        // Opened over another top-placed card (Compare plans over Deploy an app), it sits one step lower and ends as far up.
+        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, { ...flow, topPlacementDepth: 1 }).maxHeight).toBe(940 - 80 - 40);
+        // A centred card keeps its own bound.
+        expect(resolveModalCardDimensions({ width: 1440, height: 940 }, flow).maxHeight).toBe(827);
+    });
+
+    it('lets a top-placed preset card grow into the window under it before its body scrolls (one-off step 1, 101 px unused)', () => {
+        // The one-off flow is an `md` card: the preset's own centred bound (760, 85%) no longer stops it short.
+        expect(resolveModalCardDimensions({ width: 1440, height: 900 }, { size: 'md', topPlacementDepth: 0 }).maxHeight).toBe(900 - 40 - 40);
+        // Centred, the preset keeps its bound.
+        expect(resolveModalCardDimensions({ width: 1440, height: 900 }, { size: 'md' }).maxHeight).toBe(760);
+    });
+
     it('falls back to a non-zero width when window dimensions are not yet available', () => {
         const dimensions = resolveModalCardDimensions(
             { width: 0, height: 0 },
@@ -52,6 +70,12 @@ describe('resolveModalCardDimensions', () => {
             width: 320,
             maxHeight: 324,
         });
+    });
+
+    it('never lets a preferred minimum width run a card past a phone window\'s sheet gutter', () => {
+        // 308 px window: the md minimum (320) would cut both of the card's sides off.
+        expect(resolveModalCardDimensions({ width: 308, height: 844 }).width).toBe(276);
+        expect(resolveModalCardDimensions({ width: 308, height: 844 }, { size: 'dialog' }).width).toBe(276);
     });
 
     it('still fits within narrow windows when an explicit width is requested', () => {

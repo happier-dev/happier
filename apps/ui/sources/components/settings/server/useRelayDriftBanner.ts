@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { getDefaultSystemTaskRunner, useSystemTaskSnapshot } from '@/components/systemTasks';
-import { readCachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
+import { useCachedMachineDoctorSnapshot, type CachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
 import { buildLocalDaemonServiceSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildLocalDaemonServiceSystemTaskSpec';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -15,10 +15,8 @@ import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolve
 import type { RelayDriftBanner } from './relayDriftTypes';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { useAppAccountIdentity } from '@/components/settings/machines/localControl/useThisComputerConnection';
-import {
-    confirmThisComputerAccountMove,
-    presentThisComputerConnection,
-} from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
+import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import { presentThisComputerConnection } from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
 
 /**
  * Facts from the desktop's own live read of THIS computer's daemon.
@@ -47,7 +45,7 @@ function daemonFactsFromLocalStatus(
 }
 
 function daemonFactsFromDoctorSnapshot(
-    cachedDoctorSnapshot: ReturnType<typeof readCachedMachineDoctorSnapshot>,
+    cachedDoctorSnapshot: CachedMachineDoctorSnapshot | null,
 ): ThisComputerDaemonFacts | null {
     if (!cachedDoctorSnapshot) {
         return null;
@@ -76,7 +74,7 @@ function readAppSameOriginRelayUrl(): string | null {
 
 function resolveDoctorLocalRelayCandidate(params: Readonly<{
     activeRelayUrl: string;
-    doctorSnapshot: ReturnType<typeof readCachedMachineDoctorSnapshot>;
+    doctorSnapshot: CachedMachineDoctorSnapshot | null;
 }>): string | null {
     const doctorServer = params.doctorSnapshot?.snapshot.server;
     if (!doctorServer) {
@@ -116,13 +114,23 @@ function resolveDoctorLocalRelayCandidate(params: Readonly<{
 }
 
 export function useRelayDriftBanner(): RelayDriftBanner | null {
+    const runner = React.useMemo(() => getDefaultSystemTaskRunner(), []);
+    const localDaemonControl = useLocalDaemonControl({ runner });
+    return useRelayDriftBannerFromLocalControl(localDaemonControl, runner);
+}
+
+/** A surface that already owns local status consumes it here without starting another read. */
+export function useRelayDriftBannerFromLocalControl(
+    localDaemonControl: ReturnType<typeof useLocalDaemonControl>,
+    runner: SystemTaskRunner,
+): RelayDriftBanner | null {
     const activeServerSnapshot = getActiveServerSnapshot();
-    const administrationTargetSelection = useMachineAdministrationTargetSelection(
-        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.relayDrift,
+    const { selectedTarget, resolveExecutionTarget } = useMachineAdministrationTargetSelection(
+        MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.relayDrift, { rows: 'selected' },
     );
     const resolveRelayExecutionTarget = React.useCallback(() => {
-        const expectedTarget = administrationTargetSelection.selectedTarget;
-        const resolved = administrationTargetSelection.resolveExecutionTarget();
+        const expectedTarget = selectedTarget;
+        const resolved = resolveExecutionTarget();
         if (
             expectedTarget === null
             || resolved === null
@@ -132,10 +140,10 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
             return null;
         }
         return resolved;
-    }, [activeServerSnapshot.serverId, administrationTargetSelection]);
+    }, [activeServerSnapshot.serverId, resolveExecutionTarget, selectedTarget]);
     const executionTarget = resolveRelayExecutionTarget();
-    const runner = React.useMemo(() => getDefaultSystemTaskRunner(), []);
-    const localDaemonControl = useLocalDaemonControl({ runner });
+    const doctorServerId = executionTarget?.serverId;
+    const doctorMachineId = executionTarget?.machine.id;
     const [repairTaskId, setRepairTaskId] = React.useState<string | null>(null);
     const [isRepairStarting, setIsRepairStarting] = React.useState(false);
     const repairTaskSnapshot = useSystemTaskSnapshot(runner, repairTaskId);
@@ -148,17 +156,9 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
     const isRepairUnavailable = runner.mode === 'unavailable'
         || localDaemonControl.isUnavailable
         || (localDaemonFacts === null
-            && (executionTarget === null || localDaemonStatus?.machineId !== executionTarget.machine.id));
+            && (executionTarget === null || localDaemonStatus?.machineId !== doctorMachineId));
 
-    const cachedDoctorSnapshot = React.useMemo(() => {
-        if (!executionTarget) {
-            return null;
-        }
-        return readCachedMachineDoctorSnapshot({
-            serverId: executionTarget.serverId,
-            machineId: executionTarget.machine.id,
-        });
-    }, [executionTarget]);
+    const cachedDoctorSnapshot = useCachedMachineDoctorSnapshot(doctorServerId, doctorMachineId);
 
     const activeWebappUrl = resolveWebappUrlFromServerUrl(activeServerSnapshot.serverUrl);
     const activeLocalRelayUrl = React.useMemo(() => {
@@ -188,8 +188,7 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
     // R10: no facts from either source, no banner. Only this computer's own read is comparable with
     // the signed-in account; the doctor cache describes another machine and never names one.
     const connection = React.useMemo(() => {
-        const daemonFacts = localDaemonFacts
-            ?? (executionTarget ? daemonFactsFromDoctorSnapshot(cachedDoctorSnapshot) : null);
+        const daemonFacts = localDaemonFacts ?? daemonFactsFromDoctorSnapshot(cachedDoctorSnapshot);
         return resolveThisComputerConnection({
             daemon: daemonFacts,
             activeRelayUrl: activeServerSnapshot.serverUrl,
@@ -203,7 +202,6 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
         appAccount.accountId,
         appAccount.accountLabel,
         cachedDoctorSnapshot,
-        executionTarget,
         localDaemonFacts,
     ]);
 
@@ -221,10 +219,6 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
                 || localDaemonControl.status?.machineId !== currentTarget.machine.id
             ) return;
         }
-        // R10 D1: switching this computer away from the account it is signed in to asks first,
-        // naming both accounts.
-        if (!(await confirmThisComputerAccountMove(connection))) return;
-
         setIsRepairStarting(true);
         try {
             await repairBackgroundService();
@@ -232,7 +226,6 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
             setIsRepairStarting(false);
         }
     }, [
-        connection,
         isRepairUnavailable,
         isRepairStarting,
         localDaemonFacts,
@@ -265,15 +258,16 @@ export function useRelayDriftBanner(): RelayDriftBanner | null {
         }
     }, [isRepairStarting, isRepairUnavailable, localDaemonControl.status?.machineId, localDaemonFacts, repairTaskSnapshot, resolveRelayExecutionTarget, runner]);
 
+    const cancelLocalRepair = localDaemonControl.cancel;
     const handleCancelRepair = React.useCallback(() => {
         if (canonicalRepairSnapshot && canonicalRepairSnapshot.result == null) {
-            localDaemonControl.cancel();
+            cancelLocalRepair();
             return;
         }
         if (repairTaskId && repairTaskSnapshot && repairTaskSnapshot.result == null) {
             void runner.cancel(repairTaskId);
         }
-    }, [canonicalRepairSnapshot, localDaemonControl, repairTaskId, repairTaskSnapshot, runner]);
+    }, [cancelLocalRepair, canonicalRepairSnapshot, repairTaskId, repairTaskSnapshot, runner]);
 
     return React.useMemo(() => {
         if (!connection) return null;

@@ -1,17 +1,40 @@
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 
-import { verifyTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
+import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
+
+import {
+  TerminalAuthEnrollmentVerificationError,
+  verifyTerminalAuthEnrollmentRuntime,
+  type TerminalAuthEnrollmentVerificationErrorCode,
+} from './terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRuntime';
+
+/**
+ * Closed, content-free validation reasons. Nothing from a response body or an
+ * error's text passes through: an unrecognized cause maps to a fixed value.
+ */
+export type StoredTokenValidationReason =
+  | HomeEnrollmentCarrierFailure['reason']
+  | TerminalAuthEnrollmentVerificationErrorCode
+  | 'missing-token'
+  | 'missing-server-url'
+  | 'invalid-profile-response'
+  | 'not_authenticated'
+  | 'http_error'
+  | 'timeout'
+  | 'request_error';
 
 export type ActiveServerStoredTokenValidationResult = Readonly<
   /** `accountLabel`: a readable name for the validated account (username, else display name), never an email. */
-  | { state: 'valid'; httpStatus: number; accountLabel?: string | null }
-  | { state: 'invalid'; httpStatus: number; reasonCode: string }
-  | { state: 'unknown'; httpStatus: number | null; reasonCode: string }
+  | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null }
+  | { state: 'invalid'; httpStatus: number; reasonCode: StoredTokenValidationReason }
+  | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason }
 >;
 
 type StoredAuthTokenValidationParams = Readonly<{
@@ -21,12 +44,6 @@ type StoredAuthTokenValidationParams = Readonly<{
   timeoutMs?: number;
   signal?: AbortSignal;
 }>;
-
-function readResponseCode(body: unknown, fallback: string): string {
-  return typeof (body as { code?: unknown })?.code === 'string' && (body as { code: string }).code.trim()
-    ? (body as { code: string }).code.trim()
-    : fallback;
-}
 
 function readTrimmedString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -41,6 +58,10 @@ function readAccountProfileLabel(body: unknown): string | null {
     .filter(Boolean)
     .join(' ');
   return displayName || null;
+}
+
+function readRequestFailureReason(error: unknown): StoredTokenValidationReason {
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError') ? 'timeout' : 'request_error';
 }
 
 async function readJsonBody(response: Response): Promise<unknown> {
@@ -69,48 +90,44 @@ export async function validateStoredAuthTokenAgainstServer(
   }
   const fetchImpl = params.fetchImpl ?? fetch;
   try {
-    const response = await withAbortTimeout(
+    // The body belongs to the same exchange, so its read stays inside this request's deadline.
+    const { response, body } = await withAbortTimeout(
       params.timeoutMs ?? 5_000,
-      async (requestSignal) => await fetchImpl(`${baseUrl}/v1/account/profile`, {
-        method: 'GET',
-        headers: {
-          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-          Authorization: `Bearer ${trimmedToken}`,
-          'Content-Type': 'application/json',
-        },
-        signal: requestSignal,
-      }),
+      async (requestSignal) => {
+        const response = await fetchWithCredentialRedirectRefusal(`${baseUrl}/v1/account/profile`, {
+          method: 'GET',
+          headers: {
+            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+            Authorization: `Bearer ${trimmedToken}`,
+            'Content-Type': 'application/json',
+          },
+          signal: requestSignal,
+        }, fetchImpl);
+        return { response, body: await readJsonBody(response) };
+      },
       params.signal,
     );
 
-    const body = await readJsonBody(response);
     if (response.ok) {
       const accountId = (body as { id?: unknown } | null)?.id;
       if (typeof accountId === 'string' && accountId.trim().length > 0) {
-        return { state: 'valid', httpStatus: response.status, accountLabel: readAccountProfileLabel(body) };
+        return { state: 'valid', httpStatus: response.status, accountId, accountLabel: readAccountProfileLabel(body) };
       }
       return { state: 'unknown', httpStatus: response.status, reasonCode: 'invalid-profile-response' };
     }
 
     if (isAuthenticationStatus(response.status)) {
-      return {
-        state: 'invalid',
-        httpStatus: response.status,
-        reasonCode: readResponseCode(body, 'not_authenticated'),
-      };
+      return { state: 'invalid', httpStatus: response.status, reasonCode: 'not_authenticated' };
     }
 
-    return {
-      state: 'unknown',
-      httpStatus: response.status,
-      reasonCode: readResponseCode(body, `http-${response.status}`),
-    };
+    return { state: 'unknown', httpStatus: response.status, reasonCode: 'http_error' };
   } catch (error) {
     params.signal?.throwIfAborted();
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return {
       state: 'unknown',
       httpStatus: null,
-      reasonCode: error instanceof Error ? error.name : 'request-error',
+      reasonCode: readRequestFailureReason(error),
     };
   }
 }
@@ -136,13 +153,8 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     signal,
   );
   if (!acquired.ok) {
-    return {
-      state: 'unknown',
-      httpStatus: null,
-      reasonCode: acquired.reason === 'fail_closed'
-        ? 'home-carrier-fail-closed'
-        : 'home-carrier-unavailable',
-    };
+    // The carrier's typed refusal (for example `identity_mismatch`) is the cause.
+    return { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };
   }
   try {
     const snapshot = await observeServerFeaturesSnapshot({
@@ -150,6 +162,11 @@ export async function validateStoredAuthTokenAgainstActiveServer(
       token,
       ...(signal ? { signal } : {}),
     });
+    // Acquisition has already authenticated the carrier. Its 401 rejects the
+    // stored bearer before the Home can return an authenticated descriptor.
+    if (snapshot.status === 'error' && snapshot.reason === 'response_status' && snapshot.httpStatus === 401) {
+      return { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' };
+    }
     verifyTerminalAuthEnrollmentRuntime({
       target,
       runtime: acquired.runtime,
@@ -162,13 +179,14 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     });
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return {
       state: 'unknown',
       httpStatus: null,
-      reasonCode: error instanceof Error ? error.name : 'home-carrier-verification-failed',
+      // A verification refusal carries its own typed code, such as `HOME_AUTHORITY_MISMATCH`.
+      reasonCode: error instanceof TerminalAuthEnrollmentVerificationError ? error.code : readRequestFailureReason(error),
     };
   } finally {
     await acquired.close().catch(() => undefined);
   }
 }
-import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';

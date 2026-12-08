@@ -38,6 +38,12 @@ save operations as work cards, with widths of one or two card columns.
 The unreleased layout-group contract applies to Home and personal page areas;
 WorkBoards continue to arrange individual widgets beside work cards.
 
+In current 0.3 development source, the filter bar above the Board lets you set
+inputs shared by its widgets. A widget input set to follow a Board input uses
+the value selected there; changing that filter updates every widget that follows
+it. A widget with its own input value keeps that value. Board filters are saved
+with the Board, so reopening it restores the selections.
+
 Sources can be combined. The same item appears once even if it matches a source
 and was also added by hand. Removing a hand-picked item does not remove it while
 an automatic source still includes it. Change that source or its filter if you
@@ -76,12 +82,25 @@ provides a next-run time, the workflow card shows it. **Not loaded yet** means
 that summary is unavailable; the card does not calculate a schedule itself.
 Missing summary data is not a zero count or proof that no run is scheduled.
 Open the workflow or run for its own detail surface.
+In unreleased 0.3 source, a card whose initial status is still loading waits
+before appearing; its Board membership and saved position remain intact. A
+settled unavailable item can appear under **Offline**. Workflow cards read only
+the definitions and summaries selected for this Board; **Add** opens the
+separate Library picker.
 An unknown session state shows a quiet **Unknown** word; it does not imply that
 the session finished or went offline.
 
-A Needs you session or run card opens its item in **Inbox** when that destination
-is available; otherwise it opens the work itself. Answer permissions or review
-requests there. Board cards do not approve work.
+On a wider screen, a session or run card opens over the board from the right, so
+the board stays where it is. A session's transcript and composer work there.
+Press another card to swap what is open. Close it with its close button, Escape
+or a press on the board, or use its open control to go to the full page. On a
+phone, a card opens its own page and Back returns to the board. Workflow, machine
+and task cards open their own pages.
+
+A Needs you session or run card opens its **Inbox** item when that destination
+is available, over the board on a wider screen and in Inbox on a phone; otherwise
+it opens the work itself. Answer permissions or review requests there. Board
+cards do not approve work.
 
 A held workflow run also offers **Review**, which opens that run's native
 detail without answering the hold. Aggregate attention alone does not create

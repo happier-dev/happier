@@ -1,0 +1,637 @@
+import { randomUUID } from "node:crypto";
+
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { db } from "@/storage/db";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
+import {
+    SavedSecretResourceStoredContentV1Schema,
+    type HostedWorkerSecretConsentV1,
+} from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import * as logModule from "@/utils/logging/log";
+
+import {
+    mintManagedMachineSecretUseInTx,
+    mintPluginWebhookSecretUseInTx,
+    mintGrowthWorkerSecretUseInTx,
+    mintDataViewSecretUseInTx,
+    type AdmittedSecretUse,
+} from "./admittedSecretUse";
+import { createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx } from "./savedSecretResourceService";
+import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
+import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+
+function encodePlainV1(
+    resourceId: string,
+    name: string,
+    value: string,
+    options?: Readonly<{ hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[]; allowHostedWorkerUse?: boolean }>,
+): string {
+    return encodeSensitiveContentForAtRestStorage({
+        contentMode: "plain",
+        keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
+        content: {
+            t: "plain",
+            v: {
+                v: 1,
+                name,
+                kind: "token",
+                value,
+                ...(options?.hostedWorkerConsents ? { hostedWorkerConsents: [...options.hostedWorkerConsents] } : {}),
+                ...(options?.allowHostedWorkerUse !== undefined ? { allowHostedWorkerUse: options.allowHostedWorkerUse } : {}),
+            },
+        },
+        contentSchema: SavedSecretResourceStoredContentV1Schema,
+    });
+}
+
+function encodePlainV2External(resourceId: string, name: string): string {
+    return encodeSensitiveContentForAtRestStorage({
+        contentMode: "plain",
+        keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
+        content: {
+            t: "plain",
+            v: {
+                v: 2,
+                name,
+                kind: "token",
+                source: {
+                    kind: "external",
+                    contribution: { pluginId: "dev.happier.onepassword", localId: "vault" },
+                    account: "acc-1",
+                    reference: "op://vault/item/token",
+                },
+            },
+        },
+        contentSchema: SavedSecretResourceStoredContentV1Schema,
+    });
+}
+
+describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-hosted-worker-secret-",
+            initAuth: false,
+            initEncrypt: true,
+            initFiles: false,
+        });
+    }, 120_000);
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    it('mints a consented Data View login only for its admitted requester, Run and revision', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' } });
+        const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
+        const resourceId = `data-view-login-${randomUUID()}`;
+        const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Database login', kind: 'password' as const,
+            value: 'postgres://reader:password@db.example/app',
+            hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'data_view_query' as const }],
+        } };
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId, displayName: 'Database login', kind: 'password',
+            encryptionMode: 'plain', storedContent: content,
+        }))).toMatchObject({ ok: true, value: { resourceId, revision: 1 } });
+        const view = await db.dataView.create({ data: { accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'database_query',
+            sourceRef: { kind: 'database_query', id: randomUUID() }, revision: 1,
+            hostedSourceCiphertext: Buffer.from('server-sealed-query'), rowLimit: 1000, outputBytesLimit: 65536,
+            engine: 'postgresql', credentialResourceId: resourceId, credentialRevision: 1,
+        } });
+        const automation = await db.automation.create({ data: { accountId: owner.id, name: 'Hosted database view',
+            templateCiphertext: 'opaque-view-definition', templateVersion: 1, cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(), nextRunAt: new Date() } },
+        }, include: { triggers: true } });
+        const trigger = automation.triggers[0]!;
+        const now = new Date();
+        const run = await db.automationRun.create({ data: { accountId: owner.id, automationId: automation.id, state: 'claimed',
+            cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: 1,
+            triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
+            causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: randomUUID(),
+            scheduledAt: now, dueAt: now,
+        } });
+        const input = { runId: run.id, requesterAccountId: owner.id,
+            workerIdentity: 'growth-worker', expiresAt: new Date(Date.now() + 60_000) };
+        const open = async (requesterAccountId: string) => inTx(async tx => {
+            const minted = await mintDataViewSecretUseInTx(tx, { ...input, requesterAccountId });
+            return minted.ok ? readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
+        });
+        expect(await open(owner.id)).toMatchObject({ ok: true, value: { resourceId, revision: 1,
+            secretValue: content.v.value } });
+        expect(await open(outsider.id)).toEqual({ ok: false, error: 'binding_not_found' });
+        expect(await inTx(tx => mintDataViewSecretUseInTx(tx, {
+            ...input, expiresAt: new Date(Date.now() - 1),
+        }))).toEqual({ ok: false, error: 'admission_expired' });
+        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2 } });
+        expect(await open(owner.id)).toEqual({ ok: false, error: 'resource_changed' });
+        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 1,
+            storedContent: encodePlainV1(resourceId, 'Database login', content.v.value),
+        } });
+        expect(await open(owner.id)).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
+        await db.dataView.update({ where: { id: view.id }, data: { revision: 2 } });
+        expect(await open(owner.id)).toEqual({ ok: false, error: 'binding_secret_mismatch' });
+        await db.dataView.update({ where: { id: view.id }, data: { revision: 1, invalidatedAt: new Date() } });
+        expect(await open(owner.id)).toEqual({ ok: false, error: 'binding_not_found' });
+    });
+
+    it('serves an explicitly consented Home-managed Social grant for an E2EE Account and refuses expiry', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' }, select: { id: true } });
+        const resourceId = `social-standalone-${randomUUID().slice(0, 8)}`;
+        const grant = JSON.stringify({ token: 'social-token', identity: { id: 'provider-account-1', handle: 'person',
+            displayName: 'Person', profileUrl: 'https://x.example/person' }, scopes: ['tweet.write'], expiresAtMs: Date.now() + 60_000 });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Social standalone', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodePlainV1(resourceId, 'Social standalone', grant, {
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+            }),
+        } });
+        expect(await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+            requesterAccountId: owner.id, purpose: 'growth_x_publish',
+            ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-provider-account' },
+        }))).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
+        const input = { requesterAccountId: owner.id, resourceId, expectedRevision: 1,
+            purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+            expectedTeamId: null, expectedAccountRef: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' } };
+        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
+        expect(await acquireHostedSocialCredential({ ...input, expectedAccountRef: { ...input.expectedAccountRef, accountId: 'another-account' } }))
+            .toEqual({ ok: false, error: 'cloud_credential_missing' });
+        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2,
+            storedContent: encodePlainV1(resourceId, 'Social standalone', JSON.stringify({ ...JSON.parse(grant), expiresAtMs: Date.now() - 1 }), {
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+            }),
+        } });
+        expect(await acquireHostedSocialCredential({ ...input, expectedRevision: 2 })).toEqual({ ok: false, error: 'reauth_required' });
+    });
+
+    it('refreshes one expired Plain Qualified Social credential through the canonical lease and staged CAS', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const resourceId = `social-refresh-${randomUUID().slice(0, 8)}`;
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' };
+        const oldValues = { token: 'old-token', refreshToken: 'refresh-token', oauthClientId: 'client', oauthClientSecret: 'secret',
+            providerId: 'provider-account-1', handle: 'person', displayName: 'Person', profileUrl: 'https://x.example/person',
+            scopes: 'tweet.write', expiresAtMs: '1' };
+        const created = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+            expectedCredentialRevision: null, authenticationModeId: 'oauth', content: { t: 'plain', v: { v: 1, values: oldValues } },
+            metadata: { scopes: ['tweet.write'], providerIdentity: { accountId: ref.accountId } },
+        });
+        expect(created.status).toBe('written');
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Social OAuth', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodeSensitiveContentForAtRestStorage({ contentMode: 'plain',
+                keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 3, name: 'Social OAuth', kind: 'token',
+                    source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+                } }, contentSchema: SavedSecretResourceStoredContentV1Schema }),
+        } });
+        const fetchProvider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+            expect(String(url)).toBe('https://api.x.com/2/oauth2/token');
+            return new Response(JSON.stringify({ access_token: 'new-token', refresh_token: 'new-refresh-token', expires_in: 3600,
+                scope: 'tweet.write' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
+        try {
+            const input = { requesterAccountId: owner.id, resourceId, expectedRevision: 1,
+                purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+                expectedTeamId: null, expectedAccountRef: ref };
+            const first = await acquireHostedSocialCredential(input);
+            expect(first.ok).toBe(true);
+            expect(await acquireHostedSocialCredential({ ...input, jobId: randomUUID(), expectedAccountRef: { ...ref, accountId: 'another-account' } }))
+                .toEqual({ ok: false, error: 'cloud_credential_missing' });
+            expect(first).toMatchObject({ ok: true, value: { grant: expect.stringContaining('new-token') } });
+            expect(fetchProvider).toHaveBeenCalledTimes(1);
+            const second = await acquireHostedSocialCredential({ ...input, jobId: randomUUID() });
+            expect(second).toMatchObject({ ok: true, value: { grant: expect.stringContaining('new-token') } });
+            expect(fetchProvider).toHaveBeenCalledTimes(1);
+            const stored = await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref });
+            expect(stored).toMatchObject({ status: 'resolved', credential: { content: { t: 'plain' } } });
+            if (stored.status !== 'resolved' || stored.credential.revisionSemantics !== 'revisioned'
+                || stored.credential.content.t !== 'plain') throw new Error('Expected Plain revisioned credential');
+            expect(JSON.stringify(stored.credential.content.v)).toContain('new-refresh-token');
+            const expiredAgain = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+                expectedCredentialRevision: stored.credential.credentialRevision,
+                expectedConfigurationRevision: stored.credential.configurationRevision,
+                authenticationModeId: 'oauth', content: { t: 'plain', v: { v: 1, values: oldValues } },
+                metadata: stored.credential.metadata,
+            });
+            expect(expiredAgain.status).toBe('written');
+            fetchProvider.mockImplementation(async () => new Response(JSON.stringify({ error: 'invalid_grant' }), {
+                status: 400, headers: { 'content-type': 'application/json' },
+            }));
+            expect(await acquireHostedSocialCredential({ ...input, jobId: randomUUID() }))
+                .toEqual({ ok: false, error: 'reauth_required' });
+        } finally {
+            fetchProvider.mockRestore();
+        }
+    });
+
+    it('opens only consented requester-scoped Social material and never treats a Connected Account reference as a token', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const team = await db.team.create({ data: { name: 'Social' }, select: { id: true } });
+        const otherTeam = await db.team.create({ data: { name: 'Other Social' }, select: { id: true } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
+            { teamId: team.id, accountId: member.id, role: 'member', status: 'active' },
+            { teamId: otherTeam.id, accountId: member.id, role: 'member', status: 'active' },
+        ] });
+        const resourceId = `social-ref-${randomUUID().slice(0, 8)}`;
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' };
+        const createApp = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(createApp);
+        try {
+            const created = await createApp.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                headers: { 'x-test-user-id': owner.id }, payload: { resourceId, displayName: 'Social', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 3, name: 'Social', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } } },
+            });
+            expect({ status: created.statusCode, body: created.json() }).toEqual({ status: 200, body: { resourceId, revision: 1 } });
+        } finally {
+            await createApp.close();
+        }
+        await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: team.id, createdByAccountId: owner.id } });
+        const choose = (requesterAccountId: string, purpose: 'growth_x_publish' | 'growth_linkedin_publish') => inReadSnapshot(tx =>
+            listHostedCredentialResourcesInTx(tx, { requesterAccountId, purpose, ref }));
+        expect(await choose(owner.id, 'growth_x_publish')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social', source: 'qualified_connected_account' }] });
+        expect(await choose(member.id, 'growth_x_publish')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social', source: 'qualified_connected_account' }] });
+        expect(await choose(outsider.id, 'growth_x_publish')).toEqual({ resources: [] });
+        expect(await choose(owner.id, 'growth_linkedin_publish')).toEqual({ resources: [] });
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        try {
+            const route = homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST');
+            const request = (accountId: string) => app.inject({ method: 'POST', url: route,
+                headers: { 'x-test-user-id': accountId }, payload: { purpose: 'growth_x_publish', ref } });
+            const response = await request(owner.id);
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social', source: 'qualified_connected_account' }] });
+            expect(response.body).not.toContain('token');
+            const denied = await request(outsider.id);
+            expect(denied.statusCode).toBe(200);
+            expect(denied.json()).toEqual({ resources: [] });
+        } finally {
+            await app.close();
+        }
+        const open = async (requesterAccountId: string, expectedTeamId = team.id) => inTx(async tx => {
+            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId, resourceId, expectedRevision: 1,
+                purpose: 'growth_x_publish', jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000), expectedTeamId });
+            return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
+        });
+        expect(await open(owner.id)).toMatchObject({ ok: true, value: { ownerAccountId: owner.id, ref } });
+        expect(await open(member.id)).toMatchObject({ ok: true, value: { ownerAccountId: owner.id, ref } });
+        expect(await open(member.id, otherTeam.id)).toEqual({ ok: false, error: 'binding_not_found' });
+        expect(await open(outsider.id)).toMatchObject({ ok: false });
+        const acquire = (requesterAccountId: string) => acquireHostedSocialCredential({ requesterAccountId,
+            resourceId, expectedRevision: 1, purpose: 'growth_x_publish', jobId: randomUUID(),
+            expiresAt: new Date(Date.now() + 60_000), expectedTeamId: team.id, expectedAccountRef: ref });
+        expect(await acquire(owner.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+        expect(await acquire(member.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+        expect(await acquire(outsider.id)).toEqual({ ok: false, error: 'binding_not_found' });
+        const minted = await inTx(tx => mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId: owner.id,
+            resourceId, expectedRevision: 1, purpose: 'growth_x_publish', jobId: randomUUID(),
+            expiresAt: new Date(Date.now() + 60_000), expectedTeamId: team.id }));
+        if (!minted.ok) throw new Error('Expected owner admission');
+        expect(await inTx(tx => readHostedWorkerSavedSecretInTx(tx, minted.value)))
+            .toEqual({ ok: false, error: 'external_secret_unsupported' });
+    });
+
+    it("rejects caller-constructed plain objects, enforces domain-row minting, scoped consent, expiry, Team revocation, and plaintext-free audit logging", async () => {
+        const owner = await db.account.create({
+            data: { publicKey: `pk-owner-${randomUUID()}`, encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const member = await db.account.create({
+            data: { publicKey: `pk-member-${randomUUID()}`, encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const outsider = await db.account.create({
+            data: { publicKey: `pk-outsider-${randomUUID()}`, encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const team = await db.team.create({
+            data: { name: "Hosted Workers Team" },
+            select: { id: true },
+        });
+        await db.teamMembership.createMany({
+            data: [
+                { teamId: team.id, accountId: owner.id, role: "owner", status: "active" },
+                { teamId: team.id, accountId: member.id, role: "member", status: "active" },
+            ],
+        });
+
+        const plainId = `sec-plain-${randomUUID().slice(0, 8)}`;
+        const legacyBoolOnlyId = `sec-legacy-${randomUUID().slice(0, 8)}`;
+        const e2eeId = `sec-e2ee-${randomUUID().slice(0, 8)}`;
+        const externalId = `sec-ext-${randomUUID().slice(0, 8)}`;
+
+        await db.savedSecretResource.createMany({
+            data: [
+                {
+                    id: plainId,
+                    ownerAccountId: owner.id,
+                    displayName: "Bot Token",
+                    kind: "token",
+                    encryptionMode: "plain",
+                    revision: 2,
+                    storedContent: encodePlainV1(plainId, "Bot Token", "super-secret-bot-token", {
+                        hostedWorkerConsents: [{ service: "always_on", purpose: "channel_status_notice" }],
+                    }),
+                },
+                {
+                    id: legacyBoolOnlyId,
+                    ownerAccountId: owner.id,
+                    displayName: "Legacy Broad Boolean Only",
+                    kind: "token",
+                    encryptionMode: "plain",
+                    revision: 1,
+                    storedContent: encodePlainV1(legacyBoolOnlyId, "Legacy Broad Boolean Only", "do-not-read-me", {
+                        allowHostedWorkerUse: true,
+                    }),
+                },
+                {
+                    id: e2eeId,
+                    ownerAccountId: owner.id,
+                    displayName: "Private E2EE Token",
+                    kind: "token",
+                    encryptionMode: "e2ee",
+                    revision: 1,
+                    storedContent: JSON.stringify({ v: 1, storage: "json_v1", content: { t: "encrypted", c: "AAAA" } }),
+                },
+                {
+                    id: externalId,
+                    ownerAccountId: owner.id,
+                    displayName: "1Password Link",
+                    kind: "token",
+                    encryptionMode: "plain",
+                    revision: 1,
+                    storedContent: encodePlainV2External(externalId, "1Password Link"),
+                },
+            ],
+        });
+        await db.savedSecretTeamGrant.create({
+            data: { resourceId: plainId, teamId: team.id, createdByAccountId: owner.id },
+        });
+
+        // Durable domain rows: PluginWebhookRoute + PluginWebhookEndpoint (owned by owner & member)
+        const route = await db.pluginWebhookRoute.create({
+            data: {
+                opaqueRouteId: randomUUID(),
+                routingKind: "accountEndpoint",
+                verifierKind: "telegram_secret_token_v1",
+            },
+            select: { id: true },
+        });
+        const endpoint = await db.pluginWebhookEndpoint.create({
+            data: {
+                id: `ep-${randomUUID().slice(0, 8)}`,
+                accountId: owner.id,
+                pluginId: "happier.channel.telegram",
+                routeId: route.id,
+                routingKind: "accountEndpoint",
+                enabled: true,
+                telegramStatusNoticeBinding: { resourceId: plainId, resourceRevision: 2, botId: "12345" },
+            },
+            select: { id: true },
+        });
+        const memberRoute = await db.pluginWebhookRoute.create({
+            data: {
+                opaqueRouteId: randomUUID(),
+                routingKind: "accountEndpoint",
+                verifierKind: "telegram_secret_token_v1",
+            },
+            select: { id: true },
+        });
+        const memberEndpoint = await db.pluginWebhookEndpoint.create({
+            data: {
+                id: `ep-m-${randomUUID().slice(0, 8)}`,
+                accountId: member.id,
+                pluginId: "happier.channel.telegram",
+                routeId: memberRoute.id,
+                routingKind: "accountEndpoint",
+                enabled: true,
+                telegramStatusNoticeBinding: { resourceId: plainId, resourceRevision: 2, botId: "12345" },
+            },
+            select: { id: true },
+        });
+        const managedMachine = await db.managedMachine.create({
+            data: {
+                homeId: "home-1",
+                custodianAccountId: owner.id,
+                admittedActionRequestId: `act-${randomUUID().slice(0, 8)}`,
+                admittedInput: {},
+                launch: {},
+                retention: {},
+                wakeOnAcceptedMessage: false,
+                bootstrapCredentialRef: { resourceId: plainId, resourceRevision: 2 },
+            },
+            select: { id: true },
+        });
+
+        const logSpy = vi.spyOn(logModule, "log");
+        const now = new Date();
+        const future = new Date(now.getTime() + 60_000);
+
+        // 1. Forged / caller-constructed plain object MUST fail closed
+        const forged = {
+            domainOwner: "plugin_webhook_endpoint",
+            requesterAccountId: owner.id,
+            resourceId: plainId,
+            expectedRevision: 2,
+            service: "always_on",
+            purpose: "channel_status_notice",
+            jobId: "job-forged",
+            bindingId: endpoint.id,
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+        } as unknown as AdmittedSecretUse;
+        const forgedRead = await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, forged, { now }));
+        expect(forgedRead).toEqual({ ok: false, error: "invalid_usage_context" });
+
+        // 2. Domain-row minting succeeds for owner + scoped consent matches
+        const ownerMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: endpoint.id,
+            requesterAccountId: owner.id,
+            jobId: "job-owner-1",
+            purpose: "channel_status_notice",
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+            now,
+        }));
+        expect(ownerMinted.ok).toBe(true);
+        if (!ownerMinted.ok) throw new Error("expected mint ok");
+
+        const ownerRead = await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, ownerMinted.value, { now }));
+        expect(ownerRead).toEqual({
+            ok: true,
+            value: {
+                resourceId: plainId,
+                ownerAccountId: owner.id,
+                revision: 2,
+                kind: "token",
+                secretValue: "super-secret-bot-token",
+            },
+        });
+
+        // 3. Expired AdmittedSecretUse fails closed
+        const expiredRead = await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, ownerMinted.value, {
+            now: new Date(future.getTime() + 1_000),
+        }));
+        expect(expiredRead).toEqual({ ok: false, error: "admission_expired" });
+
+        // 4. Scoped consent blocks cross-purpose use (secret consented for channel_status_notice ONLY, not cloud_machine_wake)
+        const wakeMinted = await inTx((tx) => mintManagedMachineSecretUseInTx(tx, {
+            managedMachineId: managedMachine.id,
+            requesterAccountId: owner.id,
+            resourceId: plainId,
+            expectedRevision: 2,
+            jobId: "job-wake-1",
+            workerIdentity: "runtime-controller-1",
+            expiresAt: future,
+            now,
+        }));
+        expect(wakeMinted.ok).toBe(true);
+        if (!wakeMinted.ok) throw new Error("expected wake mint ok");
+        const crossPurposeRead = await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, wakeMinted.value, { now }));
+        expect(crossPurposeRead).toEqual({ ok: false, error: "hosted_worker_use_not_allowed" });
+
+        // 5. Legacy broad boolean without scoped hostedWorkerConsents is refused
+        const legacyEndpoint = await db.pluginWebhookEndpoint.create({
+            data: {
+                id: `ep-leg-${randomUUID().slice(0, 8)}`,
+                accountId: owner.id,
+                pluginId: "happier.channel.telegram",
+                routeId: route.id,
+                routingKind: "accountEndpoint",
+                enabled: true,
+                telegramStatusNoticeBinding: { resourceId: legacyBoolOnlyId, resourceRevision: 1, botId: "12345" },
+            },
+            select: { id: true },
+        });
+        const legacyMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: legacyEndpoint.id,
+            requesterAccountId: owner.id,
+            jobId: "job-legacy",
+            purpose: "channel_status_notice",
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+            now,
+        }));
+        expect(legacyMinted.ok).toBe(true);
+        if (!legacyMinted.ok) throw new Error("expected legacy mint ok");
+        expect(await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, legacyMinted.value, { now }))).toEqual({
+            ok: false,
+            error: "hosted_worker_use_not_allowed",
+        });
+
+        // 6. Team member with active membership can read; after removal fails closed
+        const memberMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: memberEndpoint.id,
+            requesterAccountId: member.id,
+            jobId: "job-member-1",
+            purpose: "channel_status_notice",
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+            now,
+        }));
+        expect(memberMinted.ok).toBe(true);
+        if (!memberMinted.ok) throw new Error("expected member mint ok");
+        expect(await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, memberMinted.value, { now }))).toMatchObject({
+            ok: true,
+            value: { secretValue: "super-secret-bot-token" },
+        });
+
+        // Outsider cannot mint against owner's endpoint
+        const outsiderMint = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: endpoint.id,
+            requesterAccountId: outsider.id,
+            jobId: "job-outsider",
+            purpose: "channel_status_notice",
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+            now,
+        }));
+        expect(outsiderMint).toEqual({ ok: false, error: "binding_not_found" });
+
+        // Remove member from Team → next admission fails closed
+        await db.teamMembership.delete({
+            where: { teamId_accountId: { teamId: team.id, accountId: member.id } },
+        });
+        expect(await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, memberMinted.value, { now }))).toEqual({
+            ok: false,
+            error: "resource_not_found",
+        });
+
+        // 7. E2EE and external v2 secrets return typed refusals
+        const e2eeEndpoint = await db.pluginWebhookEndpoint.create({
+            data: {
+                id: `ep-e2ee-${randomUUID().slice(0, 8)}`,
+                accountId: owner.id,
+                pluginId: "happier.channel.telegram",
+                routeId: route.id,
+                routingKind: "accountEndpoint",
+                enabled: true,
+                telegramStatusNoticeBinding: { resourceId: e2eeId, resourceRevision: 1, botId: "12345" },
+            },
+            select: { id: true },
+        });
+        const e2eeMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: e2eeEndpoint.id,
+            requesterAccountId: owner.id,
+            jobId: "job-e2ee",
+            purpose: "channel_status_notice",
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+            now,
+        }));
+        if (!e2eeMinted.ok) throw new Error("expected e2ee mint ok");
+        expect(await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, e2eeMinted.value, { now }))).toEqual({
+            ok: false,
+            error: "secret_requires_home_managed_storage",
+        });
+
+        const extEndpoint = await db.pluginWebhookEndpoint.create({
+            data: {
+                id: `ep-ext-${randomUUID().slice(0, 8)}`,
+                accountId: owner.id,
+                pluginId: "happier.channel.telegram",
+                routeId: route.id,
+                routingKind: "accountEndpoint",
+                enabled: true,
+                telegramStatusNoticeBinding: { resourceId: externalId, resourceRevision: 1, botId: "12345" },
+            },
+            select: { id: true },
+        });
+        const extMinted = await inTx((tx) => mintPluginWebhookSecretUseInTx(tx, {
+            endpointId: extEndpoint.id,
+            requesterAccountId: owner.id,
+            jobId: "job-ext",
+            purpose: "channel_status_notice",
+            workerIdentity: "connection-worker-1",
+            expiresAt: future,
+            now,
+        }));
+        if (!extMinted.ok) throw new Error("expected ext mint ok");
+        expect(await inTx((tx) => readHostedWorkerSavedSecretInTx(tx, extMinted.value, { now }))).toEqual({
+            ok: false,
+            error: "external_secret_unsupported",
+        });
+
+        // 8. Structured audit logs include domainOwner + workerIdentity and NEVER leak plaintext
+        const auditCalls = logSpy.mock.calls.filter(([, message]) => message === "hosted_worker_secret_read");
+        expect(auditCalls.length).toBeGreaterThanOrEqual(6);
+        const serialized = JSON.stringify(auditCalls);
+        expect(serialized).not.toContain("super-secret-bot-token");
+        expect(serialized).not.toContain("do-not-read-me");
+        expect(serialized).toContain("connection-worker-1");
+        expect(serialized).toContain("plugin_webhook_endpoint");
+    });
+});

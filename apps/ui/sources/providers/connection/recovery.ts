@@ -1,7 +1,17 @@
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
+import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
+import { providerConnectionDetailRoute, providerConnectionModelsRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 
 type RecoveryRouter = Readonly<Pick<ReturnType<typeof useRouter>, 'push'>>;
+
+/** A Session can review its binding without inventing a Provider error code. */
+export type ProviderConnectionReviewRecovery = Readonly<{
+    action: 'review_connection';
+    connectionId: NonNullable<ProviderErrorV1['connectionId']>;
+    machine?: MachineAdministrationTargetV1;
+}>;
 
 export type ProviderRecoveryAvailability = Readonly<{
     retry?: boolean;
@@ -56,12 +66,13 @@ export function canDispatchProviderRecoveryAction(
         case 'review_machine_grant':
         case 'review_compatibility':
         case 'review_credential_transport':
-        case 'choose_model':
             return Boolean(error.connectionId);
+        case 'choose_model':
+            return Boolean(error.connectedAccountTarget) || Boolean(error.connectionId);
         case 'enable_on_machine':
             return availability.enableOnMachine === true || Boolean(error.connectionId);
         case 'review_connection':
-            return availability.reviewConnection === true || Boolean(error.connectionId);
+            return availability.reviewConnection === true || Boolean(error.connectedAccountTarget) || Boolean(error.connectionId);
         case 'add_secret':
         case 'replace_secret':
             return availability.configureSecret === true || Boolean(error.connectionId);
@@ -74,7 +85,6 @@ export function canDispatchProviderRecoveryAction(
 }
 
 export async function dispatchProviderRecoveryAction(input: Readonly<{
-    error: ProviderErrorV1;
     router: RecoveryRouter;
     retry?: () => void | Promise<void>;
     loadModel?: () => void | Promise<void>;
@@ -83,7 +93,12 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
     reviewCurrentState?: () => void | Promise<void>;
     configureSecret?: () => void | Promise<void>;
     enableOnMachine?: () => void | Promise<void>;
-}>): Promise<boolean> {
+}> & (Readonly<{ error: ProviderErrorV1; recovery?: never }>
+    | Readonly<{ recovery: ProviderConnectionReviewRecovery; error?: never }>)): Promise<boolean> {
+    if (input.recovery) {
+        input.router.push(providerConnectionDetailRoute(input.recovery.connectionId, { machine: input.recovery.machine }) as never);
+        return true;
+    }
     const parsed = ProviderErrorV1Schema.safeParse(input.error);
     if (!parsed.success) return false;
     const error = parsed.data;
@@ -97,8 +112,14 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         enableOnMachine: input.enableOnMachine !== undefined,
     })) return false;
     const connectionPath = error.connectionId
-        ? `/(app)/settings/providers/${encodeURIComponent(error.connectionId)}` as const
+        ? providerConnectionDetailRoute(error.connectionId)
         : null;
+    const target = error.connectedAccountTarget;
+    const connectionRoute = target
+        ? target.kind === 'account'
+            ? buildConnectedAccountSettingsRoute(target.account.service, { kind: 'account', accountId: target.account.accountId })
+            : buildConnectedAccountSettingsRoute(target.service, { kind: 'group', groupId: target.groupId })
+        : connectionPath;
     switch (error.action) {
         case 'retry':
         case 'restart_probe':
@@ -113,10 +134,12 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
             if (!input.loadModel) return false;
             await input.loadModel();
             return true;
-        case 'choose_model':
-            if (!connectionPath) return false;
-            input.router.push(`${connectionPath}/models`);
+        case 'choose_model': {
+            const path = target ? connectionRoute : error.connectionId ? providerConnectionModelsRoute(error.connectionId) : null;
+            if (!path) return false;
+            input.router.push(path as never);
             return true;
+        }
         case 'review_profile_migration':
             if (!error.sourceProfileId) return false;
             input.router.push('/(app)/settings/profiles');
@@ -127,7 +150,7 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
             } else if (error.sourceProfileId) {
                 input.router.push('/(app)/settings/profiles');
             } else if (connectionPath) {
-                input.router.push(connectionPath);
+                input.router.push(connectionPath as never);
             } else {
                 return false;
             }
@@ -144,7 +167,7 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         case 'review_compatibility':
         case 'review_credential_transport':
             if (!connectionPath) return false;
-            input.router.push(connectionPath);
+            input.router.push(connectionPath as never);
             return true;
         case 'enable_on_machine':
             if (input.enableOnMachine) {
@@ -152,16 +175,17 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
                 return true;
             }
             if (!connectionPath) return false;
-            input.router.push(connectionPath);
+            input.router.push(connectionPath as never);
             return true;
-        case 'review_connection':
+        case 'review_connection': {
             if (input.reviewConnection) {
                 await input.reviewConnection();
                 return true;
             }
-            if (!connectionPath) return false;
-            input.router.push(connectionPath);
+            if (!connectionRoute) return false;
+            input.router.push(connectionRoute as never);
             return true;
+        }
         case 'replace_secret':
         case 'add_secret':
             if (input.configureSecret) {
@@ -169,7 +193,7 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
                 return true;
             }
             if (!connectionPath) return false;
-            input.router.push(connectionPath);
+            input.router.push(connectionPath as never);
             return true;
     }
 }

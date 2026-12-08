@@ -47,3 +47,38 @@ real organization identifier, or personal datum appears in any fixture. The
 `queryIssueEventsPage.json` and `issueActivityPage.json` fixtures intentionally contain
 sentinel values inside unapproved raw properties so that each boundary projector can be
 proven to drop them.
+
+## Saved Trends Insights
+
+`savedInsightsPage.json` and `savedInsightTrend.json` use the PostHog Cloud
+[published OpenAPI](https://eu.posthog.com/api/schema/?format=json) checked on
+2026-11-30. Its schema dialect is OpenAPI 3.1.0 and its `info.version` is
+`1.0.0`. The list uses `PaginatedInsightList` from
+`GET /api/projects/{project_id}/insights/?saved=true&basic=true&insight=TRENDS`.
+The detail uses `Insight` from
+`GET /api/projects/{project_id}/insights/{id}/?refresh=blocking`.
+Both require `insight:read` on a personal API key passed as a Bearer token.
+The published detail does not include a `saved` field. The saved-only list
+is the picker authority. Detail checks the selected ID, deletion status and
+Trends query kind before returning any series. The documented period comes
+from `resolved_date_range` and freshness from `last_refresh`.
+[Insights API](https://posthog.com/docs/api/insights)
+[Product Analytics API](https://posthog.com/docs/product-analytics/surfaces/api)
+
+The OpenAPI schema leaves `result` untyped. The reduced Trends body uses the
+provider's documented bucket days and values, including a missing observation
+and a real zero. The Insights API does not provide the project's currency code
+in this response. Currency-formatted Trends and numeric totals of unknown
+units are sensitive. No fixture contains a live account's data.
+[PostHog saved insight example](https://posthog.com/tutorials/api-get-insights-persons)
+[PostHog axis formatting](https://github.com/PostHog/skills/blob/main/skills/omnibus/formatting-insight-axes/SKILL.md)
+
+The API documents 240 calls per minute and 1,200 per hour for analytics
+queries, and 480 per minute and 4,800 per hour for CRUD, per personal API key.
+The two OpenAPI operations list only `200`. The existing PostHog transport
+classifies permission and authentication errors, missing resources, and
+throttling from HTTP status and retry headers without carrying raw provider
+text into the Action. The scrubbed throttling fixture uses the provider's
+`type`, `code`, `detail` and optional `attr` error fields. Provider exceptions,
+loaded Cloud behavior and self-hosted parity remain outside this fixture.
+[PostHog authentication and rate limits](https://posthog.com/docs/api)

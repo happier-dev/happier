@@ -2,6 +2,7 @@ import type {
   Disposable,
   JsonValue,
   PluginDiagnosticData,
+  PluginErrorData,
 } from '@happier-dev/plugin-sdk';
 import type {
   ExternalSessionAgentId,
@@ -9,12 +10,14 @@ import type {
   ExternalSessionSourceId,
   ExternalSessionsSource,
   ExternalSessionUserProjection,
+  PluginAgentExternalSessionLinkData,
 } from '@happier-dev/protocol';
 import type {
   PluginOperationAvailability } from '@happier-dev/plugin-sdk';
 import type {
   SessionsService,
 } from '@happier-dev/plugin-sdk/sessions';
+import type { ExternalSessionReadAfterDiagnostic } from '@happier-dev/plugin-sdk/sessions/external';
 
 export type HostExternalSessionRef = ExternalSessionRef;
 
@@ -40,6 +43,7 @@ export type HostExternalTranscriptItem = Readonly<{
   sidechainId?: string;
   timestampMs?: number;
   kind: 'user' | 'agent' | 'system' | 'event';
+  toolResultMedia?: Readonly<{ sourceMessageId: string; toolCallId: string }>;
   data: JsonValue;
 }>;
 
@@ -57,6 +61,7 @@ export type HostExternalTranscriptFollowEvent =
       kind: 'data';
       phase?: 'initial_replay';
       providerSessionId?: string;
+      source?: ExternalSessionsSource;
       items: readonly (HostExternalTranscriptItem | HostExternalTerminalSourceObservation)[];
       fromCursor: string | null;
       nextCursor: string;
@@ -88,11 +93,16 @@ export type HostExternalTranscriptFollowResult =
   | Readonly<{
       status: 'unavailable';
       code: string;
+      /** Host-private failure data, projected to status/code at public wire boundaries. */
+      data?: PluginErrorData;
+      /** False settles this admission evidence; unclassified failures remain retryable. */
+      retryable?: boolean;
     }>;
 
 export type HostExternalSessionFollowTarget = Readonly<{
   ref: HostExternalSessionRef;
   source: ExternalSessionsSource;
+  linkData?: PluginAgentExternalSessionLinkData;
 }>;
 
 export type HostExternalSessionFollowTargetResolution =
@@ -146,6 +156,7 @@ export type HostExternalTranscriptReadResult =
       tailCursor?: string | null;
       hasMore?: boolean;
       truncated?: boolean;
+      diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>
   | Readonly<{ mode: 'readAfter'; outcome: 'already_current' }>
   | Readonly<{
@@ -155,20 +166,19 @@ export type HostExternalTranscriptReadResult =
       nextCursor: string;
       boundary: string;
       hasMore: boolean;
-      diagnostics?: readonly Readonly<{
-        code: string;
-        severity: 'benign' | 'required';
-        count: number;
-        positions: readonly number[];
-      }>[];
+      diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>
   | Readonly<{
       mode: 'readAfter';
       outcome:
         | 'gap_or_cursor_expired'
         | 'source_replaced'
-        | 'source_unavailable'
-        | 'read_failed';
+        | 'source_unavailable';
+    }>
+  | Readonly<{
+      mode: 'readAfter';
+      outcome: 'read_failed';
+      diagnostics?: readonly ExternalSessionReadAfterDiagnostic[];
     }>;
 
 export interface PluginExternalSessionsDomainAuthorService {

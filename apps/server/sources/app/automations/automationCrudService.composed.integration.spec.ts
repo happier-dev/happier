@@ -1,4 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -22,9 +25,10 @@ import {
     createActionExecutor,
     createWorkflowActionExecutor,
     createWorkflowDefinitionActions,
-    SessionTriggerListResultV1Schema,
+    WorkflowTriggerListResultV1Schema,
     WorkflowTriggerWriteResultV1Schema,
     AutomationDefinitionListResponseSchema,
+    AutomationDefinitionDetailsResponseSchema,
     WorkflowDefinitionV1Schema,
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -38,9 +42,11 @@ import { inTx } from "@/storage/inTx";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerAccountEncryptionMigrateRoutes } from "@/app/api/routes/account/registerAccountEncryptionMigrateRoutes";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 
 import {
     AutomationDisabledError,
@@ -60,7 +66,7 @@ import {
     updateAutomation,
     updateAutomationTrigger,
 } from "./automationCrudService";
-import { AutomationValidationError, parseAutomationUpsertInput } from "./automationValidation";
+import { AutomationValidationError, readLegacyExistingSessionTemplateAdmission } from "./automationValidation";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 import { admitAutomationRunTx } from "./automationRunAdmissionService";
 import { cancelAutomationRun } from "./automationRunService";
@@ -77,6 +83,11 @@ function readV02Fixture(name: string): string {
 const AUTOMATION_TEMPLATE_V02_ENCRYPTED = readV02Fixture("AUTOMATION_TEMPLATE_V02_ENCRYPTED");
 const AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED = readV02Fixture("AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED");
 const AUTOMATION_TEMPLATE_V02_PLAIN = readV02Fixture("AUTOMATION_TEMPLATE_V02_PLAIN");
+
+function retainedPlainTemplate(fields: Readonly<Record<string, unknown>>): string {
+    const original: { kind: string; payload: Record<string, unknown> } = JSON.parse(AUTOMATION_TEMPLATE_V02_PLAIN);
+    return JSON.stringify({ ...original, payload: { ...original.payload, ...fields } });
+}
 
 function historicalRecipe(templateVersion: number) {
     return AutomationStoredDefinitionExecutionRecipeV1Schema.parse({
@@ -214,6 +225,113 @@ describe("automationCrudService (integration)", () => {
         ]);
     });
 
+    it.each(["plain", "e2ee"] as const)("migrates retained 0.3 Session selections without restarting their registrations (%s)", async (mode) => {
+        const account = await db.account.create({ data: { encryptionMode: mode,
+            ...(mode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
+        const machineId = await seedExecutionMachine(account.id);
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            metadata: "{}", encryptionMode: "plain", latestTurnId: "terminal-turn", latestTurnStatus: "completed" } });
+        await db.sessionTurn.create({ data: { sessionId: session.id, turnId: "terminal-turn", status: "completed",
+            startedAt: 1_700_000_000_000n, updatedAt: 1_700_000_001_000n, terminalAt: 1_700_000_001_000n } });
+        const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ ...workflowRecipe(1, machineId),
+            ...(mode === "e2ee" ? { workflow: { t: "encrypted", c: "retained-workflow-context" } } : {}) });
+        const automation = await createAutomation({ accountId: account.id, input: {
+            automationId: randomUUID(), name: "Retained registrations", enabled: true,
+            scopeSessionId: session.id, executionRecipe: recipe, assignments: [{ machineId }],
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                kind: "schedule", enabled: true, schedule: { kind: "once", scheduledAt: Date.now() + 60_000 },
+            } }],
+        } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const control = await app.inject({ method: "POST", url: "/v3/automations/query",
+                headers: { "x-test-user-id": account.id }, payload: { details: true } });
+            expect(control.statusCode, control.body).toBe(200);
+            expect(AutomationDefinitionDetailsResponseSchema.parse(control.json()).automations.map(item => item.id)).toContain(automation.id);
+        });
+        // These are the exact no-envelope physical fields written by current 0.3
+        // before subject selection; do not encode them through the new writer.
+        const retained = await Promise.all((["currentTurn", "firstMatch"] as const).map(policy => db.automationTrigger.create({
+            data: { id: randomUUID(), automationId: automation.id, kind: "sessionLifecycle", revision: 4,
+                enabled: policy === "currentTurn", sourceSessionId: session.id,
+                sourceTurnId: policy === "currentTurn" ? "terminal-turn" : null,
+                sessionLifecycleEventsJson: JSON.stringify(["parentTurnCompleted"]),
+                sessionLifecyclePolicyKind: policy, remainingOccurrences: 0,
+            },
+        })));
+        const missed = await db.automationRun.create({ data: { automationId: automation.id, accountId: account.id,
+            state: "missed", triggerId: retained[0]!.id, scheduledAt: new Date(1_700_000_000_000), dueAt: new Date(1_700_000_000_000),
+            causeKind: "trigger", occurrenceKey: "retained-session-occurrence",
+            automationScopeCaptured: true, automationScopeSessionId: session.id,
+            causeTriggerKind: "sessionLifecycle", causeTriggerRevision: 4, causeSourceSessionId: session.id,
+            causeSourceTurnId: "terminal-turn", causeSessionLifecyclePolicyKind: "currentTurn",
+            causeOccurredAt: new Date(1_700_000_000_000),
+            causeSessionLifecycleEvent: "parentTurnCompleted", executionInputEnvelope: createCanonicalJsonSigningInput(recipe.workflow),
+        } });
+        const before = await db.automation.findUniqueOrThrow({ where: { id: automation.id } });
+        const scheduleBefore = await db.automationTrigger.findUniqueOrThrow({ where: { id: automation.triggers[0]!.id } });
+        const encryption = mode === "plain" ? { mode: "plain" as const } : { mode: "e2ee" as const,
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                material: { type: "legacy", secret: new Uint8Array(32).fill(7) } }).material,
+            randomBytes: (length: number) => new Uint8Array(length).fill(1) };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": account.id };
+            const page = await app.inject({ method: "POST", url: "/v3/automations/query", headers,
+                payload: { details: true, legacySessionLifecycleSelections: true, limit: 1 } });
+            expect(page.statusCode, page.body).toBe(200);
+            const inventory = AutomationDefinitionDetailsResponseSchema.parse(page.json());
+            expect(inventory.automations).toEqual([]);
+            expect(inventory.legacySessionLifecycleSelections).toHaveLength(1);
+            const selected = inventory.legacySessionLifecycleSelections![0]!;
+            expect(selected).toMatchObject({ automationId: automation.id, expectedTemplateVersion: before.templateVersion });
+            expect(selected.selections.map(item => item.triggerId).sort()).toEqual(retained.map(item => item.id).sort());
+            const sessionLifecycleMigrations = selected.selections.map(selection => ({ triggerId: selection.triggerId,
+                expectedRevision: selection.triggerRevision,
+                triggerDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    ...encryption,
+                    binding: { v: 1, automationId: automation.id, triggerId: selection.triggerId,
+                        triggerRevision: selection.triggerRevision, triggerKind: "sessionLifecycle" },
+                    definition: AutomationSessionLifecycleTriggerSchema.parse({ kind: "sessionLifecycle",
+                        subject: selection.subject, events: selection.events, policy: selection.policy }),
+                }),
+            }));
+            const stale = await app.inject({ method: "PATCH", url: `/v3/automations/${automation.id}`, headers,
+                payload: { expectedTemplateVersion: selected.expectedTemplateVersion,
+                    sessionLifecycleMigrations: sessionLifecycleMigrations.map((item, index) => index === 0
+                        ? { ...item, expectedRevision: item.expectedRevision + 1 } : item) } });
+            expect(stale.statusCode).toBe(400);
+            expect(await db.automationTrigger.findMany({ where: { id: { in: retained.map(item => item.id) } },
+                orderBy: { id: "asc" } })).toEqual([...retained].sort((a, b) => a.id.localeCompare(b.id)));
+            const patch = await app.inject({ method: "PATCH", url: `/v3/automations/${automation.id}`, headers,
+                payload: { expectedTemplateVersion: selected.expectedTemplateVersion, sessionLifecycleMigrations } });
+            expect(patch.statusCode, patch.body).toBe(200);
+            const repeated = await app.inject({ method: "PATCH", url: `/v3/automations/${automation.id}`, headers,
+                payload: { expectedTemplateVersion: selected.expectedTemplateVersion, sessionLifecycleMigrations } });
+            expect(repeated.statusCode).toBe(400);
+            const afterPage = await app.inject({ method: "POST", url: "/v3/automations/query", headers,
+                payload: { details: true, legacySessionLifecycleSelections: true } });
+            expect(afterPage.statusCode).toBe(200);
+            expect(AutomationDefinitionDetailsResponseSchema.parse(afterPage.json()).legacySessionLifecycleSelections).toEqual([]);
+        });
+        expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).toEqual(before);
+        expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: scheduleBefore.id } })).toEqual(scheduleBefore);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: missed.id } })).toEqual(missed);
+        for (const original of retained) {
+            const current = await db.automationTrigger.findUniqueOrThrow({ where: { id: original.id } });
+            const { definitionEnvelope, subjectKind, subjectKey, ...unchanged } = current;
+            const { definitionEnvelope: _envelope, subjectKind: _kind, subjectKey: _key, ...oldUnchanged } = original;
+            expect(unchanged).toEqual({ ...oldUnchanged,
+                sourceSessionId: original.sessionLifecyclePolicyKind === "currentTurn" ? session.id : null });
+            expect(subjectKind).toBe("session");
+            expect(subjectKey).toBeTruthy();
+            expect(openAutomationTriggerDefinitionStoredEnvelopeV1({
+                ...encryption,
+                binding: { v: 1, automationId: automation.id, triggerId: original.id, triggerRevision: 4, triggerKind: "sessionLifecycle" },
+                envelope: JSON.parse(definitionEnvelope!),
+            })).toMatchObject({ kind: "available", definition: { kind: "sessionLifecycle",
+                subject: { kind: "session", sessionId: session.id }, policy: { kind: original.sessionLifecyclePolicyKind } } });
+        }
+    });
+
     it("stores and reads a Session-B Habit targeting A through the Action, HTTP and SQLite owners", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = await seedExecutionMachine(account.id);
@@ -223,14 +341,16 @@ describe("automationCrudService (integration)", () => {
         const project = { machineId, directory: "/authored-a" };
         const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { conversation: destination },
             blocks: [{ kind: "step", id: "first", name: "Habit B", document: { text: "Reply HABIT B", references: [], attachments: [] },
-                execution: { engine: { agentTarget: { kind: "agent", identity: { pluginId: "acme.external-agent", localId: "agent" } } },
+                execution: { agentTarget: { kind: "agent", identity: { pluginId: "acme.external-agent", localId: "agent" } },
                     conversation: destination }, result: { kind: "text" } }] });
         await withAuthenticatedTestApp(registerAutomationV3Routes, async (app) => {
             const headers = { "x-test-user-id": account.id };
             const unexpected = async (): Promise<never> => { throw new Error("Unexpected Artifact or saved Workflow access"); };
             const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unexpected, list: unexpected,
                 create: unexpected, update: unexpected, delete: unexpected }, encodeListCursor: (row) => row.artifactId, assertDefinitionWriteAllowed: unexpected });
-            const triggers = createWorkflowTriggerActions({
+            const triggers = createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+                randomBytes,
                 automations: {
                     create: async (input, beforeWrite) => {
                         await beforeWrite?.();
@@ -249,6 +369,12 @@ describe("automationCrudService (integration)", () => {
                         expect(response.statusCode).toBe(200);
                         return AutomationDefinitionListResponseSchema.parse(response.json());
                     },
+                    listDetails: async input => {
+                        const response = await app.inject({ method: "POST", url: "/v3/automations/query", headers,
+                            payload: { ...input, details: true } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailsResponseSchema.parse(response.json());
+                    },
                     reconcile: async (id, input, _current, beforeWrite) => {
                         await beforeWrite?.();
                         const response = await app.inject({ method: "PUT", url: `/v3/automations/${id}`, headers, payload: input });
@@ -258,9 +384,6 @@ describe("automationCrudService (integration)", () => {
                     delete: unexpected,
                 },
                 newId: () => randomUUID(), resolveWorkflow: unexpected,
-                openContext: async (row) => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === "plain" ? row.executionRecipe.workflow.v : null,
-                sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
-                    v: 2, templateVersion, workflow: { t: "plain", v: context }, triggerEvidence: null }),
                 resolveSession: async (id) => {
                     const row = await db.session.findFirst({ where: { id, accountId: account.id } });
                     if (!row) throw Object.assign(new Error("target_unavailable"), { code: "target_unavailable" });
@@ -270,30 +393,27 @@ describe("automationCrudService (integration)", () => {
             const boundary = createActionExecutor({ workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true,
                 definitions, triggers, runs: { execute: unexpected } }) });
             const caller = { surface: "ui", authority: "present_user" } as const;
-            const request = { sessionId: sessionB.id, project, target: { kind: "inline", definition }, trigger: {
+            const request = { lifetimeSession: { sessionId: sessionB.id }, project, target: { kind: "inline", definition }, trigger: {
                 kind: "schedule", enabled: false, schedule: { kind: "cron", scheduleExpr: "0 9 * * *", everyMs: null, timezone: "UTC" } } } as const;
-            const added = await boundary.execute("session.trigger.add", request, caller);
+            const added = await boundary.execute("workflow.trigger.add", request, caller);
             expect(added).toMatchObject({ ok: true });
             if (!added.ok) throw new Error(added.errorCode);
             const receipt = WorkflowTriggerWriteResultV1Schema.parse(added.result);
             expect(await db.automation.findUnique({ where: { id: receipt.set.automationId }, include: { assignments: true } }))
                 .toMatchObject({ scopeSessionId: sessionB.id, assignments: [{ machineId }] });
-            const listed = await boundary.execute("session.trigger.list", { sessionId: sessionB.id }, caller);
+            const listed = await boundary.execute("workflow.trigger.list", { lifetimeSession: request.lifetimeSession }, caller);
             expect(listed).toMatchObject({ ok: true });
             if (!listed.ok) throw new Error(listed.errorCode);
-            expect(SessionTriggerListResultV1Schema.parse(listed.result).sets).toEqual([receipt.set]);
+            expect(WorkflowTriggerListResultV1Schema.parse(listed.result).sets).toEqual([receipt.set]);
             expect(receipt.set).toMatchObject({ project, destinations: { targetSessionIds: [sessionA.id] },
                 context: { inlineDefinition: { defaults: { conversation: destination }, blocks: [{ execution: { conversation: destination } }] } } });
-            const updated = await boundary.execute("session.trigger.update", { sessionId: sessionB.id, triggerId: receipt.triggerId,
-                expectedRevision: receipt.set.revision, patch: { trigger: { kind: "sessionLifecycle", sourceSessionId: sessionB.id,
+            const subject = { kind: "session", serverId: await getOrCreateServerIdentityId(), sessionId: sessionB.id } as const;
+            const updated = await boundary.execute("workflow.trigger.update", { automationId: receipt.set.automationId, triggerId: receipt.triggerId,
+                expectedRevision: receipt.set.revision, patch: { trigger: { kind: "sessionLifecycle", subject,
                     events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } } } }, caller);
+            if (!updated.ok) throw new Error(JSON.stringify(updated));
             expect(updated).toMatchObject({ ok: true, result: { set: { project, destinations: { targetSessionIds: [sessionA.id] },
-                triggers: [{ kind: "sessionLifecycle", sourceSessionId: sessionB.id }] } } });
-            // Mis-wiring the scope to A while the lifecycle producer still names B is rejected before storage.
-            expect(await boundary.execute("session.trigger.add", { ...request, sessionId: sessionA.id,
-                trigger: { kind: "sessionLifecycle", enabled: false, sourceSessionId: sessionB.id,
-                    events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } } }, caller))
-                .toMatchObject({ ok: false, errorCode: "invalid_input", details: { code: "session_trigger_source_mismatch" } });
+                triggers: [{ kind: "sessionLifecycle", subject }] } } });
             expect(await db.automation.count({ where: { accountId: account.id } })).toBe(1);
         });
     });
@@ -304,22 +424,24 @@ describe("automationCrudService (integration)", () => {
             id: "session-old", accountId: account.id, tag: randomUUID(),
             metadata: "opaque-retained-e2ee-metadata", encryptionMode: "e2ee",
         } });
-        const input = parseAutomationUpsertInput({
-            name: "Retained Session", enabled: false, schedule: { kind: "manual" },
-            targetType: "existing_session", templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
-        }, { accountMode: "plain", allowLegacyEncryptedExistingSessionTemplate: true });
+        const input = {
+            name: "Retained Session", enabled: false, schedule: { kind: "manual" as const },
+            targetType: "existing_session" as const, templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+            legacyTemplateEnvelopeAdmission: readLegacyExistingSessionTemplateAdmission(
+                AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, "existing_session"),
+        };
         const retained = await createAutomation({ accountId: account.id, input });
         expect(retained).toMatchObject({ templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, templateVersion: 1 });
         await expect(reconcileAutomationDefinition({ accountId: account.id, automationId: retained.id, input: {
             expectedTemplateVersion: 1, name: "Retained Session", description: null,
             enabled: false, assignments: [], triggers: [], removedTriggers: [],
-        } })).resolves.toMatchObject({ templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, templateVersion: 2 });
+        } })).resolves.toMatchObject({ templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, templateVersion: 1 });
         await expect(updateAutomation({ accountId: account.id, automationId: retained.id,
             input: { targetType: "new_session" } })).rejects.toBeInstanceOf(AutomationValidationError);
         await withAuthenticatedTestApp(registerAutomationV3Routes, async (app) => {
             const response = await app.inject({ method: "PATCH", url: `/v3/automations/${retained.id}`,
                 headers: { "x-test-user-id": account.id }, payload: {
-                    expectedTemplateVersion: 2,
+                    expectedTemplateVersion: 1,
                     templateCiphertext: JSON.stringify({ kind: "happier_automation_template_plain_v1",
                         payload: { ...JSON.parse(AUTOMATION_TEMPLATE_V02_PLAIN).payload, existingSessionId: session.id } }),
                 } });
@@ -336,7 +458,7 @@ describe("automationCrudService (integration)", () => {
         await expect(updateAutomation({ accountId: account.id, automationId: retained.id,
             input: { name: "Cannot rename after target mode changed" } })).rejects.toBeInstanceOf(AutomationValidationError);
         await expect(getAutomation({ accountId: account.id, automationId: retained.id }))
-            .resolves.toMatchObject({ name: "Retained Session", templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, templateVersion: 2 });
+            .resolves.toMatchObject({ name: "Retained Session", templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, templateVersion: 1 });
         await db.session.update({ where: { id: session.id }, data: {
             metadata: JSON.stringify({ flavor: "pi", piSessionId: "plain-session" }),
         } });
@@ -349,12 +471,12 @@ describe("automationCrudService (integration)", () => {
             const plainTemplate = (sessionId: string) => JSON.stringify({ kind: "happier_automation_template_plain_v1",
                 payload: { ...JSON.parse(AUTOMATION_TEMPLATE_V02_PLAIN).payload, existingSessionId: sessionId } });
             const retarget = await app.inject({ method: "PATCH", url: `/v3/automations/${retained.id}`, headers,
-                payload: { expectedTemplateVersion: 2, templateCiphertext: plainTemplate(otherTarget.id) } });
+                payload: { expectedTemplateVersion: 1, templateCiphertext: plainTemplate(otherTarget.id) } });
             expect(retarget.statusCode).toBe(400);
             const recovery = await app.inject({ method: "PATCH", url: `/v3/automations/${retained.id}`, headers,
-                payload: { expectedTemplateVersion: 2, templateCiphertext: plainTemplate(session.id) } });
+                payload: { expectedTemplateVersion: 1, templateCiphertext: plainTemplate(session.id) } });
             expect(recovery.statusCode, recovery.body).toBe(200);
-            expect(recovery.json()).toMatchObject({ targetType: "existingSession", templateVersion: 3,
+            expect(recovery.json()).toMatchObject({ targetType: "existingSession", templateVersion: 2,
                 templateCiphertext: plainTemplate(session.id) });
         });
     });
@@ -370,6 +492,88 @@ describe("automationCrudService (integration)", () => {
         await expect(db.automation.findUniqueOrThrow({ where: { id: retained.id } }))
             .resolves.toMatchObject({ name: "Unbound predecessor", templateVersion: 1 });
         await expect(deleteAutomation({ accountId: account.id, automationId: retained.id })).resolves.toEqual({ removedRevision: retained.templateVersion });
+    });
+
+    it.each([
+        { caseName: "retained encrypted Session", reason: "review_required",
+            targetType: "existing_session", templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED },
+        { caseName: "missing retained Session id", reason: "conversation_unrepresentable",
+            targetType: "existing_session", templateCiphertext: AUTOMATION_TEMPLATE_V02_PLAIN },
+        { caseName: "legacy encryption choice on a new Session", reason: "spawn_unrepresentable",
+            targetType: "new_session", templateCiphertext: retainedPlainTemplate({ sessionEncryptionMode: "plain" }) },
+        { caseName: "legacy terminal settings", reason: "settings_unrepresentable",
+            targetType: "new_session", templateCiphertext: retainedPlainTemplate({ terminal: { mode: "retired-0.2-mode" } }) },
+        { caseName: "predecessor UI Codex selector with incompatible settings", reason: "settings_unrepresentable",
+            targetType: "new_session", templateCiphertext: retainedPlainTemplate({
+                agent: "codex", terminal: { mode: "retired-0.2-mode" }, codexBackendMode: "mcp",
+            }) },
+        // The predecessor server accepted arbitrary plain payload fields. Its UI wrote the
+        // Codex selector above, while a direct client could include a runtime descriptor.
+        { caseName: "retained explicit runtime descriptor with incompatible settings", reason: "runtime_descriptor_unsupported",
+            targetType: "new_session", templateCiphertext: retainedPlainTemplate({
+                agent: "codex", terminal: { mode: "retired-0.2-mode" },
+                runtimeDescriptorV1: { v: 1, agentId: "codex", agent: { backendMode: "appServer" } },
+            }) },
+        { caseName: "legacy Machine id beyond the Workflow target bound", reason: "workspace_unrepresentable",
+            targetType: "new_session", templateCiphertext: AUTOMATION_TEMPLATE_V02_PLAIN, machineId: "m".repeat(192) },
+    ] as const)("refuses $caseName without changing a retained 0.2 row", async (fixture) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = "machineId" in fixture ? fixture.machineId : await seedExecutionMachine(account.id);
+        if ("machineId" in fixture) await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: "{}" } });
+        const row = await db.automation.create({ data: {
+            accountId: account.id, name: "Retained refusal", enabled: true, targetType: fixture.targetType,
+            templateCiphertext: fixture.templateCiphertext, templateVersion: 7,
+            assignments: { create: { machineId, enabled: true, priority: 3 } },
+            triggers: { create: { kind: "schedule", enabled: true, scheduleKind: "interval", everyMs: 60_000 } },
+        } });
+        const where = { id: row.id };
+        const readStored = () => db.automation.findUniqueOrThrow({ where, include: { assignments: true, triggers: true } });
+        const before = await readStored();
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": account.id };
+            const url = `/v3/automations/${row.id}`;
+            const read = async () => {
+                const response = await app.inject({ method: "GET", url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionDetailSchema.parse(response.json());
+            };
+            const unused = async (): Promise<never> => { throw new Error("Unexpected Automation transport operation"); };
+            const actions = createAccountWorkflowTriggerActions({
+                resolveEncryption: async () => ({ kind: "available", witness: { mode: "plain", version: 1, contentKeyFingerprint: null } }),
+                randomBytes, newId: randomUUID, resolveWorkflow: unused,
+                automations: {
+                    get: read, list: unused, listDetails: unused, create: unused, delete: unused,
+                    reconcile: async (_id, input) => {
+                        const response = await app.inject({ method: "PUT", url, headers, payload: input });
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                },
+            });
+            const persisted = await read();
+            expect(persisted.templateCiphertext).toBe(fixture.templateCiphertext);
+            expect(await actions.list({ automationId: row.id })).toMatchObject({
+                sets: [{ automationId: row.id, revision: 7, enabled: true, legacy: { editable: false, reason: "created_in_0_2" } }],
+            });
+            await expect(actions.update({ automationId: row.id, expectedRevision: 7, patch: { enabled: false } }))
+                .rejects.toMatchObject({ code: "legacy_conversion_unsupported", details: { reason: fixture.reason } });
+            expect(await read()).toEqual(persisted);
+        });
+        expect(await readStored()).toEqual(before);
+    });
+
+    it("leaves contradictory retained Session framing unchanged when the current read refuses it", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const retained = await db.automation.create({ data: {
+            accountId: account.id, name: "Wrong predecessor target", targetType: "new_session",
+            templateCiphertext: readV02Fixture("AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN"), templateVersion: 1,
+        } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const response = await app.inject({ method: "GET", url: `/v3/automations/${retained.id}`,
+                headers: { "x-test-user-id": account.id } });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toEqual({ error: "automation_stored_content_unavailable" });
+        });
+        expect(await db.automation.findUniqueOrThrow({ where: { id: retained.id } })).toEqual(retained);
     });
 
     it.each(["zero", "plural"] as const)("converts a real 0.2 row through canonical reconciliation without changing its %s placements", async (placement) => {
@@ -504,10 +708,12 @@ describe("automationCrudService (integration)", () => {
             id: "session-old", accountId: account.id, tag: randomUUID(),
             metadata: "opaque-retained-e2ee-metadata", encryptionMode: "e2ee",
         } });
-        const retained = await createAutomation({ accountId: account.id, input: parseAutomationUpsertInput({
+        const retained = await createAutomation({ accountId: account.id, input: {
             name: "Retained during transition", enabled: false, schedule: { kind: "manual" },
             targetType: "existing_session", templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
-        }, { accountMode: "e2ee", allowLegacyEncryptedExistingSessionTemplate: true }) });
+            legacyTemplateEnvelopeAdmission: readLegacyExistingSessionTemplateAdmission(
+                AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, "existing_session"),
+        } });
         const directive = { action: "migrate" as const, templates: [{
             automationId: retained.id, expectedTemplateVersion: retained.templateVersion,
             templateCiphertext: retained.templateCiphertext, triggerDefinitionEnvelopes: [],
@@ -519,6 +725,25 @@ describe("automationCrudService (integration)", () => {
             .resolves.toMatchObject({ templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED, templateVersion: 2 });
         await expect(db.session.findUniqueOrThrow({ where: { id: "session-old" } }))
             .resolves.toMatchObject({ encryptionMode: "e2ee" });
+    });
+
+    it("selects only saved Account cleanup bodies when a Session retains the same source", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: "{}" } });
+        const source = randomUUID();
+        const savedId = randomUUID();
+        await db.automation.createMany({ data: [
+            { id: savedId, accountId: account.id, name: "Saved cleanup", workflowDefinitionId: source, templateCiphertext: "{}" },
+            { id: randomUUID(), accountId: account.id, name: "Session", scopeSessionId: session.id,
+                workflowDefinitionId: source, templateCiphertext: "{}" },
+            { id: randomUUID(), accountId: account.id, name: "Inline", templateCiphertext: "{}" },
+            { id: randomUUID(), accountId: other.id, name: "Other Account", workflowDefinitionId: source, templateCiphertext: "{}" },
+        ] });
+        const selected = await listAutomationDefinitionsPage({ accountId: account.id,
+            scope: "account_saved", workflowDefinitionIds: [source], details: true });
+        expect(selected.automations).toHaveLength(1);
+        expect(selected.automations.map(row => row.id)).toEqual([savedId]);
     });
 
     it("persists workflow trigger references and session scope through create, patch and reconciliation", async () => {
@@ -771,6 +996,12 @@ describe("automationCrudService (integration)", () => {
                 automations: {
                     get: read,
                     list: async () => ({ automations: [await read()], nextCursor: null }),
+                    listDetails: async input => {
+                        const response = await app.inject({ method: "POST", url: "/v3/automations/query", headers,
+                            payload: { ...input, details: true } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailsResponseSchema.parse(response.json());
+                    },
                     reconcile: async (id, input) => {
                         const response = await app.inject({ method: "PUT", url: `/v3/automations/${id}`, headers, payload: input });
                         expect(response.statusCode).toBe(200);
@@ -836,6 +1067,49 @@ describe("automationCrudService (integration)", () => {
             kind: "schedule", enabled: false, revision: 0, everyMs: 120_000,
         });
         expect(scheduled.triggers[0]!.id).not.toBe(scheduled.triggers[1]!.id);
+    });
+
+    it("publishes independent concurrent trigger revisions through HTTP and rejects a mis-bound trigger", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const headers = { "x-test-user-id": account.id };
+            const create = await app.inject({ method: "POST", url: "/v3/automations", headers, payload: {
+                automationId: randomUUID(), name: "Concurrent trigger edits", enabled: false,
+                executionRecipe: currentRecipe(1), assignments: [],
+                triggers: [triggerInput(intervalTrigger(60_000, false)), triggerInput(intervalTrigger(120_000, false))],
+            } });
+            expect(create.statusCode, create.body).toBe(200);
+            const definition = AutomationDefinitionDetailSchema.parse(create.json());
+            const responses = await Promise.all(definition.triggers.map(trigger => app.inject({
+                method: "PATCH", url: `/v3/automations/${definition.id}/triggers`, headers,
+                payload: { triggerId: trigger.id, expectedRevision: trigger.revision, enabled: true },
+            })));
+            const updates = responses.map(response => {
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionDetailSchema.parse(response.json());
+            });
+            expect(updates.map(update => update.templateVersion).sort()).toEqual([2, 3]);
+            const read = await app.inject({ method: "GET", url: `/v3/automations/${definition.id}`, headers });
+            expect(read.statusCode, read.body).toBe(200);
+            expect(AutomationDefinitionDetailSchema.parse(read.json())).toMatchObject({
+                templateVersion: 3, triggers: definition.triggers.map(trigger => ({ id: trigger.id, revision: 1, enabled: true })),
+            });
+            const stale = await app.inject({ method: "PATCH", url: `/v3/automations/${definition.id}/triggers`, headers,
+                payload: { triggerId: definition.triggers[0]!.id, expectedRevision: 0, enabled: false } });
+            expect(stale.statusCode).toBe(409);
+            expect(stale.json()).toEqual({ error: "automation_trigger_revision_conflict" });
+
+            const other = await createAutomation({ accountId: account.id, input: {
+                automationId: randomUUID(), name: "Other definition", enabled: false,
+                executionRecipe: currentRecipe(1), assignments: [], triggers: [],
+            } });
+            const misBound = await app.inject({ method: "PATCH", url: `/v3/automations/${other.id}/triggers`, headers,
+                payload: { triggerId: definition.triggers[0]!.id, expectedRevision: 1, enabled: false } });
+            expect(misBound.statusCode).toBe(404);
+            expect(misBound.json()).toEqual({ error: "automation_not_found" });
+            expect((await getAutomation({ accountId: account.id, automationId: other.id }))?.templateVersion).toBe(1);
+            expect((await getAutomation({ accountId: account.id, automationId: definition.id }))?.templateVersion).toBe(3);
+        });
     });
 
     it("requires workflow occurrence evidence exactly for private-input causes", async () => {
@@ -1045,7 +1319,7 @@ describe("automationCrudService (integration)", () => {
         })).rejects.toThrow(AutomationValidationError);
     });
 
-    it("keeps private trigger definition envelopes and unused status relations out of the list read", async () => {
+    it("keeps private trigger definition envelopes out of the list response and omits unused status relations from the read", async () => {
         const account = await db.account.create({
             data: { encryptionMode: "plain" },
             select: { id: true },
@@ -1090,9 +1364,19 @@ describe("automationCrudService (integration)", () => {
         expect(listedAutomation).toBeDefined();
         const listedEventTrigger = listedAutomation!.triggers.find((trigger) => trigger.kind === "pluginEvent");
         expect(listedEventTrigger).toBeDefined();
-        expect(listedEventTrigger!).not.toHaveProperty("definitionEnvelope");
-        expect(JSON.stringify(listedEventTrigger!)).not.toContain("Private repository label");
         expect(listedEventTrigger!).not.toHaveProperty("eventSourceStatus");
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/query",
+                headers: { "x-test-user-id": account.id }, payload: {} });
+            expect(response.statusCode, response.body).toBe(200);
+            const page = AutomationDefinitionListResponseSchema.parse(response.json());
+            const publicTrigger = page.automations.find(row => row.id === automation.id)?.triggers
+                .find(trigger => trigger.kind === "pluginEvent");
+            expect(publicTrigger).toBeDefined();
+            expect(publicTrigger).not.toHaveProperty("triggerDefinitionEnvelope");
+            expect(response.body).not.toContain("Private repository label");
+        });
 
         const detail = await getAutomation({ accountId: account.id, automationId: automation.id });
         const detailEventTrigger = detail?.triggers.find((trigger) => trigger.kind === "pluginEvent");
@@ -1172,6 +1456,47 @@ describe("automationCrudService (integration)", () => {
             trigger: intervalTrigger(120_000, false),
         })).rejects.toBeInstanceOf(AutomationTriggerCreateConflictError);
     });
+
+    it.each(["patch", "reconcile", "trigger"] as const)(
+        "leaves equal %s authoring without writes, publications or revision changes",
+        async operation => {
+            const account = await db.account.create({ data: { encryptionMode: "plain" } });
+            const created = await createAutomation({ accountId: account.id, input: {
+                automationId: randomUUID(), name: "Unchanged authoring", description: null,
+                enabled: false, executionRecipe: currentRecipe(1), assignments: [],
+                triggers: [triggerInput(intervalTrigger(60_000))],
+            } });
+            const trigger = created.triggers[0]!;
+            const before = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
+            const writes: string[] = [];
+            // Observe actual database IO; normalization, admission and publication stay real.
+            const restore = observeSqliteRequests({ before(request) {
+                if (request.model?.startsWith("Automation") || request.model === "AccountChange") {
+                    if (/^(create|update|delete|upsert)/u.test(request.action)) writes.push(`${request.model}.${request.action}`);
+                }
+            } });
+            try {
+                const unchanged = operation === "patch"
+                    ? await updateAutomation({ accountId: account.id, automationId: created.id,
+                        expectedTemplateVersion: created.templateVersion,
+                        input: { name: created.name, description: created.description, enabled: created.enabled, assignments: [] } })
+                    : operation === "trigger"
+                        ? await updateAutomationTrigger({ accountId: account.id, automationId: created.id,
+                            triggerId: trigger.id, expectedRevision: trigger.revision,
+                            trigger: intervalTrigger(60_000) })
+                        : await reconcileAutomationDefinition({ accountId: account.id, automationId: created.id, input: {
+                            expectedTemplateVersion: created.templateVersion, name: created.name,
+                            description: created.description, enabled: created.enabled, assignments: [], removedTriggers: [],
+                            triggers: [{ kind: "existing", triggerId: trigger.id, expectedRevision: trigger.revision,
+                                enabled: trigger.enabled, trigger: intervalTrigger(60_000) }],
+                        } });
+                expect(unchanged).toMatchObject({ id: created.id, templateVersion: created.templateVersion,
+                    updatedAt: created.updatedAt, triggers: [{ id: trigger.id, revision: trigger.revision, updatedAt: trigger.updatedAt }] });
+                expect(writes).toEqual([]);
+                await expect(db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).resolves.toEqual(before);
+            } finally { restore(); }
+        },
+    );
 
     it("preserves trigger identities, revisions, and next-run state across name and recipe edits", async () => {
         const account = await db.account.create({
@@ -1456,6 +1781,16 @@ describe("automationCrudService (integration)", () => {
             automationId: created.id,
             idempotencyKey: "conversation:reserved-for-direct-invocation",
         })).resolves.toMatchObject({ id: prefixedManual!.id, causeKind: "manual" });
+
+        expect(prefixedManual!.id).not.toBe(first!.id);
+        const queuedManualRuns = await db.automationRun.findMany({
+            where: { automationId: created.id }, select: { id: true, state: true },
+        });
+        expect(queuedManualRuns).toHaveLength(2);
+        expect(queuedManualRuns).toEqual(expect.arrayContaining([
+            { id: first!.id, state: "queued" },
+            { id: prefixedManual!.id, state: "queued" },
+        ]));
 
         await setAutomationEnabled({
             accountId: account.id, automationId: created.id, enabled: false,

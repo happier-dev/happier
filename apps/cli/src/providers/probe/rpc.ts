@@ -1,12 +1,10 @@
 import { z } from 'zod/mini';
 
-import { PROVIDER_CATALOG_LIMITS_V1 } from '@happier-dev/protocol/providers/catalog/limits';
-import { PROVIDER_ENDPOINT_SAFETY_LIMITS } from '@happier-dev/protocol/providers/safety/limits';
 import { ProviderObservationAuthorizationFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderProbeObservationIdentityV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from '@happier-dev/protocol/providers/ids';
-import type { ProviderErrorV1, ProviderObservationAuthorizationFingerprintV1, ProviderProbeObservationIdentityV1 } from '@happier-dev/protocol';
+import type { ProviderErrorV1, ProviderModelDescriptorV1, ProviderObservationAuthorizationFingerprintV1, ProviderProbeObservationIdentityV1 } from '@happier-dev/protocol';
 import type { DaemonProviderModelRowV1, DaemonProviderModelsResponseV1 } from '@happier-dev/protocol/rpc/providers';
 
 import type {
@@ -60,7 +58,9 @@ export type ResolvedProviderProbeRpcRequest = Readonly<{
   }>;
 }>;
 
-export type ProviderSavedModelsRpcRow = Readonly<DaemonProviderModelRowV1>;
+export type ProviderSavedModelsRpcRow = Readonly<Omit<DaemonProviderModelRowV1, 'descriptor'> & {
+  descriptor?: ProviderModelDescriptorV1;
+}>;
 
 /** Host projections accept string identities and immutable rows; the RPC
  * schema owns validation/branding and all wire fields and discriminants. */
@@ -98,9 +98,6 @@ function canonicalAuthorizationFingerprints(
   const fingerprints = resolved.observationAuthorizationFingerprints
     .map((value) => ProviderObservationAuthorizationFingerprintV1Schema.parse(value))
     .sort();
-  if (fingerprints.length > PROVIDER_CATALOG_LIMITS_V1.maxCatalogProbes) {
-    throw new TypeError('Provider probe authorization fingerprint set exceeds the catalog probe limit');
-  }
   if (new Set(fingerprints).size !== fingerprints.length) {
     throw new TypeError('Provider probe authorization fingerprint set must be unique');
   }
@@ -132,7 +129,7 @@ export function createResolvedProviderProbeRunner(dependencies: Readonly<{
   schedule(
     key: string,
     trigger: ProviderProbeRefreshTrigger,
-    operation: () => Promise<ProviderCatalogRefreshResult>,
+    operation: (signal: AbortSignal) => Promise<ProviderCatalogRefreshResult>,
     options: ProviderProbeSchedulerWaiterOptions<ProviderCatalogRefreshResult>,
   ): Promise<ProviderCatalogRefreshResult>;
 }>) {
@@ -147,17 +144,15 @@ export function createResolvedProviderProbeRunner(dependencies: Readonly<{
       connectionId: resolved.connectionId,
       machineId: resolved.machineId,
     };
-    return dependencies.schedule(key, trigger, () => dependencies.refresh(resolved, operationLifetime), {
+    return dependencies.schedule(key, trigger, (signal) => dependencies.refresh({
+      ...resolved,
+      ...(resolved.operationScope ? { operationScope: { ...resolved.operationScope,
+        lifetime: { ...resolved.operationScope.lifetime, signal } } } : {}),
+    }, { wallDeadlineAtMs: operationLifetime?.wallDeadlineAtMs ?? Infinity, signal }), {
       ...waiterLifetime,
       unavailable: () => ({
         status: 'error',
         error: createProviderErrorV1('provider_endpoint_unavailable', identity),
-      }),
-      // No endpoint request is attempted when local probe admission is full,
-      // so the refusal must not read as a provider outage.
-      localCapacityUnavailable: () => ({
-        status: 'error',
-        error: createProviderErrorV1('provider_probe_capacity_exhausted', identity),
       }),
     });
   };
@@ -180,7 +175,7 @@ export function createProviderProbeRpcHandler(dependencies: Readonly<{
   schedule(
     key: string,
     trigger: ProviderProbeRefreshTrigger,
-    operation: () => Promise<ProviderCatalogRefreshResult>,
+    operation: (signal: AbortSignal) => Promise<ProviderCatalogRefreshResult>,
     options: ProviderProbeSchedulerWaiterOptions<ProviderCatalogRefreshResult>,
   ): Promise<ProviderCatalogRefreshResult>;
 }>) {
@@ -194,7 +189,7 @@ export function createProviderProbeRpcHandler(dependencies: Readonly<{
     // One budget for the whole operation, started before registry and DNS
     // resolution. Every later stage — scheduler admission, destination
     // re-resolution, establishment and body — spends what is left of it.
-    const wallDeadlineAtMs = now() + PROVIDER_ENDPOINT_SAFETY_LIMITS.maxWallTimeMs;
+    const wallDeadlineAtMs = Infinity;
     // Pre-admission resolution belongs to this caller alone, so its
     // cancellation interest applies. Admitted work is shared between waiters and
     // carries the deadline only: one waiter walking away must not cancel a

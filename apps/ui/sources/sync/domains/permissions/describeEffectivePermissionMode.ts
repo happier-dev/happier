@@ -1,6 +1,7 @@
 import type { AgentType } from '@/sync/domains/models/modelOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
+import type { ResolvedManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { getAgentCore, resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { normalizePermissionModeForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import {
@@ -8,7 +9,7 @@ import {
     readSessionModelsState,
     readSessionModesState,
 } from '@/sync/domains/sessionControl/readSessionControlMetadata';
-import { parsePermissionIntentAlias, resolveProviderNativePermissionModeForAgent } from '@happier-dev/agents';
+import { getAgentSessionModeDescriptor, parsePermissionIntentAlias, resolveProviderNativePermissionModeForAgent, type AgentSessionModeDescriptor } from '@happier-dev/agents';
 import { computeSessionModePickerControl } from '@/sync/domains/sessionControl/sessionModeControl';
 import { t } from '@/text';
 
@@ -29,6 +30,9 @@ export type EffectivePermissionModeReasonCode =
     | 'mcp_sandbox_restrictions_apply_on_spawn'
     | 'native_mode_overrides_permissions'
     | 'native_mode_pending'
+    | 'native_sandbox_on'
+    | 'native_sandbox_off'
+    | 'native_sandbox_unavailable'
     | 'applies_on_next_message';
 
 export type EffectivePermissionModeReason = Readonly<{
@@ -36,8 +40,26 @@ export type EffectivePermissionModeReason = Readonly<{
     params?: Readonly<Record<string, string>>;
 }>;
 
+function nativeSandboxReason(nativeSandbox: Pick<ResolvedManagedSessionDefaults['agentSandbox'], 'value' | 'availability'>): EffectivePermissionModeReason | null {
+    if (nativeSandbox.availability?.status === 'unavailable') {
+        return { code: 'native_sandbox_unavailable', params: { reason: nativeSandbox.availability.reason } };
+    }
+    return nativeSandbox.value ? { code: nativeSandbox.value === 'off' ? 'native_sandbox_off' : 'native_sandbox_on' } : null;
+}
+
+export function describeNativeSandbox(nativeSandbox: ResolvedManagedSessionDefaults['agentSandbox'] | undefined): string {
+    const reason = nativeSandbox ? nativeSandboxReason(nativeSandbox) : null;
+    return reason ? noteForReason(reason) : '';
+}
+
 function noteForReason(reason: EffectivePermissionModeReason): string {
     switch (reason.code) {
+        case 'native_sandbox_on':
+            return t('agentInput.permissionMode.nativeSandboxOn');
+        case 'native_sandbox_off':
+            return t('agentInput.permissionMode.nativeSandboxOff');
+        case 'native_sandbox_unavailable':
+            return t('agentInput.permissionMode.nativeSandboxUnavailable');
         case 'native_mode_overrides_permissions':
             return t('agentInput.permissionMode.nativeModeOverrides', { mode: reason.params?.mode ?? '' });
         case 'native_mode_pending':
@@ -68,6 +90,8 @@ export function describeEffectivePermissionMode(_params: {
     selectedMode: PermissionMode;
     metadata: Metadata | null;
     applyTiming: 'immediate' | 'next_prompt';
+    sessionModeDescriptor?: AgentSessionModeDescriptor | null;
+    nativeSandbox?: ResolvedManagedSessionDefaults['agentSandbox'];
 }): EffectivePermissionModeDescription {
     const agentId = resolveAgentIdFromFlavor(_params.agentType);
     const core = agentId ? getAgentCore(agentId) : null;
@@ -78,8 +102,12 @@ export function describeEffectivePermissionMode(_params: {
     );
 
     const selected = parsePermissionIntentAlias(_params.selectedMode) ?? 'default';
-    const normalized = normalizePermissionModeForAgentType(selected, _params.agentType);
+    const descriptor = _params.sessionModeDescriptor === undefined && agentId
+        ? getAgentSessionModeDescriptor(agentId) : _params.sessionModeDescriptor;
+    const normalized = normalizePermissionModeForAgentType(selected, _params.agentType, descriptor);
     const reasons: EffectivePermissionModeReason[] = [];
+    const sandboxReason = nativeSandboxReason(_params.nativeSandbox ?? { value: _params.metadata?.nativeSandbox, availability: undefined });
+    if (sandboxReason) reasons.push(sandboxReason);
 
     let effectiveMode: PermissionMode = normalized;
 
@@ -91,7 +119,6 @@ export function describeEffectivePermissionMode(_params: {
         return { effectiveMode, reasons, notes };
     }
 
-    const group = core.permissions.modeGroup;
     const permissionMapping = core.permissions.permissionModeMapping;
     const nativePolicy = permissionMapping
         ? computeSessionModePickerControl({ agentId, metadata: _params.metadata })
@@ -107,16 +134,18 @@ export function describeEffectivePermissionMode(_params: {
         }
     }
 
-    if (selected === 'plan' && !permissionMapping?.[selected]) {
+    if (selected === 'plan' && normalized !== 'plan' && !permissionMapping?.[selected]) {
         reasons.push({ code: 'plan_not_supported_for_provider' });
     }
 
-    const providerNative = permissionMapping?.[parsePermissionIntentAlias(effectiveMode) ?? 'default'] ?? resolveProviderNativePermissionModeForAgent({ agentId, mode: _params.selectedMode });
+    // A candidate list selects its first advertised id; describe the preferred candidate.
+    const mapped = permissionMapping?.[parsePermissionIntentAlias(effectiveMode) ?? 'default'];
+    const providerNative = (Array.isArray(mapped) ? mapped[0] : mapped) ?? resolveProviderNativePermissionModeForAgent({ agentId, mode: _params.selectedMode });
     if (!nativePolicy?.isExplicitOverride && providerNative !== effectiveMode) {
         reasons.push({ code: 'mode_mapped_for_provider', params: { providerMode: providerNative } });
     }
 
-    if (group === 'codexLike') {
+    if (descriptor?.source !== 'provider-native') {
         if (effectiveMode === 'read-only' || effectiveMode === 'plan') {
             reasons.push({ code: 'read_only_enforced_by_tool_gating' });
         } else if (effectiveMode === 'safe-yolo' || effectiveMode === 'yolo') {
@@ -124,7 +153,7 @@ export function describeEffectivePermissionMode(_params: {
         }
     }
 
-    if (effectiveMode === 'read-only' && providerNative !== 'read-only' && group !== 'codexLike') {
+    if (effectiveMode === 'read-only' && providerNative !== 'read-only' && descriptor?.source === 'provider-native') {
         reasons.push({ code: 'read_only_best_effort' });
     }
 

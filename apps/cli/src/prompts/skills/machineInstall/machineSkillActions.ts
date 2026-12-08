@@ -10,7 +10,7 @@ import type { SkillActionPortV1 } from '@happier-dev/protocol/prompts/library/sk
 import { readAvailablePluginSkillItemsV1, readCompleteSkillLibraryInventoryV1 } from '@happier-dev/protocol/prompts/library/skills/readSkillLibraryCatalog';
 import { SkillFoundListResultV1Schema, type SkillFoundListResultV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { scanNativeSkillRoots } from '@/prompts/skills/native/scanNativeSkillRoots';
-import { installMachineSkill, uninstallMachineSkill, refreshMachineSkillInstalls, isMachineSkillReceiptCurrent,
+import { installMachineSkill, uninstallMachineSkill, refreshMachineSkillInstalls, createMachineSkillReceiptMatcher,
   type MachineSkillInstallAgent, type MachineSkillInstallResult, type MachineSkillInstallContent } from './machineSkillInstall';
 
 export type MachineSkillActionsRowOutcome = Readonly<{
@@ -64,14 +64,24 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
     return { value: read.record.value, revision: read.revision,
       ...(read.authority === 'inactive' ? { sourceSettingsVersion: projection.sourceSettingsVersion } : {}) };
   }
+  const agentsById = new Map<string, MachineSkillInstallAgent>();
+  for (const agent of input.agents) if (!agentsById.has(agent.agentId)) agentsById.set(agent.agentId, agent);
   async function readContent(skillId: string, signal?: AbortSignal, pluginSkills?: readonly ReadOnlySkillV1[]): Promise<MachineSkillInstallContent> {
     current(signal);
-    const bundled = readReadOnlySkillContentV1(skillId, pluginSkills ?? await input.readPluginSkills(signal, [skillId]));
-    current(signal);
-    if (bundled) {
-      return { skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest };
+    const bundledDirect = readReadOnlySkillContentV1(skillId, pluginSkills ?? []);
+    if (bundledDirect) {
+      return { skillId, name: bundledDirect.frontmatter.name, bundleBody: bundledDirect.body, digest: bundledDirect.digest };
     }
-    if (isPluginSkillIdV1(skillId)) return fail('not_found');
+    if (isPluginSkillIdV1(skillId)) {
+      if (pluginSkills !== undefined) return fail('not_found');
+      const loadedPluginSkills = await input.readPluginSkills(signal, [skillId]);
+      current(signal);
+      const bundledPlugin = readReadOnlySkillContentV1(skillId, loadedPluginSkills);
+      if (bundledPlugin) {
+        return { skillId, name: bundledPlugin.frontmatter.name, bundleBody: bundledPlugin.body, digest: bundledPlugin.digest };
+      }
+      return fail('not_found');
+    }
     const artifact = await input.store.read(skillId, signal ? { signal } : undefined);
     current(signal);
     if (!artifact || artifact.id !== skillId) return fail('not_found');
@@ -81,9 +91,21 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
   }
   async function persist(read: ReceiptRead, upserts: readonly PromptExternalLinkEntryV1[], removals: readonly string[], signal?: AbortSignal): Promise<MachineSkillActionsRowOutcome> {
     if (upserts.length === 0 && removals.length === 0) return { status: 'unchanged' };
-    const links = read.value.links.filter(link => !(owns(link) && removals.includes(link.id)))
-      .map(link => owns(link) ? upserts.find(upsert => upsert.id === link.id) ?? link : link);
-    for (const receipt of upserts) if (!read.value.links.some(link => owns(link) && link.id === receipt.id)) links.push(receipt);
+    const removalSet = removals.length > 0 ? new Set(removals) : null;
+    const upsertById = upserts.length > 0 ? new Map(upserts.map(upsert => [upsert.id, upsert])) : null;
+    const seenOwnedIds = new Set<string>();
+    const links: PromptExternalLinkEntryV1[] = [];
+    for (const link of read.value.links) {
+      const owned = owns(link);
+      if (owned) {
+        seenOwnedIds.add(link.id);
+        if (removalSet?.has(link.id)) continue;
+        links.push(upsertById?.get(link.id) ?? link);
+      } else {
+        links.push(link);
+      }
+    }
+    for (const receipt of upserts) if (!seenOwnedIds.has(receipt.id)) links.push(receipt);
     try {
       current(signal);
       const result = await port.writeRecord({ record: { key: 'external-links', value: { ...read.value, links } },
@@ -100,7 +122,7 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
     current(signal);
     const selected: MachineSkillInstallAgent[] = [];
     for (const id of new Set(ids)) {
-      const agent = input.agents.find(agent => agent.agentId === id);
+      const agent = agentsById.get(id);
       if (!agent) return fail('unknown_agent');
       selected.push(agent);
     }
@@ -109,22 +131,24 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
   async function libraryContents(signal?: AbortSignal): Promise<readonly MachineSkillInstallContent[]> {
     if (!input.store.list) return fail('library_unavailable', 'inventory_unavailable');
     const list = input.store.list;
-    const inventory = await readCompleteSkillLibraryInventoryV1({ list: async ({ limit, cursor, coarseKind, signal }) => {
-      current(signal);
-      const page = await list({ limit, cursor, coarseKind, signal });
-      current(signal);
-      if (page.coverage !== 'complete') return fail('library_unavailable', 'inventory_incomplete');
-      return { ...page, coverage: 'complete' as const, items: page.items.map(item => {
-        if (!item.header) return fail('library_unavailable', 'header_unavailable');
-        return { ...item, artifactId: item.id, header: item.header };
-      }) };
-    } }, { includeBody: false, signal }).catch(error => {
-      current(signal); return fail('library_unavailable', errorCode(error));
-    });
-    const pluginSkills = await readAvailablePluginSkillItemsV1(() => input.readPluginSkills(signal), signal);
+    const [inventory, pluginSkills] = await Promise.all([
+      readCompleteSkillLibraryInventoryV1({ list: async ({ limit, cursor, coarseKind, signal }) => {
+        current(signal);
+        const page = await list({ limit, cursor, coarseKind, signal });
+        current(signal);
+        if (page.coverage !== 'complete') return fail('library_unavailable', 'inventory_incomplete');
+        return { ...page, coverage: 'complete' as const, items: page.items.map(item => {
+          if (!item.header) return fail('library_unavailable', 'header_unavailable');
+          return { ...item, artifactId: item.id, header: item.header };
+        }) };
+      } }, { includeBody: false, signal }).catch(error => {
+        current(signal); return fail('library_unavailable', errorCode(error));
+      }),
+      readAvailablePluginSkillItemsV1(() => input.readPluginSkills(signal), signal),
+    ]);
     current(signal);
-    const opened = await Promise.all([
-      ...inventory.map(async artifact => {
+    const openedArtifacts = await Promise.all(
+      inventory.map(async artifact => {
         try { return await readContent(artifact.artifactId, signal, pluginSkills); }
         catch (error) {
           current(signal);
@@ -134,9 +158,20 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
           throw error;
         }
       }),
-      ...[...FIRST_PARTY_SKILLS_V1, ...pluginSkills].map(stub => readContent(stub.skillId, signal, pluginSkills)),
-    ]).catch(error => { current(signal); return fail('library_unavailable', errorCode(error)); });
-    return opened.filter((content): content is MachineSkillInstallContent => content !== null);
+    ).catch(error => { current(signal); return fail('library_unavailable', errorCode(error)); });
+    const contents: MachineSkillInstallContent[] = [];
+    for (const item of openedArtifacts) if (item !== null) contents.push(item);
+    for (const stub of FIRST_PARTY_SKILLS_V1) {
+      const bundled = readReadOnlySkillContentV1(stub.skillId, pluginSkills);
+      if (!bundled) return fail('library_unavailable', 'not_found');
+      contents.push({ skillId: stub.skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest });
+    }
+    for (const stub of pluginSkills) {
+      const bundled = readReadOnlySkillContentV1(stub.skillId, pluginSkills);
+      if (!bundled) return fail('library_unavailable', 'not_found');
+      contents.push({ skillId: stub.skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest });
+    }
+    return contents;
   }
   return {
     found: async (request: Readonly<{ directory?: string; signal?: AbortSignal }> = {}): Promise<SkillFoundListResultV1> => {
@@ -146,20 +181,26 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
       current(request.signal);
       // Library membership and install receipts annotate native rows only.
       if (scan.items.length === 0) return SkillFoundListResultV1Schema.parse({ scannedAt: nowMs(), roots: scan.roots, items: [] });
-      const contents = await libraryContents(request.signal);
-      const receipts = await readReceipts(request.signal);
+      const [contents, receipts] = await Promise.all([libraryContents(request.signal), readReceipts(request.signal)]);
       current(request.signal);
       const context = filesystem(receipts.value.links);
+      const skillIdByDigest = new Map<string, string>();
+      const libraryNames = new Set<string>();
+      for (const skill of contents) {
+        if (!skillIdByDigest.has(skill.digest)) skillIdByDigest.set(skill.digest, skill.skillId);
+        libraryNames.add(skill.name);
+      }
+      const isReceiptCurrent = createMachineSkillReceiptMatcher(context);
       return SkillFoundListResultV1Schema.parse({ scannedAt: nowMs(), roots: scan.roots, items: scan.items.map(item => ({
-        ...item, inLibrary: contents.find(skill => skill.digest === item.digest)?.skillId ?? null,
-        masksLibrary: item.scope !== 'plugin' && contents.some(skill => skill.name === item.name),
-        happierInstalled: item.scope !== 'plugin' && context.receipts.some(receipt => isMachineSkillReceiptCurrent(context, receipt, item)),
+        ...item,
+        inLibrary: skillIdByDigest.get(item.digest) ?? null,
+        masksLibrary: item.scope !== 'plugin' && libraryNames.has(item.name),
+        happierInstalled: item.scope !== 'plugin' && isReceiptCurrent(item),
       })) });
     },
     install: async (request: Readonly<{ skillId: string; agents?: readonly string[]; signal?: AbortSignal }>): Promise<MachineSkillActionsMutation> => {
       const agents = await selectedAgents(request.agents, request.signal);
-      const read = await readReceipts(request.signal);
-      const skill = await readContent(request.skillId, request.signal);
+      const [read, skill] = await Promise.all([readReceipts(request.signal), readContent(request.skillId, request.signal)]);
       current(request.signal);
       const changed = installMachineSkill({ ...filesystem(read.value.links, agents), skill, nowMs: nowMs() });
       return { ...changed, row: await persist(read, changed.upsertReceipts, [], request.signal) };
@@ -171,15 +212,56 @@ export function createMachineSkillActions(input: MachineSkillActionsInput) {
     },
     refresh: async (request: Readonly<{ artifactIds?: readonly string[]; signal?: AbortSignal }> = {}): Promise<MachineSkillActionsMutation> => {
       const read = await readReceipts(request.signal);
-      const receipts = read.value.links.filter(link => owns(link) && (request.artifactIds === undefined || request.artifactIds.includes(link.artifactId)));
+      const requestedIds = request.artifactIds === undefined ? null : new Set(request.artifactIds);
+      const receipts = read.value.links.filter(link => owns(link) && (requestedIds === null || requestedIds.has(link.artifactId)));
+      const uniqueSkillIds = [...new Set(receipts.map(receipt => receipt.artifactId))];
       const skills: MachineSkillInstallContent[] = [];
-      for (const skillId of new Set(receipts.map(receipt => receipt.artifactId))) {
-        try { skills.push(await readContent(skillId, request.signal)); }
-        catch { current(request.signal); } // Missing/unreadable content never authorizes a native write or deletion.
+      const pluginSkillIds: string[] = [];
+      const artifactSkillIds: string[] = [];
+      for (const skillId of uniqueSkillIds) {
+        const firstParty = readReadOnlySkillContentV1(skillId, []);
+        if (firstParty) {
+          skills.push({ skillId, name: firstParty.frontmatter.name, bundleBody: firstParty.body, digest: firstParty.digest });
+        } else if (isPluginSkillIdV1(skillId)) {
+          pluginSkillIds.push(skillId);
+        } else {
+          artifactSkillIds.push(skillId);
+        }
       }
+      const [pluginResult, artifactResults] = await Promise.all([
+        pluginSkillIds.length > 0
+          ? input.readPluginSkills(request.signal, pluginSkillIds).catch(() => { current(request.signal); return null; })
+          : Promise.resolve(null),
+        artifactSkillIds.length === 0
+          ? Promise.resolve(null)
+          : artifactSkillIds.length > 1 && input.store.readMany
+            ? input.store.readMany(artifactSkillIds, request.signal ? { signal: request.signal } : undefined)
+              .catch(() => { current(request.signal); return null; })
+            : Promise.allSettled(artifactSkillIds.map(id => input.store.read(id, request.signal ? { signal: request.signal } : undefined))),
+      ]);
       current(request.signal);
-      const changed = refreshMachineSkillInstalls({ ...filesystem(receipts.filter(receipt =>
-        skills.some(skill => skill.skillId === receipt.artifactId && skill.digest !== receipt.lastLibraryDigest))), skills, nowMs: nowMs() });
+      if (pluginResult) {
+        for (const skillId of pluginSkillIds) {
+          const bundled = readReadOnlySkillContentV1(skillId, pluginResult);
+          if (bundled) skills.push({ skillId, name: bundled.frontmatter.name, bundleBody: bundled.body, digest: bundled.digest });
+        }
+      }
+      if (artifactResults) {
+        for (let i = 0; i < artifactSkillIds.length; i += 1) {
+          const settled = artifactResults[i];
+          if (!settled || settled.status !== 'fulfilled') continue;
+          const skillId = artifactSkillIds[i]!;
+          const artifact = settled.value;
+          if (!artifact || artifact.id !== skillId) continue;
+          const content = readSkillBundleContentV1(artifact);
+          if (content) skills.push({ skillId, name: content.frontmatter.name, bundleBody: content.body, digest: content.digest });
+        }
+      }
+      const skillsById = new Map(skills.map(skill => [skill.skillId, skill]));
+      const changed = refreshMachineSkillInstalls({ ...filesystem(receipts.filter(receipt => {
+        const skill = skillsById.get(receipt.artifactId);
+        return skill !== undefined && skill.digest !== receipt.lastLibraryDigest;
+      })), skills, nowMs: nowMs() });
       return { ...changed, row: await persist(read, changed.upsertReceipts, [], request.signal) };
     },
   };

@@ -5,6 +5,10 @@
  */
 export const PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 = 200;
 export const PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 = 100;
+export const PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1 = 200;
+/** One mutation can also nullify at most one distinct source row per admitted edge. */
+export const PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1 =
+  PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 + PLUGIN_COLLECTION_RELATION_DELETE_MAX_EDGES_V1;
 
 export const PLUGIN_COLLECTION_LIMITS_V1 = Object.freeze({
   maximumStoredRowEncodedBytes: 2 * 1024 * 1024,

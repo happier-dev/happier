@@ -3,6 +3,8 @@
  */
 
 import { isPlainObject } from './_shared';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { RPC_METHODS, isRpcMethodNotFoundResult } from '@happier-dev/protocol/rpc';
 import { isRpcMethodNotFoundError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import {
@@ -18,8 +20,8 @@ import {
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { ScopedRpcSocketConnectionTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { ServerFetchAbortedForServerSwitchError } from '@/sync/http/client';
-import { isDemoModeActive } from '@/demoMode/runtime/enterExitDemoMode';
 import { readRpcRequestDisposition, type RpcRequestDisposition } from '@happier-dev/sync-client';
+import { readCapabilityInvokeFailure, type CapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 
 export type {
     CapabilitiesDescribeResponse,
@@ -48,11 +50,11 @@ function describeCapabilityProbeError(error: unknown): CapabilityProbeError {
 
 export type MachineCapabilitiesDescribeResult =
     | { supported: true; response: CapabilitiesDescribeResponse }
-    | { supported: false; reason: 'not-supported' | 'error'; error?: CapabilityProbeError };
+    | { supported: false; reason: 'not-supported' | 'error' | 'server-switch-abort'; error?: CapabilityProbeError };
 
 export async function machineCapabilitiesDescribe(
     machineId: string,
-    options?: { serverId?: string | null; signal?: AbortSignal },
+    options?: { serverId?: string | null; accountId?: string | null; signal?: AbortSignal },
 ): Promise<MachineCapabilitiesDescribeResult> {
     try {
         const result = await machineRpcWithServerScope<unknown, {}>({
@@ -60,6 +62,7 @@ export async function machineCapabilitiesDescribe(
             method: RPC_METHODS.CAPABILITIES_DESCRIBE,
             payload: {},
             serverId: options?.serverId,
+            accountId: options?.accountId,
             signal: options?.signal,
         });
         if (isRpcMethodNotFoundResult(result)) return { supported: false, reason: 'not-supported' };
@@ -68,6 +71,9 @@ export async function machineCapabilitiesDescribe(
         if (!parsed) return { supported: false, reason: 'error' };
         return { supported: true, response: parsed };
     } catch (error) {
+        if (error instanceof ServerFetchAbortedForServerSwitchError) {
+            return { supported: false, reason: 'server-switch-abort' };
+        }
         return { supported: false, reason: 'error', error: describeCapabilityProbeError(error) };
     }
 }
@@ -82,9 +88,6 @@ export async function machineCapabilitiesDetect(
     request: CapabilitiesDetectRequest,
     options?: { timeoutMs?: number; serverId?: string | null; accountId?: string | null; signal?: AbortSignal },
 ): Promise<MachineCapabilitiesDetectResult> {
-    if (isDemoModeActive()) {
-        return { supported: false, reason: 'not-supported' };
-    }
     try {
         const result = await machineRpcWithServerScope<unknown, CapabilitiesDetectRequest>({
             machineId,
@@ -116,7 +119,8 @@ export async function machineCapabilitiesDetect(
 
 export type MachineCapabilitiesInvokeResult =
     | { supported: true; response: CapabilitiesInvokeResponse }
-    | { supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown'; errorCode?: string; requestDisposition?: RpcRequestDisposition };
+    | { supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown'; errorCode?: string; retryable?: boolean;
+        failureCause?: CapabilityInvokeFailure['failureCause']; actionFailure?: ActionExecuteFailure; requestDisposition?: RpcRequestDisposition };
 
 export async function machineCapabilitiesInvoke(
     machineId: string,
@@ -144,17 +148,28 @@ export async function machineCapabilitiesInvoke(
             ...(preflightOwnsOperation || options?.operationTimeoutMs === null ? { operationTimeoutMs: null } : {}),
         });
 
-        if (isRpcMethodNotFoundResult(result)) return { supported: false, reason: 'not-supported' };
-        if (isPlainObject(result) && typeof result.error === 'string') return { supported: false, reason: 'error' };
+        const actionFailure = readActionFailureEnvelope(result);
+        if (isRpcMethodNotFoundResult(result)) return {
+            supported: false, reason: 'not-supported', ...(actionFailure ? { actionFailure } : {}),
+        };
+        if (actionFailure || (isPlainObject(result) && typeof result.error === 'string')) return {
+            supported: false, reason: 'error', ...readCapabilityInvokeFailure(result),
+            ...(actionFailure ? { actionFailure } : {}),
+        };
 
         const parsed = parseCapabilitiesInvokeResponse(result);
         if (!parsed) return { supported: false, reason: 'error' };
         return { supported: true, response: parsed };
     } catch (error) {
         if (options?.signal?.aborted) throw error;
-        if (isRpcMethodNotFoundError(error)) return { supported: false, reason: 'not-supported' };
+        const actionFailure = readActionFailureEnvelope(error);
+        if (isRpcMethodNotFoundError(error)) return {
+            supported: false, reason: 'not-supported', ...(actionFailure ? { actionFailure } : {}),
+        };
         const requestDisposition = readRpcRequestDisposition(error);
         return { supported: false, reason: preflightOwnsOperation && requestDisposition === 'outcomeUnknown' ? 'outcomeUnknown' : 'error',
+            ...readCapabilityInvokeFailure(error),
+            ...(actionFailure ? { actionFailure } : {}),
             ...(requestDisposition ? { requestDisposition } : {}) };
     }
 }

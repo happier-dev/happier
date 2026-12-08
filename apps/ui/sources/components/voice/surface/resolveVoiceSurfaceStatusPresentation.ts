@@ -1,3 +1,4 @@
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { VoiceSurfaceState } from './resolveVoiceSurfaceState';
 
 /**
@@ -13,7 +14,9 @@ export type VoiceSurfaceStatusPresentation = Readonly<{
   wordKey?: 'voiceAssistant.microphoneBlocked';
   labelKey:
     | 'voiceAssistant.label'
+    | 'voiceAssistant.connected'
     | 'voiceAssistant.connecting'
+    | 'voiceAssistant.ending'
     | 'voiceAssistant.reconnecting'
     | 'voiceAssistant.listening'
     | 'voiceAssistant.transcribing'
@@ -21,6 +24,7 @@ export type VoiceSurfaceStatusPresentation = Readonly<{
     | 'voiceAssistant.speaking'
     | 'voiceAssistant.microphonePermissionRequired'
     | 'voiceAssistant.interrupted'
+    | 'common.error'
     | 'voiceAssistant.connectionError';
 }>;
 
@@ -31,12 +35,17 @@ export type VoiceSurfaceStatusPresentation = Readonly<{
  */
 export function resolveVoiceSurfaceStatusPresentation(
   state: VoiceSurfaceState,
+  failureReason?: string | null,
 ): VoiceSurfaceStatusPresentation {
   switch (state) {
     case 'idle':
       return { tone: 'neutral', labelKey: 'voiceAssistant.label' };
+    case 'live':
+      return { tone: 'active', labelKey: 'voiceAssistant.connected' };
     case 'connecting':
       return { tone: 'pending', labelKey: 'voiceAssistant.connecting' };
+    case 'ending':
+      return { tone: 'pending', labelKey: 'voiceAssistant.ending' };
     case 'reconnecting':
       return { tone: 'pending', labelKey: 'voiceAssistant.reconnecting' };
     case 'listening':
@@ -52,7 +61,12 @@ export function resolveVoiceSurfaceStatusPresentation(
     case 'interrupted':
       return { tone: 'pending', labelKey: 'voiceAssistant.interrupted' };
     case 'error':
-      return { tone: 'error', labelKey: 'voiceAssistant.connectionError' };
+      return {
+        tone: 'error',
+        labelKey: failureReason === SERVER_UNREACHABLE_ERROR_CODE
+          || failureReason === 'voice_connection_failed' || failureReason === 'voice_connection_timeout'
+          ? 'voiceAssistant.connectionError' : 'common.error',
+      };
   }
   const exhaustive: never = state;
   throw new Error(`Unhandled voice surface state: ${String(exhaustive)}`);

@@ -1,3 +1,4 @@
+import { readManagedServiceResponseText } from '@/plugins/testkit/managedServiceResponse';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,6 @@ import type { PluginRuntimeRegistryLease } from './reload/controller';
 import { createDaemonPluginRegistryRuntimeLifecycle } from './reload/registryRuntimeLifecycle';
 import { createSharedGatewayRegistryTestkit } from './sharedGatewayRegistry.testkit';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { configuration } from '@/configuration';
 
 const filesystemBoundary = vi.hoisted(() => ({ beforeStat: undefined as undefined | ((path: unknown) => Promise<void>) }));
 // Only the operating-system read may pause; every stat and all admission,
@@ -76,7 +76,7 @@ it.each(['serving', 'resolving', 'explicitStart', 'withdrawn', 'withdrawnResolvi
     const readPid = async (service: ManagedServiceHandle) => {
         const response = await service.request({ pathAndQuery: '/pid' });
         expect(response.status).toBe(200);
-        const pid = Number(await new Response(response.body).text());
+        const pid = Number(await readManagedServiceResponseText(response));
         expect(Number.isInteger(pid) && pid > 0).toBe(true);
         return pid;
     };
@@ -111,7 +111,7 @@ it.each(['serving', 'resolving', 'explicitStart', 'withdrawn', 'withdrawnResolvi
         if (pausesResolution) await statEntered;
         const incumbentPid = firstServing ? await readPid(firstServing.service) : null;
         if (stage === 'serving') {
-            const attribution = { serverId: configuration.activeServerId, accountId: 'account', machineId: 'machine',
+            const attribution = { serverId: 'home', accountId: 'account', machineId: 'machine',
                 installationId: installation.installationId };
             expect(firstServing!.lease.registry.projectManagedServices.readResourceTargets()).toEqual([
                 expect.objectContaining({ root: expect.objectContaining({ pid: incumbentPid, requesterWorkAttributionV1: attribution }) }),

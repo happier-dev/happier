@@ -1,9 +1,6 @@
-import { configureDevTargetPower, inspectDevTargetPower } from './utils/dev_targets/worker_power.mjs';
-import { provisionManagedWslDevTarget } from './utils/dev_targets/managed_wsl.mjs';
 import './utils/env/env.mjs';
-import { loadControlledRuntimeConfig, resolveControlledQaBrowserTarget } from './utils/dev_targets/service_placement.mjs';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,35 +12,13 @@ import {
   parseDevTargetsConfig,
   resolveDevTargetsConfigPath,
   upgradeDevTargetsConfigToVersion3,
+  writeDevTargetsConfigFile,
 } from './utils/dev_targets/config.mjs';
-import { runDevTargetsDoctor } from './utils/dev_targets/doctor.mjs';
-import { spawnForegroundCommand } from './utils/proc/proc.mjs';
-import {
-  applyManagedDevTargetCapacity,
-  doctorManagedDevTargetRuntime,
-} from './utils/dev_targets/managed_runtime.mjs';
-import { prepareDevTargetHost, provisionPosixDevTarget, provisionQaDevTarget } from './utils/dev_targets/provision.mjs';
-import { runQaBrowserSession } from './utils/dev_targets/qa_browser.mjs';
-import { provisionManagedLimaDevTarget } from './utils/dev_targets/managed_worker.mjs';
-import {
-  inspectDevTargetAdmission,
-  inspectDevTargetSync,
-  runDevTargetCommand,
-  syncDevTarget,
-} from './utils/dev_targets/executor.mjs';
-import { renderAdmissionOwnerProgress } from './utils/proc/service_memory.mjs';
+import { getForegroundCommandResult, spawnForegroundCommand } from './utils/proc/proc.mjs';
 import { describeDevTargetSyncRecovery } from './utils/dev_targets/mutagen_runtime.mjs';
-import {
-  inspectDevTargetSyncService,
-  startDevTargetSyncService,
-  stopDevTargetSyncService,
-  waitForDevTargetSyncMonitor,
-} from './utils/dev_targets/sync_service.mjs';
-import { prepareCommandRepository, writeNativeExecutionProjection } from './utils/dev_targets/native_execution_projection.mjs';
-import { moveRetainedServerData } from './utils/dev_targets/retained_server_data.mjs';
-import { readStackEnvObject } from './stack/stack_environment.mjs';
 
 async function configureWorkerPower(target) {
+  const { configureDevTargetPower } = await import('./utils/dev_targets/worker_power.mjs');
   const results = await configureDevTargetPower({ target });
   for (const result of results) {
     if (!result.ok) process.stderr.write(`[dev-targets] ${target.name} ${result.role}: sleep configuration failed: ${result.detail}\n`);
@@ -235,9 +210,14 @@ function setPlacement(config, surface, destination, options = {}) {
   if (normalizedDestination === 'auto') {
     throw new Error('[dev-targets] automatic least-load placement is supported only for commands');
   }
+  const previous = upgraded.runtimePlacement?.[normalizedSurface];
   const placement = normalizedDestination === 'local'
     ? { mode: 'local' }
-    : { mode: 'prefer-target', target: normalizedDestination, fallback: 'local' };
+    : { mode: 'prefer-target', target: normalizedDestination, fallback: 'local',
+      // A creation pin that still awaits data names no data authority; re-pinning
+      // it before any data exists keeps the new host awaiting data too.
+      ...(normalizedSurface === 'server' && previous?.mode === 'prefer-target' && previous.awaitingData === true
+        ? { awaitingData: true } : {}) };
   return parseDevTargetsConfig({
     ...upgraded,
     runtimePlacement: {
@@ -312,10 +292,8 @@ function setTargetCapacity(config, targetName, mode, kv) {
 }
 
 async function writeConfig(path, config, repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, path);
+  const { writeNativeExecutionProjection } = await import('./utils/dev_targets/native_execution_projection.mjs');
+  await writeDevTargetsConfigFile(path, config);
   await writeNativeExecutionProjection({
     configPath: path,
     outputPath: join(dirname(path), 'dev-target-exec-v1.sh'),
@@ -335,7 +313,8 @@ async function main() {
   if (sshShortcut && (positionals.length !== 2 || positionals[1] === 'auto')) throw new Error('[dev-targets] ssh requires one exact target name');
   const stackName =
     String(kv.get('--stack') ?? process.env.HAPPIER_STACK_STACK ?? 'main').trim() || 'main';
-  let path = resolveDevTargetsConfigPath({ stackName, env: process.env });
+  let path = resolveDevTargetsConfigPath({ stackName, env: process.env,
+    explicitStack: kv.has('--stack') || flags.has('--stack') });
   const executorRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
   const commandRepoRoot = kv.get('--repo') ? resolve(kv.get('--repo')) : executorRepoRoot;
 
@@ -351,8 +330,14 @@ async function main() {
         '  hstack dev-targets doctor [NAME] [--stack=NAME]',
         '  hstack dev-targets status NAME [--stack=NAME]',
         '  hstack dev-targets qa setup NAME --stack=QA_STACK [--json]',
-        '  hstack dev-targets browser start SESSION --stack=QA_STACK --url=QA_UI_URL [--target=NAME] [--gpu] [--forward-url=LOOPBACK_URL] [--worker-loopback-url=HTTP_LOOPBACK_URL] [--trust-cert=PEM_PATH] [--fake-audio[=WAV_PATH]]',
+        '  hstack dev-targets browser start SESSION --stack=QA_STACK [--url=QA_UI_URL] [--target=NAME] [--gpu] [--forward-url=LOOPBACK_URL] [--worker-loopback-url=HTTP_LOOPBACK_URL] [--trust-cert=PEM_PATH] [--fake-audio[=WAV_PATH]]',
+        '    Defaults to the current Stack-info UI endpoint and canonical Home URL; --url selects an explicit diagnostic URL.',
         '    Keeps the lane browser and CDP forward alive; Ctrl+C closes only this session.',
+        '  hstack dev-targets browser signin SESSION --stack=QA_STACK --cdp=CDP_HTTP_URL [--confirm-home-alias=PREVIOUS_HOME_URL]',
+        '    Read the Account secret key from stdin; SESSION is an attached agent-browser session.',
+        '    --confirm-home-alias explicitly accepts that saved address changing to this Stack Home through the normal confirmation UI.',
+        '    Use it only for an intentional Home address change; it cannot override a stale descriptor revision or a profile origin mismatch.',
+        '    Sign-in succeeds only when the loaded Account profile comes from this Stack canonical Home origin.',
         '    --gpu requires --target: headed Chromium on a host with an active GPU display, without software rasterization.',
         '    --trust-cert pins the supplied certificate SPKI for this browser lifetime.',
         '    --worker-loopback-url routes one observed listener on the selected browser host directly, while Home/Expo use the controller route.',
@@ -389,15 +374,25 @@ async function main() {
     return;
   }
 
+  if (command === 'browser' && positionals[1] === 'signin') {
+    const { runQaBrowserSignin } = await import('./utils/dev_targets/qa_browser.mjs');
+    const result = await runQaBrowserSignin({ sessionName: positionals[2], stackName,
+      rootDir: executorRepoRoot, cdpHttpUrl: kv.get('--cdp'), confirmHomeAliasUrl: kv.get('--confirm-home-alias') });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
   let loaded = command === 'exec'
     ? await loadDevTargetExecutionConfig({ stackName, env: process.env })
-    : await loadDevTargetsConfig({ stackName, env: process.env, allowMissing: true });
+    : await loadDevTargetsConfig({ path, env: process.env, allowMissing: !process.env.HAPPIER_EXEC_CONFIG_PATH });
   if (command === 'exec') path = loaded.path;
   if (commandRepoRoot !== executorRepoRoot) {
     if (!['placement', 'status', 'sync', 'path', 'list', 'show'].includes(command)
       || (command === 'placement' && positionals[1] === 'set' && positionals[2] !== 'commands')) {
       throw new Error('[dev-targets] --repo scopes command placement and mirror inspection/synchronization only');
     }
+    const { prepareCommandRepository } = await import('./utils/dev_targets/native_execution_projection.mjs');
     const prepared = await prepareCommandRepository({
       configPath: loaded.path, executorRepoRoot, repoRoot: commandRepoRoot, synchronize: false,
     });
@@ -406,6 +401,7 @@ async function main() {
   }
   if (loaded.config.targets.length === 0 && (command === 'move-server'
     || (command === 'placement' && positionals[1] === 'set' && positionals[2] === 'qa'))) {
+    const { loadControlledRuntimeConfig } = await import('./utils/dev_targets/service_placement.mjs');
     const inherited = await loadControlledRuntimeConfig({ stackName, env: process.env });
     loaded = { ...loaded, config: inherited.config };
   }
@@ -414,6 +410,8 @@ async function main() {
     return;
   }
   if (command === 'qa' && positionals[1] === 'setup') {
+    const { loadControlledRuntimeConfig } = await import('./utils/dev_targets/service_placement.mjs');
+    const { provisionQaDevTarget } = await import('./utils/dev_targets/provision.mjs');
     const controlled = await loadControlledRuntimeConfig({ stackName, env: process.env });
     const target = requireTarget(controlled.config.targets, positionals[2], 'qa setup');
     const result = await provisionQaDevTarget({ target, stackName,
@@ -433,14 +431,19 @@ async function main() {
     if (flags.has('--worker-loopback-url') && !kv.get('--worker-loopback-url')) {
       throw new Error('[dev-targets] browser --worker-loopback-url requires an HTTP loopback URL');
     }
+    const { readStackEnvObject } = await import('./stack/stack_environment.mjs');
+    const { resolveControlledQaBrowserTarget } = await import('./utils/dev_targets/service_placement.mjs');
+    const { resolveQaBrowserUrl, runQaBrowserSession } = await import('./utils/dev_targets/qa_browser.mjs');
     const { env: stackEnv } = await readStackEnvObject(stackName);
     const browserEnv = { ...process.env, ...stackEnv };
     const controlled = await resolveControlledQaBrowserTarget({ stackName, targetName, env: browserEnv });
     const target = controlled.target;
-    const url = String(kv.get('--url') ?? '').trim();
-    if (!url) throw new Error('[dev-targets] browser start requires --url from the QA stack UI endpoint');
+    const explicitUrl = String(kv.get('--url') ?? '').trim();
+    const extraUrls = kv.get('--forward-url') ? [kv.get('--forward-url')] : [];
+    const url = resolveQaBrowserUrl(explicitUrl, extraUrls,
+      explicitUrl ? null : await (await import('./stack/stack_info_snapshot.mjs')).readStackInfoSnapshot({ rootDir: executorRepoRoot, stackName }));
     await runQaBrowserSession({ target, stackName, stackBaseDir: controlled.authority.producerStackBaseDir,
-      sessionName: positionals[2], url, extraUrls: kv.get('--forward-url') ? [kv.get('--forward-url')] : [],
+      sessionName: positionals[2], url, extraUrls,
       workerLoopbackUrl: kv.get('--worker-loopback-url'),
       trustCertPath: kv.get('--trust-cert'), fakeAudio: kv.has('--fake-audio') ? kv.get('--fake-audio') : flags.has('--fake-audio'), gpu, env: browserEnv });
     return;
@@ -459,6 +462,8 @@ async function main() {
   }
   if (command === 'move-server') {
     const target = requireTarget(loaded.config.targets, positionals[1], command);
+    const { loadControlledRuntimeConfig } = await import('./utils/dev_targets/service_placement.mjs');
+    const { moveRetainedServerData } = await import('./utils/dev_targets/retained_server_data.mjs');
     const { authority } = await loadControlledRuntimeConfig({ stackName, env: process.env });
     const result = await moveRetainedServerData({
       target, stackName, stackBaseDir: dirname(loaded.path), config: loaded.config, env: process.env,
@@ -520,6 +525,8 @@ async function main() {
     if (requestedName && targets.length === 0) {
       throw new Error(`[dev-targets] target not found: ${requestedName}`);
     }
+    const { runDevTargetsDoctor } = await import('./utils/dev_targets/doctor.mjs');
+    const { inspectDevTargetSync } = await import('./utils/dev_targets/executor.mjs');
     const toolDiagnosis = await runDevTargetsDoctor({ targets, stackBaseDir: dirname(path), env: process.env });
     const diagnosedTargets = await Promise.all(toolDiagnosis.targets.map(async (observed, index) => {
       const synchronization = await inspectDevTargetSync({
@@ -552,6 +559,9 @@ async function main() {
   }
   if (command === 'status') {
     const target = requireTarget(loaded.config.targets, positionals[1], command);
+    const { inspectDevTargetSync, inspectDevTargetAdmission } = await import('./utils/dev_targets/executor.mjs');
+    const { doctorManagedDevTargetRuntime } = await import('./utils/dev_targets/managed_runtime.mjs');
+    const { inspectDevTargetPower } = await import('./utils/dev_targets/worker_power.mjs');
     const [status, managedRuntime, admission, powerPolicy] = await Promise.all([
       inspectDevTargetSync({
         target,
@@ -578,7 +588,7 @@ async function main() {
       },
       text: [
         formatSyncStatus(target, status),
-        `[dev-targets] ${target.name} admission\t${admission.state}${admission.state === 'observed' ? '\t' + (renderAdmissionOwnerProgress(admission) || 'no live owners') : admission.error ? '\t' + admission.error : ''}`,
+        `[dev-targets] ${target.name} admission\t${admission.state}${admission.state === 'observed' ? '\t' + `${admission.activeCount} active, ${admission.waitingCount} waiting; ${admission.unreservedMemoryKiB} KiB unreserved` : admission.error ? '\t' + admission.error : ''}`,
         ...(admission.disk ? [`[dev-targets] ${target.name} disk\t${admission.disk.state}\t${admission.disk.state === 'observed' ? `${admission.disk.reason}; ${admission.disk.commandClass}; ${admission.disk.filesystems.map(fs => `free=${fs.availableBytes}/${fs.totalBytes}`).join('; ')}` : admission.disk.error}`] : []),
         ...powerPolicy.results.map(result => `[dev-targets] ${target.name} ${result.role} power\t${result.ok ? 'ok' : 'failed'}${result.detail ? '\t' + result.detail : ''}`),
         ...(managedRuntime
@@ -618,6 +628,7 @@ async function main() {
         kv,
       );
       const force = flags.has('--force');
+      const { applyManagedDevTargetCapacity } = await import('./utils/dev_targets/managed_runtime.mjs');
       if (force) await writeConfig(path, desired.config);
       const applied = await applyManagedDevTargetCapacity({
         target: desired.target,
@@ -641,6 +652,7 @@ async function main() {
   }
   if (command === 'sync') {
     const target = requireTarget(loaded.config.targets, positionals[1], command);
+    const { syncDevTarget } = await import('./utils/dev_targets/executor.mjs');
     const sync = await syncDevTarget({
       target,
       stackBaseDir: dirname(loaded.path),
@@ -654,6 +666,7 @@ async function main() {
     return;
   }
   if (command === 'sync-service') {
+    const { inspectDevTargetSyncService, startDevTargetSyncService, stopDevTargetSyncService, waitForDevTargetSyncMonitor } = await import('./utils/dev_targets/sync_service.mjs');
     const action = String(positionals[1] ?? 'status').trim().toLowerCase();
     const stackBaseDir = dirname(loaded.path);
     const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -760,21 +773,17 @@ async function main() {
         stdio: 'inherit',
         ownedProcessGroup: true,
       });
-      // Forward parent-only termination to the native owner and wait for its
-      // remote cancellation/barrier cleanup before this CLI exits.
-      const signalListeners = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map((signal) => [signal, () => child.kill(signal)]));
-      for (const [signal, listener] of signalListeners) process.on(signal, listener);
-      try {
-        result = await new Promise((resolveResult) => {
-          child.once('error', (error) => resolveResult({ code: 1, error }));
-          child.once('exit', (code, signal) => resolveResult({ code, signal }));
+      result = await new Promise((resolveResult) => {
+        child.once('error', (error) => resolveResult({ code: 1, error }));
+        child.once('close', (status, signal) => {
+          const commandResult = getForegroundCommandResult(child, status, signal);
+          resolveResult({ code: commandResult.status, signal: commandResult.signal });
         });
-      } finally {
-        for (const [signal, listener] of signalListeners) process.removeListener(signal, listener);
-      }
+      });
     } else {
       // Windows origins and targets require the cross-platform SSH adapter;
       // POSIX-origin command routing uses the native execution owner above.
+      const { runDevTargetCommand } = await import('./utils/dev_targets/executor.mjs');
       result = await runDevTargetCommand({
         target,
         stackBaseDir: dirname(loaded.path),
@@ -804,6 +813,7 @@ async function main() {
     if (targets.some(target => target.platform !== 'posix')) throw new Error('[dev-targets] host prepare supports Linux workers only');
     if (flags.has('--tailscale-authkey-stdin') && targets.length !== 1) throw new Error('[dev-targets] auth-key stdin requires exactly one target');
     // Password entry belongs to the owner terminal; process one worker at a time.
+    const { prepareDevTargetHost } = await import('./utils/dev_targets/provision.mjs');
     for (const target of targets) {
       process.stderr.write(`[dev-targets] preparing ${target.name}; enter its sudo password if prompted\n`);
       const prepared = await prepareDevTargetHost({ target, allLinux, growRoot: flags.has('--grow-root'), noSleep: flags.has('--no-sleep'),
@@ -815,7 +825,7 @@ async function main() {
         lockdown: kv.has('--lockdown') ? kv.get('--lockdown') : flags.has('--lockdown') ? 'tailscale-only' : null,
         autoUpdates: flags.has('--auto-updates') });
       if (prepared !== target) {
-        const current = await loadDevTargetsConfig({ stackName, env: process.env });
+        const current = await loadDevTargetsConfig({ path, env: process.env });
         await writeConfig(path, withTargets(current.config, current.config.targets.map(entry => entry.name === target.name ? prepared : entry)));
       }
     }
@@ -859,7 +869,10 @@ async function main() {
         const current = await loadDevTargetsConfig({ stackName, path, env: process.env });
         config = setPlacement(current.config, positionals[2], positionals[3], options);
       }
-      await writeConfig(path, config, commandRepoRoot);
+      await writeConfig(path, {
+        ...config,
+        ...(commandRepoRoot !== executorRepoRoot ? { commandExecutionExplicit: true } : {}),
+      }, commandRepoRoot);
       printResult({
         json,
         data: { path, stackName, config },
@@ -900,6 +913,7 @@ async function main() {
         : { platform: 'windows', ssh: kv.get('--outer-ssh'), sshConfigFile: kv.get('--outer-ssh-config-file') };
       const cpus = requireCapacityInteger(kv.get('--dedicated-cpus'), '--dedicated-cpus');
       const memoryGiB = requireCapacityInteger(kv.get('--dedicated-memory-gib'), '--dedicated-memory-gib');
+      const { provisionManagedWslDevTarget } = await import('./utils/dev_targets/managed_wsl.mjs');
       candidate = await provisionManagedWslDevTarget({
         name: name.toLowerCase(), outerTarget, stackBaseDir: dirname(path),
         instance: kv.get('--wsl-instance') ?? `HappierWorker-${name.toLowerCase()}`,
@@ -944,6 +958,7 @@ async function main() {
           new URL('./provision/linux-guest-pressure.sh', import.meta.url),
           'utf8',
         );
+        const { provisionManagedLimaDevTarget } = await import('./utils/dev_targets/managed_worker.mjs');
         candidate = await provisionManagedLimaDevTarget({
           name,
           host,
@@ -965,6 +980,7 @@ async function main() {
         if (kv.get('--lima-instance') || kv.get('--lima-home') || kv.get('--lima-profile')) {
           throw new Error('[dev-targets] Lima flags require --managed-lima when provisioning with --host');
         }
+        const { provisionPosixDevTarget } = await import('./utils/dev_targets/provision.mjs');
         candidate = await provisionPosixDevTarget({
           name,
           host,

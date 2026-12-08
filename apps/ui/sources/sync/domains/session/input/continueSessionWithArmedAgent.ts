@@ -1,9 +1,13 @@
+import { buildExistingSessionAgentTransitionActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import type {
     ComposerAgentContinuationIntentV1,
     SessionAgentTransitionInputV1,
     SessionAgentTransitionRejectedCodeV1,
     SessionAgentTransitionResultV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/sessions/agentTransition';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { Metadata } from '@happier-dev/session-core/state';
 
@@ -17,13 +21,13 @@ import { t } from '@/text';
  * An ordinary send goes to `submitSessionUserMessage`, the canonical message
  * owner, and the Session keeps running the Agent it already has. When the
  * in-session Agent picker has armed another Agent, the same submission goes
- * here instead: one `session.agentTransition` invocation that stops the source
+ * here instead: one admitted `session.agent.transition` Action that stops the source
  * runtime, commits the target, and admits this exact input through that same
  * message owner on the far side of the cutover.
  *
  * The two destinations are alternatives, never both. This one owns no queue, no
  * retry loop and no progress phases; every fact it reports comes from the
- * daemon's single closed result union.
+ * daemon's closed result union or the Action owner's typed refusal.
  */
 
 export type ArmedAgentContinuationLabels = Readonly<{
@@ -206,7 +210,7 @@ export type ArmedAgentContinuationCanonicalFacts = Readonly<{
     input: ArmedAgentContinuationInputCustody;
 }>;
 
-function resolveRejectedMessage(
+export function resolveSessionAgentTransitionRejectedMessage(
     code: SessionAgentTransitionRejectedCodeV1,
     labels: ArmedAgentContinuationLabels,
 ): string {
@@ -263,7 +267,7 @@ function buildDisposition(params: Readonly<{
         return {
             draft: 'clear',
             arm: 'clear',
-            notice: null,
+            notice: message ? { tone: 'warning', message, recovery: 'none' } : null,
             send: 'allow',
             ...(params.awaitingRuntime === true ? { awaitingRuntime: true } as const : {}),
         };
@@ -408,7 +412,10 @@ export function reconcileArmedAgentContinuationDisposition(params: Readonly<{
         case 'rejected':
             return buildDisposition({
                 depth: 'no_effect',
-                message: resolveRejectedMessage(result.code, labels),
+                message: result.errorDetail ? resolveSessionSpawnNewResultFailureMessage({
+                    type: 'error', code: 'spawn_failed', retryable: false, launchError: result.errorDetail,
+                }) || resolveSessionAgentTransitionRejectedMessage(result.code, labels)
+                    : resolveSessionAgentTransitionRejectedMessage(result.code, labels),
                 // A Session that already runs the armed Agent makes the armed row
                 // a promise about a switch that cannot happen.
                 armSpent: result.code === 'same_target',
@@ -428,15 +435,18 @@ export function reconcileArmedAgentContinuationDisposition(params: Readonly<{
             // `target_start_failed`, and canonical custody of the exact localId
             // answers it for the rest. Either way the message is the reader's to
             // wait on, so the draft goes and no sentence claims otherwise.
+            const failureMessage = result.errorDetail ? resolveSessionSpawnNewResultFailureMessage({
+                type: 'error', code: 'spawn_failed', retryable: false, launchError: result.errorDetail,
+            }) : '';
             return resultProvesInputQueuedBehindNoRuntime(result) || (facts !== null && facts.input !== 'absent')
                 ? buildDisposition({
                     depth: 'accepted',
-                    message: '',
+                    message: failureMessage,
                     awaitingRuntime: resolveAwaitingRuntime(result, facts),
                 })
                 : buildDisposition({
                     depth: 'current_view_committed',
-                    message: t('session.agentContinuation.transition.switched', {
+                    message: failureMessage || t('session.agentContinuation.transition.switched', {
                         agent: labels.targetAgentLabel,
                     }),
                     canResume,
@@ -548,18 +558,28 @@ export async function continueSessionWithArmedAgent(
         },
     });
     if (options?.isCurrent?.() === false || options?.onBeforeTransitionDispatch?.() === false) return refuseLocally(null);
-    const result = await runSessionAgentTransitionOnMachine({
+    const outcome = await runSessionAgentTransitionOnMachine({
         machineId: submission.machineId,
         serverId: submission.serverId,
         ...(options?.signal ? { signal: options.signal } : {}),
         request: {
             v: 1,
-            sessionId: submission.sessionId,
-            expectedCurrentAgentId: submission.intent.sourceAgentId,
-            selection: submission.intent.selection,
-            input: buildArmedAgentContinuationTransitionInput(submission),
+            ...buildExistingSessionAgentTransitionActionInput({
+                sessionId: submission.sessionId,
+                expectedCurrentAgentId: submission.intent.sourceAgentId,
+                selection: submission.intent.selection,
+                input: buildArmedAgentContinuationTransitionInput(submission),
+            }),
         },
     });
+    if ('ok' in outcome) {
+        const message = resolveActionExecutionFailureMessage(outcome, outcome.errorCode) ?? outcome.errorCode;
+        if (!isActionOutcomeUnknownErrorCodeV1(outcome.errorCode)) return refuseLocally(message);
+        const result = { type: 'outcome_unknown' as const, localId: submission.localId };
+        const disposition = resolveArmedAgentContinuationDisposition(result, submission);
+        return { result, disposition: { ...disposition, notice: { tone: 'warning', recovery: 'none', message } } };
+    }
+    const result = outcome;
     return {
         result,
         disposition: resolveArmedAgentContinuationDisposition(result, {

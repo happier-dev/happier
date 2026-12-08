@@ -1,36 +1,27 @@
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { CorpusCollectionsV1 } from '../../corpus/collections/bindCorpusCollections.js';
-import { unlinkEntryFromSession } from '../entrySessionLinks.js';
-import { findTriageEntrySessionLinkV1 } from '../readEntrySessionLinks.js';
 import {
     TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1,
     TriageUnlinkEntryFromSessionActionResultV1Schema,
     type TriageUnlinkEntryFromSessionActionResultV1,
+    type TriageUnlinkEntryFromSessionActionInputV1,
 } from '../../actions/entrySessionProtocol.js';
 
 /**
  * The cockpit's path to the canonical link remover.
  *
- * Two transports, one owner. A mount that can reach the reader's Account
- * directly deletes through its own `session-links` handle, so **Unlink** keeps
- * working with no daemon reachable — a Session link is Account state, not
- * provider data. Source-owned relationships use the source-neutral Action,
- * including after their source goes offline; external relationships keep
- * reaching `entrySessionLinks.ts#unlinkEntryFromSession` directly.
+ * The Account Action owns per-kind source/corpus selection even when source
+ * admission changes after a row was rendered. The UI carries the exact target,
+ * without a direct corpus write or a second ownership decision.
  *
  * It owns no state: there is no local removed set and no optimistic commitment,
  * because a link is durable Account state with no upstream owner to reconstruct
  * it from — the only honest thing to show is what the Account says after the
  * pager re-reads.
  *
- * The entry reference is passed through exactly as the private link row held
- * it. Nothing here rebuilds, normalizes or re-encodes it: the link's address is
- * derived from that reference and the mounted Session alone, so a reference this
- * module reshaped would address a row the user never linked — which for a
- * removal means deleting nothing while reporting success.
+ * The entry reference and optional source qualification pass through exactly
+ * as the relation reader or selected detail supplied them. This transport
+ * neither reshapes the address nor selects a configured source.
  */
 
 /**
@@ -46,19 +37,14 @@ export type TriageUnlinkHostV1 = Readonly<{
 }>;
 
 /**
- * The exact pair a removal names.
+ * The exact relationship a removal names, including its source qualification
+ * when supplied by the relation reader or the selected detail instance.
  *
- * Both members are required for the reason the writer states: an unlink
- * addressed by the entry alone would drop the same entry's link to a Session the
- * reader never touched, and one addressed by the Session alone would drop every
- * other entry's.
+ * Entry and Session identify the relationship; source qualification identifies
+ * the configured source to which the canonical owner dispatches its removal.
  */
-export type TriageUnlinkLinkedEntryV1 = Readonly<{
-    sessionId: string;
-    entryRef: TriageEntryRefV1;
-    /** Carried by a source-read row even if that source later goes offline. */
-    sourceOwned?: true;
-}>;
+export type TriageUnlinkLinkedEntryV1 = Readonly<Pick<TriageUnlinkEntryFromSessionActionInputV1,
+    'sessionId' | 'entryRef' | 'sourceInstanceId'>>;
 
 /**
  * The one removal a mounted surface performs, independent of how it reaches the
@@ -72,35 +58,7 @@ export type TriageUnlinkTransportV1 = Readonly<{
     ): Promise<TriageUnlinkEntryFromSessionActionResultV1 | null>;
 }>;
 
-/** The direct transport: this mount's own `session-links` Collection handle. */
-export function createDirectTriageUnlinkTransport(
-    collections: Pick<CorpusCollectionsV1, 'sessionLinks'>,
-    host: Pick<PluginUiHostApi, 'admitAction'> & Partial<TriageUnlinkHostV1>,
-    sourceOwnsRelationships: (entryRef: TriageEntryRefV1) => boolean | undefined = () => false,
-): TriageUnlinkTransportV1 {
-    return Object.freeze({
-        unlink: async (target, options) => {
-            const ownership = sourceOwnsRelationships(target.entryRef);
-            const sourceOwned = target.sourceOwned === true || ownership === true
-                || (ownership === undefined && await findTriageEntrySessionLinkV1(collections.sessionLinks, target, options) === null);
-            if (sourceOwned) {
-                if (host.executeAction === undefined) return { v: 1, status: 'failed' };
-                return await submitTriageUnlinkLinkedEntry({ executeAction: host.executeAction }, target, options);
-            }
-            if (!await host.admitAction(TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1,
-                { v: 1, sessionId: target.sessionId, entryRef: target.entryRef }, options)) return null;
-            const result = await unlinkEntryFromSession({
-                collections,
-                sessionId: target.sessionId,
-                entryRef: target.entryRef,
-                ...(options?.signal ? { signal: options.signal } : {}),
-            });
-            return { v: 1, status: result.status };
-        },
-    });
-}
-
-/** The daemon transport: the same owner, reached through the published Action. */
+/** The composed relation owner reached through its portable Account Action. */
 export function createActionTriageUnlinkTransport(
     host: TriageUnlinkHostV1,
 ): TriageUnlinkTransportV1 {
@@ -118,7 +76,8 @@ export async function submitTriageUnlinkLinkedEntry(
 ): Promise<TriageUnlinkEntryFromSessionActionResultV1> {
     const result = await host.executeAction(
         TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1,
-        { v: 1, sessionId: target.sessionId, entryRef: target.entryRef },
+        { v: 1, sessionId: target.sessionId, entryRef: target.entryRef,
+            ...(target.sourceInstanceId === undefined ? {} : { sourceInstanceId: target.sourceInstanceId }) },
         options,
     );
     // The Action crosses a JSON transport, so its own published result schema —
